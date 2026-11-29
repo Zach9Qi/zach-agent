@@ -1,24 +1,24 @@
 ---
 status: active
-updated: 2026-11-29
+updated: 2026-11-30
 task: T-003
 ---
 
 # T-003 端到端冒烟测试
 
 ## 目标
-每次 `hx verify --full` 都真正把界面跑起来看一眼。界面断裂这类单测和 curl 发现不了的问题由这里拦住。
+每次 `hx verify --full` 都真正把前端界面跑起来验证关键渲染路径，拦截单测发现不了的样式挂载断裂与白屏问题。
 
 ## 范围
-- 做：Playwright 针对 Vite dev server 的冒烟路径（打开主窗口 → 看到版本号）；Tauri invoke 用测试替身；失败时把截图和 trace 存到 test-results/；package.json 增加 `test:e2e`。
-- 不做：驱动真实 Tauri 窗口（tauri-driver），留作后续任务并在 tech-debt.md 登记。
+- **做**：Playwright 针对 Vite dev server 的冒烟路径（打开主窗口 → 看到应用骨架与版本号文本）；Tauri `invoke` 使用测试替身；失败时保存截图和 trace 到 `test-results/`；`package.json` 增加 `test:e2e` 脚本（由 `bun run test:e2e` 执行）。
+- **不做**：驱动真实原生 Tauri WebView 窗口（`tauri-driver`），留作后续任务并在 [tech-debt.md](../exec-plans/tech-debt.md) 登记。
 
 ## 行为规格
-- 给定应用启动，当打开首页，那么 5 秒内出现版本号文本。
-- 给定 invoke 返回错误，那么页面显示错误提示。
+- 给定应用前端启动，当打开首页，那么 5 秒内渲染出双栏应用骨架与版本号文本。
+- 给定 `app_info` invoke 返回错误，那么页面展示可识别的错误提示且不崩溃。
 
 ## 验收项
-见 tasks.json 中 T-003 的 acceptance。
+见 `harness/state/tasks.json` 中 T-003 的 acceptance。
 
 ## 待澄清
 （无）

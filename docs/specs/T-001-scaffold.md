@@ -1,31 +1,36 @@
 ---
 status: active
-updated: 2026-11-29
+updated: 2026-11-30
 task: T-001
 ---
 
-# T-001 搭建 Tauri 2 + React + TypeScript 工程骨架并接入全部门禁
+# T-001 搭建 Tauri 2 + React + TypeScript + Bun 工程骨架并接入全部门禁
 
 ## 目标
-仓库从只有 harness 变成能 `pnpm tauri dev` 启动的桌面应用，policy.json 里所有工程门禁都从“跳过”变成真实运行并通过。
+仓库从只有 harness 变成能通过 `bun run tauri dev` 启动的微内核桌面应用骨架，[policy.json](../../harness/policy.json) 里所有前后端工程门禁从“跳过”变为真实运行并通过。
 
 ## 范围
-- 做：Tauri 2 + React + TS + Vite 骨架；ESLint（flat config）+ TypeScript strict；Vitest；Rust 侧 clippy/rustfmt 配置；package.json 的 `packageManager` 字段，以及脚本 `lint`、`typecheck`、`test`、`dev`、`tauri`；ADR-0002 记录技术栈与版本选择。
-- 不做：任何产品功能；e2e（T-003）；分层 lint（T-002）。
+- **做**：
+  - Cargo Workspace 结构：根目录 `Cargo.toml` 管理 `crates/agent-core`（零 Tauri 依赖的独立微内核起始 crate）与 `src-tauri`（Tauri 2 桌面壳，配置无边框沉浸式窗口基线）；
+  - 前端工程：Vite + React + TypeScript + **Bun**（生成 `bun.lock`）+ **Tailwind CSS**（配置 Apple 亮/暗双色语义化 CSS 变量基线）+ Radix UI 基础原语封装目录（`src/lib/ui/`）；
+  - 质量工具：ESLint（flat config）+ TypeScript strict + Vitest；Rust 侧 workspace 级 clippy/rustfmt 配置；
+  - `package.json` 声明 `packageManager`（bun）及脚本 `lint`、`typecheck`、`test`、`dev`、`tauri`；依赖包选用当前最新稳定版；
+  - 编写 ADR-0002 记录完整技术栈、UI 原语方案与微内核 Workspace 选型依据。
+- **不做**：具体 Agent Loop 业务实现、模型协议接入、e2e 测试（T-003）、分层依赖 lint 规则（T-002）。
 
 ## 行为规格
-- 给定全新克隆，当执行 `pnpm install && pnpm tauri dev`，那么出现一个窗口，前端通过一个 Tauri command（例如 `app_info`）拿到 Rust 侧返回的版本号并显示。
-- 前端单测验证：版本号展示组件在 command 失败时显示错误提示，而不是空白。
-- Rust 单测验证：`app_info` 返回的版本与 Cargo.toml 一致。
+- 给定全新克隆，当执行 `bun install && bun run tauri dev`，那么出现自定义无边框桌面窗口，前端通过 Tauri command `app_info` 拿到 `src-tauri` 从 `agent-core` 读取的内核与壳层版本信息并展示。
+- 前端单测验证：版本信息展示组件在 `app_info` 调用失败时显示明确错误提示，而不是空白或未捕获异常。
+- Rust 单测验证：`agent-core` 元信息与 `Cargo.toml` 版本一致，且 `agent-core` 的 `Cargo.toml` 不含 `tauri` 依赖。
 
 ## 验收项
-见 tasks.json 中 T-001 的 acceptance（A1–A4）。
+见 `harness/state/tasks.json` 中 T-001 的 acceptance（A1–A4）。
 
 ## 设计要点
-- TypeScript `strict: true`、`noUncheckedIndexedAccess: true`。
+- TypeScript 开启 `strict: true`、`noUncheckedIndexedAccess: true`。
 - ESLint 禁止 `any`，`no-console` 设为 error。
-- clippy 以 `-D warnings` 运行；`src-tauri/Cargo.toml` 开启 `[lints]` 基线。
-- capability 只授权 `app_info` 这一个 command。
+- Rust workspace 开启 `[workspace.lints]` 基线，clippy 以 `--workspace --all-targets -- -D warnings` 运行。
+- Tauri capability 仅最小授权窗口基础控制与 `app_info`。
 
 ## 待澄清
 （无）

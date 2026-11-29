@@ -1,35 +1,45 @@
 ---
 status: active
-updated: 2026-11-29
+updated: 2026-11-30
 ---
 
 # 架构总览
 
-> 工程骨架由 T-001 搭建，技术栈的最终决定写进 ADR-0002。T-001、T-002 完成后由实现者更新本文件。
+> 工程骨架由 T-001 搭建，具体版本号与选型细节记录在 ADR-0002。T-001、T-002 完成后由实现者同步核对本文件。
 
-## 默认技术栈
-- 桌面壳：Tauri 2（Rust）
-- 前端：React + TypeScript + Vite，包管理 pnpm
-- 测试：前端 Vitest，Rust 用 cargo test，端到端用 Playwright（T-003）
+## 技术栈基线
+- **桌面壳与后端**：Tauri 2 + Rust（Cargo Workspace 多 crate 组织）
+- **前端构建与运行时**：React + TypeScript + Vite，包管理与脚本运行时统一使用 **Bun**（同时作为 M2 用户级 TypeScript 插件宿主运行时）
+- **样式与 UI 组件体系**：**Tailwind CSS**（语义化 CSS 变量承载 Apple 亮/暗双色灰阶、圆角、阴影与毛玻璃 token）+ **Radix UI 无头原语（shadcn/ui 源码级组件模式）** + `lucide-react` 线性图标 + `motion` 动画库
+- **测试体系**：前端单测用 Vitest（`bun run test`），Rust 端用 `cargo test --workspace`，端到端冒烟用 Playwright（T-003）
 
-## 目录约定
-| 路径 | 内容 |
+### 为什么选择 Radix UI 无头原语（shadcn/ui 模式）+ Tailwind CSS
+1. **贴合苹果官网设计语言**：不携带 Ant Design / MUI 等后台组件库的固有视觉烙印，100% 由项目语义化 token 控制留白、中性灰阶、无边框微阴影层次与毛玻璃质感，同时免费获得键盘导航、焦点陷阱与 ARIA 无障碍能力。
+2. **契合定制化内联时间轴**：核心交互（汇总胶囊原位展开结构化步骤时间轴、流内权限审批卡、声明式插件配置表单）基于 `Collapsible`、`Tabs`、`Dialog` 原语配合 `motion` 布局动画可直接拼装，无需对抗黑盒组件样式覆盖。
+3. **契合分层门禁与 AI 维护**：基础组件源码直接位于仓库 `src/lib/ui/` 内，类型透明且严格受前端单向依赖 lint 约束。
+
+## 目录与 Workspace 约定
+| 路径 | 职责 |
 |---|---|
-| src/ | 前端 |
-| src-tauri/ | Rust 后端、Tauri 配置、capabilities |
-| e2e/ | 端到端测试 |
-| harness/ | AI 工作流的规则与状态（受保护） |
-| docs/ | 系统记录 |
+| `crates/agent-core/` | **独立微内核 crate**：仅包含可中断单 Agent ReAct 循环、生命周期事件分发与插件 Trait SPI（`Storage` / `Context` / `Retriever` / `Tool` / `Hook` / `ModelProvider`），**严禁依赖 `tauri`**，支持后续独立编译为无头服务或 CLI |
+| `crates/`（其余子包） | 官方底座插件 crate（如 SQLite 会话与 Trace 存储、模型协议适配、内置沙箱工具、混合 RAG） |
+| `src-tauri/` | Tauri 2 桌面宿主壳：窗口配置、系统钥匙串适配、capabilities 最小权限声明、将微内核事件桥接为前端 IPC 命令与事件流 |
+| `src/` | React 前端（双栏无边框桌面界面、会话流与内联步骤时间轴、设置与管理视图） |
+| `e2e/` | Playwright 端到端测试 |
+| `harness/` | AI 工程约束门禁与状态机（受保护） |
+| `docs/` | 产品、架构、规格与计划的系统记录 |
 
 ## 分层规则（T-002 负责机械化）
-前端依赖只能单向：`types → lib → services → features → app`。services 是唯一调用 Tauri `invoke` 的层；features 之间不互相 import。
-
-Rust 侧：`commands`（IPC 入口，只做参数校验与转换）→ `domain`（纯逻辑，不依赖 tauri）→ `infra`（文件、网络、模型调用）。
+- **前端单向依赖**：`types → lib（含 src/lib/ui 基础无头组件与样式工具）→ services → features → app`。`services` 是唯一允许调用 Tauri `invoke` / `listen` 的层；`features` 之间禁止互相 import。
+- **Rust 侧单向依赖**：
+  - Crate 级：`src-tauri` → 官方插件 crates → `agent-core`；`agent-core` 零 Tauri 依赖、零具体数据库/网络框架强绑定。
+  - `src-tauri` 内部：`commands`（IPC 入口，只做参数校验与 DTO 转换）→ 应用组装层。
 
 ## 安全基线
-- 每个 Tauri command 都在 capability 中显式授权，默认拒绝。
-- 前端传入的路径、URL、命令参数在 Rust 侧校验。
-- API 密钥只放在 Rust 侧的系统钥匙串里，不进前端、不进日志。
+- 每个 Tauri command 都在 capability 中显式按最小权限授权，默认拒绝。
+- 前端传入的文件路径、URL、终端命令参数必须在 Rust 侧经沙箱与审批策略校验。
+- API 密钥只存放在操作系统钥匙串中，不进前端状态持久化、不进日志与 Trace 明文。
+- 用户级 TypeScript 插件运行于独立 `ts-plugin-host` 子进程，界面渲染仅接受声明式 Schema，禁止注入任意 HTML/DOM。
 
 ## 决策记录
 见 [ADR 索引](adr/README.md)。
