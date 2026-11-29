@@ -163,6 +163,35 @@ def run_acceptance(t: dict) -> list[str]:
     return failures
 
 
+def commit_state(tid: str) -> bool:
+    """若 harness/state/ 下受 Git 跟踪的文件有未提交改动，自动暂存并提交。"""
+    r = core.git("status", "--porcelain=v1", "-z", "--untracked-files=no", "--", "harness/state")
+    if r.returncode != 0:
+        return False
+    items = r.stdout.split("\0")
+    changed, i = [], 0
+    while i < len(items):
+        entry = items[i]
+        i += 1
+        if len(entry) < 4:
+            continue
+        changed.append(entry[3:])
+        if entry[0] in "RC":
+            i += 1
+    changed = sorted(set(changed))
+    if not changed:
+        return False
+    add_res = core.git("add", "--", *changed)
+    if add_res.returncode != 0:
+        raise HxError(f"暂存状态文件失败：{add_res.stderr.strip() or add_res.stdout.strip()}")
+    if core.git("diff", "--cached", "--quiet", "--", *changed).returncode == 0:
+        return False
+    cm_res = core.git("commit", "-m", f"chore(state): 记录 {tid} 完成状态", "--", *changed)
+    if cm_res.returncode != 0:
+        raise HxError(f"提交状态文件失败：{cm_res.stderr.strip() or cm_res.stdout.strip()}")
+    return True
+
+
 def done(tid: str) -> dict:
     data = load()
     t = get(data, tid)
@@ -180,6 +209,7 @@ def done(tid: str) -> dict:
     t["status"] = "done"
     t["done_at"] = core.now()
     save(data)
+    commit_state(tid)
     core.log_event("task_done", task=tid)
     return t
 
@@ -273,8 +303,19 @@ def record_review(tid: str, review: dict, reviewer_cli: str) -> dict:
         core.log_event("review_invalid", task=tid, errors=len(errs))
         raise HxError("审查记录不合格，未采纳：\n- " + "\n- ".join(errs))
     counts = {s: sum(1 for f in review["findings"] if f.get("severity") == s) for s in ("blocker", "major", "minor")}
-    t["last_review"] = {"verdict": review["verdict"], "head": review["head"], "by": reviewer_cli,
-                        "file": path.relative_to(core.ROOT).as_posix(), "counts": counts}
+    acc_summary = [
+        {"id": a.get("id", ""), "verdict": a.get("verdict", ""), "evidence": a.get("evidence", "")}
+        for a in (review.get("acceptance") or []) if isinstance(a, dict)
+    ]
+    t["last_review"] = {
+        "verdict": review["verdict"],
+        "head": review["head"],
+        "by": reviewer_cli,
+        "file": path.relative_to(core.ROOT).as_posix(),
+        "counts": counts,
+        "summary": review.get("summary", ""),
+        "acceptance": acc_summary,
+    }
     if review["verdict"] == "request_changes":
         t["status"] = "in_progress"
         t["attempts"] = t.get("attempts", 0) + 1

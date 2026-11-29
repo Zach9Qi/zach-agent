@@ -133,14 +133,60 @@ def review_run(tid: str, cli: str) -> str:
     return review["verdict"]
 
 
+def format_review_summary(t: dict) -> str:
+    lr = t.get("last_review") or {}
+    if not lr:
+        return "- 无审查记录"
+    reviewer = lr.get("by") or lr.get("reviewer_cli") or "未知"
+    verdict = lr.get("verdict") or "未知"
+    counts = lr.get("counts") or {}
+    acc_items = lr.get("acceptance")
+    summary = lr.get("summary", "")
+    if acc_items is None and lr.get("file"):
+        raw = core.read_json(core.ROOT / lr["file"], {}) or {}
+        acc_items = raw.get("acceptance")
+        if not summary:
+            summary = raw.get("summary", "")
+    lines = [
+        f"- 审查者（reviewer）：{reviewer}",
+        f"- 审查结论（verdict）：{verdict}",
+        f"- 问题统计（counts）：blocker {counts.get('blocker', 0)} / major {counts.get('major', 0)} / minor {counts.get('minor', 0)}",
+    ]
+    if summary:
+        lines.append(f"- 结论说明：{summary}")
+    desc_map = {a["id"]: a.get("desc", "") for a in (t.get("acceptance") or []) if isinstance(a, dict) and a.get("id")}
+    if acc_items:
+        lines.append("- 验收核对：")
+        for item in acc_items:
+            aid = item.get("id", "?")
+            averdict = item.get("verdict", "?")
+            evidence = item.get("evidence", "")
+            desc = desc_map.get(aid, "")
+            label = f"{aid} [{averdict}] {desc}".rstrip()
+            lines.append(f"  - {label}：{evidence}" if evidence else f"  - {label}")
+    else:
+        lines.append("- 验收核对：无记录")
+    return "\n".join(lines)
+
+
+def render_pr_body(t: dict) -> str:
+    return _render("pr-body.md", {
+        "TASK": t["id"],
+        "TITLE": t["title"],
+        "SPEC": t["spec"],
+        "REVIEW_SUMMARY": format_review_summary(t),
+    })
+
+
 def _open_pr(t: dict) -> None:
     br = core.branch()
     if br in ("main", "master") or not shutil.which("gh") or core.git("remote", "get-url", "origin").returncode:
         tasks.inbox(f"{t['id']} 已完成，但没有开 PR（分支 {br}，或缺少 gh / origin）。")
         return
+    tasks.commit_state(t["id"])
+    LOOP_DIR.mkdir(parents=True, exist_ok=True)
     body = LOOP_DIR / f"pr-{t['id']}.md"
-    body.write_text(_render("pr-body.md", {"TASK": t["id"], "TITLE": t["title"], "SPEC": t["spec"],
-                                           "REVIEW": (t.get("last_review") or {}).get("file", "")}), encoding="utf-8")
+    body.write_text(render_pr_body(t), encoding="utf-8")
     core.git("push", "-u", "origin", "HEAD")
     r = subprocess.run(["gh", "pr", "create", "--title", f"{t['id']} {t['title']}", "--body-file", str(body)],
                        cwd=core.ROOT, capture_output=True, text=True, encoding="utf-8", errors="replace")

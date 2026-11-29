@@ -21,11 +21,17 @@ INTERPRETER_HEREDOC = re.compile(r"\b(sh|bash|zsh|python\d*|node|pwsh|powershell
 
 
 def evaluate(*, command: str | None = None, path: str | None = None,
-             policy: dict | None = None, env=None) -> tuple[str, str]:
+             read_path: str | None = None, policy: dict | None = None, env=None) -> tuple[str, str]:
     """返回 ("allow"|"deny", 原因)。"""
     policy = policy or core.load_policy()
     env = os.environ if env is None else env
     unlocked = env.get(policy["unlock_env"]) == "1"
+
+    if read_path:
+        r = core.rel(read_path)
+        target = r if r is not None else str(read_path).strip().strip('"').strip("'").replace("\\", "/")
+        if core.match_any(target, policy["secrets"]):
+            return "deny", f"{r or read_path} 是密钥类文件，禁止读取。"
 
     if path:
         r = core.rel(path)

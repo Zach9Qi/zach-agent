@@ -42,7 +42,7 @@
   ],
 
   "command_rules": [
-    {"id": "no-verify", "pattern": "--no-verify|\\bcore\\.hooksPath\\b|\\bHUSKY=0\\b", "message": "禁止绕过 git 钩子。门禁失败就修复问题本身。"},
+    {"id": "no-verify", "pattern": "--no-verify|\\bcore\\.hooksPath(?:\\s*=|[ \\t]+(?![|;&])\\S)|--unset(?:-all)?\\s+core\\.hooksPath\\b|\\bHUSKY=0\\b", "message": "禁止绕过 git 钩子。门禁失败就修复问题本身。"},
     {"id": "force-push", "pattern": "git\\s+push\\b[^\\n]*(\\s--force(-with-lease)?\\b|\\s-f\\b|\\s\\+\\S)", "message": "禁止强推。"},
     {"id": "push-main", "pattern": "git\\s+push\\b[^\\n]*[\\s:/](main|master)\\b", "message": "禁止直接推送 main，所有改动走 PR。"},
     {"id": "discard", "pattern": "git\\s+(reset\\s+--hard|clean\\s+-[a-zA-Z]*f|checkout\\s+--\\s+\\.|restore\\s+(--\\S+\\s+)*\\.(\\s|$)|stash\\s+(drop|clear))", "message": "禁止批量丢弃改动。逐个文件处理，或用 git stash 暂存。"},

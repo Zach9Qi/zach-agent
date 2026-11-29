@@ -151,6 +151,9 @@ def cmd_review(args) -> int:
 
 def cmd_githook(args) -> int:
     if args.hook == "pre-commit":
+        staged = [p for p in core.git("diff", "--cached", "--name-only").stdout.splitlines() if p]
+        if staged and all(p.startswith(core.STATE_PREFIX) for p in staged):
+            return 0
         return 0 if gates.run("fast") else 1
     if args.hook == "commit-msg":
         errs = checks.check_commit_msg(Path(args.file).read_text(encoding="utf-8"))

@@ -18,20 +18,24 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "bin"))
 from lib import checks, core, guard, tasks  # noqa: E402
 
 WRITE_TOOLS = {"Edit", "Write", "MultiEdit", "NotebookEdit",
-               "write_to_file", "replace_file_content", "multi_replace_file_content"}
+               "write_to_file", "replace_file_content", "multi_replace_file_content",
+               "write_file", "edit_file"}
+READ_TOOLS = {"Read", "read_file"}
 CMD_TOOLS = {"Bash", "PowerShell", "run_command"}
 BLOCKS = core.STATE / ".stop-blocks.json"
 
 
-def tool_call(cli: str, p: dict) -> tuple[str, str | None, str | None]:
+def tool_call(cli: str, p: dict) -> tuple[str, str | None, str | None, str | None]:
     if cli == "claude":
         name, args = p.get("tool_name", ""), p.get("tool_input") or {}
     else:
         tc = p.get("toolCall") or {}
         name, args = tc.get("name", ""), tc.get("args") or {}
     command = (args.get("command") or args.get("CommandLine")) if name in CMD_TOOLS else None
-    path = (args.get("file_path") or args.get("notebook_path") or args.get("TargetFile")) if name in WRITE_TOOLS else None
-    return name, command, path
+    raw_path = args.get("file_path") or args.get("notebook_path") or args.get("TargetFile") or args.get("Path")
+    path = raw_path if name in WRITE_TOOLS else None
+    read_path = raw_path if name in READ_TOOLS else None
+    return name, command, path, read_path
 
 
 def emit(obj) -> None:
@@ -40,10 +44,10 @@ def emit(obj) -> None:
 
 
 def on_pre_tool(cli: str, p: dict, policy: dict):
-    _, command, path = tool_call(cli, p)
-    decision, reason = guard.evaluate(command=command, path=path, policy=policy)
+    _, command, path, read_path = tool_call(cli, p)
+    decision, reason = guard.evaluate(command=command, path=path, read_path=read_path, policy=policy)
     if decision == "deny":
-        core.log_event("deny", cli=cli, reason=reason[:120], command=(command or "")[:120], path=path)
+        core.log_event("deny", cli=cli, reason=reason[:120], command=(command or "")[:120], path=path or read_path)
         if cli == "claude":
             return {"hookSpecificOutput": {"hookEventName": "PreToolUse",
                                            "permissionDecision": "deny", "permissionDecisionReason": reason}}
@@ -52,7 +56,7 @@ def on_pre_tool(cli: str, p: dict, policy: dict):
 
 
 def on_post_tool(cli: str, p: dict, policy: dict):
-    _, _, path = tool_call(cli, p)
+    _, _, path, _ = tool_call(cli, p)
     if cli != "claude" or not path:
         return None if cli == "claude" else {}
     r = core.rel(path)
