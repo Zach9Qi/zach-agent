@@ -1,0 +1,60 @@
+{
+  "version": 1,
+  "tasks": [
+    {
+      "id": "T-001",
+      "title": "搭建 Tauri 2 + React + TypeScript 工程骨架并接入全部门禁",
+      "status": "todo",
+      "priority": 1,
+      "risk": "medium",
+      "spec": "docs/specs/T-001-scaffold.md",
+      "depends_on": [],
+      "human_gate": false,
+      "acceptance": [
+        {"id": "A1", "desc": "pnpm lint / typecheck / test 三个脚本存在且通过", "check": "pnpm -s lint && pnpm -s typecheck && pnpm -s test"},
+        {"id": "A2", "desc": "Rust 端 fmt、clippy(-D warnings)、test 通过", "check": "cargo fmt --manifest-path src-tauri/Cargo.toml --check && cargo clippy --manifest-path src-tauri/Cargo.toml --all-targets -- -D warnings && cargo test --manifest-path src-tauri/Cargo.toml"},
+        {"id": "A3", "desc": "技术栈决策记录为 ADR-0002", "check": "{py} -c \"import pathlib,sys; sys.exit(0 if list(pathlib.Path('docs/architecture/adr').glob('0002-*.md')) else 1)\""},
+        {"id": "A4", "desc": "至少一个前端单测和一个 Rust 单测覆盖真实行为（不是 1+1）", "check": null}
+      ],
+      "attempts": 0,
+      "human_approved": false,
+      "last_review": null,
+      "author_cli": null
+    },
+    {
+      "id": "T-002",
+      "title": "把架构分层规则做成机械检查",
+      "status": "todo",
+      "priority": 2,
+      "risk": "low",
+      "spec": "docs/specs/T-002-layering-lint.md",
+      "depends_on": ["T-001"],
+      "human_gate": false,
+      "acceptance": [
+        {"id": "A1", "desc": "pnpm lint 能拦截违反分层的 import，并在报错里写明修复方法", "check": "pnpm -s lint"},
+        {"id": "A2", "desc": "有一个结构测试故意构造违规样例并断言被拦截", "check": "pnpm -s test"}
+      ],
+      "attempts": 0,
+      "human_approved": false,
+      "last_review": null,
+      "author_cli": null
+    },
+    {
+      "id": "T-003",
+      "title": "端到端冒烟测试：启动应用并截图",
+      "status": "todo",
+      "priority": 3,
+      "risk": "low",
+      "spec": "docs/specs/T-003-e2e-smoke.md",
+      "depends_on": ["T-001"],
+      "human_gate": false,
+      "acceptance": [
+        {"id": "A1", "desc": "pnpm test:e2e 启动前端并完成一条用户路径，失败时保存截图", "check": "pnpm -s test:e2e"}
+      ],
+      "attempts": 0,
+      "human_approved": false,
+      "last_review": null,
+      "author_cli": null
+    }
+  ]
+}

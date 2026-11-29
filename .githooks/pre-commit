@@ -1,0 +1,4 @@
+#!/bin/sh
+# harness 管理的 git 钩子。安装：python harness/bin/hx.py setup
+PY=python; command -v python >/dev/null 2>&1 || PY=python3
+exec "$PY" harness/bin/hx.py githook pre-commit "$@"

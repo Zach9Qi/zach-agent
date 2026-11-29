@@ -1,0 +1,77 @@
+name: ci
+
+on:
+  pull_request:
+    types: [opened, synchronize, reopened, labeled, unlabeled]
+  push:
+    branches: [main]
+
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  verify:
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, windows-latest]
+    runs-on: ${{ matrix.os }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.13"
+
+      - name: 检测工程类型
+        id: detect
+        shell: bash
+        run: |
+          echo "node=$([ -f package.json ] && echo true || echo false)" >> "$GITHUB_OUTPUT"
+          echo "rust=$([ -f src-tauri/Cargo.toml ] && echo true || echo false)" >> "$GITHUB_OUTPUT"
+
+      - if: steps.detect.outputs.node == 'true'
+        uses: pnpm/action-setup@v4
+
+      - if: steps.detect.outputs.node == 'true'
+        uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: pnpm
+
+      - if: steps.detect.outputs.node == 'true'
+        run: pnpm install --frozen-lockfile
+
+      - if: steps.detect.outputs.rust == 'true' && runner.os == 'Linux'
+        name: 安装 Tauri 的 Linux 依赖
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y libwebkit2gtk-4.1-dev libappindicator3-dev librsvg2-dev patchelf
+
+      - if: steps.detect.outputs.rust == 'true'
+        uses: dtolnay/rust-toolchain@stable
+        with:
+          components: rustfmt, clippy
+
+      - if: steps.detect.outputs.rust == 'true'
+        uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: src-tauri
+
+      - name: 全部门禁
+        run: python harness/bin/hx.py verify --full --ci
+
+      - name: 提交信息
+        if: github.event_name == 'pull_request'
+        env:
+          HX_BASE: origin/${{ github.base_ref }}
+        run: python harness/bin/hx.py check commits
+
+      - name: 受保护路径与高风险任务的人类标签
+        if: github.event_name == 'pull_request'
+        env:
+          HX_BASE: origin/${{ github.base_ref }}
+        run: python harness/bin/hx.py ci-gate

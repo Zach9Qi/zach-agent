@@ -1,0 +1,38 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "title": "harness 审查结果",
+  "type": "object",
+  "required": ["verdict", "summary", "findings", "acceptance", "checked"],
+  "properties": {
+    "verdict": {"enum": ["approve", "request_changes"]},
+    "summary": {"type": "string", "description": "两三句话：改动做了什么、主要风险在哪"},
+    "findings": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "required": ["severity", "file", "line", "summary", "failure_scenario"],
+        "properties": {
+          "severity": {"enum": ["blocker", "major", "minor"]},
+          "file": {"type": "string"},
+          "line": {"type": "integer"},
+          "summary": {"type": "string"},
+          "failure_scenario": {"type": "string", "description": "具体输入/状态 -> 错误结果"},
+          "suggestion": {"type": "string"}
+        }
+      }
+    },
+    "acceptance": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "required": ["id", "verdict", "evidence"],
+        "properties": {
+          "id": {"type": "string"},
+          "verdict": {"enum": ["met", "unmet", "unverifiable"]},
+          "evidence": {"type": "string", "description": "测试名、命令输出或 文件:行号"}
+        }
+      }
+    },
+    "checked": {"type": "array", "items": {"type": "string"}, "description": "你尝试过的破坏方式及结果"}
+  }
+}

@@ -1,0 +1,13 @@
+---
+status: active
+updated: 2026-11-29
+---
+
+# 执行计划
+
+- active/：进行中的跨任务计划，同时最多 3 个（`hx check docs` 会检查）。模板在 harness/templates/exec-plan.md。
+- completed/：完成的计划，保留决策日志供以后查。
+- [tech-debt.md](tech-debt.md)：已知技术债，gardener 定期整理，planner 择机排成任务。
+- [harness-backlog.md](harness-backlog.md)：代理对 harness 的改进建议。harness 受保护，只能由人类在 harness 模式下实施。
+
+当前进行中的计划：无。

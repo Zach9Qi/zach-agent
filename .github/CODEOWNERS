@@ -1,0 +1,11 @@
+# harness 的规则层只能由人类批准改动。
+# 把下面每行开头的 # 去掉，并把 OWNER 换成你的 GitHub 用户名（前面加 @），
+# 然后在分支保护里开启“Require review from Code Owners”。
+#
+# /harness/            OWNER
+# /.claude/            OWNER
+# /.agents/            OWNER
+# /.githooks/          OWNER
+# /.github/            OWNER
+# /AGENTS.md           OWNER
+# /CLAUDE.md           OWNER

@@ -1,0 +1,24 @@
+---
+status: active
+updated: 2026-11-29
+---
+
+# 文档索引
+
+docs/ 是项目的系统记录：没写进这里的决定等于没做过。入口地图见仓库根目录的 AGENTS.md。
+
+| 目录 | 内容 | 主要维护者 |
+|---|---|---|
+| [product/](product/README.md) | 产品愿景、需求、优先级 | 人类 |
+| [architecture/](architecture/overview.md) | 架构总览与 [ADR](architecture/adr/README.md) | planner、实现者 |
+| [specs/](specs/README.md) | 每个任务的规格与验收项 | planner |
+| [exec-plans/](exec-plans/README.md) | 跨任务计划、技术债、harness 改进清单 | planner、gardener |
+| [quality/](quality/review-rubric.md) | [审查标准](quality/review-rubric.md)、[写作规范](quality/anti-slop.md)、[质量评分](quality/scorecard.md) | reviewer、gardener |
+| [runbooks/](runbooks/README.md) | 人类指南、多代理分工、无人值守循环、发布 | 人类 + gardener |
+| [research/](research/2026-11-harness-research.md) | 外部调研摘要 | 按需 |
+
+## 规则
+- 每个文档开头要有 frontmatter（status: draft/active/accepted/done/deprecated，updated: YYYY-MM-DD）。
+- 每个文档都要被某个 README 或索引链接，否则 `hx check docs` 会报孤立文档。
+- 单个文档不超过 300 行，执行计划不超过 200 行。超了就拆分，不要删掉信息。
+- 写事实、位置、数字。规范见 [anti-slop](quality/anti-slop.md)。

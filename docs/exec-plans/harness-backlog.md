@@ -1,0 +1,15 @@
+---
+status: active
+updated: 2026-11-29
+---
+
+# harness 改进清单
+
+代理对 harness（门禁、钩子、模板、子代理 prompt）的改进建议写在这里。harness 受保护，由人类开启 harness 模式（`HX_UNLOCK_HARNESS=1`）后实施，或由人类在 PR 上加 `harness-approved` 标签。
+
+每条写清：现象（附 events.log 或进度日志里的证据）、出现次数、建议的机械化方案。同一问题出现两次以上才值得改 harness。
+
+| 编号 | 现象 | 证据 | 建议 | 状态 |
+|---|---|---|---|---|
+| H-001 | 命令守卫把 heredoc 正文当成命令检查：正文里同时出现 `harness/` 和 `install` 等词时误报 | 2026-11-29 搭建 harness 时写 docs 被拦 | 分析前剥离 heredoc 正文，只检查重定向目标 | 已修复（2026-11-29 安装） |
+| H-002 | `no-verify` 规则把只读的 `git config core.hooksPath`（查看当前值）也拦了 | 2026-11-29 安装后核对钩子路径时被拦 | 只拦带值的写法：`core\.hooksPath\s+\S` 与 `--unset core.hooksPath`；补一条自测 | 待处理 |

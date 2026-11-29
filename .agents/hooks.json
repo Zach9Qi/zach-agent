@@ -1,0 +1,20 @@
+{
+  "hx-guard": {
+    "PreToolUse": [
+      {
+        "matcher": "run_command|write_to_file|replace_file_content|multi_replace_file_content",
+        "hooks": [{"type": "command", "command": "python ../harness/hooks/hook.py --cli agy --event pre_tool", "timeout": 15}]
+      }
+    ]
+  },
+  "hx-session": {
+    "SessionStart": [
+      {"type": "command", "command": "python ../harness/hooks/hook.py --cli agy --event session_start", "timeout": 30}
+    ]
+  },
+  "hx-stop-gate": {
+    "Stop": [
+      {"type": "command", "command": "python ../harness/hooks/hook.py --cli agy --event stop", "timeout": 60}
+    ]
+  }
+}

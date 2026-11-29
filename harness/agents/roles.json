@@ -1,0 +1,27 @@
+{
+  "planner": {
+    "description": "规划者：把人类的高层意图拆成 spec、任务（tasks.json）和执行计划。新功能立项、需求变更、任务过大需要拆分时使用。不写产品代码。",
+    "claude": {"tools": "Read, Grep, Glob, Write, Edit, Bash, WebSearch, WebFetch", "model": "opus"},
+    "agy": {"tools": ["view_file", "grep_search", "find_by_name", "list_dir", "write_to_file", "replace_file_content", "run_command", "search_web", "read_url_content"], "model": "pro"}
+  },
+  "explorer": {
+    "description": "只读检索员：需要大范围搜索或读很多文件才能回答的问题交给它，它只返回结论和 文件:行号，保护主上下文。",
+    "claude": {"tools": "Read, Grep, Glob", "model": "haiku"},
+    "agy": {"tools": ["view_file", "grep_search", "find_by_name", "list_dir"], "model": "flash"}
+  },
+  "reviewer": {
+    "description": "独立审查员：任务 submit 之后审查 diff 是否满足 spec 与验收项，寻找可复现的正确性缺陷。只读，不改代码，只输出 JSON。",
+    "claude": {"tools": "Read, Grep, Glob, Bash", "model": "opus"},
+    "agy": {"tools": ["view_file", "grep_search", "find_by_name", "list_dir", "run_command"], "model": "pro"}
+  },
+  "evaluator": {
+    "description": "验收测试员：真正运行应用或端到端测试，逐条核对验收项并留下证据（命令输出、截图路径）。UI 或跨前后端的功能完成后使用。",
+    "claude": {"tools": "Read, Grep, Glob, Bash", "model": "sonnet"},
+    "agy": {"tools": ["view_file", "grep_search", "find_by_name", "list_dir", "run_command"], "model": "flash"}
+  },
+  "gardener": {
+    "description": "文档园丁：定期核对文档与代码是否一致，清理过期计划，把反复出现的问题整理成 harness 改进建议。每周或每个里程碑结束时使用。",
+    "claude": {"tools": "Read, Grep, Glob, Edit, Write, Bash", "model": "sonnet"},
+    "agy": {"tools": ["view_file", "grep_search", "find_by_name", "list_dir", "write_to_file", "replace_file_content", "run_command"], "model": "flash"}
+  }
+}
