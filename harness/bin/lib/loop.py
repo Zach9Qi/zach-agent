@@ -89,7 +89,8 @@ def build_pack(tid: str) -> str:
     spec = core.ROOT / t["spec"]
     spec_text = spec.read_text(encoding="utf-8") if spec.exists() else "(spec 文件缺失：这本身就是 blocker)"
     rc = core.read_receipt() or {}
-    excludes = [":(exclude)pnpm-lock.yaml", ":(exclude)Cargo.lock", ":(exclude)harness/state"]
+    excludes = [":(exclude)pnpm-lock.yaml", ":(exclude)bun.lock", ":(exclude)bun.lockb",
+                ":(exclude)Cargo.lock", ":(exclude)harness/state"]
     diff = core.git("diff", "--no-color", base, "HEAD", "--", ".", *excludes).stdout
     limit = policy["review"]["max_diff_chars"]
     truncated = len(diff) > limit

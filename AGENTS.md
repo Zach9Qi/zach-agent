@@ -3,7 +3,7 @@
 这是 AI 代理的入口文件，Claude Code 和 Antigravity 都会读。这里只写读代码看不出来的东西，细节去 docs/ 按需查。本文件受保护，改动需要人类开启 harness 模式。
 
 ## 项目
-基于 Tauri 2 的桌面 AI agent 应用。前端 TypeScript + React（Vite + pnpm），后端 Rust（src-tauri/）。
+基于 Tauri 2 的桌面 AI agent 应用。前端 TypeScript + React（Vite + Bun），后端 Rust（根 Cargo Workspace：微内核 crates/agent-core/ 与桌面壳 src-tauri/）。
 **项目语言是中文**：文档、代码注释、提交信息、PR 描述、日志与审查意见都用中文。标识符、文件名用英文。
 
 `hx` 指 `python harness/bin/hx.py`，所有状态操作都通过它完成。
@@ -65,5 +65,5 @@ hx verify --fast            # 改动过程中
 hx verify --full            # 提交前后
 hx log --task T-xxx --did "..." --evidence "`命令` 结果" --next "..."
 hx inbox                    # 给人类的待办
-pnpm dev | pnpm tauri dev   # 工程骨架完成后可用（T-001）
+bun run dev | bun run tauri dev   # 工程骨架完成后可用（T-001）
 ```

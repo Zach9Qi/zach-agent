@@ -31,19 +31,19 @@ jobs:
         shell: bash
         run: |
           echo "node=$([ -f package.json ] && echo true || echo false)" >> "$GITHUB_OUTPUT"
-          echo "rust=$([ -f src-tauri/Cargo.toml ] && echo true || echo false)" >> "$GITHUB_OUTPUT"
+          echo "rust=$([ -f Cargo.toml ] && echo true || echo false)" >> "$GITHUB_OUTPUT"
 
       - if: steps.detect.outputs.node == 'true'
-        uses: pnpm/action-setup@v4
+        uses: oven-sh/setup-bun@v2
 
+      # 保留 Node：bun run 执行 vite、vitest、playwright 等 #!/usr/bin/env node 脚本时仍调用 node
       - if: steps.detect.outputs.node == 'true'
         uses: actions/setup-node@v4
         with:
           node-version: 22
-          cache: pnpm
 
       - if: steps.detect.outputs.node == 'true'
-        run: pnpm install --frozen-lockfile
+        run: bun install --frozen-lockfile
 
       - if: steps.detect.outputs.rust == 'true' && runner.os == 'Linux'
         name: 安装 Tauri 的 Linux 依赖
@@ -59,7 +59,8 @@ jobs:
       - if: steps.detect.outputs.rust == 'true'
         uses: Swatinem/rust-cache@v2
         with:
-          workspaces: src-tauri
+          # 根 Cargo Workspace（crates/agent-core 与 src-tauri）共用根目录 target/
+          workspaces: ". -> target"
 
       - name: 全部门禁
         run: python harness/bin/hx.py verify --full --ci

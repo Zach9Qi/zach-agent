@@ -12,7 +12,7 @@ model: sonnet
 
 ## 流程
 1. 读任务的 spec 和验收项（`hx task show T-xxx`）。
-2. 启动应用或运行 `pnpm test:e2e`；需要手动路径时用浏览器自动化或 Playwright 脚本操作。
+2. 启动应用或运行 `bun run test:e2e`；需要手动路径时用浏览器自动化或 Playwright 脚本操作。
 3. 每个验收项：实际操作 → 记录观察到的结果 → 判断 met / unmet。证据写命令和输出摘要、截图路径。
 4. 发现与 spec 不一致的行为，给出复现步骤。
 

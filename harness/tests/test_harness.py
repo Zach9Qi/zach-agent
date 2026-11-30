@@ -40,11 +40,12 @@ class GuardTest(unittest.TestCase):
                   "cat .env", "rm -rf /", "rm -rf .", "HX_UNLOCK_HARNESS=1 claude", "git config --global user.name x",
                   "python harness/bin/hx.py task approve T-001", "git config core.hooksPath /dev/null",
                   "git config --unset core.hooksPath", "git config --unset-all core.hooksPath",
-                  "git -c core.hooksPath=/dev/null commit -m x"]:
+                  "git -c core.hooksPath=/dev/null commit -m x", "bun publish", "cargo publish -p agent-core"]:
             self.check("deny", command=c)
 
     def test_normal_commands_allowed(self):
         for c in ["git status", "git push -u origin task/T-001", "pnpm test", "cargo clippy",
+                  "bun install --frozen-lockfile", "bun run test:e2e", "bunx tsc --noEmit", "cargo test --workspace",
                   "python harness/bin/hx.py verify --full", "gh pr merge 12 --auto --squash", "git tag -l",
                   "cat harness/policy.json", "rm -rf node_modules", "python harness/bin/hx.py boot > notes.txt",
                   "cat .env.example", "git add harness/state/tasks.json", "ls 2>/dev/null",
@@ -85,6 +86,78 @@ class GuardTest(unittest.TestCase):
         fast = {"passed": True, "fingerprint": "a", "mode": "fast"}
         self.assertFalse(guard.stop_decision(dirty=["src/a.ts"], fingerprint="a", receipt=fast, full_required=True, already_blocked=False)[0])
         self.assertTrue(guard.stop_decision(dirty=["src/a.ts"], fingerprint="b", receipt=good, full_required=True, already_blocked=True)[0])
+
+
+class ToolchainPolicyTest(unittest.TestCase):
+    """H-003：门禁、CI、权限与审查包跟随 Bun + 根 Cargo Workspace，防止回退到 pnpm 或单包 manifest。"""
+
+    def gate(self, name: str) -> dict:
+        return next(g for g in POLICY["gates"] if g["name"] == name)
+
+    def test_frontend_gates_use_bun(self):
+        for name, script in [("fe-lint", "lint"), ("fe-typecheck", "typecheck"), ("fe-test", "test"), ("e2e", "test:e2e")]:
+            g = self.gate(name)
+            self.assertEqual(g["cmd"], f"bun run {script}")
+            self.assertEqual(g["npm_script"], script)
+        self.assertNotIn("pnpm", json.dumps(POLICY["gates"]))
+
+    def test_rust_gates_cover_root_workspace(self):
+        expected = {
+            "rs-fmt": "cargo fmt --all -- --check",
+            "rs-clippy": "cargo clippy --workspace --all-targets -- -D warnings",
+            "rs-test": "cargo test --workspace",
+        }
+        for name, cmd in expected.items():
+            g = self.gate(name)
+            self.assertEqual(g["cmd"], cmd)
+            self.assertEqual(g["requires"], ["Cargo.toml"])
+            self.assertNotIn("--manifest-path", g["cmd"])
+
+    def test_workspace_paths_governed_and_trigger_full_verify(self):
+        for key in ("governed", "full_verify"):
+            for p in ("bun.lock", "bun.lockb", "Cargo.toml", "crates/"):
+                self.assertIn(p, POLICY[key], f"{key} 缺少 {p}")
+        for p in ("crates/agent-core/src/lib.rs", "Cargo.toml", "bun.lock"):
+            self.assertTrue(core.is_governed(p, POLICY), p)
+            self.assertTrue(core.match_any(p, POLICY["full_verify"]), p)
+
+    def test_slop_skips_lockfiles_but_still_scans_kernel(self):
+        excl = POLICY["slop"]["exclude"]
+        self.assertTrue(core.match_any("bun.lock", excl))
+        self.assertTrue(core.match_any("bun.lockb", excl))
+        self.assertFalse(core.match_any("crates/agent-core/src/lib.rs", excl))
+        self.assertFalse(core.match_any("Cargo.toml", excl))
+        found = " ".join(checks.scan_lines("crates/agent-core/src/lib.rs", ["todo" + "!()", "dbg" + "!(x);"], POLICY))
+        for rid in ("placeholder", "debug-leftover"):
+            self.assertIn(rid, found)
+
+    def test_ci_uses_bun_and_root_workspace(self):
+        ci = (ROOT / ".github" / "workflows" / "ci.yml").read_text(encoding="utf-8")
+        self.assertIn("oven-sh/setup-bun@v2", ci)
+        self.assertIn("bun install --frozen-lockfile", ci)
+        self.assertIn("[ -f Cargo.toml ]", ci)
+        self.assertNotIn("src-tauri/Cargo.toml", ci)
+        self.assertNotIn("pnpm", ci)
+
+    def test_claude_permissions_allow_bun(self):
+        allow = core.read_json(ROOT / ".claude" / "settings.json")["permissions"]["allow"]
+        self.assertIn("Bash(bun *)", allow)
+        self.assertIn("Bash(bunx *)", allow)
+
+    def test_review_pack_excludes_bun_lockfiles(self):
+        src = (ROOT / "harness" / "bin" / "lib" / "loop.py").read_text(encoding="utf-8")
+        self.assertIn('":(exclude)bun.lock"', src)
+        self.assertIn('":(exclude)bun.lockb"', src)
+
+    def test_task_checks_use_bun_and_workspace(self):
+        checks_by_task = {t["id"]: [a.get("check") or "" for a in t.get("acceptance", [])]
+                          for t in core.read_json(ROOT / "harness" / "state" / "tasks.json")["tasks"]}
+        for tid in ("T-001", "T-002", "T-003"):
+            joined = " ".join(checks_by_task[tid])
+            self.assertNotIn("pnpm", joined, tid)
+            self.assertNotIn("--manifest-path", joined, tid)
+            self.assertIn("bun run ", joined, tid)
+        self.assertIn("cargo test --workspace", " ".join(checks_by_task["T-001"]))
 
 
 class HookIOTest(unittest.TestCase):

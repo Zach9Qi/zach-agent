@@ -7,7 +7,7 @@
       "Bash(git status *)", "Bash(git diff *)", "Bash(git log *)", "Bash(git show *)",
       "Bash(git add *)", "Bash(git commit *)", "Bash(git switch *)", "Bash(git checkout -b *)",
       "Bash(git push -u origin task/*)", "Bash(git stash *)",
-      "Bash(pnpm *)", "Bash(cargo *)", "Bash(rustup show *)",
+      "Bash(bun *)", "Bash(bunx *)", "Bash(pnpm *)", "Bash(cargo *)", "Bash(rustup show *)",
       "Bash(gh pr create *)", "Bash(gh pr view *)", "Bash(gh pr checks *)", "Bash(gh pr merge --auto *)"
     ],
     "deny": [

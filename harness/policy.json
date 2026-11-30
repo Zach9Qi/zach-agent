@@ -3,8 +3,8 @@
   "unlock_env": "HX_UNLOCK_HARNESS",
   "agy_pass_decision": "allow",
 
-  "governed": ["src/", "src-tauri/", "e2e/", "tests/", "harness/", "docs/", ".claude/", ".agents/", ".githooks/", ".github/", "AGENTS.md", "CLAUDE.md", "package.json", "pnpm-lock.yaml", "*.config.ts", "*.config.js", "tsconfig*.json"],
-  "full_verify": ["src/", "src-tauri/", "e2e/", "tests/", "harness/bin/", "harness/hooks/", "harness/policy.json", "package.json", "pnpm-lock.yaml"],
+  "governed": ["src/", "src-tauri/", "e2e/", "tests/", "harness/", "docs/", ".claude/", ".agents/", ".githooks/", ".github/", "AGENTS.md", "CLAUDE.md", "package.json", "pnpm-lock.yaml", "bun.lock", "bun.lockb", "Cargo.toml", "crates/", "*.config.ts", "*.config.js", "tsconfig*.json"],
+  "full_verify": ["src/", "src-tauri/", "e2e/", "tests/", "harness/bin/", "harness/hooks/", "harness/policy.json", "package.json", "pnpm-lock.yaml", "bun.lock", "bun.lockb", "Cargo.toml", "crates/"],
   "protected": ["harness/", ".claude/", ".agents/", ".githooks/", ".github/", "AGENTS.md", "CLAUDE.md"],
   "machine_state": ["harness/state/"],
   "secrets": [".env", ".env.*", "secrets/", "*.pem", "*.key", "*.p12", "*.pfx"],
@@ -32,13 +32,13 @@
     {"name": "docs", "cmd": "{py} harness/bin/hx.py check docs", "modes": ["fast", "full"]},
     {"name": "slop", "cmd": "{py} harness/bin/hx.py check slop", "modes": ["fast", "full"]},
     {"name": "tests-integrity", "cmd": "{py} harness/bin/hx.py check tests", "modes": ["fast", "full"]},
-    {"name": "fe-lint", "cmd": "pnpm -s lint", "npm_script": "lint", "requires": ["package.json"], "modes": ["fast", "full"]},
-    {"name": "fe-typecheck", "cmd": "pnpm -s typecheck", "npm_script": "typecheck", "requires": ["package.json"], "modes": ["fast", "full"]},
-    {"name": "fe-test", "cmd": "pnpm -s test", "npm_script": "test", "requires": ["package.json"], "modes": ["full"]},
-    {"name": "rs-fmt", "cmd": "cargo fmt --manifest-path src-tauri/Cargo.toml --check", "requires": ["src-tauri/Cargo.toml"], "modes": ["fast", "full"]},
-    {"name": "rs-clippy", "cmd": "cargo clippy --manifest-path src-tauri/Cargo.toml --all-targets -- -D warnings", "requires": ["src-tauri/Cargo.toml"], "modes": ["full"], "timeout": 1800},
-    {"name": "rs-test", "cmd": "cargo test --manifest-path src-tauri/Cargo.toml", "requires": ["src-tauri/Cargo.toml"], "modes": ["full"], "timeout": 1800},
-    {"name": "e2e", "cmd": "pnpm -s test:e2e", "npm_script": "test:e2e", "optional": true, "requires": ["package.json"], "modes": ["full"], "timeout": 1800}
+    {"name": "fe-lint", "cmd": "bun run lint", "npm_script": "lint", "requires": ["package.json"], "modes": ["fast", "full"]},
+    {"name": "fe-typecheck", "cmd": "bun run typecheck", "npm_script": "typecheck", "requires": ["package.json"], "modes": ["fast", "full"]},
+    {"name": "fe-test", "cmd": "bun run test", "npm_script": "test", "requires": ["package.json"], "modes": ["full"]},
+    {"name": "rs-fmt", "cmd": "cargo fmt --all -- --check", "requires": ["Cargo.toml"], "modes": ["fast", "full"]},
+    {"name": "rs-clippy", "cmd": "cargo clippy --workspace --all-targets -- -D warnings", "requires": ["Cargo.toml"], "modes": ["full"], "timeout": 1800},
+    {"name": "rs-test", "cmd": "cargo test --workspace", "requires": ["Cargo.toml"], "modes": ["full"], "timeout": 1800},
+    {"name": "e2e", "cmd": "bun run test:e2e", "npm_script": "test:e2e", "optional": true, "requires": ["package.json"], "modes": ["full"], "timeout": 1800}
   ],
 
   "command_rules": [
@@ -49,7 +49,7 @@
     {"id": "history-rewrite", "pattern": "git\\s+(rebase\\s+-i|filter-branch|filter-repo|replace)\\b|git\\s+update-ref\\s+-d", "message": "禁止改写历史。"},
     {"id": "rm-root", "pattern": "\\brm\\s+-[a-zA-Z]*r[a-zA-Z]*\\s+(/|~|\\$HOME|\\.{1,2}/?|\\*)(\\s|$)|Remove-Item\\b[^\\n]*-Recurse[^\\n]*\\s(\\\\|/|~|\\.{1,2}|\\*)(\\s|$)", "message": "禁止递归删除根目录、家目录或整个当前目录。"},
     {"id": "pipe-shell", "pattern": "(curl|wget|iwr|irm|Invoke-WebRequest|Invoke-RestMethod)\\b[^|\\n]*\\|\\s*(sh|bash|zsh|pwsh|powershell|iex|python)\\b", "message": "禁止下载后直接执行。"},
-    {"id": "release", "pattern": "git\\s+tag\\b(?![^\\n]*(\\s-l\\b|--list))|gh\\s+release\\s+(create|upload|edit|delete)|\\b(cargo|npm|pnpm)\\s+publish\\b", "message": "发布由人类执行。准备好发布 PR 后，用 hx inbox 请求人类运行发布流程。"},
+    {"id": "release", "pattern": "git\\s+tag\\b(?![^\\n]*(\\s-l\\b|--list))|gh\\s+release\\s+(create|upload|edit|delete)|\\b(cargo|npm|pnpm|bun)\\s+publish\\b", "message": "发布由人类执行。准备好发布 PR 后，用 hx inbox 请求人类运行发布流程。"},
     {"id": "merge", "pattern": "gh\\s+pr\\s+merge\\b(?![^\\n]*--auto)", "message": "只允许 gh pr merge --auto（由 CI 必需检查放行）。"},
     {"id": "human-only", "pattern": "HX_UNLOCK_HARNESS|HX_HUMAN|hx(\\.py)?\\s+task\\s+approve", "message": "这是人类专用操作。"},
     {"id": "secrets", "pattern": "(cat|type|Get-Content|gc|less|more|head|tail|bat)\\s+[^\\n|;]*\\.env(?!\\.example)(\\.\\w+)?(['\"\\s]|$)", "message": "禁止读取密钥文件。"},
@@ -57,14 +57,14 @@
   ],
 
   "slop": {
-    "exclude": ["harness/policy.json", "harness/tests/*", "docs/quality/anti-slop.md", "docs/research/*", "pnpm-lock.yaml", "*.lock", "*.svg", "*.min.*"],
+    "exclude": ["harness/policy.json", "harness/tests/*", "docs/quality/anti-slop.md", "docs/research/*", "pnpm-lock.yaml", "bun.lock", "bun.lockb", "*.lock", "*.svg", "*.min.*"],
     "text_suffixes": [".md", ".ts", ".tsx", ".js", ".jsx", ".mjs", ".cjs", ".rs", ".py", ".toml", ".yml", ".yaml", ".css", ".html", ".json"],
     "rules": [
       {"id": "zh-cliche", "files": ["*"], "pattern": "值得注意的是|总而言之|综上所述|不难看出|众所周知|毋庸置疑|赋能|无缝|一站式|全方位|极致体验|助力|深度融合|保驾护航|强大的功能|让我们一起", "message": "空洞套话。删掉，或换成具体事实、数字、文件位置。"},
       {"id": "en-cliche", "files": ["*"], "pattern": "(?i:\\b(seamless(ly)?|leverag(e|es|ing)|delve|cutting-edge|game[- ]changer|it'?s worth noting|robust and scalable|in conclusion)\\b)", "message": "英文 AI 腔词汇。换成具体描述。"},
       {"id": "placeholder", "files": ["*.ts", "*.tsx", "*.js", "*.jsx", "*.rs", "*.py"], "pattern": "\\btodo!\\(|\\bunimplemented!\\(|//\\s*\\.\\.\\.|#\\s*\\.\\.\\.\\s*(existing|rest)|(?i:implement(ed)? later|not implemented yet)|稍后实现|此处省略|占位实现", "message": "占位或省略的实现。要么写完，要么删掉并在任务里说明。"},
       {"id": "todo-task", "files": ["*.ts", "*.tsx", "*.js", "*.jsx", "*.rs", "*.py", "*.css"], "pattern": "\\b(TODO|FIXME|XXX|HACK)\\b(?!\\(T-\\d+\\))", "message": "TODO 必须带任务号，如 TODO(T-012)，且该任务要存在于 tasks.json。"},
-      {"id": "debug-leftover", "files": ["src/*", "src-tauri/src/*"], "pattern": "\\bconsole\\.log\\(|\\bdbg!\\(|\\bdebugger;", "message": "调试残留。改用项目日志模块。"},
+      {"id": "debug-leftover", "files": ["src/*", "src-tauri/src/*", "crates/*"], "pattern": "\\bconsole\\.log\\(|\\bdbg!\\(|\\bdebugger;", "message": "调试残留。改用项目日志模块。"},
       {"id": "type-escape", "files": ["*.ts", "*.tsx"], "pattern": "@ts-ignore|@ts-nocheck|:\\s*any\\b|\\bas\\s+any\\b|<any>", "message": "禁止用 any 或 @ts-ignore 绕过类型检查。确实需要时用 @ts-expect-error 并写明原因。"},
       {"id": "lint-escape", "files": ["*.ts", "*.tsx", "*.js", "*.jsx"], "pattern": "eslint-disable(?![^\\n]*--\\s*\\S)", "message": "eslint-disable 必须写原因：// eslint-disable-next-line 规则名 -- 原因"},
       {"id": "emoji-in-code", "files": ["*.ts", "*.tsx", "*.js", "*.jsx", "*.rs", "*.py"], "pattern": "[\\U0001F300-\\U0001FAFF\\u2705\\u274C\\u2728\\u2B50]", "message": "代码和注释里不用 emoji。"}
