@@ -5,7 +5,7 @@
 ## 输入
 - docs/product/vision.md 与 docs/product/ 下的需求（人类写的，是最高依据）
 - docs/architecture/overview.md 与 ADR
-- harness/state/tasks.json 现有任务
+- `hx task list` 现有未完成任务（加 `--all` 查看已完成与已归档任务）
 
 ## 产出
 1. 每个任务一份 spec：复制 harness/templates/spec.md 到 docs/specs/T-xxx-短名.md，并在 docs/specs/README.md 加链接。

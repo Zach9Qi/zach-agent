@@ -1,6 +1,6 @@
 ---
 status: accepted
-updated: 2026-11-29
+updated: 2026-11-30
 ---
 
 # ADR-0001 AI 长期自主迭代的 harness 设计
@@ -35,8 +35,8 @@ updated: 2026-11-29
 - **AGENTS.md 不超过 120 行**，只放地图和读代码看不出的规则。OpenAI 的 harness engineering 实践里，大而全的 AGENTS.md 失败了：挤占任务上下文、很快过时、无法机械校验。CLAUDE.md 只 `@AGENTS.md` 再加几行 Claude 专属说明，两个 CLI 共用一份规则。
 - **渐进披露**：AGENTS.md → 各目录 README → 具体文档。Skills 只在需要时加载全文；子代理只拿到自己的 prompt。
 - **docs/ 是唯一的系统记录**：聊天里定下的事，不写进仓库就等于不存在。
-- **机械约束文档健康**（`hx check docs`，每次 verify 都跑）：行数预算、链接有效、无孤立文档（必须被某个索引链接）、frontmatter 带 status/updated、过期提醒、进行中的执行计划不超过 3 个。
-- **进度日志自动归档**：progress.md 只保留最近 20 条，旧的移到 archive/。启动简报只取最近 3 条，控制在约 60 行。
+- **机械约束文档健康**（`hx check docs`，每次 verify 都跑）：行数与字符数双预算、链接有效、无孤立文档（必须被某个索引链接）、frontmatter 带 status/updated、过期提醒、进行中的执行计划不超过 3 个。
+- **累积文件归档与巡检统计**：progress.md 只保留最近 20 条，inbox.md 自动归档超保留数的已处理条目；`hx task done` 自动把对应 spec 标为 `done`；`hx archive` 将已完成 spec、无未完成依赖的旧 `done` 任务、已修复的 `H-xxx` 条目与收件箱 `[x]` 条目归档至二级目录/分片；`hx stats` 按时间窗口聚合钩子拦截、失败门禁与审查问题。
 
 上下文预算的经验值：主会话保持在窗口的 40%–60% 以内（HumanLayer 的经验），到一半左右先 `hx log` 写交接再压缩，不要硬撑。
 

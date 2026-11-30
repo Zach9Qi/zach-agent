@@ -15,6 +15,7 @@ INBOX = core.STATE / "inbox.md"
 ARCHIVE = core.STATE / "archive"
 REVIEWS = core.STATE / "reviews"
 ID_RE = re.compile(r"^T-\d{3,}$")
+FM_BLOCK = re.compile(r"^---\r?\n(.*?)\r?\n---(?=\r?\n|$)", re.S)
 PROGRESS_HEADER = "# 进度日志\n\n只能用 `hx log` 追加。超过保留条数的旧条目自动移到 archive/。\n"
 INBOX_HEADER = "# 人类收件箱\n\n代理需要人类决定或执行的事项。处理完把 `[ ]` 改成 `[x]`。\n"
 
@@ -29,10 +30,31 @@ def save(data: dict) -> None:
     core.write_json(TASKS, data)
 
 
+def done_ids(data: dict) -> set[str]:
+    return {t["id"] for t in data["tasks"] if t["status"] == "done"} | set(data.get("archived_done_ids") or [])
+
+
 def get(data: dict, tid: str) -> dict:
     for t in data["tasks"]:
         if t["id"] == tid:
             return t
+    if tid in set(data.get("archived_done_ids") or []):
+        raise HxError(f"任务 {tid} 已完成并归档（查看详情请用 `hx task show {tid}`）")
+    raise HxError(f"任务不存在：{tid}")
+
+
+def get_including_archive(data: dict, tid: str) -> dict:
+    for t in data["tasks"]:
+        if t["id"] == tid:
+            return t
+    if ARCHIVE.is_dir():
+        for f in sorted(ARCHIVE.glob("tasks-*.json"), reverse=True):
+            arch = core.read_json(f, {}) or {}
+            for t in arch.get("tasks") or []:
+                if t.get("id") == tid:
+                    return t
+    if tid in set(data.get("archived_done_ids") or []):
+        return {"id": tid, "status": "done", "archived": True}
     raise HxError(f"任务不存在：{tid}")
 
 
@@ -59,7 +81,7 @@ def validate_task(t: dict, existing: set[str]) -> list[str]:
 
 def add(new_tasks: list[dict]) -> list[str]:
     data = load()
-    existing = {t["id"] for t in data["tasks"]}
+    existing = {t["id"] for t in data["tasks"]} | set(data.get("archived_done_ids") or [])
     errs = []
     for t in new_tasks:
         e = validate_task(t, existing)
@@ -90,9 +112,9 @@ def next_task(data: dict) -> dict | None:
         for t in data["tasks"]:
             if t["status"] == status:
                 return t
-    done = {t["id"] for t in data["tasks"] if t["status"] == "done"}
+    done_set = done_ids(data)
     cands = [t for t in data["tasks"]
-             if t["status"] == "todo" and set(t.get("depends_on", [])) <= done
+             if t["status"] == "todo" and set(t.get("depends_on", [])) <= done_set
              and not (t.get("human_gate") and not t.get("human_approved"))]
     return min(cands, key=lambda t: (t.get("priority", 9), t["id"]), default=None)
 
@@ -105,8 +127,8 @@ def start(tid: str, cli: str) -> dict:
         raise HxError(f"一次只做一个任务：{busy[0]} 还在进行中。先 submit 或 block 它。")
     if t["status"] not in ("todo", "in_progress"):
         raise HxError(f"{tid} 当前状态是 {t['status']}，不能开始")
-    done = {x["id"] for x in data["tasks"] if x["status"] == "done"}
-    missing = set(t.get("depends_on", [])) - done
+    done_set = done_ids(data)
+    missing = set(t.get("depends_on", [])) - done_set
     if missing:
         raise HxError(f"{tid} 依赖的任务未完成：{', '.join(sorted(missing))}")
     if t.get("human_gate") and not t.get("human_approved"):
@@ -163,9 +185,46 @@ def run_acceptance(t: dict) -> list[str]:
     return failures
 
 
-def commit_state(tid: str) -> bool:
-    """若 harness/state/ 下受 Git 跟踪的文件有未提交改动，自动暂存并提交。"""
-    r = core.git("status", "--porcelain=v1", "-z", "--untracked-files=no", "--", "harness/state")
+def _mark_spec_done(spec_rel: str | None) -> str | None:
+    if not spec_rel:
+        return None
+    p = core.ROOT / spec_rel
+    if not p.is_file():
+        return None
+    text = p.read_text(encoding="utf-8")
+    m = FM_BLOCK.match(text)
+    if not m:
+        return None
+    has_status = False
+    has_updated = False
+    new_lines = []
+    for line in m.group(1).splitlines():
+        if ":" in line:
+            ks = line.split(":", 1)[0].strip()
+            if ks == "status":
+                new_lines.append("status: done")
+                has_status = True
+                continue
+            if ks == "updated":
+                new_lines.append(f"updated: {core.today()}")
+                has_updated = True
+                continue
+        new_lines.append(line)
+    if not has_status:
+        return None
+    if not has_updated:
+        new_lines.append(f"updated: {core.today()}")
+    updated_text = "---\n" + "\n".join(new_lines) + "\n---" + text[m.end():]
+    if updated_text != text:
+        p.write_text(updated_text, encoding="utf-8")
+        return spec_rel
+    return None
+
+
+def commit_state(tid: str, extra_paths: list[str] | None = None) -> bool:
+    """若 harness/state/（及关联 spec）下受 Git 跟踪的文件有未提交改动，自动暂存并提交。"""
+    targets = ["harness/state", *(p for p in (extra_paths or []) if p)]
+    r = core.git("status", "--porcelain=v1", "-z", "--untracked-files=no", "--", *targets)
     if r.returncode != 0:
         return False
     items = r.stdout.split("\0")
@@ -209,7 +268,8 @@ def done(tid: str) -> dict:
     t["status"] = "done"
     t["done_at"] = core.now()
     save(data)
-    commit_state(tid)
+    updated_spec = _mark_spec_done(t.get("spec"))
+    commit_state(tid, [updated_spec] if updated_spec else None)
     core.log_event("task_done", task=tid)
     return t
 
@@ -291,6 +351,7 @@ def record_review(tid: str, review: dict, reviewer_cli: str) -> dict:
     review["task"] = tid
     review["head"] = core.head()
     review["reviewer_cli"] = reviewer_cli
+    review.setdefault("at", core.now())
     errs = validate_review(review, t, policy)
     author = t.get("author_cli")
     if t.get("risk", "low") in policy["require_cross_model_review"] and author and author == reviewer_cli:
@@ -360,11 +421,48 @@ def recent_progress(n: int) -> list[str]:
     return entries[-n:]
 
 
+def _split_inbox(text: str) -> tuple[str, list[str]]:
+    parts = re.split(r"(?m)^(?=- \[[ xX]\])", text)
+    return parts[0], [p.rstrip("\n") + "\n" for p in parts[1:]]
+
+
+def archive_inbox(*, keep: int | None = None, dry_run: bool = False) -> int:
+    if not INBOX.exists():
+        return 0
+    if keep is None:
+        keep = core.load_policy().get("inbox_keep", 5)
+    text = INBOX.read_text(encoding="utf-8")
+    header, items = _split_inbox(text)
+    done_idx = [i for i, it in enumerate(items) if it.startswith(("- [x]", "- [X]"))]
+    if len(done_idx) <= keep:
+        return 0
+    to_archive_set = set(done_idx[:-keep] if keep > 0 else done_idx)
+    by_month: dict[str, list[str]] = {}
+    kept: list[str] = []
+    for i, it in enumerate(items):
+        if i in to_archive_set:
+            m = re.search(r"\b(\d{4}-\d{2})-\d{2}\b", it)
+            ym = m.group(1) if m else core.today()[:7]
+            by_month.setdefault(ym, []).append(it.rstrip("\n"))
+        else:
+            kept.append(it.rstrip("\n"))
+    if not dry_run:
+        ARCHIVE.mkdir(parents=True, exist_ok=True)
+        for ym, rows in sorted(by_month.items()):
+            arch = ARCHIVE / f"inbox-{ym}.md"
+            prefix = "" if arch.exists() else "# 人类收件箱归档\n\n"
+            with arch.open("a", encoding="utf-8") as f:
+                f.write(prefix + "\n".join(rows) + "\n")
+        suffix = ("\n\n" + "\n".join(kept) + "\n") if kept else "\n"
+        INBOX.write_text(header.rstrip("\n") + suffix, encoding="utf-8")
+    return len(to_archive_set)
+
+
 def inbox(msg: str) -> None:
     text = INBOX.read_text(encoding="utf-8") if INBOX.exists() else INBOX_HEADER
-    if msg in text:
-        return
-    INBOX.write_text(text.rstrip("\n") + f"\n- [ ] {core.now()} {msg}\n", encoding="utf-8")
+    if msg not in text:
+        INBOX.write_text(text.rstrip("\n") + f"\n- [ ] {core.now()} {msg}\n", encoding="utf-8")
+    archive_inbox()
 
 
 def open_inbox() -> list[str]:

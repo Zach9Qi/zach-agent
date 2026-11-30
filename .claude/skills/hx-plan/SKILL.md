@@ -8,7 +8,7 @@ description: 把人类的需求或产品愿景拆成 spec 和任务。人类提�
 最好交给 planner 子代理在独立上下文里做，主会话只看结果。
 
 ## 步骤
-1. 读 docs/product/vision.md、docs/architecture/overview.md、`hx task list`。
+1. 读 docs/product/vision.md、docs/architecture/overview.md、`hx task list`（默认仅显示未完成任务；需要核对已完成与归档任务时加 `--all`）。
 2. 需求在 vision 里找不到依据，或者有多种产品取舍：先写 spec 草稿，把问题写进“待澄清”，任务设为 `human_gate: true`，然后 `hx inbox` 会提示人类。不要替人类做产品决定。
 3. 技术方案自己决定。有取舍的写 ADR（模板 harness/templates/adr.md），并在 docs/architecture/adr/README.md 登记。
 4. 每个任务一份 spec：复制 harness/templates/spec.md 到 docs/specs/T-xxx-短名.md，在 docs/specs/README.md 加一行链接。

@@ -47,7 +47,7 @@ def run(mode: str, ci: bool = False) -> bool:
     receipt = {"mode": mode, "passed": passed, "at": core.now(), "head": core.head(),
                "fingerprint": core.fingerprint(), "clean": not core.dirty_paths(), "results": results}
     core.write_json(core.RECEIPT, receipt)
-    core.log_event("verify", mode=mode, passed=passed)
+    core.log_event("verify", mode=mode, passed=passed, failed=[r["name"] for r in results if r["status"] == "fail"])
     for r in results:
         if r["status"] == "fail":
             print(f"\n----- {r['name']} 失败输出（末尾） -----\n{r['detail']}")

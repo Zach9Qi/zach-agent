@@ -64,6 +64,6 @@ hx boot | hx task next | hx task show T-xxx
 hx verify --fast            # 改动过程中
 hx verify --full            # 提交前后
 hx log --task T-xxx --did "..." --evidence "`命令` 结果" --next "..."
-hx inbox                    # 给人类的待办
+hx inbox | hx stats | hx archive   # 收件箱、窗口统计、里程碑归档
 bun run dev | bun run tauri dev   # 工程骨架完成后可用（T-001）
 ```

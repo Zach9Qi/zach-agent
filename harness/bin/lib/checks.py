@@ -33,10 +33,15 @@ def check_docs(policy: dict) -> tuple[list[str], list[str]]:
     root = core.ROOT
     for b in policy["doc_budgets"]:
         for f in root.glob(b["glob"]):
-            n = len(f.read_text(encoding="utf-8").splitlines())
+            text = f.read_text(encoding="utf-8")
+            n = len(text.splitlines())
             if n > b["max_lines"]:
                 errors.append(f"{f.relative_to(root).as_posix()}: {n} 行，超出预算 {b['max_lines']} 行。"
                               "把细节拆到子文档并在索引里链接；进度日志用 hx log 自动归档。")
+            max_chars = b.get("max_chars")
+            if max_chars is not None and len(text) > max_chars:
+                errors.append(f"{f.relative_to(root).as_posix()}: {len(text)} 字符，超出预算 {max_chars} 字符。"
+                              "运行 `hx archive` 归档已完成条目，或把细节拆到子文档并在索引里链接。")
 
     md_files = [p for p in core.all_files() if p.endswith(".md") and not p.startswith("node_modules/")]
     linked: set[str] = set()
