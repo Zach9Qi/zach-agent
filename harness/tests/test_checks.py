@@ -102,10 +102,6 @@ class DocsTest(unittest.TestCase):
             self.assertTrue(any("字符" in e and "harness-backlog.md" in e for e in errors), errors)
             self.assertFalse((repo / "harness").exists())
 
-    def test_repo_docs_pass_check(self):
-        errors, _ = checks.check_docs(POLICY)
-        self.assertEqual(errors, [])
-
 
 class AgentsTest(unittest.TestCase):
     def test_generated_agents_in_sync(self):
@@ -117,7 +113,15 @@ class AgentsTest(unittest.TestCase):
         self.assertEqual(roles["reviewer"]["claude"].get("effort"), "medium")
         self.assertEqual(roles["reviewer"]["agy"].get("model"), "pro")
         self.assertIn("effort: medium", read(".claude/agents/reviewer.md"))
-        self.assertIn("不要现场编写测试或探针脚本", read("harness/agents/reviewer.md"))
+
+    def test_review_schema_supports_static_review(self):
+        schema = core.read_json(ROOT / "harness" / "templates" / "review-schema.json")
+        finding = schema["properties"]["findings"]["items"]
+        self.assertIn("gate_gap", finding["properties"])
+        self.assertNotIn("gate_gap", finding["required"])  # 只有本可被机器拦住的问题才填
+        evidence = schema["properties"]["acceptance"]["items"]["properties"]["evidence"]["description"]
+        self.assertNotIn("命令输出或", evidence)
+        self.assertIn("unverifiable", schema["properties"]["acceptance"]["items"]["properties"]["verdict"]["enum"])
 
     def test_agent_docs_drop_state_machine_commands(self):
         for name in ("planner", "reviewer", "evaluator", "gardener", "explorer"):

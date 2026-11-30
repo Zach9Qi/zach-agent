@@ -15,12 +15,14 @@ updated: 2026-11-30
 | 实现者（主会话） | Sonnet；疑难任务用 Opus | Gemini（Orchestrator 或默认） | 每个任务 |
 | planner | Opus | pro | 新功能、需求变更、任务过大 |
 | explorer | Haiku | flash | 要读超过约 5 个文件才能回答的问题 |
-| reviewer | Opus（effort: medium） | pro | 按需：改动跨模块、改公共接口、涉及安全或 IPC 权限时 |
+| reviewer | Opus（effort: medium） | pro | 按需，门禁全绿后：改动跨模块、改公共接口、涉及安全或 IPC 权限时 |
 | evaluator | Sonnet | flash | UI 或跨前后端功能完成后 |
 | gardener | Sonnet | flash | 每周或每个里程碑结束 |
 
 ## 审查
-- 调用 reviewer 时给它 spec 路径、验收项和 diff 范围（如 `git diff main...HEAD`），不要给作者自述。
+- 先让门禁全绿（pre-push 或 CI），再调用 reviewer。能用代码查出来的错误不应该留到审查里才发现。
+- 调用 reviewer 时给它 spec 路径、验收项和 diff 范围（如 `git diff main...HEAD`），不要给作者自述。reviewer 只做静态审查，不构建、不跑测试。
+- 带 `gate_gap` 的 finding：修代码的同时补上对应的机械检查，下次在提交时就拦住。
 - 跨模型审查（Claude 写的交给 Antigravity 审，反之亦然）是可选手段，适合高风险改动；不再是合并前置条件。
 - reviewer 输出遵循 harness/templates/review-schema.json；有 blocker 或 major 就先修再合并。
 
