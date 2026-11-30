@@ -4,7 +4,7 @@
     {
       "id": "T-001",
       "title": "搭建 Tauri 2 + React + TypeScript 工程骨架并接入全部门禁",
-      "status": "in_progress",
+      "status": "review",
       "priority": 1,
       "risk": "medium",
       "spec": "docs/specs/T-001-scaffold.md",
@@ -36,7 +36,8 @@
       "human_approved": false,
       "last_review": null,
       "author_cli": "claude",
-      "started_at": "2026-11-30 09:27"
+      "started_at": "2026-11-30 09:27",
+      "submitted_head": "aa0edd7d73decc7a1f162cd9dd051cb511633dc5"
     },
     {
       "id": "T-002",
