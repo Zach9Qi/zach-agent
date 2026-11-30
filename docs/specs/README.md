@@ -13,4 +13,4 @@ updated: 2026-11-30
 |---|---|---|---|---|
 | T-001 | [搭建工程骨架并接入门禁](T-001-scaffold.md) | done | medium | - |
 | T-002 | [架构分层规则机械化](T-002-layering-lint.md) | done | low | T-001 |
-| T-003 | [端到端冒烟测试](T-003-e2e-smoke.md) | todo | low | T-001 |
+| T-003 | [端到端冒烟测试](T-003-e2e-smoke.md) | doing | low | T-001 |
