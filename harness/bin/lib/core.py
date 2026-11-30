@@ -49,15 +49,16 @@ def rel(path) -> str | None:
         p = ROOT / p
     try:
         return p.resolve().relative_to(ROOT.resolve()).as_posix()
-    except ValueError:
+    except (ValueError, OSError):
         return None
 
 
 def match_any(path: str, patterns) -> bool:
-    """目录模式以 / 结尾，按前缀匹配；其余按 fnmatch（* 可跨目录）。"""
+    """目录模式以 / 结尾（单段目录匹配任意层级，多段按前缀匹配）；其余按 fnmatch（* 可跨目录）。"""
     for pat in patterns:
         if pat.endswith("/"):
-            if path.startswith(pat) or path == pat.rstrip("/"):
+            d = pat.rstrip("/")
+            if path.startswith(pat) or path == d or ("/" not in d and d in path.split("/")):
                 return True
         elif path == pat or fnmatch.fnmatch(path, pat) or fnmatch.fnmatch(path.rsplit("/", 1)[-1], pat):
             return True

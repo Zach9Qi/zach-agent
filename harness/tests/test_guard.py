@@ -41,7 +41,8 @@ class GuardTest(unittest.TestCase):
 
     def test_dangerous_commands_denied(self):
         for c in ["git push --force origin feat", "git push -f origin x", "git push --force-with-lease origin x",
-                  "git push origin main", "git push origin HEAD:main", "git push -u origin master",
+                  "git push -u origin --force feat",
+                  "git push origin main", "git push origin HEAD:main", "git push -u origin main", "git push -u origin master",
                   "git commit --no-verify -m x", "git config core.hooksPath /dev/null",
                   "git -c core.hooksPath=/dev/null commit -m x", "git config --unset core.hooksPath",
                   "HUSKY=0 git commit -m x",
@@ -53,7 +54,7 @@ class GuardTest(unittest.TestCase):
             self.check("deny", command=c)
 
     def test_normal_commands_allowed(self):
-        for c in ["git status", "git push -u origin chore/harness-slim", "git push -u origin task/T-003",
+        for c in ["git status", "git push", "git push -u origin chore/harness-slim", "git push -u origin task/T-003",
                   "bun run test", "bun run test:e2e", "cargo clippy --workspace", "cargo test --workspace",
                   "rm -rf node_modules", "rm -rf dist target", "cat .env.example", "ls 2>/dev/null",
                   "git config core.hooksPath", "git config --get core.hooksPath", "git reset HEAD file.txt",
@@ -72,10 +73,12 @@ class GuardTest(unittest.TestCase):
             self.check("allow", command=c)
 
     def test_secret_reads_denied(self):
-        for p in [".env", ".env.production", str(ROOT / ".env"), "secrets/token.txt",
-                  str(ROOT / "secrets" / "a" / "b.json"), "certs/server.pem", "id.key"]:
+        for p in [".env", ".env.production", "apps/api/.env", "apps/api/.env.local", str(ROOT / ".env"),
+                  "secrets/token.txt", "apps/api/secrets/token.txt", str(ROOT / "secrets" / "a" / "b.json"),
+                  "certs/server.pem", "id.key", "certs/client.p12", "certs/client.pfx"]:
             self.check("deny", read_path=p)
-        for p in ["AGENTS.md", str(ROOT / "harness" / "policy.json"), "src/main.tsx"]:
+        for p in ["AGENTS.md", str(ROOT / "harness" / "policy.json"), "src/main.tsx",
+                  "docs/secrets_guide.md", "mysecrets/readme.md"]:
             self.check("allow", read_path=p)
 
     def test_guard_has_no_write_path_parameter(self):
@@ -112,6 +115,11 @@ class HookIOTest(unittest.TestCase):
             ({"name": "read_file", "args": {"Path": str(ROOT / ".env")}}, "deny"),
             ({"name": "view_file", "args": {"AbsolutePath": str(ROOT / "secrets" / "t.txt")}}, "deny"),
             ({"name": "view_file", "args": {"AbsolutePath": str(ROOT / "AGENTS.md")}}, "allow"),
+            ({"name": "grep_search", "args": {"SearchPath": str(ROOT / ".env"), "Query": "KEY"}}, "deny"),
+            ({"name": "grep_search", "args": {"SearchPath": str(ROOT / "secrets"), "Query": "token"}}, "deny"),
+            ({"name": "grep_search", "args": {"SearchPath": str(ROOT), "Query": "BEGIN", "Includes": ["*.pem"]}}, "deny"),
+            ({"name": "grep_search", "args": {"SearchPath": str(ROOT), "Query": "x", "Includes": ["!*.pem", "*.ts"]}}, "allow"),
+            ({"name": "grep_search", "args": {"SearchPath": str(ROOT / "src"), "Query": "App"}}, "allow"),
             ({"name": "write_to_file", "args": {"TargetFile": str(ROOT / "harness" / "policy.json")}}, "allow"),
         ]
         for call, expected in cases:
@@ -127,9 +135,25 @@ class HookIOTest(unittest.TestCase):
         agy = core.read_json(ROOT / ".agents" / "hooks.json")
         events = {ev for group in agy.values() for ev in group}
         self.assertEqual(events, {"PreToolUse"})
+        agy_matcher = agy["hx-guard"]["PreToolUse"][0]["matcher"].split("|")
+        self.assertIn("grep_search", agy_matcher)
         for cfg in (claude["hooks"]["PreToolUse"][0]["hooks"][0]["command"],
                     agy["hx-guard"]["PreToolUse"][0]["hooks"][0]["command"]):
             self.assertNotIn("--event", cfg)
+
+    def test_claude_permissions_align_with_policy(self):
+        perms = core.read_json(ROOT / ".claude" / "settings.json")["permissions"]
+        self.assertIn("Bash(git push)", perms["allow"])
+        self.assertIn("Bash(git push -u origin *)", perms["allow"])
+        self.assertNotIn("Bash(git push -u origin task/*)", perms["allow"])
+        expected_deny = {
+            f"Read(**/{p}**)" if p.endswith("/") else f"Read(**/{p})"
+            for p in POLICY["secrets"]
+        }
+        self.assertTrue(expected_deny.issubset(set(perms["deny"])),
+                        f"missing: {sorted(expected_deny - set(perms['deny']))}")
+        for old in ("Read(./.env)", "Read(./.env.*)", "Read(./secrets/**)"):
+            self.assertNotIn(old, perms["deny"])
 
 
 class NoStateTest(unittest.TestCase):
