@@ -26,3 +26,8 @@
 - 完成：运行 agy 跨模型审查失败：agy 未进入审查即报 unknown agent reviewer；登记 H-004（推测 mainAgent: false）与 H-005（命令守卫 heredoc 误报），3180cc5
 - 证据：`hx review run T-001 --cli agy` exit=2，原始输出 status ERROR、0 turns、error: unknown agent reviewer；`agy agents` 列表为空；生成的 5 个代理定义均为 mainAgent: false
 - 下一步：人类在 harness 模式修复 H-004 后重跑 hx review run T-001 --cli agy；同模型审查对 medium 风险会被拒收，不作替代
+
+## 2026-11-30 10:19 · - · agy
+- 完成：H-004 与 H-005：reviewer.agy 设 mainAgent: true 并同步，agy 循环去掉不支持的 --mode plan/auto；guard.py 改为按重定向、shell 写命令与 Python AST 写入目标判定并排除仓库外路径（57b2176）
+- 证据：`agy agents` 输出 reviewer；`python -m unittest discover -s harness/tests` 31 项通过（新增 AgyLoopPolicyTest 2 项、GuardTest 2 项，实现前 4 项失败）；提交前后 `hx verify --full` 均通过 11、失败 0、跳过 1
+- 下一步：关闭 harness 模式后重跑跨模型审查：python harness/bin/hx.py review run T-001 --cli agy，通过后执行 hx task done T-001
