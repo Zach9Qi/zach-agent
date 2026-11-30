@@ -7,7 +7,7 @@ task: T-003
 # T-003 端到端冒烟测试
 
 ## 目标
-每次 `hx verify --full` 都真正把前端界面跑起来验证关键渲染路径，拦截单测发现不了的样式挂载断裂与白屏问题。
+CI 每次都真正把前端界面跑起来验证关键渲染路径，拦截单测发现不了的样式挂载断裂与白屏问题。
 
 ## 范围
 - **做**：Playwright 针对 Vite dev server 的冒烟路径（打开主窗口 → 看到应用骨架与版本号文本）；Tauri `invoke` 使用测试替身；失败时保存截图和 trace 到 `test-results/`；`package.json` 增加 `test:e2e` 脚本（由 `bun run test:e2e` 执行）。
@@ -18,7 +18,9 @@ task: T-003
 - 给定 `app_info` invoke 返回错误，那么页面展示可识别的错误提示且不崩溃。
 
 ## 验收项
-见 `harness/state/tasks.json` 中 T-003 的 acceptance。
+| id | 描述 | 检查命令 |
+|---|---|---|
+| A1 | bun run test:e2e 启动前端并完成一条用户路径，失败时保存截图 | `bun run test:e2e` |
 
 ## 待澄清
 （无）

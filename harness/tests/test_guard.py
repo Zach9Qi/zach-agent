@@ -1,0 +1,156 @@
+"""PreToolUse 守卫与钩子 I/O 自测：只拦截读取密钥与高危命令，写文件不拦截，不写任何状态文件。"""
+from __future__ import annotations
+
+import json
+import os
+import subprocess
+import sys
+import unittest
+from pathlib import Path
+
+ROOT = Path(__file__).resolve().parents[2]
+sys.path.insert(0, str(ROOT / "harness" / "bin"))
+
+from lib import core, guard  # noqa: E402
+
+HOOK = ROOT / "harness" / "hooks" / "hook.py"
+POLICY = core.load_policy()
+
+
+def run_hook(cli: str, payload: dict) -> subprocess.CompletedProcess:
+    env = {**os.environ, "PYTHONDONTWRITEBYTECODE": "1"}
+    return subprocess.run([sys.executable, str(HOOK), "--cli", cli], input=json.dumps(payload),
+                          capture_output=True, text=True, encoding="utf-8", env=env, cwd=ROOT, timeout=60)
+
+
+def harness_files() -> set[str]:
+    return {p.relative_to(ROOT).as_posix() for p in (ROOT / "harness").rglob("*")
+            if p.is_file() and "__pycache__" not in p.parts}
+
+
+class GuardTest(unittest.TestCase):
+    def check(self, expected: str, **kw):
+        decision, reason = guard.evaluate(policy=POLICY, **kw)
+        self.assertEqual(decision, expected, f"{kw} -> {reason}")
+        if expected == "deny":
+            self.assertTrue(reason)
+
+    def test_command_rules_are_exactly_the_high_risk_set(self):
+        ids = {r["id"] for r in POLICY["command_rules"]}
+        self.assertEqual(ids, {"no-verify", "force-push", "push-main", "reset-hard", "rm-root", "secrets"})
+
+    def test_dangerous_commands_denied(self):
+        for c in ["git push --force origin feat", "git push -f origin x", "git push --force-with-lease origin x",
+                  "git push origin main", "git push origin HEAD:main", "git push -u origin master",
+                  "git commit --no-verify -m x", "git config core.hooksPath /dev/null",
+                  "git -c core.hooksPath=/dev/null commit -m x", "git config --unset core.hooksPath",
+                  "HUSKY=0 git commit -m x",
+                  "git reset --hard HEAD~1", "git reset --hard",
+                  "rm -rf /", "rm -rf .", "rm -rf ~", "rm -rf *", "rm -fr $HOME",
+                  "Remove-Item -Recurse -Force .",
+                  "cat .env", "type .env.local", "Get-Content .env", "head -n 3 secrets/token.txt",
+                  "cat ./secrets/prod.json"]:
+            self.check("deny", command=c)
+
+    def test_normal_commands_allowed(self):
+        for c in ["git status", "git push -u origin chore/harness-slim", "git push -u origin task/T-003",
+                  "bun run test", "bun run test:e2e", "cargo clippy --workspace", "cargo test --workspace",
+                  "rm -rf node_modules", "rm -rf dist target", "cat .env.example", "ls 2>/dev/null",
+                  "git config core.hooksPath", "git config --get core.hooksPath", "git reset HEAD file.txt",
+                  "git reset --soft HEAD~1", "python harness/bin/hx.py check slop"]:
+            self.check("allow", command=c)
+
+    def test_writes_to_former_protected_paths_are_allowed(self):
+        # 本地自锁已移除：harness/、.claude/、AGENTS.md 等改动交给 PR 审查
+        for c in ["echo x > harness/policy.json", "sed -i s/a/b/ .claude/settings.json",
+                  "cp x.json .github/workflows/ci.yml", "python -c \"open('AGENTS.md','w').write('x')\"",
+                  "git rm -r harness/state"]:
+            self.check("allow", command=c)
+
+    def test_former_relaxed_rules_no_longer_block(self):
+        for c in ["git tag -l", "gh pr merge 12 --squash", "git config --global user.name x"]:
+            self.check("allow", command=c)
+
+    def test_secret_reads_denied(self):
+        for p in [".env", ".env.production", str(ROOT / ".env"), "secrets/token.txt",
+                  str(ROOT / "secrets" / "a" / "b.json"), "certs/server.pem", "id.key"]:
+            self.check("deny", read_path=p)
+        for p in ["AGENTS.md", str(ROOT / "harness" / "policy.json"), "src/main.tsx"]:
+            self.check("allow", read_path=p)
+
+    def test_guard_has_no_write_path_parameter(self):
+        with self.assertRaises(TypeError):
+            guard.evaluate(path="harness/policy.json", policy=POLICY)  # type: ignore[call-arg]
+
+
+class HookIOTest(unittest.TestCase):
+    def test_claude_deny_shape(self):
+        r = run_hook("claude", {"tool_name": "Bash", "tool_input": {"command": "git push --force"}})
+        self.assertEqual(r.returncode, 0, r.stderr)
+        out = json.loads(r.stdout)
+        self.assertEqual(out["hookSpecificOutput"]["hookEventName"], "PreToolUse")
+        self.assertEqual(out["hookSpecificOutput"]["permissionDecision"], "deny")
+        self.assertIn("force-push", out["hookSpecificOutput"]["permissionDecisionReason"])
+
+    def test_claude_allow_is_silent(self):
+        r = run_hook("claude", {"tool_name": "Bash", "tool_input": {"command": "git status"}})
+        self.assertEqual((r.returncode, r.stdout, r.stderr), (0, "", ""))
+
+    def test_claude_read_secret_denied(self):
+        r = run_hook("claude", {"tool_name": "Read", "tool_input": {"file_path": str(ROOT / ".env")}})
+        self.assertEqual(json.loads(r.stdout)["hookSpecificOutput"]["permissionDecision"], "deny")
+
+    def test_claude_write_to_harness_not_blocked(self):
+        for tool in ("Edit", "Write"):
+            r = run_hook("claude", {"tool_name": tool, "tool_input": {"file_path": str(ROOT / "AGENTS.md")}})
+            self.assertEqual((r.returncode, r.stdout), (0, ""), tool)
+
+    def test_agy_shapes(self):
+        cases = [
+            ({"name": "run_command", "args": {"CommandLine": "git reset --hard"}}, "deny"),
+            ({"name": "run_command", "args": {"CommandLine": "bun run test"}}, "allow"),
+            ({"name": "read_file", "args": {"Path": str(ROOT / ".env")}}, "deny"),
+            ({"name": "view_file", "args": {"AbsolutePath": str(ROOT / "secrets" / "t.txt")}}, "deny"),
+            ({"name": "view_file", "args": {"AbsolutePath": str(ROOT / "AGENTS.md")}}, "allow"),
+            ({"name": "write_to_file", "args": {"TargetFile": str(ROOT / "harness" / "policy.json")}}, "allow"),
+        ]
+        for call, expected in cases:
+            r = run_hook("agy", {"toolCall": call})
+            self.assertEqual(json.loads(r.stdout)["decision"], expected, call)
+
+    def test_hook_configs_only_register_pre_tool_use(self):
+        claude = core.read_json(ROOT / ".claude" / "settings.json")
+        self.assertEqual(set(claude["hooks"]), {"PreToolUse"})
+        matcher = claude["hooks"]["PreToolUse"][0]["matcher"].split("|")
+        self.assertIn("Bash", matcher)
+        self.assertIn("Read", matcher)
+        agy = core.read_json(ROOT / ".agents" / "hooks.json")
+        events = {ev for group in agy.values() for ev in group}
+        self.assertEqual(events, {"PreToolUse"})
+        for cfg in (claude["hooks"]["PreToolUse"][0]["hooks"][0]["command"],
+                    agy["hx-guard"]["PreToolUse"][0]["hooks"][0]["command"]):
+            self.assertNotIn("--event", cfg)
+
+
+class NoStateTest(unittest.TestCase):
+    """钩子与 hx 不再维护 harness/state/；测试和运行都不能往仓库里写记账文件。"""
+
+    def test_sources_do_not_reference_state_dir(self):
+        for f in list((ROOT / "harness" / "bin").rglob("*.py")) + [HOOK]:
+            text = f.read_text(encoding="utf-8")
+            self.assertNotIn("harness/state", text, f)
+            self.assertNotIn('"state"', text, f)
+
+    def test_hook_and_hx_runs_leave_harness_untouched(self):
+        before = harness_files()
+        run_hook("claude", {"tool_name": "Bash", "tool_input": {"command": "git push --force"}})
+        run_hook("agy", {"toolCall": {"name": "run_command", "args": {"CommandLine": "ls"}}})
+        env = {**os.environ, "PYTHONDONTWRITEBYTECODE": "1"}
+        r = subprocess.run([sys.executable, str(ROOT / "harness" / "bin" / "hx.py"), "sync-agents", "--check"],
+                           capture_output=True, text=True, encoding="utf-8", env=env, cwd=ROOT, timeout=60)
+        self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
+        self.assertEqual(harness_files(), before)
+
+
+if __name__ == "__main__":
+    unittest.main()

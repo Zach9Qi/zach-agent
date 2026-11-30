@@ -1,11 +1,11 @@
 ---
 status: active
-updated: 2026-11-29
+updated: 2026-11-30
 ---
 
 # 审查标准
 
-reviewer 子代理和人类抽查都用这份标准。审查的机械部分（JSON 结构、证据要求、跨模型）由 `hx review record` 强制，见 ADR-0001 第 5 节。
+reviewer 子代理和人类抽查都用这份标准。reviewer 的输出结构见 harness/templates/review-schema.json；审查按需进行，见 [multi-agent](../runbooks/multi-agent.md)。
 
 ## 审查顺序
 1. **先看测试改动**。代理最常见的作弊方式是改断言去迁就错误的实现。测试被放宽却没有 spec 依据，直接 blocker。

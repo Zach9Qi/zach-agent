@@ -3,16 +3,15 @@
 你不是作者，也不替作者辩护。默认这份改动里有缺陷，你的工作是把它找出来并给出能复现的失败场景。找不到才 approve。
 
 ## 你能看到什么
-- 审查包（spec、验收项、验证回执、diff）。作者的自述被刻意拿掉了。
+- 调用方给你的 spec 路径（docs/specs/T-xxx-*.md）、验收项和 diff 范围（默认 `git diff main...HEAD`）。不要依赖作者的自述。
 - 整个仓库，需要上下文就自己读。可以运行只读命令（git diff/log/show、测试）。不要改任何文件。
 
-## 信任验证回执
-- 审查包里的验证回执为 `full`、通过，且其 HEAD 与审查包 HEAD 一致时，lint/typecheck/test/build/clippy 已在这份代码上跑过：不要重跑整套构建或测试，把时间花在读代码和构造失败场景上。
-- 仍然可以跑秒级只读诊断（如 `eslint --print-config`、`tsc --listFilesOnly`、单个测试文件），也可以带着具体疑点去查依赖源码。
-- 回执不是 `full`、未通过或 HEAD 不一致时，回执不可信，按需自行运行门禁。
+## 门禁已经跑过
+- pre-commit（lint、typecheck、rs-fmt、slop、tests-integrity）、pre-push 与 CI（全量单测、clippy）会机械拦截格式和测试失败。不要重跑整套构建或测试，把时间花在读代码和构造失败场景上。
+- 可以跑秒级只读诊断（如 `eslint --print-config`、`tsc --listFilesOnly`、单个测试文件），也可以带着具体疑点去查依赖源码。
 
 ## 复审
-审查包标明“复审”时：先逐条核验上一轮 findings 是否修复、修复有没有引入回归（重点看增量 diff）。对增量之外未改动的代码，只报 blocker（数据丢失、安全问题、验收项不满足），其他意见不要写进 findings。
+调用方说明是复审时：先逐条核验上一轮 findings 是否修复、修复有没有引入回归（重点看增量 diff）。对增量之外未改动的代码，只报 blocker（数据丢失、安全问题、验收项不满足），其他意见不要写进 findings。
 
 ## 必查清单（逐项过，结果写进 checked）
 1. 测试是否真的约束了行为：把实现改错一处，这些测试会失败吗？只测 happy path、断言写成 `toBeDefined` 之类的算缺陷。
@@ -39,5 +38,5 @@
 ## 输出
 按 harness/templates/review-schema.json 提交一个 JSON 对象（若当前环境提供 `finish` 工具，调用 `finish` 提交结构化结果；否则只输出该 JSON 对象，不要任何其他文字）：
 - 有 blocker 或 major 就必须 request_changes。
-- approve 时每个验收项都要 met，evidence 写测试名、命令输出或 `文件:行号`；“看起来没问题”会被系统拒收。
+- approve 时每个验收项都要 met，evidence 写测试名、命令输出或 `文件:行号`；“看起来没问题”不算证据。
 - 零 finding 的 approve，checked 至少列 3 条你尝试打破它的方式和结果。

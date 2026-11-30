@@ -1,4 +1,5 @@
 #!/bin/sh
-# harness 管理的 git 钩子。安装：python harness/bin/hx.py setup
+# 提交信息格式：`类型(范围): 中文描述`。不再要求 Task trailer。
+# 安装：python harness/bin/hx.py setup
 PY=python; command -v python >/dev/null 2>&1 || PY=python3
-exec "$PY" harness/bin/hx.py githook commit-msg "$@"
+exec "$PY" harness/bin/hx.py check commit-msg --file "$1"

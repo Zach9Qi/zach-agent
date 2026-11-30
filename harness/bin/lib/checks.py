@@ -1,4 +1,4 @@
-"""机械检查：文档预算与链接、AI 腔与占位代码、测试完整性、提交信息。"""
+"""机械检查：文档预算与链接、AI 腔与占位代码、测试完整性、提交信息格式。"""
 from __future__ import annotations
 
 import re
@@ -9,7 +9,6 @@ from . import core
 LINK = re.compile(r"\[[^\]]*\]\(([^)\s]+)\)")
 COMMIT_TYPES = "feat|fix|refactor|perf|test|docs|build|ci|chore|revert"
 COMMIT_RE = re.compile(rf"^({COMMIT_TYPES})(\([a-z0-9._/-]+\))?!?: (.+)$")
-NEEDS_TASK = {"feat", "fix", "refactor", "perf"}
 
 
 # ---------- 文档 ----------
@@ -37,11 +36,11 @@ def check_docs(policy: dict) -> tuple[list[str], list[str]]:
             n = len(text.splitlines())
             if n > b["max_lines"]:
                 errors.append(f"{f.relative_to(root).as_posix()}: {n} 行，超出预算 {b['max_lines']} 行。"
-                              "把细节拆到子文档并在索引里链接；进度日志用 hx log 自动归档。")
+                              "把细节拆到子文档并在索引里链接。")
             max_chars = b.get("max_chars")
             if max_chars is not None and len(text) > max_chars:
                 errors.append(f"{f.relative_to(root).as_posix()}: {len(text)} 字符，超出预算 {max_chars} 字符。"
-                              "运行 `hx archive` 归档已完成条目，或把细节拆到子文档并在索引里链接。")
+                              "把已完成条目移到 completed/，或把细节拆到子文档并在索引里链接。")
 
     md_files = [p for p in core.all_files() if p.endswith(".md") and not p.startswith("node_modules/")]
     linked: set[str] = set()
@@ -170,6 +169,4 @@ def check_commit_msg(text: str) -> list[str]:
         errs.append("提交描述必须用中文。")
     if len(subject) > 72:
         errs.append(f"提交标题 {len(subject)} 字符，上限 72。细节写进正文。")
-    if m.group(1) in NEEDS_TASK and not re.search(r"(?m)^Task: T-\d{3,}\s*$", text):
-        errs.append(f"{m.group(1)} 类提交必须带 trailer：`Task: T-xxx`。")
     return errs

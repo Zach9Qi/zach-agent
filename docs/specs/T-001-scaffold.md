@@ -24,7 +24,12 @@ task: T-001
 - Rust 单测验证：`agent-core` 元信息与 `Cargo.toml` 版本一致，且 `agent-core` 的 `Cargo.toml` 不含 `tauri` 依赖。
 
 ## 验收项
-见 `harness/state/tasks.json` 中 T-001 的 acceptance（A1–A4）。
+| id | 描述 | 检查命令 |
+|---|---|---|
+| A1 | bun run lint / typecheck / test 三个脚本存在且通过 | `bun run lint && bun run typecheck && bun run test` |
+| A2 | 根 Cargo Workspace（agent-core + src-tauri）fmt、clippy(-D warnings)、test 通过 | `cargo fmt --all -- --check && cargo clippy --workspace --all-targets -- -D warnings && cargo test --workspace` |
+| A3 | 技术栈决策记录为 ADR-0002 | docs/architecture/adr/0002-*.md 存在 |
+| A4 | 至少一个前端单测和一个 Rust 单测覆盖真实行为（不是 1+1） | 人工核对 |
 
 ## 设计要点
 - TypeScript 开启 `strict: true`、`noUncheckedIndexedAccess: true`。

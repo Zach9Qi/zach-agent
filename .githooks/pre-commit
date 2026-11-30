@@ -1,4 +1,22 @@
 #!/bin/sh
-# harness 管理的 git 钩子。安装：python harness/bin/hx.py setup
+# 提交前门禁：lint、typecheck、rs-fmt、slop、tests-integrity。全量单测与 clippy 在 pre-push 和 CI 里跑。
+# 安装：python harness/bin/hx.py setup
 PY=python; command -v python >/dev/null 2>&1 || PY=python3
-exec "$PY" harness/bin/hx.py githook pre-commit "$@"
+failed=""
+
+run() {
+  name=$1; shift
+  echo "[pre-commit] $name: $*"
+  "$@" || failed="$failed $name"
+}
+
+run lint bun run lint
+run typecheck bun run typecheck
+run rs-fmt cargo fmt --all -- --check
+run slop "$PY" harness/bin/hx.py check slop
+run tests-integrity "$PY" harness/bin/hx.py check tests
+
+if [ -n "$failed" ]; then
+  echo "[pre-commit] 失败：$failed。修复后再提交。"
+  exit 1
+fi

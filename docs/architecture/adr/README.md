@@ -9,6 +9,7 @@ updated: 2026-11-30
 
 | 编号 | 标题 | 状态 |
 |---|---|---|
-| [0001](0001-agent-harness.md) | AI 长期自主迭代的 harness 设计 | accepted |
+| [0001](0001-agent-harness.md) | AI 长期自主迭代的 harness 设计 | superseded（被 0004 部分替代） |
 | [0002](0002-tech-stack-and-workspace.md) | 技术栈、UI 原语方案与微内核 Cargo Workspace | accepted |
 | [0003](0003-layering-enforcement.md) | 分层规则的机械检查方式 | accepted |
+| [0004](0004-harness-slimming.md) | harness 瘦身：回归原生 Git/CI 门禁 | accepted |
