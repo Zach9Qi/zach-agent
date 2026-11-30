@@ -108,11 +108,11 @@ class AgentsTest(unittest.TestCase):
         for path, content in hx.render_agents().items():
             self.assertEqual(path.read_text(encoding="utf-8"), content, path)
 
-    def test_reviewer_runs_at_moderate_effort(self):
+    def test_reviewer_runs_at_high_effort(self):
         roles = core.read_json(ROOT / "harness" / "agents" / "roles.json")
-        self.assertEqual(roles["reviewer"]["claude"].get("effort"), "medium")
+        self.assertEqual(roles["reviewer"]["claude"].get("effort"), "high")
         self.assertEqual(roles["reviewer"]["agy"].get("model"), "pro")
-        self.assertIn("effort: medium", read(".claude/agents/reviewer.md"))
+        self.assertIn("effort: high", read(".claude/agents/reviewer.md"))
 
     def test_review_schema_supports_static_review(self):
         schema = core.read_json(ROOT / "harness" / "templates" / "review-schema.json")

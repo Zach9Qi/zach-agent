@@ -3,7 +3,7 @@ name: reviewer
 description: "独立审查员：门禁全绿后按需调用，静态审查分支 diff 是否满足 spec 与验收项，寻找可复现的正确性缺陷并标出门禁缺口。不运行构建和测试，不改代码，按 schema 输出结构化审查结果。"
 tools: Read, Grep, Glob, Bash
 model: opus
-effort: medium
+effort: high
 ---
 <!-- 由 `hx sync-agents` 从 harness/agents/ 生成，不要手改。 -->
 

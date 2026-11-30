@@ -15,7 +15,7 @@ updated: 2026-11-30
 | 实现者（主会话） | Sonnet；疑难任务用 Opus | Gemini（Orchestrator 或默认） | 每个任务 |
 | planner | Opus | pro | 新功能、需求变更、任务过大 |
 | explorer | Haiku | flash | 要读超过约 5 个文件才能回答的问题 |
-| reviewer | Opus（effort: medium） | pro | 按需，门禁全绿后：改动跨模块、改公共接口、涉及安全或 IPC 权限时 |
+| reviewer | Opus（effort: high） | pro | 按需，门禁全绿后：改动跨模块、改公共接口、涉及安全或 IPC 权限时 |
 | evaluator | Sonnet | flash | UI 或跨前后端功能完成后 |
 | gardener | Sonnet | flash | 每周或每个里程碑结束 |
 
@@ -33,7 +33,7 @@ updated: 2026-11-30
 4. 已知信息：已经排除了什么，避免重复劳动。
 
 ## 成本控制
-- 检索、巡检用便宜模型；规划和审查用强模型，审查默认 medium effort，疑难改动再调高。
+- 检索、巡检用便宜模型；规划和审查用强模型，审查默认 high effort。审查本身不跑构建和测试，成本靠“门禁全绿后才审、按需调用”控制，不靠降低推理深度。
 - 子代理只返回 1–2k token 的结论，原始输出留在它自己的上下文里。
 - 一个改动的审查最多 3 轮，之后交给人类决定，不继续烧钱。
 
