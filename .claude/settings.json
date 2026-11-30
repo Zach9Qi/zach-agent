@@ -16,19 +16,9 @@
     ]
   },
   "hooks": {
-    "SessionStart": [
-      {"hooks": [{"type": "command", "command": "python \"$CLAUDE_PROJECT_DIR/harness/hooks/hook.py\" --cli claude --event session_start", "timeout": 30}]}
-    ],
     "PreToolUse": [
-      {"matcher": "Bash|PowerShell|Edit|Write|MultiEdit|NotebookEdit",
-       "hooks": [{"type": "command", "command": "python \"$CLAUDE_PROJECT_DIR/harness/hooks/hook.py\" --cli claude --event pre_tool", "timeout": 15}]}
-    ],
-    "PostToolUse": [
-      {"matcher": "Edit|Write|MultiEdit",
-       "hooks": [{"type": "command", "command": "python \"$CLAUDE_PROJECT_DIR/harness/hooks/hook.py\" --cli claude --event post_tool", "timeout": 30}]}
-    ],
-    "Stop": [
-      {"hooks": [{"type": "command", "command": "python \"$CLAUDE_PROJECT_DIR/harness/hooks/hook.py\" --cli claude --event stop", "timeout": 60}]}
+      {"matcher": "Bash|PowerShell|Read",
+       "hooks": [{"type": "command", "command": "python \"$CLAUDE_PROJECT_DIR/harness/hooks/hook.py\" --cli claude", "timeout": 15}]}
     ]
   }
 }

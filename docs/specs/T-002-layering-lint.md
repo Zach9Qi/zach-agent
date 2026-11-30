@@ -21,7 +21,10 @@ task: T-002
 - 给定 `crates/agent-core` 引入 `tauri` 依赖或 `use tauri::...`，当运行 `cargo test --workspace`，那么结构测试失败并指明微内核不得依赖桌面壳。
 
 ## 验收项
-见 `harness/state/tasks.json` 中 T-002 的 acceptance。
+| id | 描述 | 检查命令 |
+|---|---|---|
+| A1 | bun run lint 能拦截违反分层的 import，并在报错里写明修复方法 | `bun run lint` |
+| A2 | 前端与 Rust 结构测试故意构造违规样例并断言被拦截（含 agent-core 不得依赖 tauri） | `bun run test && cargo test --workspace` |
 
 ## 待澄清
 （无）

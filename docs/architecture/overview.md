@@ -26,7 +26,7 @@ updated: 2026-11-30
 | `src-tauri/` | Tauri 2 桌面宿主壳：窗口配置、系统钥匙串适配、capabilities 最小权限声明、将微内核事件桥接为前端 IPC 命令与事件流 |
 | `src/` | React 前端（双栏无边框桌面界面、会话流与内联步骤时间轴、设置与管理视图） |
 | `e2e/` | Playwright 端到端测试 |
-| `harness/` | AI 工程约束门禁与状态机（受保护） |
+| `harness/` | 代理钩子守卫、机械检查（`hx check`）与子代理定义，见 [ADR-0004](adr/0004-harness-slimming.md) |
 | `docs/` | 产品、架构、规格与计划的系统记录 |
 
 ## 分层规则

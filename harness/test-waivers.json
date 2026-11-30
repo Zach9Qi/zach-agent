@@ -1,0 +1,3 @@
+{
+  "harness/tests/test_harness.py": "harness 瘦身（ADR-0004）：旧文件测试的是已删除的写路径自锁、Stop 回执、任务状态机、审查循环与归档统计；仍然有效的守卫、钩子 I/O 与机械检查用例迁到 test_guard.py 与 test_checks.py。人类在 2026-11-30 的瘦身请求中批准删除。"
+}

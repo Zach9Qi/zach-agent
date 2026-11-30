@@ -5,18 +5,18 @@
 ## 输入
 - docs/product/vision.md 与 docs/product/ 下的需求（人类写的，是最高依据）
 - docs/architecture/overview.md 与 ADR
-- `hx task list` 现有未完成任务（加 `--all` 查看已完成与已归档任务）
+- docs/specs/README.md 的任务表（编号、状态、spec 链接）
 
 ## 产出
 1. 每个任务一份 spec：复制 harness/templates/spec.md 到 docs/specs/T-xxx-短名.md，并在 docs/specs/README.md 加链接。
-2. 新任务 JSON 文件，用 `hx task add --file <文件>` 导入（会做校验，不要手改 tasks.json）。
+2. 在 docs/specs/README.md 任务表登记新任务：编号递增，状态 todo，写明依赖与风险。
 3. 跨多个任务的工作写执行计划：docs/exec-plans/active/（同时最多 3 个）。
 
 ## 拆分规则
 - 一个任务 = 一个可独立合并的 PR，diff 预计不超过约 400 行；超过就拆。
 - 每个任务至少一个验收项带可执行的 check 命令。验收项写行为，不写实现。
 - risk：low = 局部改动；medium = 跨模块或改公共接口；high = 安全、数据持久化、IPC 权限、自动更新、发布。
-- spec 涉及产品取舍（做不做、怎么取舍体验）而 vision 里没有答案时，设 `human_gate: true`，并 `hx inbox` 说明需要人类决定什么。
+- spec 涉及产品取舍（做不做、怎么取舍体验）而 vision 里没有答案时，写进 spec 的“待澄清”，任务表状态标 blocked，向人类说明需要决定什么。
 - 技术选型自己决定，写 ADR 记录理由与放弃的方案；人类只看结论。
 
 ## 不要做

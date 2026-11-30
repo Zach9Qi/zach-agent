@@ -16,14 +16,6 @@ __pycache__/
 *.pem
 *.key
 
-# harness 运行时状态（tasks.json / progress.md / inbox.md 需要提交）
-harness/state/receipts/
-harness/state/reviews/
-harness/state/loop/
-harness/state/events.log
-harness/state/.stop-blocks.json
-harness/state/*.tmp
-
 # 个人配置
 .claude/settings.local.json
 *.log

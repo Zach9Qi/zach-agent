@@ -25,4 +25,4 @@ task: T-xxx
 涉及的模块、IPC 命令、数据结构。有取舍就链接 ADR。
 
 ## 待澄清
-代理遇到歧义写在这里，并 `hx task block`。
+代理遇到歧义写在这里，在 docs/specs/README.md 任务表把状态标为 blocked，并告诉人类。

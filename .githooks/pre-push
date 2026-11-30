@@ -1,4 +1,33 @@
 #!/bin/sh
-# harness 管理的 git 钩子。安装：python harness/bin/hx.py setup
+# 推送前门禁：禁止直推 main，跑全量单测与 clippy（与 CI 一致）。
+# 安装：python harness/bin/hx.py setup
 PY=python; command -v python >/dev/null 2>&1 || PY=python3
-exec "$PY" harness/bin/hx.py githook pre-push "$@"
+
+# stdin 每行："<local ref> <local sha> <remote ref> <remote sha>"
+while read -r _local_ref _local_sha remote_ref _remote_sha; do
+  case "$remote_ref" in
+    refs/heads/main|refs/heads/master)
+      if [ "$HX_HUMAN" != "1" ]; then
+        echo "[pre-push] 禁止直接推送 main，请推到分支并开 PR。"
+        exit 1
+      fi
+      ;;
+  esac
+done
+
+failed=""
+run() {
+  name=$1; shift
+  echo "[pre-push] $name: $*"
+  "$@" || failed="$failed $name"
+}
+
+run fe-test bun run test
+run rs-clippy cargo clippy --workspace --all-targets -- -D warnings
+run rs-test cargo test --workspace
+run harness-test "$PY" -m unittest discover -s harness/tests -q
+
+if [ -n "$failed" ]; then
+  echo "[pre-push] 失败：$failed。修复后再推送。"
+  exit 1
+fi

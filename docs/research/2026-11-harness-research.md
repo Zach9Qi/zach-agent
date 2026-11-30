@@ -1,6 +1,6 @@
 ---
 status: active
-updated: 2026-11-29
+updated: 2026-11-30
 ---
 
 # 调研摘要：长任务编码代理的 harness 实践（2026-11）
@@ -12,7 +12,7 @@ updated: 2026-11-29
 - 初始化会话一次性建立 `init.sh`、进度文件、初始提交，并把需求展开成功能清单 JSON（全部 `passes: false`）。后续编码会话只能翻转 `passes`；编辑或删除测试被明确禁止。用 JSON 而不是 Markdown，因为模型更少去覆写它。
 - 每个会话固定开场：pwd、git log、读进度文件、取最高优先级的未完成功能、启动服务、先跑冒烟测试并修好已有破损。
 - 失败模式：一口气写完、提前宣布胜利、没验证就标记通过。单测和 curl 漏掉的端到端问题，直到要求浏览器自动化才被发现。
-→ 本项目：tasks.json 状态机 + WIP=1 + 启动简报 + 回执绑定。
+→ 本项目（最初）：tasks.json 状态机 + WIP=1 + 启动简报 + 回执绑定；已由 ADR-0004 移除，改为 docs/specs/ 任务表 + 原生 git 钩子与 CI。
 
 **Harness design for long-running application development**（anthropic.com/engineering/harness-design-long-running-apps，2026-03）
 - planner / generator / evaluator 三角色；冲刺开始前生成者和评估者先约定范围与成功标准；每条标准有硬阈值。

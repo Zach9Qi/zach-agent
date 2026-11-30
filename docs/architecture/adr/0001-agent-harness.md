@@ -1,9 +1,11 @@
 ---
-status: accepted
+status: superseded
 updated: 2026-11-30
 ---
 
 # ADR-0001 AI 长期自主迭代的 harness 设计
+
+> 已被 [ADR-0004](0004-harness-slimming.md) 部分替代：状态机、回执、Stop/SessionStart/PostToolUse 钩子、受保护路径自锁、强制跨模型审查与 ci-gate 均已移除。下文保留作为历史记录。
 
 ## 背景
 
