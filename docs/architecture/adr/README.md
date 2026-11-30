@@ -13,3 +13,4 @@ updated: 2026-11-30
 | [0002](0002-tech-stack-and-workspace.md) | 技术栈、UI 原语方案与微内核 Cargo Workspace | accepted |
 | [0003](0003-layering-enforcement.md) | 分层规则的机械检查方式 | accepted |
 | [0004](0004-harness-slimming.md) | harness 瘦身：回归原生 Git/CI 门禁 | accepted |
+| [0005](0005-branch-isolated-session-handoff.md) | 按分支隔离的跨会话交接闭环 | accepted |

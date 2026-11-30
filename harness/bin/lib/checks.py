@@ -7,11 +7,31 @@ from datetime import datetime, timedelta
 from . import core
 
 LINK = re.compile(r"\[[^\]]*\]\(([^)\s]+)\)")
+SPEC_ROW = re.compile(
+    r"^\|\s*(T-\d+)\s*\|\s*\[([^\]]+)\]\(([^)\s]+)\)\s*\|\s*([^|]+?)\s*\|\s*([^|]+?)\s*\|\s*([^|]+?)\s*\|$"
+)
 COMMIT_TYPES = "feat|fix|refactor|perf|test|docs|build|ci|chore|revert"
 COMMIT_RE = re.compile(rf"^({COMMIT_TYPES})(\([a-z0-9._/-]+\))?!?: (.+)$")
 
 
 # ---------- 文档 ----------
+
+def parse_spec_table(text: str) -> list[dict]:
+    """解析 docs/specs/README.md 任务表，返回 [{id, title, spec, status, risk, deps}]。"""
+    rows: list[dict] = []
+    for line in text.splitlines():
+        m = SPEC_ROW.match(line.strip())
+        if m:
+            rows.append({
+                "id": m.group(1),
+                "title": m.group(2).strip(),
+                "spec": m.group(3).strip(),
+                "status": m.group(4).strip(),
+                "risk": m.group(5).strip(),
+                "deps": m.group(6).strip(),
+            })
+    return rows
+
 
 def frontmatter(text: str) -> dict | None:
     if not text.startswith("---"):
@@ -80,6 +100,22 @@ def check_docs(policy: dict) -> tuple[list[str], list[str]]:
     active = [p for p in md_files if p.startswith("docs/exec-plans/active/") and not p.endswith("README.md")]
     if len(active) > policy["max_active_exec_plans"]:
         errors.append(f"进行中的执行计划有 {len(active)} 个，上限 {policy['max_active_exec_plans']}。先收尾再开新计划。")
+
+    specs_readme = root / "docs" / "specs" / "README.md"
+    if specs_readme.is_file():
+        for row in parse_spec_table(specs_readme.read_text(encoding="utf-8")):
+            spec_file = (specs_readme.parent / row["spec"]).resolve()
+            if not spec_file.is_file():
+                continue
+            spec_meta = frontmatter(spec_file.read_text(encoding="utf-8")) or {}
+            table_done = row["status"].lower() == "done"
+            spec_done = str(spec_meta.get("status", "")).lower() == "done"
+            if table_done != spec_done:
+                rel_spec = core.rel(spec_file) or row["spec"]
+                errors.append(
+                    f"{rel_spec}: 任务表状态为 {row['status']!r}，但 spec frontmatter status 为 "
+                    f"{spec_meta.get('status')!r}；done 状态必须两端同步。"
+                )
     return errors, warns
 
 

@@ -126,20 +126,25 @@ class HookIOTest(unittest.TestCase):
             r = run_hook("agy", {"toolCall": call})
             self.assertEqual(json.loads(r.stdout)["decision"], expected, call)
 
-    def test_hook_configs_only_register_pre_tool_use(self):
+    def test_hook_configs_register_expected_events(self):
+        expected_events = {"SessionStart", "PreToolUse", "Stop"}
         claude = core.read_json(ROOT / ".claude" / "settings.json")
-        self.assertEqual(set(claude["hooks"]), {"PreToolUse"})
+        self.assertEqual(set(claude["hooks"]), expected_events)
         matcher = claude["hooks"]["PreToolUse"][0]["matcher"].split("|")
         self.assertIn("Bash", matcher)
         self.assertIn("Read", matcher)
+        self.assertIn("--event pre_tool", claude["hooks"]["PreToolUse"][0]["hooks"][0]["command"])
+        self.assertIn("--event session_start", claude["hooks"]["SessionStart"][0]["hooks"][0]["command"])
+        self.assertIn("--event stop", claude["hooks"]["Stop"][0]["hooks"][0]["command"])
+
         agy = core.read_json(ROOT / ".agents" / "hooks.json")
         events = {ev for group in agy.values() for ev in group}
-        self.assertEqual(events, {"PreToolUse"})
+        self.assertEqual(events, expected_events)
         agy_matcher = agy["hx-guard"]["PreToolUse"][0]["matcher"].split("|")
         self.assertIn("grep_search", agy_matcher)
-        for cfg in (claude["hooks"]["PreToolUse"][0]["hooks"][0]["command"],
-                    agy["hx-guard"]["PreToolUse"][0]["hooks"][0]["command"]):
-            self.assertNotIn("--event", cfg)
+        self.assertIn("--event pre_tool", agy["hx-guard"]["PreToolUse"][0]["hooks"][0]["command"])
+        self.assertIn("--event session_start", agy["hx-handoff"]["SessionStart"][0]["command"])
+        self.assertIn("--event stop", agy["hx-handoff"]["Stop"][0]["command"])
 
     def test_claude_permissions_align_with_policy(self):
         perms = core.read_json(ROOT / ".claude" / "settings.json")["permissions"]
@@ -170,6 +175,16 @@ class NoStateTest(unittest.TestCase):
         run_hook("claude", {"tool_name": "Bash", "tool_input": {"command": "git push --force"}})
         run_hook("agy", {"toolCall": {"name": "run_command", "args": {"CommandLine": "ls"}}})
         env = {**os.environ, "PYTHONDONTWRITEBYTECODE": "1"}
+        for cli in ("claude", "agy"):
+            for ev in ("session_start", "stop"):
+                p = {"stop_hook_active": True} if (cli == "claude" and ev == "stop") else {"continuationActive": True}
+                r_ev = subprocess.run([sys.executable, str(HOOK), "--cli", cli, "--event", ev],
+                                      input=json.dumps(p), capture_output=True, text=True, encoding="utf-8",
+                                      env=env, cwd=ROOT, timeout=60)
+                self.assertEqual(r_ev.returncode, 0, r_ev.stderr)
+        r_ho = subprocess.run([sys.executable, str(ROOT / "harness" / "bin" / "hx.py"), "handoff"],
+                              capture_output=True, text=True, encoding="utf-8", env=env, cwd=ROOT, timeout=60)
+        self.assertEqual(r_ho.returncode, 0, r_ho.stdout + r_ho.stderr)
         r = subprocess.run([sys.executable, str(ROOT / "harness" / "bin" / "hx.py"), "sync-agents", "--check"],
                            capture_output=True, text=True, encoding="utf-8", env=env, cwd=ROOT, timeout=60)
         self.assertEqual(r.returncode, 0, r.stdout + r.stderr)

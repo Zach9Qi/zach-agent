@@ -102,6 +102,38 @@ class DocsTest(unittest.TestCase):
             self.assertTrue(any("字符" in e and "harness-backlog.md" in e for e in errors), errors)
             self.assertFalse((repo / "harness").exists())
 
+    def test_spec_table_and_frontmatter_done_status_must_match(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            repo = Path(tmp)
+            (repo / "docs" / "specs").mkdir(parents=True)
+            (repo / "docs" / "README.md").write_text(
+                "---\nstatus: active\nupdated: 2026-11-30\n---\n\n- [specs](specs/README.md)\n",
+                encoding="utf-8")
+            (repo / "docs" / "specs" / "README.md").write_text(
+                "---\nstatus: active\nupdated: 2026-11-30\n---\n\n"
+                "| 任务 | 规格 | 状态 | 风险 | 依赖 |\n|---|---|---|---|---|\n"
+                "| T-001 | [任务一](T-001.md) | done | low | - |\n"
+                "| T-002 | [任务二](T-002.md) | doing | low | - |\n",
+                encoding="utf-8")
+            (repo / "docs" / "specs" / "T-001.md").write_text(
+                "---\nstatus: active\nupdated: 2026-11-30\ntask: T-001\n---\n\n# T-001\n", encoding="utf-8")
+            (repo / "docs" / "specs" / "T-002.md").write_text(
+                "---\nstatus: done\nupdated: 2026-11-30\ntask: T-002\n---\n\n# T-002\n", encoding="utf-8")
+            subprocess.run(["git", "init"], cwd=repo, check=True, capture_output=True)
+            with mock.patch.object(core, "ROOT", repo):
+                errors, _ = checks.check_docs(POLICY)
+            self.assertTrue(any("T-001.md" in e and "done" in e for e in errors), errors)
+            self.assertTrue(any("T-002.md" in e and "done" in e for e in errors), errors)
+
+            # 同步后应通过
+            (repo / "docs" / "specs" / "T-001.md").write_text(
+                "---\nstatus: done\nupdated: 2026-11-30\ntask: T-001\n---\n\n# T-001\n", encoding="utf-8")
+            (repo / "docs" / "specs" / "T-002.md").write_text(
+                "---\nstatus: active\nupdated: 2026-11-30\ntask: T-002\n---\n\n# T-002\n", encoding="utf-8")
+            with mock.patch.object(core, "ROOT", repo):
+                errors_ok, _ = checks.check_docs(POLICY)
+            self.assertEqual(errors_ok, [])
+
 
 class AgentsTest(unittest.TestCase):
     def test_generated_agents_in_sync(self):

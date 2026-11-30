@@ -7,15 +7,18 @@
 **项目语言是中文**：文档、代码注释、提交信息、PR 描述与审查意见都用中文。标识符、文件名用英文。
 
 ## 工作流程
-1. 任务来自 [docs/specs/README.md](docs/specs/README.md) 的任务表。一次只做一个；没有任务就停下问人，不要自己发明。
-2. 先读该任务的 spec 和验收项。spec 有歧义就写进 spec 的“待澄清”并告诉人类，不要猜。
-3. 从 main 拉分支（如 `task/T-xxx-短名`）。TDD：先写会失败的测试，跑一次确认它失败，再实现到通过。
-4. 改动过程中跑相关的快速检查（见下方命令）。提交时 pre-commit 自动跑 lint、typecheck、rs-fmt、slop、tests-integrity、docs；推送时 pre-push 跑全量单测和 clippy。
-5. 推分支、开 PR，PR 描述写清改了什么、验收项怎么验证的（命令和结果）。CI 绿了再请求合并。
-6. 需要独立审查时，在门禁全绿后调用 reviewer 子代理做静态审查（按需，不是每次必须）；风险高的改动可以请另一个模型审。审查报出的 `gate_gap` 要连同机械检查一起补上。
+1. **恢复现场**：新会话开始先核对 `SessionStart` 注入的简报（或跑 `python harness/bin/hx.py handoff`），确认当前分支、最近提交与交接状态再动手。
+2. 任务来自 [docs/specs/README.md](docs/specs/README.md) 的任务表。一次只做一个；没有任务就停下问人，不要自己发明。
+3. 先读该任务的 spec 和验收项。spec 有歧义就写进 spec 的“待澄清”并告诉人类，不要猜。
+4. 从 main 拉分支（如 `task/T-xxx-短名`）。TDD：先写会失败的测试，跑一次确认它失败，再实现到通过。
+5. 改动过程中跑相关的快速检查（见下方命令）。提交时 pre-commit 自动跑 lint、typecheck、rs-fmt、slop、tests-integrity、docs；推送时 pre-push 跑全量单测和 clippy。
+6. **会话交接**：改动代码、提交后、纯讨论达成关键结论，或上下文快满准备切换前，按 `harness/templates/handoff.md` 覆写当前分支的本机交接 `.handoffs/<分支slug>.md`（≤ 60 行 / 3000 字符，不入库；路径可用 `hx handoff --path` 查）。
+7. 验收通过准备提 PR 时，在同一 PR 内把任务表和对应 spec frontmatter 改为 `done`。推分支、开 PR，写清改了什么与验收命令结果，CI 绿了再请求合并。
+8. 需要独立审查时，在门禁全绿后调用 reviewer 子代理做静态审查（按需，不是每次必须）；风险高的改动可以请另一个模型审。审查报出的 `gate_gap` 要连同机械检查一起补上。
 
 ## 硬规则（钩子、git 钩子和 CI 会机械拦截）
 - PreToolUse 钩子拦截：读取 `.env`、`secrets/` 等密钥文件；`rm -rf` 根目录/家目录/当前目录、`git reset --hard`、`--no-verify` 或改 hooksPath、强推、直推 main。
+- SessionStart / Stop 钩子：新会话自动注入简报；本轮改了文件或非主分支有新提交但未更新 `.handoffs/<分支slug>.md`（或超 60 行预算）时，Stop 钩子会拦一次要求覆写交接。
 - 测试只能加强：禁止新增 skip/only/`#[ignore]`，禁止删测试文件、净减少断言（`hx check tests`）。确需豁免由人类登记在 harness/test-waivers.json。
 - 提交信息：`类型(范围): 中文描述`，类型取 feat/fix/refactor/perf/test/docs/build/ci/chore/revert，标题不超过 72 字符。
 - TODO 必须带任务号，如 `TODO(T-012)`。禁止占位实现（`todo!()`、`unimplemented!()`、“稍后实现”）。
@@ -37,7 +40,7 @@
 | 跨任务计划、技术债、harness 改进 | [docs/exec-plans/](docs/exec-plans/README.md) |
 | 审查标准、写作规范、质量评分 | [docs/quality/](docs/quality/review-rubric.md) |
 | 发布、人类职责、子代理分工 | [docs/runbooks/](docs/runbooks/README.md) |
-| harness 为什么是现在这样 | [ADR-0004](docs/architecture/adr/0004-harness-slimming.md) |
+| harness 为什么是现在这样 | [ADR-0004](docs/architecture/adr/0004-harness-slimming.md)、[ADR-0005](docs/architecture/adr/0005-branch-isolated-session-handoff.md) |
 
 ## 子代理（详见 docs/runbooks/multi-agent.md）
 - 主会话是实现者：写代码、写测试。
@@ -54,6 +57,7 @@
 bun run lint | bun run typecheck | bun run test      # 前端
 cargo fmt --all | cargo clippy --workspace --all-targets -- -D warnings | cargo test --workspace
 python harness/bin/hx.py check slop|tests|docs       # 机械检查
+python harness/bin/hx.py handoff [--path|--prune]    # 查看交接简报 / 路径 / 清理已删分支旧交接
 python harness/bin/hx.py sync-agents                 # 改了 harness/agents/ 后重新生成子代理
 python harness/bin/hx.py setup                       # 新克隆后安装 git 钩子
 bun run dev | bun run tauri dev
