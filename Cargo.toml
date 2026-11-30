@@ -1,0 +1,29 @@
+[workspace]
+resolver = "3"
+members = ["crates/agent-core", "src-tauri"]
+
+[workspace.package]
+edition = "2024"
+rust-version = "1.97"
+license = "UNLICENSED"
+
+[workspace.lints.rust]
+unsafe_code = "forbid"
+unused_must_use = "deny"
+missing_debug_implementations = "warn"
+# MSVC 链接 cdylib 时总会输出“正在创建库 xxx.dll.lib”，属于提示信息，不是问题。
+linker_messages = "allow"
+
+[workspace.lints.clippy]
+all = { level = "warn", priority = -1 }
+dbg_macro = "deny"
+todo = "deny"
+unimplemented = "deny"
+unwrap_used = "warn"
+print_stdout = "warn"
+print_stderr = "warn"
+
+[profile.release]
+codegen-units = 1
+lto = true
+strip = true

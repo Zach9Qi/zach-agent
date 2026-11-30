@@ -1,6 +1,6 @@
 ---
 status: active
-updated: 2026-11-29
+updated: 2026-11-30
 ---
 
 # 架构决策记录（ADR）
@@ -10,3 +10,4 @@ updated: 2026-11-29
 | 编号 | 标题 | 状态 |
 |---|---|---|
 | [0001](0001-agent-harness.md) | AI 长期自主迭代的 harness 设计 | accepted |
+| [0002](0002-tech-stack-and-workspace.md) | 技术栈、UI 原语方案与微内核 Cargo Workspace | accepted |

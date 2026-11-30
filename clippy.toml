@@ -1,0 +1,2 @@
+# 测试里允许 unwrap：断言失败本身就是想要的信号。
+allow-unwrap-in-tests = true
