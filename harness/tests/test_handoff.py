@@ -206,7 +206,8 @@ class StopCheckTest(unittest.TestCase):
             git_run(repo, "commit", "-m", "feat: 新增实现")
             hf = repo / ".handoffs" / "task__T-004.md"
 
-            with mock.patch.object(core, "ROOT", repo):
+            # 即使环境设置 HX_BASE=origin/main（CI 场景）且临时仓库无远端，也应回退 main 正确检测领先提交
+            with mock.patch.object(core, "ROOT", repo), mock.patch.dict(os.environ, {"HX_BASE": "origin/main"}):
                 ok, reason = handoff.stop_check(POLICY)
                 self.assertFalse(ok)
                 self.assertIn(".handoffs/task__T-004.md", reason)
