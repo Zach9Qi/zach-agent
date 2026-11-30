@@ -71,3 +71,8 @@
 - 完成：PR #1 rebase 合入 main；落地 H-008（审查心跳与 metrics、hx stats 审查耗时）、H-012（复审增量审查包、记账文档排除）、H-013（信任回执、提交前自检、claude.review 补 --agent/--json-schema、done 跳过回执已覆盖门禁）（a2d11ab），开 PR #2
 - 证据：新增自测 14 条实现前 13 条失败；unittest 53 项通过；提交前后 `hx verify --full` 通过 11、失败 0、跳过 1；真实 claude 审查调用去掉 $schema 后 rc 0 且解析出 verdict 与 num_turns
 - 下一步：人类给 PR #2 加 harness-approved 后合并；之后业务任务继续 T-002；H-008 调 effort/模型档位待 3-5 个任务的 review_run 数据
+
+## 2026-11-30 15:30 · T-002 · agent
+- 完成：T-002 分层规则机械化完成：eslint-plugin-boundaries 前端分层与 Tauri IPC 限制（覆盖 src 下 8 种脚本扩展名），agent-core 依赖闭包与源码扫描、src-tauri commands 可见性结构测试，ADR-0003（47546c4、843e475）；agy 首轮 request_changes 2 major 2 minor 全部修复，复审 approve；task done 自动提交再次触发 H-011，手动提交 ce0369d
+- 证据：前端修复前新增样例 7 条失败、Rust 6 条失败；修复后 bun run test 27 通过、cargo test layering 9+9 通过；注入 pub use commands::*、agent-core 加 tauri 依赖均被拦截后还原；提交前后 hx verify --full 通过 11、失败 0、跳过 1；复审 843e4750 A1/A2 met，minor 2
+- 下一步：复审遗留 2 个 minor：code_only 不识别 r"..." 原始字符串与 '\'' 字符字面量；src/main.tsx -> test-support、app -> main.tsx 两条边报错插值为空。H-011 已第 2 次复现，待人类开启 harness 模式实施。task/T-002 分支未推送、未开 PR；下一个任务 T-003
