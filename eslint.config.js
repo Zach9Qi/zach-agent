@@ -12,7 +12,7 @@ const ENTRY = { file: { categories: "entry" } };
 const SRC_SCRIPTS = "src/**/*.{ts,tsx,mts,cts,js,jsx,mjs,cjs}";
 
 export default tseslint.config(
-  { ignores: ["dist", "coverage", "target", "src-tauri", "node_modules"] },
+  { ignores: ["dist", "coverage", "target", "src-tauri", "node_modules", "playwright-report", "test-results"] },
   // JS 文件（含本配置文件）同样受基础规则约束，避免只校验 ts/tsx 留下盲区。
   {
     files: ["**/*.{js,jsx,mjs,cjs}"],
@@ -46,6 +46,10 @@ export default tseslint.config(
   {
     files: ["*.config.{js,mjs,cjs,ts}"],
     languageOptions: { globals: globals.node },
+  },
+  {
+    files: ["e2e/**/*.{ts,mts,cts}"],
+    languageOptions: { globals: { ...globals.browser, ...globals.node } },
   },
   // 前端分层（docs/architecture/overview.md）：types → lib → services → features → app，
   // 只允许依赖左边的层；services 是唯一能调用 Tauri IPC 的层；features 之间互不依赖。
