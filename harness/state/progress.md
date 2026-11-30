@@ -16,3 +16,8 @@
 - 完成：H-003：门禁、CI、权限、审查包排除项、AGENTS.md、evaluator 与 T-001~T-003 验收命令切换为 Bun + 根 Cargo Workspace（cb17bd5）；slop.exclude 按人类决定只加锁文件，crates/* 并入 debug-leftover
 - 证据：`python -m unittest discover -s harness/tests` 27 项通过（新增 ToolchainPolicyTest 8 项，实现前 9 项失败）；提交前后 `hx verify --full` 均通过 5、失败 0、跳过 7
 - 下一步：开始 T-001（bun 工程骨架 + 根 Workspace）；GitHub 建仓与分支保护仍在收件箱
+
+## 2026-11-30 09:46 · T-001 · agent
+- 完成：搭建根 Cargo Workspace（agent-core 零 Tauri 依赖 + src-tauri 无边框壳，app_info 命令与最小 capability）、Vite8+React19+Tailwind4+Radix Slot 前端、ESLint/TS strict/Vitest、ADR-0002；已 submit（aa0edd7）
+- 证据：提交前后 `hx verify --full` 均通过 11、失败 0、跳过 1（e2e 属 T-003）；`bun run test` 3 项通过（实现前因模块缺失失败）；`cargo test --workspace` agent-core 2 项 + app_info 3 项通过（实现前 E0432 失败）；向 agent-core 注入改名的 tauri-utils 依赖后清单测试失败；`bun run tauri dev` 编译 52.8s 后启动 zach-agent.exe，持续运行至 400s 超时无 panic，窗口内容未截图
+- 下一步：跨模型审查：hx review run T-001 --cli agy；坑：typescript-eslint 不支持 TS7，靠 typescript=@typescript/typescript6 别名；tauri crate 与 @tauri-apps/api 次版本必须一致，rust-version 过低会让 cargo 选旧 tauri；npx tsc 会下载无关包，用 bun run typecheck
