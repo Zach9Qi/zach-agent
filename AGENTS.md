@@ -12,7 +12,7 @@
 3. 从 main 拉分支（如 `task/T-xxx-短名`）。TDD：先写会失败的测试，跑一次确认它失败，再实现到通过。
 4. 改动过程中跑相关的快速检查（见下方命令）。提交时 pre-commit 自动跑 lint、typecheck、rs-fmt、slop、tests-integrity、docs；推送时 pre-push 跑全量单测和 clippy。
 5. 推分支、开 PR，PR 描述写清改了什么、验收项怎么验证的（命令和结果）。CI 绿了再请求合并。
-6. 需要独立审查时调用 reviewer 子代理（按需，不是每次必须）；风险高的改动可以请另一个模型审。
+6. 需要独立审查时，在门禁全绿后调用 reviewer 子代理做静态审查（按需，不是每次必须）；风险高的改动可以请另一个模型审。审查报出的 `gate_gap` 要连同机械检查一起补上。
 
 ## 硬规则（钩子、git 钩子和 CI 会机械拦截）
 - PreToolUse 钩子拦截：读取 `.env`、`secrets/` 等密钥文件；`rm -rf` 根目录/家目录/当前目录、`git reset --hard`、`--no-verify` 或改 hooksPath、强推、直推 main。

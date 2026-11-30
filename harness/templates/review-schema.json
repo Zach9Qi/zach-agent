@@ -17,7 +17,8 @@
           "line": {"type": "integer"},
           "summary": {"type": "string"},
           "failure_scenario": {"type": "string", "description": "具体输入/状态 -> 错误结果"},
-          "suggestion": {"type": "string"}
+          "suggestion": {"type": "string"},
+          "gate_gap": {"type": "string", "description": "这个问题本可以被机器拦住时，写该补的检查（lint 规则、结构测试、类型约束、slop 规则）；否则省略"}
         }
       }
     },
@@ -29,10 +30,10 @@
         "properties": {
           "id": {"type": "string"},
           "verdict": {"enum": ["met", "unmet", "unverifiable"]},
-          "evidence": {"type": "string", "description": "测试名、命令输出或 文件:行号"}
+          "evidence": {"type": "string", "description": "测试名与 文件:行号（静态审查，不含命令输出）；unverifiable 时写缺什么测试"}
         }
       }
     },
-    "checked": {"type": "array", "items": {"type": "string"}, "description": "你尝试过的破坏方式及结果"}
+    "checked": {"type": "array", "items": {"type": "string"}, "description": "推演过的破坏方式：改哪里 -> 哪个测试会失败，或为什么不会出错"}
   }
 }
