@@ -8,17 +8,20 @@ import tseslint from "typescript-eslint";
 // 前端分层的全部元素类型，策略里“任意元素”要显式列出（boundaries 不接受空选择器）。
 const ALL_ELEMENTS = ["types", "lib", "services", "features", "app", "test-support"];
 const ENTRY = { file: { categories: "entry" } };
+// src 下所有脚本扩展名都要过分层检查，只列 ts/tsx 时 .mts/.js 等文件能整个绕过（T-002 首轮审查）。
+const SRC_SCRIPTS = "src/**/*.{ts,tsx,mts,cts,js,jsx,mjs,cjs}";
 
 export default tseslint.config(
   { ignores: ["dist", "coverage", "target", "src-tauri", "node_modules"] },
   // JS 文件（含本配置文件）同样受基础规则约束，避免只校验 ts/tsx 留下盲区。
   {
-    files: ["**/*.{js,mjs,cjs}"],
+    files: ["**/*.{js,jsx,mjs,cjs}"],
     extends: [js.configs.recommended],
+    languageOptions: { parserOptions: { ecmaFeatures: { jsx: true } } },
     rules: { "no-console": "error" },
   },
   {
-    files: ["**/*.{ts,tsx}"],
+    files: ["**/*.{ts,tsx,mts,cts}"],
     extends: [js.configs.recommended, ...tseslint.configs.strict],
     languageOptions: {
       ecmaVersion: 2023,
@@ -48,7 +51,7 @@ export default tseslint.config(
   // 只允许依赖左边的层；services 是唯一能调用 Tauri IPC 的层；features 之间互不依赖。
   // 报错信息直接写修复方法，代理照着改即可。规则由 src/test/layering.test.ts 用违规样例锁住。
   {
-    files: ["src/**/*.{ts,tsx}"],
+    files: [SRC_SCRIPTS],
     plugins: { boundaries },
     settings: {
       // 让 boundaries 能把 "@/..." 别名解析成真实文件，再判断目标属于哪一层。
@@ -134,6 +137,12 @@ export default tseslint.config(
             },
             { from: ENTRY, allow: { to: { element: { type: "app" } } } },
             {
+              from: ENTRY,
+              disallow: { to: { element: { type: ["types", "lib", "services", "features"] } } },
+              message:
+                "src/main.tsx 只负责挂载 src/app，不能 import {{ to.element.types.[0] }}：把组装逻辑移到 src/app，main.tsx 只 import @/app/*",
+            },
+            {
               from: { element: { type: "test-support" } },
               allow: { to: { element: { type: ALL_ELEMENTS } } },
             },
@@ -141,7 +150,7 @@ export default tseslint.config(
               from: [{ element: { type: ["types", "lib", "features", "app"] } }, ENTRY],
               disallow: { to: { module: { origin: "external", source: "@tauri-apps/*" } } },
               message:
-                "只有 services 能调用 Tauri IPC（@tauri-apps/*）：在 src/services 里封装一个函数，再从 {{ from.element.types.[0] }} 调用它",
+                "只有 services 能调用 Tauri IPC（@tauri-apps/*）：在 src/services 里封装一个函数，再在当前文件里调用这个函数",
             },
           ],
         },
