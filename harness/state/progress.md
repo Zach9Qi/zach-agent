@@ -56,3 +56,8 @@
 - 完成：修复首轮 agy 审查 2 major + 3 minor（capability 补 internal-toggle-maximize、ESLint/checkJs 覆盖 JS、关闭 vitest globals、tauri.conf 去 version、Button 默认 type=button），新增 button.test.tsx 与 config_contract.rs，同步 ADR-0002（7244ad5）；补录 aa0edd7 的 request_changes 审查后重新 submit，agy 第三次审查 approve，T-001 done
 - 证据：新测试实现前 3 项失败（vitest 1 项、cargo config_contract 2 项）；提交前后 hx verify --full 通过 11、失败 0、跳过 1；hx review run T-001 --cli agy → approve，blocker 0 major 0 minor 1
 - 下一步：T-002；遗留 minor：src/services/window.ts 函数未 async，非 Tauri 环境同步抛 TypeError 穿透 TitleBar 的 .catch，审查建议在 T-003 顺手处理
+
+## 2026-11-30 13:36 · T-001 · agent
+- 完成：登记 H-011：task done 内部自动提交时钩子 verify --fast 失败 2 项（FileNotFoundError docs/specs/T-001.md），手动重提 065f8dc 通过
+- 证据：`hx githook pre-commit` 与手动 `git commit` 均通过 8/8；`hx verify --full` 通过 11、失败 0、跳过 1
+- 下一步：T-002 分层规则机械检查；window.ts 未 async 的 minor 留给 T-003
