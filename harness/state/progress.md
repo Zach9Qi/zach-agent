@@ -66,3 +66,8 @@
 - 完成：更新 H-008 并登记 H-012、H-013（复审增量审查包、信任回执不重跑门禁、审查可观测与心跳、claude.review 补齐配置、作者提交前自检）至 harness-backlog.md（c09c4a0）
 - 证据：提交前 hx verify --full 通过 11、失败 0、跳过 1；git commit pre-commit hx verify --fast 8 项通过；docs/exec-plans/harness-backlog.md 19 行
 - 下一步：人类开启 harness 模式后实施 H-008、H-012、H-013，攒够 3-5 个任务实测数据后再评估是否调整 effort/模型档位与 major 边界；业务任务继续 T-002
+
+## 2026-11-30 14:35 · - · agent
+- 完成：PR #1 rebase 合入 main；落地 H-008（审查心跳与 metrics、hx stats 审查耗时）、H-012（复审增量审查包、记账文档排除）、H-013（信任回执、提交前自检、claude.review 补 --agent/--json-schema、done 跳过回执已覆盖门禁）（a2d11ab），开 PR #2
+- 证据：新增自测 14 条实现前 13 条失败；unittest 53 项通过；提交前后 `hx verify --full` 通过 11、失败 0、跳过 1；真实 claude 审查调用去掉 $schema 后 rc 0 且解析出 verdict 与 num_turns
+- 下一步：人类给 PR #2 加 harness-approved 后合并；之后业务任务继续 T-002；H-008 调 effort/模型档位待 3-5 个任务的 review_run 数据
