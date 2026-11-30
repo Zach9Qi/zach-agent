@@ -95,7 +95,7 @@ updated: 2026-11-30
 | `fg`、`fg-secondary`、`accent`、`danger` | canvas、sidebar、subtle、raised | 4.5 |
 | `fg-secondary` | sidebar + `fill-hover`、sidebar + `fill-selected` | 4.5 |
 | `warning` | canvas、subtle、raised、raised + `warning-soft` | 4.5 |
-| `danger` | canvas + `danger-soft` | 4.5 |
+| `danger`、`fg-secondary` | canvas + `danger-soft` | 4.5 |
 | `on-ink` | `ink`、`ink-hover` | 4.5 |
 | `on-accent` | `accent` | 4.5 |
 | `on-danger` | `danger` | 4.5 |
