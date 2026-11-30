@@ -1,8 +1,13 @@
 import js from "@eslint/js";
+import boundaries from "eslint-plugin-boundaries";
 import reactHooks from "eslint-plugin-react-hooks";
 import reactRefresh from "eslint-plugin-react-refresh";
 import globals from "globals";
 import tseslint from "typescript-eslint";
+
+// 前端分层的全部元素类型，策略里“任意元素”要显式列出（boundaries 不接受空选择器）。
+const ALL_ELEMENTS = ["types", "lib", "services", "features", "app", "test-support"];
+const ENTRY = { file: { categories: "entry" } };
 
 export default tseslint.config(
   { ignores: ["dist", "coverage", "target", "src-tauri", "node_modules"] },
@@ -38,5 +43,109 @@ export default tseslint.config(
   {
     files: ["*.config.{js,mjs,cjs,ts}"],
     languageOptions: { globals: globals.node },
+  },
+  // 前端分层（docs/architecture/overview.md）：types → lib → services → features → app，
+  // 只允许依赖左边的层；services 是唯一能调用 Tauri IPC 的层；features 之间互不依赖。
+  // 报错信息直接写修复方法，代理照着改即可。规则由 src/test/layering.test.ts 用违规样例锁住。
+  {
+    files: ["src/**/*.{ts,tsx}"],
+    plugins: { boundaries },
+    settings: {
+      // 让 boundaries 能把 "@/..." 别名解析成真实文件，再判断目标属于哪一层。
+      "import/resolver": { typescript: { project: "./tsconfig.json" } },
+      "boundaries/include": ["src/**/*"],
+      "boundaries/elements": [
+        { type: "types", pattern: "src/types", partialMatch: false },
+        { type: "lib", pattern: "src/lib", partialMatch: false },
+        { type: "services", pattern: "src/services", partialMatch: false },
+        { type: "features", pattern: "src/features/*", partialMatch: false, capture: ["feature"] },
+        { type: "app", pattern: "src/app", partialMatch: false },
+        // 测试基础设施不属于业务分层，单独归类，避免被 no-unknown-files 误报。
+        { type: "test-support", pattern: "src/test", partialMatch: false },
+      ],
+      // 入口文件不是目录，用文件描述符归类。
+      "boundaries/files": [{ pattern: "src/main.tsx", category: "entry" }],
+    },
+    rules: {
+      // 不归属任何层的文件（如新建 src/utils/）既不受分层约束也能直接调 Tauri，必须拦住。
+      // 该规则不支持自定义信息；修复方法：按职责移到 types/lib/services/features/app 之一，
+      // 确需新增顶层目录时先更新 docs/architecture/overview.md 与本配置。
+      "boundaries/no-unknown-files": "error",
+      "boundaries/dependencies": [
+        "error",
+        {
+          default: "disallow",
+          // 外部包也要过策略，才能拦住非 services 层直接 import @tauri-apps/*。
+          checkAllOrigins: true,
+          message:
+            "{{ from.element.types.[0] }} 不能依赖 {{ to.element.types.[0] }}：前端分层只允许 types → lib → services → features → app 单向依赖，把代码移到更低的层或通过参数注入",
+          policies: [
+            // 第三方包、Node 内置模块默认放行，Tauri 包在后面的策略里单独收紧（后匹配的策略生效）。
+            {
+              from: [{ element: { type: ALL_ELEMENTS } }, ENTRY],
+              allow: { to: { module: { origin: ["external", "core"] } } },
+            },
+            { from: { element: { type: "types" } }, allow: { to: { element: { type: "types" } } } },
+            {
+              from: { element: { type: "types" } },
+              disallow: { to: { element: { type: ["lib", "services", "features", "app"] } } },
+              message:
+                "types 是最底层，只能放类型声明，不能 import {{ to.element.types.[0] }}：把运行时逻辑移到 lib 或更高的层，types 里只保留 interface/type",
+            },
+            {
+              from: { element: { type: "lib" } },
+              allow: { to: { element: { type: ["types", "lib"] } } },
+            },
+            {
+              from: { element: { type: "lib" } },
+              disallow: { to: { element: { type: ["services", "features", "app"] } } },
+              message:
+                "lib 只能依赖 types，不能 import {{ to.element.types.[0] }}：lib 放无副作用的工具与基础组件，需要 IPC 或业务状态时由调用方作为参数传入",
+            },
+            {
+              from: { element: { type: "services" } },
+              allow: { to: { element: { type: ["types", "lib", "services"] } } },
+            },
+            {
+              from: { element: { type: "services" } },
+              disallow: { to: { element: { type: ["features", "app"] } } },
+              message:
+                "services 不能依赖 features 或 app：service 只封装 IPC 与数据访问，UI 状态留在 feature 里，由 feature 调用 service",
+            },
+            {
+              from: { element: { type: "features" } },
+              allow: { to: { element: { type: ["types", "lib", "services"] } } },
+            },
+            {
+              from: { element: { type: "features" } },
+              disallow: { to: { element: { type: "features" } } },
+              message:
+                "features 之间不能互相依赖，把共享逻辑移到 services 或 lib（{{ from.element.captured.feature }} 正在 import {{ to.element.captured.feature }}）",
+            },
+            {
+              from: { element: { type: "features" } },
+              disallow: { to: { element: { type: "app" } } },
+              message:
+                "features 不能依赖 app：组装逻辑留在 app，feature 需要的数据通过 props 或 services 获取",
+            },
+            {
+              from: { element: { type: "app" } },
+              allow: { to: { element: { type: ["types", "lib", "services", "features", "app"] } } },
+            },
+            { from: ENTRY, allow: { to: { element: { type: "app" } } } },
+            {
+              from: { element: { type: "test-support" } },
+              allow: { to: { element: { type: ALL_ELEMENTS } } },
+            },
+            {
+              from: [{ element: { type: ["types", "lib", "features", "app"] } }, ENTRY],
+              disallow: { to: { module: { origin: "external", source: "@tauri-apps/*" } } },
+              message:
+                "只有 services 能调用 Tauri IPC（@tauri-apps/*）：在 src/services 里封装一个函数，再从 {{ from.element.types.[0] }} 调用它",
+            },
+          ],
+        },
+      ],
+    },
   },
 );
