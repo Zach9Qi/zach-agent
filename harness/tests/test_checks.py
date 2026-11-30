@@ -102,6 +102,10 @@ class DocsTest(unittest.TestCase):
             self.assertTrue(any("字符" in e and "harness-backlog.md" in e for e in errors), errors)
             self.assertFalse((repo / "harness").exists())
 
+    def test_repo_docs_pass_check(self):
+        errors, _ = checks.check_docs(POLICY)
+        self.assertEqual(errors, [])
+
 
 class AgentsTest(unittest.TestCase):
     def test_generated_agents_in_sync(self):
@@ -111,7 +115,9 @@ class AgentsTest(unittest.TestCase):
     def test_reviewer_runs_at_moderate_effort(self):
         roles = core.read_json(ROOT / "harness" / "agents" / "roles.json")
         self.assertEqual(roles["reviewer"]["claude"].get("effort"), "medium")
+        self.assertEqual(roles["reviewer"]["agy"].get("model"), "pro")
         self.assertIn("effort: medium", read(".claude/agents/reviewer.md"))
+        self.assertIn("不要现场编写测试或探针脚本", read("harness/agents/reviewer.md"))
 
     def test_agent_docs_drop_state_machine_commands(self):
         for name in ("planner", "reviewer", "evaluator", "gardener", "explorer"):
@@ -124,7 +130,7 @@ class NativeGatesTest(unittest.TestCase):
     def test_pre_commit_runs_fast_gates_without_hx_verify(self):
         text = read(".githooks/pre-commit")
         for cmd in ("bun run lint", "bun run typecheck", "cargo fmt --all -- --check",
-                    "hx.py check slop", "hx.py check tests"):
+                    "hx.py check slop", "hx.py check tests", "hx.py check docs"):
             self.assertIn(cmd, text)
         self.assertNotIn("verify", text)
 
@@ -141,7 +147,8 @@ class NativeGatesTest(unittest.TestCase):
     def test_ci_runs_tests_and_clippy_without_label_gate(self):
         text = read(".github/workflows/ci.yml")
         for cmd in ("bun run test", "cargo clippy --workspace --all-targets -- -D warnings", "cargo test --workspace",
-                    "hx.py check slop", "hx.py check tests", "unittest discover -s harness/tests"):
+                    "hx.py check slop", "hx.py check tests", "hx.py check docs",
+                    "playwright install --with-deps chromium", "unittest discover -s harness/tests"):
             self.assertIn(cmd, text)
         for gone in ("ci-gate", "verify --full", "labeled"):
             self.assertNotIn(gone, text)

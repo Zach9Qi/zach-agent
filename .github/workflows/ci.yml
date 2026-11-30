@@ -80,7 +80,12 @@ jobs:
       - name: e2e（定义了 test:e2e 脚本时运行）
         shell: bash
         run: |
-          if grep -q '"test:e2e"' package.json; then bun run test:e2e; else echo "未定义 test:e2e，跳过"; fi
+          if grep -q '"test:e2e"' package.json; then
+            bunx playwright install --with-deps chromium
+            bun run test:e2e
+          else
+            echo "未定义 test:e2e，跳过"
+          fi
 
       - name: 提交信息
         if: github.event_name == 'pull_request'
