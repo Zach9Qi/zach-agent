@@ -76,7 +76,7 @@
     {
       "id": "T-002",
       "title": "把架构分层规则做成机械检查",
-      "status": "todo",
+      "status": "done",
       "priority": 2,
       "risk": "low",
       "spec": "docs/specs/T-002-layering-lint.md",
@@ -96,10 +96,48 @@
           "check": "bun run test && cargo test --workspace"
         }
       ],
-      "attempts": 0,
+      "attempts": 1,
       "human_approved": false,
-      "last_review": null,
-      "author_cli": null
+      "last_review": {
+        "verdict": "approve",
+        "head": "843e47509f6bd19c177842a4e34b95eca677a362",
+        "by": "agy",
+        "file": "harness/state/reviews/T-002-843e4750.json",
+        "counts": {
+          "blocker": 0,
+          "major": 0,
+          "minor": 2
+        },
+        "summary": "本轮复审确认首轮提出的 2 个 major 与 2 个 minor 问题均已修复：前端分层与未知文件规则已覆盖 src/ 下全部脚本扩展名并补齐测试矩阵，Rust 结构测试通过 token 扫描补上了 `pub use commands::*` 等整体重导出、`#[::tauri::command]`/`cfg_attr`/同行多属性、`tauri_*` 子 crate 及 Cargo.lock 根包存在性断言。剩余风险仅为单行原始字符串/`'\\''` 转义在手写 `code_only` 中的边界情况及 `ENTRY` 两条冷门违规边的提示模板插值（均为 minor，不影响门禁拦截与验收）。",
+        "acceptance": [
+          {
+            "id": "A1",
+            "verdict": "met",
+            "evidence": "eslint.config.js:12,54-159 将分层与未知文件检查扩展覆盖 src/**/*.{ts,tsx,mts,cts,js,jsx,mjs,cjs} 并补全 ENTRY 修复提示；src/test/layering.test.ts:31-158 锁住各层违规与修复文案；Node 独立进程实测 ESLint 对 .js/.jsx/.cjs/.mjs 违规均报错拦截且合法文件 0 误报；验证回执（HEAD 843e4750）fe-lint: pass"
+          },
+          {
+            "id": "A2",
+            "verdict": "met",
+            "evidence": "src/test/layering.test.ts:31-158（17 个前端违规拦截用例）、crates/agent-core/tests/layering.rs:208-353（closure_check_catches_direct_and_indirect_tauri、source_check_catches_tauri_paths、source_check_catches_tauri_subcrates、closure_check_rejects_missing_root 等）与 src-tauri/tests/layering.rs:303-449（command_attribute_detection_covers_bypass_forms、wholesale_reexport_detection_on_samples 等）故意构造违规样例并断言拦截；验证回执（HEAD 843e4750）fe-test: pass、rs-test: pass"
+          }
+        ],
+        "metrics": {
+          "wall_seconds": 667.4,
+          "num_turns": 1,
+          "duration_seconds": 660.3373616,
+          "usage": {
+            "input_tokens": 91859,
+            "output_tokens": 27983,
+            "thinking_tokens": 23115,
+            "cache_read_tokens": 788524,
+            "total_tokens": 119842
+          }
+        }
+      },
+      "author_cli": "claude",
+      "started_at": "2026-11-30 14:45",
+      "submitted_head": "843e47509f6bd19c177842a4e34b95eca677a362",
+      "done_at": "2026-11-30 15:29"
     },
     {
       "id": "T-003",
