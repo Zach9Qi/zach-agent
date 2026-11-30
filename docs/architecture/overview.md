@@ -5,7 +5,7 @@ updated: 2026-11-30
 
 # 架构总览
 
-> 工程骨架由 T-001 搭建，具体版本号与选型细节见 [ADR-0002](adr/0002-tech-stack-and-workspace.md)。`src/lib/ui/` 目前只有 Radix `Slot` 封装的 `Button`；`lucide-react`、`motion` 与其余 Radix 原语在首次使用的任务中引入。T-002 完成后由实现者再次核对本文件。
+> 工程骨架由 T-001 搭建，具体版本号与选型细节见 [ADR-0002](adr/0002-tech-stack-and-workspace.md)。`src/lib/ui/` 目前只有 Radix `Slot` 封装的 `Button`；`lucide-react`、`motion` 与其余 Radix 原语在首次使用的任务中引入。分层规则已由 T-002 机械化，检查方式见 [ADR-0003](adr/0003-layering-enforcement.md)。
 
 ## 技术栈基线
 - **桌面壳与后端**：Tauri 2 + Rust（Cargo Workspace 多 crate 组织）
@@ -29,11 +29,13 @@ updated: 2026-11-30
 | `harness/` | AI 工程约束门禁与状态机（受保护） |
 | `docs/` | 产品、架构、规格与计划的系统记录 |
 
-## 分层规则（T-002 负责机械化）
-- **前端单向依赖**：`types → lib（含 src/lib/ui 基础无头组件与样式工具）→ services → features → app`。`services` 是唯一允许调用 Tauri `invoke` / `listen` 的层；`features` 之间禁止互相 import。
+## 分层规则
+违反下列规则会让门禁失败，报错信息写明修复方法；实现细节见 [ADR-0003](adr/0003-layering-enforcement.md)。
+
+- **前端单向依赖**：`types → lib（含 src/lib/ui 基础无头组件与样式工具）→ services → features → app`，只能依赖左边的层。`services` 是唯一允许 import `@tauri-apps/*`（含动态 `import()`）的层；`features` 之间禁止互相 import。`src/` 下的文件必须属于这五层之一，入口 `src/main.tsx` 与测试基础设施 `src/test/` 除外。由 `eslint.config.js` 的 `boundaries/*` 规则检查，`src/test/layering.test.ts` 锁住规则本身。
 - **Rust 侧单向依赖**：
-  - Crate 级：`src-tauri` → 官方插件 crates → `agent-core`；`agent-core` 零 Tauri 依赖、零具体数据库/网络框架强绑定。
-  - `src-tauri` 内部：`commands`（IPC 入口，只做参数校验与 DTO 转换）→ 应用组装层。
+  - Crate 级：`src-tauri` → 官方插件 crates → `agent-core`；`agent-core` 零 Tauri 依赖、零具体数据库/网络框架强绑定。传递依赖闭包中不得出现 `zach-agent`、`tauri*`、`wry`、`tao`，源码中不得引用这些 crate，由 `crates/agent-core/tests/layering.rs` 与 `manifest.rs` 检查。数据库/网络框架的约束目前仍靠审查。
+  - `src-tauri` 内部：`commands`（IPC 入口，只做参数校验与 DTO 转换）→ 应用组装层。`#[tauri::command]` 只能写在 `src/commands.rs` 或 `src/commands/` 下，lib.rs 以私有 `mod commands;` 声明并逐项 `pub use`，由 `src-tauri/tests/layering.rs` 检查。
 
 ## 安全基线
 - 每个 Tauri command 都在 capability 中显式按最小权限授权，默认拒绝。
