@@ -10,7 +10,7 @@
 1. 任务来自 [docs/specs/README.md](docs/specs/README.md) 的任务表。一次只做一个；没有任务就停下问人，不要自己发明。
 2. 先读该任务的 spec 和验收项。spec 有歧义就写进 spec 的“待澄清”并告诉人类，不要猜。
 3. 从 main 拉分支（如 `task/T-xxx-短名`）。TDD：先写会失败的测试，跑一次确认它失败，再实现到通过。
-4. 改动过程中跑相关的快速检查（见下方命令）。提交时 pre-commit 自动跑 lint、typecheck、rs-fmt、slop、tests-integrity；推送时 pre-push 跑全量单测和 clippy。
+4. 改动过程中跑相关的快速检查（见下方命令）。提交时 pre-commit 自动跑 lint、typecheck、rs-fmt、slop、tests-integrity、docs；推送时 pre-push 跑全量单测和 clippy。
 5. 推分支、开 PR，PR 描述写清改了什么、验收项怎么验证的（命令和结果）。CI 绿了再请求合并。
 6. 需要独立审查时调用 reviewer 子代理（按需，不是每次必须）；风险高的改动可以请另一个模型审。
 

@@ -21,11 +21,11 @@ commandExecutionPolicy: sandbox
 
 ## 你能看到什么
 - 调用方给你的 spec 路径（docs/specs/T-xxx-*.md）、验收项和 diff 范围（默认 `git diff main...HEAD`）。不要依赖作者的自述。
-- 整个仓库，需要上下文就自己读。可以运行只读命令（git diff/log/show、测试）。不要改任何文件。
+- 整个仓库，需要上下文就自己读。可以运行 `git diff/log/show` 查看历史与改动，不要改任何文件。
 
 ## 门禁已经跑过
-- pre-commit（lint、typecheck、rs-fmt、slop、tests-integrity）、pre-push 与 CI（全量单测、clippy）会机械拦截格式和测试失败。不要重跑整套构建或测试，把时间花在读代码和构造失败场景上。
-- 可以跑秒级只读诊断（如 `eslint --print-config`、`tsc --listFilesOnly`、单个测试文件），也可以带着具体疑点去查依赖源码。
+- pre-commit（lint、typecheck、rs-fmt、slop、tests-integrity、docs）、pre-push 与 CI（全量单测、clippy）会机械拦截格式和测试失败。不要重跑整套构建或测试，把时间花在读代码和构造失败场景上。
+- 默认只静态阅读 diff 与仓库关联源码，不要现场编写测试或探针脚本起子进程做实验；仅当调用方明确要求深度审计时，才运行只读诊断命令或查阅第三方依赖源码。
 
 ## 复审
 调用方说明是复审时：先逐条核验上一轮 findings 是否修复、修复有没有引入回归（重点看增量 diff）。对增量之外未改动的代码，只报 blocker（数据丢失、安全问题、验收项不满足），其他意见不要写进 findings。

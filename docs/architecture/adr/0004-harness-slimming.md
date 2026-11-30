@@ -16,7 +16,7 @@ ADR-0001 的 harness 跑完 T-001、T-002 两个任务后，仪式成本超过�
 
 ## 决策
 1. 钩子：两种 CLI 只保留 PreToolUse，只拦截读取密钥（`.env`、`secrets/`、证书私钥）与高危命令（递归删除根/家/当前目录、`git reset --hard`、`--no-verify`/改 hooksPath、强推、直推 main）。移除 Stop、PostToolUse、SessionStart，移除写路径自锁和 `HX_UNLOCK_HARNESS`。
-2. 门禁回归原生：`.githooks/pre-commit` 直接跑 lint、typecheck、rs-fmt、slop、tests-integrity；`.githooks/pre-push` 与 CI 跑全量单测、clippy 和 harness 自测。不再有回执和指纹。
+2. 门禁回归原生：`.githooks/pre-commit` 直接跑 lint、typecheck、rs-fmt、slop、tests-integrity、docs；`.githooks/pre-push` 与 CI 跑全量单测、clippy 和 harness 自测。不再有回执和指纹。
 3. 提交信息只检查格式（`类型(范围): 中文描述`，72 字符），不再要求 `Task: T-xxx` trailer。CI 去掉 `hx ci-gate` 标签检查。
 4. 删除任务状态机：`hx task/log/review/loop/boot/verify/archive/stats/inbox/release-check` 及 harness/state/。任务表改为 [docs/specs/README.md](../../specs/README.md) 里的一张表，验收项写在各自 spec 里。
 5. 审查按需：reviewer 子代理保留，Claude 侧默认 `effort: medium`；跨模型审查是可选手段，不再是合并前置条件。
