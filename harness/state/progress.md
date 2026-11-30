@@ -36,3 +36,8 @@
 - 完成：agy 第二次审查跑完（request_changes，2 major 3 minor），hx 解析失败未记录；查清耗时与失败原因，登记 H-006 至 H-009（73acddc）
 - 证据：原始输出 T-001-review-1796005894.log：1003 秒、response 为 4 个相同 JSON；agy 会话库 44 次模型调用、约 60 次工具调用，第 106/108/110 步为 call the finish tool 注入；审查包 84614 字符中 guard.py 占 29671
 - 下一步：人类修 H-006 后重跑审查，或先按审查意见修 capability 缺 core:window:allow-internal-toggle-maximize、ESLint/tsconfig 漏查 .js 两个 major
+
+## 2026-11-30 11:30 · - · agy
+- 完成：修复 H-006 与 H-007：loop.extract_json 改为 raw_decode 扫描并逆序取最后一个含 verdict 对象（兼容 [stderr] 尾部）；reviewer.agy.tools 补入 finish 并统一输出提示词与同步代理定义；loop.build_pack 排除受保护路径正文 diff 并提示已排除文件（54f5506）
+- 证据：python -m unittest discover -s harness/tests -v 34 项通过（新增 3 项，实现前 3 项失败）；gy agents 输出 reviewer；提交前后 hx verify --full 均通过 11、失败 0、跳过 1
+- 下一步：关闭 harness 模式后运行 hx review run T-001 --cli agy（或先用 hx review record 录入上次审查结论再修复 T-001 的两个 major 问题）
