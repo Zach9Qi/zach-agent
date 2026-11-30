@@ -398,7 +398,88 @@ class HookSessionAndStopIOTest(unittest.TestCase):
                 encoding="utf-8",
             )
 
+            t_empty = Path(tmp) / "empty.jsonl"
+            t_empty.write_text("", encoding="utf-8")
+
+            t_main_non_stop_msgs = Path(tmp) / "main_non_stop.jsonl"
+            t_main_non_stop_msgs.write_text(
+                "\n".join([
+                    json.dumps({"step_index": 0, "type": "USER_INPUT", "content": "修复 [hx-handoff]"}),
+                    json.dumps({
+                        "step_index": 1,
+                        "type": "PLANNER_RESPONSE",
+                        "content": "Stop hook blocked termination: [hx-handoff] 仅在回复文本中引用",
+                    }),
+                    json.dumps({
+                        "step_index": 2,
+                        "type": "SYSTEM_MESSAGE",
+                        "content": (
+                            "<SYSTEM_MESSAGE>\n"
+                            "[Message] timestamp=2026-11-30 sender=sub content=审查报告提到\n"
+                            "Stop hook blocked termination: [hx-handoff]\n"
+                            "</SYSTEM_MESSAGE>"
+                        ),
+                    }),
+                ]) + "\n",
+                encoding="utf-8",
+            )
+
+            t_main_blocked_wrapped = Path(tmp) / "main_blocked_wrapped.jsonl"
+            t_main_blocked_wrapped.write_text(
+                "\n".join([
+                    json.dumps({"step_index": 0, "type": "USER_INPUT", "content": "实现交接"}),
+                    json.dumps({
+                        "step_index": 1,
+                        "type": "SYSTEM_MESSAGE",
+                        "content": (
+                            "The following is a <SYSTEM_MESSAGE> not actually sent by the user.\n\n"
+                            "<SYSTEM_MESSAGE>\n"
+                            "Stop hook blocked termination: [hx-handoff] 请更新交接\n"
+                            "</SYSTEM_MESSAGE>"
+                        ),
+                    }),
+                    json.dumps({"step_index": 2, "type": "PLANNER_RESPONSE", "content": "跳过"}),
+                ]) + "\n",
+                encoding="utf-8",
+            )
+
             with mock.patch.object(handoff, "stop_check", return_value=(False, "[hx-handoff] 请更新交接")):
+                # 不存在或空的 transcriptPath 不得放行
+                for bad_tp in (str(Path(tmp) / "missing.jsonl"), str(t_empty)):
+                    self.assertEqual(
+                        hook.on_stop(
+                            "agy",
+                            {"continuationActive": False, "terminationReason": "NO_TOOL_CALL", "transcriptPath": bad_tp},
+                            POLICY,
+                        ),
+                        {"decision": "continue", "reason": "[hx-handoff] 请更新交接"},
+                    )
+                # 同回合内非 Stop 拦截消息（USER_INPUT / PLANNER_RESPONSE / [Message]）引用标识不得放行
+                self.assertEqual(
+                    hook.on_stop(
+                        "agy",
+                        {
+                            "continuationActive": False,
+                            "terminationReason": "NO_TOOL_CALL",
+                            "transcriptPath": str(t_main_non_stop_msgs),
+                        },
+                        POLICY,
+                    ),
+                    {"decision": "continue", "reason": "[hx-handoff] 请更新交接"},
+                )
+                # 真实 Antigravity 包裹格式的 Stop 拦截记录应放行
+                self.assertEqual(
+                    hook.on_stop(
+                        "agy",
+                        {
+                            "continuationActive": False,
+                            "terminationReason": "NO_TOOL_CALL",
+                            "transcriptPath": str(t_main_blocked_wrapped),
+                        },
+                        POLICY,
+                    ),
+                    {"decision": "allow"},
+                )
                 # 只读/无 USER_INPUT 的子代理直接放行
                 self.assertEqual(
                     hook.on_stop(
