@@ -9,7 +9,7 @@ tools:
   - run_command
 model: pro
 subagent: true
-mainAgent: false
+mainAgent: true
 commandExecutionPolicy: sandbox
 ---
 <!-- 由 `hx sync-agents` 从 harness/agents/ 生成，不要手改。 -->
