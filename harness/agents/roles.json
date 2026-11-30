@@ -10,9 +10,9 @@
     "agy": {"tools": ["view_file", "grep_search", "find_by_name", "list_dir"], "model": "flash"}
   },
   "reviewer": {
-    "description": "独立审查员：任务 submit 之后审查 diff 是否满足 spec 与验收项，寻找可复现的正确性缺陷。只读，不改代码，只输出 JSON。",
+    "description": "独立审查员：任务 submit 之后审查 diff 是否满足 spec 与验收项，寻找可复现的正确性缺陷。只读，不改代码，按 schema 提交结构化审查结果。",
     "claude": {"tools": "Read, Grep, Glob, Bash", "model": "opus"},
-    "agy": {"tools": ["view_file", "grep_search", "find_by_name", "list_dir", "run_command"], "model": "pro", "mainAgent": true}
+    "agy": {"tools": ["view_file", "grep_search", "find_by_name", "list_dir", "run_command", "finish"], "model": "pro", "mainAgent": true}
   },
   "evaluator": {
     "description": "验收测试员：真正运行应用或端到端测试，逐条核对验收项并留下证据（命令输出、截图路径）。UI 或跨前后端的功能完成后使用。",

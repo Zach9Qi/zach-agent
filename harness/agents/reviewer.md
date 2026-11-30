@@ -29,7 +29,7 @@
 好的 finding：`src/chat/send.ts:42`，major，“网络超时时 promise 被吞掉，UI 一直显示发送中。场景：断网后发送消息，30 秒后按钮仍是 loading，且无错误提示。”
 
 ## 输出
-只输出一个 JSON 对象，符合 harness/templates/review-schema.json：
+按 harness/templates/review-schema.json 提交一个 JSON 对象（若当前环境提供 `finish` 工具，调用 `finish` 提交结构化结果；否则只输出该 JSON 对象，不要任何其他文字）：
 - 有 blocker 或 major 就必须 request_changes。
 - approve 时每个验收项都要 met，evidence 写测试名、命令输出或 `文件:行号`；“看起来没问题”会被系统拒收。
 - 零 finding 的 approve，checked 至少列 3 条你尝试打破它的方式和结果。

@@ -250,6 +250,23 @@ class AgyLoopPolicyTest(unittest.TestCase):
             self.assertNotEqual(tok, "--mode=plan")
         self.assertNotIn("--mode", implement)
 
+    def test_agy_json_schema_agents_allow_finish_tool(self):
+        agy_cfg = core.load_policy()["loop"]["clis"]["agy"]
+        roles = core.read_json(ROOT / "harness" / "agents" / "roles.json")
+        schema_agents = set()
+        for val in agy_cfg.values():
+            if isinstance(val, list) and ("--json-schema" in val or any(a.startswith("--json-schema=") for a in val)):
+                schema_agents.update(self._referenced_agents(val))
+        self.assertIn("reviewer", schema_agents)
+        for name in sorted(schema_agents):
+            self.assertIn("finish", roles[name]["agy"]["tools"], f"roles.json 中 {name}.agy.tools 缺少 finish")
+            agent_md = (ROOT / ".agents" / "agents" / f"{name}.md").read_text(encoding="utf-8")
+            self.assertIn("  - finish\n", agent_md, f".agents/agents/{name}.md 缺少 finish 工具")
+        reviewer_doc = (ROOT / "harness" / "agents" / "reviewer.md").read_text(encoding="utf-8")
+        review_tpl = (ROOT / "harness" / "templates" / "review-prompt.md").read_text(encoding="utf-8")
+        self.assertIn("finish", reviewer_doc)
+        self.assertIn("finish", review_tpl)
+
 
 class HookIOTest(unittest.TestCase):
     def test_claude_deny_shape(self):
@@ -354,6 +371,111 @@ class ReviewTest(unittest.TestCase):
         wrapped = json.dumps({"type": "result", "result": "结论如下：\n```json\n" + json.dumps(inner) + "\n```"})
         self.assertEqual(loop.extract_json(wrapped)["verdict"], "approve")
         self.assertIsNone(loop.extract_json("没有 JSON"))
+
+    def test_extract_json_concatenated_multiline_and_stderr(self):
+        objs = [
+            {"verdict": "approve", "summary": f"第 {i} 次草稿", "findings": [], "acceptance": [], "checked": []}
+            for i in (1, 2, 3)
+        ]
+        objs.append({
+            "verdict": "request_changes",
+            "summary": "第 4 次最终结论",
+            "findings": [{"severity": "major", "file": "src/a.ts", "line": 1, "summary": "s", "failure_scenario": "具体输入导致错误输出"}],
+            "acceptance": [],
+            "checked": [],
+        })
+        concatenated = "\n".join(json.dumps(o, ensure_ascii=False, indent=2) for o in objs)
+        outer = json.dumps({
+            "conversation_id": "conv-h006",
+            "status": "SUCCESS",
+            "response": concatenated + "\n" + json.dumps({"note": "trailing_without_verdict"}, indent=2),
+            "num_turns": 4,
+            "json_schema": {
+                "type": "object",
+                "properties": {"verdict": {"enum": ["approve", "request_changes"]}},
+            },
+        }, ensure_ascii=False, indent=2)
+        with_stderr = outer + "\n[stderr]\nWARN runner retry {\"attempt\": 3}\n"
+        parsed = loop.extract_json(with_stderr)
+        self.assertIsNotNone(parsed)
+        self.assertEqual(parsed["verdict"], "request_changes")
+        self.assertEqual(parsed["summary"], "第 4 次最终结论")
+
+        # 4 个完全相同的多行 JSON 首尾紧邻（复刻 T-001 第二次审查原始输出形态）
+        same_four = "".join(json.dumps(objs[-1], ensure_ascii=False, indent=2) + "\n" for _ in range(4))
+        raw_same = json.dumps({"status": "SUCCESS", "response": same_four}, ensure_ascii=False) + "\n[stderr]\nnotice\n"
+        parsed_same = loop.extract_json(raw_same)
+        self.assertIsNotNone(parsed_same)
+        self.assertEqual(parsed_same["verdict"], "request_changes")
+
+    def test_build_pack_excludes_protected_paths_diff(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            repo = Path(tmp)
+            state = repo / "harness" / "state"
+            (repo / "docs" / "specs").mkdir(parents=True)
+            (repo / "src").mkdir(parents=True)
+            (repo / "harness" / "bin" / "lib").mkdir(parents=True)
+            (repo / ".agents" / "agents").mkdir(parents=True)
+            (repo / ".claude").mkdir(parents=True)
+            state.mkdir(parents=True)
+
+            (repo / "AGENTS.md").write_text("# AGENTS\n", encoding="utf-8")
+            (repo / "harness" / "policy.json").write_text(
+                (ROOT / "harness" / "policy.json").read_text(encoding="utf-8"), encoding="utf-8"
+            )
+            (repo / "harness" / "bin" / "lib" / "guard.py").write_text("# guard v1\n", encoding="utf-8")
+            (repo / ".agents" / "agents" / "reviewer.md").write_text("name: reviewer\n", encoding="utf-8")
+            (repo / ".claude" / "settings.json").write_text("{}\n", encoding="utf-8")
+            (repo / "docs" / "specs" / "T-001.md").write_text("# Spec T-001\n", encoding="utf-8")
+            (repo / "src" / "app.ts").write_text("export const v = 1;\n", encoding="utf-8")
+            core.write_json(state / "tasks.json", {"version": 1, "tasks": [{
+                "id": "T-001", "title": "示例业务任务", "spec": "docs/specs/T-001.md", "status": "review",
+                "risk": "medium", "author_cli": "claude",
+                "acceptance": [{"id": "A1", "desc": "前端单测通过", "check": "bun run test"}],
+            }]})
+
+            subprocess.run(["git", "init", "-b", "main"], cwd=repo, check=True, capture_output=True)
+            subprocess.run(["git", "config", "user.name", "tester"], cwd=repo, check=True, capture_output=True)
+            subprocess.run(["git", "config", "user.email", "tester@example.com"], cwd=repo, check=True, capture_output=True)
+            subprocess.run(["git", "add", "."], cwd=repo, check=True, capture_output=True)
+            subprocess.run(["git", "commit", "-m", "chore: 初始化基线"], cwd=repo, check=True, capture_output=True)
+
+            subprocess.run(["git", "checkout", "-b", "task/T-001"], cwd=repo, check=True, capture_output=True)
+            (repo / "src" / "app.ts").write_text("export const BUSINESS_DIFF_MARKER = 42;\n", encoding="utf-8")
+            subprocess.run(["git", "add", "src/app.ts"], cwd=repo, check=True, capture_output=True)
+            subprocess.run(["git", "commit", "-m", "feat(app): 实现业务功能\n\nTask: T-001"], cwd=repo, check=True, capture_output=True)
+
+            (repo / "harness" / "bin" / "lib" / "guard.py").write_text("# PROTECTED_GUARD_DIFF_BODY\n", encoding="utf-8")
+            (repo / ".agents" / "agents" / "reviewer.md").write_text("PROTECTED_AGENT_DIFF_BODY\n", encoding="utf-8")
+            (repo / ".claude" / "settings.json").write_text('{"note": "PROTECTED_CLAUDE_DIFF_BODY"}\n', encoding="utf-8")
+            (repo / "AGENTS.md").write_text("# AGENTS\nPROTECTED_AGENTS_MD_DIFF_BODY\n", encoding="utf-8")
+            subprocess.run(["git", "add", "."], cwd=repo, check=True, capture_output=True)
+            subprocess.run(["git", "commit", "-m", "chore(harness): 修复门禁配置"], cwd=repo, check=True, capture_output=True)
+
+            with mock.patch.object(core, "ROOT", repo), \
+                 mock.patch.object(core, "HARNESS", repo / "harness"), \
+                 mock.patch.object(core, "STATE", state), \
+                 mock.patch.object(core, "RECEIPT", state / "receipts" / "latest.json"), \
+                 mock.patch.object(tasks, "TASKS", state / "tasks.json"), \
+                 mock.patch.object(tasks, "REVIEWS", state / "reviews"):
+                pack_rel = loop.build_pack("T-001")
+                pack_text = (repo / pack_rel).read_text(encoding="utf-8")
+
+            self.assertIn("diff --git a/src/app.ts b/src/app.ts", pack_text)
+            self.assertIn("BUSINESS_DIFF_MARKER", pack_text)
+            for marker in (
+                "PROTECTED_GUARD_DIFF_BODY",
+                "PROTECTED_AGENT_DIFF_BODY",
+                "PROTECTED_CLAUDE_DIFF_BODY",
+                "PROTECTED_AGENTS_MD_DIFF_BODY",
+                "diff --git a/harness/",
+                "diff --git a/.agents/",
+                "diff --git a/.claude/",
+                "diff --git a/AGENTS.md",
+            ):
+                self.assertNotIn(marker, pack_text)
+            self.assertIn("受保护路径", pack_text)
+            self.assertIn("harness/bin/lib/guard.py", pack_text)
 
 
 class StateAndPrTest(unittest.TestCase):
