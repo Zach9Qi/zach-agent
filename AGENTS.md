@@ -35,6 +35,7 @@
 | 需要什么 | 去哪里 |
 |---|---|
 | 产品要做什么、为谁做 | [docs/product/](docs/product/README.md) |
+| UI 风格、Token 与防 AI 味视觉规范 | [docs/design/](docs/design/README.md)、[ADR-0006](docs/architecture/adr/0006-ui-design-system-and-harness.md) |
 | 架构、分层、技术决策 | [架构总览](docs/architecture/overview.md)、[ADR](docs/architecture/adr/README.md) |
 | 任务表与详细规格 | [docs/specs/](docs/specs/README.md) |
 | 跨任务计划、技术债、harness 改进 | [docs/exec-plans/](docs/exec-plans/README.md) |

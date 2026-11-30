@@ -14,3 +14,4 @@ updated: 2026-11-30
 | [0003](0003-layering-enforcement.md) | 分层规则的机械检查方式 | accepted |
 | [0004](0004-harness-slimming.md) | harness 瘦身：回归原生 Git/CI 门禁 | accepted |
 | [0005](0005-branch-isolated-session-handoff.md) | 按分支隔离的跨会话交接闭环 | accepted |
+| [0006](0006-ui-design-system-and-harness.md) | 苹果风设计系统与防 AI 味 UI Harness | proposed |

@@ -10,6 +10,7 @@ docs/ 是项目的系统记录：没写进这里的决定等于没做过。入�
 | 目录 | 内容 | 主要维护者 |
 |---|---|---|
 | [product/](product/README.md) | 产品愿景、需求、优先级 | 人类 |
+| [design/](design/README.md) | 苹果风 UI 设计基线、Token、交互原型与视觉去 AI 味黑名单 | 人类、实现者、reviewer |
 | [architecture/](architecture/overview.md) | 架构总览与 [ADR](architecture/adr/README.md) | planner、实现者 |
 | [specs/](specs/README.md) | 每个任务的规格与验收项 | planner |
 | [exec-plans/](exec-plans/README.md) | 跨任务计划、技术债、harness 改进清单 | planner、gardener |
