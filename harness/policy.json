@@ -82,18 +82,19 @@
     "waivers": "harness/state/test-waivers.json"
   },
 
-  "review": {"max_diff_chars": 80000, "min_checked_when_clean": 3, "vague_evidence": ["看起来", "应该没问题", "应该可以", "大概", "似乎", "looks good", "lgtm", "should work", "seems fine"]},
+  "review": {"max_diff_chars": 80000, "min_checked_when_clean": 3, "pack_exclude": ["docs/exec-plans/harness-backlog.md", "docs/exec-plans/completed/harness-changelog.md"], "vague_evidence": ["看起来", "应该没问题", "应该可以", "大概", "似乎", "looks good", "lgtm", "should work", "seems fine"]},
 
   "loop": {
     "max_iterations": 8,
     "max_minutes": 360,
     "implement_timeout": 3600,
     "review_timeout": 1500,
+    "heartbeat_seconds": 60,
     "clis": {
       "claude": {
         "exe": "claude",
         "implement": ["-p", "{prompt}", "--output-format", "json", "--permission-mode", "acceptEdits"],
-        "review": ["-p", "{prompt}", "--output-format", "json", "--model", "opus", "--allowedTools", "Read,Grep,Glob,Bash(git diff *),Bash(git log *),Bash(git show *)"]
+        "review": ["-p", "{prompt}", "--output-format", "json", "--model", "opus", "--agent", "reviewer", "--json-schema", "{schema}", "--allowedTools", "Read,Grep,Glob,Bash(git diff *),Bash(git log *),Bash(git show *)"]
       },
       "agy": {
         "exe": "agy",

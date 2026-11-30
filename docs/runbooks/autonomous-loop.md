@@ -1,6 +1,6 @@
 ---
 status: active
-updated: 2026-11-29
+updated: 2026-11-30
 ---
 
 # 无人值守循环
@@ -12,7 +12,7 @@ updated: 2026-11-29
 2. 渲染 harness/templates/loop-prompt.md，用实现者 CLI 以 headless 模式运行（`claude -p` 或 `agy -p`）。
 3. 代理结束后检查任务状态：
    - 变成 review：用另一个 CLI 运行审查，结果经 `hx review record` 校验。
-   - approve：`hx task done` 重新执行验收命令，通过后推分支、开 PR；低风险任务开启 auto-merge，由 CI 必需检查放行。
+   - approve：`hx task done` 重新执行验收命令（已被当前 HEAD 的 full 回执逐字覆盖的门禁命令除外），通过后推分支、开 PR；低风险任务开启 auto-merge，由 CI 必需检查放行。
    - request_changes：回到 in_progress，下一轮实现时 prompt 会指向审查意见。
    - 没变：尝试次数加 1。
 4. 尝试次数达到 3 次就熔断为 blocked，写入人类收件箱。

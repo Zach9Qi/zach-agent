@@ -482,6 +482,9 @@ def collect_stats(*, days: int | None = 7, since: str | None = None, all_time: b
     stop_blocked = 0
     stop_without_receipt = 0
     hook_errors = 0
+    run_seconds: list[float] = []
+    run_turns: list[float] = []
+    run_tokens: Counter[str] = Counter()
 
     if core.EVENTS.is_file():
         for raw_line in core.EVENTS.read_text(encoding="utf-8").splitlines():
@@ -511,6 +514,15 @@ def collect_stats(*, days: int | None = 7, since: str | None = None, all_time: b
                 stop_without_receipt += 1
             elif kind == "hook_error":
                 hook_errors += 1
+            elif kind == "review_run":
+                secs = ev.get("wall_seconds", ev.get("duration_seconds"))
+                if isinstance(secs, (int, float)):
+                    run_seconds.append(float(secs))
+                if isinstance(ev.get("num_turns"), (int, float)):
+                    run_turns.append(float(ev["num_turns"]))
+                for k, v in (ev.get("usage") or {}).items():
+                    if isinstance(v, (int, float)) and not isinstance(v, bool):
+                        run_tokens[str(k)] += v
 
     review_counts = {"approve": 0, "request_changes": 0, "invalid": 0}
     finding_counts = {"blocker": 0, "major": 0, "minor": 0}
@@ -571,6 +583,13 @@ def collect_stats(*, days: int | None = 7, since: str | None = None, all_time: b
             "findings": finding_counts,
             "top_files": dict(finding_files.most_common(5)),
         },
+        "review_runs": {
+            "count": kinds.get("review_run", 0),
+            "avg_seconds": round(sum(run_seconds) / len(run_seconds), 1) if run_seconds else None,
+            "max_seconds": max(run_seconds) if run_seconds else None,
+            "avg_turns": round(sum(run_turns) / len(run_turns), 2) if run_turns else None,
+            "tokens": dict(run_tokens),
+        },
         "blocked_tasks": blocked_tasks,
         "high_retry_tasks": high_retry_tasks,
     }
@@ -606,6 +625,13 @@ def format_stats(st: dict) -> str:
     if rv["top_files"]:
         tf = "，".join(f"{k}({n})" for k, n in rv["top_files"].items())
         lines.append(f"  审查问题高频文件：{tf}")
+    rr = st.get("review_runs") or {}
+    if rr.get("count"):
+        tok = "，".join(f"{k} {v:,}" for k, v in (rr.get("tokens") or {}).items()) or "无记录"
+        lines.append(f"- 审查耗时：{rr['count']} 次 · 平均 {rr['avg_seconds']} 秒 · 最长 {rr['max_seconds']} 秒 · "
+                     f"平均轮次 {rr['avg_turns']} · token 合计：{tok}")
+    else:
+        lines.append("- 审查耗时：无记录")
 
     if st["blocked_tasks"]:
         lines.append("- 阻塞/熔断任务：")
