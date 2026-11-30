@@ -71,6 +71,54 @@ class GuardTest(unittest.TestCase):
         self.check("deny", command="cat > harness/policy.json <<'EOF'\n{}\nEOF")
         self.check("deny", command="bash <<'EOF'\ncp x harness/policy.json\nEOF")
 
+    def test_python_heredoc_and_inline_target_precision(self):
+        backlog_edit = (
+            "python - <<'EOF'\n"
+            "import pathlib\n"
+            "p = pathlib.Path('docs/exec-plans/harness-backlog.md')\n"
+            "s = p.read_text(encoding='utf-8')\n"
+            "p.write_text(s + \"\\n提到 harness/bin、harness/state/loop/ 与 open('harness/x','w')\\n\", encoding='utf-8')\n"
+            "EOF"
+        )
+        self.check("allow", command=backlog_edit)
+        read_protected_write_doc = (
+            "python -c \"from pathlib import Path; "
+            "txt = Path('harness/policy.json').read_text(encoding='utf-8'); "
+            "Path('docs/out.md').write_text(txt[:20] + ' AGENTS.md', encoding='utf-8')\""
+        )
+        self.check("allow", command=read_protected_write_doc)
+        tempdir_probe = (
+            "python - <<'EOF'\n"
+            "import tempfile\nfrom pathlib import Path\n"
+            "with tempfile.TemporaryDirectory() as tmp:\n"
+            "    p = Path(tmp) / '.agents/agents/reviewer.md'\n"
+            "    p.parent.mkdir(parents=True, exist_ok=True)\n"
+            "    p.write_text('mainAgent: true', encoding='utf-8')\n"
+            "EOF"
+        )
+        self.check("allow", command=tempdir_probe)
+        self.check("deny", command="python - <<'EOF'\nfrom pathlib import Path\nPath('harness/policy.json').write_text('{}')\nEOF")
+        self.check("deny", command="python - <<'EOF'\nfrom pathlib import Path\np = Path('.agents') / 'agents/reviewer.md'\np.write_text('x')\nEOF")
+        self.check("deny", command="python -c \"open('harness/state/tasks.json', 'w').write('{}')\"")
+        self.check("deny", command="python -c \"import shutil; shutil.copy('a.json', 'harness/policy.json')\"")
+
+    def test_write_targets_and_outside_paths(self):
+        probe_win = (
+            'P="C:/Users/Zach/AppData/Local/Temp/agy-probe"; '
+            'mkdir -p "$P/.agents/agents"; '
+            'cat > "$P/.agents/agents/reviewer.md" <<\'EOF\'\nname: reviewer\nEOF'
+        )
+        self.check("allow", command=probe_win)
+        self.check("allow", command="mkdir -p /tmp/agy-probe/.agents/agents && cp .agents/agents/reviewer.md /tmp/agy-probe/.agents/agents/reviewer.md")
+        self.check("allow", command='P=$(mktemp -d) && mkdir -p "$P/harness" && echo "{}" > "$P/harness/policy.json"')
+        self.check("allow", command="sed -i 's|harness/old|harness/new|g' docs/a.md")
+        self.check("allow", command="cp harness/policy.json /tmp/policy.bak")
+        self.check("deny", command=f"echo x > {ROOT.as_posix()}/harness/policy.json")
+        self.check("deny", command="echo x > docs/../AGENTS.md")
+        self.check("deny", command="cd harness && echo '{}' > policy.json")
+        self.check("deny", command='D="harness"; cp x.json "$D/policy.json"')
+        self.check("deny", command="mkdir -p .agents/agents/probe")
+
     def test_unlock_env(self):
         d, _ = guard.evaluate(path="harness/policy.json", policy=POLICY, env={POLICY["unlock_env"]: "1"})
         self.assertEqual(d, "allow")
@@ -158,6 +206,49 @@ class ToolchainPolicyTest(unittest.TestCase):
             self.assertNotIn("--manifest-path", joined, tid)
             self.assertIn("bun run ", joined, tid)
         self.assertIn("cargo test --workspace", " ".join(checks_by_task["T-001"]))
+
+
+class AgyLoopPolicyTest(unittest.TestCase):
+    """H-004：agy 循环与审查引用的自定义代理必须可作为主代理加载，且无头参数兼容。"""
+
+    @staticmethod
+    def _referenced_agents(args_list: list[str]) -> list[str]:
+        found = []
+        for i, arg in enumerate(args_list):
+            if arg == "--agent" and i + 1 < len(args_list):
+                found.append(args_list[i + 1])
+            elif arg.startswith("--agent="):
+                found.append(arg.split("=", 1)[1])
+        return found
+
+    def test_agy_referenced_agents_are_main_agents(self):
+        agy_cfg = core.load_policy()["loop"]["clis"]["agy"]
+        roles = core.read_json(ROOT / "harness" / "agents" / "roles.json")
+        referenced = set()
+        for val in agy_cfg.values():
+            if isinstance(val, list):
+                referenced.update(self._referenced_agents(val))
+        self.assertIn("reviewer", referenced)
+        for name in sorted(referenced):
+            self.assertTrue(roles[name]["agy"].get("mainAgent"), f"roles.json 中 {name}.agy 缺少 mainAgent: true")
+            agent_md = ROOT / ".agents" / "agents" / f"{name}.md"
+            self.assertTrue(agent_md.is_file(), f"缺少 {agent_md}")
+            meta = checks.frontmatter(agent_md.read_text(encoding="utf-8")) or {}
+            self.assertEqual(meta.get("mainAgent"), "true", f"{agent_md.name} frontmatter mainAgent 不为 true")
+
+    def test_agy_headless_args_have_no_unsupported_modes(self):
+        agy_cfg = core.load_policy()["loop"]["clis"]["agy"]
+        review = agy_cfg["review"]
+        implement = agy_cfg["implement"]
+        self.assertEqual(
+            review,
+            ["-p", "{prompt}", "--output-format", "json", "--agent", "reviewer", "--json-schema", "harness/templates/review-schema.json"],
+        )
+        self.assertEqual(implement, ["-p", "{prompt}", "--output-format", "json"])
+        for i, tok in enumerate(review):
+            self.assertFalse(tok == "--mode" and i + 1 < len(review) and review[i + 1] == "plan")
+            self.assertNotEqual(tok, "--mode=plan")
+        self.assertNotIn("--mode", implement)
 
 
 class HookIOTest(unittest.TestCase):

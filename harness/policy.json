@@ -94,8 +94,8 @@
       },
       "agy": {
         "exe": "agy",
-        "implement": ["-p", "{prompt}", "--output-format", "json", "--mode", "auto"],
-        "review": ["-p", "{prompt}", "--output-format", "json", "--agent", "reviewer", "--mode", "plan", "--json-schema", "harness/templates/review-schema.json"]
+        "implement": ["-p", "{prompt}", "--output-format", "json"],
+        "review": ["-p", "{prompt}", "--output-format", "json", "--agent", "reviewer", "--json-schema", "harness/templates/review-schema.json"]
       }
     },
     "auto_merge_risk": ["low"]
