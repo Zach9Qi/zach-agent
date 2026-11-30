@@ -51,3 +51,8 @@
 - 完成：落地 H-009（Python 守卫临时目录求值与局部字面量追踪）与 H-010（doc_budgets 字符预算、task list 默认隐藏 done、task done 自动将 spec 标为 done、新增 hx archive 归档 4 类累积文件与 hx stats 窗口统计），同步子代理定义并归档 9 条已修复 H-xxx 与 2 条收件箱事项（a6d7122）
 - 证据：python -m unittest discover -s harness/tests -v 39 项通过（新增 5 项，实现前 5 项失败）；hx archive 归档改进项 9 条、收件箱 2 条；hx verify --full 通过 11、失败 0、跳过 1
 - 下一步：关闭 harness 模式后运行 hx review run T-001 --cli agy 完成 T-001 跨模型审查（或录入上次审查意见修复 capability 与 ESLint/tsconfig 两个 major 问题）
+
+## 2026-11-30 13:33 · T-001 · agent
+- 完成：修复首轮 agy 审查 2 major + 3 minor（capability 补 internal-toggle-maximize、ESLint/checkJs 覆盖 JS、关闭 vitest globals、tauri.conf 去 version、Button 默认 type=button），新增 button.test.tsx 与 config_contract.rs，同步 ADR-0002（7244ad5）；补录 aa0edd7 的 request_changes 审查后重新 submit，agy 第三次审查 approve，T-001 done
+- 证据：新测试实现前 3 项失败（vitest 1 项、cargo config_contract 2 项）；提交前后 hx verify --full 通过 11、失败 0、跳过 1；hx review run T-001 --cli agy → approve，blocker 0 major 0 minor 1
+- 下一步：T-002；遗留 minor：src/services/window.ts 函数未 async，非 Tauri 环境同步抛 TypeError 穿透 TitleBar 的 .catch，审查建议在 T-003 顺手处理
