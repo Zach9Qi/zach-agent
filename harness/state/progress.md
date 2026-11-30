@@ -21,3 +21,8 @@
 - 完成：搭建根 Cargo Workspace（agent-core 零 Tauri 依赖 + src-tauri 无边框壳，app_info 命令与最小 capability）、Vite8+React19+Tailwind4+Radix Slot 前端、ESLint/TS strict/Vitest、ADR-0002；已 submit（aa0edd7）
 - 证据：提交前后 `hx verify --full` 均通过 11、失败 0、跳过 1（e2e 属 T-003）；`bun run test` 3 项通过（实现前因模块缺失失败）；`cargo test --workspace` agent-core 2 项 + app_info 3 项通过（实现前 E0432 失败）；向 agent-core 注入改名的 tauri-utils 依赖后清单测试失败；`bun run tauri dev` 编译 52.8s 后启动 zach-agent.exe，持续运行至 400s 超时无 panic，窗口内容未截图
 - 下一步：跨模型审查：hx review run T-001 --cli agy；坑：typescript-eslint 不支持 TS7，靠 typescript=@typescript/typescript6 别名；tauri crate 与 @tauri-apps/api 次版本必须一致，rust-version 过低会让 cargo 选旧 tauri；npx tsc 会下载无关包，用 bun run typecheck
+
+## 2026-11-30 09:49 · T-001 · agent
+- 完成：运行 agy 跨模型审查失败：agy 未进入审查即报 unknown agent reviewer；登记 H-004（推测 mainAgent: false）与 H-005（命令守卫 heredoc 误报），3180cc5
+- 证据：`hx review run T-001 --cli agy` exit=2，原始输出 status ERROR、0 turns、error: unknown agent reviewer；`agy agents` 列表为空；生成的 5 个代理定义均为 mainAgent: false
+- 下一步：人类在 harness 模式修复 H-004 后重跑 hx review run T-001 --cli agy；同模型审查对 medium 风险会被拒收，不作替代
