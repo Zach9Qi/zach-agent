@@ -78,9 +78,9 @@ def head() -> str | None:
 
 
 def base_ref() -> str:
-    """比较基线：HX_BASE（CI 里设为 origin/<base>）或 origin/main、main 与 HEAD 的 merge-base。"""
+    """比较基线：优先 HX_BASE（CI 里设为 origin/<base>），不存在时回退 origin/main、main 与 HEAD 的 merge-base。"""
     base = os.environ.get("HX_BASE")
-    cands = [base] if base else ["origin/main", "main"]
+    cands = list(dict.fromkeys(c for c in (base, "origin/main", "main") if c))
     h = head()
     for cand in cands:
         if git("rev-parse", "--verify", "-q", cand).returncode == 0 and h:
