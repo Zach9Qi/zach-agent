@@ -17,9 +17,15 @@
     ]
   },
   "hooks": {
+    "SessionStart": [
+      {"hooks": [{"type": "command", "command": "python \"$CLAUDE_PROJECT_DIR/harness/hooks/hook.py\" --cli claude --event session_start", "timeout": 15}]}
+    ],
     "PreToolUse": [
       {"matcher": "Bash|PowerShell|Read",
-       "hooks": [{"type": "command", "command": "python \"$CLAUDE_PROJECT_DIR/harness/hooks/hook.py\" --cli claude", "timeout": 15}]}
+       "hooks": [{"type": "command", "command": "python \"$CLAUDE_PROJECT_DIR/harness/hooks/hook.py\" --cli claude --event pre_tool", "timeout": 15}]}
+    ],
+    "Stop": [
+      {"hooks": [{"type": "command", "command": "python \"$CLAUDE_PROJECT_DIR/harness/hooks/hook.py\" --cli claude --event stop", "timeout": 15}]}
     ]
   }
 }

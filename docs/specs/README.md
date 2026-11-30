@@ -7,10 +7,10 @@ updated: 2026-11-30
 
 这张表就是任务表。每个任务一份 spec，文件名 `T-xxx-短名.md`，模板在 harness/templates/spec.md，验收项写在 spec 里。
 
-状态：todo / doing / blocked / done。开工时改成 doing，PR 合并后改成 done；卡住时改成 blocked 并在 spec 的“待澄清”写明原因。按表中顺序取第一个依赖已完成的 todo。
+状态：todo / doing / blocked / done。验收通过准备提 PR 时，在同一 PR 内把本表状态和对应 spec 的 frontmatter status 一并改为 done（`hx check docs` 会检查两端一致）；卡住时改成 blocked 并在 spec 的“待澄清”写明原因。按表中顺序取第一个依赖已完成的 todo。
 
 | 任务 | 规格 | 状态 | 风险 | 依赖 |
 |---|---|---|---|---|
 | T-001 | [搭建工程骨架并接入门禁](T-001-scaffold.md) | done | medium | - |
 | T-002 | [架构分层规则机械化](T-002-layering-lint.md) | done | low | T-001 |
-| T-003 | [端到端冒烟测试](T-003-e2e-smoke.md) | doing | low | T-001 |
+| T-003 | [端到端冒烟测试](T-003-e2e-smoke.md) | done | low | T-001 |

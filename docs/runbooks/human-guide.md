@@ -28,8 +28,10 @@ updated: 2026-11-30
 - 删弱门禁（pre-commit、pre-push、ci.yml 里少了命令）、放宽 policy.json 的规则、往 harness/test-waivers.json 加豁免，都要有 PR 描述里的理由。
 - harness 自测（`python -m unittest discover -s harness/tests`）在 pre-push 和 CI 里跑，`NativeGatesTest` 会在三处门禁缺少关键命令时失败。
 
-## 启动工作
-在仓库里打开 Claude Code 或 `agy`，说“做任务表里的下一个任务”。
+## 启动工作与跨会话交接
+- 在仓库里打开 Claude Code 或 `agy`，`SessionStart` 钩子会自动注入最近提交、任务表未完成项、当前分支交接与并行分支摘要；也可随时运行 `python harness/bin/hx.py handoff` 手动查看。
+- 交接文件按分支隔离存放在本机 `.handoffs/<分支slug>.md`（已加入 `.gitignore`，不进 PR diff）；每轮改动文件后 `Stop` 钩子会兜底确保交接已更新。旧分支合并删除后可运行 `python harness/bin/hx.py handoff --prune` 清理遗留交接。
+- 平时直接说“做任务表里的下一个任务”即可开工；纯聊天讨论完关键决定准备换会话时，可顺口说一句“写交接”。
 
 ## 什么时候要警惕
 - PR 改了测试文件且断言变少，或新增了测试豁免。

@@ -15,6 +15,12 @@
   "max_active_exec_plans": 3,
   "stale_days": 90,
 
+  "handoff": {
+    "dir": ".handoffs",
+    "max_lines": 60,
+    "max_chars": 3000
+  },
+
   "doc_budgets": [
     {"glob": "AGENTS.md", "max_lines": 120, "max_chars": 6000},
     {"glob": "CLAUDE.md", "max_lines": 40, "max_chars": 2000},

@@ -1,9 +1,9 @@
 #!/usr/bin/env python3
-"""Claude Code 与 Antigravity 共用的 PreToolUse 钩子入口。
+"""Claude Code 与 Antigravity 共用的生命周期钩子入口（只读，不写状态文件）。
 
-  python harness/hooks/hook.py --cli claude|agy
+  python harness/hooks/hook.py --cli claude|agy --event pre_tool|session_start|stop
 
-两个 CLI 的输入输出格式不同，这里只做格式适配，规则在 harness/bin/lib/guard.py 与 policy.json。
+两个 CLI 的输入输出格式不同，这里只做格式适配；规则在 harness/bin/lib/guard.py 与 handoff.py。
 """
 from __future__ import annotations
 
@@ -15,7 +15,7 @@ from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "bin"))
 
-from lib import core, guard  # noqa: E402
+from lib import core, guard, handoff  # noqa: E402
 
 READ_TOOLS = {"Read", "read_file", "view_file", "grep_search"}
 CMD_TOOLS = {"Bash", "PowerShell", "run_command"}
@@ -54,10 +54,39 @@ def decide(cli: str, p: dict, policy: dict) -> dict | None:
     return None if cli == "claude" else {"decision": "allow"}
 
 
+def on_session_start(cli: str, _p: dict, policy: dict) -> dict:
+    brief = handoff.build_brief(policy)
+    if cli == "claude":
+        return {"hookSpecificOutput": {"hookEventName": "SessionStart", "additionalContext": brief}}
+    return {"injectSteps": [{"systemMessage": {"systemMessage": brief}}]}
+
+
+def on_stop(cli: str, p: dict, policy: dict) -> dict | None:
+    allow = None if cli == "claude" else {"decision": "allow"}
+    # 用 CLI 原生续行标记防死循环，不写任何状态文件
+    if cli == "claude" and p.get("stop_hook_active"):
+        return allow
+    if cli == "agy":
+        if p.get("continuationActive"):
+            return allow
+        if p.get("terminationReason") not in (None, "", "NO_TOOL_CALL"):
+            return allow
+    ok, reason = handoff.stop_check(policy)
+    if ok:
+        return allow
+    if cli == "claude":
+        return {"decision": "block", "reason": reason}
+    return {"decision": "continue", "reason": reason}
+
+
+HANDLERS = {"pre_tool": decide, "session_start": on_session_start, "stop": on_stop}
+
+
 def main() -> int:
     core.setup_stdio()
     ap = argparse.ArgumentParser()
     ap.add_argument("--cli", choices=["claude", "agy"], required=True)
+    ap.add_argument("--event", choices=list(HANDLERS), default="pre_tool")
     args = ap.parse_args()
     raw = sys.stdin.read()
     try:
@@ -65,10 +94,14 @@ def main() -> int:
     except ValueError:
         payload = {}
     try:
-        out = decide(args.cli, payload, core.load_policy())
-    except Exception:  # 钩子崩溃不能卡死代理；Claude 侧放行，agy 侧交给人确认
+        out = HANDLERS[args.event](args.cli, payload, core.load_policy())
+    except Exception:  # 钩子崩溃不能卡死代理；Claude 侧放行，agy 侧按事件降级
         sys.stderr.write("harness 钩子异常：\n" + traceback.format_exc())
-        out = {"decision": "ask", "reason": "harness 钩子异常，需要人工确认"} if args.cli == "agy" else None
+        if args.cli == "agy":
+            out = ({"decision": "ask", "reason": "harness 钩子异常，需要人工确认"} if args.event == "pre_tool"
+                   else {"decision": "allow"} if args.event == "stop" else {})
+        else:
+            out = None
     if out is not None:
         sys.stdout.write(json.dumps(out, ensure_ascii=True))
     return 0

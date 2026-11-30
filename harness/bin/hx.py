@@ -1,9 +1,10 @@
 #!/usr/bin/env python3
-"""hx：仓库自带的小工具集，给 git 钩子、CI 和代理用。不维护任何状态。
+"""hx：仓库自带的小工具集，给 git 钩子、CI 和代理用。不维护仓库内状态文件。
 
   hx check slop|tests|docs       机械检查（pre-commit / CI 调用）
   hx check commit-msg --file F   检查单条提交信息（commit-msg 钩子调用）
   hx check commits [--range R]   检查分支上的全部提交信息（CI 调用）
+  hx handoff [--path|--prune]    查看当前分支交接简报 / 路径 / 清理已删分支旧交接
   hx sync-agents [--check]       从 harness/agents/ 生成 .claude/agents 与 .agents/agents
   hx setup                       设置 core.hooksPath=.githooks 并同步子代理
 """
@@ -15,7 +16,7 @@ from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 
-from lib import checks, core  # noqa: E402
+from lib import checks, core, handoff  # noqa: E402
 from lib.core import HxError  # noqa: E402
 
 GEN_NOTE = "<!-- 由 `hx sync-agents` 从 harness/agents/ 生成，不要手改。 -->\n\n"
@@ -93,6 +94,23 @@ def cmd_check(args) -> int:
     return 1 if errors else 0
 
 
+def cmd_handoff(args) -> int:
+    policy = core.load_policy()
+    if args.prune:
+        removed = handoff.prune_stale(policy)
+        if removed:
+            print("已清理已删分支的旧交接：" + ", ".join(p.name for p in removed))
+        else:
+            print("无可清理的旧交接文件。")
+        return 0
+    if args.path:
+        p = handoff.handoff_path(policy=policy)
+        print(f"{policy['handoff']['dir']}/{p.name}")
+        return 0
+    print(handoff.build_brief(policy))
+    return 0
+
+
 def cmd_setup() -> int:
     core.git("config", "core.hooksPath", ".githooks")
     for name in ("pre-commit", "commit-msg", "pre-push"):
@@ -112,6 +130,9 @@ def main(argv: list[str] | None = None) -> int:
     c.add_argument("--all", action="store_true")
     c.add_argument("--file")
     c.add_argument("--range")
+    ho = sub.add_parser("handoff")
+    ho.add_argument("--path", action="store_true")
+    ho.add_argument("--prune", action="store_true")
     sa = sub.add_parser("sync-agents")
     sa.add_argument("--check", action="store_true")
     sub.add_parser("setup")
@@ -119,6 +140,8 @@ def main(argv: list[str] | None = None) -> int:
     try:
         if args.cmd == "check":
             return cmd_check(args)
+        if args.cmd == "handoff":
+            return cmd_handoff(args)
         if args.cmd == "sync-agents":
             return cmd_sync_agents(args.check)
         return cmd_setup()
