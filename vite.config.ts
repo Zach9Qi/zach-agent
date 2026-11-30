@@ -33,5 +33,8 @@ export default defineConfig({
     setupFiles: ["./src/test/setup.ts"],
     include: ["src/**/*.test.{ts,tsx}"],
     restoreMocks: true,
+    // vitest 默认把 CSS 导入替换成空串，连 ?raw 也拿不到原文；只放行 Token 真相源，
+    // 供 src/test/design-tokens.test.ts 解析。组件测试不导入它，不受影响。
+    css: { include: [/src[\\/]styles\.css/] },
   },
 });

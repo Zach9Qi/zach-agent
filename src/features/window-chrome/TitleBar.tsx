@@ -14,7 +14,7 @@ export function TitleBar() {
       data-tauri-drag-region
       className="flex h-10 shrink-0 items-center justify-between pl-4 select-none"
     >
-      <span data-tauri-drag-region className="text-xs font-medium text-fg-secondary">
+      <span data-tauri-drag-region className="text-meta font-medium text-fg-secondary">
         zach-agent
       </span>
       <div className="flex h-full">

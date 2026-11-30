@@ -40,7 +40,7 @@ export function AppInfoPanel({ load = fetchAppInfo }: AppInfoPanelProps) {
 
   if (state.kind === "loading") {
     return (
-      <p role="status" className="text-sm text-fg-secondary">
+      <p role="status" className="text-ui text-fg-secondary">
         正在读取版本信息
       </p>
     );
@@ -48,7 +48,7 @@ export function AppInfoPanel({ load = fetchAppInfo }: AppInfoPanelProps) {
 
   if (state.kind === "failed") {
     return (
-      <div role="alert" className="rounded-lg bg-danger-soft px-4 py-3 text-sm text-danger">
+      <div role="alert" className="rounded-md bg-danger-soft px-4 py-3 text-ui text-danger">
         <p className="font-medium">无法读取版本信息</p>
         <p className="mt-1 text-fg-secondary">{state.reason}</p>
       </div>
@@ -56,7 +56,7 @@ export function AppInfoPanel({ load = fetchAppInfo }: AppInfoPanelProps) {
   }
 
   return (
-    <dl className="space-y-1 text-sm text-fg-secondary">
+    <dl className="space-y-1 text-ui text-fg-secondary">
       <dt className="sr-only">内核</dt>
       <dd>{`${state.info.coreName} ${state.info.coreVersion}`}</dd>
       <dt className="sr-only">桌面壳</dt>

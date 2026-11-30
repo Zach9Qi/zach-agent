@@ -1,0 +1,274 @@
+// @vitest-environment node
+// 语义 Token 的结构测试：直接解析 src/styles.css 文本，锁住三件事——Tailwind 默认视觉命名空间已清空、
+// 亮/暗两套变量一一配对、docs/design/tokens.md 2.1 节的对比度矩阵全部达标。
+// 只看页面“看起来对”证明不了这些，改错一个暗色值或漏掉一个 initial 时界面照样能渲染。
+// ?raw 由 Vite 返回源文件原文，不经 Tailwind 编译；src 的 tsconfig 不含 node 类型，所以不用 node:fs。
+import STYLES_SOURCE from "../styles.css?raw";
+import { describe, expect, it } from "vitest";
+
+const CSS: string = STYLES_SOURCE;
+
+const CLEARED_NAMESPACES = [
+  "color",
+  "shadow",
+  "inset-shadow",
+  "drop-shadow",
+  "text-shadow",
+  "radius",
+  "text",
+  "blur",
+  "ease",
+  "animate",
+];
+
+const THEME = "@theme";
+const LIGHT = ":root";
+const DARK_MEDIA = "@media (prefers-color-scheme: dark)";
+const DARK_MEDIA_ROOT = ':root:not([data-theme="light"])';
+const DARK_ATTR = ':root[data-theme="dark"]';
+
+function stripComments(css: string): string {
+  return css.replace(/\/\*[\s\S]*?\*\//g, "");
+}
+
+// 返回 header 后第一对花括号里的内容；header 必须独立成选择器（前面是行首、空白或右花括号），
+// 这样 ":root" 不会误配到 ':root:not(...)' 或 ':root[data-theme=...]'。
+function blockBody(css: string, header: string): string | null {
+  const escaped = header.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+  const match = new RegExp(`(?:^|[\\s}])${escaped}\\s*\\{`).exec(css);
+  if (!match) return null;
+  const start = match.index + match[0].length;
+  let depth = 1;
+  for (let i = start; i < css.length; i += 1) {
+    if (css[i] === "{") depth += 1;
+    if (css[i] === "}") depth -= 1;
+    if (depth === 0) return css.slice(start, i);
+  }
+  return null;
+}
+
+// 只取块内顶层的自定义属性，嵌套块（如 @keyframes）里的内容不计入。
+function customProperties(body: string): Map<string, string> {
+  const flat = body.replace(/\{[^{}]*\}/g, "");
+  const props = new Map<string, string>();
+  for (const m of flat.matchAll(/(--[\w-]+)\s*:\s*([^;]+);/g)) {
+    const [, name, value] = m;
+    if (name && value) props.set(name, value.trim().replace(/\s+/g, " ").toLowerCase());
+  }
+  return props;
+}
+
+interface ThemeBlocks {
+  theme: string;
+  light: Map<string, string>;
+  darkMedia: Map<string, string>;
+  darkAttr: Map<string, string>;
+}
+
+function parseBlocks(rawCss: string): ThemeBlocks {
+  const css = stripComments(rawCss);
+  const theme = blockBody(css, THEME);
+  const light = blockBody(css, LIGHT);
+  const media = blockBody(css, DARK_MEDIA);
+  const darkMedia = media === null ? null : blockBody(media, DARK_MEDIA_ROOT);
+  const darkAttr = blockBody(css, DARK_ATTR);
+  if (theme === null || light === null || darkMedia === null || darkAttr === null) {
+    throw new Error(
+      `styles.css 缺少主题块：${THEME}=${theme !== null}、${LIGHT}=${light !== null}、` +
+        `${DARK_MEDIA} ${DARK_MEDIA_ROOT}=${darkMedia !== null}、${DARK_ATTR}=${darkAttr !== null}`,
+    );
+  }
+  return {
+    theme,
+    light: customProperties(light),
+    darkMedia: customProperties(darkMedia),
+    darkAttr: customProperties(darkAttr),
+  };
+}
+
+function missingInitials(rawCss: string): string[] {
+  const { theme } = parseBlocks(rawCss);
+  return CLEARED_NAMESPACES.filter(
+    (ns) => !new RegExp(`--${ns}-\\*\\s*:\\s*initial\\s*;`).test(theme),
+  ).map((ns) => `--${ns}-*`);
+}
+
+function pairingIssues(rawCss: string): string[] {
+  const { theme, light, darkMedia, darkAttr } = parseBlocks(rawCss);
+  const issues: string[] = [];
+  const keysOf = (m: Map<string, string>) => [...m.keys()];
+  const groups: [string, Map<string, string>][] = [
+    [LIGHT, light],
+    [DARK_MEDIA_ROOT, darkMedia],
+    [DARK_ATTR, darkAttr],
+  ];
+  for (const [nameA, a] of groups) {
+    for (const [nameB, b] of groups) {
+      if (nameA === nameB) continue;
+      for (const key of keysOf(a)) {
+        if (!b.has(key)) issues.push(`${key} 出现在 ${nameA}，缺失于 ${nameB}`);
+      }
+    }
+  }
+  for (const [key, value] of darkMedia) {
+    const other = darkAttr.get(key);
+    if (other !== undefined && other !== value) {
+      issues.push(`${key} 两份暗色值不同：媒体查询 ${value}，属性块 ${other}`);
+    }
+  }
+  // @theme 映射引用的运行期变量必须在主题块里定义，否则对应语义类在运行时取不到值。
+  for (const m of theme.matchAll(/var\((--[\w-]+)\)/g)) {
+    const ref = m[1];
+    if (ref && !light.has(ref)) issues.push(`@theme 引用了未定义的 ${ref}`);
+  }
+  return issues;
+}
+
+// ---- 对比度计算 ----
+
+interface Rgba {
+  r: number;
+  g: number;
+  b: number;
+  a: number;
+}
+
+function parseColor(value: string): Rgba {
+  const hex = /^#([0-9a-f]{6})$/i.exec(value);
+  if (hex?.[1]) {
+    const n = Number.parseInt(hex[1], 16);
+    return { r: (n >> 16) & 0xff, g: (n >> 8) & 0xff, b: n & 0xff, a: 1 };
+  }
+  const rgb = /^rgb\(\s*([\d.]+)\s+([\d.]+)\s+([\d.]+)\s*(?:\/\s*([\d.]+)(%?))?\s*\)$/i.exec(value);
+  if (rgb) {
+    const [, r, g, b, alpha, percent] = rgb;
+    const a = alpha === undefined ? 1 : Number(alpha) / (percent ? 100 : 1);
+    return { r: Number(r), g: Number(g), b: Number(b), a };
+  }
+  throw new Error(`无法解析颜色值：${value}`);
+}
+
+// 普通 alpha 混合，结果视为不透明：c = fg·a + base·(1−a)。
+function over(top: Rgba, base: Rgba): Rgba {
+  const mix = (t: number, b: number) => t * top.a + b * (1 - top.a);
+  return { r: mix(top.r, base.r), g: mix(top.g, base.g), b: mix(top.b, base.b), a: 1 };
+}
+
+function luminance({ r, g, b }: Rgba): number {
+  const lin = (c: number) => {
+    const s = c / 255;
+    return s <= 0.04045 ? s / 12.92 : ((s + 0.055) / 1.055) ** 2.4;
+  };
+  return 0.2126 * lin(r) + 0.7152 * lin(g) + 0.0722 * lin(b);
+}
+
+function contrast(a: Rgba, b: Rgba): number {
+  const [hi, lo] = [luminance(a), luminance(b)].sort((x, y) => y - x) as [number, number];
+  return (hi + 0.05) / (lo + 0.05);
+}
+
+// 与 docs/design/tokens.md 2.1 节逐行对应。bg 是自下而上的叠层，第一个必须是不透明表面。
+const SURFACES = ["surface-canvas", "surface-sidebar", "surface-subtle", "surface-raised"];
+const PAIRS: { fg: string[]; bg: string[][]; min: number }[] = [
+  { fg: ["fg", "fg-secondary", "accent", "danger"], bg: SURFACES.map((s) => [s]), min: 4.5 },
+  {
+    fg: ["fg-secondary"],
+    bg: [
+      ["surface-sidebar", "fill-hover"],
+      ["surface-sidebar", "fill-selected"],
+    ],
+    min: 4.5,
+  },
+  {
+    fg: ["warning"],
+    bg: [["surface-canvas"], ["surface-subtle"], ["surface-raised"], ["surface-raised", "warning-soft"]],
+    min: 4.5,
+  },
+  { fg: ["danger", "fg-secondary"], bg: [["surface-canvas", "danger-soft"]], min: 4.5 },
+  { fg: ["on-ink"], bg: [["ink"], ["ink-hover"]], min: 4.5 },
+  { fg: ["on-accent"], bg: [["accent"]], min: 4.5 },
+  { fg: ["on-danger"], bg: [["danger"]], min: 4.5 },
+  { fg: ["accent"], bg: SURFACES.map((s) => [s]), min: 3 },
+];
+
+const CASES = PAIRS.flatMap(({ fg, bg, min }) =>
+  fg.flatMap((f) => bg.map((layers) => ({ fg: f, layers, min }))),
+);
+
+function tokenColor(vars: Map<string, string>, token: string, theme: string): Rgba {
+  const value = vars.get(`--${token}`);
+  if (value === undefined) throw new Error(`${theme} 主题缺少 --${token}`);
+  return parseColor(value);
+}
+
+function measure(vars: Map<string, string>, theme: string, fg: string, layers: string[]): number {
+  const [first, ...rest] = layers;
+  if (first === undefined) throw new Error("配对矩阵的底不能为空");
+  let base = tokenColor(vars, first, theme);
+  if (base.a !== 1) throw new Error(`${theme} 主题 --${first} 不是不透明表面，不能作为最底层`);
+  for (const layer of rest) base = over(tokenColor(vars, layer, theme), base);
+  return contrast(over(tokenColor(vars, fg, theme), base), base);
+}
+
+// ---- 测试 ----
+
+describe("styles.css 语义 Token 结构", () => {
+  it("@theme 开头清空 tokens.md 第 0 节的 10 个命名空间", () => {
+    expect(missingInitials(CSS)).toEqual([]);
+  });
+
+  it("亮色、媒体查询暗色、属性暗色三组键一致，两份暗色值相同", () => {
+    expect(pairingIssues(CSS)).toEqual([]);
+  });
+
+  it.each(CLEARED_NAMESPACES)("删掉 --%s-* 的 initial 声明会被发现", (ns) => {
+    const mutated = CSS.replace(new RegExp(`--${ns}-\\*\\s*:\\s*initial\\s*;`), "");
+    expect(missingInitials(mutated)).toEqual([`--${ns}-*`]);
+  });
+
+  it("删掉属性块里的一个暗色变量会被发现", () => {
+    const { darkAttr } = parseBlocks(CSS);
+    const [key] = darkAttr.keys();
+    expect(key).toBeDefined();
+    const body = blockBody(stripComments(CSS), DARK_ATTR) ?? "";
+    const mutated = stripComments(CSS).replace(
+      body,
+      body.replace(new RegExp(`${key}\\s*:[^;]+;`), ""),
+    );
+    expect(pairingIssues(mutated)).toContain(`${key} 出现在 ${LIGHT}，缺失于 ${DARK_ATTR}`);
+  });
+
+  it("两份暗色值不一致会被发现", () => {
+    const body = blockBody(stripComments(CSS), DARK_ATTR) ?? "";
+    const mutated = stripComments(CSS).replace(
+      body,
+      body.replace(/--fg\s*:[^;]+;/, "--fg: #000000;"),
+    );
+    expect(pairingIssues(mutated).some((issue) => issue.startsWith("--fg 两份暗色值不同"))).toBe(true);
+  });
+});
+
+describe("tokens.md 2.1 对比度配对矩阵", () => {
+  const blocks = parseBlocks(CSS);
+  const themes: [string, Map<string, string>][] = [
+    ["亮色", blocks.light],
+    ["暗色", blocks.darkAttr],
+  ];
+
+  for (const [theme, vars] of themes) {
+    it.each(CASES)(`${theme}：$fg 在 $layers 上 ≥ $min`, ({ fg, layers, min }) => {
+      const ratio = measure(vars, theme, fg, layers);
+      expect(
+        ratio,
+        `${theme} 前景 ${fg}，底 ${layers.join(" + ")}，实测 ${ratio.toFixed(2)}:1，下限 ${min}:1`,
+      ).toBeGreaterThanOrEqual(min);
+    });
+  }
+
+  it("对比度公式与 WCAG 参考值一致（黑白 21:1，#767676 在白底 4.54:1）", () => {
+    const white = parseColor("#FFFFFF");
+    expect(contrast(parseColor("#000000"), white)).toBeCloseTo(21, 5);
+    expect(contrast(parseColor("#767676"), white)).toBeCloseTo(4.54, 2);
+    expect(over(parseColor("rgb(0 0 0 / 0.5)"), white).r).toBeCloseTo(127.5, 5);
+  });
+});

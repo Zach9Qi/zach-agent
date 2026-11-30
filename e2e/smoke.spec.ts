@@ -66,7 +66,7 @@ test.describe("桌面前端冒烟路径", () => {
     });
     expect(styles.display).toBe("flex");
     expect(styles.flexDirection).toBe("column");
-    expect(styles.backgroundColor).toBe("rgb(245, 245, 247)");
+    expect(styles.backgroundColor).toBe("rgb(255, 255, 255)");
     expect(styles.color).toBe("rgb(29, 29, 31)");
     expect(Math.abs(styles.height - styles.viewportHeight)).toBeLessThanOrEqual(1);
 
@@ -85,7 +85,7 @@ test.describe("桌面前端冒烟路径", () => {
     const headingFontSize = await heading.evaluate((el) =>
       Number.parseFloat(window.getComputedStyle(el).fontSize),
     );
-    expect(headingFontSize).toBeGreaterThanOrEqual(24);
+    expect(headingFontSize).toBe(20);
 
     expect(await readInvokedCommands(page)).toContain("app_info");
     expect(errors.pageErrors).toEqual([]);
