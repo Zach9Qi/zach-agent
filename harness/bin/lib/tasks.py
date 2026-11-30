@@ -170,11 +170,31 @@ def submit(tid: str) -> dict:
     return t
 
 
-def run_acceptance(t: dict) -> list[str]:
+def covered_by_receipt(cmd: str, rc: dict | None, policy: dict) -> bool:
+    """验收命令拆开 `&&` 后，每一段都与某个 full 门禁命令逐字相同且回执里该门禁为 pass，才算已覆盖。
+
+    只做逐字匹配：自定义命令、参数不同或门禁在回执里是 skip/fail 的，一律照跑。
+    调用方必须先用 _require_receipt 确认回执是 full、通过且与当前 HEAD 一致。
+    """
+    if not rc:
+        return False
+    passed = {r.get("name") for r in rc.get("results") or [] if r.get("status") == "pass"}
+    gate_cmds = {" ".join(g["cmd"].split()) for g in policy.get("gates", [])
+                 if "full" in g.get("modes", []) and g.get("name") in passed}
+    parts = [" ".join(p.split()) for p in cmd.split("&&")]
+    return bool(parts) and all(p and p in gate_cmds for p in parts)
+
+
+def run_acceptance(t: dict, receipt: dict | None = None) -> list[str]:
     failures = []
+    policy = core.load_policy()
+    skipped = []
     for a in t.get("acceptance", []):
         cmd = a.get("check")
         if not cmd:
+            continue
+        if covered_by_receipt(cmd, receipt, policy):
+            skipped.append(a["id"])
             continue
         cmd = cmd.replace("{py}", f'"{sys.executable}"')
         r = subprocess.run(cmd, shell=True, cwd=core.ROOT, capture_output=True, text=True,
@@ -182,6 +202,8 @@ def run_acceptance(t: dict) -> list[str]:
         if r.returncode != 0:
             tail = "\n".join(((r.stdout or "") + (r.stderr or "")).strip().splitlines()[-15:])
             failures.append(f"{a['id']} 失败：{cmd}\n{tail}")
+    if skipped:
+        core.log_event("acceptance_skipped", task=t.get("id"), ids=skipped, head=(receipt or {}).get("head"))
     return failures
 
 
@@ -261,8 +283,8 @@ def done(tid: str) -> dict:
         raise HxError(f"{tid} 没有通过的审查记录。运行 `hx review run {tid} --cli <另一个模型>`。")
     if not core.same_code(lr.get("head"), core.head()):
         raise HxError("审查之后代码又变了，需要重新审查。")
-    _require_receipt()
-    failures = run_acceptance(t)
+    rc = _require_receipt()
+    failures = run_acceptance(t, receipt=rc)
     if failures:
         raise HxError("验收检查未通过：\n" + "\n\n".join(failures))
     t["status"] = "done"
@@ -342,7 +364,7 @@ def validate_review(review: dict, task: dict, policy: dict) -> list[str]:
     return errs
 
 
-def record_review(tid: str, review: dict, reviewer_cli: str) -> dict:
+def record_review(tid: str, review: dict, reviewer_cli: str, metrics: dict | None = None) -> dict:
     policy = core.load_policy()
     data = load()
     t = get(data, tid)
@@ -352,6 +374,8 @@ def record_review(tid: str, review: dict, reviewer_cli: str) -> dict:
     review["head"] = core.head()
     review["reviewer_cli"] = reviewer_cli
     review.setdefault("at", core.now())
+    if metrics:
+        review["metrics"] = metrics
     errs = validate_review(review, t, policy)
     author = t.get("author_cli")
     if t.get("risk", "low") in policy["require_cross_model_review"] and author and author == reviewer_cli:
@@ -377,6 +401,8 @@ def record_review(tid: str, review: dict, reviewer_cli: str) -> dict:
         "summary": review.get("summary", ""),
         "acceptance": acc_summary,
     }
+    if metrics:
+        t["last_review"]["metrics"] = metrics
     if review["verdict"] == "request_changes":
         t["status"] = "in_progress"
         t["attempts"] = t.get("attempts", 0) + 1

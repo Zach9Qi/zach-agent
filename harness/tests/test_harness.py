@@ -1,6 +1,8 @@
 """harness 自测：守卫、钩子 I/O、机械检查、审查校验。作为 verify 的第一道门禁运行。"""
 from __future__ import annotations
 
+import contextlib
+import io
 import json
 import os
 import subprocess
@@ -996,6 +998,344 @@ class ArchiveAndStatsTest(unittest.TestCase):
                 self.assertIn("no-verify", rendered)
                 self.assertIn("fe-lint", rendered)
                 self.assertIn("T-001", rendered)
+
+
+def _git(repo: Path, *args: str) -> None:
+    subprocess.run(["git", *args], cwd=repo, check=True, capture_output=True)
+
+
+def _commit_all(repo: Path, msg: str) -> None:
+    _git(repo, "add", ".")
+    _git(repo, "commit", "-m", msg)
+
+
+def _sandbox(repo: Path) -> contextlib.ExitStack:
+    """把 hx 的全部状态路径指向临时仓库，避免自测读写真实仓库。"""
+    state = repo / "harness" / "state"
+    stack = contextlib.ExitStack()
+    for obj, name, val in (
+        (core, "ROOT", repo), (core, "HARNESS", repo / "harness"), (core, "STATE", state),
+        (core, "RECEIPT", state / "receipts" / "latest.json"), (core, "EVENTS", state / "events.log"),
+        (tasks, "TASKS", state / "tasks.json"), (tasks, "PROGRESS", state / "progress.md"),
+        (tasks, "INBOX", state / "inbox.md"), (tasks, "ARCHIVE", state / "archive"),
+        (tasks, "REVIEWS", state / "reviews"), (loop, "LOOP_DIR", state / "loop"),
+    ):
+        stack.enter_context(mock.patch.object(obj, name, val))
+    return stack
+
+
+def _review_repo(repo: Path, *, policy: dict | None = None, acceptance: list | None = None) -> str:
+    """临时仓库：main 上一个基线提交，task/T-001 上一个业务提交，T-001 处于 review。返回 HEAD。"""
+    state = repo / "harness" / "state"
+    for d in (repo / "docs" / "specs", repo / "docs" / "exec-plans" / "completed", repo / "src", state):
+        d.mkdir(parents=True, exist_ok=True)
+    core.write_json(repo / "harness" / "policy.json", policy or POLICY)
+    (repo / "docs" / "specs" / "T-001.md").write_text("# Spec T-001\n", encoding="utf-8")
+    (repo / "docs" / "exec-plans" / "harness-backlog.md").write_text("# backlog\n", encoding="utf-8")
+    (repo / "docs" / "exec-plans" / "completed" / "harness-changelog.md").write_text("# changelog\n", encoding="utf-8")
+    (repo / "src" / "app.ts").write_text("export const v = 1;\n", encoding="utf-8")
+    (repo / "src" / "old.ts").write_text("export const old = 1;\n", encoding="utf-8")
+    (state / "progress.md").write_text("# 进度日志\n", encoding="utf-8")
+    (state / "inbox.md").write_text("# 人类收件箱\n", encoding="utf-8")
+    core.write_json(state / "tasks.json", {"version": 1, "tasks": [{
+        "id": "T-001", "title": "示例业务任务", "spec": "docs/specs/T-001.md", "status": "review",
+        "risk": "low", "author_cli": "claude", "attempts": 0,
+        "acceptance": acceptance or [{"id": "A1", "desc": "前端单测通过", "check": "bun run test"}],
+    }]})
+    _git(repo, "init", "-b", "main")
+    _git(repo, "config", "user.name", "tester")
+    _git(repo, "config", "user.email", "tester@example.com")
+    _commit_all(repo, "chore: 初始化基线")
+    _git(repo, "checkout", "-b", "task/T-001")
+    (repo / "src" / "app.ts").write_text("export const FIRST_ROUND_MARKER = 1;\n", encoding="utf-8")
+    (repo / "src" / "old.ts").write_text("export const OLD_FIRST_ROUND_CHANGE = 1;\n", encoding="utf-8")
+    (repo / "docs" / "exec-plans" / "harness-backlog.md").write_text("# backlog\nBACKLOG_BODY_MARKER\n", encoding="utf-8")
+    _commit_all(repo, "feat(app): 第一轮实现\n\nTask: T-001")
+    return subprocess.run(["git", "rev-parse", "HEAD"], cwd=repo, capture_output=True, text=True).stdout.strip()
+
+
+GOOD_APPROVE = {
+    "verdict": "approve", "summary": "实现符合规格", "findings": [],
+    "acceptance": [{"id": "A1", "verdict": "met", "evidence": "`bun run test` app.test.ts 3 项通过"}],
+    "checked": ["空输入：返回错误", "超长输入：截断并提示", "重复调用：幂等"],
+}
+
+
+class ReviewObservabilityTest(unittest.TestCase):
+    """H-008：审查耗时/轮次/token 写入审查记录与 events.log，run_cli 定时打印心跳。"""
+
+    AGY_OUT = {"conversation_id": "c1", "status": "SUCCESS", "duration_seconds": 659.2, "num_turns": 1,
+               "usage": {"input_tokens": 196740, "output_tokens": 24660, "thinking_tokens": 19684,
+                         "cache_read_tokens": 3657559},
+               "response": "{}"}
+    CLAUDE_OUT = {"type": "result", "subtype": "success", "duration_ms": 1003700, "num_turns": 4,
+                  "total_cost_usd": 1.25, "usage": {"input_tokens": 10, "output_tokens": 20, "cache_read_input_tokens": 30,
+                                                    "output_tokens_details": {"thinking_tokens": 83},
+                                                    "service_tier": "standard", "is_cached": True},
+                  "result": "{}"}
+
+    @staticmethod
+    def _policy_with_fake_cli(args: list[str], heartbeat: float = 0.1) -> dict:
+        policy = json.loads(json.dumps(POLICY))
+        policy["loop"]["heartbeat_seconds"] = heartbeat
+        policy["loop"]["clis"]["fake"] = {"exe": sys.executable, "review": args}
+        return policy
+
+    def test_extract_metrics_agy_and_claude_shapes(self):
+        agy = loop.extract_metrics(json.dumps(self.AGY_OUT) + "\n[stderr]\nwarn {\"num_turns\": 99}\n")
+        self.assertEqual(agy["num_turns"], 1)
+        self.assertEqual(agy["duration_seconds"], 659.2)
+        self.assertEqual(agy["usage"]["cache_read_tokens"], 3657559)
+        cl = loop.extract_metrics(json.dumps(self.CLAUDE_OUT))
+        self.assertEqual(cl["num_turns"], 4)
+        self.assertAlmostEqual(cl["duration_seconds"], 1003.7)
+        self.assertEqual(cl["total_cost_usd"], 1.25)
+        self.assertEqual(cl["usage"]["cache_read_input_tokens"], 30)
+        self.assertEqual(cl["usage"]["output_tokens_details.thinking_tokens"], 83)
+        self.assertNotIn("service_tier", cl["usage"])
+        self.assertNotIn("is_cached", cl["usage"])
+        self.assertEqual(loop.extract_metrics("超时（10 秒）"), {})
+
+    def test_run_cli_prints_heartbeat_and_keeps_output(self):
+        script = "import time, json; time.sleep(0.8); print(json.dumps({'num_turns': 2}))"
+        with tempfile.TemporaryDirectory() as tmp, \
+             mock.patch.object(core, "load_policy", return_value=self._policy_with_fake_cli(["-c", script])), \
+             mock.patch.object(loop, "LOOP_DIR", Path(tmp)), \
+             mock.patch("sys.stderr", new_callable=io.StringIO) as err:
+            rc, out = loop.run_cli("fake", "review", "提示", 30, "fake.log")
+            self.assertTrue((Path(tmp) / "fake.log").is_file())
+        self.assertEqual(rc, 0)
+        self.assertIn('"num_turns": 2', out)
+        self.assertIn("已耗时", err.getvalue())
+        self.assertIn("fake", err.getvalue())
+
+    def test_run_cli_timeout_returns_124_with_partial_output(self):
+        script = "import time; print('PARTIAL_MARK', flush=True); time.sleep(30)"
+        with tempfile.TemporaryDirectory() as tmp, \
+             mock.patch.object(core, "load_policy", return_value=self._policy_with_fake_cli(["-c", script], 0.2)), \
+             mock.patch.object(loop, "LOOP_DIR", Path(tmp)), \
+             mock.patch("sys.stderr", new_callable=io.StringIO):
+            rc, out = loop.run_cli("fake", "review", "p", 1, "t.log")
+        self.assertEqual(rc, 124)
+        self.assertIn("超时（1 秒）", out)
+        self.assertIn("PARTIAL_MARK", out)
+
+    def test_review_run_records_metrics_in_review_and_events(self):
+        out = json.dumps({**self.AGY_OUT, "response": json.dumps(GOOD_APPROVE, ensure_ascii=False)}, ensure_ascii=False)
+        with tempfile.TemporaryDirectory() as tmp:
+            repo = Path(tmp)
+            _review_repo(repo)
+            with _sandbox(repo):
+                with mock.patch.object(loop, "run_cli", return_value=(1, "崩溃，无 JSON")):
+                    with self.assertRaises(core.HxError):
+                        loop.review_run("T-001", "agy")
+                with mock.patch.object(loop, "run_cli", return_value=(0, out)):
+                    self.assertEqual(loop.review_run("T-001", "agy"), "approve")
+                t = tasks.get(tasks.load(), "T-001")
+                rec = core.read_json(repo / t["last_review"]["file"])
+                events = [json.loads(line) for line in core.EVENTS.read_text(encoding="utf-8").splitlines()]
+        self.assertEqual(t["last_review"]["metrics"]["num_turns"], 1)
+        self.assertEqual(rec["metrics"]["usage"]["thinking_tokens"], 19684)
+        self.assertIn("wall_seconds", rec["metrics"])
+        runs = [e for e in events if e["kind"] == "review_run"]
+        self.assertEqual(len(runs), 2)  # 解析失败的那次也要留下耗时记录
+        self.assertEqual(runs[0]["rc"], 1)
+        self.assertEqual(runs[1]["cli"], "agy")
+        self.assertEqual(runs[1]["num_turns"], 1)
+        self.assertEqual(runs[1]["duration_seconds"], 659.2)
+        self.assertEqual(runs[1]["usage"]["cache_read_tokens"], 3657559)
+
+    def test_stats_aggregates_review_runs(self):
+        from lib import maintenance  # noqa: PLC0415
+
+        with tempfile.TemporaryDirectory() as tmp:
+            repo = Path(tmp)
+            state = repo / "harness" / "state"
+            state.mkdir(parents=True)
+            events = [
+                {"at": "2026-10-01 10:00", "kind": "review_run", "task": "T-000", "cli": "agy", "rc": 0,
+                 "wall_seconds": 9999.0, "num_turns": 9, "usage": {"input_tokens": 9}},
+                {"at": "2026-11-30 10:00", "kind": "review_run", "task": "T-001", "cli": "agy", "rc": 0,
+                 "wall_seconds": 600.0, "num_turns": 1, "usage": {"input_tokens": 100, "cache_read_tokens": 5}},
+                {"at": "2026-11-30 11:00", "kind": "review_run", "task": "T-001", "cli": "claude", "rc": 0,
+                 "wall_seconds": 1000.0, "num_turns": 4, "usage": {"input_tokens": 50}},
+            ]
+            (state / "events.log").write_text("\n".join(json.dumps(e) for e in events) + "\n", encoding="utf-8")
+            core.write_json(state / "tasks.json", {"version": 1, "tasks": []})
+            with _sandbox(repo):
+                st = maintenance.collect_stats(since="2026-11-29")
+                rendered = maintenance.format_stats(st)
+        rr = st["review_runs"]
+        self.assertEqual(rr["count"], 2)
+        self.assertEqual(rr["avg_seconds"], 800.0)
+        self.assertEqual(rr["max_seconds"], 1000.0)
+        self.assertEqual(rr["avg_turns"], 2.5)
+        self.assertEqual(rr["tokens"], {"input_tokens": 150, "cache_read_tokens": 5})
+        self.assertIn("审查耗时", rendered)
+        self.assertIn("800", rendered)
+
+
+class RereviewPackTest(unittest.TestCase):
+    """H-012：复审切为增量审查包；记账文档只列文件名不放正文 diff。"""
+
+    def _request_changes(self, repo: Path, prev_head: str) -> None:
+        state = repo / "harness" / "state"
+        rel = f"harness/state/reviews/T-001-{prev_head[:8]}.json"
+        core.write_json(repo / rel, {
+            "verdict": "request_changes", "summary": "上一轮结论", "head": prev_head,
+            "findings": [{"severity": "major", "file": "src/app.ts", "line": 1, "summary": "PREV_FINDING_SUMMARY",
+                          "failure_scenario": "传入空字符串时返回 undefined 导致界面崩溃"}],
+        })
+        data = core.read_json(state / "tasks.json")
+        data["tasks"][0]["attempts"] = 1
+        data["tasks"][0]["last_review"] = {"verdict": "request_changes", "head": prev_head, "by": "agy", "file": rel,
+                                           "counts": {"blocker": 0, "major": 1, "minor": 0}}
+        core.write_json(state / "tasks.json", data)
+
+    def test_first_review_pack_is_full_and_skips_bookkeeping_docs(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            repo = Path(tmp)
+            _review_repo(repo)
+            with _sandbox(repo):
+                pack = (repo / loop.build_pack("T-001")).read_text(encoding="utf-8")
+        self.assertIn("FIRST_ROUND_MARKER", pack)
+        self.assertIn("OLD_FIRST_ROUND_CHANGE", pack)
+        self.assertNotIn("复审", pack)
+        self.assertNotIn("BACKLOG_BODY_MARKER", pack)
+        self.assertIn("docs/exec-plans/harness-backlog.md", pack)
+
+    def test_rereview_pack_is_incremental_with_previous_findings(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            repo = Path(tmp)
+            head1 = _review_repo(repo)
+            self._request_changes(repo, head1)
+            (repo / "src" / "app.ts").write_text("export const FIX_MARKER = 2;\n", encoding="utf-8")
+            (repo / "docs" / "exec-plans" / "completed" / "harness-changelog.md").write_text(
+                "# changelog\nCHANGELOG_BODY_MARKER\n", encoding="utf-8")
+            _commit_all(repo, "fix(app): 修复第一轮审查问题\n\nTask: T-001")
+            with _sandbox(repo):
+                pack = (repo / loop.build_pack("T-001")).read_text(encoding="utf-8")
+        self.assertIn("复审", pack)
+        self.assertIn(head1[:8], pack)
+        self.assertIn("PREV_FINDING_SUMMARY", pack)
+        self.assertIn("传入空字符串时返回 undefined", pack)
+        self.assertIn("FIX_MARKER", pack)
+        self.assertNotIn("OLD_FIRST_ROUND_CHANGE", pack)  # 增量之外的旧改动不放正文
+        self.assertIn("src/old.ts", pack)  # 但要列在全分支改动文件清单里
+        self.assertNotIn("CHANGELOG_BODY_MARKER", pack)
+        self.assertNotIn("BACKLOG_BODY_MARKER", pack)
+        self.assertIn("docs/exec-plans/completed/harness-changelog.md", pack)
+
+    def test_rereview_falls_back_to_full_pack_when_prev_head_unreachable(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            repo = Path(tmp)
+            _review_repo(repo)
+            self._request_changes(repo, "0" * 40)
+            with _sandbox(repo):
+                pack = (repo / loop.build_pack("T-001")).read_text(encoding="utf-8")
+        self.assertIn("OLD_FIRST_ROUND_CHANGE", pack)
+        self.assertIn("PREV_FINDING_SUMMARY", pack)  # 回退全量时仍附上一轮结论
+        self.assertIn("回退为全量", pack)
+
+    def test_review_docs_scope_rereview(self):
+        tpl = (ROOT / "harness" / "templates" / "review-prompt.md").read_text(encoding="utf-8")
+        reviewer = (ROOT / "harness" / "agents" / "reviewer.md").read_text(encoding="utf-8")
+        self.assertIn("复审", tpl)
+        self.assertIn("复审", reviewer)
+        self.assertEqual(POLICY["review"]["pack_exclude"], [
+            "docs/exec-plans/harness-backlog.md", "docs/exec-plans/completed/harness-changelog.md"])
+
+
+class ReviewEfficiencyTest(unittest.TestCase):
+    """H-013：审查员信任回执、claude.review 配置补齐、作者自检、done 不重跑回执已覆盖的门禁。"""
+
+    def test_claude_review_uses_reviewer_agent_and_inline_schema(self):
+        review = POLICY["loop"]["clis"]["claude"]["review"]
+        self.assertEqual(review[review.index("--agent") + 1], "reviewer")
+        self.assertEqual(review[review.index("--json-schema") + 1], "{schema}")
+        self.assertTrue((ROOT / ".claude" / "agents" / "reviewer.md").is_file())
+
+    def test_run_cli_inlines_schema_placeholder(self):
+        script = "import sys, json; print(json.dumps(sys.argv[1:]))"
+        policy = json.loads(json.dumps(POLICY))
+        policy["loop"]["clis"]["fake"] = {"exe": sys.executable, "review": ["-c", script, "--json-schema", "{schema}"]}
+        with tempfile.TemporaryDirectory() as tmp, \
+             mock.patch.object(core, "load_policy", return_value=policy), \
+             mock.patch.object(loop, "LOOP_DIR", Path(tmp)), \
+             mock.patch("sys.stderr", new_callable=io.StringIO):
+            rc, out = loop.run_cli("fake", "review", "p", 30, "s.log")
+        self.assertEqual(rc, 0)
+        argv = json.loads(out.strip().splitlines()[0])
+        self.assertEqual(argv[0], "--json-schema")
+        expected = core.read_json(ROOT / "harness" / "templates" / "review-schema.json")
+        expected.pop("$schema", None)  # claude 的校验器不认 draft 2020-12 声明，实测会直接报错退出
+        inlined = json.loads(argv[1])
+        self.assertNotIn("$schema", inlined)
+        self.assertEqual(inlined, expected)
+
+    def test_reviewer_trusts_receipt_and_author_selfcheck_aligned(self):
+        reviewer = (ROOT / "harness" / "agents" / "reviewer.md").read_text(encoding="utf-8")
+        skill = (ROOT / ".claude" / "skills" / "hx-implement" / "SKILL.md").read_text(encoding="utf-8")
+        self.assertIn("信任验证回执", reviewer)
+        self.assertIn("提交前自检", skill)
+        for item in ("测试是否真的约束了行为", "错误路径与边界", "并发与异步", "Tauri 安全", "spec 对照"):
+            self.assertIn(item, skill, item)
+
+    GATE_COVERED = "{py} -c \"import sys; sys.exit(3)\""
+    GATE_OTHER = "{py} -c \"import sys; sys.exit(5)\""
+    GATE_SKIPPED = "{py} -c \"import sys; sys.exit(6)\""
+
+    def _done_with(self, acceptance: list, results: list) -> tuple[dict | None, str, list]:
+        policy = json.loads(json.dumps(POLICY))
+        policy["gates"] = [
+            {"name": "g-covered", "cmd": self.GATE_COVERED, "modes": ["fast", "full"]},
+            {"name": "g-other", "cmd": self.GATE_OTHER, "modes": ["full"]},
+            {"name": "g-skipped", "cmd": self.GATE_SKIPPED, "optional": True, "modes": ["full"]},
+        ]
+        review = {**GOOD_APPROVE, "acceptance": [
+            {"id": a["id"], "verdict": "met", "evidence": "`hx verify --full` 退出码 0，3 项全绿"} for a in acceptance]}
+        with tempfile.TemporaryDirectory() as tmp:
+            repo = Path(tmp)
+            _review_repo(repo, policy=policy, acceptance=acceptance)
+            with _sandbox(repo):
+                core.write_json(core.RECEIPT, {"mode": "full", "passed": True, "at": "2026-11-30 12:00",
+                                               "head": core.head(), "fingerprint": core.fingerprint(),
+                                               "clean": True, "results": results})
+                tasks.record_review("T-001", review, reviewer_cli="agy")
+                finished, err = None, ""
+                try:
+                    finished = tasks.done("T-001")
+                except core.HxError as e:
+                    err = str(e)
+                events = [json.loads(line) for line in core.EVENTS.read_text(encoding="utf-8").splitlines()]
+        return finished, err, events
+
+    def test_done_skips_acceptance_fully_covered_by_full_receipt(self):
+        finished, err, events = self._done_with(
+            [{"id": "A1", "desc": "门禁一", "check": self.GATE_COVERED},
+             {"id": "A2", "desc": "门禁组合", "check": f"{self.GATE_COVERED} && {self.GATE_OTHER}"}],
+            [{"name": "g-covered", "status": "pass"}, {"name": "g-other", "status": "pass"},
+             {"name": "g-skipped", "status": "skip"}],
+        )
+        self.assertEqual(err, "")
+        self.assertEqual(finished["status"], "done")
+        skipped = [e for e in events if e["kind"] == "acceptance_skipped"]
+        self.assertEqual(len(skipped), 1)
+        self.assertEqual(skipped[0]["ids"], ["A1", "A2"])
+
+    def test_done_still_runs_custom_or_uncovered_acceptance(self):
+        finished, err, _ = self._done_with(
+            [{"id": "A1", "desc": "被跳过的可选门禁", "check": self.GATE_SKIPPED},
+             {"id": "A2", "desc": "自定义命令", "check": "{py} -c \"import sys; sys.exit(4)\""},
+             {"id": "A3", "desc": "部分覆盖", "check": f"{self.GATE_COVERED} && {self.GATE_OTHER}"}],
+            [{"name": "g-covered", "status": "pass"}, {"name": "g-other", "status": "fail"},
+             {"name": "g-skipped", "status": "skip"}],
+        )
+        self.assertIsNone(finished)
+        # 回执里 g-other 是 fail 时 passed 不可能为 True；这里人为构造，确保只看单项状态
+        self.assertIn("A1 失败", err)
+        self.assertIn("A2 失败", err)
+        self.assertIn("A3 失败", err)
 
 
 if __name__ == "__main__":

@@ -47,7 +47,7 @@ updated: 2026-11-30
 | 失败模式 | 机制 |
 |---|---|
 | 一次做太多、一口气写完整个应用 | tasks.json 一次只允许一个 in_progress（WIP=1）；planner 按约 400 行 diff 拆任务 |
-| 自己重新定义“完成” | 验收项写在 tasks.json，至少一项带可执行 check 命令；`hx task done` 会重新执行这些命令 |
+| 自己重新定义“完成” | 验收项写在 tasks.json，至少一项带可执行 check 命令；`hx task done` 会重新执行这些命令；只有逐字等于当前 HEAD 的 full 回执里已通过门禁的命令才跳过（记 `acceptance_skipped` 事件） |
 | 没验证就说完成 | 验证回执与代码指纹绑定；submit、done 都要求回执与当前 HEAD 一致且是 full 模式 |
 | 结束会话时留下半成品 | Stop 钩子：受管文件有改动但没有匹配回执，就拦住会话结束（同一份改动只拦一次，避免死循环，事件记入 events.log） |
 | 改测试迁就实现 | `hx check tests`：禁止新增 skip/only/ignore，禁止删测试文件，禁止断言净减少；豁免只能由人类登记 |
@@ -81,7 +81,9 @@ updated: 2026-11-30
 Anthropic 在应用开发 harness 里观察到：开箱即用的 Claude 做 QA 时，会发现问题然后说服自己放行。同一模型家族的作者与审查者有相关的盲点。对策：
 
 - **跨模型**：Claude 写的由 Antigravity（Gemini）审，反之亦然。medium/high 风险任务若作者与审查者是同一个 CLI，`hx review record` 直接拒收。
-- **去叙事**：审查包（`hx review pack`）只包含 spec、验收项、验证回执和 diff，刻意去掉作者的自述和进度日志，避免审查者被作者的说法带着走。
+- **去叙事**：审查包（`hx review pack`）只包含 spec、验收项、验证回执和 diff，刻意去掉作者的自述和进度日志，避免审查者被作者的说法带着走。harness 记账文档（`review.pack_exclude`）只列文件名。
+- **复审增量**：上一轮 request_changes 后的复审只放上一轮 findings 与增量 diff，全分支改动只列文件清单；增量之外未改动的代码只报 blocker，避免复审对旧代码重新挑刺而拉长轮次（H-012）。
+- **信任回执**：回执为 full、通过且 HEAD 一致时，审查员不重跑整套构建与测试，时间花在读代码和构造失败场景上（H-013）。每次审查的耗时、轮次与 token 记入 events.log，`hx stats` 汇总，作为调 effort 与模型档位的依据（H-008）。
 - **默认有罪**：reviewer prompt 要求假设存在缺陷、按清单逐项检查，并附了好坏 finding 的校准示例。
 - **结构化输出 + 机械校验**：每条 finding 必须有 `文件:行号` 和失败场景；有 blocker/major 却 approve 会被拒收；approve 时每个验收项都要 met 且附具体证据，“看起来没问题”一类表述会被拒收；零 finding 的 approve 必须列出至少 3 种尝试过的破坏方式。
 - **不报风格**：格式和命名交给 lint，审查只看正确性，避免为了显得认真而凑意见。

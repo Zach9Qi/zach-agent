@@ -9,6 +9,7 @@ import os
 import re
 import shutil
 import subprocess
+import sys
 import time
 
 from . import core, tasks
@@ -17,6 +18,9 @@ from .core import HxError
 LOOP_DIR = core.STATE / "loop"
 TEMPLATES = core.HARNESS / "templates"
 _JSON_START = re.compile(r"[\[{]")
+_METRIC_KEYS = ("num_turns", "usage", "duration_seconds", "duration_ms")
+LOCK_EXCLUDES = (":(exclude)pnpm-lock.yaml", ":(exclude)bun.lock", ":(exclude)bun.lockb",
+                 ":(exclude)Cargo.lock", ":(exclude)harness/state")
 
 
 def _scan_json_values(text: str) -> list:
@@ -45,22 +49,79 @@ def _render(name: str, values: dict) -> str:
     return text
 
 
+def _expand_arg(arg: str, prompt: str) -> str:
+    if "{schema}" in arg:
+        # claude 的 --json-schema 只收内联 JSON 字符串，不认文件路径；
+        # 其校验器不识别 draft 2020-12 的 $schema 声明（报 no schema with key or ref），内联时去掉
+        schema = json.loads((TEMPLATES / "review-schema.json").read_text(encoding="utf-8"))
+        schema.pop("$schema", None)
+        arg = arg.replace("{schema}", json.dumps(schema, ensure_ascii=False, separators=(",", ":")))
+    return arg.replace("{prompt}", prompt)
+
+
 def run_cli(cli: str, phase: str, prompt: str, timeout: int, log_name: str) -> tuple[int, str]:
-    cfg = core.load_policy()["loop"]["clis"][cli]
+    loop_cfg = core.load_policy()["loop"]
+    cfg = loop_cfg["clis"][cli]
     exe = shutil.which(cfg["exe"])
     if not exe:
         raise HxError(f"找不到 `{cfg['exe']}` 命令，请确认已安装并在 PATH 中。")
-    cmd = [exe] + [a.replace("{prompt}", prompt) for a in cfg[phase]]
+    cmd = [exe] + [_expand_arg(a, prompt) for a in cfg[phase]]
     env = {**os.environ, "HX_CLI": cli}
-    try:
-        r = subprocess.run(cmd, cwd=core.ROOT, capture_output=True, text=True, encoding="utf-8",
-                           errors="replace", timeout=timeout, env=env)
-        rc, out = r.returncode, (r.stdout or "") + ("\n[stderr]\n" + r.stderr if r.stderr else "")
-    except subprocess.TimeoutExpired:
-        rc, out = 124, f"超时（{timeout} 秒）"
+    heartbeat = float(loop_cfg.get("heartbeat_seconds", 60))
+    start = time.monotonic()
+    proc = subprocess.Popen(cmd, cwd=core.ROOT, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True,
+                            encoding="utf-8", errors="replace", env=env)
+    timed_out = False
+    while True:
+        remaining = timeout - (time.monotonic() - start)
+        if remaining <= 0:
+            timed_out = True
+            proc.kill()
+            stdout, stderr = proc.communicate()
+            break
+        try:
+            # communicate 超时后重试不会丢输出（官方文档保证），借此在等待中打印心跳
+            stdout, stderr = proc.communicate(timeout=min(heartbeat, remaining))
+            break
+        except subprocess.TimeoutExpired:
+            print(f"[hx] {cli} {phase} 进行中：已耗时 {int(time.monotonic() - start)} 秒", file=sys.stderr, flush=True)
+    out = (stdout or "") + ("\n[stderr]\n" + stderr if stderr else "")
+    if timed_out:
+        rc, out = 124, f"超时（{timeout} 秒）\n" + out
+    else:
+        rc = proc.returncode
     LOOP_DIR.mkdir(parents=True, exist_ok=True)
     (LOOP_DIR / log_name).write_text(out, encoding="utf-8")
     return rc, out
+
+
+def extract_metrics(out: str) -> dict:
+    """从 CLI 包装 JSON 取轮次、耗时与 token（agy 用 duration_seconds，claude 用 duration_ms）。"""
+    head = out.partition("\n[stderr]\n")[0]
+    for obj in _scan_json_values(head):
+        if not isinstance(obj, dict) or not any(k in obj for k in _METRIC_KEYS):
+            continue
+        m: dict = {}
+        if isinstance(obj.get("num_turns"), (int, float)):
+            m["num_turns"] = obj["num_turns"]
+        if isinstance(obj.get("duration_seconds"), (int, float)):
+            m["duration_seconds"] = obj["duration_seconds"]
+        elif isinstance(obj.get("duration_ms"), (int, float)):
+            m["duration_seconds"] = round(obj["duration_ms"] / 1000, 1)
+        if isinstance(obj.get("total_cost_usd"), (int, float)):
+            m["total_cost_usd"] = obj["total_cost_usd"]
+        usage = obj.get("usage")
+        if isinstance(usage, dict):
+            flat: dict = {}
+            # claude 把 thinking_tokens 嵌在 usage.output_tokens_details 里，展开一层才能和 agy 对比
+            for k, v in usage.items():
+                items = v.items() if isinstance(v, dict) else [(None, v)]
+                for sub, val in items:
+                    if isinstance(val, (int, float)) and not isinstance(val, bool):
+                        flat[f"{k}.{sub}" if sub else k] = val
+            m["usage"] = flat
+        return m
+    return {}
 
 
 def extract_json(value, depth: int = 0):
@@ -103,55 +164,112 @@ def extract_json(value, depth: int = 0):
     return None
 
 
+def _rereview_base(t: dict) -> tuple[dict, str | None, str]:
+    """返回（上一轮审查记录, 增量基线, 说明）。只有上一轮要求修改且其 HEAD 是当前 HEAD 的祖先才走增量。"""
+    lr = t.get("last_review") or {}
+    if lr.get("verdict") != "request_changes":
+        return {}, None, ""
+    prev = lr.get("head")
+    if prev and core.git("merge-base", "--is-ancestor", prev, "HEAD").returncode == 0:
+        return lr, prev, ""
+    return lr, None, f"上一轮审查的 HEAD `{(prev or '无')[:8]}` 不在当前分支历史中（可能被改写），已回退为全量审查包。"
+
+
+def _previous_findings(lr: dict) -> list[str]:
+    raw = core.read_json(core.ROOT / lr["file"], {}) if lr.get("file") else {}
+    raw = raw if isinstance(raw, dict) else {}
+    counts = lr.get("counts") or {}
+    lines = [
+        f"- 上一轮结论：{lr.get('verdict')} · 审查者 {lr.get('by') or '未知'} · HEAD {(lr.get('head') or '')[:8]} · "
+        f"blocker {counts.get('blocker', 0)} / major {counts.get('major', 0)} / minor {counts.get('minor', 0)}",
+    ]
+    if raw.get("summary") or lr.get("summary"):
+        lines.append(f"- 上一轮摘要：{raw.get('summary') or lr.get('summary')}")
+    findings = [f for f in raw.get("findings") or [] if isinstance(f, dict)]
+    if not findings:
+        lines.append("- 上一轮 findings 记录缺失，请自行查看 git log 中的修复提交。" if not raw else "- 上一轮无 findings。")
+    for i, f in enumerate(findings, 1):
+        lines.append(f"{i}. [{f.get('severity')}] `{f.get('file')}:{f.get('line')}` {f.get('summary')}"
+                     f" —— 场景：{f.get('failure_scenario')}")
+    return lines
+
+
 def build_pack(tid: str) -> str:
-    """审查包：spec、验收项、回执、diff。刻意不放作者的自述和进度日志，避免审查被作者叙事带偏。"""
+    """审查包：spec、验收项、回执、diff。刻意不放作者的自述和进度日志，避免审查被作者叙事带偏。
+
+    复审（上一轮 request_changes）只放上一轮 findings 与增量 diff，全分支改动仅列文件清单，
+    避免复审对未改动的旧代码重新地毯式挑刺而拉长轮次。
+    """
     policy = core.load_policy()
     t = tasks.get(tasks.load(), tid)
     base = core.base_ref()
     spec = core.ROOT / t["spec"]
     spec_text = spec.read_text(encoding="utf-8") if spec.exists() else "(spec 文件缺失：这本身就是 blocker)"
     rc = core.read_receipt() or {}
+    lr, inc_base, fallback_note = _rereview_base(t)
+    diff_base = inc_base or base
     protected_patterns = policy.get("protected", [])
+    pack_exclude = policy["review"].get("pack_exclude", [])
     changed_files = [
         p for p in core.git("diff", "--name-only", base, "HEAD").stdout.splitlines()
         if p and not p.startswith(core.STATE_PREFIX)
     ]
     excluded_protected = [p for p in changed_files if core.match_any(p, protected_patterns)]
+    excluded_docs = [p for p in changed_files if p in pack_exclude]
     excludes = [
-        ":(exclude)pnpm-lock.yaml", ":(exclude)bun.lock", ":(exclude)bun.lockb",
-        ":(exclude)Cargo.lock", ":(exclude)harness/state",
+        *LOCK_EXCLUDES,
         *[f":(exclude){p.rstrip('/')}" for p in protected_patterns if p.rstrip("/")],
+        *[f":(exclude){p}" for p in pack_exclude],
     ]
     for p in excluded_protected:
         ex = f":(exclude){p}"
         if ex not in excludes:
             excludes.append(ex)
-    diff = core.git("diff", "--no-color", base, "HEAD", "--", ".", *excludes).stdout
-    stat = core.git("diff", "--stat", base, "HEAD", "--", ".", *excludes).stdout.strip()
+    diff = core.git("diff", "--no-color", diff_base, "HEAD", "--", ".", *excludes).stdout
+    stat = core.git("diff", "--stat", diff_base, "HEAD", "--", ".", *excludes).stdout.strip()
     limit = policy["review"]["max_diff_chars"]
     truncated = len(diff) > limit
-    stat_section = ["## 改动统计", "```", stat, "```"]
+    stat_title = f"## 增量改动统计（{diff_base[:8]}..HEAD）" if inc_base else "## 改动统计"
+    stat_section = [stat_title, "```", stat, "```"]
+    if inc_base:
+        branch_files = [p for p in changed_files if p not in excluded_protected and p not in excluded_docs]
+        stat_section.append(f"全分支改动文件（{base[:8]}..HEAD，共 {len(branch_files)} 个，需要上下文时用 git diff 自行查看）："
+                            + ", ".join(f"`{p}`" for p in branch_files))
     if excluded_protected:
         stat_section.append(
             f"已排除受保护路径的正文 diff（共 {len(excluded_protected)} 个文件，不属于本任务审查范围）："
             + ", ".join(f"`{p}`" for p in excluded_protected)
         )
+    if excluded_docs:
+        stat_section.append("已排除 harness 记账文档的正文 diff（与业务无关）：" + ", ".join(f"`{p}`" for p in excluded_docs))
     stat_section.append("")
+    if inc_base:
+        review_section = [
+            f"## 复审：第 {t.get('attempts', 0) + 1} 轮（增量 {inc_base[:8]}..HEAD）",
+            "- 先逐条核验下列上一轮 findings 是否修复、修复是否引入回归；增量之外未改动的代码只报 blocker。",
+            *_previous_findings(lr), "",
+        ]
+    elif lr:
+        review_section = ["## 上一轮审查", f"- {fallback_note}", *_previous_findings(lr), ""]
+    else:
+        review_section = []
+    diff_title = f"## 增量 Diff（{inc_base[:8]}..HEAD）" if inc_base else "## Diff"
     parts = [
         f"# 审查包 {tid}：{t['title']}", "",
         f"- 风险：{t.get('risk')} · 作者模型：{t.get('author_cli')} · 基线：{base[:8]} · HEAD：{(core.head() or '')[:8]}",
         "- 作者的自述、进度日志被刻意排除。只根据 spec、代码和下面的证据判断。",
         "- 受保护路径（harness/、.claude/、.agents/ 等）的正文 diff 已排除，不纳入业务任务审查。", "",
+        *review_section,
         "## 验收项",
         *[f"- {a['id']}：{a['desc']}" + (f"（检查命令：`{a['check']}`）" if a.get("check") else "（无命令，需要你核对）")
           for a in t.get("acceptance", [])], "",
         "## 验证回执",
-        f"{rc.get('mode')} · {'通过' if rc.get('passed') else '未通过'} · {rc.get('at')}",
+        f"{rc.get('mode')} · {'通过' if rc.get('passed') else '未通过'} · {rc.get('at')} · HEAD {(rc.get('head') or '')[:8]}",
         *[f"- {r['name']}：{r['status']}" for r in rc.get("results", [])], "",
         "## 提交", "```", core.git("log", "--oneline", f"{base}..HEAD").stdout.strip(), "```", "",
         *stat_section,
         "## Spec", spec_text, "",
-        "## Diff" + ("（已截断，完整内容请用 git diff 自行查看）" if truncated else ""),
+        diff_title + ("（已截断，完整内容请用 git diff 自行查看）" if truncated else ""),
         "```diff", diff[:limit], "```",
     ]
     tasks.REVIEWS.mkdir(parents=True, exist_ok=True)
@@ -173,11 +291,15 @@ def review_run(tid: str, cli: str) -> str:
         "若环境提供 finish 工具则调用 finish 提交结构化结果，否则只输出 JSON。"
     )
     timeout = core.load_policy()["loop"]["review_timeout"]
-    _, out = run_cli(cli, "review", prompt, timeout, f"{tid}-review-{int(time.time())}.log")
+    started = time.monotonic()
+    rc, out = run_cli(cli, "review", prompt, timeout, f"{tid}-review-{int(time.time())}.log")
+    metrics = {"wall_seconds": round(time.monotonic() - started, 1), **extract_metrics(out)}
+    # 不论能否解析出结论都记一笔，超时和解析失败的耗时同样是调参依据
+    core.log_event("review_run", task=tid, cli=cli, rc=rc, **metrics)
     review = extract_json(out)
     if not review:
         raise HxError(f"审查输出里没有合法 JSON，原始输出在 {LOOP_DIR.relative_to(core.ROOT).as_posix()}/")
-    tasks.record_review(tid, review, reviewer_cli=cli)
+    tasks.record_review(tid, review, reviewer_cli=cli, metrics=metrics)
     return review["verdict"]
 
 
