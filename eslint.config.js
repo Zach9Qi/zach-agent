@@ -6,6 +6,12 @@ import tseslint from "typescript-eslint";
 
 export default tseslint.config(
   { ignores: ["dist", "coverage", "target", "src-tauri", "node_modules"] },
+  // JS 文件（含本配置文件）同样受基础规则约束，避免只校验 ts/tsx 留下盲区。
+  {
+    files: ["**/*.{js,mjs,cjs}"],
+    extends: [js.configs.recommended],
+    rules: { "no-console": "error" },
+  },
   {
     files: ["**/*.{ts,tsx}"],
     extends: [js.configs.recommended, ...tseslint.configs.strict],
@@ -30,7 +36,7 @@ export default tseslint.config(
     },
   },
   {
-    files: ["*.config.{js,ts}"],
+    files: ["*.config.{js,mjs,cjs,ts}"],
     languageOptions: { globals: globals.node },
   },
 );

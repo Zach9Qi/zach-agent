@@ -41,13 +41,13 @@ typescript-eslint 支持 TS 7.1 的新 API 后（跟踪 typescript-eslint/typesc
 - `crates/agent-core`：微内核。依赖表里不允许出现 tauri（含改名和按平台声明的写法）。当前只导出 `core_info()`，后续放 Agent 循环与插件 SPI。
 - `src-tauri`（包名 `zach-agent`，库名 `zach_agent_lib`）：桌面壳。`src/commands.rs` 是 IPC 入口层，`lib.rs` 只做组装。Tauri 的 `#[tauri::command]` 放在 crate 根与 `generate_handler!` 同文件时会产生宏名冲突（E0255），命令放进 `commands` 模块同时符合架构总览的分层。
 - `[workspace.lints]`：`unsafe_code = "forbid"`，clippy `all` 为 warn（门禁用 `-D warnings` 升级为错误），`dbg_macro`/`todo`/`unimplemented` 为 deny，`unwrap_used` 为 warn；`clippy.toml` 允许测试函数内 unwrap。
-- crate 版本各自写在自己的 `Cargo.toml`，不用 `version.workspace`：界面分别展示内核与壳层版本，两者独立演进。
+- crate 版本各自写在自己的 `Cargo.toml`，不用 `version.workspace`：界面分别展示内核与壳层版本，两者独立演进。`tauri.conf.json` 不声明 `version`，安装包版本回落到 `src-tauri/Cargo.toml`，与界面显示的壳层版本同源。
 
 ### 4. 窗口与权限
 
 - 主窗口 `decorations: false`，由前端 `src/features/window-chrome/TitleBar.tsx` 自绘标题栏（`data-tauri-drag-region` 拖动，最小化/最大化/关闭按钮）。
 - `build.rs` 用 `AppManifest::commands(&["app_info"])` 登记应用命令，Tauri 因此为每个命令生成 `allow-`/`deny-` 权限，未授权即拒绝。
-- `capabilities/default.json` 只授予 `core:window:allow-start-dragging`、`allow-minimize`、`allow-toggle-maximize`、`allow-close` 和 `allow-app-info`，不引入 `core:default`。
+- `capabilities/default.json` 只授予 `core:window:allow-start-dragging`、`allow-minimize`、`allow-toggle-maximize`、`allow-internal-toggle-maximize`、`allow-close` 和 `allow-app-info`，不引入 `core:default`。`allow-internal-toggle-maximize` 不能省：双击 `data-tauri-drag-region` 时 Tauri 内置脚本调用的是 `internal_toggle_maximize`，与按钮用的 `toggle_maximize` 权限分开。
 - CSP 限定 `default-src 'self'`，IPC 走 `ipc:` 与 `http://ipc.localhost`。
 
 ### 5. 样式与 UI 原语
@@ -76,7 +76,7 @@ typescript-eslint 支持 TS 7.1 的新 API 后（跟踪 typescript-eslint/typesc
 
 ## 如何机械地守住这个决策
 
-- `cargo test --workspace`：`crates/agent-core/tests/manifest.rs` 检查内核依赖表无 tauri、元信息与清单一致；`src-tauri/tests/app_info.rs` 检查 IPC 字段名与版本来源。
+- `cargo test --workspace`：`crates/agent-core/tests/manifest.rs` 检查内核依赖表无 tauri、元信息与清单一致；`src-tauri/tests/app_info.rs` 检查 IPC 字段名与版本来源；`src-tauri/tests/config_contract.rs` 检查 capability 含拖拽区双击所需权限、`tauri.conf.json` 不覆盖版本。
 - `bun run lint`：`no-explicit-any`、`no-console`、`ban-ts-comment`、`consistent-type-imports` 均为 error，`--max-warnings 0`。
 - `bun run typecheck`：`strict`、`noUncheckedIndexedAccess`、`exactOptionalPropertyTypes` 开启。
 - `cargo clippy --workspace --all-targets -- -D warnings` 配合 `[workspace.lints]`。
