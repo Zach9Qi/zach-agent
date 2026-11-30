@@ -61,15 +61,55 @@ def on_session_start(cli: str, _p: dict, policy: dict) -> dict:
     return {"injectSteps": [{"systemMessage": {"systemMessage": brief}}]}
 
 
+def _agy_transcript_allows_stop(transcript_path: str | None) -> bool:
+    """只读检查 Antigravity 会话日志：子代理（无 USER_INPUT）或本轮已拦截过一次时放行。"""
+    if not transcript_path:
+        return False
+    tp = Path(transcript_path)
+    if not tp.is_file():
+        return False
+    steps: list[dict] = []
+    try:
+        for line in tp.read_text(encoding="utf-8", errors="replace").splitlines():
+            line = line.strip()
+            if not line:
+                continue
+            try:
+                obj = json.loads(line)
+            except ValueError:
+                continue
+            if isinstance(obj, dict):
+                steps.append(obj)
+    except OSError:
+        return False
+    if not steps:
+        return False
+    last_user = -1
+    for i, step in enumerate(steps):
+        if step.get("type") == "USER_INPUT":
+            last_user = i
+    # 存在会话步骤但从未出现 USER_INPUT：属于子代理会话，豁免 Stop 拦截
+    if last_user == -1:
+        return True
+    for step in steps[last_user + 1:]:
+        if step.get("type") == "SYSTEM_MESSAGE":
+            content = str(step.get("content") or "")
+            if "Stop hook blocked termination" in content or "[hx-handoff]" in content:
+                return True
+    return False
+
+
 def on_stop(cli: str, p: dict, policy: dict) -> dict | None:
     allow = None if cli == "claude" else {"decision": "allow"}
-    # 用 CLI 原生续行标记防死循环，不写任何状态文件
+    # 用 CLI 原生续行标记与只读会话日志防死循环、豁免子代理，不写任何状态文件
     if cli == "claude" and p.get("stop_hook_active"):
         return allow
     if cli == "agy":
-        if p.get("continuationActive"):
+        if p.get("continuationActive") or p.get("fullyIdle") is False:
             return allow
         if p.get("terminationReason") not in (None, "", "NO_TOOL_CALL"):
+            return allow
+        if _agy_transcript_allows_stop(p.get("transcriptPath")):
             return allow
     ok, reason = handoff.stop_check(policy)
     if ok:

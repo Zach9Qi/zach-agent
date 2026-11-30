@@ -22,8 +22,8 @@ ADR-0004 移除 `harness/state/` 和 `SessionStart`/`Stop` 后，新会话出现
    - Claude Code（`.claude/settings.json`）与 Antigravity（`.agents/hooks.json`）恢复纯只读 `SessionStart`，调用 `harness/hooks/hook.py --event session_start`，向新会话注入：当前分支与工作区改动、最近 5 条 commit、`docs/specs/README.md` 未完成任务、`docs/exec-plans/active/` 进行中计划、当前分支交接全文，以及其他本地未删分支交接的 1 行摘要。
    - `python harness/bin/hx.py handoff` 提供手动查看（`--path` 输出路径，`--prune` 显式清理已删分支的旧交接）。
 3. **轻量只读 `Stop` 钩子兜底写入**：
-   - 仅检查两类条件：当前交接超预算，或工作区存在改动 / 非主分支有领先基线的新提交而当前分支交接缺失或早于最新改动/提交。
-   - 纯读/纯问答轮次直接放行；防死循环直接用 Claude `stop_hook_active` 与 Antigravity `continuationActive` 原生字段，不写任何状态文件。
+   - 仅检查两类条件：当前交接超预算（或非 UTF-8 编码），或工作区存在改动（含整目录删除）/ 非主分支有领先基线的新提交而当前分支交接缺失或早于最新改动/提交。
+   - 纯读/纯问答轮次与等待后台任务（`fullyIdle: false`）直接放行；防死循环结合 Claude `stop_hook_active`、Antigravity `continuationActive` 及只读扫描 `transcriptPath`（无 `USER_INPUT` 的子代理直接豁免，同一 `USER_INPUT` 回合内已出现拦截记录即放行），全程不写任何状态文件。
 4. **修正任务表流转并加一致性检查**：
    - `docs/specs/README.md` 改为“验收通过准备提 PR 时在同一 PR 内把任务表与对应 spec frontmatter 同步改为 `done`”。
    - `hx check docs` 校验任务表与对应 spec frontmatter 的 `done` 状态一致。

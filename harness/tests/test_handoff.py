@@ -5,6 +5,7 @@ import contextlib
 import io
 import json
 import os
+import shutil
 import subprocess
 import sys
 import tempfile
@@ -135,6 +136,27 @@ class BriefAndMultiBranchTest(unittest.TestCase):
             self.assertTrue(head_hf.exists())
             self.assertFalse(stale.exists())
 
+    def test_prune_aborts_when_git_branch_listing_fails(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            repo = init_temp_repo(tmp)
+            hdir = repo / ".handoffs"
+            hdir.mkdir()
+            other = hdir / "task__T-004.md"
+            other.write_text("# 交接\n", encoding="utf-8")
+            real_git = core.git
+
+            def fake_git(*args: str):
+                if args and args[0] == "for-each-ref":
+                    return subprocess.CompletedProcess(["git", *args], 128, "", "fatal: lock error")
+                return real_git(*args)
+
+            with mock.patch.object(core, "ROOT", repo), mock.patch.object(core, "git", side_effect=fake_git):
+                self.assertIsNone(handoff.local_branches())
+                self.assertEqual(handoff.classify_handoffs("main", POLICY), ([], []))
+                with self.assertRaises(core.HxError):
+                    handoff.prune_stale(POLICY)
+            self.assertTrue(other.exists())
+
 
 class StopCheckTest(unittest.TestCase):
     def test_clean_main_and_clean_new_branch_pass_silently(self):
@@ -190,7 +212,13 @@ class StopCheckTest(unittest.TestCase):
                 self.assertIn(".handoffs/task__T-004.md", reason)
 
                 hf.parent.mkdir(exist_ok=True)
-                hf.write_text("# 交接：T-004\n- 已提交\n", encoding="utf-8")
+                hf.write_text("# 交接：T-004\n- 早期进度\n", encoding="utf-8")
+                stale_ts = time.time() - 60
+                os.utime(hf, (stale_ts, stale_ts))
+                ok_stale, reason_stale = handoff.stop_check(POLICY)
+                self.assertFalse(ok_stale)
+                self.assertIn("最新提交晚于", reason_stale)
+
                 future = time.time() + 5
                 os.utime(hf, (future, future))
                 ok2, reason2 = handoff.stop_check(POLICY)
@@ -234,6 +262,40 @@ class StopCheckTest(unittest.TestCase):
                 self.assertFalse(ok_del)
                 self.assertIn(".handoffs/main.md", reason_del)
 
+    def test_deleting_entire_subdirectory_still_blocks_stale_handoff(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            repo = init_temp_repo(tmp)
+            nested = repo / "src" / "legacy" / "deep"
+            nested.mkdir(parents=True)
+            (nested / "helper.ts").write_text("export const x = 1;\n", encoding="utf-8")
+            git_run(repo, "add", "src")
+            git_run(repo, "commit", "-m", "feat: 新增子目录文件")
+            hf = repo / ".handoffs" / "main.md"
+            hf.parent.mkdir(exist_ok=True)
+            hf.write_text("# 交接：main\n", encoding="utf-8")
+            old = time.time() - 30
+            os.utime(hf, (old, old))
+
+            shutil.rmtree(repo / "src" / "legacy")
+            with mock.patch.object(core, "ROOT", repo):
+                ok, reason = handoff.stop_check(POLICY)
+                self.assertFalse(ok)
+                self.assertIn(".handoffs/main.md", reason)
+
+    def test_non_utf8_handoff_does_not_crash_and_blocks_stop(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            repo = init_temp_repo(tmp)
+            hf = repo / ".handoffs" / "main.md"
+            hf.parent.mkdir(exist_ok=True)
+            hf.write_bytes(b"\xff\xfe#\x00 \x00bad\x00")
+            with mock.patch.object(core, "ROOT", repo):
+                brief = handoff.build_brief(POLICY)
+                self.assertIn("[会话启动简报]", brief)
+                self.assertIn("UTF-8", brief)
+                ok, reason = handoff.stop_check(POLICY)
+                self.assertFalse(ok)
+                self.assertIn("UTF-8", reason)
+
 
 class HookSessionAndStopIOTest(unittest.TestCase):
     def test_session_start_outputs_for_both_clis(self):
@@ -249,15 +311,130 @@ class HookSessionAndStopIOTest(unittest.TestCase):
         self.assertIn("[会话启动简报]", out_a["injectSteps"][0]["systemMessage"]["systemMessage"])
 
     def test_stop_anti_loop_flags_always_allow(self):
+        import hook  # noqa: E402
+
+        # 强制让 stop_check 失败，真正约束防死循环与非正常终止放行分支
+        with mock.patch.object(handoff, "stop_check", return_value=(False, "请更新交接")):
+            self.assertIsNone(hook.on_stop("claude", {"stop_hook_active": True}, POLICY))
+            self.assertEqual(
+                hook.on_stop("claude", {"stop_hook_active": False}, POLICY),
+                {"decision": "block", "reason": "请更新交接"},
+            )
+            self.assertEqual(
+                hook.on_stop("agy", {"continuationActive": True, "terminationReason": "NO_TOOL_CALL"}, POLICY),
+                {"decision": "allow"},
+            )
+            self.assertEqual(
+                hook.on_stop("agy", {"continuationActive": False, "terminationReason": "ERROR"}, POLICY),
+                {"decision": "allow"},
+            )
+            self.assertEqual(
+                hook.on_stop("agy", {"continuationActive": False, "terminationReason": "USER_CANCELED"}, POLICY),
+                {"decision": "allow"},
+            )
+            self.assertEqual(
+                hook.on_stop("agy", {"continuationActive": False, "terminationReason": "NO_TOOL_CALL"}, POLICY),
+                {"decision": "continue", "reason": "请更新交接"},
+            )
+            self.assertEqual(
+                hook.on_stop(
+                    "agy",
+                    {"continuationActive": False, "terminationReason": "NO_TOOL_CALL", "fullyIdle": False},
+                    POLICY,
+                ),
+                {"decision": "allow"},
+            )
+
+        # 同时验证子进程端到端 I/O 协议
         r_claude = run_hook("claude", "stop", {"stop_hook_active": True})
         self.assertEqual((r_claude.returncode, r_claude.stdout, r_claude.stderr), (0, "", ""))
-
         r_agy = run_hook("agy", "stop", {"continuationActive": True, "terminationReason": "NO_TOOL_CALL"})
         self.assertEqual(r_agy.returncode, 0, r_agy.stderr)
         self.assertEqual(json.loads(r_agy.stdout)["decision"], "allow")
-
         r_err = run_hook("agy", "stop", {"continuationActive": False, "terminationReason": "ERROR"})
         self.assertEqual(json.loads(r_err.stdout)["decision"], "allow")
+
+    def test_agy_stop_exempts_subagent_and_breaks_loop_via_transcript(self):
+        import hook  # noqa: E402
+
+        with tempfile.TemporaryDirectory() as tmp:
+            t_sub = Path(tmp) / "subagent.jsonl"
+            t_sub.write_text(
+                "\n".join([
+                    json.dumps({"step_index": 0, "type": "SYSTEM_MESSAGE", "content": "SessionStart"}),
+                    json.dumps({"step_index": 1, "type": "SYSTEM_MESSAGE", "content": "[Message] sender=parent"}),
+                    json.dumps({"step_index": 2, "type": "PLANNER_RESPONSE", "content": "审查完毕"}),
+                ]) + "\n",
+                encoding="utf-8",
+            )
+
+            t_main_blocked = Path(tmp) / "main_blocked.jsonl"
+            t_main_blocked.write_text(
+                "\n".join([
+                    json.dumps({"step_index": 0, "type": "USER_INPUT", "content": "实现交接"}),
+                    json.dumps({"step_index": 1, "type": "PLANNER_RESPONSE", "content": "改完了"}),
+                    json.dumps({
+                        "step_index": 2,
+                        "type": "SYSTEM_MESSAGE",
+                        "content": "Stop hook blocked termination: [hx-handoff] 请更新交接",
+                    }),
+                    json.dumps({"step_index": 3, "type": "PLANNER_RESPONSE", "content": "跳过"}),
+                ]) + "\n",
+                encoding="utf-8",
+            )
+
+            t_main_new_turn = Path(tmp) / "main_new_turn.jsonl"
+            t_main_new_turn.write_text(
+                "\n".join([
+                    json.dumps({"step_index": 0, "type": "USER_INPUT", "content": "第一轮"}),
+                    json.dumps({
+                        "step_index": 1,
+                        "type": "SYSTEM_MESSAGE",
+                        "content": "Stop hook blocked termination: [hx-handoff] 请更新交接",
+                    }),
+                    json.dumps({"step_index": 2, "type": "USER_INPUT", "content": "第二轮继续改代码"}),
+                    json.dumps({"step_index": 3, "type": "PLANNER_RESPONSE", "content": "改完第二轮"}),
+                ]) + "\n",
+                encoding="utf-8",
+            )
+
+            with mock.patch.object(handoff, "stop_check", return_value=(False, "[hx-handoff] 请更新交接")):
+                # 只读/无 USER_INPUT 的子代理直接放行
+                self.assertEqual(
+                    hook.on_stop(
+                        "agy",
+                        {"continuationActive": False, "terminationReason": "NO_TOOL_CALL", "transcriptPath": str(t_sub)},
+                        POLICY,
+                    ),
+                    {"decision": "allow"},
+                )
+                # 主会话本轮已被拦过一次，即使 continuationActive 缺失或为 False 也必须放行
+                self.assertEqual(
+                    hook.on_stop(
+                        "agy",
+                        {
+                            "continuationActive": False,
+                            "terminationReason": "NO_TOOL_CALL",
+                            "transcriptPath": str(t_main_blocked),
+                        },
+                        POLICY,
+                    ),
+                    {"decision": "allow"},
+                )
+                # 进入新的 USER_INPUT 回合后，未更新交接时恢复拦截一次
+                self.assertEqual(
+                    hook.on_stop(
+                        "agy",
+                        {
+                            "continuationActive": False,
+                            "terminationReason": "NO_TOOL_CALL",
+                            "fullyIdle": True,
+                            "transcriptPath": str(t_main_new_turn),
+                        },
+                        POLICY,
+                    ),
+                    {"decision": "continue", "reason": "[hx-handoff] 请更新交接"},
+                )
 
     def test_stop_block_shapes_for_both_clis(self):
         import hook  # noqa: E402
