@@ -41,10 +41,11 @@ def current_branch() -> str:
     return name
 
 
-def local_branches() -> list[str]:
+def local_branches() -> list[str] | None:
+    """返回本地分支列表；git 失败时返回 None，避免上游误判活跃分支已删除。"""
     r = core.git("for-each-ref", "--format=%(refname:short)", "refs/heads")
     if r.returncode != 0:
-        return []
+        return None
     return [line.strip() for line in r.stdout.splitlines() if line.strip()]
 
 
@@ -125,7 +126,7 @@ def active_exec_plans() -> list[tuple[str, str]]:
                 if line.startswith("# "):
                     title = line[2:].strip()
                     break
-        except OSError:
+        except (OSError, UnicodeDecodeError):
             pass
         out.append((p.relative_to(core.ROOT).as_posix(), title))
     return out
@@ -137,21 +138,23 @@ def pending_spec_tasks() -> list[dict]:
         return []
     try:
         text = readme.read_text(encoding="utf-8")
-    except OSError:
+    except (OSError, UnicodeDecodeError):
         return []
     return [row for row in checks.parse_spec_table(text) if row["status"].lower() != "done"]
 
 
 def check_budget(path: Path, policy: dict | None = None) -> str | None:
     cfg = _cfg(policy)
+    rel_p = f"{cfg['dir']}/{path.name}"
     try:
         text = path.read_text(encoding="utf-8")
+    except UnicodeDecodeError:
+        return f"交接文件 {rel_p} 不是合法 UTF-8 编码，请改用 UTF-8 覆写。"
     except OSError:
         return None
     lines = len(text.splitlines())
     chars = len(text)
     if lines > cfg["max_lines"] or chars > cfg["max_chars"]:
-        rel_p = f"{cfg['dir']}/{path.name}"
         return (
             f"交接文件 {rel_p} 当前 {lines} 行 / {chars} 字符，超出预算"
             f"（上限 {cfg['max_lines']} 行 / {cfg['max_chars']} 字符）。请覆写精简为当前现场快照，不要追加历史。"
@@ -162,8 +165,8 @@ def check_budget(path: Path, policy: dict | None = None) -> str | None:
 def summarize_handoff(path: Path) -> str:
     try:
         lines = path.read_text(encoding="utf-8").splitlines()
-    except OSError:
-        return "无法读取"
+    except (OSError, UnicodeDecodeError):
+        return "无法读取（非 UTF-8 或不可读）"
     status = ""
     next_step = ""
     in_next = False
@@ -201,8 +204,11 @@ def classify_handoffs(cur_branch: str, policy: dict | None = None) -> tuple[list
     hdir = handoff_dir(policy)
     if not hdir.is_dir():
         return [], []
+    branches = local_branches()
+    if branches is None:
+        return [], []
     cur_slug = branch_slug(cur_branch)
-    slug_to_branch = {branch_slug(b): b for b in local_branches()}
+    slug_to_branch = {branch_slug(b): b for b in branches}
     others: list[tuple[str, Path]] = []
     stale: list[Path] = []
     for p in sorted(hdir.glob("*.md")):
@@ -265,6 +271,8 @@ def build_brief(policy: dict | None = None) -> str:
             if head_ts is not None and hf_mtime < head_ts:
                 out.append("[提醒] 当前交接文件早于最新提交，请结合上方 git 记录核对。")
             text = hf.read_text(encoding="utf-8").strip()
+        except UnicodeDecodeError:
+            text = "（交接文件不是合法 UTF-8 编码，请改用 UTF-8 覆写）"
         except OSError:
             text = "（无法读取交接文件）"
         cap = cfg["max_chars"] + 500
@@ -284,6 +292,20 @@ def build_brief(policy: dict | None = None) -> str:
     return "\n".join(out)
 
 
+def _effective_mtime(fp: Path) -> float | None:
+    """返回路径的 mtime；路径已删除时沿父目录向上回退到最近的已存在祖先（止于 core.ROOT）。"""
+    cur = fp
+    root_resolved = core.ROOT.resolve()
+    while not cur.exists():
+        if cur.resolve() == root_resolved or cur.parent == cur:
+            break
+        cur = cur.parent
+    try:
+        return cur.stat().st_mtime if cur.exists() else None
+    except OSError:
+        return None
+
+
 def stop_check(policy: dict | None = None) -> tuple[bool, str]:
     """轻量 Stop 检查（只读）：改动文件或分支新提交后确保当前分支交接已刷新且未超预算。"""
     cfg = _cfg(policy)
@@ -294,28 +316,22 @@ def stop_check(policy: dict | None = None) -> tuple[bool, str]:
     if hf.is_file():
         budget_err = check_budget(hf, policy)
         if budget_err:
-            return False, budget_err
+            return False, f"[hx-handoff] {budget_err}"
 
     dirty = dirty_files(policy)
     if dirty:
         if not hf.is_file():
             return (
                 False,
-                f"你本轮改动了 {len(dirty)} 个文件，尚未创建当前分支交接文件 {hf_rel}。"
+                f"[hx-handoff] 你本轮改动了 {len(dirty)} 个文件，尚未创建当前分支交接文件 {hf_rel}。"
                 f"请按 harness/templates/handoff.md 写入当前进展与下一步（不超过 {cfg['max_lines']} 行），然后结束回复。",
             )
         hf_mtime = hf.stat().st_mtime
-        mtimes: list[float] = []
-        for _, rel_p in dirty:
-            fp = core.ROOT / rel_p
-            if fp.exists():
-                mtimes.append(fp.stat().st_mtime)
-            elif fp.parent.exists():
-                mtimes.append(fp.parent.stat().st_mtime)
+        mtimes = [mt for _, rel_p in dirty if (mt := _effective_mtime(core.ROOT / rel_p)) is not None]
         if mtimes and hf_mtime < max(mtimes):
             return (
                 False,
-                f"你改动了仓库文件，但交接文件 {hf_rel} 早于最新改动，尚未更新。"
+                f"[hx-handoff] 你改动了仓库文件，但交接文件 {hf_rel} 早于最新改动，尚未更新。"
                 f"请覆写 {hf_rel} 记录当前进展与下一步，然后结束回复。",
             )
         return True, ""
@@ -325,14 +341,14 @@ def stop_check(policy: dict | None = None) -> tuple[bool, str]:
         if not hf.is_file():
             return (
                 False,
-                f"当前分支 {branch} 已有新提交，尚未创建交接文件 {hf_rel}。"
+                f"[hx-handoff] 当前分支 {branch} 已有新提交，尚未创建交接文件 {hf_rel}。"
                 f"请按 harness/templates/handoff.md 写入进展、验证结果与下一步，然后结束回复。",
             )
         head_ts = _head_commit_ts()
         if head_ts is not None and hf.stat().st_mtime < head_ts:
             return (
                 False,
-                f"当前分支 {branch} 最新提交晚于交接文件 {hf_rel}。"
+                f"[hx-handoff] 当前分支 {branch} 最新提交晚于交接文件 {hf_rel}。"
                 f"请覆写 {hf_rel} 同步当前进展与下一步，然后结束回复。",
             )
 
@@ -341,6 +357,8 @@ def stop_check(policy: dict | None = None) -> tuple[bool, str]:
 
 def prune_stale(policy: dict | None = None) -> list[Path]:
     """显式清理已删除本地分支对应的旧交接文件。"""
+    if local_branches() is None:
+        raise core.HxError("无法获取本地分支列表，已中止清理以避免误删活跃分支交接。")
     _, stale = classify_handoffs(current_branch(), policy)
     removed: list[Path] = []
     for p in stale:
