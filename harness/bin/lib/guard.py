@@ -22,6 +22,7 @@ SH_LEADING_ASSIGN = re.compile(r"^([A-Za-z_]\w*)=(\"[^\"]*\"|'[^']*'|[^\s;|&<>]+
 
 PY_PATH_CTORS = {"Path", "PurePath", "PosixPath", "WindowsPath", "PurePosixPath", "PureWindowsPath"}
 PY_TEMP_CALLS = {"mkdtemp", "NamedTemporaryFile", "TemporaryDirectory", "gettempdir"}
+PY_TEMP_ENV_KEYS = {"TEMP", "TMP", "TMPDIR"}
 PY_SINGLE_WRITE_FUNCS = {"remove", "unlink", "mkdir", "makedirs", "rmdir", "removedirs", "chmod", "truncate", "rmtree"}
 PY_BOTH_WRITE_FUNCS = {"rename", "replace", "renames", "move"}
 PY_DST_WRITE_FUNCS = {"copy", "copy2", "copyfile", "copytree"}
@@ -153,10 +154,39 @@ def _eval_py_path(node: ast.AST | None, env: dict[str, set[str] | None]) -> set[
     if isinstance(node, ast.Attribute) and node.attr == "parent":
         base = _eval_py_path(node.value, env)
         return {posixpath.dirname(p.replace("\\", "/").rstrip("/")) or "." for p in base} if base else None
+    if isinstance(node, ast.Subscript):
+        is_environ = (
+            (isinstance(node.value, ast.Name) and node.value.id == "environ")
+            or (
+                isinstance(node.value, ast.Attribute)
+                and node.value.attr == "environ"
+                and isinstance(node.value.value, ast.Name)
+                and node.value.value.id == "os"
+            )
+        )
+        if is_environ and isinstance(node.slice, ast.Constant) and isinstance(node.slice.value, str):
+            if node.slice.value.upper() in PY_TEMP_ENV_KEYS:
+                return {"/tmp/_hx_env_tmp"}
     if isinstance(node, ast.Call):
         mod, fn = _call_qualname(node.func)
         if fn in PY_TEMP_CALLS:
-            return {"/tmp/_hx_tmp"}
+            return {"/tmp/_hx_env_tmp" if fn == "gettempdir" else "/tmp/_hx_tmp"}
+        is_env_get = (mod in (None, "os") and fn == "getenv") or (
+            fn == "get"
+            and isinstance(node.func, ast.Attribute)
+            and (
+                (isinstance(node.func.value, ast.Name) and node.func.value.id == "environ")
+                or (
+                    isinstance(node.func.value, ast.Attribute)
+                    and node.func.value.attr == "environ"
+                    and isinstance(node.func.value.value, ast.Name)
+                    and node.func.value.value.id == "os"
+                )
+            )
+        )
+        if is_env_get and node.args and isinstance(node.args[0], ast.Constant) and isinstance(node.args[0].value, str):
+            if node.args[0].value.upper() in PY_TEMP_ENV_KEYS:
+                return {"/tmp/_hx_env_tmp"}
         if fn in PY_PATH_CTORS:
             if not node.args:
                 return {"."}
@@ -175,6 +205,8 @@ def _eval_py_path(node: ast.AST | None, env: dict[str, set[str] | None]) -> set[
                     return None if idx == 0 else {posixpath.join(a, "_hx_dyn_") for a in cur}
                 cur = part if idx == 0 else {posixpath.join(a.replace("\\", "/"), b.replace("\\", "/")) for a in cur for b in part}
             return cur
+        if fn in ("abspath", "realpath", "normpath", "expanduser") and mod in ("path", "posixpath", "ntpath", "*") and len(node.args) == 1:
+            return _eval_py_path(node.args[0], env)
         if fn in ("resolve", "expanduser", "absolute") and not node.args:
             return _eval_py_path(node.func.value, env) if isinstance(node.func, ast.Attribute) else None
     return None
@@ -195,20 +227,74 @@ def _is_write_mode(mode_node: ast.AST | None) -> bool:
     return True
 
 
+def _collect_var_sources(tree: ast.AST) -> dict[str, list[ast.AST]]:
+    sources: dict[str, list[ast.AST]] = {}
+
+    def bind(tgt: ast.AST | None, val: ast.AST | None) -> None:
+        if tgt is None or val is None:
+            return
+        if isinstance(tgt, ast.Name):
+            sources.setdefault(tgt.id, []).append(val)
+        elif isinstance(tgt, (ast.Tuple, ast.List)):
+            if isinstance(val, (ast.Tuple, ast.List)) and len(tgt.elts) == len(val.elts):
+                for t_elt, v_elt in zip(tgt.elts, val.elts):
+                    bind(t_elt, v_elt)
+            else:
+                for t_elt in tgt.elts:
+                    bind(t_elt, val)
+
+    for node in ast.walk(tree):
+        if isinstance(node, ast.Assign):
+            for tgt in node.targets:
+                bind(tgt, node.value)
+        elif isinstance(node, (ast.AnnAssign, ast.AugAssign, ast.NamedExpr)):
+            bind(node.target, node.value)
+        elif isinstance(node, (ast.For, ast.AsyncFor, ast.comprehension)):
+            bind(node.target, node.iter)
+        elif isinstance(node, (ast.With, ast.AsyncWith)):
+            for item in node.items:
+                bind(item.optional_vars, item.context_expr)
+    return sources
+
+
+def _expr_literals(target_node: ast.AST | None, var_sources: dict[str, list[ast.AST]]) -> list[str]:
+    if target_node is None:
+        return []
+    lits: list[str] = []
+    seen_vars: set[str] = set()
+    queue: list[ast.AST] = [target_node]
+    while queue:
+        cur = queue.pop()
+        for sub in ast.walk(cur):
+            if isinstance(sub, ast.Constant) and isinstance(sub.value, str):
+                lits.append(sub.value)
+            elif isinstance(sub, ast.Name) and sub.id not in seen_vars:
+                seen_vars.add(sub.id)
+                queue.extend(var_sources.get(sub.id, ()))
+    return lits
+
+
 def _python_writes_protected(code: str, guarded: list[str], cwd: str, root: str, policy: dict) -> bool:
     try:
         tree = ast.parse(textwrap.dedent(code).strip())
     except SyntaxError:
         return any(p in code.replace("\\", "/") for p in guarded)
 
-    all_literals = [n.value for n in ast.walk(tree) if isinstance(n, ast.Constant) and isinstance(n.value, str)]
+    var_sources = _collect_var_sources(tree)
     env: dict[str, set[str] | None] = {}
 
     def check_expr(target_node: ast.AST | None, *, allow_root: bool = True) -> bool:
         paths = _eval_py_path(target_node, env)
         if paths is not None:
             return any(_hits_guarded(p, guarded, cwd, root, allow_root=allow_root) for p in paths)
-        return any(_hits_guarded(lit, guarded, cwd, root, allow_root=False) for lit in all_literals)
+        for lit in _expr_literals(target_node, var_sources):
+            if _hits_guarded(lit, guarded, cwd, root, allow_root=False):
+                return True
+            stripped = lit.replace("\\", "/").lstrip("/")
+            if stripped and stripped != lit and not WIN_DRIVE.match(lit.strip()):
+                if any(stripped == g.rstrip("/") or (g.endswith("/") and stripped.startswith(g)) for g in guarded):
+                    return True
+        return False
 
     def visit(node: ast.AST) -> bool:
         if isinstance(node, ast.Assign):

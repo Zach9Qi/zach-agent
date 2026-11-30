@@ -7,6 +7,8 @@
   hx task next|start|submit|done|block|list|show|add
   hx log --task T --did .. --evidence .. --next ..
   hx review pack|run|record T
+  hx archive                     归档已完成 spec、任务、改进清单与收件箱
+  hx stats                       按时间窗口统计钩子拦截、失败门禁与审查问题
   hx loop --cli claude --reviewer agy
 """
 from __future__ import annotations
@@ -20,7 +22,7 @@ from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 
-from lib import checks, core, gates, loop, tasks  # noqa: E402
+from lib import checks, core, gates, loop, maintenance, tasks  # noqa: E402
 from lib.core import HxError  # noqa: E402
 
 GEN_NOTE = "<!-- 由 `hx sync-agents` 从 harness/agents/ 生成，不要手改。 -->\n\n"
@@ -104,13 +106,20 @@ def _print_task(t: dict) -> None:
 def cmd_task(args) -> int:
     a = args.action
     if a == "list":
-        for t in tasks.load()["tasks"]:
+        data = tasks.load()
+        items = data["tasks"] if args.all else [t for t in data["tasks"] if t["status"] != "done"]
+        for t in items:
             print(f"{t['id']} [{t['status']}] P{t.get('priority')} {t.get('risk')} {t['title']}")
+        archived = data.get("archived_done_ids") or []
+        if args.all and archived:
+            print(f"（另有 {len(archived)} 个已归档完成任务：{', '.join(archived)}）")
+        elif not items:
+            print("暂无任务。" if args.all else "没有未完成的任务（加 --all 查看已完成任务）。")
     elif a == "next":
         t = tasks.next_task(tasks.load())
         print(f"{t['id']} [{t['status']}] {t['title']} · spec: {t['spec']}" if t else "没有可执行的任务。")
     elif a == "show":
-        _print_task(tasks.get(tasks.load(), args.id))
+        _print_task(tasks.get_including_archive(tasks.load(), args.id))
     elif a == "start":
         t = tasks.start(args.id, args.cli or os.environ.get("HX_CLI", "unknown"))
         print(f"{t['id']} 开始。先读 spec：{t['spec']}")
@@ -186,7 +195,7 @@ def cmd_ci_gate(args) -> int:
     data = tasks.load()
     for tid in sorted(ids):
         try:
-            t = tasks.get(data, tid)
+            t = tasks.get_including_archive(data, tid)
         except HxError:
             errors.append(f"提交引用了不存在的任务 {tid}")
             continue
@@ -261,6 +270,7 @@ def main() -> int:
     t.add_argument("--cli", choices=["claude", "agy"])
     t.add_argument("--reason")
     t.add_argument("--file")
+    t.add_argument("--all", action="store_true")
     lg = sub.add_parser("log")
     lg.add_argument("--task", default="")
     lg.add_argument("--did", required=True)
@@ -280,6 +290,15 @@ def main() -> int:
     sa = sub.add_parser("sync-agents")
     sa.add_argument("--check", action="store_true")
     sub.add_parser("inbox")
+    ar = sub.add_parser("archive")
+    ar.add_argument("--keep-done", type=int, default=None)
+    ar.add_argument("--keep-inbox", type=int, default=0)
+    ar.add_argument("--dry-run", action="store_true")
+    st = sub.add_parser("stats")
+    st.add_argument("--days", type=int, default=7)
+    st.add_argument("--since")
+    st.add_argument("--all", action="store_true")
+    st.add_argument("--json", action="store_true")
     gh = sub.add_parser("githook")
     gh.add_argument("hook", choices=["pre-commit", "commit-msg", "pre-push"])
     gh.add_argument("file", nargs="?")
@@ -315,6 +334,15 @@ def main() -> int:
         if args.cmd == "inbox":
             items = tasks.open_inbox()
             print("\n".join(items) if items else "收件箱为空。")
+            return 0
+        if args.cmd == "archive":
+            res = maintenance.run_archive(keep_done=args.keep_done, keep_inbox=args.keep_inbox, dry_run=args.dry_run)
+            prefix = "(dry-run) 将归档" if args.dry_run else "已归档"
+            print(f"{prefix}：spec {res['specs']} 份 · 任务 {res['tasks']} 个 · 改进项 {res['backlog']} 条 · 收件箱 {res['inbox']} 条")
+            return 0
+        if args.cmd == "stats":
+            report = maintenance.collect_stats(days=args.days, since=args.since, all_time=args.all)
+            print(json.dumps(report, ensure_ascii=False, indent=2) if args.json else maintenance.format_stats(report))
             return 0
         if args.cmd == "githook":
             return cmd_githook(args)

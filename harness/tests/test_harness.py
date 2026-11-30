@@ -102,6 +102,61 @@ class GuardTest(unittest.TestCase):
         self.check("deny", command="python -c \"open('harness/state/tasks.json', 'w').write('{}')\"")
         self.check("deny", command="python -c \"import shutil; shutil.copy('a.json', 'harness/policy.json')\"")
 
+    def test_python_runtime_write_target_not_tainted_by_readonly_protected(self):
+        # H-009：只读受保护日志 + 写入 os.environ['TEMP'] 或其他动态非受保护路径，不应误报
+        env_temp_script = (
+            "PYTHONIOENCODING=utf-8 python -I - <<'EOF'\n"
+            "import json, os\n"
+            "t = open('harness/state/loop/T-001-review-1796005894.log', encoding='utf-8').read()\n"
+            "out = os.path.join(os.environ['TEMP'], 'review-summary.json')\n"
+            "with open(out, 'w', encoding='utf-8') as f:\n"
+            "    f.write(t)\n"
+            "EOF"
+        )
+        self.check("allow", command=env_temp_script)
+
+        dynamic_dir_script = (
+            "python - <<'EOF'\n"
+            "import os, sys\n"
+            "raw = open('harness/policy.json', encoding='utf-8').read()\n"
+            "dst = os.path.join(sys.argv[1], 'dump.json')\n"
+            "open(dst, 'w', encoding='utf-8').write(raw)\n"
+            "EOF"
+        )
+        self.check("allow", command=dynamic_dir_script)
+
+        # 往临时目录写同名探针文件应放行
+        env_temp_probe = (
+            "python - <<'EOF'\n"
+            "import os\n"
+            "p = os.path.join(os.getenv('TEMP'), '.agents/agents/reviewer.md')\n"
+            "open(p, 'w', encoding='utf-8').write('probe')\n"
+            "EOF"
+        )
+        self.check("allow", command=env_temp_probe)
+
+        # 写入参数本身（或其变量赋值来源）直接包含受保护路径时仍必须拦截
+        self.check(
+            "deny",
+            command=(
+                "python - <<'EOF'\n"
+                "import os, sys\n"
+                "dst = os.path.join(sys.argv[1], 'harness/policy.json')\n"
+                "open(dst, 'w', encoding='utf-8').write('{}')\n"
+                "EOF"
+            ),
+        )
+        self.check(
+            "deny",
+            command=(
+                "python - <<'EOF'\n"
+                "from pathlib import Path\n"
+                "for p in Path('harness').glob('*.json'):\n"
+                "    p.write_text('{}', encoding='utf-8')\n"
+                "EOF"
+            ),
+        )
+
     def test_write_targets_and_outside_paths(self):
         probe_win = (
             'P="C:/Users/Zach/AppData/Local/Temp/agy-probe"; '
@@ -597,6 +652,350 @@ class StateAndPrTest(unittest.TestCase):
             empty_body = loop.render_pr_body({"id": "T-003", "title": "冒烟", "spec": "docs/specs/T-003.md"})
             self.assertIn("无审查记录", empty_body)
             self.assertNotIn("harness/state/reviews/", empty_body)
+
+
+class ArchiveAndStatsTest(unittest.TestCase):
+    """H-010：字符预算、完成态联动、4 类累积文件归档与 hx stats 窗口统计。"""
+
+    def test_doc_budgets_enforce_max_chars(self):
+        policy = core.load_policy()
+        for item in policy["doc_budgets"]:
+            self.assertIn("max_chars", item, f"{item['glob']} 缺少 max_chars")
+            self.assertGreater(item["max_chars"], 0)
+
+        with tempfile.TemporaryDirectory() as tmp:
+            repo = Path(tmp)
+            (repo / "docs" / "exec-plans").mkdir(parents=True)
+            (repo / "docs" / "README.md").write_text(
+                "---\nstatus: active\nupdated: 2026-11-30\n---\n\n- [backlog](exec-plans/harness-backlog.md)\n",
+                encoding="utf-8",
+            )
+            huge_row = "| H-001 | " + ("长文本" * 800) + " | 证据 | 建议 | 待处理 |\n"
+            (repo / "docs" / "exec-plans" / "harness-backlog.md").write_text(
+                "---\nstatus: active\nupdated: 2026-11-30\n---\n\n| 编号 | 现象 | 证据 | 建议 | 状态 |\n|---|---|---|---|---|\n"
+                + huge_row,
+                encoding="utf-8",
+            )
+            subprocess.run(["git", "init"], cwd=repo, check=True, capture_output=True)
+            test_policy = {
+                **policy,
+                "doc_budgets": [{"glob": "docs/exec-plans/**/*.md", "max_lines": 200, "max_chars": 1000}],
+            }
+            with mock.patch.object(core, "ROOT", repo):
+                errors, _ = checks.check_docs(test_policy)
+            self.assertTrue(any("字符" in e and "harness-backlog.md" in e for e in errors), errors)
+
+    def test_task_list_hides_done_and_task_done_marks_spec_done(self):
+        hx_bin = ROOT / "harness" / "bin" / "hx.py"
+        with tempfile.TemporaryDirectory() as tmp:
+            repo = Path(tmp)
+            state = repo / "harness" / "state"
+            (repo / "docs" / "specs").mkdir(parents=True)
+            (repo / "harness").mkdir(parents=True)
+            state.mkdir(parents=True)
+            (repo / "harness" / "policy.json").write_text(
+                (ROOT / "harness" / "policy.json").read_text(encoding="utf-8"), encoding="utf-8"
+            )
+            spec_path = repo / "docs" / "specs" / "T-001-demo.md"
+            spec_path.write_text(
+                "---\nstatus: active\nupdated: 2026-01-01\ntask: T-001\n---\n\n# T-001 示例\n",
+                encoding="utf-8",
+            )
+            core.write_json(state / "tasks.json", {
+                "version": 1,
+                "tasks": [
+                    {
+                        "id": "T-001", "title": "已完成候选", "spec": "docs/specs/T-001-demo.md",
+                        "status": "review", "priority": 1, "risk": "low", "author_cli": "claude",
+                        "acceptance": [{"id": "A1", "desc": "恒真", "check": "{py} -c \"import sys; sys.exit(0)\""}],
+                    },
+                    {
+                        "id": "T-002", "title": "待办任务", "spec": "docs/specs/T-001-demo.md",
+                        "status": "todo", "priority": 2, "risk": "low",
+                        "acceptance": [{"id": "A1", "desc": "恒真", "check": "{py} -c \"import sys; sys.exit(0)\""}],
+                    },
+                ],
+            })
+            subprocess.run(["git", "init"], cwd=repo, check=True, capture_output=True)
+            subprocess.run(["git", "config", "user.name", "tester"], cwd=repo, check=True, capture_output=True)
+            subprocess.run(["git", "config", "user.email", "tester@example.com"], cwd=repo, check=True, capture_output=True)
+            subprocess.run(["git", "add", "."], cwd=repo, check=True, capture_output=True)
+            subprocess.run(["git", "commit", "-m", "chore: 初始化"], cwd=repo, check=True, capture_output=True)
+
+            with mock.patch.object(core, "ROOT", repo), \
+                 mock.patch.object(core, "HARNESS", repo / "harness"), \
+                 mock.patch.object(core, "STATE", state), \
+                 mock.patch.object(core, "RECEIPT", state / "receipts" / "latest.json"), \
+                 mock.patch.object(core, "EVENTS", state / "events.log"), \
+                 mock.patch.object(tasks, "TASKS", state / "tasks.json"), \
+                 mock.patch.object(tasks, "REVIEWS", state / "reviews"):
+                head0 = core.head()
+                core.write_json(core.RECEIPT, {
+                    "mode": "full", "passed": True, "at": "2026-11-30 12:00",
+                    "head": head0, "fingerprint": core.fingerprint(), "clean": True, "results": [],
+                })
+                tasks.record_review("T-001", {
+                    "verdict": "approve", "summary": "通过", "findings": [],
+                    "acceptance": [{"id": "A1", "verdict": "met", "evidence": "`hx verify --full` 8 项通过"}],
+                    "checked": ["边界 1：空输入", "边界 2：异常退出", "边界 3：重复执行"],
+                }, reviewer_cli="agy")
+                tasks.done("T-001")
+
+                meta = checks.frontmatter(spec_path.read_text(encoding="utf-8"))
+                self.assertIsNotNone(meta)
+                self.assertEqual(meta["status"], "done")
+                self.assertEqual(meta["updated"], core.today())
+                self.assertEqual(core.dirty_paths(), [])
+
+            # 验证 CLI `hx task list` 与 `hx task list --all`
+            code = (
+                "import sys; from pathlib import Path; "
+                f"sys.path.insert(0, {str(ROOT / 'harness' / 'bin')!r}); "
+                "import hx; from lib import core, tasks; "
+                f"repo = Path({str(repo)!r}); "
+                "core.ROOT = repo; core.HARNESS = repo / 'harness'; core.STATE = repo / 'harness' / 'state'; "
+                "tasks.TASKS = core.STATE / 'tasks.json'; "
+                "sys.argv = ['hx', 'task', 'list'] + sys.argv[1:]; "
+                "raise SystemExit(hx.main())"
+            )
+            r_default = subprocess.run([sys.executable, "-c", code], capture_output=True, text=True, encoding="utf-8", check=True)
+            self.assertNotIn("T-001", r_default.stdout)
+            self.assertIn("T-002", r_default.stdout)
+
+            r_all = subprocess.run([sys.executable, "-c", code, "--all"], capture_output=True, text=True, encoding="utf-8", check=True)
+            self.assertIn("T-001", r_all.stdout)
+            self.assertIn("T-002", r_all.stdout)
+
+    def test_hx_archive_specs_tasks_backlog_and_inbox(self):
+        from lib import maintenance  # noqa: PLC0415
+
+        with tempfile.TemporaryDirectory() as tmp:
+            repo = Path(tmp)
+            state = repo / "harness" / "state"
+            (repo / "docs" / "specs").mkdir(parents=True)
+            (repo / "docs" / "exec-plans" / "completed").mkdir(parents=True)
+            (repo / "docs" / "architecture" / "adr").mkdir(parents=True)
+            (repo / "harness").mkdir(parents=True)
+            state.mkdir(parents=True)
+
+            policy_text = (ROOT / "harness" / "policy.json").read_text(encoding="utf-8")
+            (repo / "harness" / "policy.json").write_text(policy_text, encoding="utf-8")
+            (repo / "AGENTS.md").write_text("# AGENTS\n", encoding="utf-8")
+            (repo / "CLAUDE.md").write_text("# CLAUDE\n", encoding="utf-8")
+
+            (repo / "docs" / "README.md").write_text(
+                "---\nstatus: active\nupdated: 2026-11-30\n---\n\n"
+                "- [specs](specs/README.md)\n"
+                "- [exec-plans](exec-plans/README.md)\n"
+                "- [adr](architecture/adr/README.md)\n",
+                encoding="utf-8",
+            )
+            (repo / "docs" / "specs" / "README.md").write_text(
+                "---\nstatus: active\nupdated: 2026-11-30\n---\n\n# 任务规格\n\n"
+                "| 任务 | 规格 |\n|---|---|\n"
+                "| T-001 | [基础骨架](T-001-base.md) |\n"
+                "| T-002 | [中间层](T-002-mid.md) |\n"
+                "| T-003 | [上层功能](T-003-top.md) |\n",
+                encoding="utf-8",
+            )
+            (repo / "docs" / "specs" / "T-001-base.md").write_text(
+                "---\nstatus: done\nupdated: 2026-10-15\ntask: T-001\n---\n\n"
+                "# T-001 基础骨架\n参考 [policy.json](../../harness/policy.json)。\n",
+                encoding="utf-8",
+            )
+            (repo / "docs" / "specs" / "T-002-mid.md").write_text(
+                "---\nstatus: done\nupdated: 2026-11-20\ntask: T-002\n---\n\n# T-002 中间层\n",
+                encoding="utf-8",
+            )
+            (repo / "docs" / "specs" / "T-003-top.md").write_text(
+                "---\nstatus: active\nupdated: 2026-11-30\ntask: T-003\n---\n\n# T-003 上层功能\n",
+                encoding="utf-8",
+            )
+            (repo / "docs" / "architecture" / "adr" / "README.md").write_text(
+                "---\nstatus: active\nupdated: 2026-11-30\n---\n\n- [0002](0002-ref.md)\n",
+                encoding="utf-8",
+            )
+            (repo / "docs" / "architecture" / "adr" / "0002-ref.md").write_text(
+                "---\nstatus: accepted\nupdated: 2026-11-30\n---\n\n关联 [T-001](../../specs/T-001-base.md)。\n",
+                encoding="utf-8",
+            )
+            (repo / "docs" / "exec-plans" / "README.md").write_text(
+                "---\nstatus: active\nupdated: 2026-11-30\n---\n\n"
+                "- [harness-backlog.md](harness-backlog.md)\n",
+                encoding="utf-8",
+            )
+            (repo / "docs" / "exec-plans" / "harness-backlog.md").write_text(
+                "---\nstatus: active\nupdated: 2026-11-30\n---\n\n# harness 改进清单\n\n"
+                "| 编号 | 现象 | 证据 | 建议 | 状态 |\n|---|---|---|---|---|\n"
+                "| H-001 | heredoc 误报 | 2026-11-29 被拦 | 剥离正文 | 已修复（2026-11-29） |\n"
+                "| H-008 | 审查耗时 | 1003 秒 | 先观察记录 | 观察 |\n",
+                encoding="utf-8",
+            )
+            (state / "progress.md").write_text("# 进度日志\n", encoding="utf-8")
+            (state / "inbox.md").write_text(
+                "# 人类收件箱\n\n代理需要人类决定或执行的事项。处理完把 `[ ]` 改成 `[x]`。\n\n"
+                "- [x] 2026-10-12 填写愿景文档\n"
+                "- [x] 2026-11-29 配置分支保护\n"
+                "- [ ] 2026-11-30 审批 T-003 方案\n",
+                encoding="utf-8",
+            )
+            core.write_json(state / "tasks.json", {
+                "version": 1,
+                "tasks": [
+                    {
+                        "id": "T-001", "title": "基础骨架", "status": "done", "done_at": "2026-10-15 18:00",
+                        "priority": 1, "risk": "low", "spec": "docs/specs/T-001-base.md", "depends_on": [],
+                        "acceptance": [{"id": "A1", "desc": "ok", "check": "true"}],
+                    },
+                    {
+                        "id": "T-002", "title": "中间层", "status": "done", "done_at": "2026-11-20 19:00",
+                        "priority": 2, "risk": "low", "spec": "docs/specs/T-002-mid.md", "depends_on": ["T-001"],
+                        "acceptance": [{"id": "A1", "desc": "ok", "check": "true"}],
+                    },
+                    {
+                        "id": "T-003", "title": "上层功能", "status": "todo",
+                        "priority": 3, "risk": "low", "spec": "docs/specs/T-003-top.md", "depends_on": ["T-002"],
+                        "acceptance": [{"id": "A1", "desc": "ok", "check": "true"}],
+                    },
+                ],
+            })
+            subprocess.run(["git", "init"], cwd=repo, check=True, capture_output=True)
+
+            with mock.patch.object(core, "ROOT", repo), \
+                 mock.patch.object(core, "HARNESS", repo / "harness"), \
+                 mock.patch.object(core, "STATE", state), \
+                 mock.patch.object(core, "EVENTS", state / "events.log"), \
+                 mock.patch.object(tasks, "TASKS", state / "tasks.json"), \
+                 mock.patch.object(tasks, "INBOX", state / "inbox.md"), \
+                 mock.patch.object(tasks, "ARCHIVE", state / "archive"):
+                summary = maintenance.run_archive()
+                self.assertEqual(summary["specs"], 2)
+                self.assertEqual(summary["tasks"], 1)  # T-001 无未完成依赖被归档，T-002 被 T-003 依赖故保留
+                self.assertEqual(summary["backlog"], 1)
+                self.assertEqual(summary["inbox"], 2)
+
+                # 1. 检查 spec 归档、二级索引与相对链接重写
+                arch_spec_1 = repo / "docs" / "specs" / "archive" / "2026-10" / "T-001-base.md"
+                arch_spec_2 = repo / "docs" / "specs" / "archive" / "2026-11" / "T-002-mid.md"
+                self.assertTrue(arch_spec_1.is_file())
+                self.assertTrue(arch_spec_2.is_file())
+                self.assertFalse((repo / "docs" / "specs" / "T-001-base.md").exists())
+                self.assertIn("../../../../harness/policy.json", arch_spec_1.read_text(encoding="utf-8"))
+                self.assertIn("../../specs/archive/2026-10/T-001-base.md", (repo / "docs" / "architecture" / "adr" / "0002-ref.md").read_text(encoding="utf-8"))
+                specs_readme = (repo / "docs" / "specs" / "README.md").read_text(encoding="utf-8")
+                self.assertNotIn("T-001-base.md", specs_readme)
+                self.assertIn("T-003-top.md", specs_readme)
+                self.assertIn("archive/2026-10/README.md", specs_readme)
+
+                # 2. 检查 tasks 归档、防重与 depends_on 校验
+                main_tasks = tasks.load()
+                self.assertEqual([t["id"] for t in main_tasks["tasks"]], ["T-002", "T-003"])
+                self.assertEqual(main_tasks["archived_done_ids"], ["T-001"])
+                self.assertEqual(main_tasks["tasks"][0]["spec"], "docs/specs/archive/2026-11/T-002-mid.md")
+                arch_tasks_oct = core.read_json(state / "archive" / "tasks-2026-10.json")
+                self.assertEqual([t["id"] for t in arch_tasks_oct["tasks"]], ["T-001"])
+                self.assertEqual(tasks.get_including_archive(main_tasks, "T-001")["title"], "基础骨架")
+
+                with self.assertRaises(core.HxError):
+                    tasks.add([{
+                        "id": "T-001", "title": "重复任务", "spec": "docs/specs/T-003-top.md",
+                        "acceptance": [{"id": "A1", "desc": "ok", "check": "true"}],
+                    }])
+
+                tasks.add([{
+                    "id": "T-004", "title": "依赖已归档任务", "priority": 1, "spec": "docs/specs/T-003-top.md",
+                    "depends_on": ["T-001"], "acceptance": [{"id": "A1", "desc": "ok", "check": "true"}],
+                }])
+                started = tasks.start("T-004", "agy")
+                self.assertEqual(started["status"], "in_progress")
+
+                # 3. 检查 backlog -> completed/harness-changelog.md
+                backlog_after = (repo / "docs" / "exec-plans" / "harness-backlog.md").read_text(encoding="utf-8")
+                changelog = (repo / "docs" / "exec-plans" / "completed" / "harness-changelog.md").read_text(encoding="utf-8")
+                self.assertNotIn("| H-001 |", backlog_after)
+                self.assertIn("| H-008 |", backlog_after)
+                self.assertIn("| H-001 |", changelog)
+
+                # 4. 检查 inbox 归档与自动水位归档
+                inbox_after = (state / "inbox.md").read_text(encoding="utf-8")
+                self.assertNotIn("\n- [x]", inbox_after)
+                self.assertIn("审批 T-003 方案", inbox_after)
+                self.assertTrue((state / "archive" / "inbox-2026-10.md").is_file())
+                self.assertTrue((state / "archive" / "inbox-2026-11.md").is_file())
+
+                # 验证 tasks.inbox() 平时超过 inbox_keep 自动归档旧 [x]
+                auto_lines = [f"- [x] 2026-11-{10 + i:02d} 历史事项 {i}" for i in range(6)]
+                (state / "inbox.md").write_text(
+                    tasks.INBOX_HEADER + "\n" + "\n".join(auto_lines) + "\n", encoding="utf-8"
+                )
+                tasks.inbox("新增待办触发水位归档")
+                kept_done = [
+                    ln for ln in (state / "inbox.md").read_text(encoding="utf-8").splitlines()
+                    if ln.startswith("- [x]")
+                ]
+                self.assertEqual(len(kept_done), core.load_policy()["inbox_keep"])
+
+                # 5. 全套文档预算、孤立检查、链接检查必须零错误零警告
+                errs, warns = checks.check_docs(core.load_policy())
+                self.assertEqual(errs, [])
+                self.assertEqual(warns, [])
+
+    def test_hx_stats_window_and_aggregation(self):
+        from lib import maintenance  # noqa: PLC0415
+
+        with tempfile.TemporaryDirectory() as tmp:
+            repo = Path(tmp)
+            state = repo / "harness" / "state"
+            (state / "reviews").mkdir(parents=True)
+            events = [
+                {"at": "2026-10-01 10:00", "kind": "deny", "cli": "claude", "reason": "[force-push] 禁止强推。", "command": "git push -f", "path": None},
+                {"at": "2026-11-29 10:00", "kind": "deny", "cli": "claude", "reason": "[no-verify] 禁止绕过 git 钩子。", "command": "git commit --no-verify", "path": None},
+                {"at": "2026-11-30 09:00", "kind": "deny", "cli": "agy", "reason": "AGENTS.md 是受保护的 harness 文件。", "command": "", "path": "AGENTS.md"},
+                {"at": "2026-11-30 09:30", "kind": "verify", "mode": "full", "passed": False, "failed": ["fe-lint", "rs-clippy"]},
+                {"at": "2026-11-30 10:00", "kind": "verify", "mode": "full", "passed": True, "failed": []},
+                {"at": "2026-11-30 10:30", "kind": "stop_blocked", "cli": "agy", "session": "s1", "dirty": 2},
+            ]
+            (state / "events.log").write_text(
+                "\n".join(json.dumps(e, ensure_ascii=False) for e in events) + "\n", encoding="utf-8"
+            )
+            core.write_json(state / "reviews" / "T-001-abcd1234.json", {
+                "at": "2026-11-30 11:00",
+                "task": "T-001",
+                "verdict": "request_changes",
+                "reviewer_cli": "agy",
+                "validation_errors": [],
+                "findings": [
+                    {"severity": "major", "file": "src-tauri/capabilities/default.json", "line": 8, "summary": "缺权限", "failure_scenario": "双击标题栏无响应"},
+                    {"severity": "minor", "file": "src/App.tsx", "line": 12, "summary": "文案", "failure_scenario": "超长版本字符串换行溢出"},
+                ],
+            })
+            core.write_json(state / "tasks.json", {
+                "version": 1,
+                "tasks": [
+                    {"id": "T-001", "title": "骨架", "status": "blocked", "attempts": 3, "blocked_reason": "审查连续 3 次不通过", "spec": "docs/specs/T-001.md", "acceptance": []},
+                ],
+            })
+
+            with mock.patch.object(core, "ROOT", repo), \
+                 mock.patch.object(core, "STATE", state), \
+                 mock.patch.object(core, "EVENTS", state / "events.log"), \
+                 mock.patch.object(tasks, "TASKS", state / "tasks.json"), \
+                 mock.patch.object(tasks, "ARCHIVE", state / "archive"), \
+                 mock.patch.object(tasks, "REVIEWS", state / "reviews"):
+                st = maintenance.collect_stats(since="2026-11-29")
+                self.assertEqual(st["denies"]["no-verify"], 1)
+                self.assertEqual(st["denies"]["protected-path"], 1)
+                self.assertNotIn("force-push", st["denies"])  # 窗口外的 2026-10-01 已过滤
+                self.assertEqual(st["failed_gates"]["fe-lint"], 1)
+                self.assertEqual(st["failed_gates"]["rs-clippy"], 1)
+                self.assertEqual(st["stop_blocked"], 1)
+                self.assertEqual(st["reviews"]["request_changes"], 1)
+                self.assertEqual(st["reviews"]["findings"]["major"], 1)
+                self.assertEqual(len(st["blocked_tasks"]), 1)
+                rendered = maintenance.format_stats(st)
+                self.assertIn("no-verify", rendered)
+                self.assertIn("fe-lint", rendered)
+                self.assertIn("T-001", rendered)
 
 
 if __name__ == "__main__":

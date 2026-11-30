@@ -1,6 +1,6 @@
 ---
 status: active
-updated: 2026-11-29
+updated: 2026-11-30
 ---
 
 # 文档索引
@@ -20,5 +20,5 @@ docs/ 是项目的系统记录：没写进这里的决定等于没做过。入�
 ## 规则
 - 每个文档开头要有 frontmatter（status: draft/active/accepted/done/deprecated，updated: YYYY-MM-DD）。
 - 每个文档都要被某个 README 或索引链接，否则 `hx check docs` 会报孤立文档。
-- 单个文档不超过 300 行，执行计划不超过 200 行。超了就拆分，不要删掉信息。
+- 单个文档不超过 300 行（18000 字符），执行计划不超过 200 行（12000 字符）。超了就运行 `hx archive` 归档已完成条目或拆分子文档，不要删掉信息。
 - 写事实、位置、数字。规范见 [anti-slop](quality/anti-slop.md)。

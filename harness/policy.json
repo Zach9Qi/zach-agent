@@ -14,16 +14,19 @@
   "max_attempts": 3,
   "max_active_exec_plans": 3,
   "progress_keep": 20,
+  "inbox_keep": 5,
+  "tasks_done_keep": 0,
   "stale_days": 90,
 
   "doc_budgets": [
-    {"glob": "AGENTS.md", "max_lines": 120},
-    {"glob": "CLAUDE.md", "max_lines": 40},
-    {"glob": ".claude/skills/*/SKILL.md", "max_lines": 150},
-    {"glob": "harness/agents/*.md", "max_lines": 120},
-    {"glob": "docs/**/*.md", "max_lines": 300},
-    {"glob": "docs/exec-plans/**/*.md", "max_lines": 200},
-    {"glob": "harness/state/progress.md", "max_lines": 250}
+    {"glob": "AGENTS.md", "max_lines": 120, "max_chars": 6000},
+    {"glob": "CLAUDE.md", "max_lines": 40, "max_chars": 2000},
+    {"glob": ".claude/skills/*/SKILL.md", "max_lines": 150, "max_chars": 7500},
+    {"glob": "harness/agents/*.md", "max_lines": 120, "max_chars": 6000},
+    {"glob": "docs/**/*.md", "max_lines": 300, "max_chars": 18000},
+    {"glob": "docs/exec-plans/**/*.md", "max_lines": 200, "max_chars": 12000},
+    {"glob": "harness/state/progress.md", "max_lines": 250, "max_chars": 15000},
+    {"glob": "harness/state/inbox.md", "max_lines": 120, "max_chars": 8000}
   ],
 
   "gates": [
