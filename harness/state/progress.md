@@ -31,3 +31,8 @@
 - 完成：H-004 与 H-005：reviewer.agy 设 mainAgent: true 并同步，agy 循环去掉不支持的 --mode plan/auto；guard.py 改为按重定向、shell 写命令与 Python AST 写入目标判定并排除仓库外路径（57b2176）
 - 证据：`agy agents` 输出 reviewer；`python -m unittest discover -s harness/tests` 31 项通过（新增 AgyLoopPolicyTest 2 项、GuardTest 2 项，实现前 4 项失败）；提交前后 `hx verify --full` 均通过 11、失败 0、跳过 1
 - 下一步：关闭 harness 模式后重跑跨模型审查：python harness/bin/hx.py review run T-001 --cli agy，通过后执行 hx task done T-001
+
+## 2026-11-30 10:54 · T-001 · agent
+- 完成：agy 第二次审查跑完（request_changes，2 major 3 minor），hx 解析失败未记录；查清耗时与失败原因，登记 H-006 至 H-009（73acddc）
+- 证据：原始输出 T-001-review-1796005894.log：1003 秒、response 为 4 个相同 JSON；agy 会话库 44 次模型调用、约 60 次工具调用，第 106/108/110 步为 call the finish tool 注入；审查包 84614 字符中 guard.py 占 29671
+- 下一步：人类修 H-006 后重跑审查，或先按审查意见修 capability 缺 core:window:allow-internal-toggle-maximize、ESLint/tsconfig 漏查 .js 两个 major
