@@ -61,3 +61,8 @@
 - 完成：登记 H-011：task done 内部自动提交时钩子 verify --fast 失败 2 项（FileNotFoundError docs/specs/T-001.md），手动重提 065f8dc 通过
 - 证据：`hx githook pre-commit` 与手动 `git commit` 均通过 8/8；`hx verify --full` 通过 11、失败 0、跳过 1
 - 下一步：T-002 分层规则机械检查；window.ts 未 async 的 minor 留给 T-003
+
+## 2026-11-30 14:10 · - · agy
+- 完成：更新 H-008 并登记 H-012、H-013（复审增量审查包、信任回执不重跑门禁、审查可观测与心跳、claude.review 补齐配置、作者提交前自检）至 harness-backlog.md（c09c4a0）
+- 证据：提交前 hx verify --full 通过 11、失败 0、跳过 1；git commit pre-commit hx verify --fast 8 项通过；docs/exec-plans/harness-backlog.md 19 行
+- 下一步：人类开启 harness 模式后实施 H-008、H-012、H-013，攒够 3-5 个任务实测数据后再评估是否调整 effort/模型档位与 major 边界；业务任务继续 T-002
