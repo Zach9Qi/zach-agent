@@ -4,7 +4,7 @@
     {
       "id": "T-001",
       "title": "搭建 Tauri 2 + React + TypeScript 工程骨架并接入全部门禁",
-      "status": "review",
+      "status": "done",
       "priority": 1,
       "risk": "medium",
       "spec": "docs/specs/T-001-scaffold.md",
@@ -32,12 +32,46 @@
           "check": null
         }
       ],
-      "attempts": 0,
+      "attempts": 1,
       "human_approved": false,
-      "last_review": null,
+      "last_review": {
+        "verdict": "approve",
+        "head": "7244ad5494e2aeb4f371739a907fc137137c2040",
+        "by": "agy",
+        "file": "harness/state/reviews/T-001-7244ad54.json",
+        "counts": {
+          "blocker": 0,
+          "major": 0,
+          "minor": 1
+        },
+        "summary": "本次改动搭建了根 Cargo Workspace（agent-core 微内核与 src-tauri 桌面壳）及 Vite 8 + React 19 + TypeScript 7 + Tailwind CSS 4 + Bun 前端骨架，补齐了 ADR-0002，并完整修复了首轮审查指出的标题栏双击权限缺失、JS 门禁盲区、测试全局变量泄漏、壳层版本源分叉与 Button 默认 type 五项问题且补充了回归单测。仅存一处 minor 边界问题：src/services/window.ts 未加 async，在脱离 Tauri WebView 的纯浏览器预览下点击窗口控制按钮会同步抛出 TypeError，可在 T-003 端到端冒烟测试中顺手处理。",
+        "acceptance": [
+          {
+            "id": "A1",
+            "verdict": "met",
+            "evidence": "package.json:6-15 定义了 lint、typecheck、test 脚本；harness/state/receipts/latest.json（head 7244ad54）记录 fe-lint（1.8s）、fe-typecheck（0.5s）、fe-test（1.7s）全部为 pass；核对 eslint.config.js:10-37 与 tsconfig.json、tsconfig.node.json 确认 TS/TSX/JS 文件均纳入检查。"
+          },
+          {
+            "id": "A2",
+            "verdict": "met",
+            "evidence": "根 Cargo.toml:1-3 管理 crates/agent-core 与 src-tauri 两个成员并配置 [workspace.lints]；harness/state/receipts/latest.json（head 7244ad54）记录 rs-fmt（0.2s）、rs-clippy（1.3s）、rs-test（1.8s）全部为 pass。"
+          },
+          {
+            "id": "A3",
+            "verdict": "met",
+            "evidence": "docs/architecture/adr/0002-tech-stack-and-workspace.md:1-83 已创建（status: accepted），记录版本基线、TS 6/7 并存、Cargo Workspace、窗口权限与 UI 原语方案，并在 docs/architecture/adr/README.md:13 建立索引。"
+          },
+          {
+            "id": "A4",
+            "verdict": "met",
+            "evidence": "前端单测 src/features/app-info/AppInfoPanel.test.tsx:11-43（3 项）与 src/lib/ui/button.test.tsx:6-31（3 项）覆盖 IPC 错误分支、异步状态切换与按钮属性契约；Rust 测试 crates/agent-core/tests/manifest.rs:45-62（2 项）、src-tauri/tests/app_info.rs:7-31（3 项）与 src-tauri/tests/config_contract.rs:14-41（2 项）覆盖零 tauri 依赖、版本溯源、camelCase 序列化及配置契约。"
+          }
+        ]
+      },
       "author_cli": "claude",
       "started_at": "2026-11-30 09:27",
-      "submitted_head": "aa0edd7d73decc7a1f162cd9dd051cb511633dc5"
+      "submitted_head": "7244ad5494e2aeb4f371739a907fc137137c2040",
+      "done_at": "2026-11-30 13:33"
     },
     {
       "id": "T-002",
