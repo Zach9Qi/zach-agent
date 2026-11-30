@@ -31,3 +31,6 @@ harness/state/*.tmp
 
 # 搭建期暂存区（install.py 运行后自动删除）
 .harness-staging/
+
+# Cargo Workspace 构建产物在根目录
+/target/

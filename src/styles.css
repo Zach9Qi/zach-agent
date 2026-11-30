@@ -1,0 +1,55 @@
+@import "tailwindcss";
+
+/*
+ * 语义化颜色基线：组件只用 bg-surface / text-fg 这类语义类名，不直接写色值，
+ * 亮暗模式切换只改这里的变量。灰阶与强调色取自 Apple 系统色（亮/暗两套）。
+ */
+@theme {
+  --color-surface: var(--surface);
+  --color-surface-raised: var(--surface-raised);
+  --color-fg: var(--fg);
+  --color-fg-secondary: var(--fg-secondary);
+  --color-fill-hover: var(--fill-hover);
+  --color-accent: var(--accent);
+  --color-danger: var(--danger);
+  --color-danger-soft: var(--danger-soft);
+  --font-sans: -apple-system, BlinkMacSystemFont, "SF Pro Text", "Segoe UI Variable", "Segoe UI",
+    "PingFang SC", "Microsoft YaHei", sans-serif;
+}
+
+:root {
+  color-scheme: light dark;
+  --surface: #f5f5f7;
+  --surface-raised: #ffffff;
+  --fg: #1d1d1f;
+  --fg-secondary: #6e6e73;
+  --fill-hover: rgb(0 0 0 / 0.06);
+  --accent: #0071e3;
+  --danger: #ff3b30;
+  --danger-soft: rgb(255 59 48 / 0.1);
+}
+
+@media (prefers-color-scheme: dark) {
+  :root {
+    --surface: #1c1c1e;
+    --surface-raised: #2c2c2e;
+    --fg: #f5f5f7;
+    --fg-secondary: #98989d;
+    --fill-hover: rgb(255 255 255 / 0.08);
+    --accent: #0a84ff;
+    --danger: #ff453a;
+    --danger-soft: rgb(255 69 58 / 0.16);
+  }
+}
+
+html,
+body,
+#root {
+  height: 100%;
+}
+
+body {
+  margin: 0;
+  font-family: var(--font-sans);
+  -webkit-font-smoothing: antialiased;
+}

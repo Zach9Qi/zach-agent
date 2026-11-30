@@ -5,7 +5,7 @@ updated: 2026-11-30
 
 # 架构总览
 
-> 工程骨架由 T-001 搭建，具体版本号与选型细节记录在 ADR-0002。T-001、T-002 完成后由实现者同步核对本文件。
+> 工程骨架由 T-001 搭建，具体版本号与选型细节见 [ADR-0002](adr/0002-tech-stack-and-workspace.md)。`src/lib/ui/` 目前只有 Radix `Slot` 封装的 `Button`；`lucide-react`、`motion` 与其余 Radix 原语在首次使用的任务中引入。T-002 完成后由实现者再次核对本文件。
 
 ## 技术栈基线
 - **桌面壳与后端**：Tauri 2 + Rust（Cargo Workspace 多 crate 组织）

@@ -1,0 +1,16 @@
+[package]
+name = "agent-core"
+version = "0.1.0"
+description = "zach-agent 微内核：Agent 循环、生命周期事件与插件 SPI，不依赖 Tauri"
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+publish = false
+
+[dependencies]
+
+[lints]
+workspace = true
+
+[dev-dependencies]
+toml = "1.2.3"
