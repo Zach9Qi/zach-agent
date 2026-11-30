@@ -1,0 +1,85 @@
+---
+status: active
+updated: 2026-11-30
+---
+
+# 核心界面原型与组件模式
+
+本文件定义 `zach-agent` 主工作台、核心 Agent 交互组件与设置视图的布局和细节规范。颜色、字号、圆角、阴影与动效一律使用 [tokens.md](tokens.md) 的语义类（如 `text-ui`、`rounded-sm`、`shadow-composer`），不写任意值括号；布局尺寸（宽、高、间距）可以用 Tailwind 间距类或 `max-w-[740px]` 这类布局括号。图标尺寸写 `lucide-react` 的 `size` 属性。
+
+## 1. 通顶双栏无边框窗口壳
+
+窗口从 `y = 0` 垂直一分为二，取消横贯全宽的传统标题栏，保持左右两栏独立通顶：
+
+- **左栏（Sidebar）**：默认宽 `248px`（允许收折），实体底色 `bg-surface-sidebar`，右侧用 `1px border-hairline` 与主画布分隔。顶部保留 `44px` 拖拽区（`data-tauri-drag-region`）。
+- **右栏（Main Canvas）**：`flex-1 min-w-0`，底色 `bg-surface-canvas`。顶部 `44px` 粘性导航条使用 `.surface-glass`（内容滚到下方时平滑虚化），承载当前会话标题与右侧操作。
+- **跨平台窗口控制**：
+  - **macOS**：Rust 窗口启用原生 `titleBarStyle: "Overlay"`，原生红黄绿交通灯嵌在左栏左上角；左栏顶部为交通灯预留 `72px` 左侧安全距。
+  - **Windows**：保持 `decorations: false`，只在右栏顶部最右侧渲染 3 个极简控件（宽 `44px`、高 `44px`、`rounded-none`、居中 14px 线性图标）；最小化/最大化悬停用 `bg-fill-hover`，关闭悬停用 `bg-danger text-on-danger`。
+  - **浏览器预览 / 非 Tauri 环境**：自动隐藏窗口控制按钮，避免出现失效按钮。
+
+## 2. 左栏导航与会话列表
+
+- **顶部区**：收折侧栏图标按钮 + “新建会话”按钮（全宽轻量行或顶部紧凑图标按钮，使用 `bg-fill-hover` 反馈，不做高饱和蓝底大按钮）。
+- **中间会话列表**：
+  - 按时间分组（今天 / 昨天 / 更早），分组标题用 `text-meta text-fg-secondary`。
+  - 每条会话高 `34px`、`rounded-sm`、单行 `truncate`、`text-ui`。
+  - 选中态仅用 `bg-fill-selected text-fg font-medium`，**不加左侧彩色竖条、不加阴影、不染蓝底**。
+  - 删除/重命名按钮仅在行悬停或焦点内淡入。
+- **底部固定入口**：上方一条 `1px border-hairline`，固定排列 `知识库`、`插件`、`用量与审计` 与独立的 `设置`，每项为 `16px` 线性图标 + `text-ui` 文字，行为与会话项保持一致。
+- 左栏内不使用 `bg-surface-subtle`：亮色下它与 sidebar 对比仅 1.03:1，等于不可见。
+
+## 3. 主画布对话流
+
+- **阅读列约束**：居中 `max-w-[740px] w-full mx-auto px-6`。去掉两侧 `24px` 内边距后正文宽 `692px`，`text-body`（14px）下每行约 49 个汉字、英文约 90–100 字符：中文接近舒适上限，英文偏长。保留这个宽度是为了让代码块与表格少换行，是否收窄由 T-006 样板页实测决定。轮次之间留白 `28px`，段落间距 `12px`。
+- **用户消息**：
+  - 右对齐，最大宽度 `78%`。
+  - 容器使用 `bg-surface-subtle text-fg text-body rounded-lg px-4 py-2.5`，**零边框、零阴影、零蓝底**。
+- **助手消息**：
+  - **零气泡、零边框、零机器人头像**，直接左对齐铺在 `bg-surface-canvas` 上，正文 `text-body`。
+  - Markdown 标题、列表、表格、引用块遵循纸面排版：代码块使用 `bg-surface-subtle border border-hairline rounded-md font-mono text-code`，右上角放安静的复制图标按钮。
+  - 辅助操作（复制、重试）放在消息末尾左侧，低对比 `text-fg-secondary`，默认轻淡、悬停清晰。
+
+## 4. 汇总胶囊与原位步骤时间轴
+
+Agent 执行推理、文件读写、命令执行与知识检索时，过程默认收敛、按需原位展开：
+
+- **折叠态（汇总条）**：紧贴助手正文上方，单行 `32px` 内高、无边框或极弱悬停底（`hover:bg-fill-hover rounded-sm`）。内容为：`14px` 线性图标 + 事实摘要（`text-ui`，如 `已完成 4 步 · 3.2s · 1.4k tokens`）+ 轻量 `ChevronRight`。数字配 `tabular-nums`，完成态保持 `text-fg-secondary` 中性灰，不贴绿色徽章。
+- **运行态**：摘要文字切换为当前动作（如 `正在读取 crates/agent-core/src/lib.rs`），前导 1 个静态线性图标，或 `6px` 圆点 `rounded-full bg-fg-secondary animate-breathe`（2.4s 透明度呼吸，减弱动效时静止）。禁止旋转、弹跳、彩虹环与边框扫光。
+- **展开态（原位时间轴）**：
+  - 点击汇总条原位平滑展开（`duration-180 ease-apple`），在内容左侧绘制 `1px border-hairline` 竖向导轨，**不包外框卡片、不加阴影**。
+  - 每个步骤为单行紧凑布局：左侧 `14px` 单色线性图标（文件、终端、搜索、思考）+ 动作与精简目标（`text-ui truncate`）+ 右侧 `text-meta text-fg-secondary tabular-nums` 单步耗时。
+  - 点击单步原位展开入参/出参等宽块（`bg-surface-subtle rounded-sm font-mono text-meta`，限高可滚动）。步骤失败时仅该步骤图标与报错行切为 `text-danger`。
+
+## 5. 流内审批卡（In-stream Approval Card）
+
+高风险命令或工作区外路径触发停驻确认时，卡片在对话流中以嵌入式 macOS 系统确认样式呈现：
+
+- **容器**：`bg-surface-raised border border-border-strong rounded-md p-4`。**不加左侧彩色竖条、不加扩散阴影**：圆角卡片上的异色左边框在转角处会出现斜接色块，且“彩色左竖条”本身是常见的模板化特征。琥珀只出现在警告图标与风险级别标签上。
+- **结构**：
+  1. 顶部一行：`16px` 警告图标（`text-warning`）+ 权限标题（`text-heading text-fg`，如“请求执行终端命令”）+ 风险级别纯文字标签（`text-meta text-warning`，不做彩色胶囊）。
+  2. 中部详情：`bg-surface-subtle rounded-sm p-3 font-mono text-code` 完整展示目标路径或完整命令；风险级别为高时底色换成 `bg-warning-soft`。超长可纵向滚，严禁截断隐藏危险参数。
+  3. 底部操作栏，右对齐，从左到右：
+     - `始终允许`：最弱的纯文字按钮（`text-ui text-fg-secondary hover:bg-fill-hover rounded-sm`）；
+     - `拒绝`：描边按钮（`text-ui text-fg border border-border-strong rounded-sm`）；
+     - `仅本次允许`：唯一实心墨色按钮（`text-ui bg-ink text-on-ink hover:bg-ink-hover rounded-sm`），按 macOS 习惯放在最右。
+- **焦点与放行规则**：卡片出现时默认焦点一律落在 `拒绝`；风险级别为高时不渲染 `始终允许`。
+
+## 6. 底部悬浮输入舱（Floating Composer）
+
+- 居中对齐主阅读列（`max-w-[740px] w-full mx-auto`），距离窗口底部 `16px`。
+- 容器：`bg-surface-raised rounded-lg shadow-composer px-3.5 pt-3 pb-2.5`。聚焦时用实色 1px 焦点环 `focus-within:ring-1 focus-within:ring-accent`（对比度 ≥ 3:1），不做外发光，不用 `ring-accent/35` 这类透明度修饰：文本框本身无边框，这个环是唯一的焦点指示。
+- 输入区：无边框自适应多行文本框（`text-body`，占位符 `text-fg-tertiary`，必须带 `aria-label`），默认 1–2 行，最多扩展至 ~200px 后内部滚动。
+- 底部工具行：左侧仅放模型选择轻量触发器（`text-ui text-fg-secondary`）与工作区/文件挂载图标；右侧单一 `32×32px` 实心墨色按钮（`rounded-full` 或 `rounded-sm`，`bg-ink text-on-ink hover:bg-ink-hover`），空输入时禁用降透明度，生成中切为墨色方形停止图标。
+
+## 7. 设置与插件声明式面板
+
+- 沿用 macOS 系统设置单列分组布局：`max-w-[640px] mx-auto px-6 py-8`。
+- 每个分组为标题（`text-ui font-medium text-fg-secondary`）+ 分组列表容器（`bg-surface-subtle rounded-md` 或 `border border-hairline rounded-md`，内部行间以 `1px border-hairline` 分隔）。
+- 每行标签与简短说明居左，控件（Switch、Select、输入框、按钮）居右对齐。用户 TS 插件的声明式 Schema 严格复用同一分组行组件，禁止注入自定义样式。
+
+## 8. 图标与空白/错误态
+
+- **图标规范**：全站仅使用 `lucide-react`，默认 `strokeWidth={1.6}`；导航/按钮 `16px`，时间轴与元信息 `14px`，空状态唯一主图标 `24px text-fg-tertiary`。
+- **空状态**：居中 1 个 `24px` 线性图标 + 1 句事实标题（`text-heading`）+ 1 句精简说明（`text-ui text-fg-secondary`）+ 最多 1 个主动作按钮，不放营销口号、插画或彩色渐变卡片。
+- **错误提示**：内联显示在触发位置附近（`bg-danger-soft text-danger rounded-sm px-3 py-2 text-ui`），写明具体错误原因与可执行的下一步操作。
