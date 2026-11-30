@@ -9,15 +9,13 @@ use std::path::{Path, PathBuf};
 
 use toml::Table;
 
-const CORE: &str = "agent-core";
+// 取自本 crate 的 Cargo.toml，改名后检查自动跟上，不会因为常量过期而查不到任何东西。
+const CORE: &str = env!("CARGO_PKG_NAME");
 
 /// 微内核不得出现在依赖闭包里的 crate：桌面壳本身、Tauri 全家与它的窗口/WebView 层。
 fn is_forbidden_crate(name: &str) -> bool {
     name == "zach-agent" || name.starts_with("tauri") || name == "wry" || name == "tao"
 }
-
-/// 源码里不得出现的路径根（crate 名在代码里用下划线形式）。
-const FORBIDDEN_PATH_ROOTS: [&str; 4] = ["tauri", "wry", "tao", "zach_agent_lib"];
 
 const FIX_HINT: &str = "微内核不得依赖桌面壳：agent-core 只定义 Trait 与事件，\
      需要 Tauri 能力时在 agent-core 里声明 Trait，由 src-tauri 实现并注入";
@@ -53,6 +51,10 @@ fn forbidden_in_closure(lock: &Table, root: &str) -> Vec<String> {
             .unwrap_or_default();
         deps.entry(name).or_default().extend(list);
     }
+    assert!(
+        deps.contains_key(root),
+        "Cargo.lock 里找不到 {root}：crate 改名或移出 workspace 后要同步本检查，否则闭包为空会假阴性通过"
+    );
 
     let mut offending = Vec::new();
     let mut seen = BTreeSet::new();
@@ -76,45 +78,115 @@ fn forbidden_in_closure(lock: &Table, root: &str) -> Vec<String> {
 
 /// 在一段 Rust 源码里找出引用禁止 crate 的行，返回 (行号, 行内容)。
 ///
-/// 只认代码里的路径写法（`tauri::`、`use tauri`、`extern crate tauri`），
-/// 跳过注释行，文档里提到 “Tauri” 不算违规。
+/// 只认代码里的路径写法（`tauri::`、`tauri_runtime::`、`use tauri`、`extern crate tauri`）。
+/// 先去掉注释和字符串内容，文档或日志文案里提到 tauri 不算违规。
 fn forbidden_uses(source: &str) -> Vec<(usize, String)> {
-    let mut hits = Vec::new();
-    for (index, line) in source.lines().enumerate() {
-        let code = line.trim_start();
-        if code.starts_with("//") {
-            continue;
-        }
-        if FORBIDDEN_PATH_ROOTS
-            .iter()
-            .any(|root| references_root(code, root))
-        {
-            hits.push((index + 1, line.trim().to_owned()));
-        }
-    }
-    hits
+    source
+        .lines()
+        .enumerate()
+        .filter(|(_, line)| references_forbidden_root(&code_only(line)))
+        .map(|(index, line)| (index + 1, line.trim().to_owned()))
+        .collect()
 }
 
-fn references_root(code: &str, root: &str) -> bool {
-    let is_ident = |c: char| c.is_alphanumeric() || c == '_';
-    code.match_indices(root).any(|(start, _)| {
-        let before = code[..start].chars().next_back();
-        if before.is_some_and(is_ident) {
-            return false;
+fn is_ident(c: char) -> bool {
+    c.is_alphanumeric() || c == '_'
+}
+
+/// crate 名在代码里用下划线形式；tauri 生态的子 crate（tauri-runtime 等）写作 `tauri_xxx`。
+fn is_forbidden_root(ident: &str) -> bool {
+    matches!(ident, "tauri" | "wry" | "tao" | "zach_agent_lib") || ident.starts_with("tauri_")
+}
+
+/// 去掉行尾 `//` 注释，并把字符串字面量的内容替换为空格。
+/// 只处理单行内的普通字符串和字符字面量，跨行字符串仍可能误报（见 ADR-0003）。
+fn code_only(line: &str) -> String {
+    let chars: Vec<char> = line.chars().collect();
+    let mut out = String::with_capacity(line.len());
+    let mut in_str = false;
+    let mut i = 0;
+    while i < chars.len() {
+        let c = chars[i];
+        if in_str {
+            if c == '\\' {
+                out.push_str("  ");
+                i += 2;
+                continue;
+            }
+            if c == '"' {
+                in_str = false;
+                out.push(c);
+            } else {
+                out.push(' ');
+            }
+        } else if c == '"' {
+            in_str = true;
+            out.push(c);
+        } else if c == '/' && chars.get(i + 1) == Some(&'/') {
+            break;
+        } else if c == '\'' {
+            // 字符字面量 '"' 或 '\"' 不能让后面的代码被当成字符串；生命周期 'a 原样保留。
+            let len = match (chars.get(i + 1), chars.get(i + 2)) {
+                (Some('\\'), _) => chars[i + 2..]
+                    .iter()
+                    .position(|&ch| ch == '\'')
+                    .map(|p| p + 3),
+                (Some(_), Some('\'')) => Some(3),
+                _ => None,
+            };
+            if let Some(len) = len {
+                out.push_str(&" ".repeat(len));
+                i += len;
+                continue;
+            }
+            out.push(c);
+        } else {
+            out.push(c);
         }
-        let rest = &code[start + root.len()..];
-        if rest.starts_with("::") {
+        i += 1;
+    }
+    out
+}
+
+fn references_forbidden_root(code: &str) -> bool {
+    let chars: Vec<char> = code.chars().collect();
+    let mut i = 0;
+    while i < chars.len() {
+        if !is_ident(chars[i]) {
+            i += 1;
+            continue;
+        }
+        let start = i;
+        while i < chars.len() && is_ident(chars[i]) {
+            i += 1;
+        }
+        let ident: String = chars[start..i].iter().collect();
+        if is_forbidden_root(&ident) && is_path_root(code, &chars, start, i) {
             return true;
         }
-        // `use tauri;`、`use tauri as t;`、`extern crate tauri;` 这类不带 `::` 的写法。
-        let after_ok = rest.chars().next().is_none_or(|c| !is_ident(c));
-        let prefix = code[..start].trim_end().trim_end_matches("::").trim_end();
-        after_ok
-            && (prefix.ends_with("use")
-                || prefix.ends_with("crate")
-                || prefix.ends_with('{')
-                || prefix.ends_with(','))
-    })
+    }
+    false
+}
+
+/// `chars[start..end]` 处的标识符是否作为 crate 路径根被引用。
+fn is_path_root(code: &str, chars: &[char], start: usize, end: usize) -> bool {
+    let before: String = chars[..start].iter().collect();
+    let before = before.trim_end();
+    // `foo::tauri::x` 里的 tauri 是 foo 的子模块，不是 crate；`::tauri::x` 才是。
+    if let Some(head) = before.strip_suffix("::")
+        && head.trim_end().chars().next_back().is_some_and(is_ident)
+    {
+        return false;
+    }
+    let after: String = chars[end..].iter().collect();
+    if after.trim_start().starts_with("::") {
+        return true;
+    }
+    // `use tauri;`、`use tauri as t;`、`extern crate tauri;`、`use {std::io, tao};` 这类不带 `::` 的写法。
+    let prefix = before.trim_end_matches("::").trim_end();
+    prefix.ends_with("use")
+        || prefix.ends_with("crate")
+        || (code.contains("use") && (prefix.ends_with('{') || prefix.ends_with(',')))
 }
 
 fn rust_files(dir: &Path) -> Vec<PathBuf> {
@@ -219,6 +291,41 @@ let s = \"Tauri\";
         "{:?}",
         forbidden_uses(sample)
     );
+}
+
+#[test]
+fn source_check_catches_tauri_subcrates() {
+    // 审查 T-002 首轮：tauri 生态的子 crate 在代码里写作 tauri_xxx。
+    let sample = "\
+#[cfg(feature = \"desktop\")] use tauri_runtime::Runtime;
+use tauri_plugin_shell::ShellExt;
+let x = ::tauri_utils::config::Config::default();
+";
+    let lines: Vec<usize> = forbidden_uses(sample).into_iter().map(|(l, _)| l).collect();
+    assert_eq!(lines, [1, 2, 3]);
+}
+
+#[test]
+fn source_check_ignores_trailing_comments_and_strings() {
+    let sample = "\
+pub trait Tool {} // 由 tauri::Builder 注入
+let msg = \"use tauri::AppHandle\";
+let tauri_free = 1;
+let p = foo::tauri::bar();
+";
+    assert!(
+        forbidden_uses(sample).is_empty(),
+        "{:?}",
+        forbidden_uses(sample)
+    );
+}
+
+#[test]
+#[should_panic(expected = "Cargo.lock 里找不到")]
+fn closure_check_rejects_missing_root() {
+    // crate 改名而常量没跟上时，闭包为空会让检查假阴性通过，必须直接失败。
+    let lock: Table = "[[package]]\nname = \"renamed-core\"\n".parse().unwrap();
+    forbidden_in_closure(&lock, CORE);
 }
 
 #[test]

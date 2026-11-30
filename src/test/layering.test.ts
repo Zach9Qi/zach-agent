@@ -107,6 +107,49 @@ describe("前端分层：违规必须被拦截并给出修复方法", () => {
     expect(await layerErrors("src/lib/sample.ts", code)).toHaveLength(1);
   });
 
+  // 审查 T-002 首轮：规则只匹配 .ts/.tsx 时，其他脚本扩展名可以整个绕过分层检查。
+  it.each(["mts", "cts", "js", "jsx", "mjs", "cjs"])(
+    "%s 文件同样受分层与 Tauri IPC 约束",
+    async (ext) => {
+      // .cjs 按 CommonJS 解析，import 语句是语法错误，真实写法是 require。
+      const code =
+        ext === "cjs"
+          ? [
+              'const { TitleBar } = require("@/features/window-chrome/TitleBar");',
+              'const { invoke } = require("@tauri-apps/api/core");',
+              "module.exports = [TitleBar, invoke];",
+            ]
+          : [
+              'import { TitleBar } from "@/features/window-chrome/TitleBar";',
+              'import { invoke } from "@tauri-apps/api/core";',
+              "export const parts = [TitleBar, invoke];",
+            ];
+      const errors = await layerErrors(`src/features/app-info/sample.${ext}`, code.join("\n") + "\n");
+      expect(errors).toHaveLength(2);
+      expect(errors[0]).toContain("features 之间不能互相依赖");
+      expect(errors[1]).toContain("只有 services 能调用 Tauri IPC");
+    },
+  );
+
+  it("入口 main.tsx 越过 app 直接依赖其他层时，报错信息完整", async () => {
+    const errors = await layerErrors(
+      "src/main.tsx",
+      [
+        'import { fetchAppInfo } from "@/services/app-info";',
+        'import { invoke } from "@tauri-apps/api/core";',
+        "export const parts = [fetchAppInfo, invoke];",
+        "",
+      ].join("\n"),
+    );
+    expect(errors).toHaveLength(2);
+    expect(errors[0]).toContain("src/main.tsx 只负责挂载 src/app");
+    expect(errors[1]).toContain("只有 services 能调用 Tauri IPC");
+    // 模板变量取不到值时会留下空主语或双空格，这里一并锁住。
+    for (const message of errors) {
+      expect(message).not.toMatch(/^\s|\s{2}/);
+    }
+  });
+
   it("src 下不属于任何一层的文件被拦截", async () => {
     const messages = await lint("src/utils/sample.ts", "export const x = 1;\n");
     // no-unknown-files 不支持自定义信息，修复方法写在 eslint.config.js 该规则的注释里。

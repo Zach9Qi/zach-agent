@@ -12,8 +12,9 @@ use std::path::{Path, PathBuf};
 const COMMANDS_HINT: &str = "IPC 入口只能放在 src-tauri/src/commands.rs 或 src-tauri/src/commands/ 下：\
      把这个 #[tauri::command] 函数移进 commands 模块，组装层只负责注册 handler";
 
-const VISIBILITY_HINT: &str = "commands 模块必须在 lib.rs 里私有声明为 `mod commands;`：\
-     需要给测试或其他 crate 用的项，在 lib.rs 里逐个 `pub use commands::xxx`";
+const VISIBILITY_HINT: &str = "commands 模块必须在 lib.rs 里私有声明为 `mod commands;`，\
+     需要给测试或其他 crate 用的项在 lib.rs 里逐个 `pub use commands::xxx`；\
+     不能用 `pub use commands::*`、`pub use commands;` 或 `pub use commands::{self, ..}` 整体导出";
 
 fn src_dir() -> PathBuf {
     Path::new(env!("CARGO_MANIFEST_DIR")).join("src")
@@ -29,33 +30,259 @@ fn is_commands_module(relative: &Path) -> bool {
     }
 }
 
-/// 返回源码中声明 tauri command 的行号（跳过注释行）。
+/// 去掉行尾 `//` 注释，并把字符串字面量的内容替换为空格。
+/// 只处理单行内的普通字符串和字符字面量，跨行字符串仍可能误报（见 ADR-0003）。
+/// 与 crates/agent-core/tests/layering.rs 中的同名函数一致：两个 crate 的集成测试无法共享模块。
+fn code_only(line: &str) -> String {
+    let chars: Vec<char> = line.chars().collect();
+    let mut out = String::with_capacity(line.len());
+    let mut in_str = false;
+    let mut i = 0;
+    while i < chars.len() {
+        let c = chars[i];
+        if in_str {
+            if c == '\\' {
+                out.push_str("  ");
+                i += 2;
+                continue;
+            }
+            if c == '"' {
+                in_str = false;
+                out.push(c);
+            } else {
+                out.push(' ');
+            }
+        } else if c == '"' {
+            in_str = true;
+            out.push(c);
+        } else if c == '/' && chars.get(i + 1) == Some(&'/') {
+            break;
+        } else if c == '\'' {
+            // 字符字面量 '"' 或 '\"' 不能让后面的代码被当成字符串；生命周期 'a 原样保留。
+            let len = match (chars.get(i + 1), chars.get(i + 2)) {
+                (Some('\\'), _) => chars[i + 2..]
+                    .iter()
+                    .position(|&ch| ch == '\'')
+                    .map(|p| p + 3),
+                (Some(_), Some('\'')) => Some(3),
+                _ => None,
+            };
+            if let Some(len) = len {
+                out.push_str(&" ".repeat(len));
+                i += len;
+                continue;
+            }
+            out.push(c);
+        } else {
+            out.push(c);
+        }
+        i += 1;
+    }
+    out
+}
+
+fn is_ident(c: char) -> bool {
+    c.is_alphanumeric() || c == '_'
+}
+
+/// 去掉注释与字符串内容后切成 token：标识符、`::`、其余单个标点。每个 token 带行号。
+/// 按 token 而不是按行判断，跨行语句、行尾注释和前置属性都不会影响结果。
+fn tokens(source: &str) -> Vec<(usize, String)> {
+    let mut out = Vec::new();
+    for (index, line) in source.lines().enumerate() {
+        let chars: Vec<char> = code_only(line).chars().collect();
+        let mut i = 0;
+        while i < chars.len() {
+            let c = chars[i];
+            if c.is_whitespace() {
+                i += 1;
+            } else if is_ident(c) {
+                let start = i;
+                while i < chars.len() && is_ident(chars[i]) {
+                    i += 1;
+                }
+                out.push((index + 1, chars[start..i].iter().collect()));
+            } else if c == ':' && chars.get(i + 1) == Some(&':') {
+                out.push((index + 1, "::".to_owned()));
+                i += 2;
+            } else {
+                out.push((index + 1, c.to_string()));
+                i += 1;
+            }
+        }
+    }
+    out
+}
+
+/// 从 `open`（一个开括号）找到与之配对的闭括号下标；没有配对时返回 `toks.len()`。
+fn matching_close(toks: &[(usize, String)], open: usize) -> usize {
+    let (left, right) = match toks[open].1.as_str() {
+        "[" => ("[", "]"),
+        "(" => ("(", ")"),
+        _ => ("{", "}"),
+    };
+    let mut depth = 0usize;
+    for (i, (_, t)) in toks.iter().enumerate().skip(open) {
+        if t == left {
+            depth += 1;
+        } else if t == right {
+            depth -= 1;
+            if depth == 0 {
+                return i;
+            }
+        }
+    }
+    toks.len()
+}
+
+/// 属性体（不含 `#[` 和 `]`）是否声明 tauri command，`cfg_attr(条件, ...)` 里的属性也算。
+fn is_command_attr(body: &[(usize, String)]) -> bool {
+    let words: Vec<&str> = body.iter().map(|(_, t)| t.as_str()).collect();
+    let path = words.strip_prefix(&["::"]).unwrap_or(&words);
+    let rest = if path.starts_with(&["tauri", "::", "command"]) {
+        Some(&path[3..])
+    } else if path.first() == Some(&"command") {
+        Some(&path[1..])
+    } else {
+        None
+    };
+    if let Some(rest) = rest {
+        // 后面只能是结尾或参数列表；`command_foo` 是一个完整标识符，不会走到这里。
+        return rest.is_empty() || rest[0] == "(";
+    }
+    if words.first() == Some(&"cfg_attr") && words.get(1) == Some(&"(") {
+        let close = matching_close(body, 1).min(body.len());
+        let mut depth = 0usize;
+        let mut item_start = None;
+        for i in 2..close {
+            match body[i].1.as_str() {
+                "(" | "[" | "{" => depth += 1,
+                ")" | "]" | "}" => depth = depth.saturating_sub(1),
+                "," if depth == 0 => {
+                    // 第一个逗号之前是条件，之后每一项是一个属性。
+                    if let Some(s) = item_start
+                        && is_command_attr(&body[s..i])
+                    {
+                        return true;
+                    }
+                    item_start = Some(i + 1);
+                }
+                _ => {}
+            }
+        }
+        return item_start.is_some_and(|s| s < close && is_command_attr(&body[s..close]));
+    }
+    false
+}
+
+/// 返回源码中声明 tauri command 的属性所在行号（属性跨行时取 `#` 所在行）。
 fn command_attribute_lines(source: &str) -> Vec<usize> {
-    source
-        .lines()
-        .enumerate()
-        .filter(|(_, line)| {
-            let code: String = line.chars().filter(|c| !c.is_whitespace()).collect();
-            !code.starts_with("//")
-                && (code.starts_with("#[tauri::command") || code.starts_with("#[command"))
+    let toks = tokens(source);
+    let mut lines = Vec::new();
+    let mut i = 0;
+    while i + 1 < toks.len() {
+        if toks[i].1 == "#" && toks[i + 1].1 == "[" {
+            let close = matching_close(&toks, i + 1);
+            if is_command_attr(&toks[i + 2..close.min(toks.len())]) {
+                lines.push(toks[i].0);
+            }
+            i = close + 1;
+        } else {
+            i += 1;
+        }
+    }
+    lines
+}
+
+/// `toks[at]` 前面是否紧跟可见性修饰（`pub`、`pub(crate)`、`pub(super)` 等）。
+fn preceded_by_pub(toks: &[(usize, String)], at: usize) -> bool {
+    let Some(prev) = at.checked_sub(1) else {
+        return false;
+    };
+    if toks[prev].1 == "pub" {
+        return true;
+    }
+    if toks[prev].1 == ")" {
+        // 向前找配对的 "("，再看它前面是不是 pub。
+        let mut depth = 0usize;
+        for j in (0..=prev).rev() {
+            match toks[j].1.as_str() {
+                ")" => depth += 1,
+                "(" => {
+                    depth -= 1;
+                    if depth == 0 {
+                        return j > 0 && toks[j - 1].1 == "pub";
+                    }
+                }
+                _ => {}
+            }
+        }
+    }
+    false
+}
+
+/// 找出 `mod commands;` / `mod commands {` 声明，返回每处是否带可见性修饰。
+fn commands_declarations(lib_source: &str) -> Vec<bool> {
+    let toks = tokens(lib_source);
+    (0..toks.len().saturating_sub(2))
+        .filter(|&i| {
+            toks[i].1 == "mod"
+                && toks[i + 1].1 == "commands"
+                && matches!(toks[i + 2].1.as_str(), ";" | "{")
         })
-        .map(|(index, _)| index + 1)
+        .map(|i| preceded_by_pub(&toks, i))
         .collect()
 }
 
 /// lib.rs 里 commands 模块的声明是否公开（`pub mod commands`、`pub(crate) mod commands` 等）。
 /// `pub(crate)` 也算：它让 crate 内任何地方都能绕过 lib.rs 的显式导出。
 fn commands_declared_public(lib_source: &str) -> bool {
-    lib_source.lines().any(|line| {
-        let code = line.trim_start();
-        !code.starts_with("//") && code.starts_with("pub") && code.contains("mod commands")
-    })
+    commands_declarations(lib_source).contains(&true)
 }
 
 fn commands_declared_private(lib_source: &str) -> bool {
-    lib_source
-        .lines()
-        .any(|line| line.trim() == "mod commands;" || line.trim() == "mod commands {")
+    commands_declarations(lib_source).contains(&false)
+}
+
+/// 是否用公开的 `use` 把 commands 整体导出：`pub use commands::*`、`pub use commands;`、
+/// `pub use commands as x`、`pub use crate::{commands, ..}`、`pub use commands::{self, ..}` 等。
+/// 这些写法会让 commands 里新增的 pub 项自动变成公开 API，等于绕过“逐项 pub use”。
+fn commands_reexported_wholesale(lib_source: &str) -> bool {
+    let toks = tokens(lib_source);
+    for (u, (_, t)) in toks.iter().enumerate() {
+        if t != "use" || !preceded_by_pub(&toks, u) {
+            continue;
+        }
+        let end = toks[u..]
+            .iter()
+            .position(|(_, t)| t == ";")
+            .map_or(toks.len(), |p| u + p);
+        let tree = &toks[u + 1..end];
+        for k in 0..tree.len() {
+            let prev_ok = k == 0 || matches!(tree[k - 1].1.as_str(), "::" | "{" | ",");
+            if tree[k].1 != "commands" || !prev_ok {
+                continue;
+            }
+            match tree.get(k + 1).map(|(_, t)| t.as_str()) {
+                None | Some("," | "}" | "as") => return true,
+                Some("::") => match tree.get(k + 2).map(|(_, t)| t.as_str()) {
+                    Some("*") => return true,
+                    Some("{") => {
+                        let close = matching_close(tree, k + 2).min(tree.len());
+                        if tree[k + 3..close]
+                            .iter()
+                            .any(|(_, t)| t == "*" || t == "self")
+                        {
+                            return true;
+                        }
+                    }
+                    _ => {}
+                },
+                _ => {}
+            }
+        }
+    }
+    false
 }
 
 fn rust_files(dir: &Path) -> Vec<PathBuf> {
@@ -100,6 +327,44 @@ struct D;
 }
 
 #[test]
+fn command_attribute_detection_covers_bypass_forms() {
+    // 审查 T-002 首轮发现的绕过写法：全局路径、cfg_attr 包裹、同行多属性、跨行属性。
+    let sample = "\
+#[::tauri::command]
+fn a() {}
+#[cfg_attr(desktop, tauri::command)]
+fn b() {}
+#[must_use] #[tauri::command]
+fn c() -> u8 { 0 }
+#[tauri::command(
+    rename_all = \"snake_case\"
+)]
+fn d() {}
+#[cfg_attr(desktop, command)]
+fn e() {}
+";
+    assert_eq!(command_attribute_lines(sample), [1, 3, 5, 7, 11]);
+}
+
+#[test]
+fn command_attribute_detection_ignores_lookalikes() {
+    let sample = "\
+#[command_foo]
+fn a() {}
+#[derive(Debug)] // 由 #[tauri::command] 调用
+struct B;
+const DOC: &str = \"#[tauri::command]\";
+#[serde(rename = \"tauri::command\")]
+struct C;
+";
+    assert!(
+        command_attribute_lines(sample).is_empty(),
+        "{:?}",
+        command_attribute_lines(sample)
+    );
+}
+
+#[test]
 fn commands_visibility_detection_on_samples() {
     assert!(commands_declared_public("pub mod commands;\n"));
     assert!(commands_declared_public("pub(crate) mod commands;\n"));
@@ -111,6 +376,48 @@ fn commands_visibility_detection_on_samples() {
     ));
     assert!(commands_declared_private("mod commands;\n"));
     assert!(!commands_declared_private("pub mod commands;\n"));
+}
+
+#[test]
+fn commands_visibility_tolerates_trailing_comments_and_attributes() {
+    assert!(commands_declared_private("mod commands; // IPC 入口\n"));
+    assert!(commands_declared_private(
+        "#[cfg(desktop)]\nmod commands;\n"
+    ));
+    assert!(commands_declared_public(
+        "#[cfg(desktop)] pub mod commands;\n"
+    ));
+    assert!(!commands_declared_public(
+        "mod commands; // 不要写成 pub mod commands\n"
+    ));
+}
+
+#[test]
+fn wholesale_reexport_detection_on_samples() {
+    // 审查 T-002 首轮：`pub use commands::*` 等写法让 commands 的新增项自动公开。
+    let violations = [
+        "mod commands;\npub use commands::*;\n",
+        "mod commands;\npub use crate::commands::*;\n",
+        "mod commands;\npub use self::commands::*;\n",
+        "mod commands;\npub(crate) use commands::*;\n",
+        "mod commands;\npub use commands;\n",
+        "mod commands;\npub use commands as ipc;\n",
+        "mod commands;\npub use crate::{commands, other};\n",
+        "mod commands;\npub use commands::{self, app_info};\n",
+        "mod commands;\npub use commands::{\n    app_info,\n    *,\n};\n",
+    ];
+    for sample in violations {
+        assert!(commands_reexported_wholesale(sample), "应拦截：{sample}");
+    }
+    let allowed = [
+        "mod commands;\npub use commands::{AppInfo, app_info};\n",
+        "mod commands;\npub use commands::app_info; // 不要写成 pub use commands::*\n",
+        "mod commands;\nuse commands::*;\n",
+        "mod commands;\npub use my_commands::*;\n",
+    ];
+    for sample in allowed {
+        assert!(!commands_reexported_wholesale(sample), "不应拦截：{sample}");
+    }
 }
 
 #[test]
@@ -138,4 +445,5 @@ fn commands_module_is_private_in_lib() {
     let lib = std::fs::read_to_string(src_dir().join("lib.rs")).expect("读取 lib.rs 失败");
     assert!(!commands_declared_public(&lib), "{VISIBILITY_HINT}");
     assert!(commands_declared_private(&lib), "{VISIBILITY_HINT}");
+    assert!(!commands_reexported_wholesale(&lib), "{VISIBILITY_HINT}");
 }
