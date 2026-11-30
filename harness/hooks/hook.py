@@ -9,6 +9,7 @@ from __future__ import annotations
 
 import argparse
 import json
+import re
 import sys
 import traceback
 from pathlib import Path
@@ -61,6 +62,16 @@ def on_session_start(cli: str, _p: dict, policy: dict) -> dict:
     return {"injectSteps": [{"systemMessage": {"systemMessage": brief}}]}
 
 
+_SYS_MSG_OPEN = re.compile(r"(?:^|\n)<SYSTEM_MESSAGE>[ \t]*\r?\n")
+
+
+def _is_stop_block_message(content: str) -> bool:
+    """仅匹配真正的 Stop 拦截系统消息，排除子代理/后台任务的 [Message] 载荷。"""
+    m = _SYS_MSG_OPEN.search(content)
+    body = (content[m.end():] if m else content).lstrip()
+    return body.startswith("Stop hook blocked termination:") or body.startswith("[hx-handoff]")
+
+
 def _agy_transcript_allows_stop(transcript_path: str | None) -> bool:
     """只读检查 Antigravity 会话日志：子代理（无 USER_INPUT）或本轮已拦截过一次时放行。"""
     if not transcript_path:
@@ -92,10 +103,8 @@ def _agy_transcript_allows_stop(transcript_path: str | None) -> bool:
     if last_user == -1:
         return True
     for step in steps[last_user + 1:]:
-        if step.get("type") == "SYSTEM_MESSAGE":
-            content = str(step.get("content") or "")
-            if "Stop hook blocked termination" in content or "[hx-handoff]" in content:
-                return True
+        if step.get("type") == "SYSTEM_MESSAGE" and _is_stop_block_message(str(step.get("content") or "")):
+            return True
     return False
 
 
