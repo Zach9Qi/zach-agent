@@ -41,7 +41,8 @@ commandExecutionPolicy: sandbox
 5. Tauri 安全：新增的 command 是否在 capability 里最小授权；前端传入的路径、命令、URL 是否校验；密钥是否进了前端或日志。
 6. spec 对照：每个验收项是否真的满足；有没有 spec 没要求的额外改动（范围蔓延也是问题）。
 7. 死代码、重复实现、被吞掉的错误。
-8. 门禁缺口：上面发现的问题里，哪些本可以被机器拦住，写进对应 finding 的 `gate_gap`。
+8. UI 改动：对照 docs/design/anti-patterns.md 第 2 节（卡片套卡片、助手气泡、彩色左竖条、彩虹状态、营销空状态、布局括号失控、暗色走样、交互状态缺失）逐条看 diff；每个 `design-waiver` 都核验原因是否成立、能否改用语义类。spec 缺亮/暗双模式截图验收项也是 finding。
+9. 门禁缺口：上面发现的问题里，哪些本可以被机器拦住，写进对应 finding 的 `gate_gap`（视觉类缺口写成 `harness/eslint/design-guard.js` 的新匹配与反例）。
 
 ## 不要报告
 - 编译、类型、格式、lint、测试是否通过：门禁已经负责。

@@ -18,6 +18,7 @@
 - risk：low = 局部改动；medium = 跨模块或改公共接口；high = 安全、数据持久化、IPC 权限、自动更新、发布。
 - spec 涉及产品取舍（做不做、怎么取舍体验）而 vision 里没有答案时，写进 spec 的“待澄清”，任务表状态标 blocked，向人类说明需要决定什么。
 - 技术选型自己决定，写 ADR 记录理由与放弃的方案；人类只看结论。
+- UI 任务：spec 引用 docs/design/（tokens.md 的语义类、anti-patterns.md 的禁止模式），不在 spec 里另写色值或字号；验收项必须含一条内置浏览器亮/暗双模式截图，并逐条核对 docs/design/anti-patterns.md 第 2 节。
 
 ## 不要做
 - 不写产品代码，不改测试。

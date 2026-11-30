@@ -1,0 +1,517 @@
+// @vitest-environment node
+// design-guard 的结构测试：用真实 eslint.config.js 去 lint 内存中的违规片段，正反样例锁住
+// docs/design/anti-patterns.md 第 1 节的每一类禁止模式。只看 `bun run lint` 通过证明不了规则存在，
+// 规则被误删、匹配写错或误报时现有源码照样是绿的。
+// 本文件以字符串保存违规样例，eslint.config.js 只对本文件关闭 design-guard。
+// 代码与注释里不能直接写 emoji（hx check slop），样例中的 emoji 一律用 \u{...} 转义。
+import THEME_SOURCE from "tailwindcss/theme.css?raw";
+import STYLES_SOURCE from "../styles.css?raw";
+import { ESLint } from "eslint";
+import { beforeAll, describe, expect, it } from "vitest";
+
+const RULE = "design/design-guard";
+const DOC = "docs/design/anti-patterns.md";
+// 被 lint 的片段需要落在某个分层里，否则 boundaries 会额外报 no-unknown-files；这里只看 design-guard。
+const SAMPLE_FILE = "src/features/sample/Sample.tsx";
+
+// 独立于规则实现，从 Tailwind 自带主题读取默认色族：升级 Tailwind 新增色族时，
+// 规则若没跟上，下面逐个色族的用例会直接失败。
+const FAMILIES = [...new Set([...String(THEME_SOURCE).matchAll(/--color-([a-z]+)-50\s*:/g)].map((m) => m[1] ?? ""))];
+// 同样独立于规则实现，从 Token 真相源读取全部已声明的变量名；新增 Token 自动进入“不得局部覆盖”的用例。
+const TOKEN_VARS = [...new Set([...String(STYLES_SOURCE).matchAll(/(--[a-z][\w-]*)\s*:/g)].map((m) => m[1] ?? ""))];
+
+let eslint: ESLint;
+
+beforeAll(() => {
+  eslint = new ESLint();
+});
+
+async function guard(code: string, filePath = SAMPLE_FILE) {
+  const [result] = await eslint.lintText(code, { filePath });
+  if (!result) throw new Error(`ESLint 没有返回 ${filePath} 的结果`);
+  const fatal = result.messages.filter((m) => m.fatal);
+  if (fatal.length > 0) throw new Error(`样例解析失败：${fatal.map((m) => m.message).join("; ")}`);
+  return result.messages.filter((m) => m.ruleId === RULE);
+}
+
+function withClass(className: string) {
+  return `export const C = () => <div className="${className}" />;\n`;
+}
+
+async function expectBlocked(code: string, hint: string) {
+  const errors = await guard(code);
+  expect(errors, code).toHaveLength(1);
+  expect(errors[0]?.message).toContain(hint);
+  expect(errors[0]?.message).toContain(DOC);
+}
+
+describe("design-guard：散装调色板", () => {
+  it("从 Tailwind 主题读到完整默认色族", () => {
+    expect(FAMILIES.length).toBeGreaterThanOrEqual(22);
+    expect(FAMILIES).toEqual(expect.arrayContaining(["blue", "gray", "slate", "zinc", "neutral", "indigo"]));
+  });
+
+  it.each(FAMILIES)("bg-%s-500 被拦截", async (family) => {
+    await expectBlocked(withClass(`bg-${family}-500`), "bg-ink");
+  });
+
+  it.each([
+    "bg-blue-500",
+    "text-gray-400",
+    "border-slate-200",
+    "hover:text-zinc-600",
+    "hover:text-white",
+    "text-white",
+    "bg-black/50",
+    "dark:md:bg-neutral-950",
+    "!text-red-500",
+    "text-red-500!",
+    "divide-stone-100",
+    "fill-sky-300",
+    "placeholder:text-gray-400",
+  ])("%s 被拦截并给出语义类", async (token) => {
+    await expectBlocked(withClass(`flex ${token} p-2`), "text-fg-secondary");
+  });
+
+  it("variants 对象里不在 className 上的字符串同样受检", async () => {
+    await expectBlocked('export const variants = { danger: "hover:bg-red-500" } as const;\n', "bg-ink");
+  });
+
+  it("模板字面量里的类名同样受检", async () => {
+    await expectBlocked("export const cls = (on: boolean) => `px-2 ${on ? \"x\" : \"y\"} text-gray-400`;\n", "text-fg-secondary");
+  });
+
+  it("报错落在违规类名所在的列", async () => {
+    const errors = await guard(withClass("flex bg-blue-500"));
+    expect(errors).toHaveLength(1);
+    expect(errors[0]?.line).toBe(1);
+    expect(errors[0]?.column).toBe(withClass("flex bg-blue-500").indexOf("bg-blue-500") + 1);
+  });
+});
+
+describe("design-guard：视觉任意值括号", () => {
+  it.each([
+    "bg-[#123456]",
+    "bg-[#f5f5f7]",
+    "text-[rgb(0,0,0)]",
+    "rounded-[14px]",
+    "rounded-tl-[3px]",
+    "text-[13px]",
+    "shadow-[0_0_20px_rgba(0,0,0,0.3)]",
+    "backdrop-blur-[8px]",
+    "animate-[spin_1s]",
+    "bg-(--brand)",
+    "hover:border-[#ddd]",
+    "font-[650]",
+    "[color:red]",
+    "[box-shadow:0_0_4px_red]",
+    // 审查 T-005 复审：视觉属性名单的每个分支、厂商前缀与 SVG/滚动条色值属性都要锁住。
+    "[opacity:0.5]",
+    "[filter:drop-shadow(0_0_4px_red)]",
+    "[backdrop-filter:blur(8px)]",
+    "[-webkit-backdrop-filter:blur(20px)_saturate(180%)]",
+    "[-webkit-text-fill-color:transparent]",
+    "[-webkit-text-stroke:1px_#0ff]",
+    "[background-image:linear-gradient(red,blue)]",
+    "[background:red]",
+    "[font-size:13px]",
+    "[line-height:1.1]",
+    "[letter-spacing:0.1em]",
+    "[animation:spin_1s]",
+    "[mask-image:none]",
+    "[border-radius:14px]",
+    "[outline:2px_solid_red]",
+    "[text-decoration-color:red]",
+    "[stop-color:red]",
+    "[scrollbar-color:#f0f_transparent]",
+    "[caret-color:red]",
+    "[column-rule:1px_solid_red]",
+  ])("%s 被拦截", async (token) => {
+    await expectBlocked(withClass(token), "语义 Token 类");
+  });
+
+  it.each(['cn("p-2 [color:red]")', '{ danger: "[color:red]" } as const', 'cva("", { variants: { a: { true: "[opacity:0.5]" } } })'])(
+    "类名位置上的任意属性 %s 被拦截",
+    async (expr) => {
+      await expectBlocked(`declare function cn(...v: unknown[]): string;\ndeclare const cva: typeof cn;\nexport const v = ${expr};\n`, "语义 Token 类");
+    },
+  );
+});
+
+describe("design-guard：渐变、阴影、模糊、动画、焦点透明度", () => {
+  it.each(["bg-gradient-to-r", "bg-linear-to-br", "bg-linear-45", "bg-radial", "bg-conic-180", "via-accent", "to-transparent", "from-10%"])(
+    "渐变 %s 被拦截",
+    async (token) => {
+      await expectBlocked(withClass(token), "bg-surface-canvas");
+    },
+  );
+
+  // 审查 T-005 首轮：只看直接父节点时，条件类名（&&、三元、clsx 对象、cva variants）里的裸词能绕过。
+  it.each([
+    ['cn("drop-shadow")', "shadow-composer"],
+    ['cn("shadow")', "shadow-composer"],
+    ['["hover:shadow"]', "shadow-composer"],
+    ['["p-2 backdrop-blur"]', ".surface-glass"],
+    ['cn("p-2", a && "shadow")', "shadow-composer"],
+    ['cn(a ? "backdrop-blur" : "")', ".surface-glass"],
+    ['clsx({ "drop-shadow": a })', "shadow-composer"],
+    ['cva("p-2", { variants: { raised: { true: "shadow" } } })', "shadow-composer"],
+    ['{ raised: "inset-shadow" } as const', "shadow-composer"],
+    ['cn(["text-shadow"])', "shadow-composer"],
+    ["cn(`backdrop-blur`)", ".surface-glass"],
+    // 审查 T-005 复审：与无连字符的单词类同串、TS 断言与展开里的裸词。
+    ['cva("p-2", { variants: { raised: { true: "rounded shadow" } } })', "shadow-composer"],
+    ['cn("border backdrop-blur")', ".surface-glass"],
+    ['{ card: "rounded drop-shadow" } as const', "shadow-composer"],
+    ['cn("flex shadow")', "shadow-composer"],
+    ['cn("shadow" as string)', "shadow-composer"],
+    ['cn("backdrop-blur" satisfies string)', ".surface-glass"],
+    ['cn(...["shadow"])', "shadow-composer"],
+  ])("类名位置上的裸阴影/模糊词 %s 被拦截", async (expr, hint) => {
+    const decls = "declare function cn(...v: unknown[]): string;\ndeclare const clsx: typeof cn;\ndeclare const cva: typeof cn;\ndeclare const a: boolean;\n";
+    await expectBlocked(`${decls}export const v = ${expr};\n`, hint);
+  });
+
+  it.each([
+    ['<div className={a ? "backdrop-blur" : undefined} />', ".surface-glass"],
+    ['<div className={"shadow"} />', "shadow-composer"],
+    ['<div className="shadow" />', "shadow-composer"],
+    ['<div panelClassName="drop-shadow" />', "shadow-composer"],
+    // 审查 T-005 复审：classNames 一类对象属性里的值同样是类名。
+    ['<div classNames={{ root: "shadow" }} />', "shadow-composer"],
+    ['<div classNames={{ panel: "rounded backdrop-blur" }} />', ".surface-glass"],
+  ])("JSX 类名属性里的裸词 %s 被拦截", async (element, hint) => {
+    await expectBlocked(`declare const a: boolean;\nexport const C = () => ${element};\n`, hint);
+  });
+
+  it("单独作为数据的命名空间名不按类名误报", async () => {
+    expect(await guard('export const names = ["shadow", "inset-shadow", "drop-shadow", "text-shadow", "backdrop-blur"];\n')).toEqual([]);
+  });
+
+  it("from-indigo-500 只报一次", async () => {
+    expect(await guard(withClass("from-indigo-500"))).toHaveLength(1);
+  });
+
+  it.each(["shadow", "shadow-md", "shadow-xl", "shadow-2xl", "shadow-inner", "drop-shadow-lg", "inset-shadow-sm", "text-shadow-md", "shadow-accent"])(
+    "阴影 %s 被拦截",
+    async (token) => {
+      await expectBlocked(withClass(token), "shadow-composer");
+    },
+  );
+
+  it.each(["backdrop-blur", "backdrop-blur-sm", "backdrop-blur-lg", "backdrop-blur-2xl", "blur-md"])(
+    "裸模糊 %s 被拦截",
+    async (token) => {
+      await expectBlocked(withClass(token), ".surface-glass");
+    },
+  );
+
+  it.each(["animate-spin", "animate-bounce", "animate-ping", "animate-pulse", "motion-safe:animate-spin"])(
+    "动画 %s 被拦截",
+    async (token) => {
+      await expectBlocked(withClass(token), "animate-breathe");
+    },
+  );
+
+  it.each(["ring-accent/35", "focus-visible:outline-accent/50", "focus:ring-offset-accent/20", "ring-accent/[0.4]"])(
+    "带透明度的焦点指示 %s 被拦截",
+    async (token) => {
+      await expectBlocked(withClass(token), "ring-accent");
+    },
+  );
+});
+
+describe("design-guard：硬编码色值与内联样式", () => {
+  // 审查 T-005 首轮：lucide 图标的 color 与 SVG 渐变/滤镜的色值属性同样能写死颜色。
+  it.each([
+    'fill="#0071e3"',
+    'stroke="rgb(0 0 0)"',
+    'fill={"#fff"}',
+    "stroke={`red`}",
+    'color="#0071e3"',
+    'color="red"',
+    'color="rgb(0 113 227)"',
+    'color="oklch(0.6 0.2 250)"',
+    'stopColor="#ff00ff"',
+    'floodColor="red"',
+    'lightingColor="hsl(0 0% 100%)"',
+  ])("%s 被拦截", async (attr) => {
+    await expectBlocked(`export const I = () => <svg ${attr} />;\n`, 'fill="currentColor"');
+  });
+
+  it.each([
+    'style={{ color: "#fff" }}',
+    'style={{ background: "red" }}',
+    'style={{ fontFamily: "serif" }}',
+    'style={{ "boxShadow": "none" }}',
+    "style={styles}",
+    "style={{ ...styles }}",
+    "style={{ [key]: 1 }}",
+  ])("%s 被拦截", async (attr) => {
+    await expectBlocked(
+      `const styles = {};\nconst key = "w";\nexport const C = () => <div ${attr} />;\nexport const u = [styles, key];\n`,
+      "--*",
+    );
+  });
+
+  it("每个违规键单独报错", async () => {
+    const errors = await guard('export const C = () => <div style={{ width: 1, color: "red", opacity: 0.5 }} />;\n');
+    expect(errors).toHaveLength(2);
+  });
+});
+
+// 审查 T-005 复审第 7 条：--* 放行时可以在局部改写语义 Token，绕开整套白名单。
+describe("design-guard：不得局部覆盖语义 Token 变量", () => {
+  it("从 src/styles.css 读到全部 Token 变量", () => {
+    expect(TOKEN_VARS.length).toBeGreaterThanOrEqual(40);
+    expect(TOKEN_VARS).toEqual(expect.arrayContaining(["--accent", "--elevation-composer", "--color-accent", "--surface-canvas"]));
+  });
+
+  it.each(TOKEN_VARS)("任意属性类 [%s:x] 被拦截", async (name) => {
+    await expectBlocked(withClass(`[${name}:x]`), "不能在局部覆盖");
+  });
+
+  it.each([
+    "shadow-composer [--elevation-composer:0_0_30px_#a855f7]",
+    "hover:[--accent:#f0f]",
+    "[--tw-shadow:0_0_8px_red]",
+    "[--tw-ring-color:red]",
+  ])("%s 被拦截", async (classes) => {
+    await expectBlocked(withClass(classes), "不能在局部覆盖");
+  });
+
+  it.each(['style={{ "--accent": "#ff00ff" }}', 'style={{ "--surface-canvas": "red" }}', 'style={{ "--tw-shadow": "0 0 8px red" }}'])(
+    "%s 被拦截",
+    async (attr) => {
+      await expectBlocked(`export const C = () => <div ${attr} />;\n`, "不能在局部覆盖");
+    },
+  );
+
+  it("未在 Token 中声明的新变量照常放行", async () => {
+    const code = [
+      'export const C = () => <div className="[--gap:4px] [--accentuate:1px] [--my-shadow:x] [--icon-color:x] p-2" style={{ "--x": "1px", "--panel-w": 248 }} />;',
+      'export const log = (f: (s: string) => void) => f("[--accent:debug]");',
+      "",
+    ].join("\n");
+    expect(await guard(code)).toEqual([]);
+  });
+});
+
+describe("design-guard：AI 俗套图标", () => {
+  it.each([
+    'import { Sparkles } from "lucide-react";',
+    'import { Sparkle } from "lucide-react";',
+    'import { SparklesIcon } from "lucide-react";',
+    'import { LucideBot } from "lucide-react";',
+    'import { LucideSparklesIcon } from "lucide-react";',
+    'import { Sparkles as Shine } from "lucide-react";',
+    'import { Wand, Terminal } from "lucide-react";',
+    'import { Wand2 } from "lucide-react";',
+    'import { BrainCircuit } from "lucide-react";',
+    'import { Rocket } from "lucide-react";',
+    'import { Flame } from "lucide-react";',
+    'import Sparkles from "lucide-react/icons/sparkles";',
+    'import Wand from "lucide-react/icons/wand-2";',
+    'import Bot from "lucide-react/dist/esm/icons/bot.js";',
+    'export { Rocket } from "lucide-react";',
+    'export const load = () => import("lucide-react/icons/brain-circuit");',
+    'export * from "lucide-react/icons/sparkles";',
+    // 审查 T-005 首轮：Wand2 在 lucide 上游的现名是 WandSparkles，Stars 是 Sparkles 的弃用别名。
+    'import { WandSparkles } from "lucide-react";',
+    'import { LucideWandSparklesIcon } from "lucide-react";',
+    'import { Stars } from "lucide-react";',
+    'import W from "lucide-react/icons/wand-sparkles";',
+    'import S from "lucide-react/icons/stars";',
+    // 审查 T-005 首轮：命名空间导入与 icons 映射表按成员访问图标。
+    'import * as L from "lucide-react";\nexport const C = () => <L.Sparkles />;',
+    'import * as L from "lucide-react";\nexport const I = L.Bot;',
+    'import * as L from "lucide-react";\nexport const I = L["Rocket"];',
+    'import { icons } from "lucide-react";\nexport const I = icons.Bot;',
+    'import { icons as all } from "lucide-react";\nexport const C = () => <all.WandSparkles />;',
+    // 审查 T-005 复审：命名空间上的 icons 映射表与解构取图标。
+    'import * as L from "lucide-react";\nexport const I = L.icons.Sparkles;',
+    'import * as L from "lucide-react";\nexport const { Sparkles } = L;',
+    'import { icons } from "lucide-react";\nexport const { Bot: B } = icons;',
+    'import * as L from "lucide-react";\nexport const { Flame } = L.icons;',
+  ])("%s 被拦截", async (code) => {
+    await expectBlocked(`${code}\n`, "Terminal");
+  });
+
+  it.each([
+    '<DynamicIcon name="sparkles" />',
+    "<DynamicIcon name={\"bot\"} />",
+    "<DynamicIcon name={`flame`} />",
+    '<DynamicIcon name="wand-sparkles" />',
+    '<DynamicIcon name="stars" />',
+  ])(
+    "%s 被拦截",
+    async (element) => {
+      await expectBlocked(`export const C = () => ${element};\n`, "Terminal");
+    },
+  );
+
+  it("中性图标与其他来源的同名导入不被拦截", async () => {
+    const code = [
+      'import { Terminal, FileText, Search, SlidersHorizontal, Plus, BotMessageSquare } from "lucide-react";',
+      'import Sparkles from "./local-sparkles";',
+      'import Search2 from "lucide-react/icons/search";',
+      "export const parts = [Terminal, FileText, Search, SlidersHorizontal, Plus, BotMessageSquare, Sparkles, Search2];",
+      'export const C = () => <DynamicIcon name="terminal" />;',
+      'import * as L from "lucide-react";',
+      'import { icons } from "lucide-react";',
+      "export const more = [L.Terminal, icons.Search, L.icons];",
+      "export const D = () => <L.FileText />;",
+      "declare const other: { Sparkles: string };",
+      "export const unrelated = other.Sparkles;",
+      "export const { Terminal: T2 } = L;",
+      "export const { Sparkles: S2 } = other;",
+      "",
+    ].join("\n");
+    expect(await guard(code)).toEqual([]);
+  });
+});
+
+describe("design-guard：Emoji", () => {
+  it.each([
+    "export const C = () => <button>\u{1F680} 发送</button>;\n",
+    'export const label = "完成 \u2705";\n',
+    "export const tip = `\u2728 ${1}`;\n",
+    'export const heart = "\u2764\uFE0F";\n',
+  ])("界面文案中的 emoji 被拦截：%s", async (code) => {
+    await expectBlocked(code, "lucide-react");
+  });
+
+  it("排版符号与标题栏控件字符不是 emoji", async () => {
+    const code = [
+      'export const marks = "\u2013 \u25A1 \u2715 \u00A9 \u2192 \u2026";',
+      "export const C = () => <span>&#x2715; \u00B7 1/2</span>;",
+      "",
+    ].join("\n");
+    expect(await guard(code)).toEqual([]);
+  });
+});
+
+describe("design-guard：合法写法不被误伤", () => {
+  it("布局括号、语义类、动画与实色焦点环", async () => {
+    const classes = [
+      "max-w-[740px] w-[248px] grid-cols-[1fr_auto] h-[calc(100vh-40px)] translate-x-[3px] w-1/2",
+      "bg-ink text-fg-secondary border-hairline text-on-ink bg-surface-canvas hover:bg-fill-hover",
+      "shadow-composer shadow-popover shadow-none surface-glass animate-breathe animate-none",
+      "ring-accent focus-visible:ring-2 focus-visible:ring-accent outline-accent bg-accent/10",
+      "rounded-md rounded-none text-ui text-meta duration-140 ease-apple [--gap:4px] [width:12px]",
+      "bg-transparent text-current border-current disabled:opacity-50",
+    ].join(" ");
+    expect(await guard(withClass(classes))).toEqual([]);
+  });
+
+  it("style 字面量对象中的白名单键与 CSS 变量", async () => {
+    const code =
+      'export const C = () => <div style={{ width: 248, height: "100%", minWidth: 0, maxHeight: 400, inset: 0, top: 1, right: 2, bottom: 3, left: 4, transform: "none", translate: "1px", flexBasis: 0, gridTemplateColumns: "1fr auto", gridTemplateRows: "auto", "--x": "1px" }} />;\n';
+    expect(await guard(code)).toEqual([]);
+  });
+
+  it("fill/stroke 使用 currentColor、none 或引用", async () => {
+    const code =
+      'export const I = () => <svg fill="none" stroke="currentColor"><path fill="url(#g)" stroke="var(--fg)" /></svg>;\n';
+    expect(await guard(code)).toEqual([]);
+  });
+
+  // 审查 T-005 复审：组件的 color prop 常接收语义色名，只有像色值字面量时才算硬编码。
+  it.each([
+    'fill="transparent"',
+    'fill="inherit"',
+    'stroke="context-stroke"',
+    'color="currentColor"',
+    'stopColor="var(--accent)"',
+    'color="danger"',
+    'color="accent"',
+    'color="fg-secondary"',
+  ])(
+    "色值属性 %s 放行",
+    async (attr) => {
+      expect(await guard(`export const I = () => <svg ${attr} />;\n`)).toEqual([]);
+    },
+  );
+
+  it("普通文案与 DOM 事件名不按类名误报", async () => {
+    const code = [
+      'export const words = ["to-do", "from-scratch", "shadow-root", "blur", "animate-me-not", "red-500"];',
+      'export const bind = (el: HTMLElement) => el.addEventListener("blur", () => undefined);',
+      "",
+    ].join("\n");
+    expect(await guard(code)).toEqual([]);
+  });
+
+  // 审查 T-005 首轮：多 token 字符串一律当类名时，英文文案里的 shadow 与 [模块:动作] 日志前缀被误报。
+  it("英文文案里的阴影词与日志前缀不按类名误报", async () => {
+    const code = [
+      "declare function log(...v: unknown[]): void;",
+      "declare function t(key: string): string;",
+      'export const C = () => <button aria-label="Toggle window shadow" title="add a drop shadow" />;',
+      'export const hints = ["Add a drop shadow", t("toggle backdrop blur"), "inner text shadow"];',
+      'log("[agent:init] ready");',
+      'log("[chat:send] failed", "[agent:init]");',
+      // 审查 T-005 复审：模块名恰好是 CSS 属性名的日志前缀，以及以类名为键的文案映射表。
+      'log("[background:sync] start");',
+      'log("[font:load] done");',
+      'log("[animation:frame]", 1);',
+      'export const labels = { "drop-shadow": "投影", "backdrop-blur": "背景模糊" };',
+      'export const toggle = "toggle window shadow";',
+      "",
+    ].join("\n");
+    expect(await guard(code)).toEqual([]);
+  });
+
+  it("当前 src 全部源码零 design-guard 报错、零豁免", async () => {
+    const results = await eslint.lintFiles(["src"]);
+    const errors = results.flatMap((r) => r.messages.filter((m) => m.ruleId === RULE).map((m) => `${r.filePath}: ${m.message}`));
+    expect(errors).toEqual([]);
+    // LintResult.source 只在有报错时才带原文，豁免要直接扫源码；本文件的豁免样例不算。
+    const sources = import.meta.glob<string>("/src/**/*.{ts,tsx}", { query: "?raw", import: "default", eager: true });
+    const waived = Object.entries(sources)
+      .filter(([path, text]) => !path.endsWith("/design-guard.test.ts") && text.includes("design-waiver"))
+      .map(([path]) => path);
+    expect(Object.keys(sources).length).toBeGreaterThan(5);
+    expect(waived).toEqual([]);
+  });
+});
+
+describe("design-guard：design-waiver 豁免", () => {
+  it("行尾注释写明原因时放行该行", async () => {
+    expect(await guard('export const swatch = "bg-blue-500"; // design-waiver: 展示原始色卡\n')).toEqual([]);
+  });
+
+  it("上一行单独的注释写明原因时放行下一行", async () => {
+    const code = [
+      "// design-waiver: 展示原始色卡",
+      'export const swatch = "bg-blue-500";',
+      "export const C = () => (",
+      "  <div>",
+      "    {/* design-waiver: 动态图表配色 */}",
+      '    <svg fill="#0071e3" />',
+      "  </div>",
+      ");",
+      "",
+    ].join("\n");
+    expect(await guard(code)).toEqual([]);
+  });
+
+  it.each(["// design-waiver", "// design-waiver:", "// design-waiver:   "])("无原因的 %s 不放行且额外报错", async (comment) => {
+    const errors = await guard(`export const swatch = "bg-blue-500"; ${comment}\n`);
+    expect(errors).toHaveLength(2);
+    expect(errors.map((e) => e.message).join("\n")).toContain("design-waiver 必须写明原因");
+  });
+
+  it("豁免只作用于紧邻的一行", async () => {
+    const code = [
+      "// design-waiver: 展示原始色卡",
+      "",
+      'export const a = "bg-blue-500";',
+      'export const b = "bg-red-500"; // design-waiver: 展示原始色卡',
+      'export const c = "bg-green-500";',
+      "",
+    ].join("\n");
+    const errors = await guard(code);
+    expect(errors.map((e) => e.line)).toEqual([3, 5]);
+  });
+});

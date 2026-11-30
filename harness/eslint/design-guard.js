@@ -1,0 +1,444 @@
+// design-guard：拦截 docs/design/anti-patterns.md 第 1 节的视觉禁止模式（ADR-0006 第二层）。
+// 扫描全部字符串与模板字面量里的类名 token、JSX 的 fill/stroke/style 属性、lucide-react 导入与界面文案。
+// 匹配都锚定在 Tailwind 的真实取值上（色族、尺寸档、语义色名），普通文案里的 "to-do"、DOM 事件名 "blur"
+// 不会误报。发现误报时收窄这里的匹配并在 src/test/design-guard.test.ts 补反例，不靠 design-waiver 绕过。
+import { readFileSync } from "node:fs";
+import { createRequire } from "node:module";
+
+const DOC = "docs/design/anti-patterns.md 第 1 节";
+
+// 色族名从当前 Tailwind 版本的默认主题读取，升级后新增色族自动进入黑名单。
+const THEME_CSS = readFileSync(createRequire(import.meta.url).resolve("tailwindcss/theme.css"), "utf8");
+const FAMILIES = [...new Set([...THEME_CSS.matchAll(/--color-([a-z]+)-50\s*:/g)].map((m) => m[1] ?? ""))];
+if (FAMILIES.length === 0) throw new Error("design-guard：没能从 tailwindcss/theme.css 读到默认色族，检查 Tailwind 版本");
+
+// 语义色名来自 Token 真相源，用于识别 via-accent、shadow-accent 这类“语义色 + 禁用用法”。
+const STYLES_CSS = readFileSync(new URL("../../src/styles.css", import.meta.url), "utf8");
+const SEMANTIC_COLORS = [...STYLES_CSS.matchAll(/--color-([a-z][a-z-]*)\s*:/g)].map((m) => m[1] ?? "");
+// Token 真相源声明的全部变量名：放行 --* 是为了布局用的新变量，局部改写这些 Token 等于绕开整套语义类。
+// Tailwind 的 --tw-* 内部变量（阴影、焦点环颜色等）同理。
+const TOKEN_VARS = new Set([...STYLES_CSS.matchAll(/(--[a-z][\w-]*)\s*:/g)].map((m) => m[1] ?? ""));
+const overridesToken = (/** @type {string} */ name) => TOKEN_VARS.has(name) || name.startsWith("--tw-");
+
+const COLOR_PREFIXES = [
+  "bg", "text", "border", "border-x", "border-y", "border-t", "border-r", "border-b", "border-l", "border-s",
+  "border-e", "divide", "outline", "ring", "ring-offset", "inset-ring", "shadow", "inset-shadow", "drop-shadow",
+  "text-shadow", "fill", "stroke", "from", "via", "to", "decoration", "accent", "caret", "placeholder",
+];
+// 只有这些前缀的任意值括号算视觉值；w-[248px]、grid-cols-[1fr_auto] 等布局括号放行。
+const VISUAL_BRACKET_PREFIXES = [
+  ...COLOR_PREFIXES, "rounded(?:-[a-z]{1,2})?", "blur", "backdrop-[a-z-]+", "animate", "font", "leading", "tracking",
+];
+
+const alt = (/** @type {string[]} */ items) => [...items].sort((a, b) => b.length - a.length).join("|");
+const SHADE = "(?:50|[1-9]00|950)";
+const PALETTE_COLOR = `(?:(?:${alt(FAMILIES)})-${SHADE}|white|black)`;
+const ANY_COLOR = `(?:${PALETTE_COLOR}|${alt(SEMANTIC_COLORS)}|transparent|current|inherit)`;
+const SHADOWS = "shadow|inset-shadow|drop-shadow|text-shadow";
+
+const PALETTE = new RegExp(`^(?:${alt(COLOR_PREFIXES)})-${PALETTE_COLOR}$`);
+const VISUAL_BRACKET = new RegExp(`^(?:${VISUAL_BRACKET_PREFIXES.join("|")})-[[(]`);
+const GRADIENT = new RegExp(
+  `^(?:bg-(?:gradient-to-[a-z]+|linear-.+|radial(?:-.+)?|conic(?:-.+)?)|(?:from|via|to)-(?:${ANY_COLOR}|\\d+%))$`,
+);
+const SHADOW = new RegExp(`^(?:${SHADOWS})(?:-(?:2xs|xs|sm|md|lg|xl|2xl|inner|${ANY_COLOR}))?$`);
+// 裸 "blur" 不算：它也是 DOM 事件名，误报远多于漏报。
+const BLUR = /^(?:backdrop-blur(?:-(?:xs|sm|md|lg|xl|2xl|3xl))?|blur-(?:xs|sm|md|lg|xl|2xl|3xl))$/;
+// --animate-* 已在 @theme 清空，除 breathe 外只有 Tailwind 内置的四个动画名仍会生成 CSS；任意值括号另由 VISUAL_BRACKET 拦。
+const ANIMATION = /^animate-(?:spin|ping|pulse|bounce)$/;
+// 这些类名本身也是普通单词（如 design-tokens.test.ts 列举的命名空间名、英文文案），只在确实是类名的上下文里才报，
+// 判定见 isClassContext。
+const BARE_WORD = /^(?:shadow|inset-shadow|drop-shadow|text-shadow|backdrop-blur)$/;
+// 字面量向上穿过这些节点仍在同一个类名表达式里：cn(a && "x")、a ? "x" : ""、clsx({ "x": a })、cva 的 variants、as const。
+const CLASS_PASS_THROUGH = new Set([
+  "LogicalExpression", "ConditionalExpression", "ArrayExpression", "TemplateLiteral", "Property", "ObjectExpression",
+  "JSXExpressionContainer", "SpreadElement", "TSAsExpression", "TSSatisfiesExpression",
+]);
+const CLASS_ATTR = /^(?:class|className|[a-z][A-Za-z]*ClassName)$/;
+// classNames={{ root: "..." }} 一类按槽位传类名的对象属性。
+const CLASS_OBJECT_ATTR = /class/i;
+// 多 token 字符串像类名列表：去掉括号段后只含类名字符（英文文案有大写或标点，不满足），
+// 且另有一个 token 带 -、: 或 [，或本身是常见的单词型 Tailwind 类（"rounded shadow"、"border backdrop-blur"）。
+const CLASS_TOKEN = /^[!a-z0-9().:/%_@*&>-]*$/;
+const CLASS_MARKER = /[-:[]/;
+const WORD_CLASS =
+  /^(?:flex|grid|block|inline|hidden|contents|table|relative|absolute|fixed|sticky|static|rounded|border|outline|truncate|italic|underline|uppercase|lowercase|capitalize|grow|shrink|invisible|visible|isolate|container|transition|antialiased|ring|group|peer)$/;
+const FOCUS = /^(?:ring|outline|inset-ring|ring-offset)-/;
+// 任意属性类只拦视觉属性（先剥掉 -webkit- 等厂商前缀）：布局属性（[width:12px]）与 CSS 变量放行，
+// [agent:init] 这类日志前缀不是 CSS 属性名，也不会报。
+const ARBITRARY_PROPERTY = /^\[([a-z-]+|--[\w-]+):.+\]$/;
+const VENDOR_PREFIX = /^-(?:webkit|moz|ms|o)-/;
+const VISUAL_PROPERTY =
+  /^(?:opacity|line-height|letter-spacing|(?:background|border|outline|font|text-decoration|text-emphasis|animation|mask|column-rule|scrollbar)(?:-[a-z-]+)?)$|(?:^|-)(?:color|shadow|filter|stroke|fill)(?:-|$)/;
+
+const STYLE_KEYS = new Set([
+  "width", "height", "inset", "top", "right", "bottom", "left", "transform", "translate", "flexBasis",
+  "gridTemplateColumns", "gridTemplateRows",
+]);
+const allowedStyleKey = (/** @type {string} */ key) => STYLE_KEYS.has(key) || /^(?:min|max)[A-Z]/.test(key) || key.startsWith("--");
+
+// WandSparkles 是 Wand2 在 lucide 上游的现名，Stars 是 Sparkles 的弃用别名，同一图形一并拦。
+const AI_ICON = /^(Lucide)?(Sparkles?|Stars|Wand2?|WandSparkles|Bot|BrainCircuit|Rocket|Flame)(Icon)?$/;
+const AI_ICON_KEBAB = /^(?:sparkles?|stars|wand(?:-?2)?|wand-sparkles|bot|brain-circuit|rocket|flame)$/;
+const LUCIDE_DEEP = /^lucide-react\/(?:dist\/esm\/)?icons\/([a-z0-9-]+?)(?:\.m?js)?$/;
+// lucide 图标的 color 会落到 stroke 上；stopColor/floodColor/lightingColor 是 SVG 渐变与滤镜的色值属性。
+const PAINT_ATTRS = new Set(["fill", "stroke", "color", "stopColor", "floodColor", "lightingColor"]);
+const PAINT_OK = /^(?:currentcolor|none|transparent|inherit|context-fill|context-stroke|url\(.*\)|var\(--.*\))$/i;
+// 组件的 color prop 常接收语义色名（color="danger"），只有像色值字面量时才算硬编码。
+const COLOR_LITERAL =
+  /^(?:#[0-9a-f]{3,8}|(?:rgba?|hsla?|hwb|lab|lch|oklab|oklch|color)\(.*\)|red|green|blue|white|black|gr[ae]y|yellow|orange|purple|pink|cyan|magenta|fuchsia|lime|teal|navy|gold|silver|violet|indigo|maroon|olive|aqua|brown)$/i;
+// 默认按 emoji 渲染的字符，或带 VS16 强制 emoji 呈现的字符；排版符号（–、□、✕、©、→）不在内。
+const EMOJI = /\p{Emoji_Presentation}|\p{Extended_Pictographic}\uFE0F/u;
+const WAIVER = /^\s*design-waiver(?:\s*:\s*(\S.*))?/;
+
+/** 在方括号与圆括号外按分隔符切分，避免切开 [&>*]: 或 [0_0_4px_rgba(0,0,0,0.3)]。 */
+function splitTopLevel(/** @type {string} */ text, /** @type {string} */ sep) {
+  /** @type {string[]} */
+  const parts = [];
+  let depth = 0;
+  let start = 0;
+  for (let i = 0; i < text.length; i += 1) {
+    const ch = text[i];
+    if (ch === "[" || ch === "(") depth += 1;
+    else if (ch === "]" || ch === ")") depth -= 1;
+    else if (ch === sep && depth === 0) {
+      parts.push(text.slice(start, i));
+      start = i + 1;
+    }
+  }
+  parts.push(text.slice(start));
+  return parts;
+}
+
+/** 剥掉变体前缀、重要标记、负号与透明度后缀，返回工具类本体、是否带变体与是否带透明度。 */
+function parseClass(/** @type {string} */ token) {
+  const segments = splitTopLevel(token.replace(/^!|!$/g, ""), ":");
+  const utility = (segments.at(-1) ?? "").replace(/^[!-]/, "");
+  const parts = splitTopLevel(utility, "/");
+  const hasModifier = parts.length > 1 && (parts.at(-1) ?? "") !== "";
+  return { base: hasModifier ? parts.slice(0, -1).join("/") : utility, hasVariant: segments.length > 1, hasModifier };
+}
+
+/**
+ * 返回类名 token 违反的 messageId，合法时返回 null。每个 token 只报一类。
+ * @param {string} token
+ * @param {(kind: "bare" | "property") => boolean} classContext 惰性判定所在字符串是否确定是类名，只有裸词与任意属性需要
+ */
+function classViolation(token, classContext) {
+  const { base, hasVariant, hasModifier } = parseClass(token);
+  if (BARE_WORD.test(base) && !hasVariant && !classContext("bare")) return null;
+  const property = ARBITRARY_PROPERTY.exec(base);
+  if (property) {
+    const raw = property[1] ?? "";
+    // 新的 CSS 变量名只看是否改写 Token，不按名字里的 color/shadow 当视觉属性（[--icon-color:x] 放行）。
+    const violation = raw.startsWith("--")
+      ? overridesToken(raw) && "tokenOverride"
+      : VISUAL_PROPERTY.test(raw.replace(VENDOR_PREFIX, "")) && "arbitrary";
+    return violation && (hasVariant || classContext("property")) ? violation : null;
+  }
+  if (VISUAL_BRACKET.test(base)) return "arbitrary";
+  if (PALETTE.test(base)) return "palette";
+  if (GRADIENT.test(base)) return "gradient";
+  if (SHADOW.test(base)) return "shadow";
+  if (BLUR.test(base)) return "blur";
+  if (ANIMATION.test(base)) return "animation";
+  if (hasModifier && FOCUS.test(base)) return "focusOpacity";
+  return null;
+}
+
+/** @typedef {{ type: string, parent?: TreeNode | null, name?: unknown }} TreeNode */
+
+/**
+ * 字面量所处的位置，向上穿过条件、数组、对象与类型断言，直到碰到决定性的节点：
+ * - "class"：className 一类属性，或 classNames={{ root: "..." }} 这类对象属性里的值；
+ * - "object"：对象的值（variants、cva），或 cn/clsx 实参对象里的键（clsx({ "x": a })）；
+ * - "call"：直接作为函数实参（cn("x")、cn(a && "x")）；
+ * - null：其他位置，包括顶层数组和文案映射表的键（{ "drop-shadow": "投影" }）。
+ * @param {TreeNode} node
+ */
+function classSlot(node) {
+  let viaValue = false;
+  let viaKey = false;
+  /** @type {TreeNode} */
+  let child = node;
+  for (let parent = node.parent; parent; child = parent, parent = parent.parent) {
+    if (parent.type === "JSXAttribute") {
+      const attrName = /** @type {{ name?: unknown } | undefined} */ (parent.name)?.name;
+      if (typeof attrName !== "string") return null;
+      if (CLASS_ATTR.test(attrName)) return "class";
+      return viaValue && CLASS_OBJECT_ATTR.test(attrName) ? "class" : null;
+    }
+    if (parent.type === "CallExpression") return viaValue || viaKey ? "object" : "call";
+    if (parent.type === "Property") {
+      if (/** @type {TreeNode & { key?: unknown }} */ (parent).key === child) viaKey = true;
+      else viaValue = true;
+    }
+    if (!CLASS_PASS_THROUGH.has(parent.type)) break;
+  }
+  return viaValue ? "object" : null;
+}
+
+/**
+ * 所在字符串是否确定是类名。className 里总是；多个 token 时看是否像类名列表（见 CLASS_TOKEN / WORD_CLASS）；
+ * 单个 token 看位置：裸词在函数实参、对象值与类名属性里算；任意属性类不算直接函数实参，
+ * 以免 log("[animation:frame]") 这类日志前缀被当成类名。
+ * @param {TreeNode} node
+ * @param {string[]} tokens
+ * @param {number} index
+ * @param {"bare" | "property"} kind
+ */
+function isClassContext(node, tokens, index, kind) {
+  const slot = classSlot(node);
+  if (slot === "class") return true;
+  if (tokens.length === 1) return slot === "object" || (slot === "call" && kind === "bare");
+  const plain = tokens.map((t) => t.replace(/\[[^\]]*\]/g, ""));
+  return (
+    plain.every((t) => CLASS_TOKEN.test(t)) &&
+    tokens.some((t, i) => i !== index && (CLASS_MARKER.test(t) || WORD_CLASS.test(t)))
+  );
+}
+
+/**
+ * @typedef {{ type: string, range?: [number, number], loc?: import("eslint").AST.SourceLocation | null }} AstNode
+ * @typedef {AstNode & { value?: unknown, expression?: ValueNode, expressions?: AstNode[], quasis?: AstNode[], properties?: ObjectMember[] }} ValueNode
+ * @typedef {AstNode & { type: "Property" | "SpreadElement", key?: AstNode & { name?: string, value?: unknown }, computed?: boolean }} ObjectMember
+ * @typedef {AstNode & { name?: string, value?: unknown, computed?: boolean, object?: MemberLike, property?: MemberLike }} MemberLike
+ */
+
+/** @type {import("eslint").Rule.RuleModule} */
+const rule = {
+  meta: {
+    type: "problem",
+    docs: { description: "拦截 docs/design/anti-patterns.md 第 1 节的视觉禁止模式" },
+    schema: [],
+    messages: {
+      palette: `散装调色板类 "{{token}}"：改用语义类（bg-ink、text-fg-secondary、border-hairline、text-on-ink 等，见 docs/design/tokens.md），见 ${DOC}“散装 Tailwind 调色板”`,
+      arbitrary: `视觉任意值 "{{token}}"：改用语义 Token 类，缺档时先在 src/styles.css 与 docs/design/tokens.md 增补，见 ${DOC}“视觉任意值括号”`,
+      gradient: `渐变类 "{{token}}"：改用实体中性表面 bg-surface-canvas / bg-surface-sidebar / bg-surface-subtle，见 ${DOC}“装饰性背景渐变”`,
+      shadow: `阴影类 "{{token}}"：悬浮输入舱用 shadow-composer，弹层用 shadow-popover，其余零阴影，见 ${DOC}“超标阴影与发光阴影”`,
+      blur: `裸模糊类 "{{token}}"：只允许在指定浮层用 .surface-glass，见 ${DOC}“裸毛玻璃模糊类”`,
+      animation: `动画类 "{{token}}"：改用 duration-140 / duration-180 过渡，运行态指示点只用 animate-breathe，见 ${DOC}“循环与夸张动画”`,
+      focusOpacity: `焦点指示 "{{token}}" 带透明度：改用实色 ring-accent / outline-accent（对比度 ≥ 3:1），见 ${DOC}“带透明度的焦点指示”`,
+      paint: `{{attr}}="{{value}}" 是硬编码色值：改用 {{attr}}="currentColor" 配语义文字色（如 fill="currentColor" + text-fg-secondary），见 ${DOC}“硬编码色值属性”`,
+      icon: `"{{name}}" 是 AI 俗套图标：改用中性语义图标（Terminal、FileText、Search、SlidersHorizontal、Plus），见 ${DOC}“AI 俗套图标”`,
+      style: `style {{detail}}：style 只允许字面量对象，键限 width/height/min*/max*、inset/top/right/bottom/left、transform/translate、flexBasis、gridTemplateColumns/gridTemplateRows 与 --* CSS 变量，视觉样式改用语义类，见 ${DOC}“内联视觉样式”`,
+      tokenOverride: `"{{token}}" 改写了语义 Token 变量（src/styles.css 已声明或 Tailwind 内部 --tw-*），不能在局部覆盖：要改值就改 src/styles.css 与 docs/design/tokens.md，布局用的新变量另起名字，见 ${DOC}“内联视觉样式”`,
+      emoji: `界面文案或代码里有 emoji：统一用 lucide-react 线性图标，见 ${DOC}“界面文案与代码 Emoji”`,
+      waiverReason: `design-waiver 必须写明原因，如 // design-waiver: 展示原始色卡；无原因不豁免，见 ${DOC}“豁免规则”`,
+    },
+  },
+  create(context) {
+    const source = context.sourceCode;
+    /** @type {Set<number>} */
+    const waivedLines = new Set();
+
+    for (const comment of source.getAllComments()) {
+      const match = WAIVER.exec(comment.value);
+      if (!match || !comment.loc || !comment.range) continue;
+      if (!match[1]?.trim()) {
+        context.report({ loc: comment.loc, messageId: "waiverReason" });
+        continue;
+      }
+      const { start, end } = comment.loc;
+      waivedLines.add(end.line);
+      // 独占一行（JSX 里允许包在 {} 中）的豁免注释同时作用于下一行。
+      const before = (source.lines[start.line - 1] ?? "").slice(0, start.column).trim();
+      const after = (source.lines[end.line - 1] ?? "").slice(end.column).trim();
+      if ((before === "" || before === "{") && (after === "" || after === "}")) waivedLines.add(end.line + 1);
+    }
+
+    /**
+     * @param {AstNode} node
+     * @param {string} messageId
+     * @param {Record<string, string>} [data]
+     * @param {import("eslint").AST.SourceLocation} [loc]
+     */
+    function report(node, messageId, data = {}, loc) {
+      const where = loc ?? node.loc;
+      if (!where || waivedLines.has(where.start.line)) return;
+      context.report({ loc: where, messageId, data });
+    }
+
+    /** 节点原文中 [offset, offset + length) 的位置；找不到（如 token 含转义）时退回整个节点。 */
+    function spanLoc(/** @type {AstNode} */ node, /** @type {number} */ offset, /** @type {number} */ length) {
+      if (!node.range || offset < 0) return undefined;
+      return {
+        start: source.getLocFromIndex(node.range[0] + offset),
+        end: source.getLocFromIndex(node.range[0] + offset + length),
+      };
+    }
+
+    /** @param {AstNode & TreeNode} node @param {string} text */
+    function checkText(node, text) {
+      if (!node.range) return;
+      const raw = source.text.slice(node.range[0], node.range[1]);
+      const tokens = text.split(/\s+/).filter(Boolean);
+      let cursor = 0;
+      for (const [position, token] of tokens.entries()) {
+        const index = raw.indexOf(token, cursor);
+        if (index >= 0) cursor = index + token.length;
+        const messageId = classViolation(token, (kind) => isClassContext(node, tokens, position, kind));
+        if (messageId) report(node, messageId, { token }, spanLoc(node, index, token.length));
+      }
+      if (EMOJI.test(text)) report(node, "emoji", {}, spanLoc(node, raw.search(EMOJI), 1));
+    }
+
+    /** 字面量字符串或无插值模板的值；其他表达式返回 null（无法静态判断，不报）。 */
+    function staticString(/** @type {ValueNode | null | undefined} */ node) {
+      if (!node) return null;
+      if (node.type === "Literal" && typeof node.value === "string") return node.value;
+      if (node.type === "JSXExpressionContainer") return staticString(node.expression);
+      if (node.type === "TemplateLiteral" && node.expressions?.length === 0) {
+        const quasi = /** @type {{ value?: { cooked?: string | null } } | undefined} */ (node.quasis?.[0]);
+        return quasi?.value?.cooked ?? null;
+      }
+      return null;
+    }
+
+    function checkImportSource(/** @type {ValueNode} */ sourceNode) {
+      if (typeof sourceNode.value !== "string") return;
+      const deep = LUCIDE_DEEP.exec(sourceNode.value);
+      if (deep && AI_ICON_KEBAB.test(deep[1] ?? "")) report(sourceNode, "icon", { name: sourceNode.value });
+    }
+
+    function checkLucideNames(/** @type {ValueNode | null | undefined} */ sourceNode, /** @type {AstNode[]} */ names) {
+      if (!sourceNode || sourceNode.value !== "lucide-react") return;
+      for (const id of names) {
+        const named = /** @type {{ name?: string, value?: unknown }} */ (id);
+        const name = named.name ?? (typeof named.value === "string" ? named.value : "");
+        if (AI_ICON.test(name)) report(id, "icon", { name });
+      }
+    }
+
+    // 从 lucide-react 命名空间导入（import * as L）或取 icons 映射表时，记下本地名，再检查 L.Sparkles、icons["Bot"] 这类成员访问。
+    /** @type {Set<string>} */
+    const iconHosts = new Set();
+
+    /** @param {MemberLike | null | undefined} object @returns {boolean} */
+    function isIconHost(object) {
+      if (!object) return false;
+      if (object.type === "Identifier" || object.type === "JSXIdentifier") return iconHosts.has(object.name ?? "");
+      // L.icons.Bot：命名空间上的 icons 映射表。
+      return (
+        (object.type === "MemberExpression" || object.type === "JSXMemberExpression") &&
+        !object.computed &&
+        object.property?.name === "icons" &&
+        isIconHost(object.object)
+      );
+    }
+
+    /** @param {MemberLike} member */
+    function checkIconMember(member) {
+      if (!isIconHost(member.object)) return;
+      const property = member.property;
+      const name = member.computed
+        ? typeof property?.value === "string"
+          ? property.value
+          : null
+        : (property?.name ?? null);
+      if (name !== null && AI_ICON.test(name)) report(member, "icon", { name });
+    }
+
+    /** @param {ValueNode | null} value */
+    function checkStyle(value) {
+      if (!value) return;
+      const expression = value.type === "JSXExpressionContainer" ? value.expression : value;
+      if (!expression) return;
+      if (expression.type !== "ObjectExpression") {
+        report(expression, "style", { detail: "不是字面量对象" });
+        return;
+      }
+      for (const member of expression.properties ?? []) {
+        if (member.type === "SpreadElement") {
+          report(member, "style", { detail: "不能展开对象" });
+          continue;
+        }
+        const key = member.key;
+        const name = member.computed ? null : (key?.name ?? (typeof key?.value === "string" ? key.value : null));
+        if (name === null) report(member, "style", { detail: "不能用计算键" });
+        else if (overridesToken(name)) report(member, "tokenOverride", { token: name });
+        else if (!allowedStyleKey(name)) report(member, "style", { detail: `键 "${name}" 不在白名单` });
+      }
+    }
+
+    return {
+      Literal(node) {
+        if (typeof node.value === "string") checkText(node, node.value);
+      },
+      TemplateElement(node) {
+        if (typeof node.value.cooked === "string") checkText(node, node.value.cooked);
+      },
+      // JSX 节点不在 estree 类型里，ESLint 的监听器签名给不出参数类型，统一按 unknown 接收再收窄。
+      JSXText(/** @type {unknown} */ node) {
+        const text = /** @type {ValueNode} */ (node);
+        if (typeof text.value === "string" && EMOJI.test(text.value)) report(text, "emoji");
+      },
+      ImportDeclaration(node) {
+        checkImportSource(node.source);
+        checkLucideNames(node.source, node.specifiers.flatMap((s) => (s.type === "ImportSpecifier" ? [s.imported] : [])));
+        if (node.source.value !== "lucide-react") return;
+        for (const s of node.specifiers) {
+          const imported = s.type === "ImportSpecifier" && s.imported.type === "Identifier" ? s.imported.name : null;
+          if (s.type === "ImportNamespaceSpecifier" || imported === "icons") iconHosts.add(s.local.name);
+        }
+      },
+      MemberExpression(node) {
+        checkIconMember(/** @type {MemberLike} */ (/** @type {unknown} */ (node)));
+      },
+      // const { Sparkles } = L、const { Bot: B } = icons：解构取图标不经过成员访问。
+      VariableDeclarator(node) {
+        if (node.id.type !== "ObjectPattern") return;
+        if (!isIconHost(/** @type {MemberLike | null} */ (/** @type {unknown} */ (node.init)))) return;
+        for (const prop of node.id.properties) {
+          if (prop.type !== "Property" || prop.computed) continue;
+          const key = /** @type {MemberLike} */ (/** @type {unknown} */ (prop.key));
+          const name = key.name ?? (typeof key.value === "string" ? key.value : "");
+          if (AI_ICON.test(name)) report(key, "icon", { name });
+        }
+      },
+      ExportNamedDeclaration(node) {
+        if (!node.source) return;
+        checkImportSource(node.source);
+        checkLucideNames(node.source, node.specifiers.map((s) => s.local));
+      },
+      ExportAllDeclaration(node) {
+        checkImportSource(node.source);
+      },
+      ImportExpression(node) {
+        if (node.source.type === "Literal") checkImportSource(node.source);
+      },
+      JSXAttribute(/** @type {unknown} */ node) {
+        const attr = /** @type {{ name: { type: string, name?: string }, value: ValueNode | null }} */ (node);
+        if (attr.name.type !== "JSXIdentifier") return;
+        const attrName = attr.name.name;
+        if (attrName === "style") {
+          checkStyle(attr.value);
+          return;
+        }
+        if (!attrName || !PAINT_ATTRS.has(attrName)) return;
+        const value = staticString(attr.value);
+        if (value === null || !attr.value) return;
+        const hardcoded = attrName === "color" ? COLOR_LITERAL.test(value.trim()) : !PAINT_OK.test(value.trim());
+        if (hardcoded) report(attr.value, "paint", { attr: attrName, value });
+      },
+      JSXOpeningElement(/** @type {unknown} */ node) {
+        const element = /** @type {{ name: MemberLike, attributes: Array<{ type: string, name?: { name?: string }, value: ValueNode | null }> }} */ (
+          node
+        );
+        // 只看开标签，<L.Sparkles></L.Sparkles> 不会重复报。
+        if (element.name.type === "JSXMemberExpression") checkIconMember(element.name);
+        if (element.name.type !== "JSXIdentifier" || element.name.name !== "DynamicIcon") return;
+        for (const attr of element.attributes) {
+          if (attr.type !== "JSXAttribute" || attr.name?.name !== "name" || !attr.value) continue;
+          const value = staticString(attr.value);
+          if (value !== null && AI_ICON_KEBAB.test(value)) report(attr.value, "icon", { name: value });
+        }
+      },
+    };
+  },
+};
+
+export default {
+  meta: { name: "design-guard" },
+  rules: { "design-guard": rule },
+};
