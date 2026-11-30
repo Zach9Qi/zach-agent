@@ -41,3 +41,8 @@
 - 完成：修复 H-006 与 H-007：loop.extract_json 改为 raw_decode 扫描并逆序取最后一个含 verdict 对象（兼容 [stderr] 尾部）；reviewer.agy.tools 补入 finish 并统一输出提示词与同步代理定义；loop.build_pack 排除受保护路径正文 diff 并提示已排除文件（54f5506）
 - 证据：python -m unittest discover -s harness/tests -v 34 项通过（新增 3 项，实现前 3 项失败）；gy agents 输出 reviewer；提交前后 hx verify --full 均通过 11、失败 0、跳过 1
 - 下一步：关闭 harness 模式后运行 hx review run T-001 --cli agy（或先用 hx review record 录入上次审查结论再修复 T-001 的两个 major 问题）
+
+## 2026-11-30 12:25 · - · agy
+- 完成：登记 H-010（4 类累积型文件的归档与字符预算机械化方案）至 harness-backlog.md（1fad762）
+- 证据：`hx verify --full` 提交前后均通过 11、失败 0、跳过 1；`docs/exec-plans/harness-backlog.md` 23 行
+- 下一步：运行 hx review run T-001 --cli agy 完成跨模型审查，或待人类开启 harness 模式后实施 H-009 与 H-010
