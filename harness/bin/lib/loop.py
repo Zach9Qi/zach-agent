@@ -16,6 +16,26 @@ from .core import HxError
 
 LOOP_DIR = core.STATE / "loop"
 TEMPLATES = core.HARNESS / "templates"
+_JSON_START = re.compile(r"[\[{]")
+
+
+def _scan_json_values(text: str) -> list:
+    decoder = json.JSONDecoder()
+    objs = []
+    pos, n = 0, len(text)
+    while pos < n:
+        m = _JSON_START.search(text, pos)
+        if not m:
+            break
+        start = m.start()
+        try:
+            obj, end = decoder.raw_decode(text, start)
+        except json.JSONDecodeError:
+            pos = start + 1
+            continue
+        objs.append(obj)
+        pos = end
+    return objs
 
 
 def _render(name: str, values: dict) -> str:
@@ -44,15 +64,23 @@ def run_cli(cli: str, phase: str, prompt: str, timeout: int, log_name: str) -> t
 
 
 def extract_json(value, depth: int = 0):
-    """从 CLI 输出里找到包含 verdict 的 JSON 对象（兼容 claude/agy 的包装格式）。"""
+    """从 CLI 输出里找到包含 verdict 的 JSON 对象（兼容 claude/agy 包装、多对象相连与 [stderr] 尾部）。"""
     if depth > 5:
         return None
     if isinstance(value, dict):
-        if "verdict" in value:
+        if "verdict" in value and not isinstance(value["verdict"], dict):
             return value
-        for k in ("structured_output", "result", "response", "text", "content", "output", "message"):
+        priority_keys = ("structured_output", "result", "response", "text", "content", "output", "message", "data")
+        for k in priority_keys:
             if k in value:
                 found = extract_json(value[k], depth + 1)
+                if found:
+                    return found
+        for k, v in value.items():
+            if k in priority_keys or k in ("json_schema", "schema", "$schema", "properties"):
+                continue
+            if isinstance(v, (dict, list, str)):
+                found = extract_json(v, depth + 1)
                 if found:
                     return found
         return None
@@ -63,21 +91,15 @@ def extract_json(value, depth: int = 0):
                 return found
         return None
     if isinstance(value, str):
-        s = value.strip()
-        cands = [s]
-        cands += re.findall(r"```(?:json)?\s*(\{.*?\})\s*```", s, re.S)
-        i, j = s.find("{"), s.rfind("}")
-        if 0 <= i < j:
-            cands.append(s[i:j + 1])
-        cands += list(reversed(s.splitlines()))
-        for c in cands:
-            try:
-                parsed = json.loads(c)
-            except ValueError:
+        head, sep, tail = value.partition("\n[stderr]\n")
+        for seg in ([head, tail] if sep else [value]):
+            s = seg.strip()
+            if not s:
                 continue
-            found = extract_json(parsed, depth + 1)
-            if found:
-                return found
+            for parsed in reversed(_scan_json_values(s)):
+                found = extract_json(parsed, depth + 1)
+                if found:
+                    return found
     return None
 
 
@@ -89,15 +111,37 @@ def build_pack(tid: str) -> str:
     spec = core.ROOT / t["spec"]
     spec_text = spec.read_text(encoding="utf-8") if spec.exists() else "(spec 文件缺失：这本身就是 blocker)"
     rc = core.read_receipt() or {}
-    excludes = [":(exclude)pnpm-lock.yaml", ":(exclude)bun.lock", ":(exclude)bun.lockb",
-                ":(exclude)Cargo.lock", ":(exclude)harness/state"]
+    protected_patterns = policy.get("protected", [])
+    changed_files = [
+        p for p in core.git("diff", "--name-only", base, "HEAD").stdout.splitlines()
+        if p and not p.startswith(core.STATE_PREFIX)
+    ]
+    excluded_protected = [p for p in changed_files if core.match_any(p, protected_patterns)]
+    excludes = [
+        ":(exclude)pnpm-lock.yaml", ":(exclude)bun.lock", ":(exclude)bun.lockb",
+        ":(exclude)Cargo.lock", ":(exclude)harness/state",
+        *[f":(exclude){p.rstrip('/')}" for p in protected_patterns if p.rstrip("/")],
+    ]
+    for p in excluded_protected:
+        ex = f":(exclude){p}"
+        if ex not in excludes:
+            excludes.append(ex)
     diff = core.git("diff", "--no-color", base, "HEAD", "--", ".", *excludes).stdout
+    stat = core.git("diff", "--stat", base, "HEAD", "--", ".", *excludes).stdout.strip()
     limit = policy["review"]["max_diff_chars"]
     truncated = len(diff) > limit
+    stat_section = ["## 改动统计", "```", stat, "```"]
+    if excluded_protected:
+        stat_section.append(
+            f"已排除受保护路径的正文 diff（共 {len(excluded_protected)} 个文件，不属于本任务审查范围）："
+            + ", ".join(f"`{p}`" for p in excluded_protected)
+        )
+    stat_section.append("")
     parts = [
         f"# 审查包 {tid}：{t['title']}", "",
         f"- 风险：{t.get('risk')} · 作者模型：{t.get('author_cli')} · 基线：{base[:8]} · HEAD：{(core.head() or '')[:8]}",
-        "- 作者的自述、进度日志被刻意排除。只根据 spec、代码和下面的证据判断。", "",
+        "- 作者的自述、进度日志被刻意排除。只根据 spec、代码和下面的证据判断。",
+        "- 受保护路径（harness/、.claude/、.agents/ 等）的正文 diff 已排除，不纳入业务任务审查。", "",
         "## 验收项",
         *[f"- {a['id']}：{a['desc']}" + (f"（检查命令：`{a['check']}`）" if a.get("check") else "（无命令，需要你核对）")
           for a in t.get("acceptance", [])], "",
@@ -105,7 +149,7 @@ def build_pack(tid: str) -> str:
         f"{rc.get('mode')} · {'通过' if rc.get('passed') else '未通过'} · {rc.get('at')}",
         *[f"- {r['name']}：{r['status']}" for r in rc.get("results", [])], "",
         "## 提交", "```", core.git("log", "--oneline", f"{base}..HEAD").stdout.strip(), "```", "",
-        "## 改动统计", "```", core.git("diff", "--stat", base, "HEAD", "--", ".", *excludes).stdout.strip(), "```", "",
+        *stat_section,
         "## Spec", spec_text, "",
         "## Diff" + ("（已截断，完整内容请用 git diff 自行查看）" if truncated else ""),
         "```diff", diff[:limit], "```",
@@ -124,7 +168,10 @@ def review_run(tid: str, cli: str) -> str:
     prompt_path = LOOP_DIR / f"review-{tid}.md"
     LOOP_DIR.mkdir(parents=True, exist_ok=True)
     prompt_path.write_text(_render("review-prompt.md", {"TASK": tid, "PACK": pack}), encoding="utf-8")
-    prompt = f"按 {prompt_path.relative_to(core.ROOT).as_posix()} 的要求审查任务 {tid}，只输出 JSON。"
+    prompt = (
+        f"按 {prompt_path.relative_to(core.ROOT).as_posix()} 的要求审查任务 {tid}；"
+        "若环境提供 finish 工具则调用 finish 提交结构化结果，否则只输出 JSON。"
+    )
     timeout = core.load_policy()["loop"]["review_timeout"]
     _, out = run_cli(cli, "review", prompt, timeout, f"{tid}-review-{int(time.time())}.log")
     review = extract_json(out)
