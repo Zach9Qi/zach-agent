@@ -19,7 +19,7 @@ ADR-0001 的 harness 跑完 T-001、T-002 两个任务后，仪式成本超过�
 2. 门禁回归原生：`.githooks/pre-commit` 直接跑 lint、typecheck、rs-fmt、slop、tests-integrity、docs；`.githooks/pre-push` 与 CI 跑全量单测、clippy 和 harness 自测。不再有回执和指纹。
 3. 提交信息只检查格式（`类型(范围): 中文描述`，72 字符），不再要求 `Task: T-xxx` trailer。CI 去掉 `hx ci-gate` 标签检查。
 4. 删除任务状态机：`hx task/log/review/loop/boot/verify/archive/stats/inbox/release-check` 及 harness/state/。任务表改为 [docs/specs/README.md](../../specs/README.md) 里的一张表，验收项写在各自 spec 里。
-5. 审查按需且只做静态审查：能用代码检查出来的错误必须在审查前由门禁暴露，门禁全绿后才调用 reviewer。reviewer 不构建、不跑测试、不写探针，只对照 spec 推演语义、测试约束力与失败场景；只能靠运行确认的疑点按“缺测试”上报；本可被机器拦住的问题记在 finding 的 `gate_gap`，修复时补上对应检查。Claude 侧默认 `effort: medium`；跨模型审查是可选手段，不再是合并前置条件。
+5. 审查按需且只做静态审查：能用代码检查出来的错误必须在审查前由门禁暴露，门禁全绿后才调用 reviewer。reviewer 不构建、不跑测试、不写探针，只对照 spec 推演语义、测试约束力与失败场景；只能靠运行确认的疑点按“缺测试”上报；本可被机器拦住的问题记在 finding 的 `gate_gap`，修复时补上对应检查。Claude 侧默认 `effort: high`：审查不跑构建和测试，推理深度是唯一的投入，不在这里省；跨模型审查是可选手段，不再是合并前置条件。
 
 ## 备选方案与放弃原因
 - 只修 H-011 等已知问题、保留状态机：每个问题都能修，但修复本身在增加 harness 体积，转向循环在加强仪式而不是减少错误。
@@ -35,4 +35,4 @@ ADR-0001 的 harness 跑完 T-001、T-002 两个任务后，仪式成本超过�
 
 ## 如何机械地守住这个决策
 - `harness/tests/test_guard.py`：命令规则恰好是上述高危集合；写入原受保护路径放行；钩子配置只注册 PreToolUse；钩子与 hx 运行后 harness/ 下文件集合不变；源码不引用 harness/state。
-- `harness/tests/test_checks.py`：提交信息不要求 Task trailer；pre-commit/pre-push/CI 包含约定的命令且不含 `verify`、`ci-gate`；hx 不再接受状态机子命令；reviewer 的 effort 为 medium。
+- `harness/tests/test_checks.py`：提交信息不要求 Task trailer；pre-commit/pre-push/CI 包含约定的命令且不含 `verify`、`ci-gate`；hx 不再接受状态机子命令；reviewer 的 effort 为 high。
