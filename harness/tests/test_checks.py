@@ -114,6 +114,14 @@ class AgentsTest(unittest.TestCase):
         self.assertEqual(roles["reviewer"]["agy"].get("model"), "pro")
         self.assertIn("effort: high", read(".claude/agents/reviewer.md"))
 
+    def test_writers_include_multi_replace_tool(self):
+        roles = core.read_json(ROOT / "harness" / "agents" / "roles.json")
+        for name in ("planner", "gardener"):
+            self.assertIn("multi_replace_file_content", roles[name]["agy"]["tools"], name)
+            self.assertIn("multi_replace_file_content", read(f".agents/agents/{name}.md"), name)
+        for name in ("explorer", "reviewer", "evaluator"):
+            self.assertNotIn("multi_replace_file_content", roles[name]["agy"]["tools"], name)
+
     def test_review_schema_supports_static_review(self):
         schema = core.read_json(ROOT / "harness" / "templates" / "review-schema.json")
         finding = schema["properties"]["findings"]["items"]

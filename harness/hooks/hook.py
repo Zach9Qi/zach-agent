@@ -17,25 +17,35 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "bin"))
 
 from lib import core, guard  # noqa: E402
 
-READ_TOOLS = {"Read", "read_file", "view_file"}
+READ_TOOLS = {"Read", "read_file", "view_file", "grep_search"}
 CMD_TOOLS = {"Bash", "PowerShell", "run_command"}
 
 
-def tool_call(cli: str, p: dict) -> tuple[str | None, str | None]:
-    """返回 (命令, 读取路径)。"""
+def tool_call(cli: str, p: dict) -> tuple[str | None, list[str]]:
+    """返回 (命令, 待检查的读取路径列表)。"""
     if cli == "claude":
         name, args = p.get("tool_name", ""), p.get("tool_input") or {}
     else:
         tc = p.get("toolCall") or {}
         name, args = tc.get("name", ""), tc.get("args") or {}
     command = (args.get("command") or args.get("CommandLine")) if name in CMD_TOOLS else None
-    raw_path = args.get("file_path") or args.get("AbsolutePath") or args.get("TargetFile") or args.get("Path")
-    return command, raw_path if name in READ_TOOLS else None
+    if name not in READ_TOOLS:
+        return command, []
+    raw_path = (args.get("file_path") or args.get("AbsolutePath") or args.get("TargetFile")
+                or args.get("Path") or args.get("SearchPath"))
+    paths = [raw_path] if raw_path else []
+    if name == "grep_search" and isinstance(args.get("Includes"), list):
+        paths += [x for x in args["Includes"] if isinstance(x, str) and x and not x.startswith("!")]
+    return command, paths
 
 
 def decide(cli: str, p: dict, policy: dict) -> dict | None:
-    command, read_path = tool_call(cli, p)
-    decision, reason = guard.evaluate(command=command, read_path=read_path, policy=policy)
+    command, read_paths = tool_call(cli, p)
+    decision, reason = guard.evaluate(command=command, policy=policy)
+    for path in read_paths:
+        if decision == "deny":
+            break
+        decision, reason = guard.evaluate(read_path=path, policy=policy)
     if decision == "deny":
         if cli == "claude":
             return {"hookSpecificOutput": {"hookEventName": "PreToolUse",

@@ -8,6 +8,7 @@ tools:
   - list_dir
   - write_to_file
   - replace_file_content
+  - multi_replace_file_content
   - run_command
 model: flash
 subagent: true
