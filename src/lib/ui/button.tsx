@@ -14,10 +14,12 @@ export interface ButtonProps extends ComponentProps<"button"> {
   asChild?: boolean;
 }
 
-export function Button({ variant = "plain", asChild = false, className, ...props }: ButtonProps) {
+export function Button({ variant = "plain", asChild = false, className, type, ...props }: ButtonProps) {
   const Component = asChild ? Slot : "button";
   return (
     <Component
+      // 原生 button 默认 type=submit，放进表单会意外提交；asChild 时子元素未必是 button，不强加 type。
+      type={asChild ? type : (type ?? "button")}
       className={cn(
         "inline-flex items-center justify-center rounded-md text-sm transition-colors",
         "focus-visible:ring-2 focus-visible:ring-accent focus-visible:outline-none",

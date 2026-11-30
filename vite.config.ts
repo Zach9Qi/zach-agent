@@ -28,7 +28,8 @@ export default defineConfig({
   },
   test: {
     environment: "jsdom",
-    globals: true,
+    // 不注入全局 describe/expect，测试文件显式 import，避免源码误用全局变量也能通过类型检查。
+    globals: false,
     setupFiles: ["./src/test/setup.ts"],
     include: ["src/**/*.test.{ts,tsx}"],
     restoreMocks: true,

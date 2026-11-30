@@ -1,7 +1,6 @@
 {
   "$schema": "https://schema.tauri.app/config/2",
   "productName": "zach-agent",
-  "version": "../package.json",
   "identifier": "dev.zachagent.desktop",
   "build": {
     "beforeDevCommand": "bun run dev",
