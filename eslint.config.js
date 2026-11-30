@@ -5,6 +5,8 @@ import reactRefresh from "eslint-plugin-react-refresh";
 import globals from "globals";
 import tseslint from "typescript-eslint";
 
+import designGuard from "./harness/eslint/design-guard.js";
+
 // 前端分层的全部元素类型，策略里“任意元素”要显式列出（boundaries 不接受空选择器）。
 const ALL_ELEMENTS = ["types", "lib", "services", "features", "app", "test-support"];
 const ENTRY = { file: { categories: "entry" } };
@@ -44,12 +46,25 @@ export default tseslint.config(
     },
   },
   {
-    files: ["*.config.{js,mjs,cjs,ts}"],
+    // harness/eslint/ 下的本地规则由 ESLint 在 Node 中加载。
+    files: ["*.config.{js,mjs,cjs,ts}", "harness/**/*.{js,mjs}"],
     languageOptions: { globals: globals.node },
   },
   {
     files: ["e2e/**/*.{ts,mts,cts}"],
     languageOptions: { globals: { ...globals.browser, ...globals.node } },
+  },
+  // 防 AI 味视觉门禁（ADR-0006 第二层）：拦截 docs/design/anti-patterns.md 第 1 节的禁止模式，
+  // 合法例外用 `design-waiver: 原因` 注释豁免。规则由 src/test/design-guard.test.ts 用正反样例锁住。
+  {
+    files: ["src/**/*.{ts,tsx}"],
+    plugins: { design: designGuard },
+    rules: { "design/design-guard": "error" },
+  },
+  // 该测试以字符串保存全部违规样例，开着规则会拦住样例本身；规则行为由它对内存片段 lintText 校验，不依赖这里。
+  {
+    files: ["src/test/design-guard.test.ts"],
+    rules: { "design/design-guard": "off" },
   },
   // 前端分层（docs/architecture/overview.md）：types → lib → services → features → app，
   // 只允许依赖左边的层；services 是唯一能调用 Tauri IPC 的层；features 之间互不依赖。
