@@ -197,7 +197,8 @@ impl OpenAiResponsesProvider {
                         return Err(CoreError::Cancelled);
                     }
                     let retryable = err.is_connect() || err.is_timeout() || err.is_request();
-                    if retryable && attempt < self.config.max_retries {
+                    // 只有建连失败时请求必定未送达；请求体发出后断连可能已在上游计费或落库，不重发 POST。
+                    if err.is_connect() && attempt < self.config.max_retries {
                         let delay = backoff_delay(&self.config, attempt);
                         cancellable_sleep(delay, &cancel).await?;
                         continue;
@@ -291,13 +292,8 @@ async fn read_error_body(
         () = cancel.cancelled() => return Err(CoreError::Cancelled),
         res = response.bytes() => res,
     };
-    match bytes_res {
-        Ok(bytes) => {
-            let take = bytes.len().min(MAX_ERROR_BODY_BYTES);
-            Ok(bytes[..take].to_vec())
-        }
-        Err(_) => Ok(Vec::new()),
-    }
+    // 不在此截断：先在完整错误体上做密钥精确脱敏，再由 `map_http_error` 截断，避免密钥跨截断边界残留前缀。
+    Ok(bytes_res.map(|bytes| bytes.to_vec()).unwrap_or_default())
 }
 
 #[derive(Debug, Deserialize)]
@@ -329,7 +325,7 @@ fn map_http_error(status: u16, body: &[u8], active_secret: Option<&str>) -> Core
         return CoreError::Provider {
             // OpenAI 的 `code` 更具体（如 `invalid_api_key`），缺失时退回 `type`。
             code: parsed.error.code.or(parsed.error.kind),
-            message: redact_message(&raw_msg, active_secret),
+            message: truncate_message(redact_message(&raw_msg, active_secret)),
             retryable,
             status_code: Some(status),
         };
@@ -344,10 +340,22 @@ fn map_http_error(status: u16, body: &[u8], active_secret: Option<&str>) -> Core
     };
     CoreError::Provider {
         code: None,
-        message: redact_message(&raw_msg, active_secret),
+        message: truncate_message(redact_message(&raw_msg, active_secret)),
         retryable,
         status_code: Some(status),
     }
+}
+
+/// 按字节上限截断已脱敏的错误消息，退到 UTF-8 字符边界。
+fn truncate_message(mut message: String) -> String {
+    if message.len() > MAX_ERROR_BODY_BYTES {
+        let mut cut = MAX_ERROR_BODY_BYTES;
+        while !message.is_char_boundary(cut) {
+            cut -= 1;
+        }
+        message.truncate(cut);
+    }
+    message
 }
 
 fn map_transport_error(
@@ -668,8 +676,8 @@ mod tests {
     use reqwest::header::{HeaderMap, HeaderValue, RETRY_AFTER};
 
     use super::{
-        OpenAiResponsesConfig, backoff_delay, build_headers, is_retryable_status, map_http_error,
-        parse_retry_after, redact_tokens,
+        MAX_ERROR_BODY_BYTES, OpenAiResponsesConfig, backoff_delay, build_headers,
+        is_retryable_status, map_http_error, parse_retry_after, redact_tokens,
     };
 
     #[test]
@@ -778,5 +786,26 @@ mod tests {
             build_headers(&override_auth, &SecretString::new("sk-proj-header-999")),
             Err(CoreError::InvalidInput { .. })
         ));
+    }
+
+    #[test]
+    fn redacts_secret_straddling_error_body_truncation_boundary() {
+        // 非 JSON 错误体超过上限，且无前缀网关令牌恰好跨在截断边界上。
+        let secret = "gwtok-0123456789abcdef";
+        let mut body = "x".repeat(MAX_ERROR_BODY_BYTES - 11);
+        body.push(' ');
+        body.push_str(secret);
+        body.push(' ');
+        body.push_str(&"y".repeat(512));
+        let err = map_http_error(401, body.as_bytes(), Some(secret));
+        let CoreError::Provider { message, .. } = &err else {
+            panic!("预期 CoreError::Provider，实际：{err:?}");
+        };
+        assert!(!message.contains("gwtok-0123"), "截断边界残留密钥前缀");
+        assert!(
+            message.len() <= MAX_ERROR_BODY_BYTES,
+            "错误消息未按上限截断：{} 字节",
+            message.len()
+        );
     }
 }

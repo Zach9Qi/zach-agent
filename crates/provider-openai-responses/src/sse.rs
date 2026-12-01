@@ -30,9 +30,7 @@ enum ItemState {
         index: u32,
         args_streamed: bool,
     },
-    Message {
-        had_parts: bool,
-    },
+    Message,
     Ignored,
 }
 
@@ -53,6 +51,8 @@ pub(crate) struct SseDecoder {
     started: bool,
     items: BTreeMap<u64, ItemState>,
     text_parts: BTreeMap<(u64, u64), TextPart>,
+    /// 已开过文本分片的 `output_index`；不依赖 `output_item.added`，网关省略 added 时也能避免 done 重复回填。
+    text_outputs: BTreeSet<u64>,
     open_blocks: BTreeSet<u32>,
     saw_function_call: bool,
     finished: bool,
@@ -309,7 +309,7 @@ impl SseDecoder {
                 last_summary_index: None,
             },
             Some("function_call") => self.open_function_call(item, out),
-            Some("message") => ItemState::Message { had_parts: false },
+            Some("message") => ItemState::Message,
             _ => ItemState::Ignored,
         };
         self.items.insert(output_index, state);
@@ -360,8 +360,7 @@ impl SseDecoder {
                 self.close_block(index, out);
             }
             Some("message") => {
-                let had_parts = matches!(state, Some(ItemState::Message { had_parts: true }))
-                    || self.text_parts.keys().any(|(oi, _)| *oi == output_index);
+                let had_parts = self.text_outputs.remove(&output_index);
                 let open: Vec<(u64, u64)> = self
                     .text_parts
                     .keys()
@@ -444,9 +443,7 @@ impl SseDecoder {
         if let Some(part) = self.text_parts.get(&key) {
             return part.index;
         }
-        if let Some(ItemState::Message { had_parts }) = self.items.get_mut(&key.0) {
-            *had_parts = true;
-        }
+        self.text_outputs.insert(key.0);
         let index = self.open_block(StreamBlockKind::Text, out);
         self.text_parts.insert(
             key,
@@ -621,6 +618,7 @@ impl SseDecoder {
             self.close_block(index, out);
         }
         self.text_parts.clear();
+        self.text_outputs.clear();
         self.items.clear();
         let usage = response
             .and_then(|r| r.get("usage"))
@@ -1198,6 +1196,25 @@ mod tests {
                     text: "无 part.added 也能开块".into()
                 },
             ]
+        );
+    }
+
+    #[test]
+    fn message_without_item_added_is_not_backfilled_twice_after_part_done() {
+        // 网关省略 output_item.added，但下发了增量与 content_part.done；item done 不得再回填一遍。
+        let raw = sse(&[
+            json!({"type": "response.created", "response": {"id": "resp_noadd", "model": "gpt-5"}}),
+            json!({"type": "response.output_text.delta", "output_index": 0, "content_index": 0, "delta": "你好"}),
+            json!({"type": "response.content_part.done", "output_index": 0, "content_index": 0, "part": {"type": "output_text", "text": "你好"}}),
+            json!({"type": "response.output_item.done", "output_index": 0, "item": {"id": "msg_noadd", "type": "message", "role": "assistant", "content": [{"type": "output_text", "text": "你好"}]}}),
+            json!({"type": "response.completed", "response": {"id": "resp_noadd", "status": "completed", "output": [], "usage": {"input_tokens": 3, "output_tokens": 1}}}),
+        ]);
+        let response = accumulate(&decode_ok(&raw, 5));
+        assert_eq!(
+            response.content,
+            vec![ContentBlock::Text {
+                text: "你好".into()
+            }]
         );
     }
 }

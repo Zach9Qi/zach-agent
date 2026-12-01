@@ -517,6 +517,102 @@ async fn retries_429_with_retry_after_zero_and_succeeds_on_second_attempt() {
 }
 
 #[tokio::test]
+async fn honors_retry_after_header_over_short_exponential_backoff() {
+    let listener = TcpListener::bind("127.0.0.1:0").await.expect("绑定失败");
+    let addr = listener.local_addr().expect("地址失败");
+    let arrivals = Arc::new(Mutex::new(Vec::<Instant>::new()));
+    let arrivals_srv = Arc::clone(&arrivals);
+
+    let server = tokio::spawn(async move {
+        for attempt in 0..2 {
+            let (mut socket, _) = listener.accept().await.expect("accept 失败");
+            let _ = read_http_request(&mut socket).await;
+            arrivals_srv.lock().await.push(Instant::now());
+            if attempt == 0 {
+                write_json_error(
+                    &mut socket,
+                    "429 Too Many Requests",
+                    "Retry-After: 1\r\n",
+                    r#"{"error":{"message":"slow down","type":"requests","code":"rate_limit_exceeded"}}"#,
+                )
+                .await;
+            } else {
+                write_sse_response(&mut socket, TEXT_FIXTURE).await;
+            }
+        }
+    });
+
+    // 指数退避只有 5～10ms；若忽略 Retry-After，第二次请求会在 1s 之前到达。
+    let provider = provider_at(addr, "sk-proj-retry-after", |c| {
+        c.max_retries = 2;
+        c.initial_backoff = Duration::from_millis(5);
+        c.max_backoff = Duration::from_millis(10);
+    });
+    let mut stream = provider
+        .stream(sample_request(), CancelSource::new().token())
+        .await
+        .expect("Retry-After 等待后重试应成功");
+    assert_eq!(
+        collect_response(&mut stream).await.stop_reason,
+        StopReason::EndTurn
+    );
+    server.await.expect("mock server 失败");
+
+    let times = arrivals.lock().await;
+    assert_eq!(times.len(), 2);
+    let gap = times[1].duration_since(times[0]);
+    assert!(
+        gap >= Duration::from_millis(900),
+        "未遵守 Retry-After: 1，两次请求间隔仅 {gap:?}"
+    );
+    assert!(
+        gap < Duration::from_secs(3),
+        "Retry-After 等待过长：{gap:?}"
+    );
+}
+
+#[tokio::test]
+async fn connection_closed_after_request_sent_is_not_replayed() {
+    let listener = TcpListener::bind("127.0.0.1:0").await.expect("绑定失败");
+    let addr = listener.local_addr().expect("地址失败");
+    let hits = Arc::new(AtomicUsize::new(0));
+    let hits_srv = Arc::clone(&hits);
+
+    let server = tokio::spawn(async move {
+        // 收完整请求体后不回响应头直接断开；上游可能已开始生成，重发会重复计费。
+        let (mut socket, _) = listener.accept().await.expect("accept 失败");
+        let _ = read_http_request(&mut socket).await;
+        hits_srv.fetch_add(1, Ordering::SeqCst);
+        drop(socket);
+        if let Ok(Ok((mut socket, _))) =
+            tokio::time::timeout(Duration::from_millis(300), listener.accept()).await
+        {
+            let _ = read_http_request(&mut socket).await;
+            hits_srv.fetch_add(1, Ordering::SeqCst);
+            write_sse_response(&mut socket, TEXT_FIXTURE).await;
+        }
+    });
+
+    let provider = provider_at(addr, "sk-proj-no-replay", |c| {
+        c.max_retries = 2;
+        c.initial_backoff = Duration::from_millis(5);
+        c.max_backoff = Duration::from_millis(10);
+    });
+    let err = expect_stream_err(
+        provider
+            .stream(sample_request(), CancelSource::new().token())
+            .await,
+        "请求已发出后断连必须报错而非重发",
+    );
+    assert!(matches!(
+        err,
+        CoreError::Provider { code: Some(ref c), .. } if c == "transport_error"
+    ));
+    server.await.expect("mock server 失败");
+    assert_eq!(hits.load(Ordering::SeqCst), 1, "已发出的 POST 不得重发");
+}
+
+#[tokio::test]
 async fn stops_retrying_after_max_retries_on_persistent_429_and_503() {
     let listener = TcpListener::bind("127.0.0.1:0").await.expect("绑定失败");
     let addr = listener.local_addr().expect("地址失败");
