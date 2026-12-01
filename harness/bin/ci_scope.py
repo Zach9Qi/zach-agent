@@ -1,0 +1,137 @@
+#!/usr/bin/env python3
+"""CI 变更范围判定：按改动路径决定跳过哪些重型域检查，未知路径或非 PR 事件一律全量。"""
+from __future__ import annotations
+
+import argparse
+import fnmatch
+import sys
+from pathlib import Path
+
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+
+from lib import core  # noqa: E402
+
+FULL_SCOPE = {"frontend": True, "rust": True, "harness": True}
+
+# 改动这些文件必须全量跑，避免 CI 逻辑或自身分类出错时漏检。
+FORCE_FULL_PREFIXES = (".github/workflows/",)
+FORCE_FULL_FILES = frozenset({"harness/bin/ci_scope.py"})
+
+DOCS_ONLY_PREFIXES = ("docs/",)
+DOCS_ONLY_FILES = frozenset({
+    "README.md",
+    "CHANGELOG.md",
+    ".gitignore",
+    ".editorconfig",
+})
+DOCS_ONLY_GLOBS = ("LICENSE*",)
+
+FRONTEND_PREFIXES = ("src/", "e2e/", "public/")
+FRONTEND_FILES = frozenset({
+    "index.html",
+    "package.json",
+    "bun.lock",
+    "bunfig.toml",
+})
+FRONTEND_GLOBS = (
+    "tsconfig*.json",
+    "vite.config.*",
+    "vitest.config.*",
+    "eslint.config.*",
+    "playwright.config.*",
+    "postcss.config.*",
+    "tailwind.config.*",
+)
+
+RUST_PREFIXES = ("crates/", "src-tauri/", ".cargo/")
+RUST_FILES = frozenset({
+    "Cargo.toml",
+    "Cargo.lock",
+    "rust-toolchain",
+    "rust-toolchain.toml",
+})
+
+# 同时影响壳层构建与前端窗口/端口集成的配置。
+BOTH_FE_RS_FILES = frozenset({"src-tauri/tauri.conf.json"})
+
+HARNESS_PREFIXES = ("harness/", ".githooks/", ".claude/", ".agents/", ".github/")
+HARNESS_FILES = frozenset({"AGENTS.md", "CLAUDE.md"})
+
+
+def _normalize(path: str) -> str:
+    s = path.strip().replace("\\", "/")
+    while s.startswith("./"):
+        s = s[2:]
+    return s
+
+
+def _matches_any_glob(path: str, globs: tuple[str, ...]) -> bool:
+    return any(fnmatch.fnmatch(path, pat) for pat in globs)
+
+
+def classify_paths(paths: list[str]) -> dict[str, bool]:
+    """根据变更文件路径列表决定启用哪些域检查；空列表或含未知路径一律全量。"""
+    cleaned = [_normalize(p) for p in paths if p and p.strip()]
+    if not cleaned:
+        return dict(FULL_SCOPE)
+
+    scope = {"frontend": False, "rust": False, "harness": False}
+    for p in cleaned:
+        if p in FORCE_FULL_FILES or p.startswith(FORCE_FULL_PREFIXES):
+            return dict(FULL_SCOPE)
+        if p in BOTH_FE_RS_FILES:
+            scope["frontend"] = True
+            scope["rust"] = True
+            continue
+        matched = False
+        if p in FRONTEND_FILES or p.startswith(FRONTEND_PREFIXES) or _matches_any_glob(p, FRONTEND_GLOBS):
+            scope["frontend"] = True
+            matched = True
+        if p in RUST_FILES or p.startswith(RUST_PREFIXES):
+            scope["rust"] = True
+            matched = True
+        if p in HARNESS_FILES or p.startswith(HARNESS_PREFIXES):
+            scope["harness"] = True
+            matched = True
+        if p in DOCS_ONLY_FILES or p.startswith(DOCS_ONLY_PREFIXES) or _matches_any_glob(p, DOCS_ONLY_GLOBS):
+            matched = True
+        if not matched:
+            return dict(FULL_SCOPE)
+    return scope
+
+
+def changed_paths(base: str | None = None) -> list[str]:
+    ref = base or core.base_ref()
+    res = core.git("diff", "--name-only", f"{ref}..HEAD")
+    if res.returncode != 0:
+        return []
+    return [line for line in res.stdout.splitlines() if line.strip()]
+
+
+def resolve_scope(event: str, base: str | None = None, paths: list[str] | None = None) -> dict[str, bool]:
+    if event != "pull_request":
+        return dict(FULL_SCOPE)
+    files = changed_paths(base) if paths is None else paths
+    return classify_paths(files)
+
+
+def main(argv: list[str] | None = None) -> int:
+    core.setup_stdio()
+    parser = argparse.ArgumentParser(description="计算 CI 变更检查范围")
+    parser.add_argument("--event", required=True, help="GitHub 事件名（如 pull_request / push）")
+    parser.add_argument("--base", help="比较基线引用，默认取 HX_BASE / origin/main 的 merge-base")
+    parser.add_argument("--paths", nargs="*", help="直接传入变更路径列表（用于测试）")
+    parser.add_argument("--github-output", help="写入 GITHUB_OUTPUT 文件路径")
+    args = parser.parse_args(argv)
+
+    scope = resolve_scope(event=args.event, base=args.base, paths=args.paths)
+    lines = [f"{k}={'true' if scope[k] else 'false'}" for k in ("frontend", "rust", "harness")]
+    if args.github_output:
+        with Path(args.github_output).open("a", encoding="utf-8", newline="\n") as fh:
+            fh.write("\n".join(lines) + "\n")
+    print("ci-scope: " + ", ".join(lines))
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())

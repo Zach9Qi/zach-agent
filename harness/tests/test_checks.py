@@ -201,7 +201,10 @@ class NativeGatesTest(unittest.TestCase):
         text = read(".github/workflows/ci.yml")
         for cmd in ("bun run test", "cargo clippy --workspace --all-targets -- -D warnings", "cargo test --workspace",
                     "hx.py check slop", "hx.py check tests", "hx.py check docs",
-                    "playwright install --with-deps chromium", "unittest discover -s harness/tests"):
+                    "playwright install --with-deps --only-shell chromium",
+                    "playwright install --only-shell chromium",
+                    "bun run test:e2e", "ci_scope.py",
+                    "unittest discover -s harness/tests"):
             self.assertIn(cmd, text)
         for gone in ("ci-gate", "verify --full", "labeled"):
             self.assertNotIn(gone, text)
