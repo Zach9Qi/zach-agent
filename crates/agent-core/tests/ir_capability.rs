@@ -251,6 +251,23 @@ fn ir_roundtrip_covers_all_protocol_matrix_capabilities() {
     };
     assert_json_roundtrip(&minimal_request);
 
+    // 覆盖三协议全部 ProtocolKind 与全部 ReasoningEffort 档位往返
+    assert_json_roundtrip(&vec![
+        ProtocolKind::AnthropicMessages,
+        ProtocolKind::OpenAiChatCompletions,
+        ProtocolKind::OpenAiResponses,
+    ]);
+    assert_json_roundtrip(&ReasoningOpaque {
+        protocol: ProtocolKind::OpenAiChatCompletions,
+        payload: "compat_payload".into(),
+        item_id: None,
+    });
+    assert_json_roundtrip(&vec![
+        ReasoningEffort::Low,
+        ReasoningEffort::Medium,
+        ReasoningEffort::High,
+    ]);
+
     // 2. 全部 8 种 StopReason
     let all_stop_reasons = vec![
         StopReason::EndTurn,
@@ -442,6 +459,13 @@ fn ir_roundtrip_covers_all_protocol_matrix_capabilities() {
             tool_use_id: "toolu_01".into(),
             approved: true,
             reason: None,
+        },
+        AgentEvent::ApprovalResolved {
+            session_id: "sess_1".into(),
+            step_index: 0,
+            tool_use_id: "toolu_02".into(),
+            approved: false,
+            reason: Some("用户拒绝执行外部命令".into()),
         },
         AgentEvent::ToolCallFinished {
             session_id: "sess_1".into(),
@@ -656,6 +680,36 @@ fn cancel_token_drop_reclaims_waiter_slot_without_linear_growth() {
     source.cancel();
     assert_eq!(old_wake.count(), 0);
     assert_eq!(new_wake.count(), 1);
+
+    // 并发挂起两个 future 后仅 drop 其中一个，再触发 cancel 时被丢弃的 Waker 不得被唤醒
+    let source2 = CancelSource::new();
+    let token2 = source2.token();
+    let dropped_wake = CountingWake::new();
+    let active_wake = CountingWake::new();
+    let dropped_waker = Waker::from(Arc::clone(&dropped_wake));
+    let active_waker = Waker::from(Arc::clone(&active_wake));
+    let mut dropped_cx = TaskContext::from_waker(&dropped_waker);
+    let mut active_cx = TaskContext::from_waker(&active_waker);
+
+    let mut dropped_fut = token2.cancelled();
+    let mut active_fut = token2.cancelled();
+    assert_eq!(
+        Pin::new(&mut dropped_fut).poll(&mut dropped_cx),
+        Poll::Pending
+    );
+    assert_eq!(
+        Pin::new(&mut active_fut).poll(&mut active_cx),
+        Poll::Pending
+    );
+    drop(dropped_fut);
+
+    source2.cancel();
+    assert_eq!(dropped_wake.count(), 0);
+    assert_eq!(active_wake.count(), 1);
+    assert_eq!(
+        Pin::new(&mut active_fut).poll(&mut active_cx),
+        Poll::Ready(())
+    );
 }
 
 #[test]
@@ -1017,6 +1071,8 @@ fn spi_traits_are_dyn_compatible_and_contracts_hold() {
         }),
     };
     assert!(format!("{bundle:?}").contains("mock-provider"));
+    assert_eq!(bundle.provider.id(), "mock-provider");
+    assert_eq!(bundle.provider.protocol(), ProtocolKind::AnthropicMessages);
 
     let source = CancelSource::new();
     let token = source.token();
@@ -1227,40 +1283,76 @@ fn spi_traits_are_dyn_compatible_and_contracts_hold() {
     .unwrap_err();
     assert!(matches!(cred_err, CoreError::Credential { .. }));
 
-    // CoreError 全部 10 种变体的 Display 覆盖
-    let all_errors = [
-        CoreError::Provider {
-            code: Some("rate_limit_error".into()),
-            message: "too many requests".into(),
-            retryable: true,
-            status_code: Some(429),
-        },
-        CoreError::Tool {
-            tool_name: "read_file".into(),
-            message: "io error".into(),
-        },
-        CoreError::Storage {
-            message: "sqlite busy".into(),
-        },
-        CoreError::Context {
-            message: "budget exceeded".into(),
-        },
-        CoreError::Credential {
-            message: "keychain denied".into(),
-        },
-        CoreError::InvalidInput {
-            message: "empty model".into(),
-        },
-        CoreError::PolicyDenied {
-            reason: "rm -rf".into(),
-        },
-        CoreError::Cancelled,
-        CoreError::MaxStepsExceeded { max_steps: 8 },
-        CoreError::Internal {
-            message: "invariant".into(),
-        },
+    // CoreError 全部 10 种变体（含 Provider 带/不带状态码与错误码两条分支）的 Display 精确覆盖
+    let expected_displays: [(CoreError, &str); 11] = [
+        (
+            CoreError::Provider {
+                code: Some("rate_limit_error".into()),
+                message: "too many requests".into(),
+                retryable: true,
+                status_code: Some(429),
+            },
+            "模型提供方错误 (HTTP 429) [rate_limit_error]: too many requests",
+        ),
+        (
+            CoreError::Provider {
+                code: None,
+                message: "stream truncated".into(),
+                retryable: true,
+                status_code: None,
+            },
+            "模型提供方错误: stream truncated",
+        ),
+        (
+            CoreError::Tool {
+                tool_name: "read_file".into(),
+                message: "io error".into(),
+            },
+            "工具 `read_file` 执行失败: io error",
+        ),
+        (
+            CoreError::Storage {
+                message: "sqlite busy".into(),
+            },
+            "存储操作失败: sqlite busy",
+        ),
+        (
+            CoreError::Context {
+                message: "budget exceeded".into(),
+            },
+            "上下文准备失败: budget exceeded",
+        ),
+        (
+            CoreError::Credential {
+                message: "keychain denied".into(),
+            },
+            "凭据访问失败: keychain denied",
+        ),
+        (
+            CoreError::InvalidInput {
+                message: "empty model".into(),
+            },
+            "输入参数无效: empty model",
+        ),
+        (
+            CoreError::PolicyDenied {
+                reason: "rm -rf".into(),
+            },
+            "策略拒绝执行: rm -rf",
+        ),
+        (CoreError::Cancelled, "操作已取消"),
+        (
+            CoreError::MaxStepsExceeded { max_steps: 8 },
+            "超出最大执行步数 (8)",
+        ),
+        (
+            CoreError::Internal {
+                message: "invariant".into(),
+            },
+            "内核内部错误: invariant",
+        ),
     ];
-    for err in &all_errors {
-        assert!(!err.to_string().is_empty());
+    for (err, expected) in &expected_displays {
+        assert_eq!(err.to_string(), *expected);
     }
 }
