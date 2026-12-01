@@ -99,7 +99,8 @@ describe("DesignSpecimen 实景元素", () => {
     render(<DesignSpecimen />);
 
     expect(screen.getAllByRole("group", { name: /请求/ })).toHaveLength(2);
-    // 多张审批卡并存时只有最新一张拿默认焦点（patterns.md 第 5 节），先挂载的不能被后挂载的抢走，反之亦然。
+    // 页面上最新的一张是高危卡，默认焦点应落在它的“拒绝”上（patterns.md 第 5 节）。高危卡本来就最后挂载，
+    // 这条断言约束不到普通卡的 autoFocus={false}；“不抢焦点”由 ApprovalCard.test.tsx 的多卡用例覆盖。
     const latest = screen.getByRole("group", { name: "请求删除工作区外的目录" });
     expect(within(latest).getByRole("button", { name: "拒绝" })).toHaveFocus();
     expect(screen.getByRole("textbox", { name: "输入消息" })).toBeInTheDocument();
