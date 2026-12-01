@@ -1,0 +1,96 @@
+import { render, screen, within } from "@testing-library/react";
+import userEvent from "@testing-library/user-event";
+import { afterEach, describe, expect, it } from "vitest";
+
+import { DesignSpecimen } from "./DesignSpecimen";
+
+afterEach(() => {
+  delete document.documentElement.dataset.theme;
+});
+
+describe("DesignSpecimen 主题切换", () => {
+  it("深色/浅色写入 html[data-theme]，跟随系统移除该属性", async () => {
+    const user = userEvent.setup();
+    render(<DesignSpecimen />);
+    const bar = screen.getByRole("group", { name: "主题" });
+
+    await user.click(within(bar).getByRole("button", { name: "深色" }));
+    expect(document.documentElement.dataset.theme).toBe("dark");
+    expect(within(bar).getByRole("button", { name: "深色" })).toHaveAttribute("aria-pressed", "true");
+
+    await user.click(within(bar).getByRole("button", { name: "浅色" }));
+    expect(document.documentElement.dataset.theme).toBe("light");
+
+    await user.click(within(bar).getByRole("button", { name: "跟随系统" }));
+    expect(document.documentElement).not.toHaveAttribute("data-theme");
+    expect(within(bar).getByRole("button", { name: "跟随系统" })).toHaveAttribute("aria-pressed", "true");
+  });
+});
+
+describe("DesignSpecimen 步骤时间轴", () => {
+  it("点击汇总条原位展开步骤列表，再次点击收折", async () => {
+    const user = userEvent.setup();
+    render(<DesignSpecimen />);
+    const summary = screen.getByRole("button", { name: /已完成 4 步/ });
+
+    expect(summary).toHaveAttribute("aria-expanded", "false");
+    expect(screen.queryByRole("list", { name: "执行步骤" })).not.toBeInTheDocument();
+
+    await user.click(summary);
+    expect(summary).toHaveAttribute("aria-expanded", "true");
+    expect(screen.getByRole("list", { name: "执行步骤" })).toBeInTheDocument();
+
+    await user.click(summary);
+    expect(summary).toHaveAttribute("aria-expanded", "false");
+    expect(screen.queryByRole("list", { name: "执行步骤" })).not.toBeInTheDocument();
+  });
+
+  it("点击单步展开等宽入参出参块，再次点击收折", async () => {
+    const user = userEvent.setup();
+    render(<DesignSpecimen />);
+    await user.click(screen.getByRole("button", { name: /已完成 4 步/ }));
+    const steps = screen.getByRole("list", { name: "执行步骤" });
+    const step = within(steps).getByRole("button", { name: /读取 crates\/agent-core\/src\/plugin.rs/ });
+
+    expect(step).toHaveAttribute("aria-expanded", "false");
+    expect(screen.queryByRole("region", { name: /读取 crates\/agent-core\/src\/plugin.rs 的入参与出参/ })).toBeNull();
+
+    await user.click(step);
+    const io = screen.getByRole("region", { name: /读取 crates\/agent-core\/src\/plugin.rs 的入参与出参/ });
+    expect(io).toHaveTextContent("入参");
+    expect(io).toHaveTextContent("出参");
+
+    await user.click(step);
+    expect(step).toHaveAttribute("aria-expanded", "false");
+    expect(screen.queryByRole("region", { name: /读取 crates\/agent-core\/src\/plugin.rs 的入参与出参/ })).toBeNull();
+  });
+
+  it("运行态汇总显示当前动作与呼吸圆点", () => {
+    render(<DesignSpecimen />);
+
+    const running = screen.getByRole("button", { name: /正在读取/ });
+    expect(running.querySelector(".animate-breathe")).not.toBeNull();
+  });
+});
+
+describe("DesignSpecimen 实景元素", () => {
+  it("包含普通与高危两张审批卡、带 aria-label 的输入舱与底部固定入口", () => {
+    render(<DesignSpecimen />);
+
+    expect(screen.getAllByRole("group", { name: /请求/ })).toHaveLength(2);
+    expect(screen.getByRole("textbox", { name: "输入消息" })).toBeInTheDocument();
+    for (const name of ["知识库", "插件", "用量与审计", "设置"]) {
+      expect(screen.getByRole("button", { name })).toBeInTheDocument();
+    }
+  });
+
+  it("输入舱空输入时禁用发送，输入后可发送", async () => {
+    const user = userEvent.setup();
+    render(<DesignSpecimen />);
+    const send = screen.getByRole("button", { name: "发送" });
+
+    expect(send).toBeDisabled();
+    await user.type(screen.getByRole("textbox", { name: "输入消息" }), "继续");
+    expect(send).toBeEnabled();
+  });
+});

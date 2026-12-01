@@ -5,7 +5,7 @@ updated: 2026-11-30
 
 # 核心界面原型与组件模式
 
-本文件定义 `zach-agent` 主工作台、核心 Agent 交互组件与设置视图的布局和细节规范。颜色、字号、圆角、阴影与动效一律使用 [tokens.md](tokens.md) 的语义类（如 `text-ui`、`rounded-sm`、`shadow-composer`），不写任意值括号；布局尺寸（宽、高、间距）可以用 Tailwind 间距类或 `max-w-[740px]` 这类布局括号。图标尺寸写 `lucide-react` 的 `size` 属性。
+本文件定义 `zach-agent` 主工作台、核心 Agent 交互组件与设置视图的布局和细节规范。颜色、字号、圆角、阴影与动效一律使用 [tokens.md](tokens.md) 的语义类（如 `text-ui`、`rounded-sm`、`shadow-composer`），不写任意值括号；布局尺寸（宽、高、间距）可以用 Tailwind 间距类或 `max-w-[680px]` 这类布局括号。图标尺寸写 `lucide-react` 的 `size` 属性。
 
 ## 1. 通顶双栏无边框窗口壳
 
@@ -31,7 +31,7 @@ updated: 2026-11-30
 
 ## 3. 主画布对话流
 
-- **阅读列约束**：居中 `max-w-[740px] w-full mx-auto px-6`。去掉两侧 `24px` 内边距后正文宽 `692px`，`text-body`（14px）下每行约 49 个汉字、英文约 90–100 字符：中文接近舒适上限，英文偏长。保留这个宽度是为了让代码块与表格少换行，是否收窄由 T-006 样板页实测决定。轮次之间留白 `28px`，段落间距 `12px`。
+- **阅读列约束**：居中 `max-w-[680px] w-full mx-auto px-6`，去掉两侧 `24px` 内边距后正文宽 `632px`。T-006 样板页在原 `740px`（正文 `692px`）下实测 `text-body`（14px）每行约 49 个汉字、英文 108 字符，均超出舒适行长，因此收窄。代码块受影响很小：rustfmt 默认 100 列在 13px 等宽下约 780px，原宽度下同样需要横向滚动。轮次之间留白 `28px`，段落间距 `12px`。
 - **用户消息**：
   - 右对齐，最大宽度 `78%`。
   - 容器使用 `bg-surface-subtle text-fg text-body rounded-lg px-4 py-2.5`，**零边框、零阴影、零蓝底**。
@@ -67,7 +67,7 @@ Agent 执行推理、文件读写、命令执行与知识检索时，过程默�
 
 ## 6. 底部悬浮输入舱（Floating Composer）
 
-- 居中对齐主阅读列（`max-w-[740px] w-full mx-auto`），距离窗口底部 `16px`。
+- 居中对齐主阅读列（`max-w-[680px] w-full mx-auto`），距离窗口底部 `16px`。
 - 容器：`bg-surface-raised rounded-lg shadow-composer px-3.5 pt-3 pb-2.5`。聚焦时用实色 1px 焦点环 `focus-within:ring-1 focus-within:ring-accent`（对比度 ≥ 3:1），不做外发光，不用 `ring-accent/35` 这类透明度修饰：文本框本身无边框，这个环是唯一的焦点指示。
 - 输入区：无边框自适应多行文本框（`text-body`，占位符 `text-fg-tertiary`，必须带 `aria-label`），默认 1–2 行，最多扩展至 ~200px 后内部滚动。
 - 底部工具行：左侧仅放模型选择轻量触发器（`text-ui text-fg-secondary`）与工作区/文件挂载图标；右侧单一 `32×32px` 实心墨色按钮（`rounded-full` 或 `rounded-sm`，`bg-ink text-on-ink hover:bg-ink-hover`），空输入时禁用降透明度，生成中切为墨色方形停止图标。

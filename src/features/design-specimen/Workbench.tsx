@@ -1,0 +1,76 @@
+import { BookOpen, ChartColumn, Ellipsis, PanelLeft, Puzzle, Settings, SquarePen } from "lucide-react";
+import { useState } from "react";
+
+import { Button } from "@/lib/ui/button";
+import { ListRow } from "@/lib/ui/list-row";
+
+import { Composer } from "./Composer";
+import { Conversation } from "./Conversation";
+import { SESSION_GROUPS } from "./demo-data";
+
+const ICON = { size: 16, strokeWidth: 1.6, "aria-hidden": true } as const;
+
+function Sidebar({ current, onSelect, onCollapse }: { current: string; onSelect: (id: string) => void; onCollapse: () => void }) {
+  return (
+    <nav aria-label="侧栏" className="flex w-[248px] shrink-0 flex-col border-r border-hairline bg-surface-sidebar">
+      <div data-tauri-drag-region className="flex h-11 shrink-0 items-center justify-end px-2">
+        <Button aria-label="收起侧栏" className="size-7" onClick={onCollapse}>
+          <PanelLeft {...ICON} />
+        </Button>
+      </div>
+      <div className="px-2">
+        <ListRow icon={<SquarePen {...ICON} />} label="新建会话" />
+      </div>
+      <div className="min-h-0 flex-1 overflow-y-auto px-2 pb-2">
+        {SESSION_GROUPS.map((group) => (
+          <section key={group.label} aria-label={group.label} className="mt-4">
+            <h3 className="px-2.5 pb-1 text-meta text-fg-secondary">{group.label}</h3>
+            <ul>
+              {group.sessions.map((session) => (
+                <li key={session.id}>
+                  <ListRow label={session.title} selected={session.id === current} onClick={() => onSelect(session.id)} />
+                </li>
+              ))}
+            </ul>
+          </section>
+        ))}
+      </div>
+      <div className="border-t border-hairline p-2">
+        <ListRow icon={<BookOpen {...ICON} />} label="知识库" />
+        <ListRow icon={<Puzzle {...ICON} />} label="插件" />
+        <ListRow icon={<ChartColumn {...ICON} />} label="用量与审计" />
+        <ListRow icon={<Settings {...ICON} />} label="设置" className="mt-1" />
+      </div>
+    </nav>
+  );
+}
+
+// 通顶双栏工作台实景（patterns.md 第 1、2 节）。浏览器预览里不渲染窗口控制按钮，避免出现失效按钮。
+export function Workbench() {
+  const [collapsed, setCollapsed] = useState(false);
+  const [current, setCurrent] = useState("s1");
+  const title = SESSION_GROUPS.flatMap((g) => g.sessions).find((s) => s.id === current)?.title ?? "";
+
+  return (
+    <div className="flex h-[calc(100vh-44px)] min-h-[600px] border-y border-hairline">
+      {!collapsed && <Sidebar current={current} onSelect={setCurrent} onCollapse={() => setCollapsed(true)} />}
+      <div className="relative min-w-0 flex-1 overflow-y-auto bg-surface-canvas">
+        <header className="surface-glass sticky top-0 z-10 flex h-11 items-center gap-2 px-3">
+          {collapsed && (
+            <Button aria-label="展开侧栏" className="size-7" onClick={() => setCollapsed(false)}>
+              <PanelLeft {...ICON} />
+            </Button>
+          )}
+          <h2 className="min-w-0 flex-1 truncate text-ui font-medium text-fg">{title}</h2>
+          <Button aria-label="更多操作" className="size-7">
+            <Ellipsis {...ICON} />
+          </Button>
+        </header>
+        <Conversation />
+        <div className="sticky bottom-4 mx-auto w-full max-w-[680px] px-6 pb-4">
+          <Composer />
+        </div>
+      </div>
+    </div>
+  );
+}

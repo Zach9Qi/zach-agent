@@ -25,7 +25,7 @@ updated: 2026-11-30
 | 内联视觉样式 | `style={{ color: … }}`、`style={{ background: … }}`、`style={{ fontFamily: … }}`、`style={styles}` | `style` 只允许字面量对象，键限白名单：`width`/`height`/`min*`/`max*`、`inset`/`top`/`right`/`bottom`/`left`、`transform`/`translate`、`flexBasis`、`gridTemplateColumns`/`gridTemplateRows` 与 `--*` CSS 变量；其余键与非字面量对象一律拦截。`--*` 只能是新变量，不得改写 `src/styles.css` 已声明的 Token 或 Tailwind 内部 `--tw-*`（`style` 与 `[--accent:…]` 一样） |
 | 界面文案与代码 Emoji | 按钮或提示中写图标 Emoji | 统一用 `lucide-react` 线性图标 |
 
-布局类任意值（`max-w-[740px]`、`w-[248px]`、`grid-cols-[1fr_auto]`）不在拦截范围内。
+布局类任意值（`max-w-[680px]`、`w-[248px]`、`grid-cols-[1fr_auto]`）不在拦截范围内。
 
 ### 豁免规则（`design-waiver`）
 极少数无法用语义类表达的合法场景（例如展示色卡本身的开发态样板或动态数据图表），可在违规行尾或上一行加显式注释并写清原因：

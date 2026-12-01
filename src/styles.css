@@ -105,7 +105,7 @@
   --surface-subtle: #F2F2F5;
   --surface-raised: #FFFFFF;
   --surface-glass: rgb(255 255 255 / 0.84);
-  --fill-hover: rgb(0 0 0 / 0.045);
+  --fill-hover: rgb(0 0 0 / 0.03);
   --fill-active: rgb(0 0 0 / 0.08);
   --fill-selected: rgb(0 0 0 / 0.065);
   --fg: #1D1D1F;

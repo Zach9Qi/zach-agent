@@ -30,3 +30,32 @@ describe("Button", () => {
     expect(screen.getByRole("link", { name: "文档" })).not.toHaveAttribute("type");
   });
 });
+
+describe("Button 变体", () => {
+  it("ink 是唯一的实心墨色主动作，前景用 on-ink", () => {
+    render(<Button variant="ink">仅本次允许</Button>);
+
+    const button = screen.getByRole("button", { name: "仅本次允许" });
+    expect(button).toHaveClass("bg-ink", "text-on-ink", "hover:bg-ink-hover");
+    expect(button).not.toHaveClass("bg-transparent");
+  });
+
+  it("outline 用 border-strong 描边、主文字色，不填底色", () => {
+    render(<Button variant="outline">拒绝</Button>);
+
+    const button = screen.getByRole("button", { name: "拒绝" });
+    expect(button).toHaveClass("border", "border-border-strong", "text-fg", "bg-transparent");
+  });
+
+  it("plain 与 danger 保持原有的透明底与次级文字色", () => {
+    render(
+      <>
+        <Button>始终允许</Button>
+        <Button variant="danger">关闭</Button>
+      </>,
+    );
+
+    expect(screen.getByRole("button", { name: "始终允许" })).toHaveClass("bg-transparent", "text-fg-secondary");
+    expect(screen.getByRole("button", { name: "关闭" })).toHaveClass("hover:bg-danger", "hover:text-on-danger");
+  });
+});
