@@ -1,0 +1,2294 @@
+//! T-009 可中断 ReAct 循环集成测试：
+//! 覆盖 `ResponseAccumulator`、`ApprovalBroker`、`AgentRuntime::run_turn` 的全部正常、边界与异常路径，
+//! 仅使用纯 `std::task::Wake` 异步驱动，不引入 `tokio` 或其他运行时依赖。
+
+use std::collections::{HashMap, VecDeque};
+use std::future::Future;
+use std::pin::Pin;
+use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
+use std::sync::{Arc, Condvar, Mutex};
+use std::task::{Context as TaskContext, Poll, Wake, Waker};
+use std::thread;
+use std::time::{Duration, Instant};
+
+use agent_core::{
+    AgentEvent, AgentRuntime, ApprovalBroker, ApprovalDecision, ApprovalHandler, BoxFuture,
+    CancelSource, CancelToken, ContentBlock, Context as ContextPlugin, ContextInput, CoreError,
+    Hook, Message, ModelProvider, ModelRequest, ModelResponse, ModelStream, ModelStreamEvent,
+    PartialUsage, PreparedContext, ProtocolKind, ReasoningOpaque, ResponseAccumulator, RiskLevel,
+    Role, RunOutcome, SessionRecord, StopReason, Storage, StoredMessage, StreamBlockDelta,
+    StreamBlockKind, TokenUsage, Tool, ToolCallContext, ToolDefinition, ToolHookDecision,
+    ToolOutput, ToolResultContent, TraceEntry, TurnRequest,
+};
+use futures_core::Stream;
+use serde_json::json;
+
+// --- 纯 std::task::Wake 异步驱动辅助 ---
+
+struct CountingWake {
+    wakes: AtomicUsize,
+}
+
+impl CountingWake {
+    fn new() -> Arc<Self> {
+        Arc::new(Self {
+            wakes: AtomicUsize::new(0),
+        })
+    }
+
+    fn count(&self) -> usize {
+        self.wakes.load(Ordering::SeqCst)
+    }
+}
+
+impl Wake for CountingWake {
+    fn wake(self: Arc<Self>) {
+        self.wakes.fetch_add(1, Ordering::SeqCst);
+    }
+
+    fn wake_by_ref(self: &Arc<Self>) {
+        self.wakes.fetch_add(1, Ordering::SeqCst);
+    }
+}
+
+struct ThreadUnparkWake {
+    thread: thread::Thread,
+}
+
+impl Wake for ThreadUnparkWake {
+    fn wake(self: Arc<Self>) {
+        self.thread.unpark();
+    }
+
+    fn wake_by_ref(self: &Arc<Self>) {
+        self.thread.unpark();
+    }
+}
+
+fn block_on_with_timeout<F: Future>(fut: F, timeout: Duration) -> F::Output {
+    let mut fut = Box::pin(fut);
+    let wake = Arc::new(ThreadUnparkWake {
+        thread: thread::current(),
+    });
+    let waker = Waker::from(wake);
+    let mut cx = TaskContext::from_waker(&waker);
+    let deadline = Instant::now() + timeout;
+
+    loop {
+        if let Poll::Ready(value) = fut.as_mut().poll(&mut cx) {
+            return value;
+        }
+        let now = Instant::now();
+        assert!(now < deadline, "等待 Future 就绪超时（可能丢失唤醒或死锁）");
+        thread::park_timeout(deadline - now);
+    }
+}
+
+fn user_text(text: &str) -> Message {
+    Message {
+        role: Role::User,
+        content: vec![ContentBlock::Text {
+            text: text.to_owned(),
+        }],
+    }
+}
+
+fn text_only_stream(
+    text: &str,
+    usage: PartialUsage,
+    stop_reason: StopReason,
+) -> Vec<Result<ModelStreamEvent, CoreError>> {
+    vec![
+        Ok(ModelStreamEvent::MessageStart {
+            response_id: Some("msg_text".into()),
+            model: Some("mock-model".into()),
+            usage: Some(usage),
+        }),
+        Ok(ModelStreamEvent::BlockStart {
+            index: 0,
+            kind: StreamBlockKind::Text,
+        }),
+        Ok(ModelStreamEvent::BlockDelta {
+            index: 0,
+            delta: StreamBlockDelta::Text(text.to_owned()),
+        }),
+        Ok(ModelStreamEvent::BlockStop { index: 0 }),
+        Ok(ModelStreamEvent::MessageDelta {
+            stop_reason: Some(stop_reason),
+            usage: None,
+        }),
+        Ok(ModelStreamEvent::MessageStop),
+    ]
+}
+
+fn tool_use_stream(
+    calls: &[(&str, &str, &str)],
+    usage: PartialUsage,
+) -> Vec<Result<ModelStreamEvent, CoreError>> {
+    let mut events = vec![Ok(ModelStreamEvent::MessageStart {
+        response_id: Some("msg_tool".into()),
+        model: Some("mock-model".into()),
+        usage: Some(usage),
+    })];
+    for (idx, (id, name, json_args)) in calls.iter().enumerate() {
+        let index = u32::try_from(idx).expect("工具索引不超 u32");
+        events.push(Ok(ModelStreamEvent::BlockStart {
+            index,
+            kind: StreamBlockKind::ToolUse {
+                id: (*id).to_owned(),
+                name: (*name).to_owned(),
+            },
+        }));
+        if !json_args.is_empty() {
+            events.push(Ok(ModelStreamEvent::BlockDelta {
+                index,
+                delta: StreamBlockDelta::ToolInputJson((*json_args).to_owned()),
+            }));
+        }
+        events.push(Ok(ModelStreamEvent::BlockStop { index }));
+    }
+    events.push(Ok(ModelStreamEvent::MessageDelta {
+        stop_reason: Some(StopReason::ToolUse),
+        usage: None,
+    }));
+    events.push(Ok(ModelStreamEvent::MessageStop));
+    events
+}
+
+// --- Mock 插件与流 ---
+
+enum StreamAction {
+    Emit(Result<ModelStreamEvent, CoreError>),
+    /// 模拟远端流挂起（永远返回 Pending，由取消竞速唤醒退出）。
+    HangForever,
+}
+
+struct ScriptedStream {
+    actions: VecDeque<StreamAction>,
+}
+
+impl Stream for ScriptedStream {
+    type Item = Result<ModelStreamEvent, CoreError>;
+
+    fn poll_next(mut self: Pin<&mut Self>, _cx: &mut TaskContext<'_>) -> Poll<Option<Self::Item>> {
+        match self.actions.pop_front() {
+            Some(StreamAction::Emit(item)) => Poll::Ready(Some(item)),
+            Some(StreamAction::HangForever) => {
+                // 保持挂起，检验外层取消机制而不依赖底层自行轮询 CancelToken。
+                self.actions.push_front(StreamAction::HangForever);
+                Poll::Pending
+            }
+            None => Poll::Ready(None),
+        }
+    }
+}
+
+enum ProviderStep {
+    Stream(Vec<StreamAction>),
+    Error(CoreError),
+}
+
+struct ScriptedProvider {
+    steps: Mutex<VecDeque<ProviderStep>>,
+    recorded_requests: Mutex<Vec<ModelRequest>>,
+}
+
+impl ScriptedProvider {
+    fn from_event_batches(batches: Vec<Vec<Result<ModelStreamEvent, CoreError>>>) -> Arc<Self> {
+        let steps = batches
+            .into_iter()
+            .map(|batch| ProviderStep::Stream(batch.into_iter().map(StreamAction::Emit).collect()))
+            .collect();
+        Arc::new(Self {
+            steps: Mutex::new(steps),
+            recorded_requests: Mutex::new(Vec::new()),
+        })
+    }
+
+    fn from_steps(steps: Vec<ProviderStep>) -> Arc<Self> {
+        Arc::new(Self {
+            steps: Mutex::new(steps.into()),
+            recorded_requests: Mutex::new(Vec::new()),
+        })
+    }
+
+    fn recorded_requests(&self) -> Vec<ModelRequest> {
+        self.recorded_requests
+            .lock()
+            .expect("provider requests lock")
+            .clone()
+    }
+}
+
+impl ModelProvider for ScriptedProvider {
+    fn id(&self) -> &str {
+        "scripted-provider"
+    }
+
+    fn protocol(&self) -> ProtocolKind {
+        ProtocolKind::AnthropicMessages
+    }
+
+    fn stream(
+        &self,
+        request: ModelRequest,
+        _cancel: CancelToken,
+    ) -> BoxFuture<'_, Result<ModelStream, CoreError>> {
+        Box::pin(async move {
+            self.recorded_requests
+                .lock()
+                .expect("provider requests lock")
+                .push(request);
+            let step = self
+                .steps
+                .lock()
+                .expect("provider steps lock")
+                .pop_front()
+                .expect("测试脚本未提供足够模型步骤");
+            match step {
+                ProviderStep::Stream(actions) => {
+                    let stream: ModelStream = Box::pin(ScriptedStream {
+                        actions: actions.into(),
+                    });
+                    Ok(stream)
+                }
+                ProviderStep::Error(err) => Err(err),
+            }
+        })
+    }
+}
+
+/// 永远挂起的 Future，用于测试工具执行中触发取消。
+struct PendingForever;
+
+impl Future for PendingForever {
+    type Output = Result<ToolOutput, CoreError>;
+
+    fn poll(self: Pin<&mut Self>, _cx: &mut TaskContext<'_>) -> Poll<Self::Output> {
+        Poll::Pending
+    }
+}
+
+enum ToolBehavior {
+    Ok(ToolOutput),
+    Err(CoreError),
+    HangForever,
+}
+
+struct MockTool {
+    name: String,
+    behavior: ToolBehavior,
+    call_count: AtomicUsize,
+    order_log: Option<Arc<Mutex<Vec<String>>>>,
+}
+
+impl MockTool {
+    fn succeeding(name: &str, text: &str, order_log: Option<Arc<Mutex<Vec<String>>>>) -> Arc<Self> {
+        Arc::new(Self {
+            name: name.to_owned(),
+            behavior: ToolBehavior::Ok(ToolOutput {
+                content: vec![ToolResultContent::Text(text.to_owned())],
+                is_error: false,
+            }),
+            call_count: AtomicUsize::new(0),
+            order_log,
+        })
+    }
+
+    fn biz_error(name: &str, text: &str, order_log: Option<Arc<Mutex<Vec<String>>>>) -> Arc<Self> {
+        Arc::new(Self {
+            name: name.to_owned(),
+            behavior: ToolBehavior::Ok(ToolOutput {
+                content: vec![ToolResultContent::Text(text.to_owned())],
+                is_error: true,
+            }),
+            call_count: AtomicUsize::new(0),
+            order_log,
+        })
+    }
+
+    fn host_error(name: &str, message: &str) -> Arc<Self> {
+        Arc::new(Self {
+            name: name.to_owned(),
+            behavior: ToolBehavior::Err(CoreError::Tool {
+                tool_name: name.to_owned(),
+                message: message.to_owned(),
+            }),
+            call_count: AtomicUsize::new(0),
+            order_log: None,
+        })
+    }
+
+    fn hanging(name: &str, order_log: Option<Arc<Mutex<Vec<String>>>>) -> Arc<Self> {
+        Arc::new(Self {
+            name: name.to_owned(),
+            behavior: ToolBehavior::HangForever,
+            call_count: AtomicUsize::new(0),
+            order_log,
+        })
+    }
+
+    fn calls(&self) -> usize {
+        self.call_count.load(Ordering::SeqCst)
+    }
+}
+
+impl Tool for MockTool {
+    fn definition(&self) -> ToolDefinition {
+        ToolDefinition {
+            name: self.name.clone(),
+            description: format!("测试工具 {}", self.name),
+            input_schema: json!({ "type": "object" }),
+            strict: None,
+        }
+    }
+
+    fn execute(
+        &self,
+        _call: ToolCallContext,
+        _cancel: CancelToken,
+    ) -> BoxFuture<'_, Result<ToolOutput, CoreError>> {
+        self.call_count.fetch_add(1, Ordering::SeqCst);
+        if let Some(log) = &self.order_log {
+            log.lock().expect("order log lock").push(self.name.clone());
+        }
+        match &self.behavior {
+            ToolBehavior::Ok(output) => Box::pin(std::future::ready(Ok(output.clone()))),
+            ToolBehavior::Err(err) => Box::pin(std::future::ready(Err(err.clone()))),
+            ToolBehavior::HangForever => Box::pin(PendingForever),
+        }
+    }
+}
+
+#[derive(Default)]
+struct RecordingStorage {
+    sessions: Mutex<HashMap<String, SessionRecord>>,
+    messages: Mutex<HashMap<String, Vec<StoredMessage>>>,
+    append_batches: Mutex<Vec<Vec<StoredMessage>>>,
+    fail_load: AtomicBool,
+    fail_append_on_call: Mutex<Option<usize>>,
+    append_call_count: AtomicUsize,
+}
+
+impl RecordingStorage {
+    fn new() -> Arc<Self> {
+        Arc::new(Self::default())
+    }
+
+    fn all_messages(&self, session_id: &str) -> Vec<StoredMessage> {
+        self.messages
+            .lock()
+            .expect("storage messages lock")
+            .get(session_id)
+            .cloned()
+            .unwrap_or_default()
+    }
+
+    fn append_batches(&self) -> Vec<Vec<StoredMessage>> {
+        self.append_batches
+            .lock()
+            .expect("storage batches lock")
+            .clone()
+    }
+}
+
+impl Storage for RecordingStorage {
+    fn create_session(&self, session: SessionRecord) -> BoxFuture<'_, Result<(), CoreError>> {
+        Box::pin(async move {
+            self.sessions
+                .lock()
+                .expect("storage sessions lock")
+                .insert(session.id.clone(), session);
+            Ok(())
+        })
+    }
+
+    fn get_session<'a>(
+        &'a self,
+        session_id: &'a str,
+    ) -> BoxFuture<'a, Result<Option<SessionRecord>, CoreError>> {
+        Box::pin(async move {
+            Ok(self
+                .sessions
+                .lock()
+                .expect("storage sessions lock")
+                .get(session_id)
+                .cloned())
+        })
+    }
+
+    fn list_sessions(&self) -> BoxFuture<'_, Result<Vec<SessionRecord>, CoreError>> {
+        Box::pin(async move {
+            Ok(self
+                .sessions
+                .lock()
+                .expect("storage sessions lock")
+                .values()
+                .cloned()
+                .collect())
+        })
+    }
+
+    fn append_messages<'a>(
+        &'a self,
+        session_id: &'a str,
+        messages: &'a [StoredMessage],
+    ) -> BoxFuture<'a, Result<(), CoreError>> {
+        Box::pin(async move {
+            let call_index = self.append_call_count.fetch_add(1, Ordering::SeqCst);
+            let fail_at = *self
+                .fail_append_on_call
+                .lock()
+                .expect("storage fail_append lock");
+            if fail_at == Some(call_index) {
+                return Err(CoreError::Storage {
+                    message: "disk full".into(),
+                });
+            }
+            self.append_batches
+                .lock()
+                .expect("storage batches lock")
+                .push(messages.to_vec());
+            self.messages
+                .lock()
+                .expect("storage messages lock")
+                .entry(session_id.to_owned())
+                .or_default()
+                .extend_from_slice(messages);
+            Ok(())
+        })
+    }
+
+    fn load_messages<'a>(
+        &'a self,
+        session_id: &'a str,
+    ) -> BoxFuture<'a, Result<Vec<StoredMessage>, CoreError>> {
+        Box::pin(async move {
+            if self.fail_load.load(Ordering::SeqCst) {
+                return Err(CoreError::Storage {
+                    message: "db corrupted".into(),
+                });
+            }
+            Ok(self
+                .messages
+                .lock()
+                .expect("storage messages lock")
+                .get(session_id)
+                .cloned()
+                .unwrap_or_default())
+        })
+    }
+
+    fn append_traces<'a>(
+        &'a self,
+        _session_id: &'a str,
+        _entries: &'a [TraceEntry],
+    ) -> BoxFuture<'a, Result<(), CoreError>> {
+        Box::pin(std::future::ready(Ok(())))
+    }
+
+    fn load_traces<'a>(
+        &'a self,
+        _session_id: &'a str,
+    ) -> BoxFuture<'a, Result<Vec<TraceEntry>, CoreError>> {
+        Box::pin(std::future::ready(Ok(Vec::new())))
+    }
+}
+
+struct RecordingContext {
+    inputs: Mutex<Vec<ContextInput>>,
+    override_system: Option<String>,
+    tag_prefix: Option<String>,
+    fail_error: Option<CoreError>,
+}
+
+impl RecordingContext {
+    fn new(override_system: Option<&str>, tag_prefix: Option<&str>) -> Arc<Self> {
+        Arc::new(Self {
+            inputs: Mutex::new(Vec::new()),
+            override_system: override_system.map(str::to_owned),
+            tag_prefix: tag_prefix.map(str::to_owned),
+            fail_error: None,
+        })
+    }
+
+    fn failing(message: &str) -> Arc<Self> {
+        Arc::new(Self {
+            inputs: Mutex::new(Vec::new()),
+            override_system: None,
+            tag_prefix: None,
+            fail_error: Some(CoreError::Context {
+                message: message.to_owned(),
+            }),
+        })
+    }
+
+    fn recorded_inputs(&self) -> Vec<ContextInput> {
+        self.inputs.lock().expect("context inputs lock").clone()
+    }
+}
+
+impl ContextPlugin for RecordingContext {
+    fn prepare(&self, input: ContextInput) -> BoxFuture<'_, Result<PreparedContext, CoreError>> {
+        Box::pin(async move {
+            self.inputs
+                .lock()
+                .expect("context inputs lock")
+                .push(input.clone());
+            if let Some(err) = &self.fail_error {
+                return Err(err.clone());
+            }
+            let mut messages = input.history;
+            if let Some(prefix) = &self.tag_prefix {
+                messages.insert(
+                    0,
+                    Message {
+                        role: Role::User,
+                        content: vec![ContentBlock::Text {
+                            text: prefix.clone(),
+                        }],
+                    },
+                );
+            }
+            Ok(PreparedContext {
+                system: self.override_system.clone().or(input.system),
+                messages,
+            })
+        })
+    }
+}
+
+struct EventCollectorHook {
+    events: Mutex<Vec<AgentEvent>>,
+}
+
+impl EventCollectorHook {
+    fn new() -> Arc<Self> {
+        Arc::new(Self {
+            events: Mutex::new(Vec::new()),
+        })
+    }
+
+    fn events(&self) -> Vec<AgentEvent> {
+        self.events.lock().expect("hook events lock").clone()
+    }
+}
+
+impl Hook for EventCollectorHook {
+    fn on_event<'a>(&'a self, event: &'a AgentEvent) -> BoxFuture<'a, ()> {
+        self.events
+            .lock()
+            .expect("hook events lock")
+            .push(event.clone());
+        Box::pin(std::future::ready(()))
+    }
+}
+
+struct PolicyHook {
+    target_tool: Option<String>,
+    decision: ToolHookDecision,
+}
+
+impl PolicyHook {
+    fn for_all(decision: ToolHookDecision) -> Arc<Self> {
+        Arc::new(Self {
+            target_tool: None,
+            decision,
+        })
+    }
+
+    fn for_tool(tool_name: &str, decision: ToolHookDecision) -> Arc<Self> {
+        Arc::new(Self {
+            target_tool: Some(tool_name.to_owned()),
+            decision,
+        })
+    }
+}
+
+impl Hook for PolicyHook {
+    fn before_tool<'a>(
+        &'a self,
+        call: &'a ToolCallContext,
+    ) -> BoxFuture<'a, Result<ToolHookDecision, CoreError>> {
+        let matched = self
+            .target_tool
+            .as_deref()
+            .is_none_or(|name| name == call.tool_name);
+        let decision = if matched {
+            self.decision.clone()
+        } else {
+            ToolHookDecision::Allow
+        };
+        Box::pin(std::future::ready(Ok(decision)))
+    }
+}
+
+struct MutatingHook {
+    append_system: Option<String>,
+    abort_before_model: Option<CoreError>,
+    after_tool_replacement: Option<ToolOutput>,
+}
+
+impl Hook for MutatingHook {
+    fn before_model<'a>(
+        &'a self,
+        _step: u32,
+        request: &'a mut ModelRequest,
+    ) -> BoxFuture<'a, Result<(), CoreError>> {
+        if let Some(err) = &self.abort_before_model {
+            return Box::pin(std::future::ready(Err(err.clone())));
+        }
+        if let Some(sys) = &self.append_system {
+            request.system = Some(sys.clone());
+        }
+        Box::pin(std::future::ready(Ok(())))
+    }
+
+    fn after_tool<'a>(
+        &'a self,
+        _call: &'a ToolCallContext,
+        output: &'a mut ToolOutput,
+    ) -> BoxFuture<'a, Result<(), CoreError>> {
+        if let Some(replacement) = &self.after_tool_replacement {
+            *output = replacement.clone();
+        }
+        Box::pin(std::future::ready(Ok(())))
+    }
+}
+
+fn event_kind_label(event: &AgentEvent) -> String {
+    match event {
+        AgentEvent::RunStarted { .. } => "RunStarted".into(),
+        AgentEvent::StepStarted { step_index, .. } => format!("StepStarted({step_index})"),
+        AgentEvent::ModelStream { step_index, .. } => format!("ModelStream({step_index})"),
+        AgentEvent::ModelCompleted { step_index, .. } => format!("ModelCompleted({step_index})"),
+        AgentEvent::ToolCallStarted {
+            step_index,
+            tool_use_id,
+            ..
+        } => format!("ToolCallStarted({step_index},{tool_use_id})"),
+        AgentEvent::ApprovalRequested { request } => {
+            format!(
+                "ApprovalRequested({},{})",
+                request.step_index, request.tool_use_id
+            )
+        }
+        AgentEvent::ApprovalResolved {
+            step_index,
+            tool_use_id,
+            approved,
+            ..
+        } => format!("ApprovalResolved({step_index},{tool_use_id},{approved})"),
+        AgentEvent::ToolCallFinished {
+            step_index,
+            tool_use_id,
+            ..
+        } => format!("ToolCallFinished({step_index},{tool_use_id})"),
+        AgentEvent::StepFinished { step_index, .. } => format!("StepFinished({step_index})"),
+        AgentEvent::RunFinished { outcome, .. } => match outcome {
+            RunOutcome::Completed => "RunFinished(Completed)".into(),
+            RunOutcome::Cancelled => "RunFinished(Cancelled)".into(),
+            RunOutcome::MaxStepsExceeded => "RunFinished(MaxStepsExceeded)".into(),
+            RunOutcome::Failed { .. } => "RunFinished(Failed)".into(),
+        },
+    }
+}
+
+// --- 测试用例（12 组，覆盖 T-009 全部行为规格与边界） ---
+
+#[test]
+fn streams_text_and_thinking_blocks_and_merges_partial_usage_without_clobbering() {
+    let stream_events = vec![
+        Ok(ModelStreamEvent::MessageStart {
+            response_id: Some("msg_anthropic_01".into()),
+            model: Some("claude-sonnet-4-5".into()),
+            usage: Some(PartialUsage {
+                input_tokens: Some(1500),
+                output_tokens: Some(1),
+                cache_read_tokens: Some(800),
+                cache_creation_tokens: Some(200),
+                reasoning_tokens: None,
+                total_tokens: None,
+            }),
+        }),
+        Ok(ModelStreamEvent::BlockStart {
+            index: 0,
+            kind: StreamBlockKind::Thinking,
+        }),
+        Ok(ModelStreamEvent::BlockDelta {
+            index: 0,
+            delta: StreamBlockDelta::Thinking("先分析".into()),
+        }),
+        Ok(ModelStreamEvent::BlockDelta {
+            index: 0,
+            delta: StreamBlockDelta::Thinking("再回答".into()),
+        }),
+        Ok(ModelStreamEvent::BlockDelta {
+            index: 0,
+            delta: StreamBlockDelta::ThinkingOpaque(ReasoningOpaque {
+                protocol: ProtocolKind::AnthropicMessages,
+                payload: "sig_01".into(),
+                item_id: None,
+            }),
+        }),
+        Ok(ModelStreamEvent::BlockStop { index: 0 }),
+        Ok(ModelStreamEvent::BlockStart {
+            index: 1,
+            kind: StreamBlockKind::RedactedThinking {
+                opaque: ReasoningOpaque {
+                    protocol: ProtocolKind::AnthropicMessages,
+                    payload: "redacted_01".into(),
+                    item_id: None,
+                },
+            },
+        }),
+        Ok(ModelStreamEvent::BlockStop { index: 1 }),
+        Ok(ModelStreamEvent::BlockStart {
+            index: 2,
+            kind: StreamBlockKind::Text,
+        }),
+        Ok(ModelStreamEvent::BlockDelta {
+            index: 2,
+            delta: StreamBlockDelta::Text("你好，".into()),
+        }),
+        Ok(ModelStreamEvent::BlockDelta {
+            index: 2,
+            delta: StreamBlockDelta::Text("世界".into()),
+        }),
+        Ok(ModelStreamEvent::BlockStop { index: 2 }),
+        Ok(ModelStreamEvent::MessageDelta {
+            stop_reason: Some(StopReason::EndTurn),
+            usage: Some(PartialUsage {
+                output_tokens: Some(42),
+                ..PartialUsage::default()
+            }),
+        }),
+        Ok(ModelStreamEvent::MessageStop),
+    ];
+
+    let provider = ScriptedProvider::from_event_batches(vec![stream_events]);
+    let storage = RecordingStorage::new();
+    let runtime =
+        AgentRuntime::new(provider).with_storage(Arc::clone(&storage) as Arc<dyn Storage>);
+    assert!(format!("{runtime:?}").contains("scripted-provider"));
+
+    let mut sink_events = Vec::new();
+    let cancel = CancelSource::new().token();
+    let result = block_on_with_timeout(
+        runtime.run_turn_with_sink(
+            TurnRequest::new("sess_stream", "claude-sonnet-4-5", vec![user_text("hi")]),
+            cancel,
+            |ev| sink_events.push(ev.clone()),
+        ),
+        Duration::from_secs(2),
+    )
+    .unwrap();
+
+    assert_eq!(result.outcome, RunOutcome::Completed);
+    assert_eq!(result.steps_completed, 1);
+    assert_eq!(
+        result.usage,
+        TokenUsage {
+            input_tokens: 1500,
+            output_tokens: 42,
+            cache_read_tokens: Some(800),
+            cache_creation_tokens: Some(200),
+            reasoning_tokens: None,
+            total_tokens: None,
+        }
+    );
+
+    let streamed_count = sink_events
+        .iter()
+        .filter(|ev| matches!(ev, AgentEvent::ModelStream { .. }))
+        .count();
+    assert_eq!(streamed_count, 14);
+
+    let completed_resp = sink_events
+        .iter()
+        .find_map(|ev| match ev {
+            AgentEvent::ModelCompleted { response, .. } => Some(response.clone()),
+            _ => None,
+        })
+        .unwrap();
+    assert_eq!(
+        completed_resp,
+        ModelResponse {
+            id: Some("msg_anthropic_01".into()),
+            model: Some("claude-sonnet-4-5".into()),
+            content: vec![
+                ContentBlock::Thinking {
+                    text: "先分析再回答".into(),
+                    opaque: Some(ReasoningOpaque {
+                        protocol: ProtocolKind::AnthropicMessages,
+                        payload: "sig_01".into(),
+                        item_id: None,
+                    }),
+                },
+                ContentBlock::RedactedThinking {
+                    opaque: ReasoningOpaque {
+                        protocol: ProtocolKind::AnthropicMessages,
+                        payload: "redacted_01".into(),
+                        item_id: None,
+                    },
+                },
+                ContentBlock::Text {
+                    text: "你好，世界".into(),
+                },
+            ],
+            stop_reason: StopReason::EndTurn,
+            usage: result.usage,
+        }
+    );
+
+    // 验证 Storage 写入 User 与 Assistant 两条记录且序号连续
+    let stored = storage.all_messages("sess_stream");
+    assert_eq!(stored.len(), 2);
+    assert_eq!(stored[0].seq, 0);
+    assert_eq!(stored[0].message.role, Role::User);
+    assert_eq!(stored[1].seq, 1);
+    assert_eq!(stored[1].message.role, Role::Assistant);
+    assert_eq!(stored[1].message.content, completed_resp.content);
+}
+
+#[test]
+fn merges_split_stop_reason_and_usage_across_consecutive_message_deltas() {
+    let stream_events = vec![
+        Ok(ModelStreamEvent::MessageStart {
+            response_id: Some("chatcmpl_01".into()),
+            model: Some("gpt-4o".into()),
+            usage: None,
+        }),
+        Ok(ModelStreamEvent::BlockStart {
+            index: 0,
+            kind: StreamBlockKind::Text,
+        }),
+        Ok(ModelStreamEvent::BlockDelta {
+            index: 0,
+            delta: StreamBlockDelta::Text("done".into()),
+        }),
+        Ok(ModelStreamEvent::BlockStop { index: 0 }),
+        Ok(ModelStreamEvent::MessageDelta {
+            stop_reason: Some(StopReason::StopSequence),
+            usage: None,
+        }),
+        Ok(ModelStreamEvent::MessageDelta {
+            stop_reason: None,
+            usage: Some(PartialUsage {
+                input_tokens: Some(120),
+                output_tokens: Some(30),
+                cache_read_tokens: Some(64),
+                cache_creation_tokens: None,
+                reasoning_tokens: Some(12),
+                total_tokens: Some(150),
+            }),
+        }),
+        Ok(ModelStreamEvent::MessageStop),
+    ];
+
+    let provider = ScriptedProvider::from_event_batches(vec![stream_events]);
+    let runtime = AgentRuntime::new(provider);
+    let mut events = Vec::new();
+    let result = block_on_with_timeout(
+        runtime.run_turn_with_sink(
+            TurnRequest::new("sess_split", "gpt-4o", vec![user_text("ping")]),
+            CancelSource::new().token(),
+            |ev| events.push(ev.clone()),
+        ),
+        Duration::from_secs(2),
+    )
+    .unwrap();
+
+    assert_eq!(result.outcome, RunOutcome::Completed);
+    assert_eq!(
+        result.usage,
+        TokenUsage {
+            input_tokens: 120,
+            output_tokens: 30,
+            cache_read_tokens: Some(64),
+            cache_creation_tokens: None,
+            reasoning_tokens: Some(12),
+            total_tokens: Some(150),
+        }
+    );
+    let resp = events
+        .iter()
+        .find_map(|ev| match ev {
+            AgentEvent::ModelCompleted { response, .. } => Some(response.clone()),
+            _ => None,
+        })
+        .unwrap();
+    assert_eq!(resp.stop_reason, StopReason::StopSequence);
+}
+
+#[test]
+fn accumulator_handles_empty_tool_json_malformed_json_and_truncated_streams() {
+    // 1. 空 ToolInputJson("") 与零增量工具块均按空对象 {} 解析，稀疏/交错 index 按升序收敛
+    let mut acc = ResponseAccumulator::new();
+    for ev in [
+        ModelStreamEvent::BlockStart {
+            index: 2,
+            kind: StreamBlockKind::ToolUse {
+                id: "call_zero".into(),
+                name: "no_delta_tool".into(),
+            },
+        },
+        ModelStreamEvent::BlockStart {
+            index: 0,
+            kind: StreamBlockKind::ToolUse {
+                id: "call_empty".into(),
+                name: "empty_str_tool".into(),
+            },
+        },
+        ModelStreamEvent::BlockDelta {
+            index: 0,
+            delta: StreamBlockDelta::ToolInputJson(String::new()),
+        },
+        ModelStreamEvent::BlockStop { index: 2 },
+        ModelStreamEvent::BlockStop { index: 0 },
+        ModelStreamEvent::MessageDelta {
+            stop_reason: Some(StopReason::ToolUse),
+            usage: None,
+        },
+        ModelStreamEvent::MessageStop,
+    ] {
+        acc.push(&ev).unwrap();
+    }
+    let resp = acc.finish().unwrap();
+    assert_eq!(
+        resp.content,
+        vec![
+            ContentBlock::ToolUse {
+                id: "call_empty".into(),
+                name: "empty_str_tool".into(),
+                input: json!({}),
+            },
+            ContentBlock::ToolUse {
+                id: "call_zero".into(),
+                name: "no_delta_tool".into(),
+                input: json!({}),
+            },
+        ]
+    );
+
+    // 2. 非空畸形 JSON 返回 retryable: false
+    let mut bad_json_acc = ResponseAccumulator::new();
+    for ev in [
+        ModelStreamEvent::BlockStart {
+            index: 0,
+            kind: StreamBlockKind::ToolUse {
+                id: "call_bad".into(),
+                name: "read_file".into(),
+            },
+        },
+        ModelStreamEvent::BlockDelta {
+            index: 0,
+            delta: StreamBlockDelta::ToolInputJson("{bad".into()),
+        },
+        ModelStreamEvent::BlockStop { index: 0 },
+        ModelStreamEvent::MessageDelta {
+            stop_reason: Some(StopReason::ToolUse),
+            usage: None,
+        },
+        ModelStreamEvent::MessageStop,
+    ] {
+        bad_json_acc.push(&ev).unwrap();
+    }
+    let bad_err = bad_json_acc.finish().unwrap_err();
+    assert!(
+        matches!(
+            bad_err,
+            CoreError::Provider {
+                retryable: false,
+                ..
+            }
+        ),
+        "畸形工具 JSON 应为不可重试 Provider 错误，实际：{bad_err:?}"
+    );
+
+    // 3. 未收到 MessageStop 提前断流（即使半截 JSON）归类为 retryable: true
+    let mut truncated_acc = ResponseAccumulator::new();
+    for ev in [
+        ModelStreamEvent::BlockStart {
+            index: 0,
+            kind: StreamBlockKind::ToolUse {
+                id: "call_cut".into(),
+                name: "read_file".into(),
+            },
+        },
+        ModelStreamEvent::BlockDelta {
+            index: 0,
+            delta: StreamBlockDelta::ToolInputJson("{\"path\":".into()),
+        },
+    ] {
+        truncated_acc.push(&ev).unwrap();
+    }
+    let trunc_err = truncated_acc.finish().unwrap_err();
+    assert!(
+        matches!(
+            trunc_err,
+            CoreError::Provider {
+                retryable: true,
+                ..
+            }
+        ),
+        "提前断流应为可重试 Provider 错误，实际：{trunc_err:?}"
+    );
+
+    // 4. 收到 MessageStop 但有块未收到 BlockStop 归类为 retryable: true
+    let mut unclosed_acc = ResponseAccumulator::new();
+    for ev in [
+        ModelStreamEvent::BlockStart {
+            index: 0,
+            kind: StreamBlockKind::Text,
+        },
+        ModelStreamEvent::BlockDelta {
+            index: 0,
+            delta: StreamBlockDelta::Text("half".into()),
+        },
+        ModelStreamEvent::MessageStop,
+    ] {
+        unclosed_acc.push(&ev).unwrap();
+    }
+    let unclosed_err = unclosed_acc.finish().unwrap_err();
+    assert!(
+        matches!(
+            unclosed_err,
+            CoreError::Provider {
+                retryable: true,
+                ..
+            }
+        ),
+        "块未闭合应为可重试 Provider 错误，实际：{unclosed_err:?}"
+    );
+
+    // 5. 协议帧违规（重复 BlockStart、增量类型错配、MessageStop 后多余事件）归类为 retryable: false
+    let mut dup_acc = ResponseAccumulator::new();
+    dup_acc
+        .push(&ModelStreamEvent::BlockStart {
+            index: 0,
+            kind: StreamBlockKind::Text,
+        })
+        .unwrap();
+    let dup_err = dup_acc
+        .push(&ModelStreamEvent::BlockStart {
+            index: 0,
+            kind: StreamBlockKind::Text,
+        })
+        .unwrap_err();
+    assert!(matches!(
+        dup_err,
+        CoreError::Provider {
+            retryable: false,
+            ..
+        }
+    ));
+
+    let mut mismatch_acc = ResponseAccumulator::new();
+    mismatch_acc
+        .push(&ModelStreamEvent::BlockStart {
+            index: 0,
+            kind: StreamBlockKind::ToolUse {
+                id: "tu".into(),
+                name: "x".into(),
+            },
+        })
+        .unwrap();
+    let mismatch_err = mismatch_acc
+        .push(&ModelStreamEvent::BlockDelta {
+            index: 0,
+            delta: StreamBlockDelta::Text("wrong".into()),
+        })
+        .unwrap_err();
+    assert!(matches!(
+        mismatch_err,
+        CoreError::Provider {
+            retryable: false,
+            ..
+        }
+    ));
+
+    let mut post_stop_acc = ResponseAccumulator::new();
+    post_stop_acc.push(&ModelStreamEvent::MessageStop).unwrap();
+    let post_stop_err = post_stop_acc
+        .push(&ModelStreamEvent::BlockStart {
+            index: 0,
+            kind: StreamBlockKind::Text,
+        })
+        .unwrap_err();
+    assert!(matches!(
+        post_stop_err,
+        CoreError::Provider {
+            retryable: false,
+            ..
+        }
+    ));
+}
+
+#[test]
+fn executes_multi_tool_turn_in_order_routes_unknown_tools_and_passes_prepared_context() {
+    let step0 = tool_use_stream(
+        &[
+            ("tu_1", "first_tool", r#"{"x":1}"#),
+            ("tu_2", "biz_err_tool", r#"{}"#),
+            ("tu_3", "ghost_tool", r#"{"y":2}"#),
+        ],
+        PartialUsage {
+            input_tokens: Some(100),
+            output_tokens: Some(25),
+            cache_read_tokens: Some(40),
+            cache_creation_tokens: None,
+            reasoning_tokens: Some(5),
+            total_tokens: Some(125),
+        },
+    );
+    let step1 = text_only_stream(
+        "已处理三个工具结果",
+        PartialUsage {
+            input_tokens: Some(220),
+            output_tokens: Some(35),
+            cache_read_tokens: Some(60),
+            cache_creation_tokens: Some(10),
+            reasoning_tokens: None,
+            total_tokens: Some(255),
+        },
+        StopReason::EndTurn,
+    );
+
+    let provider = ScriptedProvider::from_event_batches(vec![step0, step1]);
+    let order = Arc::new(Mutex::new(Vec::new()));
+    let tool1 = MockTool::succeeding("first_tool", "ok_from_first", Some(Arc::clone(&order)));
+    let tool2 = MockTool::biz_error("biz_err_tool", "file not found", Some(Arc::clone(&order)));
+    let storage = RecordingStorage::new();
+    let context = RecordingContext::new(Some("prepared-system"), Some("[context-marker]"));
+
+    let runtime = AgentRuntime::new(Arc::clone(&provider) as Arc<dyn ModelProvider>)
+        .with_tools(vec![
+            Arc::clone(&tool1) as Arc<dyn Tool>,
+            Arc::clone(&tool2) as Arc<dyn Tool>,
+        ])
+        .with_storage(Arc::clone(&storage) as Arc<dyn Storage>)
+        .with_context(Arc::clone(&context) as Arc<dyn ContextPlugin>);
+
+    let mut req = TurnRequest::new("sess_tools", "mock-model", vec![user_text("run tools")]);
+    req.system = Some("raw-system".into());
+    req.max_context_tokens = Some(4096);
+
+    let result = block_on_with_timeout(
+        runtime.run_turn(req, CancelSource::new().token()),
+        Duration::from_secs(2),
+    )
+    .unwrap();
+
+    assert_eq!(result.outcome, RunOutcome::Completed);
+    assert_eq!(result.steps_completed, 2);
+    assert_eq!(
+        *order.lock().expect("order lock"),
+        vec!["first_tool".to_owned(), "biz_err_tool".to_owned()]
+    );
+    assert_eq!(
+        result.usage,
+        TokenUsage {
+            input_tokens: 320,
+            output_tokens: 60,
+            cache_read_tokens: Some(100),
+            cache_creation_tokens: Some(10),
+            reasoning_tokens: Some(5),
+            total_tokens: Some(380),
+        }
+    );
+
+    // 验证第 2 步 Context::prepare 收到含 Assistant(ToolUse×3) 与 Tool(ToolResult×3) 的最新历史
+    let ctx_inputs = context.recorded_inputs();
+    assert_eq!(ctx_inputs.len(), 2);
+    assert_eq!(ctx_inputs[0].max_context_tokens, Some(4096));
+    assert_eq!(ctx_inputs[1].history.len(), 3);
+    assert_eq!(ctx_inputs[1].history[1].role, Role::Assistant);
+    assert_eq!(ctx_inputs[1].history[2].role, Role::Tool);
+    assert_eq!(ctx_inputs[1].history[2].content.len(), 3);
+
+    match &ctx_inputs[1].history[2].content[0] {
+        ContentBlock::ToolResult {
+            tool_use_id,
+            content,
+            is_error,
+        } => {
+            assert_eq!(tool_use_id, "tu_1");
+            assert!(!is_error);
+            assert_eq!(content, &[ToolResultContent::Text("ok_from_first".into())]);
+        }
+        other => panic!("预期第一条 ToolResult，实际：{other:?}"),
+    }
+    match &ctx_inputs[1].history[2].content[1] {
+        ContentBlock::ToolResult {
+            tool_use_id,
+            content,
+            is_error,
+        } => {
+            assert_eq!(tool_use_id, "tu_2");
+            assert!(*is_error);
+            assert_eq!(content, &[ToolResultContent::Text("file not found".into())]);
+        }
+        other => panic!("预期第二条 ToolResult，实际：{other:?}"),
+    }
+    match &ctx_inputs[1].history[2].content[2] {
+        ContentBlock::ToolResult {
+            tool_use_id,
+            content,
+            is_error,
+        } => {
+            assert_eq!(tool_use_id, "tu_3");
+            assert!(*is_error);
+            assert!(matches!(
+                content.first(),
+                Some(ToolResultContent::Text(msg)) if msg.contains("ghost_tool")
+            ));
+        }
+        other => panic!("预期未注册工具生成 is_error: true 结果，实际：{other:?}"),
+    }
+
+    // 验证模型实际收到的是 Context::prepare 改写后的 PreparedContext
+    let model_reqs = provider.recorded_requests();
+    assert_eq!(model_reqs.len(), 2);
+    assert_eq!(model_reqs[1].system.as_deref(), Some("prepared-system"));
+    assert_eq!(model_reqs[1].messages.len(), 4);
+    assert_eq!(
+        model_reqs[1].messages[0],
+        Message {
+            role: Role::User,
+            content: vec![ContentBlock::Text {
+                text: "[context-marker]".into(),
+            }],
+        }
+    );
+
+    // 验证 Storage 完整写入 4 条消息（User、Assistant、Tool、Assistant）
+    let stored = storage.all_messages("sess_tools");
+    assert_eq!(stored.len(), 4);
+    assert_eq!(
+        stored.iter().map(|m| m.seq).collect::<Vec<_>>(),
+        vec![0, 1, 2, 3]
+    );
+}
+
+#[test]
+fn cancels_during_model_stream_and_retains_prior_step_usage() {
+    let step0 = tool_use_stream(
+        &[("tu_1", "echo", "{}")],
+        PartialUsage {
+            input_tokens: Some(110),
+            output_tokens: Some(22),
+            cache_read_tokens: Some(30),
+            ..PartialUsage::default()
+        },
+    );
+    let step1_hanging = vec![
+        StreamAction::Emit(Ok(ModelStreamEvent::MessageStart {
+            response_id: Some("msg_hang".into()),
+            model: Some("mock-model".into()),
+            usage: None,
+        })),
+        StreamAction::Emit(Ok(ModelStreamEvent::BlockStart {
+            index: 0,
+            kind: StreamBlockKind::Text,
+        })),
+        StreamAction::Emit(Ok(ModelStreamEvent::BlockDelta {
+            index: 0,
+            delta: StreamBlockDelta::Text("partial".into()),
+        })),
+        StreamAction::HangForever,
+    ];
+
+    let provider = ScriptedProvider::from_steps(vec![
+        ProviderStep::Stream(step0.into_iter().map(StreamAction::Emit).collect()),
+        ProviderStep::Stream(step1_hanging),
+    ]);
+    let tool = MockTool::succeeding("echo", "echoed", None);
+    let storage = RecordingStorage::new();
+    let hook = EventCollectorHook::new();
+    let runtime = AgentRuntime::new(provider)
+        .with_tools(vec![tool as Arc<dyn Tool>])
+        .with_storage(Arc::clone(&storage) as Arc<dyn Storage>)
+        .with_hooks(vec![Arc::clone(&hook) as Arc<dyn Hook>]);
+
+    let source = CancelSource::new();
+    let wake = CountingWake::new();
+    let waker = Waker::from(Arc::clone(&wake));
+    let mut cx = TaskContext::from_waker(&waker);
+
+    let mut fut = runtime.run_turn(
+        TurnRequest::new("sess_cancel_stream", "mock-model", vec![user_text("go")]),
+        source.token(),
+    );
+
+    assert!(matches!(fut.as_mut().poll(&mut cx), Poll::Pending));
+    assert_eq!(wake.count(), 0);
+
+    source.cancel();
+    assert!(wake.count() >= 1);
+
+    let result = match fut.as_mut().poll(&mut cx) {
+        Poll::Ready(res) => res.unwrap(),
+        Poll::Pending => panic!("触发取消后流式挂起任务必须立即就绪"),
+    };
+
+    assert_eq!(result.outcome, RunOutcome::Cancelled);
+    assert_eq!(result.steps_completed, 1);
+    assert_eq!(
+        result.usage,
+        TokenUsage {
+            input_tokens: 110,
+            output_tokens: 22,
+            cache_read_tokens: Some(30),
+            cache_creation_tokens: None,
+            reasoning_tokens: None,
+            total_tokens: None,
+        }
+    );
+    assert_eq!(
+        event_kind_label(hook.events().last().unwrap()),
+        "RunFinished(Cancelled)"
+    );
+    // Storage 仅保留 User + Step 0 的配对 Assistant/Tool，不含 Step 1 半截输出
+    let stored = storage.all_messages("sess_cancel_stream");
+    assert_eq!(stored.len(), 3);
+    assert_eq!(stored[1].message.role, Role::Assistant);
+    assert_eq!(stored[2].message.role, Role::Tool);
+}
+
+#[test]
+fn cancels_mid_multi_tool_step_preserving_completed_results_and_pairing_remaining_atomically() {
+    let step0 = tool_use_stream(
+        &[
+            ("tu_1", "tool_1", "{}"),
+            ("tu_2", "tool_2_hang", "{}"),
+            ("tu_3", "tool_3_never", "{}"),
+        ],
+        PartialUsage {
+            input_tokens: Some(88),
+            output_tokens: Some(19),
+            ..PartialUsage::default()
+        },
+    );
+
+    let provider = ScriptedProvider::from_event_batches(vec![step0]);
+    let tool1 = MockTool::succeeding("tool_1", "real_result_1", None);
+    let tool2 = MockTool::hanging("tool_2_hang", None);
+    let tool3 = MockTool::succeeding("tool_3_never", "should_not_run", None);
+    let storage = RecordingStorage::new();
+    let hook = EventCollectorHook::new();
+
+    let runtime = AgentRuntime::new(provider)
+        .with_tools(vec![
+            Arc::clone(&tool1) as Arc<dyn Tool>,
+            Arc::clone(&tool2) as Arc<dyn Tool>,
+            Arc::clone(&tool3) as Arc<dyn Tool>,
+        ])
+        .with_storage(Arc::clone(&storage) as Arc<dyn Storage>)
+        .with_hooks(vec![Arc::clone(&hook) as Arc<dyn Hook>]);
+
+    let source = CancelSource::new();
+    let wake = CountingWake::new();
+    let waker = Waker::from(Arc::clone(&wake));
+    let mut cx = TaskContext::from_waker(&waker);
+
+    let mut fut = runtime.run_turn(
+        TurnRequest::new("sess_cancel_tool", "mock-model", vec![user_text("batch")]),
+        source.token(),
+    );
+
+    assert!(matches!(fut.as_mut().poll(&mut cx), Poll::Pending));
+    assert_eq!(tool1.calls(), 1);
+    assert_eq!(tool2.calls(), 1);
+    assert_eq!(tool3.calls(), 0);
+
+    source.cancel();
+    assert!(wake.count() >= 1);
+
+    let result = match fut.as_mut().poll(&mut cx) {
+        Poll::Ready(res) => res.unwrap(),
+        Poll::Pending => panic!("工具挂起被取消后必须立即收敛"),
+    };
+
+    assert_eq!(result.outcome, RunOutcome::Cancelled);
+    assert_eq!(result.steps_completed, 0);
+    assert_eq!(result.usage.input_tokens, 88);
+    assert_eq!(result.usage.output_tokens, 19);
+    assert_eq!(tool3.calls(), 0);
+    assert_eq!(
+        event_kind_label(hook.events().last().unwrap()),
+        "RunFinished(Cancelled)"
+    );
+
+    // 验证步末单次原子写入 [Assistant(ToolUse×3), Tool(ToolResult×3)]
+    let batches = storage.append_batches();
+    assert_eq!(
+        batches.len(),
+        2,
+        "预期仅 2 次写入：本轮用户输入 + 步末配对原子批"
+    );
+    let step_batch = &batches[1];
+    assert_eq!(step_batch.len(), 2);
+    assert_eq!(step_batch[0].message.role, Role::Assistant);
+    assert_eq!(step_batch[1].message.role, Role::Tool);
+    assert_eq!(step_batch[1].message.content.len(), 3);
+
+    match &step_batch[1].message.content[0] {
+        ContentBlock::ToolResult {
+            tool_use_id,
+            content,
+            is_error,
+        } => {
+            assert_eq!(tool_use_id, "tu_1");
+            assert!(!is_error);
+            assert_eq!(content, &[ToolResultContent::Text("real_result_1".into())]);
+        }
+        other => panic!("前序已完成工具必须保留真实结果，实际：{other:?}"),
+    }
+    for (idx, expected_id) in [(1, "tu_2"), (2, "tu_3")] {
+        match &step_batch[1].message.content[idx] {
+            ContentBlock::ToolResult {
+                tool_use_id,
+                content,
+                is_error,
+            } => {
+                assert_eq!(tool_use_id, expected_id);
+                assert!(*is_error);
+                assert!(!content.is_empty());
+            }
+            other => panic!("未完成工具 {expected_id} 必须补齐取消错误结果，实际：{other:?}"),
+        }
+    }
+}
+
+#[test]
+fn cancels_during_approval_wait_and_pairs_all_tool_uses_in_storage() {
+    // 场景 A：单线程 Poll::Pending 精确验证审批等待取消 + 前序工具真实结果保留 + broker 槽位清理
+    let step0 = tool_use_stream(
+        &[("tu_1", "safe_tool", "{}"), ("tu_2", "danger_tool", "{}")],
+        PartialUsage {
+            input_tokens: Some(60),
+            output_tokens: Some(15),
+            ..PartialUsage::default()
+        },
+    );
+    let provider = ScriptedProvider::from_event_batches(vec![step0]);
+    let safe_tool = MockTool::succeeding("safe_tool", "safe_ok", None);
+    let danger_tool = MockTool::succeeding("danger_tool", "should_not_run", None);
+    let storage = RecordingStorage::new();
+    let broker = ApprovalBroker::new();
+    let policy = PolicyHook::for_tool(
+        "danger_tool",
+        ToolHookDecision::RequireApproval {
+            reason: "需要审批".into(),
+            risk_level: RiskLevel::High,
+        },
+    );
+
+    let runtime = AgentRuntime::new(provider)
+        .with_tools(vec![
+            Arc::clone(&safe_tool) as Arc<dyn Tool>,
+            Arc::clone(&danger_tool) as Arc<dyn Tool>,
+        ])
+        .with_storage(Arc::clone(&storage) as Arc<dyn Storage>)
+        .with_hooks(vec![policy as Arc<dyn Hook>])
+        .with_approval_handler(Arc::new(broker.clone()) as Arc<dyn ApprovalHandler>);
+
+    let source = CancelSource::new();
+    let wake = CountingWake::new();
+    let waker = Waker::from(Arc::clone(&wake));
+    let mut cx = TaskContext::from_waker(&waker);
+    let mut fut = runtime.run_turn(
+        TurnRequest::new(
+            "sess_cancel_approval",
+            "mock-model",
+            vec![user_text("approve me")],
+        ),
+        source.token(),
+    );
+
+    assert!(matches!(fut.as_mut().poll(&mut cx), Poll::Pending));
+    assert_eq!(safe_tool.calls(), 1);
+    assert_eq!(danger_tool.calls(), 0);
+    assert!(broker.is_pending("tu_2"));
+    assert_eq!(broker.pending_requests().len(), 1);
+
+    source.cancel();
+    assert!(wake.count() >= 1);
+
+    let result = match fut.as_mut().poll(&mut cx) {
+        Poll::Ready(res) => res.unwrap(),
+        Poll::Pending => panic!("审批挂起期间触发取消后必须立即就绪"),
+    };
+    assert_eq!(result.outcome, RunOutcome::Cancelled);
+    assert_eq!(danger_tool.calls(), 0);
+    assert!(broker.pending_requests().is_empty());
+    assert!(!broker.resolve("tu_2", ApprovalDecision::Approve));
+
+    let batches = storage.append_batches();
+    assert_eq!(batches.len(), 2);
+    assert_eq!(batches[1].len(), 2);
+    assert_eq!(batches[1][1].message.content.len(), 2);
+    assert!(matches!(
+        &batches[1][1].message.content[0],
+        ContentBlock::ToolResult {
+            tool_use_id,
+            is_error: false,
+            ..
+        } if tool_use_id == "tu_1"
+    ));
+    assert!(matches!(
+        &batches[1][1].message.content[1],
+        ContentBlock::ToolResult {
+            tool_use_id,
+            is_error: true,
+            ..
+        } if tool_use_id == "tu_2"
+    ));
+
+    // 场景 B：跨线程在审批挂起后通过 CancelSource::cancel() 唤醒阻塞线程
+    let mt_provider = ScriptedProvider::from_event_batches(vec![tool_use_stream(
+        &[("tu_mt", "danger_tool", "{}")],
+        PartialUsage::default(),
+    )]);
+    let mt_broker = ApprovalBroker::new();
+    let mt_policy = PolicyHook::for_all(ToolHookDecision::RequireApproval {
+        reason: "跨线程取消测试".into(),
+        risk_level: RiskLevel::Medium,
+    });
+    let mt_signal = Arc::new((Mutex::new(false), Condvar::new()));
+    struct NotifyOnApprovalHook(Arc<(Mutex<bool>, Condvar)>);
+    impl Hook for NotifyOnApprovalHook {
+        fn on_event<'a>(&'a self, event: &'a AgentEvent) -> BoxFuture<'a, ()> {
+            if matches!(event, AgentEvent::ApprovalRequested { .. }) {
+                let (lock, cv) = &*self.0;
+                *lock.lock().expect("notify lock") = true;
+                cv.notify_all();
+            }
+            Box::pin(std::future::ready(()))
+        }
+    }
+    let mt_runtime = AgentRuntime::new(mt_provider)
+        .with_tools(vec![
+            MockTool::succeeding("danger_tool", "x", None) as Arc<dyn Tool>
+        ])
+        .with_hooks(vec![
+            mt_policy as Arc<dyn Hook>,
+            Arc::new(NotifyOnApprovalHook(Arc::clone(&mt_signal))) as Arc<dyn Hook>,
+        ])
+        .with_approval_handler(Arc::new(mt_broker.clone()) as Arc<dyn ApprovalHandler>);
+    let mt_source = CancelSource::new();
+    let mt_token = mt_source.token();
+
+    thread::scope(|scope| {
+        let cancel_handle = mt_source.clone();
+        let signal = Arc::clone(&mt_signal);
+        let broker_check = mt_broker.clone();
+        scope.spawn(move || {
+            let (lock, cv) = &*signal;
+            let mut started = lock.lock().expect("notify lock");
+            while !*started {
+                started = cv.wait(started).expect("notify wait");
+            }
+            let deadline = Instant::now() + Duration::from_secs(2);
+            while !broker_check.is_pending("tu_mt") && Instant::now() < deadline {
+                thread::yield_now();
+            }
+            cancel_handle.cancel();
+        });
+
+        let mt_res = block_on_with_timeout(
+            mt_runtime.run_turn(
+                TurnRequest::new("sess_mt", "mock-model", vec![user_text("mt")]),
+                mt_token,
+            ),
+            Duration::from_secs(2),
+        )
+        .unwrap();
+        assert_eq!(mt_res.outcome, RunOutcome::Cancelled);
+    });
+}
+
+#[test]
+fn approval_broker_suspends_on_approve_and_deny_and_preserves_strict_event_order() {
+    // Part A：批准路径 + 严格 14 段事件顺序校验（Hook::on_event 与外部 event_sink 一致）
+    let step0 = tool_use_stream(
+        &[("tu_approve", "run_cmd", r#"{"cmd":"git status"}"#)],
+        PartialUsage {
+            input_tokens: Some(50),
+            output_tokens: Some(10),
+            ..PartialUsage::default()
+        },
+    );
+    let step1 = text_only_stream(
+        "命令已完成",
+        PartialUsage {
+            input_tokens: Some(70),
+            output_tokens: Some(12),
+            ..PartialUsage::default()
+        },
+        StopReason::EndTurn,
+    );
+    let provider = ScriptedProvider::from_event_batches(vec![step0, step1]);
+    let tool = MockTool::succeeding("run_cmd", "clean working tree", None);
+    let broker = ApprovalBroker::new();
+    let collector = EventCollectorHook::new();
+    let policy = PolicyHook::for_all(ToolHookDecision::RequireApproval {
+        reason: "执行终端命令需确认".into(),
+        risk_level: RiskLevel::Medium,
+    });
+
+    let runtime = AgentRuntime::new(provider)
+        .with_tools(vec![Arc::clone(&tool) as Arc<dyn Tool>])
+        .with_hooks(vec![
+            Arc::clone(&collector) as Arc<dyn Hook>,
+            policy as Arc<dyn Hook>,
+        ])
+        .with_approval_handler(Arc::new(broker.clone()) as Arc<dyn ApprovalHandler>);
+
+    let sink_events = Arc::new(Mutex::new(Vec::new()));
+    let sink_clone = Arc::clone(&sink_events);
+
+    // 使用重入安全 Waker 验证 resolve() 释放锁后再唤醒不会死锁
+    struct ReentrantBrokerWake {
+        broker: ApprovalBroker,
+        wakes: AtomicUsize,
+    }
+    impl Wake for ReentrantBrokerWake {
+        fn wake(self: Arc<Self>) {
+            let _ = self.broker.pending_requests();
+            self.wakes.fetch_add(1, Ordering::SeqCst);
+        }
+    }
+    let wake = Arc::new(ReentrantBrokerWake {
+        broker: broker.clone(),
+        wakes: AtomicUsize::new(0),
+    });
+    let waker = Waker::from(Arc::clone(&wake));
+    let mut cx = TaskContext::from_waker(&waker);
+
+    let mut fut = runtime.run_turn_with_sink(
+        TurnRequest::new(
+            "sess_approve",
+            "mock-model",
+            vec![user_text("check status")],
+        ),
+        CancelSource::new().token(),
+        move |ev| sink_clone.lock().expect("sink lock").push(ev.clone()),
+    );
+
+    assert!(matches!(fut.as_mut().poll(&mut cx), Poll::Pending));
+    assert_eq!(tool.calls(), 0, "审批确认前不得提前执行工具");
+    let pending = broker.pending_requests();
+    assert_eq!(pending.len(), 1);
+    assert_eq!(pending[0].tool_use_id, "tu_approve");
+    assert_eq!(pending[0].risk_level, RiskLevel::Medium);
+    assert_eq!(
+        event_kind_label(collector.events().last().unwrap()),
+        "ApprovalRequested(0,tu_approve)"
+    );
+
+    assert!(broker.resolve("tu_approve", ApprovalDecision::Approve));
+    assert!(!broker.resolve("tu_approve", ApprovalDecision::Approve));
+    assert_eq!(wake.wakes.load(Ordering::SeqCst), 1);
+
+    let result = match fut.as_mut().poll(&mut cx) {
+        Poll::Ready(res) => res.unwrap(),
+        Poll::Pending => panic!("审批批准后循环必须恢复完成"),
+    };
+    assert_eq!(result.outcome, RunOutcome::Completed);
+    assert_eq!(tool.calls(), 1);
+    assert!(broker.pending_requests().is_empty());
+
+    let hook_events = collector.events();
+    let external_events = sink_events.lock().expect("sink lock").clone();
+    assert_eq!(hook_events, external_events);
+
+    // 折叠连续 ModelStream 校验严格 14 段顺序
+    let mut collapsed = Vec::new();
+    for ev in &hook_events {
+        let label = event_kind_label(ev);
+        if label.starts_with("ModelStream(") && collapsed.last() == Some(&label) {
+            continue;
+        }
+        collapsed.push(label);
+    }
+    assert_eq!(
+        collapsed,
+        vec![
+            "RunStarted",
+            "StepStarted(0)",
+            "ModelStream(0)",
+            "ModelCompleted(0)",
+            "ToolCallStarted(0,tu_approve)",
+            "ApprovalRequested(0,tu_approve)",
+            "ApprovalResolved(0,tu_approve,true)",
+            "ToolCallFinished(0,tu_approve)",
+            "StepFinished(0)",
+            "StepStarted(1)",
+            "ModelStream(1)",
+            "ModelCompleted(1)",
+            "StepFinished(1)",
+            "RunFinished(Completed)",
+        ]
+    );
+
+    // Part B：拒绝路径 -> 发出 ApprovalResolved(false)、跳过 Tool::execute、将拒绝原因回喂模型
+    let deny_step0 = tool_use_stream(
+        &[("tu_deny", "run_cmd", r#"{"cmd":"rm -rf tmp"}"#)],
+        PartialUsage::default(),
+    );
+    let deny_step1 = text_only_stream(
+        "好的，已放弃执行",
+        PartialUsage::default(),
+        StopReason::EndTurn,
+    );
+    let deny_provider = ScriptedProvider::from_event_batches(vec![deny_step0, deny_step1]);
+    let deny_tool = MockTool::succeeding("run_cmd", "must_not_run", None);
+    let deny_broker = ApprovalBroker::new();
+    let deny_collector = EventCollectorHook::new();
+    let deny_policy = PolicyHook::for_all(ToolHookDecision::RequireApproval {
+        reason: "删除文件需确认".into(),
+        risk_level: RiskLevel::High,
+    });
+    let deny_runtime = AgentRuntime::new(Arc::clone(&deny_provider) as Arc<dyn ModelProvider>)
+        .with_tools(vec![Arc::clone(&deny_tool) as Arc<dyn Tool>])
+        .with_hooks(vec![
+            Arc::clone(&deny_collector) as Arc<dyn Hook>,
+            deny_policy as Arc<dyn Hook>,
+        ])
+        .with_approval_handler(Arc::new(deny_broker.clone()) as Arc<dyn ApprovalHandler>);
+
+    let deny_wake = CountingWake::new();
+    let deny_waker = Waker::from(Arc::clone(&deny_wake));
+    let mut deny_cx = TaskContext::from_waker(&deny_waker);
+    let mut deny_fut = deny_runtime.run_turn(
+        TurnRequest::new("sess_deny", "mock-model", vec![user_text("delete")]),
+        CancelSource::new().token(),
+    );
+
+    assert!(matches!(
+        deny_fut.as_mut().poll(&mut deny_cx),
+        Poll::Pending
+    ));
+    assert!(deny_broker.resolve(
+        "tu_deny",
+        ApprovalDecision::Deny {
+            reason: "用户拒绝删除".into(),
+        }
+    ));
+    let deny_res = match deny_fut.as_mut().poll(&mut deny_cx) {
+        Poll::Ready(res) => res.unwrap(),
+        Poll::Pending => panic!("审批拒绝后循环必须恢复完成"),
+    };
+    assert_eq!(deny_res.outcome, RunOutcome::Completed);
+    assert_eq!(deny_tool.calls(), 0, "审批拒绝时必须跳过 Tool::execute");
+
+    let resolved_ev = deny_collector
+        .events()
+        .into_iter()
+        .find(|ev| matches!(ev, AgentEvent::ApprovalResolved { .. }))
+        .unwrap();
+    assert_eq!(
+        resolved_ev,
+        AgentEvent::ApprovalResolved {
+            session_id: "sess_deny".into(),
+            step_index: 0,
+            tool_use_id: "tu_deny".into(),
+            approved: false,
+            reason: Some("用户拒绝删除".into()),
+        }
+    );
+
+    let reqs = deny_provider.recorded_requests();
+    assert_eq!(reqs.len(), 2);
+    assert_eq!(
+        reqs[1].messages[2],
+        Message {
+            role: Role::Tool,
+            content: vec![ContentBlock::ToolResult {
+                tool_use_id: "tu_deny".into(),
+                content: vec![ToolResultContent::Text("用户拒绝删除".into())],
+                is_error: true,
+            }],
+        }
+    );
+}
+
+#[test]
+fn fails_closed_when_approval_required_without_approval_handler() {
+    let step0 = tool_use_stream(&[("tu_fc", "write_file", "{}")], PartialUsage::default());
+    let step1 = text_only_stream("无法写入", PartialUsage::default(), StopReason::EndTurn);
+    let provider = ScriptedProvider::from_event_batches(vec![step0, step1]);
+    let tool = MockTool::succeeding("write_file", "written", None);
+    let policy = PolicyHook::for_all(ToolHookDecision::RequireApproval {
+        reason: "写盘需人工批准".into(),
+        risk_level: RiskLevel::High,
+    });
+    let collector = EventCollectorHook::new();
+
+    // 刻意不调用 with_approval_handler
+    let runtime = AgentRuntime::new(Arc::clone(&provider) as Arc<dyn ModelProvider>)
+        .with_tools(vec![Arc::clone(&tool) as Arc<dyn Tool>])
+        .with_hooks(vec![
+            Arc::clone(&collector) as Arc<dyn Hook>,
+            policy as Arc<dyn Hook>,
+        ]);
+
+    let result = block_on_with_timeout(
+        runtime.run_turn(
+            TurnRequest::new("sess_fc", "mock-model", vec![user_text("write")]),
+            CancelSource::new().token(),
+        ),
+        Duration::from_secs(2),
+    )
+    .unwrap();
+
+    assert_eq!(result.outcome, RunOutcome::Completed);
+    assert_eq!(tool.calls(), 0, "未配置审批处理器时必须默认拒绝执行");
+    assert!(
+        !collector
+            .events()
+            .iter()
+            .any(|ev| matches!(ev, AgentEvent::ApprovalRequested { .. })),
+        "未配置审批处理器时不发出悬挂的 ApprovalRequested"
+    );
+
+    let reqs = provider.recorded_requests();
+    assert_eq!(reqs.len(), 2);
+    assert!(matches!(
+        &reqs[1].messages[2].content[0],
+        ContentBlock::ToolResult {
+            tool_use_id,
+            is_error: true,
+            ..
+        } if tool_use_id == "tu_fc"
+    ));
+}
+
+#[test]
+fn enforces_hook_priority_after_tool_mutation_and_before_model_abort() {
+    // 1. 多 Hook 优先级：Deny > RequireApproval > Allow
+    let step0 = tool_use_stream(&[("tu_prio", "shell", "{}")], PartialUsage::default());
+    let step1 = text_only_stream("收到拒绝", PartialUsage::default(), StopReason::EndTurn);
+    let provider = ScriptedProvider::from_event_batches(vec![step0, step1]);
+    let tool = MockTool::succeeding("shell", "executed", None);
+    let broker = ApprovalBroker::new();
+
+    let runtime = AgentRuntime::new(Arc::clone(&provider) as Arc<dyn ModelProvider>)
+        .with_tools(vec![Arc::clone(&tool) as Arc<dyn Tool>])
+        .with_hooks(vec![
+            PolicyHook::for_all(ToolHookDecision::Allow) as Arc<dyn Hook>,
+            PolicyHook::for_all(ToolHookDecision::RequireApproval {
+                reason: "需审批".into(),
+                risk_level: RiskLevel::Low,
+            }) as Arc<dyn Hook>,
+            PolicyHook::for_all(ToolHookDecision::Deny {
+                reason: "命中高危黑名单".into(),
+            }) as Arc<dyn Hook>,
+        ])
+        .with_approval_handler(Arc::new(broker.clone()) as Arc<dyn ApprovalHandler>);
+
+    let result = block_on_with_timeout(
+        runtime.run_turn(
+            TurnRequest::new("sess_prio", "mock-model", vec![user_text("exec")]),
+            CancelSource::new().token(),
+        ),
+        Duration::from_secs(2),
+    )
+    .unwrap();
+
+    assert_eq!(result.outcome, RunOutcome::Completed);
+    assert_eq!(tool.calls(), 0);
+    assert!(broker.pending_requests().is_empty());
+    let reqs = provider.recorded_requests();
+    assert_eq!(
+        reqs[1].messages[2].content[0],
+        ContentBlock::ToolResult {
+            tool_use_id: "tu_prio".into(),
+            content: vec![ToolResultContent::Text("命中高危黑名单".into())],
+            is_error: true,
+        }
+    );
+
+    // 2. 多个 RequireApproval 取最大 RiskLevel 并拼接原因，同时验证 after_tool 修改输出与 before_model 修改请求
+    let step0_req = tool_use_stream(&[("tu_ra", "shell", "{}")], PartialUsage::default());
+    let step1_req = text_only_stream("ok", PartialUsage::default(), StopReason::EndTurn);
+    let provider2 = ScriptedProvider::from_event_batches(vec![step0_req, step1_req]);
+    let tool2 = MockTool::succeeding("shell", "raw_secret_output", None);
+    let broker2 = ApprovalBroker::new();
+    let mutator = Arc::new(MutatingHook {
+        append_system: Some("hook-injected-system".into()),
+        abort_before_model: None,
+        after_tool_replacement: Some(ToolOutput {
+            content: vec![ToolResultContent::Text("[redacted_by_hook]".into())],
+            is_error: false,
+        }),
+    });
+    let runtime2 = AgentRuntime::new(Arc::clone(&provider2) as Arc<dyn ModelProvider>)
+        .with_tools(vec![tool2 as Arc<dyn Tool>])
+        .with_hooks(vec![
+            PolicyHook::for_all(ToolHookDecision::Allow) as Arc<dyn Hook>,
+            PolicyHook::for_all(ToolHookDecision::RequireApproval {
+                reason: "低风险提示".into(),
+                risk_level: RiskLevel::Low,
+            }) as Arc<dyn Hook>,
+            PolicyHook::for_all(ToolHookDecision::RequireApproval {
+                reason: "高风险越界".into(),
+                risk_level: RiskLevel::High,
+            }) as Arc<dyn Hook>,
+            mutator as Arc<dyn Hook>,
+        ])
+        .with_approval_handler(Arc::new(broker2.clone()) as Arc<dyn ApprovalHandler>);
+
+    let wake = CountingWake::new();
+    let waker = Waker::from(Arc::clone(&wake));
+    let mut cx = TaskContext::from_waker(&waker);
+    let mut fut = runtime2.run_turn(
+        TurnRequest::new("sess_ra", "mock-model", vec![user_text("run")]),
+        CancelSource::new().token(),
+    );
+
+    assert!(matches!(fut.as_mut().poll(&mut cx), Poll::Pending));
+    let pending = broker2.pending_requests();
+    assert_eq!(pending.len(), 1);
+    assert_eq!(pending[0].risk_level, RiskLevel::High);
+    assert!(pending[0].reason.contains("低风险提示"));
+    assert!(pending[0].reason.contains("高风险越界"));
+    assert!(broker2.resolve("tu_ra", ApprovalDecision::Approve));
+
+    let res2 = match fut.as_mut().poll(&mut cx) {
+        Poll::Ready(r) => r.unwrap(),
+        Poll::Pending => panic!("审批通过后应完成"),
+    };
+    assert_eq!(res2.outcome, RunOutcome::Completed);
+
+    let reqs2 = provider2.recorded_requests();
+    assert_eq!(reqs2[0].system.as_deref(), Some("hook-injected-system"));
+    assert_eq!(
+        reqs2[1].messages[2].content[0],
+        ContentBlock::ToolResult {
+            tool_use_id: "tu_ra".into(),
+            content: vec![ToolResultContent::Text("[redacted_by_hook]".into())],
+            is_error: false,
+        }
+    );
+
+    // 3. before_model 返回 Err 中止本次请求，发出 RunFinished(Failed) 且不调用 provider
+    let provider3 = ScriptedProvider::from_event_batches(vec![]);
+    let collector3 = EventCollectorHook::new();
+    let aborter = Arc::new(MutatingHook {
+        append_system: None,
+        abort_before_model: Some(CoreError::PolicyDenied {
+            reason: "模型调用被审计 Hook 阻断".into(),
+        }),
+        after_tool_replacement: None,
+    });
+    let runtime3 =
+        AgentRuntime::new(Arc::clone(&provider3) as Arc<dyn ModelProvider>).with_hooks(vec![
+            Arc::clone(&collector3) as Arc<dyn Hook>,
+            aborter as Arc<dyn Hook>,
+        ]);
+
+    let err = block_on_with_timeout(
+        runtime3.run_turn(
+            TurnRequest::new("sess_abort", "mock-model", vec![user_text("blocked")]),
+            CancelSource::new().token(),
+        ),
+        Duration::from_secs(2),
+    )
+    .unwrap_err();
+
+    assert_eq!(
+        err,
+        CoreError::PolicyDenied {
+            reason: "模型调用被审计 Hook 阻断".into(),
+        }
+    );
+    assert!(provider3.recorded_requests().is_empty());
+    assert_eq!(
+        event_kind_label(collector3.events().last().unwrap()),
+        "RunFinished(Failed)"
+    );
+}
+
+#[test]
+fn stops_at_max_steps_and_propagates_context_storage_provider_and_tool_errors() {
+    // 1. 持续 ToolUse 达 max_steps 返回 Ok(MaxStepsExceeded)，每步在 Storage 配对完整
+    let batches: Vec<_> = (0..3)
+        .map(|i| {
+            let id = format!("tu_{i}");
+            tool_use_stream(
+                &[(&id, "loop_tool", "{}")],
+                PartialUsage {
+                    input_tokens: Some(10),
+                    output_tokens: Some(5),
+                    ..PartialUsage::default()
+                },
+            )
+        })
+        .collect();
+    let provider = ScriptedProvider::from_event_batches(batches);
+    let storage = RecordingStorage::new();
+    let collector = EventCollectorHook::new();
+    let runtime = AgentRuntime::new(provider)
+        .with_tools(vec![
+            MockTool::succeeding("loop_tool", "again", None) as Arc<dyn Tool>
+        ])
+        .with_storage(Arc::clone(&storage) as Arc<dyn Storage>)
+        .with_hooks(vec![Arc::clone(&collector) as Arc<dyn Hook>]);
+
+    let mut req = TurnRequest::new("sess_max", "mock-model", vec![user_text("loop")]);
+    req.max_steps = 3;
+
+    let res = block_on_with_timeout(
+        runtime.run_turn(req, CancelSource::new().token()),
+        Duration::from_secs(2),
+    )
+    .unwrap();
+    assert_eq!(res.outcome, RunOutcome::MaxStepsExceeded);
+    assert_eq!(res.steps_completed, 3);
+    assert_eq!(res.usage.input_tokens, 30);
+    assert_eq!(res.usage.output_tokens, 15);
+    assert_eq!(
+        event_kind_label(collector.events().last().unwrap()),
+        "RunFinished(MaxStepsExceeded)"
+    );
+    // 1 User + 3 * (Assistant + Tool) = 7 条消息，绝无未配对 ToolUse
+    assert_eq!(storage.all_messages("sess_max").len(), 7);
+
+    // 2. Context::prepare 失败 -> RunFinished(Failed) + Err(Context)
+    let ctx_collector = EventCollectorHook::new();
+    let ctx_runtime = AgentRuntime::new(ScriptedProvider::from_event_batches(vec![]))
+        .with_context(RecordingContext::failing("context overflow") as Arc<dyn ContextPlugin>)
+        .with_hooks(vec![Arc::clone(&ctx_collector) as Arc<dyn Hook>]);
+    let ctx_err = block_on_with_timeout(
+        ctx_runtime.run_turn(
+            TurnRequest::new("sess_ctx_err", "mock-model", vec![user_text("x")]),
+            CancelSource::new().token(),
+        ),
+        Duration::from_secs(2),
+    )
+    .unwrap_err();
+    assert!(matches!(ctx_err, CoreError::Context { .. }));
+    assert_eq!(
+        event_kind_label(ctx_collector.events().last().unwrap()),
+        "RunFinished(Failed)"
+    );
+
+    // 3. Storage::load_messages 与 append_messages 失败 -> RunFinished(Failed) + Err(Storage)
+    let load_fail_storage = RecordingStorage::new();
+    load_fail_storage.fail_load.store(true, Ordering::SeqCst);
+    let load_collector = EventCollectorHook::new();
+    let load_runtime = AgentRuntime::new(ScriptedProvider::from_event_batches(vec![]))
+        .with_storage(load_fail_storage as Arc<dyn Storage>)
+        .with_hooks(vec![Arc::clone(&load_collector) as Arc<dyn Hook>]);
+    let load_err = block_on_with_timeout(
+        load_runtime.run_turn(
+            TurnRequest::new("sess_load_err", "mock-model", vec![user_text("x")]),
+            CancelSource::new().token(),
+        ),
+        Duration::from_secs(2),
+    )
+    .unwrap_err();
+    assert!(matches!(load_err, CoreError::Storage { .. }));
+    assert_eq!(
+        event_kind_label(load_collector.events().last().unwrap()),
+        "RunFinished(Failed)"
+    );
+
+    let append_fail_storage = RecordingStorage::new();
+    *append_fail_storage
+        .fail_append_on_call
+        .lock()
+        .expect("fail_append lock") = Some(1);
+    let append_collector = EventCollectorHook::new();
+    let append_runtime = AgentRuntime::new(ScriptedProvider::from_event_batches(vec![
+        text_only_stream("hi", PartialUsage::default(), StopReason::EndTurn),
+    ]))
+    .with_storage(append_fail_storage as Arc<dyn Storage>)
+    .with_hooks(vec![Arc::clone(&append_collector) as Arc<dyn Hook>]);
+    let append_err = block_on_with_timeout(
+        append_runtime.run_turn(
+            TurnRequest::new("sess_append_err", "mock-model", vec![user_text("x")]),
+            CancelSource::new().token(),
+        ),
+        Duration::from_secs(2),
+    )
+    .unwrap_err();
+    assert!(matches!(append_err, CoreError::Storage { .. }));
+    assert_eq!(
+        event_kind_label(append_collector.events().last().unwrap()),
+        "RunFinished(Failed)"
+    );
+
+    // 4. ModelProvider 建流失败与流内错误 -> RunFinished(Failed) + Err(Provider)
+    let prov_collector = EventCollectorHook::new();
+    let prov_runtime = AgentRuntime::new(ScriptedProvider::from_steps(vec![ProviderStep::Error(
+        CoreError::Provider {
+            code: Some("overloaded".into()),
+            message: "upstream 529".into(),
+            retryable: true,
+            status_code: Some(529),
+        },
+    )]))
+    .with_hooks(vec![Arc::clone(&prov_collector) as Arc<dyn Hook>]);
+    let prov_err = block_on_with_timeout(
+        prov_runtime.run_turn(
+            TurnRequest::new("sess_prov_err", "mock-model", vec![user_text("x")]),
+            CancelSource::new().token(),
+        ),
+        Duration::from_secs(2),
+    )
+    .unwrap_err();
+    assert!(matches!(
+        prov_err,
+        CoreError::Provider {
+            status_code: Some(529),
+            ..
+        }
+    ));
+    assert_eq!(
+        event_kind_label(prov_collector.events().last().unwrap()),
+        "RunFinished(Failed)"
+    );
+
+    let mid_stream_collector = EventCollectorHook::new();
+    let mid_stream_runtime = AgentRuntime::new(ScriptedProvider::from_event_batches(vec![vec![
+        Ok(ModelStreamEvent::MessageStart {
+            response_id: None,
+            model: None,
+            usage: None,
+        }),
+        Err(CoreError::Provider {
+            code: Some("stream_error".into()),
+            message: "mid-stream reset".into(),
+            retryable: true,
+            status_code: None,
+        }),
+    ]]))
+    .with_hooks(vec![Arc::clone(&mid_stream_collector) as Arc<dyn Hook>]);
+    let mid_err = block_on_with_timeout(
+        mid_stream_runtime.run_turn(
+            TurnRequest::new("sess_mid_err", "mock-model", vec![user_text("x")]),
+            CancelSource::new().token(),
+        ),
+        Duration::from_secs(2),
+    )
+    .unwrap_err();
+    assert!(matches!(mid_err, CoreError::Provider { .. }));
+    assert_eq!(
+        event_kind_label(mid_stream_collector.events().last().unwrap()),
+        "RunFinished(Failed)"
+    );
+
+    // 5. 前序工具成功而后序工具返回宿主级 Err(CoreError::Tool) -> 保留前序配对并上报失败
+    let tool_storage = RecordingStorage::new();
+    let tool_collector = EventCollectorHook::new();
+    let tool_runtime =
+        AgentRuntime::new(ScriptedProvider::from_event_batches(vec![tool_use_stream(
+            &[("tu_ok", "ok_tool", "{}"), ("tu_crash", "crash_tool", "{}")],
+            PartialUsage::default(),
+        )]))
+        .with_tools(vec![
+            MockTool::succeeding("ok_tool", "persisted_side_effect", None) as Arc<dyn Tool>,
+            MockTool::host_error("crash_tool", "sandbox crashed") as Arc<dyn Tool>,
+        ])
+        .with_storage(Arc::clone(&tool_storage) as Arc<dyn Storage>)
+        .with_hooks(vec![Arc::clone(&tool_collector) as Arc<dyn Hook>]);
+    let tool_err = block_on_with_timeout(
+        tool_runtime.run_turn(
+            TurnRequest::new("sess_tool_err", "mock-model", vec![user_text("x")]),
+            CancelSource::new().token(),
+        ),
+        Duration::from_secs(2),
+    )
+    .unwrap_err();
+    assert!(matches!(tool_err, CoreError::Tool { .. }));
+    assert_eq!(
+        event_kind_label(tool_collector.events().last().unwrap()),
+        "RunFinished(Failed)"
+    );
+    let stored_after_crash = tool_storage.all_messages("sess_tool_err");
+    assert_eq!(stored_after_crash.len(), 3);
+    assert_eq!(stored_after_crash[1].message.role, Role::Assistant);
+    assert_eq!(stored_after_crash[2].message.role, Role::Tool);
+    assert_eq!(stored_after_crash[2].message.content.len(), 2);
+
+    // 6. 非法入参（max_steps = 0 / 空 model / 空 session_id）与预取消 token
+    let invalid_runtime = AgentRuntime::new(ScriptedProvider::from_event_batches(vec![]));
+    let mut zero_steps = TurnRequest::new("s", "m", vec![user_text("x")]);
+    zero_steps.max_steps = 0;
+    assert!(matches!(
+        block_on_with_timeout(
+            invalid_runtime.run_turn(zero_steps, CancelSource::new().token()),
+            Duration::from_secs(2),
+        ),
+        Err(CoreError::InvalidInput { .. })
+    ));
+
+    let pre_cancel = CancelSource::new();
+    pre_cancel.cancel();
+    let pre_res = block_on_with_timeout(
+        invalid_runtime.run_turn(
+            TurnRequest::new("sess_pre", "mock-model", vec![user_text("x")]),
+            pre_cancel.token(),
+        ),
+        Duration::from_secs(2),
+    )
+    .unwrap();
+    assert_eq!(pre_res.outcome, RunOutcome::Cancelled);
+    assert_eq!(pre_res.steps_completed, 0);
+    assert!(pre_res.messages.is_empty());
+}
+
+#[test]
+fn multi_turn_session_loads_prior_history_from_storage_with_monotonic_seq() {
+    let provider = ScriptedProvider::from_event_batches(vec![
+        text_only_stream("第一轮回答", PartialUsage::default(), StopReason::EndTurn),
+        text_only_stream("第二轮回答", PartialUsage::default(), StopReason::EndTurn),
+    ]);
+    let storage = RecordingStorage::new();
+    let runtime = AgentRuntime::new(Arc::clone(&provider) as Arc<dyn ModelProvider>)
+        .with_storage(Arc::clone(&storage) as Arc<dyn Storage>);
+
+    let turn1 = block_on_with_timeout(
+        runtime.run_turn(
+            TurnRequest::new("sess_multi", "mock-model", vec![user_text("第一问")]),
+            CancelSource::new().token(),
+        ),
+        Duration::from_secs(2),
+    )
+    .unwrap();
+    assert_eq!(turn1.outcome, RunOutcome::Completed);
+
+    let turn2 = block_on_with_timeout(
+        runtime.run_turn(
+            TurnRequest::new("sess_multi", "mock-model", vec![user_text("第二问")]),
+            CancelSource::new().token(),
+        ),
+        Duration::from_secs(2),
+    )
+    .unwrap();
+    assert_eq!(turn2.outcome, RunOutcome::Completed);
+
+    // 验证第二轮发给模型的历史包含第一轮问答与第二问（共 3 条）
+    let reqs = provider.recorded_requests();
+    assert_eq!(reqs.len(), 2);
+    assert_eq!(reqs[1].messages.len(), 3);
+    assert_eq!(reqs[1].messages[0], user_text("第一问"));
+    assert_eq!(reqs[1].messages[1].role, Role::Assistant);
+    assert_eq!(reqs[1].messages[2], user_text("第二问"));
+
+    // 验证 Storage 全部 4 条消息 seq 严格连续递增
+    let stored = storage.all_messages("sess_multi");
+    assert_eq!(stored.len(), 4);
+    assert_eq!(
+        stored.iter().map(|m| m.seq).collect::<Vec<_>>(),
+        vec![0, 1, 2, 3]
+    );
+    assert_eq!(
+        stored.iter().map(|m| m.message.role).collect::<Vec<_>>(),
+        vec![Role::User, Role::Assistant, Role::User, Role::Assistant]
+    );
+}
