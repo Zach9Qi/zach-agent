@@ -17,7 +17,7 @@ updated: 2026-12-01
 - 每个任务的验收命令全绿，Windows 与 macOS 手动冒烟通过，Linux 编译与单测通过。
 
 ## 任务拆分
-T-008～T-010 已写 spec，其余任务等 T-008 的 SPI 合并后再拆 spec，届时可能合并或再拆分。
+T-008～T-010 已完成；第二批解冻的可并行任务（`T-011`、`T-014`、`T-015`、`T-016`、`T-020`）spec 与对应契约 ADR 已冻结并登记至 [任务表](../../specs/README.md)，待合并后用 `hx worktree add` 独立工作区并行实施；其余任务（`T-012`、`T-013`、`T-018`、`T-019`、`T-021`～`T-025`）在对应前置完成或下批规划时补写 spec，届时可能合并或再拆分。
 
 | 任务 | 一句话范围 | 依赖 | 风险 | 状态 |
 |---|---|---|---|---|
@@ -40,7 +40,7 @@ T-008～T-010 已写 spec，其余任务等 T-008 的 SPI 合并后再拆 spec�
 | T-024 | 设置页与运行时完整组装：模型与网关（三协议的 base URL / 模型名）、钥匙串、外观、默认安全策略，接入内置沙箱/终端工具，复用 T-007 原语 | T-011、T-012、T-013、T-014、T-015、T-020、T-021、T-022 | medium | todo |
 | T-025 | 基础上下文预算插件：实现 `Context` 并接入 `src-tauri` 运行时组装，按模型窗口裁剪历史并保留工具调用配对 | T-009、T-012 | medium | todo |
 
-关键路径：T-008～T-010 已完成；下一波解冻的可并行任务为 `T-011 / T-014 / T-015 / T-016 / T-020`（批量冻结 spec 后用 `hx worktree add` 独立目录并行实施，各自保持原审查底线），关键路径经 `T-011 → T-012 → T-013` 达成“能对话”。
+关键路径：T-008～T-010 已完成；第二批可并行任务 `T-011 / T-014 / T-015 / T-016 / T-020` spec 与契约 ADR 已冻结，各自独立修改不相交模块（`src-tauri/` 与四个独立 `crates/*`），合并后用 `hx worktree add` 并行实施，关键路径经 `T-011 → T-012 → T-013` 达成“能对话”。
 
 ## 风险
 - IR 设计失误会在三个适配器与存储层同时返工：T-008 先过 ADR-0007 的三协议对照表，T-010 用真实形状 fixture 回验，T-014/T-015 发现缺口时先改 ADR 再改 IR。
@@ -55,9 +55,11 @@ T-008～T-010 已写 spec，其余任务等 T-008 的 SPI 合并后再拆 spec�
 - 2026-12-01：三协议线格式的映射往返测试放在各适配器任务（T-010 / T-014 / T-015）而不是 T-008：agent-core 不得知道任何线格式，在内核测试里写映射等于把适配器代码放错层。T-008 用“能力清单”测试证明 IR 能构造出 ADR-0007 对照表的每一行。
 - 2026-12-01：协议字段已对照官方文档核对（2026-12-01），记录在 [ADR-0007](../../architecture/adr/0007-protocol-agnostic-ir-and-plugin-spi.md)。
 - 2026-12-01：将强耦合的 T-016（SQLite 会话存储）与 T-017（Trace 落盘）合并为 T-016 单个任务交付，共享同一 `Storage` trait 与单文件 SQLite Schema；保留原任务编号，T-019 改为依赖 T-016。
+- 2026-12-01：新增 [ADR-0008](../../architecture/adr/0008-sqlite-storage-schema-and-trace-redaction.md)（冻结单文件 SQLite Schema、迁移与 Trace 脱敏契约）与 [ADR-0009](../../architecture/adr/0009-approval-policy-and-workspace-boundary.md)（冻结审批策略优先级与路径边界防御契约）；确认 `agent-core` 既有 IR 与 SPI 完全覆盖第二批 5 个任务，并行实施均不修改 `crates/agent-core/` 与根 `Cargo.toml`。
 
 ## 进展
 - 2026-12-01：计划建立，[ADR-0007](../../architecture/adr/0007-protocol-agnostic-ir-and-plugin-spi.md) 与 T-008～T-010 spec（[T-008](../../specs/T-008-ir-and-spi.md)、[T-009](../../specs/T-009-react-loop.md)、[T-010](../../specs/T-010-provider-anthropic.md)）已落盘，待确认后开工。完成后移到 docs/exec-plans/completed/，并把 status 改成 done。
 - 2026-12-01：T-008 完成，已在 `crates/agent-core/` 落地协议无关 IR、六类 SPI trait 与 `ApprovalHandler`、`SecretString`、`CancelToken`、`CoreError` 及依赖边界机械守卫，[ADR-0007](../../architecture/adr/0007-protocol-agnostic-ir-and-plugin-spi.md) 转为 `accepted`。
 - 2026-12-01：T-009 完成，已在 `crates/agent-core/` 实现 `ResponseAccumulator`、`ApprovalBroker` 与 `AgentRuntime` 可中断 ReAct 循环及 15 组集成测试，未新增任何运行时依赖。
 - 2026-12-01：T-010 完成，新增 `crates/provider-anthropic` 实现 Anthropic Messages 流式协议适配、SSE 跨分片解码、首包前重试/全链路取消、真实形状夹具往返与本地 mock HTTP 集成测试。
+- 2026-12-01：完成第二批 5 份并行任务 spec（[T-011](../../specs/T-011-keychain-credentials.md)、[T-014](../../specs/T-014-provider-openai-chat.md)、[T-015](../../specs/T-015-provider-openai-responses.md)、[T-016](../../specs/T-016-storage-sqlite.md)、[T-020](../../specs/T-020-approval-policy.md)）与 ADR-0008 / ADR-0009 冻结，待合并至 `main` 后扇出并行开发。
