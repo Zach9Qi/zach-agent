@@ -14,8 +14,20 @@ crate-type = ["staticlib", "cdylib", "rlib"]
 
 [dependencies]
 agent-core = { path = "../crates/agent-core" }
+# 各平台原生后端在下方按 target 追加特性；不开任何后端特性时 keyring 只剩 mock 存储。
+keyring = "3.6.3"
 serde = { version = "1.0.229", features = ["derive"] }
 tauri = { version = "2.13", features = [] }
+
+# Linux 选 zbus 纯 Rust Secret Service + crypto-rust，避免依赖 libdbus 开发包，无头 CI 也能编译。
+[target.'cfg(target_os = "linux")'.dependencies]
+keyring = { version = "3.6.3", features = ["async-secret-service", "async-io", "crypto-rust"] }
+
+[target.'cfg(target_os = "macos")'.dependencies]
+keyring = { version = "3.6.3", features = ["apple-native"] }
+
+[target.'cfg(windows)'.dependencies]
+keyring = { version = "3.6.3", features = ["windows-native"] }
 
 [lints]
 workspace = true
@@ -25,4 +37,5 @@ tauri-build = { version = "2.8", features = [] }
 
 [dev-dependencies]
 serde_json = "1.0.154"
+tokio = { version = "1.54.1", features = ["rt", "macros", "sync", "time"] }
 toml = "1"
