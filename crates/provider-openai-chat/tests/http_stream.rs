@@ -1003,3 +1003,85 @@ async fn sse_error_payload_after_first_chunk_surfaces_redacted_provider_error() 
     assert!(next_event(&mut stream).await.is_none(), "错误后流必须终止");
     server.await.expect("mock server 失败");
 }
+
+#[tokio::test]
+async fn sse_error_echoing_non_pattern_gateway_secret_is_redacted() {
+    let listener = TcpListener::bind("127.0.0.1:0").await.expect("绑定失败");
+    let addr = listener.local_addr().expect("地址失败");
+    let gateway_secret = "gw-token-custom-alpha-42";
+    let server = tokio::spawn(async move {
+        let (mut socket, _) = listener.accept().await.expect("accept 失败");
+        let _ = read_http_request(&mut socket).await;
+        let body = format!(
+            "{}data: {}\n\n",
+            chunk_line(&json!({ "role": "assistant", "content": "首帧" }), None),
+            json!({ "error": { "message": format!("invalid token: {gateway_secret}"), "type": "invalid_request_error" } }),
+        );
+        let resp = http_response("200 OK", "", "text/event-stream", &body);
+        socket.write_all(resp.as_bytes()).await.expect("写响应失败");
+    });
+
+    let mut stream = provider_at(addr, gateway_secret)
+        .stream(sample_request(), CancelSource::new().token())
+        .await
+        .expect("首包建连应成功");
+    let err = first_stream_error(&mut stream).await;
+    assert!(matches!(
+        err,
+        CoreError::Provider {
+            retryable: false,
+            ..
+        }
+    ));
+    let text = format!("{err} {err:?}");
+    assert!(
+        !text.contains(gateway_secret),
+        "SSE 错误泄露了网关密钥：{text}"
+    );
+    assert!(text.contains("[REDACTED]"), "预期出现脱敏占位：{text}");
+    server.await.expect("mock server 失败");
+}
+
+#[tokio::test]
+async fn success_status_with_json_error_body_fails_fast_without_retry() {
+    let listener = TcpListener::bind("127.0.0.1:0").await.expect("绑定失败");
+    let addr = listener.local_addr().expect("地址失败");
+    let hits = Arc::new(AtomicUsize::new(0));
+    let hits_srv = Arc::clone(&hits);
+    let server = tokio::spawn(async move {
+        let (mut socket, _) = listener.accept().await.expect("accept 失败");
+        let _ = read_http_request(&mut socket).await;
+        hits_srv.fetch_add(1, Ordering::SeqCst);
+        let body = openai_error_body(
+            "model gpt-x not found; key sk-proj-echoed-in-200-body",
+            "invalid_request_error",
+            "model_not_found",
+        );
+        let resp = http_response("200 OK", "", "application/json; charset=utf-8", &body);
+        socket.write_all(resp.as_bytes()).await.expect("写响应失败");
+    });
+
+    let err = expect_stream_err(
+        provider_at(addr, "sk-proj-json200-test")
+            .stream(sample_request(), CancelSource::new().token())
+            .await,
+        "200 + JSON 错误体必须在建连阶段报错",
+    );
+    match &err {
+        CoreError::Provider {
+            code,
+            message,
+            retryable,
+            status_code,
+        } => {
+            assert_eq!(code.as_deref(), Some("model_not_found"));
+            assert!(message.contains("model gpt-x not found"), "{message}");
+            assert!(!message.contains("echoed-in-200-body"), "未脱敏：{message}");
+            assert!(!retryable);
+            assert_eq!(*status_code, Some(200));
+        }
+        other => panic!("预期 CoreError::Provider，实际：{other:?}"),
+    }
+    assert_eq!(hits.load(Ordering::SeqCst), 1, "200 JSON 错误不得重试");
+    server.await.expect("mock server 失败");
+}

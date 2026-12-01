@@ -7,12 +7,13 @@
 use std::collections::{BTreeSet, VecDeque};
 
 use agent_core::{
-    CoreError, ModelStreamEvent, PartialUsage, StopReason, StreamBlockDelta, StreamBlockKind,
+    CoreError, ModelStreamEvent, PartialUsage, SecretString, StopReason, StreamBlockDelta,
+    StreamBlockKind,
 };
 use serde::Deserialize;
 use serde_json::Value;
 
-use crate::redact_tokens;
+use crate::redact_message;
 
 /// 当前处于流式输出中的推理或正文块。
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -25,6 +26,7 @@ enum ContentKind {
 struct ToolSlot {
     /// 上游 `tool_calls[i].index`；部分兼容网关省略该字段时为 `None`。
     upstream_index: Option<u32>,
+    /// 上游给出的调用 id；缺失时开块用合成 id，但不回写此字段，以免误判后续分片的 id 冲突。
     id: Option<String>,
     name: String,
     /// 已开启的 IR 块 index；在拿到工具名之前为 `None`，参数先缓冲在 `pending_args`。
@@ -45,6 +47,8 @@ pub(crate) struct SseDecoder {
     tool_slots: Vec<ToolSlot>,
     done: bool,
     errored: bool,
+    /// 当前请求的密钥，仅用于从上游回显的错误消息里按原文擦除；`SecretString` 的 Debug 固定脱敏、Drop 清零。
+    redaction_secret: Option<SecretString>,
 }
 
 #[derive(Debug, Deserialize)]
@@ -76,6 +80,9 @@ struct WireDelta {
     content: Option<String>,
     #[serde(default)]
     reasoning_content: Option<String>,
+    /// 官方拒答文本；作为可见正文并入 `Text` 块，避免产出无任何提示的空回复。
+    #[serde(default)]
+    refusal: Option<String>,
     #[serde(default)]
     tool_calls: Option<Vec<WireToolCallDelta>>,
 }
@@ -127,8 +134,17 @@ struct WireCompletionDetails {
 type EventQueue = VecDeque<Result<ModelStreamEvent, CoreError>>;
 
 impl SseDecoder {
+    #[cfg(test)]
     pub(crate) fn new() -> Self {
         Self::default()
+    }
+
+    /// 创建解码器，并让 SSE 内嵌错误按 `secret` 原文擦除（网关自定义密钥不一定命中 `sk-`/`Bearer` 模式）。
+    pub(crate) fn with_redaction(secret: Option<SecretString>) -> Self {
+        Self {
+            redaction_secret: secret,
+            ..Self::default()
+        }
     }
 
     /// 推入任意边界切分的原始字节块，按 `\n` 切行确保多字节 UTF-8 与 `\r\n` 无损解码。
@@ -266,7 +282,8 @@ impl SseDecoder {
         };
 
         if let Some(error) = value.get("error").filter(|e| !e.is_null()) {
-            let err = map_stream_error(error);
+            let secret = self.redaction_secret.as_ref().map(SecretString::expose);
+            let err = map_stream_error(error, secret);
             self.fail(out, err);
             return;
         }
@@ -332,7 +349,11 @@ impl SseDecoder {
                 delta: StreamBlockDelta::Thinking(reasoning),
             }));
         }
-        if let Some(text) = delta.content.filter(|s| !s.is_empty()) {
+        for text in [delta.content, delta.refusal]
+            .into_iter()
+            .flatten()
+            .filter(|s| !s.is_empty())
+        {
             let index = self.ensure_content_block(ContentKind::Text, out);
             out.push_back(Ok(ModelStreamEvent::BlockDelta {
                 index,
@@ -383,10 +404,15 @@ impl SseDecoder {
         let name = function.name.filter(|s| !s.is_empty());
 
         let slot_pos = match tool_call.index {
+            // 取同一上游 index 的最近槽位；若新分片带有与之不同的 id，说明上游复用了 index，另开新调用。
             Some(upstream) => self
                 .tool_slots
                 .iter()
-                .position(|slot| slot.upstream_index == Some(upstream)),
+                .rposition(|slot| slot.upstream_index == Some(upstream))
+                .filter(|&pos| match (&self.tool_slots[pos].id, &id) {
+                    (Some(existing), Some(incoming)) => existing == incoming,
+                    _ => true,
+                }),
             // 省略 index 的网关：携带新 id/name 视为新调用，否则续接最近一个调用。
             None if id.is_some() || name.is_some() => self
                 .tool_slots
@@ -423,7 +449,6 @@ impl SseDecoder {
                 .id
                 .clone()
                 .unwrap_or_else(|| synthesize_tool_call_id(slot_pos));
-            slot.id = Some(synthesized_id.clone());
             let name = slot.name.clone();
             let index = self.open_block(
                 StreamBlockKind::ToolUse {
@@ -516,7 +541,7 @@ fn value_as_code(value: Option<&Value>) -> Option<String> {
 }
 
 /// 映射 SSE 内嵌 `{"error": ...}`：`code` 优先、回退 `type`，消息统一脱敏。
-fn map_stream_error(error: &Value) -> CoreError {
+fn map_stream_error(error: &Value, active_secret: Option<&str>) -> CoreError {
     let (code, kind, raw_msg) = match error {
         Value::String(msg) => (None, None, msg.clone()),
         Value::Object(obj) => (
@@ -532,7 +557,7 @@ fn map_stream_error(error: &Value) -> CoreError {
         is_retryable_error_code(code.as_deref()) || is_retryable_error_code(kind.as_deref());
     CoreError::Provider {
         code: code.or(kind),
-        message: redact_tokens(&raw_msg),
+        message: redact_message(&raw_msg, active_secret),
         retryable,
         status_code: None,
     }
@@ -568,6 +593,8 @@ mod tests {
         ToolResultContent,
     };
     use serde_json::{Value, json};
+
+    use agent_core::SecretString;
 
     use super::SseDecoder;
     use crate::encode::{EncodeOptions, encode_request};
@@ -1162,5 +1189,91 @@ mod tests {
             .filter(|e| matches!(e, ModelStreamEvent::MessageStart { .. }))
             .count();
         assert_eq!(start_count, 1, "MessageStart 只能发出一次");
+    }
+
+    #[test]
+    fn reused_upstream_index_with_new_id_opens_separate_tool_block() {
+        // 部分自托管服务对每个并行调用都发 index 0，只靠不同 id 区分。
+        let sse = format!(
+            "{}{}{}{}data: [DONE]\n\n",
+            chunk(
+                &json!({ "tool_calls": [
+                    { "index": 0, "id": "call_a", "type": "function", "function": { "name": "f", "arguments": "{\"x\":" } }
+                ]}),
+                None
+            ),
+            chunk(
+                &json!({ "tool_calls": [{ "index": 0, "function": { "arguments": "1}" } }] }),
+                None
+            ),
+            chunk(
+                &json!({ "tool_calls": [
+                    { "index": 0, "id": "call_b", "type": "function", "function": { "name": "g", "arguments": "{\"y\":2}" } }
+                ]}),
+                None
+            ),
+            chunk(&json!({}), Some("tool_calls")),
+        );
+        let response = accumulate(&decode_ok(&sse, 5));
+        assert_eq!(
+            response.content,
+            vec![
+                ContentBlock::ToolUse {
+                    id: "call_a".into(),
+                    name: "f".into(),
+                    input: json!({ "x": 1 }),
+                },
+                ContentBlock::ToolUse {
+                    id: "call_b".into(),
+                    name: "g".into(),
+                    input: json!({ "y": 2 }),
+                },
+            ]
+        );
+    }
+
+    #[test]
+    fn refusal_delta_is_kept_as_visible_text() {
+        let sse = format!(
+            "{}{}{}data: [DONE]\n\n",
+            chunk(
+                &json!({ "role": "assistant", "content": null, "refusal": "抱歉，" }),
+                None
+            ),
+            chunk(&json!({ "refusal": "我无法协助。" }), None),
+            chunk(&json!({}), Some("stop")),
+        );
+        let response = accumulate(&decode_ok(&sse, 4));
+        assert_eq!(
+            response.content,
+            vec![ContentBlock::Text {
+                text: "抱歉，我无法协助。".into()
+            }]
+        );
+        assert_eq!(response.stop_reason, StopReason::EndTurn);
+    }
+
+    #[test]
+    fn sse_error_scrubs_active_non_pattern_secret() {
+        let secret = "gw-plain-secret-999";
+        let sse = format!(
+            "{}data: {}\n\n",
+            chunk(&json!({ "content": "首帧" }), None),
+            json!({ "error": { "message": format!("invalid token: {secret}"), "type": "invalid_request_error" } }),
+        );
+        let mut decoder = SseDecoder::with_redaction(Some(SecretString::new(secret)));
+        let mut queue = VecDeque::new();
+        decoder.push_bytes(sse.as_bytes(), &mut queue);
+        let err = queue
+            .into_iter()
+            .find_map(Result::err)
+            .expect("SSE error 必须映射为 Err");
+        let text = format!("{err} {err:?}");
+        assert!(!text.contains(secret), "SSE 错误泄露了网关密钥：{text}");
+        assert!(text.contains("[REDACTED]"), "预期出现脱敏占位：{text}");
+        assert!(
+            format!("{decoder:?}").contains("[REDACTED]")
+                && !format!("{decoder:?}").contains(secret)
+        );
     }
 }

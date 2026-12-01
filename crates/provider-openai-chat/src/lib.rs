@@ -176,8 +176,9 @@ impl OpenAiChatProvider {
         };
 
         let headers = build_headers(&self.config, &secret)?;
-        // 构造完请求头后立即释放 SecretString，缩短明文在内存中的驻留窗口。
-        drop(secret);
+        // `secret` 不再用于认证，只移交给流任务，用来从首包后的 SSE 错误与传输错误里按原文擦除回显的密钥；
+        // 它始终包在 `SecretString` 中（Debug 脱敏、Drop 清零），随流结束释放。
+        let redaction_secret = secret;
 
         let endpoint = format!(
             "{}/v1/chat/completions",
@@ -203,7 +204,22 @@ impl OpenAiChatProvider {
 
             match response_res {
                 Ok(response) if response.status().is_success() => {
-                    return Ok(Box::pin(spawn_sse_stream(response, cancel)));
+                    // 兼容网关可能以 200 返回 JSON 错误体，或忽略 `stream: true` 返回整段响应；
+                    // 若交给 SSE 解码器只会得到“缺失 [DONE]”的可重试错误，真实原因丢失。
+                    if is_json_content_type(response.headers()) {
+                        let status = response.status().as_u16();
+                        let body = read_error_body(response, &cancel).await?;
+                        return Err(map_non_stream_success(
+                            status,
+                            &body,
+                            extract_auth_token(&headers),
+                        ));
+                    }
+                    return Ok(Box::pin(spawn_sse_stream(
+                        response,
+                        cancel,
+                        redaction_secret,
+                    )));
                 }
                 Ok(response) => {
                     let status = response.status().as_u16();
@@ -377,6 +393,38 @@ fn map_http_error(status: u16, body: &[u8], active_secret: Option<&str>) -> Core
     }
 }
 
+fn is_json_content_type(headers: &HeaderMap) -> bool {
+    headers
+        .get(CONTENT_TYPE)
+        .and_then(|v| v.to_str().ok())
+        .and_then(|v| v.split(';').next())
+        .is_some_and(|mime| mime.trim().eq_ignore_ascii_case("application/json"))
+}
+
+/// 2xx 但响应体是 JSON 而非 SSE：解析 `{"error": ...}` 包络，否则报内容类型不符；均不可重试。
+fn map_non_stream_success(status: u16, body: &[u8], active_secret: Option<&str>) -> CoreError {
+    if let Ok(parsed) = serde_json::from_slice::<HttpErrorEnvelope>(body) {
+        let raw_msg = parsed
+            .error
+            .message
+            .unwrap_or_else(|| format!("HTTP {status} 返回 JSON 错误体"));
+        return CoreError::Provider {
+            code: json_code(parsed.error.code.as_ref()).or(json_code(parsed.error.kind.as_ref())),
+            message: redact_message(&raw_msg, active_secret),
+            retryable: false,
+            status_code: Some(status),
+        };
+    }
+    CoreError::Provider {
+        code: Some("unexpected_content_type".into()),
+        message: format!(
+            "HTTP {status} 返回 application/json 而非 text/event-stream，上游可能不支持 stream: true"
+        ),
+        retryable: false,
+        status_code: Some(status),
+    }
+}
+
 fn map_transport_error(
     err: &reqwest::Error,
     retryable: bool,
@@ -433,7 +481,7 @@ async fn cancellable_sleep(delay: Duration, cancel: &CancelToken) -> Result<(), 
     }
 }
 
-fn redact_message(input: &str, active_secret: Option<&str>) -> String {
+pub(crate) fn redact_message(input: &str, active_secret: Option<&str>) -> String {
     let exact_scrubbed = match active_secret {
         Some(secret) if secret.len() >= 4 && input.contains(secret) => {
             input.replace(secret, "[REDACTED]")
@@ -521,13 +569,17 @@ fn redact_prefixed_secret(input: &str, prefix_lower: &str) -> String {
     out
 }
 
-fn spawn_sse_stream(response: reqwest::Response, cancel: CancelToken) -> ChatEventStream {
+fn spawn_sse_stream(
+    response: reqwest::Response,
+    cancel: CancelToken,
+    redaction_secret: SecretString,
+) -> ChatEventStream {
     let (tx, rx) = mpsc::channel(STREAM_CHANNEL_CAPACITY);
     let cancel_task = cancel.clone();
 
     let handle = tokio::spawn(async move {
         let mut byte_stream = Box::pin(response.bytes_stream());
-        let mut decoder = SseDecoder::new();
+        let mut decoder = SseDecoder::with_redaction(Some(redaction_secret.clone()));
         let mut queue = VecDeque::new();
 
         loop {
@@ -562,7 +614,7 @@ fn spawn_sse_stream(response: reqwest::Response, cancel: CancelToken) -> ChatEve
                     let mapped = if cancel_task.is_cancelled() {
                         CoreError::Cancelled
                     } else {
-                        map_transport_error(&err, true, None)
+                        map_transport_error(&err, true, Some(redaction_secret.expose()))
                     };
                     let _ = send_event(&tx, &cancel_task, Err(mapped)).await;
                     return;
