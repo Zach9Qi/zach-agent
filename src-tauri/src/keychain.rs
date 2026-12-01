@@ -8,6 +8,14 @@ use std::fmt;
 use std::sync::Arc;
 
 use agent_core::{BoxFuture, CoreError, CredentialStore, SecretString};
+use tauri::async_runtime::Mutex;
+
+// keyring 在缺少平台后端特性时会静默退回非持久的 mock（写入成功却读不回），
+// 因此只允许已在 Cargo.toml 配好原生后端的桌面目标编译。
+#[cfg(not(any(windows, target_os = "macos", target_os = "linux")))]
+compile_error!(
+    "keychain 仅支持 Windows / macOS / Linux：新目标需先在 src-tauri/Cargo.toml 配置 keyring 原生后端特性"
+);
 
 /// 默认钥匙串服务名，与 `tauri.conf.json` 的 `identifier` 保持一致（由测试锁住）。
 pub const DEFAULT_SERVICE_NAME: &str = "dev.zachagent.desktop";
@@ -44,10 +52,14 @@ impl KeychainDriver for OsKeychainDriver {
 
 /// 基于系统钥匙串的 `CredentialStore`。`key`（如 `anthropic`）作为条目的用户名，
 /// 服务名默认取应用标识 [`DEFAULT_SERVICE_NAME`]。
+///
+/// 取消语义：调用方丢弃 future 不会撤销已提交给后端的写入或删除。同一实例（及其克隆）上的
+/// 后端调用严格串行，被取消的操作真正结束后下一个操作才会开始，避免乱序落地。
 #[derive(Clone)]
 pub struct KeychainCredentialStore {
     service: String,
     driver: Arc<dyn KeychainDriver>,
+    serial: Arc<Mutex<()>>,
 }
 
 impl KeychainCredentialStore {
@@ -63,6 +75,7 @@ impl KeychainCredentialStore {
         Self {
             service: service.into(),
             driver,
+            serial: Arc::new(Mutex::new(())),
         }
     }
 
@@ -75,9 +88,13 @@ impl KeychainCredentialStore {
         let driver = Arc::clone(&self.driver);
         let service = self.service.clone();
         let user = key.to_owned();
-        let joined =
-            tauri::async_runtime::spawn_blocking(move || call(driver.as_ref(), &service, &user))
-                .await;
+        // 守卫随闭包进入阻塞线程，调用方取消时也要等这次后端调用结束才释放。
+        let guard = Arc::clone(&self.serial).lock_owned().await;
+        let joined = tauri::async_runtime::spawn_blocking(move || {
+            let _guard = guard;
+            call(driver.as_ref(), &service, &user)
+        })
+        .await;
         match joined {
             Ok(result) => result.map_err(|err| map_backend_error(op, key, err)),
             Err(_) => Err(CoreError::Credential {

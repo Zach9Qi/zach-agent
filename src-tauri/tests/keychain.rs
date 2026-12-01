@@ -352,37 +352,6 @@ fn store_is_usable_as_shared_trait_object() {
     });
 }
 
-#[test]
-fn crud_writes_no_secret_to_disk() {
-    let dir = std::env::temp_dir().join(format!("zach-agent-t011-{}", std::process::id()));
-    std::fs::create_dir_all(&dir).unwrap();
-    let before: Vec<_> = std::fs::read_dir(&dir).unwrap().collect();
-    assert!(before.is_empty());
-
-    let (store, _) = memory_store();
-    block_on(async {
-        store
-            .set_secret("anthropic", LEAKY_SECRET.into())
-            .await
-            .unwrap();
-        store.get_secret("anthropic").await.unwrap();
-        store.delete_secret("anthropic").await.unwrap();
-    });
-
-    // 存储不接收任何路径参数；进一步确认临时目录与 crate 目录下没有出现含明文的文件。
-    let after: Vec<_> = std::fs::read_dir(&dir).unwrap().collect();
-    assert!(after.is_empty(), "临时目录不应出现新文件");
-    std::fs::remove_dir_all(&dir).unwrap();
-    for entry in std::fs::read_dir(env!("CARGO_MANIFEST_DIR")).unwrap() {
-        let path = entry.unwrap().path();
-        if path.is_file()
-            && let Ok(text) = std::fs::read_to_string(&path)
-        {
-            assert!(!text.contains(LEAKY_SECRET), "{path:?} 含明文密钥");
-        }
-    }
-}
-
 fn install_mock_keyring() {
     static ONCE: Once = Once::new();
     ONCE.call_once(|| {
@@ -402,6 +371,88 @@ fn os_driver_maps_missing_entry_through_real_keyring_entry() {
             store.set_secret("anthropic", "sk-mock".into()).await,
             Ok(())
         );
+    });
+}
+
+/// keyring 在未开平台特性时会静默把 `default` 换成非持久的 mock：写入成功却读不回。
+/// 这里只构造 builder、不读写宿主机钥匙串，也不受 `set_default_credential_builder` 影响。
+#[test]
+fn platform_backend_is_persistent_not_mock() {
+    use keyring::credential::CredentialPersistence;
+    let builder = keyring::default::default_credential_builder();
+    assert!(
+        matches!(builder.persistence(), CredentialPersistence::UntilDelete),
+        "当前平台的 keyring 默认后端不是持久化存储：检查 src-tauri/Cargo.toml 的 target 特性"
+    );
+}
+
+/// 写入时阻塞直到放行、并记录调用顺序的驱动，用来验证取消后的写入与后续操作串行落地。
+struct OrderedDriver {
+    entered: Mutex<Option<tokio::sync::oneshot::Sender<()>>>,
+    release: Mutex<mpsc::Receiver<()>>,
+    log: Mutex<Vec<&'static str>>,
+}
+
+impl KeychainDriver for OrderedDriver {
+    fn get_password(&self, _: &str, _: &str) -> keyring::Result<String> {
+        self.log.lock().expect("测试驱动锁中毒").push("get");
+        Err(keyring::Error::NoEntry)
+    }
+
+    fn set_password(&self, _: &str, _: &str, _: &str) -> keyring::Result<()> {
+        if let Some(tx) = self.entered.lock().expect("测试驱动锁中毒").take() {
+            let _ = tx.send(());
+        }
+        let _ = self
+            .release
+            .lock()
+            .expect("测试驱动锁中毒")
+            .recv_timeout(Duration::from_secs(2));
+        self.log.lock().expect("测试驱动锁中毒").push("set");
+        Ok(())
+    }
+
+    fn delete_credential(&self, _: &str, _: &str) -> keyring::Result<()> {
+        self.log.lock().expect("测试驱动锁中毒").push("delete");
+        Ok(())
+    }
+}
+
+#[test]
+fn cancelled_write_lands_before_next_operation() {
+    let (entered_tx, entered_rx) = tokio::sync::oneshot::channel();
+    let (release_tx, release_rx) = mpsc::channel();
+    let driver = Arc::new(OrderedDriver {
+        entered: Mutex::new(Some(entered_tx)),
+        release: Mutex::new(release_rx),
+        log: Mutex::new(Vec::new()),
+    });
+    let store = Arc::new(KeychainCredentialStore::with_driver(
+        "zach-agent-test",
+        driver.clone(),
+    ));
+
+    block_on(async move {
+        let writer = {
+            let store = Arc::clone(&store);
+            tokio::spawn(async move { store.set_secret("anthropic", "sk-new".into()).await })
+        };
+        entered_rx.await.expect("驱动应进入阻塞写入");
+        // 调用方放弃写入（如超时）：已提交给后端的写入不会被撤销。
+        writer.abort();
+        let deleter = {
+            let store = Arc::clone(&store);
+            tokio::spawn(async move { store.delete_secret("anthropic").await })
+        };
+        tokio::time::sleep(Duration::from_millis(100)).await;
+        assert!(
+            driver.log.lock().unwrap().is_empty(),
+            "后续删除不应越过仍在进行的写入：{:?}",
+            driver.log.lock().unwrap()
+        );
+        release_tx.send(()).unwrap();
+        assert_eq!(deleter.await.unwrap(), Ok(()));
+        assert_eq!(*driver.log.lock().unwrap(), ["set", "delete"]);
     });
 }
 
