@@ -120,6 +120,7 @@ class BriefAndMultiBranchTest(unittest.TestCase):
 
             # 默认薄简报：只含本分支锚点、未合并提交、匹配到的自身 spec、交接核心摘要与按需指针
             self.assertIn("分支：task/T-005-ui", brief)
+            self.assertNotIn("（独立 worktree）", brief)
             self.assertIn("feat(ui): 搭建双栏基础布局", brief)
             self.assertNotIn("chore: 初始化测试仓库", brief)
             self.assertIn("T-005", brief)
@@ -183,6 +184,15 @@ class BriefAndMultiBranchTest(unittest.TestCase):
             digest = handoff.extract_handoff_digest("# 随手记\n\n- 待查并发锁问题\n- 明日补集成测试\n")
             self.assertEqual(digest, ["- 待查并发锁问题", "- 明日补集成测试"])
 
+            # 下划线分隔的任务分支名也能匹配对应 spec，粘连字母数字不得误匹配
+            with mock.patch.object(core, "ROOT", repo):
+                for matched_branch in ("task/T-005_ui", "feat/v1_T-005"):
+                    row = handoff.match_branch_task(matched_branch)
+                    self.assertIsNotNone(row, matched_branch)
+                    self.assertEqual(row["id"], "T-005")
+                for unmatched_branch in ("feat/AT-005", "task/T-005x"):
+                    self.assertIsNone(handoff.match_branch_task(unmatched_branch), unmatched_branch)
+
     def test_main_branch_brief_shows_single_head_and_omits_empty_tasks(self):
         with tempfile.TemporaryDirectory() as tmp:
             repo = init_temp_repo(tmp)
@@ -194,6 +204,7 @@ class BriefAndMultiBranchTest(unittest.TestCase):
                 brief_with_tasks = handoff.build_brief(POLICY)
 
             self.assertIn("分支：main", brief_with_tasks)
+            self.assertNotIn("（独立 worktree）", brief_with_tasks)
             self.assertIn("chore: 第二条主干提交", brief_with_tasks)
             self.assertNotIn("chore: 初始化测试仓库", brief_with_tasks)
             self.assertIn("T-004", brief_with_tasks)
@@ -230,6 +241,27 @@ class BriefAndMultiBranchTest(unittest.TestCase):
             self.assertNotIn("M1 桌面助手执行计划", compact)
             self.assertNotIn("T-004", compact)
             self.assertNotIn("chore: 初始化测试仓库", compact)
+
+    def test_dirty_files_list_and_truncation_differ_between_default_and_compact(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            repo = init_temp_repo(tmp)
+            for idx in range(1, 13):
+                (repo / f"file_{idx:02d}.txt").write_text(f"d{idx}\n", encoding="utf-8")
+            with mock.patch.object(core, "ROOT", repo):
+                normal = handoff.build_brief(POLICY)
+                compact = handoff.build_brief(POLICY, compact=True)
+
+            self.assertIn("工作区：12 个改动文件", normal)
+            self.assertIn("未提交改动：", normal)
+            self.assertIn("file_10.txt", normal)
+            self.assertNotIn("file_11.txt", normal)
+            self.assertIn("其余 2 个略", normal)
+
+            self.assertIn("工作区：12 个改动文件", compact)
+            self.assertIn("未提交改动：", compact)
+            self.assertIn("file_05.txt", compact)
+            self.assertNotIn("file_06.txt", compact)
+            self.assertIn("其余 7 个略", compact)
 
     def test_worktree_handoffs_are_isolated_per_worktree(self):
         with tempfile.TemporaryDirectory() as tmp:
@@ -490,6 +522,11 @@ class HookSessionAndStopIOTest(unittest.TestCase):
                 json.dumps({"step_index": 0, "type": "USER_INPUT", "content": "开始任务"}) + "\n",
                 encoding="utf-8",
             )
+            t_main_corrupt = Path(tmp) / "main_corrupt.jsonl"
+            t_main_corrupt.write_text(
+                json.dumps({"step_index": 0, "type": "USER_INPUT", "content": "开始任务"}) + "\n{bad-json\n",
+                encoding="utf-8",
+            )
             t_empty = Path(tmp) / "empty.jsonl"
             t_empty.write_text("", encoding="utf-8")
             t_corrupt = Path(tmp) / "corrupt.jsonl"
@@ -497,43 +534,63 @@ class HookSessionAndStopIOTest(unittest.TestCase):
                 json.dumps({"step_index": 0, "type": "SYSTEM_MESSAGE", "content": "init"}) + "\n{bad-json\n",
                 encoding="utf-8",
             )
+            missing_tp = str(Path(tmp) / "missing.jsonl")
 
             # Claude Code 子代理（含 reviewer / explorer）必须静默跳过，防止作者交接污染独立审查
             for agent_type in ("reviewer", "explorer", "planner"):
                 self.assertIsNone(hook.on_session_start("claude", {"agent_type": agent_type, "source": "startup"}, POLICY))
-            # 空白 agent_type 视为普通主会话
-            out_blank = hook.on_session_start("claude", {"agent_type": "   ", "source": "startup"}, POLICY)
-            self.assertIn("[会话启动简报]", out_blank["hookSpecificOutput"]["additionalContext"])
             r_sub = run_hook("claude", "session_start", {"agent_type": "reviewer", "source": "startup"})
             self.assertEqual((r_sub.returncode, r_sub.stdout, r_sub.stderr), (0, "", ""))
 
-            # Claude Code compact 后仅注入薄锚点
+            # Claude Code 常规启动（startup/resume/空白 agent_type/空载荷）必须走 compact=False，compact 才走 compact=True
+            for normal_payload in (
+                {"source": "startup"},
+                {"source": "resume"},
+                {"agent_type": "   ", "source": "startup"},
+                {},
+            ):
+                with mock.patch.object(handoff, "build_brief", wraps=handoff.build_brief) as spy:
+                    out_normal = hook.on_session_start("claude", normal_payload, POLICY)
+                    self.assertEqual(out_normal["hookSpecificOutput"]["hookEventName"], "SessionStart")
+                    self.assertIn("[会话启动简报]", out_normal["hookSpecificOutput"]["additionalContext"])
+                    spy.assert_called_once_with(POLICY, compact=False)
+
             with mock.patch.object(handoff, "build_brief", wraps=handoff.build_brief) as spy:
                 out_compact = hook.on_session_start("claude", {"source": "compact"}, POLICY)
                 self.assertEqual(out_compact["hookSpecificOutput"]["hookEventName"], "SessionStart")
                 spy.assert_called_once_with(POLICY, compact=True)
 
-            # Antigravity 显式子代理标识或无 USER_INPUT 的非空 transcript 跳过注入
+            # Antigravity 显式子代理标识，或真实运行时载荷中无 USER_INPUT（含 step 0 尚未创建/空/损坏 transcript），一律跳过
             for payload in (
-                {"isSubagent": True},
+                {"isSubagent": True, "lastUserInput": "不应注入"},
                 {"subagent": True},
                 {"agentType": "reviewer"},
                 {"parentConversationId": "parent-conv-1"},
+                {"conversationId": "sub-1", "transcriptPath": missing_tp, "hookEventName": "SessionStart"},
+                {"conversationId": "sub-2", "transcriptPath": str(t_empty), "lastUserInput": ""},
+                {"conversationId": "sub-3", "transcriptPath": str(t_sub)},
+                {"conversationId": "sub-4", "transcriptPath": str(t_corrupt)},
+                {"transcriptPath": missing_tp},
+                {"transcriptPath": str(t_empty)},
                 {"transcriptPath": str(t_sub)},
+                {"transcriptPath": str(t_corrupt)},
+                {"lastUserInput": ""},
             ):
                 self.assertEqual(hook.on_session_start("agy", payload, POLICY), {}, payload)
 
-            # Antigravity 主会话（有 USER_INPUT、空/损坏/缺失 transcript 或空 payload）正常注入
+            # Antigravity 真实主会话（有非空 lastUserInput 或 transcript 含 USER_INPUT）与最小 {} 冒烟载荷正常注入
             for payload in (
+                {"conversationId": "main-1", "transcriptPath": missing_tp, "lastUserInput": "帮我分析下"},
+                {"conversationId": "main-2", "transcriptPath": str(t_main), "lastUserInput": ""},
+                {"conversationId": "main-3", "transcriptPath": str(t_main_corrupt)},
                 {"transcriptPath": str(t_main)},
-                {"transcriptPath": str(t_empty)},
-                {"transcriptPath": str(t_corrupt)},
-                {"transcriptPath": str(Path(tmp) / "missing.jsonl")},
                 {},
             ):
-                out = hook.on_session_start("agy", payload, POLICY)
-                self.assertIn("injectSteps", out, payload)
-                self.assertIn("[会话启动简报]", out["injectSteps"][0]["systemMessage"]["systemMessage"])
+                with mock.patch.object(handoff, "build_brief", wraps=handoff.build_brief) as spy:
+                    out = hook.on_session_start("agy", payload, POLICY)
+                    self.assertIn("injectSteps", out, payload)
+                    self.assertIn("[会话启动简报]", out["injectSteps"][0]["systemMessage"]["systemMessage"])
+                    spy.assert_called_once_with(POLICY, compact=False)
 
     def test_stop_anti_loop_flags_always_allow(self):
         import hook  # noqa: E402
@@ -1086,21 +1143,49 @@ class HookSessionAndStopIOTest(unittest.TestCase):
     def test_hx_handoff_subcommand_runs_readonly(self):
         with tempfile.TemporaryDirectory() as tmp:
             repo = init_temp_repo(tmp)
+            git_run(repo, "checkout", "-b", "task/T-004-runtime")
+            git_run(repo, "checkout", "main")
+            git_run(repo, "checkout", "-b", "task/T-005-ui")
             with mock.patch.object(core, "ROOT", repo):
-                buf_path, buf_brief, buf_full, buf_all = io.StringIO(), io.StringIO(), io.StringIO(), io.StringIO()
+                buf_path, buf_empty = io.StringIO(), io.StringIO()
                 with contextlib.redirect_stdout(buf_path):
                     self.assertEqual(hx.main(["handoff", "--path"]), 0)
-                with contextlib.redirect_stdout(buf_brief):
+                with contextlib.redirect_stdout(buf_empty):
+                    self.assertEqual(hx.main(["handoff"]), 0)
+                self.assertEqual(buf_path.getvalue().strip(), ".handoffs/task__T-005-ui.md")
+                self.assertIn("[会话启动简报]", buf_empty.getvalue())
+                self.assertFalse((repo / ".handoffs").exists())
+
+                # 写入含历史段与另一活跃分支交接，约束 --full 与 --all 参数透传
+                hdir = repo / ".handoffs"
+                hdir.mkdir()
+                (hdir / "task__T-004-runtime.md").write_text(
+                    "# 交接：T-004\n\n- 状态：进行中\n\n## 下一步\n1. 补齐运行时测试\n",
+                    encoding="utf-8",
+                )
+                (hdir / "task__T-005-ui.md").write_text(
+                    "# 交接：T-005\n\n- 状态：待审查\n\n## 当前进展\n- 旧历史明细段落\n\n## 下一步\n1. 提 PR\n",
+                    encoding="utf-8",
+                )
+                buf_default, buf_full, buf_all = io.StringIO(), io.StringIO(), io.StringIO()
+                with contextlib.redirect_stdout(buf_default):
                     self.assertEqual(hx.main(["handoff"]), 0)
                 with contextlib.redirect_stdout(buf_full):
                     self.assertEqual(hx.main(["handoff", "--full"]), 0)
                 with contextlib.redirect_stdout(buf_all):
                     self.assertEqual(hx.main(["handoff", "--all"]), 0)
-                self.assertEqual(buf_path.getvalue().strip(), ".handoffs/main.md")
-                self.assertIn("[会话启动简报]", buf_brief.getvalue())
-                self.assertIn("[会话启动简报]", buf_full.getvalue())
-                self.assertIn("[会话启动简报]", buf_all.getvalue())
-                self.assertFalse((repo / ".handoffs").exists())
+
+                out_default = buf_default.getvalue()
+                out_full = buf_full.getvalue()
+                out_all = buf_all.getvalue()
+                self.assertNotIn("旧历史明细段落", out_default)
+                self.assertNotIn("补齐运行时测试", out_default)
+                self.assertIn("旧历史明细段落", out_full)
+                self.assertNotIn("补齐运行时测试", out_full)
+                self.assertNotIn("旧历史明细段落", out_all)
+                self.assertIn("task/T-004-runtime", out_all)
+                self.assertIn("补齐运行时测试", out_all)
+                self.assertIn("M1 桌面助手执行计划", out_all)
 
 
 if __name__ == "__main__":

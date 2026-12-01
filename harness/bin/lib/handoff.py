@@ -12,7 +12,7 @@ from . import checks, core
 _UNSAFE = re.compile(r"[^A-Za-z0-9._-]+")
 _STATUS_RE = re.compile(r"^\s*[-*]?\s*状态[：:]\s*(.+?)\s*$")
 _ITEM_RE = re.compile(r"^\s*(?:[-*]|\d+\.)\s+(.+?)\s*$")
-_TASK_ID_RE = re.compile(r"\b(T-\d+)\b", re.IGNORECASE)
+_TASK_ID_RE = re.compile(r"(?<![A-Za-z0-9])(T-\d+)(?![A-Za-z0-9])", re.IGNORECASE)
 _NONE_VALUES = frozenset({"无", "无。", "暂无", "none", "n/a", "-", "—"})
 _DEFAULT_CFG = {"dir": ".handoffs", "max_lines": 30, "max_chars": 1500}
 

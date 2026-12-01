@@ -22,7 +22,7 @@ ADR-0004 移除 `harness/state/` 和 `SessionStart`/`Stop` 后，新会话出现
    - 预算收紧为 `harness/policy.json` 硬上限 **30 行 / 1500 字符**，只记当前状态、现场与阻塞、下一步与待人类决定，不复述已提交 PR 明细，长期工程坑归档到 ADR 或 `tech-debt.md`。
 2. **薄 `SessionStart` 钩子 + 按需拉取 `hx handoff`**：
    - Claude Code（`.claude/settings.json`）与 Antigravity（`.agents/hooks.json`）调用只读 `harness/hooks/hook.py --event session_start`：
-     - **子代理豁免**：识别 Claude `agent_type` 与 Antigravity 子代理字段 / 无 `USER_INPUT` 的非空 `transcriptPath`，直接跳过注入，防止作者交接污染 `reviewer` 等子代理。
+     - **子代理豁免**：识别 Claude `agent_type` 与 Antigravity 显式子代理标识；对 Antigravity 运行时载荷仅在存在非空 `lastUserInput` 或 `transcriptPath` 已含 `USER_INPUT` 时注入，子代理（无 `USER_INPUT`）直接跳过，防止作者交接污染 `reviewer` 等子代理。
      - **分支裁剪**：`main` 只显示最新 1 条 commit、非空待办任务表与进行中计划；特性分支只显示 `base..HEAD` 未合并提交（上限 3 条）与分支名匹配到的单条 spec 路径，不塞入无关任务表或执行计划；独立 worktree 在首行显式标注。
      - **交接摘要而非全文**：默认仅注入交接核心摘要（状态、现场与阻塞、下一步、待人类决定）与按需读取指针，不展开同工作区其他分支详情（仅在存在时给 1 行计数提示）；Claude `source="compact"` 仅注入最薄锚点与摘要。
    - `python harness/bin/hx.py handoff` 支持 `--full`（展开当前交接正文）、`--all`（展开同工作区其他分支与全局任务/计划）、`--path`、`--prune`。

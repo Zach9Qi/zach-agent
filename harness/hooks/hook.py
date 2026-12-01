@@ -55,6 +55,22 @@ def decide(cli: str, p: dict, policy: dict) -> dict | None:
     return None if cli == "claude" else {"decision": "allow"}
 
 
+_AGY_RUNTIME_KEYS = (
+    "conversationId",
+    "transcriptPath",
+    "hookEventName",
+    "workspacePaths",
+    "artifactDirectoryPath",
+    "lastUserInput",
+)
+
+
+def _agy_transcript_has_user_input(transcript_path: str | None) -> bool:
+    """只读检查 Antigravity 日志是否已记录 USER_INPUT（忽略局部损坏行，仅检查合法记录）。"""
+    steps, _ = _read_jsonl(transcript_path)
+    return any(step.get("type") == "USER_INPUT" for step in steps)
+
+
 def _is_subagent_session_start(cli: str, p: dict) -> bool:
     """识别子代理会话启动，避免向 explorer/reviewer 等子代理注入作者交接上下文。"""
     if cli == "claude":
@@ -66,10 +82,13 @@ def _is_subagent_session_start(cli: str, p: dict) -> bool:
         val = p.get(key)
         if isinstance(val, str) and val.strip():
             return True
-    # 若 transcriptPath 已落盘且包含步骤但无任何 USER_INPUT，判定为子代理（空/缺失时保守视为主会话）
-    steps, had_corrupt = _read_jsonl(p.get("transcriptPath"))
-    if steps and not had_corrupt and all(step.get("type") != "USER_INPUT" for step in steps):
-        return True
+    # Antigravity 主会话先记录 step 0 USER_INPUT 再触发 SessionStart；子代理以 step 0 直接触发 SessionStart 且全程无 USER_INPUT。
+    # 对真实运行时载荷（含元数据键），仅在存在非空 lastUserInput 或 transcript 含 USER_INPUT 时视为主会话。
+    if any(k in p for k in _AGY_RUNTIME_KEYS):
+        last_input = p.get("lastUserInput")
+        if isinstance(last_input, str) and last_input.strip():
+            return False
+        return not _agy_transcript_has_user_input(p.get("transcriptPath"))
     return False
 
 
