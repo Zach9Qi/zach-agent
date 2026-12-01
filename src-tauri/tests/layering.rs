@@ -4,6 +4,7 @@
 //! - `#[tauri::command]` 只能写在 `src/commands.rs` 或 `src/commands/` 下，IPC 入口不散落到组装层；
 //! - `commands` 模块在 crate 内私有（`mod commands;`），对外只通过 lib.rs 的显式 `pub use`
 //!   暴露需要的项，避免新增的入口函数自动变成公开 API。
+//! - 凭据模块 `src/keychain.rs` 不得使用文件系统或日志/打印 API，密钥只交给系统钥匙串（T-011）。
 //!
 //! 每条检查先用故意违规的样例证明拦得住，再对真实源码断言干净。
 
@@ -285,6 +286,30 @@ fn commands_reexported_wholesale(lib_source: &str) -> bool {
     false
 }
 
+/// 凭据模块禁用的文件系统与输出 API：密钥只能交给钥匙串，不得落盘或进日志（T-011）。
+const CREDENTIAL_FORBIDDEN: &[&str] = &[
+    "fs",
+    "File",
+    "OpenOptions",
+    "print",
+    "println",
+    "eprint",
+    "eprintln",
+    "dbg",
+    "log",
+    "tracing",
+];
+
+const CREDENTIAL_HINT: &str = "src-tauri/src/keychain.rs 不得使用文件系统或日志/打印 API：     密钥只交给系统钥匙串，不写本地回退文件，诊断信息走 CoreError 的固定文案";
+
+/// 返回源码中出现禁用标识符的位置（行号、标识符）；注释与字符串内容不计。
+fn forbidden_credential_tokens(source: &str) -> Vec<(usize, String)> {
+    tokens(source)
+        .into_iter()
+        .filter(|(_, t)| CREDENTIAL_FORBIDDEN.contains(&t.as_str()))
+        .collect()
+}
+
 fn rust_files(dir: &Path) -> Vec<PathBuf> {
     let mut files = Vec::new();
     let entries = std::fs::read_dir(dir).unwrap_or_else(|e| panic!("读取 {dir:?} 失败：{e}"));
@@ -446,4 +471,58 @@ fn commands_module_is_private_in_lib() {
     assert!(!commands_declared_public(&lib), "{VISIBILITY_HINT}");
     assert!(commands_declared_private(&lib), "{VISIBILITY_HINT}");
     assert!(!commands_reexported_wholesale(&lib), "{VISIBILITY_HINT}");
+}
+
+#[test]
+fn credential_forbidden_api_detection_on_samples() {
+    let violations = [
+        "use std::fs;
+",
+        "std::fs::write(path, secret);
+",
+        "let f = File::create(p)?;
+",
+        "OpenOptions::new().append(true);
+",
+        "println!(\"{secret}\");
+",
+        "eprintln!(\"x\");
+",
+        "dbg!(secret);
+",
+        "log::debug!(\"x\");
+",
+        "tracing::info!(\"x\");
+",
+    ];
+    for sample in violations {
+        assert!(
+            !forbidden_credential_tokens(sample).is_empty(),
+            "应拦截：{sample}"
+        );
+    }
+    let allowed = [
+        "// 不写 std::fs 文件，也不 println!
+",
+        "let msg = \"File not found\";
+",
+        "f.debug_struct(\"KeychainCredentialStore\");
+",
+        "let profile = filesystem_free();
+",
+    ];
+    for sample in allowed {
+        assert!(
+            forbidden_credential_tokens(sample).is_empty(),
+            "不应拦截：{sample}"
+        );
+    }
+}
+
+#[test]
+fn keychain_module_has_no_filesystem_or_logging() {
+    let path = src_dir().join("keychain.rs");
+    let text = std::fs::read_to_string(&path).expect("读取 keychain.rs 失败");
+    let hits = forbidden_credential_tokens(&text);
+    assert!(hits.is_empty(), "{CREDENTIAL_HINT}。违规位置：{hits:?}");
 }
