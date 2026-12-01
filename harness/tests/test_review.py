@@ -107,6 +107,11 @@ class PrBodyTest(unittest.TestCase):
         for labels in (None, []):
             self.assertTrue(errors(filled, ["harness/x.py"], labels=labels), labels)
 
+    def test_placeholder_kept_mid_line_is_rejected(self):
+        ev = "- 审查：reviewer <各轮结论> 最终结论：approve"
+        errs = errors(body(task="T-005", evidence=ev), ["src/a.ts"])
+        self.assertTrue(any("模板占位" in e for e in errs), errs)
+
     def test_bom_prefixed_body_is_parsed(self):
         ev = "- 审查：reviewer 最终结论：approve"
         self.assertEqual(errors("﻿" + body(task="T-005", evidence=ev), ["src/a.ts"]), [])
@@ -192,6 +197,12 @@ class PrCommandGateTest(unittest.TestCase):
         _, bad = self.write_body(body(task="T-005 门禁"))
         self.assertEqual(self.gate(f"gh pr edit 9 \\\n  --body-file {bad}")[0], "deny")
 
+    def test_shell_comments_do_not_swallow_next_line(self):
+        self.assertEqual(self.gate("git push -u origin chore/x  # 推送分支\ngh pr create --title t --body x")[0], "deny")
+        d = Path(tempfile.mkdtemp())
+        (d / "pr#16.md").write_text(body(), encoding="utf-8")
+        self.assertEqual(self.gate(f"gh pr create -t t --body-file {d / 'pr#16.md'}  # 开 PR")[0], "allow")
+
     def test_separators_inside_quotes_do_not_split(self):
         _, p = self.write_body(body())
         c = f'gh pr create --title "feat(x): 支持 a | b; c && d" --body-file {p}'
@@ -225,7 +236,9 @@ class PrCommandGateTest(unittest.TestCase):
 
     def test_agents_cannot_apply_waiver_label(self):
         for c in ("gh pr edit 9 --add-label review-waived", "gh pr create --label review-waived --body-file b.md",
-                  "gh api repos/o/r/issues/9/labels -f labels[]=review-waived"):
+                  "gh api repos/o/r/issues/9/labels -f labels[]=review-waived",
+                  "gh pr -R owner/repo edit 9 --add-label review-waived", "gh pr --repo=o/r edit 9 -l review-waived",
+                  "gh pr create -lreview-waived --body-file b.md"):
             decision, _ = guard.evaluate(command=c, policy=POLICY)
             self.assertEqual(decision, "deny", c)
         for c in ("gh pr edit 9 --add-label bug",
@@ -304,6 +317,9 @@ class RepoContextTest(unittest.TestCase):
         pr = checks.parse_spec_table("| T-005 | [b](b.md) | done | low | - |\n| T-012 | [c](c.md) | todo | high | - |")
         merged = {r["id"]: r["risk"] for r in review.merge_rows(base, pr)}
         self.assertEqual(merged, {"T-005": "medium", "T-012": "high"})
+        # PR 内把风险调高要生效：实现中发现任务涉及 IPC 权限时会这样做
+        raised = checks.parse_spec_table("| T-005 | [b](b.md) | done | high | - |")
+        self.assertEqual(review.merge_rows(base, raised)[0]["risk"], "high")
 
 
 class HookIntegrationTest(unittest.TestCase):

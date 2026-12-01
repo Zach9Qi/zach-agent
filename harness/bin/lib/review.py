@@ -113,10 +113,20 @@ def non_test_added(numstat: list[str], policy: dict) -> int:
     return total
 
 
+RISK_ORDER = {"low": 0, "medium": 1, "high": 2}
+
+
 def merge_rows(base_rows: list[dict], pr_rows: list[dict]) -> list[dict]:
-    """CI 上以基线任务表为准，防止 PR 顺手把自己任务的 risk 调低；PR 新增的任务取 PR 表。"""
+    """CI 上同一任务取基线与 PR 两表中更高的 risk：PR 调低不生效，调高生效；PR 新增的任务取 PR 表。"""
+    pr = {r["id"]: r for r in pr_rows}
+    out = []
+    for r in base_rows:
+        other = pr.get(r["id"])
+        if other and RISK_ORDER.get(other["risk"], -1) > RISK_ORDER.get(r["risk"], -1):
+            r = {**r, "risk": other["risk"]}
+        out.append(r)
     known = {r["id"] for r in base_rows}
-    return base_rows + [r for r in pr_rows if r["id"] not in known]
+    return out + [r for r in pr_rows if r["id"] not in known]
 
 
 # ---------- git 与仓库上下文 ----------
@@ -168,7 +178,16 @@ def _lexer(text: str, punctuation: str = "") -> shlex.shlex:
     lex = shlex.shlex(text, posix=True, punctuation_chars=punctuation)
     lex.whitespace_split = True
     lex.escape = ""  # 关掉反斜杠转义：Windows 路径（C:\...\body.md）要原样保留
+    lex.commenters = ""  # 默认的 # 注释会连同换行一起吞掉，下一行的命令就并进了注释；注释改在 _strip_comment 里按词处理
     return lex
+
+
+def _strip_comment(toks: list[str]) -> list[str]:
+    """与 bash 一致：只有以 # 开头的词才开始注释，pr#16.md 这类词中的 # 不算。"""
+    for i, t in enumerate(toks):
+        if t.startswith("#"):
+            return toks[:i]
+    return toks
 
 
 def _segments(command: str) -> list[list[str]]:
@@ -180,18 +199,18 @@ def _segments(command: str) -> list[list[str]]:
         segs, cur = [], []
         for tok in lex:
             if tok and set(tok) <= set(";&|\n"):
-                segs.append(cur)
+                segs.append(_strip_comment(cur))
                 cur = []
             else:
                 cur.append(tok)
-        return segs + [cur]
+        return segs + [_strip_comment(cur)]
     except ValueError:  # 引号不配对（如未加引号的 heredoc 正文）：退回按字符切段
         out = []
         for seg in SEGMENT_SPLIT.split(text):
             try:
-                out.append(list(_lexer(seg)))
+                out.append(_strip_comment(list(_lexer(seg))))
             except ValueError:
-                out.append(seg.split())
+                out.append(_strip_comment(seg.split()))
         return out
 
 

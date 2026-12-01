@@ -44,4 +44,5 @@ updated: 2026-12-01
 - `test_review.py` 的 `RepoContextTest` 用临时仓库锁住“按 cwd / `--repo` 取改动与分支”；`WiringTest` 锁住基线检出与最小权限。
 
 ## 未覆盖
+- `pull_request` 事件运行的工作流文件本身取自 PR，改 `.github/workflows/pr-body.yml` 的 PR 仍可能由改过的工作流裁决自己。改用 `pull_request_target` 能堵上，但它带有基线仓库权限，要单独评估；在此之前，改这个文件的 PR 需要人类重点看。
 - `SessionStart` / `Stop` 钩子仍按主检出（`$CLAUDE_PROJECT_DIR`）判断分支与交接，worktree 会话会被主检出所在分支的状态拦截，登记为 harness-backlog H-016，单独处理。
