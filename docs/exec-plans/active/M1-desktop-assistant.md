@@ -1,0 +1,59 @@
+---
+status: active
+updated: 2026-12-01
+---
+
+# 执行计划：M1 日常主力使用的极简多模型桌面助手
+
+## 目标与完成标准
+范围以 [vision](../../product/vision.md) 里程碑表 M1 一行为准。采用纵向切片先行：先打通“能对话”，再横向扩展持久化、可观测、工具与审批、设置、上下文预算。
+
+完成标准：
+- 三个模型协议（Anthropic Messages、OpenAI Responses、OpenAI Chat Completions）都只是 agent-core 协议无关 IR 的适配器，内核循环只认 IR；
+- 会话与 Trace 落盘到单文件 SQLite，重启后可恢复；
+- 文件沙箱与受控终端工具经审批策略（allow / ask / deny）执行，ask 时流内展开审批卡，确认后循环恢复；
+- 双栏无边框 UI，调用过程以汇总胶囊原位展开为步骤时间轴；
+- API 密钥只在系统钥匙串，不进前端持久化、日志与 Trace；
+- 每个任务的验收命令全绿，Windows 与 macOS 手动冒烟通过，Linux 编译与单测通过。
+
+## 任务拆分
+T-008～T-010 已写 spec，其余任务等 T-008 的 SPI 合并后再拆 spec，届时可能合并或再拆分。
+
+| 任务 | 一句话范围 | 依赖 | 风险 | 状态 |
+|---|---|---|---|---|
+| T-008 | agent-core 协议无关 IR 与插件 SPI：消息/内容块/工具定义/停止原因/用量/流式增量事件，`ModelProvider` / `Tool` / `Storage` / `Context` / `Hook` / `CredentialStore` trait 与错误类型 | - | medium | todo |
+| T-009 | 可中断 ReAct 循环：mock provider 与 mock tool 驱动，覆盖多轮工具调用、取消、审批挂起与恢复、生命周期事件顺序 | T-008 | medium | todo |
+| T-010 | 首个协议适配 crate：Anthropic Messages（流式 SSE，本地 mock server 测试，含真实形状 fixture 往返） | T-008 | medium | todo |
+| T-011 | 系统钥匙串凭据存取：src-tauri 实现 agent-core 声明的凭据 trait，密钥不出 Rust 侧 | T-008 | high | todo |
+| T-012 | Tauri 桥接：发送消息、取消、事件流三个 IPC 命令与 capability 最小授权，IR 事件转前端 DTO | T-009、T-010、T-011 | high | todo |
+| T-013 | 最小双栏对话 UI：左栏新建会话占位，右栏对话流与底部输入舱，流式渲染文本与停止按钮（**完成即达成“能对话”里程碑**） | T-012 | medium | todo |
+| T-014 | OpenAI Chat Completions 适配 crate（tool_calls / role=tool、流式 tool_calls 按 index 拼接、无推理块时的降级） | T-010 | medium | todo |
+| T-015 | OpenAI Responses 适配 crate（function_call / function_call_output、reasoning item 与 encrypted_content 回传、previous_response_id 可选） | T-010 | medium | todo |
+| T-016 | SQLite 会话存储插件：实现 `Storage`，会话列表、消息（IR）持久化与迁移 | T-009 | high | todo |
+| T-017 | Trace 落盘：每步耗时、Token 用量、工具入参出参，密钥脱敏 | T-016 | high | todo |
+| T-018 | 左栏会话列表与切换，接入 T-016 | T-013、T-016 | low | todo |
+| T-019 | 汇总胶囊与原位展开的结构化步骤时间轴 UI，读 T-017 的 Trace | T-013、T-017 | medium | todo |
+| T-020 | 审批策略引擎：allow / ask / deny 规则、工作区边界判定，挂接 T-009 的审批挂起点 | T-009 | high | todo |
+| T-021 | 文件沙箱工具：工作区内读写，越界走审批 | T-020 | high | todo |
+| T-022 | 受控终端工具：命令执行、超时与输出截断，高危命令默认 deny | T-020 | high | todo |
+| T-023 | 流内审批卡 UI 与恢复执行的 IPC 命令 | T-012、T-020 | high | todo |
+| T-024 | 设置页：模型与网关（三协议的 base URL / 模型名）、钥匙串、外观、默认安全策略，复用 T-007 原语 | T-011、T-014、T-015、T-020 | medium | todo |
+| T-025 | 基础上下文预算插件：实现 `Context`，按模型窗口裁剪历史并保留工具调用配对 | T-009 | medium | todo |
+
+关键路径：T-008 → T-009 / T-010 / T-011（可并行开发，不改同一组文件）→ T-012 → T-013。T-013 合并即达成“能对话”。
+
+## 风险
+- IR 设计失误会在三个适配器与存储层同时返工：T-008 先过 ADR-0007 的三协议对照表，T-010 用真实形状 fixture 回验，T-014/T-015 发现缺口时先改 ADR 再改 IR。
+- 推理内容的不透明载荷（Anthropic `signature` / `redacted_thinking.data`、Responses `encrypted_content`）跨协议不可互用，切换模型时必须丢弃或降级，规则写进 ADR-0007。
+- SQLite 落盘 IR 后改 IR 字段即数据迁移，T-016 前 IR 应基本冻结。
+- 钥匙串在 Windows / macOS / Linux 行为不一致，T-011 需三平台验证路径。
+- 流式 HTTP 依赖（HTTP 客户端、SSE 解析）只进适配器 crate，不进 agent-core。
+
+## 决策日志
+- 2026-12-01：采用纵向切片先行，由人类确定。
+- 2026-12-01：首个协议选 Anthropic Messages，因为：它的内容块模型（text / image / tool_use / tool_result / thinking + signature / redacted_thinking）覆盖 IR 中最多的块种类，tool_result 可携带图片，用量含缓存读与缓存写两项，流式事件按块 index 显式开闭，能最早暴露 IR 的缺口。Chat Completions 字段最少，放第二个验证降级规则；Responses 的 item 模型与服务端状态最特殊，放第三个。
+- 2026-12-01：三协议线格式的映射往返测试放在各适配器任务（T-010 / T-014 / T-015）而不是 T-008：agent-core 不得知道任何线格式，在内核测试里写映射等于把适配器代码放错层。T-008 用“能力清单”测试证明 IR 能构造出 ADR-0007 对照表的每一行。
+- 2026-12-01：协议字段已对照官方文档核对（2026-12-01），记录在 [ADR-0007](../../architecture/adr/0007-protocol-agnostic-ir-and-plugin-spi.md)。
+
+## 进展
+- 2026-12-01：计划建立，[ADR-0007](../../architecture/adr/0007-protocol-agnostic-ir-and-plugin-spi.md) 与 T-008～T-010 spec（[T-008](../../specs/T-008-ir-and-spi.md)、[T-009](../../specs/T-009-react-loop.md)、[T-010](../../specs/T-010-provider-anthropic.md)）已落盘，待确认后开工。完成后移到 docs/exec-plans/completed/，并把 status 改成 done。
