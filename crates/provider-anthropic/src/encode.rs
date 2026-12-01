@@ -1,0 +1,680 @@
+//! 将协议无关 `ModelRequest` 编码为 Anthropic Messages (`/v1/messages`) JSON 请求体。
+
+use agent_core::{
+    ContentBlock, CoreError, ImageSource, ModelRequest, ProtocolKind, Role, ToolResultContent,
+};
+use serde::Serialize;
+use serde_json::{Map, Value};
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "snake_case")]
+enum WireRole {
+    User,
+    Assistant,
+}
+
+#[derive(Debug, Serialize)]
+struct WireRequest<'a> {
+    model: &'a str,
+    max_tokens: u32,
+    stream: bool,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    system: Option<&'a str>,
+    messages: Vec<WireMessage>,
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    tools: Vec<WireTool<'a>>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    temperature: Option<f32>,
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    stop_sequences: Vec<&'a str>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    thinking: Option<WireThinkingConfig>,
+}
+
+#[derive(Debug, Serialize)]
+struct WireThinkingConfig {
+    #[serde(rename = "type")]
+    kind: &'static str,
+    budget_tokens: u32,
+}
+
+#[derive(Debug, Serialize)]
+struct WireTool<'a> {
+    name: &'a str,
+    description: &'a str,
+    input_schema: &'a Value,
+}
+
+#[derive(Debug, Serialize)]
+struct WireMessage {
+    role: WireRole,
+    content: Vec<WireContentBlock>,
+}
+
+#[derive(Debug, Serialize)]
+#[serde(tag = "type", rename_all = "snake_case")]
+enum WireImageSource {
+    Base64 { media_type: String, data: String },
+    Url { url: String },
+}
+
+#[derive(Debug, Serialize)]
+#[serde(tag = "type", rename_all = "snake_case")]
+enum WireToolResultPart {
+    Text { text: String },
+    Image { source: WireImageSource },
+}
+
+#[derive(Debug, Serialize)]
+#[serde(tag = "type", rename_all = "snake_case")]
+enum WireContentBlock {
+    Text {
+        text: String,
+    },
+    Image {
+        source: WireImageSource,
+    },
+    ToolUse {
+        id: String,
+        name: String,
+        input: Value,
+    },
+    ToolResult {
+        tool_use_id: String,
+        is_error: bool,
+        #[serde(skip_serializing_if = "Vec::is_empty")]
+        content: Vec<WireToolResultPart>,
+    },
+    Thinking {
+        thinking: String,
+        signature: String,
+    },
+    RedactedThinking {
+        data: String,
+    },
+}
+
+fn encode_image_source(source: &ImageSource) -> WireImageSource {
+    match source {
+        ImageSource::Base64 { media_type, data } => WireImageSource::Base64 {
+            media_type: media_type.clone(),
+            data: data.clone(),
+        },
+        ImageSource::Url { url } => WireImageSource::Url { url: url.clone() },
+    }
+}
+
+fn encode_block(role: Role, block: &ContentBlock) -> Result<Option<WireContentBlock>, CoreError> {
+    match block {
+        ContentBlock::Text { text } => {
+            if text.is_empty() {
+                Ok(None)
+            } else {
+                Ok(Some(WireContentBlock::Text { text: text.clone() }))
+            }
+        }
+        ContentBlock::Image { source } => Ok(Some(WireContentBlock::Image {
+            source: encode_image_source(source),
+        })),
+        ContentBlock::ToolUse { id, name, input } => {
+            if role != Role::Assistant {
+                return Ok(None);
+            }
+            let normalized_input = match input {
+                Value::Object(_) => input.clone(),
+                Value::Null => Value::Object(Map::new()),
+                _ => {
+                    return Err(CoreError::InvalidInput {
+                        message: format!("工具调用 `{name}` 的 input 必须为 JSON 对象"),
+                    });
+                }
+            };
+            Ok(Some(WireContentBlock::ToolUse {
+                id: id.clone(),
+                name: name.clone(),
+                input: normalized_input,
+            }))
+        }
+        ContentBlock::ToolResult {
+            tool_use_id,
+            content,
+            is_error,
+        } => {
+            if role == Role::Assistant {
+                return Ok(None);
+            }
+            let mut parts = Vec::with_capacity(content.len());
+            for item in content {
+                match item {
+                    ToolResultContent::Text(text) => {
+                        // Anthropic 拒绝非空数组里的空文本块；空工具输出通过省略 content 表达。
+                        if !text.is_empty() {
+                            parts.push(WireToolResultPart::Text { text: text.clone() });
+                        }
+                    }
+                    ToolResultContent::Image(source) => {
+                        parts.push(WireToolResultPart::Image {
+                            source: encode_image_source(source),
+                        });
+                    }
+                }
+            }
+            Ok(Some(WireContentBlock::ToolResult {
+                tool_use_id: tool_use_id.clone(),
+                is_error: *is_error,
+                content: parts,
+            }))
+        }
+        ContentBlock::Thinking { text, opaque } => {
+            if role != Role::Assistant {
+                return Ok(None);
+            }
+            let Some(op) = opaque else {
+                return Ok(None);
+            };
+            if op.protocol != ProtocolKind::AnthropicMessages || op.payload.is_empty() {
+                return Ok(None);
+            }
+            Ok(Some(WireContentBlock::Thinking {
+                thinking: text.clone(),
+                signature: op.payload.clone(),
+            }))
+        }
+        ContentBlock::RedactedThinking { opaque } => {
+            if role != Role::Assistant
+                || opaque.protocol != ProtocolKind::AnthropicMessages
+                || opaque.payload.is_empty()
+            {
+                return Ok(None);
+            }
+            Ok(Some(WireContentBlock::RedactedThinking {
+                data: opaque.payload.clone(),
+            }))
+        }
+    }
+}
+
+/// 将协议无关 `ModelRequest` 编码为 Anthropic `/v1/messages` 请求 JSON。
+pub(crate) fn encode_request(
+    request: &ModelRequest,
+    default_max_tokens: u32,
+) -> Result<Value, CoreError> {
+    if request.model.trim().is_empty() {
+        return Err(CoreError::InvalidInput {
+            message: "模型名称不能为空".into(),
+        });
+    }
+    let max_tokens = request.max_tokens.unwrap_or(default_max_tokens);
+    if max_tokens == 0 {
+        return Err(CoreError::InvalidInput {
+            message: "max_tokens 必须大于 0".into(),
+        });
+    }
+    if let Some(temp) = request.temperature
+        && !temp.is_finite()
+    {
+        return Err(CoreError::InvalidInput {
+            message: "temperature 必须为有限数值".into(),
+        });
+    }
+
+    let mut messages: Vec<WireMessage> = Vec::with_capacity(request.messages.len());
+    for msg in &request.messages {
+        let wire_role = match msg.role {
+            Role::User | Role::Tool => WireRole::User,
+            Role::Assistant => WireRole::Assistant,
+        };
+        let mut blocks = Vec::with_capacity(msg.content.len());
+        for block in &msg.content {
+            if let Some(encoded) = encode_block(msg.role, block)? {
+                blocks.push(encoded);
+            }
+        }
+        // 过滤异协议/无签名推理块与空文本后若变空，整条跳过，绝不发出 `content: []`。
+        if blocks.is_empty() {
+            continue;
+        }
+        if let Some(last) = messages.last_mut()
+            && last.role == wire_role
+        {
+            last.content.extend(blocks);
+        } else {
+            messages.push(WireMessage {
+                role: wire_role,
+                content: blocks,
+            });
+        }
+    }
+
+    // Anthropic 要求同一条 user 消息里的 tool_result 块位于普通文本/图片之前。
+    for msg in &mut messages {
+        if msg.role == WireRole::User
+            && msg
+                .content
+                .iter()
+                .any(|b| matches!(b, WireContentBlock::ToolResult { .. }))
+        {
+            let mut tool_results = Vec::new();
+            let mut others = Vec::new();
+            for block in msg.content.drain(..) {
+                if matches!(block, WireContentBlock::ToolResult { .. }) {
+                    tool_results.push(block);
+                } else {
+                    others.push(block);
+                }
+            }
+            tool_results.extend(others);
+            msg.content = tool_results;
+        }
+    }
+
+    if messages.is_empty() {
+        return Err(CoreError::InvalidInput {
+            message: "过滤空内容与异协议推理块后没有可发送的有效消息".into(),
+        });
+    }
+    if messages[0].role != WireRole::User {
+        return Err(CoreError::InvalidInput {
+            message: "Anthropic Messages 首条有效消息角色必须为 user".into(),
+        });
+    }
+
+    let system = request.system.as_deref().filter(|s| !s.is_empty());
+    let tools = request
+        .tools
+        .iter()
+        .map(|tool| WireTool {
+            name: &tool.name,
+            description: &tool.description,
+            input_schema: &tool.input_schema,
+        })
+        .collect();
+    let stop_sequences = request.stop_sequences.iter().map(String::as_str).collect();
+    let thinking = request
+        .reasoning
+        .as_ref()
+        .and_then(|r| r.budget_tokens)
+        .filter(|&budget| budget > 0)
+        .map(|budget_tokens| WireThinkingConfig {
+            kind: "enabled",
+            budget_tokens,
+        });
+
+    let wire = WireRequest {
+        model: &request.model,
+        max_tokens,
+        stream: true,
+        system,
+        messages,
+        tools,
+        temperature: request.temperature,
+        stop_sequences,
+        thinking,
+    };
+
+    serde_json::to_value(wire).map_err(|err| CoreError::Internal {
+        message: format!("序列化 Anthropic 请求 JSON 失败: {err}"),
+    })
+}
+
+#[cfg(test)]
+mod tests {
+    use agent_core::{
+        ContentBlock, ImageSource, Message, ModelRequest, ProtocolKind, ReasoningConfig,
+        ReasoningEffort, ReasoningOpaque, Role, ToolDefinition, ToolResultContent,
+    };
+    use serde_json::{Value, json};
+
+    use super::encode_request;
+    use crate::DEFAULT_MAX_TOKENS;
+
+    #[test]
+    fn encodes_full_request_filters_foreign_thinking_and_merges_adjacent_users() {
+        let request = ModelRequest {
+            model: "claude-sonnet-4-5-20250929".into(),
+            system: Some("你是桌面开发助手".into()),
+            messages: vec![
+                Message {
+                    role: Role::User,
+                    content: vec![
+                        ContentBlock::Text {
+                            text: String::new(),
+                        },
+                        ContentBlock::Text {
+                            text: "第一段用户问题".into(),
+                        },
+                    ],
+                },
+                // 仅含外源推理块与空文本的 Assistant 消息：过滤后变空，必须被整条跳过，
+                // 并让两侧的 User 消息重新合并为一条 user 消息。
+                Message {
+                    role: Role::Assistant,
+                    content: vec![
+                        ContentBlock::Thinking {
+                            text: "OpenAI Responses 内部推理".into(),
+                            opaque: Some(ReasoningOpaque {
+                                protocol: ProtocolKind::OpenAiResponses,
+                                payload: "enc_responses_01".into(),
+                                item_id: Some("rs_01".into()),
+                            }),
+                        },
+                        ContentBlock::RedactedThinking {
+                            opaque: ReasoningOpaque {
+                                protocol: ProtocolKind::OpenAiResponses,
+                                payload: "enc_redacted_02".into(),
+                                item_id: None,
+                            },
+                        },
+                        ContentBlock::Thinking {
+                            text: "无签名思考".into(),
+                            opaque: None,
+                        },
+                        ContentBlock::Text {
+                            text: String::new(),
+                        },
+                    ],
+                },
+                Message {
+                    role: Role::User,
+                    content: vec![
+                        ContentBlock::Text {
+                            text: "补充第二段问题".into(),
+                        },
+                        ContentBlock::Image {
+                            source: ImageSource::Url {
+                                url: "https://example.invalid/a.png".into(),
+                            },
+                        },
+                    ],
+                },
+                Message {
+                    role: Role::Assistant,
+                    content: vec![
+                        ContentBlock::Thinking {
+                            text: "保留的本协议思考".into(),
+                            opaque: Some(ReasoningOpaque {
+                                protocol: ProtocolKind::AnthropicMessages,
+                                payload: "sig_valid_001".into(),
+                                item_id: None,
+                            }),
+                        },
+                        ContentBlock::Thinking {
+                            text: "空签名应被丢弃".into(),
+                            opaque: Some(ReasoningOpaque {
+                                protocol: ProtocolKind::AnthropicMessages,
+                                payload: String::new(),
+                                item_id: None,
+                            }),
+                        },
+                        ContentBlock::RedactedThinking {
+                            opaque: ReasoningOpaque {
+                                protocol: ProtocolKind::AnthropicMessages,
+                                payload: "redacted_valid_002".into(),
+                                item_id: None,
+                            },
+                        },
+                        ContentBlock::ToolUse {
+                            id: "toolu_01".into(),
+                            name: "read_file".into(),
+                            input: json!({ "path": "Cargo.toml" }),
+                        },
+                    ],
+                },
+                Message {
+                    role: Role::Tool,
+                    content: vec![
+                        ContentBlock::ToolResult {
+                            tool_use_id: "toolu_01".into(),
+                            content: vec![
+                                ToolResultContent::Text("内容正常".into()),
+                                ToolResultContent::Image(ImageSource::Base64 {
+                                    media_type: "image/png".into(),
+                                    data: "iVBORw0KGgo=".into(),
+                                }),
+                            ],
+                            is_error: false,
+                        },
+                        ContentBlock::ToolResult {
+                            tool_use_id: "toolu_02".into(),
+                            content: vec![ToolResultContent::Text("失败".into())],
+                            is_error: true,
+                        },
+                    ],
+                },
+            ],
+            tools: vec![ToolDefinition {
+                name: "read_file".into(),
+                description: "读取文件".into(),
+                input_schema: json!({
+                    "type": "object",
+                    "properties": { "path": { "type": "string" } }
+                }),
+                strict: Some(true),
+            }],
+            max_tokens: None,
+            temperature: Some(0.25),
+            stop_sequences: vec!["</done>".into()],
+            reasoning: Some(ReasoningConfig {
+                effort: Some(ReasoningEffort::High),
+                budget_tokens: Some(2048),
+            }),
+        };
+
+        let body = encode_request(&request, DEFAULT_MAX_TOKENS).expect("编码合法请求应成功");
+        assert_eq!(body["model"], "claude-sonnet-4-5-20250929");
+        assert_eq!(body["max_tokens"], DEFAULT_MAX_TOKENS);
+        assert_eq!(body["stream"], true);
+        assert_eq!(body["system"], "你是桌面开发助手");
+        assert_eq!(body["stop_sequences"], json!(["</done>"]));
+        assert_eq!(
+            body["thinking"],
+            json!({ "type": "enabled", "budget_tokens": 2048 })
+        );
+        // Anthropic 忽略 strict 字段
+        assert_eq!(
+            body["tools"],
+            json!([{
+                "name": "read_file",
+                "description": "读取文件",
+                "input_schema": {
+                    "type": "object",
+                    "properties": { "path": { "type": "string" } }
+                }
+            }])
+        );
+
+        let messages = body["messages"].as_array().expect("messages 必须为数组");
+        // 原本 5 条消息，中间变空的 Assistant 被跳过、两侧 User 自动合并 -> 剩余 3 条（user / assistant / user）
+        assert_eq!(messages.len(), 3);
+        for msg in messages {
+            let content = msg["content"].as_array().expect("content 必须为数组");
+            assert!(!content.is_empty(), "绝不发出 content: []");
+        }
+
+        // 第 0 条：合并后的 user 消息（不含冗余空 Text("")）
+        assert_eq!(messages[0]["role"], "user");
+        assert_eq!(
+            messages[0]["content"],
+            json!([
+                { "type": "text", "text": "第一段用户问题" },
+                { "type": "text", "text": "补充第二段问题" },
+                {
+                    "type": "image",
+                    "source": { "type": "url", "url": "https://example.invalid/a.png" }
+                }
+            ])
+        );
+
+        // 第 1 条：assistant 仅保留本协议有签名 thinking、本协议 redacted_thinking 与 tool_use
+        assert_eq!(messages[1]["role"], "assistant");
+        assert_eq!(
+            messages[1]["content"],
+            json!([
+                {
+                    "type": "thinking",
+                    "thinking": "保留的本协议思考",
+                    "signature": "sig_valid_001"
+                },
+                {
+                    "type": "redacted_thinking",
+                    "data": "redacted_valid_002"
+                },
+                {
+                    "type": "tool_use",
+                    "id": "toolu_01",
+                    "name": "read_file",
+                    "input": { "path": "Cargo.toml" }
+                }
+            ])
+        );
+
+        // 第 2 条：Role::Tool 转为 user 轮的 tool_result 数组
+        assert_eq!(messages[2]["role"], "user");
+        assert_eq!(
+            messages[2]["content"],
+            json!([
+                {
+                    "type": "tool_result",
+                    "tool_use_id": "toolu_01",
+                    "is_error": false,
+                    "content": [
+                        { "type": "text", "text": "内容正常" },
+                        {
+                            "type": "image",
+                            "source": {
+                                "type": "base64",
+                                "media_type": "image/png",
+                                "data": "iVBORw0KGgo="
+                            }
+                        }
+                    ]
+                },
+                {
+                    "type": "tool_result",
+                    "tool_use_id": "toolu_02",
+                    "is_error": true,
+                    "content": [
+                        { "type": "text", "text": "失败" }
+                    ]
+                }
+            ])
+        );
+    }
+
+    #[test]
+    fn omits_empty_optional_fields_and_rejects_all_empty_messages() {
+        let minimal = ModelRequest {
+            model: "claude-sonnet-4-5".into(),
+            system: Some(String::new()),
+            messages: vec![Message {
+                role: Role::User,
+                content: vec![ContentBlock::Text {
+                    text: "你好".into(),
+                }],
+            }],
+            tools: vec![],
+            max_tokens: Some(1024),
+            temperature: None,
+            stop_sequences: vec![],
+            reasoning: Some(ReasoningConfig {
+                effort: Some(ReasoningEffort::Medium),
+                budget_tokens: None,
+            }),
+        };
+        let encoded = encode_request(&minimal, DEFAULT_MAX_TOKENS).expect("最小请求应编码成功");
+        let obj = encoded.as_object().expect("请求体必须为 JSON 对象");
+        assert!(!obj.contains_key("system"));
+        assert!(!obj.contains_key("tools"));
+        assert!(!obj.contains_key("temperature"));
+        assert!(!obj.contains_key("stop_sequences"));
+        assert!(!obj.contains_key("thinking"));
+        assert_eq!(encoded["max_tokens"], Value::from(1024));
+
+        let empty_after_filter = ModelRequest {
+            model: "claude-sonnet-4-5".into(),
+            system: None,
+            messages: vec![Message {
+                role: Role::User,
+                content: vec![ContentBlock::Text {
+                    text: String::new(),
+                }],
+            }],
+            tools: vec![],
+            max_tokens: None,
+            temperature: None,
+            stop_sequences: vec![],
+            reasoning: None,
+        };
+        assert!(encode_request(&empty_after_filter, DEFAULT_MAX_TOKENS).is_err());
+    }
+
+    #[test]
+    fn handles_empty_tool_result_null_tool_input_and_user_tool_ordering() {
+        let req = ModelRequest {
+            model: "claude-sonnet-4-5".into(),
+            system: None,
+            messages: vec![
+                Message {
+                    role: Role::User,
+                    content: vec![ContentBlock::Text {
+                        text: "执行空输出工具".into(),
+                    }],
+                },
+                Message {
+                    role: Role::Assistant,
+                    content: vec![
+                        // 空思考文本但携带合法本协议签名时必须保留。
+                        ContentBlock::Thinking {
+                            text: String::new(),
+                            opaque: Some(ReasoningOpaque {
+                                protocol: ProtocolKind::AnthropicMessages,
+                                payload: "sig_empty_text".into(),
+                                item_id: None,
+                            }),
+                        },
+                        ContentBlock::ToolUse {
+                            id: "toolu_null".into(),
+                            name: "noop".into(),
+                            input: Value::Null,
+                        },
+                    ],
+                },
+                Message {
+                    role: Role::User,
+                    content: vec![ContentBlock::Text {
+                        text: "附加说明".into(),
+                    }],
+                },
+                Message {
+                    role: Role::Tool,
+                    content: vec![ContentBlock::ToolResult {
+                        tool_use_id: "toolu_null".into(),
+                        content: vec![ToolResultContent::Text(String::new())],
+                        is_error: false,
+                    }],
+                },
+            ],
+            tools: vec![],
+            max_tokens: None,
+            temperature: None,
+            stop_sequences: vec![],
+            reasoning: None,
+        };
+        let body = encode_request(&req, DEFAULT_MAX_TOKENS).expect("编码应成功");
+        assert_eq!(
+            body["messages"][1]["content"],
+            json!([
+                { "type": "thinking", "thinking": "", "signature": "sig_empty_text" },
+                { "type": "tool_use", "id": "toolu_null", "name": "noop", "input": {} }
+            ])
+        );
+        // 合并后的 user 轮中 tool_result 必须排在 text 之前，且空输出不发 content: []
+        assert_eq!(
+            body["messages"][2]["content"],
+            json!([
+                { "type": "tool_result", "tool_use_id": "toolu_null", "is_error": false },
+                { "type": "text", "text": "附加说明" }
+            ])
+        );
+    }
+}

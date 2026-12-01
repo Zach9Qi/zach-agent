@@ -1,0 +1,79 @@
+{
+  "model": "claude-sonnet-4-5-20250929",
+  "max_tokens": 4096,
+  "stream": true,
+  "system": "你是桌面开发助手",
+  "messages": [
+    {
+      "role": "user",
+      "content": [
+        {
+          "type": "text",
+          "text": "请检查配置与截图"
+        }
+      ]
+    },
+    {
+      "role": "assistant",
+      "content": [
+        {
+          "type": "thinking",
+          "thinking": "先检查工作区配置文件，再核对编码边界与多模态参数。",
+          "signature": "EqQBCgIYAhIM9876543210abcdef=="
+        },
+        {
+          "type": "redacted_thinking",
+          "data": "EvIDCkYIAxgCIkD7redactedpayload=="
+        },
+        {
+          "type": "text",
+          "text": "我将读取配置文件并分析截图内容。"
+        },
+        {
+          "type": "tool_use",
+          "id": "toolu_01A09q90qw90lq917835lq9",
+          "name": "inspect_screen",
+          "input": {
+            "path": "配置/设置.json",
+            "full": true
+          }
+        }
+      ]
+    },
+    {
+      "role": "user",
+      "content": [
+        {
+          "type": "tool_result",
+          "tool_use_id": "toolu_01A09q90qw90lq917835lq9",
+          "is_error": false,
+          "content": [
+            {
+              "type": "text",
+              "text": "读取成功：主题=dark"
+            },
+            {
+              "type": "image",
+              "source": {
+                "type": "base64",
+                "media_type": "image/png",
+                "data": "iVBORw0KGgo="
+              }
+            }
+          ]
+        },
+        {
+          "type": "tool_result",
+          "tool_use_id": "toolu_02_err",
+          "is_error": true,
+          "content": [
+            {
+              "type": "text",
+              "text": "文件无读取权限"
+            }
+          ]
+        }
+      ]
+    }
+  ]
+}

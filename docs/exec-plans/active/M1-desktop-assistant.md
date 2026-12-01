@@ -23,7 +23,7 @@ T-008～T-010 已写 spec，其余任务等 T-008 的 SPI 合并后再拆 spec�
 |---|---|---|---|---|
 | T-008 | agent-core 协议无关 IR 与插件 SPI：消息/内容块/工具定义/停止原因/用量/流式增量事件，`ModelProvider` / `Tool` / `Storage` / `Context` / `Hook` / `CredentialStore` trait 与错误类型 | - | medium | done |
 | T-009 | 可中断 ReAct 循环：mock provider 与 mock tool 驱动，覆盖多轮工具调用、取消、审批挂起与恢复、生命周期事件顺序 | T-008 | medium | done |
-| T-010 | 首个协议适配 crate：Anthropic Messages（流式 SSE，本地 mock server 测试，含真实形状 fixture 往返） | T-008 | medium | todo |
+| T-010 | 首个协议适配 crate：Anthropic Messages（流式 SSE，本地 mock server 测试，含真实形状 fixture 往返） | T-008 | medium | done |
 | T-011 | 系统钥匙串凭据存取：src-tauri 实现 agent-core 声明的凭据 trait，密钥不出 Rust 侧 | T-008 | high | todo |
 | T-012 | Tauri 桥接：发送消息、取消、事件流三个 IPC 命令与 capability 最小授权，IR 事件转前端 DTO | T-009、T-010、T-011 | high | todo |
 | T-013 | 最小双栏对话 UI：macOS Overlay 交通灯 / Windows 自绘顶栏、亮/暗手动与跟随系统切换、左栏新建会话与底部固定入口占位，右栏对话流与底部输入舱，流式渲染文本与停止按钮（**完成即达成“能对话”里程碑**） | T-012 | medium | todo |
@@ -59,3 +59,4 @@ T-008～T-010 已写 spec，其余任务等 T-008 的 SPI 合并后再拆 spec�
 - 2026-12-01：计划建立，[ADR-0007](../../architecture/adr/0007-protocol-agnostic-ir-and-plugin-spi.md) 与 T-008～T-010 spec（[T-008](../../specs/T-008-ir-and-spi.md)、[T-009](../../specs/T-009-react-loop.md)、[T-010](../../specs/T-010-provider-anthropic.md)）已落盘，待确认后开工。完成后移到 docs/exec-plans/completed/，并把 status 改成 done。
 - 2026-12-01：T-008 完成，已在 `crates/agent-core/` 落地协议无关 IR、六类 SPI trait 与 `ApprovalHandler`、`SecretString`、`CancelToken`、`CoreError` 及依赖边界机械守卫，[ADR-0007](../../architecture/adr/0007-protocol-agnostic-ir-and-plugin-spi.md) 转为 `accepted`。
 - 2026-12-01：T-009 完成，已在 `crates/agent-core/` 实现 `ResponseAccumulator`、`ApprovalBroker` 与 `AgentRuntime` 可中断 ReAct 循环及 15 组集成测试，未新增任何运行时依赖。
+- 2026-12-01：T-010 完成，新增 `crates/provider-anthropic` 实现 Anthropic Messages 流式协议适配、SSE 跨分片解码、首包前重试/全链路取消、真实形状夹具往返与本地 mock HTTP 集成测试。
