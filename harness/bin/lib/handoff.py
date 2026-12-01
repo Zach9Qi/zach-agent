@@ -1,4 +1,4 @@
-"""按分支隔离的本机会话交接：启动简报聚合、轻量 Stop 判定与已删分支旧交接清理。
+"""按分支与 worktree 隔离的本机会话交接：薄启动简报、轻量 Stop 判定与已删分支旧交接清理。
 
 除显式调用 prune_stale() 外，本模块所有函数均为只读，不在仓库内写入任何文件。
 """
@@ -12,12 +12,29 @@ from . import checks, core
 _UNSAFE = re.compile(r"[^A-Za-z0-9._-]+")
 _STATUS_RE = re.compile(r"^\s*[-*]?\s*状态[：:]\s*(.+?)\s*$")
 _ITEM_RE = re.compile(r"^\s*(?:[-*]|\d+\.)\s+(.+?)\s*$")
-_DEFAULT_CFG = {"dir": ".handoffs", "max_lines": 60, "max_chars": 3000}
+_TASK_ID_RE = re.compile(r"(?<![A-Za-z0-9])(T-\d+)(?![A-Za-z0-9])", re.IGNORECASE)
+_NONE_VALUES = frozenset({"无", "无。", "暂无", "none", "n/a", "-", "—"})
+_DEFAULT_CFG = {"dir": ".handoffs", "max_lines": 30, "max_chars": 1500}
 
 
 def _cfg(policy: dict | None = None) -> dict:
     p = policy or core.load_policy()
     return {**_DEFAULT_CFG, **(p.get("handoff") or {})}
+
+
+def _clip(text: str, limit: int) -> str:
+    s = " ".join(text.split())
+    return s[:limit] + ("…" if len(s) > limit else "")
+
+
+def _is_none_value(text: str) -> bool:
+    s = text.strip().strip("（）()").lower()
+    return not s or s in _NONE_VALUES
+
+
+def is_linked_worktree() -> bool:
+    """判断当前工作区是否为独立 git worktree（linked worktree 的 .git 为文件而非目录）。"""
+    return (core.ROOT / ".git").is_file()
 
 
 def branch_slug(branch: str) -> str:
@@ -50,6 +67,7 @@ def local_branches() -> list[str] | None:
 
 
 def handoff_dir(policy: dict | None = None) -> Path:
+    """各工作区（含独立 worktree）各自隔离其根目录下的 .handoffs/。"""
     return core.ROOT / _cfg(policy)["dir"]
 
 
@@ -112,6 +130,21 @@ def _ahead_of_base() -> int:
         return 0
 
 
+def branch_commits(limit: int = 3) -> tuple[list[str], int]:
+    """返回当前分支相对基线的未合并提交 (最多 limit 条, 总领先数)。"""
+    base = core.base_ref()
+    head = core.head()
+    if not head or not base or base == core.EMPTY_TREE or base == head:
+        return [], 0
+    ahead = _ahead_of_base()
+    if ahead <= 0:
+        return [], 0
+    r = core.git("log", f"-n{limit}", "--format=%h %cs %s", f"{base}..HEAD")
+    if r.returncode != 0:
+        return [], ahead
+    return [line.strip() for line in r.stdout.splitlines() if line.strip()], ahead
+
+
 def active_exec_plans() -> list[tuple[str, str]]:
     plan_dir = core.ROOT / "docs" / "exec-plans" / "active"
     if not plan_dir.is_dir():
@@ -132,7 +165,7 @@ def active_exec_plans() -> list[tuple[str, str]]:
     return out
 
 
-def pending_spec_tasks() -> list[dict]:
+def _all_spec_tasks() -> list[dict]:
     readme = core.ROOT / "docs" / "specs" / "README.md"
     if not readme.is_file():
         return []
@@ -140,7 +173,23 @@ def pending_spec_tasks() -> list[dict]:
         text = readme.read_text(encoding="utf-8")
     except (OSError, UnicodeDecodeError):
         return []
-    return [row for row in checks.parse_spec_table(text) if row["status"].lower() != "done"]
+    return checks.parse_spec_table(text)
+
+
+def pending_spec_tasks() -> list[dict]:
+    return [row for row in _all_spec_tasks() if row["status"].lower() != "done"]
+
+
+def match_branch_task(branch: str) -> dict | None:
+    """从分支名提取 T-xxx 并匹配任务表中的对应条目，找不到返回 None。"""
+    m = _TASK_ID_RE.search(branch or "")
+    if not m:
+        return None
+    tid = m.group(1).upper()
+    for row in _all_spec_tasks():
+        if row["id"].upper() == tid:
+            return row
+    return None
 
 
 def check_budget(path: Path, policy: dict | None = None) -> str | None:
@@ -160,6 +209,72 @@ def check_budget(path: Path, policy: dict | None = None) -> str | None:
             f"（上限 {cfg['max_lines']} 行 / {cfg['max_chars']} 字符）。请覆写精简为当前现场快照，不要追加历史。"
         )
     return None
+
+
+def extract_handoff_digest(text: str) -> list[str]:
+    """从交接正文仅提取接手最小状态（状态、现场与阻塞、下一步、待人类决定），屏蔽历史明细段。"""
+    status = ""
+    blockers: list[str] = []
+    next_steps: list[str] = []
+    decisions: list[str] = []
+    fallback: list[str] = []
+    section = "head"
+
+    for raw in text.splitlines():
+        s = raw.strip()
+        if not s:
+            continue
+        if s.startswith("## "):
+            heading = s[3:].strip()
+            if "下一步" in heading:
+                section = "next"
+            elif "待人类决定" in heading:
+                section = "decide"
+            elif "现场" in heading or "阻塞" in heading:
+                section = "block"
+            else:
+                # 跳过旧模板的“当前进展”“关键上下文与坑”等历史长段落
+                section = "other"
+            continue
+        if s.startswith("#"):
+            continue
+        m_st = _STATUS_RE.match(s)
+        if m_st and not status:
+            status = _clip(m_st.group(1), 140)
+            continue
+        if s.startswith("- 更新时间") or s.startswith("* 更新时间"):
+            continue
+        m_it = _ITEM_RE.match(s)
+        item = m_it.group(1) if m_it else s
+        if section == "block" and len(blockers) < 2 and not _is_none_value(item):
+            blockers.append(_clip(item, 120))
+        elif section == "next" and len(next_steps) < 3 and not _is_none_value(item):
+            next_steps.append(_clip(item, 140))
+        elif section == "decide" and len(decisions) < 3 and not _is_none_value(item):
+            decisions.append(_clip(item, 140))
+        elif section == "head" and len(fallback) < 2 and not _is_none_value(item):
+            fallback.append(_clip(item, 100))
+
+    lines: list[str] = []
+    if status:
+        lines.append(f"- 状态：{status}")
+    for b in blockers:
+        lines.append(f"- 现场与阻塞：{b}")
+    if len(next_steps) == 1:
+        lines.append(f"- 下一步：{next_steps[0]}")
+    elif next_steps:
+        lines.append("- 下一步：")
+        for idx, step in enumerate(next_steps, 1):
+            lines.append(f"  {idx}. {step}")
+    if len(decisions) == 1:
+        lines.append(f"- 待人类决定：{decisions[0]}")
+    elif decisions:
+        lines.append("- 待人类决定：")
+        for d in decisions:
+            lines.append(f"  - {d}")
+    if not lines:
+        lines = [f"- {x}" for x in fallback] if fallback else ["（空）"]
+    return lines
 
 
 def summarize_handoff(path: Path) -> str:
@@ -196,11 +311,11 @@ def summarize_handoff(path: Path) -> str:
     if next_step:
         parts.append(f"下一步：{next_step}")
     text = " | ".join(parts) if parts else (fallback or "（空）")
-    return text[:120] + ("…" if len(text) > 120 else "")
+    return _clip(text, 120)
 
 
 def classify_handoffs(cur_branch: str, policy: dict | None = None) -> tuple[list[tuple[str, Path]], list[Path]]:
-    """返回 (其他活跃本地分支交接 [(branch, path)], 已删分支遗留文件 [path])。"""
+    """返回当前工作区 .handoffs/ 中的 (其他活跃本地分支交接 [(branch, path)], 已删分支遗留文件 [path])。"""
     hdir = handoff_dir(policy)
     if not hdir.is_dir():
         return [], []
@@ -222,73 +337,120 @@ def classify_handoffs(cur_branch: str, policy: dict | None = None) -> tuple[list
     return others, stale
 
 
-def build_brief(policy: dict | None = None) -> str:
-    """汇总当前分支 git 事实、任务表、执行计划、当前交接与其他活跃分支摘要（只读）。"""
-    cfg = _cfg(policy)
-    branch = current_branch()
-    hf = handoff_path(branch, policy)
-    hf_rel = f"{cfg['dir']}/{hf.name}"
-    dirty = dirty_files(policy)
-    commits = recent_commits(5)
-    tasks = pending_spec_tasks()
-    plans = active_exec_plans()
-    others, stale = classify_handoffs(branch, policy)
+def _append_handoff_section(out: list[str], hf: Path, hf_rel: str, cfg: dict, policy: dict | None, *, full: bool) -> None:
+    if not hf.is_file():
+        out.append(f"交接未创建：改动或切换会话前按 harness/templates/handoff.md 写入 {hf_rel}。")
+        return
+    title = f"\n## 当前分支交接（{hf_rel}）" if full else f"\n## 当前分支交接摘要（{hf_rel}）"
+    out.append(title)
+    budget_err = check_budget(hf, policy)
+    if budget_err:
+        out.append(f"[提醒] {budget_err}")
+    head_ts = _head_commit_ts()
+    try:
+        hf_mtime = hf.stat().st_mtime
+        if head_ts is not None and hf_mtime < head_ts:
+            out.append("[提醒] 当前交接文件早于最新提交，请结合 git 记录核对。")
+        text = hf.read_text(encoding="utf-8").strip()
+    except UnicodeDecodeError:
+        out.append("（交接文件不是合法 UTF-8 编码，请改用 UTF-8 覆写）")
+        return
+    except OSError:
+        out.append("（无法读取交接文件）")
+        return
 
-    worktree_desc = "干净" if not dirty else f"{len(dirty)} 个改动文件"
-    hf_desc = "已加载" if hf.is_file() else "未创建"
-    out = [f"[会话启动简报] 分支：{branch} | 工作区：{worktree_desc} | 交接：{hf_rel}（{hf_desc}）"]
-
-    if dirty:
-        shown = ", ".join(p for _, p in dirty[:10])
-        more = f"（其余 {len(dirty) - 10} 个略）" if len(dirty) > 10 else ""
-        out.append(f"未提交改动：{shown}{more}")
-
-    out.append("\n## 最近提交")
-    out.extend([f"- {c}" for c in commits] if commits else ["- 无提交记录"])
-
-    out.append("\n## 任务表未完成项（docs/specs/README.md）")
-    if tasks:
-        for t in tasks:
-            out.append(f"- {t['id']} [{t['status']}] {t['title']}（依赖：{t['deps']}）")
-    else:
-        out.append("- 无（已登记任务全部完成）")
-
-    out.append("\n## 进行中执行计划（docs/exec-plans/active/）")
-    if plans:
-        for rel_p, title in plans:
-            out.append(f"- {rel_p}：{title}")
-    else:
-        out.append("- 无")
-
-    out.append(f"\n## 当前分支交接（{hf_rel}）")
-    if hf.is_file():
-        budget_err = check_budget(hf, policy)
-        if budget_err:
-            out.append(f"[提醒] {budget_err}")
-        head_ts = _head_commit_ts()
-        try:
-            hf_mtime = hf.stat().st_mtime
-            if head_ts is not None and hf_mtime < head_ts:
-                out.append("[提醒] 当前交接文件早于最新提交，请结合上方 git 记录核对。")
-            text = hf.read_text(encoding="utf-8").strip()
-        except UnicodeDecodeError:
-            text = "（交接文件不是合法 UTF-8 编码，请改用 UTF-8 覆写）"
-        except OSError:
-            text = "（无法读取交接文件）"
+    if full:
         cap = cfg["max_chars"] + 500
         if len(text) > cap:
             text = text[:cap] + "\n…（已截断，请精简交接文件）"
         out.append(text or "（空）")
     else:
-        out.append(f"尚无交接记录。完成改动或切换会话前，请按 harness/templates/handoff.md 写入 {hf_rel}。")
+        out.extend(extract_handoff_digest(text))
+        out.append(f"完整交接：{hf_rel}（需细节时按需读取或运行 `python harness/bin/hx.py handoff --full`）")
 
+
+def build_brief(
+    policy: dict | None = None,
+    *,
+    full: bool = False,
+    include_all: bool = False,
+    compact: bool = False,
+) -> str:
+    """汇总按分支裁剪的薄启动简报（只读）；支持 --full 展开当前交接正文、--all 展开同工作区多分支与全局任务。"""
+    cfg = _cfg(policy)
+    branch = current_branch()
+    is_main = branch in ("main", "master")
+    hf = handoff_path(branch, policy)
+    hf_rel = f"{cfg['dir']}/{hf.name}"
+    dirty = dirty_files(policy)
+
+    wt_tag = "（独立 worktree）" if is_linked_worktree() else ""
+    worktree_desc = "干净" if not dirty else f"{len(dirty)} 个改动文件"
+    hf_desc = "已加载" if hf.is_file() else "未创建"
+    out = [f"[会话启动简报] 分支：{branch}{wt_tag} | 工作区：{worktree_desc} | 交接：{hf_rel}（{hf_desc}）"]
+
+    if dirty:
+        dirty_limit = 5 if compact else 10
+        shown = ", ".join(p for _, p in dirty[:dirty_limit])
+        more = f"（其余 {len(dirty) - dirty_limit} 个略）" if len(dirty) > dirty_limit else ""
+        out.append(f"未提交改动：{shown}{more}")
+
+    if compact:
+        _append_handoff_section(out, hf, hf_rel, cfg, policy, full=False)
+        return "\n".join(out)
+
+    # 提交摘要：main 只锚定最新 1 条；特性分支只列尚未合入基线的提交（上限 3 条）
+    if is_main:
+        latest = recent_commits(1)
+        if latest:
+            out.append(f"最新提交：{latest[0]}")
+    else:
+        commits, ahead = branch_commits(3)
+        if commits:
+            suffix = f"（共 {ahead} 条，仅列最近 {len(commits)} 条）" if ahead > len(commits) else ""
+            out.append(f"\n## 本分支未合并提交{suffix}")
+            out.extend(f"- {c}" for c in commits)
+
+    # 任务与执行计划：main 或 --all 时按需显示全局待办与进行中计划（空时省略）；特性分支仅匹配自身对应 spec
+    if is_main or include_all:
+        tasks = pending_spec_tasks()
+        if tasks:
+            out.append("\n## 待办任务（docs/specs/README.md）")
+            for t in tasks:
+                out.append(f"- {t['id']} [{t['status']}] {t['title']}（依赖：{t['deps']}）")
+        plans = active_exec_plans()
+        if len(plans) == 1:
+            rel_p, title = plans[0]
+            out.append(f"进行中计划：{rel_p}（{title}）")
+        elif plans:
+            out.append("\n## 进行中执行计划（docs/exec-plans/active/）")
+            for rel_p, title in plans:
+                out.append(f"- {rel_p}：{title}")
+    else:
+        matched = match_branch_task(branch)
+        if matched:
+            spec_rel = matched["spec"]
+            if not spec_rel.startswith("docs/specs/"):
+                spec_rel = f"docs/specs/{spec_rel}"
+            out.append(f"当前任务：{matched['id']} [{matched['status']}] {matched['title']}（{spec_rel}）")
+
+    _append_handoff_section(out, hf, hf_rel, cfg, policy, full=full)
+
+    others, stale = classify_handoffs(branch, policy)
     if others:
-        out.append("\n## 其他活跃分支交接")
-        for b, p in others:
-            out.append(f"- {b}：{summarize_handoff(p)}")
+        if include_all:
+            out.append("\n## 同工作区其他活跃分支交接")
+            for b, p in others:
+                out.append(f"- {b}：{summarize_handoff(p)}")
+        else:
+            out.append(
+                f"\n[提示] 同工作区另有 {len(others)} 份其他分支交接，查看：`python harness/bin/hx.py handoff --all`"
+            )
 
     if stale:
-        out.append(f"\n[提示] 另有 {len(stale)} 份已删除分支的旧交接，可运行 `python harness/bin/hx.py handoff --prune` 清理。")
+        out.append(
+            f"[提示] 同工作区另有 {len(stale)} 份已删除分支的旧交接，可运行 `python harness/bin/hx.py handoff --prune` 清理。"
+        )
     return "\n".join(out)
 
 
@@ -324,7 +486,7 @@ def stop_check(policy: dict | None = None) -> tuple[bool, str]:
             return (
                 False,
                 f"[hx-handoff] 你本轮改动了 {len(dirty)} 个文件，尚未创建当前分支交接文件 {hf_rel}。"
-                f"请按 harness/templates/handoff.md 写入当前进展与下一步（不超过 {cfg['max_lines']} 行），然后结束回复。",
+                f"请按 harness/templates/handoff.md 写入当前现场与下一步（不超过 {cfg['max_lines']} 行），然后结束回复。",
             )
         hf_mtime = hf.stat().st_mtime
         mtimes = [mt for _, rel_p in dirty if (mt := _effective_mtime(core.ROOT / rel_p)) is not None]
@@ -332,7 +494,7 @@ def stop_check(policy: dict | None = None) -> tuple[bool, str]:
             return (
                 False,
                 f"[hx-handoff] 你改动了仓库文件，但交接文件 {hf_rel} 早于最新改动，尚未更新。"
-                f"请覆写 {hf_rel} 记录当前进展与下一步，然后结束回复。",
+                f"请覆写 {hf_rel} 记录当前现场与下一步，然后结束回复。",
             )
         return True, ""
 
@@ -342,21 +504,21 @@ def stop_check(policy: dict | None = None) -> tuple[bool, str]:
             return (
                 False,
                 f"[hx-handoff] 当前分支 {branch} 已有新提交，尚未创建交接文件 {hf_rel}。"
-                f"请按 harness/templates/handoff.md 写入进展、验证结果与下一步，然后结束回复。",
+                f"请按 harness/templates/handoff.md 写入现场与下一步（不超过 {cfg['max_lines']} 行），然后结束回复。",
             )
         head_ts = _head_commit_ts()
         if head_ts is not None and hf.stat().st_mtime < head_ts:
             return (
                 False,
                 f"[hx-handoff] 当前分支 {branch} 最新提交晚于交接文件 {hf_rel}。"
-                f"请覆写 {hf_rel} 同步当前进展与下一步，然后结束回复。",
+                f"请覆写 {hf_rel} 同步当前现场与下一步，然后结束回复。",
             )
 
     return True, ""
 
 
 def prune_stale(policy: dict | None = None) -> list[Path]:
-    """显式清理已删除本地分支对应的旧交接文件。"""
+    """显式清理当前工作区 .handoffs/ 中已删除本地分支对应的旧交接文件。"""
     if local_branches() is None:
         raise core.HxError("无法获取本地分支列表，已中止清理以避免误删活跃分支交接。")
     _, stale = classify_handoffs(current_branch(), policy)

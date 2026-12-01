@@ -29,9 +29,9 @@ updated: 2026-12-01
 - harness 自测（`python -m unittest discover -s harness/tests`）在 pre-push 和 CI 里跑，`NativeGatesTest` 会在三处门禁缺少关键命令时失败。
 
 ## 启动工作与跨会话交接
-- 在仓库里打开 Claude Code 或 `agy`，`SessionStart` 钩子会自动注入最近提交、任务表未完成项、当前分支交接与并行分支摘要；也可随时运行 `python harness/bin/hx.py handoff` 手动查看。
-- 交接文件按分支隔离存放在本机 `.handoffs/<分支slug>.md`（已加入 `.gitignore`，不进 PR diff）；每轮改动文件后 `Stop` 钩子会兜底确保交接已更新。旧分支合并删除后可运行 `python harness/bin/hx.py handoff --prune` 清理遗留交接。
-- 多会话并行：有多个依赖已就绪且不改同一组文件的任务时，先由 planner 批量合入 spec 到 `main`，再用 `python harness/bin/hx.py worktree add <分支>` 为每个任务建独立目录，各开一个会话并行开发；合并后运行 `python harness/bin/hx.py worktree remove <分支>` 清理。
+- 在仓库里打开 Claude Code 或 `agy`，`SessionStart` 钩子会按当前分支注入薄启动简报（现场锚点、未合并提交或最新基线、当前分支交接摘要与按需指针；子代理自动跳过）；随时可用 `python harness/bin/hx.py handoff [--full|--all]` 查看全文或同工作区其他分支摘要。
+- 交接文件按工作区（含各 worktree）与分支独立隔离在 `.handoffs/<分支slug>.md`（上限 30 行 / 1500 字符，不进 PR diff）；改动文件或新提交后 `Stop` 钩子会兜底刷新。主工作区旧分支删除后可运行 `python harness/bin/hx.py handoff --prune` 清理。
+- 多会话并行：有多个依赖已就绪且不改同一组文件的任务时，先由 planner 批量合入 spec 到 `main`，再用 `python harness/bin/hx.py worktree add <分支>` 为每个任务建独立目录（含独立 `.handoffs/`），各开一个会话并行开发；合并后运行 `python harness/bin/hx.py worktree remove <分支>` 一并清理目录与该 worktree 交接。
 - 平时直接说“做任务表里的下一个任务”即可开工；纯聊天讨论完关键决定准备换会话时，可顺口说一句“写交接”。
 
 ## 什么时候要警惕
