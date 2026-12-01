@@ -1,0 +1,6 @@
+event: response.created
+data: {"type":"response.created","sequence_number":0,"response":{"id":"resp_cut_filter","object":"response","status":"in_progress","model":"gpt-5-2025-08-07","output":[],"usage":null}}
+
+event: response.incomplete
+data: {"type":"response.incomplete","sequence_number":1,"response":{"id":"resp_cut_filter","object":"response","status":"incomplete","incomplete_details":{"reason":"content_filter"},"model":"gpt-5-2025-08-07","output":[],"usage":{"input_tokens":40,"output_tokens":0,"total_tokens":40}}}
+

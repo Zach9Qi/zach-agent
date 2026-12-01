@@ -1,0 +1,90 @@
+event: response.created
+data: {"type":"response.created","sequence_number":0,"response":{"id":"resp_0199realshape","object":"response","created_at":1764590400,"status":"in_progress","model":"gpt-5-2025-08-07","output":[],"parallel_tool_calls":true,"reasoning":{"effort":"medium","summary":"auto"},"store":false,"usage":null}}
+
+event: response.in_progress
+data: {"type":"response.in_progress","sequence_number":1,"response":{"id":"resp_0199realshape","object":"response","created_at":1764590400,"status":"in_progress","model":"gpt-5-2025-08-07","output":[],"usage":null}}
+
+event: response.output_item.added
+data: {"type":"response.output_item.added","sequence_number":2,"output_index":0,"item":{"id":"rs_01summary","type":"reasoning","summary":[]}}
+
+event: response.reasoning_summary_part.added
+data: {"type":"response.reasoning_summary_part.added","sequence_number":3,"item_id":"rs_01summary","output_index":0,"summary_index":0,"part":{"type":"summary_text","text":""}}
+
+event: response.reasoning_summary_text.delta
+data: {"type":"response.reasoning_summary_text.delta","sequence_number":4,"item_id":"rs_01summary","output_index":0,"summary_index":0,"delta":"先读取工作区配置，"}
+
+event: response.reasoning_summary_text.delta
+data: {"type":"response.reasoning_summary_text.delta","sequence_number":5,"item_id":"rs_01summary","output_index":0,"summary_index":0,"delta":"再列出目录。"}
+
+event: response.reasoning_summary_text.done
+data: {"type":"response.reasoning_summary_text.done","sequence_number":6,"item_id":"rs_01summary","output_index":0,"summary_index":0,"text":"先读取工作区配置，再列出目录。"}
+
+event: response.reasoning_summary_part.done
+data: {"type":"response.reasoning_summary_part.done","sequence_number":7,"item_id":"rs_01summary","output_index":0,"summary_index":0,"part":{"type":"summary_text","text":"先读取工作区配置，再列出目录。"}}
+
+event: response.reasoning_summary_part.added
+data: {"type":"response.reasoning_summary_part.added","sequence_number":8,"item_id":"rs_01summary","output_index":0,"summary_index":1,"part":{"type":"summary_text","text":""}}
+
+event: response.reasoning_summary_text.delta
+data: {"type":"response.reasoning_summary_text.delta","sequence_number":9,"item_id":"rs_01summary","output_index":0,"summary_index":1,"delta":"注意编码边界。"}
+
+event: response.reasoning_summary_part.done
+data: {"type":"response.reasoning_summary_part.done","sequence_number":10,"item_id":"rs_01summary","output_index":0,"summary_index":1,"part":{"type":"summary_text","text":"注意编码边界。"}}
+
+event: response.output_item.done
+data: {"type":"response.output_item.done","sequence_number":11,"output_index":0,"item":{"id":"rs_01summary","type":"reasoning","encrypted_content":"gAAAAABpEncSummary01==","summary":[{"type":"summary_text","text":"先读取工作区配置，再列出目录。"},{"type":"summary_text","text":"注意编码边界。"}]}}
+
+event: response.output_item.added
+data: {"type":"response.output_item.added","sequence_number":12,"output_index":1,"item":{"id":"rs_02opaque","type":"reasoning","summary":[]}}
+
+event: response.output_item.done
+data: {"type":"response.output_item.done","sequence_number":13,"output_index":1,"item":{"id":"rs_02opaque","type":"reasoning","encrypted_content":"gAAAAABpEncOpaque02==","summary":[]}}
+
+event: response.output_item.added
+data: {"type":"response.output_item.added","sequence_number":14,"output_index":2,"item":{"id":"msg_03text","type":"message","status":"in_progress","content":[],"role":"assistant"}}
+
+event: response.content_part.added
+data: {"type":"response.content_part.added","sequence_number":15,"item_id":"msg_03text","output_index":2,"content_index":0,"part":{"type":"output_text","annotations":[],"logprobs":[],"text":""}}
+
+event: response.output_text.delta
+data: {"type":"response.output_text.delta","sequence_number":16,"item_id":"msg_03text","output_index":2,"content_index":0,"delta":"我先读取","logprobs":[]}
+
+event: response.output_text.delta
+data: {"type":"response.output_text.delta","sequence_number":17,"item_id":"msg_03text","output_index":2,"content_index":0,"delta":"配置/设置.json。","logprobs":[]}
+
+event: response.output_text.done
+data: {"type":"response.output_text.done","sequence_number":18,"item_id":"msg_03text","output_index":2,"content_index":0,"text":"我先读取配置/设置.json。","logprobs":[]}
+
+event: response.content_part.done
+data: {"type":"response.content_part.done","sequence_number":19,"item_id":"msg_03text","output_index":2,"content_index":0,"part":{"type":"output_text","annotations":[],"logprobs":[],"text":"我先读取配置/设置.json。"}}
+
+event: response.output_item.done
+data: {"type":"response.output_item.done","sequence_number":20,"output_index":2,"item":{"id":"msg_03text","type":"message","status":"completed","content":[{"type":"output_text","annotations":[],"logprobs":[],"text":"我先读取配置/设置.json。"}],"role":"assistant"}}
+
+event: response.output_item.added
+data: {"type":"response.output_item.added","sequence_number":21,"output_index":3,"item":{"id":"fc_04read","type":"function_call","status":"in_progress","arguments":"","call_id":"call_read_01","name":"read_file"}}
+
+event: response.function_call_arguments.delta
+data: {"type":"response.function_call_arguments.delta","sequence_number":22,"item_id":"fc_04read","output_index":3,"delta":"{\"path\":\"配置/"}
+
+event: response.function_call_arguments.delta
+data: {"type":"response.function_call_arguments.delta","sequence_number":23,"item_id":"fc_04read","output_index":3,"delta":"设置.json\"}"}
+
+event: response.function_call_arguments.done
+data: {"type":"response.function_call_arguments.done","sequence_number":24,"item_id":"fc_04read","output_index":3,"arguments":"{\"path\":\"配置/设置.json\"}"}
+
+event: response.output_item.done
+data: {"type":"response.output_item.done","sequence_number":25,"output_index":3,"item":{"id":"fc_04read","type":"function_call","status":"completed","arguments":"{\"path\":\"配置/设置.json\"}","call_id":"call_read_01","name":"read_file"}}
+
+event: response.output_item.added
+data: {"type":"response.output_item.added","sequence_number":26,"output_index":4,"item":{"id":"fc_05list","type":"function_call","status":"in_progress","arguments":"","call_id":"call_list_02","name":"list_workspace"}}
+
+event: response.function_call_arguments.done
+data: {"type":"response.function_call_arguments.done","sequence_number":27,"item_id":"fc_05list","output_index":4,"arguments":""}
+
+event: response.output_item.done
+data: {"type":"response.output_item.done","sequence_number":28,"output_index":4,"item":{"id":"fc_05list","type":"function_call","status":"completed","arguments":"","call_id":"call_list_02","name":"list_workspace"}}
+
+event: response.completed
+data: {"type":"response.completed","sequence_number":29,"response":{"id":"resp_0199realshape","object":"response","created_at":1764590400,"status":"completed","model":"gpt-5-2025-08-07","output":[{"id":"rs_01summary","type":"reasoning","summary":[]},{"id":"rs_02opaque","type":"reasoning","summary":[]},{"id":"msg_03text","type":"message","status":"completed","role":"assistant","content":[]},{"id":"fc_04read","type":"function_call","status":"completed","arguments":"{}","call_id":"call_read_01","name":"read_file"},{"id":"fc_05list","type":"function_call","status":"completed","arguments":"","call_id":"call_list_02","name":"list_workspace"}],"usage":{"input_tokens":2048,"input_tokens_details":{"cached_tokens":1536},"output_tokens":412,"output_tokens_details":{"reasoning_tokens":256},"total_tokens":2460}}}
+
