@@ -23,6 +23,9 @@ from lib import core, handoff  # noqa: E402
 
 HOOK = ROOT / "harness" / "hooks" / "hook.py"
 POLICY = core.load_policy()
+# pre-push 钩子里 git 注入的 GIT_DIR 会让临时仓库的 init/config 落到真实仓库（曾写入 core.bare=true 与 user.name=Test）
+for _k in core.GIT_LOCATION_ENV:
+    os.environ.pop(_k, None)
 
 
 def git_run(repo: Path, *args: str, env: dict | None = None) -> subprocess.CompletedProcess:

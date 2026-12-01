@@ -20,6 +20,8 @@ from lib import checks, core, guard, review  # noqa: E402
 
 POLICY = core.load_policy()
 HOOK = ROOT / "harness" / "hooks" / "hook.py"
+for _k in core.GIT_LOCATION_ENV:  # 见 test_handoff.py 同名处理：防止临时仓库操作落到真实仓库
+    os.environ.pop(_k, None)
 ROWS = checks.parse_spec_table(
     "| T-004 | [a](T-004-a.md) | done | low | - |\n"
     "| T-005 | [b](T-005-b.md) | done | medium | T-004 |\n"
@@ -250,7 +252,7 @@ class PrCommandGateTest(unittest.TestCase):
 def git_repo_with_branch(files: dict[str, str]) -> Path:
     """临时仓库：main 上一个初始提交，task/T-004-x 分支上提交 files。"""
     d = Path(tempfile.mkdtemp())
-    env = {**os.environ, "GIT_AUTHOR_NAME": "t", "GIT_AUTHOR_EMAIL": "t@example.invalid",
+    env = {**core.clean_git_env(), "GIT_AUTHOR_NAME": "t", "GIT_AUTHOR_EMAIL": "t@example.invalid",
            "GIT_COMMITTER_NAME": "t", "GIT_COMMITTER_EMAIL": "t@example.invalid"}
 
     def g(*a):
@@ -296,6 +298,22 @@ class RepoContextTest(unittest.TestCase):
         paths = review.changed_paths(repo)
         self.assertIn("harness/old.py", paths)
         self.assertIn("tools.py", paths)
+
+    def test_injected_git_dir_does_not_leak_into_target_repo(self):
+        # 模拟 pre-push 钩子环境：GIT_DIR 指向一个诱饵仓库，按 cwd 的操作不能碰到它
+        decoy = Path(tempfile.mkdtemp())
+        subprocess.run(["git", "init", "-q", "--bare", str(decoy)], check=True, capture_output=True,
+                       env=core.clean_git_env())
+        before = (decoy / "config").read_text(encoding="utf-8")
+        with mock.patch.dict(os.environ, {"GIT_DIR": str(decoy), "GIT_INDEX_FILE": str(decoy / "index")}):
+            repo = git_repo_with_branch({"harness/x.py": "y = 2\n"})
+            self.assertIn("harness/x.py", review.changed_paths(repo))
+            self.assertEqual(review.current_branch(repo), "task/T-004-x")
+        self.assertEqual((decoy / "config").read_text(encoding="utf-8"), before)
+        self.assertFalse((decoy / "index").exists())
+        refs = subprocess.run(["git", "--git-dir", str(decoy), "for-each-ref"], capture_output=True, text=True,
+                              env=core.clean_git_env()).stdout
+        self.assertEqual(refs.strip(), "")
 
     def test_branch_prefers_github_head_ref(self):
         with mock.patch.dict(os.environ, {"GITHUB_HEAD_REF": "task/T-005-x"}):
@@ -394,6 +412,13 @@ class WiringTest(unittest.TestCase):
         self.assertIn("path: pr", text)
         self.assertIn("python base/harness/bin/hx.py check pr --repo pr", text)
         self.assertEqual(text.count("persist-credentials: false"), 2)
+
+    def test_pre_push_clears_injected_git_location_before_tests(self):
+        text = self.read(".githooks/pre-push")
+        unset = next(l for l in text.splitlines() if l.startswith("unset "))
+        for k in core.GIT_LOCATION_ENV:
+            self.assertIn(k, unset.split(), k)
+        self.assertLess(text.index("unset GIT_DIR"), text.index("run harness-test"))
 
     def test_workflows_declare_least_permissions(self):
         for f in sorted((ROOT / ".github" / "workflows").glob("*.yml")):

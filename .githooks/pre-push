@@ -15,6 +15,10 @@ while read -r _local_ref _local_sha remote_ref _remote_sha; do
   esac
 done
 
+# git 给钩子注入的仓库定位变量（worktree 下是绝对路径）会被测试里的临时仓库继承，
+# 曾把 core.bare=true、user.name=Test 写进真实仓库配置。下面的命令都在仓库根运行，不需要它们。
+unset GIT_DIR GIT_WORK_TREE GIT_INDEX_FILE GIT_COMMON_DIR GIT_PREFIX GIT_OBJECT_DIRECTORY GIT_ALTERNATE_OBJECT_DIRECTORIES
+
 failed=""
 run() {
   name=$1; shift

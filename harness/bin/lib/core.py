@@ -65,11 +65,21 @@ def match_any(path: str, patterns) -> bool:
     return False
 
 
+# git 在钩子里会注入这些变量（worktree 下是绝对路径）；继承下去，-C/cwd 指定的仓库会被忽略
+GIT_LOCATION_ENV = ("GIT_DIR", "GIT_WORK_TREE", "GIT_INDEX_FILE", "GIT_COMMON_DIR", "GIT_PREFIX",
+                    "GIT_OBJECT_DIRECTORY", "GIT_ALTERNATE_OBJECT_DIRECTORIES")
+
+
+def clean_git_env(env: dict | None = None) -> dict:
+    return {k: v for k, v in (os.environ if env is None else env).items() if k not in GIT_LOCATION_ENV}
+
+
 def git(*args: str, cwd: Path | None = None) -> subprocess.CompletedProcess:
-    # cwd 供钩子使用：会话可能在 worktree 里开 PR，而钩子脚本取自主检出
+    # cwd 供钩子使用：会话可能在 worktree 里开 PR，而钩子脚本取自主检出；显式指定仓库时不能被注入的 GIT_DIR 带偏
     return subprocess.run(
         ["git", "-c", "core.quotepath=false", *args],
         cwd=cwd or ROOT, capture_output=True, text=True, encoding="utf-8", errors="replace",
+        env=clean_git_env() if cwd is not None else None,
     )
 
 

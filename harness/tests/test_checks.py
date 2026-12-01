@@ -3,6 +3,7 @@ from __future__ import annotations
 
 import contextlib
 import io
+import os
 import subprocess
 import sys
 import tempfile
@@ -18,6 +19,9 @@ from lib import checks, core  # noqa: E402
 
 POLICY = core.load_policy()
 SKIP = "sk" + "ip("  # 拼接，避免本文件自己触发“新增跳过测试”检查
+# 临时仓库的 git init 不能继承钩子注入的 GIT_DIR，否则会改写真实仓库的配置
+for _k in core.GIT_LOCATION_ENV:
+    os.environ.pop(_k, None)
 
 
 def read(rel: str) -> str:
