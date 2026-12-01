@@ -189,6 +189,29 @@ class AgentsTest(unittest.TestCase):
         self.assertIn("普通文档不进审查", reviewer)
         self.assertIn("契约级纯文档改动", reviewer)
 
+    def test_reviewer_drops_legacy_finish_tool_and_forbids_duplicate_json(self):
+        roles = core.read_json(ROOT / "harness" / "agents" / "roles.json")
+        self.assertNotIn("finish", roles["reviewer"]["agy"]["tools"])
+        self.assertNotIn("- finish", read(".agents/agents/reviewer.md"))
+        reviewer = read("harness/agents/reviewer.md")
+        self.assertNotIn("调用 `finish` 提交结构化结果", reviewer)
+        self.assertIn("send_message", reviewer)
+        self.assertIn("不要把 JSON 再贴一遍", reviewer)
+        self.assertIn("Cargo.lock", reviewer)
+        self.assertIn("rg", reviewer)
+
+    def test_planner_and_multi_agent_bound_batch_size_and_lockfiles(self):
+        multi_agent = read("docs/runbooks/multi-agent.md")
+        planner = read("harness/agents/planner.md")
+        self.assertIn("3 份 spec", multi_agent)
+        self.assertIn("1 个高风险域", multi_agent)
+        self.assertIn("Cargo.lock", multi_agent)
+        self.assertIn("3 份 spec", planner)
+        self.assertIn("1 个高风险域", planner)
+        agents_md = read("AGENTS.md")
+        self.assertIn("docs/...", agents_md)
+        self.assertIn("PowerShell", agents_md)
+
 
 class NativeGatesTest(unittest.TestCase):
     @staticmethod
@@ -210,6 +233,20 @@ class NativeGatesTest(unittest.TestCase):
                 top.append(s)
         return top
 
+    @staticmethod
+    def _if_block_body(script: str, header: str) -> str:
+        """提取指定 if 条件头对应的真分支（到 else 或 fi 之前）文本。"""
+        lines = [line.strip() for line in script.splitlines()]
+        for idx, s in enumerate(lines):
+            if s == header:
+                body: list[str] = []
+                for nxt in lines[idx + 1:]:
+                    if nxt in ("else", "fi") or nxt.startswith("elif "):
+                        break
+                    body.append(nxt)
+                return "\n".join(body)
+        return ""
+
     def test_pre_commit_runs_fast_gates_without_hx_verify(self):
         text = read(".githooks/pre-commit")
         for cmd in ("bun run lint", "bun run typecheck", "cargo fmt --all -- --check",
@@ -225,12 +262,18 @@ class NativeGatesTest(unittest.TestCase):
     def test_pre_push_runs_full_tests_and_clippy(self):
         text = read(".githooks/pre-push")
         for cmd in ("bun run test", "cargo clippy --workspace --all-targets -- -D warnings",
-                    "cargo test --workspace", "refs/heads/main",
-                    "ci_scope.py", "--mode branch", "tr -d '\\r'"):
+                    "cargo test --workspace", "unittest discover -s harness/tests",
+                    "refs/heads/main", "ci_scope.py", "--mode branch", "tr -d '\\r'",
+                    "harness=true)", "harness=false)"):
             self.assertIn(cmd, text)
         self.assertNotIn("verify", text)
+        # 三个域变量必须在顶层默认 true（ci_scope.py 失败时保守全量）
         top = "\n".join(self._top_level_lines(text))
-        self.assertIn("unittest discover -s harness/tests", top)
+        for default_var in ("scope_frontend=true", "scope_rust=true", "scope_harness=true"):
+            self.assertIn(default_var, top, f"缺少顶层保守默认值：{default_var}")
+        # harness 自测按 scope_harness 条件门控（与 CI 保持一致）
+        harness_block = self._if_block_body(text, 'if [ "$scope_harness" = "true" ]; then')
+        self.assertIn("unittest discover -s harness/tests", harness_block)
 
     def test_cargo_workspace_uses_crates_wildcard_for_parallel_worktrees(self):
         text = read("Cargo.toml")

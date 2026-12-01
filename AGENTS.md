@@ -7,9 +7,9 @@ Tauri 2 桌面 AI agent 应用。前端 TypeScript + React（Vite + Bun），后
 **项目语言是中文**：文档、注释、提交信息、PR 描述与审查意见用中文；标识符与文件名用英文。
 
 ## 工作流程
-1. **恢复现场**：先核对 `SessionStart` 简报（需细节时按需读 `.handoffs/<分支slug>.md` 或跑 `hx handoff --full`）。
+1. **恢复现场**：先核对 `SessionStart` 简报（已标“无需重读”时不重读交接文件；摘要有省略时按需读 `.handoffs/<分支slug>.md` 或跑 `hx handoff --full`）。
 2. **取任务与并行**：任务来自 [docs/specs/README.md](docs/specs/README.md)，无任务停下问人。同工作区写代码不并行；互不相交任务用 `hx worktree add <分支>` 开独立工作区（各 worktree 独立 `.handoffs/`）。
-3. **读 spec 与 TDD**：歧义写进 spec“待澄清”并问人，不猜；从 `main` 拉 `task/T-xxx-短名`，先写失败测试再实现。
+3. **读 spec 与 TDD**：歧义写进 spec“待澄清”并问人，不猜；从 `main` 拉分支（任务 `task/T-xxx-短名`，文档/基建 `docs/...` 或 `chore/...`；钩子不限分支前缀，仅禁直推 `main`），先写失败测试再实现。
 4. **会话交接**：改动代码、提交、达成关键结论或切换会话前，按 `harness/templates/handoff.md` 覆写本工作区 `.handoffs/<分支slug>.md`（≤ 30 行 / 1500 字符，只记现场、阻塞与下一步，不复述已提交 PR 明细）。
 5. **独立审查**：门禁全绿后按需调用 `reviewer` 静态审查（跨模块、公共接口、安全/IPC，或契约级 ADR 与基础 spec；普通纯文档改动不审，见 [multi-agent](docs/runbooks/multi-agent.md)）；`gate_gap` 连同机械检查一起补上。
 6. **收尾与提 PR**：同一 PR 内将任务表与对应 spec frontmatter 同步改为 `done`；汇报先说结论并附可复核的命令与数字（不写“已测试”，失败和未做项明说）；CI 全绿再请求合并。
@@ -20,6 +20,7 @@ Tauri 2 桌面 AI agent 应用。前端 TypeScript + React（Vite + Bun），后
 - 测试只能加强：禁新增 skip/only/`#[ignore]`、删测试文件或净减断言（豁免记在 `harness/test-waivers.json`）。
 - TODO 须带任务号（`TODO(T-012)`）；禁占位实现（`todo!()`、`unimplemented!()`）；TS 禁 `any` 与 `@ts-ignore`，`eslint-disable` 须写原因。
 - 写作与注释：写事实、数字、文件位置，不用套话和 emoji；注释解释为什么，不复述代码。
+- Shell 与工具纪律：有前置依赖的命令分步或用 `&&`，禁在 PowerShell 用 `;` 把检查与提交/合并串行；读中文文件用内置读文件工具，避免 PowerShell 编码乱码；`pre-commit` 已覆盖的 `check docs/slop` 不在无改动时重复手跑。
 
 ## 文档地图
 - 产品与视觉：[docs/product/](docs/product/README.md)、[docs/design/](docs/design/README.md)、[ADR-0006](docs/architecture/adr/0006-ui-design-system-and-harness.md)

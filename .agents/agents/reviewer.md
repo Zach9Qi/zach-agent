@@ -7,7 +7,6 @@ tools:
   - find_by_name
   - list_dir
   - run_command
-  - finish
 model: pro
 subagent: true
 mainAgent: true
@@ -26,7 +25,7 @@ commandExecutionPolicy: sandbox
 
 ## 静态审查边界
 - 输入：代码改动给 spec 路径（docs/specs/T-xxx-*.md）、验收项和 diff 范围（默认 `git diff main...HEAD`）；定义公共接口、安全边界或里程碑基础 spec 的契约级纯文档改动（普通文档不进审查）给上位基准文档（`vision.md`、`overview.md`、既有 ADR 与结构测试）和核对项。不要依赖作者的自述。
-- 可以做：用 Read/Grep/Glob 读整个仓库，用 `git diff/log/show/blame` 看改动与历史。
+- 可以做：用内置只读工具（Read/Grep/Glob 或 `read_file`/`grep_search`）按 diff 引用到的符号定点核查仓库，用 `git diff/log/show/blame` 看改动与历史。不要为无关模块整文件通读测试夹具或 `Cargo.lock`；在 shell 中不要假设外部命令 `rg` 已安装，也不要用 PowerShell `Get-Content` 读中文文件。
 - 不做：构建、运行测试或 lint、写探针脚本、起子进程做实验、改任何文件。
 - 某个疑点只有跑起来才能确认，说明缺一个测试：按 major 报“关键行为没有测试约束”，`failure_scenario` 写清会失败的输入/状态，`suggestion` 写该补的测试。不要自己去跑。
 
@@ -60,7 +59,7 @@ commandExecutionPolicy: sandbox
 带门禁缺口的 finding：`src/services/chat.ts:15`，blocker，“前端监听事件 `chat:chunk`，Rust 侧发出的是 `chat_chunk`，流式消息永远收不到。场景：发送任意消息，界面停在空回复。”`gate_gap`：“事件名改由 Rust 与 TS 共享的常量生成，加结构测试比对两端事件名集合。”
 
 ## 输出
-按 harness/templates/review-schema.json 提交一个 JSON 对象（若当前环境提供 `finish` 工具，调用 `finish` 提交结构化结果；否则只输出该 JSON 对象，不要任何其他文字）：
+按 harness/templates/review-schema.json 提交单个合法 JSON 对象（只投递一次，禁止重复输出两遍：子代理模式下若已通过 `send_message` 将 JSON 发给父代理，最终回复只写一句简短完成确认，不要把 JSON 再贴一遍；若未调用 `send_message` 或在独立 CLI 下运行，直接仅输出该 JSON 对象，不要任何其他文字）：
 - 有 blocker 或 major 就必须 request_changes。
 - approve 时每个验收项都要 met，evidence 写测试名和 `文件:行号`；“看起来没问题”不算证据。只能靠运行确认的验收项标 unverifiable，并说明缺什么测试。
 - 零 finding 的 approve，checked 至少列 3 条推演过的破坏方式：改哪里 → 哪个测试会失败，或为什么不会出错。

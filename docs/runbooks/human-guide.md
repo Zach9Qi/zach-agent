@@ -26,12 +26,12 @@ updated: 2026-12-01
 ## 改 harness 本身
 代理可以直接改 AGENTS.md、CLAUDE.md、harness/、.claude/、.agents/、.githooks/、.github/，本地不再自锁（见 ADR-0004）。代价是这些路径的改动要你在 PR 里亲自看：
 - 删弱门禁（pre-commit、pre-push、ci.yml 里少了命令）、放宽 policy.json 的规则、往 harness/test-waivers.json 加豁免，都要有 PR 描述里的理由。
-- harness 自测（`python -m unittest discover -s harness/tests`）在 pre-push 和 CI 里跑，`NativeGatesTest` 会在三处门禁缺少关键命令时失败。
+- harness 自测（`python -m unittest discover -s harness/tests`）按变更域在 pre-push 和 CI 里触发（改动 harness 时必跑），`NativeGatesTest` 会在三处门禁缺少关键命令或保守默认时失败。
 
 ## 启动工作与跨会话交接
 - 在仓库里打开 Claude Code 或 `agy`，`SessionStart` 钩子会按当前分支注入薄启动简报（现场锚点、未合并提交或最新基线、当前分支交接摘要与按需指针；子代理自动跳过）；随时可用 `python harness/bin/hx.py handoff [--full|--all]` 查看全文或同工作区其他分支摘要。
 - 交接文件按工作区（含各 worktree）与分支独立隔离在 `.handoffs/<分支slug>.md`（上限 30 行 / 1500 字符，不进 PR diff）；改动文件或新提交后 `Stop` 钩子会兜底刷新。主工作区旧分支删除后可运行 `python harness/bin/hx.py handoff --prune` 清理。
-- 多会话并行：有多个依赖已就绪且不改同一组文件的任务时，先由 planner 批量合入 spec 到 `main`，再用 `python harness/bin/hx.py worktree add <分支>` 为每个任务建独立目录（含独立 `.handoffs/`），各开一个会话并行开发；合并后运行 `python harness/bin/hx.py worktree remove <分支>` 一并清理目录与该 worktree 交接。
+- 多会话并行：有多个依赖已就绪且不改同一组源码文件的任务时，先由 planner 按域分批（单批 ≤ 3 份 spec 或 ≤ 1 个高风险域）合入 spec 到 `main`，再用 `python harness/bin/hx.py worktree add <分支>` 为每个任务建独立目录（含独立 `.handoffs/`），各开一个会话并行开发；合并后运行 `python harness/bin/hx.py worktree remove <分支>` 一并清理目录与该 worktree 交接。
 - 平时直接说“做任务表里的下一个任务”即可开工；纯聊天讨论完关键决定准备换会话时，可顺口说一句“写交接”。
 
 ## 什么时候要警惕

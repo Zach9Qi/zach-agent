@@ -12,7 +12,7 @@
   "reviewer": {
     "description": "独立审查员：门禁全绿后按需调用（跨模块/公共接口/安全/IPC 代码，或定义公共契约的 ADR 与基础 spec；普通文档不审），静态审查分支 diff 寻找可复现的正确性或契约缺陷并标出门禁缺口。不运行构建和测试，不改文件，按 schema 输出结构化审查结果。",
     "claude": {"tools": "Read, Grep, Glob, Bash", "model": "opus", "effort": "high"},
-    "agy": {"tools": ["view_file", "grep_search", "find_by_name", "list_dir", "run_command", "finish"], "model": "pro", "mainAgent": true}
+    "agy": {"tools": ["view_file", "grep_search", "find_by_name", "list_dir", "run_command"], "model": "pro", "mainAgent": true}
   },
   "evaluator": {
     "description": "验收测试员：真正运行应用或端到端测试，逐条核对验收项并留下证据（命令输出、截图路径）。UI 或跨前后端的功能完成后使用。",
