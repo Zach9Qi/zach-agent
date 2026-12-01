@@ -1,0 +1,406 @@
+//! 覆盖三大模型协议的协议无关中间表示（IR）与生命周期事件。
+
+use serde::{Deserialize, Serialize};
+use serde_json::Value;
+
+/// 上游模型协议类别，用于标记不透明推理载荷的来源并在跨协议切换时鉴权。
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum ProtocolKind {
+    AnthropicMessages,
+    OpenAiChatCompletions,
+    OpenAiResponses,
+}
+
+/// 会话消息角色。
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Role {
+    User,
+    Assistant,
+    Tool,
+}
+
+/// 推理强度档位（用于 OpenAI 系 `reasoning_effort` 等参数）。
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum ReasoningEffort {
+    Low,
+    Medium,
+    High,
+}
+
+/// 模型推理配置，同时兼容按档位（effort）与按预算（budget_tokens）的协议。
+#[derive(Debug, Clone, PartialEq, Eq, Default, Serialize, Deserialize)]
+pub struct ReasoningConfig {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub effort: Option<ReasoningEffort>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub budget_tokens: Option<u32>,
+}
+
+/// 图片数据来源。
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(tag = "type", rename_all = "snake_case")]
+pub enum ImageSource {
+    Base64 { media_type: String, data: String },
+    Url { url: String },
+}
+
+/// 工具执行结果的单个内容项（文本或图片）。
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(tag = "type", content = "value", rename_all = "snake_case")]
+pub enum ToolResultContent {
+    Text(String),
+    Image(ImageSource),
+}
+
+/// 单次工具调用返回的结构化输出。
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ToolOutput {
+    pub content: Vec<ToolResultContent>,
+    pub is_error: bool,
+}
+
+/// 带源协议标记的不透明推理载荷（如 Anthropic `signature`/`data`、Responses `encrypted_content`）。
+///
+/// 跨协议不可互用：仅当目标适配器协议与 `protocol` 一致时才允许出站回传。
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ReasoningOpaque {
+    pub protocol: ProtocolKind,
+    pub payload: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub item_id: Option<String>,
+}
+
+/// 消息内的多模态与推理内容块。
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(tag = "type", rename_all = "snake_case")]
+pub enum ContentBlock {
+    Text {
+        text: String,
+    },
+    Image {
+        source: ImageSource,
+    },
+    ToolUse {
+        id: String,
+        name: String,
+        input: Value,
+    },
+    ToolResult {
+        tool_use_id: String,
+        content: Vec<ToolResultContent>,
+        is_error: bool,
+    },
+    Thinking {
+        text: String,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        opaque: Option<ReasoningOpaque>,
+    },
+    RedactedThinking {
+        opaque: ReasoningOpaque,
+    },
+}
+
+/// 单条协议无关消息。
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Message {
+    pub role: Role,
+    pub content: Vec<ContentBlock>,
+}
+
+/// 暴露给模型的工具契约定义。
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ToolDefinition {
+    pub name: String,
+    pub description: String,
+    pub input_schema: Value,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub strict: Option<bool>,
+}
+
+/// 发送给 `ModelProvider` 的协议无关请求。
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct ModelRequest {
+    pub model: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub system: Option<String>,
+    pub messages: Vec<Message>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub tools: Vec<ToolDefinition>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub max_tokens: Option<u32>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub temperature: Option<f32>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub stop_sequences: Vec<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub reasoning: Option<ReasoningConfig>,
+}
+
+/// 模型生成结束原因，覆盖三大协议已知枚举并以 `Other` 承接未知扩展值。
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(tag = "kind", content = "value", rename_all = "snake_case")]
+pub enum StopReason {
+    EndTurn,
+    ToolUse,
+    MaxTokens,
+    StopSequence,
+    ContentFilter,
+    PauseTurn,
+    ContextWindowExceeded,
+    Other(String),
+}
+
+/// 归一化后的完整 Token 用量。
+///
+/// 统一口径：`input_tokens` 为总输入（含缓存读写），`output_tokens` 为总输出（含推理）。
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+pub struct TokenUsage {
+    pub input_tokens: u64,
+    pub output_tokens: u64,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub cache_read_tokens: Option<u64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub cache_creation_tokens: Option<u64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub reasoning_tokens: Option<u64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub total_tokens: Option<u64>,
+}
+
+/// 流式事件中携带的部分 Token 用量；未重发的字段必须保持 `None` 以防覆盖先前的有效计数。
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+pub struct PartialUsage {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub input_tokens: Option<u64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub output_tokens: Option<u64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub cache_read_tokens: Option<u64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub cache_creation_tokens: Option<u64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub reasoning_tokens: Option<u64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub total_tokens: Option<u64>,
+}
+
+/// 流式内容块的开启类型。
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(tag = "type", rename_all = "snake_case")]
+pub enum StreamBlockKind {
+    Text,
+    Thinking,
+    RedactedThinking { opaque: ReasoningOpaque },
+    ToolUse { id: String, name: String },
+}
+
+/// 流式内容块的增量分片。
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(tag = "type", content = "value", rename_all = "snake_case")]
+pub enum StreamBlockDelta {
+    Text(String),
+    Thinking(String),
+    ThinkingOpaque(ReasoningOpaque),
+    ToolInputJson(String),
+}
+
+/// 模型协议适配器向上层内核输出的统一流式事件。
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(tag = "type", rename_all = "snake_case")]
+pub enum ModelStreamEvent {
+    MessageStart {
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        response_id: Option<String>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        model: Option<String>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        usage: Option<PartialUsage>,
+    },
+    BlockStart {
+        index: u32,
+        kind: StreamBlockKind,
+    },
+    BlockDelta {
+        index: u32,
+        delta: StreamBlockDelta,
+    },
+    BlockStop {
+        index: u32,
+    },
+    MessageDelta {
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        stop_reason: Option<StopReason>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        usage: Option<PartialUsage>,
+    },
+    MessageStop,
+}
+
+/// 单个模型步骤收敛后的完整响应快照。
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ModelResponse {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub id: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub model: Option<String>,
+    pub content: Vec<ContentBlock>,
+    pub stop_reason: StopReason,
+    pub usage: TokenUsage,
+}
+
+/// 审批风险等级，按低到高有序排列以便多 Hook 汇聚取高。
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum RiskLevel {
+    Low,
+    Medium,
+    High,
+}
+
+/// 向人工或上层宿主发起的工具执行审批请求。
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ApprovalRequest {
+    pub session_id: String,
+    pub step_index: u32,
+    pub tool_use_id: String,
+    pub tool_name: String,
+    pub arguments: Value,
+    pub reason: String,
+    pub risk_level: RiskLevel,
+}
+
+/// 审批处理结果。
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(tag = "decision", rename_all = "snake_case")]
+pub enum ApprovalDecision {
+    Approve,
+    Deny { reason: String },
+}
+
+/// 单轮 ReAct 执行的终态分类。
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(tag = "status", rename_all = "snake_case")]
+pub enum RunOutcome {
+    Completed,
+    Cancelled,
+    MaxStepsExceeded,
+    Failed { error: String },
+}
+
+/// 单轮 ReAct 执行返回的结果摘要。
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct RunResult {
+    pub session_id: String,
+    pub outcome: RunOutcome,
+    pub messages: Vec<Message>,
+    pub steps_completed: u32,
+    pub usage: TokenUsage,
+}
+
+/// 内核在执行循环中向外广播的生命周期事件。
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(tag = "type", rename_all = "snake_case")]
+pub enum AgentEvent {
+    RunStarted {
+        session_id: String,
+    },
+    StepStarted {
+        session_id: String,
+        step_index: u32,
+    },
+    ModelStream {
+        session_id: String,
+        step_index: u32,
+        event: ModelStreamEvent,
+    },
+    ModelCompleted {
+        session_id: String,
+        step_index: u32,
+        response: ModelResponse,
+    },
+    ToolCallStarted {
+        session_id: String,
+        step_index: u32,
+        tool_use_id: String,
+        tool_name: String,
+        arguments: Value,
+    },
+    ApprovalRequested {
+        request: ApprovalRequest,
+    },
+    ApprovalResolved {
+        session_id: String,
+        step_index: u32,
+        tool_use_id: String,
+        approved: bool,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        reason: Option<String>,
+    },
+    ToolCallFinished {
+        session_id: String,
+        step_index: u32,
+        tool_use_id: String,
+        tool_name: String,
+        output: ToolOutput,
+    },
+    StepFinished {
+        session_id: String,
+        step_index: u32,
+    },
+    RunFinished {
+        session_id: String,
+        outcome: RunOutcome,
+        usage: TokenUsage,
+    },
+}
+
+/// 持久化会话元数据记录。
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct SessionRecord {
+    pub id: String,
+    pub title: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub model: Option<String>,
+    pub created_at_ms: i64,
+    pub updated_at_ms: i64,
+}
+
+/// 持久化消息记录（承载协议无关 IR）。
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct StoredMessage {
+    pub id: String,
+    pub session_id: String,
+    pub seq: u64,
+    pub message: Message,
+    pub created_at_ms: i64,
+}
+
+/// Trace 中单次工具调用的入参、出参与耗时记录。
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct TraceToolRecord {
+    pub tool_use_id: String,
+    pub tool_name: String,
+    pub arguments: Value,
+    pub output: ToolOutput,
+    pub duration_ms: u64,
+}
+
+/// 单步执行的观测 Trace 记录，服务步骤时间轴与成本统计。
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct TraceEntry {
+    pub id: String,
+    pub session_id: String,
+    pub step_index: u32,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub model: Option<String>,
+    pub duration_ms: u64,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub stop_reason: Option<StopReason>,
+    pub usage: TokenUsage,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub tool_calls: Vec<TraceToolRecord>,
+    pub created_at_ms: i64,
+}

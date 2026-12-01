@@ -1,7 +1,7 @@
-//! 微内核分层的结构测试：agent-core 不得直接或间接依赖桌面壳与 UI 层。
+//! 微内核分层的结构测试：agent-core 不得直接或间接依赖桌面壳、异步运行时、HTTP/TLS、数据库或钥匙串库。
 //!
-//! `manifest.rs` 只看本 crate 的 Cargo.toml，挡不住“经由另一个 crate 间接引入 tauri”
-//! 和“源码里写了 `use tauri::...`”这两种情况，这里补上。每条检查都先用故意违规的样例
+//! `manifest.rs` 只看本 crate 的 Cargo.toml，挡不住“经由另一个 crate 间接引入禁用依赖”
+//! 和“源码里写了 `use ...`”这两种情况，这里补上。每条检查都先用故意违规的样例
 //! 证明它拦得住，再对真实代码断言干净，免得检查本身写错时永远是绿的。
 
 use std::collections::{BTreeSet, HashMap};
@@ -12,13 +12,46 @@ use toml::Table;
 // 取自本 crate 的 Cargo.toml，改名后检查自动跟上，不会因为常量过期而查不到任何东西。
 const CORE: &str = env!("CARGO_PKG_NAME");
 
-/// 微内核不得出现在依赖闭包里的 crate：桌面壳本身、Tauri 全家与它的窗口/WebView 层。
+const EXACT_FORBIDDEN_CRATES: [&str; 20] = [
+    "zach-agent",
+    "wry",
+    "tao",
+    "async-std",
+    "smol",
+    "async-io",
+    "mio",
+    "reqwest",
+    "ureq",
+    "surf",
+    "isahc",
+    "awc",
+    "h2",
+    "rustls",
+    "native-tls",
+    "rusqlite",
+    "libsqlite3-sys",
+    "sled",
+    "rocksdb",
+    "keyring",
+];
+
+const PREFIX_FORBIDDEN_CRATES: [&str; 6] = ["tauri", "tokio", "hyper", "sqlx", "diesel", "sea-orm"];
+
+/// 微内核不得出现在依赖闭包里的 crate：桌面壳、异步运行时、HTTP/TLS、数据库与钥匙串。
 fn is_forbidden_crate(name: &str) -> bool {
-    name == "zach-agent" || name.starts_with("tauri") || name == "wry" || name == "tao"
+    let canonical = name.replace('_', "-");
+    if EXACT_FORBIDDEN_CRATES.contains(&canonical.as_str()) {
+        return true;
+    }
+    PREFIX_FORBIDDEN_CRATES.iter().any(|prefix| {
+        canonical
+            .strip_prefix(prefix)
+            .is_some_and(|rest| rest.is_empty() || rest.starts_with('-'))
+    })
 }
 
-const FIX_HINT: &str = "微内核不得依赖桌面壳：agent-core 只定义 Trait 与事件，\
-     需要 Tauri 能力时在 agent-core 里声明 Trait，由 src-tauri 实现并注入";
+const FIX_HINT: &str = "微内核不得依赖桌面壳、异步运行时、HTTP/TLS、数据库或钥匙串库：\
+     agent-core 只定义 IR、Trait 与事件，具体能力由外部插件 crate 或 src-tauri 实现并注入";
 
 fn workspace_root() -> PathBuf {
     Path::new(env!("CARGO_MANIFEST_DIR")).join("../..")
@@ -93,9 +126,42 @@ fn is_ident(c: char) -> bool {
     c.is_alphanumeric() || c == '_'
 }
 
-/// crate 名在代码里用下划线形式；tauri 生态的子 crate（tauri-runtime 等）写作 `tauri_xxx`。
+const EXACT_FORBIDDEN_ROOTS: [&str; 21] = [
+    "zach_agent_lib",
+    "zach_agent",
+    "wry",
+    "tao",
+    "async_std",
+    "smol",
+    "async_io",
+    "mio",
+    "reqwest",
+    "ureq",
+    "surf",
+    "isahc",
+    "awc",
+    "h2",
+    "rustls",
+    "native_tls",
+    "rusqlite",
+    "libsqlite3_sys",
+    "sled",
+    "rocksdb",
+    "keyring",
+];
+
+const PREFIX_FORBIDDEN_ROOTS: [&str; 6] = ["tauri", "tokio", "hyper", "sqlx", "diesel", "sea_orm"];
+
+/// crate 名在源码里把 `-` 映射为 `_`；族前缀匹配 `root` 本身或 `root_*`。
 fn is_forbidden_root(ident: &str) -> bool {
-    matches!(ident, "tauri" | "wry" | "tao" | "zach_agent_lib") || ident.starts_with("tauri_")
+    if EXACT_FORBIDDEN_ROOTS.contains(&ident) {
+        return true;
+    }
+    PREFIX_FORBIDDEN_ROOTS.iter().any(|prefix| {
+        ident
+            .strip_prefix(prefix)
+            .is_some_and(|rest| rest.is_empty() || rest.starts_with('_'))
+    })
 }
 
 /// 去掉行尾 `//` 注释，并把字符串字面量的内容替换为空格。
@@ -326,6 +392,123 @@ fn closure_check_rejects_missing_root() {
     // crate 改名而常量没跟上时，闭包为空会让检查假阴性通过，必须直接失败。
     let lock: Table = "[[package]]\nname = \"renamed-core\"\n".parse().unwrap();
     forbidden_in_closure(&lock, CORE);
+}
+
+#[test]
+fn closure_check_catches_runtime_http_db_and_keyring() {
+    let lock: Table = r#"
+        [[package]]
+        name = "agent-core"
+        dependencies = ["bridge-rt", "bridge-net", "bridge-db", "keyring"]
+
+        [[package]]
+        name = "bridge-rt"
+        dependencies = ["tokio 1.0.0", "tokio-util", "async-std", "smol", "async-io", "mio"]
+
+        [[package]]
+        name = "bridge-net"
+        dependencies = ["reqwest", "hyper", "hyper-rustls", "ureq", "surf", "isahc", "awc", "h2", "rustls", "native-tls"]
+
+        [[package]]
+        name = "bridge-db"
+        dependencies = ["rusqlite", "libsqlite3-sys", "sqlx-sqlite", "diesel-async", "sea-orm", "sled", "rocksdb"]
+    "#
+    .parse()
+    .unwrap();
+    let offending = forbidden_in_closure(&lock, CORE);
+    for expected in [
+        "agent-core -> bridge-rt -> tokio",
+        "agent-core -> bridge-rt -> tokio-util",
+        "agent-core -> bridge-rt -> async-std",
+        "agent-core -> bridge-rt -> smol",
+        "agent-core -> bridge-rt -> async-io",
+        "agent-core -> bridge-rt -> mio",
+        "agent-core -> bridge-net -> reqwest",
+        "agent-core -> bridge-net -> hyper",
+        "agent-core -> bridge-net -> hyper-rustls",
+        "agent-core -> bridge-net -> ureq",
+        "agent-core -> bridge-net -> surf",
+        "agent-core -> bridge-net -> isahc",
+        "agent-core -> bridge-net -> awc",
+        "agent-core -> bridge-net -> h2",
+        "agent-core -> bridge-net -> rustls",
+        "agent-core -> bridge-net -> native-tls",
+        "agent-core -> bridge-db -> rusqlite",
+        "agent-core -> bridge-db -> libsqlite3-sys",
+        "agent-core -> bridge-db -> sqlx-sqlite",
+        "agent-core -> bridge-db -> diesel-async",
+        "agent-core -> bridge-db -> sea-orm",
+        "agent-core -> bridge-db -> sled",
+        "agent-core -> bridge-db -> rocksdb",
+        "agent-core -> keyring",
+    ] {
+        assert!(
+            offending.iter().any(|chain| chain == expected),
+            "预期拦截 {expected}，实际命中：{offending:#?}"
+        );
+    }
+}
+
+#[test]
+fn closure_check_allows_similar_legit_names() {
+    let lock: Table = r#"
+        [[package]]
+        name = "agent-core"
+        dependencies = ["serde", "serde_json", "futures-core", "oauth2", "tokiox", "hyperbole", "sqlxtra", "mytauri", "taurix", "keyrings"]
+    "#
+    .parse()
+    .unwrap();
+    let offending = forbidden_in_closure(&lock, CORE);
+    assert!(
+        offending.is_empty(),
+        "合法相似依赖名不应被误判，实际命中：{offending:#?}"
+    );
+}
+
+#[test]
+fn source_check_catches_runtime_http_db_keyring_and_hyphenated_roots() {
+    let sample = "\
+use tokio::runtime::Runtime;
+use tokio_util::sync::CancellationToken;
+use async_std::task;
+use async_io::Timer;
+use smol::Executor;
+use mio::Poll;
+use reqwest::Client;
+use hyper::Body;
+use hyper_util::rt::TokioIo;
+use native_tls::TlsConnector;
+use rusqlite::Connection;
+use libsqlite3_sys::sqlite3;
+use sqlx::SqlitePool;
+use sqlx_core::pool::Pool;
+use diesel::prelude::*;
+use sea_orm::Database;
+use sea_orm_migration::MigratorTrait;
+use keyring::Entry;
+extern crate h2;
+let x = ::rustls::ClientConfig::builder();
+";
+    let lines: Vec<usize> = forbidden_uses(sample).into_iter().map(|(l, _)| l).collect();
+    let expected: Vec<usize> = (1..=20).collect();
+    assert_eq!(lines, expected);
+}
+
+#[test]
+fn source_check_allows_legit_similar_identifiers() {
+    let sample = "\
+use oauth2::Client;
+let h2_frame = 1;
+let tokio_like = tokiox::run();
+let sub = foo::tokio::bar();
+let msg = \"use async_std::task; use native_tls::TlsConnector; use sea_orm::Database;\";
+// use keyring::Entry;
+";
+    assert!(
+        forbidden_uses(sample).is_empty(),
+        "合法相似路径不应被误判，实际命中：{:?}",
+        forbidden_uses(sample)
+    );
 }
 
 #[test]

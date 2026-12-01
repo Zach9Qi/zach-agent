@@ -1,0 +1,68 @@
+//! 统一错误类型 `CoreError`。
+
+use std::fmt;
+
+/// 微内核与全部插件 SPI 共享的结构化错误类型。
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum CoreError {
+    /// 模型协议适配器或上游网关错误（HTTP 非 2xx、SSE error、流截断、畸形工具 JSON 等）。
+    Provider {
+        code: Option<String>,
+        message: String,
+        retryable: bool,
+        status_code: Option<u16>,
+    },
+    /// 工具执行期宿主级失败；可恢复的工具业务报错优先以 `ToolOutput { is_error: true }` 回喂模型。
+    Tool { tool_name: String, message: String },
+    /// 会话或 Trace 存储读写失败。
+    Storage { message: String },
+    /// 上下文组装或裁剪失败。
+    Context { message: String },
+    /// 系统钥匙串或凭据后端故障（未配置密钥本身返回 `Ok(None)`，不算错误）。
+    Credential { message: String },
+    /// 调用方入参不满足前置条件。
+    InvalidInput { message: String },
+    /// 安全策略或 Hook 明确拒绝执行。
+    PolicyDenied { reason: String },
+    /// 操作被 `CancelToken` 取消。
+    Cancelled,
+    /// 单轮执行超过最大允许步数。
+    MaxStepsExceeded { max_steps: u32 },
+    /// 不应发生的内部不变量破坏。
+    Internal { message: String },
+}
+
+impl fmt::Display for CoreError {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::Provider {
+                code,
+                message,
+                status_code,
+                ..
+            } => {
+                write!(f, "模型提供方错误")?;
+                if let Some(status) = status_code {
+                    write!(f, " (HTTP {status})")?;
+                }
+                if let Some(code) = code {
+                    write!(f, " [{code}]")?;
+                }
+                write!(f, ": {message}")
+            }
+            Self::Tool { tool_name, message } => {
+                write!(f, "工具 `{tool_name}` 执行失败: {message}")
+            }
+            Self::Storage { message } => write!(f, "存储操作失败: {message}"),
+            Self::Context { message } => write!(f, "上下文准备失败: {message}"),
+            Self::Credential { message } => write!(f, "凭据访问失败: {message}"),
+            Self::InvalidInput { message } => write!(f, "输入参数无效: {message}"),
+            Self::PolicyDenied { reason } => write!(f, "策略拒绝执行: {reason}"),
+            Self::Cancelled => write!(f, "操作已取消"),
+            Self::MaxStepsExceeded { max_steps } => write!(f, "超出最大执行步数 ({max_steps})"),
+            Self::Internal { message } => write!(f, "内核内部错误: {message}"),
+        }
+    }
+}
+
+impl std::error::Error for CoreError {}
