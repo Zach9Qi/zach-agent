@@ -178,39 +178,53 @@ def _lexer(text: str, punctuation: str = "") -> shlex.shlex:
     lex = shlex.shlex(text, posix=True, punctuation_chars=punctuation)
     lex.whitespace_split = True
     lex.escape = ""  # 关掉反斜杠转义：Windows 路径（C:\...\body.md）要原样保留
-    lex.commenters = ""  # 默认的 # 注释会连同换行一起吞掉，下一行的命令就并进了注释；注释改在 _strip_comment 里按词处理
+    lex.commenters = ""  # 默认的 # 注释会连同换行一起吞掉，下一行的命令就并进了注释；注释在分词前由 _strip_shell_comments 处理
     return lex
 
 
-def _strip_comment(toks: list[str]) -> list[str]:
-    """与 bash 一致：只有以 # 开头的词才开始注释，pr#16.md 这类词中的 # 不算。"""
-    for i, t in enumerate(toks):
-        if t.startswith("#"):
-            return toks[:i]
-    return toks
+def _strip_shell_comments(text: str) -> str:
+    """按 bash 规则在分词前去掉注释：引号外、词首的 # 到行尾（保留换行）。
+    引号里的 "#16 修复" 是参数，pr#16.md 词中的 # 也不算；注释里的撇号不参与引号配对。"""
+    out, quote, i = [], None, 0
+    while i < len(text):
+        c = text[i]
+        if quote:
+            if c == quote:
+                quote = None
+        elif c in "'\"":
+            quote = c
+        elif c == "#" and (i == 0 or text[i - 1] in " \t\n;|&("):
+            nl = text.find("\n", i)
+            if nl == -1:
+                break
+            i = nl
+            continue
+        out.append(c)
+        i += 1
+    return "".join(out)
 
 
 def _segments(command: str) -> list[list[str]]:
     """按引号外的 && || ; | & 与换行切成若干段，每段是分词结果；引号里的分隔符不切。"""
-    text = CONTINUATION.sub(" ", command)
+    text = _strip_shell_comments(CONTINUATION.sub(" ", command))
     try:
         lex = _lexer(text, ";&|\n")
         lex.whitespace = " \t\r"
         segs, cur = [], []
         for tok in lex:
             if tok and set(tok) <= set(";&|\n"):
-                segs.append(_strip_comment(cur))
+                segs.append(cur)
                 cur = []
             else:
                 cur.append(tok)
-        return segs + [_strip_comment(cur)]
+        return segs + [cur]
     except ValueError:  # 引号不配对（如未加引号的 heredoc 正文）：退回按字符切段
         out = []
         for seg in SEGMENT_SPLIT.split(text):
             try:
-                out.append(_strip_comment(list(_lexer(seg))))
+                out.append(list(_lexer(seg)))
             except ValueError:
-                out.append(_strip_comment(seg.split()))
+                out.append(seg.split())
         return out
 
 

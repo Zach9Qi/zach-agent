@@ -204,6 +204,12 @@ class PrCommandGateTest(unittest.TestCase):
         d = Path(tempfile.mkdtemp())
         (d / "pr#16.md").write_text(body(), encoding="utf-8")
         self.assertEqual(self.gate(f"gh pr create -t t --body-file {d / 'pr#16.md'}  # 开 PR")[0], "allow")
+        # 引号里以 # 开头的是参数，不是注释
+        self.assertEqual(self.gate(f'gh pr create --title "#16 修复" --body-file {d / "pr#16.md"}')[0], "allow")
+        self.assertEqual(self.gate('gh pr edit 9 --title "#16" --body x')[0], "deny")
+        # 注释里的撇号不参与引号配对，注释到行尾为止
+        self.assertEqual(self.gate("git push  # don't push twice\ngh pr create --title t --body x  # it's ok")[0], "deny")
+        self.assertEqual(self.gate("git push  # 注意; gh pr create --body x")[0], "allow")
 
     def test_separators_inside_quotes_do_not_split(self):
         _, p = self.write_body(body())
