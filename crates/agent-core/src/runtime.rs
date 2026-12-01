@@ -548,11 +548,29 @@ impl AgentRuntime {
             let tool_uses = extract_tool_uses(&response.content);
 
             if response.stop_reason != StopReason::ToolUse || tool_uses.is_empty() {
-                let batch = make_stored_batch(
-                    &session_id,
-                    &mut next_seq,
-                    std::slice::from_ref(&assistant_message),
-                );
+                // 若非 ToolUse 停止原因（如 MaxTokens / PauseTurn）仍包含已闭合的 ToolUse 块，
+                // 必须同步补齐配对的错误 ToolResult 一起原子落盘，避免后续轮次因孤立 ToolUse 触发 400。
+                let step_messages = if tool_uses.is_empty() {
+                    vec![assistant_message]
+                } else {
+                    let unmatched_results: Vec<ContentBlock> = tool_uses
+                        .iter()
+                        .map(|tool_use| ContentBlock::ToolResult {
+                            tool_use_id: tool_use.id.clone(),
+                            content: vec![ToolResultContent::Text(format!(
+                                "工具调用因模型停止原因 {:?} 未执行",
+                                response.stop_reason
+                            ))],
+                            is_error: true,
+                        })
+                        .collect();
+                    let tool_message = Message {
+                        role: Role::Tool,
+                        content: unmatched_results,
+                    };
+                    vec![assistant_message, tool_message]
+                };
+                let batch = make_stored_batch(&session_id, &mut next_seq, &step_messages);
                 match self.storage.append_messages(&session_id, &batch).await {
                     Ok(()) => {}
                     Err(CoreError::Cancelled) => {
@@ -577,8 +595,8 @@ impl AgentRuntime {
                         .await;
                     }
                 }
-                history.push(assistant_message.clone());
-                turn_messages.push(assistant_message);
+                history.extend(step_messages.iter().cloned());
+                turn_messages.extend(step_messages);
                 steps_completed = steps_completed.saturating_add(1);
 
                 emit_event(
@@ -729,21 +747,20 @@ impl AgentRuntime {
                                 reason,
                                 risk_level,
                             };
+                            // 先向审批处理器注册等待 Future，再广播 ApprovalRequested，
+                            // 确保监听该事件后同步或跨线程立即调用 resolve() 时槽位已就绪。
+                            let approval_fut =
+                                handler.request_approval(approval_req.clone(), cancel.clone());
                             emit_event(
                                 &self.hooks,
                                 &mut event_sink,
                                 AgentEvent::ApprovalRequested {
-                                    request: approval_req.clone(),
+                                    request: approval_req,
                                 },
                             )
                             .await;
 
-                            match race_cancel(
-                                &cancel,
-                                handler.request_approval(approval_req, cancel.clone()),
-                            )
-                            .await
-                            {
+                            match race_cancel(&cancel, approval_fut).await {
                                 Ok(ApprovalDecision::Approve) => {
                                     emit_event(
                                         &self.hooks,
@@ -944,23 +961,27 @@ impl AgentRuntime {
                 };
                 let step_pair = [assistant_message.clone(), tool_message.clone()];
                 let batch = make_stored_batch(&session_id, &mut next_seq, &step_pair);
-                // 取消已生效，此处必须直接完成配对原子落盘，绝不能再套 race_cancel。
-                if let Err(err) = self.storage.append_messages(&session_id, &batch).await
-                    && err != CoreError::Cancelled
-                {
-                    return finish_failed(
-                        &self.hooks,
-                        &mut event_sink,
-                        &session_id,
-                        total_usage,
-                        err,
-                    )
-                    .await;
+                // 取消已生效，此处必须直接完成配对原子落盘，绝不能再套 race_cancel；
+                // 若存储自身返回 Cancelled，则直接终止且不把未落盘消息混入 turn_messages。
+                match self.storage.append_messages(&session_id, &batch).await {
+                    Ok(()) => {
+                        history.push(assistant_message.clone());
+                        history.push(tool_message.clone());
+                        turn_messages.push(assistant_message);
+                        turn_messages.push(tool_message);
+                    }
+                    Err(CoreError::Cancelled) => {}
+                    Err(err) => {
+                        return finish_failed(
+                            &self.hooks,
+                            &mut event_sink,
+                            &session_id,
+                            total_usage,
+                            err,
+                        )
+                        .await;
+                    }
                 }
-                history.push(assistant_message.clone());
-                history.push(tool_message.clone());
-                turn_messages.push(assistant_message);
-                turn_messages.push(tool_message);
                 return finish_cancelled(
                     &self.hooks,
                     &mut event_sink,

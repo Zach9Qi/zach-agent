@@ -58,4 +58,4 @@ T-008～T-010 已写 spec，其余任务等 T-008 的 SPI 合并后再拆 spec�
 ## 进展
 - 2026-12-01：计划建立，[ADR-0007](../../architecture/adr/0007-protocol-agnostic-ir-and-plugin-spi.md) 与 T-008～T-010 spec（[T-008](../../specs/T-008-ir-and-spi.md)、[T-009](../../specs/T-009-react-loop.md)、[T-010](../../specs/T-010-provider-anthropic.md)）已落盘，待确认后开工。完成后移到 docs/exec-plans/completed/，并把 status 改成 done。
 - 2026-12-01：T-008 完成，已在 `crates/agent-core/` 落地协议无关 IR、六类 SPI trait 与 `ApprovalHandler`、`SecretString`、`CancelToken`、`CoreError` 及依赖边界机械守卫，[ADR-0007](../../architecture/adr/0007-protocol-agnostic-ir-and-plugin-spi.md) 转为 `accepted`。
-- 2026-12-01：T-009 完成，已在 `crates/agent-core/` 实现 `ResponseAccumulator`、`ApprovalBroker` 与 `AgentRuntime` 可中断 ReAct 循环及 12 组集成测试，未新增任何运行时依赖。
+- 2026-12-01：T-009 完成，已在 `crates/agent-core/` 实现 `ResponseAccumulator`、`ApprovalBroker` 与 `AgentRuntime` 可中断 ReAct 循环及 15 组集成测试，未新增任何运行时依赖。

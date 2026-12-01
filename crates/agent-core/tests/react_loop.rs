@@ -367,6 +367,7 @@ struct RecordingStorage {
     append_batches: Mutex<Vec<Vec<StoredMessage>>>,
     fail_load: AtomicBool,
     fail_append_on_call: Mutex<Option<usize>>,
+    cancel_append_on_call: Mutex<Option<usize>>,
     append_call_count: AtomicUsize,
 }
 
@@ -444,6 +445,13 @@ impl Storage for RecordingStorage {
                 return Err(CoreError::Storage {
                     message: "disk full".into(),
                 });
+            }
+            let cancel_at = *self
+                .cancel_append_on_call
+                .lock()
+                .expect("storage cancel_append lock");
+            if cancel_at == Some(call_index) {
+                return Err(CoreError::Cancelled);
             }
             self.append_batches
                 .lock()
@@ -1123,6 +1131,88 @@ fn accumulator_handles_empty_tool_json_malformed_json_and_truncated_streams() {
             ..
         }
     ));
+
+    // 6. 未开启块的增量/闭合、已闭合后的增量与重复闭合均返回 retryable: false
+    let mut frame_acc = ResponseAccumulator::new();
+    assert!(matches!(
+        frame_acc.push(&ModelStreamEvent::BlockDelta {
+            index: 9,
+            delta: StreamBlockDelta::Text("orphan".into()),
+        }),
+        Err(CoreError::Provider {
+            retryable: false,
+            ..
+        })
+    ));
+    assert!(matches!(
+        frame_acc.push(&ModelStreamEvent::BlockStop { index: 9 }),
+        Err(CoreError::Provider {
+            retryable: false,
+            ..
+        })
+    ));
+    frame_acc
+        .push(&ModelStreamEvent::BlockStart {
+            index: 0,
+            kind: StreamBlockKind::Text,
+        })
+        .unwrap();
+    frame_acc
+        .push(&ModelStreamEvent::BlockStop { index: 0 })
+        .unwrap();
+    assert!(matches!(
+        frame_acc.push(&ModelStreamEvent::BlockDelta {
+            index: 0,
+            delta: StreamBlockDelta::Text("late".into()),
+        }),
+        Err(CoreError::Provider {
+            retryable: false,
+            ..
+        })
+    ));
+    assert!(matches!(
+        frame_acc.push(&ModelStreamEvent::BlockStop { index: 0 }),
+        Err(CoreError::Provider {
+            retryable: false,
+            ..
+        })
+    ));
+
+    // 7. 省略 MessageDelta 时缺省 stop_reason 推导：含 ToolUse 块推为 ToolUse，否则 EndTurn
+    let mut default_text_acc = ResponseAccumulator::new();
+    for ev in [
+        ModelStreamEvent::BlockStart {
+            index: 0,
+            kind: StreamBlockKind::Text,
+        },
+        ModelStreamEvent::BlockStop { index: 0 },
+        ModelStreamEvent::MessageStop,
+    ] {
+        default_text_acc.push(&ev).unwrap();
+    }
+    assert_eq!(
+        default_text_acc.finish().unwrap().stop_reason,
+        StopReason::EndTurn
+    );
+
+    let mut default_tool_acc = ResponseAccumulator::new();
+    for ev in [
+        ModelStreamEvent::BlockStart {
+            index: 0,
+            kind: StreamBlockKind::ToolUse {
+                id: "call_def".into(),
+                name: "ping".into(),
+            },
+        },
+        ModelStreamEvent::BlockStop { index: 0 },
+        ModelStreamEvent::MessageStop,
+    ] {
+        default_tool_acc.push(&ev).unwrap();
+    }
+    assert_eq!(
+        default_tool_acc.finish().unwrap().stop_reason,
+        StopReason::ToolUse
+    );
 }
 
 #[test]
@@ -1590,10 +1680,8 @@ fn cancels_during_approval_wait_and_pairs_all_tool_uses_in_storage() {
             while !*started {
                 started = cv.wait(started).expect("notify wait");
             }
-            let deadline = Instant::now() + Duration::from_secs(2);
-            while !broker_check.is_pending("tu_mt") && Instant::now() < deadline {
-                thread::yield_now();
-            }
+            // 槽位已在广播 ApprovalRequested 前同步注册，无需自旋等待 is_pending。
+            assert!(broker_check.is_pending("tu_mt"));
             cancel_handle.cancel();
         });
 
@@ -2248,6 +2336,26 @@ fn stops_at_max_steps_and_propagates_context_storage_provider_and_tool_errors() 
         ),
         Err(CoreError::InvalidInput { .. })
     ));
+    assert!(matches!(
+        block_on_with_timeout(
+            invalid_runtime.run_turn(
+                TurnRequest::new("   ", "m", vec![user_text("x")]),
+                CancelSource::new().token(),
+            ),
+            Duration::from_secs(2),
+        ),
+        Err(CoreError::InvalidInput { .. })
+    ));
+    assert!(matches!(
+        block_on_with_timeout(
+            invalid_runtime.run_turn(
+                TurnRequest::new("s", "", vec![user_text("x")]),
+                CancelSource::new().token(),
+            ),
+            Duration::from_secs(2),
+        ),
+        Err(CoreError::InvalidInput { .. })
+    ));
 
     let pre_cancel = CancelSource::new();
     pre_cancel.cancel();
@@ -2313,4 +2421,435 @@ fn multi_turn_session_loads_prior_history_from_storage_with_monotonic_seq() {
         stored.iter().map(|m| m.message.role).collect::<Vec<_>>(),
         vec![Role::User, Role::Assistant, Role::User, Role::Assistant]
     );
+}
+
+#[test]
+fn approval_broker_accepts_sync_and_cross_thread_resolve_immediately_on_event() {
+    // 1. 收到 ApprovalRequested 时在 event_sink 内同步 resolve，不得丢裁决或卡死
+    let provider = ScriptedProvider::from_event_batches(vec![
+        tool_use_stream(&[("tu_sync", "run_cmd", "{}")], PartialUsage::default()),
+        text_only_stream("同步批准完成", PartialUsage::default(), StopReason::EndTurn),
+    ]);
+    let tool = MockTool::succeeding("run_cmd", "sync_ok", None);
+    let broker = ApprovalBroker::new();
+    let policy = PolicyHook::for_all(ToolHookDecision::RequireApproval {
+        reason: "同步回调批准测试".into(),
+        risk_level: RiskLevel::Low,
+    });
+    let runtime = AgentRuntime::new(provider)
+        .with_tools(vec![Arc::clone(&tool) as Arc<dyn Tool>])
+        .with_hooks(vec![policy as Arc<dyn Hook>])
+        .with_approval_handler(Arc::new(broker.clone()) as Arc<dyn ApprovalHandler>);
+
+    let broker_in_sink = broker.clone();
+    let resolved_in_sink = Arc::new(AtomicBool::new(false));
+    let resolved_flag = Arc::clone(&resolved_in_sink);
+
+    let res = block_on_with_timeout(
+        runtime.run_turn_with_sink(
+            TurnRequest::new("sess_sync_approve", "mock-model", vec![user_text("go")]),
+            CancelSource::new().token(),
+            move |ev| {
+                if let AgentEvent::ApprovalRequested { request } = ev {
+                    let ok =
+                        broker_in_sink.resolve(&request.tool_use_id, ApprovalDecision::Approve);
+                    resolved_flag.store(ok, Ordering::SeqCst);
+                }
+            },
+        ),
+        Duration::from_secs(2),
+    )
+    .unwrap();
+
+    assert_eq!(res.outcome, RunOutcome::Completed);
+    assert!(resolved_in_sink.load(Ordering::SeqCst));
+    assert_eq!(tool.calls(), 1);
+    assert!(broker.pending_requests().is_empty());
+
+    // 2. 跨线程收到 ApprovalRequested 后不自旋 is_pending 直接 resolve，连续多轮稳定通过
+    for round in 0..20 {
+        let tool_id = format!("tu_mt_approve_{round}");
+        let mt_provider = ScriptedProvider::from_event_batches(vec![
+            tool_use_stream(&[(&tool_id, "run_cmd", "{}")], PartialUsage::default()),
+            text_only_stream(
+                "跨线程批准完成",
+                PartialUsage::default(),
+                StopReason::EndTurn,
+            ),
+        ]);
+        let mt_tool = MockTool::succeeding("run_cmd", "mt_ok", None);
+        let mt_broker = ApprovalBroker::new();
+        let mt_policy = PolicyHook::for_all(ToolHookDecision::RequireApproval {
+            reason: "跨线程立即批准测试".into(),
+            risk_level: RiskLevel::Medium,
+        });
+        let signal = Arc::new((Mutex::new(Option::<String>::None), Condvar::new()));
+
+        struct SignalOnApprovalHook(Arc<(Mutex<Option<String>>, Condvar)>);
+        impl Hook for SignalOnApprovalHook {
+            fn on_event<'a>(&'a self, event: &'a AgentEvent) -> BoxFuture<'a, ()> {
+                if let AgentEvent::ApprovalRequested { request } = event {
+                    let (lock, cv) = &*self.0;
+                    *lock.lock().expect("signal lock") = Some(request.tool_use_id.clone());
+                    cv.notify_all();
+                }
+                Box::pin(std::future::ready(()))
+            }
+        }
+
+        let mt_runtime = AgentRuntime::new(mt_provider)
+            .with_tools(vec![Arc::clone(&mt_tool) as Arc<dyn Tool>])
+            .with_hooks(vec![
+                mt_policy as Arc<dyn Hook>,
+                Arc::new(SignalOnApprovalHook(Arc::clone(&signal))) as Arc<dyn Hook>,
+            ])
+            .with_approval_handler(Arc::new(mt_broker.clone()) as Arc<dyn ApprovalHandler>);
+
+        thread::scope(|scope| {
+            let sig = Arc::clone(&signal);
+            let broker_bg = mt_broker.clone();
+            scope.spawn(move || {
+                let (lock, cv) = &*sig;
+                let mut guard = lock.lock().expect("signal lock");
+                let id = loop {
+                    if let Some(id) = guard.take() {
+                        break id;
+                    }
+                    guard = cv.wait(guard).expect("signal wait");
+                };
+                assert!(
+                    broker_bg.resolve(&id, ApprovalDecision::Approve),
+                    "收到 ApprovalRequested 后跨线程直接 resolve 不应失败"
+                );
+            });
+
+            let mt_res = block_on_with_timeout(
+                mt_runtime.run_turn(
+                    TurnRequest::new(
+                        format!("sess_mt_ok_{round}"),
+                        "mock-model",
+                        vec![user_text("go")],
+                    ),
+                    CancelSource::new().token(),
+                ),
+                Duration::from_secs(2),
+            )
+            .unwrap();
+            assert_eq!(mt_res.outcome, RunOutcome::Completed);
+            assert_eq!(mt_tool.calls(), 1);
+            assert!(mt_broker.pending_requests().is_empty());
+        });
+    }
+}
+
+#[test]
+fn non_tool_use_stop_reason_with_tool_blocks_pairs_results_atomically_for_next_turn() {
+    // 模拟上游返回闭合 ToolUse 块但 stop_reason 为 MaxTokens（而非 ToolUse）
+    let turn1_stream = vec![
+        Ok(ModelStreamEvent::MessageStart {
+            response_id: Some("msg_max".into()),
+            model: Some("mock-model".into()),
+            usage: None,
+        }),
+        Ok(ModelStreamEvent::BlockStart {
+            index: 0,
+            kind: StreamBlockKind::ToolUse {
+                id: "tu_unexecuted".into(),
+                name: "echo".into(),
+            },
+        }),
+        Ok(ModelStreamEvent::BlockDelta {
+            index: 0,
+            delta: StreamBlockDelta::ToolInputJson(r#"{"k":"v"}"#.into()),
+        }),
+        Ok(ModelStreamEvent::BlockStop { index: 0 }),
+        Ok(ModelStreamEvent::MessageDelta {
+            stop_reason: Some(StopReason::MaxTokens),
+            usage: None,
+        }),
+        Ok(ModelStreamEvent::MessageStop),
+    ];
+    let turn2_stream = text_only_stream("已继续对话", PartialUsage::default(), StopReason::EndTurn);
+
+    let provider = ScriptedProvider::from_event_batches(vec![turn1_stream, turn2_stream]);
+    let tool = MockTool::succeeding("echo", "should_not_run", None);
+    let storage = RecordingStorage::new();
+    let runtime = AgentRuntime::new(Arc::clone(&provider) as Arc<dyn ModelProvider>)
+        .with_tools(vec![Arc::clone(&tool) as Arc<dyn Tool>])
+        .with_storage(Arc::clone(&storage) as Arc<dyn Storage>);
+
+    let res1 = block_on_with_timeout(
+        runtime.run_turn(
+            TurnRequest::new("sess_non_tu", "mock-model", vec![user_text("first")]),
+            CancelSource::new().token(),
+        ),
+        Duration::from_secs(2),
+    )
+    .unwrap();
+
+    assert_eq!(res1.outcome, RunOutcome::Completed);
+    assert_eq!(res1.steps_completed, 1);
+    assert_eq!(tool.calls(), 0, "stop_reason != ToolUse 时不得执行工具");
+    assert_eq!(res1.messages.len(), 2);
+    assert_eq!(res1.messages[0].role, Role::Assistant);
+    assert_eq!(res1.messages[1].role, Role::Tool);
+    assert!(matches!(
+        &res1.messages[1].content[0],
+        ContentBlock::ToolResult {
+            tool_use_id,
+            is_error: true,
+            ..
+        } if tool_use_id == "tu_unexecuted"
+    ));
+
+    // 验证步末原子写入 2 条配对消息，绝不留下孤立 ToolUse
+    let batches = storage.append_batches();
+    assert_eq!(batches.len(), 2);
+    assert_eq!(batches[1].len(), 2);
+    assert_eq!(batches[1][0].message.role, Role::Assistant);
+    assert_eq!(batches[1][1].message.role, Role::Tool);
+
+    // 同一会话发起第二轮，确认历史严格满足 Assistant(ToolUse) 后紧跟 Tool(ToolResult)
+    let res2 = block_on_with_timeout(
+        runtime.run_turn(
+            TurnRequest::new("sess_non_tu", "mock-model", vec![user_text("continue")]),
+            CancelSource::new().token(),
+        ),
+        Duration::from_secs(2),
+    )
+    .unwrap();
+    assert_eq!(res2.outcome, RunOutcome::Completed);
+
+    let reqs = provider.recorded_requests();
+    assert_eq!(reqs.len(), 2);
+    assert_eq!(
+        reqs[1].messages.iter().map(|m| m.role).collect::<Vec<_>>(),
+        vec![Role::User, Role::Assistant, Role::Tool, Role::User]
+    );
+}
+
+#[test]
+fn propagates_hook_approval_errors_and_handles_storage_cancel_without_ghost_messages() {
+    // 1. before_tool 返回 Err -> 保留前序配对并上报失败
+    struct FailingBeforeToolHook {
+        fail_tool: String,
+    }
+    impl Hook for FailingBeforeToolHook {
+        fn before_tool<'a>(
+            &'a self,
+            call: &'a ToolCallContext,
+        ) -> BoxFuture<'a, Result<ToolHookDecision, CoreError>> {
+            if call.tool_name == self.fail_tool {
+                Box::pin(std::future::ready(Err(CoreError::Internal {
+                    message: "before_tool boom".into(),
+                })))
+            } else {
+                Box::pin(std::future::ready(Ok(ToolHookDecision::Allow)))
+            }
+        }
+    }
+
+    let bt_storage = RecordingStorage::new();
+    let bt_collector = EventCollectorHook::new();
+    let bt_runtime =
+        AgentRuntime::new(ScriptedProvider::from_event_batches(vec![tool_use_stream(
+            &[("tu_1", "ok_tool", "{}"), ("tu_2", "bad_hook_tool", "{}")],
+            PartialUsage::default(),
+        )]))
+        .with_tools(vec![
+            MockTool::succeeding("ok_tool", "done_1", None) as Arc<dyn Tool>,
+            MockTool::succeeding("bad_hook_tool", "never", None) as Arc<dyn Tool>,
+        ])
+        .with_storage(Arc::clone(&bt_storage) as Arc<dyn Storage>)
+        .with_hooks(vec![
+            Arc::clone(&bt_collector) as Arc<dyn Hook>,
+            Arc::new(FailingBeforeToolHook {
+                fail_tool: "bad_hook_tool".into(),
+            }) as Arc<dyn Hook>,
+        ]);
+    let bt_err = block_on_with_timeout(
+        bt_runtime.run_turn(
+            TurnRequest::new("sess_bt_err", "mock-model", vec![user_text("x")]),
+            CancelSource::new().token(),
+        ),
+        Duration::from_secs(2),
+    )
+    .unwrap_err();
+    assert!(matches!(bt_err, CoreError::Internal { .. }));
+    assert_eq!(
+        event_kind_label(bt_collector.events().last().unwrap()),
+        "RunFinished(Failed)"
+    );
+    assert_eq!(bt_storage.all_messages("sess_bt_err").len(), 3);
+
+    // 2. ApprovalHandler 返回非取消 Err -> RunFinished(Failed) 并向上透传
+    struct FailingApprovalHandler;
+    impl ApprovalHandler for FailingApprovalHandler {
+        fn request_approval(
+            &self,
+            _req: agent_core::ApprovalRequest,
+            _cancel: CancelToken,
+        ) -> BoxFuture<'_, Result<ApprovalDecision, CoreError>> {
+            Box::pin(std::future::ready(Err(CoreError::Internal {
+                message: "approval channel broken".into(),
+            })))
+        }
+    }
+
+    let ap_collector = EventCollectorHook::new();
+    let ap_runtime =
+        AgentRuntime::new(ScriptedProvider::from_event_batches(vec![tool_use_stream(
+            &[("tu_ap", "need_ap", "{}")],
+            PartialUsage::default(),
+        )]))
+        .with_tools(vec![
+            MockTool::succeeding("need_ap", "never", None) as Arc<dyn Tool>
+        ])
+        .with_hooks(vec![
+            Arc::clone(&ap_collector) as Arc<dyn Hook>,
+            PolicyHook::for_all(ToolHookDecision::RequireApproval {
+                reason: "需要审批".into(),
+                risk_level: RiskLevel::Medium,
+            }) as Arc<dyn Hook>,
+        ])
+        .with_approval_handler(Arc::new(FailingApprovalHandler) as Arc<dyn ApprovalHandler>);
+    let ap_err = block_on_with_timeout(
+        ap_runtime.run_turn(
+            TurnRequest::new("sess_ap_err", "mock-model", vec![user_text("x")]),
+            CancelSource::new().token(),
+        ),
+        Duration::from_secs(2),
+    )
+    .unwrap_err();
+    assert!(matches!(ap_err, CoreError::Internal { .. }));
+    assert_eq!(
+        event_kind_label(ap_collector.events().last().unwrap()),
+        "RunFinished(Failed)"
+    );
+
+    // 3. after_tool 返回 Err 与 Cancelled 均保留已执行工具的真实输出
+    struct AfterToolOutcomeHook {
+        err: CoreError,
+    }
+    impl Hook for AfterToolOutcomeHook {
+        fn after_tool<'a>(
+            &'a self,
+            _call: &'a ToolCallContext,
+            _output: &'a mut ToolOutput,
+        ) -> BoxFuture<'a, Result<(), CoreError>> {
+            Box::pin(std::future::ready(Err(self.err.clone())))
+        }
+    }
+
+    let at_err_storage = RecordingStorage::new();
+    let at_err_runtime =
+        AgentRuntime::new(ScriptedProvider::from_event_batches(vec![tool_use_stream(
+            &[("tu_at", "ok_tool", "{}")],
+            PartialUsage::default(),
+        )]))
+        .with_tools(vec![
+            MockTool::succeeding("ok_tool", "real_side_effect", None) as Arc<dyn Tool>,
+        ])
+        .with_storage(Arc::clone(&at_err_storage) as Arc<dyn Storage>)
+        .with_hooks(vec![Arc::new(AfterToolOutcomeHook {
+            err: CoreError::Internal {
+                message: "after_tool crash".into(),
+            },
+        }) as Arc<dyn Hook>]);
+    let at_err = block_on_with_timeout(
+        at_err_runtime.run_turn(
+            TurnRequest::new("sess_at_err", "mock-model", vec![user_text("x")]),
+            CancelSource::new().token(),
+        ),
+        Duration::from_secs(2),
+    )
+    .unwrap_err();
+    assert!(matches!(at_err, CoreError::Internal { .. }));
+    let stored_at_err = at_err_storage.all_messages("sess_at_err");
+    assert_eq!(stored_at_err.len(), 3);
+    assert_eq!(
+        stored_at_err[2].message.content[0],
+        ContentBlock::ToolResult {
+            tool_use_id: "tu_at".into(),
+            content: vec![ToolResultContent::Text("real_side_effect".into())],
+            is_error: false,
+        }
+    );
+
+    let at_cancel_storage = RecordingStorage::new();
+    let at_cancel_runtime =
+        AgentRuntime::new(ScriptedProvider::from_event_batches(vec![tool_use_stream(
+            &[("tu_at1", "ok_tool", "{}"), ("tu_at2", "ok_tool", "{}")],
+            PartialUsage::default(),
+        )]))
+        .with_tools(vec![
+            MockTool::succeeding("ok_tool", "kept_result", None) as Arc<dyn Tool>
+        ])
+        .with_storage(Arc::clone(&at_cancel_storage) as Arc<dyn Storage>)
+        .with_hooks(vec![Arc::new(AfterToolOutcomeHook {
+            err: CoreError::Cancelled,
+        }) as Arc<dyn Hook>]);
+    let at_cancel_res = block_on_with_timeout(
+        at_cancel_runtime.run_turn(
+            TurnRequest::new("sess_at_cancel", "mock-model", vec![user_text("x")]),
+            CancelSource::new().token(),
+        ),
+        Duration::from_secs(2),
+    )
+    .unwrap();
+    assert_eq!(at_cancel_res.outcome, RunOutcome::Cancelled);
+    let stored_at_cancel = at_cancel_storage.all_messages("sess_at_cancel");
+    assert_eq!(stored_at_cancel.len(), 3);
+    assert_eq!(
+        stored_at_cancel[2].message.content[0],
+        ContentBlock::ToolResult {
+            tool_use_id: "tu_at1".into(),
+            content: vec![ToolResultContent::Text("kept_result".into())],
+            is_error: false,
+        }
+    );
+    assert!(matches!(
+        &stored_at_cancel[2].message.content[1],
+        ContentBlock::ToolResult {
+            tool_use_id,
+            is_error: true,
+            ..
+        } if tool_use_id == "tu_at2"
+    ));
+
+    // 4. 工具取消步末落盘时 Storage 返回 Err(Cancelled)：不得将未落盘消息混入 RunResult.messages
+    let cancel_storage = RecordingStorage::new();
+    // call 0 是本轮用户输入写入，call 1 是步末配对落盘
+    *cancel_storage
+        .cancel_append_on_call
+        .lock()
+        .expect("cancel_append lock") = Some(1);
+    let cancel_runtime =
+        AgentRuntime::new(ScriptedProvider::from_event_batches(vec![tool_use_stream(
+            &[("tu_sc", "hang_tool", "{}")],
+            PartialUsage::default(),
+        )]))
+        .with_tools(vec![MockTool::hanging("hang_tool", None) as Arc<dyn Tool>])
+        .with_storage(Arc::clone(&cancel_storage) as Arc<dyn Storage>);
+
+    let sc_source = CancelSource::new();
+    let sc_wake = CountingWake::new();
+    let sc_waker = Waker::from(Arc::clone(&sc_wake));
+    let mut sc_cx = TaskContext::from_waker(&sc_waker);
+    let mut sc_fut = cancel_runtime.run_turn(
+        TurnRequest::new("sess_storage_cancel", "mock-model", vec![user_text("x")]),
+        sc_source.token(),
+    );
+    assert!(matches!(sc_fut.as_mut().poll(&mut sc_cx), Poll::Pending));
+    sc_source.cancel();
+    let sc_res = match sc_fut.as_mut().poll(&mut sc_cx) {
+        Poll::Ready(res) => res.unwrap(),
+        Poll::Pending => panic!("取消后必须就绪"),
+    };
+    assert_eq!(sc_res.outcome, RunOutcome::Cancelled);
+    assert!(
+        sc_res.messages.is_empty(),
+        "Storage 取消落盘时不得将未写入消息返回在 RunResult.messages 中"
+    );
+    assert_eq!(cancel_storage.all_messages("sess_storage_cancel").len(), 1);
 }

@@ -1,7 +1,7 @@
 //! 基于 `Mutex` 与 `Waker` 的挂起式审批代理 `ApprovalBroker`。
 //!
-//! 零 `unsafe`、零异步运行时依赖；审批等待期间同步监听 `CancelToken`，
-//! 并在释放内部锁后再唤醒任务以杜绝重入死锁。
+//! 零 `unsafe`、零异步运行时依赖；在 `request_approval` 构造期即同步登记等待槽位，
+//! 消除事件广播与首次 `poll` 之间的裁决丢失竞态；并在释放内部锁后再唤醒任务以杜绝重入死锁。
 
 use std::collections::BTreeMap;
 use std::future::Future;
@@ -101,10 +101,30 @@ impl ApprovalHandler for ApprovalBroker {
         req: ApprovalRequest,
         cancel: CancelToken,
     ) -> BoxFuture<'_, Result<ApprovalDecision, CoreError>> {
+        // 构造 Future 时即同步注册槽位，保证调用方先建 Future 再发 ApprovalRequested 事件时，
+        // 同步或跨线程立即调用 resolve() 绝不会落空；若未轮询即被丢弃，由 Drop 回收槽位。
+        let ticket = if cancel.is_cancelled() {
+            None
+        } else {
+            let mut guard = self
+                .shared
+                .lock()
+                .unwrap_or_else(|poisoned| poisoned.into_inner());
+            let ticket = guard.next_ticket;
+            guard.next_ticket = guard.next_ticket.wrapping_add(1);
+            guard.slots.insert(
+                ticket,
+                PendingSlot {
+                    request: req,
+                    decision: None,
+                    waker: None,
+                },
+            );
+            Some(ticket)
+        };
         Box::pin(ApprovalWaitFuture {
             shared: Arc::clone(&self.shared),
-            request: Some(req),
-            ticket: None,
+            ticket,
             cancel_fut: cancel.cancelled(),
         })
     }
@@ -113,7 +133,6 @@ impl ApprovalHandler for ApprovalBroker {
 #[derive(Debug)]
 struct ApprovalWaitFuture {
     shared: Arc<Mutex<BrokerState>>,
-    request: Option<ApprovalRequest>,
     ticket: Option<u64>,
     cancel_fut: CancelFuture,
 }
@@ -142,49 +161,34 @@ impl Future for ApprovalWaitFuture {
             return Poll::Ready(Err(CoreError::Cancelled));
         }
 
-        let mut guard = this
-            .shared
-            .lock()
-            .unwrap_or_else(|poisoned| poisoned.into_inner());
-
-        if let Some(ticket) = this.ticket {
-            let Some(slot) = guard.slots.get_mut(&ticket) else {
-                this.ticket = None;
-                return Poll::Ready(Err(CoreError::Internal {
-                    message: "审批等待槽位意外缺失".into(),
-                }));
-            };
-            if let Some(decision) = slot.decision.take() {
-                guard.slots.remove(&ticket);
-                this.ticket = None;
-                return Poll::Ready(Ok(decision));
-            }
-            let needs_replace = slot
-                .waker
-                .as_ref()
-                .is_none_or(|existing| !existing.will_wake(cx.waker()));
-            if needs_replace {
-                slot.waker = Some(cx.waker().clone());
-            }
-            return Poll::Pending;
-        }
-
-        let Some(request) = this.request.take() else {
+        let Some(ticket) = this.ticket else {
             return Poll::Ready(Err(CoreError::Internal {
                 message: "审批等待 Future 在完成后被重复轮询".into(),
             }));
         };
-        let ticket = guard.next_ticket;
-        guard.next_ticket = guard.next_ticket.wrapping_add(1);
-        guard.slots.insert(
-            ticket,
-            PendingSlot {
-                request,
-                decision: None,
-                waker: Some(cx.waker().clone()),
-            },
-        );
-        this.ticket = Some(ticket);
+
+        let mut guard = this
+            .shared
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
+        let Some(slot) = guard.slots.get_mut(&ticket) else {
+            this.ticket = None;
+            return Poll::Ready(Err(CoreError::Internal {
+                message: "审批等待槽位意外缺失".into(),
+            }));
+        };
+        if let Some(decision) = slot.decision.take() {
+            guard.slots.remove(&ticket);
+            this.ticket = None;
+            return Poll::Ready(Ok(decision));
+        }
+        let needs_replace = slot
+            .waker
+            .as_ref()
+            .is_none_or(|existing| !existing.will_wake(cx.waker()));
+        if needs_replace {
+            slot.waker = Some(cx.waker().clone());
+        }
         Poll::Pending
     }
 }
