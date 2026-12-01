@@ -4,6 +4,7 @@ import { cn } from "@/lib/cn";
 import { Button } from "@/lib/ui/button";
 
 import { Scales } from "./Scales";
+import { SettingsPanel } from "./SettingsPanel";
 import { Workbench } from "./Workbench";
 
 type ThemeChoice = "light" | "dark" | "system";
@@ -58,6 +59,7 @@ export function DesignSpecimen() {
     <div data-design-specimen className="min-h-screen bg-surface-canvas text-fg">
       <ThemeBar />
       <Workbench />
+      <SettingsPanel />
       <Scales />
     </div>
   );

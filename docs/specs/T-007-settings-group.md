@@ -1,5 +1,5 @@
 ---
-status: draft
+status: done
 updated: 2026-12-01
 task: T-007
 ---

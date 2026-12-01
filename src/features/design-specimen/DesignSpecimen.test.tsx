@@ -119,3 +119,20 @@ describe("DesignSpecimen 实景元素", () => {
     expect(send).toBeEnabled();
   });
 });
+
+describe("DesignSpecimen 设置面板演示", () => {
+  it("640px 单列内至少两个命名分组，行内控件含按钮与原生 select", () => {
+    render(<DesignSpecimen />);
+
+    const panel = screen.getByRole("region", { name: "设置面板" });
+    expect(panel).toHaveClass("max-w-[640px]", "mx-auto");
+    const groups = within(panel).getAllByRole("group");
+    expect(groups.length).toBeGreaterThanOrEqual(2);
+    expect(within(panel).getAllByRole("combobox").length).toBeGreaterThan(0);
+    expect(within(panel).getAllByRole("button").length).toBeGreaterThan(0);
+    // 每个 select 都要能通过行标签找到，插件面板复用时同样依赖这一点。
+    for (const select of within(panel).getAllByRole("combobox")) {
+      expect(select).toHaveAccessibleName();
+    }
+  });
+});
