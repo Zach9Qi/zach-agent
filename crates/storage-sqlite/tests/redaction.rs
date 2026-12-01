@@ -10,7 +10,7 @@ use common::{raw_conn, rich_messages, session, temp_db, trace};
 use serde_json::{Value, json};
 use storage_sqlite::SqliteStorage;
 
-const SECRETS: [&str; 12] = [
+const SECRETS: [&str; 15] = [
     "sk-ant-api03-SECRETanthropic0001",
     "sk-proj-SECRETopenai0002",
     "ghp_SECRETgithub000000000003",
@@ -23,6 +23,9 @@ const SECRETS: [&str; 12] = [
     "SECRETjsonintext0010",
     "SECRETurlpass0011",
     "SECRETquerytoken0012",
+    "SECRETescapedjson0013",
+    "SECRETcliflag0014",
+    "SECRETharheader0015",
 ];
 
 fn sensitive_trace(session_id: &str) -> TraceEntry {
@@ -41,6 +44,9 @@ fn sensitive_trace(session_id: &str) -> TraceEntry {
                 "curl -H 'Authorization: Bearer {}' https://api.example.com --key {} && export GH={} G={} A={}",
                 SECRETS[5], SECRETS[1], SECRETS[2], SECRETS[3], SECRETS[4]
             ),
+            "log": format!(r#"POST body={{\"password\":\"{}\"}}"#, SECRETS[12]),
+            "argv": format!("mysql --password {} -h db", SECRETS[13]),
+            "har": [{ "name": "Authorization", "value": SECRETS[14] }],
             "timeout_ms": 3000,
             "token_budget": null,
         }),

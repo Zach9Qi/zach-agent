@@ -108,8 +108,15 @@ fn redact_tool_text(text: &str) -> String {
 pub(crate) fn redact_value(value: &mut Value) {
     match value {
         Value::Object(map) => {
+            // HAR / 请求头列表 `{"name": "Authorization", "value": "..."}`：敏感名落在兄弟字段里。
+            let sensitive_pair = ["name", "key", "header"].iter().any(|field| {
+                map.get(*field)
+                    .and_then(Value::as_str)
+                    .is_some_and(is_sensitive_key)
+            });
             for (key, child) in map.iter_mut() {
-                if is_sensitive_key(key) && !child.is_null() {
+                let sensitive = is_sensitive_key(key) || (sensitive_pair && key == "value");
+                if sensitive && !child.is_null() {
                     *child = Value::String(REDACTED.to_owned());
                 } else {
                     redact_value(child);
@@ -229,7 +236,8 @@ fn redact_url_userinfo(text: &str) -> String {
     out
 }
 
-/// `api_key=...`、`password: ...`、`"secret": "..."`、`Authorization: Bearer ...` 等键值对。
+/// `api_key=...`、`password: ...`、`"secret": "..."`、`\"token\":\"...\"`、`--password ...`、
+/// `Authorization: Bearer ...` 等键值对。
 fn redact_key_values(text: &str) -> String {
     let bytes = text.as_bytes();
     let mut out = String::with_capacity(text.len());
@@ -248,38 +256,88 @@ fn redact_key_values(text: &str) -> String {
         if !is_sensitive_key(key) {
             continue;
         }
-        let mut j = i;
-        // 允许 JSON 风格键名的闭合引号：`"api_key": "..."`。
-        if j < bytes.len() && matches!(bytes[j], b'"' | b'\'') {
-            j += 1;
-        }
-        j = skip_spaces(bytes, j);
-        if j >= bytes.len() || !matches!(bytes[j], b':' | b'=') {
+        let Some(value_start) = assignment_value_start(bytes, key, i) else {
             continue;
-        }
-        j = skip_spaces(bytes, j + 1);
-        let quote = match bytes.get(j) {
-            Some(q @ (b'"' | b'\'')) => {
-                j += 1;
-                Some(*q)
-            }
-            _ => None,
         };
-        if key.to_ascii_lowercase().ends_with("authorization") {
-            j = skip_auth_scheme(text, j);
-        }
-        let value_end = match quote {
-            Some(q) => bytes[j..]
-                .iter()
-                .position(|b| *b == q)
-                .map_or(bytes.len(), |p| j + p),
-            None => scan_value_end(bytes, j),
-        };
-        push_redacted(&mut out, text, &mut last, j, value_end);
-        i = value_end.max(i);
+        let (start, end) = value_span(text, key, value_start);
+        push_redacted(&mut out, text, &mut last, start, end);
+        i = end.max(i);
     }
     out.push_str(&text[last..]);
     out
+}
+
+fn is_quote(b: Option<&u8>) -> bool {
+    matches!(b, Some(b'"' | b'\''))
+}
+
+/// 返回敏感键名之后值的起点；键名后不是赋值形式时返回 `None`。
+fn assignment_value_start(bytes: &[u8], key: &str, key_end: usize) -> Option<usize> {
+    let mut j = key_end;
+    // 键名的闭合引号，日志里常见 JSON 被再次转义：`"api_key":`、`\"api_key\":`。
+    if bytes.get(j) == Some(&b'\\') && is_quote(bytes.get(j + 1)) {
+        j += 2;
+    } else if is_quote(bytes.get(j)) {
+        j += 1;
+    }
+    let after_quote = j;
+    j = skip_spaces(bytes, j);
+    match bytes.get(j) {
+        Some(b':' | b'=') => {
+            j += 1;
+            // Ruby / Perl 风格 `api_key => 'x'`。
+            if bytes.get(j) == Some(&b'>') {
+                j += 1;
+            }
+            Some(skip_spaces(bytes, j))
+        }
+        // 空白分隔的命令行选项 `--password hunter2`；下一个参数仍是选项时不视为值。
+        Some(&next)
+            if key.starts_with("--") && after_quote == key_end && j > key_end && next != b'-' =>
+        {
+            Some(j)
+        }
+        _ => None,
+    }
+}
+
+/// 从值起点解析出需要替换的 `[start, end)`：处理普通引号、转义引号与认证方案词。
+fn value_span(text: &str, key: &str, start: usize) -> (usize, usize) {
+    let bytes = text.as_bytes();
+    let mut j = start;
+    let quote = if bytes.get(j) == Some(&b'\\') && is_quote(bytes.get(j + 1)) {
+        j += 2;
+        Some((bytes[j - 1], true))
+    } else if is_quote(bytes.get(j)) {
+        j += 1;
+        Some((bytes[j - 1], false))
+    } else {
+        None
+    };
+    if key.to_ascii_lowercase().ends_with("authorization") {
+        j = skip_auth_scheme(text, j);
+    }
+    let end = match quote {
+        Some((q, true)) => bytes[j..]
+            .windows(2)
+            .position(|w| w[0] == b'\\' && w[1] == q)
+            .map_or(bytes.len(), |p| j + p),
+        Some((q, false)) => find_closing_quote(bytes, j, q),
+        None => scan_value_end(bytes, j),
+    };
+    (j, end)
+}
+
+/// 跳过反斜杠转义找闭合引号，避免 `"a\"b"` 在转义引号处截断而残留后半段明文。
+fn find_closing_quote(bytes: &[u8], mut j: usize, quote: u8) -> usize {
+    while j < bytes.len() {
+        match bytes[j] {
+            b'\\' => j += 2,
+            b if b == quote => return j,
+            _ => j += 1,
+        }
+    }
+    bytes.len()
 }
 
 /// 跳过 `Bearer `、`Basic ` 等认证方案词，返回凭据起点；无方案词时原样返回。
@@ -497,6 +555,61 @@ mod tests {
         assert_eq!(redact_text(&once), once);
         assert_eq!(redact_text(""), "");
         assert_eq!(redact_text("password="), "password=");
+    }
+
+    #[test]
+    fn escaped_json_inside_plain_text_is_scrubbed() {
+        assert_eq!(
+            redact_text(r#"POST body={\"password\":\"hunter2\",\"user\":\"z\"} ok"#),
+            r#"POST body={\"password\":\"[REDACTED]\",\"user\":\"z\"} ok"#
+        );
+        assert_eq!(
+            redact_text(r#"log: {\"api_key\": \"k-1 2\"}"#),
+            r#"log: {\"api_key\": \"[REDACTED]\"}"#
+        );
+    }
+
+    #[test]
+    fn space_separated_cli_flags_and_arrow_assignments_are_scrubbed() {
+        assert_eq!(
+            redact_text("mysql --password hunter2 -h db"),
+            "mysql --password [REDACTED] -h db"
+        );
+        assert_eq!(
+            redact_text("tool --api-key 'abc 123' --token\tt0k --verbose"),
+            "tool --api-key '[REDACTED]' --token\t[REDACTED] --verbose"
+        );
+        // 下一个参数仍是选项时不吞掉它；非敏感选项不受影响。
+        assert_eq!(redact_text("cmd --no-password -v"), "cmd --no-password -v");
+        assert_eq!(redact_text("run --token-budget 5"), "run --token-budget 5");
+        assert_eq!(
+            redact_text("{ api_key => 'x1', :secret => \"y2\" }"),
+            "{ api_key => '[REDACTED]', :secret => \"[REDACTED]\" }"
+        );
+    }
+
+    #[test]
+    fn name_value_header_pairs_are_scrubbed() {
+        let mut value = json!({
+            "headers": [
+                { "name": "Authorization", "value": "abc123" },
+                { "key": "X-Api-Key", "value": { "v": "k" } },
+                { "name": "Accept", "value": "text/html" },
+                { "name": "Cookie", "value": null },
+            ]
+        });
+        redact_value(&mut value);
+        assert_eq!(
+            value,
+            json!({
+                "headers": [
+                    { "name": "Authorization", "value": "[REDACTED]" },
+                    { "key": "X-Api-Key", "value": "[REDACTED]" },
+                    { "name": "Accept", "value": "text/html" },
+                    { "name": "Cookie", "value": null },
+                ]
+            })
+        );
     }
 
     #[test]
