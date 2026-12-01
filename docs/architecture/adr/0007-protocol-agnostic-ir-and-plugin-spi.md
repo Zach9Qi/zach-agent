@@ -26,10 +26,13 @@ M1 执行计划（[M1-desktop-assistant](../../exec-plans/active/M1-desktop-assi
   - `ReasoningOpaque { protocol: ProtocolKind, payload: String, item_id: Option<String> }` 显式标注源协议（`AnthropicMessages` / `OpenAiChatCompletions` / `OpenAiResponses`），用于存储、展示与回传鉴权。
 - **工具定义（`ToolDefinition`）**：`name: String`、`description: String`、`input_schema: serde_json::Value`、`strict: Option<bool>`。
 - **停止原因（`StopReason`）**：`EndTurn`、`ToolUse`、`MaxTokens`、`StopSequence`、`ContentFilter`、`PauseTurn`、`ContextWindowExceeded`、`Other(String)`。
-- **Token 用量（`TokenUsage`）**：`input_tokens: u64`、`output_tokens: u64`、`cache_read_tokens: Option<u64>`、`cache_creation_tokens: Option<u64>`、`reasoning_tokens: Option<u64>`、`total_tokens: Option<u64>`。统一语义口径：`input_tokens` 为总输入 token（含缓存命中/写入），`output_tokens` 为总输出 token（含推理 token）。因此 Anthropic 适配器把 `raw.input_tokens + cache_read + cache_creation` 归一化为 `input_tokens`，保证三协议在 Trace 与时间轴统计口径一致。
+- **Token 用量（`TokenUsage` 与 `PartialUsage`）**：
+  - `TokenUsage`：`input_tokens: u64`、`output_tokens: u64`、`cache_read_tokens: Option<u64>`、`cache_creation_tokens: Option<u64>`、`reasoning_tokens: Option<u64>`、`total_tokens: Option<u64>`。统一语义口径：`input_tokens` 为总输入 token（含缓存命中/写入），`output_tokens` 为总输出 token（含推理 token）。因此 Anthropic 适配器把 `raw.input_tokens + cache_read + cache_creation` 归一化为 `input_tokens`，保证三协议在 Trace 与时间轴统计口径一致。
+  - `PartialUsage`：与 `TokenUsage` 同名的 6 个字段均设为 `Option<u64>`，专用于流式分片事件，避免部分上报协议覆盖或翻倍既有计数。
 - **流式增量与完整快照**：
-  - `ModelStreamEvent`：`MessageStart { response_id, model, usage }`、`BlockStart { index, kind }`（`Text` / `Thinking` / `RedactedThinking { opaque }` / `ToolUse { id, name }`）、`BlockDelta { index, delta }`（`Text` / `Thinking` / `ThinkingOpaque(ReasoningOpaque)` / `ToolInputJson`）、`BlockStop { index }`、`MessageDelta { stop_reason, usage }`、`MessageStop`。
+  - `ModelStreamEvent`：`MessageStart { response_id: Option<String>, model: Option<String>, usage: Option<PartialUsage> }`、`BlockStart { index, kind }`（`Text` / `Thinking` / `RedactedThinking { opaque }` / `ToolUse { id, name }`）、`BlockDelta { index, delta }`（`Text` / `Thinking` / `ThinkingOpaque(ReasoningOpaque)` / `ToolInputJson`）、`BlockStop { index }`、`MessageDelta { stop_reason: Option<StopReason>, usage: Option<PartialUsage> }`、`MessageStop`。
   - `ModelResponse`：`id: Option<String>`、`model: Option<String>`、`content: Vec<ContentBlock>`、`stop_reason: StopReason`、`usage: TokenUsage`。对没有显式块边界的协议（Chat Completions），由适配器在首次增量与结束时合成 `BlockStart`/`BlockStop`；[T-009](../../specs/T-009-react-loop.md) 通过 `ResponseAccumulator` 把事件流折叠为 `ModelResponse`。
+  - **`PartialUsage` 字段级合并规则（冻结）**：`ResponseAccumulator` 维护初始全 `None` 的 `PartialUsage`，每次收到 `MessageStart` 或 `MessageDelta` 携带的 `Some(u)` 时，对 6 个字段逐项按“最新非 `None` 覆盖”（`if u.field.is_some() { acc.field = u.field; }`）合并，绝不盲目相加；收到 `MessageStop` 收敛为 `TokenUsage` 时，`input_tokens` 与 `output_tokens` 以 `unwrap_or(0)` 落定，其余 4 项保持 `Option<u64>`。Anthropic 适配器在 `message_start` 填入归一化 `input_tokens`、缓存读写计数与初始 `output_tokens`，在 `message_delta` 仅填 `output_tokens: Some(..)`（未重发的输入/缓存字段保持 `None`）；OpenAI Chat Completions 开启 `include_usage` 时，倒数第二块可仅填 `stop_reason: Some(..)`、末块可仅填 `usage: Some(..)`，互不冲刷。
 
 ### 2. 三协议字段对照表与跨协议降级规则
 
@@ -39,34 +42,39 @@ M1 执行计划（[M1-desktop-assistant](../../exec-plans/active/M1-desktop-assi
 | `Role::User` / `Assistant` | `role: "user" \| "assistant"` | `role: "user" \| "assistant"` | `type: "message"`, `role` 同左 | Anthropic 合并连续同角色 |
 | `Role::Tool` | 并入 `user` 轮的 `tool_result` 块 | 拆成多条 `role: "tool"` 消息 | 拆成多条 `function_call_output` item | Anthropic 保持数组批量携带 |
 | `Text` | `{"type":"text","text"}` | `content` 字符串或 `text` part | `input_text`（入）/ `output_text`（出） | 出入方向按角色选对应类型 |
-| `Image` | `image.source`（`base64` / `url`） | `image_url.url`（base64 转 data URI） | `input_image.image_url` | 非多模态工具结果见下行 |
+| `Image` | `image.source`（`base64` / `url`） | `image_url.url`（base64 转 data URI） | `input_image.image_url`（base64 转 data URI） | Chat Completions 与 Responses 均将 Base64 编码为 `data:{media_type};base64,{data}` URI |
 | `ToolDefinition` | `{name, description, input_schema}` | `{type:"function", function:{..., parameters, strict}}` | `{type:"function", name, description, parameters, strict}` | Anthropic 忽略 `strict` |
-| `ToolUse` | `{"type":"tool_use","id","name","input"}` | `assistant.tool_calls[i]`（`arguments` 为 JSON 串） | `function_call` item（`call_id` 对应 IR `id`） | 入参在解码期校验/解析为 `Value` |
-| `ToolResult` | `tool_result`（支持 text + image） | `role:"tool"`, `tool_call_id`, `content` | `function_call_output`（`call_id`, `output`） | Chat Completions 把 `Image` 降级为 `[image omitted: media_type]` |
+| `ToolUse` | `{"type":"tool_use","id","name","input"}` | `assistant.tool_calls[i]`（`arguments` 为 JSON 串） | `function_call` item（`call_id` 对应 IR `id`） | 入参在解码期校验/解析为 `Value`；空串 `""` 按 `{}` 解析 |
+| `ToolResult` | `tool_result`（支持 text + image 与 `is_error`） | `role:"tool"`, `tool_call_id`, `content` | `function_call_output`（`call_id`, `output`） | Chat Completions 与 Responses 无原生 `is_error`，错误时文本前加 `[tool_error]\n`；不支持图片时降级为 `[image omitted: media_type]` |
 | `Thinking` + 载荷 | `thinking` + `signature`（`signature_delta` 拼装） | 仅兼容网关流式读取 `reasoning_content`；出站不回传 | `reasoning` item（`id`, `summary`, `encrypted_content`） | 异协议或无签名块在请求编码期丢弃 |
 | `RedactedThinking` | `redacted_thinking` + `data` | 无对应输入结构 | `reasoning` 空 summary + `encrypted_content` | 异协议在请求编码期丢弃；本地 Trace 保留 |
 | `StopReason` | `end_turn` / `tool_use` / `max_tokens` / `stop_sequence` / `refusal` / `pause_turn` / `model_context_window_exceeded` | `stop` / `tool_calls` / `length` / `content_filter` | `completed`（含 `function_call` 则为 `ToolUse`）/ `incomplete`（`max_output_tokens` \| `content_filter`） | 未知值收敛为 `Other(String)` |
-| `TokenUsage` | `input_tokens` + `cache_read_input_tokens` + `cache_creation_input_tokens`，`output_tokens` | `prompt_tokens`、`prompt_tokens_details.cached_tokens`、`completion_tokens_details.reasoning_tokens` | `input_tokens`、`input_tokens_details.cached_tokens`、`output_tokens_details.reasoning_tokens` | `input_tokens` 均归一化为总输入 token |
+| `TokenUsage` | `input_tokens` + `cache_read_input_tokens` + `cache_creation_input_tokens`，`output_tokens` | `prompt_tokens`、`prompt_tokens_details.cached_tokens`、`completion_tokens_details.reasoning_tokens` | `input_tokens`、`input_tokens_details.cached_tokens`、`output_tokens_details.reasoning_tokens` | `input_tokens` 均归一化为总输入 token；流式事件经 `PartialUsage` 字段级非 `None` 覆盖合并 |
 | 流式事件 | `message_start` / `content_block_*` / `message_delta` / `message_stop` | `choices[0].delta`（按 `tool_calls[i].index` 聚合） | `response.output_item.*` / `response.*.delta` / `response.completed` | 均由适配器规范化为 `ModelStreamEvent` |
 
 **不透明推理载荷的切换模型规则**：
 1. 本地会话存储（`Storage`）与步骤时间轴保留原始 `Thinking` 与 `RedactedThinking`，不因切换模型修改历史记录。
 2. 适配器在编码出站请求时，只允许透传 `opaque.protocol == 本适配器协议` 的 `Thinking` 与 `RedactedThinking`。
-3. 目标协议不匹配、`Thinking.opaque` 为 `None`（Anthropic 拒绝无签名 thinking 块）或目标为 Chat Completions 时，请求编码期直接丢弃该 `Thinking`/`RedactedThinking` 块，不降级成伪 `assistant` 普通文本，避免 API 400 拒绝或污染后续推理。
+3. 目标协议不匹配、`Thinking.opaque` 为 `None`（Anthropic 拒绝无签名 thinking 块）或目标为 Chat Completions 时，请求编码期直接丢弃该 `Thinking`/`RedactedThinking` 块，不降级成伪 `assistant` 普通文本，避免 API 400 拒绝或污染后续推理；过滤异协议/无签名推理块与冗余空 `Text("")` 块（除非它是用户唯一输入）后，若某条消息剩余 `content` 为空，编码期直接跳过整条空消息并重新合并相邻同角色消息，避免发送 `content: []` 触发 HTTP 400。
 
 ### 3. 插件 SPI、凭据接口与统一错误
 
 - **异步抽象**：根工作区采用 Rust Edition 2024、`rust-version = "1.97"`、`unsafe_code = "forbid"`、`missing_debug_implementations = "warn"`。运行时需要以 `Arc<dyn Trait>` 动态持有异构插件，因此全部异步 SPI trait 必须对象安全（dyn-compatible）：统一使用 `pub type BoxFuture<'a, T> = Pin<Box<dyn Future<Output = T> + Send + 'a>>;` 与 `pub type BoxStream<'a, T> = Pin<Box<dyn futures_core::Stream<Item = T> + Send + 'a>>;`。容器结构体手写 `Debug`，避免强迫插件实现 `Debug`。
-- **六个 SPI trait（均要求 `Send + Sync`）**：
-  - `ModelProvider`：`id(&self)`、`protocol(&self)`、`stream(&self, request, cancel) -> BoxFuture<Result<ModelStream, CoreError>>`。
-  - `Tool`：`definition(&self) -> ToolDefinition`、`execute(&self, call: ToolCallContext, cancel) -> BoxFuture<Result<ToolOutput, CoreError>>`。
-  - `Storage`：会话创建/读取/列表、消息追加/加载、Trace 记录追加/加载（服务 T-016 / T-017）。
-  - `Context`：`prepare(&self, input: ContextInput) -> BoxFuture<Result<PreparedContext, CoreError>>`（服务 T-025 上下文裁剪与 M3 摘要）。
-  - `Hook`：`before_model`、`before_tool`（返回 `ToolHookDecision`: `Allow | RequireApproval { reason, risk_level } | Deny { reason }`，服务 T-020 与 M2 插件）、`after_tool`、`on_event`。
-  - `CredentialStore`：`get_secret` / `set_secret` / `delete_secret`，读写 `SecretString`（`Debug`/`Display` 固定打印 `[REDACTED]`，`Drop` 内以纯安全 Rust `Vec::fill(0)` 清零，不衍生 `Serialize`），服务 T-011 系统钥匙串。
+- **六个 SPI trait 与核心签名（均要求 `Send + Sync`）**：
+  - `ModelProvider`：`id(&self) -> &str`、`protocol(&self) -> ProtocolKind`、`stream(&self, request: ModelRequest, cancel: CancelToken) -> BoxFuture<'_, Result<ModelStream, CoreError>>`。
+  - `Tool`：`definition(&self) -> ToolDefinition`、`execute(&self, call: ToolCallContext, cancel: CancelToken) -> BoxFuture<'_, Result<ToolOutput, CoreError>>`。其中 `ToolCallContext { session_id, step_index, tool_use_id, tool_name, arguments }`、`ToolOutput { content: Vec<ToolResultContent>, is_error: bool }`。
+  - `Storage`：`create_session(&self, session: SessionRecord)`、`get_session(&self, session_id: &str) -> BoxFuture<'_, Result<Option<SessionRecord>, CoreError>>`、`list_sessions(&self) -> BoxFuture<'_, Result<Vec<SessionRecord>, CoreError>>`、`append_messages(&self, session_id: &str, messages: &[StoredMessage])`、`load_messages(&self, session_id: &str) -> BoxFuture<'_, Result<Vec<StoredMessage>, CoreError>>`、`append_traces(&self, session_id: &str, entries: &[TraceEntry])`、`load_traces(&self, session_id: &str) -> BoxFuture<'_, Result<Vec<TraceEntry>, CoreError>>`（未标明返回值的均返回 `BoxFuture<'_, Result<(), CoreError>>`），服务 T-016 / T-017。
+  - `Context`：`prepare(&self, input: ContextInput) -> BoxFuture<'_, Result<PreparedContext, CoreError>>`，其中 `ContextInput { session_id, system, history, tools, max_context_tokens }`、`PreparedContext { system, messages }`，服务 T-025 上下文裁剪与 M3 摘要。
+  - `Hook`（四方法均提供默认 no-op 实现）：`before_model(&self, step: u32, request: &mut ModelRequest) -> BoxFuture<'_, Result<(), CoreError>>`、`before_tool(&self, call: &ToolCallContext) -> BoxFuture<'_, Result<ToolHookDecision, CoreError>>`（`ToolHookDecision`: `Allow | RequireApproval { reason, risk_level } | Deny { reason }`，服务 T-020 与 M2 插件）、`after_tool(&self, call: &ToolCallContext, output: &mut ToolOutput) -> BoxFuture<'_, Result<(), CoreError>>`、`on_event(&self, event: &AgentEvent) -> BoxFuture<'_, ()>`。
+  - `CredentialStore`（异步，适配各平台钥匙串阻塞系统调用）：`get_secret(&self, key: &str) -> BoxFuture<'_, Result<Option<SecretString>, CoreError>>`（未配置该密钥返回 `Ok(None)`，钥匙串后端异常或拒绝返回 `Err(CoreError::Credential)`）、`set_secret(&self, key: &str, secret: SecretString) -> BoxFuture<'_, Result<(), CoreError>>`、`delete_secret(&self, key: &str) -> BoxFuture<'_, Result<(), CoreError>>`。`SecretString` 的 `Debug`/`Display` 固定打印 `[REDACTED]`，`Drop` 内以纯安全 Rust `Vec::fill(0)` 清零，不衍生 `Serialize`，服务 T-011 系统钥匙串。
   - `overview.md` 中的 `Retriever` 留待 M3 本地混合 RAG 时新增，不在 M1 提前定义。
-- **取消与审批原语**：`CancelSource` / `CancelToken` 基于 `std::sync::atomic::AtomicBool` + `Mutex<Vec<Waker>>` 实现（零 `unsafe`、零 `tokio`）；`ApprovalHandler`（处理 `Approve | Deny { reason }`）挂接 `Hook::before_tool` 的 `RequireApproval`，未配置 `ApprovalHandler` 时默认失败关闭（拒绝执行）。
-- **统一错误 `CoreError`**：按分类区分 `Provider { code, message, retryable, status_code }`、`Tool`、`Storage`、`Context`、`Credential`、`InvalidInput`、`PolicyDenied`、`Cancelled`、`MaxStepsExceeded`、`Internal`，统一实现 `std::error::Error + Send + Sync + Debug + Display`。
+- **取消、审批与事件原语**：
+  - `CancelSource` / `CancelToken` 基于 `std::sync::atomic::AtomicBool` + `Mutex` 槽位表实现（零 `unsafe`、零 `tokio`）：`CancelFuture::poll` 先无锁检查 `AtomicBool`，未取消时持锁登记槽位并在锁内**二次复查 `AtomicBool`** 防止与 `cancel()` 并发丢失唤醒；`CancelFuture::drop` 立即移除自身槽位 Waker，保证流式 `select!` 每分片反复创建/丢弃 future 不泄漏内存。
+  - `ApprovalHandler`：`request_approval(&self, req: ApprovalRequest, cancel: CancelToken) -> BoxFuture<'_, Result<ApprovalDecision, CoreError>>`（`ApprovalDecision`: `Approve | Deny { reason }`），挂接 `Hook::before_tool` 的 `RequireApproval`，未配置 `ApprovalHandler` 时默认失败关闭（拒绝执行）。
+  - `AgentEvent` 含 `RunStarted`、`StepStarted`、`ModelStream`、`ModelCompleted`、`ToolCallStarted`、`ApprovalRequested`、`ApprovalResolved`、`ToolCallFinished`、`StepFinished`、`RunFinished { outcome: RunOutcome, usage: TokenUsage }`。
+- **统一错误 `CoreError` 与 `RunOutcome` 返回边界**：
+  - `CoreError` 按分类区分 `Provider { code, message, retryable, status_code }`、`Tool`、`Storage`、`Context`、`Credential`、`InvalidInput`、`PolicyDenied`、`Cancelled`、`MaxStepsExceeded`、`Internal`，统一实现 `std::error::Error + Send + Sync + Debug + Display`。
+  - `RunOutcome` 统一命名为 `Completed`、`Cancelled`、`MaxStepsExceeded`、`Failed { error: String }`。`run_turn` 对受控业务终态（正常完成、取消、达到 `max_steps`）均发出对应 `RunFinished` 并返回 `Ok(RunResult)`；底层 `ModelProvider`/`Tool`/`ApprovalHandler` 可返回 `Err(CoreError::Cancelled)` 向循环报告中断，由 `run_turn` 捕获并收敛为 `RunOutcome::Cancelled`；非取消的未恢复 `CoreError`（如 `Provider`/`Storage`/`Context`/`Hook` 失败）先发出 `RunFinished(Failed)`，再向上返回 `Err(CoreError)`。
 
 ### 4. `agent-core` 依赖边界
 
@@ -93,6 +101,6 @@ M1 执行计划（[M1-desktop-assistant](../../exec-plans/active/M1-desktop-assi
 
 ## 如何机械地守住这个决策
 
-- 扩展 `crates/agent-core/tests/manifest.rs` 与 `crates/agent-core/tests/layering.rs`：把第 4 节全部禁止 crate 加入 `Cargo.toml`、`Cargo.lock` 传递闭包及源码路径检查，并附故意违规测试样例确保拦截生效。
-- 新增 `crates/agent-core/tests/ir_capability.rs`：构造并序列化往返上表每一行 IR 能力，同时锁定 `SecretString` 脱敏与 `CancelToken` 唤醒语义。
+- 扩展 `crates/agent-core/tests/manifest.rs` 与 `crates/agent-core/tests/layering.rs`：把第 4 节全部禁止 crate 加入 `Cargo.toml`、`Cargo.lock` 传递闭包及源码路径检查；依赖匹配统一采用精确名或带 `-` 边界的前缀匹配（如 `tauri` / `tauri-*`、`tokio` / `tokio-*`），不使用通用 `.contains()` 以免误伤 `oauth2`（含 `h2`）等正常依赖；源码检查把带连字符的禁用 crate 映射为下划线模块根（如 `async_std`、`async_io`、`native_tls`、`sea_orm`、`libsqlite3_sys`），并附正反测试样例确保拦截与不误伤均生效。
+- 新增 `crates/agent-core/tests/ir_capability.rs`（以及 T-009 `react_loop.rs` 共享合规夹具）：构造并序列化往返上表每一行 IR 能力（含 Anthropic `message_start` + 仅 `output_tokens` 的 `message_delta` `PartialUsage` 序列），同时锁定 `SecretString` 脱敏与 `CancelToken` 并发唤醒/无泄漏语义。
 - [T-008](../../specs/T-008-ir-and-spi.md) 验收通过后将本 ADR 状态改为 `accepted`。

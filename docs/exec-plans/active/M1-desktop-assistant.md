@@ -26,7 +26,7 @@ T-008～T-010 已写 spec，其余任务等 T-008 的 SPI 合并后再拆 spec�
 | T-010 | 首个协议适配 crate：Anthropic Messages（流式 SSE，本地 mock server 测试，含真实形状 fixture 往返） | T-008 | medium | todo |
 | T-011 | 系统钥匙串凭据存取：src-tauri 实现 agent-core 声明的凭据 trait，密钥不出 Rust 侧 | T-008 | high | todo |
 | T-012 | Tauri 桥接：发送消息、取消、事件流三个 IPC 命令与 capability 最小授权，IR 事件转前端 DTO | T-009、T-010、T-011 | high | todo |
-| T-013 | 最小双栏对话 UI：左栏新建会话占位，右栏对话流与底部输入舱，流式渲染文本与停止按钮（**完成即达成“能对话”里程碑**） | T-012 | medium | todo |
+| T-013 | 最小双栏对话 UI：macOS Overlay 交通灯 / Windows 自绘顶栏、亮/暗手动与跟随系统切换、左栏新建会话与底部固定入口占位，右栏对话流与底部输入舱，流式渲染文本与停止按钮（**完成即达成“能对话”里程碑**） | T-012 | medium | todo |
 | T-014 | OpenAI Chat Completions 适配 crate（tool_calls / role=tool、流式 tool_calls 按 index 拼接、无推理块时的降级） | T-010 | medium | todo |
 | T-015 | OpenAI Responses 适配 crate（function_call / function_call_output、reasoning item 与 encrypted_content 回传、previous_response_id 可选） | T-010 | medium | todo |
 | T-016 | SQLite 会话存储插件：实现 `Storage`，会话列表、消息（IR）持久化与迁移 | T-009 | high | todo |
@@ -36,9 +36,9 @@ T-008～T-010 已写 spec，其余任务等 T-008 的 SPI 合并后再拆 spec�
 | T-020 | 审批策略引擎：allow / ask / deny 规则、工作区边界判定，挂接 T-009 的审批挂起点 | T-009 | high | todo |
 | T-021 | 文件沙箱工具：工作区内读写，越界走审批 | T-020 | high | todo |
 | T-022 | 受控终端工具：命令执行、超时与输出截断，高危命令默认 deny | T-020 | high | todo |
-| T-023 | 流内审批卡 UI 与恢复执行的 IPC 命令 | T-012、T-020 | high | todo |
-| T-024 | 设置页：模型与网关（三协议的 base URL / 模型名）、钥匙串、外观、默认安全策略，复用 T-007 原语 | T-011、T-014、T-015、T-020 | medium | todo |
-| T-025 | 基础上下文预算插件：实现 `Context`，按模型窗口裁剪历史并保留工具调用配对 | T-009 | medium | todo |
+| T-023 | 流内审批卡 UI 与恢复执行的 IPC 命令 | T-012、T-013、T-020 | high | todo |
+| T-024 | 设置页与运行时完整组装：模型与网关（三协议的 base URL / 模型名）、钥匙串、外观、默认安全策略，接入内置沙箱/终端工具，复用 T-007 原语 | T-011、T-012、T-013、T-014、T-015、T-020、T-021、T-022 | medium | todo |
+| T-025 | 基础上下文预算插件：实现 `Context` 并接入 `src-tauri` 运行时组装，按模型窗口裁剪历史并保留工具调用配对 | T-009、T-012 | medium | todo |
 
 关键路径：T-008 → T-009 / T-010 / T-011（可并行开发，不改同一组文件）→ T-012 → T-013。T-013 合并即达成“能对话”。
 
