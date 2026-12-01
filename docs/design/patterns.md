@@ -76,7 +76,7 @@ Agent 执行推理、文件读写、命令执行与知识检索时，过程默�
 
 - 沿用 macOS 系统设置单列分组布局：`max-w-[640px] mx-auto px-6 py-8`。
 - 每个分组为标题（`text-ui font-medium text-fg-secondary`）+ 分组列表容器（`bg-surface-subtle rounded-md`，内部行间以 `1px border-hairline` 分隔，首行上方与末行下方不画线）。T-007 亮/暗对比后定为填充底：描边容器内再放带描边的 select、按钮，会读成框套框。
-- 原语为 `src/lib/ui/settings-group.tsx` 的 `SettingsGroup` / `SettingsRow`，不收 `className`；控件经 `control` 渲染函数拿到 `id` 与 `aria-describedby`，按钮只取后者以保留自身文字作名称。
+- 原语为 `src/lib/ui/settings-group.tsx` 的 `SettingsGroup` / `SettingsRow`，不收 `className`；控件经 `control` 渲染函数拿到属性并直接展开：表单控件（默认 `kind="field"`）由 label 关联；按钮行用 `kind="action"`，保留自身文字作名称，行标签与说明一起进 `aria-describedby`。标签与说明带 `break-words`，防插件传入的长串盖住控件。
 - 每行标签与简短说明居左，控件（Switch、Select、输入框、按钮）居右对齐。用户 TS 插件的声明式 Schema 严格复用同一分组行组件，禁止注入自定义样式。
 
 ## 8. 图标与空白/错误态

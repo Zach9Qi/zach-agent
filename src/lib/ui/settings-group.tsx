@@ -23,33 +23,45 @@ export function SettingsGroup({ title, children }: SettingsGroupProps) {
 }
 
 export interface SettingsRowControlProps {
-  id: string;
+  id?: string;
   "aria-describedby"?: string;
 }
 
 export interface SettingsRowProps {
   label: string;
   description?: string;
-  // 用渲染函数把 id 交给控件，而不是 cloneElement 偷偷改写子元素：
-  // 表单控件展开 ids 即与标签关联；按钮应只取 aria-describedby，否则 label 会顶替按钮自身文字成为名称。
+  // field：select、输入框等可被 label 关联的控件。action：按钮，自身文字就是名称，
+  // 若用 label 关联，行标签会顶替“清除”成为名称，所以改为把行标签放进描述。
+  kind?: "field" | "action";
+  // 用渲染函数下发属性，而不是 cloneElement 偷偷改写子元素；两种 kind 都直接展开 ids。
   control: (ids: SettingsRowControlProps) => ReactNode;
 }
 
-export function SettingsRow({ label, description, control }: SettingsRowProps) {
+export function SettingsRow({ label, description, kind = "field", control }: SettingsRowProps) {
   const controlId = useId();
+  const labelId = useId();
   const descriptionId = useId();
-  const ids: SettingsRowControlProps = description
-    ? { id: controlId, "aria-describedby": descriptionId }
-    : { id: controlId };
+  const ids: SettingsRowControlProps =
+    kind === "action"
+      ? { "aria-describedby": description ? `${labelId} ${descriptionId}` : labelId }
+      : { id: controlId, ...(description && { "aria-describedby": descriptionId }) };
+  // break-words：插件 Schema 可能传入环境变量名、URL 这类无断点长串，不换行会盖住右侧控件。
+  const labelClass = "block text-ui break-words text-fg";
 
   return (
     <div data-settings-row className="flex min-h-11 items-center justify-between gap-4 px-4 py-2.5">
       <div className="min-w-0 flex-1">
-        <label htmlFor={controlId} className="block text-ui text-fg">
-          {label}
-        </label>
+        {kind === "action" ? (
+          <span id={labelId} className={labelClass}>
+            {label}
+          </span>
+        ) : (
+          <label htmlFor={controlId} className={labelClass}>
+            {label}
+          </label>
+        )}
         {description && (
-          <p id={descriptionId} className="mt-0.5 text-meta text-fg-secondary">
+          <p id={descriptionId} className="mt-0.5 text-meta break-words text-fg-secondary">
             {description}
           </p>
         )}
