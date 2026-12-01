@@ -84,6 +84,7 @@ class ClassifyPathsTest(unittest.TestCase):
             "harness/agents/reviewer.md",
             "harness/tests/test_checks.py",
             ".githooks/pre-commit",
+            ".githooks/pre-push",
             ".claude/settings.json",
             ".agents/hooks.json",
             ".github/CODEOWNERS",

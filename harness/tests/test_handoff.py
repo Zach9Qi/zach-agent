@@ -193,6 +193,63 @@ class BriefAndMultiBranchTest(unittest.TestCase):
                 for unmatched_branch in ("feat/AT-005", "task/T-005x"):
                     self.assertIsNone(handoff.match_branch_task(unmatched_branch), unmatched_branch)
 
+    def test_brief_marks_complete_handoff_without_reread_prompt_and_flags_omissions(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            repo = init_temp_repo(tmp)
+            hdir = repo / ".handoffs"
+            hdir.mkdir()
+            hf = hdir / "main.md"
+
+            # 1. 精简交接：所有实质内容都已完整呈现，不得诱导重读或 --full
+            hf.write_text(
+                "# 交接：main\n\n"
+                "- 更新时间：2026-12-01 19:00\n"
+                "- 状态：已收尾（PR #21 已合并）\n\n"
+                "## 现场与阻塞\n"
+                "- 工作区干净，5 项独立任务待开工。\n\n"
+                "## 下一步\n"
+                "1. 推进 T-011\n"
+                "2. 并行开 worktree 推进 T-014\n\n"
+                "## 待人类决定\n"
+                "- 无\n",
+                encoding="utf-8",
+            )
+            with mock.patch.object(core, "ROOT", repo):
+                complete_brief = handoff.build_brief(POLICY)
+            self.assertIn("已完整展示，无需重读 .handoffs/main.md", complete_brief)
+            self.assertNotIn("--full", complete_brief)
+
+            # 2. 各类省略场景：单行超长截断、条目超限、历史段落、头部未展示正文、三级标题 -> 必须提示 --full
+            omitted_cases = {
+                "long_line": (
+                    "# 交接：main\n\n- 状态：进行中\n\n## 现场与阻塞\n"
+                    f"- {'超长现场细节' * 25}\n"
+                ),
+                "too_many_blocks": (
+                    "# 交接：main\n\n- 状态：进行中\n\n## 现场与阻塞\n"
+                    "- 阻塞一\n- 阻塞二\n- 阻塞三\n"
+                ),
+                "history_section": (
+                    "# 交接：main\n\n- 状态：进行中\n\n## 当前进展\n"
+                    "- 旧提交历史详情\n\n## 下一步\n1. 继续实现\n"
+                ),
+                "head_extra_note": (
+                    "# 交接：main\n\n- 状态：进行中\n- 头部额外备注\n\n## 下一步\n1. 继续实现\n"
+                ),
+                "sub_heading": (
+                    "# 交接：main\n\n- 状态：进行中\n\n## 现场与阻塞\n### 子分组\n- 阻塞一\n"
+                ),
+            }
+            for name, content in omitted_cases.items():
+                hf.write_text(content, encoding="utf-8")
+                with mock.patch.object(core, "ROOT", repo):
+                    omitted_brief = handoff.build_brief(POLICY)
+                self.assertIn("--full", omitted_brief, name)
+                self.assertNotIn("无需重读", omitted_brief, name)
+
+            # 公开 extract_handoff_digest 保持返回 list[str] 兼容
+            self.assertIsInstance(handoff.extract_handoff_digest(hf.read_text(encoding="utf-8")), list)
+
     def test_main_branch_brief_shows_single_head_and_omits_empty_tasks(self):
         with tempfile.TemporaryDirectory() as tmp:
             repo = init_temp_repo(tmp)

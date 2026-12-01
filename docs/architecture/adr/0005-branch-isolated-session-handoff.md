@@ -24,7 +24,7 @@ ADR-0004 移除 `harness/state/` 和 `SessionStart`/`Stop` 后，新会话出现
    - Claude Code（`.claude/settings.json`）与 Antigravity（`.agents/hooks.json`）调用只读 `harness/hooks/hook.py --event session_start`：
      - **子代理豁免**：识别 Claude `agent_type` 与 Antigravity 显式子代理标识；对 Antigravity 运行时载荷仅在存在非空 `lastUserInput` 或 `transcriptPath` 已含 `USER_INPUT` 时注入，子代理（无 `USER_INPUT`）直接跳过，防止作者交接污染 `reviewer` 等子代理。
      - **分支裁剪**：`main` 只显示最新 1 条 commit、非空待办任务表与进行中计划；特性分支只显示 `base..HEAD` 未合并提交（上限 3 条）与分支名匹配到的单条 spec 路径，不塞入无关任务表或执行计划；独立 worktree 在首行显式标注。
-     - **交接摘要而非全文**：默认仅注入交接核心摘要（状态、现场与阻塞、下一步、待人类决定）与按需读取指针，不展开同工作区其他分支详情（仅在存在时给 1 行计数提示）；Claude `source="compact"` 仅注入最薄锚点与摘要。
+     - **交接摘要而非全文**：默认仅注入交接核心摘要（状态、现场与阻塞、下一步、待人类决定）；相对原文存在省略或截断时附按需读取与 `--full` 指针，全文已完整展示时显式标注无需重读，避免会话冷启动冗余读文件；不展开同工作区其他分支详情（仅在存在时给 1 行计数提示）；Claude `source="compact"` 仅注入最薄锚点与摘要。
    - `python harness/bin/hx.py handoff` 支持 `--full`（展开当前交接正文）、`--all`（展开同工作区其他分支与全局任务/计划）、`--path`、`--prune`。
 3. **轻量只读 `Stop` 钩子兜底写入**：
    - 仅检查两类条件：当前交接超预算（或非 UTF-8 编码），或工作区存在改动（含整目录删除）/ 非主分支有领先基线的新提交而当前分支交接缺失或早于最新改动/提交。

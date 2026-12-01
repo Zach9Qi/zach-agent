@@ -22,9 +22,15 @@ def _cfg(policy: dict | None = None) -> dict:
     return {**_DEFAULT_CFG, **(p.get("handoff") or {})}
 
 
-def _clip(text: str, limit: int) -> str:
+def _clip_flagged(text: str, limit: int) -> tuple[str, bool]:
     s = " ".join(text.split())
-    return s[:limit] + ("…" if len(s) > limit else "")
+    if len(s) > limit:
+        return s[:limit] + "…", True
+    return s, False
+
+
+def _clip(text: str, limit: int) -> str:
+    return _clip_flagged(text, limit)[0]
 
 
 def _is_none_value(text: str) -> bool:
@@ -211,14 +217,15 @@ def check_budget(path: Path, policy: dict | None = None) -> str | None:
     return None
 
 
-def extract_handoff_digest(text: str) -> list[str]:
-    """从交接正文仅提取接手最小状态（状态、现场与阻塞、下一步、待人类决定），屏蔽历史明细段。"""
+def _extract_handoff_digest(text: str) -> tuple[list[str], bool]:
+    """从交接正文提取接手最小状态，并返回 (摘要行列表, 是否相对原文存在省略或截断)。"""
     status = ""
     blockers: list[str] = []
     next_steps: list[str] = []
     decisions: list[str] = []
     fallback: list[str] = []
     section = "head"
+    omitted = False
 
     for raw in text.splitlines():
         s = raw.strip()
@@ -236,24 +243,55 @@ def extract_handoff_digest(text: str) -> list[str]:
                 # 跳过旧模板的“当前进展”“关键上下文与坑”等历史长段落
                 section = "other"
             continue
+        if s.startswith("# "):
+            continue
         if s.startswith("#"):
+            omitted = True
             continue
         m_st = _STATUS_RE.match(s)
-        if m_st and not status:
-            status = _clip(m_st.group(1), 140)
+        if m_st:
+            if not status:
+                status, clipped = _clip_flagged(m_st.group(1), 140)
+                omitted = omitted or clipped
+            else:
+                omitted = True
             continue
         if s.startswith("- 更新时间") or s.startswith("* 更新时间"):
             continue
         m_it = _ITEM_RE.match(s)
         item = m_it.group(1) if m_it else s
-        if section == "block" and len(blockers) < 2 and not _is_none_value(item):
-            blockers.append(_clip(item, 120))
-        elif section == "next" and len(next_steps) < 3 and not _is_none_value(item):
-            next_steps.append(_clip(item, 140))
-        elif section == "decide" and len(decisions) < 3 and not _is_none_value(item):
-            decisions.append(_clip(item, 140))
-        elif section == "head" and len(fallback) < 2 and not _is_none_value(item):
-            fallback.append(_clip(item, 100))
+        if _is_none_value(item):
+            continue
+        if section == "block":
+            if len(blockers) < 2:
+                val, clipped = _clip_flagged(item, 120)
+                blockers.append(val)
+                omitted = omitted or clipped
+            else:
+                omitted = True
+        elif section == "next":
+            if len(next_steps) < 3:
+                val, clipped = _clip_flagged(item, 140)
+                next_steps.append(val)
+                omitted = omitted or clipped
+            else:
+                omitted = True
+        elif section == "decide":
+            if len(decisions) < 3:
+                val, clipped = _clip_flagged(item, 140)
+                decisions.append(val)
+                omitted = omitted or clipped
+            else:
+                omitted = True
+        elif section == "head":
+            if len(fallback) < 2:
+                val, clipped = _clip_flagged(item, 100)
+                fallback.append(val)
+                omitted = omitted or clipped
+            else:
+                omitted = True
+        else:
+            omitted = True
 
     lines: list[str] = []
     if status:
@@ -272,9 +310,16 @@ def extract_handoff_digest(text: str) -> list[str]:
         lines.append("- 待人类决定：")
         for d in decisions:
             lines.append(f"  - {d}")
+    if lines and fallback:
+        omitted = True
     if not lines:
         lines = [f"- {x}" for x in fallback] if fallback else ["（空）"]
-    return lines
+    return lines, omitted
+
+
+def extract_handoff_digest(text: str) -> list[str]:
+    """从交接正文仅提取接手最小状态（状态、现场与阻塞、下一步、待人类决定），屏蔽历史明细段。"""
+    return _extract_handoff_digest(text)[0]
 
 
 def summarize_handoff(path: Path) -> str:
@@ -365,8 +410,12 @@ def _append_handoff_section(out: list[str], hf: Path, hf_rel: str, cfg: dict, po
             text = text[:cap] + "\n…（已截断，请精简交接文件）"
         out.append(text or "（空）")
     else:
-        out.extend(extract_handoff_digest(text))
-        out.append(f"完整交接：{hf_rel}（需细节时按需读取或运行 `python harness/bin/hx.py handoff --full`）")
+        digest_lines, omitted = _extract_handoff_digest(text)
+        out.extend(digest_lines)
+        if omitted:
+            out.append(f"完整交接：{hf_rel}（摘要有省略，需细节时按需读取或运行 `python harness/bin/hx.py handoff --full`）")
+        else:
+            out.append(f"完整交接：上方已完整展示，无需重读 {hf_rel}")
 
 
 def build_brief(
