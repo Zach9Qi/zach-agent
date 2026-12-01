@@ -36,10 +36,11 @@ export function SettingsPanel() {
           control={(ids) => <NativeSelect {...ids} options={["30 天", "90 天", "永久"]} />}
         />
         <SettingsRow
+          kind="action"
           label="本地知识库索引"
           description="删除后下次检索时重建，约需数分钟"
           control={(ids) => (
-            <Button variant="outline" className="h-7 px-3" aria-describedby={ids["aria-describedby"]}>
+            <Button variant="outline" className="h-7 px-3" {...ids}>
               清除索引
             </Button>
           )}

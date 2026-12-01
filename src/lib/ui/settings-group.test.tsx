@@ -96,18 +96,39 @@ describe("SettingsRow", () => {
     expect(slot).toContainElement(screen.getByLabelText("主题"));
   });
 
-  it("按钮控件只取描述时保留自身文字作为名称", () => {
+  it("标签与说明遇到无断点长串时换行，不溢出盖住控件", () => {
+    renderAppearance();
+
+    expect(screen.getByText("主题")).toHaveClass("break-words");
+    expect(screen.getByText("跟随系统时随 macOS 外观切换")).toHaveClass("break-words");
+  });
+
+  it("表单行的 label for 指向控件本身，不留悬空引用", () => {
+    renderAppearance();
+
+    const select = screen.getByRole("combobox", { name: "主题" });
+    expect(screen.getByText("主题").closest("label")).toHaveAttribute("for", select.id);
+  });
+
+  it("按钮行保留按钮自身文字作名称，行标签与说明一起成为可访问描述", () => {
     render(
       <SettingsGroup title="数据">
         <SettingsRow
+          kind="action"
           label="本地索引"
           description="删除后下次检索时重建"
-          control={(ids) => <button type="button" aria-describedby={ids["aria-describedby"]}>清除</button>}
+          control={(ids) => <button type="button" {...ids}>清除</button>}
         />
+        <SettingsRow kind="action" label="审计日志" control={(ids) => <button type="button" {...ids}>清除</button>} />
       </SettingsGroup>,
     );
 
-    const button = screen.getByRole("button", { name: "清除" });
-    expect(button).toHaveAccessibleDescription("删除后下次检索时重建");
+    const [index, audit] = screen.getAllByRole("button", { name: "清除" });
+    // 两个同名“清除”只能靠描述区分，所以行标签必须进描述；无说明的行也要读得到标签。
+    expect(index).toHaveAccessibleDescription("本地索引 删除后下次检索时重建");
+    expect(audit).toHaveAccessibleDescription("审计日志");
+    expect(index).not.toHaveAttribute("id");
+    // 按钮行没有可关联的表单控件，标签不能渲染成带悬空 for 的 label。
+    expect(screen.getByText("本地索引").closest("label")).toBeNull();
   });
 });
