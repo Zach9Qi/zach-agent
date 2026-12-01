@@ -225,6 +225,7 @@ def _extract_handoff_digest(text: str) -> tuple[list[str], bool]:
     decisions: list[str] = []
     fallback: list[str] = []
     section = "head"
+    seen_title = False
     omitted = False
 
     for raw in text.splitlines():
@@ -244,6 +245,10 @@ def _extract_handoff_digest(text: str) -> tuple[list[str], bool]:
                 section = "other"
             continue
         if s.startswith("# "):
+            if not seen_title and section == "head" and not status and not fallback:
+                seen_title = True
+                continue
+            omitted = True
             continue
         if s.startswith("#"):
             omitted = True

@@ -219,9 +219,18 @@ class BriefAndMultiBranchTest(unittest.TestCase):
             self.assertIn("已完整展示，无需重读 .handoffs/main.md", complete_brief)
             self.assertNotIn("--full", complete_brief)
 
-            # 2. 各类省略场景：单行超长截断、条目超限、历史段落、头部未展示正文、三级标题 -> 必须提示 --full
+            # 1b. 自由格式短交接（无二级标题且未超限）也属于完整展示
+            hf.write_text("# 随手记\n\n- 待查并发锁问题\n- 明日补集成测试\n", encoding="utf-8")
+            with mock.patch.object(core, "ROOT", repo):
+                freeform_brief = handoff.build_brief(POLICY)
+            self.assertIn("已完整展示，无需重读 .handoffs/main.md", freeform_brief)
+            self.assertNotIn("--full", freeform_brief)
+
+            # 2. 各类省略场景：覆盖所有段落的超长截断、超条数、历史段、头部备注、非首行一级标题与三级标题 -> 必须提示 --full
             omitted_cases = {
-                "long_line": (
+                "long_status": f"# 交接：main\n\n- 状态：{'超长状态说明' * 25}\n",
+                "duplicate_status": "# 交接：main\n\n- 状态：进行中\n- 状态：补充说明\n",
+                "long_block": (
                     "# 交接：main\n\n- 状态：进行中\n\n## 现场与阻塞\n"
                     f"- {'超长现场细节' * 25}\n"
                 ),
@@ -229,6 +238,24 @@ class BriefAndMultiBranchTest(unittest.TestCase):
                     "# 交接：main\n\n- 状态：进行中\n\n## 现场与阻塞\n"
                     "- 阻塞一\n- 阻塞二\n- 阻塞三\n"
                 ),
+                "long_next": (
+                    "# 交接：main\n\n- 状态：进行中\n\n## 下一步\n"
+                    f"1. {'超长下一步计划' * 25}\n"
+                ),
+                "too_many_next": (
+                    "# 交接：main\n\n- 状态：进行中\n\n## 下一步\n"
+                    "1. 第一步\n2. 第二步\n3. 第三步\n4. 第四步\n"
+                ),
+                "long_decision": (
+                    "# 交接：main\n\n- 状态：进行中\n\n## 待人类决定\n"
+                    f"- {'超长待决事项' * 25}\n"
+                ),
+                "too_many_decisions": (
+                    "# 交接：main\n\n- 状态：进行中\n\n## 待人类决定\n"
+                    "- 决定一\n- 决定二\n- 决定三\n- 决定四\n"
+                ),
+                "long_fallback": f"# 随手记\n\n- {'超长自由备注' * 20}\n",
+                "too_many_fallback": "# 随手记\n\n- 第一条\n- 第二条\n- 第三条\n",
                 "history_section": (
                     "# 交接：main\n\n- 状态：进行中\n\n## 当前进展\n"
                     "- 旧提交历史详情\n\n## 下一步\n1. 继续实现\n"
@@ -236,6 +263,11 @@ class BriefAndMultiBranchTest(unittest.TestCase):
                 "head_extra_note": (
                     "# 交接：main\n\n- 状态：进行中\n- 头部额外备注\n\n## 下一步\n1. 继续实现\n"
                 ),
+                "mid_body_h1": (
+                    "# 交接：main\n\n- 状态：进行中\n\n## 现场与阻塞\n"
+                    "# 注意先清 cache 再复现\n- 端口被占用\n"
+                ),
+                "second_h1": "# 交接：main\n# 补充主标题\n\n- 状态：进行中\n",
                 "sub_heading": (
                     "# 交接：main\n\n- 状态：进行中\n\n## 现场与阻塞\n### 子分组\n- 阻塞一\n"
                 ),

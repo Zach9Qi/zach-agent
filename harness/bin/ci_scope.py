@@ -21,7 +21,6 @@ DOCS_ONLY_PREFIXES = ("docs/",)
 DOCS_ONLY_FILES = frozenset({
     "README.md",
     "CHANGELOG.md",
-    ".gitignore",
     ".editorconfig",
 })
 DOCS_ONLY_GLOBS = ("LICENSE*",)
@@ -55,9 +54,11 @@ RUST_FILES = frozenset({
 BOTH_FE_RS_FILES = frozenset({"src-tauri/tauri.conf.json"})
 # 本地 ESLint 插件直接被 eslint.config.js 导入，同时影响前端 lint 与 harness。
 BOTH_FE_HARNESS_PREFIXES = ("harness/eslint/",)
+# 根 Cargo.toml 同时受 Rust 构建与 NativeGatesTest（workspace 通配成员守卫）约束。
+BOTH_RS_HARNESS_FILES = frozenset({"Cargo.toml"})
 
 HARNESS_PREFIXES = ("harness/", ".githooks/", ".claude/", ".agents/", ".github/")
-HARNESS_FILES = frozenset({"AGENTS.md", "CLAUDE.md"})
+HARNESS_FILES = frozenset({"AGENTS.md", "CLAUDE.md", ".gitignore", "docs/runbooks/multi-agent.md"})
 
 
 def _normalize(path: str) -> str:
@@ -87,6 +88,10 @@ def classify_paths(paths: list[str]) -> dict[str, bool]:
             continue
         if p.startswith(BOTH_FE_HARNESS_PREFIXES):
             scope["frontend"] = True
+            scope["harness"] = True
+            continue
+        if p in BOTH_RS_HARNESS_FILES:
+            scope["rust"] = True
             scope["harness"] = True
             continue
         matched = False

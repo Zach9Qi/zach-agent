@@ -1,6 +1,7 @@
 """CI 变更范围判定自测：守住“白名单跳过、未知一律全量”的保守策略。"""
 from __future__ import annotations
 
+import ast
 import io
 import contextlib
 import sys
@@ -22,7 +23,7 @@ class ClassifyPathsTest(unittest.TestCase):
         for paths in (
             ["docs/specs/T-008-ir-and-spi.md"],
             ["docs/architecture/adr/0007-protocol-agnostic-ir-and-plugin-spi.md", "README.md"],
-            ["CHANGELOG.md", "LICENSE", ".gitignore", ".editorconfig"],
+            ["CHANGELOG.md", "LICENSE", ".editorconfig", "docs/runbooks/human-guide.md"],
             ["docs\\exec-plans\\tech-debt.md"],
         ):
             self.assertEqual(
@@ -61,7 +62,6 @@ class ClassifyPathsTest(unittest.TestCase):
             "crates/agent-core/Cargo.toml",
             "src-tauri/src/commands.rs",
             "src-tauri/Cargo.toml",
-            "Cargo.toml",
             "Cargo.lock",
             "rust-toolchain.toml",
             ".cargo/config.toml",
@@ -71,6 +71,12 @@ class ClassifyPathsTest(unittest.TestCase):
                 {"frontend": False, "rust": True, "harness": False},
                 path,
             )
+
+    def test_root_cargo_toml_enables_both_rust_and_harness(self):
+        self.assertEqual(
+            ci_scope.classify_paths(["Cargo.toml"]),
+            {"frontend": False, "rust": True, "harness": True},
+        )
 
     def test_tauri_conf_enables_both_frontend_and_rust(self):
         self.assertEqual(
@@ -90,6 +96,8 @@ class ClassifyPathsTest(unittest.TestCase):
             ".github/CODEOWNERS",
             "AGENTS.md",
             "CLAUDE.md",
+            ".gitignore",
+            "docs/runbooks/multi-agent.md",
         ):
             self.assertEqual(
                 ci_scope.classify_paths([path]),
@@ -116,6 +124,50 @@ class ClassifyPathsTest(unittest.TestCase):
             ci_scope.classify_paths(["harness/eslint/design-guard.js"]),
             {"frontend": True, "rust": False, "harness": True},
         )
+
+    def test_all_repo_files_read_by_harness_tests_trigger_harness_scope(self):
+        """结构守卫：凡被 harness/tests 直接读取断言的仓库静态文件，变更时必须触发 harness=True。"""
+        checked_paths: set[str] = set()
+
+        def extract_root_rel(node: ast.AST) -> str | None:
+            parts: list[str] = []
+            cur = node
+            while isinstance(cur, ast.BinOp) and isinstance(cur.op, ast.Div):
+                if not (isinstance(cur.right, ast.Constant) and isinstance(cur.right.value, str)):
+                    return None
+                parts.append(cur.right.value)
+                cur = cur.left
+            if isinstance(cur, ast.Name) and cur.id == "ROOT" and parts:
+                return "/".join(reversed(parts))
+            return None
+
+        for test_file in ("test_checks.py", "test_guard.py"):
+            tree = ast.parse((ROOT / "harness" / "tests" / test_file).read_text(encoding="utf-8"))
+            for node in ast.walk(tree):
+                if not isinstance(node, ast.Call) or not node.args:
+                    continue
+                if isinstance(node.func, ast.Name) and node.func.id == "read":
+                    arg = node.args[0]
+                    if isinstance(arg, ast.Constant) and isinstance(arg.value, str):
+                        checked_paths.add(arg.value)
+                elif (
+                    isinstance(node.func, ast.Attribute)
+                    and node.func.attr == "read_json"
+                    and isinstance(node.func.value, ast.Name)
+                    and node.func.value.id == "core"
+                ):
+                    rel = extract_root_rel(node.args[0])
+                    if rel:
+                        checked_paths.add(rel)
+
+        # 确认扫描器确实抓到了已知跨目录被测文件（防止 AST 模式失效导致空转通过）
+        for expected in ("AGENTS.md", ".gitignore", "Cargo.toml", "docs/runbooks/multi-agent.md", ".githooks/pre-push"):
+            self.assertIn(expected, checked_paths)
+        for path in sorted(checked_paths):
+            self.assertTrue(
+                ci_scope.classify_paths([path])["harness"],
+                f"harness/tests 直接读取的 {path} 未触发 harness=True，请将其加入 ci_scope.py",
+            )
 
 
 class CliTest(unittest.TestCase):
