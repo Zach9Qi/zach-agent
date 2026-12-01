@@ -25,6 +25,19 @@ describe("DesignSpecimen 主题切换", () => {
     expect(document.documentElement).not.toHaveAttribute("data-theme");
     expect(within(bar).getByRole("button", { name: "跟随系统" })).toHaveAttribute("aria-pressed", "true");
   });
+
+  it("选中项悬停时仍保持选中底，不被 plain 变体的悬停底覆盖", async () => {
+    const user = userEvent.setup();
+    render(<DesignSpecimen />);
+    const bar = screen.getByRole("group", { name: "主题" });
+
+    await user.click(within(bar).getByRole("button", { name: "深色" }));
+
+    const selected = within(bar).getByRole("button", { name: "深色" });
+    expect(selected).toHaveClass("bg-fill-selected", "hover:bg-fill-selected");
+    expect(selected).not.toHaveClass("hover:bg-fill-hover");
+    expect(within(bar).getByRole("button", { name: "浅色" })).toHaveClass("hover:bg-fill-hover");
+  });
 });
 
 describe("DesignSpecimen 步骤时间轴", () => {
@@ -33,16 +46,23 @@ describe("DesignSpecimen 步骤时间轴", () => {
     render(<DesignSpecimen />);
     const summary = screen.getByRole("button", { name: /已完成 4 步/ });
 
+    // 收折时内容仍在 DOM 里做过渡，必须 inert，否则 Tab 会停在不可见的步骤按钮上。
+    const region = document.getElementById(summary.getAttribute("aria-controls") ?? "");
+    expect(region).not.toBeNull();
+
     expect(summary).toHaveAttribute("aria-expanded", "false");
     expect(screen.queryByRole("list", { name: "执行步骤" })).not.toBeInTheDocument();
+    expect(region).toHaveAttribute("inert");
 
     await user.click(summary);
     expect(summary).toHaveAttribute("aria-expanded", "true");
     expect(screen.getByRole("list", { name: "执行步骤" })).toBeInTheDocument();
+    expect(region).not.toHaveAttribute("inert");
 
     await user.click(summary);
     expect(summary).toHaveAttribute("aria-expanded", "false");
     expect(screen.queryByRole("list", { name: "执行步骤" })).not.toBeInTheDocument();
+    expect(region).toHaveAttribute("inert");
   });
 
   it("点击单步展开等宽入参出参块，再次点击收折", async () => {
@@ -62,6 +82,7 @@ describe("DesignSpecimen 步骤时间轴", () => {
 
     await user.click(step);
     expect(step).toHaveAttribute("aria-expanded", "false");
+    expect(document.getElementById(step.getAttribute("aria-controls") ?? "")).toHaveAttribute("inert");
     expect(screen.queryByRole("region", { name: /读取 crates\/agent-core\/src\/plugin.rs 的入参与出参/ })).toBeNull();
   });
 
@@ -78,6 +99,9 @@ describe("DesignSpecimen 实景元素", () => {
     render(<DesignSpecimen />);
 
     expect(screen.getAllByRole("group", { name: /请求/ })).toHaveLength(2);
+    // 多张审批卡并存时只有最新一张拿默认焦点（patterns.md 第 5 节），先挂载的不能被后挂载的抢走，反之亦然。
+    const latest = screen.getByRole("group", { name: "请求删除工作区外的目录" });
+    expect(within(latest).getByRole("button", { name: "拒绝" })).toHaveFocus();
     expect(screen.getByRole("textbox", { name: "输入消息" })).toBeInTheDocument();
     for (const name of ["知识库", "插件", "用量与审计", "设置"]) {
       expect(screen.getByRole("button", { name })).toBeInTheDocument();

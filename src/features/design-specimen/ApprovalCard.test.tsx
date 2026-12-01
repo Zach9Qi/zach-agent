@@ -36,4 +36,16 @@ describe("ApprovalCard", () => {
     expect(screen.queryAllByRole("button")).toHaveLength(0);
     expect(screen.getByText("已拒绝")).toBeInTheDocument();
   });
+
+  it("autoFocus 为 false 时不抢焦点，多卡并存时焦点留在调用方指定的那张", () => {
+    render(
+      <>
+        <ApprovalCard risk="high" title="请求删除工作区外的目录" detail="rm -r ../cache" />
+        <ApprovalCard risk="normal" title="请求执行终端命令" detail="cargo test" autoFocus={false} />
+      </>,
+    );
+
+    const high = screen.getByRole("group", { name: "请求删除工作区外的目录" });
+    expect(within(high).getByRole("button", { name: "拒绝" })).toHaveFocus();
+  });
 });

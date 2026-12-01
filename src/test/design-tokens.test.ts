@@ -272,3 +272,48 @@ describe("tokens.md 2.1 对比度配对矩阵", () => {
     expect(over(parseColor("rgb(0 0 0 / 0.5)"), white).r).toBeCloseTo(127.5, 5);
   });
 });
+
+// T-006 样板页校准（tokens.md 交互填充层）：填充层之间差异太小时界面照样渲染，对比度矩阵也全过，
+// 只有并排看才发现悬停和选中分不开。阈值取校准后实测的下限，按 0–255 通道的最大差值算。
+const MIN_FILL_STEP = 7;
+
+function layered(vars: Map<string, string>, theme: string, layers: string[]): Rgba {
+  const [first, ...rest] = layers;
+  if (first === undefined) throw new Error("叠层不能为空");
+  return rest.reduce((base, layer) => over(tokenColor(vars, layer, theme), base), tokenColor(vars, first, theme));
+}
+
+function channelStep(vars: Map<string, string>, theme: string, a: string[], b: string[]): number {
+  const x = layered(vars, theme, a);
+  const y = layered(vars, theme, b);
+  return Math.max(Math.abs(x.r - y.r), Math.abs(x.g - y.g), Math.abs(x.b - y.b));
+}
+
+function fillStepIssues(vars: Map<string, string>, theme: string): string[] {
+  const pairs: [string[], string[]][] = [
+    [["surface-sidebar", "fill-hover"], ["surface-sidebar", "fill-selected"]],
+    [["surface-sidebar"], ["surface-sidebar", "fill-hover"]],
+    [["surface-canvas"], ["surface-canvas", "fill-hover"]],
+    [["surface-raised"], ["surface-raised", "fill-hover"]],
+  ];
+  return pairs.flatMap(([a, b]) => {
+    const step = channelStep(vars, theme, a, b);
+    return step >= MIN_FILL_STEP ? [] : [`${theme} ${a.join("+")} 与 ${b.join("+")} 只差 ${step.toFixed(1)}/255`];
+  });
+}
+
+describe("T-006 填充层可分辨度", () => {
+  const blocks = parseBlocks(CSS);
+
+  it("左栏悬停与选中、各表面上的悬停底，亮暗两套通道差都不低于阈值", () => {
+    expect([...fillStepIssues(blocks.light, "亮色"), ...fillStepIssues(blocks.darkAttr, "暗色")]).toEqual([]);
+  });
+
+  it("亮色悬停改回校准前的 0.045 会被发现", () => {
+    const light = new Map(blocks.light);
+    light.set("--fill-hover", "rgb(0 0 0 / 0.045)");
+    expect(fillStepIssues(light, "亮色")).toEqual([
+      "亮色 surface-sidebar+fill-hover 与 surface-sidebar+fill-selected 只差 4.9/255",
+    ]);
+  });
+});

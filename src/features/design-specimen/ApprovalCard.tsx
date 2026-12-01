@@ -17,18 +17,20 @@ export interface ApprovalCardProps {
   title: string;
   // 完整命令或路径，纵向滚动而不截断，避免把危险参数藏在省略号后面。
   detail: string;
+  // 多张卡并存时只让最新出现的一张拿默认焦点，其余传 false，否则后挂载的卡会把焦点抢走。
+  autoFocus?: boolean;
 }
 
 // 流内审批卡（patterns.md 第 5 节）：默认焦点落在“拒绝”，误按回车不会放行；高危不提供“始终允许”。
-export function ApprovalCard({ risk, title, detail }: ApprovalCardProps) {
+export function ApprovalCard({ risk, title, detail, autoFocus = true }: ApprovalCardProps) {
   const [decision, setDecision] = useState<Decision | null>(null);
   const denyRef = useRef<HTMLButtonElement>(null);
   const titleId = useId();
   const high = risk === "high";
 
   useEffect(() => {
-    denyRef.current?.focus({ preventScroll: true });
-  }, []);
+    if (autoFocus) denyRef.current?.focus({ preventScroll: true });
+  }, [autoFocus]);
 
   return (
     <div

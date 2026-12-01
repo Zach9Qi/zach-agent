@@ -37,7 +37,7 @@ function ThemeBar() {
           <Button
             key={choice.value}
             aria-pressed={theme === choice.value}
-            className={cn("h-7 px-3", theme === choice.value && "bg-fill-selected text-fg")}
+            className={cn("h-7 px-3", theme === choice.value && "bg-fill-selected text-fg hover:bg-fill-selected")}
             onClick={() => {
               applyTheme(choice.value);
               setTheme(choice.value);
