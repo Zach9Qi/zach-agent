@@ -1,16 +1,22 @@
 //! zach-agent 微内核。
 //!
-//! 只放协议无关 IR、生命周期事件、插件 SPI 与取消/脱敏原语，
+//! 只放协议无关 IR、生命周期事件、插件 SPI、可中断 ReAct 执行循环、
+//! 流式响应收敛器（`ResponseAccumulator`）、审批代理（`ApprovalBroker`）与取消/脱敏原语，
 //! 不依赖 Tauri、具体异步运行时、网络/HTTP 客户端、数据库或系统钥匙串，
 //! 以便同一份内核既能挂在桌面壳下，也能编译成无头服务或 CLI。
 //! 这条约束由 `tests/manifest.rs` 与 `tests/layering.rs` 机械检查。
 
+pub mod accumulator;
+pub mod approval;
 pub mod cancel;
 pub mod error;
 pub mod ir;
+pub mod runtime;
 pub mod secret;
 pub mod spi;
 
+pub use accumulator::ResponseAccumulator;
+pub use approval::ApprovalBroker;
 pub use cancel::{CancelFuture, CancelSource, CancelToken};
 pub use error::CoreError;
 pub use ir::{
@@ -20,6 +26,7 @@ pub use ir::{
     StopReason, StoredMessage, StreamBlockDelta, StreamBlockKind, TokenUsage, ToolDefinition,
     ToolOutput, ToolResultContent, TraceEntry, TraceToolRecord,
 };
+pub use runtime::{AgentRuntime, DEFAULT_MAX_STEPS, NoopStorage, PassThroughContext, TurnRequest};
 pub use secret::SecretString;
 pub use spi::{
     ApprovalHandler, BoxFuture, BoxStream, Context, ContextInput, CredentialStore, Hook,
