@@ -1,6 +1,6 @@
 //! Anthropic Messages SSE 字节流解析与事件状态机。
 
-use std::collections::{BTreeMap, VecDeque};
+use std::collections::{BTreeMap, BTreeSet, VecDeque};
 
 use agent_core::{
     CoreError, ModelStreamEvent, PartialUsage, ProtocolKind, ReasoningOpaque, StopReason,
@@ -20,6 +20,7 @@ pub(crate) struct SseDecoder {
     has_data: bool,
     pending_signatures: BTreeMap<u32, String>,
     fallback_tool_inputs: BTreeMap<u32, String>,
+    ignored_blocks: BTreeSet<u32>,
     seen_message_stop: bool,
     errored: bool,
 }
@@ -307,6 +308,9 @@ impl SseDecoder {
             "content_block_stop" => {
                 match serde_json::from_value::<ContentBlockStopPayload>(value) {
                     Ok(payload) => {
+                        if self.ignored_blocks.remove(&payload.index) {
+                            return;
+                        }
                         if let Some(sig) = self.pending_signatures.remove(&payload.index)
                             && !sig.is_empty()
                         {
@@ -438,7 +442,10 @@ impl SseDecoder {
                     self.fallback_tool_inputs.insert(index, serialized);
                 }
             }
-            WireStartBlock::Other => {}
+            WireStartBlock::Other => {
+                // 屏蔽同 index 的后续增量与闭合事件，防止下游 ResponseAccumulator 因未开启块报错。
+                self.ignored_blocks.insert(index);
+            }
         }
     }
 
@@ -448,6 +455,9 @@ impl SseDecoder {
         out: &mut VecDeque<Result<ModelStreamEvent, CoreError>>,
     ) {
         let index = payload.index;
+        if self.ignored_blocks.contains(&index) {
+            return;
+        }
         match payload.delta {
             WireDelta::TextDelta { text } => {
                 if !text.is_empty() {
@@ -844,6 +854,141 @@ mod tests {
                 id: "toolu_z".into(),
                 name: "pwd".into(),
                 input: json!({}),
+            }]
+        );
+    }
+
+    #[test]
+    fn skips_unknown_content_blocks_without_breaking_accumulator() {
+        // 含未知扩展块（分别夹带已知 input_json_delta 与未知 delta）及后续正常 text 块，
+        // 必须屏蔽未知块的 delta 与 stop，使 ResponseAccumulator 完整收敛。
+        let sse = concat!(
+            "event: message_start\n",
+            "data: {\"type\":\"message_start\",\"message\":{\"id\":\"msg_unk\",\"model\":\"claude-sonnet-4-5\",\"usage\":{\"input_tokens\":20,\"output_tokens\":1}}}\n\n",
+            "event: content_block_start\n",
+            "data: {\"type\":\"content_block_start\",\"index\":0,\"content_block\":{\"type\":\"server_tool_use\",\"id\":\"srv_1\",\"name\":\"web_search\"}}\n\n",
+            "event: content_block_delta\n",
+            "data: {\"type\":\"content_block_delta\",\"index\":0,\"delta\":{\"type\":\"input_json_delta\",\"partial_json\":\"{\\\"q\\\":\\\"rust\\\"}\"}}\n\n",
+            "event: content_block_stop\n",
+            "data: {\"type\":\"content_block_stop\",\"index\":0}\n\n",
+            "event: content_block_start\n",
+            "data: {\"type\":\"content_block_start\",\"index\":1,\"content_block\":{\"type\":\"web_search_tool_result\",\"content\":[]}}\n\n",
+            "event: content_block_delta\n",
+            "data: {\"type\":\"content_block_delta\",\"index\":1,\"delta\":{\"type\":\"citations_delta\",\"citation\":{}}}\n\n",
+            "event: content_block_stop\n",
+            "data: {\"type\":\"content_block_stop\",\"index\":1}\n\n",
+            "event: content_block_start\n",
+            "data: {\"type\":\"content_block_start\",\"index\":2,\"content_block\":{\"type\":\"text\",\"text\":\"\"}}\n\n",
+            "event: content_block_delta\n",
+            "data: {\"type\":\"content_block_delta\",\"index\":2,\"delta\":{\"type\":\"text_delta\",\"text\":\"正常回复\"}}\n\n",
+            "event: content_block_stop\n",
+            "data: {\"type\":\"content_block_stop\",\"index\":2}\n\n",
+            "event: message_delta\n",
+            "data: {\"type\":\"message_delta\",\"delta\":{\"stop_reason\":\"end_turn\"},\"usage\":{\"output_tokens\":8}}\n\n",
+            "event: message_stop\n",
+            "data: {\"type\":\"message_stop\"}\n\n",
+        );
+
+        let events: Vec<ModelStreamEvent> = decode_in_chunks(sse.as_bytes(), 17)
+            .into_iter()
+            .collect::<Result<Vec<_>, _>>()
+            .expect("含未知扩展块的 SSE 流应正常解码");
+        let mut acc = ResponseAccumulator::new();
+        for ev in &events {
+            acc.push(ev).expect("ResponseAccumulator 不应因未知块报错");
+        }
+        let resp = acc.finish().expect("收敛应成功");
+        assert_eq!(
+            resp.content,
+            vec![ContentBlock::Text {
+                text: "正常回复".into()
+            }]
+        );
+    }
+
+    #[test]
+    fn covers_non_retryable_sse_error_invalid_utf8_malformed_json_and_prefilled_tool_input() {
+        // 1. 非可重试 SSE error + 脱敏
+        let non_retryable_err = concat!(
+            "event: error\n",
+            "data: {\"type\":\"error\",\"error\":{\"type\":\"invalid_request_error\",\"message\":\"bad Bearer secret_sse_token_99\"}}\n\n",
+        );
+        let err = decode_in_chunks(non_retryable_err.as_bytes(), 19)
+            .into_iter()
+            .find_map(Result::err)
+            .expect("invalid_request_error 必须返回 Err");
+        match err {
+            CoreError::Provider {
+                code,
+                message,
+                retryable,
+                status_code,
+            } => {
+                assert_eq!(code.as_deref(), Some("invalid_request_error"));
+                assert!(!retryable);
+                assert_eq!(status_code, None);
+                assert!(!message.contains("secret_sse_token_99"));
+                assert!(message.contains("[REDACTED]"));
+            }
+            other => panic!("预期非可重试 CoreError::Provider，实际：{other:?}"),
+        }
+
+        // 2. 非法 UTF-8 字节流
+        let invalid_utf8: &[u8] = b"event: message_start\ndata: \xFF\xFE\n\n";
+        let utf8_err = decode_in_chunks(invalid_utf8, 7)
+            .into_iter()
+            .find_map(Result::err)
+            .expect("非法 UTF-8 必须返回 Err");
+        assert!(matches!(
+            utf8_err,
+            CoreError::Provider {
+                code: Some(ref c),
+                retryable: false,
+                status_code: None,
+                ..
+            } if c == "invalid_utf8"
+        ));
+
+        // 3. 畸形 JSON data 帧
+        let malformed_json = b"event: message_start\ndata: {not valid json\n\n";
+        let json_err = decode_in_chunks(malformed_json, 9)
+            .into_iter()
+            .find_map(Result::err)
+            .expect("畸形 JSON 必须返回 Err");
+        assert!(matches!(
+            json_err,
+            CoreError::Provider {
+                code: Some(ref c),
+                retryable: false,
+                status_code: None,
+                ..
+            } if c == "invalid_sse_json"
+        ));
+
+        // 4. 代理网关在 content_block_start 预填非空 tool_use.input 且不发 input_json_delta
+        let prefilled_tool_sse = concat!(
+            "event: message_start\n",
+            "data: {\"type\":\"message_start\",\"message\":{\"id\":\"msg_pre\",\"model\":\"claude-sonnet-4-5\",\"usage\":{\"input_tokens\":5,\"output_tokens\":1}}}\n\n",
+            "event: content_block_start\n",
+            "data: {\"type\":\"content_block_start\",\"index\":0,\"content_block\":{\"type\":\"tool_use\",\"id\":\"toolu_pre\",\"name\":\"read_file\",\"input\":{\"path\":\"README.md\"}}}\n\n",
+            "event: content_block_stop\n",
+            "data: {\"type\":\"content_block_stop\",\"index\":0}\n\n",
+            "event: message_delta\n",
+            "data: {\"type\":\"message_delta\",\"delta\":{\"stop_reason\":\"tool_use\"},\"usage\":{\"output_tokens\":6}}\n\n",
+            "event: message_stop\n",
+            "data: {\"type\":\"message_stop\"}\n\n",
+        );
+        let mut acc = ResponseAccumulator::new();
+        for ev in decode_in_chunks(prefilled_tool_sse.as_bytes(), 11) {
+            acc.push(&ev.expect("解码失败")).expect("推入失败");
+        }
+        let resp = acc.finish().expect("收敛失败");
+        assert_eq!(
+            resp.content,
+            vec![ContentBlock::ToolUse {
+                id: "toolu_pre".into(),
+                name: "read_file".into(),
+                input: json!({ "path": "README.md" }),
             }]
         );
     }

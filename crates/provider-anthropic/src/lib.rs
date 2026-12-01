@@ -184,7 +184,8 @@ impl AnthropicProvider {
                     let status = response.status().as_u16();
                     let retry_after = parse_retry_after(response.headers());
                     let body = read_error_body(response, &cancel).await?;
-                    let err = map_http_error(status, &body);
+                    let auth_token = extract_auth_token(&headers);
+                    let err = map_http_error(status, &body, auth_token);
                     if is_retryable_status(status) && attempt < self.config.max_retries {
                         let delay =
                             retry_after.unwrap_or_else(|| backoff_delay(&self.config, attempt));
@@ -203,7 +204,8 @@ impl AnthropicProvider {
                         cancellable_sleep(delay, &cancel).await?;
                         continue;
                     }
-                    return Err(map_transport_error(&err, retryable));
+                    let auth_token = extract_auth_token(&headers);
+                    return Err(map_transport_error(&err, retryable, auth_token));
                 }
             }
         }
@@ -315,7 +317,18 @@ struct HttpErrorDetail {
     message: Option<String>,
 }
 
-fn map_http_error(status: u16, body: &[u8]) -> CoreError {
+fn extract_auth_token(headers: &HeaderMap) -> Option<&str> {
+    let raw = if let Some(v) = headers.get("x-api-key").and_then(|v| v.to_str().ok()) {
+        v
+    } else {
+        let v = headers.get("authorization").and_then(|v| v.to_str().ok())?;
+        v.strip_prefix("Bearer ").unwrap_or(v)
+    };
+    let trimmed = raw.trim();
+    (trimmed.len() >= 4).then_some(trimmed)
+}
+
+fn map_http_error(status: u16, body: &[u8], active_secret: Option<&str>) -> CoreError {
     let retryable = is_retryable_status(status);
     if let Ok(parsed) = serde_json::from_slice::<HttpErrorEnvelope>(body) {
         let raw_msg = parsed
@@ -324,7 +337,7 @@ fn map_http_error(status: u16, body: &[u8]) -> CoreError {
             .unwrap_or_else(|| format!("HTTP {status}"));
         return CoreError::Provider {
             code: parsed.error.kind,
-            message: redact_tokens(&raw_msg),
+            message: redact_message(&raw_msg, active_secret),
             retryable,
             status_code: Some(status),
         };
@@ -339,16 +352,20 @@ fn map_http_error(status: u16, body: &[u8]) -> CoreError {
     };
     CoreError::Provider {
         code: None,
-        message: redact_tokens(&raw_msg),
+        message: redact_message(&raw_msg, active_secret),
         retryable,
         status_code: Some(status),
     }
 }
 
-fn map_transport_error(err: &reqwest::Error, retryable: bool) -> CoreError {
+fn map_transport_error(
+    err: &reqwest::Error,
+    retryable: bool,
+    active_secret: Option<&str>,
+) -> CoreError {
     CoreError::Provider {
         code: Some("transport_error".into()),
-        message: redact_tokens(&err.to_string()),
+        message: redact_message(&err.to_string(), active_secret),
         retryable,
         status_code: err.status().map(|s| s.as_u16()),
     }
@@ -396,12 +413,28 @@ async fn cancellable_sleep(delay: Duration, cancel: &CancelToken) -> Result<(), 
     }
 }
 
-/// 擦除错误消息中可能被上游回显的密钥片段（如 `sk-...`、`Bearer <token>`、`x-api-key: <token>`）。
+fn redact_message(input: &str, active_secret: Option<&str>) -> String {
+    let exact_scrubbed = match active_secret {
+        Some(secret) if secret.len() >= 4 && input.contains(secret) => {
+            input.replace(secret, "[REDACTED]")
+        }
+        _ => input.to_owned(),
+    };
+    redact_tokens(&exact_scrubbed)
+}
+
+/// 擦除错误消息中可能被上游回显的密钥片段（如 `sk-...`、`Bearer <token>`、`x-api-key`、`authorization`）。
 pub(crate) fn redact_tokens(input: &str) -> String {
     let mut result = redact_sk_tokens(input);
-    result = redact_prefixed_secret(&result, "bearer ");
-    result = redact_prefixed_secret(&result, "x-api-key:");
-    result = redact_prefixed_secret(&result, "x-api-key=");
+    for prefix in [
+        "bearer ",
+        "x-api-key:",
+        "x-api-key=",
+        "\"x-api-key\":",
+        "\"authorization\":",
+    ] {
+        result = redact_prefixed_secret(&result, prefix);
+    }
     result
 }
 
@@ -441,17 +474,22 @@ fn redact_prefixed_secret(input: &str, prefix_lower: &str) -> String {
     let mut out = String::with_capacity(input.len());
     let mut i = 0;
     while i < bytes.len() {
-        if lower[i..].starts_with(prefix_lower) {
+        if lower.as_bytes()[i..].starts_with(prefix_lower.as_bytes()) {
             out.push_str(&input[i..i + prefix_len]);
             i += prefix_len;
             while i < bytes.len() && bytes[i] == b' ' {
                 out.push(' ');
                 i += 1;
             }
+            // 允许值前带有可选引号（如 `Bearer "gw-token"` 或 JSON `"x-api-key": "gw-token"`）。
+            if i < bytes.len() && matches!(bytes[i], b'"' | b'\'') {
+                out.push(bytes[i] as char);
+                i += 1;
+            }
             let start = i;
             while i < bytes.len()
                 && !bytes[i].is_ascii_whitespace()
-                && !matches!(bytes[i], b'"' | b'\'' | b',' | b'}')
+                && !matches!(bytes[i], b'"' | b'\'' | b',' | b'}' | b')' | b']')
             {
                 i += 1;
             }
@@ -514,7 +552,7 @@ fn spawn_sse_stream(response: reqwest::Response, cancel: CancelToken) -> Anthrop
                     let mapped = if cancel_task.is_cancelled() {
                         CoreError::Cancelled
                     } else {
-                        map_transport_error(&err, true)
+                        map_transport_error(&err, true, None)
                     };
                     let _ = send_event(&tx, &cancel_task, Err(mapped)).await;
                     return;
@@ -617,12 +655,37 @@ mod tests {
 
     #[test]
     fn redacts_api_keys_and_bearer_tokens_in_error_messages() {
-        let msg = "invalid x-api-key: sk-ant-api03-secret-99999 and Authorization Bearer tok_abc123 x-api-key=raw_key_42";
+        let msg = concat!(
+            "invalid x-api-key: sk-ant-api03-secret-99999 ",
+            "Bearer tok_abc123 ",
+            "Bearer \"quoted_gw_tok\" ",
+            "x-api-key=raw_key_42 ",
+            "{\"detail\":\"bad auth\",\"x-api-key\":\"json_gw_tok_77\"}"
+        );
         let redacted = redact_tokens(msg);
-        assert!(!redacted.contains("sk-ant-api03-secret-99999"));
-        assert!(!redacted.contains("tok_abc123"));
-        assert!(!redacted.contains("raw_key_42"));
+        for leak in [
+            "sk-ant-api03-secret-99999",
+            "tok_abc123",
+            "quoted_gw_tok",
+            "raw_key_42",
+            "json_gw_tok_77",
+        ] {
+            assert!(!redacted.contains(leak), "残留密钥 {leak}: {redacted}");
+        }
         assert!(redacted.contains("[REDACTED]"));
+
+        // 无固定前缀的非 sk- 网关令牌，借助活动认证头精确脱敏。
+        let custom_err = map_http_error(
+            401,
+            br#"{"type":"error","error":{"type":"authentication_error","message":"invalid token: gw-plain-999"}}"#,
+            Some("gw-plain-999"),
+        );
+        let text = format!("{custom_err}");
+        assert!(
+            !text.contains("gw-plain-999"),
+            "未脱敏自定义网关令牌：{text}"
+        );
+        assert!(text.contains("[REDACTED]"));
     }
 
     #[test]
@@ -641,7 +704,7 @@ mod tests {
 
         for retryable in [429, 500, 502, 503, 504, 529] {
             assert!(is_retryable_status(retryable));
-            let err = map_http_error(retryable, b"upstream busy");
+            let err = map_http_error(retryable, b"upstream busy", None);
             assert!(matches!(
                 err,
                 CoreError::Provider {
@@ -653,7 +716,7 @@ mod tests {
         }
         for fatal in [400, 401, 403, 404, 422] {
             assert!(!is_retryable_status(fatal));
-            let err = map_http_error(fatal, b"client rejected");
+            let err = map_http_error(fatal, b"client rejected", None);
             assert!(matches!(
                 err,
                 CoreError::Provider {

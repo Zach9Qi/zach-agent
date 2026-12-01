@@ -677,4 +677,144 @@ mod tests {
             ])
         );
     }
+
+    #[test]
+    fn validates_preconditions_and_drops_role_mismatched_or_empty_redacted_blocks() {
+        let base = ModelRequest {
+            model: "claude-sonnet-4-5".into(),
+            system: None,
+            messages: vec![Message {
+                role: Role::User,
+                content: vec![ContentBlock::Text { text: "hi".into() }],
+            }],
+            tools: vec![],
+            max_tokens: Some(128),
+            temperature: None,
+            stop_sequences: vec![],
+            reasoning: None,
+        };
+
+        // 1. 空白模型名
+        let mut blank_model = base.clone();
+        blank_model.model = "   ".into();
+        assert!(matches!(
+            encode_request(&blank_model, DEFAULT_MAX_TOKENS),
+            Err(agent_core::CoreError::InvalidInput { .. })
+        ));
+
+        // 2. max_tokens == 0
+        let mut zero_max = base.clone();
+        zero_max.max_tokens = Some(0);
+        assert!(matches!(
+            encode_request(&zero_max, DEFAULT_MAX_TOKENS),
+            Err(agent_core::CoreError::InvalidInput { .. })
+        ));
+
+        // 3. 非有限温度（NaN / Infinity）
+        for bad_temp in [f32::NAN, f32::INFINITY] {
+            let mut bad = base.clone();
+            bad.temperature = Some(bad_temp);
+            assert!(matches!(
+                encode_request(&bad, DEFAULT_MAX_TOKENS),
+                Err(agent_core::CoreError::InvalidInput { .. })
+            ));
+        }
+
+        // 4. 非对象 ToolUse.input
+        let mut bad_tool_input = base.clone();
+        bad_tool_input.messages.push(Message {
+            role: Role::Assistant,
+            content: vec![ContentBlock::ToolUse {
+                id: "toolu_bad".into(),
+                name: "bad_tool".into(),
+                input: json!(["not", "an", "object"]),
+            }],
+        });
+        assert!(matches!(
+            encode_request(&bad_tool_input, DEFAULT_MAX_TOKENS),
+            Err(agent_core::CoreError::InvalidInput { .. })
+        ));
+
+        // 5. 过滤空消息后首条有效消息为 Assistant
+        let mut leading_assistant = base.clone();
+        leading_assistant.messages = vec![
+            Message {
+                role: Role::User,
+                content: vec![ContentBlock::Text {
+                    text: String::new(),
+                }],
+            },
+            Message {
+                role: Role::Assistant,
+                content: vec![ContentBlock::Text {
+                    text: "先说话".into(),
+                }],
+            },
+        ];
+        assert!(matches!(
+            encode_request(&leading_assistant, DEFAULT_MAX_TOKENS),
+            Err(agent_core::CoreError::InvalidInput { .. })
+        ));
+
+        // 6. 角色错位内容块与空 payload RedactedThinking 被静默过滤
+        let mut mismatched = base;
+        mismatched.messages = vec![
+            Message {
+                role: Role::User,
+                content: vec![
+                    ContentBlock::Thinking {
+                        text: "user 不得携带 thinking".into(),
+                        opaque: Some(ReasoningOpaque {
+                            protocol: ProtocolKind::AnthropicMessages,
+                            payload: "sig_user".into(),
+                            item_id: None,
+                        }),
+                    },
+                    ContentBlock::RedactedThinking {
+                        opaque: ReasoningOpaque {
+                            protocol: ProtocolKind::AnthropicMessages,
+                            payload: "redacted_user".into(),
+                            item_id: None,
+                        },
+                    },
+                    ContentBlock::ToolUse {
+                        id: "toolu_user".into(),
+                        name: "bad".into(),
+                        input: json!({}),
+                    },
+                    ContentBlock::Text {
+                        text: "合法用户输入".into(),
+                    },
+                ],
+            },
+            Message {
+                role: Role::Assistant,
+                content: vec![
+                    ContentBlock::ToolResult {
+                        tool_use_id: "toolu_wrong".into(),
+                        content: vec![ToolResultContent::Text("不应出现在 assistant".into())],
+                        is_error: false,
+                    },
+                    ContentBlock::RedactedThinking {
+                        opaque: ReasoningOpaque {
+                            protocol: ProtocolKind::AnthropicMessages,
+                            payload: String::new(),
+                            item_id: None,
+                        },
+                    },
+                    ContentBlock::Text {
+                        text: "合法助手回复".into(),
+                    },
+                ],
+            },
+        ];
+        let body = encode_request(&mismatched, DEFAULT_MAX_TOKENS).expect("错位块过滤后应成功");
+        assert_eq!(
+            body["messages"],
+            json!([
+                { "role": "user", "content": [{ "type": "text", "text": "合法用户输入" }] },
+                { "role": "assistant", "content": [{ "type": "text", "text": "合法助手回复" }] }
+            ])
+        );
+    }
 }

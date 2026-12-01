@@ -914,3 +914,146 @@ async fn missing_credential_and_401_return_clear_redacted_errors() {
 
     server.await.expect("mock server 失败");
 }
+
+#[tokio::test]
+async fn bearer_non_sk_token_echoed_in_401_standard_and_nonstandard_json_is_redacted() {
+    let listener = TcpListener::bind("127.0.0.1:0").await.expect("绑定失败");
+    let addr = listener.local_addr().expect("地址失败");
+    let gateway_secret = "gw-token-custom-alpha-42";
+    let hits = Arc::new(AtomicUsize::new(0));
+    let hits_srv = Arc::clone(&hits);
+
+    let server = tokio::spawn(async move {
+        let bodies = [
+            format!(
+                r#"{{"type":"error","error":{{"type":"authentication_error","message":"invalid token: {gateway_secret}"}}}}"#
+            ),
+            format!(
+                r#"{{"detail":"bad auth","x-api-key":"{gateway_secret}","hint":"Bearer \"{gateway_secret}\""}}"#
+            ),
+        ];
+        for body in bodies {
+            let (mut socket, _) = listener.accept().await.expect("accept 失败");
+            let _ = read_http_request(&mut socket).await;
+            hits_srv.fetch_add(1, Ordering::SeqCst);
+            let resp = format!(
+                "HTTP/1.1 401 Unauthorized\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}",
+                body.len(),
+                body
+            );
+            socket
+                .write_all(resp.as_bytes())
+                .await
+                .expect("写 401 失败");
+        }
+    });
+
+    let provider = AnthropicProvider::with_client(
+        AnthropicConfig {
+            base_url: format!("http://{addr}"),
+            credential_key: "gateway".into(),
+            auth_mode: AuthMode::Bearer,
+            max_retries: 2,
+            ..AnthropicConfig::default()
+        },
+        MemoryCredentials::with_key("gateway", gateway_secret),
+        no_proxy_client(),
+    );
+
+    for _ in 0..2 {
+        let err = expect_stream_err(
+            provider
+                .stream(sample_request(), CancelSource::new().token())
+                .await,
+            "Bearer 401 必须返回错误",
+        );
+        assert!(matches!(
+            err,
+            CoreError::Provider {
+                retryable: false,
+                status_code: Some(401),
+                ..
+            }
+        ));
+        let display_text = format!("{err}");
+        let debug_text = format!("{err:?}");
+        assert!(
+            !display_text.contains(gateway_secret),
+            "Display 泄露了 Bearer 网关密钥：{display_text}"
+        );
+        assert!(
+            !debug_text.contains(gateway_secret),
+            "Debug 泄露了 Bearer 网关密钥：{debug_text}"
+        );
+    }
+
+    assert_eq!(hits.load(Ordering::SeqCst), 2, "每次 401 均不得触发重试");
+    server.await.expect("mock server 失败");
+}
+
+#[tokio::test]
+async fn mid_stream_truncated_content_length_triggers_transport_error_without_retry() {
+    let listener = TcpListener::bind("127.0.0.1:0").await.expect("绑定失败");
+    let addr = listener.local_addr().expect("地址失败");
+    let hits = Arc::new(AtomicUsize::new(0));
+    let hits_srv = Arc::clone(&hits);
+
+    let server = tokio::spawn(async move {
+        let (mut socket, _) = listener.accept().await.expect("accept 失败");
+        let _ = read_http_request(&mut socket).await;
+        hits_srv.fetch_add(1, Ordering::SeqCst);
+        // 声明 Content-Length: 4096 却仅发送不足长度的半截响应后断开，触发 reqwest bytes_stream 读错分支。
+        let partial_body = concat!(
+            "event: message_start\n",
+            "data: {\"type\":\"message_start\",\"message\":{\"id\":\"msg_cl\",\"model\":\"claude-sonnet-4-5\",\"usage\":{\"input_tokens\":10,\"output_tokens\":1}}}\n\n",
+            "event: content_block_start\n",
+            "data: {\"type\":\"content_block_start\",\"index\":0,\"content_block\":{\"type\":\"text\",\"text\":\"\"}}\n\n",
+            "event: content_block_delta\n",
+            "data: {\"type\":\"content_block_delta\",\"index\":0,\"delta\":{\"type\":\"text_delta\",\"text\":\"半截传输\"}}\n\n",
+        );
+        let head = "HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\nContent-Length: 4096\r\nConnection: close\r\n\r\n";
+        socket
+            .write_all(head.as_bytes())
+            .await
+            .expect("写响应头失败");
+        socket
+            .write_all(partial_body.as_bytes())
+            .await
+            .expect("写半截响应体失败");
+        socket.flush().await.expect("flush 失败");
+        drop(socket);
+    });
+
+    let provider = AnthropicProvider::with_client(
+        AnthropicConfig {
+            base_url: format!("http://{addr}"),
+            max_retries: 2,
+            ..AnthropicConfig::default()
+        },
+        MemoryCredentials::with_key("anthropic", "sk-ant-trunc-cl"),
+        no_proxy_client(),
+    );
+
+    let mut stream = provider
+        .stream(sample_request(), CancelSource::new().token())
+        .await
+        .expect("首包建连应成功");
+    let mut saw_error = None;
+    while let Some(item) = next_event(&mut stream).await {
+        if let Err(err) = item {
+            saw_error = Some(err);
+            break;
+        }
+    }
+    let err = saw_error.expect("Content-Length 截断必须触发流内传输错误");
+    assert!(matches!(
+        err,
+        CoreError::Provider {
+            code: Some(ref c),
+            retryable: true,
+            ..
+        } if c == "transport_error"
+    ));
+    assert_eq!(hits.load(Ordering::SeqCst), 1, "首包后传输读错不得静默重试");
+    server.await.expect("mock server 失败");
+}
