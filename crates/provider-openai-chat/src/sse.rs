@@ -209,6 +209,11 @@ impl SseDecoder {
         }
     }
 
+    /// 本 crate 两处密钥明文暴露点之一（另一处为 `build_headers`），仅用于错误消息原文擦除。
+    pub(crate) fn redaction_secret(&self) -> Option<&str> {
+        self.redaction_secret.as_ref().map(SecretString::expose)
+    }
+
     fn fail(&mut self, out: &mut EventQueue, err: CoreError) {
         self.errored = true;
         out.push_back(Err(err));
@@ -282,8 +287,7 @@ impl SseDecoder {
         };
 
         if let Some(error) = value.get("error").filter(|e| !e.is_null()) {
-            let secret = self.redaction_secret.as_ref().map(SecretString::expose);
-            let err = map_stream_error(error, secret);
+            let err = map_stream_error(error, self.redaction_secret());
             self.fail(out, err);
             return;
         }
@@ -409,8 +413,10 @@ impl SseDecoder {
                 .tool_slots
                 .iter()
                 .rposition(|slot| slot.upstream_index == Some(upstream))
+                // 只有同时带 name（像新调用的开头）的分片才因 id 不同另开槽位；
+                // 不带 name 的续片即使 id 不同（部分代理回填分片级 id）也续接原调用。
                 .filter(|&pos| match (&self.tool_slots[pos].id, &id) {
-                    (Some(existing), Some(incoming)) => existing == incoming,
+                    (Some(existing), Some(incoming)) => existing == incoming || name.is_none(),
                     _ => true,
                 }),
             // 省略 index 的网关：携带新 id/name 视为新调用，否则续接最近一个调用。
@@ -1274,6 +1280,34 @@ mod tests {
         assert!(
             format!("{decoder:?}").contains("[REDACTED]")
                 && !format!("{decoder:?}").contains(secret)
+        );
+    }
+
+    #[test]
+    fn continuation_fragment_with_different_id_but_no_name_stays_on_same_call() {
+        // 有的代理在每个分片上回填分片级 id；不带 name 的续片不能被当成新调用。
+        let sse = format!(
+            "{}{}{}data: [DONE]\n\n",
+            chunk(
+                &json!({ "tool_calls": [
+                    { "index": 0, "id": "call_a", "type": "function", "function": { "name": "f", "arguments": "{\"x\":" } }
+                ]}),
+                None
+            ),
+            chunk(
+                &json!({ "tool_calls": [{ "index": 0, "id": "call_a_1", "function": { "arguments": "1}" } }] }),
+                None
+            ),
+            chunk(&json!({}), Some("tool_calls")),
+        );
+        let response = accumulate(&decode_ok(&sse, 6));
+        assert_eq!(
+            response.content,
+            vec![ContentBlock::ToolUse {
+                id: "call_a".into(),
+                name: "f".into(),
+                input: json!({ "x": 1 }),
+            }]
         );
     }
 }

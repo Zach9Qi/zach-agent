@@ -204,22 +204,13 @@ impl OpenAiChatProvider {
 
             match response_res {
                 Ok(response) if response.status().is_success() => {
-                    // 兼容网关可能以 200 返回 JSON 错误体，或忽略 `stream: true` 返回整段响应；
-                    // 若交给 SSE 解码器只会得到“缺失 [DONE]”的可重试错误，真实原因丢失。
-                    if is_json_content_type(response.headers()) {
-                        let status = response.status().as_u16();
-                        let body = read_error_body(response, &cancel).await?;
-                        return Err(map_non_stream_success(
-                            status,
-                            &body,
-                            extract_auth_token(&headers),
-                        ));
-                    }
-                    return Ok(Box::pin(spawn_sse_stream(
+                    return open_success_stream(
                         response,
                         cancel,
+                        extract_auth_token(&headers),
                         redaction_secret,
-                    )));
+                    )
+                    .await;
                 }
                 Ok(response) => {
                     let status = response.status().as_u16();
@@ -293,7 +284,8 @@ fn build_headers(config: &OpenAiChatConfig, secret: &SecretString) -> Result<Hea
         headers.insert(name, value);
     }
 
-    // 全 crate 仅在组装认证头的这一瞬间调用 `SecretString::expose()`；认证头最后写入，扩展头无法覆盖。
+    // 本 crate 只有两处暴露密钥明文（`SecretString` 的 `expose` 方法）：这里组装认证头，以及 `SseDecoder::redaction_secret`
+    // 供流内错误按原文擦除（由 `secret_expose_call_sites_match_whitelist` 测试锁定）。认证头最后写入，扩展头无法覆盖。
     let raw_secret = secret.expose();
     if raw_secret.trim().is_empty() {
         return Err(CoreError::Credential {
@@ -401,7 +393,65 @@ fn is_json_content_type(headers: &HeaderMap) -> bool {
         .is_some_and(|mime| mime.trim().eq_ignore_ascii_case("application/json"))
 }
 
-/// 2xx 但响应体是 JSON 而非 SSE：解析 `{"error": ...}` 包络，否则报内容类型不符；均不可重试。
+/// 2xx 响应进入流式解码前的内容嗅探。
+///
+/// 兼容网关可能以 200 返回 JSON 错误体，或忽略 `stream: true` 返回整段响应；交给 SSE 解码器只会得到
+/// “缺失 [DONE]”的可重试错误，真实原因丢失。但也有网关把 SSE 错标成 `application/json`，所以只在
+/// Content-Type 声明 JSON 时读取首个非空白字节：`{`/`[` 按 JSON 错误处理，否则连同已读字节交给 SSE 解码器。
+async fn open_success_stream(
+    mut response: reqwest::Response,
+    cancel: CancelToken,
+    auth_token: Option<&str>,
+    redaction_secret: SecretString,
+) -> Result<ModelStream, CoreError> {
+    if !is_json_content_type(response.headers()) {
+        return Ok(Box::pin(spawn_sse_stream(
+            response,
+            cancel,
+            redaction_secret,
+            Bytes::new(),
+        )));
+    }
+
+    let status = response.status().as_u16();
+    let mut prefix = Vec::new();
+    let looks_like_json = loop {
+        let next = tokio::select! {
+            biased;
+            () = cancel.cancelled() => return Err(CoreError::Cancelled),
+            res = response.chunk() => res,
+        };
+        match next {
+            Ok(Some(bytes)) => {
+                prefix.extend_from_slice(&bytes);
+                if let Some(&first) = prefix.iter().find(|b| !b.is_ascii_whitespace()) {
+                    break matches!(first, b'{' | b'[');
+                }
+                if prefix.len() >= MAX_ERROR_BODY_BYTES {
+                    break true;
+                }
+            }
+            Ok(None) => break true,
+            Err(err) => return Err(map_transport_error(&err, true, auth_token)),
+        }
+    };
+
+    if !looks_like_json {
+        return Ok(Box::pin(spawn_sse_stream(
+            response,
+            cancel,
+            redaction_secret,
+            Bytes::from(prefix),
+        )));
+    }
+    if prefix.len() < MAX_ERROR_BODY_BYTES {
+        prefix.extend(read_error_body(response, &cancel).await?);
+    }
+    prefix.truncate(MAX_ERROR_BODY_BYTES);
+    Err(map_non_stream_success(status, &prefix, auth_token))
+}
+
+/// 2xx 但响应体是 JSON 而非 SSE：解析 `{"error": ...}` 包络，否则保留脱敏后的原文；均不可重试。
 fn map_non_stream_success(status: u16, body: &[u8], active_secret: Option<&str>) -> CoreError {
     if let Ok(parsed) = serde_json::from_slice::<HttpErrorEnvelope>(body) {
         let raw_msg = parsed
@@ -415,11 +465,19 @@ fn map_non_stream_success(status: u16, body: &[u8], active_secret: Option<&str>)
             status_code: Some(status),
         };
     }
+    let raw_body = String::from_utf8_lossy(body);
+    let raw_body = raw_body.trim();
+    let message = if raw_body.is_empty() {
+        format!("HTTP {status} 返回空的 application/json 响应体，上游可能不支持 stream: true")
+    } else {
+        format!(
+            "HTTP {status} 返回 application/json 而非 text/event-stream: {}",
+            redact_message(raw_body, active_secret)
+        )
+    };
     CoreError::Provider {
         code: Some("unexpected_content_type".into()),
-        message: format!(
-            "HTTP {status} 返回 application/json 而非 text/event-stream，上游可能不支持 stream: true"
-        ),
+        message,
         retryable: false,
         status_code: Some(status),
     }
@@ -573,17 +631,23 @@ fn spawn_sse_stream(
     response: reqwest::Response,
     cancel: CancelToken,
     redaction_secret: SecretString,
+    prefix: Bytes,
 ) -> ChatEventStream {
     let (tx, rx) = mpsc::channel(STREAM_CHANNEL_CAPACITY);
     let cancel_task = cancel.clone();
 
     let handle = tokio::spawn(async move {
         let mut byte_stream = Box::pin(response.bytes_stream());
-        let mut decoder = SseDecoder::with_redaction(Some(redaction_secret.clone()));
+        let mut decoder = SseDecoder::with_redaction(Some(redaction_secret));
         let mut queue = VecDeque::new();
+        // 内容嗅探阶段已读出的字节，先于网络字节送入解码器。
+        let mut pending_prefix = (!prefix.is_empty()).then_some(prefix);
 
         loop {
-            let next_chunk = tokio::select! {
+            let next_chunk = if let Some(bytes) = pending_prefix.take() {
+                Some(Ok(bytes))
+            } else {
+                tokio::select! {
                 biased;
                 () = cancel_task.cancelled() => {
                     drop(byte_stream);
@@ -595,6 +659,7 @@ fn spawn_sse_stream(
                     return;
                 }
                 chunk = poll_fn(|cx| byte_stream.as_mut().poll_next(cx)) => chunk,
+                }
             };
 
             match next_chunk {
@@ -614,7 +679,7 @@ fn spawn_sse_stream(
                     let mapped = if cancel_task.is_cancelled() {
                         CoreError::Cancelled
                     } else {
-                        map_transport_error(&err, true, Some(redaction_secret.expose()))
+                        map_transport_error(&err, true, decoder.redaction_secret())
                     };
                     let _ = send_event(&tx, &cancel_task, Err(mapped)).await;
                     return;
@@ -846,5 +911,58 @@ mod tests {
             build_headers(&bad_header, &SecretString::new("sk-valid-123456")),
             Err(CoreError::InvalidInput { .. })
         ));
+    }
+
+    #[test]
+    fn non_envelope_json_on_success_status_keeps_redacted_body() {
+        let err = super::map_non_stream_success(
+            200,
+            br#"{"error":"quota exhausted for key gw-plain-777"}"#,
+            Some("gw-plain-777"),
+        );
+        match err {
+            CoreError::Provider {
+                code,
+                message,
+                retryable,
+                status_code,
+            } => {
+                assert_eq!(code.as_deref(), Some("unexpected_content_type"));
+                assert!(message.contains("quota exhausted"), "{message}");
+                assert!(!message.contains("gw-plain-777"), "未脱敏：{message}");
+                assert!(!retryable);
+                assert_eq!(status_code, Some(200));
+            }
+            other => panic!("预期 CoreError::Provider，实际：{other:?}"),
+        }
+    }
+
+    /// 密钥明文暴露点白名单：新增 `expose` 调用必须同步更新这里与 `build_headers` 处的说明注释。
+    #[test]
+    fn secret_expose_call_sites_match_whitelist() {
+        let needles = [
+            concat!(".", "expose()"),
+            concat!("SecretString::", "expose"),
+        ];
+        let count = |src: &str| -> usize {
+            // 只统计产品代码，测试模块之后的内容不计。
+            let product = src.split("#[cfg(test)]\nmod tests").next().unwrap_or(src);
+            needles.iter().map(|n| product.matches(n).count()).sum()
+        };
+        assert_eq!(
+            count(include_str!("lib.rs")),
+            1,
+            "lib.rs 仅 build_headers 可暴露密钥"
+        );
+        assert_eq!(
+            count(include_str!("sse.rs")),
+            1,
+            "sse.rs 仅 SseDecoder::redaction_secret 可暴露密钥"
+        );
+        assert_eq!(
+            count(include_str!("encode.rs")),
+            0,
+            "encode.rs 不得接触密钥"
+        );
     }
 }

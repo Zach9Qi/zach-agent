@@ -234,6 +234,18 @@ fn http_response(status_line: &str, extra_headers: &str, content_type: &str, bod
     )
 }
 
+/// 不写 Content-Type 的响应，用于约束“缺失 Content-Type 时仍按 SSE 解码”。
+fn http_response_without_content_type(body: &str) -> String {
+    format!(
+        "HTTP/1.1 200 OK
+Content-Length: {}
+Connection: close
+
+{body}",
+        body.len()
+    )
+}
+
 fn openai_error_body(message: &str, kind: &str, code: &str) -> String {
     json!({ "error": { "message": message, "type": kind, "param": null, "code": code } })
         .to_string()
@@ -1083,5 +1095,82 @@ async fn success_status_with_json_error_body_fails_fast_without_retry() {
         other => panic!("预期 CoreError::Provider，实际：{other:?}"),
     }
     assert_eq!(hits.load(Ordering::SeqCst), 1, "200 JSON 错误不得重试");
+    server.await.expect("mock server 失败");
+}
+
+#[tokio::test]
+async fn success_status_sse_body_decodes_without_or_with_mislabeled_content_type() {
+    let listener = TcpListener::bind("127.0.0.1:0").await.expect("绑定失败");
+    let addr = listener.local_addr().expect("地址失败");
+    let server = tokio::spawn(async move {
+        let body = minimal_ok_sse();
+        let responses = [
+            http_response_without_content_type(&body),
+            http_response("200 OK", "", "application/json", &body),
+        ];
+        for resp in responses {
+            let (mut socket, _) = listener.accept().await.expect("accept 失败");
+            let _ = read_http_request(&mut socket).await;
+            socket.write_all(resp.as_bytes()).await.expect("写响应失败");
+        }
+    });
+
+    let provider = provider_at(addr, "sk-proj-sniff-test");
+    for case in ["缺失 Content-Type", "SSE 被错标为 application/json"] {
+        let mut stream = provider
+            .stream(sample_request(), CancelSource::new().token())
+            .await
+            .unwrap_or_else(|err| panic!("{case} 时应按 SSE 解码，实际报错：{err}"));
+        let resp = collect_response(&mut stream).await;
+        assert_eq!(
+            resp.content,
+            vec![ContentBlock::Text {
+                text: "重试成功".into()
+            }],
+            "{case}"
+        );
+    }
+    server.await.expect("mock server 失败");
+}
+
+#[tokio::test]
+async fn success_status_non_envelope_json_with_mixed_case_content_type_keeps_reason() {
+    let listener = TcpListener::bind("127.0.0.1:0").await.expect("绑定失败");
+    let addr = listener.local_addr().expect("地址失败");
+    let gateway_secret = "gw-token-json200-beta-7";
+    let hits = Arc::new(AtomicUsize::new(0));
+    let hits_srv = Arc::clone(&hits);
+    let server = tokio::spawn(async move {
+        let (mut socket, _) = listener.accept().await.expect("accept 失败");
+        let _ = read_http_request(&mut socket).await;
+        hits_srv.fetch_add(1, Ordering::SeqCst);
+        let body =
+            json!({ "error": format!("quota exhausted for key {gateway_secret}") }).to_string();
+        let resp = http_response("200 OK", "", "Application/JSON;charset=UTF-8", &body);
+        socket.write_all(resp.as_bytes()).await.expect("写响应失败");
+    });
+
+    let err = expect_stream_err(
+        provider_at(addr, gateway_secret)
+            .stream(sample_request(), CancelSource::new().token())
+            .await,
+        "200 + 非包络 JSON 必须在建连阶段报错",
+    );
+    match &err {
+        CoreError::Provider {
+            code,
+            message,
+            retryable,
+            status_code,
+        } => {
+            assert_eq!(code.as_deref(), Some("unexpected_content_type"));
+            assert!(message.contains("quota exhausted"), "{message}");
+            assert!(!message.contains(gateway_secret), "未脱敏：{message}");
+            assert!(!retryable);
+            assert_eq!(*status_code, Some(200));
+        }
+        other => panic!("预期 CoreError::Provider，实际：{other:?}"),
+    }
+    assert_eq!(hits.load(Ordering::SeqCst), 1);
     server.await.expect("mock server 失败");
 }
