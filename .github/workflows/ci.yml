@@ -151,14 +151,10 @@ jobs:
 
       - name: rs-clippy
         if: steps.scope.outputs.rust == 'true'
-        env:
-          CARGO_NET_OFFLINE: ${{ steps.rust-cache.outputs.cache-hit == 'true' && 'true' || 'false' }}
         run: cargo clippy --workspace --all-targets -- -D warnings
 
       - name: rs-test
         if: steps.scope.outputs.rust == 'true'
-        env:
-          CARGO_NET_OFFLINE: ${{ steps.rust-cache.outputs.cache-hit == 'true' && 'true' || 'false' }}
         run: cargo test --workspace
 
       # ---------- Harness 自测与全量秒级门禁 ----------
