@@ -17,13 +17,13 @@
 
   "handoff": {
     "dir": ".handoffs",
-    "max_lines": 60,
-    "max_chars": 3000
+    "max_lines": 30,
+    "max_chars": 1500
   },
 
   "doc_budgets": [
-    {"glob": "AGENTS.md", "max_lines": 120, "max_chars": 6000},
-    {"glob": "CLAUDE.md", "max_lines": 40, "max_chars": 2000},
+    {"glob": "AGENTS.md", "max_lines": 60, "max_chars": 3000},
+    {"glob": "CLAUDE.md", "max_lines": 20, "max_chars": 1000},
     {"glob": "harness/agents/*.md", "max_lines": 120, "max_chars": 6000},
     {"glob": "docs/**/*.md", "max_lines": 300, "max_chars": 18000},
     {"glob": "docs/exec-plans/**/*.md", "max_lines": 200, "max_chars": 12000}

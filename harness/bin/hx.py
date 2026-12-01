@@ -4,7 +4,7 @@
   hx check slop|tests|docs       机械检查（pre-commit / CI 调用）
   hx check commit-msg --file F   检查单条提交信息（commit-msg 钩子调用）
   hx check commits [--range R]   检查分支上的全部提交信息（CI 调用）
-  hx handoff [--path|--prune]    查看当前分支交接简报 / 路径 / 清理已删分支旧交接
+  hx handoff [--full|--all|--path|--prune]  查看当前分支交接简报 / 全文 / 同工作区多分支 / 路径 / 清理旧交接
   hx worktree add|list|remove    管理多会话并行的独立 git worktree
   hx sync-agents [--check]       从 harness/agents/ 生成 .claude/agents 与 .agents/agents
   hx setup                       设置 core.hooksPath=.githooks 并同步子代理
@@ -108,7 +108,7 @@ def cmd_handoff(args) -> int:
         p = handoff.handoff_path(policy=policy)
         print(f"{policy['handoff']['dir']}/{p.name}")
         return 0
-    print(handoff.build_brief(policy))
+    print(handoff.build_brief(policy, full=args.full, include_all=args.all))
     return 0
 
 
@@ -127,7 +127,7 @@ def cmd_worktree(args) -> int:
         return 0
     path, branch = worktree.remove_worktree(args.target, force=args.force)
     print(f"已移除 worktree：{branch} -> {path}")
-    print(f"提示：若分支已合并，可运行 `git branch -d {branch}` 与 `python harness/bin/hx.py handoff --prune`。")
+    print(f"提示：该 worktree 的独立 .handoffs/ 已随目录清理；若分支已合并，可运行 `git branch -d {branch}`。")
     return 0
 
 
@@ -153,6 +153,8 @@ def main(argv: list[str] | None = None) -> int:
     ho = sub.add_parser("handoff")
     ho.add_argument("--path", action="store_true")
     ho.add_argument("--prune", action="store_true")
+    ho.add_argument("--full", action="store_true")
+    ho.add_argument("--all", action="store_true")
     wt = sub.add_parser("worktree")
     wt_sub = wt.add_subparsers(dest="action", required=True)
     wt_add = wt_sub.add_parser("add")

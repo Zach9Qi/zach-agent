@@ -87,6 +87,17 @@ class DocsTest(unittest.TestCase):
         for item in POLICY["doc_budgets"]:
             self.assertGreater(item.get("max_chars", 0), 0, item["glob"])
             self.assertNotIn("harness/state", item["glob"])
+        # 锁定启动常驻文档与交接预算上限，防止会话开头上下文回弹膨胀
+        self.assertLessEqual(POLICY["handoff"]["max_lines"], 30)
+        self.assertLessEqual(POLICY["handoff"]["max_chars"], 1500)
+        budgets = {b["glob"]: b for b in POLICY["doc_budgets"]}
+        self.assertLessEqual(budgets["AGENTS.md"]["max_lines"], 60)
+        self.assertLessEqual(budgets["AGENTS.md"]["max_chars"], 3000)
+        self.assertLessEqual(budgets["CLAUDE.md"]["max_lines"], 20)
+        self.assertLessEqual(budgets["CLAUDE.md"]["max_chars"], 1000)
+        gitignore = read(".gitignore")
+        self.assertIn(".claude/launch.json", gitignore)
+        self.assertIn(".claude/worktrees/", gitignore)
         with tempfile.TemporaryDirectory() as tmp:
             repo = Path(tmp)
             (repo / "docs" / "exec-plans").mkdir(parents=True)

@@ -79,12 +79,15 @@ class BranchSlugTest(unittest.TestCase):
 
 
 class BriefAndMultiBranchTest(unittest.TestCase):
-    def test_brief_aggregates_git_tasks_plans_and_parallel_branches(self):
+    def test_feature_branch_brief_is_thin_by_default_and_expands_on_flags(self):
         with tempfile.TemporaryDirectory() as tmp:
             repo = init_temp_repo(tmp)
             git_run(repo, "checkout", "-b", "task/T-004-runtime")
             git_run(repo, "checkout", "main")
             git_run(repo, "checkout", "-b", "task/T-005-ui")
+            (repo / "README.md").write_text("feature commit\n", encoding="utf-8")
+            git_run(repo, "add", "README.md")
+            git_run(repo, "commit", "-m", "feat(ui): 搭建双栏基础布局")
 
             hdir = repo / ".handoffs"
             hdir.mkdir()
@@ -93,7 +96,17 @@ class BriefAndMultiBranchTest(unittest.TestCase):
                 encoding="utf-8",
             )
             (hdir / "task__T-005-ui.md").write_text(
-                "# 交接：task/T-005-ui\n\n- 状态：待审查\n\n## 当前进展\n- 完成双栏骨架\n\n## 下一步\n1. 跑 e2e 验收\n",
+                "# 交接：task/T-005-ui\n\n"
+                "- 更新时间：2026-12-01 16:00\n"
+                "- 状态：待审查\n\n"
+                "## 当前进展\n"
+                "- 已提交历史明细：完成双栏骨架与 455 项旧测试\n\n"
+                "## 现场与阻塞\n"
+                "- 待确认顶栏拖拽区高度\n\n"
+                "## 下一步\n"
+                "1. 跑 e2e 验收\n\n"
+                "## 待人类决定\n"
+                "- 确认暗色主题分割线透明度\n",
                 encoding="utf-8",
             )
             (hdir / "task__T-999-deleted.md").write_text(
@@ -102,17 +115,169 @@ class BriefAndMultiBranchTest(unittest.TestCase):
 
             with mock.patch.object(core, "ROOT", repo):
                 brief = handoff.build_brief(POLICY)
+                brief_full = handoff.build_brief(POLICY, full=True)
+                brief_all = handoff.build_brief(POLICY, include_all=True)
 
+            # 默认薄简报：只含本分支锚点、未合并提交、匹配到的自身 spec、交接核心摘要与按需指针
             self.assertIn("分支：task/T-005-ui", brief)
-            self.assertIn("完成双栏骨架", brief)
-            self.assertIn("T-004", brief)
+            self.assertIn("feat(ui): 搭建双栏基础布局", brief)
+            self.assertNotIn("chore: 初始化测试仓库", brief)
             self.assertIn("T-005", brief)
-            self.assertNotIn("- T-001", brief)
-            self.assertIn("M1 桌面助手执行计划", brief)
-            self.assertIn("task/T-004-runtime", brief)
-            self.assertIn("补齐中断测试", brief)
+            self.assertIn("docs/specs/T-005.md", brief)
+            self.assertNotIn("T-004", brief)
+            self.assertNotIn("M1 桌面助手执行计划", brief)
+            self.assertIn("待审查", brief)
+            self.assertIn("待确认顶栏拖拽区高度", brief)
+            self.assertIn("跑 e2e 验收", brief)
+            self.assertIn("确认暗色主题分割线透明度", brief)
+            self.assertNotIn("已提交历史明细", brief)
+            self.assertNotIn("补齐中断测试", brief)
             self.assertNotIn("T-999-deleted", brief)
+            self.assertIn("--full", brief)
+            self.assertIn("--all", brief)
             self.assertIn("--prune", brief)
+
+            # --full 展开当前分支完整交接正文
+            self.assertIn("已提交历史明细", brief_full)
+            self.assertNotIn("补齐中断测试", brief_full)
+
+            # --all 展开同工作区其他活跃分支摘要与全局待办/执行计划
+            self.assertIn("task/T-004-runtime", brief_all)
+            self.assertIn("补齐中断测试", brief_all)
+            self.assertIn("T-004", brief_all)
+            self.assertIn("M1 桌面助手执行计划", brief_all)
+            self.assertNotIn("T-999-deleted", brief_all)
+
+    def test_digest_ignores_none_placeholders_and_caps_branch_commits(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            repo = init_temp_repo(tmp)
+            git_run(repo, "checkout", "-b", "chore/many-commits")
+            for idx in range(1, 5):
+                (repo / "README.md").write_text(f"v{idx}\n", encoding="utf-8")
+                git_run(repo, "add", "README.md")
+                git_run(repo, "commit", "-m", f"chore: 提交第 {idx} 步")
+            hdir = repo / ".handoffs"
+            hdir.mkdir()
+            (hdir / "chore__many-commits.md").write_text(
+                "# 交接：chore/many-commits\n\n"
+                "- 状态：进行中\n\n"
+                "## 现场与阻塞\n"
+                "- 无\n\n"
+                "## 下一步\n"
+                "1. 跑完门禁\n\n"
+                "## 待人类决定\n"
+                "- 无\n",
+                encoding="utf-8",
+            )
+            with mock.patch.object(core, "ROOT", repo):
+                brief = handoff.build_brief(POLICY)
+
+            self.assertIn("共 4 条，仅列最近 3 条", brief)
+            self.assertIn("提交第 4 步", brief)
+            self.assertNotIn("提交第 1 步", brief)
+            self.assertNotIn("现场与阻塞", brief)
+            self.assertNotIn("待人类决定", brief)
+            self.assertIn("跑完门禁", brief)
+
+            # 自由格式交接回退提取前两行
+            digest = handoff.extract_handoff_digest("# 随手记\n\n- 待查并发锁问题\n- 明日补集成测试\n")
+            self.assertEqual(digest, ["- 待查并发锁问题", "- 明日补集成测试"])
+
+    def test_main_branch_brief_shows_single_head_and_omits_empty_tasks(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            repo = init_temp_repo(tmp)
+            (repo / "README.md").write_text("second\n", encoding="utf-8")
+            git_run(repo, "add", "README.md")
+            git_run(repo, "commit", "-m", "chore: 第二条主干提交")
+
+            with mock.patch.object(core, "ROOT", repo):
+                brief_with_tasks = handoff.build_brief(POLICY)
+
+            self.assertIn("分支：main", brief_with_tasks)
+            self.assertIn("chore: 第二条主干提交", brief_with_tasks)
+            self.assertNotIn("chore: 初始化测试仓库", brief_with_tasks)
+            self.assertIn("T-004", brief_with_tasks)
+            self.assertIn("M1 桌面助手执行计划", brief_with_tasks)
+
+            # 所有任务完成后，不再输出空的待办占位段落
+            (repo / "docs" / "specs" / "README.md").write_text(
+                "---\nstatus: active\nupdated: 2026-12-01\n---\n\n"
+                "| 任务 | 规格 | 状态 | 风险 | 依赖 |\n"
+                "|---|---|---|---|---|\n"
+                "| T-001 | [骨架](T-001.md) | done | low | - |\n",
+                encoding="utf-8",
+            )
+            with mock.patch.object(core, "ROOT", repo):
+                brief_done = handoff.build_brief(POLICY)
+            self.assertNotIn("待办任务", brief_done)
+            self.assertNotIn("无（已登记任务全部完成）", brief_done)
+
+    def test_compact_brief_is_minimal_anchor(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            repo = init_temp_repo(tmp)
+            hdir = repo / ".handoffs"
+            hdir.mkdir()
+            (hdir / "main.md").write_text(
+                "# 交接：main\n\n- 状态：等待拆 spec\n\n## 当前进展\n- 很长的历史明细\n\n## 下一步\n1. 拆写 T-011\n",
+                encoding="utf-8",
+            )
+            with mock.patch.object(core, "ROOT", repo):
+                compact = handoff.build_brief(POLICY, compact=True)
+            self.assertIn("[会话启动简报]", compact)
+            self.assertIn("等待拆 spec", compact)
+            self.assertIn("拆写 T-011", compact)
+            self.assertNotIn("很长的历史明细", compact)
+            self.assertNotIn("M1 桌面助手执行计划", compact)
+            self.assertNotIn("T-004", compact)
+            self.assertNotIn("chore: 初始化测试仓库", compact)
+
+    def test_worktree_handoffs_are_isolated_per_worktree(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            base_dir = Path(tmp)
+            main_dir = base_dir / "main-repo"
+            main_dir.mkdir()
+            repo = init_temp_repo(str(main_dir))
+            main_hdir = repo / ".handoffs"
+            main_hdir.mkdir()
+            (main_hdir / "main.md").write_text(
+                "# 交接：main\n\n- 状态：主工作区状态\n\n## 下一步\n1. 主工作区下一步\n",
+                encoding="utf-8",
+            )
+            stale_in_main = main_hdir / "task__T-999-deleted.md"
+            stale_in_main.write_text("# 交接：已删分支\n", encoding="utf-8")
+
+            wt_dir = base_dir / "wt-t004"
+            git_run(repo, "worktree", "add", "-b", "task/T-004-runtime", str(wt_dir), "main")
+            try:
+                with mock.patch.object(core, "ROOT", wt_dir):
+                    self.assertEqual(handoff.handoff_dir(POLICY), wt_dir / ".handoffs")
+                    brief_wt = handoff.build_brief(POLICY)
+                    self.assertIn("分支：task/T-004-runtime（独立 worktree）", brief_wt)
+                    self.assertNotIn("主工作区状态", brief_wt)
+                    self.assertNotIn("主工作区下一步", brief_wt)
+                    self.assertNotIn("--all", brief_wt)
+                    self.assertNotIn("--prune", brief_wt)
+
+                    # 子 worktree 改动文件后，仅检查子 worktree 自己的 .handoffs/
+                    (wt_dir / "README.md").write_text("wt change\n", encoding="utf-8")
+                    ok_missing, reason_missing = handoff.stop_check(POLICY)
+                    self.assertFalse(ok_missing)
+                    self.assertIn(".handoffs/task__T-004-runtime.md", reason_missing)
+
+                    wt_hf = wt_dir / ".handoffs" / "task__T-004-runtime.md"
+                    wt_hf.parent.mkdir(exist_ok=True)
+                    wt_hf.write_text("# 交接：T-004\n\n- 状态：进行中\n\n## 下一步\n1. 写单测\n", encoding="utf-8")
+                    ok_done, reason_done = handoff.stop_check(POLICY)
+                    self.assertTrue(ok_done, reason_done)
+
+                    # 子 worktree 的 prune 不得触碰主工作区的旧交接
+                    removed_wt = handoff.prune_stale(POLICY)
+                    self.assertEqual(removed_wt, [])
+
+                self.assertFalse((main_hdir / "task__T-004-runtime.md").exists())
+                self.assertTrue(stale_in_main.exists())
+            finally:
+                git_run(repo, "worktree", "remove", "--force", str(wt_dir))
 
     def test_prune_removes_only_deleted_branch_handoffs(self):
         with tempfile.TemporaryDirectory() as tmp:
@@ -310,6 +475,65 @@ class HookSessionAndStopIOTest(unittest.TestCase):
         self.assertEqual(r_agy.returncode, 0, r_agy.stderr)
         out_a = json.loads(r_agy.stdout)
         self.assertIn("[会话启动简报]", out_a["injectSteps"][0]["systemMessage"]["systemMessage"])
+
+    def test_session_start_skips_subagents_and_handles_compact_source(self):
+        import hook  # noqa: E402
+
+        with tempfile.TemporaryDirectory() as tmp:
+            t_sub = Path(tmp) / "sub.jsonl"
+            t_sub.write_text(
+                json.dumps({"step_index": 0, "type": "SYSTEM_MESSAGE", "content": "[Message] sender=parent"}) + "\n",
+                encoding="utf-8",
+            )
+            t_main = Path(tmp) / "main.jsonl"
+            t_main.write_text(
+                json.dumps({"step_index": 0, "type": "USER_INPUT", "content": "开始任务"}) + "\n",
+                encoding="utf-8",
+            )
+            t_empty = Path(tmp) / "empty.jsonl"
+            t_empty.write_text("", encoding="utf-8")
+            t_corrupt = Path(tmp) / "corrupt.jsonl"
+            t_corrupt.write_text(
+                json.dumps({"step_index": 0, "type": "SYSTEM_MESSAGE", "content": "init"}) + "\n{bad-json\n",
+                encoding="utf-8",
+            )
+
+            # Claude Code 子代理（含 reviewer / explorer）必须静默跳过，防止作者交接污染独立审查
+            for agent_type in ("reviewer", "explorer", "planner"):
+                self.assertIsNone(hook.on_session_start("claude", {"agent_type": agent_type, "source": "startup"}, POLICY))
+            # 空白 agent_type 视为普通主会话
+            out_blank = hook.on_session_start("claude", {"agent_type": "   ", "source": "startup"}, POLICY)
+            self.assertIn("[会话启动简报]", out_blank["hookSpecificOutput"]["additionalContext"])
+            r_sub = run_hook("claude", "session_start", {"agent_type": "reviewer", "source": "startup"})
+            self.assertEqual((r_sub.returncode, r_sub.stdout, r_sub.stderr), (0, "", ""))
+
+            # Claude Code compact 后仅注入薄锚点
+            with mock.patch.object(handoff, "build_brief", wraps=handoff.build_brief) as spy:
+                out_compact = hook.on_session_start("claude", {"source": "compact"}, POLICY)
+                self.assertEqual(out_compact["hookSpecificOutput"]["hookEventName"], "SessionStart")
+                spy.assert_called_once_with(POLICY, compact=True)
+
+            # Antigravity 显式子代理标识或无 USER_INPUT 的非空 transcript 跳过注入
+            for payload in (
+                {"isSubagent": True},
+                {"subagent": True},
+                {"agentType": "reviewer"},
+                {"parentConversationId": "parent-conv-1"},
+                {"transcriptPath": str(t_sub)},
+            ):
+                self.assertEqual(hook.on_session_start("agy", payload, POLICY), {}, payload)
+
+            # Antigravity 主会话（有 USER_INPUT、空/损坏/缺失 transcript 或空 payload）正常注入
+            for payload in (
+                {"transcriptPath": str(t_main)},
+                {"transcriptPath": str(t_empty)},
+                {"transcriptPath": str(t_corrupt)},
+                {"transcriptPath": str(Path(tmp) / "missing.jsonl")},
+                {},
+            ):
+                out = hook.on_session_start("agy", payload, POLICY)
+                self.assertIn("injectSteps", out, payload)
+                self.assertIn("[会话启动简报]", out["injectSteps"][0]["systemMessage"]["systemMessage"])
 
     def test_stop_anti_loop_flags_always_allow(self):
         import hook  # noqa: E402
@@ -863,13 +1087,19 @@ class HookSessionAndStopIOTest(unittest.TestCase):
         with tempfile.TemporaryDirectory() as tmp:
             repo = init_temp_repo(tmp)
             with mock.patch.object(core, "ROOT", repo):
-                buf_path, buf_brief = io.StringIO(), io.StringIO()
+                buf_path, buf_brief, buf_full, buf_all = io.StringIO(), io.StringIO(), io.StringIO(), io.StringIO()
                 with contextlib.redirect_stdout(buf_path):
                     self.assertEqual(hx.main(["handoff", "--path"]), 0)
                 with contextlib.redirect_stdout(buf_brief):
                     self.assertEqual(hx.main(["handoff"]), 0)
+                with contextlib.redirect_stdout(buf_full):
+                    self.assertEqual(hx.main(["handoff", "--full"]), 0)
+                with contextlib.redirect_stdout(buf_all):
+                    self.assertEqual(hx.main(["handoff", "--all"]), 0)
                 self.assertEqual(buf_path.getvalue().strip(), ".handoffs/main.md")
                 self.assertIn("[会话启动简报]", buf_brief.getvalue())
+                self.assertIn("[会话启动简报]", buf_full.getvalue())
+                self.assertIn("[会话启动简报]", buf_all.getvalue())
                 self.assertFalse((repo / ".handoffs").exists())
 
 

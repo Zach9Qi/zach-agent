@@ -55,8 +55,29 @@ def decide(cli: str, p: dict, policy: dict) -> dict | None:
     return None if cli == "claude" else {"decision": "allow"}
 
 
-def on_session_start(cli: str, _p: dict, policy: dict) -> dict:
-    brief = handoff.build_brief(policy)
+def _is_subagent_session_start(cli: str, p: dict) -> bool:
+    """识别子代理会话启动，避免向 explorer/reviewer 等子代理注入作者交接上下文。"""
+    if cli == "claude":
+        agent_type = p.get("agent_type")
+        return isinstance(agent_type, str) and bool(agent_type.strip())
+    if p.get("isSubagent") is True or p.get("subagent") is True:
+        return True
+    for key in ("agentType", "parentConversationId"):
+        val = p.get(key)
+        if isinstance(val, str) and val.strip():
+            return True
+    # 若 transcriptPath 已落盘且包含步骤但无任何 USER_INPUT，判定为子代理（空/缺失时保守视为主会话）
+    steps, had_corrupt = _read_jsonl(p.get("transcriptPath"))
+    if steps and not had_corrupt and all(step.get("type") != "USER_INPUT" for step in steps):
+        return True
+    return False
+
+
+def on_session_start(cli: str, p: dict, policy: dict) -> dict | None:
+    if _is_subagent_session_start(cli, p):
+        return None if cli == "claude" else {}
+    compact = cli == "claude" and p.get("source") == "compact"
+    brief = handoff.build_brief(policy, compact=compact)
     if cli == "claude":
         return {"hookSpecificOutput": {"hookEventName": "SessionStart", "additionalContext": brief}}
     return {"injectSteps": [{"systemMessage": {"systemMessage": brief}}]}
