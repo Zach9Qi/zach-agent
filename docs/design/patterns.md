@@ -63,7 +63,7 @@ Agent 执行推理、文件读写、命令执行与知识检索时，过程默�
      - `始终允许`：最弱的纯文字按钮（`text-ui text-fg-secondary hover:bg-fill-hover rounded-sm`）；
      - `拒绝`：描边按钮（`text-ui text-fg border border-border-strong rounded-sm`）；
      - `仅本次允许`：唯一实心墨色按钮（`text-ui bg-ink text-on-ink hover:bg-ink-hover rounded-sm`），按 macOS 习惯放在最右。
-- **焦点与放行规则**：卡片出现时默认焦点一律落在 `拒绝`；风险级别为高时不渲染 `始终允许`。
+- **焦点与放行规则**：卡片出现时默认焦点一律落在 `拒绝`；风险级别为高时不渲染 `始终允许`。对话流里同时有多张待审批卡时，只有最新出现的一张拿默认焦点，其余不抢焦点。
 
 ## 6. 底部悬浮输入舱（Floating Composer）
 

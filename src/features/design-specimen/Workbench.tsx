@@ -67,7 +67,7 @@ export function Workbench() {
           </Button>
         </header>
         <Conversation />
-        <div className="sticky bottom-4 mx-auto w-full max-w-[680px] px-6 pb-4">
+        <div className="sticky bottom-4 mx-auto w-full max-w-[680px] px-6">
           <Composer />
         </div>
       </div>

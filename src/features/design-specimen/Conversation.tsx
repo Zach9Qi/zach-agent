@@ -74,7 +74,13 @@ export function Conversation() {
             <RotateCcw size={14} strokeWidth={1.6} aria-hidden />
           </IconAction>
         </div>
-        <ApprovalCard risk="normal" title="请求执行终端命令" detail="cargo test -p agent-core --test plugin_loading" />
+        {/* 页面上还有一张更新的高危卡，默认焦点归它；本卡的焦点规则由 ApprovalCard.test.tsx 单独覆盖。 */}
+        <ApprovalCard
+          risk="normal"
+          title="请求执行终端命令"
+          detail="cargo test -p agent-core --test plugin_loading"
+          autoFocus={false}
+        />
       </article>
 
       <UserMessage>顺便把旧的缓存目录清掉。</UserMessage>

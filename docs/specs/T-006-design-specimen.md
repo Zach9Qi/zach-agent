@@ -55,10 +55,11 @@ task: T-006
 
 ## 校准结论（A3，2026-12-01）
 截图在本机 `test-results/t006-specimen/`（不入库），视口 1280x860，亮/暗各一遍。
-- 左栏悬停与选中：亮色原值 0.045 / 0.065 合成后每通道只差约 5/255，并排几乎只能靠字重区分，悬停降到 0.03；暗色差约 8/255，可分辨，不改。已同步 `src/styles.css`、[tokens.md](../design/tokens.md)，T-004 测试复跑通过。
+- 左栏悬停与选中：亮色原值 0.045 / 0.065 合成后每通道只差 4.9/255，并排几乎只能靠字重区分，悬停降到 0.03（差 8.6/255）；暗色差 7.1/255，可分辨，不改。亮色 canvas / raised 上的悬停底随之从 11.5/255 降到 7.7/255。已同步 `src/styles.css`、[tokens.md](../design/tokens.md)，并在 `src/test/design-tokens.test.ts` 用 7/255 下限锁住。
 - `surface-subtle` 在 canvas 上：用户消息块与代码块亮/暗均可分辨，不改。
 - 阅读列行长：740px（正文 692px）实测每行约 49 汉字、英文 108 字符，收窄到 680px（正文 632px，约 45 汉字、英文 100 字符），已同步 [patterns.md](../design/patterns.md)。
 - 实际 diff 约 1000 行，超出约 400 行指导线；设置分组已拆出，其余部分互相依赖，未再拆。
+- reviewer 审查后补的门禁：CI 新增生产构建 + `data-design-specimen` 产物检查，`src/app/App.test.tsx` 锁住 DEV 守卫下的动态 import 形态，时间轴收折态断言 `inert`。
 
 ## 待澄清
 （无）
