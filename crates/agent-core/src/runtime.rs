@@ -553,15 +553,29 @@ impl AgentRuntime {
                     &mut next_seq,
                     std::slice::from_ref(&assistant_message),
                 );
-                if let Err(err) = self.storage.append_messages(&session_id, &batch).await {
-                    return finish_failed(
-                        &self.hooks,
-                        &mut event_sink,
-                        &session_id,
-                        total_usage,
-                        err,
-                    )
-                    .await;
+                match self.storage.append_messages(&session_id, &batch).await {
+                    Ok(()) => {}
+                    Err(CoreError::Cancelled) => {
+                        return finish_cancelled(
+                            &self.hooks,
+                            &mut event_sink,
+                            session_id,
+                            turn_messages,
+                            steps_completed,
+                            total_usage,
+                        )
+                        .await;
+                    }
+                    Err(err) => {
+                        return finish_failed(
+                            &self.hooks,
+                            &mut event_sink,
+                            &session_id,
+                            total_usage,
+                            err,
+                        )
+                        .await;
+                    }
                 }
                 history.push(assistant_message.clone());
                 turn_messages.push(assistant_message);
@@ -964,9 +978,29 @@ impl AgentRuntime {
             };
             let step_pair = [assistant_message.clone(), tool_message.clone()];
             let batch = make_stored_batch(&session_id, &mut next_seq, &step_pair);
-            if let Err(err) = self.storage.append_messages(&session_id, &batch).await {
-                return finish_failed(&self.hooks, &mut event_sink, &session_id, total_usage, err)
+            match self.storage.append_messages(&session_id, &batch).await {
+                Ok(()) => {}
+                Err(CoreError::Cancelled) => {
+                    return finish_cancelled(
+                        &self.hooks,
+                        &mut event_sink,
+                        session_id,
+                        turn_messages,
+                        steps_completed,
+                        total_usage,
+                    )
                     .await;
+                }
+                Err(err) => {
+                    return finish_failed(
+                        &self.hooks,
+                        &mut event_sink,
+                        &session_id,
+                        total_usage,
+                        err,
+                    )
+                    .await;
+                }
             }
             history.push(assistant_message.clone());
             history.push(tool_message.clone());
@@ -1089,6 +1123,7 @@ async fn evaluate_before_tool(
     call: &ToolCallContext,
     cancel: &CancelToken,
 ) -> Result<ToolHookDecision, CoreError> {
+    let mut denied = false;
     let mut deny_reasons = Vec::new();
     let mut approval_reasons = Vec::new();
     let mut max_risk: Option<RiskLevel> = None;
@@ -1103,6 +1138,7 @@ async fn evaluate_before_tool(
                 max_risk = Some(max_risk.map_or(risk_level, |curr| curr.max(risk_level)));
             }
             ToolHookDecision::Deny { reason } => {
+                denied = true;
                 if !reason.trim().is_empty() && !deny_reasons.contains(&reason) {
                     deny_reasons.push(reason);
                 }
@@ -1110,10 +1146,13 @@ async fn evaluate_before_tool(
         }
     }
 
-    if !deny_reasons.is_empty() {
-        return Ok(ToolHookDecision::Deny {
-            reason: deny_reasons.join("; "),
-        });
+    if denied {
+        let reason = if deny_reasons.is_empty() {
+            "策略拒绝执行".into()
+        } else {
+            deny_reasons.join("; ")
+        };
+        return Ok(ToolHookDecision::Deny { reason });
     }
     if let Some(risk_level) = max_risk {
         let reason = if approval_reasons.is_empty() {

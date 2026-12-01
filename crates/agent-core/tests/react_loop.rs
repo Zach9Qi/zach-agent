@@ -1911,6 +1911,28 @@ fn enforces_hook_priority_after_tool_mutation_and_before_model_abort() {
         }
     );
 
+    // 1b. 空原因的 Deny 同样必须生效，绝不能退化为 Allow 或 RequireApproval
+    let empty_deny_provider = ScriptedProvider::from_event_batches(vec![
+        tool_use_stream(&[("tu_empty_deny", "shell", "{}")], PartialUsage::default()),
+        text_only_stream("已拦截", PartialUsage::default(), StopReason::EndTurn),
+    ]);
+    let empty_deny_tool = MockTool::succeeding("shell", "must_not_run", None);
+    let empty_deny_runtime = AgentRuntime::new(empty_deny_provider)
+        .with_tools(vec![Arc::clone(&empty_deny_tool) as Arc<dyn Tool>])
+        .with_hooks(vec![PolicyHook::for_all(ToolHookDecision::Deny {
+            reason: "   ".into(),
+        }) as Arc<dyn Hook>]);
+    let empty_deny_res = block_on_with_timeout(
+        empty_deny_runtime.run_turn(
+            TurnRequest::new("sess_empty_deny", "mock-model", vec![user_text("exec")]),
+            CancelSource::new().token(),
+        ),
+        Duration::from_secs(2),
+    )
+    .unwrap();
+    assert_eq!(empty_deny_res.outcome, RunOutcome::Completed);
+    assert_eq!(empty_deny_tool.calls(), 0, "空原因 Deny 不得放行工具执行");
+
     // 2. 多个 RequireApproval 取最大 RiskLevel 并拼接原因，同时验证 after_tool 修改输出与 before_model 修改请求
     let step0_req = tool_use_stream(&[("tu_ra", "shell", "{}")], PartialUsage::default());
     let step1_req = text_only_stream("ok", PartialUsage::default(), StopReason::EndTurn);
