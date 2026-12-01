@@ -1,6 +1,6 @@
 ---
 status: active
-updated: 2026-11-30
+updated: 2026-12-01
 ---
 
 # 多代理分工
@@ -15,13 +15,14 @@ updated: 2026-11-30
 | 实现者（主会话） | Sonnet；疑难任务用 Opus | Gemini（Orchestrator 或默认） | 每个任务 |
 | planner | Opus | pro | 新功能、需求变更、任务过大 |
 | explorer | Haiku | flash | 要读超过约 5 个文件才能回答的问题 |
-| reviewer | Opus（effort: high） | pro | 按需，门禁全绿后：改动跨模块、改公共接口、涉及安全或 IPC 权限时 |
+| reviewer | Opus（effort: high） | pro | 按需，门禁全绿后：改动跨模块、定义或修改公共接口/ADR 契约、涉及安全或 IPC 权限时（普通文档改动不审） |
 | evaluator | Sonnet | flash | UI 或跨前后端功能完成后 |
 | gardener | Sonnet | flash | 每周或每个里程碑结束 |
 
 ## 审查
 - 先让门禁全绿（pre-push 或 CI），再调用 reviewer。能用代码查出来的错误不应该留到审查里才发现。
 - 调用 reviewer 时给它 spec 路径、验收项和 diff 范围（如 `git diff main...HEAD`），不要给作者自述。reviewer 只做静态审查，不构建、不跑测试。
+- **纯文档改动的边界**：不是所有纯文档 PR 都要审查。README、操作手册、勘误、交接或低风险局部 spec 微调只走 `hx check docs` 与 `hx check slop`，不调用 reviewer；仅当纯文档新建或修改跨模块公共契约（如 IR / SPI / IPC / 存储 Schema 的 ADR）、安全边界或里程碑首批基础 spec 时，才调用 reviewer 对照 `vision.md`、`overview.md` 与既有结构测试核查契约自洽性与验收约束力。
 - 带 `gate_gap` 的 finding：修代码的同时补上对应的机械检查，下次在提交时就拦住。
 - 跨模型审查（Claude 写的交给 Antigravity 审，反之亦然）是可选手段，适合高风险改动；不再是合并前置条件。
 - reviewer 输出遵循 harness/templates/review-schema.json；有 blocker 或 major 就先修再合并。

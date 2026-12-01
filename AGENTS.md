@@ -14,7 +14,7 @@
 5. 改动过程中跑相关的快速检查（见下方命令）。提交时 pre-commit 自动跑 lint、typecheck、rs-fmt、slop、tests-integrity、docs；推送时 pre-push 跑全量单测和 clippy。
 6. **会话交接**：改动代码、提交后、纯讨论达成关键结论，或上下文快满准备切换前，按 `harness/templates/handoff.md` 覆写当前分支的本机交接 `.handoffs/<分支slug>.md`（≤ 60 行 / 3000 字符，不入库；路径可用 `hx handoff --path` 查）。
 7. 验收通过准备提 PR 时，在同一 PR 内把任务表和对应 spec frontmatter 改为 `done`。推分支、开 PR，写清改了什么与验收命令结果，CI 绿了再请求合并。
-8. 需要独立审查时，在门禁全绿后调用 reviewer 子代理做静态审查（按需，不是每次必须）；风险高的改动可以请另一个模型审。审查报出的 `gate_gap` 要连同机械检查一起补上。
+8. 需要独立审查时，在门禁全绿后按需调用 reviewer 子代理做静态审查（跨模块、公共接口、安全/IPC 代码，或定义公共契约的 ADR 与里程碑基础 spec；普通纯文档改动不审，见 [multi-agent](docs/runbooks/multi-agent.md)）；风险高的改动可以请另一个模型审。审查报出的 `gate_gap` 要连同机械检查一起补上。
 
 ## 硬规则（钩子、git 钩子和 CI 会机械拦截）
 - PreToolUse 钩子拦截：读取 `.env`、`secrets/` 等密钥文件；`rm -rf` 根目录/家目录/当前目录、`git reset --hard`、`--no-verify` 或改 hooksPath、强推、直推 main。

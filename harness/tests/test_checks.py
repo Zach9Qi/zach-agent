@@ -169,6 +169,15 @@ class AgentsTest(unittest.TestCase):
             for gone in ("hx task", "hx log", "hx review", "tasks.json", "harness/state"):
                 self.assertNotIn(gone, text, f"{name}: {gone}")
 
+    def test_doc_review_scope_explicitly_bounded(self):
+        self.assertIn("普通纯文档改动不审", read("AGENTS.md"))
+        multi_agent = read("docs/runbooks/multi-agent.md")
+        self.assertIn("纯文档改动的边界", multi_agent)
+        self.assertIn("普通文档", multi_agent)
+        reviewer = read("harness/agents/reviewer.md")
+        self.assertIn("普通文档不进审查", reviewer)
+        self.assertIn("契约级纯文档改动", reviewer)
+
 
 class NativeGatesTest(unittest.TestCase):
     def test_pre_commit_runs_fast_gates_without_hx_verify(self):
