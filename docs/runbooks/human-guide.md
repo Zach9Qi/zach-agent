@@ -1,6 +1,6 @@
 ---
 status: active
-updated: 2026-11-30
+updated: 2026-12-01
 ---
 
 # 人类指南
@@ -31,6 +31,7 @@ updated: 2026-11-30
 ## 启动工作与跨会话交接
 - 在仓库里打开 Claude Code 或 `agy`，`SessionStart` 钩子会自动注入最近提交、任务表未完成项、当前分支交接与并行分支摘要；也可随时运行 `python harness/bin/hx.py handoff` 手动查看。
 - 交接文件按分支隔离存放在本机 `.handoffs/<分支slug>.md`（已加入 `.gitignore`，不进 PR diff）；每轮改动文件后 `Stop` 钩子会兜底确保交接已更新。旧分支合并删除后可运行 `python harness/bin/hx.py handoff --prune` 清理遗留交接。
+- 多会话并行：有多个依赖已就绪且不改同一组文件的任务时，先由 planner 批量合入 spec 到 `main`，再用 `python harness/bin/hx.py worktree add <分支>` 为每个任务建独立目录，各开一个会话并行开发；合并后运行 `python harness/bin/hx.py worktree remove <分支>` 清理。
 - 平时直接说“做任务表里的下一个任务”即可开工；纯聊天讨论完关键决定准备换会话时，可顺口说一句“写交接”。
 
 ## 什么时候要警惕

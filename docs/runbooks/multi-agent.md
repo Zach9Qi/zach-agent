@@ -5,7 +5,7 @@ updated: 2026-12-01
 
 # 多代理分工
 
-原则：**写代码单线程，读和审可以并行**。
+原则：**同一工作区/同一组文件写代码单线程；读、审与不同 `git worktree` 下互不相交的任务可以并行**。
 
 ## 角色与模型
 子代理定义的唯一来源是 harness/agents/（`roles.json` + 各角色 prompt），`python harness/bin/hx.py sync-agents` 生成 `.claude/agents/` 和 `.agents/agents/`，CI 检查两边是否同步。
@@ -38,7 +38,12 @@ updated: 2026-12-01
 - 子代理只返回 1–2k token 的结论，原始输出留在它自己的上下文里。
 - 一个改动的审查最多 3 轮，之后交给人类决定，不继续烧钱。
 
+## 多会话并行（git worktree）
+- **先批量冻结 spec，再扇出开发**：由 planner 一次性把当前解冻的独立任务 spec 写入并合入 `main`，再为每个任务开独立 worktree 并行实施。
+- **目录与现场隔离**：运行 `python harness/bin/hx.py worktree add <分支>` 在主仓库同级 `<repo>-wt/` 下创建独立目录，各自隔离 `.git` 索引、`target/` 与 `.handoffs/`；合并后用 `hx worktree remove <分支>` 清理。
+- **不降级底线**：并行任务必须修改互不相交的文件集；每个并行 PR 仍各自走完门禁与上方全部审查要求。
+
 ## 不要做
 - 不要让两个代理同时改同一组文件。
-- 不要把“写代码”拆给多个子代理并行再合并。
+- 不要在同一工作区内把“写代码”拆给多个子代理并行再合并。
 - 不要让实现者审自己的代码，哪怕换个 prompt 也不行。

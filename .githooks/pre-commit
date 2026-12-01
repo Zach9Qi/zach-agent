@@ -1,5 +1,5 @@
 #!/bin/sh
-# 提交前门禁：lint、typecheck、rs-fmt、slop、tests-integrity、docs。全量单测与 clippy 在 pre-push 和 CI 里跑。
+# 提交前门禁：按暂存区变更范围运行对应语言栈检查（lint、typecheck、rs-fmt），slop/tests-integrity/docs 始终运行。
 # 安装：python harness/bin/hx.py setup
 PY=python; command -v python >/dev/null 2>&1 || PY=python3
 failed=""
@@ -10,9 +10,34 @@ run() {
   "$@" || failed="$failed $name"
 }
 
-run lint bun run lint
-run typecheck bun run typecheck
-run rs-fmt cargo fmt --all -- --check
+# 默认保守全量，仅当 ci_scope.py 明确判定未触及某语言栈时跳过该栈检查
+scope_frontend=true
+scope_rust=true
+scope_out=$("$PY" harness/bin/ci_scope.py --mode staged --format shell 2>/dev/null | tr -d '\r') || scope_out=""
+if [ -n "$scope_out" ]; then
+  for kv in $scope_out; do
+    case "$kv" in
+      frontend=true)  scope_frontend=true ;;
+      frontend=false) scope_frontend=false ;;
+      rust=true)      scope_rust=true ;;
+      rust=false)     scope_rust=false ;;
+    esac
+  done
+fi
+
+if [ "$scope_frontend" = "true" ]; then
+  run lint bun run lint
+  run typecheck bun run typecheck
+else
+  echo "[pre-commit] 跳过前端检查（暂存改动未涉及前端）"
+fi
+
+if [ "$scope_rust" = "true" ]; then
+  run rs-fmt cargo fmt --all -- --check
+else
+  echo "[pre-commit] 跳过 rs-fmt（暂存改动未涉及 Rust）"
+fi
+
 run slop "$PY" harness/bin/hx.py check slop
 run tests-integrity "$PY" harness/bin/hx.py check tests
 run docs "$PY" harness/bin/hx.py check docs

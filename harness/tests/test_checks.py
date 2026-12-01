@@ -180,19 +180,51 @@ class AgentsTest(unittest.TestCase):
 
 
 class NativeGatesTest(unittest.TestCase):
+    @staticmethod
+    def _top_level_lines(script: str) -> list[str]:
+        """提取不在任何 if...fi 条件块内的顶层 shell 语句。"""
+        depth = 0
+        top: list[str] = []
+        for raw in script.splitlines():
+            s = raw.strip()
+            if not s or s.startswith("#"):
+                continue
+            if s.startswith("if "):
+                depth += 1
+                continue
+            if s == "fi":
+                depth = max(0, depth - 1)
+                continue
+            if depth == 0:
+                top.append(s)
+        return top
+
     def test_pre_commit_runs_fast_gates_without_hx_verify(self):
         text = read(".githooks/pre-commit")
         for cmd in ("bun run lint", "bun run typecheck", "cargo fmt --all -- --check",
-                    "hx.py check slop", "hx.py check tests", "hx.py check docs"):
+                    "hx.py check slop", "hx.py check tests", "hx.py check docs",
+                    "ci_scope.py", "--mode staged", "tr -d '\\r'"):
             self.assertIn(cmd, text)
         self.assertNotIn("verify", text)
+        # slop / tests-integrity / docs 必须在条件块之外，任何改动都必跑
+        top = "\n".join(self._top_level_lines(text))
+        for must_run in ("hx.py check slop", "hx.py check tests", "hx.py check docs"):
+            self.assertIn(must_run, top, f"必跑检查被放入条件块：{must_run}")
 
     def test_pre_push_runs_full_tests_and_clippy(self):
         text = read(".githooks/pre-push")
         for cmd in ("bun run test", "cargo clippy --workspace --all-targets -- -D warnings",
-                    "cargo test --workspace", "refs/heads/main"):
+                    "cargo test --workspace", "refs/heads/main",
+                    "ci_scope.py", "--mode branch", "tr -d '\\r'"):
             self.assertIn(cmd, text)
         self.assertNotIn("verify", text)
+        top = "\n".join(self._top_level_lines(text))
+        self.assertIn("unittest discover -s harness/tests", top)
+
+    def test_cargo_workspace_uses_crates_wildcard_for_parallel_worktrees(self):
+        text = read("Cargo.toml")
+        self.assertIn('"crates/*"', text)
+        self.assertIn('"src-tauri"', text)
 
     def test_commit_msg_hook_uses_relaxed_check(self):
         self.assertIn("hx.py check commit-msg", read(".githooks/commit-msg"))

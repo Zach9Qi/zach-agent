@@ -29,10 +29,10 @@ T-008～T-010 已写 spec，其余任务等 T-008 的 SPI 合并后再拆 spec�
 | T-013 | 最小双栏对话 UI：macOS Overlay 交通灯 / Windows 自绘顶栏、亮/暗手动与跟随系统切换、左栏新建会话与底部固定入口占位，右栏对话流与底部输入舱，流式渲染文本与停止按钮（**完成即达成“能对话”里程碑**） | T-012 | medium | todo |
 | T-014 | OpenAI Chat Completions 适配 crate（tool_calls / role=tool、流式 tool_calls 按 index 拼接、无推理块时的降级） | T-010 | medium | todo |
 | T-015 | OpenAI Responses 适配 crate（function_call / function_call_output、reasoning item 与 encrypted_content 回传、previous_response_id 可选） | T-010 | medium | todo |
-| T-016 | SQLite 会话存储插件：实现 `Storage`，会话列表、消息（IR）持久化与迁移 | T-009 | high | todo |
-| T-017 | Trace 落盘：每步耗时、Token 用量、工具入参出参，密钥脱敏 | T-016 | high | todo |
+| T-016 | SQLite 会话与 Trace 存储插件（原 T-016 + T-017 合并）：实现 `Storage`，单文件 SQLite 持久化会话列表、消息（IR）与结构化 Trace（每步耗时、Token 用量、工具入参出参及密钥脱敏）与迁移 | T-009 | high | todo |
+| T-017 | （已合并至 T-016，保留编号避免下游重排） | - | - | merged |
 | T-018 | 左栏会话列表与切换，接入 T-016 | T-013、T-016 | low | todo |
-| T-019 | 汇总胶囊与原位展开的结构化步骤时间轴 UI，读 T-017 的 Trace | T-013、T-017 | medium | todo |
+| T-019 | 汇总胶囊与原位展开的结构化步骤时间轴 UI，读 T-016 的 Trace | T-013、T-016 | medium | todo |
 | T-020 | 审批策略引擎：allow / ask / deny 规则、工作区边界判定，挂接 T-009 的审批挂起点 | T-009 | high | todo |
 | T-021 | 文件沙箱工具：工作区内读写，越界走审批 | T-020 | high | todo |
 | T-022 | 受控终端工具：命令执行、超时与输出截断，高危命令默认 deny | T-020 | high | todo |
@@ -40,7 +40,7 @@ T-008～T-010 已写 spec，其余任务等 T-008 的 SPI 合并后再拆 spec�
 | T-024 | 设置页与运行时完整组装：模型与网关（三协议的 base URL / 模型名）、钥匙串、外观、默认安全策略，接入内置沙箱/终端工具，复用 T-007 原语 | T-011、T-012、T-013、T-014、T-015、T-020、T-021、T-022 | medium | todo |
 | T-025 | 基础上下文预算插件：实现 `Context` 并接入 `src-tauri` 运行时组装，按模型窗口裁剪历史并保留工具调用配对 | T-009、T-012 | medium | todo |
 
-关键路径：T-008 → T-009 / T-010 / T-011（可并行开发，不改同一组文件）→ T-012 → T-013。T-013 合并即达成“能对话”。
+关键路径：T-008～T-010 已完成；下一波解冻的可并行任务为 `T-011 / T-014 / T-015 / T-016 / T-020`（批量冻结 spec 后用 `hx worktree add` 独立目录并行实施，各自保持原审查底线），关键路径经 `T-011 → T-012 → T-013` 达成“能对话”。
 
 ## 风险
 - IR 设计失误会在三个适配器与存储层同时返工：T-008 先过 ADR-0007 的三协议对照表，T-010 用真实形状 fixture 回验，T-014/T-015 发现缺口时先改 ADR 再改 IR。
@@ -54,6 +54,7 @@ T-008～T-010 已写 spec，其余任务等 T-008 的 SPI 合并后再拆 spec�
 - 2026-12-01：首个协议选 Anthropic Messages，因为：它的内容块模型（text / image / tool_use / tool_result / thinking + signature / redacted_thinking）覆盖 IR 中最多的块种类，tool_result 可携带图片，用量含缓存读与缓存写两项，流式事件按块 index 显式开闭，能最早暴露 IR 的缺口。Chat Completions 字段最少，放第二个验证降级规则；Responses 的 item 模型与服务端状态最特殊，放第三个。
 - 2026-12-01：三协议线格式的映射往返测试放在各适配器任务（T-010 / T-014 / T-015）而不是 T-008：agent-core 不得知道任何线格式，在内核测试里写映射等于把适配器代码放错层。T-008 用“能力清单”测试证明 IR 能构造出 ADR-0007 对照表的每一行。
 - 2026-12-01：协议字段已对照官方文档核对（2026-12-01），记录在 [ADR-0007](../../architecture/adr/0007-protocol-agnostic-ir-and-plugin-spi.md)。
+- 2026-12-01：将强耦合的 T-016（SQLite 会话存储）与 T-017（Trace 落盘）合并为 T-016 单个任务交付，共享同一 `Storage` trait 与单文件 SQLite Schema；保留原任务编号，T-019 改为依赖 T-016。
 
 ## 进展
 - 2026-12-01：计划建立，[ADR-0007](../../architecture/adr/0007-protocol-agnostic-ir-and-plugin-spi.md) 与 T-008～T-010 spec（[T-008](../../specs/T-008-ir-and-spi.md)、[T-009](../../specs/T-009-react-loop.md)、[T-010](../../specs/T-010-provider-anthropic.md)）已落盘，待确认后开工。完成后移到 docs/exec-plans/completed/，并把 status 改成 done。

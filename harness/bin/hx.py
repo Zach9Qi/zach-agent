@@ -5,6 +5,7 @@
   hx check commit-msg --file F   检查单条提交信息（commit-msg 钩子调用）
   hx check commits [--range R]   检查分支上的全部提交信息（CI 调用）
   hx handoff [--path|--prune]    查看当前分支交接简报 / 路径 / 清理已删分支旧交接
+  hx worktree add|list|remove    管理多会话并行的独立 git worktree
   hx sync-agents [--check]       从 harness/agents/ 生成 .claude/agents 与 .agents/agents
   hx setup                       设置 core.hooksPath=.githooks 并同步子代理
 """
@@ -16,7 +17,7 @@ from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 
-from lib import checks, core, handoff  # noqa: E402
+from lib import checks, core, handoff, worktree  # noqa: E402
 from lib.core import HxError  # noqa: E402
 
 GEN_NOTE = "<!-- 由 `hx sync-agents` 从 harness/agents/ 生成，不要手改。 -->\n\n"
@@ -111,6 +112,25 @@ def cmd_handoff(args) -> int:
     return 0
 
 
+def cmd_worktree(args) -> int:
+    if args.action == "list":
+        items = worktree.list_worktrees()
+        for item in items:
+            tag = " [主工作区]" if item["is_primary"] else ""
+            print(f"{item['branch']} ({item['head']}){tag} -> {item['path']}")
+        return 0
+    if args.action == "add":
+        path, branch, created = worktree.add_worktree(args.branch, base=args.base, dest=args.path)
+        mode = "新建分支" if created else "挂载已有分支"
+        print(f"已创建 worktree（{mode}）：{branch} -> {path}")
+        print("提示：纯 Rust/文档任务无需安装 node_modules；涉及前端改动时在该目录运行一次 `bun install`。")
+        return 0
+    path, branch = worktree.remove_worktree(args.target, force=args.force)
+    print(f"已移除 worktree：{branch} -> {path}")
+    print(f"提示：若分支已合并，可运行 `git branch -d {branch}` 与 `python harness/bin/hx.py handoff --prune`。")
+    return 0
+
+
 def cmd_setup() -> int:
     core.git("config", "core.hooksPath", ".githooks")
     for name in ("pre-commit", "commit-msg", "pre-push"):
@@ -133,6 +153,16 @@ def main(argv: list[str] | None = None) -> int:
     ho = sub.add_parser("handoff")
     ho.add_argument("--path", action="store_true")
     ho.add_argument("--prune", action="store_true")
+    wt = sub.add_parser("worktree")
+    wt_sub = wt.add_subparsers(dest="action", required=True)
+    wt_add = wt_sub.add_parser("add")
+    wt_add.add_argument("branch")
+    wt_add.add_argument("--base")
+    wt_add.add_argument("--path")
+    wt_sub.add_parser("list")
+    wt_rm = wt_sub.add_parser("remove")
+    wt_rm.add_argument("target")
+    wt_rm.add_argument("--force", action="store_true")
     sa = sub.add_parser("sync-agents")
     sa.add_argument("--check", action="store_true")
     sub.add_parser("setup")
@@ -142,6 +172,8 @@ def main(argv: list[str] | None = None) -> int:
             return cmd_check(args)
         if args.cmd == "handoff":
             return cmd_handoff(args)
+        if args.cmd == "worktree":
+            return cmd_worktree(args)
         if args.cmd == "sync-agents":
             return cmd_sync_agents(args.check)
         return cmd_setup()
