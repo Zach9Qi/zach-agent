@@ -111,7 +111,7 @@ def cmd_review_needed() -> int:
     reasons = review.review_reasons(review.changed_paths(), tasks, policy, review.spec_rows(core.ROOT))
     if reasons:
         print("必须调用 reviewer：" + "；".join(reasons) + "。")
-        print("门禁全绿后调用 reviewer，审到 approve 再开 PR；PR 正文“证据”写“- 审查：reviewer … approve”。")
+        print("门禁全绿后调用 reviewer，审到 approve 再开 PR；PR 正文“证据”写“- 审查：reviewer 各轮结论…，最终结论：approve”。")
     else:
         print("不强制 reviewer（无需审查的路径，任务 risk 为 low 或分支名不含任务号）。仍可按需调用。")
     added = review.non_test_added(review.numstat(), policy)
