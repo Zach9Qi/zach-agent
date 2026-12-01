@@ -314,3 +314,65 @@ async fn runtime_tool_loop_and_tool_cancel_survive_restart() {
     let newest = loaded.iter().map(|m| m.created_at_ms).max().unwrap();
     assert_eq!(record.updated_at_ms, newest, "updated_at_ms 跟随最新消息批");
 }
+
+#[tokio::test(flavor = "multi_thread")]
+async fn cancel_while_first_batch_waits_for_lock_leaves_no_orphan_message() {
+    let db = temp_db();
+    let storage = Arc::new(SqliteStorage::open(&db.path).unwrap());
+    storage
+        .create_session(session("sess_lock", 1, 1))
+        .await
+        .unwrap();
+
+    let blocker = common::raw_conn(&db.path);
+    blocker.execute_batch("BEGIN IMMEDIATE").unwrap();
+    {
+        // 首批用户输入写入被另一连接的写锁挡住时取消：内核按“未落盘”收尾。
+        let provider = ScriptedProvider::new(Vec::new());
+        let runtime = AgentRuntime::new(Arc::clone(&provider) as Arc<dyn ModelProvider>)
+            .with_storage(Arc::clone(&storage) as Arc<dyn Storage>);
+        let source = CancelSource::new();
+        let run = runtime.run_turn(
+            TurnRequest::new("sess_lock", "mock", vec![user("第一次")]),
+            source.token(),
+        );
+        let cancel_later = async {
+            tokio::time::sleep(std::time::Duration::from_millis(200)).await;
+            source.cancel();
+        };
+        let (result, ()) = tokio::join!(run, cancel_later);
+        let result = result.unwrap();
+        assert_eq!(result.outcome, RunOutcome::Cancelled);
+        assert!(result.messages.is_empty());
+        assert!(
+            provider.requests.lock().unwrap().is_empty(),
+            "未进入模型步骤"
+        );
+    }
+    blocker.execute_batch("ROLLBACK").unwrap();
+    assert!(
+        storage.load_messages("sess_lock").await.unwrap().is_empty(),
+        "数据库与 RunOutcome 一致：被取消的首批不得落盘"
+    );
+
+    // 用户重发：历史里只有一条用户消息，seq 从 0 开始。
+    let provider = ScriptedProvider::new(vec![text_step("好的")]);
+    let runtime = AgentRuntime::new(Arc::clone(&provider) as Arc<dyn ModelProvider>)
+        .with_storage(Arc::clone(&storage) as Arc<dyn Storage>);
+    let result = runtime
+        .run_turn(
+            TurnRequest::new("sess_lock", "mock", vec![user("第一次")]),
+            CancelSource::new().token(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(result.outcome, RunOutcome::Completed);
+    let loaded = SqliteStorage::open(&db.path)
+        .unwrap()
+        .load_messages("sess_lock")
+        .await
+        .unwrap();
+    let roles: Vec<Role> = loaded.iter().map(|m| m.message.role).collect();
+    assert_eq!(roles, [Role::User, Role::Assistant]);
+    assert_eq!(loaded[0].seq, 0);
+}

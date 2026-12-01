@@ -84,14 +84,16 @@ fn redact_output(output: &ToolOutput) -> ToolOutput {
     }
 }
 
-/// 工具文本若本身是 JSON 对象/数组，先在解析后的结构上脱敏再序列化回去，
-/// 这样内联规则作用于反转义后的字符串值，不会破坏 JSON 转义导致结果无法再解析。
+/// 工具文本若本身是 JSON 对象/数组，先在解析后的结构上脱敏：内联规则作用于反转义后的字符串值，
+/// 结果仍是合法 JSON。没有任何替换时原样返回原文，避免无谓地重排键序、改写空白与大整数精度。
 fn redact_tool_text(text: &str) -> String {
     let trimmed = text.trim_start();
     if (trimmed.starts_with('{') || trimmed.starts_with('['))
         && let Ok(mut value) = serde_json::from_str::<Value>(text)
     {
-        redact_value(&mut value);
+        if !redact_value(&mut value) {
+            return text.to_owned();
+        }
         let rendered = if text.contains('\n') {
             serde_json::to_string_pretty(&value)
         } else {
@@ -104,8 +106,8 @@ fn redact_tool_text(text: &str) -> String {
     redact_text(text)
 }
 
-/// 递归脱敏 JSON：敏感键的非 `null` 值整体替换，其余字符串做内联清洗。
-pub(crate) fn redact_value(value: &mut Value) {
+/// 递归脱敏 JSON：敏感键的非 `null` 值整体替换，键名与其余字符串做内联清洗；返回是否发生替换。
+pub(crate) fn redact_value(value: &mut Value) -> bool {
     match value {
         Value::Object(map) => {
             // HAR / 请求头列表 `{"name": "Authorization", "value": "..."}`：敏感名落在兄弟字段里。
@@ -114,19 +116,55 @@ pub(crate) fn redact_value(value: &mut Value) {
                     .and_then(Value::as_str)
                     .is_some_and(is_sensitive_key)
             });
-            for (key, child) in map.iter_mut() {
-                let sensitive = is_sensitive_key(key) || (sensitive_pair && key == "value");
+            let mut changed = false;
+            for (key, mut child) in std::mem::take(map) {
+                let sensitive = is_sensitive_key(&key) || (sensitive_pair && key == "value");
                 if sensitive && !child.is_null() {
-                    *child = Value::String(REDACTED.to_owned());
+                    changed |= child.as_str() != Some(REDACTED);
+                    child = Value::String(REDACTED.to_owned());
                 } else {
-                    redact_value(child);
+                    changed |= redact_value(&mut child);
                 }
+                // 键名本身也可能携带凭据，例如以带口令的仓库 URL 为键的检查结果。
+                let new_key = redact_text(&key);
+                changed |= new_key != key;
+                map.insert(new_key, child);
             }
+            changed
         }
-        Value::Array(items) => items.iter_mut().for_each(redact_value),
-        Value::String(text) => *text = redact_text(text),
-        Value::Null | Value::Bool(_) | Value::Number(_) => {}
+        Value::Array(items) => {
+            let mut changed = redact_argv_pairs(items);
+            for item in items.iter_mut() {
+                changed |= redact_value(item);
+            }
+            changed
+        }
+        Value::String(text) => {
+            let redacted = redact_text(text);
+            let changed = redacted != *text;
+            *text = redacted;
+            changed
+        }
+        Value::Null | Value::Bool(_) | Value::Number(_) => false,
     }
+}
+
+/// argv 数组 `["--password", "hunter2"]`：选项与值分属两个元素，逐元素的文本规则都匹配不上。
+fn redact_argv_pairs(items: &mut [Value]) -> bool {
+    let mut changed = false;
+    for i in 1..items.len() {
+        let is_sensitive_flag = items[i - 1].as_str().is_some_and(|flag| {
+            flag.starts_with('-') && !flag.contains('=') && is_sensitive_key(flag)
+        });
+        let is_value = items[i]
+            .as_str()
+            .is_some_and(|v| !v.starts_with('-') && v != REDACTED);
+        if is_sensitive_flag && is_value {
+            items[i] = Value::String(REDACTED.to_owned());
+            changed = true;
+        }
+    }
+    changed
 }
 
 pub(crate) fn is_sensitive_key(key: &str) -> bool {
@@ -140,8 +178,25 @@ pub(crate) fn is_sensitive_key(key: &str) -> bool {
         .any(|suffix| normalized.ends_with(suffix))
 }
 
+/// `redact_text` 迭代到不动点的轮数上限；每轮只把非占位符片段换成占位符，实际 1～2 轮即收敛。
+const MAX_PASSES: usize = 8;
+
 /// 对任意字符串执行全部内联凭据清洗规则；对已脱敏文本幂等。
+///
+/// 各规则会互相影响（键值替换可能擦掉原本挡住 URL 规则的 `>`），因此迭代到结果不再变化为止。
 pub(crate) fn redact_text(text: &str) -> String {
+    let mut current = redact_once(text);
+    for _ in 0..MAX_PASSES {
+        let next = redact_once(&current);
+        if next == current {
+            break;
+        }
+        current = next;
+    }
+    current
+}
+
+fn redact_once(text: &str) -> String {
     let text = redact_url_userinfo(text);
     let text = redact_key_values(&text);
     let text = redact_bearer(&text);
@@ -152,8 +207,8 @@ fn is_ident_byte(b: u8) -> bool {
     b.is_ascii_alphanumeric() || b == b'_' || b == b'-'
 }
 
-/// 无引号值的结束字节：空白、URL 参数分隔符、引号与成对括号。
-fn is_value_end(b: u8) -> bool {
+/// `Bearer` 令牌的结束字节：空白、URL 参数分隔符、引号与成对括号（令牌字母表不含这些字符）。
+fn is_token_end(b: u8) -> bool {
     b.is_ascii_whitespace()
         || matches!(
             b,
@@ -181,20 +236,27 @@ fn skip_spaces(bytes: &[u8], mut i: usize) -> usize {
     i
 }
 
-fn scan_value_end(bytes: &[u8], mut i: usize) -> usize {
-    while i < bytes.len() && !is_value_end(bytes[i]) {
+fn scan_token_end(bytes: &[u8], mut i: usize) -> usize {
+    while i < bytes.len() && !is_token_end(bytes[i]) {
         i += 1;
     }
     i
 }
 
-/// 把 `[start, end)` 替换成占位符写入 `out`；空值或已脱敏的值跳过，返回是否发生替换。
-fn push_redacted(out: &mut String, text: &str, last: &mut usize, start: usize, end: usize) -> bool {
-    if end <= start || &text[start..end] == REDACTED {
+/// 把 `[start, end)` 替换成 `replacement` 写入 `out`；空值或已脱敏的值跳过，返回是否发生替换。
+fn push_redacted(
+    out: &mut String,
+    text: &str,
+    last: &mut usize,
+    start: usize,
+    end: usize,
+    replacement: &str,
+) -> bool {
+    if end <= start || &text[start..end] == REDACTED || &text[start..end] == replacement {
         return false;
     }
     out.push_str(&text[*last..start]);
-    out.push_str(REDACTED);
+    out.push_str(replacement);
     *last = end;
     true
 }
@@ -228,9 +290,11 @@ fn redact_url_userinfo(text: &str) -> String {
                 &mut last,
                 authority_start,
                 authority_start + at,
+                REDACTED,
             );
         }
-        i = end.max(i + 3);
+        // 从 authority 内继续找下一个 `://`（`a://x@b://y@c` 这类拼接串），但不回退到已输出位置之前。
+        i = authority_start.max(last);
     }
     out.push_str(&text[last..]);
     out
@@ -256,29 +320,78 @@ fn redact_key_values(text: &str) -> String {
         if !is_sensitive_key(key) {
             continue;
         }
-        let Some(value_start) = assignment_value_start(bytes, key, i) else {
+        let Some((value_start, key_delim)) = assignment(bytes, key, i) else {
             continue;
         };
-        let (start, end) = value_span(text, key, value_start);
-        push_redacted(&mut out, text, &mut last, start, end);
+        let Some((start, end, replacement)) = value_span(text, key, value_start, key_delim) else {
+            continue;
+        };
+        push_redacted(&mut out, text, &mut last, start, end, &replacement);
         i = end.max(i);
     }
     out.push_str(&text[last..]);
     out
 }
 
-fn is_quote(b: Option<&u8>) -> bool {
-    matches!(b, Some(b'"' | b'\''))
+/// 引号定界符：`"`、`'` 或反引号，前面可带 `2^n - 1` 个反斜杠，对应被逐层 JSON 转义的引号
+/// （`"`、`\"`、`\\\"`…）。
+#[derive(Debug, Clone, Copy)]
+struct Delim {
+    quote: u8,
+    slashes: usize,
 }
 
-/// 返回敏感键名之后值的起点；键名后不是赋值形式时返回 `None`。
-fn assignment_value_start(bytes: &[u8], key: &str, key_end: usize) -> Option<usize> {
-    let mut j = key_end;
-    // 键名的闭合引号，日志里常见 JSON 被再次转义：`"api_key":`、`\"api_key\":`。
-    if bytes.get(j) == Some(&b'\\') && is_quote(bytes.get(j + 1)) {
-        j += 2;
-    } else if is_quote(bytes.get(j)) {
+impl Delim {
+    fn len(self) -> usize {
+        self.slashes + 1
+    }
+
+    fn text(self) -> String {
+        let mut s = "\\".repeat(self.slashes);
+        s.push(char::from(self.quote));
+        s
+    }
+}
+
+fn delimiter_at(bytes: &[u8], start: usize) -> Option<Delim> {
+    let mut k = start;
+    while bytes.get(k) == Some(&b'\\') {
+        k += 1;
+    }
+    let quote = *bytes.get(k)?;
+    let slashes = k - start;
+    (matches!(quote, b'"' | b'\'' | b'`') && (slashes + 1).is_power_of_two())
+        .then_some(Delim { quote, slashes })
+}
+
+/// 找与 `delim` 同层的闭合定界符起点；找不到时擦到文本末尾。
+///
+/// 同层闭合引号前的反斜杠数 `n` 满足 `n % (2·(d+1)) == d`（`d` 为开引号的反斜杠数），
+/// 其余“反斜杠 + 引号”组合是值内被转义的引号，例如普通引号值里的 `\"`、一次转义值里的 `\\\"`。
+fn find_closing(bytes: &[u8], mut j: usize, delim: Delim) -> usize {
+    let period = 2 * (delim.slashes + 1);
+    while j < bytes.len() {
+        let run_start = j;
+        while j < bytes.len() && bytes[j] == b'\\' {
+            j += 1;
+        }
+        if j >= bytes.len() {
+            break;
+        }
+        if bytes[j] == delim.quote && (j - run_start) % period == delim.slashes {
+            return j - delim.slashes;
+        }
         j += 1;
+    }
+    bytes.len()
+}
+
+/// 敏感键名之后的赋值形式：返回值起点与键名的闭合引号（有则为 JSON 语境）。
+fn assignment(bytes: &[u8], key: &str, key_end: usize) -> Option<(usize, Option<Delim>)> {
+    let mut j = key_end;
+    let key_delim = delimiter_at(bytes, j).filter(|d| d.quote != b'`');
+    if let Some(d) = key_delim {
+        j += d.len();
     }
     let after_quote = j;
     j = skip_spaces(bytes, j);
@@ -289,55 +402,112 @@ fn assignment_value_start(bytes: &[u8], key: &str, key_end: usize) -> Option<usi
             if bytes.get(j) == Some(&b'>') {
                 j += 1;
             }
-            Some(skip_spaces(bytes, j))
+            Some((skip_spaces(bytes, j), key_delim))
         }
         // 空白分隔的命令行选项 `--password hunter2`；下一个参数仍是选项时不视为值。
         Some(&next)
             if key.starts_with("--") && after_quote == key_end && j > key_end && next != b'-' =>
         {
-            Some(j)
+            Some((j, None))
         }
         _ => None,
     }
 }
 
-/// 从值起点解析出需要替换的 `[start, end)`：处理普通引号、转义引号与认证方案词。
-fn value_span(text: &str, key: &str, start: usize) -> (usize, usize) {
-    let bytes = text.as_bytes();
-    let mut j = start;
-    let quote = if bytes.get(j) == Some(&b'\\') && is_quote(bytes.get(j + 1)) {
-        j += 2;
-        Some((bytes[j - 1], true))
-    } else if is_quote(bytes.get(j)) {
-        j += 1;
-        Some((bytes[j - 1], false))
-    } else {
-        None
+/// 值以 `{` `[` `(` `<` 开头时返回配对闭合符之后的位置。
+fn bracket_end(bytes: &[u8], start: usize) -> Option<usize> {
+    let (open, close) = match bytes.get(start)? {
+        b'{' => (b'{', b'}'),
+        b'[' => (b'[', b']'),
+        b'(' => (b'(', b')'),
+        b'<' => (b'<', b'>'),
+        _ => return None,
     };
-    if key.to_ascii_lowercase().ends_with("authorization") {
-        j = skip_auth_scheme(text, j);
-    }
-    let end = match quote {
-        Some((q, true)) => bytes[j..]
-            .windows(2)
-            .position(|w| w[0] == b'\\' && w[1] == q)
-            .map_or(bytes.len(), |p| j + p),
-        Some((q, false)) => find_closing_quote(bytes, j, q),
-        None => scan_value_end(bytes, j),
-    };
-    (j, end)
-}
-
-/// 跳过反斜杠转义找闭合引号，避免 `"a\"b"` 在转义引号处截断而残留后半段明文。
-fn find_closing_quote(bytes: &[u8], mut j: usize, quote: u8) -> usize {
-    while j < bytes.len() {
-        match bytes[j] {
-            b'\\' => j += 2,
-            b if b == quote => return j,
-            _ => j += 1,
+    let mut depth = 0_usize;
+    for (k, &b) in bytes.iter().enumerate().skip(start) {
+        if b == open {
+            depth += 1;
+        } else if b == close {
+            depth -= 1;
+            if depth == 0 {
+                return Some(k + 1);
+            }
         }
     }
-    bytes.len()
+    None
+}
+
+/// 无引号值在非 JSON 语境下的结束位置：只在空白、引号与 `&` 处截止，宁可多擦不漏擦
+/// （`DB_PASSWORD=Xk9,mP2(q)z` 整段擦除）；反斜杠后紧跟引号时视为外层转义定界符而截止。
+fn loose_value_end(bytes: &[u8], mut i: usize) -> usize {
+    while i < bytes.len() {
+        match bytes[i] {
+            b if b.is_ascii_whitespace() => break,
+            b'"' | b'\'' | b'`' | b'&' => break,
+            b'\\' => {
+                let mut k = i;
+                while bytes.get(k) == Some(&b'\\') {
+                    k += 1;
+                }
+                if matches!(bytes.get(k), Some(b'"' | b'\'' | b'`')) {
+                    break;
+                }
+                i = k;
+            }
+            _ => i += 1,
+        }
+    }
+    i
+}
+
+/// JSON 语境的裸值（数字、布尔、`null`）结束位置。
+fn json_scalar_end(bytes: &[u8], mut i: usize) -> usize {
+    while i < bytes.len()
+        && !bytes[i].is_ascii_whitespace()
+        && !matches!(bytes[i], b',' | b'}' | b']' | b'"' | b'\'' | b'\\')
+    {
+        i += 1;
+    }
+    i
+}
+
+/// 解析待替换区间 `[start, end)` 与替换文本；值为 JSON `null` 时返回 `None`。
+fn value_span(
+    text: &str,
+    key: &str,
+    start: usize,
+    key_delim: Option<Delim>,
+) -> Option<(usize, usize, String)> {
+    let bytes = text.as_bytes();
+    let is_authorization = key.to_ascii_lowercase().ends_with("authorization");
+    let mut j = start;
+    if let Some(d) = delimiter_at(bytes, j) {
+        j += d.len();
+        if is_authorization {
+            j = skip_auth_scheme(text, j);
+        }
+        return Some((j, find_closing(bytes, j, d), REDACTED.to_owned()));
+    }
+    if is_authorization {
+        j = skip_auth_scheme(text, j);
+    }
+    let paired = bracket_end(bytes, j);
+    match key_delim {
+        // JSON 语境（包括无法整体解析的 NDJSON）：替换成带同层引号的字符串，结果仍是合法 JSON。
+        Some(d) => {
+            let end = paired.unwrap_or_else(|| json_scalar_end(bytes, j));
+            if &text[j..end] == "null" {
+                return None;
+            }
+            let quoted = format!("{q}{REDACTED}{q}", q = d.text());
+            Some((j, end, quoted))
+        }
+        None => {
+            // 括号内可含空白（`<secret value>`），闭合后仍按无引号规则继续到边界（`(a)bc`）。
+            let end = loose_value_end(bytes, paired.unwrap_or(j));
+            Some((j, end, REDACTED.to_owned()))
+        }
+    }
 }
 
 /// 跳过 `Bearer `、`Basic ` 等认证方案词，返回凭据起点；无方案词时原样返回。
@@ -375,8 +545,8 @@ fn redact_bearer(text: &str) -> String {
             continue;
         }
         let token_start = skip_spaces(bytes, after);
-        let token_end = scan_value_end(bytes, token_start);
-        push_redacted(&mut out, text, &mut last, token_start, token_end);
+        let token_end = scan_token_end(bytes, token_start);
+        push_redacted(&mut out, text, &mut last, token_start, token_end, REDACTED);
         i = token_end.max(after);
     }
     out.push_str(&text[last..]);
@@ -408,7 +578,7 @@ fn redact_prefixed_tokens(text: &str) -> String {
         });
         match matched {
             Some(end) => {
-                push_redacted(&mut out, text, &mut last, i, end);
+                push_redacted(&mut out, text, &mut last, i, end, REDACTED);
                 i = end;
             }
             None => i += 1,
@@ -610,6 +780,202 @@ mod tests {
                 ]
             })
         );
+    }
+
+    #[test]
+    fn unquoted_values_are_scrubbed_whole_including_punctuation() {
+        assert_eq!(
+            redact_text("默认账号 admin，password: `hunter2`"),
+            "默认账号 admin，password: `[REDACTED]`"
+        );
+        assert_eq!(
+            redact_text("DB_PASSWORD=Xk9,mP2(q)z\nHOST=db"),
+            "DB_PASSWORD=[REDACTED]\nHOST=db"
+        );
+        assert_eq!(
+            redact_text(r"api_key=abc\def end"),
+            "api_key=[REDACTED] end"
+        );
+        assert_eq!(
+            redact_text("password=<secret value> next"),
+            "password=[REDACTED] next"
+        );
+        assert_eq!(redact_text("secret=(a)bc;d x"), "secret=[REDACTED] x");
+        // 外层是转义 JSON 时，裸值在 `\"` 前截止，不吞掉外层定界符。
+        assert_eq!(
+            redact_text(r#"{\"cmd\":\"export API_KEY=abc\"}"#),
+            r#"{\"cmd\":\"export API_KEY=[REDACTED]\"}"#
+        );
+    }
+
+    #[test]
+    fn quoted_values_honor_backslash_escapes_at_every_depth() {
+        assert_eq!(
+            redact_text(r#"{"password": "ab\"cd", "u": 1}"#),
+            r#"{"password": "[REDACTED]", "u": 1}"#
+        );
+        assert_eq!(
+            redact_text(r#"{"password": "ab\\", "u": 1}"#),
+            r#"{"password": "[REDACTED]", "u": 1}"#
+        );
+        assert_eq!(
+            redact_text(r#"log {\"password\":\"ab\\\"cd\",\"u\":1}"#),
+            r#"log {\"password\":\"[REDACTED]\",\"u\":1}"#
+        );
+        // 三层嵌套：`password` 后紧跟 `\\\"`。
+        let nested = r#"log: {"req":"{\"body\":\"{\\\"password\\\":\\\"hunter2\\\"}\"}"}"#;
+        let redacted = redact_text(nested);
+        assert!(!redacted.contains("hunter2"), "{redacted}");
+        assert_eq!(
+            redacted,
+            r#"log: {"req":"{\"body\":\"{\\\"password\\\":\\\"[REDACTED]\\\"}\"}"}"#
+        );
+    }
+
+    #[test]
+    fn bare_json_values_stay_valid_json_and_null_is_kept() {
+        let ndjson = "{\"password\": 123456}\n{\"refresh_token\": null}\n{\"secret\": {\"a\": 1}}";
+        let redacted = redact_tool_text(ndjson);
+        assert_eq!(
+            redacted,
+            "{\"password\": \"[REDACTED]\"}\n{\"refresh_token\": null}\n{\"secret\": \"[REDACTED]\"}"
+        );
+        for line in redacted.lines() {
+            serde_json::from_str::<Value>(line).expect("逐行仍是合法 JSON");
+        }
+        assert_eq!(
+            redact_text(r#"{\"token\":true}"#),
+            r#"{\"token\":\"[REDACTED]\"}"#
+        );
+    }
+
+    #[test]
+    fn json_text_without_hits_is_returned_verbatim() {
+        for text in [
+            r#"{"z":1,"a":2}"#,
+            r#"{"id": 12345678901234567890123, "dup": 1, "dup": 2}"#,
+            "[1,  2,\n 3]",
+        ] {
+            assert_eq!(redact_tool_text(text), text);
+        }
+    }
+
+    #[test]
+    fn argv_arrays_and_object_keys_are_scrubbed() {
+        let mut value = json!({
+            "program": "mysql",
+            "args": ["-u", "root", "--password", "hunter2", "--api-key", "-x", "--db", "prod"],
+            "results": {
+                "https://ci:s3cr3t@git.example.com/repo.git": "ok",
+                "sk-ant-api03-abcdefghijk": { "usage": 3 },
+            },
+        });
+        assert!(redact_value(&mut value));
+        assert_eq!(
+            value,
+            json!({
+                "program": "mysql",
+                "args": ["-u", "root", "--password", "[REDACTED]", "--api-key", "-x", "--db", "prod"],
+                "results": {
+                    "https://[REDACTED]@git.example.com/repo.git": "ok",
+                    "[REDACTED]": { "usage": 3 },
+                },
+            })
+        );
+        assert!(!redact_value(&mut value), "二次脱敏无变化");
+    }
+
+    /// 线性同余伪随机数：测试可复现，且不为一个测试引入 proptest 依赖。
+    struct Lcg(u64);
+
+    impl Lcg {
+        fn next(&mut self) -> usize {
+            self.0 = self
+                .0
+                .wrapping_mul(6_364_136_223_846_793_005)
+                .wrapping_add(1_442_695_040_888_963_407);
+            usize::try_from(self.0 >> 33).unwrap_or(0)
+        }
+
+        fn pick<'a>(&mut self, items: &[&'a str]) -> &'a str {
+            items[self.next() % items.len()]
+        }
+    }
+
+    #[test]
+    fn arbitrary_secrets_in_assignment_templates_never_survive() {
+        // 不含空白、引号与 `&`：这些字符在无引号语境下本就是值边界。
+        const CHARS: [&str; 34] = [
+            "a", "Z", "9", "!", "#", "$", "%", "(", ")", "*", "+", ",", "-", ".", "/", ":", ";",
+            "<", "=", ">", "?", "@", "[", "]", "^", "_", "{", "|", "}", "~", "\\", "中", "é", "𠀀",
+        ];
+        const TEMPLATES: [&str; 9] = [
+            "password={S}",
+            "x DB_PASSWORD: {S} tail",
+            "run --api-key {S} --v",
+            "x-api-key:{S}",
+            "{\"password\": \"{S}\", \"u\": 1}",
+            "secret='{S}' end",
+            "token: `{S}`",
+            "{\\\"password\\\":\\\"{S}\\\"}",
+            "authorization=Bearer {S}",
+        ];
+        let mut rng = Lcg(0x5eed);
+        for _ in 0..4_000 {
+            let len = 4 + rng.next() % 12;
+            let secret: String = std::iter::once("Q")
+                .chain((0..len).map(|_| rng.pick(&CHARS)))
+                .collect();
+            let template = rng.pick(&TEMPLATES);
+            let text = template.replace("{S}", &secret);
+            let once = redact_text(&text);
+            assert!(!once.contains(&secret), "{text:?} -> {once:?}");
+            assert_eq!(redact_text(&once), once, "幂等：{text:?}");
+        }
+    }
+
+    #[test]
+    fn arbitrary_inputs_never_panic_and_are_idempotent() {
+        const PIECES: [&str; 30] = [
+            "password",
+            "api_key",
+            "--token",
+            "Authorization",
+            "Bearer ",
+            "sk-ant-",
+            "ghp_",
+            "AKIA",
+            "://",
+            "@",
+            "=",
+            ":",
+            "=>",
+            " ",
+            "\t",
+            "\n",
+            "\"",
+            "'",
+            "`",
+            "\\",
+            "\\\"",
+            "{",
+            "}",
+            "(",
+            "<",
+            "&",
+            "abcdEFGH1234",
+            "中文",
+            "é",
+            "null",
+        ];
+        let mut rng = Lcg(42);
+        for _ in 0..4_000 {
+            let len = rng.next() % 24;
+            let text: String = (0..len).map(|_| rng.pick(&PIECES)).collect();
+            let once = redact_text(&text);
+            assert_eq!(redact_text(&once), once, "幂等：{text:?}");
+            let _ = redact_tool_text(&text);
+        }
     }
 
     #[test]

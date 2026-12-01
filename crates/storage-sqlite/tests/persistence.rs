@@ -491,3 +491,118 @@ async fn concurrent_writers_and_readers_across_handles_stay_consistent() {
         assert_eq!(other.load_traces(&sid).await.unwrap().len() as u64, BATCHES);
     }
 }
+
+#[tokio::test(flavor = "multi_thread")]
+async fn append_dropped_while_waiting_for_lock_is_rolled_back() {
+    let db = temp_db();
+    let storage = SqliteStorage::open(&db.path).unwrap();
+    storage.create_session(session("s", 1, 1)).await.unwrap();
+
+    // 另一个连接占住写锁，本连接的 BEGIN IMMEDIATE 在 busy_timeout 内等待。
+    let blocker = raw_conn(&db.path);
+    blocker.execute_batch("BEGIN IMMEDIATE").unwrap();
+    let dropped = tokio::time::timeout(
+        std::time::Duration::from_millis(200),
+        storage.append_messages("s", &[text_message("s", 0, "orphan", 50)]),
+    )
+    .await;
+    assert!(dropped.is_err(), "持锁期间写入应仍在等待");
+    blocker.execute_batch("ROLLBACK").unwrap();
+
+    // 同一实例的下一次操作要等后台任务释放互斥锁，此时它已拿到写锁并因调用方放弃而回滚。
+    assert!(
+        storage.load_messages("s").await.unwrap().is_empty(),
+        "被放弃的批次不得落盘"
+    );
+    assert_eq!(
+        storage
+            .get_session("s")
+            .await
+            .unwrap()
+            .unwrap()
+            .updated_at_ms,
+        1
+    );
+    storage
+        .append_messages("s", &[text_message("s", 0, "retry", 60)])
+        .await
+        .unwrap();
+    assert_eq!(
+        storage.load_messages("s").await.unwrap().len(),
+        1,
+        "重试不与孤儿批 seq 冲突"
+    );
+}
+
+#[test]
+fn concurrent_first_open_of_a_new_file_migrates_exactly_once() {
+    const OPENERS: usize = 8;
+    let db = temp_db();
+    let barrier = Arc::new(std::sync::Barrier::new(OPENERS));
+    let handles: Vec<_> = (0..OPENERS)
+        .map(|_| {
+            let path = db.path.clone();
+            let barrier = Arc::clone(&barrier);
+            std::thread::spawn(move || {
+                barrier.wait();
+                SqliteStorage::open(&path).map(drop)
+            })
+        })
+        .collect();
+    for handle in handles {
+        handle.join().unwrap().unwrap();
+    }
+
+    let conn = raw_conn(&db.path);
+    let version: i64 = conn
+        .query_row("PRAGMA user_version", [], |r| r.get(0))
+        .unwrap();
+    assert_eq!(version, CURRENT_SCHEMA_VERSION);
+    let mode: String = conn
+        .query_row("PRAGMA journal_mode", [], |r| r.get(0))
+        .unwrap();
+    assert_eq!(mode.to_ascii_lowercase(), "wal");
+    let tables: i64 = conn
+        .query_row(
+            "SELECT COUNT(*) FROM sqlite_master WHERE type = 'table'",
+            [],
+            |r| r.get(0),
+        )
+        .unwrap();
+    assert_eq!(tables, 3);
+}
+
+#[test]
+fn rejected_future_version_keeps_rollback_journal_mode() {
+    let db = temp_db();
+    {
+        let conn = raw_conn(&db.path);
+        conn.execute_batch("CREATE TABLE future_only (x INTEGER); PRAGMA user_version = 99;")
+            .unwrap();
+        let mode: String = conn
+            .query_row("PRAGMA journal_mode", [], |r| r.get(0))
+            .unwrap();
+        assert_eq!(mode.to_ascii_lowercase(), "delete");
+    }
+    assert_storage_err(SqliteStorage::open(&db.path));
+
+    let wal = db.path.with_extension("db-wal");
+    assert!(!wal.exists(), "拒绝打开时不得生成 WAL 文件");
+    let conn = raw_conn(&db.path);
+    let mode: String = conn
+        .query_row("PRAGMA journal_mode", [], |r| r.get(0))
+        .unwrap();
+    assert_eq!(
+        mode.to_ascii_lowercase(),
+        "delete",
+        "拒绝打开时不得改日志模式"
+    );
+    let tables: i64 = conn
+        .query_row(
+            "SELECT COUNT(*) FROM sqlite_master WHERE type = 'table'",
+            [],
+            |r| r.get(0),
+        )
+        .unwrap();
+    assert_eq!(tables, 1, "不得建 v1 表");
+}

@@ -2,6 +2,7 @@
 
 use std::fmt;
 use std::path::Path;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, PoisonError};
 
 use agent_core::{
@@ -58,27 +59,63 @@ impl SqliteStorage {
 
     /// 在阻塞线程池上持锁执行一次数据库操作。
     ///
-    /// 调用方 Future 被丢弃（例如内核取消竞速）时，已派发的操作仍会跑完：
-    /// 批量写入要么整批提交要么整批回滚，不会留下半批数据。
+    /// `job` 第二个参数是“调用方已放弃”标志：调用方 Future 在任务完成前被丢弃（内核对首批写入
+    /// 做取消竞速）时置位，写方法据此在 COMMIT 前回滚，与内核“取消即未落盘”的处理保持一致。
+    /// 若丢弃恰好发生在 COMMIT 之后、Future 观察到完成之前，这批写入仍会保留；该窗口只有
+    /// 一次线程切换的长度，而锁等待（最长 `busy_timeout` 5 秒）期间的取消都会回滚。
     async fn run<T, F>(&self, job: F) -> Result<T, CoreError>
     where
         T: Send + 'static,
-        F: FnOnce(&mut Connection) -> Result<T, CoreError> + Send + 'static,
+        F: FnOnce(&mut Connection, &AtomicBool) -> Result<T, CoreError> + Send + 'static,
     {
         let conn = Arc::clone(&self.conn);
+        let abandoned = Arc::new(AtomicBool::new(false));
+        let flag = Arc::clone(&abandoned);
         let task = move || {
             // 持锁线程 panic 时未提交的事务已随 `Transaction` 析构回滚，连接仍可安全复用。
             let mut guard = conn.lock().unwrap_or_else(PoisonError::into_inner);
-            job(&mut guard)
+            job(&mut guard, &flag)
         };
         match tokio::runtime::Handle::try_current() {
-            Ok(handle) => handle
-                .spawn_blocking(task)
-                .await
-                .map_err(|err| storage(format!("后台存储任务异常终止: {err}")))?,
+            Ok(handle) => {
+                let mut marker = AbandonOnDrop {
+                    flag: abandoned,
+                    armed: true,
+                };
+                let joined = handle.spawn_blocking(task).await;
+                marker.armed = false;
+                joined.map_err(|err| storage(format!("后台存储任务异常终止: {err}")))?
+            }
+            // 同步执行在同一次 poll 内完成，不存在被丢弃的中间态。
             Err(_) => task(),
         }
     }
+}
+
+/// 调用方 Future 在后台任务完成前被丢弃时置位“已放弃”标志。
+struct AbandonOnDrop {
+    flag: Arc<AtomicBool>,
+    armed: bool,
+}
+
+impl Drop for AbandonOnDrop {
+    fn drop(&mut self) {
+        if self.armed {
+            self.flag.store(true, Ordering::SeqCst);
+        }
+    }
+}
+
+/// 调用方已放弃时不提交：返回的 `Cancelled` 无人接收，事务随 `tx` 析构回滚。
+fn commit_unless_abandoned(
+    tx: rusqlite::Transaction<'_>,
+    abandoned: &AtomicBool,
+    context: &'static str,
+) -> Result<(), CoreError> {
+    if abandoned.load(Ordering::SeqCst) {
+        return Err(CoreError::Cancelled);
+    }
+    tx.commit().map_err(sqlite_err(context))
 }
 
 fn require_session_id(session_id: &str) -> Result<(), CoreError> {
@@ -200,7 +237,7 @@ impl Storage for SqliteStorage {
     fn create_session(&self, session: SessionRecord) -> BoxFuture<'_, Result<(), CoreError>> {
         Box::pin(async move {
             require_session_id(&session.id)?;
-            self.run(move |conn| {
+            self.run(move |conn, _| {
                 conn.execute(
                     "INSERT INTO sessions (id, title, model, created_at_ms, updated_at_ms)
                      VALUES (?1, ?2, ?3, ?4, ?5)",
@@ -226,7 +263,7 @@ impl Storage for SqliteStorage {
         Box::pin(async move {
             require_session_id(session_id)?;
             let session_id = session_id.to_owned();
-            self.run(move |conn| {
+            self.run(move |conn, _| {
                 conn.query_row(
                     "SELECT id, title, model, created_at_ms, updated_at_ms
                      FROM sessions WHERE id = ?1",
@@ -241,7 +278,7 @@ impl Storage for SqliteStorage {
     }
 
     fn list_sessions(&self) -> BoxFuture<'_, Result<Vec<SessionRecord>, CoreError>> {
-        Box::pin(self.run(|conn| {
+        Box::pin(self.run(|conn, _| {
             let mut stmt = conn
                 .prepare_cached(
                     "SELECT id, title, model, created_at_ms, updated_at_ms FROM sessions
@@ -280,7 +317,7 @@ impl Storage for SqliteStorage {
                 return Ok(());
             };
             let session_id = session_id.to_owned();
-            self.run(move |conn| {
+            self.run(move |conn, abandoned| {
                 let tx = conn
                     .transaction_with_behavior(TransactionBehavior::Immediate)
                     .map_err(sqlite_err("开启消息写入事务失败"))?;
@@ -306,7 +343,7 @@ impl Storage for SqliteStorage {
                     }
                 }
                 touch_session(&tx, &session_id, batch_max)?;
-                tx.commit().map_err(sqlite_err("提交消息写入事务失败"))
+                commit_unless_abandoned(tx, abandoned, "提交消息写入事务失败")
             })
             .await
         })
@@ -319,7 +356,7 @@ impl Storage for SqliteStorage {
         Box::pin(async move {
             require_session_id(session_id)?;
             let session_id = session_id.to_owned();
-            self.run(move |conn| {
+            self.run(move |conn, _| {
                 let mut stmt = conn
                     .prepare_cached(
                         "SELECT id, session_id, seq, message_json, created_at_ms FROM messages
@@ -374,7 +411,7 @@ impl Storage for SqliteStorage {
                 return Ok(());
             };
             let session_id = session_id.to_owned();
-            self.run(move |conn| {
+            self.run(move |conn, abandoned| {
                 // 脱敏与序列化放在阻塞线程上，避免大段工具输出占用异步工作线程。
                 let prepared = rows
                     .iter()
@@ -426,7 +463,7 @@ impl Storage for SqliteStorage {
                     }
                 }
                 touch_session(&tx, &session_id, batch_max)?;
-                tx.commit().map_err(sqlite_err("提交 Trace 写入事务失败"))
+                commit_unless_abandoned(tx, abandoned, "提交 Trace 写入事务失败")
             })
             .await
         })
@@ -439,7 +476,7 @@ impl Storage for SqliteStorage {
         Box::pin(async move {
             require_session_id(session_id)?;
             let session_id = session_id.to_owned();
-            self.run(move |conn| {
+            self.run(move |conn, _| {
                 let mut stmt = conn
                     .prepare_cached(
                         "SELECT id, session_id, step_index, model, duration_ms, stop_reason_json,

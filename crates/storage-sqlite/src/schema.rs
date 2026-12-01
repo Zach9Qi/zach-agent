@@ -157,6 +157,22 @@ mod tests {
     }
 
     #[test]
+    fn file_backed_connection_uses_wal_and_normal_sync() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut conn = Connection::open(dir.path().join("t.db")).unwrap();
+        initialize(&mut conn, true).unwrap();
+        let mode: String = conn
+            .query_row("PRAGMA journal_mode", [], |r| r.get(0))
+            .unwrap();
+        assert_eq!(mode.to_ascii_lowercase(), "wal");
+        // 1 = NORMAL；WAL 下默认 FULL(2)，必须显式设置。
+        let sync: i64 = conn
+            .query_row("PRAGMA synchronous", [], |r| r.get(0))
+            .unwrap();
+        assert_eq!(sync, 1);
+    }
+
+    #[test]
     fn migration_is_idempotent() {
         let mut conn = Connection::open_in_memory().unwrap();
         initialize(&mut conn, false).unwrap();
