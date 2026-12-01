@@ -3,7 +3,10 @@ import type { ComponentProps } from "react";
 
 import { cn } from "@/lib/cn";
 
+// 墨色实心按钮全局只给唯一主动作（发送、仅本次允许、保存），同一视图里不并排出现两个。
 const variants = {
+  ink: "bg-ink text-on-ink hover:bg-ink-hover",
+  outline: "border border-border-strong bg-transparent text-fg hover:bg-fill-hover",
   plain: "bg-transparent text-fg-secondary hover:bg-fill-hover hover:text-fg",
   danger: "bg-transparent text-fg-secondary hover:bg-danger hover:text-on-danger",
 } as const;

@@ -1,6 +1,6 @@
 ---
-status: draft
-updated: 2026-11-30
+status: done
+updated: 2026-12-01
 task: T-006
 ---
 
@@ -15,7 +15,7 @@ task: T-006
   - 在 `src/lib/ui/` 补齐 M1 直接复用的基础原语，按 [patterns.md](../design/patterns.md) 定样式：
     - `Button` 增加 `ink`（实心墨色）、`outline`（描边）变体，保留 `plain`、`danger`；
     - `ListRow`（左栏会话项与底部入口，含中性选中态）；
-    - `SettingsGroup` + `SettingsRow`（设置与插件声明式面板的分组行）；
+    - ~~`SettingsGroup` + `SettingsRow`~~：按“设计要点”的拆分条款移至 [T-007](T-007-settings-group.md)；
   - 在 `src/features/design-specimen/` 实现样板页，只负责组合上述原语与演示数据。`src/app/App.tsx` 在 `import.meta.env.DEV` 分支内用 `lazy(() => import(...))` 加载，并且仅当 URL 查询参数 `specimen=1` 时挂载；样板页根节点带 `data-design-specimen` 标记。
   - 样板页覆盖 patterns.md 核心元素：
     - 顶部主题切换条（`浅色` / `深色` / `跟随系统`，实时切换 `html[data-theme]`）；
@@ -52,6 +52,13 @@ task: T-006
 - 用 `lazy` 动态导入而不是静态 import：静态 import 在 `DEV` 为 `false` 时能否被摇树删除取决于模块副作用判断，动态导入随死分支一起删除，A2 的 `grep` 负责验证。
 - 本任务同时充当 `design-guard` 的首个复杂真实界面回归基准；暴露误报或漏报时，在同一 PR 中校准规则与 `src/test/design-guard.test.ts`。
 - diff 估算接近 400 行上限；超出时把 `SettingsGroup` / `SettingsRow` 与设置面板演示拆为后续任务。
+
+## 校准结论（A3，2026-12-01）
+截图在本机 `test-results/t006-specimen/`（不入库），视口 1280x860，亮/暗各一遍。
+- 左栏悬停与选中：亮色原值 0.045 / 0.065 合成后每通道只差约 5/255，并排几乎只能靠字重区分，悬停降到 0.03；暗色差约 8/255，可分辨，不改。已同步 `src/styles.css`、[tokens.md](../design/tokens.md)，T-004 测试复跑通过。
+- `surface-subtle` 在 canvas 上：用户消息块与代码块亮/暗均可分辨，不改。
+- 阅读列行长：740px（正文 692px）实测每行约 49 汉字、英文 108 字符，收窄到 680px（正文 632px，约 45 汉字、英文 100 字符），已同步 [patterns.md](../design/patterns.md)。
+- 实际 diff 约 1000 行，超出约 400 行指导线；设置分组已拆出，其余部分互相依赖，未再拆。
 
 ## 待澄清
 （无）

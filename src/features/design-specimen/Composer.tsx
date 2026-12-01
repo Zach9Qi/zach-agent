@@ -1,0 +1,53 @@
+import { ArrowUp, ChevronDown, Paperclip, Square } from "lucide-react";
+import { useState } from "react";
+
+import { Button } from "@/lib/ui/button";
+
+// 底部悬浮输入舱（patterns.md 第 6 节）。文本框无边框，focus-within 的实色 1px 环是唯一焦点指示。
+export function Composer() {
+  const [text, setText] = useState("");
+  const [generating, setGenerating] = useState(false);
+
+  return (
+    <form
+      onSubmit={(event) => {
+        event.preventDefault();
+        setText("");
+        setGenerating(true);
+      }}
+      className="rounded-lg bg-surface-raised px-3.5 pt-3 pb-2.5 shadow-composer focus-within:ring-1 focus-within:ring-accent"
+    >
+      <textarea
+        aria-label="输入消息"
+        rows={1}
+        value={text}
+        onChange={(event) => setText(event.target.value)}
+        placeholder="描述任务，或用 @ 引用文件"
+        className="block max-h-[200px] min-h-11 w-full resize-none bg-transparent text-body text-fg outline-none field-sizing-content placeholder:text-fg-tertiary"
+      />
+      <div className="mt-1.5 flex items-center gap-1">
+        <Button className="-ml-1.5 h-7 gap-1 px-2">
+          默认模型
+          <ChevronDown size={14} strokeWidth={1.6} aria-hidden />
+        </Button>
+        <Button aria-label="挂载工作区文件" className="size-7">
+          <Paperclip size={16} strokeWidth={1.6} aria-hidden />
+        </Button>
+        {generating ? (
+          <Button
+            variant="ink"
+            aria-label="停止生成"
+            className="ml-auto size-8 rounded-full"
+            onClick={() => setGenerating(false)}
+          >
+            <Square size={12} strokeWidth={1.6} aria-hidden className="fill-current" />
+          </Button>
+        ) : (
+          <Button type="submit" variant="ink" aria-label="发送" disabled={text.trim() === ""} className="ml-auto size-8 rounded-full">
+            <ArrowUp size={16} strokeWidth={1.6} aria-hidden />
+          </Button>
+        )}
+      </div>
+    </form>
+  );
+}
