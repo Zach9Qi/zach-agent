@@ -1,6 +1,6 @@
 ---
 status: active
-updated: 2026-11-30
+updated: 2026-12-01
 ---
 
 # 人类指南
@@ -10,7 +10,8 @@ updated: 2026-11-30
 ## 一次性初始化
 1. 安装 git 钩子并生成子代理：`python harness/bin/hx.py setup`
 2. 在 GitHub 建仓并推送 main，然后在仓库设置里：
-   - **分支保护（main）**：必须通过 PR 合并；必需检查选 `verify (ubuntu-latest)`、`verify (windows-latest)`；必须经过 Code Owners 审查；禁止强推；允许 auto-merge。
+   - **分支保护（main）**：必须通过 PR 合并；必需检查选 `verify (ubuntu-latest)`、`verify (windows-latest)`、`pr-body`；必须经过 Code Owners 审查；禁止强推；允许 auto-merge。
+   - **标签**：建 `review-waived` 标签。代理审查三轮仍未通过、在 PR 审查行写“交人类决定”时，由你决定是否加上它放行（见 [ADR-0008](../architecture/adr/0008-mechanical-review-trigger.md)）。
    - **CODEOWNERS**：把 `.github/CODEOWNERS` 里的占位用户名换成你的 GitHub 用户名。
 3. 填写 `docs/product/vision.md`。
 

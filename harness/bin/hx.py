@@ -4,6 +4,8 @@
   hx check slop|tests|docs       机械检查（pre-commit / CI 调用）
   hx check commit-msg --file F   检查单条提交信息（commit-msg 钩子调用）
   hx check commits [--range R]   检查分支上的全部提交信息（CI 调用）
+  hx check pr [--body-file F]    核对 PR 正文小节与审查结论（CI 的 pr-body 调用，默认读 PR_BODY/PR_LABELS）
+  hx review-needed               判定当前分支是否必须调用 reviewer，并统计非测试新增行数
   hx handoff [--path|--prune]    查看当前分支交接简报 / 路径 / 清理已删分支旧交接
   hx sync-agents [--check]       从 harness/agents/ 生成 .claude/agents 与 .agents/agents
   hx setup                       设置 core.hooksPath=.githooks 并同步子代理
@@ -11,12 +13,13 @@
 from __future__ import annotations
 
 import argparse
+import os
 import sys
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 
-from lib import checks, core, handoff  # noqa: E402
+from lib import checks, core, handoff, review  # noqa: E402
 from lib.core import HxError  # noqa: E402
 
 GEN_NOTE = "<!-- 由 `hx sync-agents` 从 harness/agents/ 生成，不要手改。 -->\n\n"
@@ -76,6 +79,10 @@ def cmd_check(args) -> int:
         errors = checks.check_slop(policy, all_files=args.all)
     elif args.what == "tests":
         errors = checks.check_tests(policy)
+    elif args.what == "pr":
+        body = Path(args.file).read_text(encoding="utf-8") if args.file else os.environ.get("PR_BODY", "")
+        errors = review.check_pr_body(body, review.changed_paths(), policy, review.spec_rows(core.ROOT),
+                                      labels=review.env_labels(), branch=review.current_branch())
     elif args.what == "commit-msg":
         if not args.file:
             raise HxError("check commit-msg 需要 --file")
@@ -92,6 +99,23 @@ def cmd_check(args) -> int:
     if not errors:
         print(f"check {args.what}：通过")
     return 1 if errors else 0
+
+
+def cmd_review_needed() -> int:
+    policy = core.load_policy()
+    branch = review.current_branch()
+    tasks = review.task_ids("", branch)
+    reasons = review.review_reasons(review.changed_paths(), tasks, policy, review.spec_rows(core.ROOT))
+    if reasons:
+        print("必须调用 reviewer：" + "；".join(reasons) + "。")
+        print("门禁全绿后调用 reviewer，审到 approve 再开 PR；PR 正文“证据”写“- 审查：reviewer … approve”。")
+    else:
+        print("不强制 reviewer（无需审查的路径，任务 risk 为 low 或分支名不含任务号）。仍可按需调用。")
+    added = review.non_test_added(review.numstat(), policy)
+    limit = policy["review"]["non_test_line_limit"]
+    note = f"，超过约 {limit} 行的拆分参考，在 PR“风险与人类关注点”里说明原因" if added > limit else ""
+    print(f"非测试代码新增 {added} 行{note}。")
+    return 0
 
 
 def cmd_handoff(args) -> int:
@@ -126,13 +150,14 @@ def main(argv: list[str] | None = None) -> int:
     p = argparse.ArgumentParser(prog="hx", description="zach-agent 仓库工具")
     sub = p.add_subparsers(dest="cmd", required=True)
     c = sub.add_parser("check")
-    c.add_argument("what", choices=["docs", "slop", "tests", "commit-msg", "commits"])
+    c.add_argument("what", choices=["docs", "slop", "tests", "commit-msg", "commits", "pr"])
     c.add_argument("--all", action="store_true")
-    c.add_argument("--file")
+    c.add_argument("--file", "--body-file", dest="file")
     c.add_argument("--range")
     ho = sub.add_parser("handoff")
     ho.add_argument("--path", action="store_true")
     ho.add_argument("--prune", action="store_true")
+    sub.add_parser("review-needed")
     sa = sub.add_parser("sync-agents")
     sa.add_argument("--check", action="store_true")
     sub.add_parser("setup")
@@ -142,6 +167,8 @@ def main(argv: list[str] | None = None) -> int:
             return cmd_check(args)
         if args.cmd == "handoff":
             return cmd_handoff(args)
+        if args.cmd == "review-needed":
+            return cmd_review_needed()
         if args.cmd == "sync-agents":
             return cmd_sync_agents(args.check)
         return cmd_setup()

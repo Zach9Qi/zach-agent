@@ -16,3 +16,4 @@ updated: 2026-12-01
 | [0005](0005-branch-isolated-session-handoff.md) | 按分支隔离的跨会话交接闭环 | accepted |
 | [0006](0006-ui-design-system-and-harness.md) | 苹果风设计系统与防 AI 味 UI Harness | accepted |
 | [0007](0007-protocol-agnostic-ir-and-plugin-spi.md) | 协议无关 IR、插件 SPI 与微内核依赖边界 | accepted |
+| [0008](0008-mechanical-review-trigger.md) | 审查触发与 PR 正文门禁机械化 | proposed |

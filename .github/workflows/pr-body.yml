@@ -1,0 +1,30 @@
+name: pr-body
+
+# 核对 PR 正文的模板小节与最终审查结论（ADR-0008）。独立成工作流：改正文或标签只重跑这一项，不触发重型 verify。
+on:
+  pull_request:
+    types: [opened, edited, synchronize, reopened, labeled, unlabeled]
+
+concurrency:
+  group: pr-body-${{ github.event.pull_request.number }}
+  cancel-in-progress: true
+
+jobs:
+  pr-body:
+    runs-on: ubuntu-latest
+    env:
+      HX_BASE: origin/${{ github.base_ref }}
+      # 正文与标签只经环境变量传入，不插值进脚本，避免正文内容被当成 shell 执行
+      PR_BODY: ${{ github.event.pull_request.body }}
+      PR_LABELS: ${{ join(github.event.pull_request.labels.*.name, ',') }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.13"
+
+      - name: PR 正文与审查结论
+        run: python harness/bin/hx.py check pr

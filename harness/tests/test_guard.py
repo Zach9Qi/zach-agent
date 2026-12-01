@@ -37,7 +37,7 @@ class GuardTest(unittest.TestCase):
 
     def test_command_rules_are_exactly_the_high_risk_set(self):
         ids = {r["id"] for r in POLICY["command_rules"]}
-        self.assertEqual(ids, {"no-verify", "force-push", "push-main", "reset-hard", "rm-root", "secrets"})
+        self.assertEqual(ids, {"no-verify", "force-push", "push-main", "reset-hard", "rm-root", "review-waiver", "secrets"})
 
     def test_dangerous_commands_denied(self):
         for c in ["git push --force origin feat", "git push -f origin x", "git push --force-with-lease origin x",

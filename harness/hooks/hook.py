@@ -3,7 +3,7 @@
 
   python harness/hooks/hook.py --cli claude|agy --event pre_tool|session_start|stop
 
-两个 CLI 的输入输出格式不同，这里只做格式适配；规则在 harness/bin/lib/guard.py 与 handoff.py。
+两个 CLI 的输入输出格式不同，这里只做格式适配；规则在 harness/bin/lib/guard.py、review.py 与 handoff.py。
 """
 from __future__ import annotations
 
@@ -16,7 +16,7 @@ from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "bin"))
 
-from lib import core, guard, handoff  # noqa: E402
+from lib import core, guard, handoff, review  # noqa: E402
 
 READ_TOOLS = {"Read", "read_file", "view_file", "grep_search"}
 CMD_TOOLS = {"Bash", "PowerShell", "run_command"}
@@ -47,6 +47,10 @@ def decide(cli: str, p: dict, policy: dict) -> dict | None:
         if decision == "deny":
             break
         decision, reason = guard.evaluate(read_path=path, policy=policy)
+    if decision != "deny" and command:
+        cwd = p.get("cwd") or ((p.get("toolCall") or {}).get("args") or {}).get("Cwd")
+        decision, reason = review.pr_command_gate(
+            command, Path(cwd) if cwd and Path(cwd).is_dir() else None, policy)
     if decision == "deny":
         if cli == "claude":
             return {"hookSpecificOutput": {"hookEventName": "PreToolUse",

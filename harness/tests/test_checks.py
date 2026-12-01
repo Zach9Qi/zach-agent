@@ -69,6 +69,13 @@ class TestIntegrityTest(unittest.TestCase):
         ignore = {"status": "M", "added": ["#[" + "ignore]"], "removed": []}
         self.assertTrue(checks.test_issues("src-tauri/src/lib.rs", ignore, POLICY))
 
+    def test_workspace_crate_tests_are_covered(self):
+        # 曾只覆盖根 tests/ 与 src-tauri/tests/，删 crates/agent-core/tests/ 下的测试或减断言不会被发现
+        for path in ("crates/agent-core/tests/ir_capability.rs", "crates/provider-anthropic/tests/sse.rs"):
+            self.assertTrue(checks.test_issues(path, {"status": "D", "added": [], "removed": []}, POLICY), path)
+            weaker = {"status": "M", "added": [], "removed": ["assert_eq!(a, b);"]}
+            self.assertTrue(checks.test_issues(path, weaker, POLICY), path)
+
     def test_strengthening_passes(self):
         stronger = {"status": "M", "added": ["expect(a).toBe(1)", "expect(b).toBe(2)"], "removed": ["expect(a).toBe(1)"]}
         self.assertEqual(checks.test_issues("src/a.test.ts", stronger, POLICY), [])

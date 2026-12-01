@@ -65,26 +65,27 @@ def match_any(path: str, patterns) -> bool:
     return False
 
 
-def git(*args: str) -> subprocess.CompletedProcess:
+def git(*args: str, cwd: Path | None = None) -> subprocess.CompletedProcess:
+    # cwd 供钩子使用：会话可能在 worktree 里开 PR，而钩子脚本取自主检出
     return subprocess.run(
         ["git", "-c", "core.quotepath=false", *args],
-        cwd=ROOT, capture_output=True, text=True, encoding="utf-8", errors="replace",
+        cwd=cwd or ROOT, capture_output=True, text=True, encoding="utf-8", errors="replace",
     )
 
 
-def head() -> str | None:
-    r = git("rev-parse", "HEAD")
+def head(cwd: Path | None = None) -> str | None:
+    r = git("rev-parse", "HEAD", cwd=cwd)
     return r.stdout.strip() if r.returncode == 0 else None
 
 
-def base_ref() -> str:
+def base_ref(cwd: Path | None = None) -> str:
     """比较基线：优先 HX_BASE（CI 里设为 origin/<base>），不存在时回退 origin/main、main 与 HEAD 的 merge-base。"""
     base = os.environ.get("HX_BASE")
     cands = list(dict.fromkeys(c for c in (base, "origin/main", "main") if c))
-    h = head()
+    h = head(cwd)
     for cand in cands:
-        if git("rev-parse", "--verify", "-q", cand).returncode == 0 and h:
-            mb = git("merge-base", "HEAD", cand)
+        if git("rev-parse", "--verify", "-q", cand, cwd=cwd).returncode == 0 and h:
+            mb = git("merge-base", "HEAD", cand, cwd=cwd)
             if mb.returncode == 0 and mb.stdout.strip():
                 return mb.stdout.strip()
     return h or EMPTY_TREE
