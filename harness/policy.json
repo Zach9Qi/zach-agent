@@ -9,7 +9,7 @@
     {"id": "push-main", "pattern": "git\\s+push\\b[^\\n]*[\\s:/](main|master)\\b", "message": "禁止直接推送 main，所有改动走 PR。"},
     {"id": "reset-hard", "pattern": "git\\s+reset\\s+--hard\\b", "message": "禁止 git reset --hard。逐个文件处理，或用 git stash 暂存。"},
     {"id": "rm-root", "pattern": "\\brm\\s+-[a-zA-Z]*r[a-zA-Z]*\\s+(/|~|\\$HOME|\\.{1,2}/?|\\*)(\\s|$)|Remove-Item\\b[^\\n]*-Recurse[^\\n]*\\s(\\\\|/|~|\\.{1,2}|\\*)(\\s|$)", "message": "禁止递归删除根目录、家目录或整个当前目录。"},
-    {"id": "review-waiver", "pattern": "\\bgh\\b[^\\n]*review-waived", "message": "review-waived 标签只能由人类添加。审查三轮仍未通过时，在 PR 正文审查行写“交人类决定”并告诉人类。"},
+    {"id": "review-waiver", "pattern": "\\bgh\\s+(?:pr|issue)\\s+(?:create|edit)\\b[^\\n|;&]*?(?:--add-label|--label|-l)\\b[^\\n|;&]*review-waived|\\bgh\\s+api\\b[^\\n|;&]*labels[^\\n|;&]*review-waived", "message": "review-waived 标签只能由人类添加。审查三轮仍未通过时，审查行写“最终结论：交人类决定”并告诉人类。"},
     {"id": "secrets", "pattern": "(cat|type|Get-Content|gc|less|more|head|tail|bat)\\s+[^\\n|;]*(\\.env(?!\\.example)(\\.\\w+)?(['\"\\s]|$)|(^|[\\s'\"/\\\\])secrets[/\\\\])", "message": "禁止读取密钥文件。"}
   ],
 

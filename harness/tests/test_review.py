@@ -78,23 +78,47 @@ class PrBodyTest(unittest.TestCase):
         errs = errors(body(task="T-005 门禁", evidence="- 审查：未调用 reviewer。"), ["src/a.ts"])
         self.assertTrue(errs)
 
-    def test_last_verdict_must_be_approve(self):
-        # PR #9（T-005）的写法：两轮都是 request_changes，“全部已处理”后直接合并
-        t005 = "- 审查：reviewer 两轮。首轮 request_changes（3 major），复审 request_changes（2 major），全部已处理"
-        self.assertTrue(errors(body(task="T-005 门禁", evidence=t005), ["src/a.ts"]))
-        # PR #12 的写法：首轮 request_changes，修复后复审 approve
-        ok = "- 审查：`reviewer` 首审 request_changes（4 major），修复后复审 `approve`（0 finding）"
-        self.assertEqual(errors(body(task="T-005 门禁", evidence=ok), ["src/a.ts"]), [])
+    def test_review_line_must_end_with_structured_final_verdict(self):
+        ok = ["- 审查：reviewer 首轮 request_changes（4 major），修复后复审 approve，最终结论：approve",
+              "- 审查：`reviewer` 一轮 0 finding。最终结论：approve。",
+              "* 审查：reviewer 最终结论: approve"]
+        for ev in ok:
+            self.assertEqual(errors(body(task="T-005 门禁", evidence=ev), ["src/a.ts"]), [], ev)
+        bad = [
+            # PR #9（T-005）的写法：两轮都是 request_changes，“全部已处理”后直接合并
+            "- 审查：reviewer 两轮。首轮 request_changes（3 major），复审 request_changes（2 major），全部已处理",
+            # PR #12 的写法以前算通过，现在必须写出结构化结论
+            "- 审查：`reviewer` 首审 request_changes（4 major），修复后复审 `approve`（0 finding）",
+            "- 审查：reviewer 首轮 request_changes（2 major），已修复，尚未复审 approve",
+            "- 审查：reviewer 首轮 request_changes，等待 approve",
+            "- 审查：reviewer 首轮 approve，复审 REQUEST_CHANGES（1 major）",
+            "- 审查：reviewer 最终结论：approve 之后又提了 1 major，未处理",
+            "- 审查：reviewer 最终结论：request_changes",
+        ]
+        for ev in bad:
+            self.assertTrue(errors(body(task="T-005 门禁", evidence=ev), ["src/a.ts"]), ev)
 
     def test_review_line_must_name_reviewer(self):
-        self.assertTrue(errors(body(task="T-005", evidence="- 审查：approve"), ["src/a.ts"]))
+        self.assertTrue(errors(body(task="T-005", evidence="- 审查：最终结论：approve"), ["src/a.ts"]))
+
+    def test_unedited_template_review_line_is_rejected(self):
+        template = (ROOT / ".github" / "pull_request_template.md").read_text(encoding="utf-8")
+        filled = template.replace("T-xxx 标题（spec：docs/specs/T-xxx-xxx.md）", "无（harness 改进）")
+        for labels in (None, []):
+            self.assertTrue(errors(filled, ["harness/x.py"], labels=labels), labels)
+
+    def test_bom_prefixed_body_is_parsed(self):
+        ev = "- 审查：reviewer 最终结论：approve"
+        self.assertEqual(errors("﻿" + body(task="T-005", evidence=ev), ["src/a.ts"]), [])
 
     def test_human_decision_marker_passes_hook_but_ci_needs_label(self):
-        ev = "- 审查：reviewer 三轮仍 request_changes，交人类决定"
+        ev = "- 审查：reviewer 三轮仍 request_changes，最终结论：交人类决定"
         text = body(task="T-005", evidence=ev)
         self.assertEqual(errors(text, ["src/a.ts"], labels=None), [])
         self.assertTrue(errors(text, ["src/a.ts"], labels=[]))
         self.assertEqual(errors(text, ["src/a.ts"], labels=["review-waived"]), [])
+        loose = body(task="T-005", evidence="- 审查：reviewer 若三轮不过再交人类决定，目前未审")
+        self.assertTrue(errors(loose, ["src/a.ts"], labels=None))
 
     def test_waiver_label_does_not_waive_template_sections(self):
         text = body(task="T-005").replace("## 证据\n", "## 其他\n")
@@ -103,7 +127,7 @@ class PrBodyTest(unittest.TestCase):
     def test_sensitive_path_triggers_requirement_without_task(self):
         text = body(task="无（harness 改进）")
         self.assertTrue(errors(text, ["harness/bin/lib/guard.py"]))
-        ok = body(task="无（harness 改进）", evidence="- 审查：reviewer approve")
+        ok = body(task="无（harness 改进）", evidence="- 审查：reviewer 最终结论：approve")
         self.assertEqual(errors(ok, ["harness/bin/lib/guard.py"]), [])
 
 
@@ -159,12 +183,127 @@ class PrCommandGateTest(unittest.TestCase):
         self.assertEqual(self.gate("gh pr create --title t --body-file no-such-file.md")[0], "deny")
         self.assertEqual(self.gate("gh pr create --title t --body-file -")[0], "deny")
 
+    def test_line_continuations_are_joined(self):
+        _, p = self.write_body(body())
+        for c in (f"gh pr create \\\n  --title t \\\n  --body-file {p}", f"gh pr create `\n  --title t `\n  -F {p}"):
+            self.assertEqual(self.gate(c)[0], "allow", c)
+        for c in ("gh pr edit 9 \\\n  --body 'x'", "gh pr edit 9 `\n  -b x"):
+            self.assertEqual(self.gate(c)[0], "deny", c)
+        _, bad = self.write_body(body(task="T-005 门禁"))
+        self.assertEqual(self.gate(f"gh pr edit 9 \\\n  --body-file {bad}")[0], "deny")
+
+    def test_separators_inside_quotes_do_not_split(self):
+        _, p = self.write_body(body())
+        c = f'gh pr create --title "feat(x): 支持 a | b; c && d" --body-file {p}'
+        self.assertEqual(self.gate(c)[0], "allow")
+
+    def test_indirect_invocations_are_checked(self):
+        for c in ("echo y | gh pr create --title t --body x", "gh pr -R o/r create --body x",
+                  "gh pr edit 9 -b新正文", "bash -c \"gh pr create --title t --body x\"",
+                  "pwsh -Command \"gh pr edit 9 --body x\"", "GH_TOKEN=x gh pr create --body x",
+                  "gh api repos/o/r/pulls -f title=t -f body=x", "gh api -X PATCH repos/o/r/pulls/9 -f body=x"):
+            self.assertEqual(self.gate(c)[0], "deny", c)
+        _, p = self.write_body(body())
+        self.assertEqual(self.gate(f"gh pr create -t t -F{p}")[0], "allow")
+        self.assertEqual(self.gate("gh api repos/o/r/pulls/9")[0], "allow")
+
+    def test_body_file_encoding(self):
+        d = Path(tempfile.mkdtemp())
+        (d / "u16.md").write_text(body(), encoding="utf-16")
+        decision, reason = self.gate(f"gh pr create -t t --body-file {d / 'u16.md'}")
+        self.assertEqual(decision, "deny")
+        self.assertIn("UTF-8", reason)
+        (d / "bom.md").write_text(body(), encoding="utf-8-sig")
+        self.assertEqual(self.gate(f"gh pr create -t t --body-file {d / 'bom.md'}")[0], "allow")
+
+    def test_write_or_cd_in_same_command_is_denied(self):
+        _, p = self.write_body(body())
+        c = f"cat > {p} <<'EOF'\n## 任务\nEOF\ngh pr create --title t --body-file {p}"
+        self.assertEqual(self.gate(c)[0], "deny")
+        d, _ = self.write_body(body())
+        self.assertEqual(self.gate(f"cd {d} && gh pr create --title t --body-file body.md")[0], "deny")
+
     def test_agents_cannot_apply_waiver_label(self):
         for c in ("gh pr edit 9 --add-label review-waived", "gh pr create --label review-waived --body-file b.md",
                   "gh api repos/o/r/issues/9/labels -f labels[]=review-waived"):
             decision, _ = guard.evaluate(command=c, policy=POLICY)
             self.assertEqual(decision, "deny", c)
-        self.assertEqual(guard.evaluate(command="gh pr edit 9 --add-label bug", policy=POLICY)[0], "allow")
+        for c in ("gh pr edit 9 --add-label bug",
+                  "gh pr view 9 --json labels -q '.labels[].name' | grep review-waived",
+                  'git commit -m "docs: 说明 gh 的 review-waived 标签"'):
+            self.assertEqual(guard.evaluate(command=c, policy=POLICY)[0], "allow", c)
+
+
+def git_repo_with_branch(files: dict[str, str]) -> Path:
+    """临时仓库：main 上一个初始提交，task/T-004-x 分支上提交 files。"""
+    d = Path(tempfile.mkdtemp())
+    env = {**os.environ, "GIT_AUTHOR_NAME": "t", "GIT_AUTHOR_EMAIL": "t@example.invalid",
+           "GIT_COMMITTER_NAME": "t", "GIT_COMMITTER_EMAIL": "t@example.invalid"}
+
+    def g(*a):
+        subprocess.run(["git", "-C", str(d), *a], check=True, capture_output=True, env=env)
+
+    g("init", "-q", "-b", "main")
+    (d / "harness").mkdir()
+    (d / "harness" / "old.py").write_text("x = 1\n", encoding="utf-8")
+    (d / "README.md").write_text("r\n", encoding="utf-8")
+    g("add", "-A")
+    g("commit", "-q", "-m", "init")
+    g("switch", "-q", "-c", "task/T-004-x")
+    for rel, text in files.items():
+        f = d / rel
+        f.parent.mkdir(parents=True, exist_ok=True)
+        f.write_text(text, encoding="utf-8")
+    g("add", "-A")
+    g("commit", "-q", "--allow-empty", "-m", "change")
+    return d
+
+
+class RepoContextTest(unittest.TestCase):
+    """钩子与 CI 必须按被检查的仓库（worktree、PR 检出）取改动与分支，而不是 harness 自身所在的检出。"""
+
+    def setUp(self):
+        patcher = mock.patch.dict(os.environ, {"HX_BASE": "", "GITHUB_HEAD_REF": ""})
+        patcher.start()
+        self.addCleanup(patcher.stop)
+
+    def test_gate_uses_cwd_repository(self):
+        repo = git_repo_with_branch({"harness/x.py": "y = 2\n"})
+        (repo / "body.md").write_text(body(task="无"), encoding="utf-8")
+        decision, reason = review.pr_command_gate("gh pr create -t t --body-file body.md", repo, POLICY)
+        self.assertEqual(decision, "deny")
+        self.assertIn("harness/x.py", reason)
+        sub = repo / "harness"
+        decision, _ = review.pr_command_gate(f"gh pr create -t t --body-file {repo / 'body.md'}", sub, POLICY)
+        self.assertEqual(decision, "deny")
+
+    def test_changed_paths_lists_both_sides_of_rename(self):
+        repo = git_repo_with_branch({})
+        subprocess.run(["git", "-C", str(repo), "mv", "harness/old.py", "tools.py"], check=True, capture_output=True)
+        paths = review.changed_paths(repo)
+        self.assertIn("harness/old.py", paths)
+        self.assertIn("tools.py", paths)
+
+    def test_branch_prefers_github_head_ref(self):
+        with mock.patch.dict(os.environ, {"GITHUB_HEAD_REF": "task/T-005-x"}):
+            self.assertEqual(review.current_branch(ROOT), "task/T-005-x")
+        repo = git_repo_with_branch({})
+        self.assertEqual(review.current_branch(repo), "task/T-004-x")
+
+    def test_check_pr_reads_target_repo(self):
+        repo = git_repo_with_branch({"harness/x.py": "y = 2\n"})
+        buf = io.StringIO()
+        with mock.patch.dict(os.environ, {"PR_BODY": body(task="无"), "PR_LABELS": ""}), \
+                contextlib.redirect_stdout(buf):
+            code = hx.main(["check", "pr", "--repo", str(repo)])
+        self.assertEqual(code, 1, buf.getvalue())
+        self.assertIn("harness/x.py", buf.getvalue())
+
+    def test_base_task_table_wins_over_pr(self):
+        base = checks.parse_spec_table("| T-005 | [b](b.md) | done | medium | - |")
+        pr = checks.parse_spec_table("| T-005 | [b](b.md) | done | low | - |\n| T-012 | [c](c.md) | todo | high | - |")
+        merged = {r["id"]: r["risk"] for r in review.merge_rows(base, pr)}
+        self.assertEqual(merged, {"T-005": "medium", "T-012": "high"})
 
 
 class HookIntegrationTest(unittest.TestCase):
@@ -205,6 +344,22 @@ class HxCliTest(unittest.TestCase):
         self.assertIn("crates/agent-core/src/ir.rs", out)
 
 
+def run_block_lines(yml: str) -> list[str]:
+    """工作流里所有 run 脚本的行（含 `run: |` 多行块）。"""
+    out, indent = [], None
+    for line in yml.splitlines():
+        stripped = line.lstrip()
+        cur = len(line) - len(stripped)
+        if indent is not None and (not stripped or cur > indent):
+            out.append(line)
+            continue
+        indent = None
+        if stripped.startswith("run:"):
+            out.append(line)
+            indent = cur
+    return out
+
+
 class WiringTest(unittest.TestCase):
     def read(self, rel):
         return (ROOT / rel).read_text(encoding="utf-8")
@@ -213,10 +368,21 @@ class WiringTest(unittest.TestCase):
         text = self.read(".github/workflows/pr-body.yml")
         for t in ("edited", "labeled", "unlabeled", "synchronize", "opened"):
             self.assertIn(t, text)
-        self.assertIn("hx.py check pr", text)
         self.assertIn("PR_BODY: ${{ github.event.pull_request.body }}", text)
-        run_lines = [l for l in text.splitlines() if l.strip().startswith("run:")]
-        self.assertFalse([l for l in run_lines if "${{" in l], "正文只能经 env 传入，不能插值进脚本")
+        self.assertFalse([l for l in run_block_lines(text) if "${{" in l], "正文只能经 env 传入，不能插值进脚本")
+
+    def test_pr_body_judged_by_base_branch_program(self):
+        text = self.read(".github/workflows/pr-body.yml")
+        self.assertIn("ref: ${{ github.base_ref }}", text)
+        self.assertIn("path: base", text)
+        self.assertIn("path: pr", text)
+        self.assertIn("python base/harness/bin/hx.py check pr --repo pr", text)
+        self.assertEqual(text.count("persist-credentials: false"), 2)
+
+    def test_workflows_declare_least_permissions(self):
+        for f in sorted((ROOT / ".github" / "workflows").glob("*.yml")):
+            text = f.read_text(encoding="utf-8")
+            self.assertIn("\npermissions:\n  contents: read\n", text, f.name)
 
     def test_agent_docs_make_review_trigger_mechanical(self):
         for rel in ("AGENTS.md", "CLAUDE.md", "docs/runbooks/multi-agent.md"):

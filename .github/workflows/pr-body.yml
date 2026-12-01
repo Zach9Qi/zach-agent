@@ -5,6 +5,9 @@ on:
   pull_request:
     types: [opened, edited, synchronize, reopened, labeled, unlabeled]
 
+permissions:
+  contents: read
+
 concurrency:
   group: pr-body-${{ github.event.pull_request.number }}
   cancel-in-progress: true
@@ -18,13 +21,30 @@ jobs:
       PR_BODY: ${{ github.event.pull_request.body }}
       PR_LABELS: ${{ join(github.event.pull_request.labels.*.name, ',') }}
     steps:
+      # 被检查的 PR 树：只用来算改动与读任务表
       - uses: actions/checkout@v4
         with:
+          path: pr
           fetch-depth: 0
+          persist-credentials: false
+
+      # 检查程序与 policy 取自基线分支：改门禁的 PR 不能由改过的门禁裁决自己
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ github.base_ref }}
+          path: base
+          persist-credentials: false
 
       - uses: actions/setup-python@v5
         with:
           python-version: "3.13"
 
       - name: PR 正文与审查结论
-        run: python harness/bin/hx.py check pr
+        shell: bash
+        run: |
+          if [ -f base/harness/bin/lib/review.py ]; then
+            python base/harness/bin/hx.py check pr --repo pr
+          else
+            echo "基线尚无 pr-body 检查（首次引入），用 PR 自带版本"
+            python pr/harness/bin/hx.py check pr --repo pr
+          fi

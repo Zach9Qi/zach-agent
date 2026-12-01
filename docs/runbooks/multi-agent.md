@@ -21,7 +21,7 @@ updated: 2026-12-01
 
 ## 审查
 - 何时必须审不由代理自行判断：门禁全绿后跑 `python harness/bin/hx.py review-needed`，判定依据在 `harness/policy.json` 的 `review` 段（[ADR-0008](../architecture/adr/0008-mechanical-review-trigger.md)）。`gh pr create` 时 PreToolUse 钩子按同一规则核对正文，CI 的 `pr-body` 工作流再复核一次。
-- 审查结论写在 PR 正文“证据”的“- 审查：”行，最后出现的结论词必须是 `approve`；三轮仍未通过写“交人类决定”，由人类决定是否加 `review-waived` 标签。
+- 审查结论写在 PR 正文“证据”的“- 审查：”行：先写各轮结论，行尾固定写“最终结论：approve”。三轮仍未通过写“最终结论：交人类决定”，由人类决定是否加 `review-waived` 标签。
 - 先让门禁全绿（pre-push 或 CI），再调用 reviewer。能用代码查出来的错误不应该留到审查里才发现。
 - 调用 reviewer 时给它 spec 路径、验收项和 diff 范围（如 `git diff main...HEAD`），不要给作者自述。reviewer 只做静态审查，不构建、不跑测试。
 - **纯文档改动的边界**：不是所有纯文档 PR 都要审查。README、操作手册、勘误、交接或低风险局部 spec 微调只走 `hx check docs` 与 `hx check slop`，不调用 reviewer；仅当纯文档新建或修改跨模块公共契约（如 IR / SPI / IPC / 存储 Schema 的 ADR）、安全边界或里程碑首批基础 spec 时，才调用 reviewer 对照 `vision.md`、`overview.md` 与既有结构测试核查契约自洽性与验收约束力。

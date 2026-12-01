@@ -13,13 +13,13 @@
 4. 从 main 拉分支（如 `task/T-xxx-短名`）。TDD：先写会失败的测试，跑一次确认它失败，再实现到通过。
 5. 改动过程中跑相关的快速检查（见下方命令）。提交时 pre-commit 自动跑 lint、typecheck、rs-fmt、slop、tests-integrity、docs；推送时 pre-push 跑全量单测和 clippy。
 6. **会话交接**：改动代码、提交后、纯讨论达成关键结论，或上下文快满准备切换前，按 `harness/templates/handoff.md` 覆写当前分支的本机交接 `.handoffs/<分支slug>.md`（≤ 60 行 / 3000 字符，不入库；路径可用 `hx handoff --path` 查）。
-7. **审查**：门禁全绿后、开 PR 前跑 `python harness/bin/hx.py review-needed`。输出“必须调用 reviewer”（任务 risk 为 medium/high，或改到 `policy.json` 的 `review.required_paths`）就调用 reviewer，修到最后一轮 `approve` 为止；最多 3 轮，仍未通过就在审查行写“交人类决定”并告诉人类。判定为不强制时，普通纯文档改动不审，定义公共契约的纯文档仍按 [multi-agent](docs/runbooks/multi-agent.md) 调用。`gate_gap` 要连同机械检查一起补上。
+7. **审查**：门禁全绿后、开 PR 前跑 `python harness/bin/hx.py review-needed`。输出“必须调用 reviewer”（任务 risk 为 medium/high，或改到 `policy.json` 的 `review.required_paths`）就调用 reviewer，修到 reviewer 给出 `approve` 为止；最多 3 轮，仍未通过就把审查行结尾写成“最终结论：交人类决定”并告诉人类。判定为不强制时，普通纯文档改动不审，定义公共契约的纯文档仍按 [multi-agent](docs/runbooks/multi-agent.md) 调用。`gate_gap` 要连同机械检查一起补上。
 8. 验收通过准备提 PR 时，在同一 PR 内把任务表和对应 spec frontmatter 改为 `done`。正文按 `.github/pull_request_template.md` 写进文件，用 `gh pr create --body-file <文件>` 开 PR，CI 绿了再请求合并。
 
 ## 硬规则（钩子、git 钩子和 CI 会机械拦截）
 - PreToolUse 钩子拦截：读取 `.env`、`secrets/` 等密钥文件；`rm -rf` 根目录/家目录/当前目录、`git reset --hard`、`--no-verify` 或改 hooksPath、强推、直推 main。
 - SessionStart / Stop 钩子：新会话自动注入简报；本轮改了文件或非主分支有新提交但未更新 `.handoffs/<分支slug>.md`（或超 60 行预算）时，Stop 钩子会拦一次要求覆写交接。
-- PR 正文门禁（钩子拦 `gh pr create/edit`，CI 的 `pr-body` 复核）：正文必须经 `--body-file` 传入，模板四节齐全；需审查的改动，“证据”里的“- 审查：”行须写明 reviewer 且最后结论是 `approve`。`review-waived` 标签只能由人类添加。
+- PR 正文门禁（钩子拦 `gh pr create/edit`，CI 的 `pr-body` 复核）：正文必须经 `--body-file` 传入，模板四节齐全；需审查的改动，“证据”里的“- 审查：”行须写明 reviewer 各轮结论，并以“最终结论：approve”结尾。`review-waived` 标签只能由人类添加。
 - 测试只能加强：禁止新增 skip/only/`#[ignore]`，禁止删测试文件、净减少断言（`hx check tests`）。确需豁免由人类登记在 harness/test-waivers.json。
 - 提交信息：`类型(范围): 中文描述`，类型取 feat/fix/refactor/perf/test/docs/build/ci/chore/revert，标题不超过 72 字符。
 - TODO 必须带任务号，如 `TODO(T-012)`。禁止占位实现（`todo!()`、`unimplemented!()`、“稍后实现”）。

@@ -80,9 +80,12 @@ def cmd_check(args) -> int:
     elif args.what == "tests":
         errors = checks.check_tests(policy)
     elif args.what == "pr":
-        body = Path(args.file).read_text(encoding="utf-8") if args.file else os.environ.get("PR_BODY", "")
-        errors = review.check_pr_body(body, review.changed_paths(), policy, review.spec_rows(core.ROOT),
-                                      labels=review.env_labels(), branch=review.current_branch())
+        # CI 上本程序与 policy 取自基线检出，--repo 指向 PR 检出：改门禁的 PR 不能由改过的门禁裁决自己
+        repo = Path(args.repo).resolve() if args.repo else core.ROOT
+        body = Path(args.file).read_text(encoding="utf-8-sig") if args.file else os.environ.get("PR_BODY", "")
+        rows = review.merge_rows(review.spec_rows(core.ROOT), review.spec_rows(repo))
+        errors = review.check_pr_body(body, review.changed_paths(repo), policy, rows,
+                                      labels=review.env_labels(), branch=review.current_branch(repo))
     elif args.what == "commit-msg":
         if not args.file:
             raise HxError("check commit-msg 需要 --file")
@@ -154,6 +157,7 @@ def main(argv: list[str] | None = None) -> int:
     c.add_argument("--all", action="store_true")
     c.add_argument("--file", "--body-file", dest="file")
     c.add_argument("--range")
+    c.add_argument("--repo", help="check pr：被检查的 PR 检出目录（默认本仓库）")
     ho = sub.add_parser("handoff")
     ho.add_argument("--path", action="store_true")
     ho.add_argument("--prune", action="store_true")

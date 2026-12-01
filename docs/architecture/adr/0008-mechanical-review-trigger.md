@@ -20,9 +20,9 @@ updated: 2026-12-01
    - 改动命中 `required_paths`：harness、CI、钩子、`crates/agent-core/src/`、`src-tauri/src/`、capabilities、ADR。
 2. 三处共用同一判定：
    - `hx review-needed`：代理在门禁全绿后自查。
-   - PreToolUse 钩子：拦截 `gh pr create/edit`。正文必须经 `--body-file` 传入；模板四节齐全；需审查时，“证据”里的“- 审查：”行须写明 reviewer，且最后出现的结论词是 `approve`。
-   - `.github/workflows/pr-body.yml`：在正文或标签变更时运行 `hx check pr` 复核。
-3. 豁免只走人类：三轮仍未通过时写“交人类决定”。钩子据此放行开 PR，CI 仍要求人类加 `review-waived` 标签。代理执行带该标签的 `gh` 命令会被 `review-waiver` 规则拦截。
+   - PreToolUse 钩子：拦截 `gh pr create/edit`。正文必须经 `--body-file` 传入；模板四节齐全；需审查时，“证据”里的“- 审查：”行须写明 reviewer，并以固定写法“最终结论：approve”结尾。只认行尾这一处，自由行文里的“尚未 approve”“等待 approve”不算；模板占位（`<…>`）原样保留会被拒。
+   - `.github/workflows/pr-body.yml`：在正文或标签变更时运行 `hx check pr` 复核。检查程序、`policy.json` 与任务表风险取自基线分支检出（`base/`），PR 检出（`pr/`）只用来计算改动、读取新增任务。改门禁的 PR 不能由改过的门禁裁决自己。工作流只有 `contents: read` 权限，检出时不保留凭据。
+3. 豁免只走人类：三轮仍未通过时写“最终结论：交人类决定”。钩子据此放行开 PR，CI 仍要求人类加 `review-waived` 标签。代理执行带该标签的 `gh` 命令会被 `review-waiver` 规则拦截。
 4. 400 行规则改为只计非测试代码。`hx review-needed` 按同一口径统计并在超限时提示，不拦截。
 
 ## 备选方案与放弃原因
@@ -32,7 +32,7 @@ updated: 2026-12-01
 - **超限直接拦截 PR**：行数只是拆分参考，结构测试与协议对照这类任务超限有合理原因，硬拦会逼出无意义的拆分。
 
 ## 后果（好的和坏的）
-- 好：审不审由规则决定，在 `gh pr create` 这个时间点必然触发。T-005 那种“最后一轮仍 request_changes”的 PR 开不出来，CI 上也过不了。
+- 好：审不审由规则决定，代理在 `gh pr create` 这个时间点就会被拦下。钩子按命令文本做尽力而为的解析，覆盖续行、`bash -c`、`gh api` 写 pulls 等常见写法；最终的强制力在 `pr-body` 必需检查。T-005 那种“最后一轮仍 request_changes”的 PR 开不出来，CI 上也过不了。
 - 好：PR 模板缺节在开 PR 前就被拦住。
 - 坏：审查行是代理自己写的文字，规则防的是遗漏和流程走样，防不了蓄意伪造。伪造靠人类抽查 PR 与 reviewer 子代理的会话记录兜底。
 - 坏：`pr-body` 要人类在分支保护里加为必需检查才有强制力。加之前它只是红灯提示。
@@ -41,3 +41,7 @@ updated: 2026-12-01
 ## 如何机械地守住这个决策
 - `harness/tests/test_review.py`：判定规则；模板小节；PR #9 与 PR #12 写法的反例和正例；钩子对内联正文的拦截；`review-waived` 标签守卫；`pr-body.yml` 的触发事件与“正文只经 env 传入”；AGENTS.md、CLAUDE.md、multi-agent.md 写明 `hx.py review-needed` 且不再出现“按需调用 reviewer”。
 - `harness/tests/test_guard.py` 锁定命令规则集合包含 `review-waiver`。
+- `test_review.py` 的 `RepoContextTest` 用临时仓库锁住“按 cwd / `--repo` 取改动与分支”；`WiringTest` 锁住基线检出与最小权限。
+
+## 未覆盖
+- `SessionStart` / `Stop` 钩子仍按主检出（`$CLAUDE_PROJECT_DIR`）判断分支与交接，worktree 会话会被主检出所在分支的状态拦截，登记为 harness-backlog H-016，单独处理。

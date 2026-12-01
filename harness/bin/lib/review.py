@@ -3,8 +3,8 @@
 “要不要审查”不再由代理自行判断：改到 policy.review.required_paths，或任务 risk 属于 required_risks，
 就必须由 reviewer 审到 approve。三处共用同一套判定，只读，不写状态文件：
   - hx review-needed：代理在门禁全绿后自查，决定是否调用 reviewer；
-  - PreToolUse 钩子：拦截 gh pr create / gh pr edit，正文必须经 --body-file 传入并通过检查；
-  - hx check pr：CI 的 pr-body 工作流按 PR 正文与标签复核，人类加的 review-waived 标签可豁免审查结论。
+  - PreToolUse 钩子：拦截 gh pr create / gh pr edit，正文必须经 --body-file 传入并通过检查（尽力而为）；
+  - hx check pr：CI 的 pr-body 工作流用基线分支的检查程序复核 PR 正文与标签，这一层才是强制的。
 """
 from __future__ import annotations
 
@@ -17,11 +17,18 @@ from . import checks, core
 
 TASK_ID = re.compile(r"\bT-\d{3,}\b")
 SECTION = re.compile(r"^##[ \t]+(.+?)[ \t]*$", re.M)
-VERDICT = re.compile(r"(?<![A-Za-z_])(approve|request_changes)(?![A-Za-z_])")
 REVIEW_LINE = re.compile(r"^[ \t]*[-*][ \t]*审查[^\n]*$", re.M)
-SEGMENT_SPLIT = re.compile(r"&&|\|\||;|\n")
+# 结论只认行尾的固定写法：自由行文里的“尚未 approve”“等待 approve”不能算通过
+FINAL = re.compile(r"最终结论[:：][ \t]*(approve|交人类决定)[ \t]*[。.]?[ \t]*$")
+PLACEHOLDER = re.compile(r"<[^<>\n]+>")
+CONTINUATION = re.compile(r"[\\`][ \t]*\r?\n")
+SEGMENT_SPLIT = re.compile(r"&&|\|\||;|\||&|\n")
 GH = {"gh", "gh.exe"}
+SHELLS = {"bash", "sh", "zsh", "pwsh", "powershell", "bash.exe", "pwsh.exe", "powershell.exe"}
 ENV_ASSIGN = re.compile(r"^[A-Za-z_][A-Za-z0-9_]*=")
+CD = {"cd", "pushd", "Set-Location", "sl", "chdir"}
+WRITE_HINT = re.compile(r">|\btee\b|Out-File|Set-Content|Add-Content")
+API_WRITE_FLAGS = ("-f", "-F", "--field", "--raw-field", "--input", "-X", "--method")
 
 
 # ---------- 判定 ----------
@@ -59,16 +66,12 @@ def review_reasons(paths: list[str], tasks: list[str], policy: dict, rows: list[
     return reasons
 
 
-def final_verdict(line: str) -> str | None:
-    found = VERDICT.findall(line)
-    return found[-1] if found else None
-
-
 def check_pr_body(body: str, paths: list[str], policy: dict, rows: list[dict], *,
                   labels: list[str] | None, branch: str = "") -> list[str]:
     """labels 为 None 表示开 PR 前（钩子，标签未知）；列表表示 CI 上的实际标签。"""
     cfg = policy["review"]
-    secs = sections(body or "")
+    body = (body or "").lstrip("\ufeff")
+    secs = sections(body)
     errors = []
     for name in cfg["pr_sections"]:
         if name not in secs:
@@ -80,20 +83,20 @@ def check_pr_body(body: str, paths: list[str], policy: dict, rows: list[dict], *
     if not reasons or (labels is not None and cfg["waiver_label"] in labels):
         return errors
     need = "本次改动必须经 reviewer 审查（" + "；".join(reasons) + "）"
+    fmt = f"审查行须写明 reviewer 各轮结论，并以“最终结论：approve”结尾（三轮仍未通过写“最终结论：{cfg['human_marker']}”）"
     lines = REVIEW_LINE.findall(secs.get("证据", ""))
     if not lines:
-        return errors + [f"{need}，但“## 证据”里没有“- 审查：”一行。"]
-    line = lines[-1]
+        return errors + [f"{need}，但“## 证据”里没有“- 审查：”一行；{fmt}。"]
+    line = lines[-1].strip()
+    if PLACEHOLDER.search(line):
+        return errors + [f"{need}，审查行还是模板占位：{line}"]
     if "reviewer" not in line:
-        return errors + [f"{need}，审查行没有写明 reviewer：{line.strip()}"]
-    if cfg["human_marker"] in line:
-        if labels is None:
-            return errors
-        return errors + [f"审查行写了“{cfg['human_marker']}”，需要人类给 PR 加 `{cfg['waiver_label']}` 标签。"]
-    if final_verdict(line) != "approve":
-        errors.append(f"{need}，审查行的最后结论不是 approve：{line.strip()}。"
-                      "有 blocker/major 先修，再让 reviewer 复审到 approve；"
-                      f"三轮仍未通过就写“{cfg['human_marker']}”。")
+        return errors + [f"{need}，审查行没有写明 reviewer：{line}"]
+    m = FINAL.search(line)
+    if not m:
+        return errors + [f"{need}，{fmt}。当前：{line}"]
+    if m.group(1) == cfg["human_marker"] and labels is not None:
+        errors.append(f"审查最终结论为“{cfg['human_marker']}”，需要人类给 PR 加 `{cfg['waiver_label']}` 标签。")
     return errors
 
 
@@ -110,6 +113,12 @@ def non_test_added(numstat: list[str], policy: dict) -> int:
     return total
 
 
+def merge_rows(base_rows: list[dict], pr_rows: list[dict]) -> list[dict]:
+    """CI 上以基线任务表为准，防止 PR 顺手把自己任务的 risk 调低；PR 新增的任务取 PR 表。"""
+    known = {r["id"] for r in base_rows}
+    return base_rows + [r for r in pr_rows if r["id"] not in known]
+
+
 # ---------- git 与仓库上下文 ----------
 
 def repo_root(cwd: Path | None) -> Path:
@@ -124,7 +133,8 @@ def _untracked(cwd: Path | None) -> list[str]:
 
 
 def changed_paths(cwd: Path | None = None) -> list[str]:
-    """相对基线的改动，含未提交与未跟踪文件：review-needed 常在提交前运行。"""
+    """相对基线的改动，含未提交与未跟踪文件：review-needed 常在提交前运行。
+    --no-renames 让移出敏感目录的文件同时列出旧路径。"""
     base = core.base_ref(cwd)
     out = core.git("diff", "--name-only", "--no-renames", base, cwd=cwd).stdout
     return list(dict.fromkeys([p for p in out.splitlines() if p.strip()] + _untracked(cwd)))
@@ -154,24 +164,66 @@ def spec_rows(root: Path) -> list[dict]:
 
 # ---------- 钩子：gh pr create / edit ----------
 
-def _gh_pr_calls(command: str):
-    """逐段找出 gh pr create|edit 调用，返回 (子命令, 其后参数)。"""
-    for seg in SEGMENT_SPLIT.split(command):
-        try:
-            # 关掉反斜杠转义：Windows 路径（C:\...\body.md）要原样保留
-            lex = shlex.shlex(seg, posix=True)
-            lex.whitespace_split = True
-            lex.escape = ""
-            toks = list(lex)
-        except ValueError:
-            toks = seg.split()
-        i = 0
-        while i < len(toks) and ENV_ASSIGN.match(toks[i]):
-            i += 1
-        # 只认处在命令位置的 gh，`echo gh pr create` 之类的字面文本不算
-        if len(toks) >= i + 3 and Path(toks[i]).name in GH and toks[i + 1] == "pr" \
-                and toks[i + 2] in ("create", "edit"):
-            yield toks[i + 2], toks[i + 3:]
+def _lexer(text: str, punctuation: str = "") -> shlex.shlex:
+    lex = shlex.shlex(text, posix=True, punctuation_chars=punctuation)
+    lex.whitespace_split = True
+    lex.escape = ""  # 关掉反斜杠转义：Windows 路径（C:\...\body.md）要原样保留
+    return lex
+
+
+def _segments(command: str) -> list[list[str]]:
+    """按引号外的 && || ; | & 与换行切成若干段，每段是分词结果；引号里的分隔符不切。"""
+    text = CONTINUATION.sub(" ", command)
+    try:
+        lex = _lexer(text, ";&|\n")
+        lex.whitespace = " \t\r"
+        segs, cur = [], []
+        for tok in lex:
+            if tok and set(tok) <= set(";&|\n"):
+                segs.append(cur)
+                cur = []
+            else:
+                cur.append(tok)
+        return segs + [cur]
+    except ValueError:  # 引号不配对（如未加引号的 heredoc 正文）：退回按字符切段
+        out = []
+        for seg in SEGMENT_SPLIT.split(text):
+            try:
+                out.append(list(_lexer(seg)))
+            except ValueError:
+                out.append(seg.split())
+        return out
+
+
+def _gh_calls(toks: list[str]):
+    """找出段内处在命令位置的 gh pr create|edit 与写 pulls 的 gh api，返回 (子命令, 参数)。"""
+    i = 0
+    while i < len(toks) and ENV_ASSIGN.match(toks[i]):
+        i += 1
+    if i >= len(toks):
+        return
+    name = Path(toks[i]).name
+    if name in SHELLS:
+        for j in range(i + 1, len(toks) - 1):
+            if toks[j] in ("-c", "-Command", "-command"):
+                for sub in _segments(toks[j + 1]):
+                    yield from _gh_calls(sub)
+                return
+        return
+    if name not in GH:
+        return
+    rest = toks[i + 1:]
+    if rest[:1] == ["api"]:
+        if any("pulls" in t for t in rest) and any(t.split("=", 1)[0] in API_WRITE_FLAGS for t in rest):
+            yield "api", rest[1:]
+        return
+    if rest[:1] != ["pr"]:
+        return
+    k = 1
+    while k < len(rest) and rest[k] in ("-R", "--repo"):
+        k += 2
+    if k < len(rest) and rest[k] in ("create", "edit"):
+        yield rest[k], rest[k + 1:]
 
 
 def _flag(args: list[str], names: tuple[str, ...]) -> tuple[bool, str | None]:
@@ -181,41 +233,62 @@ def _flag(args: list[str], names: tuple[str, ...]) -> tuple[bool, str | None]:
                 return True, args[j + 1] if j + 1 < len(args) else None
             if n.startswith("--") and a.startswith(n + "="):
                 return True, a.split("=", 1)[1]
+            if not n.startswith("--") and not a.startswith("--") and a.startswith(n) and len(a) > len(n):
+                return True, a[len(n):]  # 短参数与值连写：-Fb.md、-b正文
     return False, None
+
+
+def _read_body(f: Path) -> tuple[str | None, str]:
+    try:
+        return f.read_text(encoding="utf-8-sig"), ""
+    except UnicodeDecodeError:
+        return None, f"[pr-body] 正文文件 {f} 不是 UTF-8 编码（PowerShell 5.1 的 > 与 Out-File 默认写 UTF-16），请改用 UTF-8 写入。"
+    except OSError:
+        return None, f"[pr-body] 读不到正文文件 {f}。"
 
 
 def pr_command_gate(command: str, cwd: Path | None, policy: dict, *, changed: list[str] | None = None,
                     branch: str | None = None, rows: list[dict] | None = None) -> tuple[str, str]:
-    for sub, args in _gh_pr_calls(command):
-        has_file, path = _flag(args, ("--body-file", "-F"))
-        inline, _ = _flag(args, ("--body", "-b"))
-        shortcut = sub == "create" and _flag(args, ("--fill", "--fill-first", "--fill-verbose", "-f", "--web", "-w"))[0]
-        if inline or shortcut or (sub == "create" and not has_file):
-            return "deny", ("[pr-body] gh pr create/edit 的正文必须用 --body-file <文件> 传入（先按 "
-                            ".github/pull_request_template.md 写好文件），审查门禁要读取并核对它。")
-        if not has_file:
-            continue
-        if not path or path == "-":
-            return "deny", "[pr-body] --body-file 需要一个实际文件路径，不支持从 stdin 读取。"
-        f = Path(path)
-        if not f.is_absolute():
-            f = Path(cwd or core.ROOT) / f
-        try:
-            body = f.read_text(encoding="utf-8")
-        except OSError:
-            return "deny", f"[pr-body] 读不到正文文件 {path}。"
-        root = repo_root(cwd)
-        errs = check_pr_body(
-            body,
-            changed if changed is not None else changed_paths(root),
-            policy,
-            rows if rows is not None else spec_rows(root),
-            labels=None,
-            branch=branch if branch is not None else current_branch(root),
-        )
-        if errs:
-            return "deny", ("[pr-body] " + " ".join(errs)
-                            + " 运行 `python harness/bin/hx.py review-needed` 查看判定依据。")
+    segs = _segments(command)
+    for idx, seg in enumerate(segs):
+        for sub, args in _gh_calls(seg):
+            if sub == "api":
+                return "deny", "[pr-body] 不要用 gh api 创建或修改 PR，改用 gh pr create/edit --body-file <文件>。"
+            has_file, path = _flag(args, ("--body-file", "-F"))
+            inline, _ = _flag(args, ("--body", "-b"))
+            shortcut = sub == "create" and _flag(
+                args, ("--fill", "--fill-first", "--fill-verbose", "-f", "--web", "-w"))[0]
+            if inline or shortcut or (sub == "create" and not has_file):
+                return "deny", ("[pr-body] gh pr create/edit 的正文必须用 --body-file <文件> 传入（先按 "
+                                ".github/pull_request_template.md 写好文件），审查门禁要读取并核对它。")
+            if not has_file:
+                continue
+            if not path or path == "-":
+                return "deny", "[pr-body] --body-file 需要一个实际文件路径，不支持从 stdin 读取。"
+            earlier = segs[:idx]
+            # 钩子在命令执行前读文件：同一条命令里先写正文或先切目录，读到的是旧文件或别的文件
+            if any(path in " ".join(s) and WRITE_HINT.search(" ".join(s)) for s in earlier):
+                return "deny", "[pr-body] 先单独一步写好正文文件，再执行 gh pr create/edit。"
+            f = Path(path)
+            if not f.is_absolute() and any(s[:1] and s[0] in CD for s in earlier):
+                return "deny", "[pr-body] 同一条命令里切换了目录，--body-file 请用绝对路径。"
+            if not f.is_absolute():
+                f = Path(cwd or core.ROOT) / f
+            body, err = _read_body(f)
+            if body is None:
+                return "deny", err
+            root = repo_root(cwd)
+            errs = check_pr_body(
+                body,
+                changed if changed is not None else changed_paths(root),
+                policy,
+                rows if rows is not None else spec_rows(root),
+                labels=None,
+                branch=branch if branch is not None else current_branch(root),
+            )
+            if errs:
+                return "deny", ("[pr-body] " + " ".join(errs)
+                                + " 运行 `python harness/bin/hx.py review-needed` 查看判定依据。")
     return "allow", ""
 
 
