@@ -1,8 +1,30 @@
 //! zach-agent 微内核。
 //!
-//! 只放 Agent 循环、生命周期事件与插件 SPI，不依赖 Tauri 或具体存储/网络框架，
+//! 只放协议无关 IR、生命周期事件、插件 SPI 与取消/脱敏原语，
+//! 不依赖 Tauri、具体异步运行时、网络/HTTP 客户端、数据库或系统钥匙串，
 //! 以便同一份内核既能挂在桌面壳下，也能编译成无头服务或 CLI。
-//! 这条约束由 `tests/manifest.rs` 机械检查。
+//! 这条约束由 `tests/manifest.rs` 与 `tests/layering.rs` 机械检查。
+
+pub mod cancel;
+pub mod error;
+pub mod ir;
+pub mod secret;
+pub mod spi;
+
+pub use cancel::{CancelFuture, CancelSource, CancelToken};
+pub use error::CoreError;
+pub use ir::{
+    AgentEvent, ApprovalDecision, ApprovalRequest, ContentBlock, ImageSource, Message,
+    ModelRequest, ModelResponse, ModelStreamEvent, PartialUsage, ProtocolKind, ReasoningConfig,
+    ReasoningEffort, ReasoningOpaque, RiskLevel, Role, RunOutcome, RunResult, SessionRecord,
+    StopReason, StoredMessage, StreamBlockDelta, StreamBlockKind, TokenUsage, ToolDefinition,
+    ToolOutput, ToolResultContent, TraceEntry, TraceToolRecord,
+};
+pub use secret::SecretString;
+pub use spi::{
+    ApprovalHandler, BoxFuture, BoxStream, Context, ContextInput, CredentialStore, Hook,
+    ModelProvider, ModelStream, PreparedContext, Storage, Tool, ToolCallContext, ToolHookDecision,
+};
 
 /// 内核自身的元信息，桌面壳和未来的 CLI 用它向用户展示内核版本。
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]

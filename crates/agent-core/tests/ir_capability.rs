@@ -1,0 +1,1358 @@
+//! T-008 能力清单与原语契约测试：
+//! 1. 逐行验证 ADR-0007 三协议对照表涵盖的全部 IR 概念与 serde_json 往返；
+//! 2. 验证 `SecretString` 脱敏与显式读取契约；
+//! 3. 验证 `CancelSource` / `CancelToken` 并发唤醒、幂等、重入安全与槽位无泄漏；
+//! 4. 验证六个 SPI trait 与 `ApprovalHandler` 的对象安全（`Arc<dyn Trait>`）与默认语义。
+
+use std::collections::HashMap;
+use std::fmt;
+use std::future::Future;
+use std::pin::Pin;
+use std::sync::atomic::{AtomicUsize, Ordering};
+use std::sync::{Arc, Barrier, Mutex};
+use std::task::{Context as TaskContext, Poll, Wake, Waker};
+use std::thread;
+use std::time::{Duration, Instant};
+
+use agent_core::{
+    AgentEvent, ApprovalDecision, ApprovalHandler, ApprovalRequest, BoxFuture, CancelSource,
+    CancelToken, ContentBlock, Context as ContextPlugin, ContextInput, CoreError, CredentialStore,
+    Hook, ImageSource, Message, ModelProvider, ModelRequest, ModelResponse, ModelStream,
+    ModelStreamEvent, PartialUsage, PreparedContext, ProtocolKind, ReasoningConfig,
+    ReasoningEffort, ReasoningOpaque, RiskLevel, Role, RunOutcome, RunResult, SecretString,
+    SessionRecord, StopReason, Storage, StoredMessage, StreamBlockDelta, StreamBlockKind,
+    TokenUsage, Tool, ToolCallContext, ToolDefinition, ToolHookDecision, ToolOutput,
+    ToolResultContent, TraceEntry, TraceToolRecord,
+};
+use futures_core::Stream;
+use serde::Serialize;
+use serde::de::DeserializeOwned;
+use serde_json::json;
+
+struct CountingWake {
+    wakes: AtomicUsize,
+}
+
+impl CountingWake {
+    fn new() -> Arc<Self> {
+        Arc::new(Self {
+            wakes: AtomicUsize::new(0),
+        })
+    }
+
+    fn count(&self) -> usize {
+        self.wakes.load(Ordering::SeqCst)
+    }
+}
+
+impl Wake for CountingWake {
+    fn wake(self: Arc<Self>) {
+        self.wakes.fetch_add(1, Ordering::SeqCst);
+    }
+
+    fn wake_by_ref(self: &Arc<Self>) {
+        self.wakes.fetch_add(1, Ordering::SeqCst);
+    }
+}
+
+struct ThreadUnparkWake {
+    thread: thread::Thread,
+}
+
+impl Wake for ThreadUnparkWake {
+    fn wake(self: Arc<Self>) {
+        self.thread.unpark();
+    }
+
+    fn wake_by_ref(self: &Arc<Self>) {
+        self.thread.unpark();
+    }
+}
+
+/// 零外部运行时的同步轮询辅助，仅用于驱动内存就绪或靠线程 unpark 唤醒的 Future。
+fn block_on_with_timeout<F: Future>(fut: F, timeout: Duration) -> F::Output {
+    let mut fut = Box::pin(fut);
+    let wake = Arc::new(ThreadUnparkWake {
+        thread: thread::current(),
+    });
+    let waker = Waker::from(wake);
+    let mut cx = TaskContext::from_waker(&waker);
+    let deadline = Instant::now() + timeout;
+
+    loop {
+        if let Poll::Ready(value) = fut.as_mut().poll(&mut cx) {
+            return value;
+        }
+        let now = Instant::now();
+        assert!(now < deadline, "等待 Future 就绪超时（可能丢失唤醒或死锁）");
+        thread::park_timeout(deadline - now);
+    }
+}
+
+fn assert_json_roundtrip<T>(value: &T) -> T
+where
+    T: Serialize + DeserializeOwned + PartialEq + fmt::Debug,
+{
+    let raw = serde_json::to_string(value).expect("IR 序列化为 JSON 失败");
+    let decoded: T = serde_json::from_str(&raw).expect("IR 从 JSON 反序列化失败");
+    assert_eq!(&decoded, value);
+    decoded
+}
+
+#[test]
+fn ir_roundtrip_covers_all_protocol_matrix_capabilities() {
+    // 1. 顶层 system（有值与 None）、三种 Role、Text、Base64/URL Image、ToolDefinition、ToolUse、
+    //    多模态 ToolResult（含 is_error）、三协议 Thinking + ReasoningOpaque（含 item_id）、RedactedThinking
+    let request_with_system = ModelRequest {
+        model: "claude-sonnet-4-5".into(),
+        system: Some("你是桌面开发助手".into()),
+        messages: vec![
+            Message {
+                role: Role::User,
+                content: vec![
+                    ContentBlock::Text {
+                        text: "检查截图并读取文件".into(),
+                    },
+                    ContentBlock::Image {
+                        source: ImageSource::Base64 {
+                            media_type: "image/png".into(),
+                            data: "iVBORw0KGgo=".into(),
+                        },
+                    },
+                    ContentBlock::Image {
+                        source: ImageSource::Url {
+                            url: "https://example.invalid/screenshot.png".into(),
+                        },
+                    },
+                ],
+            },
+            Message {
+                role: Role::Assistant,
+                content: vec![
+                    ContentBlock::Thinking {
+                        text: "先用 Anthropic 签名思考".into(),
+                        opaque: Some(ReasoningOpaque {
+                            protocol: ProtocolKind::AnthropicMessages,
+                            payload: "sig_anthropic_001".into(),
+                            item_id: None,
+                        }),
+                    },
+                    ContentBlock::Thinking {
+                        text: "Responses 摘要思考".into(),
+                        opaque: Some(ReasoningOpaque {
+                            protocol: ProtocolKind::OpenAiResponses,
+                            payload: "enc_responses_002".into(),
+                            item_id: Some("rs_item_002".into()),
+                        }),
+                    },
+                    ContentBlock::Thinking {
+                        text: "兼容网关无签名思考".into(),
+                        opaque: None,
+                    },
+                    ContentBlock::RedactedThinking {
+                        opaque: ReasoningOpaque {
+                            protocol: ProtocolKind::AnthropicMessages,
+                            payload: "redacted_blob_003".into(),
+                            item_id: None,
+                        },
+                    },
+                    ContentBlock::RedactedThinking {
+                        opaque: ReasoningOpaque {
+                            protocol: ProtocolKind::OpenAiResponses,
+                            payload: "enc_only_004".into(),
+                            item_id: Some("rs_item_004".into()),
+                        },
+                    },
+                    ContentBlock::ToolUse {
+                        id: "call_01".into(),
+                        name: "read_file".into(),
+                        input: json!({ "path": "Cargo.toml", "lines": [1, 20] }),
+                    },
+                    ContentBlock::ToolUse {
+                        id: "call_02".into(),
+                        name: "list_cwd".into(),
+                        input: json!({}),
+                    },
+                ],
+            },
+            Message {
+                role: Role::Tool,
+                content: vec![
+                    ContentBlock::ToolResult {
+                        tool_use_id: "call_01".into(),
+                        content: vec![
+                            ToolResultContent::Text("[workspace]".into()),
+                            ToolResultContent::Image(ImageSource::Base64 {
+                                media_type: "image/jpeg".into(),
+                                data: "/9j/4AAQ".into(),
+                            }),
+                        ],
+                        is_error: false,
+                    },
+                    ContentBlock::ToolResult {
+                        tool_use_id: "call_02".into(),
+                        content: vec![ToolResultContent::Text("permission denied".into())],
+                        is_error: true,
+                    },
+                ],
+            },
+        ],
+        tools: vec![
+            ToolDefinition {
+                name: "read_file".into(),
+                description: "读取工作区内文件".into(),
+                input_schema: json!({
+                    "type": "object",
+                    "properties": { "path": { "type": "string" } },
+                    "required": ["path"]
+                }),
+                strict: Some(true),
+            },
+            ToolDefinition {
+                name: "list_cwd".into(),
+                description: "列出当前目录".into(),
+                input_schema: json!({ "type": "object", "properties": {} }),
+                strict: None,
+            },
+        ],
+        max_tokens: Some(4096),
+        temperature: Some(0.25),
+        stop_sequences: vec!["</tool>".into()],
+        reasoning: Some(ReasoningConfig {
+            effort: Some(ReasoningEffort::High),
+            budget_tokens: Some(2048),
+        }),
+    };
+    let decoded_req = assert_json_roundtrip(&request_with_system);
+    // 确认跨协议标记与 item_id 无损保留
+    match &decoded_req.messages[1].content[1] {
+        ContentBlock::Thinking {
+            opaque: Some(opaque),
+            ..
+        } => {
+            assert_eq!(opaque.protocol, ProtocolKind::OpenAiResponses);
+            assert_eq!(opaque.item_id.as_deref(), Some("rs_item_002"));
+        }
+        other => panic!("预期 Responses Thinking 块，实际：{other:?}"),
+    }
+
+    let minimal_request = ModelRequest {
+        model: "gpt-4o".into(),
+        system: None,
+        messages: vec![Message {
+            role: Role::User,
+            content: vec![ContentBlock::Text { text: "hi".into() }],
+        }],
+        tools: vec![],
+        max_tokens: None,
+        temperature: None,
+        stop_sequences: vec![],
+        reasoning: None,
+    };
+    assert_json_roundtrip(&minimal_request);
+
+    // 覆盖三协议全部 ProtocolKind 与全部 ReasoningEffort 档位往返
+    assert_json_roundtrip(&vec![
+        ProtocolKind::AnthropicMessages,
+        ProtocolKind::OpenAiChatCompletions,
+        ProtocolKind::OpenAiResponses,
+    ]);
+    assert_json_roundtrip(&ReasoningOpaque {
+        protocol: ProtocolKind::OpenAiChatCompletions,
+        payload: "compat_payload".into(),
+        item_id: None,
+    });
+    assert_json_roundtrip(&vec![
+        ReasoningEffort::Low,
+        ReasoningEffort::Medium,
+        ReasoningEffort::High,
+    ]);
+
+    // 2. 全部 8 种 StopReason
+    let all_stop_reasons = vec![
+        StopReason::EndTurn,
+        StopReason::ToolUse,
+        StopReason::MaxTokens,
+        StopReason::StopSequence,
+        StopReason::ContentFilter,
+        StopReason::PauseTurn,
+        StopReason::ContextWindowExceeded,
+        StopReason::Other("vendor_custom_stop".into()),
+    ];
+    assert_json_roundtrip(&all_stop_reasons);
+
+    // 3. TokenUsage（完整 6 字段）与 PartialUsage（流式增量分片样例）
+    let full_usage = TokenUsage {
+        input_tokens: 1500,
+        output_tokens: 420,
+        cache_read_tokens: Some(800),
+        cache_creation_tokens: Some(200),
+        reasoning_tokens: Some(180),
+        total_tokens: Some(1920),
+    };
+    assert_json_roundtrip(&full_usage);
+
+    // Anthropic 流式合规序列：message_start 含归一化输入/缓存与初始 output_tokens，
+    // message_delta 仅含 output_tokens（未重发字段保持 None，绝不落成 Some(0)）。
+    let anthropic_stream = vec![
+        ModelStreamEvent::MessageStart {
+            response_id: Some("msg_01".into()),
+            model: Some("claude-sonnet-4-5".into()),
+            usage: Some(PartialUsage {
+                input_tokens: Some(1500),
+                output_tokens: Some(1),
+                cache_read_tokens: Some(800),
+                cache_creation_tokens: Some(200),
+                reasoning_tokens: None,
+                total_tokens: None,
+            }),
+        },
+        ModelStreamEvent::BlockStart {
+            index: 0,
+            kind: StreamBlockKind::Thinking,
+        },
+        ModelStreamEvent::BlockDelta {
+            index: 0,
+            delta: StreamBlockDelta::Thinking("逐步分析".into()),
+        },
+        ModelStreamEvent::BlockDelta {
+            index: 0,
+            delta: StreamBlockDelta::ThinkingOpaque(ReasoningOpaque {
+                protocol: ProtocolKind::AnthropicMessages,
+                payload: "sig_stream_01".into(),
+                item_id: None,
+            }),
+        },
+        ModelStreamEvent::BlockStop { index: 0 },
+        ModelStreamEvent::BlockStart {
+            index: 1,
+            kind: StreamBlockKind::RedactedThinking {
+                opaque: ReasoningOpaque {
+                    protocol: ProtocolKind::AnthropicMessages,
+                    payload: "redacted_stream_01".into(),
+                    item_id: None,
+                },
+            },
+        },
+        ModelStreamEvent::BlockStop { index: 1 },
+        ModelStreamEvent::BlockStart {
+            index: 2,
+            kind: StreamBlockKind::Text,
+        },
+        ModelStreamEvent::BlockDelta {
+            index: 2,
+            delta: StreamBlockDelta::Text("已完成检查".into()),
+        },
+        ModelStreamEvent::BlockStop { index: 2 },
+        ModelStreamEvent::BlockStart {
+            index: 3,
+            kind: StreamBlockKind::ToolUse {
+                id: "toolu_01".into(),
+                name: "read_file".into(),
+            },
+        },
+        ModelStreamEvent::BlockDelta {
+            index: 3,
+            delta: StreamBlockDelta::ToolInputJson("{\"path\":\"README.md\"}".into()),
+        },
+        ModelStreamEvent::BlockStop { index: 3 },
+        ModelStreamEvent::MessageDelta {
+            stop_reason: Some(StopReason::ToolUse),
+            usage: Some(PartialUsage {
+                output_tokens: Some(42),
+                ..PartialUsage::default()
+            }),
+        },
+        ModelStreamEvent::MessageStop,
+    ];
+    let decoded_anthropic_stream = assert_json_roundtrip(&anthropic_stream);
+    match &decoded_anthropic_stream[13] {
+        ModelStreamEvent::MessageDelta {
+            stop_reason: Some(StopReason::ToolUse),
+            usage: Some(u),
+        } => {
+            assert_eq!(u.input_tokens, None);
+            assert_eq!(u.cache_read_tokens, None);
+            assert_eq!(u.cache_creation_tokens, None);
+            assert_eq!(u.output_tokens, Some(42));
+        }
+        other => panic!("预期仅含 output_tokens 的 MessageDelta，实际：{other:?}"),
+    }
+
+    // OpenAI Chat Completions include_usage 末两块拆分 stop_reason 与 usage
+    let openai_tail_events = vec![
+        ModelStreamEvent::MessageDelta {
+            stop_reason: Some(StopReason::EndTurn),
+            usage: None,
+        },
+        ModelStreamEvent::MessageDelta {
+            stop_reason: None,
+            usage: Some(PartialUsage {
+                input_tokens: Some(120),
+                output_tokens: Some(30),
+                cache_read_tokens: Some(64),
+                cache_creation_tokens: None,
+                reasoning_tokens: Some(12),
+                total_tokens: Some(150),
+            }),
+        },
+        ModelStreamEvent::MessageStop,
+    ];
+    assert_json_roundtrip(&openai_tail_events);
+
+    let response = ModelResponse {
+        id: Some("msg_01".into()),
+        model: Some("claude-sonnet-4-5".into()),
+        content: vec![ContentBlock::Text {
+            text: "已完成检查".into(),
+        }],
+        stop_reason: StopReason::EndTurn,
+        usage: full_usage,
+    };
+    assert_json_roundtrip(&response);
+
+    // 4. 生命周期事件、终态、结果与持久化记录
+    let approval_req = ApprovalRequest {
+        session_id: "sess_1".into(),
+        step_index: 0,
+        tool_use_id: "toolu_01".into(),
+        tool_name: "run_cmd".into(),
+        arguments: json!({ "cmd": "git status" }),
+        reason: "执行外部命令需要确认".into(),
+        risk_level: RiskLevel::Medium,
+    };
+    let tool_output = ToolOutput {
+        content: vec![ToolResultContent::Text("On branch main".into())],
+        is_error: false,
+    };
+    let events = vec![
+        AgentEvent::RunStarted {
+            session_id: "sess_1".into(),
+        },
+        AgentEvent::StepStarted {
+            session_id: "sess_1".into(),
+            step_index: 0,
+        },
+        AgentEvent::ModelStream {
+            session_id: "sess_1".into(),
+            step_index: 0,
+            event: ModelStreamEvent::MessageStop,
+        },
+        AgentEvent::ModelCompleted {
+            session_id: "sess_1".into(),
+            step_index: 0,
+            response: response.clone(),
+        },
+        AgentEvent::ToolCallStarted {
+            session_id: "sess_1".into(),
+            step_index: 0,
+            tool_use_id: "toolu_01".into(),
+            tool_name: "run_cmd".into(),
+            arguments: json!({ "cmd": "git status" }),
+        },
+        AgentEvent::ApprovalRequested {
+            request: approval_req,
+        },
+        AgentEvent::ApprovalResolved {
+            session_id: "sess_1".into(),
+            step_index: 0,
+            tool_use_id: "toolu_01".into(),
+            approved: true,
+            reason: None,
+        },
+        AgentEvent::ApprovalResolved {
+            session_id: "sess_1".into(),
+            step_index: 0,
+            tool_use_id: "toolu_02".into(),
+            approved: false,
+            reason: Some("用户拒绝执行外部命令".into()),
+        },
+        AgentEvent::ToolCallFinished {
+            session_id: "sess_1".into(),
+            step_index: 0,
+            tool_use_id: "toolu_01".into(),
+            tool_name: "run_cmd".into(),
+            output: tool_output.clone(),
+        },
+        AgentEvent::StepFinished {
+            session_id: "sess_1".into(),
+            step_index: 0,
+        },
+        AgentEvent::RunFinished {
+            session_id: "sess_1".into(),
+            outcome: RunOutcome::Completed,
+            usage: full_usage,
+        },
+    ];
+    assert_json_roundtrip(&events);
+
+    let outcomes = vec![
+        RunOutcome::Completed,
+        RunOutcome::Cancelled,
+        RunOutcome::MaxStepsExceeded,
+        RunOutcome::Failed {
+            error: "upstream 503".into(),
+        },
+    ];
+    assert_json_roundtrip(&outcomes);
+
+    let run_result = RunResult {
+        session_id: "sess_1".into(),
+        outcome: RunOutcome::Completed,
+        messages: vec![Message {
+            role: Role::Assistant,
+            content: vec![ContentBlock::Text { text: "ok".into() }],
+        }],
+        steps_completed: 2,
+        usage: full_usage,
+    };
+    assert_json_roundtrip(&run_result);
+
+    let session = SessionRecord {
+        id: "sess_1".into(),
+        title: "重构内核".into(),
+        model: Some("claude-sonnet-4-5".into()),
+        created_at_ms: 1_700_000_000_000,
+        updated_at_ms: 1_700_000_005_000,
+    };
+    assert_json_roundtrip(&session);
+
+    let stored = StoredMessage {
+        id: "m_1".into(),
+        session_id: "sess_1".into(),
+        seq: 1,
+        message: Message {
+            role: Role::User,
+            content: vec![ContentBlock::Text {
+                text: "hello".into(),
+            }],
+        },
+        created_at_ms: 1_700_000_000_100,
+    };
+    assert_json_roundtrip(&stored);
+
+    let trace = TraceEntry {
+        id: "tr_1".into(),
+        session_id: "sess_1".into(),
+        step_index: 0,
+        model: Some("claude-sonnet-4-5".into()),
+        duration_ms: 350,
+        stop_reason: Some(StopReason::ToolUse),
+        usage: full_usage,
+        tool_calls: vec![TraceToolRecord {
+            tool_use_id: "toolu_01".into(),
+            tool_name: "run_cmd".into(),
+            arguments: json!({ "cmd": "git status" }),
+            output: tool_output,
+            duration_ms: 45,
+        }],
+        created_at_ms: 1_700_000_000_500,
+    };
+    assert_json_roundtrip(&trace);
+
+    assert_json_roundtrip(&vec![
+        ApprovalDecision::Approve,
+        ApprovalDecision::Deny {
+            reason: "用户拒绝".into(),
+        },
+    ]);
+    assert_json_roundtrip(&vec![
+        ToolHookDecision::Allow,
+        ToolHookDecision::RequireApproval {
+            reason: "越界路径".into(),
+            risk_level: RiskLevel::High,
+        },
+        ToolHookDecision::Deny {
+            reason: "黑名单命令".into(),
+        },
+    ]);
+    assert!(RiskLevel::Low < RiskLevel::Medium && RiskLevel::Medium < RiskLevel::High);
+}
+
+#[test]
+fn secret_string_redacts_debug_and_display_and_exposes_explicitly() {
+    let raw = "sk-ant-api03-very-sensitive-token-987654";
+    let secret = SecretString::new(raw);
+    let debug_text = format!("{secret:?}");
+    let display_text = format!("{secret}");
+    assert_eq!(debug_text, "[REDACTED]");
+    assert_eq!(display_text, "[REDACTED]");
+    assert!(!debug_text.contains("sk-ant"));
+    assert!(!display_text.contains("987654"));
+    assert_eq!(secret.expose(), raw);
+
+    let from_ref = SecretString::from(raw);
+    assert_eq!(from_ref, secret);
+    let from_json: SecretString = serde_json::from_str(&format!("\"{raw}\"")).unwrap();
+    assert_eq!(format!("{from_json:?}"), "[REDACTED]");
+    assert_eq!(from_json.expose(), raw);
+
+    let cloned = secret.clone();
+    assert_eq!(cloned.expose(), raw);
+    drop(cloned);
+    drop(secret);
+}
+
+#[test]
+fn cancel_token_wakes_multiple_waiters_and_resolves_immediately_after_cancel() {
+    let source = CancelSource::new();
+    let token = source.token();
+    assert!(!source.is_cancelled());
+    assert!(!token.is_cancelled());
+
+    let w1 = CountingWake::new();
+    let w2 = CountingWake::new();
+    let w3 = CountingWake::new();
+    let mut f1 = token.cancelled();
+    let mut f2 = token.cancelled();
+    let mut f3 = token.cancelled();
+
+    for (fut, wake) in [(&mut f1, &w1), (&mut f2, &w2), (&mut f3, &w3)] {
+        let waker = Waker::from(Arc::clone(wake));
+        let mut cx = TaskContext::from_waker(&waker);
+        assert_eq!(Pin::new(fut).poll(&mut cx), Poll::Pending);
+        assert_eq!(wake.count(), 0);
+    }
+    assert_eq!(token.waiter_slots(), 3);
+
+    source.cancel();
+    assert!(source.is_cancelled());
+    assert!(token.is_cancelled());
+    assert_eq!(w1.count(), 1);
+    assert_eq!(w2.count(), 1);
+    assert_eq!(w3.count(), 1);
+    assert_eq!(token.waiter_slots(), 0);
+
+    // 重复 cancel 保持幂等，不重复唤醒
+    source.cancel();
+    assert_eq!(w1.count(), 1);
+    assert_eq!(w2.count(), 1);
+    assert_eq!(w3.count(), 1);
+
+    for (fut, wake) in [(&mut f1, &w1), (&mut f2, &w2), (&mut f3, &w3)] {
+        let waker = Waker::from(Arc::clone(wake));
+        let mut cx = TaskContext::from_waker(&waker);
+        assert_eq!(Pin::new(fut).poll(&mut cx), Poll::Ready(()));
+    }
+
+    // 取消后新建的等待 future 立即就绪且不分配等待槽位
+    let late_wake = CountingWake::new();
+    let late_waker = Waker::from(Arc::clone(&late_wake));
+    let mut late_cx = TaskContext::from_waker(&late_waker);
+    let mut late_fut = token.cancelled();
+    assert_eq!(Pin::new(&mut late_fut).poll(&mut late_cx), Poll::Ready(()));
+    assert_eq!(token.waiter_slots(), 0);
+}
+
+#[test]
+fn cancel_token_drop_reclaims_waiter_slot_without_linear_growth() {
+    let source = CancelSource::new();
+    let token = source.token();
+    let wake = CountingWake::new();
+    let waker = Waker::from(Arc::clone(&wake));
+    let mut cx = TaskContext::from_waker(&waker);
+
+    for _ in 0..10_000 {
+        let mut fut = token.cancelled();
+        assert_eq!(Pin::new(&mut fut).poll(&mut cx), Poll::Pending);
+        drop(fut);
+    }
+    assert!(!token.is_cancelled());
+    assert!(
+        token.waiter_slots() <= 1,
+        "高频创建并 drop CancelFuture 发生槽位泄漏，当前槽位数：{}",
+        token.waiter_slots()
+    );
+
+    // 同一 future 使用新 Waker 再次 poll 时覆盖原槽位而不新增槽位
+    let old_wake = CountingWake::new();
+    let new_wake = CountingWake::new();
+    let old_waker = Waker::from(Arc::clone(&old_wake));
+    let new_waker = Waker::from(Arc::clone(&new_wake));
+    let mut old_cx = TaskContext::from_waker(&old_waker);
+    let mut new_cx = TaskContext::from_waker(&new_waker);
+
+    let mut fut = token.cancelled();
+    assert_eq!(Pin::new(&mut fut).poll(&mut old_cx), Poll::Pending);
+    assert_eq!(Pin::new(&mut fut).poll(&mut new_cx), Poll::Pending);
+    assert!(token.waiter_slots() <= 1);
+
+    source.cancel();
+    assert_eq!(old_wake.count(), 0);
+    assert_eq!(new_wake.count(), 1);
+
+    // 并发挂起两个 future 后仅 drop 其中一个，再触发 cancel 时被丢弃的 Waker 不得被唤醒
+    let source2 = CancelSource::new();
+    let token2 = source2.token();
+    let dropped_wake = CountingWake::new();
+    let active_wake = CountingWake::new();
+    let dropped_waker = Waker::from(Arc::clone(&dropped_wake));
+    let active_waker = Waker::from(Arc::clone(&active_wake));
+    let mut dropped_cx = TaskContext::from_waker(&dropped_waker);
+    let mut active_cx = TaskContext::from_waker(&active_waker);
+
+    let mut dropped_fut = token2.cancelled();
+    let mut active_fut = token2.cancelled();
+    assert_eq!(
+        Pin::new(&mut dropped_fut).poll(&mut dropped_cx),
+        Poll::Pending
+    );
+    assert_eq!(
+        Pin::new(&mut active_fut).poll(&mut active_cx),
+        Poll::Pending
+    );
+    drop(dropped_fut);
+
+    source2.cancel();
+    assert_eq!(dropped_wake.count(), 0);
+    assert_eq!(active_wake.count(), 1);
+    assert_eq!(
+        Pin::new(&mut active_fut).poll(&mut active_cx),
+        Poll::Ready(())
+    );
+}
+
+#[test]
+fn cancel_token_wakes_outside_lock_to_prevent_reentrant_deadlock() {
+    struct ReentrantWake {
+        token: CancelToken,
+        observed_slots: AtomicUsize,
+    }
+    impl Wake for ReentrantWake {
+        fn wake(self: Arc<Self>) {
+            // 如果 cancel() 持锁调用 waker.wake()，此处获取 waiters 锁会立即死锁。
+            self.observed_slots
+                .store(self.token.waiter_slots(), Ordering::SeqCst);
+        }
+    }
+
+    let source = CancelSource::new();
+    let token = source.token();
+    let reentrant = Arc::new(ReentrantWake {
+        token: token.clone(),
+        observed_slots: AtomicUsize::new(usize::MAX),
+    });
+    let waker = Waker::from(Arc::clone(&reentrant));
+    let mut cx = TaskContext::from_waker(&waker);
+    let mut fut = token.cancelled();
+    assert_eq!(Pin::new(&mut fut).poll(&mut cx), Poll::Pending);
+
+    source.cancel();
+    assert_eq!(reentrant.observed_slots.load(Ordering::SeqCst), 0);
+}
+
+#[test]
+fn cancel_token_concurrent_poll_and_cancel_never_loses_wakeup_or_deadlocks() {
+    const ROUNDS: usize = 200;
+    const WAITERS: usize = 4;
+
+    for _ in 0..ROUNDS {
+        let source = CancelSource::new();
+        let barrier = Arc::new(Barrier::new(WAITERS + 1));
+
+        thread::scope(|scope| {
+            for _ in 0..WAITERS {
+                let token = source.token();
+                let b = Arc::clone(&barrier);
+                scope.spawn(move || {
+                    b.wait();
+                    block_on_with_timeout(token.cancelled(), Duration::from_secs(2));
+                    assert!(token.is_cancelled());
+                });
+            }
+            let b = Arc::clone(&barrier);
+            scope.spawn(move || {
+                b.wait();
+                source.cancel();
+            });
+        });
+    }
+}
+
+// --- SPI 对象安全与默认契约测试桩 ---
+
+struct StubStream {
+    items: Vec<Result<ModelStreamEvent, CoreError>>,
+}
+
+impl Stream for StubStream {
+    type Item = Result<ModelStreamEvent, CoreError>;
+
+    fn poll_next(mut self: Pin<&mut Self>, _cx: &mut TaskContext<'_>) -> Poll<Option<Self::Item>> {
+        if self.items.is_empty() {
+            Poll::Ready(None)
+        } else {
+            Poll::Ready(Some(self.items.remove(0)))
+        }
+    }
+}
+
+struct MockProvider;
+
+impl ModelProvider for MockProvider {
+    fn id(&self) -> &str {
+        "mock-provider"
+    }
+
+    fn protocol(&self) -> ProtocolKind {
+        ProtocolKind::AnthropicMessages
+    }
+
+    fn stream(
+        &self,
+        _request: ModelRequest,
+        cancel: CancelToken,
+    ) -> BoxFuture<'_, Result<ModelStream, CoreError>> {
+        Box::pin(async move {
+            if cancel.is_cancelled() {
+                return Err(CoreError::Cancelled);
+            }
+            let stream: ModelStream = Box::pin(StubStream {
+                items: vec![Ok(ModelStreamEvent::MessageStop)],
+            });
+            Ok(stream)
+        })
+    }
+}
+
+struct MockTool;
+
+impl Tool for MockTool {
+    fn definition(&self) -> ToolDefinition {
+        ToolDefinition {
+            name: "echo".into(),
+            description: "回显参数".into(),
+            input_schema: json!({ "type": "object" }),
+            strict: None,
+        }
+    }
+
+    fn execute(
+        &self,
+        call: ToolCallContext,
+        cancel: CancelToken,
+    ) -> BoxFuture<'_, Result<ToolOutput, CoreError>> {
+        Box::pin(async move {
+            if cancel.is_cancelled() {
+                return Err(CoreError::Cancelled);
+            }
+            Ok(ToolOutput {
+                content: vec![ToolResultContent::Text(call.arguments.to_string())],
+                is_error: false,
+            })
+        })
+    }
+}
+
+#[derive(Default)]
+struct MemoryStorage {
+    sessions: Mutex<HashMap<String, SessionRecord>>,
+    messages: Mutex<HashMap<String, Vec<StoredMessage>>>,
+    traces: Mutex<HashMap<String, Vec<TraceEntry>>>,
+}
+
+impl Storage for MemoryStorage {
+    fn create_session(&self, session: SessionRecord) -> BoxFuture<'_, Result<(), CoreError>> {
+        Box::pin(async move {
+            self.sessions
+                .lock()
+                .expect("test lock")
+                .insert(session.id.clone(), session);
+            Ok(())
+        })
+    }
+
+    fn get_session<'a>(
+        &'a self,
+        session_id: &'a str,
+    ) -> BoxFuture<'a, Result<Option<SessionRecord>, CoreError>> {
+        Box::pin(async move {
+            Ok(self
+                .sessions
+                .lock()
+                .expect("test lock")
+                .get(session_id)
+                .cloned())
+        })
+    }
+
+    fn list_sessions(&self) -> BoxFuture<'_, Result<Vec<SessionRecord>, CoreError>> {
+        Box::pin(async move {
+            Ok(self
+                .sessions
+                .lock()
+                .expect("test lock")
+                .values()
+                .cloned()
+                .collect())
+        })
+    }
+
+    fn append_messages<'a>(
+        &'a self,
+        session_id: &'a str,
+        messages: &'a [StoredMessage],
+    ) -> BoxFuture<'a, Result<(), CoreError>> {
+        Box::pin(async move {
+            self.messages
+                .lock()
+                .expect("test lock")
+                .entry(session_id.to_owned())
+                .or_default()
+                .extend_from_slice(messages);
+            Ok(())
+        })
+    }
+
+    fn load_messages<'a>(
+        &'a self,
+        session_id: &'a str,
+    ) -> BoxFuture<'a, Result<Vec<StoredMessage>, CoreError>> {
+        Box::pin(async move {
+            Ok(self
+                .messages
+                .lock()
+                .expect("test lock")
+                .get(session_id)
+                .cloned()
+                .unwrap_or_default())
+        })
+    }
+
+    fn append_traces<'a>(
+        &'a self,
+        session_id: &'a str,
+        entries: &'a [TraceEntry],
+    ) -> BoxFuture<'a, Result<(), CoreError>> {
+        Box::pin(async move {
+            self.traces
+                .lock()
+                .expect("test lock")
+                .entry(session_id.to_owned())
+                .or_default()
+                .extend_from_slice(entries);
+            Ok(())
+        })
+    }
+
+    fn load_traces<'a>(
+        &'a self,
+        session_id: &'a str,
+    ) -> BoxFuture<'a, Result<Vec<TraceEntry>, CoreError>> {
+        Box::pin(async move {
+            Ok(self
+                .traces
+                .lock()
+                .expect("test lock")
+                .get(session_id)
+                .cloned()
+                .unwrap_or_default())
+        })
+    }
+}
+
+struct PassThroughContext;
+
+impl ContextPlugin for PassThroughContext {
+    fn prepare(&self, input: ContextInput) -> BoxFuture<'_, Result<PreparedContext, CoreError>> {
+        Box::pin(async move {
+            Ok(PreparedContext {
+                system: input.system,
+                messages: input.history,
+            })
+        })
+    }
+}
+
+/// 不覆盖任何方法，用于验证 `Hook` 四个默认 no-op 实现。
+struct NoopHook;
+
+impl Hook for NoopHook {}
+
+struct AutoApprove;
+
+impl ApprovalHandler for AutoApprove {
+    fn request_approval(
+        &self,
+        _req: ApprovalRequest,
+        cancel: CancelToken,
+    ) -> BoxFuture<'_, Result<ApprovalDecision, CoreError>> {
+        Box::pin(async move {
+            if cancel.is_cancelled() {
+                Err(CoreError::Cancelled)
+            } else {
+                Ok(ApprovalDecision::Approve)
+            }
+        })
+    }
+}
+
+#[derive(Default)]
+struct MemoryCredentialStore {
+    secrets: Mutex<HashMap<String, SecretString>>,
+    fail_key: Option<String>,
+}
+
+impl CredentialStore for MemoryCredentialStore {
+    fn get_secret<'a>(
+        &'a self,
+        key: &'a str,
+    ) -> BoxFuture<'a, Result<Option<SecretString>, CoreError>> {
+        Box::pin(async move {
+            if self.fail_key.as_deref() == Some(key) {
+                return Err(CoreError::Credential {
+                    message: "keychain locked".into(),
+                });
+            }
+            Ok(self.secrets.lock().expect("test lock").get(key).cloned())
+        })
+    }
+
+    fn set_secret<'a>(
+        &'a self,
+        key: &'a str,
+        secret: SecretString,
+    ) -> BoxFuture<'a, Result<(), CoreError>> {
+        Box::pin(async move {
+            self.secrets
+                .lock()
+                .expect("test lock")
+                .insert(key.to_owned(), secret);
+            Ok(())
+        })
+    }
+
+    fn delete_secret<'a>(&'a self, key: &'a str) -> BoxFuture<'a, Result<(), CoreError>> {
+        Box::pin(async move {
+            self.secrets.lock().expect("test lock").remove(key);
+            Ok(())
+        })
+    }
+}
+
+/// 模拟未来运行时宿主组合全部 `Arc<dyn Trait>`，手写 `Debug` 而不强迫插件实现 `Debug`。
+struct PluginBundle {
+    provider: Arc<dyn ModelProvider>,
+    tools: Vec<Arc<dyn Tool>>,
+    storage: Arc<dyn Storage>,
+    context: Arc<dyn ContextPlugin>,
+    hooks: Vec<Arc<dyn Hook>>,
+    approval: Option<Arc<dyn ApprovalHandler>>,
+    credentials: Arc<dyn CredentialStore>,
+}
+
+impl fmt::Debug for PluginBundle {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("PluginBundle")
+            .field("provider_id", &self.provider.id())
+            .field("tool_count", &self.tools.len())
+            .field("hook_count", &self.hooks.len())
+            .field("has_approval", &self.approval.is_some())
+            .finish()
+    }
+}
+
+fn assert_error_traits<E: std::error::Error + Send + Sync + 'static>() {}
+
+#[test]
+fn spi_traits_are_dyn_compatible_and_contracts_hold() {
+    assert_error_traits::<CoreError>();
+
+    let bundle = PluginBundle {
+        provider: Arc::new(MockProvider),
+        tools: vec![Arc::new(MockTool)],
+        storage: Arc::new(MemoryStorage::default()),
+        context: Arc::new(PassThroughContext),
+        hooks: vec![Arc::new(NoopHook)],
+        approval: Some(Arc::new(AutoApprove)),
+        credentials: Arc::new(MemoryCredentialStore {
+            secrets: Mutex::new(HashMap::new()),
+            fail_key: Some("broken_key".into()),
+        }),
+    };
+    assert!(format!("{bundle:?}").contains("mock-provider"));
+    assert_eq!(bundle.provider.id(), "mock-provider");
+    assert_eq!(bundle.provider.protocol(), ProtocolKind::AnthropicMessages);
+
+    let source = CancelSource::new();
+    let token = source.token();
+
+    // Context + Hook 默认 no-op + ModelProvider + Tool + Storage + ApprovalHandler 动态分发
+    let mut request = ModelRequest {
+        model: "claude-sonnet-4-5".into(),
+        system: Some("sys".into()),
+        messages: vec![Message {
+            role: Role::User,
+            content: vec![ContentBlock::Text {
+                text: "ping".into(),
+            }],
+        }],
+        tools: vec![bundle.tools[0].definition()],
+        max_tokens: None,
+        temperature: None,
+        stop_sequences: vec![],
+        reasoning: None,
+    };
+
+    let prepared = block_on_with_timeout(
+        bundle.context.prepare(ContextInput {
+            session_id: "s1".into(),
+            system: request.system.clone(),
+            history: request.messages.clone(),
+            tools: request.tools.clone(),
+            max_context_tokens: Some(8192),
+        }),
+        Duration::from_secs(1),
+    )
+    .unwrap();
+    assert_eq!(prepared.messages.len(), 1);
+
+    block_on_with_timeout(
+        bundle.hooks[0].before_model(0, &mut request),
+        Duration::from_secs(1),
+    )
+    .unwrap();
+
+    let mut stream = block_on_with_timeout(
+        bundle.provider.stream(request, token.clone()),
+        Duration::from_secs(1),
+    )
+    .unwrap();
+    let wake = CountingWake::new();
+    let waker = Waker::from(wake);
+    let mut cx = TaskContext::from_waker(&waker);
+    assert_eq!(
+        stream.as_mut().poll_next(&mut cx),
+        Poll::Ready(Some(Ok(ModelStreamEvent::MessageStop)))
+    );
+
+    let call = ToolCallContext {
+        session_id: "s1".into(),
+        step_index: 0,
+        tool_use_id: "tu_1".into(),
+        tool_name: "echo".into(),
+        arguments: json!({ "k": "v" }),
+    };
+    let hook_decision =
+        block_on_with_timeout(bundle.hooks[0].before_tool(&call), Duration::from_secs(1)).unwrap();
+    assert_eq!(hook_decision, ToolHookDecision::Allow);
+
+    let approval = block_on_with_timeout(
+        bundle.approval.as_ref().unwrap().request_approval(
+            ApprovalRequest {
+                session_id: "s1".into(),
+                step_index: 0,
+                tool_use_id: "tu_1".into(),
+                tool_name: "echo".into(),
+                arguments: call.arguments.clone(),
+                reason: "confirm".into(),
+                risk_level: RiskLevel::Low,
+            },
+            token.clone(),
+        ),
+        Duration::from_secs(1),
+    )
+    .unwrap();
+    assert_eq!(approval, ApprovalDecision::Approve);
+
+    let mut output = block_on_with_timeout(
+        bundle.tools[0].execute(call.clone(), token),
+        Duration::from_secs(1),
+    )
+    .unwrap();
+    assert!(!output.is_error);
+    block_on_with_timeout(
+        bundle.hooks[0].after_tool(&call, &mut output),
+        Duration::from_secs(1),
+    )
+    .unwrap();
+    block_on_with_timeout(
+        bundle.hooks[0].on_event(&AgentEvent::RunStarted {
+            session_id: "s1".into(),
+        }),
+        Duration::from_secs(1),
+    );
+
+    // Storage 契约
+    let rec = SessionRecord {
+        id: "s1".into(),
+        title: "t".into(),
+        model: None,
+        created_at_ms: 1,
+        updated_at_ms: 2,
+    };
+    block_on_with_timeout(
+        bundle.storage.create_session(rec.clone()),
+        Duration::from_secs(1),
+    )
+    .unwrap();
+    assert_eq!(
+        block_on_with_timeout(bundle.storage.get_session("s1"), Duration::from_secs(1)).unwrap(),
+        Some(rec)
+    );
+    assert_eq!(
+        block_on_with_timeout(bundle.storage.list_sessions(), Duration::from_secs(1))
+            .unwrap()
+            .len(),
+        1
+    );
+    let stored = StoredMessage {
+        id: "m1".into(),
+        session_id: "s1".into(),
+        seq: 0,
+        message: Message {
+            role: Role::User,
+            content: vec![ContentBlock::Text { text: "hi".into() }],
+        },
+        created_at_ms: 3,
+    };
+    block_on_with_timeout(
+        bundle.storage.append_messages("s1", &[stored]),
+        Duration::from_secs(1),
+    )
+    .unwrap();
+    assert_eq!(
+        block_on_with_timeout(bundle.storage.load_messages("s1"), Duration::from_secs(1))
+            .unwrap()
+            .len(),
+        1
+    );
+    let trace = TraceEntry {
+        id: "tr1".into(),
+        session_id: "s1".into(),
+        step_index: 0,
+        model: None,
+        duration_ms: 10,
+        stop_reason: Some(StopReason::EndTurn),
+        usage: TokenUsage::default(),
+        tool_calls: vec![],
+        created_at_ms: 4,
+    };
+    block_on_with_timeout(
+        bundle.storage.append_traces("s1", &[trace]),
+        Duration::from_secs(1),
+    )
+    .unwrap();
+    assert_eq!(
+        block_on_with_timeout(bundle.storage.load_traces("s1"), Duration::from_secs(1))
+            .unwrap()
+            .len(),
+        1
+    );
+
+    // CredentialStore 契约：缺密钥 Ok(None)，写入可读，删除后 Ok(None)，后端异常 Err(Credential)
+    assert_eq!(
+        block_on_with_timeout(
+            bundle.credentials.get_secret("missing_api_key"),
+            Duration::from_secs(1)
+        )
+        .unwrap(),
+        None
+    );
+    block_on_with_timeout(
+        bundle
+            .credentials
+            .set_secret("anthropic", SecretString::new("sk-test")),
+        Duration::from_secs(1),
+    )
+    .unwrap();
+    let fetched = block_on_with_timeout(
+        bundle.credentials.get_secret("anthropic"),
+        Duration::from_secs(1),
+    )
+    .unwrap()
+    .unwrap();
+    assert_eq!(fetched.expose(), "sk-test");
+    block_on_with_timeout(
+        bundle.credentials.delete_secret("anthropic"),
+        Duration::from_secs(1),
+    )
+    .unwrap();
+    assert_eq!(
+        block_on_with_timeout(
+            bundle.credentials.get_secret("anthropic"),
+            Duration::from_secs(1)
+        )
+        .unwrap(),
+        None
+    );
+    let cred_err = block_on_with_timeout(
+        bundle.credentials.get_secret("broken_key"),
+        Duration::from_secs(1),
+    )
+    .unwrap_err();
+    assert!(matches!(cred_err, CoreError::Credential { .. }));
+
+    // CoreError 全部 10 种变体（含 Provider 带/不带状态码与错误码两条分支）的 Display 精确覆盖
+    let expected_displays: [(CoreError, &str); 11] = [
+        (
+            CoreError::Provider {
+                code: Some("rate_limit_error".into()),
+                message: "too many requests".into(),
+                retryable: true,
+                status_code: Some(429),
+            },
+            "模型提供方错误 (HTTP 429) [rate_limit_error]: too many requests",
+        ),
+        (
+            CoreError::Provider {
+                code: None,
+                message: "stream truncated".into(),
+                retryable: true,
+                status_code: None,
+            },
+            "模型提供方错误: stream truncated",
+        ),
+        (
+            CoreError::Tool {
+                tool_name: "read_file".into(),
+                message: "io error".into(),
+            },
+            "工具 `read_file` 执行失败: io error",
+        ),
+        (
+            CoreError::Storage {
+                message: "sqlite busy".into(),
+            },
+            "存储操作失败: sqlite busy",
+        ),
+        (
+            CoreError::Context {
+                message: "budget exceeded".into(),
+            },
+            "上下文准备失败: budget exceeded",
+        ),
+        (
+            CoreError::Credential {
+                message: "keychain denied".into(),
+            },
+            "凭据访问失败: keychain denied",
+        ),
+        (
+            CoreError::InvalidInput {
+                message: "empty model".into(),
+            },
+            "输入参数无效: empty model",
+        ),
+        (
+            CoreError::PolicyDenied {
+                reason: "rm -rf".into(),
+            },
+            "策略拒绝执行: rm -rf",
+        ),
+        (CoreError::Cancelled, "操作已取消"),
+        (
+            CoreError::MaxStepsExceeded { max_steps: 8 },
+            "超出最大执行步数 (8)",
+        ),
+        (
+            CoreError::Internal {
+                message: "invariant".into(),
+            },
+            "内核内部错误: invariant",
+        ),
+    ];
+    for (err, expected) in &expected_displays {
+        assert_eq!(err.to_string(), *expected);
+    }
+}

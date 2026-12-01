@@ -1,8 +1,10 @@
-//! 微内核分层的结构测试：agent-core 不得直接或间接依赖桌面壳与 UI 层。
+//! 微内核分层的结构测试：agent-core 不得直接或间接依赖桌面壳、异步运行时、HTTP/TLS、数据库或钥匙串库。
 //!
-//! `manifest.rs` 只看本 crate 的 Cargo.toml，挡不住“经由另一个 crate 间接引入 tauri”
-//! 和“源码里写了 `use tauri::...`”这两种情况，这里补上。每条检查都先用故意违规的样例
+//! `manifest.rs` 只看本 crate 的 Cargo.toml，挡不住“经由另一个 crate 间接引入禁用依赖”
+//! 和“源码里写了 `use ...`”这两种情况，这里补上。每条检查都先用故意违规的样例
 //! 证明它拦得住，再对真实代码断言干净，免得检查本身写错时永远是绿的。
+
+mod common;
 
 use std::collections::{BTreeSet, HashMap};
 use std::path::{Path, PathBuf};
@@ -12,13 +14,8 @@ use toml::Table;
 // 取自本 crate 的 Cargo.toml，改名后检查自动跟上，不会因为常量过期而查不到任何东西。
 const CORE: &str = env!("CARGO_PKG_NAME");
 
-/// 微内核不得出现在依赖闭包里的 crate：桌面壳本身、Tauri 全家与它的窗口/WebView 层。
-fn is_forbidden_crate(name: &str) -> bool {
-    name == "zach-agent" || name.starts_with("tauri") || name == "wry" || name == "tao"
-}
-
-const FIX_HINT: &str = "微内核不得依赖桌面壳：agent-core 只定义 Trait 与事件，\
-     需要 Tauri 能力时在 agent-core 里声明 Trait，由 src-tauri 实现并注入";
+const FIX_HINT: &str = "微内核不得依赖桌面壳、异步运行时、HTTP/TLS、数据库或钥匙串库：\
+     agent-core 只定义 IR、Trait 与事件，具体能力由外部插件 crate 或 src-tauri 实现并注入";
 
 fn workspace_root() -> PathBuf {
     Path::new(env!("CARGO_MANIFEST_DIR")).join("../..")
@@ -63,8 +60,8 @@ fn forbidden_in_closure(lock: &Table, root: &str) -> Vec<String> {
         if !seen.insert(name) {
             continue;
         }
-        if name != root && is_forbidden_crate(name) {
-            // 只报每条链上第一个被禁止的 crate，tauri 自己的几十个子依赖对修复没有帮助。
+        if name != root && common::is_forbidden_crate(name) {
+            // 只报每条链上第一个被禁止的 crate，子依赖对修复没有帮助。
             offending.push(chain);
             continue;
         }
@@ -78,24 +75,109 @@ fn forbidden_in_closure(lock: &Table, root: &str) -> Vec<String> {
 
 /// 在一段 Rust 源码里找出引用禁止 crate 的行，返回 (行号, 行内容)。
 ///
-/// 只认代码里的路径写法（`tauri::`、`tauri_runtime::`、`use tauri`、`extern crate tauri`）。
-/// 先去掉注释和字符串内容，文档或日志文案里提到 tauri 不算违规。
+/// 只认代码里的路径写法（`tokio::`、`async_std::`、`use tokio`、`extern crate h2`
+/// 以及单行/多行顶层分组导入 `use { ... }`）。先去掉注释和字符串内容，文档或日志文案不计入。
 fn forbidden_uses(source: &str) -> Vec<(usize, String)> {
-    source
-        .lines()
-        .enumerate()
-        .filter(|(_, line)| references_forbidden_root(&code_only(line)))
-        .map(|(index, line)| (index + 1, line.trim().to_owned()))
-        .collect()
+    let mut state = UseScanState::default();
+    let mut hits = Vec::new();
+    for (index, line) in source.lines().enumerate() {
+        let code = code_only(line);
+        if state.scan_line(&code) {
+            hits.push((index + 1, line.trim().to_owned()));
+        }
+    }
+    hits
+}
+
+#[derive(Default)]
+struct UseScanState {
+    /// 处于 `use ...;` 语句中（可跨行）。
+    in_use: bool,
+    /// 当前正等待紧接在 `use`（或 `use ::`）之后的顶层 `{`。
+    expect_top_level_brace: bool,
+    /// `use` 语句内每层 `{` 的归属：`true` 表示顶层 crate 列表（如 `use { a, b }`），
+    /// `false` 表示某模块下的子项列表（如 `use foo::{ a, b }`）。
+    use_braces: Vec<bool>,
+}
+
+impl UseScanState {
+    fn in_top_level_use_group(&self) -> bool {
+        self.use_braces.last().copied().unwrap_or(false)
+    }
+
+    fn scan_line(&mut self, code: &str) -> bool {
+        let chars: Vec<char> = code.chars().collect();
+        let mut i = 0;
+        let mut matched = false;
+        while i < chars.len() {
+            let c = chars[i];
+            if is_ident(c) {
+                let start = i;
+                while i < chars.len() && is_ident(chars[i]) {
+                    i += 1;
+                }
+                let ident: String = chars[start..i].iter().collect();
+                if ident == "use" {
+                    let before: String = chars[..start].iter().collect();
+                    let before_trimmed = before.trim_end();
+                    // 排除 `foo::use` 或 `x.use` 这类成员位置，仅识别语句级 `use` 关键字。
+                    if !before_trimmed.ends_with("::") && !before_trimmed.ends_with('.') {
+                        self.in_use = true;
+                        self.expect_top_level_brace = true;
+                    }
+                    continue;
+                }
+                if common::is_forbidden_source_root(&ident)
+                    && is_path_root(&chars, start, i, self.in_top_level_use_group())
+                {
+                    matched = true;
+                }
+                if self.in_use {
+                    self.expect_top_level_brace = false;
+                }
+                continue;
+            }
+            if self.in_use {
+                match c {
+                    '{' => {
+                        self.use_braces.push(self.expect_top_level_brace);
+                        self.expect_top_level_brace = false;
+                    }
+                    '}' => {
+                        self.use_braces.pop();
+                        self.expect_top_level_brace = false;
+                    }
+                    ';' if self.use_braces.is_empty() => {
+                        self.in_use = false;
+                        self.expect_top_level_brace = false;
+                    }
+                    ':' if chars.get(i + 1) == Some(&':') => {
+                        // `use ::{ ... }` 仍是顶层 crate 列表，跳过双冒号不清空标记。
+                        i += 2;
+                        continue;
+                    }
+                    ch if !ch.is_whitespace() => {
+                        self.expect_top_level_brace = false;
+                    }
+                    _ => {}
+                }
+            }
+            i += 1;
+        }
+        matched
+    }
 }
 
 fn is_ident(c: char) -> bool {
     c.is_alphanumeric() || c == '_'
 }
 
-/// crate 名在代码里用下划线形式；tauri 生态的子 crate（tauri-runtime 等）写作 `tauri_xxx`。
-fn is_forbidden_root(ident: &str) -> bool {
-    matches!(ident, "tauri" | "wry" | "tao" | "zach_agent_lib") || ident.starts_with("tauri_")
+/// 按完整标识符词边界判定 `s` 是否以关键字 `kw` 结尾，避免把 `tool_use` 当成 `use`。
+fn ends_with_keyword(s: &str, kw: &str) -> bool {
+    let Some(rest) = s.strip_suffix(kw) else {
+        return false;
+    };
+    rest.chars().next_back().is_none_or(|c| !is_ident(c))
 }
 
 /// 去掉行尾 `//` 注释，并把字符串字面量的内容替换为空格。
@@ -148,28 +230,8 @@ fn code_only(line: &str) -> String {
     out
 }
 
-fn references_forbidden_root(code: &str) -> bool {
-    let chars: Vec<char> = code.chars().collect();
-    let mut i = 0;
-    while i < chars.len() {
-        if !is_ident(chars[i]) {
-            i += 1;
-            continue;
-        }
-        let start = i;
-        while i < chars.len() && is_ident(chars[i]) {
-            i += 1;
-        }
-        let ident: String = chars[start..i].iter().collect();
-        if is_forbidden_root(&ident) && is_path_root(code, &chars, start, i) {
-            return true;
-        }
-    }
-    false
-}
-
 /// `chars[start..end]` 处的标识符是否作为 crate 路径根被引用。
-fn is_path_root(code: &str, chars: &[char], start: usize, end: usize) -> bool {
+fn is_path_root(chars: &[char], start: usize, end: usize, in_top_level_use_group: bool) -> bool {
     let before: String = chars[..start].iter().collect();
     let before = before.trim_end();
     // `foo::tauri::x` 里的 tauri 是 foo 的子模块，不是 crate；`::tauri::x` 才是。
@@ -182,11 +244,12 @@ fn is_path_root(code: &str, chars: &[char], start: usize, end: usize) -> bool {
     if after.trim_start().starts_with("::") {
         return true;
     }
-    // `use tauri;`、`use tauri as t;`、`extern crate tauri;`、`use {std::io, tao};` 这类不带 `::` 的写法。
+    // `use tauri;`、`use tauri as t;`、`extern crate tauri;` 以及单行/多行顶层分组 `use { std::io, tao };`。
     let prefix = before.trim_end_matches("::").trim_end();
-    prefix.ends_with("use")
-        || prefix.ends_with("crate")
-        || (code.contains("use") && (prefix.ends_with('{') || prefix.ends_with(',')))
+    if ends_with_keyword(prefix, "use") || ends_with_keyword(prefix, "crate") {
+        return true;
+    }
+    in_top_level_use_group && (prefix.is_empty() || prefix.ends_with('{') || prefix.ends_with(','))
 }
 
 fn rust_files(dir: &Path) -> Vec<PathBuf> {
@@ -326,6 +389,211 @@ fn closure_check_rejects_missing_root() {
     // crate 改名而常量没跟上时，闭包为空会让检查假阴性通过，必须直接失败。
     let lock: Table = "[[package]]\nname = \"renamed-core\"\n".parse().unwrap();
     forbidden_in_closure(&lock, CORE);
+}
+
+#[test]
+fn closure_check_catches_runtime_http_db_and_keyring() {
+    let lock: Table = r#"
+        [[package]]
+        name = "agent-core"
+        dependencies = ["bridge-rt", "bridge-net", "bridge-db", "keyring"]
+
+        [[package]]
+        name = "bridge-rt"
+        dependencies = ["tokio 1.0.0", "tokio-util", "async-std", "smol", "async-io", "mio"]
+
+        [[package]]
+        name = "bridge-net"
+        dependencies = ["reqwest", "hyper", "hyper-rustls", "ureq", "surf", "isahc", "awc", "h2", "rustls", "native-tls"]
+
+        [[package]]
+        name = "bridge-db"
+        dependencies = ["rusqlite", "libsqlite3-sys", "sqlx-sqlite", "diesel-async", "sea-orm", "sled", "rocksdb"]
+    "#
+    .parse()
+    .unwrap();
+    let offending = forbidden_in_closure(&lock, CORE);
+    for expected in [
+        "agent-core -> bridge-rt -> tokio",
+        "agent-core -> bridge-rt -> tokio-util",
+        "agent-core -> bridge-rt -> async-std",
+        "agent-core -> bridge-rt -> smol",
+        "agent-core -> bridge-rt -> async-io",
+        "agent-core -> bridge-rt -> mio",
+        "agent-core -> bridge-net -> reqwest",
+        "agent-core -> bridge-net -> hyper",
+        "agent-core -> bridge-net -> hyper-rustls",
+        "agent-core -> bridge-net -> ureq",
+        "agent-core -> bridge-net -> surf",
+        "agent-core -> bridge-net -> isahc",
+        "agent-core -> bridge-net -> awc",
+        "agent-core -> bridge-net -> h2",
+        "agent-core -> bridge-net -> rustls",
+        "agent-core -> bridge-net -> native-tls",
+        "agent-core -> bridge-db -> rusqlite",
+        "agent-core -> bridge-db -> libsqlite3-sys",
+        "agent-core -> bridge-db -> sqlx-sqlite",
+        "agent-core -> bridge-db -> diesel-async",
+        "agent-core -> bridge-db -> sea-orm",
+        "agent-core -> bridge-db -> sled",
+        "agent-core -> bridge-db -> rocksdb",
+        "agent-core -> keyring",
+    ] {
+        assert!(
+            offending.iter().any(|chain| chain == expected),
+            "预期拦截 {expected}，实际命中：{offending:#?}"
+        );
+    }
+}
+
+#[test]
+fn closure_check_allows_similar_legit_names() {
+    let lock: Table = r#"
+        [[package]]
+        name = "agent-core"
+        dependencies = ["serde", "serde_json", "futures-core", "oauth2", "tokiox", "hyperbole", "sqlxtra", "mytauri", "taurix", "keyrings"]
+    "#
+    .parse()
+    .unwrap();
+    let offending = forbidden_in_closure(&lock, CORE);
+    assert!(
+        offending.is_empty(),
+        "合法相似依赖名不应被误判，实际命中：{offending:#?}"
+    );
+}
+
+#[test]
+fn source_check_catches_runtime_http_db_keyring_and_hyphenated_roots() {
+    let sample = "\
+use tokio::runtime::Runtime;
+use tokio_util::sync::CancellationToken;
+use async_std::task;
+use async_io::Timer;
+use smol::Executor;
+use mio::Poll;
+use reqwest::Client;
+use hyper::Body;
+use hyper_util::rt::TokioIo;
+use ureq::Agent;
+use surf::Client as SurfClient;
+use isahc::HttpClient;
+use awc::Client as AwcClient;
+use native_tls::TlsConnector;
+use rusqlite::Connection;
+use libsqlite3_sys::sqlite3;
+use sqlx::SqlitePool;
+use sqlx_core::pool::Pool;
+use diesel::prelude::*;
+use diesel_async::AsyncConnection;
+use sea_orm::Database;
+use sea_orm_migration::MigratorTrait;
+use sled::Db;
+use rocksdb::DB;
+use keyring::Entry;
+use zach_agent::main;
+extern crate h2;
+let x = ::rustls::ClientConfig::builder();
+";
+    let lines: Vec<usize> = forbidden_uses(sample).into_iter().map(|(l, _)| l).collect();
+    let expected: Vec<usize> = (1..=28).collect();
+    assert_eq!(lines, expected);
+}
+
+#[test]
+fn source_check_catches_multiline_grouped_use_and_avoids_use_substring_false_positives() {
+    let multiline_violation = "\
+use {
+    std::fmt,
+    tokio,
+    async_std as astd,
+};
+";
+    let lines: Vec<usize> = forbidden_uses(multiline_violation)
+        .into_iter()
+        .map(|(l, _)| l)
+        .collect();
+    assert_eq!(lines, [3, 4]);
+
+    // 含 `use` 子串的标识符（如 IR 字段 tool_use_id / pause / user）与短禁用名同行，
+    // 以及子模块分组导入 `use my_crate::{ h2 }`，均不得触发误报。
+    let legit_code = "\
+fn record(tool_use_id: &str, h2: u32, mio: bool) {}
+let pause_turn = (tool_use_id, tokio);
+use my_crate::{
+    io,
+    h2,
+    tokio,
+};
+use std::io as h2;
+";
+    assert!(
+        forbidden_uses(legit_code).is_empty(),
+        "合法标识符或子模块分组不应误报，实际命中：{:?}",
+        forbidden_uses(legit_code)
+    );
+}
+
+#[test]
+fn shared_forbidden_list_has_full_closure_and_source_coverage() {
+    // 结构自检：共享禁用清单的每一项在传递闭包与源码路径检查中都 100% 命中。
+    for exact in common::EXACT_FORBIDDEN_CRATES {
+        let lock: Table =
+            format!("[[package]]\nname = \"agent-core\"\ndependencies = [\"{exact}\"]\n")
+                .parse()
+                .unwrap();
+        assert_eq!(
+            forbidden_in_closure(&lock, CORE),
+            vec![format!("agent-core -> {exact}")],
+            "闭包未拦截精确禁用项 {exact}"
+        );
+
+        let root = exact.replace('-', "_");
+        let src = format!("use {root}::Item;\n");
+        assert_eq!(
+            forbidden_uses(&src).len(),
+            1,
+            "源码检查未拦截精确禁用根 {root}"
+        );
+    }
+
+    for prefix in common::PREFIX_FORBIDDEN_CRATES {
+        for crate_name in [prefix.to_owned(), format!("{prefix}-ext")] {
+            let lock: Table =
+                format!("[[package]]\nname = \"agent-core\"\ndependencies = [\"{crate_name}\"]\n")
+                    .parse()
+                    .unwrap();
+            assert_eq!(
+                forbidden_in_closure(&lock, CORE),
+                vec![format!("agent-core -> {crate_name}")],
+                "闭包未拦截前缀禁用项 {crate_name}"
+            );
+
+            let root = crate_name.replace('-', "_");
+            let src = format!("use {root}::Item;\n");
+            assert_eq!(
+                forbidden_uses(&src).len(),
+                1,
+                "源码检查未拦截前缀禁用根 {root}"
+            );
+        }
+    }
+}
+
+#[test]
+fn source_check_allows_legit_similar_identifiers() {
+    let sample = "\
+use oauth2::Client;
+let h2_frame = 1;
+let tokio_like = tokiox::run();
+let sub = foo::tokio::bar();
+let msg = \"use async_std::task; use native_tls::TlsConnector; use sea_orm::Database;\";
+// use keyring::Entry;
+";
+    assert!(
+        forbidden_uses(sample).is_empty(),
+        "合法相似路径不应被误判，实际命中：{:?}",
+        forbidden_uses(sample)
+    );
 }
 
 #[test]
