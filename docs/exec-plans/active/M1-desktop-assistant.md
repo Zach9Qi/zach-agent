@@ -29,7 +29,7 @@ T-008～T-010 已完成；第二批解冻的可并行任务（`T-011`、`T-014`�
 | T-013 | 最小双栏对话 UI：macOS Overlay 交通灯 / Windows 自绘顶栏、亮/暗手动与跟随系统切换、左栏新建会话与底部固定入口占位，右栏对话流与底部输入舱，流式渲染文本与停止按钮（**完成即达成“能对话”里程碑**） | T-012 | medium | todo |
 | T-014 | OpenAI Chat Completions 适配 crate（tool_calls / role=tool、流式 tool_calls 按 index 拼接、无推理块时的降级） | T-010 | medium | todo |
 | T-015 | OpenAI Responses 适配 crate（function_call / function_call_output、reasoning item 与 encrypted_content 回传、previous_response_id 可选） | T-010 | medium | todo |
-| T-016 | SQLite 会话与 Trace 存储插件（原 T-016 + T-017 合并）：实现 `Storage`，单文件 SQLite 持久化会话列表、消息（IR）与结构化 Trace（每步耗时、Token 用量、工具入参出参及密钥脱敏）与迁移 | T-009 | high | todo |
+| T-016 | SQLite 会话与 Trace 存储插件（原 T-016 + T-017 合并）：实现 `Storage`，单文件 SQLite 持久化会话列表、消息（IR）与结构化 Trace（每步耗时、Token 用量、工具入参出参及密钥脱敏）与迁移 | T-009 | high | done |
 | T-017 | （已合并至 T-016，保留编号避免下游重排） | - | - | merged |
 | T-018 | 左栏会话列表与切换，接入 T-016 | T-013、T-016 | low | todo |
 | T-019 | 汇总胶囊与原位展开的结构化步骤时间轴 UI，读 T-016 的 Trace | T-013、T-016 | medium | todo |
@@ -64,3 +64,4 @@ T-008～T-010 已完成；第二批解冻的可并行任务（`T-011`、`T-014`�
 - 2026-12-01：T-010 完成，新增 `crates/provider-anthropic` 实现 Anthropic Messages 流式协议适配、SSE 跨分片解码、首包前重试/全链路取消、真实形状夹具往返与本地 mock HTTP 集成测试。
 - 2026-12-01：完成第二批 5 份并行任务 spec（[T-011](../../specs/T-011-keychain-credentials.md)、[T-014](../../specs/T-014-provider-openai-chat.md)、[T-015](../../specs/T-015-provider-openai-responses.md)、[T-016](../../specs/T-016-storage-sqlite.md)、[T-020](../../specs/T-020-approval-policy.md)）与 ADR-0008 / ADR-0009 冻结，待合并至 `main` 后扇出并行开发。
 - 2026-12-01：T-011 完成，`src-tauri/src/keychain.rs` 以 keyring 3.6.3 实现 `KeychainCredentialStore`（阻塞调用卸载到 `spawn_blocking`、错误固定文案脱敏、`BadEncoding` 字节清零），Linux 走 zbus 纯 Rust Secret Service 免 libdbus；三平台编译已验证，真实系统钥匙串的运行期往返仅在注入驱动与 keyring mock 后端上覆盖。
+- 2026-12-01：T-016 完成，新增 `crates/storage-sqlite` 以 rusqlite（bundled）实现 `SqliteStorage`：`user_version` v1 迁移与高版本拒绝、WAL + 外键、批量 `BEGIN IMMEDIATE` 整批回滚并推进 `updated_at_ms`、Trace 工具入参出参落盘前强制脱敏；31 项测试覆盖重开恢复、跨连接并发、原生 SQL 与文件字节级零明文核验及 `AgentRuntime` 工具期取消后重启恢复。ADR-0008 状态升级待人类确认。
