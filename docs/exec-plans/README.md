@@ -1,6 +1,6 @@
 ---
 status: active
-updated: 2026-11-30
+updated: 2026-12-01
 ---
 
 # 执行计划
@@ -11,4 +11,5 @@ updated: 2026-11-30
 - [harness-backlog.md](harness-backlog.md)：代理对 harness 的改进建议，实施时单独开 PR。
 - [completed/harness-changelog.md](completed/harness-changelog.md)：已修复或已作废的 harness 改进归档。
 
-当前进行中的计划：无。
+当前进行中的计划：
+- [M1 日常主力使用的极简多模型桌面助手](active/M1-desktop-assistant.md)

@@ -18,3 +18,6 @@ updated: 2026-12-01
 | T-005 | [防 AI 味 UI 门禁 design-guard](T-005-ui-design-guard.md) | done | medium | T-004 |
 | T-006 | [开发态 Design Specimen 视觉样板页与双模式校准](T-006-design-specimen.md) | done | low | T-005 |
 | T-007 | [设置分组原语 SettingsGroup / SettingsRow](T-007-settings-group.md) | done | low | T-006 |
+| T-008 | [agent-core 协议无关 IR 与插件 SPI](T-008-ir-and-spi.md) | todo | medium | - |
+| T-009 | [可中断 ReAct 循环](T-009-react-loop.md) | todo | medium | T-008 |
+| T-010 | [首个协议适配 crate：Anthropic Messages](T-010-provider-anthropic.md) | todo | medium | T-008 |
