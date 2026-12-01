@@ -17,4 +17,4 @@ updated: 2026-12-01
 | T-004 | [语义 Token 真相源与对比度测试](T-004-ui-design-system.md) | done | low | T-002 |
 | T-005 | [防 AI 味 UI 门禁 design-guard](T-005-ui-design-guard.md) | done | medium | T-004 |
 | T-006 | [开发态 Design Specimen 视觉样板页与双模式校准](T-006-design-specimen.md) | done | low | T-005 |
-| T-007 | [设置分组原语 SettingsGroup / SettingsRow](T-007-settings-group.md) | todo | low | T-006 |
+| T-007 | [设置分组原语 SettingsGroup / SettingsRow](T-007-settings-group.md) | done | low | T-006 |
