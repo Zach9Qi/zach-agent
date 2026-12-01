@@ -1,0 +1,6 @@
+data: {"id":"chatcmpl-ErrShape02","object":"chat.completion.chunk","created":1764547300,"model":"gpt-4.1-2025-04-14","choices":[{"index":0,"delta":{"role":"assistant","content":"部分输出"},"logprobs":null,"finish_reason":null}],"usage":null}
+
+: keep-alive
+
+data: {"error":{"message":"The server had an error while processing your request. Authorization: Bearer sk-proj-LeakedToken0123456789","type":"server_error","param":null,"code":null}}
+

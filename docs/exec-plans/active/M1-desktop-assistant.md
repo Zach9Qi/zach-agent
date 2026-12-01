@@ -27,7 +27,7 @@ T-008～T-010 已完成；第二批解冻的可并行任务（`T-011`、`T-014`�
 | T-011 | 系统钥匙串凭据存取：src-tauri 实现 agent-core 声明的凭据 trait，密钥不出 Rust 侧 | T-008 | high | done |
 | T-012 | Tauri 桥接：发送消息、取消、事件流三个 IPC 命令与 capability 最小授权，IR 事件转前端 DTO | T-009、T-010、T-011 | high | todo |
 | T-013 | 最小双栏对话 UI：macOS Overlay 交通灯 / Windows 自绘顶栏、亮/暗手动与跟随系统切换、左栏新建会话与底部固定入口占位，右栏对话流与底部输入舱，流式渲染文本与停止按钮（**完成即达成“能对话”里程碑**） | T-012 | medium | todo |
-| T-014 | OpenAI Chat Completions 适配 crate（tool_calls / role=tool、流式 tool_calls 按 index 拼接、无推理块时的降级） | T-010 | medium | todo |
+| T-014 | OpenAI Chat Completions 适配 crate（tool_calls / role=tool、流式 tool_calls 按 index 拼接、无推理块时的降级） | T-010 | medium | done |
 | T-015 | OpenAI Responses 适配 crate（function_call / function_call_output、reasoning item 与 encrypted_content 回传、previous_response_id 可选） | T-010 | medium | todo |
 | T-016 | SQLite 会话与 Trace 存储插件（原 T-016 + T-017 合并）：实现 `Storage`，单文件 SQLite 持久化会话列表、消息（IR）与结构化 Trace（每步耗时、Token 用量、工具入参出参及密钥脱敏）与迁移 | T-009 | high | todo |
 | T-017 | （已合并至 T-016，保留编号避免下游重排） | - | - | merged |
@@ -64,3 +64,4 @@ T-008～T-010 已完成；第二批解冻的可并行任务（`T-011`、`T-014`�
 - 2026-12-01：T-010 完成，新增 `crates/provider-anthropic` 实现 Anthropic Messages 流式协议适配、SSE 跨分片解码、首包前重试/全链路取消、真实形状夹具往返与本地 mock HTTP 集成测试。
 - 2026-12-01：完成第二批 5 份并行任务 spec（[T-011](../../specs/T-011-keychain-credentials.md)、[T-014](../../specs/T-014-provider-openai-chat.md)、[T-015](../../specs/T-015-provider-openai-responses.md)、[T-016](../../specs/T-016-storage-sqlite.md)、[T-020](../../specs/T-020-approval-policy.md)）与 ADR-0008 / ADR-0009 冻结，待合并至 `main` 后扇出并行开发。
 - 2026-12-01：T-011 完成，`src-tauri/src/keychain.rs` 以 keyring 3.6.3 实现 `KeychainCredentialStore`（阻塞调用卸载到 `spawn_blocking`、错误固定文案脱敏、`BadEncoding` 字节清零），Linux 走 zbus 纯 Rust Secret Service 免 libdbus；三平台编译已验证，真实系统钥匙串的运行期往返仅在注入驱动与 keyring mock 后端上覆盖。
+- 2026-12-01：T-014 完成，新增 `crates/provider-openai-chat` 实现 OpenAI Chat Completions 流式适配：推理块出站全丢弃与空消息跳过、`tool_result` 拆分与图片降级、无块边界增量流合成 IR 块（`reasoning_content` / 正文 / 按 `tool_calls[i].index` 聚合工具调用）、稀疏用量归一、首包前重试与全链路取消，含真实形状夹具往返与本地 mock HTTP 集成测试。
