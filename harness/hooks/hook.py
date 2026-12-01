@@ -64,6 +64,47 @@ def on_session_start(cli: str, _p: dict, policy: dict) -> dict:
 
 _SYS_MSG_OPEN = re.compile(r"(?:^|\n)<SYSTEM_MESSAGE>[ \t]*\r?\n")
 
+# 纯只读工具白名单：严格排除写文件、命令执行、子代理与未知工具（fail-closed）
+AGY_READONLY_TOOLS = frozenset({
+    "read_file", "view_file", "view_file_outline", "view_code_item",
+    "grep_search", "find_by_name", "list_dir",
+    "search_web", "read_url_content",
+    "update_focus", "update_steps", "ask_question",
+    "list_plugin_accounts", "search_marketplace",
+})
+CLAUDE_READONLY_TOOLS = frozenset({
+    "Read", "Grep", "Glob", "WebSearch", "WebFetch", "LS",
+})
+CLAUDE_NON_TOOL_BLOCKS = frozenset({"text", "thinking", "redacted_thinking"})
+
+
+def _read_jsonl(transcript_path: str | None) -> tuple[list[dict], bool]:
+    """返回 (合法 dict 记录列表, 是否遇到损坏或非 dict 行)。"""
+    if not transcript_path:
+        return [], False
+    tp = Path(transcript_path)
+    if not tp.is_file():
+        return [], False
+    steps: list[dict] = []
+    had_corrupt = False
+    try:
+        for line in tp.read_text(encoding="utf-8", errors="replace").splitlines():
+            line = line.strip()
+            if not line:
+                continue
+            try:
+                obj = json.loads(line)
+            except ValueError:
+                had_corrupt = True
+                continue
+            if isinstance(obj, dict):
+                steps.append(obj)
+            else:
+                had_corrupt = True
+    except OSError:
+        return [], True
+    return steps, had_corrupt
+
 
 def _is_stop_block_message(content: str) -> bool:
     """仅匹配真正的 Stop 拦截系统消息，排除子代理/后台任务的 [Message] 载荷。"""
@@ -73,26 +114,8 @@ def _is_stop_block_message(content: str) -> bool:
 
 
 def _agy_transcript_allows_stop(transcript_path: str | None) -> bool:
-    """只读检查 Antigravity 会话日志：子代理（无 USER_INPUT）或本轮已拦截过一次时放行。"""
-    if not transcript_path:
-        return False
-    tp = Path(transcript_path)
-    if not tp.is_file():
-        return False
-    steps: list[dict] = []
-    try:
-        for line in tp.read_text(encoding="utf-8", errors="replace").splitlines():
-            line = line.strip()
-            if not line:
-                continue
-            try:
-                obj = json.loads(line)
-            except ValueError:
-                continue
-            if isinstance(obj, dict):
-                steps.append(obj)
-    except OSError:
-        return False
+    """只读检查 Antigravity 会话日志：子代理（无 USER_INPUT）、本轮已拦截过一次、或本轮仅调用纯只读工具时放行。"""
+    steps, had_corrupt = _read_jsonl(transcript_path)
     if not steps:
         return False
     last_user = -1
@@ -102,17 +125,83 @@ def _agy_transcript_allows_stop(transcript_path: str | None) -> bool:
     # 存在会话步骤但从未出现 USER_INPUT：属于子代理会话，豁免 Stop 拦截
     if last_user == -1:
         return True
+    turn_tools: list[str] = []
+    malformed_tools = had_corrupt
     for step in steps[last_user + 1:]:
         if step.get("type") == "SYSTEM_MESSAGE" and _is_stop_block_message(str(step.get("content") or "")):
             return True
+        if step.get("type") == "PLANNER_RESPONSE" and step.get("tool_calls") is not None:
+            raw_calls = step["tool_calls"]
+            if not isinstance(raw_calls, list):
+                malformed_tools = True
+                continue
+            for tc in raw_calls:
+                if not isinstance(tc, dict) or not isinstance(tc.get("name"), str) or not tc["name"].strip():
+                    malformed_tools = True
+                    continue
+                turn_tools.append(tc["name"])
+    # 仅在日志完好、显式出现工具调用且全部属于纯只读白名单时放行；其余一律 fail-closed
+    return not malformed_tools and bool(turn_tools) and all(name in AGY_READONLY_TOOLS for name in turn_tools)
+
+
+def _is_claude_user_turn(entry: dict) -> bool:
+    if entry.get("type") != "user":
+        return False
+    msg = entry.get("message")
+    if not isinstance(msg, dict):
+        return False
+    content = msg.get("content")
+    if isinstance(content, str):
+        return bool(content.strip())
+    if isinstance(content, list):
+        # tool_result 回传记录同样标记为 type=user，排除以免误截断当前回合
+        return any(isinstance(b, dict) and b.get("type") != "tool_result" for b in content)
     return False
+
+
+def _claude_transcript_allows_stop(transcript_path: str | None) -> bool:
+    """只读检查 Claude Code 会话日志：本轮日志完好、显式存在工具调用且全部为纯只读工具时放行。"""
+    entries, had_corrupt = _read_jsonl(transcript_path)
+    if not entries or had_corrupt:
+        return False
+    last_user = -1
+    for i, entry in enumerate(entries):
+        if _is_claude_user_turn(entry):
+            last_user = i
+    if last_user == -1:
+        return False
+    turn_tools: list[str] = []
+    for entry in entries[last_user + 1:]:
+        if entry.get("type") != "assistant":
+            continue
+        msg = entry.get("message")
+        if not isinstance(msg, dict):
+            return False
+        content = msg.get("content")
+        if isinstance(content, str):
+            continue
+        if not isinstance(content, list):
+            return False
+        for block in content:
+            if not isinstance(block, dict):
+                return False
+            btype = block.get("type")
+            if btype in CLAUDE_NON_TOOL_BLOCKS:
+                continue
+            if btype == "tool_use" and isinstance(block.get("name"), str) and block["name"].strip():
+                turn_tools.append(block["name"])
+                continue
+            # 遇到 server_tool_use / mcp_tool_use 等未知块或缺失工具名，一律 fail-closed
+            return False
+    return bool(turn_tools) and all(name in CLAUDE_READONLY_TOOLS for name in turn_tools)
 
 
 def on_stop(cli: str, p: dict, policy: dict) -> dict | None:
     allow = None if cli == "claude" else {"decision": "allow"}
-    # 用 CLI 原生续行标记与只读会话日志防死循环、豁免子代理，不写任何状态文件
-    if cli == "claude" and p.get("stop_hook_active"):
-        return allow
+    # 用 CLI 原生续行标记与只读会话日志防死循环、豁免子代理与纯只读轮次，不写任何状态文件
+    if cli == "claude":
+        if p.get("stop_hook_active") or _claude_transcript_allows_stop(p.get("transcript_path")):
+            return allow
     if cli == "agy":
         if p.get("continuationActive") or p.get("fullyIdle") is False:
             return allow

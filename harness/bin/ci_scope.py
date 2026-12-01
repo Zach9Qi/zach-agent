@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""CI 变更范围判定：按改动路径决定跳过哪些重型域检查，未知路径或非 PR 事件一律全量。"""
+"""CI 与本地门禁变更范围判定：按改动路径决定跳过哪些无关语言栈检查，未知路径或空变更一律全量。"""
 from __future__ import annotations
 
 import argparse
@@ -53,6 +53,8 @@ RUST_FILES = frozenset({
 
 # 同时影响壳层构建与前端窗口/端口集成的配置。
 BOTH_FE_RS_FILES = frozenset({"src-tauri/tauri.conf.json"})
+# 本地 ESLint 插件直接被 eslint.config.js 导入，同时影响前端 lint 与 harness。
+BOTH_FE_HARNESS_PREFIXES = ("harness/eslint/",)
 
 HARNESS_PREFIXES = ("harness/", ".githooks/", ".claude/", ".agents/", ".github/")
 HARNESS_FILES = frozenset({"AGENTS.md", "CLAUDE.md"})
@@ -83,6 +85,10 @@ def classify_paths(paths: list[str]) -> dict[str, bool]:
             scope["frontend"] = True
             scope["rust"] = True
             continue
+        if p.startswith(BOTH_FE_HARNESS_PREFIXES):
+            scope["frontend"] = True
+            scope["harness"] = True
+            continue
         matched = False
         if p in FRONTEND_FILES or p.startswith(FRONTEND_PREFIXES) or _matches_any_glob(p, FRONTEND_GLOBS):
             scope["frontend"] = True
@@ -102,7 +108,16 @@ def classify_paths(paths: list[str]) -> dict[str, bool]:
 
 def changed_paths(base: str | None = None) -> list[str]:
     ref = base or core.base_ref()
+    if not ref or ref == core.EMPTY_TREE:
+        return []
     res = core.git("diff", "--name-only", f"{ref}..HEAD")
+    if res.returncode != 0:
+        return []
+    return [line for line in res.stdout.splitlines() if line.strip()]
+
+
+def staged_paths() -> list[str]:
+    res = core.git("diff", "--cached", "--name-only")
     if res.returncode != 0:
         return []
     return [line for line in res.stdout.splitlines() if line.strip()]
@@ -115,21 +130,46 @@ def resolve_scope(event: str, base: str | None = None, paths: list[str] | None =
     return classify_paths(files)
 
 
+def resolve_local_scope(mode: str, base: str | None = None, paths: list[str] | None = None) -> dict[str, bool]:
+    if paths is not None:
+        return classify_paths(paths)
+    if mode == "staged":
+        return classify_paths(staged_paths())
+    if mode == "branch":
+        return classify_paths(changed_paths(base))
+    return dict(FULL_SCOPE)
+
+
 def main(argv: list[str] | None = None) -> int:
     core.setup_stdio()
-    parser = argparse.ArgumentParser(description="计算 CI 变更检查范围")
-    parser.add_argument("--event", required=True, help="GitHub 事件名（如 pull_request / push）")
+    parser = argparse.ArgumentParser(description="计算 CI 与本地门禁变更检查范围")
+    src = parser.add_mutually_exclusive_group(required=True)
+    src.add_argument("--event", help="GitHub 事件名（如 pull_request / push）")
+    src.add_argument("--mode", choices=["staged", "branch"], help="本地 git 钩子模式（staged=暂存区，branch=相对基线分支）")
     parser.add_argument("--base", help="比较基线引用，默认取 HX_BASE / origin/main 的 merge-base")
     parser.add_argument("--paths", nargs="*", help="直接传入变更路径列表（用于测试）")
     parser.add_argument("--github-output", help="写入 GITHUB_OUTPUT 文件路径")
+    parser.add_argument("--format", choices=["human", "shell"], default="human", help="标准输出格式")
     args = parser.parse_args(argv)
 
-    scope = resolve_scope(event=args.event, base=args.base, paths=args.paths)
+    if args.event is not None:
+        scope = resolve_scope(event=args.event, base=args.base, paths=args.paths)
+    else:
+        scope = resolve_local_scope(mode=args.mode, base=args.base, paths=args.paths)
+
     lines = [f"{k}={'true' if scope[k] else 'false'}" for k in ("frontend", "rust", "harness")]
     if args.github_output:
         with Path(args.github_output).open("a", encoding="utf-8", newline="\n") as fh:
             fh.write("\n".join(lines) + "\n")
-    print("ci-scope: " + ", ".join(lines))
+    if args.format == "shell":
+        # 强制 LF 行尾，避免 Windows 上 CRLF 导致 POSIX /bin/sh case 匹配失效
+        try:
+            sys.stdout.reconfigure(newline="\n")
+        except (AttributeError, ValueError):
+            pass
+        sys.stdout.write("\n".join(lines) + "\n")
+    else:
+        print("ci-scope: " + ", ".join(lines))
     return 0
 
 

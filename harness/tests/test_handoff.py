@@ -518,6 +518,339 @@ class HookSessionAndStopIOTest(unittest.TestCase):
                     {"decision": "continue", "reason": "[hx-handoff] 请更新交接"},
                 )
 
+    def test_stop_allows_pure_readonly_tool_turns_but_blocks_mutating_or_unknown_tools(self):
+        import hook  # noqa: E402
+
+        with tempfile.TemporaryDirectory() as tmp:
+            t_agy_readonly = Path(tmp) / "agy_readonly.jsonl"
+            t_agy_readonly.write_text(
+                "\n".join([
+                    json.dumps({"step_index": 0, "type": "USER_INPUT", "content": "解释一下架构"}),
+                    json.dumps({
+                        "step_index": 1,
+                        "type": "PLANNER_RESPONSE",
+                        "tool_calls": [
+                            {"name": "update_focus", "args": {}},
+                            {"name": "read_file", "args": {"Path": "AGENTS.md"}},
+                            {"name": "grep_search", "args": {"Query": "foo"}},
+                        ],
+                    }),
+                    json.dumps({"step_index": 2, "type": "PLANNER_RESPONSE", "content": "架构说明如下"}),
+                ]) + "\n",
+                encoding="utf-8",
+            )
+
+            t_agy_mutating = Path(tmp) / "agy_mutating.jsonl"
+            t_agy_mutating.write_text(
+                "\n".join([
+                    json.dumps({"step_index": 0, "type": "USER_INPUT", "content": "改一下配置"}),
+                    json.dumps({
+                        "step_index": 1,
+                        "type": "PLANNER_RESPONSE",
+                        "tool_calls": [
+                            {"name": "read_file", "args": {"Path": "Cargo.toml"}},
+                            {"name": "edit_file", "args": {"Path": "Cargo.toml"}},
+                        ],
+                    }),
+                    json.dumps({"step_index": 2, "type": "PLANNER_RESPONSE", "content": "已修改"}),
+                ]) + "\n",
+                encoding="utf-8",
+            )
+
+            t_agy_cmd = Path(tmp) / "agy_cmd.jsonl"
+            t_agy_cmd.write_text(
+                "\n".join([
+                    json.dumps({"step_index": 0, "type": "USER_INPUT", "content": "跑命令"}),
+                    json.dumps({
+                        "step_index": 1,
+                        "type": "PLANNER_RESPONSE",
+                        "tool_calls": [{"name": "run_command", "args": {"CommandLine": "git status"}}],
+                    }),
+                    json.dumps({"step_index": 2, "type": "PLANNER_RESPONSE", "content": "执行完成"}),
+                ]) + "\n",
+                encoding="utf-8",
+            )
+
+            t_agy_unknown = Path(tmp) / "agy_unknown.jsonl"
+            t_agy_unknown.write_text(
+                "\n".join([
+                    json.dumps({"step_index": 0, "type": "USER_INPUT", "content": "未知工具"}),
+                    json.dumps({
+                        "step_index": 1,
+                        "type": "PLANNER_RESPONSE",
+                        "tool_calls": [{"name": "some_future_tool", "args": {}}],
+                    }),
+                ]) + "\n",
+                encoding="utf-8",
+            )
+
+            t_agy_malformed_dict = Path(tmp) / "agy_malformed_dict.jsonl"
+            t_agy_malformed_dict.write_text(
+                "\n".join([
+                    json.dumps({"step_index": 0, "type": "USER_INPUT", "content": "畸形调用"}),
+                    json.dumps({"step_index": 1, "type": "PLANNER_RESPONSE", "tool_calls": [{"name": "read_file"}]}),
+                    json.dumps({"step_index": 2, "type": "PLANNER_RESPONSE", "tool_calls": {"name": "run_command"}}),
+                ]) + "\n",
+                encoding="utf-8",
+            )
+
+            t_agy_malformed_item = Path(tmp) / "agy_malformed_item.jsonl"
+            t_agy_malformed_item.write_text(
+                "\n".join([
+                    json.dumps({"step_index": 0, "type": "USER_INPUT", "content": "畸形元素"}),
+                    json.dumps({"step_index": 1, "type": "PLANNER_RESPONSE", "tool_calls": [{"name": "read_file"}, "run_command"]}),
+                ]) + "\n",
+                encoding="utf-8",
+            )
+
+            t_agy_corrupt = Path(tmp) / "agy_corrupt.jsonl"
+            t_agy_corrupt.write_text(
+                "\n".join([
+                    json.dumps({"step_index": 0, "type": "USER_INPUT", "content": "损坏行"}),
+                    json.dumps({"step_index": 1, "type": "PLANNER_RESPONSE", "tool_calls": [{"name": "read_file"}]}),
+                    "{broken-json-line",
+                ]) + "\n",
+                encoding="utf-8",
+            )
+
+            t_agy_corrupt_still_breaks_loop = Path(tmp) / "agy_corrupt_loop.jsonl"
+            t_agy_corrupt_still_breaks_loop.write_text(
+                "\n".join([
+                    json.dumps({"step_index": 0, "type": "USER_INPUT", "content": "损坏行防死循环"}),
+                    "{broken-json-line",
+                    json.dumps({
+                        "step_index": 1,
+                        "type": "SYSTEM_MESSAGE",
+                        "content": "Stop hook blocked termination: [hx-handoff] 请更新交接",
+                    }),
+                ]) + "\n",
+                encoding="utf-8",
+            )
+
+            t_claude_readonly = Path(tmp) / "claude_readonly.jsonl"
+            t_claude_readonly.write_text(
+                "\n".join([
+                    json.dumps({"type": "user", "message": {"role": "user", "content": "看看结构"}}),
+                    json.dumps({
+                        "type": "assistant",
+                        "message": {
+                            "role": "assistant",
+                            "content": [
+                                {"type": "thinking", "thinking": "check"},
+                                {"type": "tool_use", "name": "Read", "input": {"file_path": "AGENTS.md"}},
+                                {"type": "tool_use", "name": "Grep", "input": {"pattern": "hx"}},
+                            ],
+                        },
+                    }),
+                    json.dumps({
+                        "type": "user",
+                        "message": {"role": "user", "content": [{"type": "tool_result", "content": "ok"}]},
+                    }),
+                    json.dumps({"type": "assistant", "message": {"role": "assistant", "content": [{"type": "text", "text": "说明"}]}}),
+                ]) + "\n",
+                encoding="utf-8",
+            )
+
+            t_claude_edit = Path(tmp) / "claude_edit.jsonl"
+            t_claude_edit.write_text(
+                "\n".join([
+                    json.dumps({"type": "user", "message": {"role": "user", "content": "修改文件"}}),
+                    json.dumps({
+                        "type": "assistant",
+                        "message": {
+                            "role": "assistant",
+                            "content": [
+                                {"type": "tool_use", "name": "Read", "input": {}},
+                                {"type": "tool_use", "name": "Edit", "input": {}},
+                            ],
+                        },
+                    }),
+                ]) + "\n",
+                encoding="utf-8",
+            )
+
+            t_claude_bash = Path(tmp) / "claude_bash.jsonl"
+            t_claude_bash.write_text(
+                "\n".join([
+                    json.dumps({"type": "user", "message": {"role": "user", "content": "执行命令"}}),
+                    json.dumps({
+                        "type": "assistant",
+                        "message": {"role": "assistant", "content": [{"type": "tool_use", "name": "Bash", "input": {}}]},
+                    }),
+                ]) + "\n",
+                encoding="utf-8",
+            )
+
+            t_claude_unknown_tool = Path(tmp) / "claude_unknown_tool.jsonl"
+            t_claude_unknown_tool.write_text(
+                "\n".join([
+                    json.dumps({"type": "user", "message": {"role": "user", "content": "未知工具"}}),
+                    json.dumps({
+                        "type": "assistant",
+                        "message": {"role": "assistant", "content": [{"type": "tool_use", "name": "mcp__fs__write", "input": {}}]},
+                    }),
+                ]) + "\n",
+                encoding="utf-8",
+            )
+
+            t_claude_mixed_block = Path(tmp) / "claude_mixed_block.jsonl"
+            t_claude_mixed_block.write_text(
+                "\n".join([
+                    json.dumps({"type": "user", "message": {"role": "user", "content": "混合工具块"}}),
+                    json.dumps({
+                        "type": "assistant",
+                        "message": {
+                            "role": "assistant",
+                            "content": [
+                                {"type": "tool_use", "name": "Read", "input": {}},
+                                {"type": "server_tool_use", "name": "web_search", "input": {}},
+                            ],
+                        },
+                    }),
+                ]) + "\n",
+                encoding="utf-8",
+            )
+
+            t_claude_mcp_block = Path(tmp) / "claude_mcp_block.jsonl"
+            t_claude_mcp_block.write_text(
+                "\n".join([
+                    json.dumps({"type": "user", "message": {"role": "user", "content": "MCP工具块"}}),
+                    json.dumps({
+                        "type": "assistant",
+                        "message": {
+                            "role": "assistant",
+                            "content": [
+                                {"type": "tool_use", "name": "Read", "input": {}},
+                                {"type": "mcp_tool_use", "name": "write", "input": {}},
+                            ],
+                        },
+                    }),
+                ]) + "\n",
+                encoding="utf-8",
+            )
+
+            t_claude_text_only = Path(tmp) / "claude_text_only.jsonl"
+            t_claude_text_only.write_text(
+                "\n".join([
+                    json.dumps({"type": "user", "message": {"role": "user", "content": "纯文本回复"}}),
+                    json.dumps({"type": "assistant", "message": {"role": "assistant", "content": [{"type": "text", "text": "好的"}]}}),
+                ]) + "\n",
+                encoding="utf-8",
+            )
+
+            t_claude_empty_content = Path(tmp) / "claude_empty_content.jsonl"
+            t_claude_empty_content.write_text(
+                "\n".join([
+                    json.dumps({"type": "user", "message": {"role": "user", "content": "空内容"}}),
+                    json.dumps({"type": "assistant", "message": {"role": "assistant", "content": []}}),
+                ]) + "\n",
+                encoding="utf-8",
+            )
+
+            t_claude_no_user = Path(tmp) / "claude_no_user.jsonl"
+            t_claude_no_user.write_text(
+                json.dumps({"type": "system", "message": {"content": "unknown"}}) + "\n",
+                encoding="utf-8",
+            )
+
+            t_claude_corrupt = Path(tmp) / "claude_corrupt.jsonl"
+            t_claude_corrupt.write_text(
+                "\n".join([
+                    json.dumps({"type": "user", "message": {"role": "user", "content": "读文件"}}),
+                    json.dumps({"type": "assistant", "message": {"role": "assistant", "content": [{"type": "tool_use", "name": "Read"}]}}),
+                    "{broken-line",
+                ]) + "\n",
+                encoding="utf-8",
+            )
+
+            t_claude_multi_then_text = Path(tmp) / "claude_multi_then_text.jsonl"
+            t_claude_multi_then_text.write_text(
+                "\n".join([
+                    json.dumps({"type": "user", "message": {"role": "user", "content": "第一轮只读"}}),
+                    json.dumps({"type": "assistant", "message": {"role": "assistant", "content": [{"type": "tool_use", "name": "Read"}]}}),
+                    json.dumps({"type": "user", "message": {"role": "user", "content": "第二轮纯文本"}}),
+                    json.dumps({"type": "assistant", "message": {"role": "assistant", "content": [{"type": "text", "text": "无工具"}]}}),
+                ]) + "\n",
+                encoding="utf-8",
+            )
+
+            t_claude_multi_then_edit = Path(tmp) / "claude_multi_then_edit.jsonl"
+            t_claude_multi_then_edit.write_text(
+                "\n".join([
+                    json.dumps({"type": "user", "message": {"role": "user", "content": "第一轮只读"}}),
+                    json.dumps({"type": "assistant", "message": {"role": "assistant", "content": [{"type": "tool_use", "name": "Read"}]}}),
+                    json.dumps({"type": "user", "message": {"role": "user", "content": "第二轮改代码"}}),
+                    json.dumps({"type": "assistant", "message": {"role": "assistant", "content": [{"type": "tool_use", "name": "Edit"}]}}),
+                ]) + "\n",
+                encoding="utf-8",
+            )
+
+            t_claude_multi_then_readonly = Path(tmp) / "claude_multi_then_readonly.jsonl"
+            t_claude_multi_then_readonly.write_text(
+                "\n".join([
+                    json.dumps({"type": "user", "message": {"role": "user", "content": "第一轮改代码"}}),
+                    json.dumps({"type": "assistant", "message": {"role": "assistant", "content": [{"type": "tool_use", "name": "Edit"}]}}),
+                    json.dumps({"type": "user", "message": {"role": "user", "content": "第二轮只读问答"}}),
+                    json.dumps({"type": "assistant", "message": {"role": "assistant", "content": [{"type": "tool_use", "name": "Glob"}]}}),
+                ]) + "\n",
+                encoding="utf-8",
+            )
+
+            with mock.patch.object(handoff, "stop_check", return_value=(False, "[hx-handoff] 请更新交接")):
+                self.assertEqual(
+                    hook.on_stop(
+                        "agy",
+                        {"continuationActive": False, "terminationReason": "NO_TOOL_CALL", "transcriptPath": str(t_agy_readonly)},
+                        POLICY,
+                    ),
+                    {"decision": "allow"},
+                )
+                self.assertEqual(
+                    hook.on_stop(
+                        "agy",
+                        {
+                            "continuationActive": False,
+                            "terminationReason": "NO_TOOL_CALL",
+                            "transcriptPath": str(t_agy_corrupt_still_breaks_loop),
+                        },
+                        POLICY,
+                    ),
+                    {"decision": "allow"},
+                )
+                for tp in (t_agy_mutating, t_agy_cmd, t_agy_unknown, t_agy_malformed_dict, t_agy_malformed_item, t_agy_corrupt):
+                    self.assertEqual(
+                        hook.on_stop(
+                            "agy",
+                            {"continuationActive": False, "terminationReason": "NO_TOOL_CALL", "transcriptPath": str(tp)},
+                            POLICY,
+                        ),
+                        {"decision": "continue", "reason": "[hx-handoff] 请更新交接"},
+                        tp.name,
+                    )
+                for tp_allow in (t_claude_readonly, t_claude_multi_then_readonly):
+                    self.assertIsNone(
+                        hook.on_stop("claude", {"stop_hook_active": False, "transcript_path": str(tp_allow)}, POLICY),
+                        tp_allow.name,
+                    )
+                for tp_block in (
+                    t_claude_edit,
+                    t_claude_bash,
+                    t_claude_unknown_tool,
+                    t_claude_mixed_block,
+                    t_claude_mcp_block,
+                    t_claude_text_only,
+                    t_claude_empty_content,
+                    t_claude_no_user,
+                    t_claude_corrupt,
+                    t_claude_multi_then_text,
+                    t_claude_multi_then_edit,
+                ):
+                    self.assertEqual(
+                        hook.on_stop("claude", {"stop_hook_active": False, "transcript_path": str(tp_block)}, POLICY),
+                        {"decision": "block", "reason": "[hx-handoff] 请更新交接"},
+                        tp_block.name,
+                    )
+
     def test_stop_block_shapes_for_both_clis(self):
         import hook  # noqa: E402
         with mock.patch.object(handoff, "stop_check", return_value=(False, "请更新交接")):

@@ -110,6 +110,12 @@ class ClassifyPathsTest(unittest.TestCase):
             {"frontend": True, "rust": True, "harness": False},
         )
 
+    def test_harness_eslint_enables_both_frontend_and_harness(self):
+        self.assertEqual(
+            ci_scope.classify_paths(["harness/eslint/design-guard.js"]),
+            {"frontend": True, "rust": False, "harness": True},
+        )
+
 
 class CliTest(unittest.TestCase):
     def test_non_pr_event_always_forces_full(self):
@@ -129,6 +135,82 @@ class CliTest(unittest.TestCase):
             self.assertEqual(code, 0)
             lines = out_file.read_text(encoding="utf-8").splitlines()
             self.assertEqual(lines, ["frontend=false", "rust=false", "harness=false"])
+
+    def test_local_staged_and_branch_modes_with_shell_format(self):
+        import subprocess
+        from unittest import mock
+        from lib import core
+
+        with tempfile.TemporaryDirectory() as tmp:
+            repo = Path(tmp)
+            subprocess.run(["git", "init", "-b", "main"], cwd=repo, check=True, capture_output=True)
+            subprocess.run(["git", "config", "user.name", "Test"], cwd=repo, check=True, capture_output=True)
+            subprocess.run(["git", "config", "user.email", "test@example.com"], cwd=repo, check=True, capture_output=True)
+            (repo / "README.md").write_text("init\n", encoding="utf-8")
+            subprocess.run(["git", "add", "."], cwd=repo, check=True, capture_output=True)
+            subprocess.run(["git", "commit", "-m", "chore: 初始化"], cwd=repo, check=True, capture_output=True)
+
+            with mock.patch.object(core, "ROOT", repo):
+                # 无暂存改动时保守回退全量
+                self.assertEqual(ci_scope.resolve_local_scope("staged"), FULL)
+
+                # 仅暂存纯 Rust 文件
+                (repo / "crates" / "demo" / "src").mkdir(parents=True)
+                (repo / "crates" / "demo" / "src" / "lib.rs").write_text("pub fn a() {}\n", encoding="utf-8")
+                subprocess.run(["git", "add", "crates/demo/src/lib.rs"], cwd=repo, check=True, capture_output=True)
+                self.assertEqual(
+                    ci_scope.resolve_local_scope("staged"),
+                    {"frontend": False, "rust": True, "harness": False},
+                )
+
+                buf = io.StringIO()
+                with contextlib.redirect_stdout(buf):
+                    code = ci_scope.main(["--mode", "staged", "--format", "shell"])
+                self.assertEqual(code, 0)
+                self.assertEqual(buf.getvalue().splitlines(), ["frontend=false", "rust=true", "harness=false"])
+
+                # 切特性分支提交后，branch 模式仅启用 rust
+                subprocess.run(["git", "checkout", "-b", "task/T-014-demo"], cwd=repo, check=True, capture_output=True)
+                subprocess.run(["git", "commit", "-m", "feat(demo): 新增示例"], cwd=repo, check=True, capture_output=True)
+                self.assertEqual(
+                    ci_scope.resolve_local_scope("branch"),
+                    {"frontend": False, "rust": True, "harness": False},
+                )
+
+                # 仅暂存文档，staged 模式跳过前端与 Rust
+                (repo / "docs").mkdir()
+                (repo / "docs" / "note.md").write_text("hi\n", encoding="utf-8")
+                subprocess.run(["git", "add", "docs/note.md"], cwd=repo, check=True, capture_output=True)
+                self.assertEqual(
+                    ci_scope.resolve_local_scope("staged"),
+                    {"frontend": False, "rust": False, "harness": False},
+                )
+
+                # 切回 main 无领先提交，branch 模式保守回退全量
+                subprocess.run(["git", "reset", "--hard", "HEAD"], cwd=repo, check=True, capture_output=True)
+                subprocess.run(["git", "checkout", "main"], cwd=repo, check=True, capture_output=True)
+                self.assertEqual(ci_scope.resolve_local_scope("branch"), FULL)
+
+    def test_shell_format_subprocess_emits_lf_only_without_cr(self):
+        import subprocess
+
+        proc = subprocess.run(
+            [
+                sys.executable,
+                str(ROOT / "harness" / "bin" / "ci_scope.py"),
+                "--mode",
+                "staged",
+                "--format",
+                "shell",
+                "--paths",
+                "crates/demo/src/lib.rs",
+            ],
+            capture_output=True,
+            cwd=ROOT,
+            check=True,
+        )
+        self.assertNotIn(b"\r", proc.stdout)
+        self.assertEqual(proc.stdout, b"frontend=false\nrust=true\nharness=false\n")
 
 
 if __name__ == "__main__":
