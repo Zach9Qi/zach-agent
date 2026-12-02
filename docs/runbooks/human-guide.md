@@ -17,7 +17,7 @@ updated: 2026-12-01
 ## 日常
 | 事情 | 频率 | 做法 |
 |---|---|---|
-| 合并 PR | 有 PR 时 | CI 全绿后看 PR 描述里的证据和“人类关注点”，同意就合并 |
+| 抽查已合并 PR | 随时 | 代理在 CI 全绿且审查 approve 后自行 squash 合并（发布 PR 与写明须人类拍板的除外）；看 PR 描述里的证据和“风险与人类关注点”，有问题开 revert PR 或提新任务 |
 | 处理 blocked 任务 | 任务表出现 blocked 时 | 读 spec 的“待澄清”，在 spec 里写下决定，把状态改回 todo |
 | 抽查 PR | 每周一个 | 按 docs/quality/review-rubric.md 独立看一遍；发现漏审就记入 harness-backlog |
 | 调整方向 | 按需 | 改 vision.md，然后让 planner 重新拆任务 |

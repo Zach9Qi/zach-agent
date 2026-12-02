@@ -37,7 +37,7 @@ class GuardTest(unittest.TestCase):
 
     def test_command_rules_are_exactly_the_high_risk_set(self):
         ids = {r["id"] for r in POLICY["command_rules"]}
-        self.assertEqual(ids, {"no-verify", "force-push", "push-main", "reset-hard", "rm-root", "secrets"})
+        self.assertEqual(ids, {"no-verify", "force-push", "push-main", "reset-hard", "rm-root", "merge-guard", "secrets"})
 
     def test_dangerous_commands_denied(self):
         for c in ["git push --force origin feat", "git push -f origin x", "git push --force-with-lease origin x",
@@ -69,7 +69,7 @@ class GuardTest(unittest.TestCase):
             self.check("allow", command=c)
 
     def test_former_relaxed_rules_no_longer_block(self):
-        for c in ["git tag -l", "gh pr merge 12 --squash", "git config --global user.name x"]:
+        for c in ["git tag -l", "gh pr merge 12 --squash --match-head-commit abc123", "git config --global user.name x"]:
             self.check("allow", command=c)
 
     def test_secret_reads_denied(self):
