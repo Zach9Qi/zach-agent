@@ -1,7 +1,7 @@
 {
   "$schema": "../gen/schemas/desktop-schema.json",
   "identifier": "default",
-  "description": "主窗口最小权限：自绘标题栏所需的窗口控制（含拖拽区双击最大化），以及对话运行时的 5 项应用命令。",
+  "description": "主窗口最小权限：自绘标题栏所需的窗口控制（含拖拽区双击最大化），以及对话运行时的 9 项应用命令。",
   "windows": ["main"],
   "permissions": [
     "core:window:allow-start-dragging",
@@ -13,6 +13,10 @@
     "allow-get-runtime-status",
     "allow-save-connection-config",
     "allow-send-message",
-    "allow-cancel-run"
+    "allow-cancel-run",
+    "allow-list-sessions",
+    "allow-get-session-detail",
+    "allow-rename-session",
+    "allow-delete-session"
   ]
 }

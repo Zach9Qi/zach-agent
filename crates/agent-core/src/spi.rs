@@ -134,6 +134,16 @@ pub trait Storage: Send + Sync {
         &'a self,
         session_id: &'a str,
     ) -> BoxFuture<'a, Result<Vec<TraceEntry>, CoreError>>;
+
+    /// 重命名指定会话：仅更新 `title`，不修改 `updated_at_ms`。未命中返回 `Ok(None)`。
+    fn rename_session<'a>(
+        &'a self,
+        session_id: &'a str,
+        title: &'a str,
+    ) -> BoxFuture<'a, Result<Option<SessionRecord>, CoreError>>;
+
+    /// 删除指定会话及其关联消息与 Trace（级联清理），返回是否实际删除。
+    fn delete_session<'a>(&'a self, session_id: &'a str) -> BoxFuture<'a, Result<bool, CoreError>>;
 }
 
 /// 上下文准备与预算裁剪 SPI。

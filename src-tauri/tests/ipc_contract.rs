@@ -1,15 +1,18 @@
-//! T-012 / ADR-0010 IPC 契约测试与真实 `RuntimeAuthority` ACL 正/负向测试。
+//! T-012 / T-018（ADR-0010 / ADR-0011）IPC 契约测试与真实 `RuntimeAuthority` ACL 正/负向测试。
 //!
-//! 锁住全部 5 个应用命令的 JSON 入参键名、DTO `camelCase` 字段与 `deny_unknown_fields`、
-//! `ChatStreamEnvelope` 事件标签与 `IpcErrorCode` 枚举、二次脱敏规则，以及
-//! `tauri::test::mock_builder` + `generate_context!()` 下的最小授权边界。
+//! 锁住全部 9 个应用命令的 JSON 入参键名、DTO `camelCase` 字段与 `deny_unknown_fields`、
+//! 双端黄金 DTO 契约、`SessionDetailDto` 安全投影零残留、`ChatStreamEnvelope` 事件标签与 `IpcErrorCode` 枚举、
+//! 二次脱敏规则，以及 `tauri::test::mock_builder` + `generate_context!()` 下的最小授权边界。
 
 use std::collections::HashMap;
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
 
-use agent_core::{CoreError, SecretString};
+use agent_core::{
+    ContentBlock, CoreError, Message, ProtocolKind, ReasoningOpaque, Role, SecretString,
+    SessionRecord, StoredMessage, ToolResultContent,
+};
 use serde_json::{Value, json};
 use tauri::Manager;
 use tauri::ipc::{CallbackFn, InvokeBody};
@@ -17,11 +20,12 @@ use tauri::webview::InvokeRequest;
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::net::TcpListener;
 use zach_agent_lib::{
-    AuthModeDto, CancelRunAck, CancelRunInput, ChatRuntime, ChatStreamEnvelope, ChatStreamEvent,
-    DEFAULT_MODEL, DEFAULT_PROVIDER, IpcError, IpcErrorCode, KeychainCredentialStore,
-    KeychainDriver, PlatformDto, RunFinishedOutcomeDto, RuntimeStatusDto,
-    SaveConnectionConfigInput, SendMessageInput, StartRunAck, TokenUsageDto, configure_builder,
-    to_ipc_error,
+    AuthModeDto, CancelRunAck, CancelRunInput, ChatMessageDto, ChatMessageRoleDto, ChatRuntime,
+    ChatStreamEnvelope, ChatStreamEvent, DEFAULT_MODEL, DEFAULT_PROVIDER, DeleteSessionAck,
+    IpcError, IpcErrorCode, KeychainCredentialStore, KeychainDriver, PlatformDto,
+    RenameSessionInput, RunFinishedOutcomeDto, RuntimeStatusDto, SaveConnectionConfigInput,
+    SendMessageInput, SessionDetailDto, SessionIdInput, SessionSummaryDto, StartRunAck,
+    TokenUsageDto, configure_builder, project_session_detail, to_ipc_error,
 };
 
 #[derive(Default)]
@@ -591,7 +595,7 @@ fn to_ipc_error_maps_core_errors_and_redacts_all_secret_patterns() {
 }
 
 #[test]
-fn acl_allows_all_five_commands_from_main_local_origin() {
+fn acl_allows_all_nine_commands_from_main_local_origin() {
     // 启本地最小 HTTP 应答服务器，验证 send_message 在真实 mock_builder + ACL 下也能走完命令绑定与通道反序列化。
     let rt = tokio::runtime::Builder::new_multi_thread()
         .enable_all()
@@ -736,6 +740,70 @@ fn acl_allows_all_five_commands_from_main_local_origin() {
             .deserialize()
             .expect("反序列化 CancelRunAck 失败");
 
+        // 6. list_sessions
+        let list_res = tauri::test::get_ipc_response(
+            &main_window,
+            make_invoke("list_sessions", local_origin(), json!({})),
+        )
+        .expect("main 本地源调用 list_sessions 应通过 ACL");
+        let sessions: Vec<SessionSummaryDto> = list_res
+            .deserialize()
+            .expect("反序列化 list_sessions 返回失败");
+        assert!(
+            sessions.iter().any(|s| s.id == ack.session_id),
+            "list_sessions 应包含新建会话"
+        );
+
+        // 7. get_session_detail (使用 { input } 键名)
+        let detail_res = tauri::test::get_ipc_response(
+            &main_window,
+            make_invoke(
+                "get_session_detail",
+                local_origin(),
+                json!({ "input": { "sessionId": ack.session_id } }),
+            ),
+        )
+        .expect("main 本地源调用 get_session_detail 应通过 ACL");
+        let detail: SessionDetailDto = detail_res
+            .deserialize()
+            .expect("反序列化 SessionDetailDto 失败");
+        assert_eq!(detail.session.id, ack.session_id);
+
+        // 8. rename_session (使用 { input } 键名)
+        let rename_res = tauri::test::get_ipc_response(
+            &main_window,
+            make_invoke(
+                "rename_session",
+                local_origin(),
+                json!({
+                    "input": {
+                        "sessionId": ack.session_id,
+                        "title": "ACL 重命名测试"
+                    }
+                }),
+            ),
+        )
+        .expect("main 本地源调用 rename_session 应通过 ACL");
+        let renamed: SessionSummaryDto = rename_res
+            .deserialize()
+            .expect("反序列化 rename_session 返回失败");
+        assert_eq!(renamed.title, "ACL 重命名测试");
+
+        // 9. delete_session (对不存在 ID 幂等删除验证 ACL 放行，避免与刚启动的后台运行撞锁)
+        let delete_res = tauri::test::get_ipc_response(
+            &main_window,
+            make_invoke(
+                "delete_session",
+                local_origin(),
+                json!({ "input": { "sessionId": "non-existent-acl-session" } }),
+            ),
+        )
+        .expect("main 本地源调用 delete_session 应通过 ACL");
+        let delete_ack: DeleteSessionAck = delete_res
+            .deserialize()
+            .expect("反序列化 DeleteSessionAck 失败");
+        assert!(!delete_ack.deleted);
+
         verified_cb.store(true, Ordering::SeqCst);
         main_window.close().expect("关闭测试 main 窗口失败");
     });
@@ -800,6 +868,16 @@ fn acl_rejects_non_main_window_remote_origin_and_undeclared_event_listen() {
                 }),
             ),
             ("cancel_run", json!({ "input": { "sessionId": "s1" } })),
+            ("list_sessions", json!({})),
+            (
+                "get_session_detail",
+                json!({ "input": { "sessionId": "s1" } }),
+            ),
+            (
+                "rename_session",
+                json!({ "input": { "sessionId": "s1", "title": "新标题" } }),
+            ),
+            ("delete_session", json!({ "input": { "sessionId": "s1" } })),
         ];
 
         // 1. 非 main 窗口调用任意应用命令均应被 RuntimeAuthority 拒绝
@@ -860,4 +938,345 @@ fn acl_rejects_non_main_window_remote_origin_and_undeclared_event_listen() {
         verified.load(Ordering::SeqCst),
         "MockRuntime 应触发 RunEvent::Ready 并完成 ACL 负向断言"
     );
+}
+
+#[test]
+fn session_dtos_align_with_shared_golden_fixture_and_deny_unknown_fields() {
+    const GOLDEN_RAW: &str = include_str!("../../src/test/fixtures/session-ipc-golden.json");
+    let golden: Value = serde_json::from_str(GOLDEN_RAW).expect("黄金 DTO JSON 必须合法");
+
+    let sid_input: SessionIdInput = serde_json::from_value(golden["sessionIdInput"].clone())
+        .expect("黄金 SessionIdInput 应反序列化成功");
+    assert_eq!(sid_input.session_id, "sess-golden-1");
+    assert!(
+        serde_json::from_value::<SessionIdInput>(json!({ "session_id": "s1" })).is_err(),
+        "SessionIdInput 必须拒绝 snake_case"
+    );
+    assert!(
+        serde_json::from_value::<SessionIdInput>(json!({ "sessionId": "s1", "extra": 1 })).is_err(),
+        "SessionIdInput 必须拒绝未知字段"
+    );
+
+    let rename_input: RenameSessionInput =
+        serde_json::from_value(golden["renameSessionInput"].clone())
+            .expect("黄金 RenameSessionInput 应反序列化成功");
+    assert_eq!(rename_input.session_id, "sess-golden-1");
+    assert_eq!(rename_input.title, "重构存储层契约");
+    assert!(
+        serde_json::from_value::<RenameSessionInput>(json!({
+            "sessionId": "s1",
+            "title": "x",
+            "extra": true
+        }))
+        .is_err(),
+        "RenameSessionInput 必须拒绝未知字段"
+    );
+
+    let summary_with_model = SessionSummaryDto::from_record(
+        SessionRecord {
+            id: "sess-golden-1".into(),
+            title: "重构存储层契约".into(),
+            model: Some("claude-sonnet-4-5".into()),
+            created_at_ms: 1_733_100_000_000,
+            updated_at_ms: 1_733_100_050_000,
+        },
+        false,
+    );
+    assert_eq!(
+        serde_json::to_value(&summary_with_model).unwrap(),
+        golden["sessionSummary"]
+    );
+
+    let summary_without_model = SessionSummaryDto::from_record(
+        SessionRecord {
+            id: "sess-golden-2".into(),
+            title: "无模型字段旧会话".into(),
+            model: None,
+            created_at_ms: 1_733_000_000_000,
+            updated_at_ms: 1_733_000_010_000,
+        },
+        true,
+    );
+    let without_model_val = serde_json::to_value(&summary_without_model).unwrap();
+    assert_eq!(without_model_val, golden["sessionSummaryWithoutModel"]);
+    assert!(
+        without_model_val.get("model").is_none(),
+        "model 为 None 时必须省略该键"
+    );
+
+    let delete_ack = DeleteSessionAck { deleted: true };
+    assert_eq!(
+        serde_json::to_value(delete_ack).unwrap(),
+        golden["deleteSessionAck"]
+    );
+
+    let detail = project_session_detail(
+        SessionRecord {
+            id: "sess-golden-1".into(),
+            title: "重构存储层契约".into(),
+            model: Some("claude-sonnet-4-5".into()),
+            created_at_ms: 1_733_100_000_000,
+            updated_at_ms: 1_733_100_050_000,
+        },
+        &[
+            StoredMessage {
+                id: "m-user-1".into(),
+                session_id: "sess-golden-1".into(),
+                seq: 0,
+                message: Message {
+                    role: Role::User,
+                    content: vec![ContentBlock::Text {
+                        text: "请总结本次持久化改造".into(),
+                    }],
+                },
+                created_at_ms: 1_733_100_010_000,
+            },
+            StoredMessage {
+                id: "m-asst-1".into(),
+                session_id: "sess-golden-1".into(),
+                seq: 1,
+                message: Message {
+                    role: Role::Assistant,
+                    content: vec![ContentBlock::Text {
+                        text: "第一段结论".into(),
+                    }],
+                },
+                created_at_ms: 1_733_100_020_000,
+            },
+            StoredMessage {
+                id: "m-asst-2".into(),
+                session_id: "sess-golden-1".into(),
+                seq: 2,
+                message: Message {
+                    role: Role::Assistant,
+                    content: vec![ContentBlock::Text {
+                        text: "第二段细节".into(),
+                    }],
+                },
+                created_at_ms: 1_733_100_030_000,
+            },
+        ],
+        false,
+    );
+    assert_eq!(
+        serde_json::to_value(&detail).unwrap(),
+        golden["sessionDetail"]
+    );
+    assert_eq!(
+        detail.messages[0],
+        ChatMessageDto {
+            id: "m-user-1".into(),
+            role: ChatMessageRoleDto::User,
+            content: "请总结本次持久化改造".into(),
+            status: None,
+        }
+    );
+}
+
+#[test]
+fn project_session_detail_excludes_tool_results_opaque_and_all_secret_patterns() {
+    let session = SessionRecord {
+        id: "sess-redact-check".into(),
+        title: "安全投影测试".into(),
+        model: Some("claude-sonnet-4-5".into()),
+        created_at_ms: 1000,
+        updated_at_ms: 2000,
+    };
+
+    let messages = vec![
+        // 乱序传入以验证按 seq ASC 划分，以及首条 User 前孤立记录归虚拟前置区间。
+        StoredMessage {
+            id: "m-orphan-tool".into(),
+            session_id: "sess-redact-check".into(),
+            seq: 1,
+            message: Message {
+                role: Role::Tool,
+                content: vec![ContentBlock::ToolResult {
+                    tool_use_id: "orphan-tu".into(),
+                    content: vec![ToolResultContent::Text(
+                        "orphan ghp_OrphanLeakToken1234567890".into(),
+                    )],
+                    is_error: false,
+                }],
+            },
+            created_at_ms: 1002,
+        },
+        StoredMessage {
+            id: "m-orphan-asst".into(),
+            session_id: "sess-redact-check".into(),
+            seq: 0,
+            message: Message {
+                role: Role::Assistant,
+                content: vec![ContentBlock::Text {
+                    text: "前置系统问候".into(),
+                }],
+            },
+            created_at_ms: 1001,
+        },
+        StoredMessage {
+            id: "m-u1".into(),
+            session_id: "sess-redact-check".into(),
+            seq: 2,
+            message: Message {
+                role: Role::User,
+                content: vec![ContentBlock::Text {
+                    text: "检查环境变量".into(),
+                }],
+            },
+            created_at_ms: 1010,
+        },
+        StoredMessage {
+            id: "m-a1".into(),
+            session_id: "sess-redact-check".into(),
+            seq: 3,
+            message: Message {
+                role: Role::Assistant,
+                content: vec![
+                    ContentBlock::Thinking {
+                        text: "思考过程不应混入正文".into(),
+                        opaque: Some(ReasoningOpaque {
+                            protocol: ProtocolKind::AnthropicMessages,
+                            payload: "sig_secret_thinking_opaque_payload_001".into(),
+                            item_id: Some("rs_thinking_001".into()),
+                        }),
+                    },
+                    ContentBlock::RedactedThinking {
+                        opaque: ReasoningOpaque {
+                            protocol: ProtocolKind::OpenAiResponses,
+                            payload: "enc_secret_redacted_opaque_payload_002".into(),
+                            item_id: Some("rs_redacted_002".into()),
+                        },
+                    },
+                    ContentBlock::ToolUse {
+                        id: "tu-secret".into(),
+                        name: "shell".into(),
+                        input: json!({
+                            "cmd": "env",
+                            "api_key": "sk-tool-arg-secret-999"
+                        }),
+                    },
+                    ContentBlock::Text { text: "".into() },
+                    ContentBlock::Text {
+                        text: "正在分析配置".into(),
+                    },
+                ],
+            },
+            created_at_ms: 1020,
+        },
+        StoredMessage {
+            id: "m-t1".into(),
+            session_id: "sess-redact-check".into(),
+            seq: 4,
+            message: Message {
+                role: Role::Tool,
+                content: vec![ContentBlock::ToolResult {
+                    tool_use_id: "tu-secret".into(),
+                    content: vec![ToolResultContent::Text(
+                        concat!(
+                            "GITHUB_TOKEN=ghp_SecretToken1234567890abcd ",
+                            "AWS_KEY=AKIAIOSFODNN7EXAMPLE ",
+                            "api_key=raw_inline_api_key_secret ",
+                            "password=super_secret_db_pwd ",
+                            "DSN=https://dbuser:dbpass999@internal.example.com/prod"
+                        )
+                        .into(),
+                    )],
+                    is_error: false,
+                }],
+            },
+            created_at_ms: 1030,
+        },
+        StoredMessage {
+            id: "m-a2".into(),
+            session_id: "sess-redact-check".into(),
+            seq: 5,
+            message: Message {
+                role: Role::Assistant,
+                content: vec![ContentBlock::Text {
+                    text: "已核验完成，未发现异常。".into(),
+                }],
+            },
+            created_at_ms: 1040,
+        },
+        // 第 2 回合仅含工具交互与思考，无任何 Assistant Text，不输出空助手消息或 tool 消息。
+        StoredMessage {
+            id: "m-u2".into(),
+            session_id: "sess-redact-check".into(),
+            seq: 6,
+            message: Message {
+                role: Role::User,
+                content: vec![ContentBlock::Text {
+                    text: "只运行工具".into(),
+                }],
+            },
+            created_at_ms: 1050,
+        },
+        StoredMessage {
+            id: "m-a3".into(),
+            session_id: "sess-redact-check".into(),
+            seq: 7,
+            message: Message {
+                role: Role::Assistant,
+                content: vec![ContentBlock::ToolUse {
+                    id: "tu-only".into(),
+                    name: "read".into(),
+                    input: json!({ "path": ".env" }),
+                }],
+            },
+            created_at_ms: 1060,
+        },
+        StoredMessage {
+            id: "m-t2".into(),
+            session_id: "sess-redact-check".into(),
+            seq: 8,
+            message: Message {
+                role: Role::Tool,
+                content: vec![ContentBlock::ToolResult {
+                    tool_use_id: "tu-only".into(),
+                    content: vec![ToolResultContent::Text(
+                        "password=turn2_hidden_secret".into(),
+                    )],
+                    is_error: false,
+                }],
+            },
+            created_at_ms: 1070,
+        },
+    ];
+
+    let detail = project_session_detail(session, &messages, false);
+    assert_eq!(detail.messages.len(), 4);
+    assert_eq!(detail.messages[0].role, ChatMessageRoleDto::Assistant);
+    assert_eq!(detail.messages[0].content, "前置系统问候");
+    assert_eq!(detail.messages[1].role, ChatMessageRoleDto::User);
+    assert_eq!(detail.messages[1].content, "检查环境变量");
+    assert_eq!(detail.messages[2].role, ChatMessageRoleDto::Assistant);
+    assert_eq!(
+        detail.messages[2].content,
+        "正在分析配置\n\n已核验完成，未发现异常。"
+    );
+    assert_eq!(detail.messages[3].role, ChatMessageRoleDto::User);
+    assert_eq!(detail.messages[3].content, "只运行工具");
+
+    let serialized = serde_json::to_string(&detail).expect("序列化 SessionDetailDto 失败");
+    for forbidden in [
+        "\"role\":\"tool\"",
+        "opaque",
+        "sig_secret_thinking_opaque_payload_001",
+        "enc_secret_redacted_opaque_payload_002",
+        "rs_thinking_001",
+        "rs_redacted_002",
+        "思考过程不应混入正文",
+        "sk-tool-arg-secret-999",
+        "ghp_",
+        "AKIA",
+        "api_key=",
+        "password=",
+        "dbuser:dbpass999@",
+        "turn2_hidden_secret",
+    ] {
+        assert!(
+            !serialized.contains(forbidden),
+            "SessionDetailDto 序列化 JSON 泄露禁止字段 `{forbidden}`：{serialized}"
+        );
+    }
 }

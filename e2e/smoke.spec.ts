@@ -323,13 +323,18 @@ test.describe("桌面双栏工作台端到端冒烟路径", () => {
     await expect(streamAlert).toBeVisible();
     await expect(streamAlert).toContainText("上游服务限流 429");
 
-    // 第 4 轮进行中点击“新建会话”：先 cancelRun，再切空会话并屏蔽旧 runId 迟到增量。
+    // 第 4 轮进行中点击“新建会话”：不中断后台流，旧会话在左栏亮起呼吸点并严格隔离迟到增量。
     await composer.fill("准备切新会话");
     await composer.press("Enter");
     await expect(transcript.getByText("旧会话半截输出")).toBeVisible();
 
     await page.getByRole("button", { name: "新建会话" }).click();
     await expect(page.getByRole("heading", { level: 1, name: "开始新对话" })).toBeVisible();
+
+    const sidebar = page.getByRole("navigation", { name: "侧栏" });
+    const bgSessionRow = sidebar.locator("[data-session-id='sess-e2e-1']");
+    await expect(bgSessionRow.getByLabel("正在生成")).toBeVisible();
+    await expect(bgSessionRow.getByRole("button", { name: "删除会话：请总结今天的变更" })).toBeDisabled();
 
     await emitMockEvent(page, "run-e2e-4", {
       sessionId: "sess-e2e-1",
@@ -338,11 +343,17 @@ test.describe("桌面双栏工作台端到端冒烟路径", () => {
       type: "text_delta",
       stepIndex: 0,
       blockIndex: 0,
-      delta: "不应泄露到新会话",
+      delta: "后台继续生成的尾巴",
     });
-    await expect(page.getByText("不应泄露到新会话")).toHaveCount(0);
+    await expect(page.getByText("后台继续生成的尾巴")).toHaveCount(0);
 
-    // 校验第 2 轮携带了第 1 轮的 sessionId，且停止与新建会话均调用了 cancel_run。
+    // 切回 sess-e2e-1 确认后台输出已完整累积，随后收尾并解除呼吸点。
+    await bgSessionRow.getByRole("button", { name: /^请总结今天的变更/ }).click();
+    await expect(transcript.getByText("旧会话半截输出后台继续生成的尾巴")).toBeVisible();
+    await finishMockRun(page, "run-e2e-4", "completed");
+    await expect(bgSessionRow.getByLabel("正在生成")).toHaveCount(0);
+
+    // 校验第 2 轮携带了第 1 轮的 sessionId，且显式停止调用了 cancel_run（新建会话未强杀后台流）。
     const calls = await readInvokedCalls(page);
     const sendCalls = calls.filter((c) => c.cmd === "send_message");
     expect(sendCalls).toHaveLength(4);
@@ -350,8 +361,115 @@ test.describe("桌面双栏工作台端到端冒烟路径", () => {
       "sess-e2e-1",
     );
     const cancelCalls = calls.filter((c) => c.cmd === "cancel_run");
-    expect(cancelCalls).toHaveLength(2);
+    expect(cancelCalls).toHaveLength(1);
 
+    expect(errors.pageErrors).toEqual([]);
+    expect(errors.consoleErrors).toEqual([]);
+  });
+
+  test("左栏时间分组冷启动加载、会话切换、行内重命名校验与安全删除闭环", async ({ page }) => {
+    const errors = trackPageErrors(page);
+    const now = Date.now();
+    const yesterday = now - 24 * 60 * 60 * 1000;
+    const earlier = now - 5 * 24 * 60 * 60 * 1000;
+
+    await installTauriMock(page, {
+      runtimeStatus: { platform: "windows", apiKeyConfigured: true },
+      initialSessions: [
+        {
+          id: "sess-today",
+          title: "SQLite 持久化改造",
+          model: "claude-sonnet-4-5",
+          createdAtMs: now - 3_000,
+          updatedAtMs: now,
+          isActive: false,
+        },
+        {
+          id: "sess-yesterday",
+          title: "IPC 流事件契约评审",
+          model: "claude-sonnet-4-5",
+          createdAtMs: yesterday - 2_000,
+          updatedAtMs: yesterday,
+          isActive: false,
+        },
+        {
+          id: "sess-earlier",
+          title: "早期视觉标尺校准",
+          createdAtMs: earlier,
+          updatedAtMs: earlier,
+          isActive: false,
+        },
+      ],
+      initialMessages: {
+        "sess-today": [
+          { id: "m-t1", role: "user", content: "确认单文件落盘路径" },
+          { id: "m-t2", role: "assistant", content: "位于 app_data_dir/zach-agent.sqlite。", status: "completed" },
+        ],
+        "sess-yesterday": [
+          { id: "m-y1", role: "user", content: "列出新增命令" },
+          { id: "m-y2", role: "assistant", content: "共新增 4 个最小授权会话管理命令。", status: "completed" },
+        ],
+        "sess-earlier": [
+          { id: "m-e1", role: "user", content: "左栏对比度红线" },
+          { id: "m-e2", role: "assistant", content: "左栏内联报错仅使用 text-danger。", status: "completed" },
+        ],
+      },
+    });
+
+    await page.goto("/");
+
+    const sidebar = page.getByRole("navigation", { name: "侧栏" });
+    await expect(sidebar.getByRole("region", { name: "今天" })).toBeVisible();
+    await expect(sidebar.getByRole("region", { name: "昨天" })).toBeVisible();
+    await expect(sidebar.getByRole("region", { name: "更早" })).toBeVisible();
+
+    // 冷启动自动加载 sessions[0]。
+    await expect(page.getByText("位于 app_data_dir/zach-agent.sqlite。")).toBeVisible();
+    await expect(page.getByRole("banner")).toContainText("SQLite 持久化改造");
+
+    // 切换至昨天会话。
+    await sidebar.getByRole("button", { name: "IPC 流事件契约评审", exact: true }).click();
+    await expect(page.getByText("共新增 4 个最小授权会话管理命令。")).toBeVisible();
+    await expect(page.getByRole("banner")).toContainText("IPC 流事件契约评审");
+
+    // 悬停展示重命名按钮，提交空白标题验证左栏 text-danger 报错且无 bg-danger-soft。
+    const yesterdayRow = sidebar.locator("[data-session-id='sess-yesterday']");
+    await yesterdayRow.hover();
+    await yesterdayRow.getByRole("button", { name: "重命名会话：IPC 流事件契约评审" }).click();
+    const renameInput = sidebar.getByLabel("编辑会话标题");
+    await renameInput.fill("   ");
+    await renameInput.press("Enter");
+
+    const sidebarAlert = sidebar.getByRole("alert");
+    await expect(sidebarAlert).toBeVisible();
+    await expect(sidebarAlert).toContainText("会话标题不能为空");
+    const alertBg = await sidebarAlert.evaluate((el) => window.getComputedStyle(el).backgroundColor);
+    expect(alertBg).toBe("rgba(0, 0, 0, 0)");
+
+    await renameInput.fill("ADR-0011 契约定稿");
+    await renameInput.press("Enter");
+    await expect(page.getByRole("banner")).toContainText("ADR-0011 契约定稿");
+    await expect(sidebar.getByRole("alert")).toHaveCount(0);
+
+    // 悬停更早会话执行行内轻确认删除：先取消，再确认删除。
+    const earlierRow = sidebar.locator("[data-session-id='sess-earlier']");
+    await earlierRow.hover();
+    await earlierRow.getByRole("button", { name: "删除会话：早期视觉标尺校准" }).click();
+    await expect(sidebar.getByText("删除此会话？")).toBeVisible();
+    await sidebar.getByRole("button", { name: "取消删除" }).click();
+    await expect(sidebar.getByRole("button", { name: "早期视觉标尺校准", exact: true })).toBeVisible();
+
+    await earlierRow.hover();
+    await earlierRow.getByRole("button", { name: "删除会话：早期视觉标尺校准" }).click();
+    await sidebar.getByRole("button", { name: "确认删除" }).click();
+    await expect(sidebar.getByRole("button", { name: "早期视觉标尺校准", exact: true })).toHaveCount(0);
+    await expect(sidebar.getByRole("region", { name: "更早" })).toHaveCount(0);
+
+    const invoked = await readInvokedCommands(page);
+    expect(invoked).toContain("list_sessions");
+    expect(invoked).toContain("get_session_detail");
+    expect(invoked).toContain("rename_session");
+    expect(invoked).toContain("delete_session");
     expect(errors.pageErrors).toEqual([]);
     expect(errors.consoleErrors).toEqual([]);
   });

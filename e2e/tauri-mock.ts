@@ -3,12 +3,16 @@ import type { Page } from "@playwright/test";
 import type { AppInfo } from "../src/types/app-info";
 import type {
   CancelRunInput,
+  ChatMessageDto,
   ChatStreamEnvelope,
   IpcError,
+  RenameSessionInput,
   RunFinishedOutcome,
   RuntimeStatusDto,
   SaveConnectionConfigInput,
   SendMessageInput,
+  SessionIdInput,
+  SessionSummaryDto,
 } from "../src/types/chat";
 
 export type CommandOutcome<T> =
@@ -34,6 +38,8 @@ export type MockSendPlan =
 export interface TauriMockHandlers {
   app_info?: CommandOutcome<AppInfo>;
   runtimeStatus?: Partial<RuntimeStatusDto>;
+  initialSessions?: SessionSummaryDto[];
+  initialMessages?: Record<string, ChatMessageDto[]>;
   sendPlans?: MockSendPlan[];
 }
 
@@ -54,6 +60,7 @@ interface ActiveMockRun {
   channelId: number;
   seq: number;
   finished: boolean;
+  assistantText: string;
   timers: number[];
 }
 
@@ -78,7 +85,7 @@ interface TauriMockWindow extends Window {
   __ZACH_E2E_CONTROL__?: TauriMockControl;
 }
 
-// 在页面加载前注入 Tauri 2 内部 IPC 桥接替身（含 window.isTauri、Channel 回调表与新命令替身），
+// 在页面加载前注入 Tauri 2 内部 IPC 桥接替身（含 window.isTauri、Channel 回调表与 9 项应用命令替身），
 // 让 @tauri-apps/api/core 走真实调用链，无需在产品源码里加入测试分支。
 export async function installTauriMock(page: Page, handlers: TauriMockHandlers = {}): Promise<void> {
   await page.addInitScript((config: TauriMockHandlers) => {
@@ -103,6 +110,13 @@ export async function installTauriMock(page: Page, handlers: TauriMockHandlers =
       ...config.runtimeStatus,
     };
 
+    const sessions = new Map<string, SessionSummaryDto>();
+    const sessionMessages = new Map<string, ChatMessageDto[]>();
+    for (const s of config.initialSessions ?? []) {
+      sessions.set(s.id, { ...s });
+      sessionMessages.set(s.id, [...(config.initialMessages?.[s.id] ?? [])]);
+    }
+
     const sendPlans: MockSendPlan[] = [...(config.sendPlans ?? [])];
     const callbacks = new Map<number, (packet: ChannelPacket) => void>();
     const channelNextIndex = new Map<number, number>();
@@ -110,6 +124,25 @@ export async function installTauriMock(page: Page, handlers: TauriMockHandlers =
     let nextCallbackId = 1;
     let runCounter = 0;
     let sessionCounter = 0;
+    let messageCounter = 0;
+
+    function isSessionRunning(sessionId: string): boolean {
+      for (const run of runs.values()) {
+        if (run.sessionId === sessionId && !run.finished) return true;
+      }
+      return false;
+    }
+
+    function listSortedSessions(): SessionSummaryDto[] {
+      return [...sessions.values()]
+        .map((s) => ({ ...s, isActive: s.isActive || isSessionRunning(s.id) }))
+        .sort(
+          (a, b) =>
+            b.updatedAtMs - a.updatedAtMs ||
+            b.createdAtMs - a.createdAtMs ||
+            a.id.localeCompare(b.id),
+        );
+    }
 
     function pushPacket(channelId: number, packet: Omit<ChannelPacket, "index">): void {
       const cb = callbacks.get(channelId);
@@ -120,6 +153,9 @@ export async function installTauriMock(page: Page, handlers: TauriMockHandlers =
     }
 
     function sendEnvelope(run: ActiveMockRun, envelope: ChatStreamEnvelope): void {
+      if (envelope.type === "text_delta") {
+        run.assistantText += envelope.delta;
+      }
       pushPacket(run.channelId, { message: envelope });
     }
 
@@ -130,6 +166,23 @@ export async function installTauriMock(page: Page, handlers: TauriMockHandlers =
         window.clearTimeout(timer);
       }
       run.timers.length = 0;
+      if (run.assistantText.length > 0 && sessions.has(run.sessionId)) {
+        const list = sessionMessages.get(run.sessionId) ?? [];
+        list.push({
+          id: `mock-asst-${++messageCounter}`,
+          role: "assistant",
+          content: run.assistantText,
+          status: outcome,
+        });
+        sessionMessages.set(run.sessionId, list);
+        const existing = sessions.get(run.sessionId);
+        if (existing) {
+          sessions.set(run.sessionId, {
+            ...existing,
+            updatedAtMs: Math.max(existing.updatedAtMs, Date.now()),
+          });
+        }
+      }
       sendEnvelope(run, {
         sessionId: run.sessionId,
         runId: run.runId,
@@ -163,6 +216,14 @@ export async function installTauriMock(page: Page, handlers: TauriMockHandlers =
         return { code: "INVALID_INPUT", message: "baseUrl 不允许内嵌凭据", retryable: false };
       }
       return null;
+    }
+
+    function hasControlChar(text: string): boolean {
+      for (const ch of text) {
+        const code = ch.codePointAt(0) ?? 0;
+        if (code <= 0x1f || (code >= 0x7f && code <= 0x9f)) return true;
+      }
+      return false;
     }
 
     function parseChannelId(raw: unknown): number {
@@ -226,6 +287,103 @@ export async function installTauriMock(page: Page, handlers: TauriMockHandlers =
 
           case "get_runtime_status":
             return Promise.resolve({ ...status });
+
+          case "list_sessions":
+            return Promise.resolve(listSortedSessions());
+
+          case "get_session_detail": {
+            const input = args.input as SessionIdInput | undefined;
+            if (!input || !input.sessionId.trim()) {
+              return Promise.reject({
+                code: "INVALID_INPUT",
+                message: "sessionId 不能为空",
+                retryable: false,
+              });
+            }
+            const found = sessions.get(input.sessionId);
+            if (!found) {
+              return Promise.reject({
+                code: "INVALID_INPUT",
+                message: `会话 \`${input.sessionId}\` 不存在`,
+                retryable: false,
+              });
+            }
+            const active = isSessionRunning(found.id);
+            return Promise.resolve({
+              session: { ...found, isActive: active },
+              messages: [...(sessionMessages.get(found.id) ?? [])],
+              isActive: active,
+            });
+          }
+
+          case "rename_session": {
+            const input = args.input as RenameSessionInput | undefined;
+            if (!input || !input.sessionId.trim()) {
+              return Promise.reject({
+                code: "INVALID_INPUT",
+                message: "sessionId 不能为空",
+                retryable: false,
+              });
+            }
+            const trimmed = input.title.trim();
+            if (!trimmed) {
+              return Promise.reject({
+                code: "INVALID_INPUT",
+                message: "会话标题不能为空",
+                retryable: false,
+              });
+            }
+            if (Array.from(trimmed).length > 120) {
+              return Promise.reject({
+                code: "INVALID_INPUT",
+                message: "会话标题不能超过 120 个字符",
+                retryable: false,
+              });
+            }
+            if (hasControlChar(trimmed)) {
+              return Promise.reject({
+                code: "INVALID_INPUT",
+                message: "会话标题不能包含控制字符",
+                retryable: false,
+              });
+            }
+            const found = sessions.get(input.sessionId);
+            if (!found) {
+              return Promise.reject({
+                code: "INVALID_INPUT",
+                message: `会话 \`${input.sessionId}\` 不存在`,
+                retryable: false,
+              });
+            }
+            const updated: SessionSummaryDto = {
+              ...found,
+              title: trimmed,
+              isActive: isSessionRunning(found.id),
+            };
+            sessions.set(found.id, updated);
+            return Promise.resolve(updated);
+          }
+
+          case "delete_session": {
+            const input = args.input as SessionIdInput | undefined;
+            if (!input || !input.sessionId.trim()) {
+              return Promise.reject({
+                code: "INVALID_INPUT",
+                message: "sessionId 不能为空",
+                retryable: false,
+              });
+            }
+            if (isSessionRunning(input.sessionId)) {
+              return Promise.reject({
+                code: "RUN_ALREADY_ACTIVE",
+                message: "会话正在生成中，无法删除",
+                retryable: false,
+              });
+            }
+            const deleted = sessions.delete(input.sessionId);
+            sessionMessages.delete(input.sessionId);
+            return Promise.resolve({ deleted });
+          }
 
           case "save_connection_config": {
             const input = args.input as SaveConnectionConfigInput | undefined;
@@ -302,6 +460,44 @@ export async function installTauriMock(page: Page, handlers: TauriMockHandlers =
 
             const channelId = parseChannelId(args.onEvent);
             const sessionId = input.sessionId ?? plan.sessionId ?? `sess-${++sessionCounter}`;
+            if (isSessionRunning(sessionId)) {
+              return Promise.reject({
+                code: "RUN_ALREADY_ACTIVE",
+                message: `会话 \`${sessionId}\` 已有正在进行的运行`,
+                retryable: false,
+              });
+            }
+
+            const now = Date.now();
+            if (!sessions.has(sessionId)) {
+              const firstLine = input.content.trim().split(/\r?\n/)[0]?.trim() ?? "";
+              sessions.set(sessionId, {
+                id: sessionId,
+                title: Array.from(firstLine).slice(0, 48).join("") || "新对话",
+                model: status.model,
+                createdAtMs: now,
+                updatedAtMs: now,
+                // 运行态由 isSessionRunning(sessionId) 动态派生，避免结束时残留静态 true。
+                isActive: false,
+              });
+              sessionMessages.set(sessionId, []);
+            } else {
+              const existing = sessions.get(sessionId);
+              if (existing) {
+                sessions.set(sessionId, {
+                  ...existing,
+                  updatedAtMs: Math.max(existing.updatedAtMs, now),
+                });
+              }
+            }
+            const history = sessionMessages.get(sessionId) ?? [];
+            history.push({
+              id: `mock-user-${++messageCounter}`,
+              role: "user",
+              content: input.content,
+            });
+            sessionMessages.set(sessionId, history);
+
             const runId = plan.runId ?? `run-${++runCounter}`;
             const run: ActiveMockRun = {
               sessionId,
@@ -309,6 +505,7 @@ export async function installTauriMock(page: Page, handlers: TauriMockHandlers =
               channelId,
               seq: 0,
               finished: false,
+              assistantText: "",
               timers: [],
             };
             runs.set(runId, run);

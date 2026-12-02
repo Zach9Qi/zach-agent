@@ -949,6 +949,45 @@ impl Storage for MemoryStorage {
                 .unwrap_or_default())
         })
     }
+
+    fn rename_session<'a>(
+        &'a self,
+        session_id: &'a str,
+        title: &'a str,
+    ) -> BoxFuture<'a, Result<Option<SessionRecord>, CoreError>> {
+        Box::pin(async move {
+            if session_id.trim().is_empty() || title.trim().is_empty() {
+                return Err(CoreError::InvalidInput {
+                    message: "session_id 与 title 不能为空".into(),
+                });
+            }
+            let mut guard = self.sessions.lock().expect("test lock");
+            let Some(record) = guard.get_mut(session_id) else {
+                return Ok(None);
+            };
+            record.title = title.to_owned();
+            Ok(Some(record.clone()))
+        })
+    }
+
+    fn delete_session<'a>(&'a self, session_id: &'a str) -> BoxFuture<'a, Result<bool, CoreError>> {
+        Box::pin(async move {
+            if session_id.trim().is_empty() {
+                return Err(CoreError::InvalidInput {
+                    message: "session_id 不能为空".into(),
+                });
+            }
+            let removed = self
+                .sessions
+                .lock()
+                .expect("test lock")
+                .remove(session_id)
+                .is_some();
+            self.messages.lock().expect("test lock").remove(session_id);
+            self.traces.lock().expect("test lock").remove(session_id);
+            Ok(removed)
+        })
+    }
 }
 
 struct PassThroughContext;
@@ -1239,6 +1278,49 @@ fn spi_traits_are_dyn_compatible_and_contracts_hold() {
             .len(),
         1
     );
+    let renamed = block_on_with_timeout(
+        bundle.storage.rename_session("s1", "新标题"),
+        Duration::from_secs(1),
+    )
+    .unwrap()
+    .expect("s1 重命名应返回更新记录");
+    assert_eq!(renamed.title, "新标题");
+    assert_eq!(renamed.updated_at_ms, 2, "重命名不得修改 updated_at_ms");
+    assert_eq!(
+        block_on_with_timeout(
+            bundle.storage.rename_session("missing", "新标题"),
+            Duration::from_secs(1)
+        )
+        .unwrap(),
+        None
+    );
+    assert!(
+        block_on_with_timeout(bundle.storage.delete_session("s1"), Duration::from_secs(1)).unwrap()
+    );
+    assert!(
+        !block_on_with_timeout(bundle.storage.delete_session("s1"), Duration::from_secs(1))
+            .unwrap()
+    );
+    assert_eq!(
+        block_on_with_timeout(bundle.storage.get_session("s1"), Duration::from_secs(1)).unwrap(),
+        None
+    );
+    assert!(
+        block_on_with_timeout(bundle.storage.load_messages("s1"), Duration::from_secs(1))
+            .unwrap()
+            .is_empty()
+    );
+    assert!(
+        block_on_with_timeout(bundle.storage.load_traces("s1"), Duration::from_secs(1))
+            .unwrap()
+            .is_empty()
+    );
+    let noop: Arc<dyn Storage> = Arc::new(agent_core::NoopStorage);
+    assert_eq!(
+        block_on_with_timeout(noop.rename_session("s1", "x"), Duration::from_secs(1)).unwrap(),
+        None
+    );
+    assert!(!block_on_with_timeout(noop.delete_session("s1"), Duration::from_secs(1)).unwrap());
 
     // CredentialStore 契约：缺密钥 Ok(None)，写入可读，删除后 Ok(None)，后端异常 Err(Credential)
     assert_eq!(

@@ -5500,6 +5500,7 @@ dependencies = [
  "reqwest",
  "serde",
  "serde_json",
+ "storage-sqlite",
  "tauri",
  "tauri-build",
  "tokio",

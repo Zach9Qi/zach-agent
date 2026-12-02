@@ -5,11 +5,16 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 import { THEME_STORAGE_KEY } from "@/lib/theme";
 import type {
   CancelRunInput,
+  ChatMessageDto,
   ChatStreamEnvelope,
   Platform,
+  RenameSessionInput,
   RuntimeStatusDto,
   SaveConnectionConfigInput,
   SendMessageInput,
+  SessionDetailDto,
+  SessionIdInput,
+  SessionSummaryDto,
   StartRunAck,
 } from "@/types/chat";
 
@@ -37,6 +42,11 @@ interface TauriTestWindow extends Window {
 
 type InvokeFn = (cmd: string, args?: Record<string, unknown>) => Promise<unknown>;
 
+interface DeferredDetailRequest {
+  sessionId: string;
+  resolve: () => void;
+}
+
 interface DesktopTestHarness {
   invoke: ReturnType<typeof vi.fn<InvokeFn>>;
   channels: Map<string, string>;
@@ -45,13 +55,24 @@ interface DesktopTestHarness {
   sendInputs: SendMessageInput[];
   cancelInputs: CancelRunInput[];
   saveInputs: SaveConnectionConfigInput[];
+  renameInputs: RenameSessionInput[];
+  deleteInputs: SessionIdInput[];
   failNextSend?: { code: string; message: string; retryable: boolean } | undefined;
   failNextSave?: { code: string; message: string; retryable: boolean } | undefined;
   deferNextSend?: boolean | undefined;
   resolveDeferredSend?: (() => void) | undefined;
+  deferDetailFor?: Set<string> | undefined;
+  deferredDetails: DeferredDetailRequest[];
+  resolveDeferredList?: (() => void) | undefined;
 }
 
-function setupDesktopMock(options?: { platform?: Platform; apiKeyConfigured?: boolean }): DesktopTestHarness {
+function setupDesktopMock(options?: {
+  platform?: Platform;
+  apiKeyConfigured?: boolean;
+  initialSessions?: SessionSummaryDto[];
+  initialMessages?: Record<string, ChatMessageDto[]>;
+  deferInitialList?: boolean;
+}): DesktopTestHarness {
   let status: RuntimeStatusDto = {
     platform: options?.platform ?? "windows",
     provider: "anthropic",
@@ -61,14 +82,36 @@ function setupDesktopMock(options?: { platform?: Platform; apiKeyConfigured?: bo
     apiKeyConfigured: options?.apiKeyConfigured ?? true,
   };
 
+  const sessionMap = new Map<string, SessionSummaryDto>();
+  const messagesMap = new Map<string, ChatMessageDto[]>();
+  const activeRunSessions = new Set<string>();
+  const runAssistantBuffer = new Map<string, { sessionId: string; text: string }>();
+
+  for (const s of options?.initialSessions ?? []) {
+    sessionMap.set(s.id, { ...s });
+    messagesMap.set(s.id, [...(options?.initialMessages?.[s.id] ?? [])]);
+  }
+
   const callbacks = new Map<number, (packet: ChannelPacket) => void>();
   const nextIndices = new Map<number, number>();
   const channels = new Map<string, string>();
   const sendInputs: SendMessageInput[] = [];
   const cancelInputs: CancelRunInput[] = [];
   const saveInputs: SaveConnectionConfigInput[] = [];
+  const renameInputs: RenameSessionInput[] = [];
+  const deleteInputs: SessionIdInput[] = [];
+  const deferredDetails: DeferredDetailRequest[] = [];
   let nextCbId = 1;
   let runSeq = 0;
+  let sessionSeq = 0;
+  let msgSeq = 0;
+  let deferFirstList = Boolean(options?.deferInitialList);
+
+  function sortedSessions(): SessionSummaryDto[] {
+    return [...sessionMap.values()]
+      .map((s) => ({ ...s, isActive: activeRunSessions.has(s.id) }))
+      .sort((a, b) => b.updatedAtMs - a.updatedAtMs || b.createdAtMs - a.createdAtMs || a.id.localeCompare(b.id));
+  }
 
   const harness: DesktopTestHarness = {
     invoke: vi.fn<InvokeFn>(),
@@ -76,10 +119,34 @@ function setupDesktopMock(options?: { platform?: Platform; apiKeyConfigured?: bo
     sendInputs,
     cancelInputs,
     saveInputs,
+    renameInputs,
+    deleteInputs,
+    deferredDetails,
     setStatus(next) {
       status = next;
     },
     emit(runId, envelope) {
+      if (envelope.type === "text_delta") {
+        const buf = runAssistantBuffer.get(runId);
+        if (buf) buf.text += envelope.delta;
+      } else if (envelope.type === "run_finished") {
+        const buf = runAssistantBuffer.get(runId);
+        if (buf) {
+          activeRunSessions.delete(buf.sessionId);
+          if (buf.text.length > 0) {
+            const list = messagesMap.get(buf.sessionId) ?? [];
+            list.push({
+              id: `persisted-a-${++msgSeq}`,
+              role: "assistant",
+              content: buf.text,
+              status: envelope.outcome,
+            });
+            messagesMap.set(buf.sessionId, list);
+          }
+          runAssistantBuffer.delete(runId);
+        }
+      }
+
       const token = channels.get(runId);
       if (!token) throw new Error(`未找到 runId=${runId} 对应的 Channel`);
       const match = /^__CHANNEL__:(\d+)$/.exec(token);
@@ -103,6 +170,91 @@ function setupDesktopMock(options?: { platform?: Platform; apiKeyConfigured?: bo
         });
       case "get_runtime_status":
         return Promise.resolve(status);
+      case "list_sessions": {
+        if (deferFirstList) {
+          deferFirstList = false;
+          return new Promise<SessionSummaryDto[]>((resolve) => {
+            harness.resolveDeferredList = () => {
+              harness.resolveDeferredList = undefined;
+              resolve(sortedSessions());
+            };
+          });
+        }
+        return Promise.resolve(sortedSessions());
+      }
+      case "get_session_detail": {
+        const input = args.input as SessionIdInput;
+        const found = sessionMap.get(input.sessionId);
+        if (!found) {
+          return Promise.reject({
+            code: "INVALID_INPUT",
+            message: `会话 \`${input.sessionId}\` 不存在`,
+            retryable: false,
+          });
+        }
+        const buildDetail = (): SessionDetailDto => ({
+          session: { ...found, isActive: activeRunSessions.has(found.id) },
+          messages: [...(messagesMap.get(found.id) ?? [])],
+          isActive: activeRunSessions.has(found.id),
+        });
+        if (harness.deferDetailFor?.has(input.sessionId)) {
+          return new Promise<SessionDetailDto>((resolve) => {
+            deferredDetails.push({
+              sessionId: input.sessionId,
+              resolve: () => resolve(buildDetail()),
+            });
+          });
+        }
+        return Promise.resolve(buildDetail());
+      }
+      case "rename_session": {
+        const input = args.input as RenameSessionInput;
+        renameInputs.push(input);
+        const trimmed = input.title.trim();
+        if (trimmed.length === 0) {
+          return Promise.reject({
+            code: "INVALID_INPUT",
+            message: "会话标题不能为空",
+            retryable: false,
+          });
+        }
+        if (Array.from(trimmed).length > 120) {
+          return Promise.reject({
+            code: "INVALID_INPUT",
+            message: "会话标题不能超过 120 个字符",
+            retryable: false,
+          });
+        }
+        const found = sessionMap.get(input.sessionId);
+        if (!found) {
+          return Promise.reject({
+            code: "INVALID_INPUT",
+            message: `会话 \`${input.sessionId}\` 不存在`,
+            retryable: false,
+          });
+        }
+        const updated: SessionSummaryDto = {
+          ...found,
+          title: trimmed,
+          isActive: activeRunSessions.has(found.id),
+        };
+        sessionMap.set(found.id, updated);
+        return Promise.resolve(updated);
+      }
+      case "delete_session": {
+        const input = args.input as SessionIdInput;
+        deleteInputs.push(input);
+        if (activeRunSessions.has(input.sessionId)) {
+          return Promise.reject({
+            code: "RUN_ALREADY_ACTIVE",
+            message: "会话正在生成中，无法删除",
+            retryable: false,
+          });
+        }
+        const deleted = sessionMap.delete(input.sessionId);
+        messagesMap.delete(input.sessionId);
+        return Promise.resolve({ deleted });
+      }
       case "save_connection_config": {
         const input = args.input as SaveConnectionConfigInput;
         saveInputs.push(input);
@@ -140,7 +292,31 @@ function setupDesktopMock(options?: { platform?: Platform; apiKeyConfigured?: bo
           });
         }
         const runId = `run-${++runSeq}`;
-        const sessionId = input.sessionId ?? "sess-1";
+        const sessionId = input.sessionId ?? `sess-${++sessionSeq}`;
+        const now = Date.now();
+        if (!sessionMap.has(sessionId)) {
+          sessionMap.set(sessionId, {
+            id: sessionId,
+            title: input.content.trim().slice(0, 48) || "新对话",
+            model: status.model,
+            createdAtMs: now,
+            updatedAtMs: now,
+            isActive: true,
+          });
+          messagesMap.set(sessionId, []);
+        } else {
+          const existing = sessionMap.get(sessionId);
+          if (existing) {
+            sessionMap.set(sessionId, { ...existing, updatedAtMs: Math.max(existing.updatedAtMs, now) });
+          }
+        }
+        const history = messagesMap.get(sessionId) ?? [];
+        history.push({ id: `persisted-u-${++msgSeq}`, role: "user", content: input.content });
+        messagesMap.set(sessionId, history);
+
+        activeRunSessions.add(sessionId);
+        runAssistantBuffer.set(runId, { sessionId, text: "" });
+
         const ch = args.onEvent as { toJSON: () => string };
         channels.set(runId, ch.toJSON());
         const ack: StartRunAck = { sessionId, runId };
@@ -239,7 +415,7 @@ describe("App 入口与浏览器降级态", () => {
   });
 });
 
-describe("App 桌面工作台：跨平台窗口、设置、流式对话与状态保留", () => {
+describe("App 桌面工作台：跨平台窗口、设置、流式对话与多会话管理", () => {
   it("Windows 渲染三键，macOS 隐藏三键并在左栏与收折顶栏预留安全距", async () => {
     setupDesktopMock({ platform: "macos", apiKeyConfigured: true });
     render(<App />);
@@ -279,7 +455,6 @@ describe("App 桌面工作台：跨平台窗口、设置、流式对话与状态
       expect(screen.getByText("已存入系统钥匙串")).toBeInTheDocument();
     });
     expect(keyInput.value).toBe("");
-    // 断言 localStorage 绝不存放任何密钥。
     for (let i = 0; i < window.localStorage.length; i += 1) {
       const k = window.localStorage.key(i) ?? "";
       const v = window.localStorage.getItem(k) ?? "";
@@ -287,7 +462,6 @@ describe("App 桌面工作台：跨平台窗口、设置、流式对话与状态
       expect(v).not.toContain("sk-ant");
     }
 
-    // 非法 URL 报错时内联展示错误且不丢失既有钥匙串状态。
     harness.failNextSave = {
       code: "INVALID_INPUT",
       message: "baseUrl 仅允许 http:// 或 https:// 协议",
@@ -302,7 +476,7 @@ describe("App 桌面工作台：跨平台窗口、设置、流式对话与状态
     expect(screen.getByText("已存入系统钥匙串")).toBeInTheDocument();
   });
 
-  it("流式多轮对话、切设置返回保留转录、停止取消与新建会话隔离旧 runId", async () => {
+  it("流式多轮对话、切设置返回保留转录、停止取消，以及新建会话保留后台流隔离且左栏显示呼吸点", async () => {
     const harness = setupDesktopMock({ platform: "windows", apiKeyConfigured: true });
     render(<App />);
 
@@ -353,7 +527,6 @@ describe("App 桌面工作台：跨平台窗口、设置、流式对话与状态
     expect(within(transcript).getByText("第一段回复")).toBeInTheDocument();
     expect(within(transcript).getByText("第二段补充完成")).toBeInTheDocument();
 
-    // 助手回复零气泡、零边框。
     const assistant = document.querySelector("[data-message-role='assistant']");
     expect(assistant).not.toBeNull();
     expect(assistant?.className).not.toMatch(/bg-surface-subtle|border|shadow/);
@@ -377,17 +550,22 @@ describe("App 桌面工作台：跨平台窗口、设置、流式对话与状态
     });
     expect(await screen.findByText("已停止生成")).toBeInTheDocument();
 
-    // 第 3 轮流式进行中点击“新建会话”：先 cancelRun，再清空并彻底屏蔽旧 runId 延迟增量。
+    // T-018 多会话独立运行态：第 3 轮流式进行中点击“新建会话”，不强制中断旧流，
+    // 旧会话在左栏持续显示 6px 呼吸点并禁用删除，增量严格隔离不泄露至新会话。
     await userEvent.type(screen.getByLabelText("输入消息"), "第三轮流式{enter}");
     await waitFor(() => {
       expect(harness.sendInputs[2]).toEqual({ sessionId: "sess-1", content: "第三轮流式" });
     });
     await userEvent.click(screen.getByRole("button", { name: "新建会话" }));
 
-    expect(harness.cancelInputs).toHaveLength(2);
-    expect(harness.cancelInputs[1]).toEqual({ sessionId: "sess-1", runId: "run-3" });
+    expect(harness.cancelInputs).toHaveLength(1);
     expect(screen.getByRole("heading", { level: 1, name: "开始新对话" })).toBeInTheDocument();
 
+    const bgRow = document.querySelector("[data-session-id='sess-1']") as HTMLElement;
+    expect(within(bgRow).getByLabelText("正在生成")).toHaveClass("size-1.5", "animate-breathe");
+    expect(within(bgRow).getByRole("button", { name: "删除会话：第一轮提问" })).toBeDisabled();
+
+    // 后台会话继续产出增量，绝不泄露到空白新会话中。
     harness.emit("run-3", {
       sessionId: "sess-1",
       runId: "run-3",
@@ -395,9 +573,44 @@ describe("App 桌面工作台：跨平台窗口、设置、流式对话与状态
       type: "text_delta",
       stepIndex: 0,
       blockIndex: 0,
-      delta: "迟到的旧流内容",
+      delta: "后台持续生成的内容",
     });
-    expect(screen.queryByText("迟到的旧流内容")).not.toBeInTheDocument();
+    expect(screen.queryByText("后台持续生成的内容")).not.toBeInTheDocument();
+
+    // 可并发在新会话中发起独立对话，互不串流。
+    await userEvent.type(screen.getByLabelText("输入消息"), "第二个独立会话{enter}");
+    await waitFor(() => {
+      expect(harness.sendInputs[3]).toEqual({ sessionId: null, content: "第二个独立会话" });
+    });
+    harness.emit("run-4", {
+      sessionId: "sess-2",
+      runId: "run-4",
+      seq: 0,
+      type: "text_delta",
+      stepIndex: 0,
+      blockIndex: 0,
+      delta: "会话二的独立回复",
+    });
+    expect(screen.getByText("会话二的独立回复")).toBeInTheDocument();
+    expect(screen.queryByText("后台持续生成的内容")).not.toBeInTheDocument();
+
+    // 切回 sess-1 立即看到后台累积的实时流内容，且收尾后呼吸点消失。
+    await userEvent.click(within(bgRow).getByRole("button", { name: /^第一轮提问/ }));
+    expect(screen.getByText("后台持续生成的内容")).toBeInTheDocument();
+    expect(screen.getByRole("button", { name: "停止生成" })).toBeInTheDocument();
+
+    harness.emit("run-3", {
+      sessionId: "sess-1",
+      runId: "run-3",
+      seq: 1,
+      type: "run_finished",
+      outcome: "completed",
+      usage: { inputTokens: 9, outputTokens: 10 },
+    });
+    await waitFor(() => {
+      expect(within(bgRow).queryByLabelText("正在生成")).not.toBeInTheDocument();
+    });
+    expect(within(bgRow).getByRole("button", { name: "删除会话：第一轮提问" })).not.toBeDisabled();
   });
 
   it("MISSING_API_KEY、RUN_ALREADY_ACTIVE 与 PROVIDER_ERROR 均在触发区附近内联展示 role=alert", async () => {
@@ -427,7 +640,6 @@ describe("App 桌面工作台：跨平台窗口、设置、流式对话与状态
     await userEvent.click(screen.getByRole("button", { name: "发送" }));
     expect(await screen.findByRole("alert")).toHaveTextContent("当前会话仍在生成中");
 
-    // 流内 PROVIDER_ERROR。
     await userEvent.click(screen.getByRole("button", { name: "发送" }));
     await waitFor(() => {
       expect(harness.channels.has("run-1")).toBe(true);
@@ -445,7 +657,7 @@ describe("App 桌面工作台：跨平台窗口、设置、流式对话与状态
     expect(await screen.findByRole("alert")).toHaveTextContent("上游返回 503");
   });
 
-  it("send_message 未决期间点击新建会话会在 ack 到达后取消后端孤儿运行", async () => {
+  it("新会话 send_message 未决期间点击新建会话不会劫持界面，ack 到达后在后台运行", async () => {
     const harness = setupDesktopMock({ platform: "windows", apiKeyConfigured: true });
     render(<App />);
 
@@ -457,20 +669,21 @@ describe("App 桌面工作台：跨平台窗口、设置、流式对话与状态
       expect(harness.sendInputs).toHaveLength(1);
     });
 
-    // invoke 尚未返回 ack 时点击“新建会话”，此时不发无 runId 的取消。
     await userEvent.click(screen.getByRole("button", { name: "新建会话" }));
     expect(harness.cancelInputs).toHaveLength(0);
 
-    // 后端最终返回 ack 后，前端立即按精确 runId 取消孤儿运行且不污染新会话界面。
     act(() => {
       harness.resolveDeferredSend?.();
     });
-    await waitFor(() => {
-      expect(harness.cancelInputs).toEqual([{ sessionId: "sess-1", runId: "run-1" }]);
+
+    const bgRow = await waitFor(() => {
+      const el = document.querySelector("[data-session-id='sess-1']");
+      expect(el).not.toBeNull();
+      return el as HTMLElement;
     });
+    expect(within(bgRow).getByLabelText("正在生成")).toBeInTheDocument();
     expect(screen.getByRole("heading", { level: 1, name: "开始新对话" })).toBeInTheDocument();
     expect(screen.queryByLabelText("对话记录")).not.toBeInTheDocument();
-    expect(screen.queryByText("未决新建会话测试")).not.toBeInTheDocument();
   });
 
   it("多轮对话续轮 send_message 未决期间按 Escape/停止，待 ack 返回后按真实 runId 取消，并支持 thinking_delta 与 max_steps_exceeded", async () => {
@@ -479,7 +692,6 @@ describe("App 桌面工作台：跨平台窗口、设置、流式对话与状态
 
     await screen.findByRole("heading", { level: 1, name: "开始新对话" });
 
-    // 第 1 轮覆盖 thinking_delta -> text_delta -> max_steps_exceeded。
     await userEvent.type(screen.getByLabelText("输入消息"), "第一轮思考{enter}");
     await waitFor(() => {
       expect(harness.channels.has("run-1")).toBe(true);
@@ -516,7 +728,6 @@ describe("App 桌面工作台：跨平台窗口、设置、流式对话与状态
     });
     expect(await screen.findByText("已达到单轮最大步数上限")).toBeInTheDocument();
 
-    // 第 2 轮（activeSessionId 已为 sess-1，但 activeRunId 为 null）挂起 invoke 期间按 Escape。
     harness.deferNextSend = true;
     await userEvent.type(screen.getByLabelText("输入消息"), "第二轮未决停止{enter}");
     await waitFor(() => {
@@ -524,16 +735,153 @@ describe("App 桌面工作台：跨平台窗口、设置、流式对话与状态
     });
 
     await userEvent.keyboard("{Escape}");
-    // 尚未拿到 runId 时不得抢先发送 { runId: null }。
     expect(harness.cancelInputs).toHaveLength(0);
 
-    // ack 返回后立即携带真实 runId 取消。
     act(() => {
       harness.resolveDeferredSend?.();
     });
     await waitFor(() => {
       expect(harness.cancelInputs).toEqual([{ sessionId: "sess-1", runId: "run-2" }]);
     });
+  });
+
+  it("冷启动自动加载 sessions[0]，并支持快速切换防乱序（loadSeq）、行内重命名同步顶栏与安全删除", async () => {
+    const now = Date.now();
+    const yesterday = now - 24 * 60 * 60 * 1000;
+    const earlier = now - 5 * 24 * 60 * 60 * 1000;
+    const harness = setupDesktopMock({
+      platform: "windows",
+      apiKeyConfigured: true,
+      initialSessions: [
+        {
+          id: "s-today",
+          title: "今天的工作会话",
+          model: "claude-sonnet-4-5",
+          createdAtMs: now - 1000,
+          updatedAtMs: now,
+          isActive: false,
+        },
+        {
+          id: "s-yesterday",
+          title: "昨天的重构方案",
+          model: "claude-sonnet-4-5",
+          createdAtMs: yesterday,
+          updatedAtMs: yesterday,
+          isActive: false,
+        },
+        {
+          id: "s-earlier",
+          title: "更早的设计评审",
+          createdAtMs: earlier,
+          updatedAtMs: earlier,
+          isActive: false,
+        },
+      ],
+      initialMessages: {
+        "s-today": [
+          { id: "m1", role: "user", content: "今天进度如何" },
+          { id: "m2", role: "assistant", content: "已完成存储层接入", status: "completed" },
+        ],
+        "s-yesterday": [
+          { id: "m3", role: "user", content: "昨天的方案详情" },
+          { id: "m4", role: "assistant", content: "这是昨天的完整回复", status: "completed" },
+        ],
+        "s-earlier": [
+          { id: "m5", role: "user", content: "更早的评审记录" },
+          { id: "m6", role: "assistant", content: "这是更早的最终结论", status: "completed" },
+        ],
+      },
+    });
+
+    render(<App />);
+
+    // 冷启动自动加载 sessions[0]。
+    expect(await screen.findByText("已完成存储层接入")).toBeInTheDocument();
+    expect(screen.getByRole("banner")).toHaveTextContent("今天的工作会话");
+
+    // 模拟快速连续点击：s-yesterday 延迟返回，随后立刻点击 s-earlier 并先返回，验证旧回包不覆盖新选中会话。
+    harness.deferDetailFor = new Set(["s-yesterday"]);
+    await userEvent.click(screen.getByRole("button", { name: "昨天的重构方案" }));
+    await userEvent.click(screen.getByRole("button", { name: "更早的设计评审" }));
+
+    expect(await screen.findByText("这是更早的最终结论")).toBeInTheDocument();
+    expect(screen.getByRole("banner")).toHaveTextContent("更早的设计评审");
+
+    // 迟到的 s-yesterday 回包到达后不得覆盖当前画布。
+    expect(harness.deferredDetails).toHaveLength(1);
+    act(() => {
+      harness.deferredDetails[0]?.resolve();
+    });
+    await waitFor(() => {
+      expect(screen.getByText("这是更早的最终结论")).toBeInTheDocument();
+    });
+    expect(screen.queryByText("这是昨天的完整回复")).not.toBeInTheDocument();
+
+    // 左栏行内重命名：先提交空白触发 INVALID_INPUT 并以 text-danger 展示，再提交合法标题并同步顶栏。
+    await userEvent.click(screen.getByRole("button", { name: "重命名会话：更早的设计评审" }));
+    const renameInput = screen.getByLabelText("编辑会话标题");
+    await userEvent.clear(renameInput);
+    await userEvent.type(renameInput, "   {enter}");
+
+    const sidebar = screen.getByRole("navigation", { name: "侧栏" });
+    const sidebarAlert = await within(sidebar).findByRole("alert");
+    expect(sidebarAlert).toHaveTextContent("会话标题不能为空");
+    expect(sidebarAlert).toHaveClass("text-danger");
+    expect(sidebarAlert.className).not.toContain("bg-danger-soft");
+
+    await userEvent.clear(renameInput);
+    await userEvent.type(renameInput, "最终架构定稿{enter}");
+    await waitFor(() => {
+      expect(screen.getByRole("banner")).toHaveTextContent("最终架构定稿");
+    });
+    expect(within(sidebar).queryByRole("alert")).not.toBeInTheDocument();
+
+    // 删除当前选中会话：行内确认后从列表移除并回到空白新会话态。
+    await userEvent.click(screen.getByRole("button", { name: "删除会话：最终架构定稿" }));
+    await userEvent.click(screen.getByRole("button", { name: "确认删除" }));
+    await waitFor(() => {
+      expect(screen.getByRole("heading", { level: 1, name: "开始新对话" })).toBeInTheDocument();
+    });
+    expect(screen.queryByRole("button", { name: "最终架构定稿" })).not.toBeInTheDocument();
+    expect(harness.deleteInputs).toEqual([{ sessionId: "s-earlier" }]);
+  });
+
+  it("冷启动 list_sessions 返回前用户已主动点击新建会话，返回后不得劫持画布", async () => {
+    const now = Date.now();
+    const harness = setupDesktopMock({
+      platform: "windows",
+      apiKeyConfigured: true,
+      deferInitialList: true,
+      initialSessions: [
+        {
+          id: "s-existing",
+          title: "已有历史会话",
+          createdAtMs: now - 1000,
+          updatedAtMs: now,
+          isActive: false,
+        },
+      ],
+      initialMessages: {
+        "s-existing": [
+          { id: "m1", role: "user", content: "历史消息" },
+          { id: "m2", role: "assistant", content: "历史回复", status: "completed" },
+        ],
+      },
+    });
+
+    render(<App />);
+    await screen.findByRole("heading", { level: 1, name: "开始新对话" });
+
+    // 用户在 list_sessions 尚未返回时已点击“新建会话”。
+    await userEvent.click(screen.getByRole("button", { name: "新建会话" }));
+
+    act(() => {
+      harness.resolveDeferredList?.();
+    });
+
+    expect(await screen.findByRole("button", { name: "已有历史会话" })).toBeInTheDocument();
+    expect(screen.getByRole("heading", { level: 1, name: "开始新对话" })).toBeInTheDocument();
+    expect(screen.queryByText("历史回复")).not.toBeInTheDocument();
   });
 });
 

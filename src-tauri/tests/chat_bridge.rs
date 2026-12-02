@@ -10,18 +10,21 @@ use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 use agent_core::{
-    BoxFuture, CoreError, SecretString, SessionRecord, Storage, StoredMessage, TraceEntry,
+    BoxFuture, CoreError, CredentialStore, SecretString, SessionRecord, Storage, StoredMessage,
+    TraceEntry,
 };
 use serde_json::{Value, json};
+use storage_sqlite::SqliteStorage;
 use tauri::ipc::{Channel, InvokeResponseBody};
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::net::{TcpListener, TcpStream};
 use tokio::sync::Notify;
 use zach_agent_lib::{
-    AuthModeDto, CancelRunInput, ChatRuntime, ChatStreamEnvelope, ChatStreamEvent,
-    ConnectionConfig, DEFAULT_MODEL, DEFAULT_PROVIDER, InMemoryStorage, IpcErrorCode,
-    KeychainCredentialStore, KeychainDriver, PlatformDto, RunFinishedOutcomeDto,
-    SaveConnectionConfigInput, SendMessageInput,
+    AuthModeDto, CancelRunInput, ChatMessageRoleDto, ChatRuntime, ChatStreamEnvelope,
+    ChatStreamEvent, ConnectionConfig, DATABASE_FILENAME, DEFAULT_MODEL, DEFAULT_PROVIDER,
+    InMemoryStorage, IpcErrorCode, KeychainCredentialStore, KeychainDriver, PlatformDto,
+    RenameSessionInput, RunFinishedOutcomeDto, SaveConnectionConfigInput, SendMessageInput,
+    SessionIdInput,
 };
 
 #[derive(Default)]
@@ -94,6 +97,10 @@ impl TempDir {
 
     fn config_path(&self) -> PathBuf {
         self.path.join("nested").join("connection.json")
+    }
+
+    fn db_path(&self) -> PathBuf {
+        self.path.join("data").join(DATABASE_FILENAME)
     }
 }
 
@@ -1485,6 +1492,18 @@ impl Storage for PanickingLoadStorage {
     ) -> BoxFuture<'a, Result<Vec<TraceEntry>, CoreError>> {
         self.inner.load_traces(session_id)
     }
+
+    fn rename_session<'a>(
+        &'a self,
+        session_id: &'a str,
+        title: &'a str,
+    ) -> BoxFuture<'a, Result<Option<SessionRecord>, CoreError>> {
+        self.inner.rename_session(session_id, title)
+    }
+
+    fn delete_session<'a>(&'a self, session_id: &'a str) -> BoxFuture<'a, Result<bool, CoreError>> {
+        self.inner.delete_session(session_id)
+    }
 }
 
 #[tokio::test]
@@ -1710,4 +1729,568 @@ async fn corrupt_connection_json_falls_back_to_defaults_and_subsequent_save_reco
     let recovered: ConnectionConfig =
         serde_json::from_str(&std::fs::read_to_string(&config_path).unwrap()).unwrap();
     assert_eq!(recovered.model, DEFAULT_MODEL);
+}
+
+fn make_sqlite_runtime(tmp: &TempDir) -> (Arc<ChatRuntime>, Arc<MemoryDriver>) {
+    let driver = Arc::new(MemoryDriver::default());
+    let creds = Arc::new(KeychainCredentialStore::with_driver(
+        "zach-agent-sqlite-bridge-test",
+        driver.clone(),
+    ));
+    let storage = Arc::new(SqliteStorage::open(tmp.db_path()).expect("打开 SQLite 失败"));
+    let runtime = Arc::new(
+        ChatRuntime::with_components(tmp.config_path(), creds, no_proxy_client())
+            .expect("构造测试 ChatRuntime 失败")
+            .with_storage(storage),
+    );
+    (runtime, driver)
+}
+
+#[tokio::test]
+async fn sqlite_persistence_recovers_after_restart_and_enforces_rename_and_delete_rules() {
+    let tmp = TempDir::new("sqlite-restart");
+    assert!(!tmp.db_path().parent().unwrap().exists());
+
+    let (base_url, recorded) = spawn_mock_server(vec![
+        MockResponse::Sse(sse_thinking_and_text_turn(
+            "第一轮推理",
+            "sig_persist_turn_1",
+            "redacted_persist_turn_1",
+            "第一轮正式回复",
+        )),
+        MockResponse::Sse(sse_text_turn("重启后的第二轮回复")),
+    ])
+    .await;
+
+    let session_id: String;
+    let updated_at_before_rename: i64;
+    {
+        let (runtime, _) = make_sqlite_runtime(&tmp);
+        runtime
+            .save_connection_config(SaveConnectionConfigInput {
+                model: DEFAULT_MODEL.into(),
+                base_url: base_url.clone(),
+                auth_mode: AuthModeDto::ApiKey,
+                api_key: Some(SecretString::new("sk-ant-sqlite-restart-123")),
+                clear_api_key: false,
+            })
+            .await
+            .unwrap();
+
+        let (channel, _events) = capture_channel(Arc::clone(&runtime));
+        let (ack, handle) = runtime
+            .spawn_message_run(
+                SendMessageInput {
+                    session_id: None,
+                    content: "你好，请记住这个项目".into(),
+                },
+                channel,
+            )
+            .await
+            .unwrap();
+        handle.await.unwrap();
+        session_id = ack.session_id;
+
+        let list = runtime.list_sessions().await.unwrap();
+        assert_eq!(list.len(), 1);
+        assert_eq!(list[0].id, session_id);
+        assert!(!list[0].is_active);
+        updated_at_before_rename = list[0].updated_at_ms;
+
+        // 重命名校验：空白、控制字符、超 120 标量值与缺失会话均返回 INVALID_INPUT。
+        for bad_title in [
+            "".to_owned(),
+            "   \t ".to_owned(),
+            "第一行\n第二行".to_owned(),
+            "含空字符\0标题".to_owned(),
+            "字".repeat(121),
+        ] {
+            let err = runtime
+                .rename_session(RenameSessionInput {
+                    session_id: session_id.clone(),
+                    title: bad_title.clone(),
+                })
+                .await
+                .expect_err(&format!("应拒绝非法标题 {bad_title:?}"));
+            assert_eq!(err.code, IpcErrorCode::InvalidInput);
+        }
+
+        let missing_rename = runtime
+            .rename_session(RenameSessionInput {
+                session_id: "non-existent".into(),
+                title: "合法标题".into(),
+            })
+            .await
+            .unwrap_err();
+        assert_eq!(missing_rename.code, IpcErrorCode::InvalidInput);
+
+        // 恰好 120 个 Unicode 标量值允许通过，且首尾空白被 trim。
+        let exact_120 = "测".repeat(120);
+        let renamed_120 = runtime
+            .rename_session(RenameSessionInput {
+                session_id: session_id.clone(),
+                title: format!("  {exact_120}  "),
+            })
+            .await
+            .unwrap();
+        assert_eq!(renamed_120.title, exact_120);
+        assert_eq!(
+            renamed_120.updated_at_ms, updated_at_before_rename,
+            "重命名不得改写 updatedAtMs"
+        );
+
+        let renamed = runtime
+            .rename_session(RenameSessionInput {
+                session_id: session_id.clone(),
+                title: "  持久化重启恢复验证  ".into(),
+            })
+            .await
+            .unwrap();
+        assert_eq!(renamed.title, "持久化重启恢复验证");
+        assert_eq!(renamed.updated_at_ms, updated_at_before_rename);
+    }
+
+    // 模拟桌面应用重启：构造全新 ChatRuntime 并重新打开同一 SQLite 文件。
+    let (restarted, _) = make_sqlite_runtime(&tmp);
+    restarted
+        .save_connection_config(SaveConnectionConfigInput {
+            model: DEFAULT_MODEL.into(),
+            base_url,
+            auth_mode: AuthModeDto::ApiKey,
+            api_key: Some(SecretString::new("sk-ant-sqlite-restart-123")),
+            clear_api_key: false,
+        })
+        .await
+        .unwrap();
+
+    let restored_list = restarted.list_sessions().await.unwrap();
+    assert_eq!(restored_list.len(), 1);
+    assert_eq!(restored_list[0].id, session_id);
+    assert_eq!(restored_list[0].title, "持久化重启恢复验证");
+    assert_eq!(restored_list[0].updated_at_ms, updated_at_before_rename);
+
+    let detail = restarted
+        .get_session_detail(SessionIdInput {
+            session_id: session_id.clone(),
+        })
+        .await
+        .unwrap();
+    assert_eq!(detail.session.title, "持久化重启恢复验证");
+    assert_eq!(detail.messages.len(), 2);
+    assert_eq!(detail.messages[0].role, ChatMessageRoleDto::User);
+    assert_eq!(detail.messages[0].content, "你好，请记住这个项目");
+    assert_eq!(detail.messages[1].role, ChatMessageRoleDto::Assistant);
+    assert_eq!(detail.messages[1].content, "第一轮正式回复");
+    let detail_json = serde_json::to_string(&detail).unwrap();
+    assert!(
+        !detail_json.contains("sig_persist_turn_1")
+            && !detail_json.contains("redacted_persist_turn_1"),
+        "SessionDetailDto 绝不得泄露 Thinking.opaque 与 RedactedThinking.opaque"
+    );
+
+    // 重启后续发第 2 轮，验证底层 SQLite 完整保留了 Thinking.opaque 并随历史回传给上游。
+    let (channel2, _events2) = capture_channel(Arc::clone(&restarted));
+    let (_ack2, handle2) = restarted
+        .spawn_message_run(
+            SendMessageInput {
+                session_id: Some(session_id.clone()),
+                content: "继续上一轮".into(),
+            },
+            channel2,
+        )
+        .await
+        .unwrap();
+    handle2.await.unwrap();
+
+    {
+        let reqs = recorded.lock().unwrap();
+        assert_eq!(reqs.len(), 2);
+        assert!(
+            reqs[1].body.contains("sig_persist_turn_1")
+                && reqs[1].body.contains("redacted_persist_turn_1"),
+            "重启后续轮应从 SQLite 恢复完整 IR 含 Thinking.opaque 与 RedactedThinking 供上游回放"
+        );
+    }
+
+    // 级联删除与幂等语义。
+    let first_del = restarted
+        .delete_session(SessionIdInput {
+            session_id: session_id.clone(),
+        })
+        .await
+        .unwrap();
+    assert!(first_del.deleted);
+
+    let second_del = restarted
+        .delete_session(SessionIdInput {
+            session_id: session_id.clone(),
+        })
+        .await
+        .unwrap();
+    assert!(
+        !second_del.deleted,
+        "重复删除缺失会话应幂等返回 deleted: false"
+    );
+
+    let missing_detail = restarted
+        .get_session_detail(SessionIdInput {
+            session_id: session_id.clone(),
+        })
+        .await
+        .unwrap_err();
+    assert_eq!(missing_detail.code, IpcErrorCode::InvalidInput);
+}
+
+struct GatedDeleteStorage {
+    inner: InMemoryStorage,
+    entered: Arc<Notify>,
+    release: Arc<Notify>,
+}
+
+impl Storage for GatedDeleteStorage {
+    fn create_session(&self, session: SessionRecord) -> BoxFuture<'_, Result<(), CoreError>> {
+        self.inner.create_session(session)
+    }
+
+    fn get_session<'a>(
+        &'a self,
+        session_id: &'a str,
+    ) -> BoxFuture<'a, Result<Option<SessionRecord>, CoreError>> {
+        self.inner.get_session(session_id)
+    }
+
+    fn list_sessions(&self) -> BoxFuture<'_, Result<Vec<SessionRecord>, CoreError>> {
+        self.inner.list_sessions()
+    }
+
+    fn append_messages<'a>(
+        &'a self,
+        session_id: &'a str,
+        messages: &'a [StoredMessage],
+    ) -> BoxFuture<'a, Result<(), CoreError>> {
+        self.inner.append_messages(session_id, messages)
+    }
+
+    fn load_messages<'a>(
+        &'a self,
+        session_id: &'a str,
+    ) -> BoxFuture<'a, Result<Vec<StoredMessage>, CoreError>> {
+        self.inner.load_messages(session_id)
+    }
+
+    fn append_traces<'a>(
+        &'a self,
+        session_id: &'a str,
+        entries: &'a [TraceEntry],
+    ) -> BoxFuture<'a, Result<(), CoreError>> {
+        self.inner.append_traces(session_id, entries)
+    }
+
+    fn load_traces<'a>(
+        &'a self,
+        session_id: &'a str,
+    ) -> BoxFuture<'a, Result<Vec<TraceEntry>, CoreError>> {
+        self.inner.load_traces(session_id)
+    }
+
+    fn rename_session<'a>(
+        &'a self,
+        session_id: &'a str,
+        title: &'a str,
+    ) -> BoxFuture<'a, Result<Option<SessionRecord>, CoreError>> {
+        self.inner.rename_session(session_id, title)
+    }
+
+    fn delete_session<'a>(&'a self, session_id: &'a str) -> BoxFuture<'a, Result<bool, CoreError>> {
+        let entered = Arc::clone(&self.entered);
+        let release = Arc::clone(&self.release);
+        let inner = self.inner.clone();
+        let sid = session_id.to_owned();
+        Box::pin(async move {
+            entered.notify_one();
+            release.notified().await;
+            inner.delete_session(&sid).await
+        })
+    }
+}
+
+struct GatedCredentialStore {
+    secret: String,
+    entered: Arc<Notify>,
+    release: Arc<Notify>,
+    should_gate: AtomicBool,
+}
+
+impl CredentialStore for GatedCredentialStore {
+    fn get_secret<'a>(
+        &'a self,
+        _key: &'a str,
+    ) -> BoxFuture<'a, Result<Option<SecretString>, CoreError>> {
+        let gate = self.should_gate.swap(false, Ordering::SeqCst);
+        let secret = self.secret.clone();
+        let entered = Arc::clone(&self.entered);
+        let release = Arc::clone(&self.release);
+        Box::pin(async move {
+            if gate {
+                entered.notify_one();
+                release.notified().await;
+            }
+            Ok(Some(SecretString::new(secret)))
+        })
+    }
+
+    fn set_secret<'a>(
+        &'a self,
+        _key: &'a str,
+        _secret: SecretString,
+    ) -> BoxFuture<'a, Result<(), CoreError>> {
+        Box::pin(std::future::ready(Ok(())))
+    }
+
+    fn delete_secret<'a>(&'a self, _key: &'a str) -> BoxFuture<'a, Result<(), CoreError>> {
+        Box::pin(std::future::ready(Ok(())))
+    }
+}
+
+#[tokio::test]
+async fn toctou_delete_and_send_message_race_is_mutually_exclusive_and_never_leaks_slots() {
+    // 场景 A：活跃运行期间拒绝 delete_session（RUN_ALREADY_ACTIVE），运行结束后放行。
+    let tmp_a = TempDir::new("toctou-running");
+    let entered_sse = Arc::new(Notify::new());
+    let release_sse = Arc::new(Notify::new());
+    let (base_url_a, _) = spawn_mock_server(vec![MockResponse::GatedSse {
+        first_chunk: concat!(
+            "event: message_start\n",
+            "data: {\"type\":\"message_start\",\"message\":{\"id\":\"m_a\",\"model\":\"claude-sonnet-4-5\",\"usage\":{\"input_tokens\":1,\"output_tokens\":0}}}\n\n",
+            "event: content_block_start\n",
+            "data: {\"type\":\"content_block_start\",\"index\":0,\"content_block\":{\"type\":\"text\",\"text\":\"\"}}\n\n",
+            "event: content_block_delta\n",
+            "data: {\"type\":\"content_block_delta\",\"index\":0,\"delta\":{\"type\":\"text_delta\",\"text\":\"hi\"}}\n\n",
+        )
+        .into(),
+        entered: Arc::clone(&entered_sse),
+        release: Arc::clone(&release_sse),
+        tail_chunk: concat!(
+            "event: content_block_stop\n",
+            "data: {\"type\":\"content_block_stop\",\"index\":0}\n\n",
+            "event: message_delta\n",
+            "data: {\"type\":\"message_delta\",\"delta\":{\"stop_reason\":\"end_turn\"},\"usage\":{\"output_tokens\":1}}\n\n",
+            "event: message_stop\n",
+            "data: {\"type\":\"message_stop\"}\n\n",
+        )
+        .into(),
+    }])
+    .await;
+    let (runtime_a, _) = make_runtime(&tmp_a);
+    runtime_a
+        .save_connection_config(SaveConnectionConfigInput {
+            model: DEFAULT_MODEL.into(),
+            base_url: base_url_a,
+            auth_mode: AuthModeDto::ApiKey,
+            api_key: Some(SecretString::new("sk-ant-toctou-a")),
+            clear_api_key: false,
+        })
+        .await
+        .unwrap();
+
+    let (ch_a, _) = capture_channel(Arc::clone(&runtime_a));
+    let (ack_a, handle_a) = runtime_a
+        .spawn_message_run(
+            SendMessageInput {
+                session_id: None,
+                content: "运行中禁止删除".into(),
+            },
+            ch_a,
+        )
+        .await
+        .unwrap();
+    entered_sse.notified().await;
+
+    let del_while_running = runtime_a
+        .delete_session(SessionIdInput {
+            session_id: ack_a.session_id.clone(),
+        })
+        .await
+        .unwrap_err();
+    assert_eq!(del_while_running.code, IpcErrorCode::RunAlreadyActive);
+
+    release_sse.notify_one();
+    handle_a.await.unwrap();
+
+    assert!(
+        runtime_a
+            .delete_session(SessionIdInput {
+                session_id: ack_a.session_id.clone(),
+            })
+            .await
+            .unwrap()
+            .deleted
+    );
+
+    // 场景 B：delete_session 持 Deleting 槽位期间，并发 send_message 与重复 delete_session 均报 RUN_ALREADY_ACTIVE。
+    let tmp_b = TempDir::new("toctou-deleting");
+    let del_entered = Arc::new(Notify::new());
+    let del_release = Arc::new(Notify::new());
+    let gated_storage = Arc::new(GatedDeleteStorage {
+        inner: InMemoryStorage::new(),
+        entered: Arc::clone(&del_entered),
+        release: Arc::clone(&del_release),
+    });
+    gated_storage
+        .create_session(SessionRecord {
+            id: "sess-del-gate".into(),
+            title: "删除互斥测试".into(),
+            model: Some(DEFAULT_MODEL.into()),
+            created_at_ms: 100,
+            updated_at_ms: 100,
+        })
+        .await
+        .unwrap();
+
+    let driver_b = Arc::new(MemoryDriver::default());
+    let creds_b = Arc::new(KeychainCredentialStore::with_driver(
+        "zach-agent-toctou-b",
+        driver_b,
+    ));
+    let runtime_b = Arc::new(
+        ChatRuntime::with_components(tmp_b.config_path(), creds_b, no_proxy_client())
+            .unwrap()
+            .with_storage(gated_storage as Arc<dyn Storage>),
+    );
+    runtime_b
+        .save_connection_config(SaveConnectionConfigInput {
+            model: DEFAULT_MODEL.into(),
+            base_url: "http://127.0.0.1:9".into(),
+            auth_mode: AuthModeDto::ApiKey,
+            api_key: Some(SecretString::new("sk-ant-toctou-b")),
+            clear_api_key: false,
+        })
+        .await
+        .unwrap();
+
+    let rt_for_del = Arc::clone(&runtime_b);
+    let del_task = tokio::spawn(async move {
+        rt_for_del
+            .delete_session(SessionIdInput {
+                session_id: "sess-del-gate".into(),
+            })
+            .await
+    });
+    del_entered.notified().await;
+
+    let (ch_b, _) = capture_channel(Arc::clone(&runtime_b));
+    let send_during_del = runtime_b
+        .send_message(
+            SendMessageInput {
+                session_id: Some("sess-del-gate".into()),
+                content: "并发发消息".into(),
+            },
+            ch_b,
+        )
+        .await
+        .unwrap_err();
+    assert_eq!(send_during_del.code, IpcErrorCode::RunAlreadyActive);
+
+    let dup_del = runtime_b
+        .delete_session(SessionIdInput {
+            session_id: "sess-del-gate".into(),
+        })
+        .await
+        .unwrap_err();
+    assert_eq!(dup_del.code, IpcErrorCode::RunAlreadyActive);
+
+    assert!(
+        !runtime_b
+            .cancel_run(CancelRunInput {
+                session_id: "sess-del-gate".into(),
+                run_id: None,
+            })
+            .unwrap()
+            .accepted,
+        "Deleting 槽位不应响应 cancel_run"
+    );
+
+    del_release.notify_one();
+    assert!(del_task.await.unwrap().unwrap().deleted);
+    assert!(!runtime_b.is_session_active("sess-del-gate"));
+
+    // 场景 C：预检 get_session 通过后、try_acquire 前被并发 delete_session 删掉，
+    // 拿锁后的二次 get_session 必须立即释放 Running 槽位并返回 INVALID_INPUT。
+    let tmp_c = TempDir::new("toctou-window");
+    let cred_entered = Arc::new(Notify::new());
+    let cred_release = Arc::new(Notify::new());
+    let gated_creds = Arc::new(GatedCredentialStore {
+        secret: "sk-ant-toctou-c".into(),
+        entered: Arc::clone(&cred_entered),
+        release: Arc::clone(&cred_release),
+        should_gate: AtomicBool::new(true),
+    });
+    let storage_c = Arc::new(InMemoryStorage::new());
+    storage_c
+        .create_session(SessionRecord {
+            id: "sess-race-window".into(),
+            title: "窗口期被删会话".into(),
+            model: Some(DEFAULT_MODEL.into()),
+            created_at_ms: 100,
+            updated_at_ms: 100,
+        })
+        .await
+        .unwrap();
+    let runtime_c = Arc::new(
+        ChatRuntime::with_components(
+            tmp_c.config_path(),
+            gated_creds as Arc<dyn CredentialStore>,
+            no_proxy_client(),
+        )
+        .unwrap()
+        .with_storage(storage_c as Arc<dyn Storage>),
+    );
+
+    let rt_for_send = Arc::clone(&runtime_c);
+    let send_task = tokio::spawn(async move {
+        let (ch_c, _) = capture_channel(Arc::clone(&rt_for_send));
+        rt_for_send
+            .send_message(
+                SendMessageInput {
+                    session_id: Some("sess-race-window".into()),
+                    content: "窗口期并发消息".into(),
+                },
+                ch_c,
+            )
+            .await
+    });
+
+    // 等 send_message 通过首次 get_session 并停在 get_secret 处，此时删除该会话。
+    cred_entered.notified().await;
+    assert!(
+        runtime_c
+            .delete_session(SessionIdInput {
+                session_id: "sess-race-window".into(),
+            })
+            .await
+            .unwrap()
+            .deleted
+    );
+    cred_release.notify_one();
+
+    let race_err = send_task.await.unwrap().unwrap_err();
+    assert_eq!(
+        race_err.code,
+        IpcErrorCode::InvalidInput,
+        "拿锁后二次查库发现会话已被删除必须报 INVALID_INPUT"
+    );
+    assert!(
+        !runtime_c.is_session_active("sess-race-window"),
+        "二次查库失败必须立即释放 Running 槽位，不得遗留僵尸锁"
+    );
+    // 验证释放后再次调用 delete_session 不会撞 RUN_ALREADY_ACTIVE。
+    assert!(
+        !runtime_c
+            .delete_session(SessionIdInput {
+                session_id: "sess-race-window".into(),
+            })
+            .await
+            .unwrap()
+            .deleted
+    );
 }

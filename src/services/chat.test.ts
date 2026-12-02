@@ -1,12 +1,22 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
 
-import type { ChatStreamEnvelope, RuntimeStatusDto, StartRunAck } from "@/types/chat";
+import type {
+  ChatStreamEnvelope,
+  RuntimeStatusDto,
+  SessionDetailDto,
+  SessionSummaryDto,
+  StartRunAck,
+} from "@/types/chat";
 
 import {
   cancelRun,
+  deleteSession,
   getRuntimeStatus,
+  getSessionDetail,
   isIpcError,
+  listSessions,
   normalizeIpcError,
+  renameSession,
   saveConnectionConfig,
   sendMessage,
 } from "./chat";
@@ -373,6 +383,82 @@ describe("chat IPC 服务", () => {
     expect(normalizeIpcError("权限拒绝")).toEqual({
       code: "INTERNAL_ERROR",
       message: "权限拒绝",
+      retryable: false,
+    });
+  });
+
+  it("严格按 ADR-0011 键名调用 list_sessions、get_session_detail、rename_session 与 delete_session 并规范化错误", async () => {
+    const mock = installTauriChannelMock();
+    const summary: SessionSummaryDto = {
+      id: "sess-1",
+      title: "初始标题",
+      model: "claude-sonnet-4-5",
+      createdAtMs: 1000,
+      updatedAtMs: 2000,
+      isActive: false,
+    };
+    const detail: SessionDetailDto = {
+      session: summary,
+      messages: [
+        { id: "m-1", role: "user", content: "你好" },
+        { id: "m-2", role: "assistant", content: "你好！", status: "completed" },
+      ],
+      isActive: false,
+    };
+    const renamed: SessionSummaryDto = { ...summary, title: "重命名后标题" };
+
+    mock.invoke
+      .mockResolvedValueOnce([summary])
+      .mockResolvedValueOnce(detail)
+      .mockResolvedValueOnce(renamed)
+      .mockResolvedValueOnce({ deleted: true })
+      .mockRejectedValueOnce({
+        code: "RUN_ALREADY_ACTIVE",
+        message: "会话正在生成中，无法删除",
+        retryable: false,
+      })
+      .mockRejectedValueOnce({
+        code: "INVALID_INPUT",
+        message: "会话标题不能为空",
+        retryable: false,
+      });
+
+    await expect(listSessions()).resolves.toEqual([summary]);
+    expect(mock.invoke).toHaveBeenNthCalledWith(1, "list_sessions", {}, undefined);
+
+    await expect(getSessionDetail({ sessionId: "sess-1" })).resolves.toEqual(detail);
+    expect(mock.invoke).toHaveBeenNthCalledWith(
+      2,
+      "get_session_detail",
+      { input: { sessionId: "sess-1" } },
+      undefined,
+    );
+
+    await expect(renameSession({ sessionId: "sess-1", title: "重命名后标题" })).resolves.toEqual(renamed);
+    expect(mock.invoke).toHaveBeenNthCalledWith(
+      3,
+      "rename_session",
+      { input: { sessionId: "sess-1", title: "重命名后标题" } },
+      undefined,
+    );
+
+    await expect(deleteSession({ sessionId: "sess-1" })).resolves.toEqual({ deleted: true });
+    expect(mock.invoke).toHaveBeenNthCalledWith(
+      4,
+      "delete_session",
+      { input: { sessionId: "sess-1" } },
+      undefined,
+    );
+
+    await expect(deleteSession({ sessionId: "sess-1" })).rejects.toEqual({
+      code: "RUN_ALREADY_ACTIVE",
+      message: "会话正在生成中，无法删除",
+      retryable: false,
+    });
+
+    await expect(renameSession({ sessionId: "sess-1", title: "   " })).rejects.toEqual({
+      code: "INVALID_INPUT",
+      message: "会话标题不能为空",
       retryable: false,
     });
   });

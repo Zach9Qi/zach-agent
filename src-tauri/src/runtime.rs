@@ -25,14 +25,19 @@ use crate::config::{
     save_connection_config_atomic, validate_base_url, validate_model,
 };
 use crate::dto::{
-    CancelRunAck, CancelRunInput, ChatStreamEnvelope, ChatStreamEvent, IpcError, IpcErrorCode,
-    PlatformDto, RunFinishedOutcomeDto, RuntimeStatusDto, SaveConnectionConfigInput,
-    SendMessageInput, StartRunAck, TokenUsageDto, project_agent_event, redact_sensitive_text,
-    to_ipc_error,
+    CancelRunAck, CancelRunInput, ChatStreamEnvelope, ChatStreamEvent, DeleteSessionAck, IpcError,
+    IpcErrorCode, PlatformDto, RenameSessionInput, RunFinishedOutcomeDto, RuntimeStatusDto,
+    SaveConnectionConfigInput, SendMessageInput, SessionDetailDto, SessionIdInput,
+    SessionSummaryDto, StartRunAck, TokenUsageDto, project_agent_event, project_session_detail,
+    redact_sensitive_text, to_ipc_error,
 };
 use crate::keychain::KeychainCredentialStore;
 
+/// 单文件 SQLite 数据库文件名（存放于 `app_data_dir` 下，与 `app_config_dir/connection.json` 分离）。
+pub const DATABASE_FILENAME: &str = "zach-agent.sqlite";
+
 const SESSION_TITLE_MAX_CHARS: usize = 48;
+const SESSION_TITLE_MAX_RENAME_CHARS: usize = 120;
 
 #[derive(Debug, Default)]
 struct InMemoryStoreInner {
@@ -107,7 +112,12 @@ impl Storage for InMemoryStorage {
                 .read()
                 .unwrap_or_else(|poisoned| poisoned.into_inner());
             let mut list: Vec<SessionRecord> = guard.sessions.values().cloned().collect();
-            list.sort_by(|a, b| b.updated_at_ms.cmp(&a.updated_at_ms).then(a.id.cmp(&b.id)));
+            list.sort_by(|a, b| {
+                b.updated_at_ms
+                    .cmp(&a.updated_at_ms)
+                    .then(b.created_at_ms.cmp(&a.created_at_ms))
+                    .then(a.id.cmp(&b.id))
+            });
             Ok(list)
         })
     }
@@ -212,18 +222,103 @@ impl Storage for InMemoryStorage {
             Ok(guard.traces.get(session_id).cloned().unwrap_or_default())
         })
     }
+
+    fn rename_session<'a>(
+        &'a self,
+        session_id: &'a str,
+        title: &'a str,
+    ) -> BoxFuture<'a, Result<Option<SessionRecord>, CoreError>> {
+        Box::pin(async move {
+            validate_non_empty_id("session_id", session_id)?;
+            validate_non_empty_id("title", title)?;
+            let mut guard = self
+                .inner
+                .write()
+                .unwrap_or_else(|poisoned| poisoned.into_inner());
+            let Some(record) = guard.sessions.get_mut(session_id) else {
+                return Ok(None);
+            };
+            record.title = title.to_owned();
+            Ok(Some(record.clone()))
+        })
+    }
+
+    fn delete_session<'a>(&'a self, session_id: &'a str) -> BoxFuture<'a, Result<bool, CoreError>> {
+        Box::pin(async move {
+            validate_non_empty_id("session_id", session_id)?;
+            let mut guard = self
+                .inner
+                .write()
+                .unwrap_or_else(|poisoned| poisoned.into_inner());
+            let removed = guard.sessions.remove(session_id).is_some();
+            guard.messages.remove(session_id);
+            guard.traces.remove(session_id);
+            Ok(removed)
+        })
+    }
 }
 
 #[derive(Debug)]
-struct ActiveRun {
-    run_id: String,
-    cancel: CancelSource,
+enum SessionSlot {
+    Running {
+        run_id: String,
+        cancel: CancelSource,
+    },
+    Deleting,
 }
 
-/// 按 `session_id` 互斥的活跃运行登记表（同步锁确保可在 `Drop` 中无阻塞释放）。
+/// 删除会话独占槽位的 RAII 守卫：在 `storage.delete_session.await` 期间阻断并发运行与重复删除，
+/// 无论正常返回、错误退出还是取消/panic 均自动释放槽位。
+#[derive(Debug)]
+pub struct DeleteSlotGuard<'a> {
+    runs: &'a RunRegistry,
+    session_id: String,
+}
+
+impl Drop for DeleteSlotGuard<'_> {
+    fn drop(&mut self) {
+        self.runs.release_delete(&self.session_id);
+    }
+}
+
+/// `spawn_message_run` 在移交 `RunTerminalGuard` 前保护已抢占 `Running` 槽位的 RAII 守卫，
+/// 避免 `get_session` 二次查库、`create_session` 失败或 Future 取消时遗留僵尸锁。
+struct SlotAcquireGuard<'a> {
+    runs: &'a RunRegistry,
+    session_id: String,
+    run_id: String,
+    armed: bool,
+}
+
+impl<'a> SlotAcquireGuard<'a> {
+    fn new(runs: &'a RunRegistry, session_id: &str, run_id: &str) -> Self {
+        Self {
+            runs,
+            session_id: session_id.to_owned(),
+            run_id: run_id.to_owned(),
+            armed: true,
+        }
+    }
+
+    fn disarm(&mut self) {
+        self.armed = false;
+    }
+}
+
+impl Drop for SlotAcquireGuard<'_> {
+    fn drop(&mut self) {
+        if self.armed {
+            self.runs.release(&self.session_id, &self.run_id);
+        }
+    }
+}
+
+/// 按 `session_id` 互斥的会话槽位登记表（同步锁确保可在 `Drop` 中无阻塞释放）。
+///
+/// 同一会话同时只能处于 `Running` 或 `Deleting` 之一，消除删除与发消息之间的 TOCTOU 竞态。
 #[derive(Debug, Default)]
 pub struct RunRegistry {
-    active: Mutex<HashMap<String, ActiveRun>>,
+    active: Mutex<HashMap<String, SessionSlot>>,
 }
 
 impl RunRegistry {
@@ -232,21 +327,25 @@ impl RunRegistry {
         Self::default()
     }
 
-    /// 抢占指定会话的运行槽位；若该会话已有活跃运行，立即返回 `RUN_ALREADY_ACTIVE`。
+    /// 抢占指定会话的运行槽位；若该会话正在运行或正在删除，立即返回 `RUN_ALREADY_ACTIVE`。
     pub fn try_acquire(&self, session_id: &str, run_id: &str) -> Result<CancelSource, IpcError> {
         let mut guard = self
             .active
             .lock()
             .unwrap_or_else(|poisoned| poisoned.into_inner());
-        if guard.contains_key(session_id) {
-            return Err(IpcError::run_already_active(format!(
-                "会话 `{session_id}` 已有正在进行的运行"
-            )));
+        if let Some(slot) = guard.get(session_id) {
+            let reason = match slot {
+                SessionSlot::Running { .. } => {
+                    format!("会话 `{session_id}` 已有正在进行的运行")
+                }
+                SessionSlot::Deleting => format!("会话 `{session_id}` 正在删除中"),
+            };
+            return Err(IpcError::run_already_active(reason));
         }
         let cancel = CancelSource::new();
         guard.insert(
             session_id.to_owned(),
-            ActiveRun {
+            SessionSlot::Running {
                 run_id: run_id.to_owned(),
                 cancel: cancel.clone(),
             },
@@ -254,21 +353,53 @@ impl RunRegistry {
         Ok(cancel)
     }
 
-    /// 仅当登记的 `run_id` 匹配时释放会话锁，避免旧运行误删新运行槽位。
+    /// 抢占指定会话的删除独占槽位；若该会话正在运行或正在删除，立即返回 `RUN_ALREADY_ACTIVE`。
+    pub fn try_acquire_delete(&self, session_id: &str) -> Result<DeleteSlotGuard<'_>, IpcError> {
+        let mut guard = self
+            .active
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
+        if let Some(slot) = guard.get(session_id) {
+            let reason = match slot {
+                SessionSlot::Running { .. } => {
+                    format!("会话 `{session_id}` 正在生成中，无法删除")
+                }
+                SessionSlot::Deleting => format!("会话 `{session_id}` 正在删除中"),
+            };
+            return Err(IpcError::run_already_active(reason));
+        }
+        guard.insert(session_id.to_owned(), SessionSlot::Deleting);
+        Ok(DeleteSlotGuard {
+            runs: self,
+            session_id: session_id.to_owned(),
+        })
+    }
+
+    /// 仅当登记的 `Running` 槽位 `run_id` 匹配时释放会话锁，避免旧运行误删新运行或删除槽位。
     pub fn release(&self, session_id: &str, run_id: &str) {
         let mut guard = self
             .active
             .lock()
             .unwrap_or_else(|poisoned| poisoned.into_inner());
-        if guard
-            .get(session_id)
-            .is_some_and(|entry| entry.run_id == run_id)
-        {
+        if matches!(
+            guard.get(session_id),
+            Some(SessionSlot::Running { run_id: current, .. }) if current == run_id
+        ) {
             guard.remove(session_id);
         }
     }
 
-    /// 触发目标活跃运行的取消信号（幂等）；未找到或 `run_id` 不匹配时返回 `false`。
+    fn release_delete(&self, session_id: &str) {
+        let mut guard = self
+            .active
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
+        if matches!(guard.get(session_id), Some(SessionSlot::Deleting)) {
+            guard.remove(session_id);
+        }
+    }
+
+    /// 触发目标活跃运行的取消信号（幂等）；未找到、处于删除态或 `run_id` 不匹配时返回 `false`。
     #[must_use]
     pub fn cancel(&self, session_id: &str, run_id: Option<&str>) -> bool {
         let target = {
@@ -276,9 +407,15 @@ impl RunRegistry {
                 .active
                 .lock()
                 .unwrap_or_else(|poisoned| poisoned.into_inner());
-            guard.get(session_id).and_then(|entry| {
-                let id_matches = run_id.is_none_or(|expected| entry.run_id == expected);
-                id_matches.then(|| entry.cancel.clone())
+            guard.get(session_id).and_then(|slot| match slot {
+                SessionSlot::Running {
+                    run_id: current,
+                    cancel,
+                } => {
+                    let id_matches = run_id.is_none_or(|expected| current == expected);
+                    id_matches.then(|| cancel.clone())
+                }
+                SessionSlot::Deleting => None,
             })
         };
         if let Some(cancel) = target {
@@ -289,14 +426,24 @@ impl RunRegistry {
         }
     }
 
-    /// 查询指定会话当前是否被活跃运行占用。
+    /// 查询指定会话当前是否被活跃运行（`Running`）占用。
     #[must_use]
     pub fn is_active(&self, session_id: &str) -> bool {
         let guard = self
             .active
             .lock()
             .unwrap_or_else(|poisoned| poisoned.into_inner());
-        guard.contains_key(session_id)
+        matches!(guard.get(session_id), Some(SessionSlot::Running { .. }))
+    }
+
+    /// 查询指定会话当前是否被删除独占槽位（`Deleting`）占用。
+    #[must_use]
+    pub fn is_deleting(&self, session_id: &str) -> bool {
+        let guard = self
+            .active
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
+        matches!(guard.get(session_id), Some(SessionSlot::Deleting))
     }
 }
 
@@ -651,6 +798,7 @@ impl ChatRuntime {
         let run_id = self.next_id("run");
 
         let cancel_source = self.runs.try_acquire(&session_id, &run_id)?;
+        let mut acquire_guard = SlotAcquireGuard::new(&self.runs, &session_id, &run_id);
         let config_snapshot = self.config_snapshot();
 
         if is_new_session {
@@ -662,9 +810,21 @@ impl ChatRuntime {
                 created_at_ms: now,
                 updated_at_ms: now,
             };
-            if let Err(err) = self.storage.create_session(record).await {
-                self.runs.release(&session_id, &run_id);
-                return Err(to_ipc_error(&err));
+            self.storage
+                .create_session(record)
+                .await
+                .map_err(|err| to_ipc_error(&err))?;
+        } else {
+            // 抢占 Running 槽位后二次确认会话仍存在，消除与并发 delete_session 的异步 TOCTOU 竞态。
+            let exists = self
+                .storage
+                .get_session(&session_id)
+                .await
+                .map_err(|err| to_ipc_error(&err))?;
+            if exists.is_none() {
+                return Err(IpcError::invalid_input(format!(
+                    "会话 `{session_id}` 不存在"
+                )));
             }
         }
 
@@ -698,6 +858,7 @@ impl ChatRuntime {
             run_id.clone(),
             Arc::clone(&emitter),
         );
+        acquire_guard.disarm();
         let cancel_token = cancel_source.token();
 
         let join_handle = tauri::async_runtime::spawn(async move {
@@ -773,6 +934,91 @@ impl ChatRuntime {
         Ok(CancelRunAck { accepted })
     }
 
+    /// 列出全部持久化会话摘要（保持存储层时间降序并附带实时 `isActive` 状态）。
+    pub async fn list_sessions(&self) -> Result<Vec<SessionSummaryDto>, IpcError> {
+        let records = self
+            .storage
+            .list_sessions()
+            .await
+            .map_err(|err| to_ipc_error(&err))?;
+        Ok(records
+            .into_iter()
+            .map(|record| {
+                let is_active = self.runs.is_active(&record.id);
+                SessionSummaryDto::from_record(record, is_active)
+            })
+            .collect())
+    }
+
+    /// 读取指定会话摘要与经安全投影的逻辑回合消息；缺失返回 `INVALID_INPUT`。
+    pub async fn get_session_detail(
+        &self,
+        input: SessionIdInput,
+    ) -> Result<SessionDetailDto, IpcError> {
+        if input.session_id.trim().is_empty() {
+            return Err(IpcError::invalid_input("sessionId 不能为空"));
+        }
+        let Some(session) = self
+            .storage
+            .get_session(&input.session_id)
+            .await
+            .map_err(|err| to_ipc_error(&err))?
+        else {
+            return Err(IpcError::invalid_input(format!(
+                "会话 `{}` 不存在",
+                input.session_id
+            )));
+        };
+        let messages = self
+            .storage
+            .load_messages(&input.session_id)
+            .await
+            .map_err(|err| to_ipc_error(&err))?;
+        let is_active = self.runs.is_active(&session.id);
+        Ok(project_session_detail(session, &messages, is_active))
+    }
+
+    /// 重命名指定会话：先 `trim()` 校验非空、≤ 120 标量值、无控制字符；不改 `updatedAtMs`；缺失报 `INVALID_INPUT`。
+    pub async fn rename_session(
+        &self,
+        input: RenameSessionInput,
+    ) -> Result<SessionSummaryDto, IpcError> {
+        if input.session_id.trim().is_empty() {
+            return Err(IpcError::invalid_input("sessionId 不能为空"));
+        }
+        let title = validate_rename_title(&input.title)?;
+        let Some(updated) = self
+            .storage
+            .rename_session(&input.session_id, title)
+            .await
+            .map_err(|err| to_ipc_error(&err))?
+        else {
+            return Err(IpcError::invalid_input(format!(
+                "会话 `{}` 不存在",
+                input.session_id
+            )));
+        };
+        let is_active = self.runs.is_active(&updated.id);
+        Ok(SessionSummaryDto::from_record(updated, is_active))
+    }
+
+    /// 删除指定会话及其子表：运行中或删除中同步拒登 `RUN_ALREADY_ACTIVE`；缺失会话幂等返回 `{ deleted: false }`。
+    pub async fn delete_session(
+        &self,
+        input: SessionIdInput,
+    ) -> Result<DeleteSessionAck, IpcError> {
+        if input.session_id.trim().is_empty() {
+            return Err(IpcError::invalid_input("sessionId 不能为空"));
+        }
+        let _delete_guard = self.runs.try_acquire_delete(&input.session_id)?;
+        let deleted = self
+            .storage
+            .delete_session(&input.session_id)
+            .await
+            .map_err(|err| to_ipc_error(&err))?;
+        Ok(DeleteSessionAck { deleted })
+    }
+
     fn config_snapshot(&self) -> ConnectionConfig {
         self.config
             .read()
@@ -785,6 +1031,20 @@ impl ChatRuntime {
         let ts = now_unix_ms();
         format!("{prefix}-{ts}-{seq}")
     }
+}
+
+fn validate_rename_title(raw: &str) -> Result<&str, IpcError> {
+    let trimmed = raw.trim();
+    if trimmed.is_empty() {
+        return Err(IpcError::invalid_input("会话标题不能为空"));
+    }
+    if trimmed.chars().count() > SESSION_TITLE_MAX_RENAME_CHARS {
+        return Err(IpcError::invalid_input("会话标题不能超过 120 个字符"));
+    }
+    if trimmed.chars().any(char::is_control) {
+        return Err(IpcError::invalid_input("会话标题不能包含控制字符"));
+    }
+    Ok(trimmed)
 }
 
 fn derive_session_title(content: &str) -> String {

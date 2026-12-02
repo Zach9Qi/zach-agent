@@ -3,7 +3,8 @@
 use std::fmt;
 
 use agent_core::{
-    AgentEvent, CoreError, ModelStreamEvent, SecretString, StreamBlockDelta, TokenUsage,
+    AgentEvent, ContentBlock, CoreError, ModelStreamEvent, Role, SecretString, SessionRecord,
+    StoredMessage, StreamBlockDelta, TokenUsage,
 };
 use provider_anthropic::AuthMode;
 use serde::{Deserialize, Serialize};
@@ -133,6 +134,168 @@ pub struct CancelRunInput {
 #[serde(rename_all = "camelCase")]
 pub struct CancelRunAck {
     pub accepted: bool,
+}
+
+/// 按会话 ID 查询或删除的入参（契约见 ADR-0011 第 4 节）。
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct SessionIdInput {
+    pub session_id: String,
+}
+
+/// 重命名会话的入参（契约见 ADR-0011 第 4 节）。
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct RenameSessionInput {
+    pub session_id: String,
+    pub title: String,
+}
+
+/// 左栏与详情复用的会话摘要 DTO（契约见 ADR-0011 第 4 节）。
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct SessionSummaryDto {
+    pub id: String,
+    pub title: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub model: Option<String>,
+    pub created_at_ms: i64,
+    pub updated_at_ms: i64,
+    pub is_active: bool,
+}
+
+impl SessionSummaryDto {
+    /// 由底层 `SessionRecord` 与当前活跃运行态构造摘要 DTO。
+    #[must_use]
+    pub fn from_record(record: SessionRecord, is_active: bool) -> Self {
+        Self {
+            id: record.id,
+            title: record.title,
+            model: record.model,
+            created_at_ms: record.created_at_ms,
+            updated_at_ms: record.updated_at_ms,
+            is_active,
+        }
+    }
+}
+
+/// `delete_session` 的幂等应答。
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct DeleteSessionAck {
+    pub deleted: bool,
+}
+
+/// 面向前端展示的消息角色（仅投影用户与助手逻辑回合，绝不暴露独立 `tool` 消息）。
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum ChatMessageRoleDto {
+    User,
+    Assistant,
+}
+
+/// 历史会话详情中的单条对话消息 DTO（T-018 冻结基础字段，契约见 ADR-0011 第 4 节）。
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ChatMessageDto {
+    pub id: String,
+    pub role: ChatMessageRoleDto,
+    pub content: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub status: Option<RunFinishedOutcomeDto>,
+}
+
+/// `get_session_detail` 返回的会话详情 DTO（契约见 ADR-0011 第 4 节）。
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct SessionDetailDto {
+    pub session: SessionSummaryDto,
+    pub messages: Vec<ChatMessageDto>,
+    pub is_active: bool,
+}
+
+/// 提取消息内非空 `ContentBlock::Text` 块并按 `"\n\n"` 拼接，显式丢弃推理、工具与图片载荷。
+fn extract_non_empty_text_blocks(blocks: &[ContentBlock], out: &mut Vec<String>) {
+    for block in blocks {
+        if let ContentBlock::Text { text } = block
+            && !text.is_empty()
+        {
+            out.push(text.clone());
+        }
+    }
+}
+
+fn flush_assistant_turn(bucket: &[&StoredMessage], messages: &mut Vec<ChatMessageDto>) {
+    let mut first_assistant_id: Option<&str> = None;
+    let mut parts: Vec<String> = Vec::new();
+    for stored in bucket {
+        if stored.message.role != Role::Assistant {
+            continue;
+        }
+        if first_assistant_id.is_none() {
+            first_assistant_id = Some(&stored.id);
+        }
+        extract_non_empty_text_blocks(&stored.message.content, &mut parts);
+    }
+    if let Some(id) = first_assistant_id
+        && !parts.is_empty()
+    {
+        messages.push(ChatMessageDto {
+            id: id.to_owned(),
+            role: ChatMessageRoleDto::Assistant,
+            content: parts.join("\n\n"),
+            status: Some(RunFinishedOutcomeDto::Completed),
+        });
+    }
+}
+
+/// 将底层 `SessionRecord` 与完整 IR 历史投影为安全的 `SessionDetailDto`（ADR-0011 第 6 节）。
+///
+/// 规则：
+/// - 按 `seq ASC` 排列的 `Role::User` 划分回合 `[user_seq_i, user_seq_{i+1})`（首条 `User` 前孤立记录归虚拟前置区间）；
+/// - 逻辑 `assistant` 消息仅提取回合内 `Role::Assistant` 的非空 `ContentBlock::Text` 按 `"\n\n"` 拼接；
+/// - 严禁混入 `Role::Tool`（`ToolResult`）、`ToolUse`、`Thinking`（含 `opaque`）或 `RedactedThinking`，不输出独立 `role: "tool"`。
+#[must_use]
+pub fn project_session_detail(
+    session: SessionRecord,
+    stored_messages: &[StoredMessage],
+    is_active: bool,
+) -> SessionDetailDto {
+    let mut sorted: Vec<&StoredMessage> = stored_messages.iter().collect();
+    sorted.sort_by(|a, b| {
+        a.seq
+            .cmp(&b.seq)
+            .then(a.created_at_ms.cmp(&b.created_at_ms))
+            .then(a.id.cmp(&b.id))
+    });
+
+    let mut projected = Vec::new();
+    let mut turn_bucket: Vec<&StoredMessage> = Vec::new();
+
+    for stored in sorted {
+        if stored.message.role == Role::User {
+            flush_assistant_turn(&turn_bucket, &mut projected);
+            turn_bucket.clear();
+
+            let mut user_parts = Vec::new();
+            extract_non_empty_text_blocks(&stored.message.content, &mut user_parts);
+            projected.push(ChatMessageDto {
+                id: stored.id.clone(),
+                role: ChatMessageRoleDto::User,
+                content: user_parts.join("\n\n"),
+                status: None,
+            });
+        } else {
+            turn_bucket.push(stored);
+        }
+    }
+    flush_assistant_turn(&turn_bucket, &mut projected);
+
+    SessionDetailDto {
+        session: SessionSummaryDto::from_record(session, is_active),
+        messages: projected,
+        is_active,
+    }
 }
 
 /// 面向前端的稳定错误码枚举。
