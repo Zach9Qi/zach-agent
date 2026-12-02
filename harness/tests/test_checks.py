@@ -11,9 +11,11 @@ from pathlib import Path
 from unittest import mock
 
 ROOT = Path(__file__).resolve().parents[2]
+sys.path.insert(0, str(Path(__file__).resolve().parent))
 sys.path.insert(0, str(ROOT / "harness" / "bin"))
 
 import hx  # noqa: E402
+from git_env import IsolatedGitTestCase  # noqa: E402
 from lib import checks, core  # noqa: E402
 
 POLICY = core.load_policy()
@@ -82,7 +84,7 @@ class TestIntegrityTest(unittest.TestCase):
             self.assertEqual(checks.test_issues(path, deleted, POLICY), [], path)
 
 
-class DocsTest(unittest.TestCase):
+class DocsTest(IsolatedGitTestCase):
     def test_doc_budgets_enforce_max_chars(self):
         for item in POLICY["doc_budgets"]:
             self.assertGreater(item.get("max_chars", 0), 0, item["glob"])
@@ -267,10 +269,13 @@ class NativeGatesTest(unittest.TestCase):
                     "harness=true)", "harness=false)"):
             self.assertIn(cmd, text)
         self.assertNotIn("verify", text)
-        # 三个域变量必须在顶层默认 true（ci_scope.py 失败时保守全量）
+        # 三个域变量必须在顶层默认 true（ci_scope.py 失败时保守全量），并清除钩子注入的 GIT_* 定位变量以防 worktree 测试串库
         top = "\n".join(self._top_level_lines(text))
         for default_var in ("scope_frontend=true", "scope_rust=true", "scope_harness=true"):
             self.assertIn(default_var, top, f"缺少顶层保守默认值：{default_var}")
+        for env_name in ("unset GIT_DIR", "GIT_WORK_TREE", "GIT_INDEX_FILE", "GIT_COMMON_DIR"):
+            self.assertIn(env_name, top, f"pre-push 顶层缺少清理 {env_name}")
+        self.assertLess(text.index("unset GIT_DIR"), text.index("ci_scope.py"))
         # harness 自测按 scope_harness 条件门控（与 CI 保持一致）
         harness_block = self._if_block_body(text, 'if [ "$scope_harness" = "true" ]; then')
         self.assertIn("unittest discover -s harness/tests", harness_block)

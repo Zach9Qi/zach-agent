@@ -15,6 +15,9 @@ while read -r _local_ref _local_sha remote_ref _remote_sha; do
   esac
 done
 
+# 清除 git 钩子注入的仓库定位环境变量，避免在独立 worktree 内运行测试（临时 git 夹具）被外层 GIT_DIR 劫持
+unset GIT_DIR GIT_WORK_TREE GIT_IMPLICIT_WORK_TREE GIT_INDEX_FILE GIT_COMMON_DIR GIT_OBJECT_DIRECTORY GIT_ALTERNATE_OBJECT_DIRECTORIES GIT_PREFIX GIT_SUPER_PREFIX
+
 failed=""
 run() {
   name=$1; shift

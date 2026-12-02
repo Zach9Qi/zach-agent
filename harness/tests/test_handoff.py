@@ -15,10 +15,12 @@ from pathlib import Path
 from unittest import mock
 
 ROOT = Path(__file__).resolve().parents[2]
+sys.path.insert(0, str(Path(__file__).resolve().parent))
 sys.path.insert(0, str(ROOT / "harness" / "bin"))
 sys.path.insert(0, str(ROOT / "harness" / "hooks"))
 
 import hx  # noqa: E402
+from git_env import IsolatedGitTestCase  # noqa: E402
 from lib import core, handoff  # noqa: E402
 
 HOOK = ROOT / "harness" / "hooks" / "hook.py"
@@ -78,7 +80,7 @@ class BranchSlugTest(unittest.TestCase):
         self.assertEqual(handoff.branch_slug("HEAD"), "HEAD")
 
 
-class BriefAndMultiBranchTest(unittest.TestCase):
+class BriefAndMultiBranchTest(IsolatedGitTestCase):
     def test_feature_branch_brief_is_thin_by_default_and_expands_on_flags(self):
         with tempfile.TemporaryDirectory() as tmp:
             repo = init_temp_repo(tmp)
@@ -444,7 +446,7 @@ class BriefAndMultiBranchTest(unittest.TestCase):
             self.assertTrue(other.exists())
 
 
-class StopCheckTest(unittest.TestCase):
+class StopCheckTest(IsolatedGitTestCase):
     def test_clean_main_and_clean_new_branch_pass_silently(self):
         with tempfile.TemporaryDirectory() as tmp:
             repo = init_temp_repo(tmp)
@@ -584,7 +586,7 @@ class StopCheckTest(unittest.TestCase):
                 self.assertIn("UTF-8", reason)
 
 
-class HookSessionAndStopIOTest(unittest.TestCase):
+class HookSessionAndStopIOTest(IsolatedGitTestCase):
     def test_session_start_outputs_for_both_clis(self):
         r_claude = run_hook("claude", "session_start", {})
         self.assertEqual(r_claude.returncode, 0, r_claude.stderr)
@@ -743,13 +745,18 @@ class HookSessionAndStopIOTest(unittest.TestCase):
             t_main_blocked.write_text(
                 "\n".join([
                     json.dumps({"step_index": 0, "type": "USER_INPUT", "content": "实现交接"}),
-                    json.dumps({"step_index": 1, "type": "PLANNER_RESPONSE", "content": "改完了"}),
                     json.dumps({
-                        "step_index": 2,
+                        "step_index": 1,
+                        "type": "PLANNER_RESPONSE",
+                        "tool_calls": [{"name": "edit_file", "args": {"Path": "src/app.ts"}}],
+                    }),
+                    json.dumps({"step_index": 2, "type": "PLANNER_RESPONSE", "content": "改完了"}),
+                    json.dumps({
+                        "step_index": 3,
                         "type": "SYSTEM_MESSAGE",
                         "content": "Stop hook blocked termination: [hx-handoff] 请更新交接",
                     }),
-                    json.dumps({"step_index": 3, "type": "PLANNER_RESPONSE", "content": "跳过"}),
+                    json.dumps({"step_index": 4, "type": "PLANNER_RESPONSE", "content": "跳过"}),
                 ]) + "\n",
                 encoding="utf-8",
             )
@@ -764,7 +771,12 @@ class HookSessionAndStopIOTest(unittest.TestCase):
                         "content": "Stop hook blocked termination: [hx-handoff] 请更新交接",
                     }),
                     json.dumps({"step_index": 2, "type": "USER_INPUT", "content": "第二轮继续改代码"}),
-                    json.dumps({"step_index": 3, "type": "PLANNER_RESPONSE", "content": "改完第二轮"}),
+                    json.dumps({
+                        "step_index": 3,
+                        "type": "PLANNER_RESPONSE",
+                        "tool_calls": [{"name": "edit_file", "args": {"Path": "src/app.ts"}}],
+                    }),
+                    json.dumps({"step_index": 4, "type": "PLANNER_RESPONSE", "content": "改完第二轮"}),
                 ]) + "\n",
                 encoding="utf-8",
             )
@@ -779,6 +791,7 @@ class HookSessionAndStopIOTest(unittest.TestCase):
                     json.dumps({
                         "step_index": 1,
                         "type": "PLANNER_RESPONSE",
+                        "tool_calls": [{"name": "edit_file", "args": {"Path": "harness/hooks/hook.py"}}],
                         "content": "Stop hook blocked termination: [hx-handoff] 仅在回复文本中引用",
                     }),
                     json.dumps({
@@ -801,6 +814,11 @@ class HookSessionAndStopIOTest(unittest.TestCase):
                     json.dumps({"step_index": 0, "type": "USER_INPUT", "content": "实现交接"}),
                     json.dumps({
                         "step_index": 1,
+                        "type": "PLANNER_RESPONSE",
+                        "tool_calls": [{"name": "edit_file", "args": {"Path": "src/app.ts"}}],
+                    }),
+                    json.dumps({
+                        "step_index": 2,
                         "type": "SYSTEM_MESSAGE",
                         "content": (
                             "The following is a <SYSTEM_MESSAGE> not actually sent by the user.\n\n"
@@ -809,7 +827,7 @@ class HookSessionAndStopIOTest(unittest.TestCase):
                             "</SYSTEM_MESSAGE>"
                         ),
                     }),
-                    json.dumps({"step_index": 2, "type": "PLANNER_RESPONSE", "content": "跳过"}),
+                    json.dumps({"step_index": 3, "type": "PLANNER_RESPONSE", "content": "跳过"}),
                 ]) + "\n",
                 encoding="utf-8",
             )
@@ -930,11 +948,11 @@ class HookSessionAndStopIOTest(unittest.TestCase):
             t_agy_cmd = Path(tmp) / "agy_cmd.jsonl"
             t_agy_cmd.write_text(
                 "\n".join([
-                    json.dumps({"step_index": 0, "type": "USER_INPUT", "content": "跑命令"}),
+                    json.dumps({"step_index": 0, "type": "USER_INPUT", "content": "跑测试命令"}),
                     json.dumps({
                         "step_index": 1,
                         "type": "PLANNER_RESPONSE",
-                        "tool_calls": [{"name": "run_command", "args": {"CommandLine": "git status"}}],
+                        "tool_calls": [{"name": "run_command", "args": {"CommandLine": "cargo test"}}],
                     }),
                     json.dumps({"step_index": 2, "type": "PLANNER_RESPONSE", "content": "执行完成"}),
                 ]) + "\n",
@@ -1197,7 +1215,12 @@ class HookSessionAndStopIOTest(unittest.TestCase):
                         {"decision": "continue", "reason": "[hx-handoff] 请更新交接"},
                         tp.name,
                     )
-                for tp_allow in (t_claude_readonly, t_claude_multi_then_readonly):
+                for tp_allow in (
+                    t_claude_readonly,
+                    t_claude_multi_then_readonly,
+                    t_claude_text_only,
+                    t_claude_multi_then_text,
+                ):
                     self.assertIsNone(
                         hook.on_stop("claude", {"stop_hook_active": False, "transcript_path": str(tp_allow)}, POLICY),
                         tp_allow.name,
@@ -1208,17 +1231,373 @@ class HookSessionAndStopIOTest(unittest.TestCase):
                     t_claude_unknown_tool,
                     t_claude_mixed_block,
                     t_claude_mcp_block,
-                    t_claude_text_only,
                     t_claude_empty_content,
                     t_claude_no_user,
                     t_claude_corrupt,
-                    t_claude_multi_then_text,
                     t_claude_multi_then_edit,
                 ):
                     self.assertEqual(
                         hook.on_stop("claude", {"stop_hook_active": False, "transcript_path": str(tp_block)}, POLICY),
                         {"decision": "block", "reason": "[hx-handoff] 请更新交接"},
                         tp_block.name,
+                    )
+
+    def test_stop_allows_text_only_and_strict_readonly_git_commands(self):
+        import hook  # noqa: E402
+
+        readonly_git_cmds = [
+            "git status",
+            "git status -s",
+            "git status --porcelain=v1",
+            "git ls-files docs/specs harness",
+            "git log -n 5 --oneline main",
+            "git log '--format=%h %s' -n 3",
+            'git log "--format=%h,%s" -n 3',
+            "git diff --stat main..HEAD",
+            "git diff --name-only --cached",
+            "git show HEAD:AGENTS.md",
+            "git rev-parse --abbrev-ref HEAD",
+            "git merge-base main HEAD",
+            "git rev-list --count main..HEAD",
+            "git ls-tree -r --name-only HEAD",
+            "git branch",
+            "git branch --show-current",
+            "git branch -a",
+            "git branch -vv",
+            "git branch --list",
+        ]
+        blocked_cmds = [
+            "",
+            "   ",
+            "git",
+            "cargo test",
+            "bun run test",
+            "ls",
+            "cat README.md",
+            "git commit -m 'feat: test'",
+            "git add .",
+            "git checkout main",
+            "git switch main",
+            "git reset --soft HEAD~1",
+            "git push",
+            "git fetch origin",
+            "git pull",
+            "git tag v1",
+            "git format-patch HEAD~1",
+            "git stash",
+            "git worktree add chore/x",
+            "git branch new-feature",
+            "git branch -D old-branch",
+            "git branch -d old-branch",
+            "git branch -m a b",
+            "git branch -f main",
+            "git branch --set-upstream-to=origin/main",
+            "git branch --list 'feat/*'",
+            "git -c core.pager=sh status",
+            "git -c diff.external=evil diff",
+            "git --config-env=foo=BAR status",
+            "git -C /tmp status",
+            "git --git-dir=.git status",
+            "git diff --output=out.txt",
+            "git diff --output out.txt",
+            "git diff --out=out.txt",
+            "git diff '--output=out.txt'",
+            "git log --output=log.txt",
+            "git show --output=show.txt",
+            "git diff --ext-diff",
+            "git log --ext-diff",
+            "git diff --textconv",
+            "git log --exec=evil",
+            "FOO=1 git status",
+            "git status && rm -rf tmp",
+            "git status || echo x",
+            "git status; echo x",
+            "git status | cat",
+            "git status > out.txt",
+            "git status >> out.txt",
+            "git status < in.txt",
+            "git status $(whoami)",
+            "git status `whoami`",
+            "git status $HOME",
+            "git status\necho hi",
+            "git status\n",
+            "git status\recho hi",
+            "git status\x0c",
+            "git status\x0c -s",
+            "git status &",
+            "git diff (HEAD)",
+            "git log {1..3}",
+            "git status @splat",
+            "git diff --out\\put=x",
+            'git status "unclosed',
+            "git diff '--stat','--output=leak.txt'",
+            "git diff ,'--output=leak.txt'",
+            "git diff ,'--ext-diff'",
+            "git diff '-s'--output=leak.txt",
+            "git diff '--patch'--ext-diff",
+            "git log --grep='a --ext-diff b'",
+            "git log 'foo \" --ext-diff \"'",
+            "git diff --% %GIT_EVIL_ARG%",
+            'git diff "--%" %GIT_EVIL_ARG%',
+            "git diff a\u00a0--output=leak.txt",
+            "git status\u2028rm -rf tmp",
+        ]
+        for cmd in readonly_git_cmds:
+            self.assertTrue(hook._is_readonly_command(cmd), cmd)
+        for cmd in blocked_cmds:
+            self.assertFalse(hook._is_readonly_command(cmd), cmd)
+
+        with tempfile.TemporaryDirectory() as tmp:
+            def write_jsonl(name: str, records: list[dict | str]) -> str:
+                p = Path(tmp) / name
+                lines = [r if isinstance(r, str) else json.dumps(r, ensure_ascii=False) for r in records]
+                p.write_text("\n".join(lines) + "\n", encoding="utf-8")
+                return str(p)
+
+            # Antigravity：纯文字零工具（无 tool_calls / 空 tool_calls / 改代码后的新纯问答轮）应放行
+            agy_allow_cases = {
+                "agy_text_only": write_jsonl("agy_text_only.jsonl", [
+                    {"step_index": 0, "type": "USER_INPUT", "content": "解释下 spec 清理机制"},
+                    {"step_index": 1, "type": "PLANNER_RESPONSE", "content": "目前没有自动清理机制。"},
+                ]),
+                "agy_empty_tool_calls_with_text": write_jsonl("agy_empty_tc.jsonl", [
+                    {"step_index": 0, "type": "USER_INPUT", "content": "总结一下"},
+                    {"step_index": 1, "type": "PLANNER_RESPONSE", "tool_calls": [], "content": "结论如下。"},
+                ]),
+                "agy_edit_then_next_turn_text": write_jsonl("agy_edit_then_text.jsonl", [
+                    {"step_index": 0, "type": "USER_INPUT", "content": "第一轮改代码"},
+                    {"step_index": 1, "type": "PLANNER_RESPONSE", "tool_calls": [{"name": "edit_file", "args": {"Path": "a.py"}}]},
+                    {"step_index": 2, "type": "USER_INPUT", "content": "第二轮只提问"},
+                    {"step_index": 3, "type": "PLANNER_RESPONSE", "content": "直接文字答复。"},
+                ]),
+                "agy_readonly_git_plain": write_jsonl("agy_git_plain.jsonl", [
+                    {"step_index": 0, "type": "USER_INPUT", "content": "查状态"},
+                    {"step_index": 1, "type": "PLANNER_RESPONSE", "tool_calls": [
+                        {"name": "read_file", "args": {"Path": "AGENTS.md"}},
+                        {"name": "run_command", "args": {"CommandLine": "git status -s"}},
+                    ]},
+                    {"step_index": 2, "type": "PLANNER_RESPONSE", "content": "状态如下。"},
+                ]),
+                "agy_readonly_git_double_encoded": write_jsonl("agy_git_double.jsonl", [
+                    {"step_index": 0, "type": "USER_INPUT", "content": "列出 specs 文件"},
+                    {"step_index": 1, "type": "PLANNER_RESPONSE", "tool_calls": [
+                        {"name": "run_command", "args": {"CommandLine": json.dumps("git ls-files docs/specs harness")}},
+                    ]},
+                    {"step_index": 2, "type": "PLANNER_RESPONSE", "content": "共 15 份 spec。"},
+                ]),
+            }
+
+            # Antigravity：无回复/空回复/损坏行/同轮含写工具/危险命令/缺参 run_command 必须 fail-closed
+            agy_block_cases = {
+                "agy_no_reply_yet": write_jsonl("agy_no_reply.jsonl", [
+                    {"step_index": 0, "type": "USER_INPUT", "content": "只有输入"},
+                ]),
+                "agy_blank_reply": write_jsonl("agy_blank_reply.jsonl", [
+                    {"step_index": 0, "type": "USER_INPUT", "content": "空白回复"},
+                    {"step_index": 1, "type": "PLANNER_RESPONSE", "content": "   ", "thinking": "only thinking"},
+                ]),
+                "agy_text_with_corrupt": write_jsonl("agy_text_corrupt.jsonl", [
+                    {"step_index": 0, "type": "USER_INPUT", "content": "损坏日志"},
+                    {"step_index": 1, "type": "PLANNER_RESPONSE", "content": "正常回复"},
+                    "{broken-json",
+                ]),
+                "agy_mixed_readonly_and_mutating_cmd": write_jsonl("agy_mixed_cmd.jsonl", [
+                    {"step_index": 0, "type": "USER_INPUT", "content": "先查再跑测试"},
+                    {"step_index": 1, "type": "PLANNER_RESPONSE", "tool_calls": [
+                        {"name": "run_command", "args": {"CommandLine": "git status"}},
+                        {"name": "run_command", "args": {"CommandLine": "cargo test"}},
+                    ]},
+                    {"step_index": 2, "type": "PLANNER_RESPONSE", "content": "完成"},
+                ]),
+                "agy_double_encoded_dangerous_cmd": write_jsonl("agy_double_danger.jsonl", [
+                    {"step_index": 0, "type": "USER_INPUT", "content": "绕过尝试"},
+                    {"step_index": 1, "type": "PLANNER_RESPONSE", "tool_calls": [
+                        {"name": "run_command", "args": {"CommandLine": json.dumps("git diff --output=leak.txt")}},
+                    ]},
+                ]),
+                "agy_run_command_missing_cmdline": write_jsonl("agy_missing_cmd.jsonl", [
+                    {"step_index": 0, "type": "USER_INPUT", "content": "缺参"},
+                    {"step_index": 1, "type": "PLANNER_RESPONSE", "tool_calls": [
+                        {"name": "run_command", "args": {}},
+                    ]},
+                ]),
+                "agy_run_command_non_dict_args": write_jsonl("agy_non_dict_args.jsonl", [
+                    {"step_index": 0, "type": "USER_INPUT", "content": "非字典参数"},
+                    {"step_index": 1, "type": "PLANNER_RESPONSE", "tool_calls": [
+                        {"name": "run_command", "args": "git status"},
+                    ]},
+                ]),
+                "agy_wrapped_ctrl_chars_cmd": write_jsonl("agy_ctrl_wrapped.jsonl", [
+                    {"step_index": 0, "type": "USER_INPUT", "content": "首尾控制字符包裹命令"},
+                    {"step_index": 1, "type": "PLANNER_RESPONSE", "tool_calls": [
+                        {"name": "run_command", "args": {"CommandLine": '\n"git status"\n'}},
+                    ]},
+                ]),
+                "agy_ps_comma_array_bypass": write_jsonl("agy_ps_comma.jsonl", [
+                    {"step_index": 0, "type": "USER_INPUT", "content": "逗号数组绕过"},
+                    {"step_index": 1, "type": "PLANNER_RESPONSE", "tool_calls": [
+                        {"name": "run_command", "args": {"CommandLine": json.dumps("git diff '--stat','--output=leak.txt'")}},
+                    ]},
+                ]),
+                "agy_ps_adjacent_quote_bypass": write_jsonl("agy_ps_adjacent.jsonl", [
+                    {"step_index": 0, "type": "USER_INPUT", "content": "引号紧邻裸字绕过"},
+                    {"step_index": 1, "type": "PLANNER_RESPONSE", "tool_calls": [
+                        {"name": "run_command", "args": {"CommandLine": json.dumps("git diff '-s'--output=leak.txt")}},
+                    ]},
+                ]),
+                "agy_ps_stop_parse_bypass": write_jsonl("agy_ps_stop_parse.jsonl", [
+                    {"step_index": 0, "type": "USER_INPUT", "content": "停解析符绕过"},
+                    {"step_index": 1, "type": "PLANNER_RESPONSE", "tool_calls": [
+                        {"name": "run_command", "args": {"CommandLine": json.dumps("git diff --% %GIT_EVIL_ARG%")}},
+                    ]},
+                ]),
+            }
+
+            # Claude Code：纯文字（字符串/文本块/改代码后新纯问答轮）与只读 git Bash/PowerShell 应放行
+            claude_allow_cases = {
+                "claude_text_str": write_jsonl("claude_text_str.jsonl", [
+                    {"type": "user", "message": {"role": "user", "content": "问个问题"}},
+                    {"type": "assistant", "message": {"role": "assistant", "content": "直接回答。"}},
+                ]),
+                "claude_edit_then_next_turn_text": write_jsonl("claude_edit_then_text.jsonl", [
+                    {"type": "user", "message": {"role": "user", "content": "第一轮改代码"}},
+                    {"type": "assistant", "message": {"role": "assistant", "content": [{"type": "tool_use", "name": "Edit", "input": {}}]}},
+                    {"type": "user", "message": {"role": "user", "content": "第二轮纯提问"}},
+                    {"type": "assistant", "message": {"role": "assistant", "content": [{"type": "text", "text": "说明如下。"}]}},
+                ]),
+                "claude_readonly_bash_git": write_jsonl("claude_bash_git.jsonl", [
+                    {"type": "user", "message": {"role": "user", "content": "看看改动"}},
+                    {"type": "assistant", "message": {"role": "assistant", "content": [
+                        {"type": "tool_use", "name": "Read", "input": {"file_path": "AGENTS.md"}},
+                        {"type": "tool_use", "name": "Bash", "input": {"command": "git diff --stat main..HEAD"}},
+                    ]}},
+                ]),
+                "claude_readonly_powershell_git": write_jsonl("claude_ps_git.jsonl", [
+                    {"type": "user", "message": {"role": "user", "content": "看看当前分支"}},
+                    {"type": "assistant", "message": {"role": "assistant", "content": [
+                        {"type": "tool_use", "name": "PowerShell", "input": {"command": "git branch --show-current"}},
+                    ]}},
+                ]),
+            }
+
+            # Claude Code：仅 thinking / 空白文本 / 危险 git / 缺参 / 混用写命令 必须拦截
+            claude_block_cases = {
+                "claude_thinking_only": write_jsonl("claude_thinking_only.jsonl", [
+                    {"type": "user", "message": {"role": "user", "content": "问"}},
+                    {"type": "assistant", "message": {"role": "assistant", "content": [{"type": "thinking", "thinking": "hmm"}]}},
+                ]),
+                "claude_blank_text": write_jsonl("claude_blank_text.jsonl", [
+                    {"type": "user", "message": {"role": "user", "content": "问"}},
+                    {"type": "assistant", "message": {"role": "assistant", "content": [{"type": "text", "text": "  \n "}]}},
+                ]),
+                "claude_blank_str_content": write_jsonl("claude_blank_str.jsonl", [
+                    {"type": "user", "message": {"role": "user", "content": "问"}},
+                    {"type": "assistant", "message": {"role": "assistant", "content": "  \n "}},
+                ]),
+                "claude_bash_mutating_git": write_jsonl("claude_bash_commit.jsonl", [
+                    {"type": "user", "message": {"role": "user", "content": "提交"}},
+                    {"type": "assistant", "message": {"role": "assistant", "content": [
+                        {"type": "tool_use", "name": "Bash", "input": {"command": "git commit -m 'chore: x'"}},
+                    ]}},
+                ]),
+                "claude_bash_git_output_flag": write_jsonl("claude_bash_out.jsonl", [
+                    {"type": "user", "message": {"role": "user", "content": "导出 diff"}},
+                    {"type": "assistant", "message": {"role": "assistant", "content": [
+                        {"type": "tool_use", "name": "Bash", "input": {"command": "git diff --output=a.patch"}},
+                    ]}},
+                ]),
+                "claude_bash_chained_cmd": write_jsonl("claude_bash_chain.jsonl", [
+                    {"type": "user", "message": {"role": "user", "content": "串命令"}},
+                    {"type": "assistant", "message": {"role": "assistant", "content": [
+                        {"type": "tool_use", "name": "Bash", "input": {"command": "git status && echo x > a"}},
+                    ]}},
+                ]),
+                "claude_ps_missing_cmd": write_jsonl("claude_ps_missing.jsonl", [
+                    {"type": "user", "message": {"role": "user", "content": "缺参"}},
+                    {"type": "assistant", "message": {"role": "assistant", "content": [
+                        {"type": "tool_use", "name": "PowerShell", "input": {}},
+                    ]}},
+                ]),
+                "claude_bash_non_dict_input": write_jsonl("claude_bash_non_dict.jsonl", [
+                    {"type": "user", "message": {"role": "user", "content": "非字典入参"}},
+                    {"type": "assistant", "message": {"role": "assistant", "content": [
+                        {"type": "tool_use", "name": "Bash", "input": "git status"},
+                    ]}},
+                ]),
+                "claude_ps_non_dict_input": write_jsonl("claude_ps_non_dict.jsonl", [
+                    {"type": "user", "message": {"role": "user", "content": "非字典入参"}},
+                    {"type": "assistant", "message": {"role": "assistant", "content": [
+                        {"type": "tool_use", "name": "PowerShell", "input": None},
+                    ]}},
+                ]),
+                "claude_ps_comma_bypass": write_jsonl("claude_ps_comma.jsonl", [
+                    {"type": "user", "message": {"role": "user", "content": "PowerShell 逗号拆词"}},
+                    {"type": "assistant", "message": {"role": "assistant", "content": [
+                        {"type": "tool_use", "name": "PowerShell", "input": {"command": "git diff ,'--ext-diff'"}},
+                    ]}},
+                ]),
+                "claude_ps_adjacent_quote_bypass": write_jsonl("claude_ps_adj.jsonl", [
+                    {"type": "user", "message": {"role": "user", "content": "PowerShell 引号断词"}},
+                    {"type": "assistant", "message": {"role": "assistant", "content": [
+                        {"type": "tool_use", "name": "PowerShell", "input": {"command": "git diff '--patch'--ext-diff"}},
+                    ]}},
+                ]),
+                "claude_ps_stop_parse_bypass": write_jsonl("claude_ps_stop.jsonl", [
+                    {"type": "user", "message": {"role": "user", "content": "PowerShell 停解析符"}},
+                    {"type": "assistant", "message": {"role": "assistant", "content": [
+                        {"type": "tool_use", "name": "PowerShell", "input": {"command": "git diff --% %GIT_EVIL_ARG%"}},
+                    ]}},
+                ]),
+                "claude_same_turn_edit_then_text": write_jsonl("claude_edit_text.jsonl", [
+                    {"type": "user", "message": {"role": "user", "content": "改完回复"}},
+                    {"type": "assistant", "message": {"role": "assistant", "content": [
+                        {"type": "tool_use", "name": "Edit", "input": {}},
+                    ]}},
+                    {"type": "user", "message": {"role": "user", "content": [{"type": "tool_result", "content": "ok"}]}},
+                    {"type": "assistant", "message": {"role": "assistant", "content": [
+                        {"type": "text", "text": "已改完"},
+                    ]}},
+                ]),
+                "claude_readonly_git_plus_edit": write_jsonl("claude_git_edit.jsonl", [
+                    {"type": "user", "message": {"role": "user", "content": "先查再改"}},
+                    {"type": "assistant", "message": {"role": "assistant", "content": [
+                        {"type": "tool_use", "name": "Bash", "input": {"command": "git status"}},
+                        {"type": "tool_use", "name": "Edit", "input": {}},
+                    ]}},
+                ]),
+            }
+
+            with mock.patch.object(handoff, "stop_check", return_value=(False, "[hx-handoff] 请更新交接")):
+                for name, tp in agy_allow_cases.items():
+                    self.assertEqual(
+                        hook.on_stop(
+                            "agy",
+                            {"continuationActive": False, "terminationReason": "NO_TOOL_CALL", "transcriptPath": tp},
+                            POLICY,
+                        ),
+                        {"decision": "allow"},
+                        name,
+                    )
+                for name, tp in agy_block_cases.items():
+                    self.assertEqual(
+                        hook.on_stop(
+                            "agy",
+                            {"continuationActive": False, "terminationReason": "NO_TOOL_CALL", "transcriptPath": tp},
+                            POLICY,
+                        ),
+                        {"decision": "continue", "reason": "[hx-handoff] 请更新交接"},
+                        name,
+                    )
+                for name, tp in claude_allow_cases.items():
+                    self.assertIsNone(
+                        hook.on_stop("claude", {"stop_hook_active": False, "transcript_path": tp}, POLICY),
+                        name,
+                    )
+                for name, tp in claude_block_cases.items():
+                    self.assertEqual(
+                        hook.on_stop("claude", {"stop_hook_active": False, "transcript_path": tp}, POLICY),
+                        {"decision": "block", "reason": "[hx-handoff] 请更新交接"},
+                        name,
                     )
 
     def test_stop_block_shapes_for_both_clis(self):

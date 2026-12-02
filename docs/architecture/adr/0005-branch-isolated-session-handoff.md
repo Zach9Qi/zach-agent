@@ -1,6 +1,6 @@
 ---
 status: accepted
-updated: 2026-12-01
+updated: 2026-12-02
 ---
 
 # ADR-0005 按分支与 worktree 隔离的跨会话交接闭环
@@ -28,7 +28,7 @@ ADR-0004 移除 `harness/state/` 和 `SessionStart`/`Stop` 后，新会话出现
    - `python harness/bin/hx.py handoff` 支持 `--full`（展开当前交接正文）、`--all`（展开同工作区其他分支与全局任务/计划）、`--path`、`--prune`。
 3. **轻量只读 `Stop` 钩子兜底写入**：
    - 仅检查两类条件：当前交接超预算（或非 UTF-8 编码），或工作区存在改动（含整目录删除）/ 非主分支有领先基线的新提交而当前分支交接缺失或早于最新改动/提交。
-   - 纯读/纯问答轮次与等待后台任务（`fullyIdle: false`）直接放行；防死循环结合 Claude `stop_hook_active`、Antigravity `continuationActive` 及只读扫描 `transcriptPath`（无 `USER_INPUT` 的子代理直接豁免，同一 `USER_INPUT` 回合内已出现拦截记录即放行），全程不写任何状态文件。
+   - 纯读/纯问答轮次（含零工具纯文字回复、只读工具与极窄无副作用 `git` 查询命令）与等待后台任务（`fullyIdle: false`）直接放行；防死循环结合 Claude `stop_hook_active`、Antigravity `continuationActive` 及只读扫描 `transcriptPath`（无 `USER_INPUT` 的子代理直接豁免，同一 `USER_INPUT` 回合内已出现拦截记录即放行），全程不写任何状态文件。
 4. **修正任务表流转并加一致性检查**：
    - `docs/specs/README.md` 改为“验收通过准备提 PR 时在同一 PR 内把任务表与对应 spec frontmatter 同步改为 `done`”。
    - `hx check docs` 校验任务表与对应 spec frontmatter 的 `done` 状态一致。
