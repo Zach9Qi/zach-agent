@@ -17,4 +17,4 @@ updated: 2026-12-02
 | [0006](0006-ui-design-system-and-harness.md) | 苹果风设计系统与防 AI 味 UI Harness | accepted |
 | [0007](0007-protocol-agnostic-ir-and-plugin-spi.md) | 协议无关 IR、插件 SPI 与微内核依赖边界 | accepted |
 | [0008](0008-sqlite-storage-schema-and-trace-redaction.md) | 单文件 SQLite 存储 Schema、迁移与 Trace 脱敏契约 | accepted |
-| [0009](0009-approval-policy-and-workspace-boundary.md) | 审批策略引擎规则模型与工作区路径边界安全契约 | proposed |
+| [0009](0009-approval-policy-and-workspace-boundary.md) | 审批策略引擎规则模型与工作区路径边界安全契约 | accepted |

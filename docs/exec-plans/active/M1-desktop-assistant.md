@@ -33,7 +33,7 @@ T-008～T-010 已完成；第二批解冻的可并行任务（`T-011`、`T-014`�
 | T-017 | （已合并至 T-016，保留编号避免下游重排） | - | - | merged |
 | T-018 | 左栏会话列表与切换，接入 T-016 | T-013、T-016 | low | todo |
 | T-019 | 汇总胶囊与原位展开的结构化步骤时间轴 UI，读 T-016 的 Trace | T-013、T-016 | medium | todo |
-| T-020 | 审批策略引擎：allow / ask / deny 规则、工作区边界判定，挂接 T-009 的审批挂起点 | T-009 | high | todo |
+| T-020 | 审批策略引擎：allow / ask / deny 规则、工作区边界判定，挂接 T-009 的审批挂起点 | T-009 | high | done |
 | T-021 | 文件沙箱工具：工作区内读写，越界走审批 | T-020 | high | todo |
 | T-022 | 受控终端工具：命令执行、超时与输出截断，高危命令默认 deny | T-020 | high | todo |
 | T-023 | 流内审批卡 UI 与恢复执行的 IPC 命令 | T-012、T-013、T-020 | high | todo |
@@ -67,3 +67,4 @@ T-008～T-010 已完成；第二批解冻的可并行任务（`T-011`、`T-014`�
 - 2026-12-02：T-014 完成，新增 `crates/provider-openai-chat` 实现 OpenAI Chat Completions 流式协议适配（含 `developer`/`system` 与 `max_completion_tokens`/`max_tokens`/`stream_options` 兼容选项、出站全量丢弃推理块与 `ToolResult` 图片降级、非冲突 IR 块索引合成、`choices: null`/半行断流容错、首包前传输与 429/5xx 指数退避重试、四处取消与密钥脱敏），12 项单测与 15 项本地 mock HTTP 集成测试全绿。
 - 2026-12-02：T-015 完成，新增 `crates/provider-openai-responses` 实现 OpenAI Responses（`/v1/responses`）流式协议适配（默认无状态 `store: false` + `include: ["reasoning.encrypted_content"]`，可选 `store`/`previous_response_id`、同源与有/无状态推理载荷鉴权、`reasoning` 延迟开块区分 `Thinking`/`RedactedThinking`、`incomplete`/`failed`/`event: error` 映射、首包前传输与 429/5xx 退避重试、四处取消与全链路活跃密钥精确脱敏），13 项单测与 16 项本地 mock HTTP 集成测试全绿。
 - 2026-12-02：T-016 完成，新增 `crates/storage-sqlite` 实现单文件 SQLite `Storage` 插件（`rusqlite` bundled + `spawn_blocking`、WAL/外键/忙等待与 `PRAGMA user_version` v1 迁移、高版本/负版本零侵入拒绝、`BEGIN IMMEDIATE` 批量事务原子写入与 `sessions.updated_at_ms` 同步、Trace 深层 JSON/内联凭据/URL 强制脱敏并保留 IR 与 Base64），14 项单测与 6 项集成测试全绿，[ADR-0008](../../architecture/adr/0008-sqlite-storage-schema-and-trace-redaction.md) 转为 `accepted`。
+- 2026-12-02：T-020 完成，新增 `crates/approval-policy` 实现 `allow / ask / deny` 审批策略引擎（`deny > ask > allow`、失败安全默认 `ask(Medium)`、相对/绝对路径模式锚点隔离、跨平台工作区路径边界校验与软链接/目录联接/悬空链接/最深祖先逃逸防御、Windows 盘符/大小写/UNC/设备路径/`\\?\` 前缀处理、三步两级复合命令拆解与 7 类内置高危命令默认 `Deny` 基线、`agent_core::Hook::before_tool` 与 `AgentRuntime`/`ApprovalBroker` 对接），16 项单测与 12 项集成测试全绿，经三轮独立审查批准，[ADR-0009](../../architecture/adr/0009-approval-policy-and-workspace-boundary.md) 转为 `accepted`。
