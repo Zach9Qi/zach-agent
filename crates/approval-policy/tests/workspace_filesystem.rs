@@ -1,7 +1,9 @@
 //! 真实文件系统临时目录路径边界、软链接/目录联接与不存在祖先逃逸集成测试。
 
 use std::fs;
-use std::path::{Path, PathBuf};
+use std::path::Path;
+#[cfg(windows)]
+use std::path::PathBuf;
 #[cfg(windows)]
 use std::process::Command;
 
