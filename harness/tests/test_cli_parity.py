@@ -92,10 +92,34 @@ class MergeGuardTest(unittest.TestCase):
         # 已知局限（护栏而非安全边界）：--match-head-commit 只出现在 --body 引号文本里时无法识别
 
     def test_merge_guard_handles_powershell_backtick_continuation(self):
-        self.check("deny", "gh pr merge 12 --squash --match-head-commit abc1234 `\r\n  --admin")
-        self.check("deny", "gh pr merge 12 --squash --match-head-commit abc1234 `\n  --admin")
-        self.check("allow", "gh pr merge 12 --squash --delete-branch `\r\n  --match-head-commit 0123abc")
-        self.check("allow", "gh pr merge 12 --squash --delete-branch `\n  --match-head-commit 0123abc")
+        for c in [
+            "gh pr merge 12 --squash --match-head-commit abc1234 `\r\n  --admin",
+            "gh pr merge 12 --squash --match-head-commit abc1234 `\n  --admin",
+            "gh pr \\\n  merge 12 --squash",
+            "gh pr `\r\n  merge 12 --admin --match-head-commit abc1234",
+            "gh `\r\n  pr `\r\n  merge 12 --squash",
+            "gh pr merge 12 --squash --match-head-commit\n0123abc",
+            "gh.exe pr merge 12 --squash",
+            "gh.exe pr merge 12 --admin --match-head-commit abc1234",
+            "GH.EXE pr merge 12 --squash",
+            "gh pr merge 12 --squash && echo --match-head-commit abc1234",
+            "gh pr merge 12 --squash; echo --match-head-commit abc1234",
+            "gh pr merge 12 --squash | cat --match-head-commit abc1234",
+        ]:
+            with self.subTest(deny=c):
+                self.check("deny", c)
+        for c in [
+            "gh pr merge 12 --squash --delete-branch `\r\n  --match-head-commit 0123abc",
+            "gh pr merge 12 --squash --delete-branch `\n  --match-head-commit 0123abc",
+            "gh pr merge 12 --squash --match-head-commit \\\n  0123abc",
+            "gh pr merge 12 --squash --match-head-commit `\r\n  0123abc",
+            "gh pr \\\n  merge 12 --squash --match-head-commit 0123abc",
+            "gh.exe pr merge 12 --squash --match-head-commit 0123abc",
+            "gh pr merge 12 --squash --match-head-commit abc1234 && echo --admin",
+            "gh pr merge 12 --squash --match-head-commit abc1234; echo --admin",
+        ]:
+            with self.subTest(allow=c):
+                self.check("allow", c)
 
     def test_merge_rule_reason_tells_the_right_command(self):
         _, reason = guard.evaluate(command="gh pr merge 12 --squash", policy=POLICY)
@@ -140,8 +164,10 @@ class ConfigParityTest(unittest.TestCase):
     def test_grep_glob_is_matched_as_pattern_on_both_clis(self):
         """glob/Includes 是匹配模式：能覆盖密钥文件的写法都要拒绝，纯通配与普通源码模式放行。"""
         deny_globs = (
-            ".env*", "*.env", "*.{pem,key}", "*.{pem}", "*.{rs,{pem,key}}",
-            "secrets/**", "secrets/*.yml", "**/*.pem", "./.env.local", ".ENV*",
+            ".env*", "*.env", "*.env.local", ".env*.local", "[.]env.local", ".?nv.local",
+            ".*.local", "**/[.]env.local", "*.{pem,key}", "*.{pem}", "*.{rs,{pem,key}}",
+            "prod*.k?y", "prod*.[k]ey", "secrets/**", "secrets/*.yml", "[s]ecrets/**",
+            "s?crets/**", "**/*.pem", "./.env.local", ".ENV*",
             "{a,b}{a,b}{a,b}{a,b}{a,b}{a,b}{a,b}{a,b}",
         )
         for glob_pat in deny_globs:
@@ -153,10 +179,18 @@ class ConfigParityTest(unittest.TestCase):
                                                        "args": {"Query": "K", "SearchPath": "src",
                                                                 "Includes": [glob_pat]}}}, POLICY)
                 self.assertEqual(agy["decision"], "deny")
-        for glob_pat in ("*.rs", "src/**/*.ts", "*", "**/*", "*.{md,toml}", "config/prod.key.md", "!*.pem"):
+        allow_globs = (
+            "*.rs", "src/**/*.ts", "*", "**/*", "*.{md,toml}", "config/prod.key.md",
+            "!*.pem", "*.d.ts", "*.vue", "*.[ch]", "*.local", "*_test.rs",
+        )
+        for glob_pat in allow_globs:
             with self.subTest(glob=glob_pat):
                 self.assertIsNone(hook.decide("claude", {"tool_name": "Grep",
                                                          "tool_input": {"pattern": "K", "glob": glob_pat}}, POLICY))
+                agy = hook.decide("agy", {"toolCall": {"name": "grep_search",
+                                                       "args": {"Query": "K", "SearchPath": "src",
+                                                                "Includes": [glob_pat]}}}, POLICY)
+                self.assertEqual(agy["decision"], "allow")
         # 仍保留按路径判定：Includes 写成具体密钥文件路径时拒绝
         agy = hook.decide("agy", {"toolCall": {"name": "grep_search",
                                                "args": {"Query": "K", "Includes": ["config/prod.key"]}}}, POLICY)
