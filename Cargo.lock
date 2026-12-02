@@ -5496,6 +5496,8 @@ version = "0.1.0"
 dependencies = [
  "agent-core",
  "keyring",
+ "provider-anthropic",
+ "reqwest",
  "serde",
  "serde_json",
  "tauri",

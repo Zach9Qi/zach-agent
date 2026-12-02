@@ -1,9 +1,14 @@
 fn main() {
     // 显式登记应用命令后，Tauri 会为每个命令生成 allow-/deny- 权限，
     // 未在 capability 中授权的命令一律拒绝，而不是默认对所有窗口开放。
-    tauri_build::try_build(
-        tauri_build::Attributes::new()
-            .app_manifest(tauri_build::AppManifest::new().commands(&["app_info"])),
-    )
+    tauri_build::try_build(tauri_build::Attributes::new().app_manifest(
+        tauri_build::AppManifest::new().commands(&[
+            "app_info",
+            "get_runtime_status",
+            "save_connection_config",
+            "send_message",
+            "cancel_run",
+        ]),
+    ))
     .expect("tauri-build 失败：检查 tauri.conf.json 与 capabilities/");
 }

@@ -1,17 +1,88 @@
-//! zach-agent 桌面壳：组装 Tauri 应用，把 agent-core 暴露为前端 IPC 命令。
+//! zach-agent 桌面壳：组装 Tauri 应用，把 `agent-core` 与协议适配器暴露为最小授权前端 IPC。
 
 mod commands;
+mod config;
+mod dto;
 mod keychain;
+mod runtime;
 
-pub use commands::{AppInfo, app_info};
+use tauri::Manager;
+
+pub use commands::{
+    AppInfo, app_info, cancel_run, get_runtime_status, save_connection_config, send_message,
+};
+pub use config::{
+    CONNECTION_CONFIG_FILENAME, ConnectionConfig, DEFAULT_MODEL, DEFAULT_PROVIDER,
+    load_connection_config_or_default, save_connection_config_atomic, validate_base_url,
+    validate_connection_config, validate_model,
+};
+pub use dto::{
+    AuthModeDto, CancelRunAck, CancelRunInput, ChatStreamEnvelope, ChatStreamEvent, IpcError,
+    IpcErrorCode, PlatformDto, RunFinishedOutcomeDto, RuntimeStatusDto, SaveConnectionConfigInput,
+    SendMessageInput, StartRunAck, TokenUsageDto, project_agent_event, redact_sensitive_text,
+    to_ipc_error,
+};
 pub use keychain::{
     DEFAULT_SERVICE_NAME, KeychainCredentialStore, KeychainDriver, OsKeychainDriver,
 };
+pub use runtime::{ChatRuntime, InMemoryStorage, RunRegistry};
+
+/// 按 `tauri.conf.json` 主窗口配置构造跨平台主窗口：
+/// macOS 启用 `Overlay` 原生交通灯并隐藏原生标题文字；Windows/Linux 维持 `decorations: false`。
+pub fn build_main_window<R: tauri::Runtime>(
+    app: &tauri::AppHandle<R>,
+) -> tauri::Result<Option<tauri::WebviewWindow<R>>> {
+    let Some(window_config) = app.config().app.windows.first() else {
+        return Ok(None);
+    };
+    let window_builder = tauri::WebviewWindowBuilder::from_config(app, window_config)?;
+    #[cfg(target_os = "macos")]
+    let window_builder = window_builder
+        .decorations(true)
+        .title_bar_style(tauri::TitleBarStyle::Overlay)
+        .hidden_title(true);
+    let window = window_builder.build()?;
+    Ok(Some(window))
+}
+
+/// 为任意 Tauri `Runtime`（生产 `Wry` 或测试 `MockRuntime`）装配运行时状态、跨平台主窗口与 IPC 命令。
+///
+/// 传入 `Some(runtime)` 时立即通过 `Builder::manage` 注册测试运行时（内存钥匙串、临时配置路径与无代理 HTTP 客户端）；
+/// 传入 `None` 时在 `.setup` 中基于 `app_config_dir/connection.json` 与系统钥匙串初始化默认运行时。
+pub fn configure_builder<R: tauri::Runtime>(
+    mut builder: tauri::Builder<R>,
+    runtime: Option<ChatRuntime>,
+) -> tauri::Builder<R> {
+    let has_injected = runtime.is_some();
+    if let Some(injected) = runtime {
+        builder = builder.manage(injected);
+    }
+    builder
+        .setup(move |app| {
+            if !has_injected {
+                let config_path = app
+                    .path()
+                    .app_config_dir()?
+                    .join(CONNECTION_CONFIG_FILENAME);
+                app.manage(ChatRuntime::new(config_path)?);
+            }
+            if app.get_webview_window("main").is_none() {
+                build_main_window(app.handle())?;
+            }
+            Ok(())
+        })
+        .invoke_handler(tauri::generate_handler![
+            commands::app_info,
+            commands::get_runtime_status,
+            commands::save_connection_config,
+            commands::send_message,
+            commands::cancel_run,
+        ])
+}
 
 /// 启动桌面应用。只在 `main` 里调用一次。
 pub fn run() {
-    tauri::Builder::default()
-        .invoke_handler(tauri::generate_handler![commands::app_info])
+    configure_builder(tauri::Builder::default(), None)
         .run(tauri::generate_context!())
         .expect("Tauri 应用启动失败");
 }

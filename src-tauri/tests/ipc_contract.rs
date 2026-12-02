@@ -1,0 +1,813 @@
+//! T-012 / ADR-0010 IPC 契约测试与真实 `RuntimeAuthority` ACL 正/负向测试。
+//!
+//! 锁住全部 5 个应用命令的 JSON 入参键名、DTO `camelCase` 字段与 `deny_unknown_fields`、
+//! `ChatStreamEnvelope` 事件标签与 `IpcErrorCode` 枚举、二次脱敏规则，以及
+//! `tauri::test::mock_builder` + `generate_context!()` 下的最小授权边界。
+
+use std::collections::HashMap;
+use std::path::PathBuf;
+use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::{Arc, Mutex};
+
+use agent_core::{CoreError, SecretString};
+use serde_json::{Value, json};
+use tauri::ipc::{CallbackFn, InvokeBody};
+use tauri::webview::InvokeRequest;
+use tokio::io::{AsyncReadExt, AsyncWriteExt};
+use tokio::net::TcpListener;
+use zach_agent_lib::{
+    AuthModeDto, CancelRunAck, CancelRunInput, ChatRuntime, ChatStreamEnvelope, ChatStreamEvent,
+    DEFAULT_MODEL, DEFAULT_PROVIDER, IpcError, IpcErrorCode, KeychainCredentialStore,
+    KeychainDriver, PlatformDto, RunFinishedOutcomeDto, RuntimeStatusDto,
+    SaveConnectionConfigInput, SendMessageInput, StartRunAck, TokenUsageDto, build_main_window,
+    configure_builder, to_ipc_error,
+};
+
+#[derive(Default)]
+struct MemoryDriver {
+    entries: Mutex<HashMap<(String, String), String>>,
+}
+
+impl KeychainDriver for MemoryDriver {
+    fn get_password(&self, service: &str, user: &str) -> keyring::Result<String> {
+        self.entries
+            .lock()
+            .expect("测试驱动锁中毒")
+            .get(&(service.to_owned(), user.to_owned()))
+            .cloned()
+            .ok_or(keyring::Error::NoEntry)
+    }
+
+    fn set_password(&self, service: &str, user: &str, password: &str) -> keyring::Result<()> {
+        self.entries
+            .lock()
+            .expect("测试驱动锁中毒")
+            .insert((service.to_owned(), user.to_owned()), password.to_owned());
+        Ok(())
+    }
+
+    fn delete_credential(&self, service: &str, user: &str) -> keyring::Result<()> {
+        self.entries
+            .lock()
+            .expect("测试驱动锁中毒")
+            .remove(&(service.to_owned(), user.to_owned()))
+            .map(|_| ())
+            .ok_or(keyring::Error::NoEntry)
+    }
+}
+
+struct TempConfigDir {
+    dir: PathBuf,
+}
+
+impl TempConfigDir {
+    fn new(tag: &str) -> Self {
+        static COUNTER: AtomicU64 = AtomicU64::new(0);
+        let seq = COUNTER.fetch_add(1, Ordering::Relaxed);
+        let dir = std::env::temp_dir().join(format!(
+            "zach-agent-ipc-contract-{tag}-{}-{seq}",
+            std::process::id()
+        ));
+        std::fs::create_dir_all(&dir).expect("创建临时测试目录失败");
+        Self { dir }
+    }
+
+    fn config_path(&self) -> PathBuf {
+        self.dir.join("connection.json")
+    }
+}
+
+impl Drop for TempConfigDir {
+    fn drop(&mut self) {
+        let _ = std::fs::remove_dir_all(&self.dir);
+    }
+}
+
+fn local_origin() -> tauri::Url {
+    if cfg!(any(windows, target_os = "android")) {
+        "http://tauri.localhost/"
+    } else {
+        "tauri://localhost/"
+    }
+    .parse()
+    .expect("本地测试 Origin 应合法")
+}
+
+fn remote_origin() -> tauri::Url {
+    "https://evil.example.com/"
+        .parse()
+        .expect("远端测试 Origin 应合法")
+}
+
+fn make_invoke(cmd: &str, origin: tauri::Url, body: Value) -> InvokeRequest {
+    InvokeRequest {
+        cmd: cmd.to_owned(),
+        callback: CallbackFn(0),
+        error: CallbackFn(1),
+        url: origin,
+        body: InvokeBody::Json(body),
+        headers: Default::default(),
+        invoke_key: tauri::test::INVOKE_KEY.to_owned(),
+    }
+}
+
+fn sorted_keys(value: &Value) -> Vec<&str> {
+    let mut keys: Vec<&str> = value
+        .as_object()
+        .expect("期望 JSON 对象")
+        .keys()
+        .map(String::as_str)
+        .collect();
+    keys.sort_unstable();
+    keys
+}
+
+fn no_proxy_client() -> reqwest::Client {
+    reqwest::Client::builder()
+        .no_proxy()
+        .build()
+        .expect("构造测试 reqwest::Client 失败")
+}
+
+#[test]
+fn runtime_status_dto_serializes_with_exact_camel_case_keys_and_no_secret_fields() {
+    let dto = RuntimeStatusDto {
+        platform: PlatformDto::current(),
+        provider: DEFAULT_PROVIDER.to_owned(),
+        model: DEFAULT_MODEL.to_owned(),
+        base_url: provider_anthropic::DEFAULT_BASE_URL.to_owned(),
+        auth_mode: AuthModeDto::ApiKey,
+        api_key_configured: false,
+    };
+    let val = serde_json::to_value(&dto).unwrap();
+    assert_eq!(
+        sorted_keys(&val),
+        [
+            "apiKeyConfigured",
+            "authMode",
+            "baseUrl",
+            "model",
+            "platform",
+            "provider",
+        ]
+    );
+    assert_eq!(val["provider"], "anthropic");
+    assert_eq!(val["model"], "claude-sonnet-4-5");
+    assert_eq!(val["authMode"], "api_key");
+    assert_eq!(val["apiKeyConfigured"], false);
+    assert!(matches!(
+        val["platform"].as_str(),
+        Some("macos" | "windows" | "linux")
+    ));
+
+    let bearer_val = serde_json::to_value(AuthModeDto::Bearer).unwrap();
+    assert_eq!(bearer_val, "bearer");
+    assert_eq!(serde_json::to_value(PlatformDto::Macos).unwrap(), "macos");
+    assert_eq!(
+        serde_json::to_value(PlatformDto::Windows).unwrap(),
+        "windows"
+    );
+    assert_eq!(serde_json::to_value(PlatformDto::Linux).unwrap(), "linux");
+}
+
+#[test]
+fn save_connection_config_input_enforces_camel_case_deny_unknown_fields_and_redacted_debug() {
+    let parsed: SaveConnectionConfigInput = serde_json::from_value(json!({
+        "model": "claude-sonnet-4-5",
+        "baseUrl": "https://api.anthropic.com",
+        "authMode": "bearer",
+        "apiKey": "sk-ant-secret-debug-check-999",
+        "clearApiKey": false
+    }))
+    .expect("合法 SaveConnectionConfigInput 应反序列化成功");
+    assert_eq!(parsed.model, "claude-sonnet-4-5");
+    assert_eq!(parsed.base_url, "https://api.anthropic.com");
+    assert_eq!(parsed.auth_mode, AuthModeDto::Bearer);
+    assert!(!parsed.clear_api_key);
+    assert_eq!(
+        parsed.api_key.as_ref().map(SecretString::expose),
+        Some("sk-ant-secret-debug-check-999")
+    );
+
+    let debug = format!("{parsed:?}");
+    assert!(
+        !debug.contains("sk-ant-secret-debug-check-999"),
+        "Debug 不得泄露明文密钥：{debug}"
+    );
+    assert!(
+        debug.contains("[REDACTED]"),
+        "Debug 应输出 [REDACTED]：{debug}"
+    );
+
+    // 省略可选字段与 null apiKey 均合法
+    let omitted: SaveConnectionConfigInput = serde_json::from_value(json!({
+        "model": "claude-sonnet-4-5",
+        "baseUrl": "https://api.anthropic.com",
+        "authMode": "api_key"
+    }))
+    .unwrap();
+    assert!(omitted.api_key.is_none());
+    assert!(!omitted.clear_api_key);
+
+    let null_key: SaveConnectionConfigInput = serde_json::from_value(json!({
+        "model": "claude-sonnet-4-5",
+        "baseUrl": "https://api.anthropic.com",
+        "authMode": "api_key",
+        "apiKey": null
+    }))
+    .unwrap();
+    assert!(null_key.api_key.is_none());
+
+    // 未知字段必须被 deny_unknown_fields 拒绝
+    let unknown = serde_json::from_value::<SaveConnectionConfigInput>(json!({
+        "model": "claude-sonnet-4-5",
+        "baseUrl": "https://api.anthropic.com",
+        "authMode": "api_key",
+        "extraField": true
+    }));
+    assert!(unknown.is_err(), "未知字段必须被拒绝");
+}
+
+#[test]
+fn send_message_and_cancel_run_inputs_enforce_camel_case_and_deny_unknown_fields() {
+    let send_new: SendMessageInput = serde_json::from_value(json!({
+        "content": "你好"
+    }))
+    .unwrap();
+    assert_eq!(send_new.session_id, None);
+    assert_eq!(send_new.content, "你好");
+
+    let send_null: SendMessageInput = serde_json::from_value(json!({
+        "sessionId": null,
+        "content": "你好"
+    }))
+    .unwrap();
+    assert_eq!(send_null.session_id, None);
+
+    let send_existing: SendMessageInput = serde_json::from_value(json!({
+        "sessionId": "sess-1",
+        "content": "继续"
+    }))
+    .unwrap();
+    assert_eq!(send_existing.session_id.as_deref(), Some("sess-1"));
+
+    assert!(
+        serde_json::from_value::<SendMessageInput>(json!({
+            "content": "你好",
+            "session_id": "wrong-case"
+        }))
+        .is_err(),
+        "SendMessageInput 必须拒绝 snake_case 或未知字段"
+    );
+
+    let cancel_min: CancelRunInput = serde_json::from_value(json!({
+        "sessionId": "sess-1"
+    }))
+    .unwrap();
+    assert_eq!(cancel_min.session_id, "sess-1");
+    assert_eq!(cancel_min.run_id, None);
+
+    let cancel_full: CancelRunInput = serde_json::from_value(json!({
+        "sessionId": "sess-1",
+        "runId": "run-2"
+    }))
+    .unwrap();
+    assert_eq!(cancel_full.run_id.as_deref(), Some("run-2"));
+
+    assert!(
+        serde_json::from_value::<CancelRunInput>(json!({
+            "sessionId": "sess-1",
+            "unexpected": 1
+        }))
+        .is_err(),
+        "CancelRunInput 必须拒绝未知字段"
+    );
+
+    let start_ack = serde_json::to_value(StartRunAck {
+        session_id: "sess-1".into(),
+        run_id: "run-1".into(),
+    })
+    .unwrap();
+    assert_eq!(sorted_keys(&start_ack), ["runId", "sessionId"]);
+
+    let cancel_ack = serde_json::to_value(CancelRunAck { accepted: true }).unwrap();
+    assert_eq!(sorted_keys(&cancel_ack), ["accepted"]);
+}
+
+#[test]
+fn token_usage_and_ipc_error_codes_match_contract() {
+    let min_usage = serde_json::to_value(TokenUsageDto {
+        input_tokens: 10,
+        output_tokens: 20,
+        ..TokenUsageDto::default()
+    })
+    .unwrap();
+    assert_eq!(sorted_keys(&min_usage), ["inputTokens", "outputTokens"]);
+
+    let full_usage = serde_json::to_value(TokenUsageDto {
+        input_tokens: 10,
+        output_tokens: 20,
+        cache_read_tokens: Some(3),
+        cache_creation_tokens: Some(4),
+        reasoning_tokens: Some(5),
+        total_tokens: Some(30),
+    })
+    .unwrap();
+    assert_eq!(
+        sorted_keys(&full_usage),
+        [
+            "cacheCreationTokens",
+            "cacheReadTokens",
+            "inputTokens",
+            "outputTokens",
+            "reasoningTokens",
+            "totalTokens",
+        ]
+    );
+
+    let expected_codes = [
+        (IpcErrorCode::InvalidInput, "INVALID_INPUT"),
+        (IpcErrorCode::MissingApiKey, "MISSING_API_KEY"),
+        (IpcErrorCode::CredentialError, "CREDENTIAL_ERROR"),
+        (IpcErrorCode::RunAlreadyActive, "RUN_ALREADY_ACTIVE"),
+        (IpcErrorCode::ProviderError, "PROVIDER_ERROR"),
+        (IpcErrorCode::StorageError, "STORAGE_ERROR"),
+        (IpcErrorCode::InternalError, "INTERNAL_ERROR"),
+    ];
+    for (variant, expected) in expected_codes {
+        assert_eq!(serde_json::to_value(variant).unwrap(), json!(expected));
+        let err = IpcError {
+            code: variant,
+            message: "测试消息".into(),
+            retryable: false,
+        };
+        let v = serde_json::to_value(&err).unwrap();
+        assert_eq!(sorted_keys(&v), ["code", "message", "retryable"]);
+        assert_eq!(v["code"], expected);
+    }
+}
+
+#[test]
+fn chat_stream_envelope_serializes_all_variants_with_snake_tags_and_camel_fields() {
+    let cases = vec![
+        (
+            ChatStreamEnvelope {
+                session_id: "s1".into(),
+                run_id: "r1".into(),
+                seq: 0,
+                event: ChatStreamEvent::RunStarted,
+            },
+            json!({
+                "sessionId": "s1",
+                "runId": "r1",
+                "seq": 0,
+                "type": "run_started"
+            }),
+        ),
+        (
+            ChatStreamEnvelope {
+                session_id: "s1".into(),
+                run_id: "r1".into(),
+                seq: 1,
+                event: ChatStreamEvent::StepStarted { step_index: 0 },
+            },
+            json!({
+                "sessionId": "s1",
+                "runId": "r1",
+                "seq": 1,
+                "type": "step_started",
+                "stepIndex": 0
+            }),
+        ),
+        (
+            ChatStreamEnvelope {
+                session_id: "s1".into(),
+                run_id: "r1".into(),
+                seq: 2,
+                event: ChatStreamEvent::ThinkingDelta {
+                    step_index: 0,
+                    block_index: 0,
+                    delta: "思考中".into(),
+                },
+            },
+            json!({
+                "sessionId": "s1",
+                "runId": "r1",
+                "seq": 2,
+                "type": "thinking_delta",
+                "stepIndex": 0,
+                "blockIndex": 0,
+                "delta": "思考中"
+            }),
+        ),
+        (
+            ChatStreamEnvelope {
+                session_id: "s1".into(),
+                run_id: "r1".into(),
+                seq: 3,
+                event: ChatStreamEvent::TextDelta {
+                    step_index: 0,
+                    block_index: 1,
+                    delta: "你好".into(),
+                },
+            },
+            json!({
+                "sessionId": "s1",
+                "runId": "r1",
+                "seq": 3,
+                "type": "text_delta",
+                "stepIndex": 0,
+                "blockIndex": 1,
+                "delta": "你好"
+            }),
+        ),
+        (
+            ChatStreamEnvelope {
+                session_id: "s1".into(),
+                run_id: "r1".into(),
+                seq: 4,
+                event: ChatStreamEvent::StepFinished { step_index: 0 },
+            },
+            json!({
+                "sessionId": "s1",
+                "runId": "r1",
+                "seq": 4,
+                "type": "step_finished",
+                "stepIndex": 0
+            }),
+        ),
+        (
+            ChatStreamEnvelope {
+                session_id: "s1".into(),
+                run_id: "r1".into(),
+                seq: 5,
+                event: ChatStreamEvent::RunFinished {
+                    outcome: RunFinishedOutcomeDto::Completed,
+                    usage: TokenUsageDto {
+                        input_tokens: 12,
+                        output_tokens: 34,
+                        ..TokenUsageDto::default()
+                    },
+                    error: None,
+                },
+            },
+            json!({
+                "sessionId": "s1",
+                "runId": "r1",
+                "seq": 5,
+                "type": "run_finished",
+                "outcome": "completed",
+                "usage": {
+                    "inputTokens": 12,
+                    "outputTokens": 34
+                }
+            }),
+        ),
+        (
+            ChatStreamEnvelope {
+                session_id: "s1".into(),
+                run_id: "r1".into(),
+                seq: 6,
+                event: ChatStreamEvent::RunFinished {
+                    outcome: RunFinishedOutcomeDto::Failed,
+                    usage: TokenUsageDto::default(),
+                    error: Some(IpcError {
+                        code: IpcErrorCode::ProviderError,
+                        message: "网关拒绝".into(),
+                        retryable: true,
+                    }),
+                },
+            },
+            json!({
+                "sessionId": "s1",
+                "runId": "r1",
+                "seq": 6,
+                "type": "run_finished",
+                "outcome": "failed",
+                "usage": {
+                    "inputTokens": 0,
+                    "outputTokens": 0
+                },
+                "error": {
+                    "code": "PROVIDER_ERROR",
+                    "message": "网关拒绝",
+                    "retryable": true
+                }
+            }),
+        ),
+    ];
+
+    for (envelope, expected) in cases {
+        assert_eq!(serde_json::to_value(&envelope).unwrap(), expected);
+    }
+
+    assert_eq!(
+        serde_json::to_value(RunFinishedOutcomeDto::Cancelled).unwrap(),
+        "cancelled"
+    );
+    assert_eq!(
+        serde_json::to_value(RunFinishedOutcomeDto::MaxStepsExceeded).unwrap(),
+        "max_steps_exceeded"
+    );
+}
+
+#[test]
+fn to_ipc_error_maps_core_errors_and_redacts_all_secret_patterns() {
+    let provider_err = CoreError::Provider {
+        code: Some("authentication_error".into()),
+        message: concat!(
+            "认证失败 sk-ant-api03-secret-99999 ",
+            "Bearer gw_bearer_token_123 ",
+            "x-api-key: raw_key_42 ",
+            "x-api-key=eq_key_55 ",
+            "{\"x-api-key\": \"json_key_66\", \"authorization\": \"Bearer json_auth_77\"} ",
+            "Authorization: raw_auth_88"
+        )
+        .into(),
+        retryable: true,
+        status_code: Some(401),
+    };
+    let mapped = to_ipc_error(&provider_err);
+    assert_eq!(mapped.code, IpcErrorCode::ProviderError);
+    assert!(mapped.retryable);
+    for leak in [
+        "sk-ant-api03-secret-99999",
+        "gw_bearer_token_123",
+        "raw_key_42",
+        "eq_key_55",
+        "json_key_66",
+        "json_auth_77",
+        "raw_auth_88",
+    ] {
+        assert!(
+            !mapped.message.contains(leak),
+            "错误消息未擦除敏感片段 `{leak}`：{}",
+            mapped.message
+        );
+    }
+    assert!(mapped.message.contains("[REDACTED]"));
+
+    assert_eq!(
+        to_ipc_error(&CoreError::InvalidInput {
+            message: "坏输入".into()
+        })
+        .code,
+        IpcErrorCode::InvalidInput
+    );
+    assert_eq!(
+        to_ipc_error(&CoreError::Credential {
+            message: "钥匙串失败".into()
+        })
+        .code,
+        IpcErrorCode::CredentialError
+    );
+    assert_eq!(
+        to_ipc_error(&CoreError::Storage {
+            message: "存储失败".into()
+        })
+        .code,
+        IpcErrorCode::StorageError
+    );
+    assert_eq!(
+        to_ipc_error(&CoreError::Internal {
+            message: "task-123456 内部故障 sk-internal-123456".into()
+        }),
+        IpcError {
+            code: IpcErrorCode::InternalError,
+            message: "内核内部错误: task-123456 内部故障 [REDACTED]".into(),
+            retryable: false,
+        }
+    );
+}
+
+#[test]
+fn acl_allows_all_five_commands_from_main_local_origin() {
+    // 启本地最小 HTTP 应答服务器，验证 send_message 在真实 mock_builder + ACL 下也能走完命令绑定与通道反序列化。
+    let rt = tokio::runtime::Builder::new_multi_thread()
+        .enable_all()
+        .build()
+        .unwrap();
+    let (addr, server_handle) = rt.block_on(async {
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        let handle = tokio::spawn(async move {
+            if let Ok((mut socket, _)) = listener.accept().await {
+                let mut buf = [0u8; 4096];
+                let _ = socket.read(&mut buf).await;
+                let sse = concat!(
+                    "event: message_start\n",
+                    "data: {\"type\":\"message_start\",\"message\":{\"id\":\"msg_acl\",\"model\":\"claude-sonnet-4-5\",\"usage\":{\"input_tokens\":1,\"output_tokens\":0}}}\n\n",
+                    "event: content_block_start\n",
+                    "data: {\"type\":\"content_block_start\",\"index\":0,\"content_block\":{\"type\":\"text\",\"text\":\"\"}}\n\n",
+                    "event: content_block_delta\n",
+                    "data: {\"type\":\"content_block_delta\",\"index\":0,\"delta\":{\"type\":\"text_delta\",\"text\":\"ok\"}}\n\n",
+                    "event: content_block_stop\n",
+                    "data: {\"type\":\"content_block_stop\",\"index\":0}\n\n",
+                    "event: message_delta\n",
+                    "data: {\"type\":\"message_delta\",\"delta\":{\"stop_reason\":\"end_turn\"},\"usage\":{\"output_tokens\":1}}\n\n",
+                    "event: message_stop\n",
+                    "data: {\"type\":\"message_stop\"}\n\n",
+                );
+                let resp = format!(
+                    "HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}",
+                    sse.len(),
+                    sse
+                );
+                let _ = socket.write_all(resp.as_bytes()).await;
+            }
+        });
+        (addr, handle)
+    });
+
+    let tmp = TempConfigDir::new("acl-allow");
+    let driver = Arc::new(MemoryDriver::default());
+    let creds = Arc::new(KeychainCredentialStore::with_driver(
+        "zach-agent-acl-test",
+        driver,
+    ));
+    let chat_runtime =
+        ChatRuntime::with_components(tmp.config_path(), creds, no_proxy_client()).unwrap();
+
+    let app = configure_builder(tauri::test::mock_builder(), Some(chat_runtime))
+        .build(tauri::generate_context!())
+        .expect("构建 mock 应用失败");
+    let main_window = build_main_window(app.handle())
+        .expect("创建 main 窗口失败")
+        .expect("tauri.conf.json 应配置 main 窗口");
+
+    // 1. app_info
+    let info_res = tauri::test::get_ipc_response(
+        &main_window,
+        make_invoke("app_info", local_origin(), json!({})),
+    )
+    .expect("main 本地源调用 app_info 应通过 ACL");
+    let info_json: Value = info_res.deserialize().unwrap();
+    assert_eq!(info_json["coreName"], "agent-core");
+
+    // 2. get_runtime_status
+    let status_res = tauri::test::get_ipc_response(
+        &main_window,
+        make_invoke("get_runtime_status", local_origin(), json!({})),
+    )
+    .expect("main 本地源调用 get_runtime_status 应通过 ACL");
+    let status_json: Value = status_res.deserialize().unwrap();
+    assert_eq!(status_json["model"], DEFAULT_MODEL);
+    assert_eq!(status_json["apiKeyConfigured"], false);
+
+    // 3. save_connection_config (使用 { input } 键名)
+    let save_res = tauri::test::get_ipc_response(
+        &main_window,
+        make_invoke(
+            "save_connection_config",
+            local_origin(),
+            json!({
+                "input": {
+                    "model": "claude-sonnet-4-5",
+                    "baseUrl": format!("http://{addr}"),
+                    "authMode": "api_key",
+                    "apiKey": "sk-ant-acl-test-123456"
+                }
+            }),
+        ),
+    )
+    .expect("main 本地源调用 save_connection_config 应通过 ACL");
+    let saved_json: Value = save_res.deserialize().unwrap();
+    assert_eq!(saved_json["apiKeyConfigured"], true);
+
+    // 4. send_message (使用 { input, onEvent } 键名)
+    let send_res = tauri::test::get_ipc_response(
+        &main_window,
+        make_invoke(
+            "send_message",
+            local_origin(),
+            json!({
+                "input": {
+                    "sessionId": null,
+                    "content": "ping"
+                },
+                "onEvent": "__CHANNEL__:1"
+            }),
+        ),
+    )
+    .expect("main 本地源调用 send_message 应通过 ACL");
+    let ack: StartRunAck = send_res.deserialize().unwrap();
+    assert!(!ack.session_id.is_empty());
+    assert!(!ack.run_id.is_empty());
+
+    // 5. cancel_run (使用 { input } 键名)
+    let cancel_res = tauri::test::get_ipc_response(
+        &main_window,
+        make_invoke(
+            "cancel_run",
+            local_origin(),
+            json!({
+                "input": {
+                    "sessionId": ack.session_id,
+                    "runId": ack.run_id
+                }
+            }),
+        ),
+    )
+    .expect("main 本地源调用 cancel_run 应通过 ACL");
+    let _cancel_ack: CancelRunAck = cancel_res.deserialize().unwrap();
+
+    server_handle.abort();
+    rt.block_on(async {
+        let _ = server_handle.await;
+    });
+}
+
+#[test]
+fn acl_rejects_non_main_window_remote_origin_and_undeclared_event_listen() {
+    let tmp = TempConfigDir::new("acl-deny");
+    let driver = Arc::new(MemoryDriver::default());
+    let creds = Arc::new(KeychainCredentialStore::with_driver(
+        "zach-agent-acl-deny",
+        driver,
+    ));
+    let chat_runtime =
+        ChatRuntime::with_components(tmp.config_path(), creds, no_proxy_client()).unwrap();
+
+    let app = configure_builder(tauri::test::mock_builder(), Some(chat_runtime))
+        .build(tauri::generate_context!())
+        .expect("构建 mock 应用失败");
+    let main_window = build_main_window(app.handle())
+        .expect("创建 main 窗口失败")
+        .expect("缺少 main 窗口");
+    let secondary_window = tauri::WebviewWindowBuilder::new(&app, "secondary", Default::default())
+        .build()
+        .expect("创建辅助窗口失败");
+
+    let all_commands = [
+        ("app_info", json!({})),
+        ("get_runtime_status", json!({})),
+        (
+            "save_connection_config",
+            json!({
+                "input": {
+                    "model": "claude-sonnet-4-5",
+                    "baseUrl": "https://api.anthropic.com",
+                    "authMode": "api_key"
+                }
+            }),
+        ),
+        (
+            "send_message",
+            json!({
+                "input": { "sessionId": null, "content": "hi" },
+                "onEvent": "__CHANNEL__:1"
+            }),
+        ),
+        ("cancel_run", json!({ "input": { "sessionId": "s1" } })),
+    ];
+
+    // 1. 非 main 窗口调用任意应用命令均应被 RuntimeAuthority 拒绝
+    for (cmd, body) in &all_commands {
+        let err = tauri::test::get_ipc_response(
+            &secondary_window,
+            make_invoke(cmd, local_origin(), body.clone()),
+        )
+        .expect_err(&format!("非 main 窗口调用 {cmd} 必须被 ACL 拒绝"));
+        let text = err.to_string();
+        assert!(
+            text.contains("not allowed") || text.contains("ACL") || text.contains("permission"),
+            "非 main 窗口拒绝信息应来自 ACL，实际：{text}"
+        );
+    }
+
+    // 2. main 窗口在远端 Origin 调用任意应用命令均应被 RuntimeAuthority 拒绝
+    for (cmd, body) in &all_commands {
+        let err = tauri::test::get_ipc_response(
+            &main_window,
+            make_invoke(cmd, remote_origin(), body.clone()),
+        )
+        .expect_err(&format!("远端 Origin 调用 {cmd} 必须被 ACL 拒绝"));
+        let text = err.to_string();
+        assert!(
+            text.contains("not allowed") || text.contains("ACL") || text.contains("permission"),
+            "远端 Origin 拒绝信息应来自 ACL，实际：{text}"
+        );
+    }
+
+    // 3. main 窗口本地 Origin 调用未声明的 plugin:event|listen 必须被 RuntimeAuthority 拒绝
+    let event_err = tauri::test::get_ipc_response(
+        &main_window,
+        make_invoke(
+            "plugin:event|listen",
+            local_origin(),
+            json!({
+                "event": "chat-stream",
+                "target": { "kind": "Any" },
+                "handler": 1
+            }),
+        ),
+    )
+    .expect_err("未声明的 plugin:event|listen 必须被 ACL 拒绝");
+    let event_text = event_err.to_string();
+    assert!(
+        event_text.contains("not allowed")
+            || event_text.contains("ACL")
+            || event_text.contains("permission"),
+        "plugin:event|listen 拒绝信息应来自 ACL，实际：{event_text}"
+    );
+}
