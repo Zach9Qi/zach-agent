@@ -1,14 +1,119 @@
-//! tauri.conf.json 与 capabilities 是运行时才生效的配置，编译期不会报错，
-//! 写错只会在用户操作时表现为权限被拒或版本号错位，所以用测试锁住关键约定。
+//! tauri.conf.json、build.rs、commands、lib.rs 与 capabilities 是运行时才生效的配置与权限边界，
+//! 写错只会在用户操作时表现为权限被拒、窗口形态错位或版本号分叉，所以用契约测试锁住。
+
+use std::collections::BTreeSet;
+use std::path::Path;
 
 use serde_json::Value;
 
+const EXPECTED_COMMANDS: &[&str] = &[
+    "app_info",
+    "get_runtime_status",
+    "save_connection_config",
+    "send_message",
+    "cancel_run",
+];
+
+const EXPECTED_WINDOW_PERMISSIONS: &[&str] = &[
+    "core:window:allow-start-dragging",
+    "core:window:allow-minimize",
+    "core:window:allow-toggle-maximize",
+    "core:window:allow-internal-toggle-maximize",
+    "core:window:allow-close",
+];
+
+fn manifest_dir() -> &'static Path {
+    Path::new(env!("CARGO_MANIFEST_DIR"))
+}
+
+fn read_text(relative: &str) -> String {
+    let path = manifest_dir().join(relative);
+    std::fs::read_to_string(&path)
+        .unwrap_or_else(|err| panic!("读取 {} 失败：{err}", path.display()))
+}
+
 fn read_json(relative: &str) -> Value {
-    let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join(relative);
-    let text = std::fs::read_to_string(&path)
-        .unwrap_or_else(|err| panic!("读取 {} 失败：{err}", path.display()));
+    let path = manifest_dir().join(relative);
+    let text = read_text(relative);
     serde_json::from_str(&text)
         .unwrap_or_else(|err| panic!("{} 不是合法 JSON：{err}", path.display()))
+}
+
+fn command_to_allow_permission(cmd: &str) -> String {
+    format!("allow-{}", cmd.replace('_', "-"))
+}
+
+/// 提取 `build.rs` 中 `.commands(&[ ... ])` 内的字符串字面量列表。
+fn parse_build_rs_commands(source: &str) -> Vec<String> {
+    let start = source
+        .find(".commands(&[")
+        .expect("build.rs 必须调用 AppManifest::new().commands(&[...])");
+    let rest = &source[start + ".commands(&[".len()..];
+    let end = rest
+        .find("])")
+        .expect("build.rs 中 .commands(&[...]) 未闭合");
+    let body = &rest[..end];
+    let mut cmds = Vec::new();
+    let mut iter = body.chars();
+    while let Some(ch) = iter.next() {
+        if ch == '"' {
+            let mut literal = String::new();
+            for next in iter.by_ref() {
+                if next == '"' {
+                    break;
+                }
+                literal.push(next);
+            }
+            cmds.push(literal);
+        }
+    }
+    cmds
+}
+
+/// 提取 `lib.rs` 中 `tauri::generate_handler![ ... ]` 登记的命令短名列表。
+fn parse_generate_handler_commands(source: &str) -> Vec<String> {
+    let start = source
+        .find("generate_handler![")
+        .expect("lib.rs 必须调用 tauri::generate_handler![...]");
+    let rest = &source[start + "generate_handler![".len()..];
+    let end = rest
+        .find(']')
+        .expect("lib.rs 中 generate_handler![...] 未闭合");
+    rest[..end]
+        .split(',')
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(|entry| entry.rsplit("::").next().unwrap_or(entry).to_owned())
+        .collect()
+}
+
+/// 提取 `commands.rs` 中所有标注了 `#[tauri::command]` 的函数名。
+fn parse_command_fn_names(source: &str) -> Vec<String> {
+    let lines: Vec<&str> = source.lines().collect();
+    let mut out = Vec::new();
+    let mut i = 0;
+    while i < lines.len() {
+        let trimmed = lines[i].trim();
+        if trimmed.starts_with("#[tauri::command") {
+            let mut j = i + 1;
+            while j < lines.len() {
+                let candidate = lines[j].trim();
+                if let Some(after_fn) = candidate.split_once("fn ").map(|(_, tail)| tail) {
+                    let name: String = after_fn
+                        .chars()
+                        .take_while(|c| c.is_ascii_alphanumeric() || *c == '_')
+                        .collect();
+                    if !name.is_empty() {
+                        out.push(name);
+                    }
+                    break;
+                }
+                j += 1;
+            }
+        }
+        i += 1;
+    }
+    out
 }
 
 #[test]
@@ -29,6 +134,124 @@ fn default_capability_allows_drag_region_double_click_maximize() {
 }
 
 #[test]
+fn capabilities_directory_contains_only_default_json() {
+    let dir = manifest_dir().join("capabilities");
+    let mut entries: Vec<String> = std::fs::read_dir(&dir)
+        .unwrap_or_else(|err| panic!("读取 {} 失败：{err}", dir.display()))
+        .map(|entry| {
+            entry
+                .expect("读取 capabilities 目录项失败")
+                .file_name()
+                .to_string_lossy()
+                .into_owned()
+        })
+        .collect();
+    entries.sort();
+    assert_eq!(
+        entries,
+        vec!["default.json".to_owned()],
+        "src-tauri/capabilities/ 仅允许存在 default.json（防止侧门放权）"
+    );
+}
+
+#[test]
+fn default_capability_enforces_least_privilege_for_main_window() {
+    let capability = read_json("capabilities/default.json");
+    let windows: Vec<&str> = capability["windows"]
+        .as_array()
+        .expect("capabilities/default.json 缺少 windows 数组")
+        .iter()
+        .filter_map(Value::as_str)
+        .collect();
+    assert_eq!(windows, ["main"], "capability 仅允许绑定 main 窗口");
+
+    let permissions: Vec<&str> = capability["permissions"]
+        .as_array()
+        .expect("capabilities/default.json 缺少 permissions 数组")
+        .iter()
+        .filter_map(Value::as_str)
+        .collect();
+
+    for perm in &permissions {
+        assert!(
+            *perm != "core:default",
+            "禁止授予 core:default 宽泛权限：{permissions:?}"
+        );
+        assert!(
+            !perm.starts_with("core:event:"),
+            "事件流使用 Channel，禁止授予 core:event:* 权限：{perm}"
+        );
+        assert!(
+            !perm.contains('*'),
+            "禁止在 capability 中使用通配权限：{perm}"
+        );
+    }
+
+    let actual: BTreeSet<String> = permissions.iter().map(|s| (*s).to_owned()).collect();
+    let expected: BTreeSet<String> = EXPECTED_WINDOW_PERMISSIONS
+        .iter()
+        .map(|s| (*s).to_owned())
+        .chain(
+            EXPECTED_COMMANDS
+                .iter()
+                .map(|c| command_to_allow_permission(c)),
+        )
+        .collect();
+    assert_eq!(
+        actual, expected,
+        "capabilities/default.json 权限集合必须与最小授权契约完全一致"
+    );
+}
+
+#[test]
+fn build_rs_commands_lib_and_capabilities_are_in_sync() {
+    let expected_cmds: BTreeSet<String> =
+        EXPECTED_COMMANDS.iter().map(|s| (*s).to_owned()).collect();
+
+    let build_cmds: BTreeSet<String> = parse_build_rs_commands(&read_text("build.rs"))
+        .into_iter()
+        .collect();
+    assert_eq!(
+        build_cmds, expected_cmds,
+        "build.rs AppManifest::commands 必须与预期 5 个命令完全一致"
+    );
+
+    let handler_cmds: BTreeSet<String> = parse_generate_handler_commands(&read_text("src/lib.rs"))
+        .into_iter()
+        .collect();
+    assert_eq!(
+        handler_cmds, expected_cmds,
+        "lib.rs generate_handler! 必须与预期 5 个命令完全一致"
+    );
+
+    let defined_cmds: BTreeSet<String> = parse_command_fn_names(&read_text("src/commands.rs"))
+        .into_iter()
+        .collect();
+    assert_eq!(
+        defined_cmds, expected_cmds,
+        "src/commands.rs 中的 #[tauri::command] 定义必须与预期 5 个命令完全一致"
+    );
+
+    let capability = read_json("capabilities/default.json");
+    let app_perms: BTreeSet<String> = capability["permissions"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter_map(Value::as_str)
+        .filter(|p| p.starts_with("allow-"))
+        .map(str::to_owned)
+        .collect();
+    let expected_app_perms: BTreeSet<String> = expected_cmds
+        .iter()
+        .map(|c| command_to_allow_permission(c))
+        .collect();
+    assert_eq!(
+        app_perms, expected_app_perms,
+        "capabilities/default.json 中的应用命令权限必须与 build.rs 一一对应"
+    );
+}
+
+#[test]
 fn tauri_conf_does_not_override_shell_version() {
     // 壳层版本唯一来源是 src-tauri/Cargo.toml（ADR-0002），app_info 也从那里读。
     // tauri.conf.json 一旦声明 version，安装包版本就会与界面显示的版本分叉。
@@ -37,5 +260,28 @@ fn tauri_conf_does_not_override_shell_version() {
         conf.get("version").is_none(),
         "tauri.conf.json 不应声明 version，实际为 {:?}",
         conf.get("version")
+    );
+}
+
+#[test]
+fn tauri_conf_main_window_uses_manual_frameless_creation() {
+    // ADR-0010 第 5 节：主窗口声明 create: false 与 decorations: false，
+    // 由 lib.rs .setup 用 WebviewWindowBuilder::from_config 跨平台构建。
+    let conf = read_json("tauri.conf.json");
+    let windows = conf["app"]["windows"]
+        .as_array()
+        .expect("tauri.conf.json 缺少 app.windows");
+    assert_eq!(windows.len(), 1, "tauri.conf.json 应仅声明唯一主窗口");
+    let main = &windows[0];
+    assert_eq!(main["label"].as_str(), Some("main"));
+    assert_eq!(
+        main["create"].as_bool(),
+        Some(false),
+        "主窗口必须声明 create: false 以便在 setup 中按平台构造"
+    );
+    assert_eq!(
+        main["decorations"].as_bool(),
+        Some(false),
+        "主窗口基础配置应保持 decorations: false"
     );
 }

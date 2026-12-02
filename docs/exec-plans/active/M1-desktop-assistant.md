@@ -25,7 +25,7 @@ T-008～T-011、T-014～T-016、T-020 已完成；第三批聚焦关键路径“
 | T-009 | 可中断 ReAct 循环：mock provider 与 mock tool 驱动，覆盖多轮工具调用、取消、审批挂起与恢复、生命周期事件顺序 | T-008 | medium | done |
 | T-010 | 首个协议适配 crate：Anthropic Messages（流式 SSE，本地 mock server 测试，含真实形状 fixture 往返） | T-008 | medium | done |
 | T-011 | 系统钥匙串凭据存取：src-tauri 实现 agent-core 声明的凭据 trait，密钥不出 Rust 侧 | T-008 | high | done |
-| T-012 | Tauri 桥接与最小运行时组装：`get_runtime_status`/`save_connection_config`/`send_message`/`cancel_run` 与 `Channel` 事件流、`InMemoryStorage` 历史权威源、跨平台窗口构建与 capability 最小授权 | T-009、T-010、T-011 | high | todo |
+| T-012 | Tauri 桥接与最小运行时组装：`get_runtime_status`/`save_connection_config`/`send_message`/`cancel_run` 与 `Channel` 事件流、`InMemoryStorage` 历史权威源、跨平台窗口构建与 capability 最小授权 | T-009、T-010、T-011 | high | done |
 | T-013 | 最小双栏对话工作台 UI：macOS Overlay 交通灯 / Windows 自绘顶栏、亮/暗手动与跟随系统切换、左栏新建会话与底部占位/最小设置、右栏纯文本分段流式对话与停止按钮（**完成即达成“能对话”里程碑**） | T-012 | medium | todo |
 | T-014 | OpenAI Chat Completions 适配 crate（tool_calls / role=tool、流式 tool_calls 按 index 拼接、无推理块时的降级） | T-010 | medium | done |
 | T-015 | OpenAI Responses 适配 crate（function_call / function_call_output、reasoning item 与 encrypted_content 回传、previous_response_id 可选） | T-010 | medium | done |
@@ -70,3 +70,4 @@ T-008～T-011、T-014～T-016、T-020 已完成；第三批聚焦关键路径“
 - 2026-12-02：T-016 完成，新增 `crates/storage-sqlite` 实现单文件 SQLite `Storage` 插件（`rusqlite` bundled + `spawn_blocking`、WAL/外键/忙等待与 `PRAGMA user_version` v1 迁移、高版本/负版本零侵入拒绝、`BEGIN IMMEDIATE` 批量事务原子写入与 `sessions.updated_at_ms` 同步、Trace 深层 JSON/内联凭据/URL 强制脱敏并保留 IR 与 Base64），14 项单测与 6 项集成测试全绿，[ADR-0008](../../architecture/adr/0008-sqlite-storage-schema-and-trace-redaction.md) 转为 `accepted`。
 - 2026-12-02：T-020 完成，新增 `crates/approval-policy` 实现 `allow / ask / deny` 审批策略引擎（`deny > ask > allow`、失败安全默认 `ask(Medium)`、相对/绝对路径模式锚点隔离、跨平台工作区路径边界校验与软链接/目录联接/悬空链接/最深祖先逃逸防御、Windows 盘符/大小写/UNC/设备路径/`\\?\` 前缀处理、三步两级复合命令拆解与 7 类内置高危命令默认 `Deny` 基线、`agent_core::Hook::before_tool` 与 `AgentRuntime`/`ApprovalBroker` 对接），16 项单测与 12 项集成测试全绿，经三轮独立审查批准，[ADR-0009](../../architecture/adr/0009-approval-policy-and-workspace-boundary.md) 转为 `accepted`。
 - 2026-12-02：完成第三批“能对话”切片规划，新增 [ADR-0010](../../architecture/adr/0010-tauri-ipc-streaming-and-window-shell.md) 与 [T-012](../../specs/T-012-tauri-chat-bridge.md)、[T-013](../../specs/T-013-minimal-chat-workbench-ui.md) spec 并登记至任务表，待合并后按 `T-012 → T-013` 实施。
+- 2026-12-02：T-012 完成，`src-tauri/` 落地 `config.rs`（非敏感 `connection.json` URL 校验与同目录原子落盘）、`dto.rs`（脱敏 DTO/事件投影与二次错误擦除）、`runtime.rs`（`InMemoryStorage`、`RunRegistry` 锁先释放与 panic/abort RAII 兜底守卫）、`commands.rs`（5 个最小授权 IPC 命令）及 `lib.rs` 跨平台无边框窗口装配，`src-tauri` 54 项单测与集成测试（含本地 mock HTTP 流、多轮 `Thinking.opaque` 隔离与 `mock_builder` 真实 ACL 负向测试）全绿。
