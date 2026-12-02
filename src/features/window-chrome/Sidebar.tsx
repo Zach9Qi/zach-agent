@@ -3,28 +3,46 @@ import { BookOpen, ChartColumn, PanelLeft, Puzzle, Settings, SquarePen } from "l
 import { cn } from "@/lib/cn";
 import { Button } from "@/lib/ui/button";
 import { ListRow } from "@/lib/ui/list-row";
-import type { Platform, WorkbenchView } from "@/types/chat";
+import type { IpcError, Platform, SessionSummaryDto, WorkbenchView } from "@/types/chat";
+
+import { SessionList } from "./SessionList";
 
 const ICON = { size: 16, strokeWidth: 1.6, "aria-hidden": true } as const;
 
 export interface SidebarProps {
   platform: Platform | null;
   view: WorkbenchView;
-  sessionTitle: string;
+  sessions: readonly SessionSummaryDto[];
+  selectedSessionId: string | null;
+  activeSessionIds?: ReadonlySet<string>;
+  sessionsLoading?: boolean;
+  sidebarError?: IpcError | null;
+  now?: Date;
   onCollapse: () => void;
   onNewSession: () => void;
-  onSelectChat: () => void;
+  onSelectSession: (sessionId: string) => void;
+  onRenameSession: (sessionId: string, title: string) => Promise<boolean>;
+  onDeleteSession: (sessionId: string) => Promise<boolean>;
+  onClearSidebarError?: () => void;
   onOpenSettings: () => void;
 }
 
-// 通顶左栏（patterns.md 第 1、2 节）：实体 bg-surface-sidebar，右侧 hairline 分隔，不使用 bg-surface-subtle。
+// 通顶左栏（patterns.md 第 1、2 节）：实体 bg-surface-sidebar，右侧 hairline 分隔。
 export function Sidebar({
   platform,
   view,
-  sessionTitle,
+  sessions,
+  selectedSessionId,
+  activeSessionIds,
+  sessionsLoading = false,
+  sidebarError = null,
+  now,
   onCollapse,
   onNewSession,
-  onSelectChat,
+  onSelectSession,
+  onRenameSession,
+  onDeleteSession,
+  onClearSidebarError,
   onOpenSettings,
 }: SidebarProps) {
   return (
@@ -47,12 +65,18 @@ export function Sidebar({
       <div className="px-2 pb-2">
         <ListRow icon={<SquarePen {...ICON} />} label="新建会话" onClick={onNewSession} />
       </div>
-      <div className="min-h-0 flex-1 overflow-y-auto px-2 py-2">
-        <section aria-label="当前会话">
-          <p className="px-2.5 pb-1 text-meta text-fg-secondary">当前会话</p>
-          <ListRow label={sessionTitle} selected={view === "chat"} onClick={onSelectChat} />
-        </section>
-      </div>
+      <SessionList
+        sessions={sessions}
+        selectedSessionId={view === "chat" ? selectedSessionId : null}
+        {...(activeSessionIds ? { activeSessionIds } : {})}
+        loading={sessionsLoading}
+        error={sidebarError}
+        {...(now ? { now } : {})}
+        onSelectSession={onSelectSession}
+        onRenameSession={onRenameSession}
+        onDeleteSession={onDeleteSession}
+        {...(onClearSidebarError ? { onClearError: onClearSidebarError } : {})}
+      />
       <div className="border-t border-hairline p-2">
         <ListRow
           icon={<BookOpen {...ICON} />}

@@ -136,6 +136,21 @@ impl Storage for NoopStorage {
     ) -> BoxFuture<'a, Result<Vec<TraceEntry>, CoreError>> {
         Box::pin(std::future::ready(Ok(Vec::new())))
     }
+
+    fn rename_session<'a>(
+        &'a self,
+        _session_id: &'a str,
+        _title: &'a str,
+    ) -> BoxFuture<'a, Result<Option<SessionRecord>, CoreError>> {
+        Box::pin(std::future::ready(Ok(None)))
+    }
+
+    fn delete_session<'a>(
+        &'a self,
+        _session_id: &'a str,
+    ) -> BoxFuture<'a, Result<bool, CoreError>> {
+        Box::pin(std::future::ready(Ok(false)))
+    }
 }
 
 /// 组装模型适配器与各类 SPI 插件的可中断 ReAct 运行时。

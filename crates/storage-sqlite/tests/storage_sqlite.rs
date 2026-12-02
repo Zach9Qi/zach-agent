@@ -1588,3 +1588,200 @@ async fn agent_runtime_two_step_tool_loop_and_cancel_recovery_across_reopen() {
         other => panic!("预期 cu-2 ToolResult，实际：{other:?}"),
     }
 }
+
+#[tokio::test]
+async fn open_creates_missing_parent_dirs_and_rejects_corrupt_file_without_overwriting() {
+    let dir = tempfile::tempdir().expect("创建临时目录失败");
+    let nested_db = dir
+        .path()
+        .join("deep")
+        .join("nested")
+        .join("zach-agent.sqlite");
+    assert!(
+        !nested_db.parent().unwrap().exists(),
+        "测试前父目录不应存在"
+    );
+
+    let storage = SqliteStorage::open(&nested_db).expect("应自动创建缺失父目录并建库");
+    storage
+        .create_session(make_session("s-nested", "嵌套目录会话", None, 100, 100))
+        .await
+        .expect("建会话失败");
+    drop(storage);
+    assert!(nested_db.exists(), "数据库文件应已落盘");
+
+    // 损坏文件：拒绝打开且原字节不被篡改。
+    let corrupt_path = dir.path().join("corrupt.sqlite");
+    let raw_bytes = b"not a valid sqlite database header 0123456789".to_vec();
+    std::fs::write(&corrupt_path, &raw_bytes).expect("写入损坏文件失败");
+
+    let err = SqliteStorage::open(&corrupt_path).expect_err("损坏的数据库文件必须拒绝打开");
+    assert!(
+        matches!(err, CoreError::Storage { .. }),
+        "损坏文件应返回 CoreError::Storage，实际：{err:?}"
+    );
+    let after_bytes = std::fs::read(&corrupt_path).expect("读取损坏文件失败");
+    assert_eq!(after_bytes, raw_bytes, "拒绝打开损坏文件时绝不得覆盖原内容");
+}
+
+#[tokio::test]
+async fn rename_session_preserves_updated_at_order_and_delete_cascades_all_children() {
+    let (_dir, db_path) = temp_db_path();
+    let storage = SqliteStorage::open(&db_path).expect("打开数据库失败");
+
+    storage
+        .create_session(make_session(
+            "s-old",
+            "旧会话",
+            Some("claude-sonnet-4-5"),
+            1000,
+            1000,
+        ))
+        .await
+        .unwrap();
+    storage
+        .create_session(make_session(
+            "s-new",
+            "新会话",
+            Some("claude-sonnet-4-5"),
+            2000,
+            2000,
+        ))
+        .await
+        .unwrap();
+
+    storage
+        .append_messages(
+            "s-old",
+            &[StoredMessage {
+                id: "m-old-0".into(),
+                session_id: "s-old".into(),
+                seq: 0,
+                message: text_message(Role::User, "hi"),
+                created_at_ms: 1100,
+            }],
+        )
+        .await
+        .unwrap();
+    storage
+        .append_traces(
+            "s-old",
+            &[TraceEntry {
+                id: "t-old-0".into(),
+                session_id: "s-old".into(),
+                step_index: 0,
+                model: Some("claude-sonnet-4-5".into()),
+                duration_ms: 25,
+                stop_reason: Some(StopReason::EndTurn),
+                usage: TokenUsage::default(),
+                tool_calls: Vec::new(),
+                created_at_ms: 1200,
+            }],
+        )
+        .await
+        .unwrap();
+
+    // 重命名较旧会话：updated_at_ms 保持 1200，不抢占 s-new(2000) 的排序位置。
+    let renamed = storage
+        .rename_session("s-old", "已重命名的旧会话")
+        .await
+        .expect("重命名 s-old 失败")
+        .expect("s-old 应命中");
+    assert_eq!(renamed.title, "已重命名的旧会话");
+    assert_eq!(renamed.created_at_ms, 1000);
+    assert_eq!(renamed.updated_at_ms, 1200);
+
+    let ordered = storage.list_sessions().await.expect("列出会话失败");
+    let ids: Vec<&str> = ordered.iter().map(|s| s.id.as_str()).collect();
+    assert_eq!(ids, vec!["s-new", "s-old"], "重命名不应改变时间排序");
+    assert_eq!(ordered[1].title, "已重命名的旧会话");
+
+    // 级联删除 s-old，验证 messages 与 traces 子表零残留且 s-new 完好。
+    assert!(
+        storage
+            .delete_session("s-old")
+            .await
+            .expect("删除 s-old 失败")
+    );
+    assert!(
+        !storage
+            .delete_session("s-old")
+            .await
+            .expect("重复删除应幂等返回 false")
+    );
+    assert_eq!(storage.get_session("s-old").await.unwrap(), None);
+    assert!(storage.load_messages("s-old").await.unwrap().is_empty());
+    assert!(storage.load_traces("s-old").await.unwrap().is_empty());
+
+    let remaining = storage.list_sessions().await.unwrap();
+    assert_eq!(remaining.len(), 1);
+    assert_eq!(remaining[0].id, "s-new");
+
+    drop(storage);
+
+    // 原生 SQL 直查确认级联清理彻底。
+    let raw = Connection::open(&db_path).expect("原生连接打开库失败");
+    let msg_count: i64 = raw
+        .query_row(
+            "SELECT COUNT(*) FROM messages WHERE session_id = 's-old'",
+            [],
+            |r| r.get(0),
+        )
+        .unwrap();
+    let trace_count: i64 = raw
+        .query_row(
+            "SELECT COUNT(*) FROM traces WHERE session_id = 's-old'",
+            [],
+            |r| r.get(0),
+        )
+        .unwrap();
+    assert_eq!(msg_count, 0, "messages 子表应已级联清空");
+    assert_eq!(trace_count, 0, "traces 子表应已级联清空");
+}
+
+#[tokio::test]
+async fn concurrent_rename_and_delete_across_two_connections_is_safe() {
+    let (_dir, db_path) = temp_db_path();
+    let conn_a = SqliteStorage::open(&db_path).expect("打开连接 A 失败");
+    let conn_b = SqliteStorage::open(&db_path).expect("打开连接 B 失败");
+
+    for i in 0..8 {
+        conn_a
+            .create_session(make_session(
+                &format!("conc-{i}"),
+                &format!("初始 {i}"),
+                None,
+                1000 + i,
+                1000 + i,
+            ))
+            .await
+            .unwrap();
+    }
+
+    let mut tasks = Vec::new();
+    for i in 0..8 {
+        let a = conn_a.clone();
+        let b = conn_b.clone();
+        let sid = format!("conc-{i}");
+        let sid_del = sid.clone();
+        tasks.push(tokio::spawn(async move {
+            let _ = a.rename_session(&sid, &format!("并发改名 {i}")).await?;
+            Ok::<(), CoreError>(())
+        }));
+        tasks.push(tokio::spawn(async move {
+            let _ = b.delete_session(&sid_del).await?;
+            Ok::<(), CoreError>(())
+        }));
+    }
+
+    for task in tasks {
+        task.await
+            .expect("并发任务不应 panic")
+            .expect("WAL + busy_timeout 下并发重命名与删除不应报存储错误");
+    }
+
+    assert!(
+        conn_a.list_sessions().await.unwrap().is_empty(),
+        "全部会话应已被安全删除"
+    );
+}

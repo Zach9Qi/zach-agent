@@ -5,8 +5,9 @@ use tauri::ipc::Channel;
 use tauri::{AppHandle, Manager, Runtime, State};
 
 use crate::dto::{
-    CancelRunAck, CancelRunInput, ChatStreamEnvelope, IpcError, RuntimeStatusDto,
-    SaveConnectionConfigInput, SendMessageInput, StartRunAck,
+    CancelRunAck, CancelRunInput, ChatStreamEnvelope, DeleteSessionAck, IpcError,
+    RenameSessionInput, RuntimeStatusDto, SaveConnectionConfigInput, SendMessageInput,
+    SessionDetailDto, SessionIdInput, SessionSummaryDto, StartRunAck,
 };
 use crate::runtime::ChatRuntime;
 
@@ -65,4 +66,39 @@ pub fn cancel_run(
     input: CancelRunInput,
 ) -> Result<CancelRunAck, IpcError> {
     state.cancel_run(input)
+}
+
+/// 列出全部持久化会话摘要（按最近更新时间降序，含当前活跃运行态）。
+#[tauri::command]
+pub async fn list_sessions(
+    state: State<'_, ChatRuntime>,
+) -> Result<Vec<SessionSummaryDto>, IpcError> {
+    state.list_sessions().await
+}
+
+/// 读取指定会话的摘要与经脱敏投影的逻辑对话历史；缺失会话返回 `INVALID_INPUT`。
+#[tauri::command]
+pub async fn get_session_detail(
+    state: State<'_, ChatRuntime>,
+    input: SessionIdInput,
+) -> Result<SessionDetailDto, IpcError> {
+    state.get_session_detail(input).await
+}
+
+/// 重命名指定会话标题（不改动 `updatedAtMs`）；标题不合规或会话缺失返回 `INVALID_INPUT`。
+#[tauri::command]
+pub async fn rename_session(
+    state: State<'_, ChatRuntime>,
+    input: RenameSessionInput,
+) -> Result<SessionSummaryDto, IpcError> {
+    state.rename_session(input).await
+}
+
+/// 级联删除指定会话；运行中或删除中返回 `RUN_ALREADY_ACTIVE`，缺失会话幂等返回 `{ deleted: false }`。
+#[tauri::command]
+pub async fn delete_session(
+    state: State<'_, ChatRuntime>,
+    input: SessionIdInput,
+) -> Result<DeleteSessionAck, IpcError> {
+    state.delete_session(input).await
 }

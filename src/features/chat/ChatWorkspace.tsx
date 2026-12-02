@@ -9,6 +9,7 @@ export interface ChatWorkspaceProps {
   runtimeStatus: RuntimeStatusDto | null;
   runtimeLoading: boolean;
   runtimeError: IpcError | null;
+  sessionLoading?: boolean;
   messages: ChatMessage[];
   draft: string;
   isStreaming: boolean;
@@ -59,6 +60,7 @@ interface EmptyStateProps {
   runtimeStatus: RuntimeStatusDto | null;
   runtimeLoading: boolean;
   runtimeError: IpcError | null;
+  sessionLoading: boolean;
   onOpenSettings: () => void;
 }
 
@@ -67,6 +69,7 @@ function ChatEmptyState({
   runtimeStatus,
   runtimeLoading,
   runtimeError,
+  sessionLoading,
   onOpenSettings,
 }: EmptyStateProps) {
   if (!isDesktop) {
@@ -91,6 +94,18 @@ function ChatEmptyState({
         <h1 className="mt-3 text-heading text-fg">正在连接桌面运行时</h1>
         <p role="status" className="mt-1.5 text-ui text-fg-secondary">
           正在读取模型配置与钥匙串状态
+        </p>
+      </div>
+    );
+  }
+
+  if (sessionLoading) {
+    return (
+      <div className="flex flex-1 flex-col items-center justify-center px-6 py-12 text-center">
+        <MessageSquare size={24} strokeWidth={1.6} aria-hidden className="text-fg-tertiary" />
+        <h1 className="mt-3 text-heading text-fg">正在加载会话</h1>
+        <p role="status" className="mt-1.5 text-ui text-fg-secondary">
+          正在从本地数据库读取历史消息
         </p>
       </div>
     );
@@ -140,6 +155,7 @@ export function ChatWorkspace({
   runtimeStatus,
   runtimeLoading,
   runtimeError,
+  sessionLoading = false,
   messages,
   draft,
   isStreaming,
@@ -149,7 +165,7 @@ export function ChatWorkspace({
   onStop,
   onOpenSettings,
 }: ChatWorkspaceProps) {
-  const canSend = isDesktop && !isStreaming && draft.trim() !== "";
+  const canSend = isDesktop && !isStreaming && !sessionLoading && draft.trim() !== "";
   const modelLabel = runtimeStatus?.model ?? "claude-sonnet-4-5";
 
   function handleSubmit(event: FormEvent<HTMLFormElement>) {
@@ -182,6 +198,7 @@ export function ChatWorkspace({
           runtimeStatus={runtimeStatus}
           runtimeLoading={runtimeLoading}
           runtimeError={runtimeError}
+          sessionLoading={sessionLoading}
           onOpenSettings={onOpenSettings}
         />
       ) : (

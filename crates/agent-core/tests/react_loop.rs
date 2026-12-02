@@ -501,6 +501,47 @@ impl Storage for RecordingStorage {
     ) -> BoxFuture<'a, Result<Vec<TraceEntry>, CoreError>> {
         Box::pin(std::future::ready(Ok(Vec::new())))
     }
+
+    fn rename_session<'a>(
+        &'a self,
+        session_id: &'a str,
+        title: &'a str,
+    ) -> BoxFuture<'a, Result<Option<SessionRecord>, CoreError>> {
+        Box::pin(async move {
+            if session_id.trim().is_empty() || title.trim().is_empty() {
+                return Err(CoreError::InvalidInput {
+                    message: "session_id 与 title 不能为空".into(),
+                });
+            }
+            let mut guard = self.sessions.lock().expect("storage sessions lock");
+            let Some(record) = guard.get_mut(session_id) else {
+                return Ok(None);
+            };
+            record.title = title.to_owned();
+            Ok(Some(record.clone()))
+        })
+    }
+
+    fn delete_session<'a>(&'a self, session_id: &'a str) -> BoxFuture<'a, Result<bool, CoreError>> {
+        Box::pin(async move {
+            if session_id.trim().is_empty() {
+                return Err(CoreError::InvalidInput {
+                    message: "session_id 不能为空".into(),
+                });
+            }
+            let removed = self
+                .sessions
+                .lock()
+                .expect("storage sessions lock")
+                .remove(session_id)
+                .is_some();
+            self.messages
+                .lock()
+                .expect("storage messages lock")
+                .remove(session_id);
+            Ok(removed)
+        })
+    }
 }
 
 struct RecordingContext {

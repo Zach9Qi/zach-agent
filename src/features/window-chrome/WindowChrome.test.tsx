@@ -1,8 +1,14 @@
-import { render, screen } from "@testing-library/react";
+import { render, screen, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { afterEach, describe, expect, it, vi } from "vitest";
 
+import type { SessionSummaryDto } from "@/types/chat";
+
+import { groupSessionsByDate } from "./session-groups";
+import { SessionList } from "./SessionList";
+import SESSION_LIST_SOURCE from "./SessionList.tsx?raw";
 import { Sidebar } from "./Sidebar";
+import SIDEBAR_SOURCE from "./Sidebar.tsx?raw";
 import { TitleBar } from "./TitleBar";
 
 interface TauriTestWindow extends Window {
@@ -21,6 +27,15 @@ afterEach(() => {
   delete win.isTauri;
   delete win.__TAURI_INTERNALS__;
 });
+
+function makeSession(overrides: Partial<SessionSummaryDto> & { id: string; title: string }): SessionSummaryDto {
+  return {
+    createdAtMs: 1_733_100_000_000,
+    updatedAtMs: 1_733_100_000_000,
+    isActive: false,
+    ...overrides,
+  };
+}
 
 describe("TitleBar 跨平台顶栏", () => {
   it("Windows 桌面端渲染最小化、最大化、关闭三键并挂接拖拽区", async () => {
@@ -96,21 +111,60 @@ describe("TitleBar 跨平台顶栏", () => {
   });
 });
 
-describe("Sidebar 通顶左栏", () => {
+describe("groupSessionsByDate 本地日期分组", () => {
+  it("按本地零点准确切分今天、昨天、更早，处理跨月跨年并保持组内原序", () => {
+    // 2026-01-01 09:30 本地时间：昨天是 2025-12-31，更早是 2025-12-30 及以前。
+    const now = new Date(2026, 0, 1, 9, 30, 0);
+    const todayMidnight = new Date(2026, 0, 1, 0, 0, 0).getTime();
+    const yesterdayEnd = new Date(2025, 11, 31, 23, 59, 59).getTime();
+    const yesterdayMidnight = new Date(2025, 11, 31, 0, 0, 0).getTime();
+    const earlierEnd = new Date(2025, 11, 30, 23, 59, 59).getTime();
+
+    const sessions = [
+      makeSession({ id: "s1", title: "今天较新", updatedAtMs: now.getTime() }),
+      makeSession({ id: "s2", title: "今天零点", updatedAtMs: todayMidnight }),
+      makeSession({ id: "s3", title: "昨天深夜", updatedAtMs: yesterdayEnd }),
+      makeSession({ id: "s4", title: "昨天零点", updatedAtMs: yesterdayMidnight }),
+      makeSession({ id: "s5", title: "去年底", updatedAtMs: earlierEnd }),
+    ];
+
+    const groups = groupSessionsByDate(sessions, now);
+    expect(groups.map((g) => g.label)).toEqual(["今天", "昨天", "更早"]);
+    expect(groups[0]?.sessions.map((s) => s.id)).toEqual(["s1", "s2"]);
+    expect(groups[1]?.sessions.map((s) => s.id)).toEqual(["s3", "s4"]);
+    expect(groups[2]?.sessions.map((s) => s.id)).toEqual(["s5"]);
+  });
+
+  it("空分组不输出", () => {
+    const now = new Date(2026, 5, 15, 12, 0, 0);
+    const earlierOnly = [
+      makeSession({ id: "old", title: "早期会话", updatedAtMs: new Date(2026, 5, 10, 8, 0, 0).getTime() }),
+    ];
+    const groups = groupSessionsByDate(earlierOnly, now);
+    expect(groups.map((g) => g.label)).toEqual(["更早"]);
+  });
+});
+
+describe("Sidebar 与 SessionList 左栏交互与对比度防退化", () => {
   it("macOS 顶部预留 72px 交通灯安全距，底部三项禁用入口不可点击且设置可用", async () => {
     const onCollapse = vi.fn();
     const onNewSession = vi.fn();
-    const onSelectChat = vi.fn();
+    const onSelectSession = vi.fn();
+    const onRenameSession = vi.fn(async () => true);
+    const onDeleteSession = vi.fn(async () => true);
     const onOpenSettings = vi.fn();
 
     render(
       <Sidebar
         platform="macos"
         view="chat"
-        sessionTitle="新对话"
+        sessions={[]}
+        selectedSessionId={null}
         onCollapse={onCollapse}
         onNewSession={onNewSession}
-        onSelectChat={onSelectChat}
+        onSelectSession={onSelectSession}
+        onRenameSession={onRenameSession}
+        onDeleteSession={onDeleteSession}
         onOpenSettings={onOpenSettings}
       />,
     );
@@ -136,5 +190,173 @@ describe("Sidebar 通顶左栏", () => {
 
     await userEvent.click(screen.getByRole("button", { name: "收起侧栏" }));
     expect(onCollapse).toHaveBeenCalledOnce();
+  });
+
+  it("渲染时间分组、中性选中态、运行态呼吸点与行内重命名及删除轻确认", async () => {
+    const now = new Date(2026, 11, 2, 15, 0, 0);
+    const sessions = [
+      makeSession({
+        id: "s-today-active",
+        title: "运行中会话",
+        updatedAtMs: new Date(2026, 11, 2, 14, 0, 0).getTime(),
+        isActive: true,
+      }),
+      makeSession({
+        id: "s-yesterday",
+        title: "昨天的架构讨论",
+        updatedAtMs: new Date(2026, 11, 1, 18, 0, 0).getTime(),
+      }),
+      makeSession({
+        id: "s-earlier",
+        title: "更早的调研",
+        updatedAtMs: new Date(2026, 10, 20, 10, 0, 0).getTime(),
+      }),
+    ];
+
+    const onSelect = vi.fn();
+    const onRename = vi.fn(async (_id: string, title: string) => title.trim().length > 0);
+    const onDelete = vi.fn(async () => true);
+
+    render(
+      <SessionList
+        sessions={sessions}
+        selectedSessionId="s-yesterday"
+        now={now}
+        onSelectSession={onSelect}
+        onRenameSession={onRename}
+        onDeleteSession={onDelete}
+      />,
+    );
+
+    expect(screen.getByRole("region", { name: "今天" })).toBeInTheDocument();
+    expect(screen.getByRole("region", { name: "昨天" })).toBeInTheDocument();
+    expect(screen.getByRole("region", { name: "更早" })).toBeInTheDocument();
+
+    // 选中态使用中性 bg-fill-selected text-fg font-medium，不加左侧彩条或阴影。
+    const selectedRow = document.querySelector("[data-session-id='s-yesterday']");
+    expect(selectedRow).toHaveClass("bg-fill-selected", "text-fg", "font-medium");
+    expect(selectedRow?.className).not.toMatch(/border-l-|shadow/);
+    expect(screen.getByRole("button", { name: "昨天的架构讨论" })).toHaveAttribute("aria-current", "true");
+
+    // 运行中会话显示 6px 呼吸点且禁用删除按钮。
+    const activeRow = document.querySelector("[data-session-id='s-today-active']") as HTMLElement;
+    const dot = within(activeRow).getByLabelText("正在生成");
+    expect(dot).toHaveClass("size-1.5", "rounded-full", "bg-fg-secondary", "animate-breathe");
+    const activeDeleteBtn = within(activeRow).getByRole("button", { name: "删除会话：运行中会话" });
+    expect(activeDeleteBtn).toBeDisabled();
+    expect(activeDeleteBtn).toHaveAttribute("title", "生成中不可删除");
+
+    // 点击会话触发切换回调。
+    await userEvent.click(screen.getByRole("button", { name: "更早的调研" }));
+    expect(onSelect).toHaveBeenCalledWith("s-earlier");
+
+    // 行内重命名：先测 Escape 取消，再测非法标题保留输入框，最后提交合法标题。
+    await userEvent.click(screen.getByRole("button", { name: "重命名会话：昨天的架构讨论" }));
+    const renameInput = screen.getByLabelText("编辑会话标题");
+    expect(renameInput).toHaveValue("昨天的架构讨论");
+    await userEvent.keyboard("{Escape}");
+    expect(screen.queryByLabelText("编辑会话标题")).not.toBeInTheDocument();
+
+    await userEvent.click(screen.getByRole("button", { name: "重命名会话：昨天的架构讨论" }));
+    const input2 = screen.getByLabelText("编辑会话标题");
+    await userEvent.clear(input2);
+    await userEvent.type(input2, "   {enter}");
+    expect(onRename).toHaveBeenCalledWith("s-yesterday", "   ");
+    // 失败时保留编辑框便于修正。
+    expect(screen.getByLabelText("编辑会话标题")).toBeInTheDocument();
+
+    await userEvent.clear(input2);
+    await userEvent.type(input2, "新架构讨论{enter}");
+    expect(onRename).toHaveBeenCalledWith("s-yesterday", "新架构讨论");
+    expect(screen.queryByLabelText("编辑会话标题")).not.toBeInTheDocument();
+
+    // 行内删除轻确认：先取消，再确认删除。
+    await userEvent.click(screen.getByRole("button", { name: "删除会话：更早的调研" }));
+    expect(screen.getByText("删除此会话？")).toBeInTheDocument();
+    await userEvent.click(screen.getByRole("button", { name: "取消删除" }));
+    expect(screen.queryByText("删除此会话？")).not.toBeInTheDocument();
+    expect(onDelete).not.toHaveBeenCalled();
+
+    await userEvent.click(screen.getByRole("button", { name: "删除会话：更早的调研" }));
+    await userEvent.click(screen.getByRole("button", { name: "确认删除" }));
+    expect(onDelete).toHaveBeenCalledWith("s-earlier");
+  });
+
+  it("左栏内联错误仅用 text-danger，且源码严禁出现 bg-danger-soft 或 bg-surface-subtle", () => {
+    render(
+      <SessionList
+        sessions={[]}
+        selectedSessionId={null}
+        error={{ code: "INVALID_INPUT", message: "会话标题不能为空", retryable: false }}
+        onSelectSession={vi.fn()}
+        onRenameSession={vi.fn(async () => true)}
+        onDeleteSession={vi.fn(async () => true)}
+      />,
+    );
+
+    const alert = screen.getByRole("alert");
+    expect(alert).toHaveTextContent("会话标题不能为空");
+    expect(alert).toHaveClass("text-danger");
+    expect(alert.className).not.toContain("bg-danger-soft");
+    expect(alert.className).not.toContain("bg-surface-subtle");
+
+    // 静态源码防退化守卫：确保左栏永不引入低对比浅底（ADR-0011 / T-018 对比度红线）。
+    for (const source of [SIDEBAR_SOURCE, SESSION_LIST_SOURCE]) {
+      expect(source).not.toContain("bg-danger-soft");
+      expect(source).not.toContain("bg-surface-subtle");
+    }
+  });
+
+  it("重命名失败解除禁用后恢复输入框焦点，取消重命名或取消删除后焦点归还至对应会话行", async () => {
+    const now = new Date(2026, 11, 2, 15, 0, 0);
+    const sessions = [
+      makeSession({
+        id: "s-focus",
+        title: "焦点管理测试会话",
+        updatedAtMs: now.getTime(),
+      }),
+    ];
+    let allowRename = false;
+    const onRename = vi.fn(async () => {
+      await Promise.resolve();
+      return allowRename;
+    });
+
+    render(
+      <SessionList
+        sessions={sessions}
+        selectedSessionId="s-focus"
+        now={now}
+        onSelectSession={vi.fn()}
+        onRenameSession={onRename}
+        onDeleteSession={vi.fn(async () => true)}
+      />,
+    );
+
+    // 1. 重命名失败后 submitting 恢复 false 且输入框保持可交互聚焦状态。
+    await userEvent.click(screen.getByRole("button", { name: "重命名会话：焦点管理测试会话" }));
+    const input = screen.getByLabelText("编辑会话标题");
+    expect(input).toHaveFocus();
+    await userEvent.clear(input);
+    await userEvent.type(input, "   {enter}");
+    expect(onRename).toHaveBeenCalledOnce();
+    expect(input).not.toBeDisabled();
+    expect(input).toHaveFocus();
+
+    // 2. Escape 取消重命名后焦点归还到该会话行主按钮而非落回 body。
+    await userEvent.keyboard("{Escape}");
+    expect(screen.getByRole("button", { name: "焦点管理测试会话" })).toHaveFocus();
+
+    // 3. 取消删除轻确认后焦点归还到该会话行主按钮。
+    await userEvent.click(screen.getByRole("button", { name: "删除会话：焦点管理测试会话" }));
+    expect(screen.getByRole("button", { name: "取消删除" })).toHaveFocus();
+    await userEvent.click(screen.getByRole("button", { name: "取消删除" }));
+    expect(screen.getByRole("button", { name: "焦点管理测试会话" })).toHaveFocus();
+
+    // 4. 重命名成功后焦点同样归还到对应会话行。
+    allowRename = true;
+    await userEvent.click(screen.getByRole("button", { name: "重命名会话：焦点管理测试会话" }));
+    await userEvent.keyboard("{Enter}");
+    expect(screen.getByRole("button", { name: "焦点管理测试会话" })).toHaveFocus();
   });
 });

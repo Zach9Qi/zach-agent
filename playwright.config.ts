@@ -28,8 +28,9 @@ export default defineConfig({
     },
   ],
   webServer: {
-    // 监听 127.0.0.1（而非 localhost），避免 IPv6 ::1 绑定导致探测超时。
-    command: `bunx vite --host 127.0.0.1 --port ${e2ePort} --strictPort`,
+    // 监听 127.0.0.1（而非 localhost），避免 IPv6 ::1 绑定导致探测超时；
+    // Vite 8 默认加项目级进程锁，--bypass-lock 允许与 1420 的开发态并存。
+    command: `bunx vite --host 127.0.0.1 --port ${e2ePort} --strictPort --bypass-lock`,
     url: baseURL,
     reuseExistingServer: false,
     timeout: 60_000,

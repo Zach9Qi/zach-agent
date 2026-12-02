@@ -1,4 +1,4 @@
-// 与 src-tauri/src/dto.rs（serde camelCase）及 ADR-0010 第 2 节逐项对齐的 IPC 契约与前端对话模型。
+// 与 src-tauri/src/dto.rs（serde camelCase）及 ADR-0010 / ADR-0011 逐项对齐的 IPC 契约与前端对话模型。
 
 export type Platform = "macos" | "windows" | "linux";
 
@@ -40,6 +40,41 @@ export interface CancelRunInput {
 
 export interface CancelRunAck {
   accepted: boolean;
+}
+
+export interface SessionIdInput {
+  sessionId: string;
+}
+
+export interface RenameSessionInput {
+  sessionId: string;
+  title: string;
+}
+
+export interface SessionSummaryDto {
+  id: string;
+  title: string;
+  model?: string;
+  createdAtMs: number;
+  updatedAtMs: number;
+  isActive: boolean;
+}
+
+export interface DeleteSessionAck {
+  deleted: boolean;
+}
+
+export interface ChatMessageDto {
+  id: string;
+  role: "user" | "assistant";
+  content: string;
+  status?: RunFinishedOutcome;
+}
+
+export interface SessionDetailDto {
+  session: SessionSummaryDto;
+  messages: ChatMessageDto[];
+  isActive: boolean;
 }
 
 export type IpcErrorCode =

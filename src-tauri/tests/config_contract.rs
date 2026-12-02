@@ -12,6 +12,10 @@ const EXPECTED_COMMANDS: &[&str] = &[
     "save_connection_config",
     "send_message",
     "cancel_run",
+    "list_sessions",
+    "get_session_detail",
+    "rename_session",
+    "delete_session",
 ];
 
 const EXPECTED_WINDOW_PERMISSIONS: &[&str] = &[
@@ -213,7 +217,7 @@ fn build_rs_commands_lib_and_capabilities_are_in_sync() {
         .collect();
     assert_eq!(
         build_cmds, expected_cmds,
-        "build.rs AppManifest::commands 必须与预期 5 个命令完全一致"
+        "build.rs AppManifest::commands 必须与预期 9 个命令完全一致"
     );
 
     let handler_cmds: BTreeSet<String> = parse_generate_handler_commands(&read_text("src/lib.rs"))
@@ -221,7 +225,7 @@ fn build_rs_commands_lib_and_capabilities_are_in_sync() {
         .collect();
     assert_eq!(
         handler_cmds, expected_cmds,
-        "lib.rs generate_handler! 必须与预期 5 个命令完全一致"
+        "lib.rs generate_handler! 必须与预期 9 个命令完全一致"
     );
 
     let defined_cmds: BTreeSet<String> = parse_command_fn_names(&read_text("src/commands.rs"))
@@ -229,7 +233,7 @@ fn build_rs_commands_lib_and_capabilities_are_in_sync() {
         .collect();
     assert_eq!(
         defined_cmds, expected_cmds,
-        "src/commands.rs 中的 #[tauri::command] 定义必须与预期 5 个命令完全一致"
+        "src/commands.rs 中的 #[tauri::command] 定义必须与预期 9 个命令完全一致"
     );
 
     let capability = read_json("capabilities/default.json");

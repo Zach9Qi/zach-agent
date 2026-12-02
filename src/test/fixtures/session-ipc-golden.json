@@ -1,0 +1,51 @@
+{
+  "sessionIdInput": {
+    "sessionId": "sess-golden-1"
+  },
+  "renameSessionInput": {
+    "sessionId": "sess-golden-1",
+    "title": "重构存储层契约"
+  },
+  "sessionSummary": {
+    "id": "sess-golden-1",
+    "title": "重构存储层契约",
+    "model": "claude-sonnet-4-5",
+    "createdAtMs": 1733100000000,
+    "updatedAtMs": 1733100050000,
+    "isActive": false
+  },
+  "sessionSummaryWithoutModel": {
+    "id": "sess-golden-2",
+    "title": "无模型字段旧会话",
+    "createdAtMs": 1733000000000,
+    "updatedAtMs": 1733000010000,
+    "isActive": true
+  },
+  "deleteSessionAck": {
+    "deleted": true
+  },
+  "sessionDetail": {
+    "session": {
+      "id": "sess-golden-1",
+      "title": "重构存储层契约",
+      "model": "claude-sonnet-4-5",
+      "createdAtMs": 1733100000000,
+      "updatedAtMs": 1733100050000,
+      "isActive": false
+    },
+    "messages": [
+      {
+        "id": "m-user-1",
+        "role": "user",
+        "content": "请总结本次持久化改造"
+      },
+      {
+        "id": "m-asst-1",
+        "role": "assistant",
+        "content": "第一段结论\n\n第二段细节",
+        "status": "completed"
+      }
+    ],
+    "isActive": false
+  }
+}

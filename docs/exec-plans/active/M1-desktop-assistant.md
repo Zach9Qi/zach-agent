@@ -31,7 +31,7 @@ updated: 2026-12-02
 | T-015 | OpenAI Responses 适配 crate（function_call / function_call_output、reasoning item 与 encrypted_content 回传、previous_response_id 可选） | T-010 | medium | done |
 | T-016 | SQLite 会话与 Trace 存储插件（原 T-016 + T-017 合并）：实现 `Storage`，单文件 SQLite 持久化会话列表、消息（IR）与结构化 Trace（每步耗时、Token 用量、工具入参出参及密钥脱敏）与迁移 | T-009 | high | done |
 | T-017 | （已合并至 T-016，保留编号避免下游重排） | - | - | merged |
-| T-018 | 左栏会话持久化、列表与切换：`Storage` 新增重命名/级联删除、`SqliteStorage` 接入 `app_data_dir`、新增 `list_sessions`/`get_session_detail`/`rename_session`/`delete_session`、左栏时间分组与行内管理、后台多会话流隔离 | T-013、T-016 | high | todo |
+| T-018 | 左栏会话持久化、列表与切换：`Storage` 新增重命名/级联删除、`SqliteStorage` 接入 `app_data_dir`、新增 `list_sessions`/`get_session_detail`/`rename_session`/`delete_session`、左栏时间分组与行内管理、后台多会话流隔离 | T-013、T-016 | high | done |
 | T-019 | 汇总胶囊与步骤时间轴（含 Trace 全链路）：`agent-core` 单步/工具计时与多路径 Trace 落盘、`storage-sqlite` Schema v2 迁移与 `turn_seq` 归属、`ChatStreamEvent` 工具扩展、`Collapse` 原语与 `StepTimeline` | T-013、T-016、T-018 | high | todo |
 | T-020 | 审批策略引擎：allow / ask / deny 规则、工作区边界判定，挂接 T-009 的审批挂起点 | T-009 | high | done |
 | T-021 | 文件沙箱工具：工作区内读写，越界走审批 | T-020 | high | todo |
@@ -74,3 +74,4 @@ updated: 2026-12-02
 - 2026-12-02：T-012 完成，`src-tauri/` 落地 `config.rs`（非敏感 `connection.json` URL 校验与同目录原子落盘）、`dto.rs`（脱敏 DTO/事件投影与二次错误擦除）、`runtime.rs`（`InMemoryStorage`、`RunRegistry` 锁先释放与 panic/abort RAII 兜底守卫）、`commands.rs`（5 个最小授权 IPC 命令）及 `lib.rs` 跨平台无边框窗口装配，`src-tauri` 54 项单测与集成测试（含本地 mock HTTP 流、多轮 `Thinking.opaque` 隔离与 `mock_builder` 真实 ACL 负向测试）全绿。
 - 2026-12-02：T-013 完成，达成 M1“能对话”纵向切片里程碑：新增 `src/types/chat.ts`、`src/lib/theme.ts`、`src/services/chat.ts` 及跨平台通顶双栏窗口壳（`Sidebar`/`TitleBar`）、主画布流式对话（`ChatWorkspace`）与最小设置视图（`SettingsView`，经 slot 注入 `AppInfoPanel`），补齐 `ListRow` 禁用态并升级 Vitest 与 Playwright E2E 覆盖流式多轮、切设置保留状态、停止取消、新建会话隔离旧 `runId`、主题切换及无 Tauri 降级，亮/暗双模式截图核验通过，[ADR-0010](../../architecture/adr/0010-tauri-ipc-streaming-and-window-shell.md) 转为 `accepted`。
 - 2026-12-02：完成第四批“持久化与可观测”切片规划，新增 [ADR-0011](../../architecture/adr/0011-sqlite-persistence-and-trace-timeline-contract.md) 与 [T-018](../../specs/T-018-session-list-and-sqlite-persistence.md)、[T-019](../../specs/T-019-trace-timeline-and-persistence.md) spec 并更新任务表，待合并后按 `T-018 → T-019` 顺序实施。
+- 2026-12-02：T-018 完成：`agent-core::Storage` 扩为 9 方法并同步 6 处实现；`storage-sqlite` 支持缺失父目录自动建库、重命名不改时间与级联删除；`src-tauri` 在 `.setup` 接入 `app_data_dir/zach-agent.sqlite`、`RunRegistry` 新增 `SessionSlot::Deleting` + `DeleteSlotGuard` 与拿锁后二次 `get_session` 消除 TOCTOU、新增 4 个最小授权会话管理 IPC 命令（全表 9 命令）并实现 `project_session_detail` 严禁混入 `Role::Tool`/`opaque`；前端新增 `SessionList` 时间分组、行内重命名/删除确认与 `App.tsx` 多会话独立后台流及 `loadSeq` 防乱序，全量门禁与亮/暗双模式截图验收通过。

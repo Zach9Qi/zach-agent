@@ -4,11 +4,16 @@ import type {
   CancelRunAck,
   CancelRunInput,
   ChatStreamEnvelope,
+  DeleteSessionAck,
   IpcError,
   IpcErrorCode,
+  RenameSessionInput,
   RuntimeStatusDto,
   SaveConnectionConfigInput,
   SendMessageInput,
+  SessionDetailDto,
+  SessionIdInput,
+  SessionSummaryDto,
   StartRunAck,
 } from "@/types/chat";
 
@@ -147,6 +152,38 @@ export async function sendMessage(
 export async function cancelRun(input: CancelRunInput): Promise<CancelRunAck> {
   try {
     return await invoke<CancelRunAck>("cancel_run", { input });
+  } catch (error) {
+    throw normalizeIpcError(error);
+  }
+}
+
+export async function listSessions(): Promise<SessionSummaryDto[]> {
+  try {
+    return await invoke<SessionSummaryDto[]>("list_sessions");
+  } catch (error) {
+    throw normalizeIpcError(error);
+  }
+}
+
+export async function getSessionDetail(input: SessionIdInput): Promise<SessionDetailDto> {
+  try {
+    return await invoke<SessionDetailDto>("get_session_detail", { input });
+  } catch (error) {
+    throw normalizeIpcError(error);
+  }
+}
+
+export async function renameSession(input: RenameSessionInput): Promise<SessionSummaryDto> {
+  try {
+    return await invoke<SessionSummaryDto>("rename_session", { input });
+  } catch (error) {
+    throw normalizeIpcError(error);
+  }
+}
+
+export async function deleteSession(input: SessionIdInput): Promise<DeleteSessionAck> {
+  try {
+    return await invoke<DeleteSessionAck>("delete_session", { input });
   } catch (error) {
     throw normalizeIpcError(error);
   }

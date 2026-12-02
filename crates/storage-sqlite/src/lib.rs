@@ -1,6 +1,6 @@
-//! 单文件 SQLite 会话与 Trace 存储插件（见 ADR-0008）。
+//! 单文件 SQLite 会话与 Trace 存储插件（见 ADR-0008、ADR-0011）。
 //!
-//! 实现 `agent_core::Storage` 全部 7 个异步方法：通过 `tokio::task::spawn_blocking`
+//! 实现 `agent_core::Storage` 全部 9 个异步方法：通过 `tokio::task::spawn_blocking`
 //! 将同步 `rusqlite` I/O 卸载至阻塞线程池，使用 `BEGIN IMMEDIATE` 事务保证批量写入与
 //! `sessions.updated_at_ms` 同步更新的原子性，并在 `append_traces` 落盘前强制脱敏敏感信息。
 
@@ -58,6 +58,11 @@ impl SqliteStorage {
             return Err(CoreError::InvalidInput {
                 message: "打开内存 SQLite 数据库请使用 SqliteStorage::open_in_memory()".into(),
             });
+        }
+        if let Some(parent) = path_ref.parent().filter(|p| !p.as_os_str().is_empty()) {
+            std::fs::create_dir_all(parent).map_err(|err| CoreError::Storage {
+                message: format!("创建 SQLite 数据目录 `{}` 失败: {err}", parent.display()),
+            })?;
         }
 
         let mut conn = Connection::open(path_ref).map_err(|err| CoreError::Storage {
@@ -457,6 +462,81 @@ impl Storage for SqliteStorage {
                     entries.push(decode_trace_row(raw)?);
                 }
                 Ok(entries)
+            })
+            .await
+        })
+    }
+
+    fn rename_session<'a>(
+        &'a self,
+        session_id: &'a str,
+        title: &'a str,
+    ) -> BoxFuture<'a, Result<Option<SessionRecord>, CoreError>> {
+        Box::pin(async move {
+            validate_non_empty("session_id", session_id)?;
+            validate_non_empty("title", title)?;
+            let sid = session_id.to_owned();
+            let new_title = title.to_owned();
+            self.run_blocking("rename_session", move |conn| {
+                let tx = conn
+                    .transaction_with_behavior(TransactionBehavior::Immediate)
+                    .map_err(|err| CoreError::Storage {
+                        message: format!("开启重命名会话事务失败: {err}"),
+                    })?;
+                let affected = tx
+                    .execute(
+                        "UPDATE sessions SET title = ?1 WHERE id = ?2",
+                        params![new_title, sid],
+                    )
+                    .map_err(|err| CoreError::Storage {
+                        message: format!("重命名会话 `{sid}` 失败: {err}"),
+                    })?;
+                if affected == 0 {
+                    tx.commit().map_err(|err| CoreError::Storage {
+                        message: format!("提交重命名会话事务失败: {err}"),
+                    })?;
+                    return Ok(None);
+                }
+                let updated = tx
+                    .query_row(
+                        "SELECT id, title, model, created_at_ms, updated_at_ms
+                         FROM sessions
+                         WHERE id = ?1",
+                        params![sid],
+                        map_session_row,
+                    )
+                    .optional()
+                    .map_err(|err| CoreError::Storage {
+                        message: format!("查询重命名后的会话 `{sid}` 失败: {err}"),
+                    })?;
+                tx.commit().map_err(|err| CoreError::Storage {
+                    message: format!("提交重命名会话事务失败: {err}"),
+                })?;
+                Ok(updated)
+            })
+            .await
+        })
+    }
+
+    fn delete_session<'a>(&'a self, session_id: &'a str) -> BoxFuture<'a, Result<bool, CoreError>> {
+        Box::pin(async move {
+            validate_non_empty("session_id", session_id)?;
+            let sid = session_id.to_owned();
+            self.run_blocking("delete_session", move |conn| {
+                let tx = conn
+                    .transaction_with_behavior(TransactionBehavior::Immediate)
+                    .map_err(|err| CoreError::Storage {
+                        message: format!("开启删除会话事务失败: {err}"),
+                    })?;
+                let affected = tx
+                    .execute("DELETE FROM sessions WHERE id = ?1", params![sid])
+                    .map_err(|err| CoreError::Storage {
+                        message: format!("删除会话 `{sid}` 失败: {err}"),
+                    })?;
+                tx.commit().map_err(|err| CoreError::Storage {
+                    message: format!("提交删除会话事务失败: {err}"),
+                })?;
+                Ok(affected > 0)
             })
             .await
         })
@@ -886,6 +966,63 @@ mod tests {
         let loaded = storage.load_messages("s-mem").await.expect("读消息失败");
         assert_eq!(loaded.len(), 1);
         assert_eq!(loaded[0].id, "m1");
+
+        // rename_session 与 delete_session 入参校验及内存库闭环。
+        assert!(matches!(
+            storage.rename_session("  ", "合法标题").await,
+            Err(CoreError::InvalidInput { .. })
+        ));
+        assert!(matches!(
+            storage.rename_session("s-mem", "   ").await,
+            Err(CoreError::InvalidInput { .. })
+        ));
+        assert!(matches!(
+            storage.delete_session("").await,
+            Err(CoreError::InvalidInput { .. })
+        ));
+        assert_eq!(
+            storage
+                .rename_session("missing", "标题")
+                .await
+                .expect("重命名不存在会话不应报错"),
+            None
+        );
+
+        let before = storage
+            .get_session("s-mem")
+            .await
+            .expect("读取 s-mem 失败")
+            .expect("s-mem 应存在");
+        let renamed = storage
+            .rename_session("s-mem", "改名后的内存会话")
+            .await
+            .expect("重命名 s-mem 失败")
+            .expect("应返回更新记录");
+        assert_eq!(renamed.title, "改名后的内存会话");
+        assert_eq!(
+            renamed.updated_at_ms, before.updated_at_ms,
+            "重命名不得改变 updated_at_ms"
+        );
+
+        assert!(
+            storage
+                .delete_session("s-mem")
+                .await
+                .expect("首次删除 s-mem 应成功")
+        );
+        assert!(
+            !storage
+                .delete_session("s-mem")
+                .await
+                .expect("重复删除 s-mem 应幂等返回 false")
+        );
+        assert!(
+            storage
+                .load_messages("s-mem")
+                .await
+                .expect("删除后查消息应为空")
+                .is_empty()
+        );
     }
 
     #[tokio::test]

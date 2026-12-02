@@ -8,6 +8,10 @@ fn main() {
             "save_connection_config",
             "send_message",
             "cancel_run",
+            "list_sessions",
+            "get_session_detail",
+            "rename_session",
+            "delete_session",
         ]),
     ))
     .expect("tauri-build 失败：检查 tauri.conf.json 与 capabilities/");
