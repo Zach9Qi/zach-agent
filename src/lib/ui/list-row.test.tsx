@@ -34,4 +34,17 @@ describe("ListRow", () => {
     expect(onClick).toHaveBeenCalledOnce();
     expect(screen.getByText("一个非常长的会话标题用来验证截断")).toHaveClass("truncate");
   });
+
+  it("禁用态具备不可交互与三级文字色语义类，且点击不触发回调", async () => {
+    const onClick = vi.fn();
+    render(<ListRow disabled label="知识库" hint="后续版本" onClick={onClick} />);
+
+    const row = screen.getByRole("button", { name: /知识库/ });
+    expect(row).toBeDisabled();
+    expect(row).toHaveClass("disabled:pointer-events-none", "disabled:text-fg-tertiary");
+    expect(screen.getByText("后续版本")).toHaveClass("text-meta", "text-fg-tertiary");
+
+    await userEvent.click(row);
+    expect(onClick).not.toHaveBeenCalled();
+  });
 });

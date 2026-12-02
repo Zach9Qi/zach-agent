@@ -1,7 +1,13 @@
 import { expect, test } from "@playwright/test";
 import type { Page } from "@playwright/test";
 
-import { installTauriMock, readInvokedCommands } from "./tauri-mock";
+import {
+  emitMockEvent,
+  finishMockRun,
+  installTauriMock,
+  readInvokedCalls,
+  readInvokedCommands,
+} from "./tauri-mock";
 
 // 收集页面运行期的未捕获异常与控制台错误，防止界面“看起来渲染了但后台报错”。
 function trackPageErrors(page: Page) {
@@ -20,40 +26,49 @@ function trackPageErrors(page: Page) {
   return { pageErrors, consoleErrors };
 }
 
-test.describe("桌面前端冒烟路径", () => {
+test.describe("桌面双栏工作台端到端冒烟路径", () => {
   test.use({ colorScheme: "light" });
 
-  test("打开首页 5 秒内渲染应用骨架与版本号，且样式正确挂载", async ({ page }) => {
+  test("Windows 桌面端渲染通顶双栏、禁用占位、窗口三键与语义 Token 样式", async ({ page }) => {
     const errors = trackPageErrors(page);
     await installTauriMock(page, {
-      app_info: {
-        ok: true,
-        value: { coreName: "agent-core", coreVersion: "0.1.0", shellVersion: "0.2.0" },
-      },
+      runtimeStatus: { platform: "windows", apiKeyConfigured: false },
     });
 
     await page.goto("/");
 
+    const sidebar = page.getByRole("navigation", { name: "侧栏" });
     const banner = page.getByRole("banner");
     const main = page.getByRole("main");
-    const heading = page.getByRole("heading", { level: 1, name: "zach-agent" });
 
+    await expect(sidebar).toBeVisible({ timeout: 5_000 });
     await expect(banner).toBeVisible({ timeout: 5_000 });
-    await expect(page.getByRole("button", { name: "最小化" })).toBeVisible({ timeout: 5_000 });
-    await expect(page.getByRole("button", { name: "最大化" })).toBeVisible({ timeout: 5_000 });
-    await expect(page.getByRole("button", { name: "关闭" })).toBeVisible({ timeout: 5_000 });
-
     await expect(main).toBeVisible({ timeout: 5_000 });
-    await expect(heading).toBeVisible({ timeout: 5_000 });
 
-    await expect(page.getByText("agent-core 0.1.0")).toBeVisible({ timeout: 5_000 });
-    await expect(page.getByText("桌面壳 0.2.0")).toBeVisible({ timeout: 5_000 });
-    await expect(page.getByRole("alert")).toHaveCount(0);
-    await expect(page.getByRole("status")).toHaveCount(0);
+    // Windows 桌面端显示三键并可派发窗口控制命令。
+    const minBtn = page.getByRole("button", { name: "最小化" });
+    const maxBtn = page.getByRole("button", { name: "最大化" });
+    const closeBtn = page.getByRole("button", { name: "关闭" });
+    await expect(minBtn).toBeVisible();
+    await expect(maxBtn).toBeVisible();
+    await expect(closeBtn).toBeVisible();
 
-    // 验证 Tailwind CSS 与语义变量已真实挂载，拦住样式丢失或无样式白屏。
-    const rootShell = page.locator("#root > div");
-    const styles = await rootShell.evaluate((el) => {
+    await minBtn.click();
+    await maxBtn.click();
+
+    // 左栏底部三项占位显式禁用，点击后不切换视图。
+    for (const label of ["知识库", "插件", "用量与审计"]) {
+      const btn = sidebar.getByRole("button", { name: new RegExp(label) });
+      await expect(btn).toBeVisible();
+      await expect(btn).toBeDisabled();
+    }
+
+    // 未配置 API Key 时空状态引导前往设置。
+    await expect(page.getByRole("heading", { level: 1, name: "尚未配置 API 密钥" })).toBeVisible();
+    await expect(page.getByRole("button", { name: "前往设置" })).toBeVisible();
+
+    // 校验语义 Token 已真实挂载且通顶双栏几何正确。
+    const shellMetrics = await page.locator("#root > div").evaluate((el) => {
       const computed = window.getComputedStyle(el);
       return {
         display: computed.display,
@@ -64,75 +79,304 @@ test.describe("桌面前端冒烟路径", () => {
         viewportHeight: window.innerHeight,
       };
     });
-    expect(styles.display).toBe("flex");
-    expect(styles.flexDirection).toBe("column");
-    expect(styles.backgroundColor).toBe("rgb(255, 255, 255)");
-    expect(styles.color).toBe("rgb(29, 29, 31)");
-    expect(Math.abs(styles.height - styles.viewportHeight)).toBeLessThanOrEqual(1);
+    expect(shellMetrics.display).toBe("flex");
+    expect(shellMetrics.flexDirection).toBe("row");
+    expect(shellMetrics.backgroundColor).toBe("rgb(255, 255, 255)");
+    expect(shellMetrics.color).toBe("rgb(29, 29, 31)");
+    expect(Math.abs(shellMetrics.height - shellMetrics.viewportHeight)).toBeLessThanOrEqual(1);
 
+    const sidebarBg = await sidebar.evaluate((el) => window.getComputedStyle(el).backgroundColor);
+    expect(sidebarBg).toBe("rgb(245, 245, 247)");
+
+    const sidebarBox = await sidebar.boundingBox();
     const bannerBox = await banner.boundingBox();
     const mainBox = await main.boundingBox();
+    expect(sidebarBox).not.toBeNull();
     expect(bannerBox).not.toBeNull();
     expect(mainBox).not.toBeNull();
-    if (bannerBox && mainBox) {
-      expect(bannerBox.width).toBeGreaterThan(0);
-      expect(bannerBox.height).toBeGreaterThan(0);
-      expect(mainBox.width).toBeGreaterThan(0);
-      expect(mainBox.height).toBeGreaterThan(0);
+    if (sidebarBox && bannerBox && mainBox) {
+      expect(sidebarBox.y).toBeLessThanOrEqual(1);
+      expect(bannerBox.y).toBeLessThanOrEqual(1);
+      expect(bannerBox.x).toBeGreaterThanOrEqual(sidebarBox.width - 1);
       expect(mainBox.y).toBeGreaterThanOrEqual(bannerBox.y + bannerBox.height - 1);
     }
 
-    const headingFontSize = await heading.evaluate((el) =>
-      Number.parseFloat(window.getComputedStyle(el).fontSize),
-    );
-    expect(headingFontSize).toBe(20);
-
-    expect(await readInvokedCommands(page)).toContain("app_info");
+    const invoked = await readInvokedCommands(page);
+    expect(invoked).toContain("get_runtime_status");
+    expect(invoked).toContain("plugin:window|minimize");
+    expect(invoked).toContain("plugin:window|toggle_maximize");
     expect(errors.pageErrors).toEqual([]);
     expect(errors.consoleErrors).toEqual([]);
   });
 
-  test("app_info 返回错误时展示可识别错误提示且页面不崩溃", async ({ page }) => {
+  test("macOS 隐藏三键，左栏与收折后的右栏导航条均保留 72px 交通灯安全距与拖拽区", async ({ page }) => {
     const errors = trackPageErrors(page);
     await installTauriMock(page, {
+      runtimeStatus: { platform: "macos", apiKeyConfigured: true },
+    });
+
+    await page.goto("/");
+
+    await expect(page.getByRole("heading", { level: 1, name: "开始新对话" })).toBeVisible();
+    await expect(page.getByRole("button", { name: "最小化" })).toHaveCount(0);
+    await expect(page.getByRole("button", { name: "最大化" })).toHaveCount(0);
+    await expect(page.getByRole("button", { name: "关闭" })).toHaveCount(0);
+
+    const sidebarDragPadding = await page
+      .locator("nav [data-tauri-drag-region]")
+      .evaluate((el) => Number.parseFloat(window.getComputedStyle(el).paddingLeft));
+    expect(sidebarDragPadding).toBe(72);
+
+    // 收折左栏后，右栏顶栏仍保留 72px 左侧安全距、拖拽区以及展开按钮。
+    await page.getByRole("button", { name: "收起侧栏" }).click();
+    await expect(page.getByRole("navigation", { name: "侧栏" })).toHaveCount(0);
+
+    const banner = page.getByRole("banner");
+    await expect(banner).toHaveAttribute("data-tauri-drag-region", "true");
+    const collapsedBannerPadding = await banner.evaluate((el) =>
+      Number.parseFloat(window.getComputedStyle(el).paddingLeft),
+    );
+    expect(collapsedBannerPadding).toBe(72);
+    await expect(page.getByRole("button", { name: "展开侧栏" })).toBeVisible();
+
+    await page.getByRole("button", { name: "展开侧栏" }).click();
+    await expect(page.getByRole("navigation", { name: "侧栏" })).toBeVisible();
+
+    expect(errors.pageErrors).toEqual([]);
+    expect(errors.consoleErrors).toEqual([]);
+  });
+
+  test("设置页支持亮暗切换、钥匙串保存与清除、非法 URL 报错保留状态、关于版本诊断及零密钥 localStorage", async ({
+    page,
+  }) => {
+    const errors = trackPageErrors(page);
+    await installTauriMock(page, {
+      runtimeStatus: { platform: "windows", apiKeyConfigured: false },
       app_info: {
-        ok: false,
-        error: "command app_info not allowed",
+        ok: true,
+        value: { coreName: "agent-core", coreVersion: "0.1.0", shellVersion: "0.2.0" },
       },
     });
 
     await page.goto("/");
+    await page.getByRole("button", { name: "设置", exact: true }).click();
 
-    await expect(page.getByRole("banner")).toBeVisible({ timeout: 5_000 });
-    await expect(page.getByRole("heading", { level: 1, name: "zach-agent" })).toBeVisible({
-      timeout: 5_000,
+    await expect(page.getByRole("heading", { level: 1, name: "设置" })).toBeVisible();
+    await expect(page.getByText("agent-core 0.1.0")).toBeVisible();
+    await expect(page.getByText("桌面壳 0.2.0")).toBeVisible();
+
+    // 切换深色外观，验证 html[data-theme] 与画布底色实时换肤。
+    const themeSelect = page.getByRole("combobox", { name: "主题外观" });
+    await themeSelect.selectOption("dark");
+    await expect(page.locator("html")).toHaveAttribute("data-theme", "dark");
+    const darkBg = await page
+      .locator("#root > div")
+      .evaluate((el) => window.getComputedStyle(el).backgroundColor);
+    expect(darkBg).toBe("rgb(28, 28, 30)");
+
+    await themeSelect.selectOption("light");
+    await expect(page.locator("html")).toHaveAttribute("data-theme", "light");
+    const lightBg = await page
+      .locator("#root > div")
+      .evaluate((el) => window.getComputedStyle(el).backgroundColor);
+    expect(lightBg).toBe("rgb(255, 255, 255)");
+
+    // 保存新 API Key：密码框立即清空，状态切为“已存入系统钥匙串”，localStorage 零密钥。
+    const keyInput = page.getByLabel("API 密钥");
+    await keyInput.fill("sk-ant-e2e-secret-token");
+    await page.getByRole("button", { name: "保存配置" }).click();
+
+    await expect(page.getByText("已存入系统钥匙串")).toBeVisible();
+    await expect(keyInput).toHaveValue("");
+
+    const storageSnapshot = await page.evaluate(() => {
+      const entries: Array<[string, string]> = [];
+      for (let i = 0; i < window.localStorage.length; i += 1) {
+        const k = window.localStorage.key(i);
+        if (k !== null) entries.push([k, window.localStorage.getItem(k) ?? ""]);
+      }
+      return entries;
     });
+    expect(storageSnapshot).toEqual([["zach-agent:theme", "light"]]);
+
+    // 提交非法 URL 报错时内联展示 role=alert 且不丢失“已存入系统钥匙串”指示。
+    const urlInput = page.getByLabel("Base URL");
+    await urlInput.fill("file:///etc/passwd");
+    await page.getByRole("button", { name: "保存配置" }).click();
 
     const alert = page.getByRole("alert");
-    await expect(alert).toBeVisible({ timeout: 5_000 });
-    await expect(alert).toContainText("无法读取版本信息");
-    await expect(alert).toContainText("command app_info not allowed");
-    await expect(page.getByText("桌面壳")).toHaveCount(0);
-    await expect(page.getByRole("status")).toHaveCount(0);
+    await expect(alert).toBeVisible();
+    await expect(alert).toContainText("仅允许 http:// 或 https:// 协议");
+    await expect(page.getByText("已存入系统钥匙串")).toBeVisible();
 
-    const alertBg = await alert.evaluate((el) => window.getComputedStyle(el).backgroundColor);
-    expect(alertBg).not.toBe("rgba(0, 0, 0, 0)");
+    // 恢复合法 URL 后测试清除密钥。
+    await urlInput.fill("https://api.anthropic.com");
+    await page.getByRole("button", { name: "清除密钥" }).click();
+    await expect(page.getByText("尚未配置密钥")).toBeVisible();
 
     expect(await readInvokedCommands(page)).toContain("app_info");
     expect(errors.pageErrors).toEqual([]);
     expect(errors.consoleErrors).toEqual([]);
   });
 
-  test("缺少 Tauri 运行时时仍展示错误提示且无未捕获异常", async ({ page }) => {
+  test("app_info 返回错误时在设置关于区展示可识别错误提示且页面不崩溃", async ({ page }) => {
+    const errors = trackPageErrors(page);
+    await installTauriMock(page, {
+      runtimeStatus: { platform: "windows", apiKeyConfigured: true },
+      app_info: { ok: false, error: "command app_info not allowed" },
+    });
+
+    await page.goto("/");
+    await page.getByRole("button", { name: "设置", exact: true }).click();
+
+    const alert = page.getByRole("alert");
+    await expect(alert).toBeVisible();
+    await expect(alert).toContainText("无法读取版本信息");
+    await expect(alert).toContainText("command app_info not allowed");
+    await expect(page.getByText("桌面壳")).toHaveCount(0);
+
+    expect(errors.pageErrors).toEqual([]);
+    expect(errors.consoleErrors).toEqual([]);
+  });
+
+  test("流式多轮对话、切设置返回保留转录、停止取消、流内报错与新建会话隔离旧 runId", async ({
+    page,
+  }) => {
+    const errors = trackPageErrors(page);
+    await installTauriMock(page, {
+      runtimeStatus: { platform: "windows", apiKeyConfigured: true },
+      sendPlans: [
+        // 第 1 轮：先发第一段并挂起，测试切设置返回期间仍保留对话并继续接收增量。
+        {
+          kind: "stream",
+          sessionId: "sess-e2e-1",
+          runId: "run-e2e-1",
+          chunks: [{ delayMs: 10, delta: "第一段输出\n\n第二段" }],
+          holdOpen: true,
+        },
+        // 第 2 轮：续接 sessionId，挂起等待点击停止取消。
+        {
+          kind: "stream",
+          runId: "run-e2e-2",
+          chunks: [{ delayMs: 10, delta: "准备停止的输出" }],
+          holdOpen: true,
+        },
+        // 第 3 轮：流内 PROVIDER_ERROR。
+        {
+          kind: "stream",
+          runId: "run-e2e-3",
+          chunks: [],
+          outcome: "failed",
+          error: { code: "PROVIDER_ERROR", message: "上游服务限流 429", retryable: true },
+        },
+        // 第 4 轮：流式进行中点击“新建会话”，先 cancelRun 再隔离迟到事件。
+        {
+          kind: "stream",
+          runId: "run-e2e-4",
+          chunks: [{ delayMs: 10, delta: "旧会话半截输出" }],
+          holdOpen: true,
+        },
+      ],
+    });
+
+    await page.goto("/");
+    const composer = page.getByLabel("输入消息");
+    await composer.fill("请总结今天的变更");
+    await composer.press("Enter");
+
+    const transcript = page.getByLabel("对话记录");
+    await expect(transcript.getByText("请总结今天的变更")).toBeVisible();
+    await expect(transcript.getByText("第一段输出")).toBeVisible();
+    await expect(page.getByRole("button", { name: "停止生成" })).toBeVisible();
+
+    // 切入设置视图，期间第 1 轮继续推送增量并完成，再切回对话检查完整保留。
+    await page.getByRole("button", { name: "设置" }).click();
+    await expect(page.getByRole("heading", { level: 1, name: "设置" })).toBeVisible();
+
+    await emitMockEvent(page, "run-e2e-1", {
+      sessionId: "sess-e2e-1",
+      runId: "run-e2e-1",
+      seq: 99,
+      type: "text_delta",
+      stepIndex: 0,
+      blockIndex: 0,
+      delta: "完整收尾",
+    });
+    await finishMockRun(page, "run-e2e-1", "completed");
+
+    await page.getByRole("button", { name: "返回对话" }).click();
+    await expect(transcript.getByText("请总结今天的变更")).toBeVisible();
+    await expect(transcript.getByText("第一段输出")).toBeVisible();
+    await expect(transcript.getByText("第二段完整收尾")).toBeVisible();
+
+    // 第 2 轮带 sessionId 发送，生成中点击停止按钮调用 cancel_run 收敛。
+    await composer.fill("继续解释细节");
+    await composer.press("Enter");
+    await expect(transcript.getByText("准备停止的输出")).toBeVisible();
+    await page.getByRole("button", { name: "停止生成" }).click();
+    await expect(transcript.getByText("已停止生成")).toBeVisible();
+
+    // 第 3 轮流内 PROVIDER_ERROR 内联展示 role=alert。
+    await composer.fill("触发上游错误");
+    await composer.press("Enter");
+    const streamAlert = page.getByRole("alert");
+    await expect(streamAlert).toBeVisible();
+    await expect(streamAlert).toContainText("上游服务限流 429");
+
+    // 第 4 轮进行中点击“新建会话”：先 cancelRun，再切空会话并屏蔽旧 runId 迟到增量。
+    await composer.fill("准备切新会话");
+    await composer.press("Enter");
+    await expect(transcript.getByText("旧会话半截输出")).toBeVisible();
+
+    await page.getByRole("button", { name: "新建会话" }).click();
+    await expect(page.getByRole("heading", { level: 1, name: "开始新对话" })).toBeVisible();
+
+    await emitMockEvent(page, "run-e2e-4", {
+      sessionId: "sess-e2e-1",
+      runId: "run-e2e-4",
+      seq: 120,
+      type: "text_delta",
+      stepIndex: 0,
+      blockIndex: 0,
+      delta: "不应泄露到新会话",
+    });
+    await expect(page.getByText("不应泄露到新会话")).toHaveCount(0);
+
+    // 校验第 2 轮携带了第 1 轮的 sessionId，且停止与新建会话均调用了 cancel_run。
+    const calls = await readInvokedCalls(page);
+    const sendCalls = calls.filter((c) => c.cmd === "send_message");
+    expect(sendCalls).toHaveLength(4);
+    expect((sendCalls[1]?.args as { input?: { sessionId?: string } })?.input?.sessionId).toBe(
+      "sess-e2e-1",
+    );
+    const cancelCalls = calls.filter((c) => c.cmd === "cancel_run");
+    expect(cancelCalls).toHaveLength(2);
+
+    expect(errors.pageErrors).toEqual([]);
+    expect(errors.consoleErrors).toEqual([]);
+  });
+
+  test("缺少 Tauri 运行时时隐藏三键、展示清晰降级提示且无未捕获异常", async ({ page }) => {
     const errors = trackPageErrors(page);
 
     await page.goto("/");
 
+    await expect(page.getByRole("navigation", { name: "侧栏" })).toBeVisible({ timeout: 5_000 });
     await expect(page.getByRole("banner")).toBeVisible({ timeout: 5_000 });
-    const alert = page.getByRole("alert");
-    await expect(alert).toBeVisible({ timeout: 5_000 });
-    await expect(alert).toContainText("无法读取版本信息");
-    await expect(page.getByRole("status")).toHaveCount(0);
+    await expect(page.getByRole("button", { name: "最小化" })).toHaveCount(0);
+    await expect(page.getByRole("button", { name: "最大化" })).toHaveCount(0);
+    await expect(page.getByRole("button", { name: "关闭" })).toHaveCount(0);
+
+    await expect(page.getByRole("heading", { level: 1, name: "当前为浏览器预览模式" })).toBeVisible();
+    await expect(page.getByRole("status")).toContainText("未检测到桌面端 Tauri 运行时");
+    await expect(page.getByRole("button", { name: "发送" })).toBeDisabled();
+
+    // 切入设置页验证无运行时降级与关于区平静提示（无红框报错且无未捕获异常）。
+    await page.getByRole("button", { name: "设置", exact: true }).click();
+    await expect(page.getByRole("heading", { level: 1, name: "设置" })).toBeVisible();
+    await expect(page.getByRole("button", { name: "保存配置" })).toBeDisabled();
+    await expect(page.getByText("浏览器预览模式未连接桌面端内核与壳层运行时")).toBeVisible();
+    await expect(page.getByRole("alert")).toHaveCount(0);
 
     expect(errors.pageErrors).toEqual([]);
     expect(errors.consoleErrors).toEqual([]);

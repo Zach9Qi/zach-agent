@@ -26,7 +26,7 @@ T-008～T-011、T-014～T-016、T-020 已完成；第三批聚焦关键路径“
 | T-010 | 首个协议适配 crate：Anthropic Messages（流式 SSE，本地 mock server 测试，含真实形状 fixture 往返） | T-008 | medium | done |
 | T-011 | 系统钥匙串凭据存取：src-tauri 实现 agent-core 声明的凭据 trait，密钥不出 Rust 侧 | T-008 | high | done |
 | T-012 | Tauri 桥接与最小运行时组装：`get_runtime_status`/`save_connection_config`/`send_message`/`cancel_run` 与 `Channel` 事件流、`InMemoryStorage` 历史权威源、跨平台窗口构建与 capability 最小授权 | T-009、T-010、T-011 | high | done |
-| T-013 | 最小双栏对话工作台 UI：macOS Overlay 交通灯 / Windows 自绘顶栏、亮/暗手动与跟随系统切换、左栏新建会话与底部占位/最小设置、右栏纯文本分段流式对话与停止按钮（**完成即达成“能对话”里程碑**） | T-012 | medium | todo |
+| T-013 | 最小双栏对话工作台 UI：macOS Overlay 交通灯 / Windows 自绘顶栏、亮/暗手动与跟随系统切换、左栏新建会话与底部占位/最小设置、右栏纯文本分段流式对话与停止按钮（**完成即达成“能对话”里程碑**） | T-012 | medium | done |
 | T-014 | OpenAI Chat Completions 适配 crate（tool_calls / role=tool、流式 tool_calls 按 index 拼接、无推理块时的降级） | T-010 | medium | done |
 | T-015 | OpenAI Responses 适配 crate（function_call / function_call_output、reasoning item 与 encrypted_content 回传、previous_response_id 可选） | T-010 | medium | done |
 | T-016 | SQLite 会话与 Trace 存储插件（原 T-016 + T-017 合并）：实现 `Storage`，单文件 SQLite 持久化会话列表、消息（IR）与结构化 Trace（每步耗时、Token 用量、工具入参出参及密钥脱敏）与迁移 | T-009 | high | done |
@@ -71,3 +71,4 @@ T-008～T-011、T-014～T-016、T-020 已完成；第三批聚焦关键路径“
 - 2026-12-02：T-020 完成，新增 `crates/approval-policy` 实现 `allow / ask / deny` 审批策略引擎（`deny > ask > allow`、失败安全默认 `ask(Medium)`、相对/绝对路径模式锚点隔离、跨平台工作区路径边界校验与软链接/目录联接/悬空链接/最深祖先逃逸防御、Windows 盘符/大小写/UNC/设备路径/`\\?\` 前缀处理、三步两级复合命令拆解与 7 类内置高危命令默认 `Deny` 基线、`agent_core::Hook::before_tool` 与 `AgentRuntime`/`ApprovalBroker` 对接），16 项单测与 12 项集成测试全绿，经三轮独立审查批准，[ADR-0009](../../architecture/adr/0009-approval-policy-and-workspace-boundary.md) 转为 `accepted`。
 - 2026-12-02：完成第三批“能对话”切片规划，新增 [ADR-0010](../../architecture/adr/0010-tauri-ipc-streaming-and-window-shell.md) 与 [T-012](../../specs/T-012-tauri-chat-bridge.md)、[T-013](../../specs/T-013-minimal-chat-workbench-ui.md) spec 并登记至任务表，待合并后按 `T-012 → T-013` 实施。
 - 2026-12-02：T-012 完成，`src-tauri/` 落地 `config.rs`（非敏感 `connection.json` URL 校验与同目录原子落盘）、`dto.rs`（脱敏 DTO/事件投影与二次错误擦除）、`runtime.rs`（`InMemoryStorage`、`RunRegistry` 锁先释放与 panic/abort RAII 兜底守卫）、`commands.rs`（5 个最小授权 IPC 命令）及 `lib.rs` 跨平台无边框窗口装配，`src-tauri` 54 项单测与集成测试（含本地 mock HTTP 流、多轮 `Thinking.opaque` 隔离与 `mock_builder` 真实 ACL 负向测试）全绿。
+- 2026-12-02：T-013 完成，达成 M1“能对话”纵向切片里程碑：新增 `src/types/chat.ts`、`src/lib/theme.ts`、`src/services/chat.ts` 及跨平台通顶双栏窗口壳（`Sidebar`/`TitleBar`）、主画布流式对话（`ChatWorkspace`）与最小设置视图（`SettingsView`，经 slot 注入 `AppInfoPanel`），补齐 `ListRow` 禁用态并升级 Vitest 与 Playwright E2E 覆盖流式多轮、切设置保留状态、停止取消、新建会话隔离旧 `runId`、主题切换及无 Tauri 降级，亮/暗双模式截图核验通过，[ADR-0010](../../architecture/adr/0010-tauri-ipc-streaming-and-window-shell.md) 转为 `accepted`。

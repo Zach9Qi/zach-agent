@@ -1,5 +1,10 @@
+import { Minus, PanelLeft, Square, X } from "lucide-react";
+import type { ReactNode } from "react";
+
+import { cn } from "@/lib/cn";
 import { Button } from "@/lib/ui/button";
 import { closeWindow, minimizeWindow, toggleMaximizeWindow } from "@/services/window";
+import type { Platform } from "@/types/chat";
 
 // 窗口控制失败（例如权限被收紧）不应让界面崩溃，只是按钮无效。
 function ignoreFailure(action: () => Promise<void>) {
@@ -8,31 +13,73 @@ function ignoreFailure(action: () => Promise<void>) {
   };
 }
 
-export function TitleBar() {
+export interface TitleBarProps {
+  title?: string;
+  platform?: Platform | null;
+  isDesktop?: boolean;
+  sidebarCollapsed?: boolean;
+  onExpandSidebar?: () => void;
+  leadingAction?: ReactNode;
+}
+
+// 右栏顶部 .surface-glass 粘性导航条（patterns.md 第 1 节与 ADR-0010 第 5 节）。
+// 空白与标题区挂接 data-tauri-drag-region，确保左栏收折后仍可拖动窗口；按钮本身不挂该属性，避免阻断点击。
+export function TitleBar({
+  title = "zach-agent",
+  platform = null,
+  isDesktop = false,
+  sidebarCollapsed = false,
+  onExpandSidebar,
+  leadingAction,
+}: TitleBarProps) {
+  const showWindowControls = isDesktop && (platform === "windows" || platform === "linux");
+  // macOS 原生 Overlay 交通灯嵌在窗口左上角：左栏收折后右栏顶栏须预留 72px 安全距再放“展开侧栏”按钮。
+  const macosCollapsedInset = sidebarCollapsed && platform === "macos";
+
   return (
     <header
       data-tauri-drag-region
-      className="flex h-10 shrink-0 items-center justify-between pl-4 select-none"
+      className={cn(
+        "surface-glass sticky top-0 z-10 flex h-11 shrink-0 items-center gap-2 select-none",
+        macosCollapsedInset ? "pl-[72px]" : sidebarCollapsed ? "pl-3" : "pl-4",
+        showWindowControls ? "pr-0" : "pr-3",
+      )}
     >
-      <span data-tauri-drag-region className="text-meta font-medium text-fg-secondary">
-        zach-agent
+      {sidebarCollapsed && onExpandSidebar && (
+        <Button aria-label="展开侧栏" className="size-7 shrink-0" onClick={onExpandSidebar}>
+          <PanelLeft size={16} strokeWidth={1.6} aria-hidden />
+        </Button>
+      )}
+      {leadingAction}
+      <span data-tauri-drag-region className="min-w-0 flex-1 truncate text-ui font-medium text-fg">
+        {title}
       </span>
-      <div className="flex h-full">
-        <Button aria-label="最小化" className="h-full w-11 rounded-none" onClick={ignoreFailure(minimizeWindow)}>
-          <span aria-hidden>&#x2013;</span>
-        </Button>
-        <Button aria-label="最大化" className="h-full w-11 rounded-none" onClick={ignoreFailure(toggleMaximizeWindow)}>
-          <span aria-hidden>&#x25A1;</span>
-        </Button>
-        <Button
-          aria-label="关闭"
-          variant="danger"
-          className="h-full w-11 rounded-none"
-          onClick={ignoreFailure(closeWindow)}
-        >
-          <span aria-hidden>&#x2715;</span>
-        </Button>
-      </div>
+      {showWindowControls && (
+        <div className="flex h-full shrink-0">
+          <Button
+            aria-label="最小化"
+            className="h-11 w-11 rounded-none"
+            onClick={ignoreFailure(minimizeWindow)}
+          >
+            <Minus size={14} strokeWidth={1.6} aria-hidden />
+          </Button>
+          <Button
+            aria-label="最大化"
+            className="h-11 w-11 rounded-none"
+            onClick={ignoreFailure(toggleMaximizeWindow)}
+          >
+            <Square size={14} strokeWidth={1.6} aria-hidden />
+          </Button>
+          <Button
+            aria-label="关闭"
+            variant="danger"
+            className="h-11 w-11 rounded-none"
+            onClick={ignoreFailure(closeWindow)}
+          >
+            <X size={14} strokeWidth={1.6} aria-hidden />
+          </Button>
+        </div>
+      )}
     </header>
   );
 }

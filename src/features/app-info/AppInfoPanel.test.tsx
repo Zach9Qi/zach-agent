@@ -41,4 +41,21 @@ describe("AppInfoPanel", () => {
     expect(screen.queryByRole("alert")).not.toBeInTheDocument();
     expect(screen.queryByRole("status")).not.toBeInTheDocument();
   });
+
+  it("浏览器预览模式（runtimeAvailable=false）跳过 IPC 并展示平静降级状态", () => {
+    let called = false;
+    render(
+      <AppInfoPanel
+        runtimeAvailable={false}
+        load={() => {
+          called = true;
+          return Promise.resolve(sample);
+        }}
+      />,
+    );
+
+    expect(called).toBe(false);
+    expect(screen.getByRole("status")).toHaveTextContent("浏览器预览模式未连接桌面端内核与壳层运行时");
+    expect(screen.queryByRole("alert")).not.toBeInTheDocument();
+  });
 });

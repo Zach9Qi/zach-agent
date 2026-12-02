@@ -1,0 +1,153 @@
+import { Channel, invoke } from "@tauri-apps/api/core";
+
+import type {
+  CancelRunAck,
+  CancelRunInput,
+  ChatStreamEnvelope,
+  IpcError,
+  IpcErrorCode,
+  RuntimeStatusDto,
+  SaveConnectionConfigInput,
+  SendMessageInput,
+  StartRunAck,
+} from "@/types/chat";
+
+const IPC_ERROR_CODES: ReadonlySet<IpcErrorCode> = new Set([
+  "INVALID_INPUT",
+  "MISSING_API_KEY",
+  "CREDENTIAL_ERROR",
+  "RUN_ALREADY_ACTIVE",
+  "PROVIDER_ERROR",
+  "STORAGE_ERROR",
+  "INTERNAL_ERROR",
+]);
+
+export function isIpcError(value: unknown): value is IpcError {
+  if (typeof value !== "object" || value === null) return false;
+  const candidate = value as Record<string, unknown>;
+  return (
+    typeof candidate.code === "string" &&
+    IPC_ERROR_CODES.has(candidate.code as IpcErrorCode) &&
+    typeof candidate.message === "string" &&
+    typeof candidate.retryable === "boolean"
+  );
+}
+
+export function normalizeIpcError(error: unknown): IpcError {
+  if (isIpcError(error)) return error;
+  if (error instanceof Error) {
+    return {
+      code: "INTERNAL_ERROR",
+      message: error.message || "未知错误",
+      retryable: false,
+    };
+  }
+  if (typeof error === "string" && error.length > 0) {
+    return {
+      code: "INTERNAL_ERROR",
+      message: error,
+      retryable: false,
+    };
+  }
+  return {
+    code: "INTERNAL_ERROR",
+    message: "发生未知错误",
+    retryable: false,
+  };
+}
+
+export async function getRuntimeStatus(): Promise<RuntimeStatusDto> {
+  try {
+    return await invoke<RuntimeStatusDto>("get_runtime_status");
+  } catch (error) {
+    throw normalizeIpcError(error);
+  }
+}
+
+export async function saveConnectionConfig(input: SaveConnectionConfigInput): Promise<RuntimeStatusDto> {
+  try {
+    return await invoke<RuntimeStatusDto>("save_connection_config", { input });
+  } catch (error) {
+    throw normalizeIpcError(error);
+  }
+}
+
+export interface SendMessageStreamOptions {
+  // 在首个流事件派发前同步回调，供调用方抢先绑定 activeSessionId 与 activeRunId。
+  onAck?: (ack: StartRunAck) => void;
+  onEvent: (envelope: ChatStreamEnvelope) => void;
+  // 切换新会话时由调用方触发中止，立即摘除 Channel 监听并丢弃后续事件。
+  signal?: AbortSignal;
+}
+
+export async function sendMessage(
+  input: SendMessageInput,
+  options: SendMessageStreamOptions,
+): Promise<StartRunAck> {
+  if (options.signal?.aborted) {
+    throw normalizeIpcError("请求在发送前已取消");
+  }
+
+  const channel = new Channel<ChatStreamEnvelope>();
+  let activeChannel: Channel<ChatStreamEnvelope> | null = channel;
+  let boundRunId: string | null = null;
+  let closed = false;
+  const earlyBuffer: ChatStreamEnvelope[] = [];
+
+  const handleAbort = () => {
+    cleanup();
+  };
+
+  function cleanup(): void {
+    if (closed) return;
+    closed = true;
+    options.signal?.removeEventListener("abort", handleAbort);
+    if (activeChannel) {
+      // Tauri 2 Rust 侧 Drop Channel 不会通知 JS 业务回调；显式置为空操作并丢弃引用以防残留引用与误触发。
+      activeChannel.onmessage = () => {};
+      activeChannel = null;
+    }
+    earlyBuffer.length = 0;
+  }
+
+  function dispatch(envelope: ChatStreamEnvelope): void {
+    if (closed) return;
+    if (boundRunId === null) {
+      earlyBuffer.push(envelope);
+      return;
+    }
+    if (envelope.runId !== boundRunId) return;
+    options.onEvent(envelope);
+    if (envelope.type === "run_finished") {
+      cleanup();
+    }
+  }
+
+  options.signal?.addEventListener("abort", handleAbort, { once: true });
+  channel.onmessage = dispatch;
+
+  try {
+    const ack = await invoke<StartRunAck>("send_message", { input, onEvent: channel });
+    if (closed) {
+      return ack;
+    }
+    boundRunId = ack.runId;
+    options.onAck?.(ack);
+    const buffered = earlyBuffer.splice(0);
+    for (const envelope of buffered) {
+      dispatch(envelope);
+    }
+    return ack;
+  } catch (error) {
+    cleanup();
+    throw normalizeIpcError(error);
+  }
+}
+
+export async function cancelRun(input: CancelRunInput): Promise<CancelRunAck> {
+  try {
+    return await invoke<CancelRunAck>("cancel_run", { input });
+  } catch (error) {
+    throw normalizeIpcError(error);
+  }
+}
