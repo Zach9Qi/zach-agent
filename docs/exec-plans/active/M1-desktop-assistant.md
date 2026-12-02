@@ -17,7 +17,7 @@ updated: 2026-12-02
 - 每个任务的验收命令全绿，Windows 与 macOS 手动冒烟通过，Linux 编译与单测通过。
 
 ## 任务拆分
-T-008～T-010 已完成；第二批解冻的可并行任务（`T-011`、`T-014`、`T-015`、`T-016`、`T-020`）spec 与对应契约 ADR 已冻结并登记至 [任务表](../../specs/README.md)，待合并后用 `hx worktree add` 独立工作区并行实施；其余任务（`T-012`、`T-013`、`T-018`、`T-019`、`T-021`～`T-025`）在对应前置完成或下批规划时补写 spec，届时可能合并或再拆分。
+T-008～T-011、T-014～T-016、T-020 已完成；第三批聚焦关键路径“能对话”纵向切片的 [ADR-0010](../../architecture/adr/0010-tauri-ipc-streaming-and-window-shell.md) 与两份 spec（[T-012](../../specs/T-012-tauri-chat-bridge.md)、[T-013](../../specs/T-013-minimal-chat-workbench-ui.md)）已冻结并登记至 [任务表](../../specs/README.md)，按 `T-012 → T-013` 顺序推进；其余任务（`T-018`、`T-019`、`T-021`～`T-025`）在对应前置完成或下批规划时补写 spec，届时可能合并或再拆分。
 
 | 任务 | 一句话范围 | 依赖 | 风险 | 状态 |
 |---|---|---|---|---|
@@ -25,8 +25,8 @@ T-008～T-010 已完成；第二批解冻的可并行任务（`T-011`、`T-014`�
 | T-009 | 可中断 ReAct 循环：mock provider 与 mock tool 驱动，覆盖多轮工具调用、取消、审批挂起与恢复、生命周期事件顺序 | T-008 | medium | done |
 | T-010 | 首个协议适配 crate：Anthropic Messages（流式 SSE，本地 mock server 测试，含真实形状 fixture 往返） | T-008 | medium | done |
 | T-011 | 系统钥匙串凭据存取：src-tauri 实现 agent-core 声明的凭据 trait，密钥不出 Rust 侧 | T-008 | high | done |
-| T-012 | Tauri 桥接：发送消息、取消、事件流三个 IPC 命令与 capability 最小授权，IR 事件转前端 DTO | T-009、T-010、T-011 | high | todo |
-| T-013 | 最小双栏对话 UI：macOS Overlay 交通灯 / Windows 自绘顶栏、亮/暗手动与跟随系统切换、左栏新建会话与底部固定入口占位，右栏对话流与底部输入舱，流式渲染文本与停止按钮（**完成即达成“能对话”里程碑**） | T-012 | medium | todo |
+| T-012 | Tauri 桥接与最小运行时组装：`get_runtime_status`/`save_connection_config`/`send_message`/`cancel_run` 与 `Channel` 事件流、`InMemoryStorage` 历史权威源、跨平台窗口构建与 capability 最小授权 | T-009、T-010、T-011 | high | todo |
+| T-013 | 最小双栏对话工作台 UI：macOS Overlay 交通灯 / Windows 自绘顶栏、亮/暗手动与跟随系统切换、左栏新建会话与底部占位/最小设置、右栏纯文本分段流式对话与停止按钮（**完成即达成“能对话”里程碑**） | T-012 | medium | todo |
 | T-014 | OpenAI Chat Completions 适配 crate（tool_calls / role=tool、流式 tool_calls 按 index 拼接、无推理块时的降级） | T-010 | medium | done |
 | T-015 | OpenAI Responses 适配 crate（function_call / function_call_output、reasoning item 与 encrypted_content 回传、previous_response_id 可选） | T-010 | medium | done |
 | T-016 | SQLite 会话与 Trace 存储插件（原 T-016 + T-017 合并）：实现 `Storage`，单文件 SQLite 持久化会话列表、消息（IR）与结构化 Trace（每步耗时、Token 用量、工具入参出参及密钥脱敏）与迁移 | T-009 | high | done |
@@ -40,7 +40,7 @@ T-008～T-010 已完成；第二批解冻的可并行任务（`T-011`、`T-014`�
 | T-024 | 设置页与运行时完整组装：模型与网关（三协议的 base URL / 模型名）、钥匙串、外观、默认安全策略，接入内置沙箱/终端工具，复用 T-007 原语 | T-011、T-012、T-013、T-014、T-015、T-020、T-021、T-022 | medium | todo |
 | T-025 | 基础上下文预算插件：实现 `Context` 并接入 `src-tauri` 运行时组装，按模型窗口裁剪历史并保留工具调用配对 | T-009、T-012 | medium | todo |
 
-关键路径：T-008～T-010 已完成；第二批可并行任务 `T-011 / T-014 / T-015 / T-016 / T-020` spec 与契约 ADR 已冻结，各自独立修改不相交模块（`src-tauri/` 与四个独立 `crates/*`），合并后用 `hx worktree add` 并行实施，关键路径经 `T-011 → T-012 → T-013` 达成“能对话”。
+关键路径：第二批 `T-011 / T-014 / T-015 / T-016 / T-020` 已全部合并；当前关键路径经 `T-012 → T-013` 达成“能对话”。
 
 ## 风险
 - IR 设计失误会在三个适配器与存储层同时返工：T-008 先过 ADR-0007 的三协议对照表，T-010 用真实形状 fixture 回验，T-014/T-015 发现缺口时先改 ADR 再改 IR。
@@ -56,6 +56,7 @@ T-008～T-010 已完成；第二批解冻的可并行任务（`T-011`、`T-014`�
 - 2026-12-01：协议字段已对照官方文档核对（2026-12-01），记录在 [ADR-0007](../../architecture/adr/0007-protocol-agnostic-ir-and-plugin-spi.md)。
 - 2026-12-01：将强耦合的 T-016（SQLite 会话存储）与 T-017（Trace 落盘）合并为 T-016 单个任务交付，共享同一 `Storage` trait 与单文件 SQLite Schema；保留原任务编号，T-019 改为依赖 T-016。
 - 2026-12-01：新增 [ADR-0008](../../architecture/adr/0008-sqlite-storage-schema-and-trace-redaction.md)（冻结单文件 SQLite Schema、迁移与 Trace 脱敏契约）与 [ADR-0009](../../architecture/adr/0009-approval-policy-and-workspace-boundary.md)（冻结审批策略优先级与路径边界防御契约）；确认 `agent-core` 既有 IR 与 SPI 完全覆盖第二批 5 个任务，并行实施均不修改 `crates/agent-core/` 与根 `Cargo.toml`。
+- 2026-12-02：新增 [ADR-0010](../../architecture/adr/0010-tauri-ipc-streaming-and-window-shell.md)，定稿 `T-012` / `T-013` 契约：流式事件采用 `{ input, onEvent }` 绑定的 `tauri::ipc::Channel`，后台先释放会话锁再发送唯一 `run_finished`（前置同步校验区分 `MISSING_API_KEY`/`CREDENTIAL_ERROR`）；`T-018` 前由 `InMemoryStorage` 作为历史权威源以保留 `Thinking.opaque`；为在 `T-024` 前达成“能对话”，增设 `get_runtime_status`/`save_connection_config` 最小连接与钥匙串配置闭环（仅返回 `apiKeyConfigured: bool`）；主窗口采用 `create: false` + `WebviewWindowBuilder::from_config` 实现 macOS `Overlay` 与 Windows 无边框单一配置真相源；`T-013` 正文先用安全纯文本分段渲染并在顶层保留会话转录状态。
 
 ## 进展
 - 2026-12-01：计划建立，[ADR-0007](../../architecture/adr/0007-protocol-agnostic-ir-and-plugin-spi.md) 与 T-008～T-010 spec（[T-008](../../specs/T-008-ir-and-spi.md)、[T-009](../../specs/T-009-react-loop.md)、[T-010](../../specs/T-010-provider-anthropic.md)）已落盘，待确认后开工。完成后移到 docs/exec-plans/completed/，并把 status 改成 done。
@@ -68,3 +69,4 @@ T-008～T-010 已完成；第二批解冻的可并行任务（`T-011`、`T-014`�
 - 2026-12-02：T-015 完成，新增 `crates/provider-openai-responses` 实现 OpenAI Responses（`/v1/responses`）流式协议适配（默认无状态 `store: false` + `include: ["reasoning.encrypted_content"]`，可选 `store`/`previous_response_id`、同源与有/无状态推理载荷鉴权、`reasoning` 延迟开块区分 `Thinking`/`RedactedThinking`、`incomplete`/`failed`/`event: error` 映射、首包前传输与 429/5xx 退避重试、四处取消与全链路活跃密钥精确脱敏），13 项单测与 16 项本地 mock HTTP 集成测试全绿。
 - 2026-12-02：T-016 完成，新增 `crates/storage-sqlite` 实现单文件 SQLite `Storage` 插件（`rusqlite` bundled + `spawn_blocking`、WAL/外键/忙等待与 `PRAGMA user_version` v1 迁移、高版本/负版本零侵入拒绝、`BEGIN IMMEDIATE` 批量事务原子写入与 `sessions.updated_at_ms` 同步、Trace 深层 JSON/内联凭据/URL 强制脱敏并保留 IR 与 Base64），14 项单测与 6 项集成测试全绿，[ADR-0008](../../architecture/adr/0008-sqlite-storage-schema-and-trace-redaction.md) 转为 `accepted`。
 - 2026-12-02：T-020 完成，新增 `crates/approval-policy` 实现 `allow / ask / deny` 审批策略引擎（`deny > ask > allow`、失败安全默认 `ask(Medium)`、相对/绝对路径模式锚点隔离、跨平台工作区路径边界校验与软链接/目录联接/悬空链接/最深祖先逃逸防御、Windows 盘符/大小写/UNC/设备路径/`\\?\` 前缀处理、三步两级复合命令拆解与 7 类内置高危命令默认 `Deny` 基线、`agent_core::Hook::before_tool` 与 `AgentRuntime`/`ApprovalBroker` 对接），16 项单测与 12 项集成测试全绿，经三轮独立审查批准，[ADR-0009](../../architecture/adr/0009-approval-policy-and-workspace-boundary.md) 转为 `accepted`。
+- 2026-12-02：完成第三批“能对话”切片规划，新增 [ADR-0010](../../architecture/adr/0010-tauri-ipc-streaming-and-window-shell.md) 与 [T-012](../../specs/T-012-tauri-chat-bridge.md)、[T-013](../../specs/T-013-minimal-chat-workbench-ui.md) spec 并登记至任务表，待合并后按 `T-012 → T-013` 实施。
