@@ -1,0 +1,20 @@
+[package]
+name = "approval-policy"
+version = "0.1.0"
+description = "审批策略引擎、跨平台工作区路径边界校验器与高危命令拦截基线，实现 agent-core::Hook"
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+publish = false
+
+[dependencies]
+agent-core = { path = "../agent-core" }
+serde = { version = "1.0.229", features = ["derive"] }
+serde_json = "1.0.154"
+
+[lints]
+workspace = true
+
+[dev-dependencies]
+futures-core = "0.3.34"
+tempfile = "3.27.0"

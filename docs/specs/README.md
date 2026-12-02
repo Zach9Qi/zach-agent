@@ -25,4 +25,4 @@ updated: 2026-12-02
 | T-014 | [OpenAI Chat Completions 适配 crate](T-014-provider-openai-chat.md) | done | medium | T-010 |
 | T-015 | [OpenAI Responses 适配 crate](T-015-provider-openai-responses.md) | done | medium | T-010 |
 | T-016 | [SQLite 会话与 Trace 存储插件（含原 T-017）](T-016-storage-sqlite.md) | done | high | T-009 |
-| T-020 | [审批策略引擎](T-020-approval-policy.md) | todo | high | T-009 |
+| T-020 | [审批策略引擎](T-020-approval-policy.md) | done | high | T-009 |
