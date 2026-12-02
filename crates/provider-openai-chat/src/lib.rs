@@ -672,8 +672,8 @@ mod tests {
     use reqwest::header::{HeaderMap, HeaderValue, RETRY_AFTER};
 
     use super::{
-        OpenAiChatConfig, build_headers, is_retryable_status, map_http_error, parse_retry_after,
-        redact_tokens,
+        OpenAiChatConfig, backoff_delay, build_headers, is_retryable_status, map_http_error,
+        parse_retry_after, redact_tokens,
     };
 
     #[test]
@@ -797,5 +797,19 @@ mod tests {
         let err = build_headers(&config, &invalid_secret).expect_err("非法字符必须报错");
         assert!(matches!(err, CoreError::InvalidInput { .. }));
         assert!(!format!("{err}").contains("sk-bad"));
+    }
+
+    #[test]
+    fn computes_exponential_backoff_and_caps_at_max_backoff() {
+        let cfg = OpenAiChatConfig {
+            initial_backoff: Duration::from_millis(50),
+            max_backoff: Duration::from_millis(300),
+            ..OpenAiChatConfig::default()
+        };
+        assert_eq!(backoff_delay(&cfg, 0), Duration::from_millis(50));
+        assert_eq!(backoff_delay(&cfg, 1), Duration::from_millis(100));
+        assert_eq!(backoff_delay(&cfg, 2), Duration::from_millis(200));
+        assert_eq!(backoff_delay(&cfg, 3), Duration::from_millis(300));
+        assert_eq!(backoff_delay(&cfg, 20), Duration::from_millis(300));
     }
 }

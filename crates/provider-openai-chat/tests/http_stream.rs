@@ -20,6 +20,7 @@ use tokio::sync::{Mutex, Notify};
 
 struct MemoryCredentials {
     entries: Mutex<HashMap<String, SecretString>>,
+    reads: AtomicUsize,
 }
 
 impl MemoryCredentials {
@@ -28,13 +29,19 @@ impl MemoryCredentials {
         map.insert(key.to_owned(), SecretString::new(secret));
         Arc::new(Self {
             entries: Mutex::new(map),
+            reads: AtomicUsize::new(0),
         })
     }
 
     fn empty() -> Arc<Self> {
         Arc::new(Self {
             entries: Mutex::new(HashMap::new()),
+            reads: AtomicUsize::new(0),
         })
+    }
+
+    fn read_count(&self) -> usize {
+        self.reads.load(Ordering::SeqCst)
     }
 }
 
@@ -44,6 +51,7 @@ impl CredentialStore for MemoryCredentials {
         key: &'a str,
     ) -> BoxFuture<'a, Result<Option<SecretString>, CoreError>> {
         Box::pin(async move {
+            self.reads.fetch_add(1, Ordering::SeqCst);
             let guard = self.entries.lock().await;
             Ok(guard.get(key).cloned())
         })
@@ -1025,4 +1033,255 @@ async fn missing_credential_and_401_return_clear_redacted_errors() {
     assert!(!format!("{gw_err:?}").contains(custom_gw_secret));
 
     server.await.expect("mock server 失败");
+}
+
+#[tokio::test]
+async fn retries_pre_first_byte_transport_error_and_reports_retryable_on_exhaustion() {
+    // 1. 首包前服务端直接断连，第二次 200 恢复成功
+    let listener1 = TcpListener::bind("127.0.0.1:0").await.expect("绑定失败");
+    let addr1 = listener1.local_addr().expect("地址失败");
+    let hits1 = Arc::new(AtomicUsize::new(0));
+    let hits1_srv = Arc::clone(&hits1);
+
+    let server1 = tokio::spawn(async move {
+        for attempt in 0..2 {
+            let (mut socket, _) = listener1.accept().await.expect("accept 失败");
+            let _ = read_http_request(&mut socket).await;
+            hits1_srv.fetch_add(1, Ordering::SeqCst);
+            if attempt == 0 {
+                // 不发任何 HTTP 状态行直接断连，触发 req.send() 传输错误。
+                drop(socket);
+            } else {
+                let sse = minimal_ok_sse();
+                let resp = format!(
+                    "HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}",
+                    sse.len(),
+                    sse
+                );
+                socket
+                    .write_all(resp.as_bytes())
+                    .await
+                    .expect("写 200 失败");
+            }
+        }
+    });
+
+    let provider1 = OpenAiChatProvider::with_client(
+        OpenAiChatConfig {
+            base_url: format!("http://{addr1}"),
+            max_retries: 2,
+            initial_backoff: Duration::from_millis(5),
+            max_backoff: Duration::from_millis(10),
+            ..OpenAiChatConfig::default()
+        },
+        MemoryCredentials::with_key("openai", "sk-proj-transport-recover"),
+        no_proxy_client(),
+    );
+
+    let mut stream = provider1
+        .stream(sample_request(), CancelSource::new().token())
+        .await
+        .expect("首包前传输断连重试后第二次应成功");
+    let mut acc = ResponseAccumulator::new();
+    while let Some(item) = next_event(&mut stream).await {
+        acc.push(&item.expect("事件不应失败")).expect("推入失败");
+    }
+    let resp = acc.finish().expect("收敛失败");
+    assert_eq!(resp.stop_reason, StopReason::EndTurn);
+    assert_eq!(hits1.load(Ordering::SeqCst), 2);
+    server1.await.expect("mock server 失败");
+
+    // 2. 首包前持续断连耗尽 max_retries，返回可重试 transport_error
+    let listener2 = TcpListener::bind("127.0.0.1:0").await.expect("绑定失败");
+    let addr2 = listener2.local_addr().expect("地址失败");
+    let hits2 = Arc::new(AtomicUsize::new(0));
+    let hits2_srv = Arc::clone(&hits2);
+
+    let server2 = tokio::spawn(async move {
+        for _ in 0..3 {
+            let (mut socket, _) = listener2.accept().await.expect("accept 失败");
+            let _ = read_http_request(&mut socket).await;
+            hits2_srv.fetch_add(1, Ordering::SeqCst);
+            drop(socket);
+        }
+    });
+
+    let provider2 = OpenAiChatProvider::with_client(
+        OpenAiChatConfig {
+            base_url: format!("http://{addr2}"),
+            max_retries: 2,
+            initial_backoff: Duration::from_millis(5),
+            max_backoff: Duration::from_millis(10),
+            ..OpenAiChatConfig::default()
+        },
+        MemoryCredentials::with_key("openai", "sk-proj-transport-exhaust"),
+        no_proxy_client(),
+    );
+
+    let err = expect_stream_err(
+        provider2
+            .stream(sample_request(), CancelSource::new().token())
+            .await,
+        "持续首包前断连耗尽重试必须报错",
+    );
+    assert_eq!(hits2.load(Ordering::SeqCst), 3);
+    assert!(matches!(
+        err,
+        CoreError::Provider {
+            code: Some(ref c),
+            retryable: true,
+            ..
+        } if c == "transport_error"
+    ));
+    server2.await.expect("mock server 失败");
+}
+
+#[tokio::test]
+async fn retries_503_without_retry_after_using_exponential_backoff() {
+    let listener = TcpListener::bind("127.0.0.1:0").await.expect("绑定失败");
+    let addr = listener.local_addr().expect("地址失败");
+    let hits = Arc::new(AtomicUsize::new(0));
+    let hits_srv = Arc::clone(&hits);
+
+    let server = tokio::spawn(async move {
+        for attempt in 0..3 {
+            let (mut socket, _) = listener.accept().await.expect("accept 失败");
+            let _ = read_http_request(&mut socket).await;
+            hits_srv.fetch_add(1, Ordering::SeqCst);
+            if attempt < 2 {
+                // 故意不返回 Retry-After 头，迫使客户端走 backoff_delay 指数退避路径。
+                let body =
+                    r#"{"error":{"message":"temporarily unavailable","type":"server_error"}}"#;
+                let resp = format!(
+                    "HTTP/1.1 503 Service Unavailable\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}",
+                    body.len(),
+                    body
+                );
+                socket
+                    .write_all(resp.as_bytes())
+                    .await
+                    .expect("写 503 失败");
+            } else {
+                let sse = minimal_ok_sse();
+                let resp = format!(
+                    "HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}",
+                    sse.len(),
+                    sse
+                );
+                socket
+                    .write_all(resp.as_bytes())
+                    .await
+                    .expect("写 200 失败");
+            }
+        }
+    });
+
+    let provider = OpenAiChatProvider::with_client(
+        OpenAiChatConfig {
+            base_url: format!("http://{addr}"),
+            max_retries: 2,
+            initial_backoff: Duration::from_millis(25),
+            max_backoff: Duration::from_millis(60),
+            ..OpenAiChatConfig::default()
+        },
+        MemoryCredentials::with_key("openai", "sk-proj-backoff-503"),
+        no_proxy_client(),
+    );
+
+    let started = Instant::now();
+    let mut stream = provider
+        .stream(sample_request(), CancelSource::new().token())
+        .await
+        .expect("无 Retry-After 的 503 退避后应成功");
+    let elapsed = started.elapsed();
+
+    let mut acc = ResponseAccumulator::new();
+    while let Some(item) = next_event(&mut stream).await {
+        acc.push(&item.expect("事件不应失败")).expect("推入失败");
+    }
+    let resp = acc.finish().expect("收敛失败");
+    assert_eq!(resp.stop_reason, StopReason::EndTurn);
+    assert_eq!(hits.load(Ordering::SeqCst), 3);
+    // 两次指数退避理论耗时 25ms + 50ms = 75ms，断言 >= 50ms 证明未短路为 0。
+    assert!(
+        elapsed >= Duration::from_millis(50),
+        "预期经过指数退避（>= 50ms），实际耗时：{elapsed:?}"
+    );
+    server.await.expect("mock server 失败");
+}
+
+#[tokio::test]
+async fn cancel_while_waiting_for_response_headers_aborts_within_200ms() {
+    let listener = TcpListener::bind("127.0.0.1:0").await.expect("绑定失败");
+    let addr = listener.local_addr().expect("地址失败");
+    let received_req = Arc::new(Notify::new());
+    let received_req_srv = Arc::clone(&received_req);
+    let disconnected = Arc::new(Notify::new());
+    let disconnected_srv = Arc::clone(&disconnected);
+
+    let server = tokio::spawn(async move {
+        let (mut socket, _) = listener.accept().await.expect("accept 失败");
+        let _ = read_http_request(&mut socket).await;
+        received_req_srv.notify_one();
+        // 挂起不回发任何响应头，等待客户端取消并断开连接。
+        let mut sink = [0u8; 16];
+        let _ = socket.read(&mut sink).await;
+        disconnected_srv.notify_one();
+    });
+
+    let provider = Arc::new(OpenAiChatProvider::with_client(
+        OpenAiChatConfig {
+            base_url: format!("http://{addr}"),
+            ..OpenAiChatConfig::default()
+        },
+        MemoryCredentials::with_key("openai", "sk-proj-wait-headers-cancel"),
+        no_proxy_client(),
+    ));
+
+    let source = CancelSource::new();
+    let token = source.token();
+    let handle = tokio::spawn(async move { provider.stream(sample_request(), token).await });
+
+    tokio::time::timeout(Duration::from_secs(2), received_req.notified())
+        .await
+        .expect("等待 mock server 收到请求超时");
+    let cancelled_at = Instant::now();
+    source.cancel();
+
+    let res = handle.await.expect("客户端任务 panic");
+    let elapsed = cancelled_at.elapsed();
+    assert_eq!(
+        expect_stream_err(res, "等待响应头期取消必须返回错误"),
+        CoreError::Cancelled
+    );
+    assert!(
+        elapsed < Duration::from_millis(200),
+        "等待响应头期取消耗时过长：{elapsed:?}"
+    );
+    tokio::time::timeout(Duration::from_millis(300), disconnected.notified())
+        .await
+        .expect("取消后服务端未在 300ms 内观测到连接释放");
+    server.await.expect("mock server 失败");
+}
+
+#[tokio::test]
+async fn blank_base_url_fails_fast_without_reading_credentials() {
+    let creds = MemoryCredentials::with_key("openai", "sk-proj-unused");
+    let provider = OpenAiChatProvider::with_client(
+        OpenAiChatConfig {
+            base_url: "   ".into(),
+            ..OpenAiChatConfig::default()
+        },
+        Arc::clone(&creds) as Arc<dyn CredentialStore>,
+        no_proxy_client(),
+    );
+
+    let err = expect_stream_err(
+        provider
+            .stream(sample_request(), CancelSource::new().token())
+            .await,
+        "空白 base_url 必须快速返回 InvalidInput",
+    );
+    assert!(matches!(err, CoreError::InvalidInput { .. }));
+    assert_eq!(creds.read_count(), 0, "空白 base_url 不得触发凭据读取");
 }

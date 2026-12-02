@@ -704,6 +704,20 @@ mod tests {
             body["messages"][3],
             json!({ "role": "tool", "tool_call_id": "call_only", "content": "" })
         );
+
+        // system: Some("") 不得生成空 developer/system 消息
+        let mut empty_sys_req = req;
+        empty_sys_req.system = Some(String::new());
+        let empty_sys_body =
+            encode_request(&empty_sys_req, &compat_cfg).expect("空 system 应正常编码");
+        assert_eq!(empty_sys_body["messages"][0]["role"], "user");
+        assert_eq!(
+            empty_sys_body["messages"]
+                .as_array()
+                .expect("messages 必须为数组")
+                .len(),
+            3
+        );
     }
 
     #[test]

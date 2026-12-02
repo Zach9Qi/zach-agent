@@ -5,10 +5,18 @@ use std::collections::{BTreeMap, VecDeque};
 use agent_core::{
     CoreError, ModelStreamEvent, PartialUsage, StopReason, StreamBlockDelta, StreamBlockKind,
 };
-use serde::Deserialize;
+use serde::{Deserialize, Deserializer};
 use serde_json::Value;
 
 use crate::{is_retryable_status, redact_tokens};
+
+fn deserialize_null_default<'de, D, T>(deserializer: D) -> Result<T, D::Error>
+where
+    T: Default + Deserialize<'de>,
+    D: Deserializer<'de>,
+{
+    Ok(Option::<T>::deserialize(deserializer)?.unwrap_or_default())
+}
 
 #[derive(Debug, Default)]
 struct ToolBlockState {
@@ -41,7 +49,7 @@ struct ChunkPayload {
     id: Option<String>,
     #[serde(default)]
     model: Option<String>,
-    #[serde(default)]
+    #[serde(default, deserialize_with = "deserialize_null_default")]
     choices: Vec<WireChoice>,
     #[serde(default)]
     usage: Option<WireUsage>,
@@ -49,7 +57,7 @@ struct ChunkPayload {
 
 #[derive(Debug, Deserialize)]
 struct WireChoice {
-    #[serde(default)]
+    #[serde(default, deserialize_with = "deserialize_null_default")]
     index: u32,
     #[serde(default)]
     delta: Option<WireDelta>,
@@ -69,7 +77,7 @@ struct WireDelta {
 
 #[derive(Debug, Deserialize)]
 struct WireToolCallDelta {
-    #[serde(default)]
+    #[serde(default, deserialize_with = "deserialize_null_default")]
     index: u32,
     #[serde(default)]
     id: Option<String>,
@@ -152,6 +160,9 @@ impl SseDecoder {
     }
 
     /// 底层字节流到达 EOF 时冲洗尾部缓冲并校验是否完整收到 `data: [DONE]`。
+    ///
+    /// 若 `Connection: close` 响应在半个多字节 UTF-8 字符或半截 JSON 行处被切断，
+    /// 在尚未收到 `[DONE]` 时统一归类为可重试断流（`stream_disconnected`），而非协议畸形。
     pub(crate) fn finish_eof(&mut self, out: &mut VecDeque<Result<ModelStreamEvent, CoreError>>) {
         if self.errored || self.seen_done {
             return;
@@ -164,10 +175,25 @@ impl SseDecoder {
             let line_bytes = tail.to_vec();
             self.raw_buf.clear();
             self.read_pos = 0;
-            self.process_line_bytes(&line_bytes, out);
+            // 无换行尾部若含半截多字节 UTF-8 字节，说明连接在行中被切断，落入下方断流报错。
+            if std::str::from_utf8(&line_bytes).is_ok() {
+                self.process_line_bytes(&line_bytes, out);
+            }
         }
         if !self.errored && !self.seen_done && self.has_data {
-            self.dispatch_frame(out);
+            let event_name = self.event_type.take();
+            let data = std::mem::take(&mut self.data_buf);
+            self.has_data = false;
+            let trimmed = data.trim();
+            if trimmed == "[DONE]" {
+                self.finish_done(out);
+            } else if let Ok(value) = serde_json::from_str::<Value>(trimmed) {
+                if let Some(err_val) = value.get("error").filter(|v| !v.is_null()) {
+                    self.push_embedded_error(err_val, out);
+                } else if event_name.as_deref() == Some("error") {
+                    self.push_embedded_error(&value, out);
+                }
+            }
         }
         if !self.errored && !self.seen_done {
             self.errored = true;
@@ -1028,5 +1054,75 @@ mod tests {
                 },
             ]
         );
+    }
+
+    #[test]
+    fn tolerates_null_choices_and_indices_and_classifies_mid_line_eof_as_disconnected() {
+        // 1. 兼容网关发出 `"choices": null` 带 usage，以及 choice/tool_call `index: null`
+        let null_fields_sse = concat!(
+            "data: {\"id\":\"chatcmpl-null\",\"model\":\"gpt-4o\",\"choices\":[{\"index\":null,\"delta\":{\"content\":\"正常文本\",\"tool_calls\":[{\"index\":null,\"id\":\"call_null\",\"type\":\"function\",\"function\":{\"name\":\"ping\",\"arguments\":\"{}\"}}]},\"finish_reason\":\"tool_calls\"}]}\n\n",
+            "data: {\"id\":\"chatcmpl-null\",\"model\":\"gpt-4o\",\"choices\":null,\"usage\":{\"prompt_tokens\":100,\"completion_tokens\":20,\"total_tokens\":120}}\n\n",
+            "data: [DONE]\n\n",
+        );
+        let events: Vec<ModelStreamEvent> = decode_in_chunks(null_fields_sse.as_bytes(), 13)
+            .into_iter()
+            .collect::<Result<Vec<_>, _>>()
+            .expect("choices: null 与 index: null 不应导致解码失败");
+        let mut acc = ResponseAccumulator::new();
+        for ev in &events {
+            acc.push(ev).expect("推入事件失败");
+        }
+        let resp = acc.finish().expect("收敛失败");
+        assert_eq!(resp.stop_reason, StopReason::ToolUse);
+        assert_eq!(resp.usage.input_tokens, 100);
+        assert_eq!(resp.usage.output_tokens, 20);
+        assert_eq!(resp.usage.total_tokens, Some(120));
+        assert_eq!(
+            resp.content,
+            vec![
+                ContentBlock::Text {
+                    text: "正常文本".into(),
+                },
+                ContentBlock::ToolUse {
+                    id: "call_null".into(),
+                    name: "ping".into(),
+                    input: json!({}),
+                },
+            ]
+        );
+
+        // 2. 半截 JSON 无换行处断流（EOF）必须归类为可重试 stream_disconnected
+        let cut_mid_json = b"data: {\"id\":\"chatcmpl-cut\",\"choices\":[{\"index\":0,\"delta\":{\"content\":\"hello";
+        let cut_json_err = decode_in_chunks(cut_mid_json, 19)
+            .into_iter()
+            .find_map(Result::err)
+            .expect("半截 JSON EOF 必须报错");
+        assert!(matches!(
+            cut_json_err,
+            CoreError::Provider {
+                code: Some(ref c),
+                retryable: true,
+                ..
+            } if c == "stream_disconnected"
+        ));
+
+        // 3. 半个多字节 UTF-8 中文字符处断流（EOF）必须归类为可重试 stream_disconnected
+        let mut cut_mid_utf8 =
+            b"data: {\"id\":\"chatcmpl-utf8\",\"choices\":[{\"index\":0,\"delta\":{\"content\":\""
+                .to_vec();
+        // '中' 的 UTF-8 为 [0xE4, 0xB8, 0xAD]，仅写入前 2 字节模拟 TCP 行中切断
+        cut_mid_utf8.extend_from_slice(&[0xE4, 0xB8]);
+        let cut_utf8_err = decode_in_chunks(&cut_mid_utf8, 11)
+            .into_iter()
+            .find_map(Result::err)
+            .expect("半个 UTF-8 字符 EOF 必须报错");
+        assert!(matches!(
+            cut_utf8_err,
+            CoreError::Provider {
+                code: Some(ref c),
+                retryable: true,
+                ..
+            } if c == "stream_disconnected"
+        ));
     }
 }
