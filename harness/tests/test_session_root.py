@@ -33,7 +33,14 @@ def _backdated_repo(tmp: str, age: float = 3600) -> Path:
     stamp = f"@{int(time.time() - age)} +0000"
     git_run(repo, "commit", "--amend", "--no-edit", "-q",
             env={"GIT_COMMITTER_DATE": stamp, "GIT_AUTHOR_DATE": stamp})
+    _age_reflog(repo, age)
     return repo
+
+
+def _age_reflog(repo: Path, age: float = 3600) -> None:
+    """夹具搭建（建仓、切分支）也会写 HEAD reflog，回拨其 mtime，避免被当成本轮的 HEAD 移动。"""
+    old = time.time() - age
+    os.utime(repo / ".git" / "logs" / "HEAD", (old, old))
 
 
 def _write_transcript(path: Path, turn_ts: float, tool: dict | None = None) -> Path:
@@ -142,6 +149,7 @@ class TurnScopedStopTest(IsolatedGitTestCase):
         with tempfile.TemporaryDirectory() as tmp:
             repo = _backdated_repo(tmp)
             git_run(repo, "checkout", "-b", "task/T-004")
+            _age_reflog(repo)
             src = repo / "README.md"
             src.write_text("其他会话留下的旧改动\n", encoding="utf-8")
             old = time.time() - 300
@@ -161,6 +169,7 @@ class TurnScopedStopTest(IsolatedGitTestCase):
         with tempfile.TemporaryDirectory() as tmp:
             repo = _backdated_repo(tmp)
             git_run(repo, "checkout", "-b", "task/T-004")
+            _age_reflog(repo)
             hf = repo / ".handoffs" / "task__T-004.md"
             hf.parent.mkdir()
             turn_start = time.time() - 30
@@ -206,6 +215,7 @@ class TurnScopedStopTest(IsolatedGitTestCase):
             (base / "repo").mkdir()
             repo = _backdated_repo(str(base / "repo"))
             git_run(repo, "checkout", "-b", "task/T-004")
+            _age_reflog(repo)
             src = repo / "README.md"
             src.write_text("旧改动\n", encoding="utf-8")
             old = time.time() - 300
@@ -244,3 +254,209 @@ class TurnScopedStopTest(IsolatedGitTestCase):
                 out = hook.on_stop("claude", {"transcript_path": str(bad)}, POLICY)
                 self.assertEqual(out, {"decision": "block", "reason": "请更新交接"})
                 self.assertIsNone(spy.call_args.kwargs.get("since"))
+
+
+def _entry(kind: str, ts: float, content, **extra) -> dict:
+    return {"type": kind, "timestamp": _iso(ts), "message": {"role": kind, "content": content}, **extra}
+
+
+def _lines(path: Path, entries: list[dict]) -> Path:
+    path.write_text("\n".join(json.dumps(x, ensure_ascii=False) for x in entries) + "\n", encoding="utf-8")
+    return path
+
+
+def _tool_result(tool_id: str, ts: float) -> dict:
+    return _entry("user", ts, [{"type": "tool_result", "tool_use_id": tool_id, "content": "ok"}])
+
+
+class TurnBoundaryReviewFixTest(IsolatedGitTestCase):
+    """回合起点只认真人消息：压缩摘要、isMeta、后台通知、中断标记等自动记录不得把起点后移。"""
+
+    def _dirty_repo(self, base: Path, edit_ts: float) -> Path:
+        (base / "repo").mkdir()
+        repo = _backdated_repo(str(base / "repo"))
+        git_run(repo, "checkout", "-b", "task/T-004")
+        _age_reflog(repo)
+        src = repo / "README.md"
+        src.write_text("本轮前半段的改动\n", encoding="utf-8")
+        os.utime(src, (edit_ts, edit_ts))
+        return repo
+
+    def test_automated_user_records_do_not_move_turn_start(self):
+        t0 = time.time() - 3600
+        edit = [{"type": "tool_use", "id": "e1", "name": "Edit", "input": {"file_path": "README.md"}}]
+        tail = [{"type": "tool_use", "id": "b1", "name": "Bash", "input": {"command": "cargo test"}},
+                {"type": "text", "text": "完成"}]
+        automated = {
+            "compact": _entry("user", t0 + 2400, "压缩摘要", isCompactSummary=True),
+            "meta": _entry("user", t0 + 2400, "<local-command-caveat>x</local-command-caveat>", isMeta=True),
+            "notify": _entry("user", t0 + 2400, "<task-notification>\n<status>completed</status>\n</task-notification>"),
+            "reminder_only": _entry("user", t0 + 2400,
+                                    [{"type": "text", "text": "<system-reminder>\n状态\n</system-reminder>"}]),
+            "ci": _entry("user", t0 + 2400, "<ci-monitor-event>CI 失败</ci-monitor-event>"),
+            "interrupt": _entry("user", t0 + 2400, [{"type": "text", "text": "[Request interrupted by user]"}]),
+        }
+        for name, record in automated.items():
+            with self.subTest(name=name), tempfile.TemporaryDirectory() as tmp:
+                base = Path(tmp)
+                repo = self._dirty_repo(base, t0 + 300)
+                t = _lines(base / "t.jsonl", [
+                    _entry("user", t0, "真人请求"),
+                    _entry("assistant", t0 + 5, edit),
+                    _tool_result("e1", t0 + 6),
+                    record,
+                    _entry("assistant", t0 + 2401, tail),
+                ])
+                started = hook.claude_turn_started_at(str(t))
+                if name == "compact":
+                    # 本轮内发生压缩：不信任时间边界，回退严格判定
+                    self.assertIsNone(started)
+                else:
+                    self.assertAlmostEqual(started, t0, delta=1)
+                with mock.patch.object(core, "ROOT", repo):
+                    out = hook.on_stop("claude", {"transcript_path": str(t)}, POLICY)
+                self.assertEqual((out or {}).get("decision"), "block", name)
+
+    def test_readonly_tail_after_automated_record_still_checks_whole_turn(self):
+        t0 = time.time() - 3600
+        with tempfile.TemporaryDirectory() as tmp:
+            base = Path(tmp)
+            repo = self._dirty_repo(base, t0 + 300)
+            t = _lines(base / "t.jsonl", [
+                _entry("user", t0, "真人请求"),
+                _entry("assistant", t0 + 5, [{"type": "tool_use", "id": "e1", "name": "Edit", "input": {}}]),
+                _tool_result("e1", t0 + 6),
+                _entry("user", t0 + 2400, "<task-notification>\n</task-notification>"),
+                _entry("assistant", t0 + 2401, [{"type": "tool_use", "id": "r1", "name": "Read", "input": {}},
+                                                {"type": "text", "text": "看完了"}]),
+            ])
+            with mock.patch.object(core, "ROOT", repo):
+                out = hook.on_stop("claude", {"transcript_path": str(t)}, POLICY)
+            self.assertEqual((out or {}).get("decision"), "block")
+
+    def test_new_human_prompt_still_resets_turn_start(self):
+        t0 = time.time() - 3600
+        with tempfile.TemporaryDirectory() as tmp:
+            base = Path(tmp)
+            repo = self._dirty_repo(base, t0 + 300)
+            t = _lines(base / "t.jsonl", [
+                _entry("user", t0, "上一轮真人请求"),
+                _entry("assistant", t0 + 5, [{"type": "tool_use", "id": "e1", "name": "Edit", "input": {}}]),
+                _tool_result("e1", t0 + 6),
+                _entry("assistant", t0 + 7, [{"type": "text", "text": "改完了"}]),
+                _entry("user", t0 + 2400, [{"type": "text", "text": "<system-reminder>\n状态\n</system-reminder>"},
+                                           {"type": "text", "text": "这一轮只是问个问题"}]),
+                _entry("assistant", t0 + 2401, [{"type": "tool_use", "id": "b1", "name": "Bash",
+                                                 "input": {"command": "cargo test"}},
+                                                {"type": "text", "text": "答复"}]),
+            ])
+            self.assertAlmostEqual(hook.claude_turn_started_at(str(t)), t0 + 2400, delta=1)
+            with mock.patch.object(core, "ROOT", repo):
+                self.assertIsNone(hook.on_stop("claude", {"transcript_path": str(t)}, POLICY))
+
+    def test_compact_boundary_after_turn_start_falls_back_to_strict(self):
+        t0 = time.time() - 3600
+        with tempfile.TemporaryDirectory() as tmp:
+            t = _lines(Path(tmp) / "t.jsonl", [
+                _entry("user", t0, "真人请求"),
+                {"type": "system", "subtype": "compact_boundary", "timestamp": _iso(t0 + 2000)},
+                _entry("user", t0 + 2001, "摘要", isCompactSummary=True),
+            ])
+            self.assertIsNone(hook.claude_turn_started_at(str(t)))
+
+
+class ChangeSignalReviewFixTest(IsolatedGitTestCase):
+    def test_commit_only_in_this_turn_requires_handoff_refresh(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            repo = _backdated_repo(tmp)
+            git_run(repo, "checkout", "-b", "task/T-004")
+            _age_reflog(repo)
+            since = time.time() - 30
+            hf = repo / ".handoffs" / "task__T-004.md"
+            hf.parent.mkdir()
+            hf.write_text("# 交接：T-004\n\n- 状态：进行中\n", encoding="utf-8")
+            os.utime(hf, (since - 600, since - 600))
+            (repo / "README.md").write_text("v2\n", encoding="utf-8")
+            git_run(repo, "add", "README.md")
+            git_run(repo, "commit", "-m", "feat: 本轮提交")
+            # 屏蔽 reflog 信号，单独约束“HEAD 提交时间”这一路
+            with mock.patch.object(core, "ROOT", repo), \
+                    mock.patch.object(handoff, "_head_reflog_mtime", return_value=None):
+                ok, reason = handoff.stop_check(POLICY, since=since)
+                self.assertFalse(ok)
+                self.assertIn("最新提交晚于", reason)
+                after = time.time() + 2
+                os.utime(hf, (after, after))
+                self.assertTrue(handoff.stop_check(POLICY, since=since)[0])
+
+    def test_git_mv_in_this_turn_is_detected(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            repo = _backdated_repo(tmp)
+            git_run(repo, "checkout", "-b", "task/T-004")
+            _age_reflog(repo)
+            old = time.time() - 600
+            for p in (repo / "README.md", repo / "docs", repo):
+                os.utime(p, (old, old))
+            since = time.time() - 5
+            git_run(repo, "mv", "README.md", "docs/README-moved.md")
+            os.utime(repo / "docs" / "README-moved.md", (old, old))
+            with mock.patch.object(core, "ROOT", repo), \
+                    mock.patch.object(handoff, "_head_reflog_mtime", return_value=None):
+                ok, reason = handoff.stop_check(POLICY, since=since)
+            self.assertFalse(ok)
+            self.assertIn(".handoffs/task__T-004.md", reason)
+
+    def test_head_move_in_this_turn_is_detected_via_reflog(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            repo = _backdated_repo(tmp)
+            git_run(repo, "checkout", "-b", "task/T-005")
+            stamp = f"@{int(time.time() - 3000)} +0000"
+            (repo / "README.md").write_text("T-005 旧提交\n", encoding="utf-8")
+            git_run(repo, "commit", "-am", "feat: 旧提交",
+                    env={"GIT_COMMITTER_DATE": stamp, "GIT_AUTHOR_DATE": stamp})
+            git_run(repo, "checkout", "main")
+            since = time.time() - 5
+            git_run(repo, "switch", "task/T-005")
+            old = time.time() - 600
+            for p in (repo / "README.md", repo):
+                os.utime(p, (old, old))
+            with mock.patch.object(core, "ROOT", repo):
+                ok, reason = handoff.stop_check(POLICY, since=since)
+                self.assertFalse(ok)
+                self.assertIn("task__T-005.md", reason)
+                # 本轮起点在切换之后（只读查询不写 reflog）则放行
+                self.assertTrue(handoff.stop_check(POLICY, since=time.time() + 5)[0])
+
+
+class SessionAnchorReviewFixTest(IsolatedGitTestCase):
+    def test_cd_into_worktree_does_not_move_session_root(self):
+        """会话从主检出启动、中途 cd 进 worktree，Stop 仍按会话起始工作区判定。"""
+        with tempfile.TemporaryDirectory() as tmp:
+            base = Path(tmp)
+            (base / "main").mkdir()
+            repo = init_temp_repo(str(base / "main"))
+            wt = base / "wt-t016"
+            git_run(repo, "worktree", "add", "-b", "task/T-016", str(wt), "main")
+            try:
+                t0 = time.time() - 60
+                t = _lines(base / "t.jsonl", [
+                    {**_entry("user", t0, "真人请求"), "cwd": str(repo)},
+                    {**_entry("assistant", t0 + 1, [{"type": "tool_use", "id": "e1", "name": "Edit", "input": {}}]),
+                     "cwd": str(repo)},
+                    {**_tool_result("e1", t0 + 2), "cwd": str(wt)},
+                ])
+                (repo / "README.md").write_text("主检出本轮改动\n", encoding="utf-8")
+                payload = {"cwd": str(wt), "transcript_path": str(t)}
+                with mock.patch.object(core, "ROOT", repo):
+                    hook.bind_session_root("claude", payload)
+                    self.assertEqual(Path(core.ROOT).resolve(), repo.resolve())
+                    out = hook.on_stop("claude", payload, POLICY)
+                self.assertEqual((out or {}).get("decision"), "block")
+                self.assertIn(".handoffs/main.md", out["reason"])
+                # 日志读不到 cwd 时退回载荷 cwd
+                empty = _lines(base / "empty.jsonl", [_entry("user", t0, "x")])
+                with mock.patch.object(core, "ROOT", repo):
+                    hook.bind_session_root("claude", {"cwd": str(wt), "transcript_path": str(empty)})
+                    self.assertEqual(Path(core.ROOT).resolve(), wt.resolve())
+            finally:
+                git_run(repo, "worktree", "remove", "--force", str(wt))

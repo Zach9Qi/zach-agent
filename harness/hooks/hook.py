@@ -48,21 +48,44 @@ def bind_session_root(cli: str, p: dict) -> None:
     """
     if cli != "claude":
         return
-    root = core.session_root(p.get("cwd"))
-    if root is not None:
-        core.ROOT = root
+    # 优先取会话日志首条记录的 cwd（会话起始工作区）：Bash 的 cd 会让载荷 cwd 漂移到别的 worktree
+    for cand in (_transcript_session_cwd(p.get("transcript_path")), p.get("cwd")):
+        root = core.session_root(cand)
+        if root is not None:
+            core.ROOT = root
+            return
+
+
+def _transcript_session_cwd(transcript_path: str | None) -> str | None:
+    """读取 Claude 会话日志中第一条带 cwd 字段的记录（逐行读取，命中即停）。"""
+    if not transcript_path:
+        return None
+    try:
+        with open(transcript_path, encoding="utf-8", errors="replace") as fh:
+            for line in fh:
+                try:
+                    obj = json.loads(line)
+                except ValueError:
+                    continue
+                cwd = obj.get("cwd") if isinstance(obj, dict) else None
+                if isinstance(cwd, str) and cwd.strip():
+                    return cwd
+    except OSError:
+        return None
+    return None
 
 
 def claude_turn_started_at(transcript_path: str | None) -> float | None:
     """返回 Claude 会话日志中本轮用户消息的时间戳（epoch 秒）；日志缺失或时间无法解析时返回 None。"""
     entries, _ = _read_jsonl(transcript_path)
-    last = None
-    for entry in entries:
-        if _is_claude_user_turn(entry):
-            last = entry
-    if last is None:
+    start = _claude_turn_start_index(entries)
+    if start == -1:
         return None
-    raw = last.get("timestamp")
+    # 本轮内发生过上下文压缩时不信任时间边界，回退严格判定
+    for entry in entries[start + 1:]:
+        if entry.get("isCompactSummary") or (entry.get("type") == "system" and entry.get("subtype") == "compact_boundary"):
+            return None
+    raw = entries[start].get("timestamp")
     if not isinstance(raw, str) or not raw.strip():
         return None
     try:
@@ -365,15 +388,52 @@ def _is_claude_user_turn(entry: dict) -> bool:
     return False
 
 
+# 以这些前缀开头的 user 记录由 CLI 或桌面端自动注入（后台任务通知、CI 事件、本地命令、中断标记、Stop 反馈），不是真人新消息
+_AUTOMATED_PREFIXES = (
+    "<task-notification>", "<ci-monitor-event>", "<side-sessions-event>", "<local-command-",
+    "<command-name>", "<command-message>", "<command-args>", "[Request interrupted",
+    "Stop hook feedback:", "Another Claude session sent a message",
+)
+_SYSTEM_REMINDER = re.compile(r"<system-reminder>.*?</system-reminder>", re.DOTALL)
+
+
+def _is_human_text(text: str) -> bool:
+    body = _SYSTEM_REMINDER.sub("", text).strip()
+    return bool(body) and not body.startswith(_AUTOMATED_PREFIXES)
+
+
+def _is_claude_human_turn(entry: dict) -> bool:
+    """真人发起的新回合：排除 tool_result、isMeta、压缩摘要与自动注入的通知类记录。"""
+    if not _is_claude_user_turn(entry) or entry.get("isMeta") or entry.get("isCompactSummary"):
+        return False
+    content = entry["message"]["content"]
+    if isinstance(content, str):
+        return _is_human_text(content)
+    for block in content:
+        if not isinstance(block, dict) or block.get("type") == "tool_result":
+            continue
+        if block.get("type") != "text":
+            return True  # 图片等非文本附件只会来自真人输入
+        if isinstance(block.get("text"), str) and _is_human_text(block["text"]):
+            return True
+    return False
+
+
+def _claude_turn_start_index(entries: list[dict]) -> int:
+    """本轮起点：最后一条真人消息的下标；找不到返回 -1。"""
+    start = -1
+    for i, entry in enumerate(entries):
+        if _is_claude_human_turn(entry):
+            start = i
+    return start
+
+
 def _claude_transcript_allows_stop(transcript_path: str | None) -> bool:
     """只读检查 Claude Code 会话日志：本轮日志完好、纯文字零工具回复或仅调只读工具/命令时放行。"""
     entries, had_corrupt = _read_jsonl(transcript_path)
     if not entries or had_corrupt:
         return False
-    last_user = -1
-    for i, entry in enumerate(entries):
-        if _is_claude_user_turn(entry):
-            last_user = i
+    last_user = _claude_turn_start_index(entries)
     if last_user == -1:
         return False
     turn_calls: list[dict] = []

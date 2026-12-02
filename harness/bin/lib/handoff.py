@@ -526,17 +526,35 @@ def _effective_mtime(fp: Path) -> float | None:
 _TURN_SLACK_SECONDS = 2.0
 
 
+def _head_reflog_mtime() -> float | None:
+    """当前工作区 HEAD reflog 的 mtime：commit/checkout/switch/reset/merge/rebase/pull 都会追加，只读查询不会。"""
+    r = core.git("rev-parse", "--git-path", "logs/HEAD")
+    if r.returncode != 0 or not r.stdout.strip():
+        return None
+    p = Path(r.stdout.strip())
+    if not p.is_absolute():
+        p = core.ROOT / p
+    try:
+        return p.stat().st_mtime
+    except OSError:
+        return None
+
+
 def _changed_since(since: float, hf: Path, policy: dict | None) -> bool:
-    """本轮开始（since）之后，工作区改动、HEAD 提交或当前分支交接是否有任何变化。"""
+    """本轮开始（since）之后，工作区改动、HEAD 移动/提交或当前分支交接是否有任何变化。"""
     threshold = since - _TURN_SLACK_SECONDS
     if hf.is_file() and hf.stat().st_mtime >= threshold:
         return True
-    head_ts = _head_commit_ts()
-    if head_ts is not None and head_ts >= threshold:
-        return True
-    for _, rel_p in dirty_files(policy):
-        mt = _effective_mtime(core.ROOT / rel_p)
-        if mt is not None and mt >= threshold:
+    for ts in (_head_commit_ts(), _head_reflog_mtime()):
+        if ts is not None and ts >= threshold:
+            return True
+    for code, rel_p in dirty_files(policy):
+        target = core.ROOT / rel_p
+        stamps = [_effective_mtime(target)]
+        if "R" in code or "C" in code:
+            # 重命名不改文件 mtime，只更新目标父目录的 mtime
+            stamps.append(_effective_mtime(target.parent))
+        if any(mt is not None and mt >= threshold for mt in stamps):
             return True
     return False
 
