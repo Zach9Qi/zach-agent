@@ -13,12 +13,38 @@ use std::sync::Arc;
 
 use agent_core::{
     BoxFuture, CoreError, Message, Role, SessionRecord, StopReason, Storage, StoredMessage,
-    TokenUsage, TraceEntry, TraceToolRecord,
+    TokenUsage, ToolOutput, TraceEntry, TraceStepStatus, TraceToolRecord,
 };
 use rusqlite::{Connection, OptionalExtension, TransactionBehavior, params};
+use serde_json::Value;
 use tokio::sync::Mutex;
 
 pub use crate::schema::CURRENT_SCHEMA_VERSION;
+
+/// 脱敏占位符；前端据此识别被清洗的凭据位置。
+pub const REDACTED_PLACEHOLDER: &str = redact::REDACTED;
+
+/// 对工具入参 JSON 深拷贝脱敏（敏感键整体替换、字符串值内联凭据清洗）。
+///
+/// 与 `append_traces` 落盘前使用同一规则，供 `src-tauri` 在流式推送与历史投影时复用。
+#[must_use]
+pub fn redact_tool_arguments(arguments: &Value) -> Value {
+    let mut redacted = arguments.clone();
+    redact::redact_json_value(&mut redacted, 0);
+    redacted
+}
+
+/// 对工具输出深拷贝脱敏：文本项清洗内联凭据，URL 图片清洗 userinfo 与敏感查询参数，Base64 原样保留。
+#[must_use]
+pub fn redact_tool_output(output: &ToolOutput) -> ToolOutput {
+    redact::redact_tool_output(output)
+}
+
+/// 对任意自由文本（推理摘要、错误信息等）执行与 Trace 落盘一致的凭据脱敏。
+#[must_use]
+pub fn redact_text(input: &str) -> String {
+    redact::redact_text(input, 0)
+}
 
 /// 基于单文件 SQLite 的 `agent_core::Storage` 实现。
 ///
@@ -354,8 +380,12 @@ impl Storage for SqliteStorage {
                             "INSERT INTO traces (
                                 id, session_id, step_index, model, duration_ms, stop_reason_json,
                                 input_tokens, output_tokens, cache_read_tokens, cache_creation_tokens,
-                                reasoning_tokens, total_tokens, tool_calls_json, created_at_ms
-                             ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14)",
+                                reasoning_tokens, total_tokens, tool_calls_json, created_at_ms,
+                                turn_seq, run_id, status, error
+                             ) VALUES (
+                                ?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14,
+                                ?15, ?16, ?17, ?18
+                             )",
                         )
                         .map_err(|err| CoreError::Storage {
                             message: format!("准备 Trace 插入语句失败: {err}"),
@@ -378,6 +408,10 @@ impl Storage for SqliteStorage {
                                 item.total_tokens,
                                 item.tool_calls_json,
                                 item.created_at_ms,
+                                item.turn_seq,
+                                item.run_id,
+                                item.status,
+                                item.error,
                             ])
                             .map_err(|err| CoreError::Storage {
                                 message: format!("写入 Trace `{}` 失败: {err}", item.id),
@@ -423,10 +457,11 @@ impl Storage for SqliteStorage {
                         "SELECT
                             id, session_id, step_index, model, duration_ms, stop_reason_json,
                             input_tokens, output_tokens, cache_read_tokens, cache_creation_tokens,
-                            reasoning_tokens, total_tokens, tool_calls_json, created_at_ms
+                            reasoning_tokens, total_tokens, tool_calls_json, created_at_ms,
+                            turn_seq, run_id, status, error
                          FROM traces
                          WHERE session_id = ?1
-                         ORDER BY step_index ASC, created_at_ms ASC, id ASC",
+                         ORDER BY turn_seq ASC, step_index ASC, created_at_ms ASC, id ASC",
                     )
                     .map_err(|err| CoreError::Storage {
                         message: format!("准备 Trace 查询失败: {err}"),
@@ -448,6 +483,10 @@ impl Storage for SqliteStorage {
                             total_tokens: row.get(11)?,
                             tool_calls_json: row.get(12)?,
                             created_at_ms: row.get(13)?,
+                            turn_seq: row.get(14)?,
+                            run_id: row.get(15)?,
+                            status: row.get(16)?,
+                            error: row.get(17)?,
                         })
                     })
                     .map_err(|err| CoreError::Storage {
@@ -567,6 +606,10 @@ struct PreparedTraceRow {
     total_tokens: Option<i64>,
     tool_calls_json: String,
     created_at_ms: i64,
+    turn_seq: i64,
+    run_id: String,
+    status: &'static str,
+    error: Option<String>,
 }
 
 struct RawTraceRow {
@@ -584,6 +627,10 @@ struct RawTraceRow {
     total_tokens: Option<i64>,
     tool_calls_json: String,
     created_at_ms: i64,
+    turn_seq: i64,
+    run_id: String,
+    status: String,
+    error: Option<String>,
 }
 
 fn map_session_row(row: &rusqlite::Row<'_>) -> rusqlite::Result<SessionRecord> {
@@ -640,6 +687,7 @@ fn validate_traces_batch(session_id: &str, entries: &[TraceEntry]) -> Result<(),
             });
         }
         let _ = u64_to_i64("trace.duration_ms", entry.duration_ms)?;
+        let _ = u64_to_i64("trace.turn_seq", entry.turn_seq)?;
         let _ = u64_to_i64("trace.usage.input_tokens", entry.usage.input_tokens)?;
         let _ = u64_to_i64("trace.usage.output_tokens", entry.usage.output_tokens)?;
         let _ = opt_u64_to_i64(
@@ -702,6 +750,14 @@ fn prepare_traces_batch(entries: &[TraceEntry]) -> Result<Vec<PreparedTraceRow>,
             total_tokens: opt_u64_to_i64("trace.usage.total_tokens", entry.usage.total_tokens)?,
             tool_calls_json,
             created_at_ms: entry.created_at_ms,
+            turn_seq: u64_to_i64("trace.turn_seq", entry.turn_seq)?,
+            run_id: entry.run_id.clone(),
+            status: entry.status.as_str(),
+            // 错误文本可能内联上游返回的凭据或带签名 URL，落盘前同规则脱敏。
+            error: entry
+                .error
+                .as_deref()
+                .map(|text| redact::redact_text(text, 0)),
         });
     }
     Ok(prepared)
@@ -742,10 +798,21 @@ fn decode_trace_row(raw: RawTraceRow) -> Result<TraceEntry, CoreError> {
             .map(|v| i64_to_u64("traces.total_tokens", v))
             .transpose()?,
     };
+    let status = TraceStepStatus::parse(&raw.status).ok_or_else(|| CoreError::Storage {
+        message: format!(
+            "Trace `{}` 的 status 取值 `{}` 无法识别",
+            raw.id, raw.status
+        ),
+    })?;
+    let turn_seq = i64_to_u64("traces.turn_seq", raw.turn_seq)?;
     Ok(TraceEntry {
         id: raw.id,
         session_id: raw.session_id,
+        run_id: raw.run_id,
+        turn_seq,
         step_index,
+        status,
+        error: raw.error,
         model: raw.model,
         duration_ms,
         stop_reason,
@@ -798,7 +865,7 @@ fn role_to_str(role: Role) -> &'static str {
 mod tests {
     use agent_core::{
         ContentBlock, CoreError, Message, Role, SessionRecord, Storage, StoredMessage, TokenUsage,
-        ToolOutput, ToolResultContent, TraceEntry, TraceToolRecord,
+        ToolOutput, ToolResultContent, TraceEntry, TraceStepStatus, TraceToolRecord,
     };
     use serde_json::json;
 
@@ -919,6 +986,10 @@ mod tests {
                 .append_traces(
                     "s-mem",
                     &[TraceEntry {
+                        run_id: String::new(),
+                        turn_seq: 0,
+                        status: TraceStepStatus::Completed,
+                        error: None,
                         id: "".into(),
                         session_id: "s-mem".into(),
                         step_index: 0,
@@ -939,6 +1010,10 @@ mod tests {
                 .append_traces(
                     "s-mem",
                     &[TraceEntry {
+                        run_id: String::new(),
+                        turn_seq: 0,
+                        status: TraceStepStatus::Completed,
+                        error: None,
                         id: "tr-bad-call-dur".into(),
                         session_id: "s-mem".into(),
                         step_index: 0,

@@ -7,8 +7,9 @@ use std::fmt;
 use std::future::Future;
 use std::pin::Pin;
 use std::sync::Arc;
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::task::{Context as TaskContext, Poll};
-use std::time::{SystemTime, UNIX_EPOCH};
+use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
@@ -18,9 +19,9 @@ use crate::cancel::{CancelFuture, CancelToken};
 use crate::error::CoreError;
 use crate::ir::{
     AgentEvent, ApprovalDecision, ApprovalRequest, ContentBlock, Message, ModelRequest,
-    ModelStreamEvent, ReasoningConfig, RiskLevel, Role, RunOutcome, RunResult, SessionRecord,
-    StopReason, StoredMessage, TokenUsage, ToolDefinition, ToolOutput, ToolResultContent,
-    TraceEntry,
+    ModelResponse, ModelStreamEvent, ReasoningConfig, RiskLevel, Role, RunOutcome, RunResult,
+    SessionRecord, StopReason, StoredMessage, TokenUsage, ToolDefinition, ToolOutput,
+    ToolResultContent, TraceEntry, TraceStepStatus, TraceToolRecord,
 };
 use crate::spi::{
     ApprovalHandler, BoxFuture, Context, ContextInput, Hook, ModelProvider, ModelStream,
@@ -49,6 +50,9 @@ pub struct TurnRequest {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub max_context_tokens: Option<u64>,
     pub max_steps: u32,
+    /// 宿主分配的运行 ID，用作 `TraceEntry.id` 前缀；缺省或空白时由运行时生成进程内唯一值。
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub run_id: Option<String>,
 }
 
 impl TurnRequest {
@@ -70,6 +74,7 @@ impl TurnRequest {
             reasoning: None,
             max_context_tokens: None,
             max_steps: DEFAULT_MAX_STEPS,
+            run_id: None,
         }
     }
 }
@@ -309,10 +314,14 @@ impl AgentRuntime {
         };
         loaded.sort_by_key(|m| m.seq);
         let mut next_seq = loaded.last().map_or(0, |m| m.seq.saturating_add(1));
+        let mut turn_seq = last_user_seq(&loaded).unwrap_or(0);
         let mut history: Vec<Message> = loaded.into_iter().map(|m| m.message).collect();
 
         if !request.messages.is_empty() {
             let initial_batch = make_stored_batch(&session_id, &mut next_seq, &request.messages);
+            if let Some(seq) = last_user_seq(&initial_batch) {
+                turn_seq = seq;
+            }
             match race_cancel(
                 &cancel,
                 self.storage.append_messages(&session_id, &initial_batch),
@@ -346,6 +355,11 @@ impl AgentRuntime {
 
         let tool_definitions: Vec<ToolDefinition> =
             self.tools.iter().map(|tool| tool.definition()).collect();
+        let scope = TraceScope {
+            run_id: resolve_run_id(request.run_id.as_deref(), &session_id, turn_seq),
+            session_id: session_id.clone(),
+            turn_seq,
+        };
 
         for step_index in 0..request.max_steps {
             if cancel.is_cancelled() {
@@ -369,6 +383,7 @@ impl AgentRuntime {
                 },
             )
             .await;
+            let mut step = StepTrace::new(step_index, request.model.clone());
 
             let prepared = match race_cancel(
                 &cancel,
@@ -384,6 +399,7 @@ impl AgentRuntime {
             {
                 Ok(prepared) => prepared,
                 Err(CoreError::Cancelled) => {
+                    self.record_aborted_step(&scope, &step, None).await;
                     return finish_cancelled(
                         &self.hooks,
                         &mut event_sink,
@@ -395,6 +411,7 @@ impl AgentRuntime {
                     .await;
                 }
                 Err(err) => {
+                    self.record_aborted_step(&scope, &step, Some(&err)).await;
                     return finish_failed(
                         &self.hooks,
                         &mut event_sink,
@@ -422,6 +439,7 @@ impl AgentRuntime {
                 {
                     Ok(()) => {}
                     Err(CoreError::Cancelled) => {
+                        self.record_aborted_step(&scope, &step, None).await;
                         return finish_cancelled(
                             &self.hooks,
                             &mut event_sink,
@@ -433,6 +451,7 @@ impl AgentRuntime {
                         .await;
                     }
                     Err(err) => {
+                        self.record_aborted_step(&scope, &step, Some(&err)).await;
                         return finish_failed(
                             &self.hooks,
                             &mut event_sink,
@@ -451,6 +470,7 @@ impl AgentRuntime {
                 {
                     Ok(stream) => stream,
                     Err(CoreError::Cancelled) => {
+                        self.record_aborted_step(&scope, &step, None).await;
                         return finish_cancelled(
                             &self.hooks,
                             &mut event_sink,
@@ -462,6 +482,7 @@ impl AgentRuntime {
                         .await;
                     }
                     Err(err) => {
+                        self.record_aborted_step(&scope, &step, Some(&err)).await;
                         return finish_failed(
                             &self.hooks,
                             &mut event_sink,
@@ -485,6 +506,7 @@ impl AgentRuntime {
                 {
                     Ok(Some(event)) => {
                         if let Err(err) = acc.push(&event) {
+                            self.record_aborted_step(&scope, &step, Some(&err)).await;
                             return finish_failed(
                                 &self.hooks,
                                 &mut event_sink,
@@ -507,6 +529,7 @@ impl AgentRuntime {
                     }
                     Ok(None) => break,
                     Err(CoreError::Cancelled) => {
+                        self.record_aborted_step(&scope, &step, None).await;
                         return finish_cancelled(
                             &self.hooks,
                             &mut event_sink,
@@ -518,6 +541,7 @@ impl AgentRuntime {
                         .await;
                     }
                     Err(err) => {
+                        self.record_aborted_step(&scope, &step, Some(&err)).await;
                         return finish_failed(
                             &self.hooks,
                             &mut event_sink,
@@ -533,6 +557,7 @@ impl AgentRuntime {
             let response = match acc.finish() {
                 Ok(response) => response,
                 Err(err) => {
+                    self.record_aborted_step(&scope, &step, Some(&err)).await;
                     return finish_failed(
                         &self.hooks,
                         &mut event_sink,
@@ -545,6 +570,7 @@ impl AgentRuntime {
             };
 
             total_usage = add_token_usage(total_usage, response.usage);
+            step.observe_response(&response);
             emit_event(
                 &self.hooks,
                 &mut event_sink,
@@ -614,15 +640,31 @@ impl AgentRuntime {
                 turn_messages.extend(step_messages);
                 steps_completed = steps_completed.saturating_add(1);
 
-                emit_event(
-                    &self.hooks,
-                    &mut event_sink,
-                    AgentEvent::StepFinished {
-                        session_id: session_id.clone(),
-                        step_index,
-                    },
-                )
-                .await;
+                let step_finished = match self.commit_step_trace(&scope, &step).await {
+                    Ok(event) => event,
+                    Err(CoreError::Cancelled) => {
+                        return finish_cancelled(
+                            &self.hooks,
+                            &mut event_sink,
+                            session_id,
+                            turn_messages,
+                            steps_completed,
+                            total_usage,
+                        )
+                        .await;
+                    }
+                    Err(err) => {
+                        return finish_failed(
+                            &self.hooks,
+                            &mut event_sink,
+                            &session_id,
+                            total_usage,
+                            err,
+                        )
+                        .await;
+                    }
+                };
+                emit_event(&self.hooks, &mut event_sink, step_finished).await;
                 emit_event(
                     &self.hooks,
                     &mut event_sink,
@@ -694,9 +736,11 @@ impl AgentRuntime {
                             tool_use_id: call.tool_use_id.clone(),
                             tool_name: call.tool_name.clone(),
                             output: output.clone(),
+                            duration_ms: 0,
                         },
                     )
                     .await;
+                    step.record_tool(&call, output.clone(), 0);
                     tool_result_blocks.push(tool_result_block(call.tool_use_id, output));
                     continue;
                 };
@@ -704,10 +748,12 @@ impl AgentRuntime {
                 let hook_decision = match evaluate_before_tool(&self.hooks, &call, &cancel).await {
                     Ok(decision) => decision,
                     Err(CoreError::Cancelled) => {
+                        step.record_tool(&call, cancelled_tool_output(), 0);
                         cancelled_in_tools = true;
                         break;
                     }
                     Err(err) => {
+                        step.record_tool(&call, error_tool_output(&err), 0);
                         self.persist_partial_on_error(
                             &session_id,
                             &mut next_seq,
@@ -717,6 +763,7 @@ impl AgentRuntime {
                             &err,
                         )
                         .await;
+                        self.record_aborted_step(&scope, &step, Some(&err)).await;
                         return finish_failed(
                             &self.hooks,
                             &mut event_sink,
@@ -744,9 +791,11 @@ impl AgentRuntime {
                                 tool_use_id: call.tool_use_id.clone(),
                                 tool_name: call.tool_name.clone(),
                                 output: output.clone(),
+                                duration_ms: 0,
                             },
                         )
                         .await;
+                        step.record_tool(&call, output.clone(), 0);
                         tool_result_blocks
                             .push(tool_result_block(call.tool_use_id.clone(), output));
                         false
@@ -775,7 +824,11 @@ impl AgentRuntime {
                             )
                             .await;
 
-                            match race_cancel(&cancel, approval_fut).await {
+                            // 人工审批挂起时间不计入步耗时（ADR-0011 第 1 节）。
+                            let wait_started = Instant::now();
+                            let decision = race_cancel(&cancel, approval_fut).await;
+                            step.exclude_wait(wait_started.elapsed());
+                            match decision {
                                 Ok(ApprovalDecision::Approve) => {
                                     emit_event(
                                         &self.hooks,
@@ -817,18 +870,22 @@ impl AgentRuntime {
                                             tool_use_id: call.tool_use_id.clone(),
                                             tool_name: call.tool_name.clone(),
                                             output: output.clone(),
+                                            duration_ms: 0,
                                         },
                                     )
                                     .await;
+                                    step.record_tool(&call, output.clone(), 0);
                                     tool_result_blocks
                                         .push(tool_result_block(call.tool_use_id.clone(), output));
                                     false
                                 }
                                 Err(CoreError::Cancelled) => {
+                                    step.record_tool(&call, cancelled_tool_output(), 0);
                                     cancelled_in_tools = true;
                                     break;
                                 }
                                 Err(err) => {
+                                    step.record_tool(&call, error_tool_output(&err), 0);
                                     self.persist_partial_on_error(
                                         &session_id,
                                         &mut next_seq,
@@ -838,6 +895,7 @@ impl AgentRuntime {
                                         &err,
                                     )
                                     .await;
+                                    self.record_aborted_step(&scope, &step, Some(&err)).await;
                                     return finish_failed(
                                         &self.hooks,
                                         &mut event_sink,
@@ -866,9 +924,11 @@ impl AgentRuntime {
                                     tool_use_id: call.tool_use_id.clone(),
                                     tool_name: call.tool_name.clone(),
                                     output: output.clone(),
+                                    duration_ms: 0,
                                 },
                             )
                             .await;
+                            step.record_tool(&call, output.clone(), 0);
                             tool_result_blocks
                                 .push(tool_result_block(call.tool_use_id.clone(), output));
                             false
@@ -880,33 +940,39 @@ impl AgentRuntime {
                     continue;
                 }
 
-                let mut output =
-                    match race_cancel(&cancel, tool.execute(call.clone(), cancel.clone())).await {
-                        Ok(output) => output,
-                        Err(CoreError::Cancelled) => {
-                            cancelled_in_tools = true;
-                            break;
-                        }
-                        Err(err) => {
-                            self.persist_partial_on_error(
-                                &session_id,
-                                &mut next_seq,
-                                &assistant_message,
-                                &tool_uses,
-                                &mut tool_result_blocks,
-                                &err,
-                            )
-                            .await;
-                            return finish_failed(
-                                &self.hooks,
-                                &mut event_sink,
-                                &session_id,
-                                total_usage,
-                                err,
-                            )
-                            .await;
-                        }
-                    };
+                let exec_started = Instant::now();
+                let executed =
+                    race_cancel(&cancel, tool.execute(call.clone(), cancel.clone())).await;
+                let exec_ms = duration_to_ms(exec_started.elapsed());
+                let mut output = match executed {
+                    Ok(output) => output,
+                    Err(CoreError::Cancelled) => {
+                        step.record_tool(&call, cancelled_tool_output(), exec_ms);
+                        cancelled_in_tools = true;
+                        break;
+                    }
+                    Err(err) => {
+                        step.record_tool(&call, error_tool_output(&err), exec_ms);
+                        self.persist_partial_on_error(
+                            &session_id,
+                            &mut next_seq,
+                            &assistant_message,
+                            &tool_uses,
+                            &mut tool_result_blocks,
+                            &err,
+                        )
+                        .await;
+                        self.record_aborted_step(&scope, &step, Some(&err)).await;
+                        return finish_failed(
+                            &self.hooks,
+                            &mut event_sink,
+                            &session_id,
+                            total_usage,
+                            err,
+                        )
+                        .await;
+                    }
+                };
 
                 let mut after_err: Option<CoreError> = None;
                 for hook in &self.hooks {
@@ -928,18 +994,22 @@ impl AgentRuntime {
                                 tool_use_id: call.tool_use_id.clone(),
                                 tool_name: call.tool_name.clone(),
                                 output: output.clone(),
+                                duration_ms: exec_ms,
                             },
                         )
                         .await;
+                        step.record_tool(&call, output.clone(), exec_ms);
                         tool_result_blocks.push(tool_result_block(call.tool_use_id, output));
                     }
                     Some(CoreError::Cancelled) => {
                         // 工具本身已执行完毕，保留其真实输出后再走取消收尾，绝不丢弃已产生的副作用记录。
+                        step.record_tool(&call, output.clone(), exec_ms);
                         tool_result_blocks.push(tool_result_block(call.tool_use_id, output));
                         cancelled_in_tools = true;
                         break;
                     }
                     Some(err) => {
+                        step.record_tool(&call, output.clone(), exec_ms);
                         tool_result_blocks.push(tool_result_block(call.tool_use_id, output));
                         self.persist_partial_on_error(
                             &session_id,
@@ -950,6 +1020,7 @@ impl AgentRuntime {
                             &err,
                         )
                         .await;
+                        self.record_aborted_step(&scope, &step, Some(&err)).await;
                         return finish_failed(
                             &self.hooks,
                             &mut event_sink,
@@ -966,7 +1037,7 @@ impl AgentRuntime {
                 for remaining in &tool_uses[tool_result_blocks.len()..] {
                     tool_result_blocks.push(ContentBlock::ToolResult {
                         tool_use_id: remaining.id.clone(),
-                        content: vec![ToolResultContent::Text("工具调用因取消而中止".into())],
+                        content: vec![ToolResultContent::Text(TOOL_CANCELLED_TEXT.into())],
                         is_error: true,
                     });
                 }
@@ -984,7 +1055,10 @@ impl AgentRuntime {
                         history.push(tool_message.clone());
                         turn_messages.push(assistant_message);
                         turn_messages.push(tool_message);
+                        // 配对消息已落盘才写 Cancelled Trace；尽力单次写入，不改变取消终态。
+                        self.record_aborted_step(&scope, &step, None).await;
                     }
+                    // 存储自身返回取消时消息未落盘，跳过 Trace 以免产生孤儿记录。
                     Err(CoreError::Cancelled) => {}
                     Err(err) => {
                         return finish_failed(
@@ -1044,15 +1118,31 @@ impl AgentRuntime {
             turn_messages.push(tool_message);
             steps_completed = steps_completed.saturating_add(1);
 
-            emit_event(
-                &self.hooks,
-                &mut event_sink,
-                AgentEvent::StepFinished {
-                    session_id: session_id.clone(),
-                    step_index,
-                },
-            )
-            .await;
+            let step_finished = match self.commit_step_trace(&scope, &step).await {
+                Ok(event) => event,
+                Err(CoreError::Cancelled) => {
+                    return finish_cancelled(
+                        &self.hooks,
+                        &mut event_sink,
+                        session_id,
+                        turn_messages,
+                        steps_completed,
+                        total_usage,
+                    )
+                    .await;
+                }
+                Err(err) => {
+                    return finish_failed(
+                        &self.hooks,
+                        &mut event_sink,
+                        &session_id,
+                        total_usage,
+                        err,
+                    )
+                    .await;
+                }
+            };
+            emit_event(&self.hooks, &mut event_sink, step_finished).await;
         }
 
         emit_event(
@@ -1072,6 +1162,46 @@ impl AgentRuntime {
             steps_completed,
             usage: total_usage,
         })
+    }
+
+    /// 正常步末：在配对消息落盘成功后写入 `Completed` Trace，并返回携带同一份
+    /// 耗时、用量与停止原因的 `StepFinished` 事件。Trace 写入失败直接上抛，禁止兜底重试。
+    async fn commit_step_trace(
+        &self,
+        scope: &TraceScope,
+        step: &StepTrace,
+    ) -> Result<AgentEvent, CoreError> {
+        let entry = step.to_entry(scope, TraceStepStatus::Completed, None);
+        self.storage
+            .append_traces(&scope.session_id, std::slice::from_ref(&entry))
+            .await?;
+        Ok(AgentEvent::StepFinished {
+            session_id: scope.session_id.clone(),
+            step_index: entry.step_index,
+            duration_ms: entry.duration_ms,
+            usage: entry.usage,
+            stop_reason: entry.stop_reason,
+            model: entry.model,
+        })
+    }
+
+    /// 已入步的取消（`error == None`）或报错路径：构造部分 Trace 并单次尽力写入。
+    /// 原始取消/错误优先，写入失败被忽略，绝不重入写入或覆盖原始 `CoreError`。
+    async fn record_aborted_step(
+        &self,
+        scope: &TraceScope,
+        step: &StepTrace,
+        error: Option<&CoreError>,
+    ) {
+        let (status, message) = match error {
+            Some(err) => (TraceStepStatus::Failed, Some(err.to_string())),
+            None => (TraceStepStatus::Cancelled, None),
+        };
+        let entry = step.to_entry(scope, status, message);
+        let _ = self
+            .storage
+            .append_traces(&scope.session_id, std::slice::from_ref(&entry))
+            .await;
     }
 
     /// 当某步前序工具已成功执行、但后续工具遇到非取消宿主错误时，尽力将配对完整的
@@ -1110,6 +1240,126 @@ struct ToolUseSpec {
     id: String,
     name: String,
     input: Value,
+}
+
+const TOOL_CANCELLED_TEXT: &str = "工具调用因取消而中止";
+
+/// 进程级单调计数，保证缺省 `run_id` 在空入参重试等场景下不发生 Trace 主键冲突。
+static RUN_ID_SEQ: AtomicU64 = AtomicU64::new(0);
+
+/// 同一轮内所有 Trace 共享的关联键。
+struct TraceScope {
+    session_id: String,
+    run_id: String,
+    turn_seq: u64,
+}
+
+/// 单步的计时与观测累积器；耗时扣除人工审批挂起时间。
+struct StepTrace {
+    step_index: u32,
+    started: Instant,
+    excluded_wait: Duration,
+    model: Option<String>,
+    stop_reason: Option<StopReason>,
+    usage: TokenUsage,
+    tool_calls: Vec<TraceToolRecord>,
+}
+
+impl StepTrace {
+    fn new(step_index: u32, model: String) -> Self {
+        Self {
+            step_index,
+            started: Instant::now(),
+            excluded_wait: Duration::ZERO,
+            model: Some(model),
+            stop_reason: None,
+            usage: TokenUsage::default(),
+            tool_calls: Vec::new(),
+        }
+    }
+
+    fn observe_response(&mut self, response: &ModelResponse) {
+        if let Some(model) = &response.model {
+            self.model = Some(model.clone());
+        }
+        self.stop_reason = Some(response.stop_reason.clone());
+        self.usage = response.usage;
+    }
+
+    fn exclude_wait(&mut self, wait: Duration) {
+        self.excluded_wait = self.excluded_wait.saturating_add(wait);
+    }
+
+    fn record_tool(&mut self, call: &ToolCallContext, output: ToolOutput, duration_ms: u64) {
+        self.tool_calls.push(TraceToolRecord {
+            tool_use_id: call.tool_use_id.clone(),
+            tool_name: call.tool_name.clone(),
+            arguments: call.arguments.clone(),
+            output,
+            duration_ms,
+        });
+    }
+
+    fn to_entry(
+        &self,
+        scope: &TraceScope,
+        status: TraceStepStatus,
+        error: Option<String>,
+    ) -> TraceEntry {
+        TraceEntry {
+            id: format!("{}:step:{}", scope.run_id, self.step_index),
+            session_id: scope.session_id.clone(),
+            run_id: scope.run_id.clone(),
+            turn_seq: scope.turn_seq,
+            step_index: self.step_index,
+            status,
+            error,
+            model: self.model.clone(),
+            duration_ms: duration_to_ms(self.started.elapsed().saturating_sub(self.excluded_wait)),
+            stop_reason: self.stop_reason.clone(),
+            usage: self.usage,
+            tool_calls: self.tool_calls.clone(),
+            created_at_ms: now_unix_ms(),
+        }
+    }
+}
+
+/// 毫秒耗时饱和钳位到 `i64::MAX`，与 SQLite `INTEGER` 列取值范围一致。
+fn duration_to_ms(duration: Duration) -> u64 {
+    let max = u128::from(i64::MAX.unsigned_abs());
+    u64::try_from(duration.as_millis().min(max)).unwrap_or(u64::MAX)
+}
+
+fn last_user_seq(messages: &[StoredMessage]) -> Option<u64> {
+    messages
+        .iter()
+        .rev()
+        .find(|stored| stored.message.role == Role::User)
+        .map(|stored| stored.seq)
+}
+
+fn resolve_run_id(requested: Option<&str>, session_id: &str, turn_seq: u64) -> String {
+    match requested.map(str::trim) {
+        Some(run_id) if !run_id.is_empty() => run_id.to_owned(),
+        _ => {
+            let seq = RUN_ID_SEQ.fetch_add(1, Ordering::Relaxed);
+            format!("{session_id}:run:{turn_seq}:{seq}")
+        }
+    }
+}
+
+fn cancelled_tool_output() -> ToolOutput {
+    ToolOutput {
+        content: vec![ToolResultContent::Text(TOOL_CANCELLED_TEXT.into())],
+        is_error: true,
+    }
+}
+
+fn error_tool_output(err: &CoreError) -> ToolOutput {
+    ToolOutput {
+        content: vec![ToolResultContent::Text(err.to_string())],
+        is_error: true,
+    }
 }
 
 fn extract_tool_uses(blocks: &[ContentBlock]) -> Vec<ToolUseSpec> {

@@ -18,7 +18,7 @@ use agent_core::{
     PartialUsage, PreparedContext, ProtocolKind, ReasoningOpaque, ResponseAccumulator, RiskLevel,
     Role, RunOutcome, SessionRecord, StopReason, Storage, StoredMessage, StreamBlockDelta,
     StreamBlockKind, TokenUsage, Tool, ToolCallContext, ToolDefinition, ToolHookDecision,
-    ToolOutput, ToolResultContent, TraceEntry, TurnRequest,
+    ToolOutput, ToolResultContent, TraceEntry, TraceStepStatus, TurnRequest,
 };
 use futures_core::Stream;
 use serde_json::json;
@@ -273,6 +273,8 @@ enum ToolBehavior {
     Ok(ToolOutput),
     Err(CoreError),
     HangForever,
+    /// 同步阻塞指定时长后返回，用于校验 `Tool::execute` 计时。
+    SleepThen(Duration, ToolOutput),
 }
 
 struct MockTool {
@@ -328,6 +330,21 @@ impl MockTool {
         })
     }
 
+    fn sleeping(name: &str, delay: Duration, text: &str) -> Arc<Self> {
+        Arc::new(Self {
+            name: name.to_owned(),
+            behavior: ToolBehavior::SleepThen(
+                delay,
+                ToolOutput {
+                    content: vec![ToolResultContent::Text(text.to_owned())],
+                    is_error: false,
+                },
+            ),
+            call_count: AtomicUsize::new(0),
+            order_log: None,
+        })
+    }
+
     fn calls(&self) -> usize {
         self.call_count.load(Ordering::SeqCst)
     }
@@ -356,6 +373,14 @@ impl Tool for MockTool {
             ToolBehavior::Ok(output) => Box::pin(std::future::ready(Ok(output.clone()))),
             ToolBehavior::Err(err) => Box::pin(std::future::ready(Err(err.clone()))),
             ToolBehavior::HangForever => Box::pin(PendingForever),
+            ToolBehavior::SleepThen(delay, output) => {
+                let delay = *delay;
+                let output = output.clone();
+                Box::pin(async move {
+                    thread::sleep(delay);
+                    Ok(output)
+                })
+            }
         }
     }
 }
@@ -369,6 +394,9 @@ struct RecordingStorage {
     fail_append_on_call: Mutex<Option<usize>>,
     cancel_append_on_call: Mutex<Option<usize>>,
     append_call_count: AtomicUsize,
+    traces: Mutex<Vec<TraceEntry>>,
+    trace_call_count: AtomicUsize,
+    fail_append_traces: AtomicBool,
 }
 
 impl RecordingStorage {
@@ -383,6 +411,14 @@ impl RecordingStorage {
             .get(session_id)
             .cloned()
             .unwrap_or_default()
+    }
+
+    fn traces(&self) -> Vec<TraceEntry> {
+        self.traces.lock().expect("storage traces lock").clone()
+    }
+
+    fn trace_calls(&self) -> usize {
+        self.trace_call_count.load(Ordering::SeqCst)
     }
 
     fn append_batches(&self) -> Vec<Vec<StoredMessage>> {
@@ -490,16 +526,43 @@ impl Storage for RecordingStorage {
     fn append_traces<'a>(
         &'a self,
         _session_id: &'a str,
-        _entries: &'a [TraceEntry],
+        entries: &'a [TraceEntry],
     ) -> BoxFuture<'a, Result<(), CoreError>> {
-        Box::pin(std::future::ready(Ok(())))
+        Box::pin(async move {
+            self.trace_call_count.fetch_add(1, Ordering::SeqCst);
+            if self.fail_append_traces.load(Ordering::SeqCst) {
+                return Err(CoreError::Storage {
+                    message: "trace disk full".into(),
+                });
+            }
+            let mut guard = self.traces.lock().expect("storage traces lock");
+            for entry in entries {
+                // 模拟 SQLite 主键约束：重复 id 视为写入失败。
+                if guard.iter().any(|existing| existing.id == entry.id) {
+                    return Err(CoreError::Storage {
+                        message: format!("UNIQUE constraint failed: traces.id = {}", entry.id),
+                    });
+                }
+            }
+            guard.extend_from_slice(entries);
+            Ok(())
+        })
     }
 
     fn load_traces<'a>(
         &'a self,
-        _session_id: &'a str,
+        session_id: &'a str,
     ) -> BoxFuture<'a, Result<Vec<TraceEntry>, CoreError>> {
-        Box::pin(std::future::ready(Ok(Vec::new())))
+        Box::pin(async move {
+            Ok(self
+                .traces
+                .lock()
+                .expect("storage traces lock")
+                .iter()
+                .filter(|entry| entry.session_id == session_id)
+                .cloned()
+                .collect())
+        })
     }
 
     fn rename_session<'a>(
@@ -2893,4 +2956,537 @@ fn propagates_hook_approval_errors_and_handles_storage_cancel_without_ghost_mess
         "Storage 取消落盘时不得将未写入消息返回在 RunResult.messages 中"
     );
     assert_eq!(cancel_storage.all_messages("sess_storage_cancel").len(), 1);
+}
+
+// --- T-019 Trace 落盘、计时与多轮关联（ADR-0011 第 1–2、4 节） ---
+
+fn run_sync(
+    runtime: &AgentRuntime,
+    request: TurnRequest,
+) -> Result<agent_core::RunResult, CoreError> {
+    block_on_with_timeout(
+        runtime.run_turn(request, CancelSource::new().token()),
+        Duration::from_secs(5),
+    )
+}
+
+fn provider_error(message: &str) -> CoreError {
+    CoreError::Provider {
+        code: None,
+        message: message.to_owned(),
+        retryable: true,
+        status_code: None,
+    }
+}
+
+fn with_run_id(mut request: TurnRequest, run_id: &str) -> TurnRequest {
+    request.run_id = Some(run_id.to_owned());
+    request
+}
+
+fn text_step(text: &str) -> ProviderStep {
+    ProviderStep::Stream(
+        text_only_stream(text, PartialUsage::default(), StopReason::EndTurn)
+            .into_iter()
+            .map(StreamAction::Emit)
+            .collect(),
+    )
+}
+
+struct NotifyOnApprovalRequested(Arc<(Mutex<bool>, Condvar)>);
+
+impl Hook for NotifyOnApprovalRequested {
+    fn on_event<'a>(&'a self, event: &'a AgentEvent) -> BoxFuture<'a, ()> {
+        if matches!(event, AgentEvent::ApprovalRequested { .. }) {
+            let (lock, cv) = &*self.0;
+            *lock.lock().expect("notify lock") = true;
+            cv.notify_all();
+        }
+        Box::pin(std::future::ready(()))
+    }
+}
+
+#[test]
+fn writes_completed_traces_with_run_scoped_ids_turn_seq_and_enriched_step_events() {
+    let step0 = tool_use_stream(
+        &[
+            ("tu_a", "slow_tool", r#"{"path":"a.txt"}"#),
+            ("tu_b", "ghost_tool", "{}"),
+        ],
+        PartialUsage {
+            input_tokens: Some(40),
+            output_tokens: Some(8),
+            ..PartialUsage::default()
+        },
+    );
+    let step1 = text_only_stream(
+        "完成",
+        PartialUsage {
+            input_tokens: Some(60),
+            output_tokens: Some(5),
+            ..PartialUsage::default()
+        },
+        StopReason::EndTurn,
+    );
+    let provider = ScriptedProvider::from_event_batches(vec![step0, step1]);
+    let storage = RecordingStorage::new();
+    let collector = EventCollectorHook::new();
+    let runtime = AgentRuntime::new(provider)
+        .with_tools(vec![
+            MockTool::sleeping("slow_tool", Duration::from_millis(25), "ok") as Arc<dyn Tool>,
+        ])
+        .with_storage(Arc::clone(&storage) as Arc<dyn Storage>)
+        .with_hooks(vec![Arc::clone(&collector) as Arc<dyn Hook>]);
+
+    let result = run_sync(
+        &runtime,
+        with_run_id(
+            TurnRequest::new("sess_trace", "mock-model", vec![user_text("读文件")]),
+            "run-A",
+        ),
+    )
+    .unwrap();
+    assert_eq!(result.outcome, RunOutcome::Completed);
+
+    let traces = storage.traces();
+    assert_eq!(traces.len(), 2, "每个正常完成的步各写 1 条 Trace");
+    assert_eq!(storage.trace_calls(), 2);
+    assert_eq!(traces[0].id, "run-A:step:0");
+    assert_eq!(traces[1].id, "run-A:step:1");
+    for trace in &traces {
+        assert_eq!(trace.run_id, "run-A");
+        assert_eq!(trace.session_id, "sess_trace");
+        assert_eq!(trace.turn_seq, 0, "本轮首条 User 消息 seq 为 0");
+        assert_eq!(trace.status, TraceStepStatus::Completed);
+        assert_eq!(trace.error, None);
+        assert_eq!(trace.model.as_deref(), Some("mock-model"));
+    }
+    assert_eq!(traces[0].stop_reason, Some(StopReason::ToolUse));
+    assert_eq!(traces[0].usage.input_tokens, 40);
+    assert_eq!(traces[1].stop_reason, Some(StopReason::EndTurn));
+    assert!(traces[1].tool_calls.is_empty());
+
+    let tools = &traces[0].tool_calls;
+    assert_eq!(tools.len(), 2);
+    assert_eq!(tools[0].tool_use_id, "tu_a");
+    assert_eq!(tools[0].arguments, json!({"path": "a.txt"}));
+    assert!(!tools[0].output.is_error);
+    assert!(tools[0].duration_ms >= 25, "执行耗时须覆盖 Tool::execute");
+    assert_eq!(tools[1].tool_use_id, "tu_b");
+    assert!(tools[1].output.is_error, "未注册工具记为错误输出");
+    assert_eq!(tools[1].duration_ms, 0, "未注册工具不执行，耗时记 0");
+    assert!(traces[0].duration_ms >= tools[0].duration_ms);
+
+    let events = collector.events();
+    let step_finished: Vec<&AgentEvent> = events
+        .iter()
+        .filter(|ev| matches!(ev, AgentEvent::StepFinished { .. }))
+        .collect();
+    assert_eq!(step_finished.len(), 2);
+    match step_finished[0] {
+        AgentEvent::StepFinished {
+            step_index,
+            duration_ms,
+            usage,
+            stop_reason,
+            model,
+            ..
+        } => {
+            assert_eq!(*step_index, 0);
+            assert_eq!(*duration_ms, traces[0].duration_ms);
+            assert_eq!(usage.input_tokens, 40);
+            assert_eq!(stop_reason, &Some(StopReason::ToolUse));
+            assert_eq!(model.as_deref(), Some("mock-model"));
+        }
+        other => panic!("预期 StepFinished，实际 {other:?}"),
+    }
+    let tool_finished: Vec<(String, u64)> = events
+        .iter()
+        .filter_map(|ev| match ev {
+            AgentEvent::ToolCallFinished {
+                tool_use_id,
+                duration_ms,
+                ..
+            } => Some((tool_use_id.clone(), *duration_ms)),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(tool_finished.len(), 2);
+    assert_eq!(tool_finished[0].0, "tu_a");
+    assert_eq!(tool_finished[0].1, tools[0].duration_ms);
+    assert_eq!(tool_finished[1], ("tu_b".to_owned(), 0));
+}
+
+#[test]
+fn derives_turn_seq_from_latest_user_and_generates_unique_run_ids_for_empty_input_retries() {
+    let provider = ScriptedProvider::from_steps(vec![
+        text_step("一"),
+        ProviderStep::Error(provider_error("overloaded")),
+        ProviderStep::Error(provider_error("overloaded again")),
+        text_step("二"),
+    ]);
+    let storage = RecordingStorage::new();
+    let runtime =
+        AgentRuntime::new(provider).with_storage(Arc::clone(&storage) as Arc<dyn Storage>);
+
+    // 第 1 轮：User(seq 0) + Assistant(seq 1)
+    run_sync(
+        &runtime,
+        TurnRequest::new("sess_seq", "mock-model", vec![user_text("first")]),
+    )
+    .unwrap();
+    // 空入参重试两次且 Step 0 均失败：不得主键冲突，turn_seq 回溯到历史末条 User（seq 0）
+    let err1 = run_sync(
+        &runtime,
+        TurnRequest::new("sess_seq", "mock-model", Vec::new()),
+    );
+    let err2 = run_sync(
+        &runtime,
+        TurnRequest::new("sess_seq", "mock-model", Vec::new()),
+    );
+    assert!(err1.is_err() && err2.is_err());
+    // 第 3 轮：多条 User 入参，turn_seq 取本轮写入的末条 User seq
+    run_sync(
+        &runtime,
+        TurnRequest::new(
+            "sess_seq",
+            "mock-model",
+            vec![user_text("second-a"), user_text("second-b")],
+        ),
+    )
+    .unwrap();
+
+    let traces = storage.traces();
+    assert_eq!(traces.len(), 4, "两次失败重试也各写 1 条 Failed Trace");
+    let ids: std::collections::HashSet<&str> = traces.iter().map(|t| t.id.as_str()).collect();
+    assert_eq!(ids.len(), 4, "TraceEntry.id 全部唯一");
+    for trace in &traces {
+        assert_eq!(trace.id, format!("{}:step:0", trace.run_id));
+        assert!(trace.run_id.starts_with("sess_seq:run:"));
+    }
+    assert_eq!(traces[0].turn_seq, 0);
+    assert_eq!(traces[0].status, TraceStepStatus::Completed);
+    for failed in &traces[1..3] {
+        assert_eq!(failed.turn_seq, 0, "空入参取历史末条 User 的 seq");
+        assert_eq!(failed.status, TraceStepStatus::Failed);
+        assert!(failed.error.as_deref().unwrap().contains("overloaded"));
+        assert!(failed.tool_calls.is_empty());
+    }
+    assert_ne!(traces[1].run_id, traces[2].run_id);
+    // 历史：User0, Assistant1, User2(second-a), User3(second-b), Assistant4
+    assert_eq!(traces[3].turn_seq, 3);
+
+    // 无任何 User 历史的空入参会话 turn_seq 取 0
+    let lonely_provider = ScriptedProvider::from_steps(vec![text_step("无用户")]);
+    let lonely_storage = RecordingStorage::new();
+    let lonely = AgentRuntime::new(lonely_provider)
+        .with_storage(Arc::clone(&lonely_storage) as Arc<dyn Storage>);
+    run_sync(
+        &lonely,
+        TurnRequest::new("sess_lonely", "mock-model", Vec::new()),
+    )
+    .unwrap();
+    assert_eq!(lonely_storage.traces()[0].turn_seq, 0);
+}
+
+fn cancel_mid_tools(storage: &Arc<RecordingStorage>) -> Vec<AgentEvent> {
+    let step0 = tool_use_stream(
+        &[
+            ("tu_1", "tool_1", "{}"),
+            ("tu_2", "tool_hang", "{}"),
+            ("tu_3", "tool_1", "{}"),
+        ],
+        PartialUsage {
+            input_tokens: Some(9),
+            ..PartialUsage::default()
+        },
+    );
+    let provider = ScriptedProvider::from_event_batches(vec![step0]);
+    let collector = EventCollectorHook::new();
+    let runtime = AgentRuntime::new(provider)
+        .with_tools(vec![
+            MockTool::succeeding("tool_1", "done", None) as Arc<dyn Tool>,
+            MockTool::hanging("tool_hang", None) as Arc<dyn Tool>,
+        ])
+        .with_storage(Arc::clone(storage) as Arc<dyn Storage>)
+        .with_hooks(vec![Arc::clone(&collector) as Arc<dyn Hook>]);
+    let source = CancelSource::new();
+    let waker = Waker::from(CountingWake::new());
+    let mut cx = TaskContext::from_waker(&waker);
+    let mut fut = runtime.run_turn(
+        with_run_id(
+            TurnRequest::new("sess_tc", "mock-model", vec![user_text("go")]),
+            "run-cancel",
+        ),
+        source.token(),
+    );
+    assert!(matches!(fut.as_mut().poll(&mut cx), Poll::Pending));
+    source.cancel();
+    let Poll::Ready(result) = fut.as_mut().poll(&mut cx) else {
+        panic!("取消后必须立即收敛");
+    };
+    assert_eq!(
+        result.expect("取消路径返回 Ok(RunResult)").outcome,
+        RunOutcome::Cancelled
+    );
+    collector.events()
+}
+
+#[test]
+fn tool_stage_cancel_writes_cancelled_trace_or_skips_it_when_message_append_is_cancelled() {
+    let storage = RecordingStorage::new();
+    let events = cancel_mid_tools(&storage);
+    assert!(
+        !events
+            .iter()
+            .any(|ev| matches!(ev, AgentEvent::StepFinished { .. })),
+        "取消路径不得补发 StepFinished"
+    );
+    let traces = storage.traces();
+    assert_eq!(traces.len(), 1);
+    let trace = &traces[0];
+    assert_eq!(trace.id, "run-cancel:step:0");
+    assert_eq!(trace.status, TraceStepStatus::Cancelled);
+    assert_eq!(trace.error, None);
+    assert_eq!(trace.stop_reason, Some(StopReason::ToolUse));
+    assert_eq!(trace.usage.input_tokens, 9);
+    // 只记录已开始的工具：tu_1 完成、tu_2 执行中被取消，tu_3 从未开始
+    assert_eq!(trace.tool_calls.len(), 2);
+    assert!(!trace.tool_calls[0].output.is_error);
+    assert_eq!(trace.tool_calls[1].tool_use_id, "tu_2");
+    assert!(trace.tool_calls[1].output.is_error);
+    // Trace 在步末配对消息之后写入
+    assert_eq!(storage.all_messages("sess_tc").len(), 3);
+
+    // append_messages 返回 Cancelled（批次 1 为步末配对）时跳过 append_traces，防孤儿 Trace
+    let skipped = RecordingStorage::new();
+    *skipped
+        .cancel_append_on_call
+        .lock()
+        .expect("cancel_append lock") = Some(1);
+    cancel_mid_tools(&skipped);
+    assert_eq!(skipped.trace_calls(), 0);
+    assert!(skipped.traces().is_empty());
+}
+
+#[test]
+fn model_stage_cancel_writes_cancelled_trace_without_step_finished() {
+    let provider = ScriptedProvider::from_steps(vec![ProviderStep::Stream(vec![
+        StreamAction::Emit(Ok(ModelStreamEvent::MessageStart {
+            response_id: None,
+            model: Some("mock-model".into()),
+            usage: None,
+        })),
+        StreamAction::HangForever,
+    ])]);
+    let storage = RecordingStorage::new();
+    let collector = EventCollectorHook::new();
+    let runtime = AgentRuntime::new(provider)
+        .with_storage(Arc::clone(&storage) as Arc<dyn Storage>)
+        .with_hooks(vec![Arc::clone(&collector) as Arc<dyn Hook>]);
+    let source = CancelSource::new();
+    let waker = Waker::from(CountingWake::new());
+    let mut cx = TaskContext::from_waker(&waker);
+    let mut fut = runtime.run_turn(
+        with_run_id(
+            TurnRequest::new("sess_mc", "mock-model", vec![user_text("go")]),
+            "run-mc",
+        ),
+        source.token(),
+    );
+    assert!(matches!(fut.as_mut().poll(&mut cx), Poll::Pending));
+    source.cancel();
+    let Poll::Ready(result) = fut.as_mut().poll(&mut cx) else {
+        panic!("取消后必须立即收敛");
+    };
+    assert_eq!(result.unwrap().outcome, RunOutcome::Cancelled);
+    let traces = storage.traces();
+    assert_eq!(traces.len(), 1);
+    assert_eq!(traces[0].id, "run-mc:step:0");
+    assert_eq!(traces[0].status, TraceStepStatus::Cancelled);
+    assert_eq!(traces[0].error, None);
+    assert_eq!(traces[0].stop_reason, None);
+    assert!(
+        !collector
+            .events()
+            .iter()
+            .any(|ev| matches!(ev, AgentEvent::StepFinished { .. }))
+    );
+}
+
+#[test]
+fn failed_steps_write_single_best_effort_partial_trace_and_trace_write_failure_is_not_retried() {
+    // 场景 A：第 2 个工具宿主错误 -> Failed Trace 带已完成工具与失败工具，原始错误不被覆盖
+    let provider = ScriptedProvider::from_event_batches(vec![tool_use_stream(
+        &[
+            ("tu_ok", "ok_tool", "{}"),
+            ("tu_boom", "boom_tool", "{}"),
+            ("tu_never", "ok_tool", "{}"),
+        ],
+        PartialUsage::default(),
+    )]);
+    let storage = RecordingStorage::new();
+    let runtime = AgentRuntime::new(provider)
+        .with_tools(vec![
+            MockTool::succeeding("ok_tool", "fine", None) as Arc<dyn Tool>,
+            MockTool::host_error("boom_tool", "磁盘只读") as Arc<dyn Tool>,
+        ])
+        .with_storage(Arc::clone(&storage) as Arc<dyn Storage>);
+    let err = run_sync(
+        &runtime,
+        with_run_id(
+            TurnRequest::new("sess_fail", "mock-model", vec![user_text("x")]),
+            "run-fail",
+        ),
+    )
+    .unwrap_err();
+    assert!(err.to_string().contains("磁盘只读"));
+    let traces = storage.traces();
+    assert_eq!(storage.trace_calls(), 1);
+    assert_eq!(traces.len(), 1);
+    assert_eq!(traces[0].id, "run-fail:step:0");
+    assert_eq!(traces[0].status, TraceStepStatus::Failed);
+    assert_eq!(traces[0].error.as_deref(), Some(err.to_string().as_str()));
+    assert_eq!(traces[0].tool_calls.len(), 2);
+    assert_eq!(traces[0].tool_calls[1].tool_use_id, "tu_boom");
+    assert!(traces[0].tool_calls[1].output.is_error);
+
+    // 场景 B：模型流中途报错 -> Failed Trace 无 stop_reason、无工具、无 StepFinished
+    let stream_err = ScriptedProvider::from_steps(vec![ProviderStep::Stream(vec![
+        StreamAction::Emit(Ok(ModelStreamEvent::MessageStart {
+            response_id: None,
+            model: Some("mock-model".into()),
+            usage: None,
+        })),
+        StreamAction::Emit(Err(provider_error("socket reset"))),
+    ])]);
+    let storage_b = RecordingStorage::new();
+    let collector = EventCollectorHook::new();
+    let runtime_b = AgentRuntime::new(stream_err)
+        .with_storage(Arc::clone(&storage_b) as Arc<dyn Storage>)
+        .with_hooks(vec![Arc::clone(&collector) as Arc<dyn Hook>]);
+    run_sync(
+        &runtime_b,
+        TurnRequest::new("sess_stream_err", "mock-model", vec![user_text("x")]),
+    )
+    .unwrap_err();
+    let traces_b = storage_b.traces();
+    assert_eq!(traces_b.len(), 1);
+    assert_eq!(traces_b[0].status, TraceStepStatus::Failed);
+    assert_eq!(traces_b[0].stop_reason, None);
+    assert!(
+        traces_b[0]
+            .error
+            .as_deref()
+            .unwrap()
+            .contains("socket reset")
+    );
+    assert!(
+        !collector
+            .events()
+            .iter()
+            .any(|ev| matches!(ev, AgentEvent::StepFinished { .. }))
+    );
+
+    // 场景 C：append_traces 自身失败 -> 直接 Failed，不重入写入、不发 StepFinished
+    let provider_c = ScriptedProvider::from_steps(vec![text_step("hi")]);
+    let storage_c = RecordingStorage::new();
+    storage_c.fail_append_traces.store(true, Ordering::SeqCst);
+    let collector_c = EventCollectorHook::new();
+    let runtime_c = AgentRuntime::new(provider_c)
+        .with_storage(Arc::clone(&storage_c) as Arc<dyn Storage>)
+        .with_hooks(vec![Arc::clone(&collector_c) as Arc<dyn Hook>]);
+    let err_c = run_sync(
+        &runtime_c,
+        TurnRequest::new("sess_trace_fail", "mock-model", vec![user_text("x")]),
+    )
+    .unwrap_err();
+    assert!(err_c.to_string().contains("trace disk full"));
+    assert_eq!(storage_c.trace_calls(), 1, "Trace 写入失败禁止兜底重试");
+    let labels: Vec<String> = collector_c.events().iter().map(event_kind_label).collect();
+    assert!(!labels.iter().any(|l| l.starts_with("StepFinished")));
+    assert_eq!(
+        labels.last().map(String::as_str),
+        Some("RunFinished(Failed)")
+    );
+    // 消息已先于 Trace 落盘
+    assert_eq!(storage_c.all_messages("sess_trace_fail").len(), 2);
+
+    // 场景 D：正常步 append_messages 失败 -> 不写 Trace
+    let provider_d = ScriptedProvider::from_steps(vec![text_step("hi")]);
+    let storage_d = RecordingStorage::new();
+    *storage_d
+        .fail_append_on_call
+        .lock()
+        .expect("fail_append lock") = Some(1);
+    let runtime_d =
+        AgentRuntime::new(provider_d).with_storage(Arc::clone(&storage_d) as Arc<dyn Storage>);
+    run_sync(
+        &runtime_d,
+        TurnRequest::new("sess_msg_fail", "mock-model", vec![user_text("x")]),
+    )
+    .unwrap_err();
+    assert_eq!(storage_d.trace_calls(), 0);
+}
+
+#[test]
+fn step_duration_excludes_human_approval_wait_while_tool_duration_covers_execute_only() {
+    let provider = ScriptedProvider::from_event_batches(vec![
+        tool_use_stream(&[("tu_slow", "slow_tool", "{}")], PartialUsage::default()),
+        text_only_stream("ok", PartialUsage::default(), StopReason::EndTurn),
+    ]);
+    let storage = RecordingStorage::new();
+    let broker = ApprovalBroker::new();
+    let policy = PolicyHook::for_all(ToolHookDecision::RequireApproval {
+        reason: "需确认".into(),
+        risk_level: RiskLevel::Low,
+    });
+    let signal = Arc::new((Mutex::new(false), Condvar::new()));
+    let runtime = AgentRuntime::new(provider)
+        .with_tools(vec![
+            MockTool::sleeping("slow_tool", Duration::from_millis(30), "done") as Arc<dyn Tool>,
+        ])
+        .with_storage(Arc::clone(&storage) as Arc<dyn Storage>)
+        .with_hooks(vec![
+            policy as Arc<dyn Hook>,
+            Arc::new(NotifyOnApprovalRequested(Arc::clone(&signal))) as Arc<dyn Hook>,
+        ])
+        .with_approval_handler(Arc::new(broker.clone()) as Arc<dyn ApprovalHandler>);
+
+    let approval_wait = Duration::from_millis(400);
+    thread::scope(|scope| {
+        let signal = Arc::clone(&signal);
+        let broker = broker.clone();
+        scope.spawn(move || {
+            let (lock, cv) = &*signal;
+            let mut ready = lock.lock().expect("notify lock");
+            while !*ready {
+                ready = cv.wait(ready).expect("notify wait");
+            }
+            drop(ready);
+            thread::sleep(approval_wait);
+            assert!(broker.resolve("tu_slow", ApprovalDecision::Approve));
+        });
+        let result = run_sync(
+            &runtime,
+            TurnRequest::new("sess_wait", "mock-model", vec![user_text("x")]),
+        )
+        .unwrap();
+        assert_eq!(result.outcome, RunOutcome::Completed);
+    });
+
+    let traces = storage.traces();
+    let tool = &traces[0].tool_calls[0];
+    assert!(tool.duration_ms >= 30);
+    assert!(
+        tool.duration_ms < 300,
+        "工具耗时不得包含审批等待：{}ms",
+        tool.duration_ms
+    );
+    assert!(
+        traces[0].duration_ms < 300,
+        "步耗时须扣除审批等待：{}ms",
+        traces[0].duration_ms
+    );
+    assert!(traces[0].duration_ms >= tool.duration_ms);
 }
