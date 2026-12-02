@@ -1,0 +1,1590 @@
+//! T-016 SQLite 会话与 Trace 存储集成测试：
+//! 覆盖文件重开重启恢复、高版本拒绝与迁移幂等、批量事务原子回滚、并发 WAL 读写、
+//! Trace 脱敏后原生 SQL 直查与 IR/Base64 无损边界，以及挂载 `AgentRuntime::with_storage` 端到端恢复。
+
+use std::collections::VecDeque;
+use std::pin::Pin;
+use std::sync::atomic::{AtomicUsize, Ordering};
+use std::sync::{Arc, Mutex};
+use std::task::{Context, Poll};
+
+use agent_core::{
+    AgentEvent, AgentRuntime, BoxFuture, CancelSource, CancelToken, ContentBlock, CoreError,
+    ImageSource, Message, ModelProvider, ModelRequest, ModelStream, ModelStreamEvent, PartialUsage,
+    ProtocolKind, ReasoningOpaque, Role, RunOutcome, SessionRecord, StopReason, Storage,
+    StoredMessage, StreamBlockDelta, StreamBlockKind, TokenUsage, Tool, ToolCallContext,
+    ToolDefinition, ToolOutput, ToolResultContent, TraceEntry, TraceToolRecord, TurnRequest,
+};
+use futures_core::Stream;
+use rusqlite::Connection;
+use serde_json::{Value, json};
+use storage_sqlite::{CURRENT_SCHEMA_VERSION, SqliteStorage};
+use tempfile::TempDir;
+
+fn temp_db_path() -> (TempDir, std::path::PathBuf) {
+    let dir = tempfile::tempdir().expect("创建临时目录失败");
+    let path = dir.path().join("zach-agent.sqlite");
+    (dir, path)
+}
+
+fn make_session(
+    id: &str,
+    title: &str,
+    model: Option<&str>,
+    created: i64,
+    updated: i64,
+) -> SessionRecord {
+    SessionRecord {
+        id: id.to_owned(),
+        title: title.to_owned(),
+        model: model.map(str::to_owned),
+        created_at_ms: created,
+        updated_at_ms: updated,
+    }
+}
+
+fn text_message(role: Role, text: &str) -> Message {
+    Message {
+        role,
+        content: vec![ContentBlock::Text {
+            text: text.to_owned(),
+        }],
+    }
+}
+
+#[tokio::test]
+async fn reopen_file_restores_sessions_ir_messages_traces_and_updated_at() {
+    let (_dir, db_path) = temp_db_path();
+
+    let s_old = make_session(
+        "sess-old",
+        "较早会话",
+        Some("claude-3-7-sonnet"),
+        1000,
+        1000,
+    );
+    let s_tie_b = make_session("sess-b", "同时间戳 B", Some("gpt-5"), 2000, 3000);
+    let s_tie_a = make_session("sess-a", "同时间戳 A", None, 2000, 3000);
+    let s_tie_newer_created = make_session("sess-c", "同更新更晚创建", Some("gpt-4.1"), 2500, 3000);
+
+    let msg_user = StoredMessage {
+        id: "m-0".into(),
+        session_id: "sess-old".into(),
+        seq: 0,
+        message: Message {
+            role: Role::User,
+            content: vec![
+                ContentBlock::Text {
+                    text: "帮我检查这张截图".into(),
+                },
+                ContentBlock::Image {
+                    source: ImageSource::Base64 {
+                        media_type: "image/png".into(),
+                        data: "iVBORw0KGgoAAAANSUhEUgAAAAEAAAAB".into(),
+                    },
+                },
+                ContentBlock::Image {
+                    source: ImageSource::Url {
+                        url: "https://example.com/assets/diagram.png?w=800".into(),
+                    },
+                },
+            ],
+        },
+        created_at_ms: 1100,
+    };
+
+    let msg_assistant = StoredMessage {
+        id: "m-1".into(),
+        session_id: "sess-old".into(),
+        seq: 1,
+        message: Message {
+            role: Role::Assistant,
+            content: vec![
+                ContentBlock::Thinking {
+                    text: "先用 Anthropic 签名思考".into(),
+                    opaque: Some(ReasoningOpaque {
+                        protocol: ProtocolKind::AnthropicMessages,
+                        payload: "sig_anthropic_raw_payload_001".into(),
+                        item_id: None,
+                    }),
+                },
+                ContentBlock::Thinking {
+                    text: "再用 Responses 推理块".into(),
+                    opaque: Some(ReasoningOpaque {
+                        protocol: ProtocolKind::OpenAiResponses,
+                        payload: "enc_responses_payload_002".into(),
+                        item_id: Some("rs_item_002".into()),
+                    }),
+                },
+                ContentBlock::Thinking {
+                    text: "无签名思考".into(),
+                    opaque: None,
+                },
+                ContentBlock::RedactedThinking {
+                    opaque: ReasoningOpaque {
+                        protocol: ProtocolKind::OpenAiResponses,
+                        payload: "enc_redacted_payload_003".into(),
+                        item_id: Some("rs_item_003".into()),
+                    },
+                },
+                ContentBlock::ToolUse {
+                    id: "call_1".into(),
+                    name: "read_file".into(),
+                    input: json!({"path": "README.md", "lines": [1, 20]}),
+                },
+            ],
+        },
+        created_at_ms: 1500,
+    };
+
+    let msg_tool = StoredMessage {
+        id: "m-2".into(),
+        session_id: "sess-old".into(),
+        seq: 2,
+        message: Message {
+            role: Role::Tool,
+            content: vec![ContentBlock::ToolResult {
+                tool_use_id: "call_1".into(),
+                content: vec![
+                    ToolResultContent::Text("文件内容正文".into()),
+                    ToolResultContent::Image(ImageSource::Base64 {
+                        media_type: "image/jpeg".into(),
+                        data: "/9j/4AAQSkZJRgABAQAAAQABAAD".into(),
+                    }),
+                ],
+                is_error: false,
+            }],
+        },
+        created_at_ms: 1200,
+    };
+
+    let trace_step1 = TraceEntry {
+        id: "tr-step1".into(),
+        session_id: "sess-old".into(),
+        step_index: 1,
+        model: None,
+        duration_ms: 420,
+        stop_reason: Some(StopReason::EndTurn),
+        usage: TokenUsage {
+            input_tokens: 300,
+            output_tokens: 120,
+            cache_read_tokens: None,
+            cache_creation_tokens: None,
+            reasoning_tokens: Some(45),
+            total_tokens: Some(420),
+        },
+        tool_calls: Vec::new(),
+        created_at_ms: 5000,
+    };
+    let trace_step0_b = TraceEntry {
+        id: "tr-step0-b".into(),
+        session_id: "sess-old".into(),
+        step_index: 0,
+        model: Some("claude-3-7-sonnet".into()),
+        duration_ms: 950,
+        stop_reason: Some(StopReason::ToolUse),
+        usage: TokenUsage {
+            input_tokens: 512,
+            output_tokens: 88,
+            cache_read_tokens: Some(256),
+            cache_creation_tokens: Some(64),
+            reasoning_tokens: None,
+            total_tokens: Some(600),
+        },
+        tool_calls: vec![TraceToolRecord {
+            tool_use_id: "call_1".into(),
+            tool_name: "read_file".into(),
+            arguments: json!({"path": "README.md"}),
+            output: ToolOutput {
+                content: vec![ToolResultContent::Text("ok".into())],
+                is_error: false,
+            },
+            duration_ms: 18,
+        }],
+        created_at_ms: 4000,
+    };
+    let trace_step0_early_z = TraceEntry {
+        id: "tr-step0-z".into(),
+        session_id: "sess-old".into(),
+        step_index: 0,
+        model: Some("claude-3-7-sonnet".into()),
+        duration_ms: 80,
+        stop_reason: None,
+        usage: TokenUsage {
+            input_tokens: 5,
+            output_tokens: 2,
+            ..TokenUsage::default()
+        },
+        tool_calls: Vec::new(),
+        created_at_ms: 3500,
+    };
+    let trace_step0_a = TraceEntry {
+        id: "tr-step0-a".into(),
+        session_id: "sess-old".into(),
+        step_index: 0,
+        model: Some("claude-3-7-sonnet".into()),
+        duration_ms: 100,
+        stop_reason: Some(StopReason::Other("custom_reason".into())),
+        usage: TokenUsage {
+            input_tokens: 10,
+            output_tokens: 5,
+            cache_read_tokens: None,
+            cache_creation_tokens: None,
+            reasoning_tokens: None,
+            total_tokens: None,
+        },
+        tool_calls: Vec::new(),
+        created_at_ms: 4000,
+    };
+
+    {
+        let storage = SqliteStorage::open(&db_path).expect("首次打开数据库失败");
+        for sess in [&s_old, &s_tie_b, &s_tie_a, &s_tie_newer_created] {
+            storage
+                .create_session(sess.clone())
+                .await
+                .expect("创建会话失败");
+        }
+        // 故意乱序写入 seq，验证 load_messages 按 seq ASC 返回。
+        storage
+            .append_messages(
+                "sess-old",
+                &[msg_tool.clone(), msg_user.clone(), msg_assistant.clone()],
+            )
+            .await
+            .expect("追加消息失败");
+        // 追加较旧时间戳消息，确认 updated_at_ms 保持最大值 1500 不倒退。
+        let old_followup = StoredMessage {
+            id: "m-3".into(),
+            session_id: "sess-old".into(),
+            seq: 3,
+            message: text_message(Role::Assistant, "完成"),
+            created_at_ms: 900,
+        };
+        storage
+            .append_messages("sess-old", &[old_followup])
+            .await
+            .expect("追加较旧消息失败");
+        let mid_session = storage
+            .get_session("sess-old")
+            .await
+            .expect("查询会话失败")
+            .expect("应存在 sess-old");
+        assert_eq!(
+            mid_session.updated_at_ms, 1500,
+            "追加较旧时间戳不应导致 sessions.updated_at_ms 倒退"
+        );
+
+        // 故意乱序写入 trace（含同 step_index 但 id 字典序与 created_at_ms 相反的条目），
+        // 验证排序与 updated_at_ms 推进至 5000。
+        storage
+            .append_traces(
+                "sess-old",
+                &[
+                    trace_step1.clone(),
+                    trace_step0_b.clone(),
+                    trace_step0_a.clone(),
+                    trace_step0_early_z.clone(),
+                ],
+            )
+            .await
+            .expect("追加 Trace 失败");
+    }
+
+    // 模拟进程重启，重新打开同一单文件数据库。
+    let reopened = SqliteStorage::open(&db_path).expect("重开数据库失败");
+
+    assert_eq!(
+        reopened
+            .get_session("does-not-exist")
+            .await
+            .expect("查询不存在会话不应报错"),
+        None
+    );
+    assert!(
+        reopened
+            .load_messages("does-not-exist")
+            .await
+            .expect("读取不存在会话消息应返回空列表")
+            .is_empty()
+    );
+    assert!(
+        reopened
+            .load_traces("does-not-exist")
+            .await
+            .expect("读取不存在会话 Trace 应返回空列表")
+            .is_empty()
+    );
+
+    let sessions = reopened.list_sessions().await.expect("列出会话失败");
+    let ordered_ids: Vec<&str> = sessions.iter().map(|s| s.id.as_str()).collect();
+    assert_eq!(
+        ordered_ids,
+        vec!["sess-old", "sess-c", "sess-a", "sess-b"],
+        "会话列表必须按 updated_at_ms DESC, created_at_ms DESC, id ASC 排序"
+    );
+    assert_eq!(sessions[0].updated_at_ms, 5000);
+    assert_eq!(
+        reopened
+            .get_session("sess-old")
+            .await
+            .expect("重开后读取 sess-old 失败"),
+        Some(sessions[0].clone())
+    );
+
+    let loaded_msgs = reopened
+        .load_messages("sess-old")
+        .await
+        .expect("重开后读取消息失败");
+    assert_eq!(loaded_msgs.len(), 4);
+    assert_eq!(loaded_msgs[0], msg_user);
+    assert_eq!(loaded_msgs[1], msg_assistant);
+    assert_eq!(loaded_msgs[2], msg_tool);
+    assert_eq!(loaded_msgs[3].seq, 3);
+
+    let loaded_traces = reopened
+        .load_traces("sess-old")
+        .await
+        .expect("重开后读取 Trace 失败");
+    assert_eq!(
+        loaded_traces,
+        vec![
+            trace_step0_early_z,
+            trace_step0_a,
+            trace_step0_b,
+            trace_step1
+        ],
+        "Trace 必须按 step_index ASC, created_at_ms ASC, id ASC 排序"
+    );
+
+    // 通过原生 SQL 核验冗余只读索引列 messages.role 的落盘值。
+    drop(reopened);
+    let raw = Connection::open(&db_path).expect("原生连接打开数据库失败");
+    let mut role_stmt = raw
+        .prepare("SELECT seq, role FROM messages WHERE session_id = 'sess-old' ORDER BY seq ASC")
+        .expect("准备 role 查询失败");
+    let roles: Vec<(i64, String)> = role_stmt
+        .query_map([], |row| Ok((row.get(0)?, row.get(1)?)))
+        .expect("执行 role 查询失败")
+        .collect::<Result<Vec<_>, _>>()
+        .expect("收集 role 列失败");
+    assert_eq!(
+        roles,
+        vec![
+            (0, "user".into()),
+            (1, "assistant".into()),
+            (2, "tool".into()),
+            (3, "assistant".into()),
+        ],
+        "messages.role 冗余列必须准确落盘"
+    );
+}
+
+#[tokio::test]
+async fn rejects_future_and_negative_schema_versions_and_reopen_v1_is_idempotent() {
+    // 1. v1 幂等重开与 PRAGMA 验证。
+    let (_dir1, v1_path) = temp_db_path();
+    {
+        let storage = SqliteStorage::open(&v1_path).expect("首次打开 v1 失败");
+        storage
+            .create_session(make_session("s1", "主会话", None, 100, 100))
+            .await
+            .expect("创建会话失败");
+        storage
+            .append_messages(
+                "s1",
+                &[StoredMessage {
+                    id: "m1".into(),
+                    session_id: "s1".into(),
+                    seq: 0,
+                    message: text_message(Role::User, "hello"),
+                    created_at_ms: 110,
+                }],
+            )
+            .await
+            .expect("写入消息失败");
+    }
+    // 再次打开应幂等且数据完好。
+    let reopened = SqliteStorage::open(&v1_path).expect("二次重开 v1 失败");
+    assert_eq!(
+        reopened
+            .load_messages("s1")
+            .await
+            .expect("读消息失败")
+            .len(),
+        1
+    );
+    drop(reopened);
+
+    let raw = Connection::open(&v1_path).expect("原生连接打开 v1 失败");
+    let version: i32 = raw
+        .pragma_query_value(None, "user_version", |row| row.get(0))
+        .expect("读取 user_version 失败");
+    assert_eq!(
+        version,
+        i32::try_from(CURRENT_SCHEMA_VERSION).expect("版本不超 i32")
+    );
+    let journal_mode: String = raw
+        .pragma_query_value(None, "journal_mode", |row| row.get(0))
+        .expect("读取 journal_mode 失败");
+    assert_eq!(journal_mode.to_ascii_lowercase(), "wal");
+
+    // 验证表结构上的 ON DELETE CASCADE 外键约束生效。
+    raw.execute_batch("PRAGMA foreign_keys = ON;")
+        .expect("开启外键失败");
+    raw.execute("DELETE FROM sessions WHERE id = 's1'", [])
+        .expect("删除会话失败");
+    let remaining_msgs: i64 = raw
+        .query_row("SELECT COUNT(*) FROM messages", [], |row| row.get(0))
+        .expect("统计剩余消息失败");
+    assert_eq!(remaining_msgs, 0, "删除会话后应级联清理 messages");
+    drop(raw);
+
+    // 2. user_version = 99（未来版本）拒绝打开且零覆盖。
+    let (_dir2, future_path) = temp_db_path();
+    {
+        let raw = Connection::open(&future_path).expect("创建未来版本库失败");
+        raw.execute_batch(
+            "CREATE TABLE sentinel (k TEXT PRIMARY KEY, v TEXT NOT NULL);
+             INSERT INTO sentinel (k, v) VALUES ('keep', 'untouched');
+             PRAGMA user_version = 99;",
+        )
+        .expect("初始化未来版本库失败");
+    }
+    let err = SqliteStorage::open(&future_path).expect_err("必须拒绝 user_version = 99");
+    assert!(
+        matches!(err, CoreError::Storage { .. }),
+        "高版本拒绝应返回 CoreError::Storage，实际：{err:?}"
+    );
+    {
+        let raw = Connection::open(&future_path).expect("校验未来版本库失败");
+        let version: i32 = raw
+            .pragma_query_value(None, "user_version", |row| row.get(0))
+            .expect("读 user_version 失败");
+        assert_eq!(version, 99, "拒绝打开后不得篡改 user_version");
+        let sentinel: String = raw
+            .query_row("SELECT v FROM sentinel WHERE k = 'keep'", [], |row| {
+                row.get(0)
+            })
+            .expect("未来版本库既有数据必须完好");
+        assert_eq!(sentinel, "untouched");
+        let journal_mode: String = raw
+            .pragma_query_value(None, "journal_mode", |row| row.get(0))
+            .expect("读 journal_mode 失败");
+        assert_ne!(
+            journal_mode.to_ascii_lowercase(),
+            "wal",
+            "拒绝打开未来版本时不得先修改文件 journal_mode"
+        );
+    }
+
+    // 3. user_version = -1（非法负版本）同样拒绝且不覆盖。
+    let (_dir3, neg_path) = temp_db_path();
+    {
+        let raw = Connection::open(&neg_path).expect("创建负版本库失败");
+        raw.execute_batch("PRAGMA user_version = -1;")
+            .expect("写入负版本失败");
+    }
+    let neg_err = SqliteStorage::open(&neg_path).expect_err("必须拒绝负 user_version");
+    assert!(matches!(neg_err, CoreError::Storage { .. }));
+}
+
+#[tokio::test]
+async fn batch_append_rolls_back_atomically_on_fk_or_unique_conflict_and_validates_inputs() {
+    let (_dir, db_path) = temp_db_path();
+    let storage = SqliteStorage::open(&db_path).expect("打开数据库失败");
+
+    // 1. 未创建会话写入消息与 Trace，均触发外键失败返回 CoreError::Storage 且表无残留。
+    let fk_msg_err = storage
+        .append_messages(
+            "missing-session",
+            &[StoredMessage {
+                id: "orphan-m1".into(),
+                session_id: "missing-session".into(),
+                seq: 0,
+                message: text_message(Role::User, "orphan"),
+                created_at_ms: 100,
+            }],
+        )
+        .await
+        .expect_err("缺失外键写入消息必须失败");
+    assert!(matches!(fk_msg_err, CoreError::Storage { .. }));
+
+    let fk_trace_err = storage
+        .append_traces(
+            "missing-session",
+            &[TraceEntry {
+                id: "orphan-t1".into(),
+                session_id: "missing-session".into(),
+                step_index: 0,
+                model: None,
+                duration_ms: 10,
+                stop_reason: None,
+                usage: TokenUsage::default(),
+                tool_calls: Vec::new(),
+                created_at_ms: 100,
+            }],
+        )
+        .await
+        .expect_err("缺失外键写入 Trace 必须失败");
+    assert!(matches!(fk_trace_err, CoreError::Storage { .. }));
+
+    // 2. 创建会话并测试重复 create_session。
+    storage
+        .create_session(make_session("s1", "原始标题", None, 100, 200))
+        .await
+        .expect("创建 s1 失败");
+    let dup_sess_err = storage
+        .create_session(make_session("s1", "覆盖标题", None, 999, 999))
+        .await
+        .expect_err("重复 session id 必须失败");
+    assert!(matches!(dup_sess_err, CoreError::Storage { .. }));
+    assert_eq!(
+        storage
+            .get_session("s1")
+            .await
+            .expect("读取 s1 失败")
+            .expect("s1 应存在")
+            .title,
+        "原始标题"
+    );
+
+    // 3. 写入 seq=0，然后批量写入 [seq=1 (合法), seq=0 (唯一键冲突)]，验证整批回滚且 updated_at_ms 未脏改。
+    storage
+        .append_messages(
+            "s1",
+            &[StoredMessage {
+                id: "m0".into(),
+                session_id: "s1".into(),
+                seq: 0,
+                message: text_message(Role::User, "first"),
+                created_at_ms: 300,
+            }],
+        )
+        .await
+        .expect("写入首条消息失败");
+
+    let seq_conflict_err = storage
+        .append_messages(
+            "s1",
+            &[
+                StoredMessage {
+                    id: "m1-should-rollback".into(),
+                    session_id: "s1".into(),
+                    seq: 1,
+                    message: text_message(Role::Assistant, "should not persist"),
+                    created_at_ms: 9999,
+                },
+                StoredMessage {
+                    id: "m2-seq-dup".into(),
+                    session_id: "s1".into(),
+                    seq: 0,
+                    message: text_message(Role::User, "dup seq"),
+                    created_at_ms: 9999,
+                },
+            ],
+        )
+        .await
+        .expect_err("第 2 条 seq 冲突必须失败");
+    assert!(matches!(seq_conflict_err, CoreError::Storage { .. }));
+    let msgs_after_seq_err = storage.load_messages("s1").await.expect("读取消息失败");
+    assert_eq!(
+        msgs_after_seq_err.len(),
+        1,
+        "seq 冲突时第 1 条消息必须随事务回滚"
+    );
+    assert_eq!(msgs_after_seq_err[0].id, "m0");
+    assert_eq!(
+        storage
+            .get_session("s1")
+            .await
+            .expect("读取会话失败")
+            .expect("s1 应存在")
+            .updated_at_ms,
+        300,
+        "事务回滚后 sessions.updated_at_ms 不得被脏改"
+    );
+
+    // 4. Trace 批量主键冲突同样整批回滚。
+    storage
+        .append_traces(
+            "s1",
+            &[TraceEntry {
+                id: "t0".into(),
+                session_id: "s1".into(),
+                step_index: 0,
+                model: None,
+                duration_ms: 50,
+                stop_reason: None,
+                usage: TokenUsage::default(),
+                tool_calls: Vec::new(),
+                created_at_ms: 400,
+            }],
+        )
+        .await
+        .expect("写入首条 Trace 失败");
+
+    let trace_conflict_err = storage
+        .append_traces(
+            "s1",
+            &[
+                TraceEntry {
+                    id: "t1-should-rollback".into(),
+                    session_id: "s1".into(),
+                    step_index: 1,
+                    model: None,
+                    duration_ms: 60,
+                    stop_reason: None,
+                    usage: TokenUsage::default(),
+                    tool_calls: Vec::new(),
+                    created_at_ms: 8888,
+                },
+                TraceEntry {
+                    id: "t0".into(),
+                    session_id: "s1".into(),
+                    step_index: 2,
+                    model: None,
+                    duration_ms: 70,
+                    stop_reason: None,
+                    usage: TokenUsage::default(),
+                    tool_calls: Vec::new(),
+                    created_at_ms: 8888,
+                },
+            ],
+        )
+        .await
+        .expect_err("第 2 条 Trace 主键冲突必须失败");
+    assert!(matches!(trace_conflict_err, CoreError::Storage { .. }));
+    let traces_after_err = storage.load_traces("s1").await.expect("读取 Trace 失败");
+    assert_eq!(
+        traces_after_err.len(),
+        1,
+        "Trace 主键冲突时第 1 条必须随事务回滚"
+    );
+    assert_eq!(
+        storage
+            .get_session("s1")
+            .await
+            .expect("读取会话失败")
+            .expect("s1 应存在")
+            .updated_at_ms,
+        400
+    );
+
+    // 5. 空批量是幂等 no-op，不修改 updated_at_ms。
+    storage
+        .append_messages("s1", &[])
+        .await
+        .expect("空消息批应成功");
+    storage
+        .append_traces("s1", &[])
+        .await
+        .expect("空 Trace 批应成功");
+    assert_eq!(
+        storage
+            .get_session("s1")
+            .await
+            .expect("读 s1 失败")
+            .expect("s1 存在")
+            .updated_at_ms,
+        400
+    );
+
+    // 6. 入参校验均返回 CoreError::InvalidInput。
+    assert!(matches!(
+        storage
+            .create_session(make_session("   ", "空 ID", None, 0, 0))
+            .await,
+        Err(CoreError::InvalidInput { .. })
+    ));
+    assert!(matches!(
+        storage.get_session("  ").await,
+        Err(CoreError::InvalidInput { .. })
+    ));
+    assert!(matches!(
+        storage.load_messages("").await,
+        Err(CoreError::InvalidInput { .. })
+    ));
+    assert!(matches!(
+        storage.load_traces("\t").await,
+        Err(CoreError::InvalidInput { .. })
+    ));
+    assert!(matches!(
+        storage.append_messages(" ", &[]).await,
+        Err(CoreError::InvalidInput { .. })
+    ));
+    assert!(matches!(
+        storage
+            .append_messages(
+                "s1",
+                &[StoredMessage {
+                    id: "m-mismatch".into(),
+                    session_id: "other-session".into(),
+                    seq: 2,
+                    message: text_message(Role::User, "x"),
+                    created_at_ms: 500,
+                }]
+            )
+            .await,
+        Err(CoreError::InvalidInput { .. })
+    ));
+    assert!(matches!(
+        storage
+            .append_messages(
+                "s1",
+                &[StoredMessage {
+                    id: "m-overflow".into(),
+                    session_id: "s1".into(),
+                    seq: (i64::MAX as u64) + 1,
+                    message: text_message(Role::User, "overflow"),
+                    created_at_ms: 500,
+                }]
+            )
+            .await,
+        Err(CoreError::InvalidInput { .. })
+    ));
+    assert!(matches!(
+        storage
+            .append_traces(
+                "s1",
+                &[TraceEntry {
+                    id: "t-mismatch".into(),
+                    session_id: "other".into(),
+                    step_index: 0,
+                    model: None,
+                    duration_ms: 1,
+                    stop_reason: None,
+                    usage: TokenUsage::default(),
+                    tool_calls: Vec::new(),
+                    created_at_ms: 500,
+                }]
+            )
+            .await,
+        Err(CoreError::InvalidInput { .. })
+    ));
+    assert!(matches!(
+        storage
+            .append_traces(
+                "s1",
+                &[TraceEntry {
+                    id: "t-overflow-dur".into(),
+                    session_id: "s1".into(),
+                    step_index: 0,
+                    model: None,
+                    duration_ms: u64::MAX,
+                    stop_reason: None,
+                    usage: TokenUsage::default(),
+                    tool_calls: Vec::new(),
+                    created_at_ms: 500,
+                }]
+            )
+            .await,
+        Err(CoreError::InvalidInput { .. })
+    ));
+    assert!(matches!(
+        storage
+            .append_traces(
+                "s1",
+                &[TraceEntry {
+                    id: "t-overflow-tok".into(),
+                    session_id: "s1".into(),
+                    step_index: 0,
+                    model: None,
+                    duration_ms: 1,
+                    stop_reason: None,
+                    usage: TokenUsage {
+                        input_tokens: 1,
+                        output_tokens: 1,
+                        cache_read_tokens: Some(u64::MAX),
+                        cache_creation_tokens: None,
+                        reasoning_tokens: None,
+                        total_tokens: None,
+                    },
+                    tool_calls: Vec::new(),
+                    created_at_ms: 500,
+                }]
+            )
+            .await,
+        Err(CoreError::InvalidInput { .. })
+    ));
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn concurrent_wal_reads_and_writes_across_tasks_and_instances() {
+    let (_dir, db_path) = temp_db_path();
+    let primary = SqliteStorage::open(&db_path).expect("初始化并发库失败");
+
+    let writer_count = 4usize;
+    let msgs_per_writer = 25u64;
+    let mut handles = Vec::new();
+
+    for w in 0..writer_count {
+        let path = db_path.clone();
+        handles.push(tokio::spawn(async move {
+            let storage = SqliteStorage::open(&path).expect("独立实例打开失败");
+            let sid = format!("concurrent-{w}");
+            storage
+                .create_session(make_session(&sid, &format!("并发 {w}"), None, 1000, 1000))
+                .await
+                .expect("并发创建会话失败");
+            for seq in 0..msgs_per_writer {
+                let ts = 1000 + i64::try_from(seq).expect("seq 不超 i64");
+                storage
+                    .append_messages(
+                        &sid,
+                        &[StoredMessage {
+                            id: format!("{sid}-m-{seq}"),
+                            session_id: sid.clone(),
+                            seq,
+                            message: text_message(Role::User, &format!("msg-{w}-{seq}")),
+                            created_at_ms: ts,
+                        }],
+                    )
+                    .await
+                    .expect("并发写消息失败");
+                storage
+                    .append_traces(
+                        &sid,
+                        &[TraceEntry {
+                            id: format!("{sid}-t-{seq}"),
+                            session_id: sid.clone(),
+                            step_index: u32::try_from(seq).expect("seq 不超 u32"),
+                            model: Some("gpt-5".into()),
+                            duration_ms: 10 + seq,
+                            stop_reason: Some(StopReason::EndTurn),
+                            usage: TokenUsage {
+                                input_tokens: 10,
+                                output_tokens: 5,
+                                ..TokenUsage::default()
+                            },
+                            tool_calls: Vec::new(),
+                            created_at_ms: ts,
+                        }],
+                    )
+                    .await
+                    .expect("并发写 Trace 失败");
+            }
+        }));
+    }
+
+    // 同时启动并发读任务（使用主实例克隆 + 独立连接实例）。
+    for r in 0..2 {
+        let reader = if r == 0 {
+            primary.clone()
+        } else {
+            SqliteStorage::open(&db_path).expect("独立读实例打开失败")
+        };
+        handles.push(tokio::spawn(async move {
+            for _ in 0..40 {
+                let sessions = reader
+                    .list_sessions()
+                    .await
+                    .expect("并发 list_sessions 失败");
+                for s in &sessions {
+                    let _ = reader.load_messages(&s.id).await.expect("并发读消息失败");
+                    let _ = reader.load_traces(&s.id).await.expect("并发读 Trace 失败");
+                }
+            }
+        }));
+    }
+
+    for handle in handles {
+        handle.await.expect("并发任务不应 panic");
+    }
+
+    let sessions = primary.list_sessions().await.expect("最终列出会话失败");
+    assert_eq!(sessions.len(), writer_count);
+    for w in 0..writer_count {
+        let sid = format!("concurrent-{w}");
+        let msgs = primary.load_messages(&sid).await.expect("最终读消息失败");
+        let traces = primary.load_traces(&sid).await.expect("最终读 Trace 失败");
+        assert_eq!(
+            msgs.len(),
+            usize::try_from(msgs_per_writer).expect("转换长度")
+        );
+        assert_eq!(
+            traces.len(),
+            usize::try_from(msgs_per_writer).expect("转换长度")
+        );
+        for (idx, m) in msgs.iter().enumerate() {
+            assert_eq!(m.seq, u64::try_from(idx).expect("转换索引"));
+        }
+    }
+}
+
+#[tokio::test]
+async fn trace_redacts_secrets_verified_via_raw_sql_while_preserving_ir_and_base64() {
+    let (_dir, db_path) = temp_db_path();
+    let storage = SqliteStorage::open(&db_path).expect("打开数据库失败");
+    storage
+        .create_session(make_session(
+            "sec-s1",
+            "安全脱敏测试",
+            Some("claude-3-7"),
+            100,
+            100,
+        ))
+        .await
+        .expect("创建会话失败");
+
+    let opaque_sig = "sig_anthropic_must_stay_intact_sk-ant-not-redacted-in-messages";
+    let opaque_enc = "enc_responses_must_stay_intact_9876543210";
+    let base64_img = "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNkYAAAAAYAAjCB0C8AAAAASUVORK5CYII=";
+
+    // 写入消息表：必须原样保留 ReasoningOpaque.payload 与 ImageSource::Base64。
+    storage
+        .append_messages(
+            "sec-s1",
+            &[StoredMessage {
+                id: "sec-m0".into(),
+                session_id: "sec-s1".into(),
+                seq: 0,
+                message: Message {
+                    role: Role::Assistant,
+                    content: vec![
+                        ContentBlock::Thinking {
+                            text: "推理".into(),
+                            opaque: Some(ReasoningOpaque {
+                                protocol: ProtocolKind::AnthropicMessages,
+                                payload: opaque_sig.into(),
+                                item_id: None,
+                            }),
+                        },
+                        ContentBlock::RedactedThinking {
+                            opaque: ReasoningOpaque {
+                                protocol: ProtocolKind::OpenAiResponses,
+                                payload: opaque_enc.into(),
+                                item_id: Some("rs_keep".into()),
+                            },
+                        },
+                        ContentBlock::Image {
+                            source: ImageSource::Base64 {
+                                media_type: "image/png".into(),
+                                data: base64_img.into(),
+                            },
+                        },
+                    ],
+                },
+                created_at_ms: 200,
+            }],
+        )
+        .await
+        .expect("写入消息失败");
+
+    let trace = TraceEntry {
+        id: "sec-tr0".into(),
+        session_id: "sec-s1".into(),
+        step_index: 0,
+        model: Some("claude-3-7".into()),
+        duration_ms: 330,
+        stop_reason: Some(StopReason::ToolUse),
+        usage: TokenUsage {
+            input_tokens: 100,
+            output_tokens: 40,
+            ..TokenUsage::default()
+        },
+        tool_calls: vec![TraceToolRecord {
+            tool_use_id: "call_sec".into(),
+            tool_name: "run_shell".into(),
+            arguments: json!({
+                "api_key": "val_api_key_01",
+                "APIKEY": "val_apikey_02",
+                "x-api-key": "val_x_api_key_03",
+                "Authorization": "Bearer val_auth_04",
+                "nested": {
+                    "auth_token": "val_auth_tok_05",
+                    "access-token": "val_access_tok_06",
+                    "refreshToken": "val_refresh_tok_07",
+                    "id_token": "val_id_tok_08",
+                    "secret": "val_secret_09",
+                    "client_secret": "val_client_sec_10",
+                    "password": "val_password_11",
+                    "passwd": "val_passwd_12",
+                    "private_key": "val_priv_key_13",
+                    "credential": {"user": "u", "pass": "val_cred_obj_14"},
+                    "session_token": "val_sess_tok_15",
+                    "bearer_token": "val_bearer_tok_16",
+                    "api_key": null,
+                    "safe_field": "preserve-me"
+                },
+                "command": "curl -H 'Authorization: Bearer inline_bearer_17' -H 'x-api-key: inline_xkey_18' --data 'sk-ant-api03-SECRETANT19 sk-proj-SECRETOAI20 ghp_SECRETGH212223 gho_SECRETOAUTH2425 AIzaSySECRETGOOGLE26 AKIASECRETACCESSKEY7 api_key=p_ak_28&token=p_tok_29&secret=p_sec_30&password=p_pwd_31'"
+            }),
+            output: ToolOutput {
+                content: vec![
+                    ToolResultContent::Text(
+                        r#"{"status":"ok","api_key":"out_json_key_32","deep":{"client_secret":"out_json_cs_33","token_count":42}}"#
+                            .into(),
+                    ),
+                    ToolResultContent::Text(
+                        "log line: {\"password\":\"mixed_json_pwd_34\",\"private_key\":\"mixed_json_pk_35\"} fetched https://myuser:mypass_36@internal.example.com/hook?token=url_tok_37&safe=ok Bearer cn_tok_38失败原因"
+                            .into(),
+                    ),
+                    ToolResultContent::Text(
+                        "curl -H 'Authorization: ApiKey prod_elastic_42' -H 'Authorization: Bot bot_tok_43' -H 'Authorization: Digest username=\"alice\", response=\"digest_hash_44\"' https://[::1]:8080/cb?accesstoken=ipv6_tok_45\nprivate_key=\"-----BEGIN PRIVATE KEY-----\nMIIEv_PEM_SECRET_46\n-----END PRIVATE KEY-----\"\nBearer \\\"esc_bearer_47\\\" \\\"url\\\": \\\"https://eu:ep_48@host/p?token=et_49\\\"\nBearer \"trunc_bearer_50\n\"password\": \"next_line_pwd_52\"\nraw1: \\\"api_key\\\": \\\"trunc_key_51\nraw2: \\\"password\\\": \\\"next_line_esc_pwd_53\\\""
+                            .into(),
+                    ),
+                    ToolResultContent::Image(ImageSource::Url {
+                        url: "https://imgu:imgp_39@cdn.example.com/pic.png?token=img_tok_40&api_key=img_ak_41&width=640".into(),
+                    }),
+                    ToolResultContent::Image(ImageSource::Base64 {
+                        media_type: "image/png".into(),
+                        data: base64_img.into(),
+                    }),
+                ],
+                is_error: false,
+            },
+            duration_ms: 85,
+        }],
+        created_at_ms: 250,
+    };
+
+    storage
+        .append_traces("sec-s1", &[trace])
+        .await
+        .expect("写入 Trace 失败");
+
+    // 1. 通过 load_traces 验证结构化脱敏结果与保留字段。
+    let loaded_traces = storage
+        .load_traces("sec-s1")
+        .await
+        .expect("读取 Trace 失败");
+    assert_eq!(loaded_traces.len(), 1);
+    let rec = &loaded_traces[0].tool_calls[0];
+    assert_eq!(rec.arguments["api_key"], Value::String("[REDACTED]".into()));
+    assert_eq!(rec.arguments["APIKEY"], Value::String("[REDACTED]".into()));
+    assert_eq!(
+        rec.arguments["x-api-key"],
+        Value::String("[REDACTED]".into())
+    );
+    assert_eq!(
+        rec.arguments["Authorization"],
+        Value::String("[REDACTED]".into())
+    );
+    assert_eq!(
+        rec.arguments["nested"]["password"],
+        Value::String("[REDACTED]".into())
+    );
+    assert_eq!(
+        rec.arguments["nested"]["credential"],
+        Value::String("[REDACTED]".into())
+    );
+    assert!(
+        rec.arguments["nested"]["api_key"].is_null(),
+        "null 敏感键必须保持 null"
+    );
+    assert_eq!(
+        rec.arguments["nested"]["safe_field"],
+        Value::String("preserve-me".into())
+    );
+
+    match &rec.output.content[0] {
+        ToolResultContent::Text(json_text) => {
+            let parsed: Value = serde_json::from_str(json_text).expect("脱敏后仍应是合法 JSON");
+            assert_eq!(parsed["status"], "ok");
+            assert_eq!(parsed["api_key"], "[REDACTED]");
+            assert_eq!(parsed["deep"]["client_secret"], "[REDACTED]");
+            assert_eq!(parsed["deep"]["token_count"], 42);
+        }
+        other => panic!("预期 Text，实际：{other:?}"),
+    }
+    match &rec.output.content[1] {
+        ToolResultContent::Text(mixed) => {
+            assert!(mixed.contains("safe=ok"), "非敏感查询参数应保留：{mixed}");
+            assert!(mixed.contains("失败原因"), "紧邻中文不应被截断：{mixed}");
+            assert!(
+                mixed.contains(
+                    "https://[REDACTED]@internal.example.com/hook?token=[REDACTED]&safe=ok"
+                ),
+                "URL 凭据与 token 参数应脱敏：{mixed}"
+            );
+        }
+        other => panic!("预期 Text，实际：{other:?}"),
+    }
+    match &rec.output.content[2] {
+        ToolResultContent::Text(extra) => {
+            assert!(
+                extra.contains("Authorization: [REDACTED]'"),
+                "自定义/多段 Authorization 方案应整体脱敏：{extra}"
+            );
+            assert!(
+                extra.contains("https://[::1]:8080/cb?accesstoken=[REDACTED]"),
+                "IPv6 URL 敏感参数应完整脱敏：{extra}"
+            );
+            assert!(
+                extra.contains("private_key=\"[REDACTED]\""),
+                "多行 PEM 私钥应整体脱敏：{extra}"
+            );
+            assert!(
+                extra.contains("Bearer \\\"[REDACTED]\\\" \\\"url\\\": \\\"https://[REDACTED]@host/p?token=[REDACTED]\\\""),
+                "转义 Bearer 与转义 URL 应脱敏且保持结构：{extra}"
+            );
+            assert!(
+                extra.contains("Bearer \"[REDACTED]\n\"password\": \"[REDACTED]\""),
+                "截断引号不得窃取下一行带引号敏感键：{extra}"
+            );
+            assert!(
+                extra.contains("raw1: \\\"api_key\\\": \\\"[REDACTED]\nraw2: \\\"password\\\": \\\"[REDACTED]\\\""),
+                "截断转义引号不得窃取下一行转义敏感键：{extra}"
+            );
+        }
+        other => panic!("预期 Text，实际：{other:?}"),
+    }
+    match &rec.output.content[3] {
+        ToolResultContent::Image(ImageSource::Url { url }) => {
+            assert_eq!(
+                url,
+                "https://[REDACTED]@cdn.example.com/pic.png?token=[REDACTED]&api_key=[REDACTED]&width=640"
+            );
+        }
+        other => panic!("预期 Image(Url)，实际：{other:?}"),
+    }
+    match &rec.output.content[4] {
+        ToolResultContent::Image(ImageSource::Base64 { media_type, data }) => {
+            assert_eq!(media_type, "image/png");
+            assert_eq!(data, base64_img, "ToolOutput 中 Base64 图片数据必须无损");
+        }
+        other => panic!("预期 Image(Base64)，实际：{other:?}"),
+    }
+
+    // 2. 原生 SQL 直查 traces.tool_calls_json，验证零明文密钥残留。
+    drop(storage);
+    let raw = Connection::open(&db_path).expect("原生连接打开数据库失败");
+    let raw_tool_calls_json: String = raw
+        .query_row(
+            "SELECT tool_calls_json FROM traces WHERE id = 'sec-tr0'",
+            [],
+            |row| row.get(0),
+        )
+        .expect("原生查询 tool_calls_json 失败");
+
+    let forbidden_leaks = [
+        "val_api_key_01",
+        "val_apikey_02",
+        "val_x_api_key_03",
+        "val_auth_04",
+        "val_auth_tok_05",
+        "val_access_tok_06",
+        "val_refresh_tok_07",
+        "val_id_tok_08",
+        "val_secret_09",
+        "val_client_sec_10",
+        "val_password_11",
+        "val_passwd_12",
+        "val_priv_key_13",
+        "val_cred_obj_14",
+        "val_sess_tok_15",
+        "val_bearer_tok_16",
+        "inline_bearer_17",
+        "inline_xkey_18",
+        "SECRETANT19",
+        "SECRETOAI20",
+        "SECRETGH212223",
+        "SECRETOAUTH2425",
+        "SECRETGOOGLE26",
+        "AKIASECRETACCESSKEY7",
+        "p_ak_28",
+        "p_tok_29",
+        "p_sec_30",
+        "p_pwd_31",
+        "out_json_key_32",
+        "out_json_cs_33",
+        "mixed_json_pwd_34",
+        "mixed_json_pk_35",
+        "myuser",
+        "mypass_36",
+        "url_tok_37",
+        "cn_tok_38",
+        "imgu",
+        "imgp_39",
+        "img_tok_40",
+        "img_ak_41",
+        "prod_elastic_42",
+        "bot_tok_43",
+        "digest_hash_44",
+        "ipv6_tok_45",
+        "MIIEv_PEM_SECRET_46",
+        "esc_bearer_47",
+        "ep_48",
+        "et_49",
+        "trunc_bearer_50",
+        "trunc_key_51",
+        "next_line_pwd_52",
+        "next_line_esc_pwd_53",
+    ];
+    for leak in forbidden_leaks {
+        assert!(
+            !raw_tool_calls_json.contains(leak),
+            "traces.tool_calls_json 残留明文密钥 `{leak}`：{raw_tool_calls_json}"
+        );
+    }
+    assert!(raw_tool_calls_json.contains("[REDACTED]"));
+    drop(raw);
+
+    // 3. 重开验证 messages 表内 ReasoningOpaque 与 Base64 无损不变。
+    let reopened = SqliteStorage::open(&db_path).expect("重开数据库失败");
+    let msgs = reopened.load_messages("sec-s1").await.expect("读消息失败");
+    assert_eq!(msgs.len(), 1);
+    match &msgs[0].message.content[0] {
+        ContentBlock::Thinking {
+            opaque: Some(opaque),
+            ..
+        } => assert_eq!(opaque.payload, opaque_sig),
+        other => panic!("预期保留 Thinking opaque，实际：{other:?}"),
+    }
+    match &msgs[0].message.content[1] {
+        ContentBlock::RedactedThinking { opaque } => {
+            assert_eq!(opaque.payload, opaque_enc);
+            assert_eq!(opaque.item_id.as_deref(), Some("rs_keep"));
+        }
+        other => panic!("预期保留 RedactedThinking opaque，实际：{other:?}"),
+    }
+    match &msgs[0].message.content[2] {
+        ContentBlock::Image {
+            source: ImageSource::Base64 { data, .. },
+        } => assert_eq!(data, base64_img),
+        other => panic!("预期保留消息 Base64 图片，实际：{other:?}"),
+    }
+}
+
+// --- AgentRuntime 集成测试辅助桩 ---
+
+struct VecEventStream {
+    events: VecDeque<Result<ModelStreamEvent, CoreError>>,
+}
+
+impl Stream for VecEventStream {
+    type Item = Result<ModelStreamEvent, CoreError>;
+
+    fn poll_next(mut self: Pin<&mut Self>, _cx: &mut Context<'_>) -> Poll<Option<Self::Item>> {
+        Poll::Ready(self.events.pop_front())
+    }
+}
+
+struct ScriptedProvider {
+    turns: Mutex<VecDeque<Vec<Result<ModelStreamEvent, CoreError>>>>,
+}
+
+impl ScriptedProvider {
+    fn new(turns: Vec<Vec<Result<ModelStreamEvent, CoreError>>>) -> Arc<Self> {
+        Arc::new(Self {
+            turns: Mutex::new(turns.into()),
+        })
+    }
+}
+
+impl ModelProvider for ScriptedProvider {
+    fn id(&self) -> &str {
+        "scripted-mock"
+    }
+
+    fn protocol(&self) -> ProtocolKind {
+        ProtocolKind::AnthropicMessages
+    }
+
+    fn stream(
+        &self,
+        _request: ModelRequest,
+        _cancel: CancelToken,
+    ) -> BoxFuture<'_, Result<ModelStream, CoreError>> {
+        let events = self
+            .turns
+            .lock()
+            .expect("获取 scripted provider 锁失败")
+            .pop_front()
+            .expect("测试脚本已耗尽");
+        Box::pin(async move {
+            Ok(Box::pin(VecEventStream {
+                events: events.into(),
+            }) as ModelStream)
+        })
+    }
+}
+
+struct EchoTool {
+    name: String,
+    calls: Arc<AtomicUsize>,
+}
+
+impl Tool for EchoTool {
+    fn definition(&self) -> ToolDefinition {
+        ToolDefinition {
+            name: self.name.clone(),
+            description: "测试回显工具".into(),
+            input_schema: json!({"type": "object"}),
+            strict: None,
+        }
+    }
+
+    fn execute(
+        &self,
+        call: ToolCallContext,
+        _cancel: CancelToken,
+    ) -> BoxFuture<'_, Result<ToolOutput, CoreError>> {
+        self.calls.fetch_add(1, Ordering::SeqCst);
+        Box::pin(async move {
+            Ok(ToolOutput {
+                content: vec![ToolResultContent::Text(format!(
+                    "ran:{}:{}",
+                    call.tool_name, call.arguments
+                ))],
+                is_error: false,
+            })
+        })
+    }
+}
+
+fn tool_turn_events(calls: &[(&str, &str, &str)]) -> Vec<Result<ModelStreamEvent, CoreError>> {
+    let mut out = vec![
+        Ok(ModelStreamEvent::MessageStart {
+            response_id: Some("resp-tool".into()),
+            model: Some("mock-model".into()),
+            usage: Some(PartialUsage {
+                input_tokens: Some(50),
+                output_tokens: Some(20),
+                ..PartialUsage::default()
+            }),
+        }),
+        Ok(ModelStreamEvent::BlockStart {
+            index: 0,
+            kind: StreamBlockKind::Thinking,
+        }),
+        Ok(ModelStreamEvent::BlockDelta {
+            index: 0,
+            delta: StreamBlockDelta::Thinking("需要调用工具".into()),
+        }),
+        Ok(ModelStreamEvent::BlockDelta {
+            index: 0,
+            delta: StreamBlockDelta::ThinkingOpaque(ReasoningOpaque {
+                protocol: ProtocolKind::AnthropicMessages,
+                payload: "sig_step0".into(),
+                item_id: None,
+            }),
+        }),
+        Ok(ModelStreamEvent::BlockStop { index: 0 }),
+    ];
+    for (idx, (id, name, args)) in calls.iter().enumerate() {
+        let block_idx = u32::try_from(idx + 1).expect("块索引不超 u32");
+        out.push(Ok(ModelStreamEvent::BlockStart {
+            index: block_idx,
+            kind: StreamBlockKind::ToolUse {
+                id: (*id).to_owned(),
+                name: (*name).to_owned(),
+            },
+        }));
+        out.push(Ok(ModelStreamEvent::BlockDelta {
+            index: block_idx,
+            delta: StreamBlockDelta::ToolInputJson((*args).to_owned()),
+        }));
+        out.push(Ok(ModelStreamEvent::BlockStop { index: block_idx }));
+    }
+    out.push(Ok(ModelStreamEvent::MessageDelta {
+        stop_reason: Some(StopReason::ToolUse),
+        usage: None,
+    }));
+    out.push(Ok(ModelStreamEvent::MessageStop));
+    out
+}
+
+fn final_text_events(text: &str) -> Vec<Result<ModelStreamEvent, CoreError>> {
+    vec![
+        Ok(ModelStreamEvent::MessageStart {
+            response_id: Some("resp-final".into()),
+            model: Some("mock-model".into()),
+            usage: Some(PartialUsage {
+                input_tokens: Some(80),
+                output_tokens: Some(30),
+                ..PartialUsage::default()
+            }),
+        }),
+        Ok(ModelStreamEvent::BlockStart {
+            index: 0,
+            kind: StreamBlockKind::Text,
+        }),
+        Ok(ModelStreamEvent::BlockDelta {
+            index: 0,
+            delta: StreamBlockDelta::Text(text.to_owned()),
+        }),
+        Ok(ModelStreamEvent::BlockStop { index: 0 }),
+        Ok(ModelStreamEvent::MessageDelta {
+            stop_reason: Some(StopReason::EndTurn),
+            usage: None,
+        }),
+        Ok(ModelStreamEvent::MessageStop),
+    ]
+}
+
+#[tokio::test]
+async fn agent_runtime_two_step_tool_loop_and_cancel_recovery_across_reopen() {
+    let (_dir, db_path) = temp_db_path();
+
+    {
+        let storage = Arc::new(SqliteStorage::open(&db_path).expect("打开数据库失败"));
+        storage
+            .create_session(make_session(
+                "rt-ok",
+                "两步工具循环",
+                Some("mock-model"),
+                100,
+                100,
+            ))
+            .await
+            .expect("创建 rt-ok 失败");
+        storage
+            .create_session(make_session(
+                "rt-cancel",
+                "工具期取消",
+                Some("mock-model"),
+                200,
+                200,
+            ))
+            .await
+            .expect("创建 rt-cancel 失败");
+
+        // 1. 两步工具循环：Step 0 调用 2 个工具，Step 1 收敛最终回复。
+        let provider_ok = ScriptedProvider::new(vec![
+            tool_turn_events(&[
+                ("tu-1", "echo_tool", r#"{"step":"a"}"#),
+                ("tu-2", "echo_tool", r#"{"step":"b"}"#),
+            ]),
+            final_text_events("两个工具均已执行完毕"),
+        ]);
+        let tool_ok = Arc::new(EchoTool {
+            name: "echo_tool".into(),
+            calls: Arc::new(AtomicUsize::new(0)),
+        });
+        let runtime_ok = AgentRuntime::new(provider_ok)
+            .with_tools(vec![tool_ok])
+            .with_storage(storage.clone());
+
+        let cancel_ok = CancelSource::new();
+        let res_ok = runtime_ok
+            .run_turn(
+                TurnRequest::new(
+                    "rt-ok",
+                    "mock-model",
+                    vec![text_message(Role::User, "执行两步任务")],
+                ),
+                cancel_ok.token(),
+            )
+            .await
+            .expect("两步循环应正常完成");
+        assert_eq!(res_ok.outcome, RunOutcome::Completed);
+        assert_eq!(res_ok.steps_completed, 2);
+
+        // 2. 工具期取消：第 1 个工具产出结果后触发取消，内核应将配对的 Assistant(ToolUse×2) + Tool(ToolResult×2) 原子写回。
+        let cancel_src = CancelSource::new();
+        let provider_cancel = ScriptedProvider::new(vec![tool_turn_events(&[
+            ("cu-1", "cancel_tool", r#"{"idx":1}"#),
+            ("cu-2", "cancel_tool", r#"{"idx":2}"#),
+        ])]);
+        let cancel_calls = Arc::new(AtomicUsize::new(0));
+        let tool_cancel = Arc::new(EchoTool {
+            name: "cancel_tool".into(),
+            calls: Arc::clone(&cancel_calls),
+        });
+        let runtime_cancel = AgentRuntime::new(provider_cancel)
+            .with_tools(vec![tool_cancel])
+            .with_storage(storage);
+
+        let cancel_trigger = cancel_src.clone();
+        let res_cancel = runtime_cancel
+            .run_turn_with_sink(
+                TurnRequest::new(
+                    "rt-cancel",
+                    "mock-model",
+                    vec![text_message(Role::User, "中途取消")],
+                ),
+                cancel_src.token(),
+                move |event| {
+                    if matches!(
+                        event,
+                        AgentEvent::ToolCallFinished { tool_use_id, .. } if tool_use_id == "cu-1"
+                    ) {
+                        cancel_trigger.cancel();
+                    }
+                },
+            )
+            .await
+            .expect("取消应返回受控 RunOutcome::Cancelled");
+        assert_eq!(res_cancel.outcome, RunOutcome::Cancelled);
+        assert_eq!(
+            cancel_calls.load(Ordering::SeqCst),
+            1,
+            "取消后第 2 个工具不得执行"
+        );
+    }
+
+    // 重启并从单文件 SQLite 完整恢复两个会话。
+    let reopened = SqliteStorage::open(&db_path).expect("重启重开数据库失败");
+
+    let ok_msgs = reopened
+        .load_messages("rt-ok")
+        .await
+        .expect("恢复 rt-ok 失败");
+    assert_eq!(ok_msgs.len(), 4);
+    assert_eq!(
+        ok_msgs.iter().map(|m| m.seq).collect::<Vec<_>>(),
+        vec![0, 1, 2, 3]
+    );
+    assert_eq!(ok_msgs[0].message.role, Role::User);
+    assert_eq!(ok_msgs[1].message.role, Role::Assistant);
+    assert_eq!(ok_msgs[2].message.role, Role::Tool);
+    assert_eq!(ok_msgs[3].message.role, Role::Assistant);
+    assert!(matches!(
+        &ok_msgs[1].message.content[0],
+        ContentBlock::Thinking {
+            opaque: Some(ReasoningOpaque { payload, .. }),
+            ..
+        } if payload == "sig_step0"
+    ));
+    assert_eq!(ok_msgs[2].message.content.len(), 2);
+    for (idx, expected_id) in ["tu-1", "tu-2"].iter().enumerate() {
+        match &ok_msgs[2].message.content[idx] {
+            ContentBlock::ToolResult {
+                tool_use_id,
+                is_error,
+                ..
+            } => {
+                assert_eq!(tool_use_id, expected_id);
+                assert!(!is_error);
+            }
+            other => panic!("预期 ToolResult，实际：{other:?}"),
+        }
+    }
+
+    let cancel_msgs = reopened
+        .load_messages("rt-cancel")
+        .await
+        .expect("恢复 rt-cancel 失败");
+    assert_eq!(cancel_msgs.len(), 3);
+    assert_eq!(
+        cancel_msgs.iter().map(|m| m.seq).collect::<Vec<_>>(),
+        vec![0, 1, 2]
+    );
+    assert_eq!(cancel_msgs[0].message.role, Role::User);
+    assert_eq!(cancel_msgs[1].message.role, Role::Assistant);
+    assert_eq!(cancel_msgs[2].message.role, Role::Tool);
+    assert_eq!(cancel_msgs[2].message.content.len(), 2);
+    match &cancel_msgs[2].message.content[0] {
+        ContentBlock::ToolResult {
+            tool_use_id,
+            is_error,
+            ..
+        } => {
+            assert_eq!(tool_use_id, "cu-1");
+            assert!(!is_error, "第 1 个已执行工具应保留成功输出");
+        }
+        other => panic!("预期 cu-1 ToolResult，实际：{other:?}"),
+    }
+    match &cancel_msgs[2].message.content[1] {
+        ContentBlock::ToolResult {
+            tool_use_id,
+            is_error,
+            ..
+        } => {
+            assert_eq!(tool_use_id, "cu-2");
+            assert!(is_error, "第 2 个未执行工具应补齐取消错误 ToolResult");
+        }
+        other => panic!("预期 cu-2 ToolResult，实际：{other:?}"),
+    }
+}

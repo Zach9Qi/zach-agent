@@ -1,0 +1,936 @@
+//! 单文件 SQLite 会话与 Trace 存储插件（见 ADR-0008）。
+//!
+//! 实现 `agent_core::Storage` 全部 7 个异步方法：通过 `tokio::task::spawn_blocking`
+//! 将同步 `rusqlite` I/O 卸载至阻塞线程池，使用 `BEGIN IMMEDIATE` 事务保证批量写入与
+//! `sessions.updated_at_ms` 同步更新的原子性，并在 `append_traces` 落盘前强制脱敏敏感信息。
+
+mod redact;
+mod schema;
+
+use std::fmt;
+use std::path::{Path, PathBuf};
+use std::sync::Arc;
+
+use agent_core::{
+    BoxFuture, CoreError, Message, Role, SessionRecord, StopReason, Storage, StoredMessage,
+    TokenUsage, TraceEntry, TraceToolRecord,
+};
+use rusqlite::{Connection, OptionalExtension, TransactionBehavior, params};
+use tokio::sync::Mutex;
+
+pub use crate::schema::CURRENT_SCHEMA_VERSION;
+
+/// 基于单文件 SQLite 的 `agent_core::Storage` 实现。
+///
+/// 实例可安全克隆并在多线程异步运行时中并发共享；文件型数据库启用 WAL 与 5000ms 忙等待，
+/// 允许多个独立 `SqliteStorage::open` 实例并发读写同一数据库文件。
+#[derive(Clone)]
+pub struct SqliteStorage {
+    conn: Arc<Mutex<Connection>>,
+    path: Option<PathBuf>,
+}
+
+impl fmt::Debug for SqliteStorage {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("SqliteStorage")
+            .field(
+                "path",
+                &self.path.as_deref().unwrap_or(Path::new(":memory:")),
+            )
+            .finish()
+    }
+}
+
+impl SqliteStorage {
+    /// 打开或创建单文件 SQLite 数据库，启用 WAL/外键并执行 `PRAGMA user_version` 迁移。
+    ///
+    /// - 路径为空、纯空白或 `":memory:"` 返回 `CoreError::InvalidInput`；
+    /// - 遇到无法打开的文件路径或不受支持的高版本/负版本 Schema 返回 `CoreError::Storage`。
+    pub fn open(path: impl AsRef<Path>) -> Result<Self, CoreError> {
+        let path_ref = path.as_ref();
+        if path_ref.as_os_str().is_empty() || path_ref.to_str().is_some_and(|s| s.trim().is_empty())
+        {
+            return Err(CoreError::InvalidInput {
+                message: "SQLite 数据库路径不能为空或纯空白".into(),
+            });
+        }
+        if path_ref.as_os_str() == ":memory:" {
+            return Err(CoreError::InvalidInput {
+                message: "打开内存 SQLite 数据库请使用 SqliteStorage::open_in_memory()".into(),
+            });
+        }
+
+        let mut conn = Connection::open(path_ref).map_err(|err| CoreError::Storage {
+            message: format!("打开 SQLite 数据库失败: {err}"),
+        })?;
+        schema::configure_and_migrate(&mut conn, true)?;
+        Ok(Self {
+            conn: Arc::new(Mutex::new(conn)),
+            path: Some(path_ref.to_path_buf()),
+        })
+    }
+
+    /// 打开内存 SQLite 数据库（启用外键并完成 v1 迁移），适用于单元测试与临时场景。
+    pub fn open_in_memory() -> Result<Self, CoreError> {
+        let mut conn = Connection::open_in_memory().map_err(|err| CoreError::Storage {
+            message: format!("打开内存 SQLite 数据库失败: {err}"),
+        })?;
+        schema::configure_and_migrate(&mut conn, false)?;
+        Ok(Self {
+            conn: Arc::new(Mutex::new(conn)),
+            path: None,
+        })
+    }
+
+    /// 先在异步上下文获取连接所有权锁，再将同步 SQLite 操作卸载到阻塞线程池。
+    async fn run_blocking<T, F>(&self, op: &'static str, f: F) -> Result<T, CoreError>
+    where
+        T: Send + 'static,
+        F: FnOnce(&mut Connection) -> Result<T, CoreError> + Send + 'static,
+    {
+        let mut guard = Arc::clone(&self.conn).lock_owned().await;
+        tokio::task::spawn_blocking(move || f(&mut guard))
+            .await
+            .map_err(|err| CoreError::Storage {
+                message: format!("{op} 后台存储任务异常终止: {err}"),
+            })?
+    }
+}
+
+impl Storage for SqliteStorage {
+    fn create_session(&self, session: SessionRecord) -> BoxFuture<'_, Result<(), CoreError>> {
+        Box::pin(async move {
+            validate_non_empty("session.id", &session.id)?;
+            self.run_blocking("create_session", move |conn| {
+                conn.execute(
+                    "INSERT INTO sessions (id, title, model, created_at_ms, updated_at_ms)
+                     VALUES (?1, ?2, ?3, ?4, ?5)",
+                    params![
+                        session.id,
+                        session.title,
+                        session.model,
+                        session.created_at_ms,
+                        session.updated_at_ms,
+                    ],
+                )
+                .map_err(|err| CoreError::Storage {
+                    message: format!("创建会话 `{}` 失败: {err}", session.id),
+                })?;
+                Ok(())
+            })
+            .await
+        })
+    }
+
+    fn get_session<'a>(
+        &'a self,
+        session_id: &'a str,
+    ) -> BoxFuture<'a, Result<Option<SessionRecord>, CoreError>> {
+        Box::pin(async move {
+            validate_non_empty("session_id", session_id)?;
+            let sid = session_id.to_owned();
+            self.run_blocking("get_session", move |conn| {
+                conn.query_row(
+                    "SELECT id, title, model, created_at_ms, updated_at_ms
+                     FROM sessions
+                     WHERE id = ?1",
+                    params![sid],
+                    map_session_row,
+                )
+                .optional()
+                .map_err(|err| CoreError::Storage {
+                    message: format!("查询会话失败: {err}"),
+                })
+            })
+            .await
+        })
+    }
+
+    fn list_sessions(&self) -> BoxFuture<'_, Result<Vec<SessionRecord>, CoreError>> {
+        Box::pin(async move {
+            self.run_blocking("list_sessions", move |conn| {
+                let mut stmt = conn
+                    .prepare(
+                        "SELECT id, title, model, created_at_ms, updated_at_ms
+                         FROM sessions
+                         ORDER BY updated_at_ms DESC, created_at_ms DESC, id ASC",
+                    )
+                    .map_err(|err| CoreError::Storage {
+                        message: format!("准备列出会话查询失败: {err}"),
+                    })?;
+                let rows =
+                    stmt.query_map([], map_session_row)
+                        .map_err(|err| CoreError::Storage {
+                            message: format!("执行列出会话查询失败: {err}"),
+                        })?;
+                let mut sessions = Vec::new();
+                for row in rows {
+                    sessions.push(row.map_err(|err| CoreError::Storage {
+                        message: format!("读取会话记录失败: {err}"),
+                    })?);
+                }
+                Ok(sessions)
+            })
+            .await
+        })
+    }
+
+    fn append_messages<'a>(
+        &'a self,
+        session_id: &'a str,
+        messages: &'a [StoredMessage],
+    ) -> BoxFuture<'a, Result<(), CoreError>> {
+        Box::pin(async move {
+            validate_non_empty("session_id", session_id)?;
+            if messages.is_empty() {
+                return Ok(());
+            }
+
+            let prepared = prepare_messages_batch(session_id, messages)?;
+            let sid = session_id.to_owned();
+            let batch_max_ts = prepared
+                .iter()
+                .map(|m| m.created_at_ms)
+                .max()
+                .ok_or_else(|| CoreError::Internal {
+                    message: "非空消息批缺少时间戳".into(),
+                })?;
+
+            self.run_blocking("append_messages", move |conn| {
+                let tx = conn
+                    .transaction_with_behavior(TransactionBehavior::Immediate)
+                    .map_err(|err| CoreError::Storage {
+                        message: format!("开启消息写入事务失败: {err}"),
+                    })?;
+
+                {
+                    let mut insert_stmt = tx
+                        .prepare(
+                            "INSERT INTO messages (id, session_id, seq, role, message_json, created_at_ms)
+                             VALUES (?1, ?2, ?3, ?4, ?5, ?6)",
+                        )
+                        .map_err(|err| CoreError::Storage {
+                            message: format!("准备消息插入语句失败: {err}"),
+                        })?;
+
+                    for item in &prepared {
+                        insert_stmt
+                            .execute(params![
+                                item.id,
+                                item.session_id,
+                                item.seq,
+                                item.role,
+                                item.message_json,
+                                item.created_at_ms,
+                            ])
+                            .map_err(|err| CoreError::Storage {
+                                message: format!("写入消息 `{}` 失败: {err}", item.id),
+                            })?;
+                    }
+                }
+
+                let affected = tx
+                    .execute(
+                        "UPDATE sessions
+                         SET updated_at_ms = MAX(updated_at_ms, ?1)
+                         WHERE id = ?2",
+                        params![batch_max_ts, sid],
+                    )
+                    .map_err(|err| CoreError::Storage {
+                        message: format!("更新会话 `{sid}` updated_at_ms 失败: {err}"),
+                    })?;
+                if affected != 1 {
+                    return Err(CoreError::Storage {
+                        message: format!("更新会话 `{sid}` updated_at_ms 异常：预期影响 1 行，实际 {affected} 行"),
+                    });
+                }
+
+                tx.commit().map_err(|err| CoreError::Storage {
+                    message: format!("提交消息写入事务失败: {err}"),
+                })?;
+                Ok(())
+            })
+            .await
+        })
+    }
+
+    fn load_messages<'a>(
+        &'a self,
+        session_id: &'a str,
+    ) -> BoxFuture<'a, Result<Vec<StoredMessage>, CoreError>> {
+        Box::pin(async move {
+            validate_non_empty("session_id", session_id)?;
+            let sid = session_id.to_owned();
+            self.run_blocking("load_messages", move |conn| {
+                let mut stmt = conn
+                    .prepare(
+                        "SELECT id, session_id, seq, message_json, created_at_ms
+                         FROM messages
+                         WHERE session_id = ?1
+                         ORDER BY seq ASC",
+                    )
+                    .map_err(|err| CoreError::Storage {
+                        message: format!("准备消息查询失败: {err}"),
+                    })?;
+                let rows = stmt
+                    .query_map(params![sid], |row| {
+                        Ok((
+                            row.get::<_, String>(0)?,
+                            row.get::<_, String>(1)?,
+                            row.get::<_, i64>(2)?,
+                            row.get::<_, String>(3)?,
+                            row.get::<_, i64>(4)?,
+                        ))
+                    })
+                    .map_err(|err| CoreError::Storage {
+                        message: format!("执行消息查询失败: {err}"),
+                    })?;
+
+                let mut messages = Vec::new();
+                for row in rows {
+                    let (id, session_id, seq_raw, message_json, created_at_ms) =
+                        row.map_err(|err| CoreError::Storage {
+                            message: format!("读取消息行失败: {err}"),
+                        })?;
+                    let seq = i64_to_u64("messages.seq", seq_raw)?;
+                    let message: Message =
+                        serde_json::from_str(&message_json).map_err(|err| CoreError::Storage {
+                            message: format!("反序列化消息 `{id}` IR 失败: {err}"),
+                        })?;
+                    messages.push(StoredMessage {
+                        id,
+                        session_id,
+                        seq,
+                        message,
+                        created_at_ms,
+                    });
+                }
+                Ok(messages)
+            })
+            .await
+        })
+    }
+
+    fn append_traces<'a>(
+        &'a self,
+        session_id: &'a str,
+        entries: &'a [TraceEntry],
+    ) -> BoxFuture<'a, Result<(), CoreError>> {
+        Box::pin(async move {
+            validate_non_empty("session_id", session_id)?;
+            if entries.is_empty() {
+                return Ok(());
+            }
+
+            // 入参校验先于抢锁与线程调度，确保非法参数立即返回 CoreError::InvalidInput。
+            validate_traces_batch(session_id, entries)?;
+            let owned_entries = entries.to_vec();
+            let sid = session_id.to_owned();
+
+            self.run_blocking("append_traces", move |conn| {
+                let prepared = prepare_traces_batch(&owned_entries)?;
+                let batch_max_ts = prepared
+                    .iter()
+                    .map(|t| t.created_at_ms)
+                    .max()
+                    .ok_or_else(|| CoreError::Internal {
+                        message: "非空 Trace 批缺少时间戳".into(),
+                    })?;
+
+                let tx = conn
+                    .transaction_with_behavior(TransactionBehavior::Immediate)
+                    .map_err(|err| CoreError::Storage {
+                        message: format!("开启 Trace 写入事务失败: {err}"),
+                    })?;
+
+                {
+                    let mut insert_stmt = tx
+                        .prepare(
+                            "INSERT INTO traces (
+                                id, session_id, step_index, model, duration_ms, stop_reason_json,
+                                input_tokens, output_tokens, cache_read_tokens, cache_creation_tokens,
+                                reasoning_tokens, total_tokens, tool_calls_json, created_at_ms
+                             ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14)",
+                        )
+                        .map_err(|err| CoreError::Storage {
+                            message: format!("准备 Trace 插入语句失败: {err}"),
+                        })?;
+
+                    for item in &prepared {
+                        insert_stmt
+                            .execute(params![
+                                item.id,
+                                item.session_id,
+                                item.step_index,
+                                item.model,
+                                item.duration_ms,
+                                item.stop_reason_json,
+                                item.input_tokens,
+                                item.output_tokens,
+                                item.cache_read_tokens,
+                                item.cache_creation_tokens,
+                                item.reasoning_tokens,
+                                item.total_tokens,
+                                item.tool_calls_json,
+                                item.created_at_ms,
+                            ])
+                            .map_err(|err| CoreError::Storage {
+                                message: format!("写入 Trace `{}` 失败: {err}", item.id),
+                            })?;
+                    }
+                }
+
+                let affected = tx
+                    .execute(
+                        "UPDATE sessions
+                         SET updated_at_ms = MAX(updated_at_ms, ?1)
+                         WHERE id = ?2",
+                        params![batch_max_ts, sid],
+                    )
+                    .map_err(|err| CoreError::Storage {
+                        message: format!("更新会话 `{sid}` updated_at_ms 失败: {err}"),
+                    })?;
+                if affected != 1 {
+                    return Err(CoreError::Storage {
+                        message: format!("更新会话 `{sid}` updated_at_ms 异常：预期影响 1 行，实际 {affected} 行"),
+                    });
+                }
+
+                tx.commit().map_err(|err| CoreError::Storage {
+                    message: format!("提交 Trace 写入事务失败: {err}"),
+                })?;
+                Ok(())
+            })
+            .await
+        })
+    }
+
+    fn load_traces<'a>(
+        &'a self,
+        session_id: &'a str,
+    ) -> BoxFuture<'a, Result<Vec<TraceEntry>, CoreError>> {
+        Box::pin(async move {
+            validate_non_empty("session_id", session_id)?;
+            let sid = session_id.to_owned();
+            self.run_blocking("load_traces", move |conn| {
+                let mut stmt = conn
+                    .prepare(
+                        "SELECT
+                            id, session_id, step_index, model, duration_ms, stop_reason_json,
+                            input_tokens, output_tokens, cache_read_tokens, cache_creation_tokens,
+                            reasoning_tokens, total_tokens, tool_calls_json, created_at_ms
+                         FROM traces
+                         WHERE session_id = ?1
+                         ORDER BY step_index ASC, created_at_ms ASC, id ASC",
+                    )
+                    .map_err(|err| CoreError::Storage {
+                        message: format!("准备 Trace 查询失败: {err}"),
+                    })?;
+                let rows = stmt
+                    .query_map(params![sid], |row| {
+                        Ok(RawTraceRow {
+                            id: row.get(0)?,
+                            session_id: row.get(1)?,
+                            step_index: row.get(2)?,
+                            model: row.get(3)?,
+                            duration_ms: row.get(4)?,
+                            stop_reason_json: row.get(5)?,
+                            input_tokens: row.get(6)?,
+                            output_tokens: row.get(7)?,
+                            cache_read_tokens: row.get(8)?,
+                            cache_creation_tokens: row.get(9)?,
+                            reasoning_tokens: row.get(10)?,
+                            total_tokens: row.get(11)?,
+                            tool_calls_json: row.get(12)?,
+                            created_at_ms: row.get(13)?,
+                        })
+                    })
+                    .map_err(|err| CoreError::Storage {
+                        message: format!("执行 Trace 查询失败: {err}"),
+                    })?;
+
+                let mut entries = Vec::new();
+                for row in rows {
+                    let raw = row.map_err(|err| CoreError::Storage {
+                        message: format!("读取 Trace 行失败: {err}"),
+                    })?;
+                    entries.push(decode_trace_row(raw)?);
+                }
+                Ok(entries)
+            })
+            .await
+        })
+    }
+}
+
+struct PreparedMessageRow {
+    id: String,
+    session_id: String,
+    seq: i64,
+    role: &'static str,
+    message_json: String,
+    created_at_ms: i64,
+}
+
+struct PreparedTraceRow {
+    id: String,
+    session_id: String,
+    step_index: i64,
+    model: Option<String>,
+    duration_ms: i64,
+    stop_reason_json: Option<String>,
+    input_tokens: i64,
+    output_tokens: i64,
+    cache_read_tokens: Option<i64>,
+    cache_creation_tokens: Option<i64>,
+    reasoning_tokens: Option<i64>,
+    total_tokens: Option<i64>,
+    tool_calls_json: String,
+    created_at_ms: i64,
+}
+
+struct RawTraceRow {
+    id: String,
+    session_id: String,
+    step_index: i64,
+    model: Option<String>,
+    duration_ms: i64,
+    stop_reason_json: Option<String>,
+    input_tokens: i64,
+    output_tokens: i64,
+    cache_read_tokens: Option<i64>,
+    cache_creation_tokens: Option<i64>,
+    reasoning_tokens: Option<i64>,
+    total_tokens: Option<i64>,
+    tool_calls_json: String,
+    created_at_ms: i64,
+}
+
+fn map_session_row(row: &rusqlite::Row<'_>) -> rusqlite::Result<SessionRecord> {
+    Ok(SessionRecord {
+        id: row.get(0)?,
+        title: row.get(1)?,
+        model: row.get(2)?,
+        created_at_ms: row.get(3)?,
+        updated_at_ms: row.get(4)?,
+    })
+}
+
+fn prepare_messages_batch(
+    session_id: &str,
+    messages: &[StoredMessage],
+) -> Result<Vec<PreparedMessageRow>, CoreError> {
+    let mut prepared = Vec::with_capacity(messages.len());
+    for item in messages {
+        validate_non_empty("message.id", &item.id)?;
+        if item.session_id != session_id {
+            return Err(CoreError::InvalidInput {
+                message: format!(
+                    "消息 `{}` 的 session_id (`{}`) 与目标会话 `{session_id}` 不一致",
+                    item.id, item.session_id
+                ),
+            });
+        }
+        let seq = u64_to_i64("message.seq", item.seq)?;
+        let message_json =
+            serde_json::to_string(&item.message).map_err(|err| CoreError::Storage {
+                message: format!("序列化消息 `{}` IR 失败: {err}", item.id),
+            })?;
+        prepared.push(PreparedMessageRow {
+            id: item.id.clone(),
+            session_id: item.session_id.clone(),
+            seq,
+            role: role_to_str(item.message.role),
+            message_json,
+            created_at_ms: item.created_at_ms,
+        });
+    }
+    Ok(prepared)
+}
+
+fn validate_traces_batch(session_id: &str, entries: &[TraceEntry]) -> Result<(), CoreError> {
+    for entry in entries {
+        validate_non_empty("trace.id", &entry.id)?;
+        if entry.session_id != session_id {
+            return Err(CoreError::InvalidInput {
+                message: format!(
+                    "Trace `{}` 的 session_id (`{}`) 与目标会话 `{session_id}` 不一致",
+                    entry.id, entry.session_id
+                ),
+            });
+        }
+        let _ = u64_to_i64("trace.duration_ms", entry.duration_ms)?;
+        let _ = u64_to_i64("trace.usage.input_tokens", entry.usage.input_tokens)?;
+        let _ = u64_to_i64("trace.usage.output_tokens", entry.usage.output_tokens)?;
+        let _ = opt_u64_to_i64(
+            "trace.usage.cache_read_tokens",
+            entry.usage.cache_read_tokens,
+        )?;
+        let _ = opt_u64_to_i64(
+            "trace.usage.cache_creation_tokens",
+            entry.usage.cache_creation_tokens,
+        )?;
+        let _ = opt_u64_to_i64("trace.usage.reasoning_tokens", entry.usage.reasoning_tokens)?;
+        let _ = opt_u64_to_i64("trace.usage.total_tokens", entry.usage.total_tokens)?;
+        for call in &entry.tool_calls {
+            let _ = u64_to_i64("trace.tool_calls.duration_ms", call.duration_ms)?;
+        }
+    }
+    Ok(())
+}
+
+fn prepare_traces_batch(entries: &[TraceEntry]) -> Result<Vec<PreparedTraceRow>, CoreError> {
+    let mut prepared = Vec::with_capacity(entries.len());
+    for entry in entries {
+        let stop_reason_json = entry
+            .stop_reason
+            .as_ref()
+            .map(serde_json::to_string)
+            .transpose()
+            .map_err(|err| CoreError::Storage {
+                message: format!("序列化 Trace `{}` stop_reason 失败: {err}", entry.id),
+            })?;
+
+        // 强制落盘前脱敏，确保任何敏感密钥不会进入 tool_calls_json。
+        let redacted_calls = redact::redact_tool_records(&entry.tool_calls);
+        let tool_calls_json =
+            serde_json::to_string(&redacted_calls).map_err(|err| CoreError::Storage {
+                message: format!("序列化 Trace `{}` tool_calls 失败: {err}", entry.id),
+            })?;
+
+        prepared.push(PreparedTraceRow {
+            id: entry.id.clone(),
+            session_id: entry.session_id.clone(),
+            step_index: i64::from(entry.step_index),
+            model: entry.model.clone(),
+            duration_ms: u64_to_i64("trace.duration_ms", entry.duration_ms)?,
+            stop_reason_json,
+            input_tokens: u64_to_i64("trace.usage.input_tokens", entry.usage.input_tokens)?,
+            output_tokens: u64_to_i64("trace.usage.output_tokens", entry.usage.output_tokens)?,
+            cache_read_tokens: opt_u64_to_i64(
+                "trace.usage.cache_read_tokens",
+                entry.usage.cache_read_tokens,
+            )?,
+            cache_creation_tokens: opt_u64_to_i64(
+                "trace.usage.cache_creation_tokens",
+                entry.usage.cache_creation_tokens,
+            )?,
+            reasoning_tokens: opt_u64_to_i64(
+                "trace.usage.reasoning_tokens",
+                entry.usage.reasoning_tokens,
+            )?,
+            total_tokens: opt_u64_to_i64("trace.usage.total_tokens", entry.usage.total_tokens)?,
+            tool_calls_json,
+            created_at_ms: entry.created_at_ms,
+        });
+    }
+    Ok(prepared)
+}
+
+fn decode_trace_row(raw: RawTraceRow) -> Result<TraceEntry, CoreError> {
+    let step_index = i64_to_u32("traces.step_index", raw.step_index)?;
+    let duration_ms = i64_to_u64("traces.duration_ms", raw.duration_ms)?;
+    let stop_reason: Option<StopReason> = raw
+        .stop_reason_json
+        .as_deref()
+        .map(serde_json::from_str)
+        .transpose()
+        .map_err(|err| CoreError::Storage {
+            message: format!("反序列化 Trace `{}` stop_reason 失败: {err}", raw.id),
+        })?;
+    let tool_calls: Vec<TraceToolRecord> =
+        serde_json::from_str(&raw.tool_calls_json).map_err(|err| CoreError::Storage {
+            message: format!("反序列化 Trace `{}` tool_calls 失败: {err}", raw.id),
+        })?;
+    let usage = TokenUsage {
+        input_tokens: i64_to_u64("traces.input_tokens", raw.input_tokens)?,
+        output_tokens: i64_to_u64("traces.output_tokens", raw.output_tokens)?,
+        cache_read_tokens: raw
+            .cache_read_tokens
+            .map(|v| i64_to_u64("traces.cache_read_tokens", v))
+            .transpose()?,
+        cache_creation_tokens: raw
+            .cache_creation_tokens
+            .map(|v| i64_to_u64("traces.cache_creation_tokens", v))
+            .transpose()?,
+        reasoning_tokens: raw
+            .reasoning_tokens
+            .map(|v| i64_to_u64("traces.reasoning_tokens", v))
+            .transpose()?,
+        total_tokens: raw
+            .total_tokens
+            .map(|v| i64_to_u64("traces.total_tokens", v))
+            .transpose()?,
+    };
+    Ok(TraceEntry {
+        id: raw.id,
+        session_id: raw.session_id,
+        step_index,
+        model: raw.model,
+        duration_ms,
+        stop_reason,
+        usage,
+        tool_calls,
+        created_at_ms: raw.created_at_ms,
+    })
+}
+
+fn validate_non_empty(field: &str, value: &str) -> Result<(), CoreError> {
+    if value.trim().is_empty() {
+        return Err(CoreError::InvalidInput {
+            message: format!("{field} 不能为空或纯空白"),
+        });
+    }
+    Ok(())
+}
+
+fn u64_to_i64(field: &str, value: u64) -> Result<i64, CoreError> {
+    i64::try_from(value).map_err(|_| CoreError::InvalidInput {
+        message: format!("{field} ({value}) 超出 SQLite INTEGER 最大值 i64::MAX"),
+    })
+}
+
+fn opt_u64_to_i64(field: &str, value: Option<u64>) -> Result<Option<i64>, CoreError> {
+    value.map(|v| u64_to_i64(field, v)).transpose()
+}
+
+fn i64_to_u64(field: &str, value: i64) -> Result<u64, CoreError> {
+    u64::try_from(value).map_err(|_| CoreError::Storage {
+        message: format!("数据库字段 {field} 包含非法负值 {value}"),
+    })
+}
+
+fn i64_to_u32(field: &str, value: i64) -> Result<u32, CoreError> {
+    u32::try_from(value).map_err(|_| CoreError::Storage {
+        message: format!("数据库字段 {field} 超出 u32 范围: {value}"),
+    })
+}
+
+fn role_to_str(role: Role) -> &'static str {
+    match role {
+        Role::User => "user",
+        Role::Assistant => "assistant",
+        Role::Tool => "tool",
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use agent_core::{
+        ContentBlock, CoreError, Message, Role, SessionRecord, Storage, StoredMessage, TokenUsage,
+        ToolOutput, ToolResultContent, TraceEntry, TraceToolRecord,
+    };
+    use serde_json::json;
+
+    use super::{SqliteStorage, i64_to_u32, i64_to_u64, role_to_str, u64_to_i64};
+
+    #[test]
+    fn open_rejects_empty_blank_and_memory_paths_and_debug_works() {
+        assert!(matches!(
+            SqliteStorage::open(""),
+            Err(CoreError::InvalidInput { .. })
+        ));
+        assert!(matches!(
+            SqliteStorage::open("   "),
+            Err(CoreError::InvalidInput { .. })
+        ));
+        assert!(matches!(
+            SqliteStorage::open(":memory:"),
+            Err(CoreError::InvalidInput { .. })
+        ));
+
+        let mem = SqliteStorage::open_in_memory().expect("打开内存库失败");
+        let dbg = format!("{mem:?}");
+        assert!(dbg.contains("SqliteStorage"));
+        assert!(dbg.contains(":memory:"));
+    }
+
+    #[test]
+    fn integer_bounds_and_role_mapping_helpers() {
+        assert_eq!(u64_to_i64("seq", 0).expect("0 合法"), 0);
+        assert_eq!(
+            u64_to_i64("seq", i64::MAX as u64).expect("i64::MAX 合法"),
+            i64::MAX
+        );
+        assert!(matches!(
+            u64_to_i64("seq", (i64::MAX as u64) + 1),
+            Err(CoreError::InvalidInput { .. })
+        ));
+
+        assert_eq!(i64_to_u64("col", 42).expect("正数合法"), 42);
+        assert!(matches!(
+            i64_to_u64("col", -1),
+            Err(CoreError::Storage { .. })
+        ));
+
+        assert_eq!(
+            i64_to_u32("step", u32::MAX as i64).expect("u32::MAX 合法"),
+            u32::MAX
+        );
+        assert!(matches!(
+            i64_to_u32("step", -1),
+            Err(CoreError::Storage { .. })
+        ));
+        assert!(matches!(
+            i64_to_u32("step", i64::from(u32::MAX) + 1),
+            Err(CoreError::Storage { .. })
+        ));
+
+        assert_eq!(role_to_str(Role::User), "user");
+        assert_eq!(role_to_str(Role::Assistant), "assistant");
+        assert_eq!(role_to_str(Role::Tool), "tool");
+    }
+
+    #[tokio::test]
+    async fn in_memory_storage_roundtrip_and_validation_errors() {
+        let storage = SqliteStorage::open_in_memory().expect("打开内存库失败");
+        storage
+            .create_session(SessionRecord {
+                id: "s-mem".into(),
+                title: "内存会话".into(),
+                model: Some("gpt-5".into()),
+                created_at_ms: 10,
+                updated_at_ms: 10,
+            })
+            .await
+            .expect("创建内存会话失败");
+
+        storage
+            .append_messages(
+                "s-mem",
+                &[StoredMessage {
+                    id: "m1".into(),
+                    session_id: "s-mem".into(),
+                    seq: 0,
+                    message: Message {
+                        role: Role::User,
+                        content: vec![ContentBlock::Text {
+                            text: "ping".into(),
+                        }],
+                    },
+                    created_at_ms: 20,
+                }],
+            )
+            .await
+            .expect("写入内存消息失败");
+
+        // 空 message.id 与空 trace.id 以及工具耗时越界都应返回 InvalidInput。
+        assert!(matches!(
+            storage
+                .append_messages(
+                    "s-mem",
+                    &[StoredMessage {
+                        id: "  ".into(),
+                        session_id: "s-mem".into(),
+                        seq: 1,
+                        message: Message {
+                            role: Role::User,
+                            content: vec![],
+                        },
+                        created_at_ms: 21,
+                    }]
+                )
+                .await,
+            Err(CoreError::InvalidInput { .. })
+        ));
+
+        assert!(matches!(
+            storage
+                .append_traces(
+                    "s-mem",
+                    &[TraceEntry {
+                        id: "".into(),
+                        session_id: "s-mem".into(),
+                        step_index: 0,
+                        model: None,
+                        duration_ms: 1,
+                        stop_reason: None,
+                        usage: TokenUsage::default(),
+                        tool_calls: Vec::new(),
+                        created_at_ms: 22,
+                    }]
+                )
+                .await,
+            Err(CoreError::InvalidInput { .. })
+        ));
+
+        assert!(matches!(
+            storage
+                .append_traces(
+                    "s-mem",
+                    &[TraceEntry {
+                        id: "tr-bad-call-dur".into(),
+                        session_id: "s-mem".into(),
+                        step_index: 0,
+                        model: None,
+                        duration_ms: 1,
+                        stop_reason: None,
+                        usage: TokenUsage::default(),
+                        tool_calls: vec![TraceToolRecord {
+                            tool_use_id: "tu1".into(),
+                            tool_name: "t".into(),
+                            arguments: json!({}),
+                            output: ToolOutput {
+                                content: vec![ToolResultContent::Text("x".into())],
+                                is_error: false,
+                            },
+                            duration_ms: u64::MAX,
+                        }],
+                        created_at_ms: 22,
+                    }]
+                )
+                .await,
+            Err(CoreError::InvalidInput { .. })
+        ));
+
+        let loaded = storage.load_messages("s-mem").await.expect("读消息失败");
+        assert_eq!(loaded.len(), 1);
+        assert_eq!(loaded[0].id, "m1");
+    }
+
+    #[tokio::test]
+    async fn corrupted_db_rows_return_storage_error_without_panicking() {
+        let storage = SqliteStorage::open_in_memory().expect("打开内存库失败");
+        storage
+            .create_session(SessionRecord {
+                id: "corrupt".into(),
+                title: "损坏行测试".into(),
+                model: None,
+                created_at_ms: 1,
+                updated_at_ms: 1,
+            })
+            .await
+            .expect("创建会话失败");
+
+        // 直接注入非法 message_json 与非法 trace stop_reason_json。
+        {
+            let guard = storage.conn.lock().await;
+            guard
+                .execute(
+                    "INSERT INTO messages (id, session_id, seq, role, message_json, created_at_ms)
+                     VALUES ('bad-m', 'corrupt', 0, 'user', '{not-json', 2)",
+                    [],
+                )
+                .expect("注入损坏消息失败");
+            guard
+                .execute(
+                    "INSERT INTO traces (
+                        id, session_id, step_index, model, duration_ms, stop_reason_json,
+                        input_tokens, output_tokens, cache_read_tokens, cache_creation_tokens,
+                        reasoning_tokens, total_tokens, tool_calls_json, created_at_ms
+                     ) VALUES ('bad-t', 'corrupt', -1, NULL, 10, NULL, 1, 1, NULL, NULL, NULL, NULL, '[]', 3)",
+                    [],
+                )
+                .expect("注入损坏 Trace 失败");
+        }
+
+        assert!(matches!(
+            storage.load_messages("corrupt").await,
+            Err(CoreError::Storage { .. })
+        ));
+        assert!(matches!(
+            storage.load_traces("corrupt").await,
+            Err(CoreError::Storage { .. })
+        ));
+    }
+}

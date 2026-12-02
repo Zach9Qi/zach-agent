@@ -29,7 +29,7 @@ T-008～T-010 已完成；第二批解冻的可并行任务（`T-011`、`T-014`�
 | T-013 | 最小双栏对话 UI：macOS Overlay 交通灯 / Windows 自绘顶栏、亮/暗手动与跟随系统切换、左栏新建会话与底部固定入口占位，右栏对话流与底部输入舱，流式渲染文本与停止按钮（**完成即达成“能对话”里程碑**） | T-012 | medium | todo |
 | T-014 | OpenAI Chat Completions 适配 crate（tool_calls / role=tool、流式 tool_calls 按 index 拼接、无推理块时的降级） | T-010 | medium | done |
 | T-015 | OpenAI Responses 适配 crate（function_call / function_call_output、reasoning item 与 encrypted_content 回传、previous_response_id 可选） | T-010 | medium | done |
-| T-016 | SQLite 会话与 Trace 存储插件（原 T-016 + T-017 合并）：实现 `Storage`，单文件 SQLite 持久化会话列表、消息（IR）与结构化 Trace（每步耗时、Token 用量、工具入参出参及密钥脱敏）与迁移 | T-009 | high | todo |
+| T-016 | SQLite 会话与 Trace 存储插件（原 T-016 + T-017 合并）：实现 `Storage`，单文件 SQLite 持久化会话列表、消息（IR）与结构化 Trace（每步耗时、Token 用量、工具入参出参及密钥脱敏）与迁移 | T-009 | high | done |
 | T-017 | （已合并至 T-016，保留编号避免下游重排） | - | - | merged |
 | T-018 | 左栏会话列表与切换，接入 T-016 | T-013、T-016 | low | todo |
 | T-019 | 汇总胶囊与原位展开的结构化步骤时间轴 UI，读 T-016 的 Trace | T-013、T-016 | medium | todo |
@@ -66,3 +66,4 @@ T-008～T-010 已完成；第二批解冻的可并行任务（`T-011`、`T-014`�
 - 2026-12-01：T-011 完成，`src-tauri/src/keychain.rs` 以 keyring 3.6.3 实现 `KeychainCredentialStore`（阻塞调用卸载到 `spawn_blocking`、错误固定文案脱敏、`BadEncoding` 字节清零），Linux 走 zbus 纯 Rust Secret Service 免 libdbus；三平台编译已验证，真实系统钥匙串的运行期往返仅在注入驱动与 keyring mock 后端上覆盖。
 - 2026-12-02：T-014 完成，新增 `crates/provider-openai-chat` 实现 OpenAI Chat Completions 流式协议适配（含 `developer`/`system` 与 `max_completion_tokens`/`max_tokens`/`stream_options` 兼容选项、出站全量丢弃推理块与 `ToolResult` 图片降级、非冲突 IR 块索引合成、`choices: null`/半行断流容错、首包前传输与 429/5xx 指数退避重试、四处取消与密钥脱敏），12 项单测与 15 项本地 mock HTTP 集成测试全绿。
 - 2026-12-02：T-015 完成，新增 `crates/provider-openai-responses` 实现 OpenAI Responses（`/v1/responses`）流式协议适配（默认无状态 `store: false` + `include: ["reasoning.encrypted_content"]`，可选 `store`/`previous_response_id`、同源与有/无状态推理载荷鉴权、`reasoning` 延迟开块区分 `Thinking`/`RedactedThinking`、`incomplete`/`failed`/`event: error` 映射、首包前传输与 429/5xx 退避重试、四处取消与全链路活跃密钥精确脱敏），13 项单测与 16 项本地 mock HTTP 集成测试全绿。
+- 2026-12-02：T-016 完成，新增 `crates/storage-sqlite` 实现单文件 SQLite `Storage` 插件（`rusqlite` bundled + `spawn_blocking`、WAL/外键/忙等待与 `PRAGMA user_version` v1 迁移、高版本/负版本零侵入拒绝、`BEGIN IMMEDIATE` 批量事务原子写入与 `sessions.updated_at_ms` 同步、Trace 深层 JSON/内联凭据/URL 强制脱敏并保留 IR 与 Base64），14 项单测与 6 项集成测试全绿，[ADR-0008](../../architecture/adr/0008-sqlite-storage-schema-and-trace-redaction.md) 转为 `accepted`。
