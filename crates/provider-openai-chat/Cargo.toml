@@ -1,0 +1,23 @@
+[package]
+name = "provider-openai-chat"
+version = "0.1.0"
+description = "OpenAI Chat Completions (/v1/chat/completions) 流式协议适配器，实现 agent-core::ModelProvider"
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+publish = false
+
+[dependencies]
+agent-core = { path = "../agent-core" }
+bytes = "1.12.2"
+futures-core = "0.3.34"
+reqwest = { version = "0.13.5", default-features = false, features = ["json", "stream", "native-tls", "http2", "charset", "system-proxy"] }
+serde = { version = "1.0.229", features = ["derive"] }
+serde_json = "1.0.154"
+tokio = { version = "1.54.1", features = ["rt", "sync", "time", "macros"] }
+
+[lints]
+workspace = true
+
+[dev-dependencies]
+tokio = { version = "1.54.1", features = ["rt-multi-thread", "net", "io-util", "macros", "time", "sync"] }

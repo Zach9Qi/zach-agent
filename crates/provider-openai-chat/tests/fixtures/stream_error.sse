@@ -1,0 +1,3 @@
+data: {"id":"chatcmpl-err","object":"chat.completion.chunk","model":"gpt-4o","choices":[{"index":0,"delta":{"role":"assistant","content":"前段"},"finish_reason":null}]}
+
+data: {"error":{"message":"upstream overloaded for token sk-proj-leak-probe-777888","type":"server_error","code":"rate_limit_exceeded"}}

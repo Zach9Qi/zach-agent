@@ -1,0 +1,49 @@
+{
+  "model": "gpt-4o-2024-11-20",
+  "stream": true,
+  "stream_options": {
+    "include_usage": true
+  },
+  "messages": [
+    {
+      "role": "developer",
+      "content": "你是桌面开发助手"
+    },
+    {
+      "role": "user",
+      "content": "请检查配置与截图"
+    },
+    {
+      "role": "assistant",
+      "content": "我来检查工作区配置。",
+      "tool_calls": [
+        {
+          "id": "call_01read",
+          "type": "function",
+          "function": {
+            "name": "read_file",
+            "arguments": "{\"path\":\"配置/设置.json\"}"
+          }
+        },
+        {
+          "id": "call_02noop",
+          "type": "function",
+          "function": {
+            "name": "get_status",
+            "arguments": "{}"
+          }
+        }
+      ]
+    },
+    {
+      "role": "tool",
+      "tool_call_id": "call_01read",
+      "content": "读取成功：主题=dark\n[image omitted: image/png]\n[image omitted: url]"
+    },
+    {
+      "role": "tool",
+      "tool_call_id": "call_02noop",
+      "content": "[tool_error]\n文件无读取权限"
+    }
+  ]
+}
