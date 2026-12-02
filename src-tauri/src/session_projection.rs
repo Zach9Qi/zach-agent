@@ -1,0 +1,354 @@
+//! 历史会话详情投影：纯文本回合聚合与步骤时间轴对齐（契约见 ADR-0011 第 6 节）。
+//!
+//! 只读投影，绝不输出 `Role::Tool` 独立消息、`Thinking.opaque` 或 `RedactedThinking.opaque`；
+//! 推理摘要、工具入出参与错误文本在出 Rust 前再次经 `storage_sqlite::redact_*` 脱敏。
+
+use std::collections::HashMap;
+
+use agent_core::{
+    ContentBlock, Role, SessionRecord, StoredMessage, ToolOutput, TraceEntry, TraceStepStatus,
+};
+
+use crate::dto::{
+    ChatMessageDto, ChatMessageRoleDto, RunFinishedOutcomeDto, SessionDetailDto, SessionSummaryDto,
+    StopReasonDto, TokenUsageDto, ToolCallStatusDto, ToolOutputDto, TraceStepDto,
+    TraceStepStatusDto, TraceToolCallDto,
+};
+
+/// 以 `Role::User` 划分的一个逻辑回合；`user == None` 为首条 User 之前的虚拟前置区间。
+struct Turn<'a> {
+    user: Option<&'a StoredMessage>,
+    rest: Vec<&'a StoredMessage>,
+    traces: Vec<&'a TraceEntry>,
+}
+
+/// 将会话记录、完整 IR 历史与 Trace 投影为安全的 `SessionDetailDto`。
+///
+/// - 按 `seq ASC` 排列的 `Role::User` 划分回合 `[user_seq_i, user_seq_{i+1})`；
+/// - `assistant` 正文仅拼接回合内 `Role::Assistant` 的非空 `Text` 块（`"\n\n"` 连接，与实时 `text_delta` 一致）；
+/// - Trace 按 `turn_seq` 归入锚定 User 所在回合（找不到精确锚点时归入其前最近的回合），
+///   回合内按各 `run_id` 首次出现时间、步内 `step_index` 排序后与 `Assistant` 消息顺序对齐。
+#[must_use]
+pub fn project_session_detail(
+    session: SessionRecord,
+    stored_messages: &[StoredMessage],
+    traces: &[TraceEntry],
+    is_active: bool,
+) -> SessionDetailDto {
+    let mut sorted: Vec<&StoredMessage> = stored_messages.iter().collect();
+    sorted.sort_by(|a, b| {
+        a.seq
+            .cmp(&b.seq)
+            .then(a.created_at_ms.cmp(&b.created_at_ms))
+            .then(a.id.cmp(&b.id))
+    });
+
+    let mut turns = vec![Turn {
+        user: None,
+        rest: Vec::new(),
+        traces: Vec::new(),
+    }];
+    for stored in sorted {
+        if stored.message.role == Role::User {
+            turns.push(Turn {
+                user: Some(stored),
+                rest: Vec::new(),
+                traces: Vec::new(),
+            });
+        } else if let Some(last) = turns.last_mut() {
+            last.rest.push(stored);
+        }
+    }
+
+    for trace in traces {
+        let index = turns
+            .iter()
+            .rposition(|turn| turn.user.is_some_and(|user| user.seq <= trace.turn_seq))
+            .unwrap_or(0);
+        turns[index].traces.push(trace);
+    }
+
+    let mut projected = Vec::new();
+    for mut turn in turns {
+        if let Some(user) = turn.user {
+            let mut parts = Vec::new();
+            extract_non_empty_text_blocks(&user.message.content, &mut parts);
+            projected.push(ChatMessageDto {
+                id: user.id.clone(),
+                role: ChatMessageRoleDto::User,
+                content: parts.join("\n\n"),
+                status: None,
+                usage: None,
+                steps: Vec::new(),
+            });
+        }
+        order_turn_traces(&mut turn.traces);
+        if let Some(assistant) = project_assistant_turn(&turn.rest, &turn.traces) {
+            projected.push(assistant);
+        }
+    }
+
+    SessionDetailDto {
+        session: SessionSummaryDto::from_record(session, is_active),
+        messages: projected,
+        is_active,
+    }
+}
+
+/// 同一回合可能含多次运行（如空入参重试）：按运行首次出现时间分组，组内按 `step_index` 排列。
+fn order_turn_traces(traces: &mut [&TraceEntry]) {
+    let mut run_rank: HashMap<&str, (i64, usize)> = HashMap::new();
+    for (position, trace) in traces.iter().enumerate() {
+        run_rank
+            .entry(trace.run_id.as_str())
+            .and_modify(|rank| rank.0 = rank.0.min(trace.created_at_ms))
+            .or_insert((trace.created_at_ms, position));
+    }
+    traces.sort_by(|a, b| {
+        let rank_a = run_rank.get(a.run_id.as_str()).copied().unwrap_or_default();
+        let rank_b = run_rank.get(b.run_id.as_str()).copied().unwrap_or_default();
+        rank_a
+            .cmp(&rank_b)
+            .then(a.step_index.cmp(&b.step_index))
+            .then(a.created_at_ms.cmp(&b.created_at_ms))
+            .then(a.id.cmp(&b.id))
+    });
+}
+
+fn project_assistant_turn(
+    bucket: &[&StoredMessage],
+    traces: &[&TraceEntry],
+) -> Option<ChatMessageDto> {
+    let assistants: Vec<&StoredMessage> = bucket
+        .iter()
+        .copied()
+        .filter(|stored| stored.message.role == Role::Assistant)
+        .collect();
+    let mut parts = Vec::new();
+    for stored in &assistants {
+        extract_non_empty_text_blocks(&stored.message.content, &mut parts);
+    }
+    let tool_results = collect_tool_results(bucket);
+    let steps = align_steps(&assistants, traces, &tool_results);
+    if parts.is_empty() && steps.is_empty() {
+        return None;
+    }
+
+    let id = assistants
+        .first()
+        .map(|stored| stored.id.clone())
+        .or_else(|| traces.first().map(|trace| trace.id.clone()))
+        .or_else(|| steps.first().map(|step| step.id.clone()))?;
+    let status = match traces.last().map(|trace| trace.status) {
+        Some(TraceStepStatus::Failed) => RunFinishedOutcomeDto::Failed,
+        Some(TraceStepStatus::Cancelled) => RunFinishedOutcomeDto::Cancelled,
+        Some(TraceStepStatus::Completed) | None => RunFinishedOutcomeDto::Completed,
+    };
+    let usage = (!traces.is_empty()).then(|| {
+        traces.iter().fold(TokenUsageDto::default(), |acc, trace| {
+            add_usage(acc, TokenUsageDto::from(trace.usage))
+        })
+    });
+
+    Some(ChatMessageDto {
+        id,
+        role: ChatMessageRoleDto::Assistant,
+        content: parts.join("\n\n"),
+        status: Some(status),
+        usage,
+        steps,
+    })
+}
+
+/// 顺序对齐 Trace 与 `Assistant` 消息：
+/// - 无模型响应的 Trace（`stop_reason == None`，如模型流中途失败）不消费消息；
+/// - 含工具的 Trace 只与包含其首个 `tool_use_id` 的消息配对，避免“首个工具即失败、消息未落盘”
+///   的 Trace 错配到下一次重试的消息；
+/// - 未被配对的尾部消息（如 T-018 无 Trace 旧会话）仅在含推理或工具块时合成只读兜底步骤。
+fn align_steps(
+    assistants: &[&StoredMessage],
+    traces: &[&TraceEntry],
+    tool_results: &HashMap<&str, ToolOutput>,
+) -> Vec<TraceStepDto> {
+    let mut steps = Vec::with_capacity(traces.len().max(assistants.len()));
+    let mut cursor = 0;
+    for trace in traces {
+        let paired = match assistants.get(cursor) {
+            Some(message) if trace.stop_reason.is_some() && trace_matches(trace, message) => {
+                cursor += 1;
+                Some(*message)
+            }
+            _ => None,
+        };
+        steps.push(step_from_trace(trace, paired));
+    }
+    for message in assistants.iter().skip(cursor) {
+        if let Some(step) = fallback_step(message, tool_results, steps.len()) {
+            steps.push(step);
+        }
+    }
+    steps
+}
+
+fn trace_matches(trace: &TraceEntry, message: &StoredMessage) -> bool {
+    trace.tool_calls.first().is_none_or(|call| {
+        message.message.content.iter().any(
+            |block| matches!(block, ContentBlock::ToolUse { id, .. } if *id == call.tool_use_id),
+        )
+    })
+}
+
+fn step_from_trace(trace: &TraceEntry, message: Option<&StoredMessage>) -> TraceStepDto {
+    let (thinking_text, has_redacted) = message.map_or((None, false), reasoning_summary);
+    TraceStepDto {
+        id: trace.id.clone(),
+        step_index: trace.step_index,
+        model: trace.model.clone(),
+        duration_ms: Some(trace.duration_ms),
+        stop_reason: trace.stop_reason.as_ref().map(StopReasonDto::from),
+        usage: Some(TokenUsageDto::from(trace.usage)),
+        thinking_text,
+        has_redacted_thinking: has_redacted.then_some(true),
+        tool_calls: trace
+            .tool_calls
+            .iter()
+            .map(|call| TraceToolCallDto {
+                tool_use_id: call.tool_use_id.clone(),
+                tool_name: call.tool_name.clone(),
+                arguments: storage_sqlite::redact_tool_arguments(&call.arguments),
+                output: Some(ToolOutputDto::redacted(&call.output)),
+                duration_ms: Some(call.duration_ms),
+                status: tool_status(call.output.is_error),
+            })
+            .collect(),
+        error: trace.error.as_deref().map(storage_sqlite::redact_text),
+        status: match trace.status {
+            TraceStepStatus::Completed => TraceStepStatusDto::Completed,
+            TraceStepStatus::Cancelled => TraceStepStatusDto::Cancelled,
+            TraceStepStatus::Failed => TraceStepStatusDto::Failed,
+        },
+    }
+}
+
+fn fallback_step(
+    message: &StoredMessage,
+    tool_results: &HashMap<&str, ToolOutput>,
+    position: usize,
+) -> Option<TraceStepDto> {
+    let (thinking_text, has_redacted) = reasoning_summary(message);
+    let tool_calls: Vec<TraceToolCallDto> = message
+        .message
+        .content
+        .iter()
+        .filter_map(|block| match block {
+            ContentBlock::ToolUse { id, name, input } => {
+                let output = tool_results.get(id.as_str());
+                Some(TraceToolCallDto {
+                    tool_use_id: id.clone(),
+                    tool_name: name.clone(),
+                    arguments: storage_sqlite::redact_tool_arguments(input),
+                    output: output.map(ToolOutputDto::redacted),
+                    duration_ms: None,
+                    status: tool_status(output.is_some_and(|out| out.is_error)),
+                })
+            }
+            _ => None,
+        })
+        .collect();
+    if thinking_text.is_none() && !has_redacted && tool_calls.is_empty() {
+        return None;
+    }
+    Some(TraceStepDto {
+        id: format!("{}:step", message.id),
+        step_index: u32::try_from(position).unwrap_or(u32::MAX),
+        model: None,
+        duration_ms: None,
+        stop_reason: None,
+        usage: None,
+        thinking_text,
+        has_redacted_thinking: has_redacted.then_some(true),
+        tool_calls,
+        error: None,
+        status: TraceStepStatusDto::Completed,
+    })
+}
+
+/// 抽取只读推理摘要：`Thinking.text` 脱敏后拼接，`RedactedThinking` 仅置标志位，两者的 `opaque` 一律丢弃。
+fn reasoning_summary(message: &StoredMessage) -> (Option<String>, bool) {
+    let mut texts = Vec::new();
+    let mut has_redacted = false;
+    for block in &message.message.content {
+        match block {
+            ContentBlock::Thinking { text, .. } if !text.is_empty() => {
+                texts.push(storage_sqlite::redact_text(text));
+            }
+            ContentBlock::RedactedThinking { .. } => has_redacted = true,
+            _ => {}
+        }
+    }
+    let thinking_text = (!texts.is_empty()).then(|| texts.join("\n\n"));
+    (thinking_text, has_redacted)
+}
+
+fn collect_tool_results<'a>(bucket: &[&'a StoredMessage]) -> HashMap<&'a str, ToolOutput> {
+    let mut results = HashMap::new();
+    for stored in bucket {
+        if stored.message.role != Role::Tool {
+            continue;
+        }
+        for block in &stored.message.content {
+            if let ContentBlock::ToolResult {
+                tool_use_id,
+                content,
+                is_error,
+            } = block
+            {
+                results.insert(
+                    tool_use_id.as_str(),
+                    ToolOutput {
+                        content: content.clone(),
+                        is_error: *is_error,
+                    },
+                );
+            }
+        }
+    }
+    results
+}
+
+const fn tool_status(is_error: bool) -> ToolCallStatusDto {
+    if is_error {
+        ToolCallStatusDto::Error
+    } else {
+        ToolCallStatusDto::Completed
+    }
+}
+
+/// 提取消息内非空 `ContentBlock::Text` 块，显式丢弃推理、工具与图片载荷。
+fn extract_non_empty_text_blocks(blocks: &[ContentBlock], out: &mut Vec<String>) {
+    for block in blocks {
+        if let ContentBlock::Text { text } = block
+            && !text.is_empty()
+        {
+            out.push(text.clone());
+        }
+    }
+}
+
+fn add_usage(lhs: TokenUsageDto, rhs: TokenUsageDto) -> TokenUsageDto {
+    TokenUsageDto {
+        input_tokens: lhs.input_tokens.saturating_add(rhs.input_tokens),
+        output_tokens: lhs.output_tokens.saturating_add(rhs.output_tokens),
+        cache_read_tokens: add_opt(lhs.cache_read_tokens, rhs.cache_read_tokens),
+        cache_creation_tokens: add_opt(lhs.cache_creation_tokens, rhs.cache_creation_tokens),
+        reasoning_tokens: add_opt(lhs.reasoning_tokens, rhs.reasoning_tokens),
+        total_tokens: add_opt(lhs.total_tokens, rhs.total_tokens),
+    }
+}
+
+fn add_opt(lhs: Option<u64>, rhs: Option<u64>) -> Option<u64> {
+    match (lhs, rhs) {
+        (Some(a), Some(b)) => Some(a.saturating_add(b)),
+        (one, None) | (None, one) => one,
+    }
+}

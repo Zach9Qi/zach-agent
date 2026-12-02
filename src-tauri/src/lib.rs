@@ -5,6 +5,7 @@ mod config;
 mod dto;
 mod keychain;
 mod runtime;
+mod session_projection;
 
 use std::sync::Arc;
 
@@ -22,16 +23,18 @@ pub use config::{
 };
 pub use dto::{
     AuthModeDto, CancelRunAck, CancelRunInput, ChatMessageDto, ChatMessageRoleDto,
-    ChatStreamEnvelope, ChatStreamEvent, DeleteSessionAck, IpcError, IpcErrorCode, PlatformDto,
-    RenameSessionInput, RunFinishedOutcomeDto, RuntimeStatusDto, SaveConnectionConfigInput,
-    SendMessageInput, SessionDetailDto, SessionIdInput, SessionSummaryDto, StartRunAck,
-    TokenUsageDto, project_agent_event, project_session_detail, redact_sensitive_text,
-    to_ipc_error,
+    ChatStreamEnvelope, ChatStreamEvent, DeleteSessionAck, ImageSourceDto, IpcError, IpcErrorCode,
+    PlatformDto, RenameSessionInput, RunFinishedOutcomeDto, RuntimeStatusDto,
+    SaveConnectionConfigInput, SendMessageInput, SessionDetailDto, SessionIdInput,
+    SessionSummaryDto, StartRunAck, StopReasonDto, TokenUsageDto, ToolCallStatusDto, ToolOutputDto,
+    ToolResultContentDto, TraceStepDto, TraceStepStatusDto, TraceToolCallDto, project_agent_event,
+    redact_sensitive_text, to_ipc_error,
 };
 pub use keychain::{
     DEFAULT_SERVICE_NAME, KeychainCredentialStore, KeychainDriver, OsKeychainDriver,
 };
 pub use runtime::{ChatRuntime, DATABASE_FILENAME, DeleteSlotGuard, InMemoryStorage, RunRegistry};
+pub use session_projection::project_session_detail;
 
 /// 按 `tauri.conf.json` 主窗口配置构造跨平台主窗口：
 /// macOS 启用 `Overlay` 原生交通灯并隐藏原生标题文字；Windows/Linux 维持 `decorations: false`。
