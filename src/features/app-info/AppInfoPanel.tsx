@@ -11,6 +11,8 @@ type LoadState =
 export interface AppInfoPanelProps {
   // 可注入，便于在没有 Tauri 运行时的测试环境里模拟成功和失败。
   load?: () => Promise<AppInfo>;
+  // 浏览器预览模式传 false，避免触发无意义的 IPC 报错并在关于分组内展示平静降级说明。
+  runtimeAvailable?: boolean;
 }
 
 // Tauri command 返回 Err 时 invoke 拒绝的是字符串，前端异常则是 Error，两种都要能显示。
@@ -20,10 +22,11 @@ function describeError(error: unknown): string {
   return "未知错误";
 }
 
-export function AppInfoPanel({ load = fetchAppInfo }: AppInfoPanelProps) {
+export function AppInfoPanel({ load = fetchAppInfo, runtimeAvailable = true }: AppInfoPanelProps) {
   const [state, setState] = useState<LoadState>({ kind: "loading" });
 
   useEffect(() => {
+    if (!runtimeAvailable) return;
     let active = true;
     load().then(
       (info) => {
@@ -36,7 +39,15 @@ export function AppInfoPanel({ load = fetchAppInfo }: AppInfoPanelProps) {
     return () => {
       active = false;
     };
-  }, [load]);
+  }, [load, runtimeAvailable]);
+
+  if (!runtimeAvailable) {
+    return (
+      <p role="status" className="text-ui text-fg-secondary">
+        浏览器预览模式未连接桌面端内核与壳层运行时
+      </p>
+    );
+  }
 
   if (state.kind === "loading") {
     return (
@@ -48,7 +59,7 @@ export function AppInfoPanel({ load = fetchAppInfo }: AppInfoPanelProps) {
 
   if (state.kind === "failed") {
     return (
-      <div role="alert" className="rounded-md bg-danger-soft px-4 py-3 text-ui text-danger">
+      <div role="alert" className="rounded-sm bg-danger-soft px-3 py-2 text-ui text-danger">
         <p className="font-medium">无法读取版本信息</p>
         <p className="mt-1 text-fg-secondary">{state.reason}</p>
       </div>

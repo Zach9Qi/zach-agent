@@ -1,0 +1,339 @@
+import { afterEach, describe, expect, it, vi } from "vitest";
+
+import type { ChatStreamEnvelope, RuntimeStatusDto, StartRunAck } from "@/types/chat";
+
+import {
+  cancelRun,
+  getRuntimeStatus,
+  isIpcError,
+  normalizeIpcError,
+  saveConnectionConfig,
+  sendMessage,
+} from "./chat";
+
+interface ChannelMessagePacket {
+  index: number;
+  message?: unknown;
+  end?: true;
+}
+
+interface TauriChannelMock {
+  invoke: ReturnType<typeof vi.fn>;
+  callbacks: Map<number, (payload: ChannelMessagePacket) => void>;
+  unregistered: number[];
+  emitChannel: (channelToken: string, envelope: ChatStreamEnvelope) => void;
+  endChannel: (channelToken: string) => void;
+}
+
+interface TauriTestWindow extends Window {
+  isTauri?: boolean;
+  __TAURI_INTERNALS__?: {
+    invoke: (cmd: string, args?: Record<string, unknown>) => Promise<unknown>;
+    transformCallback: (cb?: (payload: ChannelMessagePacket) => void) => number;
+    unregisterCallback: (id: number) => void;
+    metadata: {
+      currentWindow: { label: string };
+      currentWebview: { label: string; windowLabel: string };
+    };
+  };
+}
+
+function installTauriChannelMock(): TauriChannelMock {
+  const callbacks = new Map<number, (payload: ChannelMessagePacket) => void>();
+  const nextIndices = new Map<number, number>();
+  const unregistered: number[] = [];
+  let nextId = 100;
+
+  const invoke = vi.fn();
+  const win = window as TauriTestWindow;
+  win.isTauri = true;
+  win.__TAURI_INTERNALS__ = {
+    invoke,
+    transformCallback(cb) {
+      const id = nextId++;
+      if (cb) callbacks.set(id, cb);
+      nextIndices.set(id, 0);
+      return id;
+    },
+    unregisterCallback(id) {
+      unregistered.push(id);
+      callbacks.delete(id);
+    },
+    metadata: {
+      currentWindow: { label: "main" },
+      currentWebview: { label: "main", windowLabel: "main" },
+    },
+  };
+
+  function parseChannelId(channelToken: string): number {
+    const match = /^__CHANNEL__:(\d+)$/.exec(channelToken);
+    if (!match?.[1]) throw new Error(`无效 Channel 标记: ${channelToken}`);
+    return Number(match[1]);
+  }
+
+  return {
+    invoke,
+    callbacks,
+    unregistered,
+    emitChannel(channelToken, envelope) {
+      const id = parseChannelId(channelToken);
+      const cb = callbacks.get(id);
+      const index = nextIndices.get(id) ?? 0;
+      nextIndices.set(id, index + 1);
+      cb?.({ index, message: envelope });
+    },
+    endChannel(channelToken) {
+      const id = parseChannelId(channelToken);
+      const cb = callbacks.get(id);
+      const index = nextIndices.get(id) ?? 0;
+      nextIndices.set(id, index + 1);
+      cb?.({ index, end: true });
+    },
+  };
+}
+
+afterEach(() => {
+  const win = window as TauriTestWindow;
+  delete win.isTauri;
+  delete win.__TAURI_INTERNALS__;
+});
+
+describe("chat IPC 服务", () => {
+  it("严格按 ADR-0010 键名调用 get_runtime_status、save_connection_config 与 cancel_run", async () => {
+    const mock = installTauriChannelMock();
+    const status: RuntimeStatusDto = {
+      platform: "windows",
+      provider: "anthropic",
+      model: "claude-sonnet-4-5",
+      baseUrl: "https://api.anthropic.com",
+      authMode: "api_key",
+      apiKeyConfigured: false,
+    };
+
+    mock.invoke
+      .mockResolvedValueOnce(status)
+      .mockResolvedValueOnce({ ...status, apiKeyConfigured: true })
+      .mockResolvedValueOnce({ accepted: true });
+
+    await expect(getRuntimeStatus()).resolves.toEqual(status);
+    expect(mock.invoke).toHaveBeenNthCalledWith(1, "get_runtime_status", {}, undefined);
+
+    const saveInput = {
+      model: "claude-sonnet-4-5",
+      baseUrl: "https://api.anthropic.com",
+      authMode: "api_key" as const,
+      apiKey: "sk-ant-test-key",
+    };
+    await expect(saveConnectionConfig(saveInput)).resolves.toEqual({
+      ...status,
+      apiKeyConfigured: true,
+    });
+    expect(mock.invoke).toHaveBeenNthCalledWith(2, "save_connection_config", { input: saveInput }, undefined);
+
+    const cancelInput = { sessionId: "sess-1", runId: "run-1" };
+    await expect(cancelRun(cancelInput)).resolves.toEqual({ accepted: true });
+    expect(mock.invoke).toHaveBeenNthCalledWith(3, "cancel_run", { input: cancelInput }, undefined);
+  });
+
+  it("sendMessage 使用 { input, onEvent }、隔离过期 runId、并在 run_finished 后重置 onmessage 为空操作", async () => {
+    const mock = installTauriChannelMock();
+    let capturedChannel: { toJSON: () => string; onmessage: (msg: ChatStreamEnvelope) => void } | null = null;
+
+    mock.invoke.mockImplementation((cmd: string, args: Record<string, unknown>) => {
+      if (cmd !== "send_message") return Promise.reject(new Error(`unexpected ${cmd}`));
+      capturedChannel = args.onEvent as { toJSON: () => string; onmessage: (msg: ChatStreamEnvelope) => void };
+      const ack: StartRunAck = { sessionId: "s-1", runId: "r-current" };
+      return Promise.resolve(ack);
+    });
+
+    const received: ChatStreamEnvelope[] = [];
+    const acks: StartRunAck[] = [];
+
+    const ack = await sendMessage(
+      { sessionId: null, content: "你好" },
+      {
+        onAck: (value) => acks.push(value),
+        onEvent: (envelope) => received.push(envelope),
+      },
+    );
+
+    expect(ack).toEqual({ sessionId: "s-1", runId: "r-current" });
+    expect(acks).toEqual([{ sessionId: "s-1", runId: "r-current" }]);
+    expect(mock.invoke).toHaveBeenCalledWith(
+      "send_message",
+      expect.objectContaining({
+        input: { sessionId: null, content: "你好" },
+        onEvent: expect.any(Object),
+      }),
+      undefined,
+    );
+
+    expect(capturedChannel).not.toBeNull();
+    const channelObj = capturedChannel as unknown as {
+      toJSON: () => string;
+      onmessage: (msg: ChatStreamEnvelope) => void;
+    };
+    const token = channelObj.toJSON();
+    const activeHandler = channelObj.onmessage;
+
+    // 不匹配当前 runId 的过期事件必须被隔离丢弃。
+    mock.emitChannel(token, {
+      sessionId: "s-1",
+      runId: "r-stale",
+      seq: 0,
+      type: "text_delta",
+      stepIndex: 0,
+      blockIndex: 0,
+      delta: "不应到达",
+    });
+
+    mock.emitChannel(token, {
+      sessionId: "s-1",
+      runId: "r-current",
+      seq: 0,
+      type: "text_delta",
+      stepIndex: 0,
+      blockIndex: 0,
+      delta: "第一段",
+    });
+
+    mock.emitChannel(token, {
+      sessionId: "s-1",
+      runId: "r-current",
+      seq: 1,
+      type: "run_finished",
+      outcome: "completed",
+      usage: { inputTokens: 10, outputTokens: 5 },
+    });
+
+    // run_finished 之后 channel.onmessage 必须已替换为空操作，后续残留事件不再触发回调。
+    expect(channelObj.onmessage).not.toBe(activeHandler);
+    expect(channelObj.onmessage.toString()).toMatch(/^\(\)\s*=>\s*\{\s*\}$/);
+
+    mock.emitChannel(token, {
+      sessionId: "s-1",
+      runId: "r-current",
+      seq: 2,
+      type: "text_delta",
+      stepIndex: 0,
+      blockIndex: 0,
+      delta: "终态后噪音",
+    });
+
+    expect(received).toHaveLength(2);
+    expect(received[0]?.type).toBe("text_delta");
+    expect(received[1]?.type).toBe("run_finished");
+  });
+
+  it("在 invoke 解析前抢先到达的流事件按序缓存并在 onAck 后回放", async () => {
+    const mock = installTauriChannelMock();
+    const order: string[] = [];
+
+    mock.invoke.mockImplementation((_cmd: string, args: Record<string, unknown>) => {
+      const channel = args.onEvent as { toJSON: () => string };
+      const token = channel.toJSON();
+      // 模拟后台任务抢在 invoke 返回前发送事件。
+      mock.emitChannel(token, {
+        sessionId: "s-early",
+        runId: "r-early",
+        seq: 0,
+        type: "text_delta",
+        stepIndex: 0,
+        blockIndex: 0,
+        delta: "早到增量",
+      });
+      mock.emitChannel(token, {
+        sessionId: "s-early",
+        runId: "r-stale-early",
+        seq: 1,
+        type: "text_delta",
+        stepIndex: 0,
+        blockIndex: 0,
+        delta: "应过滤",
+      });
+      return Promise.resolve<StartRunAck>({ sessionId: "s-early", runId: "r-early" });
+    });
+
+    await sendMessage(
+      { content: "早到测试" },
+      {
+        onAck: (ack) => order.push(`ack:${ack.runId}`),
+        onEvent: (env) => order.push(`${env.type}:${env.type === "text_delta" ? env.delta : ""}`),
+      },
+    );
+
+    expect(order).toEqual(["ack:r-early", "text_delta:早到增量"]);
+  });
+
+  it("invoke 同步拒登或外部 signal 中止时清理 channel.onmessage 并返回规范化 IpcError", async () => {
+    const mock = installTauriChannelMock();
+    let failedChannel: { onmessage: (msg: ChatStreamEnvelope) => void } | null = null;
+    mock.invoke.mockImplementationOnce((_cmd: string, args: Record<string, unknown>) => {
+      failedChannel = args.onEvent as { onmessage: (msg: ChatStreamEnvelope) => void };
+      return Promise.reject({
+        code: "MISSING_API_KEY",
+        message: "未配置 Anthropic API Key",
+        retryable: false,
+      });
+    });
+
+    await expect(
+      sendMessage({ content: "你好" }, { onEvent: vi.fn() }),
+    ).rejects.toEqual({
+      code: "MISSING_API_KEY",
+      message: "未配置 Anthropic API Key",
+      retryable: false,
+    });
+    expect(failedChannel).not.toBeNull();
+    expect(
+      (failedChannel as unknown as { onmessage: () => void }).onmessage.toString(),
+    ).toMatch(/^\(\)\s*=>\s*\{\s*\}$/);
+
+    // 测试 AbortSignal 主动隔离（如点击新建会话）。
+    const controller = new AbortController();
+    const received: ChatStreamEnvelope[] = [];
+    let abortedChannel: { toJSON: () => string; onmessage: () => void } | null = null;
+    mock.invoke.mockImplementationOnce((_cmd: string, args: Record<string, unknown>) => {
+      abortedChannel = args.onEvent as { toJSON: () => string; onmessage: () => void };
+      return Promise.resolve<StartRunAck>({ sessionId: "s-2", runId: "r-2" });
+    });
+
+    await sendMessage(
+      { content: "第二句" },
+      { onEvent: (env) => received.push(env), signal: controller.signal },
+    );
+    controller.abort();
+
+    const ch = abortedChannel as unknown as { toJSON: () => string; onmessage: () => void };
+    mock.emitChannel(ch.toJSON(), {
+      sessionId: "s-2",
+      runId: "r-2",
+      seq: 0,
+      type: "text_delta",
+      stepIndex: 0,
+      blockIndex: 0,
+      delta: "切新会话后不应进入",
+    });
+
+    expect(received).toHaveLength(0);
+    expect(ch.onmessage.toString()).toMatch(/^\(\)\s*=>\s*\{\s*\}$/);
+  });
+
+  it("normalizeIpcError 保留结构化 IpcError 并兜底未知错误形态", () => {
+    const structured = { code: "PROVIDER_ERROR", message: "上游超时", retryable: true } as const;
+    expect(isIpcError(structured)).toBe(true);
+    expect(normalizeIpcError(structured)).toEqual(structured);
+
+    expect(isIpcError({ code: "UNKNOWN", message: "x", retryable: false })).toBe(false);
+    expect(normalizeIpcError(new Error("网络断开"))).toEqual({
+      code: "INTERNAL_ERROR",
+      message: "网络断开",
+      retryable: false,
+    });
+    expect(normalizeIpcError("权限拒绝")).toEqual({
+      code: "INTERNAL_ERROR",
+      message: "权限拒绝",
+      retryable: false,
+    });
+  });
+});
