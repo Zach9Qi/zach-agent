@@ -29,7 +29,7 @@ pub use runtime::{ChatRuntime, InMemoryStorage, RunRegistry};
 
 /// 按 `tauri.conf.json` 主窗口配置构造跨平台主窗口：
 /// macOS 启用 `Overlay` 原生交通灯并隐藏原生标题文字；Windows/Linux 维持 `decorations: false`。
-pub fn build_main_window<R: tauri::Runtime>(
+fn build_main_window<R: tauri::Runtime>(
     app: &tauri::AppHandle<R>,
 ) -> tauri::Result<Option<tauri::WebviewWindow<R>>> {
     let Some(window_config) = app.config().app.windows.first() else {

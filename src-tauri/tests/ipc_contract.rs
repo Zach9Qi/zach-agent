@@ -6,11 +6,12 @@
 
 use std::collections::HashMap;
 use std::path::PathBuf;
-use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
 
 use agent_core::{CoreError, SecretString};
 use serde_json::{Value, json};
+use tauri::Manager;
 use tauri::ipc::{CallbackFn, InvokeBody};
 use tauri::webview::InvokeRequest;
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
@@ -19,8 +20,8 @@ use zach_agent_lib::{
     AuthModeDto, CancelRunAck, CancelRunInput, ChatRuntime, ChatStreamEnvelope, ChatStreamEvent,
     DEFAULT_MODEL, DEFAULT_PROVIDER, IpcError, IpcErrorCode, KeychainCredentialStore,
     KeychainDriver, PlatformDto, RunFinishedOutcomeDto, RuntimeStatusDto,
-    SaveConnectionConfigInput, SendMessageInput, StartRunAck, TokenUsageDto, build_main_window,
-    configure_builder, to_ipc_error,
+    SaveConnectionConfigInput, SendMessageInput, StartRunAck, TokenUsageDto, configure_builder,
+    to_ipc_error,
 };
 
 #[derive(Default)]
@@ -518,10 +519,14 @@ fn to_ipc_error_maps_core_errors_and_redacts_all_secret_patterns() {
         message: concat!(
             "认证失败 sk-ant-api03-secret-99999 ",
             "Bearer gw_bearer_token_123 ",
+            "Bearer \"quoted_bearer_124\" ",
             "x-api-key: raw_key_42 ",
             "x-api-key=eq_key_55 ",
-            "{\"x-api-key\": \"json_key_66\", \"authorization\": \"Bearer json_auth_77\"} ",
-            "Authorization: raw_auth_88"
+            "{\"x-api-key\": \"json_key_66\", \"x-api-key\" : \"spaced_json_key_67\", ",
+            "\"authorization\": \"Bearer json_auth_77\", \"authorization\" : \"Basic spaced_auth_78\"} ",
+            "Authorization: raw_auth_88 ",
+            "Authorization: Bearer \"quoted_auth_bearer_89\" ",
+            "Authorization: Basic 'quoted_basic_90'"
         )
         .into(),
         retryable: true,
@@ -533,11 +538,16 @@ fn to_ipc_error_maps_core_errors_and_redacts_all_secret_patterns() {
     for leak in [
         "sk-ant-api03-secret-99999",
         "gw_bearer_token_123",
+        "quoted_bearer_124",
         "raw_key_42",
         "eq_key_55",
         "json_key_66",
+        "spaced_json_key_67",
         "json_auth_77",
+        "spaced_auth_78",
         "raw_auth_88",
+        "quoted_auth_bearer_89",
+        "quoted_basic_90",
     ] {
         assert!(
             !mapped.message.contains(leak),
@@ -631,85 +641,108 @@ fn acl_allows_all_five_commands_from_main_local_origin() {
     let app = configure_builder(tauri::test::mock_builder(), Some(chat_runtime))
         .build(tauri::generate_context!())
         .expect("构建 mock 应用失败");
-    let main_window = build_main_window(app.handle())
-        .expect("创建 main 窗口失败")
-        .expect("tauri.conf.json 应配置 main 窗口");
 
-    // 1. app_info
-    let info_res = tauri::test::get_ipc_response(
-        &main_window,
-        make_invoke("app_info", local_origin(), json!({})),
-    )
-    .expect("main 本地源调用 app_info 应通过 ACL");
-    let info_json: Value = info_res.deserialize().unwrap();
-    assert_eq!(info_json["coreName"], "agent-core");
+    // 通过 app.run_return 真实执行 .setup 生命周期，验证 setup 自动创建 main 窗口且 5 个命令全过 ACL。
+    let verified = Arc::new(AtomicBool::new(false));
+    let verified_cb = Arc::clone(&verified);
+    let base_url = format!("http://{addr}");
+    app.run_return(move |app_handle, event| {
+        if !matches!(event, tauri::RunEvent::Ready) {
+            return;
+        }
+        let main_window = app_handle
+            .get_webview_window("main")
+            .expect("configure_builder .setup 应自动创建 main 窗口");
 
-    // 2. get_runtime_status
-    let status_res = tauri::test::get_ipc_response(
-        &main_window,
-        make_invoke("get_runtime_status", local_origin(), json!({})),
-    )
-    .expect("main 本地源调用 get_runtime_status 应通过 ACL");
-    let status_json: Value = status_res.deserialize().unwrap();
-    assert_eq!(status_json["model"], DEFAULT_MODEL);
-    assert_eq!(status_json["apiKeyConfigured"], false);
+        // 1. app_info
+        let info_res = tauri::test::get_ipc_response(
+            &main_window,
+            make_invoke("app_info", local_origin(), json!({})),
+        )
+        .expect("main 本地源调用 app_info 应通过 ACL");
+        let info_json: Value = info_res.deserialize().expect("反序列化 AppInfo 失败");
+        assert_eq!(info_json["coreName"], "agent-core");
 
-    // 3. save_connection_config (使用 { input } 键名)
-    let save_res = tauri::test::get_ipc_response(
-        &main_window,
-        make_invoke(
-            "save_connection_config",
-            local_origin(),
-            json!({
-                "input": {
-                    "model": "claude-sonnet-4-5",
-                    "baseUrl": format!("http://{addr}"),
-                    "authMode": "api_key",
-                    "apiKey": "sk-ant-acl-test-123456"
-                }
-            }),
-        ),
-    )
-    .expect("main 本地源调用 save_connection_config 应通过 ACL");
-    let saved_json: Value = save_res.deserialize().unwrap();
-    assert_eq!(saved_json["apiKeyConfigured"], true);
+        // 2. get_runtime_status
+        let status_res = tauri::test::get_ipc_response(
+            &main_window,
+            make_invoke("get_runtime_status", local_origin(), json!({})),
+        )
+        .expect("main 本地源调用 get_runtime_status 应通过 ACL");
+        let status_json: Value = status_res
+            .deserialize()
+            .expect("反序列化 RuntimeStatusDto 失败");
+        assert_eq!(status_json["model"], DEFAULT_MODEL);
+        assert_eq!(status_json["apiKeyConfigured"], false);
 
-    // 4. send_message (使用 { input, onEvent } 键名)
-    let send_res = tauri::test::get_ipc_response(
-        &main_window,
-        make_invoke(
-            "send_message",
-            local_origin(),
-            json!({
-                "input": {
-                    "sessionId": null,
-                    "content": "ping"
-                },
-                "onEvent": "__CHANNEL__:1"
-            }),
-        ),
-    )
-    .expect("main 本地源调用 send_message 应通过 ACL");
-    let ack: StartRunAck = send_res.deserialize().unwrap();
-    assert!(!ack.session_id.is_empty());
-    assert!(!ack.run_id.is_empty());
+        // 3. save_connection_config (使用 { input } 键名)
+        let save_res = tauri::test::get_ipc_response(
+            &main_window,
+            make_invoke(
+                "save_connection_config",
+                local_origin(),
+                json!({
+                    "input": {
+                        "model": "claude-sonnet-4-5",
+                        "baseUrl": base_url,
+                        "authMode": "api_key",
+                        "apiKey": "sk-ant-acl-test-123456"
+                    }
+                }),
+            ),
+        )
+        .expect("main 本地源调用 save_connection_config 应通过 ACL");
+        let saved_json: Value = save_res
+            .deserialize()
+            .expect("反序列化 save_connection_config 返回失败");
+        assert_eq!(saved_json["apiKeyConfigured"], true);
 
-    // 5. cancel_run (使用 { input } 键名)
-    let cancel_res = tauri::test::get_ipc_response(
-        &main_window,
-        make_invoke(
-            "cancel_run",
-            local_origin(),
-            json!({
-                "input": {
-                    "sessionId": ack.session_id,
-                    "runId": ack.run_id
-                }
-            }),
-        ),
-    )
-    .expect("main 本地源调用 cancel_run 应通过 ACL");
-    let _cancel_ack: CancelRunAck = cancel_res.deserialize().unwrap();
+        // 4. send_message (使用 { input, onEvent } 键名)
+        let send_res = tauri::test::get_ipc_response(
+            &main_window,
+            make_invoke(
+                "send_message",
+                local_origin(),
+                json!({
+                    "input": {
+                        "sessionId": null,
+                        "content": "ping"
+                    },
+                    "onEvent": "__CHANNEL__:1"
+                }),
+            ),
+        )
+        .expect("main 本地源调用 send_message 应通过 ACL");
+        let ack: StartRunAck = send_res.deserialize().expect("反序列化 StartRunAck 失败");
+        assert!(!ack.session_id.is_empty());
+        assert!(!ack.run_id.is_empty());
+
+        // 5. cancel_run (使用 { input } 键名)
+        let cancel_res = tauri::test::get_ipc_response(
+            &main_window,
+            make_invoke(
+                "cancel_run",
+                local_origin(),
+                json!({
+                    "input": {
+                        "sessionId": ack.session_id,
+                        "runId": ack.run_id
+                    }
+                }),
+            ),
+        )
+        .expect("main 本地源调用 cancel_run 应通过 ACL");
+        let _cancel_ack: CancelRunAck = cancel_res
+            .deserialize()
+            .expect("反序列化 CancelRunAck 失败");
+
+        verified_cb.store(true, Ordering::SeqCst);
+        main_window.close().expect("关闭测试 main 窗口失败");
+    });
+    assert!(
+        verified.load(Ordering::SeqCst),
+        "MockRuntime 应触发 RunEvent::Ready 并完成 ACL 正向断言"
+    );
 
     server_handle.abort();
     rt.block_on(async {
@@ -731,83 +764,100 @@ fn acl_rejects_non_main_window_remote_origin_and_undeclared_event_listen() {
     let app = configure_builder(tauri::test::mock_builder(), Some(chat_runtime))
         .build(tauri::generate_context!())
         .expect("构建 mock 应用失败");
-    let main_window = build_main_window(app.handle())
-        .expect("创建 main 窗口失败")
-        .expect("缺少 main 窗口");
-    let secondary_window = tauri::WebviewWindowBuilder::new(&app, "secondary", Default::default())
-        .build()
-        .expect("创建辅助窗口失败");
 
-    let all_commands = [
-        ("app_info", json!({})),
-        ("get_runtime_status", json!({})),
-        (
-            "save_connection_config",
-            json!({
-                "input": {
-                    "model": "claude-sonnet-4-5",
-                    "baseUrl": "https://api.anthropic.com",
-                    "authMode": "api_key"
-                }
-            }),
-        ),
-        (
-            "send_message",
-            json!({
-                "input": { "sessionId": null, "content": "hi" },
-                "onEvent": "__CHANNEL__:1"
-            }),
-        ),
-        ("cancel_run", json!({ "input": { "sessionId": "s1" } })),
-    ];
+    let verified = Arc::new(AtomicBool::new(false));
+    let verified_cb = Arc::clone(&verified);
+    app.run_return(move |app_handle, event| {
+        if !matches!(event, tauri::RunEvent::Ready) {
+            return;
+        }
+        let main_window = app_handle
+            .get_webview_window("main")
+            .expect("configure_builder .setup 应自动创建 main 窗口");
+        let secondary_window =
+            tauri::WebviewWindowBuilder::new(app_handle, "secondary", Default::default())
+                .build()
+                .expect("创建辅助窗口失败");
 
-    // 1. 非 main 窗口调用任意应用命令均应被 RuntimeAuthority 拒绝
-    for (cmd, body) in &all_commands {
-        let err = tauri::test::get_ipc_response(
-            &secondary_window,
-            make_invoke(cmd, local_origin(), body.clone()),
-        )
-        .expect_err(&format!("非 main 窗口调用 {cmd} 必须被 ACL 拒绝"));
-        let text = err.to_string();
-        assert!(
-            text.contains("not allowed") || text.contains("ACL") || text.contains("permission"),
-            "非 main 窗口拒绝信息应来自 ACL，实际：{text}"
-        );
-    }
+        let all_commands = [
+            ("app_info", json!({})),
+            ("get_runtime_status", json!({})),
+            (
+                "save_connection_config",
+                json!({
+                    "input": {
+                        "model": "claude-sonnet-4-5",
+                        "baseUrl": "https://api.anthropic.com",
+                        "authMode": "api_key"
+                    }
+                }),
+            ),
+            (
+                "send_message",
+                json!({
+                    "input": { "sessionId": null, "content": "hi" },
+                    "onEvent": "__CHANNEL__:1"
+                }),
+            ),
+            ("cancel_run", json!({ "input": { "sessionId": "s1" } })),
+        ];
 
-    // 2. main 窗口在远端 Origin 调用任意应用命令均应被 RuntimeAuthority 拒绝
-    for (cmd, body) in &all_commands {
-        let err = tauri::test::get_ipc_response(
+        // 1. 非 main 窗口调用任意应用命令均应被 RuntimeAuthority 拒绝
+        for (cmd, body) in &all_commands {
+            let err = tauri::test::get_ipc_response(
+                &secondary_window,
+                make_invoke(cmd, local_origin(), body.clone()),
+            )
+            .expect_err(&format!("非 main 窗口调用 {cmd} 必须被 ACL 拒绝"));
+            let text = err.to_string();
+            assert!(
+                text.contains("not allowed") || text.contains("ACL") || text.contains("permission"),
+                "非 main 窗口拒绝信息应来自 ACL，实际：{text}"
+            );
+        }
+
+        // 2. main 窗口在远端 Origin 调用任意应用命令均应被 RuntimeAuthority 拒绝
+        for (cmd, body) in &all_commands {
+            let err = tauri::test::get_ipc_response(
+                &main_window,
+                make_invoke(cmd, remote_origin(), body.clone()),
+            )
+            .expect_err(&format!("远端 Origin 调用 {cmd} 必须被 ACL 拒绝"));
+            let text = err.to_string();
+            assert!(
+                text.contains("not allowed") || text.contains("ACL") || text.contains("permission"),
+                "远端 Origin 拒绝信息应来自 ACL，实际：{text}"
+            );
+        }
+
+        // 3. main 窗口本地 Origin 调用未声明的 plugin:event|listen 必须被 RuntimeAuthority 拒绝
+        let event_err = tauri::test::get_ipc_response(
             &main_window,
-            make_invoke(cmd, remote_origin(), body.clone()),
+            make_invoke(
+                "plugin:event|listen",
+                local_origin(),
+                json!({
+                    "event": "chat-stream",
+                    "target": { "kind": "Any" },
+                    "handler": 1
+                }),
+            ),
         )
-        .expect_err(&format!("远端 Origin 调用 {cmd} 必须被 ACL 拒绝"));
-        let text = err.to_string();
+        .expect_err("未声明的 plugin:event|listen 必须被 ACL 拒绝");
+        let event_text = event_err.to_string();
         assert!(
-            text.contains("not allowed") || text.contains("ACL") || text.contains("permission"),
-            "远端 Origin 拒绝信息应来自 ACL，实际：{text}"
+            event_text.contains("not allowed")
+                || event_text.contains("ACL")
+                || event_text.contains("permission"),
+            "plugin:event|listen 拒绝信息应来自 ACL，实际：{event_text}"
         );
-    }
 
-    // 3. main 窗口本地 Origin 调用未声明的 plugin:event|listen 必须被 RuntimeAuthority 拒绝
-    let event_err = tauri::test::get_ipc_response(
-        &main_window,
-        make_invoke(
-            "plugin:event|listen",
-            local_origin(),
-            json!({
-                "event": "chat-stream",
-                "target": { "kind": "Any" },
-                "handler": 1
-            }),
-        ),
-    )
-    .expect_err("未声明的 plugin:event|listen 必须被 ACL 拒绝");
-    let event_text = event_err.to_string();
+        verified_cb.store(true, Ordering::SeqCst);
+        secondary_window.close().expect("关闭辅助测试窗口失败");
+        main_window.close().expect("关闭测试 main 窗口失败");
+    });
     assert!(
-        event_text.contains("not allowed")
-            || event_text.contains("ACL")
-            || event_text.contains("permission"),
-        "plugin:event|listen 拒绝信息应来自 ACL，实际：{event_text}"
+        verified.load(Ordering::SeqCst),
+        "MockRuntime 应触发 RunEvent::Ready 并完成 ACL 负向断言"
     );
 }

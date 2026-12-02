@@ -894,6 +894,42 @@ async fn send_message_synchronously_rejects_precheck_failures_and_reentry() {
     assert!(cap.envelopes.lock().unwrap().is_empty());
     assert!(runtime.storage().list_sessions().await.unwrap().is_empty());
 
+    // 2b. 钥匙串内仅存纯空白字符串时同步返回 MISSING_API_KEY 且状态视作未配置
+    let blank_driver = Arc::new(MemoryDriver::default());
+    blank_driver
+        .set_password("zach-agent-blank", "anthropic", "   \t\n ")
+        .unwrap();
+    let blank_creds = Arc::new(KeychainCredentialStore::with_driver(
+        "zach-agent-blank",
+        blank_driver,
+    ));
+    let blank_runtime = Arc::new(
+        ChatRuntime::with_components(tmp.path.join("blank.json"), blank_creds, no_proxy_client())
+            .unwrap(),
+    );
+    assert!(!blank_runtime.get_runtime_status().await.api_key_configured);
+    let (ch_blank, cap_blank) = capture_channel(Arc::clone(&blank_runtime));
+    let err_blank = blank_runtime
+        .send_message(
+            SendMessageInput {
+                session_id: None,
+                content: "你好".into(),
+            },
+            ch_blank,
+        )
+        .await
+        .expect_err("空白密钥条目应同步返回 MISSING_API_KEY");
+    assert_eq!(err_blank.code, IpcErrorCode::MissingApiKey);
+    assert!(cap_blank.envelopes.lock().unwrap().is_empty());
+    assert!(
+        blank_runtime
+            .storage()
+            .list_sessions()
+            .await
+            .unwrap()
+            .is_empty()
+    );
+
     // 3. 钥匙串故障返回 CREDENTIAL_ERROR，不建空会话、不发 run_finished
     let fault_creds = Arc::new(KeychainCredentialStore::with_driver(
         "zach-agent-fault",
@@ -1032,6 +1068,22 @@ async fn cancel_run_is_idempotent_and_converges_to_single_cancelled_terminal() {
     let tmp = TempDir::new("cancel-run");
     let (runtime, _) = make_runtime(&tmp);
 
+    // 空白 sessionId 与空白 runId 必须同步报 INVALID_INPUT
+    let blank_sid_err = runtime
+        .cancel_run(CancelRunInput {
+            session_id: "   ".into(),
+            run_id: None,
+        })
+        .expect_err("空白 sessionId 应报 INVALID_INPUT");
+    assert_eq!(blank_sid_err.code, IpcErrorCode::InvalidInput);
+    let blank_rid_err = runtime
+        .cancel_run(CancelRunInput {
+            session_id: "sess-1".into(),
+            run_id: Some("  \t ".into()),
+        })
+        .expect_err("空白 runId 应报 INVALID_INPUT");
+    assert_eq!(blank_rid_err.code, IpcErrorCode::InvalidInput);
+
     // 不存在的会话直接返回 accepted: false
     let miss = runtime
         .cancel_run(CancelRunInput {
@@ -1043,20 +1095,38 @@ async fn cancel_run_is_idempotent_and_converges_to_single_cancelled_terminal() {
 
     let entered = Arc::new(Notify::new());
     let release = Arc::new(Notify::new());
-    let (base_url, _) = spawn_mock_server(vec![MockResponse::GatedSse {
-        first_chunk: concat!(
-            "event: message_start\n",
-            "data: {\"type\":\"message_start\",\"message\":{\"id\":\"m_cancel\",\"model\":\"claude-sonnet-4-5\",\"usage\":{\"input_tokens\":5,\"output_tokens\":0}}}\n\n",
-            "event: content_block_start\n",
-            "data: {\"type\":\"content_block_start\",\"index\":0,\"content_block\":{\"type\":\"text\",\"text\":\"\"}}\n\n",
-            "event: content_block_delta\n",
-            "data: {\"type\":\"content_block_delta\",\"index\":0,\"delta\":{\"type\":\"text_delta\",\"text\":\"生成中\"}}\n\n",
-        )
-        .into(),
-        entered: Arc::clone(&entered),
-        release: Arc::clone(&release),
-        tail_chunk: "event: message_stop\ndata: {\"type\":\"message_stop\"}\n\n".into(),
-    }])
+    let entered2 = Arc::new(Notify::new());
+    let release2 = Arc::new(Notify::new());
+    let (base_url, _) = spawn_mock_server(vec![
+        MockResponse::GatedSse {
+            first_chunk: concat!(
+                "event: message_start\n",
+                "data: {\"type\":\"message_start\",\"message\":{\"id\":\"m_cancel\",\"model\":\"claude-sonnet-4-5\",\"usage\":{\"input_tokens\":5,\"output_tokens\":0}}}\n\n",
+                "event: content_block_start\n",
+                "data: {\"type\":\"content_block_start\",\"index\":0,\"content_block\":{\"type\":\"text\",\"text\":\"\"}}\n\n",
+                "event: content_block_delta\n",
+                "data: {\"type\":\"content_block_delta\",\"index\":0,\"delta\":{\"type\":\"text_delta\",\"text\":\"生成中\"}}\n\n",
+            )
+            .into(),
+            entered: Arc::clone(&entered),
+            release: Arc::clone(&release),
+            tail_chunk: "event: message_stop\ndata: {\"type\":\"message_stop\"}\n\n".into(),
+        },
+        MockResponse::GatedSse {
+            first_chunk: concat!(
+                "event: message_start\n",
+                "data: {\"type\":\"message_start\",\"message\":{\"id\":\"m_cancel_2\",\"model\":\"claude-sonnet-4-5\",\"usage\":{\"input_tokens\":5,\"output_tokens\":0}}}\n\n",
+                "event: content_block_start\n",
+                "data: {\"type\":\"content_block_start\",\"index\":0,\"content_block\":{\"type\":\"text\",\"text\":\"\"}}\n\n",
+                "event: content_block_delta\n",
+                "data: {\"type\":\"content_block_delta\",\"index\":0,\"delta\":{\"type\":\"text_delta\",\"text\":\"省略 runId 取消\"}}\n\n",
+            )
+            .into(),
+            entered: Arc::clone(&entered2),
+            release: Arc::clone(&release2),
+            tail_chunk: "event: message_stop\ndata: {\"type\":\"message_stop\"}\n\n".into(),
+        },
+    ])
     .await;
 
     runtime
@@ -1124,12 +1194,58 @@ async fn cancel_run_is_idempotent_and_converges_to_single_cancelled_terminal() {
     // 已结束运行再次取消幂等返回 accepted: false
     let after_done = runtime
         .cancel_run(CancelRunInput {
-            session_id: ack.session_id,
+            session_id: ack.session_id.clone(),
             run_id: Some(ack.run_id),
         })
         .unwrap();
     assert!(!after_done.accepted);
     release.notify_waiters();
+
+    // 活跃运行期间省略 runId（runId: null）同样应接受取消并收敛到唯一 run_finished(cancelled)
+    let (ch2, cap2) = capture_channel(Arc::clone(&runtime));
+    let ack2 = runtime
+        .send_message(
+            SendMessageInput {
+                session_id: Some(ack.session_id),
+                content: "省略 runId 取消测试".into(),
+            },
+            ch2,
+        )
+        .await
+        .unwrap();
+    tokio::time::timeout(Duration::from_secs(3), entered2.notified())
+        .await
+        .expect("第 2 个挂起流应已开始");
+
+    let omitted_run_id_cancel = runtime
+        .cancel_run(CancelRunInput {
+            session_id: ack2.session_id,
+            run_id: None,
+        })
+        .unwrap();
+    assert!(
+        omitted_run_id_cancel.accepted,
+        "活跃运行期间省略 runId 必须取消成功"
+    );
+    wait_finish(&cap2).await;
+    assert!(!cap2.lock_active_at_finish.load(Ordering::SeqCst));
+    let envs2 = cap2.envelopes.lock().unwrap().clone();
+    assert_eq!(
+        envs2
+            .iter()
+            .filter(|e| matches!(e.event, ChatStreamEvent::RunFinished { .. }))
+            .count(),
+        1
+    );
+    assert!(matches!(
+        envs2.last().unwrap().event,
+        ChatStreamEvent::RunFinished {
+            outcome: RunFinishedOutcomeDto::Cancelled,
+            error: None,
+            ..
+        }
+    ));
+    release2.notify_waiters();
 }
 
 #[tokio::test]
@@ -1540,13 +1656,46 @@ async fn corrupt_connection_json_falls_back_to_defaults_and_subsequent_save_reco
     let tmp = TempDir::new("corrupt-config");
     let config_path = tmp.config_path();
     std::fs::create_dir_all(config_path.parent().unwrap()).unwrap();
-    std::fs::write(&config_path, "{ not valid json").unwrap();
 
+    // 1. 语法损坏 JSON 回退默认值
+    std::fs::write(&config_path, "{ not valid json").unwrap();
     let (runtime, _) = make_runtime(&tmp);
     let status = runtime.get_runtime_status().await;
     assert_eq!(status.model, DEFAULT_MODEL);
     assert_eq!(status.base_url, provider_anthropic::DEFAULT_BASE_URL);
     assert_eq!(status.auth_mode, AuthModeDto::ApiKey);
+
+    // 2. 语法合法但语义非法（file:// URL 或非 anthropic 提供方）同样回退默认值，绝不装载非法配置
+    for invalid_json in [
+        json!({
+            "provider": "anthropic",
+            "model": "claude-sonnet-4-5",
+            "baseUrl": "file:///etc/passwd",
+            "authMode": "api_key"
+        }),
+        json!({
+            "provider": "openai",
+            "model": "claude-sonnet-4-5",
+            "baseUrl": "https://api.anthropic.com",
+            "authMode": "api_key"
+        }),
+        json!({
+            "provider": "anthropic",
+            "model": "claude-sonnet-4-5",
+            "baseUrl": "https://user:pass@api.example.com",
+            "authMode": "api_key"
+        }),
+    ] {
+        std::fs::write(&config_path, invalid_json.to_string()).unwrap();
+        let (reloaded, _) = make_runtime(&tmp);
+        let reloaded_status = reloaded.get_runtime_status().await;
+        assert_eq!(reloaded_status.provider, DEFAULT_PROVIDER);
+        assert_eq!(reloaded_status.model, DEFAULT_MODEL);
+        assert_eq!(
+            reloaded_status.base_url,
+            provider_anthropic::DEFAULT_BASE_URL
+        );
+    }
 
     runtime
         .save_connection_config(SaveConnectionConfigInput {

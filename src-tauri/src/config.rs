@@ -72,6 +72,9 @@ pub fn validate_model(raw: &str) -> Result<String, IpcError> {
 
 /// 校验并归一化 `baseUrl`：仅允许 `http://` 或 `https://`，须含有效 host，严禁内嵌凭据段与查询/片段。
 pub fn validate_base_url(raw: &str) -> Result<String, IpcError> {
+    if raw.chars().any(char::is_control) {
+        return Err(IpcError::invalid_input("Base URL 不能包含控制字符"));
+    }
     let trimmed = raw.trim();
     if trimmed.is_empty() {
         return Err(IpcError::invalid_input("Base URL 不能为空"));
@@ -256,6 +259,10 @@ mod tests {
             "https://@api.example.com",
             "https://api.example.com?key=1",
             "https://api.example.com#frag",
+            "https://api.example.com/v1\n/extra",
+            "https://api\t.example.com",
+            "https://api.example.com/v1\r",
+            "https://api.example.com\\path",
         ] {
             let err = validate_base_url(bad).expect_err(&format!("应拒绝 {bad:?}"));
             assert_eq!(err.code, crate::dto::IpcErrorCode::InvalidInput);

@@ -379,20 +379,11 @@ pub fn to_ipc_error(err: &CoreError) -> IpcError {
 #[must_use]
 pub fn redact_sensitive_text(input: &str) -> String {
     let mut result = redact_sk_tokens(input);
-    // 先擦除带前缀键值对（含引号包裹的 `"authorization": "Bearer ..."`），再擦除独立 `Bearer <token>`。
-    for prefix in [
-        "\"authorization\":",
-        "'authorization':",
-        "authorization:",
-        "authorization=",
-        "\"x-api-key\":",
-        "'x-api-key':",
-        "x-api-key:",
-        "x-api-key=",
-        "bearer ",
-    ] {
-        result = redact_prefixed_secret(&result, prefix);
-    }
+    // 先擦除带键值前缀（允许引号包裹键名与冒号/等号间带空白，以及 `Authorization: Bearer/Basic "..."`），
+    // 再擦除独立 `Bearer <token>` / `Bearer "<token>"`。
+    result = redact_key_value_secret(&result, "authorization", true);
+    result = redact_key_value_secret(&result, "x-api-key", false);
+    result = redact_bearer_secret(&result);
     result
 }
 
@@ -426,57 +417,101 @@ fn redact_sk_tokens(input: &str) -> String {
     out
 }
 
-fn redact_prefixed_secret(input: &str, prefix_lower: &str) -> String {
+/// 擦除位于 `i` 处的带引号值或非引号令牌，返回消费后的新字节位置。
+fn consume_secret_value(bytes: &[u8], mut i: usize, out: &mut String) -> usize {
+    if i < bytes.len() && matches!(bytes[i], b'"' | b'\'') {
+        let quote = bytes[i];
+        out.push(quote as char);
+        i += 1;
+        let start = i;
+        while i < bytes.len() && bytes[i] != quote {
+            if bytes[i] == b'\\' && i + 1 < bytes.len() {
+                i += 2;
+            } else {
+                i += 1;
+            }
+        }
+        if i > start {
+            out.push_str("[REDACTED]");
+        }
+        if i < bytes.len() && bytes[i] == quote {
+            out.push(quote as char);
+            i += 1;
+        }
+        return i;
+    }
+
+    let start = i;
+    while i < bytes.len()
+        && !bytes[i].is_ascii_whitespace()
+        && !matches!(bytes[i], b'"' | b'\'' | b',' | b'}' | b')' | b']' | b';')
+    {
+        i += 1;
+    }
+    if i > start {
+        out.push_str("[REDACTED]");
+    }
+    i
+}
+
+/// 匹配 `<key> <ws>* (:|=)` 或 `("<key>"|'<key>') <ws>* (:|=)` 并返回分隔符后的字节位置。
+fn match_key_separator(lower_bytes: &[u8], i: usize, key_lower: &[u8]) -> Option<usize> {
+    let mut cursor = i;
+    if matches!(lower_bytes.get(cursor), Some(b'"' | b'\'')) {
+        let quote = lower_bytes[cursor];
+        cursor += 1;
+        if !lower_bytes[cursor..].starts_with(key_lower) {
+            return None;
+        }
+        cursor += key_lower.len();
+        if lower_bytes.get(cursor) != Some(&quote) {
+            return None;
+        }
+        cursor += 1;
+    } else {
+        let boundary_ok = i == 0 || !lower_bytes[i - 1].is_ascii_alphanumeric();
+        if !boundary_ok || !lower_bytes[cursor..].starts_with(key_lower) {
+            return None;
+        }
+        cursor += key_lower.len();
+    }
+
+    while cursor < lower_bytes.len() && matches!(lower_bytes[cursor], b' ' | b'\t') {
+        cursor += 1;
+    }
+    if matches!(lower_bytes.get(cursor), Some(b':' | b'=')) {
+        Some(cursor + 1)
+    } else {
+        None
+    }
+}
+
+fn redact_key_value_secret(input: &str, key_lower: &str, is_auth_header: bool) -> String {
     // 仅转换 ASCII 大小写，保证与原串字节长度和 UTF-8 字符边界严格一致。
     let lower = input.to_ascii_lowercase();
     let lower_bytes = lower.as_bytes();
     let bytes = input.as_bytes();
-    let prefix_len = prefix_lower.len();
-    let is_auth_header = prefix_lower.starts_with("authorization");
-    let require_word_boundary = prefix_lower
-        .as_bytes()
-        .first()
-        .is_some_and(u8::is_ascii_alphanumeric);
+    let key_bytes = key_lower.as_bytes();
 
     let mut out = String::with_capacity(input.len());
     let mut i = 0;
     while i < bytes.len() {
-        let boundary_ok = !require_word_boundary || i == 0 || !bytes[i - 1].is_ascii_alphanumeric();
-        if boundary_ok && lower_bytes[i..].starts_with(prefix_lower.as_bytes()) {
-            out.push_str(&input[i..i + prefix_len]);
-            i += prefix_len;
+        if let Some(after_sep) = match_key_separator(lower_bytes, i, key_bytes) {
+            out.push_str(&input[i..after_sep]);
+            i = after_sep;
             while i < bytes.len() && matches!(bytes[i], b' ' | b'\t') {
                 out.push(bytes[i] as char);
                 i += 1;
             }
-            if i < bytes.len() && matches!(bytes[i], b'"' | b'\'') {
-                let quote = bytes[i];
-                out.push(quote as char);
-                i += 1;
-                let start = i;
-                while i < bytes.len() && bytes[i] != quote {
-                    if bytes[i] == b'\\' && i + 1 < bytes.len() {
-                        i += 2;
-                    } else {
-                        i += 1;
-                    }
-                }
-                if i > start {
-                    out.push_str("[REDACTED]");
-                }
-                if i < bytes.len() && bytes[i] == quote {
-                    out.push(quote as char);
-                    i += 1;
-                }
-                continue;
-            }
 
-            // `authorization: Bearer <token>` / `authorization: Basic <token>` 合并擦除整个值段。
+            // `authorization: Bearer <val>` / `authorization: Basic <val>`（含引号包裹值）跳过方案名后再擦除值段。
             if is_auth_header
                 && (lower_bytes[i..].starts_with(b"bearer ")
-                    || lower_bytes[i..].starts_with(b"basic "))
+                    || lower_bytes[i..].starts_with(b"bearer\t")
+                    || lower_bytes[i..].starts_with(b"basic ")
+                    || lower_bytes[i..].starts_with(b"basic\t"))
             {
-                let scheme_len = if lower_bytes[i..].starts_with(b"bearer ") {
+                let scheme_len = if lower_bytes[i..].starts_with(b"bearer") {
                     7
                 } else {
                     6
@@ -487,16 +522,38 @@ fn redact_prefixed_secret(input: &str, prefix_lower: &str) -> String {
                 }
             }
 
-            let start = i;
-            while i < bytes.len()
-                && !bytes[i].is_ascii_whitespace()
-                && !matches!(bytes[i], b'"' | b'\'' | b',' | b'}' | b')' | b']' | b';')
-            {
+            i = consume_secret_value(bytes, i, &mut out);
+            continue;
+        }
+        let Some(ch) = input[i..].chars().next() else {
+            break;
+        };
+        out.push(ch);
+        i += ch.len_utf8();
+    }
+    out
+}
+
+fn redact_bearer_secret(input: &str) -> String {
+    let lower = input.to_ascii_lowercase();
+    let lower_bytes = lower.as_bytes();
+    let bytes = input.as_bytes();
+
+    let mut out = String::with_capacity(input.len());
+    let mut i = 0;
+    while i < bytes.len() {
+        let boundary_ok = i == 0 || !bytes[i - 1].is_ascii_alphanumeric();
+        if boundary_ok
+            && (lower_bytes[i..].starts_with(b"bearer ")
+                || lower_bytes[i..].starts_with(b"bearer\t"))
+        {
+            out.push_str(&input[i..i + 7]);
+            i += 7;
+            while i < bytes.len() && matches!(bytes[i], b' ' | b'\t') {
+                out.push(bytes[i] as char);
                 i += 1;
             }
-            if i > start {
-                out.push_str("[REDACTED]");
-            }
+            i = consume_secret_value(bytes, i, &mut out);
             continue;
         }
         let Some(ch) = input[i..].chars().next() else {
