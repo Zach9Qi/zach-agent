@@ -91,6 +91,12 @@ class MergeGuardTest(unittest.TestCase):
                 self.check("allow", c)
         # 已知局限（护栏而非安全边界）：--match-head-commit 只出现在 --body 引号文本里时无法识别
 
+    def test_merge_guard_handles_powershell_backtick_continuation(self):
+        self.check("deny", "gh pr merge 12 --squash --match-head-commit abc1234 `\r\n  --admin")
+        self.check("deny", "gh pr merge 12 --squash --match-head-commit abc1234 `\n  --admin")
+        self.check("allow", "gh pr merge 12 --squash --delete-branch `\r\n  --match-head-commit 0123abc")
+        self.check("allow", "gh pr merge 12 --squash --delete-branch `\n  --match-head-commit 0123abc")
+
     def test_merge_rule_reason_tells_the_right_command(self):
         _, reason = guard.evaluate(command="gh pr merge 12 --squash", policy=POLICY)
         self.assertIn("--match-head-commit", reason)
@@ -130,6 +136,43 @@ class ConfigParityTest(unittest.TestCase):
                 self.assertEqual(out["hookSpecificOutput"]["permissionDecision"], "deny")
         self.assertIsNone(hook.decide("claude", {"tool_name": "Grep", "tool_input": {"pattern": "x", "glob": "*.rs"}},
                                       POLICY))
+
+    def test_grep_glob_is_matched_as_pattern_on_both_clis(self):
+        """glob/Includes 是匹配模式：能覆盖密钥文件的写法都要拒绝，纯通配与普通源码模式放行。"""
+        deny_globs = (
+            ".env*", "*.env", "*.{pem,key}", "*.{pem}", "*.{rs,{pem,key}}",
+            "secrets/**", "secrets/*.yml", "**/*.pem", "./.env.local", ".ENV*",
+            "{a,b}{a,b}{a,b}{a,b}{a,b}{a,b}{a,b}{a,b}",
+        )
+        for glob_pat in deny_globs:
+            with self.subTest(glob=glob_pat):
+                out = hook.decide("claude", {"tool_name": "Grep", "tool_input": {"pattern": "K", "glob": glob_pat}},
+                                  POLICY)
+                self.assertEqual((out or {}).get("hookSpecificOutput", {}).get("permissionDecision"), "deny")
+                agy = hook.decide("agy", {"toolCall": {"name": "grep_search",
+                                                       "args": {"Query": "K", "SearchPath": "src",
+                                                                "Includes": [glob_pat]}}}, POLICY)
+                self.assertEqual(agy["decision"], "deny")
+        for glob_pat in ("*.rs", "src/**/*.ts", "*", "**/*", "*.{md,toml}", "config/prod.key.md", "!*.pem"):
+            with self.subTest(glob=glob_pat):
+                self.assertIsNone(hook.decide("claude", {"tool_name": "Grep",
+                                                         "tool_input": {"pattern": "K", "glob": glob_pat}}, POLICY))
+        # 仍保留按路径判定：Includes 写成具体密钥文件路径时拒绝
+        agy = hook.decide("agy", {"toolCall": {"name": "grep_search",
+                                               "args": {"Query": "K", "Includes": ["config/prod.key"]}}}, POLICY)
+        self.assertEqual(agy["decision"], "deny")
+
+    def test_human_merge_list_covers_every_guard_config(self):
+        """交人类合并的清单须覆盖全部守卫配置与第 6 步本身，任何一项缩水都在提交时失败。"""
+        keys = ("pre-commit", "policy.json", "settings.json", "hooks.json", "test-waivers", "第 6 步")
+        agents = (ROOT / "AGENTS.md").read_text(encoding="utf-8")
+        step6 = next(line for line in agents.splitlines() if line.startswith("6. "))
+        guide = (ROOT / "docs" / "runbooks" / "human-guide.md").read_text(encoding="utf-8")
+        section = guide.split("## 改 harness 本身", 1)[1].split("\n## ", 1)[0]
+        for key in keys:
+            with self.subTest(key=key):
+                self.assertIn(key, step6)
+                self.assertIn(key, section)
 
     def test_self_merge_scope_is_consistent_across_docs(self):
         """合并授权与 ADR-0004、人类手册、CODEOWNERS 不得再分叉：harness PR 也自行合并，放宽门禁交人类。"""

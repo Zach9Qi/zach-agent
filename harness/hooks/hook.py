@@ -24,8 +24,8 @@ READ_TOOLS = {"Read", "Grep", "read_file", "view_file", "grep_search"}
 CMD_TOOLS = {"Bash", "PowerShell", "run_command"}
 
 
-def tool_call(cli: str, p: dict) -> tuple[str | None, list[str]]:
-    """返回 (命令, 待检查的读取路径列表)。"""
+def tool_call(cli: str, p: dict) -> tuple[str | None, list[str], list[str]]:
+    """返回 (命令, 待检查的读取路径列表, 待检查的搜索 glob 模式列表)。"""
     if cli == "claude":
         name, args = p.get("tool_name", ""), p.get("tool_input") or {}
     else:
@@ -33,15 +33,18 @@ def tool_call(cli: str, p: dict) -> tuple[str | None, list[str]]:
         name, args = tc.get("name", ""), tc.get("args") or {}
     command = (args.get("command") or args.get("CommandLine")) if name in CMD_TOOLS else None
     if name not in READ_TOOLS:
-        return command, []
+        return command, [], []
     raw_path = (args.get("file_path") or args.get("path") or args.get("AbsolutePath") or args.get("TargetFile")
                 or args.get("Path") or args.get("SearchPath"))
     paths = [raw_path] if raw_path else []
-    if name == "Grep" and isinstance(args.get("glob"), str) and args["glob"]:
-        paths.append(args["glob"])
+    globs: list[str] = []
+    if name == "Grep" and isinstance(args.get("glob"), str) and args["glob"].strip():
+        g = args["glob"].strip()
+        if not g.startswith("!"):
+            globs.append(g)
     if name == "grep_search" and isinstance(args.get("Includes"), list):
-        paths += [x for x in args["Includes"] if isinstance(x, str) and x and not x.startswith("!")]
-    return command, paths
+        globs += [x.strip() for x in args["Includes"] if isinstance(x, str) and x.strip() and not x.strip().startswith("!")]
+    return command, paths, globs
 
 
 def bind_session_root(cli: str, p: dict) -> None:
@@ -129,12 +132,16 @@ def agy_turn_started_at(transcript_path: str | None) -> float | None:
 
 
 def decide(cli: str, p: dict, policy: dict) -> dict | None:
-    command, read_paths = tool_call(cli, p)
+    command, read_paths, read_globs = tool_call(cli, p)
     decision, reason = guard.evaluate(command=command, policy=policy)
     for path in read_paths:
         if decision == "deny":
             break
         decision, reason = guard.evaluate(read_path=path, policy=policy)
+    for glob_pat in read_globs:
+        if decision == "deny":
+            break
+        decision, reason = guard.evaluate(read_glob=glob_pat, policy=policy)
     if decision == "deny":
         if cli == "claude":
             return {"hookSpecificOutput": {"hookEventName": "PreToolUse",
