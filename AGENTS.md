@@ -12,7 +12,7 @@ Tauri 2 桌面 AI agent 应用。前端 TypeScript + React（Vite + Bun），后
 3. **读 spec 与 TDD**：歧义写进 spec“待澄清”并问人，不猜；从 `main` 拉分支（任务 `task/T-xxx-短名`，文档/基建 `docs/...` 或 `chore/...`；钩子不限分支前缀，仅禁直推 `main`），先写失败测试再实现。
 4. **会话交接**：改动代码、达成关键结论或切换会话前，按 `harness/templates/handoff.md` 覆写本工作区 `.handoffs/<分支slug>.md`；本轮有提交时在最后一次提交**之后**再覆写（Stop 钩子要求交接不早于本轮的改动与提交）。≤ 30 行 / 1500 字符，只记现场、阻塞与下一步，不复述已提交 PR 明细。
 5. **独立审查**：门禁全绿后按需调用 `reviewer` 静态审查（跨模块、公共接口、安全/IPC，或契约级 ADR 与基础 spec；普通纯文档改动不审，见 [multi-agent](docs/runbooks/multi-agent.md)）；`gate_gap` 连同机械检查一起补上。
-6. **收尾与合并**：同一 PR 内将任务表与对应 spec frontmatter 同步改为 `done`；汇报先说结论并附可复核的命令与数字（不写“已测试”，失败和未做项明说）。CI 全绿且需审查的已获 reviewer 最终 approve 后，代理自行 `gh pr merge <号> --squash --delete-branch --match-head-commit <已验证 HEAD>` 合并，不再请求人类；发布 PR、或 PR 写明须人类拍板才能合并时除外。
+6. **收尾与合并**：同一 PR 内将任务表与对应 spec frontmatter 同步改为 `done`；汇报先说结论并附可复核的命令与数字（不写“已测试”，失败和未做项明说）。CI 全绿且需审查的已获 reviewer 最终 approve 后，代理自行 `gh pr merge <号> --squash --delete-branch --match-head-commit <已验证 HEAD>` 合并，不再请求人类；改 harness 本身同样适用；发布 PR、放宽门禁（删减 pre-commit/pre-push/CI 命令、放宽 `policy.json` 规则、新增 `test-waivers` 豁免）或 PR 写明须人类拍板时交人类合并。
 
 ## 编码与提交红线
 - 禁止直推 `main`；不打 tag、不发布（见 [release](docs/runbooks/release.md)）。

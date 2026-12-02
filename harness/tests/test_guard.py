@@ -69,7 +69,7 @@ class GuardTest(unittest.TestCase):
             self.check("allow", command=c)
 
     def test_former_relaxed_rules_no_longer_block(self):
-        for c in ["git tag -l", "gh pr merge 12 --squash --match-head-commit abc123", "git config --global user.name x"]:
+        for c in ["git tag -l", "gh pr merge 12 --squash --match-head-commit abc1234", "git config --global user.name x"]:
             self.check("allow", command=c)
 
     def test_secret_reads_denied(self):

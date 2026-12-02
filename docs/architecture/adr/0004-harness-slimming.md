@@ -31,7 +31,7 @@ ADR-0001 的 harness 跑完 T-001、T-002 两个任务后，仪式成本超过�
 ## 后果（好的和坏的）
 - 好：本地流程就是 git/bun/cargo；钩子误报面只剩一组正则；harness 自测 33 条，只读，不写 harness/state/。
 - 好：门禁在 pre-commit/pre-push/CI 三处定义，CI 每一步单独显示，失败一眼能看到是哪个。
-- 坏：代理可以直接改 AGENTS.md、harness/、.github/。reward hacking 风险转由 PR 审查承担：人类合并前要看这些路径的 diff。
+- 坏：代理可以直接改 AGENTS.md、harness/、.github/。reward hacking 风险转由 PR 审查承担。2026-12-02 起人类授权代理在 CI 全绿且 reviewer approve 后自行合并（含 harness PR，见 AGENTS.md 第 6 步）；放宽门禁的改动仍交人类合并，其余由人类事后抽查。
 - 坏：失去跨会话的机械交接（progress.md、启动简报）。交接写进 PR 描述或 spec。
 - 坏：pre-commit、pre-push、CI 三处列出的命令需要手工保持一致，由 `harness/tests/test_checks.py` 的 `NativeGatesTest` 检查关键命令都在。
 

@@ -57,19 +57,39 @@ class MergeGuardTest(unittest.TestCase):
             "gh pr merge --auto 12",
             "cd repo && gh pr merge 3 --squash --delete-branch",
             "gh pr merge 12 --squash && echo --match-head-commit",
-            "gh pr merge 12 --squash --admin --match-head-commit abc123",
-            "gh  pr  merge 12 --match-head-commit abc123 --admin",
+            "gh pr merge 12 --squash --admin --match-head-commit abc1234",
+            "gh  pr  merge 12 --match-head-commit abc1234 --admin",
         ]:
             with self.subTest(c=c):
                 self.check("deny", c)
         for c in [
-            "gh pr merge 12 --squash --delete-branch --match-head-commit abc123",
-            "gh pr merge 12 --match-head-commit=abc123 --squash && git pull --ff-only",
+            "gh pr merge 12 --squash --delete-branch --match-head-commit abc1234",
+            "gh pr merge 12 --match-head-commit=abc1234 --squash && git pull --ff-only",
             "gh pr view 12 --json mergeStateStatus",
             "gh pr checks 12",
         ]:
             with self.subTest(c=c):
                 self.check("allow", c)
+
+    def test_merge_guard_review_round1_bypasses_and_continuations(self):
+        for c in [
+            "gh pr merge 12 --squash --match-head-commit abc1234 \\\n  --admin",
+            "gh pr -R o/r merge 12 --admin --match-head-commit abc1234",
+            "gh -R o/r pr merge 12 --squash",
+            "gh pr merge 12 --match-head-commit $(gh pr view 12 --json headRefOid -q .headRefOid)",
+            "gh pr merge 12 --match-head-commit `git rev-parse HEAD`",
+            "gh pr merge 12 --match-head-commit HEAD",
+        ]:
+            with self.subTest(c=c):
+                self.check("deny", c)
+        for c in [
+            "gh pr merge 12 --squash --delete-branch \\\n  --match-head-commit 0123abc",
+            "gh pr -R o/r merge 12 --squash --match-head-commit 0123abcdef",
+            "gh pr merge 12 --squash --match-head-commit 'eba11f38cd4a594b6c1c3ddf880ba3707420427d'",
+        ]:
+            with self.subTest(c=c):
+                self.check("allow", c)
+        # 已知局限（护栏而非安全边界）：--match-head-commit 只出现在 --body 引号文本里时无法识别
 
     def test_merge_rule_reason_tells_the_right_command(self):
         _, reason = guard.evaluate(command="gh pr merge 12 --squash", policy=POLICY)
@@ -103,6 +123,27 @@ class ConfigParityTest(unittest.TestCase):
         self.assertEqual(out["hookSpecificOutput"]["permissionDecision"], "deny")
         self.assertIsNone(hook.decide("claude", {"tool_name": "Grep", "tool_input": {"pattern": "x", "path": "src"}},
                                       POLICY))
+        # 与 agy grep_search 的 Includes 对等：glob 指向密钥类文件同样拒绝
+        for inp in ({"pattern": "PRIVATE KEY", "path": ".", "glob": "*.pem"}, {"pattern": "K", "glob": ".env"}):
+            with self.subTest(inp=inp):
+                out = hook.decide("claude", {"tool_name": "Grep", "tool_input": inp}, POLICY)
+                self.assertEqual(out["hookSpecificOutput"]["permissionDecision"], "deny")
+        self.assertIsNone(hook.decide("claude", {"tool_name": "Grep", "tool_input": {"pattern": "x", "glob": "*.rs"}},
+                                      POLICY))
+
+    def test_self_merge_scope_is_consistent_across_docs(self):
+        """合并授权与 ADR-0004、人类手册、CODEOWNERS 不得再分叉：harness PR 也自行合并，放宽门禁交人类。"""
+        agents = (ROOT / "AGENTS.md").read_text(encoding="utf-8")
+        step6 = next(line for line in agents.splitlines() if line.startswith("6. "))
+        self.assertIn("test-waivers", step6)
+        self.assertIn("放宽门禁", step6)
+        adr4 = (ROOT / "docs" / "architecture" / "adr" / "0004-harness-slimming.md").read_text(encoding="utf-8")
+        self.assertNotIn("人类合并前要看这些路径的 diff", adr4)
+        self.assertIn("AGENTS.md 第 6 步", adr4)
+        guide = (ROOT / "docs" / "runbooks" / "human-guide.md").read_text(encoding="utf-8")
+        self.assertNotIn("必须经过 Code Owners 审查", guide)
+        owners = (ROOT / ".github" / "CODEOWNERS").read_text(encoding="utf-8")
+        self.assertNotIn("只能由人类批准改动", owners)
 
 
 class AgyTurnScopedStopTest(IsolatedGitTestCase):
@@ -123,6 +164,30 @@ class AgyTurnScopedStopTest(IsolatedGitTestCase):
             bad.write_text(json.dumps({"type": "USER_INPUT", "created_at": "坏时间"}) + "\n", encoding="utf-8")
             self.assertIsNone(hook.agy_turn_started_at(str(bad)))
             self.assertIsNone(hook.agy_turn_started_at(None))
+
+    def test_agy_turn_start_rejects_naive_and_future_timestamps(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            base = Path(tmp)
+            naive = base / "naive.jsonl"
+            naive.write_text(json.dumps({"type": "USER_INPUT", "created_at": "2026-12-02T10:00:00"}) + "\n",
+                             encoding="utf-8")
+            self.assertIsNone(hook.agy_turn_started_at(str(naive)))
+            future = _agy_transcript(base / "future.jsonl", time.time() + 3600)
+            self.assertIsNone(hook.agy_turn_started_at(str(future)))
+            # 起点不可信时回退严格判定：本轮新改动、无交接 -> continue
+            (base / "repo").mkdir()
+            repo = _backdated_repo(str(base / "repo"))
+            git_run(repo, "checkout", "-b", "task/T-004")
+            (repo / "README.md").write_text("本轮改动\n", encoding="utf-8")
+            with mock.patch.object(core, "ROOT", repo):
+                out = hook.on_stop("agy", {"transcriptPath": str(future), "terminationReason": "NO_TOOL_CALL"}, POLICY)
+            self.assertEqual(out["decision"], "continue")
+
+    def test_agy_turn_start_parses_real_log_sample(self):
+        """按本机真实 Antigravity 日志格式脱敏的 USER_INPUT 样例锁定解析结果。"""
+        sample = Path(__file__).resolve().parent / "fixtures" / "agy_transcript_sample.jsonl"
+        expected = datetime(2026, 12, 2, 6, 40, 58, tzinfo=timezone.utc).timestamp()
+        self.assertEqual(hook.agy_turn_started_at(str(sample)), expected)
 
     def test_agy_stop_skips_changes_older_than_turn_and_blocks_fresh_ones(self):
         with tempfile.TemporaryDirectory() as tmp:

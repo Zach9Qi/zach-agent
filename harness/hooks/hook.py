@@ -11,6 +11,7 @@ import argparse
 import json
 import re
 import sys
+import time
 import traceback
 from datetime import datetime, timezone
 from pathlib import Path
@@ -36,6 +37,8 @@ def tool_call(cli: str, p: dict) -> tuple[str | None, list[str]]:
     raw_path = (args.get("file_path") or args.get("path") or args.get("AbsolutePath") or args.get("TargetFile")
                 or args.get("Path") or args.get("SearchPath"))
     paths = [raw_path] if raw_path else []
+    if name == "Grep" and isinstance(args.get("glob"), str) and args["glob"]:
+        paths.append(args["glob"])
     if name == "grep_search" and isinstance(args.get("Includes"), list):
         paths += [x for x in args["Includes"] if isinstance(x, str) and x and not x.startswith("!")]
     return command, paths
@@ -92,7 +95,12 @@ def claude_turn_started_at(transcript_path: str | None) -> float | None:
     return _parse_utc(entries[start].get("timestamp"))
 
 
+# 本轮起点晚于当前时间超过该秒数即视为不可信（时钟回拨、时区错判），回退严格判定
+_FUTURE_TOLERANCE_SECONDS = 60
+
+
 def _parse_utc(raw: object) -> float | None:
+    """解析带时区的 ISO 时间；无时区（无法确定是否为 UTC）或明显在未来时返回 None，避免算偏后失效放行。"""
     if not isinstance(raw, str) or not raw.strip():
         return None
     try:
@@ -100,8 +108,11 @@ def _parse_utc(raw: object) -> float | None:
     except ValueError:
         return None
     if ts.tzinfo is None:
-        ts = ts.replace(tzinfo=timezone.utc)
-    return ts.timestamp()
+        return None
+    epoch = ts.timestamp()
+    if epoch > time.time() + _FUTURE_TOLERANCE_SECONDS:
+        return None
+    return epoch
 
 
 def agy_turn_started_at(transcript_path: str | None) -> float | None:
