@@ -1,6 +1,6 @@
 ---
 status: active
-updated: 2026-12-01
+updated: 2026-12-02
 ---
 
 # 人类指南
@@ -10,22 +10,22 @@ updated: 2026-12-01
 ## 一次性初始化
 1. 安装 git 钩子并生成子代理：`python harness/bin/hx.py setup`
 2. 在 GitHub 建仓并推送 main，然后在仓库设置里：
-   - **分支保护（main）**：必须通过 PR 合并；必需检查选 `verify (ubuntu-latest)`、`verify (windows-latest)`；必须经过 Code Owners 审查；禁止强推；允许 auto-merge。
+   - **分支保护（main）**：必须通过 PR 合并；必需检查选 `verify (ubuntu-latest)`、`verify (windows-latest)`；不要求人工批准（代理在 CI 全绿且审查 approve 后自行合并，见 AGENTS.md 第 6 步）；禁止强推；允许 auto-merge。
    - **CODEOWNERS**：把 `.github/CODEOWNERS` 里的占位用户名换成你的 GitHub 用户名。
 3. 填写 `docs/product/vision.md`。
 
 ## 日常
 | 事情 | 频率 | 做法 |
 |---|---|---|
-| 合并 PR | 有 PR 时 | CI 全绿后看 PR 描述里的证据和“人类关注点”，同意就合并 |
+| 抽查已合并 PR | 随时 | 代理在 CI 全绿且审查 approve 后自行 squash 合并（发布 PR 与写明须人类拍板的除外）；看 PR 描述里的证据和“风险与人类关注点”，有问题开 revert PR 或提新任务 |
 | 处理 blocked 任务 | 任务表出现 blocked 时 | 读 spec 的“待澄清”，在 spec 里写下决定，把状态改回 todo |
 | 抽查 PR | 每周一个 | 按 docs/quality/review-rubric.md 独立看一遍；发现漏审就记入 harness-backlog |
 | 调整方向 | 按需 | 改 vision.md，然后让 planner 重新拆任务 |
 | 发布 | 按里程碑 | 见 release.md |
 
 ## 改 harness 本身
-代理可以直接改 AGENTS.md、CLAUDE.md、harness/、.claude/、.agents/、.githooks/、.github/，本地不再自锁（见 ADR-0004）。代价是这些路径的改动要你在 PR 里亲自看：
-- 删弱门禁（pre-commit、pre-push、ci.yml 里少了命令）、放宽 policy.json 的规则、往 harness/test-waivers.json 加豁免，都要有 PR 描述里的理由。
+代理可以直接改 AGENTS.md、CLAUDE.md、harness/、.claude/、.agents/、.githooks/、.github/，本地不再自锁（见 ADR-0004）。这些 PR 同样由代理在审查 approve 后自行合并，你事后抽查；以下放宽门禁或守卫的改动代理不自行合并，交你决定：
+- 删减门禁（pre-commit、pre-push、ci.yml 里少了命令）、放宽 `policy.json` / `.claude/settings.json` / `.agents/hooks.json` 的规则或钩子、往 `harness/test-waivers.json` 加豁免，或放宽 `AGENTS.md` 第 6 步合并授权，都要在 PR 描述里写清理由并交你合并。
 - harness 自测（`python -m unittest discover -s harness/tests`）按变更域在 pre-push 和 CI 里触发（改动 harness 时必跑），`NativeGatesTest` 会在三处门禁缺少关键命令或保守默认时失败。
 
 ## 启动工作与跨会话交接

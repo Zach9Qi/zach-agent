@@ -11,6 +11,7 @@ import argparse
 import json
 import re
 import sys
+import time
 import traceback
 from datetime import datetime, timezone
 from pathlib import Path
@@ -19,12 +20,12 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "bin"))
 
 from lib import core, guard, handoff  # noqa: E402
 
-READ_TOOLS = {"Read", "read_file", "view_file", "grep_search"}
+READ_TOOLS = {"Read", "Grep", "read_file", "view_file", "grep_search"}
 CMD_TOOLS = {"Bash", "PowerShell", "run_command"}
 
 
-def tool_call(cli: str, p: dict) -> tuple[str | None, list[str]]:
-    """返回 (命令, 待检查的读取路径列表)。"""
+def tool_call(cli: str, p: dict) -> tuple[str | None, list[str], list[str]]:
+    """返回 (命令, 待检查的读取路径列表, 待检查的搜索 glob 模式列表)。"""
     if cli == "claude":
         name, args = p.get("tool_name", ""), p.get("tool_input") or {}
     else:
@@ -32,24 +33,33 @@ def tool_call(cli: str, p: dict) -> tuple[str | None, list[str]]:
         name, args = tc.get("name", ""), tc.get("args") or {}
     command = (args.get("command") or args.get("CommandLine")) if name in CMD_TOOLS else None
     if name not in READ_TOOLS:
-        return command, []
-    raw_path = (args.get("file_path") or args.get("AbsolutePath") or args.get("TargetFile")
+        return command, [], []
+    raw_path = (args.get("file_path") or args.get("path") or args.get("AbsolutePath") or args.get("TargetFile")
                 or args.get("Path") or args.get("SearchPath"))
     paths = [raw_path] if raw_path else []
+    globs: list[str] = []
+    if name == "Grep" and isinstance(args.get("glob"), str) and args["glob"].strip():
+        g = args["glob"].strip()
+        if not g.startswith("!"):
+            globs.append(g)
     if name == "grep_search" and isinstance(args.get("Includes"), list):
-        paths += [x for x in args["Includes"] if isinstance(x, str) and x and not x.startswith("!")]
-    return command, paths
+        globs += [x.strip() for x in args["Includes"] if isinstance(x, str) and x.strip() and not x.strip().startswith("!")]
+    return command, paths, globs
 
 
 def bind_session_root(cli: str, p: dict) -> None:
-    """按 Claude 载荷的 cwd 把 core.ROOT 切到会话所在工作区（同仓库的 worktree），解析失败时保持脚本所在检出。
+    """按载荷把 core.ROOT 切到会话所在工作区（同仓库的 worktree），解析失败时保持脚本所在检出。
 
     策略文件仍取自运行中的钩子代码所在检出，保证代码与策略版本一致。
     """
-    if cli != "claude":
-        return
-    # 优先取会话日志首条记录的 cwd（会话起始工作区）：Bash 的 cd 会让载荷 cwd 漂移到别的 worktree
-    for cand in (_transcript_session_cwd(p.get("transcript_path")), p.get("cwd")):
+    if cli == "claude":
+        # 优先取会话日志首条记录的 cwd（会话起始工作区）：Bash 的 cd 会让载荷 cwd 漂移到别的 worktree
+        cands = (_transcript_session_cwd(p.get("transcript_path")), p.get("cwd"))
+    else:
+        # Antigravity 只给工作区列表；仅单一工作区时能确定会话所在检出
+        ws = p.get("workspacePaths")
+        cands = (ws[0],) if isinstance(ws, list) and len(ws) == 1 and isinstance(ws[0], str) else ()
+    for cand in cands:
         root = core.session_root(cand)
         if root is not None:
             core.ROOT = root
@@ -85,7 +95,15 @@ def claude_turn_started_at(transcript_path: str | None) -> float | None:
     for entry in entries[start + 1:]:
         if entry.get("isCompactSummary") or (entry.get("type") == "system" and entry.get("subtype") == "compact_boundary"):
             return None
-    raw = entries[start].get("timestamp")
+    return _parse_utc(entries[start].get("timestamp"))
+
+
+# 本轮起点晚于当前时间超过该秒数即视为不可信（时钟回拨、时区错判），回退严格判定
+_FUTURE_TOLERANCE_SECONDS = 60
+
+
+def _parse_utc(raw: object) -> float | None:
+    """解析带时区的 ISO 时间；无时区（无法确定是否为 UTC）或明显在未来时返回 None，避免算偏后失效放行。"""
     if not isinstance(raw, str) or not raw.strip():
         return None
     try:
@@ -93,17 +111,37 @@ def claude_turn_started_at(transcript_path: str | None) -> float | None:
     except ValueError:
         return None
     if ts.tzinfo is None:
-        ts = ts.replace(tzinfo=timezone.utc)
-    return ts.timestamp()
+        return None
+    epoch = ts.timestamp()
+    if epoch > time.time() + _FUTURE_TOLERANCE_SECONDS:
+        return None
+    return epoch
+
+
+def agy_turn_started_at(transcript_path: str | None) -> float | None:
+    """返回 Antigravity 日志中最后一条 USER_INPUT 的 created_at（epoch 秒）；无法解析时返回 None。
+
+    实测本机 210 条 USER_INPUT 的 source 均为 USER_EXPLICIT（真人输入），自动通知走 SYSTEM_MESSAGE。
+    """
+    steps, _ = _read_jsonl(transcript_path)
+    last = None
+    for step in steps:
+        if step.get("type") == "USER_INPUT":
+            last = step
+    return _parse_utc(last.get("created_at")) if last is not None else None
 
 
 def decide(cli: str, p: dict, policy: dict) -> dict | None:
-    command, read_paths = tool_call(cli, p)
+    command, read_paths, read_globs = tool_call(cli, p)
     decision, reason = guard.evaluate(command=command, policy=policy)
     for path in read_paths:
         if decision == "deny":
             break
         decision, reason = guard.evaluate(read_path=path, policy=policy)
+    for glob_pat in read_globs:
+        if decision == "deny":
+            break
+        decision, reason = guard.evaluate(read_glob=glob_pat, policy=policy)
     if decision == "deny":
         if cli == "claude":
             return {"hookSpecificOutput": {"hookEventName": "PreToolUse",
@@ -482,8 +520,11 @@ def on_stop(cli: str, p: dict, policy: dict) -> dict | None:
             return allow
         if _agy_transcript_allows_stop(p.get("transcriptPath")):
             return allow
-    # 仅 Claude 日志带可靠的本轮时间戳；本轮开始后仓库无任何变化时 stop_check 直接放行
-    since = claude_turn_started_at(p.get("transcript_path")) if cli == "claude" else None
+    # 两侧都从会话日志取本轮真人消息时间；本轮开始后仓库无任何变化时 stop_check 直接放行
+    if cli == "claude":
+        since = claude_turn_started_at(p.get("transcript_path"))
+    else:
+        since = agy_turn_started_at(p.get("transcriptPath"))
     ok, reason = handoff.stop_check(policy, since=since)
     if ok:
         return allow
