@@ -319,6 +319,46 @@ describe("chat IPC 服务", () => {
     expect(ch.onmessage.toString()).toMatch(/^\(\)\s*=>\s*\{\s*\}$/);
   });
 
+  it("invoke 尚未返回期间触发 signal 中止时跳过 onAck/事件并仍返回 ack 供上层取消孤儿运行", async () => {
+    const mock = installTauriChannelMock();
+    let resolveInvoke: (ack: StartRunAck) => void = () => undefined;
+    let pendingChannel: { toJSON: () => string; onmessage: () => void } | null = null;
+
+    mock.invoke.mockImplementationOnce((_cmd: string, args: Record<string, unknown>) => {
+      pendingChannel = args.onEvent as { toJSON: () => string; onmessage: () => void };
+      return new Promise<StartRunAck>((resolve) => {
+        resolveInvoke = resolve;
+      });
+    });
+
+    const controller = new AbortController();
+    const onAck = vi.fn();
+    const onEvent = vi.fn();
+    const promise = sendMessage(
+      { sessionId: null, content: "未决期中止" },
+      { onAck, onEvent, signal: controller.signal },
+    );
+
+    const ch = pendingChannel as unknown as { toJSON: () => string; onmessage: () => void };
+    mock.emitChannel(ch.toJSON(), {
+      sessionId: "s-pending",
+      runId: "r-pending",
+      seq: 0,
+      type: "text_delta",
+      stepIndex: 0,
+      blockIndex: 0,
+      delta: "中止前早到事件",
+    });
+
+    controller.abort();
+    expect(ch.onmessage.toString()).toMatch(/^\(\)\s*=>\s*\{\s*\}$/);
+
+    resolveInvoke({ sessionId: "s-pending", runId: "r-pending" });
+    await expect(promise).resolves.toEqual({ sessionId: "s-pending", runId: "r-pending" });
+    expect(onAck).not.toHaveBeenCalled();
+    expect(onEvent).not.toHaveBeenCalled();
+  });
+
   it("normalizeIpcError 保留结构化 IpcError 并兜底未知错误形态", () => {
     const structured = { code: "PROVIDER_ERROR", message: "上游超时", retryable: true } as const;
     expect(isIpcError(structured)).toBe(true);

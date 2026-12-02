@@ -47,6 +47,8 @@ interface DesktopTestHarness {
   saveInputs: SaveConnectionConfigInput[];
   failNextSend?: { code: string; message: string; retryable: boolean } | undefined;
   failNextSave?: { code: string; message: string; retryable: boolean } | undefined;
+  deferNextSend?: boolean | undefined;
+  resolveDeferredSend?: (() => void) | undefined;
 }
 
 function setupDesktopMock(options?: { platform?: Platform; apiKeyConfigured?: boolean }): DesktopTestHarness {
@@ -142,6 +144,15 @@ function setupDesktopMock(options?: { platform?: Platform; apiKeyConfigured?: bo
         const ch = args.onEvent as { toJSON: () => string };
         channels.set(runId, ch.toJSON());
         const ack: StartRunAck = { sessionId, runId };
+        if (harness.deferNextSend) {
+          harness.deferNextSend = false;
+          return new Promise<StartRunAck>((resolve) => {
+            harness.resolveDeferredSend = () => {
+              harness.resolveDeferredSend = undefined;
+              resolve(ack);
+            };
+          });
+        }
         return Promise.resolve(ack);
       }
       case "cancel_run": {
@@ -432,6 +443,97 @@ describe("App 桌面工作台：跨平台窗口、设置、流式对话与状态
     });
 
     expect(await screen.findByRole("alert")).toHaveTextContent("上游返回 503");
+  });
+
+  it("send_message 未决期间点击新建会话会在 ack 到达后取消后端孤儿运行", async () => {
+    const harness = setupDesktopMock({ platform: "windows", apiKeyConfigured: true });
+    render(<App />);
+
+    await screen.findByRole("heading", { level: 1, name: "开始新对话" });
+    harness.deferNextSend = true;
+
+    await userEvent.type(screen.getByLabelText("输入消息"), "未决新建会话测试{enter}");
+    await waitFor(() => {
+      expect(harness.sendInputs).toHaveLength(1);
+    });
+
+    // invoke 尚未返回 ack 时点击“新建会话”，此时不发无 runId 的取消。
+    await userEvent.click(screen.getByRole("button", { name: "新建会话" }));
+    expect(harness.cancelInputs).toHaveLength(0);
+
+    // 后端最终返回 ack 后，前端立即按精确 runId 取消孤儿运行且不污染新会话界面。
+    act(() => {
+      harness.resolveDeferredSend?.();
+    });
+    await waitFor(() => {
+      expect(harness.cancelInputs).toEqual([{ sessionId: "sess-1", runId: "run-1" }]);
+    });
+    expect(screen.getByRole("heading", { level: 1, name: "开始新对话" })).toBeInTheDocument();
+    expect(screen.queryByLabelText("对话记录")).not.toBeInTheDocument();
+    expect(screen.queryByText("未决新建会话测试")).not.toBeInTheDocument();
+  });
+
+  it("多轮对话续轮 send_message 未决期间按 Escape/停止，待 ack 返回后按真实 runId 取消，并支持 thinking_delta 与 max_steps_exceeded", async () => {
+    const harness = setupDesktopMock({ platform: "windows", apiKeyConfigured: true });
+    render(<App />);
+
+    await screen.findByRole("heading", { level: 1, name: "开始新对话" });
+
+    // 第 1 轮覆盖 thinking_delta -> text_delta -> max_steps_exceeded。
+    await userEvent.type(screen.getByLabelText("输入消息"), "第一轮思考{enter}");
+    await waitFor(() => {
+      expect(harness.channels.has("run-1")).toBe(true);
+    });
+    harness.emit("run-1", {
+      sessionId: "sess-1",
+      runId: "run-1",
+      seq: 0,
+      type: "thinking_delta",
+      stepIndex: 0,
+      blockIndex: 0,
+      delta: "内部推理",
+    });
+    expect(screen.getByRole("status")).toHaveTextContent("正在思考");
+
+    harness.emit("run-1", {
+      sessionId: "sess-1",
+      runId: "run-1",
+      seq: 1,
+      type: "text_delta",
+      stepIndex: 0,
+      blockIndex: 1,
+      delta: "正式回答",
+    });
+    expect(screen.getByRole("status")).toHaveTextContent("正在生成");
+
+    harness.emit("run-1", {
+      sessionId: "sess-1",
+      runId: "run-1",
+      seq: 2,
+      type: "run_finished",
+      outcome: "max_steps_exceeded",
+      usage: { inputTokens: 8, outputTokens: 4 },
+    });
+    expect(await screen.findByText("已达到单轮最大步数上限")).toBeInTheDocument();
+
+    // 第 2 轮（activeSessionId 已为 sess-1，但 activeRunId 为 null）挂起 invoke 期间按 Escape。
+    harness.deferNextSend = true;
+    await userEvent.type(screen.getByLabelText("输入消息"), "第二轮未决停止{enter}");
+    await waitFor(() => {
+      expect(harness.sendInputs).toHaveLength(2);
+    });
+
+    await userEvent.keyboard("{Escape}");
+    // 尚未拿到 runId 时不得抢先发送 { runId: null }。
+    expect(harness.cancelInputs).toHaveLength(0);
+
+    // ack 返回后立即携带真实 runId 取消。
+    act(() => {
+      harness.resolveDeferredSend?.();
+    });
+    await waitFor(() => {
+      expect(harness.cancelInputs).toEqual([{ sessionId: "sess-1", runId: "run-2" }]);
+    });
   });
 });
 

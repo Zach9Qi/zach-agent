@@ -115,4 +115,45 @@ describe("SettingsView 最小设置视图", () => {
       clearApiKey: true,
     });
   });
+
+  it("桌面端运行时状态加载中或读取失败时禁用配置编辑与保存并展示错误提示", () => {
+    const { rerender } = render(
+      <SettingsView
+        theme="system"
+        onThemeChange={vi.fn()}
+        isDesktop
+        runtimeStatus={null}
+        runtimeLoading
+        runtimeError={null}
+        onSaveConfig={vi.fn().mockResolvedValue(undefined)}
+        aboutSlot={null}
+      />,
+    );
+
+    expect(screen.getByText("正在读取系统钥匙串状态")).toBeInTheDocument();
+    expect(screen.getByLabelText("模型名称")).toBeDisabled();
+    expect(screen.getByRole("button", { name: "保存配置" })).toBeDisabled();
+
+    rerender(
+      <SettingsView
+        theme="system"
+        onThemeChange={vi.fn()}
+        isDesktop
+        runtimeStatus={null}
+        runtimeLoading={false}
+        runtimeError={{
+          code: "STORAGE_ERROR",
+          message: "connection.json 权限不足",
+          retryable: false,
+        }}
+        onSaveConfig={vi.fn().mockResolvedValue(undefined)}
+        aboutSlot={null}
+      />,
+    );
+
+    expect(screen.getByRole("alert")).toHaveTextContent("无法读取运行时配置：connection.json 权限不足");
+    expect(screen.queryByText("正在读取系统钥匙串状态")).not.toBeInTheDocument();
+    expect(screen.getByLabelText("Base URL")).toBeDisabled();
+    expect(screen.getByRole("button", { name: "保存配置" })).toBeDisabled();
+  });
 });

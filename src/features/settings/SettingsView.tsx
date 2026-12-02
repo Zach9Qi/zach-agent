@@ -11,6 +11,8 @@ export interface SettingsViewProps {
   onThemeChange: (theme: ThemePreference) => void;
   isDesktop: boolean;
   runtimeStatus: RuntimeStatusDto | null;
+  runtimeLoading?: boolean;
+  runtimeError?: IpcError | null;
   onSaveConfig: (input: SaveConnectionConfigInput) => Promise<void>;
   // 由 src/app/ 经 slot 注入 AppInfoPanel，遵守 features 之间互不依赖的分层约束。
   aboutSlot: ReactNode;
@@ -31,6 +33,8 @@ export function SettingsView({
   onThemeChange,
   isDesktop,
   runtimeStatus,
+  runtimeLoading = false,
+  runtimeError = null,
   onSaveConfig,
   aboutSlot,
 }: SettingsViewProps) {
@@ -48,19 +52,23 @@ export function SettingsView({
   const authMode = authModeDraft ?? runtimeStatus?.authMode ?? "api_key";
 
   const busy = saving || clearing;
+  // 仅当真实运行时状态已加载后才开放配置编辑与保存，避免在加载中或失败时用默认值覆写既有 connection.json。
+  const configReady = isDesktop && runtimeStatus !== null;
   const apiKeyConfigured = runtimeStatus?.apiKeyConfigured ?? false;
 
   const keychainDescription = !isDesktop
     ? "浏览器预览模式未连接系统钥匙串"
-    : runtimeStatus === null
-      ? "正在读取系统钥匙串状态"
-      : apiKeyConfigured
-        ? "已存入系统钥匙串"
-        : "尚未配置密钥";
+    : runtimeError && runtimeStatus === null
+      ? "无法读取运行时状态，暂不可访问系统钥匙串"
+      : runtimeLoading || runtimeStatus === null
+        ? "正在读取系统钥匙串状态"
+        : apiKeyConfigured
+          ? "已存入系统钥匙串"
+          : "尚未配置密钥";
 
   async function handleSubmit(event: FormEvent<HTMLFormElement>) {
     event.preventDefault();
-    if (!isDesktop || busy) return;
+    if (!configReady || busy) return;
 
     setSaving(true);
     setSaveError(null);
@@ -90,7 +98,7 @@ export function SettingsView({
   }
 
   async function handleClearApiKey() {
-    if (!isDesktop || busy || !apiKeyConfigured) return;
+    if (!configReady || busy || !apiKeyConfigured) return;
 
     setClearing(true);
     setSaveError(null);
@@ -147,7 +155,7 @@ export function SettingsView({
                 {...ids}
                 type="text"
                 value={model}
-                disabled={!isDesktop || busy}
+                disabled={!configReady || busy}
                 onChange={(event) => {
                   setModelDraft(event.target.value);
                   setFeedback(null);
@@ -165,7 +173,7 @@ export function SettingsView({
                 {...ids}
                 type="text"
                 value={baseUrl}
-                disabled={!isDesktop || busy}
+                disabled={!configReady || busy}
                 onChange={(event) => {
                   setBaseUrlDraft(event.target.value);
                   setFeedback(null);
@@ -182,7 +190,7 @@ export function SettingsView({
               <select
                 {...ids}
                 value={authMode}
-                disabled={!isDesktop || busy}
+                disabled={!configReady || busy}
                 onChange={(event) => {
                   setAuthModeDraft(event.target.value as AuthMode);
                   setFeedback(null);
@@ -203,7 +211,7 @@ export function SettingsView({
                 type="password"
                 autoComplete="off"
                 value={apiKeyInput}
-                disabled={!isDesktop || busy}
+                disabled={!configReady || busy}
                 onChange={(event) => {
                   setApiKeyInput(event.target.value);
                   setFeedback(null);
@@ -222,7 +230,7 @@ export function SettingsView({
                 {...ids}
                 variant="outline"
                 className="h-8 px-3"
-                disabled={!isDesktop || busy || !apiKeyConfigured}
+                disabled={!configReady || busy || !apiKeyConfigured}
                 onClick={() => {
                   void handleClearApiKey();
                 }}
@@ -232,6 +240,12 @@ export function SettingsView({
             )}
           />
         </SettingsGroup>
+
+        {isDesktop && runtimeError && runtimeStatus === null && (
+          <div role="alert" className="rounded-sm bg-danger-soft px-3 py-2 text-ui text-danger">
+            无法读取运行时配置：{runtimeError.message}
+          </div>
+        )}
 
         {saveError && (
           <div role="alert" className="rounded-sm bg-danger-soft px-3 py-2 text-ui text-danger">
@@ -251,7 +265,7 @@ export function SettingsView({
               </p>
             ) : null}
           </div>
-          <Button type="submit" variant="ink" className="h-8 px-4" disabled={!isDesktop || busy}>
+          <Button type="submit" variant="ink" className="h-8 px-4" disabled={!configReady || busy}>
             {saving ? "保存中..." : "保存配置"}
           </Button>
         </div>

@@ -118,7 +118,8 @@ function WorkbenchShell() {
     if (!isStreamingRef.current) return;
     const sessionId = activeSessionIdRef.current;
     const runId = activeRunIdRef.current;
-    if (!sessionId) {
+    // send_message 尚未返回 ack（首轮 sessionId 为空，或续轮 runId 为空）时先登记延迟取消，待 onAck 拿到真实 runId 后取消。
+    if (!sessionId || !runId) {
       cancelRequestedDuringStartRef.current = true;
       return;
     }
@@ -161,7 +162,8 @@ function WorkbenchShell() {
     const prevRunId = activeRunIdRef.current;
     const wasStreaming = isStreamingRef.current;
 
-    if (wasStreaming && prevSessionId) {
+    // 已绑定 runId 时立即取消；若 send_message 尚在未决阶段（prevRunId 为空），交由下方 Promise.then 在收到 ack 后按精确 runId 取消。
+    if (wasStreaming && prevSessionId && prevRunId) {
       cancelRun({ sessionId: prevSessionId, runId: prevRunId }).catch(() => undefined);
     }
 
@@ -179,6 +181,7 @@ function WorkbenchShell() {
     setActiveRunId(null);
     setIsStreaming(false);
     setMessages([]);
+    setDraft("");
     setChatError(null);
     setView("chat");
   }
@@ -199,6 +202,7 @@ function WorkbenchShell() {
 
     const userMessageId = `msg-${++messageSeqRef.current}`;
     const assistantMessageId = `msg-${++messageSeqRef.current}`;
+    let ackHandled = false;
 
     const handleStreamEvent = (envelope: ChatStreamEnvelope) => {
       if (generationRef.current !== turnGeneration) return;
@@ -270,11 +274,8 @@ function WorkbenchShell() {
       {
         signal: controller.signal,
         onAck(ack) {
-          if (generationRef.current !== turnGeneration) {
-            controller.abort();
-            cancelRun({ sessionId: ack.sessionId, runId: ack.runId }).catch(() => undefined);
-            return;
-          }
+          if (generationRef.current !== turnGeneration) return;
+          ackHandled = true;
           activeSessionIdRef.current = ack.sessionId;
           activeRunIdRef.current = ack.runId;
           setActiveSessionId(ack.sessionId);
@@ -294,23 +295,32 @@ function WorkbenchShell() {
 
           if (cancelRequestedDuringStartRef.current) {
             cancelRequestedDuringStartRef.current = false;
-            cancelRun({ sessionId: ack.sessionId, runId: ack.runId }).catch(() => undefined);
+            cancelRun({ sessionId: ack.sessionId, runId: ack.runId }).catch((error: unknown) => {
+              setChatError(normalizeIpcError(error));
+            });
           }
         },
         onEvent: handleStreamEvent,
       },
-    ).catch((error: unknown) => {
-      if (generationRef.current !== turnGeneration) return;
-      isStreamingRef.current = false;
-      activeRunIdRef.current = null;
-      cancelRequestedDuringStartRef.current = false;
-      if (streamControllerRef.current === controller) {
-        streamControllerRef.current = null;
-      }
-      setIsStreaming(false);
-      setActiveRunId(null);
-      setChatError(normalizeIpcError(error));
-    });
+    )
+      .then((ack) => {
+        // invoke 未决期间若用户点击“新建会话”触发了 abort，chat.ts 会跳过 onAck；此处按精确 runId 取消后端孤儿运行且不与已处理的 onAck 重复取消。
+        if (!ackHandled && generationRef.current !== turnGeneration) {
+          cancelRun({ sessionId: ack.sessionId, runId: ack.runId }).catch(() => undefined);
+        }
+      })
+      .catch((error: unknown) => {
+        if (generationRef.current !== turnGeneration) return;
+        isStreamingRef.current = false;
+        activeRunIdRef.current = null;
+        cancelRequestedDuringStartRef.current = false;
+        if (streamControllerRef.current === controller) {
+          streamControllerRef.current = null;
+        }
+        setIsStreaming(false);
+        setActiveRunId(null);
+        setChatError(normalizeIpcError(error));
+      });
   }
 
   const effectivePlatform: Platform | null = runtimeStatus
@@ -377,6 +387,8 @@ function WorkbenchShell() {
               onThemeChange={handleThemeChange}
               isDesktop={isDesktop}
               runtimeStatus={runtimeStatus}
+              runtimeLoading={runtimeLoading}
+              runtimeError={runtimeError}
               onSaveConfig={handleSaveConfig}
               aboutSlot={<AppInfoPanel runtimeAvailable={isDesktop} />}
             />
