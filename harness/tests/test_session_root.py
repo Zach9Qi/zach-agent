@@ -365,6 +365,47 @@ class TurnBoundaryReviewFixTest(IsolatedGitTestCase):
             self.assertIsNone(hook.claude_turn_started_at(str(t)))
 
 
+FIXTURE = Path(__file__).resolve().parent / "fixtures" / "claude_user_records.jsonl"
+
+
+class HumanTurnFixtureTest(IsolatedGitTestCase):
+    """按真实 Claude 日志脱敏样例逐条约束真人回合判定；增删自动前缀须同步修改样例表。"""
+
+    def test_fixture_table(self):
+        rows = [json.loads(x) for x in FIXTURE.read_text(encoding="utf-8").splitlines() if x.strip()]
+        self.assertGreaterEqual(len(rows), 18)
+        self.assertTrue(any(r["expect_human"] for r in rows))
+        self.assertTrue(any(not r["expect_human"] for r in rows))
+        for row in rows:
+            with self.subTest(note=row["note"]):
+                self.assertIs(hook._is_claude_human_turn(row["record"]), row["expect_human"])
+
+    def test_slash_command_turn_with_readonly_tools_is_not_blocked_by_old_changes(self):
+        t0 = time.time() - 60
+        with tempfile.TemporaryDirectory() as tmp:
+            base = Path(tmp)
+            (base / "repo").mkdir()
+            repo = _backdated_repo(str(base / "repo"))
+            git_run(repo, "checkout", "-b", "task/T-004")
+            _age_reflog(repo)
+            src = repo / "README.md"
+            src.write_text("其他会话留下的旧改动\n", encoding="utf-8")
+            os.utime(src, (t0 - 600, t0 - 600))
+            t = _lines(base / "t.jsonl", [
+                _entry("user", t0, "<command-message>code-review</command-message>\n"
+                                   "<command-name>/code-review</command-name>\n<command-args></command-args>"),
+                _entry("user", t0, "展开的命令提示词", isMeta=True),
+                _entry("assistant", t0 + 1, [{"type": "tool_use", "id": "r1", "name": "Grep", "input": {}}]),
+                _tool_result("r1", t0 + 2),
+                _entry("assistant", t0 + 3, [{"type": "tool_use", "id": "b1", "name": "Bash",
+                                              "input": {"command": "cargo test"}},
+                                             {"type": "text", "text": "审查完毕"}]),
+            ])
+            self.assertAlmostEqual(hook.claude_turn_started_at(str(t)), t0, delta=1)
+            with mock.patch.object(core, "ROOT", repo):
+                self.assertIsNone(hook.on_stop("claude", {"transcript_path": str(t)}, POLICY))
+
+
 class ChangeSignalReviewFixTest(IsolatedGitTestCase):
     def test_commit_only_in_this_turn_requires_handoff_refresh(self):
         with tempfile.TemporaryDirectory() as tmp:

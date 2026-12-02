@@ -388,11 +388,11 @@ def _is_claude_user_turn(entry: dict) -> bool:
     return False
 
 
-# 以这些前缀开头的 user 记录由 CLI 或桌面端自动注入（后台任务通知、CI 事件、本地命令、中断标记、Stop 反馈），不是真人新消息
+# 以这些前缀开头的 user 记录由 CLI 或桌面端自动注入（后台任务通知、CI 事件、本地命令输出、中断标记、Stop 反馈），
+# 不是真人新消息。用户敲的 /命令记为 <command-name>… 开头，属于真人回合，不得列入；样例表见 tests/fixtures/claude_user_records.jsonl
 _AUTOMATED_PREFIXES = (
     "<task-notification>", "<ci-monitor-event>", "<side-sessions-event>", "<local-command-",
-    "<command-name>", "<command-message>", "<command-args>", "[Request interrupted",
-    "Stop hook feedback:", "Another Claude session sent a message",
+    "[Request interrupted", "Stop hook feedback:", "Another Claude session sent a message",
 )
 _SYSTEM_REMINDER = re.compile(r"<system-reminder>.*?</system-reminder>", re.DOTALL)
 
