@@ -1043,10 +1043,21 @@ fn redact_auth_scheme_value(inner: &str) -> String {
     REDACTED.to_owned()
 }
 
-/// 查找匹配的闭合引号；支持跨行引号值（例如多行 PEM 私钥或跨行密钥），
-/// 并在跨行遇到下一行的新键值起引号（如 `\nnext="...`）时及时放弃跨行匹配以避免误吞后续行。
+/// 查找匹配的闭合引号；单行优先，PEM 块仅认 `-----END ...-----` 后的紧邻引号，
+/// 非 PEM 跨行遇到下一行的新字段起引号或成对字符串起引号时返回 `None`，交由行尾截断路径处理。
 fn find_closing_quote(bytes: &[u8], start: usize, quote: u8) -> Option<usize> {
-    let is_pem = bytes[start..].starts_with(b"-----BEGIN ");
+    if bytes[start..].starts_with(b"-----BEGIN ") {
+        let pem_end = scan_unquoted_pem_end(bytes, start);
+        let mut i = pem_end;
+        while i < bytes.len() && matches!(bytes[i], b' ' | b'\t') {
+            i += 1;
+        }
+        if i < bytes.len() && bytes[i] == quote {
+            return Some(i);
+        }
+        return None;
+    }
+
     let mut i = start;
     let mut escaped = false;
     let mut crossed_newline = false;
@@ -1059,7 +1070,7 @@ fn find_closing_quote(bytes: &[u8], start: usize, quote: u8) -> Option<usize> {
         } else if b == b'\n' || b == b'\r' {
             crossed_newline = true;
         } else if b == quote {
-            if crossed_newline && !is_pem && looks_like_new_kv_opening_quote(bytes, i) {
+            if crossed_newline && is_next_line_opening_quote(bytes, i, quote) {
                 return None;
             }
             return Some(i);
@@ -1069,21 +1080,35 @@ fn find_closing_quote(bytes: &[u8], start: usize, quote: u8) -> Option<usize> {
     None
 }
 
-/// 判断跨行后遇到的引号是否紧跟在新行 `key=` / `key:` 之后（即下一行字段的起始引号而非上一行闭合引号）。
-fn looks_like_new_kv_opening_quote(bytes: &[u8], quote_pos: usize) -> bool {
-    let mut p = quote_pos;
-    while p > 0 && matches!(bytes[p - 1], b' ' | b'\t') {
-        p -= 1;
-    }
-    p > 0 && matches!(bytes[p - 1], b'=' | b':')
-}
-
-/// 查找匹配的闭合转义双引号 `\"`，跳过 `\\` 等转义对并支持跨行内容。
+/// 查找匹配的闭合转义双引号 `\"`，跳过 `\\` 等转义对；
+/// 与 `find_closing_quote` 对称：支持单行与 PEM 块，并在跨行遇下一行新起引号时拒绝窃取。
 fn find_closing_escaped_dquote(bytes: &[u8], start: usize) -> Option<usize> {
+    if bytes[start..].starts_with(b"-----BEGIN ") {
+        let pem_end = scan_unquoted_pem_end(bytes, start);
+        let mut i = pem_end;
+        while i < bytes.len() && matches!(bytes[i], b' ' | b'\t') {
+            i += 1;
+        }
+        if i + 1 < bytes.len() && bytes[i] == b'\\' && bytes[i + 1] == b'"' {
+            return Some(i);
+        }
+        return None;
+    }
+
     let mut i = start;
-    while i + 1 < bytes.len() {
-        if bytes[i] == b'\\' {
+    let mut crossed_newline = false;
+    while i < bytes.len() {
+        let b = bytes[i];
+        if b == b'\n' || b == b'\r' {
+            crossed_newline = true;
+            i += 1;
+            continue;
+        }
+        if b == b'\\' && i + 1 < bytes.len() {
             if bytes[i + 1] == b'"' {
+                if crossed_newline && is_next_line_opening_escaped_dquote(bytes, i) {
+                    return None;
+                }
                 return Some(i);
             }
             i += 2;
@@ -1092,6 +1117,106 @@ fn find_closing_escaped_dquote(bytes: &[u8], start: usize) -> Option<usize> {
         i += 1;
     }
     None
+}
+
+/// 判断跨行后遇到的普通引号是否属于下一行的新起引号（值起引号、键起引号或成对字面量起引号）。
+fn is_next_line_opening_quote(bytes: &[u8], quote_pos: usize, quote: u8) -> bool {
+    looks_like_new_kv_opening_quote(bytes, quote_pos)
+        || looks_like_quoted_kv_key(bytes, quote_pos, quote)
+        || count_remaining_unescaped_quotes_in_line(bytes, quote_pos + 1, quote) % 2 == 1
+}
+
+/// 判断跨行后遇到的转义引号 `\"` 是否属于下一行的新起引号。
+fn is_next_line_opening_escaped_dquote(bytes: &[u8], backslash_pos: usize) -> bool {
+    looks_like_new_kv_opening_quote(bytes, backslash_pos)
+        || looks_like_escaped_quoted_kv_key(bytes, backslash_pos)
+        || count_remaining_escaped_dquotes_in_line(bytes, backslash_pos + 2) % 2 == 1
+}
+
+/// 判断引号是否紧跟在 `=` 或 `:` 之后（即下一行 `key="...` 的值起引号）。
+fn looks_like_new_kv_opening_quote(bytes: &[u8], quote_pos: usize) -> bool {
+    let mut p = quote_pos;
+    while p > 0 && matches!(bytes[p - 1], b' ' | b'\t') {
+        p -= 1;
+    }
+    p > 0 && matches!(bytes[p - 1], b'=' | b':')
+}
+
+/// 判断 `quote_pos` 是否为带引号键名 `"<key>"[:=]` 的起引号。
+fn looks_like_quoted_kv_key(bytes: &[u8], quote_pos: usize, quote: u8) -> bool {
+    let mut i = quote_pos + 1;
+    let key_start = i;
+    while i < bytes.len()
+        && bytes[i] != quote
+        && bytes[i] != b'\n'
+        && bytes[i] != b'\r'
+        && (bytes[i].is_ascii_alphanumeric() || matches!(bytes[i], b'_' | b'-' | b'.'))
+    {
+        i += 1;
+    }
+    if i == key_start || i >= bytes.len() || bytes[i] != quote {
+        return false;
+    }
+    i += 1;
+    while i < bytes.len() && matches!(bytes[i], b' ' | b'\t') {
+        i += 1;
+    }
+    i < bytes.len() && matches!(bytes[i], b':' | b'=')
+}
+
+/// 判断 `backslash_pos` 是否为转义键名 `\"<key>\"[:=]` 的起引号。
+fn looks_like_escaped_quoted_kv_key(bytes: &[u8], backslash_pos: usize) -> bool {
+    let mut i = backslash_pos + 2;
+    let key_start = i;
+    while i < bytes.len()
+        && bytes[i] != b'\n'
+        && bytes[i] != b'\r'
+        && (bytes[i].is_ascii_alphanumeric() || matches!(bytes[i], b'_' | b'-' | b'.'))
+    {
+        i += 1;
+    }
+    if i == key_start || i + 1 >= bytes.len() || bytes[i] != b'\\' || bytes[i + 1] != b'"' {
+        return false;
+    }
+    i += 2;
+    while i < bytes.len() && matches!(bytes[i], b' ' | b'\t') {
+        i += 1;
+    }
+    i < bytes.len() && matches!(bytes[i], b':' | b'=')
+}
+
+fn count_remaining_unescaped_quotes_in_line(bytes: &[u8], start: usize, quote: u8) -> usize {
+    let mut i = start;
+    let mut escaped = false;
+    let mut count = 0;
+    while i < bytes.len() && bytes[i] != b'\n' && bytes[i] != b'\r' {
+        let b = bytes[i];
+        if escaped {
+            escaped = false;
+        } else if b == b'\\' {
+            escaped = true;
+        } else if b == quote {
+            count += 1;
+        }
+        i += 1;
+    }
+    count
+}
+
+fn count_remaining_escaped_dquotes_in_line(bytes: &[u8], start: usize) -> usize {
+    let mut i = start;
+    let mut count = 0;
+    while i + 1 < bytes.len() && bytes[i] != b'\n' && bytes[i] != b'\r' {
+        if bytes[i] == b'\\' {
+            if bytes[i + 1] == b'"' {
+                count += 1;
+            }
+            i += 2;
+            continue;
+        }
+        i += 1;
+    }
+    count
 }
 
 /// 遇到截断导致未闭合的引号值时，安全收敛到行尾（多行 PEM 块则收敛至块末/输入末尾），
@@ -1344,6 +1469,29 @@ mod tests {
         assert_eq!(
             redact_text("secret=\"multi\nline_secret\" tail=1", 0),
             "secret=\"[REDACTED]\" tail=1"
+        );
+        // 首行未闭合引号紧接下一行带引号敏感键时，绝不窃取下一行起引号导致第二行密钥明文泄漏。
+        assert_eq!(
+            redact_text("Bearer \"trunc_1\n\"password\": \"secret_2\"", 0),
+            "Bearer \"[REDACTED]\n\"password\": \"[REDACTED]\""
+        );
+        assert_eq!(
+            redact_text("api_key=\"trunc_1\n{\"password\": \"secret_2", 0),
+            "api_key=\"[REDACTED]\n{\"password\": \"[REDACTED]"
+        );
+        assert_eq!(
+            redact_text(
+                "raw1: \\\"api_key\\\": \\\"trunc_1\nraw2: \\\"password\\\": \\\"secret_2\\\"",
+                0
+            ),
+            "raw1: \\\"api_key\\\": \\\"[REDACTED]\nraw2: \\\"password\\\": \\\"[REDACTED]\\\""
+        );
+        assert_eq!(
+            redact_text(
+                "private_key=\"-----BEGIN PRIVATE KEY-----\nMIIEv_PEM\n-----END PRIVATE KEY-----\n\"password\": \"after_pem_secret\"",
+                0
+            ),
+            "private_key=\"[REDACTED]\n\"password\": \"[REDACTED]\""
         );
     }
 

@@ -1020,7 +1020,7 @@ async fn trace_redacts_secrets_verified_via_raw_sql_while_preserving_ir_and_base
                             .into(),
                     ),
                     ToolResultContent::Text(
-                        "curl -H 'Authorization: ApiKey prod_elastic_42' -H 'Authorization: Bot bot_tok_43' -H 'Authorization: Digest username=\"alice\", response=\"digest_hash_44\"' https://[::1]:8080/cb?accesstoken=ipv6_tok_45\nprivate_key=\"-----BEGIN PRIVATE KEY-----\nMIIEv_PEM_SECRET_46\n-----END PRIVATE KEY-----\"\nBearer \\\"esc_bearer_47\\\" \\\"url\\\": \\\"https://eu:ep_48@host/p?token=et_49\\\"\nBearer \"trunc_bearer_50\napi_key=\"trunc_key_51"
+                        "curl -H 'Authorization: ApiKey prod_elastic_42' -H 'Authorization: Bot bot_tok_43' -H 'Authorization: Digest username=\"alice\", response=\"digest_hash_44\"' https://[::1]:8080/cb?accesstoken=ipv6_tok_45\nprivate_key=\"-----BEGIN PRIVATE KEY-----\nMIIEv_PEM_SECRET_46\n-----END PRIVATE KEY-----\"\nBearer \\\"esc_bearer_47\\\" \\\"url\\\": \\\"https://eu:ep_48@host/p?token=et_49\\\"\nBearer \"trunc_bearer_50\n\"password\": \"next_line_pwd_52\"\nraw1: \\\"api_key\\\": \\\"trunc_key_51\nraw2: \\\"password\\\": \\\"next_line_esc_pwd_53\\\""
                             .into(),
                     ),
                     ToolResultContent::Image(ImageSource::Url {
@@ -1118,6 +1118,14 @@ async fn trace_redacts_secrets_verified_via_raw_sql_while_preserving_ir_and_base
                 extra.contains("Bearer \\\"[REDACTED]\\\" \\\"url\\\": \\\"https://[REDACTED]@host/p?token=[REDACTED]\\\""),
                 "转义 Bearer 与转义 URL 应脱敏且保持结构：{extra}"
             );
+            assert!(
+                extra.contains("Bearer \"[REDACTED]\n\"password\": \"[REDACTED]\""),
+                "截断引号不得窃取下一行带引号敏感键：{extra}"
+            );
+            assert!(
+                extra.contains("raw1: \\\"api_key\\\": \\\"[REDACTED]\nraw2: \\\"password\\\": \\\"[REDACTED]\\\""),
+                "截断转义引号不得窃取下一行转义敏感键：{extra}"
+            );
         }
         other => panic!("预期 Text，实际：{other:?}"),
     }
@@ -1200,6 +1208,8 @@ async fn trace_redacts_secrets_verified_via_raw_sql_while_preserving_ir_and_base
         "et_49",
         "trunc_bearer_50",
         "trunc_key_51",
+        "next_line_pwd_52",
+        "next_line_esc_pwd_53",
     ];
     for leak in forbidden_leaks {
         assert!(
