@@ -1249,7 +1249,8 @@ class HookSessionAndStopIOTest(unittest.TestCase):
             "git status --porcelain=v1",
             "git ls-files docs/specs harness",
             "git log -n 5 --oneline main",
-            "git log --format='%h %s' -n 3",
+            "git log '--format=%h %s' -n 3",
+            'git log "--format=%h,%s" -n 3',
             "git diff --stat main..HEAD",
             "git diff --name-only --cached",
             "git show HEAD:AGENTS.md",
@@ -1327,6 +1328,17 @@ class HookSessionAndStopIOTest(unittest.TestCase):
             "git status @splat",
             "git diff --out\\put=x",
             'git status "unclosed',
+            "git diff '--stat','--output=leak.txt'",
+            "git diff ,'--output=leak.txt'",
+            "git diff ,'--ext-diff'",
+            "git diff '-s'--output=leak.txt",
+            "git diff '--patch'--ext-diff",
+            "git log --grep='a --ext-diff b'",
+            "git log 'foo \" --ext-diff \"'",
+            "git diff --% %GIT_EVIL_ARG%",
+            'git diff "--%" %GIT_EVIL_ARG%',
+            "git diff a\u00a0--output=leak.txt",
+            "git status\u2028rm -rf tmp",
         ]
         for cmd in readonly_git_cmds:
             self.assertTrue(hook._is_readonly_command(cmd), cmd)
@@ -1413,6 +1425,30 @@ class HookSessionAndStopIOTest(unittest.TestCase):
                         {"name": "run_command", "args": "git status"},
                     ]},
                 ]),
+                "agy_wrapped_ctrl_chars_cmd": write_jsonl("agy_ctrl_wrapped.jsonl", [
+                    {"step_index": 0, "type": "USER_INPUT", "content": "首尾控制字符包裹命令"},
+                    {"step_index": 1, "type": "PLANNER_RESPONSE", "tool_calls": [
+                        {"name": "run_command", "args": {"CommandLine": '\n"git status"\n'}},
+                    ]},
+                ]),
+                "agy_ps_comma_array_bypass": write_jsonl("agy_ps_comma.jsonl", [
+                    {"step_index": 0, "type": "USER_INPUT", "content": "逗号数组绕过"},
+                    {"step_index": 1, "type": "PLANNER_RESPONSE", "tool_calls": [
+                        {"name": "run_command", "args": {"CommandLine": json.dumps("git diff '--stat','--output=leak.txt'")}},
+                    ]},
+                ]),
+                "agy_ps_adjacent_quote_bypass": write_jsonl("agy_ps_adjacent.jsonl", [
+                    {"step_index": 0, "type": "USER_INPUT", "content": "引号紧邻裸字绕过"},
+                    {"step_index": 1, "type": "PLANNER_RESPONSE", "tool_calls": [
+                        {"name": "run_command", "args": {"CommandLine": json.dumps("git diff '-s'--output=leak.txt")}},
+                    ]},
+                ]),
+                "agy_ps_stop_parse_bypass": write_jsonl("agy_ps_stop_parse.jsonl", [
+                    {"step_index": 0, "type": "USER_INPUT", "content": "停解析符绕过"},
+                    {"step_index": 1, "type": "PLANNER_RESPONSE", "tool_calls": [
+                        {"name": "run_command", "args": {"CommandLine": json.dumps("git diff --% %GIT_EVIL_ARG%")}},
+                    ]},
+                ]),
             }
 
             # Claude Code：纯文字（字符串/文本块/改代码后新纯问答轮）与只读 git Bash/PowerShell 应放行
@@ -1452,6 +1488,10 @@ class HookSessionAndStopIOTest(unittest.TestCase):
                     {"type": "user", "message": {"role": "user", "content": "问"}},
                     {"type": "assistant", "message": {"role": "assistant", "content": [{"type": "text", "text": "  \n "}]}},
                 ]),
+                "claude_blank_str_content": write_jsonl("claude_blank_str.jsonl", [
+                    {"type": "user", "message": {"role": "user", "content": "问"}},
+                    {"type": "assistant", "message": {"role": "assistant", "content": "  \n "}},
+                ]),
                 "claude_bash_mutating_git": write_jsonl("claude_bash_commit.jsonl", [
                     {"type": "user", "message": {"role": "user", "content": "提交"}},
                     {"type": "assistant", "message": {"role": "assistant", "content": [
@@ -1474,6 +1514,36 @@ class HookSessionAndStopIOTest(unittest.TestCase):
                     {"type": "user", "message": {"role": "user", "content": "缺参"}},
                     {"type": "assistant", "message": {"role": "assistant", "content": [
                         {"type": "tool_use", "name": "PowerShell", "input": {}},
+                    ]}},
+                ]),
+                "claude_bash_non_dict_input": write_jsonl("claude_bash_non_dict.jsonl", [
+                    {"type": "user", "message": {"role": "user", "content": "非字典入参"}},
+                    {"type": "assistant", "message": {"role": "assistant", "content": [
+                        {"type": "tool_use", "name": "Bash", "input": "git status"},
+                    ]}},
+                ]),
+                "claude_ps_non_dict_input": write_jsonl("claude_ps_non_dict.jsonl", [
+                    {"type": "user", "message": {"role": "user", "content": "非字典入参"}},
+                    {"type": "assistant", "message": {"role": "assistant", "content": [
+                        {"type": "tool_use", "name": "PowerShell", "input": None},
+                    ]}},
+                ]),
+                "claude_ps_comma_bypass": write_jsonl("claude_ps_comma.jsonl", [
+                    {"type": "user", "message": {"role": "user", "content": "PowerShell 逗号拆词"}},
+                    {"type": "assistant", "message": {"role": "assistant", "content": [
+                        {"type": "tool_use", "name": "PowerShell", "input": {"command": "git diff ,'--ext-diff'"}},
+                    ]}},
+                ]),
+                "claude_ps_adjacent_quote_bypass": write_jsonl("claude_ps_adj.jsonl", [
+                    {"type": "user", "message": {"role": "user", "content": "PowerShell 引号断词"}},
+                    {"type": "assistant", "message": {"role": "assistant", "content": [
+                        {"type": "tool_use", "name": "PowerShell", "input": {"command": "git diff '--patch'--ext-diff"}},
+                    ]}},
+                ]),
+                "claude_ps_stop_parse_bypass": write_jsonl("claude_ps_stop.jsonl", [
+                    {"type": "user", "message": {"role": "user", "content": "PowerShell 停解析符"}},
+                    {"type": "assistant", "message": {"role": "assistant", "content": [
+                        {"type": "tool_use", "name": "PowerShell", "input": {"command": "git diff --% %GIT_EVIL_ARG%"}},
                     ]}},
                 ]),
                 "claude_same_turn_edit_then_text": write_jsonl("claude_edit_text.jsonl", [

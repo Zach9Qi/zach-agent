@@ -10,7 +10,6 @@ from __future__ import annotations
 import argparse
 import json
 import re
-import shlex
 import sys
 import traceback
 from pathlib import Path
@@ -147,24 +146,62 @@ def _unwrap_agy_arg_str(val: object) -> str | None:
     return s if s.strip() else None
 
 
+def _split_strict_args(s: str) -> list[str] | None:
+    """跨 POSIX/PowerShell 语义一致的严格词法切分：禁止裸逗号、引号与裸字混拼、嵌套引号及未闭合引号。"""
+    tokens: list[str] = []
+    i, n = 0, len(s)
+    while i < n:
+        while i < n and s[i] == " ":
+            i += 1
+        if i >= n:
+            break
+        ch = s[i]
+        if ch in ("'", '"'):
+            quote = ch
+            i += 1
+            start = i
+            while i < n and s[i] != quote:
+                # 禁止嵌套另一种引号，避免 Windows PowerShell 5.1 向原生命令传参时二次断词
+                if s[i] in ("'", '"'):
+                    return None
+                i += 1
+            if i >= n:
+                return None
+            tok = s[start:i]
+            i += 1
+            # 闭合引号后必须是串尾或空格，阻止 '-s'--output=... 或 '--stat','--output=...'
+            if i < n and s[i] != " ":
+                return None
+            tokens.append(tok)
+        else:
+            start = i
+            while i < n and s[i] != " ":
+                # 裸字中禁止引号与逗号，阻止 --grep='a --ext-diff b' 与 PowerShell 数组逗号拆词
+                if s[i] in ("'", '"', ","):
+                    return None
+                i += 1
+            tokens.append(s[start:i])
+    return tokens
+
+
 def _is_readonly_command(command: str) -> bool:
     """极窄判定单条无副作用只读 git 查询命令；任何不确定写法一律 fail-closed。"""
     if not isinstance(command, str):
         return False
-    # 先对原始字符串拒掉所有元字符与控制字符，避免 strip() 静默剥离首尾 \x0c/\r/\n
-    if any(ch in _SHELL_META_CHARS or ord(ch) < 0x20 or ord(ch) == 0x7F for ch in command):
+    # 先对原始字符串拒掉所有元字符、控制字符与非 ASCII 空格空白（防 strip() 静默剥离或 PowerShell Unicode 断词）
+    if any(
+        ch in _SHELL_META_CHARS or ord(ch) < 0x20 or ord(ch) == 0x7F or (ch.isspace() and ch != " ")
+        for ch in command
+    ):
         return False
-    s = command.strip()
+    s = command.strip(" ")
     if not s:
         return False
-    try:
-        tokens = shlex.split(s, posix=True)
-    except ValueError:
+    tokens = _split_strict_args(s)
+    if not tokens or len(tokens) < 2 or tokens[0] != "git":
         return False
-    if len(tokens) < 2 or tokens[0] != "git":
-        return False
-    # 禁止 PowerShell splatting（如 @args）隐藏参数
-    if any(tok.startswith("@") for tok in tokens[1:]):
+    # 禁止 PowerShell splatting（@args）与停解析符（--%）
+    if any(tok.startswith("@") or tok.startswith("--%") for tok in tokens[1:]):
         return False
     sub = tokens[1]
     args = tokens[2:]
