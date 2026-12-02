@@ -203,6 +203,21 @@ async fn reopen_file_restores_sessions_ir_messages_traces_and_updated_at() {
         }],
         created_at_ms: 4000,
     };
+    let trace_step0_early_z = TraceEntry {
+        id: "tr-step0-z".into(),
+        session_id: "sess-old".into(),
+        step_index: 0,
+        model: Some("claude-3-7-sonnet".into()),
+        duration_ms: 80,
+        stop_reason: None,
+        usage: TokenUsage {
+            input_tokens: 5,
+            output_tokens: 2,
+            ..TokenUsage::default()
+        },
+        tool_calls: Vec::new(),
+        created_at_ms: 3500,
+    };
     let trace_step0_a = TraceEntry {
         id: "tr-step0-a".into(),
         session_id: "sess-old".into(),
@@ -260,7 +275,8 @@ async fn reopen_file_restores_sessions_ir_messages_traces_and_updated_at() {
             "追加较旧时间戳不应导致 sessions.updated_at_ms 倒退"
         );
 
-        // 故意乱序写入 trace，验证排序与 updated_at_ms 推进至 5000。
+        // 故意乱序写入 trace（含同 step_index 但 id 字典序与 created_at_ms 相反的条目），
+        // 验证排序与 updated_at_ms 推进至 5000。
         storage
             .append_traces(
                 "sess-old",
@@ -268,6 +284,7 @@ async fn reopen_file_restores_sessions_ir_messages_traces_and_updated_at() {
                     trace_step1.clone(),
                     trace_step0_b.clone(),
                     trace_step0_a.clone(),
+                    trace_step0_early_z.clone(),
                 ],
             )
             .await
@@ -331,8 +348,35 @@ async fn reopen_file_restores_sessions_ir_messages_traces_and_updated_at() {
         .expect("重开后读取 Trace 失败");
     assert_eq!(
         loaded_traces,
-        vec![trace_step0_a, trace_step0_b, trace_step1],
+        vec![
+            trace_step0_early_z,
+            trace_step0_a,
+            trace_step0_b,
+            trace_step1
+        ],
         "Trace 必须按 step_index ASC, created_at_ms ASC, id ASC 排序"
+    );
+
+    // 通过原生 SQL 核验冗余只读索引列 messages.role 的落盘值。
+    drop(reopened);
+    let raw = Connection::open(&db_path).expect("原生连接打开数据库失败");
+    let mut role_stmt = raw
+        .prepare("SELECT seq, role FROM messages WHERE session_id = 'sess-old' ORDER BY seq ASC")
+        .expect("准备 role 查询失败");
+    let roles: Vec<(i64, String)> = role_stmt
+        .query_map([], |row| Ok((row.get(0)?, row.get(1)?)))
+        .expect("执行 role 查询失败")
+        .collect::<Result<Vec<_>, _>>()
+        .expect("收集 role 列失败");
+    assert_eq!(
+        roles,
+        vec![
+            (0, "user".into()),
+            (1, "assistant".into()),
+            (2, "tool".into()),
+            (3, "assistant".into()),
+        ],
+        "messages.role 冗余列必须准确落盘"
     );
 }
 
@@ -975,6 +1019,10 @@ async fn trace_redacts_secrets_verified_via_raw_sql_while_preserving_ir_and_base
                         "log line: {\"password\":\"mixed_json_pwd_34\",\"private_key\":\"mixed_json_pk_35\"} fetched https://myuser:mypass_36@internal.example.com/hook?token=url_tok_37&safe=ok Bearer cn_tok_38失败原因"
                             .into(),
                     ),
+                    ToolResultContent::Text(
+                        "curl -H 'Authorization: ApiKey prod_elastic_42' -H 'Authorization: Bot bot_tok_43' -H 'Authorization: Digest username=\"alice\", response=\"digest_hash_44\"' https://[::1]:8080/cb?accesstoken=ipv6_tok_45\nprivate_key=\"-----BEGIN PRIVATE KEY-----\nMIIEv_PEM_SECRET_46\n-----END PRIVATE KEY-----\"\nBearer \\\"esc_bearer_47\\\" \\\"url\\\": \\\"https://eu:ep_48@host/p?token=et_49\\\"\nBearer \"trunc_bearer_50\napi_key=\"trunc_key_51"
+                            .into(),
+                    ),
                     ToolResultContent::Image(ImageSource::Url {
                         url: "https://imgu:imgp_39@cdn.example.com/pic.png?token=img_tok_40&api_key=img_ak_41&width=640".into(),
                     }),
@@ -1053,6 +1101,27 @@ async fn trace_redacts_secrets_verified_via_raw_sql_while_preserving_ir_and_base
         other => panic!("预期 Text，实际：{other:?}"),
     }
     match &rec.output.content[2] {
+        ToolResultContent::Text(extra) => {
+            assert!(
+                extra.contains("Authorization: [REDACTED]'"),
+                "自定义/多段 Authorization 方案应整体脱敏：{extra}"
+            );
+            assert!(
+                extra.contains("https://[::1]:8080/cb?accesstoken=[REDACTED]"),
+                "IPv6 URL 敏感参数应完整脱敏：{extra}"
+            );
+            assert!(
+                extra.contains("private_key=\"[REDACTED]\""),
+                "多行 PEM 私钥应整体脱敏：{extra}"
+            );
+            assert!(
+                extra.contains("Bearer \\\"[REDACTED]\\\" \\\"url\\\": \\\"https://[REDACTED]@host/p?token=[REDACTED]\\\""),
+                "转义 Bearer 与转义 URL 应脱敏且保持结构：{extra}"
+            );
+        }
+        other => panic!("预期 Text，实际：{other:?}"),
+    }
+    match &rec.output.content[3] {
         ToolResultContent::Image(ImageSource::Url { url }) => {
             assert_eq!(
                 url,
@@ -1061,7 +1130,7 @@ async fn trace_redacts_secrets_verified_via_raw_sql_while_preserving_ir_and_base
         }
         other => panic!("预期 Image(Url)，实际：{other:?}"),
     }
-    match &rec.output.content[3] {
+    match &rec.output.content[4] {
         ToolResultContent::Image(ImageSource::Base64 { media_type, data }) => {
             assert_eq!(media_type, "image/png");
             assert_eq!(data, base64_img, "ToolOutput 中 Base64 图片数据必须无损");
@@ -1121,6 +1190,16 @@ async fn trace_redacts_secrets_verified_via_raw_sql_while_preserving_ir_and_base
         "imgp_39",
         "img_tok_40",
         "img_ak_41",
+        "prod_elastic_42",
+        "bot_tok_43",
+        "digest_hash_44",
+        "ipv6_tok_45",
+        "MIIEv_PEM_SECRET_46",
+        "esc_bearer_47",
+        "ep_48",
+        "et_49",
+        "trunc_bearer_50",
+        "trunc_key_51",
     ];
     for leak in forbidden_leaks {
         assert!(

@@ -58,7 +58,8 @@ const SENSITIVE_URL_PARAM_KEYS: &[&str] = &[
     "xgoogcredential",
 ];
 
-/// 内联 `key[:=]value` 匹配用的敏感键名列表（按长度降序，避免短名称抢先截断长键名）。
+/// 内联 `key[:=]value` 匹配用的敏感键名列表（按长度降序，避免短名称抢先截断长键名；
+/// 同步覆盖 `_`、`-` 与无分隔符形态）。
 const INLINE_KV_KEYS_LOWER: &[&str] = &[
     "x-amz-security-token",
     "x_amz_security_token",
@@ -81,18 +82,27 @@ const INLINE_KV_KEYS_LOWER: &[&str] = &[
     "access-token",
     "bearer_token",
     "bearer-token",
+    "refreshtoken",
+    "sessiontoken",
+    "clientsecret",
+    "accesstoken",
+    "bearertoken",
     "private_key",
     "private-key",
+    "privatekey",
     "credential",
     "auth_token",
     "auth-token",
     "x-api-key",
     "x_api_key",
+    "authtoken",
     "password",
     "id_token",
     "id-token",
     "api_key",
     "api-key",
+    "xapikey",
+    "idtoken",
     "apikey",
     "passwd",
     "secret",
@@ -395,6 +405,9 @@ fn redact_query_string(query: &str) -> String {
 }
 
 /// 扫描自由文本中出现的全部带 `://` 的 URL 并逐个执行 `redact_url`。
+///
+/// 识别 authority 阶段的 IPv6 字面量 `[...]` 并在转义反斜杠（如 `\"`、`\\`、`\n`）前停止，
+/// 避免截断 IPv6 URL 或破坏转义 JSON 字符串结构。
 fn redact_urls_in_text(input: &str) -> String {
     let bytes = input.as_bytes();
     let mut out = String::with_capacity(input.len());
@@ -402,7 +415,6 @@ fn redact_urls_in_text(input: &str) -> String {
 
     while let Some(rel) = input[cursor..].find("://") {
         let sep_pos = cursor + rel;
-        // 向前回溯合法 scheme 起点。
         let mut scheme_start = sep_pos;
         while scheme_start > cursor
             && (bytes[scheme_start - 1].is_ascii_alphanumeric()
@@ -417,16 +429,47 @@ fn redact_urls_in_text(input: &str) -> String {
             continue;
         }
 
-        // 向后扫描 URL 直到空白、引号、括号、分隔标点或非 ASCII 字符。
         let mut url_end = sep_pos + 3;
-        while url_end < bytes.len()
-            && bytes[url_end].is_ascii()
-            && !bytes[url_end].is_ascii_whitespace()
-            && !matches!(
-                bytes[url_end],
+        let mut in_authority = true;
+        let mut in_ipv6_brackets = false;
+        while url_end < bytes.len() {
+            let b = bytes[url_end];
+            if !b.is_ascii() || b.is_ascii_whitespace() {
+                break;
+            }
+            if is_escape_boundary(bytes, url_end) {
+                break;
+            }
+            if in_ipv6_brackets {
+                if b == b']' {
+                    in_ipv6_brackets = false;
+                    url_end += 1;
+                    continue;
+                }
+                if b.is_ascii_hexdigit() || matches!(b, b':' | b'.' | b'%') {
+                    url_end += 1;
+                    continue;
+                }
+                break;
+            }
+            if in_authority
+                && b == b'['
+                && (url_end == sep_pos + 3 || bytes[url_end - 1] == b'@')
+                && has_ipv6_closing_bracket(bytes, url_end)
+            {
+                in_ipv6_brackets = true;
+                url_end += 1;
+                continue;
+            }
+            if matches!(
+                b,
                 b'"' | b'\'' | b'<' | b'>' | b')' | b']' | b'}' | b',' | b';'
-            )
-        {
+            ) {
+                break;
+            }
+            if matches!(b, b'/' | b'?' | b'#') {
+                in_authority = false;
+            }
             url_end += 1;
         }
         // 避免吞掉句子末尾的英文句号。
@@ -441,6 +484,34 @@ fn redact_urls_in_text(input: &str) -> String {
 
     out.push_str(&input[cursor..]);
     out
+}
+
+fn has_ipv6_closing_bracket(bytes: &[u8], open_bracket: usize) -> bool {
+    let mut i = open_bracket + 1;
+    let mut has_colon = false;
+    while i < bytes.len() {
+        let b = bytes[i];
+        if b == b']' {
+            return has_colon && i > open_bracket + 1;
+        }
+        if b == b':' {
+            has_colon = true;
+        } else if !(b.is_ascii_hexdigit() || matches!(b, b'.' | b'%')) {
+            return false;
+        }
+        i += 1;
+    }
+    false
+}
+
+/// 识别日志/转义 JSON 中的反斜杠转义边界（如 `\"`、`\'`、`\\`、`\n`、`\r`、`\t`），
+/// 防止未加引号扫描吞掉闭合转义引号的反斜杠。
+fn is_escape_boundary(bytes: &[u8], idx: usize) -> bool {
+    bytes[idx] == b'\\'
+        && matches!(
+            bytes.get(idx + 1),
+            Some(b'"' | b'\'' | b'\\' | b'n' | b'r' | b't')
+        )
 }
 
 fn is_word_boundary_before(bytes: &[u8], idx: usize) -> bool {
@@ -550,7 +621,7 @@ fn scan_token_end(bytes: &[u8], mut idx: usize, pred: impl Fn(u8) -> bool) -> us
     idx
 }
 
-/// 扫描并脱敏 `Bearer <token>`（大小写不敏感，带词边界保护且不截断紧邻中文）。
+/// 扫描并脱敏 `Bearer <token>`（支持未加引号、单/双引号、转义 `\"...\"` 以及截断未闭合引号）。
 fn redact_bearer_tokens(input: &str) -> String {
     let bytes = input.as_bytes();
     let lower = input.to_ascii_lowercase();
@@ -566,6 +637,28 @@ fn redact_bearer_tokens(input: &str) -> String {
                 while pos < bytes.len() && matches!(bytes[pos], b' ' | b'\t') {
                     pos += 1;
                 }
+
+                // 1. 转义双引号 `Bearer \"<token>\"`（含截断未闭合）。
+                if pos + 1 < bytes.len() && bytes[pos] == b'\\' && bytes[pos + 1] == b'"' {
+                    if let Some(close_pos) = find_closing_escaped_dquote(bytes, pos + 2) {
+                        out.push_str(&input[i..pos + 2]);
+                        if close_pos > pos + 2 {
+                            out.push_str(REDACTED);
+                        }
+                        out.push_str("\\\"");
+                        i = close_pos + 2;
+                        continue;
+                    }
+                    let tail_end = scan_unclosed_quoted_end(bytes, pos + 2);
+                    if tail_end > pos + 2 {
+                        out.push_str(&input[i..pos + 2]);
+                        out.push_str(REDACTED);
+                        i = tail_end;
+                        continue;
+                    }
+                }
+
+                // 2. 普通引号 `Bearer "<token>"` / `Bearer '<token>'`（含多行与截断未闭合）。
                 if pos < bytes.len() && matches!(bytes[pos], b'"' | b'\'') {
                     let quote = bytes[pos];
                     if let Some(close_quote) = find_closing_quote(bytes, pos + 1, quote) {
@@ -577,7 +670,16 @@ fn redact_bearer_tokens(input: &str) -> String {
                         i = close_quote + 1;
                         continue;
                     }
+                    let tail_end = scan_unclosed_quoted_end(bytes, pos + 1);
+                    if tail_end > pos + 1 {
+                        out.push_str(&input[i..=pos]);
+                        out.push_str(REDACTED);
+                        i = tail_end;
+                        continue;
+                    }
                 }
+
+                // 3. 未加引号 token（在 `\"` / 中文 / 常见分隔符前停止）。
                 let val_start = pos;
                 let val_end = scan_unquoted_value_end(bytes, val_start);
                 if val_end > val_start {
@@ -612,45 +714,67 @@ fn redact_inline_key_values(input: &str) -> String {
                 pos += 1;
             }
 
-            // 兼容日志中转义的 JSON 字符串值（如 `\"api_key\": \"secret\"`）。
-            if pos + 1 < bytes.len()
-                && bytes[pos] == b'\\'
-                && bytes[pos + 1] == b'"'
-                && let Some(close_pos) = find_closing_escaped_dquote(bytes, pos + 2)
-            {
-                let inner = &input[pos + 2..close_pos];
-                out.push_str(&input[i..pos + 2]);
-                if !inner.is_empty() {
-                    if key_name == "authorization" {
-                        out.push_str(&redact_auth_scheme_value(inner));
-                    } else {
-                        out.push_str(REDACTED);
+            // 1. 兼容日志中转义的 JSON 字符串值（如 `\"api_key\": \"secret\"`，含截断未闭合）。
+            if pos + 1 < bytes.len() && bytes[pos] == b'\\' && bytes[pos + 1] == b'"' {
+                if let Some(close_pos) = find_closing_escaped_dquote(bytes, pos + 2) {
+                    let inner = &input[pos + 2..close_pos];
+                    out.push_str(&input[i..pos + 2]);
+                    if !inner.is_empty() {
+                        if key_name == "authorization" {
+                            out.push_str(&redact_auth_scheme_value(inner));
+                        } else {
+                            out.push_str(REDACTED);
+                        }
                     }
+                    out.push_str("\\\"");
+                    i = close_pos + 2;
+                    continue;
                 }
-                out.push_str("\\\"");
-                i = close_pos + 2;
-                continue;
+                let tail_end = scan_unclosed_quoted_end(bytes, pos + 2);
+                if tail_end > pos + 2 {
+                    out.push_str(&input[i..pos + 2]);
+                    out.push_str(REDACTED);
+                    i = tail_end;
+                    continue;
+                }
             }
 
+            // 2. 引号包裹值（支持单行、跨行 PEM 私钥与截断未闭合引号，绝不静默跳过）。
             if pos < bytes.len() && matches!(bytes[pos], b'"' | b'\'') {
                 let quote = bytes[pos];
                 if let Some(close_quote) = find_closing_quote(bytes, pos + 1, quote) {
                     let inner = &input[pos + 1..close_quote];
                     out.push_str(&input[i..=pos]);
-                    if inner.is_empty() {
-                        // 空串无凭据，原样保留。
-                    } else if key_name == "authorization" {
-                        out.push_str(&redact_auth_scheme_value(inner));
-                    } else {
-                        out.push_str(REDACTED);
+                    if !inner.is_empty() {
+                        if key_name == "authorization" {
+                            out.push_str(&redact_auth_scheme_value(inner));
+                        } else {
+                            out.push_str(REDACTED);
+                        }
                     }
                     out.push(quote as char);
                     i = close_quote + 1;
                     continue;
                 }
+                let tail_end = scan_unclosed_quoted_end(bytes, pos + 1);
+                if tail_end > pos + 1 {
+                    out.push_str(&input[i..=pos]);
+                    out.push_str(REDACTED);
+                    i = tail_end;
+                    continue;
+                }
             }
 
-            // 未加引号的普通值：检查 JSON `null` 字面量保持原样。
+            // 3. 未加引号的 PEM 私钥块（`-----BEGIN ...----- ... -----END ...-----`）。
+            if bytes[pos..].starts_with(b"-----BEGIN ") {
+                let pem_end = scan_unquoted_pem_end(bytes, pos);
+                out.push_str(&input[i..pos]);
+                out.push_str(REDACTED);
+                i = pem_end;
+                continue;
+            }
+
+            // 4. 未加引号的普通值：检查 JSON `null` 字面量保持原样。
             let val_start = pos;
             let val_end = scan_unquoted_value_end(bytes, val_start);
             if val_end > val_start {
@@ -661,20 +785,17 @@ fn redact_inline_key_values(input: &str) -> String {
                     continue;
                 }
 
-                // 处理 `Authorization: Basic <token>` / `Authorization: Bearer <token>` 等双段认证头。
-                if key_name == "authorization" && is_auth_scheme_word(first_token) {
-                    let mut after_scheme = val_end;
-                    while after_scheme < bytes.len() && matches!(bytes[after_scheme], b' ' | b'\t')
-                    {
-                        after_scheme += 1;
-                    }
-                    let tok_end = scan_unquoted_value_end(bytes, after_scheme);
-                    if tok_end > after_scheme {
-                        out.push_str(&input[i..after_scheme]);
-                        out.push_str(REDACTED);
-                        i = tok_end;
-                        continue;
-                    }
+                // HTTP `Authorization:` 头支持简单双段方案（Bearer/Basic/Token）、
+                // 任意自定义双段方案（ApiKey/Bot/SSWS 等）以及多段参数方案（Digest/AWS4-HMAC-SHA256）。
+                if key_name == "authorization"
+                    && bytes[after_sep - 1] == b':'
+                    && let Some((replace_start, replace_end)) =
+                        match_unquoted_authorization_span(bytes, input, val_start, val_end)
+                {
+                    out.push_str(&input[i..replace_start]);
+                    out.push_str(REDACTED);
+                    i = replace_end;
+                    continue;
                 }
 
                 out.push_str(&input[i..val_start]);
@@ -691,6 +812,148 @@ fn redact_inline_key_values(input: &str) -> String {
         i += ch.len_utf8();
     }
     out
+}
+
+/// 定位未加引号 `Authorization:` 头值的脱敏字节区间 `(replace_start, replace_end)`。
+///
+/// - `Bearer`/`Basic`/`Token` 紧接单凭据时保留方案词，仅脱敏凭据区间；
+/// - 其余认证方案（如 `ApiKey <key>`、`Bot <tok>`、`SSWS <tok>`）及多段参数方案
+///   （如 `Digest username="...", response="..."`、`AWS4-HMAC-SHA256 Credential=..., Signature=...`）
+///   整体替换为 `[REDACTED]`，与加引号路径 `redact_auth_scheme_value` 语义对齐。
+fn match_unquoted_authorization_span(
+    bytes: &[u8],
+    input: &str,
+    val_start: usize,
+    first_end: usize,
+) -> Option<(usize, usize)> {
+    let first_token = &input[val_start..first_end];
+    let mut after_scheme = first_end;
+    while after_scheme < bytes.len() && matches!(bytes[after_scheme], b' ' | b'\t') {
+        after_scheme += 1;
+    }
+    if after_scheme == first_end || after_scheme >= bytes.len() {
+        return None;
+    }
+
+    // 紧随的并非凭据（如 CLI 参数 `-H`/`--data` 或新 URL）则只脱敏首词本身。
+    if !looks_like_auth_credential_continuation(bytes, input, after_scheme) {
+        return None;
+    }
+
+    let cred_end = scan_authorization_params_end(bytes, after_scheme);
+    if cred_end <= after_scheme {
+        return None;
+    }
+
+    if is_simple_auth_scheme(first_token) {
+        Some((after_scheme, cred_end))
+    } else if is_valid_auth_scheme_token(first_token) {
+        Some((val_start, cred_end))
+    } else {
+        None
+    }
+}
+
+fn looks_like_auth_credential_continuation(bytes: &[u8], input: &str, pos: usize) -> bool {
+    let b = bytes[pos];
+    if !b.is_ascii()
+        || b.is_ascii_whitespace()
+        || b == b'-'
+        || matches!(b, b'"' | b'\'' | b',' | b'}' | b')' | b']' | b';' | b'<')
+        || is_escape_boundary(bytes, pos)
+    {
+        return false;
+    }
+    let tok_end = scan_unquoted_value_end(bytes, pos);
+    if tok_end == pos {
+        return false;
+    }
+    let next_word = &input[pos..tok_end];
+    !next_word.contains("://")
+}
+
+/// 扫描 `Authorization:` 方案词之后的凭据内容，覆盖单 token 与逗号分隔的多段 `k=v` 参数
+/// （含带双引号的参数值，如 `Digest username="alice", response="secret_hash"`）。
+fn scan_authorization_params_end(bytes: &[u8], start: usize) -> usize {
+    if bytes[start..].starts_with(REDACTED.as_bytes()) {
+        return start + REDACTED.len();
+    }
+    let mut i = start;
+    let mut has_kv_or_comma = false;
+    let mut in_dquote = false;
+    let mut escaped = false;
+
+    while i < bytes.len() {
+        let b = bytes[i];
+        if in_dquote {
+            if b == b'\n' || b == b'\r' {
+                break;
+            }
+            if escaped {
+                escaped = false;
+            } else if b == b'\\' {
+                escaped = true;
+            } else if b == b'"' {
+                in_dquote = false;
+            }
+            i += 1;
+            continue;
+        }
+
+        if !b.is_ascii() || b == b'\n' || b == b'\r' {
+            break;
+        }
+        if is_escape_boundary(bytes, i) {
+            break;
+        }
+        if b == b'"' && has_kv_or_comma {
+            in_dquote = true;
+            i += 1;
+            continue;
+        }
+        if matches!(b, b'\'' | b'"' | b'}' | b')' | b']' | b';' | b'<' | b'>') {
+            break;
+        }
+        if b == b'=' {
+            has_kv_or_comma = true;
+            i += 1;
+            continue;
+        }
+        if b == b',' {
+            // 仅在逗号后接空白及 `k=v` 认证参数时继续吞并多段参数。
+            let mut look = i + 1;
+            while look < bytes.len() && matches!(bytes[look], b' ' | b'\t') {
+                look += 1;
+            }
+            if has_kv_or_comma && looks_like_auth_param_start(bytes, look) {
+                i = look;
+                continue;
+            }
+            break;
+        }
+        if matches!(b, b' ' | b'\t') {
+            // 空白后仅当属于多段 `k=v` 认证参数续段时继续，否则当前单凭据到此结束。
+            let mut look = i;
+            while look < bytes.len() && matches!(bytes[look], b' ' | b'\t') {
+                look += 1;
+            }
+            if has_kv_or_comma && looks_like_auth_param_start(bytes, look) {
+                i = look;
+                continue;
+            }
+            break;
+        }
+        i += 1;
+    }
+    i
+}
+
+fn looks_like_auth_param_start(bytes: &[u8], start: usize) -> bool {
+    let mut i = start;
+    while i < bytes.len() && (bytes[i].is_ascii_alphanumeric() || matches!(bytes[i], b'-' | b'_')) {
+        i += 1;
+    }
+    i > start && i < bytes.len() && bytes[i] == b'='
 }
 
 /// 匹配当前位置起头的 `<key>[:=]`、`"<key>"[:=]` 或转义 `\"<key>\"[:=]`，
@@ -751,26 +1014,19 @@ fn match_sensitive_kv_prefix(
     None
 }
 
-fn find_closing_escaped_dquote(bytes: &[u8], start: usize) -> Option<usize> {
-    let mut i = start;
-    while i + 1 < bytes.len() {
-        let b = bytes[i];
-        if b == b'\n' || b == b'\r' {
-            return None;
-        }
-        if b == b'\\' && bytes[i + 1] == b'"' {
-            return Some(i);
-        }
-        i += 1;
-    }
-    None
-}
-
-fn is_auth_scheme_word(word: &str) -> bool {
+fn is_simple_auth_scheme(word: &str) -> bool {
     word.eq_ignore_ascii_case("bearer")
         || word.eq_ignore_ascii_case("basic")
         || word.eq_ignore_ascii_case("token")
-        || word.eq_ignore_ascii_case("digest")
+}
+
+fn is_valid_auth_scheme_token(word: &str) -> bool {
+    let mut bytes = word.bytes();
+    let Some(first) = bytes.next() else {
+        return false;
+    };
+    first.is_ascii_alphabetic()
+        && bytes.all(|b| b.is_ascii_alphanumeric() || matches!(b, b'-' | b'_'))
 }
 
 fn redact_auth_scheme_value(inner: &str) -> String {
@@ -779,7 +1035,7 @@ fn redact_auth_scheme_value(inner: &str) -> String {
         return REDACTED.to_owned();
     }
     if let Some((scheme, rest)) = trimmed.split_once([' ', '\t'])
-        && is_auth_scheme_word(scheme)
+        && is_simple_auth_scheme(scheme)
         && !rest.trim().is_empty()
     {
         return format!("{scheme} {REDACTED}");
@@ -787,19 +1043,25 @@ fn redact_auth_scheme_value(inner: &str) -> String {
     REDACTED.to_owned()
 }
 
+/// 查找匹配的闭合引号；支持跨行引号值（例如多行 PEM 私钥或跨行密钥），
+/// 并在跨行遇到下一行的新键值起引号（如 `\nnext="...`）时及时放弃跨行匹配以避免误吞后续行。
 fn find_closing_quote(bytes: &[u8], start: usize, quote: u8) -> Option<usize> {
+    let is_pem = bytes[start..].starts_with(b"-----BEGIN ");
     let mut i = start;
     let mut escaped = false;
+    let mut crossed_newline = false;
     while i < bytes.len() {
         let b = bytes[i];
-        if b == b'\n' || b == b'\r' {
-            return None;
-        }
         if escaped {
             escaped = false;
         } else if b == b'\\' {
             escaped = true;
+        } else if b == b'\n' || b == b'\r' {
+            crossed_newline = true;
         } else if b == quote {
+            if crossed_newline && !is_pem && looks_like_new_kv_opening_quote(bytes, i) {
+                return None;
+            }
             return Some(i);
         }
         i += 1;
@@ -807,7 +1069,64 @@ fn find_closing_quote(bytes: &[u8], start: usize, quote: u8) -> Option<usize> {
     None
 }
 
-/// 仅吞掉 ASCII token 字符，遇空白、常见定界符或非 ASCII 多字节字符（如中文）立即停止。
+/// 判断跨行后遇到的引号是否紧跟在新行 `key=` / `key:` 之后（即下一行字段的起始引号而非上一行闭合引号）。
+fn looks_like_new_kv_opening_quote(bytes: &[u8], quote_pos: usize) -> bool {
+    let mut p = quote_pos;
+    while p > 0 && matches!(bytes[p - 1], b' ' | b'\t') {
+        p -= 1;
+    }
+    p > 0 && matches!(bytes[p - 1], b'=' | b':')
+}
+
+/// 查找匹配的闭合转义双引号 `\"`，跳过 `\\` 等转义对并支持跨行内容。
+fn find_closing_escaped_dquote(bytes: &[u8], start: usize) -> Option<usize> {
+    let mut i = start;
+    while i + 1 < bytes.len() {
+        if bytes[i] == b'\\' {
+            if bytes[i + 1] == b'"' {
+                return Some(i);
+            }
+            i += 2;
+            continue;
+        }
+        i += 1;
+    }
+    None
+}
+
+/// 遇到截断导致未闭合的引号值时，安全收敛到行尾（多行 PEM 块则收敛至块末/输入末尾），
+/// 保证未闭合引号内的敏感凭据绝不原样落盘。
+fn scan_unclosed_quoted_end(bytes: &[u8], start: usize) -> usize {
+    if bytes[start..].starts_with(b"-----BEGIN ") {
+        return scan_unquoted_pem_end(bytes, start);
+    }
+    let mut i = start;
+    while i < bytes.len() && bytes[i] != b'\n' && bytes[i] != b'\r' {
+        i += 1;
+    }
+    i
+}
+
+fn scan_unquoted_pem_end(bytes: &[u8], start: usize) -> usize {
+    let tail = &bytes[start..];
+    if let Some(end_marker) = find_subslice(tail, b"-----END ") {
+        let mut i = start + end_marker + 9;
+        while i < bytes.len() && bytes[i] != b'\n' && bytes[i] != b'\r' {
+            i += 1;
+            if bytes[start + end_marker..i].ends_with(b"-----") {
+                return i;
+            }
+        }
+        return i;
+    }
+    bytes.len()
+}
+
+fn find_subslice(haystack: &[u8], needle: &[u8]) -> Option<usize> {
+    haystack.windows(needle.len()).position(|w| w == needle)
+}
+
+/// 仅吞掉 ASCII token 字符，遇空白、常见定界符、转义反斜杠边界或非 ASCII 多字节字符（如中文）立即停止。
 fn scan_unquoted_value_end(bytes: &[u8], mut idx: usize) -> usize {
     if bytes[idx..].starts_with(REDACTED.as_bytes()) {
         return idx + REDACTED.len();
@@ -815,6 +1134,7 @@ fn scan_unquoted_value_end(bytes: &[u8], mut idx: usize) -> usize {
     while idx < bytes.len()
         && bytes[idx].is_ascii()
         && !bytes[idx].is_ascii_whitespace()
+        && !is_escape_boundary(bytes, idx)
         && !matches!(
             bytes[idx],
             b'"' | b'\'' | b',' | b'}' | b')' | b']' | b'&' | b';' | b'#' | b'<' | b'>'
@@ -949,15 +1269,7 @@ mod tests {
         // 幂等性：重复脱敏不改变结果。
         assert_eq!(redact_text(&cleaned, 0), cleaned);
 
-        // 转义 JSON 日志与带空格引号 Bearer 同样完整脱敏，大量未闭合 `{` 仍线性结束。
-        let escaped_log = r#"raw: \"api_key\": \"esc_secret_1\", \"authorization\": \"Bearer esc_secret_2\" Bearer "quoted space tok""#;
-        let escaped_cleaned = redact_text(escaped_log, 0);
-        for leak in ["esc_secret_1", "esc_secret_2", "quoted space tok"] {
-            assert!(
-                !escaped_cleaned.contains(leak),
-                "残留 `{leak}`: {escaped_cleaned}"
-            );
-        }
+        // 大量未闭合 `{` 仍线性结束并脱敏尾部凭据。
         let many_braces = format!("{} password=tail_pwd", "{".repeat(500));
         let braces_cleaned = redact_text(&many_braces, 0);
         assert!(!braces_cleaned.contains("tail_pwd"));
@@ -965,7 +1277,90 @@ mod tests {
     }
 
     #[test]
-    fn redacts_url_userinfo_and_sensitive_query_params_only() {
+    fn redacts_custom_and_multi_part_authorization_schemes_consistently() {
+        assert_eq!(
+            redact_text(
+                "curl -H 'Authorization: ApiKey prod_elastic_secret_99' https://es.internal",
+                0
+            ),
+            "curl -H 'Authorization: [REDACTED]' https://es.internal"
+        );
+        assert_eq!(
+            redact_text("Authorization: Bot MTk4NjIy.secret", 0),
+            "Authorization: [REDACTED]"
+        );
+        assert_eq!(
+            redact_text("Authorization: SSWS 00okta_secret_token -X GET", 0),
+            "Authorization: [REDACTED] -X GET"
+        );
+        assert_eq!(
+            redact_text(
+                "Authorization: Digest username=\"alice\", realm=\"api\", response=\"secret_hash\"",
+                0
+            ),
+            "Authorization: [REDACTED]"
+        );
+        assert_eq!(
+            redact_text(
+                "Authorization: AWS4-HMAC-SHA256 Credential=EXAMPLE/20261202/us-east-1/s3/aws4_request, SignedHeaders=host, Signature=deadbeef0123",
+                0
+            ),
+            "Authorization: [REDACTED]"
+        );
+        assert_eq!(
+            redact_text("Authorization: Bearer tok_keep_scheme", 0),
+            "Authorization: Bearer [REDACTED]"
+        );
+        assert_eq!(
+            redact_text("Authorization: \"ApiKey quoted_elastic_99\"", 0),
+            "Authorization: \"[REDACTED]\""
+        );
+    }
+
+    #[test]
+    fn redacts_multiline_pem_and_truncated_unclosed_quoted_values() {
+        let pem = "private_key=\"-----BEGIN PRIVATE KEY-----\nMIIEvQIBADANBgkqhkiG\n-----END PRIVATE KEY-----\" ok=1";
+        assert_eq!(redact_text(pem, 0), "private_key=\"[REDACTED]\" ok=1");
+
+        let truncated_pem = "private_key=\"-----BEGIN PRIVATE KEY-----\nMIIEvQIBADANBgkqhkiG";
+        assert_eq!(redact_text(truncated_pem, 0), "private_key=\"[REDACTED]");
+
+        assert_eq!(
+            redact_text("Bearer \"eyJ_truncated_secret", 0),
+            "Bearer \"[REDACTED]"
+        );
+        assert_eq!(
+            redact_text("api_key=\"truncated_key", 0),
+            "api_key=\"[REDACTED]"
+        );
+        assert_eq!(
+            redact_text("api_key=\"truncated_key\nnext=ok", 0),
+            "api_key=\"[REDACTED]\nnext=ok"
+        );
+        assert_eq!(
+            redact_text("api_key=\"truncated_key\nnext=\"keep_me\"", 0),
+            "api_key=\"[REDACTED]\nnext=\"keep_me\""
+        );
+        assert_eq!(
+            redact_text("secret=\"multi\nline_secret\" tail=1", 0),
+            "secret=\"[REDACTED]\" tail=1"
+        );
+    }
+
+    #[test]
+    fn redacts_escaped_json_logs_and_escaped_bearer_preserving_structure() {
+        let escaped_log = r#"raw: \"api_key\": \"esc_secret_1\", \"authorization\": \"Bearer esc_secret_2\", \"url\": \"https://u:p@host/p?token=sec\" Bearer \"leaked_tok_123\" Bearer "quoted space tok""#;
+        assert_eq!(
+            redact_text(escaped_log, 0),
+            r#"raw: \"api_key\": \"[REDACTED]\", \"authorization\": \"Bearer [REDACTED]\", \"url\": \"https://[REDACTED]@host/p?token=[REDACTED]\" Bearer \"[REDACTED]\" Bearer "[REDACTED]""#
+        );
+
+        let escaped_truncated = r#"Bearer \"trunc_esc_tok"#;
+        assert_eq!(redact_text(escaped_truncated, 0), r#"Bearer \"[REDACTED]"#);
+    }
+
+    #[test]
+    fn redacts_url_userinfo_ipv6_and_sensitive_query_params_only() {
         let u1 = "https://alice:s3cr3t@api.example.com:8443/v1/img?token=tok1&api_key=ak2&width=800#access_token=frag3";
         assert_eq!(
             redact_url(u1),
@@ -974,6 +1369,12 @@ mod tests {
 
         let clean = "https://cdn.example.com/photos/cat.png?width=640&format=webp#top";
         assert_eq!(redact_url(clean), clean);
+
+        let ipv6_text = "fetched https://[::1]:8080/callback?accesstoken=secret_99&keep=1 and [https://u:p@[2001:db8::1]/img?token=t2]";
+        assert_eq!(
+            redact_text(ipv6_text, 0),
+            "fetched https://[::1]:8080/callback?accesstoken=[REDACTED]&keep=1 and [https://[REDACTED]@[2001:db8::1]/img?token=[REDACTED]]"
+        );
     }
 
     #[test]
