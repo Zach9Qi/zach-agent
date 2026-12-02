@@ -10,6 +10,7 @@ from __future__ import annotations
 import argparse
 import json
 import re
+import shlex
 import sys
 import traceback
 from pathlib import Path
@@ -115,7 +116,93 @@ AGY_READONLY_TOOLS = frozenset({
 CLAUDE_READONLY_TOOLS = frozenset({
     "Read", "Grep", "Glob", "WebSearch", "WebFetch", "LS",
 })
+CLAUDE_CMD_TOOLS = frozenset({"Bash", "PowerShell"})
 CLAUDE_NON_TOOL_BLOCKS = frozenset({"text", "thinking", "redacted_thinking"})
+
+# 极窄保守的只读 git 命令白名单：拒绝任何 shell 组合符、重定向、反斜杠、变量替换、全局选项与写盘参数
+_SHELL_META_CHARS = frozenset(";&|><`$(){}\\\n\r\0")
+_READONLY_GIT_SUBCOMMANDS = frozenset({
+    "status", "ls-files", "ls-tree", "log", "diff", "show",
+    "rev-parse", "merge-base", "rev-list",
+})
+_READONLY_GIT_BRANCH_FLAGS = frozenset({
+    "--show-current", "-a", "--all", "-r", "--remotes",
+    "-v", "-vv", "--verbose", "--list", "--no-color", "--color",
+})
+_GIT_DANGEROUS_OPT_PREFIXES = ("--out", "--ext-d", "--textc", "--exec", "--config-env")
+
+
+def _unwrap_agy_arg_str(val: object) -> str | None:
+    """Antigravity transcript 的工具参数字符串通常多包一层 JSON 引号，仅解包一层以还原命令文本。"""
+    if not isinstance(val, str):
+        return None
+    s = val.strip(" ")
+    if len(s) >= 2 and s[0] == '"' and s[-1] == '"':
+        try:
+            decoded = json.loads(s)
+        except ValueError:
+            decoded = None
+        if isinstance(decoded, str):
+            s = decoded
+    return s if s.strip() else None
+
+
+def _is_readonly_command(command: str) -> bool:
+    """极窄判定单条无副作用只读 git 查询命令；任何不确定写法一律 fail-closed。"""
+    if not isinstance(command, str):
+        return False
+    # 先对原始字符串拒掉所有元字符与控制字符，避免 strip() 静默剥离首尾 \x0c/\r/\n
+    if any(ch in _SHELL_META_CHARS or ord(ch) < 0x20 or ord(ch) == 0x7F for ch in command):
+        return False
+    s = command.strip()
+    if not s:
+        return False
+    try:
+        tokens = shlex.split(s, posix=True)
+    except ValueError:
+        return False
+    if len(tokens) < 2 or tokens[0] != "git":
+        return False
+    # 禁止 PowerShell splatting（如 @args）隐藏参数
+    if any(tok.startswith("@") for tok in tokens[1:]):
+        return False
+    sub = tokens[1]
+    args = tokens[2:]
+    if sub == "branch":
+        return all(tok in _READONLY_GIT_BRANCH_FLAGS for tok in args)
+    if sub not in _READONLY_GIT_SUBCOMMANDS:
+        return False
+    for tok in args:
+        low = tok.lower()
+        if any(low.startswith(prefix) for prefix in _GIT_DANGEROUS_OPT_PREFIXES):
+            return False
+    return True
+
+
+def _is_agy_readonly_tool_call(tc: dict) -> bool:
+    name = tc["name"]
+    if name in AGY_READONLY_TOOLS:
+        return True
+    if name == "run_command":
+        args = tc.get("args")
+        if not isinstance(args, dict):
+            return False
+        cmd = _unwrap_agy_arg_str(args.get("CommandLine"))
+        return cmd is not None and _is_readonly_command(cmd)
+    return False
+
+
+def _is_claude_readonly_tool_call(block: dict) -> bool:
+    name = block["name"]
+    if name in CLAUDE_READONLY_TOOLS:
+        return True
+    if name in CLAUDE_CMD_TOOLS:
+        inp = block.get("input")
+        if not isinstance(inp, dict):
+            return False
+        cmd = inp.get("command")
+        return isinstance(cmd, str) and _is_readonly_command(cmd)
+    return False
 
 
 def _read_jsonl(transcript_path: str | None) -> tuple[list[dict], bool]:
@@ -154,7 +241,7 @@ def _is_stop_block_message(content: str) -> bool:
 
 
 def _agy_transcript_allows_stop(transcript_path: str | None) -> bool:
-    """只读检查 Antigravity 会话日志：子代理（无 USER_INPUT）、本轮已拦截过一次、或本轮仅调用纯只读工具时放行。"""
+    """只读检查 Antigravity 会话日志：子代理、本轮已拦截、纯文字零工具回复或仅调只读工具/命令时放行。"""
     steps, had_corrupt = _read_jsonl(transcript_path)
     if not steps:
         return False
@@ -165,23 +252,31 @@ def _agy_transcript_allows_stop(transcript_path: str | None) -> bool:
     # 存在会话步骤但从未出现 USER_INPUT：属于子代理会话，豁免 Stop 拦截
     if last_user == -1:
         return True
-    turn_tools: list[str] = []
+    turn_calls: list[dict] = []
+    saw_text_reply = False
     malformed_tools = had_corrupt
     for step in steps[last_user + 1:]:
         if step.get("type") == "SYSTEM_MESSAGE" and _is_stop_block_message(str(step.get("content") or "")):
             return True
-        if step.get("type") == "PLANNER_RESPONSE" and step.get("tool_calls") is not None:
-            raw_calls = step["tool_calls"]
-            if not isinstance(raw_calls, list):
-                malformed_tools = True
-                continue
-            for tc in raw_calls:
-                if not isinstance(tc, dict) or not isinstance(tc.get("name"), str) or not tc["name"].strip():
+        if step.get("type") == "PLANNER_RESPONSE":
+            content = step.get("content")
+            if isinstance(content, str) and content.strip():
+                saw_text_reply = True
+            if step.get("tool_calls") is not None:
+                raw_calls = step["tool_calls"]
+                if not isinstance(raw_calls, list):
                     malformed_tools = True
                     continue
-                turn_tools.append(tc["name"])
-    # 仅在日志完好、显式出现工具调用且全部属于纯只读白名单时放行；其余一律 fail-closed
-    return not malformed_tools and bool(turn_tools) and all(name in AGY_READONLY_TOOLS for name in turn_tools)
+                for tc in raw_calls:
+                    if not isinstance(tc, dict) or not isinstance(tc.get("name"), str) or not tc["name"].strip():
+                        malformed_tools = True
+                        continue
+                    turn_calls.append(tc)
+    if malformed_tools:
+        return False
+    if not turn_calls:
+        return saw_text_reply
+    return all(_is_agy_readonly_tool_call(tc) for tc in turn_calls)
 
 
 def _is_claude_user_turn(entry: dict) -> bool:
@@ -200,7 +295,7 @@ def _is_claude_user_turn(entry: dict) -> bool:
 
 
 def _claude_transcript_allows_stop(transcript_path: str | None) -> bool:
-    """只读检查 Claude Code 会话日志：本轮日志完好、显式存在工具调用且全部为纯只读工具时放行。"""
+    """只读检查 Claude Code 会话日志：本轮日志完好、纯文字零工具回复或仅调只读工具/命令时放行。"""
     entries, had_corrupt = _read_jsonl(transcript_path)
     if not entries or had_corrupt:
         return False
@@ -210,7 +305,8 @@ def _claude_transcript_allows_stop(transcript_path: str | None) -> bool:
             last_user = i
     if last_user == -1:
         return False
-    turn_tools: list[str] = []
+    turn_calls: list[dict] = []
+    saw_text_reply = False
     for entry in entries[last_user + 1:]:
         if entry.get("type") != "assistant":
             continue
@@ -219,6 +315,8 @@ def _claude_transcript_allows_stop(transcript_path: str | None) -> bool:
             return False
         content = msg.get("content")
         if isinstance(content, str):
+            if content.strip():
+                saw_text_reply = True
             continue
         if not isinstance(content, list):
             return False
@@ -227,13 +325,17 @@ def _claude_transcript_allows_stop(transcript_path: str | None) -> bool:
                 return False
             btype = block.get("type")
             if btype in CLAUDE_NON_TOOL_BLOCKS:
+                if btype == "text" and isinstance(block.get("text"), str) and block["text"].strip():
+                    saw_text_reply = True
                 continue
             if btype == "tool_use" and isinstance(block.get("name"), str) and block["name"].strip():
-                turn_tools.append(block["name"])
+                turn_calls.append(block)
                 continue
             # 遇到 server_tool_use / mcp_tool_use 等未知块或缺失工具名，一律 fail-closed
             return False
-    return bool(turn_tools) and all(name in CLAUDE_READONLY_TOOLS for name in turn_tools)
+    if not turn_calls:
+        return saw_text_reply
+    return all(_is_claude_readonly_tool_call(block) for block in turn_calls)
 
 
 def on_stop(cli: str, p: dict, policy: dict) -> dict | None:
