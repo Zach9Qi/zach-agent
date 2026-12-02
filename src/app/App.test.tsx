@@ -192,20 +192,24 @@ function setupDesktopMock(options?: {
             retryable: false,
           });
         }
-        const buildDetail = (): SessionDetailDto => ({
+        // 在请求发出时即冻结快照（模拟后端在发送新消息前读取到的旧磁盘状态），供并发乱序测试验证。
+        const snapshot: SessionDetailDto = {
           session: { ...found, isActive: activeRunSessions.has(found.id) },
-          messages: [...(messagesMap.get(found.id) ?? [])],
+          messages: (messagesMap.get(found.id) ?? []).map((m) => ({
+            ...m,
+            ...(m.role === "assistant" ? { status: "completed" as const } : {}),
+          })),
           isActive: activeRunSessions.has(found.id),
-        });
+        };
         if (harness.deferDetailFor?.has(input.sessionId)) {
           return new Promise<SessionDetailDto>((resolve) => {
             deferredDetails.push({
               sessionId: input.sessionId,
-              resolve: () => resolve(buildDetail()),
+              resolve: () => resolve(snapshot),
             });
           });
         }
-        return Promise.resolve(buildDetail());
+        return Promise.resolve(snapshot);
       }
       case "rename_session": {
         const input = args.input as RenameSessionInput;
@@ -882,6 +886,247 @@ describe("App 桌面工作台：跨平台窗口、设置、流式对话与多会
     expect(await screen.findByRole("button", { name: "已有历史会话" })).toBeInTheDocument();
     expect(screen.getByRole("heading", { level: 1, name: "开始新对话" })).toBeInTheDocument();
     expect(screen.queryByText("历史回复")).not.toBeInTheDocument();
+  });
+
+  it("后台会话收到 run_finished(failed) 与 run_finished(cancelled) 结束后切回仍保留错误提示与终态", async () => {
+    const harness = setupDesktopMock({ platform: "windows", apiKeyConfigured: true });
+    render(<App />);
+
+    await screen.findByRole("heading", { level: 1, name: "开始新对话" });
+    await userEvent.type(screen.getByLabelText("输入消息"), "后台失败测试{enter}");
+    await waitFor(() => {
+      expect(harness.channels.has("run-1")).toBe(true);
+    });
+
+    // 切离会话 A，随后会话 A 在后台零正文落盘即以 PROVIDER_ERROR 失败。
+    await userEvent.click(screen.getByRole("button", { name: "新建会话" }));
+    harness.emit("run-1", {
+      sessionId: "sess-1",
+      runId: "run-1",
+      seq: 0,
+      type: "run_finished",
+      outcome: "failed",
+      usage: { inputTokens: 0, outputTokens: 0 },
+      error: { code: "PROVIDER_ERROR", message: "上游返回 503", retryable: true },
+    });
+
+    // 切回 sess-1（触发 get_session_detail）后仍必须保留 role="alert" 错误与“本次回复未完成”占位。
+    const row = document.querySelector("[data-session-id='sess-1']") as HTMLElement;
+    await userEvent.click(within(row).getByRole("button", { name: "后台失败测试" }));
+
+    expect(await screen.findByRole("alert")).toHaveTextContent("上游返回 503");
+    expect(screen.getByText("本次回复未完成")).toBeInTheDocument();
+
+    // 再发第 2 轮并切走，后台部分输出后 cancelled，切回后 get_session_detail 的静态 completed 不得覆盖“已停止生成”。
+    await userEvent.type(screen.getByLabelText("输入消息"), "后台取消测试{enter}");
+    await waitFor(() => {
+      expect(harness.channels.has("run-2")).toBe(true);
+    });
+    await userEvent.click(screen.getByRole("button", { name: "新建会话" }));
+
+    harness.emit("run-2", {
+      sessionId: "sess-1",
+      runId: "run-2",
+      seq: 0,
+      type: "text_delta",
+      stepIndex: 0,
+      blockIndex: 0,
+      delta: "部分生成内容",
+    });
+    harness.emit("run-2", {
+      sessionId: "sess-1",
+      runId: "run-2",
+      seq: 1,
+      type: "run_finished",
+      outcome: "cancelled",
+      usage: { inputTokens: 4, outputTokens: 2 },
+    });
+
+    await userEvent.click(within(row).getByRole("button", { name: "后台失败测试" }));
+    expect(await screen.findByText("部分生成内容")).toBeInTheDocument();
+    expect(await screen.findByText("已停止生成")).toBeInTheDocument();
+  });
+
+  it("冷启动 list_sessions 返回前发起新会话发送并收到 ack，列表返回后合并保留全部历史且关闭 loading", async () => {
+    const now = Date.now();
+    const harness = setupDesktopMock({
+      platform: "windows",
+      apiKeyConfigured: true,
+      deferInitialList: true,
+      initialSessions: [
+        {
+          id: "s-hist-1",
+          title: "历史会话一",
+          createdAtMs: now - 5000,
+          updatedAtMs: now - 5000,
+          isActive: false,
+        },
+      ],
+      initialMessages: {
+        "s-hist-1": [
+          { id: "mh-1", role: "user", content: "旧问题" },
+          { id: "mh-2", role: "assistant", content: "旧回答", status: "completed" },
+        ],
+      },
+    });
+
+    render(<App />);
+    await screen.findByRole("heading", { level: 1, name: "开始新对话" });
+
+    // 冷启动 list_sessions 挂起期间直接发起新会话并完成 onAck。
+    await userEvent.type(screen.getByLabelText("输入消息"), "冷启动抢先提问{enter}");
+    await waitFor(() => {
+      expect(harness.channels.has("run-1")).toBe(true);
+    });
+    expect(screen.getByRole("button", { name: /^冷启动抢先提问/ })).toBeInTheDocument();
+
+    // 冷启动 list_sessions 随后返回：历史会话必须合并展示且不劫持当前会话。
+    act(() => {
+      harness.resolveDeferredList?.();
+    });
+    expect(await screen.findByRole("button", { name: "历史会话一" })).toBeInTheDocument();
+    expect(within(screen.getByLabelText("对话记录")).getByText("冷启动抢先提问")).toBeInTheDocument();
+    expect(screen.queryByText("旧回答")).not.toBeInTheDocument();
+
+    // 结束并删除全部会话后左栏显示“暂无历史会话”而非卡死在“正在加载会话”。
+    harness.emit("run-1", {
+      sessionId: "sess-1",
+      runId: "run-1",
+      seq: 0,
+      type: "run_finished",
+      outcome: "completed",
+      usage: { inputTokens: 1, outputTokens: 1 },
+    });
+    await waitFor(() => {
+      expect(screen.getByRole("button", { name: "删除会话：冷启动抢先提问" })).not.toBeDisabled();
+    });
+    await userEvent.click(screen.getByRole("button", { name: "删除会话：冷启动抢先提问" }));
+    await userEvent.click(screen.getByRole("button", { name: "确认删除" }));
+    await userEvent.click(screen.getByRole("button", { name: "删除会话：历史会话一" }));
+    await userEvent.click(screen.getByRole("button", { name: "确认删除" }));
+
+    expect(await screen.findByText("暂无历史会话")).toBeInTheDocument();
+    expect(screen.queryByText("正在加载会话")).not.toBeInTheDocument();
+  });
+
+  it("重访已缓存会话期间 get_session_detail 尚未返回即发送并完成新消息，迟到的旧详情不得覆盖新轮次", async () => {
+    const now = Date.now();
+    const harness = setupDesktopMock({
+      platform: "windows",
+      apiKeyConfigured: true,
+      initialSessions: [
+        {
+          id: "s-1",
+          title: "会话一",
+          createdAtMs: now - 2000,
+          updatedAtMs: now - 1000,
+          isActive: false,
+        },
+        {
+          id: "s-2",
+          title: "会话二",
+          createdAtMs: now - 4000,
+          updatedAtMs: now - 3000,
+          isActive: false,
+        },
+      ],
+      initialMessages: {
+        "s-1": [
+          { id: "m1", role: "user", content: "第一轮旧问" },
+          { id: "m2", role: "assistant", content: "第一轮旧答", status: "completed" },
+        ],
+        "s-2": [
+          { id: "m3", role: "user", content: "会话二提问" },
+          { id: "m4", role: "assistant", content: "会话二回复", status: "completed" },
+        ],
+      },
+    });
+
+    render(<App />);
+    expect(await screen.findByText("第一轮旧答")).toBeInTheDocument();
+
+    // 切到会话二，再切回会话一时让 get_session_detail 挂起（捕获旧快照）。
+    await userEvent.click(screen.getByRole("button", { name: "会话二" }));
+    expect(await screen.findByText("会话二回复")).toBeInTheDocument();
+
+    harness.deferDetailFor = new Set(["s-1"]);
+    await userEvent.click(screen.getByRole("button", { name: "会话一" }));
+    expect(harness.deferredDetails).toHaveLength(1);
+
+    // 趁旧详情未返回，在会话一发出第二轮并快速完成。
+    await userEvent.type(screen.getByLabelText("输入消息"), "第二轮新问{enter}");
+    await waitFor(() => {
+      expect(harness.channels.has("run-1")).toBe(true);
+    });
+    harness.emit("run-1", {
+      sessionId: "s-1",
+      runId: "run-1",
+      seq: 0,
+      type: "text_delta",
+      stepIndex: 0,
+      blockIndex: 0,
+      delta: "第二轮新答",
+    });
+    harness.emit("run-1", {
+      sessionId: "s-1",
+      runId: "run-1",
+      seq: 1,
+      type: "run_finished",
+      outcome: "completed",
+      usage: { inputTokens: 6, outputTokens: 6 },
+    });
+    expect(screen.getByText("第二轮新答")).toBeInTheDocument();
+
+    // 迟到的旧快照回包到达后，绝不得把第二轮新问与新答抹掉。
+    act(() => {
+      harness.deferredDetails[0]?.resolve();
+    });
+    await waitFor(() => {
+      expect(screen.getByText("第二轮新问")).toBeInTheDocument();
+      expect(screen.getByText("第二轮新答")).toBeInTheDocument();
+    });
+  });
+
+  it("新会话 send_message 未决期间点击新建会话，新空白页可立即发送独立消息且按 Escape 不误取消旧请求", async () => {
+    const harness = setupDesktopMock({ platform: "windows", apiKeyConfigured: true });
+    render(<App />);
+
+    await screen.findByRole("heading", { level: 1, name: "开始新对话" });
+    harness.deferNextSend = true;
+
+    await userEvent.type(screen.getByLabelText("输入消息"), "第一个未决新会话{enter}");
+    await waitFor(() => {
+      expect(harness.sendInputs).toHaveLength(1);
+    });
+    expect(screen.getByRole("button", { name: "停止生成" })).toBeInTheDocument();
+
+    // 点击“新建会话”切入全新空白页：不再显示停止按钮、按 Escape 不误伤旧请求、且可立即发起第二个新会话。
+    await userEvent.click(screen.getByRole("button", { name: "新建会话" }));
+    expect(screen.queryByRole("button", { name: "停止生成" })).not.toBeInTheDocument();
+    expect(screen.getByRole("button", { name: "发送" })).toBeInTheDocument();
+
+    await userEvent.keyboard("{Escape}");
+    expect(harness.cancelInputs).toHaveLength(0);
+
+    await userEvent.type(screen.getByLabelText("输入消息"), "第二个并发新会话{enter}");
+    await waitFor(() => {
+      expect(harness.sendInputs).toHaveLength(2);
+    });
+    const transcript2 = await screen.findByLabelText("对话记录");
+    expect(within(transcript2).getByText("第二个并发新会话")).toBeInTheDocument();
+
+    // 释放第一个未决请求的 ack：静默入栏并显示呼吸点，不劫持当前 sess-2 也不触发误取消。
+    act(() => {
+      harness.resolveDeferredSend?.();
+    });
+    const firstRow = await waitFor(() => {
+      const el = document.querySelector("[data-session-id='sess-1']");
+      expect(el).not.toBeNull();
+      return el as HTMLElement;
+    });
+    expect(within(firstRow).getByLabelText("正在生成")).toBeInTheDocument();
+    expect(within(screen.getByLabelText("对话记录")).getByText("第二个并发新会话")).toBeInTheDocument();
+    expect(harness.cancelInputs).toHaveLength(0);
   });
 });
 

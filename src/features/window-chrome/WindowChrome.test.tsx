@@ -306,4 +306,57 @@ describe("Sidebar 与 SessionList 左栏交互与对比度防退化", () => {
       expect(source).not.toContain("bg-surface-subtle");
     }
   });
+
+  it("重命名失败解除禁用后恢复输入框焦点，取消重命名或取消删除后焦点归还至对应会话行", async () => {
+    const now = new Date(2026, 11, 2, 15, 0, 0);
+    const sessions = [
+      makeSession({
+        id: "s-focus",
+        title: "焦点管理测试会话",
+        updatedAtMs: now.getTime(),
+      }),
+    ];
+    let allowRename = false;
+    const onRename = vi.fn(async () => {
+      await Promise.resolve();
+      return allowRename;
+    });
+
+    render(
+      <SessionList
+        sessions={sessions}
+        selectedSessionId="s-focus"
+        now={now}
+        onSelectSession={vi.fn()}
+        onRenameSession={onRename}
+        onDeleteSession={vi.fn(async () => true)}
+      />,
+    );
+
+    // 1. 重命名失败后 submitting 恢复 false 且输入框保持可交互聚焦状态。
+    await userEvent.click(screen.getByRole("button", { name: "重命名会话：焦点管理测试会话" }));
+    const input = screen.getByLabelText("编辑会话标题");
+    expect(input).toHaveFocus();
+    await userEvent.clear(input);
+    await userEvent.type(input, "   {enter}");
+    expect(onRename).toHaveBeenCalledOnce();
+    expect(input).not.toBeDisabled();
+    expect(input).toHaveFocus();
+
+    // 2. Escape 取消重命名后焦点归还到该会话行主按钮而非落回 body。
+    await userEvent.keyboard("{Escape}");
+    expect(screen.getByRole("button", { name: "焦点管理测试会话" })).toHaveFocus();
+
+    // 3. 取消删除轻确认后焦点归还到该会话行主按钮。
+    await userEvent.click(screen.getByRole("button", { name: "删除会话：焦点管理测试会话" }));
+    expect(screen.getByRole("button", { name: "取消删除" })).toHaveFocus();
+    await userEvent.click(screen.getByRole("button", { name: "取消删除" }));
+    expect(screen.getByRole("button", { name: "焦点管理测试会话" })).toHaveFocus();
+
+    // 4. 重命名成功后焦点同样归还到对应会话行。
+    allowRename = true;
+    await userEvent.click(screen.getByRole("button", { name: "重命名会话：焦点管理测试会话" }));
+    await userEvent.keyboard("{Enter}");
+    expect(screen.getByRole("button", { name: "焦点管理测试会话" })).toHaveFocus();
+  });
 });

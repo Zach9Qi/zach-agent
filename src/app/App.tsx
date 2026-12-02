@@ -30,6 +30,7 @@ import type {
   ChatStreamEnvelope,
   IpcError,
   Platform,
+  RunFinishedOutcome,
   RuntimeStatusDto,
   SaveConnectionConfigInput,
   SessionSummaryDto,
@@ -53,8 +54,23 @@ interface SessionTranscriptState {
 interface SessionRunState {
   runId: string | null;
   assistantMessageId: string;
+  userMessage: ChatMessage;
+  expectedUserCount: number;
+  streamedText: string;
   controller: AbortController;
   cancelRequestedBeforeAck: boolean;
+}
+
+// 暂存本进程内刚结束且尚未写入 Schema v1 表的非 completed 终态（failed / cancelled / max_steps_exceeded），
+// 切回后台已结束会话重新拉取 get_session_detail 时保留错误与终态，避免被 SQLite 静态 completed 覆盖。
+interface SessionTerminalSnapshot {
+  outcome: RunFinishedOutcome;
+  error?: IpcError;
+  assistantMessageId: string;
+  userMessage: ChatMessage;
+  expectedUserCount: number;
+  content: string;
+  runId: string;
 }
 
 function specimenRequested(): boolean {
@@ -88,6 +104,51 @@ function sortSessionsByRecency(list: readonly SessionSummaryDto[]): SessionSumma
   });
 }
 
+function mergeDetailWithTerminal(
+  detailMessages: readonly ChatMessage[],
+  terminal: SessionTerminalSnapshot | undefined,
+): ChatMessage[] {
+  const merged = detailMessages.map((item) => ({ ...item }));
+  if (!terminal) return merged;
+
+  const diskUserCount = merged.filter((item) => item.role === "user").length;
+  if (diskUserCount < terminal.expectedUserCount) {
+    // 若报错发生在用户消息尚未落库前，补齐本轮提问与终态助手占位，绝不误改上一轮已完成回复的状态。
+    merged.push(terminal.userMessage);
+    merged.push({
+      id: terminal.assistantMessageId,
+      role: "assistant",
+      content: terminal.content,
+      status: terminal.outcome,
+      runId: terminal.runId,
+      ...(terminal.error ? { error: terminal.error } : {}),
+    });
+    return merged;
+  }
+
+  const last = merged[merged.length - 1];
+  if (last && last.role === "assistant") {
+    merged[merged.length - 1] = {
+      ...last,
+      status: terminal.outcome,
+      runId: terminal.runId,
+      ...(terminal.error ? { error: terminal.error } : {}),
+    };
+    return merged;
+  }
+
+  // 出错或取消发生在任何助手正文落盘之前时，project_session_detail 会略过空助手回合；补齐终态占位保留反馈与已收增量。
+  merged.push({
+    id: terminal.assistantMessageId,
+    role: "assistant",
+    content: terminal.content,
+    status: terminal.outcome,
+    runId: terminal.runId,
+    ...(terminal.error ? { error: terminal.error } : {}),
+  });
+  return merged;
+}
+
 function WorkbenchShell() {
   const [isDesktop] = useState<boolean>(() => isTauriDesktop());
   const [theme, setTheme] = useState<ThemePreference>(() => readThemePreference());
@@ -104,18 +165,24 @@ function WorkbenchShell() {
   const [sidebarError, setSidebarError] = useState<IpcError | null>(null);
 
   const [activeSessionId, setActiveSessionId] = useState<string | null>(null);
+  // 每次进入全新空白会话递增值，解耦“当前空白会话”与后台尚未返回 ack 的旧新建请求。
+  const [newSessionViewId, setNewSessionViewId] = useState(0);
   const [loadingSessionId, setLoadingSessionId] = useState<string | null>(null);
   const [transcripts, setTranscripts] = useState<Record<string, SessionTranscriptState>>({});
   const [drafts, setDrafts] = useState<Record<string, string>>({});
   const [newSessionError, setNewSessionError] = useState<IpcError | null>(null);
   const [activeRunSessionIds, setActiveRunSessionIds] = useState<ReadonlySet<string>>(() => new Set());
-  const [isPendingNewSend, setIsPendingNewSend] = useState(false);
+  const [pendingNewViewIds, setPendingNewViewIds] = useState<ReadonlySet<number>>(() => new Set());
 
   const mountedRef = useRef(true);
   const activeSessionIdRef = useRef<string | null>(activeSessionId);
+  const newSessionViewIdRef = useRef(newSessionViewId);
   const activeRunsRef = useRef<Map<string, SessionRunState>>(new Map());
-  const pendingNewRunRef = useRef<SessionRunState | null>(null);
+  const pendingNewRunsRef = useRef<Map<number, SessionRunState>>(new Map());
   const loadedSessionIdsRef = useRef<Set<string>>(new Set());
+  const lastTerminalRef = useRef<Map<string, SessionTerminalSnapshot>>(new Map());
+  const deletedSessionIdsRef = useRef<Set<string>>(new Set());
+  const renamedTitlesRef = useRef<Map<string, string>>(new Map());
   const userActedRef = useRef(false);
   const loadSeqRef = useRef(0);
   const listSeqRef = useRef(0);
@@ -123,6 +190,10 @@ function WorkbenchShell() {
 
   const syncActiveRunsState = useCallback(() => {
     setActiveRunSessionIds(new Set(activeRunsRef.current.keys()));
+  }, []);
+
+  const syncPendingNewState = useCallback(() => {
+    setPendingNewViewIds(new Set(pendingNewRunsRef.current.keys()));
   }, []);
 
   const setSessionError = useCallback((sessionId: string, error: IpcError | null) => {
@@ -142,10 +213,12 @@ function WorkbenchShell() {
       .then((list) => {
         if (!mountedRef.current || listSeqRef.current !== seq) return;
         setSessions(
-          list.map((item) => ({
-            ...item,
-            isActive: item.isActive || activeRunsRef.current.has(item.id),
-          })),
+          list
+            .filter((item) => !deletedSessionIdsRef.current.has(item.id))
+            .map((item) => ({
+              ...item,
+              isActive: item.isActive || activeRunsRef.current.has(item.id),
+            })),
         );
       })
       .catch(() => undefined);
@@ -158,12 +231,15 @@ function WorkbenchShell() {
   useEffect(() => {
     mountedRef.current = true;
     const activeRuns = activeRunsRef.current;
+    const pendingNewRuns = pendingNewRunsRef.current;
     return () => {
       mountedRef.current = false;
       loadSeqRef.current += 1;
       listSeqRef.current += 1;
-      pendingNewRunRef.current?.controller.abort();
-      pendingNewRunRef.current = null;
+      for (const run of pendingNewRuns.values()) {
+        run.controller.abort();
+      }
+      pendingNewRuns.clear();
       for (const run of activeRuns.values()) {
         run.controller.abort();
       }
@@ -192,29 +268,61 @@ function WorkbenchShell() {
     };
   }, [isDesktop]);
 
-  // 冷启动拉取会话列表；仅在用户尚未主动操作且库非空时自动加载 sessions[0]（T-018 规格）。
+  // 冷启动拉取会话列表：无论期间用户是否已新建/发送，均合并落库历史并结束 loading；
+  // 仅在用户尚未主动操作且库非空时自动加载 sessions[0]（T-018 规格）。
   useEffect(() => {
     if (!isDesktop) return;
-    const listSeq = ++listSeqRef.current;
+    let cancelled = false;
     listSessions().then(
       (list) => {
-        if (!mountedRef.current || listSeqRef.current !== listSeq) return;
-        const normalized = list.map((item) => ({
-          ...item,
-          isActive: item.isActive || activeRunsRef.current.has(item.id),
-        }));
-        setSessions(normalized);
+        if (cancelled || !mountedRef.current) return;
         setSessionsLoading(false);
         setSidebarError(null);
 
-        const first = normalized[0];
+        setSessions((prev) => {
+          const byId = new Map<string, SessionSummaryDto>();
+          for (const item of list) {
+            if (deletedSessionIdsRef.current.has(item.id)) continue;
+            const localTitle = renamedTitlesRef.current.get(item.id);
+            byId.set(item.id, {
+              ...item,
+              ...(localTitle !== undefined ? { title: localTitle } : {}),
+              isActive: item.isActive || activeRunsRef.current.has(item.id),
+            });
+          }
+          for (const existing of prev) {
+            if (deletedSessionIdsRef.current.has(existing.id)) continue;
+            const fromDisk = byId.get(existing.id);
+            if (!fromDisk) {
+              byId.set(existing.id, {
+                ...existing,
+                isActive: existing.isActive || activeRunsRef.current.has(existing.id),
+              });
+            } else {
+              byId.set(existing.id, {
+                ...fromDisk,
+                updatedAtMs: Math.max(fromDisk.updatedAtMs, existing.updatedAtMs),
+                isActive:
+                  fromDisk.isActive || existing.isActive || activeRunsRef.current.has(existing.id),
+              });
+            }
+          }
+          return sortSessionsByRecency([...byId.values()]);
+        });
+
+        const first = list.find((item) => !deletedSessionIdsRef.current.has(item.id));
         if (!first || userActedRef.current) return;
 
         const detailSeq = ++loadSeqRef.current;
         setLoadingSessionId(first.id);
         getSessionDetail({ sessionId: first.id }).then(
           (detail) => {
-            if (!mountedRef.current || userActedRef.current || loadSeqRef.current !== detailSeq) {
+            if (
+              cancelled ||
+              !mountedRef.current ||
+              userActedRef.current ||
+              loadSeqRef.current !== detailSeq
+            ) {
               return;
             }
             loadedSessionIdsRef.current.add(detail.session.id);
@@ -230,25 +338,29 @@ function WorkbenchShell() {
             }));
           },
           (error: unknown) => {
-            if (!mountedRef.current || loadSeqRef.current !== detailSeq) return;
+            if (cancelled || !mountedRef.current || loadSeqRef.current !== detailSeq) return;
             setLoadingSessionId(null);
             setSidebarError(normalizeIpcError(error));
           },
         );
       },
       (error: unknown) => {
-        if (!mountedRef.current || listSeqRef.current !== listSeq) return;
+        if (cancelled || !mountedRef.current) return;
         setSessionsLoading(false);
         setSidebarError(normalizeIpcError(error));
       },
     );
+    return () => {
+      cancelled = true;
+    };
   }, [isDesktop]);
 
   const handleStop = useCallback(() => {
     const currentSessionId = activeSessionIdRef.current;
     if (currentSessionId === null) {
-      if (pendingNewRunRef.current) {
-        pendingNewRunRef.current.cancelRequestedBeforeAck = true;
+      const pending = pendingNewRunsRef.current.get(newSessionViewIdRef.current);
+      if (pending) {
+        pending.cancelRequestedBeforeAck = true;
       }
       return;
     }
@@ -265,7 +377,9 @@ function WorkbenchShell() {
   }, [setSessionError]);
 
   const currentIsStreaming =
-    activeSessionId === null ? isPendingNewSend : activeRunSessionIds.has(activeSessionId);
+    activeSessionId === null
+      ? pendingNewViewIds.has(newSessionViewId)
+      : activeRunSessionIds.has(activeSessionId);
 
   useEffect(() => {
     if (!currentIsStreaming || view !== "chat") return;
@@ -312,8 +426,11 @@ function WorkbenchShell() {
   function handleNewSession() {
     userActedRef.current = true;
     loadSeqRef.current += 1;
+    const nextViewId = newSessionViewIdRef.current + 1;
+    newSessionViewIdRef.current = nextViewId;
     activeSessionIdRef.current = null;
     setActiveSessionId(null);
+    setNewSessionViewId(nextViewId);
     setLoadingSessionId(null);
     setNewSessionError(null);
     setSidebarError(null);
@@ -344,13 +461,17 @@ function WorkbenchShell() {
         loadedSessionIdsRef.current.add(detail.session.id);
 
         if (!activeRunsRef.current.has(detail.session.id)) {
-          setTranscripts((prev) => ({
-            ...prev,
-            [detail.session.id]: {
-              messages: detail.messages,
-              error: null,
-            },
-          }));
+          const terminal = lastTerminalRef.current.get(detail.session.id);
+          setTranscripts((prev) => {
+            const existingError = prev[detail.session.id]?.error ?? null;
+            return {
+              ...prev,
+              [detail.session.id]: {
+                messages: mergeDetailWithTerminal(detail.messages, terminal),
+                error: terminal?.error ?? existingError,
+              },
+            };
+          });
         }
 
         const mergedSummary: SessionSummaryDto = {
@@ -377,6 +498,7 @@ function WorkbenchShell() {
       const updated = await renameSession({ sessionId, title });
       if (!mountedRef.current) return false;
       listSeqRef.current += 1;
+      renamedTitlesRef.current.set(updated.id, updated.title);
       setSidebarError(null);
       setSessions((prev) =>
         prev.map((item) =>
@@ -408,7 +530,10 @@ function WorkbenchShell() {
       await deleteSession({ sessionId });
       if (!mountedRef.current) return false;
       listSeqRef.current += 1;
+      deletedSessionIdsRef.current.add(sessionId);
+      renamedTitlesRef.current.delete(sessionId);
       loadedSessionIdsRef.current.delete(sessionId);
+      lastTerminalRef.current.delete(sessionId);
       setSidebarError(null);
       setSessions((prev) => prev.filter((item) => item.id !== sessionId));
       setTranscripts((prev) => {
@@ -421,8 +546,11 @@ function WorkbenchShell() {
       });
       if (activeSessionIdRef.current === sessionId) {
         loadSeqRef.current += 1;
+        const nextViewId = newSessionViewIdRef.current + 1;
+        newSessionViewIdRef.current = nextViewId;
         activeSessionIdRef.current = null;
         setActiveSessionId(null);
+        setNewSessionViewId(nextViewId);
         setLoadingSessionId(null);
       }
       return true;
@@ -442,34 +570,47 @@ function WorkbenchShell() {
   function handleSend() {
     if (!isDesktop) return;
     const sessionIdForRequest = activeSessionIdRef.current;
+    const capturedNewViewId = newSessionViewIdRef.current;
     const draftKey = sessionIdForRequest ?? NEW_SESSION_DRAFT_KEY;
     const rawDraft = drafts[draftKey] ?? "";
     const content = rawDraft.trim();
     if (content === "") return;
 
     if (sessionIdForRequest === null) {
-      if (pendingNewRunRef.current !== null) return;
+      if (pendingNewRunsRef.current.has(capturedNewViewId)) return;
     } else if (activeRunsRef.current.has(sessionIdForRequest)) {
       return;
     }
 
     userActedRef.current = true;
-    const startViewSeq = sessionIdForRequest === null ? ++loadSeqRef.current : loadSeqRef.current;
+    // 无论新会话还是重访旧会话，发送新消息时立即令任何在途 get_session_detail 失效，防止旧快照覆盖新轮次。
+    const startViewSeq = ++loadSeqRef.current;
+    setLoadingSessionId(null);
+
     const controller = new AbortController();
     const userMessageId = `msg-${++messageSeqRef.current}`;
     const assistantMessageId = `msg-${++messageSeqRef.current}`;
+    const userMessage: ChatMessage = { id: userMessageId, role: "user", content };
+    const existingUserCount =
+      sessionIdForRequest === null
+        ? 0
+        : (transcripts[sessionIdForRequest]?.messages.filter((item) => item.role === "user").length ?? 0);
     const runState: SessionRunState = {
       runId: null,
       assistantMessageId,
+      userMessage,
+      expectedUserCount: existingUserCount + 1,
+      streamedText: "",
       controller,
       cancelRequestedBeforeAck: false,
     };
 
     if (sessionIdForRequest === null) {
-      pendingNewRunRef.current = runState;
-      setIsPendingNewSend(true);
+      pendingNewRunsRef.current.set(capturedNewViewId, runState);
+      syncPendingNewState();
       setNewSessionError(null);
     } else {
+      lastTerminalRef.current.delete(sessionIdForRequest);
       activeRunsRef.current.set(sessionIdForRequest, runState);
       syncActiveRunsState();
       setSessionError(sessionIdForRequest, null);
@@ -497,6 +638,7 @@ function WorkbenchShell() {
           });
           break;
         case "text_delta":
+          runState.streamedText += envelope.delta;
           setTranscripts((prev) => {
             const current = prev[envelope.sessionId];
             if (!current) return prev;
@@ -522,6 +664,20 @@ function WorkbenchShell() {
                   retryable: false,
                 })
               : undefined;
+
+          if (envelope.outcome === "completed") {
+            lastTerminalRef.current.delete(envelope.sessionId);
+          } else {
+            lastTerminalRef.current.set(envelope.sessionId, {
+              outcome: envelope.outcome,
+              assistantMessageId,
+              userMessage: runState.userMessage,
+              expectedUserCount: runState.expectedUserCount,
+              content: runState.streamedText,
+              runId: envelope.runId,
+              ...(terminalError ? { error: terminalError } : {}),
+            });
+          }
 
           setTranscripts((prev) => {
             const current = prev[envelope.sessionId];
@@ -571,10 +727,12 @@ function WorkbenchShell() {
         onAck(ack) {
           if (!mountedRef.current) return;
           runState.runId = ack.runId;
-          if (pendingNewRunRef.current === runState) {
-            pendingNewRunRef.current = null;
-            setIsPendingNewSend(false);
+          if (pendingNewRunsRef.current.get(capturedNewViewId) === runState) {
+            pendingNewRunsRef.current.delete(capturedNewViewId);
+            syncPendingNewState();
           }
+          deletedSessionIdsRef.current.delete(ack.sessionId);
+          lastTerminalRef.current.delete(ack.sessionId);
           activeRunsRef.current.set(ack.sessionId, runState);
           loadedSessionIdsRef.current.add(ack.sessionId);
           syncActiveRunsState();
@@ -625,8 +783,12 @@ function WorkbenchShell() {
           });
 
           if (sessionIdForRequest === null) {
-            // 仅在用户仍停留于当前新建会话画面时接管焦点；若发送未决期间已切换至其他会话，新会话在后台安静落盘。
-            if (loadSeqRef.current === startViewSeq && activeSessionIdRef.current === null) {
+            // 仅在用户仍停留于发起该请求的空白新建会话时接管焦点与清草稿；若已切往其他空白或已有会话，新会话安静在后台运行。
+            if (
+              loadSeqRef.current === startViewSeq &&
+              activeSessionIdRef.current === null &&
+              newSessionViewIdRef.current === capturedNewViewId
+            ) {
               activeSessionIdRef.current = ack.sessionId;
               setActiveSessionId(ack.sessionId);
               setDrafts((prev) => ({ ...prev, [NEW_SESSION_DRAFT_KEY]: "" }));
@@ -648,11 +810,18 @@ function WorkbenchShell() {
       if (!mountedRef.current) return;
       const normalized = normalizeIpcError(error);
       if (sessionIdForRequest === null) {
-        if (pendingNewRunRef.current === runState) {
-          pendingNewRunRef.current = null;
-          setIsPendingNewSend(false);
+        if (pendingNewRunsRef.current.get(capturedNewViewId) === runState) {
+          pendingNewRunsRef.current.delete(capturedNewViewId);
+          syncPendingNewState();
         }
-        setNewSessionError(normalized);
+        if (
+          activeSessionIdRef.current === null &&
+          newSessionViewIdRef.current === capturedNewViewId
+        ) {
+          setNewSessionError(normalized);
+        } else {
+          setSidebarError(normalized);
+        }
       } else {
         if (activeRunsRef.current.get(sessionIdForRequest) === runState) {
           activeRunsRef.current.delete(sessionIdForRequest);

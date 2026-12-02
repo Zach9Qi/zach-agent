@@ -43,29 +43,50 @@ export function SessionList({
 
   const renameInputRef = useRef<HTMLInputElement | null>(null);
   const cancelDeleteBtnRef = useRef<HTMLButtonElement | null>(null);
+  const rowButtonRefs = useRef<Map<string, HTMLButtonElement>>(new Map());
+  const shouldSelectRenameRef = useRef(false);
+  const restoreFocusSessionIdRef = useRef<string | null>(null);
 
+  // 等 submitting 恢复为 false、输入框重新可交互后再聚焦，避免 disabled 状态下 focus() 被浏览器忽略。
   useEffect(() => {
-    if (editingSessionId) {
-      renameInputRef.current?.focus();
-      renameInputRef.current?.select();
+    if (editingSessionId && !submitting) {
+      const input = renameInputRef.current;
+      if (!input) return;
+      input.focus();
+      if (shouldSelectRenameRef.current) {
+        input.select();
+        shouldSelectRenameRef.current = false;
+      }
     }
-  }, [editingSessionId]);
+  }, [editingSessionId, submitting]);
 
   useEffect(() => {
-    if (confirmDeleteId) {
+    if (confirmDeleteId && !submitting) {
       cancelDeleteBtnRef.current?.focus();
     }
-  }, [confirmDeleteId]);
+  }, [confirmDeleteId, submitting]);
+
+  useEffect(() => {
+    if (editingSessionId !== null || confirmDeleteId !== null) return;
+    const targetId = restoreFocusSessionIdRef.current;
+    if (!targetId) return;
+    restoreFocusSessionIdRef.current = null;
+    rowButtonRefs.current.get(targetId)?.focus();
+  }, [editingSessionId, confirmDeleteId]);
 
   function startRename(session: SessionSummaryDto) {
     onClearError?.();
+    restoreFocusSessionIdRef.current = null;
+    shouldSelectRenameRef.current = true;
     setConfirmDeleteId(null);
     setEditingSessionId(session.id);
     setRenameDraft(session.title);
   }
 
-  function cancelRename() {
+  function cancelRename(sessionId: string) {
     onClearError?.();
+    shouldSelectRenameRef.current = false;
+    restoreFocusSessionIdRef.current = sessionId;
     setEditingSessionId(null);
     setRenameDraft("");
   }
@@ -76,10 +97,10 @@ export function SessionList({
     try {
       const ok = await onRenameSession(sessionId, renameDraft);
       if (ok) {
+        shouldSelectRenameRef.current = false;
+        restoreFocusSessionIdRef.current = sessionId;
         setEditingSessionId(null);
         setRenameDraft("");
-      } else {
-        renameInputRef.current?.focus();
       }
     } finally {
       setSubmitting(false);
@@ -88,13 +109,16 @@ export function SessionList({
 
   function startDeleteConfirm(sessionId: string) {
     onClearError?.();
+    restoreFocusSessionIdRef.current = null;
+    shouldSelectRenameRef.current = false;
     setEditingSessionId(null);
     setRenameDraft("");
     setConfirmDeleteId(sessionId);
   }
 
-  function cancelDeleteConfirm() {
+  function cancelDeleteConfirm(sessionId: string) {
     onClearError?.();
+    restoreFocusSessionIdRef.current = sessionId;
     setConfirmDeleteId(null);
   }
 
@@ -104,6 +128,7 @@ export function SessionList({
     try {
       const ok = await onDeleteSession(sessionId);
       if (ok) {
+        restoreFocusSessionIdRef.current = null;
         setConfirmDeleteId(null);
       }
     } finally {
@@ -156,7 +181,7 @@ export function SessionList({
                             if (event.key === "Escape") {
                               event.preventDefault();
                               event.stopPropagation();
-                              cancelRename();
+                              cancelRename(session.id);
                             }
                           }}
                           className="h-6 min-w-0 flex-1 rounded-xs border border-border-strong bg-surface-raised px-1.5 text-ui text-fg outline-none focus:ring-1 focus:ring-accent"
@@ -173,7 +198,7 @@ export function SessionList({
                           aria-label="取消重命名"
                           disabled={submitting}
                           className="size-6 shrink-0 rounded-xs"
-                          onClick={cancelRename}
+                          onClick={() => cancelRename(session.id)}
                         >
                           <X {...ACTION_ICON} />
                         </Button>
@@ -193,7 +218,7 @@ export function SessionList({
                           if (event.key === "Escape") {
                             event.preventDefault();
                             event.stopPropagation();
-                            cancelDeleteConfirm();
+                            cancelDeleteConfirm(session.id);
                           }
                         }}
                         className="flex h-[34px] w-full min-w-0 items-center gap-1 rounded-sm px-2"
@@ -204,7 +229,7 @@ export function SessionList({
                           aria-label="取消删除"
                           disabled={submitting}
                           className="h-6 shrink-0 rounded-xs px-1.5 text-meta"
-                          onClick={cancelDeleteConfirm}
+                          onClick={() => cancelDeleteConfirm(session.id)}
                         >
                           取消
                         </Button>
@@ -234,6 +259,13 @@ export function SessionList({
                       )}
                     >
                       <button
+                        ref={(node) => {
+                          if (node) {
+                            rowButtonRefs.current.set(session.id, node);
+                          } else {
+                            rowButtonRefs.current.delete(session.id);
+                          }
+                        }}
                         type="button"
                         aria-current={isSelected ? "true" : undefined}
                         onClick={() => onSelectSession(session.id)}

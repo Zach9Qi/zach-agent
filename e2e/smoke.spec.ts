@@ -470,6 +470,29 @@ test.describe("桌面双栏工作台端到端冒烟路径", () => {
     expect(invoked).toContain("get_session_detail");
     expect(invoked).toContain("rename_session");
     expect(invoked).toContain("delete_session");
+
+    // 切换至深色外观核验左栏暗色 Token 与报错色（无浅红底）。
+    await sidebar.getByRole("button", { name: "设置", exact: true }).click();
+    await page.getByRole("combobox", { name: "主题外观" }).selectOption("dark");
+    await expect(page.locator("html")).toHaveAttribute("data-theme", "dark");
+    const darkSidebarBg = await sidebar.evaluate((el) => window.getComputedStyle(el).backgroundColor);
+    expect(darkSidebarBg).toBe("rgb(20, 20, 22)");
+
+    await page.getByRole("button", { name: "返回对话" }).click();
+    await yesterdayRow.hover();
+    await yesterdayRow.getByRole("button", { name: "重命名会话：ADR-0011 契约定稿" }).click();
+    const darkRenameInput = sidebar.getByLabel("编辑会话标题");
+    await darkRenameInput.fill("   ");
+    await darkRenameInput.press("Enter");
+    const darkAlert = sidebar.getByRole("alert");
+    await expect(darkAlert).toBeVisible();
+    const darkAlertStyle = await darkAlert.evaluate((el) => {
+      const style = window.getComputedStyle(el);
+      return { color: style.color, bg: style.backgroundColor };
+    });
+    expect(darkAlertStyle).toEqual({ color: "rgb(255, 105, 97)", bg: "rgba(0, 0, 0, 0)" });
+    await darkRenameInput.press("Escape");
+
     expect(errors.pageErrors).toEqual([]);
     expect(errors.consoleErrors).toEqual([]);
   });
