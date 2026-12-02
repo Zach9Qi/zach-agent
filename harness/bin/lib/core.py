@@ -72,6 +72,47 @@ def git(*args: str) -> subprocess.CompletedProcess:
     )
 
 
+def _git_dirs(path: Path) -> tuple[Path, Path] | None:
+    """返回 (工作区根, 共享 git 目录)；path 不在 git 工作区内时返回 None。"""
+    try:
+        r = subprocess.run(
+            ["git", "-C", str(path), "rev-parse", "--show-toplevel", "--git-common-dir"],
+            capture_output=True, text=True, encoding="utf-8", errors="replace", timeout=10,
+        )
+    except (OSError, subprocess.SubprocessError):
+        return None
+    lines = [x.strip() for x in r.stdout.splitlines() if x.strip()]
+    if r.returncode != 0 or len(lines) != 2:
+        return None
+    top, common = Path(lines[0]), Path(lines[1])
+    if not common.is_absolute():
+        common = path / common
+    return top.resolve(), common.resolve()
+
+
+def session_root(cwd: str | os.PathLike | None, anchor: Path | None = None) -> Path | None:
+    """把会话 cwd 解析为与 anchor 同一仓库的工作区根（主检出或 linked worktree）。
+
+    Claude Desktop 的 worktree 会话经 $CLAUDE_PROJECT_DIR 运行主检出里的钩子，仅凭脚本位置
+    会误判为主检出；cwd 不在同一仓库（共享 git 目录不同）或无法解析时返回 None，调用方保持原 ROOT。
+    """
+    if not cwd or not str(cwd).strip():
+        return None
+    s = str(cwd).strip()
+    if os.name == "nt":
+        s = _MSYS.sub(lambda m: m.group(1) + ":/", s)
+    path = Path(s)
+    if not path.is_dir():
+        return None
+    mine = _git_dirs(path)
+    base = _git_dirs(Path(anchor) if anchor is not None else ROOT)
+    if mine is None or base is None:
+        return None
+    if os.path.normcase(str(mine[1])) != os.path.normcase(str(base[1])):
+        return None
+    return mine[0]
+
+
 def head() -> str | None:
     r = git("rev-parse", "HEAD")
     return r.stdout.strip() if r.returncode == 0 else None
