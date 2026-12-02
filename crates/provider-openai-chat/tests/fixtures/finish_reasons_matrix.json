@@ -1,0 +1,26 @@
+[
+  {
+    "wire_reason": "stop",
+    "sse": "data: {\"id\":\"chatcmpl-1\",\"model\":\"gpt-4o\",\"choices\":[{\"index\":0,\"delta\":{\"role\":\"assistant\",\"content\":\"完成\"},\"finish_reason\":null}]}\n\ndata: {\"id\":\"chatcmpl-1\",\"model\":\"gpt-4o\",\"choices\":[{\"index\":0,\"delta\":{},\"finish_reason\":\"stop\"}]}\n\ndata: [DONE]\n\n"
+  },
+  {
+    "wire_reason": "tool_calls",
+    "sse": "data: {\"id\":\"chatcmpl-2\",\"model\":\"gpt-4o\",\"choices\":[{\"index\":0,\"delta\":{\"tool_calls\":[{\"index\":0,\"id\":\"call_a\",\"type\":\"function\",\"function\":{\"name\":\"ping\",\"arguments\":\"{}\"}}]},\"finish_reason\":null}]}\n\ndata: {\"id\":\"chatcmpl-2\",\"model\":\"gpt-4o\",\"choices\":[{\"index\":0,\"delta\":{},\"finish_reason\":\"tool_calls\"}]}\n\ndata: [DONE]\n\n"
+  },
+  {
+    "wire_reason": "function_call",
+    "sse": "data: {\"id\":\"chatcmpl-3\",\"model\":\"gpt-4o\",\"choices\":[{\"index\":0,\"delta\":{\"content\":\"调用旧函数\"},\"finish_reason\":null}]}\n\ndata: {\"id\":\"chatcmpl-3\",\"model\":\"gpt-4o\",\"choices\":[{\"index\":0,\"delta\":{},\"finish_reason\":\"function_call\"}]}\n\ndata: [DONE]\n\n"
+  },
+  {
+    "wire_reason": "length",
+    "sse": "data: {\"id\":\"chatcmpl-4\",\"model\":\"gpt-4o\",\"choices\":[{\"index\":0,\"delta\":{\"content\":\"截断\"},\"finish_reason\":\"length\"}]}\n\ndata: [DONE]\n\n"
+  },
+  {
+    "wire_reason": "content_filter",
+    "sse": "data: {\"id\":\"chatcmpl-5\",\"model\":\"gpt-4o\",\"choices\":[{\"index\":0,\"delta\":{\"content\":\"过滤\"},\"finish_reason\":\"content_filter\"}]}\n\ndata: [DONE]\n\n"
+  },
+  {
+    "wire_reason": "vendor_custom_pause",
+    "sse": "data: {\"id\":\"chatcmpl-6\",\"model\":\"gpt-4o\",\"choices\":[{\"index\":0,\"delta\":{\"content\":\"扩展原因\"},\"finish_reason\":\"vendor_custom_pause\"}]}\n\ndata: [DONE]\n\n"
+  }
+]
