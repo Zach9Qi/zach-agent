@@ -18,3 +18,4 @@ updated: 2026-12-02
 | [0007](0007-protocol-agnostic-ir-and-plugin-spi.md) | 协议无关 IR、插件 SPI 与微内核依赖边界 | accepted |
 | [0008](0008-sqlite-storage-schema-and-trace-redaction.md) | 单文件 SQLite 存储 Schema、迁移与 Trace 脱敏契约 | accepted |
 | [0009](0009-approval-policy-and-workspace-boundary.md) | 审批策略引擎规则模型与工作区路径边界安全契约 | accepted |
+| [0010](0010-tauri-ipc-streaming-and-window-shell.md) | Tauri IPC 事件流、运行生命周期、密钥边界与跨平台窗口契约 | proposed |

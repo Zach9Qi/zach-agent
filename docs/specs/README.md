@@ -22,6 +22,8 @@ updated: 2026-12-02
 | T-009 | [可中断 ReAct 循环](T-009-react-loop.md) | done | medium | T-008 |
 | T-010 | [首个协议适配 crate：Anthropic Messages](T-010-provider-anthropic.md) | done | medium | T-008 |
 | T-011 | [系统钥匙串凭据存取](T-011-keychain-credentials.md) | done | high | T-008 |
+| T-012 | [Tauri 对话桥接与最小运行时组装](T-012-tauri-chat-bridge.md) | todo | high | T-009、T-010、T-011 |
+| T-013 | [最小双栏对话工作台 UI（能对话里程碑）](T-013-minimal-chat-workbench-ui.md) | todo | medium | T-012 |
 | T-014 | [OpenAI Chat Completions 适配 crate](T-014-provider-openai-chat.md) | done | medium | T-010 |
 | T-015 | [OpenAI Responses 适配 crate](T-015-provider-openai-responses.md) | done | medium | T-010 |
 | T-016 | [SQLite 会话与 Trace 存储插件（含原 T-017）](T-016-storage-sqlite.md) | done | high | T-009 |
