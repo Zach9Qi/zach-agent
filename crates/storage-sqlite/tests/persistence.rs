@@ -606,3 +606,43 @@ fn rejected_future_version_keeps_rollback_journal_mode() {
         .unwrap();
     assert_eq!(tables, 1, "不得建 v1 表");
 }
+
+#[tokio::test(flavor = "multi_thread")]
+async fn trace_append_dropped_while_waiting_for_lock_is_rolled_back() {
+    let db = temp_db();
+    let storage = SqliteStorage::open(&db.path).unwrap();
+    storage.create_session(session("s", 1, 1)).await.unwrap();
+
+    let blocker = raw_conn(&db.path);
+    blocker.execute_batch("BEGIN IMMEDIATE").unwrap();
+    let dropped = tokio::time::timeout(
+        std::time::Duration::from_millis(200),
+        storage.append_traces("s", &[trace("s", "tr_orphan", 0, 50)]),
+    )
+    .await;
+    assert!(dropped.is_err(), "持锁期间写入应仍在等待");
+    blocker.execute_batch("ROLLBACK").unwrap();
+
+    assert!(
+        storage.load_traces("s").await.unwrap().is_empty(),
+        "被放弃的 Trace 批次不得落盘"
+    );
+    assert_eq!(
+        storage
+            .get_session("s")
+            .await
+            .unwrap()
+            .unwrap()
+            .updated_at_ms,
+        1
+    );
+    storage
+        .append_traces("s", &[trace("s", "tr_orphan", 0, 60)])
+        .await
+        .unwrap();
+    assert_eq!(
+        storage.load_traces("s").await.unwrap().len(),
+        1,
+        "重试不与孤儿批主键冲突"
+    );
+}

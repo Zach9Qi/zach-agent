@@ -68,13 +68,28 @@ impl SqliteStorage {
         T: Send + 'static,
         F: FnOnce(&mut Connection, &AtomicBool) -> Result<T, CoreError> + Send + 'static,
     {
+        self.run_prepared(|| Ok(()), move |conn, (), flag| job(conn, flag))
+            .await
+    }
+
+    /// 同 [`Self::run`]，但先在阻塞线程上、拿连接锁之前执行 `prepare`。
+    ///
+    /// 用于脱敏与序列化这类只占 CPU 的预处理：大段工具输出不会在持锁期间挡住同一实例的其他操作。
+    async fn run_prepared<P, T, G, F>(&self, prepare: G, job: F) -> Result<T, CoreError>
+    where
+        P: Send + 'static,
+        T: Send + 'static,
+        G: FnOnce() -> Result<P, CoreError> + Send + 'static,
+        F: FnOnce(&mut Connection, P, &AtomicBool) -> Result<T, CoreError> + Send + 'static,
+    {
         let conn = Arc::clone(&self.conn);
         let abandoned = Arc::new(AtomicBool::new(false));
         let flag = Arc::clone(&abandoned);
         let task = move || {
+            let prepared = prepare()?;
             // 持锁线程 panic 时未提交的事务已随 `Transaction` 析构回滚，连接仍可安全复用。
             let mut guard = conn.lock().unwrap_or_else(PoisonError::into_inner);
-            job(&mut guard, &flag)
+            job(&mut guard, prepared, &flag)
         };
         match tokio::runtime::Handle::try_current() {
             Ok(handle) => {
@@ -411,8 +426,8 @@ impl Storage for SqliteStorage {
                 return Ok(());
             };
             let session_id = session_id.to_owned();
-            self.run(move |conn, abandoned| {
-                // 脱敏与序列化放在阻塞线程上，避免大段工具输出占用异步工作线程。
+            // 脱敏与序列化放在阻塞线程上、拿连接锁之前，既不占异步工作线程也不延长持锁时间。
+            let prepare = move || {
                 let prepared = rows
                     .iter()
                     .map(|row| {
@@ -429,6 +444,9 @@ impl Storage for SqliteStorage {
                         Ok((tool_calls_json, stop_reason_json))
                     })
                     .collect::<Result<Vec<_>, CoreError>>()?;
+                Ok((rows, prepared))
+            };
+            self.run_prepared(prepare, move |conn, (rows, prepared), abandoned| {
                 let tx = conn
                     .transaction_with_behavior(TransactionBehavior::Immediate)
                     .map_err(sqlite_err("开启 Trace 写入事务失败"))?;

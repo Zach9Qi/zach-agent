@@ -4,7 +4,11 @@
 //! 扫描全部按 ASCII 字节进行：分隔符与键名均为 ASCII，UTF-8 多字节序列的每个字节都 ≥ 0x80，
 //! 因此在 ASCII 位置切片总是落在字符边界上，非 ASCII 文本原样保留。
 
+use std::collections::HashSet;
+use std::fmt;
+
 use agent_core::{ImageSource, ToolOutput, ToolResultContent, TraceToolRecord};
+use serde::de::{self, Deserialize, Deserializer, MapAccess, SeqAccess, Visitor};
 use serde_json::Value;
 
 /// 敏感值统一替换文本。
@@ -86,12 +90,15 @@ fn redact_output(output: &ToolOutput) -> ToolOutput {
 
 /// 工具文本若本身是 JSON 对象/数组，先在解析后的结构上脱敏：内联规则作用于反转义后的字符串值，
 /// 结果仍是合法 JSON。没有任何替换时原样返回原文，避免无谓地重排键序、改写空白与大整数精度。
+///
+/// 例外是含重复键的文本：解析结果只保留最后一个值，前面被丢掉的值没有经过脱敏，
+/// 原样返回会把其中的明文带进数据库，因此改为输出解析后的结构。
 fn redact_tool_text(text: &str) -> String {
     let trimmed = text.trim_start();
     if (trimmed.starts_with('{') || trimmed.starts_with('['))
         && let Ok(mut value) = serde_json::from_str::<Value>(text)
     {
-        if !redact_value(&mut value) {
+        if !redact_value(&mut value) && !has_duplicate_keys(text) {
             return text.to_owned();
         }
         let rendered = if text.contains('\n') {
@@ -104,6 +111,70 @@ fn redact_tool_text(text: &str) -> String {
         }
     }
     redact_text(text)
+}
+
+/// 文本作为 JSON 是否含有同一对象内的重复键（调用方已确认文本可整体解析）。
+fn has_duplicate_keys(text: &str) -> bool {
+    serde_json::from_str::<DuplicateKeyCheck>(text).is_err()
+}
+
+/// 只做遍历的反序列化目标：遇到同一对象内的重复键即报错，不保存任何值。
+struct DuplicateKeyCheck;
+
+impl<'de> Deserialize<'de> for DuplicateKeyCheck {
+    fn deserialize<D: Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+        deserializer.deserialize_any(DuplicateKeyVisitor)
+    }
+}
+
+struct DuplicateKeyVisitor;
+
+impl<'de> Visitor<'de> for DuplicateKeyVisitor {
+    type Value = DuplicateKeyCheck;
+
+    fn expecting(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str("任意 JSON 值")
+    }
+
+    fn visit_bool<E: de::Error>(self, _: bool) -> Result<Self::Value, E> {
+        Ok(DuplicateKeyCheck)
+    }
+
+    fn visit_i64<E: de::Error>(self, _: i64) -> Result<Self::Value, E> {
+        Ok(DuplicateKeyCheck)
+    }
+
+    fn visit_u64<E: de::Error>(self, _: u64) -> Result<Self::Value, E> {
+        Ok(DuplicateKeyCheck)
+    }
+
+    fn visit_f64<E: de::Error>(self, _: f64) -> Result<Self::Value, E> {
+        Ok(DuplicateKeyCheck)
+    }
+
+    fn visit_str<E: de::Error>(self, _: &str) -> Result<Self::Value, E> {
+        Ok(DuplicateKeyCheck)
+    }
+
+    fn visit_unit<E: de::Error>(self) -> Result<Self::Value, E> {
+        Ok(DuplicateKeyCheck)
+    }
+
+    fn visit_seq<A: SeqAccess<'de>>(self, mut seq: A) -> Result<Self::Value, A::Error> {
+        while seq.next_element::<DuplicateKeyCheck>()?.is_some() {}
+        Ok(DuplicateKeyCheck)
+    }
+
+    fn visit_map<A: MapAccess<'de>>(self, mut map: A) -> Result<Self::Value, A::Error> {
+        let mut seen = HashSet::new();
+        while let Some(key) = map.next_key::<String>()? {
+            if !seen.insert(key) {
+                return Err(de::Error::custom("重复键"));
+            }
+            map.next_value::<DuplicateKeyCheck>()?;
+        }
+        Ok(DuplicateKeyCheck)
+    }
 }
 
 /// 递归脱敏 JSON：敏感键的非 `null` 值整体替换，键名与其余字符串做内联清洗；返回是否发生替换。
@@ -126,8 +197,21 @@ pub(crate) fn redact_value(value: &mut Value) -> bool {
                     changed |= redact_value(&mut child);
                 }
                 // 键名本身也可能携带凭据，例如以带口令的仓库 URL 为键的检查结果。
-                let new_key = redact_text(&key);
+                let mut new_key = redact_text(&key);
                 changed |= new_key != key;
+                // 两个不同的键清洗后可能相同，追加序号避免静默覆盖另一条内容。
+                if map.contains_key(&new_key) {
+                    let base = new_key;
+                    let mut n = 2_usize;
+                    new_key = loop {
+                        let candidate = format!("{base}#{n}");
+                        if !map.contains_key(&candidate) {
+                            break candidate;
+                        }
+                        n += 1;
+                    };
+                    changed = true;
+                }
                 map.insert(new_key, child);
             }
             changed
@@ -307,6 +391,11 @@ fn redact_key_values(text: &str) -> String {
     let mut out = String::with_capacity(text.len());
     let mut last = 0;
     let mut i = 0;
+    // 括号配对扫描的总字节预算：攻击者可控文本里成串的 `token=(` 若每处都扫到末尾是平方复杂度。
+    let mut bracket_budget = text
+        .len()
+        .saturating_mul(4)
+        .saturating_add(BRACKET_SCAN_SLACK);
     while i < bytes.len() {
         if !is_ident_byte(bytes[i]) {
             i += 1;
@@ -323,7 +412,9 @@ fn redact_key_values(text: &str) -> String {
         let Some((value_start, key_delim)) = assignment(bytes, key, i) else {
             continue;
         };
-        let Some((start, end, replacement)) = value_span(text, key, value_start, key_delim) else {
+        let Some((start, end, replacement)) =
+            value_span(text, key, value_start, key_delim, &mut bracket_budget)
+        else {
             continue;
         };
         push_redacted(&mut out, text, &mut last, start, end, &replacement);
@@ -414,8 +505,19 @@ fn assignment(bytes: &[u8], key: &str, key_end: usize) -> Option<(usize, Option<
     }
 }
 
-/// 值以 `{` `[` `(` `<` 开头时返回配对闭合符之后的位置。
-fn bracket_end(bytes: &[u8], start: usize) -> Option<usize> {
+/// 括号配对扫描预算中与文本长度无关的固定部分，保证短文本里的长括号值也能完整配对。
+const BRACKET_SCAN_SLACK: usize = 64 * 1024;
+
+/// 值以 `{` `[` `(` `<` 开头时返回配对闭合符之后的位置；未配对或预算耗尽时返回 `None`。
+///
+/// JSON 语境下传入键名的定界符 `strings`：同层字符串整体跳过，`"a}b"` 里的括号不参与计数。
+/// 每扫描一个字节消耗一点 `budget`，使一次 `redact_key_values` 的配对总工作量与文本长度成线性。
+fn bracket_end(
+    bytes: &[u8],
+    start: usize,
+    strings: Option<Delim>,
+    budget: &mut usize,
+) -> Option<usize> {
     let (open, close) = match bytes.get(start)? {
         b'{' => (b'{', b'}'),
         b'[' => (b'[', b']'),
@@ -424,7 +526,28 @@ fn bracket_end(bytes: &[u8], start: usize) -> Option<usize> {
         _ => return None,
     };
     let mut depth = 0_usize;
-    for (k, &b) in bytes.iter().enumerate().skip(start) {
+    let mut k = start;
+    while k < bytes.len() {
+        if *budget == 0 {
+            return None;
+        }
+        if let Some(d) = strings {
+            let run_start = k;
+            while k < bytes.len() && bytes[k] == b'\\' {
+                k += 1;
+            }
+            if k >= bytes.len() {
+                return None;
+            }
+            if bytes[k] == d.quote && k - run_start == d.slashes {
+                let closing = find_closing(bytes, k + 1, d);
+                *budget = budget.saturating_sub(closing.saturating_sub(run_start));
+                k = closing.saturating_add(d.len());
+                continue;
+            }
+        }
+        *budget -= 1;
+        let b = bytes[k];
         if b == open {
             depth += 1;
         } else if b == close {
@@ -433,6 +556,7 @@ fn bracket_end(bytes: &[u8], start: usize) -> Option<usize> {
                 return Some(k + 1);
             }
         }
+        k += 1;
     }
     None
 }
@@ -477,6 +601,7 @@ fn value_span(
     key: &str,
     start: usize,
     key_delim: Option<Delim>,
+    bracket_budget: &mut usize,
 ) -> Option<(usize, usize, String)> {
     let bytes = text.as_bytes();
     let is_authorization = key.to_ascii_lowercase().ends_with("authorization");
@@ -491,7 +616,7 @@ fn value_span(
     if is_authorization {
         j = skip_auth_scheme(text, j);
     }
-    let paired = bracket_end(bytes, j);
+    let paired = bracket_end(bytes, j, key_delim, bracket_budget);
     match key_delim {
         // JSON 语境（包括无法整体解析的 NDJSON）：替换成带同层引号的字符串，结果仍是合法 JSON。
         Some(d) => {
@@ -853,11 +978,93 @@ mod tests {
     fn json_text_without_hits_is_returned_verbatim() {
         for text in [
             r#"{"z":1,"a":2}"#,
-            r#"{"id": 12345678901234567890123, "dup": 1, "dup": 2}"#,
+            r#"{"id": 12345678901234567890123, "nested": {"b": [1, 2]}}"#,
             "[1,  2,\n 3]",
         ] {
             assert_eq!(redact_tool_text(text), text);
         }
+    }
+
+    #[test]
+    fn duplicate_keys_never_leak_the_dropped_earlier_value() {
+        // serde_json 解析重复键只保留最后一个；原样返回原文会把前值里的明文带进数据库。
+        let text = r#"{"api_key": "sk-ant-api03-abcdefghijk", "api_key": null}"#;
+        let redacted = redact_tool_text(text);
+        assert!(!redacted.contains("sk-ant-api03-abcdefghijk"), "{redacted}");
+        serde_json::from_str::<Value>(&redacted).expect("仍是合法 JSON");
+        let redacted = redact_tool_text(r#"{"note": "password=hunter2", "note": "ok"}"#);
+        assert!(!redacted.contains("hunter2"), "{redacted}");
+        let redacted = redact_tool_text(r#"[{"a": {"x": "ghp_aaaaBBBB1111", "x": 1}}]"#);
+        assert!(!redacted.contains("ghp_aaaaBBBB1111"), "{redacted}");
+
+        let mut rng = Lcg(7);
+        let keys = ["api_key", "note", "cmd", "x", "Authorization"];
+        let secrets = [
+            "password=Q-dup-1",
+            "Bearer Q-dup-2",
+            "sk-ant-api03-Qdup00003",
+            "https://u:Q-dup-4@h/r",
+        ];
+        for _ in 0..500 {
+            let key = rng.pick(&keys);
+            let secret = rng.pick(&secrets);
+            let later = rng.pick(&["null", "\"ok\"", "1"]);
+            let text = format!(r#"{{"{key}": "{secret}", "{key}": {later}}}"#);
+            let redacted = redact_tool_text(&text);
+            assert!(
+                !redacted.contains("Q-dup") && !redacted.contains("Qdup"),
+                "{text} -> {redacted}"
+            );
+        }
+    }
+
+    #[test]
+    fn json_context_brackets_skip_string_contents() {
+        let ndjson = "{\"secret\": {\"note\": \"a}b\", \"value\": \"hunter2\"}}\n{\"ok\":1}";
+        let redacted = redact_tool_text(ndjson);
+        assert_eq!(redacted, "{\"secret\": \"[REDACTED]\"}\n{\"ok\":1}");
+        for line in redacted.lines() {
+            serde_json::from_str::<Value>(line).expect("逐行仍是合法 JSON");
+        }
+        assert_eq!(
+            redact_text(r#"log {\"secret\": {\"n\": \"a]b}\", \"v\": \"hunter2\"}} end"#),
+            r#"log {\"secret\": \"[REDACTED]\"} end"#
+        );
+    }
+
+    #[test]
+    fn unmatched_open_brackets_are_scanned_in_linear_time() {
+        // 每个“敏感键 + 未配对开括号”若都扫到文本末尾，256 KiB 输入要做数十亿次比较。
+        let text = "token=( ".repeat(32 * 1024);
+        let started = std::time::Instant::now();
+        let redacted = redact_text(&text);
+        let elapsed = started.elapsed();
+        assert_eq!(redacted, "token=[REDACTED] ".repeat(32 * 1024));
+        assert!(
+            elapsed < std::time::Duration::from_secs(2),
+            "耗时 {elapsed:?}"
+        );
+    }
+
+    #[test]
+    fn redacted_object_keys_that_collide_keep_every_entry() {
+        let mut value = json!({
+            "https://a:x@h/r": "ok",
+            "https://b:y@h/r": "fail",
+            "sk-ant-api03-aaaaaaaaaa": 1,
+            "sk-ant-api03-bbbbbbbbbb": 2,
+        });
+        assert!(redact_value(&mut value));
+        assert_eq!(
+            value,
+            json!({
+                "https://[REDACTED]@h/r": "ok",
+                "https://[REDACTED]@h/r#2": "fail",
+                "[REDACTED]": 1,
+                "[REDACTED]#2": 2,
+            })
+        );
+        assert!(!redact_value(&mut value), "二次脱敏无变化");
     }
 
     #[test]
