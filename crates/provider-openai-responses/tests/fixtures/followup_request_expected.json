@@ -1,0 +1,74 @@
+{
+  "model": "o4-mini-2025-04-16",
+  "stream": true,
+  "store": false,
+  "instructions": "你是桌面开发助手",
+  "input": [
+    {
+      "type": "message",
+      "role": "user",
+      "content": [
+        {
+          "type": "input_text",
+          "text": "请检查工作区配置"
+        }
+      ]
+    },
+    {
+      "type": "reasoning",
+      "id": "rs_01summary",
+      "summary": [
+        {
+          "type": "summary_text",
+          "text": "先分析目录结构，再读取配置文件并列出状态。"
+        }
+      ],
+      "encrypted_content": "gAAAAAB_enc_summary_01"
+    },
+    {
+      "type": "reasoning",
+      "id": "rs_02redacted",
+      "summary": [],
+      "encrypted_content": "gAAAAAB_enc_redacted_02"
+    },
+    {
+      "type": "message",
+      "role": "assistant",
+      "content": [
+        {
+          "type": "output_text",
+          "text": "我来检查工作区配置。"
+        }
+      ]
+    },
+    {
+      "type": "function_call",
+      "call_id": "call_01read",
+      "name": "read_file",
+      "arguments": "{\"path\":\"配置/设置.json\"}"
+    },
+    {
+      "type": "function_call",
+      "call_id": "call_02noop",
+      "name": "get_status",
+      "arguments": "{}"
+    },
+    {
+      "type": "function_call_output",
+      "call_id": "call_01read",
+      "output": "{\"mode\":\"local\"}\n[image omitted: image/png]"
+    },
+    {
+      "type": "function_call_output",
+      "call_id": "call_02noop",
+      "output": "[tool_error]\n服务未启动\n[image omitted: url]"
+    }
+  ],
+  "reasoning": {
+    "effort": "medium",
+    "summary": "auto"
+  },
+  "include": [
+    "reasoning.encrypted_content"
+  ]
+}
