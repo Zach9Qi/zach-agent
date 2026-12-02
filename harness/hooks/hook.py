@@ -12,6 +12,7 @@ import json
 import re
 import sys
 import traceback
+from datetime import datetime, timezone
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "bin"))
@@ -38,6 +39,39 @@ def tool_call(cli: str, p: dict) -> tuple[str | None, list[str]]:
     if name == "grep_search" and isinstance(args.get("Includes"), list):
         paths += [x for x in args["Includes"] if isinstance(x, str) and x and not x.startswith("!")]
     return command, paths
+
+
+def bind_session_root(cli: str, p: dict) -> None:
+    """按 Claude 载荷的 cwd 把 core.ROOT 切到会话所在工作区（同仓库的 worktree），解析失败时保持脚本所在检出。
+
+    策略文件仍取自运行中的钩子代码所在检出，保证代码与策略版本一致。
+    """
+    if cli != "claude":
+        return
+    root = core.session_root(p.get("cwd"))
+    if root is not None:
+        core.ROOT = root
+
+
+def claude_turn_started_at(transcript_path: str | None) -> float | None:
+    """返回 Claude 会话日志中本轮用户消息的时间戳（epoch 秒）；日志缺失或时间无法解析时返回 None。"""
+    entries, _ = _read_jsonl(transcript_path)
+    last = None
+    for entry in entries:
+        if _is_claude_user_turn(entry):
+            last = entry
+    if last is None:
+        return None
+    raw = last.get("timestamp")
+    if not isinstance(raw, str) or not raw.strip():
+        return None
+    try:
+        ts = datetime.fromisoformat(raw.strip().replace("Z", "+00:00"))
+    except ValueError:
+        return None
+    if ts.tzinfo is None:
+        ts = ts.replace(tzinfo=timezone.utc)
+    return ts.timestamp()
 
 
 def decide(cli: str, p: dict, policy: dict) -> dict | None:
@@ -388,7 +422,9 @@ def on_stop(cli: str, p: dict, policy: dict) -> dict | None:
             return allow
         if _agy_transcript_allows_stop(p.get("transcriptPath")):
             return allow
-    ok, reason = handoff.stop_check(policy)
+    # 仅 Claude 日志带可靠的本轮时间戳；本轮开始后仓库无任何变化时 stop_check 直接放行
+    since = claude_turn_started_at(p.get("transcript_path")) if cli == "claude" else None
+    ok, reason = handoff.stop_check(policy, since=since)
     if ok:
         return allow
     if cli == "claude":
@@ -411,6 +447,7 @@ def main() -> int:
     except ValueError:
         payload = {}
     try:
+        bind_session_root(args.cli, payload)
         out = HANDLERS[args.event](args.cli, payload, core.load_policy())
     except Exception:  # 钩子崩溃不能卡死代理；Claude 侧放行，agy 侧按事件降级
         sys.stderr.write("harness 钩子异常：\n" + traceback.format_exc())

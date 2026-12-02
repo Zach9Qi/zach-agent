@@ -522,12 +522,38 @@ def _effective_mtime(fp: Path) -> float | None:
         return None
 
 
-def stop_check(policy: dict | None = None) -> tuple[bool, str]:
-    """轻量 Stop 检查（只读）：改动文件或分支新提交后确保当前分支交接已刷新且未超预算。"""
+# 本轮开始时间的容差：git 提交时间按秒取整，且文件 mtime 与会话日志时间可能有亚秒级偏差，宁可多查不漏查
+_TURN_SLACK_SECONDS = 2.0
+
+
+def _changed_since(since: float, hf: Path, policy: dict | None) -> bool:
+    """本轮开始（since）之后，工作区改动、HEAD 提交或当前分支交接是否有任何变化。"""
+    threshold = since - _TURN_SLACK_SECONDS
+    if hf.is_file() and hf.stat().st_mtime >= threshold:
+        return True
+    head_ts = _head_commit_ts()
+    if head_ts is not None and head_ts >= threshold:
+        return True
+    for _, rel_p in dirty_files(policy):
+        mt = _effective_mtime(core.ROOT / rel_p)
+        if mt is not None and mt >= threshold:
+            return True
+    return False
+
+
+def stop_check(policy: dict | None = None, since: float | None = None) -> tuple[bool, str]:
+    """轻量 Stop 检查（只读）：改动文件或分支新提交后确保当前分支交接已刷新且未超预算。
+
+    since 为本轮用户消息的时间戳：给出时，本轮开始后仓库没有任何变化（如只读排查、
+    其他会话留下的旧改动）直接放行，不要求本会话代写交接。
+    """
     cfg = _cfg(policy)
     branch = current_branch()
     hf = handoff_path(branch, policy)
     hf_rel = f"{cfg['dir']}/{hf.name}"
+
+    if since is not None and not _changed_since(since, hf, policy):
+        return True, ""
 
     if hf.is_file():
         budget_err = check_budget(hf, policy)
@@ -565,7 +591,7 @@ def stop_check(policy: dict | None = None) -> tuple[bool, str]:
             return (
                 False,
                 f"[hx-handoff] 当前分支 {branch} 最新提交晚于交接文件 {hf_rel}。"
-                f"请覆写 {hf_rel} 同步当前现场与下一步，然后结束回复。",
+                f"请在提交后覆写 {hf_rel} 同步当前现场与下一步，然后结束回复。",
             )
 
     return True, ""

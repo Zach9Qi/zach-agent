@@ -18,6 +18,7 @@ ADR-0004 移除 `harness/state/` 和 `SessionStart`/`Stop` 后，新会话出现
 ## 决策
 1. **按工作区（含各 worktree）与分支独立隔离的覆写快照（`.handoffs/<分支slug>.md`）**：
    - 根目录 `.handoffs/` 加入 `.gitignore`，不入库；每个 `git worktree` 拥有独立的 `<worktree>/.handoffs/`，互不串扰，移除 worktree 时随目录清理。
+   - **按会话 cwd 定位工作区**：Claude Desktop 的 worktree 会话（`.claude/worktrees/`）经 `$CLAUDE_PROJECT_DIR` 运行主检出里的钩子，钩子按载荷 `cwd` 解析同仓库（共享 git 目录一致）的工作区根后再读分支、改动与交接；`cwd` 不在本仓库或无法解析时回退脚本所在检出。策略文件仍取自运行中的钩子代码所在检出。
    - 分支名按 `branch_slug` 映射为单文件（`/` 转 `__`，如 `task/T-004` → `.handoffs/task__T-004.md`），模板见 [handoff.md](../../../harness/templates/handoff.md)。
    - 预算收紧为 `harness/policy.json` 硬上限 **30 行 / 1500 字符**，只记当前状态、现场与阻塞、下一步与待人类决定，不复述已提交 PR 明细，长期工程坑归档到 ADR 或 `tech-debt.md`。
 2. **薄 `SessionStart` 钩子 + 按需拉取 `hx handoff`**：
@@ -28,6 +29,7 @@ ADR-0004 移除 `harness/state/` 和 `SessionStart`/`Stop` 后，新会话出现
    - `python harness/bin/hx.py handoff` 支持 `--full`（展开当前交接正文）、`--all`（展开同工作区其他分支与全局任务/计划）、`--path`、`--prune`。
 3. **轻量只读 `Stop` 钩子兜底写入**：
    - 仅检查两类条件：当前交接超预算（或非 UTF-8 编码），或工作区存在改动（含整目录删除）/ 非主分支有领先基线的新提交而当前分支交接缺失或早于最新改动/提交。
+   - **只追究本轮造成的变化**：Claude 侧从会话日志取本轮用户消息时间，若此后工作区改动、HEAD 提交与当前交接均无变化（只读排查、其他会话或工具留下的旧改动），直接放行，不要求本会话代写交接；本轮有提交时交接须在提交之后覆写。时间无法解析时回退严格判定；同一轮内用户插话会把本轮起点后移，属已知局限。
    - 纯读/纯问答轮次（含零工具纯文字回复、只读工具与极窄无副作用 `git` 查询命令）与等待后台任务（`fullyIdle: false`）直接放行；防死循环结合 Claude `stop_hook_active`、Antigravity `continuationActive` 及只读扫描 `transcriptPath`（无 `USER_INPUT` 的子代理直接豁免，同一 `USER_INPUT` 回合内已出现拦截记录即放行），全程不写任何状态文件。
 4. **修正任务表流转并加一致性检查**：
    - `docs/specs/README.md` 改为“验收通过准备提 PR 时在同一 PR 内把任务表与对应 spec frontmatter 同步改为 `done`”。
