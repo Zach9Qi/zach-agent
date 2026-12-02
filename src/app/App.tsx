@@ -3,6 +3,7 @@ import { lazy, Suspense, useCallback, useEffect, useRef, useState } from "react"
 
 import { AppInfoPanel } from "@/features/app-info/AppInfoPanel";
 import { ChatWorkspace } from "@/features/chat/ChatWorkspace";
+import { applyStepEvent, closeRunningSteps } from "@/features/chat/trace-steps";
 import { SettingsView } from "@/features/settings/SettingsView";
 import { Sidebar } from "@/features/window-chrome/Sidebar";
 import { TitleBar } from "@/features/window-chrome/TitleBar";
@@ -34,6 +35,7 @@ import type {
   RuntimeStatusDto,
   SaveConnectionConfigInput,
   SessionSummaryDto,
+  TraceStepDto,
   WorkbenchView,
 } from "@/types/chat";
 
@@ -57,6 +59,8 @@ interface SessionRunState {
   userMessage: ChatMessage;
   expectedUserCount: number;
   streamedText: string;
+  // 本轮实时归并的步骤时间轴；与转录状态同步，并在 run_finished 时随终态快照保留。
+  steps: TraceStepDto[];
   controller: AbortController;
   cancelRequestedBeforeAck: boolean;
 }
@@ -71,6 +75,7 @@ interface SessionTerminalSnapshot {
   expectedUserCount: number;
   content: string;
   runId: string;
+  steps: TraceStepDto[];
 }
 
 function specimenRequested(): boolean {
@@ -122,6 +127,7 @@ function mergeDetailWithTerminal(
       status: terminal.outcome,
       runId: terminal.runId,
       ...(terminal.error ? { error: terminal.error } : {}),
+      ...(terminal.steps.length > 0 ? { steps: terminal.steps } : {}),
     });
     return merged;
   }
@@ -145,6 +151,7 @@ function mergeDetailWithTerminal(
     status: terminal.outcome,
     runId: terminal.runId,
     ...(terminal.error ? { error: terminal.error } : {}),
+    ...(terminal.steps.length > 0 ? { steps: terminal.steps } : {}),
   });
   return merged;
 }
@@ -601,6 +608,7 @@ function WorkbenchShell() {
       userMessage,
       expectedUserCount: existingUserCount + 1,
       streamedText: "",
+      steps: [],
       controller,
       cancelRequestedBeforeAck: false,
     };
@@ -621,8 +629,28 @@ function WorkbenchShell() {
       const targetRun = activeRunsRef.current.get(envelope.sessionId);
       if (!targetRun || targetRun.runId !== envelope.runId) return;
 
+      // 步骤相关事件先归并进 runState.steps，再随各分支一并写入转录，避免多次 setState 互相覆盖。
+      runState.steps = applyStepEvent(runState.steps, envelope.runId, envelope);
+      const syncSteps = () => {
+        const steps = runState.steps;
+        setTranscripts((prev) => {
+          const current = prev[envelope.sessionId];
+          if (!current) return prev;
+          return {
+            ...prev,
+            [envelope.sessionId]: {
+              ...current,
+              messages: current.messages.map((item) =>
+                item.id === assistantMessageId ? { ...item, steps } : item,
+              ),
+            },
+          };
+        });
+      };
+
       switch (envelope.type) {
         case "thinking_delta":
+          syncSteps();
           setTranscripts((prev) => {
             const current = prev[envelope.sessionId];
             if (!current) return prev;
@@ -638,6 +666,7 @@ function WorkbenchShell() {
           });
           break;
         case "text_delta":
+          syncSteps();
           runState.streamedText += envelope.delta;
           setTranscripts((prev) => {
             const current = prev[envelope.sessionId];
@@ -664,6 +693,9 @@ function WorkbenchShell() {
                   retryable: false,
                 })
               : undefined;
+          // 取消/报错路径内核不补发 step_finished，这里统一闭合仍在 running 的步与工具。
+          const closedSteps = closeRunningSteps(runState.steps, envelope.outcome, terminalError?.message);
+          runState.steps = closedSteps;
 
           if (envelope.outcome === "completed") {
             lastTerminalRef.current.delete(envelope.sessionId);
@@ -676,6 +708,7 @@ function WorkbenchShell() {
               content: runState.streamedText,
               runId: envelope.runId,
               ...(terminalError ? { error: terminalError } : {}),
+              steps: closedSteps,
             });
           }
 
@@ -693,6 +726,7 @@ function WorkbenchShell() {
                         status: envelope.outcome,
                         isThinking: false,
                         usage: envelope.usage,
+                        steps: closedSteps,
                         ...(terminalError ? { error: terminalError } : {}),
                       }
                     : item,
@@ -713,9 +747,14 @@ function WorkbenchShell() {
           refreshSessionsList();
           break;
         }
-        case "run_started":
         case "step_started":
+        case "redacted_thinking":
+        case "tool_call_started":
+        case "tool_call_finished":
         case "step_finished":
+          syncSteps();
+          break;
+        case "run_started":
           break;
       }
     };

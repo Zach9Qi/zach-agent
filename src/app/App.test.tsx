@@ -947,6 +947,155 @@ describe("App 桌面工作台：跨平台窗口、设置、流式对话与多会
     expect(await screen.findByText("已停止生成")).toBeInTheDocument();
   });
 
+  it("实时归并步骤与工具流事件，正常完成后胶囊切为完成态汇总", async () => {
+    const harness = setupDesktopMock({ platform: "windows", apiKeyConfigured: true });
+    render(<App />);
+
+    await screen.findByRole("heading", { level: 1, name: "开始新对话" });
+    await userEvent.type(screen.getByLabelText("输入消息"), "读一下 README{enter}");
+    await waitFor(() => {
+      expect(harness.channels.has("run-1")).toBe(true);
+    });
+    const base = { sessionId: "sess-1", runId: "run-1" };
+    harness.emit("run-1", { ...base, seq: 0, type: "step_started", stepIndex: 0 });
+    harness.emit("run-1", { ...base, seq: 1, type: "redacted_thinking", stepIndex: 0, blockIndex: 0 });
+    harness.emit("run-1", {
+      ...base,
+      seq: 2,
+      type: "tool_call_started",
+      stepIndex: 0,
+      toolUseId: "tu-1",
+      toolName: "read_file",
+      arguments: { path: "README.md", api_key: "[REDACTED]" },
+    });
+    expect(screen.getByRole("status")).toHaveTextContent("正在执行 read_file README.md");
+
+    harness.emit("run-1", {
+      ...base,
+      seq: 3,
+      type: "tool_call_finished",
+      stepIndex: 0,
+      toolUseId: "tu-1",
+      toolName: "read_file",
+      output: { content: [{ type: "text", text: "# 标题" }], isError: false },
+      durationMs: 12,
+    });
+    harness.emit("run-1", {
+      ...base,
+      seq: 4,
+      type: "step_finished",
+      stepIndex: 0,
+      durationMs: 1500,
+      usage: { inputTokens: 100, outputTokens: 20 },
+      stopReason: { kind: "tool_use" },
+      model: "claude-sonnet-4-5",
+    });
+    harness.emit("run-1", { ...base, seq: 5, type: "step_started", stepIndex: 1 });
+    harness.emit("run-1", { ...base, seq: 6, type: "text_delta", stepIndex: 1, blockIndex: 0, delta: "读取完成" });
+    expect(screen.getByRole("status")).toHaveTextContent("正在生成");
+    harness.emit("run-1", {
+      ...base,
+      seq: 7,
+      type: "step_finished",
+      stepIndex: 1,
+      durationMs: 800,
+      usage: { inputTokens: 150, outputTokens: 30 },
+    });
+    harness.emit("run-1", {
+      ...base,
+      seq: 8,
+      type: "run_finished",
+      outcome: "completed",
+      usage: { inputTokens: 250, outputTokens: 50 },
+    });
+
+    const capsule = await screen.findByRole("button", { name: /已完成 2 步 · 2\.3s · 300 tokens/ });
+    expect(screen.queryByRole("status")).not.toBeInTheDocument();
+    await userEvent.click(capsule);
+    const list = screen.getByRole("list", { name: "执行步骤" });
+    expect(
+      within(list)
+        .getAllByRole("listitem")
+        .map((item) => item.dataset.timelineRow),
+    ).toEqual(["reasoning", "tool", "model"]);
+    expect(within(list).getByRole("button", { name: /推理 内容已加密/ })).toBeInTheDocument();
+    expect(within(list).getByRole("button", { name: /read_file README\.md\s*12ms/ })).toBeInTheDocument();
+  });
+
+  it("工具执行中取消：run_finished 统一闭合 running 步与工具，呼吸点立即停止且不需要 step_finished", async () => {
+    const harness = setupDesktopMock({ platform: "windows", apiKeyConfigured: true });
+    render(<App />);
+
+    await screen.findByRole("heading", { level: 1, name: "开始新对话" });
+    await userEvent.type(screen.getByLabelText("输入消息"), "跑个慢命令{enter}");
+    await waitFor(() => {
+      expect(harness.channels.has("run-1")).toBe(true);
+    });
+    const base = { sessionId: "sess-1", runId: "run-1" };
+    harness.emit("run-1", {
+      ...base,
+      seq: 0,
+      type: "tool_call_started",
+      stepIndex: 0,
+      toolUseId: "tu-slow",
+      toolName: "run_cmd",
+      arguments: { cmd: "sleep 60" },
+    });
+    const transcript = screen.getByLabelText("对话记录");
+    expect(transcript.querySelector(".animate-breathe")).not.toBeNull();
+
+    await userEvent.click(screen.getByRole("button", { name: "停止生成" }));
+    await waitFor(() => {
+      expect(harness.cancelInputs).toEqual([{ sessionId: "sess-1", runId: "run-1" }]);
+    });
+    harness.emit("run-1", {
+      ...base,
+      seq: 1,
+      type: "run_finished",
+      outcome: "cancelled",
+      usage: { inputTokens: 9, outputTokens: 1 },
+    });
+
+    const capsule = await screen.findByRole("button", { name: /已停止 1 步 · 10 tokens/ });
+    expect(transcript.querySelector(".animate-breathe")).toBeNull();
+    expect(screen.getByText("已停止生成")).toBeInTheDocument();
+    await userEvent.click(capsule);
+    const toolRow = screen.getByRole("button", { name: /run_cmd sleep 60/ });
+    expect(toolRow.querySelector(".lucide-terminal")).toHaveClass("text-danger");
+    expect(toolRow.querySelector(".animate-breathe")).toBeNull();
+    expect(screen.getByText("已中止", { selector: "p" })).toHaveClass("text-danger");
+  });
+
+  it("运行失败时把错误文案收口到仍在运行的步骤异常行", async () => {
+    const harness = setupDesktopMock({ platform: "windows", apiKeyConfigured: true });
+    render(<App />);
+
+    await screen.findByRole("heading", { level: 1, name: "开始新对话" });
+    await userEvent.type(screen.getByLabelText("输入消息"), "触发上游错误{enter}");
+    await waitFor(() => {
+      expect(harness.channels.has("run-1")).toBe(true);
+    });
+    const base = { sessionId: "sess-1", runId: "run-1" };
+    harness.emit("run-1", { ...base, seq: 0, type: "step_started", stepIndex: 0 });
+    harness.emit("run-1", {
+      ...base,
+      seq: 1,
+      type: "run_finished",
+      outcome: "failed",
+      usage: { inputTokens: 0, outputTokens: 0 },
+      error: { code: "PROVIDER_ERROR", message: "上游返回 503", retryable: true },
+    });
+
+    const capsule = await screen.findByRole("button", { name: /未完成 1 步/ });
+    await userEvent.click(capsule);
+    const list = screen.getByRole("list", { name: "执行步骤" });
+    const abnormal = within(list)
+      .getAllByRole("listitem")
+      .find((item) => item.dataset.timelineRow === "abnormal");
+    expect(abnormal).toHaveTextContent("执行失败");
+    expect(within(abnormal as HTMLElement).getByText("上游返回 503")).toHaveClass("text-danger");
+  });
+
   it("冷启动 list_sessions 返回前发起新会话发送并收到 ack，列表返回后合并保留全部历史且关闭 loading", async () => {
     const now = Date.now();
     const harness = setupDesktopMock({

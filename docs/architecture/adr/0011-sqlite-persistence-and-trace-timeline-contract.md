@@ -1,5 +1,5 @@
 ---
-status: proposed
+status: accepted
 updated: 2026-12-02
 ---
 
@@ -93,6 +93,7 @@ updated: 2026-12-02
 - **纯文本聚合红线**：`project_session_detail` 以按 `seq ASC` 排列的 `Role::User` 划分回合 `[user_seq_i, user_seq_{i+1})`（首条 `User` 前孤立记录归虚拟前置区间）。投影逻辑 `role: "assistant"` 消息 `content` 时**仅提取回合内 `Role::Assistant` 的 `ContentBlock::Text` 块**（过滤空串按 `"\n\n"` 连接，与实时 `text_delta` 保持一致），**严禁将 `Role::Tool`（`ToolResult`）文本、`ToolUse` 或 `Thinking` 混入正文**，并彻底剔除 `Thinking.opaque` 与 `RedactedThinking.opaque`。
 - **步骤与多步降级对齐（`T-019`）**：从同回合 `Role::Assistant` 消息序列抽取只读推理摘要 `(thinking_text, has_redacted)`（`Thinking.text` 经 `redact_text` 脱敏，`RedactedThinking` 仅置标志位）。同一回合内 `turn_traces` 按各 `run_id` 首次出现序及步内 `step_index ASC` 排序后与推理摘要按索引 `k` 对齐：
   - 若 `traces.len() > assistant_msgs.len()`（如 `persist_partial_on_error` 漏落 `Assistant` 消息），多余尾部 Trace 直接按自身标量与工具字段生成 `TraceStepDto`；
+  - 按索引对齐的落地细则（`src-tauri/src/session_projection.rs`）：以游标顺序消费 `Assistant` 消息，`stop_reason == None` 的 Trace（模型流中途失败、无响应）不消费消息；含工具的 Trace 只与包含其首个 `tool_use_id` 的消息配对，防止“首个工具即失败、消息未落盘”的 Trace 错配到同回合下一次重试的消息；
   - 若存在无 `TraceEntry` 配对的 `Assistant` / `Tool` 历史消息（如 `T-018` 旧会话），仅当含推理或工具块时合成只读兜底 `TraceStepDto`（`durationMs: None, status: "completed"`，入出参经 `redact_tool_*` 脱敏），不向前端输出独立 `role: "tool"` 消息；
   - 读取投影对 `Thinking.text`、`ToolCall` 入出参与 `TraceEntry.error` 再次执行 `redact_*` 脱敏防线。
 
