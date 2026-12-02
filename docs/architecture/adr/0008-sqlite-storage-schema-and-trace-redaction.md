@@ -1,6 +1,6 @@
 ---
-status: proposed
-updated: 2026-12-01
+status: accepted
+updated: 2026-12-02
 ---
 
 # ADR-0008 单文件 SQLite 存储 Schema、迁移与 Trace 脱敏契约

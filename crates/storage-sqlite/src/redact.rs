@@ -1,0 +1,1032 @@
+//! Trace 工具调用入参与出参的强制脱敏规则（见 ADR-0008 第 5 节）。
+//!
+//! 脱敏仅作用于写入 `traces.tool_calls_json` 前的 `TraceToolRecord`：
+//! 1. 深层 JSON 敏感键递归替换（忽略大小写与 `-`/`_` 分隔符，`null` 保持原样）；
+//! 2. 混合文本中的内嵌 JSON 对象及内联凭据模式清洗；
+//! 3. `ImageSource::Url` 仅清洗 URL 内嵌 `userinfo@` 与敏感查询参数，`ImageSource::Base64` 原样保留。
+
+use agent_core::{ImageSource, ToolOutput, ToolResultContent, TraceToolRecord};
+use serde_json::Value;
+
+/// 脱敏后统一替换占位符。
+pub(crate) const REDACTED: &str = "[REDACTED]";
+
+/// 防止深度转义嵌套 JSON 字符串导致无限递归的最大展开层数。
+const MAX_EMBEDDED_JSON_DEPTH: u8 = 4;
+
+/// ADR-0008 第 5.1 节冻结的 JSON 敏感键集合（已去除 `-`/`_` 并转小写）。
+const SENSITIVE_JSON_KEYS: &[&str] = &[
+    "apikey",
+    "xapikey",
+    "authorization",
+    "authtoken",
+    "accesstoken",
+    "refreshtoken",
+    "idtoken",
+    "secret",
+    "clientsecret",
+    "password",
+    "passwd",
+    "privatekey",
+    "credential",
+    "sessiontoken",
+    "bearertoken",
+];
+
+/// URL 查询参数与片段参数的敏感键集合（归一化后匹配，不含泛化的 `key` 以免误伤对象路径）。
+const SENSITIVE_URL_PARAM_KEYS: &[&str] = &[
+    "token",
+    "apikey",
+    "xapikey",
+    "authorization",
+    "authtoken",
+    "accesstoken",
+    "refreshtoken",
+    "idtoken",
+    "secret",
+    "clientsecret",
+    "password",
+    "passwd",
+    "privatekey",
+    "credential",
+    "sessiontoken",
+    "bearertoken",
+    "xamzsecuritytoken",
+    "xamzsignature",
+    "xamzcredential",
+    "xgoogsignature",
+    "xgoogcredential",
+];
+
+/// 内联 `key[:=]value` 匹配用的敏感键名列表（按长度降序，避免短名称抢先截断长键名）。
+const INLINE_KV_KEYS_LOWER: &[&str] = &[
+    "x-amz-security-token",
+    "x_amz_security_token",
+    "x-amz-credential",
+    "x_amz_credential",
+    "x-amz-signature",
+    "x_amz_signature",
+    "x-goog-credential",
+    "x_goog_credential",
+    "x-goog-signature",
+    "x_goog_signature",
+    "authorization",
+    "refresh_token",
+    "refresh-token",
+    "session_token",
+    "session-token",
+    "client_secret",
+    "client-secret",
+    "access_token",
+    "access-token",
+    "bearer_token",
+    "bearer-token",
+    "private_key",
+    "private-key",
+    "credential",
+    "auth_token",
+    "auth-token",
+    "x-api-key",
+    "x_api_key",
+    "password",
+    "id_token",
+    "id-token",
+    "api_key",
+    "api-key",
+    "apikey",
+    "passwd",
+    "secret",
+    "token",
+];
+
+/// 对整批 `TraceToolRecord` 执行深拷贝脱敏，返回可直接落盘的新副本。
+pub(crate) fn redact_tool_records(records: &[TraceToolRecord]) -> Vec<TraceToolRecord> {
+    records.iter().map(redact_tool_record).collect()
+}
+
+pub(crate) fn redact_tool_record(record: &TraceToolRecord) -> TraceToolRecord {
+    let mut arguments = record.arguments.clone();
+    redact_json_value(&mut arguments, 0);
+
+    let content = record
+        .output
+        .content
+        .iter()
+        .map(|item| match item {
+            ToolResultContent::Text(text) => ToolResultContent::Text(redact_text(text, 0)),
+            ToolResultContent::Image(ImageSource::Url { url }) => {
+                ToolResultContent::Image(ImageSource::Url {
+                    url: redact_url(url),
+                })
+            }
+            ToolResultContent::Image(ImageSource::Base64 { media_type, data }) => {
+                ToolResultContent::Image(ImageSource::Base64 {
+                    media_type: media_type.clone(),
+                    data: data.clone(),
+                })
+            }
+        })
+        .collect();
+
+    TraceToolRecord {
+        tool_use_id: record.tool_use_id.clone(),
+        tool_name: record.tool_name.clone(),
+        arguments,
+        output: ToolOutput {
+            content,
+            is_error: record.output.is_error,
+        },
+        duration_ms: record.duration_ms,
+    }
+}
+
+fn normalize_key(key: &str) -> String {
+    key.chars()
+        .filter(|&ch| ch != '-' && ch != '_')
+        .map(|ch| ch.to_ascii_lowercase())
+        .collect()
+}
+
+fn is_sensitive_json_key(key: &str) -> bool {
+    let normalized = normalize_key(key);
+    SENSITIVE_JSON_KEYS.contains(&normalized.as_str())
+}
+
+fn is_sensitive_url_param_key(key: &str) -> bool {
+    let normalized = normalize_key(key);
+    SENSITIVE_URL_PARAM_KEYS.contains(&normalized.as_str())
+}
+
+/// 递归脱敏 `serde_json::Value`，返回是否产生修改。
+pub(crate) fn redact_json_value(value: &mut Value, depth: u8) -> bool {
+    match value {
+        Value::Object(map) => {
+            let mut changed = false;
+            for (k, v) in map.iter_mut() {
+                if is_sensitive_json_key(k) {
+                    if !v.is_null() && v.as_str() != Some(REDACTED) {
+                        *v = Value::String(REDACTED.to_owned());
+                        changed = true;
+                    }
+                } else if redact_json_value(v, depth) {
+                    changed = true;
+                }
+            }
+            changed
+        }
+        Value::Array(items) => {
+            let mut changed = false;
+            for item in items.iter_mut() {
+                if redact_json_value(item, depth) {
+                    changed = true;
+                }
+            }
+            changed
+        }
+        Value::String(text) => {
+            let redacted = redact_text(text, depth);
+            if redacted != *text {
+                *text = redacted;
+                true
+            } else {
+                false
+            }
+        }
+        Value::Null | Value::Bool(_) | Value::Number(_) => false,
+    }
+}
+
+/// 对任意文本执行完整脱敏：整段 JSON 识别、混合文本内嵌 JSON 识别、URL 清洗、前缀密钥与内联键值清洗。
+pub(crate) fn redact_text(input: &str, depth: u8) -> String {
+    if input.is_empty() {
+        return String::new();
+    }
+
+    // 1. 若整段文本是合法 JSON 对象或数组，优先按 JSON 结构深层脱敏以保留合法 JSON 语法。
+    if depth < MAX_EMBEDDED_JSON_DEPTH {
+        let trimmed = input.trim();
+        if ((trimmed.starts_with('{') && trimmed.ends_with('}'))
+            || (trimmed.starts_with('[') && trimmed.ends_with(']')))
+            && let Ok(mut parsed @ (Value::Object(_) | Value::Array(_))) =
+                serde_json::from_str::<Value>(trimmed)
+        {
+            let changed = redact_json_value(&mut parsed, depth + 1);
+            if changed && let Ok(serialized) = serde_json::to_string(&parsed) {
+                return serialized;
+            }
+            return input.to_owned();
+        }
+    }
+
+    // 2. 对混合文本中嵌入的顶层 JSON 对象片段执行结构化脱敏（线性扫描，无回溯）。
+    let mut result = if depth < MAX_EMBEDDED_JSON_DEPTH && input.contains('{') {
+        redact_embedded_json_objects(input, depth + 1)
+    } else {
+        input.to_owned()
+    };
+
+    // 3. URL 内嵌 userinfo@ 与敏感查询参数清洗。
+    if result.contains("://") {
+        result = redact_urls_in_text(&result);
+    }
+
+    // 4. 固定前缀密钥模式（sk- / sk-ant- / ghp_ / gho_ / AIza / AKIA）。
+    result = redact_prefixed_tokens(&result);
+
+    // 5. Bearer 与 header/query/env 风格敏感键值对。
+    result = redact_bearer_tokens(&result);
+    result = redact_inline_key_values(&result);
+
+    result
+}
+
+/// 扫描混合文本中的闭合 `{ ... }` 片段，对其中合法的 JSON 对象执行递归脱敏。
+///
+/// 通过扫描步数预算保证对大量未闭合 `{` 的恶意输入仍保持线性时间复杂度。
+fn redact_embedded_json_objects(input: &str, next_depth: u8) -> String {
+    let bytes = input.as_bytes();
+    let mut out = String::with_capacity(input.len());
+    let mut scan_budget = input.len().saturating_mul(4).max(1024);
+    let mut i = 0;
+
+    while i < bytes.len() {
+        if bytes[i] == b'{'
+            && scan_budget > 0
+            && let Some(end) = find_balanced_json_object_end(bytes, i, &mut scan_budget)
+        {
+            let candidate = &input[i..=end];
+            if let Ok(mut val @ Value::Object(_)) = serde_json::from_str::<Value>(candidate) {
+                if redact_json_value(&mut val, next_depth)
+                    && let Ok(serialized) = serde_json::to_string(&val)
+                {
+                    out.push_str(&serialized);
+                } else {
+                    out.push_str(candidate);
+                }
+                i = end + 1;
+                continue;
+            }
+        }
+        let Some(ch) = input[i..].chars().next() else {
+            break;
+        };
+        out.push(ch);
+        i += ch.len_utf8();
+    }
+    out
+}
+
+/// 在给定起点 `{` 处按 JSON 字符串与大括号嵌套规则寻找闭合 `}` 的字节下标。
+fn find_balanced_json_object_end(
+    bytes: &[u8],
+    start: usize,
+    scan_budget: &mut usize,
+) -> Option<usize> {
+    let mut depth: usize = 0;
+    let mut in_string = false;
+    let mut escaped = false;
+
+    for (offset, &b) in bytes[start..].iter().enumerate() {
+        if *scan_budget == 0 {
+            return None;
+        }
+        *scan_budget -= 1;
+
+        if in_string {
+            if escaped {
+                escaped = false;
+            } else if b == b'\\' {
+                escaped = true;
+            } else if b == b'"' {
+                in_string = false;
+            }
+            continue;
+        }
+        match b {
+            b'"' => in_string = true,
+            b'{' => depth += 1,
+            b'}' => {
+                depth = depth.saturating_sub(1);
+                if depth == 0 {
+                    return Some(start + offset);
+                }
+            }
+            _ => {}
+        }
+    }
+    None
+}
+
+/// 仅清洗单个 URL 的内嵌 `userinfo@` 凭据段与敏感查询/片段参数，保留路径、主机与非敏感参数。
+pub(crate) fn redact_url(url: &str) -> String {
+    let Some(scheme_pos) = url.find("://") else {
+        return url.to_owned();
+    };
+    if !is_valid_url_scheme(&url[..scheme_pos]) {
+        return url.to_owned();
+    }
+
+    let after_scheme = scheme_pos + 3;
+    let rest = &url[after_scheme..];
+    let authority_end_rel = rest.find(['/', '?', '#']).unwrap_or(rest.len());
+    let authority = &rest[..authority_end_rel];
+    let tail = &rest[authority_end_rel..];
+
+    let mut out = String::with_capacity(url.len());
+    out.push_str(&url[..after_scheme]);
+
+    // RFC 3986：authority 内最后一个 `@` 之前为 userinfo（可能含未编码 `@`）。
+    if let Some(at_pos) = authority.rfind('@') {
+        if at_pos > 0 {
+            out.push_str(REDACTED);
+        }
+        out.push_str(&authority[at_pos..]);
+    } else {
+        out.push_str(authority);
+    }
+
+    // 拆分 path / ?query / #fragment，分别清洗 query 与 fragment 中的敏感键值对。
+    let (path_and_query, fragment) = match tail.find('#') {
+        Some(hash_pos) => (&tail[..hash_pos], Some(&tail[hash_pos + 1..])),
+        None => (tail, None),
+    };
+    match path_and_query.find('?') {
+        Some(q_pos) => {
+            out.push_str(&path_and_query[..=q_pos]);
+            out.push_str(&redact_query_string(&path_and_query[q_pos + 1..]));
+        }
+        None => out.push_str(path_and_query),
+    }
+    if let Some(frag) = fragment {
+        out.push('#');
+        if frag.contains('=') {
+            out.push_str(&redact_query_string(frag));
+        } else {
+            out.push_str(frag);
+        }
+    }
+    out
+}
+
+fn is_valid_url_scheme(scheme: &str) -> bool {
+    let mut bytes = scheme.bytes();
+    let Some(first) = bytes.next() else {
+        return false;
+    };
+    first.is_ascii_alphabetic()
+        && bytes.all(|b| b.is_ascii_alphanumeric() || matches!(b, b'+' | b'-' | b'.'))
+}
+
+fn redact_query_string(query: &str) -> String {
+    query
+        .split('&')
+        .map(|pair| {
+            let Some((key, val)) = pair.split_once('=') else {
+                return pair.to_owned();
+            };
+            if is_sensitive_url_param_key(key) && !val.is_empty() && val != REDACTED {
+                format!("{key}={REDACTED}")
+            } else {
+                pair.to_owned()
+            }
+        })
+        .collect::<Vec<_>>()
+        .join("&")
+}
+
+/// 扫描自由文本中出现的全部带 `://` 的 URL 并逐个执行 `redact_url`。
+fn redact_urls_in_text(input: &str) -> String {
+    let bytes = input.as_bytes();
+    let mut out = String::with_capacity(input.len());
+    let mut cursor = 0;
+
+    while let Some(rel) = input[cursor..].find("://") {
+        let sep_pos = cursor + rel;
+        // 向前回溯合法 scheme 起点。
+        let mut scheme_start = sep_pos;
+        while scheme_start > cursor
+            && (bytes[scheme_start - 1].is_ascii_alphanumeric()
+                || matches!(bytes[scheme_start - 1], b'+' | b'-' | b'.'))
+        {
+            scheme_start -= 1;
+        }
+        let scheme = &input[scheme_start..sep_pos];
+        if !is_valid_url_scheme(scheme) {
+            out.push_str(&input[cursor..sep_pos + 3]);
+            cursor = sep_pos + 3;
+            continue;
+        }
+
+        // 向后扫描 URL 直到空白、引号、括号、分隔标点或非 ASCII 字符。
+        let mut url_end = sep_pos + 3;
+        while url_end < bytes.len()
+            && bytes[url_end].is_ascii()
+            && !bytes[url_end].is_ascii_whitespace()
+            && !matches!(
+                bytes[url_end],
+                b'"' | b'\'' | b'<' | b'>' | b')' | b']' | b'}' | b',' | b';'
+            )
+        {
+            url_end += 1;
+        }
+        // 避免吞掉句子末尾的英文句号。
+        while url_end > sep_pos + 3 && bytes[url_end - 1] == b'.' {
+            url_end -= 1;
+        }
+
+        out.push_str(&input[cursor..scheme_start]);
+        out.push_str(&redact_url(&input[scheme_start..url_end]));
+        cursor = url_end;
+    }
+
+    out.push_str(&input[cursor..]);
+    out
+}
+
+fn is_word_boundary_before(bytes: &[u8], idx: usize) -> bool {
+    idx == 0 || !(bytes[idx - 1].is_ascii_alphanumeric() || bytes[idx - 1] == b'_')
+}
+
+/// 允许 `--api-key=xxx` 这类 CLI 选项前缀，同时排除 `my-token=1` 这类非敏感复合词。
+fn is_kv_key_boundary_before(bytes: &[u8], idx: usize) -> bool {
+    if idx == 0 {
+        return true;
+    }
+    let prev = bytes[idx - 1];
+    if prev.is_ascii_alphanumeric() || prev == b'_' {
+        return false;
+    }
+    if prev == b'-' {
+        let mut p = idx;
+        while p > 0 && bytes[p - 1] == b'-' {
+            p -= 1;
+        }
+        return p == 0 || !(bytes[p - 1].is_ascii_alphanumeric() || bytes[p - 1] == b'_');
+    }
+    true
+}
+
+fn is_secret_token_char(b: u8) -> bool {
+    b.is_ascii_alphanumeric() || matches!(b, b'-' | b'_')
+}
+
+/// 清洗常见云/模型 API 密钥前缀（`sk-`、`sk-ant-`、`ghp_`、`gho_` 等、`AIza`、`AKIA`）。
+fn redact_prefixed_tokens(input: &str) -> String {
+    let bytes = input.as_bytes();
+    let mut out = String::with_capacity(input.len());
+    let mut i = 0;
+
+    while i < bytes.len() {
+        if is_word_boundary_before(bytes, i)
+            && let Some(end) = match_prefixed_token(bytes, i)
+        {
+            out.push_str(REDACTED);
+            i = end;
+            continue;
+        }
+        let Some(ch) = input[i..].chars().next() else {
+            break;
+        };
+        out.push(ch);
+        i += ch.len_utf8();
+    }
+    out
+}
+
+fn match_prefixed_token(bytes: &[u8], start: usize) -> Option<usize> {
+    let tail = &bytes[start..];
+
+    if tail.starts_with(b"sk-ant-") {
+        let end = scan_token_end(bytes, start + 7, is_secret_token_char);
+        let body = &bytes[start + 7..end];
+        if !body.is_empty() && body.iter().any(u8::is_ascii_alphanumeric) {
+            return Some(end);
+        }
+    }
+    if tail.starts_with(b"sk-") {
+        let end = scan_token_end(bytes, start + 3, is_secret_token_char);
+        let body = &bytes[start + 3..end];
+        if body.len() >= 4 && body.iter().any(u8::is_ascii_alphanumeric) {
+            return Some(end);
+        }
+    }
+    for gh_prefix in [
+        &b"github_pat_"[..],
+        &b"ghp_"[..],
+        &b"gho_"[..],
+        &b"ghu_"[..],
+        &b"ghs_"[..],
+        &b"ghr_"[..],
+    ] {
+        if tail.starts_with(gh_prefix) {
+            let body_start = start + gh_prefix.len();
+            let end = scan_token_end(bytes, body_start, |b| {
+                b.is_ascii_alphanumeric() || b == b'_'
+            });
+            if end - body_start >= 4 {
+                return Some(end);
+            }
+        }
+    }
+    if tail.starts_with(b"AIza") {
+        let end = scan_token_end(bytes, start + 4, is_secret_token_char);
+        if end - (start + 4) >= 6 {
+            return Some(end);
+        }
+    }
+    if tail.starts_with(b"AKIA") {
+        let end = scan_token_end(bytes, start + 4, |b| b.is_ascii_alphanumeric());
+        if end - (start + 4) >= 8 {
+            return Some(end);
+        }
+    }
+    None
+}
+
+fn scan_token_end(bytes: &[u8], mut idx: usize, pred: impl Fn(u8) -> bool) -> usize {
+    while idx < bytes.len() && pred(bytes[idx]) {
+        idx += 1;
+    }
+    idx
+}
+
+/// 扫描并脱敏 `Bearer <token>`（大小写不敏感，带词边界保护且不截断紧邻中文）。
+fn redact_bearer_tokens(input: &str) -> String {
+    let bytes = input.as_bytes();
+    let lower = input.to_ascii_lowercase();
+    let lower_bytes = lower.as_bytes();
+    let mut out = String::with_capacity(input.len());
+    let mut i = 0;
+
+    while i < bytes.len() {
+        if is_word_boundary_before(bytes, i) && lower_bytes[i..].starts_with(b"bearer") {
+            let after_kw = i + 6;
+            if after_kw < bytes.len() && matches!(bytes[after_kw], b' ' | b'\t') {
+                let mut pos = after_kw;
+                while pos < bytes.len() && matches!(bytes[pos], b' ' | b'\t') {
+                    pos += 1;
+                }
+                if pos < bytes.len() && matches!(bytes[pos], b'"' | b'\'') {
+                    let quote = bytes[pos];
+                    if let Some(close_quote) = find_closing_quote(bytes, pos + 1, quote) {
+                        out.push_str(&input[i..=pos]);
+                        if close_quote > pos + 1 {
+                            out.push_str(REDACTED);
+                        }
+                        out.push(quote as char);
+                        i = close_quote + 1;
+                        continue;
+                    }
+                }
+                let val_start = pos;
+                let val_end = scan_unquoted_value_end(bytes, val_start);
+                if val_end > val_start {
+                    out.push_str(&input[i..val_start]);
+                    out.push_str(REDACTED);
+                    i = val_end;
+                    continue;
+                }
+            }
+        }
+        let Some(ch) = input[i..].chars().next() else {
+            break;
+        };
+        out.push(ch);
+        i += ch.len_utf8();
+    }
+    out
+}
+
+/// 扫描 `x-api-key[:=]<token>`、`authorization[:=]<token>` 与 `api_key=/token=/secret=/password=` 参数串。
+fn redact_inline_key_values(input: &str) -> String {
+    let bytes = input.as_bytes();
+    let lower = input.to_ascii_lowercase();
+    let lower_bytes = lower.as_bytes();
+    let mut out = String::with_capacity(input.len());
+    let mut i = 0;
+
+    while i < bytes.len() {
+        if let Some((key_name, after_sep)) = match_sensitive_kv_prefix(bytes, lower_bytes, i) {
+            let mut pos = after_sep;
+            while pos < bytes.len() && matches!(bytes[pos], b' ' | b'\t') {
+                pos += 1;
+            }
+
+            // 兼容日志中转义的 JSON 字符串值（如 `\"api_key\": \"secret\"`）。
+            if pos + 1 < bytes.len()
+                && bytes[pos] == b'\\'
+                && bytes[pos + 1] == b'"'
+                && let Some(close_pos) = find_closing_escaped_dquote(bytes, pos + 2)
+            {
+                let inner = &input[pos + 2..close_pos];
+                out.push_str(&input[i..pos + 2]);
+                if !inner.is_empty() {
+                    if key_name == "authorization" {
+                        out.push_str(&redact_auth_scheme_value(inner));
+                    } else {
+                        out.push_str(REDACTED);
+                    }
+                }
+                out.push_str("\\\"");
+                i = close_pos + 2;
+                continue;
+            }
+
+            if pos < bytes.len() && matches!(bytes[pos], b'"' | b'\'') {
+                let quote = bytes[pos];
+                if let Some(close_quote) = find_closing_quote(bytes, pos + 1, quote) {
+                    let inner = &input[pos + 1..close_quote];
+                    out.push_str(&input[i..=pos]);
+                    if inner.is_empty() {
+                        // 空串无凭据，原样保留。
+                    } else if key_name == "authorization" {
+                        out.push_str(&redact_auth_scheme_value(inner));
+                    } else {
+                        out.push_str(REDACTED);
+                    }
+                    out.push(quote as char);
+                    i = close_quote + 1;
+                    continue;
+                }
+            }
+
+            // 未加引号的普通值：检查 JSON `null` 字面量保持原样。
+            let val_start = pos;
+            let val_end = scan_unquoted_value_end(bytes, val_start);
+            if val_end > val_start {
+                let first_token = &input[val_start..val_end];
+                if bytes[after_sep - 1] == b':' && first_token.eq_ignore_ascii_case("null") {
+                    out.push_str(&input[i..val_end]);
+                    i = val_end;
+                    continue;
+                }
+
+                // 处理 `Authorization: Basic <token>` / `Authorization: Bearer <token>` 等双段认证头。
+                if key_name == "authorization" && is_auth_scheme_word(first_token) {
+                    let mut after_scheme = val_end;
+                    while after_scheme < bytes.len() && matches!(bytes[after_scheme], b' ' | b'\t')
+                    {
+                        after_scheme += 1;
+                    }
+                    let tok_end = scan_unquoted_value_end(bytes, after_scheme);
+                    if tok_end > after_scheme {
+                        out.push_str(&input[i..after_scheme]);
+                        out.push_str(REDACTED);
+                        i = tok_end;
+                        continue;
+                    }
+                }
+
+                out.push_str(&input[i..val_start]);
+                out.push_str(REDACTED);
+                i = val_end;
+                continue;
+            }
+        }
+
+        let Some(ch) = input[i..].chars().next() else {
+            break;
+        };
+        out.push(ch);
+        i += ch.len_utf8();
+    }
+    out
+}
+
+/// 匹配当前位置起头的 `<key>[:=]`、`"<key>"[:=]` 或转义 `\"<key>\"[:=]`，
+/// 返回 `(匹配键名小写, 分隔符之后字节下标)`。
+fn match_sensitive_kv_prefix(
+    bytes: &[u8],
+    lower_bytes: &[u8],
+    start: usize,
+) -> Option<(&'static str, usize)> {
+    let escaped_dquote =
+        start + 1 < bytes.len() && bytes[start] == b'\\' && bytes[start + 1] == b'"';
+    let key_quote = if !escaped_dquote && matches!(bytes[start], b'"' | b'\'') {
+        Some(bytes[start])
+    } else {
+        None
+    };
+
+    let key_start = if escaped_dquote {
+        start + 2
+    } else if key_quote.is_some() {
+        start + 1
+    } else {
+        if !is_kv_key_boundary_before(bytes, start) {
+            return None;
+        }
+        start
+    };
+
+    for &key in INLINE_KV_KEYS_LOWER {
+        let key_bytes = key.as_bytes();
+        if !lower_bytes[key_start..].starts_with(key_bytes) {
+            continue;
+        }
+        let mut pos = key_start + key_bytes.len();
+        if escaped_dquote {
+            if pos + 1 >= bytes.len() || bytes[pos] != b'\\' || bytes[pos + 1] != b'"' {
+                continue;
+            }
+            pos += 2;
+        } else if let Some(q) = key_quote {
+            if pos >= bytes.len() || bytes[pos] != q {
+                continue;
+            }
+            pos += 1;
+        } else if pos < bytes.len()
+            && (bytes[pos].is_ascii_alphanumeric() || matches!(bytes[pos], b'_' | b'-'))
+        {
+            // 后方紧接标识符字符说明不是完整键名（如 `tokens=` 不应命中 `token=`）。
+            continue;
+        }
+        while pos < bytes.len() && matches!(bytes[pos], b' ' | b'\t') {
+            pos += 1;
+        }
+        if pos < bytes.len() && matches!(bytes[pos], b':' | b'=') {
+            return Some((key, pos + 1));
+        }
+    }
+    None
+}
+
+fn find_closing_escaped_dquote(bytes: &[u8], start: usize) -> Option<usize> {
+    let mut i = start;
+    while i + 1 < bytes.len() {
+        let b = bytes[i];
+        if b == b'\n' || b == b'\r' {
+            return None;
+        }
+        if b == b'\\' && bytes[i + 1] == b'"' {
+            return Some(i);
+        }
+        i += 1;
+    }
+    None
+}
+
+fn is_auth_scheme_word(word: &str) -> bool {
+    word.eq_ignore_ascii_case("bearer")
+        || word.eq_ignore_ascii_case("basic")
+        || word.eq_ignore_ascii_case("token")
+        || word.eq_ignore_ascii_case("digest")
+}
+
+fn redact_auth_scheme_value(inner: &str) -> String {
+    let trimmed = inner.trim();
+    if trimmed.is_empty() || trimmed == REDACTED {
+        return REDACTED.to_owned();
+    }
+    if let Some((scheme, rest)) = trimmed.split_once([' ', '\t'])
+        && is_auth_scheme_word(scheme)
+        && !rest.trim().is_empty()
+    {
+        return format!("{scheme} {REDACTED}");
+    }
+    REDACTED.to_owned()
+}
+
+fn find_closing_quote(bytes: &[u8], start: usize, quote: u8) -> Option<usize> {
+    let mut i = start;
+    let mut escaped = false;
+    while i < bytes.len() {
+        let b = bytes[i];
+        if b == b'\n' || b == b'\r' {
+            return None;
+        }
+        if escaped {
+            escaped = false;
+        } else if b == b'\\' {
+            escaped = true;
+        } else if b == quote {
+            return Some(i);
+        }
+        i += 1;
+    }
+    None
+}
+
+/// 仅吞掉 ASCII token 字符，遇空白、常见定界符或非 ASCII 多字节字符（如中文）立即停止。
+fn scan_unquoted_value_end(bytes: &[u8], mut idx: usize) -> usize {
+    if bytes[idx..].starts_with(REDACTED.as_bytes()) {
+        return idx + REDACTED.len();
+    }
+    while idx < bytes.len()
+        && bytes[idx].is_ascii()
+        && !bytes[idx].is_ascii_whitespace()
+        && !matches!(
+            bytes[idx],
+            b'"' | b'\'' | b',' | b'}' | b')' | b']' | b'&' | b';' | b'#' | b'<' | b'>'
+        )
+    {
+        idx += 1;
+    }
+    idx
+}
+
+#[cfg(test)]
+mod tests {
+    use agent_core::{ImageSource, ToolOutput, ToolResultContent, TraceToolRecord};
+    use serde_json::{Value, json};
+
+    use super::{REDACTED, redact_json_value, redact_text, redact_tool_record, redact_url};
+
+    #[test]
+    fn redacts_all_adr_sensitive_json_keys_case_and_separator_insensitively() {
+        let mut val = json!({
+            "api_key": "k1",
+            "apikey": "k2",
+            "API-KEY": "k3",
+            "x-api-key": "k4",
+            "X_API_KEY": "k5",
+            "Authorization": "Bearer k6",
+            "auth_token": "k7",
+            "access-token": "k8",
+            "refreshToken": "k9",
+            "id_token": "k10",
+            "secret": "k11",
+            "client_secret": "k12",
+            "password": "k13",
+            "passwd": "k14",
+            "private_key": "k15",
+            "credential": {"nested": "k16"},
+            "session_token": "k17",
+            "bearer_token": "k18",
+            "null_secret": null,
+            "api_key_null_check": {"password": null, "count": 3},
+            "arr": [{"secret": 12345}, {"safe": "ok"}],
+            "token_count": 99
+        });
+
+        let changed = redact_json_value(&mut val, 0);
+        assert!(changed);
+        for key in [
+            "api_key",
+            "apikey",
+            "API-KEY",
+            "x-api-key",
+            "X_API_KEY",
+            "Authorization",
+            "auth_token",
+            "access-token",
+            "refreshToken",
+            "id_token",
+            "secret",
+            "client_secret",
+            "password",
+            "passwd",
+            "private_key",
+            "credential",
+            "session_token",
+            "bearer_token",
+        ] {
+            assert_eq!(
+                val[key],
+                Value::String(REDACTED.into()),
+                "键 `{key}` 未脱敏"
+            );
+        }
+        assert!(val["api_key_null_check"]["password"].is_null());
+        assert_eq!(val["api_key_null_check"]["count"], 3);
+        assert_eq!(val["arr"][0]["secret"], REDACTED);
+        assert_eq!(val["arr"][1]["safe"], "ok");
+        assert_eq!(val["token_count"], 99);
+    }
+
+    #[test]
+    fn redacts_inline_tokens_headers_params_and_preserves_utf8_and_non_secrets() {
+        let raw = concat!(
+            "sk-ant-api03-aaaa1111 ",
+            "sk-proj-bbbb2222 ",
+            "ghp_cccc3333 ",
+            "gho_dddd4444 ",
+            "AIzaSyeeee5555 ",
+            "AKIAFFFF66667777 ",
+            "Bearer gggg8888 ",
+            "Authorization: Basic hhhh9999 ",
+            "x-api-key: iiii0000 ",
+            "authorization=jjjj1111 ",
+            "--api-key=kkkk2222 ",
+            "token=llll3333&secret=mmmm4444&password=nnnn5555&max_tokens=4096 ",
+            "Bearer oooo6666中文尾巴 ",
+            "task-12345678 dev@example.com"
+        );
+        let cleaned = redact_text(raw, 0);
+        for secret in [
+            "aaaa1111",
+            "bbbb2222",
+            "cccc3333",
+            "dddd4444",
+            "eeee5555",
+            "AKIAFFFF66667777",
+            "gggg8888",
+            "hhhh9999",
+            "iiii0000",
+            "jjjj1111",
+            "kkkk2222",
+            "llll3333",
+            "mmmm4444",
+            "nnnn5555",
+            "oooo6666",
+        ] {
+            assert!(!cleaned.contains(secret), "残留密钥 `{secret}`: {cleaned}");
+        }
+        assert!(
+            cleaned.contains("max_tokens=4096"),
+            "误伤 max_tokens: {cleaned}"
+        );
+        assert!(cleaned.contains("中文尾巴"), "吞掉紧邻中文: {cleaned}");
+        assert!(
+            cleaned.contains("task-12345678"),
+            "误伤普通 task- 词: {cleaned}"
+        );
+        assert!(
+            cleaned.contains("dev@example.com"),
+            "误伤邮箱地址: {cleaned}"
+        );
+
+        // 幂等性：重复脱敏不改变结果。
+        assert_eq!(redact_text(&cleaned, 0), cleaned);
+
+        // 转义 JSON 日志与带空格引号 Bearer 同样完整脱敏，大量未闭合 `{` 仍线性结束。
+        let escaped_log = r#"raw: \"api_key\": \"esc_secret_1\", \"authorization\": \"Bearer esc_secret_2\" Bearer "quoted space tok""#;
+        let escaped_cleaned = redact_text(escaped_log, 0);
+        for leak in ["esc_secret_1", "esc_secret_2", "quoted space tok"] {
+            assert!(
+                !escaped_cleaned.contains(leak),
+                "残留 `{leak}`: {escaped_cleaned}"
+            );
+        }
+        let many_braces = format!("{} password=tail_pwd", "{".repeat(500));
+        let braces_cleaned = redact_text(&many_braces, 0);
+        assert!(!braces_cleaned.contains("tail_pwd"));
+        assert!(braces_cleaned.ends_with("password=[REDACTED]"));
+    }
+
+    #[test]
+    fn redacts_url_userinfo_and_sensitive_query_params_only() {
+        let u1 = "https://alice:s3cr3t@api.example.com:8443/v1/img?token=tok1&api_key=ak2&width=800#access_token=frag3";
+        assert_eq!(
+            redact_url(u1),
+            "https://[REDACTED]@api.example.com:8443/v1/img?token=[REDACTED]&api_key=[REDACTED]&width=800#access_token=[REDACTED]"
+        );
+
+        let clean = "https://cdn.example.com/photos/cat.png?width=640&format=webp#top";
+        assert_eq!(redact_url(clean), clean);
+    }
+
+    #[test]
+    fn redacts_tool_record_while_preserving_base64_image() {
+        let b64 = "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABsk-ant-fakebase64";
+        let record = TraceToolRecord {
+            tool_use_id: "tu_1".into(),
+            tool_name: "fetch".into(),
+            arguments: json!({"url": "https://u:p@host/p?token=t1", "password": "pwd"}),
+            output: ToolOutput {
+                content: vec![
+                    ToolResultContent::Text(r#"{"api_key":"k1","ok":true}"#.into()),
+                    ToolResultContent::Image(ImageSource::Url {
+                        url: "https://u:p@cdn.host/a.png?api_key=k2&w=100".into(),
+                    }),
+                    ToolResultContent::Image(ImageSource::Base64 {
+                        media_type: "image/png".into(),
+                        data: b64.into(),
+                    }),
+                ],
+                is_error: false,
+            },
+            duration_ms: 12,
+        };
+
+        let out = redact_tool_record(&record);
+        assert_eq!(out.arguments["password"], REDACTED);
+        assert_eq!(
+            out.arguments["url"],
+            "https://[REDACTED]@host/p?token=[REDACTED]"
+        );
+        match &out.output.content[0] {
+            ToolResultContent::Text(s) => {
+                let parsed: Value = serde_json::from_str(s).expect("应保持合法 JSON");
+                assert_eq!(parsed["api_key"], REDACTED);
+                assert_eq!(parsed["ok"], true);
+            }
+            other => panic!("预期 Text，实际：{other:?}"),
+        }
+        match &out.output.content[1] {
+            ToolResultContent::Image(ImageSource::Url { url }) => {
+                assert_eq!(
+                    url,
+                    "https://[REDACTED]@cdn.host/a.png?api_key=[REDACTED]&w=100"
+                );
+            }
+            other => panic!("预期 Url，实际：{other:?}"),
+        }
+        match &out.output.content[2] {
+            ToolResultContent::Image(ImageSource::Base64 { data, .. }) => {
+                assert_eq!(data, b64, "Base64 图片载荷绝不得被脱敏破坏");
+            }
+            other => panic!("预期 Base64，实际：{other:?}"),
+        }
+    }
+}
