@@ -1,0 +1,2 @@
+event: error
+data: {"type":"error","code":"server_error","message":"gateway rejected Bearer gw_secret_token_999","param":null}

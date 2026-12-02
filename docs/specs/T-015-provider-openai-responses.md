@@ -1,6 +1,6 @@
 ---
-status: todo
-updated: 2026-12-01
+status: done
+updated: 2026-12-02
 task: T-015
 ---
 

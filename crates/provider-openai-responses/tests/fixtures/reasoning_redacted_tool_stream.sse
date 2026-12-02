@@ -1,0 +1,82 @@
+: keep-alive heartbeat
+
+event: response.created
+data: {"type":"response.created","sequence_number":0,"response":{"id":"resp_0199realshape","object":"response","status":"in_progress","model":"o4-mini-2025-04-16","output":[],"usage":null}}
+
+event: response.in_progress
+data: {"type":"response.in_progress","sequence_number":1,"response":{"id":"resp_0199realshape","object":"response","status":"in_progress","model":"o4-mini-2025-04-16","output":[],"usage":null}}
+
+event: response.output_item.added
+data: {"type":"response.output_item.added","sequence_number":2,"output_index":0,"item":{"id":"rs_01summary","type":"reasoning","status":"in_progress","summary":[],"encrypted_content":null}}
+
+event: response.reasoning_summary_part.added
+data: {"type":"response.reasoning_summary_part.added","sequence_number":3,"item_id":"rs_01summary","output_index":0,"summary_index":0,"part":{"type":"summary_text","text":""}}
+
+event: response.reasoning_summary_text.delta
+data: {"type":"response.reasoning_summary_text.delta","sequence_number":4,"item_id":"rs_01summary","output_index":0,"summary_index":0,"delta":"先分析目录结构，"}
+
+event: response.reasoning_summary_text.delta
+data: {"type":"response.reasoning_summary_text.delta","sequence_number":5,"item_id":"rs_01summary","output_index":0,"summary_index":0,"delta":"再读取配置文件并列出状态。"}
+
+event: response.reasoning_summary_text.done
+data: {"type":"response.reasoning_summary_text.done","sequence_number":6,"item_id":"rs_01summary","output_index":0,"summary_index":0,"text":"先分析目录结构，再读取配置文件并列出状态。"}
+
+event: response.reasoning_summary_part.done
+data: {"type":"response.reasoning_summary_part.done","sequence_number":7,"item_id":"rs_01summary","output_index":0,"summary_index":0,"part":{"type":"summary_text","text":"先分析目录结构，再读取配置文件并列出状态。"}}
+
+event: response.output_item.done
+data: {"type":"response.output_item.done","sequence_number":8,"output_index":0,"item":{"id":"rs_01summary","type":"reasoning","status":"completed","summary":[{"type":"summary_text","text":"先分析目录结构，再读取配置文件并列出状态。"}],"encrypted_content":"gAAAAAB_enc_summary_01"}}
+
+event: response.output_item.added
+data: {"type":"response.output_item.added","sequence_number":9,"output_index":1,"item":{"id":"rs_02redacted","type":"reasoning","status":"in_progress","summary":[],"encrypted_content":null}}
+
+event: response.output_item.done
+data: {"type":"response.output_item.done","sequence_number":10,"output_index":1,"item":{"id":"rs_02redacted","type":"reasoning","status":"completed","summary":[],"encrypted_content":"gAAAAAB_enc_redacted_02"}}
+
+event: response.output_item.added
+data: {"type":"response.output_item.added","sequence_number":11,"output_index":2,"item":{"id":"msg_01text","type":"message","status":"in_progress","role":"assistant","content":[]}}
+
+event: response.content_part.added
+data: {"type":"response.content_part.added","sequence_number":12,"item_id":"msg_01text","output_index":2,"content_index":0,"part":{"type":"output_text","text":"","annotations":[]}}
+
+event: response.output_text.delta
+data: {"type":"response.output_text.delta","sequence_number":13,"item_id":"msg_01text","output_index":2,"content_index":0,"delta":"我来检查"}
+
+event: response.output_text.delta
+data: {"type":"response.output_text.delta","sequence_number":14,"item_id":"msg_01text","output_index":2,"content_index":0,"delta":"工作区配置。"}
+
+event: response.output_text.done
+data: {"type":"response.output_text.done","sequence_number":15,"item_id":"msg_01text","output_index":2,"content_index":0,"text":"我来检查工作区配置。"}
+
+event: response.content_part.done
+data: {"type":"response.content_part.done","sequence_number":16,"item_id":"msg_01text","output_index":2,"content_index":0,"part":{"type":"output_text","text":"我来检查工作区配置。","annotations":[]}}
+
+event: response.output_item.done
+data: {"type":"response.output_item.done","sequence_number":17,"output_index":2,"item":{"id":"msg_01text","type":"message","status":"completed","role":"assistant","content":[{"type":"output_text","text":"我来检查工作区配置。","annotations":[]}]}}
+
+event: response.output_item.added
+data: {"type":"response.output_item.added","sequence_number":18,"output_index":3,"item":{"id":"fc_01read","type":"function_call","status":"in_progress","call_id":"call_01read","name":"read_file","arguments":""}}
+
+event: response.function_call_arguments.delta
+data: {"type":"response.function_call_arguments.delta","sequence_number":19,"item_id":"fc_01read","output_index":3,"delta":"{\"path\":\"配置/"}
+
+event: response.function_call_arguments.delta
+data: {"type":"response.function_call_arguments.delta","sequence_number":20,"item_id":"fc_01read","output_index":3,"delta":"设置.json\"}"}
+
+event: response.function_call_arguments.done
+data: {"type":"response.function_call_arguments.done","sequence_number":21,"item_id":"fc_01read","output_index":3,"arguments":"{\"path\":\"配置/设置.json\"}"}
+
+event: response.output_item.done
+data: {"type":"response.output_item.done","sequence_number":22,"output_index":3,"item":{"id":"fc_01read","type":"function_call","status":"completed","call_id":"call_01read","name":"read_file","arguments":"{\"path\":\"配置/设置.json\"}"}}
+
+event: response.output_item.added
+data: {"type":"response.output_item.added","sequence_number":23,"output_index":4,"item":{"id":"fc_02noop","type":"function_call","status":"in_progress","call_id":"call_02noop","name":"get_status","arguments":""}}
+
+event: response.function_call_arguments.done
+data: {"type":"response.function_call_arguments.done","sequence_number":24,"item_id":"fc_02noop","output_index":4,"arguments":""}
+
+event: response.output_item.done
+data: {"type":"response.output_item.done","sequence_number":25,"output_index":4,"item":{"id":"fc_02noop","type":"function_call","status":"completed","call_id":"call_02noop","name":"get_status","arguments":""}}
+
+event: response.completed
+data: {"type":"response.completed","sequence_number":26,"response":{"id":"resp_0199realshape","object":"response","status":"completed","model":"o4-mini-2025-04-16","output":[{"id":"rs_01summary","type":"reasoning","status":"completed","summary":[{"type":"summary_text","text":"先分析目录结构，再读取配置文件并列出状态。"}],"encrypted_content":"gAAAAAB_enc_summary_01"},{"id":"rs_02redacted","type":"reasoning","status":"completed","summary":[],"encrypted_content":"gAAAAAB_enc_redacted_02"},{"id":"msg_01text","type":"message","status":"completed","role":"assistant","content":[{"type":"output_text","text":"我来检查工作区配置。"}]},{"id":"fc_01read","type":"function_call","status":"completed","call_id":"call_01read","name":"read_file","arguments":"{\"path\":\"配置/设置.json\"}"},{"id":"fc_02noop","type":"function_call","status":"completed","call_id":"call_02noop","name":"get_status","arguments":""}],"usage":{"input_tokens":1800,"input_tokens_details":{"cached_tokens":1200},"output_tokens":240,"output_tokens_details":{"reasoning_tokens":150},"total_tokens":2040}}}
