@@ -12,9 +12,11 @@ from pathlib import Path
 from unittest import mock
 
 ROOT = Path(__file__).resolve().parents[2]
+sys.path.insert(0, str(Path(__file__).resolve().parent))
 sys.path.insert(0, str(ROOT / "harness" / "bin"))
 
 import hx  # noqa: E402
+from git_env import IsolatedGitTestCase, isolated_git_env  # noqa: E402
 from lib import core  # noqa: E402
 
 
@@ -36,7 +38,7 @@ def init_repo(root: Path) -> Path:
     return repo
 
 
-class WorktreeCliTest(unittest.TestCase):
+class WorktreeCliTest(IsolatedGitTestCase):
     def test_add_list_remove_lifecycle_and_nested_call_uses_main_parent(self):
         with tempfile.TemporaryDirectory() as tmp:
             base_dir = Path(tmp).resolve()
@@ -170,6 +172,38 @@ class WorktreeCliTest(unittest.TestCase):
                 # 清理避免 Windows 临时目录句柄占用
                 with contextlib.redirect_stdout(io.StringIO()):
                     self.assertEqual(hx.main(["worktree", "remove", "task/T-015-responses"]), 0)
+
+    def test_isolated_git_env_shields_outer_git_dir_from_temp_repo_fixtures(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            base_dir = Path(tmp).resolve()
+            outer = base_dir / "outer-repo"
+            outer.mkdir()
+            git_run(outer, "init", "-b", "main")
+            git_run(outer, "config", "user.name", "OuterUser")
+            git_run(outer, "config", "user.email", "outer@example.com")
+            outer_git = outer / ".git"
+            outer_cfg_before = (outer_git / "config").read_text(encoding="utf-8")
+
+            leaked = {
+                "GIT_DIR": str(outer_git),
+                "GIT_WORK_TREE": str(outer),
+                "GIT_INDEX_FILE": str(outer_git / "index"),
+                "GIT_COMMON_DIR": str(outer_git),
+            }
+            with mock.patch.dict(os.environ, leaked):
+                with isolated_git_env():
+                    inner_root = base_dir / "inner-sandbox"
+                    inner_root.mkdir()
+                    inner = init_repo(inner_root)
+                    with mock.patch.object(core, "ROOT", inner):
+                        top = core.git("rev-parse", "--show-toplevel").stdout.strip()
+                    self.assertEqual(Path(top).resolve(), inner.resolve())
+
+            outer_cfg_after = (outer_git / "config").read_text(encoding="utf-8")
+            self.assertEqual(outer_cfg_after, outer_cfg_before)
+            self.assertNotIn("bare = true", outer_cfg_after)
+            self.assertNotIn("user.name = Test", outer_cfg_after)
+            self.assertEqual(git_run(outer, "config", "--local", "user.name").stdout.strip(), "OuterUser")
 
 
 if __name__ == "__main__":

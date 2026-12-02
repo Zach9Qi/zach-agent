@@ -10,9 +10,11 @@ import unittest
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[2]
+sys.path.insert(0, str(Path(__file__).resolve().parent))
 sys.path.insert(0, str(ROOT / "harness" / "bin"))
 
 import ci_scope  # noqa: E402
+from git_env import IsolatedGitTestCase  # noqa: E402
 
 
 FULL = {"frontend": True, "rust": True, "harness": True}
@@ -170,7 +172,7 @@ class ClassifyPathsTest(unittest.TestCase):
             )
 
 
-class CliTest(unittest.TestCase):
+class CliTest(IsolatedGitTestCase):
     def test_non_pr_event_always_forces_full(self):
         for ev in ("push", "workflow_dispatch", "schedule"):
             self.assertEqual(ci_scope.resolve_scope(event=ev, paths=["docs/a.md"]), FULL, ev)

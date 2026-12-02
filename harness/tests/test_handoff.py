@@ -15,10 +15,12 @@ from pathlib import Path
 from unittest import mock
 
 ROOT = Path(__file__).resolve().parents[2]
+sys.path.insert(0, str(Path(__file__).resolve().parent))
 sys.path.insert(0, str(ROOT / "harness" / "bin"))
 sys.path.insert(0, str(ROOT / "harness" / "hooks"))
 
 import hx  # noqa: E402
+from git_env import IsolatedGitTestCase  # noqa: E402
 from lib import core, handoff  # noqa: E402
 
 HOOK = ROOT / "harness" / "hooks" / "hook.py"
@@ -78,7 +80,7 @@ class BranchSlugTest(unittest.TestCase):
         self.assertEqual(handoff.branch_slug("HEAD"), "HEAD")
 
 
-class BriefAndMultiBranchTest(unittest.TestCase):
+class BriefAndMultiBranchTest(IsolatedGitTestCase):
     def test_feature_branch_brief_is_thin_by_default_and_expands_on_flags(self):
         with tempfile.TemporaryDirectory() as tmp:
             repo = init_temp_repo(tmp)
@@ -444,7 +446,7 @@ class BriefAndMultiBranchTest(unittest.TestCase):
             self.assertTrue(other.exists())
 
 
-class StopCheckTest(unittest.TestCase):
+class StopCheckTest(IsolatedGitTestCase):
     def test_clean_main_and_clean_new_branch_pass_silently(self):
         with tempfile.TemporaryDirectory() as tmp:
             repo = init_temp_repo(tmp)
@@ -584,7 +586,7 @@ class StopCheckTest(unittest.TestCase):
                 self.assertIn("UTF-8", reason)
 
 
-class HookSessionAndStopIOTest(unittest.TestCase):
+class HookSessionAndStopIOTest(IsolatedGitTestCase):
     def test_session_start_outputs_for_both_clis(self):
         r_claude = run_hook("claude", "session_start", {})
         self.assertEqual(r_claude.returncode, 0, r_claude.stderr)
