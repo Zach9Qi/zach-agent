@@ -3,7 +3,7 @@
 mod encode;
 mod sse;
 
-use std::collections::VecDeque;
+use std::collections::{HashSet, VecDeque};
 use std::fmt;
 use std::future::poll_fn;
 use std::pin::Pin;
@@ -31,9 +31,28 @@ use crate::sse::SseDecoder;
 /// OpenAI 官方 API 默认根地址。
 pub const DEFAULT_BASE_URL: &str = "https://api.openai.com";
 
+/// 模型标识统一最大字符数（与宿主 `validate_model` 口径对齐，ADR-0013 第 1 节）。
+pub const MAX_MODEL_ID_CHARS: usize = 128;
+
 const MAX_RETRY_AFTER_SECS: u64 = 300;
 const MAX_ERROR_BODY_BYTES: usize = 4096;
+const MAX_MODELS_BODY_BYTES: usize = 2 * 1024 * 1024;
+const LIST_MODELS_PAGE_TIMEOUT: Duration = Duration::from_secs(15);
+const LIST_MODELS_TOTAL_TIMEOUT: Duration = Duration::from_secs(30);
 const STREAM_CHANNEL_CAPACITY: usize = 32;
+
+/// 按 ADR-0013 统一口径归一化模型标识：先 `trim()`，过滤空串、控制字符与超长条目。
+#[must_use]
+pub fn normalize_model_id(raw: &str) -> Option<String> {
+    let trimmed = raw.trim();
+    if trimmed.is_empty()
+        || trimmed.chars().any(char::is_control)
+        || trimmed.chars().count() > MAX_MODEL_ID_CHARS
+    {
+        return None;
+    }
+    Some(trimmed.to_owned())
+}
 
 /// 顶层 `system` 提示词在 `messages[0]` 中使用的角色名。
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
@@ -135,6 +154,141 @@ impl OpenAiChatProvider {
         }
     }
 
+    /// 拉取当前配置网关的可用模型列表（`GET {base_url}/v1/models`，含有界流读取、超时与脱敏）。
+    pub async fn list_models(&self, cancel: CancelToken) -> Result<Vec<String>, CoreError> {
+        self.list_models_with_timeouts(cancel, LIST_MODELS_PAGE_TIMEOUT, LIST_MODELS_TOTAL_TIMEOUT)
+            .await
+    }
+
+    /// 以显式单页与总超时参数拉取可用模型列表（默认由 [`Self::list_models`] 固定 15s/30s）。
+    pub async fn list_models_with_timeouts(
+        &self,
+        cancel: CancelToken,
+        page_timeout: Duration,
+        total_timeout: Duration,
+    ) -> Result<Vec<String>, CoreError> {
+        if cancel.is_cancelled() {
+            return Err(CoreError::Cancelled);
+        }
+        if self.config.base_url.trim().is_empty() {
+            return Err(CoreError::InvalidInput {
+                message: "OpenAI Chat Completions base_url 不能为空".into(),
+            });
+        }
+
+        let secret = tokio::select! {
+            biased;
+            () = cancel.cancelled() => return Err(CoreError::Cancelled),
+            res = self.credentials.get_secret(&self.config.credential_key) => res?,
+        };
+        let Some(secret) = secret else {
+            return Err(CoreError::Credential {
+                message: format!("未配置 `{}` 的 API 密钥", self.config.credential_key),
+            });
+        };
+
+        let headers = build_headers(&self.config, &secret, "application/json")?;
+        drop(secret);
+
+        let endpoint = format!("{}/v1/models", self.config.base_url.trim_end_matches('/'));
+        let total_deadline = tokio::time::Instant::now() + total_timeout;
+        let auth_token = extract_auth_token(&headers);
+
+        for attempt in 0..=self.config.max_retries {
+            if cancel.is_cancelled() {
+                return Err(CoreError::Cancelled);
+            }
+            let now = tokio::time::Instant::now();
+            let Some(remaining_total) = total_deadline.checked_duration_since(now) else {
+                return Err(models_timeout_error());
+            };
+            if remaining_total.is_zero() {
+                return Err(models_timeout_error());
+            }
+            let attempt_timeout = page_timeout.min(remaining_total);
+            let attempt_deadline = now + attempt_timeout;
+
+            let req = self
+                .client
+                .get(&endpoint)
+                .headers(headers.clone())
+                .timeout(attempt_timeout);
+
+            let response_res = tokio::select! {
+                biased;
+                () = cancel.cancelled() => return Err(CoreError::Cancelled),
+                () = tokio::time::sleep_until(attempt_deadline) => {
+                    return Err(models_timeout_error());
+                }
+                res = req.send() => res,
+            };
+
+            match response_res {
+                Ok(response) if response.status().is_success() => {
+                    let body = read_bounded_body(
+                        response,
+                        MAX_MODELS_BODY_BYTES,
+                        &cancel,
+                        attempt_deadline,
+                        auth_token,
+                    )
+                    .await?;
+                    let parsed: OpenAiModelsResponse =
+                        serde_json::from_slice(&body).map_err(|err| CoreError::Provider {
+                            code: Some("invalid_response".into()),
+                            message: redact_message(
+                                &format!("解析模型列表响应 JSON 失败: {err}"),
+                                auth_token,
+                            ),
+                            retryable: false,
+                            status_code: None,
+                        })?;
+                    let mut models = Vec::new();
+                    let mut seen = HashSet::new();
+                    for item in parsed.data {
+                        if let Some(normalized) = normalize_model_id(&item.id)
+                            && seen.insert(normalized.clone())
+                        {
+                            models.push(normalized);
+                        }
+                    }
+                    return Ok(models);
+                }
+                Ok(response) => {
+                    let status = response.status().as_u16();
+                    let retry_after = parse_retry_after(response.headers());
+                    let body =
+                        read_error_body_with_deadline(response, &cancel, Some(attempt_deadline))
+                            .await?;
+                    let err = map_http_error(status, &body, auth_token);
+                    if is_retryable_status(status) && attempt < self.config.max_retries {
+                        let delay =
+                            retry_after.unwrap_or_else(|| backoff_delay(&self.config, attempt));
+                        cancellable_sleep_until(delay, total_deadline, &cancel).await?;
+                        continue;
+                    }
+                    return Err(err);
+                }
+                Err(err) => {
+                    if cancel.is_cancelled() {
+                        return Err(CoreError::Cancelled);
+                    }
+                    let retryable = err.is_connect() || err.is_timeout() || err.is_request();
+                    if retryable && attempt < self.config.max_retries {
+                        let delay = backoff_delay(&self.config, attempt);
+                        cancellable_sleep_until(delay, total_deadline, &cancel).await?;
+                        continue;
+                    }
+                    return Err(map_transport_error(&err, retryable, auth_token));
+                }
+            }
+        }
+
+        Err(CoreError::Internal {
+            message: "重试循环异常结束".into(),
+        })
+    }
+
     async fn open_stream(
         &self,
         request: ModelRequest,
@@ -169,7 +323,7 @@ impl OpenAiChatProvider {
             });
         };
 
-        let headers = build_headers(&self.config, &secret)?;
+        let headers = build_headers(&self.config, &secret, "text/event-stream")?;
         // 构造完请求头后立即释放 SecretString，缩短明文在内存中的驻留窗口。
         drop(secret);
 
@@ -253,10 +407,16 @@ impl ModelProvider for OpenAiChatProvider {
     }
 }
 
-fn build_headers(config: &OpenAiChatConfig, secret: &SecretString) -> Result<HeaderMap, CoreError> {
+fn build_headers(
+    config: &OpenAiChatConfig,
+    secret: &SecretString,
+    accept_mime: &'static str,
+) -> Result<HeaderMap, CoreError> {
     let mut headers = HeaderMap::new();
-    headers.insert(CONTENT_TYPE, HeaderValue::from_static("application/json"));
-    headers.insert(ACCEPT, HeaderValue::from_static("text/event-stream"));
+    if accept_mime == "text/event-stream" {
+        headers.insert(CONTENT_TYPE, HeaderValue::from_static("application/json"));
+    }
+    headers.insert(ACCEPT, HeaderValue::from_static(accept_mime));
 
     for (raw_name, raw_value) in &config.extra_headers {
         let name =
@@ -294,22 +454,136 @@ fn build_headers(config: &OpenAiChatConfig, secret: &SecretString) -> Result<Hea
     Ok(headers)
 }
 
+#[derive(Debug, Deserialize)]
+struct OpenAiModelsResponse {
+    data: Vec<OpenAiModelItem>,
+}
+
+#[derive(Debug, Deserialize)]
+struct OpenAiModelItem {
+    id: String,
+}
+
+fn models_timeout_error() -> CoreError {
+    CoreError::Provider {
+        code: Some("timeout".into()),
+        message: "拉取模型列表超时".into(),
+        retryable: true,
+        status_code: None,
+    }
+}
+
+async fn read_bounded_body(
+    response: reqwest::Response,
+    max_bytes: usize,
+    cancel: &CancelToken,
+    deadline: tokio::time::Instant,
+    active_secret: Option<&str>,
+) -> Result<Vec<u8>, CoreError> {
+    let status = response.status().as_u16();
+    if let Some(len) = response.content_length()
+        && len > max_bytes as u64
+    {
+        return Err(CoreError::Provider {
+            code: Some("response_too_large".into()),
+            message: format!("模型列表响应体超过 {max_bytes} 字节上限"),
+            retryable: false,
+            status_code: Some(status),
+        });
+    }
+
+    let mut byte_stream = Box::pin(response.bytes_stream());
+    let mut buf = Vec::new();
+    loop {
+        let next = tokio::select! {
+            biased;
+            () = cancel.cancelled() => return Err(CoreError::Cancelled),
+            () = tokio::time::sleep_until(deadline) => return Err(models_timeout_error()),
+            chunk = poll_fn(|cx| byte_stream.as_mut().poll_next(cx)) => chunk,
+        };
+        match next {
+            Some(Ok(chunk)) => {
+                if buf.len().saturating_add(chunk.len()) > max_bytes {
+                    return Err(CoreError::Provider {
+                        code: Some("response_too_large".into()),
+                        message: format!("模型列表响应体超过 {max_bytes} 字节上限"),
+                        retryable: false,
+                        status_code: Some(status),
+                    });
+                }
+                buf.extend_from_slice(&chunk);
+            }
+            Some(Err(err)) => {
+                if cancel.is_cancelled() {
+                    return Err(CoreError::Cancelled);
+                }
+                return Err(map_transport_error(&err, true, active_secret));
+            }
+            None => return Ok(buf),
+        }
+    }
+}
+
 async fn read_error_body(
     response: reqwest::Response,
     cancel: &CancelToken,
 ) -> Result<Vec<u8>, CoreError> {
-    let bytes_res = tokio::select! {
-        biased;
-        () = cancel.cancelled() => return Err(CoreError::Cancelled),
-        res = response.bytes() => res,
-    };
-    match bytes_res {
-        Ok(bytes) => {
-            let take = bytes.len().min(MAX_ERROR_BODY_BYTES);
-            Ok(bytes[..take].to_vec())
+    read_error_body_with_deadline(response, cancel, None).await
+}
+
+async fn read_error_body_with_deadline(
+    response: reqwest::Response,
+    cancel: &CancelToken,
+    deadline: Option<tokio::time::Instant>,
+) -> Result<Vec<u8>, CoreError> {
+    let mut byte_stream = Box::pin(response.bytes_stream());
+    let mut buf = Vec::new();
+    while buf.len() < MAX_ERROR_BODY_BYTES {
+        let next = if let Some(limit) = deadline {
+            tokio::select! {
+                biased;
+                () = cancel.cancelled() => return Err(CoreError::Cancelled),
+                () = tokio::time::sleep_until(limit) => break,
+                chunk = poll_fn(|cx| byte_stream.as_mut().poll_next(cx)) => chunk,
+            }
+        } else {
+            tokio::select! {
+                biased;
+                () = cancel.cancelled() => return Err(CoreError::Cancelled),
+                chunk = poll_fn(|cx| byte_stream.as_mut().poll_next(cx)) => chunk,
+            }
+        };
+        match next {
+            Some(Ok(chunk)) => {
+                let remaining = MAX_ERROR_BODY_BYTES - buf.len();
+                let take = chunk.len().min(remaining);
+                buf.extend_from_slice(&chunk[..take]);
+                if buf.len() >= MAX_ERROR_BODY_BYTES {
+                    break;
+                }
+            }
+            Some(Err(_)) | None => break,
         }
-        Err(_) => Ok(Vec::new()),
     }
+    Ok(buf)
+}
+
+async fn cancellable_sleep_until(
+    delay: Duration,
+    total_deadline: tokio::time::Instant,
+    cancel: &CancelToken,
+) -> Result<(), CoreError> {
+    if cancel.is_cancelled() {
+        return Err(CoreError::Cancelled);
+    }
+    let now = tokio::time::Instant::now();
+    let Some(remaining) = total_deadline.checked_duration_since(now) else {
+        return Err(models_timeout_error());
+    };
+    if delay >= remaining {
+        return Err(models_timeout_error());
+    }
+    cancellable_sleep(delay, cancel).await
 }
 
 #[derive(Debug, Deserialize)]
@@ -776,25 +1050,39 @@ mod tests {
             ..OpenAiChatConfig::default()
         };
         let secret = SecretString::new("sk-proj-header-test-999");
-        let headers = build_headers(&config, &secret).expect("构建请求头应成功");
+        let headers =
+            build_headers(&config, &secret, "text/event-stream").expect("构建请求头应成功");
         let auth = headers
             .get("authorization")
             .expect("必须包含 authorization");
         assert!(auth.is_sensitive(), "认证头必须标记为 sensitive");
         assert_eq!(auth.to_str().ok(), Some("Bearer sk-proj-header-test-999"));
         assert_eq!(
+            headers.get("accept").and_then(|v| v.to_str().ok()),
+            Some("text/event-stream")
+        );
+        assert_eq!(
             headers.get("x-custom-trace").and_then(|v| v.to_str().ok()),
             Some("trace-456")
         );
 
+        let json_headers =
+            build_headers(&config, &secret, "application/json").expect("构建模型请求头应成功");
+        assert_eq!(
+            json_headers.get("accept").and_then(|v| v.to_str().ok()),
+            Some("application/json")
+        );
+        assert!(json_headers.get("content-type").is_none());
+
         let empty_secret = SecretString::new("   ");
         assert!(matches!(
-            build_headers(&config, &empty_secret),
+            build_headers(&config, &empty_secret, "text/event-stream"),
             Err(CoreError::Credential { .. })
         ));
 
         let invalid_secret = SecretString::new("sk-bad\r\ninjected");
-        let err = build_headers(&config, &invalid_secret).expect_err("非法字符必须报错");
+        let err = build_headers(&config, &invalid_secret, "text/event-stream")
+            .expect_err("非法字符必须报错");
         assert!(matches!(err, CoreError::InvalidInput { .. }));
         assert!(!format!("{err}").contains("sk-bad"));
     }
