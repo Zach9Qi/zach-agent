@@ -19,38 +19,49 @@ updated: 2026-12-03
   - `provider_openai_responses::OpenAiResponsesProvider::list_models(&self, cancel: CancelToken) -> Result<Vec<String>, CoreError>`
 - **端点与请求头**：统一调用 `GET {base_url}/v1/models`（沿用 `trim_end_matches('/')`）。三 crate 的 `build_headers` 抽出 `accept_mime: &'static str` 参数：`stream` 传 `"text/event-stream"`，`list_models` 传 `"application/json"`；认证头标记 `set_sensitive(true)` 并在构头后立即释放 `SecretString`；Anthropic 保留 `anthropic-version: 2023-06-01` 与 `AuthMode::{ApiKey, Bearer}`，OpenAI 两协议固定 `Authorization: Bearer <secret>`。
 - **分页、字节上限与防挂死**：
-  - Anthropic 按 `?limit=100` 及经 RFC 3986 percent-encoding 编码的游标 `after_id` 翻页（不依赖未开启的 `reqwest` `query` 特性），上限 `MAX_MODELS_PAGES = 20` 页；当 `has_more == true` 但 `data` 为空、`last_id` 缺失或游标与上一页重复时立即停翻防死循环。OpenAI 两协议读取单页 `data[].id`。响应结构体兼容未知字段。
-  - 单页响应体上限 `MAX_MODELS_BODY_BYTES = 2 * 1024 * 1024`（`2 MiB`）：先检 `Content-Length` 超限即拒，再通过 `bytes_stream()` 累计字节读取（禁止无上限 `.bytes().await` 引发 OOM）。
+  - Anthropic 按 `?limit=100` 及经 RFC 3986 percent-encoding 编码的游标 `after_id` 翻页（不依赖未开启的 `reqwest` `query` 特性），上限 `MAX_MODELS_PAGES = 20` 页；维护已见游标集合（`HashSet<String>`），当 `has_more == true` 但 `data` 为空、`last_id` 缺失/纯空白或游标已在已见集合中出现（拦截多页循环如 `A -> B -> A`）时立即停翻。OpenAI 两协议读取单页 `data[].id`。响应结构体兼容未知字段。
+  - 单页成功响应体上限 `MAX_MODELS_BODY_BYTES = 2 * 1024 * 1024`（`2 MiB`）：先检 `Content-Length` 超限即拒，再通过 `bytes_stream()` 累计字节读取（禁止无上限 `.bytes().await` 引发 OOM）；非 2xx 错误响应体同样升级为基于 `bytes_stream()` 的有界读取（上限 `MAX_ERROR_BODY_BYTES = 4096`，禁止无界 `.bytes().await`）。
   - 单页 HTTP 请求显式设置 `timeout(Duration::from_secs(15))`，单次 `list_models` 整体超时 `30s`；建连前取消保证零凭据访问与零请求，退避等待与读取响应流均以 `tokio::select!` 监听 `CancelToken`。
-- **结果归一化与脱敏**：过滤空串、纯空白及含控制字符的模型项，按首次出现顺序保序去重返回 `Vec<String>`；HTTP/传输/解析/超限错误全链路通过 `active_secret` 精确擦除与正则/模式脱敏映射为 `CoreError::Provider`，不在错误消息中回显完整响应体或密钥片段。
+- **结果归一化与脱敏（与保存校验统一口径）**：三协议 `list_models` 对每条模型 ID 先执行 `trim()`，再过滤空串、含控制字符或超过 `MAX_MODEL_ID_CHARS = 128` 字符的条目，按首次出现顺序保序去重返回 `Vec<String>`（保证任意 `list_models` 输出项必然通过宿主 `validate_model` 与 `save_provider_profile` 校验）；HTTP/传输/解析/超限错误全链路通过 `active_secret` 精确擦除与正则/模式脱敏映射为 `CoreError::Provider`，不在错误消息中回显完整响应体或密钥片段。
 
 ### 2. 多 Profile 模型、钥匙串隔离与 `connection.json` 破坏性升级
 
 - **协议枚举与配置选项**：`ProtocolKindDto` 按 `#[serde(rename_all = "snake_case")]` 定义为 `anthropic_messages`、`openai_chat_completions`、`openai_responses`，与 `agent_core::ProtocolKind` 逐项互转。协议专属选项按当前 `protocol` 互斥挂载（禁止在同一结构体上联用 `#[serde(flatten)]` 与 `#[serde(deny_unknown_fields)]`）：
-  - `anthropic_messages`：`anthropic: { authMode: "api_key" | "bearer" }`；
-  - `openai_chat_completions`：`openaiChat: { systemRole: "developer" | "system", maxTokensParam: "max_completion_tokens" | "max_tokens", includeUsage: bool }`；
-  - `openai_responses`：无额外字段，始终保持无状态 `store: None`（`store: false`）与 `previous_response_id: None`，保证跨配置切换历史安全兼容（ADR-0007）。
-- **钥匙串账户名与 Profile ID 校验**：
+  - `anthropic_messages`：`anthropic?: { authMode: "api_key" | "bearer" }`（省略时取默认 `api_key`，传入 `openaiChat` 报 `INVALID_INPUT`）；
+  - `openai_chat_completions`：`openaiChat?: { systemRole: "developer" | "system", maxTokensParam: "max_completion_tokens" | "max_tokens", includeUsage: bool }`（省略时取默认 `developer` / `max_completion_tokens` / `true`，传入 `anthropic` 报 `INVALID_INPUT`）；
+  - `openai_responses`：无额外字段，传入 `anthropic` 或 `openaiChat` 均报 `INVALID_INPUT`；始终保持无状态 `store: None`（`store: false`）与 `previous_response_id: None`，保证跨配置切换历史安全兼容（ADR-0007）。
+- **钥匙串账户名、ID 校验与删除顺序**：
   - 账户名固定为 `provider-profile:<id>`（`profile_credential_key(id)`），服务名沿用 `DEFAULT_SERVICE_NAME`。
   - `id` 校验：`1..=64` 字节且仅允许 ASCII 字母、数字、`-`、`_`，配置列表内唯一；`name` 校验：`trim()` 后非空、`1..=80` Unicode 标量值且无控制字符；`baseUrl` 复用 `validate_base_url`。
-  - 删除 Profile 先经 `delete_secret` 清理钥匙串（失败报 `CREDENTIAL_ERROR` 且不改盘），再更新 `connection.json`；若删除的是当前激活 Profile，优先顺延至剩余首个含可用模型的 Profile 及其首个模型，否则保留剩余首条且 `activeModel = null` 或全置 `null`。
-- **模型列表来源分离**：每个 Profile 分离存储 `syncedModels: string[]` 与 `customModels: string[]`（均校验非空、无控制字符、`<= 128` 字符并保序去重）。重新同步仅更新 `syncedModels`，严禁覆盖或删除 `customModels`。
-- **破坏性替换与运行期快照**：首个正式版本前不做旧格式迁移或兼容层。`connection.json` 改为 `ConnectionStoreConfig { activeProfileId, activeModel, profiles }`（`deny_unknown_fields`）；旧单配置 `connection.json` 解析失败时回退默认 `anthropic-default`（模型 `claude-sonnet-4-5` 置于 `customModels`）并在首次保存时覆写；不再读取旧 `"anthropic"` 钥匙串键。切换 `(activeProfileId, activeModel)` 仅对后续 `send_message` 生效，进行中的运行维持启动期构建的 `Arc<dyn ModelProvider>` 与模型快照不变。
-- **模型同步密钥安全边界**：`sync_provider_models` 若传入非空 `apiKey`（`Option<SecretString>`，手写 `Debug` 输出 `[REDACTED]`），在内存构造仅本次调用存活的 `SingleSecretCredentialStore` 即用即丢，绝不写入钥匙串或磁盘；若未传 `apiKey`，必须传已存在 `profileId` 且请求的 `(protocol, 归一化 baseUrl)` 与该 Profile 已落盘值一致（防止未保存的陌生 URL 劫持已存密钥）。
+  - `delete_provider_profile` 先校验 `profileId` 存在于当前配置列表中（不存在直接返回 `INVALID_INPUT`，不触碰钥匙串），再调用 `delete_secret` 清理钥匙串（失败报 `CREDENTIAL_ERROR` 且不改盘），最后更新 `connection.json`；若删除的是当前激活 Profile，优先顺延至剩余首个含可用模型的 Profile 及其首个模型，否则保留剩余首条且 `activeModel = null`，若无剩余配置则 `activeProfileId = null`、`activeModel = null`。
+- **模型列表来源分离与状态机不变量**：
+  - 每个 Profile 分离存储 `syncedModels: string[]` 与 `customModels: string[]`（每项 `trim()` 后非空、无控制字符、`<= 128` 字符并保序去重）。重新同步仅更新 `syncedModels`，严禁覆盖或删除 `customModels`。可用模型集合定义为 `syncedModels ∪ customModels`，顺延首个可用模型的确定顺序为：先取 `syncedModels` 首个，空则取 `customModels` 首个。
+  - `ConnectionStoreConfig` 跨字段一致性不变量（落盘前校验与 `load_connection_config_or_default` 加载校验完全一致，违者加载时回退默认）：`profiles` 中 `id` 严格唯一、各 Profile 协议选项与 `protocol` 严格匹配；`activeProfileId == None` 时 `activeModel` 必为 `None`；`activeProfileId == Some(id)` 时 `id` 必存在于 `profiles` 且 `activeModel` 若为 `Some(m)` 必属于该 Profile 的 `syncedModels ∪ customModels`。
+  - `save_provider_profile` 状态收敛：若传入非空 `preferredModel`，须校验其属于本次配置的 `syncedModels ∪ customModels`（否则报 `INVALID_INPUT`）；当 `activate == Some(true)`、原 `activeProfileId == None` 或本次编辑目标即为当前 `activeProfileId` 时，按优先级 `preferredModel` → 原 `activeModel`（仅编辑同一 Profile 且该模型仍在可用集合内）→ 本配置首个可用模型 → `None` 重新计算 `(activeProfileId, activeModel)`。
+  - `set_active_model` 校验 `profileId` 存在且归一化后的 `model` 属于该 Profile 的 `syncedModels ∪ customModels`（否则报 `INVALID_INPUT`）。
+- **破坏性替换与 `send_message` 单次快照前置校验**：
+  - 首个正式版本前不做旧格式迁移或兼容层。`connection.json` 改为 `ConnectionStoreConfig { activeProfileId, activeModel, profiles }`（`deny_unknown_fields`）；旧单配置 `connection.json` 解析或一致性校验失败时回退默认 `anthropic-default`（模型 `claude-sonnet-4-5` 置于 `customModels`）并在首次保存时覆写；不再读取旧 `"anthropic"` 钥匙串键。
+  - `send_message` 同步前置阶段**仅读取一次** `ConnectionStoreConfig` 快照：① 校验 `activeProfileId` 与 `activeModel` 均非空且可索引到有效 Profile（否则先于建会话返回 `INVALID_INPUT`）；② 基于同一快照的 `provider-profile:<activeProfileId>` 校验钥匙串（`Ok(None)` 立即拒登 `MISSING_API_KEY`，`Err(_)` 立即拒登 `CREDENTIAL_ERROR`，均不建会话、不占锁）；③ 复用该同一快照构建对应协议的 `Arc<dyn ModelProvider>` 与 `activeModel` 启动后台运行，彻底消除并发切换配置导致的密钥与模型错配。进行中的运行维持启动期快照不变。
+- **模型同步密钥安全边界**：`sync_provider_models` 校验 `protocol` 与专属选项互斥（非当前协议选项报 `INVALID_INPUT`）、`baseUrl` 合法；若传入 `Some(apiKey)`，校验 `trim()` 非空且无控制字符（空串/纯空白/含控制字符一律报 `INVALID_INPUT`，严禁静默回退读钥匙串），并在内存构造仅本次调用存活的 `SingleSecretCredentialStore`（`Debug` 输出 `[REDACTED]`）即用即丢，绝不写入钥匙串或磁盘；若未传 `apiKey`（`None`），必须传已存在 `profileId`、请求的 `(protocol, 归一化 baseUrl)` 与该 Profile 已落盘值一致（防止未保存的陌生 URL 劫持已存密钥），且前置核验 `get_secret(provider-profile:<id>)` 为 `Ok(None)` 时直接返回 `MISSING_API_KEY`（`Err(_)` 返回 `CREDENTIAL_ERROR`）。
 
 ### 3. 持久化安全策略（`policy.json`）与 `SessionApprovalHook` 协作契约
 
 - **落盘与测试隔离**：持久化至 `app_config_dir/policy.json`（与 `connection.json` 共用同目录临时文件写 + `sync_all` + `rename` 原子替换；解析不匹配时回退默认）。`ChatRuntime::with_components` 由 `config_path` 推导同目录 `policy.json`，并保留 `with_policy_path` 供测试隔离。
+- **关闭默认命令键推断与终端工具名复检（防跨工具绕过）**：
+  - `src-tauri/src/approval.rs` 构建 `PolicyConfig` 时显式设置 `inspect_default_command_keys = false`（`terminal_exec` 已由 `command_tools` 显式注册，禁止 `file_write` 等文件工具携带多余 `"command"` 字段触发命令评估分支）；
+  - `SessionApprovalStore::matches_for_platform` 仅当 `call.tool_name == "terminal_exec"` 时才匹配终端会话豁免分支，严禁非终端工具误用终端豁免。
 - **5 个内置工具默认动作（`BuiltinToolDefaultsDto`）**：`fileRead` / `fileList` 默认 `allow`，`fileWrite` / `fileEdit` / `terminalExec` 默认 `ask`（可选 `allow | ask | deny`）：
   - 设为 **`allow`**：文件工具生成 `InsideWorkspace -> Allow` 规则；`terminal_exec` 生成 `WorkspaceBoundary::Any -> Allow` 规则（因省略 `cwd` 时 `observed_boundary` 为 `None`，而显式越界 `cwd` 已由 `summarize_path_checks` 注入 `Ask(High)` 击穿 `Allow`）。
   - 设为 **`ask`**：**不生成任何 `PolicyRule`**，交由引擎默认回退 `RequireApproval(Medium)`，从而保持 `T-023` 流内审批卡“始终允许”会话内存放行机制有效。
   - 设为 **`deny`**：生成 `WorkspaceBoundary::Any -> Deny` 明确拒绝规则（工作区内、省略参数及越界均一律直拒）。
-- **自定义规则（`CustomPolicyRuleDto` -> `PolicyRule`）与校验**：支持增删改；规则合并与 `deny > ask > allow` 优先级遵循 ADR-0009，显式自定义 `Ask` 规则按 ADR-0012 禁止被会话“始终允许”覆盖。宿主强制校验：
-  1. `id`：`1..=64` ASCII `[a-zA-Z0-9_:-]`，配置内唯一，禁用 `default-` 与 `baseline-` 宿主保留前缀；`reason` 非空（`<= 200` 字符、无控制字符）。
+- **自定义规则（`CustomPolicyRuleDto` -> `PolicyRule`）与防绕过校验**：支持增删改；规则合并与 `deny > ask > allow` 优先级遵循 ADR-0009，显式自定义 `Ask` 规则按 ADR-0012 禁止被会话“始终允许”覆盖。宿主强制校验：
+  1. `id`：`1..=64` ASCII `[a-zA-Z0-9_:-]`，配置内唯一，禁用 `default-` 与 `baseline-` 宿主保留前缀；`reason` 经 `trim()` 非空、`<= 200` 字符且无控制字符。
   2. `effect == ask` 时 `riskLevel` 必填（`low | medium | high`）；`allow` / `deny` 禁止传入非空 `riskLevel`。
-  3. 禁止全空 matcher：`toolName`、`pathPattern`、`commandPattern` 至少一项非空白；非空可选条件禁空白与控制字符/`\0`。
-  4. 禁止误导越界放行：`effect == allow` 时 `workspaceBoundary` 禁止设为 `outside_workspace`。
-  5. 已知纯文件工具（`file_read`/`file_write`/`file_edit`/`file_list`）禁止同时配置 `commandPattern`。
+  3. **可选匹配条件空白与控制字符规则**：`toolName`、`pathPattern`、`commandPattern` 三者至少一项为 `Some(...)`；任一传入 `Some(s)` 时须先 `trim()` 非空（拒绝 `""` 与纯空白）且不含 `\0` 或任何控制字符（含 `\n`/`\r`/`\t`）；其中 `toolName` 禁止任何空白字符，而 `pathPattern` 与 `commandPattern` **允许内部普通空格 `' '`**（如 `"git status*"`、`"My Docs/**"`）。
+  4. **防跨工具 `Allow` 绕过与越界放行**：
+     - 凡 `effect == allow` 的规则，**强制要求 `toolName` 精确等于 5 个受控内置工具名之一**（`file_read` / `file_write` / `file_edit` / `file_list` / `terminal_exec`），禁止省略 `toolName` 或使用通配符（避免 `pathPattern` 意外放行 `terminal_exec` 或 `commandPattern` 越权）；`Deny` 与 `Ask` 仍允许省略 `toolName` 或使用通配符。
+     - 凡 `effect == allow` 的规则，禁止 `workspaceBoundary == outside_workspace`。
+  5. **命令模式绑定终端工具**：凡配置 `commandPattern`（`Some(...)`）的规则，**强制要求 `toolName == Some("terminal_exec")`**（不再仅黑名单 4 个文件工具，防止通配或未知工具名混用 `commandPattern`）。
 - **禁用路径黑名单与强制高危基线**：`deniedPathPatterns` 默认初始化为 9 条 `DEFAULT_DENIED_PATH_PATTERNS`，支持增删与恢复默认（`SecurityPolicyDto` 下发只读 `defaultDeniedPathPatterns` 作为唯一真相源），校验非空白、无 `\0`/控制字符并去重后同步注入 `FsSandboxConfig`、`TerminalConfig` 与 `PolicyConfig`。`enable_high_risk_command_baseline` 恒为 `true`：`SaveSecurityPolicyInput` 不包含该字段且启用 `deny_unknown_fields`，任何试图关闭高危命令基线的请求在反序列化期直接拒绝。
 - **策略变更生效与临时豁免清理**：每次绑定工作区的 `send_message` 运行前构建不可变策略快照，进行中运行不受影响；每次成功执行 `save_security_policy` 后立即调用 `SessionApprovalStore::clear_all()` 清理全部会话内存“始终允许”授权，避免策略收紧后旧内存豁免残留。
 
@@ -85,7 +96,7 @@ updated: 2026-12-03
 ### 5. 前端视图、输入舱模型切换器与视觉边界
 
 - **`SettingsView`（`src/features/settings/`）**：遵守 [patterns.md](../../design/patterns.md) 第 7 节，以 `max-w-[640px]` 单列分组组织“外观 / 模型与连接配置 / 安全策略 / 关于”，全程复用 `SettingsGroup` / `SettingsRow`（不传 `className`）；同一时刻至多展开 1 个 Profile 编辑器或 1 条自定义规则编辑器，禁止卡片套卡片、禁止彩色胶囊状态标、禁止向 `localStorage` 写入除主题偏好外的任何凭据或配置。模型列表支持关键字筛选与限高可滚动容器，应对上百条远端模型返回；浏览器预览态禁用持久化与同步写操作并明确提示。
-- **`ModelSwitcher`（`src/features/chat/ModelSwitcher.tsx`）**：升级 `ChatWorkspace` 左下角模型触发器，点击弹出 `shadow-popover` 浮层按 Profile 分组展示可用模型（标出未配置密钥的纯文字状态），一键调用 `set_active_model` 切换（切后对下一轮 `send_message` 生效），底部固定“管理连接与模型...”直达设置页；支持外部点击与捕获阶段 `Escape` 关闭。`ChatEmptyState` 动态显示当前激活配置与模型，不再硬编码 `Anthropic`。
+- **`ModelSwitcher`（`src/features/chat/ModelSwitcher.tsx`）**：升级 `ChatWorkspace` 左下角模型触发器，点击弹出 `shadow-popover` 浮层按 Profile 分组展示可用模型（标出未配置密钥的纯文字状态），一键调用 `set_active_model` 切换（切后对下一轮 `send_message` 生效），底部固定“管理连接与模型...”直达设置页；支持外部点击与捕获阶段 `Escape` 关闭。`ChatEmptyState` 动态覆盖无连接配置、无选中模型与未配置密钥三态，不再硬编码 `Anthropic`。
 
 ## 备选方案与放弃原因
 
@@ -101,7 +112,7 @@ updated: 2026-12-03
 
 ## 如何机械地守住这个决策
 
-- `crates/provider-anthropic/`、`provider-openai-chat/`、`provider-openai-responses/`：本地 `TcpListener` mock 测试锁定 `Accept: application/json`、Anthropic 分页上限与游标不前进防死循环、`2 MiB` 响应体字节上限（含 `Content-Length` 与流截断）、超时与建连前/读流取消及 HTTP/传输错误密钥脱敏。
-- `src-tauri/tests/config_contract.rs` 与 `ipc_contract.rs` + `src/test/ipc-golden-contract.test.ts`：锁定 16 命令、`capabilities/default.json` 最小授权、全部输入 DTO `deny_unknown_fields`、`SecretString` `Debug` 脱敏及扩展后的双端黄金夹具对齐。
-- `src-tauri/tests/` 集成测试：覆盖三协议 `send_message` 路由与跨协议安全续聊、多 Profile 钥匙串隔离与删库清理、未保存草稿临时 `apiKey` 同步与禁跨变更 URL 复用旧密钥、运行中旧 run 快照隔离、`policy.json` 5 工具默认动作与 `SessionApprovalHook` 协作、自定义规则拦截空 matcher / 越界 `Allow` / 文件工具配命令、高危命令基线不可关闭及改策略清空 `SessionApprovalStore`。
+- `crates/provider-anthropic/`、`provider-openai-chat/`、`provider-openai-responses/`：本地 `TcpListener` mock 测试锁定 `Accept: application/json`、Anthropic 分页上限与 `HashSet` 多页循环游标检测、成功体 `2 MiB` 与错误体 `4096 B` 基于 `bytes_stream()` 的有界读取、`trim()` + `<= 128` 字符归一化、超时与建连前/读流取消及 HTTP/传输错误密钥脱敏。
+- `src-tauri/tests/config_contract.rs` 与 `ipc_contract.rs` + `src/test/ipc-golden-contract.test.ts`：锁定 16 命令、`capabilities/default.json` 最小授权、全部输入 DTO `deny_unknown_fields`、`SecretString` `Debug` 脱敏、任意经 `list_models` 归一化输出的模型集合均可通过 `validate_model` 与 `save_provider_profile` 校验的跨层契约测试，以及扩展后的双端黄金夹具对齐。
+- `src-tauri/tests/` 集成测试：覆盖三协议 `send_message` 单次快照路由与跨协议安全续聊、无激活配置/无激活模型前置 `INVALID_INPUT`、多 Profile 钥匙串隔离与删前存在性校验、`save_provider_profile`/`set_active_model` 激活态收敛、未保存草稿临时 `apiKey`（含空串拒登 `INVALID_INPUT`、无密钥报 `MISSING_API_KEY`）同步与禁跨变更 URL 复用旧密钥、运行中旧 run 快照隔离、`policy.json` 5 工具默认动作与 `SessionApprovalHook` 协作、属性矩阵防跨工具绕过测试（向 `file_write`/`file_edit` 注入多余 `command` 字段及向默认 `ask` 的 `terminal_exec` 传命中 `pathPattern` 的工作区内 `cwd` 均不得改判 `Allow`）、允许含内部空格的 `commandPattern`/`pathPattern` 与拦截空 matcher / 越界 `Allow` / 非终端 `commandPattern` / 非内置单工具 `Allow`、高危命令基线不可关闭及改策略清空 `SessionApprovalStore`。
 - 前端单测、`design-guard`、E2E 与亮/暗双模式截图锁住 `SettingsView`、`ModelSwitcher`、`localStorage` 零密钥与视觉去 AI 味红线；[T-024](../../specs/T-024-settings-multi-profile-and-policy.md) 验收通过后将本 ADR 状态改为 `accepted`。
