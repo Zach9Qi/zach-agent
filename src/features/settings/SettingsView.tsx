@@ -30,6 +30,7 @@ import { ProviderProfilesSection } from "./ProviderProfilesSection";
 import { SecurityPolicySection } from "./SecurityPolicySection";
 import {
   evaluateSettingsSearch,
+  SEARCH_EXAMPLE_KEYWORDS,
   SETTINGS_TABS,
   tokenizeQuery,
   type SettingsTabId,
@@ -333,7 +334,9 @@ export function SettingsView({
                 <Search size={24} strokeWidth={1.6} aria-hidden className="text-fg-tertiary" />
                 <h2 className="mt-3 text-heading text-fg">未找到匹配的设置项</h2>
                 <p className="mt-1.5 max-w-[380px] text-ui text-fg-secondary">
-                  可尝试搜索“外观”“模型”“密钥”“终端”“禁用路径”或“版本”等关键词。
+                  可尝试搜索
+                  {SEARCH_EXAMPLE_KEYWORDS.map((word) => `“${word}”`).join("、")}
+                  等关键词。
                 </p>
                 <Button
                   variant="outline"

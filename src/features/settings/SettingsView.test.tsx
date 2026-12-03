@@ -203,6 +203,16 @@ describe("SettingsView 独立多 Tab、搜索、多协议连接配置与持久�
     await pickCustomSelectOption(user, "主题外观", "浅色");
     expect(onThemeChange).toHaveBeenCalledWith("light");
 
+    // 搜索空态提示词“禁用路径”与“强制开启”均须精准命中对应真实分组，不得误空。
+    await user.clear(searchInput);
+    await user.type(searchInput, "禁用路径");
+    expect(screen.getByText("敏感路径禁用模式")).toBeVisible();
+    expect(screen.getByLabelText("新增禁用路径")).toBeVisible();
+
+    await user.clear(searchInput);
+    await user.type(searchInput, "强制开启");
+    expect(screen.getByText("高危命令拒绝基线")).toBeVisible();
+
     // 搜索模型名“deepseek”命中 OpenAI Chat 网关配置，不暴露不匹配分类。
     await user.clear(searchInput);
     await user.type(searchInput, "deepseek");
@@ -580,5 +590,36 @@ describe("SettingsView 独立多 Tab、搜索、多协议连接配置与持久�
     expect(screen.queryByRole("alert")).toBeNull();
     expect(screen.getByText(/浏览器预览模式下不可读取或保存本地安全策略/)).toBeVisible();
     expect(screen.getByRole("button", { name: "保存安全策略" })).toBeDisabled();
+  });
+
+  it("macOS 平台为设置导航顶部拖拽区预留 72px 交通灯安全距，Windows 保持紧凑内边距", () => {
+    const { rerender } = renderSettings({ platform: "macos" });
+    const macNav = screen.getByRole("navigation", { name: "设置导航" });
+    const macDragBar = macNav.querySelector("[data-tauri-drag-region]");
+    expect(macDragBar).not.toBeNull();
+    expect(macDragBar).toHaveClass("pl-[72px]");
+    expect(macDragBar).not.toHaveClass("pl-2.5");
+
+    rerender(
+      <SettingsView
+        theme="system"
+        onThemeChange={vi.fn()}
+        isDesktop
+        platform="windows"
+        runtimeStatus={baseStatus}
+        securityPolicy={basePolicy}
+        onSaveProfile={vi.fn().mockResolvedValue(undefined)}
+        onDeleteProfile={vi.fn().mockResolvedValue(undefined)}
+        onSyncModels={vi.fn().mockResolvedValue({ models: [] })}
+        onSelectActiveModel={vi.fn().mockResolvedValue(undefined)}
+        onSaveSecurityPolicy={vi.fn().mockResolvedValue(undefined)}
+        aboutSlot={null}
+      />,
+    );
+    const winDragBar = screen
+      .getByRole("navigation", { name: "设置导航" })
+      .querySelector("[data-tauri-drag-region]");
+    expect(winDragBar).toHaveClass("pl-2.5");
+    expect(winDragBar).not.toHaveClass("pl-[72px]");
   });
 });

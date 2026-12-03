@@ -200,13 +200,21 @@ for (const scheme of ["light", "dark"] as const) {
 
       await searchBox.fill("不存在的设置项xyz");
       await expect(page.getByRole("heading", { level: 2, name: "未找到匹配的设置项" })).toBeVisible();
+      await settle(page);
+      await page.screenshot({
+        path: testInfo.outputPath(`t028-settings-search-empty-${scheme}.png`),
+      });
       await page.getByRole("button", { name: "清除搜索" }).click();
       await expect(searchBox).toHaveValue("");
       await expect(page.getByRole("heading", { level: 1, name: "安全与权限" })).toBeVisible();
 
-      // 6. 切到“关于”Tab 并返回对话。
+      // 6. 切到“关于”Tab 并截图核验后返回对话。
       await page.getByRole("tab", { name: "关于" }).click();
       await expect(page.getByRole("heading", { level: 1, name: "关于" })).toBeVisible();
+      await settle(page);
+      await page.screenshot({
+        path: testInfo.outputPath(`t028-settings-about-${scheme}.png`),
+      });
       await page.getByRole("button", { name: "返回对话" }).click();
       await expect(page.getByRole("navigation", { name: "侧栏" })).toBeVisible();
 

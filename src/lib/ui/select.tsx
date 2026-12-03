@@ -104,6 +104,21 @@ function computePlacement(triggerRect: DOMRect, menuWidth = 0): MenuPlacement {
   };
 }
 
+function resolveTriggerLabel(el: HTMLButtonElement | null): string | undefined {
+  if (!el) return undefined;
+  const fromLabels = el.labels?.[0]?.textContent?.trim();
+  if (fromLabels) return fromLabels;
+  if (el.id) {
+    const escaped =
+      typeof CSS !== "undefined" && typeof CSS.escape === "function"
+        ? CSS.escape(el.id)
+        : el.id.replace(/["\\]/g, "\\$&");
+    const byFor = document.querySelector(`label[for="${escaped}"]`)?.textContent?.trim();
+    if (byFor) return byFor;
+  }
+  return undefined;
+}
+
 // 统一自定义下拉选择原语（docs/design/patterns.md 第 7 节）：
 // 替代全站原生下拉框，通过 Portal 避免滚动容器裁切并保持跨平台一致的静谧中性视觉。
 export function Select<T extends string = string>({
@@ -123,6 +138,7 @@ export function Select<T extends string = string>({
   const [prevDisabled, setPrevDisabled] = useState(disabled);
   const [highlightedIndex, setHighlightedIndex] = useState(-1);
   const [placement, setPlacement] = useState<MenuPlacement | null>(null);
+  const [fallbackListboxLabel, setFallbackListboxLabel] = useState<string | undefined>(undefined);
 
   const triggerRef = useRef<HTMLButtonElement>(null);
   const listboxRef = useRef<HTMLDivElement>(null);
@@ -153,6 +169,9 @@ export function Select<T extends string = string>({
       const triggerEl = triggerRef.current;
       if (triggerEl) {
         setPlacement(computePlacement(triggerEl.getBoundingClientRect()));
+        setFallbackListboxLabel(
+          ariaLabel || ariaLabelledBy ? undefined : resolveTriggerLabel(triggerEl),
+        );
       }
       let nextIdx: number;
       if (initialFocus === "selected" && selectedIndex >= 0 && !options[selectedIndex]?.disabled) {
@@ -165,7 +184,7 @@ export function Select<T extends string = string>({
       setHighlightedIndex(nextIdx);
       setOpen(true);
     },
-    [disabled, options, selectedIndex],
+    [ariaLabel, ariaLabelledBy, disabled, options, selectedIndex],
   );
 
   const selectOption = useCallback(
@@ -217,8 +236,8 @@ export function Select<T extends string = string>({
     if (!effectiveOpen) return;
 
     const handlePointerDown = (event: PointerEvent) => {
-      const target = event.target as Node | null;
-      if (!target) return;
+      const target = event.target;
+      if (!(target instanceof Node)) return;
       if (triggerRef.current?.contains(target) || listboxRef.current?.contains(target)) {
         return;
       }
@@ -234,8 +253,8 @@ export function Select<T extends string = string>({
     };
 
     const handleReposition = (event: Event) => {
-      const target = event.target as Node | null;
-      if (target && listboxRef.current?.contains(target)) return;
+      const target = event.target;
+      if (target instanceof Node && listboxRef.current?.contains(target)) return;
       const triggerEl = triggerRef.current;
       if (!triggerEl) {
         closeMenu(false);
@@ -375,7 +394,7 @@ export function Select<T extends string = string>({
             ref={listboxRef}
             id={listboxId}
             role="listbox"
-            aria-label={ariaLabel}
+            aria-label={ariaLabel ?? fallbackListboxLabel}
             aria-labelledby={ariaLabelledBy}
             style={{
               top: placement.top,
@@ -384,7 +403,7 @@ export function Select<T extends string = string>({
               minWidth: placement.minWidth,
               maxHeight: placement.maxHeight,
             }}
-            className="fixed z-50 overflow-y-auto rounded-md bg-surface-raised p-1 shadow-popover"
+            className="fixed z-50 max-w-[calc(100vw-1rem)] overflow-y-auto rounded-md bg-surface-raised p-1 shadow-popover"
           >
             {options.map((opt, index) => {
               const isSelected = opt.value === value;

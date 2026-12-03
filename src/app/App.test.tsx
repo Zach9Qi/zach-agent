@@ -1819,6 +1819,56 @@ describe("App 桌面工作台：跨平台窗口、设置、流式对话与多会
     expect(harness.setActiveModelInputs[0]?.model).toBe("claude-opus-4-1");
     expect(screen.getByRole("button", { name: "模型配置：claude-opus-4-1" })).toBeInTheDocument();
   });
+
+  it("macOS 独立设置页隐藏窗口三键并在设置导航顶部预留 72px 交通灯安全距", async () => {
+    setupDesktopMock({ platform: "macos", apiKeyConfigured: true });
+    render(<App />);
+
+    await screen.findByRole("heading", { level: 1, name: "开始新对话" });
+    await userEvent.click(screen.getByRole("button", { name: "设置" }));
+
+    const settingsNav = await screen.findByRole("navigation", { name: "设置导航" });
+    const dragBar = settingsNav.querySelector("[data-tauri-drag-region]");
+    expect(dragBar).toHaveClass("pl-[72px]");
+    expect(screen.queryByRole("button", { name: "最小化" })).not.toBeInTheDocument();
+    expect(screen.queryByRole("button", { name: "最大化" })).not.toBeInTheDocument();
+    expect(screen.queryByRole("button", { name: "关闭" })).not.toBeInTheDocument();
+  });
+
+  it("空白新会话经目录选择器选定的工作区在取消或新建会话后仍可在同进程选择器列表中点选复用且不写 localStorage", async () => {
+    const harness = setupDesktopMock({ platform: "windows", apiKeyConfigured: true });
+    harness.dialogPaths.push("C:\\work\\ephemeral-dir");
+    render(<App />);
+
+    await screen.findByRole("heading", { level: 1, name: "开始新对话" });
+
+    // 空白新会话下通过“打开文件夹...”选择目录（尚未建会话，不写 SQLite）。
+    await userEvent.click(screen.getByRole("button", { name: "绑定会话工作区" }));
+    await userEvent.click(screen.getByRole("button", { name: "打开文件夹..." }));
+    expect(screen.getByRole("button", { name: "当前工作区：C:\\work\\ephemeral-dir" })).toBeInTheDocument();
+
+    // 选回“不使用工作区”退回纯对话，再点击“新建会话”。
+    await userEvent.click(screen.getByRole("button", { name: "当前工作区：C:\\work\\ephemeral-dir" }));
+    await userEvent.click(screen.getByRole("button", { name: /不使用工作区/ }));
+    expect(screen.getByRole("button", { name: "绑定会话工作区" })).toBeInTheDocument();
+
+    await userEvent.click(screen.getByRole("button", { name: "新建会话" }));
+
+    // 再次打开工作区选择器，本进程记忆的 ephemeral-dir 仍在可选列表中且可一键复用绑定。
+    await userEvent.click(screen.getByRole("button", { name: "绑定会话工作区" }));
+    const dialog = screen.getByRole("dialog", { name: "会话工作区" });
+    expect(dialog).toHaveTextContent("C:\\work\\ephemeral-dir");
+    await userEvent.click(within(dialog).getByRole("button", { name: /ephemeral-dir/ }));
+    expect(screen.getByRole("button", { name: "当前工作区：C:\\work\\ephemeral-dir" })).toBeInTheDocument();
+
+    // 严禁把工作区路径写入 localStorage。
+    for (let i = 0; i < window.localStorage.length; i += 1) {
+      const k = window.localStorage.key(i) ?? "";
+      const v = window.localStorage.getItem(k) ?? "";
+      expect(k).toBe(THEME_STORAGE_KEY);
+      expect(v).not.toContain("ephemeral-dir");
+    }
+  });
 });
 
 // vitest 里 DEV 恒为 true，上面的用例测不到生产分支；这里锁住源码形态，产物本身由 CI 的 dist 检查兜底。

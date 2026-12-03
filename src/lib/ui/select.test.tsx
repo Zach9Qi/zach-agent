@@ -64,6 +64,8 @@ describe("Select 自定义下拉选择原语", () => {
 
     const listbox = screen.getByRole("listbox");
     expect(listbox.parentElement).toBe(document.body);
+    expect(listbox).toHaveAccessibleName("主题外观");
+    expect(listbox).toHaveClass("max-w-[calc(100vw-1rem)]");
     expect(within(listbox).getByRole("option", { name: "跟随系统" })).toHaveAttribute(
       "aria-selected",
       "true",
@@ -97,16 +99,22 @@ describe("Select 自定义下拉选择原语", () => {
       "true",
     );
 
-    // 当前在 system，按 ArrowDown 应跳过 disabled 的 light 直接落到 dark。
+    // 当前在 system，按 ArrowDown 应跳过 disabled 的 light 直接落到 dark，同时更新 aria-activedescendant。
     await user.keyboard("{ArrowDown}");
-    await user.keyboard("{Enter}");
+    const darkOption = within(listbox).getByRole("option", { name: "深色" });
+    expect(trigger).toHaveAttribute("aria-activedescendant", darkOption.id);
+    await user.keyboard(" ");
     expect(onChange).toHaveBeenCalledWith("dark");
     expect(screen.queryByRole("listbox")).not.toBeInTheDocument();
     expect(trigger).toHaveFocus();
 
-    // 再次打开后 Home 跳回第一项 system，End 跳到最后一项 dark。
+    // 再次打开后 Home 跳回第一项 system，Enter 确认。
     await user.keyboard(" ");
     await user.keyboard("{Home}");
+    const systemOption = within(screen.getByRole("listbox")).getByRole("option", {
+      name: "跟随系统",
+    });
+    expect(trigger).toHaveAttribute("aria-activedescendant", systemOption.id);
     await user.keyboard("{Enter}");
     expect(onChange).toHaveBeenLastCalledWith("system");
 
@@ -114,6 +122,12 @@ describe("Select 自定义下拉选择原语", () => {
     await user.keyboard("{End}");
     await user.keyboard("{Enter}");
     expect(onChange).toHaveBeenLastCalledWith("dark");
+
+    // 展开态按 Tab 关闭弹层，避免挡住后续焦点。
+    await user.keyboard("{ArrowDown}");
+    expect(screen.getByRole("listbox")).toBeInTheDocument();
+    await user.keyboard("{Tab}");
+    expect(screen.queryByRole("listbox")).not.toBeInTheDocument();
   });
 
   it("按 Escape 关闭弹层、阻断向全局监听器冒泡并归还焦点；点击外部自动关闭", async () => {
@@ -169,6 +183,94 @@ describe("Select 自定义下拉选择原语", () => {
 
     const emptyTrigger = screen.getByLabelText("未选演示");
     expect(emptyTrigger).toHaveTextContent("请选择一项");
+  });
+
+  it("展开态切为禁用时同步收起，解除禁用后不意外自动重弹", async () => {
+    const user = userEvent.setup();
+    const { rerender } = render(
+      <Select
+        aria-label="动态禁用"
+        value="system"
+        options={THEME_OPTIONS}
+        onValueChange={vi.fn()}
+      />,
+    );
+
+    const trigger = screen.getByRole("combobox", { name: "动态禁用" });
+    await user.click(trigger);
+    expect(screen.getByRole("listbox")).toBeInTheDocument();
+
+    rerender(
+      <Select
+        aria-label="动态禁用"
+        value="system"
+        disabled
+        options={THEME_OPTIONS}
+        onValueChange={vi.fn()}
+      />,
+    );
+    expect(screen.queryByRole("listbox")).not.toBeInTheDocument();
+
+    rerender(
+      <Select
+        aria-label="动态禁用"
+        value="system"
+        disabled={false}
+        options={THEME_OPTIONS}
+        onValueChange={vi.fn()}
+      />,
+    );
+    expect(screen.queryByRole("listbox")).not.toBeInTheDocument();
+  });
+
+  it("视口底部不足时向上展开、右半区右对齐触发器，且列表内滚动不关、触发器滚出视口自动关闭", async () => {
+    const user = userEvent.setup();
+    const origInnerWidth = window.innerWidth;
+    const origInnerHeight = window.innerHeight;
+    Object.defineProperty(window, "innerWidth", { value: 800, configurable: true });
+    Object.defineProperty(window, "innerHeight", { value: 600, configurable: true });
+
+    try {
+      render(
+        <Select
+          aria-label="视口定位"
+          value="system"
+          options={THEME_OPTIONS}
+          onValueChange={vi.fn()}
+        />,
+      );
+      const trigger = screen.getByRole("combobox", { name: "视口定位" });
+
+      // 触发器位于右半区底部：应向上展开（bottom 定位）并右对齐（720 - 120 = 600）。
+      let currentRect = new DOMRect(640, 540, 80, 32);
+      vi.spyOn(trigger, "getBoundingClientRect").mockImplementation(() => currentRect);
+
+      await user.click(trigger);
+      const listbox = screen.getByRole("listbox", { name: "视口定位" });
+      expect(listbox.style.bottom).toBe("64px");
+      expect(listbox.style.top).toBe("");
+      expect(listbox.style.left).toBe("600px");
+
+      // 列表内部滚动不应关闭弹层。
+      fireEvent.scroll(listbox);
+      expect(screen.getByRole("listbox")).toBeInTheDocument();
+
+      // 触发器随外部容器滚出视口上方时自动关闭弹层。
+      currentRect = new DOMRect(640, -50, 80, 32);
+      fireEvent.scroll(window);
+      expect(screen.queryByRole("listbox")).not.toBeInTheDocument();
+
+      // 触发器靠近左边缘顶部：向下展开（top 定位）且 left 不小于 8px 安全距。
+      currentRect = new DOMRect(2, 40, 80, 32);
+      await user.click(trigger);
+      const downListbox = screen.getByRole("listbox", { name: "视口定位" });
+      expect(downListbox.style.top).toBe("76px");
+      expect(downListbox.style.bottom).toBe("");
+      expect(downListbox.style.left).toBe("8px");
+    } finally {
+      Object.defineProperty(window, "innerWidth", { value: origInnerWidth, configurable: true });
+      Object.defineProperty(window, "innerHeight", { value: origInnerHeight, configurable: true });
+    }
   });
 
   it("全站业务与样板组件源码不再使用原生 <select> 元素", () => {

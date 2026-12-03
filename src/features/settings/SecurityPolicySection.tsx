@@ -19,6 +19,7 @@ import type {
 
 import {
   matchSettingsQuery,
+  SECURITY_BASELINE_KEYWORDS,
   SECURITY_BUILTIN_KEYWORDS,
   SECURITY_CUSTOM_RULES_KEYWORDS,
   SECURITY_DENIED_PATHS_KEYWORDS,
@@ -399,7 +400,7 @@ export function SecurityPolicySection({
     : BUILTIN_TOOL_ROWS;
   const showBaselineRow =
     !isSearching ||
-    matchSettingsQuery(searchQuery, "高危命令拒绝基线 强制开启 根目录 提权 终端 terminal_exec") ||
+    matchSettingsQuery(searchQuery, SECURITY_BASELINE_KEYWORDS) ||
     matchingBuiltinRows.length === 0;
   const visibleBuiltinRows =
     !isSearching || matchingBuiltinRows.length === 0 ? BUILTIN_TOOL_ROWS : matchingBuiltinRows;
