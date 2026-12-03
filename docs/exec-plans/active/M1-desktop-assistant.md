@@ -1,6 +1,6 @@
 ---
 status: active
-updated: 2026-12-02
+updated: 2026-12-03
 ---
 
 # 执行计划：M1 日常主力使用的极简多模型桌面助手
@@ -75,3 +75,4 @@ updated: 2026-12-02
 - 2026-12-02：T-013 完成，达成 M1“能对话”纵向切片里程碑：新增 `src/types/chat.ts`、`src/lib/theme.ts`、`src/services/chat.ts` 及跨平台通顶双栏窗口壳（`Sidebar`/`TitleBar`）、主画布流式对话（`ChatWorkspace`）与最小设置视图（`SettingsView`，经 slot 注入 `AppInfoPanel`），补齐 `ListRow` 禁用态并升级 Vitest 与 Playwright E2E 覆盖流式多轮、切设置保留状态、停止取消、新建会话隔离旧 `runId`、主题切换及无 Tauri 降级，亮/暗双模式截图核验通过，[ADR-0010](../../architecture/adr/0010-tauri-ipc-streaming-and-window-shell.md) 转为 `accepted`。
 - 2026-12-02：完成第四批“持久化与可观测”切片规划，新增 [ADR-0011](../../architecture/adr/0011-sqlite-persistence-and-trace-timeline-contract.md) 与 [T-018](../../specs/T-018-session-list-and-sqlite-persistence.md)、[T-019](../../specs/T-019-trace-timeline-and-persistence.md) spec 并更新任务表，待合并后按 `T-018 → T-019` 顺序实施。
 - 2026-12-02：T-018 完成：`agent-core::Storage` 扩为 9 方法并同步 6 处实现；`storage-sqlite` 支持缺失父目录自动建库、重命名不改时间与级联删除；`src-tauri` 在 `.setup` 接入 `app_data_dir/zach-agent.sqlite`、`RunRegistry` 新增 `SessionSlot::Deleting` + `DeleteSlotGuard` 与拿锁后二次 `get_session` 消除 TOCTOU、新增 4 个最小授权会话管理 IPC 命令（全表 9 命令）并实现 `project_session_detail` 严禁混入 `Role::Tool`/`opaque`；前端新增 `SessionList` 时间分组、行内重命名/删除确认与 `App.tsx` 多会话独立后台流及 `loadSeq` 防乱序，全量门禁与亮/暗双模式截图验收通过。
+- 2026-12-03：T-021 完成，按“发布前不做兼容”删除 `storage-sqlite` 的 v1 DDL 与 v1→v2 迁移，改为单份 Schema v2 直建（新增列去掉回填默认值），`user_version` 非 0 且非 2 一律零侵入拒绝并提示删库重建；同步修订 [ADR-0008](../../architecture/adr/0008-sqlite-storage-schema-and-trace-redaction.md) 与 [ADR-0011](../../architecture/adr/0011-sqlite-persistence-and-trace-timeline-contract.md)。

@@ -1,26 +1,29 @@
-//! SQLite 连接 PRAGMA 初始化与基于 `PRAGMA user_version` 的版本迁移（见 ADR-0008、ADR-0011）。
+//! SQLite 连接 PRAGMA 初始化与单版本 Schema 建表（见 ADR-0008、ADR-0011）。
+//!
+//! 首个正式版本前不做迁移（AGENTS.md“发布前不做兼容”）：`PRAGMA user_version` 只作 Schema 指纹，
+//! 空库直接建当前表结构，其余版本一律拒绝，由用户删除本地库后重建。
 
 use agent_core::CoreError;
 use rusqlite::{Connection, TransactionBehavior};
 
-/// 当前单文件 SQLite Schema 版本（写入 `PRAGMA user_version`）。
+/// 当前单文件 SQLite Schema 版本（写入 `PRAGMA user_version`）；改 Schema 时直接改 DDL 并递增。
 pub const CURRENT_SCHEMA_VERSION: u32 = 2;
 
 /// 连接锁等待超时（毫秒），防止 WAL 并发写时瞬时触发 `SQLITE_BUSY`。
 pub(crate) const BUSY_TIMEOUT_MS: u32 = 5000;
 
-const SCHEMA_V1_SQL: &str = r#"
-CREATE TABLE IF NOT EXISTS sessions (
+const SCHEMA_SQL: &str = r#"
+CREATE TABLE sessions (
     id TEXT PRIMARY KEY NOT NULL,
     title TEXT NOT NULL,
     model TEXT NULL,
     created_at_ms INTEGER NOT NULL,
     updated_at_ms INTEGER NOT NULL
 );
-CREATE INDEX IF NOT EXISTS idx_sessions_updated
+CREATE INDEX idx_sessions_updated
     ON sessions (updated_at_ms DESC, created_at_ms DESC, id ASC);
 
-CREATE TABLE IF NOT EXISTS messages (
+CREATE TABLE messages (
     id TEXT PRIMARY KEY NOT NULL,
     session_id TEXT NOT NULL REFERENCES sessions(id) ON DELETE CASCADE,
     seq INTEGER NOT NULL,
@@ -29,10 +32,10 @@ CREATE TABLE IF NOT EXISTS messages (
     created_at_ms INTEGER NOT NULL,
     UNIQUE (session_id, seq)
 );
-CREATE INDEX IF NOT EXISTS idx_messages_session_seq
+CREATE INDEX idx_messages_session_seq
     ON messages (session_id, seq ASC);
 
-CREATE TABLE IF NOT EXISTS traces (
+CREATE TABLE traces (
     id TEXT PRIMARY KEY NOT NULL,
     session_id TEXT NOT NULL REFERENCES sessions(id) ON DELETE CASCADE,
     step_index INTEGER NOT NULL,
@@ -46,29 +49,21 @@ CREATE TABLE IF NOT EXISTS traces (
     reasoning_tokens INTEGER NULL,
     total_tokens INTEGER NULL,
     tool_calls_json TEXT NOT NULL,
-    created_at_ms INTEGER NOT NULL
+    created_at_ms INTEGER NOT NULL,
+    turn_seq INTEGER NOT NULL,
+    run_id TEXT NOT NULL,
+    status TEXT NOT NULL,
+    error TEXT NULL
 );
-CREATE INDEX IF NOT EXISTS idx_traces_session_step
-    ON traces (session_id, step_index ASC, created_at_ms ASC, id ASC);
-"#;
-
-/// v1 → v2（ADR-0011 第 2 节）：Trace 增加轮次锚点、运行 ID、显式终态与错误文本，
-/// 旧数据按 `turn_seq = 0`、`status = 'completed'` 无损回填，并以按轮排序的新索引替换旧索引。
-const MIGRATE_V1_TO_V2_SQL: &str = r#"
-ALTER TABLE traces ADD COLUMN turn_seq INTEGER NOT NULL DEFAULT 0;
-ALTER TABLE traces ADD COLUMN run_id TEXT NOT NULL DEFAULT '';
-ALTER TABLE traces ADD COLUMN status TEXT NOT NULL DEFAULT 'completed';
-ALTER TABLE traces ADD COLUMN error TEXT NULL;
-DROP INDEX IF EXISTS idx_traces_session_step;
-CREATE INDEX IF NOT EXISTS idx_traces_session_turn_step
+CREATE INDEX idx_traces_session_turn_step
     ON traces (session_id, turn_seq ASC, step_index ASC, created_at_ms ASC, id ASC);
 "#;
 
-/// 配置连接 PRAGMA 并在 `BEGIN IMMEDIATE` 事务内执行幂等 Schema 迁移。
+/// 配置连接 PRAGMA，并在 `BEGIN IMMEDIATE` 事务内为空库建表。
 ///
-/// 顺序约定：先设置 `busy_timeout` 与 `foreign_keys`，再预检查 `user_version` 以便对未来版本库
-/// 零侵入直接拒绝（不改动既有文件的 `journal_mode`），之后才为文件库启用 WAL 并执行事务迁移。
-pub(crate) fn configure_and_migrate(
+/// 顺序约定：先设置 `busy_timeout` 与 `foreign_keys`，再预检查 `user_version` 以便对非当前版本库
+/// 零侵入直接拒绝（不改动既有文件的 `journal_mode`），之后才为文件库启用 WAL 并在事务内建表。
+pub(crate) fn configure_and_init_schema(
     conn: &mut Connection,
     is_file_db: bool,
 ) -> Result<(), CoreError> {
@@ -98,7 +93,7 @@ pub(crate) fn configure_and_migrate(
             message: "CURRENT_SCHEMA_VERSION 超出 SQLite user_version i32 范围".into(),
         })?;
 
-    // 在修改文件 journal_mode 之前预检版本，拒绝打开高版本或非法负版本数据库且不修改文件头。
+    // 在修改文件 journal_mode 之前预检版本，拒绝打开非当前版本数据库且不修改文件头。
     let pre_version = read_user_version(conn)?;
     ensure_supported_version(pre_version, current_version_i32)?;
 
@@ -122,26 +117,18 @@ pub(crate) fn configure_and_migrate(
     let tx = conn
         .transaction_with_behavior(TransactionBehavior::Immediate)
         .map_err(|err| CoreError::Storage {
-            message: format!("开启迁移 BEGIN IMMEDIATE 事务失败: {err}"),
+            message: format!("开启建表 BEGIN IMMEDIATE 事务失败: {err}"),
         })?;
 
+    // 预检与加锁之间可能有并发连接已完成建表，需在事务内复核。
     let tx_version = read_user_version(&tx)?;
     ensure_supported_version(tx_version, current_version_i32)?;
 
-    // 新库与 v1 存量库走同一条 v1 DDL + 增量迁移路径，保证两者最终表结构逐列一致。
     if tx_version == 0 {
-        tx.execute_batch(SCHEMA_V1_SQL)
+        tx.execute_batch(SCHEMA_SQL)
             .map_err(|err| CoreError::Storage {
-                message: format!("执行 Schema v1 建表 DDL 失败: {err}"),
+                message: format!("执行 Schema v{current_version_i32} 建表 DDL 失败: {err}"),
             })?;
-    }
-    if tx_version <= 1 {
-        tx.execute_batch(MIGRATE_V1_TO_V2_SQL)
-            .map_err(|err| CoreError::Storage {
-                message: format!("执行 Schema v1 → v2 迁移失败: {err}"),
-            })?;
-    }
-    if tx_version < current_version_i32 {
         tx.pragma_update(None, "user_version", current_version_i32)
             .map_err(|err| CoreError::Storage {
                 message: format!("写入 PRAGMA user_version = {current_version_i32} 失败: {err}"),
@@ -149,7 +136,7 @@ pub(crate) fn configure_and_migrate(
     }
 
     tx.commit().map_err(|err| CoreError::Storage {
-        message: format!("提交 Schema 迁移事务失败: {err}"),
+        message: format!("提交 Schema 建表事务失败: {err}"),
     })?;
 
     Ok(())
@@ -162,11 +149,13 @@ fn read_user_version(conn: &Connection) -> Result<i32, CoreError> {
         })
 }
 
-fn ensure_supported_version(found: i32, supported: i32) -> Result<(), CoreError> {
-    if found < 0 || found > supported {
+/// 只接受空库（`0`）与当前版本；其余版本不迁移，提示用户删除本地库重建。
+fn ensure_supported_version(found: i32, current: i32) -> Result<(), CoreError> {
+    if found != 0 && found != current {
         return Err(CoreError::Storage {
             message: format!(
-                "不支持的 SQLite Schema 版本 {found}（当前客户端仅支持 0..={supported}）"
+                "不支持的 SQLite Schema 版本 {found}（当前仅支持 {current}）。\
+                 首个正式版本前不做数据迁移，请删除本地数据库文件后重启以重建"
             ),
         });
     }
@@ -177,15 +166,15 @@ fn ensure_supported_version(found: i32, supported: i32) -> Result<(), CoreError>
 mod tests {
     use rusqlite::Connection;
 
-    use super::{BUSY_TIMEOUT_MS, CURRENT_SCHEMA_VERSION, SCHEMA_V1_SQL, configure_and_migrate};
+    use super::{BUSY_TIMEOUT_MS, CURRENT_SCHEMA_VERSION, configure_and_init_schema};
     use agent_core::CoreError;
 
     #[test]
-    fn memory_migration_sets_pragmas_tables_indexes_and_is_idempotent() {
+    fn memory_init_sets_pragmas_tables_indexes_and_is_idempotent() {
         let mut conn = Connection::open_in_memory().expect("打开内存库失败");
-        configure_and_migrate(&mut conn, false).expect("首次迁移失败");
-        // 二次迁移保持幂等。
-        configure_and_migrate(&mut conn, false).expect("重复迁移应幂等成功");
+        configure_and_init_schema(&mut conn, false).expect("首次建表失败");
+        // 二次打开保持幂等。
+        configure_and_init_schema(&mut conn, false).expect("重复打开应幂等成功");
 
         let user_version: i32 = conn
             .pragma_query_value(None, "user_version", |r| r.get(0))
@@ -236,11 +225,11 @@ mod tests {
     }
 
     #[test]
-    fn file_migration_enables_wal_normal_sync_foreign_keys_and_busy_timeout() {
+    fn file_init_enables_wal_normal_sync_foreign_keys_and_busy_timeout() {
         let dir = tempfile::tempdir().expect("创建临时目录失败");
         let db_path = dir.path().join("pragma-check.sqlite");
         let mut conn = Connection::open(&db_path).expect("打开临时文件库失败");
-        configure_and_migrate(&mut conn, true).expect("文件库迁移失败");
+        configure_and_init_schema(&mut conn, true).expect("文件库建表失败");
 
         let mode: String = conn
             .pragma_query_value(None, "journal_mode", |r| r.get(0))
@@ -273,13 +262,13 @@ mod tests {
     }
 
     #[test]
-    fn migration_rejects_future_and_negative_user_version() {
-        for bad_version in [3, 99, -1] {
+    fn rejects_non_current_user_version() {
+        for bad_version in [1, 3, 99, -1] {
             let mut conn = Connection::open_in_memory().expect("打开内存库失败");
             conn.pragma_update(None, "user_version", bad_version)
                 .expect("写入测试 user_version 失败");
-            let err =
-                configure_and_migrate(&mut conn, false).expect_err("非法 Schema 版本必须被拒绝");
+            let err = configure_and_init_schema(&mut conn, false)
+                .expect_err("非法 Schema 版本必须被拒绝");
             assert!(
                 matches!(err, CoreError::Storage { .. }),
                 "版本 {bad_version} 应返回 CoreError::Storage，实际：{err:?}"
@@ -301,62 +290,90 @@ mod tests {
             .expect("收集列名失败")
     }
 
+    /// 发布前不做迁移：v1 存量库必须被拒绝，且表结构、数据与版本号零改写。
     #[test]
-    fn migrates_v1_traces_losslessly_to_v2_and_matches_fresh_schema() {
+    fn rejects_v1_database_without_modifying_it() {
         let mut legacy = Connection::open_in_memory().expect("打开内存库失败");
-        legacy.execute_batch(SCHEMA_V1_SQL).expect("建 v1 表失败");
-        legacy
-            .pragma_update(None, "user_version", 1)
-            .expect("写 v1 版本失败");
         legacy
             .execute_batch(
-                "INSERT INTO sessions (id, title, created_at_ms, updated_at_ms)
-                     VALUES ('s1', 't', 1, 2);
-                 INSERT INTO traces (
-                     id, session_id, step_index, model, duration_ms, stop_reason_json,
-                     input_tokens, output_tokens, tool_calls_json, created_at_ms
-                 ) VALUES ('legacy-1', 's1', 0, 'm', 10, NULL, 1, 2, '[]', 3);",
+                "CREATE TABLE traces (
+                     id TEXT PRIMARY KEY NOT NULL,
+                     session_id TEXT NOT NULL,
+                     step_index INTEGER NOT NULL,
+                     duration_ms INTEGER NOT NULL
+                 );
+                 INSERT INTO traces (id, session_id, step_index, duration_ms)
+                     VALUES ('legacy-1', 's1', 0, 10);
+                 PRAGMA user_version = 1;",
             )
-            .expect("写入 v1 存量数据失败");
+            .expect("构造 v1 存量库失败");
+        let columns_before = trace_columns(&legacy);
 
-        configure_and_migrate(&mut legacy, false).expect("v1 → v2 迁移失败");
-        configure_and_migrate(&mut legacy, false).expect("v2 重复打开应幂等");
+        let err = configure_and_init_schema(&mut legacy, false).expect_err("v1 库必须被拒绝");
+        let CoreError::Storage { message } = &err else {
+            panic!("v1 库应返回 CoreError::Storage，实际：{err:?}");
+        };
+        assert!(
+            message.contains("删除"),
+            "错误信息须提示删除本地库重建：{message}"
+        );
 
         let version: i32 = legacy
             .pragma_query_value(None, "user_version", |r| r.get(0))
             .expect("读取 user_version 失败");
-        assert_eq!(version, 2);
-        let (turn_seq, run_id, status, error, duration): (i64, String, String, Option<String>, i64) =
-            legacy
-                .query_row(
-                    "SELECT turn_seq, run_id, status, error, duration_ms FROM traces WHERE id = 'legacy-1'",
-                    [],
-                    |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?, r.get(4)?)),
-                )
-                .expect("读取迁移后存量 Trace 失败");
-        assert_eq!(turn_seq, 0);
-        assert_eq!(run_id, "");
-        assert_eq!(status, "completed");
-        assert_eq!(error, None);
-        assert_eq!(duration, 10, "迁移不得改动原有列数据");
-
-        let old_index: i64 = legacy
+        assert_eq!(version, 1, "拒绝后不得改写 user_version");
+        assert_eq!(
+            trace_columns(&legacy),
+            columns_before,
+            "拒绝后不得改动表结构"
+        );
+        let duration: i64 = legacy
             .query_row(
-                "SELECT COUNT(*) FROM sqlite_master WHERE type = 'index' AND name = 'idx_traces_session_step'",
+                "SELECT duration_ms FROM traces WHERE id = 'legacy-1'",
                 [],
                 |r| r.get(0),
             )
-            .expect("查询旧索引失败");
-        assert_eq!(old_index, 0, "v1 旧索引须被移除");
+            .expect("v1 存量数据必须完好");
+        assert_eq!(duration, 10);
+    }
 
+    #[test]
+    fn fresh_schema_creates_current_trace_columns_directly() {
         let mut fresh = Connection::open_in_memory().expect("打开内存库失败");
-        configure_and_migrate(&mut fresh, false).expect("新库迁移失败");
-        assert_eq!(trace_columns(&fresh), trace_columns(&legacy));
-        assert!(trace_columns(&fresh).ends_with(&[
-            "turn_seq".to_owned(),
-            "run_id".to_owned(),
-            "status".to_owned(),
-            "error".to_owned(),
-        ]));
+        configure_and_init_schema(&mut fresh, false).expect("新库建表失败");
+        assert_eq!(
+            trace_columns(&fresh),
+            [
+                "id",
+                "session_id",
+                "step_index",
+                "model",
+                "duration_ms",
+                "stop_reason_json",
+                "input_tokens",
+                "output_tokens",
+                "cache_read_tokens",
+                "cache_creation_tokens",
+                "reasoning_tokens",
+                "total_tokens",
+                "tool_calls_json",
+                "created_at_ms",
+                "turn_seq",
+                "run_id",
+                "status",
+                "error",
+            ]
+        );
+        let status_default: Option<String> = fresh
+            .query_row(
+                "SELECT dflt_value FROM pragma_table_info('traces') WHERE name = 'status'",
+                [],
+                |r| r.get(0),
+            )
+            .expect("读取 status 默认值失败");
+        assert_eq!(
+            status_default, None,
+            "status 由写入方显式给出，不设回填默认值"
+        );
     }
 }

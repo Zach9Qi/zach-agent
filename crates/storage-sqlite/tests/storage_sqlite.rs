@@ -398,11 +398,11 @@ async fn reopen_file_restores_sessions_ir_messages_traces_and_updated_at() {
 }
 
 #[tokio::test]
-async fn rejects_future_and_negative_schema_versions_and_reopen_v1_is_idempotent() {
-    // 1. v1 幂等重开与 PRAGMA 验证。
-    let (_dir1, v1_path) = temp_db_path();
+async fn rejects_future_and_negative_schema_versions_and_reopen_is_idempotent() {
+    // 1. 当前版本幂等重开与 PRAGMA 验证。
+    let (_dir1, current_path) = temp_db_path();
     {
-        let storage = SqliteStorage::open(&v1_path).expect("首次打开 v1 失败");
+        let storage = SqliteStorage::open(&current_path).expect("首次打开失败");
         storage
             .create_session(make_session("s1", "主会话", None, 100, 100))
             .await
@@ -422,7 +422,7 @@ async fn rejects_future_and_negative_schema_versions_and_reopen_v1_is_idempotent
             .expect("写入消息失败");
     }
     // 再次打开应幂等且数据完好。
-    let reopened = SqliteStorage::open(&v1_path).expect("二次重开 v1 失败");
+    let reopened = SqliteStorage::open(&current_path).expect("二次重开失败");
     assert_eq!(
         reopened
             .load_messages("s1")
@@ -433,7 +433,7 @@ async fn rejects_future_and_negative_schema_versions_and_reopen_v1_is_idempotent
     );
     drop(reopened);
 
-    let raw = Connection::open(&v1_path).expect("原生连接打开 v1 失败");
+    let raw = Connection::open(&current_path).expect("原生连接打开失败");
     let version: i32 = raw
         .pragma_query_value(None, "user_version", |row| row.get(0))
         .expect("读取 user_version 失败");
@@ -1864,7 +1864,7 @@ fn v2_trace(id: &str, run_id: &str, turn_seq: u64, step_index: u32, created: i64
 }
 
 #[tokio::test]
-async fn opens_v1_file_db_and_migrates_traces_to_v2_with_completed_backfill() {
+async fn rejects_v1_file_db_without_touching_it_and_hints_rebuild() {
     let (_dir, path) = temp_db_path();
     {
         // 手工构造 T-016 时期的 v1 文件库（含一条旧 Trace）。
@@ -1898,34 +1898,67 @@ async fn opens_v1_file_db_and_migrates_traces_to_v2_with_completed_backfill() {
         .expect("写入 v1 结构失败");
     }
 
-    let storage = SqliteStorage::open(&path).expect("v1 库应可无损迁移打开");
-    let migrated = storage
-        .load_traces("sess-v2")
-        .await
-        .expect("读迁移后 Trace 失败");
-    assert_eq!(migrated.len(), 1);
-    assert_eq!(migrated[0].id, "legacy");
-    assert_eq!(migrated[0].status, TraceStepStatus::Completed);
-    assert_eq!(migrated[0].turn_seq, 0);
-    assert_eq!(migrated[0].run_id, "");
-    assert_eq!(migrated[0].error, None);
-    assert_eq!(migrated[0].duration_ms, 77);
-    assert_eq!(migrated[0].model.as_deref(), Some("old-model"));
+    // 发布前不做迁移：v1 库拒绝打开并提示删库重建，文件内容与头部零改写。
+    let err = SqliteStorage::open(&path).expect_err("v1 库必须被拒绝");
+    assert!(
+        matches!(&err, CoreError::Storage { message } if message.contains("删除")),
+        "错误须为 Storage 并提示删除本地库重建：{err:?}"
+    );
 
-    // 迁移后写入跨轮 Trace：turn 2 的 step 0 先写、turn 0 的 step 1 后写，读取须按轮归并
+    let raw = Connection::open(&path).expect("原生连接失败");
+    let version: i32 = raw
+        .pragma_query_value(None, "user_version", |row| row.get(0))
+        .expect("读 user_version 失败");
+    assert_eq!(version, 1, "拒绝后不得改写 user_version");
+    let journal_mode: String = raw
+        .pragma_query_value(None, "journal_mode", |row| row.get(0))
+        .expect("读 journal_mode 失败");
+    assert_ne!(
+        journal_mode.to_ascii_lowercase(),
+        "wal",
+        "拒绝 v1 库时不得先修改文件 journal_mode"
+    );
+    let legacy_duration: i64 = raw
+        .query_row(
+            "SELECT duration_ms FROM traces WHERE id = 'legacy'",
+            [],
+            |row| row.get(0),
+        )
+        .expect("v1 存量 Trace 必须完好");
+    assert_eq!(legacy_duration, 77);
+    let added_columns: i64 = raw
+        .query_row(
+            "SELECT COUNT(*) FROM pragma_table_info('traces') WHERE name IN ('turn_seq', 'run_id', 'status', 'error')",
+            [],
+            |row| row.get(0),
+        )
+        .expect("查询 traces 列失败");
+    assert_eq!(added_columns, 0, "拒绝后不得给 v1 表加列");
+}
+
+#[tokio::test]
+async fn file_db_orders_traces_by_turn_across_reopen_and_rejects_unknown_status() {
+    let (_dir, path) = temp_db_path();
+    let storage = SqliteStorage::open(&path).expect("打开新文件库失败");
+    storage
+        .create_session(make_session("sess-v2", "会话", None, 1, 2))
+        .await
+        .expect("创建会话失败");
+    // 乱序写入跨轮 Trace：turn 2 的 step 0 先于 turn 0 的 step 1 写入，读取须按轮归并
     storage
         .append_traces(
             "sess-v2",
             &[
+                v2_trace("r0:step:0", "r0", 0, 0, 10),
                 v2_trace("r2:step:0", "r2", 2, 0, 50),
                 v2_trace("r1:step:1", "r1", 0, 1, 60),
             ],
         )
         .await
-        .expect("写入 v2 Trace 失败");
+        .expect("写入 Trace 失败");
     drop(storage);
 
-    let reopened = SqliteStorage::open(&path).expect("重开 v2 库失败");
+    let reopened = SqliteStorage::open(&path).expect("重开文件库失败");
     let ordered: Vec<(String, u64, u32)> = reopened
         .load_traces("sess-v2")
         .await
@@ -1936,7 +1969,7 @@ async fn opens_v1_file_db_and_migrates_traces_to_v2_with_completed_backfill() {
     assert_eq!(
         ordered,
         vec![
-            ("legacy".to_owned(), 0, 0),
+            ("r0:step:0".to_owned(), 0, 0),
             ("r1:step:1".to_owned(), 0, 1),
             ("r2:step:0".to_owned(), 2, 0),
         ],
@@ -1960,8 +1993,11 @@ async fn opens_v1_file_db_and_migrates_traces_to_v2_with_completed_backfill() {
     assert_eq!(index_names, vec!["idx_traces_session_turn_step".to_owned()]);
 
     // 无法识别的 status 取值按损坏行处理，返回 Storage 错误而不 panic 或静默降级。
-    raw.execute("UPDATE traces SET status = 'bogus' WHERE id = 'legacy'", [])
-        .expect("篡改 status 失败");
+    raw.execute(
+        "UPDATE traces SET status = 'bogus' WHERE id = 'r0:step:0'",
+        [],
+    )
+    .expect("篡改 status 失败");
     drop(raw);
     let corrupted = SqliteStorage::open(&path).expect("重开库失败");
     let err = corrupted

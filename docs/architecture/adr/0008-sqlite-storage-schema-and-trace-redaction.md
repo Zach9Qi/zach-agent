@@ -1,6 +1,6 @@
 ---
 status: accepted
-updated: 2026-12-02
+updated: 2026-12-03
 ---
 
 # ADR-0008 单文件 SQLite 存储 Schema、迁移与 Trace 脱敏契约
@@ -16,16 +16,16 @@ updated: 2026-12-02
 - `crates/storage-sqlite/` 直接实现 `crates/agent-core/src/spi.rs` 已冻结的 `Storage` trait（7 个异步方法：`create_session`、`get_session`、`list_sessions`、`append_messages`、`load_messages`、`append_traces`、`load_traces`），不修改 `agent-core`。
 - 底层采用 `rusqlite`（启用 `bundled` 特性锁定内嵌 SQLite 版本，避免宿主系统库差异），异步方法通过阻塞线程池（`tokio::task::spawn_blocking`）执行 SQLite I/O，不阻塞异步运行时工作线程。
 
-### 2. 连接 PRAGMA 与 `PRAGMA user_version` 版本迁移
+### 2. 连接 PRAGMA 与 `PRAGMA user_version` 版本号
 
 - 每个数据库连接初始化时必须执行：
   - `PRAGMA foreign_keys = ON;`
   - `PRAGMA busy_timeout = 5000;`
   - 文件型数据库启用 `PRAGMA journal_mode = WAL;` 与 `PRAGMA synchronous = NORMAL;`（`:memory:` 保留内存模式）。
-- 使用 SQLite 内置 `PRAGMA user_version` 记录 Schema 版本（当前版本 `CURRENT_SCHEMA_VERSION = 1`）：
-  - 在 `BEGIN IMMEDIATE` 事务中读取 `PRAGMA user_version`；若为 `0`，执行 v1 建表 DDL 并设置 `PRAGMA user_version = 1`；
-  - 若 `user_version > 1`，立即回滚并返回 `Err(CoreError::Storage { .. })`，禁止旧版本客户端读写新版本数据库；
-  - 后续 M3 新增 FTS5 / 向量表时递增至 `2`，增量迁移不破坏 v1 表结构。
+- 使用 SQLite 内置 `PRAGMA user_version` 记录 Schema 版本（当前值见 `CURRENT_SCHEMA_VERSION`，现为 `2`，表结构见 [ADR-0011](0011-sqlite-persistence-and-trace-timeline-contract.md) 第 2 节）：
+  - 在 `BEGIN IMMEDIATE` 事务中读取 `PRAGMA user_version`；若为 `0`，执行当前版本建表 DDL 并写入当前版本号；
+  - 等于当前版本时不做任何 Schema 操作；其余取值（旧版本、未来版本、负数）在修改 `journal_mode` 前直接返回 `Err(CoreError::Storage { .. })`，零改写文件；
+  - 2026-12-03 修订（[T-021](../../specs/T-021-sqlite-schema-single-version.md)）：首个正式版本前不写增量迁移（AGENTS.md“发布前不做兼容”），改 Schema 时直接改 DDL 并递增版本号，旧本地库由用户删除重建。发布后的迁移策略由人类另写 ADR。
 
 ### 3. 单文件 Schema v1
 
@@ -101,5 +101,5 @@ CREATE INDEX IF NOT EXISTS idx_traces_session_step
 
 ## 如何机械地守住这个决策
 
-- `T-016` 集成测试覆盖文件库重开恢复、Schema `user_version > 1` 拒绝、外键/重复 `seq` 整批事务回滚、WAL 并发读写，以及直接查询 SQLite `traces` 表验证敏感键/内联密钥/URL 凭据零明文残留。
+- `T-016` 集成测试覆盖文件库重开恢复、非当前 Schema 版本拒绝、外键/重复 `seq` 整批事务回滚、WAL 并发读写，以及直接查询 SQLite `traces` 表验证敏感键/内联密钥/URL 凭据零明文残留。
 - [T-016](../../specs/T-016-storage-sqlite.md) 验收通过后将本 ADR 状态改为 `accepted`。
