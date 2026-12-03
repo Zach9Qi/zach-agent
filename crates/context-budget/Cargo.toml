@@ -1,0 +1,20 @@
+[package]
+name = "context-budget"
+version = "0.1.0"
+description = "zach-agent 基础上下文预算插件：按模型窗口确定性裁剪历史并保留工具调用配对"
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+publish = false
+
+[dependencies]
+agent-core = { path = "../agent-core" }
+serde = { version = "1.0.229", features = ["derive"] }
+serde_json = "1.0.154"
+
+[lints]
+workspace = true
+
+[dev-dependencies]
+futures-core = "0.3.34"
+toml = "1.2.3"
