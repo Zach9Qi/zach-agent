@@ -311,7 +311,7 @@ async fn list_models_caps_pagination_at_twenty_pages() {
 }
 
 #[tokio::test]
-async fn list_models_rejects_oversized_body_by_content_length_and_stream() {
+async fn list_models_rejects_oversized_content_length_and_chunked_stream() {
     // 1. Content-Length 超过 2 MiB 直接拒绝。
     let listener1 = TcpListener::bind("127.0.0.1:0").await.unwrap();
     let addr1 = listener1.local_addr().unwrap();
@@ -400,7 +400,7 @@ async fn list_models_rejects_oversized_body_by_content_length_and_stream() {
 }
 
 #[tokio::test]
-async fn list_models_bounds_error_body_redacts_secret_and_supports_retry() {
+async fn list_models_bounds_error_body_and_redacts_secret() {
     let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
     let addr = listener.local_addr().unwrap();
     let secret = "gw-custom-ant-secret-9999";
@@ -467,6 +467,139 @@ async fn list_models_bounds_error_body_redacts_secret_and_supports_retry() {
             ..
         }
     ));
+}
+
+#[tokio::test]
+async fn list_models_retries_transient_error_and_aborts_on_retry_after_exceeding_deadline() {
+    // 1. 429 瞬时限流后重试成功（且 503 同样可重试）。
+    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let addr = listener.local_addr().unwrap();
+    let hits = Arc::new(AtomicUsize::new(0));
+    let hits_srv = Arc::clone(&hits);
+
+    let server = tokio::spawn(async move {
+        let (mut sock1, _) = listener.accept().await.unwrap();
+        let _ = read_http_request(&mut sock1).await;
+        hits_srv.fetch_add(1, Ordering::SeqCst);
+        let raw429 = "HTTP/1.1 429 Too Many Requests\r\nContent-Type: application/json\r\nRetry-After: 0\r\nContent-Length: 2\r\nConnection: close\r\n\r\n{}";
+        let _ = sock1.write_all(raw429.as_bytes()).await;
+        let _ = sock1.shutdown().await;
+
+        let (mut sock2, _) = listener.accept().await.unwrap();
+        let _ = read_http_request(&mut sock2).await;
+        hits_srv.fetch_add(1, Ordering::SeqCst);
+        let body = json!({
+            "data": [{ "id": "claude-sonnet-4-5" }],
+            "has_more": false,
+            "last_id": "claude-sonnet-4-5"
+        })
+        .to_string();
+        write_json_response(&mut sock2, "200 OK", &body).await;
+    });
+
+    let creds = MemoryCredentials::with_key("ant", "sk-ant-retry-12345");
+    let provider = AnthropicProvider::with_client(
+        AnthropicConfig {
+            base_url: format!("http://{addr}"),
+            credential_key: "ant".into(),
+            max_retries: 2,
+            initial_backoff: Duration::from_millis(5),
+            max_backoff: Duration::from_millis(20),
+            ..AnthropicConfig::default()
+        },
+        creds,
+        no_proxy_client(),
+    );
+    let models = provider
+        .list_models(CancelSource::new().token())
+        .await
+        .expect("429 重试后应成功返回模型列表");
+    server.await.unwrap();
+    assert_eq!(hits.load(Ordering::SeqCst), 2);
+    assert_eq!(models, vec!["claude-sonnet-4-5"]);
+
+    // 2. Retry-After 超出剩余总超时时立即提前返回 timeout，不等待 30 秒且不发起第 2 次请求。
+    let listener2 = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let addr2 = listener2.local_addr().unwrap();
+    let hits2 = Arc::new(AtomicUsize::new(0));
+    let hits2_srv = Arc::clone(&hits2);
+    let server2 = tokio::spawn(async move {
+        let (mut sock, _) = listener2.accept().await.unwrap();
+        let _ = read_http_request(&mut sock).await;
+        hits2_srv.fetch_add(1, Ordering::SeqCst);
+        let raw = "HTTP/1.1 429 Too Many Requests\r\nContent-Type: application/json\r\nRetry-After: 30\r\nContent-Length: 2\r\nConnection: close\r\n\r\n{}";
+        let _ = sock.write_all(raw.as_bytes()).await;
+        let _ = sock.shutdown().await;
+    });
+
+    let creds2 = MemoryCredentials::with_key("ant", "sk-ant-retry-after-12345");
+    let provider2 = AnthropicProvider::with_client(
+        AnthropicConfig {
+            base_url: format!("http://{addr2}"),
+            credential_key: "ant".into(),
+            max_retries: 2,
+            ..AnthropicConfig::default()
+        },
+        creds2,
+        no_proxy_client(),
+    );
+    let t0 = Instant::now();
+    let err = provider2
+        .list_models_with_timeouts(
+            CancelSource::new().token(),
+            Duration::from_secs(5),
+            Duration::from_millis(250),
+        )
+        .await
+        .expect_err("Retry-After 超过总超时必须立即终止");
+    server2.await.unwrap();
+    assert_eq!(hits2.load(Ordering::SeqCst), 1);
+    assert!(t0.elapsed() < Duration::from_secs(1));
+    assert!(matches!(
+        err,
+        CoreError::Provider {
+            code: Some(ref code),
+            retryable: true,
+            ..
+        } if code == "timeout"
+    ));
+}
+
+#[tokio::test]
+async fn list_models_cancels_mid_flight_without_hanging() {
+    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let addr = listener.local_addr().unwrap();
+    let server = tokio::spawn(async move {
+        let (mut sock, _) = listener.accept().await.unwrap();
+        let _ = read_http_request(&mut sock).await;
+        tokio::time::sleep(Duration::from_secs(5)).await;
+    });
+
+    let creds = MemoryCredentials::with_key("ant", "sk-ant-mid-cancel-12345");
+    let provider = AnthropicProvider::with_client(
+        AnthropicConfig {
+            base_url: format!("http://{addr}"),
+            credential_key: "ant".into(),
+            max_retries: 0,
+            ..AnthropicConfig::default()
+        },
+        creds,
+        no_proxy_client(),
+    );
+    let cancel = CancelSource::new();
+    let trigger = cancel.clone();
+    tokio::spawn(async move {
+        tokio::time::sleep(Duration::from_millis(40)).await;
+        trigger.cancel();
+    });
+    let t0 = Instant::now();
+    let err = provider
+        .list_models(cancel.token())
+        .await
+        .expect_err("途中取消必须返回 Cancelled");
+    server.abort();
+    assert!(matches!(err, CoreError::Cancelled));
+    assert!(t0.elapsed() < Duration::from_millis(500));
 }
 
 #[tokio::test]

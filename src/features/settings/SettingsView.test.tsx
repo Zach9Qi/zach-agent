@@ -254,9 +254,10 @@ describe("SettingsView 多协议连接配置与持久化安全策略", () => {
     expect(within(modelList).getByText("gpt-5-mini")).toBeInTheDocument();
     expect(within(modelList).getByText("my-custom-o4")).toBeInTheDocument();
 
-    // 关键字筛选仅展示匹配项，清空后恢复。
+    // 关键字筛选仅展示匹配项，在筛选框按 Enter 不得意外提交外层配置表单，清空后恢复。
     const filterInput = screen.getByLabelText("筛选可用模型");
-    await userEvent.type(filterInput, "custom");
+    await userEvent.type(filterInput, "custom{enter}");
+    expect(savedInputs).toHaveLength(0);
     expect(within(modelList).queryByText("gpt-5")).toBeNull();
     expect(within(modelList).getByText("my-custom-o4")).toBeInTheDocument();
     await userEvent.clear(filterInput);
@@ -300,8 +301,10 @@ describe("SettingsView 多协议连接配置与持久化安全策略", () => {
     await userEvent.selectOptions(toolSelect, "terminal_exec");
     expect(screen.getByLabelText("命令模式（可选）")).toBeInTheDocument();
     await userEvent.type(screen.getByLabelText("命令模式（可选）"), "cargo test*");
-    await userEvent.type(screen.getByLabelText("规则说明"), "允许运行本地测试");
-    await userEvent.click(screen.getByRole("button", { name: "应用规则" }));
+    // 在规则说明输入框按 Enter 应触发规则子表单“应用规则”，绝不误触外层保存安全策略并丢弃草稿。
+    await userEvent.type(screen.getByLabelText("规则说明"), "允许运行本地测试{enter}");
+    expect(savedPolicies).toHaveLength(0);
+    expect(screen.getByText(/允许运行本地测试/)).toBeInTheDocument();
 
     // 禁用路径：新增一条、移除一条、再点击“恢复默认”回到 9 条。
     const deniedInput = screen.getByLabelText("新增禁用路径");
@@ -330,6 +333,67 @@ describe("SettingsView 多协议连接配置与持久化安全策略", () => {
     expect(savedPolicies[0]?.deniedPathPatterns).toHaveLength(9);
     expect("enableHighRiskCommandBaseline" in (savedPolicies[0] ?? {})).toBe(false);
     expect(screen.getByRole("status")).toHaveTextContent("安全策略已持久化保存");
+  });
+
+  it("编辑中删除靠前的自定义规则时自动修正 editingIndex，应用后不覆写错位规则且无重复 ID", async () => {
+    const savedPolicies: SaveSecurityPolicyInput[] = [];
+    const onSaveSecurityPolicy = vi.fn(async (input: SaveSecurityPolicyInput) => {
+      savedPolicies.push(input);
+    });
+    const threeRulesPolicy: SecurityPolicyDto = {
+      ...basePolicy,
+      customRules: [
+        {
+          id: "rule-0",
+          effect: "deny",
+          toolName: "file_write",
+          workspaceBoundary: "inside_workspace",
+          pathPattern: "locked/**",
+          reason: "禁止修改 locked",
+        },
+        {
+          id: "rule-1",
+          effect: "ask",
+          riskLevel: "medium",
+          toolName: "file_edit",
+          workspaceBoundary: "inside_workspace",
+          pathPattern: "docs/**",
+          reason: "修改文档前确认",
+        },
+        {
+          id: "rule-2",
+          effect: "allow",
+          toolName: "terminal_exec",
+          workspaceBoundary: "any",
+          commandPattern: "git status*",
+          reason: "允许 git status",
+        },
+      ],
+    };
+
+    renderSettings({
+      securityPolicy: threeRulesPolicy,
+      onSaveSecurityPolicy,
+      aboutSlot: null,
+    });
+
+    // 展开编辑第 2 条规则（index 1 -> rule-1），再删除第 1 条规则（index 0 -> rule-0）。
+    const ruleEditButtons = screen.getAllByRole("button", { name: "编辑" });
+    // 前 3 个“编辑”属于连接配置列表，第 4/5/6 个属于 customRules[0..2]。
+    await userEvent.click(ruleEditButtons[4] as HTMLElement);
+    await userEvent.click(screen.getByRole("button", { name: "删除规则 rule-0" }));
+
+    const reasonInput = screen.getByLabelText("规则说明");
+    await userEvent.clear(reasonInput);
+    await userEvent.type(reasonInput, "修改文档前必须二次确认");
+    await userEvent.click(screen.getByRole("button", { name: "应用规则" }));
+
+    await userEvent.click(screen.getByRole("button", { name: "保存安全策略" }));
+    expect(savedPolicies).toHaveLength(1);
+    expect(savedPolicies[0]?.customRules.map((r) => [r.id, r.reason])).toEqual([
+      ["rule-1", "修改文档前必须二次确认"],
+      ["rule-2", "允许 git status"],
+    ]);
   });
 
   it("桌面端加载中/读取失败及浏览器预览模式均禁用写操作并准确提示", () => {

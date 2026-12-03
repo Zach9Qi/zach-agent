@@ -367,3 +367,39 @@ fn list_models_normalization_contract_aligns_with_host_validate_model() {
         .expect("list_models 输出集合必须直接通过 validate_model_list");
     assert_eq!(validated_list, normalized_all);
 }
+
+#[test]
+fn all_three_provider_crates_enforce_list_models_safety_test_matrix() {
+    // 门禁缺口修复（T-024 gate_gap）：机械核验三协议 crate 的 list_models 集成测试齐备 4 类必测安全边界。
+    let repo_root = std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+        .parent()
+        .expect("src-tauri 必须位于仓库根目录下")
+        .to_path_buf();
+    let crates = [
+        "provider-anthropic",
+        "provider-openai-chat",
+        "provider-openai-responses",
+    ];
+    let required_tests = [
+        "fn list_models_rejects_oversized_content_length_and_chunked_stream(",
+        "fn list_models_bounds_error_body_and_redacts_secret(",
+        "fn list_models_retries_transient_error_and_aborts_on_retry_after_exceeding_deadline(",
+        "fn list_models_cancels_mid_flight_without_hanging(",
+    ];
+
+    for crate_name in crates {
+        let path = repo_root
+            .join("crates")
+            .join(crate_name)
+            .join("tests")
+            .join("list_models.rs");
+        let content = std::fs::read_to_string(&path)
+            .unwrap_or_else(|err| panic!("无法读取 {}：{err}", path.display()));
+        for needle in required_tests {
+            assert!(
+                content.contains(needle),
+                "{crate_name}/tests/list_models.rs 缺少必需安全矩阵测试 `{needle}`"
+            );
+        }
+    }
+}

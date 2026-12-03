@@ -391,6 +391,30 @@ describe("design-guard：Emoji", () => {
   });
 });
 
+describe("design-guard：text-fg-tertiary 对比度边界（T-024 gate_gap）", () => {
+  it.each([
+    'export const C = () => <p className="text-meta text-fg-tertiary">暂无可用模型</p>;\n',
+    'export const C = () => <span className="shrink-0 text-fg-tertiary">同步</span>;\n',
+    'export const C = () => <svg aria-hidden={false} className="text-fg-tertiary" />;\n',
+    'declare function cn(...v: string[]): string; export const C = () => <div className={cn("text-ui", "text-fg-tertiary")}>说明</div>;\n',
+  ])("正式可见文本使用 text-fg-tertiary 被拦截：%s", async (code) => {
+    await expectBlocked(code, "text-fg-secondary");
+  });
+
+  it("placeholder/disabled 变体、禁用态分支、disabled 元素与 aria-hidden 装饰图标放行", async () => {
+    const code = [
+      "declare function cn(...v: Array<string | false>): string;",
+      'export const A = () => <input className="placeholder:text-fg-tertiary" />;',
+      'export const B = () => <button className="disabled:text-fg-tertiary">禁用</button>;',
+      'export const C = () => <svg aria-hidden className="text-fg-tertiary" />;',
+      'export const D = () => <button disabled className="text-fg-tertiary">禁用</button>;',
+      'export const E = ({ disabled }: { disabled?: boolean }) => <span className={cn("text-meta", disabled ? "text-fg-tertiary" : "text-fg-secondary")}>提示</span>;',
+      "",
+    ].join("\n");
+    expect(await guard(code)).toEqual([]);
+  });
+});
+
 describe("design-guard：合法写法不被误伤", () => {
   it("布局括号、语义类、动画与实色焦点环", async () => {
     const classes = [

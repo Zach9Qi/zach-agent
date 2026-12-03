@@ -30,7 +30,16 @@ export function ListRow({ label, icon, hint, selected = false, className, type, 
     >
       {icon}
       <span className="min-w-0 flex-1 truncate">{label}</span>
-      {hint && <span className="shrink-0 text-meta text-fg-tertiary">{hint}</span>}
+      {hint && (
+        <span
+          className={cn(
+            "shrink-0 text-meta",
+            props.disabled ? "text-fg-tertiary" : "text-fg-secondary",
+          )}
+        >
+          {hint}
+        </span>
+      )}
     </button>
   );
 }

@@ -64,6 +64,8 @@ const CLASS_MARKER = /[-:[]/;
 const WORD_CLASS =
   /^(?:flex|grid|block|inline|hidden|contents|table|relative|absolute|fixed|sticky|static|rounded|border|outline|truncate|italic|underline|uppercase|lowercase|capitalize|grow|shrink|invisible|visible|isolate|container|transition|antialiased|ring|group|peer)$/;
 const FOCUS = /^(?:ring|outline|inset-ring|ring-offset)-/;
+// docs/design/tokens.md 第 2.2 节：fg-tertiary 仅允许用于占位符、禁用态与 aria-hidden 装饰图标。
+const FG_TERTIARY_VARIANT = /^(?:placeholder|disabled|group-disabled|peer-disabled)$/;
 // 任意属性类只拦视觉属性（先剥掉 -webkit- 等厂商前缀）：布局属性（[width:12px]）与 CSS 变量放行，
 // [agent:init] 这类日志前缀不是 CSS 属性名，也不会报。
 const ARBITRARY_PROPERTY = /^\[([a-z-]+|--[\w-]+):.+\]$/;
@@ -110,13 +112,18 @@ function splitTopLevel(/** @type {string} */ text, /** @type {string} */ sep) {
   return parts;
 }
 
-/** 剥掉变体前缀、重要标记、负号与透明度后缀，返回工具类本体、是否带变体与是否带透明度。 */
+/** 剥掉变体前缀、重要标记、负号与透明度后缀，返回工具类本体、变体列表、是否带变体与是否带透明度。 */
 function parseClass(/** @type {string} */ token) {
   const segments = splitTopLevel(token.replace(/^!|!$/g, ""), ":");
   const utility = (segments.at(-1) ?? "").replace(/^[!-]/, "");
   const parts = splitTopLevel(utility, "/");
   const hasModifier = parts.length > 1 && (parts.at(-1) ?? "") !== "";
-  return { base: hasModifier ? parts.slice(0, -1).join("/") : utility, hasVariant: segments.length > 1, hasModifier };
+  return {
+    base: hasModifier ? parts.slice(0, -1).join("/") : utility,
+    variants: segments.slice(0, -1),
+    hasVariant: segments.length > 1,
+    hasModifier,
+  };
 }
 
 /**
@@ -224,6 +231,7 @@ const rule = {
       style: `style {{detail}}：style 只允许字面量对象，键限 width/height/min*/max*、inset/top/right/bottom/left、transform/translate、flexBasis、gridTemplateColumns/gridTemplateRows 与 --* CSS 变量，视觉样式改用语义类，见 ${DOC}“内联视觉样式”`,
       tokenOverride: `"{{token}}" 改写了语义 Token 变量（src/styles.css 已声明或 Tailwind 内部 --tw-*），不能在局部覆盖：要改值就改 src/styles.css 与 docs/design/tokens.md，布局用的新变量另起名字，见 ${DOC}“内联视觉样式”`,
       emoji: `界面文案或代码里有 emoji：统一用 lucide-react 线性图标，见 ${DOC}“界面文案与代码 Emoji”`,
+      fgTertiary: `正式可见文本不能直接使用 "{{token}}"（暗色模式对比度低于 WCAG AA 4.5:1）：仅允许带 placeholder:/disabled: 变体、禁用态条件分支或 aria-hidden 装饰图标，其余改用 text-fg-secondary，见 docs/design/tokens.md 第 2.2 节与 ${DOC}`,
       waiverReason: `design-waiver 必须写明原因，如 // design-waiver: 展示原始色卡；无原因不豁免，见 ${DOC}“豁免规则”`,
     },
   },
@@ -268,6 +276,61 @@ const rule = {
       };
     }
 
+    /** 判断 text-fg-tertiary 是否位于合法上下文（placeholder/disabled 变体、禁用分支、disabled 或 aria-hidden 元素，或非 JSX className 数据表）。 */
+    function isAllowedFgTertiary(/** @type {AstNode & TreeNode} */ node, /** @type {string[]} */ variants) {
+      if (variants.some((v) => FG_TERTIARY_VARIANT.test(v))) return true;
+      let gatedByDisabled = false;
+      /** @type {TreeNode} */
+      let child = node;
+      /** @type {TreeNode | null | undefined} */
+      let jsxAttr = null;
+      for (let parent = node.parent; parent; child = parent, parent = parent.parent) {
+        if (parent.type === "ConditionalExpression") {
+          const cond = /** @type {{ test?: AstNode, consequent?: TreeNode }} */ (/** @type {unknown} */ (parent));
+          if (cond.consequent === child && cond.test?.range) {
+            const testSrc = source.text.slice(cond.test.range[0], cond.test.range[1]);
+            if (/\bdisabled\b/i.test(testSrc)) gatedByDisabled = true;
+          }
+        } else if (parent.type === "LogicalExpression") {
+          const logic = /** @type {{ operator?: string, left?: AstNode, right?: TreeNode }} */ (/** @type {unknown} */ (parent));
+          if (logic.operator === "&&" && logic.right === child && logic.left?.range) {
+            const testSrc = source.text.slice(logic.left.range[0], logic.left.range[1]);
+            if (/\bdisabled\b/i.test(testSrc)) gatedByDisabled = true;
+          }
+        } else if (parent.type === "JSXAttribute") {
+          const attrName = /** @type {{ name?: { name?: unknown } }} */ (parent).name?.name;
+          if (typeof attrName === "string" && CLASS_ATTR.test(attrName)) {
+            jsxAttr = parent;
+          }
+          break;
+        }
+        if (!CLASS_PASS_THROUGH.has(parent.type) && parent.type !== "CallExpression") break;
+      }
+      if (!jsxAttr) return true;
+      if (gatedByDisabled) return true;
+
+      const opening = /** @type {{ type?: string, attributes?: Array<{ type?: string, name?: { name?: string }, value?: ValueNode | null }> } | null | undefined} */ (
+        jsxAttr.parent
+      );
+      if (opening?.type !== "JSXOpeningElement") return false;
+      for (const attr of opening.attributes ?? []) {
+        if (attr.type !== "JSXAttribute") continue;
+        const name = attr.name?.name;
+        if (name !== "aria-hidden" && name !== "disabled") continue;
+        if (attr.value === null || attr.value === undefined) return true;
+        if (attr.value.type === "Literal" && attr.value.value !== "false" && attr.value.value !== false) {
+          return true;
+        }
+        if (attr.value.type === "JSXExpressionContainer") {
+          const expr = attr.value.expression;
+          if (expr && !(expr.type === "Literal" && (expr.value === false || expr.value === "false"))) {
+            return true;
+          }
+        }
+      }
+      return false;
+    }
+
     /** @param {AstNode & TreeNode} node @param {string} text */
     function checkText(node, text) {
       if (!node.range) return;
@@ -278,7 +341,14 @@ const rule = {
         const index = raw.indexOf(token, cursor);
         if (index >= 0) cursor = index + token.length;
         const messageId = classViolation(token, (kind) => isClassContext(node, tokens, position, kind));
-        if (messageId) report(node, messageId, { token }, spanLoc(node, index, token.length));
+        if (messageId) {
+          report(node, messageId, { token }, spanLoc(node, index, token.length));
+          continue;
+        }
+        const parsed = parseClass(token);
+        if (parsed.base === "text-fg-tertiary" && !isAllowedFgTertiary(node, parsed.variants)) {
+          report(node, "fgTertiary", { token }, spanLoc(node, index, token.length));
+        }
       }
       if (EMOJI.test(text)) report(node, "emoji", {}, spanLoc(node, raw.search(EMOJI), 1));
     }

@@ -294,8 +294,17 @@ export function SecurityPolicySection({
   function handleDeleteRule(index: number) {
     const nextList = customRules.filter((_, idx) => idx !== index);
     setCustomRulesDraft(nextList);
-    if (ruleDraft?.editingIndex === index) {
-      setRuleDraft(null);
+    if (ruleDraft && ruleDraft.editingIndex !== null) {
+      if (ruleDraft.editingIndex === index) {
+        setRuleDraft(null);
+        setRuleError(null);
+      } else if (index < ruleDraft.editingIndex) {
+        setRuleDraft((prev) =>
+          prev && prev.editingIndex !== null
+            ? { ...prev, editingIndex: prev.editingIndex - 1 }
+            : prev,
+        );
+      }
     }
     setFeedback(null);
     setSaveError(null);
@@ -325,8 +334,12 @@ export function SecurityPolicySection({
     setSaveError(null);
   }
 
-  async function handleSubmitPolicy(event: FormEvent<HTMLFormElement>) {
+  function handleRuleFormSubmit(event: FormEvent<HTMLFormElement>) {
     event.preventDefault();
+    handleApplyRuleDraft();
+  }
+
+  async function handleSubmitPolicy() {
     if (!policyReady || saving) return;
 
     setSaving(true);
@@ -352,7 +365,7 @@ export function SecurityPolicySection({
   }
 
   return (
-    <form noValidate onSubmit={(event) => void handleSubmitPolicy(event)} className="space-y-4">
+    <div className="space-y-4">
       <SettingsGroup title="默认工具权限">
         {!isDesktop && (
           <div className="px-4 py-3 text-ui text-fg-secondary" role="status">
@@ -467,7 +480,8 @@ export function SecurityPolicySection({
       </SettingsGroup>
 
       {ruleDraft && (
-        <SettingsGroup title={ruleDraft.editingIndex === null ? "填写规则参数" : `编辑规则：${ruleDraft.id}`}>
+        <form noValidate onSubmit={handleRuleFormSubmit}>
+          <SettingsGroup title={ruleDraft.editingIndex === null ? "填写规则参数" : `编辑规则：${ruleDraft.id}`}>
           <SettingsRow
             label="规则 ID"
             description="仅允许 ASCII 字母、数字、下划线、冒号与连字符，禁 default-/baseline- 前缀"
@@ -658,15 +672,16 @@ export function SecurityPolicySection({
               取消
             </Button>
             <Button
+              type="submit"
               variant="outline"
               className="h-7 px-3"
               disabled={saving}
-              onClick={handleApplyRuleDraft}
             >
               应用规则
             </Button>
           </div>
         </SettingsGroup>
+        </form>
       )}
 
       <SettingsGroup title="敏感路径禁用模式">
@@ -769,10 +784,15 @@ export function SecurityPolicySection({
             </p>
           ) : null}
         </div>
-        <Button type="submit" variant="ink" className="h-8 px-4" disabled={!policyReady || saving}>
+        <Button
+          variant="ink"
+          className="h-8 px-4"
+          disabled={!policyReady || saving}
+          onClick={() => void handleSubmitPolicy()}
+        >
           {saving ? "保存中..." : "保存安全策略"}
         </Button>
       </div>
-    </form>
+    </div>
   );
 }

@@ -169,7 +169,8 @@ async fn list_models_fetches_and_normalizes_openai_responses_models() {
 }
 
 #[tokio::test]
-async fn list_models_rejects_oversized_response_and_bounds_error_body_with_redaction() {
+async fn list_models_rejects_oversized_content_length_and_chunked_stream() {
+    // 1. Content-Length 超过 2 MiB 直接拒绝。
     let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
     let addr = listener.local_addr().unwrap();
     let server = tokio::spawn(async move {
@@ -207,6 +208,54 @@ async fn list_models_rejects_oversized_response_and_bounds_error_body_with_redac
         }
     ));
 
+    // 2. chunked 流超过 2 MiB 截断报错。
+    let listener_chunk = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let addr_chunk = listener_chunk.local_addr().unwrap();
+    let server_chunk = tokio::spawn(async move {
+        let (mut sock, _) = listener_chunk.accept().await.unwrap();
+        let _ = read_http_request(&mut sock).await;
+        let head = "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nTransfer-Encoding: chunked\r\nConnection: close\r\n\r\n";
+        let _ = sock.write_all(head.as_bytes()).await;
+        let chunk = vec![b'q'; 64 * 1024];
+        let header = format!("{:x}\r\n", chunk.len());
+        for _ in 0..40 {
+            if sock.write_all(header.as_bytes()).await.is_err()
+                || sock.write_all(&chunk).await.is_err()
+                || sock.write_all(b"\r\n").await.is_err()
+            {
+                break;
+            }
+        }
+        let _ = sock.shutdown().await;
+    });
+
+    let creds_chunk = MemoryCredentials::with_key("resp", "sk-resp-chunk-12345");
+    let provider_chunk = OpenAiResponsesProvider::with_client(
+        OpenAiResponsesConfig {
+            base_url: format!("http://{addr_chunk}"),
+            credential_key: "resp".into(),
+            max_retries: 0,
+            ..OpenAiResponsesConfig::default()
+        },
+        creds_chunk,
+        no_proxy_client(),
+    );
+    let err_chunk = provider_chunk
+        .list_models(CancelSource::new().token())
+        .await
+        .expect_err("chunked 流超过 2 MiB 必须拒绝");
+    server_chunk.abort();
+    assert!(matches!(
+        err_chunk,
+        CoreError::Provider {
+            retryable: false,
+            ..
+        }
+    ));
+}
+
+#[tokio::test]
+async fn list_models_bounds_error_body_and_redacts_secret() {
     let listener2 = TcpListener::bind("127.0.0.1:0").await.unwrap();
     let addr2 = listener2.local_addr().unwrap();
     let secret = "gw-resp-secret-7777";
@@ -306,4 +355,136 @@ async fn list_models_honors_cancel_and_timeout() {
     server.abort();
     assert!(matches!(err, CoreError::Provider { .. }));
     assert!(t0.elapsed() < Duration::from_secs(2));
+}
+
+#[tokio::test]
+async fn list_models_retries_transient_error_and_aborts_on_retry_after_exceeding_deadline() {
+    // 1. 429 重试成功。
+    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let addr = listener.local_addr().unwrap();
+    let hits = Arc::new(AtomicUsize::new(0));
+    let hits_srv = Arc::clone(&hits);
+    let server = tokio::spawn(async move {
+        let (mut sock1, _) = listener.accept().await.unwrap();
+        let _ = read_http_request(&mut sock1).await;
+        hits_srv.fetch_add(1, Ordering::SeqCst);
+        let raw429 = "HTTP/1.1 429 Too Many Requests\r\nContent-Type: application/json\r\nRetry-After: 0\r\nContent-Length: 2\r\nConnection: close\r\n\r\n{}";
+        let _ = sock1.write_all(raw429.as_bytes()).await;
+        let _ = sock1.shutdown().await;
+
+        let (mut sock2, _) = listener.accept().await.unwrap();
+        let _ = read_http_request(&mut sock2).await;
+        hits_srv.fetch_add(1, Ordering::SeqCst);
+        let body = json!({ "object": "list", "data": [{ "id": "gpt-5" }] }).to_string();
+        let raw200 = format!(
+            "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
+            body.len()
+        );
+        let _ = sock2.write_all(raw200.as_bytes()).await;
+        let _ = sock2.shutdown().await;
+    });
+
+    let creds = MemoryCredentials::with_key("resp", "sk-resp-retry-12345");
+    let provider = OpenAiResponsesProvider::with_client(
+        OpenAiResponsesConfig {
+            base_url: format!("http://{addr}"),
+            credential_key: "resp".into(),
+            max_retries: 2,
+            initial_backoff: Duration::from_millis(5),
+            max_backoff: Duration::from_millis(20),
+            ..OpenAiResponsesConfig::default()
+        },
+        creds,
+        no_proxy_client(),
+    );
+    let models = provider
+        .list_models(CancelSource::new().token())
+        .await
+        .expect("429 重试后应成功");
+    server.await.unwrap();
+    assert_eq!(hits.load(Ordering::SeqCst), 2);
+    assert_eq!(models, vec!["gpt-5"]);
+
+    // 2. Retry-After 超总超时提前终止。
+    let listener2 = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let addr2 = listener2.local_addr().unwrap();
+    let hits2 = Arc::new(AtomicUsize::new(0));
+    let hits2_srv = Arc::clone(&hits2);
+    let server2 = tokio::spawn(async move {
+        let (mut sock, _) = listener2.accept().await.unwrap();
+        let _ = read_http_request(&mut sock).await;
+        hits2_srv.fetch_add(1, Ordering::SeqCst);
+        let raw429 = "HTTP/1.1 429 Too Many Requests\r\nContent-Type: application/json\r\nRetry-After: 30\r\nContent-Length: 2\r\nConnection: close\r\n\r\n{}";
+        let _ = sock.write_all(raw429.as_bytes()).await;
+        let _ = sock.shutdown().await;
+    });
+
+    let creds2 = MemoryCredentials::with_key("resp", "sk-resp-ra-12345");
+    let provider2 = OpenAiResponsesProvider::with_client(
+        OpenAiResponsesConfig {
+            base_url: format!("http://{addr2}"),
+            credential_key: "resp".into(),
+            max_retries: 2,
+            ..OpenAiResponsesConfig::default()
+        },
+        creds2,
+        no_proxy_client(),
+    );
+    let t0 = Instant::now();
+    let err = provider2
+        .list_models_with_timeouts(
+            CancelSource::new().token(),
+            Duration::from_secs(5),
+            Duration::from_millis(250),
+        )
+        .await
+        .expect_err("Retry-After 超出总超时必须立即终止");
+    server2.await.unwrap();
+    assert_eq!(hits2.load(Ordering::SeqCst), 1);
+    assert!(t0.elapsed() < Duration::from_secs(1));
+    assert!(matches!(
+        err,
+        CoreError::Provider {
+            code: Some(ref code),
+            retryable: true,
+            ..
+        } if code == "timeout"
+    ));
+}
+
+#[tokio::test]
+async fn list_models_cancels_mid_flight_without_hanging() {
+    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let addr = listener.local_addr().unwrap();
+    let server = tokio::spawn(async move {
+        let (mut sock, _) = listener.accept().await.unwrap();
+        let _ = read_http_request(&mut sock).await;
+        tokio::time::sleep(Duration::from_secs(5)).await;
+    });
+
+    let creds = MemoryCredentials::with_key("resp", "sk-resp-mid-cancel-12345");
+    let provider = OpenAiResponsesProvider::with_client(
+        OpenAiResponsesConfig {
+            base_url: format!("http://{addr}"),
+            credential_key: "resp".into(),
+            max_retries: 0,
+            ..OpenAiResponsesConfig::default()
+        },
+        creds,
+        no_proxy_client(),
+    );
+    let cancel = CancelSource::new();
+    let trigger = cancel.clone();
+    tokio::spawn(async move {
+        tokio::time::sleep(Duration::from_millis(40)).await;
+        trigger.cancel();
+    });
+    let t0 = Instant::now();
+    let err = provider
+        .list_models(cancel.token())
+        .await
+        .expect_err("途中取消必须返回 Cancelled");
+    server.abort();
+    assert!(matches!(err, CoreError::Cancelled));
+    assert!(t0.elapsed() < Duration::from_millis(500));
 }

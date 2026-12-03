@@ -172,7 +172,7 @@ export function ModelSwitcher({
                       )}
                     </div>
                     {models.length === 0 ? (
-                      <p className="px-2 py-1 text-meta text-fg-tertiary">暂无可用模型</p>
+                      <p className="px-2 py-1 text-meta text-fg-secondary">暂无可用模型</p>
                     ) : (
                       <ul className="space-y-0.5">
                         {models.map((model) => {

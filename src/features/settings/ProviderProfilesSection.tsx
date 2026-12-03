@@ -819,6 +819,11 @@ export function ProviderProfilesSection({
                     aria-label="筛选可用模型"
                     value={modelFilter}
                     onChange={(event) => setModelFilter(event.target.value)}
+                    onKeyDown={(event) => {
+                      if (event.key === "Enter") {
+                        event.preventDefault();
+                      }
+                    }}
                     placeholder="关键字筛选..."
                     className="h-7 w-44 rounded-sm border border-border-strong bg-surface-canvas px-2 text-meta text-fg placeholder:text-fg-tertiary focus-visible:ring-2 focus-visible:ring-accent focus-visible:outline-none"
                   />
@@ -864,7 +869,7 @@ export function ProviderProfilesSection({
                             {isPreferred && <Check size={14} strokeWidth={1.6} aria-hidden />}
                           </span>
                           <span className="truncate font-mono text-meta">{entry.id}</span>
-                          <span className="shrink-0 text-meta text-fg-tertiary">{sourceLabel}</span>
+                          <span className="shrink-0 text-meta text-fg-secondary">{sourceLabel}</span>
                         </button>
                         <Button
                           variant="plain"
