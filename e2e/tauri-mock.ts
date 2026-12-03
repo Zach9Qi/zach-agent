@@ -8,7 +8,9 @@ import type {
   DeleteProviderProfileInput,
   IpcError,
   Platform,
+  ProtocolKind,
   ProviderProfileDto,
+  ReasoningEffort,
   RenameSessionInput,
   ResolveApprovalInput,
   RunFinishedOutcome,
@@ -20,6 +22,8 @@ import type {
   SessionIdInput,
   SessionSummaryDto,
   SetActiveModelInput,
+  SetMaxStepsInput,
+  SetModelReasoningEffortInput,
   SetSessionWorkspaceInput,
   SyncProviderModelsInput,
 } from "../src/types/chat";
@@ -109,7 +113,7 @@ interface TauriMockWindow extends Window {
   __ZACH_E2E_CONTROL__?: TauriMockControl;
 }
 
-// 在页面加载前注入 Tauri 2 内部 IPC 桥接替身（含 window.isTauri、Channel 回调表、16 项应用命令与 dialog:open 替身），
+// 在页面加载前注入 Tauri 2 内部 IPC 桥接替身（含 window.isTauri、Channel 回调表、18 项应用命令与 dialog:open 替身），
 // 让 @tauri-apps/api/core 与 @tauri-apps/plugin-dialog 走真实调用链，无需在产品源码里加入测试分支。
 export async function installTauriMock(page: Page, handlers: TauriMockHandlers = {}): Promise<void> {
   await page.addInitScript((config: TauriMockHandlers) => {
@@ -124,14 +128,22 @@ export async function installTauriMock(page: Page, handlers: TauriMockHandlers =
       value: { coreName: "agent-core", coreVersion: "0.1.0", shellVersion: "0.2.0" },
     };
 
+    function supportedEffortsForProtocol(protocol: ProtocolKind): ReasoningEffort[] {
+      return protocol === "anthropic_messages"
+        ? ["low", "medium", "high", "xhigh", "max"]
+        : ["none", "minimal", "low", "medium", "high", "xhigh", "max"];
+    }
+
     const defaultProfile: ProviderProfileDto = {
       id: "anthropic-default",
       name: "Anthropic 默认",
       protocol: "anthropic_messages",
       baseUrl: "https://api.anthropic.com",
-      anthropic: { authMode: "api_key" },
+      anthropic: { authMode: "api_key", maxOutputTokens: null },
       syncedModels: ["claude-sonnet-4-5"],
       customModels: [],
+      reasoningEfforts: {},
+      supportedReasoningEfforts: supportedEffortsForProtocol("anthropic_messages"),
       apiKeyConfigured: config.apiKeyConfigured ?? false,
     };
 
@@ -145,11 +157,19 @@ export async function installTauriMock(page: Page, handlers: TauriMockHandlers =
         config.runtimeStatus && "activeModel" in config.runtimeStatus
           ? (config.runtimeStatus.activeModel ?? null)
           : "claude-sonnet-4-5",
+      maxSteps:
+        config.runtimeStatus && "maxSteps" in config.runtimeStatus
+          ? (config.runtimeStatus.maxSteps ?? null)
+          : null,
       profiles: config.runtimeStatus?.profiles
         ? config.runtimeStatus.profiles.map((p) => ({
             ...p,
             syncedModels: [...p.syncedModels],
             customModels: [...p.customModels],
+            reasoningEfforts: { ...(p.reasoningEfforts ?? {}) },
+            supportedReasoningEfforts: p.supportedReasoningEfforts
+              ? [...p.supportedReasoningEfforts]
+              : supportedEffortsForProtocol(p.protocol),
           }))
         : [defaultProfile],
     };
@@ -192,6 +212,8 @@ export async function installTauriMock(page: Page, handlers: TauriMockHandlers =
           ...p,
           syncedModels: [...p.syncedModels],
           customModels: [...p.customModels],
+          reasoningEfforts: { ...p.reasoningEfforts },
+          supportedReasoningEfforts: [...p.supportedReasoningEfforts],
         })),
       };
     }
@@ -590,15 +612,27 @@ export async function installTauriMock(page: Page, handlers: TauriMockHandlers =
             }
 
             const existingIdx = status.profiles.findIndex((p) => p.id === input.id.trim());
-            const prevConfigured =
-              existingIdx >= 0 ? (status.profiles[existingIdx]?.apiKeyConfigured ?? false) : false;
+            const existingProfile = existingIdx >= 0 ? status.profiles[existingIdx] : undefined;
+            const prevConfigured = existingProfile?.apiKeyConfigured ?? false;
+            const supported = supportedEffortsForProtocol(input.protocol);
+            const availableSet = new Set([...input.syncedModels, ...input.customModels]);
+            const nextEfforts: Record<string, ReasoningEffort> = {};
+            if (existingProfile) {
+              for (const [model, effort] of Object.entries(existingProfile.reasoningEfforts)) {
+                if (availableSet.has(model) && supported.includes(effort)) {
+                  nextEfforts[model] = effort;
+                }
+              }
+            }
             const nextProfile: ProviderProfileDto = {
               id: input.id.trim(),
               name: input.name.trim(),
               protocol: input.protocol,
               baseUrl: input.baseUrl.trim(),
               ...(input.protocol === "anthropic_messages"
-                ? { anthropic: input.anthropic ?? { authMode: "api_key" } }
+                ? {
+                    anthropic: input.anthropic ?? { authMode: "api_key", maxOutputTokens: null },
+                  }
                 : {}),
               ...(input.protocol === "openai_chat_completions"
                 ? {
@@ -611,6 +645,8 @@ export async function installTauriMock(page: Page, handlers: TauriMockHandlers =
                 : {}),
               syncedModels: [...input.syncedModels],
               customModels: [...input.customModels],
+              reasoningEfforts: nextEfforts,
+              supportedReasoningEfforts: supported,
               apiKeyConfigured: input.clearApiKey
                 ? false
                 : hasApiKey
@@ -712,6 +748,84 @@ export async function installTauriMock(page: Page, handlers: TauriMockHandlers =
               ...status,
               activeProfileId: profile.id,
               activeModel: input.model.trim(),
+            };
+            return Promise.resolve(cloneStatus());
+          }
+
+          case "set_model_reasoning_effort": {
+            const input = args.input as SetModelReasoningEffortInput | undefined;
+            if (!input || !input.profileId.trim() || !input.model.trim()) {
+              return Promise.reject({
+                code: "INVALID_INPUT",
+                message: "profileId 与 model 不能为空",
+                retryable: false,
+              });
+            }
+            const profile = status.profiles.find((p) => p.id === input.profileId);
+            if (!profile) {
+              return Promise.reject({
+                code: "INVALID_INPUT",
+                message: `连接配置 \`${input.profileId}\` 不存在`,
+                retryable: false,
+              });
+            }
+            const available = [...profile.syncedModels, ...profile.customModels];
+            const model = input.model.trim();
+            if (!available.includes(model)) {
+              return Promise.reject({
+                code: "INVALID_INPUT",
+                message: `模型 \`${model}\` 不在配置可用列表中`,
+                retryable: false,
+              });
+            }
+            if (
+              input.effort !== null &&
+              !profile.supportedReasoningEfforts.includes(input.effort)
+            ) {
+              return Promise.reject({
+                code: "INVALID_INPUT",
+                message: `协议不支持推理强度 \`${input.effort}\``,
+                retryable: false,
+              });
+            }
+            status = {
+              ...status,
+              profiles: status.profiles.map((p) => {
+                if (p.id !== profile.id) return p;
+                const next: Record<string, ReasoningEffort> =
+                  input.effort === null
+                    ? Object.fromEntries(
+                        Object.entries(p.reasoningEfforts).filter(([key]) => key !== model),
+                      )
+                    : { ...p.reasoningEfforts, [model]: input.effort };
+                return { ...p, reasoningEfforts: next };
+              }),
+            };
+            return Promise.resolve(cloneStatus());
+          }
+
+          case "set_max_steps": {
+            const input = args.input as SetMaxStepsInput | undefined;
+            if (!input) {
+              return Promise.reject({
+                code: "INVALID_INPUT",
+                message: "缺少 input 参数",
+                retryable: false,
+              });
+            }
+            if (
+              input.maxSteps !== null &&
+              (!Number.isInteger(input.maxSteps) || input.maxSteps < 1 || input.maxSteps > 1000)
+            ) {
+              return Promise.reject({
+                code: "INVALID_INPUT",
+                message: "单轮最大步数须为 1 到 1000 之间的整数",
+                retryable: false,
+              });
+            }
+            status = {
+              ...status,
+              maxSteps: input.maxSteps,
             };
             return Promise.resolve(cloneStatus());
           }

@@ -15,6 +15,8 @@ import {
   saveProviderProfile,
   saveSecurityPolicy,
   setActiveModel,
+  setMaxSteps,
+  setModelReasoningEffort,
   setSessionWorkspace,
   syncProviderModels,
 } from "@/services/chat";
@@ -33,6 +35,8 @@ import type {
   SessionIdInput,
   SessionSummaryDto,
   SetActiveModelInput,
+  SetMaxStepsInput,
+  SetModelReasoningEffortInput,
   SetSessionWorkspaceInput,
   SyncProviderModelsInput,
   SyncProviderModelsResult,
@@ -270,14 +274,19 @@ describe("双端黄金 DTO 契约对齐（共享 src/test/fixtures/session-ipc-g
     ).toEqual([]);
   });
 
-  it("多 Profile 配置、模型同步与持久化安全策略 DTO 及预览守卫与 ADR-0013 黄金样本逐字段对齐", async () => {
+  it("多 Profile 配置、推理强度、步数上限、模型同步与持久化安全策略 DTO 及预览守卫与 ADR-0013/0014 黄金样本逐字段对齐", async () => {
     const saveProfileSample = GOLDEN.saveProviderProfileInput as SaveProviderProfileInput;
     const deleteProfileSample: DeleteProviderProfileInput = GOLDEN.deleteProviderProfileInput;
     const setActiveSample: SetActiveModelInput = GOLDEN.setActiveModelInput;
+    const setEffortSample = GOLDEN.setModelReasoningEffortInput as SetModelReasoningEffortInput;
+    const setEffortClearSample =
+      GOLDEN.setModelReasoningEffortClearInput as SetModelReasoningEffortInput;
+    const setMaxStepsSample: SetMaxStepsInput = GOLDEN.setMaxStepsInput;
+    const setMaxStepsClearSample: SetMaxStepsInput = GOLDEN.setMaxStepsClearInput;
     const syncInputSample = GOLDEN.syncProviderModelsInput as SyncProviderModelsInput;
     const savePolicySample = GOLDEN.saveSecurityPolicyInput as SaveSecurityPolicyInput;
 
-    // 浏览器预览态（无 Tauri 运行时）：6 个新配置/策略命令全部结构化拒登且不触碰 IPC。
+    // 浏览器预览态（无 Tauri 运行时）：8 个新配置/推理/步数/策略命令全部结构化拒登且不触碰 IPC。
     await expect(saveProviderProfile(saveProfileSample)).rejects.toMatchObject({
       code: "INTERNAL_ERROR",
     });
@@ -285,6 +294,12 @@ describe("双端黄金 DTO 契约对齐（共享 src/test/fixtures/session-ipc-g
       code: "INTERNAL_ERROR",
     });
     await expect(setActiveModel(setActiveSample)).rejects.toMatchObject({
+      code: "INTERNAL_ERROR",
+    });
+    await expect(setModelReasoningEffort(setEffortSample)).rejects.toMatchObject({
+      code: "INTERNAL_ERROR",
+    });
+    await expect(setMaxSteps(setMaxStepsSample)).rejects.toMatchObject({
       code: "INTERNAL_ERROR",
     });
     await expect(syncProviderModels(syncInputSample)).rejects.toMatchObject({
@@ -307,6 +322,17 @@ describe("双端黄金 DTO 契约对齐（共享 src/test/fixtures/session-ipc-g
           return GOLDEN.runtimeStatus;
         case "set_active_model":
           expect(args).toEqual({ input: GOLDEN.setActiveModelInput });
+          return GOLDEN.runtimeStatus;
+        case "set_model_reasoning_effort":
+          expect(
+            args?.input === GOLDEN.setModelReasoningEffortInput ||
+              args?.input === GOLDEN.setModelReasoningEffortClearInput,
+          ).toBe(true);
+          return GOLDEN.runtimeStatus;
+        case "set_max_steps":
+          expect(
+            args?.input === GOLDEN.setMaxStepsInput || args?.input === GOLDEN.setMaxStepsClearInput,
+          ).toBe(true);
           return GOLDEN.runtimeStatus;
         case "sync_provider_models":
           expect(args).toEqual({ input: GOLDEN.syncProviderModelsInput });
@@ -332,15 +358,38 @@ describe("双端黄金 DTO 契约对齐（共享 src/test/fixtures/session-ipc-g
 
     const status: RuntimeStatusDto = await getRuntimeStatus();
     expect(status).toEqual(GOLDEN.runtimeStatus);
+    expect(status.maxSteps).toBe(32);
     expect(status.profiles.map((p) => p.protocol)).toEqual([
       "anthropic_messages",
       "openai_chat_completions",
       "openai_responses",
     ]);
+    expect(status.profiles[0]?.supportedReasoningEfforts).toEqual([
+      "low",
+      "medium",
+      "high",
+      "xhigh",
+      "max",
+    ]);
+    expect(status.profiles[1]?.supportedReasoningEfforts).toEqual([
+      "none",
+      "minimal",
+      "low",
+      "medium",
+      "high",
+      "xhigh",
+      "max",
+    ]);
+    expect(status.profiles[0]?.reasoningEfforts).toEqual({ "claude-sonnet-4-5": "high" });
+    expect(status.profiles[0]?.anthropic?.maxOutputTokens).toBe(8192);
 
     expect(await saveProviderProfile(saveProfileSample)).toEqual(GOLDEN.runtimeStatus);
     expect(await deleteProviderProfile(deleteProfileSample)).toEqual(GOLDEN.runtimeStatus);
     expect(await setActiveModel(setActiveSample)).toEqual(GOLDEN.runtimeStatus);
+    expect(await setModelReasoningEffort(setEffortSample)).toEqual(GOLDEN.runtimeStatus);
+    expect(await setModelReasoningEffort(setEffortClearSample)).toEqual(GOLDEN.runtimeStatus);
+    expect(await setMaxSteps(setMaxStepsSample)).toEqual(GOLDEN.runtimeStatus);
+    expect(await setMaxSteps(setMaxStepsClearSample)).toEqual(GOLDEN.runtimeStatus);
 
     const synced: SyncProviderModelsResult = await syncProviderModels(syncInputSample);
     expect(synced).toEqual(GOLDEN.syncProviderModelsResult);

@@ -26,8 +26,8 @@ use tokio::net::{TcpListener, TcpStream};
 use zach_agent_lib::{
     AnthropicProfileOptionsDto, AuthModeDto, ChatRuntime, ChatStreamEnvelope, ChatStreamEvent,
     DATABASE_FILENAME, KeychainCredentialStore, KeychainDriver, OpenAiChatProfileOptionsDto,
-    ProtocolKindDto, RunFinishedOutcomeDto, SaveProviderProfileInput, SendMessageInput,
-    SessionIdInput,
+    ProtocolKindDto, ReasoningEffortDto, RunFinishedOutcomeDto, SaveProviderProfileInput,
+    SendMessageInput, SessionIdInput, SetModelReasoningEffortInput,
 };
 
 #[derive(Default)]
@@ -224,20 +224,26 @@ fn make_event_collector() -> (
     (channel, events)
 }
 
+type RecordedBudgetValues = Arc<Mutex<Vec<Option<u64>>>>;
+
 struct RecordingContext {
     inner: ContextBudgetPlugin,
-    seen_windows: Arc<Mutex<Vec<Option<u64>>>>,
+    seen_windows: RecordedBudgetValues,
+    seen_max_output_tokens: RecordedBudgetValues,
 }
 
 impl RecordingContext {
-    fn new() -> (Self, Arc<Mutex<Vec<Option<u64>>>>) {
-        let seen = Arc::new(Mutex::new(Vec::new()));
+    fn new() -> (Self, RecordedBudgetValues, RecordedBudgetValues) {
+        let seen_windows = Arc::new(Mutex::new(Vec::new()));
+        let seen_max_output_tokens = Arc::new(Mutex::new(Vec::new()));
         (
             Self {
                 inner: ContextBudgetPlugin::default(),
-                seen_windows: Arc::clone(&seen),
+                seen_windows: Arc::clone(&seen_windows),
+                seen_max_output_tokens: Arc::clone(&seen_max_output_tokens),
             },
-            seen,
+            seen_windows,
+            seen_max_output_tokens,
         )
     }
 }
@@ -248,6 +254,10 @@ impl Context for RecordingContext {
             .lock()
             .expect("seen_windows 锁中毒")
             .push(input.max_context_tokens);
+        self.seen_max_output_tokens
+            .lock()
+            .expect("seen_max_output_tokens 锁中毒")
+            .push(input.max_output_tokens);
         self.inner.prepare(input)
     }
 }
@@ -286,7 +296,7 @@ async fn chat_runtime_resolves_and_injects_model_window_across_three_protocols()
         "zach-agent-ctx-test",
         driver,
     ));
-    let (recording_ctx, seen_windows) = RecordingContext::new();
+    let (recording_ctx, seen_windows, seen_max_outputs) = RecordingContext::new();
     let runtime = ChatRuntime::with_components(tmp.config_path(), creds, no_proxy_client())
         .expect("构造 ChatRuntime 失败")
         .with_context(Arc::new(recording_ctx));
@@ -297,6 +307,7 @@ async fn chat_runtime_resolves_and_injects_model_window_across_three_protocols()
             ProtocolKindDto::AnthropicMessages,
             Some(AnthropicProfileOptionsDto {
                 auth_mode: AuthModeDto::ApiKey,
+                max_output_tokens: None,
             }),
             None,
             "claude-sonnet-4-5",
@@ -378,6 +389,159 @@ async fn chat_runtime_resolves_and_injects_model_window_across_three_protocols()
         recorded_windows,
         vec![Some(200_000), Some(8_192), Some(400_000), Some(32_768)]
     );
+    let recorded_outputs = seen_max_outputs
+        .lock()
+        .expect("seen_max_output_tokens 锁中毒")
+        .clone();
+    assert_eq!(recorded_outputs, vec![Some(32_000), None, None, None]);
+}
+
+#[tokio::test]
+async fn anthropic_max_tokens_aligns_context_input_and_wire_body_across_effort_and_override() {
+    let tmp = TempDir::new("anthropic-max-tokens-invariant");
+    let (base_url, recorded) = spawn_sse_mock_server(vec![
+        anthropic_text_sse("high-ok"),
+        anthropic_text_sse("xhigh-ok"),
+        anthropic_text_sse("override-ok"),
+    ])
+    .await;
+
+    let driver = Arc::new(MemoryDriver::default());
+    let creds = Arc::new(KeychainCredentialStore::with_driver(
+        "zach-agent-ctx-anthropic-max",
+        driver,
+    ));
+    let (recording_ctx, seen_windows, seen_max_outputs) = RecordingContext::new();
+    let runtime = ChatRuntime::with_components(tmp.config_path(), creds, no_proxy_client())
+        .expect("构造 ChatRuntime 失败")
+        .with_context(Arc::new(recording_ctx));
+
+    // 1. Anthropic 200k 窗口、未填 maxOutputTokens、effort = high -> 32_000。
+    runtime
+        .save_provider_profile(SaveProviderProfileInput {
+            id: "ant-200k".into(),
+            name: "Anthropic 200k".into(),
+            protocol: ProtocolKindDto::AnthropicMessages,
+            base_url: base_url.clone(),
+            anthropic: Some(AnthropicProfileOptionsDto {
+                auth_mode: AuthModeDto::ApiKey,
+                max_output_tokens: None,
+            }),
+            openai_chat: None,
+            synced_models: Vec::new(),
+            custom_models: vec!["claude-sonnet-4-5".into()],
+            api_key: Some(agent_core::SecretString::new("sk-ant-ctx-max")),
+            clear_api_key: false,
+            activate: Some(true),
+            preferred_model: Some("claude-sonnet-4-5".into()),
+        })
+        .await
+        .expect("保存 Anthropic 配置失败");
+
+    runtime
+        .set_model_reasoning_effort(SetModelReasoningEffortInput {
+            profile_id: "ant-200k".into(),
+            model: "claude-sonnet-4-5".into(),
+            effort: Some(ReasoningEffortDto::High),
+        })
+        .await
+        .expect("设置 high 档位失败");
+
+    let (ch1, _) = make_event_collector();
+    let (_ack1, h1) = runtime
+        .spawn_message_run(
+            SendMessageInput {
+                session_id: None,
+                content: "第一轮 high".into(),
+                workspace_root: None,
+            },
+            ch1,
+        )
+        .await
+        .expect("启动 high 运行失败");
+    h1.await.expect("high 运行异常退出");
+
+    // 2. 切到 xhigh -> 受 200k * 25% - 1024 = 48_976 封顶，output_config.effort 仍为 xhigh。
+    runtime
+        .set_model_reasoning_effort(SetModelReasoningEffortInput {
+            profile_id: "ant-200k".into(),
+            model: "claude-sonnet-4-5".into(),
+            effort: Some(ReasoningEffortDto::XHigh),
+        })
+        .await
+        .expect("设置 xhigh 档位失败");
+
+    let (ch2, _) = make_event_collector();
+    let (_ack2, h2) = runtime
+        .spawn_message_run(
+            SendMessageInput {
+                session_id: None,
+                content: "第二轮 xhigh".into(),
+                workspace_root: None,
+            },
+            ch2,
+        )
+        .await
+        .expect("启动 xhigh 运行失败");
+    h2.await.expect("xhigh 运行异常退出");
+
+    // 3. 填 maxOutputTokens = 8192，保留 xhigh -> 发送 8192，output_config.effort 仍为 xhigh。
+    runtime
+        .save_provider_profile(SaveProviderProfileInput {
+            id: "ant-200k".into(),
+            name: "Anthropic 200k".into(),
+            protocol: ProtocolKindDto::AnthropicMessages,
+            base_url,
+            anthropic: Some(AnthropicProfileOptionsDto {
+                auth_mode: AuthModeDto::ApiKey,
+                max_output_tokens: Some(8_192),
+            }),
+            openai_chat: None,
+            synced_models: Vec::new(),
+            custom_models: vec!["claude-sonnet-4-5".into()],
+            api_key: None,
+            clear_api_key: false,
+            activate: Some(true),
+            preferred_model: Some("claude-sonnet-4-5".into()),
+        })
+        .await
+        .expect("保存 maxOutputTokens 失败");
+
+    let (ch3, _) = make_event_collector();
+    let (_ack3, h3) = runtime
+        .spawn_message_run(
+            SendMessageInput {
+                session_id: None,
+                content: "第三轮 8192".into(),
+                workspace_root: None,
+            },
+            ch3,
+        )
+        .await
+        .expect("启动 8192 运行失败");
+    h3.await.expect("8192 运行异常退出");
+
+    let windows = seen_windows.lock().expect("windows 锁中毒").clone();
+    assert_eq!(windows, vec![Some(200_000), Some(200_000), Some(200_000)]);
+
+    let context_outputs = seen_max_outputs.lock().expect("max_outputs 锁中毒").clone();
+    assert_eq!(
+        context_outputs,
+        vec![Some(32_000), Some(48_976), Some(8_192)]
+    );
+
+    let reqs = recorded.lock().expect("recorded 锁中毒").clone();
+    assert_eq!(reqs.len(), 3);
+    for ((req, expected_max), expected_effort) in reqs
+        .iter()
+        .zip([32_000u64, 48_976, 8_192])
+        .zip(["high", "xhigh", "xhigh"])
+    {
+        let body: Value = serde_json::from_str(&req.body).expect("解析请求 JSON 失败");
+        assert_eq!(body["max_tokens"], expected_max);
+        assert_eq!(body["thinking"], json!({ "type": "adaptive" }));
+        assert_eq!(body["output_config"], json!({ "effort": expected_effort }));
+    }
 }
 
 #[tokio::test]
@@ -512,6 +676,7 @@ async fn pruned_parallel_tool_history_encodes_cleanly_across_all_three_providers
             history: dirty_history,
             tools: tools.clone(),
             max_context_tokens: Some(800),
+            max_output_tokens: None,
         })
         .expect("裁剪失败");
 

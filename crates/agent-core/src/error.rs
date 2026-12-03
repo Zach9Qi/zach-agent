@@ -26,8 +26,6 @@ pub enum CoreError {
     PolicyDenied { reason: String },
     /// 操作被 `CancelToken` 取消。
     Cancelled,
-    /// 单轮执行超过最大允许步数。
-    MaxStepsExceeded { max_steps: u32 },
     /// 不应发生的内部不变量破坏。
     Internal { message: String },
 }
@@ -59,7 +57,6 @@ impl fmt::Display for CoreError {
             Self::InvalidInput { message } => write!(f, "输入参数无效: {message}"),
             Self::PolicyDenied { reason } => write!(f, "策略拒绝执行: {reason}"),
             Self::Cancelled => write!(f, "操作已取消"),
-            Self::MaxStepsExceeded { max_steps } => write!(f, "超出最大执行步数 ({max_steps})"),
             Self::Internal { message } => write!(f, "内核内部错误: {message}"),
         }
     }

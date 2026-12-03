@@ -1,7 +1,8 @@
 //! 将协议无关 `ModelRequest` 编码为 Anthropic Messages (`/v1/messages`) JSON 请求体。
 
 use agent_core::{
-    ContentBlock, CoreError, ImageSource, ModelRequest, ProtocolKind, Role, ToolResultContent,
+    ContentBlock, CoreError, ImageSource, ModelRequest, ProtocolKind, ReasoningEffort, Role,
+    ToolResultContent,
 };
 use serde::Serialize;
 use serde_json::{Map, Value};
@@ -29,13 +30,19 @@ struct WireRequest<'a> {
     stop_sequences: Vec<&'a str>,
     #[serde(skip_serializing_if = "Option::is_none")]
     thinking: Option<WireThinkingConfig>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    output_config: Option<WireOutputConfig>,
 }
 
 #[derive(Debug, Serialize)]
 struct WireThinkingConfig {
     #[serde(rename = "type")]
     kind: &'static str,
-    budget_tokens: u32,
+}
+
+#[derive(Debug, Serialize)]
+struct WireOutputConfig {
+    effort: ReasoningEffort,
 }
 
 #[derive(Debug, Serialize)]
@@ -195,16 +202,31 @@ fn encode_block(role: Role, block: &ContentBlock) -> Result<Option<WireContentBl
 }
 
 /// 将协议无关 `ModelRequest` 编码为 Anthropic `/v1/messages` 请求 JSON。
-pub(crate) fn encode_request(
-    request: &ModelRequest,
-    default_max_tokens: u32,
-) -> Result<Value, CoreError> {
+pub(crate) fn encode_request(request: &ModelRequest) -> Result<Value, CoreError> {
     if request.model.trim().is_empty() {
         return Err(CoreError::InvalidInput {
             message: "模型名称不能为空".into(),
         });
     }
-    let max_tokens = request.max_tokens.unwrap_or(default_max_tokens);
+    let effort = request.reasoning.as_ref().map(|r| r.effort);
+    if let Some(level) = effort {
+        if !ProtocolKind::AnthropicMessages
+            .supported_reasoning_efforts()
+            .contains(&level)
+        {
+            return Err(CoreError::InvalidInput {
+                message: format!("Anthropic Messages 协议不支持推理强度档位 `{level:?}`"),
+            });
+        }
+        if request.temperature.is_some() {
+            return Err(CoreError::InvalidInput {
+                message: "Anthropic Messages 启用推理强度时不能同时设置 temperature".into(),
+            });
+        }
+    }
+    let max_tokens = request
+        .max_tokens
+        .unwrap_or_else(|| crate::default_max_tokens(effort));
     if max_tokens == 0 {
         return Err(CoreError::InvalidInput {
             message: "max_tokens 必须大于 0".into(),
@@ -290,15 +312,13 @@ pub(crate) fn encode_request(
         })
         .collect();
     let stop_sequences = request.stop_sequences.iter().map(String::as_str).collect();
-    let thinking = request
-        .reasoning
-        .as_ref()
-        .and_then(|r| r.budget_tokens)
-        .filter(|&budget| budget > 0)
-        .map(|budget_tokens| WireThinkingConfig {
-            kind: "enabled",
-            budget_tokens,
-        });
+    let (thinking, output_config) = match effort {
+        Some(effort) => (
+            Some(WireThinkingConfig { kind: "adaptive" }),
+            Some(WireOutputConfig { effort }),
+        ),
+        None => (None, None),
+    };
 
     let wire = WireRequest {
         model: &request.model,
@@ -310,6 +330,7 @@ pub(crate) fn encode_request(
         temperature: request.temperature,
         stop_sequences,
         thinking,
+        output_config,
     };
 
     serde_json::to_value(wire).map_err(|err| CoreError::Internal {
@@ -326,7 +347,7 @@ mod tests {
     use serde_json::{Value, json};
 
     use super::encode_request;
-    use crate::DEFAULT_MAX_TOKENS;
+    use crate::default_max_tokens;
 
     #[test]
     fn encodes_full_request_filters_foreign_thinking_and_merges_adjacent_users() {
@@ -452,24 +473,25 @@ mod tests {
                 strict: Some(true),
             }],
             max_tokens: None,
-            temperature: Some(0.25),
+            temperature: None,
             stop_sequences: vec!["</done>".into()],
             reasoning: Some(ReasoningConfig {
-                effort: Some(ReasoningEffort::High),
-                budget_tokens: Some(2048),
+                effort: ReasoningEffort::High,
             }),
         };
 
-        let body = encode_request(&request, DEFAULT_MAX_TOKENS).expect("编码合法请求应成功");
+        let body = encode_request(&request).expect("编码合法请求应成功");
         assert_eq!(body["model"], "claude-sonnet-4-5-20250929");
-        assert_eq!(body["max_tokens"], DEFAULT_MAX_TOKENS);
+        assert_eq!(
+            body["max_tokens"],
+            default_max_tokens(Some(ReasoningEffort::High))
+        );
+        assert_eq!(body["max_tokens"], 32_000);
         assert_eq!(body["stream"], true);
         assert_eq!(body["system"], "你是桌面开发助手");
         assert_eq!(body["stop_sequences"], json!(["</done>"]));
-        assert_eq!(
-            body["thinking"],
-            json!({ "type": "enabled", "budget_tokens": 2048 })
-        );
+        assert_eq!(body["thinking"], json!({ "type": "adaptive" }));
+        assert_eq!(body["output_config"], json!({ "effort": "high" }));
         // Anthropic 忽略 strict 字段
         assert_eq!(
             body["tools"],
@@ -576,18 +598,16 @@ mod tests {
             max_tokens: Some(1024),
             temperature: None,
             stop_sequences: vec![],
-            reasoning: Some(ReasoningConfig {
-                effort: Some(ReasoningEffort::Medium),
-                budget_tokens: None,
-            }),
+            reasoning: None,
         };
-        let encoded = encode_request(&minimal, DEFAULT_MAX_TOKENS).expect("最小请求应编码成功");
+        let encoded = encode_request(&minimal).expect("最小请求应编码成功");
         let obj = encoded.as_object().expect("请求体必须为 JSON 对象");
         assert!(!obj.contains_key("system"));
         assert!(!obj.contains_key("tools"));
         assert!(!obj.contains_key("temperature"));
         assert!(!obj.contains_key("stop_sequences"));
         assert!(!obj.contains_key("thinking"));
+        assert!(!obj.contains_key("output_config"));
         assert_eq!(encoded["max_tokens"], Value::from(1024));
 
         let empty_after_filter = ModelRequest {
@@ -605,7 +625,7 @@ mod tests {
             stop_sequences: vec![],
             reasoning: None,
         };
-        assert!(encode_request(&empty_after_filter, DEFAULT_MAX_TOKENS).is_err());
+        assert!(encode_request(&empty_after_filter).is_err());
     }
 
     #[test]
@@ -660,7 +680,7 @@ mod tests {
             stop_sequences: vec![],
             reasoning: None,
         };
-        let body = encode_request(&req, DEFAULT_MAX_TOKENS).expect("编码应成功");
+        let body = encode_request(&req).expect("编码应成功");
         assert_eq!(
             body["messages"][1]["content"],
             json!([
@@ -698,7 +718,7 @@ mod tests {
         let mut blank_model = base.clone();
         blank_model.model = "   ".into();
         assert!(matches!(
-            encode_request(&blank_model, DEFAULT_MAX_TOKENS),
+            encode_request(&blank_model),
             Err(agent_core::CoreError::InvalidInput { .. })
         ));
 
@@ -706,7 +726,7 @@ mod tests {
         let mut zero_max = base.clone();
         zero_max.max_tokens = Some(0);
         assert!(matches!(
-            encode_request(&zero_max, DEFAULT_MAX_TOKENS),
+            encode_request(&zero_max),
             Err(agent_core::CoreError::InvalidInput { .. })
         ));
 
@@ -715,7 +735,7 @@ mod tests {
             let mut bad = base.clone();
             bad.temperature = Some(bad_temp);
             assert!(matches!(
-                encode_request(&bad, DEFAULT_MAX_TOKENS),
+                encode_request(&bad),
                 Err(agent_core::CoreError::InvalidInput { .. })
             ));
         }
@@ -731,7 +751,7 @@ mod tests {
             }],
         });
         assert!(matches!(
-            encode_request(&bad_tool_input, DEFAULT_MAX_TOKENS),
+            encode_request(&bad_tool_input),
             Err(agent_core::CoreError::InvalidInput { .. })
         ));
 
@@ -752,7 +772,7 @@ mod tests {
             },
         ];
         assert!(matches!(
-            encode_request(&leading_assistant, DEFAULT_MAX_TOKENS),
+            encode_request(&leading_assistant),
             Err(agent_core::CoreError::InvalidInput { .. })
         ));
 
@@ -808,7 +828,7 @@ mod tests {
                 ],
             },
         ];
-        let body = encode_request(&mismatched, DEFAULT_MAX_TOKENS).expect("错位块过滤后应成功");
+        let body = encode_request(&mismatched).expect("错位块过滤后应成功");
         assert_eq!(
             body["messages"],
             json!([
@@ -816,5 +836,81 @@ mod tests {
                 { "role": "assistant", "content": [{ "type": "text", "text": "合法助手回复" }] }
             ])
         );
+    }
+
+    #[test]
+    fn encodes_all_five_efforts_default_max_tokens_and_rejects_unsupported_or_temp_conflict() {
+        let base = ModelRequest {
+            model: "claude-opus-4-7".into(),
+            system: None,
+            messages: vec![Message {
+                role: Role::User,
+                content: vec![ContentBlock::Text {
+                    text: "分析方案".into(),
+                }],
+            }],
+            tools: vec![],
+            max_tokens: None,
+            temperature: None,
+            stop_sequences: vec![],
+            reasoning: None,
+        };
+
+        // 1. reasoning = None：不发 thinking 与 output_config，默认 max_tokens = 32_000，且允许 temperature。
+        let mut with_temp = base.clone();
+        with_temp.temperature = Some(0.25);
+        let default_body = encode_request(&with_temp).expect("无推理配置带温度应编码成功");
+        let default_obj = default_body.as_object().expect("应为对象");
+        assert!(!default_obj.contains_key("thinking"));
+        assert!(!default_obj.contains_key("output_config"));
+        assert_eq!(default_body["max_tokens"], 32_000);
+        assert_eq!(default_body["temperature"], 0.25);
+        assert_eq!(default_max_tokens(None), 32_000);
+
+        // 2. 五个支持档位逐项断言 adaptive thinking、output_config.effort 与默认 max_tokens。
+        for (effort, wire, expected_max) in [
+            (ReasoningEffort::Low, "low", 32_000u32),
+            (ReasoningEffort::Medium, "medium", 32_000),
+            (ReasoningEffort::High, "high", 32_000),
+            (ReasoningEffort::XHigh, "xhigh", 64_000),
+            (ReasoningEffort::Max, "max", 64_000),
+        ] {
+            let mut req = base.clone();
+            req.reasoning = Some(ReasoningConfig { effort });
+            let body = encode_request(&req).expect("合法档位应编码成功");
+            assert_eq!(body["thinking"], json!({ "type": "adaptive" }));
+            assert_eq!(body["output_config"], json!({ "effort": wire }));
+            assert_eq!(body["max_tokens"], expected_max);
+            assert_eq!(default_max_tokens(Some(effort)), expected_max);
+
+            // 显式 max_tokens 优先于档位默认值。
+            req.max_tokens = Some(1024);
+            let explicit = encode_request(&req).expect("显式 max_tokens 应编码成功");
+            assert_eq!(explicit["max_tokens"], 1024);
+            assert_eq!(explicit["output_config"], json!({ "effort": wire }));
+        }
+
+        // 3. Anthropic 不支持的 none / minimal 必须返回 InvalidInput。
+        for unsupported in [ReasoningEffort::Off, ReasoningEffort::Minimal] {
+            let mut req = base.clone();
+            req.reasoning = Some(ReasoningConfig {
+                effort: unsupported,
+            });
+            assert!(matches!(
+                encode_request(&req),
+                Err(agent_core::CoreError::InvalidInput { .. })
+            ));
+        }
+
+        // 4. reasoning 与 temperature 同时设置必须返回 InvalidInput。
+        let mut temp_conflict = base;
+        temp_conflict.reasoning = Some(ReasoningConfig {
+            effort: ReasoningEffort::High,
+        });
+        temp_conflict.temperature = Some(0.25);
+        assert!(matches!(
+            encode_request(&temp_conflict),
+            Err(agent_core::CoreError::InvalidInput { .. })
+        ));
     }
 }

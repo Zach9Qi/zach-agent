@@ -86,6 +86,7 @@ interface ProfileDraft {
   protocol: ProtocolKind;
   baseUrl: string;
   authMode: AuthMode;
+  maxOutputTokensInput: string;
   systemRole: OpenAiSystemRole;
   maxTokensParam: OpenAiMaxTokensParam;
   includeUsage: boolean;
@@ -97,6 +98,36 @@ interface ProfileDraft {
   savedProtocol?: ProtocolKind;
   savedBaseUrl?: string;
   savedKeyConfigured: boolean;
+}
+
+const MIN_MAX_OUTPUT_TOKENS = 1;
+const MAX_MAX_OUTPUT_TOKENS = 1_000_000;
+
+function parseMaxOutputTokensInput(
+  raw: string,
+): { ok: true; value: number | null } | { ok: false; message: string } {
+  const trimmed = raw.trim();
+  if (trimmed === "") {
+    return { ok: true, value: null };
+  }
+  if (!/^\d+$/.test(trimmed)) {
+    return {
+      ok: false,
+      message: `最大输出 Token 须为 ${MIN_MAX_OUTPUT_TOKENS} 到 ${MAX_MAX_OUTPUT_TOKENS} 之间的整数`,
+    };
+  }
+  const parsed = Number(trimmed);
+  if (
+    !Number.isSafeInteger(parsed) ||
+    parsed < MIN_MAX_OUTPUT_TOKENS ||
+    parsed > MAX_MAX_OUTPUT_TOKENS
+  ) {
+    return {
+      ok: false,
+      message: `最大输出 Token 须为 ${MIN_MAX_OUTPUT_TOKENS} 到 ${MAX_MAX_OUTPUT_TOKENS} 之间的整数`,
+    };
+  }
+  return { ok: true, value: parsed };
 }
 
 function generateProfileId(protocol: ProtocolKind, existingIds: readonly string[]): string {
@@ -131,6 +162,10 @@ function createDraftFromProfile(
     protocol: profile.protocol,
     baseUrl: profile.baseUrl,
     authMode: profile.anthropic?.authMode ?? "api_key",
+    maxOutputTokensInput:
+      profile.anthropic?.maxOutputTokens != null
+        ? String(profile.anthropic.maxOutputTokens)
+        : "",
     systemRole: profile.openaiChat?.systemRole ?? "developer",
     maxTokensParam: profile.openaiChat?.maxTokensParam ?? "max_completion_tokens",
     includeUsage: profile.openaiChat?.includeUsage ?? true,
@@ -153,6 +188,7 @@ function createNewDraft(existingIds: readonly string[]): ProfileDraft {
     protocol,
     baseUrl: PROTOCOL_DEFAULT_BASE_URL[protocol],
     authMode: "api_key",
+    maxOutputTokensInput: "",
     systemRole: "developer",
     maxTokensParam: "max_completion_tokens",
     includeUsage: true,
@@ -366,7 +402,7 @@ export function ProviderProfilesSection({
 
   function buildSavePayload(
     current: ProfileDraft,
-    options: { clearApiKey?: boolean; activate?: boolean },
+    options: { clearApiKey?: boolean; activate?: boolean; maxOutputTokens?: number | null },
   ): SaveProviderProfileInput {
     const clearApiKey = options.clearApiKey ?? false;
     const available = combineModels(current.syncedModels, current.customModels);
@@ -374,13 +410,20 @@ export function ProviderProfilesSection({
       current.preferredModel && available.some((m) => m.id === current.preferredModel)
         ? current.preferredModel
         : (available[0]?.id ?? null);
+    const parsedMaxTokens =
+      options.maxOutputTokens !== undefined
+        ? options.maxOutputTokens
+        : (() => {
+            const parsed = parseMaxOutputTokensInput(current.maxOutputTokensInput);
+            return parsed.ok ? parsed.value : null;
+          })();
     return {
       id: current.id.trim(),
       name: current.name.trim(),
       protocol: current.protocol,
       baseUrl: current.baseUrl.trim(),
       ...(current.protocol === "anthropic_messages"
-        ? { anthropic: { authMode: current.authMode } }
+        ? { anthropic: { authMode: current.authMode, maxOutputTokens: parsedMaxTokens } }
         : {}),
       ...(current.protocol === "openai_chat_completions"
         ? {
@@ -404,6 +447,21 @@ export function ProviderProfilesSection({
     event.preventDefault();
     if (!draft || !configReady || busy) return;
 
+    let maxOutputTokens: number | null = null;
+    if (draft.protocol === "anthropic_messages") {
+      const parsed = parseMaxOutputTokensInput(draft.maxOutputTokensInput);
+      if (!parsed.ok) {
+        setDialogError({
+          code: "INVALID_INPUT",
+          message: parsed.message,
+          retryable: false,
+        });
+        setDialogFeedback(null);
+        return;
+      }
+      maxOutputTokens = parsed.value;
+    }
+
     setSaving(true);
     setDialogError(null);
     setDialogFeedback(null);
@@ -411,6 +469,7 @@ export function ProviderProfilesSection({
     try {
       const payload = buildSavePayload(draft, {
         activate: activateAfterSave || draft.isNew || draft.id === activeProfileId,
+        maxOutputTokens,
       });
       await onSaveProfile(payload);
       // 保存成功后关闭对话框并销毁临时草稿，绝不在内存中滞留明文密钥。
@@ -719,22 +778,47 @@ export function ProviderProfilesSection({
               />
 
               {draft.protocol === "anthropic_messages" && (
-                <SettingsRow
-                  label="认证模式"
-                  description="选择 Anthropic 上游 API 密钥请求头格式"
-                  control={(ids) => (
-                    <Select
-                      {...ids}
-                      value={draft.authMode}
-                      options={AUTH_MODE_OPTIONS}
-                      disabled={!configReady || editorBusy}
-                      onValueChange={(value) => {
-                        setDraft((prev) => (prev ? { ...prev, authMode: value } : null));
-                        setDialogFeedback(null);
-                      }}
-                    />
-                  )}
-                />
+                <>
+                  <SettingsRow
+                    label="认证模式"
+                    description="选择 Anthropic 上游 API 密钥请求头格式"
+                    control={(ids) => (
+                      <Select
+                        {...ids}
+                        value={draft.authMode}
+                        options={AUTH_MODE_OPTIONS}
+                        disabled={!configReady || editorBusy}
+                        onValueChange={(value) => {
+                          setDraft((prev) => (prev ? { ...prev, authMode: value } : null));
+                          setDialogFeedback(null);
+                        }}
+                      />
+                    )}
+                  />
+                  <SettingsRow
+                    label="最大输出 Token"
+                    description="可选（1–1000000）；留空按推理强度自动选择默认上限"
+                    control={(ids) => (
+                      <input
+                        {...ids}
+                        type="text"
+                        inputMode="numeric"
+                        value={draft.maxOutputTokensInput}
+                        disabled={!configReady || editorBusy}
+                        onChange={(event) => {
+                          const value = event.target.value;
+                          setDraft((prev) =>
+                            prev ? { ...prev, maxOutputTokensInput: value } : null,
+                          );
+                          setDialogError(null);
+                          setDialogFeedback(null);
+                        }}
+                        placeholder="留空使用默认"
+                        className={FIELD_CLASS}
+                      />
+                    )}
+                  />
+                </>
               )}
 
               {draft.protocol === "openai_chat_completions" && (

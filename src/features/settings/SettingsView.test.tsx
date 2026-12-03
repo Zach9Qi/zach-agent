@@ -3,6 +3,7 @@ import userEvent from "@testing-library/user-event";
 import { describe, expect, it, vi } from "vitest";
 
 import type {
+  ReasoningEffort,
   RuntimeStatusDto,
   SaveProviderProfileInput,
   SaveSecurityPolicyInput,
@@ -12,19 +13,33 @@ import type {
 
 import { SettingsView } from "./SettingsView";
 
+const ANTHROPIC_EFFORTS: ReasoningEffort[] = ["low", "medium", "high", "xhigh", "max"];
+const OPENAI_EFFORTS: ReasoningEffort[] = [
+  "none",
+  "minimal",
+  "low",
+  "medium",
+  "high",
+  "xhigh",
+  "max",
+];
+
 const baseStatus: RuntimeStatusDto = {
   platform: "windows",
   activeProfileId: "ant-main",
   activeModel: "claude-sonnet-4-5",
+  maxSteps: null,
   profiles: [
     {
       id: "ant-main",
       name: "Anthropic 官方",
       protocol: "anthropic_messages",
       baseUrl: "https://api.anthropic.com",
-      anthropic: { authMode: "api_key" },
+      anthropic: { authMode: "api_key", maxOutputTokens: null },
       syncedModels: ["claude-sonnet-4-5", "claude-3-7-sonnet"],
       customModels: ["claude-custom-preview"],
+      reasoningEfforts: {},
+      supportedReasoningEfforts: ANTHROPIC_EFFORTS,
       apiKeyConfigured: true,
     },
     {
@@ -32,9 +47,11 @@ const baseStatus: RuntimeStatusDto = {
       name: "Anthropic 公司中转",
       protocol: "anthropic_messages",
       baseUrl: "https://relay.example.com",
-      anthropic: { authMode: "bearer" },
+      anthropic: { authMode: "bearer", maxOutputTokens: 8192 },
       syncedModels: ["claude-sonnet-4-5"],
       customModels: [],
+      reasoningEfforts: {},
+      supportedReasoningEfforts: ANTHROPIC_EFFORTS,
       apiKeyConfigured: false,
     },
     {
@@ -49,6 +66,8 @@ const baseStatus: RuntimeStatusDto = {
       },
       syncedModels: ["deepseek-chat"],
       customModels: [],
+      reasoningEfforts: {},
+      supportedReasoningEfforts: OPENAI_EFFORTS,
       apiKeyConfigured: true,
     },
   ],
@@ -107,6 +126,7 @@ function renderSettings(overrides?: Partial<React.ComponentProps<typeof Settings
     vi.fn().mockResolvedValue({ models: ["claude-sonnet-4-5", "claude-opus-4-1"] });
   const onSelectActiveModel =
     overrides?.onSelectActiveModel ?? vi.fn().mockResolvedValue(undefined);
+  const onSetMaxSteps = overrides?.onSetMaxSteps ?? vi.fn().mockResolvedValue(undefined);
   const onSaveSecurityPolicy =
     overrides?.onSaveSecurityPolicy ?? vi.fn().mockResolvedValue(undefined);
   const onBack = overrides?.onBack ?? vi.fn();
@@ -135,6 +155,7 @@ function renderSettings(overrides?: Partial<React.ComponentProps<typeof Settings
       onDeleteProfile={onDeleteProfile}
       onSyncModels={onSyncModels}
       onSelectActiveModel={onSelectActiveModel}
+      onSetMaxSteps={onSetMaxSteps}
       onSaveSecurityPolicy={onSaveSecurityPolicy}
       aboutSlot={overrides && "aboutSlot" in overrides ? overrides.aboutSlot : <p>版本槽位内容</p>}
     />,
@@ -147,6 +168,7 @@ function renderSettings(overrides?: Partial<React.ComponentProps<typeof Settings
     onDeleteProfile,
     onSyncModels,
     onSelectActiveModel,
+    onSetMaxSteps,
     onSaveSecurityPolicy,
     onBack,
   };
@@ -734,5 +756,185 @@ describe("SettingsView 独立多 Tab、搜索、多协议连接配置与持久�
       .querySelector("[data-tauri-drag-region]");
     expect(winDragBar).toHaveClass("pl-2.5");
     expect(winDragBar).not.toHaveClass("pl-[72px]");
+  });
+
+  it("通用 Tab 单轮最大步数支持不限开关、整数校验、持久化保存与搜索命中", async () => {
+    const user = userEvent.setup();
+    const onSetMaxSteps = vi.fn().mockResolvedValue(undefined);
+    renderSettings({
+      initialTab: "general",
+      onSetMaxSteps,
+      aboutSlot: null,
+    });
+
+    // 默认 maxSteps === null：开关开启且数值输入与保存按钮禁用。
+    const unlimitedSwitch = screen.getByRole("switch", { name: "不限" });
+    const stepsInput = screen.getByLabelText("单轮最大步数");
+    const saveButton = screen.getByRole("button", { name: "保存" });
+    expect(unlimitedSwitch).toHaveAttribute("aria-checked", "true");
+    expect(stepsInput).toBeDisabled();
+    expect(saveButton).toBeDisabled();
+
+    // 关闭“不限”开关后启用输入，但尚未提交不触发命令。
+    await user.click(unlimitedSwitch);
+    expect(unlimitedSwitch).toHaveAttribute("aria-checked", "false");
+    expect(stepsInput).toBeEnabled();
+    expect(onSetMaxSteps).not.toHaveBeenCalled();
+
+    // 越界与非整数输入均就地报错且不调用命令。
+    for (const invalid of ["0", "1001", "12.5", "abc"]) {
+      await user.clear(stepsInput);
+      await user.type(stepsInput, invalid);
+      await user.click(saveButton);
+      expect(screen.getByRole("alert")).toHaveTextContent("单轮最大步数须为 1 到 1000 之间的整数");
+      expect(onSetMaxSteps).not.toHaveBeenCalled();
+    }
+
+    // 合法整数保存调用 set_max_steps(25)。
+    await user.clear(stepsInput);
+    await user.type(stepsInput, "25");
+    await user.click(saveButton);
+    expect(onSetMaxSteps).toHaveBeenCalledWith(25);
+    expect(screen.getByRole("status")).toHaveTextContent("单轮最大步数已保存为 25 步");
+
+    // 重新打开“不限”开关立即调用 set_max_steps(null) 并禁用数值输入。
+    await user.click(unlimitedSwitch);
+    expect(onSetMaxSteps).toHaveBeenLastCalledWith(null);
+    expect(unlimitedSwitch).toHaveAttribute("aria-checked", "true");
+    expect(stepsInput).toBeDisabled();
+
+    // 搜索“步数”精准命中“单轮最大步数”行并隐藏无关外观组。
+    const searchInput = screen.getByRole("searchbox", { name: "搜索设置" });
+    await user.type(searchInput, "步数");
+    expect(screen.getByLabelText("单轮最大步数")).toBeVisible();
+    expect(screen.queryByRole("combobox", { name: "主题外观" })).not.toBeInTheDocument();
+
+    // 在搜索“外观”隐藏执行分组再清空搜索后，未保存的开关与输入草稿须完整保留。
+    await user.clear(searchInput);
+    await user.click(unlimitedSwitch);
+    await user.clear(stepsInput);
+    await user.type(stepsInput, "45");
+    await user.type(searchInput, "外观");
+    expect(screen.getByRole("combobox", { name: "主题外观" })).toBeVisible();
+    expect(screen.queryByRole("switch", { name: "不限" })).not.toBeInTheDocument();
+    await user.clear(searchInput);
+    expect(screen.getByRole("switch", { name: "不限" })).toHaveAttribute("aria-checked", "false");
+    expect(screen.getByLabelText("单轮最大步数")).toHaveValue("45");
+  });
+
+  it("通用 Tab 单轮最大步数支持非空初值回显、外部状态刷新同步与 onSetMaxSteps 失败回滚", async () => {
+    const user = userEvent.setup();
+    const onSetMaxSteps = vi.fn().mockResolvedValue(undefined);
+    const initialStatus: RuntimeStatusDto = { ...baseStatus, maxSteps: 40 };
+
+    const { rerender } = renderSettings({
+      initialTab: "general",
+      runtimeStatus: initialStatus,
+      onSetMaxSteps,
+      aboutSlot: null,
+    });
+
+    const unlimitedSwitch = screen.getByRole("switch", { name: "不限" });
+    const stepsInput = screen.getByLabelText("单轮最大步数");
+    const saveButton = screen.getByRole("button", { name: "保存" });
+    expect(unlimitedSwitch).toHaveAttribute("aria-checked", "false");
+    expect(stepsInput).toBeEnabled();
+    expect(stepsInput).toHaveValue("40");
+
+    // 1. 从非空步数点击“不限”但后端拒绝时，开关须回滚为关闭并展示 role=alert，不出现成功提示。
+    onSetMaxSteps.mockRejectedValueOnce({
+      code: "STORAGE_ERROR",
+      message: "写入 connection.json 失败",
+      retryable: false,
+    });
+    await user.click(unlimitedSwitch);
+    expect(onSetMaxSteps).toHaveBeenCalledWith(null);
+    expect(await screen.findByRole("alert")).toHaveTextContent("写入 connection.json 失败");
+    expect(unlimitedSwitch).toHaveAttribute("aria-checked", "false");
+    expect(stepsInput).toBeEnabled();
+    expect(screen.queryByText(/已设为不限/)).toBeNull();
+
+    // 2. 保存新数值但后端拒绝时，展示 role=alert 且不显示已保存 status。
+    onSetMaxSteps.mockRejectedValueOnce({
+      code: "STORAGE_ERROR",
+      message: "步数保存失败",
+      retryable: false,
+    });
+    await user.clear(stepsInput);
+    await user.type(stepsInput, "60");
+    await user.click(saveButton);
+    expect(onSetMaxSteps).toHaveBeenLastCalledWith(60);
+    expect(await screen.findByRole("alert")).toHaveTextContent("步数保存失败");
+    expect(screen.queryByText(/单轮最大步数已保存/)).toBeNull();
+
+    // 3. 外部 runtimeStatus.maxSteps 变更时，输入框与不限开关同步刷新。
+    const updatedStatus: RuntimeStatusDto = { ...baseStatus, maxSteps: 120 };
+    rerender(
+      <SettingsView
+        theme="system"
+        onThemeChange={vi.fn()}
+        isDesktop
+        platform="windows"
+        initialTab="general"
+        runtimeStatus={updatedStatus}
+        securityPolicy={basePolicy}
+        onSaveProfile={vi.fn().mockResolvedValue(undefined)}
+        onDeleteProfile={vi.fn().mockResolvedValue(undefined)}
+        onSyncModels={vi.fn().mockResolvedValue({ models: [] })}
+        onSelectActiveModel={vi.fn().mockResolvedValue(undefined)}
+        onSetMaxSteps={onSetMaxSteps}
+        onSaveSecurityPolicy={vi.fn().mockResolvedValue(undefined)}
+        aboutSlot={null}
+      />,
+    );
+    expect(screen.getByRole("switch", { name: "不限" })).toHaveAttribute("aria-checked", "false");
+    expect(screen.getByLabelText("单轮最大步数")).toHaveValue("120");
+  });
+
+  it("Anthropic 连接配置支持可选最大输出 Token：留空保存为 null、非法值就地拒绝、合法值回显并提交", async () => {
+    const user = userEvent.setup();
+    const submitted: SaveProviderProfileInput[] = [];
+    const onSaveProfile = vi.fn(async (input: SaveProviderProfileInput) => {
+      submitted.push(input);
+    });
+
+    renderSettings({ initialTab: "providers", onSaveProfile, aboutSlot: null });
+
+    // 编辑已设 8192 的 Anthropic 配置，验证回显与清空保存为 null。
+    await user.click(screen.getByRole("button", { name: "编辑 Anthropic 公司中转" }));
+    let dialog = screen.getByRole("dialog", { name: "编辑连接配置：Anthropic 公司中转" });
+    const maxTokensInput = within(dialog).getByLabelText("最大输出 Token");
+    expect(maxTokensInput).toHaveValue("8192");
+
+    // 越界与小数本地拦截不调用保存。
+    await user.clear(maxTokensInput);
+    await user.type(maxTokensInput, "0");
+    await user.click(within(dialog).getByRole("button", { name: "保存配置" }));
+    expect(within(dialog).getByRole("alert")).toHaveTextContent(
+      "最大输出 Token 须为 1 到 1000000 之间的整数",
+    );
+    expect(submitted).toHaveLength(0);
+
+    await user.clear(maxTokensInput);
+    await user.type(maxTokensInput, "1000001");
+    await user.click(within(dialog).getByRole("button", { name: "保存配置" }));
+    expect(within(dialog).getByRole("alert")).toHaveTextContent(
+      "最大输出 Token 须为 1 到 1000000 之间的整数",
+    );
+    expect(submitted).toHaveLength(0);
+
+    // 留空保存提交 null。
+    await user.clear(maxTokensInput);
+    await user.click(within(dialog).getByRole("button", { name: "保存配置" }));
+    expect(submitted).toHaveLength(1);
+    expect(submitted[0]?.anthropic).toEqual({ authMode: "bearer", maxOutputTokens: null });
+
+    // 再次打开填写 16384 提交。
+    await user.click(screen.getByRole("button", { name: "编辑 Anthropic 官方" }));
+    dialog = screen.getByRole("dialog", { name: "编辑连接配置：Anthropic 官方" });
+    await user.type(within(dialog).getByLabelText("最大输出 Token"), "16384");
+    await user.click(within(dialog).getByRole("button", { name: "保存配置" }));
+    expect(submitted).toHaveLength(2);
+    expect(submitted[1]?.anthropic).toEqual({ authMode: "api_key", maxOutputTokens: 16384 });
   });
 });

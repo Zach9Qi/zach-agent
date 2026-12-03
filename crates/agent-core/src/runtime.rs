@@ -5,6 +5,7 @@
 
 use std::fmt;
 use std::future::Future;
+use std::num::NonZeroU32;
 use std::pin::Pin;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, OnceLock};
@@ -28,9 +29,6 @@ use crate::spi::{
     PreparedContext, Storage, Tool, ToolCallContext, ToolHookDecision,
 };
 
-/// 单轮 ReAct 执行的默认最大步数上限。
-pub const DEFAULT_MAX_STEPS: u32 = 16;
-
 /// 发起单轮 ReAct 执行的输入请求。
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct TurnRequest {
@@ -49,14 +47,16 @@ pub struct TurnRequest {
     pub reasoning: Option<ReasoningConfig>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub max_context_tokens: Option<u64>,
-    pub max_steps: u32,
+    /// 单轮最大执行步数上限；`None` 表示不设上限（以 `u32::MAX` 为步序号物理边界，ADR-0014 决策 7）。
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub max_steps: Option<NonZeroU32>,
     /// 宿主分配的运行 ID，用作 `TraceEntry.id` 前缀；缺省或空白时由运行时生成进程内唯一值。
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub run_id: Option<String>,
 }
 
 impl TurnRequest {
-    /// 构造带默认步数上限的单轮请求。
+    /// 构造默认不设步数上限的单轮请求。
     #[must_use]
     pub fn new(
         session_id: impl Into<String>,
@@ -73,7 +73,7 @@ impl TurnRequest {
             stop_sequences: Vec::new(),
             reasoning: None,
             max_context_tokens: None,
-            max_steps: DEFAULT_MAX_STEPS,
+            max_steps: None,
             run_id: None,
         }
     }
@@ -369,7 +369,8 @@ impl AgentRuntime {
             turn_seq,
         };
 
-        for step_index in 0..request.max_steps {
+        let limit = request.max_steps.map_or(u32::MAX, NonZeroU32::get);
+        for step_index in 0..limit {
             if cancel.is_cancelled() {
                 // 步间取消：本步尚未开始，写一条零耗时、无响应的 Cancelled Trace（尽力单次写入）。
                 // 否则回合最后一条 Trace 停在上一步的 Completed，重启后的历史投影会把取消误判为完成。
@@ -406,6 +407,7 @@ impl AgentRuntime {
                     history: history.clone(),
                     tools: tool_definitions.clone(),
                     max_context_tokens: request.max_context_tokens,
+                    max_output_tokens: request.max_tokens.map(u64::from),
                 }),
             )
             .await
@@ -1457,11 +1459,6 @@ fn validate_turn_request(request: &TurnRequest) -> Result<(), CoreError> {
     if request.model.trim().is_empty() {
         return Err(CoreError::InvalidInput {
             message: "model 不能为空".into(),
-        });
-    }
-    if request.max_steps == 0 {
-        return Err(CoreError::InvalidInput {
-            message: "max_steps 必须至少为 1".into(),
         });
     }
     Ok(())

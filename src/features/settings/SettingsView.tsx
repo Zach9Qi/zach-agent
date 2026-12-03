@@ -15,6 +15,7 @@ import type { ThemePreference } from "@/lib/theme";
 import { Button } from "@/lib/ui/button";
 import { Select, type SelectOption } from "@/lib/ui/select";
 import { SettingsGroup, SettingsRow } from "@/lib/ui/settings-group";
+import { normalizeIpcError } from "@/services/chat";
 import type {
   IpcError,
   Platform,
@@ -59,16 +60,211 @@ export interface SettingsViewProps {
   onDeleteProfile: (profileId: string) => Promise<void>;
   onSyncModels: (input: SyncProviderModelsInput) => Promise<SyncProviderModelsResult>;
   onSelectActiveModel: (profileId: string, model: string) => Promise<void>;
+  onSetMaxSteps?: (maxSteps: number | null) => Promise<void>;
   onSaveSecurityPolicy: (input: SaveSecurityPolicyInput) => Promise<void>;
   // 由 src/app/ 经 slot 注入 AppInfoPanel，遵守 features 之间互不依赖的分层约束。
   aboutSlot: ReactNode;
 }
+
+const MIN_MAX_STEPS = 1;
+const MAX_MAX_STEPS = 1000;
+const NOOP_ASYNC_VOID = async () => undefined;
 
 const THEME_OPTIONS: readonly SelectOption<ThemePreference>[] = [
   { value: "system", label: "跟随系统" },
   { value: "light", label: "浅色" },
   { value: "dark", label: "深色" },
 ];
+
+interface ExecutionStepsGroupProps {
+  isDesktop: boolean;
+  runtimeStatus: RuntimeStatusDto | null;
+  runtimeLoading: boolean;
+  onSetMaxSteps: (maxSteps: number | null) => Promise<void>;
+}
+
+function parseMaxStepsInput(
+  raw: string,
+): { ok: true; value: number } | { ok: false; message: string } {
+  const trimmed = raw.trim();
+  if (!/^\d+$/.test(trimmed)) {
+    return {
+      ok: false,
+      message: `单轮最大步数须为 ${MIN_MAX_STEPS} 到 ${MAX_MAX_STEPS} 之间的整数`,
+    };
+  }
+  const parsed = Number(trimmed);
+  if (!Number.isSafeInteger(parsed) || parsed < MIN_MAX_STEPS || parsed > MAX_MAX_STEPS) {
+    return {
+      ok: false,
+      message: `单轮最大步数须为 ${MIN_MAX_STEPS} 到 ${MAX_MAX_STEPS} 之间的整数`,
+    };
+  }
+  return { ok: true, value: parsed };
+}
+
+function ExecutionStepsGroup({
+  isDesktop,
+  runtimeStatus,
+  runtimeLoading,
+  onSetMaxSteps,
+}: ExecutionStepsGroupProps) {
+  const persistedMaxSteps = runtimeStatus?.maxSteps ?? null;
+  const hasRuntime = runtimeStatus !== null;
+  const [syncedSource, setSyncedSource] = useState<{ ready: boolean; value: number | null }>({
+    ready: hasRuntime,
+    value: persistedMaxSteps,
+  });
+  const [unlimited, setUnlimited] = useState<boolean>(persistedMaxSteps === null);
+  const [stepsInput, setStepsInput] = useState<string>(
+    persistedMaxSteps !== null ? String(persistedMaxSteps) : "",
+  );
+  const [saving, setSaving] = useState(false);
+  const [error, setError] = useState<IpcError | null>(null);
+  const [feedback, setFeedback] = useState<string | null>(null);
+
+  if (syncedSource.ready !== hasRuntime || syncedSource.value !== persistedMaxSteps) {
+    setSyncedSource({ ready: hasRuntime, value: persistedMaxSteps });
+    setUnlimited(persistedMaxSteps === null);
+    setStepsInput(persistedMaxSteps !== null ? String(persistedMaxSteps) : "");
+  }
+
+  const configReady = isDesktop && hasRuntime;
+
+  async function handleToggleUnlimited() {
+    if (!configReady || saving) return;
+    setError(null);
+    setFeedback(null);
+    if (unlimited) {
+      setUnlimited(false);
+      return;
+    }
+    setUnlimited(true);
+    setSaving(true);
+    try {
+      await onSetMaxSteps(null);
+      setFeedback("单轮最大步数已设为不限");
+    } catch (err) {
+      setUnlimited(persistedMaxSteps === null);
+      setError(normalizeIpcError(err));
+    } finally {
+      setSaving(false);
+    }
+  }
+
+  async function handleSaveSteps() {
+    if (!configReady || saving || unlimited) return;
+    const parsed = parseMaxStepsInput(stepsInput);
+    if (!parsed.ok) {
+      setError({ code: "INVALID_INPUT", message: parsed.message, retryable: false });
+      setFeedback(null);
+      return;
+    }
+    setSaving(true);
+    setError(null);
+    setFeedback(null);
+    try {
+      await onSetMaxSteps(parsed.value);
+      setFeedback(`单轮最大步数已保存为 ${parsed.value} 步`);
+    } catch (err) {
+      setError(normalizeIpcError(err));
+    } finally {
+      setSaving(false);
+    }
+  }
+
+  const statusNote = !isDesktop
+    ? "浏览器预览模式下不可读取或保存执行步数上限"
+    : runtimeLoading && !hasRuntime
+      ? "正在读取执行步数配置"
+      : null;
+
+  return (
+    <div className="space-y-2">
+      <SettingsGroup title="执行">
+        {statusNote && (
+          <div className="px-4 py-3 text-ui text-fg-secondary" role="status">
+            {statusNote}
+          </div>
+        )}
+        <SettingsRow
+          label="单轮最大步数"
+          description="默认不设上限；关闭“不限”后可设定 1–1000 步上限，仅对后续发送生效"
+          control={(ids) => (
+            <div className="flex items-center gap-2">
+              <button
+                type="button"
+                role="switch"
+                aria-checked={unlimited}
+                disabled={!configReady || saving}
+                onClick={() => void handleToggleUnlimited()}
+                className="inline-flex h-8 items-center gap-2 rounded-sm px-1 text-ui text-fg transition-colors duration-140 ease-apple focus-visible:ring-2 focus-visible:ring-accent focus-visible:outline-none disabled:pointer-events-none disabled:opacity-50"
+              >
+                <span className="text-ui text-fg-secondary">不限</span>
+                <span
+                  aria-hidden
+                  className={cn(
+                    "inline-flex h-5 w-9 shrink-0 items-center rounded-full border p-0.5 transition-colors duration-140 ease-apple",
+                    unlimited
+                      ? "border-ink bg-ink"
+                      : "border-border-strong bg-fill-selected",
+                  )}
+                >
+                  <span
+                    className={cn(
+                      "size-3.5 rounded-full transition-transform duration-140 ease-apple",
+                      unlimited
+                        ? "translate-x-4 bg-on-ink"
+                        : "translate-x-0 bg-fg-secondary",
+                    )}
+                  />
+                </span>
+              </button>
+              <input
+                {...ids}
+                type="text"
+                inputMode="numeric"
+                value={stepsInput}
+                disabled={!configReady || saving || unlimited}
+                onChange={(event) => {
+                  setStepsInput(event.target.value);
+                  setError(null);
+                  setFeedback(null);
+                }}
+                onKeyDown={(event) => {
+                  if (event.key === "Enter") {
+                    event.preventDefault();
+                    void handleSaveSteps();
+                  }
+                }}
+                placeholder={unlimited ? "不限" : "1–1000"}
+                className="h-8 w-24 rounded-sm border border-border-strong bg-surface-canvas px-2.5 text-ui text-fg placeholder:text-fg-tertiary focus-visible:ring-2 focus-visible:ring-accent focus-visible:outline-none disabled:pointer-events-none disabled:opacity-50"
+              />
+              <Button
+                variant="outline"
+                className="h-8 px-3"
+                disabled={!configReady || saving || unlimited}
+                onClick={() => void handleSaveSteps()}
+              >
+                {saving ? "保存中..." : "保存"}
+              </Button>
+            </div>
+          )}
+        />
+      </SettingsGroup>
+      {error && (
+        <div role="alert" className="rounded-sm bg-danger-soft px-3 py-2 text-ui text-danger">
+          {error.message}
+        </div>
+      )}
+      {feedback && (
+        <p role="status" className="px-1 text-ui text-fg-secondary">
+          {feedback}
+        </p>
+      )}
+    </div>
+  );
+}
 
 const NAV_ICON = { size: 16, strokeWidth: 1.6, "aria-hidden": true } as const;
 
@@ -135,6 +331,7 @@ export function SettingsView({
   onDeleteProfile,
   onSyncModels,
   onSelectActiveModel,
+  onSetMaxSteps = NOOP_ASYNC_VOID,
   onSaveSecurityPolicy,
   aboutSlot,
 }: SettingsViewProps) {
@@ -159,6 +356,12 @@ export function SettingsView({
   );
 
   const showGeneral = isSearching ? searchMatch.general : currentTab === "general";
+  const showGeneralAppearance = isSearching
+    ? searchMatch.generalAppearance
+    : currentTab === "general";
+  const showGeneralExecution = isSearching
+    ? searchMatch.generalExecution
+    : currentTab === "general";
   const showProviders = isSearching ? searchMatch.providers : currentTab === "providers";
   const showSecurity = isSearching
     ? searchMatch.securityBuiltin ||
@@ -353,24 +556,36 @@ export function SettingsView({
               role="tabpanel"
               aria-labelledby={`${baseId}-tab-general`}
               hidden={!showGeneral}
+              className="space-y-4"
             >
               {isSearching && (
                 <SearchCategoryHeader tabId="general" label="通用" onJump={selectTab} />
               )}
-              <SettingsGroup title="外观">
-                <SettingsRow
-                  label="主题外观"
-                  description="跟随系统时自动匹配操作系统深浅模式，仅将此项保存在本地"
-                  control={(ids) => (
-                    <Select
-                      {...ids}
-                      value={theme}
-                      options={THEME_OPTIONS}
-                      onValueChange={onThemeChange}
-                    />
-                  )}
+              {/* 外观与执行分组常驻挂载并用 hidden 切换显隐，确保搜索过滤与切 Tab 期间不丢失未保存步数草稿。 */}
+              <div hidden={!showGeneralAppearance}>
+                <SettingsGroup title="外观">
+                  <SettingsRow
+                    label="主题外观"
+                    description="跟随系统时自动匹配操作系统深浅模式，仅将此项保存在本地"
+                    control={(ids) => (
+                      <Select
+                        {...ids}
+                        value={theme}
+                        options={THEME_OPTIONS}
+                        onValueChange={onThemeChange}
+                      />
+                    )}
+                  />
+                </SettingsGroup>
+              </div>
+              <div hidden={!showGeneralExecution}>
+                <ExecutionStepsGroup
+                  isDesktop={isDesktop}
+                  runtimeStatus={runtimeStatus}
+                  runtimeLoading={runtimeLoading}
+                  onSetMaxSteps={onSetMaxSteps}
                 />
-              </SettingsGroup>
+              </div>
             </div>
 
             <div

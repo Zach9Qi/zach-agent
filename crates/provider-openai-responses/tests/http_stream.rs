@@ -178,8 +178,7 @@ fn sample_request() -> ModelRequest {
         temperature: None,
         stop_sequences: vec![],
         reasoning: Some(ReasoningConfig {
-            effort: Some(ReasoningEffort::Medium),
-            budget_tokens: None,
+            effort: ReasoningEffort::Medium,
         }),
     }
 }
@@ -432,8 +431,7 @@ async fn integrates_with_agent_runtime_for_two_step_tool_use_turn_with_reasoning
         }],
     );
     turn.reasoning = Some(ReasoningConfig {
-        effort: Some(ReasoningEffort::High),
-        budget_tokens: None,
+        effort: ReasoningEffort::High,
     });
 
     let result = runtime

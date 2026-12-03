@@ -2,23 +2,43 @@ import { fireEvent, render, screen, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { describe, expect, it, vi } from "vitest";
 
-import type { ApprovalCardItem, ChatMessage, IpcError, RuntimeStatusDto } from "@/types/chat";
+import type {
+  ApprovalCardItem,
+  ChatMessage,
+  IpcError,
+  ReasoningEffort,
+  RuntimeStatusDto,
+} from "@/types/chat";
 
 import { ChatWorkspace } from "./ChatWorkspace";
+
+const ANTHROPIC_EFFORTS: ReasoningEffort[] = ["low", "medium", "high", "xhigh", "max"];
+const OPENAI_EFFORTS: ReasoningEffort[] = [
+  "none",
+  "minimal",
+  "low",
+  "medium",
+  "high",
+  "xhigh",
+  "max",
+];
 
 const readyStatus: RuntimeStatusDto = {
   platform: "windows",
   activeProfileId: "ant-main",
   activeModel: "claude-sonnet-4-5",
+  maxSteps: null,
   profiles: [
     {
       id: "ant-main",
       name: "Anthropic 官方",
       protocol: "anthropic_messages",
       baseUrl: "https://api.anthropic.com",
-      anthropic: { authMode: "api_key" },
+      anthropic: { authMode: "api_key", maxOutputTokens: null },
       syncedModels: ["claude-sonnet-4-5"],
       customModels: ["claude-opus-4-1"],
+      reasoningEfforts: {},
+      supportedReasoningEfforts: ANTHROPIC_EFFORTS,
       apiKeyConfigured: true,
     },
     {
@@ -33,6 +53,8 @@ const readyStatus: RuntimeStatusDto = {
       },
       syncedModels: ["deepseek-chat"],
       customModels: [],
+      reasoningEfforts: {},
+      supportedReasoningEfforts: OPENAI_EFFORTS,
       apiKeyConfigured: false,
     },
   ],
@@ -53,6 +75,11 @@ function renderWorkspace(overrides?: {
   onStop?: () => void;
   onOpenSettings?: (tab?: "general" | "providers" | "security" | "about") => void;
   onSelectActiveModel?: (profileId: string, model: string) => Promise<void>;
+  onSetModelReasoningEffort?: (
+    profileId: string,
+    model: string,
+    effort: ReasoningEffort | null,
+  ) => Promise<void>;
   onPickWorkspace?: () => Promise<boolean>;
   onSelectWorkspace?: (path: string) => Promise<boolean>;
   onClearWorkspace?: () => Promise<boolean>;
@@ -80,6 +107,9 @@ function renderWorkspace(overrides?: {
       onOpenSettings={overrides?.onOpenSettings ?? vi.fn()}
       {...(overrides?.onSelectActiveModel
         ? { onSelectActiveModel: overrides.onSelectActiveModel }
+        : {})}
+      {...(overrides?.onSetModelReasoningEffort
+        ? { onSetModelReasoningEffort: overrides.onSetModelReasoningEffort }
         : {})}
       {...(overrides?.onPickWorkspace ? { onPickWorkspace: overrides.onPickWorkspace } : {})}
       {...(overrides?.onSelectWorkspace
@@ -542,6 +572,7 @@ describe("ChatWorkspace 键盘交互、流式状态与安全渲染", () => {
         platform: "windows",
         activeProfileId: null,
         activeModel: null,
+        maxSteps: null,
         profiles: [],
       },
     });
@@ -554,6 +585,7 @@ describe("ChatWorkspace 键盘交互、流式状态与安全渲染", () => {
           platform: "windows",
           activeProfileId: "chat-relay",
           activeModel: null,
+          maxSteps: null,
           profiles: [
             {
               id: "chat-relay",
@@ -562,6 +594,8 @@ describe("ChatWorkspace 键盘交互、流式状态与安全渲染", () => {
               baseUrl: "https://gw.internal",
               syncedModels: [],
               customModels: [],
+              reasoningEfforts: {},
+              supportedReasoningEfforts: OPENAI_EFFORTS,
               apiKeyConfigured: true,
             },
           ],
@@ -588,6 +622,7 @@ describe("ChatWorkspace 键盘交互、流式状态与安全渲染", () => {
           platform: "windows",
           activeProfileId: "chat-relay",
           activeModel: "deepseek-chat",
+          maxSteps: null,
           profiles: [
             {
               id: "chat-relay",
@@ -596,6 +631,8 @@ describe("ChatWorkspace 键盘交互、流式状态与安全渲染", () => {
               baseUrl: "https://gw.internal",
               syncedModels: ["deepseek-chat"],
               customModels: [],
+              reasoningEfforts: {},
+              supportedReasoningEfforts: OPENAI_EFFORTS,
               apiKeyConfigured: false,
             },
           ],
@@ -615,6 +652,166 @@ describe("ChatWorkspace 键盘交互、流式状态与安全渲染", () => {
     expect(screen.getByRole("heading", { level: 1, name: "尚未配置 API 密钥" })).toBeInTheDocument();
     expect(screen.getByText(/企业内部网关/)).toBeInTheDocument();
     expect(screen.queryByText(/Anthropic/)).toBeNull();
+  });
+
+  it("ModelSwitcher 行内单选组按 supportedReasoningEfforts 渲染、真实指针点选保活浮层与失败回退、Esc 不触发停止生成", async () => {
+    const user = userEvent.setup();
+    let currentStatus: RuntimeStatusDto = structuredClone(readyStatus);
+    const onSelectActiveModel = vi.fn().mockResolvedValue(undefined);
+    const onStop = vi.fn();
+    let failNext = false;
+
+    const rerenderHolder: { current: ((ui: React.ReactElement) => void) | null } = {
+      current: null,
+    };
+    const onSetModelReasoningEffort = vi.fn(
+      async (profileId: string, model: string, effort: ReasoningEffort | null) => {
+        if (failNext) {
+          failNext = false;
+          throw {
+            code: "INVALID_INPUT",
+            message: "写入推理强度失败",
+            retryable: false,
+          };
+        }
+        currentStatus = {
+          ...currentStatus,
+          profiles: currentStatus.profiles.map((profile) => {
+            if (profile.id !== profileId) return profile;
+            const nextEfforts: Record<string, ReasoningEffort> =
+              effort === null
+                ? Object.fromEntries(
+                    Object.entries(profile.reasoningEfforts).filter(([key]) => key !== model),
+                  )
+                : { ...profile.reasoningEfforts, [model]: effort };
+            return { ...profile, reasoningEfforts: nextEfforts };
+          }),
+        };
+        rerenderHolder.current?.(
+          <ChatWorkspace
+            isDesktop
+            runtimeStatus={currentStatus}
+            runtimeLoading={false}
+            runtimeError={null}
+            messages={[]}
+            draft=""
+            isStreaming
+            chatError={null}
+            onDraftChange={vi.fn()}
+            onSend={vi.fn()}
+            onStop={onStop}
+            onOpenSettings={vi.fn()}
+            onSelectActiveModel={onSelectActiveModel}
+            onSetModelReasoningEffort={onSetModelReasoningEffort}
+          />,
+        );
+      },
+    );
+
+    const rendered = render(
+      <ChatWorkspace
+        isDesktop
+        runtimeStatus={currentStatus}
+        runtimeLoading={false}
+        runtimeError={null}
+        messages={[]}
+        draft=""
+        isStreaming
+        chatError={null}
+        onDraftChange={vi.fn()}
+        onSend={vi.fn()}
+        onStop={onStop}
+        onOpenSettings={vi.fn()}
+        onSelectActiveModel={onSelectActiveModel}
+        onSetModelReasoningEffort={onSetModelReasoningEffort}
+      />,
+    );
+    rerenderHolder.current = rendered.rerender;
+
+    // 打开浮层并展开 Anthropic 模型行：只出现“默认”+ Anthropic 五档，不出现“关闭”“最低”。
+    await user.click(screen.getByRole("button", { name: "模型配置：claude-sonnet-4-5" }));
+    const dialog = screen.getByRole("dialog", { name: "切换模型" });
+    await user.click(
+      within(dialog).getByRole("button", { name: "设置 claude-sonnet-4-5 推理强度：默认" }),
+    );
+    const antGroup = within(dialog).getByRole("radiogroup", {
+      name: "claude-sonnet-4-5 推理强度",
+    });
+    expect(
+      within(antGroup)
+        .getAllByRole("radio")
+        .map((node) => node.textContent),
+    ).toEqual(["默认", "低", "中", "高", "极高", "最高"]);
+    expect(within(antGroup).queryByRole("radio", { name: "关闭" })).toBeNull();
+    expect(within(antGroup).queryByRole("radio", { name: "最低" })).toBeNull();
+
+    // 真实指针点击“高”：调用 set_model_reasoning_effort、不切换激活模型、浮层保持打开且触发按钮更新。
+    await user.click(within(antGroup).getByRole("radio", { name: "高" }));
+    expect(onSetModelReasoningEffort).toHaveBeenCalledWith("ant-main", "claude-sonnet-4-5", "high");
+    expect(onSelectActiveModel).not.toHaveBeenCalled();
+    expect(screen.getByRole("dialog", { name: "切换模型" })).toBeInTheDocument();
+    expect(
+      within(antGroup).getByRole("radio", { name: "高" }),
+    ).toHaveAttribute("aria-checked", "true");
+    expect(screen.getByRole("button", { name: "模型配置：claude-sonnet-4-5 · 高" })).toBeVisible();
+
+    // 失败时回退选中态并就地提示错误，浮层保持打开。
+    failNext = true;
+    await user.click(within(antGroup).getByRole("radio", { name: "极高" }));
+    expect(await within(dialog).findByRole("alert")).toHaveTextContent("写入推理强度失败");
+    expect(
+      within(antGroup).getByRole("radio", { name: "高" }),
+    ).toHaveAttribute("aria-checked", "true");
+    expect(
+      within(antGroup).getByRole("radio", { name: "极高" }),
+    ).toHaveAttribute("aria-checked", "false");
+
+    // 展开非激活 OpenAI Chat 模型行：出现完整七档 + “默认”；点选“关闭”不切换激活模型。
+    await user.click(
+      within(dialog).getByRole("button", { name: "设置 deepseek-chat 推理强度：默认" }),
+    );
+    const openaiGroup = within(dialog).getByRole("radiogroup", { name: "deepseek-chat 推理强度" });
+    expect(
+      within(openaiGroup)
+        .getAllByRole("radio")
+        .map((node) => node.textContent),
+    ).toEqual(["默认", "关闭", "最低", "低", "中", "高", "极高", "最高"]);
+    await user.click(within(openaiGroup).getByRole("radio", { name: "关闭" }));
+    expect(onSetModelReasoningEffort).toHaveBeenLastCalledWith(
+      "chat-relay",
+      "deepseek-chat",
+      "none",
+    );
+    expect(onSelectActiveModel).not.toHaveBeenCalled();
+    expect(screen.getByRole("dialog", { name: "切换模型" })).toBeInTheDocument();
+    expect(
+      within(dialog).getByRole("button", { name: "设置 deepseek-chat 推理强度：关闭" }),
+    ).toBeInTheDocument();
+    expect(screen.getByRole("button", { name: "模型配置：claude-sonnet-4-5 · 高" })).toBeVisible();
+
+    // 重新展开已设“高”的 claude-sonnet-4-5 并点选“默认”重置为 null：触发按钮去掉档位后缀且浮层保持打开。
+    await user.click(
+      within(dialog).getByRole("button", { name: "设置 claude-sonnet-4-5 推理强度：高" }),
+    );
+    const resetGroup = within(dialog).getByRole("radiogroup", {
+      name: "claude-sonnet-4-5 推理强度",
+    });
+    await user.click(within(resetGroup).getByRole("radio", { name: "默认" }));
+    expect(onSetModelReasoningEffort).toHaveBeenLastCalledWith(
+      "ant-main",
+      "claude-sonnet-4-5",
+      null,
+    );
+    expect(screen.getByRole("dialog", { name: "切换模型" })).toBeInTheDocument();
+    expect(
+      within(dialog).getByRole("button", { name: "设置 claude-sonnet-4-5 推理强度：默认" }),
+    ).toBeInTheDocument();
+    expect(screen.getByRole("button", { name: "模型配置：claude-sonnet-4-5" })).toBeVisible();
+
+    // 档位单选组展开状态下按 Escape 关闭整个浮层且不误触停止生成。
+    await user.keyboard("{Escape}");
+    expect(screen.queryByRole("dialog", { name: "切换模型" })).toBeNull();
+    expect(onStop).not.toHaveBeenCalled();
   });
 
   it("首页悬浮输入舱文本框收紧最大高度至 min(140px,22vh) 并具备内部滚动与自适应高度类名", () => {

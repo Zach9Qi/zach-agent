@@ -29,6 +29,8 @@ import {
   saveSecurityPolicy,
   sendMessage,
   setActiveModel,
+  setMaxSteps,
+  setModelReasoningEffort,
   setSessionWorkspace,
   syncProviderModels,
 } from "./chat";
@@ -152,7 +154,7 @@ describe("chat IPC 服务", () => {
       deniedPathPatterns: ["**/.env"],
     };
 
-    // 无桌面运行时预览守卫：6 项配置与策略 IPC 直接抛结构化错误。
+    // 无桌面运行时预览守卫：8 项配置、推理强度、步数与策略 IPC 直接抛结构化错误。
     await expect(saveProviderProfile(saveProfileInput)).rejects.toMatchObject({
       code: "INTERNAL_ERROR",
     });
@@ -162,6 +164,16 @@ describe("chat IPC 服务", () => {
     await expect(
       setActiveModel({ profileId: "ant-main", model: "claude-sonnet-4-5" }),
     ).rejects.toMatchObject({ code: "INTERNAL_ERROR" });
+    await expect(
+      setModelReasoningEffort({
+        profileId: "ant-main",
+        model: "claude-sonnet-4-5",
+        effort: "high",
+      }),
+    ).rejects.toMatchObject({ code: "INTERNAL_ERROR" });
+    await expect(setMaxSteps({ maxSteps: 20 })).rejects.toMatchObject({
+      code: "INTERNAL_ERROR",
+    });
     await expect(syncProviderModels(syncInput)).rejects.toMatchObject({
       code: "INTERNAL_ERROR",
     });
@@ -175,15 +187,18 @@ describe("chat IPC 服务", () => {
       platform: "windows",
       activeProfileId: "ant-main",
       activeModel: "claude-sonnet-4-5",
+      maxSteps: null,
       profiles: [
         {
           id: "ant-main",
           name: "Anthropic 官方",
           protocol: "anthropic_messages",
           baseUrl: "https://api.anthropic.com",
-          anthropic: { authMode: "api_key" },
+          anthropic: { authMode: "api_key", maxOutputTokens: null },
           syncedModels: ["claude-sonnet-4-5"],
           customModels: [],
+          reasoningEfforts: {},
+          supportedReasoningEfforts: ["low", "medium", "high", "xhigh", "max"],
           apiKeyConfigured: false,
         },
       ],
@@ -208,7 +223,9 @@ describe("chat IPC 服务", () => {
       .mockResolvedValueOnce({ models: ["claude-sonnet-4-5", "claude-opus-4-1"] })
       .mockResolvedValueOnce(policy)
       .mockResolvedValueOnce(policy)
-      .mockResolvedValueOnce({ accepted: true });
+      .mockResolvedValueOnce({ accepted: true })
+      .mockResolvedValueOnce(configuredStatus)
+      .mockResolvedValueOnce(configuredStatus);
 
     await expect(getRuntimeStatus()).resolves.toEqual(status);
     expect(mock.invoke).toHaveBeenNthCalledWith(1, "get_runtime_status", {}, undefined);
@@ -263,6 +280,28 @@ describe("chat IPC 服务", () => {
     const cancelInput = { sessionId: "sess-1", runId: "run-1" };
     await expect(cancelRun(cancelInput)).resolves.toEqual({ accepted: true });
     expect(mock.invoke).toHaveBeenNthCalledWith(8, "cancel_run", { input: cancelInput }, undefined);
+
+    const setEffortInput = {
+      profileId: "ant-main",
+      model: "claude-sonnet-4-5",
+      effort: "xhigh" as const,
+    };
+    await expect(setModelReasoningEffort(setEffortInput)).resolves.toEqual(configuredStatus);
+    expect(mock.invoke).toHaveBeenNthCalledWith(
+      9,
+      "set_model_reasoning_effort",
+      { input: setEffortInput },
+      undefined,
+    );
+
+    const setMaxStepsInput = { maxSteps: 30 };
+    await expect(setMaxSteps(setMaxStepsInput)).resolves.toEqual(configuredStatus);
+    expect(mock.invoke).toHaveBeenNthCalledWith(
+      10,
+      "set_max_steps",
+      { input: setMaxStepsInput },
+      undefined,
+    );
   });
 
   it("sendMessage 使用 { input, onEvent }、隔离过期 runId、并在 run_finished 后重置 onmessage 为空操作", async () => {

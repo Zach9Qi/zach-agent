@@ -1,11 +1,12 @@
 //! IPC 传输 DTO、事件脱敏投影与结构化错误映射（契约见 ADR-0010 第 2 节）。
 
+use std::collections::BTreeMap;
 use std::fmt;
 
 use agent_core::{
-    AgentEvent, CoreError, ImageSource, ModelStreamEvent, ProtocolKind, RiskLevel, SecretString,
-    SessionRecord, StopReason, StreamBlockDelta, StreamBlockKind, TokenUsage, ToolOutput,
-    ToolResultContent,
+    AgentEvent, CoreError, ImageSource, ModelStreamEvent, ProtocolKind, ReasoningEffort, RiskLevel,
+    SecretString, SessionRecord, StopReason, StreamBlockDelta, StreamBlockKind, TokenUsage,
+    ToolOutput, ToolResultContent,
 };
 use approval_policy::{PolicyEffect, PolicyRule, RuleMatcher, WorkspaceBoundary};
 use provider_anthropic::AuthMode;
@@ -100,12 +101,57 @@ impl From<AuthMode> for AuthModeDto {
     }
 }
 
+/// 推理强度七值并集 DTO（与 `agent_core::ReasoningEffort` 逐项互转，ADR-0014 决策 1）。
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum ReasoningEffortDto {
+    #[serde(rename = "none")]
+    Off,
+    Minimal,
+    Low,
+    Medium,
+    High,
+    #[serde(rename = "xhigh")]
+    XHigh,
+    Max,
+}
+
+impl From<ReasoningEffort> for ReasoningEffortDto {
+    fn from(value: ReasoningEffort) -> Self {
+        match value {
+            ReasoningEffort::Off => Self::Off,
+            ReasoningEffort::Minimal => Self::Minimal,
+            ReasoningEffort::Low => Self::Low,
+            ReasoningEffort::Medium => Self::Medium,
+            ReasoningEffort::High => Self::High,
+            ReasoningEffort::XHigh => Self::XHigh,
+            ReasoningEffort::Max => Self::Max,
+        }
+    }
+}
+
+impl From<ReasoningEffortDto> for ReasoningEffort {
+    fn from(value: ReasoningEffortDto) -> Self {
+        match value {
+            ReasoningEffortDto::Off => Self::Off,
+            ReasoningEffortDto::Minimal => Self::Minimal,
+            ReasoningEffortDto::Low => Self::Low,
+            ReasoningEffortDto::Medium => Self::Medium,
+            ReasoningEffortDto::High => Self::High,
+            ReasoningEffortDto::XHigh => Self::XHigh,
+            ReasoningEffortDto::Max => Self::Max,
+        }
+    }
+}
+
 /// Anthropic Messages 协议专属连接选项。
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct AnthropicProfileOptionsDto {
     #[serde(default)]
     pub auth_mode: AuthModeDto,
+    #[serde(default)]
+    pub max_output_tokens: Option<u32>,
 }
 
 /// OpenAI Chat Completions 顶层系统消息角色 DTO。
@@ -202,10 +248,13 @@ pub struct ProviderProfileDto {
     pub openai_chat: Option<OpenAiChatProfileOptionsDto>,
     pub synced_models: Vec<String>,
     pub custom_models: Vec<String>,
+    #[serde(default)]
+    pub reasoning_efforts: BTreeMap<String, ReasoningEffortDto>,
+    pub supported_reasoning_efforts: Vec<ReasoningEffortDto>,
     pub api_key_configured: bool,
 }
 
-/// 运行时非敏感状态摘要（多 Profile 破坏性升级，ADR-0013 第 4 节），绝不含任何密钥明文。
+/// 运行时非敏感状态摘要（多 Profile 破坏性升级，ADR-0013 / ADR-0014），绝不含任何密钥明文。
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct RuntimeStatusDto {
@@ -213,6 +262,8 @@ pub struct RuntimeStatusDto {
     pub active_profile_id: Option<String>,
     pub active_model: Option<String>,
     pub profiles: Vec<ProviderProfileDto>,
+    #[serde(default)]
+    pub max_steps: Option<u32>,
 }
 
 /// 新增或更新单条连接配置与可选钥匙串凭据的入参。
@@ -275,6 +326,24 @@ pub struct DeleteProviderProfileInput {
 pub struct SetActiveModelInput {
     pub profile_id: String,
     pub model: String,
+}
+
+/// 设置或清除指定连接配置下某个模型的推理强度入参（ADR-0014 决策 9）。
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct SetModelReasoningEffortInput {
+    pub profile_id: String,
+    pub model: String,
+    #[serde(default)]
+    pub effort: Option<ReasoningEffortDto>,
+}
+
+/// 设置或清除全局单轮最大执行步数的入参（ADR-0014 决策 9）。
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct SetMaxStepsInput {
+    #[serde(default)]
+    pub max_steps: Option<u32>,
 }
 
 /// 从上游 `/v1/models` 同步可用模型列表的入参。
@@ -1174,7 +1243,6 @@ pub fn to_ipc_error(err: &CoreError) -> IpcError {
         | CoreError::Context { .. }
         | CoreError::PolicyDenied { .. }
         | CoreError::Cancelled
-        | CoreError::MaxStepsExceeded { .. }
         | CoreError::Internal { .. } => IpcError {
             code: IpcErrorCode::InternalError,
             message: redact_sensitive_text(&err.to_string()),

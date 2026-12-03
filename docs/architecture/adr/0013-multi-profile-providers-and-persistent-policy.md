@@ -27,7 +27,7 @@ updated: 2026-12-03
 ### 2. 多 Profile 模型、钥匙串隔离与 `connection.json` 破坏性升级
 
 - **协议枚举与配置选项**：`ProtocolKindDto` 按 `#[serde(rename_all = "snake_case")]` 定义为 `anthropic_messages`、`openai_chat_completions`、`openai_responses`，与 `agent_core::ProtocolKind` 逐项互转。协议专属选项按当前 `protocol` 互斥挂载（禁止在同一结构体上联用 `#[serde(flatten)]` 与 `#[serde(deny_unknown_fields)]`）：
-  - `anthropic_messages`：`anthropic?: { authMode: "api_key" | "bearer" }`（省略时取默认 `api_key`，传入 `openaiChat` 报 `INVALID_INPUT`）；
+  - `anthropic_messages`：`anthropic?: { authMode: "api_key" | "bearer", maxOutputTokens?: number | null }`（省略时取默认 `api_key`、`maxOutputTokens = null`，后者取值 `1..=1_000_000`，由 [ADR-0014](0014-reasoning-effort-and-unbounded-steps.md) 新增；传入 `openaiChat` 报 `INVALID_INPUT`）；
   - `openai_chat_completions`：`openaiChat?: { systemRole: "developer" | "system", maxTokensParam: "max_completion_tokens" | "max_tokens", includeUsage: bool }`（省略时取默认 `developer` / `max_completion_tokens` / `true`，传入 `anthropic` 报 `INVALID_INPUT`）；
   - `openai_responses`：无额外字段，传入 `anthropic` 或 `openaiChat` 均报 `INVALID_INPUT`；始终保持无状态 `store: None`（`store: false`）与 `previous_response_id: None`，保证跨配置切换历史安全兼容（ADR-0007）。
 - **钥匙串账户名、ID 校验与删除顺序**：
@@ -40,8 +40,8 @@ updated: 2026-12-03
   - `save_provider_profile` 状态收敛：若传入非空 `preferredModel`，须校验其属于本次配置的 `syncedModels ∪ customModels`（否则报 `INVALID_INPUT`）；当 `activate == Some(true)`、原 `activeProfileId == None` 或本次编辑目标即为当前 `activeProfileId` 时，按优先级 `preferredModel` → 原 `activeModel`（仅编辑同一 Profile 且该模型仍在可用集合内）→ 本配置首个可用模型 → `None` 重新计算 `(activeProfileId, activeModel)`。
   - `set_active_model` 校验 `profileId` 存在且归一化后的 `model` 属于该 Profile 的 `syncedModels ∪ customModels`（否则报 `INVALID_INPUT`）。
 - **破坏性替换与 `send_message` 单次快照前置校验**：
-  - 首个正式版本前不做旧格式迁移或兼容层。`connection.json` 改为 `ConnectionStoreConfig { activeProfileId, activeModel, profiles }`（`deny_unknown_fields`）；旧单配置 `connection.json` 解析或一致性校验失败时回退默认 `anthropic-default`（模型 `claude-sonnet-4-5` 置于 `customModels`）并在首次保存时覆写；不再读取旧 `"anthropic"` 钥匙串键。
-  - `send_message` 同步前置阶段**仅读取一次** `ConnectionStoreConfig` 快照：① 校验 `activeProfileId` 与 `activeModel` 均非空且可索引到有效 Profile（否则先于建会话返回 `INVALID_INPUT`）；② 基于同一快照的 `provider-profile:<activeProfileId>` 校验钥匙串（`Ok(None)` 立即拒登 `MISSING_API_KEY`，`Err(_)` 立即拒登 `CREDENTIAL_ERROR`，均不建会话、不占锁）；③ 复用该同一快照构建对应协议的 `Arc<dyn ModelProvider>` 与 `activeModel` 启动后台运行，彻底消除并发切换配置导致的密钥与模型错配。进行中的运行维持启动期快照不变。
+  - 首个正式版本前不做旧格式迁移或兼容层。`connection.json` 改为 `ConnectionStoreConfig { activeProfileId, activeModel, maxSteps, profiles }`（`deny_unknown_fields`；`maxSteps` 与各 Profile 的 `reasoningEfforts` 随 [ADR-0014](0014-reasoning-effort-and-unbounded-steps.md) 以 `#[serde(default)]` 扩展，加载时仅丢弃无效 `reasoningEfforts` 条目并将越界 `maxSteps`/`maxOutputTokens` 归 `null` 而不整文件回退）；旧单配置 `connection.json` 解析或一致性校验失败时回退默认 `anthropic-default`（模型 `claude-sonnet-4-5` 置于 `customModels`）并在首次保存时覆写；不再读取旧 `"anthropic"` 钥匙串键。
+  - `send_message` 同步前置阶段**仅读取一次** `ConnectionStoreConfig` 快照：① 校验 `activeProfileId` 与 `activeModel` 均非空且可索引到有效 Profile（否则先于建会话返回 `INVALID_INPUT`）；② 基于同一快照的 `provider-profile:<activeProfileId>` 校验钥匙串（`Ok(None)` 立即拒登 `MISSING_API_KEY`，`Err(_)` 立即拒登 `CREDENTIAL_ERROR`，均不建会话、不占锁）；③ 复用该同一快照构建对应协议的 `Arc<dyn ModelProvider>`、`activeModel`、对应模型 `reasoningEfforts` 档位、`maxSteps` 及 Anthropic `maxOutputTokens` 启动后台运行，彻底消除并发切换配置导致的密钥与模型错配。进行中的运行维持启动期快照不变。
 - **模型同步密钥安全边界**：`sync_provider_models` 校验 `protocol` 与专属选项互斥（非当前协议选项报 `INVALID_INPUT`）、`baseUrl` 合法；若传入 `Some(apiKey)`，校验 `trim()` 非空且无控制字符（空串/纯空白/含控制字符一律报 `INVALID_INPUT`，严禁静默回退读钥匙串），并在内存构造仅本次调用存活的 `SingleSecretCredentialStore`（`Debug` 输出 `[REDACTED]`）即用即丢，绝不写入钥匙串或磁盘；若未传 `apiKey`（`None`），必须传已存在 `profileId`、请求的 `(protocol, 归一化 baseUrl)` 与该 Profile 已落盘值一致（防止未保存的陌生 URL 劫持已存密钥），且前置核验 `get_secret(provider-profile:<id>)` 为 `Ok(None)` 时直接返回 `MISSING_API_KEY`（`Err(_)` 返回 `CREDENTIAL_ERROR`）。
 
 ### 3. 持久化安全策略（`policy.json`）与 `SessionApprovalHook` 协作契约
@@ -65,9 +65,9 @@ updated: 2026-12-03
 - **禁用路径黑名单与强制高危基线**：`deniedPathPatterns` 默认初始化为 9 条 `DEFAULT_DENIED_PATH_PATTERNS`，支持增删与恢复默认（`SecurityPolicyDto` 下发只读 `defaultDeniedPathPatterns` 作为唯一真相源），校验非空白、无 `\0`/控制字符并去重后同步注入 `FsSandboxConfig`、`TerminalConfig` 与 `PolicyConfig`。`enable_high_risk_command_baseline` 恒为 `true`：`SaveSecurityPolicyInput` 不包含该字段且启用 `deny_unknown_fields`，任何试图关闭高危命令基线的请求在反序列化期直接拒绝。
 - **策略变更生效与临时豁免清理**：每次绑定工作区的 `send_message` 运行前构建不可变策略快照，进行中运行不受影响；每次成功执行 `save_security_policy` 后立即调用 `SessionApprovalStore::clear_all()` 清理全部会话内存“始终允许”授权，避免策略收紧后旧内存豁免残留。
 
-### 4. 新版 IPC 命令、DTO 与最小授权（16 项命令）
+### 4. 新版 IPC 命令、DTO 与最小授权（18 项命令，含 ADR-0014 扩展）
 
-全部应用命令统一置于 `src-tauri/src/commands.rs`，输入结构体统一 `#[serde(rename_all = "camelCase", deny_unknown_fields)]`。破坏性移除 `save_connection_config`，扩展并锁定以下 16 项命令（`capabilities/default.json` 仅包含 `"windows": ["main"]`、5 项窗口权限、`"dialog:allow-open"` 与下表 16 项 `allow-*` 权限）：
+全部应用命令统一置于 `src-tauri/src/commands.rs`，输入结构体统一 `#[serde(rename_all = "camelCase", deny_unknown_fields)]`。破坏性移除 `save_connection_config`，扩展并锁定以下 18 项命令（`T-024` 引入 16 项，[ADR-0014](0014-reasoning-effort-and-unbounded-steps.md) 新增 `set_model_reasoning_effort` 与 `set_max_steps`；`capabilities/default.json` 仅包含 `"windows": ["main"]`、5 项窗口权限、`"dialog:allow-open"` 与下表 18 项 `allow-*` 权限）：
 
 | 命令 | 权限标识 | Rust 形参与前端 `invoke` 键名 | 返回值 |
 |---|---|---|---|
@@ -76,6 +76,8 @@ updated: 2026-12-03
 | `save_provider_profile` | `allow-save-provider-profile` | `(input: SaveProviderProfileInput)`；`invoke("save_provider_profile", { input })` | `Result<RuntimeStatusDto, IpcError>` |
 | `delete_provider_profile` | `allow-delete-provider-profile` | `(input: DeleteProviderProfileInput)`；`invoke("delete_provider_profile", { input })` | `Result<RuntimeStatusDto, IpcError>` |
 | `set_active_model` | `allow-set-active-model` | `(input: SetActiveModelInput)`；`invoke("set_active_model", { input })` | `Result<RuntimeStatusDto, IpcError>` |
+| `set_model_reasoning_effort` | `allow-set-model-reasoning-effort` | `(input: SetModelReasoningEffortInput)`；`invoke("set_model_reasoning_effort", { input })` | `Result<RuntimeStatusDto, IpcError>` |
+| `set_max_steps` | `allow-set-max-steps` | `(input: SetMaxStepsInput)`；`invoke("set_max_steps", { input })` | `Result<RuntimeStatusDto, IpcError>` |
 | `sync_provider_models` | `allow-sync-provider-models` | `(input: SyncProviderModelsInput)`；`invoke("sync_provider_models", { input })` | `Result<SyncProviderModelsResult, IpcError>` |
 | `get_security_policy` | `allow-get-security-policy` | `()`；`invoke("get_security_policy")` | `Result<SecurityPolicyDto, IpcError>` |
 | `save_security_policy` | `allow-save-security-policy` | `(input: SaveSecurityPolicyInput)`；`invoke("save_security_policy", { input })` | `Result<SecurityPolicyDto, IpcError>` |
@@ -89,14 +91,14 @@ updated: 2026-12-03
 | `resolve_approval` | `allow-resolve-approval` | `(input: ResolveApprovalInput)`；`invoke("resolve_approval", { input })` | `Result<ResolveApprovalAck, IpcError>` |
 
 - **核心 DTO 形状（均 `camelCase`）**：
-  - `RuntimeStatusDto`：`{ platform, activeProfileId: string | null, activeModel: string | null, profiles: ProviderProfileDto[] }`，其中 `ProviderProfileDto` 为 `{ id, name, protocol, baseUrl, anthropic?, openaiChat?, syncedModels, customModels, apiKeyConfigured }`（绝不含明文密钥）。
-  - `SaveProviderProfileInput`：`{ id, name, protocol, baseUrl, anthropic?, openaiChat?, syncedModels, customModels, apiKey?, clearApiKey?, activate?, preferredModel? }`；`DeleteProviderProfileInput`：`{ profileId }`；`SetActiveModelInput`：`{ profileId, model }`；`SyncProviderModelsInput`：`{ profileId?, protocol, baseUrl, anthropic?, apiKey? }` -> `{ models: string[] }`。
+  - `RuntimeStatusDto`：`{ platform, activeProfileId: string | null, activeModel: string | null, maxSteps: number | null, profiles: ProviderProfileDto[] }`，其中 `ProviderProfileDto` 为 `{ id, name, protocol, baseUrl, anthropic?, openaiChat?, syncedModels, customModels, reasoningEfforts, supportedReasoningEfforts, apiKeyConfigured }`（绝不含明文密钥）。
+  - `SaveProviderProfileInput`：`{ id, name, protocol, baseUrl, anthropic?, openaiChat?, syncedModels, customModels, apiKey?, clearApiKey?, activate?, preferredModel? }`；`DeleteProviderProfileInput`：`{ profileId }`；`SetActiveModelInput`：`{ profileId, model }`；`SetModelReasoningEffortInput`：`{ profileId, model, effort: ReasoningEffortDto | null }`；`SetMaxStepsInput`：`{ maxSteps: number | null }`；`SyncProviderModelsInput`：`{ profileId?, protocol, baseUrl, anthropic?, apiKey? }` -> `{ models: string[] }`。
   - `SecurityPolicyDto`：`{ builtinDefaults, customRules, deniedPathPatterns, defaultDeniedPathPatterns, enableHighRiskCommandBaseline: true }`；`SaveSecurityPolicyInput`：`{ builtinDefaults, customRules, deniedPathPatterns }`。
 
 ### 5. 前端视图、输入舱模型切换器与视觉边界
 
-- **`SettingsView`（`src/features/settings/`）**：遵守 [patterns.md](../../design/patterns.md) 第 7 节，作为脱离对话侧栏的独立全页双栏设置视图（左栏返回图标 + 搜索框 + `通用` / `模型与连接` / `安全与权限` / `关于` 四分类 Tab，右栏 `max-w-[640px]` 单列分组内容，演进自 `T-028`），全站下拉框统一复用自定义 `Select` 原语、全程复用 `SettingsGroup` / `SettingsRow`（不传 `className`）；支持跨分类实时搜索并保持切 Tab/搜索期草稿不丢失；同一时刻至多展开 1 个 Profile 编辑器或 1 条自定义规则编辑器，禁止卡片套卡片、禁止彩色胶囊状态标、禁止向 `localStorage` 写入除主题偏好外的任何凭据或配置。模型列表支持关键字筛选与限高可滚动容器，应对上百条远端模型返回；浏览器预览态禁用持久化与同步写操作并明确提示。
-- **`ModelSwitcher`（`src/features/chat/ModelSwitcher.tsx`）**：升级 `ChatWorkspace` 左下角模型触发器，点击弹出 `shadow-popover` 浮层按 Profile 分组展示可用模型（标出未配置密钥的纯文字状态），一键调用 `set_active_model` 切换（切后对下一轮 `send_message` 生效），底部固定“管理连接与模型...”直达设置页；支持外部点击与捕获阶段 `Escape` 关闭。`ChatEmptyState` 动态覆盖无连接配置、无选中模型与未配置密钥三态，不再硬编码 `Anthropic`。
+- **`SettingsView`（`src/features/settings/`）**：遵守 [patterns.md](../../design/patterns.md) 第 7 节，作为脱离对话侧栏的独立全页双栏设置视图（左栏返回图标 + 搜索框 + `通用` / `模型与连接` / `安全与权限` / `关于` 四分类 Tab，右栏 `max-w-[640px]` 单列分组内容，演进自 `T-028`），全站下拉框统一复用自定义 `Select` 原语、全程复用 `SettingsGroup` / `SettingsRow`（不传 `className`）；支持跨分类实时搜索并保持切 Tab/搜索期草稿不丢失；“通用”页含外观与“单轮最大步数”配置，Anthropic 连接配置含可选“最大输出 Token”（[ADR-0014](0014-reasoning-effort-and-unbounded-steps.md)）；同一时刻至多展开 1 个 Profile 编辑器或 1 条自定义规则编辑器，禁止卡片套卡片、禁止彩色胶囊状态标、禁止向 `localStorage` 写入除主题偏好外的任何凭据或配置。模型列表支持关键字筛选与限高可滚动容器，应对上百条远端模型返回；浏览器预览态禁用持久化与同步写操作并明确提示。
+- **`ModelSwitcher`（`src/features/chat/ModelSwitcher.tsx`）**：升级 `ChatWorkspace` 左下角模型触发器，触发按钮显示当前模型名（若已设推理强度则显示“模型名 · 档位”），点击弹出 `shadow-popover` 浮层按 Profile 分组展示可用模型（标出未配置密钥的纯文字状态），一键调用 `set_active_model` 切换（切后对下一轮 `send_message` 生效）；每条模型行支持展开行内单选组（`role="radiogroup"`，选项取“默认”加后端派生的 `supportedReasoningEfforts`，内联渲染不用 portal `Select`）单独调用 `set_model_reasoning_effort` 而不切换激活模型，底部固定“管理连接与模型...”直达设置页；支持外部点击与捕获阶段 `Escape` 关闭。`ChatEmptyState` 动态覆盖无连接配置、无选中模型与未配置密钥三态，不再硬编码 `Anthropic`。
 
 ## 备选方案与放弃原因
 
@@ -113,6 +115,6 @@ updated: 2026-12-03
 ## 如何机械地守住这个决策
 
 - `crates/provider-anthropic/`、`provider-openai-chat/`、`provider-openai-responses/`：本地 `TcpListener` mock 测试锁定 `Accept: application/json`、Anthropic 分页上限与 `HashSet` 多页循环游标检测、成功体 `2 MiB` 与错误体 `4096 B` 基于 `bytes_stream()` 的有界读取、`trim()` + `<= 128` 字符归一化、超时与建连前/读流取消及 HTTP/传输错误密钥脱敏。
-- `src-tauri/tests/config_contract.rs` 与 `ipc_contract.rs` + `src/test/ipc-golden-contract.test.ts`：锁定 16 命令、`capabilities/default.json` 最小授权、全部输入 DTO `deny_unknown_fields`、`SecretString` `Debug` 脱敏、任意经 `list_models` 归一化输出的模型集合均可通过 `validate_model` 与 `save_provider_profile` 校验的跨层契约测试，以及扩展后的双端黄金夹具对齐。
+- `src-tauri/tests/config_contract.rs` 与 `ipc_contract.rs` + `src/test/ipc-golden-contract.test.ts`：锁定 18 命令（含 [ADR-0014](0014-reasoning-effort-and-unbounded-steps.md) 新增 2 项）、`capabilities/default.json` 最小授权、全部输入 DTO `deny_unknown_fields`、`SecretString` `Debug` 脱敏、任意经 `list_models` 归一化输出的模型集合均可通过 `validate_model` 与 `save_provider_profile` 校验的跨层契约测试，以及扩展后的双端黄金夹具对齐。
 - `src-tauri/tests/` 集成测试：覆盖三协议 `send_message` 单次快照路由与跨协议安全续聊、无激活配置/无激活模型前置 `INVALID_INPUT`、多 Profile 钥匙串隔离与删前存在性校验、`save_provider_profile`/`set_active_model` 激活态收敛、未保存草稿临时 `apiKey`（含空串拒登 `INVALID_INPUT`、无密钥报 `MISSING_API_KEY`）同步与禁跨变更 URL 复用旧密钥、运行中旧 run 快照隔离、`policy.json` 5 工具默认动作与 `SessionApprovalHook` 协作、属性矩阵防跨工具绕过测试（向 `file_write`/`file_edit` 注入多余 `command` 字段及向默认 `ask` 的 `terminal_exec` 传命中 `pathPattern` 的工作区内 `cwd` 均不得改判 `Allow`）、允许含内部空格的 `commandPattern`/`pathPattern` 与拦截空 matcher / 越界 `Allow` / 非终端 `commandPattern` / 非内置单工具 `Allow`、高危命令基线不可关闭及改策略清空 `SessionApprovalStore`。
 - 前端单测、`design-guard`、E2E 与亮/暗双模式截图锁住 `SettingsView`、`ModelSwitcher`、`localStorage` 零密钥与视觉去 AI 味红线；[T-024](../../specs/T-024-settings-multi-profile-and-policy.md) 验收通过后将本 ADR 状态改为 `accepted`。

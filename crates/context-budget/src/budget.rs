@@ -38,6 +38,14 @@ impl Default for ContextBudgetConfig {
     }
 }
 
+/// 计算在 `max_reserve_percent` 与至少保留 1 个输入 Token 约束下的总预留封顶值。
+fn reserve_cap(context_window: u64, config: &ContextBudgetConfig) -> u64 {
+    let cap_percent = u128::from(config.max_reserve_percent.min(MAX_ALLOWED_RESERVE_PERCENT));
+    let cap_u128 = (u128::from(context_window) * cap_percent) / 100;
+    let cap = u64::try_from(cap_u128).unwrap_or(u64::MAX);
+    cap.min(context_window.saturating_sub(1))
+}
+
 /// 根据模型总上下文窗口与预留配置，计算可用于输入的有效预算（tokens）。
 ///
 /// 扣减额受 `window * min(max_reserve_percent, 90) / 100` 封顶且至少为输入保留 1 token，
@@ -52,15 +60,24 @@ pub fn compute_input_budget(
         });
     }
 
-    let cap_percent = u128::from(config.max_reserve_percent.min(MAX_ALLOWED_RESERVE_PERCENT));
-    let cap_u128 = (u128::from(context_window) * cap_percent) / 100;
-    let cap = u64::try_from(cap_u128).unwrap_or(u64::MAX);
+    let cap = reserve_cap(context_window, config);
     let desired = config
         .output_reserve_tokens
         .saturating_add(config.safety_margin_tokens);
-    let effective_reserve = desired.min(cap).min(context_window - 1);
+    let effective_reserve = desired.min(cap);
 
     Ok(context_window - effective_reserve)
+}
+
+/// 根据模型总上下文窗口与预留配置，计算实际可分配给模型输出的最大 Token 数（结果至少为 1）。
+///
+/// 与 [`compute_input_budget`] 共用同一封顶算法：扣除安全余量后受总预留封顶限制，
+/// 保证在窗口充足时满足 `输入预算 + effective_output_tokens + safety_margin ≤ context_window`。
+#[must_use]
+pub fn effective_output_tokens(context_window: u64, config: &ContextBudgetConfig) -> u64 {
+    let cap = reserve_cap(context_window, config);
+    let max_output = cap.saturating_sub(config.safety_margin_tokens);
+    config.output_reserve_tokens.min(max_output).max(1)
 }
 
 #[cfg(test)]
@@ -101,5 +118,58 @@ mod tests {
         assert_eq!(compute_input_budget(1000, &cfg).expect("1000 合法"), 100);
         let max_budget = compute_input_budget(u64::MAX, &cfg).expect("u64::MAX 无溢出");
         assert!(max_budget >= 1);
+    }
+
+    #[test]
+    fn effective_output_tokens_shares_reserve_cap_and_holds_window_invariant() {
+        let high_cfg = ContextBudgetConfig {
+            output_reserve_tokens: 32_000,
+            ..ContextBudgetConfig::default()
+        };
+        assert_eq!(effective_output_tokens(200_000, &high_cfg), 32_000);
+        assert_eq!(
+            compute_input_budget(200_000, &high_cfg).expect("200k 合法")
+                + 32_000
+                + high_cfg.safety_margin_tokens,
+            200_000
+        );
+
+        let xhigh_cfg = ContextBudgetConfig {
+            output_reserve_tokens: 64_000,
+            ..ContextBudgetConfig::default()
+        };
+        let eff_xhigh = effective_output_tokens(200_000, &xhigh_cfg);
+        assert_eq!(eff_xhigh, 48_976);
+        let eff_xhigh_cfg = ContextBudgetConfig {
+            output_reserve_tokens: eff_xhigh,
+            ..ContextBudgetConfig::default()
+        };
+        assert_eq!(
+            compute_input_budget(200_000, &eff_xhigh_cfg).expect("200k 合法")
+                + eff_xhigh
+                + eff_xhigh_cfg.safety_margin_tokens,
+            200_000
+        );
+
+        let custom_cfg = ContextBudgetConfig {
+            output_reserve_tokens: 8_192,
+            ..ContextBudgetConfig::default()
+        };
+        assert_eq!(effective_output_tokens(200_000, &custom_cfg), 8_192);
+
+        // 极小窗口与 0 窗口至少返回 1，不发生下溢或 panic。
+        assert_eq!(effective_output_tokens(2_000, &high_cfg), 1);
+        assert_eq!(effective_output_tokens(1, &high_cfg), 1);
+        assert_eq!(effective_output_tokens(0, &high_cfg), 1);
+
+        // max_reserve_percent 超过 90 钳位且 u64::MAX 无溢出。
+        let clamped_cfg = ContextBudgetConfig {
+            default_context_window: 10_000,
+            output_reserve_tokens: 9_500,
+            safety_margin_tokens: 500,
+            max_reserve_percent: 100,
+        };
+        assert_eq!(effective_output_tokens(10_000, &clamped_cfg), 8_500);
+        assert!(effective_output_tokens(u64::MAX, &clamped_cfg) >= 1);
     }
 }

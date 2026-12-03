@@ -12,6 +12,31 @@ pub enum ProtocolKind {
     OpenAiResponses,
 }
 
+impl ProtocolKind {
+    /// 返回该协议除“默认”外可选的推理强度档位（单一真相源，ADR-0014 决策 2）。
+    #[must_use]
+    pub const fn supported_reasoning_efforts(self) -> &'static [ReasoningEffort] {
+        match self {
+            Self::AnthropicMessages => &[
+                ReasoningEffort::Low,
+                ReasoningEffort::Medium,
+                ReasoningEffort::High,
+                ReasoningEffort::XHigh,
+                ReasoningEffort::Max,
+            ],
+            Self::OpenAiChatCompletions | Self::OpenAiResponses => &[
+                ReasoningEffort::Off,
+                ReasoningEffort::Minimal,
+                ReasoningEffort::Low,
+                ReasoningEffort::Medium,
+                ReasoningEffort::High,
+                ReasoningEffort::XHigh,
+                ReasoningEffort::Max,
+            ],
+        }
+    }
+}
+
 /// 会话消息角色。
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
@@ -21,22 +46,25 @@ pub enum Role {
     Tool,
 }
 
-/// 推理强度档位（用于 OpenAI 系 `reasoning_effort` 等参数）。
+/// 协议无关推理强度七值并集（ADR-0014 决策 1）。
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum ReasoningEffort {
+    #[serde(rename = "none")]
+    Off,
+    Minimal,
     Low,
     Medium,
     High,
+    #[serde(rename = "xhigh")]
+    XHigh,
+    Max,
 }
 
-/// 模型推理配置，同时兼容按档位（effort）与按预算（budget_tokens）的协议。
-#[derive(Debug, Clone, PartialEq, Eq, Default, Serialize, Deserialize)]
+/// 模型推理配置；`ModelRequest.reasoning` 为 `None` 表示“模型默认”，适配器不发送推理参数。
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct ReasoningConfig {
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub effort: Option<ReasoningEffort>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub budget_tokens: Option<u32>,
+    pub effort: ReasoningEffort,
 }
 
 /// 图片数据来源。

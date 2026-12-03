@@ -28,6 +28,8 @@ import {
   saveSecurityPolicy,
   sendMessage,
   setActiveModel,
+  setMaxSteps,
+  setModelReasoningEffort,
   setSessionWorkspace,
   syncProviderModels,
 } from "@/services/chat";
@@ -39,6 +41,7 @@ import type {
   ChatStreamEnvelope,
   IpcError,
   Platform,
+  ReasoningEffort,
   RunFinishedOutcome,
   RuntimeStatusDto,
   SaveProviderProfileInput,
@@ -490,6 +493,20 @@ function WorkbenchShell() {
 
   async function handleSelectActiveModel(profileId: string, model: string): Promise<void> {
     const updated = await setActiveModel({ profileId, model });
+    applyUpdatedRuntimeStatus(updated);
+  }
+
+  async function handleSetModelReasoningEffort(
+    profileId: string,
+    model: string,
+    effort: ReasoningEffort | null,
+  ): Promise<void> {
+    const updated = await setModelReasoningEffort({ profileId, model, effort });
+    applyUpdatedRuntimeStatus(updated);
+  }
+
+  async function handleSetMaxSteps(maxSteps: number | null): Promise<void> {
+    const updated = await setMaxSteps({ maxSteps });
     applyUpdatedRuntimeStatus(updated);
   }
 
@@ -1288,6 +1305,7 @@ function WorkbenchShell() {
           onDeleteProfile={handleDeleteProfile}
           onSyncModels={handleSyncModels}
           onSelectActiveModel={handleSelectActiveModel}
+          onSetMaxSteps={handleSetMaxSteps}
           onSaveSecurityPolicy={handleSaveSecurityPolicy}
           aboutSlot={<AppInfoPanel runtimeAvailable={isDesktop} />}
         />
@@ -1345,6 +1363,7 @@ function WorkbenchShell() {
             onStop={handleStop}
             onOpenSettings={openSettings}
             onSelectActiveModel={handleSelectActiveModel}
+            onSetModelReasoningEffort={handleSetModelReasoningEffort}
             onPickWorkspace={handlePickWorkspace}
             onSelectWorkspace={handleSelectWorkspace}
             onClearWorkspace={handleClearWorkspace}

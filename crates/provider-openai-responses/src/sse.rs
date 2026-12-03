@@ -1694,8 +1694,7 @@ mod tests {
             temperature: None,
             stop_sequences: vec![],
             reasoning: Some(ReasoningConfig {
-                effort: Some(ReasoningEffort::Medium),
-                budget_tokens: None,
+                effort: ReasoningEffort::Medium,
             }),
         };
 

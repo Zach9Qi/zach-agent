@@ -1057,3 +1057,83 @@ async fn mid_stream_truncated_content_length_triggers_transport_error_without_re
     assert_eq!(hits.load(Ordering::SeqCst), 1, "首包后传输读错不得静默重试");
     server.await.expect("mock server 失败");
 }
+
+#[test]
+fn anthropic_src_contains_no_legacy_budget_tokens() {
+    let src_dir = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("src");
+    for entry in std::fs::read_dir(&src_dir).expect("读取 provider-anthropic/src 失败") {
+        let path = entry.expect("读取目录项失败").path();
+        if path.extension().and_then(|s| s.to_str()) != Some("rs") {
+            continue;
+        }
+        let content = std::fs::read_to_string(&path).expect("读取源码失败");
+        assert!(
+            !content.contains("budget_tokens"),
+            "{} 不得再出现已废弃的 budget_tokens",
+            path.display()
+        );
+    }
+}
+
+#[tokio::test]
+async fn unsupported_effort_http_400_returns_provider_error_without_retry() {
+    let listener = TcpListener::bind("127.0.0.1:0").await.expect("绑定失败");
+    let addr = listener.local_addr().expect("地址失败");
+    let hits = Arc::new(AtomicUsize::new(0));
+    let hits_srv = Arc::clone(&hits);
+
+    let server = tokio::spawn(async move {
+        let (mut socket, _) = listener.accept().await.expect("accept 失败");
+        let req = read_http_request(&mut socket).await;
+        hits_srv.fetch_add(1, Ordering::SeqCst);
+        let body: serde_json::Value = serde_json::from_str(&req.body).expect("请求体应为合法 JSON");
+        assert_eq!(body["output_config"]["effort"], "xhigh");
+        assert_eq!(body["thinking"]["type"], "adaptive");
+        let err_json = r#"{"type":"error","error":{"type":"invalid_request_error","message":"This model does not support effort level xhigh"}}"#;
+        let resp = format!(
+            "HTTP/1.1 400 Bad Request\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}",
+            err_json.len(),
+            err_json
+        );
+        socket.write_all(resp.as_bytes()).await.expect("写响应失败");
+        socket.flush().await.expect("flush 失败");
+    });
+
+    let provider = AnthropicProvider::with_client(
+        AnthropicConfig {
+            base_url: format!("http://{addr}"),
+            max_retries: 2,
+            ..AnthropicConfig::default()
+        },
+        MemoryCredentials::with_key("anthropic", "sk-ant-effort-400"),
+        no_proxy_client(),
+    );
+
+    let mut req = sample_request();
+    req.reasoning = Some(agent_core::ReasoningConfig {
+        effort: agent_core::ReasoningEffort::XHigh,
+    });
+    let err = match provider.stream(req, CancelSource::new().token()).await {
+        Ok(_) => panic!("上游 400 必须返回 Provider 错误"),
+        Err(err) => err,
+    };
+    match err {
+        CoreError::Provider {
+            code,
+            message,
+            retryable,
+            status_code,
+        } => {
+            assert_eq!(status_code, Some(400));
+            assert!(!retryable);
+            assert_eq!(code.as_deref(), Some("invalid_request_error"));
+            assert!(
+                message.contains("does not support effort level xhigh"),
+                "应保留上游拒绝说明：{message}"
+            );
+        }
+        other => panic!("预期 Provider 错误，实际：{other:?}"),
+    }
+    assert_eq!(hits.load(Ordering::SeqCst), 1, "上游 400 不得自动降档重试");
+    server.await.expect("mock server 失败");
+}

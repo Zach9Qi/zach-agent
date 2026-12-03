@@ -5,8 +5,9 @@
 //! - 按 `session_id` 互斥控制并发运行，并严格保证“先释放锁、再发唯一 1 次 `run_finished`”；
 //! - 通过 RAII Drop Guard 在后台任务 panic / abort 时同样先解锁再兜底发唯一 `run_finished(failed)`。
 
-use std::collections::HashMap;
+use std::collections::{BTreeMap, HashMap};
 use std::fmt;
+use std::num::NonZeroU32;
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, RwLock};
@@ -14,12 +15,14 @@ use std::time::{SystemTime, UNIX_EPOCH};
 
 use agent_core::{
     AgentEvent, AgentRuntime, ApprovalBroker, ApprovalDecision, BoxFuture, CancelSource,
-    ContentBlock, Context, CoreError, CredentialStore, DEFAULT_MAX_STEPS, Hook, Message,
-    ModelProvider, RiskLevel, Role, RunOutcome, SecretString, SessionRecord, Storage,
-    StoredMessage, TokenUsage, Tool, ToolCallContext, TraceEntry, TurnRequest,
+    ContentBlock, Context, CoreError, CredentialStore, Hook, Message, ModelProvider,
+    ReasoningConfig, ReasoningEffort, RiskLevel, Role, RunOutcome, SecretString, SessionRecord,
+    Storage, StoredMessage, TokenUsage, Tool, ToolCallContext, TraceEntry, TurnRequest,
 };
 use approval_policy::{ApprovalPolicyEngine, PolicyRule};
-use context_budget::{ContextBudgetPlugin, resolve_model_context_window};
+use context_budget::{
+    ContextBudgetConfig, ContextBudgetPlugin, effective_output_tokens, resolve_model_context_window,
+};
 use provider_anthropic::{AnthropicConfig, AnthropicProvider};
 use provider_openai_chat::{OpenAiChatConfig, OpenAiChatProvider};
 use provider_openai_responses::{OpenAiResponsesConfig, OpenAiResponsesProvider};
@@ -30,10 +33,11 @@ use crate::approval::{
     validate_always_upgrade,
 };
 use crate::config::{
-    ConnectionStoreConfig, ProviderProfileConfig, load_connection_store_or_default,
-    profile_credential_key, save_connection_store_atomic, validate_base_url,
-    validate_connection_store_config, validate_model, validate_model_list, validate_profile_id,
-    validate_profile_name, validate_protocol_options,
+    ConnectionStoreConfig, MAX_MAX_STEPS, MIN_MAX_STEPS, ProviderProfileConfig,
+    converge_profile_reasoning_efforts, load_connection_store_or_default, profile_credential_key,
+    save_connection_store_atomic, validate_base_url, validate_connection_store_config,
+    validate_max_steps, validate_model, validate_model_list, validate_profile_id,
+    validate_profile_name, validate_protocol_options, validate_reasoning_effort_for_protocol,
 };
 use crate::dto::{
     ApprovalDecisionDto, CancelRunAck, CancelRunInput, ChatStreamEnvelope, ChatStreamEvent,
@@ -41,9 +45,9 @@ use crate::dto::{
     ProtocolKindDto, RenameSessionInput, ResolveApprovalAck, ResolveApprovalInput,
     RunFinishedOutcomeDto, RuntimeStatusDto, SaveProviderProfileInput, SaveSecurityPolicyInput,
     SecurityPolicyDto, SendMessageInput, SessionDetailDto, SessionIdInput, SessionSummaryDto,
-    SetActiveModelInput, SetSessionWorkspaceInput, StartRunAck, SyncProviderModelsInput,
-    SyncProviderModelsResult, TokenUsageDto, project_agent_event, redact_sensitive_text,
-    to_ipc_error,
+    SetActiveModelInput, SetMaxStepsInput, SetModelReasoningEffortInput, SetSessionWorkspaceInput,
+    StartRunAck, SyncProviderModelsInput, SyncProviderModelsResult, TokenUsageDto,
+    project_agent_event, redact_sensitive_text, to_ipc_error,
 };
 use crate::keychain::KeychainCredentialStore;
 use crate::policy_config::{
@@ -798,7 +802,6 @@ pub struct ChatRuntime {
     session_approvals: Arc<SessionApprovalStore>,
     approval_resolve_locks: Mutex<HashMap<String, Arc<Mutex<()>>>>,
     http_client: reqwest::Client,
-    max_steps: u32,
     id_counter: AtomicU64,
 }
 
@@ -811,7 +814,7 @@ impl fmt::Debug for ChatRuntime {
             .field("active_profile_id", &cfg.active_profile_id)
             .field("active_model", &cfg.active_model)
             .field("profile_count", &cfg.profiles.len())
-            .field("max_steps", &self.max_steps)
+            .field("max_steps", &cfg.max_steps)
             .field("tool_count", &self.tools.len())
             .finish_non_exhaustive()
     }
@@ -855,7 +858,6 @@ impl ChatRuntime {
             session_approvals: Arc::new(SessionApprovalStore::new()),
             approval_resolve_locks: Mutex::new(HashMap::new()),
             http_client,
-            max_steps: DEFAULT_MAX_STEPS,
             id_counter: AtomicU64::new(1),
         })
     }
@@ -898,10 +900,14 @@ impl ChatRuntime {
         self
     }
 
-    /// 配置单轮最大 ReAct 步数上限（至少为 1）。
+    /// 为测试预置单轮最大 ReAct 步数上限（钳位至 `1..=1000`；默认 `None` 表示不设上限）。
     #[must_use]
-    pub fn with_max_steps(mut self, max_steps: u32) -> Self {
-        self.max_steps = max_steps.max(1);
+    pub fn with_max_steps(self, max_steps: u32) -> Self {
+        let clamped = max_steps.clamp(MIN_MAX_STEPS, MAX_MAX_STEPS);
+        self.config
+            .write()
+            .unwrap_or_else(|poisoned| poisoned.into_inner())
+            .max_steps = Some(clamped);
         self
     }
 
@@ -937,6 +943,7 @@ impl ChatRuntime {
             active_profile_id: cfg.active_profile_id.clone(),
             active_model: cfg.active_model.clone(),
             profiles,
+            max_steps: cfg.max_steps,
         }
     }
 
@@ -1000,7 +1007,7 @@ impl ChatRuntime {
         let synced_models = validate_model_list(&input.synced_models)?;
         let custom_models = validate_model_list(&input.custom_models)?;
 
-        let next_profile = ProviderProfileConfig {
+        let mut next_profile = ProviderProfileConfig {
             id: id.clone(),
             name,
             protocol: input.protocol,
@@ -1009,6 +1016,7 @@ impl ChatRuntime {
             openai_chat,
             synced_models,
             custom_models,
+            reasoning_efforts: BTreeMap::new(),
         };
 
         let preferred_model = match input.preferred_model {
@@ -1053,6 +1061,12 @@ impl ChatRuntime {
             || editing_same_active;
 
         if let Some(existing) = next_store.profiles.iter_mut().find(|p| p.id == id) {
+            next_profile.reasoning_efforts = converge_profile_reasoning_efforts(
+                next_profile.protocol,
+                &next_profile.synced_models,
+                &next_profile.custom_models,
+                &existing.reasoning_efforts,
+            );
             *existing = next_profile.clone();
         } else {
             next_store.profiles.push(next_profile.clone());
@@ -1193,6 +1207,92 @@ impl ChatRuntime {
 
         next_store.active_profile_id = Some(profile_id);
         next_store.active_model = Some(model);
+        let validated_store = validate_connection_store_config(&next_store)?;
+
+        let path = self.config_path.clone();
+        let store_for_disk = validated_store.clone();
+        tauri::async_runtime::spawn_blocking(move || {
+            save_connection_store_atomic(&path, &store_for_disk)
+        })
+        .await
+        .map_err(|_| IpcError::internal_error("保存连接配置后台任务异常终止"))??;
+
+        {
+            let mut guard = self
+                .config
+                .write()
+                .unwrap_or_else(|poisoned| poisoned.into_inner());
+            *guard = validated_store.clone();
+        }
+
+        Ok(self.build_runtime_status_dto(&validated_store).await)
+    }
+
+    /// 设置或清除指定连接配置下某个模型的推理强度（ADR-0014 决策 6、9）。
+    ///
+    /// `effort: None` 删除该模型条目（回落“模型默认”）；Profile 不存在、模型不在可用列表
+    /// 或档位不受该协议支持时返回 `INVALID_INPUT` 且不改盘。
+    pub async fn set_model_reasoning_effort(
+        &self,
+        input: SetModelReasoningEffortInput,
+    ) -> Result<RuntimeStatusDto, IpcError> {
+        let profile_id = validate_profile_id(&input.profile_id)?;
+        let model = validate_model(&input.model)?;
+        let _write_guard = self.config_write_lock.lock().await;
+
+        let mut next_store = self.config_snapshot();
+        let Some(profile) = next_store.profiles.iter_mut().find(|p| p.id == profile_id) else {
+            return Err(IpcError::invalid_input(format!(
+                "连接配置 `{profile_id}` 不存在"
+            )));
+        };
+        if !profile.contains_model(&model) {
+            return Err(IpcError::invalid_input(format!(
+                "模型 `{model}` 不属于连接配置 `{profile_id}` 的可用模型列表"
+            )));
+        }
+
+        match input.effort {
+            Some(effort) => {
+                let validated_effort =
+                    validate_reasoning_effort_for_protocol(profile.protocol, effort)?;
+                profile.reasoning_efforts.insert(model, validated_effort);
+            }
+            None => {
+                profile.reasoning_efforts.remove(&model);
+            }
+        }
+
+        let validated_store = validate_connection_store_config(&next_store)?;
+        let path = self.config_path.clone();
+        let store_for_disk = validated_store.clone();
+        tauri::async_runtime::spawn_blocking(move || {
+            save_connection_store_atomic(&path, &store_for_disk)
+        })
+        .await
+        .map_err(|_| IpcError::internal_error("保存连接配置后台任务异常终止"))??;
+
+        {
+            let mut guard = self
+                .config
+                .write()
+                .unwrap_or_else(|poisoned| poisoned.into_inner());
+            *guard = validated_store.clone();
+        }
+
+        Ok(self.build_runtime_status_dto(&validated_store).await)
+    }
+
+    /// 设置或清除全局单轮最大执行步数（`None` 不设上限，非空须在 `1..=1000`，ADR-0014 决策 7、9）。
+    pub async fn set_max_steps(
+        &self,
+        input: SetMaxStepsInput,
+    ) -> Result<RuntimeStatusDto, IpcError> {
+        let max_steps = validate_max_steps(input.max_steps)?;
+        let _write_guard = self.config_write_lock.lock().await;
+
+        let mut next_store = self.config_snapshot();
+        next_store.max_steps = max_steps;
         let validated_store = validate_connection_store_config(&next_store)?;
 
         let path = self.config_path.clone();
@@ -1582,6 +1682,13 @@ impl ChatRuntime {
             .with_hooks(run_hooks)
             .with_approval_handler(approval_broker);
 
+        let reasoning_effort: Option<ReasoningEffort> = active_profile
+            .reasoning_efforts
+            .get(&active_model)
+            .copied()
+            .map(ReasoningEffort::from);
+        let snapshot_max_steps = config_snapshot.max_steps.and_then(NonZeroU32::new);
+
         let max_context_tokens =
             resolve_model_context_window(active_profile.protocol.into(), &active_model);
         let mut turn_request = TurnRequest::new(
@@ -1595,7 +1702,20 @@ impl ChatRuntime {
             }],
         );
         turn_request.max_context_tokens = Some(max_context_tokens);
-        turn_request.max_steps = self.max_steps;
+        turn_request.reasoning = reasoning_effort.map(|effort| ReasoningConfig { effort });
+        turn_request.max_steps = snapshot_max_steps;
+        if active_profile.protocol == ProtocolKindDto::AnthropicMessages {
+            let desired = active_profile
+                .anthropic
+                .and_then(|opts| opts.max_output_tokens)
+                .unwrap_or_else(|| provider_anthropic::default_max_tokens(reasoning_effort));
+            let budget_cfg = ContextBudgetConfig {
+                output_reserve_tokens: u64::from(desired),
+                ..ContextBudgetConfig::default()
+            };
+            let effective = effective_output_tokens(max_context_tokens, &budget_cfg);
+            turn_request.max_tokens = Some(u32::try_from(effective).unwrap_or(u32::MAX));
+        }
         // Trace 以宿主 run_id 为前缀，流事件信封与落盘 Trace 共用同一运行标识。
         turn_request.run_id = Some(run_id.clone());
 
