@@ -1,13 +1,13 @@
 ---
 status: accepted
-updated: 2026-12-02
+updated: 2026-12-03
 ---
 
 # ADR-0009 审批策略引擎规则模型与工作区路径边界安全契约
 
 ## 背景
 
-[T-020](../../specs/T-020-approval-policy.md)（审批策略引擎）、`T-021`（文件沙箱工具）、`T-022`（受控终端工具）、`T-023`（流内审批卡）与 `T-024`（默认安全策略设置）共享安全策略规则优先级、工作区路径边界判定语义与高危命令拦截基线。必须在 `T-020` 落地前冻结跨模块契约，避免工具层与挂钩层安全口径分裂或出现路径穿越绕过。
+[T-020](../../specs/T-020-approval-policy.md)（审批策略引擎）、`T-027`（文件沙箱工具，原预留 `T-021`）、`T-022`（受控终端工具）、`T-023`（流内审批卡）与 `T-024`（默认安全策略设置）共享安全策略规则优先级、工作区路径边界判定语义与高危命令拦截基线。必须在 `T-020` 落地前冻结跨模块契约，避免工具层与挂钩层安全口径分裂或出现路径穿越绕过。
 
 ## 决策
 
@@ -15,7 +15,7 @@ updated: 2026-12-02
 
 - `crates/approval-policy/` 中的策略引擎实现 `agent_core::Hook::before_tool(&self, call: &ToolCallContext) -> BoxFuture<'_, Result<ToolHookDecision, CoreError>>`，直接接入 `AgentRuntime::with_hooks(...)`。
 - 策略引擎输出 `ToolHookDecision::Allow`、`ToolHookDecision::RequireApproval { reason, risk_level }` 或 `ToolHookDecision::Deny { reason }`；`RequireApproval` 由 `AgentRuntime` 转为 `ApprovalRequest` 交由 `ApprovalHandler`（默认使用 `agent_core::ApprovalBroker`）挂起等待 `ApprovalDecision::Approve` 或 `ApprovalDecision::Deny { reason }`（详见 [ADR-0007](0007-protocol-agnostic-ir-and-plugin-spi.md)）。
-- 引擎同时暴露纯同步领域判定接口（工作区路径校验器与命令分类器），供 `T-021` 与 `T-022` 在 `Tool::execute` 内部做纵深防御复核。
+- 引擎同时暴露纯同步领域判定接口（工作区路径校验器与命令分类器），供 `T-027`（原 `T-021`）与 `T-022` 在 `Tool::execute` 内部做纵深防御复核。运行期会话级内存“始终允许”规则层与本引擎的协作边界及 Rust 侧高风险拦截见 [ADR-0012](0012-builtin-tools-session-workspace-and-in-stream-approval.md) 第 4 节。
 
 ### 2. 规则模型与裁决优先级（`deny > ask > allow`，默认回退 `ask`）
 
@@ -64,7 +64,7 @@ updated: 2026-12-02
 
 ## 后果（好的和坏的）
 
-- **好**：安全策略规则模型、路径边界防御与高危命令基线在单一 crate 冻结测试，供 `T-021`～`T-024` 直接复用。
+- **好**：安全策略规则模型、路径边界防御与高危命令基线在单一 crate 冻结测试，供 `T-027`（原 `T-021`）、`T-022`～`T-024` 直接复用。
 - **坏**：路径校验依赖同步文件系统元数据查询（`canonicalize` / `symlink_metadata`），应在工具与策略边界调用而非高频内循环重复调用。
 
 ## 如何机械地守住这个决策
