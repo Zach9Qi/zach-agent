@@ -365,7 +365,8 @@ impl AgentRuntime {
             if cancel.is_cancelled() {
                 // 步间取消：本步尚未开始，写一条零耗时、无响应的 Cancelled Trace（尽力单次写入）。
                 // 否则回合最后一条 Trace 停在上一步的 Completed，重启后的历史投影会把取消误判为完成。
-                let boundary = StepTrace::new(step_index, request.model.clone());
+                // 不带模型名：本步从未请求模型，投影据此把它当回合边界标记而非一个步骤（ADR-0011 第 6 节）。
+                let boundary = StepTrace::boundary(step_index);
                 self.record_aborted_step(&scope, &boundary, None).await;
                 return finish_cancelled(
                     &self.hooks,
@@ -1296,6 +1297,13 @@ impl StepTrace {
             stop_reason: None,
             usage: TokenUsage::default(),
             tool_calls: Vec::new(),
+        }
+    }
+
+    fn boundary(step_index: u32) -> Self {
+        Self {
+            model: None,
+            ..Self::new(step_index, String::new())
         }
     }
 

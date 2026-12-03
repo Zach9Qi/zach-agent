@@ -3253,6 +3253,8 @@ fn step_boundary_cancel_writes_zero_duration_cancelled_trace_for_the_next_step()
     );
     let boundary = &traces[1];
     assert_eq!(boundary.stop_reason, None);
+    // 不带模型名：历史投影据此区分“步间边界”与“进入步后模型阶段取消”，前者不显示为步骤。
+    assert_eq!(boundary.model, None);
     assert!(boundary.tool_calls.is_empty());
     assert_eq!(boundary.error, None);
     assert_eq!(boundary.usage, TokenUsage::default());

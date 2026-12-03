@@ -181,8 +181,10 @@ function ToolRow({ step, call }: { step: TraceStepDto; call: TraceToolCallDto })
   const aborted = isAbortedTool(step, call);
   const isError = call.status === "error" && !aborted;
   const outputText = call.output ? formatToolOutput(call.output) : "";
+  // 契约尚无 cancelled 工具状态，中止判定可能命中“真实报错后才取消”的工具：说明取出参首行，
+  // 被打断的工具出参本就是中止文案，真实报错则保留原因，仅配色按取消保持中性。
   const note = aborted
-    ? { text: ABORTED_TOOL_TEXT, tone: "neutral" as const }
+    ? { text: firstLine(outputText) || ABORTED_TOOL_TEXT, tone: "neutral" as const }
     : isError
       ? { text: firstLine(outputText) || step.error || "执行失败", tone: "danger" as const }
       : undefined;

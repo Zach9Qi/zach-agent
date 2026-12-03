@@ -201,6 +201,39 @@ describe("StepTimeline", () => {
     expect(cancelledRow.querySelector(".text-danger")).toBeNull();
   });
 
+  it("取消步末个工具保留真实出参首行，不被中止文案覆盖", async () => {
+    // 契约暂无 cancelled 工具状态：取消步末个 error 工具可能是真实报错后才取消，行内说明显示其出参首行。
+    render(
+      <StepTimeline
+        steps={[
+          {
+            id: "s:step:0",
+            stepIndex: 0,
+            toolCalls: [
+              {
+                toolUseId: "tu-x",
+                toolName: "run_cmd",
+                arguments: { cmd: "build" },
+                output: { content: [{ type: "text", text: "退出码 2\n详细日志" }], isError: true },
+                durationMs: 40,
+                status: "error",
+              },
+            ],
+            status: "cancelled",
+          },
+        ]}
+        summary="已停止 1 步"
+      />,
+    );
+    await userEvent.click(screen.getByRole("button", { name: /已停止 1 步/ }));
+
+    const toolRow = within(timelineList())
+      .getAllByRole("listitem")
+      .find((row) => row.dataset.timelineRow === "tool") as HTMLElement;
+    expect(within(toolRow).getByText("退出码 2", { selector: "p" })).toHaveClass("text-fg-secondary");
+    expect(toolRow.querySelector(".text-danger")).toBeNull();
+  });
+
   it("运行中的工具行显示呼吸点而非耗时，出参显示执行中", async () => {
     render(
       <StepTimeline

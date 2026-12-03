@@ -119,19 +119,34 @@ fn order_turn_traces(traces: &mut [&TraceEntry]) {
     });
 }
 
-/// 回合终态取最后一条 Trace：Failed/Cancelled 直接映射（步间取消由内核补写零耗时 Cancelled Trace）；
-/// 最后一步 Completed 却停在 `ToolUse`，说明本该继续而没有下一步，只可能是步数上限。
+/// 回合终态取最后一条 Trace：Failed/Cancelled 直接映射（步间取消由内核补写边界 Trace）；
+/// 最后一步 Completed、停在 `ToolUse` 且确实执行过工具，说明本该继续却没有下一步，只可能是步数上限。
+/// `ToolUse` 但无工具块的响应内核按正常完成收尾，不能据此推断。
 fn turn_outcome(traces: &[&TraceEntry], in_progress: bool) -> RunFinishedOutcomeDto {
     match traces.last() {
         Some(trace) if trace.status == TraceStepStatus::Failed => RunFinishedOutcomeDto::Failed,
         Some(trace) if trace.status == TraceStepStatus::Cancelled => {
             RunFinishedOutcomeDto::Cancelled
         }
-        Some(trace) if !in_progress && trace.stop_reason == Some(StopReason::ToolUse) => {
+        Some(trace)
+            if !in_progress
+                && trace.stop_reason == Some(StopReason::ToolUse)
+                && !trace.tool_calls.is_empty() =>
+        {
             RunFinishedOutcomeDto::MaxStepsExceeded
         }
         _ => RunFinishedOutcomeDto::Completed,
     }
+}
+
+/// 步间取消的边界 Trace：内核在下一步开始前写入，不带模型、响应与工具。实时流在该检查点
+/// 不发 `step_started`，所以它只参与回合终态判定，不投影为步骤，保持实时与历史步数一致。
+/// 进入步后的取消 Trace 由 `StepTrace::new` 带上模型名，不会被误判。
+fn is_step_boundary_marker(trace: &TraceEntry) -> bool {
+    trace.status == TraceStepStatus::Cancelled
+        && trace.model.is_none()
+        && trace.stop_reason.is_none()
+        && trace.tool_calls.is_empty()
 }
 
 fn project_assistant_turn(
@@ -149,7 +164,12 @@ fn project_assistant_turn(
         extract_non_empty_text_blocks(&stored.message.content, &mut parts);
     }
     let tool_results = collect_tool_results(bucket);
-    let steps = align_steps(&assistants, traces, &tool_results);
+    let visible: Vec<&TraceEntry> = traces
+        .iter()
+        .copied()
+        .filter(|trace| !is_step_boundary_marker(trace))
+        .collect();
+    let steps = align_steps(&assistants, &visible, &tool_results);
     if parts.is_empty() && steps.is_empty() {
         return None;
     }
@@ -157,11 +177,11 @@ fn project_assistant_turn(
     let id = assistants
         .first()
         .map(|stored| stored.id.clone())
-        .or_else(|| traces.first().map(|trace| trace.id.clone()))
+        .or_else(|| visible.first().map(|trace| trace.id.clone()))
         .or_else(|| steps.first().map(|step| step.id.clone()))?;
     let status = turn_outcome(traces, in_progress);
-    let usage = (!traces.is_empty()).then(|| {
-        traces.iter().fold(TokenUsageDto::default(), |acc, trace| {
+    let usage = (!visible.is_empty()).then(|| {
+        visible.iter().fold(TokenUsageDto::default(), |acc, trace| {
             add_usage(acc, TokenUsageDto::from(trace.usage))
         })
     });

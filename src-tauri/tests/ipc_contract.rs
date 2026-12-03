@@ -1926,7 +1926,22 @@ fn history_status_reports_step_boundary_cancel_and_max_steps_instead_of_complete
         Some(RunFinishedOutcomeDto::Completed)
     );
 
-    // 步间取消：内核补写的零耗时 Cancelled Trace 让历史显示“已停止”，并多出 1 个中止步骤。
+    // 模型返回 stop_reason=tool_use 却不带工具块时，内核按正常完成收尾，历史不得误报步数上限。
+    let mut empty_tool_use = completed_tool_step.clone();
+    empty_tool_use.tool_calls.clear();
+    let empty = project_session_detail(
+        plain_session(),
+        &messages,
+        std::slice::from_ref(&empty_tool_use),
+        false,
+    );
+    assert_eq!(
+        empty.messages[1].status,
+        Some(RunFinishedOutcomeDto::Completed)
+    );
+
+    // 步间取消：内核补写的边界 Trace（无模型、无响应、无工具）只决定回合终态为“已停止”，
+    // 不作为步骤输出，与实时侧（该检查点不发 step_started）的步数一致。
     let boundary = trace_from(&TraceSpec {
         run: "r",
         turn: 0,
@@ -1936,21 +1951,47 @@ fn history_status_reports_step_boundary_cancel_and_max_steps_instead_of_complete
         tool_use_ids: &[],
         created: 20,
     });
+    assert_eq!(boundary.model, None);
     let cancelled = project_session_detail(
         plain_session(),
         &messages,
-        &[completed_tool_step, boundary],
+        &[completed_tool_step.clone(), boundary],
         false,
     );
     assert_eq!(
         cancelled.messages[1].status,
         Some(RunFinishedOutcomeDto::Cancelled)
     );
-    let statuses: Vec<TraceStepStatusDto> = cancelled.messages[1]
+    let ids: Vec<&str> = cancelled.messages[1]
         .steps
         .iter()
-        .map(|s| s.status)
+        .map(|s| s.id.as_str())
         .collect();
+    assert_eq!(ids, vec!["r:step:0"], "边界 Trace 不得多出一个中止步骤");
+
+    // 模型阶段取消（已进入步、带模型）仍是真实步骤，照常输出。
+    let mut model_stage = trace_from(&TraceSpec {
+        run: "r",
+        turn: 0,
+        step: 1,
+        status: TraceStepStatus::Cancelled,
+        stop: None,
+        tool_use_ids: &[],
+        created: 20,
+    });
+    model_stage.model = Some("claude-sonnet-4-5".into());
+    let in_step = project_session_detail(
+        plain_session(),
+        &messages,
+        &[completed_tool_step, model_stage],
+        false,
+    );
+    assert_eq!(
+        in_step.messages[1].status,
+        Some(RunFinishedOutcomeDto::Cancelled)
+    );
+    let statuses: Vec<TraceStepStatusDto> =
+        in_step.messages[1].steps.iter().map(|s| s.status).collect();
     assert_eq!(
         statuses,
         vec![TraceStepStatusDto::Completed, TraceStepStatusDto::Cancelled]
