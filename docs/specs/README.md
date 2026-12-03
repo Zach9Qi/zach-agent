@@ -35,3 +35,4 @@ updated: 2026-12-03
 | T-027 | [文件沙箱工具](T-027-tool-file-sandbox.md) | done | high | T-020 |
 | T-022 | [受控终端工具](T-022-tool-controlled-terminal.md) | done | high | T-020 |
 | T-023 | [流内审批卡 UI、恢复执行 IPC、按会话工作区绑定与运行时装配](T-023-in-stream-approval-and-workspace-binding.md) | done | high | T-012、T-013、T-019、T-020、T-022、T-027 |
+| T-024 | [设置页 UI、三协议多配置切换、模型同步与持久化安全策略](T-024-settings-multi-profile-and-policy.md) | todo | high | T-011、T-014、T-015、T-023 |
