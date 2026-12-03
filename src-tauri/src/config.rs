@@ -5,12 +5,13 @@
 //! - 首个正式版本前不做旧单配置格式迁移或兼容层：解析或一致性校验失败直接回退默认配置；
 //! - 写入时在同一父目录创建唯一临时文件、刷盘后关闭句柄再 `rename` 原子替换（兼容 Windows 文件锁）。
 
-use std::collections::HashSet;
+use std::collections::{BTreeMap, HashSet};
 use std::fs::{self, OpenOptions};
 use std::io::Write;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
 
+use agent_core::{ProtocolKind, ReasoningEffort};
 use provider_anthropic::AnthropicConfig;
 use provider_openai_chat::OpenAiChatConfig;
 use provider_openai_responses::OpenAiResponsesConfig;
@@ -18,7 +19,7 @@ use serde::{Deserialize, Serialize};
 
 use crate::dto::{
     AnthropicProfileOptionsDto, IpcError, OpenAiChatProfileOptionsDto, ProtocolKindDto,
-    ProviderProfileDto,
+    ProviderProfileDto, ReasoningEffortDto,
 };
 
 /// 默认连接配置 ID。
@@ -38,6 +39,18 @@ pub const MAX_PROFILE_ID_BYTES: usize = 64;
 
 /// Profile 展示名称最大字符数。
 pub const MAX_PROFILE_NAME_CHARS: usize = 80;
+
+/// 单轮最大执行步数允许最小值（ADR-0014 决策 7）。
+pub const MIN_MAX_STEPS: u32 = 1;
+
+/// 单轮最大执行步数允许最大值（ADR-0014 决策 7）。
+pub const MAX_MAX_STEPS: u32 = 1_000;
+
+/// Anthropic 单次输出上限允许最小值（ADR-0014 决策 8）。
+pub const MIN_MAX_OUTPUT_TOKENS: u32 = 1;
+
+/// Anthropic 单次输出上限允许最大值（ADR-0014 决策 8）。
+pub const MAX_MAX_OUTPUT_TOKENS: u32 = 1_000_000;
 
 /// 非敏感连接配置文件名（存放于 `app_config_dir` 下）。
 pub const CONNECTION_CONFIG_FILENAME: &str = "connection.json";
@@ -64,6 +77,8 @@ pub struct ProviderProfileConfig {
     pub synced_models: Vec<String>,
     #[serde(default)]
     pub custom_models: Vec<String>,
+    #[serde(default)]
+    pub reasoning_efforts: BTreeMap<String, ReasoningEffortDto>,
 }
 
 impl ProviderProfileConfig {
@@ -89,9 +104,15 @@ impl ProviderProfileConfig {
             || self.custom_models.iter().any(|m| m == model)
     }
 
-    /// 转换为前端展示 DTO（附加钥匙串配置状态，不含密钥明文）。
+    /// 转换为前端展示 DTO（附加钥匙串配置状态与按协议派生的可选档位，不含密钥明文）。
     #[must_use]
     pub fn to_dto(&self, api_key_configured: bool) -> ProviderProfileDto {
+        let supported_reasoning_efforts = ProtocolKind::from(self.protocol)
+            .supported_reasoning_efforts()
+            .iter()
+            .copied()
+            .map(ReasoningEffortDto::from)
+            .collect();
         ProviderProfileDto {
             id: self.id.clone(),
             name: self.name.clone(),
@@ -101,6 +122,8 @@ impl ProviderProfileConfig {
             openai_chat: self.openai_chat,
             synced_models: self.synced_models.clone(),
             custom_models: self.custom_models.clone(),
+            reasoning_efforts: self.reasoning_efforts.clone(),
+            supported_reasoning_efforts,
             api_key_configured,
         }
     }
@@ -163,6 +186,8 @@ pub struct ConnectionStoreConfig {
     pub active_profile_id: Option<String>,
     pub active_model: Option<String>,
     pub profiles: Vec<ProviderProfileConfig>,
+    #[serde(default)]
+    pub max_steps: Option<u32>,
 }
 
 impl Default for ConnectionStoreConfig {
@@ -176,11 +201,13 @@ impl Default for ConnectionStoreConfig {
             openai_chat: None,
             synced_models: Vec::new(),
             custom_models: vec![DEFAULT_MODEL.to_owned()],
+            reasoning_efforts: BTreeMap::new(),
         };
         Self {
             active_profile_id: Some(DEFAULT_PROFILE_ID.to_owned()),
             active_model: Some(DEFAULT_MODEL.to_owned()),
             profiles: vec![default_profile],
+            max_steps: None,
         }
     }
 }
@@ -265,7 +292,65 @@ pub fn validate_model_list(raw: &[String]) -> Result<Vec<String>, IpcError> {
     Ok(out)
 }
 
-/// 校验协议专属选项互斥关系，并为当前协议补全默认选项。
+/// 校验全局单轮最大执行步数：`None` 表示不设上限，非空时必须在 `1..=1000` 内（ADR-0014 决策 7）。
+pub fn validate_max_steps(raw: Option<u32>) -> Result<Option<u32>, IpcError> {
+    match raw {
+        None => Ok(None),
+        Some(v) if (MIN_MAX_STEPS..=MAX_MAX_STEPS).contains(&v) => Ok(Some(v)),
+        Some(v) => Err(IpcError::invalid_input(format!(
+            "单轮最大步数须在 {MIN_MAX_STEPS} 到 {MAX_MAX_STEPS} 之间，当前为 {v}"
+        ))),
+    }
+}
+
+/// 校验 Anthropic 可选最大输出 Token：`None` 表示按档位默认，非空时必须在 `1..=1_000_000` 内（ADR-0014 决策 8）。
+pub fn validate_max_output_tokens(raw: Option<u32>) -> Result<Option<u32>, IpcError> {
+    match raw {
+        None => Ok(None),
+        Some(v) if (MIN_MAX_OUTPUT_TOKENS..=MAX_MAX_OUTPUT_TOKENS).contains(&v) => Ok(Some(v)),
+        Some(v) => Err(IpcError::invalid_input(format!(
+            "最大输出 Token 须在 {MIN_MAX_OUTPUT_TOKENS} 到 {MAX_MAX_OUTPUT_TOKENS} 之间，当前为 {v}"
+        ))),
+    }
+}
+
+/// 校验推理强度档位是否属于指定协议的可选档位（单一真相源：`ProtocolKind::supported_reasoning_efforts`）。
+pub fn validate_reasoning_effort_for_protocol(
+    protocol: ProtocolKindDto,
+    effort: ReasoningEffortDto,
+) -> Result<ReasoningEffortDto, IpcError> {
+    let supported = ProtocolKind::from(protocol).supported_reasoning_efforts();
+    if !supported.contains(&ReasoningEffort::from(effort)) {
+        return Err(IpcError::invalid_input(format!(
+            "当前协议不支持推理强度档位 `{effort:?}`"
+        )));
+    }
+    Ok(effort)
+}
+
+/// 收敛单条 Profile 的按模型推理强度表：仅保留属于 `synced_models ∪ custom_models` 且受当前协议支持的条目。
+///
+/// 保存与加载共用同一收敛逻辑（ADR-0014 决策 6）。
+#[must_use]
+pub fn converge_profile_reasoning_efforts(
+    protocol: ProtocolKindDto,
+    synced_models: &[String],
+    custom_models: &[String],
+    raw: &BTreeMap<String, ReasoningEffortDto>,
+) -> BTreeMap<String, ReasoningEffortDto> {
+    let supported = ProtocolKind::from(protocol).supported_reasoning_efforts();
+    raw.iter()
+        .filter(|(model, effort)| {
+            let model_available = synced_models.iter().any(|m| m == *model)
+                || custom_models.iter().any(|m| m == *model);
+            let effort_supported = supported.contains(&ReasoningEffort::from(**effort));
+            model_available && effort_supported
+        })
+        .map(|(model, effort)| (model.clone(), *effort))
+        .collect()
+}
+
+/// 校验协议专属选项互斥关系与取值范围，并为当前协议补全默认选项。
 pub fn validate_protocol_options(
     protocol: ProtocolKindDto,
     anthropic: Option<AnthropicProfileOptionsDto>,
@@ -284,7 +369,9 @@ pub fn validate_protocol_options(
                     "anthropic_messages 协议不能传入 openaiChat 专属选项",
                 ));
             }
-            Ok((Some(anthropic.unwrap_or_default()), None))
+            let mut opts = anthropic.unwrap_or_default();
+            opts.max_output_tokens = validate_max_output_tokens(opts.max_output_tokens)?;
+            Ok((Some(opts), None))
         }
         ProtocolKindDto::OpenAiChatCompletions => {
             if anthropic.is_some() {
@@ -363,7 +450,7 @@ pub fn validate_base_url(raw: &str) -> Result<String, IpcError> {
     Ok(trimmed.trim_end_matches('/').to_owned())
 }
 
-/// 校验并归一化单条 `ProviderProfileConfig`。
+/// 校验并归一化单条 `ProviderProfileConfig`；无效推理强度条目按 ADR-0014 决策 6 原地收敛丢弃，不报错。
 pub fn validate_provider_profile(
     profile: &ProviderProfileConfig,
 ) -> Result<ProviderProfileConfig, IpcError> {
@@ -374,6 +461,12 @@ pub fn validate_provider_profile(
         validate_protocol_options(profile.protocol, profile.anthropic, profile.openai_chat)?;
     let synced_models = validate_model_list(&profile.synced_models)?;
     let custom_models = validate_model_list(&profile.custom_models)?;
+    let reasoning_efforts = converge_profile_reasoning_efforts(
+        profile.protocol,
+        &synced_models,
+        &custom_models,
+        &profile.reasoning_efforts,
+    );
     Ok(ProviderProfileConfig {
         id,
         name,
@@ -383,6 +476,7 @@ pub fn validate_provider_profile(
         openai_chat,
         synced_models,
         custom_models,
+        reasoning_efforts,
     })
 }
 
@@ -390,6 +484,7 @@ pub fn validate_provider_profile(
 pub fn validate_connection_store_config(
     config: &ConnectionStoreConfig,
 ) -> Result<ConnectionStoreConfig, IpcError> {
+    let max_steps = validate_max_steps(config.max_steps)?;
     let mut profiles = Vec::with_capacity(config.profiles.len());
     let mut seen_ids = HashSet::with_capacity(config.profiles.len());
     for raw_profile in &config.profiles {
@@ -438,18 +533,40 @@ pub fn validate_connection_store_config(
         active_profile_id,
         active_model,
         profiles,
+        max_steps,
     })
 }
 
-/// 从磁盘加载 `connection.json`；文件不存在、损坏或不符合跨字段一致性不变量时回退默认配置。
+/// 在磁盘加载路径清理越界的可选上限字段（重置为 `None`），防止仅因取值越界触发整文件回退（ADR-0014 决策 6）。
+fn sanitize_loaded_store_bounds(store: &mut ConnectionStoreConfig) {
+    if let Some(steps) = store.max_steps
+        && !(MIN_MAX_STEPS..=MAX_MAX_STEPS).contains(&steps)
+    {
+        store.max_steps = None;
+    }
+    for profile in &mut store.profiles {
+        if let Some(ref mut anthropic) = profile.anthropic
+            && let Some(limit) = anthropic.max_output_tokens
+            && !(MIN_MAX_OUTPUT_TOKENS..=MAX_MAX_OUTPUT_TOKENS).contains(&limit)
+        {
+            anthropic.max_output_tokens = None;
+        }
+    }
+}
+
+/// 从磁盘加载 `connection.json`；文件不存在、损坏或不符合核心跨字段不变量时回退默认配置。
+///
+/// 无效的 `reasoningEfforts` 条目在内存中丢弃，越界的 `maxSteps`/`maxOutputTokens` 重置为 `None`，
+/// 不触发整文件回退（ADR-0014 决策 6）。
 #[must_use]
 pub fn load_connection_store_or_default(path: &Path) -> ConnectionStoreConfig {
     let Ok(text) = fs::read_to_string(path) else {
         return ConnectionStoreConfig::default();
     };
-    let Ok(parsed) = serde_json::from_str::<ConnectionStoreConfig>(&text) else {
+    let Ok(mut parsed) = serde_json::from_str::<ConnectionStoreConfig>(&text) else {
         return ConnectionStoreConfig::default();
     };
+    sanitize_loaded_store_bounds(&mut parsed);
     validate_connection_store_config(&parsed).unwrap_or_default()
 }
 
@@ -700,10 +817,15 @@ mod tests {
                     base_url: "https://api.anthropic.com".into(),
                     anthropic: Some(AnthropicProfileOptionsDto {
                         auth_mode: AuthModeDto::ApiKey,
+                        max_output_tokens: Some(8192),
                     }),
                     openai_chat: None,
                     synced_models: vec!["claude-sonnet-4-5".into()],
                     custom_models: vec!["claude-opus-4-1".into()],
+                    reasoning_efforts: BTreeMap::from([(
+                        "claude-sonnet-4-5".into(),
+                        ReasoningEffortDto::High,
+                    )]),
                 },
                 ProviderProfileConfig {
                     id: "chat-relay".into(),
@@ -718,8 +840,13 @@ mod tests {
                     }),
                     synced_models: vec!["deepseek-chat".into()],
                     custom_models: Vec::new(),
+                    reasoning_efforts: BTreeMap::from([(
+                        "deepseek-chat".into(),
+                        ReasoningEffortDto::Off,
+                    )]),
                 },
             ],
+            max_steps: Some(25),
         };
         save_connection_store_atomic(&path, &multi).unwrap();
         assert_eq!(load_connection_store_or_default(&path), multi);
@@ -729,6 +856,138 @@ mod tests {
             .map(|e| e.unwrap().file_name().to_string_lossy().into_owned())
             .collect();
         assert_eq!(names, vec!["connection.json"]);
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn loads_missing_new_fields_and_sanitizes_invalid_efforts_and_out_of_range_limits_without_fallback()
+     {
+        let dir =
+            std::env::temp_dir().join(format!("zach-agent-config-sanitize-{}", std::process::id()));
+        let path = dir.join("connection.json");
+        let _ = fs::remove_dir_all(&dir);
+        fs::create_dir_all(&dir).unwrap();
+
+        // 1. 缺少 reasoningEfforts / maxSteps / maxOutputTokens 的旧多配置 JSON 正常读入为空表与 null。
+        fs::write(
+            &path,
+            r#"{
+              "activeProfileId": "p1",
+              "activeModel": "claude-sonnet-4-5",
+              "profiles": [
+                {
+                  "id": "p1",
+                  "name": "旧多配置",
+                  "protocol": "anthropic_messages",
+                  "baseUrl": "https://api.anthropic.com",
+                  "anthropic": { "authMode": "api_key" },
+                  "syncedModels": ["claude-sonnet-4-5"],
+                  "customModels": []
+                }
+              ]
+            }"#,
+        )
+        .unwrap();
+        let loaded_old = load_connection_store_or_default(&path);
+        assert_eq!(loaded_old.active_profile_id.as_deref(), Some("p1"));
+        assert_eq!(loaded_old.max_steps, None);
+        assert!(loaded_old.profiles[0].reasoning_efforts.is_empty());
+        assert_eq!(
+            loaded_old.profiles[0].anthropic.unwrap().max_output_tokens,
+            None
+        );
+
+        // 2. 含不可用模型、协议不支持档位及越界 maxSteps(5000)/maxOutputTokens(0)：仅丢弃/重置非法项，不整文件回退。
+        fs::write(
+            &path,
+            r#"{
+              "activeProfileId": "p2",
+              "activeModel": "gpt-5",
+              "maxSteps": 5000,
+              "profiles": [
+                {
+                  "id": "p1",
+                  "name": "Anthropic 保留",
+                  "protocol": "anthropic_messages",
+                  "baseUrl": "https://api.anthropic.com",
+                  "anthropic": { "authMode": "bearer", "maxOutputTokens": 0 },
+                  "syncedModels": ["claude-sonnet-4-5"],
+                  "customModels": ["claude-opus-4-7"],
+                  "reasoningEfforts": {
+                    "claude-sonnet-4-5": "none",
+                    "claude-opus-4-7": "xhigh",
+                    "deleted-model": "high"
+                  }
+                },
+                {
+                  "id": "p2",
+                  "name": "OpenAI 保留",
+                  "protocol": "openai_responses",
+                  "baseUrl": "https://api.openai.com",
+                  "syncedModels": ["gpt-5"],
+                  "customModels": [],
+                  "reasoningEfforts": {
+                    "gpt-5": "none",
+                    "ghost": "max"
+                  }
+                }
+              ]
+            }"#,
+        )
+        .unwrap();
+        let loaded_sanitized = load_connection_store_or_default(&path);
+        assert_eq!(loaded_sanitized.active_profile_id.as_deref(), Some("p2"));
+        assert_eq!(loaded_sanitized.active_model.as_deref(), Some("gpt-5"));
+        assert_eq!(loaded_sanitized.max_steps, None);
+        assert_eq!(loaded_sanitized.profiles.len(), 2);
+        assert_eq!(loaded_sanitized.profiles[0].name, "Anthropic 保留");
+        assert_eq!(
+            loaded_sanitized.profiles[0].anthropic,
+            Some(AnthropicProfileOptionsDto {
+                auth_mode: AuthModeDto::Bearer,
+                max_output_tokens: None,
+            })
+        );
+        assert_eq!(
+            loaded_sanitized.profiles[0].reasoning_efforts,
+            BTreeMap::from([("claude-opus-4-7".into(), ReasoningEffortDto::XHigh)])
+        );
+        assert_eq!(
+            loaded_sanitized.profiles[1].reasoning_efforts,
+            BTreeMap::from([("gpt-5".into(), ReasoningEffortDto::Off)])
+        );
+
+        // 3. 写入校验函数对边界与越界值的精确判定。
+        assert_eq!(validate_max_steps(None).unwrap(), None);
+        assert_eq!(validate_max_steps(Some(1)).unwrap(), Some(1));
+        assert_eq!(validate_max_steps(Some(1000)).unwrap(), Some(1000));
+        assert_eq!(
+            validate_max_steps(Some(0)).unwrap_err().code,
+            IpcErrorCode::InvalidInput
+        );
+        assert_eq!(
+            validate_max_steps(Some(1001)).unwrap_err().code,
+            IpcErrorCode::InvalidInput
+        );
+
+        assert_eq!(validate_max_output_tokens(None).unwrap(), None);
+        assert_eq!(validate_max_output_tokens(Some(1)).unwrap(), Some(1));
+        assert_eq!(validate_max_output_tokens(Some(8192)).unwrap(), Some(8192));
+        assert_eq!(
+            validate_max_output_tokens(Some(1_000_000)).unwrap(),
+            Some(1_000_000)
+        );
+        assert_eq!(
+            validate_max_output_tokens(Some(0)).unwrap_err().code,
+            IpcErrorCode::InvalidInput
+        );
+        assert_eq!(
+            validate_max_output_tokens(Some(1_000_001))
+                .unwrap_err()
+                .code,
+            IpcErrorCode::InvalidInput
+        );
+
         let _ = fs::remove_dir_all(&dir);
     }
 }

@@ -1,4 +1,4 @@
-// 与 src-tauri/src/dto.rs（serde camelCase）及 ADR-0010 / ADR-0011 / ADR-0012 / ADR-0013 逐项对齐的 IPC 契约与前端对话模型。
+// 与 src-tauri/src/dto.rs（serde camelCase）及 ADR-0010 / ADR-0011 / ADR-0012 / ADR-0013 / ADR-0014 逐项对齐的 IPC 契约与前端对话模型。
 
 export type Platform = "macos" | "windows" | "linux";
 
@@ -7,10 +7,20 @@ export type ProtocolKind =
   | "openai_chat_completions"
   | "openai_responses";
 
+export type ReasoningEffort =
+  | "none"
+  | "minimal"
+  | "low"
+  | "medium"
+  | "high"
+  | "xhigh"
+  | "max";
+
 export type AuthMode = "api_key" | "bearer";
 
 export interface AnthropicProfileOptionsDto {
   authMode: AuthMode;
+  maxOutputTokens?: number | null;
 }
 
 export type OpenAiSystemRole = "developer" | "system";
@@ -32,6 +42,8 @@ export interface ProviderProfileDto {
   openaiChat?: OpenAiChatProfileOptionsDto;
   syncedModels: string[];
   customModels: string[];
+  reasoningEfforts: Record<string, ReasoningEffort>;
+  supportedReasoningEfforts: ReasoningEffort[];
   apiKeyConfigured: boolean;
 }
 
@@ -39,6 +51,7 @@ export interface RuntimeStatusDto {
   platform: Platform;
   activeProfileId: string | null;
   activeModel: string | null;
+  maxSteps: number | null;
   profiles: ProviderProfileDto[];
 }
 
@@ -64,6 +77,16 @@ export interface DeleteProviderProfileInput {
 export interface SetActiveModelInput {
   profileId: string;
   model: string;
+}
+
+export interface SetModelReasoningEffortInput {
+  profileId: string;
+  model: string;
+  effort: ReasoningEffort | null;
+}
+
+export interface SetMaxStepsInput {
+  maxSteps: number | null;
 }
 
 export interface SyncProviderModelsInput {

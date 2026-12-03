@@ -10,7 +10,9 @@ import type {
   DeleteProviderProfileInput,
   IpcError,
   Platform,
+  ProtocolKind,
   ProviderProfileDto,
+  ReasoningEffort,
   RenameSessionInput,
   ResolveApprovalInput,
   RuntimeStatusDto,
@@ -22,6 +24,8 @@ import type {
   SessionIdInput,
   SessionSummaryDto,
   SetActiveModelInput,
+  SetMaxStepsInput,
+  SetModelReasoningEffortInput,
   SetSessionWorkspaceInput,
   StartRunAck,
   SyncProviderModelsInput,
@@ -66,6 +70,8 @@ interface DesktopTestHarness {
   saveProfileInputs: SaveProviderProfileInput[];
   deleteProfileInputs: DeleteProviderProfileInput[];
   setActiveModelInputs: SetActiveModelInput[];
+  setEffortInputs: SetModelReasoningEffortInput[];
+  setMaxStepsInputs: SetMaxStepsInput[];
   syncModelsInputs: SyncProviderModelsInput[];
   savePolicyInputs: SaveSecurityPolicyInput[];
   renameInputs: RenameSessionInput[];
@@ -96,20 +102,29 @@ const DEFAULT_DENIED_PATTERNS = [
   "**/.git/credentials",
 ];
 
+function supportedEffortsForProtocol(protocol: ProtocolKind): ReasoningEffort[] {
+  return protocol === "anthropic_messages"
+    ? ["low", "medium", "high", "xhigh", "max"]
+    : ["none", "minimal", "low", "medium", "high", "xhigh", "max"];
+}
+
 function makeDefaultStatus(platform: Platform, apiKeyConfigured: boolean): RuntimeStatusDto {
   return {
     platform,
     activeProfileId: "anthropic-default",
     activeModel: "claude-sonnet-4-5",
+    maxSteps: null,
     profiles: [
       {
         id: "anthropic-default",
         name: "Anthropic 默认",
         protocol: "anthropic_messages",
         baseUrl: "https://api.anthropic.com",
-        anthropic: { authMode: "api_key" },
+        anthropic: { authMode: "api_key", maxOutputTokens: null },
         syncedModels: ["claude-sonnet-4-5"],
         customModels: [],
+        reasoningEfforts: {},
+        supportedReasoningEfforts: supportedEffortsForProtocol("anthropic_messages"),
         apiKeyConfigured,
       },
     ],
@@ -160,6 +175,8 @@ function setupDesktopMock(options?: {
   const saveProfileInputs: SaveProviderProfileInput[] = [];
   const deleteProfileInputs: DeleteProviderProfileInput[] = [];
   const setActiveModelInputs: SetActiveModelInput[] = [];
+  const setEffortInputs: SetModelReasoningEffortInput[] = [];
+  const setMaxStepsInputs: SetMaxStepsInput[] = [];
   const syncModelsInputs: SyncProviderModelsInput[] = [];
   const savePolicyInputs: SaveSecurityPolicyInput[] = [];
   const renameInputs: RenameSessionInput[] = [];
@@ -188,6 +205,8 @@ function setupDesktopMock(options?: {
         ...p,
         syncedModels: [...p.syncedModels],
         customModels: [...p.customModels],
+        reasoningEfforts: { ...p.reasoningEfforts },
+        supportedReasoningEfforts: [...p.supportedReasoningEfforts],
       })),
     };
   }
@@ -200,6 +219,8 @@ function setupDesktopMock(options?: {
     saveProfileInputs,
     deleteProfileInputs,
     setActiveModelInputs,
+    setEffortInputs,
+    setMaxStepsInputs,
     syncModelsInputs,
     savePolicyInputs,
     renameInputs,
@@ -415,8 +436,18 @@ function setupDesktopMock(options?: {
           return Promise.reject(err);
         }
         const existingIdx = status.profiles.findIndex((p) => p.id === input.id);
-        const prevConfigured =
-          existingIdx >= 0 ? (status.profiles[existingIdx]?.apiKeyConfigured ?? false) : false;
+        const existingProfile = existingIdx >= 0 ? status.profiles[existingIdx] : undefined;
+        const prevConfigured = existingProfile?.apiKeyConfigured ?? false;
+        const supported = supportedEffortsForProtocol(input.protocol);
+        const availableSet = new Set([...input.syncedModels, ...input.customModels]);
+        const nextEfforts: Record<string, ReasoningEffort> = {};
+        if (existingProfile) {
+          for (const [model, effort] of Object.entries(existingProfile.reasoningEfforts)) {
+            if (availableSet.has(model) && supported.includes(effort)) {
+              nextEfforts[model] = effort;
+            }
+          }
+        }
         const nextProfile: ProviderProfileDto = {
           id: input.id,
           name: input.name,
@@ -426,6 +457,8 @@ function setupDesktopMock(options?: {
           ...(input.openaiChat ? { openaiChat: input.openaiChat } : {}),
           syncedModels: [...input.syncedModels],
           customModels: [...input.customModels],
+          reasoningEfforts: nextEfforts,
+          supportedReasoningEfforts: supported,
           apiKeyConfigured: input.clearApiKey
             ? false
             : input.apiKey
@@ -488,6 +521,33 @@ function setupDesktopMock(options?: {
           ...status,
           activeProfileId: input.profileId,
           activeModel: input.model,
+        };
+        return Promise.resolve(cloneStatus());
+      }
+      case "set_model_reasoning_effort": {
+        const input = args.input as SetModelReasoningEffortInput;
+        setEffortInputs.push(input);
+        status = {
+          ...status,
+          profiles: status.profiles.map((p) => {
+            if (p.id !== input.profileId) return p;
+            const next: Record<string, ReasoningEffort> =
+              input.effort === null
+                ? Object.fromEntries(
+                    Object.entries(p.reasoningEfforts).filter(([key]) => key !== input.model),
+                  )
+                : { ...p.reasoningEfforts, [input.model]: input.effort };
+            return { ...p, reasoningEfforts: next };
+          }),
+        };
+        return Promise.resolve(cloneStatus());
+      }
+      case "set_max_steps": {
+        const input = args.input as SetMaxStepsInput;
+        setMaxStepsInputs.push(input);
+        status = {
+          ...status,
+          maxSteps: input.maxSteps,
         };
         return Promise.resolve(cloneStatus());
       }
@@ -1875,6 +1935,39 @@ describe("App 桌面工作台：跨平台窗口、设置、流式对话与多会
       expect(k).toBe(THEME_STORAGE_KEY);
       expect(v).not.toContain("ephemeral-dir");
     }
+  });
+
+  it("App 端到端串联 ModelSwitcher 推理强度写入与设置页单轮最大步数保存", async () => {
+    const harness = setupDesktopMock({ platform: "windows", apiKeyConfigured: true });
+    render(<App />);
+
+    await screen.findByRole("heading", { level: 1, name: "开始新对话" });
+
+    // 输入舱 ModelSwitcher 展开默认模型行并设置推理强度为“极高”，验证调用 set_model_reasoning_effort 与触发按钮更新。
+    await userEvent.click(screen.getByRole("button", { name: "模型配置：claude-sonnet-4-5" }));
+    const switcher = screen.getByRole("dialog", { name: "切换模型" });
+    await userEvent.click(
+      within(switcher).getByRole("button", { name: "设置 claude-sonnet-4-5 推理强度：默认" }),
+    );
+    await userEvent.click(within(switcher).getByRole("radio", { name: "极高" }));
+    await waitFor(() => {
+      expect(harness.setEffortInputs).toEqual([
+        { profileId: "anthropic-default", model: "claude-sonnet-4-5", effort: "xhigh" },
+      ]);
+    });
+    expect(
+      screen.getByRole("button", { name: "模型配置：claude-sonnet-4-5 · 极高" }),
+    ).toBeInTheDocument();
+
+    // 进入设置页“通用”关闭“不限”开关并保存 40 步，验证调用 set_max_steps。
+    await userEvent.click(screen.getByRole("button", { name: "设置" }));
+    const unlimitedSwitch = await screen.findByRole("switch", { name: "不限" });
+    await userEvent.click(unlimitedSwitch);
+    await userEvent.type(screen.getByLabelText("单轮最大步数"), "40");
+    await userEvent.click(screen.getByRole("button", { name: "保存" }));
+    await waitFor(() => {
+      expect(harness.setMaxStepsInputs).toEqual([{ maxSteps: 40 }]);
+    });
   });
 });
 

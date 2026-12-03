@@ -15,6 +15,7 @@ use agent_core::{BoxFuture, Context, ContextInput, CoreError, PreparedContext};
 pub use budget::{
     ContextBudgetConfig, DEFAULT_MAX_RESERVE_PERCENT, DEFAULT_OUTPUT_RESERVE_TOKENS,
     DEFAULT_SAFETY_MARGIN_TOKENS, MAX_ALLOWED_RESERVE_PERCENT, compute_input_budget,
+    effective_output_tokens,
 };
 pub use estimate::{
     BLOCK_OVERHEAD_TOKENS, IMAGE_TOKEN_ESTIMATE, MESSAGE_OVERHEAD_TOKENS, OPAQUE_OVERHEAD_TOKENS,

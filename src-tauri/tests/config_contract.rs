@@ -12,6 +12,8 @@ const EXPECTED_COMMANDS: &[&str] = &[
     "save_provider_profile",
     "delete_provider_profile",
     "set_active_model",
+    "set_model_reasoning_effort",
+    "set_max_steps",
     "sync_provider_models",
     "get_security_policy",
     "save_security_policy",
@@ -231,7 +233,7 @@ fn build_rs_commands_lib_and_capabilities_are_in_sync() {
         .collect();
     assert_eq!(
         build_cmds, expected_cmds,
-        "build.rs AppManifest::commands 必须与预期 16 个命令完全一致"
+        "build.rs AppManifest::commands 必须与预期 18 个命令完全一致"
     );
 
     let lib_src = read_text("src/lib.rs");
@@ -244,7 +246,7 @@ fn build_rs_commands_lib_and_capabilities_are_in_sync() {
         .collect();
     assert_eq!(
         handler_cmds, expected_cmds,
-        "lib.rs generate_handler! 必须与预期 16 个命令完全一致"
+        "lib.rs generate_handler! 必须与预期 18 个命令完全一致"
     );
 
     let defined_cmds: BTreeSet<String> = parse_command_fn_names(&read_text("src/commands.rs"))
@@ -252,7 +254,7 @@ fn build_rs_commands_lib_and_capabilities_are_in_sync() {
         .collect();
     assert_eq!(
         defined_cmds, expected_cmds,
-        "src/commands.rs 中的 #[tauri::command] 定义必须与预期 16 个命令完全一致"
+        "src/commands.rs 中的 #[tauri::command] 定义必须与预期 18 个命令完全一致"
     );
 
     let capability = read_json("capabilities/default.json");

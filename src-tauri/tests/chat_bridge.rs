@@ -41,7 +41,10 @@ fn anthropic_profile_input(
         name: DEFAULT_PROFILE_NAME.to_owned(),
         protocol: ProtocolKindDto::AnthropicMessages,
         base_url: base_url.into(),
-        anthropic: Some(AnthropicProfileOptionsDto { auth_mode }),
+        anthropic: Some(AnthropicProfileOptionsDto {
+            auth_mode,
+            max_output_tokens: None,
+        }),
         openai_chat: None,
         synced_models: Vec::new(),
         custom_models: vec![model.to_owned()],
@@ -450,7 +453,8 @@ async fn first_run_status_returns_platform_defaults_and_unconfigured_key() {
     assert_eq!(
         default_profile.anthropic,
         Some(AnthropicProfileOptionsDto {
-            auth_mode: AuthModeDto::ApiKey
+            auth_mode: AuthModeDto::ApiKey,
+            max_output_tokens: None,
         })
     );
     assert!(!default_profile.api_key_configured);
@@ -486,7 +490,8 @@ async fn save_provider_profile_persists_atomically_without_secrets_and_supports_
     assert_eq!(
         saved.profiles[0].anthropic,
         Some(AnthropicProfileOptionsDto {
-            auth_mode: AuthModeDto::Bearer
+            auth_mode: AuthModeDto::Bearer,
+            max_output_tokens: None,
         })
     );
     assert!(saved.profiles[0].api_key_configured);
@@ -521,7 +526,8 @@ async fn save_provider_profile_persists_atomically_without_secrets_and_supports_
     assert_eq!(
         reloaded_status.profiles[0].anthropic,
         Some(AnthropicProfileOptionsDto {
-            auth_mode: AuthModeDto::Bearer
+            auth_mode: AuthModeDto::Bearer,
+            max_output_tokens: None,
         })
     );
     assert!(reloaded_status.profiles[0].api_key_configured);
@@ -1803,7 +1809,8 @@ async fn corrupt_connection_json_falls_back_to_defaults_and_subsequent_save_reco
     assert_eq!(
         status.profiles[0].anthropic,
         Some(AnthropicProfileOptionsDto {
-            auth_mode: AuthModeDto::ApiKey
+            auth_mode: AuthModeDto::ApiKey,
+            max_output_tokens: None,
         })
     );
 

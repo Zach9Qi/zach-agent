@@ -4,7 +4,7 @@
 //! 双端黄金 DTO 契约、`SessionDetailDto` 安全投影零残留、`ChatStreamEnvelope` 事件标签与 `IpcErrorCode` 枚举、
 //! 二次脱敏规则，以及 `tauri::test::mock_builder` + `generate_context!()` 下的最小授权边界。
 
-use std::collections::HashMap;
+use std::collections::{BTreeMap, HashMap};
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
@@ -29,13 +29,14 @@ use zach_agent_lib::{
     DEFAULT_PROFILE_NAME, DeleteProviderProfileInput, DeleteSessionAck, IpcError, IpcErrorCode,
     KeychainCredentialStore, KeychainDriver, OpenAiChatProfileOptionsDto, OpenAiMaxTokensParamDto,
     OpenAiSystemRoleDto, PlatformDto, PolicyEffectKindDto, ProtocolKindDto, ProviderProfileDto,
-    RenameSessionInput, ResolveApprovalAck, ResolveApprovalInput, RunFinishedOutcomeDto,
-    RuntimeStatusDto, SaveProviderProfileInput, SaveSecurityPolicyInput, SecurityPolicyDto,
-    SendMessageInput, SessionDetailDto, SessionIdInput, SessionSummaryDto, SetActiveModelInput,
-    SetSessionWorkspaceInput, StartRunAck, StopReasonDto, SyncProviderModelsInput,
-    SyncProviderModelsResult, TokenUsageDto, ToolCallStatusDto, ToolOutputDto,
-    ToolResultContentDto, TraceStepStatusDto, WorkspaceBoundaryDto, configure_builder,
-    project_agent_event, project_session_detail, to_ipc_error,
+    ReasoningEffortDto, RenameSessionInput, ResolveApprovalAck, ResolveApprovalInput,
+    RunFinishedOutcomeDto, RuntimeStatusDto, SaveProviderProfileInput, SaveSecurityPolicyInput,
+    SecurityPolicyDto, SendMessageInput, SessionDetailDto, SessionIdInput, SessionSummaryDto,
+    SetActiveModelInput, SetMaxStepsInput, SetModelReasoningEffortInput, SetSessionWorkspaceInput,
+    StartRunAck, StopReasonDto, SyncProviderModelsInput, SyncProviderModelsResult, TokenUsageDto,
+    ToolCallStatusDto, ToolOutputDto, ToolResultContentDto, TraceStepStatusDto,
+    WorkspaceBoundaryDto, configure_builder, project_agent_event, project_session_detail,
+    to_ipc_error,
 };
 
 #[derive(Default)]
@@ -157,20 +158,37 @@ fn runtime_status_dto_serializes_with_exact_camel_case_keys_and_no_secret_fields
             base_url: provider_anthropic::DEFAULT_BASE_URL.to_owned(),
             anthropic: Some(AnthropicProfileOptionsDto {
                 auth_mode: AuthModeDto::ApiKey,
+                max_output_tokens: None,
             }),
             openai_chat: None,
             synced_models: Vec::new(),
             custom_models: vec![DEFAULT_MODEL.to_owned()],
+            reasoning_efforts: BTreeMap::new(),
+            supported_reasoning_efforts: vec![
+                ReasoningEffortDto::Low,
+                ReasoningEffortDto::Medium,
+                ReasoningEffortDto::High,
+                ReasoningEffortDto::XHigh,
+                ReasoningEffortDto::Max,
+            ],
             api_key_configured: false,
         }],
+        max_steps: None,
     };
     let val = serde_json::to_value(&dto).unwrap();
     assert_eq!(
         sorted_keys(&val),
-        ["activeModel", "activeProfileId", "platform", "profiles"]
+        [
+            "activeModel",
+            "activeProfileId",
+            "maxSteps",
+            "platform",
+            "profiles"
+        ]
     );
     assert_eq!(val["activeProfileId"], DEFAULT_PROFILE_ID);
     assert_eq!(val["activeModel"], "claude-sonnet-4-5");
+    assert_eq!(val["maxSteps"], Value::Null);
     assert!(matches!(
         val["platform"].as_str(),
         Some("macos" | "windows" | "linux")
@@ -186,11 +204,19 @@ fn runtime_status_dto_serializes_with_exact_camel_case_keys_and_no_secret_fields
             "id",
             "name",
             "protocol",
+            "reasoningEfforts",
+            "supportedReasoningEfforts",
             "syncedModels",
         ]
     );
     assert_eq!(profile_val["protocol"], "anthropic_messages");
     assert_eq!(profile_val["anthropic"]["authMode"], "api_key");
+    assert_eq!(profile_val["anthropic"]["maxOutputTokens"], Value::Null);
+    assert_eq!(profile_val["reasoningEfforts"], json!({}));
+    assert_eq!(
+        profile_val["supportedReasoningEfforts"],
+        json!(["low", "medium", "high", "xhigh", "max"])
+    );
     assert_eq!(profile_val["apiKeyConfigured"], false);
 
     let bearer_val = serde_json::to_value(AuthModeDto::Bearer).unwrap();
@@ -226,7 +252,8 @@ fn save_provider_profile_and_sync_inputs_enforce_camel_case_deny_unknown_fields_
     assert_eq!(
         parsed.anthropic,
         Some(AnthropicProfileOptionsDto {
-            auth_mode: AuthModeDto::Bearer
+            auth_mode: AuthModeDto::Bearer,
+            max_output_tokens: None,
         })
     );
     assert!(!parsed.clear_api_key);
@@ -845,6 +872,46 @@ fn acl_allows_all_nine_commands_from_main_local_origin() {
             .expect("反序列化 set_active_model 返回失败");
         assert_eq!(active_dto.active_model.as_deref(), Some("claude-sonnet-4-5"));
 
+        // 3b2. set_model_reasoning_effort 与 set_max_steps（T-030 新增 2 项命令）
+        let effort_res = tauri::test::get_ipc_response(
+            &main_window,
+            make_invoke(
+                "set_model_reasoning_effort",
+                local_origin(),
+                json!({
+                    "input": {
+                        "profileId": DEFAULT_PROFILE_ID,
+                        "model": "claude-sonnet-4-5",
+                        "effort": "high"
+                    }
+                }),
+            ),
+        )
+        .expect("main 本地源调用 set_model_reasoning_effort 应通过 ACL");
+        let effort_dto: RuntimeStatusDto = effort_res
+            .deserialize()
+            .expect("反序列化 set_model_reasoning_effort 返回失败");
+        assert_eq!(
+            effort_dto.profiles[0]
+                .reasoning_efforts
+                .get("claude-sonnet-4-5"),
+            Some(&ReasoningEffortDto::High)
+        );
+
+        let steps_res = tauri::test::get_ipc_response(
+            &main_window,
+            make_invoke(
+                "set_max_steps",
+                local_origin(),
+                json!({ "input": { "maxSteps": 12 } }),
+            ),
+        )
+        .expect("main 本地源调用 set_max_steps 应通过 ACL");
+        let steps_dto: RuntimeStatusDto = steps_res
+            .deserialize()
+            .expect("反序列化 set_max_steps 返回失败");
+        assert_eq!(steps_dto.max_steps, Some(12));
+
         // 3c. delete_provider_profile (不存在 ID 返回业务 INVALID_INPUT 证明 ACL 放行)
         let del_profile_err = tauri::test::get_ipc_response(
             &main_window,
@@ -1120,6 +1187,11 @@ fn acl_rejects_non_main_window_remote_origin_and_undeclared_event_listen() {
                 "set_active_model",
                 json!({ "input": { "profileId": "ant-1", "model": "claude-sonnet-4-5" } }),
             ),
+            (
+                "set_model_reasoning_effort",
+                json!({ "input": { "profileId": "ant-1", "model": "claude-sonnet-4-5", "effort": "high" } }),
+            ),
+            ("set_max_steps", json!({ "input": { "maxSteps": 16 } })),
             (
                 "sync_provider_models",
                 json!({
@@ -2756,6 +2828,7 @@ fn multi_profile_and_security_policy_dtos_align_with_golden_fixture() {
         platform: PlatformDto::Windows,
         active_profile_id: Some("ant-main".into()),
         active_model: Some("claude-sonnet-4-5".into()),
+        max_steps: Some(32),
         profiles: vec![
             ProviderProfileDto {
                 id: "ant-main".into(),
@@ -2764,10 +2837,22 @@ fn multi_profile_and_security_policy_dtos_align_with_golden_fixture() {
                 base_url: "https://api.anthropic.com".into(),
                 anthropic: Some(AnthropicProfileOptionsDto {
                     auth_mode: AuthModeDto::ApiKey,
+                    max_output_tokens: Some(8192),
                 }),
                 openai_chat: None,
                 synced_models: vec!["claude-sonnet-4-5".into()],
                 custom_models: vec!["claude-opus-4-1".into()],
+                reasoning_efforts: BTreeMap::from([(
+                    "claude-sonnet-4-5".into(),
+                    ReasoningEffortDto::High,
+                )]),
+                supported_reasoning_efforts: vec![
+                    ReasoningEffortDto::Low,
+                    ReasoningEffortDto::Medium,
+                    ReasoningEffortDto::High,
+                    ReasoningEffortDto::XHigh,
+                    ReasoningEffortDto::Max,
+                ],
                 api_key_configured: true,
             },
             ProviderProfileDto {
@@ -2783,6 +2868,16 @@ fn multi_profile_and_security_policy_dtos_align_with_golden_fixture() {
                 }),
                 synced_models: vec!["deepseek-chat".into()],
                 custom_models: Vec::new(),
+                reasoning_efforts: BTreeMap::new(),
+                supported_reasoning_efforts: vec![
+                    ReasoningEffortDto::Off,
+                    ReasoningEffortDto::Minimal,
+                    ReasoningEffortDto::Low,
+                    ReasoningEffortDto::Medium,
+                    ReasoningEffortDto::High,
+                    ReasoningEffortDto::XHigh,
+                    ReasoningEffortDto::Max,
+                ],
                 api_key_configured: false,
             },
             ProviderProfileDto {
@@ -2794,6 +2889,16 @@ fn multi_profile_and_security_policy_dtos_align_with_golden_fixture() {
                 openai_chat: None,
                 synced_models: vec!["gpt-5".into()],
                 custom_models: vec!["o4-mini".into()],
+                reasoning_efforts: BTreeMap::from([("gpt-5".into(), ReasoningEffortDto::XHigh)]),
+                supported_reasoning_efforts: vec![
+                    ReasoningEffortDto::Off,
+                    ReasoningEffortDto::Minimal,
+                    ReasoningEffortDto::Low,
+                    ReasoningEffortDto::Medium,
+                    ReasoningEffortDto::High,
+                    ReasoningEffortDto::XHigh,
+                    ReasoningEffortDto::Max,
+                ],
                 api_key_configured: true,
             },
         ],
@@ -2809,6 +2914,13 @@ fn multi_profile_and_security_policy_dtos_align_with_golden_fixture() {
     assert_eq!(save_profile.id, "ant-relay");
     assert_eq!(save_profile.protocol, ProtocolKindDto::AnthropicMessages);
     assert_eq!(save_profile.activate, Some(true));
+    assert_eq!(
+        save_profile.anthropic,
+        Some(AnthropicProfileOptionsDto {
+            auth_mode: AuthModeDto::Bearer,
+            max_output_tokens: None,
+        })
+    );
 
     let del_profile: DeleteProviderProfileInput =
         serde_json::from_value(golden["deleteProviderProfileInput"].clone()).unwrap();
@@ -2818,6 +2930,36 @@ fn multi_profile_and_security_policy_dtos_align_with_golden_fixture() {
         serde_json::from_value(golden["setActiveModelInput"].clone()).unwrap();
     assert_eq!(set_active.profile_id, "resp-official");
     assert_eq!(set_active.model, "gpt-5");
+
+    let set_effort: SetModelReasoningEffortInput =
+        serde_json::from_value(golden["setModelReasoningEffortInput"].clone()).unwrap();
+    assert_eq!(set_effort.profile_id, "ant-main");
+    assert_eq!(set_effort.model, "claude-sonnet-4-5");
+    assert_eq!(set_effort.effort, Some(ReasoningEffortDto::XHigh));
+    let clear_effort: SetModelReasoningEffortInput =
+        serde_json::from_value(golden["setModelReasoningEffortClearInput"].clone()).unwrap();
+    assert_eq!(clear_effort.effort, None);
+    assert!(
+        serde_json::from_value::<SetModelReasoningEffortInput>(json!({
+            "profileId": "ant-main",
+            "model": "claude-sonnet-4-5",
+            "effort": "high",
+            "unknown": 1
+        }))
+        .is_err(),
+        "SetModelReasoningEffortInput 必须拒绝未知字段"
+    );
+
+    let set_steps: SetMaxStepsInput =
+        serde_json::from_value(golden["setMaxStepsInput"].clone()).unwrap();
+    assert_eq!(set_steps.max_steps, Some(32));
+    let clear_steps: SetMaxStepsInput =
+        serde_json::from_value(golden["setMaxStepsClearInput"].clone()).unwrap();
+    assert_eq!(clear_steps.max_steps, None);
+    assert!(
+        serde_json::from_value::<SetMaxStepsInput>(json!({ "max_steps": 32 })).is_err(),
+        "SetMaxStepsInput 必须拒绝 snake_case 或未知字段"
+    );
 
     let sync_input: SyncProviderModelsInput =
         serde_json::from_value(golden["syncProviderModelsInput"].clone()).unwrap();

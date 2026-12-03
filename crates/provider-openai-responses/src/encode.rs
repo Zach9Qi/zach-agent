@@ -339,7 +339,7 @@ pub(crate) fn encode_request(
 
     let instructions = request.system.as_deref().filter(|s| !s.is_empty());
 
-    let (reasoning, include) = match request.reasoning.as_ref().and_then(|r| r.effort) {
+    let (reasoning, include) = match request.reasoning.as_ref().map(|r| r.effort) {
         Some(effort) => (
             Some(WireReasoningConfig {
                 effort,
@@ -554,8 +554,7 @@ mod tests {
             temperature: Some(0.5),
             stop_sequences: vec!["END".into()],
             reasoning: Some(ReasoningConfig {
-                effort: Some(ReasoningEffort::High),
-                budget_tokens: Some(4096),
+                effort: ReasoningEffort::High,
             }),
         };
 
@@ -766,10 +765,7 @@ mod tests {
             max_tokens: None,
             temperature: None,
             stop_sequences: vec![],
-            reasoning: Some(ReasoningConfig {
-                effort: None,
-                budget_tokens: Some(1024),
-            }),
+            reasoning: None,
         };
 
         let stateful_cfg = OpenAiResponsesConfig {
@@ -978,5 +974,46 @@ mod tests {
         assert_eq!(input.len(), 2);
         assert_eq!(input[0]["role"], "user");
         assert_eq!(input[1]["role"], "assistant");
+    }
+
+    #[test]
+    fn encodes_all_seven_reasoning_efforts_and_omits_when_none() {
+        let base = ModelRequest {
+            model: "gpt-5".into(),
+            system: None,
+            messages: vec![Message {
+                role: Role::User,
+                content: vec![ContentBlock::Text { text: "hi".into() }],
+            }],
+            tools: vec![],
+            max_tokens: None,
+            temperature: None,
+            stop_sequences: vec![],
+            reasoning: None,
+        };
+        let cfg = OpenAiResponsesConfig::default();
+
+        let default_body = encode_request(&base, &cfg).expect("None 推理配置应编码成功");
+        assert!(default_body.get("reasoning").is_none());
+        assert!(default_body.get("include").is_none());
+
+        for (effort, wire) in [
+            (ReasoningEffort::Off, "none"),
+            (ReasoningEffort::Minimal, "minimal"),
+            (ReasoningEffort::Low, "low"),
+            (ReasoningEffort::Medium, "medium"),
+            (ReasoningEffort::High, "high"),
+            (ReasoningEffort::XHigh, "xhigh"),
+            (ReasoningEffort::Max, "max"),
+        ] {
+            let mut req = base.clone();
+            req.reasoning = Some(ReasoningConfig { effort });
+            let body = encode_request(&req, &cfg).expect("七档均应原样编码成功");
+            assert_eq!(
+                body["reasoning"],
+                json!({ "effort": wire, "summary": "auto" })
+            );
+            assert_eq!(body["include"], json!(["reasoning.encrypted_content"]));
+        }
     }
 }

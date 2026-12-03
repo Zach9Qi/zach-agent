@@ -21,6 +21,8 @@ import type {
   SessionIdInput,
   SessionSummaryDto,
   SetActiveModelInput,
+  SetMaxStepsInput,
+  SetModelReasoningEffortInput,
   SetSessionWorkspaceInput,
   StartRunAck,
   SyncProviderModelsInput,
@@ -122,6 +124,30 @@ export async function setActiveModel(input: SetActiveModelInput): Promise<Runtim
   }
   try {
     return await invoke<RuntimeStatusDto>("set_active_model", { input });
+  } catch (error) {
+    throw normalizeIpcError(error);
+  }
+}
+
+export async function setModelReasoningEffort(
+  input: SetModelReasoningEffortInput,
+): Promise<RuntimeStatusDto> {
+  if (!isTauriDesktop()) {
+    throw previewRuntimeUnavailableError("设置模型推理强度");
+  }
+  try {
+    return await invoke<RuntimeStatusDto>("set_model_reasoning_effort", { input });
+  } catch (error) {
+    throw normalizeIpcError(error);
+  }
+}
+
+export async function setMaxSteps(input: SetMaxStepsInput): Promise<RuntimeStatusDto> {
+  if (!isTauriDesktop()) {
+    throw previewRuntimeUnavailableError("设置单轮最大步数");
+  }
+  try {
+    return await invoke<RuntimeStatusDto>("set_max_steps", { input });
   } catch (error) {
     throw normalizeIpcError(error);
   }

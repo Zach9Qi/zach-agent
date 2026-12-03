@@ -354,6 +354,7 @@
     "platform": "windows",
     "activeProfileId": "ant-main",
     "activeModel": "claude-sonnet-4-5",
+    "maxSteps": 32,
     "profiles": [
       {
         "id": "ant-main",
@@ -361,10 +362,15 @@
         "protocol": "anthropic_messages",
         "baseUrl": "https://api.anthropic.com",
         "anthropic": {
-          "authMode": "api_key"
+          "authMode": "api_key",
+          "maxOutputTokens": 8192
         },
         "syncedModels": ["claude-sonnet-4-5"],
         "customModels": ["claude-opus-4-1"],
+        "reasoningEfforts": {
+          "claude-sonnet-4-5": "high"
+        },
+        "supportedReasoningEfforts": ["low", "medium", "high", "xhigh", "max"],
         "apiKeyConfigured": true
       },
       {
@@ -379,6 +385,8 @@
         },
         "syncedModels": ["deepseek-chat"],
         "customModels": [],
+        "reasoningEfforts": {},
+        "supportedReasoningEfforts": ["none", "minimal", "low", "medium", "high", "xhigh", "max"],
         "apiKeyConfigured": false
       },
       {
@@ -388,6 +396,10 @@
         "baseUrl": "https://api.openai.com",
         "syncedModels": ["gpt-5"],
         "customModels": ["o4-mini"],
+        "reasoningEfforts": {
+          "gpt-5": "xhigh"
+        },
+        "supportedReasoningEfforts": ["none", "minimal", "low", "medium", "high", "xhigh", "max"],
         "apiKeyConfigured": true
       }
     ]
@@ -398,7 +410,8 @@
     "protocol": "anthropic_messages",
     "baseUrl": "https://relay.anthropic.example.com",
     "anthropic": {
-      "authMode": "bearer"
+      "authMode": "bearer",
+      "maxOutputTokens": null
     },
     "syncedModels": ["claude-sonnet-4-5"],
     "customModels": ["claude-custom"],
@@ -412,6 +425,22 @@
   "setActiveModelInput": {
     "profileId": "resp-official",
     "model": "gpt-5"
+  },
+  "setModelReasoningEffortInput": {
+    "profileId": "ant-main",
+    "model": "claude-sonnet-4-5",
+    "effort": "xhigh"
+  },
+  "setModelReasoningEffortClearInput": {
+    "profileId": "ant-main",
+    "model": "claude-sonnet-4-5",
+    "effort": null
+  },
+  "setMaxStepsInput": {
+    "maxSteps": 32
+  },
+  "setMaxStepsClearInput": {
+    "maxSteps": null
   },
   "syncProviderModelsInput": {
     "profileId": "ant-main",

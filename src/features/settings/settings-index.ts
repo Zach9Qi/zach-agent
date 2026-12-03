@@ -18,6 +18,7 @@ export const SETTINGS_TABS: readonly SettingsTabMeta[] = [
 // 空搜索态提示词单一真相源：UI 提示文案与结构测试共同引用，防止示例词搜不到自身。
 export const SEARCH_EXAMPLE_KEYWORDS = [
   "外观",
+  "步数",
   "模型",
   "密钥",
   "终端",
@@ -46,6 +47,25 @@ export const GENERAL_APPEARANCE_KEYWORDS = [
   "system",
 ].join(" ");
 
+export const GENERAL_EXECUTION_KEYWORDS = [
+  "通用",
+  "执行",
+  "单轮最大步数",
+  "最大步数",
+  "执行步数",
+  "步数",
+  "步数上限",
+  "不限",
+  "不设上限",
+  "工具循环",
+  "general",
+  "execution",
+  "steps",
+  "maxsteps",
+  "max_steps",
+  "unlimited",
+].join(" ");
+
 export const PROVIDERS_SECTION_KEYWORDS = [
   "模型与连接",
   "多协议连接配置、密钥与可用模型",
@@ -56,6 +76,8 @@ export const PROVIDERS_SECTION_KEYWORDS = [
   "协议类型",
   "Base URL",
   "认证模式",
+  "最大输出 Token",
+  "maxOutputTokens",
   "系统提示词角色",
   "输出上限字段",
   "流式用量统计",
@@ -235,6 +257,8 @@ export function profileMatchesQuery(profile: ProviderProfileDto, query: string):
 
 export interface SettingsSearchMatch {
   general: boolean;
+  generalAppearance: boolean;
+  generalExecution: boolean;
   providers: boolean;
   securityBuiltin: boolean;
   securityCustomRules: boolean;
@@ -250,6 +274,8 @@ export function evaluateSettingsSearch(
   if (tokenizeQuery(query).length === 0) {
     return {
       general: true,
+      generalAppearance: true,
+      generalExecution: true,
       providers: true,
       securityBuiltin: true,
       securityCustomRules: true,
@@ -258,7 +284,9 @@ export function evaluateSettingsSearch(
     };
   }
 
-  const general = matchSettingsQuery(query, GENERAL_APPEARANCE_KEYWORDS);
+  const generalAppearance = matchSettingsQuery(query, GENERAL_APPEARANCE_KEYWORDS);
+  const generalExecution = matchSettingsQuery(query, GENERAL_EXECUTION_KEYWORDS);
+  const general = generalAppearance || generalExecution;
   const providers =
     matchSettingsQuery(query, PROVIDERS_SECTION_KEYWORDS) ||
     profiles.some((profile) => profileMatchesQuery(profile, query));
@@ -286,6 +314,8 @@ export function evaluateSettingsSearch(
 
   return {
     general,
+    generalAppearance,
+    generalExecution,
     providers,
     securityBuiltin,
     securityCustomRules,

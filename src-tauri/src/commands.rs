@@ -8,8 +8,9 @@ use crate::dto::{
     CancelRunAck, CancelRunInput, ChatStreamEnvelope, DeleteProviderProfileInput, DeleteSessionAck,
     IpcError, RenameSessionInput, ResolveApprovalAck, ResolveApprovalInput, RuntimeStatusDto,
     SaveProviderProfileInput, SaveSecurityPolicyInput, SecurityPolicyDto, SendMessageInput,
-    SessionDetailDto, SessionIdInput, SessionSummaryDto, SetActiveModelInput,
-    SetSessionWorkspaceInput, StartRunAck, SyncProviderModelsInput, SyncProviderModelsResult,
+    SessionDetailDto, SessionIdInput, SessionSummaryDto, SetActiveModelInput, SetMaxStepsInput,
+    SetModelReasoningEffortInput, SetSessionWorkspaceInput, StartRunAck, SyncProviderModelsInput,
+    SyncProviderModelsResult,
 };
 use crate::runtime::ChatRuntime;
 
@@ -67,6 +68,24 @@ pub async fn set_active_model(
     input: SetActiveModelInput,
 ) -> Result<RuntimeStatusDto, IpcError> {
     state.set_active_model(input).await
+}
+
+/// 设置或清除指定连接配置下某个模型的推理强度（`effort: null` 恢复模型默认）。
+#[tauri::command]
+pub async fn set_model_reasoning_effort(
+    state: State<'_, ChatRuntime>,
+    input: SetModelReasoningEffortInput,
+) -> Result<RuntimeStatusDto, IpcError> {
+    state.set_model_reasoning_effort(input).await
+}
+
+/// 设置或清除全局单轮最大执行步数（`maxSteps: null` 不设上限，非空范围 `1..=1000`）。
+#[tauri::command]
+pub async fn set_max_steps(
+    state: State<'_, ChatRuntime>,
+    input: SetMaxStepsInput,
+) -> Result<RuntimeStatusDto, IpcError> {
+    state.set_max_steps(input).await
 }
 
 /// 通过上游协议 `/v1/models` 同步可用模型列表（可选传入仅本次有效的临时 API 密钥）。

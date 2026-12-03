@@ -13,7 +13,7 @@ use std::time::Duration;
 
 use agent_core::{
     BoxFuture, CancelToken, CoreError, CredentialStore, ModelProvider, ModelRequest, ModelStream,
-    ModelStreamEvent, ProtocolKind, SecretString,
+    ModelStreamEvent, ProtocolKind, ReasoningEffort, SecretString,
 };
 use bytes::Bytes;
 use futures_core::Stream;
@@ -31,8 +31,23 @@ pub const DEFAULT_BASE_URL: &str = "https://api.anthropic.com";
 /// Anthropic Messages 协议默认版本头。
 pub const ANTHROPIC_VERSION: &str = "2023-06-01";
 
-/// 当请求未指定 `max_tokens` 时的默认回退值。
-pub const DEFAULT_MAX_TOKENS: u32 = 4096;
+/// 按推理强度档位返回 Anthropic Messages 默认 `max_tokens`（ADR-0014 决策 4）。
+///
+/// 未设置与 `low` / `medium` / `high` 为 `32_000`，`xhigh` / `max` 为 `64_000`。
+#[must_use]
+pub const fn default_max_tokens(effort: Option<ReasoningEffort>) -> u32 {
+    match effort {
+        Some(ReasoningEffort::XHigh | ReasoningEffort::Max) => 64_000,
+        None
+        | Some(
+            ReasoningEffort::Off
+            | ReasoningEffort::Minimal
+            | ReasoningEffort::Low
+            | ReasoningEffort::Medium
+            | ReasoningEffort::High,
+        ) => 32_000,
+    }
+}
 
 /// 模型标识统一最大字符数（与宿主 `validate_model` 口径对齐，ADR-0013 第 1 节）。
 pub const MAX_MODEL_ID_CHARS: usize = 128;
@@ -76,7 +91,6 @@ pub struct AnthropicConfig {
     pub credential_key: String,
     pub auth_mode: AuthMode,
     pub extra_headers: Vec<(String, String)>,
-    pub default_max_tokens: u32,
     pub max_retries: u32,
     pub initial_backoff: Duration,
     pub max_backoff: Duration,
@@ -90,7 +104,6 @@ impl Default for AnthropicConfig {
             credential_key: "anthropic".to_owned(),
             auth_mode: AuthMode::ApiKey,
             extra_headers: Vec::new(),
-            default_max_tokens: DEFAULT_MAX_TOKENS,
             max_retries: 2,
             initial_backoff: Duration::from_millis(200),
             max_backoff: Duration::from_secs(5),
@@ -335,7 +348,7 @@ impl AnthropicProvider {
             return Err(CoreError::Cancelled);
         }
 
-        let encoded = encode_request(&request, self.config.default_max_tokens)?;
+        let encoded = encode_request(&request)?;
         let body_bytes =
             Bytes::from(
                 serde_json::to_vec(&encoded).map_err(|err| CoreError::Internal {

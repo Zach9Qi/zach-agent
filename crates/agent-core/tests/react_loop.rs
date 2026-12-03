@@ -4,6 +4,7 @@
 
 use std::collections::{HashMap, VecDeque};
 use std::future::Future;
+use std::num::NonZeroU32;
 use std::pin::Pin;
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::{Arc, Condvar, Mutex};
@@ -2294,7 +2295,8 @@ fn stops_at_max_steps_and_propagates_context_storage_provider_and_tool_errors() 
         .with_hooks(vec![Arc::clone(&collector) as Arc<dyn Hook>]);
 
     let mut req = TurnRequest::new("sess_max", "mock-model", vec![user_text("loop")]);
-    req.max_steps = 3;
+    assert_eq!(req.max_steps, None);
+    req.max_steps = NonZeroU32::new(3);
 
     let res = block_on_with_timeout(
         runtime.run_turn(req, CancelSource::new().token()),
@@ -2470,17 +2472,8 @@ fn stops_at_max_steps_and_propagates_context_storage_provider_and_tool_errors() 
     assert_eq!(stored_after_crash[2].message.role, Role::Tool);
     assert_eq!(stored_after_crash[2].message.content.len(), 2);
 
-    // 6. 非法入参（max_steps = 0 / 空 model / 空 session_id）与预取消 token
+    // 6. 非法入参（空 model / 空 session_id）与预取消 token（max_steps == 0 已由 NonZeroU32 类型排除）
     let invalid_runtime = AgentRuntime::new(ScriptedProvider::from_event_batches(vec![]));
-    let mut zero_steps = TurnRequest::new("s", "m", vec![user_text("x")]);
-    zero_steps.max_steps = 0;
-    assert!(matches!(
-        block_on_with_timeout(
-            invalid_runtime.run_turn(zero_steps, CancelSource::new().token()),
-            Duration::from_secs(2),
-        ),
-        Err(CoreError::InvalidInput { .. })
-    ));
     assert!(matches!(
         block_on_with_timeout(
             invalid_runtime.run_turn(
@@ -4173,4 +4166,114 @@ fn approval_broker_composite_key_isolates_concurrent_sessions_sharing_tool_use_i
         }
     );
     assert!(!broker.is_pending_for("S1", "call_1"));
+}
+
+#[test]
+fn unbounded_max_steps_runs_past_old_16_limit_forwards_max_output_tokens_and_cancels_cleanly() {
+    // 1. max_steps = None 时连续 20 步 ToolUse + 第 21 步 EndTurn，完整跑完 21 步并返回 Completed，
+    //    且 TurnRequest.max_tokens 经 ContextInput.max_output_tokens 透传给 Context 插件。
+    let mut batches: Vec<_> = (0..20)
+        .map(|i| {
+            let id = format!("tu_long_{i}");
+            tool_use_stream(
+                &[(&id, "loop_tool", "{}")],
+                PartialUsage {
+                    input_tokens: Some(10),
+                    output_tokens: Some(2),
+                    ..PartialUsage::default()
+                },
+            )
+        })
+        .collect();
+    batches.push(text_only_stream(
+        "全部 21 步完成",
+        PartialUsage {
+            input_tokens: Some(10),
+            output_tokens: Some(5),
+            ..PartialUsage::default()
+        },
+        StopReason::EndTurn,
+    ));
+
+    let context = RecordingContext::new(None, None);
+    let runtime = AgentRuntime::new(ScriptedProvider::from_event_batches(batches))
+        .with_tools(vec![
+            MockTool::succeeding("loop_tool", "ok", None) as Arc<dyn Tool>
+        ])
+        .with_context(Arc::clone(&context) as Arc<dyn ContextPlugin>);
+
+    let mut req = TurnRequest::new("sess_unbounded_ok", "mock-model", vec![user_text("run 21")]);
+    assert_eq!(req.max_steps, None);
+    req.max_tokens = Some(48_976);
+
+    let res = block_on_with_timeout(
+        runtime.run_turn(req, CancelSource::new().token()),
+        Duration::from_secs(3),
+    )
+    .expect("21 步不设上限应成功完成");
+    assert_eq!(res.outcome, RunOutcome::Completed);
+    assert_eq!(res.steps_completed, 21);
+    let recorded_inputs = context.recorded_inputs();
+    assert_eq!(recorded_inputs.len(), 21);
+    assert!(
+        recorded_inputs
+            .iter()
+            .all(|item| item.max_output_tokens == Some(48_976)),
+        "每步 ContextInput.max_output_tokens 都应等于 TurnRequest.max_tokens"
+    );
+
+    // 2. max_steps = None 且持续返回 ToolUse，第 5 步完成后触发取消 -> 以 Cancelled 收口，不触发 MaxStepsExceeded。
+    struct CancelAfterStepsHook {
+        cancel_after: u32,
+        cancel: CancelSource,
+    }
+    impl Hook for CancelAfterStepsHook {
+        fn on_event<'a>(&'a self, event: &'a AgentEvent) -> BoxFuture<'a, ()> {
+            if let AgentEvent::StepFinished { step_index, .. } = event
+                && *step_index + 1 >= self.cancel_after
+            {
+                self.cancel.cancel();
+            }
+            Box::pin(std::future::ready(()))
+        }
+    }
+
+    let endless_batches: Vec<_> = (0..25)
+        .map(|i| {
+            let id = format!("tu_cancel_{i}");
+            tool_use_stream(&[(&id, "loop_tool", "{}")], PartialUsage::default())
+        })
+        .collect();
+    let cancel = CancelSource::new();
+    let cancel_hook = Arc::new(CancelAfterStepsHook {
+        cancel_after: 5,
+        cancel: cancel.clone(),
+    });
+    let collector = EventCollectorHook::new();
+    let cancel_runtime = AgentRuntime::new(ScriptedProvider::from_event_batches(endless_batches))
+        .with_tools(vec![
+            MockTool::succeeding("loop_tool", "again", None) as Arc<dyn Tool>
+        ])
+        .with_hooks(vec![
+            cancel_hook as Arc<dyn Hook>,
+            Arc::clone(&collector) as Arc<dyn Hook>,
+        ]);
+
+    let cancel_req = TurnRequest::new(
+        "sess_unbounded_cancel",
+        "mock-model",
+        vec![user_text("endless")],
+    );
+    assert_eq!(cancel_req.max_steps, None);
+    let cancelled = block_on_with_timeout(
+        cancel_runtime.run_turn(cancel_req, cancel.token()),
+        Duration::from_secs(3),
+    )
+    .expect("取消应返回受控 Cancelled");
+    assert_eq!(cancelled.outcome, RunOutcome::Cancelled);
+    assert_eq!(cancelled.steps_completed, 5);
+    assert_eq!(
+        event_kind_label(collector.events().last().unwrap()),
+        "RunFinished(Cancelled)"
+    );
 }

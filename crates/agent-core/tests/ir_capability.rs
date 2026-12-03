@@ -219,8 +219,7 @@ fn ir_roundtrip_covers_all_protocol_matrix_capabilities() {
         temperature: Some(0.25),
         stop_sequences: vec!["</tool>".into()],
         reasoning: Some(ReasoningConfig {
-            effort: Some(ReasoningEffort::High),
-            budget_tokens: Some(2048),
+            effort: ReasoningEffort::High,
         }),
     };
     let decoded_req = assert_json_roundtrip(&request_with_system);
@@ -263,10 +262,67 @@ fn ir_roundtrip_covers_all_protocol_matrix_capabilities() {
         item_id: None,
     });
     assert_json_roundtrip(&vec![
+        ReasoningEffort::Off,
+        ReasoningEffort::Minimal,
         ReasoningEffort::Low,
         ReasoningEffort::Medium,
         ReasoningEffort::High,
+        ReasoningEffort::XHigh,
+        ReasoningEffort::Max,
     ]);
+    for (effort, wire) in [
+        (ReasoningEffort::Off, "none"),
+        (ReasoningEffort::Minimal, "minimal"),
+        (ReasoningEffort::Low, "low"),
+        (ReasoningEffort::Medium, "medium"),
+        (ReasoningEffort::High, "high"),
+        (ReasoningEffort::XHigh, "xhigh"),
+        (ReasoningEffort::Max, "max"),
+    ] {
+        assert_eq!(serde_json::to_value(effort).unwrap(), json!(wire));
+        assert_eq!(
+            serde_json::from_value::<ReasoningEffort>(json!(wire)).unwrap(),
+            effort
+        );
+    }
+    assert_eq!(
+        ProtocolKind::AnthropicMessages.supported_reasoning_efforts(),
+        &[
+            ReasoningEffort::Low,
+            ReasoningEffort::Medium,
+            ReasoningEffort::High,
+            ReasoningEffort::XHigh,
+            ReasoningEffort::Max,
+        ]
+    );
+    assert_eq!(
+        ProtocolKind::OpenAiChatCompletions.supported_reasoning_efforts(),
+        &[
+            ReasoningEffort::Off,
+            ReasoningEffort::Minimal,
+            ReasoningEffort::Low,
+            ReasoningEffort::Medium,
+            ReasoningEffort::High,
+            ReasoningEffort::XHigh,
+            ReasoningEffort::Max,
+        ]
+    );
+    assert_eq!(
+        ProtocolKind::OpenAiResponses.supported_reasoning_efforts(),
+        &[
+            ReasoningEffort::Off,
+            ReasoningEffort::Minimal,
+            ReasoningEffort::Low,
+            ReasoningEffort::Medium,
+            ReasoningEffort::High,
+            ReasoningEffort::XHigh,
+            ReasoningEffort::Max,
+        ]
+    );
+    assert_eq!(
+        agent_core::TurnRequest::new("s1", "claude-sonnet-4-5", vec![]).max_steps,
+        None
+    );
 
     // 2. 全部 8 种 StopReason
     let all_stop_reasons = vec![
@@ -1234,14 +1290,17 @@ fn spi_traits_are_dyn_compatible_and_contracts_hold() {
         reasoning: None,
     };
 
+    let context_input = ContextInput {
+        session_id: "s1".into(),
+        system: request.system.clone(),
+        history: request.messages.clone(),
+        tools: request.tools.clone(),
+        max_context_tokens: Some(8192),
+        max_output_tokens: Some(4096),
+    };
+    assert_json_roundtrip(&context_input);
     let prepared = block_on_with_timeout(
-        bundle.context.prepare(ContextInput {
-            session_id: "s1".into(),
-            system: request.system.clone(),
-            history: request.messages.clone(),
-            tools: request.tools.clone(),
-            max_context_tokens: Some(8192),
-        }),
+        bundle.context.prepare(context_input),
         Duration::from_secs(1),
     )
     .unwrap();
@@ -1515,8 +1574,8 @@ fn spi_traits_are_dyn_compatible_and_contracts_hold() {
     .unwrap_err();
     assert!(matches!(cred_err, CoreError::Credential { .. }));
 
-    // CoreError 全部 10 种变体（含 Provider 带/不带状态码与错误码两条分支）的 Display 精确覆盖
-    let expected_displays: [(CoreError, &str); 11] = [
+    // CoreError 全部 9 种变体（含 Provider 带/不带状态码与错误码两条分支）的 Display 精确覆盖
+    let expected_displays: [(CoreError, &str); 10] = [
         (
             CoreError::Provider {
                 code: Some("rate_limit_error".into()),
@@ -1573,10 +1632,6 @@ fn spi_traits_are_dyn_compatible_and_contracts_hold() {
             "策略拒绝执行: rm -rf",
         ),
         (CoreError::Cancelled, "操作已取消"),
-        (
-            CoreError::MaxStepsExceeded { max_steps: 8 },
-            "超出最大执行步数 (8)",
-        ),
         (
             CoreError::Internal {
                 message: "invariant".into(),

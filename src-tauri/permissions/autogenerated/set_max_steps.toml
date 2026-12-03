@@ -1,0 +1,11 @@
+# Automatically generated - DO NOT EDIT!
+
+[[permission]]
+identifier = "allow-set-max-steps"
+description = "Enables the set_max_steps command without any pre-configured scope."
+commands.allow = ["set_max_steps"]
+
+[[permission]]
+identifier = "deny-set-max-steps"
+description = "Denies the set_max_steps command without any pre-configured scope."
+commands.deny = ["set_max_steps"]

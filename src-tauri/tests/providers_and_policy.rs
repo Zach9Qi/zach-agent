@@ -3,14 +3,17 @@
 //! 2. `sync_provider_models` 临时密钥即用即丢、跨变更 URL 拒复用已存密钥、空密钥/缺密钥错误码与 `customModels` 保留；
 //! 3. `policy.json` 持久化五工具默认动作、自定义规则、禁用路径双层拦截、保存清会话内存缓存与防跨工具 `Allow` 绕过属性矩阵。
 
-use std::collections::{HashMap, VecDeque};
+use std::collections::{BTreeMap, HashMap, VecDeque};
 use std::fs;
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
-use agent_core::{RiskLevel, SecretString, ToolCallContext, ToolHookDecision};
+use agent_core::{
+    BoxFuture, CancelToken, RiskLevel, SecretString, Tool, ToolCallContext, ToolDefinition,
+    ToolHookDecision, ToolOutput, ToolResultContent,
+};
 use approval_policy::ApprovalPolicyEngine;
 use serde_json::{Value, json};
 use tauri::ipc::{Channel, InvokeResponseBody};
@@ -23,11 +26,12 @@ use zach_agent_lib::{
     CustomPolicyRuleDto, DEFAULT_PROFILE_ID, DeleteProviderProfileInput, IpcErrorCode,
     KeychainCredentialStore, KeychainDriver, OpenAiChatProfileOptionsDto, OpenAiMaxTokensParamDto,
     OpenAiSystemRoleDto, PersistentPolicyConfig, PolicyEffectKindDto, ProtocolKindDto,
-    RunFinishedOutcomeDto, SafeCommandPrefix, SaveProviderProfileInput, SaveSecurityPolicyInput,
-    SendMessageInput, SessionAlwaysGrant, SessionApprovalHook, SessionApprovalStore,
-    SetActiveModelInput, SyncProviderModelsInput, WorkspaceBoundaryDto,
-    build_policy_config_from_settings, build_workspace_tools_and_engine_with_policy,
-    profile_credential_key, validate_custom_policy_rule,
+    ReasoningEffortDto, RunFinishedOutcomeDto, SafeCommandPrefix, SaveProviderProfileInput,
+    SaveSecurityPolicyInput, SendMessageInput, SessionAlwaysGrant, SessionApprovalHook,
+    SessionApprovalStore, SetActiveModelInput, SetMaxStepsInput, SetModelReasoningEffortInput,
+    SyncProviderModelsInput, WorkspaceBoundaryDto, build_policy_config_from_settings,
+    build_workspace_tools_and_engine_with_policy, profile_credential_key,
+    validate_custom_policy_rule,
 };
 
 #[derive(Default)]
@@ -375,6 +379,7 @@ async fn multi_profile_three_protocol_routing_mid_run_isolation_and_state_machin
             base_url: ant1_url,
             anthropic: Some(AnthropicProfileOptionsDto {
                 auth_mode: AuthModeDto::ApiKey,
+                max_output_tokens: None,
             }),
             openai_chat: None,
             synced_models: vec!["claude-sonnet-4-5".into()],
@@ -395,6 +400,7 @@ async fn multi_profile_three_protocol_routing_mid_run_isolation_and_state_machin
             base_url: ant2_url,
             anthropic: Some(AnthropicProfileOptionsDto {
                 auth_mode: AuthModeDto::Bearer,
+                max_output_tokens: None,
             }),
             openai_chat: None,
             synced_models: vec!["claude-opus-4-1".into()],
@@ -1259,5 +1265,758 @@ fn property_matrix_blocks_cross_tool_allow_bypasses_for_file_write_and_terminal_
     assert!(
         matches!(term_decision, ToolHookDecision::RequireApproval { .. }),
         "默认 ask 的 terminal_exec 传入命中 pathPattern 的 cwd 绝不得改判为 Allow，实际：{term_decision:?}"
+    );
+}
+
+#[tokio::test]
+async fn reasoning_effort_persistence_convergence_and_validation_rules() {
+    let tmp = TempDir::new("t030-persistence");
+    let driver = Arc::new(MemoryDriver::default());
+    let creds = Arc::new(KeychainCredentialStore::with_driver(
+        "zach-agent-t030-persist",
+        driver,
+    ));
+    let (sync_url, _) = spawn_http_server(vec![MockReply {
+        content_type: "application/json",
+        body: json!({
+            "data": [{ "id": "m2" }],
+            "has_more": false,
+            "last_id": "m2"
+        })
+        .to_string(),
+        gate: None,
+    }])
+    .await;
+
+    let runtime = ChatRuntime::with_components(tmp.config_path(), creds, no_proxy_client())
+        .expect("构造 ChatRuntime 失败");
+
+    // 1. 校验 Anthropic maxOutputTokens 边界（0 与 1_000_001 拒绝；null、1、8192 成功）。
+    for bad_limit in [0u32, 1_000_001] {
+        let err = runtime
+            .save_provider_profile(SaveProviderProfileInput {
+                id: "p1".into(),
+                name: "Anthropic 1".into(),
+                protocol: ProtocolKindDto::AnthropicMessages,
+                base_url: sync_url.clone(),
+                anthropic: Some(AnthropicProfileOptionsDto {
+                    auth_mode: AuthModeDto::ApiKey,
+                    max_output_tokens: Some(bad_limit),
+                }),
+                openai_chat: None,
+                synced_models: vec!["m1".into(), "m2".into()],
+                custom_models: Vec::new(),
+                api_key: Some(SecretString::new("sk-ant-t030-1")),
+                clear_api_key: false,
+                activate: Some(true),
+                preferred_model: Some("m1".into()),
+            })
+            .await
+            .expect_err("越界 maxOutputTokens 必须失败");
+        assert_eq!(err.code, IpcErrorCode::InvalidInput);
+    }
+    assert!(!tmp.config_path().exists(), "非法保存不得产生磁盘副作用");
+
+    for good_limit in [None, Some(1), Some(8192)] {
+        let st = runtime
+            .save_provider_profile(SaveProviderProfileInput {
+                id: "p1".into(),
+                name: "Anthropic 1".into(),
+                protocol: ProtocolKindDto::AnthropicMessages,
+                base_url: sync_url.clone(),
+                anthropic: Some(AnthropicProfileOptionsDto {
+                    auth_mode: AuthModeDto::ApiKey,
+                    max_output_tokens: good_limit,
+                }),
+                openai_chat: None,
+                synced_models: vec!["m1".into(), "m2".into()],
+                custom_models: Vec::new(),
+                api_key: Some(SecretString::new("sk-ant-t030-1")),
+                clear_api_key: false,
+                activate: Some(true),
+                preferred_model: Some("m1".into()),
+            })
+            .await
+            .expect("合法 maxOutputTokens 应保存成功");
+        let p1 = st.profiles.iter().find(|p| p.id == "p1").unwrap();
+        assert_eq!(p1.anthropic.unwrap().max_output_tokens, good_limit);
+        assert_eq!(
+            p1.supported_reasoning_efforts,
+            vec![
+                ReasoningEffortDto::Low,
+                ReasoningEffortDto::Medium,
+                ReasoningEffortDto::High,
+                ReasoningEffortDto::XHigh,
+                ReasoningEffortDto::Max,
+            ]
+        );
+    }
+
+    // 2. 按模型独立设置档位，写入 connection.json 且同步返回 RuntimeStatusDto；null 删除条目。
+    let st = runtime
+        .set_model_reasoning_effort(SetModelReasoningEffortInput {
+            profile_id: "p1".into(),
+            model: "m1".into(),
+            effort: Some(ReasoningEffortDto::XHigh),
+        })
+        .await
+        .expect("设置 m1=xhigh 应成功");
+    assert_eq!(
+        st.profiles
+            .iter()
+            .find(|p| p.id == "p1")
+            .unwrap()
+            .reasoning_efforts,
+        BTreeMap::from([("m1".into(), ReasoningEffortDto::XHigh)])
+    );
+
+    let st = runtime
+        .set_model_reasoning_effort(SetModelReasoningEffortInput {
+            profile_id: "p1".into(),
+            model: "m2".into(),
+            effort: Some(ReasoningEffortDto::Low),
+        })
+        .await
+        .expect("设置 m2=low 应成功");
+    assert_eq!(
+        st.profiles
+            .iter()
+            .find(|p| p.id == "p1")
+            .unwrap()
+            .reasoning_efforts,
+        BTreeMap::from([
+            ("m1".into(), ReasoningEffortDto::XHigh),
+            ("m2".into(), ReasoningEffortDto::Low),
+        ])
+    );
+
+    let before_invalid = fs::read_to_string(tmp.config_path()).unwrap();
+
+    // 3. 非法 set_model_reasoning_effort（不存在 Profile、非可用模型、Anthropic 传 none/minimal）返回 INVALID_INPUT 且文件不变。
+    for bad_input in [
+        SetModelReasoningEffortInput {
+            profile_id: "missing".into(),
+            model: "m1".into(),
+            effort: Some(ReasoningEffortDto::High),
+        },
+        SetModelReasoningEffortInput {
+            profile_id: "p1".into(),
+            model: "unknown-model".into(),
+            effort: Some(ReasoningEffortDto::High),
+        },
+        SetModelReasoningEffortInput {
+            profile_id: "p1".into(),
+            model: "m1".into(),
+            effort: Some(ReasoningEffortDto::Off),
+        },
+        SetModelReasoningEffortInput {
+            profile_id: "p1".into(),
+            model: "m1".into(),
+            effort: Some(ReasoningEffortDto::Minimal),
+        },
+    ] {
+        let err = runtime
+            .set_model_reasoning_effort(bad_input)
+            .await
+            .expect_err("非法推理强度设置必须返回 INVALID_INPUT");
+        assert_eq!(err.code, IpcErrorCode::InvalidInput);
+    }
+    assert_eq!(
+        fs::read_to_string(tmp.config_path()).unwrap(),
+        before_invalid,
+        "失败的 set_model_reasoning_effort 不得改写 connection.json"
+    );
+
+    // 4. 改名保存 Profile 保留既有 reasoningEfforts 不变。
+    let renamed = runtime
+        .save_provider_profile(SaveProviderProfileInput {
+            id: "p1".into(),
+            name: "Anthropic 改名".into(),
+            protocol: ProtocolKindDto::AnthropicMessages,
+            base_url: sync_url.clone(),
+            anthropic: Some(AnthropicProfileOptionsDto {
+                auth_mode: AuthModeDto::ApiKey,
+                max_output_tokens: Some(8192),
+            }),
+            openai_chat: None,
+            synced_models: vec!["m1".into(), "m2".into()],
+            custom_models: Vec::new(),
+            api_key: None,
+            clear_api_key: false,
+            activate: Some(true),
+            preferred_model: Some("m1".into()),
+        })
+        .await
+        .expect("仅改名保存应成功");
+    assert_eq!(
+        renamed
+            .profiles
+            .iter()
+            .find(|p| p.id == "p1")
+            .unwrap()
+            .reasoning_efforts,
+        BTreeMap::from([
+            ("m1".into(), ReasoningEffortDto::XHigh),
+            ("m2".into(), ReasoningEffortDto::Low),
+        ])
+    );
+
+    // 5. sync_provider_models 只返回列表不写盘；用新列表保存后移除的模型条目被收敛删除。
+    let disk_before_sync = fs::read_to_string(tmp.config_path()).unwrap();
+    let synced = runtime
+        .sync_provider_models(SyncProviderModelsInput {
+            profile_id: Some("p1".into()),
+            protocol: ProtocolKindDto::AnthropicMessages,
+            base_url: sync_url.clone(),
+            anthropic: Some(AnthropicProfileOptionsDto {
+                auth_mode: AuthModeDto::ApiKey,
+                max_output_tokens: None,
+            }),
+            api_key: None,
+        })
+        .await
+        .expect("同步模型应成功");
+    assert_eq!(synced.models, vec!["m2".to_owned()]);
+    assert_eq!(
+        fs::read_to_string(tmp.config_path()).unwrap(),
+        disk_before_sync,
+        "只调用 sync_provider_models 不得写盘"
+    );
+
+    let after_drop_m1 = runtime
+        .save_provider_profile(SaveProviderProfileInput {
+            id: "p1".into(),
+            name: "Anthropic 改名".into(),
+            protocol: ProtocolKindDto::AnthropicMessages,
+            base_url: sync_url.clone(),
+            anthropic: Some(AnthropicProfileOptionsDto {
+                auth_mode: AuthModeDto::ApiKey,
+                max_output_tokens: Some(8192),
+            }),
+            openai_chat: None,
+            synced_models: synced.models,
+            custom_models: Vec::new(),
+            api_key: None,
+            clear_api_key: false,
+            activate: Some(true),
+            preferred_model: Some("m2".into()),
+        })
+        .await
+        .expect("移除 m1 后保存应成功");
+    assert_eq!(
+        after_drop_m1
+            .profiles
+            .iter()
+            .find(|p| p.id == "p1")
+            .unwrap()
+            .reasoning_efforts,
+        BTreeMap::from([("m2".into(), ReasoningEffortDto::Low)])
+    );
+
+    // 6. 传 effort: null 删除条目。
+    let cleared = runtime
+        .set_model_reasoning_effort(SetModelReasoningEffortInput {
+            profile_id: "p1".into(),
+            model: "m2".into(),
+            effort: None,
+        })
+        .await
+        .expect("清除 m2 档位应成功");
+    assert!(
+        cleared
+            .profiles
+            .iter()
+            .find(|p| p.id == "p1")
+            .unwrap()
+            .reasoning_efforts
+            .is_empty()
+    );
+
+    // 7. OpenAI Chat Profile 设 m1=none、m2=high，改协议为 anthropic_messages 后保存：m1(none) 被删、m2(high) 保留。
+    runtime
+        .save_provider_profile(SaveProviderProfileInput {
+            id: "p-switch".into(),
+            name: "协议切换测试".into(),
+            protocol: ProtocolKindDto::OpenAiChatCompletions,
+            base_url: "https://chat.example.com".into(),
+            anthropic: None,
+            openai_chat: Some(OpenAiChatProfileOptionsDto::default()),
+            synced_models: vec!["m1".into(), "m2".into()],
+            custom_models: Vec::new(),
+            api_key: Some(SecretString::new("sk-switch-1")),
+            clear_api_key: false,
+            activate: Some(false),
+            preferred_model: None,
+        })
+        .await
+        .expect("保存 OpenAI Chat Profile 应成功");
+    runtime
+        .set_model_reasoning_effort(SetModelReasoningEffortInput {
+            profile_id: "p-switch".into(),
+            model: "m1".into(),
+            effort: Some(ReasoningEffortDto::Off),
+        })
+        .await
+        .expect("OpenAI Chat 支持 none");
+    runtime
+        .set_model_reasoning_effort(SetModelReasoningEffortInput {
+            profile_id: "p-switch".into(),
+            model: "m2".into(),
+            effort: Some(ReasoningEffortDto::High),
+        })
+        .await
+        .expect("OpenAI Chat 支持 high");
+
+    let converted = runtime
+        .save_provider_profile(SaveProviderProfileInput {
+            id: "p-switch".into(),
+            name: "协议切换测试".into(),
+            protocol: ProtocolKindDto::AnthropicMessages,
+            base_url: "https://api.anthropic.com".into(),
+            anthropic: Some(AnthropicProfileOptionsDto::default()),
+            openai_chat: None,
+            synced_models: vec!["m1".into(), "m2".into()],
+            custom_models: Vec::new(),
+            api_key: None,
+            clear_api_key: false,
+            activate: Some(false),
+            preferred_model: None,
+        })
+        .await
+        .expect("改协议保存必须收敛并成功");
+    assert_eq!(
+        converted
+            .profiles
+            .iter()
+            .find(|p| p.id == "p-switch")
+            .unwrap()
+            .reasoning_efforts,
+        BTreeMap::from([("m2".into(), ReasoningEffortDto::High)])
+    );
+
+    // 8. set_max_steps 边界与越界检查（0 / 1001 返回 INVALID_INPUT 且文件不变；1 / 1000 / null 成功）。
+    let disk_before_steps = fs::read_to_string(tmp.config_path()).unwrap();
+    for bad_steps in [0u32, 1001] {
+        let err = runtime
+            .set_max_steps(SetMaxStepsInput {
+                max_steps: Some(bad_steps),
+            })
+            .await
+            .expect_err("越界 maxSteps 必须返回 INVALID_INPUT");
+        assert_eq!(err.code, IpcErrorCode::InvalidInput);
+    }
+    assert_eq!(
+        fs::read_to_string(tmp.config_path()).unwrap(),
+        disk_before_steps,
+        "非法 set_max_steps 不得改写 connection.json"
+    );
+    for good_steps in [Some(1), Some(1000), None] {
+        let st = runtime
+            .set_max_steps(SetMaxStepsInput {
+                max_steps: good_steps,
+            })
+            .await
+            .expect("合法 maxSteps 应成功");
+        assert_eq!(st.max_steps, good_steps);
+    }
+}
+
+struct EchoTool;
+
+impl Tool for EchoTool {
+    fn definition(&self) -> ToolDefinition {
+        ToolDefinition {
+            name: "echo_step".into(),
+            description: "回显步数".into(),
+            input_schema: json!({ "type": "object" }),
+            strict: None,
+        }
+    }
+
+    fn execute(
+        &self,
+        _call: ToolCallContext,
+        _cancel: CancelToken,
+    ) -> BoxFuture<'_, Result<ToolOutput, agent_core::CoreError>> {
+        Box::pin(std::future::ready(Ok(ToolOutput {
+            content: vec![ToolResultContent::Text("ok".into())],
+            is_error: false,
+        })))
+    }
+}
+
+fn anthropic_sse_tool_use(tool_use_id: &str) -> String {
+    format!(
+        "event: message_start\ndata: {{\"type\":\"message_start\",\"message\":{{\"id\":\"msg_t\",\"model\":\"claude-sonnet-4-5\",\"usage\":{{\"input_tokens\":10,\"output_tokens\":0}}}}}}\n\n\
+         event: content_block_start\ndata: {{\"type\":\"content_block_start\",\"index\":0,\"content_block\":{{\"type\":\"tool_use\",\"id\":\"{tool_use_id}\",\"name\":\"echo_step\",\"input\":{{}}}}}}\n\n\
+         event: content_block_delta\ndata: {{\"type\":\"content_block_delta\",\"index\":0,\"delta\":{{\"type\":\"input_json_delta\",\"partial_json\":\"{{}}\"}}}}\n\n\
+         event: content_block_stop\ndata: {{\"type\":\"content_block_stop\",\"index\":0}}\n\n\
+         event: message_delta\ndata: {{\"type\":\"message_delta\",\"delta\":{{\"stop_reason\":\"tool_use\"}},\"usage\":{{\"output_tokens\":5}}}}\n\n\
+         event: message_stop\ndata: {{\"type\":\"message_stop\"}}\n\n"
+    )
+}
+
+#[tokio::test]
+async fn send_message_snapshots_effort_and_max_steps_runs_past_16_steps_and_surfaces_400() {
+    let tmp = TempDir::new("t030-runtime");
+    let driver = Arc::new(MemoryDriver::default());
+    let creds = Arc::new(KeychainCredentialStore::with_driver(
+        "zach-agent-t030-rt",
+        driver,
+    ));
+
+    // 服务器 1：验证运行中快照隔离（第 1 步卡在 gate，期间修改 effort 与 maxSteps，第 2 步仍沿用旧快照；
+    // 下一轮 send_message 生效新 effort=max 且在 maxSteps=1 处以 MaxStepsExceeded 收口）。
+    let step1_gate = Arc::new(Notify::new());
+    let (snap_url, snap_reqs) = spawn_http_server(vec![
+        MockReply {
+            content_type: "text/event-stream",
+            body: anthropic_sse_tool_use("tu_snap_1"),
+            gate: Some(Arc::clone(&step1_gate)),
+        },
+        MockReply {
+            content_type: "text/event-stream",
+            body: anthropic_sse_text("旧快照两步完成"),
+            gate: None,
+        },
+        MockReply {
+            content_type: "text/event-stream",
+            body: anthropic_sse_tool_use("tu_limit_1"),
+            gate: None,
+        },
+    ])
+    .await;
+
+    let runtime = ChatRuntime::with_components(tmp.config_path(), creds, no_proxy_client())
+        .expect("构造 ChatRuntime 失败")
+        .with_tools(vec![Arc::new(EchoTool)]);
+
+    runtime
+        .save_provider_profile(SaveProviderProfileInput {
+            id: "ant-snap".into(),
+            name: "Anthropic 快照测试".into(),
+            protocol: ProtocolKindDto::AnthropicMessages,
+            base_url: snap_url,
+            anthropic: Some(AnthropicProfileOptionsDto::default()),
+            openai_chat: None,
+            synced_models: vec!["m1".into(), "m2".into()],
+            custom_models: Vec::new(),
+            api_key: Some(SecretString::new("sk-ant-snap-secret-999")),
+            clear_api_key: false,
+            activate: Some(true),
+            preferred_model: Some("m1".into()),
+        })
+        .await
+        .unwrap();
+    runtime
+        .set_model_reasoning_effort(SetModelReasoningEffortInput {
+            profile_id: "ant-snap".into(),
+            model: "m1".into(),
+            effort: Some(ReasoningEffortDto::High),
+        })
+        .await
+        .unwrap();
+    runtime
+        .set_model_reasoning_effort(SetModelReasoningEffortInput {
+            profile_id: "ant-snap".into(),
+            model: "m2".into(),
+            effort: Some(ReasoningEffortDto::Low),
+        })
+        .await
+        .unwrap();
+    runtime
+        .set_max_steps(SetMaxStepsInput { max_steps: Some(5) })
+        .await
+        .unwrap();
+
+    let (ch1, ev1) = capture_channel();
+    let (_ack1, h1) = runtime
+        .spawn_message_run(
+            SendMessageInput {
+                session_id: None,
+                content: "运行中修改配置".into(),
+                workspace_root: None,
+            },
+            ch1,
+        )
+        .await
+        .unwrap();
+
+    // 等待第 1 步请求落入 mock server 后，在运行中修改档位为 max 且步数上限改为 1。
+    for _ in 0..50 {
+        if !snap_reqs.lock().unwrap().is_empty() {
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(10)).await;
+    }
+    assert_eq!(snap_reqs.lock().unwrap().len(), 1);
+    runtime
+        .set_model_reasoning_effort(SetModelReasoningEffortInput {
+            profile_id: "ant-snap".into(),
+            model: "m1".into(),
+            effort: Some(ReasoningEffortDto::Max),
+        })
+        .await
+        .unwrap();
+    runtime
+        .set_max_steps(SetMaxStepsInput { max_steps: Some(1) })
+        .await
+        .unwrap();
+    step1_gate.notify_one();
+    h1.await.unwrap();
+
+    assert!(ev1.events.lock().unwrap().iter().any(|e| matches!(
+        e.event,
+        ChatStreamEvent::RunFinished {
+            outcome: RunFinishedOutcomeDto::Completed,
+            ..
+        }
+    )));
+
+    // 下一轮 send_message 生效新快照：effort=max 且 maxSteps=1 -> 1 步 ToolUse 后收口 MaxStepsExceeded。
+    let (ch2, ev2) = capture_channel();
+    let (_ack2, h2) = runtime
+        .spawn_message_run(
+            SendMessageInput {
+                session_id: None,
+                content: "新快照应命中步数上限 1".into(),
+                workspace_root: None,
+            },
+            ch2,
+        )
+        .await
+        .unwrap();
+    h2.await.unwrap();
+    assert!(ev2.events.lock().unwrap().iter().any(|e| matches!(
+        e.event,
+        ChatStreamEvent::RunFinished {
+            outcome: RunFinishedOutcomeDto::MaxStepsExceeded,
+            ..
+        }
+    )));
+
+    let recorded_snap = snap_reqs.lock().unwrap().clone();
+    assert_eq!(recorded_snap.len(), 3);
+    let b0: Value = serde_json::from_str(&recorded_snap[0].body).unwrap();
+    let b1: Value = serde_json::from_str(&recorded_snap[1].body).unwrap();
+    let b2: Value = serde_json::from_str(&recorded_snap[2].body).unwrap();
+    assert_eq!(b0["output_config"]["effort"], "high");
+    assert_eq!(
+        b1["output_config"]["effort"], "high",
+        "同次运行第 2 步须沿用旧快照 high"
+    );
+    assert_eq!(
+        b2["output_config"]["effort"], "max",
+        "下一次运行生效新档位 max"
+    );
+
+    // 服务器 2：切换激活模型 m2 使用 m2 自己的 low；随后清空 m2 档位与 maxSteps=null，连续 18 步 ToolUse + 第 19 步完成。
+    let mut unbounded_replies = vec![MockReply {
+        content_type: "text/event-stream",
+        body: anthropic_sse_text("m2-low"),
+        gate: None,
+    }];
+    for idx in 0..18 {
+        unbounded_replies.push(MockReply {
+            content_type: "text/event-stream",
+            body: anthropic_sse_tool_use(&format!("tu_u_{idx}")),
+            gate: None,
+        });
+    }
+    unbounded_replies.push(MockReply {
+        content_type: "text/event-stream",
+        body: anthropic_sse_text("19步完成"),
+        gate: None,
+    });
+    let (unbounded_url, unbounded_reqs) = spawn_http_server(unbounded_replies).await;
+
+    runtime
+        .save_provider_profile(SaveProviderProfileInput {
+            id: "ant-snap".into(),
+            name: "Anthropic 快照测试".into(),
+            protocol: ProtocolKindDto::AnthropicMessages,
+            base_url: unbounded_url,
+            anthropic: Some(AnthropicProfileOptionsDto::default()),
+            openai_chat: None,
+            synced_models: vec!["m1".into(), "m2".into()],
+            custom_models: Vec::new(),
+            api_key: None,
+            clear_api_key: false,
+            activate: Some(true),
+            preferred_model: Some("m2".into()),
+        })
+        .await
+        .unwrap();
+    runtime
+        .set_active_model(SetActiveModelInput {
+            profile_id: "ant-snap".into(),
+            model: "m2".into(),
+        })
+        .await
+        .unwrap();
+    runtime
+        .set_max_steps(SetMaxStepsInput { max_steps: None })
+        .await
+        .unwrap();
+
+    let (ch3, ev3) = capture_channel();
+    let (_ack3, h3) = runtime
+        .spawn_message_run(
+            SendMessageInput {
+                session_id: None,
+                content: "验证 m2 档位".into(),
+                workspace_root: None,
+            },
+            ch3,
+        )
+        .await
+        .unwrap();
+    h3.await.unwrap();
+    assert!(ev3.events.lock().unwrap().iter().any(|e| matches!(
+        e.event,
+        ChatStreamEvent::RunFinished {
+            outcome: RunFinishedOutcomeDto::Completed,
+            ..
+        }
+    )));
+
+    // 清除 m2 档位（模型默认）并验证不设步数上限完整执行 19 步（超过旧 16 步限制）。
+    runtime
+        .set_model_reasoning_effort(SetModelReasoningEffortInput {
+            profile_id: "ant-snap".into(),
+            model: "m2".into(),
+            effort: None,
+        })
+        .await
+        .unwrap();
+    let (ch4, ev4) = capture_channel();
+    let (_ack4, h4) = runtime
+        .spawn_message_run(
+            SendMessageInput {
+                session_id: None,
+                content: "跑满 19 步".into(),
+                workspace_root: None,
+            },
+            ch4,
+        )
+        .await
+        .unwrap();
+    h4.await.unwrap();
+    assert!(ev4.events.lock().unwrap().iter().any(|e| matches!(
+        e.event,
+        ChatStreamEvent::RunFinished {
+            outcome: RunFinishedOutcomeDto::Completed,
+            ..
+        }
+    )));
+    let step_finished_count = ev4
+        .events
+        .lock()
+        .unwrap()
+        .iter()
+        .filter(|e| matches!(e.event, ChatStreamEvent::StepFinished { .. }))
+        .count();
+    assert_eq!(step_finished_count, 19);
+
+    let reqs2 = unbounded_reqs.lock().unwrap().clone();
+    let m2_low_body: Value = serde_json::from_str(&reqs2[0].body).unwrap();
+    assert_eq!(m2_low_body["model"], "m2");
+    assert_eq!(m2_low_body["output_config"]["effort"], "low");
+    let m2_default_body: Value = serde_json::from_str(&reqs2[1].body).unwrap();
+    assert!(m2_default_body.get("output_config").is_none());
+    assert!(m2_default_body.get("thinking").is_none());
+
+    // 服务器 3：上游返回 HTTP 400（不支持所选档位且回显密钥）-> run_finished(failed)，脱敏 PROVIDER_ERROR，不自动降档重试。
+    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let err_url = format!("http://{}", listener.local_addr().unwrap());
+    let err_hits = Arc::new(AtomicU64::new(0));
+    let err_hits_srv = Arc::clone(&err_hits);
+    let err_srv = tokio::spawn(async move {
+        if let Ok((mut socket, _)) = listener.accept().await {
+            let _ = read_http(&mut socket).await;
+            err_hits_srv.fetch_add(1, Ordering::SeqCst);
+            let err_body = json!({
+                "type": "error",
+                "error": {
+                    "type": "invalid_request_error",
+                    "message": "effort level xhigh is unsupported for key sk-ant-snap-secret-999"
+                }
+            })
+            .to_string();
+            let raw = format!(
+                "HTTP/1.1 400 Bad Request\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}",
+                err_body.len(),
+                err_body
+            );
+            let _ = socket.write_all(raw.as_bytes()).await;
+        }
+    });
+
+    runtime
+        .save_provider_profile(SaveProviderProfileInput {
+            id: "ant-snap".into(),
+            name: "Anthropic 快照测试".into(),
+            protocol: ProtocolKindDto::AnthropicMessages,
+            base_url: err_url,
+            anthropic: Some(AnthropicProfileOptionsDto::default()),
+            openai_chat: None,
+            synced_models: vec!["m1".into(), "m2".into()],
+            custom_models: Vec::new(),
+            api_key: None,
+            clear_api_key: false,
+            activate: Some(true),
+            preferred_model: Some("m2".into()),
+        })
+        .await
+        .unwrap();
+    runtime
+        .set_model_reasoning_effort(SetModelReasoningEffortInput {
+            profile_id: "ant-snap".into(),
+            model: "m2".into(),
+            effort: Some(ReasoningEffortDto::XHigh),
+        })
+        .await
+        .unwrap();
+
+    let (ch5, ev5) = capture_channel();
+    let (_ack5, h5) = runtime
+        .spawn_message_run(
+            SendMessageInput {
+                session_id: None,
+                content: "触发上游 400".into(),
+                workspace_root: None,
+            },
+            ch5,
+        )
+        .await
+        .unwrap();
+    h5.await.unwrap();
+    err_srv.await.unwrap();
+
+    assert_eq!(err_hits.load(Ordering::SeqCst), 1, "上游 400 不得重试");
+    let finished_err = ev5
+        .events
+        .lock()
+        .unwrap()
+        .iter()
+        .find_map(|e| match &e.event {
+            ChatStreamEvent::RunFinished {
+                outcome: RunFinishedOutcomeDto::Failed,
+                error: Some(err),
+                ..
+            } => Some(err.clone()),
+            _ => None,
+        })
+        .expect("应收到 run_finished(failed) 与结构化错误");
+    assert_eq!(finished_err.code, IpcErrorCode::ProviderError);
+    assert!(
+        finished_err
+            .message
+            .contains("effort level xhigh is unsupported")
+    );
+    assert!(
+        !finished_err.message.contains("sk-ant-snap-secret-999"),
+        "错误消息不得泄露密钥：{}",
+        finished_err.message
     );
 }

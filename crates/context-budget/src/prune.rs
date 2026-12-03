@@ -27,7 +27,14 @@ pub(crate) fn prepare_context(
     let window = input
         .max_context_tokens
         .unwrap_or(config.default_context_window);
-    let input_budget = compute_input_budget(window, config)?;
+    let effective_config = match input.max_output_tokens {
+        Some(max_output_tokens) => ContextBudgetConfig {
+            output_reserve_tokens: max_output_tokens,
+            ..config.clone()
+        },
+        None => config.clone(),
+    };
+    let input_budget = compute_input_budget(window, &effective_config)?;
 
     let ContextInput {
         system,
@@ -667,6 +674,7 @@ mod tests {
             history,
             tools: Vec::new(),
             max_context_tokens,
+            max_output_tokens: None,
         }
     }
 
@@ -1076,6 +1084,7 @@ mod tests {
                 history,
                 tools: heavy_tools,
                 max_context_tokens: Some(window),
+                max_output_tokens: None,
             })
             .expect("计入 tools 开销后裁剪成功");
 
@@ -1175,6 +1184,7 @@ mod tests {
                 ],
                 tools: Vec::new(),
                 max_context_tokens: Some(target_budget),
+                max_output_tokens: None,
             })
             .expect("紧凑截断分支成功");
 
@@ -1213,5 +1223,52 @@ mod tests {
             ))
             .expect("大窗口正常通过");
         assert_eq!(full.messages.len(), 3);
+    }
+
+    #[test]
+    fn max_output_tokens_overrides_default_reserve_and_none_uses_config_reserve() {
+        let plugin = ContextBudgetPlugin::default();
+        // 构造约 170_000 tokens 历史（介于 200_000 - 48_976 - 1_024 = 150_000 与 200_000 - 4_096 - 1_024 = 194_880 之间）。
+        let chunk = "a".repeat(40_000); // 10_000 tokens
+        let mut history = Vec::new();
+        for idx in 0..8 {
+            history.push(user_msg(&format!("U{idx}:{chunk}")));
+            history.push(asst_msg(&format!("A{idx}:{chunk}")));
+        }
+        history.push(user_msg("最新问题"));
+
+        let total_tokens = estimate_request_tokens(None, &[], &history);
+        assert!(total_tokens > 150_000 && total_tokens <= 194_880);
+
+        // max_output_tokens = None 时沿用 config.output_reserve_tokens（4096），170k 全部保留不裁剪。
+        let kept_default = plugin
+            .prepare_sync(ContextInput {
+                session_id: "s1".into(),
+                system: None,
+                history: history.clone(),
+                tools: Vec::new(),
+                max_context_tokens: Some(200_000),
+                max_output_tokens: None,
+            })
+            .expect("默认预留应成功");
+        assert_eq!(kept_default.messages.len(), history.len());
+
+        // max_output_tokens = Some(48_976) 时裁剪至 ≤ 200_000 - 48_976 - 1_024（150_000）。
+        let trimmed = plugin
+            .prepare_sync(ContextInput {
+                session_id: "s1".into(),
+                system: None,
+                history,
+                tools: Vec::new(),
+                max_context_tokens: Some(200_000),
+                max_output_tokens: Some(48_976),
+            })
+            .expect("显式输出预留裁剪应成功");
+        assert!(trimmed.messages.len() < 17);
+        let final_tokens = estimate_request_tokens(None, &[], &trimmed.messages);
+        assert!(
+            final_tokens <= 200_000 - 48_976 - 1_024,
+            "裁剪后输入估算须 ≤ 150_000，实际={final_tokens}"
+        );
     }
 }

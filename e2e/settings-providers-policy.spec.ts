@@ -44,15 +44,18 @@ for (const scheme of ["light", "dark"] as const) {
           platform: "windows",
           activeProfileId: "ant-main",
           activeModel: "claude-sonnet-4-5",
+          maxSteps: null,
           profiles: [
             {
               id: "ant-main",
               name: "Anthropic 官方",
               protocol: "anthropic_messages",
               baseUrl: "https://api.anthropic.com",
-              anthropic: { authMode: "api_key" },
+              anthropic: { authMode: "api_key", maxOutputTokens: null },
               syncedModels: ["claude-sonnet-4-5", "claude-3-7-sonnet"],
               customModels: ["claude-custom-lab"],
+              reasoningEfforts: {},
+              supportedReasoningEfforts: ["low", "medium", "high", "xhigh", "max"],
               apiKeyConfigured: true,
             },
             {
@@ -60,9 +63,11 @@ for (const scheme of ["light", "dark"] as const) {
               name: "Anthropic 企业中转",
               protocol: "anthropic_messages",
               baseUrl: "https://relay.anthropic.example.com",
-              anthropic: { authMode: "bearer" },
+              anthropic: { authMode: "bearer", maxOutputTokens: 8192 },
               syncedModels: ["claude-sonnet-4-5"],
               customModels: [],
+              reasoningEfforts: {},
+              supportedReasoningEfforts: ["low", "medium", "high", "xhigh", "max"],
               apiKeyConfigured: false,
             },
             {
@@ -77,6 +82,8 @@ for (const scheme of ["light", "dark"] as const) {
               },
               syncedModels: ["deepseek-chat", "qwen-max"],
               customModels: [],
+              reasoningEfforts: {},
+              supportedReasoningEfforts: ["none", "minimal", "low", "medium", "high", "xhigh", "max"],
               apiKeyConfigured: true,
             },
             {
@@ -86,6 +93,8 @@ for (const scheme of ["light", "dark"] as const) {
               baseUrl: "https://api.openai.com",
               syncedModels: ["gpt-5"],
               customModels: ["o4-mini"],
+              reasoningEfforts: {},
+              supportedReasoningEfforts: ["none", "minimal", "low", "medium", "high", "xhigh", "max"],
               apiKeyConfigured: true,
             },
           ],
@@ -95,7 +104,7 @@ for (const scheme of ["light", "dark"] as const) {
 
       await page.goto("/");
 
-      // 1. 输入舱左下角 ModelSwitcher 浮层按 Profile 分组并切换全局激活模型。
+      // 1. 输入舱左下角 ModelSwitcher 浮层按 Profile 分组、内联设置按模型推理强度并切换全局激活模型。
       const switcherTrigger = page.getByRole("button", { name: "模型配置：claude-sonnet-4-5" });
       await expect(switcherTrigger).toBeVisible();
       await switcherTrigger.click();
@@ -107,10 +116,31 @@ for (const scheme of ["light", "dark"] as const) {
       await expect(switcherDialog).toContainText("OpenAI Chat 网关 · OpenAI Chat");
       await expect(switcherDialog).toContainText("OpenAI Responses · OpenAI Responses");
       await expect(switcherDialog.getByText("未配密钥")).toBeVisible();
-      await settle(page);
-      await page.screenshot({ path: testInfo.outputPath(`t024-model-switcher-${scheme}.png`) });
 
-      await switcherDialog.getByRole("button", { name: "deepseek-chat" }).click();
+      // 1b. 展开 Anthropic 模型行推理强度单选组，选择“高”后浮层保持打开、不切激活模型且触发按钮更新。
+      await switcherDialog
+        .getByRole("button", { name: "设置 claude-sonnet-4-5 推理强度：默认" })
+        .first()
+        .click();
+      const effortGroup = switcherDialog.getByRole("radiogroup", {
+        name: "claude-sonnet-4-5 推理强度",
+      });
+      await expect(effortGroup).toBeVisible();
+      await expect(effortGroup.getByRole("radio", { name: "关闭", exact: true })).toHaveCount(0);
+      await expect(effortGroup.getByRole("radio", { name: "最低", exact: true })).toHaveCount(0);
+      await effortGroup.getByRole("radio", { name: "高", exact: true }).click();
+      await expect(switcherDialog).toBeVisible();
+      await expect(effortGroup.getByRole("radio", { name: "高", exact: true })).toHaveAttribute(
+        "aria-checked",
+        "true",
+      );
+      await expect(
+        page.getByRole("button", { name: "模型配置：claude-sonnet-4-5 · 高" }),
+      ).toBeVisible();
+      await settle(page);
+      await page.screenshot({ path: testInfo.outputPath(`t030-model-switcher-effort-${scheme}.png`) });
+
+      await switcherDialog.getByRole("button", { name: "deepseek-chat", exact: true }).click();
       await expect(switcherDialog).toBeHidden();
       await expect(
         page.getByRole("button", { name: "模型配置：deepseek-chat" }),
@@ -127,10 +157,27 @@ for (const scheme of ["light", "dark"] as const) {
         path: testInfo.outputPath(`t028-settings-providers-${scheme}.png`),
       });
 
-      // 2b. 切到“通用”Tab 并展开自定义 Select 核验样式（全页零原生 <select>）。
+      // 2b. 切到“通用”Tab 验证单轮最大步数（不限开关 + 1..=1000 保存 + 亮暗截图）并展开自定义 Select（全页零原生 <select>）。
       await expect(page.locator("select")).toHaveCount(0);
       await page.getByRole("tab", { name: "通用" }).click();
       await expect(page.getByRole("heading", { level: 1, name: "通用" })).toBeVisible();
+      const unlimitedSwitch = page.getByRole("switch", { name: "不限" });
+      const stepsInput = page.getByLabel("单轮最大步数");
+      await expect(unlimitedSwitch).toHaveAttribute("aria-checked", "true");
+      await expect(stepsInput).toBeDisabled();
+      await unlimitedSwitch.click();
+      await expect(stepsInput).toBeEnabled();
+      await stepsInput.fill("30");
+      await page.getByRole("button", { name: "保存", exact: true }).click();
+      await expect(page.getByText("单轮最大步数已保存为 30 步")).toBeVisible();
+      await settle(page);
+      await page.screenshot({
+        path: testInfo.outputPath(`t030-settings-general-steps-${scheme}.png`),
+      });
+      await unlimitedSwitch.click();
+      await expect(unlimitedSwitch).toHaveAttribute("aria-checked", "true");
+      await expect(stepsInput).toBeDisabled();
+
       await page.getByRole("combobox", { name: "主题外观" }).click();
       await expect(page.getByRole("listbox")).toBeVisible();
       await settle(page);
@@ -140,11 +187,13 @@ for (const scheme of ["light", "dark"] as const) {
       await page.keyboard.press("Escape");
       await expect(page.getByRole("listbox")).toHaveCount(0);
 
-      // 3. 切回“模型与连接”Tab 打开第一个配置编辑弹窗：同步模型并验证保留自定义模型、关键字筛选与保存自动关闭。
+      // 3. 切回“模型与连接”Tab 打开第一个配置编辑弹窗：验证最大输出 Token、同步模型保留自定义模型、关键字筛选与保存自动关闭。
       await page.getByRole("tab", { name: "模型与连接" }).click();
       await page.getByRole("button", { name: "编辑 Anthropic 官方" }).click();
       const profileDialog = page.getByRole("dialog", { name: "编辑连接配置：Anthropic 官方" });
       await expect(profileDialog).toBeVisible();
+      await expect(profileDialog.getByLabel("最大输出 Token")).toHaveValue("");
+      await profileDialog.getByLabel("最大输出 Token").fill("16384");
       await profileDialog.getByRole("button", { name: "同步模型" }).click();
       const modelList = profileDialog.getByRole("list", { name: "模型列表" });
       await expect(modelList.getByText("claude-opus-4-1")).toBeVisible();
@@ -321,6 +370,8 @@ for (const scheme of ["light", "dark"] as const) {
       expect(commands).toContain("get_runtime_status");
       expect(commands).toContain("get_security_policy");
       expect(commands).toContain("set_active_model");
+      expect(commands).toContain("set_model_reasoning_effort");
+      expect(commands).toContain("set_max_steps");
       expect(commands).toContain("sync_provider_models");
       expect(commands).toContain("save_provider_profile");
       expect(commands).toContain("delete_provider_profile");

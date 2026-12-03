@@ -8,6 +8,7 @@ import type {
   ApprovalDecision,
   ChatMessage,
   IpcError,
+  ReasoningEffort,
   RuntimeStatusDto,
   SettingsTabId,
 } from "@/types/chat";
@@ -39,6 +40,11 @@ export interface ChatWorkspaceProps {
   onStop: () => void;
   onOpenSettings: (tab?: SettingsTabId) => void;
   onSelectActiveModel?: (profileId: string, model: string) => Promise<void>;
+  onSetModelReasoningEffort?: (
+    profileId: string,
+    model: string,
+    effort: ReasoningEffort | null,
+  ) => Promise<void>;
   onPickWorkspace?: () => Promise<boolean>;
   onSelectWorkspace?: (path: string) => Promise<boolean>;
   onClearWorkspace?: () => Promise<boolean>;
@@ -256,6 +262,7 @@ export function ChatWorkspace({
   onStop,
   onOpenSettings,
   onSelectActiveModel = NOOP_ASYNC_VOID,
+  onSetModelReasoningEffort = NOOP_ASYNC_VOID,
   onPickWorkspace = NOOP_ASYNC_FALSE,
   onSelectWorkspace = NOOP_ASYNC_FALSE,
   onClearWorkspace = NOOP_ASYNC_FALSE,
@@ -469,6 +476,7 @@ export function ChatWorkspace({
               runtimeStatus={runtimeStatus}
               runtimeLoading={runtimeLoading}
               onSelectModel={onSelectActiveModel}
+              onSetModelReasoningEffort={onSetModelReasoningEffort}
               onOpenSettings={() => onOpenSettings("providers")}
             />
             <WorkspacePicker

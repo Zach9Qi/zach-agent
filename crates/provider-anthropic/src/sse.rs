@@ -565,7 +565,6 @@ mod tests {
     use serde_json::{Value, json};
 
     use super::SseDecoder;
-    use crate::DEFAULT_MAX_TOKENS;
     use crate::encode::encode_request;
 
     fn decode_in_chunks(raw: &[u8], chunk_size: usize) -> Vec<Result<ModelStreamEvent, CoreError>> {
@@ -718,7 +717,7 @@ mod tests {
             reasoning: None,
         };
 
-        let encoded = encode_request(&followup, DEFAULT_MAX_TOKENS).expect("往返重编码失败");
+        let encoded = encode_request(&followup).expect("往返重编码失败");
         let expected: Value = serde_json::from_str(include_str!(
             "../tests/fixtures/multimodal_followup_expected.json"
         ))

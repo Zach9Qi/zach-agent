@@ -26,7 +26,7 @@ pub use ir::{
     StopReason, StoredMessage, StreamBlockDelta, StreamBlockKind, TokenUsage, ToolDefinition,
     ToolOutput, ToolResultContent, TraceEntry, TraceStepStatus, TraceToolRecord, TraceToolStatus,
 };
-pub use runtime::{AgentRuntime, DEFAULT_MAX_STEPS, NoopStorage, PassThroughContext, TurnRequest};
+pub use runtime::{AgentRuntime, NoopStorage, PassThroughContext, TurnRequest};
 pub use secret::SecretString;
 pub use spi::{
     ApprovalHandler, BoxFuture, BoxStream, Context, ContextInput, CredentialStore, Hook,

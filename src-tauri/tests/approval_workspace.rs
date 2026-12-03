@@ -343,6 +343,7 @@ async fn make_configured_runtime(
         base_url,
         anthropic: Some(AnthropicProfileOptionsDto {
             auth_mode: AuthModeDto::ApiKey,
+            max_output_tokens: None,
         }),
         openai_chat: None,
         synced_models: Vec::new(),
@@ -774,6 +775,7 @@ async fn concurrent_sessions_colliding_tool_use_id_stale_run_id_and_always_deny_
             base_url: base_url_s2,
             anthropic: Some(AnthropicProfileOptionsDto {
                 auth_mode: AuthModeDto::ApiKey,
+                max_output_tokens: None,
             }),
             openai_chat: None,
             synced_models: Vec::new(),

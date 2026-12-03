@@ -3,13 +3,24 @@ import { useEffect, useId, useRef, useState } from "react";
 
 import { Button } from "@/lib/ui/button";
 import { normalizeIpcError } from "@/services/chat";
-import type { IpcError, ProtocolKind, ProviderProfileDto, RuntimeStatusDto } from "@/types/chat";
+import type {
+  IpcError,
+  ProtocolKind,
+  ProviderProfileDto,
+  ReasoningEffort,
+  RuntimeStatusDto,
+} from "@/types/chat";
 
 export interface ModelSwitcherProps {
   isDesktop: boolean;
   runtimeStatus: RuntimeStatusDto | null;
   runtimeLoading?: boolean;
   onSelectModel: (profileId: string, model: string) => Promise<void>;
+  onSetModelReasoningEffort?: (
+    profileId: string,
+    model: string,
+    effort: ReasoningEffort | null,
+  ) => Promise<void>;
   onOpenSettings: () => void;
 }
 
@@ -18,6 +29,20 @@ const PROTOCOL_SHORT: Record<ProtocolKind, string> = {
   openai_chat_completions: "OpenAI Chat",
   openai_responses: "OpenAI Responses",
 };
+
+const REASONING_EFFORT_LABELS: Record<ReasoningEffort, string> = {
+  none: "关闭",
+  minimal: "最低",
+  low: "低",
+  medium: "中",
+  high: "高",
+  xhigh: "极高",
+  max: "最高",
+};
+
+function formatEffortLabel(effort: ReasoningEffort | null | undefined): string {
+  return effort ? REASONING_EFFORT_LABELS[effort] : "默认";
+}
 
 function profileAvailableModels(profile: ProviderProfileDto): string[] {
   const seen = new Set<string>();
@@ -31,34 +56,46 @@ function profileAvailableModels(profile: ProviderProfileDto): string[] {
   return out;
 }
 
-// 输入舱左下角模型快速切换浮层（ADR-0013 第 5 节，对齐 patterns.md 第 6 节）。
-// 外部点击与捕获阶段 Escape 关闭浮层（避免误触发正在生成的停止快捷键）。
+// 输入舱左下角模型快速切换与按模型推理强度浮层（ADR-0013 第 5 节、ADR-0014 决策 10）。
+// 外部点击与捕获阶段 Escape 关闭浮层（避免误触发正在生成的停止快捷键）；
+// 推理强度单选组内联渲染在浮层 DOM 内，不借用 portal Select，防止外部点击判定误关浮层。
 export function ModelSwitcher({
   isDesktop,
   runtimeStatus,
   runtimeLoading = false,
   onSelectModel,
+  onSetModelReasoningEffort,
   onOpenSettings,
 }: ModelSwitcherProps) {
   const [open, setOpen] = useState(false);
   const [switching, setSwitching] = useState(false);
+  const [expandedRowKey, setExpandedRowKey] = useState<string | null>(null);
+  const [pendingEffort, setPendingEffort] = useState<{
+    rowKey: string;
+    effort: ReasoningEffort | null;
+  } | null>(null);
   const [error, setError] = useState<IpcError | null>(null);
   const containerRef = useRef<HTMLDivElement>(null);
   const dialogId = useId();
   const titleId = useId();
 
+  function closePopover() {
+    setOpen(false);
+    setExpandedRowKey(null);
+  }
+
   useEffect(() => {
     if (!open) return;
     const handlePointerDown = (event: PointerEvent) => {
       if (containerRef.current && !containerRef.current.contains(event.target as Node)) {
-        setOpen(false);
+        closePopover();
       }
     };
     const handleKeyDown = (event: globalThis.KeyboardEvent) => {
       if (event.key === "Escape") {
         event.preventDefault();
         event.stopPropagation();
-        setOpen(false);
+        closePopover();
       }
     };
     window.addEventListener("pointerdown", handlePointerDown);
@@ -75,28 +112,39 @@ export function ModelSwitcher({
   const activeProfile = activeProfileId
     ? (profiles.find((p) => p.id === activeProfileId) ?? null)
     : null;
+  const activeRowKey = activeProfile && activeModel ? `${activeProfile.id}:${activeModel}` : null;
+  const activeEffort: ReasoningEffort | null =
+    activeRowKey && pendingEffort?.rowKey === activeRowKey
+      ? pendingEffort.effort
+      : activeProfile && activeModel
+        ? (activeProfile.reasoningEfforts[activeModel] ?? null)
+        : null;
 
   const triggerLabel = !isDesktop
     ? "模型（预览）"
     : runtimeLoading && !runtimeStatus
       ? "读取模型..."
       : activeModel
-        ? activeModel
+        ? activeEffort
+          ? `${activeModel} · ${REASONING_EFFORT_LABELS[activeEffort]}`
+          : activeModel
         : activeProfile
           ? `${activeProfile.name}（无模型）`
           : "未配置模型";
 
+  const busy = switching || pendingEffort !== null;
+
   async function handlePick(profileId: string, model: string) {
-    if (!isDesktop || switching) return;
+    if (!isDesktop || busy) return;
     if (profileId === activeProfileId && model === activeModel) {
-      setOpen(false);
+      closePopover();
       return;
     }
     setSwitching(true);
     setError(null);
     try {
       await onSelectModel(profileId, model);
-      setOpen(false);
+      closePopover();
     } catch (err) {
       setError(normalizeIpcError(err));
     } finally {
@@ -104,8 +152,28 @@ export function ModelSwitcher({
     }
   }
 
+  async function handleSelectEffort(
+    profile: ProviderProfileDto,
+    model: string,
+    effort: ReasoningEffort | null,
+  ) {
+    if (!isDesktop || busy || !onSetModelReasoningEffort) return;
+    const current = profile.reasoningEfforts[model] ?? null;
+    if (current === effort) return;
+    const rowKey = `${profile.id}:${model}`;
+    setPendingEffort({ rowKey, effort });
+    setError(null);
+    try {
+      await onSetModelReasoningEffort(profile.id, model, effort);
+    } catch (err) {
+      setError(normalizeIpcError(err));
+    } finally {
+      setPendingEffort(null);
+    }
+  }
+
   function handleManageClick() {
-    setOpen(false);
+    closePopover();
     onOpenSettings();
   }
 
@@ -119,10 +187,14 @@ export function ModelSwitcher({
         className="-ml-1.5 h-7 gap-1 px-2"
         onClick={() => {
           setError(null);
-          setOpen((prev) => !prev);
+          if (open) {
+            closePopover();
+          } else {
+            setOpen(true);
+          }
         }}
       >
-        <span className="max-w-[200px] truncate">{triggerLabel}</span>
+        <span className="max-w-[240px] truncate">{triggerLabel}</span>
         <ChevronDown size={14} strokeWidth={1.6} aria-hidden />
       </Button>
 
@@ -131,7 +203,7 @@ export function ModelSwitcher({
           id={dialogId}
           role="dialog"
           aria-labelledby={titleId}
-          className="absolute bottom-full left-0 z-20 mb-2 w-[320px] max-w-[calc(100vw-3rem)] rounded-md bg-surface-raised p-2 shadow-popover"
+          className="absolute bottom-full left-0 z-20 mb-2 w-[344px] max-w-[calc(100vw-3rem)] rounded-md bg-surface-raised p-2 shadow-popover"
         >
           <div className="flex items-center justify-between gap-2 px-1.5 pb-1.5">
             <h2 id={titleId} className="text-ui font-medium text-fg">
@@ -140,7 +212,7 @@ export function ModelSwitcher({
             <Button
               aria-label="关闭模型切换面板"
               className="size-6 rounded-xs"
-              onClick={() => setOpen(false)}
+              onClick={closePopover}
             >
               <X size={14} strokeWidth={1.6} aria-hidden />
             </Button>
@@ -158,9 +230,22 @@ export function ModelSwitcher({
               尚未添加任何模型连接配置，请前往设置新增连接。
             </p>
           ) : (
-            <div className="max-h-[260px] space-y-2 overflow-y-auto px-0.5 py-1">
+            <div className="max-h-[300px] space-y-2 overflow-y-auto px-0.5 py-1">
               {profiles.map((profile) => {
                 const models = profileAvailableModels(profile);
+                const effortOptions: Array<{
+                  key: string;
+                  value: ReasoningEffort | null;
+                  label: string;
+                }> = [
+                  { key: "default", value: null, label: "默认" },
+                  ...profile.supportedReasoningEfforts.map((effort) => ({
+                    key: effort,
+                    value: effort,
+                    label: REASONING_EFFORT_LABELS[effort],
+                  })),
+                ];
+
                 return (
                   <div key={profile.id} className="space-y-0.5">
                     <div className="flex items-center justify-between gap-2 px-2 py-1 text-meta text-fg-secondary">
@@ -175,31 +260,102 @@ export function ModelSwitcher({
                       <p className="px-2 py-1 text-meta text-fg-secondary">暂无可用模型</p>
                     ) : (
                       <ul className="space-y-0.5">
-                        {models.map((model) => {
+                        {models.map((model, modelIndex) => {
+                          const rowKey = `${profile.id}:${model}`;
                           const selected =
                             profile.id === activeProfileId && model === activeModel;
+                          const isExpanded = expandedRowKey === rowKey;
+                          const displayedEffort =
+                            pendingEffort?.rowKey === rowKey
+                              ? pendingEffort.effort
+                              : (profile.reasoningEfforts[model] ?? null);
+                          const effortLabel = formatEffortLabel(displayedEffort);
+                          const groupId = `${dialogId}-effort-${profile.id}-${modelIndex}`;
+
                           return (
-                            <li key={`${profile.id}:${model}`}>
-                              <button
-                                type="button"
-                                disabled={switching}
-                                onClick={() => void handlePick(profile.id, model)}
-                                className={`flex w-full items-center justify-between gap-2 rounded-sm px-2 py-1.5 text-left text-ui transition-colors duration-140 ease-apple focus-visible:ring-2 focus-visible:ring-accent focus-visible:outline-none disabled:opacity-50 ${
-                                  selected
-                                    ? "bg-fill-selected font-medium text-fg"
-                                    : "text-fg hover:bg-fill-hover"
-                                }`}
-                              >
-                                <span className="truncate font-mono text-meta">{model}</span>
-                                {selected && (
-                                  <Check
-                                    size={14}
+                            <li key={rowKey} className="space-y-1">
+                              <div className="flex items-center gap-1">
+                                <button
+                                  type="button"
+                                  disabled={busy}
+                                  onClick={() => void handlePick(profile.id, model)}
+                                  className={`flex min-w-0 flex-1 items-center justify-between gap-2 rounded-sm px-2 py-1.5 text-left text-ui transition-colors duration-140 ease-apple focus-visible:ring-2 focus-visible:ring-accent focus-visible:outline-none disabled:opacity-50 ${
+                                    selected
+                                      ? "bg-fill-selected font-medium text-fg"
+                                      : "text-fg hover:bg-fill-hover"
+                                  }`}
+                                >
+                                  <span className="truncate font-mono text-meta">{model}</span>
+                                  {selected && (
+                                    <Check
+                                      size={14}
+                                      strokeWidth={1.6}
+                                      aria-hidden
+                                      className="shrink-0 text-fg"
+                                    />
+                                  )}
+                                </button>
+                                <button
+                                  type="button"
+                                  aria-label={`设置 ${model} 推理强度：${effortLabel}`}
+                                  aria-expanded={isExpanded}
+                                  aria-controls={isExpanded ? groupId : undefined}
+                                  disabled={busy || !onSetModelReasoningEffort}
+                                  onClick={() => {
+                                    setError(null);
+                                    setExpandedRowKey((prev) => (prev === rowKey ? null : rowKey));
+                                  }}
+                                  className={`inline-flex h-7 shrink-0 items-center gap-1 rounded-sm px-2 text-meta transition-colors duration-140 ease-apple focus-visible:ring-2 focus-visible:ring-accent focus-visible:outline-none disabled:opacity-50 ${
+                                    isExpanded
+                                      ? "bg-fill-selected text-fg"
+                                      : displayedEffort !== null
+                                        ? "text-fg hover:bg-fill-hover"
+                                        : "text-fg-secondary hover:bg-fill-hover hover:text-fg"
+                                  }`}
+                                >
+                                  <span>{effortLabel}</span>
+                                  <ChevronDown
+                                    size={12}
                                     strokeWidth={1.6}
                                     aria-hidden
-                                    className="shrink-0 text-fg"
+                                    className={`transition-transform duration-140 ease-apple ${
+                                      isExpanded ? "rotate-180" : ""
+                                    }`}
                                   />
-                                )}
-                              </button>
+                                </button>
+                              </div>
+
+                              {isExpanded && (
+                                <div
+                                  id={groupId}
+                                  role="radiogroup"
+                                  aria-label={`${model} 推理强度`}
+                                  className="flex flex-wrap items-center gap-1 rounded-sm bg-surface-subtle px-1.5 py-1"
+                                >
+                                  {effortOptions.map((option) => {
+                                    const checked = displayedEffort === option.value;
+                                    return (
+                                      <button
+                                        key={option.key}
+                                        type="button"
+                                        role="radio"
+                                        aria-checked={checked}
+                                        disabled={busy}
+                                        onClick={() =>
+                                          void handleSelectEffort(profile, model, option.value)
+                                        }
+                                        className={`h-6 rounded-xs px-2 text-meta transition-colors duration-140 ease-apple focus-visible:ring-2 focus-visible:ring-accent focus-visible:outline-none disabled:opacity-50 ${
+                                          checked
+                                            ? "bg-ink font-medium text-on-ink"
+                                            : "text-fg-secondary hover:bg-fill-hover hover:text-fg"
+                                        }`}
+                                      >
+                                        {option.label}
+                                      </button>
+                                    );
+                                  })}
+                                </div>
+                              )}
                             </li>
                           );
                         })}
