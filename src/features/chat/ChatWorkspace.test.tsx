@@ -616,4 +616,13 @@ describe("ChatWorkspace 键盘交互、流式状态与安全渲染", () => {
     expect(screen.getByText(/企业内部网关/)).toBeInTheDocument();
     expect(screen.queryByText(/Anthropic/)).toBeNull();
   });
+
+  it("首页悬浮输入舱文本框收紧最大高度至 min(140px,22vh) 并具备内部滚动与自适应高度类名", () => {
+    renderWorkspace({ draft: "测试多行输入" });
+
+    const textarea = screen.getByLabelText("输入消息");
+    expect(textarea).toHaveClass("max-h-[min(140px,22vh)]", "min-h-11", "overflow-y-auto");
+    expect(textarea.className).not.toContain("max-h-[200px]");
+    expect(textarea.className).not.toContain("field-sizing-content");
+  });
 });

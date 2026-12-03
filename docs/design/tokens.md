@@ -1,6 +1,6 @@
 ---
 status: active
-updated: 2026-11-30
+updated: 2026-12-03
 ---
 
 # 语义 Token 规范
@@ -42,6 +42,7 @@ updated: 2026-11-30
 | `--surface-subtle` | `bg-surface-subtle` | `#F2F2F5` | `#262629` | 用户消息轻灰块、代码块底、只读区块（只放在 canvas / raised 上，亮色下与 sidebar 对比仅 1.03:1，放进左栏会消失） |
 | `--surface-raised` | `bg-surface-raised` | `#FFFFFF` | `#2C2C2E` | 悬浮输入舱、流内审批卡、弹层与弹窗 |
 | `--surface-glass` | `bg-surface-glass` | `rgb(255 255 255 / 0.84)` | `rgb(28 28 30 / 0.82)` | 仅限粘性顶栏、输入舱过渡与弹层微磨砂（配 `.surface-glass`） |
+| `--surface-scrim` | `bg-surface-scrim` | `rgb(0 0 0 / 0.24)` | `rgb(0 0 0 / 0.52)` | 仅限居中模态对话框遮罩层，不承载文字 |
 
 ### 交互填充层（Fill）
 

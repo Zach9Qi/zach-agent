@@ -24,6 +24,7 @@
   --color-surface-subtle: var(--surface-subtle);
   --color-surface-raised: var(--surface-raised);
   --color-surface-glass: var(--surface-glass);
+  --color-surface-scrim: var(--surface-scrim);
   --color-fill-hover: var(--fill-hover);
   --color-fill-active: var(--fill-active);
   --color-fill-selected: var(--fill-selected);
@@ -105,6 +106,7 @@
   --surface-subtle: #F2F2F5;
   --surface-raised: #FFFFFF;
   --surface-glass: rgb(255 255 255 / 0.84);
+  --surface-scrim: rgb(0 0 0 / 0.24);
   --fill-hover: rgb(0 0 0 / 0.03);
   --fill-active: rgb(0 0 0 / 0.08);
   --fill-selected: rgb(0 0 0 / 0.065);
@@ -140,6 +142,7 @@
     --surface-subtle: #262629;
     --surface-raised: #2C2C2E;
     --surface-glass: rgb(28 28 30 / 0.82);
+    --surface-scrim: rgb(0 0 0 / 0.52);
     --fill-hover: rgb(255 255 255 / 0.07);
     --fill-active: rgb(255 255 255 / 0.12);
     --fill-selected: rgb(255 255 255 / 0.10);
@@ -171,6 +174,7 @@
   --surface-subtle: #262629;
   --surface-raised: #2C2C2E;
   --surface-glass: rgb(28 28 30 / 0.82);
+  --surface-scrim: rgb(0 0 0 / 0.52);
   --fill-hover: rgb(255 255 255 / 0.07);
   --fill-active: rgb(255 255 255 / 0.12);
   --fill-selected: rgb(255 255 255 / 0.10);

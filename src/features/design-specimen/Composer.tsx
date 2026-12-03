@@ -1,12 +1,15 @@
 import { ArrowUp, ChevronDown, Paperclip, Square } from "lucide-react";
-import { useState } from "react";
+import { useRef, useState } from "react";
 
 import { Button } from "@/lib/ui/button";
+import { useAutoResizeTextarea } from "@/lib/ui/use-auto-resize-textarea";
 
 // 底部悬浮输入舱（patterns.md 第 6 节）。文本框无边框，focus-within 的实色 1px 环是唯一焦点指示。
 export function Composer() {
   const [text, setText] = useState("");
   const [generating, setGenerating] = useState(false);
+  const textareaRef = useRef<HTMLTextAreaElement>(null);
+  useAutoResizeTextarea(textareaRef, text);
 
   return (
     <form
@@ -18,12 +21,13 @@ export function Composer() {
       className="rounded-lg bg-surface-raised px-3.5 pt-3 pb-2.5 shadow-composer focus-within:ring-1 focus-within:ring-accent"
     >
       <textarea
+        ref={textareaRef}
         aria-label="输入消息"
         rows={1}
         value={text}
         onChange={(event) => setText(event.target.value)}
         placeholder="描述任务，或用 @ 引用文件"
-        className="block max-h-[200px] min-h-11 w-full resize-none bg-transparent text-body text-fg outline-none field-sizing-content placeholder:text-fg-tertiary"
+        className="block max-h-[min(140px,22vh)] min-h-11 w-full resize-none overflow-y-auto bg-transparent text-body text-fg outline-none placeholder:text-fg-tertiary"
       />
       <div className="mt-1.5 flex items-center gap-1">
         <Button className="-ml-1.5 h-7 gap-1 px-2">

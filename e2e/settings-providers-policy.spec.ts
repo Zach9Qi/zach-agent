@@ -140,28 +140,49 @@ for (const scheme of ["light", "dark"] as const) {
       await page.keyboard.press("Escape");
       await expect(page.getByRole("listbox")).toHaveCount(0);
 
-      // 3. 切回“模型与连接”Tab 展开第一个配置编辑态：同步模型并验证保留自定义模型、关键字筛选与保存。
+      // 3. 切回“模型与连接”Tab 打开第一个配置编辑弹窗：同步模型并验证保留自定义模型、关键字筛选与保存自动关闭。
       await page.getByRole("tab", { name: "模型与连接" }).click();
       await page.getByRole("button", { name: "编辑 Anthropic 官方" }).click();
-      await page.getByRole("button", { name: "同步模型" }).click();
-      const modelList = page.getByRole("list", { name: "模型列表" });
+      const profileDialog = page.getByRole("dialog", { name: "编辑连接配置：Anthropic 官方" });
+      await expect(profileDialog).toBeVisible();
+      await profileDialog.getByRole("button", { name: "同步模型" }).click();
+      const modelList = profileDialog.getByRole("list", { name: "模型列表" });
       await expect(modelList.getByText("claude-opus-4-1")).toBeVisible();
       await expect(modelList.getByText("claude-custom-lab")).toBeVisible();
 
-      const filterInput = page.getByLabel("筛选可用模型");
+      const filterInput = profileDialog.getByLabel("筛选可用模型");
       await filterInput.fill("opus");
       await expect(modelList.getByText("claude-opus-4-1")).toBeVisible();
       await expect(modelList.getByText("claude-custom-lab")).toHaveCount(0);
       await filterInput.fill("");
       await settle(page);
       await page.screenshot({
-        path: testInfo.outputPath(`t028-settings-profile-editor-${scheme}.png`),
+        path: testInfo.outputPath(`t029-settings-profile-dialog-${scheme}.png`),
       });
 
-      await page.getByRole("button", { name: "保存配置" }).click();
+      await profileDialog.getByRole("button", { name: "保存配置" }).click();
+      await expect(profileDialog).toHaveCount(0);
       await expect(page.getByText("连接配置已保存")).toBeVisible();
 
-      // 4. 切到“安全与权限”Tab：验证高危基线，使用自定义 Select 修改默认权限、新增规则、新增禁用路径并保存。
+      // 3b. 删除连接配置弹出二次确认框（默认焦点落“取消”），先取消核验不删除，再确认删除。
+      await page.getByRole("button", { name: "删除连接配置 Anthropic 企业中转" }).click();
+      const deleteDialog = page.getByRole("dialog", { name: "删除连接配置" });
+      await expect(deleteDialog).toBeVisible();
+      await expect(deleteDialog.getByRole("button", { name: "取消" })).toBeFocused();
+      await settle(page);
+      await page.screenshot({
+        path: testInfo.outputPath(`t029-settings-delete-confirm-${scheme}.png`),
+      });
+      await deleteDialog.getByRole("button", { name: "取消" }).click();
+      await expect(deleteDialog).toHaveCount(0);
+      await expect(page.getByText("Anthropic 企业中转")).toBeVisible();
+
+      await page.getByRole("button", { name: "删除连接配置 Anthropic 企业中转" }).click();
+      await page.getByRole("dialog", { name: "删除连接配置" }).getByRole("button", { name: "确认删除" }).click();
+      await expect(page.getByRole("dialog", { name: "删除连接配置" })).toHaveCount(0);
+      await expect(page.getByText("已删除连接配置并清理系统钥匙串密钥")).toBeVisible();
+
+      // 4. 切到“安全与权限”Tab：验证高危基线，使用自定义 Select 修改默认权限、弹窗新增规则、原位新增禁用路径并保存。
       await page.getByRole("tab", { name: "安全与权限" }).click();
       await expect(page.getByRole("heading", { level: 1, name: "安全与权限" })).toBeVisible();
       await expect(page.getByText("高危命令拒绝基线", { exact: true })).toBeVisible();
@@ -170,16 +191,26 @@ for (const scheme of ["light", "dark"] as const) {
       await selectCustomOption(page, "写入文件（file_write）", "允许（工作区内）");
       await selectCustomOption(page, "编辑文件（file_edit）", "一律拒绝");
       await page.getByRole("button", { name: "新增规则" }).click();
+      const ruleDialog = page.getByRole("dialog", { name: "新增自定义规则" });
+      await expect(ruleDialog).toBeVisible();
       await selectCustomOption(page, "策略动作", "允许（allow）");
       await selectCustomOption(page, "目标工具", "terminal_exec（受控终端）");
-      await page.getByLabel("命令模式（可选）").fill("git status*");
-      await page.getByLabel("规则说明").fill("允许只读 git status");
+      // 弹窗内展开 Select 后按 Escape 应只关 Select，不关闭规则对话框。
+      await ruleDialog.getByRole("combobox", { name: "工作区边界" }).click();
+      await expect(page.getByRole("listbox")).toBeVisible();
+      await page.keyboard.press("Escape");
+      await expect(page.getByRole("listbox")).toHaveCount(0);
+      await expect(ruleDialog).toBeVisible();
+
+      await ruleDialog.getByLabel("命令模式（可选）").fill("git status*");
+      await ruleDialog.getByLabel("规则说明").fill("允许只读 git status");
       await settle(page);
       await page.screenshot({
-        path: testInfo.outputPath(`t028-settings-security-editor-${scheme}.png`),
+        path: testInfo.outputPath(`t029-settings-rule-dialog-${scheme}.png`),
       });
 
-      await page.getByRole("button", { name: "应用规则" }).click();
+      await ruleDialog.getByRole("button", { name: "应用规则" }).click();
+      await expect(ruleDialog).toHaveCount(0);
       await page.getByLabel("新增禁用路径").fill("**/*.secret");
       await page.getByRole("button", { name: "添加", exact: true }).click();
       await expect(page.getByRole("list", { name: "禁用路径列表" })).toContainText("**/*.secret");
@@ -208,7 +239,7 @@ for (const scheme of ["light", "dark"] as const) {
       await expect(searchBox).toHaveValue("");
       await expect(page.getByRole("heading", { level: 1, name: "安全与权限" })).toBeVisible();
 
-      // 6. 切到“关于”Tab 并截图核验后返回对话。
+      // 6. 切到“关于”Tab 并截图核验后返回对话，验证首页输入框自适应撑高在 140px 上限封顶滚动态与清空回缩。
       await page.getByRole("tab", { name: "关于" }).click();
       await expect(page.getByRole("heading", { level: 1, name: "关于" })).toBeVisible();
       await settle(page);
@@ -218,6 +249,73 @@ for (const scheme of ["light", "dark"] as const) {
       await page.getByRole("button", { name: "返回对话" }).click();
       await expect(page.getByRole("navigation", { name: "侧栏" })).toBeVisible();
 
+      const composer = page.getByLabel("输入消息");
+      const emptyMetrics = await composer.evaluate((el) => ({
+        clientHeight: el.clientHeight,
+        scrollHeight: el.scrollHeight,
+      }));
+      expect(emptyMetrics.clientHeight).toBeLessThanOrEqual(48);
+
+      const multiLines = Array.from({ length: 12 }, (_, idx) => `第 ${idx + 1} 行多行需求输入测试内容`).join("\n");
+      await composer.fill(multiLines);
+      const overflowMetrics = await composer.evaluate((el) => ({
+        clientHeight: el.clientHeight,
+        scrollHeight: el.scrollHeight,
+      }));
+      expect(overflowMetrics.clientHeight).toBeGreaterThan(emptyMetrics.clientHeight);
+      expect(overflowMetrics.clientHeight).toBeLessThanOrEqual(141);
+      expect(overflowMetrics.scrollHeight).toBeGreaterThan(overflowMetrics.clientHeight);
+      await settle(page);
+      await page.screenshot({
+        path: testInfo.outputPath(`t029-composer-scroll-${scheme}.png`),
+      });
+
+      await composer.fill("");
+      const resetMetrics = await composer.evaluate((el) => ({
+        clientHeight: el.clientHeight,
+      }));
+      expect(resetMetrics.clientHeight).toBeLessThanOrEqual(48);
+
+      // 7. 切至 880x560 最小窗口尺寸：核验输入舱按 22vh 自动收敛至 <=125px 且弹窗主体独立滚动、底栏按钮始终在视口内。
+      await page.setViewportSize({ width: 880, height: 560 });
+      await composer.fill(multiLines);
+      const minWindowComposer = await composer.evaluate((el) => ({
+        clientHeight: el.clientHeight,
+        scrollHeight: el.scrollHeight,
+      }));
+      expect(minWindowComposer.clientHeight).toBeLessThanOrEqual(125);
+      expect(minWindowComposer.scrollHeight).toBeGreaterThan(minWindowComposer.clientHeight);
+      await composer.fill("");
+
+      await page.getByRole("button", { name: "设置", exact: true }).click();
+      await page.getByRole("tab", { name: "模型与连接" }).click();
+      await page.getByRole("button", { name: "编辑 Anthropic 官方" }).click();
+      const compactDialog = page.getByRole("dialog", { name: "编辑连接配置：Anthropic 官方" });
+      await expect(compactDialog).toBeVisible();
+      const saveBtnBox = await compactDialog.getByRole("button", { name: "保存配置" }).boundingBox();
+      expect(saveBtnBox).not.toBeNull();
+      if (saveBtnBox) {
+        expect(saveBtnBox.y + saveBtnBox.height).toBeLessThanOrEqual(560);
+      }
+      const dialogScrollable = await compactDialog.evaluate((dialogEl) => {
+        const scroller = dialogEl.querySelector(".overflow-y-auto");
+        if (!scroller) return null;
+        return {
+          clientHeight: scroller.clientHeight,
+          scrollHeight: scroller.scrollHeight,
+        };
+      });
+      expect(dialogScrollable).not.toBeNull();
+      if (dialogScrollable) {
+        expect(dialogScrollable.scrollHeight).toBeGreaterThan(dialogScrollable.clientHeight);
+      }
+      await settle(page);
+      await page.screenshot({
+        path: testInfo.outputPath(`t029-min-window-dialog-${scheme}.png`),
+      });
+      await compactDialog.getByRole("button", { name: "取消" }).click();
+      await expect(compactDialog).toHaveCount(0);
+
       // 校验核心 IPC 命令均按契约触发，且 save_security_policy 绝不携带 enableHighRiskCommandBaseline。
       const commands = await readInvokedCommands(page);
       expect(commands).toContain("get_runtime_status");
@@ -225,6 +323,7 @@ for (const scheme of ["light", "dark"] as const) {
       expect(commands).toContain("set_active_model");
       expect(commands).toContain("sync_provider_models");
       expect(commands).toContain("save_provider_profile");
+      expect(commands).toContain("delete_provider_profile");
       expect(commands).toContain("save_security_policy");
 
       const calls = await readInvokedCalls(page);

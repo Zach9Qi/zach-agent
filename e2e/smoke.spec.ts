@@ -195,16 +195,20 @@ test.describe("桌面双栏工作台端到端冒烟路径", () => {
     await expect(page.getByText("agent-core 0.1.0")).toBeVisible();
     await expect(page.getByText("桌面壳 0.2.0")).toBeVisible();
 
-    // 切到“模型与连接”Tab，展开默认连接配置表单并保存新 API Key：密码框立即清空，状态切为“已存入系统钥匙串”，localStorage 零密钥。
+    // 切到“模型与连接”Tab，打开默认连接配置弹窗并保存新 API Key：保存成功后弹窗自动关闭，重开密码框清空且状态切为“已存入系统钥匙串”，localStorage 零密钥。
     await page.getByRole("tab", { name: "模型与连接" }).click();
     await expect(page.getByRole("heading", { level: 1, name: "模型与连接" })).toBeVisible();
     await page.getByRole("button", { name: "编辑 Anthropic 默认" }).click();
-    const keyInput = page.getByLabel("API 密钥");
-    await keyInput.fill("sk-ant-e2e-secret-token");
-    await page.getByRole("button", { name: "保存配置" }).click();
+    let editDialog = page.getByRole("dialog", { name: "编辑连接配置：Anthropic 默认" });
+    await expect(editDialog).toBeVisible();
+    await editDialog.getByLabel("API 密钥").fill("sk-ant-e2e-secret-token");
+    await editDialog.getByRole("button", { name: "保存配置" }).click();
+    await expect(editDialog).toHaveCount(0);
 
-    await expect(page.getByText("已存入系统钥匙串")).toBeVisible();
-    await expect(keyInput).toHaveValue("");
+    await page.getByRole("button", { name: "编辑 Anthropic 默认" }).click();
+    editDialog = page.getByRole("dialog", { name: "编辑连接配置：Anthropic 默认" });
+    await expect(editDialog.getByText("已存入系统钥匙串")).toBeVisible();
+    await expect(editDialog.getByLabel("API 密钥")).toHaveValue("");
 
     const storageSnapshot = await page.evaluate(() => {
       const entries: Array<[string, string]> = [];
@@ -216,20 +220,22 @@ test.describe("桌面双栏工作台端到端冒烟路径", () => {
     });
     expect(storageSnapshot).toEqual([["zach-agent:theme", "light"]]);
 
-    // 提交非法 URL 报错时内联展示 role=alert 且不丢失“已存入系统钥匙串”指示。
-    const urlInput = page.getByLabel("Base URL");
+    // 提交非法 URL 报错时弹窗保持打开、内联展示 role=alert 且不丢失“已存入系统钥匙串”指示。
+    const urlInput = editDialog.getByLabel("Base URL");
     await urlInput.fill("file:///etc/passwd");
-    await page.getByRole("button", { name: "保存配置" }).click();
+    await editDialog.getByRole("button", { name: "保存配置" }).click();
 
-    const alert = page.getByRole("alert");
+    const alert = editDialog.getByRole("alert");
     await expect(alert).toBeVisible();
     await expect(alert).toContainText("仅允许 http:// 或 https:// 协议");
-    await expect(page.getByText("已存入系统钥匙串")).toBeVisible();
+    await expect(editDialog.getByText("已存入系统钥匙串")).toBeVisible();
 
-    // 恢复合法 URL 后测试清除密钥。
+    // 恢复合法 URL 后测试清除密钥，弹窗保持打开并更新钥匙串状态。
     await urlInput.fill("https://api.anthropic.com");
-    await page.getByRole("button", { name: "清除密钥" }).click();
-    await expect(page.getByText("尚未配置密钥")).toBeVisible();
+    await editDialog.getByRole("button", { name: "清除密钥" }).click();
+    await expect(editDialog.getByText("尚未配置密钥")).toBeVisible();
+    await editDialog.getByRole("button", { name: "关闭对话框" }).click();
+    await expect(editDialog).toHaveCount(0);
 
     expect(await readInvokedCommands(page)).toContain("app_info");
     expect(errors.pageErrors).toEqual([]);
