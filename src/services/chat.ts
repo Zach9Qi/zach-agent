@@ -5,6 +5,7 @@ import type {
   CancelRunAck,
   CancelRunInput,
   ChatStreamEnvelope,
+  DeleteProviderProfileInput,
   DeleteSessionAck,
   IpcError,
   IpcErrorCode,
@@ -12,13 +13,18 @@ import type {
   ResolveApprovalAck,
   ResolveApprovalInput,
   RuntimeStatusDto,
-  SaveConnectionConfigInput,
+  SaveProviderProfileInput,
+  SaveSecurityPolicyInput,
+  SecurityPolicyDto,
   SendMessageInput,
   SessionDetailDto,
   SessionIdInput,
   SessionSummaryDto,
+  SetActiveModelInput,
   SetSessionWorkspaceInput,
   StartRunAck,
+  SyncProviderModelsInput,
+  SyncProviderModelsResult,
 } from "@/types/chat";
 
 import { isTauriDesktop } from "./window";
@@ -84,9 +90,75 @@ export async function getRuntimeStatus(): Promise<RuntimeStatusDto> {
   }
 }
 
-export async function saveConnectionConfig(input: SaveConnectionConfigInput): Promise<RuntimeStatusDto> {
+export async function saveProviderProfile(
+  input: SaveProviderProfileInput,
+): Promise<RuntimeStatusDto> {
+  if (!isTauriDesktop()) {
+    throw previewRuntimeUnavailableError("保存连接配置与钥匙串密钥");
+  }
   try {
-    return await invoke<RuntimeStatusDto>("save_connection_config", { input });
+    return await invoke<RuntimeStatusDto>("save_provider_profile", { input });
+  } catch (error) {
+    throw normalizeIpcError(error);
+  }
+}
+
+export async function deleteProviderProfile(
+  input: DeleteProviderProfileInput,
+): Promise<RuntimeStatusDto> {
+  if (!isTauriDesktop()) {
+    throw previewRuntimeUnavailableError("删除连接配置");
+  }
+  try {
+    return await invoke<RuntimeStatusDto>("delete_provider_profile", { input });
+  } catch (error) {
+    throw normalizeIpcError(error);
+  }
+}
+
+export async function setActiveModel(input: SetActiveModelInput): Promise<RuntimeStatusDto> {
+  if (!isTauriDesktop()) {
+    throw previewRuntimeUnavailableError("切换激活模型");
+  }
+  try {
+    return await invoke<RuntimeStatusDto>("set_active_model", { input });
+  } catch (error) {
+    throw normalizeIpcError(error);
+  }
+}
+
+export async function syncProviderModels(
+  input: SyncProviderModelsInput,
+): Promise<SyncProviderModelsResult> {
+  if (!isTauriDesktop()) {
+    throw previewRuntimeUnavailableError("同步远端模型列表");
+  }
+  try {
+    return await invoke<SyncProviderModelsResult>("sync_provider_models", { input });
+  } catch (error) {
+    throw normalizeIpcError(error);
+  }
+}
+
+export async function getSecurityPolicy(): Promise<SecurityPolicyDto> {
+  if (!isTauriDesktop()) {
+    throw previewRuntimeUnavailableError("读取持久化安全策略");
+  }
+  try {
+    return await invoke<SecurityPolicyDto>("get_security_policy");
+  } catch (error) {
+    throw normalizeIpcError(error);
+  }
+}
+
+export async function saveSecurityPolicy(
+  input: SaveSecurityPolicyInput,
+): Promise<SecurityPolicyDto> {
+  if (!isTauriDesktop()) {
+    throw previewRuntimeUnavailableError("保存安全策略配置");
+  }
+  try {
+    return await invoke<SecurityPolicyDto>("save_security_policy", { input });
   } catch (error) {
     throw normalizeIpcError(error);
   }

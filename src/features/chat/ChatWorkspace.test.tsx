@@ -8,15 +8,39 @@ import { ChatWorkspace } from "./ChatWorkspace";
 
 const readyStatus: RuntimeStatusDto = {
   platform: "windows",
-  provider: "anthropic",
-  model: "claude-sonnet-4-5",
-  baseUrl: "https://api.anthropic.com",
-  authMode: "api_key",
-  apiKeyConfigured: true,
+  activeProfileId: "ant-main",
+  activeModel: "claude-sonnet-4-5",
+  profiles: [
+    {
+      id: "ant-main",
+      name: "Anthropic 官方",
+      protocol: "anthropic_messages",
+      baseUrl: "https://api.anthropic.com",
+      anthropic: { authMode: "api_key" },
+      syncedModels: ["claude-sonnet-4-5"],
+      customModels: ["claude-opus-4-1"],
+      apiKeyConfigured: true,
+    },
+    {
+      id: "chat-relay",
+      name: "OpenAI Chat 网关",
+      protocol: "openai_chat_completions",
+      baseUrl: "https://relay.example.com",
+      openaiChat: {
+        systemRole: "developer",
+        maxTokensParam: "max_completion_tokens",
+        includeUsage: true,
+      },
+      syncedModels: ["deepseek-chat"],
+      customModels: [],
+      apiKeyConfigured: false,
+    },
+  ],
 };
 
 function renderWorkspace(overrides?: {
   isDesktop?: boolean;
+  runtimeStatus?: RuntimeStatusDto | null;
   messages?: ChatMessage[];
   draft?: string;
   isStreaming?: boolean;
@@ -27,6 +51,7 @@ function renderWorkspace(overrides?: {
   onSend?: () => void;
   onStop?: () => void;
   onOpenSettings?: () => void;
+  onSelectActiveModel?: (profileId: string, model: string) => Promise<void>;
   onPickWorkspace?: () => Promise<boolean>;
   onApplyWorkspacePath?: (path: string) => Promise<boolean>;
   onClearWorkspace?: () => Promise<boolean>;
@@ -35,7 +60,9 @@ function renderWorkspace(overrides?: {
   return render(
     <ChatWorkspace
       isDesktop={overrides?.isDesktop ?? true}
-      runtimeStatus={readyStatus}
+      runtimeStatus={
+        overrides && "runtimeStatus" in overrides ? (overrides.runtimeStatus ?? null) : readyStatus
+      }
       runtimeLoading={false}
       runtimeError={null}
       messages={overrides?.messages ?? []}
@@ -49,6 +76,9 @@ function renderWorkspace(overrides?: {
       onSend={overrides?.onSend ?? vi.fn()}
       onStop={overrides?.onStop ?? vi.fn()}
       onOpenSettings={overrides?.onOpenSettings ?? vi.fn()}
+      {...(overrides?.onSelectActiveModel
+        ? { onSelectActiveModel: overrides.onSelectActiveModel }
+        : {})}
       {...(overrides?.onPickWorkspace ? { onPickWorkspace: overrides.onPickWorkspace } : {})}
       {...(overrides?.onApplyWorkspacePath
         ? { onApplyWorkspacePath: overrides.onApplyWorkspacePath }
@@ -438,5 +468,145 @@ describe("ChatWorkspace 键盘交互、流式状态与安全渲染", () => {
     expect(denyButtons).toHaveLength(2);
     expect(denyButtons[0]).not.toHaveFocus();
     expect(denyButtons[1]).toHaveFocus();
+  });
+
+  it("ModelSwitcher 浮层按 Profile 分组切换模型、捕获阶段 Escape 不误伤停止生成、支持直达设置与预览提示", async () => {
+    const onSelectActiveModel = vi.fn().mockResolvedValue(undefined);
+    const onOpenSettings = vi.fn();
+    const onStop = vi.fn();
+
+    const { rerender } = renderWorkspace({
+      isStreaming: true,
+      onSelectActiveModel,
+      onOpenSettings,
+      onStop,
+    });
+
+    const trigger = screen.getByRole("button", { name: "模型配置：claude-sonnet-4-5" });
+    await userEvent.click(trigger);
+
+    const dialog = screen.getByRole("dialog", { name: "切换模型" });
+    expect(dialog).toHaveTextContent("Anthropic 官方 · Anthropic");
+    expect(dialog).toHaveTextContent("OpenAI Chat 网关 · OpenAI Chat");
+    expect(within(dialog).getByText("未配密钥")).toBeInTheDocument();
+
+    // 流式生成期间打开浮层按 Escape 仅关闭浮层，不误触 onStop。
+    fireEvent.keyDown(window, { key: "Escape" });
+    expect(screen.queryByRole("dialog", { name: "切换模型" })).toBeNull();
+    expect(onStop).not.toHaveBeenCalled();
+
+    // 重新打开并跨 Profile 选择模型。
+    await userEvent.click(trigger);
+    await userEvent.click(screen.getByRole("button", { name: "deepseek-chat" }));
+    expect(onSelectActiveModel).toHaveBeenCalledWith("chat-relay", "deepseek-chat");
+    expect(screen.queryByRole("dialog", { name: "切换模型" })).toBeNull();
+
+    // 点击底部入口直达设置页。
+    await userEvent.click(trigger);
+    await userEvent.click(screen.getByRole("button", { name: "管理连接与模型..." }));
+    expect(onOpenSettings).toHaveBeenCalledOnce();
+
+    // 浏览器预览模式提示仅桌面端可用。
+    rerender(
+      <ChatWorkspace
+        isDesktop={false}
+        runtimeStatus={null}
+        runtimeLoading={false}
+        runtimeError={null}
+        messages={[]}
+        draft=""
+        isStreaming={false}
+        chatError={null}
+        onDraftChange={vi.fn()}
+        onSend={vi.fn()}
+        onStop={vi.fn()}
+        onOpenSettings={onOpenSettings}
+      />,
+    );
+    await userEvent.click(screen.getByRole("button", { name: "模型配置：模型（预览）" }));
+    expect(screen.getByRole("dialog", { name: "切换模型" })).toHaveTextContent(
+      "当前为浏览器预览模式，切换模型与同步配置仅在桌面应用中可用",
+    );
+  });
+
+  it("ChatEmptyState 正确区分无连接配置、无可用模型与未配密钥三态且不硬编码 Anthropic", () => {
+    const { rerender } = renderWorkspace({
+      runtimeStatus: {
+        platform: "windows",
+        activeProfileId: null,
+        activeModel: null,
+        profiles: [],
+      },
+    });
+    expect(screen.getByRole("heading", { level: 1, name: "尚未配置模型连接" })).toBeInTheDocument();
+
+    rerender(
+      <ChatWorkspace
+        isDesktop
+        runtimeStatus={{
+          platform: "windows",
+          activeProfileId: "chat-relay",
+          activeModel: null,
+          profiles: [
+            {
+              id: "chat-relay",
+              name: "企业内部网关",
+              protocol: "openai_chat_completions",
+              baseUrl: "https://gw.internal",
+              syncedModels: [],
+              customModels: [],
+              apiKeyConfigured: true,
+            },
+          ],
+        }}
+        runtimeLoading={false}
+        runtimeError={null}
+        messages={[]}
+        draft=""
+        isStreaming={false}
+        chatError={null}
+        onDraftChange={vi.fn()}
+        onSend={vi.fn()}
+        onStop={vi.fn()}
+        onOpenSettings={vi.fn()}
+      />,
+    );
+    expect(screen.getByRole("heading", { level: 1, name: "尚未选择可用模型" })).toBeInTheDocument();
+    expect(screen.getByText(/当前连接配置「企业内部网关」尚未添加或同步模型/)).toBeInTheDocument();
+
+    rerender(
+      <ChatWorkspace
+        isDesktop
+        runtimeStatus={{
+          platform: "windows",
+          activeProfileId: "chat-relay",
+          activeModel: "deepseek-chat",
+          profiles: [
+            {
+              id: "chat-relay",
+              name: "企业内部网关",
+              protocol: "openai_chat_completions",
+              baseUrl: "https://gw.internal",
+              syncedModels: ["deepseek-chat"],
+              customModels: [],
+              apiKeyConfigured: false,
+            },
+          ],
+        }}
+        runtimeLoading={false}
+        runtimeError={null}
+        messages={[]}
+        draft=""
+        isStreaming={false}
+        chatError={null}
+        onDraftChange={vi.fn()}
+        onSend={vi.fn()}
+        onStop={vi.fn()}
+        onOpenSettings={vi.fn()}
+      />,
+    );
+    expect(screen.getByRole("heading", { level: 1, name: "尚未配置 API 密钥" })).toBeInTheDocument();
+    expect(screen.getByText(/企业内部网关/)).toBeInTheDocument();
+    expect(screen.queryByText(/Anthropic/)).toBeNull();
   });
 });

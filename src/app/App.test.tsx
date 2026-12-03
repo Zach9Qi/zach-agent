@@ -7,18 +7,24 @@ import type {
   CancelRunInput,
   ChatMessageDto,
   ChatStreamEnvelope,
+  DeleteProviderProfileInput,
   IpcError,
   Platform,
+  ProviderProfileDto,
   RenameSessionInput,
   ResolveApprovalInput,
   RuntimeStatusDto,
-  SaveConnectionConfigInput,
+  SaveProviderProfileInput,
+  SaveSecurityPolicyInput,
+  SecurityPolicyDto,
   SendMessageInput,
   SessionDetailDto,
   SessionIdInput,
   SessionSummaryDto,
+  SetActiveModelInput,
   SetSessionWorkspaceInput,
   StartRunAck,
+  SyncProviderModelsInput,
 } from "@/types/chat";
 
 import { App } from "./App";
@@ -57,13 +63,18 @@ interface DesktopTestHarness {
   setStatus: (status: RuntimeStatusDto) => void;
   sendInputs: SendMessageInput[];
   cancelInputs: CancelRunInput[];
-  saveInputs: SaveConnectionConfigInput[];
+  saveProfileInputs: SaveProviderProfileInput[];
+  deleteProfileInputs: DeleteProviderProfileInput[];
+  setActiveModelInputs: SetActiveModelInput[];
+  syncModelsInputs: SyncProviderModelsInput[];
+  savePolicyInputs: SaveSecurityPolicyInput[];
   renameInputs: RenameSessionInput[];
   deleteInputs: SessionIdInput[];
   workspaceInputs: SetSessionWorkspaceInput[];
   resolveApprovalInputs: ResolveApprovalInput[];
   dialogPaths: Array<string | null>;
   resolveApprovalQueue: Array<{ resolved?: boolean; error?: IpcError }>;
+  syncModelsResult?: string[] | undefined;
   failNextSend?: { code: string; message: string; retryable: boolean } | undefined;
   failNextSave?: { code: string; message: string; retryable: boolean } | undefined;
   deferNextSend?: boolean | undefined;
@@ -73,20 +84,62 @@ interface DesktopTestHarness {
   resolveDeferredList?: (() => void) | undefined;
 }
 
+const DEFAULT_DENIED_PATTERNS = [
+  "**/.env",
+  "**/.env.*",
+  "**/secrets/**",
+  "secrets/**",
+  "**/*.pem",
+  "**/*.key",
+  "**/*.p12",
+  "**/*.pfx",
+  "**/.git/credentials",
+];
+
+function makeDefaultStatus(platform: Platform, apiKeyConfigured: boolean): RuntimeStatusDto {
+  return {
+    platform,
+    activeProfileId: "anthropic-default",
+    activeModel: "claude-sonnet-4-5",
+    profiles: [
+      {
+        id: "anthropic-default",
+        name: "Anthropic 默认",
+        protocol: "anthropic_messages",
+        baseUrl: "https://api.anthropic.com",
+        anthropic: { authMode: "api_key" },
+        syncedModels: ["claude-sonnet-4-5"],
+        customModels: [],
+        apiKeyConfigured,
+      },
+    ],
+  };
+}
+
 function setupDesktopMock(options?: {
   platform?: Platform;
   apiKeyConfigured?: boolean;
+  initialStatus?: RuntimeStatusDto;
+  initialPolicy?: SecurityPolicyDto;
   initialSessions?: SessionSummaryDto[];
   initialMessages?: Record<string, ChatMessageDto[]>;
   deferInitialList?: boolean;
 }): DesktopTestHarness {
-  let status: RuntimeStatusDto = {
-    platform: options?.platform ?? "windows",
-    provider: "anthropic",
-    model: "claude-sonnet-4-5",
-    baseUrl: "https://api.anthropic.com",
-    authMode: "api_key",
-    apiKeyConfigured: options?.apiKeyConfigured ?? true,
+  let status: RuntimeStatusDto =
+    options?.initialStatus ??
+    makeDefaultStatus(options?.platform ?? "windows", options?.apiKeyConfigured ?? true);
+  let policy: SecurityPolicyDto = options?.initialPolicy ?? {
+    builtinDefaults: {
+      fileRead: "allow",
+      fileList: "allow",
+      fileWrite: "ask",
+      fileEdit: "ask",
+      terminalExec: "ask",
+    },
+    customRules: [],
+    deniedPathPatterns: [...DEFAULT_DENIED_PATTERNS],
+    defaultDeniedPathPatterns: [...DEFAULT_DENIED_PATTERNS],
+    enableHighRiskCommandBaseline: true,
   };
 
   const sessionMap = new Map<string, SessionSummaryDto>();
@@ -104,7 +157,11 @@ function setupDesktopMock(options?: {
   const channels = new Map<string, string>();
   const sendInputs: SendMessageInput[] = [];
   const cancelInputs: CancelRunInput[] = [];
-  const saveInputs: SaveConnectionConfigInput[] = [];
+  const saveProfileInputs: SaveProviderProfileInput[] = [];
+  const deleteProfileInputs: DeleteProviderProfileInput[] = [];
+  const setActiveModelInputs: SetActiveModelInput[] = [];
+  const syncModelsInputs: SyncProviderModelsInput[] = [];
+  const savePolicyInputs: SaveSecurityPolicyInput[] = [];
   const renameInputs: RenameSessionInput[] = [];
   const deleteInputs: SessionIdInput[] = [];
   const workspaceInputs: SetSessionWorkspaceInput[] = [];
@@ -124,12 +181,27 @@ function setupDesktopMock(options?: {
       .sort((a, b) => b.updatedAtMs - a.updatedAtMs || b.createdAtMs - a.createdAtMs || a.id.localeCompare(b.id));
   }
 
+  function cloneStatus(): RuntimeStatusDto {
+    return {
+      ...status,
+      profiles: status.profiles.map((p) => ({
+        ...p,
+        syncedModels: [...p.syncedModels],
+        customModels: [...p.customModels],
+      })),
+    };
+  }
+
   const harness: DesktopTestHarness = {
     invoke: vi.fn<InvokeFn>(),
     channels,
     sendInputs,
     cancelInputs,
-    saveInputs,
+    saveProfileInputs,
+    deleteProfileInputs,
+    setActiveModelInputs,
+    syncModelsInputs,
+    savePolicyInputs,
     renameInputs,
     deleteInputs,
     workspaceInputs,
@@ -184,7 +256,33 @@ function setupDesktopMock(options?: {
           shellVersion: "0.2.0",
         });
       case "get_runtime_status":
-        return Promise.resolve(status);
+        return Promise.resolve(cloneStatus());
+      case "get_security_policy":
+        return Promise.resolve({
+          ...policy,
+          builtinDefaults: { ...policy.builtinDefaults },
+          customRules: policy.customRules.map((r) => ({ ...r })),
+          deniedPathPatterns: [...policy.deniedPathPatterns],
+          defaultDeniedPathPatterns: [...policy.defaultDeniedPathPatterns],
+        });
+      case "save_security_policy": {
+        const input = args.input as SaveSecurityPolicyInput;
+        savePolicyInputs.push(input);
+        policy = {
+          ...policy,
+          builtinDefaults: { ...input.builtinDefaults },
+          customRules: input.customRules.map((r) => ({ ...r })),
+          deniedPathPatterns: [...input.deniedPathPatterns],
+          enableHighRiskCommandBaseline: true,
+        };
+        return Promise.resolve({
+          ...policy,
+          builtinDefaults: { ...policy.builtinDefaults },
+          customRules: policy.customRules.map((r) => ({ ...r })),
+          deniedPathPatterns: [...policy.deniedPathPatterns],
+          defaultDeniedPathPatterns: [...policy.defaultDeniedPathPatterns],
+        });
+      }
       case "list_sessions": {
         if (deferFirstList) {
           deferFirstList = false;
@@ -308,26 +406,97 @@ function setupDesktopMock(options?: {
         messagesMap.delete(input.sessionId);
         return Promise.resolve({ deleted });
       }
-      case "save_connection_config": {
-        const input = args.input as SaveConnectionConfigInput;
-        saveInputs.push(input);
+      case "save_provider_profile": {
+        const input = args.input as SaveProviderProfileInput;
+        saveProfileInputs.push(input);
         if (harness.failNextSave) {
           const err = harness.failNextSave;
           harness.failNextSave = undefined;
           return Promise.reject(err);
         }
-        status = {
-          ...status,
-          model: input.model,
+        const existingIdx = status.profiles.findIndex((p) => p.id === input.id);
+        const prevConfigured =
+          existingIdx >= 0 ? (status.profiles[existingIdx]?.apiKeyConfigured ?? false) : false;
+        const nextProfile: ProviderProfileDto = {
+          id: input.id,
+          name: input.name,
+          protocol: input.protocol,
           baseUrl: input.baseUrl,
-          authMode: input.authMode,
+          ...(input.anthropic ? { anthropic: input.anthropic } : {}),
+          ...(input.openaiChat ? { openaiChat: input.openaiChat } : {}),
+          syncedModels: [...input.syncedModels],
+          customModels: [...input.customModels],
           apiKeyConfigured: input.clearApiKey
             ? false
             : input.apiKey
               ? true
-              : status.apiKeyConfigured,
+              : prevConfigured,
         };
-        return Promise.resolve(status);
+        const nextProfiles = [...status.profiles];
+        if (existingIdx >= 0) {
+          nextProfiles[existingIdx] = nextProfile;
+        } else {
+          nextProfiles.push(nextProfile);
+        }
+        const available = [...nextProfile.syncedModels, ...nextProfile.customModels];
+        let nextActiveProfileId = status.activeProfileId;
+        let nextActiveModel = status.activeModel;
+        if (input.activate || nextActiveProfileId === null) {
+          nextActiveProfileId = nextProfile.id;
+        }
+        if (nextActiveProfileId === nextProfile.id) {
+          nextActiveModel =
+            input.preferredModel && available.includes(input.preferredModel)
+              ? input.preferredModel
+              : nextActiveModel && available.includes(nextActiveModel)
+                ? nextActiveModel
+                : (available[0] ?? null);
+        }
+        status = {
+          ...status,
+          profiles: nextProfiles,
+          activeProfileId: nextActiveProfileId,
+          activeModel: nextActiveModel,
+        };
+        return Promise.resolve(cloneStatus());
+      }
+      case "delete_provider_profile": {
+        const input = args.input as DeleteProviderProfileInput;
+        deleteProfileInputs.push(input);
+        const nextProfiles = status.profiles.filter((p) => p.id !== input.profileId);
+        let nextActiveProfileId = status.activeProfileId;
+        let nextActiveModel = status.activeModel;
+        if (nextActiveProfileId === input.profileId) {
+          const fallback = nextProfiles[0] ?? null;
+          nextActiveProfileId = fallback?.id ?? null;
+          nextActiveModel = fallback
+            ? (fallback.syncedModels[0] ?? fallback.customModels[0] ?? null)
+            : null;
+        }
+        status = {
+          ...status,
+          profiles: nextProfiles,
+          activeProfileId: nextActiveProfileId,
+          activeModel: nextActiveModel,
+        };
+        return Promise.resolve(cloneStatus());
+      }
+      case "set_active_model": {
+        const input = args.input as SetActiveModelInput;
+        setActiveModelInputs.push(input);
+        status = {
+          ...status,
+          activeProfileId: input.profileId,
+          activeModel: input.model,
+        };
+        return Promise.resolve(cloneStatus());
+      }
+      case "sync_provider_models": {
+        const input = args.input as SyncProviderModelsInput;
+        syncModelsInputs.push(input);
+        return Promise.resolve({
+          models: harness.syncModelsResult ?? ["claude-sonnet-4-5", "claude-opus-4-1"],
+        });
       }
       case "send_message": {
         const input = args.input as SendMessageInput;
@@ -337,10 +506,18 @@ function setupDesktopMock(options?: {
           harness.failNextSend = undefined;
           return Promise.reject(err);
         }
-        if (!status.apiKeyConfigured) {
+        const activeProfile = status.profiles.find((p) => p.id === status.activeProfileId) ?? null;
+        if (!activeProfile || !status.activeModel) {
+          return Promise.reject({
+            code: "INVALID_INPUT",
+            message: "尚未选择可用的模型连接配置",
+            retryable: false,
+          });
+        }
+        if (!activeProfile.apiKeyConfigured) {
           return Promise.reject({
             code: "MISSING_API_KEY",
-            message: "系统钥匙串中未配置 Anthropic API Key",
+            message: `系统钥匙串中未配置「${activeProfile.name}」的 API Key`,
             retryable: false,
           });
         }
@@ -351,7 +528,7 @@ function setupDesktopMock(options?: {
           sessionMap.set(sessionId, {
             id: sessionId,
             title: input.content.trim().slice(0, 48) || "新对话",
-            model: status.model,
+            model: status.activeModel,
             ...(input.workspaceRoot ? { workspaceRoot: input.workspaceRoot } : {}),
             createdAtMs: now,
             updatedAtMs: now,
@@ -506,6 +683,8 @@ describe("App 桌面工作台：跨平台窗口、设置、流式对话与多会
     expect(document.documentElement.dataset.theme).toBe("dark");
     expect(window.localStorage.getItem(THEME_STORAGE_KEY)).toBe("dark");
 
+    // 点击“编辑”展开默认配置表单，保存密钥并校验密码框清空与 localStorage 零密钥。
+    await userEvent.click(screen.getByRole("button", { name: "编辑" }));
     const keyInput = screen.getByLabelText("API 密钥") as HTMLInputElement;
     await userEvent.type(keyInput, "sk-ant-super-secret-value");
     await userEvent.click(screen.getByRole("button", { name: "保存配置" }));
@@ -683,14 +862,7 @@ describe("App 桌面工作台：跨平台窗口、设置、流式对话与多会
     expect(missingAlert).toHaveTextContent("尚未配置 API 密钥");
     expect(missingAlert).toHaveClass("bg-danger-soft", "text-danger", "text-ui", "rounded-sm");
 
-    harness.setStatus({
-      platform: "windows",
-      provider: "anthropic",
-      model: "claude-sonnet-4-5",
-      baseUrl: "https://api.anthropic.com",
-      authMode: "api_key",
-      apiKeyConfigured: true,
-    });
+    harness.setStatus(makeDefaultStatus("windows", true));
     harness.failNextSend = {
       code: "RUN_ALREADY_ACTIVE",
       message: "该会话已有正在运行的任务",
@@ -1567,6 +1739,68 @@ describe("App 桌面工作台：跨平台窗口、设置、流式对话与多会
     );
     await screen.findByText("第二轮回复");
     expect(document.querySelectorAll("[data-approval-card]")).toHaveLength(0);
+  });
+
+  it("支持同协议多配置新增、/v1/models 同步、持久化安全策略保存与输入舱 ModelSwitcher 跨配置切换", async () => {
+    const harness = setupDesktopMock({
+      platform: "windows",
+      apiKeyConfigured: true,
+    });
+    harness.syncModelsResult = ["claude-sonnet-4-5", "claude-opus-4-1"];
+    render(<App />);
+
+    await screen.findByRole("heading", { level: 1, name: "开始新对话" });
+
+    // 从输入舱 ModelSwitcher 底部直达设置页。
+    await userEvent.click(screen.getByRole("button", { name: "模型配置：claude-sonnet-4-5" }));
+    await userEvent.click(screen.getByRole("button", { name: "管理连接与模型..." }));
+    await screen.findByRole("heading", { level: 1, name: "设置" });
+
+    // 新增同协议第二个 Anthropic 中转配置，并先加自定义模型再同步。
+    await userEvent.click(screen.getByRole("button", { name: "新增配置" }));
+    await userEvent.type(screen.getByLabelText("配置名称"), "Anthropic 中转");
+    const urlInput = screen.getByLabelText("Base URL");
+    await userEvent.clear(urlInput);
+    await userEvent.type(urlInput, "https://relay.example.com");
+    await userEvent.type(screen.getByLabelText("API 密钥"), "sk-ant-relay-key");
+    await userEvent.type(screen.getByLabelText("手动添加模型"), "claude-custom-fast");
+    await userEvent.click(screen.getAllByRole("button", { name: "添加" })[0] as HTMLElement);
+    await userEvent.click(screen.getByRole("button", { name: "同步模型" }));
+
+    await waitFor(() => {
+      expect(harness.syncModelsInputs).toHaveLength(1);
+    });
+    await userEvent.click(screen.getByRole("button", { name: "保存配置" }));
+    await waitFor(() => {
+      expect(harness.saveProfileInputs).toHaveLength(1);
+    });
+    expect(harness.saveProfileInputs[0]).toMatchObject({
+      name: "Anthropic 中转",
+      protocol: "anthropic_messages",
+      baseUrl: "https://relay.example.com",
+      syncedModels: ["claude-sonnet-4-5", "claude-opus-4-1"],
+      customModels: ["claude-custom-fast"],
+    });
+
+    // 修改默认工具权限并保存持久化安全策略。
+    await userEvent.selectOptions(screen.getByLabelText("写入文件（file_write）"), "allow");
+    await userEvent.click(screen.getByRole("button", { name: "保存安全策略" }));
+    await waitFor(() => {
+      expect(harness.savePolicyInputs).toHaveLength(1);
+    });
+    expect(harness.savePolicyInputs[0]?.builtinDefaults.fileWrite).toBe("allow");
+
+    // 返回对话并在 ModelSwitcher 切换到新配置同步出来的 claude-opus-4-1 模型。
+    await userEvent.click(screen.getByRole("button", { name: "返回对话" }));
+    expect(screen.getByRole("button", { name: "模型配置：claude-custom-fast" })).toBeInTheDocument();
+    await userEvent.click(screen.getByRole("button", { name: "模型配置：claude-custom-fast" }));
+    const switcher = screen.getByRole("dialog", { name: "切换模型" });
+    await userEvent.click(within(switcher).getByRole("button", { name: "claude-opus-4-1" }));
+    await waitFor(() => {
+      expect(harness.setActiveModelInputs).toHaveLength(1);
+    });
+    expect(harness.setActiveModelInputs[0]?.model).toBe("claude-opus-4-1");
+    expect(screen.getByRole("button", { name: "模型配置：claude-opus-4-1" })).toBeInTheDocument();
   });
 });
 

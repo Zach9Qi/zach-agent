@@ -2,25 +2,40 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 
 import { applyStepEvent, buildTimelineRows } from "@/features/chat/trace-steps";
 import {
+  deleteProviderProfile,
   deleteSession,
+  getRuntimeStatus,
+  getSecurityPolicy,
   getSessionDetail,
   isIpcError,
   listSessions,
   pickWorkspaceDirectory,
   renameSession,
   resolveApproval,
+  saveProviderProfile,
+  saveSecurityPolicy,
+  setActiveModel,
   setSessionWorkspace,
+  syncProviderModels,
 } from "@/services/chat";
 import type {
   ChatStreamEnvelope,
+  DeleteProviderProfileInput,
   DeleteSessionAck,
   RenameSessionInput,
   ResolveApprovalAck,
   ResolveApprovalInput,
+  RuntimeStatusDto,
+  SaveProviderProfileInput,
+  SaveSecurityPolicyInput,
+  SecurityPolicyDto,
   SessionDetailDto,
   SessionIdInput,
   SessionSummaryDto,
+  SetActiveModelInput,
   SetSessionWorkspaceInput,
+  SyncProviderModelsInput,
+  SyncProviderModelsResult,
   TraceStepDto,
   TraceToolCallDto,
 } from "@/types/chat";
@@ -253,5 +268,88 @@ describe("双端黄金 DTO 契约对齐（共享 src/test/fixtures/session-ipc-g
     expect(
       approvalEvents.reduce<TraceStepDto[]>((acc, env) => applyStepEvent(acc, env.runId, env), []),
     ).toEqual([]);
+  });
+
+  it("多 Profile 配置、模型同步与持久化安全策略 DTO 及预览守卫与 ADR-0013 黄金样本逐字段对齐", async () => {
+    const saveProfileSample = GOLDEN.saveProviderProfileInput as SaveProviderProfileInput;
+    const deleteProfileSample: DeleteProviderProfileInput = GOLDEN.deleteProviderProfileInput;
+    const setActiveSample: SetActiveModelInput = GOLDEN.setActiveModelInput;
+    const syncInputSample = GOLDEN.syncProviderModelsInput as SyncProviderModelsInput;
+    const savePolicySample = GOLDEN.saveSecurityPolicyInput as SaveSecurityPolicyInput;
+
+    // 浏览器预览态（无 Tauri 运行时）：6 个新配置/策略命令全部结构化拒登且不触碰 IPC。
+    await expect(saveProviderProfile(saveProfileSample)).rejects.toMatchObject({
+      code: "INTERNAL_ERROR",
+    });
+    await expect(deleteProviderProfile(deleteProfileSample)).rejects.toMatchObject({
+      code: "INTERNAL_ERROR",
+    });
+    await expect(setActiveModel(setActiveSample)).rejects.toMatchObject({
+      code: "INTERNAL_ERROR",
+    });
+    await expect(syncProviderModels(syncInputSample)).rejects.toMatchObject({
+      code: "INTERNAL_ERROR",
+    });
+    await expect(getSecurityPolicy()).rejects.toMatchObject({ code: "INTERNAL_ERROR" });
+    await expect(saveSecurityPolicy(savePolicySample)).rejects.toMatchObject({
+      code: "INTERNAL_ERROR",
+    });
+
+    const invoke = vi.fn(async (cmd: string, args?: Record<string, unknown>) => {
+      switch (cmd) {
+        case "get_runtime_status":
+          return GOLDEN.runtimeStatus;
+        case "save_provider_profile":
+          expect(args).toEqual({ input: GOLDEN.saveProviderProfileInput });
+          return GOLDEN.runtimeStatus;
+        case "delete_provider_profile":
+          expect(args).toEqual({ input: GOLDEN.deleteProviderProfileInput });
+          return GOLDEN.runtimeStatus;
+        case "set_active_model":
+          expect(args).toEqual({ input: GOLDEN.setActiveModelInput });
+          return GOLDEN.runtimeStatus;
+        case "sync_provider_models":
+          expect(args).toEqual({ input: GOLDEN.syncProviderModelsInput });
+          return GOLDEN.syncProviderModelsResult;
+        case "get_security_policy":
+          return GOLDEN.securityPolicy;
+        case "save_security_policy":
+          expect(args).toEqual({ input: GOLDEN.saveSecurityPolicyInput });
+          return GOLDEN.securityPolicy;
+        default:
+          throw new Error(`未预期命令: ${cmd}`);
+      }
+    });
+    const win = window as TauriTestWindow;
+    win.isTauri = true;
+    win.__TAURI_INTERNALS__ = {
+      invoke,
+      metadata: {
+        currentWindow: { label: "main" },
+        currentWebview: { label: "main", windowLabel: "main" },
+      },
+    };
+
+    const status: RuntimeStatusDto = await getRuntimeStatus();
+    expect(status).toEqual(GOLDEN.runtimeStatus);
+    expect(status.profiles.map((p) => p.protocol)).toEqual([
+      "anthropic_messages",
+      "openai_chat_completions",
+      "openai_responses",
+    ]);
+
+    expect(await saveProviderProfile(saveProfileSample)).toEqual(GOLDEN.runtimeStatus);
+    expect(await deleteProviderProfile(deleteProfileSample)).toEqual(GOLDEN.runtimeStatus);
+    expect(await setActiveModel(setActiveSample)).toEqual(GOLDEN.runtimeStatus);
+
+    const synced: SyncProviderModelsResult = await syncProviderModels(syncInputSample);
+    expect(synced).toEqual(GOLDEN.syncProviderModelsResult);
+
+    const policy: SecurityPolicyDto = await getSecurityPolicy();
+    expect(policy).toEqual(GOLDEN.securityPolicy);
+    expect(policy.enableHighRiskCommandBaseline).toBe(true);
+    expect(policy.defaultDeniedPathPatterns).toHaveLength(9);
+    expect("enableHighRiskCommandBaseline" in GOLDEN.saveSecurityPolicyInput).toBe(false);
+    expect(await saveSecurityPolicy(savePolicySample)).toEqual(GOLDEN.securityPolicy);
   });
 });

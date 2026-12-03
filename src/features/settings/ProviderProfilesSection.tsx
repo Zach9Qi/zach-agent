@@ -1,0 +1,910 @@
+import { Check, Plus, RefreshCw, Trash2 } from "lucide-react";
+import { useState, type FormEvent } from "react";
+
+import { Button } from "@/lib/ui/button";
+import { SettingsGroup, SettingsRow } from "@/lib/ui/settings-group";
+import { normalizeIpcError } from "@/services/chat";
+import type {
+  AuthMode,
+  IpcError,
+  OpenAiMaxTokensParam,
+  OpenAiSystemRole,
+  ProtocolKind,
+  ProviderProfileDto,
+  RuntimeStatusDto,
+  SaveProviderProfileInput,
+  SyncProviderModelsInput,
+  SyncProviderModelsResult,
+} from "@/types/chat";
+
+export interface ProviderProfilesSectionProps {
+  isDesktop: boolean;
+  runtimeStatus: RuntimeStatusDto | null;
+  runtimeLoading: boolean;
+  runtimeError: IpcError | null;
+  onSaveProfile: (input: SaveProviderProfileInput) => Promise<void>;
+  onDeleteProfile: (profileId: string) => Promise<void>;
+  onSyncModels: (input: SyncProviderModelsInput) => Promise<SyncProviderModelsResult>;
+  onSelectActiveModel: (profileId: string, model: string) => Promise<void>;
+}
+
+const PROTOCOL_LABELS: Record<ProtocolKind, string> = {
+  anthropic_messages: "Anthropic Messages",
+  openai_chat_completions: "OpenAI Chat Completions",
+  openai_responses: "OpenAI Responses",
+};
+
+const PROTOCOL_SHORT_LABELS: Record<ProtocolKind, string> = {
+  anthropic_messages: "Anthropic",
+  openai_chat_completions: "OpenAI Chat",
+  openai_responses: "OpenAI Responses",
+};
+
+const PROTOCOL_DEFAULT_BASE_URL: Record<ProtocolKind, string> = {
+  anthropic_messages: "https://api.anthropic.com",
+  openai_chat_completions: "https://api.openai.com",
+  openai_responses: "https://api.openai.com",
+};
+
+const FIELD_CLASS =
+  "h-8 w-64 max-w-full rounded-sm border border-border-strong bg-surface-canvas px-2.5 text-ui text-fg placeholder:text-fg-tertiary focus-visible:ring-2 focus-visible:ring-accent focus-visible:outline-none disabled:pointer-events-none disabled:opacity-50";
+
+const SELECT_CLASS =
+  "h-8 rounded-sm border border-border-strong bg-surface-canvas px-2.5 text-ui text-fg focus-visible:ring-2 focus-visible:ring-accent focus-visible:outline-none disabled:pointer-events-none disabled:opacity-50";
+
+interface ProfileDraft {
+  isNew: boolean;
+  id: string;
+  name: string;
+  protocol: ProtocolKind;
+  baseUrl: string;
+  authMode: AuthMode;
+  systemRole: OpenAiSystemRole;
+  maxTokensParam: OpenAiMaxTokensParam;
+  includeUsage: boolean;
+  syncedModels: string[];
+  customModels: string[];
+  preferredModel: string | null;
+  apiKeyInput: string;
+  // 记录编辑前的协议与地址，用于判断是否允许不填新密钥直接复用已存钥匙串同步模型。
+  savedProtocol?: ProtocolKind;
+  savedBaseUrl?: string;
+  savedKeyConfigured: boolean;
+}
+
+function generateProfileId(protocol: ProtocolKind, existingIds: readonly string[]): string {
+  const prefix =
+    protocol === "anthropic_messages"
+      ? "anthropic"
+      : protocol === "openai_chat_completions"
+        ? "openai-chat"
+        : "openai-responses";
+  const used = new Set(existingIds);
+  for (let index = 1; index <= 999; index += 1) {
+    const candidate = `${prefix}-${index}`;
+    if (!used.has(candidate)) return candidate;
+  }
+  return `${prefix}-${Date.now()}`;
+}
+
+function createDraftFromProfile(
+  profile: ProviderProfileDto,
+  activeProfileId: string | null,
+  activeModel: string | null,
+): ProfileDraft {
+  const available = combineModels(profile.syncedModels, profile.customModels);
+  const preferred =
+    activeProfileId === profile.id && activeModel && available.some((m) => m.id === activeModel)
+      ? activeModel
+      : (available[0]?.id ?? null);
+  return {
+    isNew: false,
+    id: profile.id,
+    name: profile.name,
+    protocol: profile.protocol,
+    baseUrl: profile.baseUrl,
+    authMode: profile.anthropic?.authMode ?? "api_key",
+    systemRole: profile.openaiChat?.systemRole ?? "developer",
+    maxTokensParam: profile.openaiChat?.maxTokensParam ?? "max_completion_tokens",
+    includeUsage: profile.openaiChat?.includeUsage ?? true,
+    syncedModels: [...profile.syncedModels],
+    customModels: [...profile.customModels],
+    preferredModel: preferred,
+    apiKeyInput: "",
+    savedProtocol: profile.protocol,
+    savedBaseUrl: profile.baseUrl,
+    savedKeyConfigured: profile.apiKeyConfigured,
+  };
+}
+
+function createNewDraft(existingIds: readonly string[]): ProfileDraft {
+  const protocol: ProtocolKind = "anthropic_messages";
+  return {
+    isNew: true,
+    id: generateProfileId(protocol, existingIds),
+    name: "",
+    protocol,
+    baseUrl: PROTOCOL_DEFAULT_BASE_URL[protocol],
+    authMode: "api_key",
+    systemRole: "developer",
+    maxTokensParam: "max_completion_tokens",
+    includeUsage: true,
+    syncedModels: [],
+    customModels: [],
+    preferredModel: null,
+    apiKeyInput: "",
+    savedKeyConfigured: false,
+  };
+}
+
+interface CombinedModelEntry {
+  id: string;
+  synced: boolean;
+  custom: boolean;
+}
+
+function combineModels(synced: readonly string[], custom: readonly string[]): CombinedModelEntry[] {
+  const map = new Map<string, CombinedModelEntry>();
+  for (const id of synced) {
+    map.set(id, { id, synced: true, custom: false });
+  }
+  for (const id of custom) {
+    const existing = map.get(id);
+    if (existing) {
+      existing.custom = true;
+    } else {
+      map.set(id, { id, synced: false, custom: true });
+    }
+  }
+  return [...map.values()];
+}
+
+export function ProviderProfilesSection({
+  isDesktop,
+  runtimeStatus,
+  runtimeLoading,
+  runtimeError,
+  onSaveProfile,
+  onDeleteProfile,
+  onSyncModels,
+  onSelectActiveModel,
+}: ProviderProfilesSectionProps) {
+  const [draft, setDraft] = useState<ProfileDraft | null>(null);
+  const [manualModelInput, setManualModelInput] = useState("");
+  const [modelFilter, setModelFilter] = useState("");
+  const [saving, setSaving] = useState(false);
+  const [clearingKey, setClearingKey] = useState(false);
+  const [syncing, setSyncing] = useState(false);
+  const [deletingId, setDeletingId] = useState<string | null>(null);
+  const [switchingKey, setSwitchingKey] = useState<string | null>(null);
+  const [actionError, setActionError] = useState<IpcError | null>(null);
+  const [feedback, setFeedback] = useState<string | null>(null);
+
+  const configReady = isDesktop && runtimeStatus !== null;
+  const profiles = runtimeStatus?.profiles ?? [];
+  const activeProfileId = runtimeStatus?.activeProfileId ?? null;
+  const activeModel = runtimeStatus?.activeModel ?? null;
+  const busy = saving || clearingKey || syncing || deletingId !== null || switchingKey !== null;
+
+  // 当后端更新了正在编辑的 Profile（如清除密钥或保存后），同步刷新草稿里的 savedKeyConfigured。
+  const liveEditingProfile =
+    draft && !draft.isNew ? (profiles.find((p) => p.id === draft.id) ?? null) : null;
+  const effectiveKeyConfigured = liveEditingProfile
+    ? liveEditingProfile.apiKeyConfigured
+    : (draft?.savedKeyConfigured ?? false);
+
+  function openNewEditor() {
+    if (!configReady || busy) return;
+    setActionError(null);
+    setFeedback(null);
+    setManualModelInput("");
+    setModelFilter("");
+    setDraft(createNewDraft(profiles.map((p) => p.id)));
+  }
+
+  function openEditEditor(profile: ProviderProfileDto) {
+    if (!configReady || busy) return;
+    setActionError(null);
+    setFeedback(null);
+    setManualModelInput("");
+    setModelFilter("");
+    setDraft(createDraftFromProfile(profile, activeProfileId, activeModel));
+  }
+
+  function closeEditor() {
+    if (busy) return;
+    setDraft(null);
+    setManualModelInput("");
+    setModelFilter("");
+    setActionError(null);
+  }
+
+  function handleProtocolChange(nextProtocol: ProtocolKind) {
+    setDraft((prev) => {
+      if (!prev) return null;
+      const wasDefaultUrl = Object.values(PROTOCOL_DEFAULT_BASE_URL).includes(prev.baseUrl.trim());
+      return {
+        ...prev,
+        protocol: nextProtocol,
+        baseUrl:
+          prev.isNew && wasDefaultUrl ? PROTOCOL_DEFAULT_BASE_URL[nextProtocol] : prev.baseUrl,
+      };
+    });
+    setFeedback(null);
+  }
+
+  function handleAddManualModel() {
+    if (!draft) return;
+    const trimmed = manualModelInput.trim();
+    if (!trimmed) return;
+    setDraft((prev) => {
+      if (!prev) return null;
+      if (prev.customModels.includes(trimmed)) return prev;
+      const nextCustom = [...prev.customModels, trimmed];
+      return {
+        ...prev,
+        customModels: nextCustom,
+        preferredModel: prev.preferredModel ?? trimmed,
+      };
+    });
+    setManualModelInput("");
+    setFeedback(null);
+  }
+
+  function handleRemoveModel(modelId: string) {
+    setDraft((prev) => {
+      if (!prev) return null;
+      const nextSynced = prev.syncedModels.filter((m) => m !== modelId);
+      const nextCustom = prev.customModels.filter((m) => m !== modelId);
+      const remaining = combineModels(nextSynced, nextCustom);
+      const nextPreferred =
+        prev.preferredModel === modelId ? (remaining[0]?.id ?? null) : prev.preferredModel;
+      return {
+        ...prev,
+        syncedModels: nextSynced,
+        customModels: nextCustom,
+        preferredModel: nextPreferred,
+      };
+    });
+  }
+
+  async function handleSyncModels() {
+    if (!draft || !configReady || busy) return;
+    setSyncing(true);
+    setActionError(null);
+    setFeedback(null);
+
+    const payload: SyncProviderModelsInput = {
+      ...(!draft.isNew ? { profileId: draft.id } : {}),
+      protocol: draft.protocol,
+      baseUrl: draft.baseUrl.trim(),
+      ...(draft.protocol === "anthropic_messages"
+        ? { anthropic: { authMode: draft.authMode } }
+        : {}),
+      ...(draft.apiKeyInput !== "" ? { apiKey: draft.apiKeyInput } : {}),
+    };
+
+    try {
+      const result = await onSyncModels(payload);
+      setDraft((prev) => {
+        if (!prev) return null;
+        // 严格保留 customModels，仅替换 syncedModels（ADR-0013 第 2 节）。
+        const nextSynced = result.models;
+        const available = combineModels(nextSynced, prev.customModels);
+        const nextPreferred =
+          prev.preferredModel && available.some((m) => m.id === prev.preferredModel)
+            ? prev.preferredModel
+            : (available[0]?.id ?? null);
+        return {
+          ...prev,
+          syncedModels: nextSynced,
+          preferredModel: nextPreferred,
+        };
+      });
+      setFeedback(`已同步 ${result.models.length} 个可用模型（自定义模型已保留）`);
+    } catch (error) {
+      setActionError(normalizeIpcError(error));
+    } finally {
+      setSyncing(false);
+    }
+  }
+
+  function buildSavePayload(
+    current: ProfileDraft,
+    options: { clearApiKey?: boolean; activate?: boolean },
+  ): SaveProviderProfileInput {
+    const clearApiKey = options.clearApiKey ?? false;
+    const available = combineModels(current.syncedModels, current.customModels);
+    const preferred =
+      current.preferredModel && available.some((m) => m.id === current.preferredModel)
+        ? current.preferredModel
+        : (available[0]?.id ?? null);
+    return {
+      id: current.id.trim(),
+      name: current.name.trim(),
+      protocol: current.protocol,
+      baseUrl: current.baseUrl.trim(),
+      ...(current.protocol === "anthropic_messages"
+        ? { anthropic: { authMode: current.authMode } }
+        : {}),
+      ...(current.protocol === "openai_chat_completions"
+        ? {
+            openaiChat: {
+              systemRole: current.systemRole,
+              maxTokensParam: current.maxTokensParam,
+              includeUsage: current.includeUsage,
+            },
+          }
+        : {}),
+      syncedModels: current.syncedModels,
+      customModels: current.customModels,
+      ...(!clearApiKey && current.apiKeyInput !== "" ? { apiKey: current.apiKeyInput } : {}),
+      ...(clearApiKey ? { clearApiKey: true } : {}),
+      ...(options.activate !== undefined ? { activate: options.activate } : {}),
+      ...(preferred !== null ? { preferredModel: preferred } : {}),
+    };
+  }
+
+  async function handleSaveSubmit(event: FormEvent<HTMLFormElement>, activateAfterSave = false) {
+    event.preventDefault();
+    if (!draft || !configReady || busy) return;
+
+    setSaving(true);
+    setActionError(null);
+    setFeedback(null);
+
+    try {
+      const payload = buildSavePayload(draft, {
+        activate: activateAfterSave || draft.isNew || draft.id === activeProfileId,
+      });
+      await onSaveProfile(payload);
+      // 保存成功后立即清空密码输入框并同步状态，绝不滞留明文密钥。
+      setDraft((prev) =>
+        prev
+          ? {
+              ...prev,
+              isNew: false,
+              apiKeyInput: "",
+              savedProtocol: payload.protocol,
+              savedBaseUrl: payload.baseUrl,
+              savedKeyConfigured:
+                payload.apiKey !== undefined ? true : prev.savedKeyConfigured,
+            }
+          : null,
+      );
+      setFeedback("连接配置已保存");
+    } catch (error) {
+      setActionError(normalizeIpcError(error));
+    } finally {
+      setSaving(false);
+    }
+  }
+
+  async function handleClearApiKey() {
+    if (!draft || draft.isNew || !configReady || busy || !effectiveKeyConfigured) return;
+
+    setClearingKey(true);
+    setActionError(null);
+    setFeedback(null);
+
+    const existing = profiles.find((p) => p.id === draft.id);
+    const snapshot: ProfileDraft = existing
+      ? createDraftFromProfile(existing, activeProfileId, activeModel)
+      : draft;
+
+    try {
+      await onSaveProfile(buildSavePayload(snapshot, { clearApiKey: true }));
+      setDraft((prev) =>
+        prev ? { ...prev, apiKeyInput: "", savedKeyConfigured: false } : null,
+      );
+      setFeedback("已清除该配置在系统钥匙串中的密钥");
+    } catch (error) {
+      setActionError(normalizeIpcError(error));
+    } finally {
+      setClearingKey(false);
+    }
+  }
+
+  async function handleDelete(profileId: string) {
+    if (!configReady || busy) return;
+    setDeletingId(profileId);
+    setActionError(null);
+    setFeedback(null);
+
+    try {
+      await onDeleteProfile(profileId);
+      if (draft?.id === profileId) {
+        setDraft(null);
+      }
+      setFeedback("已删除连接配置并清理系统钥匙串密钥");
+    } catch (error) {
+      setActionError(normalizeIpcError(error));
+    } finally {
+      setDeletingId(null);
+    }
+  }
+
+  async function handleQuickActivate(profile: ProviderProfileDto) {
+    if (!configReady || busy) return;
+    const firstModel = profile.syncedModels[0] ?? profile.customModels[0];
+    if (!firstModel) return;
+    const key = `${profile.id}:${firstModel}`;
+    setSwitchingKey(key);
+    setActionError(null);
+    setFeedback(null);
+    try {
+      await onSelectActiveModel(profile.id, firstModel);
+      setFeedback(`已切换为「${profile.name} · ${firstModel}」`);
+    } catch (error) {
+      setActionError(normalizeIpcError(error));
+    } finally {
+      setSwitchingKey(null);
+    }
+  }
+
+  const combinedDraftModels = draft ? combineModels(draft.syncedModels, draft.customModels) : [];
+  const normalizedFilter = modelFilter.trim().toLowerCase();
+  const filteredDraftModels = normalizedFilter
+    ? combinedDraftModels.filter((item) => item.id.toLowerCase().includes(normalizedFilter))
+    : combinedDraftModels;
+
+  const listStatusNote = !isDesktop
+    ? "浏览器预览模式未连接系统钥匙串，不可新增、同步或保存连接配置"
+    : runtimeError && runtimeStatus === null
+      ? null
+      : runtimeLoading || runtimeStatus === null
+        ? "正在读取连接配置与系统钥匙串状态"
+        : null;
+
+  return (
+    <div className="space-y-4">
+      <SettingsGroup title="模型与连接配置">
+        {listStatusNote && (
+          <div className="px-4 py-3 text-ui text-fg-secondary" role="status">
+            {listStatusNote}
+          </div>
+        )}
+
+        {configReady && profiles.length === 0 && (
+          <div className="px-4 py-3 text-ui text-fg-secondary">
+            暂无已保存的连接配置，点击下方按钮新增 Anthropic、OpenAI Chat 或 OpenAI Responses 配置。
+          </div>
+        )}
+
+        {profiles.map((profile) => {
+          const isCurrent = profile.id === activeProfileId;
+          const totalModels = combineModels(profile.syncedModels, profile.customModels).length;
+          const isEditingThis = draft !== null && !draft.isNew && draft.id === profile.id;
+          const summaryParts = [
+            PROTOCOL_SHORT_LABELS[profile.protocol],
+            profile.baseUrl,
+            profile.apiKeyConfigured ? "已存密钥" : "未配密钥",
+            `${totalModels} 个模型`,
+          ];
+          if (isCurrent && activeModel) {
+            summaryParts.unshift(`当前：${activeModel}`);
+          } else if (isCurrent) {
+            summaryParts.unshift("当前激活");
+          }
+
+          return (
+            <SettingsRow
+              key={profile.id}
+              kind="action"
+              label={profile.name}
+              description={summaryParts.join(" · ")}
+              control={(ids) => (
+                <div className="flex shrink-0 items-center gap-1.5">
+                  {!isCurrent && totalModels > 0 && (
+                    <Button
+                      variant="plain"
+                      className="h-7 px-2"
+                      disabled={!configReady || busy}
+                      onClick={() => void handleQuickActivate(profile)}
+                    >
+                      启用
+                    </Button>
+                  )}
+                  <Button
+                    {...ids}
+                    variant="outline"
+                    className="h-7 px-2.5"
+                    disabled={!configReady || busy}
+                    onClick={() => (isEditingThis ? closeEditor() : openEditEditor(profile))}
+                  >
+                    {isEditingThis ? "收起" : "编辑"}
+                  </Button>
+                  <Button
+                    variant="plain"
+                    aria-label={`删除连接配置 ${profile.name}`}
+                    className="size-7 text-fg-secondary hover:text-danger"
+                    disabled={!configReady || busy}
+                    onClick={() => void handleDelete(profile.id)}
+                  >
+                    <Trash2 size={14} strokeWidth={1.6} aria-hidden />
+                  </Button>
+                </div>
+              )}
+            />
+          );
+        })}
+
+        <SettingsRow
+          kind="action"
+          label="新增连接配置"
+          description="同一协议可添加多个独立 URL 与钥匙串密钥的配置（如官方端点与企业中转网关）"
+          control={(ids) => (
+            <Button
+              {...ids}
+              variant="outline"
+              className="h-8 gap-1.5 px-3"
+              disabled={!configReady || busy}
+              onClick={openNewEditor}
+            >
+              <Plus size={14} strokeWidth={1.6} aria-hidden />
+              <span>新增配置</span>
+            </Button>
+          )}
+        />
+      </SettingsGroup>
+
+      {isDesktop && runtimeError && runtimeStatus === null && (
+        <div role="alert" className="rounded-sm bg-danger-soft px-3 py-2 text-ui text-danger">
+          无法读取运行时配置：{runtimeError.message}
+        </div>
+      )}
+
+      {draft && (
+        <form noValidate onSubmit={(event) => void handleSaveSubmit(event)} className="space-y-3">
+          <SettingsGroup title={draft.isNew ? "新增连接配置" : `编辑连接配置：${draft.name || draft.id}`}>
+            <SettingsRow
+              label="配置名称"
+              description="用于区分同协议的多个网关与账号（如“Anthropic 官方”“公司中转”）"
+              control={(ids) => (
+                <input
+                  {...ids}
+                  type="text"
+                  value={draft.name}
+                  disabled={!configReady || busy}
+                  onChange={(event) => {
+                    const value = event.target.value;
+                    setDraft((prev) => (prev ? { ...prev, name: value } : null));
+                    setFeedback(null);
+                  }}
+                  placeholder="例如：Anthropic 官方"
+                  className={FIELD_CLASS}
+                />
+              )}
+            />
+
+            <SettingsRow
+              label="协议类型"
+              description="三协议均通过微内核协议无关 IR 调度，跨协议切模型自动安全降级推理块"
+              control={(ids) => (
+                <select
+                  {...ids}
+                  value={draft.protocol}
+                  disabled={!configReady || busy}
+                  onChange={(event) => handleProtocolChange(event.target.value as ProtocolKind)}
+                  className={SELECT_CLASS}
+                >
+                  <option value="anthropic_messages">{PROTOCOL_LABELS.anthropic_messages}</option>
+                  <option value="openai_chat_completions">
+                    {PROTOCOL_LABELS.openai_chat_completions}
+                  </option>
+                  <option value="openai_responses">{PROTOCOL_LABELS.openai_responses}</option>
+                </select>
+              )}
+            />
+
+            <SettingsRow
+              label="Base URL"
+              description="仅允许 http 或 https 网关根地址，不支持内嵌凭据或查询参数"
+              control={(ids) => (
+                <input
+                  {...ids}
+                  type="text"
+                  value={draft.baseUrl}
+                  disabled={!configReady || busy}
+                  onChange={(event) => {
+                    const value = event.target.value;
+                    setDraft((prev) => (prev ? { ...prev, baseUrl: value } : null));
+                    setFeedback(null);
+                  }}
+                  placeholder={PROTOCOL_DEFAULT_BASE_URL[draft.protocol]}
+                  className={FIELD_CLASS}
+                />
+              )}
+            />
+
+            {draft.protocol === "anthropic_messages" && (
+              <SettingsRow
+                label="认证模式"
+                description="选择 Anthropic 上游 API 密钥请求头格式"
+                control={(ids) => (
+                  <select
+                    {...ids}
+                    value={draft.authMode}
+                    disabled={!configReady || busy}
+                    onChange={(event) => {
+                      const value = event.target.value as AuthMode;
+                      setDraft((prev) => (prev ? { ...prev, authMode: value } : null));
+                      setFeedback(null);
+                    }}
+                    className={SELECT_CLASS}
+                  >
+                    <option value="api_key">x-api-key</option>
+                    <option value="bearer">Bearer Token</option>
+                  </select>
+                )}
+              />
+            )}
+
+            {draft.protocol === "openai_chat_completions" && (
+              <>
+                <SettingsRow
+                  label="系统提示词角色"
+                  description="OpenAI 官方默认使用 developer，部分兼容网关需切为 system"
+                  control={(ids) => (
+                    <select
+                      {...ids}
+                      value={draft.systemRole}
+                      disabled={!configReady || busy}
+                      onChange={(event) => {
+                        const value = event.target.value as OpenAiSystemRole;
+                        setDraft((prev) => (prev ? { ...prev, systemRole: value } : null));
+                        setFeedback(null);
+                      }}
+                      className={SELECT_CLASS}
+                    >
+                      <option value="developer">developer（标准）</option>
+                      <option value="system">system（兼容网关）</option>
+                    </select>
+                  )}
+                />
+                <SettingsRow
+                  label="输出上限字段"
+                  description="兼容仅识别 max_tokens 的旧版 OpenAI 网关"
+                  control={(ids) => (
+                    <select
+                      {...ids}
+                      value={draft.maxTokensParam}
+                      disabled={!configReady || busy}
+                      onChange={(event) => {
+                        const value = event.target.value as OpenAiMaxTokensParam;
+                        setDraft((prev) => (prev ? { ...prev, maxTokensParam: value } : null));
+                        setFeedback(null);
+                      }}
+                      className={SELECT_CLASS}
+                    >
+                      <option value="max_completion_tokens">max_completion_tokens</option>
+                      <option value="max_tokens">max_tokens</option>
+                    </select>
+                  )}
+                />
+                <SettingsRow
+                  label="流式用量统计"
+                  description="在流式请求中附带 stream_options.include_usage"
+                  control={(ids) => (
+                    <select
+                      {...ids}
+                      value={draft.includeUsage ? "on" : "off"}
+                      disabled={!configReady || busy}
+                      onChange={(event) => {
+                        const includeUsage = event.target.value === "on";
+                        setDraft((prev) => (prev ? { ...prev, includeUsage } : null));
+                        setFeedback(null);
+                      }}
+                      className={SELECT_CLASS}
+                    >
+                      <option value="on">开启</option>
+                      <option value="off">关闭</option>
+                    </select>
+                  )}
+                />
+              </>
+            )}
+
+            {draft.protocol === "openai_responses" && (
+              <SettingsRow
+                kind="action"
+                label="会话状态模式"
+                description="固定采用无状态 store: false，保证跨配置与跨协议切换历史一致"
+                control={() => <span className="text-meta text-fg-secondary">无状态</span>}
+              />
+            )}
+
+            <SettingsRow
+              label="API 密钥"
+              description="按配置隔离写入系统钥匙串，留空提交将保留该配置既有密钥"
+              control={(ids) => (
+                <input
+                  {...ids}
+                  type="password"
+                  autoComplete="off"
+                  value={draft.apiKeyInput}
+                  disabled={!configReady || busy}
+                  onChange={(event) => {
+                    const value = event.target.value;
+                    setDraft((prev) => (prev ? { ...prev, apiKeyInput: value } : null));
+                    setFeedback(null);
+                  }}
+                  placeholder={effectiveKeyConfigured ? "已配置，留空保持不变" : "输入 API 密钥"}
+                  className={FIELD_CLASS}
+                />
+              )}
+            />
+
+            <SettingsRow
+              kind="action"
+              label="钥匙串状态"
+              description={
+                draft.isNew
+                  ? "保存配置后密钥将独立存入系统钥匙串"
+                  : effectiveKeyConfigured
+                    ? "已存入系统钥匙串"
+                    : "尚未配置密钥"
+              }
+              control={(ids) => (
+                <Button
+                  {...ids}
+                  variant="outline"
+                  className="h-8 px-3"
+                  disabled={!configReady || busy || draft.isNew || !effectiveKeyConfigured}
+                  onClick={() => void handleClearApiKey()}
+                >
+                  {clearingKey ? "清除中..." : "清除密钥"}
+                </Button>
+              )}
+            />
+
+            <SettingsRow
+              kind="action"
+              label="同步可用模型"
+              description="调用协议 /v1/models 自动同步；重新同步不会覆盖已手动添加的模型"
+              control={(ids) => (
+                <Button
+                  {...ids}
+                  variant="outline"
+                  className="h-8 gap-1.5 px-3"
+                  disabled={!configReady || busy || draft.baseUrl.trim() === ""}
+                  onClick={() => void handleSyncModels()}
+                >
+                  <RefreshCw size={14} strokeWidth={1.6} aria-hidden />
+                  <span>{syncing ? "同步中..." : "同步模型"}</span>
+                </Button>
+              )}
+            />
+
+            <SettingsRow
+              label="手动添加模型"
+              description="补充网关未在 /v1/models 返回的自定义模型标识"
+              control={(ids) => (
+                <div className="flex items-center gap-1.5">
+                  <input
+                    {...ids}
+                    type="text"
+                    value={manualModelInput}
+                    disabled={!configReady || busy}
+                    onChange={(event) => setManualModelInput(event.target.value)}
+                    onKeyDown={(event) => {
+                      if (event.key === "Enter") {
+                        event.preventDefault();
+                        handleAddManualModel();
+                      }
+                    }}
+                    placeholder="例如：claude-sonnet-4-5"
+                    className="h-8 w-44 rounded-sm border border-border-strong bg-surface-canvas px-2.5 text-ui text-fg placeholder:text-fg-tertiary focus-visible:ring-2 focus-visible:ring-accent focus-visible:outline-none disabled:pointer-events-none disabled:opacity-50"
+                  />
+                  <Button
+                    variant="outline"
+                    className="h-8 px-3"
+                    disabled={!configReady || busy || manualModelInput.trim() === ""}
+                    onClick={handleAddManualModel}
+                  >
+                    添加
+                  </Button>
+                </div>
+              )}
+            />
+
+            <div className="space-y-2 px-4 py-3">
+              <div className="flex flex-wrap items-center justify-between gap-2">
+                <span className="text-ui text-fg">
+                  可用模型列表（{combinedDraftModels.length}）
+                </span>
+                {combinedDraftModels.length > 0 && (
+                  <input
+                    type="search"
+                    aria-label="筛选可用模型"
+                    value={modelFilter}
+                    onChange={(event) => setModelFilter(event.target.value)}
+                    placeholder="关键字筛选..."
+                    className="h-7 w-44 rounded-sm border border-border-strong bg-surface-canvas px-2 text-meta text-fg placeholder:text-fg-tertiary focus-visible:ring-2 focus-visible:ring-accent focus-visible:outline-none"
+                  />
+                )}
+              </div>
+
+              {combinedDraftModels.length === 0 ? (
+                <p className="text-meta text-fg-secondary">
+                  尚未配置可用模型，请点击上方“同步模型”或手动添加模型标识。
+                </p>
+              ) : filteredDraftModels.length === 0 ? (
+                <p className="text-meta text-fg-secondary">无匹配“{modelFilter}”的模型。</p>
+              ) : (
+                <ul
+                  aria-label="模型列表"
+                  className="max-h-[200px] divide-y divide-hairline overflow-y-auto rounded-sm bg-surface-canvas"
+                >
+                  {filteredDraftModels.map((entry) => {
+                    const isPreferred = draft.preferredModel === entry.id;
+                    const sourceLabel =
+                      entry.synced && entry.custom
+                        ? "同步 · 自定义"
+                        : entry.synced
+                          ? "同步"
+                          : "自定义";
+                    return (
+                      <li
+                        key={entry.id}
+                        className="flex items-center justify-between gap-2 px-3 py-1.5 text-ui"
+                      >
+                        <button
+                          type="button"
+                          onClick={() =>
+                            setDraft((prev) =>
+                              prev ? { ...prev, preferredModel: entry.id } : null,
+                            )
+                          }
+                          className={`flex min-w-0 flex-1 items-center gap-2 rounded-xs px-1.5 py-0.5 text-left transition-colors duration-140 ease-apple hover:bg-fill-hover focus-visible:ring-2 focus-visible:ring-accent focus-visible:outline-none ${
+                            isPreferred ? "font-medium text-fg" : "text-fg-secondary"
+                          }`}
+                        >
+                          <span className="flex size-3.5 shrink-0 items-center justify-center">
+                            {isPreferred && <Check size={14} strokeWidth={1.6} aria-hidden />}
+                          </span>
+                          <span className="truncate font-mono text-meta">{entry.id}</span>
+                          <span className="shrink-0 text-meta text-fg-tertiary">{sourceLabel}</span>
+                        </button>
+                        <Button
+                          variant="plain"
+                          aria-label={`移除模型 ${entry.id}`}
+                          className="h-6 px-2 text-meta text-fg-secondary"
+                          disabled={busy}
+                          onClick={() => handleRemoveModel(entry.id)}
+                        >
+                          移除
+                        </Button>
+                      </li>
+                    );
+                  })}
+                </ul>
+              )}
+            </div>
+          </SettingsGroup>
+
+          <div className="flex items-center justify-end gap-2 px-1">
+            <Button variant="outline" className="h-8 px-3" disabled={busy} onClick={closeEditor}>
+              取消
+            </Button>
+            <Button type="submit" variant="ink" className="h-8 px-4" disabled={!configReady || busy}>
+              {saving ? "保存中..." : "保存配置"}
+            </Button>
+          </div>
+        </form>
+      )}
+
+      {actionError && (
+        <div role="alert" className="rounded-sm bg-danger-soft px-3 py-2 text-ui text-danger">
+          {actionError.message}
+        </div>
+      )}
+
+      {feedback && (
+        <p role="status" className="px-1 text-ui text-fg-secondary">
+          {feedback}
+        </p>
+      )}
+    </div>
+  );
+}

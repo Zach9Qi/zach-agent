@@ -32,7 +32,8 @@ test.describe("桌面双栏工作台端到端冒烟路径", () => {
   test("Windows 桌面端渲染通顶双栏、禁用占位、窗口三键与语义 Token 样式", async ({ page }) => {
     const errors = trackPageErrors(page);
     await installTauriMock(page, {
-      runtimeStatus: { platform: "windows", apiKeyConfigured: false },
+      platform: "windows",
+      apiKeyConfigured: false,
     });
 
     await page.goto("/");
@@ -112,7 +113,8 @@ test.describe("桌面双栏工作台端到端冒烟路径", () => {
   test("macOS 隐藏三键，左栏与收折后的右栏导航条均保留 72px 交通灯安全距与拖拽区", async ({ page }) => {
     const errors = trackPageErrors(page);
     await installTauriMock(page, {
-      runtimeStatus: { platform: "macos", apiKeyConfigured: true },
+      platform: "macos",
+      apiKeyConfigured: true,
     });
 
     await page.goto("/");
@@ -151,7 +153,8 @@ test.describe("桌面双栏工作台端到端冒烟路径", () => {
   }) => {
     const errors = trackPageErrors(page);
     await installTauriMock(page, {
-      runtimeStatus: { platform: "windows", apiKeyConfigured: false },
+      platform: "windows",
+      apiKeyConfigured: false,
       app_info: {
         ok: true,
         value: { coreName: "agent-core", coreVersion: "0.1.0", shellVersion: "0.2.0" },
@@ -181,7 +184,8 @@ test.describe("桌面双栏工作台端到端冒烟路径", () => {
       .evaluate((el) => window.getComputedStyle(el).backgroundColor);
     expect(lightBg).toBe("rgb(255, 255, 255)");
 
-    // 保存新 API Key：密码框立即清空，状态切为“已存入系统钥匙串”，localStorage 零密钥。
+    // 展开默认连接配置表单并保存新 API Key：密码框立即清空，状态切为“已存入系统钥匙串”，localStorage 零密钥。
+    await page.getByRole("button", { name: "编辑" }).click();
     const keyInput = page.getByLabel("API 密钥");
     await keyInput.fill("sk-ant-e2e-secret-token");
     await page.getByRole("button", { name: "保存配置" }).click();
@@ -222,7 +226,8 @@ test.describe("桌面双栏工作台端到端冒烟路径", () => {
   test("app_info 返回错误时在设置关于区展示可识别错误提示且页面不崩溃", async ({ page }) => {
     const errors = trackPageErrors(page);
     await installTauriMock(page, {
-      runtimeStatus: { platform: "windows", apiKeyConfigured: true },
+      platform: "windows",
+      apiKeyConfigured: true,
       app_info: { ok: false, error: "command app_info not allowed" },
     });
 
@@ -244,7 +249,8 @@ test.describe("桌面双栏工作台端到端冒烟路径", () => {
   }) => {
     const errors = trackPageErrors(page);
     await installTauriMock(page, {
-      runtimeStatus: { platform: "windows", apiKeyConfigured: true },
+      platform: "windows",
+      apiKeyConfigured: true,
       sendPlans: [
         // 第 1 轮：先发第一段并挂起，测试切设置返回期间仍保留对话并继续接收增量。
         {
@@ -374,7 +380,8 @@ test.describe("桌面双栏工作台端到端冒烟路径", () => {
     const earlier = now - 5 * 24 * 60 * 60 * 1000;
 
     await installTauriMock(page, {
-      runtimeStatus: { platform: "windows", apiKeyConfigured: true },
+      platform: "windows",
+      apiKeyConfigured: true,
       initialSessions: [
         {
           id: "sess-today",
@@ -515,7 +522,8 @@ test.describe("桌面双栏工作台端到端冒烟路径", () => {
     // 切入设置页验证无运行时降级与关于区平静提示（无红框报错且无未捕获异常）。
     await page.getByRole("button", { name: "设置", exact: true }).click();
     await expect(page.getByRole("heading", { level: 1, name: "设置" })).toBeVisible();
-    await expect(page.getByRole("button", { name: "保存配置" })).toBeDisabled();
+    await expect(page.getByRole("button", { name: "新增配置" })).toBeDisabled();
+    await expect(page.getByRole("button", { name: "保存安全策略" })).toBeDisabled();
     await expect(page.getByText("浏览器预览模式未连接桌面端内核与壳层运行时")).toBeVisible();
     await expect(page.getByRole("alert")).toHaveCount(0);
 

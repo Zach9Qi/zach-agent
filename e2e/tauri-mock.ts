@@ -5,16 +5,23 @@ import type {
   CancelRunInput,
   ChatMessageDto,
   ChatStreamEnvelope,
+  DeleteProviderProfileInput,
   IpcError,
+  Platform,
+  ProviderProfileDto,
   RenameSessionInput,
   ResolveApprovalInput,
   RunFinishedOutcome,
   RuntimeStatusDto,
-  SaveConnectionConfigInput,
+  SaveProviderProfileInput,
+  SaveSecurityPolicyInput,
+  SecurityPolicyDto,
   SendMessageInput,
   SessionIdInput,
   SessionSummaryDto,
+  SetActiveModelInput,
   SetSessionWorkspaceInput,
+  SyncProviderModelsInput,
 } from "../src/types/chat";
 
 export type CommandOutcome<T> =
@@ -47,7 +54,11 @@ export interface MockResolveApprovalOutcome {
 
 export interface TauriMockHandlers {
   app_info?: CommandOutcome<AppInfo>;
+  platform?: Platform;
+  apiKeyConfigured?: boolean;
   runtimeStatus?: Partial<RuntimeStatusDto>;
+  securityPolicy?: Partial<SecurityPolicyDto>;
+  syncModelsResponse?: string[] | IpcError;
   initialSessions?: SessionSummaryDto[];
   initialMessages?: Record<string, ChatMessageDto[]>;
   sendPlans?: MockSendPlan[];
@@ -98,7 +109,7 @@ interface TauriMockWindow extends Window {
   __ZACH_E2E_CONTROL__?: TauriMockControl;
 }
 
-// 在页面加载前注入 Tauri 2 内部 IPC 桥接替身（含 window.isTauri、Channel 回调表、11 项应用命令与 dialog:open 替身），
+// 在页面加载前注入 Tauri 2 内部 IPC 桥接替身（含 window.isTauri、Channel 回调表、16 项应用命令与 dialog:open 替身），
 // 让 @tauri-apps/api/core 与 @tauri-apps/plugin-dialog 走真实调用链，无需在产品源码里加入测试分支。
 export async function installTauriMock(page: Page, handlers: TauriMockHandlers = {}): Promise<void> {
   await page.addInitScript((config: TauriMockHandlers) => {
@@ -113,15 +124,87 @@ export async function installTauriMock(page: Page, handlers: TauriMockHandlers =
       value: { coreName: "agent-core", coreVersion: "0.1.0", shellVersion: "0.2.0" },
     };
 
-    let status: RuntimeStatusDto = {
-      platform: "windows",
-      provider: "anthropic",
-      model: "claude-sonnet-4-5",
+    const defaultProfile: ProviderProfileDto = {
+      id: "anthropic-default",
+      name: "Anthropic 默认",
+      protocol: "anthropic_messages",
       baseUrl: "https://api.anthropic.com",
-      authMode: "api_key",
-      apiKeyConfigured: false,
-      ...config.runtimeStatus,
+      anthropic: { authMode: "api_key" },
+      syncedModels: ["claude-sonnet-4-5"],
+      customModels: [],
+      apiKeyConfigured: config.apiKeyConfigured ?? false,
     };
+
+    let status: RuntimeStatusDto = {
+      platform: config.platform ?? config.runtimeStatus?.platform ?? "windows",
+      activeProfileId:
+        config.runtimeStatus && "activeProfileId" in config.runtimeStatus
+          ? (config.runtimeStatus.activeProfileId ?? null)
+          : defaultProfile.id,
+      activeModel:
+        config.runtimeStatus && "activeModel" in config.runtimeStatus
+          ? (config.runtimeStatus.activeModel ?? null)
+          : "claude-sonnet-4-5",
+      profiles: config.runtimeStatus?.profiles
+        ? config.runtimeStatus.profiles.map((p) => ({
+            ...p,
+            syncedModels: [...p.syncedModels],
+            customModels: [...p.customModels],
+          }))
+        : [defaultProfile],
+    };
+
+    const defaultDeniedPaths = [
+      "**/.env",
+      "**/.env.*",
+      "**/secrets/**",
+      "secrets/**",
+      "**/*.pem",
+      "**/*.key",
+      "**/*.p12",
+      "**/*.pfx",
+      "**/.git/credentials",
+    ];
+    let policy: SecurityPolicyDto = {
+      builtinDefaults: config.securityPolicy?.builtinDefaults
+        ? { ...config.securityPolicy.builtinDefaults }
+        : {
+            fileRead: "allow",
+            fileList: "allow",
+            fileWrite: "ask",
+            fileEdit: "ask",
+            terminalExec: "ask",
+          },
+      customRules: (config.securityPolicy?.customRules ?? []).map((r) => ({ ...r })),
+      deniedPathPatterns: [
+        ...(config.securityPolicy?.deniedPathPatterns ?? defaultDeniedPaths),
+      ],
+      defaultDeniedPathPatterns: [
+        ...(config.securityPolicy?.defaultDeniedPathPatterns ?? defaultDeniedPaths),
+      ],
+      enableHighRiskCommandBaseline: true,
+    };
+
+    function cloneStatus(): RuntimeStatusDto {
+      return {
+        ...status,
+        profiles: status.profiles.map((p) => ({
+          ...p,
+          syncedModels: [...p.syncedModels],
+          customModels: [...p.customModels],
+        })),
+      };
+    }
+
+    function clonePolicy(): SecurityPolicyDto {
+      return {
+        builtinDefaults: { ...policy.builtinDefaults },
+        customRules: policy.customRules.map((r) => ({ ...r })),
+        deniedPathPatterns: [...policy.deniedPathPatterns],
+        defaultDeniedPathPatterns: [...policy.defaultDeniedPathPatterns],
+        enableHighRiskCommandBaseline: true,
+      };
+    }
 
     const sessions = new Map<string, SessionSummaryDto>();
     const sessionMessages = new Map<string, ChatMessageDto[]>();
@@ -336,7 +419,36 @@ export async function installTauriMock(page: Page, handlers: TauriMockHandlers =
               : Promise.reject(appInfoOutcome.error);
 
           case "get_runtime_status":
-            return Promise.resolve({ ...status });
+            return Promise.resolve(cloneStatus());
+
+          case "get_security_policy":
+            return Promise.resolve(clonePolicy());
+
+          case "save_security_policy": {
+            const raw = args.input as (SaveSecurityPolicyInput & Record<string, unknown>) | undefined;
+            if (!raw) {
+              return Promise.reject({
+                code: "INVALID_INPUT",
+                message: "缺少 input 参数",
+                retryable: false,
+              });
+            }
+            if ("enableHighRiskCommandBaseline" in raw) {
+              return Promise.reject({
+                code: "INVALID_INPUT",
+                message: "不允许通过 IPC 修改高危命令拒绝基线",
+                retryable: false,
+              });
+            }
+            policy = {
+              ...policy,
+              builtinDefaults: { ...raw.builtinDefaults },
+              customRules: raw.customRules.map((r) => ({ ...r })),
+              deniedPathPatterns: [...raw.deniedPathPatterns],
+              enableHighRiskCommandBaseline: true,
+            };
+            return Promise.resolve(clonePolicy());
+          }
 
           case "list_sessions":
             return Promise.resolve(listSortedSessions());
@@ -435,8 +547,8 @@ export async function installTauriMock(page: Page, handlers: TauriMockHandlers =
             return Promise.resolve({ deleted });
           }
 
-          case "save_connection_config": {
-            const input = args.input as SaveConnectionConfigInput | undefined;
+          case "save_provider_profile": {
+            const input = args.input as SaveProviderProfileInput | undefined;
             if (!input) {
               return Promise.reject({
                 code: "INVALID_INPUT",
@@ -444,10 +556,17 @@ export async function installTauriMock(page: Page, handlers: TauriMockHandlers =
                 retryable: false,
               });
             }
-            if (!input.model.trim()) {
+            if (!input.id.trim()) {
               return Promise.reject({
                 code: "INVALID_INPUT",
-                message: "model 不能为空",
+                message: "profile id 不能为空",
+                retryable: false,
+              });
+            }
+            if (!input.name.trim()) {
+              return Promise.reject({
+                code: "INVALID_INPUT",
+                message: "配置名称不能为空",
                 retryable: false,
               });
             }
@@ -470,18 +589,185 @@ export async function installTauriMock(page: Page, handlers: TauriMockHandlers =
               });
             }
 
-            status = {
-              ...status,
-              model: input.model.trim(),
+            const existingIdx = status.profiles.findIndex((p) => p.id === input.id.trim());
+            const prevConfigured =
+              existingIdx >= 0 ? (status.profiles[existingIdx]?.apiKeyConfigured ?? false) : false;
+            const nextProfile: ProviderProfileDto = {
+              id: input.id.trim(),
+              name: input.name.trim(),
+              protocol: input.protocol,
               baseUrl: input.baseUrl.trim(),
-              authMode: input.authMode,
+              ...(input.protocol === "anthropic_messages"
+                ? { anthropic: input.anthropic ?? { authMode: "api_key" } }
+                : {}),
+              ...(input.protocol === "openai_chat_completions"
+                ? {
+                    openaiChat: input.openaiChat ?? {
+                      systemRole: "developer",
+                      maxTokensParam: "max_completion_tokens",
+                      includeUsage: true,
+                    },
+                  }
+                : {}),
+              syncedModels: [...input.syncedModels],
+              customModels: [...input.customModels],
               apiKeyConfigured: input.clearApiKey
                 ? false
                 : hasApiKey
                   ? true
-                  : status.apiKeyConfigured,
+                  : prevConfigured,
             };
-            return Promise.resolve({ ...status });
+
+            const nextProfiles = [...status.profiles];
+            if (existingIdx >= 0) {
+              nextProfiles[existingIdx] = nextProfile;
+            } else {
+              nextProfiles.push(nextProfile);
+            }
+            const available = [...nextProfile.syncedModels, ...nextProfile.customModels];
+            let nextActiveProfileId = status.activeProfileId;
+            let nextActiveModel = status.activeModel;
+            if (input.activate || nextActiveProfileId === null) {
+              nextActiveProfileId = nextProfile.id;
+            }
+            if (nextActiveProfileId === nextProfile.id) {
+              nextActiveModel =
+                input.preferredModel && available.includes(input.preferredModel)
+                  ? input.preferredModel
+                  : nextActiveModel && available.includes(nextActiveModel)
+                    ? nextActiveModel
+                    : (available[0] ?? null);
+            }
+            status = {
+              ...status,
+              profiles: nextProfiles,
+              activeProfileId: nextActiveProfileId,
+              activeModel: nextActiveModel,
+            };
+            return Promise.resolve(cloneStatus());
+          }
+
+          case "delete_provider_profile": {
+            const input = args.input as DeleteProviderProfileInput | undefined;
+            if (!input || !input.profileId.trim()) {
+              return Promise.reject({
+                code: "INVALID_INPUT",
+                message: "profileId 不能为空",
+                retryable: false,
+              });
+            }
+            const exists = status.profiles.some((p) => p.id === input.profileId);
+            if (!exists) {
+              return Promise.reject({
+                code: "INVALID_INPUT",
+                message: `连接配置 \`${input.profileId}\` 不存在`,
+                retryable: false,
+              });
+            }
+            const nextProfiles = status.profiles.filter((p) => p.id !== input.profileId);
+            let nextActiveProfileId = status.activeProfileId;
+            let nextActiveModel = status.activeModel;
+            if (nextActiveProfileId === input.profileId) {
+              const fallback = nextProfiles[0] ?? null;
+              nextActiveProfileId = fallback?.id ?? null;
+              nextActiveModel = fallback
+                ? (fallback.syncedModels[0] ?? fallback.customModels[0] ?? null)
+                : null;
+            }
+            status = {
+              ...status,
+              profiles: nextProfiles,
+              activeProfileId: nextActiveProfileId,
+              activeModel: nextActiveModel,
+            };
+            return Promise.resolve(cloneStatus());
+          }
+
+          case "set_active_model": {
+            const input = args.input as SetActiveModelInput | undefined;
+            if (!input || !input.profileId.trim() || !input.model.trim()) {
+              return Promise.reject({
+                code: "INVALID_INPUT",
+                message: "profileId 与 model 不能为空",
+                retryable: false,
+              });
+            }
+            const profile = status.profiles.find((p) => p.id === input.profileId);
+            if (!profile) {
+              return Promise.reject({
+                code: "INVALID_INPUT",
+                message: `连接配置 \`${input.profileId}\` 不存在`,
+                retryable: false,
+              });
+            }
+            const available = [...profile.syncedModels, ...profile.customModels];
+            if (!available.includes(input.model.trim())) {
+              return Promise.reject({
+                code: "INVALID_INPUT",
+                message: `模型 \`${input.model}\` 不在配置可用列表中`,
+                retryable: false,
+              });
+            }
+            status = {
+              ...status,
+              activeProfileId: profile.id,
+              activeModel: input.model.trim(),
+            };
+            return Promise.resolve(cloneStatus());
+          }
+
+          case "sync_provider_models": {
+            const input = args.input as SyncProviderModelsInput | undefined;
+            if (!input) {
+              return Promise.reject({
+                code: "INVALID_INPUT",
+                message: "缺少 input 参数",
+                retryable: false,
+              });
+            }
+            const urlErr = validateBaseUrl(input.baseUrl);
+            if (urlErr) return Promise.reject(urlErr);
+            const hasKey = input.apiKey !== undefined && input.apiKey !== null;
+            if (hasKey) {
+              if (input.apiKey?.trim() === "") {
+                return Promise.reject({
+                  code: "INVALID_INPUT",
+                  message: "apiKey 不能为空白字符串",
+                  retryable: false,
+                });
+              }
+            } else {
+              const saved = status.profiles.find((p) => p.id === input.profileId);
+              if (!saved) {
+                return Promise.reject({
+                  code: "INVALID_INPUT",
+                  message: "未提供临时 API 密钥时必须指向已保存的连接配置",
+                  retryable: false,
+                });
+              }
+              if (saved.protocol !== input.protocol || saved.baseUrl !== input.baseUrl.trim()) {
+                return Promise.reject({
+                  code: "INVALID_INPUT",
+                  message: "修改协议或 Base URL 后同步模型必须提供新的 API 密钥",
+                  retryable: false,
+                });
+              }
+              if (!saved.apiKeyConfigured) {
+                return Promise.reject({
+                  code: "MISSING_API_KEY",
+                  message: `配置「${saved.name}」尚未配置 API 密钥`,
+                  retryable: false,
+                });
+              }
+            }
+            if (config.syncModelsResponse && !Array.isArray(config.syncModelsResponse)) {
+              return Promise.reject(config.syncModelsResponse);
+            }
+            return Promise.resolve({
+              models: Array.isArray(config.syncModelsResponse)
+                ? [...config.syncModelsResponse]
+                : ["claude-sonnet-4-5", "claude-opus-4-1"],
+            });
           }
 
           case "set_session_workspace": {
@@ -576,10 +862,19 @@ export async function installTauriMock(page: Page, handlers: TauriMockHandlers =
                 retryable: false,
               });
             }
-            if (!status.apiKeyConfigured) {
+            const activeProfile =
+              status.profiles.find((p) => p.id === status.activeProfileId) ?? null;
+            if (!activeProfile || !status.activeModel) {
+              return Promise.reject({
+                code: "INVALID_INPUT",
+                message: "尚未配置激活的模型连接",
+                retryable: false,
+              });
+            }
+            if (!activeProfile.apiKeyConfigured) {
               return Promise.reject({
                 code: "MISSING_API_KEY",
-                message: "未配置 Anthropic API Key",
+                message: `未配置「${activeProfile.name}」的 API Key`,
                 retryable: false,
               });
             }
@@ -621,7 +916,7 @@ export async function installTauriMock(page: Page, handlers: TauriMockHandlers =
               sessions.set(sessionId, {
                 id: sessionId,
                 title: Array.from(firstLine).slice(0, 48).join("") || "新对话",
-                model: status.model,
+                model: status.activeModel,
                 ...(effectiveWorkspaceRoot !== undefined
                   ? { workspaceRoot: effectiveWorkspaceRoot }
                   : {}),
@@ -721,7 +1016,7 @@ export async function installTauriMock(page: Page, handlers: TauriMockHandlers =
                   durationMs: elapsed + 15,
                   usage: { inputTokens: 12, outputTokens: plan.chunks.length },
                   stopReason: { kind: "end_turn" },
-                  model: status.model,
+                  model: status.activeModel ?? "claude-sonnet-4-5",
                 });
                 concludeRun(run, plan.outcome ?? "completed", plan.error);
               }, elapsed + 15);

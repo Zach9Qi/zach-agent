@@ -29,7 +29,8 @@ for (const scheme of ["light", "dark"] as const) {
       const now = Date.now();
 
       await installTauriMock(page, {
-        runtimeStatus: { platform: "windows", apiKeyConfigured: true },
+      platform: "windows",
+      apiKeyConfigured: true,
         dialogPaths: ["C:\\work\\project-recovered"],
         invalidWorkspaces: ["C:\\work\\deleted-dir"],
         initialSessions: [
@@ -143,7 +144,8 @@ for (const scheme of ["light", "dark"] as const) {
       const now = Date.now();
 
       await installTauriMock(page, {
-        runtimeStatus: { platform: "windows", apiKeyConfigured: true },
+      platform: "windows",
+      apiKeyConfigured: true,
         initialSessions: [
           {
             id: "sess-app",
@@ -315,7 +317,8 @@ for (const scheme of ["light", "dark"] as const) {
       const now = Date.now();
 
       await installTauriMock(page, {
-        runtimeStatus: { platform: "windows", apiKeyConfigured: true },
+      platform: "windows",
+      apiKeyConfigured: true,
         initialSessions: [
           {
             id: "sess-bg-1",

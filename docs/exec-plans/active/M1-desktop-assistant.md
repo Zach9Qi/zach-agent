@@ -37,7 +37,7 @@ updated: 2026-12-03
 | T-021 | SQLite Schema 单版本直建，删除 v1→v2 迁移（原预留的文件沙箱工具改由 T-027 承接，[spec](../../specs/T-021-sqlite-schema-single-version.md)） | T-019 | low | done |
 | T-022 | 受控终端工具（`crates/tool-terminal/`）：`terminal_exec`、超时/取消整棵进程树清理、敏感环境过滤、64 KiB 截断与高危命令纵深防御（[spec](../../specs/T-022-tool-controlled-terminal.md)） | T-020 | high | done |
 | T-023 | 流内审批卡 UI、恢复执行 IPC、按会话工作区绑定与运行时闭环组装：Schema v3、10 方法 `Storage`、`ApprovalBroker::*_for`、`SessionApprovalStore`/Hook、11 命令 + `dialog:allow-open`、`tool-fs`/`tool-terminal` 装配（[spec](../../specs/T-023-in-stream-approval-and-workspace-binding.md)） | T-012、T-013、T-019、T-020、T-022、T-027 | high | done |
-| T-024 | 设置页 UI、三协议多配置切换、`/v1/models` 同步与持久化安全策略：多 Profile 钥匙串隔离、`ModelSwitcher` 浮层、`policy.json` 五工具默认动作/自定义规则/禁用路径（[spec](../../specs/T-024-settings-multi-profile-and-policy.md)） | T-011、T-014、T-015、T-023 | high | todo |
+| T-024 | 设置页 UI、三协议多配置切换、`/v1/models` 同步与持久化安全策略：多 Profile 钥匙串隔离、`ModelSwitcher` 浮层、`policy.json` 五工具默认动作/自定义规则/禁用路径（[spec](../../specs/T-024-settings-multi-profile-and-policy.md)） | T-011、T-014、T-015、T-023 | high | done |
 | T-025 | 基础上下文预算插件：实现 `Context` 并接入 `src-tauri` 运行时组装，按模型窗口裁剪历史并保留工具调用配对 | T-009、T-012 | medium | todo |
 | T-026 | Trace 工具调用显式 `cancelled` 状态：`TraceToolRecord.status`、`ToolCallStatusDto::Cancelled` 与前端按状态渲染，删除 `isAbortedTool` 启发式（[spec](../../specs/T-026-tool-call-cancelled-status.md)） | T-019 | high | done |
 | T-027 | 文件沙箱工具（`crates/tool-fs/`，原预留 T-021）：`file_read`/`file_write`/`file_edit`/`file_list`、工作区边界与禁用模式纵深复核、二进制拦截与输出截断（[spec](../../specs/T-027-tool-file-sandbox.md)） | T-020 | high | done |
@@ -72,3 +72,4 @@ updated: 2026-12-03
 - 2026-12-03：`T-021` 完成：按“发布前不做兼容”删除 `storage-sqlite` v1 DDL 与 v1→v2 迁移改为 Schema v2 单版本直建，同步修订 ADR-0008 与 ADR-0011。
 - 2026-12-03：`T-026` 完成：修订 ADR-0011 并全链路新增工具调用显式 `cancelled` 状态（`TraceToolStatus` / `ToolCallStatusDto::Cancelled`），前端删除 `isAbortedTool` 启发式。
 - 2026-12-03：第五批完成：`T-027`（`tool-fs` 文件沙箱）、`T-022`（`tool-terminal` 受控终端）与 `T-023`（`agent-core` `workspace_root`/复合键 `ApprovalBroker`/全工作区 lints 门禁、SQLite Schema v3、`src-tauri` 11 命令 + `dialog:allow-open`/TOCTOU 槽位/内存始终允许复检及前端流内审批卡与工作区绑定），[ADR-0012](../../architecture/adr/0012-builtin-tools-session-workspace-and-in-stream-approval.md) 转为 `accepted`。
+- 2026-12-03：`T-024` 完成：三协议 crate 落地 `/v1/models` 有界同步与归一化；`src-tauri` 落地多 Profile 隔离钥匙串、三协议单次快照路由、16 项最小授权 IPC 命令与 `policy.json` 持久化安全策略（含跨工具 `Allow` 防绕过校验）；前端落地 `SettingsView` 多配置/安全策略分组与输入舱 `ModelSwitcher` 浮层，[ADR-0013](../../architecture/adr/0013-multi-profile-providers-and-persistent-policy.md) 转为 `accepted`。

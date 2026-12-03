@@ -1,4 +1,4 @@
-import { ArrowUp, ChevronDown, KeyRound, MessageSquare, Monitor, Square } from "lucide-react";
+import { ArrowUp, KeyRound, MessageSquare, Monitor, SlidersHorizontal, Square } from "lucide-react";
 import { Fragment, type FormEvent, type KeyboardEvent, type ReactNode } from "react";
 
 import { Button } from "@/lib/ui/button";
@@ -11,6 +11,7 @@ import type {
 } from "@/types/chat";
 
 import { ApprovalCard } from "./ApprovalCard";
+import { ModelSwitcher } from "./ModelSwitcher";
 import { StepTimeline } from "./StepTimeline";
 import { describeRunningAction, formatStepSummary } from "./trace-steps";
 import { WorkspacePicker } from "./WorkspacePicker";
@@ -34,6 +35,7 @@ export interface ChatWorkspaceProps {
   onSend: () => void;
   onStop: () => void;
   onOpenSettings: () => void;
+  onSelectActiveModel?: (profileId: string, model: string) => Promise<void>;
   onPickWorkspace?: () => Promise<boolean>;
   onApplyWorkspacePath?: (path: string) => Promise<boolean>;
   onClearWorkspace?: () => Promise<boolean>;
@@ -159,13 +161,48 @@ function ChatEmptyState({
     );
   }
 
-  if (runtimeStatus && !runtimeStatus.apiKeyConfigured) {
+  const activeProfile =
+    runtimeStatus && runtimeStatus.activeProfileId
+      ? (runtimeStatus.profiles.find((p) => p.id === runtimeStatus.activeProfileId) ?? null)
+      : null;
+
+  if (runtimeStatus && (!activeProfile || runtimeStatus.profiles.length === 0)) {
+    return (
+      <div className="flex flex-1 flex-col items-center justify-center px-6 py-12 text-center">
+        <SlidersHorizontal size={24} strokeWidth={1.6} aria-hidden className="text-fg-tertiary" />
+        <h1 className="mt-3 text-heading text-fg">尚未配置模型连接</h1>
+        <p className="mt-1.5 max-w-[420px] text-ui text-balance text-fg-secondary">
+          前往设置新增 Anthropic、OpenAI Chat 或 OpenAI Responses 连接配置并保存密钥后，即可发起对话。
+        </p>
+        <Button variant="outline" className="mt-4 h-8 px-3.5" onClick={onOpenSettings}>
+          前往设置
+        </Button>
+      </div>
+    );
+  }
+
+  if (runtimeStatus && activeProfile && !runtimeStatus.activeModel) {
+    return (
+      <div className="flex flex-1 flex-col items-center justify-center px-6 py-12 text-center">
+        <SlidersHorizontal size={24} strokeWidth={1.6} aria-hidden className="text-fg-tertiary" />
+        <h1 className="mt-3 text-heading text-fg">尚未选择可用模型</h1>
+        <p className="mt-1.5 max-w-[420px] text-ui text-balance text-fg-secondary">
+          当前连接配置「{activeProfile.name}」尚未添加或同步模型，请前往设置同步模型或手动添加。
+        </p>
+        <Button variant="outline" className="mt-4 h-8 px-3.5" onClick={onOpenSettings}>
+          前往设置
+        </Button>
+      </div>
+    );
+  }
+
+  if (runtimeStatus && activeProfile && !activeProfile.apiKeyConfigured) {
     return (
       <div className="flex flex-1 flex-col items-center justify-center px-6 py-12 text-center">
         <KeyRound size={24} strokeWidth={1.6} aria-hidden className="text-fg-tertiary" />
         <h1 className="mt-3 text-heading text-fg">尚未配置 API 密钥</h1>
         <p className="mt-1.5 max-w-[420px] text-ui text-balance text-fg-secondary">
-          前往设置配置 Anthropic 密钥并存入系统钥匙串后，即可发起多轮流式对话。
+          前往设置为「{activeProfile.name}」配置密钥并存入系统钥匙串后，即可发起多轮流式对话。
         </p>
         <Button variant="outline" className="mt-4 h-8 px-3.5" onClick={onOpenSettings}>
           前往设置
@@ -179,13 +216,15 @@ function ChatEmptyState({
       <MessageSquare size={24} strokeWidth={1.6} aria-hidden className="text-fg-tertiary" />
       <h1 className="mt-3 text-heading text-fg">开始新对话</h1>
       <p className="mt-1.5 max-w-[420px] text-ui text-balance text-fg-secondary">
-        当前模型为 {runtimeStatus?.model ?? "claude-sonnet-4-5"}，在下方输入问题开始对话。
+        当前模型为 {runtimeStatus?.activeModel ?? "claude-sonnet-4-5"}
+        {activeProfile ? `（${activeProfile.name}）` : ""}，在下方输入问题开始对话。
       </p>
     </div>
   );
 }
 
 const NOOP_ASYNC_FALSE = async () => false;
+const NOOP_ASYNC_VOID = async () => undefined;
 const NOOP = () => undefined;
 
 function approvalCardKey(item: ApprovalCardItem): string {
@@ -212,6 +251,7 @@ export function ChatWorkspace({
   onSend,
   onStop,
   onOpenSettings,
+  onSelectActiveModel = NOOP_ASYNC_VOID,
   onPickWorkspace = NOOP_ASYNC_FALSE,
   onApplyWorkspacePath = NOOP_ASYNC_FALSE,
   onClearWorkspace = NOOP_ASYNC_FALSE,
@@ -220,7 +260,6 @@ export function ChatWorkspace({
 }: ChatWorkspaceProps) {
   const canSend =
     isDesktop && !isStreaming && !sessionLoading && !workspaceSaving && draft.trim() !== "";
-  const modelLabel = runtimeStatus?.model ?? "claude-sonnet-4-5";
 
   // 多张待审批卡并存时仅让当前可见会话的最新一张待审批卡获得默认焦点（patterns.md 第 5 节）。
   let latestPendingKey: string | null = null;
@@ -413,14 +452,13 @@ export function ChatWorkspace({
             className="block max-h-[200px] min-h-11 w-full resize-none bg-transparent text-body text-fg outline-none field-sizing-content placeholder:text-fg-tertiary"
           />
           <div className="mt-1.5 flex items-center gap-1">
-            <Button
-              aria-label={`模型配置：${modelLabel}`}
-              className="-ml-1.5 h-7 gap-1 px-2"
-              onClick={onOpenSettings}
-            >
-              <span className="max-w-[200px] truncate">{modelLabel}</span>
-              <ChevronDown size={14} strokeWidth={1.6} aria-hidden />
-            </Button>
+            <ModelSwitcher
+              isDesktop={isDesktop}
+              runtimeStatus={runtimeStatus}
+              runtimeLoading={runtimeLoading}
+              onSelectModel={onSelectActiveModel}
+              onOpenSettings={onOpenSettings}
+            />
             <WorkspacePicker
               key={sessionKey}
               isDesktop={isDesktop}
