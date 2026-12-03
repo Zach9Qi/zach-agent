@@ -95,7 +95,7 @@ updated: 2026-12-03
 
 ### 5. 前端视图、输入舱模型切换器与视觉边界
 
-- **`SettingsView`（`src/features/settings/`）**：遵守 [patterns.md](../../design/patterns.md) 第 7 节，以 `max-w-[640px]` 单列分组组织“外观 / 模型与连接配置 / 安全策略 / 关于”，全程复用 `SettingsGroup` / `SettingsRow`（不传 `className`）；同一时刻至多展开 1 个 Profile 编辑器或 1 条自定义规则编辑器，禁止卡片套卡片、禁止彩色胶囊状态标、禁止向 `localStorage` 写入除主题偏好外的任何凭据或配置。模型列表支持关键字筛选与限高可滚动容器，应对上百条远端模型返回；浏览器预览态禁用持久化与同步写操作并明确提示。
+- **`SettingsView`（`src/features/settings/`）**：遵守 [patterns.md](../../design/patterns.md) 第 7 节，作为脱离对话侧栏的独立全页双栏设置视图（左栏返回图标 + 搜索框 + `通用` / `模型与连接` / `安全与权限` / `关于` 四分类 Tab，右栏 `max-w-[640px]` 单列分组内容，演进自 `T-028`），全站下拉框统一复用自定义 `Select` 原语、全程复用 `SettingsGroup` / `SettingsRow`（不传 `className`）；支持跨分类实时搜索并保持切 Tab/搜索期草稿不丢失；同一时刻至多展开 1 个 Profile 编辑器或 1 条自定义规则编辑器，禁止卡片套卡片、禁止彩色胶囊状态标、禁止向 `localStorage` 写入除主题偏好外的任何凭据或配置。模型列表支持关键字筛选与限高可滚动容器，应对上百条远端模型返回；浏览器预览态禁用持久化与同步写操作并明确提示。
 - **`ModelSwitcher`（`src/features/chat/ModelSwitcher.tsx`）**：升级 `ChatWorkspace` 左下角模型触发器，点击弹出 `shadow-popover` 浮层按 Profile 分组展示可用模型（标出未配置密钥的纯文字状态），一键调用 `set_active_model` 切换（切后对下一轮 `send_message` 生效），底部固定“管理连接与模型...”直达设置页；支持外部点击与捕获阶段 `Escape` 关闭。`ChatEmptyState` 动态覆盖无连接配置、无选中模型与未配置密钥三态，不再硬编码 `Anthropic`。
 
 ## 备选方案与放弃原因

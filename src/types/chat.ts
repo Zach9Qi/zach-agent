@@ -371,3 +371,5 @@ export interface ApprovalCardItem {
 }
 
 export type WorkbenchView = "chat" | "settings";
+
+export type SettingsTabId = "general" | "providers" | "security" | "about";

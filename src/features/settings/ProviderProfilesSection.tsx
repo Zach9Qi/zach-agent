@@ -1,7 +1,8 @@
-import { Check, Plus, RefreshCw, Trash2 } from "lucide-react";
+import { Check, ChevronUp, Pencil, Plus, RefreshCw, Trash2, X } from "lucide-react";
 import { useState, type FormEvent } from "react";
 
 import { Button } from "@/lib/ui/button";
+import { Select, type SelectOption } from "@/lib/ui/select";
 import { SettingsGroup, SettingsRow } from "@/lib/ui/settings-group";
 import { normalizeIpcError } from "@/services/chat";
 import type {
@@ -17,22 +18,50 @@ import type {
   SyncProviderModelsResult,
 } from "@/types/chat";
 
+import {
+  matchSettingsQuery,
+  profileMatchesQuery,
+  PROVIDERS_SECTION_KEYWORDS,
+  tokenizeQuery,
+} from "./settings-index";
+
 export interface ProviderProfilesSectionProps {
   isDesktop: boolean;
   runtimeStatus: RuntimeStatusDto | null;
   runtimeLoading: boolean;
   runtimeError: IpcError | null;
+  searchQuery?: string;
   onSaveProfile: (input: SaveProviderProfileInput) => Promise<void>;
   onDeleteProfile: (profileId: string) => Promise<void>;
   onSyncModels: (input: SyncProviderModelsInput) => Promise<SyncProviderModelsResult>;
   onSelectActiveModel: (profileId: string, model: string) => Promise<void>;
 }
 
-const PROTOCOL_LABELS: Record<ProtocolKind, string> = {
-  anthropic_messages: "Anthropic Messages",
-  openai_chat_completions: "OpenAI Chat Completions",
-  openai_responses: "OpenAI Responses",
-};
+const PROTOCOL_OPTIONS: readonly SelectOption<ProtocolKind>[] = [
+  { value: "anthropic_messages", label: "Anthropic Messages" },
+  { value: "openai_chat_completions", label: "OpenAI Chat Completions" },
+  { value: "openai_responses", label: "OpenAI Responses" },
+];
+
+const AUTH_MODE_OPTIONS: readonly SelectOption<AuthMode>[] = [
+  { value: "api_key", label: "x-api-key" },
+  { value: "bearer", label: "Bearer Token" },
+];
+
+const SYSTEM_ROLE_OPTIONS: readonly SelectOption<OpenAiSystemRole>[] = [
+  { value: "developer", label: "developer（标准）" },
+  { value: "system", label: "system（兼容网关）" },
+];
+
+const MAX_TOKENS_OPTIONS: readonly SelectOption<OpenAiMaxTokensParam>[] = [
+  { value: "max_completion_tokens", label: "max_completion_tokens" },
+  { value: "max_tokens", label: "max_tokens" },
+];
+
+const INCLUDE_USAGE_OPTIONS: readonly SelectOption<"on" | "off">[] = [
+  { value: "on", label: "开启" },
+  { value: "off", label: "关闭" },
+];
 
 const PROTOCOL_SHORT_LABELS: Record<ProtocolKind, string> = {
   anthropic_messages: "Anthropic",
@@ -48,9 +77,6 @@ const PROTOCOL_DEFAULT_BASE_URL: Record<ProtocolKind, string> = {
 
 const FIELD_CLASS =
   "h-8 w-64 max-w-full rounded-sm border border-border-strong bg-surface-canvas px-2.5 text-ui text-fg placeholder:text-fg-tertiary focus-visible:ring-2 focus-visible:ring-accent focus-visible:outline-none disabled:pointer-events-none disabled:opacity-50";
-
-const SELECT_CLASS =
-  "h-8 rounded-sm border border-border-strong bg-surface-canvas px-2.5 text-ui text-fg focus-visible:ring-2 focus-visible:ring-accent focus-visible:outline-none disabled:pointer-events-none disabled:opacity-50";
 
 interface ProfileDraft {
   isNew: boolean;
@@ -164,6 +190,7 @@ export function ProviderProfilesSection({
   runtimeStatus,
   runtimeLoading,
   runtimeError,
+  searchQuery = "",
   onSaveProfile,
   onDeleteProfile,
   onSyncModels,
@@ -456,6 +483,12 @@ export function ProviderProfilesSection({
         ? "正在读取连接配置与系统钥匙串状态"
         : null;
 
+  const isSearching = tokenizeQuery(searchQuery).length > 0;
+  const matchesSectionOverview = !isSearching || matchSettingsQuery(searchQuery, PROVIDERS_SECTION_KEYWORDS);
+  const visibleProfiles = matchesSectionOverview
+    ? profiles
+    : profiles.filter((profile) => profileMatchesQuery(profile, searchQuery));
+
   return (
     <div className="space-y-4">
       <SettingsGroup title="模型与连接配置">
@@ -471,7 +504,7 @@ export function ProviderProfilesSection({
           </div>
         )}
 
-        {profiles.map((profile) => {
+        {visibleProfiles.map((profile) => {
           const isCurrent = profile.id === activeProfileId;
           const totalModels = combineModels(profile.syncedModels, profile.customModels).length;
           const isEditingThis = draft !== null && !draft.isNew && draft.id === profile.id;
@@ -494,7 +527,7 @@ export function ProviderProfilesSection({
               label={profile.name}
               description={summaryParts.join(" · ")}
               control={(ids) => (
-                <div className="flex shrink-0 items-center gap-1.5">
+                <div className="flex shrink-0 items-center gap-1">
                   {!isCurrent && totalModels > 0 && (
                     <Button
                       variant="plain"
@@ -507,16 +540,23 @@ export function ProviderProfilesSection({
                   )}
                   <Button
                     {...ids}
-                    variant="outline"
-                    className="h-7 px-2.5"
+                    variant="plain"
+                    aria-label={isEditingThis ? `收起 ${profile.name}` : `编辑 ${profile.name}`}
+                    title={isEditingThis ? "收起编辑" : "编辑配置"}
+                    className="size-7"
                     disabled={!configReady || busy}
                     onClick={() => (isEditingThis ? closeEditor() : openEditEditor(profile))}
                   >
-                    {isEditingThis ? "收起" : "编辑"}
+                    {isEditingThis ? (
+                      <ChevronUp size={14} strokeWidth={1.6} aria-hidden />
+                    ) : (
+                      <Pencil size={14} strokeWidth={1.6} aria-hidden />
+                    )}
                   </Button>
                   <Button
                     variant="plain"
                     aria-label={`删除连接配置 ${profile.name}`}
+                    title="删除配置"
                     className="size-7 text-fg-secondary hover:text-danger"
                     disabled={!configReady || busy}
                     onClick={() => void handleDelete(profile.id)}
@@ -529,23 +569,25 @@ export function ProviderProfilesSection({
           );
         })}
 
-        <SettingsRow
-          kind="action"
-          label="新增连接配置"
-          description="同一协议可添加多个独立 URL 与钥匙串密钥的配置（如官方端点与企业中转网关）"
-          control={(ids) => (
-            <Button
-              {...ids}
-              variant="outline"
-              className="h-8 gap-1.5 px-3"
-              disabled={!configReady || busy}
-              onClick={openNewEditor}
-            >
-              <Plus size={14} strokeWidth={1.6} aria-hidden />
-              <span>新增配置</span>
-            </Button>
-          )}
-        />
+        {matchesSectionOverview && (
+          <SettingsRow
+            kind="action"
+            label="新增连接配置"
+            description="同一协议可添加多个独立 URL 与钥匙串密钥的配置（如官方端点与企业中转网关）"
+            control={(ids) => (
+              <Button
+                {...ids}
+                variant="outline"
+                className="h-8 gap-1.5 px-3"
+                disabled={!configReady || busy}
+                onClick={openNewEditor}
+              >
+                <Plus size={14} strokeWidth={1.6} aria-hidden />
+                <span>新增配置</span>
+              </Button>
+            )}
+          />
+        )}
       </SettingsGroup>
 
       {isDesktop && runtimeError && runtimeStatus === null && (
@@ -581,19 +623,13 @@ export function ProviderProfilesSection({
               label="协议类型"
               description="三协议均通过微内核协议无关 IR 调度，跨协议切模型自动安全降级推理块"
               control={(ids) => (
-                <select
+                <Select
                   {...ids}
                   value={draft.protocol}
+                  options={PROTOCOL_OPTIONS}
                   disabled={!configReady || busy}
-                  onChange={(event) => handleProtocolChange(event.target.value as ProtocolKind)}
-                  className={SELECT_CLASS}
-                >
-                  <option value="anthropic_messages">{PROTOCOL_LABELS.anthropic_messages}</option>
-                  <option value="openai_chat_completions">
-                    {PROTOCOL_LABELS.openai_chat_completions}
-                  </option>
-                  <option value="openai_responses">{PROTOCOL_LABELS.openai_responses}</option>
-                </select>
+                  onValueChange={handleProtocolChange}
+                />
               )}
             />
 
@@ -622,20 +658,16 @@ export function ProviderProfilesSection({
                 label="认证模式"
                 description="选择 Anthropic 上游 API 密钥请求头格式"
                 control={(ids) => (
-                  <select
+                  <Select
                     {...ids}
                     value={draft.authMode}
+                    options={AUTH_MODE_OPTIONS}
                     disabled={!configReady || busy}
-                    onChange={(event) => {
-                      const value = event.target.value as AuthMode;
+                    onValueChange={(value) => {
                       setDraft((prev) => (prev ? { ...prev, authMode: value } : null));
                       setFeedback(null);
                     }}
-                    className={SELECT_CLASS}
-                  >
-                    <option value="api_key">x-api-key</option>
-                    <option value="bearer">Bearer Token</option>
-                  </select>
+                  />
                 )}
               />
             )}
@@ -646,60 +678,49 @@ export function ProviderProfilesSection({
                   label="系统提示词角色"
                   description="OpenAI 官方默认使用 developer，部分兼容网关需切为 system"
                   control={(ids) => (
-                    <select
+                    <Select
                       {...ids}
                       value={draft.systemRole}
+                      options={SYSTEM_ROLE_OPTIONS}
                       disabled={!configReady || busy}
-                      onChange={(event) => {
-                        const value = event.target.value as OpenAiSystemRole;
+                      onValueChange={(value) => {
                         setDraft((prev) => (prev ? { ...prev, systemRole: value } : null));
                         setFeedback(null);
                       }}
-                      className={SELECT_CLASS}
-                    >
-                      <option value="developer">developer（标准）</option>
-                      <option value="system">system（兼容网关）</option>
-                    </select>
+                    />
                   )}
                 />
                 <SettingsRow
                   label="输出上限字段"
                   description="兼容仅识别 max_tokens 的旧版 OpenAI 网关"
                   control={(ids) => (
-                    <select
+                    <Select
                       {...ids}
                       value={draft.maxTokensParam}
+                      options={MAX_TOKENS_OPTIONS}
                       disabled={!configReady || busy}
-                      onChange={(event) => {
-                        const value = event.target.value as OpenAiMaxTokensParam;
+                      onValueChange={(value) => {
                         setDraft((prev) => (prev ? { ...prev, maxTokensParam: value } : null));
                         setFeedback(null);
                       }}
-                      className={SELECT_CLASS}
-                    >
-                      <option value="max_completion_tokens">max_completion_tokens</option>
-                      <option value="max_tokens">max_tokens</option>
-                    </select>
+                    />
                   )}
                 />
                 <SettingsRow
                   label="流式用量统计"
                   description="在流式请求中附带 stream_options.include_usage"
                   control={(ids) => (
-                    <select
+                    <Select
                       {...ids}
                       value={draft.includeUsage ? "on" : "off"}
+                      options={INCLUDE_USAGE_OPTIONS}
                       disabled={!configReady || busy}
-                      onChange={(event) => {
-                        const includeUsage = event.target.value === "on";
+                      onValueChange={(value) => {
+                        const includeUsage = value === "on";
                         setDraft((prev) => (prev ? { ...prev, includeUsage } : null));
                         setFeedback(null);
                       }}
-                      className={SELECT_CLASS}
-                    >
-                      <option value="on">开启</option>
-                      <option value="off">关闭</option>
-                    </select>
+                    />
                   )}
                 />
               </>
@@ -874,11 +895,12 @@ export function ProviderProfilesSection({
                         <Button
                           variant="plain"
                           aria-label={`移除模型 ${entry.id}`}
-                          className="h-6 px-2 text-meta text-fg-secondary"
+                          title="移除模型"
+                          className="size-6 rounded-xs text-fg-secondary hover:text-danger"
                           disabled={busy}
                           onClick={() => handleRemoveModel(entry.id)}
                         >
-                          移除
+                          <X size={13} strokeWidth={1.6} aria-hidden />
                         </Button>
                       </li>
                     );

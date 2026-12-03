@@ -46,14 +46,15 @@ function renderWorkspace(overrides?: {
   isStreaming?: boolean;
   chatError?: IpcError | null;
   workspaceRoot?: string | null;
+  recentWorkspaces?: readonly string[];
   workspaceError?: IpcError | null;
   approvals?: readonly ApprovalCardItem[];
   onSend?: () => void;
   onStop?: () => void;
-  onOpenSettings?: () => void;
+  onOpenSettings?: (tab?: "general" | "providers" | "security" | "about") => void;
   onSelectActiveModel?: (profileId: string, model: string) => Promise<void>;
   onPickWorkspace?: () => Promise<boolean>;
-  onApplyWorkspacePath?: (path: string) => Promise<boolean>;
+  onSelectWorkspace?: (path: string) => Promise<boolean>;
   onClearWorkspace?: () => Promise<boolean>;
   onResolveApproval?: (item: ApprovalCardItem, decision: "once" | "always" | "deny") => void;
 }) {
@@ -70,6 +71,7 @@ function renderWorkspace(overrides?: {
       isStreaming={overrides?.isStreaming ?? false}
       chatError={overrides?.chatError ?? null}
       workspaceRoot={overrides?.workspaceRoot ?? null}
+      {...(overrides?.recentWorkspaces ? { recentWorkspaces: overrides.recentWorkspaces } : {})}
       workspaceError={overrides?.workspaceError ?? null}
       approvals={overrides?.approvals ?? []}
       onDraftChange={vi.fn()}
@@ -80,8 +82,8 @@ function renderWorkspace(overrides?: {
         ? { onSelectActiveModel: overrides.onSelectActiveModel }
         : {})}
       {...(overrides?.onPickWorkspace ? { onPickWorkspace: overrides.onPickWorkspace } : {})}
-      {...(overrides?.onApplyWorkspacePath
-        ? { onApplyWorkspacePath: overrides.onApplyWorkspacePath }
+      {...(overrides?.onSelectWorkspace
+        ? { onSelectWorkspace: overrides.onSelectWorkspace }
         : {})}
       {...(overrides?.onClearWorkspace ? { onClearWorkspace: overrides.onClearWorkspace } : {})}
       {...(overrides?.onResolveApproval ? { onResolveApproval: overrides.onResolveApproval } : {})}
@@ -331,15 +333,16 @@ describe("ChatWorkspace 键盘交互、流式状态与安全渲染", () => {
     expect(screen.queryByRole("button", { name: "解除绑定" })).toBeNull();
   });
 
-  it("工作区触发器与浮层支持原生选择、手动绑定与解除绑定，运行态禁用且预览模式提示不可用", async () => {
+  it("工作区触发器与浮层仅支持选择（不使用工作区、历史工作区与打开文件夹），不提供手填输入框，运行态禁用且预览模式提示不可用", async () => {
     const onPickWorkspace = vi.fn(async () => true);
-    const onApplyWorkspacePath = vi.fn(async () => true);
+    const onSelectWorkspace = vi.fn(async () => true);
     const onClearWorkspace = vi.fn(async () => true);
 
     const { rerender } = renderWorkspace({
       workspaceRoot: "/repo/zach-agent",
+      recentWorkspaces: ["/repo/zach-agent", "/repo/other-project"],
       onPickWorkspace,
-      onApplyWorkspacePath,
+      onSelectWorkspace,
       onClearWorkspace,
     });
 
@@ -349,19 +352,23 @@ describe("ChatWorkspace 键盘交互、流式状态与安全渲染", () => {
 
     const dialog = screen.getByRole("dialog", { name: "会话工作区" });
     expect(dialog).toHaveTextContent("/repo/zach-agent");
+    expect(dialog).toHaveTextContent("/repo/other-project");
+    // 严格不提供手动路径输入框，防止随意输入无效路径。
+    expect(within(dialog).queryByRole("textbox")).toBeNull();
+    expect(within(dialog).queryByLabelText("工作区目录路径")).toBeNull();
 
-    const pathInput = within(dialog).getByLabelText("工作区目录路径");
-    await userEvent.clear(pathInput);
-    await userEvent.type(pathInput, "/repo/other");
-    await userEvent.click(within(dialog).getByRole("button", { name: "绑定" }));
-    expect(onApplyWorkspacePath).toHaveBeenCalledWith("/repo/other");
+    // 点选历史工作区切换。
+    await userEvent.click(within(dialog).getByRole("button", { name: /other-project/ }));
+    expect(onSelectWorkspace).toHaveBeenCalledWith("/repo/other-project");
 
+    // 点击“打开文件夹...”调起系统原生目录选择器。
     await userEvent.click(trigger);
-    await userEvent.click(screen.getByRole("button", { name: "选择本地文件夹" }));
+    await userEvent.click(screen.getByRole("button", { name: "打开文件夹..." }));
     expect(onPickWorkspace).toHaveBeenCalledOnce();
 
+    // 选择“不使用工作区”解除绑定退回纯对话。
     await userEvent.click(trigger);
-    await userEvent.click(screen.getByRole("button", { name: "解除工作区绑定" }));
+    await userEvent.click(screen.getByRole("button", { name: /不使用工作区/ }));
     expect(onClearWorkspace).toHaveBeenCalledOnce();
 
     // 浮层打开状态下切入流式运行态并随后恢复空闲，浮层必须保持关闭而不意外自动弹出。
@@ -426,7 +433,7 @@ describe("ChatWorkspace 键盘交互、流式状态与安全渲染", () => {
     await userEvent.click(screen.getByRole("button", { name: "绑定会话工作区" }));
     const previewDialog = screen.getByRole("dialog", { name: "会话工作区" });
     expect(previewDialog).toHaveTextContent("当前为浏览器预览模式");
-    expect(within(previewDialog).queryByRole("button", { name: "选择本地文件夹" })).toBeNull();
+    expect(within(previewDialog).queryByRole("button", { name: "打开文件夹..." })).toBeNull();
   });
 
   it("流内审批卡渲染在对应助手轮次内，且仅最新待审卡拿默认焦点", () => {
@@ -501,10 +508,10 @@ describe("ChatWorkspace 键盘交互、流式状态与安全渲染", () => {
     expect(onSelectActiveModel).toHaveBeenCalledWith("chat-relay", "deepseek-chat");
     expect(screen.queryByRole("dialog", { name: "切换模型" })).toBeNull();
 
-    // 点击底部入口直达设置页。
+    // 点击底部入口直达设置页“模型与连接”Tab。
     await userEvent.click(trigger);
     await userEvent.click(screen.getByRole("button", { name: "管理连接与模型..." }));
-    expect(onOpenSettings).toHaveBeenCalledOnce();
+    expect(onOpenSettings).toHaveBeenCalledWith("providers");
 
     // 浏览器预览模式提示仅桌面端可用。
     rerender(

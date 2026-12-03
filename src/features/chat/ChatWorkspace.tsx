@@ -8,6 +8,7 @@ import type {
   ChatMessage,
   IpcError,
   RuntimeStatusDto,
+  SettingsTabId,
 } from "@/types/chat";
 
 import { ApprovalCard } from "./ApprovalCard";
@@ -28,16 +29,17 @@ export interface ChatWorkspaceProps {
   isStreaming: boolean;
   chatError: IpcError | null;
   workspaceRoot?: string | null;
+  recentWorkspaces?: readonly string[];
   workspaceSaving?: boolean;
   workspaceError?: IpcError | null;
   approvals?: readonly ApprovalCardItem[];
   onDraftChange: (value: string) => void;
   onSend: () => void;
   onStop: () => void;
-  onOpenSettings: () => void;
+  onOpenSettings: (tab?: SettingsTabId) => void;
   onSelectActiveModel?: (profileId: string, model: string) => Promise<void>;
   onPickWorkspace?: () => Promise<boolean>;
-  onApplyWorkspacePath?: (path: string) => Promise<boolean>;
+  onSelectWorkspace?: (path: string) => Promise<boolean>;
   onClearWorkspace?: () => Promise<boolean>;
   onClearWorkspaceError?: () => void;
   onResolveApproval?: (item: ApprovalCardItem, decision: ApprovalDecision) => void;
@@ -99,7 +101,7 @@ interface EmptyStateProps {
   runtimeLoading: boolean;
   runtimeError: IpcError | null;
   sessionLoading: boolean;
-  onOpenSettings: () => void;
+  onOpenSettings: (tab?: SettingsTabId) => void;
 }
 
 function ChatEmptyState({
@@ -118,7 +120,7 @@ function ChatEmptyState({
         <p role="status" className="mt-1.5 max-w-[420px] text-ui text-balance text-fg-secondary">
           未检测到桌面端 Tauri 运行时，模型对话、本地工作区与系统钥匙串仅在桌面应用中可用。你仍可查看设置与切换亮暗外观。
         </p>
-        <Button variant="outline" className="mt-4 h-8 px-3.5" onClick={onOpenSettings}>
+        <Button variant="outline" className="mt-4 h-8 px-3.5" onClick={() => onOpenSettings("general")}>
           打开设置
         </Button>
       </div>
@@ -174,7 +176,7 @@ function ChatEmptyState({
         <p className="mt-1.5 max-w-[420px] text-ui text-balance text-fg-secondary">
           前往设置新增 Anthropic、OpenAI Chat 或 OpenAI Responses 连接配置并保存密钥后，即可发起对话。
         </p>
-        <Button variant="outline" className="mt-4 h-8 px-3.5" onClick={onOpenSettings}>
+        <Button variant="outline" className="mt-4 h-8 px-3.5" onClick={() => onOpenSettings("providers")}>
           前往设置
         </Button>
       </div>
@@ -189,7 +191,7 @@ function ChatEmptyState({
         <p className="mt-1.5 max-w-[420px] text-ui text-balance text-fg-secondary">
           当前连接配置「{activeProfile.name}」尚未添加或同步模型，请前往设置同步模型或手动添加。
         </p>
-        <Button variant="outline" className="mt-4 h-8 px-3.5" onClick={onOpenSettings}>
+        <Button variant="outline" className="mt-4 h-8 px-3.5" onClick={() => onOpenSettings("providers")}>
           前往设置
         </Button>
       </div>
@@ -204,7 +206,7 @@ function ChatEmptyState({
         <p className="mt-1.5 max-w-[420px] text-ui text-balance text-fg-secondary">
           前往设置为「{activeProfile.name}」配置密钥并存入系统钥匙串后，即可发起多轮流式对话。
         </p>
-        <Button variant="outline" className="mt-4 h-8 px-3.5" onClick={onOpenSettings}>
+        <Button variant="outline" className="mt-4 h-8 px-3.5" onClick={() => onOpenSettings("providers")}>
           前往设置
         </Button>
       </div>
@@ -244,6 +246,7 @@ export function ChatWorkspace({
   isStreaming,
   chatError,
   workspaceRoot = null,
+  recentWorkspaces = [],
   workspaceSaving = false,
   workspaceError = null,
   approvals = [],
@@ -253,7 +256,7 @@ export function ChatWorkspace({
   onOpenSettings,
   onSelectActiveModel = NOOP_ASYNC_VOID,
   onPickWorkspace = NOOP_ASYNC_FALSE,
-  onApplyWorkspacePath = NOOP_ASYNC_FALSE,
+  onSelectWorkspace = NOOP_ASYNC_FALSE,
   onClearWorkspace = NOOP_ASYNC_FALSE,
   onClearWorkspaceError = NOOP,
   onResolveApproval = NOOP,
@@ -410,7 +413,11 @@ export function ChatWorkspace({
           >
             <span className="min-w-0 flex-1 break-words">{formatErrorHint(chatError)}</span>
             {(chatError.code === "MISSING_API_KEY" || chatError.code === "CREDENTIAL_ERROR") && (
-              <Button variant="outline" className="h-7 shrink-0 px-2.5" onClick={onOpenSettings}>
+              <Button
+                variant="outline"
+                className="h-7 shrink-0 px-2.5"
+                onClick={() => onOpenSettings("providers")}
+              >
                 前往设置
               </Button>
             )}
@@ -457,17 +464,18 @@ export function ChatWorkspace({
               runtimeStatus={runtimeStatus}
               runtimeLoading={runtimeLoading}
               onSelectModel={onSelectActiveModel}
-              onOpenSettings={onOpenSettings}
+              onOpenSettings={() => onOpenSettings("providers")}
             />
             <WorkspacePicker
               key={sessionKey}
               isDesktop={isDesktop}
               workspaceRoot={workspaceRoot}
+              recentWorkspaces={recentWorkspaces}
               disabled={isStreaming || sessionLoading}
               saving={workspaceSaving}
               error={workspaceError}
               onPickDirectory={onPickWorkspace}
-              onApplyPath={onApplyWorkspacePath}
+              onSelectWorkspace={onSelectWorkspace}
               onClearWorkspace={onClearWorkspace}
               onClearError={onClearWorkspaceError}
             />

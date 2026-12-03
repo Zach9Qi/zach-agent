@@ -668,23 +668,33 @@ describe("App 桌面工作台：跨平台窗口、设置、流式对话与多会
     expect(screen.getByRole("button", { name: "展开侧栏" })).toBeInTheDocument();
   });
 
-  it("设置页支持主题切换、钥匙串配置、报错保留状态且 localStorage 零密钥", async () => {
+  it("独立设置页隐藏对话侧栏、支持多 Tab 与主题自定义 Select、钥匙串配置、报错保留状态且 localStorage 零密钥", async () => {
     const harness = setupDesktopMock({ platform: "windows", apiKeyConfigured: false });
     render(<App />);
 
     await screen.findByRole("heading", { level: 1, name: "尚未配置 API 密钥" });
     expect(screen.getByRole("button", { name: "最小化" })).toBeInTheDocument();
 
+    // 从缺密钥空态点击“前往设置”直接进入独立设置全页并落到“模型与连接”Tab，聊天侧栏隐藏。
     await userEvent.click(screen.getByRole("button", { name: "前往设置" }));
-    expect(await screen.findByRole("heading", { level: 1, name: "设置" })).toBeInTheDocument();
-    expect(await screen.findByText("agent-core 0.1.0")).toBeInTheDocument();
+    expect(await screen.findByRole("heading", { level: 1, name: "模型与连接" })).toBeInTheDocument();
+    expect(screen.queryByRole("navigation", { name: "侧栏" })).not.toBeInTheDocument();
+    expect(screen.getByRole("navigation", { name: "设置导航" })).toBeInTheDocument();
+    expect(screen.getByRole("button", { name: "最小化" })).toBeInTheDocument();
 
-    await userEvent.selectOptions(screen.getByRole("combobox", { name: "主题外观" }), "dark");
+    // 切到“关于”Tab 检查桌面运行时信息，再切到“通用”Tab 用自定义 Select 切深色主题。
+    await userEvent.click(screen.getByRole("tab", { name: "关于" }));
+    expect(await screen.findByText("agent-core 0.1.0")).toBeVisible();
+
+    await userEvent.click(screen.getByRole("tab", { name: "通用" }));
+    await userEvent.click(screen.getByRole("combobox", { name: "主题外观" }));
+    await userEvent.click(within(screen.getByRole("listbox")).getByRole("option", { name: "深色" }));
     expect(document.documentElement.dataset.theme).toBe("dark");
     expect(window.localStorage.getItem(THEME_STORAGE_KEY)).toBe("dark");
 
-    // 点击“编辑”展开默认配置表单，保存密钥并校验密码框清空与 localStorage 零密钥。
-    await userEvent.click(screen.getByRole("button", { name: "编辑" }));
+    // 切回“模型与连接”展开默认配置表单，保存密钥并校验密码框清空与 localStorage 零密钥。
+    await userEvent.click(screen.getByRole("tab", { name: "模型与连接" }));
+    await userEvent.click(screen.getByRole("button", { name: "编辑 Anthropic 默认" }));
     const keyInput = screen.getByLabelText("API 密钥") as HTMLInputElement;
     await userEvent.type(keyInput, "sk-ant-super-secret-value");
     await userEvent.click(screen.getByRole("button", { name: "保存配置" }));
@@ -737,9 +747,10 @@ describe("App 桌面工作台：跨平台窗口、设置、流式对话与多会
       delta: "第一段回复\n\n第二段",
     });
 
-    // 切到设置视图期间流继续抵达，返回后完整保留对话与流式结果。
+    // 切到独立设置视图期间流继续抵达，返回后完整保留对话与流式结果。
     await userEvent.click(screen.getByRole("button", { name: "设置" }));
-    expect(await screen.findByRole("heading", { level: 1, name: "设置" })).toBeInTheDocument();
+    expect(await screen.findByRole("heading", { level: 1, name: "通用" })).toBeInTheDocument();
+    expect(screen.queryByRole("navigation", { name: "侧栏" })).not.toBeInTheDocument();
 
     harness.emit("run-1", {
       sessionId: "sess-1",
@@ -1552,9 +1563,11 @@ describe("App 桌面工作台：跨平台窗口、设置、流式对话与多会
 
     await screen.findByRole("heading", { level: 1, name: "开始新对话" });
 
-    // 在空白新会话打开工作区浮层并选定预绑目录。
+    // 在空白新会话打开工作区浮层并选定预绑目录（不提供手填输入框）。
     await userEvent.click(screen.getByRole("button", { name: "绑定会话工作区" }));
-    await userEvent.click(screen.getByRole("button", { name: "选择本地文件夹" }));
+    const workspaceDialog = screen.getByRole("dialog", { name: "会话工作区" });
+    expect(within(workspaceDialog).queryByRole("textbox")).toBeNull();
+    await userEvent.click(within(workspaceDialog).getByRole("button", { name: "打开文件夹..." }));
     expect(screen.getByRole("button", { name: "当前工作区：C:\\work\\stale-dir" })).toBeInTheDocument();
     // 尚未建会话，不调用 set_session_workspace。
     expect(harness.workspaceInputs).toHaveLength(0);
@@ -1751,10 +1764,10 @@ describe("App 桌面工作台：跨平台窗口、设置、流式对话与多会
 
     await screen.findByRole("heading", { level: 1, name: "开始新对话" });
 
-    // 从输入舱 ModelSwitcher 底部直达设置页。
+    // 从输入舱 ModelSwitcher 底部直达独立设置页“模型与连接”Tab。
     await userEvent.click(screen.getByRole("button", { name: "模型配置：claude-sonnet-4-5" }));
     await userEvent.click(screen.getByRole("button", { name: "管理连接与模型..." }));
-    await screen.findByRole("heading", { level: 1, name: "设置" });
+    await screen.findByRole("heading", { level: 1, name: "模型与连接" });
 
     // 新增同协议第二个 Anthropic 中转配置，并先加自定义模型再同步。
     await userEvent.click(screen.getByRole("button", { name: "新增配置" }));
@@ -1764,7 +1777,7 @@ describe("App 桌面工作台：跨平台窗口、设置、流式对话与多会
     await userEvent.type(urlInput, "https://relay.example.com");
     await userEvent.type(screen.getByLabelText("API 密钥"), "sk-ant-relay-key");
     await userEvent.type(screen.getByLabelText("手动添加模型"), "claude-custom-fast");
-    await userEvent.click(screen.getAllByRole("button", { name: "添加" })[0] as HTMLElement);
+    await userEvent.click(screen.getByRole("button", { name: "添加" }));
     await userEvent.click(screen.getByRole("button", { name: "同步模型" }));
 
     await waitFor(() => {
@@ -1782,8 +1795,12 @@ describe("App 桌面工作台：跨平台窗口、设置、流式对话与多会
       customModels: ["claude-custom-fast"],
     });
 
-    // 修改默认工具权限并保存持久化安全策略。
-    await userEvent.selectOptions(screen.getByLabelText("写入文件（file_write）"), "allow");
+    // 通过设置搜索跨 Tab 定位并修改 file_write 默认工具权限，再保存持久化安全策略。
+    await userEvent.type(screen.getByRole("searchbox", { name: "搜索设置" }), "file_write");
+    await userEvent.click(screen.getByRole("combobox", { name: "写入文件（file_write）" }));
+    await userEvent.click(
+      within(screen.getByRole("listbox")).getByRole("option", { name: "允许（工作区内）" }),
+    );
     await userEvent.click(screen.getByRole("button", { name: "保存安全策略" }));
     await waitFor(() => {
       expect(harness.savePolicyInputs).toHaveLength(1);

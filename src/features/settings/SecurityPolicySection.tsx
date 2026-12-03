@@ -1,7 +1,8 @@
-import { Plus, RotateCcw, Shield, Trash2 } from "lucide-react";
+import { ChevronUp, Pencil, Plus, RotateCcw, Shield, Trash2, X } from "lucide-react";
 import { useState, type FormEvent } from "react";
 
 import { Button } from "@/lib/ui/button";
+import { Select, type SelectOption } from "@/lib/ui/select";
 import { SettingsGroup, SettingsRow } from "@/lib/ui/settings-group";
 import { normalizeIpcError } from "@/services/chat";
 import type {
@@ -16,13 +17,40 @@ import type {
   WorkspaceBoundary,
 } from "@/types/chat";
 
+import {
+  matchSettingsQuery,
+  SECURITY_BUILTIN_KEYWORDS,
+  SECURITY_CUSTOM_RULES_KEYWORDS,
+  SECURITY_DENIED_PATHS_KEYWORDS,
+  tokenizeQuery,
+} from "./settings-index";
+
 export interface SecurityPolicySectionProps {
   isDesktop: boolean;
   policy: SecurityPolicyDto | null;
   policyLoading: boolean;
   policyError: IpcError | null;
+  searchQuery?: string;
   onSavePolicy: (input: SaveSecurityPolicyInput) => Promise<void>;
 }
+
+const BUILTIN_POLICY_OPTIONS: readonly SelectOption<BuiltinToolPolicyAction>[] = [
+  { value: "allow", label: "允许（工作区内）" },
+  { value: "ask", label: "每次询问" },
+  { value: "deny", label: "一律拒绝" },
+];
+
+const POLICY_EFFECT_OPTIONS: readonly SelectOption<PolicyEffectKind>[] = [
+  { value: "allow", label: "允许（allow）" },
+  { value: "ask", label: "人工询问（ask）" },
+  { value: "deny", label: "直接拒绝（deny）" },
+];
+
+const RISK_LEVEL_OPTIONS: readonly SelectOption<ApprovalRiskLevel>[] = [
+  { value: "low", label: "低风险（low）" },
+  { value: "medium", label: "中风险（medium）" },
+  { value: "high", label: "高风险（high）" },
+];
 
 const BUILTIN_TOOL_ROWS: ReadonlyArray<{
   key: keyof BuiltinToolDefaultsDto;
@@ -91,9 +119,6 @@ const RISK_LABELS: Record<ApprovalRiskLevel, string> = {
 const FIELD_CLASS =
   "h-8 w-64 max-w-full rounded-sm border border-border-strong bg-surface-canvas px-2.5 text-ui text-fg placeholder:text-fg-tertiary focus-visible:ring-2 focus-visible:ring-accent focus-visible:outline-none disabled:pointer-events-none disabled:opacity-50";
 
-const SELECT_CLASS =
-  "h-8 rounded-sm border border-border-strong bg-surface-canvas px-2.5 text-ui text-fg focus-visible:ring-2 focus-visible:ring-accent focus-visible:outline-none disabled:pointer-events-none disabled:opacity-50";
-
 interface RuleDraft {
   editingIndex: number | null;
   id: string;
@@ -161,6 +186,7 @@ export function SecurityPolicySection({
   policy,
   policyLoading,
   policyError,
+  searchQuery = "",
   onSavePolicy,
 }: SecurityPolicySectionProps) {
   const [builtinDraft, setBuiltinDraft] = useState<BuiltinToolDefaultsDto | null>(null);
@@ -364,122 +390,186 @@ export function SecurityPolicySection({
     }
   }
 
+  const isSearching = tokenizeQuery(searchQuery).length > 0;
+  const builtinGroupHit = !isSearching || matchSettingsQuery(searchQuery, SECURITY_BUILTIN_KEYWORDS);
+  const matchingBuiltinRows = isSearching
+    ? BUILTIN_TOOL_ROWS.filter((row) =>
+        matchSettingsQuery(searchQuery, row.label, row.description, row.toolName),
+      )
+    : BUILTIN_TOOL_ROWS;
+  const showBaselineRow =
+    !isSearching ||
+    matchSettingsQuery(searchQuery, "高危命令拒绝基线 强制开启 根目录 提权 终端 terminal_exec") ||
+    matchingBuiltinRows.length === 0;
+  const visibleBuiltinRows =
+    !isSearching || matchingBuiltinRows.length === 0 ? BUILTIN_TOOL_ROWS : matchingBuiltinRows;
+
+  const customRulesGroupHit =
+    !isSearching ||
+    matchSettingsQuery(searchQuery, SECURITY_CUSTOM_RULES_KEYWORDS) ||
+    customRules.some((rule) =>
+      matchSettingsQuery(
+        searchQuery,
+        rule.id,
+        rule.effect,
+        rule.toolName,
+        rule.pathPattern,
+        rule.commandPattern,
+        rule.reason,
+      ),
+    );
+
+  const deniedPathsGroupHit =
+    !isSearching ||
+    matchSettingsQuery(searchQuery, SECURITY_DENIED_PATHS_KEYWORDS) ||
+    deniedPatterns.some((pattern) => matchSettingsQuery(searchQuery, pattern));
+
+  const ruleToolOptions: SelectOption<string>[] =
+    ruleDraft?.effect === "allow"
+      ? [...CONTROLLED_TOOL_OPTIONS]
+      : [{ value: "", label: "全部工具" }, ...CONTROLLED_TOOL_OPTIONS];
+
+  const ruleBoundaryOptions: SelectOption<WorkspaceBoundary>[] =
+    ruleDraft?.effect === "allow"
+      ? [
+          { value: "inside_workspace", label: "仅工作区内" },
+          { value: "any", label: "任意位置" },
+        ]
+      : [
+          { value: "inside_workspace", label: "仅工作区内" },
+          { value: "outside_workspace", label: "仅工作区外" },
+          { value: "any", label: "任意位置" },
+        ];
+
   return (
     <div className="space-y-4">
-      <SettingsGroup title="默认工具权限">
-        {!isDesktop && (
-          <div className="px-4 py-3 text-ui text-fg-secondary" role="status">
-            浏览器预览模式下不可读取或保存本地安全策略
-          </div>
-        )}
-        {isDesktop && policyLoading && policy === null && (
-          <div className="px-4 py-3 text-ui text-fg-secondary" role="status">
-            正在读取持久化安全策略
-          </div>
-        )}
-
-        {BUILTIN_TOOL_ROWS.map((row) => (
-          <SettingsRow
-            key={row.key}
-            label={row.label}
-            description={row.description}
-            control={(ids) => (
-              <select
-                {...ids}
-                value={builtinDefaults[row.key]}
-                disabled={!policyReady || saving}
-                onChange={(event) =>
-                  handleBuiltinChange(row.key, event.target.value as BuiltinToolPolicyAction)
-                }
-                className={SELECT_CLASS}
-              >
-                <option value="allow">允许（工作区内）</option>
-                <option value="ask">每次询问</option>
-                <option value="deny">一律拒绝</option>
-              </select>
-            )}
-          />
-        ))}
-
-        <SettingsRow
-          kind="action"
-          label="高危命令拒绝基线"
-          description="内置拦截根目录递归删除、磁盘格式化、远程脚本管道执行、提权与编码混淆命令，不可通过配置关闭"
-          control={() => (
-            <span className="inline-flex shrink-0 items-center gap-1.5 text-meta font-medium text-fg-secondary">
-              <Shield size={14} strokeWidth={1.6} aria-hidden />
-              <span>强制开启</span>
-            </span>
+      {builtinGroupHit && (
+        <SettingsGroup title="默认工具权限">
+          {!isDesktop && (
+            <div className="px-4 py-3 text-ui text-fg-secondary" role="status">
+              浏览器预览模式下不可读取或保存本地安全策略
+            </div>
           )}
-        />
-      </SettingsGroup>
+          {isDesktop && policyLoading && policy === null && (
+            <div className="px-4 py-3 text-ui text-fg-secondary" role="status">
+              正在读取持久化安全策略
+            </div>
+          )}
 
-      <SettingsGroup title="自定义审批规则">
-        {customRules.length === 0 ? (
-          <div className="px-4 py-3 text-ui text-fg-secondary">
-            暂无自定义规则。规则按拒绝优先于询问、询问优先于允许合并；显式自定义询问规则不会被会话“始终允许”覆盖。
-          </div>
-        ) : (
-          customRules.map((rule, index) => (
+          {visibleBuiltinRows.map((row) => (
             <SettingsRow
-              key={`${rule.id}-${index}`}
-              kind="action"
-              label={rule.id}
-              description={summarizeRule(rule)}
+              key={row.key}
+              label={row.label}
+              description={row.description}
               control={(ids) => (
-                <div className="flex shrink-0 items-center gap-1.5">
-                  <Button
-                    {...ids}
-                    variant="outline"
-                    className="h-7 px-2.5"
-                    disabled={!policyReady || saving}
-                    onClick={() => {
-                      setRuleError(null);
-                      setRuleDraft(
-                        ruleDraft?.editingIndex === index ? null : createDraftFromRule(rule, index),
-                      );
-                    }}
-                  >
-                    {ruleDraft?.editingIndex === index ? "收起" : "编辑"}
-                  </Button>
-                  <Button
-                    variant="plain"
-                    aria-label={`删除规则 ${rule.id}`}
-                    className="size-7 text-fg-secondary hover:text-danger"
-                    disabled={!policyReady || saving}
-                    onClick={() => handleDeleteRule(index)}
-                  >
-                    <Trash2 size={14} strokeWidth={1.6} aria-hidden />
-                  </Button>
-                </div>
+                <Select
+                  {...ids}
+                  value={builtinDefaults[row.key]}
+                  options={BUILTIN_POLICY_OPTIONS}
+                  disabled={!policyReady || saving}
+                  onValueChange={(value) => handleBuiltinChange(row.key, value)}
+                />
               )}
             />
-          ))
-        )}
+          ))}
 
-        <SettingsRow
-          kind="action"
-          label="新增自定义规则"
-          description="允许规则须绑定 5 个受控内置工具之一且不可放行工作区外；命令模式仅限 terminal_exec"
-          control={(ids) => (
-            <Button
-              {...ids}
-              variant="outline"
-              className="h-8 gap-1.5 px-3"
-              disabled={!policyReady || saving}
-              onClick={() => {
-                setRuleError(null);
-                setRuleDraft(createNewRuleDraft(customRules));
-              }}
-            >
-              <Plus size={14} strokeWidth={1.6} aria-hidden />
-              <span>新增规则</span>
-            </Button>
+          {showBaselineRow && (
+            <SettingsRow
+              kind="action"
+              label="高危命令拒绝基线"
+              description="内置拦截根目录递归删除、磁盘格式化、远程脚本管道执行、提权与编码混淆命令，不可通过配置关闭"
+              control={() => (
+                <span className="inline-flex shrink-0 items-center gap-1.5 text-meta font-medium text-fg-secondary">
+                  <Shield size={14} strokeWidth={1.6} aria-hidden />
+                  <span>强制开启</span>
+                </span>
+              )}
+            />
           )}
-        />
-      </SettingsGroup>
+        </SettingsGroup>
+      )}
 
-      {ruleDraft && (
+      {customRulesGroupHit && (
+        <SettingsGroup title="自定义审批规则">
+          {customRules.length === 0 ? (
+            <div className="px-4 py-3 text-ui text-fg-secondary">
+              暂无自定义规则。规则按拒绝优先于询问、询问优先于允许合并；显式自定义询问规则不会被会话“始终允许”覆盖。
+            </div>
+          ) : (
+            customRules.map((rule, index) => (
+              <SettingsRow
+                key={`${rule.id}-${index}`}
+                kind="action"
+                label={rule.id}
+                description={summarizeRule(rule)}
+                control={(ids) => (
+                  <div className="flex shrink-0 items-center gap-1">
+                    <Button
+                      {...ids}
+                      variant="plain"
+                      aria-label={
+                        ruleDraft?.editingIndex === index
+                          ? `收起规则 ${rule.id}`
+                          : `编辑规则 ${rule.id}`
+                      }
+                      title={ruleDraft?.editingIndex === index ? "收起编辑" : "编辑规则"}
+                      className="size-7"
+                      disabled={!policyReady || saving}
+                      onClick={() => {
+                        setRuleError(null);
+                        setRuleDraft(
+                          ruleDraft?.editingIndex === index
+                            ? null
+                            : createDraftFromRule(rule, index),
+                        );
+                      }}
+                    >
+                      {ruleDraft?.editingIndex === index ? (
+                        <ChevronUp size={14} strokeWidth={1.6} aria-hidden />
+                      ) : (
+                        <Pencil size={14} strokeWidth={1.6} aria-hidden />
+                      )}
+                    </Button>
+                    <Button
+                      variant="plain"
+                      aria-label={`删除规则 ${rule.id}`}
+                      title="删除规则"
+                      className="size-7 text-fg-secondary hover:text-danger"
+                      disabled={!policyReady || saving}
+                      onClick={() => handleDeleteRule(index)}
+                    >
+                      <Trash2 size={14} strokeWidth={1.6} aria-hidden />
+                    </Button>
+                  </div>
+                )}
+              />
+            ))
+          )}
+
+          <SettingsRow
+            kind="action"
+            label="新增自定义规则"
+            description="允许规则须绑定 5 个受控内置工具之一且不可放行工作区外；命令模式仅限 terminal_exec"
+            control={(ids) => (
+              <Button
+                {...ids}
+                variant="outline"
+                className="h-8 gap-1.5 px-3"
+                disabled={!policyReady || saving}
+                onClick={() => {
+                  setRuleError(null);
+                  setRuleDraft(createNewRuleDraft(customRules));
+                }}
+              >
+                <Plus size={14} strokeWidth={1.6} aria-hidden />
+                <span>新增规则</span>
+              </Button>
+            )}
+          />
+        </SettingsGroup>
+      )}
+
+      {customRulesGroupHit && ruleDraft && (
         <form noValidate onSubmit={handleRuleFormSubmit}>
           <SettingsGroup title={ruleDraft.editingIndex === null ? "填写规则参数" : `编辑规则：${ruleDraft.id}`}>
           <SettingsRow
@@ -506,17 +596,13 @@ export function SecurityPolicySection({
             label="策略动作"
             description="优先级：拒绝 > 询问 > 允许"
             control={(ids) => (
-              <select
+              <Select
                 {...ids}
                 value={ruleDraft.effect}
+                options={POLICY_EFFECT_OPTIONS}
                 disabled={saving}
-                onChange={(event) => handleRuleEffectChange(event.target.value as PolicyEffectKind)}
-                className={SELECT_CLASS}
-              >
-                <option value="allow">允许（allow）</option>
-                <option value="ask">人工询问（ask）</option>
-                <option value="deny">直接拒绝（deny）</option>
-              </select>
+                onValueChange={handleRuleEffectChange}
+              />
             )}
           />
 
@@ -525,20 +611,15 @@ export function SecurityPolicySection({
               label="风险级别"
               description="高风险审批卡在流内不显示“始终允许”按钮"
               control={(ids) => (
-                <select
+                <Select
                   {...ids}
                   value={ruleDraft.riskLevel}
+                  options={RISK_LEVEL_OPTIONS}
                   disabled={saving}
-                  onChange={(event) => {
-                    const value = event.target.value as ApprovalRiskLevel;
+                  onValueChange={(value) => {
                     setRuleDraft((prev) => (prev ? { ...prev, riskLevel: value } : null));
                   }}
-                  className={SELECT_CLASS}
-                >
-                  <option value="low">低风险（low）</option>
-                  <option value="medium">中风险（medium）</option>
-                  <option value="high">高风险（high）</option>
-                </select>
+                />
               )}
             />
           )}
@@ -551,20 +632,13 @@ export function SecurityPolicySection({
                 : "留空表示匹配全部受控工具（支持按路径跨工具拦截）"
             }
             control={(ids) => (
-              <select
+              <Select
                 {...ids}
                 value={ruleDraft.toolName}
+                options={ruleToolOptions}
                 disabled={saving}
-                onChange={(event) => handleRuleToolChange(event.target.value)}
-                className={SELECT_CLASS}
-              >
-                {ruleDraft.effect !== "allow" && <option value="">全部工具</option>}
-                {CONTROLLED_TOOL_OPTIONS.map((opt) => (
-                  <option key={opt.value} value={opt.value}>
-                    {opt.label}
-                  </option>
-                ))}
-              </select>
+                onValueChange={handleRuleToolChange}
+              />
             )}
           />
 
@@ -572,22 +646,15 @@ export function SecurityPolicySection({
             label="工作区边界"
             description="限定规则仅在工作区内、工作区外或任意位置生效"
             control={(ids) => (
-              <select
+              <Select
                 {...ids}
                 value={ruleDraft.workspaceBoundary}
+                options={ruleBoundaryOptions}
                 disabled={saving}
-                onChange={(event) => {
-                  const value = event.target.value as WorkspaceBoundary;
+                onValueChange={(value) => {
                   setRuleDraft((prev) => (prev ? { ...prev, workspaceBoundary: value } : null));
                 }}
-                className={SELECT_CLASS}
-              >
-                <option value="inside_workspace">仅工作区内</option>
-                {ruleDraft.effect !== "allow" && (
-                  <option value="outside_workspace">仅工作区外</option>
-                )}
-                <option value="any">任意位置</option>
-              </select>
+              />
             )}
           />
 
@@ -684,81 +751,84 @@ export function SecurityPolicySection({
         </form>
       )}
 
-      <SettingsGroup title="敏感路径禁用模式">
-        <SettingsRow
-          label="新增禁用路径"
-          description="同步下发至文件沙箱、受控终端与策略引擎三层拦截"
-          control={(ids) => (
-            <div className="flex items-center gap-1.5">
-              <input
-                {...ids}
-                type="text"
-                value={newDeniedPattern}
-                disabled={!policyReady || saving}
-                onChange={(event) => setNewDeniedPattern(event.target.value)}
-                onKeyDown={(event) => {
-                  if (event.key === "Enter") {
-                    event.preventDefault();
-                    handleAddDeniedPattern();
-                  }
-                }}
-                placeholder="例如：**/*.secret"
-                className="h-8 w-44 rounded-sm border border-border-strong bg-surface-canvas px-2.5 font-mono text-meta text-fg placeholder:text-fg-tertiary focus-visible:ring-2 focus-visible:ring-accent focus-visible:outline-none disabled:pointer-events-none disabled:opacity-50"
-              />
+      {deniedPathsGroupHit && (
+        <SettingsGroup title="敏感路径禁用模式">
+          <SettingsRow
+            label="新增禁用路径"
+            description="同步下发至文件沙箱、受控终端与策略引擎三层拦截"
+            control={(ids) => (
+              <div className="flex items-center gap-1.5">
+                <input
+                  {...ids}
+                  type="text"
+                  value={newDeniedPattern}
+                  disabled={!policyReady || saving}
+                  onChange={(event) => setNewDeniedPattern(event.target.value)}
+                  onKeyDown={(event) => {
+                    if (event.key === "Enter") {
+                      event.preventDefault();
+                      handleAddDeniedPattern();
+                    }
+                  }}
+                  placeholder="例如：**/*.secret"
+                  className="h-8 w-44 rounded-sm border border-border-strong bg-surface-canvas px-2.5 font-mono text-meta text-fg placeholder:text-fg-tertiary focus-visible:ring-2 focus-visible:ring-accent focus-visible:outline-none disabled:pointer-events-none disabled:opacity-50"
+                />
+                <Button
+                  variant="outline"
+                  className="h-8 px-3"
+                  disabled={!policyReady || saving || newDeniedPattern.trim() === ""}
+                  onClick={handleAddDeniedPattern}
+                >
+                  添加
+                </Button>
+              </div>
+            )}
+          />
+
+          <div className="space-y-2 px-4 py-3">
+            <div className="flex items-center justify-between gap-2">
+              <span className="text-ui text-fg">当前禁用模式（{deniedPatterns.length}）</span>
               <Button
-                variant="outline"
-                className="h-8 px-3"
-                disabled={!policyReady || saving || newDeniedPattern.trim() === ""}
-                onClick={handleAddDeniedPattern}
+                variant="plain"
+                className="h-7 gap-1 px-2 text-meta"
+                disabled={!policyReady || saving || defaultDeniedPatterns.length === 0}
+                onClick={handleResetDeniedPatterns}
               >
-                添加
+                <RotateCcw size={13} strokeWidth={1.6} aria-hidden />
+                <span>恢复默认</span>
               </Button>
             </div>
-          )}
-        />
 
-        <div className="space-y-2 px-4 py-3">
-          <div className="flex items-center justify-between gap-2">
-            <span className="text-ui text-fg">当前禁用模式（{deniedPatterns.length}）</span>
-            <Button
-              variant="plain"
-              className="h-7 gap-1 px-2 text-meta"
-              disabled={!policyReady || saving || defaultDeniedPatterns.length === 0}
-              onClick={handleResetDeniedPatterns}
-            >
-              <RotateCcw size={13} strokeWidth={1.6} aria-hidden />
-              <span>恢复默认</span>
-            </Button>
-          </div>
-
-          {deniedPatterns.length === 0 ? (
-            <p className="text-meta text-fg-secondary">当前未配置敏感路径禁用模式。</p>
-          ) : (
-            <ul
-              aria-label="禁用路径列表"
-              className="max-h-[180px] divide-y divide-hairline overflow-y-auto rounded-sm bg-surface-canvas"
-            >
-              {deniedPatterns.map((pattern) => (
-                <li
-                  key={pattern}
-                  className="flex items-center justify-between gap-2 px-3 py-1.5"
-                >
-                  <span className="truncate font-mono text-meta text-fg">{pattern}</span>
-                  <Button
-                    variant="plain"
-                    aria-label={`移除禁用路径 ${pattern}`}
-                    className="h-6 px-2 text-meta text-fg-secondary"
-                    disabled={!policyReady || saving}
-                    onClick={() => handleRemoveDeniedPattern(pattern)}
+            {deniedPatterns.length === 0 ? (
+              <p className="text-meta text-fg-secondary">当前未配置敏感路径禁用模式。</p>
+            ) : (
+              <ul
+                aria-label="禁用路径列表"
+                className="max-h-[180px] divide-y divide-hairline overflow-y-auto rounded-sm bg-surface-canvas"
+              >
+                {deniedPatterns.map((pattern) => (
+                  <li
+                    key={pattern}
+                    className="flex items-center justify-between gap-2 px-3 py-1.5"
                   >
-                    移除
-                  </Button>
-                </li>
-              ))}
-            </ul>
-          )}
-        </div>
-      </SettingsGroup>
+                    <span className="truncate font-mono text-meta text-fg">{pattern}</span>
+                    <Button
+                      variant="plain"
+                      aria-label={`移除禁用路径 ${pattern}`}
+                      title="移除禁用路径"
+                      className="size-6 rounded-xs text-fg-secondary hover:text-danger"
+                      disabled={!policyReady || saving}
+                      onClick={() => handleRemoveDeniedPattern(pattern)}
+                    >
+                      <X size={13} strokeWidth={1.6} aria-hidden />
+                    </Button>
+                  </li>
+                ))}
+              </ul>
+            )}
+          </div>
+        </SettingsGroup>
+      )}
 
       {isDesktop && policyError && policy === null && (
         <div role="alert" className="rounded-sm bg-danger-soft px-3 py-2 text-ui text-danger">
