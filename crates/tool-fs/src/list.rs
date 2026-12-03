@@ -1,0 +1,289 @@
+//! `file_list` 内置工具：按字典序稳定遍历目录，严禁跟随目录符号链接与 Windows Directory Junction，
+//! 遍历期过滤命中 `denied_path_patterns` 的文件或目录，并支持中途响应 `CancelToken`。
+
+use std::fs;
+use std::path::{Path, PathBuf};
+use std::sync::Arc;
+
+use agent_core::{
+    BoxFuture, CancelToken, CoreError, Tool, ToolCallContext, ToolDefinition, ToolOutput,
+};
+use approval_policy::PolicyError;
+use serde_json::json;
+
+use crate::sandbox::{
+    FsSandbox, FsSandboxConfig, err_text, is_symlink_or_reparse_link, ok_text,
+    optional_positive_usize, parse_object, required_string, run_blocking_cancellable,
+    strip_display_path,
+};
+use crate::{
+    DEFAULT_LIST_LIMIT, DEFAULT_LIST_MAX_DEPTH, MAX_LIST_DEPTH, MAX_LIST_LIMIT, TOOL_FILE_LIST,
+};
+
+/// 列出工作区目录结构的内置工具。
+#[derive(Debug, Clone)]
+pub struct FileListTool {
+    sandbox: Arc<FsSandbox>,
+}
+
+impl FileListTool {
+    /// 以独立配置构造 `file_list` 工具实例。
+    pub fn new(config: FsSandboxConfig) -> Result<Self, PolicyError> {
+        Ok(Self {
+            sandbox: Arc::new(FsSandbox::new(config)?),
+        })
+    }
+
+    pub(crate) fn from_sandbox(sandbox: Arc<FsSandbox>) -> Self {
+        Self { sandbox }
+    }
+}
+
+impl Tool for FileListTool {
+    fn definition(&self) -> ToolDefinition {
+        ToolDefinition {
+            name: TOOL_FILE_LIST.to_owned(),
+            description: "按字典序枚举工作区目录内容（工作区根目录传 \".\"，绝不跟随符号链接与目录联接，自动跳过禁用路径）".to_owned(),
+            input_schema: json!({
+                "type": "object",
+                "properties": {
+                    "path": {
+                        "type": "string",
+                        "description": "目录路径（枚举工作区根目录请传 \".\"）"
+                    },
+                    "max_depth": {
+                        "type": "integer",
+                        "minimum": 1,
+                        "maximum": MAX_LIST_DEPTH,
+                        "description": "最大递归深度（默认 2，上限 5）"
+                    },
+                    "limit": {
+                        "type": "integer",
+                        "minimum": 1,
+                        "maximum": MAX_LIST_LIMIT,
+                        "description": "最多返回条目数（默认 200，上限 500）"
+                    }
+                },
+                "required": ["path"]
+            }),
+            strict: None,
+        }
+    }
+
+    fn execute(
+        &self,
+        call: ToolCallContext,
+        cancel: CancelToken,
+    ) -> BoxFuture<'_, Result<ToolOutput, CoreError>> {
+        let sandbox = Arc::clone(&self.sandbox);
+        Box::pin(async move {
+            if cancel.is_cancelled() {
+                return Err(CoreError::Cancelled);
+            }
+
+            let (raw_path, max_depth, limit) = match parse_list_args(&call.arguments) {
+                Ok(parsed) => parsed,
+                Err(msg) => return Ok(err_text(msg)),
+            };
+
+            run_blocking_cancellable(cancel, move |token| {
+                execute_list_sync(&sandbox, &raw_path, max_depth, limit, &token)
+            })
+            .await
+        })
+    }
+}
+
+fn parse_list_args(args: &serde_json::Value) -> Result<(String, usize, usize), String> {
+    let obj = parse_object(args)?;
+    let path = required_string(obj, "path")?.to_owned();
+    let max_depth =
+        optional_positive_usize(obj, "max_depth", DEFAULT_LIST_MAX_DEPTH)?.min(MAX_LIST_DEPTH);
+    let limit = optional_positive_usize(obj, "limit", DEFAULT_LIST_LIMIT)?.min(MAX_LIST_LIMIT);
+    Ok((path, max_depth, limit))
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum EntryKind {
+    Dir,
+    File,
+    Symlink,
+}
+
+struct WalkContext<'a> {
+    sandbox: &'a FsSandbox,
+    inside_workspace: bool,
+    base_workspace_rel: &'a str,
+    max_depth: usize,
+    limit: usize,
+    cancel: &'a CancelToken,
+    entries: Vec<String>,
+    truncated: bool,
+}
+
+fn execute_list_sync(
+    sandbox: &FsSandbox,
+    raw_path: &str,
+    max_depth: usize,
+    limit: usize,
+    cancel: &CancelToken,
+) -> Result<ToolOutput, CoreError> {
+    if cancel.is_cancelled() {
+        return Err(CoreError::Cancelled);
+    }
+
+    let target = match sandbox.resolve_path(raw_path) {
+        Ok(t) => t,
+        Err(reason) => return Ok(err_text(reason)),
+    };
+
+    let canon_root = match sandbox.verify_existing_dir(&target) {
+        Ok(p) => p,
+        Err(reason) => return Ok(err_text(reason)),
+    };
+
+    let base_rel = target.relative_path.as_deref().unwrap_or("");
+    let mut ctx = WalkContext {
+        sandbox,
+        inside_workspace: target.inside_workspace,
+        base_workspace_rel: base_rel,
+        max_depth,
+        limit,
+        cancel,
+        entries: Vec::new(),
+        truncated: false,
+    };
+
+    if let Err(err) = walk_dir(&mut ctx, &canon_root, "", 1) {
+        return match err {
+            WalkError::Cancelled => Err(CoreError::Cancelled),
+            WalkError::Io(msg) => Ok(err_text(msg)),
+        };
+    }
+
+    if ctx.entries.is_empty() {
+        return Ok(ok_text("(空目录)".to_owned()));
+    }
+
+    let mut out = ctx.entries.join("\n");
+    if ctx.truncated {
+        out.push_str(&format!("\n[已截断：仅显示前 {} 项]", ctx.entries.len()));
+    }
+    Ok(ok_text(out))
+}
+
+enum WalkError {
+    Cancelled,
+    Io(String),
+}
+
+fn walk_dir(
+    ctx: &mut WalkContext<'_>,
+    dir_path: &Path,
+    rel_prefix: &str,
+    depth: usize,
+) -> Result<(), WalkError> {
+    if ctx.cancel.is_cancelled() {
+        return Err(WalkError::Cancelled);
+    }
+
+    let read_dir = match fs::read_dir(dir_path) {
+        Ok(rd) => rd,
+        Err(err) => {
+            if depth == 1 {
+                return Err(WalkError::Io(format!(
+                    "无法读取目录 `{}`: {err}",
+                    strip_display_path(dir_path).display()
+                )));
+            }
+            // 深层子目录遇到权限不足时跳过继续，避免单目录权限阻断整体列举
+            return Ok(());
+        }
+    };
+
+    let mut children: Vec<(String, PathBuf)> = Vec::new();
+    for item in read_dir {
+        if ctx.cancel.is_cancelled() {
+            return Err(WalkError::Cancelled);
+        }
+        let Ok(entry) = item else {
+            continue;
+        };
+        let name = entry.file_name().to_string_lossy().into_owned();
+        children.push((name, entry.path()));
+    }
+    children.sort_by(|a, b| a.0.cmp(&b.0));
+
+    for (name, child_path) in children {
+        if ctx.cancel.is_cancelled() {
+            return Err(WalkError::Cancelled);
+        }
+
+        let display_rel = if rel_prefix.is_empty() {
+            name.clone()
+        } else {
+            format!("{rel_prefix}/{name}")
+        };
+
+        let workspace_rel = if ctx.inside_workspace {
+            Some(if ctx.base_workspace_rel.is_empty() {
+                display_rel.clone()
+            } else {
+                format!("{}/{display_rel}", ctx.base_workspace_rel)
+            })
+        } else {
+            None
+        };
+
+        let resolved_display = strip_display_path(&child_path);
+        let resolved_str = resolved_display.to_string_lossy();
+        if ctx.sandbox.is_denied_path(
+            ctx.inside_workspace,
+            workspace_rel.as_deref(),
+            &resolved_str,
+        ) {
+            continue;
+        }
+
+        // 严格使用 symlink_metadata，严禁跟随符号链接或 Windows Directory Junction
+        let Ok(meta) = fs::symlink_metadata(&child_path) else {
+            continue;
+        };
+        let kind = classify_entry(&child_path, &meta);
+
+        if ctx.entries.len() >= ctx.limit {
+            ctx.truncated = true;
+            return Ok(());
+        }
+
+        match kind {
+            EntryKind::Symlink => {
+                ctx.entries.push(format!("{display_rel} [symlink]"));
+            }
+            EntryKind::Dir => {
+                ctx.entries.push(format!("{display_rel}/"));
+                if depth < ctx.max_depth {
+                    walk_dir(ctx, &child_path, &display_rel, depth + 1)?;
+                    if ctx.truncated {
+                        return Ok(());
+                    }
+                }
+            }
+            EntryKind::File => {
+                ctx.entries.push(display_rel);
+            }
+        }
+    }
+
+    Ok(())
+}
+
+fn classify_entry(path: &Path, meta: &fs::Metadata) -> EntryKind {
+    if is_symlink_or_reparse_link(path, meta) {
+        EntryKind::Symlink
+    } else if meta.file_type().is_dir() {
+        EntryKind::Dir
+    } else {
+        EntryKind::File
+    }
+}
