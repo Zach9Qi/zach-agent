@@ -276,6 +276,46 @@ for (const scheme of ["light", "dark"] as const) {
       }));
       expect(resetMetrics.clientHeight).toBeLessThanOrEqual(48);
 
+      // 7. 切至 880x560 最小窗口尺寸：核验输入舱按 22vh 自动收敛至 <=125px 且弹窗主体独立滚动、底栏按钮始终在视口内。
+      await page.setViewportSize({ width: 880, height: 560 });
+      await composer.fill(multiLines);
+      const minWindowComposer = await composer.evaluate((el) => ({
+        clientHeight: el.clientHeight,
+        scrollHeight: el.scrollHeight,
+      }));
+      expect(minWindowComposer.clientHeight).toBeLessThanOrEqual(125);
+      expect(minWindowComposer.scrollHeight).toBeGreaterThan(minWindowComposer.clientHeight);
+      await composer.fill("");
+
+      await page.getByRole("button", { name: "设置", exact: true }).click();
+      await page.getByRole("tab", { name: "模型与连接" }).click();
+      await page.getByRole("button", { name: "编辑 Anthropic 官方" }).click();
+      const compactDialog = page.getByRole("dialog", { name: "编辑连接配置：Anthropic 官方" });
+      await expect(compactDialog).toBeVisible();
+      const saveBtnBox = await compactDialog.getByRole("button", { name: "保存配置" }).boundingBox();
+      expect(saveBtnBox).not.toBeNull();
+      if (saveBtnBox) {
+        expect(saveBtnBox.y + saveBtnBox.height).toBeLessThanOrEqual(560);
+      }
+      const dialogScrollable = await compactDialog.evaluate((dialogEl) => {
+        const scroller = dialogEl.querySelector(".overflow-y-auto");
+        if (!scroller) return null;
+        return {
+          clientHeight: scroller.clientHeight,
+          scrollHeight: scroller.scrollHeight,
+        };
+      });
+      expect(dialogScrollable).not.toBeNull();
+      if (dialogScrollable) {
+        expect(dialogScrollable.scrollHeight).toBeGreaterThan(dialogScrollable.clientHeight);
+      }
+      await settle(page);
+      await page.screenshot({
+        path: testInfo.outputPath(`t029-min-window-dialog-${scheme}.png`),
+      });
+      await compactDialog.getByRole("button", { name: "取消" }).click();
+      await expect(compactDialog).toHaveCount(0);
+
       // 校验核心 IPC 命令均按契约触发，且 save_security_policy 绝不携带 enableHighRiskCommandBaseline。
       const commands = await readInvokedCommands(page);
       expect(commands).toContain("get_runtime_status");

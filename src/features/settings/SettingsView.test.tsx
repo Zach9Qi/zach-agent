@@ -433,6 +433,13 @@ describe("SettingsView 独立多 Tab、搜索、多协议连接配置与持久�
     // 新增自定义规则：打开模态对话框，测 allow 约束与 Esc 优先关闭 Select 不关对话框。
     await user.click(screen.getByRole("button", { name: "新增规则" }));
     const ruleDialog = screen.getByRole("dialog", { name: "新增自定义规则" });
+
+    // 留空“规则说明”直接提交应在弹窗底栏展示 role=alert 校验报错且不关闭弹窗。
+    await user.click(within(ruleDialog).getByRole("button", { name: "应用规则" }));
+    const ruleValidationAlert = within(ruleDialog).getByRole("alert");
+    expect(ruleValidationAlert).toHaveTextContent("规则说明不能为空");
+    expect(screen.getByRole("dialog", { name: "新增自定义规则" })).toBeInTheDocument();
+
     await pickCustomSelectOption(user, "策略动作", "允许（allow）");
 
     await user.click(within(ruleDialog).getByRole("combobox", { name: "目标工具" }));
@@ -555,6 +562,58 @@ describe("SettingsView 独立多 Tab、搜索、多协议连接配置与持久�
       ["rule-1", "修改文档前必须二次确认"],
       ["rule-2", "允许 git status"],
     ]);
+  });
+
+  it("保存配置与删除配置异步进行中禁用弹窗关闭按钮、屏蔽 Escape 与遮罩点击，完成后关闭", async () => {
+    const user = userEvent.setup();
+    let resolveSave!: () => void;
+    let resolveDelete!: () => void;
+    const onSaveProfile = vi.fn(
+      () =>
+        new Promise<void>((resolve) => {
+          resolveSave = resolve;
+        }),
+    );
+    const onDeleteProfile = vi.fn(
+      () =>
+        new Promise<void>((resolve) => {
+          resolveDelete = resolve;
+        }),
+    );
+
+    renderSettings({ initialTab: "providers", onSaveProfile, onDeleteProfile, aboutSlot: null });
+
+    // 1. 保存连接配置进行中：按钮切为“保存中...”，关闭按钮禁用，Escape 与点击遮罩均不关闭。
+    await user.click(screen.getByRole("button", { name: "编辑 Anthropic 官方" }));
+    const editDialog = screen.getByRole("dialog", { name: "编辑连接配置：Anthropic 官方" });
+    await user.click(within(editDialog).getByRole("button", { name: "保存配置" }));
+
+    expect(within(editDialog).getByRole("button", { name: "保存中..." })).toBeDisabled();
+    expect(within(editDialog).getByRole("button", { name: "关闭对话框" })).toBeDisabled();
+    await user.keyboard("{Escape}");
+    await user.click(editDialog.parentElement as HTMLElement);
+    expect(screen.getByRole("dialog", { name: "编辑连接配置：Anthropic 官方" })).toBeInTheDocument();
+
+    resolveSave();
+    await vi.waitFor(() => {
+      expect(screen.queryByRole("dialog")).toBeNull();
+    });
+
+    // 2. 删除连接配置进行中：按钮切为“删除中...”，关闭按钮禁用，Escape 与点击遮罩均不关闭。
+    await user.click(screen.getByRole("button", { name: "删除连接配置 Anthropic 公司中转" }));
+    const deleteDialog = screen.getByRole("dialog", { name: "删除连接配置" });
+    await user.click(within(deleteDialog).getByRole("button", { name: "确认删除" }));
+
+    expect(within(deleteDialog).getByRole("button", { name: "删除中..." })).toBeDisabled();
+    expect(within(deleteDialog).getByRole("button", { name: "关闭对话框" })).toBeDisabled();
+    await user.keyboard("{Escape}");
+    await user.click(deleteDialog.parentElement as HTMLElement);
+    expect(screen.getByRole("dialog", { name: "删除连接配置" })).toBeInTheDocument();
+
+    resolveDelete();
+    await vi.waitFor(() => {
+      expect(screen.queryByRole("dialog")).toBeNull();
+    });
   });
 
   it("桌面端加载中/读取失败及浏览器预览模式均禁用写操作并准确提示", async () => {

@@ -1,4 +1,4 @@
-import { render, screen, within } from "@testing-library/react";
+import { fireEvent, render, screen, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { useRef, useState } from "react";
 import { describe, expect, it, vi } from "vitest";
@@ -74,9 +74,9 @@ function DialogHarness({
 }
 
 describe("Dialog 模态对话框原语", () => {
-  it("打开时经 Portal 渲染无障碍对话框、支持 initialFocusRef，关闭后归还焦点至触发按钮", async () => {
+  it("打开时经 Portal 挂载于 document.body、支持 initialFocusRef，关闭后归还焦点至触发按钮", async () => {
     const user = userEvent.setup();
-    render(<DialogHarness useInitialFocusOnCancel />);
+    const { container } = render(<DialogHarness useInitialFocusOnCancel />);
 
     expect(screen.queryByRole("dialog")).toBeNull();
 
@@ -84,6 +84,9 @@ describe("Dialog 模态对话框原语", () => {
     await user.click(trigger);
 
     const dialog = screen.getByRole("dialog", { name: "测试对话框" });
+    // 验证确实经 createPortal 挂载至 document.body 而非滞留在原容器内。
+    expect(container.querySelector('[role="dialog"]')).toBeNull();
+    expect(dialog.parentElement?.parentElement).toBe(document.body);
     expect(dialog).toHaveAttribute("aria-modal", "true");
     expect(dialog).toHaveAccessibleDescription("这是一段对话框说明");
     expect(within(dialog).getByRole("button", { name: "取消" })).toHaveFocus();
@@ -95,6 +98,27 @@ describe("Dialog 模态对话框原语", () => {
     await user.click(within(dialog).getByRole("button", { name: "关闭对话框" }));
     expect(screen.queryByRole("dialog")).toBeNull();
     expect(trigger).toHaveFocus();
+  });
+
+  it("在面板内输入框按下并拖拽至遮罩松手触发 click 时不误关弹窗", async () => {
+    const user = userEvent.setup();
+    render(<DialogHarness />);
+
+    await user.click(screen.getByRole("button", { name: "打开弹窗" }));
+    const dialog = screen.getByRole("dialog", { name: "测试对话框" });
+    const nameInput = within(dialog).getByLabelText("名称");
+    const backdrop = dialog.parentElement as HTMLElement;
+
+    // 模拟在输入框内拖选文本并将鼠标拖出弹窗到遮罩上松开，浏览器在共同祖先 backdrop 上派发 click。
+    fireEvent.mouseDown(nameInput);
+    fireEvent.mouseUp(backdrop);
+    fireEvent.click(backdrop);
+
+    expect(screen.getByRole("dialog", { name: "测试对话框" })).toBeInTheDocument();
+
+    // 直接点击遮罩层（mouseDown 与 click 均落在遮罩）仍正常关闭。
+    await user.click(backdrop);
+    expect(screen.queryByRole("dialog")).toBeNull();
   });
 
   it("支持 Tab / Shift+Tab 焦点陷阱、点击遮罩关闭与表单回车提交", async () => {

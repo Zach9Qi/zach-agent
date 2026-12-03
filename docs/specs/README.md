@@ -38,4 +38,4 @@ updated: 2026-12-03
 | T-024 | [设置页 UI、三协议多配置切换、模型同步与持久化安全策略](T-024-settings-multi-profile-and-policy.md) | done | high | T-011、T-014、T-015、T-023 |
 | T-025 | [基础上下文预算插件](T-025-context-budget.md) | done | medium | T-009、T-012 |
 | T-028 | [自定义 Select 原语、独立多 Tab 可搜索设置页与纯选择工作区选择器](T-028-ui-select-settings-page-and-workspace-picker.md) | done | medium | T-023、T-024 |
-| T-029 | [设置模态对话框原语、复合表单弹窗化与输入舱自适应上限收紧](T-029-settings-dialogs-and-composer-height.md) | doing | medium | T-028 |
+| T-029 | [设置模态对话框原语、复合表单弹窗化与输入舱自适应上限收紧](T-029-settings-dialogs-and-composer-height.md) | done | medium | T-028 |
