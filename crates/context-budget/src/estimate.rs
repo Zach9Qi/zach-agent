@@ -199,10 +199,24 @@ mod tests {
                 is_error: false,
             }],
         };
-        assert_eq!(
-            estimate_message_tokens(&short_tool_img),
-            estimate_message_tokens(&huge_tool_img)
-        );
+        let url_tool_img = Message {
+            role: Role::Tool,
+            content: vec![ContentBlock::ToolResult {
+                tool_use_id: "call_1".into(),
+                content: vec![ToolResultContent::Image(ImageSource::Url {
+                    url: format!("https://example.com/{}.png", "z".repeat(4096)),
+                })],
+                is_error: false,
+            }],
+        };
+        let expected_tool_img = MESSAGE_OVERHEAD_TOKENS
+            + BLOCK_OVERHEAD_TOKENS
+            + TOOL_RESULT_OVERHEAD_TOKENS
+            + estimate_text_tokens("call_1")
+            + IMAGE_TOKEN_ESTIMATE;
+        assert_eq!(estimate_message_tokens(&short_tool_img), expected_tool_img);
+        assert_eq!(estimate_message_tokens(&huge_tool_img), expected_tool_img);
+        assert_eq!(estimate_message_tokens(&url_tool_img), expected_tool_img);
     }
 
     #[test]
@@ -292,6 +306,56 @@ mod tests {
         };
         assert!(
             estimate_message_tokens(&msg_with_opaque) > estimate_message_tokens(&msg_no_opaque)
+        );
+
+        // 单独校验 RedactedThinking 精确公式及随 opaque.payload 与 item_id 单调增长。
+        let redacted_small = Message {
+            role: Role::Assistant,
+            content: vec![ContentBlock::RedactedThinking {
+                opaque: ReasoningOpaque {
+                    protocol: ProtocolKind::OpenAiResponses,
+                    payload: "abcd".into(),
+                    item_id: None,
+                },
+            }],
+        };
+        let expected_redacted_small = MESSAGE_OVERHEAD_TOKENS
+            + BLOCK_OVERHEAD_TOKENS
+            + THINKING_OVERHEAD_TOKENS
+            + OPAQUE_OVERHEAD_TOKENS
+            + estimate_text_tokens("abcd");
+        assert_eq!(
+            estimate_message_tokens(&redacted_small),
+            expected_redacted_small
+        );
+
+        let redacted_with_item_id = Message {
+            role: Role::Assistant,
+            content: vec![ContentBlock::RedactedThinking {
+                opaque: ReasoningOpaque {
+                    protocol: ProtocolKind::OpenAiResponses,
+                    payload: "abcd".into(),
+                    item_id: Some("rs_item_12345678".into()),
+                },
+            }],
+        };
+        let redacted_large_payload = Message {
+            role: Role::Assistant,
+            content: vec![ContentBlock::RedactedThinking {
+                opaque: ReasoningOpaque {
+                    protocol: ProtocolKind::OpenAiResponses,
+                    payload: "x".repeat(400),
+                    item_id: Some("rs_item_12345678".into()),
+                },
+            }],
+        };
+        assert!(
+            estimate_message_tokens(&redacted_with_item_id)
+                > estimate_message_tokens(&redacted_small)
+        );
+        assert!(
+            estimate_message_tokens(&redacted_large_payload)
+                > estimate_message_tokens(&redacted_with_item_id)
         );
     }
 }

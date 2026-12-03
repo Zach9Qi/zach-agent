@@ -252,7 +252,19 @@ mod tests {
             100_000
         );
         assert_eq!(
+            resolve_model_context_window(ProtocolKind::AnthropicMessages, "claude-2.0-20231121"),
+            100_000
+        );
+        assert_eq!(
             resolve_model_context_window(ProtocolKind::AnthropicMessages, "claude-2"),
+            100_000
+        );
+        assert_eq!(
+            resolve_model_context_window(ProtocolKind::AnthropicMessages, "claude-2-latest"),
+            100_000
+        );
+        assert_eq!(
+            resolve_model_context_window(ProtocolKind::AnthropicMessages, "claude-2@20230711"),
             100_000
         );
         assert_eq!(
@@ -270,6 +282,14 @@ mod tests {
         assert_eq!(
             resolve_model_context_window(ProtocolKind::OpenAiResponses, "openai/gpt-4.1-mini"),
             1_000_000
+        );
+        assert_eq!(
+            resolve_model_context_window(ProtocolKind::OpenAiChatCompletions, "openai.gpt-4o"),
+            128_000
+        );
+        assert_eq!(
+            resolve_model_context_window(ProtocolKind::OpenAiChatCompletions, "us.openai.gpt-4o"),
+            128_000
         );
         assert_eq!(
             resolve_model_context_window(ProtocolKind::OpenAiResponses, "gpt-5-chat-latest"),
@@ -305,9 +325,39 @@ mod tests {
             resolve_model_context_window(ProtocolKind::OpenAiChatCompletions, "gpt-4"),
             8_192
         );
+        // 精确匹配 `gpt-4` 携带各类标签与日期/通道后缀：必须先规范化剥离后缀才能命中 8_192。
+        assert_eq!(
+            resolve_model_context_window(ProtocolKind::OpenAiChatCompletions, "gpt-4-latest"),
+            8_192
+        );
+        assert_eq!(
+            resolve_model_context_window(ProtocolKind::OpenAiChatCompletions, "gpt-4-2024-01-01"),
+            8_192
+        );
+        assert_eq!(
+            resolve_model_context_window(ProtocolKind::OpenAiChatCompletions, "gpt-4-20240101"),
+            8_192
+        );
+        assert_eq!(
+            resolve_model_context_window(ProtocolKind::OpenAiChatCompletions, "gpt-4:free"),
+            8_192
+        );
+        assert_eq!(
+            resolve_model_context_window(ProtocolKind::OpenAiChatCompletions, "gpt-4@20240101"),
+            8_192
+        );
+        assert_eq!(
+            resolve_model_context_window(ProtocolKind::OpenAiChatCompletions, "openai.gpt-4:free"),
+            8_192
+        );
         assert_eq!(
             resolve_model_context_window(ProtocolKind::OpenAiChatCompletions, "gpt-4-0613"),
             8_192
+        );
+        // 反例：4 位数字后缀不应按 8 位日期误剥离。
+        assert_eq!(
+            resolve_model_context_window(ProtocolKind::OpenAiChatCompletions, "gpt-4-9999"),
+            DEFAULT_CONTEXT_WINDOW_TOKENS
         );
         assert_eq!(
             resolve_model_context_window(ProtocolKind::OpenAiChatCompletions, "gpt-3.5-turbo"),
@@ -326,7 +376,15 @@ mod tests {
             200_000
         );
         assert_eq!(
+            resolve_model_context_window(ProtocolKind::OpenAiResponses, "o1-2024-12-17"),
+            200_000
+        );
+        assert_eq!(
             resolve_model_context_window(ProtocolKind::OpenAiResponses, "o3-mini"),
+            200_000
+        );
+        assert_eq!(
+            resolve_model_context_window(ProtocolKind::OpenAiResponses, "o3@20250131"),
             200_000
         );
         assert_eq!(

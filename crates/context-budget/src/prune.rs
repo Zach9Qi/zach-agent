@@ -1081,4 +1081,137 @@ mod tests {
 
         assert_eq!(prepared.messages, vec![user_msg("第二轮问题")]);
     }
+
+    #[test]
+    fn strips_empty_user_text_and_recognizes_image_only_user_anchor() {
+        let plugin = ContextBudgetPlugin::default();
+
+        // 前导空串 User("") + 后续 Assistant 碎片应一并清除，仅从有效 User("有效问题") 开始。
+        let leading_empty = plugin
+            .prepare_sync(make_input(
+                vec![user_msg(""), asst_msg("前导助手碎片"), user_msg("有效问题")],
+                Some(20_000),
+            ))
+            .expect("清理前导空 User 成功");
+        assert_eq!(leading_empty.messages, vec![user_msg("有效问题")]);
+
+        // 全空串 User("") 无有效内容时返回空 messages，防止发给 Anthropic 报 InvalidInput。
+        let only_empty = plugin
+            .prepare_sync(make_input(
+                vec![user_msg(""), asst_msg("无主回复")],
+                Some(20_000),
+            ))
+            .expect("全空 User 返回空列表");
+        assert!(only_empty.messages.is_empty());
+
+        // 纯图片 User 消息是合法锚点：清除前导碎片，并在超预算（150 < 1600）下保底保留不清空。
+        let image_user = Message {
+            role: Role::User,
+            content: vec![ContentBlock::Image {
+                source: ImageSource::Url {
+                    url: "https://example.com/only-image.png".into(),
+                },
+            }],
+        };
+        let image_anchored = plugin
+            .prepare_sync(make_input(
+                vec![asst_msg("前导碎片"), image_user.clone()],
+                Some(200),
+            ))
+            .expect("纯图片 User 锚点保底保留");
+        assert_eq!(image_anchored.messages, vec![image_user]);
+    }
+
+    #[test]
+    fn short_anchor_with_tool_result_image_drops_tool_group_leaving_anchor_untouched() {
+        let plugin = ContextBudgetPlugin::default();
+        // 短 anchor（~10 tokens）远小于 150 预算，但 ToolResultContent::Image 计 1_600 tokens，
+        // 必须触发第 4 阶段整组丢弃工具交互并原样保留短 anchor_user。
+        let short_anchor = user_msg("看图");
+        let asst = asst_tool_use(&["img_only"]);
+        let res = Message {
+            role: Role::Tool,
+            content: vec![ContentBlock::ToolResult {
+                tool_use_id: "img_only".into(),
+                content: vec![ToolResultContent::Image(ImageSource::Base64 {
+                    media_type: "image/png".into(),
+                    data: "AA==".into(),
+                })],
+                is_error: false,
+            }],
+        };
+
+        let prepared = plugin
+            .prepare_sync(make_input(vec![short_anchor.clone(), asst, res], Some(200)))
+            .expect("超限图片工具组应整组丢弃");
+        assert_eq!(prepared.messages, vec![short_anchor]);
+    }
+
+    #[test]
+    fn tight_budget_uses_compact_truncation_notice_with_utf8_prefix() {
+        let plugin = ContextBudgetPlugin::default();
+        let anchor = user_msg("读");
+        let asst = asst_tool_use(&["tight_call"]);
+        let skeleton_res = tool_result("tight_call", "");
+        let base =
+            estimate_request_tokens(None, &[], &[anchor.clone(), asst.clone(), skeleton_res]);
+        // 让 available_for_texts 精确落在 [7, 22]（取 15 tokens），命中 COMPACT_TRUNCATION_NOTICE 分支。
+        // 无预留配置确保 input_budget == window == base + 15。
+        let no_reserve_plugin = ContextBudgetPlugin::new(ContextBudgetConfig {
+            default_context_window: 32_768,
+            output_reserve_tokens: 0,
+            safety_margin_tokens: 0,
+            max_reserve_percent: 0,
+        });
+        let target_budget = base + 15;
+        let prepared = no_reserve_plugin
+            .prepare_sync(ContextInput {
+                session_id: "s1".into(),
+                system: None,
+                history: vec![
+                    anchor,
+                    asst,
+                    tool_result("tight_call", &"中文测试内容abcdefgh".repeat(20)),
+                ],
+                tools: Vec::new(),
+                max_context_tokens: Some(target_budget),
+            })
+            .expect("紧凑截断分支成功");
+
+        assert_eq!(prepared.messages.len(), 3);
+        let ContentBlock::ToolResult { content, .. } = &prepared.messages[2].content[0] else {
+            panic!("应保留 ToolResult");
+        };
+        let ToolResultContent::Text(truncated) = &content[0] else {
+            panic!("应保留 ToolResult Text");
+        };
+        assert!(
+            truncated.ends_with(COMPACT_TRUNCATION_NOTICE),
+            "15 token 预算应精确命中紧凑截断后缀，实际={truncated:?}"
+        );
+        assert!(
+            !truncated.ends_with(TRUNCATION_NOTICE),
+            "15 token 预算不应使用标准长后缀"
+        );
+        assert!(
+            truncated.len() > COMPACT_TRUNCATION_NOTICE.len(),
+            "紧凑截断前应保留非空 UTF-8 前缀，实际={truncated:?}"
+        );
+        assert!(
+            estimate_request_tokens(None, &[], &prepared.messages) <= target_budget,
+            "紧凑截断后总估算须不超过预算"
+        );
+        // 确保默认插件在相同历史与大窗口下不受影响。
+        let full = plugin
+            .prepare_sync(make_input(
+                vec![
+                    user_msg("读"),
+                    asst_tool_use(&["tight_call"]),
+                    tool_result("tight_call", "短"),
+                ],
+                Some(20_000),
+            ))
+            .expect("大窗口正常通过");
+        assert_eq!(full.messages.len(), 3);
+    }
 }
