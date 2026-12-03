@@ -69,7 +69,7 @@ Agent 执行推理、文件读写、命令执行与知识检索时，过程默�
 
 - 居中对齐主阅读列（`max-w-[680px] w-full mx-auto`），距离窗口底部 `16px`。
 - 容器：`bg-surface-raised rounded-lg shadow-composer px-3.5 pt-3 pb-2.5`。聚焦时用实色 1px 焦点环 `focus-within:ring-1 focus-within:ring-accent`（对比度 ≥ 3:1），不做外发光，不用 `ring-accent/35` 这类透明度修饰：文本框本身无边框，这个环是唯一的焦点指示。
-- 输入区：无边框自适应多行文本框（`text-body`，占位符 `text-fg-tertiary`，必须带 `aria-label`），默认 1–2 行，最多扩展至 ~200px 后内部滚动。
+- 输入区：无边框自适应多行文本框（`text-body`，占位符 `text-fg-tertiary`，必须带 `aria-label`），默认 1–2 行（`min-h-11`），经 `useAutoResizeTextarea` 跨平台按 `scrollHeight` 扩展至 `min(140px, 22vh)`（默认窗口约 6 行、最小 `560px` 窗口约 5 行）后内部滚动，清空后自动回缩。
 - 底部工具行：左侧仅放模型选择轻量触发器（`text-ui text-fg-secondary`）与工作区纯选择器（不支持手填路径，可选“不使用工作区”、历史工作区或调用系统目录选择器）；右侧单一 `32×32px` 实心墨色按钮（`rounded-full` 或 `rounded-sm`，`bg-ink text-on-ink hover:bg-ink-hover`），空输入时禁用降透明度，生成中切为墨色方形停止图标。
 
 ## 7. 独立设置页、自定义 Select 与插件声明式面板
@@ -78,6 +78,7 @@ Agent 执行推理、文件读写、命令执行与知识检索时，过程默�
   - 左栏（设置导航，`w-[232px]`，`bg-surface-sidebar border-r border-hairline`）：顶部 `44px` 拖拽区放极简返回图标按钮与“设置”标题（macOS 预留 `72px` 安全距）；下方放使用 `bg-surface-canvas` 底色的搜索框（左栏禁 `bg-surface-subtle`）以及垂直分类 Tab 列表（`通用`、`模型与连接`、`安全与权限`、`关于`，沿用中性 `bg-fill-selected` 选中态，配 `16px` 线性图标）。
   - 右栏（内容区，`bg-surface-canvas`）：顶部保留 `.surface-glass` 粘性顶栏与 Windows/Linux 窗口控制条，主体居中 `max-w-[640px] mx-auto px-6 py-8`；输入搜索词时跨分类即时筛选并展示可交互的匹配设置区块，无匹配时展示克制空态。
 - **自定义 Select 原语**：全站禁止使用浏览器原生 `<select>`，统一复用 `src/lib/ui/select.tsx` 的受控 `Select`（`role="combobox"` + Portal `role="listbox"`、`shadow-popover`、键盘导航与 `bg-fill-selected` 选中态），确保跨平台一致视觉。
+- **模态对话框原语（Dialog）**：设置中的多字段复合表单（新增/编辑模型连接配置、新增/编辑自定义审批规则）及不可逆危险删除确认统一复用 `src/lib/ui/dialog.tsx`（`bg-surface-scrim` 遮罩、`bg-surface-canvas`、`rounded-lg`、`shadow-popover`、固定顶底栏与可滚动主体、`Tab` 焦点陷阱与关闭回焦）；层级 `z-40` 低于 `Select`（`z-50`）并在冒泡阶段响应 `Escape`，确保下拉优先于对话框关闭；高危删除确认默认焦点落在安全的「取消」按钮，主危险动作使用 `Button variant="destructive"`。单字段轻量追加项（手动添加模型、新增禁用路径）保持原位行内输入，不弹窗打断。
 - **分组与行原语**：每个分组为标题（`text-ui font-medium text-fg-secondary`）+ 分组列表容器（`bg-surface-subtle rounded-md`，内部行间以 `1px border-hairline` 分隔，首行上方与末行下方不画线）。T-007 亮/暗对比后定为填充底：描边容器内再放带描边的控件，会读成框套框。
 - 原语为 `src/lib/ui/settings-group.tsx` 的 `SettingsGroup` / `SettingsRow`，不收 `className`；控件经 `control` 渲染函数拿到属性并直接展开：表单控件（默认 `kind="field"`）由 label 关联；按钮行用 `kind="action"`，保留自身文字作名称，行标签与说明一起进 `aria-describedby`。标签与说明带 `break-words`，防插件传入的长串盖住控件。
 - 每行标签与简短说明居左，控件（Switch、Select、输入框、图标/按钮）居右对齐，列表行操作适量用通用线性图标减少文字冗余。用户 TS 插件的声明式 Schema 严格复用同一分组行组件，禁止注入自定义样式。

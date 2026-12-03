@@ -9,6 +9,7 @@ const variants = {
   outline: "border border-border-strong bg-transparent text-fg hover:bg-fill-hover",
   plain: "bg-transparent text-fg-secondary hover:bg-fill-hover hover:text-fg",
   danger: "bg-transparent text-fg-secondary hover:bg-danger hover:text-on-danger",
+  destructive: "bg-danger text-on-danger hover:opacity-90",
 } as const;
 
 export interface ButtonProps extends ComponentProps<"button"> {

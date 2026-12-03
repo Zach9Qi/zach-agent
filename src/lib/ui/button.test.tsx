@@ -58,4 +58,12 @@ describe("Button 变体", () => {
     expect(screen.getByRole("button", { name: "始终允许" })).toHaveClass("bg-transparent", "text-fg-secondary");
     expect(screen.getByRole("button", { name: "关闭" })).toHaveClass("hover:bg-danger", "hover:text-on-danger");
   });
+
+  it("destructive 是实心危险确认变体，使用 danger 底色与 on-danger 前景色", () => {
+    render(<Button variant="destructive">确认删除</Button>);
+
+    const button = screen.getByRole("button", { name: "确认删除" });
+    expect(button).toHaveClass("bg-danger", "text-on-danger", "hover:opacity-90");
+    expect(button).not.toHaveClass("bg-transparent");
+  });
 });

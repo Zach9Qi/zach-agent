@@ -253,7 +253,7 @@ describe("SettingsView 独立多 Tab、搜索、多协议连接配置与持久�
     expect(screen.getByRole("tab", { name: "通用" })).toHaveFocus();
   });
 
-  it("编辑配置：留空 API 密钥不传 apiKey、传新密钥保存后清空密码框、报错保留钥匙串状态、清除密钥仅传 clearApiKey 并支持删除", async () => {
+  it("编辑配置弹窗：留空 API 密钥不传 apiKey、传新密钥保存关闭并清空、清除密钥留窗刷新、报错留窗保留钥匙串状态、删除经二次确认", async () => {
     const user = userEvent.setup();
     const submitted: SaveProviderProfileInput[] = [];
     const onSaveProfile = vi.fn(async (input: SaveProviderProfileInput) => {
@@ -263,52 +263,90 @@ describe("SettingsView 独立多 Tab、搜索、多协议连接配置与持久�
 
     renderSettings({ initialTab: "providers", onSaveProfile, onDeleteProfile, aboutSlot: null });
 
-    // 打开首个配置（Anthropic 官方）的编辑表单。
+    // 打开首个配置（Anthropic 官方）的编辑对话框。
     await user.click(screen.getByRole("button", { name: "编辑 Anthropic 官方" }));
+    let editorDialog = screen.getByRole("dialog", { name: "编辑连接配置：Anthropic 官方" });
+    expect(editorDialog).toHaveAttribute("aria-modal", "true");
 
-    await user.click(screen.getByRole("button", { name: "保存配置" }));
+    await user.click(within(editorDialog).getByRole("button", { name: "保存配置" }));
     expect(submitted).toHaveLength(1);
     expect("apiKey" in (submitted[0] ?? {})).toBe(false);
     expect(submitted[0]?.id).toBe("ant-main");
-
-    const keyInput = screen.getByLabelText("API 密钥") as HTMLInputElement;
-    await user.type(keyInput, "sk-ant-new-secret-999");
-    await user.click(screen.getByRole("button", { name: "保存配置" }));
-
-    expect(submitted[1]?.apiKey).toBe("sk-ant-new-secret-999");
-    expect(keyInput.value).toBe("");
+    expect(screen.queryByRole("dialog")).toBeNull();
     expect(screen.getByRole("status")).toHaveTextContent("连接配置已保存");
 
-    // 点击“清除密钥”仅传 clearApiKey 而不传 apiKey。
-    await user.click(screen.getByRole("button", { name: "清除密钥" }));
+    // 重新打开编辑弹窗，传入新密钥保存后弹窗自动关闭，再次打开时密码框为空无明文残留。
+    await user.click(screen.getByRole("button", { name: "编辑 Anthropic 官方" }));
+    editorDialog = screen.getByRole("dialog", { name: "编辑连接配置：Anthropic 官方" });
+    await user.type(within(editorDialog).getByLabelText("API 密钥"), "sk-ant-new-secret-999");
+    await user.click(within(editorDialog).getByRole("button", { name: "保存配置" }));
+
+    expect(submitted[1]?.apiKey).toBe("sk-ant-new-secret-999");
+    expect(screen.queryByRole("dialog")).toBeNull();
+    expect(screen.getByRole("status")).toHaveTextContent("连接配置已保存");
+
+    await user.click(screen.getByRole("button", { name: "编辑 Anthropic 官方" }));
+    editorDialog = screen.getByRole("dialog", { name: "编辑连接配置：Anthropic 官方" });
+    expect((within(editorDialog).getByLabelText("API 密钥") as HTMLInputElement).value).toBe("");
+
+    // 点击“清除密钥”仅传 clearApiKey 而不传 apiKey，弹窗保持打开并在底栏反馈状态。
+    await user.click(within(editorDialog).getByRole("button", { name: "清除密钥" }));
     expect(submitted[2]).toMatchObject({
       id: "ant-main",
       clearApiKey: true,
     });
     expect("apiKey" in (submitted[2] ?? {})).toBe(false);
+    expect(within(editorDialog).getByRole("status")).toHaveTextContent(
+      "已清除该配置在系统钥匙串中的密钥",
+    );
 
-    // 报错时展示 role=alert 且不破坏既有钥匙串状态文本。
+    // 报错时弹窗保持打开、展示 role=alert 且不破坏既有钥匙串状态文本。
     onSaveProfile.mockRejectedValueOnce({
       code: "INVALID_INPUT",
       message: "baseUrl 仅允许 http:// 或 https:// 协议",
       retryable: false,
     });
-    const urlInput = screen.getByLabelText("Base URL");
+    const urlInput = within(editorDialog).getByLabelText("Base URL");
     await user.clear(urlInput);
     await user.type(urlInput, "file:///etc/passwd");
-    await user.click(screen.getByRole("button", { name: "保存配置" }));
+    await user.click(within(editorDialog).getByRole("button", { name: "保存配置" }));
 
-    const alert = await screen.findByRole("alert");
+    const alert = await within(editorDialog).findByRole("alert");
     expect(alert).toHaveTextContent("baseUrl 仅允许 http:// 或 https:// 协议");
     expect(alert).toHaveClass("bg-danger-soft", "text-danger", "text-ui", "rounded-sm");
-    expect(screen.getByText("已存入系统钥匙串")).toBeInTheDocument();
+    expect(within(editorDialog).getByText("已存入系统钥匙串")).toBeInTheDocument();
 
-    // 删除第二个配置触发 onDeleteProfile。
+    await user.click(within(editorDialog).getByRole("button", { name: "取消" }));
+    expect(screen.queryByRole("dialog")).toBeNull();
+
+    // 删除第二个配置先弹二次确认对话框，默认焦点落在“取消”，取消不调用 onDeleteProfile。
     await user.click(screen.getByRole("button", { name: "删除连接配置 Anthropic 公司中转" }));
+    expect(onDeleteProfile).not.toHaveBeenCalled();
+    let confirmDialog = screen.getByRole("dialog", { name: "删除连接配置" });
+    expect(confirmDialog).toHaveTextContent("Anthropic 公司中转");
+    expect(within(confirmDialog).getByRole("button", { name: "取消" })).toHaveFocus();
+    await user.click(within(confirmDialog).getByRole("button", { name: "取消" }));
+    expect(screen.queryByRole("dialog")).toBeNull();
+    expect(onDeleteProfile).not.toHaveBeenCalled();
+
+    // 再次点击删除并在失败时保留确认弹窗展示 role=alert，随后重试确认成功删除。
+    onDeleteProfile.mockRejectedValueOnce({
+      code: "CREDENTIAL_ERROR",
+      message: "钥匙串清理失败",
+      retryable: true,
+    });
+    await user.click(screen.getByRole("button", { name: "删除连接配置 Anthropic 公司中转" }));
+    confirmDialog = screen.getByRole("dialog", { name: "删除连接配置" });
+    await user.click(within(confirmDialog).getByRole("button", { name: "确认删除" }));
+    expect(await within(confirmDialog).findByRole("alert")).toHaveTextContent("钥匙串清理失败");
+
+    await user.click(within(confirmDialog).getByRole("button", { name: "确认删除" }));
     expect(onDeleteProfile).toHaveBeenCalledWith("ant-relay");
+    expect(screen.queryByRole("dialog")).toBeNull();
+    expect(screen.getByRole("status")).toHaveTextContent("已删除连接配置并清理系统钥匙串密钥");
   });
 
-  it("支持新增三协议配置、同步 /v1/models 保留自定义模型、手动增删与关键字筛选", async () => {
+  it("支持在弹窗内新增三协议配置、同步 /v1/models 保留自定义模型、手动增删与关键字筛选", async () => {
     const user = userEvent.setup();
     const syncedInputs: SyncProviderModelsInput[] = [];
     const savedInputs: SaveProviderProfileInput[] = [];
@@ -323,23 +361,24 @@ describe("SettingsView 独立多 Tab、搜索、多协议连接配置与持久�
     renderSettings({ initialTab: "providers", onSyncModels, onSaveProfile, aboutSlot: null });
 
     await user.click(screen.getByRole("button", { name: "新增配置" }));
-    await user.type(screen.getByLabelText("配置名称"), "OpenAI Chat 备用");
+    const dialog = screen.getByRole("dialog", { name: "新增连接配置" });
+    await user.type(within(dialog).getByLabelText("配置名称"), "OpenAI Chat 备用");
     await pickCustomSelectOption(user, "协议类型", "OpenAI Chat Completions");
 
     // 切到 OpenAI Chat 后出现协议专属自定义 Select 选项。
-    expect(screen.getByRole("combobox", { name: "系统提示词角色" })).toBeVisible();
-    expect(screen.getByRole("combobox", { name: "输出上限字段" })).toBeVisible();
-    expect(screen.getByRole("combobox", { name: "流式用量统计" })).toBeVisible();
+    expect(within(dialog).getByRole("combobox", { name: "系统提示词角色" })).toBeVisible();
+    expect(within(dialog).getByRole("combobox", { name: "输出上限字段" })).toBeVisible();
+    expect(within(dialog).getByRole("combobox", { name: "流式用量统计" })).toBeVisible();
 
     // 切到 OpenAI Responses 后展示无状态提示。
     await pickCustomSelectOption(user, "协议类型", "OpenAI Responses");
-    expect(screen.getByText("无状态")).toBeVisible();
+    expect(within(dialog).getByText("无状态")).toBeVisible();
 
     // 先手动添加一个自定义模型，再执行 /v1/models 同步，确认自定义模型不被覆盖。
-    await user.type(screen.getByLabelText("手动添加模型"), "my-custom-o4");
-    await user.click(screen.getByRole("button", { name: "添加" }));
-    await user.type(screen.getByLabelText("API 密钥"), "sk-openai-temp-key");
-    await user.click(screen.getByRole("button", { name: "同步模型" }));
+    await user.type(within(dialog).getByLabelText("手动添加模型"), "my-custom-o4");
+    await user.click(within(dialog).getByRole("button", { name: "添加" }));
+    await user.type(within(dialog).getByLabelText("API 密钥"), "sk-openai-temp-key");
+    await user.click(within(dialog).getByRole("button", { name: "同步模型" }));
 
     expect(syncedInputs).toHaveLength(1);
     expect(syncedInputs[0]).toMatchObject({
@@ -348,22 +387,22 @@ describe("SettingsView 独立多 Tab、搜索、多协议连接配置与持久�
       apiKey: "sk-openai-temp-key",
     });
 
-    const modelList = screen.getByRole("list", { name: "模型列表" });
+    const modelList = within(dialog).getByRole("list", { name: "模型列表" });
     expect(within(modelList).getByText("gpt-5")).toBeInTheDocument();
     expect(within(modelList).getByText("gpt-5-mini")).toBeInTheDocument();
     expect(within(modelList).getByText("my-custom-o4")).toBeInTheDocument();
 
     // 关键字筛选仅展示匹配项，在筛选框按 Enter 不得意外提交外层配置表单，清空后恢复。
-    const filterInput = screen.getByLabelText("筛选可用模型");
+    const filterInput = within(dialog).getByLabelText("筛选可用模型");
     await user.type(filterInput, "custom{enter}");
     expect(savedInputs).toHaveLength(0);
     expect(within(modelList).queryByText("gpt-5")).toBeNull();
     expect(within(modelList).getByText("my-custom-o4")).toBeInTheDocument();
     await user.clear(filterInput);
 
-    // 移除一个同步模型后保存，校验 syncedModels 与 customModels 分离提交。
-    await user.click(screen.getByRole("button", { name: "移除模型 gpt-5-mini" }));
-    await user.click(screen.getByRole("button", { name: "保存配置" }));
+    // 移除一个同步模型后保存，校验弹窗自动关闭且 syncedModels 与 customModels 分离提交。
+    await user.click(within(dialog).getByRole("button", { name: "移除模型 gpt-5-mini" }));
+    await user.click(within(dialog).getByRole("button", { name: "保存配置" }));
     expect(savedInputs).toHaveLength(1);
     expect(savedInputs[0]).toMatchObject({
       name: "OpenAI Chat 备用",
@@ -371,9 +410,10 @@ describe("SettingsView 独立多 Tab、搜索、多协议连接配置与持久�
       syncedModels: ["gpt-5"],
       customModels: ["my-custom-o4"],
     });
+    expect(screen.queryByRole("dialog")).toBeNull();
   });
 
-  it("安全策略分组支持五工具默认权限、只读高危基线、自定义规则约束与禁用路径增删重置", async () => {
+  it("安全策略分组支持五工具默认权限、只读高危基线、弹窗内自定义规则约束（含 Esc 优先关 Select）与原位禁用路径增删重置", async () => {
     const user = userEvent.setup();
     const savedPolicies: SaveSecurityPolicyInput[] = [];
     const onSaveSecurityPolicy = vi.fn(async (input: SaveSecurityPolicyInput) => {
@@ -390,30 +430,34 @@ describe("SettingsView 独立多 Tab、搜索、多协议连接配置与持久�
     await pickCustomSelectOption(user, "写入文件（file_write）", "允许（工作区内）");
     await pickCustomSelectOption(user, "编辑文件（file_edit）", "一律拒绝");
 
-    // 新增自定义规则：先测 allow 约束（无“全部工具”与“仅工作区外”），再建 terminal_exec 规则。
+    // 新增自定义规则：打开模态对话框，测 allow 约束与 Esc 优先关闭 Select 不关对话框。
     await user.click(screen.getByRole("button", { name: "新增规则" }));
+    const ruleDialog = screen.getByRole("dialog", { name: "新增自定义规则" });
     await pickCustomSelectOption(user, "策略动作", "允许（allow）");
 
-    await user.click(screen.getByRole("combobox", { name: "目标工具" }));
+    await user.click(within(ruleDialog).getByRole("combobox", { name: "目标工具" }));
     expect(within(screen.getByRole("listbox")).queryByRole("option", { name: "全部工具" })).toBeNull();
     await user.click(
       within(screen.getByRole("listbox")).getByRole("option", { name: "terminal_exec（受控终端）" }),
     );
 
-    await user.click(screen.getByRole("combobox", { name: "工作区边界" }));
+    await user.click(within(ruleDialog).getByRole("combobox", { name: "工作区边界" }));
     expect(
       within(screen.getByRole("listbox")).queryByRole("option", { name: "仅工作区外" }),
     ).toBeNull();
     await user.keyboard("{Escape}");
+    expect(screen.queryByRole("listbox")).toBeNull();
+    expect(screen.getByRole("dialog", { name: "新增自定义规则" })).toBeInTheDocument();
 
-    expect(screen.getByLabelText("命令模式（可选）")).toBeVisible();
-    await user.type(screen.getByLabelText("命令模式（可选）"), "cargo test*");
-    // 在规则说明输入框按 Enter 应触发规则子表单“应用规则”，绝不误触外层保存安全策略并丢弃草稿。
-    await user.type(screen.getByLabelText("规则说明"), "允许运行本地测试{enter}");
+    expect(within(ruleDialog).getByLabelText("命令模式（可选）")).toBeVisible();
+    await user.type(within(ruleDialog).getByLabelText("命令模式（可选）"), "cargo test*");
+    // 在规则说明输入框按 Enter 应触发规则对话框“应用规则”并关闭弹窗，绝不误触主页面保存安全策略。
+    await user.type(within(ruleDialog).getByLabelText("规则说明"), "允许运行本地测试{enter}");
+    expect(screen.queryByRole("dialog")).toBeNull();
     expect(savedPolicies).toHaveLength(0);
     expect(screen.getByText(/允许运行本地测试/)).toBeInTheDocument();
 
-    // 禁用路径：新增一条、移除一条、再点击“恢复默认”回到 9 条。
+    // 禁用路径保持原位行内输入：新增一条、移除一条、再点击“恢复默认”回到 9 条。
     const deniedInput = screen.getByLabelText("新增禁用路径");
     await user.type(deniedInput, "**/*.secret");
     await user.click(screen.getByRole("button", { name: "添加" }));
@@ -442,7 +486,7 @@ describe("SettingsView 独立多 Tab、搜索、多协议连接配置与持久�
     expect(screen.getByRole("status")).toHaveTextContent("安全策略已持久化保存");
   });
 
-  it("编辑中删除靠前的自定义规则时自动修正 editingIndex，应用后不覆写错位规则且无重复 ID", async () => {
+  it("自定义规则弹窗支持取消丢弃草稿、删除靠前规则后编辑后续规则且不覆写错位", async () => {
     const user = userEvent.setup();
     const savedPolicies: SaveSecurityPolicyInput[] = [];
     const onSaveSecurityPolicy = vi.fn(async (input: SaveSecurityPolicyInput) => {
@@ -486,14 +530,24 @@ describe("SettingsView 独立多 Tab、搜索、多协议连接配置与持久�
       aboutSlot: null,
     });
 
-    // 展开编辑第 2 条规则（index 1 -> rule-1），再删除第 1 条规则（index 0 -> rule-0）。
+    // 先打开编辑 rule-1 修改说明后取消，原规则说明保持不变。
     await user.click(screen.getByRole("button", { name: "编辑规则 rule-1" }));
-    await user.click(screen.getByRole("button", { name: "删除规则 rule-0" }));
+    const canceledDialog = screen.getByRole("dialog", { name: "编辑规则：rule-1" });
+    await user.clear(within(canceledDialog).getByLabelText("规则说明"));
+    await user.type(within(canceledDialog).getByLabelText("规则说明"), "未保存的草稿");
+    await user.click(within(canceledDialog).getByRole("button", { name: "取消" }));
+    expect(screen.queryByRole("dialog")).toBeNull();
+    expect(screen.getByText(/修改文档前确认/)).toBeInTheDocument();
 
-    const reasonInput = screen.getByLabelText("规则说明");
+    // 删除第 1 条规则（rule-0）后再编辑 rule-1 并应用保存，顺序与内容无错位。
+    await user.click(screen.getByRole("button", { name: "删除规则 rule-0" }));
+    await user.click(screen.getByRole("button", { name: "编辑规则 rule-1" }));
+    const editDialog = screen.getByRole("dialog", { name: "编辑规则：rule-1" });
+    const reasonInput = within(editDialog).getByLabelText("规则说明");
     await user.clear(reasonInput);
     await user.type(reasonInput, "修改文档前必须二次确认");
-    await user.click(screen.getByRole("button", { name: "应用规则" }));
+    await user.click(within(editDialog).getByRole("button", { name: "应用规则" }));
+    expect(screen.queryByRole("dialog")).toBeNull();
 
     await user.click(screen.getByRole("button", { name: "保存安全策略" }));
     expect(savedPolicies).toHaveLength(1);

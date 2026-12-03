@@ -692,17 +692,17 @@ describe("App 桌面工作台：跨平台窗口、设置、流式对话与多会
     expect(document.documentElement.dataset.theme).toBe("dark");
     expect(window.localStorage.getItem(THEME_STORAGE_KEY)).toBe("dark");
 
-    // 切回“模型与连接”展开默认配置表单，保存密钥并校验密码框清空与 localStorage 零密钥。
+    // 切回“模型与连接”打开默认配置弹窗，保存密钥后自动关闭并校验重开密码框清空与 localStorage 零密钥。
     await userEvent.click(screen.getByRole("tab", { name: "模型与连接" }));
     await userEvent.click(screen.getByRole("button", { name: "编辑 Anthropic 默认" }));
-    const keyInput = screen.getByLabelText("API 密钥") as HTMLInputElement;
-    await userEvent.type(keyInput, "sk-ant-super-secret-value");
-    await userEvent.click(screen.getByRole("button", { name: "保存配置" }));
+    let editDialog = screen.getByRole("dialog", { name: "编辑连接配置：Anthropic 默认" });
+    await userEvent.type(within(editDialog).getByLabelText("API 密钥"), "sk-ant-super-secret-value");
+    await userEvent.click(within(editDialog).getByRole("button", { name: "保存配置" }));
 
     await waitFor(() => {
-      expect(screen.getByText("已存入系统钥匙串")).toBeInTheDocument();
+      expect(screen.queryByRole("dialog")).toBeNull();
     });
-    expect(keyInput.value).toBe("");
+    expect(screen.getByText(/已存密钥/)).toBeInTheDocument();
     for (let i = 0; i < window.localStorage.length; i += 1) {
       const k = window.localStorage.key(i) ?? "";
       const v = window.localStorage.getItem(k) ?? "";
@@ -710,18 +710,25 @@ describe("App 桌面工作台：跨平台窗口、设置、流式对话与多会
       expect(v).not.toContain("sk-ant");
     }
 
+    await userEvent.click(screen.getByRole("button", { name: "编辑 Anthropic 默认" }));
+    editDialog = screen.getByRole("dialog", { name: "编辑连接配置：Anthropic 默认" });
+    expect((within(editDialog).getByLabelText("API 密钥") as HTMLInputElement).value).toBe("");
+    expect(within(editDialog).getByText("已存入系统钥匙串")).toBeInTheDocument();
+
     harness.failNextSave = {
       code: "INVALID_INPUT",
       message: "baseUrl 仅允许 http:// 或 https:// 协议",
       retryable: false,
     };
-    const urlInput = screen.getByLabelText("Base URL");
+    const urlInput = within(editDialog).getByLabelText("Base URL");
     await userEvent.clear(urlInput);
     await userEvent.type(urlInput, "file:///etc/passwd");
-    await userEvent.click(screen.getByRole("button", { name: "保存配置" }));
+    await userEvent.click(within(editDialog).getByRole("button", { name: "保存配置" }));
 
-    expect(await screen.findByRole("alert")).toHaveTextContent("baseUrl 仅允许 http:// 或 https:// 协议");
-    expect(screen.getByText("已存入系统钥匙串")).toBeInTheDocument();
+    expect(await within(editDialog).findByRole("alert")).toHaveTextContent(
+      "baseUrl 仅允许 http:// 或 https:// 协议",
+    );
+    expect(within(editDialog).getByText("已存入系统钥匙串")).toBeInTheDocument();
   });
 
   it("流式多轮对话、切设置返回保留转录、停止取消，以及新建会话保留后台流隔离且左栏显示呼吸点", async () => {
