@@ -17,7 +17,7 @@ task: T-030
   - `crates/provider-openai-chat`、`crates/provider-openai-responses`：七值原样映射为 `reasoning_effort` / `reasoning.effort`。
   - `src-tauri`：Profile 新增 `reasoningEfforts`（按模型）与派生的 `supportedReasoningEfforts`，Anthropic 选项新增 `maxOutputTokens`，根新增 `maxSteps`；`save_provider_profile` 复制并收敛 `reasoningEfforts`，加载时丢弃无效条目、越界的 `maxSteps`/`maxOutputTokens` 重置为 `null`，不整文件回退；Anthropic 运行按 ADR-0014 决策 8 计算 `max_tokens`；新增 `set_model_reasoning_effort`、`set_max_steps` 两条命令与 capability 授权（16 → 18）；`send_message` 快照读取写入 `TurnRequest`；`ChatRuntime` 不再内置 16 步默认值。
   - 前端：`ModelSwitcher` 每个模型行加可展开的内联推理强度单选组（不用 portal `Select`）、触发按钮显示“模型名 · 档位”；Anthropic 连接配置表单加“最大输出 Token”；设置页“通用”加“单轮最大步数”行；`src/types/chat.ts`、`src/services/chat.ts`、设置搜索关键词与 IPC 金标同步。
-  - 同步修订 ADR-0007（第 18 行 `ReasoningConfig`、第 76～77 行 `CoreError` 列表与 `max_steps` 表述）与 ADR-0013（第 2 节 `connection.json` 结构、第 4 节命令计数、第 5 节 `ModelSwitcher`）。
+  - 同步修订 ADR-0007（第 18 行 `ReasoningConfig`、第 67 行 `ContextInput` 字段列表、第 76～77 行 `CoreError` 列表与 `max_steps` 表述）与 ADR-0013（第 2 节 `connection.json` 结构、第 4 节命令计数、第 5 节 `ModelSwitcher`）。
   - 因行为变更而删除或改写的既有断言（`hx check tests` 净减断言须在此登记）：
     - `crates/agent-core/tests/react_loop.rs` 中 `max_steps = 0` 返回 `InvalidInput` 的断言（类型已排除 0）；
     - `crates/agent-core/tests/ir_capability.rs` 中 `CoreError::MaxStepsExceeded` 的构造与 Display 断言（变体删除）；

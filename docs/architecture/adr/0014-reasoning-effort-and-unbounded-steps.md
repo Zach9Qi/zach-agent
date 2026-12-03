@@ -17,7 +17,7 @@ updated: 2026-12-03
 
 人类决定（2026-12-03）：推理强度按“连接配置 × 模型”单独设置，在输入舱选模型时可为该模型选择档位；Anthropic 采用 `output_config.effort` 方案；步数默认不设上限，在设置页单独配置。
 
-本决策演进 ADR-0007 的 `ReasoningConfig` 与 `TurnRequest.max_steps`，演进 [ADR-0013](0013-multi-profile-providers-and-persistent-policy.md) 的 `connection.json`、`ProviderProfileDto`、`RuntimeStatusDto` 与 IPC 命令清单。演进 [ADR-0013](0013-multi-profile-providers-and-persistent-policy.md) 时同步修订其第 2 节 `connection.json` 结构、第 4 节命令计数与第 5 节 `ModelSwitcher` 描述。不改 SQLite Schema v3。
+本决策演进 ADR-0007 的 `ReasoningConfig`、`TurnRequest.max_steps` 与 `ContextInput`（新增 `max_output_tokens`），演进 [ADR-0013](0013-multi-profile-providers-and-persistent-policy.md) 的 `connection.json`、`ProviderProfileDto`、`RuntimeStatusDto` 与 IPC 命令清单。演进 [ADR-0013](0013-multi-profile-providers-and-persistent-policy.md) 时同步修订其第 2 节 `connection.json` 结构、第 4 节命令计数与第 5 节 `ModelSwitcher` 描述。不改 SQLite Schema v3。
 
 ## 决策
 
