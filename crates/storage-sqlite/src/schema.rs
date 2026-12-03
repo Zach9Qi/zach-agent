@@ -7,7 +7,7 @@ use agent_core::CoreError;
 use rusqlite::{Connection, TransactionBehavior};
 
 /// 当前单文件 SQLite Schema 版本（写入 `PRAGMA user_version`）；改 Schema 时直接改 DDL 并递增。
-pub const CURRENT_SCHEMA_VERSION: u32 = 2;
+pub const CURRENT_SCHEMA_VERSION: u32 = 3;
 
 /// 连接锁等待超时（毫秒），防止 WAL 并发写时瞬时触发 `SQLITE_BUSY`。
 pub(crate) const BUSY_TIMEOUT_MS: u32 = 5000;
@@ -17,6 +17,7 @@ CREATE TABLE sessions (
     id TEXT PRIMARY KEY NOT NULL,
     title TEXT NOT NULL,
     model TEXT NULL,
+    workspace_root TEXT NULL,
     created_at_ms INTEGER NOT NULL,
     updated_at_ms INTEGER NOT NULL
 );
@@ -264,7 +265,7 @@ mod tests {
 
     #[test]
     fn rejects_non_current_user_version() {
-        for bad_version in [1, 3, 99, -1] {
+        for bad_version in [1, 2, 4, 99, -1] {
             let mut conn = Connection::open_in_memory().expect("打开内存库失败");
             conn.pragma_update(None, "user_version", bad_version)
                 .expect("写入测试 user_version 失败");
@@ -279,6 +280,16 @@ mod tests {
                 .expect("复查 user_version 失败");
             assert_eq!(after, bad_version, "拒绝后不得改写 user_version");
         }
+    }
+
+    fn session_columns(conn: &Connection) -> Vec<String> {
+        let mut stmt = conn
+            .prepare("SELECT name FROM pragma_table_info('sessions') ORDER BY cid ASC")
+            .expect("查询 sessions 列失败");
+        stmt.query_map([], |r| r.get(0))
+            .expect("映射列名失败")
+            .collect::<Result<Vec<_>, _>>()
+            .expect("收集列名失败")
     }
 
     fn trace_columns(conn: &Connection) -> Vec<String> {
@@ -339,9 +350,20 @@ mod tests {
     }
 
     #[test]
-    fn fresh_schema_creates_current_trace_columns_directly() {
+    fn fresh_schema_creates_current_session_and_trace_columns_directly() {
         let mut fresh = Connection::open_in_memory().expect("打开内存库失败");
         configure_and_init_schema(&mut fresh, false).expect("新库建表失败");
+        assert_eq!(
+            session_columns(&fresh),
+            [
+                "id",
+                "title",
+                "model",
+                "workspace_root",
+                "created_at_ms",
+                "updated_at_ms",
+            ]
+        );
         assert_eq!(
             trace_columns(&fresh),
             [

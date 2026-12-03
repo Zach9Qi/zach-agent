@@ -39,6 +39,7 @@ fn make_session(
         id: id.to_owned(),
         title: title.to_owned(),
         model: model.map(str::to_owned),
+        workspace_root: None,
         created_at_ms: created,
         updated_at_ms: updated,
     }
@@ -1995,8 +1996,8 @@ async fn file_db_orders_traces_by_turn_across_reopen_and_rejects_unknown_status(
     let version: i32 = raw
         .pragma_query_value(None, "user_version", |row| row.get(0))
         .expect("读 user_version 失败");
-    assert_eq!(version, 2);
-    assert_eq!(CURRENT_SCHEMA_VERSION, 2);
+    assert_eq!(version, 3);
+    assert_eq!(CURRENT_SCHEMA_VERSION, 3);
     let index_names: Vec<String> = raw
         .prepare("SELECT name FROM sqlite_master WHERE type = 'index' AND tbl_name = 'traces' AND name LIKE 'idx_%'")
         .expect("查询索引失败")
@@ -2032,6 +2033,7 @@ async fn persists_status_and_redacts_trace_error_and_exposes_shared_redaction_he
             id: "sess-v2".into(),
             title: "t".into(),
             model: None,
+            workspace_root: None,
             created_at_ms: 1,
             updated_at_ms: 1,
         })
@@ -2198,4 +2200,161 @@ async fn tool_status_round_trips_through_redaction_and_missing_status_is_storage
         matches!(&err, CoreError::Storage { message } if message.contains("rt:step:0") && message.contains("status")),
         "{err:?}"
     );
+}
+
+#[tokio::test]
+async fn rejects_v2_file_database_without_modifying_it() {
+    let (_dir, path) = temp_db_path();
+    {
+        let raw = Connection::open(&path).expect("构造 v2 库失败");
+        raw.execute_batch(
+            "CREATE TABLE sessions (
+                 id TEXT PRIMARY KEY NOT NULL,
+                 title TEXT NOT NULL,
+                 model TEXT NULL,
+                 created_at_ms INTEGER NOT NULL,
+                 updated_at_ms INTEGER NOT NULL
+             );
+             INSERT INTO sessions VALUES ('s-v2', '旧 v2 会话', 'claude-sonnet-4-5', 100, 200);
+             PRAGMA user_version = 2;",
+        )
+        .expect("写入 v2 结构失败");
+    }
+
+    let err = SqliteStorage::open(&path).expect_err("v2 库必须被 Schema v3 拒绝");
+    let CoreError::Storage { message } = &err else {
+        panic!("预期 CoreError::Storage，实际：{err:?}");
+    };
+    assert!(
+        message.contains("删除") && message.contains("-wal") && message.contains("-shm"),
+        "错误须提示删库及 -wal/-shm 重建：{message}"
+    );
+    assert!(
+        message.contains(&path.display().to_string()),
+        "错误须包含数据库文件路径：{message}"
+    );
+
+    let raw = Connection::open(&path).expect("原生连接失败");
+    let version: i32 = raw
+        .pragma_query_value(None, "user_version", |row| row.get(0))
+        .expect("读 user_version 失败");
+    assert_eq!(version, 2, "拒绝后不得改写 v2 user_version");
+    let journal_mode: String = raw
+        .pragma_query_value(None, "journal_mode", |row| row.get(0))
+        .expect("读 journal_mode 失败");
+    assert_ne!(
+        journal_mode.to_ascii_lowercase(),
+        "wal",
+        "拒绝 v2 库时不得提前修改 journal_mode"
+    );
+    let has_ws_col: i64 = raw
+        .query_row(
+            "SELECT COUNT(*) FROM pragma_table_info('sessions') WHERE name = 'workspace_root'",
+            [],
+            |row| row.get(0),
+        )
+        .expect("查询 sessions 列失败");
+    assert_eq!(has_ws_col, 0, "拒绝后不得给 v2 sessions 表加列");
+    let title: String = raw
+        .query_row("SELECT title FROM sessions WHERE id = 's-v2'", [], |r| {
+            r.get(0)
+        })
+        .expect("v2 存量会话必须完好");
+    assert_eq!(title, "旧 v2 会话");
+}
+
+#[tokio::test]
+async fn session_workspace_root_persists_across_reopen_and_preserves_updated_at() {
+    let (_dir, path) = temp_db_path();
+    let storage = SqliteStorage::open(&path).expect("打开 Schema v3 文件库失败");
+
+    storage
+        .create_session(SessionRecord {
+            id: "sess-bound".into(),
+            title: "已绑定会话".into(),
+            model: Some("claude-sonnet-4-5".into()),
+            workspace_root: Some("/repo/alpha".into()),
+            created_at_ms: 1000,
+            updated_at_ms: 2000,
+        })
+        .await
+        .expect("创建已绑定会话失败");
+    storage
+        .create_session(make_session("sess-plain", "纯对话会话", None, 1500, 1500))
+        .await
+        .expect("创建未绑定会话失败");
+
+    // 创建时非法 workspace_root 必须拒绝。
+    assert!(matches!(
+        storage
+            .create_session(SessionRecord {
+                id: "sess-bad-ws".into(),
+                title: "非法".into(),
+                model: None,
+                workspace_root: Some("   ".into()),
+                created_at_ms: 1,
+                updated_at_ms: 1,
+            })
+            .await,
+        Err(CoreError::InvalidInput { .. })
+    ));
+    assert!(matches!(
+        storage
+            .create_session(SessionRecord {
+                id: "sess-nul-ws".into(),
+                title: "非法".into(),
+                model: None,
+                workspace_root: Some("/repo\0bad".into()),
+                created_at_ms: 1,
+                updated_at_ms: 1,
+            })
+            .await,
+        Err(CoreError::InvalidInput { .. })
+    ));
+
+    let switched = storage
+        .update_session_workspace("sess-bound", Some("/repo/beta"))
+        .await
+        .expect("切换工作区失败")
+        .expect("会话应存在");
+    assert_eq!(switched.workspace_root.as_deref(), Some("/repo/beta"));
+    assert_eq!(
+        switched.updated_at_ms, 2000,
+        "切换工作区不得改变 updated_at_ms"
+    );
+
+    let bound_plain = storage
+        .update_session_workspace("sess-plain", Some("/repo/plain"))
+        .await
+        .expect("绑定工作区失败")
+        .expect("会话应存在");
+    assert_eq!(bound_plain.workspace_root.as_deref(), Some("/repo/plain"));
+    assert_eq!(bound_plain.updated_at_ms, 1500);
+
+    let cleared = storage
+        .update_session_workspace("sess-plain", None)
+        .await
+        .expect("清空工作区失败")
+        .expect("会话应存在");
+    assert_eq!(cleared.workspace_root, None);
+    assert_eq!(cleared.updated_at_ms, 1500);
+    drop(storage);
+
+    // 重开数据库验证落盘恢复。
+    let reopened = SqliteStorage::open(&path).expect("重开 Schema v3 库失败");
+    let list = reopened.list_sessions().await.expect("列出会话失败");
+    assert_eq!(list.len(), 2);
+    assert_eq!(list[0].id, "sess-bound");
+    assert_eq!(list[0].workspace_root.as_deref(), Some("/repo/beta"));
+    assert_eq!(list[0].updated_at_ms, 2000);
+    assert_eq!(list[1].id, "sess-plain");
+    assert_eq!(list[1].workspace_root, None);
+    assert_eq!(list[1].updated_at_ms, 1500);
+
+    let got = reopened
+        .get_session("sess-bound")
+        .await
+        .expect("读取会话失败")
+        .expect("应存在");
+    assert_eq!(got.workspace_root.as_deref(), Some("/repo/beta"));
 }

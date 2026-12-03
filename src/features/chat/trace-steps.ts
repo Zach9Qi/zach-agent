@@ -97,6 +97,8 @@ export function applyStepEvent(
         ...(event.model ? { model: event.model } : {}),
         status: "completed",
       }));
+    case "approval_requested":
+    case "approval_resolved":
     case "run_started":
     case "run_finished":
       return [...steps];

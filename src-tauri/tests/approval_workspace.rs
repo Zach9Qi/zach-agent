@@ -1,0 +1,1536 @@
+//! T-023 集成测试：按会话工作区绑定、TOCTOU 独占槽位、内置工具与审批策略闭环、
+//! 多会话/过期 `runId` 防碰撞、并发 `"always"`/`"deny"` 互斥及安全前缀词法复检。
+
+use std::collections::{HashMap, VecDeque};
+use std::fs;
+use std::path::PathBuf;
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
+use std::sync::{Arc, Barrier, Mutex};
+use std::time::Duration;
+
+use agent_core::{
+    BoxFuture, CoreError, RiskLevel, SecretString, SessionRecord, Storage, StoredMessage,
+    TraceEntry,
+};
+use approval_policy::{PolicyEffect, PolicyRule, RuleMatcher, WorkspaceBoundary};
+use serde_json::{Value, json};
+use storage_sqlite::SqliteStorage;
+use tauri::ipc::{Channel, InvokeResponseBody};
+use tokio::io::{AsyncReadExt, AsyncWriteExt};
+use tokio::net::{TcpListener, TcpStream};
+use tokio::sync::Notify;
+use zach_agent_lib::{
+    ApprovalDecisionDto, ApprovalRiskLevelDto, AuthModeDto, CancelRunInput, ChatRuntime,
+    ChatStreamEnvelope, ChatStreamEvent, DATABASE_FILENAME, DEFAULT_MODEL, InMemoryStorage,
+    IpcErrorCode, KeychainCredentialStore, KeychainDriver, ResolveApprovalInput,
+    RunFinishedOutcomeDto, SaveConnectionConfigInput, SendMessageInput, SessionIdInput,
+    SetSessionWorkspaceInput,
+};
+
+#[derive(Default)]
+struct MemoryDriver {
+    entries: Mutex<HashMap<(String, String), String>>,
+}
+
+impl KeychainDriver for MemoryDriver {
+    fn get_password(&self, service: &str, user: &str) -> keyring::Result<String> {
+        self.entries
+            .lock()
+            .expect("测试驱动锁中毒")
+            .get(&(service.to_owned(), user.to_owned()))
+            .cloned()
+            .ok_or(keyring::Error::NoEntry)
+    }
+
+    fn set_password(&self, service: &str, user: &str, password: &str) -> keyring::Result<()> {
+        self.entries
+            .lock()
+            .expect("测试驱动锁中毒")
+            .insert((service.to_owned(), user.to_owned()), password.to_owned());
+        Ok(())
+    }
+
+    fn delete_credential(&self, service: &str, user: &str) -> keyring::Result<()> {
+        self.entries
+            .lock()
+            .expect("测试驱动锁中毒")
+            .remove(&(service.to_owned(), user.to_owned()))
+            .map(|_| ())
+            .ok_or(keyring::Error::NoEntry)
+    }
+}
+
+struct TempDir {
+    path: PathBuf,
+}
+
+impl TempDir {
+    fn new(tag: &str) -> Self {
+        static SEQ: AtomicU64 = AtomicU64::new(0);
+        let id = SEQ.fetch_add(1, Ordering::Relaxed);
+        let path =
+            std::env::temp_dir().join(format!("zach-agent-t023-{tag}-{}-{id}", std::process::id()));
+        fs::create_dir_all(&path).expect("创建临时目录失败");
+        Self { path }
+    }
+
+    fn config_path(&self) -> PathBuf {
+        self.path.join("cfg").join("connection.json")
+    }
+
+    fn db_path(&self) -> PathBuf {
+        self.path.join("data").join(DATABASE_FILENAME)
+    }
+
+    fn subdir(&self, name: &str) -> PathBuf {
+        let p = self.path.join(name);
+        fs::create_dir_all(&p).expect("创建测试子目录失败");
+        p
+    }
+}
+
+impl Drop for TempDir {
+    fn drop(&mut self) {
+        let _ = fs::remove_dir_all(&self.path);
+    }
+}
+
+fn no_proxy_client() -> reqwest::Client {
+    reqwest::Client::builder()
+        .no_proxy()
+        .build()
+        .expect("构造 reqwest::Client 失败")
+}
+
+async fn read_http_request(socket: &mut TcpStream) -> Value {
+    let mut buf = Vec::new();
+    let mut chunk = [0u8; 4096];
+    let header_end = loop {
+        let n = socket.read(&mut chunk).await.expect("读取 HTTP 请求头失败");
+        assert!(n > 0, "客户端提前关闭连接");
+        buf.extend_from_slice(&chunk[..n]);
+        if let Some(pos) = buf.windows(4).position(|w| w == b"\r\n\r\n") {
+            break pos + 4;
+        }
+    };
+    let head = std::str::from_utf8(&buf[..header_end]).expect("HTTP 请求头非 UTF-8");
+    let mut content_len = 0usize;
+    for line in head.split("\r\n").skip(1) {
+        if let Some((k, v)) = line.split_once(':')
+            && k.trim().eq_ignore_ascii_case("content-length")
+        {
+            content_len = v.trim().parse().unwrap_or(0);
+        }
+    }
+    while buf.len() - header_end < content_len {
+        let n = socket.read(&mut chunk).await.expect("读取 HTTP 请求体失败");
+        assert!(n > 0, "请求体未发完即断开");
+        buf.extend_from_slice(&chunk[..n]);
+    }
+    let body = String::from_utf8(buf[header_end..header_end + content_len].to_vec())
+        .expect("HTTP 请求体非 UTF-8");
+    serde_json::from_str(&body).expect("Anthropic 请求体应为合法 JSON")
+}
+
+async fn spawn_sse_server(responses: Vec<String>) -> (String, Arc<Mutex<Vec<Value>>>) {
+    let listener = TcpListener::bind("127.0.0.1:0")
+        .await
+        .expect("绑定 mock server 失败");
+    let base_url = format!(
+        "http://{}",
+        listener.local_addr().expect("读取监听地址失败")
+    );
+    let recorded = Arc::new(Mutex::new(Vec::new()));
+    let recorded_clone = Arc::clone(&recorded);
+    let queue = Arc::new(tokio::sync::Mutex::new(VecDeque::from(responses)));
+
+    tokio::spawn(async move {
+        loop {
+            let next = { queue.lock().await.pop_front() };
+            let Some(sse) = next else { break };
+            let Ok((mut socket, _)) = listener.accept().await else {
+                break;
+            };
+            let rec = Arc::clone(&recorded_clone);
+            tokio::spawn(async move {
+                let req = read_http_request(&mut socket).await;
+                rec.lock().expect("锁中毒").push(req);
+                let raw = format!(
+                    "HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}",
+                    sse.len(),
+                    sse
+                );
+                let _ = socket.write_all(raw.as_bytes()).await;
+            });
+        }
+    });
+
+    (base_url, recorded)
+}
+
+fn sse_text_turn(text: &str) -> String {
+    let delta = json!({
+        "type": "content_block_delta",
+        "index": 0,
+        "delta": { "type": "text_delta", "text": text }
+    });
+    format!(
+        concat!(
+            "event: message_start\n",
+            "data: {{\"type\":\"message_start\",\"message\":{{\"id\":\"msg_t\",\"model\":\"claude-sonnet-4-5\",\"usage\":{{\"input_tokens\":5,\"output_tokens\":0}}}}}}\n\n",
+            "event: content_block_start\n",
+            "data: {{\"type\":\"content_block_start\",\"index\":0,\"content_block\":{{\"type\":\"text\",\"text\":\"\"}}}}\n\n",
+            "event: content_block_delta\n",
+            "data: {delta}\n\n",
+            "event: content_block_stop\n",
+            "data: {{\"type\":\"content_block_stop\",\"index\":0}}\n\n",
+            "event: message_delta\n",
+            "data: {{\"type\":\"message_delta\",\"delta\":{{\"stop_reason\":\"end_turn\"}},\"usage\":{{\"output_tokens\":3}}}}\n\n",
+            "event: message_stop\n",
+            "data: {{\"type\":\"message_stop\"}}\n\n",
+        ),
+        delta = delta
+    )
+}
+
+fn sse_tool_use_turn(tool_use_id: &str, tool_name: &str, input: Value) -> String {
+    let start = json!({
+        "type": "content_block_start",
+        "index": 0,
+        "content_block": {
+            "type": "tool_use",
+            "id": tool_use_id,
+            "name": tool_name,
+            "input": {}
+        }
+    });
+    let delta = json!({
+        "type": "content_block_delta",
+        "index": 0,
+        "delta": {
+            "type": "input_json_delta",
+            "partial_json": input.to_string()
+        }
+    });
+    format!(
+        concat!(
+            "event: message_start\n",
+            "data: {{\"type\":\"message_start\",\"message\":{{\"id\":\"msg_u\",\"model\":\"claude-sonnet-4-5\",\"usage\":{{\"input_tokens\":8,\"output_tokens\":0}}}}}}\n\n",
+            "event: content_block_start\n",
+            "data: {start}\n\n",
+            "event: content_block_delta\n",
+            "data: {delta}\n\n",
+            "event: content_block_stop\n",
+            "data: {{\"type\":\"content_block_stop\",\"index\":0}}\n\n",
+            "event: message_delta\n",
+            "data: {{\"type\":\"message_delta\",\"delta\":{{\"stop_reason\":\"tool_use\"}},\"usage\":{{\"output_tokens\":4}}}}\n\n",
+            "event: message_stop\n",
+            "data: {{\"type\":\"message_stop\"}}\n\n",
+        ),
+        start = start,
+        delta = delta
+    )
+}
+
+struct StreamCapture {
+    events: Arc<Mutex<Vec<ChatStreamEnvelope>>>,
+    approval_notify: Arc<Notify>,
+    finished_notify: Arc<Notify>,
+    finished_flag: Arc<AtomicBool>,
+}
+
+impl StreamCapture {
+    fn snapshot(&self) -> Vec<ChatStreamEnvelope> {
+        self.events.lock().expect("锁中毒").clone()
+    }
+
+    async fn wait_for_approval(&self, expected_count: usize) -> ChatStreamEnvelope {
+        let deadline = tokio::time::Instant::now() + Duration::from_secs(5);
+        loop {
+            let notified = self.approval_notify.notified();
+            {
+                let guard = self.events.lock().expect("锁中毒");
+                let approvals: Vec<&ChatStreamEnvelope> = guard
+                    .iter()
+                    .filter(|e| matches!(e.event, ChatStreamEvent::ApprovalRequested { .. }))
+                    .collect();
+                if approvals.len() >= expected_count {
+                    return approvals[expected_count - 1].clone();
+                }
+            }
+            tokio::time::timeout_at(deadline, notified)
+                .await
+                .expect("等待 approval_requested 事件超时");
+        }
+    }
+
+    async fn wait_finished(&self) -> Vec<ChatStreamEnvelope> {
+        let deadline = tokio::time::Instant::now() + Duration::from_secs(10);
+        loop {
+            let notified = self.finished_notify.notified();
+            if self.finished_flag.load(Ordering::SeqCst) {
+                return self.snapshot();
+            }
+            tokio::time::timeout_at(deadline, notified)
+                .await
+                .expect("等待 run_finished 事件超时");
+        }
+    }
+}
+
+fn capture_channel() -> (Channel<ChatStreamEnvelope>, StreamCapture) {
+    let events = Arc::new(Mutex::new(Vec::new()));
+    let approval_notify = Arc::new(Notify::new());
+    let finished_notify = Arc::new(Notify::new());
+    let finished_flag = Arc::new(AtomicBool::new(false));
+
+    let ev_c = Arc::clone(&events);
+    let app_c = Arc::clone(&approval_notify);
+    let fin_c = Arc::clone(&finished_notify);
+    let fin_f = Arc::clone(&finished_flag);
+
+    let channel = Channel::new(move |body| {
+        if let InvokeResponseBody::Json(raw) = body {
+            let env: ChatStreamEnvelope = serde_json::from_str(&raw).expect("流事件反序列化失败");
+            let is_approval = matches!(env.event, ChatStreamEvent::ApprovalRequested { .. });
+            let is_finished = matches!(env.event, ChatStreamEvent::RunFinished { .. });
+            ev_c.lock().expect("锁中毒").push(env);
+            if is_approval {
+                app_c.notify_waiters();
+            }
+            if is_finished {
+                fin_f.store(true, Ordering::SeqCst);
+                fin_c.notify_waiters();
+            }
+        }
+        Ok(())
+    });
+
+    (
+        channel,
+        StreamCapture {
+            events,
+            approval_notify,
+            finished_notify,
+            finished_flag,
+        },
+    )
+}
+
+async fn make_configured_runtime(
+    tmp: &TempDir,
+    base_url: String,
+    storage: Option<Arc<dyn Storage>>,
+    extra_rules: Vec<PolicyRule>,
+) -> Arc<ChatRuntime> {
+    let driver = Arc::new(MemoryDriver::default());
+    let creds = Arc::new(KeychainCredentialStore::with_driver(
+        "zach-agent-t023-test",
+        driver,
+    ));
+    let mut rt = ChatRuntime::with_components(tmp.config_path(), creds, no_proxy_client())
+        .expect("构造 ChatRuntime 失败")
+        .with_policy_rules(extra_rules);
+    if let Some(s) = storage {
+        rt = rt.with_storage(s);
+    }
+    let rt = Arc::new(rt);
+    rt.save_connection_config(SaveConnectionConfigInput {
+        model: DEFAULT_MODEL.into(),
+        base_url,
+        auth_mode: AuthModeDto::ApiKey,
+        api_key: Some(SecretString::new("sk-ant-t023-test-key-0001")),
+        clear_api_key: false,
+    })
+    .await
+    .expect("保存测试连接配置失败");
+    rt
+}
+
+struct GatedWorkspaceStorage {
+    inner: InMemoryStorage,
+    entered: Arc<Notify>,
+    release: Arc<Notify>,
+}
+
+impl Storage for GatedWorkspaceStorage {
+    fn create_session(&self, session: SessionRecord) -> BoxFuture<'_, Result<(), CoreError>> {
+        self.inner.create_session(session)
+    }
+
+    fn get_session<'a>(
+        &'a self,
+        session_id: &'a str,
+    ) -> BoxFuture<'a, Result<Option<SessionRecord>, CoreError>> {
+        self.inner.get_session(session_id)
+    }
+
+    fn list_sessions(&self) -> BoxFuture<'_, Result<Vec<SessionRecord>, CoreError>> {
+        self.inner.list_sessions()
+    }
+
+    fn append_messages<'a>(
+        &'a self,
+        session_id: &'a str,
+        messages: &'a [StoredMessage],
+    ) -> BoxFuture<'a, Result<(), CoreError>> {
+        self.inner.append_messages(session_id, messages)
+    }
+
+    fn load_messages<'a>(
+        &'a self,
+        session_id: &'a str,
+    ) -> BoxFuture<'a, Result<Vec<StoredMessage>, CoreError>> {
+        self.inner.load_messages(session_id)
+    }
+
+    fn append_traces<'a>(
+        &'a self,
+        session_id: &'a str,
+        entries: &'a [TraceEntry],
+    ) -> BoxFuture<'a, Result<(), CoreError>> {
+        self.inner.append_traces(session_id, entries)
+    }
+
+    fn load_traces<'a>(
+        &'a self,
+        session_id: &'a str,
+    ) -> BoxFuture<'a, Result<Vec<TraceEntry>, CoreError>> {
+        self.inner.load_traces(session_id)
+    }
+
+    fn rename_session<'a>(
+        &'a self,
+        session_id: &'a str,
+        title: &'a str,
+    ) -> BoxFuture<'a, Result<Option<SessionRecord>, CoreError>> {
+        self.inner.rename_session(session_id, title)
+    }
+
+    fn update_session_workspace<'a>(
+        &'a self,
+        session_id: &'a str,
+        workspace_root: Option<&'a str>,
+    ) -> BoxFuture<'a, Result<Option<SessionRecord>, CoreError>> {
+        let entered = Arc::clone(&self.entered);
+        let release = Arc::clone(&self.release);
+        let inner = self.inner.clone();
+        let sid = session_id.to_owned();
+        let ws = workspace_root.map(str::to_owned);
+        Box::pin(async move {
+            entered.notify_one();
+            release.notified().await;
+            inner.update_session_workspace(&sid, ws.as_deref()).await
+        })
+    }
+
+    fn delete_session<'a>(&'a self, session_id: &'a str) -> BoxFuture<'a, Result<bool, CoreError>> {
+        self.inner.delete_session(session_id)
+    }
+}
+
+#[tokio::test]
+async fn unbound_session_has_no_builtin_tools_and_deleted_workspace_returns_invalid_workspace() {
+    let tmp = TempDir::new("unbound-and-deleted");
+    let (base_url, recorded) = spawn_sse_server(vec![
+        sse_tool_use_turn("call_ghost", "file_read", json!({ "path": "README.md" })),
+        sse_text_turn("无法读取未注册工具"),
+    ])
+    .await;
+    let sqlite = Arc::new(SqliteStorage::open(tmp.db_path()).expect("打开 SQLite v3 失败"));
+    let runtime = make_configured_runtime(&tmp, base_url, Some(sqlite), Vec::new()).await;
+
+    // 1. 未绑定工作区会话：不向模型暴露 file_* / terminal_exec 工具，幻觉调用返回 is_error: true。
+    let (ch, stream) = capture_channel();
+    let ack = runtime
+        .send_message(
+            SendMessageInput {
+                session_id: None,
+                content: "纯对话测试".into(),
+                workspace_root: None,
+            },
+            ch,
+        )
+        .await
+        .expect("未绑定工作区纯对话应启动成功");
+    assert_eq!(ack.workspace_root, None);
+    let events = stream.wait_finished().await;
+    assert!(events.iter().any(|e| matches!(
+        &e.event,
+        ChatStreamEvent::ToolCallFinished { output, .. } if output.is_error
+    )));
+    assert!(events.iter().any(|e| matches!(
+        &e.event,
+        ChatStreamEvent::RunFinished {
+            outcome: RunFinishedOutcomeDto::Completed,
+            ..
+        }
+    )));
+    {
+        let reqs = recorded.lock().expect("锁中毒");
+        assert!(
+            reqs[0].get("tools").is_none()
+                || reqs[0]["tools"].as_array().is_some_and(Vec::is_empty),
+            "未绑定工作区会话不得向模型暴露内置工具：{:?}",
+            reqs[0].get("tools")
+        );
+    }
+
+    // 2. 已有会话在 send_message 传 workspaceRoot 必须被拒（INVALID_INPUT）。
+    let (ch_bad, _) = capture_channel();
+    let ws = tmp.subdir("ws_ok");
+    let bad_send = runtime
+        .send_message(
+            SendMessageInput {
+                session_id: Some(ack.session_id.clone()),
+                content: "hi".into(),
+                workspace_root: Some(ws.to_string_lossy().into_owned()),
+            },
+            ch_bad,
+        )
+        .await
+        .expect_err("已有会话传 workspaceRoot 必须拒绝");
+    assert_eq!(bad_send.code, IpcErrorCode::InvalidInput);
+
+    // 3. 绑定工作区后删除目录：send_message 同步返回 INVALID_WORKSPACE 且不占锁。
+    let before = runtime
+        .get_session_detail(SessionIdInput {
+            session_id: ack.session_id.clone(),
+        })
+        .await
+        .expect("读取详情失败");
+    let bound = runtime
+        .set_session_workspace(SetSessionWorkspaceInput {
+            session_id: ack.session_id.clone(),
+            workspace_root: Some(ws.to_string_lossy().into_owned()),
+        })
+        .await
+        .expect("绑定有效目录应成功");
+    assert!(bound.workspace_root.is_some());
+    assert_eq!(
+        bound.updated_at_ms, before.session.updated_at_ms,
+        "绑定工作区不得改写 updatedAtMs"
+    );
+
+    fs::remove_dir_all(&ws).expect("删除工作区目录失败");
+    let (ch_deleted, stream_deleted) = capture_channel();
+    let err = runtime
+        .send_message(
+            SendMessageInput {
+                session_id: Some(ack.session_id.clone()),
+                content: "继续对话".into(),
+                workspace_root: None,
+            },
+            ch_deleted,
+        )
+        .await
+        .expect_err("失效工作区必须在启动前返回 INVALID_WORKSPACE");
+    assert_eq!(err.code, IpcErrorCode::InvalidWorkspace);
+    assert!(!runtime.is_session_active(&ack.session_id));
+    assert!(stream_deleted.snapshot().is_empty());
+
+    // 4. 非法路径（相对路径/UNC/设备路径/不存在）在 set_session_workspace 与新建会话 send_message 均返回 INVALID_WORKSPACE。
+    let sessions_before = runtime.list_sessions().await.expect("列举会话失败").len();
+    let reqs_before = recorded.lock().expect("锁中毒").len();
+    let missing_path = tmp
+        .path
+        .join("never_created_dir")
+        .to_string_lossy()
+        .into_owned();
+    for bad in [
+        ".",
+        "relative/dir",
+        r"\\server\share\x",
+        r"\\.\PhysicalDrive0",
+        missing_path.as_str(),
+    ] {
+        let ws_err = runtime
+            .set_session_workspace(SetSessionWorkspaceInput {
+                session_id: ack.session_id.clone(),
+                workspace_root: Some(bad.into()),
+            })
+            .await
+            .expect_err(&format!(
+                "set_session_workspace 非法工作区 `{bad}` 必须拒绝"
+            ));
+        assert_eq!(ws_err.code, IpcErrorCode::InvalidWorkspace);
+
+        let (ch_new_bad, stream_new_bad) = capture_channel();
+        let new_send_err = runtime
+            .send_message(
+                SendMessageInput {
+                    session_id: None,
+                    content: "带非法工作区新建会话".into(),
+                    workspace_root: Some(bad.into()),
+                },
+                ch_new_bad,
+            )
+            .await
+            .expect_err(&format!(
+                "新建会话 send_message 非法工作区 `{bad}` 必须拒绝"
+            ));
+        assert_eq!(new_send_err.code, IpcErrorCode::InvalidWorkspace);
+        assert!(stream_new_bad.snapshot().is_empty());
+    }
+    assert_eq!(
+        runtime.list_sessions().await.expect("列举会话失败").len(),
+        sessions_before,
+        "新建会话携带非法 workspaceRoot 失败时不得创建残留会话"
+    );
+    assert_eq!(
+        recorded.lock().expect("锁中毒").len(),
+        reqs_before,
+        "非法 workspaceRoot 须在调用上游模型前直接拦截"
+    );
+
+    // 5. 清除绑定后可恢复无工作区状态。
+    let cleared = runtime
+        .set_session_workspace(SetSessionWorkspaceInput {
+            session_id: ack.session_id.clone(),
+            workspace_root: None,
+        })
+        .await
+        .expect("清除工作区应成功");
+    assert_eq!(cleared.workspace_root, None);
+}
+
+#[tokio::test]
+async fn updating_workspace_slot_blocks_concurrent_send_delete_and_workspace_change() {
+    let tmp = TempDir::new("toctou-ws");
+    let ws1 = tmp.subdir("ws1");
+    let ws2 = tmp.subdir("ws2");
+    let entered = Arc::new(Notify::new());
+    let release = Arc::new(Notify::new());
+    let gated = Arc::new(GatedWorkspaceStorage {
+        inner: InMemoryStorage::new(),
+        entered: Arc::clone(&entered),
+        release: Arc::clone(&release),
+    });
+    gated
+        .create_session(SessionRecord {
+            id: "sess-ws-lock".into(),
+            title: "工作区互斥测试".into(),
+            model: Some(DEFAULT_MODEL.into()),
+            workspace_root: None,
+            created_at_ms: 100,
+            updated_at_ms: 100,
+        })
+        .await
+        .expect("创建测试会话失败");
+
+    let runtime = make_configured_runtime(
+        &tmp,
+        "http://127.0.0.1:9".into(),
+        Some(gated as Arc<dyn Storage>),
+        Vec::new(),
+    )
+    .await;
+
+    let rt_bg = Arc::clone(&runtime);
+    let ws1_str = ws1.to_string_lossy().into_owned();
+    let update_task = tokio::spawn(async move {
+        rt_bg
+            .set_session_workspace(SetSessionWorkspaceInput {
+                session_id: "sess-ws-lock".into(),
+                workspace_root: Some(ws1_str),
+            })
+            .await
+    });
+    entered.notified().await;
+
+    // 持 UpdatingWorkspace 槽位期间：并发 send_message、delete_session、二次 set_session_workspace 一律 RUN_ALREADY_ACTIVE。
+    let (ch, _) = capture_channel();
+    assert_eq!(
+        runtime
+            .send_message(
+                SendMessageInput {
+                    session_id: Some("sess-ws-lock".into()),
+                    content: "并发发送".into(),
+                    workspace_root: None,
+                },
+                ch,
+            )
+            .await
+            .unwrap_err()
+            .code,
+        IpcErrorCode::RunAlreadyActive
+    );
+    assert_eq!(
+        runtime
+            .delete_session(SessionIdInput {
+                session_id: "sess-ws-lock".into(),
+            })
+            .await
+            .unwrap_err()
+            .code,
+        IpcErrorCode::RunAlreadyActive
+    );
+    assert_eq!(
+        runtime
+            .set_session_workspace(SetSessionWorkspaceInput {
+                session_id: "sess-ws-lock".into(),
+                workspace_root: Some(ws2.to_string_lossy().into_owned()),
+            })
+            .await
+            .unwrap_err()
+            .code,
+        IpcErrorCode::RunAlreadyActive
+    );
+
+    release.notify_one();
+    let updated = update_task
+        .await
+        .expect("等待工作区更新任务失败")
+        .expect("放行后更新应成功");
+    assert!(updated.workspace_root.is_some());
+}
+
+#[tokio::test]
+async fn concurrent_sessions_colliding_tool_use_id_stale_run_id_and_always_deny_race() {
+    let tmp = TempDir::new("concurrency");
+    let ws1 = tmp.subdir("s1_ws");
+    let ws2 = tmp.subdir("s2_ws");
+
+    // 2 个并发会话 S1 & S2 各需要 1 次 tool_use("call_1") + 1 次最终文本响应，外加 S2 第二轮复用 "call_1"。
+    let (base_url_s1, _) = spawn_sse_server(vec![
+        sse_tool_use_turn(
+            "call_1",
+            "file_write",
+            json!({ "path": "from_s1.txt", "content": "s1" }),
+        ),
+        sse_text_turn("s1 done"),
+    ])
+    .await;
+    let (base_url_s2, _) = spawn_sse_server(vec![
+        sse_tool_use_turn(
+            "call_1",
+            "file_write",
+            json!({ "path": "from_s2.txt", "content": "s2" }),
+        ),
+        sse_text_turn("s2 run1 done"),
+        sse_tool_use_turn(
+            "call_1",
+            "file_write",
+            json!({ "path": "from_s2_run2.txt", "content": "s2-2" }),
+        ),
+        sse_text_turn("s2 run2 done"),
+    ])
+    .await;
+
+    // 共享同一 ChatRuntime：通过两次配置切换（每轮发送前快照）分别连到独立队列服务器，避免并发请求抢序。
+    let runtime = make_configured_runtime(&tmp, base_url_s1, None, Vec::new()).await;
+
+    let (ch1, stream1) = capture_channel();
+    let ack1 = runtime
+        .send_message(
+            SendMessageInput {
+                session_id: None,
+                content: "S1 写文件".into(),
+                workspace_root: Some(ws1.to_string_lossy().into_owned()),
+            },
+            ch1,
+        )
+        .await
+        .expect("S1 启动失败");
+    let req1 = stream1.wait_for_approval(1).await;
+    assert!(matches!(
+        &req1.event,
+        ChatStreamEvent::ApprovalRequested {
+            tool_use_id,
+            risk_level: ApprovalRiskLevelDto::Medium,
+            ..
+        } if tool_use_id == "call_1"
+    ));
+
+    // 运行中调用 set_session_workspace 必须返回 RUN_ALREADY_ACTIVE。
+    assert_eq!(
+        runtime
+            .set_session_workspace(SetSessionWorkspaceInput {
+                session_id: ack1.session_id.clone(),
+                workspace_root: None,
+            })
+            .await
+            .unwrap_err()
+            .code,
+        IpcErrorCode::RunAlreadyActive
+    );
+
+    // 切换 base_url 给 S2（S1 已拿快照继续走 base_url_s1）。
+    runtime
+        .save_connection_config(SaveConnectionConfigInput {
+            model: DEFAULT_MODEL.into(),
+            base_url: base_url_s2,
+            auth_mode: AuthModeDto::ApiKey,
+            api_key: None,
+            clear_api_key: false,
+        })
+        .await
+        .expect("创建测试会话失败");
+
+    let (ch2, stream2) = capture_channel();
+    let ack2 = runtime
+        .send_message(
+            SendMessageInput {
+                session_id: None,
+                content: "S2 写文件".into(),
+                workspace_root: Some(ws2.to_string_lossy().into_owned()),
+            },
+            ch2,
+        )
+        .await
+        .expect("S2 启动失败");
+    let _req2 = stream2.wait_for_approval(1).await;
+
+    // 1. 仅放行 S2（匹配 S2 的 runId）：S2 恢复完成，S1 仍保持挂起。
+    let res2 = runtime
+        .resolve_approval(ResolveApprovalInput {
+            session_id: ack2.session_id.clone(),
+            run_id: ack2.run_id.clone(),
+            tool_use_id: "call_1".into(),
+            decision: ApprovalDecisionDto::Once,
+            reason: None,
+        })
+        .expect("放行 S2 应成功");
+    assert!(res2.resolved);
+    stream2.wait_finished().await;
+    assert_eq!(
+        fs::read_to_string(ws2.join("from_s2.txt")).expect("读取 s2 输出失败"),
+        "s2"
+    );
+    assert!(
+        runtime.is_session_active(&ack1.session_id),
+        "S2 放行不得误唤醒 S1"
+    );
+    assert!(!ws1.join("from_s1.txt").exists());
+
+    // 2. 用 S2 的过期 runId 携带 "always" 撞击 S2 复用 "call_1" 的新运行：返回 { resolved: false } 且不污染规则。
+    let (ch2_b, stream2_b) = capture_channel();
+    let ack2_b = runtime
+        .send_message(
+            SendMessageInput {
+                session_id: Some(ack2.session_id.clone()),
+                content: "S2 第二轮".into(),
+                workspace_root: None,
+            },
+            ch2_b,
+        )
+        .await
+        .expect("S2 第二轮启动失败");
+    let _req2_b = stream2_b.wait_for_approval(1).await;
+    let stale_ack = runtime
+        .resolve_approval(ResolveApprovalInput {
+            session_id: ack2.session_id.clone(),
+            run_id: ack2.run_id.clone(), // 过期 runId
+            tool_use_id: "call_1".into(),
+            decision: ApprovalDecisionDto::Always,
+            reason: None,
+        })
+        .expect("过期 runId 应幂等返回 resolved: false");
+    assert!(!stale_ack.resolved);
+    assert!(
+        !runtime
+            .session_approvals()
+            .has_any_for_session(&ack2.session_id),
+        "过期 runId 绝不得污染 SessionApprovalStore"
+    );
+    assert!(
+        runtime.is_session_active(&ack2.session_id),
+        "过期 runId 绝不得误放行新运行"
+    );
+
+    // 3. 同一槽位并发 "always" 与 "deny"：仅一方生效，若 "deny" 胜出则零规则泄漏。
+    let barrier = Arc::new(Barrier::new(2));
+    let rt_a = Arc::clone(&runtime);
+    let rt_d = Arc::clone(&runtime);
+    let b_a = Arc::clone(&barrier);
+    let b_d = Arc::clone(&barrier);
+    let sid_a = ack2.session_id.clone();
+    let rid_a = ack2_b.run_id.clone();
+    let sid_d = ack2.session_id.clone();
+    let rid_d = ack2_b.run_id.clone();
+
+    let h_always = tokio::task::spawn_blocking(move || {
+        b_a.wait();
+        rt_a.resolve_approval(ResolveApprovalInput {
+            session_id: sid_a,
+            run_id: rid_a,
+            tool_use_id: "call_1".into(),
+            decision: ApprovalDecisionDto::Always,
+            reason: None,
+        })
+        .expect("并发 always 调用不应出错")
+        .resolved
+    });
+    let h_deny = tokio::task::spawn_blocking(move || {
+        b_d.wait();
+        rt_d.resolve_approval(ResolveApprovalInput {
+            session_id: sid_d,
+            run_id: rid_d,
+            tool_use_id: "call_1".into(),
+            decision: ApprovalDecisionDto::Deny,
+            reason: Some("竞态拒绝".into()),
+        })
+        .expect("并发 deny 调用不应出错")
+        .resolved
+    });
+    let (won_always, won_deny) = tokio::join!(h_always, h_deny);
+    let won_always = won_always.expect("always 线程不应 panic");
+    let won_deny = won_deny.expect("deny 线程不应 panic");
+    assert_ne!(
+        won_always, won_deny,
+        "并发 always 与 deny 必须且仅有一方生效"
+    );
+    stream2_b.wait_finished().await;
+    if won_deny {
+        assert!(
+            !runtime
+                .session_approvals()
+                .has_any_for_session(&ack2.session_id),
+            "deny 胜出时绝不得泄漏 always 规则"
+        );
+        assert!(!ws2.join("from_s2_run2.txt").exists());
+    } else {
+        assert!(
+            runtime
+                .session_approvals()
+                .has_any_for_session(&ack2.session_id)
+        );
+        assert_eq!(
+            fs::read_to_string(ws2.join("from_s2_run2.txt")).expect("读取 s2 第二轮输出失败"),
+            "s2-2"
+        );
+    }
+
+    // 4. 挂起期间 cancel_run 立即中止 S1 并释放锁。
+    assert!(
+        runtime
+            .cancel_run(CancelRunInput {
+                session_id: ack1.session_id.clone(),
+                run_id: Some(ack1.run_id.clone()),
+            })
+            .expect("取消 S1 不应失败")
+            .accepted
+    );
+    let s1_events = stream1.wait_finished().await;
+    assert!(s1_events.iter().any(|e| matches!(
+        &e.event,
+        ChatStreamEvent::RunFinished {
+            outcome: RunFinishedOutcomeDto::Cancelled,
+            ..
+        }
+    )));
+    assert!(!runtime.is_session_active(&ack1.session_id));
+}
+
+#[tokio::test]
+async fn file_policy_always_scope_outside_high_risk_and_denied_patterns_enforced_end_to_end() {
+    let tmp = TempDir::new("file-policy");
+    let ws1 = tmp.subdir("ws1");
+    let ws2 = tmp.subdir("ws2");
+    let outside_file = tmp.path.join("outside.txt");
+    fs::write(&outside_file, "OUTSIDE_CONTENT").expect("写入越界测试文件失败");
+    fs::write(ws1.join("README.md"), "HELLO_WS1").expect("写入 README 失败");
+    fs::write(ws1.join(".env"), "API_SECRET=topsecret").expect("写入 .env 失败");
+
+    let (base_url, _) = spawn_sse_server(vec![
+        // Turn 1: file_read(inside) -> auto allow; file_read(.env) -> direct deny (no card); file_read(outside) -> high risk card
+        sse_tool_use_turn("t1", "file_read", json!({ "path": "README.md" })),
+        sse_tool_use_turn("t2", "file_read", json!({ "path": ".env" })),
+        sse_tool_use_turn(
+            "t3",
+            "file_read",
+            json!({ "path": outside_file.to_string_lossy() }),
+        ),
+        sse_tool_use_turn(
+            "t4",
+            "file_write",
+            json!({ "path": "a.txt", "content": "A" }),
+        ),
+        sse_tool_use_turn(
+            "t5",
+            "file_write",
+            json!({ "path": "b.txt", "content": "B" }),
+        ),
+        sse_text_turn("turn1 ok"),
+        // Turn 2 (brand new session bound to ws1 while session1 still holds always rule): must NOT inherit!
+        sse_tool_use_turn(
+            "t7",
+            "file_write",
+            json!({ "path": "d.txt", "content": "D" }),
+        ),
+        sse_text_turn("turn2 ok"),
+        // Turn 3 (session1 after switching workspace to ws2): file_write MUST ask again!
+        sse_tool_use_turn(
+            "t6",
+            "file_write",
+            json!({ "path": "c.txt", "content": "C" }),
+        ),
+        sse_text_turn("turn3 ok"),
+    ])
+    .await;
+
+    let runtime = make_configured_runtime(&tmp, base_url, None, Vec::new()).await;
+
+    let (ch1, stream1) = capture_channel();
+    let ack1 = runtime
+        .send_message(
+            SendMessageInput {
+                session_id: None,
+                content: "执行文件操作".into(),
+                workspace_root: Some(ws1.to_string_lossy().into_owned()),
+            },
+            ch1,
+        )
+        .await
+        .expect("启动失败");
+
+    // 第 1 张卡必须是越界 file_read (High)，README.md 与 .env 均不应弹卡。
+    let card1 = stream1.wait_for_approval(1).await;
+    match &card1.event {
+        ChatStreamEvent::ApprovalRequested {
+            tool_use_id,
+            tool_name,
+            risk_level,
+            ..
+        } => {
+            assert_eq!(tool_use_id, "t3");
+            assert_eq!(tool_name, "file_read");
+            assert_eq!(*risk_level, ApprovalRiskLevelDto::High);
+        }
+        other => panic!("预期高风险审批事件，实际：{other:?}"),
+    }
+
+    // 手造 IPC 对高风险越界读提交 decision: "always" 必须返回 INVALID_INPUT 且绝不解锁！
+    let forged = runtime
+        .resolve_approval(ResolveApprovalInput {
+            session_id: ack1.session_id.clone(),
+            run_id: ack1.run_id.clone(),
+            tool_use_id: "t3".into(),
+            decision: ApprovalDecisionDto::Always,
+            reason: None,
+        })
+        .expect_err("高风险越权 always 必须返回 INVALID_INPUT");
+    assert_eq!(forged.code, IpcErrorCode::InvalidInput);
+    assert!(
+        !runtime
+            .session_approvals()
+            .has_any_for_session(&ack1.session_id),
+        "被拒的高风险 always 不得写入规则"
+    );
+
+    // 改提交 "once" 才解锁并读取越界文件。
+    assert!(
+        runtime
+            .resolve_approval(ResolveApprovalInput {
+                session_id: ack1.session_id.clone(),
+                run_id: ack1.run_id.clone(),
+                tool_use_id: "t3".into(),
+                decision: ApprovalDecisionDto::Once,
+                reason: None,
+            })
+            .expect("提交 once 失败")
+            .resolved
+    );
+
+    // 第 2 张卡是工作区内 file_write (Medium)：设为 "always" 后，t5(b.txt) 免再问直接落盘！
+    let card2 = stream1.wait_for_approval(2).await;
+    assert!(matches!(
+        &card2.event,
+        ChatStreamEvent::ApprovalRequested {
+            tool_use_id,
+            tool_name,
+            risk_level: ApprovalRiskLevelDto::Medium,
+            ..
+        } if tool_use_id == "t4" && tool_name == "file_write"
+    ));
+    assert!(
+        runtime
+            .resolve_approval(ResolveApprovalInput {
+                session_id: ack1.session_id.clone(),
+                run_id: ack1.run_id.clone(),
+                tool_use_id: "t4".into(),
+                decision: ApprovalDecisionDto::Always,
+                reason: None,
+            })
+            .expect("提交 always 失败")
+            .resolved
+    );
+
+    let ev1 = stream1.wait_finished().await;
+    let approval_count = ev1
+        .iter()
+        .filter(|e| matches!(e.event, ChatStreamEvent::ApprovalRequested { .. }))
+        .count();
+    assert_eq!(approval_count, 2, "t5(b.txt) 应命中内存始终允许免弹卡");
+    assert_eq!(
+        fs::read_to_string(ws1.join("a.txt")).expect("读取 a.txt 失败"),
+        "A"
+    );
+    assert_eq!(
+        fs::read_to_string(ws1.join("b.txt")).expect("读取 b.txt 失败"),
+        "B"
+    );
+    // 确认 .env 被策略直拒返回 is_error: true。
+    assert!(ev1.iter().any(|e| matches!(
+        &e.event,
+        ChatStreamEvent::ToolCallFinished { tool_use_id, output, .. }
+            if tool_use_id == "t2" && output.is_error
+    )));
+
+    // 换新会话绑定同一 ws1：不得继承 ack1 的内存始终允许规则，file_write 仍须弹卡。
+    let (ch3, stream3) = capture_channel();
+    let ack3 = runtime
+        .send_message(
+            SendMessageInput {
+                session_id: None,
+                content: "另一会话写同工作区".into(),
+                workspace_root: Some(ws1.to_string_lossy().into_owned()),
+            },
+            ch3,
+        )
+        .await
+        .expect("创建测试会话失败");
+    let card_other = stream3.wait_for_approval(1).await;
+    assert!(matches!(
+        &card_other.event,
+        ChatStreamEvent::ApprovalRequested { tool_use_id, .. } if tool_use_id == "t7"
+    ));
+    assert!(
+        runtime
+            .resolve_approval(ResolveApprovalInput {
+                session_id: ack3.session_id.clone(),
+                run_id: ack3.run_id.clone(),
+                tool_use_id: "t7".into(),
+                decision: ApprovalDecisionDto::Always,
+                reason: None,
+            })
+            .expect("另一会话提交 always 失败")
+            .resolved
+    );
+    stream3.wait_finished().await;
+    assert!(
+        runtime
+            .session_approvals()
+            .has_any_for_session(&ack3.session_id)
+    );
+    // 删除会话必须清空其内存始终允许规则。
+    assert!(
+        runtime
+            .delete_session(SessionIdInput {
+                session_id: ack3.session_id.clone(),
+            })
+            .await
+            .expect("删除会话失败")
+            .deleted
+    );
+    assert!(
+        !runtime
+            .session_approvals()
+            .has_any_for_session(&ack3.session_id)
+    );
+
+    // 切换工作区到 ws2：旧会话内存始终允许规则必须清空，file_write 再次弹卡。
+    runtime
+        .set_session_workspace(SetSessionWorkspaceInput {
+            session_id: ack1.session_id.clone(),
+            workspace_root: Some(ws2.to_string_lossy().into_owned()),
+        })
+        .await
+        .expect("创建测试会话失败");
+    assert!(
+        !runtime
+            .session_approvals()
+            .has_any_for_session(&ack1.session_id)
+    );
+
+    let (ch2, stream2) = capture_channel();
+    let ack2 = runtime
+        .send_message(
+            SendMessageInput {
+                session_id: Some(ack1.session_id.clone()),
+                content: "新工作区写文件".into(),
+                workspace_root: None,
+            },
+            ch2,
+        )
+        .await
+        .expect("创建测试会话失败");
+    let card3 = stream2.wait_for_approval(1).await;
+    assert!(matches!(
+        &card3.event,
+        ChatStreamEvent::ApprovalRequested { tool_use_id, .. } if tool_use_id == "t6"
+    ));
+    assert!(
+        runtime
+            .resolve_approval(ResolveApprovalInput {
+                session_id: ack1.session_id.clone(),
+                run_id: ack2.run_id.clone(),
+                tool_use_id: "t6".into(),
+                decision: ApprovalDecisionDto::Once,
+                reason: None,
+            })
+            .expect("新工作区提交 once 失败")
+            .resolved
+    );
+    stream2.wait_finished().await;
+    assert_eq!(
+        fs::read_to_string(ws2.join("c.txt")).expect("读取 c.txt 失败"),
+        "C"
+    );
+}
+
+#[tokio::test]
+async fn terminal_safe_prefix_recheck_cat_exact_match_high_risk_deny_and_explicit_ask_guard() {
+    let tmp = TempDir::new("terminal-policy");
+    let ws = tmp.subdir("ws");
+    let outside = tmp.subdir("outside");
+    fs::write(ws.join("README.md"), "hello").expect("写入 README 失败");
+
+    // 场景 A：安全前缀、重定向/通配符/危险参数拦截、越界 cwd、cat 精确匹配与高危直拒。
+    let (base_url_a, _) = spawn_sse_server(vec![
+        // 1. 高危命令直拒，不弹卡
+        sse_tool_use_turn("c_hr", "terminal_exec", json!({ "command": "rm -rf /" })),
+        // 2. git status (省略 cwd) 弹 Medium 卡 -> 批准 always
+        sse_tool_use_turn("c_gs1", "terminal_exec", json!({ "command": "git status" })),
+        // 3. git status --short (省略 cwd) -> 免卡自动放行
+        sse_tool_use_turn(
+            "c_gs2",
+            "terminal_exec",
+            json!({ "command": "git status --short" }),
+        ),
+        // 4. git status 带越界 cwd -> 仍弹 High 卡
+        sse_tool_use_turn(
+            "c_gs_out",
+            "terminal_exec",
+            json!({ "command": "git status", "cwd": outside.to_string_lossy() }),
+        ),
+        // 5. git status > .env、外层命令组 (git status) > .env 与 { git status; } > .env -> 仍弹卡
+        sse_tool_use_turn(
+            "c_gs_redir",
+            "terminal_exec",
+            json!({ "command": "git status > .env" }),
+        ),
+        sse_tool_use_turn(
+            "c_gs_subshell_redir",
+            "terminal_exec",
+            json!({ "command": "(git status) > .env" }),
+        ),
+        sse_tool_use_turn(
+            "c_gs_brace_redir",
+            "terminal_exec",
+            json!({ "command": "{ git status; } > .env" }),
+        ),
+        // 6. git diff -> 批准 always
+        sse_tool_use_turn("c_gd1", "terminal_exec", json!({ "command": "git diff" })),
+        // 7. git diff /* (通配符) -> 仍弹卡
+        sse_tool_use_turn(
+            "c_gd_glob",
+            "terminal_exec",
+            json!({ "command": "git diff /*" }),
+        ),
+        // 8. git diff --no-index a b (禁用参数) -> 仍弹卡
+        sse_tool_use_turn(
+            "c_gd_noindex",
+            "terminal_exec",
+            json!({ "command": "git diff --no-index a b" }),
+        ),
+        // 9. cargo test -> 批准 always，随后 --manifest-path 仍弹卡
+        sse_tool_use_turn(
+            "c_ct1",
+            "terminal_exec",
+            json!({ "command": "cargo test --version" }),
+        ),
+        sse_tool_use_turn(
+            "c_ct_mp",
+            "terminal_exec",
+            json!({ "command": "cargo test --manifest-path=../Cargo.toml" }),
+        ),
+        sse_text_turn("prefix checks done"),
+        // 第 2 轮（同会话）：cat README.md 批准 always -> 再次精确执行 cat README.md 免卡放行，
+        // 而 cat .env、cat ~/.ssh/id_rsa 与 (cat README.md) > .env 均不放行
+        sse_tool_use_turn(
+            "c_cat1",
+            "terminal_exec",
+            json!({ "command": "cat README.md" }),
+        ),
+        sse_tool_use_turn(
+            "c_cat_same",
+            "terminal_exec",
+            json!({ "command": "cat README.md" }),
+        ),
+        sse_tool_use_turn(
+            "c_cat_env",
+            "terminal_exec",
+            json!({ "command": "cat .env" }),
+        ),
+        sse_tool_use_turn(
+            "c_cat_ssh",
+            "terminal_exec",
+            json!({ "command": "cat ~/.ssh/id_rsa" }),
+        ),
+        sse_tool_use_turn(
+            "c_cat_subshell_redir",
+            "terminal_exec",
+            json!({ "command": "(cat README.md) > .env" }),
+        ),
+        sse_text_turn("all terminal checks done"),
+    ])
+    .await;
+
+    let runtime_a = make_configured_runtime(&tmp, base_url_a, None, Vec::new()).await;
+    let (ch_a, stream_a) = capture_channel();
+    let ack_a = runtime_a
+        .send_message(
+            SendMessageInput {
+                session_id: None,
+                content: "终端策略检查第一轮".into(),
+                workspace_root: Some(ws.to_string_lossy().into_owned()),
+            },
+            ch_a,
+        )
+        .await
+        .expect("创建测试会话失败");
+
+    // 第 1 轮期望弹卡顺序（注意 c_hr 与 c_gs2 绝不弹卡！）
+    let expected_turn1: &[(&str, ApprovalRiskLevelDto, ApprovalDecisionDto)] = &[
+        (
+            "c_gs1",
+            ApprovalRiskLevelDto::Medium,
+            ApprovalDecisionDto::Always,
+        ),
+        (
+            "c_gs_out",
+            ApprovalRiskLevelDto::High,
+            ApprovalDecisionDto::Deny,
+        ),
+        (
+            "c_gs_redir",
+            ApprovalRiskLevelDto::Medium,
+            ApprovalDecisionDto::Deny,
+        ),
+        (
+            "c_gs_subshell_redir",
+            ApprovalRiskLevelDto::Medium,
+            ApprovalDecisionDto::Deny,
+        ),
+        (
+            "c_gs_brace_redir",
+            ApprovalRiskLevelDto::Medium,
+            ApprovalDecisionDto::Deny,
+        ),
+        (
+            "c_gd1",
+            ApprovalRiskLevelDto::Medium,
+            ApprovalDecisionDto::Always,
+        ),
+        (
+            "c_gd_glob",
+            ApprovalRiskLevelDto::Medium,
+            ApprovalDecisionDto::Deny,
+        ),
+        (
+            "c_gd_noindex",
+            ApprovalRiskLevelDto::Medium,
+            ApprovalDecisionDto::Deny,
+        ),
+        (
+            "c_ct1",
+            ApprovalRiskLevelDto::Medium,
+            ApprovalDecisionDto::Always,
+        ),
+        (
+            "c_ct_mp",
+            ApprovalRiskLevelDto::Medium,
+            ApprovalDecisionDto::Deny,
+        ),
+    ];
+
+    for (idx, (expected_id, expected_risk, decision)) in expected_turn1.iter().enumerate() {
+        let ev = stream_a.wait_for_approval(idx + 1).await;
+        match &ev.event {
+            ChatStreamEvent::ApprovalRequested {
+                tool_use_id,
+                risk_level,
+                ..
+            } => {
+                assert_eq!(
+                    tool_use_id,
+                    expected_id,
+                    "第 {} 张审批卡 tool_use_id 不符",
+                    idx + 1
+                );
+                assert_eq!(risk_level, expected_risk, "工具 {expected_id} 风险等级不符");
+            }
+            other => panic!("预期 approval_requested，实际：{other:?}"),
+        }
+        assert!(
+            runtime_a
+                .resolve_approval(ResolveApprovalInput {
+                    session_id: ack_a.session_id.clone(),
+                    run_id: ack_a.run_id.clone(),
+                    tool_use_id: (*expected_id).to_owned(),
+                    decision: *decision,
+                    reason: None,
+                })
+                .expect("提交终端审批决议失败")
+                .resolved
+        );
+    }
+
+    let events_a = stream_a.wait_finished().await;
+    assert!(events_a.iter().any(|e| matches!(
+        &e.event,
+        ChatStreamEvent::ToolCallFinished { tool_use_id, output, .. }
+            if tool_use_id == "c_hr" && output.is_error
+    )));
+    assert!(events_a.iter().any(|e| matches!(
+        &e.event,
+        ChatStreamEvent::ToolCallFinished { tool_use_id, .. } if tool_use_id == "c_gs2"
+    )));
+    assert_eq!(
+        events_a
+            .iter()
+            .filter(|e| matches!(e.event, ChatStreamEvent::ApprovalRequested { .. }))
+            .count(),
+        expected_turn1.len(),
+        "高危 c_hr 与已始终允许的 c_gs2 不得弹审批卡"
+    );
+
+    // 第 2 轮（同会话）：cat 精确匹配与外层子壳重定向复检。
+    let (ch_a2, stream_a2) = capture_channel();
+    let ack_a2 = runtime_a
+        .send_message(
+            SendMessageInput {
+                session_id: Some(ack_a.session_id.clone()),
+                content: "终端策略检查第二轮".into(),
+                workspace_root: None,
+            },
+            ch_a2,
+        )
+        .await
+        .expect("启动第二轮失败");
+
+    let expected_turn2: &[(&str, ApprovalRiskLevelDto, ApprovalDecisionDto)] = &[
+        (
+            "c_cat1",
+            ApprovalRiskLevelDto::Medium,
+            ApprovalDecisionDto::Always,
+        ),
+        (
+            "c_cat_env",
+            ApprovalRiskLevelDto::Medium,
+            ApprovalDecisionDto::Deny,
+        ),
+        (
+            "c_cat_ssh",
+            ApprovalRiskLevelDto::Medium,
+            ApprovalDecisionDto::Deny,
+        ),
+        (
+            "c_cat_subshell_redir",
+            ApprovalRiskLevelDto::Medium,
+            ApprovalDecisionDto::Deny,
+        ),
+    ];
+
+    for (idx, (expected_id, expected_risk, decision)) in expected_turn2.iter().enumerate() {
+        let ev = stream_a2.wait_for_approval(idx + 1).await;
+        match &ev.event {
+            ChatStreamEvent::ApprovalRequested {
+                tool_use_id,
+                risk_level,
+                ..
+            } => {
+                assert_eq!(
+                    tool_use_id,
+                    expected_id,
+                    "第 2 轮第 {} 张审批卡 tool_use_id 不符",
+                    idx + 1
+                );
+                assert_eq!(risk_level, expected_risk, "工具 {expected_id} 风险等级不符");
+            }
+            other => panic!("预期 approval_requested，实际：{other:?}"),
+        }
+        assert!(
+            runtime_a
+                .resolve_approval(ResolveApprovalInput {
+                    session_id: ack_a.session_id.clone(),
+                    run_id: ack_a2.run_id.clone(),
+                    tool_use_id: (*expected_id).to_owned(),
+                    decision: *decision,
+                    reason: None,
+                })
+                .expect("提交第二轮终端审批决议失败")
+                .resolved
+        );
+    }
+
+    let events_a2 = stream_a2.wait_finished().await;
+    assert!(events_a2.iter().any(|e| matches!(
+        &e.event,
+        ChatStreamEvent::ToolCallFinished { tool_use_id, .. } if tool_use_id == "c_cat_same"
+    )));
+    assert_eq!(
+        events_a2
+            .iter()
+            .filter(|e| matches!(e.event, ChatStreamEvent::ApprovalRequested { .. }))
+            .count(),
+        expected_turn2.len(),
+        "仅 c_cat_same 精确命中免卡，其余 cat 变体均须弹卡"
+    );
+
+    // 场景 B：基线存在显式 PolicyEffect::Ask(Medium) 时，拒绝升级 always 且即使已有内存规则也不覆盖为 Allow。
+    let explicit_ask = PolicyRule {
+        id: "org-explicit-ask-git-status".into(),
+        effect: PolicyEffect::ask(RiskLevel::Medium),
+        matcher: RuleMatcher {
+            tool_name: Some("terminal_exec".into()),
+            workspace_boundary: WorkspaceBoundary::Any,
+            path_pattern: None,
+            command_pattern: Some("git status*".into()),
+        },
+        reason: "基线显式要求每次确认 git status".into(),
+    };
+    let (base_url_b, _) = spawn_sse_server(vec![
+        sse_tool_use_turn("e_1", "terminal_exec", json!({ "command": "git status" })),
+        sse_text_turn("explicit ask ok"),
+    ])
+    .await;
+    let runtime_b = make_configured_runtime(&tmp, base_url_b, None, vec![explicit_ask]).await;
+    let (ch_b, stream_b) = capture_channel();
+    let ack_b = runtime_b
+        .send_message(
+            SendMessageInput {
+                session_id: None,
+                content: "测试显式 Ask".into(),
+                workspace_root: Some(ws.to_string_lossy().into_owned()),
+            },
+            ch_b,
+        )
+        .await
+        .expect("创建测试会话失败");
+    let _ev_b = stream_b.wait_for_approval(1).await;
+    let err_b = runtime_b
+        .resolve_approval(ResolveApprovalInput {
+            session_id: ack_b.session_id.clone(),
+            run_id: ack_b.run_id.clone(),
+            tool_use_id: "e_1".into(),
+            decision: ApprovalDecisionDto::Always,
+            reason: None,
+        })
+        .expect_err("显式 Ask 规则命中的调用必须拒绝 always 升级");
+    assert_eq!(err_b.code, IpcErrorCode::InvalidInput);
+    assert!(
+        runtime_b
+            .resolve_approval(ResolveApprovalInput {
+                session_id: ack_b.session_id.clone(),
+                run_id: ack_b.run_id.clone(),
+                tool_use_id: "e_1".into(),
+                decision: ApprovalDecisionDto::Deny,
+                reason: None,
+            })
+            .expect("提交显式 Ask 拒绝失败")
+            .resolved
+    );
+    stream_b.wait_finished().await;
+}

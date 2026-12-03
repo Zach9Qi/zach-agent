@@ -1,20 +1,28 @@
 //! zach-agent 桌面壳：组装 Tauri 应用，把 `agent-core` 与协议适配器暴露为最小授权前端 IPC。
 
+mod approval;
 mod commands;
 mod config;
 mod dto;
 mod keychain;
 mod runtime;
 mod session_projection;
+mod workspace;
 
 use std::sync::Arc;
 
 use storage_sqlite::SqliteStorage;
 use tauri::Manager;
 
+pub use approval::{
+    DEFAULT_DENIED_PATH_PATTERNS, SafeCommandPrefix, SessionAlwaysGrant, SessionApprovalHook,
+    SessionApprovalStore, build_default_policy_config, build_workspace_tools_and_engine,
+    classify_safe_command_prefix, has_unquoted_redirection_or_wildcard,
+};
 pub use commands::{
     AppInfo, app_info, cancel_run, delete_session, get_runtime_status, get_session_detail,
-    list_sessions, rename_session, save_connection_config, send_message,
+    list_sessions, rename_session, resolve_approval, save_connection_config, send_message,
+    set_session_workspace,
 };
 pub use config::{
     CONNECTION_CONFIG_FILENAME, ConnectionConfig, DEFAULT_MODEL, DEFAULT_PROVIDER,
@@ -22,19 +30,24 @@ pub use config::{
     validate_connection_config, validate_model,
 };
 pub use dto::{
-    AuthModeDto, CancelRunAck, CancelRunInput, ChatMessageDto, ChatMessageRoleDto,
-    ChatStreamEnvelope, ChatStreamEvent, DeleteSessionAck, ImageSourceDto, IpcError, IpcErrorCode,
-    PlatformDto, RenameSessionInput, RunFinishedOutcomeDto, RuntimeStatusDto,
-    SaveConnectionConfigInput, SendMessageInput, SessionDetailDto, SessionIdInput,
-    SessionSummaryDto, StartRunAck, StopReasonDto, TokenUsageDto, ToolCallStatusDto, ToolOutputDto,
-    ToolResultContentDto, TraceStepDto, TraceStepStatusDto, TraceToolCallDto, project_agent_event,
-    redact_sensitive_text, to_ipc_error,
+    ApprovalDecisionDto, ApprovalRiskLevelDto, AuthModeDto, CancelRunAck, CancelRunInput,
+    ChatMessageDto, ChatMessageRoleDto, ChatStreamEnvelope, ChatStreamEvent, DeleteSessionAck,
+    ImageSourceDto, IpcError, IpcErrorCode, PlatformDto, RenameSessionInput, ResolveApprovalAck,
+    ResolveApprovalInput, RunFinishedOutcomeDto, RuntimeStatusDto, SaveConnectionConfigInput,
+    SendMessageInput, SessionDetailDto, SessionIdInput, SessionSummaryDto,
+    SetSessionWorkspaceInput, StartRunAck, StopReasonDto, TokenUsageDto, ToolCallStatusDto,
+    ToolOutputDto, ToolResultContentDto, TraceStepDto, TraceStepStatusDto, TraceToolCallDto,
+    project_agent_event, redact_sensitive_text, to_ipc_error,
 };
 pub use keychain::{
     DEFAULT_SERVICE_NAME, KeychainCredentialStore, KeychainDriver, OsKeychainDriver,
 };
-pub use runtime::{ChatRuntime, DATABASE_FILENAME, DeleteSlotGuard, InMemoryStorage, RunRegistry};
+pub use runtime::{
+    ChatRuntime, DATABASE_FILENAME, DeleteSlotGuard, InMemoryStorage, RunRegistry,
+    WorkspaceSlotGuard,
+};
 pub use session_projection::project_session_detail;
+pub use workspace::validate_and_canonicalize_workspace_root;
 
 /// 按 `tauri.conf.json` 主窗口配置构造跨平台主窗口：
 /// macOS 启用 `Overlay` 原生交通灯并隐藏原生标题文字；Windows/Linux 维持 `decorations: false`。
@@ -68,6 +81,7 @@ pub fn configure_builder<R: tauri::Runtime>(
         builder = builder.manage(injected);
     }
     builder
+        .plugin(tauri_plugin_dialog::init())
         .setup(move |app| {
             if !has_injected {
                 let config_path = app
@@ -93,6 +107,8 @@ pub fn configure_builder<R: tauri::Runtime>(
             commands::get_session_detail,
             commands::rename_session,
             commands::delete_session,
+            commands::set_session_workspace,
+            commands::resolve_approval,
         ])
 }
 

@@ -374,6 +374,8 @@ pub struct SessionRecord {
     pub title: String,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub model: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub workspace_root: Option<String>,
     pub created_at_ms: i64,
     pub updated_at_ms: i64,
 }

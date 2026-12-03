@@ -295,5 +295,59 @@
       },
       "model": "claude-sonnet-4-5"
     }
+  ],
+  "setSessionWorkspaceInput": {
+    "sessionId": "sess-golden-1",
+    "workspaceRoot": "/repo/zach-agent"
+  },
+  "sessionSummaryWithWorkspace": {
+    "id": "sess-golden-ws",
+    "title": "绑定工作区会话",
+    "model": "claude-sonnet-4-5",
+    "workspaceRoot": "/repo/zach-agent",
+    "createdAtMs": 1733300000000,
+    "updatedAtMs": 1733300050000,
+    "isActive": false
+  },
+  "resolveApprovalInput": {
+    "sessionId": "sess-golden-1",
+    "runId": "run-golden-1",
+    "toolUseId": "tu-approval-1",
+    "decision": "once"
+  },
+  "resolveApprovalAck": {
+    "resolved": true
+  },
+  "invalidWorkspaceError": {
+    "code": "INVALID_WORKSPACE",
+    "message": "工作区目录不存在或无法访问",
+    "retryable": false
+  },
+  "approvalStreamEvents": [
+    {
+      "sessionId": "s1",
+      "runId": "r1",
+      "seq": 0,
+      "type": "approval_requested",
+      "stepIndex": 0,
+      "toolUseId": "tu-approval-1",
+      "toolName": "terminal_exec",
+      "arguments": {
+        "api_key": "[REDACTED]",
+        "command": "git status"
+      },
+      "reason": "命令需确认 [REDACTED]",
+      "riskLevel": "medium"
+    },
+    {
+      "sessionId": "s1",
+      "runId": "r1",
+      "seq": 1,
+      "type": "approval_resolved",
+      "stepIndex": 0,
+      "toolUseId": "tu-approval-1",
+      "approved": false,
+      "reason": "用户拒绝 [REDACTED]"
+    }
   ]
 }

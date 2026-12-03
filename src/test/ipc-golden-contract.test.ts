@@ -4,16 +4,23 @@ import { applyStepEvent, buildTimelineRows } from "@/features/chat/trace-steps";
 import {
   deleteSession,
   getSessionDetail,
+  isIpcError,
   listSessions,
+  pickWorkspaceDirectory,
   renameSession,
+  resolveApproval,
+  setSessionWorkspace,
 } from "@/services/chat";
 import type {
   ChatStreamEnvelope,
   DeleteSessionAck,
   RenameSessionInput,
+  ResolveApprovalAck,
+  ResolveApprovalInput,
   SessionDetailDto,
   SessionIdInput,
   SessionSummaryDto,
+  SetSessionWorkspaceInput,
   TraceStepDto,
   TraceToolCallDto,
 } from "@/types/chat";
@@ -191,5 +198,60 @@ describe("双端黄金 DTO 契约对齐（共享 src/test/fixtures/session-ipc-g
     const raw = JSON.stringify(envelopes);
     expect(raw).not.toMatch(/opaque|payload|item_id|signature|"data"/);
     expect(raw).not.toMatch(/sk-ant-|ghp_|hunter2/);
+  });
+
+  it("工作区绑定、审批恢复 DTO、INVALID_WORKSPACE、预览守卫与 approval_* 流事件与黄金样本一致", async () => {
+    // 无桌面运行时预览守卫：不触发任何 Tauri IPC，目录选择直接返回 null，写操作抛结构化错误。
+    expect(await pickWorkspaceDirectory()).toBeNull();
+    await expect(
+      setSessionWorkspace({ sessionId: "s1", workspaceRoot: "/repo" }),
+    ).rejects.toMatchObject({ code: "INTERNAL_ERROR" });
+    await expect(
+      resolveApproval({ sessionId: "s1", runId: "r1", toolUseId: "tu-1", decision: "once" }),
+    ).rejects.toMatchObject({ code: "INTERNAL_ERROR" });
+
+    const invoke = vi.fn(async (cmd: string, args?: Record<string, unknown>) => {
+      switch (cmd) {
+        case "set_session_workspace":
+          expect(args).toEqual({ input: GOLDEN.setSessionWorkspaceInput });
+          return GOLDEN.sessionSummaryWithWorkspace;
+        case "resolve_approval":
+          expect(args).toEqual({ input: GOLDEN.resolveApprovalInput });
+          return GOLDEN.resolveApprovalAck;
+        default:
+          throw new Error(`未预期命令: ${cmd}`);
+      }
+    });
+    const win = window as TauriTestWindow;
+    win.isTauri = true;
+    win.__TAURI_INTERNALS__ = {
+      invoke,
+      metadata: {
+        currentWindow: { label: "main" },
+        currentWebview: { label: "main", windowLabel: "main" },
+      },
+    };
+
+    const wsInput: SetSessionWorkspaceInput = GOLDEN.setSessionWorkspaceInput;
+    const updated: SessionSummaryDto = await setSessionWorkspace(wsInput);
+    expect(updated).toEqual(GOLDEN.sessionSummaryWithWorkspace);
+    expect(updated.workspaceRoot).toBe("/repo/zach-agent");
+
+    const approveInput: ResolveApprovalInput = GOLDEN.resolveApprovalInput as ResolveApprovalInput;
+    const ack: ResolveApprovalAck = await resolveApproval(approveInput);
+    expect(ack).toEqual(GOLDEN.resolveApprovalAck);
+
+    expect(isIpcError(GOLDEN.invalidWorkspaceError)).toBe(true);
+    expect(GOLDEN.invalidWorkspaceError.code).toBe("INVALID_WORKSPACE");
+
+    const approvalEvents = GOLDEN.approvalStreamEvents as unknown as ChatStreamEnvelope[];
+    expect(approvalEvents.map((e) => e.type)).toEqual(["approval_requested", "approval_resolved"]);
+    const rawApproval = JSON.stringify(approvalEvents);
+    expect(rawApproval).toContain("[REDACTED]");
+    expect(rawApproval).not.toMatch(/sk-ant-|ghp_/);
+    // 审批事件不破坏时间轴步骤归并。
+    expect(
+      approvalEvents.reduce<TraceStepDto[]>((acc, env) => applyStepEvent(acc, env.runId, env), []),
+    ).toEqual([]);
   });
 });

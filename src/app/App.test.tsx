@@ -7,14 +7,17 @@ import type {
   CancelRunInput,
   ChatMessageDto,
   ChatStreamEnvelope,
+  IpcError,
   Platform,
   RenameSessionInput,
+  ResolveApprovalInput,
   RuntimeStatusDto,
   SaveConnectionConfigInput,
   SendMessageInput,
   SessionDetailDto,
   SessionIdInput,
   SessionSummaryDto,
+  SetSessionWorkspaceInput,
   StartRunAck,
 } from "@/types/chat";
 
@@ -57,6 +60,10 @@ interface DesktopTestHarness {
   saveInputs: SaveConnectionConfigInput[];
   renameInputs: RenameSessionInput[];
   deleteInputs: SessionIdInput[];
+  workspaceInputs: SetSessionWorkspaceInput[];
+  resolveApprovalInputs: ResolveApprovalInput[];
+  dialogPaths: Array<string | null>;
+  resolveApprovalQueue: Array<{ resolved?: boolean; error?: IpcError }>;
   failNextSend?: { code: string; message: string; retryable: boolean } | undefined;
   failNextSave?: { code: string; message: string; retryable: boolean } | undefined;
   deferNextSend?: boolean | undefined;
@@ -100,6 +107,10 @@ function setupDesktopMock(options?: {
   const saveInputs: SaveConnectionConfigInput[] = [];
   const renameInputs: RenameSessionInput[] = [];
   const deleteInputs: SessionIdInput[] = [];
+  const workspaceInputs: SetSessionWorkspaceInput[] = [];
+  const resolveApprovalInputs: ResolveApprovalInput[] = [];
+  const dialogPaths: Array<string | null> = [];
+  const resolveApprovalQueue: Array<{ resolved?: boolean; error?: IpcError }> = [];
   const deferredDetails: DeferredDetailRequest[] = [];
   let nextCbId = 1;
   let runSeq = 0;
@@ -121,6 +132,10 @@ function setupDesktopMock(options?: {
     saveInputs,
     renameInputs,
     deleteInputs,
+    workspaceInputs,
+    resolveApprovalInputs,
+    dialogPaths,
+    resolveApprovalQueue,
     deferredDetails,
     setStatus(next) {
       status = next;
@@ -245,6 +260,40 @@ function setupDesktopMock(options?: {
         sessionMap.set(found.id, updated);
         return Promise.resolve(updated);
       }
+      case "plugin:dialog|open":
+        return Promise.resolve(dialogPaths.length > 0 ? (dialogPaths.shift() ?? null) : null);
+      case "set_session_workspace": {
+        const input = args.input as SetSessionWorkspaceInput;
+        workspaceInputs.push(input);
+        const found = sessionMap.get(input.sessionId);
+        if (!found) {
+          return Promise.reject({
+            code: "INVALID_INPUT",
+            message: `会话 \`${input.sessionId}\` 不存在`,
+            retryable: false,
+          });
+        }
+        const updated: SessionSummaryDto = {
+          id: found.id,
+          title: found.title,
+          ...(found.model !== undefined ? { model: found.model } : {}),
+          ...(input.workspaceRoot ? { workspaceRoot: input.workspaceRoot } : {}),
+          createdAtMs: found.createdAtMs,
+          updatedAtMs: found.updatedAtMs,
+          isActive: activeRunSessions.has(found.id),
+        };
+        sessionMap.set(found.id, updated);
+        return Promise.resolve(updated);
+      }
+      case "resolve_approval": {
+        const input = args.input as ResolveApprovalInput;
+        resolveApprovalInputs.push(input);
+        const planned = resolveApprovalQueue.shift();
+        if (planned?.error) {
+          return Promise.reject(planned.error);
+        }
+        return Promise.resolve({ resolved: planned?.resolved ?? true });
+      }
       case "delete_session": {
         const input = args.input as SessionIdInput;
         deleteInputs.push(input);
@@ -303,6 +352,7 @@ function setupDesktopMock(options?: {
             id: sessionId,
             title: input.content.trim().slice(0, 48) || "新对话",
             model: status.model,
+            ...(input.workspaceRoot ? { workspaceRoot: input.workspaceRoot } : {}),
             createdAtMs: now,
             updatedAtMs: now,
             isActive: true,
@@ -323,7 +373,12 @@ function setupDesktopMock(options?: {
 
         const ch = args.onEvent as { toJSON: () => string };
         channels.set(runId, ch.toJSON());
-        const ack: StartRunAck = { sessionId, runId };
+        const ackWorkspace = sessionMap.get(sessionId)?.workspaceRoot;
+        const ack: StartRunAck = {
+          sessionId,
+          runId,
+          ...(ackWorkspace !== undefined ? { workspaceRoot: ackWorkspace } : {}),
+        };
         if (harness.deferNextSend) {
           harness.deferNextSend = false;
           return new Promise<StartRunAck>((resolve) => {
@@ -1316,6 +1371,202 @@ describe("App 桌面工作台：跨平台窗口、设置、流式对话与多会
     expect(within(firstRow).getByLabelText("正在生成")).toBeInTheDocument();
     expect(within(screen.getByLabelText("对话记录")).getByText("第二个并发新会话")).toBeInTheDocument();
     expect(harness.cancelInputs).toHaveLength(0);
+  });
+
+  it("空白新会话预绑工作区随首次 send_message 透传，INVALID_WORKSPACE 就地重选后重试成功", async () => {
+    const harness = setupDesktopMock({ platform: "windows", apiKeyConfigured: true });
+    harness.dialogPaths.push("C:\\work\\stale-dir", "C:\\work\\valid-dir");
+    render(<App />);
+
+    await screen.findByRole("heading", { level: 1, name: "开始新对话" });
+
+    // 在空白新会话打开工作区浮层并选定预绑目录。
+    await userEvent.click(screen.getByRole("button", { name: "绑定会话工作区" }));
+    await userEvent.click(screen.getByRole("button", { name: "选择本地文件夹" }));
+    expect(screen.getByRole("button", { name: "当前工作区：C:\\work\\stale-dir" })).toBeInTheDocument();
+    // 尚未建会话，不调用 set_session_workspace。
+    expect(harness.workspaceInputs).toHaveLength(0);
+
+    // 首次发送模拟后端返回 INVALID_WORKSPACE：展示内联“重选工作区/解除绑定”。
+    harness.failNextSend = {
+      code: "INVALID_WORKSPACE",
+      message: "目录不存在",
+      retryable: false,
+    };
+    await userEvent.type(screen.getByLabelText("输入消息"), "读取仓库 README{enter}");
+    const alert = await screen.findByRole("alert");
+    expect(alert).toHaveTextContent("工作区路径不可用");
+    expect(harness.sendInputs[0]).toEqual({
+      sessionId: null,
+      content: "读取仓库 README",
+      workspaceRoot: "C:\\work\\stale-dir",
+    });
+
+    // 点击“重选工作区”更新预绑路径并清除报错条，再次发送携带新 workspaceRoot。
+    await userEvent.click(within(alert).getByRole("button", { name: "重选工作区" }));
+    await waitFor(() => {
+      expect(screen.queryByRole("alert")).not.toBeInTheDocument();
+    });
+    expect(screen.getByRole("button", { name: "当前工作区：C:\\work\\valid-dir" })).toBeInTheDocument();
+
+    await userEvent.type(screen.getByLabelText("输入消息"), "{enter}");
+    await waitFor(() => {
+      expect(harness.sendInputs).toHaveLength(2);
+    });
+    expect(harness.sendInputs[1]).toEqual({
+      sessionId: null,
+      content: "读取仓库 README",
+      workspaceRoot: "C:\\work\\valid-dir",
+    });
+    expect(screen.getByRole("button", { name: "当前工作区：C:\\work\\valid-dir" })).toBeDisabled();
+  });
+
+  it("resolve_approval 报错恢复待审重试、返回 resolved: false 收敛为已中止，且已结束会话切回不残留孤立审批卡", async () => {
+    const now = Date.now();
+    const harness = setupDesktopMock({
+      platform: "windows",
+      apiKeyConfigured: true,
+      initialSessions: [
+        {
+          id: "s-one",
+          title: "审批恢复会话",
+          model: "claude-sonnet-4-5",
+          workspaceRoot: "C:\\work\\repo",
+          createdAtMs: now - 1000,
+          updatedAtMs: now,
+          isActive: false,
+        },
+        {
+          id: "s-two",
+          title: "对照会话",
+          model: "claude-sonnet-4-5",
+          createdAtMs: now - 2000,
+          updatedAtMs: now - 1000,
+          isActive: false,
+        },
+      ],
+      initialMessages: {
+        "s-two": [{ id: "m-s2", role: "user", content: "对照历史消息" }],
+      },
+    });
+    render(<App />);
+
+    await screen.findByRole("heading", { level: 1, name: "开始新对话" });
+    await userEvent.type(screen.getByLabelText("输入消息"), "执行双审批校验{enter}");
+    await waitFor(() => {
+      expect(harness.channels.has("run-1")).toBe(true);
+    });
+
+    const base = { sessionId: "s-one", runId: "run-1" };
+
+    // 卡 1：首次 resolve_approval 抛 INVALID_INPUT -> 恢复 pending 并展示卡片内 alert -> 再次点击成功收敛。
+    harness.emit("run-1", {
+      ...base,
+      seq: 0,
+      type: "approval_requested",
+      stepIndex: 0,
+      toolUseId: "tu-retry",
+      toolName: "file_write",
+      arguments: { path: "C:\\work\\repo\\a.txt" },
+      reason: "写入文件需审批",
+      riskLevel: "medium",
+    });
+
+    const card1 = (await screen.findByText("请求写入文件")).closest("[data-approval-card]") as HTMLElement;
+    harness.resolveApprovalQueue.push({
+      error: { code: "INVALID_INPUT", message: "高风险策略拒绝升级", retryable: false },
+    });
+    await userEvent.click(within(card1).getByRole("button", { name: "始终允许" }));
+
+    const cardAlert = await within(card1).findByRole("alert");
+    expect(cardAlert).toHaveTextContent("高风险策略拒绝升级");
+    expect(card1).toHaveAttribute("data-approval-status", "pending");
+
+    harness.resolveApprovalQueue.push({ resolved: true });
+    await userEvent.click(within(card1).getByRole("button", { name: "仅本次允许" }));
+    await waitFor(() => {
+      expect(harness.resolveApprovalInputs).toHaveLength(2);
+    });
+    harness.emit("run-1", {
+      ...base,
+      seq: 1,
+      type: "approval_resolved",
+      stepIndex: 0,
+      toolUseId: "tu-retry",
+      approved: true,
+    });
+    expect(within(card1).getByRole("status")).toHaveTextContent("已允许本次");
+
+    // 卡 2：后端因竞态返回 { resolved: false } -> 立即从 submitting 收敛为 aborted（已中止），不永久置灰卡死。
+    harness.emit("run-1", {
+      ...base,
+      seq: 2,
+      type: "approval_requested",
+      stepIndex: 0,
+      toolUseId: "tu-stale",
+      toolName: "terminal_exec",
+      arguments: { command: "git status" },
+      reason: "终端命令需审批",
+      riskLevel: "medium",
+    });
+    const card2 = (await screen.findByText("请求执行终端命令")).closest("[data-approval-card]") as HTMLElement;
+    harness.resolveApprovalQueue.push({ resolved: false });
+    await userEvent.click(within(card2).getByRole("button", { name: "仅本次允许" }));
+    await waitFor(() => {
+      expect(card2).toHaveAttribute("data-approval-status", "aborted");
+    });
+    expect(within(card2).getByRole("status")).toHaveTextContent("已中止");
+    expect(within(card2).queryAllByRole("button")).toHaveLength(0);
+
+    // 完成第 1 轮并再完成第 2 轮普通问答；切到 s-two 再切回 s-one（重拉无 runId 的持久化消息），
+    // 第 1 轮历史已决/已中止审批卡必须被清理，绝不落入 orphanApprovals 堆积在对话底部。
+    harness.emit("run-1", { ...base, seq: 3, type: "text_delta", stepIndex: 0, blockIndex: 0, delta: "第一轮完成" });
+    harness.emit("run-1", {
+      ...base,
+      seq: 4,
+      type: "run_finished",
+      outcome: "completed",
+      usage: { inputTokens: 10, outputTokens: 5 },
+    });
+    await screen.findByText("第一轮完成");
+
+    await userEvent.type(screen.getByLabelText("输入消息"), "第二轮普通问答{enter}");
+    await waitFor(() => {
+      expect(harness.channels.has("run-2")).toBe(true);
+    });
+    harness.emit("run-2", {
+      sessionId: "s-one",
+      runId: "run-2",
+      seq: 0,
+      type: "text_delta",
+      stepIndex: 0,
+      blockIndex: 0,
+      delta: "第二轮回复",
+    });
+    harness.emit("run-2", {
+      sessionId: "s-one",
+      runId: "run-2",
+      seq: 1,
+      type: "run_finished",
+      outcome: "completed",
+      usage: { inputTokens: 8, outputTokens: 4 },
+    });
+    await screen.findByText("第二轮回复");
+
+    await userEvent.click(
+      within(document.querySelector("[data-session-id='s-two']") as HTMLElement).getByRole("button", {
+        name: "对照会话",
+      }),
+    );
+    await screen.findByText("对照历史消息");
+
+    await userEvent.click(
+      within(document.querySelector("[data-session-id='s-one']") as HTMLElement).getByRole("button", {
+        name: "审批恢复会话",
+      }),
+    );
+    await screen.findByText("第二轮回复");
+    expect(document.querySelectorAll("[data-approval-card]")).toHaveLength(0);
   });
 });
 

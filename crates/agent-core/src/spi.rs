@@ -142,6 +142,14 @@ pub trait Storage: Send + Sync {
         title: &'a str,
     ) -> BoxFuture<'a, Result<Option<SessionRecord>, CoreError>>;
 
+    /// 更新或清空指定会话绑定的工作区根目录：仅更新 `workspace_root`，不修改 `updated_at_ms`。
+    /// 未命中返回 `Ok(None)`；`session_id` 为空或 `workspace_root` 为空/纯空白/含 `\0` 返回 `CoreError::InvalidInput`。
+    fn update_session_workspace<'a>(
+        &'a self,
+        session_id: &'a str,
+        workspace_root: Option<&'a str>,
+    ) -> BoxFuture<'a, Result<Option<SessionRecord>, CoreError>>;
+
     /// 删除指定会话及其关联消息与 Trace（级联清理），返回是否实际删除。
     fn delete_session<'a>(&'a self, session_id: &'a str) -> BoxFuture<'a, Result<bool, CoreError>>;
 }

@@ -10,10 +10,10 @@ use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
 
 use agent_core::{
-    AgentEvent, ContentBlock, CoreError, ImageSource, Message, ModelStreamEvent, ProtocolKind,
-    ReasoningOpaque, Role, SecretString, SessionRecord, StopReason, StoredMessage, StreamBlockKind,
-    TokenUsage, ToolOutput, ToolResultContent, TraceEntry, TraceStepStatus, TraceToolRecord,
-    TraceToolStatus,
+    AgentEvent, ApprovalRequest, ContentBlock, CoreError, ImageSource, Message, ModelStreamEvent,
+    ProtocolKind, ReasoningOpaque, RiskLevel, Role, SecretString, SessionRecord, StopReason,
+    StoredMessage, StreamBlockKind, TokenUsage, ToolOutput, ToolResultContent, TraceEntry,
+    TraceStepStatus, TraceToolRecord, TraceToolStatus,
 };
 use serde_json::{Value, json};
 use tauri::Manager;
@@ -22,14 +22,15 @@ use tauri::webview::InvokeRequest;
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::net::TcpListener;
 use zach_agent_lib::{
-    AuthModeDto, CancelRunAck, CancelRunInput, ChatMessageDto, ChatMessageRoleDto, ChatRuntime,
-    ChatStreamEnvelope, ChatStreamEvent, DEFAULT_MODEL, DEFAULT_PROVIDER, DeleteSessionAck,
-    IpcError, IpcErrorCode, KeychainCredentialStore, KeychainDriver, PlatformDto,
-    RenameSessionInput, RunFinishedOutcomeDto, RuntimeStatusDto, SaveConnectionConfigInput,
-    SendMessageInput, SessionDetailDto, SessionIdInput, SessionSummaryDto, StartRunAck,
-    StopReasonDto, TokenUsageDto, ToolCallStatusDto, ToolOutputDto, ToolResultContentDto,
-    TraceStepStatusDto, configure_builder, project_agent_event, project_session_detail,
-    to_ipc_error,
+    ApprovalDecisionDto, ApprovalRiskLevelDto, AuthModeDto, CancelRunAck, CancelRunInput,
+    ChatMessageDto, ChatMessageRoleDto, ChatRuntime, ChatStreamEnvelope, ChatStreamEvent,
+    DEFAULT_MODEL, DEFAULT_PROVIDER, DeleteSessionAck, IpcError, IpcErrorCode,
+    KeychainCredentialStore, KeychainDriver, PlatformDto, RenameSessionInput, ResolveApprovalAck,
+    ResolveApprovalInput, RunFinishedOutcomeDto, RuntimeStatusDto, SaveConnectionConfigInput,
+    SendMessageInput, SessionDetailDto, SessionIdInput, SessionSummaryDto,
+    SetSessionWorkspaceInput, StartRunAck, StopReasonDto, TokenUsageDto, ToolCallStatusDto,
+    ToolOutputDto, ToolResultContentDto, TraceStepStatusDto, configure_builder,
+    project_agent_event, project_session_detail, to_ipc_error,
 };
 
 #[derive(Default)]
@@ -295,9 +296,29 @@ fn send_message_and_cancel_run_inputs_enforce_camel_case_and_deny_unknown_fields
     let start_ack = serde_json::to_value(StartRunAck {
         session_id: "sess-1".into(),
         run_id: "run-1".into(),
+        workspace_root: None,
     })
     .unwrap();
     assert_eq!(sorted_keys(&start_ack), ["runId", "sessionId"]);
+
+    let start_ack_ws = serde_json::to_value(StartRunAck {
+        session_id: "sess-1".into(),
+        run_id: "run-1".into(),
+        workspace_root: Some("/repo/app".into()),
+    })
+    .unwrap();
+    assert_eq!(
+        sorted_keys(&start_ack_ws),
+        ["runId", "sessionId", "workspaceRoot"]
+    );
+
+    let send_with_ws: SendMessageInput = serde_json::from_value(json!({
+        "sessionId": null,
+        "content": "读取代码",
+        "workspaceRoot": "/repo/app"
+    }))
+    .unwrap();
+    assert_eq!(send_with_ws.workspace_root.as_deref(), Some("/repo/app"));
 
     let cancel_ack = serde_json::to_value(CancelRunAck { accepted: true }).unwrap();
     assert_eq!(sorted_keys(&cancel_ack), ["accepted"]);
@@ -336,6 +357,7 @@ fn token_usage_and_ipc_error_codes_match_contract() {
 
     let expected_codes = [
         (IpcErrorCode::InvalidInput, "INVALID_INPUT"),
+        (IpcErrorCode::InvalidWorkspace, "INVALID_WORKSPACE"),
         (IpcErrorCode::MissingApiKey, "MISSING_API_KEY"),
         (IpcErrorCode::CredentialError, "CREDENTIAL_ERROR"),
         (IpcErrorCode::RunAlreadyActive, "RUN_ALREADY_ACTIVE"),
@@ -822,6 +844,42 @@ fn acl_allows_all_nine_commands_from_main_local_origin() {
             .expect("反序列化 DeleteSessionAck 失败");
         assert!(!delete_ack.deleted);
 
+        // 10. set_session_workspace (清空不存在会话返回业务 INVALID_INPUT 而非 ACL 拒绝)
+        let ws_err = tauri::test::get_ipc_response(
+            &main_window,
+            make_invoke(
+                "set_session_workspace",
+                local_origin(),
+                json!({ "input": { "sessionId": "non-existent-acl-session", "workspaceRoot": null } }),
+            ),
+        )
+        .expect_err("不存在会话应返回业务错误而非成功");
+        let ws_err_val: Value =
+            serde_json::from_str(&ws_err.to_string()).expect("业务错误应为结构化 IpcError JSON");
+        assert_eq!(ws_err_val["code"], "INVALID_INPUT");
+
+        // 11. resolve_approval (不存在待审批槽位幂等返回 { resolved: false })
+        let resolve_res = tauri::test::get_ipc_response(
+            &main_window,
+            make_invoke(
+                "resolve_approval",
+                local_origin(),
+                json!({
+                    "input": {
+                        "sessionId": ack.session_id,
+                        "runId": "run-not-matching",
+                        "toolUseId": "tu-1",
+                        "decision": "once"
+                    }
+                }),
+            ),
+        )
+        .expect("main 本地源调用 resolve_approval 应通过 ACL");
+        let resolve_ack: ResolveApprovalAck = resolve_res
+            .deserialize()
+            .expect("反序列化 ResolveApprovalAck 失败");
+        assert!(!resolve_ack.resolved);
+
         verified_cb.store(true, Ordering::SeqCst);
         main_window.close().expect("关闭测试 main 窗口失败");
     });
@@ -896,6 +954,21 @@ fn acl_rejects_non_main_window_remote_origin_and_undeclared_event_listen() {
                 json!({ "input": { "sessionId": "s1", "title": "新标题" } }),
             ),
             ("delete_session", json!({ "input": { "sessionId": "s1" } })),
+            (
+                "set_session_workspace",
+                json!({ "input": { "sessionId": "s1", "workspaceRoot": null } }),
+            ),
+            (
+                "resolve_approval",
+                json!({
+                    "input": {
+                        "sessionId": "s1",
+                        "runId": "r1",
+                        "toolUseId": "tu-1",
+                        "decision": "once"
+                    }
+                }),
+            ),
         ];
 
         // 1. 非 main 窗口调用任意应用命令均应被 RuntimeAuthority 拒绝
@@ -926,7 +999,7 @@ fn acl_rejects_non_main_window_remote_origin_and_undeclared_event_listen() {
             );
         }
 
-        // 3. main 窗口本地 Origin 调用未声明的 plugin:event|listen 必须被 RuntimeAuthority 拒绝
+        // 3. main 窗口本地 Origin 调用未声明的 plugin:event|listen 与 plugin:dialog|save 必须被 RuntimeAuthority 拒绝
         let event_err = tauri::test::get_ipc_response(
             &main_window,
             make_invoke(
@@ -946,6 +1019,32 @@ fn acl_rejects_non_main_window_remote_origin_and_undeclared_event_listen() {
                 || event_text.contains("ACL")
                 || event_text.contains("permission"),
             "plugin:event|listen 拒绝信息应来自 ACL，实际：{event_text}"
+        );
+
+        let save_dialog_err = tauri::test::get_ipc_response(
+            &main_window,
+            make_invoke("plugin:dialog|save", local_origin(), json!({})),
+        )
+        .expect_err("仅授予 dialog:allow-open，未声明的 plugin:dialog|save 必须被 ACL 拒绝");
+        let save_dialog_text = save_dialog_err.to_string();
+        assert!(
+            save_dialog_text.contains("not allowed")
+                || save_dialog_text.contains("ACL")
+                || save_dialog_text.contains("permission"),
+            "plugin:dialog|save 拒绝信息应来自 ACL，实际：{save_dialog_text}"
+        );
+
+        let secondary_open_err = tauri::test::get_ipc_response(
+            &secondary_window,
+            make_invoke("plugin:dialog|open", local_origin(), json!({})),
+        )
+        .expect_err("非 main 窗口调用 plugin:dialog|open 必须被 ACL 拒绝");
+        let secondary_open_text = secondary_open_err.to_string();
+        assert!(
+            secondary_open_text.contains("not allowed")
+                || secondary_open_text.contains("ACL")
+                || secondary_open_text.contains("permission"),
+            "非 main 窗口调用 plugin:dialog|open 拒绝信息应来自 ACL，实际：{secondary_open_text}"
         );
 
         verified_cb.store(true, Ordering::SeqCst);
@@ -995,6 +1094,7 @@ fn session_dtos_align_with_shared_golden_fixture_and_deny_unknown_fields() {
             id: "sess-golden-1".into(),
             title: "重构存储层契约".into(),
             model: Some("claude-sonnet-4-5".into()),
+            workspace_root: None,
             created_at_ms: 1_733_100_000_000,
             updated_at_ms: 1_733_100_050_000,
         },
@@ -1010,6 +1110,7 @@ fn session_dtos_align_with_shared_golden_fixture_and_deny_unknown_fields() {
             id: "sess-golden-2".into(),
             title: "无模型字段旧会话".into(),
             model: None,
+            workspace_root: None,
             created_at_ms: 1_733_000_000_000,
             updated_at_ms: 1_733_000_010_000,
         },
@@ -1020,6 +1121,10 @@ fn session_dtos_align_with_shared_golden_fixture_and_deny_unknown_fields() {
     assert!(
         without_model_val.get("model").is_none(),
         "model 为 None 时必须省略该键"
+    );
+    assert!(
+        without_model_val.get("workspaceRoot").is_none(),
+        "workspaceRoot 为 None 时必须省略该键"
     );
 
     let delete_ack = DeleteSessionAck { deleted: true };
@@ -1033,6 +1138,7 @@ fn session_dtos_align_with_shared_golden_fixture_and_deny_unknown_fields() {
             id: "sess-golden-1".into(),
             title: "重构存储层契约".into(),
             model: Some("claude-sonnet-4-5".into()),
+            workspace_root: None,
             created_at_ms: 1_733_100_000_000,
             updated_at_ms: 1_733_100_050_000,
         },
@@ -1104,6 +1210,7 @@ fn project_session_detail_excludes_tool_results_opaque_and_all_secret_patterns()
         id: "sess-redact-check".into(),
         title: "安全投影测试".into(),
         model: Some("claude-sonnet-4-5".into()),
+        workspace_root: None,
         created_at_ms: 1000,
         updated_at_ms: 2000,
     };
@@ -1376,6 +1483,7 @@ fn golden_steps_inputs() -> (SessionRecord, Vec<StoredMessage>, Vec<TraceEntry>)
         id: "sess-golden-3".into(),
         title: "多工具时间轴".into(),
         model: Some("claude-sonnet-4-5".into()),
+        workspace_root: None,
         created_at_ms: 1_733_200_000_000,
         updated_at_ms: 1_733_200_100_000,
     };
@@ -1847,6 +1955,7 @@ fn step_alignment_handles_retries_unpaired_failures_and_cross_turn_isolation() {
             id: "sess-golden-3".into(),
             title: "t".into(),
             model: None,
+            workspace_root: None,
             created_at_ms: 0,
             updated_at_ms: 0,
         },
@@ -1941,6 +2050,7 @@ fn plain_session() -> SessionRecord {
         id: "sess-golden-3".into(),
         title: "t".into(),
         model: None,
+        workspace_root: None,
         created_at_ms: 0,
         updated_at_ms: 0,
     }
@@ -2300,4 +2410,130 @@ fn stream_projection_redacts_tool_payloads_and_strips_redacted_thinking_cipherte
         serde_json::to_value(StopReasonDto::Other("x".into())).unwrap(),
         json!({ "kind": "other", "value": "x" })
     );
+}
+
+#[test]
+fn workspace_and_approval_dtos_and_stream_events_align_with_golden_fixture_and_redact_secrets() {
+    let golden = golden_fixture();
+
+    let ws_input: SetSessionWorkspaceInput =
+        serde_json::from_value(golden["setSessionWorkspaceInput"].clone())
+            .expect("黄金 SetSessionWorkspaceInput 应反序列化成功");
+    assert_eq!(ws_input.session_id, "sess-golden-1");
+    assert_eq!(ws_input.workspace_root.as_deref(), Some("/repo/zach-agent"));
+    assert!(
+        serde_json::from_value::<SetSessionWorkspaceInput>(json!({
+            "sessionId": "s1",
+            "workspace_root": "/repo"
+        }))
+        .is_err(),
+        "SetSessionWorkspaceInput 必须拒绝 snake_case 或未知字段"
+    );
+
+    let ws_summary = SessionSummaryDto::from_record(
+        SessionRecord {
+            id: "sess-golden-ws".into(),
+            title: "绑定工作区会话".into(),
+            model: Some("claude-sonnet-4-5".into()),
+            workspace_root: Some("/repo/zach-agent".into()),
+            created_at_ms: 1_733_300_000_000,
+            updated_at_ms: 1_733_300_050_000,
+        },
+        false,
+    );
+    assert_eq!(
+        serde_json::to_value(&ws_summary).unwrap(),
+        golden["sessionSummaryWithWorkspace"]
+    );
+
+    let resolve_input: ResolveApprovalInput =
+        serde_json::from_value(golden["resolveApprovalInput"].clone())
+            .expect("黄金 ResolveApprovalInput 应反序列化成功");
+    assert_eq!(resolve_input.session_id, "sess-golden-1");
+    assert_eq!(resolve_input.run_id, "run-golden-1");
+    assert_eq!(resolve_input.tool_use_id, "tu-approval-1");
+    assert_eq!(resolve_input.decision, ApprovalDecisionDto::Once);
+    assert!(
+        serde_json::from_value::<ResolveApprovalInput>(json!({
+            "sessionId": "s1",
+            "runId": "r1",
+            "toolUseId": "tu-1",
+            "decision": "always",
+            "unexpected": 1
+        }))
+        .is_err(),
+        "ResolveApprovalInput 必须拒绝未知字段"
+    );
+    assert_eq!(
+        serde_json::to_value(ApprovalDecisionDto::Always).unwrap(),
+        "always"
+    );
+    assert_eq!(
+        serde_json::to_value(ApprovalDecisionDto::Deny).unwrap(),
+        "deny"
+    );
+    assert_eq!(
+        serde_json::to_value(ApprovalRiskLevelDto::High).unwrap(),
+        "high"
+    );
+    assert_eq!(
+        serde_json::to_value(ResolveApprovalAck { resolved: true }).unwrap(),
+        golden["resolveApprovalAck"]
+    );
+    assert_eq!(
+        serde_json::to_value(IpcError::invalid_workspace("工作区目录不存在或无法访问")).unwrap(),
+        golden["invalidWorkspaceError"]
+    );
+
+    let raw_events = [
+        AgentEvent::ApprovalRequested {
+            request: ApprovalRequest {
+                session_id: "s1".into(),
+                step_index: 0,
+                tool_use_id: "tu-approval-1".into(),
+                tool_name: "terminal_exec".into(),
+                arguments: json!({
+                    "command": "git status",
+                    "api_key": "sk-ant-api03-APPROVALARGSECRET"
+                }),
+                reason: "命令需确认 sk-ant-api03-APPROVALREASON12".into(),
+                risk_level: RiskLevel::Medium,
+            },
+        },
+        AgentEvent::ApprovalResolved {
+            session_id: "s1".into(),
+            step_index: 0,
+            tool_use_id: "tu-approval-1".into(),
+            approved: false,
+            reason: Some("用户拒绝 sk-ant-api03-DENYREASON9999".into()),
+        },
+    ];
+    let projected: Vec<Value> = raw_events
+        .iter()
+        .enumerate()
+        .map(|(seq, ev)| {
+            let env = ChatStreamEnvelope {
+                session_id: "s1".into(),
+                run_id: "r1".into(),
+                seq: u64::try_from(seq).unwrap(),
+                event: project_agent_event(ev).expect("审批事件必须投影"),
+            };
+            serde_json::to_value(env).unwrap()
+        })
+        .collect();
+    assert_eq!(
+        Value::Array(projected.clone()),
+        golden["approvalStreamEvents"]
+    );
+    let raw_json = serde_json::to_string(&projected).unwrap();
+    for leak in [
+        "sk-ant-api03-APPROVALARGSECRET",
+        "sk-ant-api03-APPROVALREASON12",
+        "sk-ant-api03-DENYREASON9999",
+    ] {
+        assert!(
+            !raw_json.contains(leak),
+            "审批流事件泄露 `{leak}`：{raw_json}"
+        );
+    }
 }

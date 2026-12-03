@@ -6,8 +6,9 @@ use tauri::{AppHandle, Manager, Runtime, State};
 
 use crate::dto::{
     CancelRunAck, CancelRunInput, ChatStreamEnvelope, DeleteSessionAck, IpcError,
-    RenameSessionInput, RuntimeStatusDto, SaveConnectionConfigInput, SendMessageInput,
-    SessionDetailDto, SessionIdInput, SessionSummaryDto, StartRunAck,
+    RenameSessionInput, ResolveApprovalAck, ResolveApprovalInput, RuntimeStatusDto,
+    SaveConnectionConfigInput, SendMessageInput, SessionDetailDto, SessionIdInput,
+    SessionSummaryDto, SetSessionWorkspaceInput, StartRunAck,
 };
 use crate::runtime::ChatRuntime;
 
@@ -101,4 +102,22 @@ pub async fn delete_session(
     input: SessionIdInput,
 ) -> Result<DeleteSessionAck, IpcError> {
     state.delete_session(input).await
+}
+
+/// 绑定、切换或清空指定会话的工作区根目录（不改动 `updatedAtMs`）；运行中返回 `RUN_ALREADY_ACTIVE`，路径无效返回 `INVALID_WORKSPACE`。
+#[tauri::command]
+pub async fn set_session_workspace(
+    state: State<'_, ChatRuntime>,
+    input: SetSessionWorkspaceInput,
+) -> Result<SessionSummaryDto, IpcError> {
+    state.set_session_workspace(input).await
+}
+
+/// 提交人工审批裁决并恢复指定运行中挂起的工具调用；过期 `runId` 或已处理返回 `{ resolved: false }`，高风险越权 `always` 返回 `INVALID_INPUT`。
+#[tauri::command]
+pub fn resolve_approval(
+    state: State<'_, ChatRuntime>,
+    input: ResolveApprovalInput,
+) -> Result<ResolveApprovalAck, IpcError> {
+    state.resolve_approval(input)
 }

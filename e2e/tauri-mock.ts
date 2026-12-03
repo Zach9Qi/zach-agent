@@ -7,12 +7,14 @@ import type {
   ChatStreamEnvelope,
   IpcError,
   RenameSessionInput,
+  ResolveApprovalInput,
   RunFinishedOutcome,
   RuntimeStatusDto,
   SaveConnectionConfigInput,
   SendMessageInput,
   SessionIdInput,
   SessionSummaryDto,
+  SetSessionWorkspaceInput,
 } from "../src/types/chat";
 
 export type CommandOutcome<T> =
@@ -35,12 +37,23 @@ export type MockSendPlan =
       error?: IpcError;
     };
 
+export interface MockResolveApprovalOutcome {
+  resolved?: boolean;
+  error?: IpcError;
+  // 为 true（默认）时在 resolve_approval 返回 resolved: true 后同步发出 approval_resolved 事件。
+  autoEmit?: boolean;
+  reason?: string;
+}
+
 export interface TauriMockHandlers {
   app_info?: CommandOutcome<AppInfo>;
   runtimeStatus?: Partial<RuntimeStatusDto>;
   initialSessions?: SessionSummaryDto[];
   initialMessages?: Record<string, ChatMessageDto[]>;
   sendPlans?: MockSendPlan[];
+  dialogPaths?: Array<string | null>;
+  invalidWorkspaces?: string[];
+  resolveApprovalOutcomes?: MockResolveApprovalOutcome[];
 }
 
 export interface RecordedInvokeCall {
@@ -85,8 +98,8 @@ interface TauriMockWindow extends Window {
   __ZACH_E2E_CONTROL__?: TauriMockControl;
 }
 
-// 在页面加载前注入 Tauri 2 内部 IPC 桥接替身（含 window.isTauri、Channel 回调表与 9 项应用命令替身），
-// 让 @tauri-apps/api/core 走真实调用链，无需在产品源码里加入测试分支。
+// 在页面加载前注入 Tauri 2 内部 IPC 桥接替身（含 window.isTauri、Channel 回调表、11 项应用命令与 dialog:open 替身），
+// 让 @tauri-apps/api/core 与 @tauri-apps/plugin-dialog 走真实调用链，无需在产品源码里加入测试分支。
 export async function installTauriMock(page: Page, handlers: TauriMockHandlers = {}): Promise<void> {
   await page.addInitScript((config: TauriMockHandlers) => {
     const win = window as TauriMockWindow;
@@ -118,6 +131,11 @@ export async function installTauriMock(page: Page, handlers: TauriMockHandlers =
     }
 
     const sendPlans: MockSendPlan[] = [...(config.sendPlans ?? [])];
+    const dialogPaths: Array<string | null> = [...(config.dialogPaths ?? [])];
+    const invalidWorkspaces = new Set<string>(config.invalidWorkspaces ?? []);
+    const resolveApprovalOutcomes: MockResolveApprovalOutcome[] = [
+      ...(config.resolveApprovalOutcomes ?? []),
+    ];
     const callbacks = new Map<number, (packet: ChannelPacket) => void>();
     const channelNextIndex = new Map<number, number>();
     const runs = new Map<string, ActiveMockRun>();
@@ -226,6 +244,34 @@ export async function installTauriMock(page: Page, handlers: TauriMockHandlers =
       return false;
     }
 
+    function validateMockWorkspace(raw: string): IpcError | null {
+      const trimmed = raw.trim();
+      if (!trimmed || trimmed.includes("\0") || hasControlChar(trimmed)) {
+        return {
+          code: "INVALID_WORKSPACE",
+          message: "工作区路径无效或包含非法字符",
+          retryable: false,
+        };
+      }
+      const isAbsolute =
+        trimmed.startsWith("/") || /^[A-Za-z]:[\\/]/.test(trimmed);
+      if (!isAbsolute || trimmed.startsWith("\\\\") || trimmed.startsWith("//")) {
+        return {
+          code: "INVALID_WORKSPACE",
+          message: `工作区路径必须为本地绝对目录：${trimmed}`,
+          retryable: false,
+        };
+      }
+      if (invalidWorkspaces.has(trimmed)) {
+        return {
+          code: "INVALID_WORKSPACE",
+          message: `工作区目录不存在或不可访问：${trimmed}`,
+          retryable: false,
+        };
+      }
+      return null;
+    }
+
     function parseChannelId(raw: unknown): number {
       const serialized =
         typeof raw === "string"
@@ -277,6 +323,10 @@ export async function installTauriMock(page: Page, handlers: TauriMockHandlers =
 
         if (cmd.startsWith("plugin:window|")) {
           return Promise.resolve(undefined);
+        }
+
+        if (cmd === "plugin:dialog|open") {
+          return Promise.resolve(dialogPaths.length > 0 ? (dialogPaths.shift() ?? null) : null);
         }
 
         switch (cmd) {
@@ -434,6 +484,89 @@ export async function installTauriMock(page: Page, handlers: TauriMockHandlers =
             return Promise.resolve({ ...status });
           }
 
+          case "set_session_workspace": {
+            const input = args.input as SetSessionWorkspaceInput | undefined;
+            if (!input || !input.sessionId.trim()) {
+              return Promise.reject({
+                code: "INVALID_INPUT",
+                message: "sessionId 不能为空",
+                retryable: false,
+              });
+            }
+            if (isSessionRunning(input.sessionId)) {
+              return Promise.reject({
+                code: "RUN_ALREADY_ACTIVE",
+                message: "会话正在生成中，无法修改工作区绑定",
+                retryable: false,
+              });
+            }
+            const found = sessions.get(input.sessionId);
+            if (!found) {
+              return Promise.reject({
+                code: "INVALID_INPUT",
+                message: `会话 \`${input.sessionId}\` 不存在`,
+                retryable: false,
+              });
+            }
+            let nextWorkspace: string | undefined;
+            if (input.workspaceRoot !== null && input.workspaceRoot !== undefined) {
+              const wsErr = validateMockWorkspace(input.workspaceRoot);
+              if (wsErr) return Promise.reject(wsErr);
+              nextWorkspace = input.workspaceRoot.trim();
+            }
+            // ADR-0012 第 3 节：更新工作区绑定不改变 updatedAtMs。
+            const updated: SessionSummaryDto = {
+              id: found.id,
+              title: found.title,
+              ...(found.model !== undefined ? { model: found.model } : {}),
+              ...(nextWorkspace !== undefined ? { workspaceRoot: nextWorkspace } : {}),
+              createdAtMs: found.createdAtMs,
+              updatedAtMs: found.updatedAtMs,
+              isActive: isSessionRunning(found.id),
+            };
+            sessions.set(found.id, updated);
+            return Promise.resolve(updated);
+          }
+
+          case "resolve_approval": {
+            const input = args.input as ResolveApprovalInput | undefined;
+            if (
+              !input ||
+              !input.sessionId.trim() ||
+              !input.runId.trim() ||
+              !input.toolUseId.trim()
+            ) {
+              return Promise.reject({
+                code: "INVALID_INPUT",
+                message: "审批决议参数不完整",
+                retryable: false,
+              });
+            }
+            const planned = resolveApprovalOutcomes.shift();
+            if (planned?.error) {
+              return Promise.reject(planned.error);
+            }
+            const run = runs.get(input.runId);
+            const activeMatch = run !== undefined && run.sessionId === input.sessionId && !run.finished;
+            const resolved = planned?.resolved ?? activeMatch;
+            if (resolved && activeMatch && planned?.autoEmit !== false) {
+              const approved = input.decision !== "deny";
+              const resolvedReason =
+                planned?.reason ?? (approved ? undefined : "用户拒绝了本次工具调用");
+              sendEnvelope(run, {
+                sessionId: run.sessionId,
+                runId: run.runId,
+                seq: run.seq++,
+                type: "approval_resolved",
+                stepIndex: 0,
+                toolUseId: input.toolUseId,
+                approved,
+                ...(resolvedReason !== undefined ? { reason: resolvedReason } : {}),
+              });
+            }
+            return Promise.resolve({ resolved });
+          }
+
           case "send_message": {
             const input = args.input as SendMessageInput | undefined;
             if (!input || !input.content.trim()) {
@@ -468,6 +601,20 @@ export async function installTauriMock(page: Page, handlers: TauriMockHandlers =
               });
             }
 
+            let effectiveWorkspaceRoot: string | undefined;
+            if (input.sessionId) {
+              const existing = sessions.get(sessionId);
+              if (existing?.workspaceRoot) {
+                const wsErr = validateMockWorkspace(existing.workspaceRoot);
+                if (wsErr) return Promise.reject(wsErr);
+                effectiveWorkspaceRoot = existing.workspaceRoot;
+              }
+            } else if (input.workspaceRoot !== undefined && input.workspaceRoot !== null) {
+              const wsErr = validateMockWorkspace(input.workspaceRoot);
+              if (wsErr) return Promise.reject(wsErr);
+              effectiveWorkspaceRoot = input.workspaceRoot.trim();
+            }
+
             const now = Date.now();
             if (!sessions.has(sessionId)) {
               const firstLine = input.content.trim().split(/\r?\n/)[0]?.trim() ?? "";
@@ -475,6 +622,9 @@ export async function installTauriMock(page: Page, handlers: TauriMockHandlers =
                 id: sessionId,
                 title: Array.from(firstLine).slice(0, 48).join("") || "新对话",
                 model: status.model,
+                ...(effectiveWorkspaceRoot !== undefined
+                  ? { workspaceRoot: effectiveWorkspaceRoot }
+                  : {}),
                 createdAtMs: now,
                 updatedAtMs: now,
                 // 运行态由 isSessionRunning(sessionId) 动态派生，避免结束时残留静态 true。
@@ -578,7 +728,13 @@ export async function installTauriMock(page: Page, handlers: TauriMockHandlers =
               run.timers.push(finishTimer);
             }
 
-            return Promise.resolve({ sessionId, runId });
+            return Promise.resolve({
+              sessionId,
+              runId,
+              ...(effectiveWorkspaceRoot !== undefined
+                ? { workspaceRoot: effectiveWorkspaceRoot }
+                : {}),
+            });
           }
 
           case "cancel_run": {

@@ -2,12 +2,21 @@ import { ArrowUp, ChevronDown, KeyRound, MessageSquare, Monitor, Square } from "
 import { Fragment, type FormEvent, type KeyboardEvent, type ReactNode } from "react";
 
 import { Button } from "@/lib/ui/button";
-import type { ChatMessage, IpcError, RuntimeStatusDto } from "@/types/chat";
+import type {
+  ApprovalCardItem,
+  ApprovalDecision,
+  ChatMessage,
+  IpcError,
+  RuntimeStatusDto,
+} from "@/types/chat";
 
+import { ApprovalCard } from "./ApprovalCard";
 import { StepTimeline } from "./StepTimeline";
 import { describeRunningAction, formatStepSummary } from "./trace-steps";
+import { WorkspacePicker } from "./WorkspacePicker";
 
 export interface ChatWorkspaceProps {
+  sessionKey?: string;
   isDesktop: boolean;
   runtimeStatus: RuntimeStatusDto | null;
   runtimeLoading: boolean;
@@ -17,10 +26,19 @@ export interface ChatWorkspaceProps {
   draft: string;
   isStreaming: boolean;
   chatError: IpcError | null;
+  workspaceRoot?: string | null;
+  workspaceSaving?: boolean;
+  workspaceError?: IpcError | null;
+  approvals?: readonly ApprovalCardItem[];
   onDraftChange: (value: string) => void;
   onSend: () => void;
   onStop: () => void;
   onOpenSettings: () => void;
+  onPickWorkspace?: () => Promise<boolean>;
+  onApplyWorkspacePath?: (path: string) => Promise<boolean>;
+  onClearWorkspace?: () => Promise<boolean>;
+  onClearWorkspaceError?: () => void;
+  onResolveApproval?: (item: ApprovalCardItem, decision: ApprovalDecision) => void;
 }
 
 // T-013 不做完整 Markdown AST，按双换行分段、单换行折行安全渲染，严禁拼接原始 HTML。
@@ -45,6 +63,8 @@ function formatErrorHint(error: IpcError): string {
   switch (error.code) {
     case "MISSING_API_KEY":
       return `尚未配置 API 密钥：${error.message}。请先前往设置保存密钥。`;
+    case "INVALID_WORKSPACE":
+      return `工作区路径不可用：${error.message}。请重新选择有效目录或解除工作区绑定。`;
     case "RUN_ALREADY_ACTIVE":
       return `当前会话仍在生成中：${error.message}。请等待完成或先停止生成。`;
     case "PROVIDER_ERROR":
@@ -94,7 +114,7 @@ function ChatEmptyState({
         <Monitor size={24} strokeWidth={1.6} aria-hidden className="text-fg-tertiary" />
         <h1 className="mt-3 text-heading text-fg">当前为浏览器预览模式</h1>
         <p role="status" className="mt-1.5 max-w-[420px] text-ui text-balance text-fg-secondary">
-          未检测到桌面端 Tauri 运行时，模型对话与系统钥匙串仅在桌面应用中可用。你仍可查看设置与切换亮暗外观。
+          未检测到桌面端 Tauri 运行时，模型对话、本地工作区与系统钥匙串仅在桌面应用中可用。你仍可查看设置与切换亮暗外观。
         </p>
         <Button variant="outline" className="mt-4 h-8 px-3.5" onClick={onOpenSettings}>
           打开设置
@@ -165,8 +185,16 @@ function ChatEmptyState({
   );
 }
 
-// 主画布对话流与悬浮输入舱（patterns.md 第 3、6、8 节）。
+const NOOP_ASYNC_FALSE = async () => false;
+const NOOP = () => undefined;
+
+function approvalCardKey(item: ApprovalCardItem): string {
+  return `${item.runId}:${item.toolUseId}`;
+}
+
+// 主画布对话流与悬浮输入舱（patterns.md 第 3、5、6、8 节）。
 export function ChatWorkspace({
+  sessionKey = "default",
   isDesktop,
   runtimeStatus,
   runtimeLoading,
@@ -176,13 +204,44 @@ export function ChatWorkspace({
   draft,
   isStreaming,
   chatError,
+  workspaceRoot = null,
+  workspaceSaving = false,
+  workspaceError = null,
+  approvals = [],
   onDraftChange,
   onSend,
   onStop,
   onOpenSettings,
+  onPickWorkspace = NOOP_ASYNC_FALSE,
+  onApplyWorkspacePath = NOOP_ASYNC_FALSE,
+  onClearWorkspace = NOOP_ASYNC_FALSE,
+  onClearWorkspaceError = NOOP,
+  onResolveApproval = NOOP,
 }: ChatWorkspaceProps) {
-  const canSend = isDesktop && !isStreaming && !sessionLoading && draft.trim() !== "";
+  const canSend =
+    isDesktop && !isStreaming && !sessionLoading && !workspaceSaving && draft.trim() !== "";
   const modelLabel = runtimeStatus?.model ?? "claude-sonnet-4-5";
+
+  // 多张待审批卡并存时仅让当前可见会话的最新一张待审批卡获得默认焦点（patterns.md 第 5 节）。
+  let latestPendingKey: string | null = null;
+  for (let i = approvals.length - 1; i >= 0; i -= 1) {
+    const candidate = approvals[i];
+    if (candidate && candidate.status === "pending") {
+      latestPendingKey = approvalCardKey(candidate);
+      break;
+    }
+  }
+
+  const matchedApprovalKeys = new Set<string>();
+  const approvalsByRunId = new Map<string, ApprovalCardItem[]>();
+  for (const item of approvals) {
+    const list = approvalsByRunId.get(item.runId);
+    if (list) {
+      list.push(item);
+    } else {
+      approvalsByRunId.set(item.runId, [item]);
+    }
+  }
 
   function handleSubmit(event: FormEvent<HTMLFormElement>) {
     event.preventDefault();
@@ -206,9 +265,76 @@ export function ChatWorkspace({
     }
   }
 
+  const renderedMessages = messages.map((message) => {
+    if (message.role === "user") {
+      return (
+        <div key={message.id} data-message-role="user" className="flex justify-end">
+          <div className="max-w-[78%] space-y-3 rounded-lg bg-surface-subtle px-4 py-2.5 text-body text-fg">
+            {renderParagraphs(message.content)}
+          </div>
+        </div>
+      );
+    }
+
+    const turnApprovals = message.runId ? (approvalsByRunId.get(message.runId) ?? []) : [];
+    for (const card of turnApprovals) {
+      matchedApprovalKeys.add(approvalCardKey(card));
+    }
+
+    return (
+      <article
+        key={message.id}
+        data-message-role="assistant"
+        className="space-y-3 text-body text-fg"
+      >
+        {message.steps && message.steps.length > 0 && (
+          <StepTimeline
+            steps={message.steps}
+            summary={capsuleSummary(message)}
+            running={message.status === "streaming"}
+          />
+        )}
+        {turnApprovals.map((card) => {
+          const key = approvalCardKey(card);
+          return (
+            <ApprovalCard
+              key={key}
+              item={card}
+              autoFocus={key === latestPendingKey}
+              onResolve={onResolveApproval}
+            />
+          );
+        })}
+        {message.content.length > 0 && renderParagraphs(message.content)}
+        {message.status === "streaming" &&
+          (message.steps?.length ?? 0) === 0 &&
+          turnApprovals.length === 0 && (
+            <p role="status" className="flex items-center gap-2 text-ui text-fg-secondary">
+              <span
+                className="size-1.5 rounded-full bg-fg-secondary animate-breathe"
+                aria-hidden
+              />
+              <span>{streamingLabel(message)}</span>
+            </p>
+          )}
+        {message.status === "cancelled" && (
+          <p className="text-meta text-fg-secondary">已停止生成</p>
+        )}
+        {message.status === "max_steps_exceeded" && (
+          <p className="text-meta text-fg-secondary">已达到单轮最大步数上限</p>
+        )}
+        {message.status === "failed" && message.content.length === 0 && (
+          <p className="text-meta text-fg-secondary">本次回复未完成</p>
+        )}
+      </article>
+    );
+  });
+
+  const orphanApprovals = approvals.filter((item) => !matchedApprovalKeys.has(approvalCardKey(item)));
+
   return (
     <div className="flex flex-1 flex-col">
-      {messages.length === 0 ? (
+      {messages.length === 0 && orphanApprovals.length === 0 ? (
         <ChatEmptyState
           isDesktop={isDesktop}
           runtimeStatus={runtimeStatus}
@@ -222,51 +348,18 @@ export function ChatWorkspace({
           aria-label="对话记录"
           className="mx-auto flex w-full max-w-[680px] flex-1 flex-col gap-7 px-6 pt-6 pb-8"
         >
-          {messages.map((message) =>
-            message.role === "user" ? (
-              <div key={message.id} data-message-role="user" className="flex justify-end">
-                <div className="max-w-[78%] space-y-3 rounded-lg bg-surface-subtle px-4 py-2.5 text-body text-fg">
-                  {renderParagraphs(message.content)}
-                </div>
-              </div>
-            ) : (
-              <article
-                key={message.id}
-                data-message-role="assistant"
-                className="space-y-3 text-body text-fg"
-              >
-                {message.steps && message.steps.length > 0 && (
-                  <StepTimeline
-                    steps={message.steps}
-                    summary={capsuleSummary(message)}
-                    running={message.status === "streaming"}
-                  />
-                )}
-                {message.content.length > 0 && renderParagraphs(message.content)}
-                {message.status === "streaming" && (message.steps?.length ?? 0) === 0 && (
-                  <p
-                    role="status"
-                    className="flex items-center gap-2 text-ui text-fg-secondary"
-                  >
-                    <span
-                      className="size-1.5 rounded-full bg-fg-secondary animate-breathe"
-                      aria-hidden
-                    />
-                    <span>{streamingLabel(message)}</span>
-                  </p>
-                )}
-                {message.status === "cancelled" && (
-                  <p className="text-meta text-fg-secondary">已停止生成</p>
-                )}
-                {message.status === "max_steps_exceeded" && (
-                  <p className="text-meta text-fg-secondary">已达到单轮最大步数上限</p>
-                )}
-                {message.status === "failed" && message.content.length === 0 && (
-                  <p className="text-meta text-fg-secondary">本次回复未完成</p>
-                )}
-              </article>
-            ),
-          )}
+          {renderedMessages}
+          {orphanApprovals.map((card) => {
+            const key = approvalCardKey(card);
+            return (
+              <ApprovalCard
+                key={key}
+                item={card}
+                autoFocus={key === latestPendingKey}
+                onResolve={onResolveApproval}
+              />
+            );
+          })}
         </div>
       )}
 
@@ -281,6 +374,25 @@ export function ChatWorkspace({
               <Button variant="outline" className="h-7 shrink-0 px-2.5" onClick={onOpenSettings}>
                 前往设置
               </Button>
+            )}
+            {chatError.code === "INVALID_WORKSPACE" && (
+              <div className="flex shrink-0 items-center gap-1.5">
+                <Button
+                  variant="outline"
+                  className="h-7 px-2.5"
+                  disabled={!isDesktop || isStreaming || workspaceSaving}
+                  onClick={() => void onPickWorkspace()}
+                >
+                  重选工作区
+                </Button>
+                <Button
+                  className="h-7 px-2.5"
+                  disabled={!isDesktop || isStreaming || workspaceSaving}
+                  onClick={() => void onClearWorkspace()}
+                >
+                  解除绑定
+                </Button>
+              </div>
             )}
           </div>
         )}
@@ -306,9 +418,21 @@ export function ChatWorkspace({
               className="-ml-1.5 h-7 gap-1 px-2"
               onClick={onOpenSettings}
             >
-              <span className="max-w-[240px] truncate">{modelLabel}</span>
+              <span className="max-w-[200px] truncate">{modelLabel}</span>
               <ChevronDown size={14} strokeWidth={1.6} aria-hidden />
             </Button>
+            <WorkspacePicker
+              key={sessionKey}
+              isDesktop={isDesktop}
+              workspaceRoot={workspaceRoot}
+              disabled={isStreaming || sessionLoading}
+              saving={workspaceSaving}
+              error={workspaceError}
+              onPickDirectory={onPickWorkspace}
+              onApplyPath={onApplyWorkspacePath}
+              onClearWorkspace={onClearWorkspace}
+              onClearError={onClearWorkspaceError}
+            />
             {isStreaming ? (
               <Button
                 variant="ink"
