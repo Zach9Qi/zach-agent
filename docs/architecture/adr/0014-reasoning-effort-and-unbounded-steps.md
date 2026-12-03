@@ -17,7 +17,7 @@ updated: 2026-12-03
 
 人类决定（2026-12-03）：推理强度按“连接配置 × 模型”单独设置，在输入舱选模型时可为该模型选择档位；Anthropic 采用 `output_config.effort` 方案；步数默认不设上限，在设置页单独配置。
 
-本决策演进 ADR-0007 的 `ReasoningConfig` 与 `TurnRequest.max_steps`，演进 [ADR-0013](0013-multi-profile-providers-and-persistent-policy.md) 的 `connection.json`、`ProviderProfileDto`、`RuntimeStatusDto` 与 IPC 命令清单。不改 SQLite Schema v3。
+本决策演进 ADR-0007 的 `ReasoningConfig` 与 `TurnRequest.max_steps`，演进 [ADR-0013](0013-multi-profile-providers-and-persistent-policy.md) 的 `connection.json`、`ProviderProfileDto`、`RuntimeStatusDto` 与 IPC 命令清单。演进 [ADR-0013](0013-multi-profile-providers-and-persistent-policy.md) 时同步修订其第 2 节 `connection.json` 结构、第 4 节命令计数与第 5 节 `ModelSwitcher` 描述。不改 SQLite Schema v3。
 
 ## 决策
 
@@ -32,15 +32,25 @@ updated: 2026-12-03
 
    单一真相源为 `agent-core` 的纯函数 `ProtocolKind::supported_reasoning_efforts()`；`src-tauri` 保存校验与前端选项都由它派生（前端经 `RuntimeStatusDto` 下发，不在 TS 里另抄一份）。
 3. **不悄悄降档**：适配器把档位原样映射为线上同名字符串，不按模型裁剪或降级。具体模型不支持某档时由上游返回 4xx，按现有 `PROVIDER_ERROR` 路径脱敏后原样展示给用户。适配器收到本协议不支持的档位（只可能来自绕过保存校验的调用）时返回 `CoreError::InvalidInput`，不发请求。
-4. **Anthropic 编码**：`reasoning` 为 `Some` 时发送 `thinking: {type: "adaptive"}` 与 `output_config: {effort}`；为 `None` 时两个字段都不发送。删除 `type: "enabled"` 与 `budget_tokens` 编码路径。默认 `max_tokens` 按档位取值：未设置与 `low` / `medium` / `high` 为 `32_000`，`xhigh` / `max` 为 `64_000`（官方建议 `xhigh`/`max` 从 64k 起步；思考与回复共用该上限）。`TurnRequest.max_tokens` 显式给值时以显式值为准。
+4. **Anthropic 编码**：`reasoning` 为 `Some` 时发送 `thinking: {type: "adaptive"}` 与 `output_config: {effort}`；为 `None` 时两个字段都不发送。删除 `type: "enabled"` 与 `budget_tokens` 编码路径。`reasoning` 为 `Some` 且 `temperature` 为 `Some` 时返回 `CoreError::InvalidInput`，不发请求（思考与自定义温度不兼容；桌面端从不设 `temperature`）。
+   - `provider-anthropic` 新增纯函数 `default_max_tokens(effort: Option<ReasoningEffort>) -> u32`：未设置与 `low` / `medium` / `high` 为 `32_000`，`xhigh` / `max` 为 `64_000`（官方建议 `xhigh`/`max` 从 64k 起步；思考与回复共用该上限）。
+   - 编码器取 `request.max_tokens.unwrap_or(default_max_tokens(effort))`。删除 `DEFAULT_MAX_TOKENS`、`AnthropicConfig.default_max_tokens` 字段与 `encode_request` 的 `default_max_tokens` 参数，档位表是唯一来源。
 5. **OpenAI 编码**：Chat Completions 发送 `reasoning_effort: "<档位>"`；Responses 发送 `reasoning: {effort: "<档位>", summary: "auto"}`。`None` 时均不发送。Responses 的 `include: ["reasoning.encrypted_content"]` 行为不变。
-6. **按模型持久化**：`connection.json` 的每个 Profile 新增 `reasoningEfforts: { [model: string]: ReasoningEffortDto }`，缺省为空表；某模型没有条目即“默认”。键必须属于该 Profile 的可用模型（`syncedModels ∪ customModels`）；保存 Profile 或同步模型后，不再可用的模型条目随之删除（与 ADR-0013 激活态封闭收敛一致）。删除 Profile 时条目一并删除。`ProviderProfileDto` 增加同名字段与 `supportedReasoningEfforts: ReasoningEffortDto[]`。
-7. **步数默认不设上限**：`TurnRequest.max_steps` 改为 `Option<NonZeroU32>`，`None` 表示不设上限，删除 `DEFAULT_MAX_STEPS`；`TurnRequest::new` 默认 `None`；`max_steps == 0` 由类型排除，删除对应运行期校验。不设上限时循环以 `u32::MAX` 作为步序号的物理边界，届时按 `MaxStepsExceeded` 收口。`RunOutcome::MaxStepsExceeded` 与 `CoreError::MaxStepsExceeded { max_steps }` 保留。用户靠停止按钮与 `cancel_run` 终止失控循环；上下文由 `context-budget` 裁剪。`connection.json` 根结构新增 `maxSteps: number | null`（`null` 不设上限，非空时取值 `1..=1000`），缺省 `null`；`RuntimeStatusDto` 增加同名字段。
-8. **IPC**：新增 2 个命令，命令清单由 16 项增至 18 项，`capabilities/default.json` 同步授权：
+6. **按模型持久化**：`connection.json` 的每个 Profile 新增 `reasoningEfforts: { [model: string]: ReasoningEffortDto }`，缺省为空表；某模型没有条目即“默认”。`ProviderProfileDto` 增加同名字段与 `supportedReasoningEfforts: ReasoningEffortDto[]`。条目有效的条件是：键属于该 Profile 的可用模型（`syncedModels ∪ customModels`），且档位属于该 Profile 协议的可选档位。
+   - **只由 `set_model_reasoning_effort` 写入**：`SaveProviderProfileInput` 不携带 `reasoningEfforts`。`save_provider_profile`（包括保存经 `sync_provider_models` 拿到的模型列表）从已存的同 ID Profile 复制原表，再删掉无效条目：模型不再可用，或改了协议后档位不在新协议可选档位内。保存从不因推理强度条目失败。`sync_provider_models` 只返回列表、不写盘（ADR-0013 第 2 节不变）。
+   - **加载不失败**：读取 `connection.json` 时只按 serde 校验档位字符串；无效条目在内存里删掉，下次写盘时落定，不触发 `validate_connection_store_config` 的整文件回退。
+   - 删除 Profile 时条目一并删除。
+7. **步数默认不设上限**：`TurnRequest.max_steps` 改为 `Option<NonZeroU32>`，`None` 表示不设上限，删除 `DEFAULT_MAX_STEPS`；`TurnRequest::new` 默认 `None`；`max_steps == 0` 由类型排除，删除对应运行期校验。不设上限时循环以 `u32::MAX` 作为步序号的物理边界，届时按 `MaxStepsExceeded` 收口。`RunOutcome::MaxStepsExceeded` 保留。`CoreError::MaxStepsExceeded { max_steps }` 是从未被运行时构造的死变体，与 `src-tauri/src/dto.rs` 中的映射分支一并删除。用户靠停止按钮与 `cancel_run` 终止失控循环；上下文由 `context-budget` 裁剪。`connection.json` 根结构新增 `maxSteps: number | null`（`null` 不设上限，非空时取值 `1..=1000`），缺省 `null`；`RuntimeStatusDto` 增加同名字段。
+8. **Anthropic 输出上限与上下文预算联动**：
+   - `AnthropicProfileOptionsDto` 新增可选 `maxOutputTokens: number | null`（取值 `1..=1_000_000`，缺省 `null`），人类 2026-12-03 选定，供输出上限较小的旧模型与第三方兼容网关手动压低。
+   - `send_message` 对 Anthropic Profile 先算期望输出 `desired = maxOutputTokens ?? default_max_tokens(effort)`，再按 `context-budget` 的预留规则得到实际可用输出 `output = min(desired, window × 25% − safety_margin, …)`（`context-budget` 新增纯函数 `effective_output_tokens(window, &config) -> u64`，与 `compute_input_budget` 共用同一封顶算法，结果至少为 1），写入 `TurnRequest.max_tokens = Some(output)`；本次运行的 `ContextBudgetPlugin` 用 `output_reserve_tokens = output` 构造。
+   - 不变式：`输入预算 + max_tokens + safety_margin ≤ 模型窗口`。例：200k 窗口下 `high` 发送 `32000`，`xhigh` 受 25% 封顶发送 `48976`（`50000 − 1024`）。这是按窗口收紧输出，不是换档：`output_config.effort` 照原值发送。
+   - OpenAI 两协议不发 `max_tokens`，预留沿用 `context-budget` 默认值，不在本任务范围。
+9. **IPC**：新增 2 个命令，命令清单由 16 项增至 18 项，`capabilities/default.json` 同步授权：
    - `set_model_reasoning_effort({ input: { profileId, model, effort: ReasoningEffortDto | null } }) -> RuntimeStatusDto`：Profile 不存在、模型不在该 Profile 可用列表、档位不在该协议可选档位内时返回 `INVALID_INPUT` 且文件不变；`null` 删除条目。
    - `set_max_steps({ input: { maxSteps: number | null } }) -> RuntimeStatusDto`：越界返回 `INVALID_INPUT` 且文件不变。
    `send_message` 在既有单次快照里按激活的 `(profileId, model)` 读取推理强度、读取 `maxSteps`，写入 `TurnRequest`；同一次运行内修改设置不影响正在进行的运行。
-9. **前端**：输入舱 `ModelSwitcher` 浮层的每个模型行旁有该模型的推理强度选择（“默认”加该协议可选档位），触发按钮显示“模型名 · 档位”（“默认”时只显示模型名）。设置页“通用”分组增加“单轮最大步数”行（“不限”开关加数值输入）。档位中文标签：`none` 关闭、`minimal` 最低、`low` 低、`medium` 中、`high` 高、`xhigh` 极高、`max` 最高。
+10. **前端**：输入舱 `ModelSwitcher` 浮层的每个模型行有展开按钮，展开后在该行下方内联显示单选组（`role="radiogroup"`，“默认”加该协议可选档位）。单选组渲染在 `ModelSwitcher` 自身 DOM 内，不用 T-028 基于 portal 的 `Select`，避免浮层的外部点击判定把选项点击当成外部点击而关闭浮层。只改档位不切换激活模型，选择后浮层保持打开。触发按钮显示“模型名 · 档位”（“默认”时只显示模型名）。Anthropic 连接配置表单增加“最大输出 Token”可选输入。设置页“通用”分组增加“单轮最大步数”行（“不限”开关加数值输入）。档位中文标签：`none` 关闭、`minimal` 最低、`low` 低、`medium` 中、`high` 高、`xhigh` 极高、`max` 最高。
 
 ## 备选方案与放弃原因
 
@@ -58,12 +68,14 @@ updated: 2026-12-03
 - 好：可选档位只有一个真相源，前后端不会各抄一份。
 - 坏：具体模型不支持所选档位时，要等请求发出后才报错。
 - 坏：不设上限时，模型陷入工具循环会持续消耗 Token，直到用户点停止。
-- 坏：Anthropic 默认 `max_tokens` 从 4096 提高到 32000/64000，输出上限低于 32000 的旧模型会返回 400，错误按决策 3 原样展示。
+- 坏：Anthropic 默认 `max_tokens` 从 4096 提高到 32000/64000，输出上限低于该值的旧模型或网关会返回 400；用户需在连接配置里填“最大输出 Token”。
+- 坏：Anthropic 每次运行的输入预算随输出上限变化，`xhigh`/`max` 下长对话更早触发裁剪。
 - 中性：`connection.json` 新字段带 `#[serde(default)]`，旧文件缺字段时读为空表 / `null`；这是字段缺省语义，不是兼容层。
 
 ## 如何机械地守住这个决策
 
 - `crates/agent-core` 单测：`ReasoningEffort` 七个值序列化为 `none`/`minimal`/`low`/`medium`/`high`/`xhigh`/`max` 并可往返；`supported_reasoning_efforts()` 三协议返回值与决策 2 的表逐项相等；`TurnRequest::new` 的 `max_steps` 为 `None`；`None` 时 mock provider 连续 `ToolUse` 超过 16 步仍继续、取消后以 `Cancelled` 收口。
-- 三个适配器编码单测逐档断言请求体；Anthropic 收到 `none`/`minimal` 返回 `InvalidInput`；结构测试断言 `crates/provider-anthropic/src` 不再出现 `budget_tokens`。
-- `src-tauri/tests/ipc_contract.rs` 金标：`ProviderProfileDto`/`RuntimeStatusDto` 新字段、两个新命令的入参与 `INVALID_INPUT` 分支、模型移除后条目收敛；18 项命令的 ACL 正/负向测试。
-- `src/test/ipc-golden-contract.test.ts` 同步金标；前端档位选项只从 `supportedReasoningEfforts` 渲染（组件测试断言 Anthropic 配置下不出现“关闭”“最低”）。
+- 三个适配器编码单测逐档断言请求体，Anthropic 测试经与 `lib.rs` 调用一致的 `encode_request(&request)` 签名；Anthropic 收到 `none`/`minimal`、或 `reasoning` 与 `temperature` 同时设置时返回 `InvalidInput`；结构测试断言 `crates/provider-anthropic/src` 不再出现 `budget_tokens`。
+- `src-tauri` 集成测试：Anthropic Profile 在 `xhigh` 与填了 `maxOutputTokens` 两种情况下，断言 `compute_input_budget + TurnRequest.max_tokens + safety_margin ≤ resolve_model_context_window(model)`。
+- `src-tauri/tests/ipc_contract.rs` 金标：`ProviderProfileDto`/`RuntimeStatusDto` 新字段、两个新命令的入参与 `INVALID_INPUT` 分支；保存 Profile 只改名时 `reasoningEfforts` 不变、移除模型或改协议后无效条目被删且保存成功；含无效条目的 `connection.json` 加载后不回退默认配置；18 项命令的 ACL 正/负向测试。
+- `src/test/ipc-golden-contract.test.ts` 同步金标；前端档位选项只从 `supportedReasoningEfforts` 渲染（组件测试断言 Anthropic 配置下不出现“关闭”“最低”）；`ModelSwitcher` 组件测试用 `userEvent`（含 pointerdown）选择档位，断言命令被调用且浮层保持打开。
