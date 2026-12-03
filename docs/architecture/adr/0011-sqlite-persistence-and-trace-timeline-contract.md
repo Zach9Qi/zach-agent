@@ -1,6 +1,6 @@
 ---
 status: accepted
-updated: 2026-12-02
+updated: 2026-12-03
 ---
 
 # ADR-0011 会话持久化、Trace 全链路与步骤时间轴契约
@@ -29,17 +29,7 @@ updated: 2026-12-02
 ### 2. 多轮关联与 SQLite Schema v2（演进 ADR-0007 / ADR-0008）
 
 - **`turn_seq` 锚点规则**：`TraceEntry` 新增 `#[serde(default)] pub run_id: String` 与 `#[serde(default)] pub turn_seq: u64`。若本轮 `TurnRequest.messages` 含 `Role::User` 消息，取**本轮写入的末条 `Role::User` 消息的 `seq`**；否则取持久化历史中**末条 `Role::User` 消息的 `seq`**；历史亦无 `Role::User` 时取 `0`。
-- **Schema v1 → v2 无损迁移**：`storage-sqlite::CURRENT_SCHEMA_VERSION` 升至 `2`。`configure_and_migrate` 在 `BEGIN IMMEDIATE` 事务中执行：`user_version == 0` 直接建 v2 表并设 `2`；`user_version == 1` 无损升级如下，`< 0 || > 2` 零侵入拒绝：
-  ```sql
-  ALTER TABLE traces ADD COLUMN turn_seq INTEGER NOT NULL DEFAULT 0;
-  ALTER TABLE traces ADD COLUMN run_id TEXT NOT NULL DEFAULT '';
-  ALTER TABLE traces ADD COLUMN status TEXT NOT NULL DEFAULT 'completed';
-  ALTER TABLE traces ADD COLUMN error TEXT NULL;
-  DROP INDEX IF EXISTS idx_traces_session_step;
-  CREATE INDEX IF NOT EXISTS idx_traces_session_turn_step
-      ON traces (session_id, turn_seq ASC, step_index ASC, created_at_ms ASC, id ASC);
-  PRAGMA user_version = 2;
-  ```
+- **Schema v2**：`storage-sqlite::CURRENT_SCHEMA_VERSION` 为 `2`。`traces` 在 ADR-0008 v1 列之后追加 `turn_seq INTEGER NOT NULL`、`run_id TEXT NOT NULL`、`status TEXT NOT NULL`、`error TEXT NULL`（均由写入方显式给出，不设默认值），并以 `idx_traces_session_turn_step (session_id, turn_seq ASC, step_index ASC, created_at_ms ASC, id ASC)` 取代 v1 的 `idx_traces_session_step`。`configure_and_init_schema` 在 `BEGIN IMMEDIATE` 事务中对 `user_version == 0` 直接建 v2 表并设 `2`，`== 2` 不动，其余取值零侵入拒绝。2026-12-03 修订（[T-021](../../specs/T-021-sqlite-schema-single-version.md)）：按 AGENTS.md“发布前不做兼容”删除原 v1 → v2 无损迁移，v1 库被拒绝并提示删除重建。
 - `load_traces` 按 `turn_seq ASC, step_index ASC, created_at_ms ASC, id ASC` 返回；`append_traces` 对 `TraceEntry.error` 同步执行内联凭据脱敏；`storage-sqlite` 公开导出 `redact_tool_arguments`、`redact_tool_output`、`redact_text` 供 `src-tauri` 复用。
 
 ### 3. `Storage` SPI 会话管理扩展（演进 ADR-0007 / ADR-0008）
@@ -118,6 +108,6 @@ updated: 2026-12-02
 ## 如何机械地守住这个决策
 
 - `crates/agent-core/` 测试锁定 `TraceEntry.id` 唯一性、多 `User`/空入参 `turn_seq` 规则、三路径写盘、`append_messages` 取消跳过 `append_traces` 及审批取消不发 `StepFinished`。
-- `crates/storage-sqlite/` 锁定 v1→v2 迁移（含 `status` 回填）、高版本拒绝、级联删除、`rename_session` 不改时间和 `TraceEntry.error` 脱敏。
+- `crates/storage-sqlite/` 锁定 v2 直建列形状、非当前版本（含 v1）零侵入拒绝、级联删除、`rename_session` 不改时间和 `TraceEntry.error` 脱敏。
 - `src-tauri/tests/` 锁定 9 命令 ACL 正负向、`DeleteSlotGuard` + 二次 `get_session` 并发竞态、`SessionDetailDto` 对 `Role::Tool` / `opaque` / 全量敏感模式零残留、以及前端 Vitest/E2E 共享黄金 DTO 契约。
 - 前端门禁锁定分层与 `design-guard`，单测防退化检查左栏无 `bg-danger-soft` / `bg-surface-subtle` 及双模式截图验收。

@@ -58,7 +58,7 @@ fn build_main_window<R: tauri::Runtime>(
 ///
 /// 传入 `Some(runtime)` 时立即通过 `Builder::manage` 注册测试运行时（内存钥匙串、临时配置路径与无代理 HTTP 客户端）；
 /// 传入 `None` 时在 `.setup` 中基于 `app_config_dir/connection.json`、`app_data_dir/zach-agent.sqlite`
-/// 与系统钥匙串初始化默认持久化运行时（数据库损坏或高版本直接拒绝启动且绝不覆盖原文件）。
+/// 与系统钥匙串初始化默认持久化运行时（数据库损坏或非当前 Schema 版本直接拒绝启动且绝不覆盖原文件；发布前不迁移，须删库重建）。
 pub fn configure_builder<R: tauri::Runtime>(
     mut builder: tauri::Builder<R>,
     runtime: Option<ChatRuntime>,

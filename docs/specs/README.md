@@ -1,6 +1,6 @@
 ---
 status: active
-updated: 2026-12-02
+updated: 2026-12-03
 ---
 
 # 任务规格
@@ -30,3 +30,4 @@ updated: 2026-12-02
 | T-018 | [左栏会话持久化、列表与切换](T-018-session-list-and-sqlite-persistence.md) | done | high | T-013、T-016 |
 | T-019 | [汇总胶囊与步骤时间轴（含 Trace 全链路落盘与读取）](T-019-trace-timeline-and-persistence.md) | done | high | T-013、T-016、T-018 |
 | T-020 | [审批策略引擎](T-020-approval-policy.md) | done | high | T-009 |
+| T-021 | [SQLite Schema 单版本直建，删除 v1→v2 迁移](T-021-sqlite-schema-single-version.md) | done | low | T-019 |

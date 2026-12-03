@@ -68,10 +68,10 @@ impl fmt::Debug for SqliteStorage {
 }
 
 impl SqliteStorage {
-    /// 打开或创建单文件 SQLite 数据库，启用 WAL/外键并执行 `PRAGMA user_version` 迁移。
+    /// 打开或创建单文件 SQLite 数据库，启用 WAL/外键并为空库建当前 Schema。
     ///
     /// - 路径为空、纯空白或 `":memory:"` 返回 `CoreError::InvalidInput`；
-    /// - 遇到无法打开的文件路径或不受支持的高版本/负版本 Schema 返回 `CoreError::Storage`。
+    /// - 遇到无法打开的文件路径或非当前版本的 Schema（不迁移，须删库重建）返回 `CoreError::Storage`。
     pub fn open(path: impl AsRef<Path>) -> Result<Self, CoreError> {
         let path_ref = path.as_ref();
         if path_ref.as_os_str().is_empty() || path_ref.to_str().is_some_and(|s| s.trim().is_empty())
@@ -94,19 +94,25 @@ impl SqliteStorage {
         let mut conn = Connection::open(path_ref).map_err(|err| CoreError::Storage {
             message: format!("打开 SQLite 数据库失败: {err}"),
         })?;
-        schema::configure_and_migrate(&mut conn, true)?;
+        // 附上库文件路径：版本被拒时用户需据此找到并删除本地库。
+        schema::configure_and_init_schema(&mut conn, true).map_err(|err| match err {
+            CoreError::Storage { message } => CoreError::Storage {
+                message: format!("{message}（数据库文件：`{}`）", path_ref.display()),
+            },
+            other => other,
+        })?;
         Ok(Self {
             conn: Arc::new(Mutex::new(conn)),
             path: Some(path_ref.to_path_buf()),
         })
     }
 
-    /// 打开内存 SQLite 数据库（启用外键并完成 v1 迁移），适用于单元测试与临时场景。
+    /// 打开内存 SQLite 数据库（启用外键并建当前 Schema），适用于单元测试与临时场景。
     pub fn open_in_memory() -> Result<Self, CoreError> {
         let mut conn = Connection::open_in_memory().map_err(|err| CoreError::Storage {
             message: format!("打开内存 SQLite 数据库失败: {err}"),
         })?;
-        schema::configure_and_migrate(&mut conn, false)?;
+        schema::configure_and_init_schema(&mut conn, false)?;
         Ok(Self {
             conn: Arc::new(Mutex::new(conn)),
             path: None,
@@ -1129,8 +1135,10 @@ mod tests {
                     "INSERT INTO traces (
                         id, session_id, step_index, model, duration_ms, stop_reason_json,
                         input_tokens, output_tokens, cache_read_tokens, cache_creation_tokens,
-                        reasoning_tokens, total_tokens, tool_calls_json, created_at_ms
-                     ) VALUES ('bad-t', 'corrupt', -1, NULL, 10, NULL, 1, 1, NULL, NULL, NULL, NULL, '[]', 3)",
+                        reasoning_tokens, total_tokens, tool_calls_json, created_at_ms,
+                        turn_seq, run_id, status
+                     ) VALUES ('bad-t', 'corrupt', -1, NULL, 10, NULL, 1, 1, NULL, NULL, NULL, NULL, '[]', 3,
+                               0, 'r', 'completed')",
                     [],
                 )
                 .expect("注入损坏 Trace 失败");
