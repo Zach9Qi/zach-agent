@@ -1904,6 +1904,18 @@ async fn rejects_v1_file_db_without_touching_it_and_hints_rebuild() {
         matches!(&err, CoreError::Storage { message } if message.contains("删除")),
         "错误须为 Storage 并提示删除本地库重建：{err:?}"
     );
+    // 用户须能据此找到库文件，并连同 WAL 旁路文件一起删除，避免残留 WAL 回放进新库。
+    let CoreError::Storage { message } = &err else {
+        unreachable!("上一条断言已限定为 Storage 错误");
+    };
+    assert!(
+        message.contains(&path.display().to_string()),
+        "错误须带库文件路径：{message}"
+    );
+    assert!(
+        message.contains("-wal") && message.contains("-shm"),
+        "错误须提示一并删除 -wal/-shm：{message}"
+    );
 
     let raw = Connection::open(&path).expect("原生连接失败");
     let version: i32 = raw

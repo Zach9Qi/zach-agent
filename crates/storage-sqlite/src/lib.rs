@@ -94,7 +94,13 @@ impl SqliteStorage {
         let mut conn = Connection::open(path_ref).map_err(|err| CoreError::Storage {
             message: format!("打开 SQLite 数据库失败: {err}"),
         })?;
-        schema::configure_and_init_schema(&mut conn, true)?;
+        // 附上库文件路径：版本被拒时用户需据此找到并删除本地库。
+        schema::configure_and_init_schema(&mut conn, true).map_err(|err| match err {
+            CoreError::Storage { message } => CoreError::Storage {
+                message: format!("{message}（数据库文件：`{}`）", path_ref.display()),
+            },
+            other => other,
+        })?;
         Ok(Self {
             conn: Arc::new(Mutex::new(conn)),
             path: Some(path_ref.to_path_buf()),

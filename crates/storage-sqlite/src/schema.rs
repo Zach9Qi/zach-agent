@@ -155,7 +155,8 @@ fn ensure_supported_version(found: i32, current: i32) -> Result<(), CoreError> {
         return Err(CoreError::Storage {
             message: format!(
                 "不支持的 SQLite Schema 版本 {found}（当前仅支持 {current}）。\
-                 首个正式版本前不做数据迁移，请删除本地数据库文件后重启以重建"
+                 首个正式版本前不做数据迁移，请删除本地数据库文件\
+                 （连同同目录的 -wal、-shm 文件）后重启以重建"
             ),
         });
     }
@@ -364,16 +365,25 @@ mod tests {
                 "error",
             ]
         );
-        let status_default: Option<String> = fresh
-            .query_row(
-                "SELECT dflt_value FROM pragma_table_info('traces') WHERE name = 'status'",
-                [],
-                |r| r.get(0),
+        // 新增列由写入方显式给出；漏绑时应触发 NOT NULL 报错，而不是静默写入回填值。
+        let defaults: Vec<(String, Option<String>)> = fresh
+            .prepare(
+                "SELECT name, dflt_value FROM pragma_table_info('traces') \
+                 WHERE name IN ('turn_seq', 'run_id', 'status') ORDER BY cid ASC",
             )
-            .expect("读取 status 默认值失败");
+            .expect("查询列默认值失败")
+            .query_map([], |r| Ok((r.get(0)?, r.get(1)?)))
+            .expect("映射列默认值失败")
+            .collect::<Result<Vec<_>, _>>()
+            .expect("收集列默认值失败");
         assert_eq!(
-            status_default, None,
-            "status 由写入方显式给出，不设回填默认值"
+            defaults,
+            vec![
+                ("turn_seq".to_owned(), None),
+                ("run_id".to_owned(), None),
+                ("status".to_owned(), None),
+            ],
+            "turn_seq/run_id/status 不设回填默认值"
         );
     }
 }
