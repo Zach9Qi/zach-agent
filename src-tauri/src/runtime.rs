@@ -14,11 +14,12 @@ use std::time::{SystemTime, UNIX_EPOCH};
 
 use agent_core::{
     AgentEvent, AgentRuntime, ApprovalBroker, ApprovalDecision, BoxFuture, CancelSource,
-    ContentBlock, CoreError, CredentialStore, DEFAULT_MAX_STEPS, Hook, Message, ModelProvider,
-    RiskLevel, Role, RunOutcome, SecretString, SessionRecord, Storage, StoredMessage, TokenUsage,
-    Tool, ToolCallContext, TraceEntry, TurnRequest,
+    ContentBlock, Context, CoreError, CredentialStore, DEFAULT_MAX_STEPS, Hook, Message,
+    ModelProvider, RiskLevel, Role, RunOutcome, SecretString, SessionRecord, Storage,
+    StoredMessage, TokenUsage, Tool, ToolCallContext, TraceEntry, TurnRequest,
 };
 use approval_policy::{ApprovalPolicyEngine, PolicyRule};
+use context_budget::{ContextBudgetPlugin, resolve_model_context_window};
 use provider_anthropic::{AnthropicConfig, AnthropicProvider};
 use provider_openai_chat::{OpenAiChatConfig, OpenAiChatProvider};
 use provider_openai_responses::{OpenAiResponsesConfig, OpenAiResponsesProvider};
@@ -790,6 +791,7 @@ pub struct ChatRuntime {
     policy_write_lock: tokio::sync::Mutex<()>,
     credentials: Arc<dyn CredentialStore>,
     storage: Arc<dyn Storage>,
+    context: Arc<dyn Context>,
     tools: Vec<Arc<dyn Tool>>,
     extra_policy_rules: Vec<PolicyRule>,
     runs: Arc<RunRegistry>,
@@ -846,6 +848,7 @@ impl ChatRuntime {
             policy_write_lock: tokio::sync::Mutex::new(()),
             credentials,
             storage: Arc::new(InMemoryStorage::new()),
+            context: Arc::new(ContextBudgetPlugin::default()),
             tools: Vec::new(),
             extra_policy_rules: Vec::new(),
             runs: Arc::new(RunRegistry::new()),
@@ -870,6 +873,13 @@ impl ChatRuntime {
     #[must_use]
     pub fn with_storage(mut self, storage: Arc<dyn Storage>) -> Self {
         self.storage = storage;
+        self
+    }
+
+    /// 替换上下文预算插件（默认装配 `ContextBudgetPlugin::default()`，供集成测试或扩展替换）。
+    #[must_use]
+    pub fn with_context(mut self, context: Arc<dyn Context>) -> Self {
+        self.context = context;
         self
     }
 
@@ -1567,10 +1577,13 @@ impl ChatRuntime {
             self.build_provider_for_profile(&active_profile, Arc::clone(&self.credentials))?;
         let agent_runtime = AgentRuntime::new(provider)
             .with_storage(Arc::clone(&self.storage))
+            .with_context(Arc::clone(&self.context))
             .with_tools(run_tools)
             .with_hooks(run_hooks)
             .with_approval_handler(approval_broker);
 
+        let max_context_tokens =
+            resolve_model_context_window(active_profile.protocol.into(), &active_model);
         let mut turn_request = TurnRequest::new(
             session_id.clone(),
             active_model,
@@ -1581,6 +1594,7 @@ impl ChatRuntime {
                 }],
             }],
         );
+        turn_request.max_context_tokens = Some(max_context_tokens);
         turn_request.max_steps = self.max_steps;
         // Trace 以宿主 run_id 为前缀，流事件信封与落盘 Trace 共用同一运行标识。
         turn_request.run_id = Some(run_id.clone());

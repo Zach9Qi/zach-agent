@@ -571,6 +571,17 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "be95d4a884358a21a199689323c29e9256b4a1b315e22f183d155422041d3a9a"
 
 [[package]]
+name = "context-budget"
+version = "0.1.0"
+dependencies = [
+ "agent-core",
+ "futures-core",
+ "serde",
+ "serde_json",
+ "toml",
+]
+
+[[package]]
 name = "cookie"
 version = "0.18.3"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -5624,6 +5635,7 @@ version = "0.1.0"
 dependencies = [
  "agent-core",
  "approval-policy",
+ "context-budget",
  "keyring",
  "provider-anthropic",
  "provider-openai-chat",

@@ -15,6 +15,7 @@ crate-type = ["staticlib", "cdylib", "rlib"]
 [dependencies]
 agent-core = { path = "../crates/agent-core" }
 approval-policy = { path = "../crates/approval-policy" }
+context-budget = { path = "../crates/context-budget" }
 # 各平台原生后端在下方按 target 追加特性；不开任何后端特性时 keyring 只剩 mock 存储。
 keyring = "3.6.3"
 provider-anthropic = { path = "../crates/provider-anthropic" }
