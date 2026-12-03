@@ -309,13 +309,15 @@ impl ToolOutputDto {
     }
 }
 
-/// 单次工具调用在时间轴上的状态。
+/// 单次工具调用在时间轴上的状态；`running` 仅由前端实时归并产生，
+/// `cancelled` 只来自 Trace 显式记录（ADR-0011 第 4、6 节），兜底步骤不会输出。
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum ToolCallStatusDto {
     Running,
     Completed,
     Error,
+    Cancelled,
 }
 
 /// 单步在时间轴上的状态；`running` 仅由前端实时归并产生，历史投影不会输出。

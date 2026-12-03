@@ -214,11 +214,89 @@ for (const scheme of ["light", "dark"] as const) {
       // 用户主动停止不是故障：被打断的工具行与“已中止”说明保持中性灰，时间轴内不出现 text-danger。
       await expect(toolRow.locator(".lucide-search")).toHaveClass(/text-fg-secondary/);
       await expect(toolRow.locator(".lucide-search")).not.toHaveClass(/text-danger/);
-      // 出参等宽块里也有中止文案（收折中），这里只取行下方的说明文字。
+      // 出参等宽块（收折中）用 pre 渲染，这里只取行下方的说明文字。
       await expect(transcript.locator("p", { hasText: "已中止" })).toBeVisible();
       await expect(transcript.locator("[data-step-timeline] .text-danger")).toHaveCount(0);
       await settle(page);
       await page.screenshot({ path: testInfo.outputPath(`t019-cancelled-${scheme}.png`) });
+
+      // T-026：被打断的工具收口为 cancelled，未收到出参，展开区以“已中止”占位而非“无输出”。
+      await toolRow.click();
+      const io = page.getByRole("region", { name: "grep 的入参与出参" });
+      await expect(io).toBeVisible();
+      await expect(io).toContainText("已中止");
+      await expect(io).not.toContainText("无输出");
+      await expect(transcript.locator("[data-step-timeline] .text-danger")).toHaveCount(0);
+      await settle(page);
+      await page.screenshot({ path: testInfo.outputPath(`t026-running-stop-${scheme}.png`) });
+    });
+
+    test("工具报错结束后停止：报错工具行保持 danger，另补中性“已中止”行", async ({ page }, testInfo) => {
+      const pageErrors: string[] = [];
+      page.on("pageerror", (error) => pageErrors.push(error.message));
+      await installTauriMock(page, {
+        runtimeStatus: { platform: "windows", apiKeyConfigured: true },
+        sendPlans: [
+          {
+            kind: "stream",
+            sessionId: "sess-err-stop",
+            runId: "run-err-stop",
+            chunks: [{ delayMs: 10, thinking: "先构建" }],
+            holdOpen: true,
+          },
+        ],
+      });
+      await page.goto("/");
+
+      const composer = page.getByLabel("输入消息");
+      await composer.fill("构建项目");
+      await composer.press("Enter");
+      const transcript = page.getByLabel("对话记录");
+      await expect(transcript.getByRole("status")).toContainText("正在思考");
+
+      await emitMockEvent(page, "run-err-stop", {
+        sessionId: "sess-err-stop",
+        runId: "run-err-stop",
+        seq: 50,
+        type: "tool_call_started",
+        stepIndex: 0,
+        toolUseId: "tu-build",
+        toolName: "run_cmd",
+        arguments: { cmd: "cargo build" },
+      });
+      await emitMockEvent(page, "run-err-stop", {
+        sessionId: "sess-err-stop",
+        runId: "run-err-stop",
+        seq: 51,
+        type: "tool_call_finished",
+        stepIndex: 0,
+        toolUseId: "tu-build",
+        toolName: "run_cmd",
+        output: { content: [{ type: "text", text: "退出码 101\n编译失败" }], isError: true },
+        durationMs: 420,
+      });
+      await expect(transcript.getByRole("status")).not.toContainText("正在执行 run_cmd");
+
+      await page.getByRole("button", { name: "停止生成" }).click();
+      await expect(transcript.getByText("已停止生成")).toBeVisible();
+      const capsule = transcript.getByRole("button", { name: /^已停止 1 步/ });
+      await expect(capsule).toBeVisible();
+      await capsule.click();
+      const list = transcript.getByRole("list", { name: "执行步骤" });
+      await expect(list).toBeVisible();
+      // 推理行 + 报错工具行 + 中性中止行。
+      const rows = list.getByRole("listitem");
+      await expect(rows).toHaveCount(3);
+      const toolItem = list.locator('[data-timeline-row="tool"]');
+      await expect(toolItem.locator(".lucide-terminal")).toHaveClass(/text-danger/);
+      await expect(toolItem.locator("p", { hasText: "退出码 101" })).toHaveClass(/text-danger/);
+      const abortedItem = list.locator('[data-timeline-row="abnormal"]');
+      await expect(abortedItem).toContainText("已中止");
+      await expect(abortedItem.locator(".text-danger")).toHaveCount(0);
+      await expect(abortedItem.locator(".lucide-circle-slash")).toHaveClass(/text-fg-secondary/);
+      await settle(page);
+      await page.screenshot({ path: testInfo.outputPath(`t026-error-stop-${scheme}.png`) });
+      expect(pageErrors).toEqual([]);
     });
   });
 }

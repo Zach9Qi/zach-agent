@@ -14,7 +14,7 @@ use agent_core::{
     ProtocolKind, ReasoningOpaque, Role, RunOutcome, SessionRecord, StopReason, Storage,
     StoredMessage, StreamBlockDelta, StreamBlockKind, TokenUsage, Tool, ToolCallContext,
     ToolDefinition, ToolOutput, ToolResultContent, TraceEntry, TraceStepStatus, TraceToolRecord,
-    TurnRequest,
+    TraceToolStatus, TurnRequest,
 };
 use futures_core::Stream;
 use rusqlite::Connection;
@@ -209,6 +209,7 @@ async fn reopen_file_restores_sessions_ir_messages_traces_and_updated_at() {
                 is_error: false,
             },
             duration_ms: 18,
+            status: TraceToolStatus::Completed,
         }],
         created_at_ms: 4000,
     };
@@ -1087,6 +1088,7 @@ async fn trace_redacts_secrets_verified_via_raw_sql_while_preserving_ir_and_base
                 is_error: false,
             },
             duration_ms: 85,
+            status: TraceToolStatus::Completed,
         }],
         created_at_ms: 250,
     };
@@ -2106,4 +2108,94 @@ async fn persists_status_and_redacts_trace_error_and_exposes_shared_redaction_he
         "key [REDACTED] done"
     );
     assert_eq!(storage_sqlite::REDACTED_PLACEHOLDER, "[REDACTED]");
+}
+
+fn tool_record(id: &str, status: TraceToolStatus, text: &str, is_error: bool) -> TraceToolRecord {
+    TraceToolRecord {
+        tool_use_id: id.to_owned(),
+        tool_name: "run_cmd".into(),
+        arguments: json!({ "cmd": "build", "api_key": "sk-ant-api03-TOOLSTATUSSECRET01" }),
+        output: ToolOutput {
+            content: vec![ToolResultContent::Text(text.to_owned())],
+            is_error,
+        },
+        duration_ms: 7,
+        status,
+    }
+}
+
+#[tokio::test]
+async fn tool_status_round_trips_through_redaction_and_missing_status_is_storage_error() {
+    let (_dir, path) = temp_db_path();
+    let storage = SqliteStorage::open(&path).expect("打开新文件库失败");
+    storage
+        .create_session(make_session("sess-v2", "会话", None, 1, 2))
+        .await
+        .expect("创建会话失败");
+    let mut trace = v2_trace("rt:step:0", "rt", 0, 0, 10);
+    trace.status = TraceStepStatus::Cancelled;
+    // 取消工具的出参仍可带 is_error: true（after_tool 期间取消保留真实出参），status 与之相互独立。
+    trace.tool_calls = vec![
+        tool_record("tu-ok", TraceToolStatus::Completed, "ok", false),
+        tool_record("tu-err", TraceToolStatus::Error, "退出码 2", true),
+        tool_record("tu-cancel", TraceToolStatus::Cancelled, "退出码 3", true),
+    ];
+    storage
+        .append_traces("sess-v2", &[trace])
+        .await
+        .expect("写入 Trace 失败");
+
+    let loaded = storage.load_traces("sess-v2").await.expect("读 Trace 失败");
+    let statuses: Vec<(&str, TraceToolStatus, bool)> = loaded[0]
+        .tool_calls
+        .iter()
+        .map(|t| (t.tool_use_id.as_str(), t.status, t.output.is_error))
+        .collect();
+    assert_eq!(
+        statuses,
+        vec![
+            ("tu-ok", TraceToolStatus::Completed, false),
+            ("tu-err", TraceToolStatus::Error, true),
+            ("tu-cancel", TraceToolStatus::Cancelled, true),
+        ]
+    );
+    // 脱敏照常生效，且不改变 status。
+    assert_eq!(
+        loaded[0].tool_calls[2].arguments["api_key"],
+        json!("[REDACTED]")
+    );
+    drop(storage);
+
+    let raw = Connection::open(&path).expect("原生连接失败");
+    let raw_json: String = raw
+        .query_row(
+            "SELECT tool_calls_json FROM traces WHERE id = 'rt:step:0'",
+            [],
+            |row| row.get(0),
+        )
+        .expect("读 tool_calls_json 失败");
+    let mut records: Value = serde_json::from_str(&raw_json).expect("tool_calls_json 是合法 JSON");
+    assert_eq!(records[2]["status"], json!("cancelled"));
+    assert!(!raw_json.contains("TOOLSTATUSSECRET01"));
+
+    // 缺 status 的工具记录不补默认值：读取直接报 Storage 错误。
+    records[1]
+        .as_object_mut()
+        .expect("工具记录是 JSON 对象")
+        .remove("status");
+    raw.execute(
+        "UPDATE traces SET tool_calls_json = ?1 WHERE id = 'rt:step:0'",
+        [records.to_string()],
+    )
+    .expect("篡改 tool_calls_json 失败");
+    drop(raw);
+    let reopened = SqliteStorage::open(&path).expect("重开库失败");
+    let err = reopened
+        .load_traces("sess-v2")
+        .await
+        .expect_err("缺 status 必须报错");
+    assert!(
+        matches!(&err, CoreError::Storage { message } if message.contains("rt:step:0") && message.contains("status")),
+        "{err:?}"
+    );
 }

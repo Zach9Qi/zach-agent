@@ -21,7 +21,7 @@ use crate::ir::{
     AgentEvent, ApprovalDecision, ApprovalRequest, ContentBlock, Message, ModelRequest,
     ModelResponse, ModelStreamEvent, ReasoningConfig, RiskLevel, Role, RunOutcome, RunResult,
     SessionRecord, StopReason, StoredMessage, TokenUsage, ToolDefinition, ToolOutput,
-    ToolResultContent, TraceEntry, TraceStepStatus, TraceToolRecord,
+    ToolResultContent, TraceEntry, TraceStepStatus, TraceToolRecord, TraceToolStatus,
 };
 use crate::spi::{
     ApprovalHandler, BoxFuture, Context, ContextInput, Hook, ModelProvider, ModelStream,
@@ -753,7 +753,7 @@ impl AgentRuntime {
                 let hook_decision = match evaluate_before_tool(&self.hooks, &call, &cancel).await {
                     Ok(decision) => decision,
                     Err(CoreError::Cancelled) => {
-                        step.record_tool(&call, cancelled_tool_output(), 0);
+                        step.record_cancelled_tool(&call, cancelled_tool_output(), 0);
                         cancelled_in_tools = true;
                         break;
                     }
@@ -885,7 +885,7 @@ impl AgentRuntime {
                                     false
                                 }
                                 Err(CoreError::Cancelled) => {
-                                    step.record_tool(&call, cancelled_tool_output(), 0);
+                                    step.record_cancelled_tool(&call, cancelled_tool_output(), 0);
                                     cancelled_in_tools = true;
                                     break;
                                 }
@@ -952,7 +952,7 @@ impl AgentRuntime {
                 let mut output = match executed {
                     Ok(output) => output,
                     Err(CoreError::Cancelled) => {
-                        step.record_tool(&call, cancelled_tool_output(), exec_ms);
+                        step.record_cancelled_tool(&call, cancelled_tool_output(), exec_ms);
                         cancelled_in_tools = true;
                         break;
                     }
@@ -1008,7 +1008,8 @@ impl AgentRuntime {
                     }
                     Some(CoreError::Cancelled) => {
                         // 工具本身已执行完毕，保留其真实输出后再走取消收尾，绝不丢弃已产生的副作用记录。
-                        step.record_tool(&call, output.clone(), exec_ms);
+                        // 该路径不发 ToolCallFinished，实时侧按取消收口；Trace 记 Cancelled 保持历史与实时一致。
+                        step.record_cancelled_tool(&call, output.clone(), exec_ms);
                         tool_result_blocks.push(tool_result_block(call.tool_use_id, output));
                         cancelled_in_tools = true;
                         break;
@@ -1320,12 +1321,38 @@ impl StepTrace {
     }
 
     fn record_tool(&mut self, call: &ToolCallContext, output: ToolOutput, duration_ms: u64) {
+        let status = if output.is_error {
+            TraceToolStatus::Error
+        } else {
+            TraceToolStatus::Completed
+        };
+        self.push_tool(call, output, duration_ms, status);
+    }
+
+    /// 被用户停止打断的工具：状态固定 `Cancelled`，与出参 `is_error` 无关（ADR-0011 第 1 节）。
+    fn record_cancelled_tool(
+        &mut self,
+        call: &ToolCallContext,
+        output: ToolOutput,
+        duration_ms: u64,
+    ) {
+        self.push_tool(call, output, duration_ms, TraceToolStatus::Cancelled);
+    }
+
+    fn push_tool(
+        &mut self,
+        call: &ToolCallContext,
+        output: ToolOutput,
+        duration_ms: u64,
+        status: TraceToolStatus,
+    ) {
         self.tool_calls.push(TraceToolRecord {
             tool_use_id: call.tool_use_id.clone(),
             tool_name: call.tool_name.clone(),
             arguments: call.arguments.clone(),
             output,
             duration_ms,
+            status,
         });
     }
 

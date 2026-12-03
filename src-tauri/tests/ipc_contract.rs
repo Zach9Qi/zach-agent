@@ -13,6 +13,7 @@ use agent_core::{
     AgentEvent, ContentBlock, CoreError, ImageSource, Message, ModelStreamEvent, ProtocolKind,
     ReasoningOpaque, Role, SecretString, SessionRecord, StopReason, StoredMessage, StreamBlockKind,
     TokenUsage, ToolOutput, ToolResultContent, TraceEntry, TraceStepStatus, TraceToolRecord,
+    TraceToolStatus,
 };
 use serde_json::{Value, json};
 use tauri::Manager;
@@ -1455,6 +1456,35 @@ fn golden_steps_inputs() -> (SessionRecord, Vec<StoredMessage>, Vec<TraceEntry>)
                 text: "再试一次".into(),
             }],
         ),
+        // 第 3 回合：工具执行中被用户停止，发给模型的 ToolResult 仍为 is_error: true。
+        stored(
+            "m-u3",
+            5,
+            Role::User,
+            vec![ContentBlock::Text {
+                text: "构建一下".into(),
+            }],
+        ),
+        stored(
+            "m-a3",
+            6,
+            Role::Assistant,
+            vec![ContentBlock::ToolUse {
+                id: "tu-3".into(),
+                name: "run_cmd".into(),
+                input: json!({ "cmd": "cargo build" }),
+            }],
+        ),
+        stored(
+            "m-t3",
+            7,
+            Role::Tool,
+            vec![ContentBlock::ToolResult {
+                tool_use_id: "tu-3".into(),
+                content: vec![ToolResultContent::Text("工具调用因取消而中止".into())],
+                is_error: true,
+            }],
+        ),
     ];
     let traces = vec![
         // 故意倒序传入，验证投影自行按运行与步序排列。
@@ -1500,6 +1530,7 @@ fn golden_steps_inputs() -> (SessionRecord, Vec<StoredMessage>, Vec<TraceEntry>)
                     arguments: json!({ "path": "README.md" }),
                     output: text_output("# 标题", false),
                     duration_ms: 12,
+                    status: TraceToolStatus::Completed,
                 },
                 TraceToolRecord {
                     tool_use_id: "tu-2".into(),
@@ -1507,6 +1538,7 @@ fn golden_steps_inputs() -> (SessionRecord, Vec<StoredMessage>, Vec<TraceEntry>)
                     arguments: secret_args,
                     output: text_output("TOKEN=ghp_GoldenLeak0123456789abcdefABCD", true),
                     duration_ms: 30,
+                    status: TraceToolStatus::Error,
                 },
             ],
             created_at_ms: 1_733_200_000_010,
@@ -1525,6 +1557,32 @@ fn golden_steps_inputs() -> (SessionRecord, Vec<StoredMessage>, Vec<TraceEntry>)
             usage: TokenUsage::default(),
             tool_calls: Vec::new(),
             created_at_ms: 1_733_200_000_040,
+        },
+        TraceEntry {
+            id: "run-i:step:0".into(),
+            session_id: "sess-golden-3".into(),
+            run_id: "run-i".into(),
+            turn_seq: 5,
+            step_index: 0,
+            status: TraceStepStatus::Cancelled,
+            error: None,
+            model: Some("claude-sonnet-4-5".into()),
+            duration_ms: 400,
+            stop_reason: Some(StopReason::ToolUse),
+            usage: TokenUsage {
+                input_tokens: 80,
+                output_tokens: 10,
+                ..TokenUsage::default()
+            },
+            tool_calls: vec![TraceToolRecord {
+                tool_use_id: "tu-3".into(),
+                tool_name: "run_cmd".into(),
+                arguments: json!({ "cmd": "cargo build" }),
+                output: text_output("工具调用因取消而中止", true),
+                duration_ms: 250,
+                status: TraceToolStatus::Cancelled,
+            }],
+            created_at_ms: 1_733_200_000_060,
         },
     ];
     (session, messages, traces)
@@ -1578,6 +1636,19 @@ fn session_detail_with_trace_steps_matches_shared_golden_fixture_without_secrets
             .contains("上游拒绝")
     );
 
+    // 第 3 回合：执行中被停止的工具投影为 cancelled，状态与出参 isError（仍为 true）无关。
+    let cancelled = &detail.messages[5];
+    assert_eq!(cancelled.id, "m-a3");
+    assert_eq!(cancelled.status, Some(RunFinishedOutcomeDto::Cancelled));
+    assert_eq!(cancelled.steps[0].status, TraceStepStatusDto::Cancelled);
+    let cancelled_call = &cancelled.steps[0].tool_calls[0];
+    assert_eq!(cancelled_call.status, ToolCallStatusDto::Cancelled);
+    assert!(cancelled_call.output.as_ref().is_some_and(|o| o.is_error));
+    assert_eq!(
+        value["messages"][5]["steps"][0]["toolCalls"][0]["status"],
+        json!("cancelled")
+    );
+
     let raw = serde_json::to_string(&detail).unwrap();
     for leak in [
         "sk-ant-api03-GOLDENSECRET01",
@@ -1590,6 +1661,104 @@ fn session_detail_with_trace_steps_matches_shared_golden_fixture_without_secrets
     ] {
         assert!(!raw.contains(leak), "详情 DTO 泄露 `{leak}`：{raw}");
     }
+}
+
+#[test]
+fn tool_status_maps_trace_record_status_and_fallback_steps_never_output_cancelled() {
+    // Trace 路径：工具状态只看 TraceToolRecord.status，故意让出参 is_error 与状态相反以证明二者无关。
+    let tool_use = |id: &str| ContentBlock::ToolUse {
+        id: id.into(),
+        name: "run_cmd".into(),
+        input: json!({}),
+    };
+    let tool_result = |id: &str, text: &str, is_error: bool| ContentBlock::ToolResult {
+        tool_use_id: id.into(),
+        content: vec![ToolResultContent::Text(text.into())],
+        is_error,
+    };
+    let messages = vec![
+        user_q("u1", 0),
+        stored(
+            "a1",
+            1,
+            Role::Assistant,
+            vec![tool_use("tu-c"), tool_use("tu-e"), tool_use("tu-x")],
+        ),
+        stored(
+            "t1",
+            2,
+            Role::Tool,
+            vec![
+                tool_result("tu-c", "ok", true),
+                tool_result("tu-e", "bad", false),
+                tool_result("tu-x", "工具调用因取消而中止", true),
+            ],
+        ),
+    ];
+    let record = |id: &str, is_error: bool, status: TraceToolStatus| TraceToolRecord {
+        tool_use_id: id.into(),
+        tool_name: "run_cmd".into(),
+        arguments: json!({}),
+        output: text_output("x", is_error),
+        duration_ms: 3,
+        status,
+    };
+    let mut trace = trace_from(&TraceSpec {
+        run: "r",
+        turn: 0,
+        step: 0,
+        status: TraceStepStatus::Cancelled,
+        stop: Some(StopReason::ToolUse),
+        tool_use_ids: &[],
+        created: 1,
+    });
+    trace.model = Some("m".into());
+    trace.tool_calls = vec![
+        record("tu-c", true, TraceToolStatus::Completed),
+        record("tu-e", false, TraceToolStatus::Error),
+        record("tu-x", true, TraceToolStatus::Cancelled),
+    ];
+    let detail = project_session_detail(plain_session(), &messages, &[trace], false);
+    let projected: Vec<(&str, ToolCallStatusDto)> = detail.messages[1].steps[0]
+        .tool_calls
+        .iter()
+        .map(|c| (c.tool_use_id.as_str(), c.status))
+        .collect();
+    assert_eq!(
+        projected,
+        vec![
+            ("tu-c", ToolCallStatusDto::Completed),
+            ("tu-e", ToolCallStatusDto::Error),
+            ("tu-x", ToolCallStatusDto::Cancelled),
+        ]
+    );
+    let wire: Vec<Value> = serde_json::to_value(&detail.messages[1].steps[0].tool_calls)
+        .unwrap()
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|c| c["status"].clone())
+        .collect();
+    assert_eq!(
+        wire,
+        vec![json!("completed"), json!("error"), json!("cancelled")]
+    );
+
+    // 兜底路径（无 Trace 配对）：只按 ToolResult.is_error 取 completed/error，取消文案也不推断 cancelled。
+    let fallback = project_session_detail(plain_session(), &messages, &[], false);
+    let fallback_statuses: Vec<(&str, ToolCallStatusDto)> = fallback.messages[1].steps[0]
+        .tool_calls
+        .iter()
+        .map(|c| (c.tool_use_id.as_str(), c.status))
+        .collect();
+    assert_eq!(
+        fallback_statuses,
+        vec![
+            ("tu-c", ToolCallStatusDto::Error),
+            ("tu-e", ToolCallStatusDto::Completed),
+            ("tu-x", ToolCallStatusDto::Error),
+        ]
+    );
 }
 
 #[test]
@@ -1756,6 +1925,11 @@ fn trace_from(spec: &TraceSpec<'_>) -> TraceEntry {
                 arguments: json!({}),
                 output: text_output("x", spec.status == TraceStepStatus::Failed),
                 duration_ms: 1,
+                status: if spec.status == TraceStepStatus::Failed {
+                    TraceToolStatus::Error
+                } else {
+                    TraceToolStatus::Completed
+                },
             })
             .collect(),
         created_at_ms: spec.created,

@@ -22,7 +22,7 @@ use agent_core::{
     ReasoningEffort, ReasoningOpaque, RiskLevel, Role, RunOutcome, RunResult, SecretString,
     SessionRecord, StopReason, Storage, StoredMessage, StreamBlockDelta, StreamBlockKind,
     TokenUsage, Tool, ToolCallContext, ToolDefinition, ToolHookDecision, ToolOutput,
-    ToolResultContent, TraceEntry, TraceStepStatus, TraceToolRecord,
+    ToolResultContent, TraceEntry, TraceStepStatus, TraceToolRecord, TraceToolStatus,
 };
 use futures_core::Stream;
 use serde::Serialize;
@@ -554,6 +554,7 @@ fn ir_roundtrip_covers_all_protocol_matrix_capabilities() {
             arguments: json!({ "cmd": "git status" }),
             output: tool_output,
             duration_ms: 45,
+            status: TraceToolStatus::Error,
         }],
         created_at_ms: 1_700_000_000_500,
     };
@@ -562,6 +563,26 @@ fn ir_roundtrip_covers_all_protocol_matrix_capabilities() {
     assert_eq!(trace_json["status"], json!("failed"));
     assert_eq!(trace_json["turn_seq"], json!(4));
     assert_eq!(trace_json["run_id"], json!("run_1"));
+    assert_eq!(trace_json["tool_calls"][0]["status"], json!("error"));
+
+    // 工具状态 snake_case 稳定取值；缺 status 的工具记录直接拒绝，发布前不做缺省兜底。
+    for (status, text) in [
+        (TraceToolStatus::Completed, "completed"),
+        (TraceToolStatus::Error, "error"),
+        (TraceToolStatus::Cancelled, "cancelled"),
+    ] {
+        assert_eq!(serde_json::to_value(status).unwrap(), json!(text));
+        assert_eq!(
+            serde_json::from_value::<TraceToolStatus>(json!(text)).unwrap(),
+            status
+        );
+    }
+    let mut missing_status = trace_json["tool_calls"][0].clone();
+    missing_status
+        .as_object_mut()
+        .expect("工具记录是 JSON 对象")
+        .remove("status");
+    assert!(serde_json::from_value::<TraceToolRecord>(missing_status).is_err());
 
     // 旧版（ADR-0008）Trace JSON 缺少 run_id/turn_seq/status/error 时按默认值兼容反序列化
     let legacy: TraceEntry = serde_json::from_value(json!({

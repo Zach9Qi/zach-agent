@@ -24,7 +24,7 @@ pub use ir::{
     ModelRequest, ModelResponse, ModelStreamEvent, PartialUsage, ProtocolKind, ReasoningConfig,
     ReasoningEffort, ReasoningOpaque, RiskLevel, Role, RunOutcome, RunResult, SessionRecord,
     StopReason, StoredMessage, StreamBlockDelta, StreamBlockKind, TokenUsage, ToolDefinition,
-    ToolOutput, ToolResultContent, TraceEntry, TraceStepStatus, TraceToolRecord,
+    ToolOutput, ToolResultContent, TraceEntry, TraceStepStatus, TraceToolRecord, TraceToolStatus,
 };
 pub use runtime::{AgentRuntime, DEFAULT_MAX_STEPS, NoopStorage, PassThroughContext, TurnRequest};
 pub use secret::SecretString;

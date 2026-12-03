@@ -388,7 +388,19 @@ pub struct StoredMessage {
     pub created_at_ms: i64,
 }
 
-/// Trace 中单次工具调用的入参、出参与耗时记录。
+/// Trace 中单次工具调用的结局（ADR-0011 第 1 节）。
+///
+/// 与出参 `ToolOutput.is_error` 相互独立：取消路径发给模型的出参仍可能带 `is_error`，
+/// 时间轴只按本字段区分“真实报错”与“被用户停止打断”。
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum TraceToolStatus {
+    Completed,
+    Error,
+    Cancelled,
+}
+
+/// Trace 中单次工具调用的入参、出参、耗时与结局记录。
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct TraceToolRecord {
     pub tool_use_id: String,
@@ -396,6 +408,7 @@ pub struct TraceToolRecord {
     pub arguments: Value,
     pub output: ToolOutput,
     pub duration_ms: u64,
+    pub status: TraceToolStatus,
 }
 
 /// 单步 Trace 的终态；旧版数据缺省视为 `Completed`。

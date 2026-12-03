@@ -201,8 +201,7 @@ describe("StepTimeline", () => {
     expect(cancelledRow.querySelector(".text-danger")).toBeNull();
   });
 
-  it("取消步末个工具保留真实出参首行，不被中止文案覆盖", async () => {
-    // 契约暂无 cancelled 工具状态：取消步末个 error 工具可能是真实报错后才取消，行内说明显示其出参首行。
+  it("已取消步骤中的 error 工具是真实报错：图标与出参首行为 danger，另补中性中止行", async () => {
     render(
       <StepTimeline
         steps={[
@@ -227,11 +226,77 @@ describe("StepTimeline", () => {
     );
     await userEvent.click(screen.getByRole("button", { name: /已停止 1 步/ }));
 
-    const toolRow = within(timelineList())
-      .getAllByRole("listitem")
-      .find((row) => row.dataset.timelineRow === "tool") as HTMLElement;
-    expect(within(toolRow).getByText("退出码 2", { selector: "p" })).toHaveClass("text-fg-secondary");
+    const rows = within(timelineList()).getAllByRole("listitem");
+    expect(rows.map((row) => row.dataset.timelineRow)).toEqual(["tool", "abnormal"]);
+    const toolRow = rows[0] as HTMLElement;
+    expect(within(toolRow).getByText("退出码 2", { selector: "p" })).toHaveClass("text-danger");
+    expect(within(toolRow).getByRole("button").querySelector(".lucide-terminal")).toHaveClass("text-danger");
+    const abortedRow = rows[1] as HTMLElement;
+    expect(abortedRow).toHaveTextContent("已中止");
+    expect(abortedRow.querySelector(".text-danger")).toBeNull();
+  });
+
+  it("cancelled 工具中性显示，说明固定为“已中止”，展开区保留真实出参", async () => {
+    // after_tool 期间取消：出参是工具真实输出（可带 isError），说明不取出参首行，配色不随 isError 变红。
+    render(
+      <StepTimeline
+        steps={[
+          {
+            id: "s:step:0",
+            stepIndex: 0,
+            toolCalls: [
+              {
+                toolUseId: "tu-x",
+                toolName: "run_cmd",
+                arguments: { cmd: "build" },
+                output: { content: [{ type: "text", text: "退出码 2\n详细日志" }], isError: true },
+                durationMs: 40,
+                status: "cancelled",
+              },
+            ],
+            status: "cancelled",
+          },
+        ]}
+        summary="已停止 1 步"
+      />,
+    );
+    await userEvent.click(screen.getByRole("button", { name: /已停止 1 步/ }));
+
+    const rows = within(timelineList()).getAllByRole("listitem");
+    expect(rows.map((row) => row.dataset.timelineRow)).toEqual(["tool"]);
+    const toolRow = rows[0] as HTMLElement;
+    expect(within(toolRow).getByText("已中止", { selector: "p" })).toHaveClass("text-fg-secondary");
+    expect(within(toolRow).queryByText("退出码 2", { selector: "p" })).not.toBeInTheDocument();
     expect(toolRow.querySelector(".text-danger")).toBeNull();
+    const button = within(toolRow).getByRole("button");
+    expect(button.querySelector(".lucide-terminal")).toHaveClass("text-fg-secondary");
+    await userEvent.click(button);
+    const detail = screen.getByRole("region", { name: "run_cmd 的入参与出参" });
+    expect(detail).toHaveTextContent("退出码 2");
+    expect(detail).toHaveTextContent("详细日志");
+  });
+
+  it("cancelled 工具无出参时展开区显示“已中止”", async () => {
+    render(
+      <StepTimeline
+        steps={[
+          {
+            id: "s:step:0",
+            stepIndex: 0,
+            toolCalls: [{ toolUseId: "tu-g", toolName: "grep", arguments: { pattern: "unwrap" }, status: "cancelled" }],
+            status: "cancelled",
+          },
+        ]}
+        summary="已停止 1 步"
+      />,
+    );
+    await userEvent.click(screen.getByRole("button", { name: /已停止 1 步/ }));
+    const toolRow = screen.getByRole("button", { name: /^grep unwrap/ });
+    expect(toolRow.querySelector(".lucide-search")).toHaveClass("text-fg-secondary");
+    await userEvent.click(toolRow);
+    const detail = screen.getByRole("region", { name: "grep 的入参与出参" });
+    expect(detail).toHaveTextContent("已中止");
+    expect(detail).not.toHaveTextContent("无输出");
   });
 
   it("运行中的工具行显示呼吸点而非耗时，出参显示执行中", async () => {

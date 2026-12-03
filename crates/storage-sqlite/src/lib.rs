@@ -872,6 +872,7 @@ mod tests {
     use agent_core::{
         ContentBlock, CoreError, Message, Role, SessionRecord, Storage, StoredMessage, TokenUsage,
         ToolOutput, ToolResultContent, TraceEntry, TraceStepStatus, TraceToolRecord,
+        TraceToolStatus,
     };
     use serde_json::json;
 
@@ -1036,6 +1037,7 @@ mod tests {
                                 is_error: false,
                             },
                             duration_ms: u64::MAX,
+                            status: TraceToolStatus::Completed,
                         }],
                         created_at_ms: 22,
                     }]

@@ -7,7 +7,7 @@ use std::collections::HashMap;
 
 use agent_core::{
     ContentBlock, Role, SessionRecord, StopReason, StoredMessage, ToolOutput, TraceEntry,
-    TraceStepStatus,
+    TraceStepStatus, TraceToolStatus,
 };
 
 use crate::dto::{
@@ -254,7 +254,11 @@ fn step_from_trace(trace: &TraceEntry, message: Option<&StoredMessage>) -> Trace
                 arguments: storage_sqlite::redact_tool_arguments(&call.arguments),
                 output: Some(ToolOutputDto::redacted(&call.output)),
                 duration_ms: Some(call.duration_ms),
-                status: tool_status(call.output.is_error),
+                status: match call.status {
+                    TraceToolStatus::Completed => ToolCallStatusDto::Completed,
+                    TraceToolStatus::Error => ToolCallStatusDto::Error,
+                    TraceToolStatus::Cancelled => ToolCallStatusDto::Cancelled,
+                },
             })
             .collect(),
         error: trace.error.as_deref().map(storage_sqlite::redact_text),
@@ -352,6 +356,7 @@ fn collect_tool_results<'a>(bucket: &[&'a StoredMessage]) -> HashMap<&'a str, To
     results
 }
 
+/// 兜底步骤（无 Trace 配对）的工具状态：只按 `ToolResult.is_error` 取值，不从出参文案推断 `cancelled`。
 const fn tool_status(is_error: bool) -> ToolCallStatusDto {
     if is_error {
         ToolCallStatusDto::Error

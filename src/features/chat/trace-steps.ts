@@ -103,38 +103,35 @@ export function applyStepEvent(
   }
 }
 
+// 已中止工具的说明文字与空出参占位；工具状态本身由 status 表达，不写进出参。
 export const ABORTED_TOOL_TEXT = "已中止";
 
 /**
- * 取消发生在工具执行中时，内核只为正在执行的那个工具记下中止出参，后续工具不入 Trace，
- * 所以“已取消步骤的最后一个报错工具”就是被取消打断的工具：它是用户主动停止，不是故障，按中性色显示。
- */
-export function isAbortedTool(step: TraceStepDto, call: TraceToolCallDto): boolean {
-  return step.status === "cancelled" && call.status === "error" && step.toolCalls.at(-1) === call;
-}
-
-/**
- * 运行收口：取消/报错路径内核不补发 step_finished，仍处于 running 的步与工具在此统一闭合，
+ * 运行收口：取消/报错路径内核不补发 step_finished 与 tool_call_finished，仍处于 running 的步与工具在此统一闭合，
  * 保证呼吸点与运行态文案随 run_finished 立即停止。
+ * M1 串行执行工具，取消时仍在 running 的就是被打断的那个工具（T-026 设计要点），与历史 Trace 的 cancelled 一致。
  */
 export function closeRunningSteps(
   steps: readonly TraceStepDto[],
   outcome: RunFinishedOutcome,
   errorMessage?: string,
 ): TraceStepDto[] {
-  const aborted = outcome === "cancelled" || outcome === "failed";
-  // 内核在这两条路径上不补发 tool_call_finished：失败时把运行错误写进出参，让工具行直接显示失败原因
-  // （与历史投影中宿主报错工具的出参一致）；取消时写中止文案，由 isAbortedTool 判定为中性显示。
-  const closingText = outcome === "failed" ? errorMessage || "执行失败" : ABORTED_TOOL_TEXT;
   return steps.map((step) => {
     const toolCalls = step.toolCalls.map((call): TraceToolCallDto => {
       if (call.status !== "running") return call;
-      if (!aborted) return { ...call, status: "completed" };
-      return {
-        ...call,
-        status: "error",
-        output: call.output ?? { content: [{ type: "text", text: closingText }], isError: true },
-      };
+      if (outcome === "cancelled") return { ...call, status: "cancelled" };
+      if (outcome === "failed") {
+        // 失败时把运行错误写进出参，让工具行直接显示失败原因（与历史投影中宿主报错工具的出参一致）。
+        return {
+          ...call,
+          status: "error",
+          output: call.output ?? {
+            content: [{ type: "text", text: errorMessage || "执行失败" }],
+            isError: true,
+          },
+        };
+      }
+      return { ...call, status: "completed" };
     });
     if (step.status !== "running") {
       return { ...step, toolCalls };
@@ -244,7 +241,8 @@ export type TimelineRow =
 
 /**
  * 每个步骤按需投影为若干子行：① 推理行（无推理且无工具时改为 1 行模型步）；② 每个工具独占一行；
- * ③ 步骤失败/中止且没有错误工具行承接时补 1 行状态。
+ * ③ 失败步没有 error 工具行、或取消步没有 cancelled 工具行承接时补 1 行状态。
+ * 取消步里的 error 工具是取消前的真实报错，不承接中止，所以仍补中性中止行。
  */
 export function buildTimelineRows(steps: readonly TraceStepDto[]): TimelineRow[] {
   const rows: TimelineRow[] = [];
@@ -258,8 +256,8 @@ export function buildTimelineRows(steps: readonly TraceStepDto[]): TimelineRow[]
     for (const call of step.toolCalls) {
       rows.push({ kind: "tool", key: `${step.id}:tool:${call.toolUseId}`, step, call });
     }
-    const aborted = step.status === "failed" || step.status === "cancelled";
-    if (aborted && !step.toolCalls.some((call) => call.status === "error")) {
+    const carrier = step.status === "failed" ? "error" : step.status === "cancelled" ? "cancelled" : null;
+    if (carrier && !step.toolCalls.some((call) => call.status === carrier)) {
       rows.push({ kind: "abnormal", key: `${step.id}:abnormal`, step });
     }
   }

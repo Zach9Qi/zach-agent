@@ -2656,7 +2656,7 @@ async fn tool_cancel_and_tool_failure_close_steps_without_extra_step_finished() 
     let steps = &detail.messages[1].steps;
     assert_eq!(steps.len(), 1);
     assert_eq!(steps[0].status, TraceStepStatusDto::Cancelled);
-    assert_eq!(steps[0].tool_calls[0].status, ToolCallStatusDto::Error);
+    assert_eq!(steps[0].tool_calls[0].status, ToolCallStatusDto::Cancelled);
     assert_eq!(
         detail.messages[1].status,
         Some(RunFinishedOutcomeDto::Cancelled)
