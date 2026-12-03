@@ -5,7 +5,12 @@ fn main() {
         tauri_build::AppManifest::new().commands(&[
             "app_info",
             "get_runtime_status",
-            "save_connection_config",
+            "save_provider_profile",
+            "delete_provider_profile",
+            "set_active_model",
+            "sync_provider_models",
+            "get_security_policy",
+            "save_security_policy",
             "send_message",
             "cancel_run",
             "list_sessions",

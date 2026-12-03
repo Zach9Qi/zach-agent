@@ -5,10 +5,11 @@ use tauri::ipc::Channel;
 use tauri::{AppHandle, Manager, Runtime, State};
 
 use crate::dto::{
-    CancelRunAck, CancelRunInput, ChatStreamEnvelope, DeleteSessionAck, IpcError,
-    RenameSessionInput, ResolveApprovalAck, ResolveApprovalInput, RuntimeStatusDto,
-    SaveConnectionConfigInput, SendMessageInput, SessionDetailDto, SessionIdInput,
-    SessionSummaryDto, SetSessionWorkspaceInput, StartRunAck,
+    CancelRunAck, CancelRunInput, ChatStreamEnvelope, DeleteProviderProfileInput, DeleteSessionAck,
+    IpcError, RenameSessionInput, ResolveApprovalAck, ResolveApprovalInput, RuntimeStatusDto,
+    SaveProviderProfileInput, SaveSecurityPolicyInput, SecurityPolicyDto, SendMessageInput,
+    SessionDetailDto, SessionIdInput, SessionSummaryDto, SetActiveModelInput,
+    SetSessionWorkspaceInput, StartRunAck, SyncProviderModelsInput, SyncProviderModelsResult,
 };
 use crate::runtime::ChatRuntime;
 
@@ -34,23 +35,65 @@ pub fn app_info() -> AppInfo {
     }
 }
 
-/// 读取当前平台、非敏感连接配置与钥匙串密钥配置状态（返回值不含任何密钥）。
+/// 读取当前平台、多 Profile 非敏感连接配置与各配置钥匙串状态（返回值不含任何密钥）。
 #[tauri::command]
 pub async fn get_runtime_status<R: Runtime>(app: AppHandle<R>) -> RuntimeStatusDto {
     let runtime = app.state::<ChatRuntime>();
     runtime.get_runtime_status().await
 }
 
-/// 保存非敏感连接配置（原子落盘 `connection.json`）与可选钥匙串密钥更新/清除。
+/// 新增或更新单条连接配置（原子落盘 `connection.json`）及可选钥匙串密钥更新/清除。
 #[tauri::command]
-pub async fn save_connection_config(
+pub async fn save_provider_profile(
     state: State<'_, ChatRuntime>,
-    input: SaveConnectionConfigInput,
+    input: SaveProviderProfileInput,
 ) -> Result<RuntimeStatusDto, IpcError> {
-    state.save_connection_config(input).await
+    state.save_provider_profile(input).await
 }
 
-/// 同步校验入参、会话与凭据并抢占锁，随后后台流式执行对话并经 `Channel` 推送脱敏事件。
+/// 删除指定连接配置并清理对应钥匙串条目。
+#[tauri::command]
+pub async fn delete_provider_profile(
+    state: State<'_, ChatRuntime>,
+    input: DeleteProviderProfileInput,
+) -> Result<RuntimeStatusDto, IpcError> {
+    state.delete_provider_profile(input).await
+}
+
+/// 切换全局激活的连接配置与模型（须属于目标配置可用模型列表）。
+#[tauri::command]
+pub async fn set_active_model(
+    state: State<'_, ChatRuntime>,
+    input: SetActiveModelInput,
+) -> Result<RuntimeStatusDto, IpcError> {
+    state.set_active_model(input).await
+}
+
+/// 通过上游协议 `/v1/models` 同步可用模型列表（可选传入仅本次有效的临时 API 密钥）。
+#[tauri::command]
+pub async fn sync_provider_models(
+    state: State<'_, ChatRuntime>,
+    input: SyncProviderModelsInput,
+) -> Result<SyncProviderModelsResult, IpcError> {
+    state.sync_provider_models(input).await
+}
+
+/// 读取当前持久化安全策略配置快照（含默认禁用路径基线与强制开启的高危基线状态）。
+#[tauri::command]
+pub fn get_security_policy(state: State<'_, ChatRuntime>) -> Result<SecurityPolicyDto, IpcError> {
+    Ok(state.get_security_policy())
+}
+
+/// 校验并原子保存持久化安全策略（`policy.json`），成功后立即清空全部会话内存“始终允许”缓存。
+#[tauri::command]
+pub async fn save_security_policy(
+    state: State<'_, ChatRuntime>,
+    input: SaveSecurityPolicyInput,
+) -> Result<SecurityPolicyDto, IpcError> {
+    state.save_security_policy(input).await
+}
+
+/// 同步校验入参、会话、激活模型与凭据并抢占锁，随后后台流式执行对话并经 `Channel` 推送脱敏事件。
 #[tauri::command]
 pub async fn send_message(
     state: State<'_, ChatRuntime>,

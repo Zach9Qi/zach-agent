@@ -17,15 +17,16 @@ use approval_policy::{
     PolicyEvaluation, PolicyRule, RuleMatcher, SimpleCommand, WorkspaceBoundary,
 };
 use tool_fs::{
-    FsSandboxConfig, OutsidePolicy as FsOutsidePolicy, TOOL_FILE_LIST, TOOL_FILE_READ,
-    builtin_fs_tools, fs_path_tool_specs,
+    FsSandboxConfig, OutsidePolicy as FsOutsidePolicy, TOOL_FILE_EDIT, TOOL_FILE_LIST,
+    TOOL_FILE_READ, TOOL_FILE_WRITE, builtin_fs_tools, fs_path_tool_specs,
 };
 use tool_terminal::{
-    OutsidePolicy as TerminalOutsidePolicy, TerminalConfig, TerminalTool,
-    terminal_command_tool_spec,
+    OutsidePolicy as TerminalOutsidePolicy, TERMINAL_TOOL_NAME as TOOL_TERMINAL_EXEC,
+    TerminalConfig, TerminalTool, terminal_command_tool_spec,
 };
 
-use crate::dto::IpcError;
+use crate::dto::{BuiltinToolPolicyActionDto, IpcError};
+use crate::policy_config::PersistentPolicyConfig;
 
 /// ADR-0012 第 4 节冻结的默认禁用路径基线（工作区内与越界双层阻断）。
 pub const DEFAULT_DENIED_PATH_PATTERNS: [&str; 9] = [
@@ -61,50 +62,150 @@ pub fn build_default_policy_config(
     canonical_workspace_root: &str,
     extra_rules: &[PolicyRule],
 ) -> PolicyConfig {
+    build_policy_config_from_settings(
+        canonical_workspace_root,
+        &PersistentPolicyConfig::default(),
+        extra_rules,
+    )
+}
+
+/// 按持久化安全策略快照构造不可变 `PolicyConfig`（契约见 ADR-0013 第 3 节）。
+///
+/// 安全约束：
+/// - 显式关闭 `inspect_default_command_keys = false`，杜绝文件工具携带多余 `"command"` 字段触发命令规则；
+/// - 强制保持 `enable_high_risk_command_baseline = true`；
+/// - 内置工具默认设为 `ask` 时刻意不生成任何 `PolicyRule`，以保留 `T-023` 流内“始终允许”会话放行机制。
+#[must_use]
+pub fn build_policy_config_from_settings(
+    canonical_workspace_root: &str,
+    policy: &PersistentPolicyConfig,
+    extra_rules: &[PolicyRule],
+) -> PolicyConfig {
     let mut config = PolicyConfig::new(canonical_workspace_root);
+    config.inspect_default_command_keys = false;
+    config.enable_high_risk_command_baseline = true;
     for spec in fs_path_tool_specs() {
         config = config.with_path_tool(spec);
     }
     config = config.with_command_tool(terminal_command_tool_spec());
-    for pattern in DEFAULT_DENIED_PATH_PATTERNS {
-        config = config.with_denied_path_pattern(pattern);
+    for pattern in &policy.denied_path_patterns {
+        config = config.with_denied_path_pattern(pattern.clone());
     }
-    config = config
-        .with_rule(PolicyRule {
-            id: "baseline-allow-file-read".to_owned(),
-            effect: PolicyEffect::Allow,
-            matcher: RuleMatcher {
-                tool_name: Some(TOOL_FILE_READ.to_owned()),
-                workspace_boundary: WorkspaceBoundary::InsideWorkspace,
-                path_pattern: None,
-                command_pattern: None,
-            },
-            reason: "默认允许读取工作区内文件".to_owned(),
-        })
-        .with_rule(PolicyRule {
-            id: "baseline-allow-file-list".to_owned(),
-            effect: PolicyEffect::Allow,
-            matcher: RuleMatcher {
-                tool_name: Some(TOOL_FILE_LIST.to_owned()),
-                workspace_boundary: WorkspaceBoundary::InsideWorkspace,
-                path_pattern: None,
-                command_pattern: None,
-            },
-            reason: "默认允许列举工作区内目录".to_owned(),
-        })
-        .with_rules(extra_rules.iter().cloned());
+
+    let file_tool_defaults = [
+        (
+            TOOL_FILE_READ,
+            policy.builtin_defaults.file_read,
+            "读取工作区内文件",
+        ),
+        (
+            TOOL_FILE_LIST,
+            policy.builtin_defaults.file_list,
+            "列举工作区内目录",
+        ),
+        (
+            TOOL_FILE_WRITE,
+            policy.builtin_defaults.file_write,
+            "写入工作区内文件",
+        ),
+        (
+            TOOL_FILE_EDIT,
+            policy.builtin_defaults.file_edit,
+            "编辑工作区内文件",
+        ),
+    ];
+    for (tool_name, action, desc) in file_tool_defaults {
+        match action {
+            BuiltinToolPolicyActionDto::Allow => {
+                config = config.with_rule(PolicyRule {
+                    id: format!("default-allow-{tool_name}"),
+                    effect: PolicyEffect::Allow,
+                    matcher: RuleMatcher {
+                        tool_name: Some(tool_name.to_owned()),
+                        workspace_boundary: WorkspaceBoundary::InsideWorkspace,
+                        path_pattern: None,
+                        command_pattern: None,
+                    },
+                    reason: format!("默认允许{desc}"),
+                });
+            }
+            BuiltinToolPolicyActionDto::Ask => {}
+            BuiltinToolPolicyActionDto::Deny => {
+                config = config.with_rule(PolicyRule {
+                    id: format!("default-deny-{tool_name}"),
+                    effect: PolicyEffect::Deny,
+                    matcher: RuleMatcher {
+                        tool_name: Some(tool_name.to_owned()),
+                        workspace_boundary: WorkspaceBoundary::Any,
+                        path_pattern: None,
+                        command_pattern: None,
+                    },
+                    reason: format!("策略禁止调用 `{tool_name}`"),
+                });
+            }
+        }
+    }
+
+    match policy.builtin_defaults.terminal_exec {
+        BuiltinToolPolicyActionDto::Allow => {
+            // 省略 cwd 时 observed_boundary 为 None，需使用 Any；显式越界 cwd 已由 summarize_path_checks 升格 Ask(High)。
+            config = config.with_rule(PolicyRule {
+                id: format!("default-allow-{TOOL_TERMINAL_EXEC}"),
+                effect: PolicyEffect::Allow,
+                matcher: RuleMatcher {
+                    tool_name: Some(TOOL_TERMINAL_EXEC.to_owned()),
+                    workspace_boundary: WorkspaceBoundary::Any,
+                    path_pattern: None,
+                    command_pattern: None,
+                },
+                reason: "默认允许在工作区内执行受控终端命令".to_owned(),
+            });
+        }
+        BuiltinToolPolicyActionDto::Ask => {}
+        BuiltinToolPolicyActionDto::Deny => {
+            config = config.with_rule(PolicyRule {
+                id: format!("default-deny-{TOOL_TERMINAL_EXEC}"),
+                effect: PolicyEffect::Deny,
+                matcher: RuleMatcher {
+                    tool_name: Some(TOOL_TERMINAL_EXEC.to_owned()),
+                    workspace_boundary: WorkspaceBoundary::Any,
+                    path_pattern: None,
+                    command_pattern: None,
+                },
+                reason: "策略禁止调用受控终端工具".to_owned(),
+            });
+        }
+    }
+
+    for rule in &policy.custom_rules {
+        config = config.with_rule(rule.to_policy_rule());
+    }
+    config = config.with_rules(extra_rules.iter().cloned());
     config
 }
 
 /// 按工作区装配好的内置工具列表与审批策略引擎。
 pub type WorkspaceToolsAndEngine = (Vec<Arc<dyn Tool>>, Arc<ApprovalPolicyEngine>);
 
-/// 按规范化工作区根目录装配内置文件沙箱工具、受控终端工具与不可变基线策略引擎。
-///
-/// 内置工具启用 `OutsidePolicy::AllowViaApprovalGate`，由宿主 `SessionApprovalHook` + `ApprovalBroker`
-/// 统一把关越界高风险审批，同时 `denied_path_patterns` 与命令高危基线仍在工具内部纵深复核。
+/// 按规范化工作区根目录与默认安全策略装配内置工具与策略引擎。
 pub fn build_workspace_tools_and_engine(
     canonical_workspace_root: &str,
+    extra_rules: &[PolicyRule],
+) -> Result<WorkspaceToolsAndEngine, IpcError> {
+    build_workspace_tools_and_engine_with_policy(
+        canonical_workspace_root,
+        &PersistentPolicyConfig::default(),
+        extra_rules,
+    )
+}
+
+/// 按规范化工作区根目录与持久化安全策略快照装配内置文件沙箱工具、受控终端工具与不可变策略引擎。
+///
+/// 内置工具启用 `OutsidePolicy::AllowViaApprovalGate`，由宿主 `SessionApprovalHook` + `ApprovalBroker`
+/// 统一把关越界高风险审批，同时持久化 `denied_path_patterns` 同步注入 `FsSandboxConfig`/`TerminalConfig`/`PolicyConfig`。
+pub fn build_workspace_tools_and_engine_with_policy(
+    canonical_workspace_root: &str,
+    policy: &PersistentPolicyConfig,
     extra_rules: &[PolicyRule],
 ) -> Result<WorkspaceToolsAndEngine, IpcError> {
     let map_policy_err = |err: PolicyError| match err {
@@ -117,17 +218,18 @@ pub fn build_workspace_tools_and_engine(
     };
 
     let fs_config = FsSandboxConfig::new(canonical_workspace_root)
-        .with_denied_path_patterns(DEFAULT_DENIED_PATH_PATTERNS)
+        .with_denied_path_patterns(policy.denied_path_patterns.iter().cloned())
         .with_outside_workspace(FsOutsidePolicy::AllowViaApprovalGate);
     let mut tools = builtin_fs_tools(fs_config).map_err(map_policy_err)?;
 
     let terminal_config = TerminalConfig::new(canonical_workspace_root)
-        .with_denied_path_patterns(DEFAULT_DENIED_PATH_PATTERNS.into_iter().map(str::to_owned))
+        .with_denied_path_patterns(policy.denied_path_patterns.iter().cloned())
         .with_outside_workspace(TerminalOutsidePolicy::AllowViaApprovalGate);
     let terminal_tool = TerminalTool::new(terminal_config).map_err(map_policy_err)?;
     tools.push(Arc::new(terminal_tool));
 
-    let policy_config = build_default_policy_config(canonical_workspace_root, extra_rules);
+    let policy_config =
+        build_policy_config_from_settings(canonical_workspace_root, policy, extra_rules);
     let engine = ApprovalPolicyEngine::new(policy_config).map_err(map_policy_err)?;
 
     Ok((tools, Arc::new(engine)))
@@ -426,17 +528,20 @@ pub fn is_eligible_for_session_always(
         return false;
     }
 
-    if let Some(analysis) = &eval.command_analysis {
-        return !analysis.has_high_risk()
-            && !analysis.has_parse_issues()
-            && !analysis.simple_commands.is_empty();
-    }
-
     let is_registered_command_tool = base_engine
         .config()
         .command_tools
         .iter()
         .any(|spec| spec.tool_name == call.tool_name);
+    if call.tool_name == TOOL_TERMINAL_EXEC {
+        let Some(analysis) = &eval.command_analysis else {
+            return false;
+        };
+        return is_registered_command_tool
+            && !analysis.has_high_risk()
+            && !analysis.has_parse_issues()
+            && !analysis.simple_commands.is_empty();
+    }
     if is_registered_command_tool {
         return false;
     }
@@ -496,7 +601,10 @@ pub fn validate_always_upgrade(
         ));
     }
 
-    if let Some(analysis) = &eval.command_analysis {
+    if call.tool_name == TOOL_TERMINAL_EXEC {
+        let Some(analysis) = &eval.command_analysis else {
+            return Err(IpcError::invalid_input("终端工具缺少可授权的命令解析结果"));
+        };
         return validate_terminal_always_grant_for(analysis, cfg!(windows));
     }
 
@@ -665,6 +773,15 @@ impl SessionApprovalStore {
         guard.retain(|(sid, _), _| sid != session_id);
     }
 
+    /// 清除全部会话的内存“始终允许”缓存（持久化安全策略保存后立即调用，防止旧豁免残留）。
+    pub fn clear_all(&self) {
+        let mut guard = self
+            .entries
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
+        guard.clear();
+    }
+
     /// 查询指定 `(session_id, canonical_workspace_root)` 下是否存在任意内存规则（供测试断言）。
     #[must_use]
     pub fn has_any_for_session(&self, session_id: &str) -> bool {
@@ -713,7 +830,10 @@ impl SessionApprovalStore {
             return false;
         };
 
-        if let Some(analysis) = &eval.command_analysis {
+        if call.tool_name == TOOL_TERMINAL_EXEC {
+            let Some(analysis) = &eval.command_analysis else {
+                return false;
+            };
             let trimmed_raw = analysis.raw_command.trim();
             if trimmed_raw.is_empty() || analysis.simple_commands.is_empty() {
                 return false;

@@ -20,10 +20,11 @@ use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::net::{TcpListener, TcpStream};
 use tokio::sync::Notify;
 use zach_agent_lib::{
-    ApprovalDecisionDto, ApprovalRiskLevelDto, AuthModeDto, CancelRunInput, ChatRuntime,
-    ChatStreamEnvelope, ChatStreamEvent, DATABASE_FILENAME, DEFAULT_MODEL, InMemoryStorage,
-    IpcErrorCode, KeychainCredentialStore, KeychainDriver, ResolveApprovalInput,
-    RunFinishedOutcomeDto, SaveConnectionConfigInput, SendMessageInput, SessionIdInput,
+    AnthropicProfileOptionsDto, ApprovalDecisionDto, ApprovalRiskLevelDto, AuthModeDto,
+    CancelRunInput, ChatRuntime, ChatStreamEnvelope, ChatStreamEvent, DATABASE_FILENAME,
+    DEFAULT_MODEL, DEFAULT_PROFILE_ID, DEFAULT_PROFILE_NAME, InMemoryStorage, IpcErrorCode,
+    KeychainCredentialStore, KeychainDriver, ProtocolKindDto, ResolveApprovalInput,
+    RunFinishedOutcomeDto, SaveProviderProfileInput, SendMessageInput, SessionIdInput,
     SetSessionWorkspaceInput,
 };
 
@@ -335,12 +336,21 @@ async fn make_configured_runtime(
         rt = rt.with_storage(s);
     }
     let rt = Arc::new(rt);
-    rt.save_connection_config(SaveConnectionConfigInput {
-        model: DEFAULT_MODEL.into(),
+    rt.save_provider_profile(SaveProviderProfileInput {
+        id: DEFAULT_PROFILE_ID.into(),
+        name: DEFAULT_PROFILE_NAME.into(),
+        protocol: ProtocolKindDto::AnthropicMessages,
         base_url,
-        auth_mode: AuthModeDto::ApiKey,
+        anthropic: Some(AnthropicProfileOptionsDto {
+            auth_mode: AuthModeDto::ApiKey,
+        }),
+        openai_chat: None,
+        synced_models: Vec::new(),
+        custom_models: vec![DEFAULT_MODEL.into()],
         api_key: Some(SecretString::new("sk-ant-t023-test-key-0001")),
         clear_api_key: false,
+        activate: Some(true),
+        preferred_model: Some(DEFAULT_MODEL.into()),
     })
     .await
     .expect("保存测试连接配置失败");
@@ -757,12 +767,21 @@ async fn concurrent_sessions_colliding_tool_use_id_stale_run_id_and_always_deny_
 
     // 切换 base_url 给 S2（S1 已拿快照继续走 base_url_s1）。
     runtime
-        .save_connection_config(SaveConnectionConfigInput {
-            model: DEFAULT_MODEL.into(),
+        .save_provider_profile(SaveProviderProfileInput {
+            id: DEFAULT_PROFILE_ID.into(),
+            name: DEFAULT_PROFILE_NAME.into(),
+            protocol: ProtocolKindDto::AnthropicMessages,
             base_url: base_url_s2,
-            auth_mode: AuthModeDto::ApiKey,
+            anthropic: Some(AnthropicProfileOptionsDto {
+                auth_mode: AuthModeDto::ApiKey,
+            }),
+            openai_chat: None,
+            synced_models: Vec::new(),
+            custom_models: vec![DEFAULT_MODEL.into()],
             api_key: None,
             clear_api_key: false,
+            activate: Some(true),
+            preferred_model: Some(DEFAULT_MODEL.into()),
         })
         .await
         .expect("创建测试会话失败");

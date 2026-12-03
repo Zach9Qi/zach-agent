@@ -21,12 +21,36 @@ use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::net::{TcpListener, TcpStream};
 use tokio::sync::Notify;
 use zach_agent_lib::{
-    AuthModeDto, CancelRunInput, ChatMessageRoleDto, ChatRuntime, ChatStreamEnvelope,
-    ChatStreamEvent, ConnectionConfig, DATABASE_FILENAME, DEFAULT_MODEL, DEFAULT_PROVIDER,
-    InMemoryStorage, IpcErrorCode, KeychainCredentialStore, KeychainDriver, PlatformDto,
-    RenameSessionInput, RunFinishedOutcomeDto, SaveConnectionConfigInput, SendMessageInput,
-    SessionIdInput, ToolCallStatusDto, ToolResultContentDto, TraceStepStatusDto,
+    AnthropicProfileOptionsDto, AuthModeDto, CancelRunInput, ChatMessageRoleDto, ChatRuntime,
+    ChatStreamEnvelope, ChatStreamEvent, ConnectionStoreConfig, DATABASE_FILENAME, DEFAULT_MODEL,
+    DEFAULT_PROFILE_ID, DEFAULT_PROFILE_NAME, InMemoryStorage, IpcErrorCode,
+    KeychainCredentialStore, KeychainDriver, PlatformDto, ProtocolKindDto, RenameSessionInput,
+    RunFinishedOutcomeDto, SaveProviderProfileInput, SendMessageInput, SessionIdInput,
+    ToolCallStatusDto, ToolResultContentDto, TraceStepStatusDto, profile_credential_key,
 };
+
+fn anthropic_profile_input(
+    model: &str,
+    base_url: impl Into<String>,
+    auth_mode: AuthModeDto,
+    api_key: Option<SecretString>,
+    clear_api_key: bool,
+) -> SaveProviderProfileInput {
+    SaveProviderProfileInput {
+        id: DEFAULT_PROFILE_ID.to_owned(),
+        name: DEFAULT_PROFILE_NAME.to_owned(),
+        protocol: ProtocolKindDto::AnthropicMessages,
+        base_url: base_url.into(),
+        anthropic: Some(AnthropicProfileOptionsDto { auth_mode }),
+        openai_chat: None,
+        synced_models: Vec::new(),
+        custom_models: vec![model.to_owned()],
+        api_key,
+        clear_api_key,
+        activate: Some(true),
+        preferred_model: Some(model.to_owned()),
+    }
+}
 
 #[derive(Default)]
 struct MemoryDriver {
@@ -410,11 +434,26 @@ async fn first_run_status_returns_platform_defaults_and_unconfigured_key() {
 
     let status = runtime.get_runtime_status().await;
     assert_eq!(status.platform, PlatformDto::current());
-    assert_eq!(status.provider, DEFAULT_PROVIDER);
-    assert_eq!(status.model, DEFAULT_MODEL);
-    assert_eq!(status.base_url, provider_anthropic::DEFAULT_BASE_URL);
-    assert_eq!(status.auth_mode, AuthModeDto::ApiKey);
-    assert!(!status.api_key_configured);
+    assert_eq!(
+        status.active_profile_id.as_deref(),
+        Some(DEFAULT_PROFILE_ID)
+    );
+    assert_eq!(status.active_model.as_deref(), Some(DEFAULT_MODEL));
+    assert_eq!(status.profiles.len(), 1);
+    let default_profile = &status.profiles[0];
+    assert_eq!(default_profile.id, DEFAULT_PROFILE_ID);
+    assert_eq!(default_profile.protocol, ProtocolKindDto::AnthropicMessages);
+    assert_eq!(
+        default_profile.base_url,
+        provider_anthropic::DEFAULT_BASE_URL
+    );
+    assert_eq!(
+        default_profile.anthropic,
+        Some(AnthropicProfileOptionsDto {
+            auth_mode: AuthModeDto::ApiKey
+        })
+    );
+    assert!(!default_profile.api_key_configured);
 
     let json_text = serde_json::to_string(&status).unwrap();
     assert!(!json_text.contains("apiKey\""));
@@ -422,34 +461,42 @@ async fn first_run_status_returns_platform_defaults_and_unconfigured_key() {
 }
 
 #[tokio::test]
-async fn save_connection_config_persists_atomically_without_secrets_and_supports_retain_and_clear()
-{
+async fn save_provider_profile_persists_atomically_without_secrets_and_supports_retain_and_clear() {
     let tmp = TempDir::new("config-persist");
     let (runtime, driver) = make_runtime(&tmp);
 
-    let input = SaveConnectionConfigInput {
-        model: "claude-opus-4-1".into(),
-        base_url: "https://gateway.example.com/anthropic/".into(),
-        auth_mode: AuthModeDto::Bearer,
-        api_key: Some(SecretString::new("sk-ant-secret-1")),
-        clear_api_key: false,
-    };
+    let input = anthropic_profile_input(
+        "claude-opus-4-1",
+        "https://gateway.example.com/anthropic/",
+        AuthModeDto::Bearer,
+        Some(SecretString::new("sk-ant-secret-1")),
+        false,
+    );
     let debug_text = format!("{input:?}");
     assert!(!debug_text.contains("sk-ant-secret-1"));
     assert!(debug_text.contains("[REDACTED]"));
 
-    let saved = runtime.save_connection_config(input).await.unwrap();
-    assert_eq!(saved.model, "claude-opus-4-1");
-    assert_eq!(saved.base_url, "https://gateway.example.com/anthropic");
-    assert_eq!(saved.auth_mode, AuthModeDto::Bearer);
-    assert!(saved.api_key_configured);
+    let saved = runtime.save_provider_profile(input).await.unwrap();
+    assert_eq!(saved.active_profile_id.as_deref(), Some(DEFAULT_PROFILE_ID));
+    assert_eq!(saved.active_model.as_deref(), Some("claude-opus-4-1"));
+    assert_eq!(
+        saved.profiles[0].base_url,
+        "https://gateway.example.com/anthropic"
+    );
+    assert_eq!(
+        saved.profiles[0].anthropic,
+        Some(AnthropicProfileOptionsDto {
+            auth_mode: AuthModeDto::Bearer
+        })
+    );
+    assert!(saved.profiles[0].api_key_configured);
 
     // 验证磁盘文件存在、无密钥明文、父目录无残留临时文件
     let disk_text = std::fs::read_to_string(tmp.config_path()).expect("应写入 connection.json");
     assert!(!disk_text.contains("sk-ant-secret-1"));
     assert!(!disk_text.contains("apiKey"));
-    let parsed_disk: ConnectionConfig = serde_json::from_str(&disk_text).unwrap();
-    assert_eq!(parsed_disk.model, "claude-opus-4-1");
+    let parsed_disk: ConnectionStoreConfig = serde_json::from_str(&disk_text).unwrap();
+    assert_eq!(parsed_disk.active_model.as_deref(), Some("claude-opus-4-1"));
     let parent_files: Vec<String> = std::fs::read_dir(tmp.config_path().parent().unwrap())
         .unwrap()
         .map(|e| e.unwrap().file_name().to_string_lossy().into_owned())
@@ -467,62 +514,71 @@ async fn save_connection_config_persists_atomically_without_secrets_and_supports
     )
     .unwrap();
     let reloaded_status = reloaded.get_runtime_status().await;
-    assert_eq!(reloaded_status.model, "claude-opus-4-1");
-    assert_eq!(reloaded_status.auth_mode, AuthModeDto::Bearer);
-    assert!(reloaded_status.api_key_configured);
+    assert_eq!(
+        reloaded_status.active_model.as_deref(),
+        Some("claude-opus-4-1")
+    );
+    assert_eq!(
+        reloaded_status.profiles[0].anthropic,
+        Some(AnthropicProfileOptionsDto {
+            auth_mode: AuthModeDto::Bearer
+        })
+    );
+    assert!(reloaded_status.profiles[0].api_key_configured);
 
     // 仅改 model 且省略 apiKey 时保留既有密钥
     let updated = runtime
-        .save_connection_config(SaveConnectionConfigInput {
-            model: "claude-sonnet-4-5".into(),
-            base_url: "https://gateway.example.com/anthropic".into(),
-            auth_mode: AuthModeDto::ApiKey,
-            api_key: None,
-            clear_api_key: false,
-        })
+        .save_provider_profile(anthropic_profile_input(
+            "claude-sonnet-4-5",
+            "https://gateway.example.com/anthropic",
+            AuthModeDto::ApiKey,
+            None,
+            false,
+        ))
         .await
         .unwrap();
-    assert_eq!(updated.model, "claude-sonnet-4-5");
-    assert!(updated.api_key_configured);
+    assert_eq!(updated.active_model.as_deref(), Some("claude-sonnet-4-5"));
+    assert!(updated.profiles[0].api_key_configured);
+    let cred_key = profile_credential_key(DEFAULT_PROFILE_ID);
     assert_eq!(
         driver
-            .get_password("zach-agent-bridge-test", "anthropic")
+            .get_password("zach-agent-bridge-test", &cred_key)
             .unwrap(),
         "sk-ant-secret-1"
     );
 
     // 传入 clearApiKey: true 后密钥删除且 apiKeyConfigured == false
     let cleared = runtime
-        .save_connection_config(SaveConnectionConfigInput {
-            model: "claude-sonnet-4-5".into(),
-            base_url: "https://gateway.example.com/anthropic".into(),
-            auth_mode: AuthModeDto::ApiKey,
-            api_key: None,
-            clear_api_key: true,
-        })
+        .save_provider_profile(anthropic_profile_input(
+            "claude-sonnet-4-5",
+            "https://gateway.example.com/anthropic",
+            AuthModeDto::ApiKey,
+            None,
+            true,
+        ))
         .await
         .unwrap();
-    assert!(!cleared.api_key_configured);
+    assert!(!cleared.profiles[0].api_key_configured);
     assert!(matches!(
-        driver.get_password("zach-agent-bridge-test", "anthropic"),
+        driver.get_password("zach-agent-bridge-test", &cred_key),
         Err(keyring::Error::NoEntry)
     ));
 }
 
 #[tokio::test]
-async fn save_connection_config_rejects_invalid_inputs_without_side_effects() {
+async fn save_provider_profile_rejects_invalid_inputs_without_side_effects() {
     let tmp = TempDir::new("config-invalid");
     let (runtime, driver) = make_runtime(&tmp);
 
     // 先写入一组有效基线
     runtime
-        .save_connection_config(SaveConnectionConfigInput {
-            model: "claude-sonnet-4-5".into(),
-            base_url: "https://api.anthropic.com".into(),
-            auth_mode: AuthModeDto::ApiKey,
-            api_key: Some(SecretString::new("sk-ant-baseline-1")),
-            clear_api_key: false,
-        })
+        .save_provider_profile(anthropic_profile_input(
+            "claude-sonnet-4-5",
+            "https://api.anthropic.com",
+            AuthModeDto::ApiKey,
+            Some(SecretString::new("sk-ant-baseline-1")),
+            false,
+        ))
         .await
         .unwrap();
     let baseline_disk = std::fs::read_to_string(tmp.config_path()).unwrap();
@@ -530,100 +586,100 @@ async fn save_connection_config_rejects_invalid_inputs_without_side_effects() {
 
     let invalid_cases = vec![
         // 空串 / 纯空白 apiKey
-        SaveConnectionConfigInput {
-            model: "claude-sonnet-4-5".into(),
-            base_url: "https://api.anthropic.com".into(),
-            auth_mode: AuthModeDto::ApiKey,
-            api_key: Some(SecretString::new("")),
-            clear_api_key: false,
-        },
-        SaveConnectionConfigInput {
-            model: "claude-sonnet-4-5".into(),
-            base_url: "https://api.anthropic.com".into(),
-            auth_mode: AuthModeDto::ApiKey,
-            api_key: Some(SecretString::new("   \t\n ")),
-            clear_api_key: false,
-        },
+        anthropic_profile_input(
+            "claude-sonnet-4-5",
+            "https://api.anthropic.com",
+            AuthModeDto::ApiKey,
+            Some(SecretString::new("")),
+            false,
+        ),
+        anthropic_profile_input(
+            "claude-sonnet-4-5",
+            "https://api.anthropic.com",
+            AuthModeDto::ApiKey,
+            Some(SecretString::new("   \t\n ")),
+            false,
+        ),
         // 非空 apiKey 与 clearApiKey: true 互斥
-        SaveConnectionConfigInput {
-            model: "claude-sonnet-4-5".into(),
-            base_url: "https://api.anthropic.com".into(),
-            auth_mode: AuthModeDto::ApiKey,
-            api_key: Some(SecretString::new("sk-ant-new-2")),
-            clear_api_key: true,
-        },
+        anthropic_profile_input(
+            "claude-sonnet-4-5",
+            "https://api.anthropic.com",
+            AuthModeDto::ApiKey,
+            Some(SecretString::new("sk-ant-new-2")),
+            true,
+        ),
         // 非 http/https 协议
-        SaveConnectionConfigInput {
-            model: "claude-sonnet-4-5".into(),
-            base_url: "file:///etc/passwd".into(),
-            auth_mode: AuthModeDto::ApiKey,
-            api_key: None,
-            clear_api_key: false,
-        },
-        SaveConnectionConfigInput {
-            model: "claude-sonnet-4-5".into(),
-            base_url: "ftp://api.example.com".into(),
-            auth_mode: AuthModeDto::ApiKey,
-            api_key: None,
-            clear_api_key: false,
-        },
+        anthropic_profile_input(
+            "claude-sonnet-4-5",
+            "file:///etc/passwd",
+            AuthModeDto::ApiKey,
+            None,
+            false,
+        ),
+        anthropic_profile_input(
+            "claude-sonnet-4-5",
+            "ftp://api.example.com",
+            AuthModeDto::ApiKey,
+            None,
+            false,
+        ),
         // 空 host / 畸形 URL
-        SaveConnectionConfigInput {
-            model: "claude-sonnet-4-5".into(),
-            base_url: "https:///v1".into(),
-            auth_mode: AuthModeDto::ApiKey,
-            api_key: None,
-            clear_api_key: false,
-        },
-        SaveConnectionConfigInput {
-            model: "claude-sonnet-4-5".into(),
-            base_url: "http://".into(),
-            auth_mode: AuthModeDto::ApiKey,
-            api_key: None,
-            clear_api_key: false,
-        },
+        anthropic_profile_input(
+            "claude-sonnet-4-5",
+            "https:///v1",
+            AuthModeDto::ApiKey,
+            None,
+            false,
+        ),
+        anthropic_profile_input(
+            "claude-sonnet-4-5",
+            "http://",
+            AuthModeDto::ApiKey,
+            None,
+            false,
+        ),
         // 内嵌凭据段
-        SaveConnectionConfigInput {
-            model: "claude-sonnet-4-5".into(),
-            base_url: "https://user:pass@api.example.com".into(),
-            auth_mode: AuthModeDto::ApiKey,
-            api_key: None,
-            clear_api_key: false,
-        },
-        SaveConnectionConfigInput {
-            model: "claude-sonnet-4-5".into(),
-            base_url: "https://user@api.example.com".into(),
-            auth_mode: AuthModeDto::ApiKey,
-            api_key: None,
-            clear_api_key: false,
-        },
-        SaveConnectionConfigInput {
-            model: "claude-sonnet-4-5".into(),
-            base_url: "https://:pass@api.example.com".into(),
-            auth_mode: AuthModeDto::ApiKey,
-            api_key: None,
-            clear_api_key: false,
-        },
-        SaveConnectionConfigInput {
-            model: "claude-sonnet-4-5".into(),
-            base_url: "https://@api.example.com".into(),
-            auth_mode: AuthModeDto::ApiKey,
-            api_key: None,
-            clear_api_key: false,
-        },
+        anthropic_profile_input(
+            "claude-sonnet-4-5",
+            "https://user:pass@api.example.com",
+            AuthModeDto::ApiKey,
+            None,
+            false,
+        ),
+        anthropic_profile_input(
+            "claude-sonnet-4-5",
+            "https://user@api.example.com",
+            AuthModeDto::ApiKey,
+            None,
+            false,
+        ),
+        anthropic_profile_input(
+            "claude-sonnet-4-5",
+            "https://:pass@api.example.com",
+            AuthModeDto::ApiKey,
+            None,
+            false,
+        ),
+        anthropic_profile_input(
+            "claude-sonnet-4-5",
+            "https://@api.example.com",
+            AuthModeDto::ApiKey,
+            None,
+            false,
+        ),
         // 空模型名
-        SaveConnectionConfigInput {
-            model: "   ".into(),
-            base_url: "https://api.anthropic.com".into(),
-            auth_mode: AuthModeDto::ApiKey,
-            api_key: None,
-            clear_api_key: false,
-        },
+        anthropic_profile_input(
+            "   ",
+            "https://api.anthropic.com",
+            AuthModeDto::ApiKey,
+            None,
+            false,
+        ),
     ];
 
     for bad in invalid_cases {
         let err = runtime
-            .save_connection_config(bad)
+            .save_provider_profile(bad)
             .await
             .expect_err("非法配置必须被拒绝");
         assert_eq!(err.code, IpcErrorCode::InvalidInput, "错误详情：{err:?}");
@@ -638,7 +694,10 @@ async fn save_connection_config_rejects_invalid_inputs_without_side_effects() {
     );
     assert_eq!(
         driver
-            .get_password("zach-agent-bridge-test", "anthropic")
+            .get_password(
+                "zach-agent-bridge-test",
+                &profile_credential_key(DEFAULT_PROFILE_ID)
+            )
             .unwrap(),
         "sk-ant-baseline-1"
     );
@@ -663,13 +722,13 @@ async fn send_message_streams_ordered_events_isolates_thinking_opaque_and_allows
     .await;
 
     runtime
-        .save_connection_config(SaveConnectionConfigInput {
-            model: DEFAULT_MODEL.into(),
+        .save_provider_profile(anthropic_profile_input(
+            DEFAULT_MODEL,
             base_url,
-            auth_mode: AuthModeDto::ApiKey,
-            api_key: Some(SecretString::new("sk-ant-valid-key-001")),
-            clear_api_key: false,
-        })
+            AuthModeDto::ApiKey,
+            Some(SecretString::new("sk-ant-valid-key-001")),
+            false,
+        ))
         .await
         .unwrap();
 
@@ -852,13 +911,13 @@ async fn send_message_streams_ordered_events_isolates_thinking_opaque_and_allows
     let (bearer_url, bearer_recorded) =
         spawn_mock_server(vec![MockResponse::Sse(sse_text_turn("bearer ok"))]).await;
     runtime
-        .save_connection_config(SaveConnectionConfigInput {
-            model: DEFAULT_MODEL.into(),
-            base_url: bearer_url,
-            auth_mode: AuthModeDto::Bearer,
-            api_key: None,
-            clear_api_key: false,
-        })
+        .save_provider_profile(anthropic_profile_input(
+            DEFAULT_MODEL,
+            bearer_url,
+            AuthModeDto::Bearer,
+            None,
+            false,
+        ))
         .await
         .unwrap();
     let (ch_bearer, cap_bearer) = capture_channel(Arc::clone(&runtime));
@@ -928,7 +987,11 @@ async fn send_message_synchronously_rejects_precheck_failures_and_reentry() {
     // 2b. 钥匙串内仅存纯空白字符串时同步返回 MISSING_API_KEY 且状态视作未配置
     let blank_driver = Arc::new(MemoryDriver::default());
     blank_driver
-        .set_password("zach-agent-blank", "anthropic", "   \t\n ")
+        .set_password(
+            "zach-agent-blank",
+            &profile_credential_key(DEFAULT_PROFILE_ID),
+            "   \t\n ",
+        )
         .unwrap();
     let blank_creds = Arc::new(KeychainCredentialStore::with_driver(
         "zach-agent-blank",
@@ -938,7 +1001,7 @@ async fn send_message_synchronously_rejects_precheck_failures_and_reentry() {
         ChatRuntime::with_components(tmp.path.join("blank.json"), blank_creds, no_proxy_client())
             .unwrap(),
     );
-    assert!(!blank_runtime.get_runtime_status().await.api_key_configured);
+    assert!(!blank_runtime.get_runtime_status().await.profiles[0].api_key_configured);
     let (ch_blank, cap_blank) = capture_channel(Arc::clone(&blank_runtime));
     let err_blank = blank_runtime
         .send_message(
@@ -1024,13 +1087,13 @@ async fn send_message_synchronously_rejects_precheck_failures_and_reentry() {
     ])
     .await;
     runtime
-        .save_connection_config(SaveConnectionConfigInput {
-            model: DEFAULT_MODEL.into(),
+        .save_provider_profile(anthropic_profile_input(
+            DEFAULT_MODEL,
             base_url,
-            auth_mode: AuthModeDto::ApiKey,
-            api_key: Some(SecretString::new("sk-ant-valid-reentry")),
-            clear_api_key: false,
-        })
+            AuthModeDto::ApiKey,
+            Some(SecretString::new("sk-ant-valid-reentry")),
+            false,
+        ))
         .await
         .unwrap();
 
@@ -1167,13 +1230,13 @@ async fn cancel_run_is_idempotent_and_converges_to_single_cancelled_terminal() {
     .await;
 
     runtime
-        .save_connection_config(SaveConnectionConfigInput {
-            model: DEFAULT_MODEL.into(),
+        .save_provider_profile(anthropic_profile_input(
+            DEFAULT_MODEL,
             base_url,
-            auth_mode: AuthModeDto::ApiKey,
-            api_key: Some(SecretString::new("sk-ant-cancel-test")),
-            clear_api_key: false,
-        })
+            AuthModeDto::ApiKey,
+            Some(SecretString::new("sk-ant-cancel-test")),
+            false,
+        ))
         .await
         .unwrap();
 
@@ -1319,13 +1382,13 @@ async fn provider_401_and_midstream_drop_emit_single_redacted_failed_terminal() 
     .await;
 
     runtime
-        .save_connection_config(SaveConnectionConfigInput {
-            model: DEFAULT_MODEL.into(),
+        .save_provider_profile(anthropic_profile_input(
+            DEFAULT_MODEL,
             base_url,
-            auth_mode: AuthModeDto::ApiKey,
-            api_key: Some(SecretString::new("sk-ant-leaked-401-99999")),
-            clear_api_key: false,
-        })
+            AuthModeDto::ApiKey,
+            Some(SecretString::new("sk-ant-leaked-401-99999")),
+            false,
+        ))
         .await
         .unwrap();
 
@@ -1431,13 +1494,13 @@ async fn max_steps_exceeded_unlocks_before_single_terminal_event() {
     .await;
 
     runtime
-        .save_connection_config(SaveConnectionConfigInput {
-            model: DEFAULT_MODEL.into(),
+        .save_provider_profile(anthropic_profile_input(
+            DEFAULT_MODEL,
             base_url,
-            auth_mode: AuthModeDto::ApiKey,
-            api_key: Some(SecretString::new("sk-ant-max-steps")),
-            clear_api_key: false,
-        })
+            AuthModeDto::ApiKey,
+            Some(SecretString::new("sk-ant-max-steps")),
+            false,
+        ))
         .await
         .unwrap();
 
@@ -1571,13 +1634,13 @@ async fn background_panic_and_abort_unlock_before_single_fallback_failed_termina
     let (base_url_p, _) =
         spawn_mock_server(vec![MockResponse::Sse(sse_text_turn("恢复成功"))]).await;
     runtime_p
-        .save_connection_config(SaveConnectionConfigInput {
-            model: DEFAULT_MODEL.into(),
-            base_url: base_url_p,
-            auth_mode: AuthModeDto::ApiKey,
-            api_key: Some(SecretString::new("sk-ant-panic-test")),
-            clear_api_key: false,
-        })
+        .save_provider_profile(anthropic_profile_input(
+            DEFAULT_MODEL,
+            base_url_p,
+            AuthModeDto::ApiKey,
+            Some(SecretString::new("sk-ant-panic-test")),
+            false,
+        ))
         .await
         .unwrap();
 
@@ -1652,13 +1715,13 @@ async fn background_panic_and_abort_unlock_before_single_fallback_failed_termina
     ])
     .await;
     runtime_a
-        .save_connection_config(SaveConnectionConfigInput {
-            model: DEFAULT_MODEL.into(),
-            base_url: base_url_a,
-            auth_mode: AuthModeDto::ApiKey,
-            api_key: Some(SecretString::new("sk-ant-abort-test")),
-            clear_api_key: false,
-        })
+        .save_provider_profile(anthropic_profile_input(
+            DEFAULT_MODEL,
+            base_url_a,
+            AuthModeDto::ApiKey,
+            Some(SecretString::new("sk-ant-abort-test")),
+            false,
+        ))
         .await
         .unwrap();
 
@@ -1728,11 +1791,23 @@ async fn corrupt_connection_json_falls_back_to_defaults_and_subsequent_save_reco
     std::fs::write(&config_path, "{ not valid json").unwrap();
     let (runtime, _) = make_runtime(&tmp);
     let status = runtime.get_runtime_status().await;
-    assert_eq!(status.model, DEFAULT_MODEL);
-    assert_eq!(status.base_url, provider_anthropic::DEFAULT_BASE_URL);
-    assert_eq!(status.auth_mode, AuthModeDto::ApiKey);
+    assert_eq!(
+        status.active_profile_id.as_deref(),
+        Some(DEFAULT_PROFILE_ID)
+    );
+    assert_eq!(status.active_model.as_deref(), Some(DEFAULT_MODEL));
+    assert_eq!(
+        status.profiles[0].base_url,
+        provider_anthropic::DEFAULT_BASE_URL
+    );
+    assert_eq!(
+        status.profiles[0].anthropic,
+        Some(AnthropicProfileOptionsDto {
+            auth_mode: AuthModeDto::ApiKey
+        })
+    );
 
-    // 2. 语法合法但语义非法（file:// URL 或非 anthropic 提供方）同样回退默认值，绝不装载非法配置
+    // 2. 旧单配置格式或语法合法但语义非法（file:// URL、凭据内嵌、悬空 activeProfileId）均回退默认值
     for invalid_json in [
         json!({
             "provider": "anthropic",
@@ -1741,42 +1816,51 @@ async fn corrupt_connection_json_falls_back_to_defaults_and_subsequent_save_reco
             "authMode": "api_key"
         }),
         json!({
-            "provider": "openai",
-            "model": "claude-sonnet-4-5",
-            "baseUrl": "https://api.anthropic.com",
-            "authMode": "api_key"
+            "activeProfileId": "missing-id",
+            "activeModel": "claude-sonnet-4-5",
+            "profiles": []
         }),
         json!({
-            "provider": "anthropic",
-            "model": "claude-sonnet-4-5",
-            "baseUrl": "https://user:pass@api.example.com",
-            "authMode": "api_key"
+            "activeProfileId": "p1",
+            "activeModel": "claude-sonnet-4-5",
+            "profiles": [{
+                "id": "p1",
+                "name": "P1",
+                "protocol": "anthropic_messages",
+                "baseUrl": "https://user:pass@api.example.com",
+                "anthropic": { "authMode": "api_key" },
+                "syncedModels": [],
+                "customModels": ["claude-sonnet-4-5"]
+            }]
         }),
     ] {
         std::fs::write(&config_path, invalid_json.to_string()).unwrap();
         let (reloaded, _) = make_runtime(&tmp);
         let reloaded_status = reloaded.get_runtime_status().await;
-        assert_eq!(reloaded_status.provider, DEFAULT_PROVIDER);
-        assert_eq!(reloaded_status.model, DEFAULT_MODEL);
         assert_eq!(
-            reloaded_status.base_url,
+            reloaded_status.active_profile_id.as_deref(),
+            Some(DEFAULT_PROFILE_ID)
+        );
+        assert_eq!(reloaded_status.active_model.as_deref(), Some(DEFAULT_MODEL));
+        assert_eq!(
+            reloaded_status.profiles[0].base_url,
             provider_anthropic::DEFAULT_BASE_URL
         );
     }
 
     runtime
-        .save_connection_config(SaveConnectionConfigInput {
-            model: "claude-sonnet-4-5".into(),
-            base_url: "https://api.anthropic.com".into(),
-            auth_mode: AuthModeDto::ApiKey,
-            api_key: None,
-            clear_api_key: false,
-        })
+        .save_provider_profile(anthropic_profile_input(
+            "claude-sonnet-4-5",
+            "https://api.anthropic.com",
+            AuthModeDto::ApiKey,
+            None,
+            false,
+        ))
         .await
         .unwrap();
-    let recovered: ConnectionConfig =
+    let recovered: ConnectionStoreConfig =
         serde_json::from_str(&std::fs::read_to_string(&config_path).unwrap()).unwrap();
-    assert_eq!(recovered.model, DEFAULT_MODEL);
+    assert_eq!(recovered.active_model.as_deref(), Some(DEFAULT_MODEL));
 }
 
 fn make_sqlite_runtime(tmp: &TempDir) -> (Arc<ChatRuntime>, Arc<MemoryDriver>) {
@@ -1815,13 +1899,13 @@ async fn sqlite_persistence_recovers_after_restart_and_enforces_rename_and_delet
     {
         let (runtime, _) = make_sqlite_runtime(&tmp);
         runtime
-            .save_connection_config(SaveConnectionConfigInput {
-                model: DEFAULT_MODEL.into(),
-                base_url: base_url.clone(),
-                auth_mode: AuthModeDto::ApiKey,
-                api_key: Some(SecretString::new("sk-ant-sqlite-restart-123")),
-                clear_api_key: false,
-            })
+            .save_provider_profile(anthropic_profile_input(
+                DEFAULT_MODEL,
+                base_url.clone(),
+                AuthModeDto::ApiKey,
+                Some(SecretString::new("sk-ant-sqlite-restart-123")),
+                false,
+            ))
             .await
             .unwrap();
 
@@ -1902,13 +1986,13 @@ async fn sqlite_persistence_recovers_after_restart_and_enforces_rename_and_delet
     // 模拟桌面应用重启：构造全新 ChatRuntime 并重新打开同一 SQLite 文件。
     let (restarted, _) = make_sqlite_runtime(&tmp);
     restarted
-        .save_connection_config(SaveConnectionConfigInput {
-            model: DEFAULT_MODEL.into(),
+        .save_provider_profile(anthropic_profile_input(
+            DEFAULT_MODEL,
             base_url,
-            auth_mode: AuthModeDto::ApiKey,
-            api_key: Some(SecretString::new("sk-ant-sqlite-restart-123")),
-            clear_api_key: false,
-        })
+            AuthModeDto::ApiKey,
+            Some(SecretString::new("sk-ant-sqlite-restart-123")),
+            false,
+        ))
         .await
         .unwrap();
 
@@ -2142,13 +2226,13 @@ async fn toctou_delete_and_send_message_race_is_mutually_exclusive_and_never_lea
     .await;
     let (runtime_a, _) = make_runtime(&tmp_a);
     runtime_a
-        .save_connection_config(SaveConnectionConfigInput {
-            model: DEFAULT_MODEL.into(),
-            base_url: base_url_a,
-            auth_mode: AuthModeDto::ApiKey,
-            api_key: Some(SecretString::new("sk-ant-toctou-a")),
-            clear_api_key: false,
-        })
+        .save_provider_profile(anthropic_profile_input(
+            DEFAULT_MODEL,
+            base_url_a,
+            AuthModeDto::ApiKey,
+            Some(SecretString::new("sk-ant-toctou-a")),
+            false,
+        ))
         .await
         .unwrap();
 
@@ -2219,13 +2303,13 @@ async fn toctou_delete_and_send_message_race_is_mutually_exclusive_and_never_lea
             .with_storage(gated_storage as Arc<dyn Storage>),
     );
     runtime_b
-        .save_connection_config(SaveConnectionConfigInput {
-            model: DEFAULT_MODEL.into(),
-            base_url: "http://127.0.0.1:9".into(),
-            auth_mode: AuthModeDto::ApiKey,
-            api_key: Some(SecretString::new("sk-ant-toctou-b")),
-            clear_api_key: false,
-        })
+        .save_provider_profile(anthropic_profile_input(
+            DEFAULT_MODEL,
+            "http://127.0.0.1:9",
+            AuthModeDto::ApiKey,
+            Some(SecretString::new("sk-ant-toctou-b")),
+            false,
+        ))
         .await
         .unwrap();
 
@@ -2454,13 +2538,13 @@ fn make_sqlite_runtime_with_tool(tmp: &TempDir, tool: ScriptedTool) -> Arc<ChatR
 async fn configure_mock(runtime: &ChatRuntime, responses: Vec<MockResponse>) {
     let (base_url, _recorded) = spawn_mock_server(responses).await;
     runtime
-        .save_connection_config(SaveConnectionConfigInput {
-            model: DEFAULT_MODEL.into(),
+        .save_provider_profile(anthropic_profile_input(
+            DEFAULT_MODEL,
             base_url,
-            auth_mode: AuthModeDto::ApiKey,
-            api_key: Some(SecretString::new("sk-ant-valid-key-019")),
-            clear_api_key: false,
-        })
+            AuthModeDto::ApiKey,
+            Some(SecretString::new("sk-ant-valid-key-019")),
+            false,
+        ))
         .await
         .expect("保存测试连接配置失败");
 }
