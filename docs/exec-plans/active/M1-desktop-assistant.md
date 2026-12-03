@@ -41,8 +41,9 @@ updated: 2026-12-03
 | T-025 | 基础上下文预算插件（`crates/context-budget/`）：模型窗口解析、小窗口感知预算公式、离线确定性 Token 估算、保配对两级裁剪/兜底并接入 `src-tauri` 运行时组装（[spec](../../specs/T-025-context-budget.md)） | T-009、T-012 | medium | done |
 | T-026 | Trace 工具调用显式 `cancelled` 状态：`TraceToolRecord.status`、`ToolCallStatusDto::Cancelled` 与前端按状态渲染，删除 `isAbortedTool` 启发式（[spec](../../specs/T-026-tool-call-cancelled-status.md)） | T-019 | high | done |
 | T-027 | 文件沙箱工具（`crates/tool-fs/`，原预留 T-021）：`file_read`/`file_write`/`file_edit`/`file_list`、工作区边界与禁用模式纵深复核、二进制拦截与输出截断（[spec](../../specs/T-027-tool-file-sandbox.md)） | T-020 | high | done |
+| T-030 | 五档推理强度与可配置执行步数：IR `ReasoningEffort` 五档、Anthropic 改 `output_config.effort`、`max_steps` 默认不设上限、`connection.json`/2 条新 IPC 与输入舱/设置页入口（[spec](../../specs/T-030-reasoning-effort-and-step-limit.md)） | T-024、T-025 | high | blocked |
 
-关键路径：M1 全部开发任务（`T-008`～`T-027`）已完成，待 Windows 与 macOS 手动冒烟验证后归档本执行计划。
+关键路径：`T-008`～`T-027` 已完成；冒烟中发现推理强度无入口、步数写死 16，新增 `T-030`（待人类确认 spec 待澄清项），完成后再做 Windows 与 macOS 手动冒烟并归档本执行计划。
 
 ## 风险
 - IR 设计失误会在三个适配器与存储层同时返工：T-008 先过 ADR-0007 的三协议对照表，T-010 用真实形状 fixture 回验，T-014/T-015 发现缺口时先改 ADR 再改 IR。
@@ -63,6 +64,7 @@ updated: 2026-12-03
 - 2026-12-03：新增 [ADR-0012](../../architecture/adr/0012-builtin-tools-session-workspace-and-in-stream-approval.md)，定稿第五批“工具与审批闭环”（`T-027`、`T-022`、`T-023`）并精简 `T-024`：`T-027`（`crates/tool-fs/`）与 `T-022`（`crates/tool-terminal/`，零 `unsafe` RAII 进程树清理与 `raw_arg` 传参）显式配置 `[lints] workspace = true`、仅依赖 `agent-core` 与 `approval-policy` 并支持双 worktree 并行；`T-023` 扩展 `SessionRecord.workspace_root`、10 方法 `Storage`、`manifest.rs` 全工作区 lints 校验、Schema v3 单版本直建、per-run `ApprovalBroker` 与 `*_for` 防碰撞、不可变基线引擎配 `SessionApprovalStore` 每次调用期词法/安全前缀复检（禁写入 `PolicyConfig.rules` 通配，不覆盖显式 `Ask` 且在 Rust 侧硬拦高风险/基线 `Deny`）、`INVALID_WORKSPACE` 错误码与 `ChatStreamEvent` 审批事件（11 命令 + `dialog:allow-open`）及 `ChatWorkspace` / `ApprovalCard` UI；`T-024` 收敛为设置页 UI、三协议切换与持久化策略规则配置。
 - 2026-12-03：新增 [ADR-0013](../../architecture/adr/0013-multi-profile-providers-and-persistent-policy.md)，定稿 `T-024` 契约（不改 `agent-core` 与 SQLite v3）：三协议各自实现固有 `list_models`（`Accept: application/json`、Anthropic `after_id` 20 页上限与 `HashSet` 防循环、2 MiB 成功体与 4096 B 错误体有界读取、`trim()`+`<=128` 字符统一归一化、15s/30s 超时与取消脱敏）；破坏性升级 `connection.json` 与 `RuntimeStatusDto`/16 项最小授权 IPC 命令（删旧 `save_connection_config`），按 `provider-profile:<id>` 隔离钥匙串，分存 `syncedModels`/`customModels` 并封闭激活态收敛与 `send_message` 单次快照前置校验，`sync_provider_models` 草稿临时密钥即用即丢且禁跨变址 URL 复用旧密钥；`policy.json` 关闭 `inspect_default_command_keys` 并收紧 `Allow` 须指定内置单工具、`commandPattern` 须绑定 `terminal_exec` 堵住跨工具绕过，持久化五工具默认动作（`ask` 不生成规则以兼容流内“始终允许”）、自定义规则（允许 `pathPattern`/`commandPattern` 含内部普通空格）、9 条禁用路径双层注入、强制开启高危基线且保存清空 `SessionApprovalStore`；前端落地 `SettingsView` 与 `ModelSwitcher` 浮层。
 - 2026-12-03：定稿 `T-025`（[spec](../../specs/T-025-context-budget.md)，沿用 ADR-0007 `Context` SPI，不改微内核/IPC/Schema/UI）：新增纯离线 `crates/context-budget/`（窗口查表、25% 封顶小窗口预留、ASCII/CJK/图片固定估算、孤立工具清理、两级裁剪与 UTF-8 安全截断兜底），接入 `src-tauri` 运行时。
+- 2026-12-03：新增 [ADR-0014](../../architecture/adr/0014-reasoning-effort-and-unbounded-steps.md)（`proposed`）：对照官方文档确认 Anthropic `thinking.type: "enabled"` + `budget_tokens` 已废弃且 4.7+ 模型返回 400，改用 `output_config.effort` 五档（`low`～`max`）；IR 删除 `budget_tokens`，三协议原样映射档位不降级；人类决定步数默认不设上限，`max_steps` 改为 `Option<NonZeroU32>`。
 
 ## 进展
 - 2026-12-01：计划建立（完成后移至 `docs/exec-plans/completed/` 并置 `status: done`）；`T-008`～`T-011` 完成（`agent-core` IR/SPI 与可中断 ReAct 循环、`provider-anthropic` 流式适配、`src-tauri` `KeychainCredentialStore`），[ADR-0007](../../architecture/adr/0007-protocol-agnostic-ir-and-plugin-spi.md) 转为 `accepted`。

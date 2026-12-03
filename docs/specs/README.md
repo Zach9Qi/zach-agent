@@ -39,3 +39,4 @@ updated: 2026-12-03
 | T-025 | [基础上下文预算插件](T-025-context-budget.md) | done | medium | T-009、T-012 |
 | T-028 | [自定义 Select 原语、独立多 Tab 可搜索设置页与纯选择工作区选择器](T-028-ui-select-settings-page-and-workspace-picker.md) | done | medium | T-023、T-024 |
 | T-029 | [设置模态对话框原语、复合表单弹窗化与输入舱自适应上限收紧](T-029-settings-dialogs-and-composer-height.md) | done | medium | T-028 |
+| T-030 | [五档推理强度与可配置执行步数](T-030-reasoning-effort-and-step-limit.md) | blocked | high | T-024、T-025 |
