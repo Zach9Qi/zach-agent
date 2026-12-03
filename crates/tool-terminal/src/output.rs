@@ -1,15 +1,21 @@
 //! 有界并发流采集与 64 KiB UTF-8 安全合并截断。
 
 use std::io;
+use std::time::Duration;
 
 use tokio::io::{AsyncRead, AsyncReadExt};
+use tokio::sync::oneshot;
+use tokio::task::JoinHandle;
 
 /// 单流（`stdout` 或 `stderr`）内存捕获上限（128 KiB）。
 pub const MAX_STREAM_CAPTURE_BYTES: usize = 128 * 1024;
 /// 合并格式化后的最终输出上限（64 KiB）。
 pub const MAX_OUTPUT_BYTES: usize = 64 * 1024;
+/// 子进程退出或被终止后等待管道排空 EOF 的短宽限期（500 ms）。
+pub(crate) const POST_EXIT_STREAM_GRACE: Duration = Duration::from_millis(500);
 
 const STREAM_CHUNK_BYTES: usize = 8 * 1024;
+const STOP_ACK_GRACE: Duration = Duration::from_millis(100);
 
 /// 单流有界读取结果。
 #[derive(Debug, Clone, PartialEq, Eq, Default)]
@@ -18,11 +24,12 @@ pub(crate) struct CapturedStream {
     pub discarded_bytes: usize,
 }
 
-/// 并发有界读取异步流：最多缓存 `max_bytes` 字节，超限后持续排空管道直至 EOF 并累计丢弃字节数，
-/// 防止子进程写满操作系统管道缓冲区引发死锁。
-pub(crate) async fn read_stream_bounded<R>(
+/// 并发有界读取异步流：最多缓存 `max_bytes` 字节，超限后持续排空管道直至 EOF 并累计丢弃字节数；
+/// 当 `stop` 信号触发（如子进程已退出但未关闭管道宽限到期）时立即跳出循环并保留已采集数据。
+pub(crate) async fn read_stream_bounded_with_stop<R>(
     mut reader: R,
     max_bytes: usize,
+    mut stop: oneshot::Receiver<()>,
 ) -> io::Result<CapturedStream>
 where
     R: AsyncRead + Unpin,
@@ -32,17 +39,29 @@ where
     let mut chunk = [0u8; STREAM_CHUNK_BYTES];
 
     loop {
-        let n = reader.read(&mut chunk).await?;
-        if n == 0 {
-            break;
-        }
-        let remaining = max_bytes.saturating_sub(captured.len());
-        if remaining > 0 {
-            let take = remaining.min(n);
-            captured.extend_from_slice(&chunk[..take]);
-            discarded_bytes = discarded_bytes.saturating_add(n - take);
-        } else {
-            discarded_bytes = discarded_bytes.saturating_add(n);
+        let read_res = tokio::select! {
+            biased;
+            _ = &mut stop => break,
+            res = reader.read(&mut chunk) => res,
+        };
+        match read_res {
+            Ok(0) => break,
+            Ok(n) => {
+                let remaining = max_bytes.saturating_sub(captured.len());
+                if remaining > 0 {
+                    let take = remaining.min(n);
+                    captured.extend_from_slice(&chunk[..take]);
+                    discarded_bytes = discarded_bytes.saturating_add(n - take);
+                } else {
+                    discarded_bytes = discarded_bytes.saturating_add(n);
+                }
+            }
+            Err(err) => {
+                if captured.is_empty() && discarded_bytes == 0 {
+                    return Err(err);
+                }
+                break;
+            }
         }
     }
 
@@ -50,6 +69,73 @@ where
         bytes: captured,
         discarded_bytes,
     })
+}
+
+/// 托管后台有界流读取任务的 RAII 采集器：
+/// - `collect(grace)` 先在 `grace` 内等待自然 EOF；若管道仍未关闭则发送停止信号优雅收口，
+///   保留超时前已采集的全部输出而非丢弃为空；
+/// - 随 Future 丢弃（如 `race_cancel`）自动中止后台读取任务。
+#[derive(Debug)]
+pub(crate) struct StreamCollector {
+    stop_tx: Option<oneshot::Sender<()>>,
+    handle: Option<JoinHandle<io::Result<CapturedStream>>>,
+}
+
+impl StreamCollector {
+    /// 启动后台有界流采集任务。
+    #[must_use]
+    pub(crate) fn spawn<R>(reader: R, max_bytes: usize) -> Self
+    where
+        R: AsyncRead + Unpin + Send + 'static,
+    {
+        let (stop_tx, stop_rx) = oneshot::channel();
+        let handle = tokio::spawn(read_stream_bounded_with_stop(reader, max_bytes, stop_rx));
+        Self {
+            stop_tx: Some(stop_tx),
+            handle: Some(handle),
+        }
+    }
+
+    /// 在 `grace` 内等待流自然到达 EOF；到期仍未闭合时通知采集协程优雅返回已读取内容。
+    pub(crate) async fn collect(mut self, grace: Duration) -> CapturedStream {
+        let Some(handle) = self.handle.as_mut() else {
+            return CapturedStream::default();
+        };
+
+        if let Ok(joined) = tokio::time::timeout(grace, &mut *handle).await {
+            self.handle = None;
+            return match joined {
+                Ok(Ok(stream)) => stream,
+                _ => CapturedStream::default(),
+            };
+        }
+
+        // 宽限期满但管道仍被残留句柄持有：通知读协程立即返回已采集缓冲，避免丢弃部分输出。
+        if let Some(tx) = self.stop_tx.take() {
+            let _ = tx.send(());
+        }
+        if let Ok(joined) = tokio::time::timeout(STOP_ACK_GRACE, &mut *handle).await {
+            self.handle = None;
+            return match joined {
+                Ok(Ok(stream)) => stream,
+                _ => CapturedStream::default(),
+            };
+        }
+
+        // 极端兜底：未在短收口窗口响应时由 Drop 自动 abort 任务。
+        CapturedStream::default()
+    }
+}
+
+impl Drop for StreamCollector {
+    fn drop(&mut self) {
+        if let Some(tx) = self.stop_tx.take() {
+            let _ = tx.send(());
+        }
+        if let Some(handle) = self.handle.take() {
+            handle.abort();
+        }
+    }
 }
 
 /// 若单流在上限处截断了尾部多字节 UTF-8 字符，剥离不完整的末尾 1..=3 字节以免产生替换符。
@@ -164,18 +250,51 @@ pub(crate) fn format_and_truncate_output(
 
 #[cfg(test)]
 mod tests {
+    use std::time::{Duration, Instant};
+
+    use tokio::io::AsyncWriteExt;
+    use tokio::sync::oneshot;
+
     use super::{
-        CapturedStream, MAX_OUTPUT_BYTES, format_and_truncate_output, read_stream_bounded,
+        CapturedStream, MAX_OUTPUT_BYTES, MAX_STREAM_CAPTURE_BYTES, StreamCollector,
+        format_and_truncate_output, read_stream_bounded_with_stop,
     };
 
     #[tokio::test]
     async fn bounded_stream_reader_caps_memory_and_drains_remainder() {
         let payload = vec![b'X'; 40_000];
-        let captured = read_stream_bounded(payload.as_slice(), 1024)
+        let (_tx, rx) = oneshot::channel();
+        let captured = read_stream_bounded_with_stop(payload.as_slice(), 1024, rx)
             .await
             .expect("读取内存切片不应失败");
         assert_eq!(captured.bytes.len(), 1024);
         assert_eq!(captured.discarded_bytes, 40_000 - 1024);
+    }
+
+    #[tokio::test]
+    async fn unclosed_pipe_returns_within_short_grace_and_preserves_captured_output() {
+        let (mut writer, reader) = tokio::io::duplex(4096);
+        let collector = StreamCollector::spawn(reader, MAX_STREAM_CAPTURE_BYTES);
+
+        writer
+            .write_all(b"partial-output-before-open-pipe\n")
+            .await
+            .expect("写入内存管道失败");
+        writer.flush().await.expect("刷新内存管道失败");
+
+        // 刻意保持 writer 打开不发 EOF，验证宽限到期后及时收敛且完整保留已读内容
+        let started = Instant::now();
+        let captured = collector.collect(Duration::from_millis(80)).await;
+        let elapsed = started.elapsed();
+
+        assert!(
+            elapsed < Duration::from_secs(2),
+            "未闭合管道必须在短宽限内返回，实际耗时 {elapsed:?}"
+        );
+        assert_eq!(captured.bytes, b"partial-output-before-open-pipe\n");
+        assert_eq!(captured.discarded_bytes, 0);
+
+        drop(writer);
     }
 
     #[test]

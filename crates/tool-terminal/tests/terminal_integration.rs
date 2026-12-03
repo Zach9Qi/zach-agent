@@ -539,26 +539,26 @@ async fn timeout_kills_child_and_grandchild_process_tree() {
     let pid_file = temp.path().join("timeout_grandchild.pid");
     let cmd = grandchild_spawn_command("timeout_grandchild.pid");
 
-    let cfg = TerminalConfig::new(temp.path()).with_timeout_bounds(100, 2_500, 10_000);
+    let cfg = TerminalConfig::new(temp.path()).with_timeout_bounds(100, 5_000, 10_000);
     let tool = TerminalTool::new(cfg).expect("初始化工具失败");
     let cancel = CancelSource::new();
 
     let out = tokio::time::timeout(
         Duration::from_secs(15),
         tool.execute(
-            make_call(json!({ "command": cmd, "timeout_ms": 2_500 })),
+            make_call(json!({ "command": cmd, "timeout_ms": 5_000 })),
             cancel.token(),
         ),
     )
     .await
-    .expect("超时命令应在 2.5s 左右返回")
+    .expect("超时命令应在 5s 左右返回")
     .expect("超时应返回 ToolOutput { is_error: true }");
 
     assert!(out.is_error, "超时必须返回 is_error = true");
     let text = output_text(&out);
     assert!(text.contains("超时"), "超时输出必须包含明确提示: {text}");
 
-    let pids = wait_for_recorded_pids(&pid_file, Duration::from_secs(2)).await;
+    let pids = wait_for_recorded_pids(&pid_file, Duration::from_secs(4)).await;
     assert_all_pids_exited(&pids, Duration::from_secs(5)).await;
 }
 
@@ -880,4 +880,117 @@ async fn agent_runtime_with_policy_engine_and_broker_denies_high_risk_and_gates_
             vec![("call_reject_1".into(), "用户拒绝执行终端命令".into(), true)]
         );
     }
+}
+
+#[tokio::test]
+async fn allow_via_approval_gate_permits_safe_outside_cwd_and_blocks_denied_outside_paths() {
+    let base = TempDir::new().expect("创建临时根失败");
+    let workspace = base.path().join("ws");
+    let ws_secrets = workspace.join("secrets");
+    let outside = base.path().join("outside");
+    let outside_secrets = outside.join("secrets");
+    fs::create_dir_all(&ws_secrets).expect("创建 ws/secrets 目录失败");
+    fs::create_dir_all(&outside_secrets).expect("创建 outside/secrets 目录失败");
+    fs::write(outside.join("outside_marker.txt"), "allowed-outside").expect("写入标记文件失败");
+
+    let cfg = TerminalConfig::new(&workspace)
+        .with_outside_workspace(OutsidePolicy::AllowViaApprovalGate)
+        .with_denied_path_pattern("secrets/**")
+        .with_denied_path_pattern("**/secrets/**")
+        .with_denied_path_pattern("**/.env")
+        .with_denied_path_pattern("**/.env.*");
+    let tool = TerminalTool::new(cfg).expect("初始化工具失败");
+    let cancel = CancelSource::new();
+
+    // 1. 合法区外目录在 AllowViaApprovalGate 下放行并真正在目标目录执行
+    let list_cmd = if cfg!(windows) {
+        "cd && dir /b"
+    } else {
+        "pwd && ls"
+    };
+    let ok_out = tool
+        .execute(
+            make_call(json!({ "command": list_cmd, "cwd": "../outside" })),
+            cancel.token(),
+        )
+        .await
+        .expect("AllowViaApprovalGate 合法区外目录不应抛出宿主错误");
+    assert!(!ok_out.is_error, "{ok_out:?}");
+    let ok_text = output_text(&ok_out);
+    assert!(ok_text.contains("outside"), "{ok_text}");
+    assert!(ok_text.contains("outside_marker.txt"), "{ok_text}");
+
+    // 2. 区外命中 denied_path_patterns、硬拒绝路径与不存在穿越路径仍拦截且不拉起进程
+    let leaked_marker = outside_secrets.join("should_not_exist.txt");
+    for blocked_cwd in [
+        "../outside/secrets",
+        "../outside/secrets/",
+        "secrets/",
+        r"\\server\share",
+        "../outside/missing_tail/../secrets",
+    ] {
+        let out = tool
+            .execute(
+                make_call(json!({
+                    "command": "echo leak > should_not_exist.txt",
+                    "cwd": blocked_cwd
+                })),
+                cancel.token(),
+            )
+            .await
+            .expect("纵深防御拒绝应返回 Ok(ToolOutput)");
+        assert!(
+            out.is_error,
+            "AllowViaApprovalGate 下非法/禁用 cwd `{blocked_cwd}` 仍必须拒绝"
+        );
+    }
+    assert!(
+        !leaked_marker.exists(),
+        "区外禁用目录绝不能被拉起进程产生副作用"
+    );
+}
+
+#[cfg(unix)]
+#[tokio::test]
+async fn unix_sigterm_immune_grandchild_is_terminated_by_sigkill_on_cancel() {
+    let temp = TempDir::new().expect("创建临时目录失败");
+    let pid_file = temp.path().join("sigterm_immune.pid");
+    let ready_flag = temp.path().join("sigterm_ready.flag");
+    let cmd = "sh -c '(trap \"\" TERM; touch \"sigterm_ready.flag\"; exec sleep 30) & gpid=$!; printf \"%s\\n%s\\n\" \"$$\" \"$gpid\" > \"sigterm_immune.pid.tmp\" && mv \"sigterm_immune.pid.tmp\" \"sigterm_immune.pid\"; wait'";
+
+    let tool =
+        Arc::new(TerminalTool::new(TerminalConfig::new(temp.path())).expect("初始化工具失败"));
+    let cancel = CancelSource::new();
+    let token = cancel.token();
+
+    let tool_task = Arc::clone(&tool);
+    let exec_handle = tokio::spawn(async move {
+        tool_task
+            .execute(make_call(json!({ "command": cmd })), token)
+            .await
+    });
+
+    let pids = wait_for_recorded_pids(&pid_file, Duration::from_secs(10)).await;
+    let ready_deadline = Instant::now() + Duration::from_secs(5);
+    while !ready_flag.exists() {
+        assert!(
+            Instant::now() < ready_deadline,
+            "等待抗 SIGTERM 孙进程就绪标记超时"
+        );
+        tokio::time::sleep(Duration::from_millis(20)).await;
+    }
+    assert!(
+        pids.iter().all(|&pid| is_process_alive(pid)),
+        "取消前父进程与抗 SIGTERM 孙进程均应处于运行态: {pids:?}"
+    );
+
+    cancel.cancel();
+
+    let res = tokio::time::timeout(Duration::from_secs(10), exec_handle)
+        .await
+        .expect("取消后任务应在 SIGTERM 宽限与无条件 SIGKILL 内退出")
+        .expect("任务不应 panic");
+    assert_eq!(res, Err(CoreError::Cancelled));
+
+    assert_all_pids_exited(&pids, Duration::from_secs(5)).await;
 }

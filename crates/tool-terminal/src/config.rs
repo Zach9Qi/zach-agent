@@ -372,15 +372,20 @@ mod tests {
         let sub = workspace.join("sub");
         let secrets = workspace.join("secrets");
         let outside = base.path().join("outside");
+        let outside_secrets = outside.join("secrets");
+        let outside_env_dir = outside.join(".env.prod");
         fs::create_dir_all(&sub).expect("创建 sub 目录失败");
         fs::create_dir_all(&secrets).expect("创建 secrets 目录失败");
-        fs::create_dir_all(&outside).expect("创建 outside 目录失败");
+        fs::create_dir_all(&outside_secrets).expect("创建 outside/secrets 目录失败");
+        fs::create_dir_all(&outside_env_dir).expect("创建 outside/.env.prod 目录失败");
         fs::write(workspace.join("plain.txt"), "hi").expect("写入样例文件失败");
 
         let validator = WorkspacePathValidator::new(&workspace, Vec::new()).expect("初始化校验器");
         let cfg = TerminalConfig::new(&workspace)
             .with_denied_path_pattern("secrets/**")
-            .with_denied_path_pattern("**/secrets/**");
+            .with_denied_path_pattern("**/secrets/**")
+            .with_denied_path_pattern("**/.env")
+            .with_denied_path_pattern("**/.env.*");
 
         // 省略 cwd 落到规范化 workspace_root
         let default_dir = resolve_and_validate_cwd(&validator, &cfg, None).expect("默认目录合法");
@@ -409,16 +414,29 @@ mod tests {
             );
         }
 
-        // AllowViaApprovalGate 下允许合法存在的区外目录，但硬拒绝与禁用模式仍拦截
+        // AllowViaApprovalGate 下允许合法存在的区外目录，但硬拒绝与区内外禁用模式仍无条件拦截
         let cfg_allow_outside = cfg.with_outside_workspace(OutsidePolicy::AllowViaApprovalGate);
         let outside_resolved =
             resolve_and_validate_cwd(&validator, &cfg_allow_outside, Some("../outside"))
                 .expect("AllowViaApprovalGate 应放行合法区外目录");
         assert!(outside_resolved.is_dir());
-        assert!(
-            resolve_and_validate_cwd(&validator, &cfg_allow_outside, Some(r"\\server\share"))
-                .is_err()
-        );
-        assert!(resolve_and_validate_cwd(&validator, &cfg_allow_outside, Some("secrets")).is_err());
+        for blocked_even_when_allowed in [
+            r"\\server\share",
+            "secrets",
+            "../outside/secrets",
+            "../outside/secrets/",
+            "../outside/.env.prod",
+            "../outside/nonexistent",
+        ] {
+            assert!(
+                resolve_and_validate_cwd(
+                    &validator,
+                    &cfg_allow_outside,
+                    Some(blocked_even_when_allowed)
+                )
+                .is_err(),
+                "AllowViaApprovalGate 下禁用或非法路径 `{blocked_even_when_allowed}` 仍必须拒绝"
+            );
+        }
     }
 }

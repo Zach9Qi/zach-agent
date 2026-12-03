@@ -34,8 +34,10 @@ pub use output::{MAX_OUTPUT_BYTES, MAX_STREAM_CAPTURE_BYTES};
 
 use crate::config::resolve_and_validate_cwd;
 use crate::env::build_sanitized_env;
-use crate::output::{CapturedStream, format_and_truncate_output, read_stream_bounded};
-use crate::process::{ProcessTreeGuard, TaskAbortGuard, build_shell_command, format_exit_status};
+use crate::output::{
+    CapturedStream, POST_EXIT_STREAM_GRACE, StreamCollector, format_and_truncate_output,
+};
+use crate::process::{ProcessTreeGuard, build_shell_command, format_exit_status};
 
 /// 暴露给模型与策略引擎的终端工具标准名称。
 pub const TERMINAL_TOOL_NAME: &str = "terminal_exec";
@@ -168,18 +170,14 @@ impl TerminalTool {
             message: format!("启动终端子进程失败: {err}"),
         })?;
 
-        let stdout_task = child.stdout.take().map(|stream| {
-            TaskAbortGuard::new(tokio::spawn(read_stream_bounded(
-                stream,
-                MAX_STREAM_CAPTURE_BYTES,
-            )))
-        });
-        let stderr_task = child.stderr.take().map(|stream| {
-            TaskAbortGuard::new(tokio::spawn(read_stream_bounded(
-                stream,
-                MAX_STREAM_CAPTURE_BYTES,
-            )))
-        });
+        let stdout_task = child
+            .stdout
+            .take()
+            .map(|stream| StreamCollector::spawn(stream, MAX_STREAM_CAPTURE_BYTES));
+        let stderr_task = child
+            .stderr
+            .take()
+            .map(|stream| StreamCollector::spawn(stream, MAX_STREAM_CAPTURE_BYTES));
 
         let mut guard = ProcessTreeGuard::new(child);
         let timeout = Duration::from_millis(parsed.timeout_ms);
@@ -202,7 +200,7 @@ impl TerminalTool {
             WaitOutcome::TimedOut => {
                 guard.terminate_async().await;
                 let (stdout, stderr) =
-                    collect_streams(stdout_task, stderr_task, Duration::from_millis(500)).await;
+                    collect_streams(stdout_task, stderr_task, POST_EXIT_STREAM_GRACE).await;
                 let header = format!(
                     "timeout: 命令执行超时（超过 {} ms），已终止进程树",
                     parsed.timeout_ms
@@ -214,15 +212,14 @@ impl TerminalTool {
                 })
             }
             WaitOutcome::Exited(Ok(status)) => {
-                let remaining = deadline
-                    .saturating_duration_since(tokio::time::Instant::now())
-                    .max(Duration::from_millis(200));
+                // 主进程已退出并 disarm：使用短宽限（500 ms）排空管道 EOF，
+                // 防止未关闭管道的残留子句柄拖长等待，并在到期时保留已采集输出。
                 let (stdout, stderr) = tokio::select! {
                     biased;
                     () = cancel.cancelled() => {
                         return Err(CoreError::Cancelled);
                     }
-                    streams = collect_streams(stdout_task, stderr_task, remaining) => streams,
+                    streams = collect_streams(stdout_task, stderr_task, POST_EXIT_STREAM_GRACE) => streams,
                 };
                 let (header, is_error) = format_exit_status(status);
                 let text = format_and_truncate_output(&header, &stdout, &stderr, MAX_OUTPUT_BYTES);
@@ -333,21 +330,18 @@ fn parse_arguments(
 }
 
 async fn collect_single_stream(
-    task: Option<TaskAbortGuard<io::Result<CapturedStream>>>,
+    task: Option<StreamCollector>,
     wait_limit: Duration,
 ) -> CapturedStream {
-    let Some(guard) = task else {
-        return CapturedStream::default();
-    };
-    match tokio::time::timeout(wait_limit, guard.join_or_abort()).await {
-        Ok(Some(Ok(stream))) => stream,
-        _ => CapturedStream::default(),
+    match task {
+        Some(collector) => collector.collect(wait_limit).await,
+        None => CapturedStream::default(),
     }
 }
 
 async fn collect_streams(
-    stdout_task: Option<TaskAbortGuard<io::Result<CapturedStream>>>,
-    stderr_task: Option<TaskAbortGuard<io::Result<CapturedStream>>>,
+    stdout_task: Option<StreamCollector>,
+    stderr_task: Option<StreamCollector>,
     wait_limit: Duration,
 ) -> (CapturedStream, CapturedStream) {
     tokio::join!(

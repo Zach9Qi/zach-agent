@@ -9,7 +9,6 @@ use std::process::{ExitStatus, Stdio};
 use std::time::Duration;
 
 use tokio::process::{Child, Command};
-use tokio::task::JoinHandle;
 
 #[cfg(windows)]
 const CREATE_NO_WINDOW: u32 = 0x0800_0000;
@@ -103,17 +102,14 @@ impl TreeKiller for SystemTreeKiller {
             }
             #[cfg(unix)]
             {
-                // Unix 先向独立进程组发 SIGTERM 等待 200ms 优雅退出，超时再升级 SIGKILL 并回收。
+                // Unix 保持父进程未提前回收（防止 PID/PGID 被操作系统复用）：
+                // 先向独立进程组发 SIGTERM 并等待 200ms 优雅退出窗口，随后无条件补发 SIGKILL
+                // 彻底清除忽略 SIGTERM 的孙进程，最后再 start_kill 兜底并 wait 回收父进程。
                 send_signal_process_group(pid, nix::sys::signal::Signal::SIGTERM);
-                let reaped_gracefully = matches!(
-                    tokio::time::timeout(Duration::from_millis(200), child.wait()).await,
-                    Ok(Ok(_))
-                );
-                if !reaped_gracefully {
-                    send_signal_process_group(pid, nix::sys::signal::Signal::SIGKILL);
-                    let _ = child.start_kill();
-                    let _ = tokio::time::timeout(Duration::from_secs(2), child.wait()).await;
-                }
+                tokio::time::sleep(Duration::from_millis(200)).await;
+                send_signal_process_group(pid, nix::sys::signal::Signal::SIGKILL);
+                let _ = child.start_kill();
+                let _ = tokio::time::timeout(Duration::from_secs(2), child.wait()).await;
             }
             #[cfg(not(any(unix, windows)))]
             {
@@ -210,41 +206,6 @@ impl<K: TreeKiller> Drop for ProcessTreeGuard<K> {
             let _ = child.start_kill();
             let _ = child.try_wait();
         }
-    }
-}
-
-/// 随 Future 丢弃自动中止后台流读取任务的守卫。
-#[derive(Debug)]
-pub(crate) struct TaskAbortGuard<T> {
-    handle: Option<JoinHandle<T>>,
-}
-
-impl<T> TaskAbortGuard<T> {
-    #[must_use]
-    pub(crate) fn new(handle: JoinHandle<T>) -> Self {
-        Self {
-            handle: Some(handle),
-        }
-    }
-
-    /// 等待任务结束；若等待期间本 Future 被取消丢弃，仍保有句柄并由 `Drop` 中止后台任务。
-    pub(crate) async fn join_or_abort(mut self) -> Option<T> {
-        let handle = self.handle.as_mut()?;
-        let result = handle.await.ok();
-        self.handle = None;
-        result
-    }
-
-    pub(crate) fn abort(&mut self) {
-        if let Some(handle) = self.handle.take() {
-            handle.abort();
-        }
-    }
-}
-
-impl<T> Drop for TaskAbortGuard<T> {
-    fn drop(&mut self) {
-        self.abort();
     }
 }
 
