@@ -6,8 +6,8 @@
 use std::fmt;
 use std::future::Future;
 use std::pin::Pin;
-use std::sync::Arc;
 use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::{Arc, OnceLock};
 use std::task::{Context as TaskContext, Poll};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
@@ -363,6 +363,10 @@ impl AgentRuntime {
 
         for step_index in 0..request.max_steps {
             if cancel.is_cancelled() {
+                // 步间取消：本步尚未开始，写一条零耗时、无响应的 Cancelled Trace（尽力单次写入）。
+                // 否则回合最后一条 Trace 停在上一步的 Completed，重启后的历史投影会把取消误判为完成。
+                let boundary = StepTrace::new(step_index, request.model.clone());
+                self.record_aborted_step(&scope, &boundary, None).await;
                 return finish_cancelled(
                     &self.hooks,
                     &mut event_sink,
@@ -1244,8 +1248,25 @@ struct ToolUseSpec {
 
 const TOOL_CANCELLED_TEXT: &str = "工具调用因取消而中止";
 
-/// 进程级单调计数，保证缺省 `run_id` 在空入参重试等场景下不发生 Trace 主键冲突。
+/// 进程级单调计数，保证同一进程内缺省 `run_id` 在空入参重试等场景下不发生 Trace 主键冲突。
 static RUN_ID_SEQ: AtomicU64 = AtomicU64::new(0);
+
+/// 进程首次生成缺省 `run_id` 时固定的前缀。计数每次进程启动都从 0 开始，
+/// 只靠计数会与上一个进程为同一会话、同一 `turn_seq` 写下的 `traces.id` 全局主键冲突。
+static RUN_ID_NONCE: OnceLock<String> = OnceLock::new();
+
+fn run_id_nonce() -> &'static str {
+    RUN_ID_NONCE.get_or_init(|| process_nonce(now_unix_ms(), std::process::id()))
+}
+
+/// 启动毫秒时间戳与进程号的十六进制拼接；同一毫秒内复用同一 pid 的两次启动才可能重复。
+fn process_nonce(start_ms: i64, pid: u32) -> String {
+    format!("{start_ms:x}{pid:08x}")
+}
+
+fn default_run_id(session_id: &str, turn_seq: u64, nonce: &str, seq: u64) -> String {
+    format!("{session_id}:run:{turn_seq}:{nonce}-{seq}")
+}
 
 /// 同一轮内所有 Trace 共享的关联键。
 struct TraceScope {
@@ -1343,7 +1364,7 @@ fn resolve_run_id(requested: Option<&str>, session_id: &str, turn_seq: u64) -> S
         Some(run_id) if !run_id.is_empty() => run_id.to_owned(),
         _ => {
             let seq = RUN_ID_SEQ.fetch_add(1, Ordering::Relaxed);
-            format!("{session_id}:run:{turn_seq}:{seq}")
+            default_run_id(session_id, turn_seq, run_id_nonce(), seq)
         }
     }
 }
@@ -1611,5 +1632,32 @@ impl Future for NextStreamEvent<'_> {
             Poll::Ready(None) => Poll::Ready(Ok(None)),
             Poll::Pending => Poll::Pending,
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{default_run_id, process_nonce, resolve_run_id, run_id_nonce};
+
+    // 进程内计数在每次启动都归零：两次启动的首个缺省 run_id 必须因进程前缀不同而不同。
+    #[test]
+    fn default_run_ids_differ_across_process_starts_even_when_counter_resets() {
+        let first_start = default_run_id("s", 5, &process_nonce(1_733_200_000_000, 4242), 0);
+        let restarted_same_pid = default_run_id("s", 5, &process_nonce(1_733_200_000_001, 4242), 0);
+        let restarted_same_ms = default_run_id("s", 5, &process_nonce(1_733_200_000_000, 4243), 0);
+        assert_ne!(first_start, restarted_same_pid);
+        assert_ne!(first_start, restarted_same_ms);
+        assert!(first_start.starts_with("s:run:5:"));
+    }
+
+    #[test]
+    fn resolved_default_run_id_carries_process_nonce_and_explicit_ids_win() {
+        let resolved = resolve_run_id(None, "s", 7);
+        assert!(
+            resolved.starts_with(&format!("s:run:7:{}-", run_id_nonce())),
+            "{resolved}"
+        );
+        assert_ne!(resolved, resolve_run_id(Some("  "), "s", 7));
+        assert_eq!(resolve_run_id(Some(" host-run "), "s", 7), "host-run");
     }
 }

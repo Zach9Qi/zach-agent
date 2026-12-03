@@ -1,8 +1,9 @@
 import { describe, expect, it } from "vitest";
 
-import type { ChatStreamEvent, TraceStepDto } from "@/types/chat";
+import type { ChatStreamEvent, TraceStepDto, TraceToolCallDto } from "@/types/chat";
 
 import {
+  ABORTED_TOOL_TEXT,
   applyStepEvent,
   buildTimelineRows,
   closeRunningSteps,
@@ -12,6 +13,7 @@ import {
   formatStepSummary,
   formatTokens,
   formatToolOutput,
+  isAbortedTool,
   liveStepId,
 } from "./trace-steps";
 
@@ -125,8 +127,44 @@ describe("closeRunningSteps 收口", () => {
     const closed = closeRunningSteps(reduce(TOOL_RUN), "cancelled");
     expect(closed[0]?.status).toBe("cancelled");
     expect(closed[0]?.toolCalls.map((call) => call.status)).toEqual(["completed", "error"]);
+    expect(closed[0]?.toolCalls[1]?.output).toEqual({
+      content: [{ type: "text", text: ABORTED_TOOL_TEXT }],
+      isError: true,
+    });
     expect(closed[0]?.error).toBeUndefined();
     expect(closed.some((step) => step.status === "running")).toBe(false);
+    // 被取消打断的是最后一个工具：中性显示；已完成的工具不受影响。
+    const step = closed[0] as TraceStepDto;
+    expect(isAbortedTool(step, step.toolCalls[1] as TraceToolCallDto)).toBe(true);
+    expect(isAbortedTool(step, step.toolCalls[0] as TraceToolCallDto)).toBe(false);
+  });
+
+  it("失败时 running 工具的出参写入运行错误，工具行据此显示失败原因而非中止文案", () => {
+    const closed = closeRunningSteps(reduce(TOOL_RUN), "failed", "磁盘只读");
+    const step = closed[0] as TraceStepDto;
+    expect(step.status).toBe("failed");
+    expect(step.toolCalls[1]?.output).toEqual({
+      content: [{ type: "text", text: "磁盘只读" }],
+      isError: true,
+    });
+    expect(isAbortedTool(step, step.toolCalls[1] as TraceToolCallDto)).toBe(false);
+    // 已有出参的工具不被覆盖。
+    expect(step.toolCalls[0]?.output?.content).toEqual([{ type: "text", text: "# 标题" }]);
+  });
+
+  it("已取消步骤中非末位的报错工具仍是真实错误，不按中止处理", () => {
+    const step: TraceStepDto = {
+      id: "s",
+      stepIndex: 0,
+      toolCalls: [
+        { toolUseId: "a", toolName: "run_cmd", arguments: {}, status: "error" },
+        { toolUseId: "b", toolName: "run_cmd", arguments: {}, status: "error" },
+      ],
+      status: "cancelled",
+    };
+    expect(isAbortedTool(step, step.toolCalls[0] as TraceToolCallDto)).toBe(false);
+    expect(isAbortedTool(step, step.toolCalls[1] as TraceToolCallDto)).toBe(true);
+    expect(isAbortedTool({ ...step, status: "failed" }, step.toolCalls[1] as TraceToolCallDto)).toBe(false);
   });
 
   it("失败时 running 步变 failed 并带上运行错误文案，不覆盖步骤已有错误", () => {

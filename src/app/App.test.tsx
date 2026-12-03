@@ -1061,9 +1061,49 @@ describe("App 桌面工作台：跨平台窗口、设置、流式对话与多会
     expect(screen.getByText("已停止生成")).toBeInTheDocument();
     await userEvent.click(capsule);
     const toolRow = screen.getByRole("button", { name: /run_cmd sleep 60/ });
-    expect(toolRow.querySelector(".lucide-terminal")).toHaveClass("text-danger");
+    // 用户主动停止不是故障：被打断的工具行保持中性色，只有真正的报错行才切 text-danger。
+    expect(toolRow.querySelector(".lucide-terminal")).toHaveClass("text-fg-secondary");
+    expect(toolRow.querySelector(".lucide-terminal")).not.toHaveClass("text-danger");
     expect(toolRow.querySelector(".animate-breathe")).toBeNull();
-    expect(screen.getByText("已中止", { selector: "p" })).toHaveClass("text-danger");
+    expect(screen.getByText("已中止", { selector: "p" })).toHaveClass("text-fg-secondary");
+    expect(screen.getByLabelText("对话记录").querySelector("[data-step-timeline] .text-danger")).toBeNull();
+  });
+
+  it("工具执行中宿主报错：run_finished(failed) 把运行错误写进该工具行，失败原因在时间轴可见", async () => {
+    const harness = setupDesktopMock({ platform: "windows", apiKeyConfigured: true });
+    render(<App />);
+
+    await screen.findByRole("heading", { level: 1, name: "开始新对话" });
+    await userEvent.type(screen.getByLabelText("输入消息"), "写入只读盘{enter}");
+    await waitFor(() => {
+      expect(harness.channels.has("run-1")).toBe(true);
+    });
+    const base = { sessionId: "sess-1", runId: "run-1" };
+    harness.emit("run-1", {
+      ...base,
+      seq: 0,
+      type: "tool_call_started",
+      stepIndex: 0,
+      toolUseId: "tu-w",
+      toolName: "write_file",
+      arguments: { path: "/ro/out.txt" },
+    });
+    harness.emit("run-1", {
+      ...base,
+      seq: 1,
+      type: "run_finished",
+      outcome: "failed",
+      usage: { inputTokens: 3, outputTokens: 1 },
+      error: { code: "INTERNAL_ERROR", message: "磁盘只读", retryable: false },
+    });
+
+    await userEvent.click(await screen.findByRole("button", { name: /未完成 1 步/ }));
+    const toolRow = screen.getByRole("button", { name: /write_file \/ro\/out\.txt/ });
+    expect(toolRow.querySelector(".lucide-file-text")).toHaveClass("text-danger");
+    const note = screen.getByText("磁盘只读", { selector: "p" });
+    expect(note).toHaveClass("text-danger");
+    await userEvent.click(toolRow);
+    expect(screen.getByRole("region", { name: "write_file 的入参与出参" })).toHaveTextContent("磁盘只读");
   });
 
   it("运行失败时把错误文案收口到仍在运行的步骤异常行", async () => {

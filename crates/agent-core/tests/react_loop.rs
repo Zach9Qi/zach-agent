@@ -3189,6 +3189,126 @@ fn derives_turn_seq_from_latest_user_and_generates_unique_run_ids_for_empty_inpu
     assert_eq!(lonely_storage.traces()[0].turn_seq, 0);
 }
 
+/// 在指定步正常完成（StepFinished 发出）后立即触发取消，命中下一步开头的步间取消检查点。
+struct CancelAfterStep {
+    source: CancelSource,
+    step_index: u32,
+}
+
+impl Hook for CancelAfterStep {
+    fn on_event<'a>(&'a self, event: &'a AgentEvent) -> BoxFuture<'a, ()> {
+        if matches!(event, AgentEvent::StepFinished { step_index, .. } if *step_index == self.step_index)
+        {
+            self.source.cancel();
+        }
+        Box::pin(std::future::ready(()))
+    }
+}
+
+#[test]
+fn step_boundary_cancel_writes_zero_duration_cancelled_trace_for_the_next_step() {
+    let step0 = tool_use_stream(
+        &[("tu_1", "tool_1", "{}")],
+        PartialUsage {
+            input_tokens: Some(7),
+            ..PartialUsage::default()
+        },
+    );
+    let provider = ScriptedProvider::from_event_batches(vec![step0]);
+    let storage = RecordingStorage::new();
+    let source = CancelSource::new();
+    let runtime = AgentRuntime::new(provider)
+        .with_tools(vec![
+            MockTool::succeeding("tool_1", "done", None) as Arc<dyn Tool>
+        ])
+        .with_storage(Arc::clone(&storage) as Arc<dyn Storage>)
+        .with_hooks(vec![Arc::new(CancelAfterStep {
+            source: source.clone(),
+            step_index: 0,
+        }) as Arc<dyn Hook>]);
+
+    let result = block_on_with_timeout(
+        runtime.run_turn(
+            with_run_id(
+                TurnRequest::new("sess_boundary", "mock-model", vec![user_text("go")]),
+                "run-boundary",
+            ),
+            source.token(),
+        ),
+        Duration::from_secs(5),
+    )
+    .expect("步间取消返回 Ok(RunResult)");
+    assert_eq!(result.outcome, RunOutcome::Cancelled);
+
+    // 历史投影只看最后一条 Trace 判定终态：步间取消必须留下 Cancelled 记录，否则重启后会误显示“已完成”。
+    let traces = storage.traces();
+    let summary: Vec<(&str, TraceStepStatus)> =
+        traces.iter().map(|t| (t.id.as_str(), t.status)).collect();
+    assert_eq!(
+        summary,
+        vec![
+            ("run-boundary:step:0", TraceStepStatus::Completed),
+            ("run-boundary:step:1", TraceStepStatus::Cancelled),
+        ]
+    );
+    let boundary = &traces[1];
+    assert_eq!(boundary.stop_reason, None);
+    assert!(boundary.tool_calls.is_empty());
+    assert_eq!(boundary.error, None);
+    assert_eq!(boundary.usage, TokenUsage::default());
+    assert!(boundary.duration_ms < 1_000);
+}
+
+#[test]
+fn default_run_ids_do_not_collide_with_traces_written_by_a_previous_process() {
+    let provider = ScriptedProvider::from_steps(vec![text_step("一"), text_step("重试")]);
+    let storage = RecordingStorage::new();
+    let runtime =
+        AgentRuntime::new(provider).with_storage(Arc::clone(&storage) as Arc<dyn Storage>);
+    run_sync(
+        &runtime,
+        TurnRequest::new("sess_restart", "mock-model", vec![user_text("first")]),
+    )
+    .unwrap();
+    let template = storage.traces()[0].clone();
+    assert!(
+        template.run_id.starts_with("sess_restart:run:0:"),
+        "{}",
+        template.run_id
+    );
+
+    // 模拟上一个进程：其进程内计数同样从 0 起步，已为同一会话同一 turn_seq 写过大量 Trace。
+    // 若缺省 run_id 只由进程内计数构成，本进程重试必然撞上其中某个主键。
+    let mut seeded = Vec::new();
+    for seq in 0..10_000u64 {
+        for run_id in [
+            format!("sess_restart:run:0:{seq}"),
+            format!("sess_restart:run:0:previous-process-{seq}"),
+        ] {
+            let mut entry = template.clone();
+            entry.id = format!("{run_id}:step:0");
+            entry.run_id = run_id;
+            seeded.push(entry);
+        }
+    }
+    storage
+        .traces
+        .lock()
+        .expect("storage traces lock")
+        .extend(seeded);
+
+    let retried = run_sync(
+        &runtime,
+        TurnRequest::new("sess_restart", "mock-model", Vec::new()),
+    )
+    .expect("跨进程重试不得因 Trace 主键冲突失败");
+    assert_eq!(retried.outcome, RunOutcome::Completed);
+    let latest = storage.traces().pop().expect("重试必须写入 Trace");
+    assert_eq!(latest.status, TraceStepStatus::Completed);
+    assert_eq!(latest.turn_seq, 0);
+    assert_ne!(latest.run_id, template.run_id);
+}
+
 fn cancel_mid_tools(storage: &Arc<RecordingStorage>) -> Vec<AgentEvent> {
     let step0 = tool_use_stream(
         &[

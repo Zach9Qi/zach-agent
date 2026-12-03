@@ -6,7 +6,8 @@
 use std::collections::HashMap;
 
 use agent_core::{
-    ContentBlock, Role, SessionRecord, StoredMessage, ToolOutput, TraceEntry, TraceStepStatus,
+    ContentBlock, Role, SessionRecord, StopReason, StoredMessage, ToolOutput, TraceEntry,
+    TraceStepStatus,
 };
 
 use crate::dto::{
@@ -69,7 +70,10 @@ pub fn project_session_detail(
     }
 
     let mut projected = Vec::new();
-    for mut turn in turns {
+    let last_turn = turns.len().saturating_sub(1);
+    for (index, mut turn) in turns.into_iter().enumerate() {
+        // 运行中的会话，末回合可能只是下一步尚未开始，不能据最后一条 Trace 推断终态。
+        let in_progress = is_active && index == last_turn;
         if let Some(user) = turn.user {
             let mut parts = Vec::new();
             extract_non_empty_text_blocks(&user.message.content, &mut parts);
@@ -83,7 +87,7 @@ pub fn project_session_detail(
             });
         }
         order_turn_traces(&mut turn.traces);
-        if let Some(assistant) = project_assistant_turn(&turn.rest, &turn.traces) {
+        if let Some(assistant) = project_assistant_turn(&turn.rest, &turn.traces, in_progress) {
             projected.push(assistant);
         }
     }
@@ -115,9 +119,25 @@ fn order_turn_traces(traces: &mut [&TraceEntry]) {
     });
 }
 
+/// 回合终态取最后一条 Trace：Failed/Cancelled 直接映射（步间取消由内核补写零耗时 Cancelled Trace）；
+/// 最后一步 Completed 却停在 `ToolUse`，说明本该继续而没有下一步，只可能是步数上限。
+fn turn_outcome(traces: &[&TraceEntry], in_progress: bool) -> RunFinishedOutcomeDto {
+    match traces.last() {
+        Some(trace) if trace.status == TraceStepStatus::Failed => RunFinishedOutcomeDto::Failed,
+        Some(trace) if trace.status == TraceStepStatus::Cancelled => {
+            RunFinishedOutcomeDto::Cancelled
+        }
+        Some(trace) if !in_progress && trace.stop_reason == Some(StopReason::ToolUse) => {
+            RunFinishedOutcomeDto::MaxStepsExceeded
+        }
+        _ => RunFinishedOutcomeDto::Completed,
+    }
+}
+
 fn project_assistant_turn(
     bucket: &[&StoredMessage],
     traces: &[&TraceEntry],
+    in_progress: bool,
 ) -> Option<ChatMessageDto> {
     let assistants: Vec<&StoredMessage> = bucket
         .iter()
@@ -139,11 +159,7 @@ fn project_assistant_turn(
         .map(|stored| stored.id.clone())
         .or_else(|| traces.first().map(|trace| trace.id.clone()))
         .or_else(|| steps.first().map(|step| step.id.clone()))?;
-    let status = match traces.last().map(|trace| trace.status) {
-        Some(TraceStepStatus::Failed) => RunFinishedOutcomeDto::Failed,
-        Some(TraceStepStatus::Cancelled) => RunFinishedOutcomeDto::Cancelled,
-        Some(TraceStepStatus::Completed) | None => RunFinishedOutcomeDto::Completed,
-    };
+    let status = turn_outcome(traces, in_progress);
     let usage = (!traces.is_empty()).then(|| {
         traces.iter().fold(TokenUsageDto::default(), |acc, trace| {
             add_usage(acc, TokenUsageDto::from(trace.usage))

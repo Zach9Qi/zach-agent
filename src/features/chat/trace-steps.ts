@@ -103,6 +103,16 @@ export function applyStepEvent(
   }
 }
 
+export const ABORTED_TOOL_TEXT = "已中止";
+
+/**
+ * 取消发生在工具执行中时，内核只为正在执行的那个工具记下中止出参，后续工具不入 Trace，
+ * 所以“已取消步骤的最后一个报错工具”就是被取消打断的工具：它是用户主动停止，不是故障，按中性色显示。
+ */
+export function isAbortedTool(step: TraceStepDto, call: TraceToolCallDto): boolean {
+  return step.status === "cancelled" && call.status === "error" && step.toolCalls.at(-1) === call;
+}
+
 /**
  * 运行收口：取消/报错路径内核不补发 step_finished，仍处于 running 的步与工具在此统一闭合，
  * 保证呼吸点与运行态文案随 run_finished 立即停止。
@@ -113,10 +123,19 @@ export function closeRunningSteps(
   errorMessage?: string,
 ): TraceStepDto[] {
   const aborted = outcome === "cancelled" || outcome === "failed";
+  // 内核在这两条路径上不补发 tool_call_finished：失败时把运行错误写进出参，让工具行直接显示失败原因
+  // （与历史投影中宿主报错工具的出参一致）；取消时写中止文案，由 isAbortedTool 判定为中性显示。
+  const closingText = outcome === "failed" ? errorMessage || "执行失败" : ABORTED_TOOL_TEXT;
   return steps.map((step) => {
-    const toolCalls = step.toolCalls.map((call) =>
-      call.status === "running" ? { ...call, status: aborted ? ("error" as const) : ("completed" as const) } : call,
-    );
+    const toolCalls = step.toolCalls.map((call): TraceToolCallDto => {
+      if (call.status !== "running") return call;
+      if (!aborted) return { ...call, status: "completed" };
+      return {
+        ...call,
+        status: "error",
+        output: call.output ?? { content: [{ type: "text", text: closingText }], isError: true },
+      };
+    });
     if (step.status !== "running") {
       return { ...step, toolCalls };
     }

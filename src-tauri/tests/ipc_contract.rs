@@ -1724,6 +1724,239 @@ fn step_alignment_handles_retries_unpaired_failures_and_cross_turn_isolation() {
     );
 }
 
+struct TraceSpec<'a> {
+    run: &'a str,
+    turn: u64,
+    step: u32,
+    status: TraceStepStatus,
+    stop: Option<StopReason>,
+    tool_use_ids: &'a [&'a str],
+    created: i64,
+}
+
+fn trace_from(spec: &TraceSpec<'_>) -> TraceEntry {
+    TraceEntry {
+        id: format!("{}:step:{}", spec.run, spec.step),
+        session_id: "sess-golden-3".into(),
+        run_id: spec.run.into(),
+        turn_seq: spec.turn,
+        step_index: spec.step,
+        status: spec.status,
+        error: (spec.status == TraceStepStatus::Failed).then(|| "boom".to_owned()),
+        model: None,
+        duration_ms: 1,
+        stop_reason: spec.stop.clone(),
+        usage: TokenUsage::default(),
+        tool_calls: spec
+            .tool_use_ids
+            .iter()
+            .map(|id| TraceToolRecord {
+                tool_use_id: (*id).into(),
+                tool_name: "read_file".into(),
+                arguments: json!({}),
+                output: text_output("x", spec.status == TraceStepStatus::Failed),
+                duration_ms: 1,
+            })
+            .collect(),
+        created_at_ms: spec.created,
+    }
+}
+
+fn plain_session() -> SessionRecord {
+    SessionRecord {
+        id: "sess-golden-3".into(),
+        title: "t".into(),
+        model: None,
+        created_at_ms: 0,
+        updated_at_ms: 0,
+    }
+}
+
+fn user_q(id: &str, seq: u64) -> StoredMessage {
+    stored(
+        id,
+        seq,
+        Role::User,
+        vec![ContentBlock::Text { text: "q".into() }],
+    )
+}
+
+/// B 运行的 Assistant：推理“B思考” + 工具 tu_b；配套 Tool 结果。
+fn retry_messages_with_reasoning(seq: u64) -> Vec<StoredMessage> {
+    vec![
+        stored(
+            "b-assistant",
+            seq,
+            Role::Assistant,
+            vec![
+                ContentBlock::Thinking {
+                    text: "B思考".into(),
+                    opaque: None,
+                },
+                ContentBlock::ToolUse {
+                    id: "tu_b".into(),
+                    name: "read_file".into(),
+                    input: json!({}),
+                },
+            ],
+        ),
+        stored(
+            "b-tool",
+            seq + 1,
+            Role::Tool,
+            vec![ContentBlock::ToolResult {
+                tool_use_id: "tu_b".into(),
+                content: vec![ToolResultContent::Text("ok".into())],
+                is_error: false,
+            }],
+        ),
+    ]
+}
+
+#[test]
+fn step_alignment_never_lets_an_unpersisted_failed_step_steal_a_later_retry_message() {
+    // 守卫一：首个工具即宿主报错、消息未落盘的 Trace（stop=ToolUse），只与含其首个 tool_use_id 的消息配对。
+    let mut messages = vec![user_q("u0", 0)];
+    messages.extend(retry_messages_with_reasoning(1));
+    let traces = vec![
+        trace_from(&TraceSpec {
+            run: "a",
+            turn: 0,
+            step: 0,
+            status: TraceStepStatus::Failed,
+            stop: Some(StopReason::ToolUse),
+            tool_use_ids: &["tu_lost"],
+            created: 10,
+        }),
+        trace_from(&TraceSpec {
+            run: "b",
+            turn: 0,
+            step: 0,
+            status: TraceStepStatus::Completed,
+            stop: Some(StopReason::ToolUse),
+            tool_use_ids: &["tu_b"],
+            created: 20,
+        }),
+        trace_from(&TraceSpec {
+            run: "b",
+            turn: 0,
+            step: 1,
+            status: TraceStepStatus::Completed,
+            stop: Some(StopReason::EndTurn),
+            tool_use_ids: &[],
+            created: 30,
+        }),
+    ];
+    let detail = project_session_detail(plain_session(), &messages, &traces, false);
+    let steps = &detail.messages[1].steps;
+    let ids: Vec<&str> = steps.iter().map(|s| s.id.as_str()).collect();
+    assert_eq!(
+        ids,
+        vec!["a:step:0", "b:step:0", "b:step:1"],
+        "不得多出兜底步骤"
+    );
+    assert_eq!(steps[0].thinking_text, None, "失败步不得抢走重试消息的推理");
+    assert_eq!(steps[1].thinking_text.as_deref(), Some("B思考"));
+    assert_eq!(steps[1].tool_calls[0].tool_use_id, "tu_b");
+
+    // 守卫二：无模型响应的失败 Trace（stop=None）不消费消息，推理归属后续重试。
+    let traces_none = vec![
+        trace_from(&TraceSpec {
+            run: "a",
+            turn: 0,
+            step: 0,
+            status: TraceStepStatus::Failed,
+            stop: None,
+            tool_use_ids: &[],
+            created: 10,
+        }),
+        trace_from(&TraceSpec {
+            run: "b",
+            turn: 0,
+            step: 0,
+            status: TraceStepStatus::Completed,
+            stop: Some(StopReason::ToolUse),
+            tool_use_ids: &["tu_b"],
+            created: 20,
+        }),
+    ];
+    let detail_none = project_session_detail(plain_session(), &messages, &traces_none, false);
+    let steps_none = &detail_none.messages[1].steps;
+    let ids_none: Vec<&str> = steps_none.iter().map(|s| s.id.as_str()).collect();
+    assert_eq!(ids_none, vec!["a:step:0", "b:step:0"]);
+    assert_eq!(steps_none[0].thinking_text, None);
+    assert_eq!(steps_none[1].thinking_text.as_deref(), Some("B思考"));
+}
+
+#[test]
+fn history_status_reports_step_boundary_cancel_and_max_steps_instead_of_completed() {
+    let mut messages = vec![user_q("u0", 0)];
+    messages.extend(retry_messages_with_reasoning(1));
+    let completed_tool_step = trace_from(&TraceSpec {
+        run: "r",
+        turn: 0,
+        step: 0,
+        status: TraceStepStatus::Completed,
+        stop: Some(StopReason::ToolUse),
+        tool_use_ids: &["tu_b"],
+        created: 10,
+    });
+
+    // 步数上限：最后一步仍要求继续调用工具却没有后续步，持久化即可判定为 max_steps_exceeded。
+    let max_steps = project_session_detail(
+        plain_session(),
+        &messages,
+        std::slice::from_ref(&completed_tool_step),
+        false,
+    );
+    assert_eq!(
+        max_steps.messages[1].status,
+        Some(RunFinishedOutcomeDto::MaxStepsExceeded)
+    );
+
+    // 同一会话仍在运行时，最后一步 ToolUse 只说明下一步还没开始，不做终态推断。
+    let running = project_session_detail(
+        plain_session(),
+        &messages,
+        std::slice::from_ref(&completed_tool_step),
+        true,
+    );
+    assert_eq!(
+        running.messages[1].status,
+        Some(RunFinishedOutcomeDto::Completed)
+    );
+
+    // 步间取消：内核补写的零耗时 Cancelled Trace 让历史显示“已停止”，并多出 1 个中止步骤。
+    let boundary = trace_from(&TraceSpec {
+        run: "r",
+        turn: 0,
+        step: 1,
+        status: TraceStepStatus::Cancelled,
+        stop: None,
+        tool_use_ids: &[],
+        created: 20,
+    });
+    let cancelled = project_session_detail(
+        plain_session(),
+        &messages,
+        &[completed_tool_step, boundary],
+        false,
+    );
+    assert_eq!(
+        cancelled.messages[1].status,
+        Some(RunFinishedOutcomeDto::Cancelled)
+    );
+    let statuses: Vec<TraceStepStatusDto> = cancelled.messages[1]
+        .steps
+        .iter()
+        .map(|s| s.status)
+        .collect();
+    assert_eq!(
+        statuses,
+        vec![TraceStepStatusDto::Completed, TraceStepStatusDto::Cancelled]
+    );
+}
+
 #[test]
 fn stream_projection_redacts_tool_payloads_and_strips_redacted_thinking_ciphertext() {
     let golden = golden_fixture();

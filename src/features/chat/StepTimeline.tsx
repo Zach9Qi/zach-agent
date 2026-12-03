@@ -16,11 +16,13 @@ import { Collapse } from "@/lib/ui/collapse";
 import type { TraceStepDto, TraceToolCallDto } from "@/types/chat";
 
 import {
+  ABORTED_TOOL_TEXT,
   buildTimelineRows,
   describeToolTarget,
   formatDuration,
   formatToolArguments,
   formatToolOutput,
+  isAbortedTool,
 } from "./trace-steps";
 
 const ROW =
@@ -71,7 +73,8 @@ interface ExpandableRowProps {
   target: string;
   danger?: boolean;
   metric: ReactNode;
-  errorText?: string | undefined;
+  // 行下方的说明文字：报错原因用 text-danger，用户主动中止用中性灰。
+  note?: { text: string; tone: "danger" | "neutral" } | undefined;
   detailLabel: string;
   children: ReactNode;
 }
@@ -83,7 +86,7 @@ function ExpandableRow({
   target,
   danger = false,
   metric,
-  errorText,
+  note,
   detailLabel,
   children,
 }: ExpandableRowProps) {
@@ -112,7 +115,16 @@ function ExpandableRow({
         </span>
         {metric}
       </button>
-      {errorText && <p className="truncate pb-1 pl-7.5 text-meta text-danger">{errorText}</p>}
+      {note && (
+        <p
+          className={cn(
+            "truncate pb-1 pl-7.5 text-meta",
+            note.tone === "danger" ? "text-danger" : "text-fg-secondary",
+          )}
+        >
+          {note.text}
+        </p>
+      )}
       <Collapse open={open} id={detailId}>
         <section aria-label={detailLabel} className={DETAIL_BLOCK}>
           {children}
@@ -165,10 +177,15 @@ function ModelRow({ step }: { step: TraceStepDto }) {
   );
 }
 
-function ToolRow({ call }: { call: TraceToolCallDto }) {
-  const isError = call.status === "error";
+function ToolRow({ step, call }: { step: TraceStepDto; call: TraceToolCallDto }) {
+  const aborted = isAbortedTool(step, call);
+  const isError = call.status === "error" && !aborted;
   const outputText = call.output ? formatToolOutput(call.output) : "";
-  const errorText = isError ? firstLine(outputText) || "已中止" : undefined;
+  const note = aborted
+    ? { text: ABORTED_TOOL_TEXT, tone: "neutral" as const }
+    : isError
+      ? { text: firstLine(outputText) || step.error || "执行失败", tone: "danger" as const }
+      : undefined;
   return (
     <ExpandableRow
       label="tool"
@@ -177,7 +194,7 @@ function ToolRow({ call }: { call: TraceToolCallDto }) {
       target={describeToolTarget(call.arguments)}
       danger={isError}
       metric={<Metric running={call.status === "running"} durationMs={call.durationMs} />}
-      errorText={errorText}
+      note={note}
       detailLabel={`${call.toolName} 的入参与出参`}
     >
       <p className="text-fg">入参</p>
@@ -255,7 +272,7 @@ export function StepTimeline({ steps, summary, running = false }: StepTimelinePr
               case "model":
                 return <ModelRow key={row.key} step={row.step} />;
               case "tool":
-                return <ToolRow key={row.key} call={row.call} />;
+                return <ToolRow key={row.key} step={row.step} call={row.call} />;
               case "abnormal":
                 return <AbnormalRow key={row.key} step={row.step} />;
             }

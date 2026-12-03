@@ -211,8 +211,12 @@ for (const scheme of ["light", "dark"] as const) {
       await expect(transcript.getByRole("button", { name: /^已停止 1 步/ })).toBeVisible();
       await expect(transcript.locator(".animate-breathe")).toHaveCount(0);
       const toolRow = transcript.getByRole("button", { name: /^grep unwrap/ });
-      await expect(toolRow.locator(".lucide-search")).toHaveClass(/text-danger/);
-      await expect(transcript.getByText("已中止")).toBeVisible();
+      // 用户主动停止不是故障：被打断的工具行与“已中止”说明保持中性灰，时间轴内不出现 text-danger。
+      await expect(toolRow.locator(".lucide-search")).toHaveClass(/text-fg-secondary/);
+      await expect(toolRow.locator(".lucide-search")).not.toHaveClass(/text-danger/);
+      // 出参等宽块里也有中止文案（收折中），这里只取行下方的说明文字。
+      await expect(transcript.locator("p", { hasText: "已中止" })).toBeVisible();
+      await expect(transcript.locator("[data-step-timeline] .text-danger")).toHaveCount(0);
       await settle(page);
       await page.screenshot({ path: testInfo.outputPath(`t019-cancelled-${scheme}.png`) });
     });
