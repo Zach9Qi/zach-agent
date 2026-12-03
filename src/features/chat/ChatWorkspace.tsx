@@ -4,6 +4,9 @@ import { Fragment, type FormEvent, type KeyboardEvent, type ReactNode } from "re
 import { Button } from "@/lib/ui/button";
 import type { ChatMessage, IpcError, RuntimeStatusDto } from "@/types/chat";
 
+import { StepTimeline } from "./StepTimeline";
+import { describeRunningAction, formatStepSummary } from "./trace-steps";
+
 export interface ChatWorkspaceProps {
   isDesktop: boolean;
   runtimeStatus: RuntimeStatusDto | null;
@@ -53,6 +56,19 @@ function formatErrorHint(error: IpcError): string {
     default:
       return error.message;
   }
+}
+
+function streamingLabel(message: ChatMessage): string {
+  return message.content.length === 0 && message.isThinking ? "正在思考" : "正在生成";
+}
+
+// 运行态胶囊优先展示正在执行的工具动作，没有工具在跑时回落为“正在思考/正在生成”。
+function capsuleSummary(message: ChatMessage): string {
+  const steps = message.steps ?? [];
+  if (message.status === "streaming") {
+    return describeRunningAction(steps) ?? streamingLabel(message);
+  }
+  return formatStepSummary(steps, message.status, message.usage);
 }
 
 interface EmptyStateProps {
@@ -219,8 +235,15 @@ export function ChatWorkspace({
                 data-message-role="assistant"
                 className="space-y-3 text-body text-fg"
               >
+                {message.steps && message.steps.length > 0 && (
+                  <StepTimeline
+                    steps={message.steps}
+                    summary={capsuleSummary(message)}
+                    running={message.status === "streaming"}
+                  />
+                )}
                 {message.content.length > 0 && renderParagraphs(message.content)}
-                {message.status === "streaming" && (
+                {message.status === "streaming" && (message.steps?.length ?? 0) === 0 && (
                   <p
                     role="status"
                     className="flex items-center gap-2 text-ui text-fg-secondary"
@@ -229,9 +252,7 @@ export function ChatWorkspace({
                       className="size-1.5 rounded-full bg-fg-secondary animate-breathe"
                       aria-hidden
                     />
-                    <span>
-                      {message.content.length === 0 && message.isThinking ? "正在思考" : "正在生成"}
-                    </span>
+                    <span>{streamingLabel(message)}</span>
                   </p>
                 )}
                 {message.status === "cancelled" && (

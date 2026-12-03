@@ -118,8 +118,18 @@ pub(crate) fn redact_tool_record(record: &TraceToolRecord) -> TraceToolRecord {
     let mut arguments = record.arguments.clone();
     redact_json_value(&mut arguments, 0);
 
-    let content = record
-        .output
+    TraceToolRecord {
+        tool_use_id: record.tool_use_id.clone(),
+        tool_name: record.tool_name.clone(),
+        arguments,
+        output: redact_tool_output(&record.output),
+        duration_ms: record.duration_ms,
+    }
+}
+
+/// 工具输出深拷贝脱敏：文本清洗内联凭据，URL 图片清洗 userinfo 与敏感查询参数，Base64 原样保留。
+pub(crate) fn redact_tool_output(output: &ToolOutput) -> ToolOutput {
+    let content = output
         .content
         .iter()
         .map(|item| match item {
@@ -138,15 +148,9 @@ pub(crate) fn redact_tool_record(record: &TraceToolRecord) -> TraceToolRecord {
         })
         .collect();
 
-    TraceToolRecord {
-        tool_use_id: record.tool_use_id.clone(),
-        tool_name: record.tool_name.clone(),
-        arguments,
-        output: ToolOutput {
-            content,
-            is_error: record.output.is_error,
-        },
-        duration_ms: record.duration_ms,
+    ToolOutput {
+        content,
+        is_error: output.is_error,
     }
 }
 

@@ -64,11 +64,69 @@ export interface DeleteSessionAck {
   deleted: boolean;
 }
 
+// 与内核 StopReason 的 `{ kind, value? }` 序列化结构一致；仅 other 携带脱敏后的原始值。
+export type StopReasonDto =
+  | {
+      kind:
+        | "end_turn"
+        | "tool_use"
+        | "max_tokens"
+        | "stop_sequence"
+        | "content_filter"
+        | "pause_turn"
+        | "context_window_exceeded";
+    }
+  | { kind: "other"; value: string };
+
+export type ImageSourceDto =
+  | { type: "base64"; mediaType: string; data: string }
+  | { type: "url"; url: string };
+
+export type ToolResultContentDto =
+  | { type: "text"; text: string }
+  | { type: "image"; source: ImageSourceDto };
+
+export interface ToolOutputDto {
+  content: ToolResultContentDto[];
+  isError: boolean;
+}
+
+export type ToolCallStatus = "running" | "completed" | "error";
+
+// running 仅由前端实时归并产生，历史投影不会输出。
+export type TraceStepStatus = "running" | "completed" | "cancelled" | "failed";
+
+export interface TraceToolCallDto {
+  toolUseId: string;
+  toolName: string;
+  arguments: unknown;
+  output?: ToolOutputDto;
+  durationMs?: number;
+  status: ToolCallStatus;
+}
+
+export interface TraceStepDto {
+  id: string;
+  stepIndex: number;
+  model?: string;
+  durationMs?: number;
+  stopReason?: StopReasonDto;
+  usage?: TokenUsageDto;
+  thinkingText?: string;
+  hasRedactedThinking?: boolean;
+  toolCalls: TraceToolCallDto[];
+  error?: string;
+  status: TraceStepStatus;
+}
+
 export interface ChatMessageDto {
   id: string;
   role: "user" | "assistant";
   content: string;
   status?: RunFinishedOutcome;
+  // T-019 向后兼容扩展：无 Trace 的旧会话省略 usage，steps 为空时省略。
+  usage?: TokenUsageDto;
+  steps?: TraceStepDto[];
 }
 
 export interface SessionDetailDto {
@@ -108,7 +166,30 @@ export type ChatStreamEvent =
   | { type: "step_started"; stepIndex: number }
   | { type: "text_delta"; stepIndex: number; blockIndex: number; delta: string }
   | { type: "thinking_delta"; stepIndex: number; blockIndex: number; delta: string }
-  | { type: "step_finished"; stepIndex: number }
+  | { type: "redacted_thinking"; stepIndex: number; blockIndex: number }
+  | {
+      type: "tool_call_started";
+      stepIndex: number;
+      toolUseId: string;
+      toolName: string;
+      arguments: unknown;
+    }
+  | {
+      type: "tool_call_finished";
+      stepIndex: number;
+      toolUseId: string;
+      toolName: string;
+      output: ToolOutputDto;
+      durationMs: number;
+    }
+  | {
+      type: "step_finished";
+      stepIndex: number;
+      durationMs: number;
+      usage: TokenUsageDto;
+      stopReason?: StopReasonDto;
+      model?: string;
+    }
   | {
       type: "run_finished";
       outcome: RunFinishedOutcome;
@@ -133,6 +214,7 @@ export interface ChatMessage {
   isThinking?: boolean;
   usage?: TokenUsageDto;
   error?: IpcError;
+  steps?: TraceStepDto[];
 }
 
 export type WorkbenchView = "chat" | "settings";

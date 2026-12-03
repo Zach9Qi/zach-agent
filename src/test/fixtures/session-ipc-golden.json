@@ -47,5 +47,202 @@
       }
     ],
     "isActive": false
-  }
+  },
+  "sessionDetailWithSteps": {
+    "session": {
+      "id": "sess-golden-3",
+      "title": "多工具时间轴",
+      "model": "claude-sonnet-4-5",
+      "createdAtMs": 1733200000000,
+      "updatedAtMs": 1733200100000,
+      "isActive": false
+    },
+    "messages": [
+      {
+        "id": "m-u1",
+        "role": "user",
+        "content": "读取配置并总结"
+      },
+      {
+        "id": "m-a1",
+        "role": "assistant",
+        "content": "配置正常",
+        "status": "completed",
+        "usage": {
+          "inputTokens": 250,
+          "outputTokens": 50
+        },
+        "steps": [
+          {
+            "id": "run-g:step:0",
+            "stepIndex": 0,
+            "model": "claude-sonnet-4-5",
+            "durationMs": 1500,
+            "stopReason": {
+              "kind": "tool_use"
+            },
+            "usage": {
+              "inputTokens": 100,
+              "outputTokens": 20
+            },
+            "thinkingText": "先读 README",
+            "hasRedactedThinking": true,
+            "toolCalls": [
+              {
+                "toolUseId": "tu-1",
+                "toolName": "read_file",
+                "arguments": {
+                  "path": "README.md"
+                },
+                "output": {
+                  "content": [
+                    {
+                      "text": "# 标题",
+                      "type": "text"
+                    }
+                  ],
+                  "isError": false
+                },
+                "durationMs": 12,
+                "status": "completed"
+              },
+              {
+                "toolUseId": "tu-2",
+                "toolName": "run_cmd",
+                "arguments": {
+                  "api_key": "[REDACTED]",
+                  "cmd": "env"
+                },
+                "output": {
+                  "content": [
+                    {
+                      "text": "TOKEN=[REDACTED]",
+                      "type": "text"
+                    }
+                  ],
+                  "isError": true
+                },
+                "durationMs": 30,
+                "status": "error"
+              }
+            ],
+            "status": "completed"
+          },
+          {
+            "id": "run-g:step:1",
+            "stepIndex": 1,
+            "model": "claude-sonnet-4-5",
+            "durationMs": 800,
+            "stopReason": {
+              "kind": "end_turn"
+            },
+            "usage": {
+              "inputTokens": 150,
+              "outputTokens": 30
+            },
+            "toolCalls": [],
+            "status": "completed"
+          }
+        ]
+      },
+      {
+        "id": "m-u2",
+        "role": "user",
+        "content": "再试一次"
+      },
+      {
+        "id": "run-h:step:0",
+        "role": "assistant",
+        "content": "",
+        "status": "failed",
+        "usage": {
+          "inputTokens": 0,
+          "outputTokens": 0
+        },
+        "steps": [
+          {
+            "id": "run-h:step:0",
+            "stepIndex": 0,
+            "model": "claude-sonnet-4-5",
+            "durationMs": 50,
+            "usage": {
+              "inputTokens": 0,
+              "outputTokens": 0
+            },
+            "toolCalls": [],
+            "error": "上游拒绝 [REDACTED]",
+            "status": "failed"
+          }
+        ]
+      }
+    ],
+    "isActive": false
+  },
+  "streamEvents": [
+    {
+      "sessionId": "s1",
+      "runId": "r1",
+      "seq": 0,
+      "type": "redacted_thinking",
+      "stepIndex": 0,
+      "blockIndex": 1
+    },
+    {
+      "sessionId": "s1",
+      "runId": "r1",
+      "seq": 1,
+      "type": "tool_call_started",
+      "stepIndex": 0,
+      "toolUseId": "tu-1",
+      "toolName": "read_file",
+      "arguments": {
+        "api_key": "[REDACTED]",
+        "path": "README.md",
+        "url": "https://[REDACTED]@example.com/x?token=[REDACTED]"
+      }
+    },
+    {
+      "sessionId": "s1",
+      "runId": "r1",
+      "seq": 2,
+      "type": "tool_call_finished",
+      "stepIndex": 0,
+      "toolUseId": "tu-1",
+      "toolName": "read_file",
+      "output": {
+        "content": [
+          {
+            "text": "[REDACTED]",
+            "type": "text"
+          },
+          {
+            "source": {
+              "type": "url",
+              "url": "https://[REDACTED]@img.example.com/a.png?X-Amz-Signature=[REDACTED]"
+            },
+            "type": "image"
+          }
+        ],
+        "isError": true
+      },
+      "durationMs": 42
+    },
+    {
+      "sessionId": "s1",
+      "runId": "r1",
+      "seq": 3,
+      "type": "step_finished",
+      "stepIndex": 0,
+      "durationMs": 1234,
+      "usage": {
+        "inputTokens": 12,
+        "outputTokens": 34
+      },
+      "stopReason": {
+        "kind": "other",
+        "value": "custom"
+      },
+      "model": "claude-sonnet-4-5"
+    }
+  ]
 }

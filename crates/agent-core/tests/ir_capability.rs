@@ -22,7 +22,7 @@ use agent_core::{
     ReasoningEffort, ReasoningOpaque, RiskLevel, Role, RunOutcome, RunResult, SecretString,
     SessionRecord, StopReason, Storage, StoredMessage, StreamBlockDelta, StreamBlockKind,
     TokenUsage, Tool, ToolCallContext, ToolDefinition, ToolHookDecision, ToolOutput,
-    ToolResultContent, TraceEntry, TraceToolRecord,
+    ToolResultContent, TraceEntry, TraceStepStatus, TraceToolRecord,
 };
 use futures_core::Stream;
 use serde::Serialize;
@@ -473,10 +473,15 @@ fn ir_roundtrip_covers_all_protocol_matrix_capabilities() {
             tool_use_id: "toolu_01".into(),
             tool_name: "run_cmd".into(),
             output: tool_output.clone(),
+            duration_ms: 42,
         },
         AgentEvent::StepFinished {
             session_id: "sess_1".into(),
             step_index: 0,
+            duration_ms: 350,
+            usage: full_usage,
+            stop_reason: Some(StopReason::ToolUse),
+            model: Some("claude-sonnet-4-5".into()),
         },
         AgentEvent::RunFinished {
             session_id: "sess_1".into(),
@@ -532,9 +537,13 @@ fn ir_roundtrip_covers_all_protocol_matrix_capabilities() {
     assert_json_roundtrip(&stored);
 
     let trace = TraceEntry {
-        id: "tr_1".into(),
+        id: "run_1:step:0".into(),
         session_id: "sess_1".into(),
+        run_id: "run_1".into(),
+        turn_seq: 4,
         step_index: 0,
+        status: TraceStepStatus::Failed,
+        error: Some("工具宿主错误".into()),
         model: Some("claude-sonnet-4-5".into()),
         duration_ms: 350,
         stop_reason: Some(StopReason::ToolUse),
@@ -549,6 +558,37 @@ fn ir_roundtrip_covers_all_protocol_matrix_capabilities() {
         created_at_ms: 1_700_000_000_500,
     };
     assert_json_roundtrip(&trace);
+    let trace_json = serde_json::to_value(&trace).unwrap();
+    assert_eq!(trace_json["status"], json!("failed"));
+    assert_eq!(trace_json["turn_seq"], json!(4));
+    assert_eq!(trace_json["run_id"], json!("run_1"));
+
+    // 旧版（ADR-0008）Trace JSON 缺少 run_id/turn_seq/status/error 时按默认值兼容反序列化
+    let legacy: TraceEntry = serde_json::from_value(json!({
+        "id": "tr_legacy",
+        "session_id": "sess_1",
+        "step_index": 2,
+        "duration_ms": 10,
+        "usage": { "input_tokens": 1, "output_tokens": 2 },
+        "created_at_ms": 5
+    }))
+    .unwrap();
+    assert_eq!(legacy.status, TraceStepStatus::Completed);
+    assert_eq!(legacy.turn_seq, 0);
+    assert!(legacy.run_id.is_empty());
+    assert_eq!(legacy.error, None);
+    assert_eq!(
+        serde_json::to_value(TraceStepStatus::Cancelled).unwrap(),
+        json!("cancelled")
+    );
+    for status in [
+        TraceStepStatus::Completed,
+        TraceStepStatus::Cancelled,
+        TraceStepStatus::Failed,
+    ] {
+        assert_eq!(TraceStepStatus::parse(status.as_str()), Some(status));
+    }
+    assert_eq!(TraceStepStatus::parse("running"), None);
 
     assert_json_roundtrip(&vec![
         ApprovalDecision::Approve,
@@ -1257,9 +1297,13 @@ fn spi_traits_are_dyn_compatible_and_contracts_hold() {
         1
     );
     let trace = TraceEntry {
-        id: "tr1".into(),
+        id: "r1:step:0".into(),
         session_id: "s1".into(),
+        run_id: "r1".into(),
+        turn_seq: 0,
         step_index: 0,
+        status: TraceStepStatus::Completed,
+        error: None,
         model: None,
         duration_ms: 10,
         stop_reason: Some(StopReason::EndTurn),

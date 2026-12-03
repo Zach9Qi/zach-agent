@@ -15,7 +15,7 @@ use std::time::{SystemTime, UNIX_EPOCH};
 use agent_core::{
     AgentEvent, AgentRuntime, BoxFuture, CancelSource, ContentBlock, CoreError, CredentialStore,
     DEFAULT_MAX_STEPS, Message, Role, RunOutcome, SecretString, SessionRecord, Storage,
-    StoredMessage, TokenUsage, TraceEntry, TurnRequest,
+    StoredMessage, TokenUsage, Tool, TraceEntry, TurnRequest,
 };
 use provider_anthropic::AnthropicProvider;
 use tauri::ipc::Channel;
@@ -28,10 +28,11 @@ use crate::dto::{
     CancelRunAck, CancelRunInput, ChatStreamEnvelope, ChatStreamEvent, DeleteSessionAck, IpcError,
     IpcErrorCode, PlatformDto, RenameSessionInput, RunFinishedOutcomeDto, RuntimeStatusDto,
     SaveConnectionConfigInput, SendMessageInput, SessionDetailDto, SessionIdInput,
-    SessionSummaryDto, StartRunAck, TokenUsageDto, project_agent_event, project_session_detail,
-    redact_sensitive_text, to_ipc_error,
+    SessionSummaryDto, StartRunAck, TokenUsageDto, project_agent_event, redact_sensitive_text,
+    to_ipc_error,
 };
 use crate::keychain::KeychainCredentialStore;
+use crate::session_projection::project_session_detail;
 
 /// 单文件 SQLite 数据库文件名（存放于 `app_data_dir` 下，与 `app_config_dir/connection.json` 分离）。
 pub const DATABASE_FILENAME: &str = "zach-agent.sqlite";
@@ -549,6 +550,7 @@ pub struct ChatRuntime {
     config_write_lock: tokio::sync::Mutex<()>,
     credentials: Arc<dyn CredentialStore>,
     storage: Arc<dyn Storage>,
+    tools: Vec<Arc<dyn Tool>>,
     runs: Arc<RunRegistry>,
     http_client: reqwest::Client,
     max_steps: u32,
@@ -565,6 +567,7 @@ impl fmt::Debug for ChatRuntime {
             .field("base_url", &cfg.base_url)
             .field("auth_mode", &cfg.auth_mode)
             .field("max_steps", &self.max_steps)
+            .field("tool_count", &self.tools.len())
             .finish_non_exhaustive()
     }
 }
@@ -595,6 +598,7 @@ impl ChatRuntime {
             config_write_lock: tokio::sync::Mutex::new(()),
             credentials,
             storage: Arc::new(InMemoryStorage::new()),
+            tools: Vec::new(),
             runs: Arc::new(RunRegistry::new()),
             http_client,
             max_steps: DEFAULT_MAX_STEPS,
@@ -606,6 +610,14 @@ impl ChatRuntime {
     #[must_use]
     pub fn with_storage(mut self, storage: Arc<dyn Storage>) -> Self {
         self.storage = storage;
+        self
+    }
+
+    /// 注入可供模型调用的工具清单。生产组装不挂任何内置工具（沙箱与终端工具见 T-021/T-022），
+    /// 此入口供集成测试挂接 mock 工具验证 `tool_call_*` 全链路。
+    #[must_use]
+    pub fn with_tools(mut self, tools: Vec<Arc<dyn Tool>>) -> Self {
+        self.tools = tools;
         self
     }
 
@@ -833,7 +845,9 @@ impl ChatRuntime {
             Arc::clone(&self.credentials),
             self.http_client.clone(),
         ));
-        let agent_runtime = AgentRuntime::new(provider).with_storage(Arc::clone(&self.storage));
+        let agent_runtime = AgentRuntime::new(provider)
+            .with_storage(Arc::clone(&self.storage))
+            .with_tools(self.tools.clone());
 
         let mut turn_request = TurnRequest::new(
             session_id.clone(),
@@ -846,6 +860,8 @@ impl ChatRuntime {
             }],
         );
         turn_request.max_steps = self.max_steps;
+        // Trace 以宿主 run_id 为前缀，流事件信封与落盘 Trace 共用同一运行标识。
+        turn_request.run_id = Some(run_id.clone());
 
         let emitter = Arc::new(StreamEmitter::new(
             session_id.clone(),
@@ -974,8 +990,15 @@ impl ChatRuntime {
             .load_messages(&input.session_id)
             .await
             .map_err(|err| to_ipc_error(&err))?;
+        let traces = self
+            .storage
+            .load_traces(&input.session_id)
+            .await
+            .map_err(|err| to_ipc_error(&err))?;
         let is_active = self.runs.is_active(&session.id);
-        Ok(project_session_detail(session, &messages, is_active))
+        Ok(project_session_detail(
+            session, &messages, &traces, is_active,
+        ))
     }
 
     /// 重命名指定会话：先 `trim()` 校验非空、≤ 120 标量值、无控制字符；不改 `updatedAtMs`；缺失报 `INVALID_INPUT`。

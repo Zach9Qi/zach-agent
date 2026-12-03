@@ -1,5 +1,6 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
 
+import { applyStepEvent, buildTimelineRows } from "@/features/chat/trace-steps";
 import {
   deleteSession,
   getSessionDetail,
@@ -7,11 +8,14 @@ import {
   renameSession,
 } from "@/services/chat";
 import type {
+  ChatStreamEnvelope,
   DeleteSessionAck,
   RenameSessionInput,
   SessionDetailDto,
   SessionIdInput,
   SessionSummaryDto,
+  TraceStepDto,
+  TraceToolCallDto,
 } from "@/types/chat";
 
 import GOLDEN from "./fixtures/session-ipc-golden.json";
@@ -85,5 +89,97 @@ describe("双端黄金 DTO 契约对齐（共享 src/test/fixtures/session-ipc-g
 
     const ack: DeleteSessionAck = await deleteSession(sidInput);
     expect(ack).toEqual(GOLDEN.deleteSessionAck);
+  });
+
+  it("带步骤时间轴的会话详情按 Rust 生成的黄金 JSON 解析，字段名与枚举精确对齐且无密文残留", async () => {
+    const invoke = vi.fn(async (cmd: string) => {
+      if (cmd !== "get_session_detail") throw new Error(`未预期命令: ${cmd}`);
+      return GOLDEN.sessionDetailWithSteps;
+    });
+    const win = window as TauriTestWindow;
+    win.isTauri = true;
+    win.__TAURI_INTERNALS__ = {
+      invoke,
+      metadata: {
+        currentWindow: { label: "main" },
+        currentWebview: { label: "main", windowLabel: "main" },
+      },
+    };
+
+    const detail: SessionDetailDto = await getSessionDetail({ sessionId: "sess-golden-3" });
+    expect(detail).toEqual(GOLDEN.sessionDetailWithSteps);
+    expect(detail.messages.map((m) => [m.role, m.status ?? null])).toEqual([
+      ["user", null],
+      ["assistant", "completed"],
+      ["user", null],
+      ["assistant", "failed"],
+    ]);
+    expect("steps" in (detail.messages[0] ?? {})).toBe(false);
+    expect("usage" in (detail.messages[0] ?? {})).toBe(false);
+
+    const assistant = detail.messages[1];
+    expect(assistant?.usage).toEqual({ inputTokens: 250, outputTokens: 50 });
+    const steps: TraceStepDto[] = assistant?.steps ?? [];
+    expect(steps.map((s) => [s.id, s.stepIndex, s.status, s.stopReason?.kind])).toEqual([
+      ["run-g:step:0", 0, "completed", "tool_use"],
+      ["run-g:step:1", 1, "completed", "end_turn"],
+    ]);
+    expect(steps[0]?.hasRedactedThinking).toBe(true);
+    const calls: TraceToolCallDto[] = steps[0]?.toolCalls ?? [];
+    expect(calls.map((c) => [c.toolUseId, c.status, c.output?.isError])).toEqual([
+      ["tu-1", "completed", false],
+      ["tu-2", "error", true],
+    ]);
+    expect(calls[1]?.arguments).toMatchObject({ api_key: "[REDACTED]" });
+    expect(steps[1]?.toolCalls).toEqual([]);
+
+    const failedStep = detail.messages[3]?.steps?.[0];
+    expect(failedStep?.status).toBe("failed");
+    expect(failedStep?.error).toContain("[REDACTED]");
+    expect(buildTimelineRows(detail.messages[3]?.steps ?? []).map((row) => row.kind)).toEqual([
+      "model",
+      "abnormal",
+    ]);
+
+    const raw = JSON.stringify(detail);
+    expect(raw).not.toMatch(/"role":"tool"|opaque|payload|item_id|signature/);
+    expect(raw).not.toMatch(/sk-ant-|ghp_/);
+  });
+
+  it("Rust 生成的流事件黄金样本可被实时归并为与历史同构的步骤，脱敏占位原样保留", () => {
+    const envelopes = GOLDEN.streamEvents as unknown as ChatStreamEnvelope[];
+    expect(envelopes.map((e) => e.type)).toEqual([
+      "redacted_thinking",
+      "tool_call_started",
+      "tool_call_finished",
+      "step_finished",
+    ]);
+    for (const envelope of envelopes) {
+      expect(Object.keys(envelope)).toEqual(expect.arrayContaining(["sessionId", "runId", "seq", "stepIndex"]));
+    }
+
+    const steps = envelopes.reduce<TraceStepDto[]>(
+      (acc, envelope) => applyStepEvent(acc, envelope.runId, envelope),
+      [],
+    );
+    expect(steps).toHaveLength(1);
+    const step = steps[0];
+    expect(step).toMatchObject({
+      id: "r1:step:0",
+      status: "completed",
+      hasRedactedThinking: true,
+      durationMs: 1234,
+      usage: { inputTokens: 12, outputTokens: 34 },
+      stopReason: { kind: "other", value: "custom" },
+      model: "claude-sonnet-4-5",
+    });
+    const call = step?.toolCalls[0];
+    expect(call).toMatchObject({ toolUseId: "tu-1", toolName: "read_file", status: "error", durationMs: 42 });
+    expect(call?.arguments).toMatchObject({ api_key: "[REDACTED]", path: "README.md" });
+    expect(call?.output?.content[1]).toMatchObject({ type: "image", source: { type: "url" } });
+
+    const raw = JSON.stringify(envelopes);
+    expect(raw).not.toMatch(/opaque|payload|item_id|signature|"data"/);
+    expect(raw).not.toMatch(/sk-ant-|ghp_|hunter2/);
   });
 });

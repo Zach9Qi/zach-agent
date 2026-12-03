@@ -3,11 +3,12 @@
 use std::fmt;
 
 use agent_core::{
-    AgentEvent, ContentBlock, CoreError, ModelStreamEvent, Role, SecretString, SessionRecord,
-    StoredMessage, StreamBlockDelta, TokenUsage,
+    AgentEvent, CoreError, ImageSource, ModelStreamEvent, SecretString, SessionRecord, StopReason,
+    StreamBlockDelta, StreamBlockKind, TokenUsage, ToolOutput, ToolResultContent,
 };
 use provider_anthropic::AuthMode;
 use serde::{Deserialize, Serialize};
+use serde_json::Value;
 
 /// 宿主机平台标识，前端据此切换 macOS 原生交通灯留白与 Windows/Linux 自绘三键。
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
@@ -194,7 +195,7 @@ pub enum ChatMessageRoleDto {
     Assistant,
 }
 
-/// 历史会话详情中的单条对话消息 DTO（T-018 冻结基础字段，契约见 ADR-0011 第 4 节）。
+/// 历史会话详情中的单条对话消息 DTO（T-018 冻结基础字段，T-019 向后兼容扩展，契约见 ADR-0011 第 4 节）。
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct ChatMessageDto {
@@ -203,6 +204,11 @@ pub struct ChatMessageDto {
     pub content: String,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub status: Option<RunFinishedOutcomeDto>,
+    /// 本回合全部步骤 Token 用量之和；无 Trace 的旧会话省略。
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub usage: Option<TokenUsageDto>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub steps: Vec<TraceStepDto>,
 }
 
 /// `get_session_detail` 返回的会话详情 DTO（契约见 ADR-0011 第 4 节）。
@@ -214,88 +220,155 @@ pub struct SessionDetailDto {
     pub is_active: bool,
 }
 
-/// 提取消息内非空 `ContentBlock::Text` 块并按 `"\n\n"` 拼接，显式丢弃推理、工具与图片载荷。
-fn extract_non_empty_text_blocks(blocks: &[ContentBlock], out: &mut Vec<String>) {
-    for block in blocks {
-        if let ContentBlock::Text { text } = block
-            && !text.is_empty()
-        {
-            out.push(text.clone());
+/// 模型停止原因 DTO，与内核 `StopReason` 的 `{ kind, value? }` 序列化结构一致。
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(tag = "kind", content = "value", rename_all = "snake_case")]
+pub enum StopReasonDto {
+    EndTurn,
+    ToolUse,
+    MaxTokens,
+    StopSequence,
+    ContentFilter,
+    PauseTurn,
+    ContextWindowExceeded,
+    Other(String),
+}
+
+impl From<&StopReason> for StopReasonDto {
+    fn from(value: &StopReason) -> Self {
+        match value {
+            StopReason::EndTurn => Self::EndTurn,
+            StopReason::ToolUse => Self::ToolUse,
+            StopReason::MaxTokens => Self::MaxTokens,
+            StopReason::StopSequence => Self::StopSequence,
+            StopReason::ContentFilter => Self::ContentFilter,
+            StopReason::PauseTurn => Self::PauseTurn,
+            StopReason::ContextWindowExceeded => Self::ContextWindowExceeded,
+            StopReason::Other(raw) => Self::Other(redact_text_shared(raw)),
         }
     }
 }
 
-fn flush_assistant_turn(bucket: &[&StoredMessage], messages: &mut Vec<ChatMessageDto>) {
-    let mut first_assistant_id: Option<&str> = None;
-    let mut parts: Vec<String> = Vec::new();
-    for stored in bucket {
-        if stored.message.role != Role::Assistant {
-            continue;
+/// 工具输出中的图片来源 DTO；URL 已清洗 userinfo 与敏感查询参数。
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(
+    tag = "type",
+    rename_all = "snake_case",
+    rename_all_fields = "camelCase"
+)]
+pub enum ImageSourceDto {
+    Base64 { media_type: String, data: String },
+    Url { url: String },
+}
+
+/// 工具输出的单个内容项 DTO。
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(
+    tag = "type",
+    rename_all = "snake_case",
+    rename_all_fields = "camelCase"
+)]
+pub enum ToolResultContentDto {
+    Text { text: String },
+    Image { source: ImageSourceDto },
+}
+
+/// 经脱敏的工具输出 DTO（`isError` 映射内核 `is_error`）。
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ToolOutputDto {
+    pub content: Vec<ToolResultContentDto>,
+    pub is_error: bool,
+}
+
+impl ToolOutputDto {
+    /// 先按 Trace 落盘规则脱敏，再转换为传输 DTO；任何工具输出出 Rust 前都必须经过这里。
+    #[must_use]
+    pub fn redacted(output: &ToolOutput) -> Self {
+        let cleaned = storage_sqlite::redact_tool_output(output);
+        Self {
+            content: cleaned
+                .content
+                .into_iter()
+                .map(|item| match item {
+                    ToolResultContent::Text(text) => ToolResultContentDto::Text { text },
+                    ToolResultContent::Image(ImageSource::Base64 { media_type, data }) => {
+                        ToolResultContentDto::Image {
+                            source: ImageSourceDto::Base64 { media_type, data },
+                        }
+                    }
+                    ToolResultContent::Image(ImageSource::Url { url }) => {
+                        ToolResultContentDto::Image {
+                            source: ImageSourceDto::Url { url },
+                        }
+                    }
+                })
+                .collect(),
+            is_error: cleaned.is_error,
         }
-        if first_assistant_id.is_none() {
-            first_assistant_id = Some(&stored.id);
-        }
-        extract_non_empty_text_blocks(&stored.message.content, &mut parts);
-    }
-    if let Some(id) = first_assistant_id
-        && !parts.is_empty()
-    {
-        messages.push(ChatMessageDto {
-            id: id.to_owned(),
-            role: ChatMessageRoleDto::Assistant,
-            content: parts.join("\n\n"),
-            status: Some(RunFinishedOutcomeDto::Completed),
-        });
     }
 }
 
-/// 将底层 `SessionRecord` 与完整 IR 历史投影为安全的 `SessionDetailDto`（ADR-0011 第 6 节）。
-///
-/// 规则：
-/// - 按 `seq ASC` 排列的 `Role::User` 划分回合 `[user_seq_i, user_seq_{i+1})`（首条 `User` 前孤立记录归虚拟前置区间）；
-/// - 逻辑 `assistant` 消息仅提取回合内 `Role::Assistant` 的非空 `ContentBlock::Text` 按 `"\n\n"` 拼接；
-/// - 严禁混入 `Role::Tool`（`ToolResult`）、`ToolUse`、`Thinking`（含 `opaque`）或 `RedactedThinking`，不输出独立 `role: "tool"`。
-#[must_use]
-pub fn project_session_detail(
-    session: SessionRecord,
-    stored_messages: &[StoredMessage],
-    is_active: bool,
-) -> SessionDetailDto {
-    let mut sorted: Vec<&StoredMessage> = stored_messages.iter().collect();
-    sorted.sort_by(|a, b| {
-        a.seq
-            .cmp(&b.seq)
-            .then(a.created_at_ms.cmp(&b.created_at_ms))
-            .then(a.id.cmp(&b.id))
-    });
+/// 单次工具调用在时间轴上的状态。
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum ToolCallStatusDto {
+    Running,
+    Completed,
+    Error,
+}
 
-    let mut projected = Vec::new();
-    let mut turn_bucket: Vec<&StoredMessage> = Vec::new();
+/// 单步在时间轴上的状态；`running` 仅由前端实时归并产生，历史投影不会输出。
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum TraceStepStatusDto {
+    Running,
+    Completed,
+    Cancelled,
+    Failed,
+}
 
-    for stored in sorted {
-        if stored.message.role == Role::User {
-            flush_assistant_turn(&turn_bucket, &mut projected);
-            turn_bucket.clear();
+/// 时间轴中单次工具调用的入参、出参与耗时（均已脱敏）。
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct TraceToolCallDto {
+    pub tool_use_id: String,
+    pub tool_name: String,
+    pub arguments: Value,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub output: Option<ToolOutputDto>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub duration_ms: Option<u64>,
+    pub status: ToolCallStatusDto,
+}
 
-            let mut user_parts = Vec::new();
-            extract_non_empty_text_blocks(&stored.message.content, &mut user_parts);
-            projected.push(ChatMessageDto {
-                id: stored.id.clone(),
-                role: ChatMessageRoleDto::User,
-                content: user_parts.join("\n\n"),
-                status: None,
-            });
-        } else {
-            turn_bucket.push(stored);
-        }
-    }
-    flush_assistant_turn(&turn_bucket, &mut projected);
+/// 时间轴中单个 ReAct 步骤的投影（契约见 ADR-0011 第 4 节）。
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct TraceStepDto {
+    pub id: String,
+    pub step_index: u32,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub model: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub duration_ms: Option<u64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub stop_reason: Option<StopReasonDto>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub usage: Option<TokenUsageDto>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub thinking_text: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub has_redacted_thinking: Option<bool>,
+    pub tool_calls: Vec<TraceToolCallDto>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub error: Option<String>,
+    pub status: TraceStepStatusDto,
+}
 
-    SessionDetailDto {
-        session: SessionSummaryDto::from_record(session, is_active),
-        messages: projected,
-        is_active,
-    }
+/// 复用 `storage_sqlite` 的文本脱敏规则，保证流式推送、历史投影与落盘口径一致。
+fn redact_text_shared(input: &str) -> String {
+    storage_sqlite::redact_text(input)
 }
 
 /// 面向前端的稳定错误码枚举。
@@ -428,8 +501,35 @@ pub enum ChatStreamEvent {
         block_index: u32,
         delta: String,
     },
+    /// 模型开始输出加密推理块；只传位置索引，密文与签名永不出 Rust。
+    RedactedThinking {
+        step_index: u32,
+        block_index: u32,
+    },
+    /// 入参已经 `storage_sqlite::redact_tool_arguments` 脱敏。
+    ToolCallStarted {
+        step_index: u32,
+        tool_use_id: String,
+        tool_name: String,
+        arguments: Value,
+    },
+    /// 输出已经 `storage_sqlite::redact_tool_output` 脱敏；`durationMs` 仅计工具执行耗时。
+    ToolCallFinished {
+        step_index: u32,
+        tool_use_id: String,
+        tool_name: String,
+        output: ToolOutputDto,
+        duration_ms: u64,
+    },
+    /// 仅在步正常完成时下发；取消或报错的活跃步由前端收到 `run_finished` 后统一收口。
     StepFinished {
         step_index: u32,
+        duration_ms: u64,
+        usage: TokenUsageDto,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        stop_reason: Option<StopReasonDto>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        model: Option<String>,
     },
     RunFinished {
         outcome: RunFinishedOutcomeDto,
@@ -454,7 +554,10 @@ pub struct ChatStreamEnvelope {
 ///
 /// 显式过滤：
 /// - `AgentEvent::RunFinished`：由后台任务在释放 `RunRegistry` 锁后统一构造并发送唯一终态；
-/// - `AgentEvent::ModelCompleted`、`ThinkingOpaque` 与 `RedactedThinking`：包含协议签名/密文，严禁出 Rust。
+/// - `AgentEvent::ModelCompleted` 与 `ThinkingOpaque`：包含协议签名/密文，严禁出 Rust；
+/// - `RedactedThinking` 块开启只投影为 `redacted_thinking { stepIndex, blockIndex }` 位置提示，
+///   丢弃 `opaque`（`protocol`/`payload`/`item_id`）全部字段；
+/// - 工具入参与输出在投影时经 `storage_sqlite::redact_*` 脱敏，与 Trace 落盘规则一致。
 #[must_use]
 pub fn project_agent_event(event: &AgentEvent) -> Option<ChatStreamEvent> {
     match event {
@@ -488,15 +591,62 @@ pub fn project_agent_event(event: &AgentEvent) -> Option<ChatStreamEvent> {
             block_index: *index,
             delta: text.clone(),
         }),
-        AgentEvent::StepFinished { step_index, .. } => Some(ChatStreamEvent::StepFinished {
+        AgentEvent::ModelStream {
+            step_index,
+            event:
+                ModelStreamEvent::BlockStart {
+                    index,
+                    kind: StreamBlockKind::RedactedThinking { .. },
+                },
+            ..
+        } => Some(ChatStreamEvent::RedactedThinking {
             step_index: *step_index,
+            block_index: *index,
+        }),
+        AgentEvent::ToolCallStarted {
+            step_index,
+            tool_use_id,
+            tool_name,
+            arguments,
+            ..
+        } => Some(ChatStreamEvent::ToolCallStarted {
+            step_index: *step_index,
+            tool_use_id: tool_use_id.clone(),
+            tool_name: tool_name.clone(),
+            arguments: storage_sqlite::redact_tool_arguments(arguments),
+        }),
+        AgentEvent::ToolCallFinished {
+            step_index,
+            tool_use_id,
+            tool_name,
+            output,
+            duration_ms,
+            ..
+        } => Some(ChatStreamEvent::ToolCallFinished {
+            step_index: *step_index,
+            tool_use_id: tool_use_id.clone(),
+            tool_name: tool_name.clone(),
+            output: ToolOutputDto::redacted(output),
+            duration_ms: *duration_ms,
+        }),
+        AgentEvent::StepFinished {
+            step_index,
+            duration_ms,
+            usage,
+            stop_reason,
+            model,
+            ..
+        } => Some(ChatStreamEvent::StepFinished {
+            step_index: *step_index,
+            duration_ms: *duration_ms,
+            usage: TokenUsageDto::from(*usage),
+            stop_reason: stop_reason.as_ref().map(StopReasonDto::from),
+            model: model.clone(),
         }),
         AgentEvent::ModelStream { .. }
         | AgentEvent::ModelCompleted { .. }
-        | AgentEvent::ToolCallStarted { .. }
         | AgentEvent::ApprovalRequested { .. }
         | AgentEvent::ApprovalResolved { .. }
-        | AgentEvent::ToolCallFinished { .. }
         | AgentEvent::RunFinished { .. } => None,
     }
 }

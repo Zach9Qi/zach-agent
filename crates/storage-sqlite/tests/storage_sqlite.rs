@@ -13,7 +13,8 @@ use agent_core::{
     ImageSource, Message, ModelProvider, ModelRequest, ModelStream, ModelStreamEvent, PartialUsage,
     ProtocolKind, ReasoningOpaque, Role, RunOutcome, SessionRecord, StopReason, Storage,
     StoredMessage, StreamBlockDelta, StreamBlockKind, TokenUsage, Tool, ToolCallContext,
-    ToolDefinition, ToolOutput, ToolResultContent, TraceEntry, TraceToolRecord, TurnRequest,
+    ToolDefinition, ToolOutput, ToolResultContent, TraceEntry, TraceStepStatus, TraceToolRecord,
+    TurnRequest,
 };
 use futures_core::Stream;
 use rusqlite::Connection;
@@ -159,6 +160,10 @@ async fn reopen_file_restores_sessions_ir_messages_traces_and_updated_at() {
     };
 
     let trace_step1 = TraceEntry {
+        run_id: String::new(),
+        turn_seq: 0,
+        status: TraceStepStatus::Completed,
+        error: None,
         id: "tr-step1".into(),
         session_id: "sess-old".into(),
         step_index: 1,
@@ -177,6 +182,10 @@ async fn reopen_file_restores_sessions_ir_messages_traces_and_updated_at() {
         created_at_ms: 5000,
     };
     let trace_step0_b = TraceEntry {
+        run_id: String::new(),
+        turn_seq: 0,
+        status: TraceStepStatus::Completed,
+        error: None,
         id: "tr-step0-b".into(),
         session_id: "sess-old".into(),
         step_index: 0,
@@ -204,6 +213,10 @@ async fn reopen_file_restores_sessions_ir_messages_traces_and_updated_at() {
         created_at_ms: 4000,
     };
     let trace_step0_early_z = TraceEntry {
+        run_id: String::new(),
+        turn_seq: 0,
+        status: TraceStepStatus::Completed,
+        error: None,
         id: "tr-step0-z".into(),
         session_id: "sess-old".into(),
         step_index: 0,
@@ -219,6 +232,10 @@ async fn reopen_file_restores_sessions_ir_messages_traces_and_updated_at() {
         created_at_ms: 3500,
     };
     let trace_step0_a = TraceEntry {
+        run_id: String::new(),
+        turn_seq: 0,
+        status: TraceStepStatus::Completed,
+        error: None,
         id: "tr-step0-a".into(),
         session_id: "sess-old".into(),
         step_index: 0,
@@ -514,6 +531,10 @@ async fn batch_append_rolls_back_atomically_on_fk_or_unique_conflict_and_validat
         .append_traces(
             "missing-session",
             &[TraceEntry {
+                run_id: String::new(),
+                turn_seq: 0,
+                status: TraceStepStatus::Completed,
+                error: None,
                 id: "orphan-t1".into(),
                 session_id: "missing-session".into(),
                 step_index: 0,
@@ -610,6 +631,10 @@ async fn batch_append_rolls_back_atomically_on_fk_or_unique_conflict_and_validat
         .append_traces(
             "s1",
             &[TraceEntry {
+                run_id: String::new(),
+                turn_seq: 0,
+                status: TraceStepStatus::Completed,
+                error: None,
                 id: "t0".into(),
                 session_id: "s1".into(),
                 step_index: 0,
@@ -629,6 +654,10 @@ async fn batch_append_rolls_back_atomically_on_fk_or_unique_conflict_and_validat
             "s1",
             &[
                 TraceEntry {
+                    run_id: String::new(),
+                    turn_seq: 0,
+                    status: TraceStepStatus::Completed,
+                    error: None,
                     id: "t1-should-rollback".into(),
                     session_id: "s1".into(),
                     step_index: 1,
@@ -640,6 +669,10 @@ async fn batch_append_rolls_back_atomically_on_fk_or_unique_conflict_and_validat
                     created_at_ms: 8888,
                 },
                 TraceEntry {
+                    run_id: String::new(),
+                    turn_seq: 0,
+                    status: TraceStepStatus::Completed,
+                    error: None,
                     id: "t0".into(),
                     session_id: "s1".into(),
                     step_index: 2,
@@ -748,6 +781,10 @@ async fn batch_append_rolls_back_atomically_on_fk_or_unique_conflict_and_validat
             .append_traces(
                 "s1",
                 &[TraceEntry {
+                    run_id: String::new(),
+                    turn_seq: 0,
+                    status: TraceStepStatus::Completed,
+                    error: None,
                     id: "t-mismatch".into(),
                     session_id: "other".into(),
                     step_index: 0,
@@ -767,6 +804,10 @@ async fn batch_append_rolls_back_atomically_on_fk_or_unique_conflict_and_validat
             .append_traces(
                 "s1",
                 &[TraceEntry {
+                    run_id: String::new(),
+                    turn_seq: 0,
+                    status: TraceStepStatus::Completed,
+                    error: None,
                     id: "t-overflow-dur".into(),
                     session_id: "s1".into(),
                     step_index: 0,
@@ -786,6 +827,10 @@ async fn batch_append_rolls_back_atomically_on_fk_or_unique_conflict_and_validat
             .append_traces(
                 "s1",
                 &[TraceEntry {
+                    run_id: String::new(),
+                    turn_seq: 0,
+                    status: TraceStepStatus::Completed,
+                    error: None,
                     id: "t-overflow-tok".into(),
                     session_id: "s1".into(),
                     step_index: 0,
@@ -846,6 +891,10 @@ async fn concurrent_wal_reads_and_writes_across_tasks_and_instances() {
                     .append_traces(
                         &sid,
                         &[TraceEntry {
+                            run_id: String::new(),
+                            turn_seq: 0,
+                            status: TraceStepStatus::Completed,
+                            error: None,
                             id: format!("{sid}-t-{seq}"),
                             session_id: sid.clone(),
                             step_index: u32::try_from(seq).expect("seq 不超 u32"),
@@ -972,6 +1021,10 @@ async fn trace_redacts_secrets_verified_via_raw_sql_while_preserving_ir_and_base
         .expect("写入消息失败");
 
     let trace = TraceEntry {
+        run_id: String::new(),
+        turn_seq: 0,
+        status: TraceStepStatus::Completed,
+        error: None,
         id: "sec-tr0".into(),
         session_id: "sec-s1".into(),
         step_index: 0,
@@ -1667,6 +1720,10 @@ async fn rename_session_preserves_updated_at_order_and_delete_cascades_all_child
         .append_traces(
             "s-old",
             &[TraceEntry {
+                run_id: String::new(),
+                turn_seq: 0,
+                status: TraceStepStatus::Completed,
+                error: None,
                 id: "t-old-0".into(),
                 session_id: "s-old".into(),
                 step_index: 0,
@@ -1784,4 +1841,221 @@ async fn concurrent_rename_and_delete_across_two_connections_is_safe() {
         conn_a.list_sessions().await.unwrap().is_empty(),
         "全部会话应已被安全删除"
     );
+}
+
+// --- T-019 / ADR-0011：Schema v2 迁移、按轮排序、error 脱敏与公开脱敏导出 ---
+
+fn v2_trace(id: &str, run_id: &str, turn_seq: u64, step_index: u32, created: i64) -> TraceEntry {
+    TraceEntry {
+        id: id.to_owned(),
+        session_id: "sess-v2".into(),
+        run_id: run_id.to_owned(),
+        turn_seq,
+        step_index,
+        status: TraceStepStatus::Completed,
+        error: None,
+        model: Some("m".into()),
+        duration_ms: 5,
+        stop_reason: Some(StopReason::EndTurn),
+        usage: TokenUsage::default(),
+        tool_calls: Vec::new(),
+        created_at_ms: created,
+    }
+}
+
+#[tokio::test]
+async fn opens_v1_file_db_and_migrates_traces_to_v2_with_completed_backfill() {
+    let (_dir, path) = temp_db_path();
+    {
+        // 手工构造 T-016 时期的 v1 文件库（含一条旧 Trace）。
+        let raw = Connection::open(&path).expect("创建 v1 文件库失败");
+        raw.execute_batch(
+            "CREATE TABLE sessions (
+                 id TEXT PRIMARY KEY NOT NULL, title TEXT NOT NULL, model TEXT NULL,
+                 created_at_ms INTEGER NOT NULL, updated_at_ms INTEGER NOT NULL);
+             CREATE TABLE messages (
+                 id TEXT PRIMARY KEY NOT NULL,
+                 session_id TEXT NOT NULL REFERENCES sessions(id) ON DELETE CASCADE,
+                 seq INTEGER NOT NULL, role TEXT NOT NULL, message_json TEXT NOT NULL,
+                 created_at_ms INTEGER NOT NULL, UNIQUE (session_id, seq));
+             CREATE TABLE traces (
+                 id TEXT PRIMARY KEY NOT NULL,
+                 session_id TEXT NOT NULL REFERENCES sessions(id) ON DELETE CASCADE,
+                 step_index INTEGER NOT NULL, model TEXT NULL, duration_ms INTEGER NOT NULL,
+                 stop_reason_json TEXT NULL, input_tokens INTEGER NOT NULL,
+                 output_tokens INTEGER NOT NULL, cache_read_tokens INTEGER NULL,
+                 cache_creation_tokens INTEGER NULL, reasoning_tokens INTEGER NULL,
+                 total_tokens INTEGER NULL, tool_calls_json TEXT NOT NULL,
+                 created_at_ms INTEGER NOT NULL);
+             CREATE INDEX idx_traces_session_step
+                 ON traces (session_id, step_index ASC, created_at_ms ASC, id ASC);
+             INSERT INTO sessions VALUES ('sess-v2', '旧会话', NULL, 1, 2);
+             INSERT INTO traces (id, session_id, step_index, model, duration_ms,
+                 stop_reason_json, input_tokens, output_tokens, tool_calls_json, created_at_ms)
+                 VALUES ('legacy', 'sess-v2', 0, 'old-model', 77, NULL, 3, 4, '[]', 10);
+             PRAGMA user_version = 1;",
+        )
+        .expect("写入 v1 结构失败");
+    }
+
+    let storage = SqliteStorage::open(&path).expect("v1 库应可无损迁移打开");
+    let migrated = storage
+        .load_traces("sess-v2")
+        .await
+        .expect("读迁移后 Trace 失败");
+    assert_eq!(migrated.len(), 1);
+    assert_eq!(migrated[0].id, "legacy");
+    assert_eq!(migrated[0].status, TraceStepStatus::Completed);
+    assert_eq!(migrated[0].turn_seq, 0);
+    assert_eq!(migrated[0].run_id, "");
+    assert_eq!(migrated[0].error, None);
+    assert_eq!(migrated[0].duration_ms, 77);
+    assert_eq!(migrated[0].model.as_deref(), Some("old-model"));
+
+    // 迁移后写入跨轮 Trace：turn 2 的 step 0 先写、turn 0 的 step 1 后写，读取须按轮归并
+    storage
+        .append_traces(
+            "sess-v2",
+            &[
+                v2_trace("r2:step:0", "r2", 2, 0, 50),
+                v2_trace("r1:step:1", "r1", 0, 1, 60),
+            ],
+        )
+        .await
+        .expect("写入 v2 Trace 失败");
+    drop(storage);
+
+    let reopened = SqliteStorage::open(&path).expect("重开 v2 库失败");
+    let ordered: Vec<(String, u64, u32)> = reopened
+        .load_traces("sess-v2")
+        .await
+        .expect("读 Trace 失败")
+        .into_iter()
+        .map(|t| (t.id, t.turn_seq, t.step_index))
+        .collect();
+    assert_eq!(
+        ordered,
+        vec![
+            ("legacy".to_owned(), 0, 0),
+            ("r1:step:1".to_owned(), 0, 1),
+            ("r2:step:0".to_owned(), 2, 0),
+        ],
+        "按 (turn_seq, step_index, created_at_ms, id) 排序，绝不跨轮混排"
+    );
+    drop(reopened);
+
+    let raw = Connection::open(&path).expect("原生连接失败");
+    let version: i32 = raw
+        .pragma_query_value(None, "user_version", |row| row.get(0))
+        .expect("读 user_version 失败");
+    assert_eq!(version, 2);
+    assert_eq!(CURRENT_SCHEMA_VERSION, 2);
+    let index_names: Vec<String> = raw
+        .prepare("SELECT name FROM sqlite_master WHERE type = 'index' AND tbl_name = 'traces' AND name LIKE 'idx_%'")
+        .expect("查询索引失败")
+        .query_map([], |row| row.get(0))
+        .expect("映射索引失败")
+        .collect::<Result<Vec<_>, _>>()
+        .expect("收集索引失败");
+    assert_eq!(index_names, vec!["idx_traces_session_turn_step".to_owned()]);
+
+    // 无法识别的 status 取值按损坏行处理，返回 Storage 错误而不 panic 或静默降级。
+    raw.execute("UPDATE traces SET status = 'bogus' WHERE id = 'legacy'", [])
+        .expect("篡改 status 失败");
+    drop(raw);
+    let corrupted = SqliteStorage::open(&path).expect("重开库失败");
+    let err = corrupted
+        .load_traces("sess-v2")
+        .await
+        .expect_err("未知 status 必须报错");
+    assert!(
+        matches!(&err, CoreError::Storage { message } if message.contains("bogus")),
+        "{err:?}"
+    );
+}
+
+#[tokio::test]
+async fn persists_status_and_redacts_trace_error_and_exposes_shared_redaction_helpers() {
+    let storage = SqliteStorage::open_in_memory().expect("打开内存库失败");
+    storage
+        .create_session(SessionRecord {
+            id: "sess-v2".into(),
+            title: "t".into(),
+            model: None,
+            created_at_ms: 1,
+            updated_at_ms: 1,
+        })
+        .await
+        .expect("创建会话失败");
+
+    let mut failed = v2_trace("rf:step:0", "rf", 4, 0, 20);
+    failed.status = TraceStepStatus::Failed;
+    failed.error = Some(
+        "上游 401：Authorization: Bearer sk-ant-api03-SECRETVALUE123456 请求 https://user:pw@api.example.com/v1?api_key=abc123 失败"
+            .into(),
+    );
+    let mut cancelled = v2_trace("rc:step:0", "rc", 4, 1, 21);
+    cancelled.status = TraceStepStatus::Cancelled;
+    storage
+        .append_traces("sess-v2", &[failed, cancelled])
+        .await
+        .expect("写入 Trace 失败");
+
+    let loaded = storage.load_traces("sess-v2").await.expect("读 Trace 失败");
+    assert_eq!(loaded[0].status, TraceStepStatus::Failed);
+    assert_eq!(loaded[0].turn_seq, 4);
+    assert_eq!(loaded[0].run_id, "rf");
+    assert_eq!(loaded[1].status, TraceStepStatus::Cancelled);
+    assert_eq!(loaded[1].error, None);
+    let error = loaded[0]
+        .error
+        .as_deref()
+        .expect("Failed Trace 保留错误文本");
+    assert!(error.contains("上游 401"));
+    assert!(error.contains("[REDACTED]"));
+    for secret in ["sk-ant-api03-SECRETVALUE123456", "user:pw@", "abc123"] {
+        assert!(
+            !error.contains(secret),
+            "error 残留敏感片段 {secret}: {error}"
+        );
+    }
+
+    // 公开导出的脱敏函数与落盘规则一致，供 src-tauri 推送与投影复用。
+    let args = storage_sqlite::redact_tool_arguments(&json!({
+        "api_key": "sk-live",
+        "nested": { "url": "https://u:p@host/x?token=ghp_abcdefghijklmnopqrstuvwxyz0123456789" },
+        "keep": null
+    }));
+    assert_eq!(args["api_key"], json!("[REDACTED]"));
+    assert_eq!(args["keep"], Value::Null);
+    let nested_url = args["nested"]["url"].as_str().expect("url 仍为字符串");
+    assert!(!nested_url.contains("ghp_") && !nested_url.contains("u:p@"));
+
+    let output = storage_sqlite::redact_tool_output(&ToolOutput {
+        content: vec![
+            ToolResultContent::Text("token=ghp_abcdefghijklmnopqrstuvwxyz0123456789".into()),
+            ToolResultContent::Image(ImageSource::Base64 {
+                media_type: "image/png".into(),
+                data: "iVBORw0KGgo".into(),
+            }),
+        ],
+        is_error: true,
+    });
+    assert!(output.is_error);
+    assert_eq!(
+        output.content[1],
+        ToolResultContent::Image(ImageSource::Base64 {
+            media_type: "image/png".into(),
+            data: "iVBORw0KGgo".into(),
+        })
+    );
+    match &output.content[0] {
+        ToolResultContent::Text(text) => assert!(!text.contains("ghp_"), "{text}"),
+        other => panic!("文本项类型被改变：{other:?}"),
+    }
+    assert_eq!(
+        storage_sqlite::redact_text("key sk-ant-api03-ABCDEFGHIJKLMNOP done"),
+        "key [REDACTED] done"
+    );
+    assert_eq!(storage_sqlite::REDACTED_PLACEHOLDER, "[REDACTED]");
 }

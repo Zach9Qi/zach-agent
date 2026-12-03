@@ -10,8 +10,9 @@ use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 use agent_core::{
-    BoxFuture, CoreError, CredentialStore, SecretString, SessionRecord, Storage, StoredMessage,
-    TraceEntry,
+    BoxFuture, CancelToken, CoreError, CredentialStore, SecretString, SessionRecord, Storage,
+    StoredMessage, Tool, ToolCallContext, ToolDefinition, ToolOutput, ToolResultContent,
+    TraceEntry, TraceStepStatus,
 };
 use serde_json::{Value, json};
 use storage_sqlite::SqliteStorage;
@@ -24,7 +25,7 @@ use zach_agent_lib::{
     ChatStreamEvent, ConnectionConfig, DATABASE_FILENAME, DEFAULT_MODEL, DEFAULT_PROVIDER,
     InMemoryStorage, IpcErrorCode, KeychainCredentialStore, KeychainDriver, PlatformDto,
     RenameSessionInput, RunFinishedOutcomeDto, SaveConnectionConfigInput, SendMessageInput,
-    SessionIdInput,
+    SessionIdInput, ToolCallStatusDto, ToolResultContentDto, TraceStepStatusDto,
 };
 
 #[derive(Default)]
@@ -711,11 +712,23 @@ async fn send_message_streams_ordered_events_isolates_thinking_opaque_and_allows
         &e.event,
         ChatStreamEvent::TextDelta { delta, .. } if delta == "第一轮回复"
     )));
-    assert!(
-        envs1
-            .iter()
-            .any(|e| matches!(e.event, ChatStreamEvent::StepFinished { step_index: 0 }))
-    );
+    assert!(envs1.iter().any(|e| matches!(
+        &e.event,
+        ChatStreamEvent::StepFinished { step_index: 0, usage, .. } if usage.input_tokens == 15
+    )));
+    // 加密推理块只投影为位置提示：第 1 轮 SSE 的 redacted_thinking 位于 block 1。
+    let redacted: Vec<&ChatStreamEnvelope> = envs1
+        .iter()
+        .filter(|e| matches!(e.event, ChatStreamEvent::RedactedThinking { .. }))
+        .collect();
+    assert_eq!(redacted.len(), 1);
+    assert!(matches!(
+        redacted[0].event,
+        ChatStreamEvent::RedactedThinking {
+            step_index: 0,
+            block_index: 1
+        }
+    ));
     assert_eq!(
         envs1
             .iter()
@@ -732,14 +745,19 @@ async fn send_message_streams_ordered_events_isolates_thinking_opaque_and_allows
         }
     ));
 
-    // 所有发往前端的原始 JSON 不得含 signature / redacted_thinking / ModelCompleted
+    // 所有发往前端的原始 JSON 不得含签名、ModelCompleted 或任何结构化密文字段；
+    // `redacted_thinking` 事件标签本身允许出现（T-019 起作为位置提示下发）。
     let joined_raw1 = cap1.raw_jsons.lock().unwrap().join("\n");
+    assert!(joined_raw1.contains("\"type\":\"redacted_thinking\""));
     for forbidden in [
         "sig_opaque_must_not_leak_001",
         "redacted_opaque_must_not_leak_002",
         "signature",
-        "redacted_thinking",
         "model_completed",
+        "\"opaque\"",
+        "\"payload\"",
+        "\"item_id\"",
+        "\"data\"",
     ] {
         assert!(
             !joined_raw1.contains(forbidden),
@@ -2293,4 +2311,424 @@ async fn toctou_delete_and_send_message_race_is_mutually_exclusive_and_never_lea
             .unwrap()
             .deleted
     );
+}
+
+// --- T-019：mock 工具全链路（流式 tool_call_* 脱敏、Trace 落盘、取消/报错收口与历史步骤投影） ---
+
+fn sse_event(name: &str, data: &Value) -> String {
+    format!("event: {name}\ndata: {data}\n\n")
+}
+
+/// 先输出 1 个 `redacted_thinking` 块，再输出带入参的 `tool_use` 块。
+fn sse_redacted_then_tool_use(tool_id: &str, tool_name: &str, args: &Value) -> String {
+    [
+        sse_event(
+            "message_start",
+            &json!({"type":"message_start","message":{"id":"msg_tool","model":"claude-sonnet-4-5","usage":{"input_tokens":21,"output_tokens":0}}}),
+        ),
+        sse_event(
+            "content_block_start",
+            &json!({"type":"content_block_start","index":0,"content_block":{"type":"redacted_thinking","data":"redacted_opaque_must_not_leak_003"}}),
+        ),
+        sse_event("content_block_stop", &json!({"type":"content_block_stop","index":0})),
+        sse_event(
+            "content_block_start",
+            &json!({"type":"content_block_start","index":1,"content_block":{"type":"tool_use","id":tool_id,"name":tool_name,"input":{}}}),
+        ),
+        sse_event(
+            "content_block_delta",
+            &json!({"type":"content_block_delta","index":1,"delta":{"type":"input_json_delta","partial_json":args.to_string()}}),
+        ),
+        sse_event("content_block_stop", &json!({"type":"content_block_stop","index":1})),
+        sse_event(
+            "message_delta",
+            &json!({"type":"message_delta","delta":{"stop_reason":"tool_use"},"usage":{"output_tokens":6}}),
+        ),
+        sse_event("message_stop", &json!({"type":"message_stop"})),
+    ]
+    .concat()
+}
+
+enum ToolScript {
+    Output(ToolOutput),
+    HostError(&'static str),
+    /// 通知已进入执行后永久挂起，由运行时取消竞速退出。
+    HangAfter(Arc<Notify>),
+}
+
+struct ScriptedTool {
+    name: &'static str,
+    script: ToolScript,
+}
+
+impl Tool for ScriptedTool {
+    fn definition(&self) -> ToolDefinition {
+        ToolDefinition {
+            name: self.name.into(),
+            description: "T-019 全链路测试工具".into(),
+            input_schema: json!({"type": "object"}),
+            strict: None,
+        }
+    }
+
+    fn execute(
+        &self,
+        _call: ToolCallContext,
+        _cancel: CancelToken,
+    ) -> BoxFuture<'_, Result<ToolOutput, CoreError>> {
+        match &self.script {
+            ToolScript::Output(output) => Box::pin(std::future::ready(Ok(output.clone()))),
+            ToolScript::HostError(message) => Box::pin(std::future::ready(Err(CoreError::Tool {
+                tool_name: self.name.into(),
+                message: (*message).into(),
+            }))),
+            ToolScript::HangAfter(entered) => {
+                entered.notify_one();
+                Box::pin(std::future::pending())
+            }
+        }
+    }
+}
+
+fn make_sqlite_runtime_with_tool(tmp: &TempDir, tool: ScriptedTool) -> Arc<ChatRuntime> {
+    let driver = Arc::new(MemoryDriver::default());
+    let creds = Arc::new(KeychainCredentialStore::with_driver(
+        "zach-agent-trace-bridge-test",
+        driver,
+    ));
+    let storage = Arc::new(SqliteStorage::open(tmp.db_path()).expect("打开 SQLite 失败"));
+    Arc::new(
+        ChatRuntime::with_components(tmp.config_path(), creds, no_proxy_client())
+            .expect("构造测试 ChatRuntime 失败")
+            .with_storage(storage)
+            .with_tools(vec![Arc::new(tool) as Arc<dyn Tool>]),
+    )
+}
+
+async fn configure_mock(runtime: &ChatRuntime, responses: Vec<MockResponse>) {
+    let (base_url, _recorded) = spawn_mock_server(responses).await;
+    runtime
+        .save_connection_config(SaveConnectionConfigInput {
+            model: DEFAULT_MODEL.into(),
+            base_url,
+            auth_mode: AuthModeDto::ApiKey,
+            api_key: Some(SecretString::new("sk-ant-valid-key-019")),
+            clear_api_key: false,
+        })
+        .await
+        .expect("保存测试连接配置失败");
+}
+
+const TOOL_SECRET_ARGS: &str = "sk-ant-api03-TOOLARGSECRET019";
+const TOOL_SECRET_OUTPUT: &str = "ghp_ToolOutputLeak0123456789abcdefAB";
+
+fn secret_tool_args() -> Value {
+    json!({
+        "path": "README.md",
+        "api_key": TOOL_SECRET_ARGS,
+        "mirror": "https://deploy:hunter2@git.example.com/repo.git"
+    })
+}
+
+fn assert_no_tool_secrets(raw: &str) {
+    for leak in [
+        TOOL_SECRET_ARGS,
+        TOOL_SECRET_OUTPUT,
+        "deploy:hunter2@",
+        "redacted_opaque_must_not_leak_003",
+        "\"opaque\"",
+        "\"payload\"",
+        "\"item_id\"",
+        "\"data\"",
+    ] {
+        assert!(!raw.contains(leak), "前端可见 JSON 泄露 `{leak}`：{raw}");
+    }
+}
+
+#[tokio::test]
+async fn mock_tool_run_streams_redacted_tool_events_and_projects_persisted_steps() {
+    let tmp = TempDir::new("trace-full-chain");
+    let runtime = make_sqlite_runtime_with_tool(
+        &tmp,
+        ScriptedTool {
+            name: "read_file",
+            script: ToolScript::Output(ToolOutput {
+                content: vec![ToolResultContent::Text(format!(
+                    "token={TOOL_SECRET_OUTPUT} 内容正常"
+                ))],
+                is_error: false,
+            }),
+        },
+    );
+    configure_mock(
+        &runtime,
+        vec![
+            MockResponse::Sse(sse_redacted_then_tool_use(
+                "toolu_019",
+                "read_file",
+                &secret_tool_args(),
+            )),
+            MockResponse::Sse(sse_text_turn("读取完成")),
+        ],
+    )
+    .await;
+
+    let (channel, captured) = capture_channel(Arc::clone(&runtime));
+    let ack = runtime
+        .send_message(
+            SendMessageInput {
+                session_id: None,
+                content: "读一下 README".into(),
+            },
+            channel,
+        )
+        .await
+        .expect("发起运行失败");
+    wait_finish(&captured).await;
+
+    let envelopes = captured.envelopes.lock().unwrap().clone();
+    let kinds: Vec<&str> = envelopes
+        .iter()
+        .filter_map(|e| match &e.event {
+            ChatStreamEvent::RedactedThinking { .. } => Some("redacted_thinking"),
+            ChatStreamEvent::ToolCallStarted { .. } => Some("tool_call_started"),
+            ChatStreamEvent::ToolCallFinished { .. } => Some("tool_call_finished"),
+            ChatStreamEvent::StepFinished { .. } => Some("step_finished"),
+            ChatStreamEvent::RunFinished { .. } => Some("run_finished"),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(
+        kinds,
+        vec![
+            "redacted_thinking",
+            "tool_call_started",
+            "tool_call_finished",
+            "step_finished",
+            "step_finished",
+            "run_finished"
+        ]
+    );
+    let started = envelopes
+        .iter()
+        .find_map(|e| match &e.event {
+            ChatStreamEvent::ToolCallStarted {
+                tool_use_id,
+                arguments,
+                ..
+            } => Some((tool_use_id.clone(), arguments.clone())),
+            _ => None,
+        })
+        .expect("必须下发 tool_call_started");
+    assert_eq!(started.0, "toolu_019");
+    assert_eq!(started.1["api_key"], "[REDACTED]");
+    assert_eq!(started.1["path"], "README.md");
+    let finished_text = envelopes
+        .iter()
+        .find_map(|e| match &e.event {
+            ChatStreamEvent::ToolCallFinished { output, .. } => match &output.content[0] {
+                ToolResultContentDto::Text { text } => Some(text.clone()),
+                ToolResultContentDto::Image { .. } => None,
+            },
+            _ => None,
+        })
+        .expect("必须下发 tool_call_finished");
+    assert!(finished_text.contains("[REDACTED]") && finished_text.contains("内容正常"));
+    assert_no_tool_secrets(&captured.raw_jsons.lock().unwrap().join("\n"));
+
+    // Trace 以宿主 run_id 为前缀落盘，两步均为 Completed。
+    let traces = runtime
+        .storage()
+        .load_traces(&ack.session_id)
+        .await
+        .expect("读取 Trace 失败");
+    let ids: Vec<String> = traces.iter().map(|t| t.id.clone()).collect();
+    assert_eq!(
+        ids,
+        vec![
+            format!("{}:step:0", ack.run_id),
+            format!("{}:step:1", ack.run_id)
+        ]
+    );
+    assert!(
+        traces
+            .iter()
+            .all(|t| t.status == TraceStepStatus::Completed)
+    );
+    assert_eq!(traces[0].tool_calls[0].arguments["api_key"], "[REDACTED]");
+
+    let detail = runtime
+        .get_session_detail(SessionIdInput {
+            session_id: ack.session_id.clone(),
+        })
+        .await
+        .expect("读取会话详情失败");
+    assert_eq!(detail.messages.len(), 2);
+    let assistant = &detail.messages[1];
+    assert_eq!(assistant.role, ChatMessageRoleDto::Assistant);
+    assert_eq!(assistant.content, "读取完成");
+    assert_eq!(assistant.steps.len(), 2);
+    assert_eq!(assistant.steps[0].has_redacted_thinking, Some(true));
+    assert_eq!(assistant.steps[0].tool_calls.len(), 1);
+    assert_eq!(
+        assistant.steps[0].tool_calls[0].status,
+        ToolCallStatusDto::Completed
+    );
+    assert!(assistant.steps[0].tool_calls[0].duration_ms.is_some());
+    assert!(assistant.usage.is_some_and(|u| u.input_tokens == 31));
+    let detail_raw = serde_json::to_string(&detail).unwrap();
+    assert!(!detail_raw.contains("\"role\":\"tool\""));
+    assert_no_tool_secrets(&detail_raw);
+}
+
+#[tokio::test]
+async fn tool_cancel_and_tool_failure_close_steps_without_extra_step_finished() {
+    // 场景 A：工具执行中取消 -> 不补发 step_finished，Trace 为 Cancelled，详情步骤标记取消。
+    let tmp = TempDir::new("trace-cancel");
+    let entered = Arc::new(Notify::new());
+    let runtime = make_sqlite_runtime_with_tool(
+        &tmp,
+        ScriptedTool {
+            name: "slow_tool",
+            script: ToolScript::HangAfter(Arc::clone(&entered)),
+        },
+    );
+    configure_mock(
+        &runtime,
+        vec![MockResponse::Sse(sse_redacted_then_tool_use(
+            "toolu_hang",
+            "slow_tool",
+            &secret_tool_args(),
+        ))],
+    )
+    .await;
+    let (channel, captured) = capture_channel(Arc::clone(&runtime));
+    let ack = runtime
+        .send_message(
+            SendMessageInput {
+                session_id: None,
+                content: "跑个慢工具".into(),
+            },
+            channel,
+        )
+        .await
+        .expect("发起运行失败");
+    tokio::time::timeout(Duration::from_secs(5), entered.notified())
+        .await
+        .expect("等待工具开始执行超时");
+    assert!(
+        runtime
+            .cancel_run(CancelRunInput {
+                session_id: ack.session_id.clone(),
+                run_id: Some(ack.run_id.clone()),
+            })
+            .expect("取消请求失败")
+            .accepted
+    );
+    wait_finish(&captured).await;
+    let envelopes = captured.envelopes.lock().unwrap().clone();
+    assert!(
+        !envelopes
+            .iter()
+            .any(|e| matches!(e.event, ChatStreamEvent::StepFinished { .. })),
+        "取消路径不得补发 step_finished"
+    );
+    assert!(matches!(
+        envelopes.last().unwrap().event,
+        ChatStreamEvent::RunFinished {
+            outcome: RunFinishedOutcomeDto::Cancelled,
+            ..
+        }
+    ));
+    let traces = runtime
+        .storage()
+        .load_traces(&ack.session_id)
+        .await
+        .expect("读取 Trace 失败");
+    assert_eq!(traces.len(), 1);
+    assert_eq!(traces[0].status, TraceStepStatus::Cancelled);
+    let detail = runtime
+        .get_session_detail(SessionIdInput {
+            session_id: ack.session_id.clone(),
+        })
+        .await
+        .expect("读取详情失败");
+    let steps = &detail.messages[1].steps;
+    assert_eq!(steps.len(), 1);
+    assert_eq!(steps[0].status, TraceStepStatusDto::Cancelled);
+    assert_eq!(steps[0].tool_calls[0].status, ToolCallStatusDto::Error);
+    assert_eq!(
+        detail.messages[1].status,
+        Some(RunFinishedOutcomeDto::Cancelled)
+    );
+    assert_no_tool_secrets(&serde_json::to_string(&detail).unwrap());
+
+    // 场景 B：工具宿主错误 -> run_finished(failed)，Trace 为 Failed 且 error 已脱敏。
+    let tmp_b = TempDir::new("trace-tool-error");
+    let runtime_b = make_sqlite_runtime_with_tool(
+        &tmp_b,
+        ScriptedTool {
+            name: "boom_tool",
+            script: ToolScript::HostError("宿主崩溃 sk-ant-api03-HOSTERRSECRET019"),
+        },
+    );
+    configure_mock(
+        &runtime_b,
+        vec![MockResponse::Sse(sse_redacted_then_tool_use(
+            "toolu_boom",
+            "boom_tool",
+            &secret_tool_args(),
+        ))],
+    )
+    .await;
+    let (channel_b, captured_b) = capture_channel(Arc::clone(&runtime_b));
+    let ack_b = runtime_b
+        .send_message(
+            SendMessageInput {
+                session_id: None,
+                content: "跑个会失败的工具".into(),
+            },
+            channel_b,
+        )
+        .await
+        .expect("发起运行失败");
+    wait_finish(&captured_b).await;
+    let envelopes_b = captured_b.envelopes.lock().unwrap().clone();
+    assert!(
+        !envelopes_b
+            .iter()
+            .any(|e| matches!(e.event, ChatStreamEvent::StepFinished { .. }))
+    );
+    assert!(matches!(
+        envelopes_b.last().unwrap().event,
+        ChatStreamEvent::RunFinished {
+            outcome: RunFinishedOutcomeDto::Failed,
+            ..
+        }
+    ));
+    let traces_b = runtime_b
+        .storage()
+        .load_traces(&ack_b.session_id)
+        .await
+        .expect("读取 Trace 失败");
+    assert_eq!(traces_b.len(), 1);
+    assert_eq!(traces_b[0].status, TraceStepStatus::Failed);
+    let stored_error = traces_b[0]
+        .error
+        .as_deref()
+        .expect("Failed Trace 必带 error");
+    assert!(stored_error.contains("宿主崩溃"));
+    assert!(!stored_error.contains("HOSTERRSECRET019"));
+    let detail_b = runtime_b
+        .get_session_detail(SessionIdInput {
+            session_id: ack_b.session_id,
+        })
+        .await
+        .expect("读取详情失败");
+    let failed_step = &detail_b.messages[1].steps[0];
+    assert_eq!(failed_step.status, TraceStepStatusDto::Failed);
+    assert_eq!(failed_step.tool_calls[0].status, ToolCallStatusDto::Error);
+    let raw_b = serde_json::to_string(&detail_b).unwrap();
+    assert!(!raw_b.contains("HOSTERRSECRET019"));
+    assert_no_tool_secrets(&raw_b);
 }

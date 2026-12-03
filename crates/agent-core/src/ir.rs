@@ -345,10 +345,20 @@ pub enum AgentEvent {
         tool_use_id: String,
         tool_name: String,
         output: ToolOutput,
+        /// 仅计 `Tool::execute` 耗时；未注册、Hook 拒绝、审批拒绝或失败关闭时为 `0`。
+        duration_ms: u64,
     },
+    /// 仅在步正常完成时发射；取消或报错路径不补发，活跃步统一由 `RunFinished` 收口。
     StepFinished {
         session_id: String,
         step_index: u32,
+        /// 本步模型请求、Hook 与工具总耗时，已扣除人工审批挂起时间。
+        duration_ms: u64,
+        usage: TokenUsage,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        stop_reason: Option<StopReason>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        model: Option<String>,
     },
     RunFinished {
         session_id: String,
@@ -388,12 +398,56 @@ pub struct TraceToolRecord {
     pub duration_ms: u64,
 }
 
+/// 单步 Trace 的终态；旧版数据缺省视为 `Completed`。
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum TraceStepStatus {
+    #[default]
+    Completed,
+    Cancelled,
+    Failed,
+}
+
+impl TraceStepStatus {
+    /// 与 SQLite `traces.status` 列一致的稳定字符串。
+    #[must_use]
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            Self::Completed => "completed",
+            Self::Cancelled => "cancelled",
+            Self::Failed => "failed",
+        }
+    }
+
+    /// 解析存储层字符串；未知值返回 `None` 由调用方决定如何报错。
+    #[must_use]
+    pub fn parse(value: &str) -> Option<Self> {
+        match value {
+            "completed" => Some(Self::Completed),
+            "cancelled" => Some(Self::Cancelled),
+            "failed" => Some(Self::Failed),
+            _ => None,
+        }
+    }
+}
+
 /// 单步执行的观测 Trace 记录，服务步骤时间轴与成本统计。
+///
+/// `id` 固定为 `{run_id}:step:{step_index}`；`turn_seq` 为本轮锚定的 `Role::User` 消息序号，
+/// 用于重启后按轮归并而不跨轮混排。
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct TraceEntry {
     pub id: String,
     pub session_id: String,
+    #[serde(default)]
+    pub run_id: String,
+    #[serde(default)]
+    pub turn_seq: u64,
     pub step_index: u32,
+    #[serde(default)]
+    pub status: TraceStepStatus,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub error: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub model: Option<String>,
     pub duration_ms: u64,

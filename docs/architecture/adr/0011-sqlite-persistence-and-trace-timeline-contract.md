@@ -1,5 +1,5 @@
 ---
-status: proposed
+status: accepted
 updated: 2026-12-02
 ---
 
@@ -19,10 +19,11 @@ updated: 2026-12-02
 - **单调计时口径**：使用 `std::time::Instant` 测量耗时（饱和钳位至 `i64::MAX` 毫秒）。`TraceToolRecord.duration_ms` 仅计 `Tool::execute` 执行耗时（未注册、`Hook::before_tool` 拒绝或未配置审批处理器失败关闭时记 `0`），不含 `ApprovalHandler::request_approval` 挂起耗时；`TraceEntry.duration_ms` 计本步模型请求、Hook 与工具总耗时，扣除人工审批挂起耗时。
 - **步态枚举与唯一标识**：
   - `TraceStepStatus`（`#[serde(rename_all = "snake_case")]`）取值固定为 `Completed | Cancelled | Failed`，`TraceEntry` 新增 `#[serde(default)] pub status: TraceStepStatus` 与 `#[serde(default, skip_serializing_if = "Option::is_none")] pub error: Option<String>`。
-  - `TraceEntry.id` 格式固定为 `{run_id}:step:{step_index}`。`TurnRequest` 新增 `#[serde(default, skip_serializing_if = "Option::is_none")] pub run_id: Option<String>`；缺省时 `AgentRuntime` 用进程级单调 `AtomicU64` 生成唯一 ID（`{session_id}:run:{turn_seq}:{seq}`），避免空入参且 Step 0 失败后重试发生主键冲突。
+  - `TraceEntry.id` 格式固定为 `{run_id}:step:{step_index}`。`TurnRequest` 新增 `#[serde(default, skip_serializing_if = "Option::is_none")] pub run_id: Option<String>`；缺省时 `AgentRuntime` 生成 `{session_id}:run:{turn_seq}:{nonce}-{seq}`：`seq` 为进程级单调 `AtomicU64`，避免同进程内空入参且 Step 0 失败后重试发生主键冲突；`nonce` 为进程首次生成时固定的“启动毫秒时间戳 + 进程号”十六进制串，避免计数随重启归零后与上一进程写下的 `traces.id` 全局主键冲突。
 - **防孤儿与防重入写盘规则**：
   - **正常步末**：先 `append_messages`，成功后再调用 `append_traces`（`status: Completed`）并随后发出 `StepFinished`；若 `append_messages` 失败则中止且不写 Trace；若 `append_traces` 自身返回 `Err`，直接经 `finish_failed` 退出，禁止兜底重试写入。
   - **工具阶段取消**：在无 `race_cancel` 保护下先完成取消配对 `append_messages`；若其返回 `Err(CoreError::Cancelled)` 则跳过 `append_traces` 防产生孤儿 Trace；否则写入 `status: Cancelled`、`error: None` 的 `TraceEntry` 再收敛 `Cancelled`。
+  - **步间取消**：上一步已提交、下一步尚未开始时命中取消检查点，为下一步写入零耗时、无模型名与响应（`model`/`stop_reason` 均为 `None`）、`status: Cancelled` 的 `TraceEntry`（尽力单次写入），保证回合最后一条 Trace 能表达取消终态。
   - **其余报错或已入步取消路径**：对已进入当前步的上下文/Hook/模型流/工具报错或模型阶段取消，构造残缺/部分 `TraceEntry`（报错路径置 `status: Failed, error: Some(err.to_string())`，取消路径置 `status: Cancelled, error: None`）并单次尽力调用 `let _ = self.storage.append_traces(...).await;`，绝不重入写入、绝不覆盖原始 `CoreError`。
 
 ### 2. 多轮关联与 SQLite Schema v2（演进 ADR-0007 / ADR-0008）
@@ -93,7 +94,10 @@ updated: 2026-12-02
 - **纯文本聚合红线**：`project_session_detail` 以按 `seq ASC` 排列的 `Role::User` 划分回合 `[user_seq_i, user_seq_{i+1})`（首条 `User` 前孤立记录归虚拟前置区间）。投影逻辑 `role: "assistant"` 消息 `content` 时**仅提取回合内 `Role::Assistant` 的 `ContentBlock::Text` 块**（过滤空串按 `"\n\n"` 连接，与实时 `text_delta` 保持一致），**严禁将 `Role::Tool`（`ToolResult`）文本、`ToolUse` 或 `Thinking` 混入正文**，并彻底剔除 `Thinking.opaque` 与 `RedactedThinking.opaque`。
 - **步骤与多步降级对齐（`T-019`）**：从同回合 `Role::Assistant` 消息序列抽取只读推理摘要 `(thinking_text, has_redacted)`（`Thinking.text` 经 `redact_text` 脱敏，`RedactedThinking` 仅置标志位）。同一回合内 `turn_traces` 按各 `run_id` 首次出现序及步内 `step_index ASC` 排序后与推理摘要按索引 `k` 对齐：
   - 若 `traces.len() > assistant_msgs.len()`（如 `persist_partial_on_error` 漏落 `Assistant` 消息），多余尾部 Trace 直接按自身标量与工具字段生成 `TraceStepDto`；
+  - 按索引对齐的落地细则（`src-tauri/src/session_projection.rs`）：以游标顺序消费 `Assistant` 消息，`stop_reason == None` 的 Trace（模型流中途失败、无响应）不消费消息；含工具的 Trace 只与包含其首个 `tool_use_id` 的消息配对，防止“首个工具即失败、消息未落盘”的 Trace 错配到同回合下一次重试的消息；
   - 若存在无 `TraceEntry` 配对的 `Assistant` / `Tool` 历史消息（如 `T-018` 旧会话），仅当含推理或工具块时合成只读兜底 `TraceStepDto`（`durationMs: None, status: "completed"`，入出参经 `redact_tool_*` 脱敏），不向前端输出独立 `role: "tool"` 消息；
+  - 回合 `status` 取最后一条 Trace：`failed`/`cancelled` 直接映射；最后一步为 `completed`、`stop_reason == ToolUse` 且 `tool_calls` 非空（本该继续却无下一步）推断为 `max_steps_exceeded`，`ToolUse` 但无工具块的响应内核按正常完成收尾，投影同样记为 `completed`；会话仍在运行时末回合不做该推断。
+  - 步间取消的边界 Trace（`status: Cancelled`、`model`/`stop_reason` 为 `None`、无工具）只参与回合 `status` 判定，不投影为 `TraceStepDto`、不计入用量，使历史步数与实时流一致（实时流在该检查点不发 `step_started`）；进入步后的取消 Trace 带模型名，照常投影。
   - 读取投影对 `Thinking.text`、`ToolCall` 入出参与 `TraceEntry.error` 再次执行 `redact_*` 脱敏防线。
 
 ### 7. 前端原语与分层落位（对齐 ADR-0003 / ADR-0006）

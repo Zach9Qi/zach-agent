@@ -1,4 +1,4 @@
-import { fireEvent, render, screen } from "@testing-library/react";
+import { fireEvent, render, screen, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { describe, expect, it, vi } from "vitest";
 
@@ -171,5 +171,73 @@ describe("ChatWorkspace 键盘交互、流式状态与安全渲染", () => {
     expect(alert).toHaveTextContent("系统钥匙串访问失败：钥匙串访问被拒绝");
     await userEvent.click(screen.getByRole("button", { name: "前往设置" }));
     expect(onOpenSettings).toHaveBeenCalledOnce();
+  });
+
+  it("带步骤的助手消息在正文上方渲染完成态汇总胶囊，无步骤的旧消息不渲染", () => {
+    renderWorkspace({
+      messages: [
+        { id: "u1", role: "user", content: "读取配置" },
+        {
+          id: "a1",
+          role: "assistant",
+          content: "配置正常",
+          status: "completed",
+          usage: { inputTokens: 200, outputTokens: 50 },
+          steps: [
+            { id: "r:step:0", stepIndex: 0, durationMs: 1500, toolCalls: [], status: "completed" },
+            { id: "r:step:1", stepIndex: 1, durationMs: 800, toolCalls: [], status: "completed" },
+          ],
+        },
+        { id: "u2", role: "user", content: "旧会话问题" },
+        { id: "a2", role: "assistant", content: "旧会话回复", status: "completed" },
+      ],
+    });
+
+    const capsule = screen.getByRole("button", { name: /已完成 2 步 · 2\.3s · 250 tokens/ });
+    const article = capsule.closest("article");
+    expect(article).not.toBeNull();
+    const paragraph = screen.getByText("配置正常");
+    // 胶囊紧贴正文上方：DOM 顺序在正文段落之前。
+    expect(capsule.compareDocumentPosition(paragraph) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
+    expect(screen.getAllByRole("button", { name: /已完成/ })).toHaveLength(1);
+  });
+
+  it("流式中有步骤时由胶囊承接运行态，不再重复渲染底部状态行；工具在跑时展示实时动作", () => {
+    renderWorkspace({
+      isStreaming: true,
+      messages: [
+        { id: "u1", role: "user", content: "读一下" },
+        {
+          id: "a1",
+          role: "assistant",
+          content: "",
+          status: "streaming",
+          steps: [
+            {
+              id: "r:step:0",
+              stepIndex: 0,
+              hasRedactedThinking: true,
+              toolCalls: [
+                {
+                  toolUseId: "t1",
+                  toolName: "read_file",
+                  arguments: { path: "README.md" },
+                  status: "running",
+                },
+              ],
+              status: "running",
+            },
+          ],
+        },
+      ],
+    });
+
+    const statuses = screen.getAllByRole("status");
+    expect(statuses).toHaveLength(1);
+    expect(statuses[0]).toHaveTextContent("正在执行 read_file README.md");
+    // 胶囊按钮必须有可访问名称（status 角色放在按钮外层，不吞掉按钮名）。
+    expect(within(statuses[0] as HTMLElement).getByRole("button", { name: /正在执行 read_file/ })).toHaveClass(
+      "h-8",
+    );
   });
 });

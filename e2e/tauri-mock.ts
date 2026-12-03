@@ -568,6 +568,10 @@ export async function installTauriMock(page: Page, handlers: TauriMockHandlers =
                   seq: run.seq++,
                   type: "step_finished",
                   stepIndex: 0,
+                  durationMs: elapsed + 15,
+                  usage: { inputTokens: 12, outputTokens: plan.chunks.length },
+                  stopReason: { kind: "end_turn" },
+                  model: status.model,
                 });
                 concludeRun(run, plan.outcome ?? "completed", plan.error);
               }, elapsed + 15);

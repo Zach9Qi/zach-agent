@@ -10,8 +10,9 @@ use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
 
 use agent_core::{
-    ContentBlock, CoreError, Message, ProtocolKind, ReasoningOpaque, Role, SecretString,
-    SessionRecord, StoredMessage, ToolResultContent,
+    AgentEvent, ContentBlock, CoreError, ImageSource, Message, ModelStreamEvent, ProtocolKind,
+    ReasoningOpaque, Role, SecretString, SessionRecord, StopReason, StoredMessage, StreamBlockKind,
+    TokenUsage, ToolOutput, ToolResultContent, TraceEntry, TraceStepStatus, TraceToolRecord,
 };
 use serde_json::{Value, json};
 use tauri::Manager;
@@ -25,7 +26,9 @@ use zach_agent_lib::{
     IpcError, IpcErrorCode, KeychainCredentialStore, KeychainDriver, PlatformDto,
     RenameSessionInput, RunFinishedOutcomeDto, RuntimeStatusDto, SaveConnectionConfigInput,
     SendMessageInput, SessionDetailDto, SessionIdInput, SessionSummaryDto, StartRunAck,
-    TokenUsageDto, configure_builder, project_session_detail, to_ipc_error,
+    StopReasonDto, TokenUsageDto, ToolCallStatusDto, ToolOutputDto, ToolResultContentDto,
+    TraceStepStatusDto, configure_builder, project_agent_event, project_session_detail,
+    to_ipc_error,
 };
 
 #[derive(Default)]
@@ -431,14 +434,28 @@ fn chat_stream_envelope_serializes_all_variants_with_snake_tags_and_camel_fields
                 session_id: "s1".into(),
                 run_id: "r1".into(),
                 seq: 4,
-                event: ChatStreamEvent::StepFinished { step_index: 0 },
+                event: ChatStreamEvent::StepFinished {
+                    step_index: 0,
+                    duration_ms: 1234,
+                    usage: TokenUsageDto {
+                        input_tokens: 12,
+                        output_tokens: 34,
+                        ..TokenUsageDto::default()
+                    },
+                    stop_reason: Some(StopReasonDto::EndTurn),
+                    model: Some("claude-sonnet-4-5".into()),
+                },
             },
             json!({
                 "sessionId": "s1",
                 "runId": "r1",
                 "seq": 4,
                 "type": "step_finished",
-                "stepIndex": 0
+                "stepIndex": 0,
+                "durationMs": 1234,
+                "usage": { "inputTokens": 12, "outputTokens": 34 },
+                "stopReason": { "kind": "end_turn" },
+                "model": "claude-sonnet-4-5"
             }),
         ),
         (
@@ -1056,6 +1073,7 @@ fn session_dtos_align_with_shared_golden_fixture_and_deny_unknown_fields() {
                 created_at_ms: 1_733_100_030_000,
             },
         ],
+        &[],
         false,
     );
     assert_eq!(
@@ -1069,8 +1087,14 @@ fn session_dtos_align_with_shared_golden_fixture_and_deny_unknown_fields() {
             role: ChatMessageRoleDto::User,
             content: "请总结本次持久化改造".into(),
             status: None,
+            usage: None,
+            steps: Vec::new(),
         }
     );
+    // 无 Trace 且无推理/工具块的旧会话：不输出 usage 与 steps 键，保持 T-018 冻结形状。
+    let legacy_assistant = serde_json::to_value(&detail.messages[1]).unwrap();
+    assert!(legacy_assistant.get("usage").is_none());
+    assert!(legacy_assistant.get("steps").is_none());
 }
 
 #[test]
@@ -1243,8 +1267,10 @@ fn project_session_detail_excludes_tool_results_opaque_and_all_secret_patterns()
         },
     ];
 
-    let detail = project_session_detail(session, &messages, false);
-    assert_eq!(detail.messages.len(), 4);
+    let detail = project_session_detail(session, &messages, &[], false);
+    // T-019：无 Trace 的旧会话中含推理或工具块的 Assistant 合成只读兜底步骤，
+    // 仅工具交互的第 2 回合因此输出正文为空、只带步骤的助手消息（仍不输出 tool 消息）。
+    assert_eq!(detail.messages.len(), 5);
     assert_eq!(detail.messages[0].role, ChatMessageRoleDto::Assistant);
     assert_eq!(detail.messages[0].content, "前置系统问候");
     assert_eq!(detail.messages[1].role, ChatMessageRoleDto::User);
@@ -1256,6 +1282,39 @@ fn project_session_detail_excludes_tool_results_opaque_and_all_secret_patterns()
     );
     assert_eq!(detail.messages[3].role, ChatMessageRoleDto::User);
     assert_eq!(detail.messages[3].content, "只运行工具");
+    assert!(
+        !detail.messages[2].content.contains("思考过程不应混入正文"),
+        "推理文本只能出现在步骤 thinkingText，绝不混入正文"
+    );
+
+    let fallback = &detail.messages[2].steps;
+    assert_eq!(
+        fallback.len(),
+        1,
+        "仅含推理/工具块的 m-a1 合成兜底步骤，纯文本 m-a2 不合成"
+    );
+    assert_eq!(fallback[0].id, "m-a1:step");
+    assert_eq!(fallback[0].duration_ms, None);
+    assert_eq!(fallback[0].status, TraceStepStatusDto::Completed);
+    assert_eq!(
+        fallback[0].thinking_text.as_deref(),
+        Some("思考过程不应混入正文")
+    );
+    assert_eq!(fallback[0].has_redacted_thinking, Some(true));
+    assert_eq!(fallback[0].tool_calls.len(), 1);
+    assert_eq!(fallback[0].tool_calls[0].tool_use_id, "tu-secret");
+    assert_eq!(fallback[0].tool_calls[0].arguments["api_key"], "[REDACTED]");
+    assert_eq!(
+        fallback[0].tool_calls[0].status,
+        ToolCallStatusDto::Completed
+    );
+    assert!(detail.messages[2].usage.is_none(), "无 Trace 不合成用量");
+
+    assert_eq!(detail.messages[4].role, ChatMessageRoleDto::Assistant);
+    assert_eq!(detail.messages[4].id, "m-a3");
+    assert_eq!(detail.messages[4].content, "");
+    assert_eq!(detail.messages[4].steps.len(), 1);
+    assert_eq!(detail.messages[4].steps[0].tool_calls[0].tool_name, "read");
 
     let serialized = serde_json::to_string(&detail).expect("序列化 SessionDetailDto 失败");
     for forbidden in [
@@ -1265,18 +1324,806 @@ fn project_session_detail_excludes_tool_results_opaque_and_all_secret_patterns()
         "enc_secret_redacted_opaque_payload_002",
         "rs_thinking_001",
         "rs_redacted_002",
-        "思考过程不应混入正文",
         "sk-tool-arg-secret-999",
         "ghp_",
         "AKIA",
-        "api_key=",
-        "password=",
+        "raw_inline_api_key_secret",
+        "super_secret_db_pwd",
         "dbuser:dbpass999@",
         "turn2_hidden_secret",
+        "orphan ghp_",
+        "payload",
+        "item_id",
     ] {
         assert!(
             !serialized.contains(forbidden),
             "SessionDetailDto 序列化 JSON 泄露禁止字段 `{forbidden}`：{serialized}"
         );
     }
+}
+
+// --- T-019：流事件扩展、步骤对齐投影与共享黄金 DTO（ADR-0011 第 4、6 节） ---
+
+fn golden_fixture() -> Value {
+    const GOLDEN_RAW: &str = include_str!("../../src/test/fixtures/session-ipc-golden.json");
+    serde_json::from_str(GOLDEN_RAW).expect("黄金 DTO JSON 必须合法")
+}
+
+fn stored(id: &str, seq: u64, role: Role, content: Vec<ContentBlock>) -> StoredMessage {
+    StoredMessage {
+        id: id.into(),
+        session_id: "sess-golden-3".into(),
+        seq,
+        message: Message { role, content },
+        created_at_ms: 1_733_200_000_000 + i64::try_from(seq).unwrap_or_default(),
+    }
+}
+
+fn text_output(text: &str, is_error: bool) -> ToolOutput {
+    ToolOutput {
+        content: vec![ToolResultContent::Text(text.into())],
+        is_error,
+    }
+}
+
+#[allow(
+    clippy::too_many_lines,
+    reason = "黄金样本需完整列出两回合消息与 Trace"
+)]
+fn golden_steps_inputs() -> (SessionRecord, Vec<StoredMessage>, Vec<TraceEntry>) {
+    let session = SessionRecord {
+        id: "sess-golden-3".into(),
+        title: "多工具时间轴".into(),
+        model: Some("claude-sonnet-4-5".into()),
+        created_at_ms: 1_733_200_000_000,
+        updated_at_ms: 1_733_200_100_000,
+    };
+    let secret_args = json!({ "cmd": "env", "api_key": "sk-ant-api03-GOLDENSECRET01" });
+    let messages = vec![
+        stored(
+            "m-u1",
+            0,
+            Role::User,
+            vec![ContentBlock::Text {
+                text: "读取配置并总结".into(),
+            }],
+        ),
+        stored(
+            "m-a1",
+            1,
+            Role::Assistant,
+            vec![
+                ContentBlock::RedactedThinking {
+                    opaque: ReasoningOpaque {
+                        protocol: ProtocolKind::AnthropicMessages,
+                        payload: "redacted_opaque_must_not_leak_002".into(),
+                        item_id: None,
+                    },
+                },
+                ContentBlock::Thinking {
+                    text: "先读 README".into(),
+                    opaque: Some(ReasoningOpaque {
+                        protocol: ProtocolKind::AnthropicMessages,
+                        payload: "sig_opaque_must_not_leak_001".into(),
+                        item_id: None,
+                    }),
+                },
+                ContentBlock::ToolUse {
+                    id: "tu-1".into(),
+                    name: "read_file".into(),
+                    input: json!({ "path": "README.md" }),
+                },
+                ContentBlock::ToolUse {
+                    id: "tu-2".into(),
+                    name: "run_cmd".into(),
+                    input: secret_args.clone(),
+                },
+            ],
+        ),
+        stored(
+            "m-t1",
+            2,
+            Role::Tool,
+            vec![
+                ContentBlock::ToolResult {
+                    tool_use_id: "tu-1".into(),
+                    content: vec![ToolResultContent::Text("# 标题".into())],
+                    is_error: false,
+                },
+                ContentBlock::ToolResult {
+                    tool_use_id: "tu-2".into(),
+                    content: vec![ToolResultContent::Text(
+                        "TOKEN=ghp_GoldenLeak0123456789abcdefABCD".into(),
+                    )],
+                    is_error: true,
+                },
+            ],
+        ),
+        stored(
+            "m-a2",
+            3,
+            Role::Assistant,
+            vec![ContentBlock::Text {
+                text: "配置正常".into(),
+            }],
+        ),
+        stored(
+            "m-u2",
+            4,
+            Role::User,
+            vec![ContentBlock::Text {
+                text: "再试一次".into(),
+            }],
+        ),
+    ];
+    let traces = vec![
+        // 故意倒序传入，验证投影自行按运行与步序排列。
+        TraceEntry {
+            id: "run-g:step:1".into(),
+            session_id: "sess-golden-3".into(),
+            run_id: "run-g".into(),
+            turn_seq: 0,
+            step_index: 1,
+            status: TraceStepStatus::Completed,
+            error: None,
+            model: Some("claude-sonnet-4-5".into()),
+            duration_ms: 800,
+            stop_reason: Some(StopReason::EndTurn),
+            usage: TokenUsage {
+                input_tokens: 150,
+                output_tokens: 30,
+                ..TokenUsage::default()
+            },
+            tool_calls: Vec::new(),
+            created_at_ms: 1_733_200_000_020,
+        },
+        TraceEntry {
+            id: "run-g:step:0".into(),
+            session_id: "sess-golden-3".into(),
+            run_id: "run-g".into(),
+            turn_seq: 0,
+            step_index: 0,
+            status: TraceStepStatus::Completed,
+            error: None,
+            model: Some("claude-sonnet-4-5".into()),
+            duration_ms: 1500,
+            stop_reason: Some(StopReason::ToolUse),
+            usage: TokenUsage {
+                input_tokens: 100,
+                output_tokens: 20,
+                ..TokenUsage::default()
+            },
+            tool_calls: vec![
+                TraceToolRecord {
+                    tool_use_id: "tu-1".into(),
+                    tool_name: "read_file".into(),
+                    arguments: json!({ "path": "README.md" }),
+                    output: text_output("# 标题", false),
+                    duration_ms: 12,
+                },
+                TraceToolRecord {
+                    tool_use_id: "tu-2".into(),
+                    tool_name: "run_cmd".into(),
+                    arguments: secret_args,
+                    output: text_output("TOKEN=ghp_GoldenLeak0123456789abcdefABCD", true),
+                    duration_ms: 30,
+                },
+            ],
+            created_at_ms: 1_733_200_000_010,
+        },
+        TraceEntry {
+            id: "run-h:step:0".into(),
+            session_id: "sess-golden-3".into(),
+            run_id: "run-h".into(),
+            turn_seq: 4,
+            step_index: 0,
+            status: TraceStepStatus::Failed,
+            error: Some("上游拒绝 sk-ant-api03-GOLDENSECRET02".into()),
+            model: Some("claude-sonnet-4-5".into()),
+            duration_ms: 50,
+            stop_reason: None,
+            usage: TokenUsage::default(),
+            tool_calls: Vec::new(),
+            created_at_ms: 1_733_200_000_040,
+        },
+    ];
+    (session, messages, traces)
+}
+
+#[test]
+fn session_detail_with_trace_steps_matches_shared_golden_fixture_without_secrets() {
+    let golden = golden_fixture();
+    let (session, messages, traces) = golden_steps_inputs();
+    let detail = project_session_detail(session, &messages, &traces, false);
+    let value = serde_json::to_value(&detail).unwrap();
+    assert_eq!(value, golden["sessionDetailWithSteps"]);
+
+    let assistant = &detail.messages[1];
+    assert_eq!(assistant.id, "m-a1");
+    assert_eq!(assistant.content, "配置正常");
+    assert_eq!(assistant.status, Some(RunFinishedOutcomeDto::Completed));
+    assert_eq!(
+        assistant.usage,
+        Some(TokenUsageDto {
+            input_tokens: 250,
+            output_tokens: 50,
+            ..TokenUsageDto::default()
+        })
+    );
+    let step_ids: Vec<&str> = assistant.steps.iter().map(|s| s.id.as_str()).collect();
+    assert_eq!(step_ids, vec!["run-g:step:0", "run-g:step:1"]);
+    assert_eq!(
+        assistant.steps[0].thinking_text.as_deref(),
+        Some("先读 README")
+    );
+    assert_eq!(assistant.steps[0].has_redacted_thinking, Some(true));
+    assert_eq!(assistant.steps[0].tool_calls.len(), 2);
+    assert_eq!(
+        assistant.steps[0].tool_calls[1].status,
+        ToolCallStatusDto::Error
+    );
+    assert_eq!(assistant.steps[1].thinking_text, None);
+
+    // 第 2 回合仅有失败 Trace、无 Assistant 消息：以 Trace 标量独立生成步骤并标记失败。
+    let failed = &detail.messages[3];
+    assert_eq!(failed.id, "run-h:step:0");
+    assert_eq!(failed.content, "");
+    assert_eq!(failed.status, Some(RunFinishedOutcomeDto::Failed));
+    assert_eq!(failed.steps[0].status, TraceStepStatusDto::Failed);
+    assert!(
+        failed.steps[0]
+            .error
+            .as_deref()
+            .unwrap()
+            .contains("上游拒绝")
+    );
+
+    let raw = serde_json::to_string(&detail).unwrap();
+    for leak in [
+        "sk-ant-api03-GOLDENSECRET01",
+        "sk-ant-api03-GOLDENSECRET02",
+        "ghp_GoldenLeak",
+        "opaque",
+        "redacted_opaque_must_not_leak_002",
+        "sig_opaque_must_not_leak_001",
+        "\"role\":\"tool\"",
+    ] {
+        assert!(!raw.contains(leak), "详情 DTO 泄露 `{leak}`：{raw}");
+    }
+}
+
+#[test]
+fn step_alignment_handles_retries_unpaired_failures_and_cross_turn_isolation() {
+    let user = |id: &str, seq: u64| {
+        stored(
+            id,
+            seq,
+            Role::User,
+            vec![ContentBlock::Text { text: "q".into() }],
+        )
+    };
+    let assistant_text = |id: &str, seq: u64, text: &str| {
+        stored(
+            id,
+            seq,
+            Role::Assistant,
+            vec![ContentBlock::Text { text: text.into() }],
+        )
+    };
+    let trace = |id: &str,
+                 run: &str,
+                 turn: u64,
+                 step: u32,
+                 status: TraceStepStatus,
+                 stop: Option<StopReason>,
+                 created: i64| TraceEntry {
+        id: id.into(),
+        session_id: "sess-golden-3".into(),
+        run_id: run.into(),
+        turn_seq: turn,
+        step_index: step,
+        status,
+        error: (status == TraceStepStatus::Failed).then(|| "boom".to_owned()),
+        model: None,
+        duration_ms: 1,
+        stop_reason: stop,
+        usage: TokenUsage {
+            input_tokens: 1,
+            output_tokens: 1,
+            ..TokenUsage::default()
+        },
+        tool_calls: Vec::new(),
+        created_at_ms: created,
+    };
+
+    let messages = vec![
+        user("u0", 0),
+        assistant_text("a1", 1, "第一轮"),
+        user("u2", 2),
+        assistant_text("a3", 3, "重试成功"),
+    ];
+    let traces = vec![
+        // 第 2 回合：首跑 Step 0 模型阶段失败（无响应、无消息），重试运行成功。
+        trace(
+            "retry:step:0",
+            "retry",
+            2,
+            0,
+            TraceStepStatus::Completed,
+            Some(StopReason::EndTurn),
+            30,
+        ),
+        trace(
+            "first:step:0",
+            "first",
+            2,
+            0,
+            TraceStepStatus::Failed,
+            None,
+            20,
+        ),
+        // 第 1 回合同 step_index 的 Trace 绝不混入第 2 回合。
+        trace(
+            "r0:step:0",
+            "r0",
+            0,
+            0,
+            TraceStepStatus::Completed,
+            Some(StopReason::EndTurn),
+            10,
+        ),
+    ];
+    let detail = project_session_detail(
+        SessionRecord {
+            id: "sess-golden-3".into(),
+            title: "t".into(),
+            model: None,
+            created_at_ms: 0,
+            updated_at_ms: 0,
+        },
+        &messages,
+        &traces,
+        true,
+    );
+    assert!(detail.is_active);
+    assert_eq!(detail.messages.len(), 4);
+    let turn1: Vec<&str> = detail.messages[1]
+        .steps
+        .iter()
+        .map(|s| s.id.as_str())
+        .collect();
+    assert_eq!(turn1, vec!["r0:step:0"]);
+    let turn2: Vec<&str> = detail.messages[3]
+        .steps
+        .iter()
+        .map(|s| s.id.as_str())
+        .collect();
+    assert_eq!(
+        turn2,
+        vec!["first:step:0", "retry:step:0"],
+        "按运行首次出现时间排序"
+    );
+    assert_eq!(detail.messages[3].id, "a3");
+    assert_eq!(detail.messages[3].content, "重试成功");
+    assert_eq!(
+        detail.messages[3].status,
+        Some(RunFinishedOutcomeDto::Completed)
+    );
+    assert_eq!(
+        detail.messages[3].steps[0].status,
+        TraceStepStatusDto::Failed
+    );
+    assert_eq!(
+        detail.messages[3].steps[1].status,
+        TraceStepStatusDto::Completed
+    );
+    assert_eq!(
+        detail.messages[3].usage.map(|u| u.input_tokens),
+        Some(2),
+        "回合用量为该回合全部步骤之和"
+    );
+}
+
+struct TraceSpec<'a> {
+    run: &'a str,
+    turn: u64,
+    step: u32,
+    status: TraceStepStatus,
+    stop: Option<StopReason>,
+    tool_use_ids: &'a [&'a str],
+    created: i64,
+}
+
+fn trace_from(spec: &TraceSpec<'_>) -> TraceEntry {
+    TraceEntry {
+        id: format!("{}:step:{}", spec.run, spec.step),
+        session_id: "sess-golden-3".into(),
+        run_id: spec.run.into(),
+        turn_seq: spec.turn,
+        step_index: spec.step,
+        status: spec.status,
+        error: (spec.status == TraceStepStatus::Failed).then(|| "boom".to_owned()),
+        model: None,
+        duration_ms: 1,
+        stop_reason: spec.stop.clone(),
+        usage: TokenUsage::default(),
+        tool_calls: spec
+            .tool_use_ids
+            .iter()
+            .map(|id| TraceToolRecord {
+                tool_use_id: (*id).into(),
+                tool_name: "read_file".into(),
+                arguments: json!({}),
+                output: text_output("x", spec.status == TraceStepStatus::Failed),
+                duration_ms: 1,
+            })
+            .collect(),
+        created_at_ms: spec.created,
+    }
+}
+
+fn plain_session() -> SessionRecord {
+    SessionRecord {
+        id: "sess-golden-3".into(),
+        title: "t".into(),
+        model: None,
+        created_at_ms: 0,
+        updated_at_ms: 0,
+    }
+}
+
+fn user_q(id: &str, seq: u64) -> StoredMessage {
+    stored(
+        id,
+        seq,
+        Role::User,
+        vec![ContentBlock::Text { text: "q".into() }],
+    )
+}
+
+/// B 运行的 Assistant：推理“B思考” + 工具 tu_b；配套 Tool 结果。
+fn retry_messages_with_reasoning(seq: u64) -> Vec<StoredMessage> {
+    vec![
+        stored(
+            "b-assistant",
+            seq,
+            Role::Assistant,
+            vec![
+                ContentBlock::Thinking {
+                    text: "B思考".into(),
+                    opaque: None,
+                },
+                ContentBlock::ToolUse {
+                    id: "tu_b".into(),
+                    name: "read_file".into(),
+                    input: json!({}),
+                },
+            ],
+        ),
+        stored(
+            "b-tool",
+            seq + 1,
+            Role::Tool,
+            vec![ContentBlock::ToolResult {
+                tool_use_id: "tu_b".into(),
+                content: vec![ToolResultContent::Text("ok".into())],
+                is_error: false,
+            }],
+        ),
+    ]
+}
+
+#[test]
+fn step_alignment_never_lets_an_unpersisted_failed_step_steal_a_later_retry_message() {
+    // 守卫一：首个工具即宿主报错、消息未落盘的 Trace（stop=ToolUse），只与含其首个 tool_use_id 的消息配对。
+    let mut messages = vec![user_q("u0", 0)];
+    messages.extend(retry_messages_with_reasoning(1));
+    let traces = vec![
+        trace_from(&TraceSpec {
+            run: "a",
+            turn: 0,
+            step: 0,
+            status: TraceStepStatus::Failed,
+            stop: Some(StopReason::ToolUse),
+            tool_use_ids: &["tu_lost"],
+            created: 10,
+        }),
+        trace_from(&TraceSpec {
+            run: "b",
+            turn: 0,
+            step: 0,
+            status: TraceStepStatus::Completed,
+            stop: Some(StopReason::ToolUse),
+            tool_use_ids: &["tu_b"],
+            created: 20,
+        }),
+        trace_from(&TraceSpec {
+            run: "b",
+            turn: 0,
+            step: 1,
+            status: TraceStepStatus::Completed,
+            stop: Some(StopReason::EndTurn),
+            tool_use_ids: &[],
+            created: 30,
+        }),
+    ];
+    let detail = project_session_detail(plain_session(), &messages, &traces, false);
+    let steps = &detail.messages[1].steps;
+    let ids: Vec<&str> = steps.iter().map(|s| s.id.as_str()).collect();
+    assert_eq!(
+        ids,
+        vec!["a:step:0", "b:step:0", "b:step:1"],
+        "不得多出兜底步骤"
+    );
+    assert_eq!(steps[0].thinking_text, None, "失败步不得抢走重试消息的推理");
+    assert_eq!(steps[1].thinking_text.as_deref(), Some("B思考"));
+    assert_eq!(steps[1].tool_calls[0].tool_use_id, "tu_b");
+
+    // 守卫二：无模型响应的失败 Trace（stop=None）不消费消息，推理归属后续重试。
+    let traces_none = vec![
+        trace_from(&TraceSpec {
+            run: "a",
+            turn: 0,
+            step: 0,
+            status: TraceStepStatus::Failed,
+            stop: None,
+            tool_use_ids: &[],
+            created: 10,
+        }),
+        trace_from(&TraceSpec {
+            run: "b",
+            turn: 0,
+            step: 0,
+            status: TraceStepStatus::Completed,
+            stop: Some(StopReason::ToolUse),
+            tool_use_ids: &["tu_b"],
+            created: 20,
+        }),
+    ];
+    let detail_none = project_session_detail(plain_session(), &messages, &traces_none, false);
+    let steps_none = &detail_none.messages[1].steps;
+    let ids_none: Vec<&str> = steps_none.iter().map(|s| s.id.as_str()).collect();
+    assert_eq!(ids_none, vec!["a:step:0", "b:step:0"]);
+    assert_eq!(steps_none[0].thinking_text, None);
+    assert_eq!(steps_none[1].thinking_text.as_deref(), Some("B思考"));
+}
+
+#[test]
+fn history_status_reports_step_boundary_cancel_and_max_steps_instead_of_completed() {
+    let mut messages = vec![user_q("u0", 0)];
+    messages.extend(retry_messages_with_reasoning(1));
+    let completed_tool_step = trace_from(&TraceSpec {
+        run: "r",
+        turn: 0,
+        step: 0,
+        status: TraceStepStatus::Completed,
+        stop: Some(StopReason::ToolUse),
+        tool_use_ids: &["tu_b"],
+        created: 10,
+    });
+
+    // 步数上限：最后一步仍要求继续调用工具却没有后续步，持久化即可判定为 max_steps_exceeded。
+    let max_steps = project_session_detail(
+        plain_session(),
+        &messages,
+        std::slice::from_ref(&completed_tool_step),
+        false,
+    );
+    assert_eq!(
+        max_steps.messages[1].status,
+        Some(RunFinishedOutcomeDto::MaxStepsExceeded)
+    );
+
+    // 同一会话仍在运行时，最后一步 ToolUse 只说明下一步还没开始，不做终态推断。
+    let running = project_session_detail(
+        plain_session(),
+        &messages,
+        std::slice::from_ref(&completed_tool_step),
+        true,
+    );
+    assert_eq!(
+        running.messages[1].status,
+        Some(RunFinishedOutcomeDto::Completed)
+    );
+
+    // 模型返回 stop_reason=tool_use 却不带工具块时，内核按正常完成收尾，历史不得误报步数上限。
+    let mut empty_tool_use = completed_tool_step.clone();
+    empty_tool_use.tool_calls.clear();
+    let empty = project_session_detail(
+        plain_session(),
+        &messages,
+        std::slice::from_ref(&empty_tool_use),
+        false,
+    );
+    assert_eq!(
+        empty.messages[1].status,
+        Some(RunFinishedOutcomeDto::Completed)
+    );
+
+    // 步间取消：内核补写的边界 Trace（无模型、无响应、无工具）只决定回合终态为“已停止”，
+    // 不作为步骤输出，与实时侧（该检查点不发 step_started）的步数一致。
+    let boundary = trace_from(&TraceSpec {
+        run: "r",
+        turn: 0,
+        step: 1,
+        status: TraceStepStatus::Cancelled,
+        stop: None,
+        tool_use_ids: &[],
+        created: 20,
+    });
+    assert_eq!(boundary.model, None);
+    let cancelled = project_session_detail(
+        plain_session(),
+        &messages,
+        &[completed_tool_step.clone(), boundary],
+        false,
+    );
+    assert_eq!(
+        cancelled.messages[1].status,
+        Some(RunFinishedOutcomeDto::Cancelled)
+    );
+    let ids: Vec<&str> = cancelled.messages[1]
+        .steps
+        .iter()
+        .map(|s| s.id.as_str())
+        .collect();
+    assert_eq!(ids, vec!["r:step:0"], "边界 Trace 不得多出一个中止步骤");
+
+    // 模型阶段取消（已进入步、带模型）仍是真实步骤，照常输出。
+    let mut model_stage = trace_from(&TraceSpec {
+        run: "r",
+        turn: 0,
+        step: 1,
+        status: TraceStepStatus::Cancelled,
+        stop: None,
+        tool_use_ids: &[],
+        created: 20,
+    });
+    model_stage.model = Some("claude-sonnet-4-5".into());
+    let in_step = project_session_detail(
+        plain_session(),
+        &messages,
+        &[completed_tool_step, model_stage],
+        false,
+    );
+    assert_eq!(
+        in_step.messages[1].status,
+        Some(RunFinishedOutcomeDto::Cancelled)
+    );
+    let statuses: Vec<TraceStepStatusDto> =
+        in_step.messages[1].steps.iter().map(|s| s.status).collect();
+    assert_eq!(
+        statuses,
+        vec![TraceStepStatusDto::Completed, TraceStepStatusDto::Cancelled]
+    );
+}
+
+#[test]
+fn stream_projection_redacts_tool_payloads_and_strips_redacted_thinking_ciphertext() {
+    let golden = golden_fixture();
+    let secret_args = json!({
+        "path": "README.md",
+        "api_key": "sk-ant-api03-STREAMSECRET01",
+        "url": "https://user:pw@example.com/x?token=abc"
+    });
+    let events = [
+        AgentEvent::ModelStream {
+            session_id: "s1".into(),
+            step_index: 0,
+            event: ModelStreamEvent::BlockStart {
+                index: 1,
+                kind: StreamBlockKind::RedactedThinking {
+                    opaque: ReasoningOpaque {
+                        protocol: ProtocolKind::AnthropicMessages,
+                        payload: "redacted_opaque_must_not_leak_002".into(),
+                        item_id: Some("item_must_not_leak".into()),
+                    },
+                },
+            },
+        },
+        AgentEvent::ToolCallStarted {
+            session_id: "s1".into(),
+            step_index: 0,
+            tool_use_id: "tu-1".into(),
+            tool_name: "read_file".into(),
+            arguments: secret_args,
+        },
+        AgentEvent::ToolCallFinished {
+            session_id: "s1".into(),
+            step_index: 0,
+            tool_use_id: "tu-1".into(),
+            tool_name: "read_file".into(),
+            output: ToolOutput {
+                content: vec![
+                    ToolResultContent::Text("ghp_StreamLeak0123456789abcdefABCD".into()),
+                    ToolResultContent::Image(ImageSource::Url {
+                        url: "https://u:p@img.example.com/a.png?X-Amz-Signature=sig".into(),
+                    }),
+                ],
+                is_error: true,
+            },
+            duration_ms: 42,
+        },
+        AgentEvent::StepFinished {
+            session_id: "s1".into(),
+            step_index: 0,
+            duration_ms: 1234,
+            usage: TokenUsage {
+                input_tokens: 12,
+                output_tokens: 34,
+                ..TokenUsage::default()
+            },
+            stop_reason: Some(StopReason::Other("custom".into())),
+            model: Some("claude-sonnet-4-5".into()),
+        },
+    ];
+    let projected: Vec<Value> = events
+        .iter()
+        .enumerate()
+        .map(|(idx, event)| {
+            let envelope = ChatStreamEnvelope {
+                session_id: "s1".into(),
+                run_id: "r1".into(),
+                seq: u64::try_from(idx).unwrap(),
+                event: project_agent_event(event).expect("T-019 事件必须投影"),
+            };
+            serde_json::to_value(envelope).unwrap()
+        })
+        .collect();
+    assert_eq!(Value::Array(projected.clone()), golden["streamEvents"]);
+
+    // redacted_thinking 信封只含位置字段，任何结构化密文键都不得出现。
+    let keys: Vec<&str> = projected[0]
+        .as_object()
+        .unwrap()
+        .keys()
+        .map(String::as_str)
+        .collect();
+    assert_eq!(
+        keys,
+        vec![
+            "blockIndex",
+            "runId",
+            "seq",
+            "sessionId",
+            "stepIndex",
+            "type"
+        ]
+    );
+    let raw = serde_json::to_string(&projected).unwrap();
+    for leak in [
+        "\"opaque\"",
+        "\"payload\"",
+        "\"item_id\"",
+        "\"data\"",
+        "redacted_opaque_must_not_leak_002",
+        "item_must_not_leak",
+        "sk-ant-api03-STREAMSECRET01",
+        "user:pw@",
+        "ghp_StreamLeak",
+        "u:p@",
+        "X-Amz-Signature=sig",
+    ] {
+        assert!(!raw.contains(leak), "流事件泄露 `{leak}`：{raw}");
+    }
+
+    let finished: ChatStreamEnvelope = serde_json::from_value(projected[2].clone()).unwrap();
+    match finished.event {
+        ChatStreamEvent::ToolCallFinished {
+            output: ToolOutputDto { is_error, content },
+            duration_ms,
+            ..
+        } => {
+            assert!(is_error);
+            assert_eq!(duration_ms, 42);
+            assert!(
+                matches!(&content[0], ToolResultContentDto::Text { text } if text.contains("[REDACTED]"))
+            );
+        }
+        other => panic!("预期 tool_call_finished，实际 {other:?}"),
+    }
+    assert_eq!(
+        serde_json::to_value(StopReasonDto::Other("x".into())).unwrap(),
+        json!({ "kind": "other", "value": "x" })
+    );
 }

@@ -28,5 +28,5 @@ updated: 2026-12-02
 | T-015 | [OpenAI Responses 适配 crate](T-015-provider-openai-responses.md) | done | medium | T-010 |
 | T-016 | [SQLite 会话与 Trace 存储插件（含原 T-017）](T-016-storage-sqlite.md) | done | high | T-009 |
 | T-018 | [左栏会话持久化、列表与切换](T-018-session-list-and-sqlite-persistence.md) | done | high | T-013、T-016 |
-| T-019 | [汇总胶囊与步骤时间轴（含 Trace 全链路落盘与读取）](T-019-trace-timeline-and-persistence.md) | todo | high | T-013、T-016、T-018 |
+| T-019 | [汇总胶囊与步骤时间轴（含 Trace 全链路落盘与读取）](T-019-trace-timeline-and-persistence.md) | done | high | T-013、T-016、T-018 |
 | T-020 | [审批策略引擎](T-020-approval-policy.md) | done | high | T-009 |
