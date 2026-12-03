@@ -26,11 +26,13 @@ export interface SaveConnectionConfigInput {
 export interface SendMessageInput {
   sessionId?: string | null;
   content: string;
+  workspaceRoot?: string | null;
 }
 
 export interface StartRunAck {
   sessionId: string;
   runId: string;
+  workspaceRoot?: string;
 }
 
 export interface CancelRunInput {
@@ -51,10 +53,32 @@ export interface RenameSessionInput {
   title: string;
 }
 
+export interface SetSessionWorkspaceInput {
+  sessionId: string;
+  workspaceRoot?: string | null;
+}
+
+export type ApprovalRiskLevel = "low" | "medium" | "high";
+
+export type ApprovalDecision = "once" | "always" | "deny";
+
+export interface ResolveApprovalInput {
+  sessionId: string;
+  runId: string;
+  toolUseId: string;
+  decision: ApprovalDecision;
+  reason?: string | null;
+}
+
+export interface ResolveApprovalAck {
+  resolved: boolean;
+}
+
 export interface SessionSummaryDto {
   id: string;
   title: string;
   model?: string;
+  workspaceRoot?: string;
   createdAtMs: number;
   updatedAtMs: number;
   isActive: boolean;
@@ -138,6 +162,7 @@ export interface SessionDetailDto {
 
 export type IpcErrorCode =
   | "INVALID_INPUT"
+  | "INVALID_WORKSPACE"
   | "MISSING_API_KEY"
   | "CREDENTIAL_ERROR"
   | "RUN_ALREADY_ACTIVE"
@@ -174,6 +199,22 @@ export type ChatStreamEvent =
       toolUseId: string;
       toolName: string;
       arguments: unknown;
+    }
+  | {
+      type: "approval_requested";
+      stepIndex: number;
+      toolUseId: string;
+      toolName: string;
+      arguments: unknown;
+      reason: string;
+      riskLevel: ApprovalRiskLevel;
+    }
+  | {
+      type: "approval_resolved";
+      stepIndex: number;
+      toolUseId: string;
+      approved: boolean;
+      reason?: string;
     }
   | {
       type: "tool_call_finished";
@@ -216,6 +257,23 @@ export interface ChatMessage {
   usage?: TokenUsageDto;
   error?: IpcError;
   steps?: TraceStepDto[];
+}
+
+export type ApprovalCardStatus = "pending" | "submitting" | "approved" | "denied" | "aborted";
+
+export interface ApprovalCardItem {
+  sessionId: string;
+  runId: string;
+  stepIndex: number;
+  toolUseId: string;
+  toolName: string;
+  arguments: unknown;
+  reason: string;
+  riskLevel: ApprovalRiskLevel;
+  status: ApprovalCardStatus;
+  submittedDecision?: ApprovalDecision;
+  resolvedReason?: string;
+  error?: IpcError;
 }
 
 export type WorkbenchView = "chat" | "settings";

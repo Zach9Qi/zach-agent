@@ -34,4 +34,4 @@ updated: 2026-12-03
 | T-026 | [Trace 工具调用显式 cancelled 状态](T-026-tool-call-cancelled-status.md) | done | high | T-019 |
 | T-027 | [文件沙箱工具](T-027-tool-file-sandbox.md) | done | high | T-020 |
 | T-022 | [受控终端工具](T-022-tool-controlled-terminal.md) | done | high | T-020 |
-| T-023 | [流内审批卡 UI、恢复执行 IPC、按会话工作区绑定与运行时装配](T-023-in-stream-approval-and-workspace-binding.md) | todo | high | T-012、T-013、T-019、T-020、T-022、T-027 |
+| T-023 | [流内审批卡 UI、恢复执行 IPC、按会话工作区绑定与运行时装配](T-023-in-stream-approval-and-workspace-binding.md) | done | high | T-012、T-013、T-019、T-020、T-022、T-027 |

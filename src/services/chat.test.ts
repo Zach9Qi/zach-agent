@@ -16,9 +16,12 @@ import {
   isIpcError,
   listSessions,
   normalizeIpcError,
+  pickWorkspaceDirectory,
   renameSession,
+  resolveApproval,
   saveConnectionConfig,
   sendMessage,
+  setSessionWorkspace,
 } from "./chat";
 
 interface ChannelMessagePacket {
@@ -459,6 +462,90 @@ describe("chat IPC 服务", () => {
     await expect(renameSession({ sessionId: "sess-1", title: "   " })).rejects.toEqual({
       code: "INVALID_INPUT",
       message: "会话标题不能为空",
+      retryable: false,
+    });
+  });
+
+  it("严格按 ADR-0012 调用 set_session_workspace、resolve_approval 与 dialog:open，并在浏览器预览态零调用", async () => {
+    // 浏览器预览态（未注入 Tauri 运行时）：pickWorkspaceDirectory 返回 null，其余写命令直接拒绝。
+    await expect(pickWorkspaceDirectory()).resolves.toBeNull();
+    await expect(
+      setSessionWorkspace({ sessionId: "sess-1", workspaceRoot: "C:\\work\\repo" }),
+    ).rejects.toMatchObject({ code: "INTERNAL_ERROR" });
+    await expect(
+      resolveApproval({
+        sessionId: "sess-1",
+        runId: "run-1",
+        toolUseId: "tu-1",
+        decision: "once",
+      }),
+    ).rejects.toMatchObject({ code: "INTERNAL_ERROR" });
+
+    // 桌面态：验证命令名、入参形态与 INVALID_WORKSPACE 识别。
+    const mock = installTauriChannelMock();
+    const updated: SessionSummaryDto = {
+      id: "sess-1",
+      title: "会话",
+      workspaceRoot: "C:\\work\\repo",
+      createdAtMs: 1000,
+      updatedAtMs: 2000,
+      isActive: false,
+    };
+    mock.invoke
+      .mockResolvedValueOnce("C:\\work\\repo")
+      .mockResolvedValueOnce(updated)
+      .mockResolvedValueOnce({ resolved: true })
+      .mockRejectedValueOnce({
+        code: "INVALID_WORKSPACE",
+        message: "目录不存在",
+        retryable: false,
+      });
+
+    await expect(pickWorkspaceDirectory()).resolves.toBe("C:\\work\\repo");
+    expect(mock.invoke).toHaveBeenNthCalledWith(
+      1,
+      "plugin:dialog|open",
+      { options: { directory: true, multiple: false, title: "选择会话工作区目录" } },
+      undefined,
+    );
+
+    await expect(
+      setSessionWorkspace({ sessionId: "sess-1", workspaceRoot: "C:\\work\\repo" }),
+    ).resolves.toEqual(updated);
+    expect(mock.invoke).toHaveBeenNthCalledWith(
+      2,
+      "set_session_workspace",
+      { input: { sessionId: "sess-1", workspaceRoot: "C:\\work\\repo" } },
+      undefined,
+    );
+
+    await expect(
+      resolveApproval({
+        sessionId: "sess-1",
+        runId: "run-1",
+        toolUseId: "tu-1",
+        decision: "always",
+      }),
+    ).resolves.toEqual({ resolved: true });
+    expect(mock.invoke).toHaveBeenNthCalledWith(
+      3,
+      "resolve_approval",
+      {
+        input: {
+          sessionId: "sess-1",
+          runId: "run-1",
+          toolUseId: "tu-1",
+          decision: "always",
+        },
+      },
+      undefined,
+    );
+
+    await expect(
+      setSessionWorkspace({ sessionId: "sess-1", workspaceRoot: "C:\\missing" }),
+    ).rejects.toEqual({
+      code: "INVALID_WORKSPACE",
+      message: "目录不存在",
       retryable: false,
     });
   });

@@ -12,6 +12,8 @@ fn main() {
             "get_session_detail",
             "rename_session",
             "delete_session",
+            "set_session_workspace",
+            "resolve_approval",
         ]),
     ))
     .expect("tauri-build 失败：检查 tauri.conf.json 与 capabilities/");

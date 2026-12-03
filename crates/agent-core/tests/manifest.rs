@@ -225,3 +225,125 @@ fn manifest_check_allows_legit_similar_names() {
         "合法相似依赖名不应被误判，实际命中：{offending:?}"
     );
 }
+
+fn has_workspace_lints(manifest: &Table) -> bool {
+    manifest
+        .get("lints")
+        .and_then(|v| v.as_table())
+        .and_then(|t| t.get("workspace"))
+        .and_then(|v| v.as_bool())
+        == Some(true)
+}
+
+/// 展开根 `Cargo.toml` `[workspace].members`（支持 `<dir>/*` 通配与直接路径，排除 `exclude`），
+/// 返回每个成员相对于仓库根的目录路径列表。
+fn expand_workspace_member_manifests(repo_root: &Path) -> Vec<(String, std::path::PathBuf)> {
+    let root_toml_path = repo_root.join("Cargo.toml");
+    let root_text = std::fs::read_to_string(&root_toml_path)
+        .unwrap_or_else(|err| panic!("读取根 Cargo.toml 失败：{err}"));
+    let root_table: Table = root_text.parse().expect("根 Cargo.toml 不是合法 TOML");
+    let workspace = root_table
+        .get("workspace")
+        .and_then(|v| v.as_table())
+        .expect("根 Cargo.toml 缺少 [workspace]");
+    let members = workspace
+        .get("members")
+        .and_then(|v| v.as_array())
+        .expect("根 Cargo.toml 缺少 workspace.members");
+    let excludes: Vec<&str> = workspace
+        .get("exclude")
+        .and_then(|v| v.as_array())
+        .map(|arr| arr.iter().filter_map(|v| v.as_str()).collect())
+        .unwrap_or_default();
+
+    let mut out = Vec::new();
+    for entry in members {
+        let pattern = entry
+            .as_str()
+            .expect("workspace.members 每一项必须是字符串");
+        if let Some(prefix) = pattern.strip_suffix("/*") {
+            let parent = repo_root.join(prefix);
+            let mut dirs: Vec<std::path::PathBuf> = std::fs::read_dir(&parent)
+                .unwrap_or_else(|err| panic!("读取 {} 失败：{err}", parent.display()))
+                .filter_map(|e| e.ok().map(|item| item.path()))
+                .filter(|path| path.is_dir() && path.join("Cargo.toml").is_file())
+                .collect();
+            dirs.sort();
+            for dir in dirs {
+                let name = dir
+                    .file_name()
+                    .and_then(|n| n.to_str())
+                    .expect("成员目录名须为有效 UTF-8");
+                let rel = format!("{prefix}/{name}");
+                if !excludes.contains(&rel.as_str()) {
+                    out.push((rel, dir.join("Cargo.toml")));
+                }
+            }
+        } else if !excludes.contains(&pattern) {
+            let manifest_path = repo_root.join(pattern).join("Cargo.toml");
+            assert!(
+                manifest_path.is_file(),
+                "workspace 成员 `{pattern}` 缺少 Cargo.toml：{}",
+                manifest_path.display()
+            );
+            out.push((pattern.to_owned(), manifest_path));
+        }
+    }
+    out
+}
+
+#[test]
+fn all_workspace_members_inherit_workspace_lints() {
+    // ADR-0012 机械守卫：防止新增 workspace crate 遗漏 `[lints] workspace = true`，
+    // 导致绕过根 Cargo.toml 的 `unsafe_code = "forbid"` 与 clippy 门禁。
+    let repo_root = Path::new(env!("CARGO_MANIFEST_DIR"))
+        .parent()
+        .and_then(Path::parent)
+        .expect("无法从 crates/agent-core 向上定位仓库根目录");
+    let members = expand_workspace_member_manifests(repo_root);
+    assert!(
+        members.len() >= 2,
+        "workspace 至少应包含 crates/* 与 src-tauri，实际：{members:?}"
+    );
+    assert!(
+        members.iter().any(|(rel, _)| rel == "crates/agent-core"),
+        "展开结果缺少 crates/agent-core"
+    );
+    assert!(
+        members.iter().any(|(rel, _)| rel == "src-tauri"),
+        "展开结果缺少 src-tauri"
+    );
+
+    let mut missing = Vec::new();
+    for (rel, manifest_path) in &members {
+        let text = std::fs::read_to_string(manifest_path)
+            .unwrap_or_else(|err| panic!("读取 {} 失败：{err}", manifest_path.display()));
+        let table: Table = text
+            .parse()
+            .unwrap_or_else(|err| panic!("{} 不是合法 TOML：{err}", manifest_path.display()));
+        if !has_workspace_lints(&table) {
+            missing.push(rel.clone());
+        }
+    }
+    assert!(
+        missing.is_empty(),
+        "以下 workspace 成员缺少 `[lints] workspace = true`：{missing:?}"
+    );
+
+    // 负向自检：缺省、false 或非布尔 lints.workspace 均必须被拦截。
+    for bad in [
+        "[package]\nname = \"demo\"\n",
+        "[lints]\nworkspace = false\n",
+        "[lints.rust]\nunsafe_code = \"allow\"\n",
+    ] {
+        let parsed: Table = bad.parse().expect("样例 TOML 合法");
+        assert!(
+            !has_workspace_lints(&parsed),
+            "非法 lints 样例必须被判为缺失：{bad}"
+        );
+    }
+    let good: Table = "[lints]\nworkspace = true\n"
+        .parse()
+        .expect("样例 TOML 合法");
+    assert!(has_workspace_lints(&good));
+}

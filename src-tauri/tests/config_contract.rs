@@ -16,6 +16,8 @@ const EXPECTED_COMMANDS: &[&str] = &[
     "get_session_detail",
     "rename_session",
     "delete_session",
+    "set_session_workspace",
+    "resolve_approval",
 ];
 
 const EXPECTED_WINDOW_PERMISSIONS: &[&str] = &[
@@ -25,6 +27,8 @@ const EXPECTED_WINDOW_PERMISSIONS: &[&str] = &[
     "core:window:allow-internal-toggle-maximize",
     "core:window:allow-close",
 ];
+
+const EXPECTED_PLUGIN_PERMISSIONS: &[&str] = &["dialog:allow-open"];
 
 fn manifest_dir() -> &'static Path {
     Path::new(env!("CARGO_MANIFEST_DIR"))
@@ -182,6 +186,10 @@ fn default_capability_enforces_least_privilege_for_main_window() {
             "禁止授予 core:default 宽泛权限：{permissions:?}"
         );
         assert!(
+            *perm != "dialog:default",
+            "禁止授予 dialog:default 宽泛权限，仅允许 dialog:allow-open：{permissions:?}"
+        );
+        assert!(
             !perm.starts_with("core:event:"),
             "事件流使用 Channel，禁止授予 core:event:* 权限：{perm}"
         );
@@ -194,6 +202,7 @@ fn default_capability_enforces_least_privilege_for_main_window() {
     let actual: BTreeSet<String> = permissions.iter().map(|s| (*s).to_owned()).collect();
     let expected: BTreeSet<String> = EXPECTED_WINDOW_PERMISSIONS
         .iter()
+        .chain(EXPECTED_PLUGIN_PERMISSIONS.iter())
         .map(|s| (*s).to_owned())
         .chain(
             EXPECTED_COMMANDS
@@ -217,15 +226,20 @@ fn build_rs_commands_lib_and_capabilities_are_in_sync() {
         .collect();
     assert_eq!(
         build_cmds, expected_cmds,
-        "build.rs AppManifest::commands 必须与预期 9 个命令完全一致"
+        "build.rs AppManifest::commands 必须与预期 11 个命令完全一致"
     );
 
-    let handler_cmds: BTreeSet<String> = parse_generate_handler_commands(&read_text("src/lib.rs"))
+    let lib_src = read_text("src/lib.rs");
+    assert!(
+        lib_src.contains("tauri_plugin_dialog::init()"),
+        "src/lib.rs 必须在 Builder 上注册 .plugin(tauri_plugin_dialog::init())"
+    );
+    let handler_cmds: BTreeSet<String> = parse_generate_handler_commands(&lib_src)
         .into_iter()
         .collect();
     assert_eq!(
         handler_cmds, expected_cmds,
-        "lib.rs generate_handler! 必须与预期 9 个命令完全一致"
+        "lib.rs generate_handler! 必须与预期 11 个命令完全一致"
     );
 
     let defined_cmds: BTreeSet<String> = parse_command_fn_names(&read_text("src/commands.rs"))
@@ -233,7 +247,7 @@ fn build_rs_commands_lib_and_capabilities_are_in_sync() {
         .collect();
     assert_eq!(
         defined_cmds, expected_cmds,
-        "src/commands.rs 中的 #[tauri::command] 定义必须与预期 9 个命令完全一致"
+        "src/commands.rs 中的 #[tauri::command] 定义必须与预期 11 个命令完全一致"
     );
 
     let capability = read_json("capabilities/default.json");

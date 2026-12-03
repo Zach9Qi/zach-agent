@@ -13,26 +13,34 @@ use std::sync::{Arc, Mutex, RwLock};
 use std::time::{SystemTime, UNIX_EPOCH};
 
 use agent_core::{
-    AgentEvent, AgentRuntime, BoxFuture, CancelSource, ContentBlock, CoreError, CredentialStore,
-    DEFAULT_MAX_STEPS, Message, Role, RunOutcome, SecretString, SessionRecord, Storage,
-    StoredMessage, TokenUsage, Tool, TraceEntry, TurnRequest,
+    AgentEvent, AgentRuntime, ApprovalBroker, ApprovalDecision, BoxFuture, CancelSource,
+    ContentBlock, CoreError, CredentialStore, DEFAULT_MAX_STEPS, Hook, Message, RiskLevel, Role,
+    RunOutcome, SecretString, SessionRecord, Storage, StoredMessage, TokenUsage, Tool,
+    ToolCallContext, TraceEntry, TurnRequest,
 };
+use approval_policy::{ApprovalPolicyEngine, PolicyRule};
 use provider_anthropic::AnthropicProvider;
 use tauri::ipc::Channel;
 
+use crate::approval::{
+    SessionApprovalHook, SessionApprovalStore, build_workspace_tools_and_engine,
+    validate_always_upgrade,
+};
 use crate::config::{
     ConnectionConfig, DEFAULT_PROVIDER, load_connection_config_or_default,
     save_connection_config_atomic, validate_base_url, validate_model,
 };
 use crate::dto::{
-    CancelRunAck, CancelRunInput, ChatStreamEnvelope, ChatStreamEvent, DeleteSessionAck, IpcError,
-    IpcErrorCode, PlatformDto, RenameSessionInput, RunFinishedOutcomeDto, RuntimeStatusDto,
-    SaveConnectionConfigInput, SendMessageInput, SessionDetailDto, SessionIdInput,
-    SessionSummaryDto, StartRunAck, TokenUsageDto, project_agent_event, redact_sensitive_text,
-    to_ipc_error,
+    ApprovalDecisionDto, CancelRunAck, CancelRunInput, ChatStreamEnvelope, ChatStreamEvent,
+    DeleteSessionAck, IpcError, IpcErrorCode, PlatformDto, RenameSessionInput, ResolveApprovalAck,
+    ResolveApprovalInput, RunFinishedOutcomeDto, RuntimeStatusDto, SaveConnectionConfigInput,
+    SendMessageInput, SessionDetailDto, SessionIdInput, SessionSummaryDto,
+    SetSessionWorkspaceInput, StartRunAck, TokenUsageDto, project_agent_event,
+    redact_sensitive_text, to_ipc_error,
 };
 use crate::keychain::KeychainCredentialStore;
 use crate::session_projection::project_session_detail;
+use crate::workspace::validate_and_canonicalize_workspace_root;
 
 /// 单文件 SQLite 数据库文件名（存放于 `app_data_dir` 下，与 `app_config_dir/connection.json` 分离）。
 pub const DATABASE_FILENAME: &str = "zach-agent.sqlite";
@@ -71,10 +79,22 @@ fn validate_non_empty_id(field: &str, value: &str) -> Result<(), CoreError> {
     Ok(())
 }
 
+fn validate_optional_workspace_root(workspace_root: Option<&str>) -> Result<(), CoreError> {
+    if let Some(ws) = workspace_root
+        && (ws.trim().is_empty() || ws.contains('\0'))
+    {
+        return Err(CoreError::InvalidInput {
+            message: "workspace_root 不能为空或包含空字符 (\\0)".into(),
+        });
+    }
+    Ok(())
+}
+
 impl Storage for InMemoryStorage {
     fn create_session(&self, session: SessionRecord) -> BoxFuture<'_, Result<(), CoreError>> {
         Box::pin(async move {
             validate_non_empty_id("session.id", &session.id)?;
+            validate_optional_workspace_root(session.workspace_root.as_deref())?;
             let mut guard = self
                 .inner
                 .write()
@@ -244,6 +264,26 @@ impl Storage for InMemoryStorage {
         })
     }
 
+    fn update_session_workspace<'a>(
+        &'a self,
+        session_id: &'a str,
+        workspace_root: Option<&'a str>,
+    ) -> BoxFuture<'a, Result<Option<SessionRecord>, CoreError>> {
+        Box::pin(async move {
+            validate_non_empty_id("session_id", session_id)?;
+            validate_optional_workspace_root(workspace_root)?;
+            let mut guard = self
+                .inner
+                .write()
+                .unwrap_or_else(|poisoned| poisoned.into_inner());
+            let Some(record) = guard.sessions.get_mut(session_id) else {
+                return Ok(None);
+            };
+            record.workspace_root = workspace_root.map(str::to_owned);
+            Ok(Some(record.clone()))
+        })
+    }
+
     fn delete_session<'a>(&'a self, session_id: &'a str) -> BoxFuture<'a, Result<bool, CoreError>> {
         Box::pin(async move {
             validate_non_empty_id("session_id", session_id)?;
@@ -259,13 +299,22 @@ impl Storage for InMemoryStorage {
     }
 }
 
+#[derive(Debug, Clone)]
+struct RunApprovalContext {
+    canonical_workspace_root: String,
+    base_engine: Arc<ApprovalPolicyEngine>,
+}
+
 #[derive(Debug)]
 enum SessionSlot {
     Running {
         run_id: String,
         cancel: CancelSource,
+        approval_broker: Arc<ApprovalBroker>,
+        approval_context: Option<RunApprovalContext>,
     },
     Deleting,
+    UpdatingWorkspace,
 }
 
 /// 删除会话独占槽位的 RAII 守卫：在 `storage.delete_session.await` 期间阻断并发运行与重复删除，
@@ -279,6 +328,20 @@ pub struct DeleteSlotGuard<'a> {
 impl Drop for DeleteSlotGuard<'_> {
     fn drop(&mut self) {
         self.runs.release_delete(&self.session_id);
+    }
+}
+
+/// 更新会话工作区独占槽位的 RAII 守卫：在校验与写库期间阻断并发运行、删除与重复切换，
+/// 消除工作区绑定与 `send_message` 之间的 TOCTOU 竞态。
+#[derive(Debug)]
+pub struct WorkspaceSlotGuard<'a> {
+    runs: &'a RunRegistry,
+    session_id: String,
+}
+
+impl Drop for WorkspaceSlotGuard<'_> {
+    fn drop(&mut self) {
+        self.runs.release_workspace_update(&self.session_id);
     }
 }
 
@@ -316,7 +379,8 @@ impl Drop for SlotAcquireGuard<'_> {
 
 /// 按 `session_id` 互斥的会话槽位登记表（同步锁确保可在 `Drop` 中无阻塞释放）。
 ///
-/// 同一会话同时只能处于 `Running` 或 `Deleting` 之一，消除删除与发消息之间的 TOCTOU 竞态。
+/// 同一会话同时只能处于 `Running`、`Deleting` 或 `UpdatingWorkspace` 之一，
+/// 消除删除、切换工作区与发消息之间的 TOCTOU 竞态，并为每次运行绑定独立 `Arc<ApprovalBroker>`。
 #[derive(Debug, Default)]
 pub struct RunRegistry {
     active: Mutex<HashMap<String, SessionSlot>>,
@@ -328,8 +392,13 @@ impl RunRegistry {
         Self::default()
     }
 
-    /// 抢占指定会话的运行槽位；若该会话正在运行或正在删除，立即返回 `RUN_ALREADY_ACTIVE`。
-    pub fn try_acquire(&self, session_id: &str, run_id: &str) -> Result<CancelSource, IpcError> {
+    /// 抢占指定会话的运行槽位并绑定本次运行专属 `Arc<ApprovalBroker>`；
+    /// 若该会话正在运行、正在删除或正在更新工作区，立即返回 `RUN_ALREADY_ACTIVE`。
+    pub fn try_acquire(
+        &self,
+        session_id: &str,
+        run_id: &str,
+    ) -> Result<(CancelSource, Arc<ApprovalBroker>), IpcError> {
         let mut guard = self
             .active
             .lock()
@@ -340,21 +409,27 @@ impl RunRegistry {
                     format!("会话 `{session_id}` 已有正在进行的运行")
                 }
                 SessionSlot::Deleting => format!("会话 `{session_id}` 正在删除中"),
+                SessionSlot::UpdatingWorkspace => {
+                    format!("会话 `{session_id}` 正在更新工作区中")
+                }
             };
             return Err(IpcError::run_already_active(reason));
         }
         let cancel = CancelSource::new();
+        let approval_broker = Arc::new(ApprovalBroker::new());
         guard.insert(
             session_id.to_owned(),
             SessionSlot::Running {
                 run_id: run_id.to_owned(),
                 cancel: cancel.clone(),
+                approval_broker: Arc::clone(&approval_broker),
+                approval_context: None,
             },
         );
-        Ok(cancel)
+        Ok((cancel, approval_broker))
     }
 
-    /// 抢占指定会话的删除独占槽位；若该会话正在运行或正在删除，立即返回 `RUN_ALREADY_ACTIVE`。
+    /// 抢占指定会话的删除独占槽位；若该会话正在运行、正在删除或正在更新工作区，立即返回 `RUN_ALREADY_ACTIVE`。
     pub fn try_acquire_delete(&self, session_id: &str) -> Result<DeleteSlotGuard<'_>, IpcError> {
         let mut guard = self
             .active
@@ -366,6 +441,9 @@ impl RunRegistry {
                     format!("会话 `{session_id}` 正在生成中，无法删除")
                 }
                 SessionSlot::Deleting => format!("会话 `{session_id}` 正在删除中"),
+                SessionSlot::UpdatingWorkspace => {
+                    format!("会话 `{session_id}` 正在更新工作区中，无法删除")
+                }
             };
             return Err(IpcError::run_already_active(reason));
         }
@@ -376,7 +454,80 @@ impl RunRegistry {
         })
     }
 
-    /// 仅当登记的 `Running` 槽位 `run_id` 匹配时释放会话锁，避免旧运行误删新运行或删除槽位。
+    /// 抢占指定会话的工作区更新独占槽位；若该会话处于运行、删除或更新中，立即返回 `RUN_ALREADY_ACTIVE`。
+    pub fn try_acquire_workspace_update(
+        &self,
+        session_id: &str,
+    ) -> Result<WorkspaceSlotGuard<'_>, IpcError> {
+        let mut guard = self
+            .active
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
+        if let Some(slot) = guard.get(session_id) {
+            let reason = match slot {
+                SessionSlot::Running { .. } => {
+                    format!("会话 `{session_id}` 正在生成中，无法切换工作区")
+                }
+                SessionSlot::Deleting => format!("会话 `{session_id}` 正在删除中"),
+                SessionSlot::UpdatingWorkspace => {
+                    format!("会话 `{session_id}` 正在更新工作区中")
+                }
+            };
+            return Err(IpcError::run_already_active(reason));
+        }
+        guard.insert(session_id.to_owned(), SessionSlot::UpdatingWorkspace);
+        Ok(WorkspaceSlotGuard {
+            runs: self,
+            session_id: session_id.to_owned(),
+        })
+    }
+
+    /// 为指定 `Running` 槽位挂载本次运行的工作区审批上下文（仅 `run_id` 匹配时写入）。
+    fn set_running_approval_context(
+        &self,
+        session_id: &str,
+        run_id: &str,
+        context: RunApprovalContext,
+    ) {
+        let mut guard = self
+            .active
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
+        if let Some(SessionSlot::Running {
+            run_id: current,
+            approval_context,
+            ..
+        }) = guard.get_mut(session_id)
+            && current == run_id
+        {
+            *approval_context = Some(context);
+        }
+    }
+
+    /// 仅当目标会话处于 `Running` 且 `run_id` 精确匹配时，返回本次运行专属 `ApprovalBroker` 与审批上下文。
+    fn running_approval_slot(
+        &self,
+        session_id: &str,
+        run_id: &str,
+    ) -> Option<(Arc<ApprovalBroker>, Option<RunApprovalContext>)> {
+        let guard = self
+            .active
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
+        match guard.get(session_id) {
+            Some(SessionSlot::Running {
+                run_id: current,
+                approval_broker,
+                approval_context,
+                ..
+            }) if current == run_id => {
+                Some((Arc::clone(approval_broker), approval_context.clone()))
+            }
+            _ => None,
+        }
+    }
+
+    /// 仅当登记的 `Running` 槽位 `run_id` 匹配时释放会话锁，避免旧运行误删新运行或删除/更新槽位。
     pub fn release(&self, session_id: &str, run_id: &str) {
         let mut guard = self
             .active
@@ -400,7 +551,17 @@ impl RunRegistry {
         }
     }
 
-    /// 触发目标活跃运行的取消信号（幂等）；未找到、处于删除态或 `run_id` 不匹配时返回 `false`。
+    fn release_workspace_update(&self, session_id: &str) {
+        let mut guard = self
+            .active
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
+        if matches!(guard.get(session_id), Some(SessionSlot::UpdatingWorkspace)) {
+            guard.remove(session_id);
+        }
+    }
+
+    /// 触发目标活跃运行的取消信号（幂等）；未找到、处于删除/更新态或 `run_id` 不匹配时返回 `false`。
     #[must_use]
     pub fn cancel(&self, session_id: &str, run_id: Option<&str>) -> bool {
         let target = {
@@ -412,11 +573,12 @@ impl RunRegistry {
                 SessionSlot::Running {
                     run_id: current,
                     cancel,
+                    ..
                 } => {
                     let id_matches = run_id.is_none_or(|expected| current == expected);
                     id_matches.then(|| cancel.clone())
                 }
-                SessionSlot::Deleting => None,
+                SessionSlot::Deleting | SessionSlot::UpdatingWorkspace => None,
             })
         };
         if let Some(cancel) = target {
@@ -445,6 +607,16 @@ impl RunRegistry {
             .lock()
             .unwrap_or_else(|poisoned| poisoned.into_inner());
         matches!(guard.get(session_id), Some(SessionSlot::Deleting))
+    }
+
+    /// 查询指定会话当前是否被工作区更新独占槽位（`UpdatingWorkspace`）占用。
+    #[must_use]
+    pub fn is_updating_workspace(&self, session_id: &str) -> bool {
+        let guard = self
+            .active
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
+        matches!(guard.get(session_id), Some(SessionSlot::UpdatingWorkspace))
     }
 }
 
@@ -551,7 +723,10 @@ pub struct ChatRuntime {
     credentials: Arc<dyn CredentialStore>,
     storage: Arc<dyn Storage>,
     tools: Vec<Arc<dyn Tool>>,
+    extra_policy_rules: Vec<PolicyRule>,
     runs: Arc<RunRegistry>,
+    session_approvals: Arc<SessionApprovalStore>,
+    approval_resolve_locks: Mutex<HashMap<String, Arc<Mutex<()>>>>,
     http_client: reqwest::Client,
     max_steps: u32,
     id_counter: AtomicU64,
@@ -599,7 +774,10 @@ impl ChatRuntime {
             credentials,
             storage: Arc::new(InMemoryStorage::new()),
             tools: Vec::new(),
+            extra_policy_rules: Vec::new(),
             runs: Arc::new(RunRegistry::new()),
+            session_approvals: Arc::new(SessionApprovalStore::new()),
+            approval_resolve_locks: Mutex::new(HashMap::new()),
             http_client,
             max_steps: DEFAULT_MAX_STEPS,
             id_counter: AtomicU64::new(1),
@@ -613,11 +791,18 @@ impl ChatRuntime {
         self
     }
 
-    /// 注入可供模型调用的工具清单。生产组装不挂任何内置工具（沙箱与终端工具见 T-021/T-022），
-    /// 此入口供集成测试挂接 mock 工具验证 `tool_call_*` 全链路。
+    /// 注入可供模型调用的附加工具清单（未绑定工作区时仍可挂接 mock 工具验证 `tool_call_*` 全链路；
+    /// 已绑定工作区时会在内置 `tool-fs`/`tool-terminal` 之后追加不重名的附加工具）。
     #[must_use]
     pub fn with_tools(mut self, tools: Vec<Arc<dyn Tool>>) -> Self {
         self.tools = tools;
+        self
+    }
+
+    /// 注入附加不可变策略基线规则（如显式 `PolicyEffect::Ask` 或 `Deny` 规则，供测试与后续策略配置复用）。
+    #[must_use]
+    pub fn with_policy_rules(mut self, rules: Vec<PolicyRule>) -> Self {
+        self.extra_policy_rules = rules;
         self
     }
 
@@ -632,6 +817,12 @@ impl ChatRuntime {
     #[must_use]
     pub fn storage(&self) -> &Arc<dyn Storage> {
         &self.storage
+    }
+
+    /// 返回运行期内存审批规则存储引用（供集成测试核验清理与零泄漏）。
+    #[must_use]
+    pub fn session_approvals(&self) -> &Arc<SessionApprovalStore> {
+        &self.session_approvals
     }
 
     /// 查询指定会话当前是否被活跃运行占用。
@@ -766,6 +957,12 @@ impl ChatRuntime {
             return Err(IpcError::invalid_input("消息内容不能为空"));
         }
 
+        if input.session_id.is_some() && input.workspace_root.is_some() {
+            return Err(IpcError::invalid_input(
+                "已有会话不能在 send_message 中传入 workspaceRoot，请调用 set_session_workspace",
+            ));
+        }
+
         let existing_session_id = match input.session_id {
             Some(raw) => {
                 if raw.trim().is_empty() {
@@ -781,6 +978,12 @@ impl ChatRuntime {
                 }
                 Some(raw)
             }
+            None => None,
+        };
+
+        // 新会话附带 workspaceRoot 时，在凭据检查与建会话前即做路径校验，非法路径直接返回 INVALID_WORKSPACE。
+        let new_session_workspace = match input.workspace_root {
+            Some(raw) => Some(validate_and_canonicalize_workspace_root(&raw)?),
             None => None,
         };
 
@@ -809,16 +1012,24 @@ impl ChatRuntime {
         };
         let run_id = self.next_id("run");
 
-        let cancel_source = self.runs.try_acquire(&session_id, &run_id)?;
+        let (cancel_source, approval_broker) = self.runs.try_acquire(&session_id, &run_id)?;
         let mut acquire_guard = SlotAcquireGuard::new(&self.runs, &session_id, &run_id);
         let config_snapshot = self.config_snapshot();
 
-        if is_new_session {
+        let (resolved_workspace, bound_bundle) = if is_new_session {
+            let bundle = match &new_session_workspace {
+                Some(ws) => Some(build_workspace_tools_and_engine(
+                    ws,
+                    &self.extra_policy_rules,
+                )?),
+                None => None,
+            };
             let now = now_unix_ms();
             let record = SessionRecord {
                 id: session_id.clone(),
                 title: derive_session_title(&input.content),
                 model: Some(config_snapshot.model.clone()),
+                workspace_root: new_session_workspace.clone(),
                 created_at_ms: now,
                 updated_at_ms: now,
             };
@@ -826,18 +1037,60 @@ impl ChatRuntime {
                 .create_session(record)
                 .await
                 .map_err(|err| to_ipc_error(&err))?;
+            (new_session_workspace, bundle)
         } else {
-            // 抢占 Running 槽位后二次确认会话仍存在，消除与并发 delete_session 的异步 TOCTOU 竞态。
-            let exists = self
+            // 抢占 Running 槽位后二次读库确认会话存在及最终 workspace_root，消除与 delete/set_workspace 的 TOCTOU。
+            let Some(session) = self
                 .storage
                 .get_session(&session_id)
                 .await
-                .map_err(|err| to_ipc_error(&err))?;
-            if exists.is_none() {
+                .map_err(|err| to_ipc_error(&err))?
+            else {
                 return Err(IpcError::invalid_input(format!(
                     "会话 `{session_id}` 不存在"
                 )));
+            };
+            match session.workspace_root {
+                Some(stored_ws) => {
+                    let canonical = validate_and_canonicalize_workspace_root(&stored_ws)?;
+                    let bundle =
+                        build_workspace_tools_and_engine(&canonical, &self.extra_policy_rules)?;
+                    (Some(canonical), Some(bundle))
+                }
+                None => (None, None),
             }
+        };
+
+        let mut run_tools: Vec<Arc<dyn Tool>> = Vec::new();
+        let mut run_hooks: Vec<Arc<dyn Hook>> = Vec::new();
+        if let (Some(canonical_ws), Some((builtin_tools, base_engine))) =
+            (&resolved_workspace, bound_bundle)
+        {
+            run_tools.extend(builtin_tools);
+            for extra in &self.tools {
+                let extra_name = extra.definition().name;
+                if !run_tools.iter().any(|t| t.definition().name == extra_name) {
+                    run_tools.push(Arc::clone(extra));
+                }
+            }
+            let approval_hook = Arc::new(SessionApprovalHook::new(
+                session_id.clone(),
+                canonical_ws.clone(),
+                Arc::clone(&base_engine),
+                Arc::clone(&self.session_approvals),
+            ));
+            run_hooks.push(approval_hook);
+            self.runs.set_running_approval_context(
+                &session_id,
+                &run_id,
+                RunApprovalContext {
+                    canonical_workspace_root: canonical_ws.clone(),
+                    base_engine,
+                },
+            );
+        } else {
+            // 未绑定工作区的纯对话会话不装配内置 file_* / terminal_exec 工具，仅保留测试注入的 self.tools。
+            run_tools.extend(self.tools.iter().cloned());
         }
 
         let provider = Arc::new(AnthropicProvider::with_client(
@@ -847,7 +1100,9 @@ impl ChatRuntime {
         ));
         let agent_runtime = AgentRuntime::new(provider)
             .with_storage(Arc::clone(&self.storage))
-            .with_tools(self.tools.clone());
+            .with_tools(run_tools)
+            .with_hooks(run_hooks)
+            .with_approval_handler(approval_broker);
 
         let mut turn_request = TurnRequest::new(
             session_id.clone(),
@@ -933,7 +1188,14 @@ impl ChatRuntime {
             }
         });
 
-        Ok((StartRunAck { session_id, run_id }, join_handle))
+        Ok((
+            StartRunAck {
+                session_id,
+                run_id,
+                workspace_root: resolved_workspace,
+            },
+            join_handle,
+        ))
     }
 
     /// 幂等取消指定会话的活跃运行。
@@ -1025,7 +1287,8 @@ impl ChatRuntime {
         Ok(SessionSummaryDto::from_record(updated, is_active))
     }
 
-    /// 删除指定会话及其子表：运行中或删除中同步拒登 `RUN_ALREADY_ACTIVE`；缺失会话幂等返回 `{ deleted: false }`。
+    /// 删除指定会话及其子表：运行中、删除中或更新工作区中同步拒绝 `RUN_ALREADY_ACTIVE`；
+    /// 成功删除后立即清空该会话内存“始终允许”规则与审批互斥锁；缺失会话幂等返回 `{ deleted: false }`。
     pub async fn delete_session(
         &self,
         input: SessionIdInput,
@@ -1039,7 +1302,151 @@ impl ChatRuntime {
             .delete_session(&input.session_id)
             .await
             .map_err(|err| to_ipc_error(&err))?;
+        self.session_approvals.clear_session(&input.session_id);
+        self.approval_resolve_locks
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner())
+            .remove(&input.session_id);
         Ok(DeleteSessionAck { deleted })
+    }
+
+    /// 绑定、切换或清空指定会话的工作区根目录（不改动 `updatedAtMs`）。
+    ///
+    /// 持有 `UpdatingWorkspace` 独占槽位阻断并发运行/删除；成功后立即清除该会话既有内存“始终允许”规则。
+    pub async fn set_session_workspace(
+        &self,
+        input: SetSessionWorkspaceInput,
+    ) -> Result<SessionSummaryDto, IpcError> {
+        if input.session_id.trim().is_empty() {
+            return Err(IpcError::invalid_input("sessionId 不能为空"));
+        }
+        let _ws_guard = self.runs.try_acquire_workspace_update(&input.session_id)?;
+        let canonical = match input.workspace_root {
+            Some(raw) => Some(validate_and_canonicalize_workspace_root(&raw)?),
+            None => None,
+        };
+        let Some(updated) = self
+            .storage
+            .update_session_workspace(&input.session_id, canonical.as_deref())
+            .await
+            .map_err(|err| to_ipc_error(&err))?
+        else {
+            return Err(IpcError::invalid_input(format!(
+                "会话 `{}` 不存在",
+                input.session_id
+            )));
+        };
+        self.session_approvals.clear_session(&input.session_id);
+        Ok(SessionSummaryDto::from_record(updated, false))
+    }
+
+    /// 按每会话互斥锁原子串行解析审批请求，严格校验 `Running` 槽位 `run_id` 与该运行专属 `ApprovalBroker`。
+    ///
+    /// - 过期或未知 `run_id` / 未命中待审槽位：返回 `Ok({ resolved: false })` 且不修改任何规则；
+    /// - `decision == Always`：经 Rust 硬防线重评拒绝高风险/基线 `Deny`/显式 `Ask`/越界路径/命令解析异常
+    ///   （返回 `INVALID_INPUT` 且不解锁挂起任务）；通过后先写内存规则再唤醒，若唤醒返回 `false` 立即回滚。
+    pub fn resolve_approval(
+        &self,
+        input: ResolveApprovalInput,
+    ) -> Result<ResolveApprovalAck, IpcError> {
+        if input.session_id.trim().is_empty() {
+            return Err(IpcError::invalid_input("sessionId 不能为空"));
+        }
+        if input.run_id.trim().is_empty() {
+            return Err(IpcError::invalid_input("runId 不能为空"));
+        }
+        if input.tool_use_id.trim().is_empty() {
+            return Err(IpcError::invalid_input("toolUseId 不能为空"));
+        }
+
+        let resolve_lock = self.session_resolve_lock(&input.session_id);
+        let _serial = resolve_lock
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
+
+        let Some((broker, approval_context)) = self
+            .runs
+            .running_approval_slot(&input.session_id, &input.run_id)
+        else {
+            return Ok(ResolveApprovalAck { resolved: false });
+        };
+
+        let Some(pending) = broker.pending_request_for(&input.session_id, &input.tool_use_id)
+        else {
+            return Ok(ResolveApprovalAck { resolved: false });
+        };
+
+        match input.decision {
+            ApprovalDecisionDto::Deny => {
+                let reason = input
+                    .reason
+                    .as_deref()
+                    .map(str::trim)
+                    .filter(|s| !s.is_empty())
+                    .map(redact_sensitive_text)
+                    .unwrap_or_else(|| "用户拒绝执行该工具调用".to_owned());
+                let resolved = broker.resolve_for(
+                    &input.session_id,
+                    &input.tool_use_id,
+                    ApprovalDecision::Deny { reason },
+                );
+                Ok(ResolveApprovalAck { resolved })
+            }
+            ApprovalDecisionDto::Once => {
+                let resolved = broker.resolve_for(
+                    &input.session_id,
+                    &input.tool_use_id,
+                    ApprovalDecision::Approve,
+                );
+                Ok(ResolveApprovalAck { resolved })
+            }
+            ApprovalDecisionDto::Always => {
+                if pending.risk_level == RiskLevel::High {
+                    return Err(IpcError::invalid_input("高风险操作禁止设为始终允许"));
+                }
+                let Some(ctx) = approval_context else {
+                    return Err(IpcError::invalid_input(
+                        "当前运行未绑定工作区审批策略，禁止设为始终允许",
+                    ));
+                };
+                let call = ToolCallContext {
+                    session_id: pending.session_id.clone(),
+                    step_index: pending.step_index,
+                    tool_use_id: pending.tool_use_id.clone(),
+                    tool_name: pending.tool_name.clone(),
+                    arguments: pending.arguments.clone(),
+                };
+                let eval = ctx.base_engine.evaluate(&call);
+                let grant = validate_always_upgrade(&ctx.base_engine, &call, &eval)?;
+
+                let rollback = self.session_approvals.insert_grant(
+                    &input.session_id,
+                    &ctx.canonical_workspace_root,
+                    grant,
+                );
+                let resolved = broker.resolve_for(
+                    &input.session_id,
+                    &input.tool_use_id,
+                    ApprovalDecision::Approve,
+                );
+                if !resolved {
+                    self.session_approvals.rollback(rollback);
+                }
+                Ok(ResolveApprovalAck { resolved })
+            }
+        }
+    }
+
+    fn session_resolve_lock(&self, session_id: &str) -> Arc<Mutex<()>> {
+        let mut guard = self
+            .approval_resolve_locks
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
+        Arc::clone(
+            guard
+                .entry(session_id.to_owned())
+                .or_insert_with(|| Arc::new(Mutex::new(()))),
+        )
     }
 
     fn config_snapshot(&self) -> ConnectionConfig {

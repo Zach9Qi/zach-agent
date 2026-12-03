@@ -21,12 +21,17 @@ import {
   getSessionDetail,
   listSessions,
   normalizeIpcError,
+  pickWorkspaceDirectory,
   renameSession,
+  resolveApproval,
   saveConnectionConfig,
   sendMessage,
+  setSessionWorkspace,
 } from "@/services/chat";
 import { isTauriDesktop } from "@/services/window";
 import type {
+  ApprovalCardItem,
+  ApprovalDecision,
   ChatMessage,
   ChatStreamEnvelope,
   IpcError,
@@ -47,6 +52,14 @@ const DesignSpecimen = import.meta.env.DEV
 
 const NEW_SESSION_DRAFT_KEY = "__new__";
 const SESSION_TITLE_MAX_CHARS = 48;
+const EMPTY_APPROVALS: readonly ApprovalCardItem[] = [];
+
+function clearApprovalError(card: ApprovalCardItem): ApprovalCardItem {
+  if (!("error" in card)) return card;
+  const next: ApprovalCardItem = { ...card };
+  delete next.error;
+  return next;
+}
 
 interface SessionTranscriptState {
   messages: ChatMessage[];
@@ -178,12 +191,18 @@ function WorkbenchShell() {
   const [transcripts, setTranscripts] = useState<Record<string, SessionTranscriptState>>({});
   const [drafts, setDrafts] = useState<Record<string, string>>({});
   const [newSessionError, setNewSessionError] = useState<IpcError | null>(null);
+  const [pendingNewWorkspace, setPendingNewWorkspace] = useState<string | null>(null);
+  const [workspaceSaving, setWorkspaceSaving] = useState(false);
+  const [workspaceError, setWorkspaceError] = useState<IpcError | null>(null);
+  const [approvalsBySession, setApprovalsBySession] = useState<Record<string, ApprovalCardItem[]>>({});
   const [activeRunSessionIds, setActiveRunSessionIds] = useState<ReadonlySet<string>>(() => new Set());
   const [pendingNewViewIds, setPendingNewViewIds] = useState<ReadonlySet<number>>(() => new Set());
 
   const mountedRef = useRef(true);
   const activeSessionIdRef = useRef<string | null>(activeSessionId);
   const newSessionViewIdRef = useRef(newSessionViewId);
+  const pendingNewWorkspaceRef = useRef<string | null>(pendingNewWorkspace);
+  const workspaceSavingRef = useRef(false);
   const activeRunsRef = useRef<Map<string, SessionRunState>>(new Map());
   const pendingNewRunsRef = useRef<Map<number, SessionRunState>>(new Map());
   const loadedSessionIdsRef = useRef<Set<string>>(new Set());
@@ -436,8 +455,11 @@ function WorkbenchShell() {
     const nextViewId = newSessionViewIdRef.current + 1;
     newSessionViewIdRef.current = nextViewId;
     activeSessionIdRef.current = null;
+    pendingNewWorkspaceRef.current = null;
     setActiveSessionId(null);
     setNewSessionViewId(nextViewId);
+    setPendingNewWorkspace(null);
+    setWorkspaceError(null);
     setLoadingSessionId(null);
     setNewSessionError(null);
     setSidebarError(null);
@@ -448,6 +470,7 @@ function WorkbenchShell() {
   function handleSelectSession(sessionId: string) {
     userActedRef.current = true;
     setSidebarError(null);
+    setWorkspaceError(null);
     setView("chat");
 
     const seq = ++loadSeqRef.current;
@@ -469,15 +492,40 @@ function WorkbenchShell() {
 
         if (!activeRunsRef.current.has(detail.session.id)) {
           const terminal = lastTerminalRef.current.get(detail.session.id);
+          const nextMessages = mergeDetailWithTerminal(detail.messages, terminal);
+          const preservedRunIds = new Set(
+            nextMessages
+              .map((message) => message.runId)
+              .filter((runId): runId is string => Boolean(runId)),
+          );
           setTranscripts((prev) => {
             const existingError = prev[detail.session.id]?.error ?? null;
             return {
               ...prev,
               [detail.session.id]: {
-                messages: mergeDetailWithTerminal(detail.messages, terminal),
+                messages: nextMessages,
                 error: terminal?.error ?? existingError,
               },
             };
+          });
+          // get_session_detail 返回的持久化消息不含 runId；清理不再对应任何保留消息 runId 的已决/已中止历史审批卡，
+          // 防止切回非运行态会话后落入 orphanApprovals 错位堆积在对话末尾。
+          setApprovalsBySession((prev) => {
+            const existing = prev[detail.session.id];
+            if (!existing || existing.length === 0) return prev;
+            const remaining = existing.filter(
+              (card) =>
+                card.status === "pending" ||
+                card.status === "submitting" ||
+                preservedRunIds.has(card.runId),
+            );
+            if (remaining.length === existing.length) return prev;
+            if (remaining.length === 0) {
+              return Object.fromEntries(
+                Object.entries(prev).filter(([key]) => key !== detail.session.id),
+              );
+            }
+            return { ...prev, [detail.session.id]: remaining };
           });
         }
 
@@ -551,13 +599,20 @@ function WorkbenchShell() {
         if (!(sessionId in prev)) return prev;
         return Object.fromEntries(Object.entries(prev).filter(([key]) => key !== sessionId));
       });
+      setApprovalsBySession((prev) => {
+        if (!(sessionId in prev)) return prev;
+        return Object.fromEntries(Object.entries(prev).filter(([key]) => key !== sessionId));
+      });
       if (activeSessionIdRef.current === sessionId) {
         loadSeqRef.current += 1;
         const nextViewId = newSessionViewIdRef.current + 1;
         newSessionViewIdRef.current = nextViewId;
         activeSessionIdRef.current = null;
+        pendingNewWorkspaceRef.current = null;
         setActiveSessionId(null);
         setNewSessionViewId(nextViewId);
+        setPendingNewWorkspace(null);
+        setWorkspaceError(null);
         setLoadingSessionId(null);
       }
       return true;
@@ -574,10 +629,164 @@ function WorkbenchShell() {
     setDrafts((prev) => ({ ...prev, [key]: value }));
   }
 
-  function handleSend() {
+  async function applyWorkspaceChange(nextPath: string | null): Promise<boolean> {
+    if (!isDesktop || workspaceSavingRef.current) return false;
+    userActedRef.current = true;
+    const targetSessionId = activeSessionIdRef.current;
+
+    if (targetSessionId === null) {
+      if (pendingNewRunsRef.current.has(newSessionViewIdRef.current)) return false;
+      pendingNewWorkspaceRef.current = nextPath;
+      setPendingNewWorkspace(nextPath);
+      setWorkspaceError(null);
+      setNewSessionError((prev) => (prev?.code === "INVALID_WORKSPACE" ? null : prev));
+      return true;
+    }
+
+    if (activeRunsRef.current.has(targetSessionId)) return false;
+    workspaceSavingRef.current = true;
+    setWorkspaceSaving(true);
+    setWorkspaceError(null);
+    try {
+      const updated = await setSessionWorkspace({
+        sessionId: targetSessionId,
+        workspaceRoot: nextPath,
+      });
+      if (!mountedRef.current) return false;
+      listSeqRef.current += 1;
+      setSessions((prev) =>
+        prev.map((item) =>
+          item.id === updated.id
+            ? { ...updated, isActive: updated.isActive || activeRunsRef.current.has(updated.id) }
+            : item,
+        ),
+      );
+      setTranscripts((prev) => {
+        const entry = prev[targetSessionId];
+        if (!entry || entry.error?.code !== "INVALID_WORKSPACE") return prev;
+        return {
+          ...prev,
+          [targetSessionId]: { ...entry, error: null },
+        };
+      });
+      return true;
+    } catch (error: unknown) {
+      if (mountedRef.current) {
+        const normalized = normalizeIpcError(error);
+        if (activeSessionIdRef.current === targetSessionId) {
+          setWorkspaceError(normalized);
+        }
+        setTranscripts((prev) => {
+          const entry = prev[targetSessionId];
+          if (!entry || entry.error?.code !== "INVALID_WORKSPACE") return prev;
+          return {
+            ...prev,
+            [targetSessionId]: { ...entry, error: normalized },
+          };
+        });
+      }
+      return false;
+    } finally {
+      workspaceSavingRef.current = false;
+      if (mountedRef.current) {
+        setWorkspaceSaving(false);
+      }
+    }
+  }
+
+  async function handlePickWorkspace(): Promise<boolean> {
+    if (!isDesktop || workspaceSavingRef.current) return false;
+    setWorkspaceError(null);
+    try {
+      const selected = await pickWorkspaceDirectory();
+      if (!mountedRef.current || selected === null) return false;
+      return await applyWorkspaceChange(selected);
+    } catch (error: unknown) {
+      if (mountedRef.current) {
+        setWorkspaceError(normalizeIpcError(error));
+      }
+      return false;
+    }
+  }
+
+  async function handleApplyWorkspacePath(path: string): Promise<boolean> {
+    const trimmed = path.trim();
+    if (trimmed === "") return false;
+    return applyWorkspaceChange(trimmed);
+  }
+
+  async function handleClearWorkspace(): Promise<boolean> {
+    return applyWorkspaceChange(null);
+  }
+
+  function handleResolveApproval(item: ApprovalCardItem, decision: ApprovalDecision) {
     if (!isDesktop) return;
+    setApprovalsBySession((prev) => {
+      const existing = prev[item.sessionId];
+      if (!existing) return prev;
+      return {
+        ...prev,
+        [item.sessionId]: existing.map((card) =>
+          card.runId === item.runId && card.toolUseId === item.toolUseId && card.status === "pending"
+            ? {
+                ...clearApprovalError(card),
+                status: "submitting" as const,
+                submittedDecision: decision,
+              }
+            : card,
+        ),
+      };
+    });
+
+    void resolveApproval({
+      sessionId: item.sessionId,
+      runId: item.runId,
+      toolUseId: item.toolUseId,
+      decision,
+    }).then(
+      (ack) => {
+        if (!mountedRef.current || ack.resolved) return;
+        setApprovalsBySession((prev) => {
+          const existing = prev[item.sessionId];
+          if (!existing) return prev;
+          return {
+            ...prev,
+            [item.sessionId]: existing.map((card) =>
+              card.runId === item.runId &&
+              card.toolUseId === item.toolUseId &&
+              card.status === "submitting"
+                ? { ...clearApprovalError(card), status: "aborted" as const }
+                : card,
+            ),
+          };
+        });
+      },
+      (error: unknown) => {
+        if (!mountedRef.current) return;
+        const normalized = normalizeIpcError(error);
+        setApprovalsBySession((prev) => {
+          const existing = prev[item.sessionId];
+          if (!existing) return prev;
+          return {
+            ...prev,
+            [item.sessionId]: existing.map((card) =>
+              card.runId === item.runId &&
+              card.toolUseId === item.toolUseId &&
+              card.status === "submitting"
+                ? { ...card, status: "pending" as const, error: normalized }
+                : card,
+            ),
+          };
+        });
+      },
+    );
+  }
+
+  function handleSend() {
+    if (!isDesktop || workspaceSavingRef.current) return;
     const sessionIdForRequest = activeSessionIdRef.current;
     const capturedNewViewId = newSessionViewIdRef.current;
+    const workspaceForNewSession = sessionIdForRequest === null ? pendingNewWorkspaceRef.current : null;
     const draftKey = sessionIdForRequest ?? NEW_SESSION_DRAFT_KEY;
     const rawDraft = drafts[draftKey] ?? "";
     const content = rawDraft.trim();
@@ -684,7 +893,64 @@ function WorkbenchShell() {
             };
           });
           break;
+        case "approval_requested":
+          setApprovalsBySession((prev) => {
+            const existing = prev[envelope.sessionId] ?? [];
+            const nextCard: ApprovalCardItem = {
+              sessionId: envelope.sessionId,
+              runId: envelope.runId,
+              stepIndex: envelope.stepIndex,
+              toolUseId: envelope.toolUseId,
+              toolName: envelope.toolName,
+              arguments: envelope.arguments,
+              reason: envelope.reason,
+              riskLevel: envelope.riskLevel,
+              status: "pending",
+            };
+            const idx = existing.findIndex(
+              (card) => card.runId === envelope.runId && card.toolUseId === envelope.toolUseId,
+            );
+            const updated =
+              idx === -1
+                ? [...existing, nextCard]
+                : existing.map((card, position) => (position === idx ? nextCard : card));
+            return { ...prev, [envelope.sessionId]: updated };
+          });
+          break;
+        case "approval_resolved":
+          setApprovalsBySession((prev) => {
+            const existing = prev[envelope.sessionId];
+            if (!existing) return prev;
+            const updated = existing.map((card) =>
+              card.runId === envelope.runId && card.toolUseId === envelope.toolUseId
+                ? {
+                    ...clearApprovalError(card),
+                    status: envelope.approved ? ("approved" as const) : ("denied" as const),
+                    ...(envelope.reason ? { resolvedReason: envelope.reason } : {}),
+                  }
+                : card,
+            );
+            return { ...prev, [envelope.sessionId]: updated };
+          });
+          break;
         case "run_finished": {
+          // 取消、失败或任意终态收敛该运行下所有未决审批卡为不可交互已中止态（ADR-0012 第 5 节）。
+          setApprovalsBySession((prev) => {
+            const existing = prev[envelope.sessionId];
+            if (!existing) return prev;
+            let changed = false;
+            const updated = existing.map((card) => {
+              if (
+                card.runId === envelope.runId &&
+                (card.status === "pending" || card.status === "submitting")
+              ) {
+                changed = true;
+                return { ...clearApprovalError(card), status: "aborted" as const };
+              }
+              return card;
+            });
+            return changed ? { ...prev, [envelope.sessionId]: updated } : prev;
+          });
           const terminalError =
             envelope.outcome === "failed"
               ? (envelope.error ?? {
@@ -760,7 +1026,13 @@ function WorkbenchShell() {
     };
 
     void sendMessage(
-      { sessionId: sessionIdForRequest, content },
+      {
+        sessionId: sessionIdForRequest,
+        content,
+        ...(sessionIdForRequest === null && workspaceForNewSession !== null
+          ? { workspaceRoot: workspaceForNewSession }
+          : {}),
+      },
       {
         signal: controller.signal,
         onAck(ack) {
@@ -784,7 +1056,14 @@ function WorkbenchShell() {
               return sortSessionsByRecency(
                 prev.map((item) =>
                   item.id === ack.sessionId
-                    ? { ...item, updatedAtMs: Math.max(item.updatedAtMs, now), isActive: true }
+                    ? {
+                        ...item,
+                        ...(ack.workspaceRoot !== undefined
+                          ? { workspaceRoot: ack.workspaceRoot }
+                          : {}),
+                        updatedAtMs: Math.max(item.updatedAtMs, now),
+                        isActive: true,
+                      }
                     : item,
                 ),
               );
@@ -793,6 +1072,7 @@ function WorkbenchShell() {
               id: ack.sessionId,
               title: deriveTitleFromContent(content),
               ...(runtimeStatus?.model ? { model: runtimeStatus.model } : {}),
+              ...(ack.workspaceRoot !== undefined ? { workspaceRoot: ack.workspaceRoot } : {}),
               createdAtMs: now,
               updatedAtMs: now,
               isActive: true,
@@ -829,7 +1109,10 @@ function WorkbenchShell() {
               newSessionViewIdRef.current === capturedNewViewId
             ) {
               activeSessionIdRef.current = ack.sessionId;
+              pendingNewWorkspaceRef.current = null;
               setActiveSessionId(ack.sessionId);
+              setPendingNewWorkspace(null);
+              setWorkspaceError(null);
               setDrafts((prev) => ({ ...prev, [NEW_SESSION_DRAFT_KEY]: "" }));
             }
           } else {
@@ -884,6 +1167,10 @@ function WorkbenchShell() {
   const currentSessionSummary = activeSessionId
     ? sessions.find((item) => item.id === activeSessionId)
     : undefined;
+  const currentWorkspaceRoot =
+    activeSessionId === null ? pendingNewWorkspace : (currentSessionSummary?.workspaceRoot ?? null);
+  const currentApprovals =
+    activeSessionId !== null ? (approvalsBySession[activeSessionId] ?? EMPTY_APPROVALS) : EMPTY_APPROVALS;
   const sessionTitle = currentSessionSummary?.title ?? deriveSessionTitle(currentMessages);
   const headerTitle = view === "settings" ? "设置" : sessionTitle;
   const isCurrentSessionLoading =
@@ -932,6 +1219,7 @@ function WorkbenchShell() {
         <main className="flex flex-1 flex-col">
           {view === "chat" ? (
             <ChatWorkspace
+              sessionKey={activeSessionId ?? `new:${newSessionViewId}`}
               isDesktop={isDesktop}
               runtimeStatus={runtimeStatus}
               runtimeLoading={runtimeLoading}
@@ -941,10 +1229,19 @@ function WorkbenchShell() {
               draft={currentDraft}
               isStreaming={currentIsStreaming}
               chatError={currentChatError}
+              workspaceRoot={currentWorkspaceRoot}
+              workspaceSaving={workspaceSaving}
+              workspaceError={workspaceError}
+              approvals={currentApprovals}
               onDraftChange={handleDraftChange}
               onSend={handleSend}
               onStop={handleStop}
               onOpenSettings={() => setView("settings")}
+              onPickWorkspace={handlePickWorkspace}
+              onApplyWorkspacePath={handleApplyWorkspacePath}
+              onClearWorkspace={handleClearWorkspace}
+              onClearWorkspaceError={() => setWorkspaceError(null)}
+              onResolveApproval={handleResolveApproval}
             />
           ) : (
             <SettingsView

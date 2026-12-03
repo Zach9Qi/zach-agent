@@ -12,13 +12,14 @@ use std::thread;
 use std::time::{Duration, Instant};
 
 use agent_core::{
-    AgentEvent, AgentRuntime, ApprovalBroker, ApprovalDecision, ApprovalHandler, BoxFuture,
-    CancelSource, CancelToken, ContentBlock, Context as ContextPlugin, ContextInput, CoreError,
-    Hook, Message, ModelProvider, ModelRequest, ModelResponse, ModelStream, ModelStreamEvent,
-    PartialUsage, PreparedContext, ProtocolKind, ReasoningOpaque, ResponseAccumulator, RiskLevel,
-    Role, RunOutcome, SessionRecord, StopReason, Storage, StoredMessage, StreamBlockDelta,
-    StreamBlockKind, TokenUsage, Tool, ToolCallContext, ToolDefinition, ToolHookDecision,
-    ToolOutput, ToolResultContent, TraceEntry, TraceStepStatus, TraceToolStatus, TurnRequest,
+    AgentEvent, AgentRuntime, ApprovalBroker, ApprovalDecision, ApprovalHandler, ApprovalRequest,
+    BoxFuture, CancelSource, CancelToken, ContentBlock, Context as ContextPlugin, ContextInput,
+    CoreError, Hook, Message, ModelProvider, ModelRequest, ModelResponse, ModelStream,
+    ModelStreamEvent, PartialUsage, PreparedContext, ProtocolKind, ReasoningOpaque,
+    ResponseAccumulator, RiskLevel, Role, RunOutcome, SessionRecord, StopReason, Storage,
+    StoredMessage, StreamBlockDelta, StreamBlockKind, TokenUsage, Tool, ToolCallContext,
+    ToolDefinition, ToolHookDecision, ToolOutput, ToolResultContent, TraceEntry, TraceStepStatus,
+    TraceToolStatus, TurnRequest,
 };
 use futures_core::Stream;
 use serde_json::json;
@@ -581,6 +582,33 @@ impl Storage for RecordingStorage {
                 return Ok(None);
             };
             record.title = title.to_owned();
+            Ok(Some(record.clone()))
+        })
+    }
+
+    fn update_session_workspace<'a>(
+        &'a self,
+        session_id: &'a str,
+        workspace_root: Option<&'a str>,
+    ) -> BoxFuture<'a, Result<Option<SessionRecord>, CoreError>> {
+        Box::pin(async move {
+            if session_id.trim().is_empty() {
+                return Err(CoreError::InvalidInput {
+                    message: "session_id 不能为空".into(),
+                });
+            }
+            if let Some(ws) = workspace_root
+                && (ws.trim().is_empty() || ws.contains('\0'))
+            {
+                return Err(CoreError::InvalidInput {
+                    message: "workspace_root 不能为空或包含空字符".into(),
+                });
+            }
+            let mut guard = self.sessions.lock().expect("storage sessions lock");
+            let Some(record) = guard.get_mut(session_id) else {
+                return Ok(None);
+            };
+            record.workspace_root = workspace_root.map(str::to_owned);
             Ok(Some(record.clone()))
         })
     }
@@ -4078,4 +4106,71 @@ fn failed_steps_from_hook_or_approval_errors_record_tool_status_by_is_error_neve
             "{label}"
         );
     }
+}
+
+#[test]
+fn approval_broker_composite_key_isolates_concurrent_sessions_sharing_tool_use_id() {
+    let broker = Arc::new(ApprovalBroker::new());
+    let cancel_s1 = CancelSource::new();
+    let cancel_s2 = CancelSource::new();
+
+    let req_s1 = ApprovalRequest {
+        session_id: "S1".into(),
+        step_index: 0,
+        tool_use_id: "call_1".into(),
+        tool_name: "file_write".into(),
+        arguments: json!({ "path": "a.txt", "content": "one" }),
+        reason: "S1 写入审批".into(),
+        risk_level: RiskLevel::Medium,
+    };
+    let req_s2 = ApprovalRequest {
+        session_id: "S2".into(),
+        step_index: 0,
+        tool_use_id: "call_1".into(),
+        tool_name: "terminal_exec".into(),
+        arguments: json!({ "command": "git status" }),
+        reason: "S2 命令审批".into(),
+        risk_level: RiskLevel::Medium,
+    };
+
+    let fut_s1 = broker.request_approval(req_s1.clone(), cancel_s1.token());
+    let fut_s2 = broker.request_approval(req_s2.clone(), cancel_s2.token());
+
+    assert!(broker.is_pending_for("S1", "call_1"));
+    assert!(broker.is_pending_for("S2", "call_1"));
+    assert!(!broker.is_pending_for("S3", "call_1"));
+    assert_eq!(broker.pending_request_for("S1", "call_1"), Some(req_s1));
+    assert_eq!(broker.pending_request_for("S2", "call_1"), Some(req_s2));
+    assert_eq!(broker.pending_request_for("S3", "call_1"), None);
+
+    // 不存在的会话键返回 false，不误解任何槽位。
+    assert!(!broker.resolve_for("S3", "call_1", ApprovalDecision::Approve));
+    assert!(broker.is_pending_for("S1", "call_1"));
+    assert!(broker.is_pending_for("S2", "call_1"));
+
+    // 仅放行 S2，S1 必须仍处于挂起态。
+    assert!(broker.resolve_for("S2", "call_1", ApprovalDecision::Approve));
+    assert!(!broker.resolve_for("S2", "call_1", ApprovalDecision::Approve));
+    assert!(!broker.is_pending_for("S2", "call_1"));
+    assert!(broker.is_pending_for("S1", "call_1"));
+
+    let s2_decision = block_on_with_timeout(fut_s2, Duration::from_secs(1)).expect("S2 应恢复");
+    assert_eq!(s2_decision, ApprovalDecision::Approve);
+
+    // 再单独拒绝 S1。
+    assert!(broker.resolve_for(
+        "S1",
+        "call_1",
+        ApprovalDecision::Deny {
+            reason: "S1 已拒绝".into()
+        }
+    ));
+    let s1_decision = block_on_with_timeout(fut_s1, Duration::from_secs(1)).expect("S1 应恢复");
+    assert_eq!(
+        s1_decision,
+        ApprovalDecision::Deny {
+            reason: "S1 已拒绝".into()
+        }
+    );
+    assert!(!broker.is_pending_for("S1", "call_1"));
 }

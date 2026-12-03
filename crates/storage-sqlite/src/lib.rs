@@ -1,6 +1,6 @@
-//! 单文件 SQLite 会话与 Trace 存储插件（见 ADR-0008、ADR-0011）。
+//! 单文件 SQLite 会话与 Trace 存储插件（见 ADR-0008、ADR-0011、ADR-0012）。
 //!
-//! 实现 `agent_core::Storage` 全部 9 个异步方法：通过 `tokio::task::spawn_blocking`
+//! 实现 `agent_core::Storage` 全部 10 个异步方法：通过 `tokio::task::spawn_blocking`
 //! 将同步 `rusqlite` I/O 卸载至阻塞线程池，使用 `BEGIN IMMEDIATE` 事务保证批量写入与
 //! `sessions.updated_at_ms` 同步更新的原子性，并在 `append_traces` 落盘前强制脱敏敏感信息。
 
@@ -138,14 +138,16 @@ impl Storage for SqliteStorage {
     fn create_session(&self, session: SessionRecord) -> BoxFuture<'_, Result<(), CoreError>> {
         Box::pin(async move {
             validate_non_empty("session.id", &session.id)?;
+            validate_optional_workspace_root(session.workspace_root.as_deref())?;
             self.run_blocking("create_session", move |conn| {
                 conn.execute(
-                    "INSERT INTO sessions (id, title, model, created_at_ms, updated_at_ms)
-                     VALUES (?1, ?2, ?3, ?4, ?5)",
+                    "INSERT INTO sessions (id, title, model, workspace_root, created_at_ms, updated_at_ms)
+                     VALUES (?1, ?2, ?3, ?4, ?5, ?6)",
                     params![
                         session.id,
                         session.title,
                         session.model,
+                        session.workspace_root,
                         session.created_at_ms,
                         session.updated_at_ms,
                     ],
@@ -168,7 +170,7 @@ impl Storage for SqliteStorage {
             let sid = session_id.to_owned();
             self.run_blocking("get_session", move |conn| {
                 conn.query_row(
-                    "SELECT id, title, model, created_at_ms, updated_at_ms
+                    "SELECT id, title, model, workspace_root, created_at_ms, updated_at_ms
                      FROM sessions
                      WHERE id = ?1",
                     params![sid],
@@ -188,7 +190,7 @@ impl Storage for SqliteStorage {
             self.run_blocking("list_sessions", move |conn| {
                 let mut stmt = conn
                     .prepare(
-                        "SELECT id, title, model, created_at_ms, updated_at_ms
+                        "SELECT id, title, model, workspace_root, created_at_ms, updated_at_ms
                          FROM sessions
                          ORDER BY updated_at_ms DESC, created_at_ms DESC, id ASC",
                     )
@@ -544,7 +546,7 @@ impl Storage for SqliteStorage {
                 }
                 let updated = tx
                     .query_row(
-                        "SELECT id, title, model, created_at_ms, updated_at_ms
+                        "SELECT id, title, model, workspace_root, created_at_ms, updated_at_ms
                          FROM sessions
                          WHERE id = ?1",
                         params![sid],
@@ -556,6 +558,57 @@ impl Storage for SqliteStorage {
                     })?;
                 tx.commit().map_err(|err| CoreError::Storage {
                     message: format!("提交重命名会话事务失败: {err}"),
+                })?;
+                Ok(updated)
+            })
+            .await
+        })
+    }
+
+    fn update_session_workspace<'a>(
+        &'a self,
+        session_id: &'a str,
+        workspace_root: Option<&'a str>,
+    ) -> BoxFuture<'a, Result<Option<SessionRecord>, CoreError>> {
+        Box::pin(async move {
+            validate_non_empty("session_id", session_id)?;
+            validate_optional_workspace_root(workspace_root)?;
+            let sid = session_id.to_owned();
+            let ws = workspace_root.map(str::to_owned);
+            self.run_blocking("update_session_workspace", move |conn| {
+                let tx = conn
+                    .transaction_with_behavior(TransactionBehavior::Immediate)
+                    .map_err(|err| CoreError::Storage {
+                        message: format!("开启更新会话工作区事务失败: {err}"),
+                    })?;
+                let affected = tx
+                    .execute(
+                        "UPDATE sessions SET workspace_root = ?1 WHERE id = ?2",
+                        params![ws, sid],
+                    )
+                    .map_err(|err| CoreError::Storage {
+                        message: format!("更新会话 `{sid}` 工作区失败: {err}"),
+                    })?;
+                if affected == 0 {
+                    tx.commit().map_err(|err| CoreError::Storage {
+                        message: format!("提交更新会话工作区事务失败: {err}"),
+                    })?;
+                    return Ok(None);
+                }
+                let updated = tx
+                    .query_row(
+                        "SELECT id, title, model, workspace_root, created_at_ms, updated_at_ms
+                         FROM sessions
+                         WHERE id = ?1",
+                        params![sid],
+                        map_session_row,
+                    )
+                    .optional()
+                    .map_err(|err| CoreError::Storage {
+                        message: format!("查询更新工作区后的会话 `{sid}` 失败: {err}"),
+                    })?;
+                tx.commit().map_err(|err| CoreError::Storage {
+                    message: format!("提交更新会话工作区事务失败: {err}"),
                 })?;
                 Ok(updated)
             })
@@ -644,8 +697,9 @@ fn map_session_row(row: &rusqlite::Row<'_>) -> rusqlite::Result<SessionRecord> {
         id: row.get(0)?,
         title: row.get(1)?,
         model: row.get(2)?,
-        created_at_ms: row.get(3)?,
-        updated_at_ms: row.get(4)?,
+        workspace_root: row.get(3)?,
+        created_at_ms: row.get(4)?,
+        updated_at_ms: row.get(5)?,
     })
 }
 
@@ -837,6 +891,22 @@ fn validate_non_empty(field: &str, value: &str) -> Result<(), CoreError> {
     Ok(())
 }
 
+fn validate_optional_workspace_root(workspace_root: Option<&str>) -> Result<(), CoreError> {
+    if let Some(ws) = workspace_root {
+        if ws.trim().is_empty() {
+            return Err(CoreError::InvalidInput {
+                message: "workspace_root 不能为空或纯空白".into(),
+            });
+        }
+        if ws.contains('\0') {
+            return Err(CoreError::InvalidInput {
+                message: "workspace_root 不能包含空字符 (\\0)".into(),
+            });
+        }
+    }
+    Ok(())
+}
+
 fn u64_to_i64(field: &str, value: u64) -> Result<i64, CoreError> {
     i64::try_from(value).map_err(|_| CoreError::InvalidInput {
         message: format!("{field} ({value}) 超出 SQLite INTEGER 最大值 i64::MAX"),
@@ -943,6 +1013,7 @@ mod tests {
                 id: "s-mem".into(),
                 title: "内存会话".into(),
                 model: Some("gpt-5".into()),
+                workspace_root: None,
                 created_at_ms: 10,
                 updated_at_ms: 10,
             })
@@ -1087,6 +1158,48 @@ mod tests {
             "重命名不得改变 updated_at_ms"
         );
 
+        // update_session_workspace 入参校验与不改 updated_at_ms 语义。
+        assert!(matches!(
+            storage
+                .update_session_workspace("  ", Some("/work/repo"))
+                .await,
+            Err(CoreError::InvalidInput { .. })
+        ));
+        assert!(matches!(
+            storage.update_session_workspace("s-mem", Some("   ")).await,
+            Err(CoreError::InvalidInput { .. })
+        ));
+        assert!(matches!(
+            storage
+                .update_session_workspace("s-mem", Some("/bad\0ws"))
+                .await,
+            Err(CoreError::InvalidInput { .. })
+        ));
+        assert_eq!(
+            storage
+                .update_session_workspace("missing", Some("/work/repo"))
+                .await
+                .expect("更新不存在会话不应报错"),
+            None
+        );
+        let bound = storage
+            .update_session_workspace("s-mem", Some("/work/repo"))
+            .await
+            .expect("绑定工作区失败")
+            .expect("应返回更新记录");
+        assert_eq!(bound.workspace_root.as_deref(), Some("/work/repo"));
+        assert_eq!(
+            bound.updated_at_ms, before.updated_at_ms,
+            "绑定工作区不得改变 updated_at_ms"
+        );
+        let unbound = storage
+            .update_session_workspace("s-mem", None)
+            .await
+            .expect("解除工作区绑定失败")
+            .expect("应返回更新记录");
+        assert_eq!(unbound.workspace_root, None);
+        assert_eq!(unbound.updated_at_ms, before.updated_at_ms);
+
         assert!(
             storage
                 .delete_session("s-mem")
@@ -1116,6 +1229,7 @@ mod tests {
                 id: "corrupt".into(),
                 title: "损坏行测试".into(),
                 model: None,
+                workspace_root: None,
                 created_at_ms: 1,
                 updated_at_ms: 1,
             })

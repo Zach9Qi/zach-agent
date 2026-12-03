@@ -517,10 +517,23 @@ fn ir_roundtrip_covers_all_protocol_matrix_capabilities() {
         id: "sess_1".into(),
         title: "重构内核".into(),
         model: Some("claude-sonnet-4-5".into()),
+        workspace_root: Some("/tmp/workspace".into()),
         created_at_ms: 1_700_000_000_000,
         updated_at_ms: 1_700_000_005_000,
     };
     assert_json_roundtrip(&session);
+    // workspace_root 为 None 时序列化必须省略该字段，反序列化缺省回落 None。
+    let session_no_ws = SessionRecord {
+        id: "sess_2".into(),
+        title: "纯对话".into(),
+        model: None,
+        workspace_root: None,
+        created_at_ms: 1_700_000_000_000,
+        updated_at_ms: 1_700_000_000_000,
+    };
+    let no_ws_val = serde_json::to_value(&session_no_ws).unwrap();
+    assert!(no_ws_val.get("workspace_root").is_none());
+    assert_json_roundtrip(&session_no_ws);
 
     let stored = StoredMessage {
         id: "m_1".into(),
@@ -1031,6 +1044,33 @@ impl Storage for MemoryStorage {
         })
     }
 
+    fn update_session_workspace<'a>(
+        &'a self,
+        session_id: &'a str,
+        workspace_root: Option<&'a str>,
+    ) -> BoxFuture<'a, Result<Option<SessionRecord>, CoreError>> {
+        Box::pin(async move {
+            if session_id.trim().is_empty() {
+                return Err(CoreError::InvalidInput {
+                    message: "session_id 不能为空".into(),
+                });
+            }
+            if let Some(ws) = workspace_root
+                && (ws.trim().is_empty() || ws.contains('\0'))
+            {
+                return Err(CoreError::InvalidInput {
+                    message: "workspace_root 不能为空或包含空字符".into(),
+                });
+            }
+            let mut guard = self.sessions.lock().expect("test lock");
+            let Some(record) = guard.get_mut(session_id) else {
+                return Ok(None);
+            };
+            record.workspace_root = workspace_root.map(str::to_owned);
+            Ok(Some(record.clone()))
+        })
+    }
+
     fn delete_session<'a>(&'a self, session_id: &'a str) -> BoxFuture<'a, Result<bool, CoreError>> {
         Box::pin(async move {
             if session_id.trim().is_empty() {
@@ -1278,6 +1318,7 @@ fn spi_traits_are_dyn_compatible_and_contracts_hold() {
         id: "s1".into(),
         title: "t".into(),
         model: None,
+        workspace_root: None,
         created_at_ms: 1,
         updated_at_ms: 2,
     };
@@ -1359,6 +1400,50 @@ fn spi_traits_are_dyn_compatible_and_contracts_hold() {
         .unwrap(),
         None
     );
+    let with_ws = block_on_with_timeout(
+        bundle
+            .storage
+            .update_session_workspace("s1", Some("/work/repo")),
+        Duration::from_secs(1),
+    )
+    .unwrap()
+    .expect("s1 更新工作区应返回更新记录");
+    assert_eq!(with_ws.workspace_root.as_deref(), Some("/work/repo"));
+    assert_eq!(with_ws.updated_at_ms, 2, "更新工作区不得修改 updated_at_ms");
+    let cleared_ws = block_on_with_timeout(
+        bundle.storage.update_session_workspace("s1", None),
+        Duration::from_secs(1),
+    )
+    .unwrap()
+    .expect("清空工作区应返回更新记录");
+    assert_eq!(cleared_ws.workspace_root, None);
+    assert_eq!(cleared_ws.updated_at_ms, 2);
+    assert_eq!(
+        block_on_with_timeout(
+            bundle
+                .storage
+                .update_session_workspace("missing", Some("/work/repo")),
+            Duration::from_secs(1)
+        )
+        .unwrap(),
+        None
+    );
+    assert!(matches!(
+        block_on_with_timeout(
+            bundle.storage.update_session_workspace("s1", Some("   ")),
+            Duration::from_secs(1)
+        ),
+        Err(CoreError::InvalidInput { .. })
+    ));
+    assert!(matches!(
+        block_on_with_timeout(
+            bundle
+                .storage
+                .update_session_workspace("s1", Some("/bad\0path")),
+            Duration::from_secs(1)
+        ),
+        Err(CoreError::InvalidInput { .. })
+    ));
     assert!(
         block_on_with_timeout(bundle.storage.delete_session("s1"), Duration::from_secs(1)).unwrap()
     );

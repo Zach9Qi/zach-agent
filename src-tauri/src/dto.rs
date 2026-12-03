@@ -3,8 +3,8 @@
 use std::fmt;
 
 use agent_core::{
-    AgentEvent, CoreError, ImageSource, ModelStreamEvent, SecretString, SessionRecord, StopReason,
-    StreamBlockDelta, StreamBlockKind, TokenUsage, ToolOutput, ToolResultContent,
+    AgentEvent, CoreError, ImageSource, ModelStreamEvent, RiskLevel, SecretString, SessionRecord,
+    StopReason, StreamBlockDelta, StreamBlockKind, TokenUsage, ToolOutput, ToolResultContent,
 };
 use provider_anthropic::AuthMode;
 use serde::{Deserialize, Serialize};
@@ -111,6 +111,9 @@ pub struct SendMessageInput {
     #[serde(default)]
     pub session_id: Option<String>,
     pub content: String,
+    /// 仅新建会话（`sessionId == null`）时允许携带初始工作区目录路径。
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub workspace_root: Option<String>,
 }
 
 /// `send_message` 立即返回的启动确认。
@@ -119,6 +122,8 @@ pub struct SendMessageInput {
 pub struct StartRunAck {
     pub session_id: String,
     pub run_id: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub workspace_root: Option<String>,
 }
 
 /// 取消指定会话当前运行的入参。
@@ -152,7 +157,63 @@ pub struct RenameSessionInput {
     pub title: String,
 }
 
-/// 左栏与详情复用的会话摘要 DTO（契约见 ADR-0011 第 4 节）。
+/// 绑定、切换或清空会话工作区的入参（契约见 ADR-0012 第 5 节）。
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct SetSessionWorkspaceInput {
+    pub session_id: String,
+    #[serde(default)]
+    pub workspace_root: Option<String>,
+}
+
+/// 审批请求风险等级 DTO（与 `agent_core::RiskLevel` 一一对应）。
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum ApprovalRiskLevelDto {
+    Low,
+    Medium,
+    High,
+}
+
+impl From<RiskLevel> for ApprovalRiskLevelDto {
+    fn from(value: RiskLevel) -> Self {
+        match value {
+            RiskLevel::Low => Self::Low,
+            RiskLevel::Medium => Self::Medium,
+            RiskLevel::High => Self::High,
+        }
+    }
+}
+
+/// 前端提交的人工审批决策 DTO（契约见 ADR-0012 第 5 节）。
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum ApprovalDecisionDto {
+    Once,
+    Always,
+    Deny,
+}
+
+/// `resolve_approval` 入参（契约见 ADR-0012 第 5 节）。
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct ResolveApprovalInput {
+    pub session_id: String,
+    pub run_id: String,
+    pub tool_use_id: String,
+    pub decision: ApprovalDecisionDto,
+    #[serde(default)]
+    pub reason: Option<String>,
+}
+
+/// `resolve_approval` 幂等应答。
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ResolveApprovalAck {
+    pub resolved: bool,
+}
+
+/// 左栏与详情复用的会话摘要 DTO（契约见 ADR-0011 第 4 节、ADR-0012 第 5 节）。
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct SessionSummaryDto {
@@ -160,6 +221,8 @@ pub struct SessionSummaryDto {
     pub title: String,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub model: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub workspace_root: Option<String>,
     pub created_at_ms: i64,
     pub updated_at_ms: i64,
     pub is_active: bool,
@@ -173,6 +236,7 @@ impl SessionSummaryDto {
             id: record.id,
             title: record.title,
             model: record.model,
+            workspace_root: record.workspace_root,
             created_at_ms: record.created_at_ms,
             updated_at_ms: record.updated_at_ms,
             is_active,
@@ -378,6 +442,7 @@ fn redact_text_shared(input: &str) -> String {
 #[serde(rename_all = "SCREAMING_SNAKE_CASE")]
 pub enum IpcErrorCode {
     InvalidInput,
+    InvalidWorkspace,
     MissingApiKey,
     CredentialError,
     RunAlreadyActive,
@@ -400,6 +465,15 @@ impl IpcError {
     pub fn invalid_input(message: impl Into<String>) -> Self {
         Self {
             code: IpcErrorCode::InvalidInput,
+            message: redact_sensitive_text(&message.into()),
+            retryable: false,
+        }
+    }
+
+    #[must_use]
+    pub fn invalid_workspace(message: impl Into<String>) -> Self {
+        Self {
+            code: IpcErrorCode::InvalidWorkspace,
             message: redact_sensitive_text(&message.into()),
             retryable: false,
         }
@@ -514,6 +588,23 @@ pub enum ChatStreamEvent {
         tool_use_id: String,
         tool_name: String,
         arguments: Value,
+    },
+    /// 工具调用触发人工审批挂起；入参和原因均已按 Trace 规则与二次密钥擦除脱敏。
+    ApprovalRequested {
+        step_index: u32,
+        tool_use_id: String,
+        tool_name: String,
+        arguments: Value,
+        reason: String,
+        risk_level: ApprovalRiskLevelDto,
+    },
+    /// 人工审批裁决已落地（通过或拒绝），前端据此收敛流内审批卡。
+    ApprovalResolved {
+        step_index: u32,
+        tool_use_id: String,
+        approved: bool,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        reason: Option<String>,
     },
     /// 输出已经 `storage_sqlite::redact_tool_output` 脱敏；`durationMs` 仅计工具执行耗时。
     ToolCallFinished {
@@ -645,12 +736,57 @@ pub fn project_agent_event(event: &AgentEvent) -> Option<ChatStreamEvent> {
             stop_reason: stop_reason.as_ref().map(StopReasonDto::from),
             model: model.clone(),
         }),
+        AgentEvent::ApprovalRequested { request } => Some(ChatStreamEvent::ApprovalRequested {
+            step_index: request.step_index,
+            tool_use_id: request.tool_use_id.clone(),
+            tool_name: request.tool_name.clone(),
+            arguments: redact_approval_arguments(&request.arguments),
+            reason: redact_sensitive_text(&storage_sqlite::redact_text(&request.reason)),
+            risk_level: ApprovalRiskLevelDto::from(request.risk_level),
+        }),
+        AgentEvent::ApprovalResolved {
+            step_index,
+            tool_use_id,
+            approved,
+            reason,
+            ..
+        } => Some(ChatStreamEvent::ApprovalResolved {
+            step_index: *step_index,
+            tool_use_id: tool_use_id.clone(),
+            approved: *approved,
+            reason: reason
+                .as_deref()
+                .map(|text| redact_sensitive_text(&storage_sqlite::redact_text(text))),
+        }),
         AgentEvent::ModelStream { .. }
         | AgentEvent::ModelCompleted { .. }
-        | AgentEvent::ApprovalRequested { .. }
-        | AgentEvent::ApprovalResolved { .. }
         | AgentEvent::RunFinished { .. } => None,
     }
+}
+
+fn redact_value_sensitive_strings(value: &mut Value) {
+    match value {
+        Value::String(text) => {
+            *text = redact_sensitive_text(text);
+        }
+        Value::Array(items) => {
+            for item in items {
+                redact_value_sensitive_strings(item);
+            }
+        }
+        Value::Object(map) => {
+            for val in map.values_mut() {
+                redact_value_sensitive_strings(val);
+            }
+        }
+        Value::Null | Value::Bool(_) | Value::Number(_) => {}
+    }
+}
+
+fn redact_approval_arguments(arguments: &Value) -> Value {
+    let mut cleaned = storage_sqlite::redact_tool_arguments(arguments);
+    redact_value_sensitive_strings(&mut cleaned);
+    cleaned
 }
 
 /// 将 `CoreError` 映射为结构化 `IpcError`，并在传输边界执行二次密钥擦除。

@@ -1,0 +1,392 @@
+import { expect, test } from "@playwright/test";
+import type { Page } from "@playwright/test";
+
+import {
+  emitMockEvent,
+  finishMockRun,
+  installTauriMock,
+  readInvokedCalls,
+} from "./tauri-mock";
+
+async function settle(page: Page): Promise<void> {
+  await page.evaluate(() =>
+    Promise.all(
+      document
+        .getAnimations()
+        .filter((animation) => animation instanceof CSSTransition)
+        .map((animation) => animation.finished),
+    ),
+  );
+}
+
+for (const scheme of ["light", "dark"] as const) {
+  test.describe(`流内审批卡与会话工作区（${scheme}）`, () => {
+    test.use({ colorScheme: scheme });
+
+    test("工作区触发器、弹层绑定/解绑与 INVALID_WORKSPACE 就地恢复", async ({ page }, testInfo) => {
+      const pageErrors: string[] = [];
+      page.on("pageerror", (error) => pageErrors.push(error.message));
+      const now = Date.now();
+
+      await installTauriMock(page, {
+        runtimeStatus: { platform: "windows", apiKeyConfigured: true },
+        dialogPaths: ["C:\\work\\project-recovered"],
+        invalidWorkspaces: ["C:\\work\\deleted-dir"],
+        initialSessions: [
+          {
+            id: "sess-ws",
+            title: "工作区绑定验证",
+            model: "claude-sonnet-4-5",
+            workspaceRoot: "C:\\work\\deleted-dir",
+            createdAtMs: now - 5_000,
+            updatedAtMs: now,
+            isActive: false,
+          },
+        ],
+        initialMessages: {
+          "sess-ws": [
+            { id: "m-1", role: "user", content: "先检查当前目录结构" },
+            { id: "m-2", role: "assistant", content: "已记录当前工作区绑定。", status: "completed" },
+          ],
+        },
+      });
+      await page.goto("/");
+
+      const trigger = page.getByRole("button", { name: "当前工作区：C:\\work\\deleted-dir" });
+      await expect(trigger).toBeVisible();
+      await trigger.click();
+
+      const popover = page.getByRole("dialog", { name: "会话工作区" });
+      await expect(popover).toBeVisible();
+      await expect(popover).toContainText("C:\\work\\deleted-dir");
+      await settle(page);
+      await page.screenshot({ path: testInfo.outputPath(`t023-workspace-popover-${scheme}.png`) });
+
+      await page.keyboard.press("Escape");
+      await expect(popover).toBeHidden();
+
+      // 已绑目录失效时发送消息返回 INVALID_WORKSPACE，内联出现重选与解除绑定入口。
+      const composer = page.getByLabel("输入消息");
+      await composer.fill("列出仓库文件");
+      await composer.press("Enter");
+
+      const alert = page.getByRole("alert");
+      await expect(alert).toContainText("工作区路径不可用");
+      const reselectBtn = alert.getByRole("button", { name: "重选工作区" });
+      const clearBtn = alert.getByRole("button", { name: "解除绑定" });
+      await expect(reselectBtn).toBeVisible();
+      await expect(clearBtn).toBeVisible();
+      await settle(page);
+      await page.screenshot({ path: testInfo.outputPath(`t023-invalid-workspace-${scheme}.png`) });
+
+      // 点击“重选工作区”走 plugin:dialog|open -> set_session_workspace 并自动清除错误条。
+      await reselectBtn.click();
+      await expect(alert).toBeHidden();
+      const recoveredTrigger = page.getByRole("button", {
+        name: "当前工作区：C:\\work\\project-recovered",
+      });
+      await expect(recoveredTrigger).toBeVisible();
+
+      // 手动路径输入改绑工作区。
+      await recoveredTrigger.click();
+      const manualInput = page.getByLabel("工作区目录路径");
+      await manualInput.fill("C:\\work\\project-manual");
+      await page.getByRole("button", { name: "绑定", exact: true }).click();
+      await expect(
+        page.getByRole("button", { name: "当前工作区：C:\\work\\project-manual" }),
+      ).toBeVisible();
+
+      // 解除绑定后退回纯对话模式并可正常发送。
+      await page.getByRole("button", { name: "当前工作区：C:\\work\\project-manual" }).click();
+      await page.getByRole("button", { name: "解除工作区绑定" }).click();
+      await expect(page.getByRole("button", { name: "绑定会话工作区" })).toBeVisible();
+
+      await composer.press("Enter");
+      await expect(page.getByLabel("对话记录")).toContainText("已收到：列出仓库文件");
+
+      const calls = await readInvokedCalls(page);
+      expect(calls.some((call) => call.cmd === "plugin:dialog|open")).toBe(true);
+      expect(
+        calls.filter((call) => call.cmd === "set_session_workspace").map((call) => call.args),
+      ).toEqual([
+        { input: { sessionId: "sess-ws", workspaceRoot: "C:\\work\\project-recovered" } },
+        { input: { sessionId: "sess-ws", workspaceRoot: "C:\\work\\project-manual" } },
+        { input: { sessionId: "sess-ws", workspaceRoot: null } },
+      ]);
+      expect(pageErrors).toEqual([]);
+    });
+
+    test("浏览器预览模式显示工作区不可用且不触发桌面 dialog 插件", async ({ page }, testInfo) => {
+      const pageErrors: string[] = [];
+      page.on("pageerror", (error) => pageErrors.push(error.message));
+
+      // 不注入 Tauri mock，模拟 `bun run dev` 纯浏览器预览。
+      await page.goto("/");
+      await expect(page.getByRole("heading", { name: "当前为浏览器预览模式" })).toBeVisible();
+
+      const trigger = page.getByRole("button", { name: "绑定会话工作区" });
+      await expect(trigger).toContainText("工作区不可用");
+      await trigger.click();
+
+      const popover = page.getByRole("dialog", { name: "会话工作区" });
+      await expect(popover).toBeVisible();
+      await expect(popover).toContainText("当前为浏览器预览模式，选择或绑定本地工作区仅在桌面应用中可用");
+      await expect(popover.getByRole("button", { name: "选择本地文件夹" })).toHaveCount(0);
+      await settle(page);
+      await page.screenshot({ path: testInfo.outputPath(`t023-preview-workspace-${scheme}.png`) });
+      expect(pageErrors).toEqual([]);
+    });
+
+    test("流内审批卡：普通/高风险形态、默认焦点落拒绝、审批收敛与停止中止", async ({ page }, testInfo) => {
+      const pageErrors: string[] = [];
+      page.on("pageerror", (error) => pageErrors.push(error.message));
+      const now = Date.now();
+
+      await installTauriMock(page, {
+        runtimeStatus: { platform: "windows", apiKeyConfigured: true },
+        initialSessions: [
+          {
+            id: "sess-app",
+            title: "流内审批验证",
+            model: "claude-sonnet-4-5",
+            workspaceRoot: "C:\\work\\zach-agent",
+            createdAtMs: now - 5_000,
+            updatedAtMs: now,
+            isActive: false,
+          },
+        ],
+        sendPlans: [
+          {
+            kind: "stream",
+            sessionId: "sess-app",
+            runId: "run-app",
+            chunks: [{ delayMs: 10, thinking: "先检查构建与敏感文件" }],
+            holdOpen: true,
+          },
+        ],
+      });
+      await page.goto("/");
+
+      const composer = page.getByLabel("输入消息");
+      await composer.fill("运行测试并核对外部配置");
+      await composer.press("Enter");
+
+      const transcript = page.getByLabel("对话记录");
+      await expect(transcript.getByRole("status")).toContainText("正在思考");
+      // 运行中工作区触发器必须禁用。
+      await expect(
+        page.getByRole("button", { name: "当前工作区：C:\\work\\zach-agent" }),
+      ).toBeDisabled();
+
+      // 1) 普通风险审批卡：三按钮、无左彩条、无阴影、默认焦点落“拒绝”、完整命令不截断。
+      const longCommand =
+        "cargo test --workspace --all-targets -- --nocapture --test-threads=4";
+      await emitMockEvent(page, "run-app", {
+        sessionId: "sess-app",
+        runId: "run-app",
+        seq: 20,
+        type: "approval_requested",
+        stepIndex: 0,
+        toolUseId: "tu-normal",
+        toolName: "terminal_exec",
+        arguments: { command: longCommand, cwd: "C:\\work\\zach-agent" },
+        reason: "执行终端命令需要用户审批",
+        riskLevel: "medium",
+      });
+
+      const normalCard = transcript.locator('[data-approval-card="tu-normal"]');
+      await expect(normalCard).toBeVisible();
+      await expect(normalCard).toContainText("请求执行终端命令");
+      await expect(normalCard).toContainText("普通风险");
+      await expect(normalCard).toContainText(longCommand);
+      await expect(normalCard.getByRole("button", { name: "始终允许" })).toBeVisible();
+      await expect(normalCard.getByRole("button", { name: "拒绝" })).toBeFocused();
+      await expect(normalCard.getByRole("button", { name: "仅本次允许" })).toBeVisible();
+
+      const normalStyles = await normalCard.evaluate((el) => {
+        const style = window.getComputedStyle(el);
+        return {
+          borderLeftWidth: style.borderLeftWidth,
+          borderTopWidth: style.borderTopWidth,
+          boxShadow: style.boxShadow,
+        };
+      });
+      expect(normalStyles).toEqual({
+        borderLeftWidth: "1px",
+        borderTopWidth: "1px",
+        boxShadow: "none",
+      });
+      await settle(page);
+      await page.screenshot({ path: testInfo.outputPath(`t023-approval-normal-${scheme}.png`) });
+
+      await normalCard.getByRole("button", { name: "仅本次允许" }).click();
+      await expect(normalCard).toHaveAttribute("data-approval-status", "approved");
+      await expect(normalCard.getByRole("status")).toHaveText("已允许本次");
+      await expect(normalCard.getByRole("button")).toHaveCount(0);
+
+      // 2) 高风险审批卡：隐藏“始终允许”、bg-warning-soft、完整外部路径不截断、默认焦点落“拒绝”。
+      const outsidePath =
+        "C:\\Users\\alice\\outside-workspace\\very-long-directory\\production-secrets\\settings.toml";
+      await emitMockEvent(page, "run-app", {
+        sessionId: "sess-app",
+        runId: "run-app",
+        seq: 21,
+        type: "approval_requested",
+        stepIndex: 0,
+        toolUseId: "tu-high",
+        toolName: "file_read",
+        arguments: { path: outsidePath },
+        reason: "目标路径位于当前会话工作区之外，需高风险审批",
+        riskLevel: "high",
+      });
+
+      const highCard = transcript.locator('[data-approval-card="tu-high"]');
+      await expect(highCard).toBeVisible();
+      await expect(highCard).toContainText("高风险");
+      await expect(highCard).toContainText(outsidePath);
+      await expect(highCard.locator("pre")).toHaveClass(/bg-warning-soft/);
+      await expect(highCard.getByRole("button", { name: "始终允许" })).toHaveCount(0);
+      await expect(highCard.getByRole("button", { name: "拒绝" })).toBeFocused();
+      await settle(page);
+      await page.screenshot({ path: testInfo.outputPath(`t023-approval-high-${scheme}.png`) });
+
+      await highCard.getByRole("button", { name: "拒绝" }).click();
+      await expect(highCard).toHaveAttribute("data-approval-status", "denied");
+      await expect(highCard.getByRole("status")).toHaveText("已拒绝：用户拒绝了本次工具调用");
+      await expect(highCard.getByRole("button")).toHaveCount(0);
+
+      // 3) 待审批期间按 Escape 触发 cancel_run，未决卡立即收敛为不可交互“已中止”。
+      await emitMockEvent(page, "run-app", {
+        sessionId: "sess-app",
+        runId: "run-app",
+        seq: 22,
+        type: "approval_requested",
+        stepIndex: 0,
+        toolUseId: "tu-abort",
+        toolName: "file_write",
+        arguments: { path: "C:\\work\\zach-agent\\notes.md" },
+        reason: "写入文件需要审批",
+        riskLevel: "medium",
+      });
+      const abortCard = transcript.locator('[data-approval-card="tu-abort"]');
+      await expect(abortCard).toBeVisible();
+      await expect(abortCard.getByRole("button", { name: "拒绝" })).toBeFocused();
+
+      await page.keyboard.press("Escape");
+      await expect(abortCard).toHaveAttribute("data-approval-status", "aborted");
+      await expect(abortCard.getByRole("status")).toHaveText("已中止");
+      await expect(abortCard.getByRole("button")).toHaveCount(0);
+      const stoppedLabel = transcript.getByText("已停止生成");
+      await expect(stoppedLabel).toBeVisible();
+      await stoppedLabel.scrollIntoViewIfNeeded();
+      await settle(page);
+      await page.screenshot({
+        path: testInfo.outputPath(`t023-approval-converged-${scheme}.png`),
+      });
+
+      const calls = await readInvokedCalls(page);
+      expect(
+        calls.filter((call) => call.cmd === "resolve_approval").map((call) => call.args),
+      ).toEqual([
+        {
+          input: {
+            sessionId: "sess-app",
+            runId: "run-app",
+            toolUseId: "tu-normal",
+            decision: "once",
+          },
+        },
+        {
+          input: {
+            sessionId: "sess-app",
+            runId: "run-app",
+            toolUseId: "tu-high",
+            decision: "deny",
+          },
+        },
+      ]);
+      expect(calls.some((call) => call.cmd === "cancel_run")).toBe(true);
+      expect(pageErrors).toEqual([]);
+    });
+
+    test("多会话并行：后台审批卡不抢当前焦点，切回后保持待审批并可提交始终允许", async ({ page }) => {
+      const pageErrors: string[] = [];
+      page.on("pageerror", (error) => pageErrors.push(error.message));
+      const now = Date.now();
+
+      await installTauriMock(page, {
+        runtimeStatus: { platform: "windows", apiKeyConfigured: true },
+        initialSessions: [
+          {
+            id: "sess-bg-1",
+            title: "后台待审批会话",
+            model: "claude-sonnet-4-5",
+            workspaceRoot: "C:\\work\\repo-1",
+            createdAtMs: now - 1_000,
+            updatedAtMs: now,
+            isActive: false,
+          },
+          {
+            id: "sess-fg-2",
+            title: "当前输入会话",
+            model: "claude-sonnet-4-5",
+            workspaceRoot: "C:\\work\\repo-2",
+            createdAtMs: now - 2_000,
+            updatedAtMs: now - 1_000,
+            isActive: false,
+          },
+        ],
+        sendPlans: [
+          {
+            kind: "stream",
+            sessionId: "sess-bg-1",
+            runId: "run-bg-1",
+            chunks: [{ delayMs: 10, thinking: "后台处理中" }],
+            holdOpen: true,
+          },
+        ],
+      });
+      await page.goto("/");
+
+      const composer = page.getByLabel("输入消息");
+      await composer.fill("在后台改写文档");
+      await composer.press("Enter");
+      await expect(page.getByLabel("对话记录").getByRole("status")).toContainText("正在思考");
+
+      // 切换到另一个会话并聚焦输入框。
+      await page.locator('[data-session-id="sess-fg-2"] > button').click();
+      await composer.click();
+      await expect(composer).toBeFocused();
+
+      // 后台会话触发审批请求：不得抢走当前会话焦点，也不得在当前会话渲染审批卡。
+      await emitMockEvent(page, "run-bg-1", {
+        sessionId: "sess-bg-1",
+        runId: "run-bg-1",
+        seq: 30,
+        type: "approval_requested",
+        stepIndex: 0,
+        toolUseId: "tu-bg",
+        toolName: "file_write",
+        arguments: { path: "C:\\work\\repo-1\\CHANGELOG.md" },
+        reason: "写入文件需要用户审批",
+        riskLevel: "medium",
+      });
+
+      await expect(composer).toBeFocused();
+      await expect(page.locator('[data-approval-card="tu-bg"]')).toHaveCount(0);
+
+      // 切回后台会话：待审批卡仍在，焦点落“拒绝”，点击“始终允许”正常收敛。
+      await page.locator('[data-session-id="sess-bg-1"] > button').click();
+      const bgCard = page.locator('[data-approval-card="tu-bg"]');
+      await expect(bgCard).toBeVisible();
+      await expect(bgCard.getByRole("button", { name: "拒绝" })).toBeFocused();
+
+      await bgCard.getByRole("button", { name: "始终允许" }).click();
+      await expect(bgCard).toHaveAttribute("data-approval-status", "approved");
+      await expect(bgCard.getByRole("status")).toHaveText("已设为始终允许");
+
+      await finishMockRun(page, "run-bg-1", "completed");
+      expect(pageErrors).toEqual([]);
+    });
+  });
+}

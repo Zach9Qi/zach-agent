@@ -462,18 +462,23 @@ describe("design-guard：合法写法不被误伤", () => {
     expect(await guard(code)).toEqual([]);
   });
 
-  it("当前 src 全部源码零 design-guard 报错、零豁免", async () => {
-    const results = await eslint.lintFiles(["src"]);
-    const errors = results.flatMap((r) => r.messages.filter((m) => m.ruleId === RULE).map((m) => `${r.filePath}: ${m.message}`));
-    expect(errors).toEqual([]);
-    // LintResult.source 只在有报错时才带原文，豁免要直接扫源码；本文件的豁免样例不算。
-    const sources = import.meta.glob<string>("/src/**/*.{ts,tsx}", { query: "?raw", import: "default", eager: true });
-    const waived = Object.entries(sources)
-      .filter(([path, text]) => !path.endsWith("/design-guard.test.ts") && text.includes("design-waiver"))
-      .map(([path]) => path);
-    expect(Object.keys(sources).length).toBeGreaterThan(5);
-    expect(waived).toEqual([]);
-  });
+  // 全量扫描 src/ 随任务迭代增长，在 2 vCPU CI 与并行 Vitest worker 竞争下易超默认 5s，显式给足 30s 超时。
+  it(
+    "当前 src 全部源码零 design-guard 报错、零豁免",
+    async () => {
+      const results = await eslint.lintFiles(["src"]);
+      const errors = results.flatMap((r) => r.messages.filter((m) => m.ruleId === RULE).map((m) => `${r.filePath}: ${m.message}`));
+      expect(errors).toEqual([]);
+      // LintResult.source 只在有报错时才带原文，豁免要直接扫源码；本文件的豁免样例不算。
+      const sources = import.meta.glob<string>("/src/**/*.{ts,tsx}", { query: "?raw", import: "default", eager: true });
+      const waived = Object.entries(sources)
+        .filter(([path, text]) => !path.endsWith("/design-guard.test.ts") && text.includes("design-waiver"))
+        .map(([path]) => path);
+      expect(Object.keys(sources).length).toBeGreaterThan(5);
+      expect(waived).toEqual([]);
+    },
+    30_000,
+  );
 });
 
 describe("design-guard：design-waiver 豁免", () => {

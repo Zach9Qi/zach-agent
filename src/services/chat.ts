@@ -1,4 +1,5 @@
 import { Channel, invoke } from "@tauri-apps/api/core";
+import { open } from "@tauri-apps/plugin-dialog";
 
 import type {
   CancelRunAck,
@@ -8,17 +9,23 @@ import type {
   IpcError,
   IpcErrorCode,
   RenameSessionInput,
+  ResolveApprovalAck,
+  ResolveApprovalInput,
   RuntimeStatusDto,
   SaveConnectionConfigInput,
   SendMessageInput,
   SessionDetailDto,
   SessionIdInput,
   SessionSummaryDto,
+  SetSessionWorkspaceInput,
   StartRunAck,
 } from "@/types/chat";
 
+import { isTauriDesktop } from "./window";
+
 const IPC_ERROR_CODES: ReadonlySet<IpcErrorCode> = new Set([
   "INVALID_INPUT",
+  "INVALID_WORKSPACE",
   "MISSING_API_KEY",
   "CREDENTIAL_ERROR",
   "RUN_ALREADY_ACTIVE",
@@ -26,6 +33,14 @@ const IPC_ERROR_CODES: ReadonlySet<IpcErrorCode> = new Set([
   "STORAGE_ERROR",
   "INTERNAL_ERROR",
 ]);
+
+function previewRuntimeUnavailableError(feature: string): IpcError {
+  return {
+    code: "INTERNAL_ERROR",
+    message: `当前为浏览器预览模式，${feature}仅在桌面应用中可用`,
+    retryable: false,
+  };
+}
 
 export function isIpcError(value: unknown): value is IpcError {
   if (typeof value !== "object" || value === null) return false;
@@ -184,6 +199,51 @@ export async function renameSession(input: RenameSessionInput): Promise<SessionS
 export async function deleteSession(input: SessionIdInput): Promise<DeleteSessionAck> {
   try {
     return await invoke<DeleteSessionAck>("delete_session", { input });
+  } catch (error) {
+    throw normalizeIpcError(error);
+  }
+}
+
+export async function setSessionWorkspace(input: SetSessionWorkspaceInput): Promise<SessionSummaryDto> {
+  if (!isTauriDesktop()) {
+    throw previewRuntimeUnavailableError("绑定本地工作区");
+  }
+  try {
+    return await invoke<SessionSummaryDto>("set_session_workspace", { input });
+  } catch (error) {
+    throw normalizeIpcError(error);
+  }
+}
+
+export async function resolveApproval(input: ResolveApprovalInput): Promise<ResolveApprovalAck> {
+  if (!isTauriDesktop()) {
+    throw previewRuntimeUnavailableError("提交工具审批决策");
+  }
+  try {
+    return await invoke<ResolveApprovalAck>("resolve_approval", { input });
+  } catch (error) {
+    throw normalizeIpcError(error);
+  }
+}
+
+// 浏览器预览下直接返回 null，绝不触发 tauri-plugin-dialog 插件调用（ADR-0012 第 3 节）。
+export async function pickWorkspaceDirectory(): Promise<string | null> {
+  if (!isTauriDesktop()) {
+    return null;
+  }
+  try {
+    const selected = await open({
+      directory: true,
+      multiple: false,
+      title: "选择会话工作区目录",
+    });
+    if (typeof selected === "string" && selected.length > 0) {
+      return selected;
+    }
+    if (Array.isArray(selected) && typeof selected[0] === "string" && selected[0].length > 0) {
+      return selected[0];
+    }
+    return null;
   } catch (error) {
     throw normalizeIpcError(error);
   }

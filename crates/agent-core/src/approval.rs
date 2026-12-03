@@ -68,6 +68,42 @@ impl ApprovalBroker {
             .any(|slot| slot.decision.is_none() && slot.request.tool_use_id == tool_use_id)
     }
 
+    /// 按 `(session_id, tool_use_id)` 复合键读取当前待审批请求快照，避免多会话并发复用短 ID 误命中。
+    #[must_use]
+    pub fn pending_request_for(
+        &self,
+        session_id: &str,
+        tool_use_id: &str,
+    ) -> Option<ApprovalRequest> {
+        let guard = self
+            .shared
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
+        guard
+            .slots
+            .values()
+            .find(|slot| {
+                slot.decision.is_none()
+                    && slot.request.session_id == session_id
+                    && slot.request.tool_use_id == tool_use_id
+            })
+            .map(|slot| slot.request.clone())
+    }
+
+    /// 按 `(session_id, tool_use_id)` 复合键查询目标是否正处于待审批挂起状态。
+    #[must_use]
+    pub fn is_pending_for(&self, session_id: &str, tool_use_id: &str) -> bool {
+        let guard = self
+            .shared
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
+        guard.slots.values().any(|slot| {
+            slot.decision.is_none()
+                && slot.request.session_id == session_id
+                && slot.request.tool_use_id == tool_use_id
+        })
+    }
+
     /// 为指定 `tool_use_id` 提交审批裁决并唤醒挂起任务；未命中或已处理时返回 `false`。
     pub fn resolve(&self, tool_use_id: &str, decision: ApprovalDecision) -> bool {
         let mut wake_target = None;
@@ -82,6 +118,37 @@ impl ApprovalBroker {
                 .values_mut()
                 .find(|slot| slot.decision.is_none() && slot.request.tool_use_id == tool_use_id)
             {
+                slot.decision = Some(decision);
+                wake_target = slot.waker.take();
+                matched = true;
+            }
+        }
+        // 在锁外唤醒，防止自定义 Waker 回调查询 pending_requests() 或 drop future 时重入死锁。
+        if let Some(waker) = wake_target {
+            waker.wake();
+        }
+        matched
+    }
+
+    /// 按 `(session_id, tool_use_id)` 复合键提交审批裁决并唤醒挂起任务；未命中或已处理时返回 `false`。
+    pub fn resolve_for(
+        &self,
+        session_id: &str,
+        tool_use_id: &str,
+        decision: ApprovalDecision,
+    ) -> bool {
+        let mut wake_target = None;
+        let mut matched = false;
+        {
+            let mut guard = self
+                .shared
+                .lock()
+                .unwrap_or_else(|poisoned| poisoned.into_inner());
+            if let Some(slot) = guard.slots.values_mut().find(|slot| {
+                slot.decision.is_none()
+                    && slot.request.session_id == session_id
+                    && slot.request.tool_use_id == tool_use_id
+            }) {
                 slot.decision = Some(decision);
                 wake_target = slot.waker.take();
                 matched = true;

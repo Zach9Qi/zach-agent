@@ -680,6 +680,7 @@ async fn send_message_streams_ordered_events_isolates_thinking_opaque_and_allows
             SendMessageInput {
                 session_id: None,
                 content: "你好，第一句".into(),
+                workspace_root: None,
             },
             ch1,
         )
@@ -790,6 +791,7 @@ async fn send_message_streams_ordered_events_isolates_thinking_opaque_and_allows
             SendMessageInput {
                 session_id: Some(ack1.session_id.clone()),
                 content: "继续第二句".into(),
+                workspace_root: None,
             },
             ch2,
         )
@@ -810,6 +812,7 @@ async fn send_message_streams_ordered_events_isolates_thinking_opaque_and_allows
             SendMessageInput {
                 session_id: Some(ack1.session_id.clone()),
                 content: "立刻第三句".into(),
+                workspace_root: None,
             },
             ch3,
         )
@@ -864,6 +867,7 @@ async fn send_message_streams_ordered_events_isolates_thinking_opaque_and_allows
             SendMessageInput {
                 session_id: None,
                 content: "验证 bearer".into(),
+                workspace_root: None,
             },
             ch_bearer,
         )
@@ -894,6 +898,7 @@ async fn send_message_synchronously_rejects_precheck_failures_and_reentry() {
             SendMessageInput {
                 session_id: None,
                 content: "   \n ".into(),
+                workspace_root: None,
             },
             ch,
         )
@@ -910,6 +915,7 @@ async fn send_message_synchronously_rejects_precheck_failures_and_reentry() {
             SendMessageInput {
                 session_id: None,
                 content: "你好".into(),
+                workspace_root: None,
             },
             ch,
         )
@@ -939,6 +945,7 @@ async fn send_message_synchronously_rejects_precheck_failures_and_reentry() {
             SendMessageInput {
                 session_id: None,
                 content: "你好".into(),
+                workspace_root: None,
             },
             ch_blank,
         )
@@ -970,6 +977,7 @@ async fn send_message_synchronously_rejects_precheck_failures_and_reentry() {
             SendMessageInput {
                 session_id: None,
                 content: "你好".into(),
+                workspace_root: None,
             },
             ch,
         )
@@ -1032,6 +1040,7 @@ async fn send_message_synchronously_rejects_precheck_failures_and_reentry() {
             SendMessageInput {
                 session_id: Some("nonexistent-session".into()),
                 content: "你好".into(),
+                workspace_root: None,
             },
             ch_missing,
         )
@@ -1046,6 +1055,7 @@ async fn send_message_synchronously_rejects_precheck_failures_and_reentry() {
             SendMessageInput {
                 session_id: None,
                 content: "慢请求".into(),
+                workspace_root: None,
             },
             ch_active,
         )
@@ -1061,6 +1071,7 @@ async fn send_message_synchronously_rejects_precheck_failures_and_reentry() {
             SendMessageInput {
                 session_id: Some(ack_active.session_id.clone()),
                 content: "重入消息".into(),
+                workspace_root: None,
             },
             ch_reentry,
         )
@@ -1076,6 +1087,7 @@ async fn send_message_synchronously_rejects_precheck_failures_and_reentry() {
             SendMessageInput {
                 session_id: None,
                 content: "另一个会话".into(),
+                workspace_root: None,
             },
             ch_other,
         )
@@ -1171,6 +1183,7 @@ async fn cancel_run_is_idempotent_and_converges_to_single_cancelled_terminal() {
             SendMessageInput {
                 session_id: None,
                 content: "写一篇长文".into(),
+                workspace_root: None,
             },
             ch,
         )
@@ -1233,6 +1246,7 @@ async fn cancel_run_is_idempotent_and_converges_to_single_cancelled_terminal() {
             SendMessageInput {
                 session_id: Some(ack.session_id),
                 content: "省略 runId 取消测试".into(),
+                workspace_root: None,
             },
             ch2,
         )
@@ -1322,6 +1336,7 @@ async fn provider_401_and_midstream_drop_emit_single_redacted_failed_terminal() 
             SendMessageInput {
                 session_id: None,
                 content: "触发 401".into(),
+                workspace_root: None,
             },
             ch1,
         )
@@ -1367,6 +1382,7 @@ async fn provider_401_and_midstream_drop_emit_single_redacted_failed_terminal() 
             SendMessageInput {
                 session_id: None,
                 content: "触发断连".into(),
+                workspace_root: None,
             },
             ch2,
         )
@@ -1431,6 +1447,7 @@ async fn max_steps_exceeded_unlocks_before_single_terminal_event() {
             SendMessageInput {
                 session_id: None,
                 content: "循环工具调用".into(),
+                workspace_root: None,
             },
             ch,
         )
@@ -1519,6 +1536,15 @@ impl Storage for PanickingLoadStorage {
         self.inner.rename_session(session_id, title)
     }
 
+    fn update_session_workspace<'a>(
+        &'a self,
+        session_id: &'a str,
+        workspace_root: Option<&'a str>,
+    ) -> BoxFuture<'a, Result<Option<SessionRecord>, CoreError>> {
+        self.inner
+            .update_session_workspace(session_id, workspace_root)
+    }
+
     fn delete_session<'a>(&'a self, session_id: &'a str) -> BoxFuture<'a, Result<bool, CoreError>> {
         self.inner.delete_session(session_id)
     }
@@ -1561,6 +1587,7 @@ async fn background_panic_and_abort_unlock_before_single_fallback_failed_termina
             SendMessageInput {
                 session_id: None,
                 content: "触发 panic".into(),
+                workspace_root: None,
             },
             ch_p,
         )
@@ -1597,6 +1624,7 @@ async fn background_panic_and_abort_unlock_before_single_fallback_failed_termina
             SendMessageInput {
                 session_id: Some(ack_p.session_id),
                 content: "panic 后恢复".into(),
+                workspace_root: None,
             },
             ch_recover,
         )
@@ -1640,6 +1668,7 @@ async fn background_panic_and_abort_unlock_before_single_fallback_failed_termina
             SendMessageInput {
                 session_id: None,
                 content: "将被 abort".into(),
+                workspace_root: None,
             },
             ch_a,
         )
@@ -1679,6 +1708,7 @@ async fn background_panic_and_abort_unlock_before_single_fallback_failed_termina
             SendMessageInput {
                 session_id: Some(ack_a.session_id),
                 content: "abort 后续聊".into(),
+                workspace_root: None,
             },
             ch_after_abort,
         )
@@ -1801,6 +1831,7 @@ async fn sqlite_persistence_recovers_after_restart_and_enforces_rename_and_delet
                 SendMessageInput {
                     session_id: None,
                     content: "你好，请记住这个项目".into(),
+                    workspace_root: None,
                 },
                 channel,
             )
@@ -1913,6 +1944,7 @@ async fn sqlite_persistence_recovers_after_restart_and_enforces_rename_and_delet
             SendMessageInput {
                 session_id: Some(session_id.clone()),
                 content: "继续上一轮".into(),
+                workspace_root: None,
             },
             channel2,
         )
@@ -2019,6 +2051,15 @@ impl Storage for GatedDeleteStorage {
         self.inner.rename_session(session_id, title)
     }
 
+    fn update_session_workspace<'a>(
+        &'a self,
+        session_id: &'a str,
+        workspace_root: Option<&'a str>,
+    ) -> BoxFuture<'a, Result<Option<SessionRecord>, CoreError>> {
+        self.inner
+            .update_session_workspace(session_id, workspace_root)
+    }
+
     fn delete_session<'a>(&'a self, session_id: &'a str) -> BoxFuture<'a, Result<bool, CoreError>> {
         let entered = Arc::clone(&self.entered);
         let release = Arc::clone(&self.release);
@@ -2117,6 +2158,7 @@ async fn toctou_delete_and_send_message_race_is_mutually_exclusive_and_never_lea
             SendMessageInput {
                 session_id: None,
                 content: "运行中禁止删除".into(),
+                workspace_root: None,
             },
             ch_a,
         )
@@ -2159,6 +2201,7 @@ async fn toctou_delete_and_send_message_race_is_mutually_exclusive_and_never_lea
             id: "sess-del-gate".into(),
             title: "删除互斥测试".into(),
             model: Some(DEFAULT_MODEL.into()),
+            workspace_root: None,
             created_at_ms: 100,
             updated_at_ms: 100,
         })
@@ -2202,6 +2245,7 @@ async fn toctou_delete_and_send_message_race_is_mutually_exclusive_and_never_lea
             SendMessageInput {
                 session_id: Some("sess-del-gate".into()),
                 content: "并发发消息".into(),
+                workspace_root: None,
             },
             ch_b,
         )
@@ -2249,6 +2293,7 @@ async fn toctou_delete_and_send_message_race_is_mutually_exclusive_and_never_lea
             id: "sess-race-window".into(),
             title: "窗口期被删会话".into(),
             model: Some(DEFAULT_MODEL.into()),
+            workspace_root: None,
             created_at_ms: 100,
             updated_at_ms: 100,
         })
@@ -2272,6 +2317,7 @@ async fn toctou_delete_and_send_message_race_is_mutually_exclusive_and_never_lea
                 SendMessageInput {
                     session_id: Some("sess-race-window".into()),
                     content: "窗口期并发消息".into(),
+                    workspace_root: None,
                 },
                 ch_c,
             )
@@ -2479,6 +2525,7 @@ async fn mock_tool_run_streams_redacted_tool_events_and_projects_persisted_steps
             SendMessageInput {
                 session_id: None,
                 content: "读一下 README".into(),
+                workspace_root: None,
             },
             channel,
         )
@@ -2608,6 +2655,7 @@ async fn tool_cancel_and_tool_failure_close_steps_without_extra_step_finished() 
             SendMessageInput {
                 session_id: None,
                 content: "跑个慢工具".into(),
+                workspace_root: None,
             },
             channel,
         )
@@ -2687,6 +2735,7 @@ async fn tool_cancel_and_tool_failure_close_steps_without_extra_step_finished() 
             SendMessageInput {
                 session_id: None,
                 content: "跑个会失败的工具".into(),
+                workspace_root: None,
             },
             channel_b,
         )
