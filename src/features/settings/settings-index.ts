@@ -1,0 +1,295 @@
+import type { ProviderProfileDto, SecurityPolicyDto, SettingsTabId } from "@/types/chat";
+
+export type { SettingsTabId };
+
+export interface SettingsTabMeta {
+  id: SettingsTabId;
+  label: string;
+  description: string;
+}
+
+export const SETTINGS_TABS: readonly SettingsTabMeta[] = [
+  { id: "general", label: "通用", description: "外观主题与基础偏好" },
+  { id: "providers", label: "模型与连接", description: "多协议连接配置、密钥与可用模型" },
+  { id: "security", label: "安全与权限", description: "默认工具权限、自定义审批规则与禁用路径" },
+  { id: "about", label: "关于", description: "应用版本与桌面运行环境" },
+];
+
+// 空搜索态提示词单一真相源：UI 提示文案与结构测试共同引用，防止示例词搜不到自身。
+export const SEARCH_EXAMPLE_KEYWORDS = [
+  "外观",
+  "模型",
+  "密钥",
+  "终端",
+  "禁用路径",
+  "版本",
+] as const;
+
+export const GENERAL_APPEARANCE_KEYWORDS = [
+  "通用",
+  "外观主题与基础偏好",
+  "外观",
+  "主题外观",
+  "主题",
+  "深色",
+  "浅色",
+  "暗色",
+  "亮色",
+  "跟随系统",
+  "自动匹配操作系统深浅模式",
+  "配色",
+  "general",
+  "appearance",
+  "theme",
+  "dark",
+  "light",
+  "system",
+].join(" ");
+
+export const PROVIDERS_SECTION_KEYWORDS = [
+  "模型与连接",
+  "多协议连接配置、密钥与可用模型",
+  "模型与连接配置",
+  "新增连接配置",
+  "新增配置",
+  "配置名称",
+  "协议类型",
+  "Base URL",
+  "认证模式",
+  "系统提示词角色",
+  "输出上限字段",
+  "流式用量统计",
+  "会话状态模式",
+  "API 密钥",
+  "钥匙串状态",
+  "系统钥匙串",
+  "清除密钥",
+  "同步可用模型",
+  "同步模型",
+  "手动添加模型",
+  "自定义模型",
+  "可用模型列表",
+  "网关",
+  "model",
+  "provider",
+  "profile",
+  "api",
+  "key",
+  "keychain",
+  "base url",
+  "sync",
+  "custom",
+  "anthropic",
+  "openai",
+  "chat",
+  "completions",
+  "responses",
+].join(" ");
+
+export const SECURITY_BASELINE_KEYWORDS = [
+  "高危命令拒绝基线",
+  "强制开启",
+  "内置拦截根目录递归删除",
+  "磁盘格式化",
+  "远程脚本管道执行",
+  "提权",
+  "编码混淆命令",
+  "终端",
+  "terminal_exec",
+].join(" ");
+
+export const SECURITY_BUILTIN_KEYWORDS = [
+  "安全与权限",
+  "默认工具权限、自定义审批规则与禁用路径",
+  "默认工具权限",
+  "读取文件（file_read）",
+  "列举目录（file_list）",
+  "写入文件（file_write）",
+  "编辑文件（file_edit）",
+  "受控终端（terminal_exec）",
+  "工作区内默认策略",
+  "越界路径",
+  "允许",
+  "每次询问",
+  "一律拒绝",
+  SECURITY_BASELINE_KEYWORDS,
+  "security",
+  "policy",
+  "builtin",
+  "tool",
+  "file_read",
+  "file_list",
+  "file_write",
+  "file_edit",
+  "terminal_exec",
+  "allow",
+  "ask",
+  "deny",
+].join(" ");
+
+export const SECURITY_CUSTOM_RULES_KEYWORDS = [
+  "安全与权限",
+  "默认工具权限、自定义审批规则与禁用路径",
+  "自定义审批规则",
+  "新增自定义规则",
+  "新增规则",
+  "规则 ID",
+  "策略动作",
+  "风险级别",
+  "目标工具",
+  "工作区边界",
+  "路径模式",
+  "命令模式",
+  "规则说明",
+  "仅工作区内",
+  "仅工作区外",
+  "任意位置",
+  "允许",
+  "询问",
+  "拒绝",
+  "security",
+  "policy",
+  "custom",
+  "rule",
+  "approval",
+  "allow",
+  "ask",
+  "deny",
+  "risk",
+  "boundary",
+].join(" ");
+
+export const SECURITY_DENIED_PATHS_KEYWORDS = [
+  "安全与权限",
+  "默认工具权限、自定义审批规则与禁用路径",
+  "敏感路径禁用模式",
+  "新增禁用路径",
+  "当前禁用模式",
+  "禁用路径",
+  "敏感路径",
+  "禁用模式",
+  "黑名单",
+  "文件沙箱",
+  "受控终端",
+  "策略引擎",
+  "恢复默认",
+  "security",
+  "policy",
+  "denied",
+  "path",
+  "pattern",
+  ".env",
+  "secrets",
+  "pem",
+  "key",
+].join(" ");
+
+export const ABOUT_SECTION_KEYWORDS = [
+  "关于",
+  "应用版本与桌面运行环境",
+  "版本信息",
+  "桌面壳",
+  "内核",
+  "平台",
+  "诊断",
+  "桌面运行时",
+  "about",
+  "version",
+  "platform",
+  "runtime",
+  "zach-agent",
+  "agent-core",
+].join(" ");
+
+export function tokenizeQuery(query: string): string[] {
+  return query
+    .trim()
+    .toLowerCase()
+    .split(/\s+/)
+    .filter((token) => token.length > 0);
+}
+
+// 多词 AND 匹配：所有搜索词均须在拼接文本（或其去空白紧凑串，兼容中文连写）中出现（大小写不敏感）。
+export function matchSettingsQuery(
+  query: string,
+  ...haystacks: ReadonlyArray<string | null | undefined>
+): boolean {
+  const tokens = tokenizeQuery(query);
+  if (tokens.length === 0) return true;
+  const corpus = haystacks.filter((item): item is string => Boolean(item)).join(" ").toLowerCase();
+  const compactCorpus = corpus.replace(/\s+/g, "");
+  return tokens.every((token) => corpus.includes(token) || compactCorpus.includes(token));
+}
+
+export function profileMatchesQuery(profile: ProviderProfileDto, query: string): boolean {
+  return matchSettingsQuery(
+    query,
+    profile.name,
+    profile.id,
+    profile.protocol,
+    profile.baseUrl,
+    ...profile.syncedModels,
+    ...profile.customModels,
+  );
+}
+
+export interface SettingsSearchMatch {
+  general: boolean;
+  providers: boolean;
+  securityBuiltin: boolean;
+  securityCustomRules: boolean;
+  securityDeniedPaths: boolean;
+  about: boolean;
+}
+
+export function evaluateSettingsSearch(
+  query: string,
+  profiles: readonly ProviderProfileDto[],
+  policy: SecurityPolicyDto | null,
+): SettingsSearchMatch {
+  if (tokenizeQuery(query).length === 0) {
+    return {
+      general: true,
+      providers: true,
+      securityBuiltin: true,
+      securityCustomRules: true,
+      securityDeniedPaths: true,
+      about: true,
+    };
+  }
+
+  const general = matchSettingsQuery(query, GENERAL_APPEARANCE_KEYWORDS);
+  const providers =
+    matchSettingsQuery(query, PROVIDERS_SECTION_KEYWORDS) ||
+    profiles.some((profile) => profileMatchesQuery(profile, query));
+
+  const securityBuiltin = matchSettingsQuery(query, SECURITY_BUILTIN_KEYWORDS);
+  const customRules = policy?.customRules ?? [];
+  const securityCustomRules =
+    matchSettingsQuery(query, SECURITY_CUSTOM_RULES_KEYWORDS) ||
+    customRules.some((rule) =>
+      matchSettingsQuery(
+        query,
+        rule.id,
+        rule.effect,
+        rule.toolName,
+        rule.pathPattern,
+        rule.commandPattern,
+        rule.reason,
+      ),
+    );
+  const deniedPatterns = policy?.deniedPathPatterns ?? [];
+  const securityDeniedPaths =
+    matchSettingsQuery(query, SECURITY_DENIED_PATHS_KEYWORDS) ||
+    deniedPatterns.some((pattern) => matchSettingsQuery(query, pattern));
+  const about = matchSettingsQuery(query, ABOUT_SECTION_KEYWORDS);
+
+  return {
+    general,
+    providers,
+    securityBuiltin,
+    securityCustomRules,
+    securityDeniedPaths,
+    about,
+  };
+}

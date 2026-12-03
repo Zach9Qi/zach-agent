@@ -24,11 +24,16 @@ function trackPageErrors(page: Page) {
   return { pageErrors, consoleErrors };
 }
 
+async function selectCustomOption(page: Page, label: string, optionLabel: string): Promise<void> {
+  await page.getByRole("combobox", { name: label }).click();
+  await page.getByRole("listbox").getByRole("option", { name: optionLabel, exact: true }).click();
+}
+
 for (const scheme of ["light", "dark"] as const) {
-  test.describe(`T-024 设置页多协议多配置、安全策略与输入舱模型切换（${scheme}）`, () => {
+  test.describe(`T-024/T-028 独立多 Tab 设置页、自定义 Select、多协议配置与安全策略（${scheme}）`, () => {
     test.use({ colorScheme: scheme });
 
-    test("同协议多配置管理、/v1/models 同步保留自定义模型、安全策略持久化与 ModelSwitcher 浮层切换", async ({
+    test("同协议多配置管理、/v1/models 同步保留自定义模型、安全策略持久化、设置搜索与 ModelSwitcher 浮层切换", async ({
       page,
     }, testInfo) => {
       const errors = trackPageErrors(page);
@@ -111,20 +116,33 @@ for (const scheme of ["light", "dark"] as const) {
         page.getByRole("button", { name: "模型配置：deepseek-chat" }),
       ).toBeVisible();
 
-      // 2. 通过浮层底部直达设置页。
+      // 2. 通过浮层底部直达独立设置全页“模型与连接”Tab，聊天侧栏隐藏。
       await page.getByRole("button", { name: "模型配置：deepseek-chat" }).click();
       await page.getByRole("button", { name: "管理连接与模型..." }).click();
-      await expect(page.getByRole("heading", { level: 1, name: "设置" })).toBeVisible();
-      await expect(page.getByText("高危命令拒绝基线", { exact: true })).toBeVisible();
-      await expect(page.getByText("强制开启", { exact: true })).toBeVisible();
+      await expect(page.getByRole("navigation", { name: "侧栏" })).toHaveCount(0);
+      await expect(page.getByRole("navigation", { name: "设置导航" })).toBeVisible();
+      await expect(page.getByRole("heading", { level: 1, name: "模型与连接" })).toBeVisible();
       await settle(page);
       await page.screenshot({
-        path: testInfo.outputPath(`t024-settings-overview-${scheme}.png`),
-        fullPage: true,
+        path: testInfo.outputPath(`t028-settings-providers-${scheme}.png`),
       });
 
-      // 3. 展开第一个配置编辑态：同步模型并验证保留自定义模型、关键字筛选与保存。
-      await page.getByRole("button", { name: "编辑" }).first().click();
+      // 2b. 切到“通用”Tab 并展开自定义 Select 核验样式（全页零原生 <select>）。
+      await expect(page.locator("select")).toHaveCount(0);
+      await page.getByRole("tab", { name: "通用" }).click();
+      await expect(page.getByRole("heading", { level: 1, name: "通用" })).toBeVisible();
+      await page.getByRole("combobox", { name: "主题外观" }).click();
+      await expect(page.getByRole("listbox")).toBeVisible();
+      await settle(page);
+      await page.screenshot({
+        path: testInfo.outputPath(`t028-custom-select-${scheme}.png`),
+      });
+      await page.keyboard.press("Escape");
+      await expect(page.getByRole("listbox")).toHaveCount(0);
+
+      // 3. 切回“模型与连接”Tab 展开第一个配置编辑态：同步模型并验证保留自定义模型、关键字筛选与保存。
+      await page.getByRole("tab", { name: "模型与连接" }).click();
+      await page.getByRole("button", { name: "编辑 Anthropic 官方" }).click();
       await page.getByRole("button", { name: "同步模型" }).click();
       const modelList = page.getByRole("list", { name: "模型列表" });
       await expect(modelList.getByText("claude-opus-4-1")).toBeVisible();
@@ -137,39 +155,68 @@ for (const scheme of ["light", "dark"] as const) {
       await filterInput.fill("");
       await settle(page);
       await page.screenshot({
-        path: testInfo.outputPath(`t024-settings-profile-editor-${scheme}.png`),
-        fullPage: true,
+        path: testInfo.outputPath(`t028-settings-profile-editor-${scheme}.png`),
       });
 
       await page.getByRole("button", { name: "保存配置" }).click();
       await expect(page.getByText("连接配置已保存")).toBeVisible();
 
-      // 4. 配置安全策略：修改内置工具默认动作、新增自定义规则、新增禁用路径并持久化保存。
-      await page.getByLabel("写入文件（file_write）").selectOption("allow");
-      await page.getByLabel("编辑文件（file_edit）").selectOption("deny");
+      // 4. 切到“安全与权限”Tab：验证高危基线，使用自定义 Select 修改默认权限、新增规则、新增禁用路径并保存。
+      await page.getByRole("tab", { name: "安全与权限" }).click();
+      await expect(page.getByRole("heading", { level: 1, name: "安全与权限" })).toBeVisible();
+      await expect(page.getByText("高危命令拒绝基线", { exact: true })).toBeVisible();
+      await expect(page.getByText("强制开启", { exact: true })).toBeVisible();
+
+      await selectCustomOption(page, "写入文件（file_write）", "允许（工作区内）");
+      await selectCustomOption(page, "编辑文件（file_edit）", "一律拒绝");
       await page.getByRole("button", { name: "新增规则" }).click();
-      await page.getByLabel("策略动作").selectOption("allow");
-      await page.getByLabel("目标工具").selectOption("terminal_exec");
+      await selectCustomOption(page, "策略动作", "允许（allow）");
+      await selectCustomOption(page, "目标工具", "terminal_exec（受控终端）");
       await page.getByLabel("命令模式（可选）").fill("git status*");
       await page.getByLabel("规则说明").fill("允许只读 git status");
       await settle(page);
       await page.screenshot({
-        path: testInfo.outputPath(`t024-settings-policy-editor-${scheme}.png`),
-        fullPage: true,
+        path: testInfo.outputPath(`t028-settings-security-editor-${scheme}.png`),
       });
 
       await page.getByRole("button", { name: "应用规则" }).click();
       await page.getByLabel("新增禁用路径").fill("**/*.secret");
-      await page.getByRole("button", { name: "添加", exact: true }).last().click();
+      await page.getByRole("button", { name: "添加", exact: true }).click();
       await expect(page.getByRole("list", { name: "禁用路径列表" })).toContainText("**/*.secret");
 
       await page.getByRole("button", { name: "保存安全策略" }).click();
       await expect(page.getByText(/安全策略已持久化保存/)).toBeVisible();
-      await page.getByRole("button", { name: "保存安全策略" }).scrollIntoViewIfNeeded();
+
+      // 5. 跨分类实时搜索设置项 + 空结果态验证。
+      const searchBox = page.getByRole("searchbox", { name: "搜索设置" });
+      await searchBox.fill("terminal_exec");
+      await expect(page.getByRole("banner")).toContainText("搜索结果");
+      await expect(page.getByRole("heading", { level: 1, name: "搜索结果" })).toBeVisible();
+      await expect(page.getByRole("combobox", { name: "受控终端（terminal_exec）" })).toBeVisible();
       await settle(page);
       await page.screenshot({
-        path: testInfo.outputPath(`t024-settings-denied-paths-${scheme}.png`),
+        path: testInfo.outputPath(`t028-settings-search-${scheme}.png`),
       });
+
+      await searchBox.fill("不存在的设置项xyz");
+      await expect(page.getByRole("heading", { level: 2, name: "未找到匹配的设置项" })).toBeVisible();
+      await settle(page);
+      await page.screenshot({
+        path: testInfo.outputPath(`t028-settings-search-empty-${scheme}.png`),
+      });
+      await page.getByRole("button", { name: "清除搜索" }).click();
+      await expect(searchBox).toHaveValue("");
+      await expect(page.getByRole("heading", { level: 1, name: "安全与权限" })).toBeVisible();
+
+      // 6. 切到“关于”Tab 并截图核验后返回对话。
+      await page.getByRole("tab", { name: "关于" }).click();
+      await expect(page.getByRole("heading", { level: 1, name: "关于" })).toBeVisible();
+      await settle(page);
+      await page.screenshot({
+        path: testInfo.outputPath(`t028-settings-about-${scheme}.png`),
+      });
+      await page.getByRole("button", { name: "返回对话" }).click();
+      await expect(page.getByRole("navigation", { name: "侧栏" })).toBeVisible();
 
       // 校验核心 IPC 命令均按契约触发，且 save_security_policy 绝不携带 enableHighRiskCommandBaseline。
       const commands = await readInvokedCommands(page);

@@ -1,5 +1,4 @@
-import { ArrowLeft } from "lucide-react";
-import { lazy, Suspense, useCallback, useEffect, useRef, useState } from "react";
+import { lazy, Suspense, useCallback, useEffect, useMemo, useRef, useState } from "react";
 
 import { AppInfoPanel } from "@/features/app-info/AppInfoPanel";
 import { ChatWorkspace } from "@/features/chat/ChatWorkspace";
@@ -13,7 +12,6 @@ import {
   saveThemePreference,
   type ThemePreference,
 } from "@/lib/theme";
-import { Button } from "@/lib/ui/button";
 import {
   cancelRun,
   deleteProviderProfile,
@@ -47,6 +45,7 @@ import type {
   SaveSecurityPolicyInput,
   SecurityPolicyDto,
   SessionSummaryDto,
+  SettingsTabId,
   SyncProviderModelsInput,
   SyncProviderModelsResult,
   TraceStepDto,
@@ -182,6 +181,7 @@ function WorkbenchShell() {
   const [isDesktop] = useState<boolean>(() => isTauriDesktop());
   const [theme, setTheme] = useState<ThemePreference>(() => readThemePreference());
   const [view, setView] = useState<WorkbenchView>("chat");
+  const [settingsTab, setSettingsTab] = useState<SettingsTabId>("general");
   const [sidebarCollapsed, setSidebarCollapsed] = useState(false);
 
   const [runtimeStatus, setRuntimeStatus] = useState<RuntimeStatusDto | null>(null);
@@ -205,6 +205,7 @@ function WorkbenchShell() {
   const [drafts, setDrafts] = useState<Record<string, string>>({});
   const [newSessionError, setNewSessionError] = useState<IpcError | null>(null);
   const [pendingNewWorkspace, setPendingNewWorkspace] = useState<string | null>(null);
+  const [pickedWorkspaces, setPickedWorkspaces] = useState<string[]>([]);
   const [workspaceSaving, setWorkspaceSaving] = useState(false);
   const [workspaceError, setWorkspaceError] = useState<IpcError | null>(null);
   const [approvalsBySession, setApprovalsBySession] = useState<Record<string, ApprovalCardItem[]>>({});
@@ -684,6 +685,10 @@ function WorkbenchShell() {
     setDrafts((prev) => ({ ...prev, [key]: value }));
   }
 
+  function rememberWorkspace(path: string) {
+    setPickedWorkspaces((prev) => [path, ...prev.filter((item) => item !== path)]);
+  }
+
   async function applyWorkspaceChange(nextPath: string | null): Promise<boolean> {
     if (!isDesktop || workspaceSavingRef.current) return false;
     userActedRef.current = true;
@@ -693,6 +698,9 @@ function WorkbenchShell() {
       if (pendingNewRunsRef.current.has(newSessionViewIdRef.current)) return false;
       pendingNewWorkspaceRef.current = nextPath;
       setPendingNewWorkspace(nextPath);
+      if (nextPath !== null) {
+        rememberWorkspace(nextPath);
+      }
       setWorkspaceError(null);
       setNewSessionError((prev) => (prev?.code === "INVALID_WORKSPACE" ? null : prev));
       return true;
@@ -708,6 +716,9 @@ function WorkbenchShell() {
         workspaceRoot: nextPath,
       });
       if (!mountedRef.current) return false;
+      if (updated.workspaceRoot) {
+        rememberWorkspace(updated.workspaceRoot);
+      }
       listSeqRef.current += 1;
       setSessions((prev) =>
         prev.map((item) =>
@@ -764,7 +775,7 @@ function WorkbenchShell() {
     }
   }
 
-  async function handleApplyWorkspacePath(path: string): Promise<boolean> {
+  async function handleSelectWorkspace(path: string): Promise<boolean> {
     const trimmed = path.trim();
     if (trimmed === "") return false;
     return applyWorkspaceChange(trimmed);
@@ -772,6 +783,11 @@ function WorkbenchShell() {
 
   async function handleClearWorkspace(): Promise<boolean> {
     return applyWorkspaceChange(null);
+  }
+
+  function openSettings(tab: SettingsTabId = "general") {
+    setSettingsTab(tab);
+    setView("settings");
   }
 
   function handleResolveApproval(item: ApprovalCardItem, decision: ApprovalDecision) {
@@ -1224,12 +1240,60 @@ function WorkbenchShell() {
     : undefined;
   const currentWorkspaceRoot =
     activeSessionId === null ? pendingNewWorkspace : (currentSessionSummary?.workspaceRoot ?? null);
+  const recentWorkspaces = useMemo(() => {
+    const seen = new Set<string>();
+    const list: string[] = [];
+    for (const path of pickedWorkspaces) {
+      if (path && !seen.has(path)) {
+        seen.add(path);
+        list.push(path);
+      }
+    }
+    for (const session of sessions) {
+      const root = session.workspaceRoot;
+      if (root && !seen.has(root)) {
+        seen.add(root);
+        list.push(root);
+      }
+    }
+    return list;
+  }, [pickedWorkspaces, sessions]);
   const currentApprovals =
     activeSessionId !== null ? (approvalsBySession[activeSessionId] ?? EMPTY_APPROVALS) : EMPTY_APPROVALS;
   const sessionTitle = currentSessionSummary?.title ?? deriveSessionTitle(currentMessages);
-  const headerTitle = view === "settings" ? "设置" : sessionTitle;
   const isCurrentSessionLoading =
     activeSessionId !== null && loadingSessionId === activeSessionId && currentMessages.length === 0;
+
+  if (view === "settings") {
+    return (
+      <div className="h-screen overflow-hidden bg-surface-canvas text-fg">
+        <SettingsView
+          theme={theme}
+          onThemeChange={handleThemeChange}
+          isDesktop={isDesktop}
+          platform={effectivePlatform}
+          activeTab={settingsTab}
+          onTabChange={setSettingsTab}
+          onBack={() => setView("chat")}
+          renderTopBar={(title) => (
+            <TitleBar title={title} platform={effectivePlatform} isDesktop={isDesktop} />
+          )}
+          runtimeStatus={runtimeStatus}
+          runtimeLoading={runtimeLoading}
+          runtimeError={runtimeError}
+          securityPolicy={securityPolicy}
+          securityPolicyLoading={securityPolicyLoading}
+          securityPolicyError={securityPolicyError}
+          onSaveProfile={handleSaveProfile}
+          onDeleteProfile={handleDeleteProfile}
+          onSyncModels={handleSyncModels}
+          onSelectActiveModel={handleSelectActiveModel}
+          onSaveSecurityPolicy={handleSaveSecurityPolicy}
+          aboutSlot={<AppInfoPanel runtimeAvailable={isDesktop} />}
+        />
+      </div>
+    );
+  }
 
   return (
     <div className="flex h-screen overflow-hidden bg-surface-canvas text-fg">
@@ -1248,76 +1312,45 @@ function WorkbenchShell() {
           onRenameSession={handleRenameSession}
           onDeleteSession={handleDeleteSession}
           onClearSidebarError={() => setSidebarError(null)}
-          onOpenSettings={() => setView("settings")}
+          onOpenSettings={() => openSettings("general")}
         />
       )}
       <div className="relative flex min-w-0 flex-1 flex-col overflow-y-auto bg-surface-canvas">
         <TitleBar
-          title={headerTitle}
+          title={sessionTitle}
           platform={effectivePlatform}
           isDesktop={isDesktop}
           sidebarCollapsed={sidebarCollapsed}
           onExpandSidebar={() => setSidebarCollapsed(false)}
-          leadingAction={
-            view === "settings" ? (
-              <Button
-                aria-label="返回对话"
-                className="h-7 shrink-0 gap-1 px-2"
-                onClick={() => setView("chat")}
-              >
-                <ArrowLeft size={14} strokeWidth={1.6} aria-hidden />
-                <span>返回对话</span>
-              </Button>
-            ) : undefined
-          }
         />
         <main className="flex flex-1 flex-col">
-          {view === "chat" ? (
-            <ChatWorkspace
-              sessionKey={activeSessionId ?? `new:${newSessionViewId}`}
-              isDesktop={isDesktop}
-              runtimeStatus={runtimeStatus}
-              runtimeLoading={runtimeLoading}
-              runtimeError={runtimeError}
-              sessionLoading={isCurrentSessionLoading}
-              messages={currentMessages}
-              draft={currentDraft}
-              isStreaming={currentIsStreaming}
-              chatError={currentChatError}
-              workspaceRoot={currentWorkspaceRoot}
-              workspaceSaving={workspaceSaving}
-              workspaceError={workspaceError}
-              approvals={currentApprovals}
-              onDraftChange={handleDraftChange}
-              onSend={handleSend}
-              onStop={handleStop}
-              onOpenSettings={() => setView("settings")}
-              onSelectActiveModel={handleSelectActiveModel}
-              onPickWorkspace={handlePickWorkspace}
-              onApplyWorkspacePath={handleApplyWorkspacePath}
-              onClearWorkspace={handleClearWorkspace}
-              onClearWorkspaceError={() => setWorkspaceError(null)}
-              onResolveApproval={handleResolveApproval}
-            />
-          ) : (
-            <SettingsView
-              theme={theme}
-              onThemeChange={handleThemeChange}
-              isDesktop={isDesktop}
-              runtimeStatus={runtimeStatus}
-              runtimeLoading={runtimeLoading}
-              runtimeError={runtimeError}
-              securityPolicy={securityPolicy}
-              securityPolicyLoading={securityPolicyLoading}
-              securityPolicyError={securityPolicyError}
-              onSaveProfile={handleSaveProfile}
-              onDeleteProfile={handleDeleteProfile}
-              onSyncModels={handleSyncModels}
-              onSelectActiveModel={handleSelectActiveModel}
-              onSaveSecurityPolicy={handleSaveSecurityPolicy}
-              aboutSlot={<AppInfoPanel runtimeAvailable={isDesktop} />}
-            />
-          )}
+          <ChatWorkspace
+            sessionKey={activeSessionId ?? `new:${newSessionViewId}`}
+            isDesktop={isDesktop}
+            runtimeStatus={runtimeStatus}
+            runtimeLoading={runtimeLoading}
+            runtimeError={runtimeError}
+            sessionLoading={isCurrentSessionLoading}
+            messages={currentMessages}
+            draft={currentDraft}
+            isStreaming={currentIsStreaming}
+            chatError={currentChatError}
+            workspaceRoot={currentWorkspaceRoot}
+            recentWorkspaces={recentWorkspaces}
+            workspaceSaving={workspaceSaving}
+            workspaceError={workspaceError}
+            approvals={currentApprovals}
+            onDraftChange={handleDraftChange}
+            onSend={handleSend}
+            onStop={handleStop}
+            onOpenSettings={openSettings}
+            onSelectActiveModel={handleSelectActiveModel}
+            onPickWorkspace={handlePickWorkspace}
+            onSelectWorkspace={handleSelectWorkspace}
+            onClearWorkspace={handleClearWorkspace}
+            onClearWorkspaceError={() => setWorkspaceError(null)}
+            onResolveApproval={handleResolveApproval}
+          />
         </main>
       </div>
     </div>

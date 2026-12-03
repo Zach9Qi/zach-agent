@@ -48,7 +48,7 @@ updated: 2026-12-03
   - **未绑定会话（`workspace_root == None`）**：允许纯对话，不注册 `tool-fs` 与 `tool-terminal`（测试 `with_tools` 仍保留）；模型幻觉调用未注册工具由 `AgentRuntime` 原生返回 `is_error: true`。
   - **失效工作区（`workspace_root == Some(path)` 但磁盘目录已删除、不再是目录或不可访问）**：`send_message` 同步校验失败并返回专用错误码 `IpcErrorCode::InvalidWorkspace`（`"INVALID_WORKSPACE"`），前端凭该错误码内联提供重选/清除操作；运行中途目录被删时 `Tool::execute` 失败关闭。
   - **防 TOCTOU 并发锁**：`RunRegistry::SessionSlot` 扩为 `Running { run_id, cancel, approval_broker } | Deleting | UpdatingWorkspace`；运行中调用 `set_session_workspace` 返回 `RUN_ALREADY_ACTIVE`；更新期间持独占槽位拦截并发 `send_message`/`delete_session`；`send_message` 在抢占 `Running` 槽位后二次读库确认 `session.workspace_root` 并为整轮快照装配工具与不可变基线引擎。
-- **目录选择器与无 Dialog 回退**：引入 `tauri-plugin-dialog = "2"` 与前端 `@tauri-apps/plugin-dialog`（仅限 `src/services/` 导入），`capabilities/default.json` 仅新增 `"dialog:allow-open"`（严禁 `"dialog:default"`）。浏览器预览（`!isTauriDesktop()`）禁用选择并提示，不调用插件；E2E 拦截 `plugin:dialog|open`；桌面端弹层同时提供原生目录选择按钮与手动输入/清除入口（仍由 Rust 校验规范化）。
+- **目录选择器与无 Dialog 回退**：引入 `tauri-plugin-dialog = "2"` 与前端 `@tauri-apps/plugin-dialog`（仅限 `src/services/` 导入），`capabilities/default.json` 仅新增 `"dialog:allow-open"`（严禁 `"dialog:default"`）。浏览器预览（`!isTauriDesktop()`）禁用选择并提示，不调用插件；E2E 拦截 `plugin:dialog|open`；桌面端弹层仅提供纯选择交互（“不使用工作区”、历史已选工作区列表与原生“打开文件夹...”对话框，不提供手动路径输入框，所有切换仍由 Rust 校验规范化；演进自 `T-028`）。
 
 ### 4. 多会话审批防碰撞与运行期内存“始终允许”边界（演进 ADR-0007 / ADR-0009）
 

@@ -29,8 +29,8 @@ for (const scheme of ["light", "dark"] as const) {
       const now = Date.now();
 
       await installTauriMock(page, {
-      platform: "windows",
-      apiKeyConfigured: true,
+        platform: "windows",
+        apiKeyConfigured: true,
         dialogPaths: ["C:\\work\\project-recovered"],
         invalidWorkspaces: ["C:\\work\\deleted-dir"],
         initialSessions: [
@@ -41,6 +41,15 @@ for (const scheme of ["light", "dark"] as const) {
             workspaceRoot: "C:\\work\\deleted-dir",
             createdAtMs: now - 5_000,
             updatedAtMs: now,
+            isActive: false,
+          },
+          {
+            id: "sess-existing",
+            title: "既有工作区历史",
+            model: "claude-sonnet-4-5",
+            workspaceRoot: "C:\\work\\project-existing",
+            createdAtMs: now - 10_000,
+            updatedAtMs: now - 5_000,
             isActive: false,
           },
         ],
@@ -60,8 +69,12 @@ for (const scheme of ["light", "dark"] as const) {
       const popover = page.getByRole("dialog", { name: "会话工作区" });
       await expect(popover).toBeVisible();
       await expect(popover).toContainText("C:\\work\\deleted-dir");
+      await expect(popover).toContainText("C:\\work\\project-existing");
+      // 严禁手动路径输入框，仅允许选择“不使用工作区”、历史工作区或打开系统文件夹。
+      await expect(popover.getByRole("textbox")).toHaveCount(0);
+      await expect(popover.getByRole("button", { name: "打开文件夹..." })).toBeVisible();
       await settle(page);
-      await page.screenshot({ path: testInfo.outputPath(`t023-workspace-popover-${scheme}.png`) });
+      await page.screenshot({ path: testInfo.outputPath(`t028-workspace-popover-${scheme}.png`) });
 
       await page.keyboard.press("Escape");
       await expect(popover).toBeHidden();
@@ -88,18 +101,16 @@ for (const scheme of ["light", "dark"] as const) {
       });
       await expect(recoveredTrigger).toBeVisible();
 
-      // 手动路径输入改绑工作区。
+      // 从工作区选择器列表中点选既有历史工作区进行切换。
       await recoveredTrigger.click();
-      const manualInput = page.getByLabel("工作区目录路径");
-      await manualInput.fill("C:\\work\\project-manual");
-      await page.getByRole("button", { name: "绑定", exact: true }).click();
+      await page.getByRole("dialog", { name: "会话工作区" }).getByRole("button", { name: /project-existing/ }).click();
       await expect(
-        page.getByRole("button", { name: "当前工作区：C:\\work\\project-manual" }),
+        page.getByRole("button", { name: "当前工作区：C:\\work\\project-existing" }),
       ).toBeVisible();
 
-      // 解除绑定后退回纯对话模式并可正常发送。
-      await page.getByRole("button", { name: "当前工作区：C:\\work\\project-manual" }).click();
-      await page.getByRole("button", { name: "解除工作区绑定" }).click();
+      // 选择“不使用工作区”退回纯对话模式并可正常发送。
+      await page.getByRole("button", { name: "当前工作区：C:\\work\\project-existing" }).click();
+      await page.getByRole("dialog", { name: "会话工作区" }).getByRole("button", { name: /不使用工作区/ }).click();
       await expect(page.getByRole("button", { name: "绑定会话工作区" })).toBeVisible();
 
       await composer.press("Enter");
@@ -111,7 +122,7 @@ for (const scheme of ["light", "dark"] as const) {
         calls.filter((call) => call.cmd === "set_session_workspace").map((call) => call.args),
       ).toEqual([
         { input: { sessionId: "sess-ws", workspaceRoot: "C:\\work\\project-recovered" } },
-        { input: { sessionId: "sess-ws", workspaceRoot: "C:\\work\\project-manual" } },
+        { input: { sessionId: "sess-ws", workspaceRoot: "C:\\work\\project-existing" } },
         { input: { sessionId: "sess-ws", workspaceRoot: null } },
       ]);
       expect(pageErrors).toEqual([]);
@@ -132,7 +143,7 @@ for (const scheme of ["light", "dark"] as const) {
       const popover = page.getByRole("dialog", { name: "会话工作区" });
       await expect(popover).toBeVisible();
       await expect(popover).toContainText("当前为浏览器预览模式，选择或绑定本地工作区仅在桌面应用中可用");
-      await expect(popover.getByRole("button", { name: "选择本地文件夹" })).toHaveCount(0);
+      await expect(popover.getByRole("button", { name: "打开文件夹..." })).toHaveCount(0);
       await settle(page);
       await page.screenshot({ path: testInfo.outputPath(`t023-preview-workspace-${scheme}.png`) });
       expect(pageErrors).toEqual([]);

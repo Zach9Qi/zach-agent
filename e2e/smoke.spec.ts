@@ -26,6 +26,11 @@ function trackPageErrors(page: Page) {
   return { pageErrors, consoleErrors };
 }
 
+async function selectCustomOption(page: Page, label: string, optionLabel: string): Promise<void> {
+  await page.getByRole("combobox", { name: label }).click();
+  await page.getByRole("listbox").getByRole("option", { name: optionLabel, exact: true }).click();
+}
+
 test.describe("桌面双栏工作台端到端冒烟路径", () => {
   test.use({ colorScheme: "light" });
 
@@ -164,28 +169,36 @@ test.describe("桌面双栏工作台端到端冒烟路径", () => {
     await page.goto("/");
     await page.getByRole("button", { name: "设置", exact: true }).click();
 
-    await expect(page.getByRole("heading", { level: 1, name: "设置" })).toBeVisible();
-    await expect(page.getByText("agent-core 0.1.0")).toBeVisible();
-    await expect(page.getByText("桌面壳 0.2.0")).toBeVisible();
+    // 独立设置全页：隐藏对话侧栏，展示设置导航与 4 个分类 Tab，默认落在“通用”。
+    await expect(page.getByRole("navigation", { name: "侧栏" })).toHaveCount(0);
+    await expect(page.getByRole("navigation", { name: "设置导航" })).toBeVisible();
+    await expect(page.getByRole("heading", { level: 1, name: "通用" })).toBeVisible();
 
-    // 切换深色外观，验证 html[data-theme] 与画布底色实时换肤。
-    const themeSelect = page.getByRole("combobox", { name: "主题外观" });
-    await themeSelect.selectOption("dark");
+    // 切换深色外观，验证自定义 Select 与 html[data-theme] 及画布底色实时换肤。
+    await selectCustomOption(page, "主题外观", "深色");
     await expect(page.locator("html")).toHaveAttribute("data-theme", "dark");
     const darkBg = await page
       .locator("#root > div")
       .evaluate((el) => window.getComputedStyle(el).backgroundColor);
     expect(darkBg).toBe("rgb(28, 28, 30)");
 
-    await themeSelect.selectOption("light");
+    await selectCustomOption(page, "主题外观", "浅色");
     await expect(page.locator("html")).toHaveAttribute("data-theme", "light");
     const lightBg = await page
       .locator("#root > div")
       .evaluate((el) => window.getComputedStyle(el).backgroundColor);
     expect(lightBg).toBe("rgb(255, 255, 255)");
 
-    // 展开默认连接配置表单并保存新 API Key：密码框立即清空，状态切为“已存入系统钥匙串”，localStorage 零密钥。
-    await page.getByRole("button", { name: "编辑" }).click();
+    // 切到“关于”Tab 检查桌面内核与壳层版本诊断。
+    await page.getByRole("tab", { name: "关于" }).click();
+    await expect(page.getByRole("heading", { level: 1, name: "关于" })).toBeVisible();
+    await expect(page.getByText("agent-core 0.1.0")).toBeVisible();
+    await expect(page.getByText("桌面壳 0.2.0")).toBeVisible();
+
+    // 切到“模型与连接”Tab，展开默认连接配置表单并保存新 API Key：密码框立即清空，状态切为“已存入系统钥匙串”，localStorage 零密钥。
+    await page.getByRole("tab", { name: "模型与连接" }).click();
+    await expect(page.getByRole("heading", { level: 1, name: "模型与连接" })).toBeVisible();
+    await page.getByRole("button", { name: "编辑 Anthropic 默认" }).click();
     const keyInput = page.getByLabel("API 密钥");
     await keyInput.fill("sk-ant-e2e-secret-token");
     await page.getByRole("button", { name: "保存配置" }).click();
@@ -233,6 +246,7 @@ test.describe("桌面双栏工作台端到端冒烟路径", () => {
 
     await page.goto("/");
     await page.getByRole("button", { name: "设置", exact: true }).click();
+    await page.getByRole("tab", { name: "关于" }).click();
 
     const alert = page.getByRole("alert");
     await expect(alert).toBeVisible();
@@ -295,9 +309,10 @@ test.describe("桌面双栏工作台端到端冒烟路径", () => {
     await expect(transcript.getByText("第一段输出")).toBeVisible();
     await expect(page.getByRole("button", { name: "停止生成" })).toBeVisible();
 
-    // 切入设置视图，期间第 1 轮继续推送增量并完成，再切回对话检查完整保留。
+    // 切入独立设置视图，期间第 1 轮继续推送增量并完成，再切回对话检查完整保留。
     await page.getByRole("button", { name: "设置" }).click();
-    await expect(page.getByRole("heading", { level: 1, name: "设置" })).toBeVisible();
+    await expect(page.getByRole("heading", { level: 1, name: "通用" })).toBeVisible();
+    await expect(page.getByRole("navigation", { name: "侧栏" })).toHaveCount(0);
 
     await emitMockEvent(page, "run-e2e-1", {
       sessionId: "sess-e2e-1",
@@ -480,12 +495,12 @@ test.describe("桌面双栏工作台端到端冒烟路径", () => {
 
     // 切换至深色外观核验左栏暗色 Token 与报错色（无浅红底）。
     await sidebar.getByRole("button", { name: "设置", exact: true }).click();
-    await page.getByRole("combobox", { name: "主题外观" }).selectOption("dark");
+    await selectCustomOption(page, "主题外观", "深色");
     await expect(page.locator("html")).toHaveAttribute("data-theme", "dark");
-    const darkSidebarBg = await sidebar.evaluate((el) => window.getComputedStyle(el).backgroundColor);
-    expect(darkSidebarBg).toBe("rgb(20, 20, 22)");
 
     await page.getByRole("button", { name: "返回对话" }).click();
+    const darkSidebarBg = await sidebar.evaluate((el) => window.getComputedStyle(el).backgroundColor);
+    expect(darkSidebarBg).toBe("rgb(20, 20, 22)");
     await yesterdayRow.hover();
     await yesterdayRow.getByRole("button", { name: "重命名会话：ADR-0011 契约定稿" }).click();
     const darkRenameInput = sidebar.getByLabel("编辑会话标题");
@@ -519,11 +534,20 @@ test.describe("桌面双栏工作台端到端冒烟路径", () => {
     await expect(page.getByRole("status")).toContainText("未检测到桌面端 Tauri 运行时");
     await expect(page.getByRole("button", { name: "发送" })).toBeDisabled();
 
-    // 切入设置页验证无运行时降级与关于区平静提示（无红框报错且无未捕获异常）。
+    // 切入独立设置页各 Tab 验证无运行时降级与关于区平静提示（无红框报错且无未捕获异常）。
     await page.getByRole("button", { name: "设置", exact: true }).click();
-    await expect(page.getByRole("heading", { level: 1, name: "设置" })).toBeVisible();
+    await expect(page.getByRole("heading", { level: 1, name: "通用" })).toBeVisible();
+    await expect(page.getByRole("alert")).toHaveCount(0);
+
+    await page.getByRole("tab", { name: "模型与连接" }).click();
     await expect(page.getByRole("button", { name: "新增配置" })).toBeDisabled();
+    await expect(page.getByRole("alert")).toHaveCount(0);
+
+    await page.getByRole("tab", { name: "安全与权限" }).click();
     await expect(page.getByRole("button", { name: "保存安全策略" })).toBeDisabled();
+    await expect(page.getByRole("alert")).toHaveCount(0);
+
+    await page.getByRole("tab", { name: "关于" }).click();
     await expect(page.getByText("浏览器预览模式未连接桌面端内核与壳层运行时")).toBeVisible();
     await expect(page.getByRole("alert")).toHaveCount(0);
 
