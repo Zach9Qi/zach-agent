@@ -4407,6 +4407,7 @@ dependencies = [
  "libc",
  "mio",
  "pin-project-lite",
+ "signal-hook-registry",
  "socket2",
  "tokio-macros",
  "windows-sys 0.61.2",
@@ -4515,6 +4516,21 @@ dependencies = [
  "agent-core",
  "approval-policy",
  "futures-core",
+ "serde",
+ "serde_json",
+ "tempfile",
+ "tokio",
+ "toml",
+]
+
+[[package]]
+name = "tool-terminal"
+version = "0.1.0"
+dependencies = [
+ "agent-core",
+ "approval-policy",
+ "futures-core",
+ "nix",
  "serde",
  "serde_json",
  "tempfile",
