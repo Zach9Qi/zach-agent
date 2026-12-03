@@ -808,6 +808,87 @@ describe("SettingsView 独立多 Tab、搜索、多协议连接配置与持久�
     await user.type(searchInput, "步数");
     expect(screen.getByLabelText("单轮最大步数")).toBeVisible();
     expect(screen.queryByRole("combobox", { name: "主题外观" })).not.toBeInTheDocument();
+
+    // 在搜索“外观”隐藏执行分组再清空搜索后，未保存的开关与输入草稿须完整保留。
+    await user.clear(searchInput);
+    await user.click(unlimitedSwitch);
+    await user.clear(stepsInput);
+    await user.type(stepsInput, "45");
+    await user.type(searchInput, "外观");
+    expect(screen.getByRole("combobox", { name: "主题外观" })).toBeVisible();
+    expect(screen.queryByRole("switch", { name: "不限" })).not.toBeInTheDocument();
+    await user.clear(searchInput);
+    expect(screen.getByRole("switch", { name: "不限" })).toHaveAttribute("aria-checked", "false");
+    expect(screen.getByLabelText("单轮最大步数")).toHaveValue("45");
+  });
+
+  it("通用 Tab 单轮最大步数支持非空初值回显、外部状态刷新同步与 onSetMaxSteps 失败回滚", async () => {
+    const user = userEvent.setup();
+    const onSetMaxSteps = vi.fn().mockResolvedValue(undefined);
+    const initialStatus: RuntimeStatusDto = { ...baseStatus, maxSteps: 40 };
+
+    const { rerender } = renderSettings({
+      initialTab: "general",
+      runtimeStatus: initialStatus,
+      onSetMaxSteps,
+      aboutSlot: null,
+    });
+
+    const unlimitedSwitch = screen.getByRole("switch", { name: "不限" });
+    const stepsInput = screen.getByLabelText("单轮最大步数");
+    const saveButton = screen.getByRole("button", { name: "保存" });
+    expect(unlimitedSwitch).toHaveAttribute("aria-checked", "false");
+    expect(stepsInput).toBeEnabled();
+    expect(stepsInput).toHaveValue("40");
+
+    // 1. 从非空步数点击“不限”但后端拒绝时，开关须回滚为关闭并展示 role=alert，不出现成功提示。
+    onSetMaxSteps.mockRejectedValueOnce({
+      code: "STORAGE_ERROR",
+      message: "写入 connection.json 失败",
+      retryable: false,
+    });
+    await user.click(unlimitedSwitch);
+    expect(onSetMaxSteps).toHaveBeenCalledWith(null);
+    expect(await screen.findByRole("alert")).toHaveTextContent("写入 connection.json 失败");
+    expect(unlimitedSwitch).toHaveAttribute("aria-checked", "false");
+    expect(stepsInput).toBeEnabled();
+    expect(screen.queryByText(/已设为不限/)).toBeNull();
+
+    // 2. 保存新数值但后端拒绝时，展示 role=alert 且不显示已保存 status。
+    onSetMaxSteps.mockRejectedValueOnce({
+      code: "STORAGE_ERROR",
+      message: "步数保存失败",
+      retryable: false,
+    });
+    await user.clear(stepsInput);
+    await user.type(stepsInput, "60");
+    await user.click(saveButton);
+    expect(onSetMaxSteps).toHaveBeenLastCalledWith(60);
+    expect(await screen.findByRole("alert")).toHaveTextContent("步数保存失败");
+    expect(screen.queryByText(/单轮最大步数已保存/)).toBeNull();
+
+    // 3. 外部 runtimeStatus.maxSteps 变更时，输入框与不限开关同步刷新。
+    const updatedStatus: RuntimeStatusDto = { ...baseStatus, maxSteps: 120 };
+    rerender(
+      <SettingsView
+        theme="system"
+        onThemeChange={vi.fn()}
+        isDesktop
+        platform="windows"
+        initialTab="general"
+        runtimeStatus={updatedStatus}
+        securityPolicy={basePolicy}
+        onSaveProfile={vi.fn().mockResolvedValue(undefined)}
+        onDeleteProfile={vi.fn().mockResolvedValue(undefined)}
+        onSyncModels={vi.fn().mockResolvedValue({ models: [] })}
+        onSelectActiveModel={vi.fn().mockResolvedValue(undefined)}
+        onSetMaxSteps={onSetMaxSteps}
+        onSaveSecurityPolicy={vi.fn().mockResolvedValue(undefined)}
+        aboutSlot={null}
+      />,
+    );
+    expect(screen.getByRole("switch", { name: "不限" })).toHaveAttribute("aria-checked", "false");
+    expect(screen.getByLabelText("单轮最大步数")).toHaveValue("120");
   });
 
   it("Anthropic 连接配置支持可选最大输出 Token：留空保存为 null、非法值就地拒绝、合法值回显并提交", async () => {

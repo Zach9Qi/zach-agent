@@ -561,7 +561,8 @@ export function SettingsView({
               {isSearching && (
                 <SearchCategoryHeader tabId="general" label="通用" onJump={selectTab} />
               )}
-              {showGeneralAppearance && (
+              {/* 外观与执行分组常驻挂载并用 hidden 切换显隐，确保搜索过滤与切 Tab 期间不丢失未保存步数草稿。 */}
+              <div hidden={!showGeneralAppearance}>
                 <SettingsGroup title="外观">
                   <SettingsRow
                     label="主题外观"
@@ -576,15 +577,15 @@ export function SettingsView({
                     )}
                   />
                 </SettingsGroup>
-              )}
-              {showGeneralExecution && (
+              </div>
+              <div hidden={!showGeneralExecution}>
                 <ExecutionStepsGroup
                   isDesktop={isDesktop}
                   runtimeStatus={runtimeStatus}
                   runtimeLoading={runtimeLoading}
                   onSetMaxSteps={onSetMaxSteps}
                 />
-              )}
+              </div>
             </div>
 
             <div

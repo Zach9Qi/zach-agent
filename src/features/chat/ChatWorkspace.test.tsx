@@ -784,7 +784,29 @@ describe("ChatWorkspace 键盘交互、流式状态与安全渲染", () => {
     );
     expect(onSelectActiveModel).not.toHaveBeenCalled();
     expect(screen.getByRole("dialog", { name: "切换模型" })).toBeInTheDocument();
+    expect(
+      within(dialog).getByRole("button", { name: "设置 deepseek-chat 推理强度：关闭" }),
+    ).toBeInTheDocument();
     expect(screen.getByRole("button", { name: "模型配置：claude-sonnet-4-5 · 高" })).toBeVisible();
+
+    // 重新展开已设“高”的 claude-sonnet-4-5 并点选“默认”重置为 null：触发按钮去掉档位后缀且浮层保持打开。
+    await user.click(
+      within(dialog).getByRole("button", { name: "设置 claude-sonnet-4-5 推理强度：高" }),
+    );
+    const resetGroup = within(dialog).getByRole("radiogroup", {
+      name: "claude-sonnet-4-5 推理强度",
+    });
+    await user.click(within(resetGroup).getByRole("radio", { name: "默认" }));
+    expect(onSetModelReasoningEffort).toHaveBeenLastCalledWith(
+      "ant-main",
+      "claude-sonnet-4-5",
+      null,
+    );
+    expect(screen.getByRole("dialog", { name: "切换模型" })).toBeInTheDocument();
+    expect(
+      within(dialog).getByRole("button", { name: "设置 claude-sonnet-4-5 推理强度：默认" }),
+    ).toBeInTheDocument();
+    expect(screen.getByRole("button", { name: "模型配置：claude-sonnet-4-5" })).toBeVisible();
 
     // 档位单选组展开状态下按 Escape 关闭整个浮层且不误触停止生成。
     await user.keyboard("{Escape}");
