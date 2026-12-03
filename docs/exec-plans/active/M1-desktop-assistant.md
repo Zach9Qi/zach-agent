@@ -39,6 +39,7 @@ updated: 2026-12-03
 | T-023 | 流内审批卡 UI 与恢复执行的 IPC 命令 | T-012、T-013、T-020 | high | todo |
 | T-024 | 设置页与运行时完整组装：模型与网关（三协议的 base URL / 模型名）、钥匙串、外观、默认安全策略，接入内置沙箱/终端工具，复用 T-007 原语 | T-011、T-012、T-013、T-014、T-015、T-020、T-021、T-022 | medium | todo |
 | T-025 | 基础上下文预算插件：实现 `Context` 并接入 `src-tauri` 运行时组装，按模型窗口裁剪历史并保留工具调用配对 | T-009、T-012 | medium | todo |
+| T-026 | Trace 工具调用显式 `cancelled` 状态：`TraceToolRecord.status`、`ToolCallStatusDto::Cancelled` 与前端按状态渲染，删除 `isAbortedTool` 启发式（[spec](../../specs/T-026-tool-call-cancelled-status.md)） | T-019 | high | todo |
 
 关键路径：第二批与第三批“能对话”切片（`T-012 → T-013`）已全部合并；当前聚焦第四批“持久化与可观测”切片，按 `T-018 → T-019` 顺序实施。
 
@@ -76,3 +77,4 @@ updated: 2026-12-03
 - 2026-12-02：完成第四批“持久化与可观测”切片规划，新增 [ADR-0011](../../architecture/adr/0011-sqlite-persistence-and-trace-timeline-contract.md) 与 [T-018](../../specs/T-018-session-list-and-sqlite-persistence.md)、[T-019](../../specs/T-019-trace-timeline-and-persistence.md) spec 并更新任务表，待合并后按 `T-018 → T-019` 顺序实施。
 - 2026-12-02：T-018 完成：`agent-core::Storage` 扩为 9 方法并同步 6 处实现；`storage-sqlite` 支持缺失父目录自动建库、重命名不改时间与级联删除；`src-tauri` 在 `.setup` 接入 `app_data_dir/zach-agent.sqlite`、`RunRegistry` 新增 `SessionSlot::Deleting` + `DeleteSlotGuard` 与拿锁后二次 `get_session` 消除 TOCTOU、新增 4 个最小授权会话管理 IPC 命令（全表 9 命令）并实现 `project_session_detail` 严禁混入 `Role::Tool`/`opaque`；前端新增 `SessionList` 时间分组、行内重命名/删除确认与 `App.tsx` 多会话独立后台流及 `loadSeq` 防乱序，全量门禁与亮/暗双模式截图验收通过。
 - 2026-12-03：T-021 完成，按“发布前不做兼容”删除 `storage-sqlite` 的 v1 DDL 与 v1→v2 迁移，改为单份 Schema v2 直建（新增列去掉回填默认值），`user_version` 非 0 且非 2 一律零侵入拒绝并提示删库重建；同步修订 [ADR-0008](../../architecture/adr/0008-sqlite-storage-schema-and-trace-redaction.md) 与 [ADR-0011](../../architecture/adr/0011-sqlite-persistence-and-trace-timeline-contract.md)。
+- 2026-12-03：规划 [T-026](../../specs/T-026-tool-call-cancelled-status.md)，修订 [ADR-0011](../../architecture/adr/0011-sqlite-persistence-and-trace-timeline-contract.md) 第 1、4、6 节：工具调用显式 `cancelled` 状态取代前端“已取消步骤的最后一个报错工具”启发式，修正工具报错后再取消被显示为中止的误判。编号跳过 `T-022`～`T-025`，它们已在上表预留给终端工具、审批卡、设置页与上下文预算。

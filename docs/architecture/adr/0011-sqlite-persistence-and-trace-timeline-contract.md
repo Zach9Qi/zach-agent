@@ -19,6 +19,7 @@ updated: 2026-12-03
 - **单调计时口径**：使用 `std::time::Instant` 测量耗时（饱和钳位至 `i64::MAX` 毫秒）。`TraceToolRecord.duration_ms` 仅计 `Tool::execute` 执行耗时（未注册、`Hook::before_tool` 拒绝或未配置审批处理器失败关闭时记 `0`），不含 `ApprovalHandler::request_approval` 挂起耗时；`TraceEntry.duration_ms` 计本步模型请求、Hook 与工具总耗时，扣除人工审批挂起耗时。
 - **步态枚举与唯一标识**：
   - `TraceStepStatus`（`#[serde(rename_all = "snake_case")]`）取值固定为 `Completed | Cancelled | Failed`，`TraceEntry` 新增 `#[serde(default)] pub status: TraceStepStatus` 与 `#[serde(default, skip_serializing_if = "Option::is_none")] pub error: Option<String>`。
+  - **工具调用状态**（2026-12-03 修订，[T-026](../../specs/T-026-tool-call-cancelled-status.md)）：`TraceToolStatus`（`#[serde(rename_all = "snake_case")]`）取值固定为 `Completed | Error | Cancelled`，`TraceToolRecord` 增必填字段 `status: TraceToolStatus`（不设 `serde(default)`）。工具在 `Hook::before_tool`、审批等待、`Tool::execute` 或 `Hook::after_tool` 期间被取消时记 `Cancelled`（`after_tool` 期间取消保留工具真实出参，其余三处出参为内核取消文案）；其余记录点按出参 `is_error` 记 `Error`/`Completed`。发给模型的 `ToolResult.is_error` 不受影响，被取消与未开始的工具仍为 `true`；取消收尾时未开始的剩余工具只补消息配对，不进 `TraceEntry.tool_calls`。
   - `TraceEntry.id` 格式固定为 `{run_id}:step:{step_index}`。`TurnRequest` 新增 `#[serde(default, skip_serializing_if = "Option::is_none")] pub run_id: Option<String>`；缺省时 `AgentRuntime` 生成 `{session_id}:run:{turn_seq}:{nonce}-{seq}`：`seq` 为进程级单调 `AtomicU64`，避免同进程内空入参且 Step 0 失败后重试发生主键冲突；`nonce` 为进程首次生成时固定的“启动毫秒时间戳 + 进程号”十六进制串，避免计数随重启归零后与上一进程写下的 `traces.id` 全局主键冲突。
 - **防孤儿与防重入写盘规则**：
   - **正常步末**：先 `append_messages`，成功后再调用 `append_traces`（`status: Completed`）并随后发出 `StepFinished`；若 `append_messages` 失败则中止且不写 Trace；若 `append_traces` 自身返回 `Err`，直接经 `finish_failed` 退出，禁止兜底重试写入。
@@ -56,7 +57,7 @@ updated: 2026-12-03
 | `DeleteSessionAck` | `{ deleted: boolean }` |
 | `ToolResultContentDto` | `#[serde(tag = "type", rename_all = "snake_case", rename_all_fields = "camelCase")]`: `text { text }` \| `image { source }`（URL 经脱敏） |
 | `ToolOutputDto` | `{ content: ToolResultContentDto[], isError: boolean }`（映射内核 `is_error`） |
-| `TraceToolCallDto` | `{ toolUseId: string, toolName: string, arguments: unknown, output?: ToolOutputDto, durationMs?: number, status: "running" \| "completed" \| "error" }` |
+| `TraceToolCallDto` | `{ toolUseId: string, toolName: string, arguments: unknown, output?: ToolOutputDto, durationMs?: number, status: "running" \| "completed" \| "error" \| "cancelled" }`（2026-12-03 修订，[T-026](../../specs/T-026-tool-call-cancelled-status.md)：增 `cancelled`；`status` 是工具结局的唯一依据，与 `output.isError` 无关；`running` 仅由前端实时归并产生，`cancelled` 在实时侧由 `run_finished { outcome: "cancelled" }` 收口仍在运行的工具得到） |
 | `StopReasonDto` | `#[serde(tag = "kind", content = "value", rename_all = "snake_case")]` 同 `StopReason`（`end_turn`/`tool_use`/…） |
 | `TraceStepDto` | `{ id: string, stepIndex: number, model?: string, durationMs?: number, stopReason?: StopReasonDto, usage?: TokenUsageDto, thinkingText?: string, hasRedactedThinking?: boolean, toolCalls: TraceToolCallDto[], error?: string, status: "running" \| "completed" \| "cancelled" \| "failed" }`（可选字段均 `skip_serializing_if`） |
 | `ChatMessageDto` | `T-018` 冻结：`{ id: string, role: "user" \| "assistant", content: string, status?: "completed" \| "cancelled" \| "max_steps_exceeded" \| "failed" }`；`T-019` 向后兼容新增：`usage?: TokenUsageDto`（`skip_serializing_if = "Option::is_none"`）、`steps?: TraceStepDto[]`（`skip_serializing_if = "Vec::is_empty"`） |
@@ -85,7 +86,8 @@ updated: 2026-12-03
 - **步骤与多步降级对齐（`T-019`）**：从同回合 `Role::Assistant` 消息序列抽取只读推理摘要 `(thinking_text, has_redacted)`（`Thinking.text` 经 `redact_text` 脱敏，`RedactedThinking` 仅置标志位）。同一回合内 `turn_traces` 按各 `run_id` 首次出现序及步内 `step_index ASC` 排序后与推理摘要按索引 `k` 对齐：
   - 若 `traces.len() > assistant_msgs.len()`（如 `persist_partial_on_error` 漏落 `Assistant` 消息），多余尾部 Trace 直接按自身标量与工具字段生成 `TraceStepDto`；
   - 按索引对齐的落地细则（`src-tauri/src/session_projection.rs`）：以游标顺序消费 `Assistant` 消息，`stop_reason == None` 的 Trace（模型流中途失败、无响应）不消费消息；含工具的 Trace 只与包含其首个 `tool_use_id` 的消息配对，防止“首个工具即失败、消息未落盘”的 Trace 错配到同回合下一次重试的消息；
-  - 若存在无 `TraceEntry` 配对的 `Assistant` / `Tool` 历史消息（如 `T-018` 旧会话），仅当含推理或工具块时合成只读兜底 `TraceStepDto`（`durationMs: None, status: "completed"`，入出参经 `redact_tool_*` 脱敏），不向前端输出独立 `role: "tool"` 消息；
+  - Trace 步骤的 `TraceToolCallDto.status` 直接映射 `TraceToolRecord.status`（2026-12-03 修订，[T-026](../../specs/T-026-tool-call-cancelled-status.md)）；
+  - 若存在无 `TraceEntry` 配对的 `Assistant` / `Tool` 历史消息（如 `T-018` 旧会话），仅当含推理或工具块时合成只读兜底 `TraceStepDto`（`durationMs: None, status: "completed"`，入出参经 `redact_tool_*` 脱敏，工具状态只按 `ToolResult.is_error` 取 `completed`/`error`，不从文案推断 `cancelled`），不向前端输出独立 `role: "tool"` 消息；
   - 回合 `status` 取最后一条 Trace：`failed`/`cancelled` 直接映射；最后一步为 `completed`、`stop_reason == ToolUse` 且 `tool_calls` 非空（本该继续却无下一步）推断为 `max_steps_exceeded`，`ToolUse` 但无工具块的响应内核按正常完成收尾，投影同样记为 `completed`；会话仍在运行时末回合不做该推断。
   - 步间取消的边界 Trace（`status: Cancelled`、`model`/`stop_reason` 为 `None`、无工具）只参与回合 `status` 判定，不投影为 `TraceStepDto`、不计入用量，使历史步数与实时流一致（实时流在该检查点不发 `step_started`）；进入步后的取消 Trace 带模型名，照常投影。
   - 读取投影对 `Thinking.text`、`ToolCall` 入出参与 `TraceEntry.error` 再次执行 `redact_*` 脱敏防线。
@@ -99,6 +101,9 @@ updated: 2026-12-03
 - **保留 `StepFinished.error` 并在取消/报错路径补发 `StepFinished`**：破坏 `approval-policy/tests/runtime_integration.rs:773` 与 `react_loop.rs` 既有事件顺序快照，且在取消时语义失真。
 - **仅靠 `RunRegistry::is_active` 预检实现 `delete_session`**：在异步 `get_secret` / `delete_session` 间隙存在 TOCTOU 竞态，可能撕裂或产生孤儿运行。
 - **用 `ToolResult` 中文文本反推 `cancelled` 状态**：脆弱且耦合显示文案；在 Schema v2 与 `TraceEntry` 显式存储 `status` 可直接消除歧义。
+- **前端按“已取消步骤的最后一个报错工具”推断工具中止**（`T-019` 实现，`T-026` 删除）：工具真实报错后再取消、或 `after_tool` 期间取消且出参报错时，会把真实错误显示成中止；改为工具层显式 `status`。
+- **取消路径补发带状态的 `ToolCallFinished`**：会改变 `AgentEvent` 事件序与既有顺序快照；被打断的工具在 M1 串行执行下就是收到 `run_finished { outcome: "cancelled" }` 时仍在运行的那个，前端收口即可得到同一结论。
+- **`TraceToolStatus` 缺省反序列化为 `Completed` 或递增 `CURRENT_SCHEMA_VERSION`**：前者是发布前禁止的兼容兜底；后者在 DDL 不变时没有必要，T-024 前生产运行时不注册内置工具，现有本地库 `tool_calls_json` 均为空数组。
 
 ## 后果（好的和坏的）
 
@@ -107,7 +112,7 @@ updated: 2026-12-03
 
 ## 如何机械地守住这个决策
 
-- `crates/agent-core/` 测试锁定 `TraceEntry.id` 唯一性、多 `User`/空入参 `turn_seq` 规则、三路径写盘、`append_messages` 取消跳过 `append_traces` 及审批取消不发 `StepFinished`。
-- `crates/storage-sqlite/` 锁定 v2 直建列形状、非当前版本（含 v1）零侵入拒绝、级联删除、`rename_session` 不改时间和 `TraceEntry.error` 脱敏。
-- `src-tauri/tests/` 锁定 9 命令 ACL 正负向、`DeleteSlotGuard` + 二次 `get_session` 并发竞态、`SessionDetailDto` 对 `Role::Tool` / `opaque` / 全量敏感模式零残留、以及前端 Vitest/E2E 共享黄金 DTO 契约。
+- `crates/agent-core/` 测试锁定 `TraceEntry.id` 唯一性、多 `User`/空入参 `turn_seq` 规则、三路径写盘、`append_messages` 取消跳过 `append_traces`、审批取消不发 `StepFinished`，以及四处取消记录点工具 `status: Cancelled` 与“工具报错后再取消”时该工具仍为 `Error`。
+- `crates/storage-sqlite/` 锁定 v2 直建列形状、非当前版本（含 v1）零侵入拒绝、级联删除、`rename_session` 不改时间、`TraceEntry.error` 脱敏、工具 `status` 往返以及缺 `status` 的 `tool_calls_json` 读取报错。
+- `src-tauri/tests/` 锁定 9 命令 ACL 正负向、`DeleteSlotGuard` + 二次 `get_session` 并发竞态、`SessionDetailDto` 对 `Role::Tool` / `opaque` / 全量敏感模式零残留、以及前端 Vitest/E2E 共享黄金 DTO 契约（含 `cancelled` 工具样本）。
 - 前端门禁锁定分层与 `design-guard`，单测防退化检查左栏无 `bg-danger-soft` / `bg-surface-subtle` 及双模式截图验收。
