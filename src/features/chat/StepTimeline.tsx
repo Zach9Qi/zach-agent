@@ -22,7 +22,6 @@ import {
   formatDuration,
   formatToolArguments,
   formatToolOutput,
-  isAbortedTool,
 } from "./trace-steps";
 
 const ROW =
@@ -178,16 +177,16 @@ function ModelRow({ step }: { step: TraceStepDto }) {
 }
 
 function ToolRow({ step, call }: { step: TraceStepDto; call: TraceToolCallDto }) {
-  const aborted = isAbortedTool(step, call);
-  const isError = call.status === "error" && !aborted;
+  const isError = call.status === "error";
+  const cancelled = call.status === "cancelled";
   const outputText = call.output ? formatToolOutput(call.output) : "";
-  // 契约尚无 cancelled 工具状态，中止判定可能命中“真实报错后才取消”的工具：说明取出参首行，
-  // 被打断的工具出参本就是中止文案，真实报错则保留原因，仅配色按取消保持中性。
-  const note = aborted
-    ? { text: firstLine(outputText) || ABORTED_TOOL_TEXT, tone: "neutral" as const }
+  // 用户主动停止不是故障：cancelled 工具中性显示，说明固定为中止文案；出参（可能带 isError 的真实输出）只在展开区审计。
+  const note = cancelled
+    ? { text: ABORTED_TOOL_TEXT, tone: "neutral" as const }
     : isError
       ? { text: firstLine(outputText) || step.error || "执行失败", tone: "danger" as const }
       : undefined;
+  const outputPlaceholder = call.status === "running" ? "执行中" : cancelled ? ABORTED_TOOL_TEXT : "无输出";
   return (
     <ExpandableRow
       label="tool"
@@ -202,9 +201,7 @@ function ToolRow({ step, call }: { step: TraceStepDto; call: TraceToolCallDto })
       <p className="text-fg">入参</p>
       <pre className="whitespace-pre-wrap">{formatToolArguments(call.arguments)}</pre>
       <p className="mt-2 text-fg">出参</p>
-      <pre className="whitespace-pre-wrap">
-        {call.output ? outputText : call.status === "running" ? "执行中" : "无输出"}
-      </pre>
+      <pre className="whitespace-pre-wrap">{call.output ? outputText : outputPlaceholder}</pre>
     </ExpandableRow>
   );
 }

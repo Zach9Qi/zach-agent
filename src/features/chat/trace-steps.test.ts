@@ -1,9 +1,8 @@
 import { describe, expect, it } from "vitest";
 
-import type { ChatStreamEvent, TraceStepDto, TraceToolCallDto } from "@/types/chat";
+import type { ChatStreamEvent, TraceStepDto } from "@/types/chat";
 
 import {
-  ABORTED_TOOL_TEXT,
   applyStepEvent,
   buildTimelineRows,
   closeRunningSteps,
@@ -13,7 +12,6 @@ import {
   formatStepSummary,
   formatTokens,
   formatToolOutput,
-  isAbortedTool,
   liveStepId,
 } from "./trace-steps";
 
@@ -123,36 +121,33 @@ describe("applyStepEvent 实时归并", () => {
 });
 
 describe("closeRunningSteps 收口", () => {
-  it("取消时 running 步变 cancelled、running 工具变 error，已完成的保持不变", () => {
+  it("取消时 running 步变 cancelled、running 工具变 cancelled 且不补出参，已结束的保持不变", () => {
     const closed = closeRunningSteps(reduce(TOOL_RUN), "cancelled");
     expect(closed[0]?.status).toBe("cancelled");
-    expect(closed[0]?.toolCalls.map((call) => call.status)).toEqual(["completed", "error"]);
-    expect(closed[0]?.toolCalls[1]?.output).toEqual({
-      content: [{ type: "text", text: ABORTED_TOOL_TEXT }],
-      isError: true,
-    });
+    expect(closed[0]?.toolCalls.map((call) => call.status)).toEqual(["completed", "cancelled"]);
+    // 未收到 tool_call_finished 的工具出参保持 undefined：状态由 status 表达，出参只承载真实返回。
+    expect(closed[0]?.toolCalls[1]?.output).toBeUndefined();
     expect(closed[0]?.error).toBeUndefined();
     expect(closed.some((step) => step.status === "running")).toBe(false);
-    // 被取消打断的是最后一个工具：中性显示；已完成的工具不受影响。
-    const step = closed[0] as TraceStepDto;
-    expect(isAbortedTool(step, step.toolCalls[1] as TraceToolCallDto)).toBe(true);
-    expect(isAbortedTool(step, step.toolCalls[0] as TraceToolCallDto)).toBe(false);
+    // 已完成的工具不受影响，出参原样保留。
+    expect(closed[0]?.toolCalls[0]?.output?.content).toEqual([{ type: "text", text: "# 标题" }]);
   });
 
-  it("失败时 running 工具的出参写入运行错误，工具行据此显示失败原因而非中止文案", () => {
+  it("失败时 running 工具变 error 并写入运行错误，工具行据此显示失败原因而非中止文案", () => {
     const closed = closeRunningSteps(reduce(TOOL_RUN), "failed", "磁盘只读");
     const step = closed[0] as TraceStepDto;
     expect(step.status).toBe("failed");
+    expect(step.toolCalls[1]?.status).toBe("error");
     expect(step.toolCalls[1]?.output).toEqual({
       content: [{ type: "text", text: "磁盘只读" }],
       isError: true,
     });
-    expect(isAbortedTool(step, step.toolCalls[1] as TraceToolCallDto)).toBe(false);
+    expect(step.toolCalls[1]?.status).not.toBe("cancelled");
     // 已有出参的工具不被覆盖。
     expect(step.toolCalls[0]?.output?.content).toEqual([{ type: "text", text: "# 标题" }]);
   });
 
-  it("已取消步骤中非末位的报错工具仍是真实错误，不按中止处理", () => {
+  it("取消收口只改 running 工具：已结束的 error 工具保持 error，不再按位置推断中止", () => {
     const step: TraceStepDto = {
       id: "s",
       stepIndex: 0,
@@ -160,11 +155,12 @@ describe("closeRunningSteps 收口", () => {
         { toolUseId: "a", toolName: "run_cmd", arguments: {}, status: "error" },
         { toolUseId: "b", toolName: "run_cmd", arguments: {}, status: "error" },
       ],
-      status: "cancelled",
+      status: "running",
     };
-    expect(isAbortedTool(step, step.toolCalls[0] as TraceToolCallDto)).toBe(false);
-    expect(isAbortedTool(step, step.toolCalls[1] as TraceToolCallDto)).toBe(true);
-    expect(isAbortedTool({ ...step, status: "failed" }, step.toolCalls[1] as TraceToolCallDto)).toBe(false);
+    const closed = closeRunningSteps([step], "cancelled")[0] as TraceStepDto;
+    expect(closed.status).toBe("cancelled");
+    expect(closed.toolCalls.map((call) => call.status)).toEqual(["error", "error"]);
+    expect(closed.toolCalls[1]?.output).toBeUndefined();
   });
 
   it("失败时 running 步变 failed 并带上运行错误文案，不覆盖步骤已有错误", () => {
@@ -250,7 +246,7 @@ describe("胶囊文案与格式化", () => {
 });
 
 describe("buildTimelineRows 子行投影", () => {
-  it("推理行、每工具独立一行，失败或中止且无错误工具行时补状态行", () => {
+  it("推理行、每工具独立一行，失败或中止且无承接工具行时补状态行", () => {
     const rows = buildTimelineRows([
       {
         id: "s0",
@@ -271,6 +267,7 @@ describe("buildTimelineRows 子行投影", () => {
         status: "cancelled",
       },
     ]);
+    // 误判场景 (a)：取消步里的 error 工具是真实报错，不承接中止，另补中性中止行。
     expect(rows.map((row) => row.key)).toEqual([
       "s0:reasoning",
       "s0:tool:t1",
@@ -279,6 +276,41 @@ describe("buildTimelineRows 子行投影", () => {
       "s2:reasoning",
       "s2:abnormal",
       "s3:tool:t3",
+      "s3:abnormal",
     ]);
+  });
+
+  it("按步骤状态区分承接者：失败步由 error 工具承接，取消步由 cancelled 工具承接", () => {
+    const rows = buildTimelineRows([
+      {
+        id: "f",
+        stepIndex: 0,
+        toolCalls: [{ toolUseId: "e", toolName: "run_cmd", arguments: {}, status: "error" }],
+        status: "failed",
+      },
+      {
+        id: "c",
+        stepIndex: 1,
+        toolCalls: [
+          { toolUseId: "e2", toolName: "run_cmd", arguments: {}, status: "error" },
+          { toolUseId: "x", toolName: "run_cmd", arguments: {}, status: "cancelled" },
+        ],
+        status: "cancelled",
+      },
+      {
+        id: "f2",
+        stepIndex: 2,
+        toolCalls: [{ toolUseId: "x2", toolName: "run_cmd", arguments: {}, status: "cancelled" }],
+        status: "failed",
+      },
+    ]);
+    expect(rows.map((row) => [row.key, row.kind])).toEqual([
+      ["f:tool:e", "tool"],
+      ["c:tool:e2", "tool"],
+      ["c:tool:x", "tool"],
+      ["f2:tool:x2", "tool"],
+      ["f2:abnormal", "abnormal"],
+    ]);
+    expect(rows.filter((row) => row.kind === "abnormal")).toHaveLength(1);
   });
 });

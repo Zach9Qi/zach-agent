@@ -18,7 +18,7 @@ use agent_core::{
     PartialUsage, PreparedContext, ProtocolKind, ReasoningOpaque, ResponseAccumulator, RiskLevel,
     Role, RunOutcome, SessionRecord, StopReason, Storage, StoredMessage, StreamBlockDelta,
     StreamBlockKind, TokenUsage, Tool, ToolCallContext, ToolDefinition, ToolHookDecision,
-    ToolOutput, ToolResultContent, TraceEntry, TraceStepStatus, TurnRequest,
+    ToolOutput, ToolResultContent, TraceEntry, TraceStepStatus, TraceToolStatus, TurnRequest,
 };
 use futures_core::Stream;
 use serde_json::json;
@@ -1739,6 +1739,19 @@ fn cancels_during_approval_wait_and_pairs_all_tool_uses_in_storage() {
             ..
         } if tool_use_id == "tu_2"
     ));
+    // 审批等待期间取消：等待中的工具记 Cancelled、耗时 0，前序已完成工具记 Completed。
+    let approval_traces = storage.traces();
+    assert_eq!(approval_traces.len(), 1);
+    assert_eq!(approval_traces[0].status, TraceStepStatus::Cancelled);
+    let approval_tools: Vec<(&str, TraceToolStatus, u64)> = approval_traces[0]
+        .tool_calls
+        .iter()
+        .map(|t| (t.tool_use_id.as_str(), t.status, t.duration_ms))
+        .collect();
+    assert_eq!(approval_tools[0].0, "tu_1");
+    assert_eq!(approval_tools[0].1, TraceToolStatus::Completed);
+    assert_eq!(approval_tools[1], ("tu_2", TraceToolStatus::Cancelled, 0));
+    assert_eq!(approval_tools.len(), 2);
 
     // 场景 B：跨线程在审批挂起后通过 CancelSource::cancel() 唤醒阻塞线程
     let mt_provider = ScriptedProvider::from_event_batches(vec![tool_use_stream(
@@ -2920,6 +2933,21 @@ fn propagates_hook_approval_errors_and_handles_storage_cancel_without_ghost_mess
             ..
         } if tool_use_id == "tu_at2"
     ));
+    // after_tool 期间取消：工具已执行完，Trace 记 Cancelled 并保留真实出参与执行耗时口径；
+    // 未开始的 tu_at2 只补消息配对，不进 Trace。
+    let at_cancel_traces = at_cancel_storage.traces();
+    assert_eq!(at_cancel_traces.len(), 1);
+    assert_eq!(at_cancel_traces[0].tool_calls.len(), 1);
+    let at_cancel_tool = &at_cancel_traces[0].tool_calls[0];
+    assert_eq!(at_cancel_tool.tool_use_id, "tu_at1");
+    assert_eq!(at_cancel_tool.status, TraceToolStatus::Cancelled);
+    assert_eq!(
+        at_cancel_tool.output,
+        ToolOutput {
+            content: vec![ToolResultContent::Text("kept_result".into())],
+            is_error: false,
+        }
+    );
 
     // 4. 工具取消步末落盘时 Storage 返回 Err(Cancelled)：不得将未落盘消息混入 RunResult.messages
     let cancel_storage = RecordingStorage::new();
@@ -3375,8 +3403,15 @@ fn tool_stage_cancel_writes_cancelled_trace_or_skips_it_when_message_append_is_c
     // 只记录已开始的工具：tu_1 完成、tu_2 执行中被取消，tu_3 从未开始
     assert_eq!(trace.tool_calls.len(), 2);
     assert!(!trace.tool_calls[0].output.is_error);
+    assert_eq!(trace.tool_calls[0].status, TraceToolStatus::Completed);
     assert_eq!(trace.tool_calls[1].tool_use_id, "tu_2");
     assert!(trace.tool_calls[1].output.is_error);
+    // Tool::execute 期间取消：工具记 Cancelled，出参为内核取消文案（发给模型的 is_error 仍为 true）。
+    assert_eq!(trace.tool_calls[1].status, TraceToolStatus::Cancelled);
+    assert_eq!(
+        trace.tool_calls[1].output.content,
+        vec![ToolResultContent::Text("工具调用因取消而中止".into())]
+    );
     // Trace 在步末配对消息之后写入
     assert_eq!(storage.all_messages("sess_tc").len(), 3);
 
@@ -3470,8 +3505,11 @@ fn failed_steps_write_single_best_effort_partial_trace_and_trace_write_failure_i
     assert_eq!(traces[0].status, TraceStepStatus::Failed);
     assert_eq!(traces[0].error.as_deref(), Some(err.to_string().as_str()));
     assert_eq!(traces[0].tool_calls.len(), 2);
+    assert_eq!(traces[0].tool_calls[0].status, TraceToolStatus::Completed);
     assert_eq!(traces[0].tool_calls[1].tool_use_id, "tu_boom");
     assert!(traces[0].tool_calls[1].output.is_error);
+    // Failed 步按出参 is_error 记录，宿主报错工具是 Error 而非 Cancelled。
+    assert_eq!(traces[0].tool_calls[1].status, TraceToolStatus::Error);
 
     // 场景 B：模型流中途报错 -> Failed Trace 无 stop_reason、无工具、无 StepFinished
     let stream_err = ScriptedProvider::from_steps(vec![ProviderStep::Stream(vec![
@@ -3599,6 +3637,7 @@ fn step_duration_excludes_human_approval_wait_while_tool_duration_covers_execute
 
     let traces = storage.traces();
     let tool = &traces[0].tool_calls[0];
+    assert_eq!(tool.status, TraceToolStatus::Completed);
     assert!(tool.duration_ms >= 30);
     assert!(
         tool.duration_ms < 300,
@@ -3611,4 +3650,432 @@ fn step_duration_excludes_human_approval_wait_while_tool_duration_covers_execute
         traces[0].duration_ms
     );
     assert!(traces[0].duration_ms >= tool.duration_ms);
+}
+
+// --- T-026：工具调用显式 cancelled 状态 ---
+
+/// 对指定工具在 `before_tool` 或 `after_tool` 阶段返回 `err`：`Cancelled` 模拟 Hook 等待期间用户停止，
+/// 其余错误模拟 Hook 自身故障使步骤 Failed。
+struct CancelAtToolHook {
+    tool_name: &'static str,
+    in_after_tool: bool,
+    err: CoreError,
+}
+
+impl Hook for CancelAtToolHook {
+    fn before_tool<'a>(
+        &'a self,
+        call: &'a ToolCallContext,
+    ) -> BoxFuture<'a, Result<ToolHookDecision, CoreError>> {
+        if !self.in_after_tool && call.tool_name == self.tool_name {
+            return Box::pin(std::future::ready(Err(self.err.clone())));
+        }
+        Box::pin(std::future::ready(Ok(ToolHookDecision::Allow)))
+    }
+
+    fn after_tool<'a>(
+        &'a self,
+        call: &'a ToolCallContext,
+        _output: &'a mut ToolOutput,
+    ) -> BoxFuture<'a, Result<(), CoreError>> {
+        if self.in_after_tool && call.tool_name == self.tool_name {
+            return Box::pin(std::future::ready(Err(self.err.clone())));
+        }
+        Box::pin(std::future::ready(Ok(())))
+    }
+}
+
+/// 立即返回固定审批结论（拒绝或处理器故障），不等待人工。
+struct FixedApprovalHandler(Result<ApprovalDecision, CoreError>);
+
+impl ApprovalHandler for FixedApprovalHandler {
+    fn request_approval(
+        &self,
+        _req: agent_core::ApprovalRequest,
+        _cancel: CancelToken,
+    ) -> BoxFuture<'_, Result<ApprovalDecision, CoreError>> {
+        Box::pin(std::future::ready(self.0.clone()))
+    }
+}
+
+/// 收到指定工具的 `ToolCallFinished` 后触发取消，使下一个工具在工具间检查点被跳过。
+struct CancelOnToolFinished {
+    source: CancelSource,
+    tool_use_id: &'static str,
+}
+
+impl Hook for CancelOnToolFinished {
+    fn on_event<'a>(&'a self, event: &'a AgentEvent) -> BoxFuture<'a, ()> {
+        if matches!(event, AgentEvent::ToolCallFinished { tool_use_id, .. } if tool_use_id == self.tool_use_id)
+        {
+            self.source.cancel();
+        }
+        Box::pin(std::future::ready(()))
+    }
+}
+
+fn tool_result_of<'a>(message: &'a Message, id: &str) -> (&'a [ToolResultContent], bool) {
+    message
+        .content
+        .iter()
+        .find_map(|block| match block {
+            ContentBlock::ToolResult {
+                tool_use_id,
+                content,
+                is_error,
+            } if tool_use_id == id => Some((content.as_slice(), *is_error)),
+            _ => None,
+        })
+        .unwrap_or_else(|| panic!("缺少 {id} 的 ToolResult"))
+}
+
+const CANCELLED_TEXT: &str = "工具调用因取消而中止";
+
+/// (场景名, 注册工具, Hook, 审批处理器)：工具间检查点取消前，首个工具以不同方式真实报错。
+type BetweenToolsCase = (
+    &'static str,
+    Vec<Arc<dyn Tool>>,
+    Vec<Arc<dyn Hook>>,
+    Option<Arc<dyn ApprovalHandler>>,
+);
+
+#[test]
+fn before_tool_cancel_records_cancelled_status_with_zero_duration_and_keeps_ir_error_flag() {
+    let provider = ScriptedProvider::from_event_batches(vec![tool_use_stream(
+        &[
+            ("tu_1", "ok_tool", "{}"),
+            ("tu_2", "guarded_tool", "{}"),
+            ("tu_3", "ok_tool", "{}"),
+        ],
+        PartialUsage::default(),
+    )]);
+    let guarded = MockTool::succeeding("guarded_tool", "never", None);
+    let storage = RecordingStorage::new();
+    let runtime = AgentRuntime::new(provider)
+        .with_tools(vec![
+            MockTool::succeeding("ok_tool", "done", None) as Arc<dyn Tool>,
+            Arc::clone(&guarded) as Arc<dyn Tool>,
+        ])
+        .with_storage(Arc::clone(&storage) as Arc<dyn Storage>)
+        .with_hooks(vec![Arc::new(CancelAtToolHook {
+            tool_name: "guarded_tool",
+            in_after_tool: false,
+            err: CoreError::Cancelled,
+        }) as Arc<dyn Hook>]);
+    let result = block_on_with_timeout(
+        runtime.run_turn(
+            TurnRequest::new("sess_bt_cancel", "mock-model", vec![user_text("x")]),
+            CancelSource::new().token(),
+        ),
+        Duration::from_secs(2),
+    )
+    .expect("before_tool 取消返回 Ok(RunResult)");
+    assert_eq!(result.outcome, RunOutcome::Cancelled);
+    assert_eq!(guarded.calls(), 0);
+
+    let traces = storage.traces();
+    assert_eq!(traces.len(), 1);
+    assert_eq!(traces[0].status, TraceStepStatus::Cancelled);
+    let tools = &traces[0].tool_calls;
+    assert_eq!(tools.len(), 2, "未开始的 tu_3 不进 Trace");
+    assert_eq!(tools[0].status, TraceToolStatus::Completed);
+    assert_eq!(tools[1].tool_use_id, "tu_2");
+    assert_eq!(tools[1].status, TraceToolStatus::Cancelled);
+    assert_eq!(tools[1].duration_ms, 0);
+    assert_eq!(
+        tools[1].output.content,
+        vec![ToolResultContent::Text(CANCELLED_TEXT.into())]
+    );
+
+    // 发给模型的 IR 不变：被取消工具与未开始工具的 ToolResult 均为 is_error: true。
+    let stored = storage.all_messages("sess_bt_cancel");
+    let tool_message = &stored[2].message;
+    assert_eq!(tool_message.role, Role::Tool);
+    assert!(!tool_result_of(tool_message, "tu_1").1);
+    for id in ["tu_2", "tu_3"] {
+        let (content, is_error) = tool_result_of(tool_message, id);
+        assert!(is_error, "{id} 的 ToolResult.is_error 必须保持 true");
+        assert_eq!(content, &[ToolResultContent::Text(CANCELLED_TEXT.into())]);
+    }
+}
+
+#[test]
+fn after_tool_cancel_with_real_error_output_records_cancelled_and_keeps_original_is_error() {
+    let provider = ScriptedProvider::from_event_batches(vec![tool_use_stream(
+        &[("tu_bad", "bad_tool", "{}"), ("tu_next", "bad_tool", "{}")],
+        PartialUsage::default(),
+    )]);
+    let storage = RecordingStorage::new();
+    let collector = EventCollectorHook::new();
+    let runtime = AgentRuntime::new(provider)
+        .with_tools(vec![
+            MockTool::biz_error("bad_tool", "退出码 2", None) as Arc<dyn Tool>
+        ])
+        .with_storage(Arc::clone(&storage) as Arc<dyn Storage>)
+        .with_hooks(vec![
+            Arc::clone(&collector) as Arc<dyn Hook>,
+            Arc::new(CancelAtToolHook {
+                tool_name: "bad_tool",
+                in_after_tool: true,
+                err: CoreError::Cancelled,
+            }) as Arc<dyn Hook>,
+        ]);
+    let result = block_on_with_timeout(
+        runtime.run_turn(
+            TurnRequest::new("sess_at_err_cancel", "mock-model", vec![user_text("x")]),
+            CancelSource::new().token(),
+        ),
+        Duration::from_secs(2),
+    )
+    .expect("after_tool 取消返回 Ok(RunResult)");
+    assert_eq!(result.outcome, RunOutcome::Cancelled);
+    // 事件序不变：after_tool 期间取消不发 ToolCallFinished，实时侧只能按取消收口。
+    assert!(
+        !collector
+            .events()
+            .iter()
+            .any(|ev| matches!(ev, AgentEvent::ToolCallFinished { .. }))
+    );
+
+    let traces = storage.traces();
+    assert_eq!(traces.len(), 1);
+    let tools = &traces[0].tool_calls;
+    assert_eq!(tools.len(), 1);
+    assert_eq!(tools[0].tool_use_id, "tu_bad");
+    assert_eq!(tools[0].status, TraceToolStatus::Cancelled);
+    assert_eq!(
+        tools[0].output,
+        ToolOutput {
+            content: vec![ToolResultContent::Text("退出码 2".into())],
+            is_error: true,
+        }
+    );
+
+    let stored = storage.all_messages("sess_at_err_cancel");
+    let tool_message = &stored[2].message;
+    let (bad_content, bad_is_error) = tool_result_of(tool_message, "tu_bad");
+    assert!(bad_is_error, "真实出参原样发送，保持工具原始 is_error");
+    assert_eq!(bad_content, &[ToolResultContent::Text("退出码 2".into())]);
+    let (next_content, next_is_error) = tool_result_of(tool_message, "tu_next");
+    assert!(next_is_error);
+    assert_eq!(
+        next_content,
+        &[ToolResultContent::Text(CANCELLED_TEXT.into())]
+    );
+}
+
+#[test]
+fn cancel_between_tools_after_real_error_keeps_error_status_and_skips_unstarted_tool() {
+    // 前一工具以多种方式真实报错后，在工具间检查点取消：该工具仍记 Error，下一个工具不入 Trace。
+    let require_approval = || {
+        vec![PolicyHook::for_tool(
+            "first_tool",
+            ToolHookDecision::RequireApproval {
+                reason: "需要审批".into(),
+                risk_level: RiskLevel::High,
+            },
+        ) as Arc<dyn Hook>]
+    };
+    let cases: Vec<BetweenToolsCase> = vec![
+        (
+            "工具返回 is_error",
+            vec![MockTool::biz_error("first_tool", "参数非法", None) as Arc<dyn Tool>],
+            Vec::new(),
+            None,
+        ),
+        (
+            "Hook 拒绝",
+            vec![MockTool::succeeding("first_tool", "never", None) as Arc<dyn Tool>],
+            vec![PolicyHook::for_tool(
+                "first_tool",
+                ToolHookDecision::Deny {
+                    reason: "策略拒绝".into(),
+                },
+            ) as Arc<dyn Hook>],
+            None,
+        ),
+        ("未注册工具", Vec::new(), Vec::new(), None),
+        (
+            "未配置审批处理器",
+            vec![MockTool::succeeding("first_tool", "never", None) as Arc<dyn Tool>],
+            require_approval(),
+            None,
+        ),
+        (
+            "审批拒绝",
+            vec![MockTool::succeeding("first_tool", "never", None) as Arc<dyn Tool>],
+            require_approval(),
+            Some(Arc::new(FixedApprovalHandler(Ok(ApprovalDecision::Deny {
+                reason: "审批人拒绝".into(),
+            }))) as Arc<dyn ApprovalHandler>),
+        ),
+    ];
+
+    for (label, mut tools, mut hooks, approval) in cases {
+        let second = MockTool::succeeding("second_tool", "never", None);
+        tools.push(Arc::clone(&second) as Arc<dyn Tool>);
+        let source = CancelSource::new();
+        hooks.push(Arc::new(CancelOnToolFinished {
+            source: source.clone(),
+            tool_use_id: "tu_a",
+        }) as Arc<dyn Hook>);
+        let storage = RecordingStorage::new();
+        let runtime =
+            AgentRuntime::new(ScriptedProvider::from_event_batches(vec![tool_use_stream(
+                &[("tu_a", "first_tool", "{}"), ("tu_b", "second_tool", "{}")],
+                PartialUsage::default(),
+            )]))
+            .with_tools(tools)
+            .with_storage(Arc::clone(&storage) as Arc<dyn Storage>)
+            .with_hooks(hooks);
+        let runtime = match approval {
+            Some(handler) => runtime.with_approval_handler(handler),
+            None => runtime,
+        };
+
+        let result = block_on_with_timeout(
+            runtime.run_turn(
+                TurnRequest::new("sess_between", "mock-model", vec![user_text("x")]),
+                source.token(),
+            ),
+            Duration::from_secs(2),
+        )
+        .unwrap_or_else(|err| panic!("{label}: 取消路径应返回 Ok，实际 {err:?}"));
+        assert_eq!(result.outcome, RunOutcome::Cancelled, "{label}");
+        assert_eq!(second.calls(), 0, "{label}");
+
+        let traces = storage.traces();
+        assert_eq!(traces.len(), 1, "{label}");
+        assert_eq!(traces[0].status, TraceStepStatus::Cancelled, "{label}");
+        let recorded: Vec<(&str, TraceToolStatus, bool)> = traces[0]
+            .tool_calls
+            .iter()
+            .map(|t| (t.tool_use_id.as_str(), t.status, t.output.is_error))
+            .collect();
+        assert_eq!(
+            recorded,
+            vec![("tu_a", TraceToolStatus::Error, true)],
+            "{label}"
+        );
+
+        let stored = storage.all_messages("sess_between");
+        let tool_message = &stored[2].message;
+        assert!(tool_result_of(tool_message, "tu_a").1, "{label}");
+        let (b_content, b_is_error) = tool_result_of(tool_message, "tu_b");
+        assert!(b_is_error, "{label}");
+        assert_eq!(
+            b_content,
+            &[ToolResultContent::Text(CANCELLED_TEXT.into())],
+            "{label}"
+        );
+    }
+}
+
+#[test]
+fn failed_steps_from_hook_or_approval_errors_record_tool_status_by_is_error_never_cancelled() {
+    // Hook 或审批处理器自身故障使步骤 Failed：故障工具按出参 is_error 记录，绝不记 Cancelled。
+    let internal = |message: &str| CoreError::Internal {
+        message: message.into(),
+    };
+    type FailedCase = (
+        &'static str,
+        Arc<dyn Tool>,
+        Vec<Arc<dyn Hook>>,
+        Option<Arc<dyn ApprovalHandler>>,
+        TraceToolStatus,
+        bool,
+    );
+    let cases: Vec<FailedCase> = vec![
+        (
+            "before_tool 报错",
+            MockTool::succeeding("t", "never", None) as Arc<dyn Tool>,
+            vec![Arc::new(CancelAtToolHook {
+                tool_name: "t",
+                in_after_tool: false,
+                err: internal("before_tool boom"),
+            }) as Arc<dyn Hook>],
+            None,
+            TraceToolStatus::Error,
+            true,
+        ),
+        (
+            "审批处理器报错",
+            MockTool::succeeding("t", "never", None) as Arc<dyn Tool>,
+            vec![PolicyHook::for_all(ToolHookDecision::RequireApproval {
+                reason: "需要审批".into(),
+                risk_level: RiskLevel::Medium,
+            }) as Arc<dyn Hook>],
+            Some(Arc::new(FixedApprovalHandler(Err(internal(
+                "approval channel broken",
+            )))) as Arc<dyn ApprovalHandler>),
+            TraceToolStatus::Error,
+            true,
+        ),
+        (
+            "after_tool 报错且真实出参成功",
+            MockTool::succeeding("t", "real_ok", None) as Arc<dyn Tool>,
+            vec![Arc::new(CancelAtToolHook {
+                tool_name: "t",
+                in_after_tool: true,
+                err: internal("after_tool crash"),
+            }) as Arc<dyn Hook>],
+            None,
+            TraceToolStatus::Completed,
+            false,
+        ),
+        (
+            "after_tool 报错且真实出参报错",
+            MockTool::biz_error("t", "退出码 2", None) as Arc<dyn Tool>,
+            vec![Arc::new(CancelAtToolHook {
+                tool_name: "t",
+                in_after_tool: true,
+                err: internal("after_tool crash"),
+            }) as Arc<dyn Hook>],
+            None,
+            TraceToolStatus::Error,
+            true,
+        ),
+    ];
+
+    for (label, tool, hooks, approval, expected_status, expected_is_error) in cases {
+        let storage = RecordingStorage::new();
+        let runtime =
+            AgentRuntime::new(ScriptedProvider::from_event_batches(vec![tool_use_stream(
+                &[("tu_f", "t", "{}")],
+                PartialUsage::default(),
+            )]))
+            .with_tools(vec![tool])
+            .with_storage(Arc::clone(&storage) as Arc<dyn Storage>)
+            .with_hooks(hooks);
+        let runtime = match approval {
+            Some(handler) => runtime.with_approval_handler(handler),
+            None => runtime,
+        };
+        let err = block_on_with_timeout(
+            runtime.run_turn(
+                TurnRequest::new("sess_failed_status", "mock-model", vec![user_text("x")]),
+                CancelSource::new().token(),
+            ),
+            Duration::from_secs(2),
+        )
+        .expect_err(label);
+        assert!(
+            matches!(err, CoreError::Internal { .. }),
+            "{label}: {err:?}"
+        );
+
+        let traces = storage.traces();
+        assert_eq!(traces.len(), 1, "{label}");
+        assert_eq!(traces[0].status, TraceStepStatus::Failed, "{label}");
+        let recorded: Vec<(&str, TraceToolStatus, bool)> = traces[0]
+            .tool_calls
+            .iter()
+            .map(|t| (t.tool_use_id.as_str(), t.status, t.output.is_error))
+            .collect();
+        assert_eq!(
+            recorded,
+            vec![("tu_f", expected_status, expected_is_error)],
+            "{label}"
+        );
+    }
 }

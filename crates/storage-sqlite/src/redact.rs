@@ -124,6 +124,7 @@ pub(crate) fn redact_tool_record(record: &TraceToolRecord) -> TraceToolRecord {
         arguments,
         output: redact_tool_output(&record.output),
         duration_ms: record.duration_ms,
+        status: record.status,
     }
 }
 
@@ -1276,7 +1277,9 @@ fn scan_unquoted_value_end(bytes: &[u8], mut idx: usize) -> usize {
 
 #[cfg(test)]
 mod tests {
-    use agent_core::{ImageSource, ToolOutput, ToolResultContent, TraceToolRecord};
+    use agent_core::{
+        ImageSource, ToolOutput, ToolResultContent, TraceToolRecord, TraceToolStatus,
+    };
     use serde_json::{Value, json};
 
     use super::{REDACTED, redact_json_value, redact_text, redact_tool_record, redact_url};
@@ -1550,9 +1553,13 @@ mod tests {
                 is_error: false,
             },
             duration_ms: 12,
+            status: TraceToolStatus::Cancelled,
         };
 
         let out = redact_tool_record(&record);
+        // 脱敏只改入出参，工具状态与耗时原样保留。
+        assert_eq!(out.status, TraceToolStatus::Cancelled);
+        assert_eq!(out.duration_ms, 12);
         assert_eq!(out.arguments["password"], REDACTED);
         assert_eq!(
             out.arguments["url"],

@@ -113,6 +113,8 @@ describe("双端黄金 DTO 契约对齐（共享 src/test/fixtures/session-ipc-g
       ["assistant", "completed"],
       ["user", null],
       ["assistant", "failed"],
+      ["user", null],
+      ["assistant", "cancelled"],
     ]);
     expect("steps" in (detail.messages[0] ?? {})).toBe(false);
     expect("usage" in (detail.messages[0] ?? {})).toBe(false);
@@ -140,6 +142,14 @@ describe("双端黄金 DTO 契约对齐（共享 src/test/fixtures/session-ipc-g
       "model",
       "abnormal",
     ]);
+
+    // 执行中被停止的工具：status 为 cancelled，与出参 isError（仍为 true）无关；由它承接中止，不另补中止行。
+    const cancelledStep = detail.messages[5]?.steps?.[0];
+    expect(cancelledStep?.status).toBe("cancelled");
+    const cancelledCall: TraceToolCallDto | undefined = cancelledStep?.toolCalls[0];
+    expect(cancelledCall).toMatchObject({ toolUseId: "tu-3", status: "cancelled", durationMs: 250 });
+    expect(cancelledCall?.output?.isError).toBe(true);
+    expect(buildTimelineRows(detail.messages[5]?.steps ?? []).map((row) => row.kind)).toEqual(["tool"]);
 
     const raw = JSON.stringify(detail);
     expect(raw).not.toMatch(/"role":"tool"|opaque|payload|item_id|signature/);

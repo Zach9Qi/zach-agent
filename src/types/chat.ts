@@ -91,7 +91,8 @@ export interface ToolOutputDto {
   isError: boolean;
 }
 
-export type ToolCallStatus = "running" | "completed" | "error";
+// running 仅由前端实时归并产生；cancelled 来自 Trace 显式记录或实时取消收口（ADR-0011 第 4 节）。
+export type ToolCallStatus = "running" | "completed" | "error" | "cancelled";
 
 // running 仅由前端实时归并产生，历史投影不会输出。
 export type TraceStepStatus = "running" | "completed" | "cancelled" | "failed";
