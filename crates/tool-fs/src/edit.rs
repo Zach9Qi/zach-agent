@@ -3,6 +3,7 @@
 
 use std::fs::{File, OpenOptions};
 use std::io::{Read, Write};
+use std::path::Path;
 use std::sync::Arc;
 
 use agent_core::{
@@ -156,34 +157,10 @@ fn execute_edit_sync(
     };
 
     // 读取阶段同样实施硬上限与取消检查，防止并发增长文件耗尽内存
-    let mut raw_bytes = Vec::with_capacity(
-        usize::try_from(meta.len())
-            .unwrap_or(0)
-            .min(MAX_EDIT_FILE_BYTES),
-    );
-    let mut chunk = [0u8; EDIT_READ_CHUNK_BYTES];
-    loop {
-        if cancel.is_cancelled() {
-            return Err(CoreError::Cancelled);
-        }
-        let n = match file.read(&mut chunk) {
-            Ok(0) => break,
-            Ok(n) => n,
-            Err(err) => {
-                return Ok(err_text(format!(
-                    "读取文件 `{}` 失败: {err}",
-                    target.path.display()
-                )));
-            }
-        };
-        if raw_bytes.len().saturating_add(n) > MAX_EDIT_FILE_BYTES {
-            return Ok(err_text(format!(
-                "目标文件实际内容超过 2 MiB（{} 字节）上限，已拒绝编辑",
-                MAX_EDIT_FILE_BYTES
-            )));
-        }
-        raw_bytes.extend_from_slice(&chunk[..n]);
-    }
+    let raw_bytes = match read_bounded_edit_bytes(&mut file, &target.path, meta.len(), cancel)? {
+        BoundedReadOutcome::Bytes(bytes) => bytes,
+        BoundedReadOutcome::ErrorOutput(out) => return Ok(out),
+    };
     drop(file);
 
     if raw_bytes.contains(&0) {
@@ -281,4 +258,137 @@ fn execute_edit_sync(
         target.path.display(),
         updated.len()
     )))
+}
+
+enum BoundedReadOutcome {
+    Bytes(Vec<u8>),
+    ErrorOutput(ToolOutput),
+}
+
+fn read_bounded_edit_bytes<R: Read>(
+    reader: &mut R,
+    display_path: &Path,
+    hint_len: u64,
+    cancel: &CancelToken,
+) -> Result<BoundedReadOutcome, CoreError> {
+    let mut raw_bytes = Vec::with_capacity(
+        usize::try_from(hint_len)
+            .unwrap_or(0)
+            .min(MAX_EDIT_FILE_BYTES),
+    );
+    let mut chunk = [0u8; EDIT_READ_CHUNK_BYTES];
+    loop {
+        if cancel.is_cancelled() {
+            return Err(CoreError::Cancelled);
+        }
+        let n = match reader.read(&mut chunk) {
+            Ok(0) => break,
+            Ok(n) => n,
+            Err(err) => {
+                return Ok(BoundedReadOutcome::ErrorOutput(err_text(format!(
+                    "读取文件 `{}` 失败: {err}",
+                    display_path.display()
+                ))));
+            }
+        };
+        if raw_bytes.len().saturating_add(n) > MAX_EDIT_FILE_BYTES {
+            return Ok(BoundedReadOutcome::ErrorOutput(err_text(format!(
+                "目标文件实际内容超过 2 MiB（{} 字节）上限，已拒绝编辑",
+                MAX_EDIT_FILE_BYTES
+            ))));
+        }
+        raw_bytes.extend_from_slice(&chunk[..n]);
+    }
+    Ok(BoundedReadOutcome::Bytes(raw_bytes))
+}
+
+#[cfg(test)]
+mod tests {
+    use std::io::{self, Read};
+    use std::path::Path;
+    use std::sync::Arc;
+    use std::sync::atomic::{AtomicUsize, Ordering};
+
+    use agent_core::{CancelSource, CancelToken, CoreError};
+
+    use super::{
+        BoundedReadOutcome, EDIT_READ_CHUNK_BYTES, MAX_EDIT_FILE_BYTES, read_bounded_edit_bytes,
+    };
+
+    struct CancellingEditReader {
+        total_chunks: usize,
+        cancel_after_chunk: Option<usize>,
+        chunks_read: Arc<AtomicUsize>,
+        cancel_source: CancelSource,
+    }
+
+    impl Read for CancellingEditReader {
+        fn read(&mut self, buf: &mut [u8]) -> io::Result<usize> {
+            let current = self.chunks_read.fetch_add(1, Ordering::SeqCst) + 1;
+            if current > self.total_chunks {
+                return Ok(0);
+            }
+            let n = buf.len().min(EDIT_READ_CHUNK_BYTES);
+            buf[..n].fill(b'x');
+            if self.cancel_after_chunk == Some(current) {
+                self.cancel_source.cancel();
+            }
+            Ok(n)
+        }
+    }
+
+    #[test]
+    fn read_bounded_edit_bytes_cancels_mid_loop_after_first_chunk() {
+        let cancel_source = CancelSource::new();
+        let chunks_read = Arc::new(AtomicUsize::new(0));
+        let mut reader = CancellingEditReader {
+            total_chunks: 10,
+            cancel_after_chunk: Some(1),
+            chunks_read: Arc::clone(&chunks_read),
+            cancel_source: cancel_source.clone(),
+        };
+
+        let result = read_bounded_edit_bytes(
+            &mut reader,
+            Path::new("edit_large.txt"),
+            0,
+            &cancel_source.token(),
+        );
+        assert!(matches!(result, Err(CoreError::Cancelled)));
+        let observed = chunks_read.load(Ordering::SeqCst);
+        assert_eq!(
+            observed, 1,
+            "首块触发取消后 file_edit 读取循环必须立即中断，不得继续读完"
+        );
+        assert!(observed < 10);
+    }
+
+    #[test]
+    fn read_bounded_edit_bytes_rejects_growing_stream_over_2mib_without_unbounded_read() {
+        let chunks_read = Arc::new(AtomicUsize::new(0));
+        let chunks_needed_for_2mib = MAX_EDIT_FILE_BYTES / EDIT_READ_CHUNK_BYTES;
+        let mut reader = CancellingEditReader {
+            total_chunks: chunks_needed_for_2mib + 50,
+            cancel_after_chunk: None,
+            chunks_read: Arc::clone(&chunks_read),
+            cancel_source: CancelSource::new(),
+        };
+
+        let outcome = read_bounded_edit_bytes(
+            &mut reader,
+            Path::new("growing.txt"),
+            0,
+            &CancelToken::default(),
+        )
+        .expect("超限应返回业务 ErrorOutput 而非 CoreError");
+        match outcome {
+            BoundedReadOutcome::ErrorOutput(out) => assert!(out.is_error),
+            BoundedReadOutcome::Bytes(_) => panic!("超过 2 MiB 的流不得放行"),
+        }
+        assert_eq!(
+            chunks_read.load(Ordering::SeqCst),
+            chunks_needed_for_2mib + 1,
+            "超过 2 MiB 当块必须立刻停止读取"
+        );
+    }
 }

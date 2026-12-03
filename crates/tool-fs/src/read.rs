@@ -3,6 +3,7 @@
 
 use std::fs::File;
 use std::io::Read;
+use std::path::Path;
 use std::sync::Arc;
 
 use agent_core::{
@@ -135,6 +136,16 @@ fn execute_read_sync(
         }
     };
 
+    read_stream_chunks(&mut file, &target.path, offset, limit, cancel)
+}
+
+fn read_stream_chunks<R: Read>(
+    reader: &mut R,
+    display_path: &Path,
+    offset: usize,
+    limit: usize,
+    cancel: &CancelToken,
+) -> Result<ToolOutput, CoreError> {
     let mut buf = vec![0u8; READ_CHUNK_BYTES + UTF8_MAX_CARRY_BYTES];
     let mut carry_len = 0usize;
     let mut scanner = StreamLineScanner::new(offset, limit);
@@ -145,12 +156,12 @@ fn execute_read_sync(
         }
 
         let read_end = carry_len + READ_CHUNK_BYTES;
-        let bytes_read = match file.read(&mut buf[carry_len..read_end]) {
+        let bytes_read = match reader.read(&mut buf[carry_len..read_end]) {
             Ok(n) => n,
             Err(err) => {
                 return Ok(err_text(format!(
                     "读取文件 `{}` 失败: {err}",
-                    target.path.display()
+                    display_path.display()
                 )));
             }
         };
@@ -159,7 +170,7 @@ fn execute_read_sync(
             if carry_len > 0 {
                 return Ok(err_text(format!(
                     "文件 `{}` 包含不完整的 UTF-8 字节序列，已拒绝按文本读取",
-                    target.path.display()
+                    display_path.display()
                 )));
             }
             break;
@@ -171,7 +182,7 @@ fn execute_read_sync(
         if slice.contains(&0) {
             return Ok(err_text(format!(
                 "文件 `{}` 包含空字节 (\\0)，判定为二进制文件并拒绝读取",
-                target.path.display()
+                display_path.display()
             )));
         }
 
@@ -184,7 +195,7 @@ fn execute_read_sync(
                 if utf8_err.error_len().is_some() {
                     return Ok(err_text(format!(
                         "文件 `{}` 不是有效的 UTF-8 文本文件，已拒绝读取",
-                        target.path.display()
+                        display_path.display()
                     )));
                 }
                 // 仅当末尾 1..=3 字节是被分块截断的多字节 UTF-8 前缀时保留到下一块拼接
@@ -201,7 +212,7 @@ fn execute_read_sync(
                 if rem > UTF8_MAX_CARRY_BYTES {
                     return Ok(err_text(format!(
                         "文件 `{}` 包含非法 UTF-8 字节序列，已拒绝读取",
-                        target.path.display()
+                        display_path.display()
                     )));
                 }
                 buf.copy_within(valid_up_to..total, 0);
@@ -387,5 +398,69 @@ impl StreamLineScanner {
         }
 
         self.output
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use std::io::{self, Read};
+    use std::path::Path;
+    use std::sync::Arc;
+    use std::sync::atomic::{AtomicUsize, Ordering};
+
+    use agent_core::{CancelSource, CoreError};
+
+    use super::{READ_CHUNK_BYTES, read_stream_chunks};
+
+    struct CancellingChunkReader {
+        total_chunks: usize,
+        cancel_after_chunk: usize,
+        chunks_read: Arc<AtomicUsize>,
+        cancel_source: CancelSource,
+    }
+
+    impl Read for CancellingChunkReader {
+        fn read(&mut self, buf: &mut [u8]) -> io::Result<usize> {
+            let current = self.chunks_read.fetch_add(1, Ordering::SeqCst) + 1;
+            if current > self.total_chunks {
+                return Ok(0);
+            }
+            let n = buf.len().min(READ_CHUNK_BYTES);
+            buf[..n].fill(b'a');
+            if n > 0 {
+                buf[n - 1] = b'\n';
+            }
+            if current == self.cancel_after_chunk {
+                self.cancel_source.cancel();
+            }
+            Ok(n)
+        }
+    }
+
+    #[test]
+    fn read_stream_chunks_cancels_mid_loop_after_first_chunk() {
+        let cancel_source = CancelSource::new();
+        let chunks_read = Arc::new(AtomicUsize::new(0));
+        let mut reader = CancellingChunkReader {
+            total_chunks: 10,
+            cancel_after_chunk: 1,
+            chunks_read: Arc::clone(&chunks_read),
+            cancel_source: cancel_source.clone(),
+        };
+
+        let result = read_stream_chunks(
+            &mut reader,
+            Path::new("stream_large.txt"),
+            1,
+            200,
+            &cancel_source.token(),
+        );
+        assert_eq!(result, Err(CoreError::Cancelled));
+        let observed = chunks_read.load(Ordering::SeqCst);
+        assert_eq!(
+            observed, 1,
+            "首块触发取消后循环必须立即中断，不得继续读取剩余数据块"
+        );
+        assert!(observed < 10);
     }
 }

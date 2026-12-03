@@ -451,6 +451,114 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn file_write_overwrite_truncates_old_bytes_and_file_edit_shrinks_cleanly() {
+        let temp = TempDir::new().expect("创建临时目录失败");
+        let writer = FileWriteTool::new(FsSandboxConfig::new(temp.path())).expect("初始化失败");
+        let editor = FileEditTool::new(FsSandboxConfig::new(temp.path())).expect("初始化失败");
+
+        // 1. file_write 先写较长内容，再覆写更短内容与空串，锁定 .truncate(true) 与已有文件核验路径
+        let target = temp.path().join("overwrite.txt");
+        let long_content = "0123456789abcdefghijklmnopqrstuvwxyz_tail_bytes\n";
+        let first = writer
+            .execute(
+                make_call(
+                    TOOL_FILE_WRITE,
+                    json!({ "path": "overwrite.txt", "content": long_content }),
+                ),
+                CancelToken::default(),
+            )
+            .await
+            .expect("首次写入失败");
+        assert!(!first.is_error);
+        assert_eq!(
+            fs::read(&target).expect("读取验证失败"),
+            long_content.as_bytes()
+        );
+
+        let shorter = writer
+            .execute(
+                make_call(
+                    TOOL_FILE_WRITE,
+                    json!({ "path": "overwrite.txt", "content": "hi" }),
+                ),
+                CancelToken::default(),
+            )
+            .await
+            .expect("覆写更短内容失败");
+        assert!(
+            !shorter.is_error,
+            "覆写已有文件应成功: {}",
+            output_text(&shorter)
+        );
+        let bytes_after_short = fs::read(&target).expect("读取覆写结果失败");
+        assert_eq!(
+            bytes_after_short, b"hi",
+            "覆写为更短内容后磁盘不得残留旧尾部字节"
+        );
+
+        let cleared = writer
+            .execute(
+                make_call(
+                    TOOL_FILE_WRITE,
+                    json!({ "path": "overwrite.txt", "content": "" }),
+                ),
+                CancelToken::default(),
+            )
+            .await
+            .expect("覆写空串失败");
+        assert!(!cleared.is_error);
+        assert_eq!(fs::read(&target).expect("读取清空结果失败"), b"");
+
+        // 2. file_edit 将较长片段替换为更短文本与空串，锁定写回 .truncate(true) 缩短文件长度
+        let edit_target = temp.path().join("shrink.txt");
+        fs::write(
+            &edit_target,
+            "header\nvery_long_segment_that_must_be_truncated_cleanly\nfooter\n",
+        )
+        .expect("写入初始文件失败");
+
+        let shorten_out = editor
+            .execute(
+                make_call(
+                    TOOL_FILE_EDIT,
+                    json!({
+                        "path": "shrink.txt",
+                        "old_string": "very_long_segment_that_must_be_truncated_cleanly",
+                        "new_string": "ok"
+                    }),
+                ),
+                CancelToken::default(),
+            )
+            .await
+            .expect("缩短替换失败");
+        assert!(!shorten_out.is_error);
+        assert_eq!(
+            fs::read(&edit_target).expect("读取缩短结果失败"),
+            b"header\nok\nfooter\n"
+        );
+
+        let delete_out = editor
+            .execute(
+                make_call(
+                    TOOL_FILE_EDIT,
+                    json!({
+                        "path": "shrink.txt",
+                        "old_string": "ok\n",
+                        "new_string": ""
+                    }),
+                ),
+                CancelToken::default(),
+            )
+            .await
+            .expect("替换为空串失败");
+        assert!(!delete_out.is_error);
+        assert_eq!(
+            fs::read(&edit_target).expect("读取删除片段结果失败"),
+            b"header\nfooter\n"
+        );
+    }
+
+    #[tokio::test]
     async fn file_edit_validates_matches_replace_all_size_and_binary() {
         let temp = TempDir::new().expect("创建临时目录失败");
         let target = temp.path().join("code.rs");
@@ -678,6 +786,103 @@ mod tests {
                 .expect("应返回业务错误");
             assert!(res.is_error, "参数 {bad} 应返回 is_error: true");
         }
+    }
+
+    #[tokio::test]
+    async fn file_list_clamps_upper_bounds_and_handles_empty_or_all_denied_dirs() {
+        // 1. max_depth > 5 自动钳位到 5：6 层嵌套目录中前 5 层可见、第 6 层不可见
+        let depth_dir = TempDir::new().expect("创建深度测试目录失败");
+        fs::create_dir_all(depth_dir.path().join("d1/d2/d3/d4/d5/d6")).expect("创建 6 层目录失败");
+        fs::write(depth_dir.path().join("d1/d2/d3/d4/level5.txt"), "5").expect("写入 5 层文件失败");
+        fs::write(depth_dir.path().join("d1/d2/d3/d4/d5/level6.txt"), "6")
+            .expect("写入 6 层文件失败");
+
+        let depth_tool =
+            FileListTool::new(FsSandboxConfig::new(depth_dir.path())).expect("初始化失败");
+        let depth_out = depth_tool
+            .execute(
+                make_call(TOOL_FILE_LIST, json!({ "path": ".", "max_depth": 10 })),
+                CancelToken::default(),
+            )
+            .await
+            .expect("深度测试列举失败");
+        assert!(!depth_out.is_error);
+        let depth_lines: Vec<String> = output_text(&depth_out)
+            .lines()
+            .map(ToOwned::to_owned)
+            .collect();
+        assert_eq!(
+            depth_lines,
+            vec![
+                "d1/",
+                "d1/d2/",
+                "d1/d2/d3/",
+                "d1/d2/d3/d4/",
+                "d1/d2/d3/d4/d5/",
+                "d1/d2/d3/d4/level5.txt",
+            ],
+            "max_depth > 5 必须钳位至 5，不得输出第 6 层 d6/ 或 level6.txt"
+        );
+
+        // 2. limit > 500 自动钳位到 500：505 个文件时仅返回前 500 项并附截断提示
+        let many_dir = TempDir::new().expect("创建条目上限测试目录失败");
+        for i in 0..505 {
+            fs::write(many_dir.path().join(format!("item_{i:03}.txt")), "x")
+                .expect("写入条目测试文件失败");
+        }
+        let many_tool =
+            FileListTool::new(FsSandboxConfig::new(many_dir.path())).expect("初始化失败");
+        let many_out = many_tool
+            .execute(
+                make_call(TOOL_FILE_LIST, json!({ "path": ".", "limit": 800 })),
+                CancelToken::default(),
+            )
+            .await
+            .expect("超限列举失败");
+        assert!(!many_out.is_error);
+        let many_text = output_text(&many_out);
+        let many_lines: Vec<&str> = many_text.lines().collect();
+        assert_eq!(many_lines.len(), 501, "应恰好返回 500 项 + 1 行截断提示");
+        assert_eq!(many_lines[0], "item_000.txt");
+        assert_eq!(many_lines[499], "item_499.txt");
+        assert_eq!(many_lines[500], "[已截断：仅显示前 500 项]");
+        assert!(!many_text.contains("item_500.txt"));
+
+        // 3. 空目录与仅含禁用条目的目录均返回 "(空目录)" 且不泄露禁用文件名
+        let empty_dir = TempDir::new().expect("创建空目录失败");
+        let empty_tool =
+            FileListTool::new(FsSandboxConfig::new(empty_dir.path())).expect("初始化失败");
+        let empty_out = empty_tool
+            .execute(
+                make_call(TOOL_FILE_LIST, json!({ "path": "." })),
+                CancelToken::default(),
+            )
+            .await
+            .expect("列举空目录失败");
+        assert!(!empty_out.is_error);
+        assert_eq!(output_text(&empty_out), "(空目录)");
+
+        let denied_only_dir = TempDir::new().expect("创建全禁用目录失败");
+        fs::write(denied_only_dir.path().join(".env"), "SECRET=1").expect("写入 .env 失败");
+        fs::create_dir_all(denied_only_dir.path().join("secrets")).expect("创建 secrets 失败");
+        fs::write(denied_only_dir.path().join("secrets/key.pem"), "PEM").expect("写入密钥失败");
+        let denied_tool = FileListTool::new(
+            FsSandboxConfig::new(denied_only_dir.path())
+                .with_denied_path_patterns(["**/.env", "secrets/**"]),
+        )
+        .expect("初始化失败");
+        let denied_out = denied_tool
+            .execute(
+                make_call(TOOL_FILE_LIST, json!({ "path": "." })),
+                CancelToken::default(),
+            )
+            .await
+            .expect("列举全禁用目录失败");
+        assert!(!denied_out.is_error);
+        let denied_text = output_text(&denied_out);
+        assert_eq!(denied_text, "(空目录)");
+        assert!(!denied_text.contains(".env"));
+        assert!(!denied_text.contains("secrets"));
     }
 
     #[tokio::test]

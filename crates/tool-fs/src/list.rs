@@ -154,7 +154,7 @@ fn execute_list_sync(
         truncated: false,
     };
 
-    if let Err(err) = walk_dir(&mut ctx, &canon_root, "", 1) {
+    if let Err(err) = walk_dir_with_hook(&mut ctx, &canon_root, "", 1, &mut |_| {}) {
         return match err {
             WalkError::Cancelled => Err(CoreError::Cancelled),
             WalkError::Io(msg) => Ok(err_text(msg)),
@@ -172,17 +172,29 @@ fn execute_list_sync(
     Ok(ok_text(out))
 }
 
+#[derive(Debug, PartialEq, Eq)]
 enum WalkError {
     Cancelled,
     Io(String),
 }
 
-fn walk_dir(
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum WalkStep {
+    ReadDirEntry,
+    ProcessChild,
+    EnterSubdir,
+}
+
+fn walk_dir_with_hook<F>(
     ctx: &mut WalkContext<'_>,
     dir_path: &Path,
     rel_prefix: &str,
     depth: usize,
-) -> Result<(), WalkError> {
+    on_step: &mut F,
+) -> Result<(), WalkError>
+where
+    F: FnMut(WalkStep),
+{
     if ctx.cancel.is_cancelled() {
         return Err(WalkError::Cancelled);
     }
@@ -211,6 +223,7 @@ fn walk_dir(
         };
         let name = entry.file_name().to_string_lossy().into_owned();
         children.push((name, entry.path()));
+        on_step(WalkStep::ReadDirEntry);
     }
     children.sort_by(|a, b| a.0.cmp(&b.0));
 
@@ -259,11 +272,14 @@ fn walk_dir(
         match kind {
             EntryKind::Symlink => {
                 ctx.entries.push(format!("{display_rel} [symlink]"));
+                on_step(WalkStep::ProcessChild);
             }
             EntryKind::Dir => {
                 ctx.entries.push(format!("{display_rel}/"));
+                on_step(WalkStep::ProcessChild);
                 if depth < ctx.max_depth {
-                    walk_dir(ctx, &child_path, &display_rel, depth + 1)?;
+                    on_step(WalkStep::EnterSubdir);
+                    walk_dir_with_hook(ctx, &child_path, &display_rel, depth + 1, on_step)?;
                     if ctx.truncated {
                         return Ok(());
                     }
@@ -271,6 +287,7 @@ fn walk_dir(
             }
             EntryKind::File => {
                 ctx.entries.push(display_rel);
+                on_step(WalkStep::ProcessChild);
             }
         }
     }
@@ -285,5 +302,114 @@ fn classify_entry(path: &Path, meta: &fs::Metadata) -> EntryKind {
         EntryKind::Dir
     } else {
         EntryKind::File
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use std::fs;
+
+    use agent_core::CancelSource;
+    use tempfile::TempDir;
+
+    use super::{WalkContext, WalkError, WalkStep, walk_dir_with_hook};
+    use crate::sandbox::{FsSandbox, FsSandboxConfig};
+
+    #[test]
+    fn walk_dir_cancels_mid_read_dir_loop_without_scanning_all_entries() {
+        let temp = TempDir::new().expect("创建临时目录失败");
+        for i in 0..20 {
+            fs::write(temp.path().join(format!("f_{i:02}.txt")), "x").expect("写入测试文件失败");
+        }
+        let sandbox = FsSandbox::new(FsSandboxConfig::new(temp.path())).expect("初始化沙箱失败");
+        let cancel_source = CancelSource::new();
+        let token = cancel_source.token();
+        let mut ctx = WalkContext {
+            sandbox: &sandbox,
+            inside_workspace: true,
+            base_workspace_rel: "",
+            max_depth: 5,
+            limit: 500,
+            cancel: &token,
+            entries: Vec::new(),
+            truncated: false,
+        };
+
+        let mut scanned = 0usize;
+        let res = walk_dir_with_hook(&mut ctx, temp.path(), "", 1, &mut |step| {
+            if step == WalkStep::ReadDirEntry {
+                scanned += 1;
+                if scanned == 1 {
+                    cancel_source.cancel();
+                }
+            }
+        });
+
+        assert_eq!(res, Err(WalkError::Cancelled));
+        assert_eq!(scanned, 1, "read_dir 首项触发取消后必须立刻中断");
+        assert!(ctx.entries.is_empty());
+    }
+
+    #[test]
+    fn walk_dir_cancels_mid_children_loop_and_on_subdir_recursion() {
+        let temp = TempDir::new().expect("创建临时目录失败");
+        fs::create_dir_all(temp.path().join("a_dir")).expect("创建子目录失败");
+        for i in 0..10 {
+            fs::write(
+                temp.path().join("a_dir").join(format!("sub_{i:02}.txt")),
+                "x",
+            )
+            .expect("写入子目录文件失败");
+            fs::write(temp.path().join(format!("root_{i:02}.txt")), "x")
+                .expect("写入根目录文件失败");
+        }
+        let sandbox = FsSandbox::new(FsSandboxConfig::new(temp.path())).expect("初始化沙箱失败");
+
+        // 1. 递归进入首个子目录前取消：应在 walk_dir 入口检查处立刻返回 Cancelled
+        let cancel_subdir = CancelSource::new();
+        let token_subdir = cancel_subdir.token();
+        let mut ctx_subdir = WalkContext {
+            sandbox: &sandbox,
+            inside_workspace: true,
+            base_workspace_rel: "",
+            max_depth: 5,
+            limit: 500,
+            cancel: &token_subdir,
+            entries: Vec::new(),
+            truncated: false,
+        };
+        let res_subdir = walk_dir_with_hook(&mut ctx_subdir, temp.path(), "", 1, &mut |step| {
+            if step == WalkStep::EnterSubdir {
+                cancel_subdir.cancel();
+            }
+        });
+        assert_eq!(res_subdir, Err(WalkError::Cancelled));
+        assert_eq!(ctx_subdir.entries, vec!["a_dir/"]);
+
+        // 2. 处理根目录第 1 个普通条目后取消：children 遍历循环应立刻中断，不处理剩余条目
+        let cancel_child = CancelSource::new();
+        let token_child = cancel_child.token();
+        let mut ctx_child = WalkContext {
+            sandbox: &sandbox,
+            inside_workspace: true,
+            base_workspace_rel: "",
+            max_depth: 1,
+            limit: 500,
+            cancel: &token_child,
+            entries: Vec::new(),
+            truncated: false,
+        };
+        let mut processed = 0usize;
+        let res_child = walk_dir_with_hook(&mut ctx_child, temp.path(), "", 1, &mut |step| {
+            if step == WalkStep::ProcessChild {
+                processed += 1;
+                if processed == 1 {
+                    cancel_child.cancel();
+                }
+            }
+        });
+        assert_eq!(res_child, Err(WalkError::Cancelled));
+        assert_eq!(processed, 1, "处理首个子项后触发取消必须立刻中止遍历");
+        assert_eq!(ctx_child.entries.len(), 1);
     }
 }
