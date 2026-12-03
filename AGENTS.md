@@ -18,6 +18,7 @@ Tauri 2 桌面 AI agent 应用。前端 TypeScript + React（Vite + Bun），后
 - 禁止直推 `main`；不打 tag、不发布（见 [release](docs/runbooks/release.md)）。
 - 提交信息：`类型(范围): 中文描述`（≤ 72 字符，类型取 feat/fix/refactor/perf/test/docs/build/ci/chore/revert）。
 - 测试只能加强：禁新增 skip/only/`#[ignore]`、删测试文件或净减断言（豁免记在 `harness/test-waivers.json`）。
+- 发布前不做兼容：首个正式版本（人类打出首个 `v*` tag）前，代码接口、IPC 契约与持久化 Schema 直接破坏性修改，不写迁移、兼容层、废弃别名或旧数据兜底，旧本地库删除重建。
 - TODO 须带任务号（`TODO(T-012)`）；禁占位实现（`todo!()`、`unimplemented!()`）；TS 禁 `any` 与 `@ts-ignore`，`eslint-disable` 须写原因。
 - 写作与注释：写事实、数字、文件位置，不用套话和 emoji；注释解释为什么，不复述代码。
 - Shell 与工具纪律：有前置依赖的命令分步或用 `&&`，禁在 PowerShell 用 `;` 把检查与提交/合并串行；读中文文件用内置读文件工具，避免 PowerShell 编码乱码；`pre-commit` 已覆盖的 `check docs/slop` 不在无改动时重复手跑。

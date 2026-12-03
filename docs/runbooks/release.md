@@ -1,6 +1,6 @@
 ---
 status: active
-updated: 2026-11-30
+updated: 2026-12-03
 ---
 
 # 发布
@@ -11,7 +11,8 @@ updated: 2026-11-30
 1. 从 main 拉分支 `release/vX.Y.Z`。
 2. 统一版本号：package.json、src-tauri/tauri.conf.json、src-tauri/Cargo.toml 三处一致（语义化版本：有破坏性变更升主版本，新功能升次版本，只修 bug 升修订号）。
 3. 在 CHANGELOG.md 加 `## X.Y.Z` 段落，按“新增 / 修复 / 变更”分组，每条引用任务号。从提交信息整理，不要编造。
-4. 提交 `chore(release): 准备 vX.Y.Z`，开 PR，在 PR 描述里请人类发布。
+4. 首个正式版本的发布 PR 同步删除 AGENTS.md 的“发布前不做兼容”条款及 reviewer.md、review-rubric.md、planner.md 中的对应条目，并由人类决定此后的 Schema 迁移与 IPC 兼容策略（写 ADR）。
+5. 提交 `chore(release): 准备 vX.Y.Z`，开 PR，在 PR 描述里请人类发布。
 
 ## 人类：发布
 1. 合并发布 PR（CI 必须全绿），切到 main 并拉取最新代码。
