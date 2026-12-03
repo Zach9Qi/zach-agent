@@ -3654,10 +3654,12 @@ fn step_duration_excludes_human_approval_wait_while_tool_duration_covers_execute
 
 // --- T-026：工具调用显式 cancelled 状态 ---
 
-/// 对指定工具在 `before_tool` 或 `after_tool` 阶段返回取消，模拟 Hook 等待期间用户停止。
+/// 对指定工具在 `before_tool` 或 `after_tool` 阶段返回 `err`：`Cancelled` 模拟 Hook 等待期间用户停止，
+/// 其余错误模拟 Hook 自身故障使步骤 Failed。
 struct CancelAtToolHook {
     tool_name: &'static str,
     in_after_tool: bool,
+    err: CoreError,
 }
 
 impl Hook for CancelAtToolHook {
@@ -3666,7 +3668,7 @@ impl Hook for CancelAtToolHook {
         call: &'a ToolCallContext,
     ) -> BoxFuture<'a, Result<ToolHookDecision, CoreError>> {
         if !self.in_after_tool && call.tool_name == self.tool_name {
-            return Box::pin(std::future::ready(Err(CoreError::Cancelled)));
+            return Box::pin(std::future::ready(Err(self.err.clone())));
         }
         Box::pin(std::future::ready(Ok(ToolHookDecision::Allow)))
     }
@@ -3677,9 +3679,22 @@ impl Hook for CancelAtToolHook {
         _output: &'a mut ToolOutput,
     ) -> BoxFuture<'a, Result<(), CoreError>> {
         if self.in_after_tool && call.tool_name == self.tool_name {
-            return Box::pin(std::future::ready(Err(CoreError::Cancelled)));
+            return Box::pin(std::future::ready(Err(self.err.clone())));
         }
         Box::pin(std::future::ready(Ok(())))
+    }
+}
+
+/// 立即返回固定审批结论（拒绝或处理器故障），不等待人工。
+struct FixedApprovalHandler(Result<ApprovalDecision, CoreError>);
+
+impl ApprovalHandler for FixedApprovalHandler {
+    fn request_approval(
+        &self,
+        _req: agent_core::ApprovalRequest,
+        _cancel: CancelToken,
+    ) -> BoxFuture<'_, Result<ApprovalDecision, CoreError>> {
+        Box::pin(std::future::ready(self.0.clone()))
     }
 }
 
@@ -3716,8 +3731,13 @@ fn tool_result_of<'a>(message: &'a Message, id: &str) -> (&'a [ToolResultContent
 
 const CANCELLED_TEXT: &str = "工具调用因取消而中止";
 
-/// (场景名, 注册工具, Hook)：工具间检查点取消前，首个工具以不同方式真实报错。
-type BetweenToolsCase = (&'static str, Vec<Arc<dyn Tool>>, Vec<Arc<dyn Hook>>);
+/// (场景名, 注册工具, Hook, 审批处理器)：工具间检查点取消前，首个工具以不同方式真实报错。
+type BetweenToolsCase = (
+    &'static str,
+    Vec<Arc<dyn Tool>>,
+    Vec<Arc<dyn Hook>>,
+    Option<Arc<dyn ApprovalHandler>>,
+);
 
 #[test]
 fn before_tool_cancel_records_cancelled_status_with_zero_duration_and_keeps_ir_error_flag() {
@@ -3740,6 +3760,7 @@ fn before_tool_cancel_records_cancelled_status_with_zero_duration_and_keeps_ir_e
         .with_hooks(vec![Arc::new(CancelAtToolHook {
             tool_name: "guarded_tool",
             in_after_tool: false,
+            err: CoreError::Cancelled,
         }) as Arc<dyn Hook>]);
     let result = block_on_with_timeout(
         runtime.run_turn(
@@ -3796,6 +3817,7 @@ fn after_tool_cancel_with_real_error_output_records_cancelled_and_keeps_original
             Arc::new(CancelAtToolHook {
                 tool_name: "bad_tool",
                 in_after_tool: true,
+                err: CoreError::Cancelled,
             }) as Arc<dyn Hook>,
         ]);
     let result = block_on_with_timeout(
@@ -3845,11 +3867,21 @@ fn after_tool_cancel_with_real_error_output_records_cancelled_and_keeps_original
 #[test]
 fn cancel_between_tools_after_real_error_keeps_error_status_and_skips_unstarted_tool() {
     // 前一工具以多种方式真实报错后，在工具间检查点取消：该工具仍记 Error，下一个工具不入 Trace。
+    let require_approval = || {
+        vec![PolicyHook::for_tool(
+            "first_tool",
+            ToolHookDecision::RequireApproval {
+                reason: "需要审批".into(),
+                risk_level: RiskLevel::High,
+            },
+        ) as Arc<dyn Hook>]
+    };
     let cases: Vec<BetweenToolsCase> = vec![
         (
             "工具返回 is_error",
             vec![MockTool::biz_error("first_tool", "参数非法", None) as Arc<dyn Tool>],
             Vec::new(),
+            None,
         ),
         (
             "Hook 拒绝",
@@ -3860,22 +3892,26 @@ fn cancel_between_tools_after_real_error_keeps_error_status_and_skips_unstarted_
                     reason: "策略拒绝".into(),
                 },
             ) as Arc<dyn Hook>],
+            None,
         ),
-        ("未注册工具", Vec::new(), Vec::new()),
+        ("未注册工具", Vec::new(), Vec::new(), None),
         (
             "未配置审批处理器",
             vec![MockTool::succeeding("first_tool", "never", None) as Arc<dyn Tool>],
-            vec![PolicyHook::for_tool(
-                "first_tool",
-                ToolHookDecision::RequireApproval {
-                    reason: "需要审批".into(),
-                    risk_level: RiskLevel::High,
-                },
-            ) as Arc<dyn Hook>],
+            require_approval(),
+            None,
+        ),
+        (
+            "审批拒绝",
+            vec![MockTool::succeeding("first_tool", "never", None) as Arc<dyn Tool>],
+            require_approval(),
+            Some(Arc::new(FixedApprovalHandler(Ok(ApprovalDecision::Deny {
+                reason: "审批人拒绝".into(),
+            }))) as Arc<dyn ApprovalHandler>),
         ),
     ];
 
-    for (label, mut tools, mut hooks) in cases {
+    for (label, mut tools, mut hooks, approval) in cases {
         let second = MockTool::succeeding("second_tool", "never", None);
         tools.push(Arc::clone(&second) as Arc<dyn Tool>);
         let source = CancelSource::new();
@@ -3892,6 +3928,10 @@ fn cancel_between_tools_after_real_error_keeps_error_status_and_skips_unstarted_
             .with_tools(tools)
             .with_storage(Arc::clone(&storage) as Arc<dyn Storage>)
             .with_hooks(hooks);
+        let runtime = match approval {
+            Some(handler) => runtime.with_approval_handler(handler),
+            None => runtime,
+        };
 
         let result = block_on_with_timeout(
             runtime.run_turn(
@@ -3926,6 +3966,115 @@ fn cancel_between_tools_after_real_error_keeps_error_status_and_skips_unstarted_
         assert_eq!(
             b_content,
             &[ToolResultContent::Text(CANCELLED_TEXT.into())],
+            "{label}"
+        );
+    }
+}
+
+#[test]
+fn failed_steps_from_hook_or_approval_errors_record_tool_status_by_is_error_never_cancelled() {
+    // Hook 或审批处理器自身故障使步骤 Failed：故障工具按出参 is_error 记录，绝不记 Cancelled。
+    let internal = |message: &str| CoreError::Internal {
+        message: message.into(),
+    };
+    type FailedCase = (
+        &'static str,
+        Arc<dyn Tool>,
+        Vec<Arc<dyn Hook>>,
+        Option<Arc<dyn ApprovalHandler>>,
+        TraceToolStatus,
+        bool,
+    );
+    let cases: Vec<FailedCase> = vec![
+        (
+            "before_tool 报错",
+            MockTool::succeeding("t", "never", None) as Arc<dyn Tool>,
+            vec![Arc::new(CancelAtToolHook {
+                tool_name: "t",
+                in_after_tool: false,
+                err: internal("before_tool boom"),
+            }) as Arc<dyn Hook>],
+            None,
+            TraceToolStatus::Error,
+            true,
+        ),
+        (
+            "审批处理器报错",
+            MockTool::succeeding("t", "never", None) as Arc<dyn Tool>,
+            vec![PolicyHook::for_all(ToolHookDecision::RequireApproval {
+                reason: "需要审批".into(),
+                risk_level: RiskLevel::Medium,
+            }) as Arc<dyn Hook>],
+            Some(Arc::new(FixedApprovalHandler(Err(internal(
+                "approval channel broken",
+            )))) as Arc<dyn ApprovalHandler>),
+            TraceToolStatus::Error,
+            true,
+        ),
+        (
+            "after_tool 报错且真实出参成功",
+            MockTool::succeeding("t", "real_ok", None) as Arc<dyn Tool>,
+            vec![Arc::new(CancelAtToolHook {
+                tool_name: "t",
+                in_after_tool: true,
+                err: internal("after_tool crash"),
+            }) as Arc<dyn Hook>],
+            None,
+            TraceToolStatus::Completed,
+            false,
+        ),
+        (
+            "after_tool 报错且真实出参报错",
+            MockTool::biz_error("t", "退出码 2", None) as Arc<dyn Tool>,
+            vec![Arc::new(CancelAtToolHook {
+                tool_name: "t",
+                in_after_tool: true,
+                err: internal("after_tool crash"),
+            }) as Arc<dyn Hook>],
+            None,
+            TraceToolStatus::Error,
+            true,
+        ),
+    ];
+
+    for (label, tool, hooks, approval, expected_status, expected_is_error) in cases {
+        let storage = RecordingStorage::new();
+        let runtime =
+            AgentRuntime::new(ScriptedProvider::from_event_batches(vec![tool_use_stream(
+                &[("tu_f", "t", "{}")],
+                PartialUsage::default(),
+            )]))
+            .with_tools(vec![tool])
+            .with_storage(Arc::clone(&storage) as Arc<dyn Storage>)
+            .with_hooks(hooks);
+        let runtime = match approval {
+            Some(handler) => runtime.with_approval_handler(handler),
+            None => runtime,
+        };
+        let err = block_on_with_timeout(
+            runtime.run_turn(
+                TurnRequest::new("sess_failed_status", "mock-model", vec![user_text("x")]),
+                CancelSource::new().token(),
+            ),
+            Duration::from_secs(2),
+        )
+        .expect_err(label);
+        assert!(
+            matches!(err, CoreError::Internal { .. }),
+            "{label}: {err:?}"
+        );
+
+        let traces = storage.traces();
+        assert_eq!(traces.len(), 1, "{label}");
+        assert_eq!(traces[0].status, TraceStepStatus::Failed, "{label}");
+        let recorded: Vec<(&str, TraceToolStatus, bool)> = traces[0]
+            .tool_calls
+            .iter()
+            .map(|t| (t.tool_use_id.as_str(), t.status, t.output.is_error))
+            .collect();
+        assert_eq!(
+            recorded,
+            vec![("tu_f", expected_status, expected_is_error)],
             "{label}"
         );
     }
