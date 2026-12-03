@@ -11,11 +11,11 @@ task: T-030
 
 ## 范围
 - 做：
-  - `crates/agent-core`：`ReasoningEffort` 改为七值并集（`Off`→`none`、`XHigh`→`xhigh`），`ReasoningConfig` 收敛为 `{ effort }` 并删除 `budget_tokens`；新增 `ProtocolKind::supported_reasoning_efforts()`；`TurnRequest.max_steps` 改为 `Option<NonZeroU32>`，删除 `DEFAULT_MAX_STEPS` 与 `max_steps == 0` 校验；删除死变体 `CoreError::MaxStepsExceeded` 及 `src-tauri/src/dto.rs` 中的映射分支。
+  - `crates/agent-core`：`ReasoningEffort` 改为七值并集（`Off`→`none`、`XHigh`→`xhigh`），`ReasoningConfig` 收敛为 `{ effort }` 并删除 `budget_tokens`；新增 `ProtocolKind::supported_reasoning_efforts()`；`TurnRequest.max_steps` 改为 `Option<NonZeroU32>`，删除 `DEFAULT_MAX_STEPS` 与 `max_steps == 0` 校验；删除死变体 `CoreError::MaxStepsExceeded` 及 `src-tauri/src/dto.rs` 中的映射分支；`ContextInput` 新增 `max_output_tokens: Option<u64>`，由 `AgentRuntime` 从 `TurnRequest.max_tokens` 填入。
   - `crates/provider-anthropic`：改为 `thinking: {type: "adaptive"}` + `output_config.effort`，删除 `type: "enabled"`/`budget_tokens` 路径；新增 `default_max_tokens(effort)`（`32_000` / `64_000`），删除 `DEFAULT_MAX_TOKENS`、`AnthropicConfig.default_max_tokens` 与 `encode_request` 的同名参数；收到 `none`/`minimal`、或推理与 `temperature` 同时设置时返回 `InvalidInput`。
-  - `crates/context-budget`：新增 `effective_output_tokens(window, &config)`，与 `compute_input_budget` 共用封顶算法。
+  - `crates/context-budget`：新增 `effective_output_tokens(window, &config)`，与 `compute_input_budget` 共用封顶算法；`ContextBudgetPlugin` 以 `input.max_output_tokens` 优先作为输出预留。
   - `crates/provider-openai-chat`、`crates/provider-openai-responses`：七值原样映射为 `reasoning_effort` / `reasoning.effort`。
-  - `src-tauri`：Profile 新增 `reasoningEfforts`（按模型）与派生的 `supportedReasoningEfforts`，Anthropic 选项新增 `maxOutputTokens`，根新增 `maxSteps`；`save_provider_profile` 复制并收敛 `reasoningEfforts`，加载时丢弃无效条目而不整文件回退；Anthropic 运行按 ADR-0014 决策 8 计算 `max_tokens` 并按其构造本次运行的 `ContextBudgetPlugin`；新增 `set_model_reasoning_effort`、`set_max_steps` 两条命令与 capability 授权（16 → 18）；`send_message` 快照读取写入 `TurnRequest`；`ChatRuntime` 不再内置 16 步默认值。
+  - `src-tauri`：Profile 新增 `reasoningEfforts`（按模型）与派生的 `supportedReasoningEfforts`，Anthropic 选项新增 `maxOutputTokens`，根新增 `maxSteps`；`save_provider_profile` 复制并收敛 `reasoningEfforts`，加载时丢弃无效条目、越界的 `maxSteps`/`maxOutputTokens` 重置为 `null`，不整文件回退；Anthropic 运行按 ADR-0014 决策 8 计算 `max_tokens`；新增 `set_model_reasoning_effort`、`set_max_steps` 两条命令与 capability 授权（16 → 18）；`send_message` 快照读取写入 `TurnRequest`；`ChatRuntime` 不再内置 16 步默认值。
   - 前端：`ModelSwitcher` 每个模型行加可展开的内联推理强度单选组（不用 portal `Select`）、触发按钮显示“模型名 · 档位”；Anthropic 连接配置表单加“最大输出 Token”；设置页“通用”加“单轮最大步数”行；`src/types/chat.ts`、`src/services/chat.ts`、设置搜索关键词与 IPC 金标同步。
   - 同步修订 ADR-0007（第 18 行 `ReasoningConfig`、第 76～77 行 `CoreError` 列表与 `max_steps` 表述）与 ADR-0013（第 2 节 `connection.json` 结构、第 4 节命令计数、第 5 节 `ModelSwitcher`）。
   - 因行为变更而删除或改写的既有断言（`hx check tests` 净减断言须在此登记）：
@@ -59,9 +59,11 @@ task: T-030
   - 给定 OpenAI Chat Profile 的 `m1 = none`，当把该 Profile 改为 `anthropic_messages` 保存且保留 `m1`，那么保存成功且 `m1` 条目被删除。
   - 给定 `connection.json` 含不可用模型或协议不支持的档位条目，当加载，那么其他配置原样读入、无效条目被丢弃，不回退到默认配置。
   - 给定 Anthropic Profile 的 `maxOutputTokens` 为 `0` 或 `1_000_001`，当保存，那么返回 `INVALID_INPUT`；`null`、`1`、`8192` 均成功。
+  - 给定 `connection.json` 中 `maxSteps: 5000` 或某 Anthropic Profile `maxOutputTokens: 0`，当加载，那么该值读为 `null`，其他 Profile 与设置原样保留，不回退到默认配置。
   - 给定 `set_max_steps({ maxSteps: 0 })` 或 `1001`，那么返回 `INVALID_INPUT` 且文件不变；`1`、`1000`、`null` 均成功。
   - 给定激活 `(p1, m1)` 且 `m1` 档位为 `high`、`maxSteps = 5`，当 `send_message`，那么 `TurnRequest.reasoning == Some({ effort: High })` 且 `max_steps == Some(5)`；无档位条目且 `maxSteps = null` 时分别为 `None`、`None`。
-  - 给定 Anthropic Profile、模型窗口 200000、未填 `maxOutputTokens`，当 `send_message`，那么档位 `high` 时 `TurnRequest.max_tokens == Some(32000)`，`xhigh` 时为 `Some(48976)`（25% 封顶减安全余量）；填 `maxOutputTokens = 8192` 时任何档位都为 `Some(8192)`；三种情况均满足 `输入预算 + max_tokens + 1024 ≤ 200000`，且 `output_config.effort` 仍按所选档位发送。
+  - 给定 Anthropic Profile、模型窗口 200000、未填 `maxOutputTokens`，当 `send_message`，那么档位 `high` 时 `TurnRequest.max_tokens == Some(32000)`，`xhigh` 时为 `Some(48976)`（25% 封顶减安全余量）；填 `maxOutputTokens = 8192` 时任何档位都为 `Some(8192)`；三种情况下注入的 `Context` 收到的 `ContextInput.max_output_tokens` 都等于 mock server 收到的请求体 `max_tokens`，且 `output_config.effort` 仍按所选档位发送。
+  - 给定 `ContextInput.max_output_tokens = Some(48976)`、窗口 200000 与超长历史，当 `ContextBudgetPlugin::prepare`，那么裁剪后输入估算 ≤ `200000 − 48976 − 1024`；为 `None` 时按 `config.output_reserve_tokens` 预留（T-025 既有行为）。
   - 给定运行中调用 `set_model_reasoning_effort` 或 `set_max_steps`，那么当前运行沿用发送时的快照，下一次 `send_message` 才生效。
 - **前端**
   - 给定输入舱打开 `ModelSwitcher`，那么每个模型行显示该模型当前档位；推理强度选项为“默认”加该 Profile 的 `supportedReasoningEfforts`（Anthropic 不出现“关闭”“最低”）。
@@ -87,7 +89,7 @@ task: T-030
 - 循环实现：`max_steps` 为 `None` 时上界取 `u32::MAX`，`for step_index in 0..limit`，Trace ID `{run_id}:step:{step_index}` 不变。
 - `ReasoningEffortDto` 在 `src-tauri/src/dto.rs` 定义并与 IR 互转；`supportedReasoningEfforts` 由 `ProtocolKind::supported_reasoning_efforts()` 在组装 `ProviderProfileDto` 时派生，不落盘。
 - `reasoningEfforts` 用 `BTreeMap<String, ReasoningEffortDto>`，保证 `connection.json` 键序稳定、diff 可读。收敛逻辑与 ADR-0013 激活态收敛放在同一函数，保存与加载共用；加载路径只丢条目，不进 `validate_connection_store_config` 的失败分支。
-- `ChatRuntime` 现以共享 `Arc<dyn Context>` 注入上下文插件；改为每次运行按算出的输出上限构造 `ContextBudgetPlugin`，测试注入入口保留。
+- 输出预留经 `ContextInput.max_output_tokens` 传给上下文插件，`ChatRuntime` 继续共享注入的 `Arc<dyn Context>`，不按运行构造插件；`src-tauri/tests/context_budget.rs` 的 `RecordingContext` 扩展记录该字段。
 - `ModelSwitcher` 档位单选组内联渲染，不用 T-028 基于 portal 的 `Select`（其浮层挂在 `document.body`，会被 `ModelSwitcher` 的外部点击判定当成外部点击）；步数行复用 `SettingsRow`。
 - 历史投影中 `max_steps_exceeded` 的推断逻辑（ADR-0011）不变。
 

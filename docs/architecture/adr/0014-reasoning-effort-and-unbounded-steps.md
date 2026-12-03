@@ -38,12 +38,13 @@ updated: 2026-12-03
 5. **OpenAI 编码**：Chat Completions 发送 `reasoning_effort: "<档位>"`；Responses 发送 `reasoning: {effort: "<档位>", summary: "auto"}`。`None` 时均不发送。Responses 的 `include: ["reasoning.encrypted_content"]` 行为不变。
 6. **按模型持久化**：`connection.json` 的每个 Profile 新增 `reasoningEfforts: { [model: string]: ReasoningEffortDto }`，缺省为空表；某模型没有条目即“默认”。`ProviderProfileDto` 增加同名字段与 `supportedReasoningEfforts: ReasoningEffortDto[]`。条目有效的条件是：键属于该 Profile 的可用模型（`syncedModels ∪ customModels`），且档位属于该 Profile 协议的可选档位。
    - **只由 `set_model_reasoning_effort` 写入**：`SaveProviderProfileInput` 不携带 `reasoningEfforts`。`save_provider_profile`（包括保存经 `sync_provider_models` 拿到的模型列表）从已存的同 ID Profile 复制原表，再删掉无效条目：模型不再可用，或改了协议后档位不在新协议可选档位内。保存从不因推理强度条目失败。`sync_provider_models` 只返回列表、不写盘（ADR-0013 第 2 节不变）。
-   - **加载不失败**：读取 `connection.json` 时只按 serde 校验档位字符串；无效条目在内存里删掉，下次写盘时落定，不触发 `validate_connection_store_config` 的整文件回退。
+   - **加载不失败**：读取 `connection.json` 时只按 serde 校验档位字符串；无效条目在内存里删掉，下次写盘时落定，不触发 `validate_connection_store_config` 的整文件回退。越界的 `maxSteps`（决策 7）与 `maxOutputTokens`（决策 8）同样在加载时重置为 `null`、其余配置保留；取值范围只在写入路径（`set_max_steps`、`save_provider_profile`）校验并返回 `INVALID_INPUT`。
    - 删除 Profile 时条目一并删除。
 7. **步数默认不设上限**：`TurnRequest.max_steps` 改为 `Option<NonZeroU32>`，`None` 表示不设上限，删除 `DEFAULT_MAX_STEPS`；`TurnRequest::new` 默认 `None`；`max_steps == 0` 由类型排除，删除对应运行期校验。不设上限时循环以 `u32::MAX` 作为步序号的物理边界，届时按 `MaxStepsExceeded` 收口。`RunOutcome::MaxStepsExceeded` 保留。`CoreError::MaxStepsExceeded { max_steps }` 是从未被运行时构造的死变体，与 `src-tauri/src/dto.rs` 中的映射分支一并删除。用户靠停止按钮与 `cancel_run` 终止失控循环；上下文由 `context-budget` 裁剪。`connection.json` 根结构新增 `maxSteps: number | null`（`null` 不设上限，非空时取值 `1..=1000`），缺省 `null`；`RuntimeStatusDto` 增加同名字段。
 8. **Anthropic 输出上限与上下文预算联动**：
    - `AnthropicProfileOptionsDto` 新增可选 `maxOutputTokens: number | null`（取值 `1..=1_000_000`，缺省 `null`），人类 2026-12-03 选定，供输出上限较小的旧模型与第三方兼容网关手动压低。
-   - `send_message` 对 Anthropic Profile 先算期望输出 `desired = maxOutputTokens ?? default_max_tokens(effort)`，再按 `context-budget` 的预留规则得到实际可用输出 `output = min(desired, window × 25% − safety_margin, …)`（`context-budget` 新增纯函数 `effective_output_tokens(window, &config) -> u64`，与 `compute_input_budget` 共用同一封顶算法，结果至少为 1），写入 `TurnRequest.max_tokens = Some(output)`；本次运行的 `ContextBudgetPlugin` 用 `output_reserve_tokens = output` 构造。
+   - `send_message` 对 Anthropic Profile 先算期望输出 `desired = maxOutputTokens ?? default_max_tokens(effort)`，再按 `context-budget` 的预留规则得到实际可用输出 `output = min(desired, window × 25% − safety_margin, …)`（`context-budget` 新增纯函数 `effective_output_tokens(window, &config) -> u64`，与 `compute_input_budget` 共用同一封顶算法，结果至少为 1），写入 `TurnRequest.max_tokens = Some(output)`。
+   - 输出预留经 SPI 传递，只有一个来源：`agent-core` 的 `ContextInput` 新增 `max_output_tokens: Option<u64>`，由 `AgentRuntime` 从 `TurnRequest.max_tokens` 填入（与 `max_context_tokens` 并列）；`ContextBudgetPlugin` 以 `input.max_output_tokens.unwrap_or(config.output_reserve_tokens)` 作为输出预留。`ChatRuntime` 继续共享同一个注入的 `Context`，不按运行构造插件，也就没有注入与按运行构造谁优先的问题。
    - 不变式：`输入预算 + max_tokens + safety_margin ≤ 模型窗口`。例：200k 窗口下 `high` 发送 `32000`，`xhigh` 受 25% 封顶发送 `48976`（`50000 − 1024`）。这是按窗口收紧输出，不是换档：`output_config.effort` 照原值发送。
    - OpenAI 两协议不发 `max_tokens`，预留沿用 `context-budget` 默认值，不在本任务范围。
 9. **IPC**：新增 2 个命令，命令清单由 16 项增至 18 项，`capabilities/default.json` 同步授权：
@@ -76,6 +77,7 @@ updated: 2026-12-03
 
 - `crates/agent-core` 单测：`ReasoningEffort` 七个值序列化为 `none`/`minimal`/`low`/`medium`/`high`/`xhigh`/`max` 并可往返；`supported_reasoning_efforts()` 三协议返回值与决策 2 的表逐项相等；`TurnRequest::new` 的 `max_steps` 为 `None`；`None` 时 mock provider 连续 `ToolUse` 超过 16 步仍继续、取消后以 `Cancelled` 收口。
 - 三个适配器编码单测逐档断言请求体，Anthropic 测试经与 `lib.rs` 调用一致的 `encode_request(&request)` 签名；Anthropic 收到 `none`/`minimal`、或 `reasoning` 与 `temperature` 同时设置时返回 `InvalidInput`；结构测试断言 `crates/provider-anthropic/src` 不再出现 `budget_tokens`。
-- `src-tauri` 集成测试：Anthropic Profile 在 `xhigh` 与填了 `maxOutputTokens` 两种情况下，断言 `compute_input_budget + TurnRequest.max_tokens + safety_margin ≤ resolve_model_context_window(model)`。
+- `crates/context-budget` 单测：`ContextInput.max_output_tokens = Some(48976)`、窗口 200000 时，裁剪后输入估算不超过 `200000 − 48976 − 1024`；为 `None` 时沿用 `config.output_reserve_tokens`。
+- `src-tauri/tests/context_budget.rs`：`RecordingContext` 记录 `input.max_output_tokens`，断言 Anthropic `xhigh`（200k 窗口）与填了 `maxOutputTokens` 两种情况下它等于 mock server 收到的请求体 `max_tokens`。
 - `src-tauri/tests/ipc_contract.rs` 金标：`ProviderProfileDto`/`RuntimeStatusDto` 新字段、两个新命令的入参与 `INVALID_INPUT` 分支；保存 Profile 只改名时 `reasoningEfforts` 不变、移除模型或改协议后无效条目被删且保存成功；含无效条目的 `connection.json` 加载后不回退默认配置；18 项命令的 ACL 正/负向测试。
 - `src/test/ipc-golden-contract.test.ts` 同步金标；前端档位选项只从 `supportedReasoningEfforts` 渲染（组件测试断言 Anthropic 配置下不出现“关闭”“最低”）；`ModelSwitcher` 组件测试用 `userEvent`（含 pointerdown）选择档位，断言命令被调用且浮层保持打开。
