@@ -1,6 +1,6 @@
 ---
 status: accepted
-updated: 2026-12-02
+updated: 2026-12-03
 ---
 
 # ADR-0010 Tauri IPC 事件流、运行生命周期、密钥边界与跨平台窗口契约
@@ -39,9 +39,9 @@ updated: 2026-12-02
   - `SaveConnectionConfigInput`：`{ model: string, baseUrl: string, authMode: "api_key" | "bearer", apiKey?: string | null, clearApiKey?: boolean }`。
   - `SendMessageInput`：`{ sessionId?: string | null, content: string }`；`StartRunAck`：`{ sessionId: string, runId: string }`。
   - `CancelRunInput`：`{ sessionId: string, runId?: string | null }`；`CancelRunAck`：`{ accepted: boolean }`。
-  - `IpcError`：`{ code: IpcErrorCode, message: string, retryable: boolean }`，其中 `IpcErrorCode` 取值固定为 `"INVALID_INPUT" | "MISSING_API_KEY" | "CREDENTIAL_ERROR" | "RUN_ALREADY_ACTIVE" | "PROVIDER_ERROR" | "STORAGE_ERROR" | "INTERNAL_ERROR"`。
+  - `IpcError`：`{ code: IpcErrorCode, message: string, retryable: boolean }`，其中 `IpcErrorCode` 在本批固定为 `"INVALID_INPUT" | "MISSING_API_KEY" | "CREDENTIAL_ERROR" | "RUN_ALREADY_ACTIVE" | "PROVIDER_ERROR" | "STORAGE_ERROR" | "INTERNAL_ERROR"`（后续由 [ADR-0012](0012-builtin-tools-session-workspace-and-in-stream-approval.md) 第 5 节新增 `"INVALID_WORKSPACE"`）。
   - `TokenUsageDto`：`{ inputTokens: number, outputTokens: number, cacheReadTokens?: number, cacheCreationTokens?: number, reasoningTokens?: number, totalTokens?: number }`。
-  - `ChatStreamEnvelope`：`{ sessionId: string, runId: string, seq: number }` 展平内层 `#[serde(tag = "type", rename_all = "snake_case")]` 枚举：`run_started`、`step_started { stepIndex: u32 }`、`text_delta { stepIndex: u32, blockIndex: u32, delta: string }`、`thinking_delta { stepIndex: u32, blockIndex: u32, delta: string }`、`step_finished { stepIndex: u32 }`、`run_finished { outcome: "completed" | "cancelled" | "max_steps_exceeded" | "failed", usage: TokenUsageDto, error?: IpcError }`。
+  - `ChatStreamEnvelope`：`{ sessionId: string, runId: string, seq: number }` 展平内层 `#[serde(tag = "type", rename_all = "snake_case")]` 枚举：`run_started`、`step_started { stepIndex: u32 }`、`text_delta { stepIndex: u32, blockIndex: u32, delta: string }`、`thinking_delta { stepIndex: u32, blockIndex: u32, delta: string }`、`step_finished { stepIndex: u32 }`、`run_finished { outcome: "completed" | "cancelled" | "max_steps_exceeded" | "failed", usage: TokenUsageDto, error?: IpcError }`（后续由 [ADR-0011](0011-sqlite-persistence-and-trace-timeline-contract.md) 扩展 `tool_call_*`/`redacted_thinking`，由 [ADR-0012](0012-builtin-tools-session-workspace-and-in-stream-approval.md) 扩展 `approval_requested`/`approval_resolved`）。
 - **连接配置与凭据边界（衔接 `T-024`）**：
   - 非敏感配置默认采用 `AnthropicConfig::default()` 与模型 `"claude-sonnet-4-5"`，同目录临时文件写后 `rename` 原子落盘至 `app_config_dir/connection.json`（测试支持路径注入）。`baseUrl` 仅允许 `http://` 或 `https://`、须含有效 host，严禁内嵌 `user:pass@` 凭据段，违者报 `INVALID_INPUT`。
   - `SaveConnectionConfigInput.apiKey`：省略/`null` 保留既有密钥；传入 `""` 或纯空白报 `INVALID_INPUT`（前端留空时不传该键）；非空 `apiKey` 与 `clearApiKey: true` 同时传入报 `INVALID_INPUT`。非空密钥立即转入 `SecretString`（结构体手写 `Debug` 输出 `[REDACTED]`）存入 `KeychainCredentialStore("anthropic")`；`clearApiKey: true` 调用 `delete_secret("anthropic")`。前端 `localStorage` 仅存主题偏好，严禁存密钥。
@@ -54,7 +54,7 @@ updated: 2026-12-02
 
 ### 4. Capability 最小授权
 
-`src-tauri/capabilities/` 目录内**仅允许存在 `default.json`**，绑定 `"windows": ["main"]`，仅显式列出 5 项窗口控制权限（`core:window:allow-{start-dragging,minimize,toggle-maximize,internal-toggle-maximize,close}`）与 5 项应用命令权限（`allow-app-info`、`allow-get-runtime-status`、`allow-save-connection-config`、`allow-send-message`、`allow-cancel-run`），严禁 `core:default`、`core:event:*` 或任意通配权限。
+`src-tauri/capabilities/` 目录内**仅允许存在 `default.json`**，绑定 `"windows": ["main"]`，仅显式列出 5 项窗口控制权限（`core:window:allow-{start-dragging,minimize,toggle-maximize,internal-toggle-maximize,close}`）与最小应用命令权限（本批 5 项后续分别由 [ADR-0011](0011-sqlite-persistence-and-trace-timeline-contract.md) 扩至 9 项、由 [ADR-0012](0012-builtin-tools-session-workspace-and-in-stream-approval.md) 扩至 11 项及 `"dialog:allow-open"`），严禁 `core:default`、`core:event:*`、`"dialog:default"` 或任意通配权限。
 
 ### 5. 跨平台无边框窗口（macOS `Overlay` vs Windows 自绘）与运行时检测
 

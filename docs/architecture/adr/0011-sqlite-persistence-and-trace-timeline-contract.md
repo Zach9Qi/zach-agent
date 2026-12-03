@@ -30,12 +30,12 @@ updated: 2026-12-03
 ### 2. 多轮关联与 SQLite Schema v2（演进 ADR-0007 / ADR-0008）
 
 - **`turn_seq` 锚点规则**：`TraceEntry` 新增 `#[serde(default)] pub run_id: String` 与 `#[serde(default)] pub turn_seq: u64`。若本轮 `TurnRequest.messages` 含 `Role::User` 消息，取**本轮写入的末条 `Role::User` 消息的 `seq`**；否则取持久化历史中**末条 `Role::User` 消息的 `seq`**；历史亦无 `Role::User` 时取 `0`。
-- **Schema v2**：`storage-sqlite::CURRENT_SCHEMA_VERSION` 为 `2`。`traces` 在 ADR-0008 v1 列之后追加 `turn_seq INTEGER NOT NULL`、`run_id TEXT NOT NULL`、`status TEXT NOT NULL`、`error TEXT NULL`（均由写入方显式给出，不设默认值），并以 `idx_traces_session_turn_step (session_id, turn_seq ASC, step_index ASC, created_at_ms ASC, id ASC)` 取代 v1 的 `idx_traces_session_step`。`configure_and_init_schema` 在 `BEGIN IMMEDIATE` 事务中对 `user_version == 0` 直接建 v2 表并设 `2`，`== 2` 不动，其余取值零侵入拒绝。2026-12-03 修订（[T-021](../../specs/T-021-sqlite-schema-single-version.md)）：按 AGENTS.md“发布前不做兼容”删除原 v1 → v2 无损迁移，v1 库被拒绝并提示删除重建。
+- **Schema v2**：`storage-sqlite::CURRENT_SCHEMA_VERSION` 为 `2`。`traces` 在 ADR-0008 v1 列之后追加 `turn_seq INTEGER NOT NULL`、`run_id TEXT NOT NULL`、`status TEXT NOT NULL`、`error TEXT NULL`（均由写入方显式给出，不设默认值），并以 `idx_traces_session_turn_step (session_id, turn_seq ASC, step_index ASC, created_at_ms ASC, id ASC)` 取代 v1 的 `idx_traces_session_step`。`configure_and_init_schema` 在 `BEGIN IMMEDIATE` 事务中对 `user_version == 0` 直接建 v2 表并设 `2`，`== 2` 不动，其余取值零侵入拒绝。2026-12-03 修订（[T-021](../../specs/T-021-sqlite-schema-single-version.md)）：按 AGENTS.md“发布前不做兼容”删除原 v1 → v2 无损迁移，v1 库被拒绝并提示删除重建。后续 [ADR-0012](0012-builtin-tools-session-workspace-and-in-stream-approval.md) 第 3 节（`T-023`）再将 `CURRENT_SCHEMA_VERSION` 升至 `3` 为 `sessions` 增加 `workspace_root TEXT NULL`。
 - `load_traces` 按 `turn_seq ASC, step_index ASC, created_at_ms ASC, id ASC` 返回；`append_traces` 对 `TraceEntry.error` 同步执行内联凭据脱敏；`storage-sqlite` 公开导出 `redact_tool_arguments`、`redact_tool_output`、`redact_text` 供 `src-tauri` 复用。
 
 ### 3. `Storage` SPI 会话管理扩展（演进 ADR-0007 / ADR-0008）
 
-- `agent_core::Storage` 扩为 9 个对象安全方法，同步更新工作区全部 6 个实现（`NoopStorage`、`SqliteStorage`、`InMemoryStorage` 及 3 个测试桩）：
+- `agent_core::Storage` 扩为 9 个对象安全方法，同步更新工作区全部 6 个实现（`NoopStorage`、`SqliteStorage`、`InMemoryStorage` 及 3 个测试桩；后续 `T-023` 按 [ADR-0012](0012-builtin-tools-session-workspace-and-in-stream-approval.md) 扩至 10 方法，增 `update_session_workspace`）：
   - `rename_session<'a>(&'a self, session_id: &'a str, title: &'a str) -> BoxFuture<'a, Result<Option<SessionRecord>, CoreError>>`：校验 `session_id` 与 `title` 去空白非空（否则 `InvalidInput`），仅更新 `sessions.title`（**不修改 `updated_at_ms`**，保持左栏日期分组顺序），未命中返回 `Ok(None)`，命中返回更新后的 `Ok(Some(SessionRecord))`。
   - `delete_session<'a>(&'a self, session_id: &'a str) -> BoxFuture<'a, Result<bool, CoreError>>`：`DELETE FROM sessions WHERE id = ?1` 依托 `ON DELETE CASCADE` 级联删除 `messages` 与 `traces`，返回是否实际删除。
 
@@ -66,7 +66,7 @@ updated: 2026-12-03
 ### 5. SQLite 路径、IPC 权限与消除 TOCTOU 竞态（演进 ADR-0010）
 
 - **落盘与故障策略**：数据库位于 `app.path().app_data_dir().join("zach-agent.sqlite")`（区别于 `app_config_dir/connection.json`）。`SqliteStorage::open` 先 `create_dir_all` 父目录；文件损坏或高版本时记录错误并拒绝启动，绝不覆盖或清空库文件。
-- **新增 4 个最小授权 IPC 命令**（全表 9 命令，同步更新 `commands.rs`、`lib.rs`、`build.rs`、`capabilities/default.json`、`tests/config_contract.rs`）：
+- **新增 4 个最小授权 IPC 命令**（本批共 9 命令，后续 `T-023` 按 [ADR-0012](0012-builtin-tools-session-workspace-and-in-stream-approval.md) 第 5 节扩至 11 命令及 `"dialog:allow-open"`；同步更新 `commands.rs`、`lib.rs`、`build.rs`、`capabilities/default.json`、`tests/config_contract.rs`）：
 
 | 命令 | 权限标识 | 参数与前端 `invoke` | 返回值与缺失会话语义 |
 |---|---|---|---|
@@ -103,7 +103,7 @@ updated: 2026-12-03
 - **用 `ToolResult` 中文文本反推 `cancelled` 状态**：脆弱且耦合显示文案；在 Schema v2 与 `TraceEntry` 显式存储 `status` 可直接消除歧义。
 - **前端按“已取消步骤的最后一个报错工具”推断工具中止**（`T-019` 实现，`T-026` 删除）：工具真实报错后再取消、或 `after_tool` 期间取消且出参报错时，会把真实错误显示成中止；改为工具层显式 `status`。
 - **取消路径补发带状态的 `ToolCallFinished`**：会改变 `AgentEvent` 事件序与既有顺序快照；被打断的工具在 M1 串行执行下就是收到 `run_finished { outcome: "cancelled" }` 时仍在运行的那个，前端收口即可得到同一结论。
-- **`TraceToolStatus` 缺省反序列化为 `Completed` 或递增 `CURRENT_SCHEMA_VERSION`**：前者是发布前禁止的兼容兜底；后者在 DDL 不变时没有必要，T-024 前生产运行时不注册内置工具，现有本地库 `tool_calls_json` 均为空数组。
+- **`TraceToolStatus` 缺省反序列化为 `Completed` 或递增 `CURRENT_SCHEMA_VERSION`**：前者是发布前禁止的兼容兜底；后者在当时 DDL 不变时没有必要，`T-023` 前生产运行时不注册内置工具，本地库 `tool_calls_json` 均为空数组（`T-023` 升至 Schema v3 时同步新建）。
 
 ## 后果（好的和坏的）
 

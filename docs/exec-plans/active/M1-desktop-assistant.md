@@ -17,7 +17,7 @@ updated: 2026-12-03
 - 每个任务的验收命令全绿，Windows 与 macOS 手动冒烟通过，Linux 编译与单测通过。
 
 ## 任务拆分
-`T-008`～`T-021` 与 `T-026` 均已完成并合入 `main`（含“能对话”切片与第四批“持久化与可观测”切片及配套收尾，详见 [任务表](../../specs/README.md)）；原预留给文件沙箱工具的 `T-021` 编号已用于 SQLite Schema 单版本直建，文件沙箱工具重编为 `T-027`。其余待办任务（`T-022`～`T-025`、`T-027`）在对应前置完成或下批规划时补写 spec，届时可能合并或再拆分。
+`T-008`～`T-021` 与 `T-026` 均已完成并合入 `main`（含“能对话”切片与第四批“持久化与可观测”切片及配套收尾，详见 [任务表](../../specs/README.md)）；原预留给文件沙箱工具的 `T-021` 编号已用于 SQLite Schema 单版本直建，文件沙箱工具重编为 `T-027`。第五批“工具与审批闭环”（`T-027`、`T-022`、`T-023`）已按 [ADR-0012](../../architecture/adr/0012-builtin-tools-session-workspace-and-in-stream-approval.md) 完成立项；其余待办任务（`T-024`、`T-025`）在对应前置完成后补写 spec。
 
 | 任务 | 一句话范围 | 依赖 | 风险 | 状态 |
 |---|---|---|---|---|
@@ -35,14 +35,14 @@ updated: 2026-12-03
 | T-019 | 汇总胶囊与步骤时间轴（含 Trace 全链路）：`agent-core` 单步/工具计时与多路径 Trace 落盘、`storage-sqlite` Schema v2 与 `turn_seq` 归属、`ChatStreamEvent` 工具扩展、`Collapse` 原语与 `StepTimeline`（[spec](../../specs/T-019-trace-timeline-and-persistence.md)） | T-013、T-016、T-018 | high | done |
 | T-020 | 审批策略引擎：allow / ask / deny 规则、工作区边界判定，挂接 T-009 的审批挂起点 | T-009 | high | done |
 | T-021 | SQLite Schema 单版本直建，删除 v1→v2 迁移（原预留的文件沙箱工具改由 T-027 承接，[spec](../../specs/T-021-sqlite-schema-single-version.md)） | T-019 | low | done |
-| T-022 | 受控终端工具：命令执行、超时与输出截断，高危命令默认 deny | T-020 | high | todo |
-| T-023 | 流内审批卡 UI 与恢复执行的 IPC 命令 | T-012、T-013、T-020 | high | todo |
-| T-024 | 设置页与运行时完整组装：模型与网关（三协议的 base URL / 模型名）、钥匙串、外观、默认安全策略，接入内置沙箱/终端工具，复用 T-007 原语 | T-011、T-012、T-013、T-014、T-015、T-020、T-022、T-027 | medium | todo |
+| T-022 | 受控终端工具（`crates/tool-terminal/`）：`terminal_exec`、超时/取消整棵进程树清理、敏感环境过滤、64 KiB 截断与高危命令纵深防御（[spec](../../specs/T-022-tool-controlled-terminal.md)） | T-020 | high | todo |
+| T-023 | 流内审批卡 UI、恢复执行 IPC、按会话工作区绑定与运行时闭环组装：Schema v3、10 方法 `Storage`、`ApprovalBroker::*_for`、`SessionApprovalStore`/Hook、11 命令 + `dialog:allow-open`、`tool-fs`/`tool-terminal` 装配（[spec](../../specs/T-023-in-stream-approval-and-workspace-binding.md)） | T-012、T-013、T-019、T-020、T-022、T-027 | high | todo |
+| T-024 | 设置页 UI、三协议切换与持久化安全策略配置：复用 T-007 原语，整合 Anthropic / OpenAI Chat / OpenAI Responses 网关与模型切换、钥匙串、外观与跨重启 `allow / ask / deny` 策略规则管理 | T-011、T-014、T-015、T-023 | medium | todo |
 | T-025 | 基础上下文预算插件：实现 `Context` 并接入 `src-tauri` 运行时组装，按模型窗口裁剪历史并保留工具调用配对 | T-009、T-012 | medium | todo |
 | T-026 | Trace 工具调用显式 `cancelled` 状态：`TraceToolRecord.status`、`ToolCallStatusDto::Cancelled` 与前端按状态渲染，删除 `isAbortedTool` 启发式（[spec](../../specs/T-026-tool-call-cancelled-status.md)） | T-019 | high | done |
-| T-027 | 文件沙箱工具（原预留 T-021）：工作区内读写，越界走审批 | T-020 | high | todo |
+| T-027 | 文件沙箱工具（`crates/tool-fs/`，原预留 T-021）：`file_read`/`file_write`/`file_edit`/`file_list`、工作区边界与禁用模式纵深复核、二进制拦截与输出截断（[spec](../../specs/T-027-tool-file-sandbox.md)） | T-020 | high | todo |
 
-关键路径：“能对话”切片（`T-012 → T-013`）与第四批“持久化与可观测”切片（`T-018 → T-019`，含 `T-021`、`T-026`）已全部合并；下一批聚焦“工具与审批闭环”（`T-027`、`T-022`、`T-023`），随后推进设置页完整组装（`T-024`）与上下文预算（`T-025`）。
+关键路径：“能对话”切片（`T-012 → T-013`）与第四批“持久化与可观测”切片（`T-018 → T-019`，含 `T-021`、`T-026`）已全部合并；第五批先由双 worktree 并行实施 `T-027` 与 `T-022`，合并后再由 `T-023` 承接运行时闭环组装，随后推进精简后的设置页与三协议切换（`T-024`）及上下文预算（`T-025`）。
 
 ## 风险
 - IR 设计失误会在三个适配器与存储层同时返工：T-008 先过 ADR-0007 的三协议对照表，T-010 用真实形状 fixture 回验，T-014/T-015 发现缺口时先改 ADR 再改 IR。
@@ -60,6 +60,7 @@ updated: 2026-12-03
 - 2026-12-01：新增 [ADR-0008](../../architecture/adr/0008-sqlite-storage-schema-and-trace-redaction.md)（冻结单文件 SQLite Schema、迁移与 Trace 脱敏契约）与 [ADR-0009](../../architecture/adr/0009-approval-policy-and-workspace-boundary.md)（冻结审批策略优先级与路径边界防御契约）；确认 `agent-core` 既有 IR 与 SPI 完全覆盖第二批 5 个任务，并行实施均不修改 `crates/agent-core/` 与根 `Cargo.toml`。
 - 2026-12-02：新增 [ADR-0010](../../architecture/adr/0010-tauri-ipc-streaming-and-window-shell.md)，定稿 `T-012` / `T-013` 契约：流式事件采用 `{ input, onEvent }` 绑定的 `tauri::ipc::Channel`，后台先释放会话锁再发送唯一 `run_finished`（前置同步校验区分 `MISSING_API_KEY`/`CREDENTIAL_ERROR`）；`T-018` 前由 `InMemoryStorage` 作为历史权威源以保留 `Thinking.opaque`；为在 `T-024` 前达成“能对话”，增设 `get_runtime_status`/`save_connection_config` 最小连接与钥匙串配置闭环（仅返回 `apiKeyConfigured: bool`）；主窗口采用 `create: false` + `WebviewWindowBuilder::from_config` 实现 macOS `Overlay` 与 Windows 无边框单一配置真相源；`T-013` 正文先用安全纯文本分段渲染并在顶层保留会话转录状态。
 - 2026-12-02：新增 [ADR-0011](../../architecture/adr/0011-sqlite-persistence-and-trace-timeline-contract.md)，定稿 `T-018` / `T-019` 契约：`TraceEntry` 由 `agent-core::AgentRuntime` 计时（扣除审批挂起）并以 `{run_id}:step:{step_index}`、`turn_seq`（末条 `User` `seq`）、`status` 与 `error` 随各步/取消/错误落盘（防孤儿与防重入）；`storage-sqlite` 升至 Schema v2；`Storage` SPI 增 `rename_session`/`delete_session`；`src-tauri` 接入 `app_data_dir/zach-agent.sqlite`、以 `RunRegistry` `DeleteSlotGuard` + 二次查库消除 TOCTOU、扩展 `ChatStreamEvent`（取消/出错不补发 `StepFinished`，统一由 `run_finished` 收口），`project_session_detail` 仅聚合作者 `Text` 并与实时流共享 `storage-sqlite` 脱敏与 `TraceStepDto`；前端左栏禁 `bg-danger-soft`/`bg-surface-subtle`；风险均定 `high` 并按 `T-018 → T-019` 实施。
+- 2026-12-03：新增 [ADR-0012](../../architecture/adr/0012-builtin-tools-session-workspace-and-in-stream-approval.md)，定稿第五批“工具与审批闭环”（`T-027`、`T-022`、`T-023`）并精简 `T-024`：`T-027`（`crates/tool-fs/`）与 `T-022`（`crates/tool-terminal/`，零 `unsafe` RAII 进程树清理与 `raw_arg` 传参）显式配置 `[lints] workspace = true`、仅依赖 `agent-core` 与 `approval-policy` 并支持双 worktree 并行；`T-023` 扩展 `SessionRecord.workspace_root`、10 方法 `Storage`、`manifest.rs` 全工作区 lints 校验、Schema v3 单版本直建、per-run `ApprovalBroker` 与 `*_for` 防碰撞、不可变基线引擎配 `SessionApprovalStore` 每次调用期词法/安全前缀复检（禁写入 `PolicyConfig.rules` 通配，不覆盖显式 `Ask` 且在 Rust 侧硬拦高风险/基线 `Deny`）、`INVALID_WORKSPACE` 错误码与 `ChatStreamEvent` 审批事件（11 命令 + `dialog:allow-open`）及 `ChatWorkspace` / `ApprovalCard` UI；`T-024` 收敛为设置页 UI、三协议切换与持久化策略规则配置。
 
 ## 进展
 - 2026-12-01：计划建立（完成后移至 `docs/exec-plans/completed/` 并置 `status: done`）；`T-008`～`T-011` 完成（`agent-core` IR/SPI 与可中断 ReAct 循环、`provider-anthropic` 流式适配、`src-tauri` `KeychainCredentialStore`），[ADR-0007](../../architecture/adr/0007-protocol-agnostic-ir-and-plugin-spi.md) 转为 `accepted`。

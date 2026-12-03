@@ -22,12 +22,14 @@ updated: 2026-12-03
   - `PRAGMA foreign_keys = ON;`
   - `PRAGMA busy_timeout = 5000;`
   - 文件型数据库启用 `PRAGMA journal_mode = WAL;` 与 `PRAGMA synchronous = NORMAL;`（`:memory:` 保留内存模式）。
-- 使用 SQLite 内置 `PRAGMA user_version` 记录 Schema 版本（当前值见 `CURRENT_SCHEMA_VERSION`，现为 `2`，表结构见 [ADR-0011](0011-sqlite-persistence-and-trace-timeline-contract.md) 第 2 节）：
+- 使用 SQLite 内置 `PRAGMA user_version` 记录 Schema 版本（当前值见 `CURRENT_SCHEMA_VERSION`，现为 `2`——由 `T-023` 按 [ADR-0012](0012-builtin-tools-session-workspace-and-in-stream-approval.md) 第 3 节升为 `3`，表结构见 [ADR-0011](0011-sqlite-persistence-and-trace-timeline-contract.md) 第 2 节及 ADR-0012 第 3 节）：
   - 在 `BEGIN IMMEDIATE` 事务中读取 `PRAGMA user_version`；若为 `0`，执行当前版本建表 DDL 并写入当前版本号；
   - 等于当前版本时不做任何 Schema 操作；其余取值（旧版本、未来版本、负数）在修改 `journal_mode` 前直接返回 `Err(CoreError::Storage { .. })`，零改写文件；
   - 2026-12-03 修订（[T-021](../../specs/T-021-sqlite-schema-single-version.md)）：首个正式版本前不写增量迁移（AGENTS.md“发布前不做兼容”），改 Schema 时直接改 DDL 并递增版本号，旧本地库由用户删除重建。发布后的迁移策略由人类另写 ADR。
 
-### 3. 单文件 Schema v1
+### 3. 单文件 Schema v1（后续演进见 ADR-0011 v2 与 ADR-0012 v3）
+
+（注：v2 在 `traces` 新增 `turn_seq`/`run_id`/`status`/`error`，v3 在 `sessions` 新增 `workspace_root TEXT NULL`；首个正式版本前均按单版本直建，不留旧版建表 DDL。）
 
 ```sql
 CREATE TABLE IF NOT EXISTS sessions (
