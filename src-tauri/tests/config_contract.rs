@@ -9,7 +9,12 @@ use serde_json::Value;
 const EXPECTED_COMMANDS: &[&str] = &[
     "app_info",
     "get_runtime_status",
-    "save_connection_config",
+    "save_provider_profile",
+    "delete_provider_profile",
+    "set_active_model",
+    "sync_provider_models",
+    "get_security_policy",
+    "save_security_policy",
     "send_message",
     "cancel_run",
     "list_sessions",
@@ -226,7 +231,7 @@ fn build_rs_commands_lib_and_capabilities_are_in_sync() {
         .collect();
     assert_eq!(
         build_cmds, expected_cmds,
-        "build.rs AppManifest::commands 必须与预期 11 个命令完全一致"
+        "build.rs AppManifest::commands 必须与预期 16 个命令完全一致"
     );
 
     let lib_src = read_text("src/lib.rs");
@@ -239,7 +244,7 @@ fn build_rs_commands_lib_and_capabilities_are_in_sync() {
         .collect();
     assert_eq!(
         handler_cmds, expected_cmds,
-        "lib.rs generate_handler! 必须与预期 11 个命令完全一致"
+        "lib.rs generate_handler! 必须与预期 16 个命令完全一致"
     );
 
     let defined_cmds: BTreeSet<String> = parse_command_fn_names(&read_text("src/commands.rs"))
@@ -247,7 +252,7 @@ fn build_rs_commands_lib_and_capabilities_are_in_sync() {
         .collect();
     assert_eq!(
         defined_cmds, expected_cmds,
-        "src/commands.rs 中的 #[tauri::command] 定义必须与预期 11 个命令完全一致"
+        "src/commands.rs 中的 #[tauri::command] 定义必须与预期 16 个命令完全一致"
     );
 
     let capability = read_json("capabilities/default.json");
@@ -302,4 +307,99 @@ fn tauri_conf_main_window_uses_manual_frameless_creation() {
         Some(false),
         "主窗口基础配置应保持 decorations: false"
     );
+}
+
+#[test]
+fn list_models_normalization_contract_aligns_with_host_validate_model() {
+    // 跨层门禁（ADR-0013 gate_gap）：三协议 list_models 归一化常量与输出必能直接通过宿主 validate_model / validate_model_list。
+    assert_eq!(
+        provider_anthropic::MAX_MODEL_ID_CHARS,
+        zach_agent_lib::MAX_MODEL_ID_CHARS
+    );
+    assert_eq!(
+        provider_openai_chat::MAX_MODEL_ID_CHARS,
+        zach_agent_lib::MAX_MODEL_ID_CHARS
+    );
+    assert_eq!(
+        provider_openai_responses::MAX_MODEL_ID_CHARS,
+        zach_agent_lib::MAX_MODEL_ID_CHARS
+    );
+
+    let exact_max = "m".repeat(zach_agent_lib::MAX_MODEL_ID_CHARS);
+    let over_max = "m".repeat(zach_agent_lib::MAX_MODEL_ID_CHARS + 1);
+    let samples = [
+        "  claude-sonnet-4-5  ",
+        "gpt-5",
+        "deepseek/deepseek-r1:free",
+        "org/model_v2.1-beta",
+        exact_max.as_str(),
+        over_max.as_str(),
+        "",
+        "   ",
+        "bad\nmodel",
+        "bad\tmodel",
+        "bad\0model",
+    ];
+
+    let mut normalized_all = Vec::new();
+    for raw in samples {
+        let a = provider_anthropic::normalize_model_id(raw);
+        let c = provider_openai_chat::normalize_model_id(raw);
+        let r = provider_openai_responses::normalize_model_id(raw);
+        assert_eq!(a, c, "Anthropic 与 OpenAI Chat 归一化口径不一致：{raw:?}");
+        assert_eq!(
+            a, r,
+            "Anthropic 与 OpenAI Responses 归一化口径不一致：{raw:?}"
+        );
+        if let Some(model) = a {
+            let validated = zach_agent_lib::validate_model(&model)
+                .expect("任意 list_models 输出项必须通过宿主 validate_model");
+            assert_eq!(validated, model);
+            normalized_all.push(model);
+        } else {
+            assert!(
+                zach_agent_lib::validate_model(raw).is_err(),
+                "被 list_models 过滤的样本同样应被 validate_model 拒绝：{raw:?}"
+            );
+        }
+    }
+    let validated_list = zach_agent_lib::validate_model_list(&normalized_all)
+        .expect("list_models 输出集合必须直接通过 validate_model_list");
+    assert_eq!(validated_list, normalized_all);
+}
+
+#[test]
+fn all_three_provider_crates_enforce_list_models_safety_test_matrix() {
+    // 门禁缺口修复（T-024 gate_gap）：机械核验三协议 crate 的 list_models 集成测试齐备 4 类必测安全边界。
+    let repo_root = std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+        .parent()
+        .expect("src-tauri 必须位于仓库根目录下")
+        .to_path_buf();
+    let crates = [
+        "provider-anthropic",
+        "provider-openai-chat",
+        "provider-openai-responses",
+    ];
+    let required_tests = [
+        "fn list_models_rejects_oversized_content_length_and_chunked_stream(",
+        "fn list_models_bounds_error_body_and_redacts_secret(",
+        "fn list_models_retries_transient_error_and_aborts_on_retry_after_exceeding_deadline(",
+        "fn list_models_cancels_mid_flight_without_hanging(",
+    ];
+
+    for crate_name in crates {
+        let path = repo_root
+            .join("crates")
+            .join(crate_name)
+            .join("tests")
+            .join("list_models.rs");
+        let content = std::fs::read_to_string(&path)
+            .unwrap_or_else(|err| panic!("无法读取 {}：{err}", path.display()));
+        for needle in required_tests {
+            assert!(
+                content.contains(needle),
+                "{crate_name}/tests/list_models.rs 缺少必需安全矩阵测试 `{needle}`"
+            );
+        }
+    }
 }

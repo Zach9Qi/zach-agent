@@ -16,17 +16,22 @@ import {
 import { Button } from "@/lib/ui/button";
 import {
   cancelRun,
+  deleteProviderProfile,
   deleteSession,
   getRuntimeStatus,
+  getSecurityPolicy,
   getSessionDetail,
   listSessions,
   normalizeIpcError,
   pickWorkspaceDirectory,
   renameSession,
   resolveApproval,
-  saveConnectionConfig,
+  saveProviderProfile,
+  saveSecurityPolicy,
   sendMessage,
+  setActiveModel,
   setSessionWorkspace,
+  syncProviderModels,
 } from "@/services/chat";
 import { isTauriDesktop } from "@/services/window";
 import type {
@@ -38,8 +43,12 @@ import type {
   Platform,
   RunFinishedOutcome,
   RuntimeStatusDto,
-  SaveConnectionConfigInput,
+  SaveProviderProfileInput,
+  SaveSecurityPolicyInput,
+  SecurityPolicyDto,
   SessionSummaryDto,
+  SyncProviderModelsInput,
+  SyncProviderModelsResult,
   TraceStepDto,
   WorkbenchView,
 } from "@/types/chat";
@@ -179,6 +188,10 @@ function WorkbenchShell() {
   const [runtimeLoading, setRuntimeLoading] = useState(isDesktop);
   const [runtimeError, setRuntimeError] = useState<IpcError | null>(null);
 
+  const [securityPolicy, setSecurityPolicy] = useState<SecurityPolicyDto | null>(null);
+  const [securityPolicyLoading, setSecurityPolicyLoading] = useState(isDesktop);
+  const [securityPolicyError, setSecurityPolicyError] = useState<IpcError | null>(null);
+
   // 多会话列表、各会话独立转录与后台流均由顶层常驻持有：切换会话或切入设置均不中断后台运行（ADR-0011 第 5 节）。
   const [sessions, setSessions] = useState<SessionSummaryDto[]>([]);
   const [sessionsLoading, setSessionsLoading] = useState(isDesktop);
@@ -287,6 +300,19 @@ function WorkbenchShell() {
         if (!active) return;
         setRuntimeError(normalizeIpcError(error));
         setRuntimeLoading(false);
+      },
+    );
+    getSecurityPolicy().then(
+      (policy) => {
+        if (!active) return;
+        setSecurityPolicy(policy);
+        setSecurityPolicyError(null);
+        setSecurityPolicyLoading(false);
+      },
+      (error: unknown) => {
+        if (!active) return;
+        setSecurityPolicyError(normalizeIpcError(error));
+        setSecurityPolicyLoading(false);
       },
     );
     return () => {
@@ -427,11 +453,13 @@ function WorkbenchShell() {
     setTheme(next);
   }
 
-  async function handleSaveConfig(input: SaveConnectionConfigInput): Promise<void> {
-    const updated = await saveConnectionConfig(input);
+  function applyUpdatedRuntimeStatus(updated: RuntimeStatusDto) {
     setRuntimeStatus(updated);
     setRuntimeError(null);
-    if (updated.apiKeyConfigured) {
+    const activeProfile = updated.activeProfileId
+      ? updated.profiles.find((p) => p.id === updated.activeProfileId)
+      : undefined;
+    if (activeProfile?.apiKeyConfigured) {
       setNewSessionError((prev) => (prev?.code === "MISSING_API_KEY" ? null : prev));
       setTranscripts((prev) => {
         const next: Record<string, SessionTranscriptState> = {};
@@ -447,6 +475,33 @@ function WorkbenchShell() {
         return changed ? next : prev;
       });
     }
+  }
+
+  async function handleSaveProfile(input: SaveProviderProfileInput): Promise<void> {
+    const updated = await saveProviderProfile(input);
+    applyUpdatedRuntimeStatus(updated);
+  }
+
+  async function handleDeleteProfile(profileId: string): Promise<void> {
+    const updated = await deleteProviderProfile({ profileId });
+    applyUpdatedRuntimeStatus(updated);
+  }
+
+  async function handleSelectActiveModel(profileId: string, model: string): Promise<void> {
+    const updated = await setActiveModel({ profileId, model });
+    applyUpdatedRuntimeStatus(updated);
+  }
+
+  async function handleSyncModels(
+    input: SyncProviderModelsInput,
+  ): Promise<SyncProviderModelsResult> {
+    return syncProviderModels(input);
+  }
+
+  async function handleSaveSecurityPolicy(input: SaveSecurityPolicyInput): Promise<void> {
+    const updated = await saveSecurityPolicy(input);
+    setSecurityPolicy(updated);
+    setSecurityPolicyError(null);
   }
 
   function handleNewSession() {
@@ -1071,7 +1126,7 @@ function WorkbenchShell() {
             const created: SessionSummaryDto = {
               id: ack.sessionId,
               title: deriveTitleFromContent(content),
-              ...(runtimeStatus?.model ? { model: runtimeStatus.model } : {}),
+              ...(runtimeStatus?.activeModel ? { model: runtimeStatus.activeModel } : {}),
               ...(ack.workspaceRoot !== undefined ? { workspaceRoot: ack.workspaceRoot } : {}),
               createdAtMs: now,
               updatedAtMs: now,
@@ -1237,6 +1292,7 @@ function WorkbenchShell() {
               onSend={handleSend}
               onStop={handleStop}
               onOpenSettings={() => setView("settings")}
+              onSelectActiveModel={handleSelectActiveModel}
               onPickWorkspace={handlePickWorkspace}
               onApplyWorkspacePath={handleApplyWorkspacePath}
               onClearWorkspace={handleClearWorkspace}
@@ -1251,7 +1307,14 @@ function WorkbenchShell() {
               runtimeStatus={runtimeStatus}
               runtimeLoading={runtimeLoading}
               runtimeError={runtimeError}
-              onSaveConfig={handleSaveConfig}
+              securityPolicy={securityPolicy}
+              securityPolicyLoading={securityPolicyLoading}
+              securityPolicyError={securityPolicyError}
+              onSaveProfile={handleSaveProfile}
+              onDeleteProfile={handleDeleteProfile}
+              onSyncModels={handleSyncModels}
+              onSelectActiveModel={handleSelectActiveModel}
+              onSaveSecurityPolicy={handleSaveSecurityPolicy}
               aboutSlot={<AppInfoPanel runtimeAvailable={isDesktop} />}
             />
           )}

@@ -3,15 +3,21 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 import type {
   ChatStreamEnvelope,
   RuntimeStatusDto,
+  SaveProviderProfileInput,
+  SaveSecurityPolicyInput,
+  SecurityPolicyDto,
   SessionDetailDto,
   SessionSummaryDto,
   StartRunAck,
+  SyncProviderModelsInput,
 } from "@/types/chat";
 
 import {
   cancelRun,
+  deleteProviderProfile,
   deleteSession,
   getRuntimeStatus,
+  getSecurityPolicy,
   getSessionDetail,
   isIpcError,
   listSessions,
@@ -19,9 +25,12 @@ import {
   pickWorkspaceDirectory,
   renameSession,
   resolveApproval,
-  saveConnectionConfig,
+  saveProviderProfile,
+  saveSecurityPolicy,
   sendMessage,
+  setActiveModel,
   setSessionWorkspace,
+  syncProviderModels,
 } from "./chat";
 
 interface ChannelMessagePacket {
@@ -112,40 +121,148 @@ afterEach(() => {
 });
 
 describe("chat IPC 服务", () => {
-  it("严格按 ADR-0010 键名调用 get_runtime_status、save_connection_config 与 cancel_run", async () => {
+  it("严格按 ADR-0010/0013 键名调用运行时状态、多配置管理、模型同步、安全策略与 cancel_run，并在预览态零调用", async () => {
+    const saveProfileInput: SaveProviderProfileInput = {
+      id: "ant-main",
+      name: "Anthropic 官方",
+      protocol: "anthropic_messages",
+      baseUrl: "https://api.anthropic.com",
+      anthropic: { authMode: "api_key" },
+      syncedModels: ["claude-sonnet-4-5"],
+      customModels: [],
+      apiKey: "sk-ant-test-key",
+      activate: true,
+      preferredModel: "claude-sonnet-4-5",
+    };
+    const syncInput: SyncProviderModelsInput = {
+      profileId: "ant-main",
+      protocol: "anthropic_messages",
+      baseUrl: "https://api.anthropic.com",
+      anthropic: { authMode: "api_key" },
+    };
+    const savePolicyInput: SaveSecurityPolicyInput = {
+      builtinDefaults: {
+        fileRead: "allow",
+        fileList: "allow",
+        fileWrite: "allow",
+        fileEdit: "ask",
+        terminalExec: "ask",
+      },
+      customRules: [],
+      deniedPathPatterns: ["**/.env"],
+    };
+
+    // 无桌面运行时预览守卫：6 项配置与策略 IPC 直接抛结构化错误。
+    await expect(saveProviderProfile(saveProfileInput)).rejects.toMatchObject({
+      code: "INTERNAL_ERROR",
+    });
+    await expect(deleteProviderProfile({ profileId: "ant-main" })).rejects.toMatchObject({
+      code: "INTERNAL_ERROR",
+    });
+    await expect(
+      setActiveModel({ profileId: "ant-main", model: "claude-sonnet-4-5" }),
+    ).rejects.toMatchObject({ code: "INTERNAL_ERROR" });
+    await expect(syncProviderModels(syncInput)).rejects.toMatchObject({
+      code: "INTERNAL_ERROR",
+    });
+    await expect(getSecurityPolicy()).rejects.toMatchObject({ code: "INTERNAL_ERROR" });
+    await expect(saveSecurityPolicy(savePolicyInput)).rejects.toMatchObject({
+      code: "INTERNAL_ERROR",
+    });
+
     const mock = installTauriChannelMock();
     const status: RuntimeStatusDto = {
       platform: "windows",
-      provider: "anthropic",
-      model: "claude-sonnet-4-5",
-      baseUrl: "https://api.anthropic.com",
-      authMode: "api_key",
-      apiKeyConfigured: false,
+      activeProfileId: "ant-main",
+      activeModel: "claude-sonnet-4-5",
+      profiles: [
+        {
+          id: "ant-main",
+          name: "Anthropic 官方",
+          protocol: "anthropic_messages",
+          baseUrl: "https://api.anthropic.com",
+          anthropic: { authMode: "api_key" },
+          syncedModels: ["claude-sonnet-4-5"],
+          customModels: [],
+          apiKeyConfigured: false,
+        },
+      ],
+    };
+    const configuredStatus: RuntimeStatusDto = {
+      ...status,
+      profiles: status.profiles.map((p) => ({ ...p, apiKeyConfigured: true })),
+    };
+    const policy: SecurityPolicyDto = {
+      builtinDefaults: savePolicyInput.builtinDefaults,
+      customRules: [],
+      deniedPathPatterns: ["**/.env"],
+      defaultDeniedPathPatterns: ["**/.env"],
+      enableHighRiskCommandBaseline: true,
     };
 
     mock.invoke
       .mockResolvedValueOnce(status)
-      .mockResolvedValueOnce({ ...status, apiKeyConfigured: true })
+      .mockResolvedValueOnce(configuredStatus)
+      .mockResolvedValueOnce(configuredStatus)
+      .mockResolvedValueOnce(configuredStatus)
+      .mockResolvedValueOnce({ models: ["claude-sonnet-4-5", "claude-opus-4-1"] })
+      .mockResolvedValueOnce(policy)
+      .mockResolvedValueOnce(policy)
       .mockResolvedValueOnce({ accepted: true });
 
     await expect(getRuntimeStatus()).resolves.toEqual(status);
     expect(mock.invoke).toHaveBeenNthCalledWith(1, "get_runtime_status", {}, undefined);
 
-    const saveInput = {
-      model: "claude-sonnet-4-5",
-      baseUrl: "https://api.anthropic.com",
-      authMode: "api_key" as const,
-      apiKey: "sk-ant-test-key",
-    };
-    await expect(saveConnectionConfig(saveInput)).resolves.toEqual({
-      ...status,
-      apiKeyConfigured: true,
+    await expect(saveProviderProfile(saveProfileInput)).resolves.toEqual(configuredStatus);
+    expect(mock.invoke).toHaveBeenNthCalledWith(
+      2,
+      "save_provider_profile",
+      { input: saveProfileInput },
+      undefined,
+    );
+
+    const setActiveInput = { profileId: "ant-main", model: "claude-sonnet-4-5" };
+    await expect(setActiveModel(setActiveInput)).resolves.toEqual(configuredStatus);
+    expect(mock.invoke).toHaveBeenNthCalledWith(
+      3,
+      "set_active_model",
+      { input: setActiveInput },
+      undefined,
+    );
+
+    const deleteInput = { profileId: "ant-relay" };
+    await expect(deleteProviderProfile(deleteInput)).resolves.toEqual(configuredStatus);
+    expect(mock.invoke).toHaveBeenNthCalledWith(
+      4,
+      "delete_provider_profile",
+      { input: deleteInput },
+      undefined,
+    );
+
+    await expect(syncProviderModels(syncInput)).resolves.toEqual({
+      models: ["claude-sonnet-4-5", "claude-opus-4-1"],
     });
-    expect(mock.invoke).toHaveBeenNthCalledWith(2, "save_connection_config", { input: saveInput }, undefined);
+    expect(mock.invoke).toHaveBeenNthCalledWith(
+      5,
+      "sync_provider_models",
+      { input: syncInput },
+      undefined,
+    );
+
+    await expect(getSecurityPolicy()).resolves.toEqual(policy);
+    expect(mock.invoke).toHaveBeenNthCalledWith(6, "get_security_policy", {}, undefined);
+
+    await expect(saveSecurityPolicy(savePolicyInput)).resolves.toEqual(policy);
+    expect(mock.invoke).toHaveBeenNthCalledWith(
+      7,
+      "save_security_policy",
+      { input: savePolicyInput },
+      undefined,
+    );
 
     const cancelInput = { sessionId: "sess-1", runId: "run-1" };
     await expect(cancelRun(cancelInput)).resolves.toEqual({ accepted: true });
-    expect(mock.invoke).toHaveBeenNthCalledWith(3, "cancel_run", { input: cancelInput }, undefined);
+    expect(mock.invoke).toHaveBeenNthCalledWith(8, "cancel_run", { input: cancelInput }, undefined);
   });
 
   it("sendMessage 使用 { input, onEvent }、隔离过期 runId、并在 run_finished 后重置 onmessage 为空操作", async () => {

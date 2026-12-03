@@ -1,64 +1,241 @@
-//! 非敏感连接配置管理与原子落盘（`connection.json`）。
+//! 非敏感多配置连接管理与原子落盘（`connection.json`，契约见 ADR-0013 第 2 节）。
 //!
-//! 约束：本模块结构体与落盘 JSON 严禁包含任何 API 密钥或凭据字段；
-//! 写入时先确保父目录存在，并在同一父目录创建临时文件刷盘后 `rename` 原子替换。
+//! 约束：
+//! - 本模块结构体与落盘 JSON 严禁包含任何 API 密钥或凭据字段；
+//! - 首个正式版本前不做旧单配置格式迁移或兼容层：解析或一致性校验失败直接回退默认配置；
+//! - 写入时在同一父目录创建唯一临时文件、刷盘后关闭句柄再 `rename` 原子替换（兼容 Windows 文件锁）。
 
+use std::collections::HashSet;
 use std::fs::{self, OpenOptions};
 use std::io::Write;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
 
 use provider_anthropic::AnthropicConfig;
+use provider_openai_chat::OpenAiChatConfig;
+use provider_openai_responses::OpenAiResponsesConfig;
 use serde::{Deserialize, Serialize};
 
-use crate::dto::{AuthModeDto, IpcError};
+use crate::dto::{
+    AnthropicProfileOptionsDto, IpcError, OpenAiChatProfileOptionsDto, ProtocolKindDto,
+    ProviderProfileDto,
+};
 
-/// 默认模型提供方标识。
-pub const DEFAULT_PROVIDER: &str = "anthropic";
+/// 默认连接配置 ID。
+pub const DEFAULT_PROFILE_ID: &str = "anthropic-default";
+
+/// 默认连接配置名称。
+pub const DEFAULT_PROFILE_NAME: &str = "Anthropic";
 
 /// 默认模型名称。
 pub const DEFAULT_MODEL: &str = "claude-sonnet-4-5";
 
+/// 模型标识最大字符数（与三协议 `list_models` 归一化口径完全一致）。
+pub const MAX_MODEL_ID_CHARS: usize = 128;
+
+/// Profile ID 最大字节数（ASCII `[a-zA-Z0-9_-]`）。
+pub const MAX_PROFILE_ID_BYTES: usize = 64;
+
+/// Profile 展示名称最大字符数。
+pub const MAX_PROFILE_NAME_CHARS: usize = 80;
+
 /// 非敏感连接配置文件名（存放于 `app_config_dir` 下）。
 pub const CONNECTION_CONFIG_FILENAME: &str = "connection.json";
 
-/// 落盘至 `connection.json` 的非敏感连接配置。
+/// 返回指定 Profile 在系统钥匙串中使用的隔离账户名（`provider-profile:<id>`）。
+#[must_use]
+pub fn profile_credential_key(profile_id: &str) -> String {
+    format!("provider-profile:{profile_id}")
+}
+
+/// 落盘至 `connection.json` 的单条非敏感连接配置。
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
-pub struct ConnectionConfig {
-    pub provider: String,
-    pub model: String,
+pub struct ProviderProfileConfig {
+    pub id: String,
+    pub name: String,
+    pub protocol: ProtocolKindDto,
     pub base_url: String,
-    pub auth_mode: AuthModeDto,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub anthropic: Option<AnthropicProfileOptionsDto>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub openai_chat: Option<OpenAiChatProfileOptionsDto>,
+    #[serde(default)]
+    pub synced_models: Vec<String>,
+    #[serde(default)]
+    pub custom_models: Vec<String>,
 }
 
-impl Default for ConnectionConfig {
-    fn default() -> Self {
-        let anthropic = AnthropicConfig::default();
-        Self {
-            provider: anthropic.provider_id,
-            model: DEFAULT_MODEL.to_owned(),
-            base_url: anthropic.base_url,
-            auth_mode: AuthModeDto::from(anthropic.auth_mode),
-        }
-    }
-}
-
-impl ConnectionConfig {
-    /// 基于当前非敏感配置快照构造 `AnthropicConfig`。
+impl ProviderProfileConfig {
+    /// 返回该配置对应的钥匙串账户名。
     #[must_use]
-    pub fn to_anthropic_config(&self) -> AnthropicConfig {
-        AnthropicConfig {
-            provider_id: self.provider.clone(),
+    pub fn credential_key(&self) -> String {
+        profile_credential_key(&self.id)
+    }
+
+    /// 按确定性顺序返回首个可用模型：先取 `synced_models` 首个，空则取 `custom_models` 首个。
+    #[must_use]
+    pub fn first_available_model(&self) -> Option<&str> {
+        self.synced_models
+            .first()
+            .or_else(|| self.custom_models.first())
+            .map(String::as_str)
+    }
+
+    /// 判断模型是否位于该配置的 `synced_models ∪ custom_models` 中。
+    #[must_use]
+    pub fn contains_model(&self, model: &str) -> bool {
+        self.synced_models.iter().any(|m| m == model)
+            || self.custom_models.iter().any(|m| m == model)
+    }
+
+    /// 转换为前端展示 DTO（附加钥匙串配置状态，不含密钥明文）。
+    #[must_use]
+    pub fn to_dto(&self, api_key_configured: bool) -> ProviderProfileDto {
+        ProviderProfileDto {
+            id: self.id.clone(),
+            name: self.name.clone(),
+            protocol: self.protocol,
             base_url: self.base_url.clone(),
-            credential_key: DEFAULT_PROVIDER.to_owned(),
-            auth_mode: self.auth_mode.into(),
+            anthropic: self.anthropic,
+            openai_chat: self.openai_chat,
+            synced_models: self.synced_models.clone(),
+            custom_models: self.custom_models.clone(),
+            api_key_configured,
+        }
+    }
+
+    /// 构造 Anthropic Messages 适配器配置。
+    #[must_use]
+    pub fn to_anthropic_config(&self) -> Option<AnthropicConfig> {
+        if self.protocol != ProtocolKindDto::AnthropicMessages {
+            return None;
+        }
+        let options = self.anthropic.unwrap_or_default();
+        Some(AnthropicConfig {
+            provider_id: self.id.clone(),
+            base_url: self.base_url.clone(),
+            credential_key: self.credential_key(),
+            auth_mode: options.auth_mode.into(),
             ..AnthropicConfig::default()
+        })
+    }
+
+    /// 构造 OpenAI Chat Completions 适配器配置。
+    #[must_use]
+    pub fn to_openai_chat_config(&self) -> Option<OpenAiChatConfig> {
+        if self.protocol != ProtocolKindDto::OpenAiChatCompletions {
+            return None;
+        }
+        let options = self.openai_chat.unwrap_or_default();
+        Some(OpenAiChatConfig {
+            provider_id: self.id.clone(),
+            base_url: self.base_url.clone(),
+            credential_key: self.credential_key(),
+            system_role: options.system_role.into(),
+            max_tokens_param: options.max_tokens_param.into(),
+            include_usage: options.include_usage,
+            ..OpenAiChatConfig::default()
+        })
+    }
+
+    /// 构造 OpenAI Responses 适配器配置（固定无状态 `store: None`，保障跨配置切换历史兼容）。
+    #[must_use]
+    pub fn to_openai_responses_config(&self) -> Option<OpenAiResponsesConfig> {
+        if self.protocol != ProtocolKindDto::OpenAiResponses {
+            return None;
+        }
+        Some(OpenAiResponsesConfig {
+            provider_id: self.id.clone(),
+            base_url: self.base_url.clone(),
+            credential_key: self.credential_key(),
+            store: None,
+            previous_response_id: None,
+            ..OpenAiResponsesConfig::default()
+        })
+    }
+}
+
+/// 落盘至 `connection.json` 的多配置存储根结构。
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct ConnectionStoreConfig {
+    pub active_profile_id: Option<String>,
+    pub active_model: Option<String>,
+    pub profiles: Vec<ProviderProfileConfig>,
+}
+
+impl Default for ConnectionStoreConfig {
+    fn default() -> Self {
+        let default_profile = ProviderProfileConfig {
+            id: DEFAULT_PROFILE_ID.to_owned(),
+            name: DEFAULT_PROFILE_NAME.to_owned(),
+            protocol: ProtocolKindDto::AnthropicMessages,
+            base_url: provider_anthropic::DEFAULT_BASE_URL.to_owned(),
+            anthropic: Some(AnthropicProfileOptionsDto::default()),
+            openai_chat: None,
+            synced_models: Vec::new(),
+            custom_models: vec![DEFAULT_MODEL.to_owned()],
+        };
+        Self {
+            active_profile_id: Some(DEFAULT_PROFILE_ID.to_owned()),
+            active_model: Some(DEFAULT_MODEL.to_owned()),
+            profiles: vec![default_profile],
         }
     }
 }
 
-/// 校验并归一化模型名称（去除首尾空白，拒绝空串与控制字符）。
+impl ConnectionStoreConfig {
+    /// 按 `profile_id` 查找配置。
+    #[must_use]
+    pub fn find_profile(&self, profile_id: &str) -> Option<&ProviderProfileConfig> {
+        self.profiles.iter().find(|p| p.id == profile_id)
+    }
+
+    /// 返回当前激活配置（若存在）。
+    #[must_use]
+    pub fn active_profile(&self) -> Option<&ProviderProfileConfig> {
+        let id = self.active_profile_id.as_deref()?;
+        self.find_profile(id)
+    }
+}
+
+/// 校验 Profile ID：`1..=64` 字节且仅允许 ASCII 字母、数字、`-`、`_`。
+pub fn validate_profile_id(raw: &str) -> Result<String, IpcError> {
+    if raw.is_empty() || raw.len() > MAX_PROFILE_ID_BYTES {
+        return Err(IpcError::invalid_input(format!(
+            "连接配置 ID 长度须在 1 到 {MAX_PROFILE_ID_BYTES} 字节之间"
+        )));
+    }
+    if !raw
+        .bytes()
+        .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'-' | b'_'))
+    {
+        return Err(IpcError::invalid_input(
+            "连接配置 ID 仅允许使用 ASCII 字母、数字、连字符与下划线",
+        ));
+    }
+    Ok(raw.to_owned())
+}
+
+/// 校验 Profile 展示名称：`trim()` 后 `1..=80` 标量值且无控制字符。
+pub fn validate_profile_name(raw: &str) -> Result<String, IpcError> {
+    if raw.chars().any(char::is_control) {
+        return Err(IpcError::invalid_input("连接配置名称不能包含控制字符"));
+    }
+    let trimmed = raw.trim();
+    if trimmed.is_empty() {
+        return Err(IpcError::invalid_input("连接配置名称不能为空"));
+    }
+    if trimmed.chars().count() > MAX_PROFILE_NAME_CHARS {
+        return Err(IpcError::invalid_input(format!(
+            "连接配置名称不能超过 {MAX_PROFILE_NAME_CHARS} 个字符"
+        )));
+    }
+    Ok(trimmed.to_owned())
+}
+
+/// 校验并归一化模型名称：`trim()` 后非空、无控制字符且 `<= 128` 字符（与三协议 `list_models` 一致）。
 pub fn validate_model(raw: &str) -> Result<String, IpcError> {
     let trimmed = raw.trim();
     if trimmed.is_empty() {
@@ -67,7 +244,65 @@ pub fn validate_model(raw: &str) -> Result<String, IpcError> {
     if trimmed.chars().any(char::is_control) {
         return Err(IpcError::invalid_input("模型名称不能包含控制字符"));
     }
+    if trimmed.chars().count() > MAX_MODEL_ID_CHARS {
+        return Err(IpcError::invalid_input(format!(
+            "模型名称不能超过 {MAX_MODEL_ID_CHARS} 个字符"
+        )));
+    }
     Ok(trimmed.to_owned())
+}
+
+/// 校验并归一化模型列表（逐项校验并保序去重）。
+pub fn validate_model_list(raw: &[String]) -> Result<Vec<String>, IpcError> {
+    let mut out = Vec::with_capacity(raw.len());
+    let mut seen = HashSet::with_capacity(raw.len());
+    for item in raw {
+        let normalized = validate_model(item)?;
+        if seen.insert(normalized.clone()) {
+            out.push(normalized);
+        }
+    }
+    Ok(out)
+}
+
+/// 校验协议专属选项互斥关系，并为当前协议补全默认选项。
+pub fn validate_protocol_options(
+    protocol: ProtocolKindDto,
+    anthropic: Option<AnthropicProfileOptionsDto>,
+    openai_chat: Option<OpenAiChatProfileOptionsDto>,
+) -> Result<
+    (
+        Option<AnthropicProfileOptionsDto>,
+        Option<OpenAiChatProfileOptionsDto>,
+    ),
+    IpcError,
+> {
+    match protocol {
+        ProtocolKindDto::AnthropicMessages => {
+            if openai_chat.is_some() {
+                return Err(IpcError::invalid_input(
+                    "anthropic_messages 协议不能传入 openaiChat 专属选项",
+                ));
+            }
+            Ok((Some(anthropic.unwrap_or_default()), None))
+        }
+        ProtocolKindDto::OpenAiChatCompletions => {
+            if anthropic.is_some() {
+                return Err(IpcError::invalid_input(
+                    "openai_chat_completions 协议不能传入 anthropic 专属选项",
+                ));
+            }
+            Ok((None, Some(openai_chat.unwrap_or_default())))
+        }
+        ProtocolKindDto::OpenAiResponses => {
+            if anthropic.is_some() || openai_chat.is_some() {
+                return Err(IpcError::invalid_input(
+                    "openai_responses 协议不能传入 anthropic 或 openaiChat 专属选项",
+                ));
+            }
+            Ok((None, None))
+        }
+    }
 }
 
 /// 校验并归一化 `baseUrl`：仅允许 `http://` 或 `https://`，须含有效 host，严禁内嵌凭据段与查询/片段。
@@ -128,41 +363,113 @@ pub fn validate_base_url(raw: &str) -> Result<String, IpcError> {
     Ok(trimmed.trim_end_matches('/').to_owned())
 }
 
-/// 校验完整连接配置并返回归一化副本。
-pub fn validate_connection_config(config: &ConnectionConfig) -> Result<ConnectionConfig, IpcError> {
-    if config.provider != DEFAULT_PROVIDER {
-        return Err(IpcError::invalid_input(format!(
-            "当前仅支持 `{DEFAULT_PROVIDER}` 提供方"
-        )));
-    }
-    let model = validate_model(&config.model)?;
-    let base_url = validate_base_url(&config.base_url)?;
-    Ok(ConnectionConfig {
-        provider: DEFAULT_PROVIDER.to_owned(),
-        model,
+/// 校验并归一化单条 `ProviderProfileConfig`。
+pub fn validate_provider_profile(
+    profile: &ProviderProfileConfig,
+) -> Result<ProviderProfileConfig, IpcError> {
+    let id = validate_profile_id(&profile.id)?;
+    let name = validate_profile_name(&profile.name)?;
+    let base_url = validate_base_url(&profile.base_url)?;
+    let (anthropic, openai_chat) =
+        validate_protocol_options(profile.protocol, profile.anthropic, profile.openai_chat)?;
+    let synced_models = validate_model_list(&profile.synced_models)?;
+    let custom_models = validate_model_list(&profile.custom_models)?;
+    Ok(ProviderProfileConfig {
+        id,
+        name,
+        protocol: profile.protocol,
         base_url,
-        auth_mode: config.auth_mode,
+        anthropic,
+        openai_chat,
+        synced_models,
+        custom_models,
     })
 }
 
-/// 从磁盘加载 `connection.json`；文件不存在、损坏或不符合校验规则时回退到默认值。
+/// 校验完整 `ConnectionStoreConfig` 跨字段不变量并返回归一化副本。
+pub fn validate_connection_store_config(
+    config: &ConnectionStoreConfig,
+) -> Result<ConnectionStoreConfig, IpcError> {
+    let mut profiles = Vec::with_capacity(config.profiles.len());
+    let mut seen_ids = HashSet::with_capacity(config.profiles.len());
+    for raw_profile in &config.profiles {
+        let validated = validate_provider_profile(raw_profile)?;
+        if !seen_ids.insert(validated.id.clone()) {
+            return Err(IpcError::invalid_input(format!(
+                "连接配置 ID `{}` 重复",
+                validated.id
+            )));
+        }
+        profiles.push(validated);
+    }
+
+    let (active_profile_id, active_model) = match (&config.active_profile_id, &config.active_model)
+    {
+        (None, Some(_)) => {
+            return Err(IpcError::invalid_input(
+                "未选择激活连接配置时 activeModel 必须为空",
+            ));
+        }
+        (None, None) => (None, None),
+        (Some(raw_id), raw_model) => {
+            let id = validate_profile_id(raw_id)?;
+            let Some(active_profile) = profiles.iter().find(|p| p.id == id) else {
+                return Err(IpcError::invalid_input(format!(
+                    "激活连接配置 `{id}` 不存在"
+                )));
+            };
+            let resolved_model = match raw_model {
+                Some(m) => {
+                    let normalized = validate_model(m)?;
+                    if !active_profile.contains_model(&normalized) {
+                        return Err(IpcError::invalid_input(format!(
+                            "激活模型 `{normalized}` 不属于连接配置 `{id}` 的可用模型列表"
+                        )));
+                    }
+                    Some(normalized)
+                }
+                None => None,
+            };
+            (Some(id), resolved_model)
+        }
+    };
+
+    Ok(ConnectionStoreConfig {
+        active_profile_id,
+        active_model,
+        profiles,
+    })
+}
+
+/// 从磁盘加载 `connection.json`；文件不存在、损坏或不符合跨字段一致性不变量时回退默认配置。
 #[must_use]
-pub fn load_connection_config_or_default(path: &Path) -> ConnectionConfig {
+pub fn load_connection_store_or_default(path: &Path) -> ConnectionStoreConfig {
     let Ok(text) = fs::read_to_string(path) else {
-        return ConnectionConfig::default();
+        return ConnectionStoreConfig::default();
     };
-    let Ok(parsed) = serde_json::from_str::<ConnectionConfig>(&text) else {
-        return ConnectionConfig::default();
+    let Ok(parsed) = serde_json::from_str::<ConnectionStoreConfig>(&text) else {
+        return ConnectionStoreConfig::default();
     };
-    validate_connection_config(&parsed).unwrap_or_default()
+    validate_connection_store_config(&parsed).unwrap_or_default()
 }
 
 /// 在目标文件同一父目录下写临时文件、刷盘后 `rename` 原子替换 `connection.json`。
-pub fn save_connection_config_atomic(
+pub fn save_connection_store_atomic(
     path: &Path,
-    config: &ConnectionConfig,
+    config: &ConnectionStoreConfig,
 ) -> Result<(), IpcError> {
-    let validated = validate_connection_config(config)?;
+    let validated = validate_connection_store_config(config)?;
+    let payload = serde_json::to_vec_pretty(&validated)
+        .map_err(|err| IpcError::internal_error(format!("序列化连接配置失败：{err}")))?;
+    write_json_atomic(path, CONNECTION_CONFIG_FILENAME, &payload)
+}
+
+/// 通用的同目录临时文件写 + `sync_all` + 关闭句柄 + `rename` 原子替换写入。
+pub(crate) fn write_json_atomic(
+    path: &Path,
+    file_label: &str,
+    payload: &[u8],
+) -> Result<(), IpcError> {
     let parent = path
         .parent()
         .filter(|p| !p.as_os_str().is_empty())
@@ -171,12 +478,9 @@ pub fn save_connection_config_atomic(
         IpcError::storage_error(format!("创建配置目录 `{}` 失败：{err}", parent.display()))
     })?;
 
-    let payload = serde_json::to_vec_pretty(&validated)
-        .map_err(|err| IpcError::internal_error(format!("序列化连接配置失败：{err}")))?;
-
-    let (tmp_path, mut tmp_file) = create_unique_temp_file(parent)?;
+    let (tmp_path, mut tmp_file) = create_unique_temp_file(parent, file_label)?;
     let write_res = (|| -> std::io::Result<()> {
-        tmp_file.write_all(&payload)?;
+        tmp_file.write_all(payload)?;
         tmp_file.write_all(b"\n")?;
         tmp_file.sync_all()?;
         Ok(())
@@ -187,25 +491,28 @@ pub fn save_connection_config_atomic(
     if let Err(err) = write_res {
         let _ = fs::remove_file(&tmp_path);
         return Err(IpcError::storage_error(format!(
-            "写入连接配置临时文件失败：{err}"
+            "写入 {file_label} 临时文件失败：{err}"
         )));
     }
 
     if let Err(err) = fs::rename(&tmp_path, path) {
         let _ = fs::remove_file(&tmp_path);
         return Err(IpcError::storage_error(format!(
-            "原子替换连接配置文件失败：{err}"
+            "原子替换 {file_label} 失败：{err}"
         )));
     }
     Ok(())
 }
 
-fn create_unique_temp_file(parent: &Path) -> Result<(PathBuf, fs::File), IpcError> {
+fn create_unique_temp_file(
+    parent: &Path,
+    file_label: &str,
+) -> Result<(PathBuf, fs::File), IpcError> {
     static TMP_COUNTER: AtomicU64 = AtomicU64::new(0);
     let pid = std::process::id();
     for _ in 0..64 {
         let seq = TMP_COUNTER.fetch_add(1, Ordering::Relaxed);
-        let candidate = parent.join(format!(".{CONNECTION_CONFIG_FILENAME}.tmp.{pid}.{seq}"));
+        let candidate = parent.join(format!(".{file_label}.tmp.{pid}.{seq}"));
         match OpenOptions::new()
             .write(true)
             .create_new(true)
@@ -215,17 +522,20 @@ fn create_unique_temp_file(parent: &Path) -> Result<(PathBuf, fs::File), IpcErro
             Err(err) if err.kind() == std::io::ErrorKind::AlreadyExists => continue,
             Err(err) => {
                 return Err(IpcError::storage_error(format!(
-                    "创建连接配置临时文件失败：{err}"
+                    "创建 {file_label} 临时文件失败：{err}"
                 )));
             }
         }
     }
-    Err(IpcError::storage_error("创建连接配置临时文件重试次数超限"))
+    Err(IpcError::storage_error(format!(
+        "创建 {file_label} 临时文件重试次数超限"
+    )))
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::dto::{AuthModeDto, IpcErrorCode, OpenAiMaxTokensParamDto, OpenAiSystemRoleDto};
 
     #[test]
     fn base_url_validation_accepts_http_https_and_strips_trailing_slash() {
@@ -265,34 +575,154 @@ mod tests {
             "https://api.example.com\\path",
         ] {
             let err = validate_base_url(bad).expect_err(&format!("应拒绝 {bad:?}"));
-            assert_eq!(err.code, crate::dto::IpcErrorCode::InvalidInput);
+            assert_eq!(err.code, IpcErrorCode::InvalidInput);
         }
     }
 
     #[test]
-    fn atomic_save_creates_parent_and_replaces_existing_file_without_tmp_leftover() {
+    fn validates_profile_id_name_models_and_mutually_exclusive_protocol_options() {
+        assert_eq!(validate_profile_id("ant_prod-1").unwrap(), "ant_prod-1");
+        for bad_id in ["", "has space", "bad:colon", "a/b", &"x".repeat(65)] {
+            assert_eq!(
+                validate_profile_id(bad_id).unwrap_err().code,
+                IpcErrorCode::InvalidInput
+            );
+        }
+
+        assert_eq!(validate_profile_name("  公司中转  ").unwrap(), "公司中转");
+        for bad_name in ["", "   ", "bad\nname", &"名".repeat(81)] {
+            assert_eq!(
+                validate_profile_name(bad_name).unwrap_err().code,
+                IpcErrorCode::InvalidInput
+            );
+        }
+
+        assert_eq!(
+            validate_model_list(&["  gpt-5  ".into(), "gpt-5".into(), "o4-mini".into(),]).unwrap(),
+            vec!["gpt-5".to_owned(), "o4-mini".to_owned()]
+        );
+        assert_eq!(
+            validate_model(&"m".repeat(MAX_MODEL_ID_CHARS + 1))
+                .unwrap_err()
+                .code,
+            IpcErrorCode::InvalidInput
+        );
+
+        // 互斥协议选项校验与默认值补全
+        let (ant, chat) =
+            validate_protocol_options(ProtocolKindDto::AnthropicMessages, None, None).unwrap();
+        assert_eq!(ant, Some(AnthropicProfileOptionsDto::default()));
+        assert_eq!(chat, None);
+
+        assert_eq!(
+            validate_protocol_options(
+                ProtocolKindDto::AnthropicMessages,
+                None,
+                Some(OpenAiChatProfileOptionsDto::default()),
+            )
+            .unwrap_err()
+            .code,
+            IpcErrorCode::InvalidInput
+        );
+        assert_eq!(
+            validate_protocol_options(
+                ProtocolKindDto::OpenAiChatCompletions,
+                Some(AnthropicProfileOptionsDto::default()),
+                None,
+            )
+            .unwrap_err()
+            .code,
+            IpcErrorCode::InvalidInput
+        );
+        assert_eq!(
+            validate_protocol_options(
+                ProtocolKindDto::OpenAiResponses,
+                Some(AnthropicProfileOptionsDto::default()),
+                None,
+            )
+            .unwrap_err()
+            .code,
+            IpcErrorCode::InvalidInput
+        );
+    }
+
+    #[test]
+    fn enforces_store_cross_field_invariants_and_falls_back_on_legacy_or_corrupt_json() {
         let dir =
             std::env::temp_dir().join(format!("zach-agent-config-unit-{}", std::process::id()));
         let path = dir.join("deep").join("connection.json");
         let _ = fs::remove_dir_all(&dir);
 
-        let first = ConnectionConfig {
-            model: "claude-sonnet-4-5".into(),
-            base_url: "https://api.anthropic.com".into(),
-            auth_mode: AuthModeDto::ApiKey,
-            ..ConnectionConfig::default()
-        };
-        save_connection_config_atomic(&path, &first).unwrap();
-        assert_eq!(load_connection_config_or_default(&path), first);
+        // 旧单配置 JSON 解析不匹配，自动回退默认配置（不做兼容迁移）。
+        fs::create_dir_all(path.parent().unwrap()).unwrap();
+        fs::write(
+            &path,
+            r#"{"provider":"anthropic","model":"claude-sonnet-4-5","baseUrl":"https://api.anthropic.com","authMode":"api_key"}"#,
+        )
+        .unwrap();
+        assert_eq!(
+            load_connection_store_or_default(&path),
+            ConnectionStoreConfig::default()
+        );
 
-        let second = ConnectionConfig {
-            model: "claude-opus-4-1".into(),
-            base_url: "https://gateway.example.com".into(),
-            auth_mode: AuthModeDto::Bearer,
-            ..ConnectionConfig::default()
+        // 跨字段不变量：悬空 activeProfileId、activeProfileId=None 但 activeModel!=None、模型不属于该配置均应拒登。
+        let bad_store = ConnectionStoreConfig {
+            active_profile_id: None,
+            ..Default::default()
         };
-        save_connection_config_atomic(&path, &second).unwrap();
-        assert_eq!(load_connection_config_or_default(&path), second);
+        assert_eq!(
+            validate_connection_store_config(&bad_store)
+                .unwrap_err()
+                .code,
+            IpcErrorCode::InvalidInput
+        );
+
+        let ghost_model = ConnectionStoreConfig {
+            active_model: Some("nonexistent-model".into()),
+            ..Default::default()
+        };
+        assert_eq!(
+            validate_connection_store_config(&ghost_model)
+                .unwrap_err()
+                .code,
+            IpcErrorCode::InvalidInput
+        );
+
+        // 多配置原子落盘与重读。
+        let multi = ConnectionStoreConfig {
+            active_profile_id: Some("chat-relay".into()),
+            active_model: Some("deepseek-chat".into()),
+            profiles: vec![
+                ProviderProfileConfig {
+                    id: "ant-main".into(),
+                    name: "Anthropic 主账号".into(),
+                    protocol: ProtocolKindDto::AnthropicMessages,
+                    base_url: "https://api.anthropic.com".into(),
+                    anthropic: Some(AnthropicProfileOptionsDto {
+                        auth_mode: AuthModeDto::ApiKey,
+                    }),
+                    openai_chat: None,
+                    synced_models: vec!["claude-sonnet-4-5".into()],
+                    custom_models: vec!["claude-opus-4-1".into()],
+                },
+                ProviderProfileConfig {
+                    id: "chat-relay".into(),
+                    name: "DeepSeek 中转".into(),
+                    protocol: ProtocolKindDto::OpenAiChatCompletions,
+                    base_url: "https://relay.example.com".into(),
+                    anthropic: None,
+                    openai_chat: Some(OpenAiChatProfileOptionsDto {
+                        system_role: OpenAiSystemRoleDto::System,
+                        max_tokens_param: OpenAiMaxTokensParamDto::MaxTokens,
+                        include_usage: false,
+                    }),
+                    synced_models: vec!["deepseek-chat".into()],
+                    custom_models: Vec::new(),
+                },
+            ],
+        };
+        save_connection_store_atomic(&path, &multi).unwrap();
+        assert_eq!(load_connection_store_or_default(&path), multi);
 
         let names: Vec<String> = fs::read_dir(path.parent().unwrap())
             .unwrap()

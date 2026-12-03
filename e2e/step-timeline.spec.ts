@@ -97,7 +97,8 @@ for (const scheme of ["light", "dark"] as const) {
       page.on("pageerror", (error) => pageErrors.push(error.message));
       const now = Date.now();
       await installTauriMock(page, {
-        runtimeStatus: { platform: "windows", apiKeyConfigured: true },
+        platform: "windows",
+        apiKeyConfigured: true,
         initialSessions: [
           {
             id: "sess-steps",
@@ -161,7 +162,8 @@ for (const scheme of ["light", "dark"] as const) {
 
     test("实时工具步骤：运行态呼吸点胶囊，停止后统一收口为中止状态", async ({ page }, testInfo) => {
       await installTauriMock(page, {
-        runtimeStatus: { platform: "windows", apiKeyConfigured: true },
+        platform: "windows",
+        apiKeyConfigured: true,
         sendPlans: [
           {
             kind: "stream",
@@ -235,7 +237,8 @@ for (const scheme of ["light", "dark"] as const) {
       const pageErrors: string[] = [];
       page.on("pageerror", (error) => pageErrors.push(error.message));
       await installTauriMock(page, {
-        runtimeStatus: { platform: "windows", apiKeyConfigured: true },
+        platform: "windows",
+        apiKeyConfigured: true,
         sendPlans: [
           {
             kind: "stream",

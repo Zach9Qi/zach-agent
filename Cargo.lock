@@ -5626,6 +5626,8 @@ dependencies = [
  "approval-policy",
  "keyring",
  "provider-anthropic",
+ "provider-openai-chat",
+ "provider-openai-responses",
  "reqwest",
  "serde",
  "serde_json",

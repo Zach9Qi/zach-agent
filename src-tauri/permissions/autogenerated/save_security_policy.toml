@@ -1,0 +1,11 @@
+# Automatically generated - DO NOT EDIT!
+
+[[permission]]
+identifier = "allow-save-security-policy"
+description = "Enables the save_security_policy command without any pre-configured scope."
+commands.allow = ["save_security_policy"]
+
+[[permission]]
+identifier = "deny-save-security-policy"
+description = "Denies the save_security_policy command without any pre-configured scope."
+commands.deny = ["save_security_policy"]

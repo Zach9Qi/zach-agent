@@ -5,6 +5,7 @@ mod commands;
 mod config;
 mod dto;
 mod keychain;
+mod policy_config;
 mod runtime;
 mod session_projection;
 mod workspace;
@@ -16,31 +17,46 @@ use tauri::Manager;
 
 pub use approval::{
     DEFAULT_DENIED_PATH_PATTERNS, SafeCommandPrefix, SessionAlwaysGrant, SessionApprovalHook,
-    SessionApprovalStore, build_default_policy_config, build_workspace_tools_and_engine,
+    SessionApprovalStore, build_default_policy_config, build_policy_config_from_settings,
+    build_workspace_tools_and_engine, build_workspace_tools_and_engine_with_policy,
     classify_safe_command_prefix, has_unquoted_redirection_or_wildcard,
 };
 pub use commands::{
-    AppInfo, app_info, cancel_run, delete_session, get_runtime_status, get_session_detail,
-    list_sessions, rename_session, resolve_approval, save_connection_config, send_message,
-    set_session_workspace,
+    AppInfo, app_info, cancel_run, delete_provider_profile, delete_session, get_runtime_status,
+    get_security_policy, get_session_detail, list_sessions, rename_session, resolve_approval,
+    save_provider_profile, save_security_policy, send_message, set_active_model,
+    set_session_workspace, sync_provider_models,
 };
 pub use config::{
-    CONNECTION_CONFIG_FILENAME, ConnectionConfig, DEFAULT_MODEL, DEFAULT_PROVIDER,
-    load_connection_config_or_default, save_connection_config_atomic, validate_base_url,
-    validate_connection_config, validate_model,
+    CONNECTION_CONFIG_FILENAME, ConnectionStoreConfig, DEFAULT_MODEL, DEFAULT_PROFILE_ID,
+    DEFAULT_PROFILE_NAME, MAX_MODEL_ID_CHARS, ProviderProfileConfig,
+    load_connection_store_or_default, profile_credential_key, save_connection_store_atomic,
+    validate_base_url, validate_connection_store_config, validate_model, validate_model_list,
+    validate_profile_id, validate_profile_name, validate_protocol_options,
+    validate_provider_profile,
 };
 pub use dto::{
-    ApprovalDecisionDto, ApprovalRiskLevelDto, AuthModeDto, CancelRunAck, CancelRunInput,
-    ChatMessageDto, ChatMessageRoleDto, ChatStreamEnvelope, ChatStreamEvent, DeleteSessionAck,
-    ImageSourceDto, IpcError, IpcErrorCode, PlatformDto, RenameSessionInput, ResolveApprovalAck,
-    ResolveApprovalInput, RunFinishedOutcomeDto, RuntimeStatusDto, SaveConnectionConfigInput,
-    SendMessageInput, SessionDetailDto, SessionIdInput, SessionSummaryDto,
-    SetSessionWorkspaceInput, StartRunAck, StopReasonDto, TokenUsageDto, ToolCallStatusDto,
-    ToolOutputDto, ToolResultContentDto, TraceStepDto, TraceStepStatusDto, TraceToolCallDto,
+    AnthropicProfileOptionsDto, ApprovalDecisionDto, ApprovalRiskLevelDto, AuthModeDto,
+    BuiltinToolDefaultsDto, BuiltinToolPolicyActionDto, CancelRunAck, CancelRunInput,
+    ChatMessageDto, ChatMessageRoleDto, ChatStreamEnvelope, ChatStreamEvent, CustomPolicyRuleDto,
+    DeleteProviderProfileInput, DeleteSessionAck, ImageSourceDto, IpcError, IpcErrorCode,
+    OpenAiChatProfileOptionsDto, OpenAiMaxTokensParamDto, OpenAiSystemRoleDto, PlatformDto,
+    PolicyEffectKindDto, ProtocolKindDto, ProviderProfileDto, RenameSessionInput,
+    ResolveApprovalAck, ResolveApprovalInput, RunFinishedOutcomeDto, RuntimeStatusDto,
+    SaveProviderProfileInput, SaveSecurityPolicyInput, SecurityPolicyDto, SendMessageInput,
+    SessionDetailDto, SessionIdInput, SessionSummaryDto, SetActiveModelInput,
+    SetSessionWorkspaceInput, StartRunAck, StopReasonDto, SyncProviderModelsInput,
+    SyncProviderModelsResult, TokenUsageDto, ToolCallStatusDto, ToolOutputDto,
+    ToolResultContentDto, TraceStepDto, TraceStepStatusDto, TraceToolCallDto, WorkspaceBoundaryDto,
     project_agent_event, redact_sensitive_text, to_ipc_error,
 };
 pub use keychain::{
     DEFAULT_SERVICE_NAME, KeychainCredentialStore, KeychainDriver, OsKeychainDriver,
+};
+pub use policy_config::{
+    CONTROLLED_BUILTIN_TOOLS, POLICY_CONFIG_FILENAME, PersistentPolicyConfig,
+    derive_policy_path_from_config, load_policy_config_or_default, save_policy_config_atomic,
+    validate_custom_policy_rule, validate_denied_path_patterns, validate_persistent_policy_config,
 };
 pub use runtime::{
     ChatRuntime, DATABASE_FILENAME, DeleteSlotGuard, InMemoryStorage, RunRegistry,
@@ -70,7 +86,7 @@ fn build_main_window<R: tauri::Runtime>(
 /// 为任意 Tauri `Runtime`（生产 `Wry` 或测试 `MockRuntime`）装配运行时状态、跨平台主窗口与 IPC 命令。
 ///
 /// 传入 `Some(runtime)` 时立即通过 `Builder::manage` 注册测试运行时（内存钥匙串、临时配置路径与无代理 HTTP 客户端）；
-/// 传入 `None` 时在 `.setup` 中基于 `app_config_dir/connection.json`、`app_data_dir/zach-agent.sqlite`
+/// 传入 `None` 时在 `.setup` 中基于 `app_config_dir/connection.json`、`app_config_dir/policy.json`、`app_data_dir/zach-agent.sqlite`
 /// 与系统钥匙串初始化默认持久化运行时（数据库损坏或非当前 Schema 版本直接拒绝启动且绝不覆盖原文件；发布前不迁移，须删库重建）。
 pub fn configure_builder<R: tauri::Runtime>(
     mut builder: tauri::Builder<R>,
@@ -100,7 +116,12 @@ pub fn configure_builder<R: tauri::Runtime>(
         .invoke_handler(tauri::generate_handler![
             commands::app_info,
             commands::get_runtime_status,
-            commands::save_connection_config,
+            commands::save_provider_profile,
+            commands::delete_provider_profile,
+            commands::set_active_model,
+            commands::sync_provider_models,
+            commands::get_security_policy,
+            commands::save_security_policy,
             commands::send_message,
             commands::cancel_run,
             commands::list_sessions,

@@ -1,0 +1,11 @@
+# Automatically generated - DO NOT EDIT!
+
+[[permission]]
+identifier = "allow-get-security-policy"
+description = "Enables the get_security_policy command without any pre-configured scope."
+commands.allow = ["get_security_policy"]
+
+[[permission]]
+identifier = "deny-get-security-policy"
+description = "Denies the get_security_policy command without any pre-configured scope."
+commands.deny = ["get_security_policy"]

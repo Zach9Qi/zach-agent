@@ -349,5 +349,149 @@
       "approved": false,
       "reason": "用户拒绝 [REDACTED]"
     }
-  ]
+  ],
+  "runtimeStatus": {
+    "platform": "windows",
+    "activeProfileId": "ant-main",
+    "activeModel": "claude-sonnet-4-5",
+    "profiles": [
+      {
+        "id": "ant-main",
+        "name": "Anthropic 主账号",
+        "protocol": "anthropic_messages",
+        "baseUrl": "https://api.anthropic.com",
+        "anthropic": {
+          "authMode": "api_key"
+        },
+        "syncedModels": ["claude-sonnet-4-5"],
+        "customModels": ["claude-opus-4-1"],
+        "apiKeyConfigured": true
+      },
+      {
+        "id": "chat-relay",
+        "name": "OpenAI Chat 网关",
+        "protocol": "openai_chat_completions",
+        "baseUrl": "https://relay.example.com",
+        "openaiChat": {
+          "systemRole": "system",
+          "maxTokensParam": "max_tokens",
+          "includeUsage": true
+        },
+        "syncedModels": ["deepseek-chat"],
+        "customModels": [],
+        "apiKeyConfigured": false
+      },
+      {
+        "id": "resp-official",
+        "name": "OpenAI Responses",
+        "protocol": "openai_responses",
+        "baseUrl": "https://api.openai.com",
+        "syncedModels": ["gpt-5"],
+        "customModels": ["o4-mini"],
+        "apiKeyConfigured": true
+      }
+    ]
+  },
+  "saveProviderProfileInput": {
+    "id": "ant-relay",
+    "name": "Anthropic 中转",
+    "protocol": "anthropic_messages",
+    "baseUrl": "https://relay.anthropic.example.com",
+    "anthropic": {
+      "authMode": "bearer"
+    },
+    "syncedModels": ["claude-sonnet-4-5"],
+    "customModels": ["claude-custom"],
+    "clearApiKey": false,
+    "activate": true,
+    "preferredModel": "claude-sonnet-4-5"
+  },
+  "deleteProviderProfileInput": {
+    "profileId": "ant-relay"
+  },
+  "setActiveModelInput": {
+    "profileId": "resp-official",
+    "model": "gpt-5"
+  },
+  "syncProviderModelsInput": {
+    "profileId": "ant-main",
+    "protocol": "anthropic_messages",
+    "baseUrl": "https://api.anthropic.com",
+    "anthropic": {
+      "authMode": "api_key"
+    }
+  },
+  "syncProviderModelsResult": {
+    "models": ["claude-sonnet-4-5", "claude-opus-4-1"]
+  },
+  "securityPolicy": {
+    "builtinDefaults": {
+      "fileRead": "allow",
+      "fileList": "allow",
+      "fileWrite": "ask",
+      "fileEdit": "ask",
+      "terminalExec": "ask"
+    },
+    "customRules": [
+      {
+        "id": "rule-git-status",
+        "effect": "allow",
+        "toolName": "terminal_exec",
+        "workspaceBoundary": "any",
+        "commandPattern": "git status*",
+        "reason": "允许只读 git status"
+      },
+      {
+        "id": "rule-docs-ask",
+        "effect": "ask",
+        "riskLevel": "medium",
+        "workspaceBoundary": "inside_workspace",
+        "pathPattern": "My Docs/**",
+        "reason": "修改文档目录前二次确认"
+      }
+    ],
+    "deniedPathPatterns": [
+      "**/.env",
+      "**/.env.*",
+      "**/secrets/**",
+      "secrets/**",
+      "**/*.pem",
+      "**/*.key",
+      "**/*.p12",
+      "**/*.pfx",
+      "**/.git/credentials"
+    ],
+    "defaultDeniedPathPatterns": [
+      "**/.env",
+      "**/.env.*",
+      "**/secrets/**",
+      "secrets/**",
+      "**/*.pem",
+      "**/*.key",
+      "**/*.p12",
+      "**/*.pfx",
+      "**/.git/credentials"
+    ],
+    "enableHighRiskCommandBaseline": true
+  },
+  "saveSecurityPolicyInput": {
+    "builtinDefaults": {
+      "fileRead": "allow",
+      "fileList": "allow",
+      "fileWrite": "allow",
+      "fileEdit": "deny",
+      "terminalExec": "ask"
+    },
+    "customRules": [
+      {
+        "id": "rule-git-status",
+        "effect": "allow",
+        "toolName": "terminal_exec",
+        "workspaceBoundary": "any",
+        "commandPattern": "git status*",
+        "reason": "允许只读 git status"
+      }
+    ],
+    "deniedPathPatterns": ["**/.env", "**/*.secret"]
+  }
 }

@@ -1,26 +1,120 @@
-// 与 src-tauri/src/dto.rs（serde camelCase）及 ADR-0010 / ADR-0011 逐项对齐的 IPC 契约与前端对话模型。
+// 与 src-tauri/src/dto.rs（serde camelCase）及 ADR-0010 / ADR-0011 / ADR-0012 / ADR-0013 逐项对齐的 IPC 契约与前端对话模型。
 
 export type Platform = "macos" | "windows" | "linux";
 
-export type ProviderKind = "anthropic";
+export type ProtocolKind =
+  | "anthropic_messages"
+  | "openai_chat_completions"
+  | "openai_responses";
 
 export type AuthMode = "api_key" | "bearer";
 
-export interface RuntimeStatusDto {
-  platform: Platform;
-  provider: ProviderKind;
-  model: string;
-  baseUrl: string;
+export interface AnthropicProfileOptionsDto {
   authMode: AuthMode;
+}
+
+export type OpenAiSystemRole = "developer" | "system";
+
+export type OpenAiMaxTokensParam = "max_completion_tokens" | "max_tokens";
+
+export interface OpenAiChatProfileOptionsDto {
+  systemRole: OpenAiSystemRole;
+  maxTokensParam: OpenAiMaxTokensParam;
+  includeUsage: boolean;
+}
+
+export interface ProviderProfileDto {
+  id: string;
+  name: string;
+  protocol: ProtocolKind;
+  baseUrl: string;
+  anthropic?: AnthropicProfileOptionsDto;
+  openaiChat?: OpenAiChatProfileOptionsDto;
+  syncedModels: string[];
+  customModels: string[];
   apiKeyConfigured: boolean;
 }
 
-export interface SaveConnectionConfigInput {
-  model: string;
+export interface RuntimeStatusDto {
+  platform: Platform;
+  activeProfileId: string | null;
+  activeModel: string | null;
+  profiles: ProviderProfileDto[];
+}
+
+export interface SaveProviderProfileInput {
+  id: string;
+  name: string;
+  protocol: ProtocolKind;
   baseUrl: string;
-  authMode: AuthMode;
+  anthropic?: AnthropicProfileOptionsDto;
+  openaiChat?: OpenAiChatProfileOptionsDto;
+  syncedModels: string[];
+  customModels: string[];
   apiKey?: string | null;
   clearApiKey?: boolean;
+  activate?: boolean;
+  preferredModel?: string | null;
+}
+
+export interface DeleteProviderProfileInput {
+  profileId: string;
+}
+
+export interface SetActiveModelInput {
+  profileId: string;
+  model: string;
+}
+
+export interface SyncProviderModelsInput {
+  profileId?: string | null;
+  protocol: ProtocolKind;
+  baseUrl: string;
+  anthropic?: AnthropicProfileOptionsDto;
+  apiKey?: string | null;
+}
+
+export interface SyncProviderModelsResult {
+  models: string[];
+}
+
+export type BuiltinToolPolicyAction = "allow" | "ask" | "deny";
+
+export interface BuiltinToolDefaultsDto {
+  fileRead: BuiltinToolPolicyAction;
+  fileList: BuiltinToolPolicyAction;
+  fileWrite: BuiltinToolPolicyAction;
+  fileEdit: BuiltinToolPolicyAction;
+  terminalExec: BuiltinToolPolicyAction;
+}
+
+export type PolicyEffectKind = "allow" | "ask" | "deny";
+
+export type WorkspaceBoundary = "inside_workspace" | "outside_workspace" | "any";
+
+export interface CustomPolicyRuleDto {
+  id: string;
+  effect: PolicyEffectKind;
+  riskLevel?: ApprovalRiskLevel;
+  toolName?: string;
+  workspaceBoundary: WorkspaceBoundary;
+  pathPattern?: string;
+  commandPattern?: string;
+  reason: string;
+}
+
+export interface SecurityPolicyDto {
+  builtinDefaults: BuiltinToolDefaultsDto;
+  customRules: CustomPolicyRuleDto[];
+  deniedPathPatterns: string[];
+  defaultDeniedPathPatterns: string[];
+  enableHighRiskCommandBaseline: boolean;
+}
+
+export interface SaveSecurityPolicyInput {
+  builtinDefaults: BuiltinToolDefaultsDto;
+  customRules: CustomPolicyRuleDto[];
+  deniedPathPatterns: string[];
 }
 
 export interface SendMessageInput {

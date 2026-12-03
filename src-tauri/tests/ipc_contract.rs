@@ -22,14 +22,19 @@ use tauri::webview::InvokeRequest;
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::net::TcpListener;
 use zach_agent_lib::{
-    ApprovalDecisionDto, ApprovalRiskLevelDto, AuthModeDto, CancelRunAck, CancelRunInput,
+    AnthropicProfileOptionsDto, ApprovalDecisionDto, ApprovalRiskLevelDto, AuthModeDto,
+    BuiltinToolDefaultsDto, BuiltinToolPolicyActionDto, CancelRunAck, CancelRunInput,
     ChatMessageDto, ChatMessageRoleDto, ChatRuntime, ChatStreamEnvelope, ChatStreamEvent,
-    DEFAULT_MODEL, DEFAULT_PROVIDER, DeleteSessionAck, IpcError, IpcErrorCode,
-    KeychainCredentialStore, KeychainDriver, PlatformDto, RenameSessionInput, ResolveApprovalAck,
-    ResolveApprovalInput, RunFinishedOutcomeDto, RuntimeStatusDto, SaveConnectionConfigInput,
-    SendMessageInput, SessionDetailDto, SessionIdInput, SessionSummaryDto,
-    SetSessionWorkspaceInput, StartRunAck, StopReasonDto, TokenUsageDto, ToolCallStatusDto,
-    ToolOutputDto, ToolResultContentDto, TraceStepStatusDto, configure_builder,
+    CustomPolicyRuleDto, DEFAULT_DENIED_PATH_PATTERNS, DEFAULT_MODEL, DEFAULT_PROFILE_ID,
+    DEFAULT_PROFILE_NAME, DeleteProviderProfileInput, DeleteSessionAck, IpcError, IpcErrorCode,
+    KeychainCredentialStore, KeychainDriver, OpenAiChatProfileOptionsDto, OpenAiMaxTokensParamDto,
+    OpenAiSystemRoleDto, PlatformDto, PolicyEffectKindDto, ProtocolKindDto, ProviderProfileDto,
+    RenameSessionInput, ResolveApprovalAck, ResolveApprovalInput, RunFinishedOutcomeDto,
+    RuntimeStatusDto, SaveProviderProfileInput, SaveSecurityPolicyInput, SecurityPolicyDto,
+    SendMessageInput, SessionDetailDto, SessionIdInput, SessionSummaryDto, SetActiveModelInput,
+    SetSessionWorkspaceInput, StartRunAck, StopReasonDto, SyncProviderModelsInput,
+    SyncProviderModelsResult, TokenUsageDto, ToolCallStatusDto, ToolOutputDto,
+    ToolResultContentDto, TraceStepStatusDto, WorkspaceBoundaryDto, configure_builder,
     project_agent_event, project_session_detail, to_ipc_error,
 };
 
@@ -143,32 +148,50 @@ fn no_proxy_client() -> reqwest::Client {
 fn runtime_status_dto_serializes_with_exact_camel_case_keys_and_no_secret_fields() {
     let dto = RuntimeStatusDto {
         platform: PlatformDto::current(),
-        provider: DEFAULT_PROVIDER.to_owned(),
-        model: DEFAULT_MODEL.to_owned(),
-        base_url: provider_anthropic::DEFAULT_BASE_URL.to_owned(),
-        auth_mode: AuthModeDto::ApiKey,
-        api_key_configured: false,
+        active_profile_id: Some(DEFAULT_PROFILE_ID.to_owned()),
+        active_model: Some(DEFAULT_MODEL.to_owned()),
+        profiles: vec![ProviderProfileDto {
+            id: DEFAULT_PROFILE_ID.to_owned(),
+            name: DEFAULT_PROFILE_NAME.to_owned(),
+            protocol: ProtocolKindDto::AnthropicMessages,
+            base_url: provider_anthropic::DEFAULT_BASE_URL.to_owned(),
+            anthropic: Some(AnthropicProfileOptionsDto {
+                auth_mode: AuthModeDto::ApiKey,
+            }),
+            openai_chat: None,
+            synced_models: Vec::new(),
+            custom_models: vec![DEFAULT_MODEL.to_owned()],
+            api_key_configured: false,
+        }],
     };
     let val = serde_json::to_value(&dto).unwrap();
     assert_eq!(
         sorted_keys(&val),
-        [
-            "apiKeyConfigured",
-            "authMode",
-            "baseUrl",
-            "model",
-            "platform",
-            "provider",
-        ]
+        ["activeModel", "activeProfileId", "platform", "profiles"]
     );
-    assert_eq!(val["provider"], "anthropic");
-    assert_eq!(val["model"], "claude-sonnet-4-5");
-    assert_eq!(val["authMode"], "api_key");
-    assert_eq!(val["apiKeyConfigured"], false);
+    assert_eq!(val["activeProfileId"], DEFAULT_PROFILE_ID);
+    assert_eq!(val["activeModel"], "claude-sonnet-4-5");
     assert!(matches!(
         val["platform"].as_str(),
         Some("macos" | "windows" | "linux")
     ));
+    let profile_val = &val["profiles"][0];
+    assert_eq!(
+        sorted_keys(profile_val),
+        [
+            "anthropic",
+            "apiKeyConfigured",
+            "baseUrl",
+            "customModels",
+            "id",
+            "name",
+            "protocol",
+            "syncedModels",
+        ]
+    );
+    assert_eq!(profile_val["protocol"], "anthropic_messages");
+    assert_eq!(profile_val["anthropic"]["authMode"], "api_key");
+    assert_eq!(profile_val["apiKeyConfigured"], false);
 
     let bearer_val = serde_json::to_value(AuthModeDto::Bearer).unwrap();
     assert_eq!(bearer_val, "bearer");
@@ -181,18 +204,31 @@ fn runtime_status_dto_serializes_with_exact_camel_case_keys_and_no_secret_fields
 }
 
 #[test]
-fn save_connection_config_input_enforces_camel_case_deny_unknown_fields_and_redacted_debug() {
-    let parsed: SaveConnectionConfigInput = serde_json::from_value(json!({
-        "model": "claude-sonnet-4-5",
+fn save_provider_profile_and_sync_inputs_enforce_camel_case_deny_unknown_fields_and_redacted_debug()
+{
+    let parsed: SaveProviderProfileInput = serde_json::from_value(json!({
+        "id": "ant-relay",
+        "name": "Anthropic 中转",
+        "protocol": "anthropic_messages",
         "baseUrl": "https://api.anthropic.com",
-        "authMode": "bearer",
+        "anthropic": { "authMode": "bearer" },
+        "syncedModels": ["claude-sonnet-4-5"],
+        "customModels": ["claude-opus-4-1"],
         "apiKey": "sk-ant-secret-debug-check-999",
-        "clearApiKey": false
+        "clearApiKey": false,
+        "activate": true,
+        "preferredModel": "claude-sonnet-4-5"
     }))
-    .expect("合法 SaveConnectionConfigInput 应反序列化成功");
-    assert_eq!(parsed.model, "claude-sonnet-4-5");
+    .expect("合法 SaveProviderProfileInput 应反序列化成功");
+    assert_eq!(parsed.id, "ant-relay");
+    assert_eq!(parsed.protocol, ProtocolKindDto::AnthropicMessages);
     assert_eq!(parsed.base_url, "https://api.anthropic.com");
-    assert_eq!(parsed.auth_mode, AuthModeDto::Bearer);
+    assert_eq!(
+        parsed.anthropic,
+        Some(AnthropicProfileOptionsDto {
+            auth_mode: AuthModeDto::Bearer
+        })
+    );
     assert!(!parsed.clear_api_key);
     assert_eq!(
         parsed.api_key.as_ref().map(SecretString::expose),
@@ -210,32 +246,73 @@ fn save_connection_config_input_enforces_camel_case_deny_unknown_fields_and_reda
     );
 
     // 省略可选字段与 null apiKey 均合法
-    let omitted: SaveConnectionConfigInput = serde_json::from_value(json!({
-        "model": "claude-sonnet-4-5",
-        "baseUrl": "https://api.anthropic.com",
-        "authMode": "api_key"
+    let omitted: SaveProviderProfileInput = serde_json::from_value(json!({
+        "id": "p1",
+        "name": "P1",
+        "protocol": "openai_responses",
+        "baseUrl": "https://api.openai.com"
     }))
     .unwrap();
     assert!(omitted.api_key.is_none());
     assert!(!omitted.clear_api_key);
 
-    let null_key: SaveConnectionConfigInput = serde_json::from_value(json!({
-        "model": "claude-sonnet-4-5",
+    let null_key: SaveProviderProfileInput = serde_json::from_value(json!({
+        "id": "p1",
+        "name": "P1",
+        "protocol": "anthropic_messages",
         "baseUrl": "https://api.anthropic.com",
-        "authMode": "api_key",
         "apiKey": null
     }))
     .unwrap();
     assert!(null_key.api_key.is_none());
 
     // 未知字段必须被 deny_unknown_fields 拒绝
-    let unknown = serde_json::from_value::<SaveConnectionConfigInput>(json!({
-        "model": "claude-sonnet-4-5",
-        "baseUrl": "https://api.anthropic.com",
-        "authMode": "api_key",
-        "extraField": true
-    }));
-    assert!(unknown.is_err(), "未知字段必须被拒绝");
+    assert!(
+        serde_json::from_value::<SaveProviderProfileInput>(json!({
+            "id": "p1",
+            "name": "P1",
+            "protocol": "anthropic_messages",
+            "baseUrl": "https://api.anthropic.com",
+            "extraField": true
+        }))
+        .is_err(),
+        "SaveProviderProfileInput 未知字段必须被拒绝"
+    );
+
+    let sync_input: SyncProviderModelsInput = serde_json::from_value(json!({
+        "protocol": "openai_chat_completions",
+        "baseUrl": "https://api.openai.com",
+        "apiKey": "sk-sync-secret-check-888"
+    }))
+    .unwrap();
+    let sync_debug = format!("{sync_input:?}");
+    assert!(!sync_debug.contains("sk-sync-secret-check-888"));
+    assert!(sync_debug.contains("[REDACTED]"));
+    assert!(
+        serde_json::from_value::<SyncProviderModelsInput>(json!({
+            "protocol": "openai_chat_completions",
+            "baseUrl": "https://api.openai.com",
+            "unknown": 1
+        }))
+        .is_err()
+    );
+
+    assert!(
+        serde_json::from_value::<SaveSecurityPolicyInput>(json!({
+            "builtinDefaults": {
+                "fileRead": "allow",
+                "fileList": "allow",
+                "fileWrite": "ask",
+                "fileEdit": "ask",
+                "terminalExec": "ask"
+            },
+            "customRules": [],
+            "deniedPathPatterns": [],
+            "enableHighRiskCommandBaseline": false
+        }))
+        .is_err(),
+        "SaveSecurityPolicyInput 必须在反序列化期拒绝试图关闭高危命令基线的字段"
+    );
 }
 
 #[test]
@@ -716,30 +793,128 @@ fn acl_allows_all_nine_commands_from_main_local_origin() {
         let status_json: Value = status_res
             .deserialize()
             .expect("反序列化 RuntimeStatusDto 失败");
-        assert_eq!(status_json["model"], DEFAULT_MODEL);
-        assert_eq!(status_json["apiKeyConfigured"], false);
+        assert_eq!(status_json["activeProfileId"], DEFAULT_PROFILE_ID);
+        assert_eq!(status_json["activeModel"], DEFAULT_MODEL);
+        assert_eq!(status_json["profiles"][0]["apiKeyConfigured"], false);
 
-        // 3. save_connection_config (使用 { input } 键名)
+        // 3. save_provider_profile (使用 { input } 键名)
         let save_res = tauri::test::get_ipc_response(
             &main_window,
             make_invoke(
-                "save_connection_config",
+                "save_provider_profile",
                 local_origin(),
                 json!({
                     "input": {
-                        "model": "claude-sonnet-4-5",
+                        "id": DEFAULT_PROFILE_ID,
+                        "name": DEFAULT_PROFILE_NAME,
+                        "protocol": "anthropic_messages",
                         "baseUrl": base_url,
-                        "authMode": "api_key",
-                        "apiKey": "sk-ant-acl-test-123456"
+                        "anthropic": { "authMode": "api_key" },
+                        "syncedModels": [],
+                        "customModels": ["claude-sonnet-4-5"],
+                        "apiKey": "sk-ant-acl-test-123456",
+                        "activate": true,
+                        "preferredModel": "claude-sonnet-4-5"
                     }
                 }),
             ),
         )
-        .expect("main 本地源调用 save_connection_config 应通过 ACL");
+        .expect("main 本地源调用 save_provider_profile 应通过 ACL");
         let saved_json: Value = save_res
             .deserialize()
-            .expect("反序列化 save_connection_config 返回失败");
-        assert_eq!(saved_json["apiKeyConfigured"], true);
+            .expect("反序列化 save_provider_profile 返回失败");
+        assert_eq!(saved_json["profiles"][0]["apiKeyConfigured"], true);
+
+        // 3b. set_active_model (使用 { input } 键名)
+        let active_res = tauri::test::get_ipc_response(
+            &main_window,
+            make_invoke(
+                "set_active_model",
+                local_origin(),
+                json!({
+                    "input": {
+                        "profileId": DEFAULT_PROFILE_ID,
+                        "model": "claude-sonnet-4-5"
+                    }
+                }),
+            ),
+        )
+        .expect("main 本地源调用 set_active_model 应通过 ACL");
+        let active_dto: RuntimeStatusDto = active_res
+            .deserialize()
+            .expect("反序列化 set_active_model 返回失败");
+        assert_eq!(active_dto.active_model.as_deref(), Some("claude-sonnet-4-5"));
+
+        // 3c. delete_provider_profile (不存在 ID 返回业务 INVALID_INPUT 证明 ACL 放行)
+        let del_profile_err = tauri::test::get_ipc_response(
+            &main_window,
+            make_invoke(
+                "delete_provider_profile",
+                local_origin(),
+                json!({ "input": { "profileId": "non-existent-profile" } }),
+            ),
+        )
+        .expect_err("删除不存在 Profile 应返回业务错误");
+        let del_profile_val: Value =
+            serde_json::from_str(&del_profile_err.to_string()).expect("应返回结构化 IpcError");
+        assert_eq!(del_profile_val["code"], "INVALID_INPUT");
+
+        // 3d. sync_provider_models (空 apiKey 返回业务 INVALID_INPUT 证明 ACL 放行)
+        let sync_err = tauri::test::get_ipc_response(
+            &main_window,
+            make_invoke(
+                "sync_provider_models",
+                local_origin(),
+                json!({
+                    "input": {
+                        "protocol": "anthropic_messages",
+                        "baseUrl": "https://api.anthropic.com",
+                        "apiKey": ""
+                    }
+                }),
+            ),
+        )
+        .expect_err("空 apiKey 同步应返回业务错误");
+        let sync_val: Value =
+            serde_json::from_str(&sync_err.to_string()).expect("应返回结构化 IpcError");
+        assert_eq!(sync_val["code"], "INVALID_INPUT");
+
+        // 3e. get_security_policy & save_security_policy
+        let policy_res = tauri::test::get_ipc_response(
+            &main_window,
+            make_invoke("get_security_policy", local_origin(), json!({})),
+        )
+        .expect("main 本地源调用 get_security_policy 应通过 ACL");
+        let policy_dto: SecurityPolicyDto = policy_res
+            .deserialize()
+            .expect("反序列化 SecurityPolicyDto 失败");
+        assert!(policy_dto.enable_high_risk_command_baseline);
+
+        let save_policy_res = tauri::test::get_ipc_response(
+            &main_window,
+            make_invoke(
+                "save_security_policy",
+                local_origin(),
+                json!({
+                    "input": {
+                        "builtinDefaults": {
+                            "fileRead": "allow",
+                            "fileList": "allow",
+                            "fileWrite": "ask",
+                            "fileEdit": "ask",
+                            "terminalExec": "ask"
+                        },
+                        "customRules": [],
+                        "deniedPathPatterns": ["**/.env"]
+                    }
+                }),
+            ),
+        )
+        .expect("main 本地源调用 save_security_policy 应通过 ACL");
+        let saved_policy: SecurityPolicyDto = save_policy_res
+            .deserialize()
+            .expect("反序列化 save_security_policy 返回失败");
+        assert_eq!(saved_policy.denied_path_patterns, vec!["**/.env"]);
 
         // 4. send_message (使用 { input, onEvent } 键名)
         let send_res = tauri::test::get_ipc_response(
@@ -927,12 +1102,47 @@ fn acl_rejects_non_main_window_remote_origin_and_undeclared_event_listen() {
             ("app_info", json!({})),
             ("get_runtime_status", json!({})),
             (
-                "save_connection_config",
+                "save_provider_profile",
                 json!({
                     "input": {
-                        "model": "claude-sonnet-4-5",
-                        "baseUrl": "https://api.anthropic.com",
-                        "authMode": "api_key"
+                        "id": "ant-1",
+                        "name": "Anthropic",
+                        "protocol": "anthropic_messages",
+                        "baseUrl": "https://api.anthropic.com"
+                    }
+                }),
+            ),
+            (
+                "delete_provider_profile",
+                json!({ "input": { "profileId": "ant-1" } }),
+            ),
+            (
+                "set_active_model",
+                json!({ "input": { "profileId": "ant-1", "model": "claude-sonnet-4-5" } }),
+            ),
+            (
+                "sync_provider_models",
+                json!({
+                    "input": {
+                        "protocol": "anthropic_messages",
+                        "baseUrl": "https://api.anthropic.com"
+                    }
+                }),
+            ),
+            ("get_security_policy", json!({})),
+            (
+                "save_security_policy",
+                json!({
+                    "input": {
+                        "builtinDefaults": {
+                            "fileRead": "allow",
+                            "fileList": "allow",
+                            "fileWrite": "ask",
+                            "fileEdit": "ask",
+                            "terminalExec": "ask"
+                        },
+                        "customRules": [],
+                        "deniedPathPatterns": []
                     }
                 }),
             ),
@@ -2536,4 +2746,142 @@ fn workspace_and_approval_dtos_and_stream_events_align_with_golden_fixture_and_r
             "审批流事件泄露 `{leak}`：{raw_json}"
         );
     }
+}
+
+#[test]
+fn multi_profile_and_security_policy_dtos_align_with_golden_fixture() {
+    let golden = golden_fixture();
+
+    let status = RuntimeStatusDto {
+        platform: PlatformDto::Windows,
+        active_profile_id: Some("ant-main".into()),
+        active_model: Some("claude-sonnet-4-5".into()),
+        profiles: vec![
+            ProviderProfileDto {
+                id: "ant-main".into(),
+                name: "Anthropic 主账号".into(),
+                protocol: ProtocolKindDto::AnthropicMessages,
+                base_url: "https://api.anthropic.com".into(),
+                anthropic: Some(AnthropicProfileOptionsDto {
+                    auth_mode: AuthModeDto::ApiKey,
+                }),
+                openai_chat: None,
+                synced_models: vec!["claude-sonnet-4-5".into()],
+                custom_models: vec!["claude-opus-4-1".into()],
+                api_key_configured: true,
+            },
+            ProviderProfileDto {
+                id: "chat-relay".into(),
+                name: "OpenAI Chat 网关".into(),
+                protocol: ProtocolKindDto::OpenAiChatCompletions,
+                base_url: "https://relay.example.com".into(),
+                anthropic: None,
+                openai_chat: Some(OpenAiChatProfileOptionsDto {
+                    system_role: OpenAiSystemRoleDto::System,
+                    max_tokens_param: OpenAiMaxTokensParamDto::MaxTokens,
+                    include_usage: true,
+                }),
+                synced_models: vec!["deepseek-chat".into()],
+                custom_models: Vec::new(),
+                api_key_configured: false,
+            },
+            ProviderProfileDto {
+                id: "resp-official".into(),
+                name: "OpenAI Responses".into(),
+                protocol: ProtocolKindDto::OpenAiResponses,
+                base_url: "https://api.openai.com".into(),
+                anthropic: None,
+                openai_chat: None,
+                synced_models: vec!["gpt-5".into()],
+                custom_models: vec!["o4-mini".into()],
+                api_key_configured: true,
+            },
+        ],
+    };
+    assert_eq!(
+        serde_json::to_value(&status).unwrap(),
+        golden["runtimeStatus"]
+    );
+
+    let save_profile: SaveProviderProfileInput =
+        serde_json::from_value(golden["saveProviderProfileInput"].clone())
+            .expect("黄金 SaveProviderProfileInput 应反序列化成功");
+    assert_eq!(save_profile.id, "ant-relay");
+    assert_eq!(save_profile.protocol, ProtocolKindDto::AnthropicMessages);
+    assert_eq!(save_profile.activate, Some(true));
+
+    let del_profile: DeleteProviderProfileInput =
+        serde_json::from_value(golden["deleteProviderProfileInput"].clone()).unwrap();
+    assert_eq!(del_profile.profile_id, "ant-relay");
+
+    let set_active: SetActiveModelInput =
+        serde_json::from_value(golden["setActiveModelInput"].clone()).unwrap();
+    assert_eq!(set_active.profile_id, "resp-official");
+    assert_eq!(set_active.model, "gpt-5");
+
+    let sync_input: SyncProviderModelsInput =
+        serde_json::from_value(golden["syncProviderModelsInput"].clone()).unwrap();
+    assert_eq!(sync_input.profile_id.as_deref(), Some("ant-main"));
+
+    let sync_result = SyncProviderModelsResult {
+        models: vec!["claude-sonnet-4-5".into(), "claude-opus-4-1".into()],
+    };
+    assert_eq!(
+        serde_json::to_value(&sync_result).unwrap(),
+        golden["syncProviderModelsResult"]
+    );
+
+    let security_policy = SecurityPolicyDto {
+        builtin_defaults: BuiltinToolDefaultsDto::default(),
+        custom_rules: vec![
+            CustomPolicyRuleDto {
+                id: "rule-git-status".into(),
+                effect: PolicyEffectKindDto::Allow,
+                risk_level: None,
+                tool_name: Some("terminal_exec".into()),
+                workspace_boundary: WorkspaceBoundaryDto::Any,
+                path_pattern: None,
+                command_pattern: Some("git status*".into()),
+                reason: "允许只读 git status".into(),
+            },
+            CustomPolicyRuleDto {
+                id: "rule-docs-ask".into(),
+                effect: PolicyEffectKindDto::Ask,
+                risk_level: Some(ApprovalRiskLevelDto::Medium),
+                tool_name: None,
+                workspace_boundary: WorkspaceBoundaryDto::InsideWorkspace,
+                path_pattern: Some("My Docs/**".into()),
+                command_pattern: None,
+                reason: "修改文档目录前二次确认".into(),
+            },
+        ],
+        denied_path_patterns: DEFAULT_DENIED_PATH_PATTERNS
+            .iter()
+            .map(|p| (*p).to_owned())
+            .collect(),
+        default_denied_path_patterns: DEFAULT_DENIED_PATH_PATTERNS
+            .iter()
+            .map(|p| (*p).to_owned())
+            .collect(),
+        enable_high_risk_command_baseline: true,
+    };
+    assert_eq!(
+        serde_json::to_value(&security_policy).unwrap(),
+        golden["securityPolicy"]
+    );
+
+    let save_policy: SaveSecurityPolicyInput =
+        serde_json::from_value(golden["saveSecurityPolicyInput"].clone()).unwrap();
+    assert_eq!(
+        save_policy.builtin_defaults.file_write,
+        BuiltinToolPolicyActionDto::Allow
+    );
+    assert_eq!(
+        save_policy.builtin_defaults.file_edit,
+        BuiltinToolPolicyActionDto::Deny
+    );
+    assert_eq!(
+        save_policy.denied_path_patterns,
+        vec!["**/.env", "**/*.secret"]
+    );
 }
