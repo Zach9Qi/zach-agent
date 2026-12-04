@@ -235,6 +235,24 @@ describe("ChatWorkspace 键盘交互、流式状态与安全渲染", () => {
     expect(document.querySelector("img")).toBeNull();
   });
 
+  it("用户消息不解析 Markdown（# x 原样显示、无 h1），助手消息按 Markdown 渲染", () => {
+    renderWorkspace({
+      messages: [
+        { id: "u-md", role: "user", content: "# x\n\n- 项 **粗** `c`" },
+        { id: "a-md", role: "assistant", content: "# 助手标题\n\n- 助手项", status: "completed" },
+      ],
+    });
+
+    const user = document.querySelector('[data-message-role="user"]') as HTMLElement;
+    expect(user.querySelector("h1, ul, li, strong, code")).toBeNull();
+    expect(within(user).getByText("# x")).toBeInTheDocument();
+    expect(within(user).getByText("- 项 **粗** `c`")).toBeInTheDocument();
+
+    const assistant = document.querySelector('[data-message-role="assistant"]') as HTMLElement;
+    expect(within(assistant).getByRole("heading", { level: 1, name: "助手标题" })).toBeInTheDocument();
+    expect(within(assistant).getByRole("listitem")).toHaveTextContent("助手项");
+  });
+
   it("CREDENTIAL_ERROR 在触发区附近内联展示告警并提供前往设置入口", async () => {
     const onOpenSettings = vi.fn();
     renderWorkspace({
