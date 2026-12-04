@@ -434,6 +434,11 @@ export async function installTauriMock(page: Page, handlers: TauriMockHandlers =
           return Promise.resolve(dialogPaths.length > 0 ? (dialogPaths.shift() ?? null) : null);
         }
 
+        // opener 插件替身：只记录调用（见上方 detailedCalls），真实 scope 匹配只能在桌面端验证。
+        if (cmd === "plugin:opener|open_url") {
+          return Promise.resolve(undefined);
+        }
+
         switch (cmd) {
           case "app_info":
             return appInfoOutcome.ok
