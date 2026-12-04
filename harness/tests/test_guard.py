@@ -60,6 +60,11 @@ class GuardTest(unittest.TestCase):
                   f"gh pr checks 12; gh pr merge 12 --squash --match-head-commit {full_sha}",
                   "bun run test; echo done; git commit -m 'feat: x'",
                   'bun run test; echo "$LASTEXITCODE"; git commit -m "feat: x"',
+                  'Set-Location "C:\\wt\\task__T-001\\"; bun run test; git commit -m "feat: x"',
+                  'git add a.ts; echo "C:\\dir\\"; git commit -m "feat: x"',
+                  'bun run test; echo it\'s; git commit -m "feat: x"',
+                  'bun run test; echo "unclosed; git commit -m x',
+                  'bun run test; echo "a`"b"; git commit -m "feat: x"',
                   "cat .env", "type .env.local", "Get-Content .env", "head -n 3 secrets/token.txt",
                   "cat ./secrets/prod.json"]:
             self.check("deny", command=c)
@@ -77,6 +82,9 @@ class GuardTest(unittest.TestCase):
                   "git add a.ts && git commit -m 'feat: x'",
                   'git add a.ts && git commit -m "fix(ui): 调整样式; 修复滚动" && git push -u origin task/T-001',
                   'git commit -m "docs: 禁用 bun test; git push"',
+                  'git commit -m "docs: 禁用 `"bun test; git push`""',
+                  'git commit -m "docs: ""bun test; git push"""',
+                  "git commit -m 'docs: it''s bun test; git push'",
                   f"gh pr merge 12 --squash --match-head-commit {full_sha}; echo done",
                   "bun run test", "bun run test:e2e", "cargo clippy --workspace", "cargo test --workspace",
                   "rm -rf node_modules", "rm -rf dist target", "cat .env.example", "ls 2>/dev/null",

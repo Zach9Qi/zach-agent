@@ -321,7 +321,11 @@ def _matches_secret_glob(raw_glob: str, secrets: list[str]) -> bool:
 
 
 def _strip_quoted_strings(command: str) -> str:
-    """将成对单/双引号内文本替换为空引号，避免 commit message 等字面量中的 ';' 误触分号链规则；未闭合引号不剥离（fail-closed）。"""
+    """按 PowerShell 引号规则将成对单/双引号内文本替换为空引号，避免字面量中的 ';' 误触分号链规则。
+
+    双引号仅认 PowerShell 转义 `` `" `` 与 `""`、单引号仅认 `''`，绝不把 `\\` 当转义符（避免 Windows 路径 `"C:\\wt\\"` 吞并后续命令）；
+    未闭合引号保持原样不剥离（fail-closed）。
+    """
     out: list[str] = []
     i, n = 0, len(command)
     while i < n:
@@ -330,11 +334,14 @@ def _strip_quoted_strings(command: str) -> str:
             quote = ch
             j = i + 1
             while j < n:
-                if command[j] == quote:
-                    break
-                if quote == '"' and command[j] in ("\\", "`") and j + 1 < n:
+                if quote == '"' and command[j] == "`" and j + 1 < n:
                     j += 2
                     continue
+                if command[j] == quote:
+                    if j + 1 < n and command[j + 1] == quote:
+                        j += 2
+                        continue
+                    break
                 j += 1
             if j < n:
                 out.append(quote + quote)
