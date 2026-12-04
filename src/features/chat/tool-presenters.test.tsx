@@ -332,6 +332,13 @@ describe("presentTool 展开区（详情）", () => {
     expect(screen.getByText("被信号 9 终止")).toHaveClass("text-danger");
   });
 
+  it("terminal_exec 被用户中止（cancelled）时状态行保持中性，不报错说明", () => {
+    const cancelled = call("terminal_exec", { command: "sleep 60" }, { output: "exit_code: 1", status: "cancelled" });
+    renderDetail(cancelled);
+    expect(screen.getByText("退出码 1")).not.toHaveClass("text-danger");
+    expect(presentTool(cancelled).errorNote).toBeUndefined();
+  });
+
   it("terminal_exec 解析失败时输出区回退为原文；运行中只显示命令与“执行中”", () => {
     const { unmount } = renderDetail(
       call("terminal_exec", { command: "rm -rf /" }, { output: "命令被策略拒绝：危险命令", isError: true }),

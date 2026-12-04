@@ -2,9 +2,10 @@ import { render, screen, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { describe, expect, it } from "vitest";
 
-import type { TraceStepDto } from "@/types/chat";
+import type { ChatStreamEvent, TraceStepDto } from "@/types/chat";
 
 import { StepTimeline } from "./StepTimeline";
+import { applyStepEvent } from "./trace-steps";
 
 const MULTI_TOOL_STEP: TraceStepDto = {
   id: "run-g:step:0",
@@ -92,12 +93,12 @@ describe("StepTimeline", () => {
     const readRow = within(rows[1] as HTMLElement).getByRole("button");
     expect(readRow).toHaveTextContent("read_file README.md");
     expect(readRow).toHaveTextContent("12ms");
-    expect(readRow.querySelector(".lucide-file-text")).toHaveClass("text-fg-secondary");
+    expect(readRow.querySelector(".lucide-wrench")).toHaveClass("text-fg-secondary");
     expect(rows[1]?.querySelector(".text-danger")).toBeNull();
 
     const cmdRow = within(rows[2] as HTMLElement).getByRole("button");
     expect(cmdRow).toHaveTextContent("run_cmd env");
-    expect(cmdRow.querySelector(".lucide-terminal")).toHaveClass("text-danger");
+    expect(cmdRow.querySelector(".lucide-wrench")).toHaveClass("text-danger");
     expect(within(rows[2] as HTMLElement).getByText("TOKEN=[REDACTED]", { selector: "p" })).toHaveClass(
       "text-meta",
       "text-danger",
@@ -114,7 +115,7 @@ describe("StepTimeline", () => {
     expect(cmdButton).toHaveAttribute("aria-expanded", "true");
     expect(readButton).toHaveAttribute("aria-expanded", "false");
 
-    const detail = screen.getByRole("region", { name: "run_cmd 的入参与出参" });
+    const detail = screen.getByRole("region", { name: "run_cmd env 的详情" });
     expect(detail).toHaveClass(
       "bg-surface-subtle",
       "rounded-sm",
@@ -125,7 +126,7 @@ describe("StepTimeline", () => {
     );
     expect(detail).toHaveTextContent('"api_key": "[REDACTED]"');
     expect(detail).toHaveTextContent("TOKEN=[REDACTED]");
-    expect(screen.queryByRole("region", { name: "read_file 的入参与出参" })).not.toBeInTheDocument();
+    expect(screen.queryByRole("region", { name: "read_file README.md 的详情" })).not.toBeInTheDocument();
   });
 
   it("纯 RedactedThinking 步只显示加密占位，展开说明不可查看且无任何密文", async () => {
@@ -230,7 +231,7 @@ describe("StepTimeline", () => {
     expect(rows.map((row) => row.dataset.timelineRow)).toEqual(["tool", "abnormal"]);
     const toolRow = rows[0] as HTMLElement;
     expect(within(toolRow).getByText("退出码 2", { selector: "p" })).toHaveClass("text-danger");
-    expect(within(toolRow).getByRole("button").querySelector(".lucide-terminal")).toHaveClass("text-danger");
+    expect(within(toolRow).getByRole("button").querySelector(".lucide-wrench")).toHaveClass("text-danger");
     const abortedRow = rows[1] as HTMLElement;
     expect(abortedRow).toHaveTextContent("已中止");
     expect(abortedRow.querySelector(".text-danger")).toBeNull();
@@ -269,9 +270,9 @@ describe("StepTimeline", () => {
     expect(within(toolRow).queryByText("退出码 2", { selector: "p" })).not.toBeInTheDocument();
     expect(toolRow.querySelector(".text-danger")).toBeNull();
     const button = within(toolRow).getByRole("button");
-    expect(button.querySelector(".lucide-terminal")).toHaveClass("text-fg-secondary");
+    expect(button.querySelector(".lucide-wrench")).toHaveClass("text-fg-secondary");
     await userEvent.click(button);
-    const detail = screen.getByRole("region", { name: "run_cmd 的入参与出参" });
+    const detail = screen.getByRole("region", { name: "run_cmd build 的详情" });
     expect(detail).toHaveTextContent("退出码 2");
     expect(detail).toHaveTextContent("详细日志");
   });
@@ -292,9 +293,9 @@ describe("StepTimeline", () => {
     );
     await userEvent.click(screen.getByRole("button", { name: /已停止 1 步/ }));
     const toolRow = screen.getByRole("button", { name: /^grep unwrap/ });
-    expect(toolRow.querySelector(".lucide-search")).toHaveClass("text-fg-secondary");
+    expect(toolRow.querySelector(".lucide-wrench")).toHaveClass("text-fg-secondary");
     await userEvent.click(toolRow);
-    const detail = screen.getByRole("region", { name: "grep 的入参与出参" });
+    const detail = screen.getByRole("region", { name: "grep unwrap 的详情" });
     expect(detail).toHaveTextContent("已中止");
     expect(detail).not.toHaveTextContent("无输出");
   });
@@ -317,8 +318,170 @@ describe("StepTimeline", () => {
     await userEvent.click(screen.getByRole("button", { name: /正在执行 grep unwrap/ }));
     const toolRow = screen.getByRole("button", { name: /^grep unwrap/ });
     expect(toolRow.querySelector(".animate-breathe")).not.toBeNull();
-    expect(toolRow.querySelector(".lucide-search")).not.toBeNull();
+    expect(toolRow.querySelector(".lucide-wrench")).not.toBeNull();
     await userEvent.click(toolRow);
-    expect(screen.getByRole("region", { name: "grep 的入参与出参" })).toHaveTextContent("执行中");
+    expect(screen.getByRole("region", { name: "grep unwrap 的详情" })).toHaveTextContent("执行中");
+  });
+
+  it("内置工具行显示中文动作、精简目标与对应图标，展开区名称为“动作 目标 的详情”", async () => {
+    render(
+      <StepTimeline
+        steps={[
+          {
+            id: "b:step:0",
+            stepIndex: 0,
+            toolCalls: [
+              {
+                toolUseId: "b-1",
+                toolName: "file_read",
+                arguments: { path: "src/main.tsx", offset: 1, limit: 200 },
+                output: { content: [{ type: "text", text: "1| import x" }], isError: false },
+                durationMs: 3,
+                status: "completed",
+              },
+              {
+                toolUseId: "b-2",
+                toolName: "file_list",
+                arguments: { path: "." },
+                output: { content: [{ type: "text", text: "src/" }], isError: false },
+                durationMs: 2,
+                status: "completed",
+              },
+              {
+                toolUseId: "b-3",
+                toolName: "terminal_exec",
+                arguments: { command: "cargo test" },
+                output: { content: [{ type: "text", text: "exit_code: 0\nstdout:\nok\n" }], isError: false },
+                durationMs: 900,
+                status: "completed",
+              },
+            ],
+            status: "completed",
+          },
+        ]}
+        summary="已完成 1 步"
+      />,
+    );
+    await userEvent.click(screen.getByRole("button", { name: /已完成 1 步/ }));
+
+    const readRow = screen.getByRole("button", { name: /^读取 src\/main\.tsx · 第 1–200 行/ });
+    expect(readRow.querySelector(".lucide-file-text")).toHaveClass("text-fg-secondary");
+    expect(readRow).not.toHaveTextContent("file_read");
+    const listRow = screen.getByRole("button", { name: /^列出 工作区根目录/ });
+    expect(listRow.querySelector(".lucide-folder-open")).not.toBeNull();
+    const execRow = screen.getByRole("button", { name: /^运行 cargo test/ });
+    expect(execRow.querySelector(".lucide-terminal")).not.toBeNull();
+
+    await userEvent.click(execRow);
+    const detail = screen.getByRole("region", { name: "运行 cargo test 的详情" });
+    expect(detail).toHaveTextContent("terminal_exec");
+    expect(detail).toHaveTextContent("$ cargo test");
+    expect(detail).toHaveTextContent("退出码 0");
+    expect(detail.querySelector(".text-danger")).toBeNull();
+  });
+
+  it("terminal_exec 报错时说明行为解析出的“退出码 1”且为 text-danger；解析失败回退出参首行", async () => {
+    render(
+      <StepTimeline
+        steps={[
+          {
+            id: "e:step:0",
+            stepIndex: 0,
+            toolCalls: [
+              {
+                toolUseId: "e-1",
+                toolName: "terminal_exec",
+                arguments: { command: "cargo test" },
+                output: { content: [{ type: "text", text: "exit_code: 1\nstderr:\nerror: 1 failed\n" }], isError: true },
+                durationMs: 1200,
+                status: "error",
+              },
+              {
+                toolUseId: "e-2",
+                toolName: "terminal_exec",
+                arguments: { command: "rm -rf /" },
+                output: { content: [{ type: "text", text: "命令命中内置高危拦截基线\n详情" }], isError: true },
+                durationMs: 1,
+                status: "error",
+              },
+            ],
+            status: "completed",
+          },
+        ]}
+        summary="已完成 1 步"
+      />,
+    );
+    await userEvent.click(screen.getByRole("button", { name: /已完成 1 步/ }));
+
+    const rows = within(timelineList()).getAllByRole("listitem");
+    const failed = rows[0] as HTMLElement;
+    // 说明行是 li 的直接子段落；折叠的展开区仍在 DOM 中，其中的状态行也叫“退出码 1”。
+    expect(within(failed).getByText("退出码 1", { selector: "li > p" })).toHaveClass("text-meta", "text-danger");
+    expect(within(failed).getByRole("button").querySelector(".lucide-terminal")).toHaveClass("text-danger");
+    const blocked = rows[1] as HTMLElement;
+    expect(within(blocked).getByText("命令命中内置高危拦截基线", { selector: "li > p" })).toHaveClass("text-danger");
+  });
+
+  it("cancelled 的内置工具仍中性显示“已中止”", async () => {
+    render(
+      <StepTimeline
+        steps={[
+          {
+            id: "c:step:0",
+            stepIndex: 0,
+            toolCalls: [
+              {
+                toolUseId: "c-1",
+                toolName: "terminal_exec",
+                arguments: { command: "sleep 60" },
+                output: { content: [{ type: "text", text: "exit_code: 1" }], isError: true },
+                status: "cancelled",
+              },
+            ],
+            status: "cancelled",
+          },
+        ]}
+        summary="已停止 1 步"
+      />,
+    );
+    await userEvent.click(screen.getByRole("button", { name: /已停止 1 步/ }));
+
+    const toolRow = within(timelineList()).getAllByRole("listitem")[0] as HTMLElement;
+    expect(within(toolRow).getByText("已中止", { selector: "li > p" })).toHaveClass("text-fg-secondary");
+    expect(within(toolRow).queryByText("退出码 1", { selector: "li > p" })).not.toBeInTheDocument();
+    expect(within(toolRow).getByRole("button").querySelector(".lucide-terminal")).toHaveClass("text-fg-secondary");
+    expect(toolRow.querySelector(".text-danger")).toBeNull();
+  });
+
+  it("同一内置工具调用分别来自历史 DTO 与实时归并时，行文字与展开区文字完全相同", async () => {
+    const args = { path: "src/lib.rs", old_string: "fn a() {\n  old();\n}", new_string: "fn a() {\n  new();\n}" };
+    const output = { content: [{ type: "text" as const, text: "已在 src/lib.rs 中替换 1 处匹配（共 20 字节）" }], isError: false };
+    const history: TraceStepDto = {
+      id: "run-h:step:0",
+      stepIndex: 0,
+      toolCalls: [{ toolUseId: "h-1", toolName: "file_edit", arguments: args, output, durationMs: 5, status: "completed" }],
+      status: "completed",
+    };
+    const live = [
+      { type: "tool_call_started", stepIndex: 0, toolUseId: "h-1", toolName: "file_edit", arguments: args },
+      { type: "tool_call_finished", stepIndex: 0, toolUseId: "h-1", toolName: "file_edit", output, durationMs: 5 },
+    ] satisfies ChatStreamEvent[];
+    const liveSteps = live.reduce<TraceStepDto[]>((steps, event) => applyStepEvent(steps, "run-h", event), []);
+
+    async function renderedText(steps: TraceStepDto[]) {
+      const { unmount } = render(<StepTimeline steps={steps} summary="已完成 1 步" />);
+      await userEvent.click(screen.getByRole("button", { name: /已完成 1 步/ }));
+      const row = screen.getByRole("button", { name: /^编辑 src\/lib\.rs/ });
+      await userEvent.click(row);
+      const detail = screen.getByRole("region", { name: "编辑 src/lib.rs 的详情" });
+      const texts = { row: row.textContent, detail: detail.textContent };
+      unmount();
+      return texts;
+    }
+
+    const fromHistory = await renderedText([history]);
+    const fromLive = await renderedText(liveSteps);
+    expect(fromLive).toEqual(fromHistory);
+    expect(fromHistory.detail).toContain("+   new();");
   });
 });

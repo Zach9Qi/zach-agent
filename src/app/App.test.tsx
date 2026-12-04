@@ -1367,8 +1367,8 @@ describe("App 桌面工作台：跨平台窗口、设置、流式对话与多会
     await userEvent.click(capsule);
     const toolRow = screen.getByRole("button", { name: /run_cmd sleep 60/ });
     // 用户主动停止不是故障：被打断的工具行保持中性色，只有真正的报错行才切 text-danger。
-    expect(toolRow.querySelector(".lucide-terminal")).toHaveClass("text-fg-secondary");
-    expect(toolRow.querySelector(".lucide-terminal")).not.toHaveClass("text-danger");
+    expect(toolRow.querySelector(".lucide-wrench")).toHaveClass("text-fg-secondary");
+    expect(toolRow.querySelector(".lucide-wrench")).not.toHaveClass("text-danger");
     expect(toolRow.querySelector(".animate-breathe")).toBeNull();
     expect(screen.getByText("已中止", { selector: "p" })).toHaveClass("text-fg-secondary");
     expect(screen.getByLabelText("对话记录").querySelector("[data-step-timeline] .text-danger")).toBeNull();
@@ -1404,11 +1404,11 @@ describe("App 桌面工作台：跨平台窗口、设置、流式对话与多会
 
     await userEvent.click(await screen.findByRole("button", { name: /未完成 1 步/ }));
     const toolRow = screen.getByRole("button", { name: /write_file \/ro\/out\.txt/ });
-    expect(toolRow.querySelector(".lucide-file-text")).toHaveClass("text-danger");
+    expect(toolRow.querySelector(".lucide-wrench")).toHaveClass("text-danger");
     const note = screen.getByText("磁盘只读", { selector: "p" });
     expect(note).toHaveClass("text-danger");
     await userEvent.click(toolRow);
-    expect(screen.getByRole("region", { name: "write_file 的入参与出参" })).toHaveTextContent("磁盘只读");
+    expect(screen.getByRole("region", { name: "write_file /ro/out.txt 的详情" })).toHaveTextContent("磁盘只读");
   });
 
   it("运行失败时把错误文案收口到仍在运行的步骤异常行", async () => {

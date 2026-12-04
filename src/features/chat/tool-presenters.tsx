@@ -285,7 +285,8 @@ function presentTerminalExec(call: TraceToolCallDto): ToolPresentation {
       <TerminalResult
         sections={{
           statusLabel,
-          failed: !(parsed.status.kind === "exit" && parsed.status.code === 0),
+          // 用户主动中止不是故障（T-026）：cancelled 时状态行同样保持中性。
+          failed: call.status !== "cancelled" && !(parsed.status.kind === "exit" && parsed.status.code === 0),
           stdout: parsed.stdout,
           stderr: parsed.stderr,
           truncatedNotice: parsed.truncatedNotice,
