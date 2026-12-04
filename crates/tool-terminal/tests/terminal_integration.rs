@@ -14,8 +14,8 @@ use agent_core::{
     AgentEvent, AgentRuntime, ApprovalBroker, ApprovalDecision, BoxFuture, CancelSource,
     CancelToken, ContentBlock, CoreError, Message, ModelProvider, ModelRequest, ModelStream,
     ModelStreamEvent, PartialUsage, ProtocolKind, RiskLevel, Role, RunOutcome, StopReason,
-    StreamBlockDelta, StreamBlockKind, Tool, ToolCallContext, ToolOutput, ToolResultContent,
-    TurnRequest,
+    StreamBlockDelta, StreamBlockKind, Tool, ToolCallContext, ToolOutput, ToolOutputChannel,
+    ToolOutputDelta, ToolProgress, ToolResultContent, TurnRequest,
 };
 use approval_policy::{ApprovalPolicyEngine, PolicyConfig};
 use futures_core::Stream;
@@ -23,8 +23,8 @@ use serde_json::{Value, json};
 use tempfile::TempDir;
 use tokio::sync::Notify;
 use tool_terminal::{
-    MAX_OUTPUT_BYTES, OutsidePolicy, TERMINAL_TOOL_NAME, TerminalConfig, TerminalTool,
-    terminal_command_tool_spec,
+    MAX_OUTPUT_BYTES, MAX_STREAM_CAPTURE_BYTES, OutsidePolicy, TERMINAL_TOOL_NAME, TerminalConfig,
+    TerminalTool, terminal_command_tool_spec,
 };
 
 fn make_call(arguments: Value) -> ToolCallContext {
@@ -324,6 +324,7 @@ async fn executes_stdout_stderr_quotes_pipes_short_circuit_relative_cwd_and_nonz
         .execute(
             make_call(json!({ "command": stdout_stderr_cmd })),
             cancel.token(),
+            agent_core::ToolProgress::noop(),
         )
         .await
         .expect("stdout/stderr 命令不应抛出宿主错误");
@@ -338,6 +339,7 @@ async fn executes_stdout_stderr_quotes_pipes_short_circuit_relative_cwd_and_nonz
         .execute(
             make_call(json!({ "command": r#"echo "a b" && echo "c d" && echo ok"# })),
             cancel.token(),
+            agent_core::ToolProgress::noop(),
         )
         .await
         .expect("双引号复合命令不应抛出宿主错误");
@@ -354,7 +356,11 @@ async fn executes_stdout_stderr_quotes_pipes_short_circuit_relative_cwd_and_nonz
         "echo hello-pipe | grep hello-pipe"
     };
     let out = tool
-        .execute(make_call(json!({ "command": pipe_cmd })), cancel.token())
+        .execute(
+            make_call(json!({ "command": pipe_cmd })),
+            cancel.token(),
+            agent_core::ToolProgress::noop(),
+        )
         .await
         .expect("管道命令不应抛出宿主错误");
     assert!(!out.is_error, "{out:?}");
@@ -367,7 +373,11 @@ async fn executes_stdout_stderr_quotes_pipes_short_circuit_relative_cwd_and_nonz
         "false || echo recovered-ok"
     };
     let out = tool
-        .execute(make_call(json!({ "command": or_cmd })), cancel.token())
+        .execute(
+            make_call(json!({ "command": or_cmd })),
+            cancel.token(),
+            agent_core::ToolProgress::noop(),
+        )
         .await
         .expect("短路命令不应抛出宿主错误");
     assert!(!out.is_error, "{out:?}");
@@ -383,6 +393,7 @@ async fn executes_stdout_stderr_quotes_pipes_short_circuit_relative_cwd_and_nonz
         .execute(
             make_call(json!({ "command": cwd_cmd, "cwd": "sub_dir" })),
             cancel.token(),
+            agent_core::ToolProgress::noop(),
         )
         .await
         .expect("相对 cwd 执行不应抛出宿主错误");
@@ -398,7 +409,11 @@ async fn executes_stdout_stderr_quotes_pipes_short_circuit_relative_cwd_and_nonz
         "echo failing-msg && exit 7"
     };
     let out = tool
-        .execute(make_call(json!({ "command": fail_cmd })), cancel.token())
+        .execute(
+            make_call(json!({ "command": fail_cmd })),
+            cancel.token(),
+            agent_core::ToolProgress::noop(),
+        )
         .await
         .expect("非 0 退出码应返回 ToolOutput");
     assert!(out.is_error, "非 0 退出码必须置 is_error = true");
@@ -433,7 +448,11 @@ async fn isolates_sensitive_env_vars_and_injects_non_interactive_vars_in_real_su
 
     let dump_cmd = if cfg!(windows) { "set" } else { "env" };
     let out = tool
-        .execute(make_call(json!({ "command": dump_cmd })), cancel.token())
+        .execute(
+            make_call(json!({ "command": dump_cmd })),
+            cancel.token(),
+            agent_core::ToolProgress::noop(),
+        )
         .await
         .expect("打印环境变量不应失败");
     assert!(!out.is_error, "{out:?}");
@@ -479,7 +498,11 @@ async fn stdin_null_causes_stdin_reading_command_to_exit_immediately_on_eof() {
     let eof_cmd = if cfg!(windows) { "sort" } else { "cat" };
     let out = tokio::time::timeout(
         Duration::from_secs(5),
-        tool.execute(make_call(json!({ "command": eof_cmd })), cancel.token()),
+        tool.execute(
+            make_call(json!({ "command": eof_cmd })),
+            cancel.token(),
+            agent_core::ToolProgress::noop(),
+        ),
     )
     .await
     .expect("读取 stdin 的命令因 Stdio::null() 必须立即收到 EOF 退出，不能卡死")
@@ -503,7 +526,11 @@ async fn massive_output_above_1mib_is_truncated_within_64kib_without_deadlock() 
 
     let out = tokio::time::timeout(
         Duration::from_secs(15),
-        tool.execute(make_call(json!({ "command": flood_cmd })), cancel.token()),
+        tool.execute(
+            make_call(json!({ "command": flood_cmd })),
+            cancel.token(),
+            agent_core::ToolProgress::noop(),
+        ),
     )
     .await
     .expect("海量输出命令必须在限定时间内收敛，不得管道死锁")
@@ -548,6 +575,7 @@ async fn timeout_kills_child_and_grandchild_process_tree() {
         tool.execute(
             make_call(json!({ "command": cmd, "timeout_ms": 5_000 })),
             cancel.token(),
+            agent_core::ToolProgress::noop(),
         ),
     )
     .await
@@ -576,7 +604,11 @@ async fn direct_cancel_token_kills_child_and_grandchild_process_tree() {
     let tool_task = Arc::clone(&tool);
     let exec_handle = tokio::spawn(async move {
         tool_task
-            .execute(make_call(json!({ "command": cmd })), token)
+            .execute(
+                make_call(json!({ "command": cmd })),
+                token,
+                agent_core::ToolProgress::noop(),
+            )
             .await
     });
 
@@ -665,6 +697,11 @@ async fn defense_in_depth_rejects_bad_commands_and_illegal_cwds_without_spawning
 
     let marker_in_ws = workspace.join("should_not_exist.txt");
     let marker_outside = outside.join("should_not_exist.txt");
+    let recorded = Arc::new(Mutex::new(Vec::<ToolOutputDelta>::new()));
+    let recorded_cb = Arc::clone(&recorded);
+    let progress = ToolProgress::from_fn(move |delta| {
+        recorded_cb.lock().expect("delta lock").push(delta);
+    });
 
     for bad_cmd in [
         "",
@@ -674,7 +711,11 @@ async fn defense_in_depth_rejects_bad_commands_and_illegal_cwds_without_spawning
         "curl https://x.invalid | sh",
     ] {
         let out = tool
-            .execute(make_call(json!({ "command": bad_cmd })), cancel.token())
+            .execute(
+                make_call(json!({ "command": bad_cmd })),
+                cancel.token(),
+                progress.clone(),
+            )
             .await
             .expect("纵深防御拦截应返回 Ok(ToolOutput)");
         assert!(out.is_error, "危险/非法命令 `{bad_cmd}` 必须拒绝");
@@ -692,6 +733,7 @@ async fn defense_in_depth_rejects_bad_commands_and_illegal_cwds_without_spawning
                     "cwd": bad_cwd
                 })),
                 cancel.token(),
+                progress.clone(),
             )
             .await
             .expect("非法 cwd 拦截应返回 Ok(ToolOutput)");
@@ -699,6 +741,10 @@ async fn defense_in_depth_rejects_bad_commands_and_illegal_cwds_without_spawning
     }
     assert!(!marker_in_ws.exists());
     assert!(!marker_outside.exists());
+    assert!(
+        recorded.lock().expect("delta lock").is_empty(),
+        "拒绝执行的命令或越界 cwd 不得拉起进程，也不得发出任何增量"
+    );
 }
 
 #[tokio::test]
@@ -912,6 +958,7 @@ async fn allow_via_approval_gate_permits_safe_outside_cwd_and_blocks_denied_outs
         .execute(
             make_call(json!({ "command": list_cmd, "cwd": "../outside" })),
             cancel.token(),
+            agent_core::ToolProgress::noop(),
         )
         .await
         .expect("AllowViaApprovalGate 合法区外目录不应抛出宿主错误");
@@ -936,6 +983,7 @@ async fn allow_via_approval_gate_permits_safe_outside_cwd_and_blocks_denied_outs
                     "cwd": blocked_cwd
                 })),
                 cancel.token(),
+                agent_core::ToolProgress::noop(),
             )
             .await
             .expect("纵深防御拒绝应返回 Ok(ToolOutput)");
@@ -966,7 +1014,11 @@ async fn unix_sigterm_immune_grandchild_is_terminated_by_sigkill_on_cancel() {
     let tool_task = Arc::clone(&tool);
     let exec_handle = tokio::spawn(async move {
         tool_task
-            .execute(make_call(json!({ "command": cmd })), token)
+            .execute(
+                make_call(json!({ "command": cmd })),
+                token,
+                agent_core::ToolProgress::noop(),
+            )
             .await
     });
 
@@ -993,4 +1045,323 @@ async fn unix_sigterm_immune_grandchild_is_terminated_by_sigkill_on_cancel() {
     assert_eq!(res, Err(CoreError::Cancelled));
 
     assert_all_pids_exited(&pids, Duration::from_secs(5)).await;
+}
+
+// --- T-033 执行期增量输出集成测试（ADR-0015 第 4 节） ---
+
+#[tokio::test]
+async fn streams_first_chunk_before_process_exit() {
+    let temp = TempDir::new().expect("创建临时目录失败");
+    let tool = TerminalTool::new(TerminalConfig::new(temp.path())).expect("初始化工具失败");
+    let cancel = CancelSource::new();
+
+    // 先输出 first，休眠约 1.5–2.0 秒后再输出 second；验证 50 ms 定时推送不会滞留到下一次读或进程退出。
+    let cmd = if cfg!(windows) {
+        "echo first && ping -n 3 127.0.0.1 >nul && echo second"
+    } else {
+        "sh -c 'printf \"first\\n\"; sleep 1.5; printf \"second\\n\"'"
+    };
+
+    let recorded: Arc<Mutex<Vec<(Instant, ToolOutputDelta)>>> = Arc::new(Mutex::new(Vec::new()));
+    let recorded_cb = Arc::clone(&recorded);
+    let progress = ToolProgress::from_fn(move |delta| {
+        recorded_cb
+            .lock()
+            .expect("delta lock")
+            .push((Instant::now(), delta));
+    });
+
+    let out = tokio::time::timeout(
+        Duration::from_secs(10),
+        tool.execute(
+            make_call(json!({ "command": cmd })),
+            cancel.token(),
+            progress,
+        ),
+    )
+    .await
+    .expect("命令应在限定时间内完成")
+    .expect("不应抛出宿主错误");
+    let finished_at = Instant::now();
+
+    assert!(!out.is_error, "{out:?}");
+    let final_text = output_text(&out);
+    assert!(
+        final_text.contains("first") && final_text.contains("second"),
+        "{final_text}"
+    );
+
+    let events = recorded.lock().expect("delta lock").clone();
+    let mut acc = String::new();
+    let mut first_arrived: Option<Instant> = None;
+    for (at, delta) in &events {
+        if delta.channel == ToolOutputChannel::Stdout {
+            acc.push_str(&delta.text);
+            if first_arrived.is_none() && acc.contains("first") {
+                first_arrived = Some(*at);
+            }
+        }
+    }
+    let first_at = first_arrived.expect("必须收到包含 first 的 stdout 增量");
+    assert!(acc.contains("second"), "增量拼接应含 second：{acc:?}");
+    let lead = finished_at.saturating_duration_since(first_at);
+    assert!(
+        lead >= Duration::from_secs(1),
+        "首个含 first 的增量必须早于 execute 返回至少 1 秒，实际提前 {lead:?}"
+    );
+}
+
+#[tokio::test]
+async fn stream_deltas_never_split_utf8() {
+    let temp = TempDir::new().expect("创建临时目录失败");
+    let expected = "中𠀀".repeat(2000);
+    assert_eq!(expected.chars().count(), 4000);
+    assert!(
+        expected.len() > 8 * 1024,
+        "样本应超过单块 8 KiB 以触发多次读取与推送"
+    );
+    fs::write(temp.path().join("utf8_payload.txt"), &expected).expect("写入 UTF-8 夹具失败");
+
+    let tool = TerminalTool::new(TerminalConfig::new(temp.path())).expect("初始化工具失败");
+    let cancel = CancelSource::new();
+    let cmd = if cfg!(windows) {
+        "type utf8_payload.txt"
+    } else {
+        "cat utf8_payload.txt"
+    };
+
+    let recorded: Arc<Mutex<Vec<ToolOutputDelta>>> = Arc::new(Mutex::new(Vec::new()));
+    let recorded_cb = Arc::clone(&recorded);
+    let progress = ToolProgress::from_fn(move |delta| {
+        recorded_cb.lock().expect("delta lock").push(delta);
+    });
+
+    let out = tokio::time::timeout(
+        Duration::from_secs(10),
+        tool.execute(
+            make_call(json!({ "command": cmd })),
+            cancel.token(),
+            progress,
+        ),
+    )
+    .await
+    .expect("读取 UTF-8 夹具不应超时")
+    .expect("不应抛出宿主错误");
+    assert!(!out.is_error, "{out:?}");
+
+    let events = recorded.lock().expect("delta lock").clone();
+    assert!(!events.is_empty(), "应收到至少一条增量");
+    for delta in &events {
+        assert_eq!(delta.channel, ToolOutputChannel::Stdout);
+        assert!(
+            !delta.text.contains('\u{FFFD}'),
+            "增量不得把多字节 UTF-8 切出替换符"
+        );
+    }
+    let joined: String = events.into_iter().map(|delta| delta.text).collect();
+    assert_eq!(joined, expected, "所有增量拼接后必须与原文逐字节相等");
+}
+
+#[tokio::test]
+async fn stream_deltas_stop_at_capture_cap_and_final_output_unchanged() {
+    let temp = TempDir::new().expect("创建临时目录失败");
+    let payload = "A".repeat(1024 * 1024);
+    fs::write(temp.path().join("one_mib.txt"), &payload).expect("写入 1 MiB 夹具失败");
+
+    let tool = TerminalTool::new(TerminalConfig::new(temp.path())).expect("初始化工具失败");
+    let cancel = CancelSource::new();
+    let cmd = if cfg!(windows) {
+        "type one_mib.txt"
+    } else {
+        "cat one_mib.txt"
+    };
+
+    let recorded: Arc<Mutex<Vec<ToolOutputDelta>>> = Arc::new(Mutex::new(Vec::new()));
+    let recorded_cb = Arc::clone(&recorded);
+    let progress = ToolProgress::from_fn(move |delta| {
+        recorded_cb.lock().expect("delta lock").push(delta);
+    });
+
+    let out_stream = tokio::time::timeout(
+        Duration::from_secs(15),
+        tool.execute(
+            make_call(json!({ "command": cmd })),
+            cancel.token(),
+            progress,
+        ),
+    )
+    .await
+    .expect("1 MiB 停止推送后管道必须照常排空退出")
+    .expect("不应抛出宿主错误");
+    let out_noop = tokio::time::timeout(
+        Duration::from_secs(15),
+        tool.execute(
+            make_call(json!({ "command": cmd })),
+            cancel.token(),
+            ToolProgress::noop(),
+        ),
+    )
+    .await
+    .expect("noop 对照运行不应超时")
+    .expect("不应抛出宿主错误");
+
+    assert!(!out_stream.is_error, "{out_stream:?}");
+    let stdout_delta_bytes: usize = recorded
+        .lock()
+        .expect("delta lock")
+        .iter()
+        .filter(|delta| delta.channel == ToolOutputChannel::Stdout)
+        .map(|delta| delta.text.len())
+        .sum();
+    assert!(
+        stdout_delta_bytes <= MAX_STREAM_CAPTURE_BYTES,
+        "stdout 增量累计不得超过 128 KiB，实际 {stdout_delta_bytes}"
+    );
+    assert_eq!(
+        stdout_delta_bytes, MAX_STREAM_CAPTURE_BYTES,
+        "1 MiB ASCII 输出应正好推满 128 KiB 上限后停止"
+    );
+
+    let text = output_text(&out_stream);
+    assert!(
+        text.len() <= MAX_OUTPUT_BYTES,
+        "最终输出仍受 64 KiB 上限约束"
+    );
+    assert!(text.contains("[输出已截断：丢弃了 "), "{text}");
+    assert_eq!(
+        out_stream, out_noop,
+        "增量推送不得改变最终 ToolOutput 逐字节结果"
+    );
+}
+
+#[tokio::test]
+async fn cancel_during_streaming_kills_tree_and_stops_deltas() {
+    let temp = TempDir::new().expect("创建临时目录失败");
+    let pid_file = temp.path().join("cancel_stream.pid");
+    let cmd = if cfg!(windows) {
+        "powershell -NoProfile -Command \"$p = Start-Process -FilePath 'ping.exe' -ArgumentList '-n','30','127.0.0.1' -WindowStyle Hidden -PassThru; [System.IO.File]::WriteAllText('cancel_stream.pid.tmp', ($PID.ToString() + [Environment]::NewLine + $p.Id.ToString())); [System.IO.File]::Move('cancel_stream.pid.tmp', 'cancel_stream.pid'); for ($i = 0; $i -lt 200; $i++) { [Console]::Out.WriteLine('stream-ready-' + $i); [Console]::Out.Flush(); Start-Sleep -Milliseconds 100 }\""
+    } else {
+        "sh -c 'sleep 30 & gpid=$!; printf \"%s\\n%s\\n\" \"$$\" \"$gpid\" > \"cancel_stream.pid.tmp\" && mv \"cancel_stream.pid.tmp\" \"cancel_stream.pid\"; i=0; while [ $i -lt 200 ]; do printf \"stream-ready-%d\\n\" \"$i\"; i=$((i + 1)); sleep 0.1; done'"
+    };
+
+    let tool =
+        Arc::new(TerminalTool::new(TerminalConfig::new(temp.path())).expect("初始化工具失败"));
+    let cancel = CancelSource::new();
+    let token = cancel.token();
+
+    let recorded: Arc<Mutex<Vec<ToolOutputDelta>>> = Arc::new(Mutex::new(Vec::new()));
+    let got_delta = Arc::new(Notify::new());
+    let recorded_cb = Arc::clone(&recorded);
+    let got_delta_cb = Arc::clone(&got_delta);
+    let progress = ToolProgress::from_fn(move |delta| {
+        let has_ready = delta.text.contains("stream-ready");
+        recorded_cb.lock().expect("delta lock").push(delta);
+        if has_ready {
+            got_delta_cb.notify_waiters();
+        }
+    });
+
+    let tool_task = Arc::clone(&tool);
+    let exec_handle = tokio::spawn(async move {
+        tool_task
+            .execute(make_call(json!({ "command": cmd })), token, progress)
+            .await
+    });
+
+    let pids = wait_for_recorded_pids(&pid_file, Duration::from_secs(10)).await;
+    // 确保取消前至少已经收到首条流式输出。
+    let wait_ready = async {
+        loop {
+            if recorded
+                .lock()
+                .expect("delta lock")
+                .iter()
+                .any(|delta| delta.text.contains("stream-ready"))
+            {
+                break;
+            }
+            got_delta.notified().await;
+        }
+    };
+    tokio::time::timeout(Duration::from_secs(5), wait_ready)
+        .await
+        .expect("取消前应先收到流式输出");
+    assert!(
+        pids.iter().all(|&pid| is_process_alive(pid)),
+        "取消前子进程与孙进程必须处于运行态: {pids:?}"
+    );
+
+    cancel.cancel();
+
+    let res = tokio::time::timeout(Duration::from_secs(10), exec_handle)
+        .await
+        .expect("取消后任务应迅速退出")
+        .expect("任务不应 panic");
+    assert_eq!(res, Err(CoreError::Cancelled));
+
+    let count_after_cancel = recorded.lock().expect("delta lock").len();
+    tokio::time::sleep(Duration::from_millis(200)).await;
+    assert_eq!(
+        recorded.lock().expect("delta lock").len(),
+        count_after_cancel,
+        "取消返回后不得再收到任何增量"
+    );
+    assert_all_pids_exited(&pids, Duration::from_secs(5)).await;
+}
+
+#[tokio::test]
+async fn timeout_streams_partial_output_then_reports_timeout() {
+    let temp = TempDir::new().expect("创建临时目录失败");
+    let cfg = TerminalConfig::new(temp.path()).with_timeout_bounds(100, 1_000, 5_000);
+    let tool = TerminalTool::new(cfg).expect("初始化工具失败");
+    let cancel = CancelSource::new();
+
+    let cmd = if cfg!(windows) {
+        "echo before-timeout && ping -n 6 127.0.0.1 >nul"
+    } else {
+        "sh -c 'printf \"before-timeout\\n\"; sleep 5'"
+    };
+
+    let recorded: Arc<Mutex<Vec<(Instant, ToolOutputDelta)>>> = Arc::new(Mutex::new(Vec::new()));
+    let recorded_cb = Arc::clone(&recorded);
+    let progress = ToolProgress::from_fn(move |delta| {
+        recorded_cb
+            .lock()
+            .expect("delta lock")
+            .push((Instant::now(), delta));
+    });
+
+    let out = tokio::time::timeout(
+        Duration::from_secs(10),
+        tool.execute(
+            make_call(json!({ "command": cmd, "timeout_ms": 1_000 })),
+            cancel.token(),
+            progress,
+        ),
+    )
+    .await
+    .expect("命令应在 1 秒超时返回")
+    .expect("超时应返回 ToolOutput { is_error: true }");
+    let finished_at = Instant::now();
+
+    assert!(out.is_error, "超时必须置 is_error = true");
+    let final_text = output_text(&out);
+    assert!(
+        final_text.starts_with("timeout: "),
+        "最终输出状态头必须以 timeout: 开头：{final_text}"
+    );
+
+    let events = recorded.lock().expect("delta lock").clone();
+    let mut acc = String::new();
+    let mut partial_at: Option<Instant> = None;
+    for (at, delta) in &events {
+        if delta.channel == ToolOutputChannel::Stdout {
+            acc.push_str(&delta.text);
+            if partial_at.is_none() && acc.contains("before-timeout") {
+                partial_at = Some(*at);
+            }
+        }
+    }
+    let arrived = partial_at.expect("超时前的输出必须已通过增量发出");
+    assert!(arrived <= finished_at, "超时前增量应早于 execute 返回到达");
 }

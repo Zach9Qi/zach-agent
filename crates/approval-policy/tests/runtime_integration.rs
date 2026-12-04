@@ -231,6 +231,7 @@ impl Tool for RecordingTool {
         &self,
         _call: ToolCallContext,
         _cancel: CancelToken,
+        _progress: agent_core::ToolProgress,
     ) -> BoxFuture<'_, Result<ToolOutput, CoreError>> {
         self.calls.fetch_add(1, Ordering::SeqCst);
         let text = self.output_text.clone();
@@ -300,6 +301,7 @@ fn event_labels(events: &[AgentEvent]) -> Vec<&'static str> {
             AgentEvent::ToolCallStarted { .. } => "ToolCallStarted",
             AgentEvent::ApprovalRequested { .. } => "ApprovalRequested",
             AgentEvent::ApprovalResolved { .. } => "ApprovalResolved",
+            AgentEvent::ToolOutputDelta { .. } => "ToolOutputDelta",
             AgentEvent::ToolCallFinished { .. } => "ToolCallFinished",
             AgentEvent::StepFinished { .. } => "StepFinished",
             AgentEvent::RunFinished { .. } => "RunFinished",

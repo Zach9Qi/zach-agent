@@ -1099,7 +1099,11 @@ async fn persistent_policy_enforces_five_tool_defaults_custom_denied_paths_and_c
         .find(|t| t.definition().name == "file_read")
         .expect("应注册 file_read 工具");
     let tool_out = file_read_tool
-        .execute(secret_read, agent_core::CancelSource::new().token())
+        .execute(
+            secret_read,
+            agent_core::CancelSource::new().token(),
+            agent_core::ToolProgress::noop(),
+        )
         .await
         .unwrap();
     assert!(tool_out.is_error, "tool-fs 纵深防御必须同步拦截 *.secret");
@@ -1637,6 +1641,7 @@ impl Tool for EchoTool {
         &self,
         _call: ToolCallContext,
         _cancel: CancelToken,
+        _progress: agent_core::ToolProgress,
     ) -> BoxFuture<'_, Result<ToolOutput, agent_core::CoreError>> {
         Box::pin(std::future::ready(Ok(ToolOutput {
             content: vec![ToolResultContent::Text("ok".into())],

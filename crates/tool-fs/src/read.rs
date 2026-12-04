@@ -76,6 +76,7 @@ impl Tool for FileReadTool {
         &self,
         call: ToolCallContext,
         cancel: CancelToken,
+        _progress: agent_core::ToolProgress,
     ) -> BoxFuture<'_, Result<ToolOutput, CoreError>> {
         let sandbox = Arc::clone(&self.sandbox);
         Box::pin(async move {

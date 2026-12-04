@@ -961,6 +961,7 @@ impl Tool for MockTool {
         &self,
         call: ToolCallContext,
         cancel: CancelToken,
+        _progress: agent_core::ToolProgress,
     ) -> BoxFuture<'_, Result<ToolOutput, CoreError>> {
         Box::pin(async move {
             if cancel.is_cancelled() {
@@ -1355,11 +1356,28 @@ fn spi_traits_are_dyn_compatible_and_contracts_hold() {
     assert_eq!(approval, ApprovalDecision::Approve);
 
     let mut output = block_on_with_timeout(
-        bundle.tools[0].execute(call.clone(), token),
+        bundle.tools[0].execute(call.clone(), token, agent_core::ToolProgress::noop()),
         Duration::from_secs(1),
     )
     .unwrap();
     assert!(!output.is_error);
+    let delta_json = serde_json::to_string(&agent_core::ToolOutputDelta {
+        channel: agent_core::ToolOutputChannel::Stderr,
+        text: "warn\n".into(),
+    })
+    .unwrap();
+    assert_eq!(delta_json, r#"{"channel":"stderr","text":"warn\n"}"#);
+    let roundtrip: agent_core::ToolOutputDelta = serde_json::from_str(&delta_json).unwrap();
+    assert_eq!(roundtrip.channel, agent_core::ToolOutputChannel::Stderr);
+    assert!(format!("{:?}", agent_core::ToolProgress::noop()).contains("noop"));
+    let seen = Arc::new(Mutex::new(Vec::new()));
+    let seen_cb = Arc::clone(&seen);
+    let cb_progress = agent_core::ToolProgress::from_fn(move |d| {
+        seen_cb.lock().unwrap().push(d);
+    });
+    assert!(format!("{cb_progress:?}").contains("callback"));
+    cb_progress.emit(roundtrip.clone());
+    assert_eq!(*seen.lock().unwrap(), vec![roundtrip]);
     block_on_with_timeout(
         bundle.hooks[0].after_tool(&call, &mut output),
         Duration::from_secs(1),

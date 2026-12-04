@@ -2512,6 +2512,7 @@ impl Tool for ScriptedTool {
         &self,
         _call: ToolCallContext,
         _cancel: CancelToken,
+        _progress: agent_core::ToolProgress,
     ) -> BoxFuture<'_, Result<ToolOutput, CoreError>> {
         match &self.script {
             ToolScript::Output(output) => Box::pin(std::future::ready(Ok(output.clone()))),

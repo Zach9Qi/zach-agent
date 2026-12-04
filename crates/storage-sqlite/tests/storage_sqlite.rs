@@ -1375,6 +1375,7 @@ impl Tool for EchoTool {
         &self,
         call: ToolCallContext,
         _cancel: CancelToken,
+        _progress: agent_core::ToolProgress,
     ) -> BoxFuture<'_, Result<ToolOutput, CoreError>> {
         self.calls.fetch_add(1, Ordering::SeqCst);
         Box::pin(async move {

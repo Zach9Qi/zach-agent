@@ -328,6 +328,21 @@ pub struct RunResult {
     pub usage: TokenUsage,
 }
 
+/// 工具增量输出所属通道；非终端工具一律用 `Stdout`。
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum ToolOutputChannel {
+    Stdout,
+    Stderr,
+}
+
+/// 工具执行期经 `ToolProgress::emit` 上报的一段增量文本；`text` 必须是完整 UTF-8 字符序列。
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ToolOutputDelta {
+    pub channel: ToolOutputChannel,
+    pub text: String,
+}
+
 /// 内核在执行循环中向外广播的生命周期事件。
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(tag = "type", rename_all = "snake_case")]
@@ -366,6 +381,14 @@ pub enum AgentEvent {
         approved: bool,
         #[serde(default, skip_serializing_if = "Option::is_none")]
         reason: Option<String>,
+    },
+    /// 工具执行期增量输出，仅供实时显示，不进 Trace、消息与 `after_tool`（ADR-0015 第 2–3 节）。
+    ToolOutputDelta {
+        session_id: String,
+        step_index: u32,
+        tool_use_id: String,
+        channel: ToolOutputChannel,
+        text: String,
     },
     ToolCallFinished {
         session_id: String,
