@@ -117,8 +117,11 @@ describe("presentTool 行内（折叠态）", () => {
       expect(() => renderDetail(call(name, args, { output: "x" })).unmount()).not.toThrow();
     }
     expect(presentTool(call("file_read", "[REDACTED]")).runningLabel).toBe("正在读取");
-    // 可选字段类型错误只丢弃派生部分，path 仍然显示。
+    // 可选字段类型错误或非法边界（0、负数、小数）只丢弃派生部分，path 仍然显示。
     expect(presentTool(call("file_read", { path: "a.ts", offset: "3", limit: -1 })).target).toBe("a.ts");
+    expect(presentTool(call("file_read", { path: "a.ts", offset: 0 })).target).toBe("a.ts");
+    expect(presentTool(call("file_read", { path: "a.ts", limit: 0 })).target).toBe("a.ts");
+    expect(presentTool(call("file_read", { path: "a.ts", offset: 1.5, limit: 2.5 })).target).toBe("a.ts");
   });
 
   it("未知工具兜底：Wrench 图标、原始工具名、现有目标规则与“正在执行”格式，名字带 read 也不当文件工具", () => {
@@ -243,6 +246,22 @@ describe("presentTool 展开区（详情）", () => {
     expect(detail).toHaveTextContent("… 另有 5 行");
   });
 
+  it("file_write 带结尾换行符时剥离末尾空行：恰好 40 行不提示剩余，45 行仍计 5 行", () => {
+    const exact40 = `${Array.from({ length: 40 }, (_, i) => `line-${i + 1}`).join("\n")}\n`;
+    const { unmount } = renderDetail(call("file_write", { path: "a.txt", content: exact40 }, { output: "已写入" }));
+    const first = screen.getByRole("region", { name: "详情" });
+    expect(first).toHaveTextContent("line-40");
+    expect(first).not.toHaveTextContent("另有");
+    unmount();
+
+    const with45 = `${Array.from({ length: 45 }, (_, i) => `line-${i + 1}`).join("\n")}\n`;
+    renderDetail(call("file_write", { path: "a.txt", content: with45 }, { output: "已写入" }));
+    const second = screen.getByRole("region", { name: "详情" });
+    expect(second).toHaveTextContent("line-40");
+    expect(second).not.toHaveTextContent("line-41");
+    expect(second).toHaveTextContent("… 另有 5 行");
+  });
+
   it("file_write 运行中出参位置显示“执行中”，仍显示入参预览", () => {
     renderDetail(call("file_write", { path: "a.txt", content: "hello\n" }, { status: "running" }));
     const detail = screen.getByRole("region", { name: "详情" });
@@ -278,7 +297,15 @@ describe("presentTool 展开区（详情）", () => {
     expect(document.querySelector("[data-diff-line]")).toBeNull();
     expect(screen.getByText("原文")).toBeInTheDocument();
     expect(screen.getByText("新文")).toBeInTheDocument();
-    expect(screen.getByRole("region", { name: "详情" })).toHaveTextContent("执行中");
+    const detail = screen.getByRole("region", { name: "详情" });
+    const text = detail.textContent ?? "";
+    expect(text).toContain("l0");
+    expect(text).toContain("l400");
+    expect(text).toContain("short");
+    expect(text.indexOf("原文")).toBeLessThan(text.indexOf("l0"));
+    expect(text.indexOf("l400")).toBeLessThan(text.indexOf("新文"));
+    expect(text.indexOf("新文")).toBeLessThan(text.indexOf("short"));
+    expect(detail).toHaveTextContent("执行中");
   });
 
   it("file_list 直接显示出参", () => {
