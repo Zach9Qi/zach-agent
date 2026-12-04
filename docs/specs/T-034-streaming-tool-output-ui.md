@@ -21,7 +21,7 @@ task: T-034
   - **`src-tauri`**：
     - `ChatStreamEvent::ToolOutputDelta { step_index, tool_use_id, channel: ToolOutputChannelDto, text }`，`ToolOutputChannelDto` 序列化为 `"stdout"`/`"stderr"`；
     - 新模块 `src-tauri/src/stream_redact.rs`，实现 `ToolOutputLineRedactor`：按 `tool_use_id` 和 `channel` 维护行缓冲，只输出完整行，行内调用 `storage_sqlite::redact_text` 与 `redact_sensitive_text`，用抑制态兜住跨行的 PEM 块（行内任意位置出现 `-----BEGIN ` 且含 `PRIVATE KEY`）与敏感键后未闭合的多行引号值（ADR-0015 第 5 节），未结束行超过 8 KiB 时丢弃并输出占位行；
-  - **`storage-sqlite`**：`redact_text` 新增裸 PEM 私钥块规则（不跟在敏感键之后的 `-----BEGIN … PRIVATE KEY-----` 至 `-----END … -----` 整块替换为 `[REDACTED]`），补单测；实现 PR 同步在 ADR-0008 第 5 节脱敏清单加一条；
+  - **`storage-sqlite`**：`redact_text` 新增裸 PEM 私钥块规则（不跟在敏感键之后的 `-----BEGIN … PRIVATE KEY-----` 至 `-----END … -----` 整块替换为 `[REDACTED]`；找不到 END 时只替换到第一条非 PEM 内容的行之前，见 ADR-0015 第 5 节），补单测；导出 `pub fn unclosed_secret_quote(line: &str) -> Option<char>` 作为“敏感键后未闭合引号”的唯一判断来源，`stream_redact.rs` 直接调用，不复制敏感键表；实现 PR 同步在 ADR-0008 第 5 节脱敏清单加一条；
     - 在 `run_turn_with_sink` 回调中，`ToolOutputDelta` 先经过行缓冲再投影。收到同一 `tool_use_id` 的 `ToolCallFinished`，或本次运行结束时，清空对应缓冲，不补发残行。
   - **黄金夹具**：`streamEvents` 增加 `tool_output_delta` 样本，至少一条普通行和一条已脱敏行；Rust 与 TS 两端同步断言。
   - **前端**：
@@ -44,6 +44,8 @@ task: T-034
 - 给定连续输入 `-----BEGIN PRIVATE KEY-----`、3 行 base64、`-----END PRIVATE KEY-----`（按任意边界切分），那么这 5 行在下发中合并为一行 `[REDACTED]`，base64 行的内容不出现。
 - 给定 `cat .env` 输出 `PRIVATE_KEY="-----BEGIN RSA PRIVATE KEY-----`、若干行 base64、`-----END RSA PRIVATE KEY-----"`（按任意边界切分），那么 base64 行的内容不出现在任何 `tool_output_delta` 中。
 - 给定 `password="abc` 换行 `def"`，那么 `abc` 与 `def` 都不出现在任何 `tool_output_delta` 中。
+- 给定一行 JSON `"private_key": "-----BEGIN PRIVATE KEY-----\nMIIE...\n-----END PRIVATE KEY-----\n",`（`\n` 为转义字面量）后接 `"client_email": "a@b.c"` 行，那么私钥部分为 `[REDACTED]`，`client_email` 行照常下发。
+- 给定一行含 `-----BEGIN PRIVATE KEY-----` 但之后没有 END，后接普通文本行 `done`，那么 `done` 照常下发，不被吞掉。
 - 给定 `storage-sqlite` 脱敏单测中的任一敏感样本，当在每个字节边界切成两片依次输入行缓冲，那么凡是 `redact_text(全文)` 中已去除的原始秘密子串，都不出现在下发文本的拼接结果中。
 - 给定终端最终输出含裸 PEM 私钥块（`cat ~/.ssh/id_rsa`），那么 `tool_call_finished.output` 与 Trace 中该块为 `[REDACTED]`，结束后时间轴不显示私钥原文。
 - 给定未结束的行累计超过 8 KiB，那么这部分不下发，改为下发一次 `[实时输出已省略过长行]\n`；之后从下一个换行处恢复正常。
@@ -63,8 +65,9 @@ task: T-034
 ## 验收项
 | id | 描述 | 检查命令 |
 |---|---|---|
-| A1 | `stream_redact.rs` 单测覆盖上述宿主行缓冲规格：密钥跨片、裸 PEM 跨片任意切分、带键前缀的 PEM、多行引号值、8 KiB 过长行、`\r` 与 `\r\n`、双通道交错、残行不补发、取消与失败时清空、`seq` 连续，以及按每个字节边界两片切分的性质测试 `line_redaction_is_never_weaker_than_whole_text`；`chat_bridge.rs` 用发增量的 mock 工具跑通全链路（含取消路径无 `tool_call_finished` 时的位置断言），断言事件序与已脱敏文本 | `cargo test -p zach-agent` |
-| A1b | `storage-sqlite` 脱敏单测新增裸 PEM 私钥块整块替换；既有脱敏单测全部继续通过 | `cargo test -p storage-sqlite` |
+| A1 | `stream_redact.rs` 单测覆盖上述宿主行缓冲规格：密钥跨片、裸 PEM 跨片任意切分、带键前缀的 PEM、同行 JSON 转义 PEM、BEGIN 无 END 后跟普通行、多行引号值、8 KiB 过长行、`\r` 与 `\r\n`、双通道交错、残行不补发、取消与失败时清空、`seq` 连续，以及按每个字节边界两片切分的性质测试 `line_redaction_is_never_weaker_than_whole_text`；`chat_bridge.rs` 用发增量的 mock 工具跑通全链路（含取消路径无 `tool_call_finished` 时的位置断言），断言事件序与已脱敏文本 | `cargo test -p zach-agent` |
+| A1b | `storage-sqlite` 脱敏单测新增：裸 PEM 私钥块整块替换、同行 JSON 转义 PEM、BEGIN 无 END 时不替换到全文末尾、`unclosed_secret_quote` 正反例；既有脱敏单测全部继续通过 | `cargo test -p storage-sqlite` |
+| A1c | 结构守护：`src-tauri` 测试断言 `src/stream_redact.rs` 源码中不出现敏感键字面量（如 `"password"`、`"client_secret"`、`"api_key"`），强制复用 `storage_sqlite::unclosed_secret_quote` | `cargo test -p zach-agent` |
 | A2 | 黄金夹具：`ipc_contract.rs` 断言 `streamEvents` 含 `tool_output_delta`（普通行和脱敏行各一条），字段为 `stepIndex`/`toolUseId`/`channel`/`text`；`ipc-golden-contract.test.ts` 更新事件类型列表断言，并把增量归并进 `liveOutput`；原始密钥值在夹具中不出现 | `cargo test -p zach-agent --test ipc_contract && bun run test -- src/test/ipc-golden-contract.test.ts` |
 | A3 | 前端单测：`trace-steps.test.ts` 覆盖追加、64 KiB 尾部截断（含代理对边界）、`tool_call_finished` 清除、`closeRunningSteps` 保留；`frame-batcher.test.ts` 用假定时器覆盖同帧合并、`run_finished` 前强制刷新、无 `requestAnimationFrame` 时退回 50 ms；`StepTimeline.test.tsx` 覆盖运行中显示实时文本与截断提示；`App.test.tsx` 覆盖后台会话增量归并 | `bun run test` |
 | A4 | E2E：`e2e/step-timeline.spec.ts` 新增场景：mock 按 200 ms 间隔下发 3 个增量后再结束，断言第一个增量文本在 `tool_call_finished` 之前可见；中途点停止后，仍可见已收到的文本，且工具行为中性 | `bun run test:e2e` |

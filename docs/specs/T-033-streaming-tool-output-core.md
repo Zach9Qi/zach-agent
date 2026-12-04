@@ -47,6 +47,7 @@ task: T-033
 - 给定工具已经发出两个增量、尚未返回时运行被取消，那么取消之后不再出现该调用的 `ToolOutputDelta`，也没有 `ToolCallFinished`；Trace 中该工具 `status: Cancelled`，出参为内核取消文案（与 [T-026](T-026-tool-call-cancelled-status.md) 一致）。
 - 给定工具已返回输出 `X`、剩余增量仍在排空（mock Hook 的 `on_event` 挂起），此时运行被取消，那么剩余增量不再发出，没有 `ToolCallFinished`；Trace 中该工具 `status: Cancelled`，但出参与 `ToolResult` 都是真实输出 `X`，不是取消文案（沿用 `runtime.rs:1019-1025` 的保留真实输出路径）。
 - 给定一批已出队的 3 个增量正在逐条发送，发完第 1 个后运行被取消，那么第 2、3 个不再发出。
+- 给定工具发出增量后返回 `Err(CoreError::Tool { .. })`，排空中途运行被取消，那么 Trace 中该工具 `status: Cancelled`、出参为该错误的 `error_tool_output` 文本，运行以 `RunFinished(Cancelled)` 收口，不 panic。
 - 给定工具发出增量后返回 `Err(CoreError::Tool { .. })`，那么已入队的增量先发完，再出现 `RunFinished(Failed)`。
 
 ### 不落盘、不进模型
@@ -63,7 +64,7 @@ task: T-033
 ## 验收项
 | id | 描述 | 检查命令 |
 |---|---|---|
-| A1 | `react_loop.rs` 新增：`tool_output_deltas_are_ordered_between_started_and_finished`、`tool_output_deltas_wait_for_approval`、`adjacent_same_channel_deltas_are_merged`、`queued_delta_bytes_are_capped_at_256_kib`、`emit_after_execute_returns_is_noop`、`hooks_observe_tool_output_deltas`、`cancel_stops_deltas_and_records_cancelled_trace`、`cancel_during_post_return_drain_keeps_real_output`、`cancel_mid_batch_stops_remaining_deltas`、`deltas_emitted_from_another_thread_wake_runtime`、`failed_tool_flushes_queued_deltas_before_run_finished`、`deltas_are_not_persisted_in_trace_or_messages`；既有事件顺序快照继续通过 | `cargo test -p agent-core` |
+| A1 | `react_loop.rs` 新增：`tool_output_deltas_are_ordered_between_started_and_finished`、`tool_output_deltas_wait_for_approval`、`adjacent_same_channel_deltas_are_merged`、`queued_delta_bytes_are_capped_at_256_kib`、`emit_after_execute_returns_is_noop`、`hooks_observe_tool_output_deltas`、`cancel_stops_deltas_and_records_cancelled_trace`、`cancel_during_post_return_drain_keeps_real_output`、`cancel_mid_batch_stops_remaining_deltas`、`cancel_during_drain_after_tool_error_records_error_output`、`deltas_emitted_from_another_thread_wake_runtime`、`failed_tool_flushes_queued_deltas_before_run_finished`、`deltas_are_not_persisted_in_trace_or_messages`；既有事件顺序快照继续通过 | `cargo test -p agent-core` |
 | A2 | `agent-core` 的 `[dependencies]` 不新增条目；依赖闭包仍不含 `tokio*`（`tests/manifest.rs` 与 `tests/common/` 中 `EXACT_FORBIDDEN_CRATES` / `PREFIX_FORBIDDEN_CRATES` 的现有断言） | `cargo test -p agent-core --test manifest` |
 | A3 | `terminal_integration.rs` 新增：`streams_first_chunk_before_process_exit`、`stream_deltas_never_split_utf8`、`stream_deltas_stop_at_capture_cap_and_final_output_unchanged`、`cancel_during_streaming_kills_tree_and_stops_deltas`、`timeout_streams_partial_output_then_reports_timeout`；`output.rs` 单测覆盖增量编码器的 UTF-8 尾部保留与 50 ms / 8 KiB 合并；既有截断、超时、环境过滤、进程树测试全部继续通过 | `cargo test -p tool-terminal` |
 | A4 | 签名迁移：全部 `impl Tool for` 使用四参数签名；`tool-fs`、`approval-policy`、`context-budget`、三个 provider、`storage-sqlite`、`src-tauri` 测试全部通过；`project_agent_event` 对 `ToolOutputDelta` 返回 `None`（`ipc_contract.rs` 新增一条断言） | `cargo test --workspace` |
@@ -72,7 +73,7 @@ task: T-033
 ## 设计要点
 - 契约全文见 ADR-0015 第 1–4 节。本任务改公共 SPI 和内核事件，实现 PR 须调用 `reviewer` 审查。
 - 驱动组合子：与 `race_cancel`（`runtime.rs:1630`）同样手写 `Future::poll`。每次 `poll` 先查 `cancel`，再轮询工具 Future，然后检查队列；队列非空就返回 `Progress(Vec<ToolOutputDelta>)`，由外层循环逐条 `emit_event(..).await`（每条之前查 `cancel`）后再继续驱动。工具 Future 必须在组合子内部持有，不能每轮重建，否则会丢失进度并重复执行。
-- 工具 Future 返回后，组合子把结果保存在自身状态里，之后的 `poll` 不再轮询工具。排空阶段查到 `cancel` 时，返回“已完成但被取消”并带上保存的结果，由外层走 `record_cancelled_tool(&call, output)`，不能返回 `Err(Cancelled)`。
+- 工具 Future 返回后，组合子把结果保存在自身状态里，之后的 `poll` 不再轮询工具。排空阶段查到 `cancel` 时，返回“已完成但被取消”并带上保存的结果，由外层走 `record_cancelled_tool(&call, output)`，不能返回 `Err(Cancelled)`；保存的是非取消 `Err(err)` 时，出参用 `error_tool_output(&err)`，运行仍按取消收口（ADR-0015 第 2 节）。
 - `ToolProgress` 的 `emit` 只做“加锁、合并或追加、取出 `Waker`、出锁后唤醒”，不分配异步任务。组合子在同一临界区内检查队列为空并登记 `Waker`。`noop()` 内部是 `None`，`emit` 直接返回；`from_fn` 直接调用回调，不经过队列。
 - `tool-terminal` 的推送节奏放在读协程里：读到字节后先写入捕获缓冲，再交给增量编码器；编码器按截止时间或累计字节决定是否 `emit`。读协程永不等待消费方，`emit` 不阻塞，因此子进程不会因为 UI 慢而写阻塞。
 - 签名迁移以机械替换为主（约 70 处调用、17 处实现），预计这部分约 150 行。加上核心逻辑和测试，总 diff 预计约 450 行，略超 400 行上限：签名迁移无法再拆，拆开后中间状态无法编译；新增测试约占一半。审查时按“签名迁移 / 内核 / 终端”三段阅读。

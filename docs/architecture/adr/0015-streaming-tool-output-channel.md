@@ -39,7 +39,7 @@ updated: 2026-12-04
   - 单次调用中排队未发出的文本超过 `256 KiB` 后，新增量直接丢弃。只影响实时显示，最终 `ToolOutput` 不受影响。
 - 取消分两种情况，两者都立即丢弃队列中尚未发出的增量、关闭句柄，此后不再发该调用的 `ToolOutputDelta`，也不发 `ToolCallFinished`，Trace 记 `TraceToolStatus::Cancelled`（ADR-0011 第 1 节，`T-026`）：
   - 工具尚未返回：丢弃工具 Future（保持 `ProcessTreeGuard` 的 `Drop` 清理语义），出参为内核取消文案 `cancelled_tool_output()`，与现状一致。
-  - 工具已返回、处于排空阶段：沿用现有“工具已执行完毕则保留真实输出”的取消路径（`runtime.rs:1019-1025`），以保存下来的真实输出调用 `record_cancelled_tool` 并写入 `ToolResult`。否则像 `git commit` 这类已产生副作用的命令会被记成“已取消”，下一轮模型会误判提交没有发生。
+  - 工具已返回、处于排空阶段：沿用现有“工具已执行完毕则保留真实输出”的取消路径（`runtime.rs:1019-1025`），以保存下来的真实输出调用 `record_cancelled_tool` 并写入 `ToolResult`。否则像 `git commit` 这类已产生副作用的命令会被记成“已取消”，下一轮模型会误判提交没有发生。保存的结果是非取消的 `Err(err)` 时，以 `error_tool_output(&err)` 作为出参调用 `record_cancelled_tool`，运行按用户取消收口（`RunFinished(Cancelled)`），不走 `finish_failed`，也保留错误原因。
 - 失败：`execute` 返回非取消的 `Err` 时，先发完已入队的增量，再走现有 `finish_failed` 路径。
 
 ### 3. 持久化与模型可见性
@@ -61,12 +61,13 @@ updated: 2026-12-04
 - 分片会把密钥切开，比如 `api_` 和 `key=sk-…` 落在两个增量里，逐片脱敏就会漏掉。因此宿主按 `(tool_use_id, channel)` 分别维护行缓冲，两个通道互不拼接：
   - 只下发完整行（以 `\n`、`\r\n` 或单独的 `\r` 结尾），每行经 `storage_sqlite::redact_text` 与 `redact_sensitive_text` 处理后再下发；
   - 跨行结构用抑制态兜住，抑制期间的行一律不下发，结束时以一行 `[REDACTED]` 代替：
-    - 一行中**任意位置**出现 `-----BEGIN ` 且该行含 `PRIVATE KEY`（含 `PGP PRIVATE KEY BLOCK`），即进入抑制态，直到含 `-----END ` 的行为止。该行 `-----BEGIN` 之前的部分照常脱敏下发，因此 `PRIVATE_KEY="-----BEGIN RSA PRIVATE KEY-----` 这类带键前缀的块也会被抑制；
-    - 敏感键后紧跟的引号值在本行未闭合（`password="abc` 换行 `def"`），即进入抑制态，直到出现闭合同种引号的行为止；
+    - 一行中**任意位置**出现 `-----BEGIN ` 且该行含 `PRIVATE KEY`（含 `PGP PRIVATE KEY BLOCK`）、同一行内没有对应的 `-----END `，即进入抑制态。该行 `-----BEGIN` 之前的部分照常脱敏下发，因此 `PRIVATE_KEY="-----BEGIN RSA PRIVATE KEY-----` 这类带键前缀的块也会被抑制。同一行内 BEGIN…END 都出现（如 JSON 里用 `\n` 转义的 `private_key`）时由 `redact_text` 行内替换，不进入抑制态；
+    - PEM 抑制态在遇到含 `-----END ` 的行时结束（该行一并抑制）；后续行不是 PEM 内容（base64 字符集 `[A-Za-z0-9+/=]`、空行、`Proc-Type:`/`DEK-Info:` 头之外的行）时也立即结束，该行照常脱敏下发。没有 END 的残缺 BEGIN（例如 `grep "PRIVATE KEY"` 的结果）因此不会吞掉之后的全部输出；
+    - 敏感键后紧跟的引号值在本行未闭合（`password="abc` 换行 `def"`），即进入抑制态，直到出现闭合同种引号的行为止。是否“敏感键后未闭合引号”由 `storage-sqlite` 导出的单一判断函数（如 `pub fn unclosed_secret_quote(line: &str) -> Option<char>`）给出，`src-tauri` 不复制敏感键表，避免两份表各自演进；
   - 未结束的行超过 `8 KiB` 时丢弃，改为下发一行 `[实时输出已省略过长行]`；
   - 收到该调用的 `ToolCallFinished` 或本次运行的 `RunFinished` 时清空缓冲与抑制态，不补发残行，完整内容以最终输出为准。
 - 行缓冲脱敏的强度不得弱于整段 `redact_text`：凡是 `redact_text(全文)` 中不再出现的原始秘密子串，在把全文按任意字节边界切成两片、经行缓冲下发后的拼接结果中也不得出现（性质测试，见“如何机械地守住”）。
-- 最终输出与 Trace 共用的 `storage_sqlite::redact_text` 补一条规则：不跟在敏感键之后的裸 PEM 私钥块（`-----BEGIN … PRIVATE KEY-----` 到 `-----END … -----`）同样整块替换为 `[REDACTED]`。现状只在敏感键之后处理 PEM（`crates/storage-sqlite/src/redact.rs:773`），`cat ~/.ssh/id_rsa` 的最终输出会原样进时间轴和 Trace；不补的话，实时侧打了码，`tool_call_finished` 到达后又被最终输出原文替换。这一条属于 [ADR-0008](0008-sqlite-storage-schema-and-trace-redaction.md) 第 5 节脱敏清单的加强，其余规则不变。
+- 最终输出与 Trace 共用的 `storage_sqlite::redact_text` 补一条规则：不跟在敏感键之后的裸 PEM 私钥块（`-----BEGIN … PRIVATE KEY-----` 到 `-----END … -----`）同样整块替换为 `[REDACTED]`；块的边界与上文抑制态一致（到 END 行为止，或遇到第一条非 PEM 内容的行为止），找不到 END 时不替换到全文末尾。现状只在敏感键之后处理 PEM（`crates/storage-sqlite/src/redact.rs:773`），`cat ~/.ssh/id_rsa` 的最终输出会原样进时间轴和 Trace；不补的话，实时侧打了码，`tool_call_finished` 到达后又被最终输出原文替换。这一条属于 [ADR-0008](0008-sqlite-storage-schema-and-trace-redaction.md) 第 5 节脱敏清单的加强，其余规则不变。
 
 ### 6. 前端
 
