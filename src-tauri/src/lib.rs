@@ -5,6 +5,7 @@ mod commands;
 mod config;
 mod dto;
 mod keychain;
+mod navigation;
 mod policy_config;
 mod runtime;
 mod session_projection;
@@ -56,6 +57,7 @@ pub use dto::{
 pub use keychain::{
     DEFAULT_SERVICE_NAME, KeychainCredentialStore, KeychainDriver, OsKeychainDriver,
 };
+pub use navigation::is_app_navigation;
 pub use policy_config::{
     CONTROLLED_BUILTIN_TOOLS, POLICY_CONFIG_FILENAME, PersistentPolicyConfig,
     derive_policy_path_from_config, load_policy_config_or_default, save_policy_config_atomic,
@@ -70,13 +72,17 @@ pub use workspace::validate_and_canonicalize_workspace_root;
 
 /// 按 `tauri.conf.json` 主窗口配置构造跨平台主窗口：
 /// macOS 启用 `Overlay` 原生交通灯并隐藏原生标题文字；Windows/Linux 维持 `decorations: false`。
+/// 纵深防御：WebView 只能在应用自身来源内导航，新窗口请求（中键、`target=_blank`、`window.open`）一律拒绝，
+/// 外链只能经前端 opener 服务在系统浏览器中打开。
 fn build_main_window<R: tauri::Runtime>(
     app: &tauri::AppHandle<R>,
 ) -> tauri::Result<Option<tauri::WebviewWindow<R>>> {
     let Some(window_config) = app.config().app.windows.first() else {
         return Ok(None);
     };
-    let window_builder = tauri::WebviewWindowBuilder::from_config(app, window_config)?;
+    let window_builder = tauri::WebviewWindowBuilder::from_config(app, window_config)?
+        .on_navigation(is_app_navigation)
+        .on_new_window(|_url, _features| tauri::webview::NewWindowResponse::Deny);
     #[cfg(target_os = "macos")]
     let window_builder = window_builder
         .decorations(true)
@@ -101,6 +107,7 @@ pub fn configure_builder<R: tauri::Runtime>(
     }
     builder
         .plugin(tauri_plugin_dialog::init())
+        .plugin(tauri_plugin_opener::init())
         .setup(move |app| {
             if !has_injected {
                 let config_path = app
