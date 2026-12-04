@@ -8,7 +8,7 @@ use std::future::Future;
 use std::num::NonZeroU32;
 use std::pin::Pin;
 use std::sync::atomic::{AtomicU64, Ordering};
-use std::sync::{Arc, OnceLock};
+use std::sync::{Arc, Mutex, OnceLock};
 use std::task::{Context as TaskContext, Poll};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
@@ -22,11 +22,13 @@ use crate::ir::{
     AgentEvent, ApprovalDecision, ApprovalRequest, ContentBlock, Message, ModelRequest,
     ModelResponse, ModelStreamEvent, ReasoningConfig, RiskLevel, Role, RunOutcome, RunResult,
     SessionRecord, StopReason, StoredMessage, TokenUsage, ToolDefinition, ToolOutput,
-    ToolResultContent, TraceEntry, TraceStepStatus, TraceToolRecord, TraceToolStatus,
+    ToolOutputDelta, ToolResultContent, TraceEntry, TraceStepStatus, TraceToolRecord,
+    TraceToolStatus,
 };
 use crate::spi::{
     ApprovalHandler, BoxFuture, Context, ContextInput, Hook, ModelProvider, ModelStream,
-    PreparedContext, Storage, Tool, ToolCallContext, ToolHookDecision,
+    PreparedContext, ProgressQueue, Storage, Tool, ToolCallContext, ToolHookDecision, ToolProgress,
+    lock_queue,
 };
 
 /// 发起单轮 ReAct 执行的输入请求。
@@ -956,9 +958,63 @@ impl AgentRuntime {
                 }
 
                 let exec_started = Instant::now();
-                let executed =
-                    race_cancel(&cancel, tool.execute(call.clone(), cancel.clone())).await;
-                let exec_ms = duration_to_ms(exec_started.elapsed());
+                let queue = Arc::new(Mutex::new(ProgressQueue::default()));
+                let mut drive = ToolDrive::new(
+                    &cancel,
+                    Arc::clone(&queue),
+                    tool.execute(
+                        call.clone(),
+                        cancel.clone(),
+                        ToolProgress::from_queue(Arc::clone(&queue)),
+                    ),
+                );
+                let driven = 'drive: loop {
+                    match std::future::poll_fn(|cx| drive.poll_step(cx)).await {
+                        DriveStep::Deltas(batch) => {
+                            for delta in batch {
+                                // 每条增量发出前复查取消，批量中途取消即停发（ADR-0015 第 2 节）。
+                                if cancel.is_cancelled() {
+                                    break 'drive drive.abort();
+                                }
+                                emit_event(
+                                    &self.hooks,
+                                    &mut event_sink,
+                                    AgentEvent::ToolOutputDelta {
+                                        session_id: session_id.clone(),
+                                        step_index,
+                                        tool_use_id: call.tool_use_id.clone(),
+                                        channel: delta.channel,
+                                        text: delta.text,
+                                    },
+                                )
+                                .await;
+                            }
+                        }
+                        DriveStep::Finished(result) => break DriveOutcome::Finished(result),
+                        DriveStep::Cancelled => break drive.abort(),
+                    }
+                };
+                let exec_ms = duration_to_ms(drive.exec_elapsed(exec_started));
+                drop(drive);
+                let executed = match driven {
+                    DriveOutcome::Finished(result) => result,
+                    DriveOutcome::Cancelled(None | Some(Err(CoreError::Cancelled))) => {
+                        step.record_cancelled_tool(&call, cancelled_tool_output(), exec_ms);
+                        cancelled_in_tools = true;
+                        break;
+                    }
+                    DriveOutcome::Cancelled(Some(saved)) => {
+                        // 工具已返回、排空阶段被取消：保留真实结果，避免已产生副作用的命令被记成“已取消”。
+                        let output = match saved {
+                            Ok(output) => output,
+                            Err(err) => error_tool_output(&err),
+                        };
+                        step.record_cancelled_tool(&call, output.clone(), exec_ms);
+                        tool_result_blocks.push(tool_result_block(call.tool_use_id, output));
+                        cancelled_in_tools = true;
+                        break;
+                    }
+                };
                 let mut output = match executed {
                     Ok(output) => output,
                     Err(CoreError::Cancelled) => {
@@ -1654,6 +1710,93 @@ where
             return Poll::Ready(Err(CoreError::Cancelled));
         }
         Pin::new(&mut this.inner).poll(cx)
+    }
+}
+
+/// 驱动组合子单次推进的结果。
+enum DriveStep {
+    /// 队列中取出的一批增量，由外层逐条发出后再继续推进。
+    Deltas(Vec<ToolOutputDelta>),
+    /// 工具已返回且队列已排空。
+    Finished(Result<ToolOutput, CoreError>),
+    /// 推进时发现取消。
+    Cancelled,
+}
+
+/// 一次工具调用的最终走向。
+enum DriveOutcome {
+    Finished(Result<ToolOutput, CoreError>),
+    /// 被取消；`Some` 表示工具已返回、在排空阶段被取消时保存的结果。
+    Cancelled(Option<Result<ToolOutput, CoreError>>),
+}
+
+/// 把工具 Future 与进度队列放在同一个手写 `poll` 里推进（ADR-0015 第 2 节）。
+///
+/// 工具 Future 在组合子内部持有、不随每轮重建；返回后结果保存在 `result` 里，此后只排空队列。
+struct ToolDrive<F> {
+    cancel: CancelFuture,
+    queue: Arc<Mutex<ProgressQueue>>,
+    tool: Option<F>,
+    result: Option<Result<ToolOutput, CoreError>>,
+    returned_at: Option<Instant>,
+}
+
+impl<F> ToolDrive<F>
+where
+    F: Future<Output = Result<ToolOutput, CoreError>> + Unpin,
+{
+    fn new(cancel: &CancelToken, queue: Arc<Mutex<ProgressQueue>>, tool: F) -> Self {
+        Self {
+            cancel: cancel.cancelled(),
+            queue,
+            tool: Some(tool),
+            result: None,
+            returned_at: None,
+        }
+    }
+
+    fn poll_step(&mut self, cx: &mut TaskContext<'_>) -> Poll<DriveStep> {
+        if Pin::new(&mut self.cancel).poll(cx).is_ready() {
+            return Poll::Ready(DriveStep::Cancelled);
+        }
+        if let Some(tool) = self.tool.as_mut()
+            && let Poll::Ready(result) = Pin::new(tool).poll(cx)
+        {
+            self.tool = None;
+            self.result = Some(result);
+            self.returned_at = Some(Instant::now());
+            lock_queue(&self.queue).close();
+        }
+        let batch = lock_queue(&self.queue).take_or_register(cx.waker());
+        if !batch.is_empty() {
+            return Poll::Ready(DriveStep::Deltas(batch));
+        }
+        match self.result.take() {
+            Some(result) => Poll::Ready(DriveStep::Finished(result)),
+            None => Poll::Pending,
+        }
+    }
+
+    /// 取消：丢弃工具 Future（保留其 `Drop` 清理语义）与未发出的增量，返回已保存的结果。
+    fn abort(&mut self) -> DriveOutcome {
+        self.tool = None;
+        lock_queue(&self.queue).close_and_clear();
+        DriveOutcome::Cancelled(self.result.take())
+    }
+
+    /// 工具执行耗时：已返回时截止到返回时刻，不含排空阶段的 Hook 耗时。
+    fn exec_elapsed(&self, started: Instant) -> Duration {
+        self.returned_at.map_or_else(
+            || started.elapsed(),
+            |at| at.saturating_duration_since(started),
+        )
+    }
+}
+
+impl<F> Drop for ToolDrive<F> {
+    fn drop(&mut self) {
+        // 句柄可能被工具保存到返回之后，关闭队列使后续 `emit` 成为空操作。
+        lock_queue(&self.queue).close_and_clear();
     }
 }
 

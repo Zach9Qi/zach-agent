@@ -19,8 +19,8 @@ use agent_core::{
     ModelStreamEvent, PartialUsage, PreparedContext, ProtocolKind, ReasoningOpaque,
     ResponseAccumulator, RiskLevel, Role, RunOutcome, SessionRecord, StopReason, Storage,
     StoredMessage, StreamBlockDelta, StreamBlockKind, TokenUsage, Tool, ToolCallContext,
-    ToolDefinition, ToolHookDecision, ToolOutput, ToolResultContent, TraceEntry, TraceStepStatus,
-    TraceToolStatus, TurnRequest,
+    ToolDefinition, ToolHookDecision, ToolOutput, ToolOutputChannel, ToolOutputDelta, ToolProgress,
+    ToolResultContent, TraceEntry, TraceStepStatus, TraceToolStatus, TurnRequest,
 };
 use futures_core::Stream;
 use serde_json::json;
@@ -366,6 +366,7 @@ impl Tool for MockTool {
         &self,
         _call: ToolCallContext,
         _cancel: CancelToken,
+        _progress: agent_core::ToolProgress,
     ) -> BoxFuture<'_, Result<ToolOutput, CoreError>> {
         self.call_count.fetch_add(1, Ordering::SeqCst);
         if let Some(log) = &self.order_log {
@@ -820,6 +821,13 @@ fn event_kind_label(event: &AgentEvent) -> String {
             approved,
             ..
         } => format!("ApprovalResolved({step_index},{tool_use_id},{approved})"),
+        AgentEvent::ToolOutputDelta {
+            step_index,
+            tool_use_id,
+            channel,
+            text,
+            ..
+        } => format!("ToolOutputDelta({step_index},{tool_use_id},{channel:?},{text})"),
         AgentEvent::ToolCallFinished {
             step_index,
             tool_use_id,
@@ -4275,5 +4283,870 @@ fn unbounded_max_steps_runs_past_old_16_limit_forwards_max_output_tokens_and_can
     assert_eq!(
         event_kind_label(collector.events().last().unwrap()),
         "RunFinished(Cancelled)"
+    );
+}
+
+// --- T-033：工具执行期增量输出（ADR-0015 第 1–3 节） ---
+
+/// 增量工具的脚本动作。
+enum DeltaStep {
+    Emit(ToolOutputChannel, String),
+    /// 本次轮询返回 `Pending` 并立即自唤醒，让运行时在两次轮询之间排空队列。
+    Yield,
+    /// 挂在闸门上，只有闸门打开才被唤醒（期间不自唤醒）。
+    WaitGate(Arc<Gate>),
+    /// 永远挂起，模拟尚未返回的工具。
+    Hang,
+}
+
+fn stdout(text: &str) -> DeltaStep {
+    DeltaStep::Emit(ToolOutputChannel::Stdout, text.to_owned())
+}
+
+fn stderr(text: &str) -> DeltaStep {
+    DeltaStep::Emit(ToolOutputChannel::Stderr, text.to_owned())
+}
+
+fn text_output(text: &str) -> ToolOutput {
+    ToolOutput {
+        content: vec![ToolResultContent::Text(text.to_owned())],
+        is_error: false,
+    }
+}
+
+fn tool_error(message: &str) -> CoreError {
+    CoreError::Tool {
+        tool_name: "stream_tool".into(),
+        message: message.to_owned(),
+    }
+}
+
+#[derive(Default)]
+struct GateState {
+    open: bool,
+    entered: bool,
+    wakers: Vec<Waker>,
+}
+
+/// 跨线程闸门：等待方挂起时登记 `Waker` 并通知测试线程“已进入”，打开时统一唤醒。
+#[derive(Default)]
+struct Gate {
+    state: Mutex<GateState>,
+    entered_cv: Condvar,
+}
+
+impl Gate {
+    fn new() -> Arc<Self> {
+        Arc::new(Self::default())
+    }
+
+    fn poll_open(&self, cx: &mut TaskContext<'_>) -> bool {
+        let mut state = self.state.lock().expect("gate lock");
+        if state.open {
+            return true;
+        }
+        state.entered = true;
+        state.wakers.push(cx.waker().clone());
+        self.entered_cv.notify_all();
+        false
+    }
+
+    fn wait_entered(&self) {
+        let deadline = Instant::now() + Duration::from_secs(5);
+        let mut state = self.state.lock().expect("gate lock");
+        while !state.entered {
+            let now = Instant::now();
+            assert!(now < deadline, "等待方未在 5 秒内挂到闸门上");
+            state = self
+                .entered_cv
+                .wait_timeout(state, deadline - now)
+                .expect("gate wait")
+                .0;
+        }
+    }
+
+    fn open(&self) {
+        let wakers = {
+            let mut state = self.state.lock().expect("gate lock");
+            state.open = true;
+            std::mem::take(&mut state.wakers)
+        };
+        for waker in wakers {
+            waker.wake();
+        }
+    }
+}
+
+struct GateWait(Arc<Gate>);
+
+impl Future for GateWait {
+    type Output = ();
+
+    fn poll(self: Pin<&mut Self>, cx: &mut TaskContext<'_>) -> Poll<()> {
+        if self.0.poll_open(cx) {
+            Poll::Ready(())
+        } else {
+            Poll::Pending
+        }
+    }
+}
+
+struct ScriptedDeltas {
+    steps: VecDeque<DeltaStep>,
+    progress: ToolProgress,
+    result: Option<Result<ToolOutput, CoreError>>,
+}
+
+impl Future for ScriptedDeltas {
+    type Output = Result<ToolOutput, CoreError>;
+
+    fn poll(self: Pin<&mut Self>, cx: &mut TaskContext<'_>) -> Poll<Self::Output> {
+        let this = self.get_mut();
+        while let Some(step) = this.steps.pop_front() {
+            match step {
+                DeltaStep::Emit(channel, text) => {
+                    this.progress.emit(ToolOutputDelta { channel, text });
+                }
+                DeltaStep::Yield => {
+                    cx.waker().wake_by_ref();
+                    return Poll::Pending;
+                }
+                DeltaStep::WaitGate(gate) => {
+                    if !gate.poll_open(cx) {
+                        this.steps.push_front(DeltaStep::WaitGate(gate));
+                        return Poll::Pending;
+                    }
+                }
+                DeltaStep::Hang => {
+                    this.steps.push_front(DeltaStep::Hang);
+                    return Poll::Pending;
+                }
+            }
+        }
+        Poll::Ready(this.result.take().expect("工具 Future 完成后不应再被轮询"))
+    }
+}
+
+/// 按脚本 `emit` 增量再返回固定结果的工具；保存收到的 `ToolProgress` 供测试在返回后继续调用。
+struct StreamingTool {
+    steps: Mutex<Option<Vec<DeltaStep>>>,
+    result: Result<ToolOutput, CoreError>,
+    saved: Mutex<Option<ToolProgress>>,
+}
+
+impl StreamingTool {
+    fn new(steps: Vec<DeltaStep>, result: Result<ToolOutput, CoreError>) -> Arc<Self> {
+        Arc::new(Self {
+            steps: Mutex::new(Some(steps)),
+            result,
+            saved: Mutex::new(None),
+        })
+    }
+
+    fn saved_progress(&self) -> ToolProgress {
+        self.saved
+            .lock()
+            .expect("saved progress lock")
+            .clone()
+            .expect("工具尚未执行")
+    }
+}
+
+impl Tool for StreamingTool {
+    fn definition(&self) -> ToolDefinition {
+        ToolDefinition {
+            name: "stream_tool".into(),
+            description: "按脚本输出增量的测试工具".into(),
+            input_schema: json!({ "type": "object" }),
+            strict: None,
+        }
+    }
+
+    fn execute(
+        &self,
+        _call: ToolCallContext,
+        _cancel: CancelToken,
+        progress: ToolProgress,
+    ) -> BoxFuture<'_, Result<ToolOutput, CoreError>> {
+        *self.saved.lock().expect("saved progress lock") = Some(progress.clone());
+        let steps = self
+            .steps
+            .lock()
+            .expect("steps lock")
+            .take()
+            .expect("增量工具只应执行一次");
+        Box::pin(ScriptedDeltas {
+            steps: steps.into(),
+            progress,
+            result: Some(self.result.clone()),
+        })
+    }
+}
+
+/// 第 `nth` 个（从 1 计）`ToolOutputDelta` 到达 Hook 时触发取消。
+struct CancelOnDelta {
+    source: CancelSource,
+    nth: usize,
+    seen: AtomicUsize,
+}
+
+impl CancelOnDelta {
+    fn new(source: &CancelSource, nth: usize) -> Arc<Self> {
+        Arc::new(Self {
+            source: source.clone(),
+            nth,
+            seen: AtomicUsize::new(0),
+        })
+    }
+}
+
+impl Hook for CancelOnDelta {
+    fn on_event<'a>(&'a self, event: &'a AgentEvent) -> BoxFuture<'a, ()> {
+        if matches!(event, AgentEvent::ToolOutputDelta { .. })
+            && self.seen.fetch_add(1, Ordering::SeqCst) + 1 == self.nth
+        {
+            self.source.cancel();
+        }
+        Box::pin(std::future::ready(()))
+    }
+}
+
+/// 首个 `ToolOutputDelta` 到达时把 `on_event` 挂在闸门上，阻止运行时继续排空。
+struct HangOnFirstDelta {
+    gate: Arc<Gate>,
+    fired: AtomicBool,
+}
+
+impl Hook for HangOnFirstDelta {
+    fn on_event<'a>(&'a self, event: &'a AgentEvent) -> BoxFuture<'a, ()> {
+        if matches!(event, AgentEvent::ToolOutputDelta { .. })
+            && !self.fired.swap(true, Ordering::SeqCst)
+        {
+            return Box::pin(GateWait(Arc::clone(&self.gate)));
+        }
+        Box::pin(std::future::ready(()))
+    }
+}
+
+/// 记录 `after_tool` 收到的输出，并在该阶段通过工具保存的句柄再 `emit` 一次。
+struct AfterToolProbe {
+    tool: Arc<StreamingTool>,
+    outputs: Mutex<Vec<ToolOutput>>,
+}
+
+impl Hook for AfterToolProbe {
+    fn after_tool<'a>(
+        &'a self,
+        _call: &'a ToolCallContext,
+        output: &'a mut ToolOutput,
+    ) -> BoxFuture<'a, Result<(), CoreError>> {
+        self.outputs
+            .lock()
+            .expect("after_tool outputs lock")
+            .push(output.clone());
+        self.tool.saved_progress().emit(ToolOutputDelta {
+            channel: ToolOutputChannel::Stdout,
+            text: "late-in-after-tool".into(),
+        });
+        Box::pin(std::future::ready(Ok(())))
+    }
+}
+
+fn stream_runtime(tool: &Arc<StreamingTool>, storage: &Arc<RecordingStorage>) -> AgentRuntime {
+    let provider = ScriptedProvider::from_event_batches(vec![
+        tool_use_stream(&[("tu_1", "stream_tool", "{}")], PartialUsage::default()),
+        text_only_stream("done", PartialUsage::default(), StopReason::EndTurn),
+    ]);
+    AgentRuntime::new(provider)
+        .with_tools(vec![Arc::clone(tool) as Arc<dyn Tool>])
+        .with_storage(Arc::clone(storage) as Arc<dyn Storage>)
+}
+
+fn run_stream(
+    runtime: &AgentRuntime,
+    session_id: &str,
+    cancel: CancelToken,
+) -> (Result<agent_core::RunResult, CoreError>, Vec<AgentEvent>) {
+    let mut events = Vec::new();
+    let result = block_on_with_timeout(
+        runtime.run_turn_with_sink(
+            TurnRequest::new(session_id, "mock-model", vec![user_text("x")]),
+            cancel,
+            |ev| events.push(ev.clone()),
+        ),
+        Duration::from_secs(5),
+    );
+    (result, events)
+}
+
+fn deltas_of(events: &[AgentEvent]) -> Vec<(ToolOutputChannel, String)> {
+    events
+        .iter()
+        .filter_map(|ev| match ev {
+            AgentEvent::ToolOutputDelta { channel, text, .. } => Some((*channel, text.clone())),
+            _ => None,
+        })
+        .collect()
+}
+
+/// 从 `ToolCallStarted(0,tu_1)` 开始到本次运行结束的事件标签，去掉无关的模型流事件。
+fn tool_phase_labels(events: &[AgentEvent]) -> Vec<String> {
+    let labels: Vec<String> = events.iter().map(event_kind_label).collect();
+    let start = labels
+        .iter()
+        .position(|label| label == "ToolCallStarted(0,tu_1)")
+        .expect("缺少 ToolCallStarted");
+    labels[start..]
+        .iter()
+        .filter(|label| !label.starts_with("ModelStream") && !label.starts_with("ModelCompleted"))
+        .cloned()
+        .collect()
+}
+
+fn has_tool_finished(events: &[AgentEvent]) -> bool {
+    events
+        .iter()
+        .any(|ev| matches!(ev, AgentEvent::ToolCallFinished { .. }))
+}
+
+#[test]
+fn tool_output_deltas_are_ordered_between_started_and_finished() {
+    let tool = StreamingTool::new(
+        vec![stdout("a"), stderr("b"), stdout("c")],
+        Ok(text_output("X")),
+    );
+    let storage = RecordingStorage::new();
+    let runtime = stream_runtime(&tool, &storage);
+    let (result, events) = run_stream(&runtime, "sess_delta_order", CancelSource::new().token());
+    assert_eq!(result.expect("运行应成功").outcome, RunOutcome::Completed);
+
+    let labels = tool_phase_labels(&events);
+    assert_eq!(
+        labels[..5],
+        [
+            "ToolCallStarted(0,tu_1)",
+            "ToolOutputDelta(0,tu_1,Stdout,a)",
+            "ToolOutputDelta(0,tu_1,Stderr,b)",
+            "ToolOutputDelta(0,tu_1,Stdout,c)",
+            "ToolCallFinished(0,tu_1)",
+        ]
+    );
+    assert_eq!(labels[5], "StepFinished(0)");
+    let finished_output = events.iter().find_map(|ev| match ev {
+        AgentEvent::ToolCallFinished { output, .. } => Some(output.clone()),
+        _ => None,
+    });
+    assert_eq!(finished_output, Some(text_output("X")));
+    let delta = events
+        .iter()
+        .find(|ev| matches!(ev, AgentEvent::ToolOutputDelta { .. }))
+        .expect("应有增量");
+    assert_eq!(
+        serde_json::to_value(delta).expect("序列化增量事件"),
+        json!({
+            "type": "tool_output_delta",
+            "session_id": "sess_delta_order",
+            "step_index": 0,
+            "tool_use_id": "tu_1",
+            "channel": "stdout",
+            "text": "a",
+        })
+    );
+}
+
+#[test]
+fn tool_output_deltas_wait_for_approval() {
+    let tool = StreamingTool::new(vec![stdout("a"), stderr("b")], Ok(text_output("X")));
+    let storage = RecordingStorage::new();
+    let runtime = stream_runtime(&tool, &storage)
+        .with_hooks(vec![
+            PolicyHook::for_all(ToolHookDecision::RequireApproval {
+                reason: "需确认".into(),
+                risk_level: RiskLevel::Low,
+            }) as Arc<dyn Hook>,
+        ])
+        .with_approval_handler(
+            Arc::new(FixedApprovalHandler(Ok(ApprovalDecision::Approve)))
+                as Arc<dyn ApprovalHandler>,
+        );
+    let (result, events) = run_stream(&runtime, "sess_delta_approval", CancelSource::new().token());
+    assert_eq!(result.expect("运行应成功").outcome, RunOutcome::Completed);
+
+    let labels = tool_phase_labels(&events);
+    assert_eq!(
+        labels[..6],
+        [
+            "ToolCallStarted(0,tu_1)",
+            "ApprovalRequested(0,tu_1)",
+            "ApprovalResolved(0,tu_1,true)",
+            "ToolOutputDelta(0,tu_1,Stdout,a)",
+            "ToolOutputDelta(0,tu_1,Stderr,b)",
+            "ToolCallFinished(0,tu_1)",
+        ]
+    );
+}
+
+#[test]
+fn adjacent_same_channel_deltas_are_merged() {
+    let steps: Vec<DeltaStep> = (0..1000u32)
+        .map(|i| stdout(&(i % 10).to_string()))
+        .collect();
+    let expected: String = (0..1000u32).map(|i| (i % 10).to_string()).collect();
+    let tool = StreamingTool::new(steps, Ok(text_output("X")));
+    let storage = RecordingStorage::new();
+    let runtime = stream_runtime(&tool, &storage);
+    let (result, events) = run_stream(&runtime, "sess_delta_merge", CancelSource::new().token());
+    assert_eq!(result.expect("运行应成功").outcome, RunOutcome::Completed);
+
+    let deltas = deltas_of(&events);
+    assert!(
+        deltas.len() < 1000,
+        "同一轮询内的相邻同通道增量必须合并，实际 {} 条",
+        deltas.len()
+    );
+    assert!(
+        deltas
+            .iter()
+            .all(|(channel, _)| *channel == ToolOutputChannel::Stdout)
+    );
+    let joined: String = deltas.into_iter().map(|(_, text)| text).collect();
+    assert_eq!(joined.len(), 1000);
+    assert_eq!(joined, expected);
+}
+
+#[test]
+fn queued_delta_bytes_are_capped_at_256_kib() {
+    const CHUNK: usize = 1024;
+    const CAP: usize = 256 * 1024;
+    let tool_gate = Gate::new();
+    let hook_gate = Gate::new();
+    let tool = StreamingTool::new(
+        vec![stdout("a"), DeltaStep::WaitGate(Arc::clone(&tool_gate))],
+        Ok(text_output("X-final")),
+    );
+    let storage = RecordingStorage::new();
+    let runtime = stream_runtime(&tool, &storage).with_hooks(vec![Arc::new(HangOnFirstDelta {
+        gate: Arc::clone(&hook_gate),
+        fired: AtomicBool::new(false),
+    }) as Arc<dyn Hook>]);
+
+    let (result, events) = thread::scope(|scope| {
+        scope.spawn(|| {
+            // Hook 挂起期间运行时不排空队列：300 KiB 全部进入同一次排队。
+            hook_gate.wait_entered();
+            let progress = tool.saved_progress();
+            for _ in 0..300 {
+                progress.emit(ToolOutputDelta {
+                    channel: ToolOutputChannel::Stdout,
+                    text: "y".repeat(CHUNK),
+                });
+            }
+            tool_gate.open();
+            hook_gate.open();
+        });
+        run_stream(&runtime, "sess_delta_cap", CancelSource::new().token())
+    });
+    assert_eq!(result.expect("运行应成功").outcome, RunOutcome::Completed);
+
+    let deltas = deltas_of(&events);
+    assert_eq!(deltas[0].1, "a");
+    let flooded: usize = deltas[1..].iter().map(|(_, text)| text.len()).sum();
+    assert!(
+        flooded <= CAP + CHUNK,
+        "排队增量超过 256 KiB 后必须丢弃，实际发出 {flooded} 字节"
+    );
+    assert!(
+        flooded >= CAP,
+        "上限内的增量不得丢弃，实际发出 {flooded} 字节"
+    );
+    let finished_output = events.iter().find_map(|ev| match ev {
+        AgentEvent::ToolCallFinished { output, .. } => Some(output.clone()),
+        _ => None,
+    });
+    assert_eq!(finished_output, Some(text_output("X-final")));
+    assert_eq!(
+        storage.traces()[0].tool_calls[0].output,
+        text_output("X-final")
+    );
+}
+
+#[test]
+fn oversized_single_delta_is_truncated_on_utf8_boundary_and_latches_cap() {
+    const CAP: usize = 256 * 1024;
+    let tool_gate = Gate::new();
+    let hook_gate = Gate::new();
+    let tool = StreamingTool::new(
+        vec![stdout("a"), DeltaStep::WaitGate(Arc::clone(&tool_gate))],
+        Ok(text_output("X-final")),
+    );
+    let storage = RecordingStorage::new();
+    let runtime = stream_runtime(&tool, &storage).with_hooks(vec![Arc::new(HangOnFirstDelta {
+        gate: Arc::clone(&hook_gate),
+        fired: AtomicBool::new(false),
+    }) as Arc<dyn Hook>]);
+
+    let (result, events) = thread::scope(|scope| {
+        scope.spawn(|| {
+            hook_gate.wait_entered();
+            let progress = tool.saved_progress();
+            // 单条 300 KiB 多字节 UTF-8 增量（3 字节/字），切在 256 KiB 时正好落在字符内部，
+            // 且后续小增量不得在触顶后乱序插入。
+            let giant = "中".repeat(100_000);
+            progress.emit(ToolOutputDelta {
+                channel: ToolOutputChannel::Stdout,
+                text: giant,
+            });
+            progress.emit(ToolOutputDelta {
+                channel: ToolOutputChannel::Stdout,
+                text: "TAIL_MUST_DROP".into(),
+            });
+            tool_gate.open();
+            hook_gate.open();
+        });
+        run_stream(&runtime, "sess_giant_delta", CancelSource::new().token())
+    });
+    assert_eq!(result.expect("运行应成功").outcome, RunOutcome::Completed);
+
+    let deltas = deltas_of(&events);
+    assert_eq!(deltas[0].1, "a");
+    let flooded: String = deltas[1..].iter().map(|(_, text)| text.as_str()).collect();
+    assert!(
+        flooded.len() <= CAP,
+        "单条超大增量亦不得突破 256 KiB：{}",
+        flooded.len()
+    );
+    assert!(
+        flooded.len() >= CAP - 3,
+        "应按 UTF-8 字符边界保留尽量多的前缀：{}",
+        flooded.len()
+    );
+    assert!(
+        flooded.chars().all(|ch| ch == '中'),
+        "截断后不得残留尾随小增量"
+    );
+}
+
+#[test]
+fn emit_after_execute_returns_is_noop() {
+    let hook_gate = Gate::new();
+    let tool = StreamingTool::new(vec![stdout("a")], Ok(text_output("X")));
+    let probe = Arc::new(AfterToolProbe {
+        tool: Arc::clone(&tool),
+        outputs: Mutex::new(Vec::new()),
+    });
+    let storage = RecordingStorage::new();
+    let runtime = stream_runtime(&tool, &storage).with_hooks(vec![
+        Arc::new(HangOnFirstDelta {
+            gate: Arc::clone(&hook_gate),
+            fired: AtomicBool::new(false),
+        }) as Arc<dyn Hook>,
+        Arc::clone(&probe) as Arc<dyn Hook>,
+    ]);
+
+    let (result, events) = thread::scope(|scope| {
+        scope.spawn(|| {
+            // 工具已返回 Ok(X) 且正处于排空首条增量阶段（ToolDrive 尚未 drop）：
+            // 此时通过保存的句柄 emit 必须被 queue.close() / self.closed 拦截为空操作。
+            hook_gate.wait_entered();
+            tool.saved_progress().emit(ToolOutputDelta {
+                channel: ToolOutputChannel::Stderr,
+                text: "late-during-drain".into(),
+            });
+            hook_gate.open();
+        });
+        run_stream(&runtime, "sess_delta_late", CancelSource::new().token())
+    });
+    assert_eq!(result.expect("运行应成功").outcome, RunOutcome::Completed);
+    assert!(
+        has_tool_finished(&events),
+        "排空期拦截后应正常发出 ToolCallFinished"
+    );
+
+    // 运行结束后再用保存的句柄 emit：不发事件、不 panic。
+    tool.saved_progress().emit(ToolOutputDelta {
+        channel: ToolOutputChannel::Stderr,
+        text: "late-after-run".into(),
+    });
+    assert_eq!(
+        deltas_of(&events),
+        vec![(ToolOutputChannel::Stdout, "a".to_owned())],
+        "排空阶段、after_tool 阶段与运行结束后的 emit 都必须是空操作"
+    );
+    assert_eq!(probe.outputs.lock().expect("outputs lock").len(), 1);
+}
+
+#[test]
+fn hooks_observe_tool_output_deltas() {
+    let tool = StreamingTool::new(vec![stdout("a"), stderr("b")], Ok(text_output("X")));
+    let collector = EventCollectorHook::new();
+    let storage = RecordingStorage::new();
+    let runtime =
+        stream_runtime(&tool, &storage).with_hooks(vec![Arc::clone(&collector) as Arc<dyn Hook>]);
+    let (result, events) = run_stream(&runtime, "sess_delta_hook", CancelSource::new().token());
+    assert_eq!(result.expect("运行应成功").outcome, RunOutcome::Completed);
+
+    let hook_deltas = deltas_of(&collector.events());
+    assert_eq!(
+        hook_deltas,
+        vec![
+            (ToolOutputChannel::Stdout, "a".to_owned()),
+            (ToolOutputChannel::Stderr, "b".to_owned()),
+        ]
+    );
+    assert_eq!(hook_deltas, deltas_of(&events));
+}
+
+#[test]
+fn cancel_stops_deltas_and_records_cancelled_trace() {
+    let source = CancelSource::new();
+    let tool = StreamingTool::new(
+        vec![stdout("a"), DeltaStep::Yield, stderr("b"), DeltaStep::Hang],
+        Ok(text_output("never")),
+    );
+    let storage = RecordingStorage::new();
+    let runtime = stream_runtime(&tool, &storage)
+        .with_hooks(vec![CancelOnDelta::new(&source, 2) as Arc<dyn Hook>]);
+    let (result, events) = run_stream(&runtime, "sess_delta_cancel", source.token());
+    assert_eq!(result.expect("取消返回 Ok").outcome, RunOutcome::Cancelled);
+
+    // 取消之后工具 Future 已被丢弃，保存的句柄再 emit 也不会产生事件。
+    tool.saved_progress().emit(ToolOutputDelta {
+        channel: ToolOutputChannel::Stdout,
+        text: "after-cancel".into(),
+    });
+    assert_eq!(
+        tool_phase_labels(&events),
+        [
+            "ToolCallStarted(0,tu_1)",
+            "ToolOutputDelta(0,tu_1,Stdout,a)",
+            "ToolOutputDelta(0,tu_1,Stderr,b)",
+            "RunFinished(Cancelled)",
+        ]
+    );
+    let traces = storage.traces();
+    assert_eq!(traces[0].status, TraceStepStatus::Cancelled);
+    let record = &traces[0].tool_calls[0];
+    assert_eq!(record.status, TraceToolStatus::Cancelled);
+    assert_eq!(
+        record.output.content,
+        vec![ToolResultContent::Text(CANCELLED_TEXT.into())]
+    );
+}
+
+#[test]
+fn cancel_during_post_return_drain_keeps_real_output() {
+    let source = CancelSource::new();
+    let hook_gate = Gate::new();
+    let tool = StreamingTool::new(
+        vec![stdout("a"), stderr("b"), stdout("c")],
+        Ok(text_output("X-real")),
+    );
+    let storage = RecordingStorage::new();
+    let runtime = stream_runtime(&tool, &storage).with_hooks(vec![Arc::new(HangOnFirstDelta {
+        gate: Arc::clone(&hook_gate),
+        fired: AtomicBool::new(false),
+    }) as Arc<dyn Hook>]);
+
+    let (result, events) = thread::scope(|scope| {
+        scope.spawn(|| {
+            // 工具已返回、首个增量的 on_event 挂起时取消，再放行 Hook。
+            hook_gate.wait_entered();
+            source.cancel();
+            hook_gate.open();
+        });
+        run_stream(&runtime, "sess_delta_drain_cancel", source.token())
+    });
+    assert_eq!(result.expect("取消返回 Ok").outcome, RunOutcome::Cancelled);
+
+    assert_eq!(
+        tool_phase_labels(&events),
+        [
+            "ToolCallStarted(0,tu_1)",
+            "ToolOutputDelta(0,tu_1,Stdout,a)",
+            "RunFinished(Cancelled)",
+        ]
+    );
+    let record = &storage.traces()[0].tool_calls[0];
+    assert_eq!(record.status, TraceToolStatus::Cancelled);
+    assert_eq!(record.output, text_output("X-real"));
+    let stored = storage.all_messages("sess_delta_drain_cancel");
+    let (content, is_error) = tool_result_of(&stored[2].message, "tu_1");
+    assert_eq!(content, &[ToolResultContent::Text("X-real".into())]);
+    assert!(!is_error);
+}
+
+#[test]
+fn cancel_mid_batch_stops_remaining_deltas() {
+    let source = CancelSource::new();
+    // 三条不同通道交替的增量在同一轮询内入队，作为一批取出。
+    let tool = StreamingTool::new(
+        vec![stdout("a"), stderr("b"), stdout("c"), DeltaStep::Hang],
+        Ok(text_output("never")),
+    );
+    let storage = RecordingStorage::new();
+    let runtime = stream_runtime(&tool, &storage)
+        .with_hooks(vec![CancelOnDelta::new(&source, 1) as Arc<dyn Hook>]);
+    let (result, events) = run_stream(&runtime, "sess_delta_batch_cancel", source.token());
+    assert_eq!(result.expect("取消返回 Ok").outcome, RunOutcome::Cancelled);
+
+    assert_eq!(
+        deltas_of(&events),
+        vec![(ToolOutputChannel::Stdout, "a".to_owned())]
+    );
+    assert!(!has_tool_finished(&events));
+    let record = &storage.traces()[0].tool_calls[0];
+    assert_eq!(record.status, TraceToolStatus::Cancelled);
+    assert_eq!(
+        record.output.content,
+        vec![ToolResultContent::Text(CANCELLED_TEXT.into())]
+    );
+}
+
+#[test]
+fn cancel_during_drain_after_tool_error_records_error_output() {
+    let source = CancelSource::new();
+    let err = tool_error("磁盘不可写");
+    let tool = StreamingTool::new(vec![stdout("a"), stderr("b")], Err(err.clone()));
+    let storage = RecordingStorage::new();
+    let runtime = stream_runtime(&tool, &storage)
+        .with_hooks(vec![CancelOnDelta::new(&source, 1) as Arc<dyn Hook>]);
+    let (result, events) = run_stream(&runtime, "sess_delta_err_cancel", source.token());
+    assert_eq!(result.expect("取消返回 Ok").outcome, RunOutcome::Cancelled);
+
+    assert_eq!(
+        tool_phase_labels(&events),
+        [
+            "ToolCallStarted(0,tu_1)",
+            "ToolOutputDelta(0,tu_1,Stdout,a)",
+            "RunFinished(Cancelled)",
+        ]
+    );
+    let record = &storage.traces()[0].tool_calls[0];
+    assert_eq!(record.status, TraceToolStatus::Cancelled);
+    assert_eq!(
+        record.output,
+        ToolOutput {
+            content: vec![ToolResultContent::Text(err.to_string())],
+            is_error: true,
+        }
+    );
+}
+
+#[test]
+fn deltas_emitted_from_another_thread_wake_runtime() {
+    let tool_gate = Gate::new();
+    let tool = StreamingTool::new(
+        vec![DeltaStep::WaitGate(Arc::clone(&tool_gate))],
+        Ok(text_output("X")),
+    );
+    let storage = RecordingStorage::new();
+    let runtime = stream_runtime(&tool, &storage);
+    let (tx, rx) = std::sync::mpsc::channel::<AgentEvent>();
+
+    let result = thread::scope(|scope| {
+        let runner = scope.spawn(|| {
+            block_on_with_timeout(
+                runtime.run_turn_with_sink(
+                    TurnRequest::new("sess_delta_wake", "mock-model", vec![user_text("x")]),
+                    CancelSource::new().token(),
+                    move |ev| {
+                        let _ = tx.send(ev.clone());
+                    },
+                ),
+                Duration::from_secs(10),
+            )
+        });
+
+        // 工具 Future 挂在闸门上且不自唤醒；只有跨线程 emit 的唤醒能让运行时发出增量。
+        tool_gate.wait_entered();
+        tool.saved_progress().emit(ToolOutputDelta {
+            channel: ToolOutputChannel::Stderr,
+            text: "from-thread".into(),
+        });
+        let deadline = Instant::now() + Duration::from_secs(5);
+        let observed = loop {
+            let now = Instant::now();
+            assert!(now < deadline, "放行工具前未观察到跨线程增量（丢失唤醒）");
+            match rx.recv_timeout(deadline - now) {
+                Ok(AgentEvent::ToolOutputDelta { channel, text, .. }) => break (channel, text),
+                Ok(_) => {}
+                Err(err) => panic!("等待增量事件失败: {err}"),
+            }
+        };
+        assert_eq!(
+            observed,
+            (ToolOutputChannel::Stderr, "from-thread".to_owned())
+        );
+        tool_gate.open();
+        runner.join().expect("运行线程不应 panic")
+    });
+    assert_eq!(result.expect("运行应成功").outcome, RunOutcome::Completed);
+}
+
+#[test]
+fn failed_tool_flushes_queued_deltas_before_run_finished() {
+    let tool = StreamingTool::new(
+        vec![stdout("a"), stderr("b")],
+        Err(tool_error("进程启动失败")),
+    );
+    let storage = RecordingStorage::new();
+    let runtime = stream_runtime(&tool, &storage);
+    let (result, events) = run_stream(&runtime, "sess_delta_failed", CancelSource::new().token());
+    assert!(matches!(result, Err(CoreError::Tool { .. })));
+
+    assert_eq!(
+        tool_phase_labels(&events),
+        [
+            "ToolCallStarted(0,tu_1)",
+            "ToolOutputDelta(0,tu_1,Stdout,a)",
+            "ToolOutputDelta(0,tu_1,Stderr,b)",
+            "RunFinished(Failed)",
+        ]
+    );
+}
+
+#[test]
+fn deltas_are_not_persisted_in_trace_or_messages() {
+    let tool = StreamingTool::new(
+        vec![stdout("DELTA-ONLY-stdout"), stderr("DELTA-ONLY-stderr")],
+        Ok(text_output("final-output")),
+    );
+    let probe = Arc::new(AfterToolProbe {
+        tool: Arc::clone(&tool),
+        outputs: Mutex::new(Vec::new()),
+    });
+    let storage = RecordingStorage::new();
+    let runtime =
+        stream_runtime(&tool, &storage).with_hooks(vec![Arc::clone(&probe) as Arc<dyn Hook>]);
+    let (result, events) = run_stream(&runtime, "sess_delta_persist", CancelSource::new().token());
+    assert_eq!(result.expect("运行应成功").outcome, RunOutcome::Completed);
+    assert_eq!(deltas_of(&events).len(), 2);
+
+    let traces = block_on_with_timeout(
+        storage.load_traces("sess_delta_persist"),
+        Duration::from_secs(2),
+    )
+    .expect("读取 Trace");
+    assert_eq!(traces[0].tool_calls[0].output, text_output("final-output"));
+    let messages = block_on_with_timeout(
+        storage.load_messages("sess_delta_persist"),
+        Duration::from_secs(2),
+    )
+    .expect("读取消息");
+    let (content, _) = tool_result_of(&messages[2].message, "tu_1");
+    assert_eq!(content, &[ToolResultContent::Text("final-output".into())]);
+    let persisted = format!(
+        "{}{}",
+        serde_json::to_string(&traces).expect("序列化 Trace"),
+        serde_json::to_string(&messages).expect("序列化消息")
+    );
+    assert!(
+        !persisted.contains("DELTA-ONLY"),
+        "增量文本不得落盘：{persisted}"
+    );
+    assert_eq!(
+        *probe.outputs.lock().expect("outputs lock"),
+        vec![text_output("final-output")],
+        "after_tool 只收到最终输出"
     );
 }

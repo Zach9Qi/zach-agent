@@ -23,4 +23,4 @@ updated: 2026-12-04
 | [0012](0012-builtin-tools-session-workspace-and-in-stream-approval.md) | 内置工具沙箱、按会话工作区与流内审批闭环契约 | accepted |
 | [0013](0013-multi-profile-providers-and-persistent-policy.md) | 多配置三协议连接、模型同步与持久化安全策略契约 | accepted |
 | [0014](0014-reasoning-effort-and-unbounded-steps.md) | 按模型推理强度与默认不设上限的执行步数契约 | accepted |
-| [0015](0015-streaming-tool-output-channel.md) | 工具执行期增量输出通道契约（演进 0007、0011、0012） | proposed |
+| [0015](0015-streaming-tool-output-channel.md) | 工具执行期增量输出通道契约（演进 0007、0011、0012） | accepted |

@@ -223,6 +223,7 @@ mod tests {
                     json!({ "path": "sample.txt", "offset": 2, "limit": 2 }),
                 ),
                 CancelToken::default(),
+                agent_core::ToolProgress::noop(),
             )
             .await
             .expect("读取不应返回 CoreError");
@@ -252,6 +253,7 @@ mod tests {
                 .execute(
                     make_call(TOOL_FILE_READ, bad_args.clone()),
                     CancelToken::default(),
+                    agent_core::ToolProgress::noop(),
                 )
                 .await
                 .expect("非法参数应返回业务 ToolOutput 而非 CoreError");
@@ -270,6 +272,7 @@ mod tests {
             .execute(
                 make_call(TOOL_FILE_READ, json!({ "path": "split_utf8.txt" })),
                 CancelToken::default(),
+                agent_core::ToolProgress::noop(),
             )
             .await
             .expect("读取不应返回 CoreError");
@@ -289,6 +292,7 @@ mod tests {
             .execute(
                 make_call(TOOL_FILE_READ, json!({ "path": "split_crlf.txt" })),
                 CancelToken::default(),
+                agent_core::ToolProgress::noop(),
             )
             .await
             .expect("读取失败");
@@ -307,6 +311,7 @@ mod tests {
                     json!({ "path": "many.txt", "offset": 1, "limit": 1500 }),
                 ),
                 CancelToken::default(),
+                agent_core::ToolProgress::noop(),
             )
             .await
             .expect("读取失败");
@@ -330,6 +335,7 @@ mod tests {
                     json!({ "path": "big_zh.txt", "limit": 1000 }),
                 ),
                 CancelToken::default(),
+                agent_core::ToolProgress::noop(),
             )
             .await
             .expect("读取失败");
@@ -348,6 +354,7 @@ mod tests {
             .execute(
                 make_call(TOOL_FILE_READ, json!({ "path": "empty.txt" })),
                 CancelToken::default(),
+                agent_core::ToolProgress::noop(),
             )
             .await
             .expect("读取空文件失败");
@@ -361,6 +368,7 @@ mod tests {
                     json!({ "path": "sample.txt", "offset": 99 }),
                 ),
                 CancelToken::default(),
+                agent_core::ToolProgress::noop(),
             )
             .await
             .expect("读取越界行号失败");
@@ -393,6 +401,7 @@ mod tests {
                 .execute(
                     make_call(TOOL_FILE_READ, json!({ "path": path })),
                     CancelToken::default(),
+                    agent_core::ToolProgress::noop(),
                 )
                 .await
                 .expect("应返回业务错误而非 CoreError");
@@ -412,6 +421,7 @@ mod tests {
                     json!({ "path": "nested/dir/hello.txt", "content": "你好，世界\n" }),
                 ),
                 CancelToken::default(),
+                agent_core::ToolProgress::noop(),
             )
             .await
             .expect("写入失败");
@@ -430,6 +440,7 @@ mod tests {
                     json!({ "path": "should_not_exist/huge.txt", "content": too_large }),
                 ),
                 CancelToken::default(),
+                agent_core::ToolProgress::noop(),
             )
             .await
             .expect("应返回业务错误");
@@ -444,6 +455,7 @@ mod tests {
             .execute(
                 make_call(TOOL_FILE_WRITE, json!({ "path": "nested", "content": "x" })),
                 CancelToken::default(),
+                agent_core::ToolProgress::noop(),
             )
             .await
             .expect("应返回业务错误");
@@ -466,6 +478,7 @@ mod tests {
                     json!({ "path": "overwrite.txt", "content": long_content }),
                 ),
                 CancelToken::default(),
+                agent_core::ToolProgress::noop(),
             )
             .await
             .expect("首次写入失败");
@@ -482,6 +495,7 @@ mod tests {
                     json!({ "path": "overwrite.txt", "content": "hi" }),
                 ),
                 CancelToken::default(),
+                agent_core::ToolProgress::noop(),
             )
             .await
             .expect("覆写更短内容失败");
@@ -503,6 +517,7 @@ mod tests {
                     json!({ "path": "overwrite.txt", "content": "" }),
                 ),
                 CancelToken::default(),
+                agent_core::ToolProgress::noop(),
             )
             .await
             .expect("覆写空串失败");
@@ -528,6 +543,7 @@ mod tests {
                     }),
                 ),
                 CancelToken::default(),
+                agent_core::ToolProgress::noop(),
             )
             .await
             .expect("缩短替换失败");
@@ -548,6 +564,7 @@ mod tests {
                     }),
                 ),
                 CancelToken::default(),
+                agent_core::ToolProgress::noop(),
             )
             .await
             .expect("替换为空串失败");
@@ -574,6 +591,7 @@ mod tests {
                     json!({ "path": "code.rs", "old_string": "", "new_string": "x" }),
                 ),
                 CancelToken::default(),
+                agent_core::ToolProgress::noop(),
             )
             .await
             .expect("应返回业务错误");
@@ -587,6 +605,7 @@ mod tests {
                     json!({ "path": "code.rs", "old_string": "not_here", "new_string": "x" }),
                 ),
                 CancelToken::default(),
+                agent_core::ToolProgress::noop(),
             )
             .await
             .expect("应返回业务错误");
@@ -600,6 +619,7 @@ mod tests {
                     json!({ "path": "code.rs", "old_string": "= 1;", "new_string": "= 2;" }),
                 ),
                 CancelToken::default(),
+                agent_core::ToolProgress::noop(),
             )
             .await
             .expect("应返回业务错误");
@@ -618,7 +638,7 @@ mod tests {
                     json!({ "path": "code.rs", "old_string": "let a = 1;", "new_string": "let a = 10;" }),
                 ),
                 CancelToken::default(),
-            )
+             agent_core::ToolProgress::noop(),)
             .await
             .expect("替换失败");
         assert!(!single_out.is_error);
@@ -640,6 +660,7 @@ mod tests {
                     }),
                 ),
                 CancelToken::default(),
+                agent_core::ToolProgress::noop(),
             )
             .await
             .expect("替换失败");
@@ -659,6 +680,7 @@ mod tests {
                     json!({ "path": "huge.txt", "old_string": "z", "new_string": "y" }),
                 ),
                 CancelToken::default(),
+                agent_core::ToolProgress::noop(),
             )
             .await
             .expect("应返回业务错误");
@@ -679,6 +701,7 @@ mod tests {
                     }),
                 ),
                 CancelToken::default(),
+                agent_core::ToolProgress::noop(),
             )
             .await
             .expect("应返回业务错误");
@@ -695,6 +718,7 @@ mod tests {
                     json!({ "path": "data.bin", "old_string": "hello", "new_string": "hi" }),
                 ),
                 CancelToken::default(),
+                agent_core::ToolProgress::noop(),
             )
             .await
             .expect("应返回业务错误");
@@ -728,6 +752,7 @@ mod tests {
             .execute(
                 make_call(TOOL_FILE_LIST, json!({ "path": "." })),
                 CancelToken::default(),
+                agent_core::ToolProgress::noop(),
             )
             .await
             .expect("列举失败");
@@ -745,6 +770,7 @@ mod tests {
             .execute(
                 make_call(TOOL_FILE_LIST, json!({ "path": ".", "limit": 4 })),
                 CancelToken::default(),
+                agent_core::ToolProgress::noop(),
             )
             .await
             .expect("列举失败");
@@ -759,6 +785,7 @@ mod tests {
                     json!({ "path": ".", "max_depth": 4, "limit": 2 }),
                 ),
                 CancelToken::default(),
+                agent_core::ToolProgress::noop(),
             )
             .await
             .expect("列举失败");
@@ -781,6 +808,7 @@ mod tests {
                 .execute(
                     make_call(TOOL_FILE_LIST, bad.clone()),
                     CancelToken::default(),
+                    agent_core::ToolProgress::noop(),
                 )
                 .await
                 .expect("应返回业务错误");
@@ -803,6 +831,7 @@ mod tests {
             .execute(
                 make_call(TOOL_FILE_LIST, json!({ "path": ".", "max_depth": 10 })),
                 CancelToken::default(),
+                agent_core::ToolProgress::noop(),
             )
             .await
             .expect("深度测试列举失败");
@@ -836,6 +865,7 @@ mod tests {
             .execute(
                 make_call(TOOL_FILE_LIST, json!({ "path": ".", "limit": 800 })),
                 CancelToken::default(),
+                agent_core::ToolProgress::noop(),
             )
             .await
             .expect("超限列举失败");
@@ -856,6 +886,7 @@ mod tests {
             .execute(
                 make_call(TOOL_FILE_LIST, json!({ "path": "." })),
                 CancelToken::default(),
+                agent_core::ToolProgress::noop(),
             )
             .await
             .expect("列举空目录失败");
@@ -875,6 +906,7 @@ mod tests {
             .execute(
                 make_call(TOOL_FILE_LIST, json!({ "path": "." })),
                 CancelToken::default(),
+                agent_core::ToolProgress::noop(),
             )
             .await
             .expect("列举全禁用目录失败");
@@ -926,7 +958,11 @@ mod tests {
                     _ => json!({ "path": bad_path }),
                 };
                 let out = tool
-                    .execute(make_call(&name, args), CancelToken::default())
+                    .execute(
+                        make_call(&name, args),
+                        CancelToken::default(),
+                        agent_core::ToolProgress::noop(),
+                    )
                     .await
                     .expect("纵深防御应返回业务错误而非 CoreError");
                 assert!(
@@ -946,6 +982,7 @@ mod tests {
                     json!({ "path": extra.join("ok.txt").to_string_lossy() }),
                 ),
                 CancelToken::default(),
+                agent_core::ToolProgress::noop(),
             )
             .await
             .expect("读取 extra 目录应成功");
@@ -964,6 +1001,7 @@ mod tests {
             .execute(
                 make_call(TOOL_FILE_READ, json!({ "path": "../outside/secret.txt" })),
                 CancelToken::default(),
+                agent_core::ToolProgress::noop(),
             )
             .await
             .expect("读取区外文件应成功");
@@ -981,6 +1019,7 @@ mod tests {
                 .execute(
                     make_call(TOOL_FILE_READ, json!({ "path": hard_denied })),
                     CancelToken::default(),
+                    agent_core::ToolProgress::noop(),
                 )
                 .await
                 .expect("应返回业务错误");
@@ -1003,7 +1042,11 @@ mod tests {
                 _ => json!({ "path": "." }),
             };
             let err = tool
-                .execute(make_call(&name, args), cancel_source.token())
+                .execute(
+                    make_call(&name, args),
+                    cancel_source.token(),
+                    agent_core::ToolProgress::noop(),
+                )
                 .await
                 .expect_err("已取消 token 必须返回 Err(CoreError::Cancelled)");
             assert_eq!(err, CoreError::Cancelled);

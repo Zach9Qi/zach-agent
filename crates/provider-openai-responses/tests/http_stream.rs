@@ -350,6 +350,7 @@ async fn integrates_with_agent_runtime_for_two_step_tool_use_turn_with_reasoning
             &self,
             call: ToolCallContext,
             _cancel: agent_core::CancelToken,
+            _progress: agent_core::ToolProgress,
         ) -> BoxFuture<'_, Result<ToolOutput, CoreError>> {
             Box::pin(async move {
                 Ok(ToolOutput {
@@ -378,6 +379,7 @@ async fn integrates_with_agent_runtime_for_two_step_tool_use_turn_with_reasoning
             &self,
             _call: ToolCallContext,
             _cancel: agent_core::CancelToken,
+            _progress: agent_core::ToolProgress,
         ) -> BoxFuture<'_, Result<ToolOutput, CoreError>> {
             Box::pin(async move {
                 Ok(ToolOutput {

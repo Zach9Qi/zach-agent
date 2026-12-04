@@ -1187,6 +1187,8 @@ pub fn project_agent_event(event: &AgentEvent) -> Option<ChatStreamEvent> {
         AgentEvent::ModelStream { .. }
         | AgentEvent::ModelCompleted { .. }
         | AgentEvent::RunFinished { .. } => None,
+        // 增量须先经宿主行缓冲脱敏才能下发（ADR-0015 第 5 节），由 T-034 接入；此前不出 Rust。
+        AgentEvent::ToolOutputDelta { .. } => None,
     }
 }
 

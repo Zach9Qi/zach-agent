@@ -336,6 +336,7 @@ async fn integrates_with_agent_runtime_for_two_step_tool_use_turn() {
             &self,
             call: ToolCallContext,
             _cancel: agent_core::CancelToken,
+            _progress: agent_core::ToolProgress,
         ) -> BoxFuture<'_, Result<ToolOutput, CoreError>> {
             Box::pin(async move {
                 Ok(ToolOutput {

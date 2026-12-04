@@ -42,5 +42,5 @@ updated: 2026-12-04
 | T-030 | [按模型推理强度与可配置执行步数](T-030-reasoning-effort-and-step-limit.md) | done | high | T-024、T-025 |
 | T-031 | [助手消息 Markdown 渲染与外链安全打开](T-031-assistant-markdown-rendering.md) | done | high | T-019、T-023 |
 | T-032 | [内置工具调用的语义化展示](T-032-tool-call-presentation.md) | done | medium | T-019、T-022、T-027 |
-| T-033 | [工具增量输出：Tool SPI、内核事件与终端边读边推](T-033-streaming-tool-output-core.md) | todo | high | T-022、T-023 |
+| T-033 | [工具增量输出：Tool SPI、内核事件与终端边读边推](T-033-streaming-tool-output-core.md) | done | high | T-022、T-023 |
 | T-034 | [工具增量输出：IPC 事件、行级脱敏与时间轴实时显示](T-034-streaming-tool-output-ui.md) | todo | high | T-032、T-033 |

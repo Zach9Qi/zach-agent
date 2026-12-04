@@ -12,8 +12,8 @@ use std::sync::{Arc, Mutex};
 use agent_core::{
     AgentEvent, ApprovalRequest, ContentBlock, CoreError, ImageSource, Message, ModelStreamEvent,
     ProtocolKind, ReasoningOpaque, RiskLevel, Role, SecretString, SessionRecord, StopReason,
-    StoredMessage, StreamBlockKind, TokenUsage, ToolOutput, ToolResultContent, TraceEntry,
-    TraceStepStatus, TraceToolRecord, TraceToolStatus,
+    StoredMessage, StreamBlockKind, TokenUsage, ToolOutput, ToolOutputChannel, ToolResultContent,
+    TraceEntry, TraceStepStatus, TraceToolRecord, TraceToolStatus,
 };
 use serde_json::{Value, json};
 use tauri::Manager;
@@ -2687,6 +2687,22 @@ fn stream_projection_redacts_tool_payloads_and_strips_redacted_thinking_cipherte
             );
         }
         other => panic!("预期 tool_call_finished，实际 {other:?}"),
+    }
+
+    // T-033：AgentEvent::ToolOutputDelta 须经 T-034 行缓冲脱敏后才能出 Rust，project_agent_event 显式返回 None。
+    for channel in [ToolOutputChannel::Stdout, ToolOutputChannel::Stderr] {
+        let delta_event = AgentEvent::ToolOutputDelta {
+            session_id: "s1".into(),
+            step_index: 0,
+            tool_use_id: "tu-1".into(),
+            channel,
+            text: "partial output\n".into(),
+        };
+        assert_eq!(
+            project_agent_event(&delta_event),
+            None,
+            "ToolOutputDelta 未经行缓冲脱敏前不得直接经 project_agent_event 下发"
+        );
     }
     assert_eq!(
         serde_json::to_value(StopReasonDto::Other("x".into())).unwrap(),

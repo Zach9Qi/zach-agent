@@ -24,13 +24,15 @@ pub use ir::{
     ModelRequest, ModelResponse, ModelStreamEvent, PartialUsage, ProtocolKind, ReasoningConfig,
     ReasoningEffort, ReasoningOpaque, RiskLevel, Role, RunOutcome, RunResult, SessionRecord,
     StopReason, StoredMessage, StreamBlockDelta, StreamBlockKind, TokenUsage, ToolDefinition,
-    ToolOutput, ToolResultContent, TraceEntry, TraceStepStatus, TraceToolRecord, TraceToolStatus,
+    ToolOutput, ToolOutputChannel, ToolOutputDelta, ToolResultContent, TraceEntry, TraceStepStatus,
+    TraceToolRecord, TraceToolStatus,
 };
 pub use runtime::{AgentRuntime, NoopStorage, PassThroughContext, TurnRequest};
 pub use secret::SecretString;
 pub use spi::{
     ApprovalHandler, BoxFuture, BoxStream, Context, ContextInput, CredentialStore, Hook,
     ModelProvider, ModelStream, PreparedContext, Storage, Tool, ToolCallContext, ToolHookDecision,
+    ToolProgress,
 };
 
 /// 内核自身的元信息，桌面壳和未来的 CLI 用它向用户展示内核版本。

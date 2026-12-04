@@ -127,6 +127,7 @@ async fn file_read_single_line_over_64kib_without_newlines_and_multiline_respect
             .execute(
                 make_call(TOOL_FILE_READ, json!({ "path": file })),
                 CancelToken::default(),
+                agent_core::ToolProgress::noop(),
             )
             .await
             .expect("读取超长单行文件不应返回 CoreError");
@@ -152,6 +153,7 @@ async fn file_read_single_line_over_64kib_without_newlines_and_multiline_respect
                 json!({ "path": "multiline_large.txt", "offset": 1, "limit": 1000 }),
             ),
             CancelToken::default(),
+            agent_core::ToolProgress::noop(),
         )
         .await
         .expect("读取多行大文件失败");
@@ -230,6 +232,7 @@ async fn file_list_never_follows_outside_or_cyclic_links_junctions_and_hides_den
         .execute(
             make_call(TOOL_FILE_LIST, json!({ "path": ".", "max_depth": 5 })),
             CancelToken::default(),
+            agent_core::ToolProgress::noop(),
         )
         .await
         .expect("file_list 不应因循环软链或禁用目录失败");
@@ -332,7 +335,11 @@ async fn symlink_escape_nonexistent_deep_ancestor_dangling_and_windows_special_p
                 _ => json!({ "path": path }),
             };
             let out = tool
-                .execute(make_call(&name, args), CancelToken::default())
+                .execute(
+                    make_call(&name, args),
+                    CancelToken::default(),
+                    agent_core::ToolProgress::noop(),
+                )
                 .await
                 .expect("拦截路径应返回业务错误而非 CoreError");
             assert!(
@@ -380,6 +387,7 @@ async fn symlink_escape_nonexistent_deep_ancestor_dangling_and_windows_special_p
                     json!({ "path": always_blocked, "content": "x" }),
                 ),
                 CancelToken::default(),
+                agent_core::ToolProgress::noop(),
             )
             .await
             .expect("应返回业务错误");
@@ -394,6 +402,7 @@ async fn symlink_escape_nonexistent_deep_ancestor_dangling_and_windows_special_p
                     json!({ "path": always_blocked, "old_string": "a", "new_string": "b" }),
                 ),
                 CancelToken::default(),
+                agent_core::ToolProgress::noop(),
             )
             .await
             .expect("应返回业务错误");
@@ -432,6 +441,7 @@ async fn cancellation_aborts_large_file_read_and_directory_list() {
         .execute(
             make_call(TOOL_FILE_READ, json!({ "path": "large.txt" })),
             read_cancel.token(),
+            agent_core::ToolProgress::noop(),
         )
         .await
         .expect_err("取消大文件读取必须返回 Err(CoreError::Cancelled)");
@@ -443,6 +453,7 @@ async fn cancellation_aborts_large_file_read_and_directory_list() {
         .execute(
             make_call(TOOL_FILE_LIST, json!({ "path": ".", "max_depth": 5 })),
             list_cancel.token(),
+            agent_core::ToolProgress::noop(),
         )
         .await
         .expect_err("取消目录列举必须返回 Err(CoreError::Cancelled)");
@@ -520,6 +531,7 @@ async fn windows_directory_junction_metadata_behavior_is_classified_as_symlink_n
         .execute(
             make_call(TOOL_FILE_LIST, json!({ "path": ".", "max_depth": 5 })),
             CancelToken::default(),
+            agent_core::ToolProgress::noop(),
         )
         .await
         .expect("列举不应失败");

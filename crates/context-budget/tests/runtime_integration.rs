@@ -252,6 +252,7 @@ impl Tool for EchoChunkTool {
         &self,
         call: ToolCallContext,
         _cancel: CancelToken,
+        _progress: agent_core::ToolProgress,
     ) -> BoxFuture<'_, Result<ToolOutput, CoreError>> {
         let label = call
             .arguments
