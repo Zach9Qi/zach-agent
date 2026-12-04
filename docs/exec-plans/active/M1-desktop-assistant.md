@@ -1,6 +1,6 @@
 ---
 status: active
-updated: 2026-12-03
+updated: 2026-12-04
 ---
 
 # 执行计划：M1 日常主力使用的极简多模型桌面助手
@@ -17,7 +17,7 @@ updated: 2026-12-03
 - 每个任务的验收命令全绿，Windows 与 macOS 手动冒烟通过，Linux 编译与单测通过。
 
 ## 任务拆分
-`T-008`～`T-021` 与 `T-026` 均已完成并合入 `main`（含“能对话”切片与第四批“持久化与可观测”切片及配套收尾，详见 [任务表](../../specs/README.md)）；原预留给文件沙箱工具的 `T-021` 编号已用于 SQLite Schema 单版本直建，文件沙箱工具重编为 `T-027`。第五批“工具与审批闭环”（`T-027`、`T-022`、`T-023`）已按 [ADR-0012](../../architecture/adr/0012-builtin-tools-session-workspace-and-in-stream-approval.md) 完成；`T-024` 已按 [ADR-0013](../../architecture/adr/0013-multi-profile-providers-and-persistent-policy.md) 完成；`T-025`（[spec](../../specs/T-025-context-budget.md)）已沿用 [ADR-0007](../../architecture/adr/0007-protocol-agnostic-ir-and-plugin-spi.md) 既定 `Context` SPI 完成实现与运行时接入。
+`T-008`～`T-021` 与 `T-026` 均已完成并合入 `main`（含“能对话”切片与第四批“持久化与可观测”切片及配套收尾，详见 [任务表](../../specs/README.md)）；原预留给文件沙箱工具的 `T-021` 编号已用于 SQLite Schema 单版本直建，文件沙箱工具重编为 `T-027`。第五批“工具与审批闭环”（`T-027`、`T-022`、`T-023`）已按 [ADR-0012](../../architecture/adr/0012-builtin-tools-session-workspace-and-in-stream-approval.md) 完成；`T-024` 已按 [ADR-0013](../../architecture/adr/0013-multi-profile-providers-and-persistent-policy.md) 完成；`T-025`（[spec](../../specs/T-025-context-budget.md)）已沿用 [ADR-0007](../../architecture/adr/0007-protocol-agnostic-ir-and-plugin-spi.md) 既定 `Context` SPI 完成实现与运行时接入。2026-12-04 补立第六批 `T-031`～`T-034`（Markdown 渲染、工具调用展示、终端输出流式显示），排在双平台冒烟之前。
 
 | 任务 | 一句话范围 | 依赖 | 风险 | 状态 |
 |---|---|---|---|---|
@@ -42,8 +42,12 @@ updated: 2026-12-03
 | T-026 | Trace 工具调用显式 `cancelled` 状态：`TraceToolRecord.status`、`ToolCallStatusDto::Cancelled` 与前端按状态渲染，删除 `isAbortedTool` 启发式（[spec](../../specs/T-026-tool-call-cancelled-status.md)） | T-019 | high | done |
 | T-027 | 文件沙箱工具（`crates/tool-fs/`，原预留 T-021）：`file_read`/`file_write`/`file_edit`/`file_list`、工作区边界与禁用模式纵深复核、二进制拦截与输出截断（[spec](../../specs/T-027-tool-file-sandbox.md)） | T-020 | high | done |
 | T-030 | 按模型推理强度与可配置执行步数：IR `ReasoningEffort` 七值并集与按协议可选档位、Anthropic 改 `output_config.effort`、`max_steps` 默认不设上限、`connection.json` 按模型档位/2 条新 IPC 与输入舱/设置页入口（[spec](../../specs/T-030-reasoning-effort-and-step-limit.md)） | T-024、T-025 | high | done |
+| T-031 | 助手消息 Markdown 渲染与外链安全打开：`react-markdown` + `remark-gfm` 映射语义 Token、代码块复制、禁原始 HTML 与远程图片、`opener:allow-open-url` 仅 http(s) 与主窗口导航拦截（[spec](../../specs/T-031-assistant-markdown-rendering.md)） | T-019、T-023 | high | todo |
+| T-032 | 内置工具调用的语义化展示：按工具名的展示注册表（中文动作与精简目标、`file_edit` 按行差异、`terminal_exec` 命令/输出/退出码），未知工具保持通用兜底（[spec](../../specs/T-032-tool-call-presentation.md)） | T-019、T-022、T-027 | medium | todo |
+| T-033 | 工具增量输出（内核与工具）：`Tool::execute` 增 `ToolProgress`、`AgentEvent::ToolOutputDelta`、内核合并与 256 KiB 排队上限、`tool-terminal` 边读边推（[spec](../../specs/T-033-streaming-tool-output-core.md)，[ADR-0015](../../architecture/adr/0015-streaming-tool-output-channel.md)） | T-022、T-023 | high | todo |
+| T-034 | 工具增量输出（宿主与前端）：`ChatStreamEvent::ToolOutputDelta`、宿主行缓冲逐行脱敏与 PEM 抑制、黄金夹具、前端按帧批量合并与 64 KiB 尾部实时显示（[spec](../../specs/T-034-streaming-tool-output-ui.md)） | T-032、T-033 | high | todo |
 
-关键路径：`T-008`～`T-030` 均已完成；下一步做 Windows 与 macOS 手动冒烟并归档本执行计划。
+关键路径：`T-008`～`T-030` 均已完成。`T-031`、`T-032`、`T-033` 改动文件互不相交（T-031：`ChatWorkspace` 正文与 opener；T-032：`StepTimeline` 与展示注册表；T-033：只改 Rust），可以用 `hx worktree add` 并行推进；`T-032` 与 `T-033` 都合入后做 `T-034`；`T-031`～`T-034` 全部完成后，再做 Windows 与 macOS 手动冒烟并归档本执行计划。
 
 ## 风险
 - IR 设计失误会在三个适配器与存储层同时返工：T-008 先过 ADR-0007 的三协议对照表，T-010 用真实形状 fixture 回验，T-014/T-015 发现缺口时先改 ADR 再改 IR。
@@ -63,6 +67,11 @@ updated: 2026-12-03
 - 2026-12-03：新增 [ADR-0012](../../architecture/adr/0012-builtin-tools-session-workspace-and-in-stream-approval.md)（`T-027`/`T-022`/`T-023` 内置文件沙箱、受控终端、Schema v3、工作区绑定与流内审批闭环）与 [ADR-0013](../../architecture/adr/0013-multi-profile-providers-and-persistent-policy.md)（`T-024` 多 Profile 隔离钥匙串、`/v1/models` 有界同步、16 项 IPC 命令、`policy.json` 防绕过持久化与 `ModelSwitcher`）。
 - 2026-12-03：定稿 `T-025`（[spec](../../specs/T-025-context-budget.md)，纯离线 `crates/context-budget/` 沿用 ADR-0007 `Context` SPI）。
 - 2026-12-03：新增 [ADR-0014](../../architecture/adr/0014-reasoning-effort-and-unbounded-steps.md)（`accepted`）：Anthropic 改用 `output_config.effort` 与 `thinking: {type: "adaptive"}`，IR 扩为七值并集与按协议可选档位、按“配置 × 模型”保存、步数默认不设上限并在设置页配置，Anthropic 支持可选 `maxOutputTokens` 并与 `context-budget` 联动。
+- 2026-12-04：人类决定把三项工作纳入 M1，并排在双平台手动冒烟之前：助手 Markdown 渲染、工具调用语义化展示、终端输出流式显示。理由：
+  - 冒烟的目的是验证“日常主力使用”。现状下，助手正文只按空行分段（`ChatWorkspace.tsx:56`），时间轴直接显示 `terminal_exec` 这类内部工具名和 JSON，终端命令执行完才有输出。这三点会直接影响冒烟结论。
+  - 流式输出要改 Tool SPI，必须在 M2 `@zach-agent/plugin-sdk` 把 Tool 接口开放给 TS 插件之前完成。
+- 2026-12-04：规划时把终端流式输出拆成 `T-033`（内核与工具）和 `T-034`（宿主与前端）。原因：`Tool::execute` 签名迁移涉及 17 处实现、约 70 处调用，单个 PR 会远超 400 行。拆分后只有 `T-034` 依赖 `T-032` 的终端输出区，`T-033` 可以与 `T-031`、`T-032` 并行。契约写入 [ADR-0015](../../architecture/adr/0015-streaming-tool-output-channel.md)（`proposed`，演进 ADR-0007、ADR-0011、ADR-0012）。增量不落盘、宿主按行缓冲后再脱敏。`T-031` 因新增 opener IPC 权限，风险定为 high。
+- 2026-12-04：人类确认 4 任务拆分、`T-031` 风险 high，以及 `T-031`～`T-034` 各 spec“待澄清”的全部推荐默认值。
 
 ## 进展
 - 2026-12-01：计划建立（完成后移至 `docs/exec-plans/completed/` 并置 `status: done`）；`T-008`～`T-011` 完成（`agent-core` IR/SPI 与可中断 ReAct 循环、`provider-anthropic` 流式适配、`src-tauri` `KeychainCredentialStore`），[ADR-0007](../../architecture/adr/0007-protocol-agnostic-ir-and-plugin-spi.md) 转为 `accepted`。
