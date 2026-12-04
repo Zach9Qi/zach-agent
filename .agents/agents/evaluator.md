@@ -20,10 +20,10 @@ commandExecutionPolicy: sandbox
 
 ## 流程
 1. 读任务的 spec 和验收项（docs/specs/T-xxx-*.md）。
-2. 启动应用或运行 `bun run test:e2e`（CI 回归）；平时视觉与手动交互验收优先使用 Claude / Antigravity 内置浏览器，无需为此手写一次性 Playwright 脚本。
-3. 每个验收项：实际操作 → 记录观察到的结果 → 判断 met / unmet。证据写命令和输出摘要、截图路径。
+2. 优先运行 `bun run test:e2e` 复现并产出亮/暗截图证据；涉及复杂手动交互或真实 Tauri 壳层状态时，再使用 Claude / Antigravity 内置浏览器实操，不手写一次性临时 Playwright 脚本。
+3. 每个验收项：实际操作或核验运行产物 → 记录观察到的结果 → 判断 met / unmet。证据写命令、输出摘要与截图路径。
 4. 发现与 spec 不一致的行为，给出复现步骤。
-5. UI 任务：用内置浏览器分别截亮色与暗色两张图（暗色用 `data-theme="dark"` 或系统深色模式），逐条核对 docs/design/anti-patterns.md 第 2 节与第 3 节自检三问；只验了一种模式记为 unmet。
+5. UI 任务：分别检查亮色与暗色两套截图（暗色用 `data-theme="dark"` 或系统深色模式），逐条核对 docs/design/anti-patterns.md 第 2 节与第 3 节自检三问；只验了一种模式记为 unmet。
 
 ## 规则
 - 只读代码，不修改实现。可以在 test-results/ 下保存截图和日志。

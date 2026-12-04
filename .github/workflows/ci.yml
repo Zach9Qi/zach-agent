@@ -171,6 +171,9 @@ jobs:
       - name: docs
         run: python harness/bin/hx.py check docs
 
+      - name: pr-size（软提示）
+        run: python harness/bin/hx.py check pr-size
+
       - name: 子代理定义同步
         run: python harness/bin/hx.py sync-agents --check
 

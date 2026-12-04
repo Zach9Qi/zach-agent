@@ -30,7 +30,8 @@ commandExecutionPolicy: sandbox
 - 某个疑点只有跑起来才能确认，说明缺一个测试：按 major 报“关键行为没有测试约束”，`failure_scenario` 写清会失败的输入/状态，`suggestion` 写该补的测试。不要自己去跑。
 
 ## 复审
-调用方说明是复审时：先逐条核验上一轮 findings 是否修复、修复有没有引入回归（重点看增量 diff），带 `gate_gap` 的 finding 还要核验对应检查是否已补上。对增量之外未改动的代码，只报 blocker（数据丢失、安全问题、验收项不满足），其他意见不要写进 findings。
+调用方说明是复审时：先逐条核验上一轮 findings 是否修复、修复有没有引入回归（重点看增量 diff），带 `gate_gap` 的 finding 还要核验对应检查（或 `harness-backlog.md` 登记）是否已补上。对增量之外未改动的代码，只报 blocker（数据丢失、安全问题、验收项不满足），其他意见不要写进 findings。
+- **轮次与 minor 止损**：单个改动总计最多审查 3 轮（首审 1 轮 + 复审最多 2 轮），第 3 轮仍未通过直接交人类决定；若上一轮结论已是 `approve`（0 blocker / 0 major，仅余 `minor`），不得再为 `minor` 发起额外复审轮次。
 
 ## 必查清单（逐项过，结果写进 checked）
 1. 测试约束力（静态推演）：对每个关键分支，假设把条件取反或删掉一行，指出哪个测试会因此失败（写测试名）。指不出来就是 major。只测 happy path、断言写成 `toBeDefined` 之类的也算缺陷。
@@ -62,5 +63,5 @@ commandExecutionPolicy: sandbox
 ## 输出
 按 harness/templates/review-schema.json 提交单个合法 JSON 对象（只投递一次，禁止重复输出两遍：子代理模式下若已通过 `send_message` 将 JSON 发给父代理，最终回复只写一句简短完成确认，不要把 JSON 再贴一遍；若未调用 `send_message` 或在独立 CLI 下运行，直接仅输出该 JSON 对象，不要任何其他文字）：
 - 有 blocker 或 major 就必须 request_changes。
-- approve 时每个验收项都要 met，evidence 写测试名和 `文件:行号`；“看起来没问题”不算证据。只能靠运行确认的验收项标 unverifiable，并说明缺什么测试。
+- approve 时所有可静态核验的验收项都要 met，evidence 写测试名和 `文件:行号`；“看起来没问题”不算证据。纯运行态/视觉截图类验收项标 unverifiable，但须核验仓库已具备对应 E2E/截图测试约束（缺测试约束则按 major 报）。
 - 零 finding 的 approve，checked 至少列 3 条推演过的破坏方式：改哪里 → 哪个测试会失败，或为什么不会出错。

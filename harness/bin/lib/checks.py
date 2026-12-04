@@ -10,6 +10,10 @@ LINK = re.compile(r"\[[^\]]*\]\(([^)\s]+)\)")
 SPEC_ROW = re.compile(
     r"^\|\s*(T-\d+)\s*\|\s*\[([^\]]+)\]\(([^)\s]+)\)\s*\|\s*([^|]+?)\s*\|\s*([^|]+?)\s*\|\s*([^|]+?)\s*\|$"
 )
+SPEC_FILE_RE = re.compile(r"^docs/specs/T-\d+.*\.md$")
+UI_PATH_HINTS = ("src/features/", "src/components/", "src/lib/ui/", "src/styles.css")
+LIGHT_DARK_RE = re.compile(r"亮/暗|亮色.{0,20}暗色|暗色.{0,20}亮色|data-theme")
+VISUAL_CHECK_RE = re.compile(r"截图|视觉|anti-patterns")
 COMMIT_TYPES = "feat|fix|refactor|perf|test|docs|build|ci|chore|revert"
 COMMIT_RE = re.compile(rf"^({COMMIT_TYPES})(\([a-z0-9._/-]+\))?!?: (.+)$")
 
@@ -114,9 +118,115 @@ def check_docs(policy: dict) -> tuple[list[str], list[str]]:
                 rel_spec = core.rel(spec_file) or row["spec"]
                 errors.append(
                     f"{rel_spec}: 任务表状态为 {row['status']!r}，但 spec frontmatter status 为 "
-                    f"{spec_meta.get('status')!r}；done 状态必须两端同步。"
+                    f"{spec_meta.get('status')!r}；done 状态必须两端同步（可运行 `python harness/bin/hx.py sync-specs`）。"
+                )
+
+    changed = core.changes()
+    new_specs = sorted(p for p, ch in changed.items() if ch["status"] == "A" and SPEC_FILE_RE.match(p))
+    batch_cap = int(policy.get("max_specs_per_batch", 3))
+    if len(new_specs) > batch_cap:
+        errors.append(
+            f"本分支单批新增 {len(new_specs)} 份任务规格（上限 {batch_cap} 份）：{', '.join(new_specs)}。"
+            "请按域分批规划，避免上下文爆炸。"
+        )
+    for p, ch in sorted(changed.items()):
+        if ch["status"] == "D" or not SPEC_FILE_RE.match(p):
+            continue
+        sf = root / p
+        if not sf.is_file():
+            continue
+        body = _strip_non_goals(sf.read_text(encoding="utf-8"))
+        if any(hint in body for hint in UI_PATH_HINTS):
+            if not (LIGHT_DARK_RE.search(body) and VISUAL_CHECK_RE.search(body)):
+                errors.append(
+                    f"{p}: 触及前端 UI 路径但缺少亮/暗双模式截图验收项，请补充并核对 docs/design/anti-patterns.md。"
                 )
     return errors, warns
+
+
+NON_GOAL_BULLET_RE = re.compile(r"^(\s*)[-*]\s*(?:\*\*)?不做(?:\*\*)?\s*[：:]")
+
+
+def _strip_non_goals(text: str) -> str:
+    """移除 `## 非目标` 小节与模板 `- 不做：`/`- **不做**：` 块，避免后端 spec 提及前端排除路径触发 UI 误判。"""
+    out: list[str] = []
+    skip_section = False
+    skip_bullet_indent: int | None = None
+    for line in text.splitlines():
+        s = line.strip()
+        if s.startswith("## "):
+            skip_section = "非目标" in s
+            skip_bullet_indent = None
+            if not skip_section:
+                out.append(line)
+            continue
+        if skip_section:
+            continue
+        if skip_bullet_indent is not None:
+            if not s:
+                continue
+            indent = len(line) - len(line.lstrip(" \t"))
+            if indent > skip_bullet_indent:
+                continue
+            skip_bullet_indent = None
+        m = NON_GOAL_BULLET_RE.match(line)
+        if m:
+            skip_bullet_indent = len(m.group(1))
+            continue
+        out.append(line)
+    return "\n".join(out)
+
+
+def sync_specs() -> list[str]:
+    """以各 docs/specs/T-*.md frontmatter status 为真相源，同步 docs/specs/README.md 任务表的 done 状态。"""
+    specs_readme = core.ROOT / "docs" / "specs" / "README.md"
+    if not specs_readme.is_file():
+        return []
+    lines = specs_readme.read_text(encoding="utf-8").splitlines()
+    changed_ids: list[str] = []
+    new_lines: list[str] = []
+    for line in lines:
+        m = SPEC_ROW.match(line.strip())
+        if not m:
+            new_lines.append(line)
+            continue
+        tid, title, spec_rel, table_status, risk, deps = (g.strip() for g in m.groups())
+        spec_file = (specs_readme.parent / spec_rel).resolve()
+        if spec_file.is_file():
+            meta = frontmatter(spec_file.read_text(encoding="utf-8")) or {}
+            spec_done = str(meta.get("status", "")).lower() == "done"
+            table_done = table_status.lower() == "done"
+            if spec_done and not table_done:
+                table_status = "done"
+                changed_ids.append(tid)
+            elif not spec_done and table_done:
+                table_status = "doing"
+                changed_ids.append(tid)
+        new_lines.append(f"| {tid} | [{title}]({spec_rel}) | {table_status} | {risk} | {deps} |")
+    if changed_ids:
+        specs_readme.write_text("\n".join(new_lines) + "\n", encoding="utf-8")
+    return changed_ids
+
+
+def check_pr_size(policy: dict) -> list[str]:
+    """软门禁：统计非文档/非锁文件的代码变更行数与文件数，超限时提醒拆分。"""
+    cfg = policy.get("pr_size") or {}
+    max_lines = int(cfg.get("max_code_lines", 2000))
+    max_files = int(cfg.get("max_files", 30))
+    code_files = 0
+    code_lines = 0
+    for p, ch in core.changes().items():
+        if p.startswith("docs/") or p.endswith((".md", ".lock")) or p.endswith("package-lock.json"):
+            continue
+        code_files += 1
+        code_lines += len(ch["added"]) + len(ch["removed"])
+    warns: list[str] = []
+    if code_lines > max_lines or code_files > max_files:
+        warns.append(
+            f"PR 代码变更偏大：{code_lines} 行 / {code_files} 个文件（建议上限 {max_lines} 行 / {max_files} 个文件）。"
+            "大 PR 会显著拉高主会话与 reviewer 上下文成本，请评估能否按纵切拆分为更小任务。"
+        )
+    return warns
 
 
 # ---------- AI 腔 / 占位代码 ----------

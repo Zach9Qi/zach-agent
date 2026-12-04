@@ -103,11 +103,21 @@ def remove_worktree(target: str, force: bool = False) -> tuple[Path, str]:
         raise core.HxError("请指定要移除的分支名或 worktree 目录路径。")
     items = list_worktrees()
     key_path = Path(key).resolve()
+    default_path = default_worktree_path(key).resolve()
+    key_slug = handoff.branch_slug(key)
     matched = None
     for item in items:
         if item["branch"] == key or item["path"] == key_path:
             matched = item
             break
+    if matched is None:
+        # gh pr merge --delete-branch 使 worktree 脱钩/删分支后，按默认路径或目录 slug 兜底匹配非主 worktree
+        for item in items:
+            if item["is_primary"]:
+                continue
+            if item["path"] == default_path or item["path"].name in (key, key_slug):
+                matched = item
+                break
     if matched is None:
         raise core.HxError(f"未找到匹配的 worktree：{key}")
     if matched["is_primary"]:

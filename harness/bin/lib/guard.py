@@ -320,6 +320,40 @@ def _matches_secret_glob(raw_glob: str, secrets: list[str]) -> bool:
     return False
 
 
+def _strip_quoted_strings(command: str) -> str:
+    """按 PowerShell 引号规则将成对单/双引号内文本替换为空引号，避免字面量中的 ';' 误触分号链规则。
+
+    双引号仅认 PowerShell 转义 `` `" `` 与 `""`、单引号仅认 `''`，绝不把 `\\` 当转义符（避免 Windows 路径 `"C:\\wt\\"` 吞并后续命令）；
+    未闭合引号保持原样不剥离（fail-closed）。
+    """
+    out: list[str] = []
+    i, n = 0, len(command)
+    while i < n:
+        ch = command[i]
+        if ch in ("'", '"'):
+            quote = ch
+            j = i + 1
+            while j < n:
+                if quote == '"' and command[j] == "`" and j + 1 < n:
+                    j += 2
+                    continue
+                if command[j] == quote:
+                    if j + 1 < n and command[j + 1] == quote:
+                        j += 2
+                        continue
+                    break
+                j += 1
+            if j < n:
+                out.append(quote + quote)
+                i = j + 1
+                continue
+            out.append(command[i:])
+            break
+        out.append(ch)
+        i += 1
+    return "".join(out)
+
+
 def evaluate(*, command: str | None = None, read_path: str | None = None,
              read_glob: str | None = None, policy: dict | None = None) -> tuple[str, str]:
     """返回 ("allow"|"deny", 原因)。"""
@@ -335,7 +369,13 @@ def evaluate(*, command: str | None = None, read_path: str | None = None,
         return "deny", f"{read_glob} 搜索模式可匹配密钥类文件，禁止读取。"
 
     if command:
+        stripped = None
         for rule in policy["command_rules"]:
-            if re.search(rule["pattern"], command):
+            target_cmd = command
+            if rule["id"] == "unsafe-ps-chain":
+                if stripped is None:
+                    stripped = _strip_quoted_strings(command)
+                target_cmd = stripped
+            if re.search(rule["pattern"], target_cmd):
                 return "deny", f"[{rule['id']}] {rule['message']}"
     return "allow", ""

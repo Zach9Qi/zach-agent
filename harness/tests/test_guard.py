@@ -37,24 +37,55 @@ class GuardTest(unittest.TestCase):
 
     def test_command_rules_are_exactly_the_high_risk_set(self):
         ids = {r["id"] for r in POLICY["command_rules"]}
-        self.assertEqual(ids, {"no-verify", "force-push", "push-main", "reset-hard", "rm-root", "merge-guard", "secrets"})
+        self.assertEqual(ids, {"no-verify", "force-push", "push-main", "reset-hard", "rm-root", "merge-guard",
+                               "unsafe-ps-chain", "secrets"})
 
     def test_dangerous_commands_denied(self):
+        full_sha = "eba11f38cd4a594b6c1c3ddf880ba3707420427d"
         for c in ["git push --force origin feat", "git push -f origin x", "git push --force-with-lease origin x",
                   "git push -u origin --force feat",
                   "git push origin main", "git push origin HEAD:main", "git push -u origin main", "git push -u origin master",
+                  "echo ok && git push origin main", "git push origin feat; git push origin main",
                   "git commit --no-verify -m x", "git config core.hooksPath /dev/null",
                   "git -c core.hooksPath=/dev/null commit -m x", "git config --unset core.hooksPath",
                   "HUSKY=0 git commit -m x",
                   "git reset --hard HEAD~1", "git reset --hard",
                   "rm -rf /", "rm -rf .", "rm -rf ~", "rm -rf *", "rm -fr $HOME",
                   "Remove-Item -Recurse -Force .",
+                  "bun run test; git commit -m 'feat: x'",
+                  "cargo test --workspace; git push -u origin task/T-001",
+                  "python harness/bin/hx.py check docs; git commit -m 'docs: x'",
+                  "git add -A; git commit -m 'feat: x'",
+                  "git commit -m 'feat: x'; git push -u origin task/T-001",
+                  f"gh pr checks 12; gh pr merge 12 --squash --match-head-commit {full_sha}",
+                  "bun run test; echo done; git commit -m 'feat: x'",
+                  'bun run test; echo "$LASTEXITCODE"; git commit -m "feat: x"',
+                  'Set-Location "C:\\wt\\task__T-001\\"; bun run test; git commit -m "feat: x"',
+                  'git add a.ts; echo "C:\\dir\\"; git commit -m "feat: x"',
+                  'bun run test; echo it\'s; git commit -m "feat: x"',
+                  'bun run test; echo "unclosed; git commit -m x',
+                  'bun run test; echo "a`"b"; git commit -m "feat: x"',
                   "cat .env", "type .env.local", "Get-Content .env", "head -n 3 secrets/token.txt",
                   "cat ./secrets/prod.json"]:
             self.check("deny", command=c)
 
     def test_normal_commands_allowed(self):
+        full_sha = "eba11f38cd4a594b6c1c3ddf880ba3707420427d"
         for c in ["git status", "git push", "git push -u origin chore/harness-slim", "git push -u origin task/T-003",
+                  "git push -u origin task/T-021 && gh pr create --base main --title x",
+                  "git push -u origin feat && echo --force",
+                  "Set-Location 'C:/wt/task__T-001'; git push -u origin task/T-001",
+                  "$env:CARGO_TARGET_DIR='C:/tmp/t'; git push -u origin task/T-001",
+                  "bun run test; if ($LASTEXITCODE -eq 0) { git commit -m 'feat: x' }",
+                  "cargo test --workspace; if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }; git push -u origin task/T-001",
+                  "git add a.ts; if ($?) { git commit -m 'feat: x' }",
+                  "git add a.ts && git commit -m 'feat: x'",
+                  'git add a.ts && git commit -m "fix(ui): 调整样式; 修复滚动" && git push -u origin task/T-001',
+                  'git commit -m "docs: 禁用 bun test; git push"',
+                  'git commit -m "docs: 禁用 `"bun test; git push`""',
+                  'git commit -m "docs: ""bun test; git push"""',
+                  "git commit -m 'docs: it''s bun test; git push'",
+                  f"gh pr merge 12 --squash --match-head-commit {full_sha}; echo done",
                   "bun run test", "bun run test:e2e", "cargo clippy --workspace", "cargo test --workspace",
                   "rm -rf node_modules", "rm -rf dist target", "cat .env.example", "ls 2>/dev/null",
                   "git config core.hooksPath", "git config --get core.hooksPath", "git reset HEAD file.txt",
@@ -69,7 +100,8 @@ class GuardTest(unittest.TestCase):
             self.check("allow", command=c)
 
     def test_former_relaxed_rules_no_longer_block(self):
-        for c in ["git tag -l", "gh pr merge 12 --squash --match-head-commit abc1234", "git config --global user.name x"]:
+        full_sha = "eba11f38cd4a594b6c1c3ddf880ba3707420427d"
+        for c in ["git tag -l", f"gh pr merge 12 --squash --match-head-commit {full_sha}", "git config --global user.name x"]:
             self.check("allow", command=c)
 
     def test_secret_reads_denied(self):

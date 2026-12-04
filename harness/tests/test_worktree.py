@@ -173,6 +173,38 @@ class WorktreeCliTest(IsolatedGitTestCase):
                 with contextlib.redirect_stdout(io.StringIO()):
                     self.assertEqual(hx.main(["worktree", "remove", "task/T-015-responses"]), 0)
 
+    def test_remove_matches_detached_worktree_by_branch_name_or_slug(self):
+        """gh pr merge --delete-branch 使 worktree 脱钩/删分支后，按原分支名或目录 slug 仍可移除。"""
+        with tempfile.TemporaryDirectory() as tmp:
+            base_dir = Path(tmp).resolve()
+            repo = init_repo(base_dir)
+            with mock.patch.object(core, "ROOT", repo):
+                with contextlib.redirect_stdout(io.StringIO()):
+                    self.assertEqual(hx.main(["worktree", "add", "task/T-027-tool-fs"]), 0)
+                    self.assertEqual(hx.main(["worktree", "add", "task/T-032-tool-ui"]), 0)
+                wt1 = base_dir / "zach-agent-wt" / "task__T-027-tool-fs"
+                wt2 = base_dir / "zach-agent-wt" / "task__T-032-tool-ui"
+                # 模拟合并删分支：worktree 切到 detached HEAD 并删除本地分支
+                git_run(wt1, "checkout", "--detach", "HEAD")
+                git_run(repo, "branch", "-D", "task/T-027-tool-fs")
+                git_run(wt2, "checkout", "--detach", "HEAD")
+                git_run(repo, "branch", "-D", "task/T-032-tool-ui")
+
+                buf1, buf2 = io.StringIO(), io.StringIO()
+                with contextlib.redirect_stdout(buf1):
+                    self.assertEqual(hx.main(["worktree", "remove", "task/T-027-tool-fs"]), 0, buf1.getvalue())
+                self.assertFalse(wt1.exists())
+
+                with contextlib.redirect_stdout(buf2):
+                    self.assertEqual(hx.main(["worktree", "remove", "task__T-032-tool-ui"]), 0, buf2.getvalue())
+                self.assertFalse(wt2.exists())
+
+                # 即使目录名与 slug 相同，仍禁止按 slug 移除主工作区
+                err_main = io.StringIO()
+                with contextlib.redirect_stderr(err_main):
+                    self.assertNotEqual(hx.main(["worktree", "remove", repo.name]), 0)
+                self.assertTrue(repo.is_dir())
+
     def test_isolated_git_env_shields_outer_git_dir_from_temp_repo_fixtures(self):
         with tempfile.TemporaryDirectory() as tmp:
             base_dir = Path(tmp).resolve()
