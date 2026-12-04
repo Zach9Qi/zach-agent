@@ -515,19 +515,20 @@ class NativeGatesTest(unittest.TestCase):
             exe.parent.mkdir(parents=True)
             exe.write_bytes(b"bin")
             with mock.patch.object(core, "ROOT", repo), \
-                    mock.patch.object(hx.os, "name", "nt"), \
                     mock.patch.dict(hx.os.environ, {}, clear=True), \
                     mock.patch.object(Path, "open", side_effect=PermissionError("locked")):
-                env, alt = hx._cargo_env()
+                env, alt = hx._cargo_env(is_windows=True)
+                env_posix, alt_posix = hx._cargo_env(is_windows=False)
             self.assertIsNotNone(alt)
             self.assertTrue(str(alt).endswith("zach-agent-alt-target"))
             self.assertEqual(env["CARGO_TARGET_DIR"], str(alt))
+            self.assertIsNone(alt_posix)
+            self.assertNotIn("CARGO_TARGET_DIR", env_posix)
 
             # 已有显式 CARGO_TARGET_DIR 时不覆盖
             with mock.patch.object(core, "ROOT", repo), \
-                    mock.patch.object(hx.os, "name", "nt"), \
                     mock.patch.dict(hx.os.environ, {"CARGO_TARGET_DIR": "/custom/target"}, clear=True):
-                env2, alt2 = hx._cargo_env()
+                env2, alt2 = hx._cargo_env(is_windows=True)
             self.assertIsNone(alt2)
             self.assertEqual(env2["CARGO_TARGET_DIR"], "/custom/target")
 

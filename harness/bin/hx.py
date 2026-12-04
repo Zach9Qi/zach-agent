@@ -115,10 +115,11 @@ def cmd_sync_specs() -> int:
     return 0
 
 
-def _cargo_env() -> tuple[dict[str, str], Path | None]:
+def _cargo_env(*, is_windows: bool | None = None) -> tuple[dict[str, str], Path | None]:
     """Windows 下 target/debug/zach-agent.exe 被运行中的 tauri dev 占用时，自动切到统一临时构建目录复用缓存。"""
     env = dict(os.environ)
-    if os.name != "nt" or env.get("CARGO_TARGET_DIR"):
+    win = (os.name == "nt") if is_windows is None else is_windows
+    if not win or env.get("CARGO_TARGET_DIR"):
         return env, None
     exe = core.ROOT / "target" / "debug" / "zach-agent.exe"
     if not exe.is_file():
