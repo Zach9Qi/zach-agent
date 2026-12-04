@@ -14,6 +14,7 @@ import type {
 } from "@/types/chat";
 
 import { ApprovalCard } from "./ApprovalCard";
+import { MarkdownContent } from "./MarkdownContent";
 import { ModelSwitcher } from "./ModelSwitcher";
 import { StepTimeline } from "./StepTimeline";
 import { describeRunningAction, formatStepSummary } from "./trace-steps";
@@ -52,7 +53,8 @@ export interface ChatWorkspaceProps {
   onResolveApproval?: (item: ApprovalCardItem, decision: ApprovalDecision) => void;
 }
 
-// T-013 不做完整 Markdown AST，按双换行分段、单换行折行安全渲染，严禁拼接原始 HTML。
+// 用户消息不解析 Markdown（spec T-031 Q1）：按双换行分段、单换行折行安全渲染，严禁拼接原始 HTML。
+// 用户常粘贴日志、路径和带 `*`、`#`、`_` 的片段，原样显示才与输入框里看到的一致。
 function renderParagraphs(text: string): ReactNode {
   const paragraphs = text.split(/\n{2,}/);
   return paragraphs.map((paragraph, paragraphIndex) => {
@@ -358,7 +360,7 @@ export function ChatWorkspace({
             />
           );
         })}
-        {message.content.length > 0 && renderParagraphs(message.content)}
+        {message.content.length > 0 && <MarkdownContent content={message.content} />}
         {message.status === "streaming" &&
           (message.steps?.length ?? 0) === 0 &&
           turnApprovals.length === 0 && (
