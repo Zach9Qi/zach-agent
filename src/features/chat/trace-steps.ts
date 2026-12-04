@@ -4,7 +4,10 @@
 import type {
   ChatMessageStatus,
   ChatStreamEvent,
+  LiveOutput,
   RunFinishedOutcome,
+  TimelineStep,
+  TimelineToolCall,
   TokenUsageDto,
   ToolOutputDto,
   TraceStepDto,
@@ -14,32 +17,49 @@ import type {
 // 与 tool-presenters 互相引用：两侧只在函数调用时取对方导出，模块求值阶段不触发循环。
 import { presentTool } from "./tool-presenters";
 
+// 前端单工具实时输出缓冲上限（UTF-16 码元，按尾部保留，ADR-0015 第 6 节）。
+export const LIVE_OUTPUT_MAX_CODE_UNITS = 64 * 1024;
+
 // 与 Rust 侧 TraceEntry.id 同构，实时步与落盘步的 key 保持一致。
 export function liveStepId(runId: string, stepIndex: number): string {
   return `${runId}:step:${stepIndex}`;
 }
 
+function appendLiveOutput(prev: LiveOutput | undefined, delta: string): LiveOutput {
+  const combined = (prev?.text ?? "") + delta;
+  if (combined.length <= LIVE_OUTPUT_MAX_CODE_UNITS) {
+    return { text: combined, truncated: prev?.truncated ?? false };
+  }
+  let start = combined.length - LIVE_OUTPUT_MAX_CODE_UNITS;
+  // 若尾部起点恰好落在 UTF-16 低位代理（U+DC00..U+DFFF），再跳过 1 个码元避免切裂代理对。
+  const code = combined.charCodeAt(start);
+  if (code >= 0xdc00 && code <= 0xdfff) {
+    start += 1;
+  }
+  return { text: combined.slice(start), truncated: true };
+}
+
 function upsertStep(
-  steps: readonly TraceStepDto[],
+  steps: readonly TimelineStep[],
   runId: string,
   stepIndex: number,
-  update: (step: TraceStepDto) => TraceStepDto,
-): TraceStepDto[] {
+  update: (step: TimelineStep) => TimelineStep,
+): TimelineStep[] {
   const id = liveStepId(runId, stepIndex);
   const index = steps.findIndex((step) => step.id === id);
   if (index === -1) {
     // 宿主可能跳过 step_started 直接下发增量（或事件在 ack 前缓冲），按需补建运行中步骤。
-    const created: TraceStepDto = { id, stepIndex, toolCalls: [], status: "running" };
+    const created: TimelineStep = { id, stepIndex, toolCalls: [], status: "running" };
     return [...steps, update(created)];
   }
   return steps.map((step, position) => (position === index ? update(step) : step));
 }
 
 function updateToolCall(
-  step: TraceStepDto,
+  step: TimelineStep,
   toolUseId: string,
-  update: (call: TraceToolCallDto | undefined) => TraceToolCallDto,
-): TraceStepDto {
+  update: (call: TimelineToolCall | undefined) => TimelineToolCall,
+): TimelineStep {
   const index = step.toolCalls.findIndex((call) => call.toolUseId === toolUseId);
   if (index === -1) {
     return { ...step, toolCalls: [...step.toolCalls, update(undefined)] };
@@ -52,10 +72,10 @@ function updateToolCall(
 
 /** 将单个流事件归并进当前回合的步骤列表；与步骤无关的事件原样返回。 */
 export function applyStepEvent(
-  steps: readonly TraceStepDto[],
+  steps: readonly TimelineStep[],
   runId: string,
   event: ChatStreamEvent,
-): TraceStepDto[] {
+): TimelineStep[] {
   switch (event.type) {
     case "step_started":
     case "text_delta":
@@ -78,6 +98,18 @@ export function applyStepEvent(
           toolName: event.toolName,
           arguments: event.arguments,
           status: "running",
+        })),
+      );
+    case "tool_output_delta":
+      return upsertStep(steps, runId, event.stepIndex, (step) =>
+        updateToolCall(step, event.toolUseId, (call) => ({
+          toolUseId: event.toolUseId,
+          toolName: call?.toolName ?? "",
+          arguments: call?.arguments ?? {},
+          status: call?.status ?? "running",
+          ...(call?.output ? { output: call.output } : {}),
+          ...(call?.durationMs !== undefined ? { durationMs: call.durationMs } : {}),
+          liveOutput: appendLiveOutput(call?.liveOutput, event.text),
         })),
       );
     case "tool_call_finished":
@@ -108,21 +140,34 @@ export function applyStepEvent(
   }
 }
 
+/** 移除实时视图层字段，还原为纯历史投影结构（用于会话切换回退快照，切回会话后只展示历史投影）。 */
+export function stripLiveOutput(steps: readonly TimelineStep[]): TraceStepDto[] {
+  return steps.map((step) => ({
+    ...step,
+    toolCalls: step.toolCalls.map((call): TraceToolCallDto => {
+      if (!("liveOutput" in call)) return call;
+      const copy: TimelineToolCall = { ...call };
+      delete copy.liveOutput;
+      return copy;
+    }),
+  }));
+}
+
 // 已中止工具的说明文字与空出参占位；工具状态本身由 status 表达，不写进出参。
 export const ABORTED_TOOL_TEXT = "已中止";
 
 /**
  * 运行收口：取消/报错路径内核不补发 step_finished 与 tool_call_finished，仍处于 running 的步与工具在此统一闭合，
- * 保证呼吸点与运行态文案随 run_finished 立即停止。
+ * 保证呼吸点与运行态文案随 run_finished 立即停止；已收到的 liveOutput 原样保留供当屏查看。
  * M1 串行执行工具，取消时仍在 running 的就是被打断的那个工具（T-026 设计要点），与历史 Trace 的 cancelled 一致。
  */
 export function closeRunningSteps(
-  steps: readonly TraceStepDto[],
+  steps: readonly TimelineStep[],
   outcome: RunFinishedOutcome,
   errorMessage?: string,
-): TraceStepDto[] {
+): TimelineStep[] {
   return steps.map((step) => {
-    const toolCalls = step.toolCalls.map((call): TraceToolCallDto => {
+    const toolCalls = step.toolCalls.map((call): TimelineToolCall => {
       if (call.status !== "running") return call;
       if (outcome === "cancelled") return { ...call, status: "cancelled" };
       if (outcome === "failed") {
@@ -171,7 +216,7 @@ function totalTokens(usage: TokenUsageDto): number {
 }
 
 /** 当前运行中的动作；无工具在跑时返回 null，由调用方回落为“正在思考/正在生成”。 */
-export function describeRunningAction(steps: readonly TraceStepDto[]): string | null {
+export function describeRunningAction(steps: readonly TimelineStep[]): string | null {
   for (let i = steps.length - 1; i >= 0; i -= 1) {
     const running = steps[i]?.toolCalls.findLast((call) => call.status === "running");
     if (running) {
@@ -190,7 +235,7 @@ const TERMINAL_LABELS: Record<RunFinishedOutcome, string> = {
 
 /** 完成态胶囊文案：`已完成 N 步 · X.Xs · Y tokens`；缺耗时或用量（旧会话兜底步骤）时省略对应段。 */
 export function formatStepSummary(
-  steps: readonly TraceStepDto[],
+  steps: readonly TimelineStep[],
   status: ChatMessageStatus | undefined,
   usage?: TokenUsageDto,
 ): string {
@@ -238,17 +283,17 @@ export function formatToolOutput(output: ToolOutputDto): string {
 }
 
 export type TimelineRow =
-  | { kind: "reasoning"; key: string; step: TraceStepDto }
-  | { kind: "model"; key: string; step: TraceStepDto }
-  | { kind: "tool"; key: string; step: TraceStepDto; call: TraceToolCallDto }
-  | { kind: "abnormal"; key: string; step: TraceStepDto };
+  | { kind: "reasoning"; key: string; step: TimelineStep }
+  | { kind: "model"; key: string; step: TimelineStep }
+  | { kind: "tool"; key: string; step: TimelineStep; call: TimelineToolCall }
+  | { kind: "abnormal"; key: string; step: TimelineStep };
 
 /**
  * 每个步骤按需投影为若干子行：① 推理行（无推理且无工具时改为 1 行模型步）；② 每个工具独占一行；
  * ③ 失败步没有 error 工具行、或取消步没有 cancelled 工具行承接时补 1 行状态。
  * 取消步里的 error 工具是取消前的真实报错，不承接中止，所以仍补中性中止行。
  */
-export function buildTimelineRows(steps: readonly TraceStepDto[]): TimelineRow[] {
+export function buildTimelineRows(steps: readonly TimelineStep[]): TimelineRow[] {
   const rows: TimelineRow[] = [];
   for (const step of steps) {
     const hasReasoning = Boolean(step.thinkingText) || step.hasRedactedThinking === true;

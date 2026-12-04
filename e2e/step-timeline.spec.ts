@@ -427,5 +427,226 @@ for (const scheme of ["light", "dark"] as const) {
       await page.screenshot({ path: testInfo.outputPath(`t032-terminal-error-${scheme}.png`), fullPage: true });
       expect(pageErrors).toEqual([]);
     });
+
+    test("终端实时输出：按 200 ms 间隔下发 3 个增量，首个增量早于 tool_call_finished 可见，结束后切换最终视图", async ({
+      page,
+    }) => {
+      const pageErrors: string[] = [];
+      page.on("pageerror", (error) => pageErrors.push(error.message));
+      await installTauriMock(page, {
+        platform: "windows",
+        apiKeyConfigured: true,
+        sendPlans: [
+          {
+            kind: "stream",
+            sessionId: "sess-stream-ok",
+            runId: "run-stream-ok",
+            chunks: [
+              {
+                delayMs: 10,
+                event: {
+                  type: "tool_call_started",
+                  stepIndex: 0,
+                  toolUseId: "tu-stream-ok",
+                  toolName: "terminal_exec",
+                  arguments: { command: "cargo test -p agent-core" },
+                },
+              },
+              {
+                delayMs: 200,
+                event: {
+                  type: "tool_output_delta",
+                  stepIndex: 0,
+                  toolUseId: "tu-stream-ok",
+                  channel: "stdout",
+                  text: "Compiling agent-core v0.1.0\n",
+                },
+              },
+              {
+                delayMs: 200,
+                event: {
+                  type: "tool_output_delta",
+                  stepIndex: 0,
+                  toolUseId: "tu-stream-ok",
+                  channel: "stdout",
+                  text: "running 12 tests\n",
+                },
+              },
+              {
+                delayMs: 200,
+                event: {
+                  type: "tool_output_delta",
+                  stepIndex: 0,
+                  toolUseId: "tu-stream-ok",
+                  channel: "stderr",
+                  text: "warning: unused_test_helper\n",
+                },
+              },
+              {
+                delayMs: 350,
+                event: {
+                  type: "tool_call_finished",
+                  stepIndex: 0,
+                  toolUseId: "tu-stream-ok",
+                  toolName: "terminal_exec",
+                  output: {
+                    content: [
+                      {
+                        type: "text",
+                        text: "exit_code: 0\nstdout:\ntest result: ok. 12 passed; 0 failed\n",
+                      },
+                    ],
+                    isError: false,
+                  },
+                  durationMs: 950,
+                },
+              },
+              { delayMs: 20, delta: "全部 12 项测试通过。" },
+            ],
+          },
+        ],
+      });
+      await page.goto("/");
+
+      const composer = page.getByLabel("输入消息");
+      await composer.fill("运行单元测试");
+      await composer.press("Enter");
+
+      const transcript = page.getByLabel("对话记录");
+      const capsule = transcript.getByRole("button", { name: /正在运行 cargo test -p agent-core/ });
+      await expect(capsule).toBeVisible();
+      // 胶囊默认收敛；点击展开时间轴后，运行中的 terminal_exec 自动展开详情。
+      await expect(capsule).toHaveAttribute("aria-expanded", "false");
+      await capsule.click();
+
+      const execRow = transcript.getByRole("button", { name: /^运行 cargo test -p agent-core/ });
+      await expect(execRow).toHaveAttribute("aria-expanded", "true");
+      const execDetail = page.getByRole("region", { name: "运行 cargo test -p agent-core 的详情" });
+      await expect(execDetail).toBeVisible();
+
+      // 断言第一个增量文本在 tool_call_finished 到达之前就已可见（仍在运行态，尚未出现“退出码 0”）。
+      await expect(execDetail.locator("[data-live-output]")).toContainText("Compiling agent-core v0.1.0");
+      await expect(execDetail).not.toContainText("退出码 0");
+      await expect(execRow.locator(".animate-breathe")).toHaveCount(1);
+
+      // 等待运行结束：终端行保持展开不自动收起，输出区切换为 T-032 最终输出视图。
+      await expect(transcript.getByText("全部 12 项测试通过。")).toBeVisible();
+      await expect(execRow).toHaveAttribute("aria-expanded", "true");
+      await expect(execDetail.locator("[data-live-output]")).toHaveCount(0);
+      await expect(execDetail).toContainText("退出码 0");
+      await expect(execDetail).toContainText("test result: ok. 12 passed; 0 failed");
+      expect(pageErrors).toEqual([]);
+    });
+
+    test("终端实时输出超 64 KiB 截断提示与中途停止：保留已收到文本且工具行为中性", async ({
+      page,
+    }, testInfo) => {
+      const pageErrors: string[] = [];
+      page.on("pageerror", (error) => pageErrors.push(error.message));
+      const bulkLines = Array.from(
+        { length: 2500 },
+        (_, i) => `compiling module-${String(i).padStart(4, "0")} ... ok\n`,
+      ).join("");
+      await installTauriMock(page, {
+        platform: "windows",
+        apiKeyConfigured: true,
+        sendPlans: [
+          {
+            kind: "stream",
+            sessionId: "sess-stream-stop",
+            runId: "run-stream-stop",
+            chunks: [
+              {
+                delayMs: 10,
+                event: {
+                  type: "tool_call_started",
+                  stepIndex: 0,
+                  toolUseId: "tu-stream-stop",
+                  toolName: "terminal_exec",
+                  arguments: { command: "cargo test --workspace", cwd: "crates/agent-core" },
+                },
+              },
+              {
+                delayMs: 200,
+                event: {
+                  type: "tool_output_delta",
+                  stepIndex: 0,
+                  toolUseId: "tu-stream-stop",
+                  channel: "stdout",
+                  text: bulkLines,
+                },
+              },
+              {
+                delayMs: 200,
+                event: {
+                  type: "tool_output_delta",
+                  stepIndex: 0,
+                  toolUseId: "tu-stream-stop",
+                  channel: "stdout",
+                  text:
+                    "test react_loop::streams_tool_output ... ok\n" +
+                    "test terminal::flushes_stderr ... ok\n" +
+                    "running integration suite...\n",
+                },
+              },
+            ],
+            holdOpen: true,
+          },
+        ],
+      });
+      await page.goto("/");
+
+      const composer = page.getByLabel("输入消息");
+      await composer.fill("跑全量工作区测试");
+      await composer.press("Enter");
+
+      const transcript = page.getByLabel("对话记录");
+      const capsule = transcript.getByRole("button", { name: /正在运行 cargo test --workspace/ });
+      await expect(capsule).toBeVisible();
+      await expect(capsule.locator(".animate-breathe")).toHaveCount(1);
+      await capsule.click();
+
+      const execRow = transcript.getByRole("button", { name: /^运行 cargo test --workspace · crates\/agent-core/ });
+      await expect(execRow).toHaveAttribute("aria-expanded", "true");
+      const execDetail = page.getByRole("region", {
+        name: "运行 cargo test --workspace · crates/agent-core 的详情",
+      });
+      await expect(execDetail).toBeVisible();
+      await expect(execDetail.locator("[data-live-truncated]")).toHaveText("仅显示最近 64 KiB 输出");
+      await expect(execDetail.locator("[data-live-truncated]")).toHaveClass(/text-fg-secondary/);
+      await expect(execDetail.locator("[data-live-output]")).toContainText("running integration suite...");
+      await expect(execDetail.locator("[data-live-output]")).not.toContainText("module-0000");
+
+      // 无嵌套卡片边框与阴影，输出区限高可滚动并自动跟随底部，同时命令与截断提示留在顶部可见。
+      const detailFrame = await execDetail.evaluate((el) => {
+        const style = window.getComputedStyle(el);
+        return { border: style.borderTopWidth, shadow: style.boxShadow };
+      });
+      expect(detailFrame).toEqual({ border: "0px", shadow: "none" });
+      await expect(execDetail.locator("pre", { hasText: "$ cargo test --workspace" })).toBeVisible();
+      const liveMetrics = await execDetail.locator("[data-live-output]").evaluate((el) => ({
+        scrollTop: el.scrollTop,
+        scrollHeight: el.scrollHeight,
+        clientHeight: el.clientHeight,
+      }));
+      expect(liveMetrics.scrollHeight).toBeGreaterThan(liveMetrics.clientHeight);
+      expect(liveMetrics.scrollTop).toBeGreaterThan(0);
+
+      await settle(page);
+      await page.screenshot({ path: testInfo.outputPath(`t034-terminal-live-${scheme}.png`) });
+
+      // 中途点停止：呼吸点消失，仍可见已收到的实时文本，且工具行与说明保持中性灰。
+      await page.getByRole("button", { name: "停止生成" }).click();
+      await expect(transcript.getByText("已停止生成")).toBeVisible();
+      await expect(transcript.getByRole("button", { name: /^已停止 1 步/ })).toBeVisible();
+      await expect(transcript.locator(".animate-breathe")).toHaveCount(0);
+      await expect(execRow.locator(".lucide-terminal")).toHaveClass(/text-fg-secondary/);
+      await expect(execRow.locator(".lucide-terminal")).not.toHaveClass(/text-danger/);
+      await expect(transcript.locator('[data-timeline-row="tool"] > p')).toHaveText("已中止");
+      await expect(transcript.locator('[data-timeline-row="tool"] > p')).toHaveClass(/text-fg-secondary/);
+      await expect(transcript.locator("[data-step-timeline] .text-danger")).toHaveCount(0);
+      await expect(execDetail.locator("[data-live-output]")).toContainText("running integration suite...");
+      expect(pageErrors).toEqual([]);
+    });
   });
 }

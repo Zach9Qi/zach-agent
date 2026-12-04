@@ -1969,6 +1969,120 @@ describe("App 桌面工作台：跨平台窗口、设置、流式对话与多会
       expect(harness.setMaxStepsInputs).toEqual([{ maxSteps: 40 }]);
     });
   });
+
+  it("后台会话收到的 tool_output_delta 静默归并不抢焦点，切回后可见；取消前同步刷新并在切回历史后显示已中止", async () => {
+    const now = Date.now();
+    const historySession: SessionSummaryDto = {
+      id: "sess-other",
+      title: "历史会话",
+      model: "claude-sonnet-4-5",
+      createdAtMs: now - 10_000,
+      updatedAtMs: now - 5_000,
+      isActive: false,
+    };
+    const harness = setupDesktopMock({
+      platform: "windows",
+      apiKeyConfigured: true,
+      initialSessions: [historySession],
+      initialMessages: {
+        "sess-other": [
+          { id: "h-u1", role: "user", content: "旧消息" },
+          { id: "h-a1", role: "assistant", content: "旧回复", status: "completed" },
+        ],
+      },
+    });
+    render(<App />);
+
+    await screen.findByText("旧回复");
+    await userEvent.click(screen.getByRole("button", { name: "新建会话" }));
+    const composer = screen.getByLabelText("输入消息");
+    await userEvent.type(composer, "跑编译检查{enter}");
+    await waitFor(() => {
+      expect(harness.channels.size).toBe(1);
+    });
+
+    const runId = [...harness.channels.keys()][0] as string;
+    const bgSessionId = "sess-1";
+    harness.emit(runId, { sessionId: bgSessionId, runId, seq: 0, type: "run_started" });
+    harness.emit(runId, { sessionId: bgSessionId, runId, seq: 1, type: "step_started", stepIndex: 0 });
+    harness.emit(runId, {
+      sessionId: bgSessionId,
+      runId,
+      seq: 2,
+      type: "tool_call_started",
+      stepIndex: 0,
+      toolUseId: "tu-bg",
+      toolName: "terminal_exec",
+      arguments: { command: "cargo check" },
+    });
+
+    // 切往“历史会话”，让刚发起的会话在后台运行并接收增量。
+    await userEvent.click(screen.getByRole("button", { name: "历史会话" }));
+    await screen.findByText("旧回复");
+
+    harness.emit(runId, {
+      sessionId: bgSessionId,
+      runId,
+      seq: 3,
+      type: "tool_output_delta",
+      stepIndex: 0,
+      toolUseId: "tu-bg",
+      channel: "stdout",
+      text: "Checking background-crate\n",
+    });
+
+    // 后台增量不抢焦点：当前仍停留在历史会话。
+    expect(screen.getByText("旧回复")).toBeInTheDocument();
+
+    // 切回后台会话：可见已归并的实时输出。
+    await userEvent.click(screen.getByRole("button", { name: /^跑编译检查/ }));
+    const capsule = await screen.findByRole("button", { name: /正在运行 cargo check/ });
+    await userEvent.click(capsule);
+    const detail = await screen.findByRole("region", { name: "运行 cargo check 的详情" });
+    await waitFor(() => {
+      expect(detail).toHaveTextContent("Checking background-crate");
+    });
+
+    // 同一帧内推送大量增量后立即收到 run_finished(cancelled)，增量必须先同步刷新再收口保留在当屏。
+    for (let i = 0; i < 50; i += 1) {
+      harness.emit(runId, {
+        sessionId: bgSessionId,
+        runId,
+        seq: 4 + i,
+        type: "tool_output_delta",
+        stepIndex: 0,
+        toolUseId: "tu-bg",
+        channel: "stdout",
+        text: `batch-line-${i}\n`,
+      });
+    }
+    harness.emit(runId, {
+      sessionId: bgSessionId,
+      runId,
+      seq: 54,
+      type: "run_finished",
+      outcome: "cancelled",
+      usage: { inputTokens: 10, outputTokens: 2 },
+    });
+
+    await waitFor(() => {
+      expect(detail).toHaveTextContent("batch-line-49");
+    });
+    expect(screen.getByRole("button", { name: /^已停止 1 步/ })).toBeInTheDocument();
+
+    // 切离再切回该已取消会话：显示历史投影（“已中止”，不再显示实时文本）。
+    await userEvent.click(screen.getByRole("button", { name: "历史会话" }));
+    await screen.findByText("旧回复");
+    await userEvent.click(screen.getByRole("button", { name: /^跑编译检查/ }));
+    const stoppedCapsule = await screen.findByRole("button", { name: /^已停止 1 步/ });
+    await userEvent.click(stoppedCapsule);
+    const execRow = screen.getByRole("button", { name: /^运行 cargo check/ });
+    await userEvent.click(execRow);
+    const reloadedDetail = screen.getByRole("region", { name: "运行 cargo check 的详情" });
+    expect(reloadedDetail).toHaveTextContent("已中止");
+    expect(reloadedDetail).not.toHaveTextContent("Checking background-crate");
+    expect(reloadedDetail).not.toHaveTextContent("batch-line-49");
+  });
 });
 
 // vitest 里 DEV 恒为 true，上面的用例测不到生产分支；这里锁住源码形态，产物本身由 CI 的 dist 检查兜底。

@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 
-import type { ChatStreamEvent, TraceStepDto } from "@/types/chat";
+import type { ChatStreamEvent, TimelineStep, TraceStepDto } from "@/types/chat";
 
 import {
   applyStepEvent,
@@ -12,11 +12,13 @@ import {
   formatStepSummary,
   formatTokens,
   formatToolOutput,
+  LIVE_OUTPUT_MAX_CODE_UNITS,
   liveStepId,
+  stripLiveOutput,
 } from "./trace-steps";
 
-function reduce(events: ChatStreamEvent[], runId = "run-1"): TraceStepDto[] {
-  return events.reduce<TraceStepDto[]>((steps, event) => applyStepEvent(steps, runId, event), []);
+function reduce(events: ChatStreamEvent[], runId = "run-1"): TimelineStep[] {
+  return events.reduce<TimelineStep[]>((steps, event) => applyStepEvent(steps, runId, event), []);
 }
 
 const TOOL_RUN: ChatStreamEvent[] = [
@@ -326,5 +328,143 @@ describe("buildTimelineRows 子行投影", () => {
       ["f2:abnormal", "abnormal"],
     ]);
     expect(rows.filter((row) => row.kind === "abnormal")).toHaveLength(1);
+  });
+});
+
+describe("tool_output_delta 实时输出归并、尾部 64 KiB 截断与生命周期", () => {
+  it("按到达顺序追加双通道增量，tool_call_finished 时彻底删除 liveOutput", () => {
+    const runningSteps = reduce([
+      {
+        type: "tool_call_started",
+        stepIndex: 0,
+        toolUseId: "tu-exec",
+        toolName: "terminal_exec",
+        arguments: { command: "cargo test" },
+      },
+      {
+        type: "tool_output_delta",
+        stepIndex: 0,
+        toolUseId: "tu-exec",
+        channel: "stdout",
+        text: "running 2 tests\n",
+      },
+      {
+        type: "tool_output_delta",
+        stepIndex: 0,
+        toolUseId: "tu-exec",
+        channel: "stderr",
+        text: "warning: unused\n",
+      },
+      {
+        type: "tool_output_delta",
+        stepIndex: 0,
+        toolUseId: "tu-exec",
+        channel: "stdout",
+        text: "test result: ok\n",
+      },
+    ]);
+
+    expect(runningSteps[0]?.toolCalls[0]?.liveOutput).toEqual({
+      text: "running 2 tests\nwarning: unused\ntest result: ok\n",
+      truncated: false,
+    });
+
+    const finished = applyStepEvent(runningSteps, "run-1", {
+      type: "tool_call_finished",
+      stepIndex: 0,
+      toolUseId: "tu-exec",
+      toolName: "terminal_exec",
+      output: { content: [{ type: "text", text: "exit_code: 0\nstdout:\nok\n" }], isError: false },
+      durationMs: 220,
+    });
+    const call = finished[0]?.toolCalls[0];
+    expect(call?.status).toBe("completed");
+    expect("liveOutput" in (call ?? {})).toBe(false);
+    expect(call?.output?.content).toEqual([{ type: "text", text: "exit_code: 0\nstdout:\nok\n" }]);
+  });
+
+  it("累计超过 64 KiB 时只保留尾部 64 KiB 并置 truncated，不在 UTF-16 代理对中间截断", () => {
+    // 构造 1 个前缀 ASCII + 32768 个 2 码元增补平面字符（U+1F600，共 65536 码元）+ 1 个结尾 ASCII：
+    // 总长 65538 码元，start = 65538 - 65536 = 2 恰好落在第一个增补字符的低位代理（0xDE00）上。
+    const pair = String.fromCodePoint(0x1f600);
+    const half = pair.repeat(LIVE_OUTPUT_MAX_CODE_UNITS / 2);
+    const steps = reduce([
+      {
+        type: "tool_call_started",
+        stepIndex: 0,
+        toolUseId: "tu-big",
+        toolName: "terminal_exec",
+        arguments: { command: "seq 1 10000" },
+      },
+      {
+        type: "tool_output_delta",
+        stepIndex: 0,
+        toolUseId: "tu-big",
+        channel: "stdout",
+        text: `A${half}`,
+      },
+      {
+        type: "tool_output_delta",
+        stepIndex: 0,
+        toolUseId: "tu-big",
+        channel: "stdout",
+        text: "Z",
+      },
+    ]);
+
+    const live = steps[0]?.toolCalls[0]?.liveOutput;
+    expect(live?.truncated).toBe(true);
+    expect(live?.text.length).toBe(LIVE_OUTPUT_MAX_CODE_UNITS - 1);
+    expect(live?.text.endsWith("Z")).toBe(true);
+    // 首码元不得是低位代理（0xDC00..=0xDFFF），且首尾都不能出现孤立代理。
+    const firstCode = live?.text.charCodeAt(0) ?? 0;
+    expect(firstCode >= 0xdc00 && firstCode <= 0xdfff).toBe(false);
+    expect(live?.text.startsWith(pair)).toBe(true);
+
+    // 后续再追加短增量时 truncated 仍保持 true。
+    const next = applyStepEvent(steps, "run-1", {
+      type: "tool_output_delta",
+      stepIndex: 0,
+      toolUseId: "tu-big",
+      channel: "stdout",
+      text: "",
+    });
+    expect(next[0]?.toolCalls[0]?.liveOutput?.truncated).toBe(true);
+  });
+
+  it("closeRunningSteps 保留已收到的 liveOutput，stripLiveOutput 为历史回退剥离实时字段", () => {
+    const runningSteps = reduce([
+      {
+        type: "tool_call_started",
+        stepIndex: 0,
+        toolUseId: "tu-stop",
+        toolName: "terminal_exec",
+        arguments: { command: "cargo build" },
+      },
+      {
+        type: "tool_output_delta",
+        stepIndex: 0,
+        toolUseId: "tu-stop",
+        channel: "stdout",
+        text: "Compiling crate-a\n",
+      },
+    ]);
+
+    const cancelled = closeRunningSteps(runningSteps, "cancelled");
+    expect(cancelled[0]?.toolCalls[0]?.status).toBe("cancelled");
+    expect(cancelled[0]?.toolCalls[0]?.liveOutput).toEqual({
+      text: "Compiling crate-a\n",
+      truncated: false,
+    });
+
+    const failed = closeRunningSteps(runningSteps, "failed", "连接中断");
+    expect(failed[0]?.toolCalls[0]?.status).toBe("error");
+    expect(failed[0]?.toolCalls[0]?.liveOutput).toEqual({
+      text: "Compiling crate-a\n",
+      truncated: false,
+    });
+
+    const stripped = stripLiveOutput(cancelled);
+    expect("liveOutput" in (stripped[0]?.toolCalls[0] ?? {})).toBe(false);
   });
 });

@@ -2,10 +2,10 @@ import { render, screen, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { describe, expect, it } from "vitest";
 
-import type { ChatStreamEvent, TraceStepDto } from "@/types/chat";
+import type { ChatStreamEvent, TimelineStep, TraceStepDto } from "@/types/chat";
 
 import { StepTimeline } from "./StepTimeline";
-import { applyStepEvent } from "./trace-steps";
+import { applyStepEvent, closeRunningSteps } from "./trace-steps";
 
 const MULTI_TOOL_STEP: TraceStepDto = {
   id: "run-g:step:0",
@@ -483,5 +483,123 @@ describe("StepTimeline", () => {
     const fromLive = await renderedText(liveSteps);
     expect(fromLive).toEqual(fromHistory);
     expect(fromHistory.detail).toContain("+   new();");
+  });
+
+  it("运行中 terminal_exec 在展开时间轴后自动展开显示实时输出与截断提示，结束后保持展开并切换最终输出", async () => {
+    const runningSteps: TimelineStep[] = [
+      {
+        id: "r-live:step:0",
+        stepIndex: 0,
+        toolCalls: [
+          {
+            toolUseId: "tu-term",
+            toolName: "terminal_exec",
+            arguments: { command: "cargo test" },
+            status: "running",
+            liveOutput: {
+              text: "line 1\nline 2\n",
+              truncated: true,
+            },
+          },
+        ],
+        status: "running",
+      },
+    ];
+
+    const { rerender } = render(
+      <StepTimeline running steps={runningSteps} summary="正在运行 cargo test" />,
+    );
+
+    // 胶囊默认收敛，不因输出到达而自动展开。
+    const capsule = screen.getByRole("button", { name: /正在运行 cargo test/ });
+    expect(capsule).toHaveAttribute("aria-expanded", "false");
+
+    // 展开时间轴后，运行中的 terminal_exec 行自动展开显示实时文本与截断提示。
+    await userEvent.click(capsule);
+    const execRow = screen.getByRole("button", { name: /^运行 cargo test/ });
+    expect(execRow).toHaveAttribute("aria-expanded", "true");
+    const detail = screen.getByRole("region", { name: "运行 cargo test 的详情" });
+    expect(detail).toHaveTextContent("$ cargo test");
+    const notice = within(detail).getByText("仅显示最近 64 KiB 输出");
+    expect(notice).toHaveClass("text-fg-secondary");
+    expect(detail.querySelector("[data-live-output]")).toHaveTextContent("line 1");
+    expect(detail.querySelector("[data-live-output]")).toHaveTextContent("line 2");
+
+    // tool_call_finished 到达：行保持展开（不自动收起），输出区切换为 T-032 最终视图。
+    const finishedSteps = applyStepEvent(runningSteps, "r-live", {
+      type: "tool_call_finished",
+      stepIndex: 0,
+      toolUseId: "tu-term",
+      toolName: "terminal_exec",
+      output: { content: [{ type: "text", text: "exit_code: 0\nstdout:\nall passed\n" }], isError: false },
+      durationMs: 420,
+    });
+    rerender(<StepTimeline steps={finishedSteps} summary="已完成 1 步" />);
+
+    expect(execRow).toHaveAttribute("aria-expanded", "true");
+    expect(detail.querySelector("[data-live-output]")).toBeNull();
+    expect(within(detail).queryByText("仅显示最近 64 KiB 输出")).not.toBeInTheDocument();
+    expect(detail).toHaveTextContent("退出码 0");
+    expect(detail).toHaveTextContent("all passed");
+  });
+
+  it("用户手动收起运行中的 terminal_exec 行后，后续增量不会重新抢夺展开状态", async () => {
+    const stepWith = (text: string): TimelineStep[] => [
+      {
+        id: "r-manual:step:0",
+        stepIndex: 0,
+        toolCalls: [
+          {
+            toolUseId: "tu-term",
+            toolName: "terminal_exec",
+            arguments: { command: "npm test" },
+            status: "running",
+            liveOutput: { text, truncated: false },
+          },
+        ],
+        status: "running",
+      },
+    ];
+
+    const { rerender } = render(<StepTimeline running steps={stepWith("first\n")} summary="正在运行 npm test" />);
+    await userEvent.click(screen.getByRole("button", { name: /正在运行 npm test/ }));
+    const execRow = screen.getByRole("button", { name: /^运行 npm test/ });
+    expect(execRow).toHaveAttribute("aria-expanded", "true");
+
+    await userEvent.click(execRow);
+    expect(execRow).toHaveAttribute("aria-expanded", "false");
+
+    rerender(<StepTimeline running steps={stepWith("first\nsecond\n")} summary="正在运行 npm test" />);
+    expect(execRow).toHaveAttribute("aria-expanded", "false");
+  });
+
+  it("cancelled 终端调用保留已收到的实时输出且整行保持中性灰", async () => {
+    const runningSteps: TimelineStep[] = [
+      {
+        id: "r-cancel:step:0",
+        stepIndex: 0,
+        toolCalls: [
+          {
+            toolUseId: "tu-term",
+            toolName: "terminal_exec",
+            arguments: { command: "cargo check" },
+            status: "running",
+            liveOutput: { text: "Checking agent-core\n", truncated: false },
+          },
+        ],
+        status: "running",
+      },
+    ];
+    const cancelled = closeRunningSteps(runningSteps, "cancelled");
+
+    render(<StepTimeline steps={cancelled} summary="已停止 1 步" />);
+    await userEvent.click(screen.getByRole("button", { name: /已停止 1 步/ }));
+    const toolItem = within(timelineList()).getAllByRole("listitem")[0] as HTMLElement;
+    expect(within(toolItem).getByText("已中止", { selector: "li > p" })).toHaveClass("text-fg-secondary");
+    expect(toolItem.querySelector(".text-danger")).toBeNull();
+
+    await userEvent.click(within(toolItem).getByRole("button"));
+    const detail = screen.getByRole("region", { name: "运行 cargo check 的详情" });
+    expect(detail.querySelector("[data-live-output]")).toHaveTextContent("Checking agent-core");
   });
 });

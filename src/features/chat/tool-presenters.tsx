@@ -6,7 +6,7 @@ import { FilePen, FileText, FolderOpen, Terminal, Wrench, type LucideIcon } from
 import type { ReactNode } from "react";
 
 import { diffLines } from "@/lib/line-diff";
-import type { TraceToolCallDto } from "@/types/chat";
+import type { TimelineToolCall } from "@/types/chat";
 
 import {
   BuiltinDetail,
@@ -14,6 +14,7 @@ import {
   DiffBlock,
   GenericDetail,
   TerminalCommand,
+  TerminalLiveOutput,
   TerminalResult,
   TextBlock,
 } from "./tool-details";
@@ -138,17 +139,17 @@ function positiveInt(record: Record<string, unknown>, key: string): number | und
 
 // ---- 出参与占位 ----
 
-function outputText(call: TraceToolCallDto): string | undefined {
+function outputText(call: TimelineToolCall): string | undefined {
   return call.output ? formatToolOutput(call.output) : undefined;
 }
 
-function outputPlaceholder(call: TraceToolCallDto): string {
+function outputPlaceholder(call: TimelineToolCall): string {
   if (call.status === "running") return "执行中";
   if (call.status === "cancelled") return ABORTED_TOOL_TEXT;
   return "无输出";
 }
 
-function outputBlock(call: TraceToolCallDto, emptyText = "无输出"): ReactNode {
+function outputBlock(call: TimelineToolCall, emptyText = "无输出"): ReactNode {
   const text = outputText(call);
   if (text === undefined) return <TextBlock text={outputPlaceholder(call)} />;
   return <TextBlock text={text === "" ? emptyText : text} />;
@@ -169,7 +170,7 @@ const DEFAULT_READ_OFFSET = 1;
 const DEFAULT_READ_LIMIT = 200;
 const MAX_READ_LIMIT = 1000;
 
-function presentFileRead(call: TraceToolCallDto): ToolPresentation {
+function presentFileRead(call: TimelineToolCall): ToolPresentation {
   const args = argRecord(call.arguments);
   const path = stringField(args, "path");
   const offset = positiveInt(args, "offset");
@@ -191,7 +192,7 @@ function presentFileRead(call: TraceToolCallDto): ToolPresentation {
 
 const WRITE_PREVIEW_LINES = 40;
 
-function presentFileWrite(call: TraceToolCallDto): ToolPresentation {
+function presentFileWrite(call: TimelineToolCall): ToolPresentation {
   const args = argRecord(call.arguments);
   const path = stringField(args, "path");
   const content = args.content;
@@ -222,7 +223,7 @@ function presentFileWrite(call: TraceToolCallDto): ToolPresentation {
   };
 }
 
-function presentFileEdit(call: TraceToolCallDto): ToolPresentation {
+function presentFileEdit(call: TimelineToolCall): ToolPresentation {
   const args = argRecord(call.arguments);
   const path = stringField(args, "path");
   const oldString = args.old_string;
@@ -255,7 +256,7 @@ function presentFileEdit(call: TraceToolCallDto): ToolPresentation {
   };
 }
 
-function presentFileList(call: TraceToolCallDto): ToolPresentation {
+function presentFileList(call: TimelineToolCall): ToolPresentation {
   const path = stringField(argRecord(call.arguments), "path");
   const subject = path === "." ? "工作区根目录" : path;
   return {
@@ -267,7 +268,7 @@ function presentFileList(call: TraceToolCallDto): ToolPresentation {
   };
 }
 
-function presentTerminalExec(call: TraceToolCallDto): ToolPresentation {
+function presentTerminalExec(call: TimelineToolCall): ToolPresentation {
   const args = argRecord(call.arguments);
   const command = stringField(args, "command");
   const lines = command?.trim().split(/\r?\n/) ?? [];
@@ -279,7 +280,13 @@ function presentTerminalExec(call: TraceToolCallDto): ToolPresentation {
   const statusLabel = parsed ? terminalStatusLabel(parsed.status) : undefined;
   let result: ReactNode;
   if (text === undefined) {
-    result = <TextBlock text={outputPlaceholder(call)} />;
+    // 运行中与刚取消收口且尚未有最终出参时显示已收到的实时输出（ADR-0015 第 6 节）。
+    result =
+      call.liveOutput && call.liveOutput.text.length > 0 ? (
+        <TerminalLiveOutput liveOutput={call.liveOutput} running={call.status === "running"} />
+      ) : (
+        <TextBlock text={outputPlaceholder(call)} />
+      );
   } else if (parsed && statusLabel) {
     result = (
       <TerminalResult
@@ -312,9 +319,11 @@ function presentTerminalExec(call: TraceToolCallDto): ToolPresentation {
   };
 }
 
-function presentGeneric(call: TraceToolCallDto): ToolPresentation {
+function presentGeneric(call: TimelineToolCall): ToolPresentation {
   const target = describeToolTarget(call.arguments);
   const text = outputText(call);
+  const liveOutput =
+    text === undefined && call.liveOutput && call.liveOutput.text.length > 0 ? call.liveOutput : undefined;
   return {
     icon: Wrench,
     action: call.toolName,
@@ -324,12 +333,14 @@ function presentGeneric(call: TraceToolCallDto): ToolPresentation {
       <GenericDetail
         argumentsText={formatToolArguments(call.arguments)}
         outputText={text ?? outputPlaceholder(call)}
+        liveOutput={liveOutput}
+        running={call.status === "running"}
       />
     ),
   };
 }
 
-const BUILTIN_PRESENTERS: Readonly<Record<string, (call: TraceToolCallDto) => ToolPresentation>> = {
+const BUILTIN_PRESENTERS: Readonly<Record<string, (call: TimelineToolCall) => ToolPresentation>> = {
   file_read: presentFileRead,
   file_write: presentFileWrite,
   file_edit: presentFileEdit,
@@ -337,7 +348,7 @@ const BUILTIN_PRESENTERS: Readonly<Record<string, (call: TraceToolCallDto) => To
   terminal_exec: presentTerminalExec,
 };
 
-export function presentTool(call: TraceToolCallDto): ToolPresentation {
+export function presentTool(call: TimelineToolCall): ToolPresentation {
   const presenter = Object.hasOwn(BUILTIN_PRESENTERS, call.toolName) ? BUILTIN_PRESENTERS[call.toolName] : undefined;
   return (presenter ?? presentGeneric)(call);
 }

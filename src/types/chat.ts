@@ -261,6 +261,20 @@ export interface TraceStepDto {
   status: TraceStepStatus;
 }
 
+// 前端实时视图层扩展：不进 IPC 契约与黄金夹具，仅承载运行中与取消刚结束时的尾部 64 KiB 实时输出（ADR-0015 第 6 节）。
+export interface LiveOutput {
+  text: string;
+  truncated: boolean;
+}
+
+export type TimelineToolCall = TraceToolCallDto & {
+  liveOutput?: LiveOutput;
+};
+
+export type TimelineStep = Omit<TraceStepDto, "toolCalls"> & {
+  toolCalls: TimelineToolCall[];
+};
+
 export interface ChatMessageDto {
   id: string;
   role: "user" | "assistant";
@@ -304,6 +318,8 @@ export interface TokenUsageDto {
 
 export type RunFinishedOutcome = "completed" | "cancelled" | "max_steps_exceeded" | "failed";
 
+export type ToolOutputChannel = "stdout" | "stderr";
+
 export type ChatStreamEvent =
   | { type: "run_started" }
   | { type: "step_started"; stepIndex: number }
@@ -316,6 +332,13 @@ export type ChatStreamEvent =
       toolUseId: string;
       toolName: string;
       arguments: unknown;
+    }
+  | {
+      type: "tool_output_delta";
+      stepIndex: number;
+      toolUseId: string;
+      channel: ToolOutputChannel;
+      text: string;
     }
   | {
       type: "approval_requested";
@@ -373,7 +396,7 @@ export interface ChatMessage {
   isThinking?: boolean;
   usage?: TokenUsageDto;
   error?: IpcError;
-  steps?: TraceStepDto[];
+  steps?: TimelineStep[];
 }
 
 export type ApprovalCardStatus = "pending" | "submitting" | "approved" | "denied" | "aborted";

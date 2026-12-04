@@ -256,6 +256,36 @@
       "sessionId": "s1",
       "runId": "r1",
       "seq": 2,
+      "type": "tool_output_delta",
+      "stepIndex": 0,
+      "toolUseId": "tu-1",
+      "channel": "stdout",
+      "text": "running 2 tests\n"
+    },
+    {
+      "sessionId": "s1",
+      "runId": "r1",
+      "seq": 3,
+      "type": "tool_output_delta",
+      "stepIndex": 0,
+      "toolUseId": "tu-1",
+      "channel": "stderr",
+      "text": "export API_KEY=[REDACTED]\n"
+    },
+    {
+      "sessionId": "s1",
+      "runId": "r1",
+      "seq": 4,
+      "type": "tool_output_delta",
+      "stepIndex": 0,
+      "toolUseId": "tu-1",
+      "channel": "stdout",
+      "text": "[REDACTED]\n"
+    },
+    {
+      "sessionId": "s1",
+      "runId": "r1",
+      "seq": 5,
       "type": "tool_call_finished",
       "stepIndex": 0,
       "toolUseId": "tu-1",
@@ -281,7 +311,7 @@
     {
       "sessionId": "s1",
       "runId": "r1",
-      "seq": 3,
+      "seq": 6,
       "type": "step_finished",
       "stepIndex": 0,
       "durationMs": 1234,

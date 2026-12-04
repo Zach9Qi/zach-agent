@@ -417,6 +417,11 @@ fn capture_channel(runtime: Arc<ChatRuntime>) -> (Channel<ChatStreamEnvelope>, C
 }
 
 async fn wait_finish(captured: &CapturedStream) {
+    // 必须先注册 notified 监听并调用 enable()，再检查 envelopes，避免后台线程在两步之间
+    // 触发 notify_waiters 导致丢唤醒超时。
+    let notified = captured.finished.notified();
+    tokio::pin!(notified);
+    notified.as_mut().enable();
     let already_done = captured
         .envelopes
         .lock()
@@ -424,7 +429,7 @@ async fn wait_finish(captured: &CapturedStream) {
         .iter()
         .any(|e| matches!(e.event, ChatStreamEvent::RunFinished { .. }));
     if !already_done {
-        tokio::time::timeout(Duration::from_secs(5), captured.finished.notified())
+        tokio::time::timeout(Duration::from_secs(5), notified)
             .await
             .expect("等待 run_finished 超时");
     }
@@ -2491,6 +2496,16 @@ enum ToolScript {
     HostError(&'static str),
     /// 通知已进入执行后永久挂起，由运行时取消竞速退出。
     HangAfter(Arc<Notify>),
+    /// 依次发出指定增量后返回最终输出。
+    StreamThenOutput {
+        deltas: Vec<(agent_core::ToolOutputChannel, &'static str)>,
+        output: ToolOutput,
+    },
+    /// 发出部分增量并通知已进入后挂起，验证取消路径下的增量位置与残行不补发。
+    StreamThenHang {
+        deltas: Vec<(agent_core::ToolOutputChannel, &'static str)>,
+        entered: Arc<Notify>,
+    },
 }
 
 struct ScriptedTool {
@@ -2512,7 +2527,7 @@ impl Tool for ScriptedTool {
         &self,
         _call: ToolCallContext,
         _cancel: CancelToken,
-        _progress: agent_core::ToolProgress,
+        progress: agent_core::ToolProgress,
     ) -> BoxFuture<'_, Result<ToolOutput, CoreError>> {
         match &self.script {
             ToolScript::Output(output) => Box::pin(std::future::ready(Ok(output.clone()))),
@@ -2523,6 +2538,35 @@ impl Tool for ScriptedTool {
             ToolScript::HangAfter(entered) => {
                 entered.notify_one();
                 Box::pin(std::future::pending())
+            }
+            ToolScript::StreamThenOutput { deltas, output } => {
+                let deltas = deltas.clone();
+                let output = output.clone();
+                Box::pin(async move {
+                    for (channel, text) in deltas {
+                        progress.emit(agent_core::ToolOutputDelta {
+                            channel,
+                            text: text.into(),
+                        });
+                    }
+                    Ok(output)
+                })
+            }
+            ToolScript::StreamThenHang { deltas, entered } => {
+                let deltas = deltas.clone();
+                let entered = Arc::clone(entered);
+                Box::pin(async move {
+                    for (channel, text) in deltas {
+                        progress.emit(agent_core::ToolOutputDelta {
+                            channel,
+                            text: text.into(),
+                        });
+                        // 让出一次调度以便运行时把增量发到前端后再通知测试触发取消。
+                        tokio::task::yield_now().await;
+                    }
+                    entered.notify_one();
+                    std::future::pending::<Result<ToolOutput, CoreError>>().await
+                })
             }
         }
     }
@@ -2872,4 +2916,249 @@ async fn tool_cancel_and_tool_failure_close_steps_without_extra_step_finished() 
     let raw_b = serde_json::to_string(&detail_b).unwrap();
     assert!(!raw_b.contains("HOSTERRSECRET019"));
     assert_no_tool_secrets(&raw_b);
+}
+
+#[tokio::test]
+async fn streaming_tool_emits_redacted_line_deltas_with_contiguous_seq_and_handles_cancel() {
+    use agent_core::ToolOutputChannel;
+    use zach_agent_lib::ToolOutputChannelDto;
+
+    // 场景 A：完整执行路径——跨分片密钥与裸 PEM 脱敏、双通道保序、残行不补发、seq 连续、落盘 Trace 亦脱敏裸 PEM。
+    let tmp = TempDir::new("stream-delta-ok");
+    let final_output = ToolOutput {
+        content: vec![ToolResultContent::Text(
+            concat!(
+                "exit_code: 0\nstdout:\nrunning tests\nexport API_KEY=sk-ant-api03-BRIDGE_DELTA_SECRET\n",
+                "-----BEGIN PRIVATE KEY-----\nMIIE_BRIDGE_PEM_BODY_SECRET\n-----END PRIVATE KEY-----\n",
+                "unterminated_tail"
+            )
+            .into(),
+        )],
+        is_error: false,
+    };
+    let runtime = make_sqlite_runtime_with_tool(
+        &tmp,
+        ScriptedTool {
+            name: "terminal_exec",
+            script: ToolScript::StreamThenOutput {
+                deltas: vec![
+                    (ToolOutputChannel::Stdout, "running tests\nexport API_"),
+                    (
+                        ToolOutputChannel::Stdout,
+                        "KEY=sk-ant-api03-BRIDGE_DELTA_SECRET\n",
+                    ),
+                    (ToolOutputChannel::Stderr, "warning: check\n"),
+                    (ToolOutputChannel::Stdout, "-----BEGIN PRIVATE KEY-----\n"),
+                    (ToolOutputChannel::Stdout, "MIIE_BRIDGE_PEM_BODY_SECRET\n"),
+                    (ToolOutputChannel::Stdout, "-----END PRIVATE KEY-----\n"),
+                    (ToolOutputChannel::Stdout, "unterminated_tail"),
+                ],
+                output: final_output,
+            },
+        },
+    );
+    configure_mock(
+        &runtime,
+        vec![
+            MockResponse::Sse(sse_redacted_then_tool_use(
+                "tu_stream_1",
+                "terminal_exec",
+                &json!({ "command": "cargo test" }),
+            )),
+            MockResponse::Sse(sse_text_turn("全部完成")),
+        ],
+    )
+    .await;
+
+    let (channel, captured) = capture_channel(Arc::clone(&runtime));
+    let ack = runtime
+        .send_message(
+            SendMessageInput {
+                session_id: None,
+                content: "运行流式命令".into(),
+                workspace_root: None,
+            },
+            channel,
+        )
+        .await
+        .expect("发起运行失败");
+    wait_finish(&captured).await;
+
+    let envelopes = captured.envelopes.lock().unwrap().clone();
+    // 1. seq 严格连续 0..N
+    let seqs: Vec<u64> = envelopes.iter().map(|e| e.seq).collect();
+    let expected_seqs: Vec<u64> = (0..envelopes.len() as u64).collect();
+    assert_eq!(
+        seqs, expected_seqs,
+        "含 tool_output_delta 的事件流 seq 必须严格连续"
+    );
+
+    // 2. 所有 tool_output_delta 位于同一 tool_use_id 的 started 与 finished 之间。
+    let started_pos = envelopes
+        .iter()
+        .position(|e| matches!(&e.event, ChatStreamEvent::ToolCallStarted { tool_use_id, .. } if tool_use_id == "tu_stream_1"))
+        .expect("必须存在 tool_call_started");
+    let finished_pos = envelopes
+        .iter()
+        .position(|e| matches!(&e.event, ChatStreamEvent::ToolCallFinished { tool_use_id, .. } if tool_use_id == "tu_stream_1"))
+        .expect("必须存在 tool_call_finished");
+    let delta_entries: Vec<(usize, ToolOutputChannelDto, String)> = envelopes
+        .iter()
+        .enumerate()
+        .filter_map(|(idx, e)| match &e.event {
+            ChatStreamEvent::ToolOutputDelta {
+                tool_use_id,
+                channel,
+                text,
+                ..
+            } if tool_use_id == "tu_stream_1" => Some((idx, *channel, text.clone())),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(
+        delta_entries.len(),
+        4,
+        "应下发 4 行（普通行、脱敏行、stderr 行、PEM 合并行）：{delta_entries:?}"
+    );
+    for (idx, _, _) in &delta_entries {
+        assert!(
+            *idx > started_pos && *idx < finished_pos,
+            "增量位置越界：{idx}"
+        );
+    }
+    assert_eq!(delta_entries[0].1, ToolOutputChannelDto::Stdout);
+    assert_eq!(delta_entries[0].2, "running tests\n");
+    assert_eq!(delta_entries[1].1, ToolOutputChannelDto::Stdout);
+    assert_eq!(delta_entries[1].2, "export API_KEY=[REDACTED]\n");
+    assert_eq!(delta_entries[2].1, ToolOutputChannelDto::Stderr);
+    assert_eq!(delta_entries[2].2, "warning: check\n");
+    assert_eq!(delta_entries[3].1, ToolOutputChannelDto::Stdout);
+    assert_eq!(delta_entries[3].2, "[REDACTED]\n");
+
+    // 残行不通过 tool_output_delta 补发，但最终输出保留完整内容且私钥与密钥均已脱敏。
+    assert!(
+        delta_entries
+            .iter()
+            .all(|(_, _, text)| !text.contains("unterminated_tail")),
+        "残行不得通过 tool_output_delta 补发"
+    );
+    match &envelopes[finished_pos].event {
+        ChatStreamEvent::ToolCallFinished { output, .. } => {
+            let final_raw = serde_json::to_string(output).unwrap();
+            assert!(
+                final_raw.contains("unterminated_tail"),
+                "最终输出应含完整内容"
+            );
+            assert!(!final_raw.contains("BRIDGE_DELTA_SECRET"));
+            assert!(!final_raw.contains("MIIE_BRIDGE_PEM_BODY_SECRET"));
+        }
+        other => panic!("预期 ToolCallFinished，实际 {other:?}"),
+    }
+    let all_raw = serde_json::to_string(&envelopes).unwrap();
+    assert!(!all_raw.contains("BRIDGE_DELTA_SECRET"));
+    assert!(!all_raw.contains("MIIE_BRIDGE_PEM_BODY_SECRET"));
+
+    // 落盘 Trace 中同样不含裸 PEM 正文与密钥。
+    let traces = runtime
+        .storage()
+        .load_traces(&ack.session_id)
+        .await
+        .unwrap();
+    let trace_raw = serde_json::to_string(&traces).unwrap();
+    assert!(!trace_raw.contains("BRIDGE_DELTA_SECRET"));
+    assert!(!trace_raw.contains("MIIE_BRIDGE_PEM_BODY_SECRET"));
+
+    // 场景 B：取消路径——无 tool_call_finished，增量位于 tool_call_started 与 run_finished(cancelled) 之间且残行清空。
+    let tmp_c = TempDir::new("stream-delta-cancel");
+    let entered = Arc::new(Notify::new());
+    let runtime_c = make_sqlite_runtime_with_tool(
+        &tmp_c,
+        ScriptedTool {
+            name: "terminal_exec",
+            script: ToolScript::StreamThenHang {
+                deltas: vec![
+                    (ToolOutputChannel::Stdout, "before-cancel\n"),
+                    (ToolOutputChannel::Stdout, "dangling_partial_no_nl"),
+                ],
+                entered: Arc::clone(&entered),
+            },
+        },
+    );
+    configure_mock(
+        &runtime_c,
+        vec![MockResponse::Sse(sse_redacted_then_tool_use(
+            "tu_stream_cancel",
+            "terminal_exec",
+            &json!({ "command": "sleep 30" }),
+        ))],
+    )
+    .await;
+    let (ch_c, cap_c) = capture_channel(Arc::clone(&runtime_c));
+    let ack_c = runtime_c
+        .send_message(
+            SendMessageInput {
+                session_id: None,
+                content: "运行并取消".into(),
+                workspace_root: None,
+            },
+            ch_c,
+        )
+        .await
+        .expect("发起取消测试运行失败");
+    tokio::time::timeout(Duration::from_secs(5), entered.notified())
+        .await
+        .expect("等待工具发出首条增量后挂起超时");
+    assert!(
+        runtime_c
+            .cancel_run(CancelRunInput {
+                session_id: ack_c.session_id.clone(),
+                run_id: Some(ack_c.run_id.clone()),
+            })
+            .unwrap()
+            .accepted
+    );
+    wait_finish(&cap_c).await;
+
+    let env_c = cap_c.envelopes.lock().unwrap().clone();
+    let seqs_c: Vec<u64> = env_c.iter().map(|e| e.seq).collect();
+    assert_eq!(seqs_c, (0..env_c.len() as u64).collect::<Vec<_>>());
+    let start_c = env_c
+        .iter()
+        .position(|e| matches!(&e.event, ChatStreamEvent::ToolCallStarted { tool_use_id, .. } if tool_use_id == "tu_stream_cancel"))
+        .expect("取消路径应有 tool_call_started");
+    let end_c = env_c
+        .iter()
+        .position(|e| {
+            matches!(
+                e.event,
+                ChatStreamEvent::RunFinished {
+                    outcome: RunFinishedOutcomeDto::Cancelled,
+                    ..
+                }
+            )
+        })
+        .expect("取消路径应以 run_finished(cancelled) 收口");
+    assert!(
+        !env_c
+            .iter()
+            .any(|e| matches!(e.event, ChatStreamEvent::ToolCallFinished { .. })),
+        "取消路径不应发出 tool_call_finished"
+    );
+    let cancel_deltas: Vec<(usize, String)> = env_c
+        .iter()
+        .enumerate()
+        .filter_map(|(idx, e)| match &e.event {
+            ChatStreamEvent::ToolOutputDelta {
+                tool_use_id, text, ..
+            } if tool_use_id == "tu_stream_cancel" => Some((idx, text.clone())),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(
+        cancel_deltas.len(),
+        1,
+        "取消前只应收到完整行：{cancel_deltas:?}"
+    );
+    assert!(cancel_deltas[0].0 > start_c && cancel_deltas[0].0 < end_c);
+    assert_eq!(cancel_deltas[0].1, "before-cancel\n");
 }

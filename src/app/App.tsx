@@ -2,7 +2,8 @@ import { lazy, Suspense, useCallback, useEffect, useMemo, useRef, useState } fro
 
 import { AppInfoPanel } from "@/features/app-info/AppInfoPanel";
 import { ChatWorkspace } from "@/features/chat/ChatWorkspace";
-import { applyStepEvent, closeRunningSteps } from "@/features/chat/trace-steps";
+import { createFrameBatcher, type FrameBatcher } from "@/features/chat/frame-batcher";
+import { applyStepEvent, closeRunningSteps, stripLiveOutput } from "@/features/chat/trace-steps";
 import { SettingsView } from "@/features/settings/SettingsView";
 import { Sidebar } from "@/features/window-chrome/Sidebar";
 import { TitleBar } from "@/features/window-chrome/TitleBar";
@@ -51,6 +52,7 @@ import type {
   SettingsTabId,
   SyncProviderModelsInput,
   SyncProviderModelsResult,
+  TimelineStep,
   TraceStepDto,
   WorkbenchView,
 } from "@/types/chat";
@@ -77,14 +79,17 @@ interface SessionTranscriptState {
   error: IpcError | null;
 }
 
+type ToolOutputDeltaEnvelope = Extract<ChatStreamEnvelope, { type: "tool_output_delta" }>;
+
 interface SessionRunState {
   runId: string | null;
   assistantMessageId: string;
   userMessage: ChatMessage;
   expectedUserCount: number;
   streamedText: string;
-  // 本轮实时归并的步骤时间轴；与转录状态同步，并在 run_finished 时随终态快照保留。
-  steps: TraceStepDto[];
+  // 本轮实时归并的步骤时间轴（含视图层 liveOutput）；与转录状态同步，并在 run_finished 时随终态快照保留。
+  steps: TimelineStep[];
+  deltaBatcher: FrameBatcher<ToolOutputDeltaEnvelope>;
   controller: AbortController;
   cancelRequestedBeforeAck: boolean;
 }
@@ -280,10 +285,12 @@ function WorkbenchShell() {
       loadSeqRef.current += 1;
       listSeqRef.current += 1;
       for (const run of pendingNewRuns.values()) {
+        run.deltaBatcher.cancel();
         run.controller.abort();
       }
       pendingNewRuns.clear();
       for (const run of activeRuns.values()) {
+        run.deltaBatcher.cancel();
         run.controller.abort();
       }
       activeRuns.clear();
@@ -899,6 +906,34 @@ function WorkbenchShell() {
       sessionIdForRequest === null
         ? 0
         : (transcripts[sessionIdForRequest]?.messages.filter((item) => item.role === "user").length ?? 0);
+    const deltaBatcher = createFrameBatcher<ToolOutputDeltaEnvelope>((batch) => {
+      if (!mountedRef.current || batch.length === 0) return;
+      let steps = runState.steps;
+      let targetSessionId: string | null = null;
+      for (const item of batch) {
+        const targetRun = activeRunsRef.current.get(item.sessionId);
+        if (!targetRun || targetRun !== runState || targetRun.runId !== item.runId) continue;
+        steps = applyStepEvent(steps, item.runId, item);
+        targetSessionId = item.sessionId;
+      }
+      if (targetSessionId === null) return;
+      runState.steps = steps;
+      const sessionId = targetSessionId;
+      setTranscripts((prev) => {
+        const current = prev[sessionId];
+        if (!current) return prev;
+        return {
+          ...prev,
+          [sessionId]: {
+            ...current,
+            messages: current.messages.map((item) =>
+              item.id === assistantMessageId ? { ...item, steps } : item,
+            ),
+          },
+        };
+      });
+    });
+
     const runState: SessionRunState = {
       runId: null,
       assistantMessageId,
@@ -906,6 +941,7 @@ function WorkbenchShell() {
       expectedUserCount: existingUserCount + 1,
       streamedText: "",
       steps: [],
+      deltaBatcher,
       controller,
       cancelRequestedBeforeAck: false,
     };
@@ -925,6 +961,13 @@ function WorkbenchShell() {
       if (!mountedRef.current) return;
       const targetRun = activeRunsRef.current.get(envelope.sessionId);
       if (!targetRun || targetRun.runId !== envelope.runId) return;
+
+      // 高频 tool_output_delta 按帧合并提交；其他事件先同步刷新已排队增量，保证严格事件序（ADR-0015 第 6 节）。
+      if (envelope.type === "tool_output_delta") {
+        deltaBatcher.push(envelope);
+        return;
+      }
+      deltaBatcher.flush();
 
       // 步骤相关事件先归并进 runState.steps，再随各分支一并写入转录，避免多次 setState 互相覆盖。
       runState.steps = applyStepEvent(runState.steps, envelope.runId, envelope);
@@ -1062,7 +1105,8 @@ function WorkbenchShell() {
               content: runState.streamedText,
               runId: envelope.runId,
               ...(terminalError ? { error: terminalError } : {}),
-              steps: closedSteps,
+              // 切回会话后应显示历史投影（不含实时文本），回退快照剥离 liveOutput。
+              steps: stripLiveOutput(closedSteps),
             });
           }
 
@@ -1217,6 +1261,7 @@ function WorkbenchShell() {
         onEvent: handleStreamEvent,
       },
     ).catch((error: unknown) => {
+      deltaBatcher.cancel();
       if (!mountedRef.current) return;
       const normalized = normalizeIpcError(error);
       if (sessionIdForRequest === null) {

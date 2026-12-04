@@ -47,7 +47,7 @@ use crate::dto::{
     SecurityPolicyDto, SendMessageInput, SessionDetailDto, SessionIdInput, SessionSummaryDto,
     SetActiveModelInput, SetMaxStepsInput, SetModelReasoningEffortInput, SetSessionWorkspaceInput,
     StartRunAck, SyncProviderModelsInput, SyncProviderModelsResult, TokenUsageDto,
-    project_agent_event, redact_sensitive_text, to_ipc_error,
+    ToolOutputChannelDto, project_agent_event, redact_sensitive_text, to_ipc_error,
 };
 use crate::keychain::KeychainCredentialStore;
 use crate::policy_config::{
@@ -55,6 +55,7 @@ use crate::policy_config::{
     save_policy_config_atomic, validate_persistent_policy_config,
 };
 use crate::session_projection::project_session_detail;
+use crate::stream_redact::ToolOutputLineRedactor;
 use crate::workspace::validate_and_canonicalize_workspace_root;
 
 /// 单文件 SQLite 数据库文件名（存放于 `app_data_dir` 下，与 `app_config_dir/connection.json` 分离）。
@@ -1737,20 +1738,47 @@ impl ChatRuntime {
             let _keep_cancel_alive = cancel_source;
             let emitter_for_sink = Arc::clone(&emitter);
             let mut captured_usage: Option<TokenUsage> = None;
+            let mut line_redactor = ToolOutputLineRedactor::new();
 
             let turn_result = agent_runtime
                 .run_turn_with_sink(turn_request, cancel_token, |event| {
-                    if let AgentEvent::RunFinished { usage, .. } = event {
-                        // 过滤跳过内核 RunFinished，仅暂存已累计用量供失败路径上报；
-                        // 唯一终态在释放 RunRegistry 锁后统一发出。
-                        captured_usage = Some(*usage);
-                        return;
+                    match event {
+                        AgentEvent::RunFinished { usage, .. } => {
+                            // 过滤跳过内核 RunFinished，仅暂存已累计用量供失败路径上报；
+                            // 唯一终态在释放 RunRegistry 锁后统一发出，同时清空未结束的实时输出缓冲。
+                            line_redactor.clear_all();
+                            captured_usage = Some(*usage);
+                            return;
+                        }
+                        AgentEvent::ToolOutputDelta {
+                            step_index,
+                            tool_use_id,
+                            channel,
+                            text,
+                            ..
+                        } => {
+                            for clean_line in line_redactor.push(tool_use_id, *channel, text) {
+                                emitter_for_sink.emit(ChatStreamEvent::ToolOutputDelta {
+                                    step_index: *step_index,
+                                    tool_use_id: tool_use_id.clone(),
+                                    channel: ToolOutputChannelDto::from(*channel),
+                                    text: clean_line,
+                                });
+                            }
+                            return;
+                        }
+                        AgentEvent::ToolCallFinished { tool_use_id, .. } => {
+                            // 清空该调用行缓冲与抑制态，不补发残行，完整内容以最终输出为准。
+                            line_redactor.finish_tool(tool_use_id);
+                        }
+                        _ => {}
                     }
                     if let Some(projected) = project_agent_event(event) {
                         emitter_for_sink.emit(projected);
                     }
                 })
                 .await;
+            line_redactor.clear_all();
 
             match turn_result {
                 Ok(run_result) => {

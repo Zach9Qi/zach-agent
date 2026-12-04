@@ -11,7 +11,7 @@ import { useId, useState, type ReactNode } from "react";
 
 import { cn } from "@/lib/cn";
 import { Collapse } from "@/lib/ui/collapse";
-import type { TraceStepDto, TraceToolCallDto } from "@/types/chat";
+import type { TimelineStep, TimelineToolCall } from "@/types/chat";
 
 import { presentTool } from "./tool-presenters";
 import { ABORTED_TOOL_TEXT, buildTimelineRows, formatDuration, formatToolOutput } from "./trace-steps";
@@ -39,7 +39,7 @@ function firstLine(text: string): string {
   return text.trim().split(/\r?\n/)[0] ?? "";
 }
 
-function UsageDetail({ step }: { step: TraceStepDto }) {
+function UsageDetail({ step }: { step: TimelineStep }) {
   if (!step.usage) return null;
   const reasoning = step.usage.reasoningTokens;
   return (
@@ -56,6 +56,8 @@ interface ExpandableRowProps {
   action: string;
   target: string;
   danger?: boolean;
+  // 时间轴已展开且该行为运行中终端时自动展开一次；用户手动收起后不再抢夺，结束后不自动收起（T-034 Q1）。
+  autoExpand?: boolean;
   metric: ReactNode;
   // 行下方的说明文字：报错原因用 text-danger，用户主动中止用中性灰。
   note?: { text: string; tone: "danger" | "neutral" } | undefined;
@@ -69,12 +71,18 @@ function ExpandableRow({
   action,
   target,
   danger = false,
+  autoExpand = false,
   metric,
   note,
   detailLabel,
   children,
 }: ExpandableRowProps) {
-  const [open, setOpen] = useState(false);
+  const [open, setOpen] = useState(autoExpand);
+  const [hasAutoExpanded, setHasAutoExpanded] = useState(autoExpand);
+  if (autoExpand && !hasAutoExpanded) {
+    setHasAutoExpanded(true);
+    setOpen(true);
+  }
   const detailId = useId();
   return (
     <li data-timeline-row={label}>
@@ -118,7 +126,7 @@ function ExpandableRow({
   );
 }
 
-function ReasoningRow({ step }: { step: TraceStepDto }) {
+function ReasoningRow({ step }: { step: TimelineStep }) {
   const running = step.status === "running" && step.toolCalls.length === 0;
   const target = step.thinkingText ? firstLine(step.thinkingText) : "内容已加密";
   return (
@@ -139,7 +147,7 @@ function ReasoningRow({ step }: { step: TraceStepDto }) {
   );
 }
 
-function ModelRow({ step }: { step: TraceStepDto }) {
+function ModelRow({ step }: { step: TimelineStep }) {
   return (
     <ExpandableRow
       label="model"
@@ -161,7 +169,15 @@ function ModelRow({ step }: { step: TraceStepDto }) {
   );
 }
 
-function ToolRow({ step, call }: { step: TraceStepDto; call: TraceToolCallDto }) {
+function ToolRow({
+  step,
+  call,
+  timelineOpen,
+}: {
+  step: TimelineStep;
+  call: TimelineToolCall;
+  timelineOpen: boolean;
+}) {
   const isError = call.status === "error";
   const cancelled = call.status === "cancelled";
   const presentation = presentTool(call);
@@ -186,6 +202,7 @@ function ToolRow({ step, call }: { step: TraceStepDto; call: TraceToolCallDto })
       action={action}
       target={target}
       danger={isError}
+      autoExpand={timelineOpen && call.toolName === "terminal_exec" && call.status === "running"}
       metric={<Metric running={call.status === "running"} durationMs={call.durationMs} />}
       note={note}
       detailLabel={`${action}${target ? ` ${target}` : ""} 的详情`}
@@ -195,7 +212,7 @@ function ToolRow({ step, call }: { step: TraceStepDto; call: TraceToolCallDto })
   );
 }
 
-function AbnormalRow({ step }: { step: TraceStepDto }) {
+function AbnormalRow({ step }: { step: TimelineStep }) {
   const failed = step.status === "failed";
   const Icon = failed ? CircleX : CircleSlash;
   return (
@@ -215,7 +232,7 @@ function AbnormalRow({ step }: { step: TraceStepDto }) {
 }
 
 export interface StepTimelineProps {
-  steps: readonly TraceStepDto[];
+  steps: readonly TimelineStep[];
   summary: string;
   running?: boolean;
 }
@@ -260,7 +277,7 @@ export function StepTimeline({ steps, summary, running = false }: StepTimelinePr
               case "model":
                 return <ModelRow key={row.key} step={row.step} />;
               case "tool":
-                return <ToolRow key={row.key} step={row.step} call={row.call} />;
+                return <ToolRow key={row.key} step={row.step} call={row.call} timelineOpen={open} />;
               case "abnormal":
                 return <AbnormalRow key={row.key} step={row.step} />;
             }

@@ -5,6 +5,7 @@ import type {
   CancelRunInput,
   ChatMessageDto,
   ChatStreamEnvelope,
+  ChatStreamEvent,
   DeleteProviderProfileInput,
   IpcError,
   Platform,
@@ -41,7 +42,7 @@ export type MockSendPlan =
       kind: "stream";
       sessionId?: string;
       runId?: string;
-      chunks: Array<{ delayMs?: number; delta?: string; thinking?: string }>;
+      chunks: Array<{ delayMs?: number; delta?: string; thinking?: string; event?: ChatStreamEvent }>;
       // 为 true 时在发送完 chunks 后保持打开，等待 cancel_run 或测试显式调用 finishMockRun 结束。
       holdOpen?: boolean;
       outcome?: RunFinishedOutcome;
@@ -1122,6 +1123,14 @@ export async function installTauriMock(page: Page, handlers: TauriMockHandlers =
                     stepIndex: 0,
                     blockIndex: 0,
                     delta: chunk.delta,
+                  });
+                }
+                if (chunk.event !== undefined) {
+                  sendEnvelope(run, {
+                    sessionId,
+                    runId,
+                    seq: run.seq++,
+                    ...chunk.event,
                   });
                 }
               }, elapsed);
