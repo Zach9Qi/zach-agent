@@ -1,6 +1,6 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
 
-import { OPEN_URL_FAILED_MESSAGE, isExternalHttpUrl, openExternalUrl } from "./opener";
+import { OPEN_URL_FAILED_MESSAGE, isExternalHttpUrl, normalizeExternalHttpUrl, openExternalUrl } from "./opener";
 
 interface TauriTestWindow extends Window {
   isTauri?: boolean;
@@ -42,6 +42,8 @@ describe("isExternalHttpUrl", () => {
       "data:text/html,<script>alert(1)</script>",
       "tauri://localhost/",
       "mailto:a@example.com",
+      "http:example.com",
+      "https:example.com/x",
       "/relative/path",
       "relative",
       "#anchor",
@@ -66,6 +68,24 @@ describe("openExternalUrl", () => {
     expect(invoke.mock.calls[0]?.[0]).toBe("plugin:opener|open_url");
     expect(invoke.mock.calls[0]?.[1]).toMatchObject({ url: "https://example.com/x" });
     expect(open).not.toHaveBeenCalled();
+  });
+
+  it("大写协议与首尾空白会规范化后再传给 opener 插件和 window.open，避免触发大小写敏感的 scope 拒绝", async () => {
+    expect(normalizeExternalHttpUrl("  HTTPS://EXAMPLE.COM/Path?A=1  ")).toBe("https://example.com/Path?A=1");
+
+    const invoke = vi.fn().mockResolvedValue(undefined);
+    installDesktop(invoke);
+    await expect(openExternalUrl("  HTTPS://EXAMPLE.COM/Path  ")).resolves.toEqual({ ok: true });
+    expect(invoke).toHaveBeenCalledTimes(1);
+    expect(invoke.mock.calls[0]?.[1]).toMatchObject({ url: "https://example.com/Path" });
+
+    // 切回预览模式同样传规范化后的地址。
+    const win = window as TauriTestWindow;
+    delete win.isTauri;
+    delete win.__TAURI_INTERNALS__;
+    const open = vi.spyOn(window, "open").mockReturnValue(null);
+    await expect(openExternalUrl("HTTP://EXAMPLE.COM/Path")).resolves.toEqual({ ok: true });
+    expect(open).toHaveBeenCalledWith("http://example.com/Path", "_blank", "noopener,noreferrer");
   });
 
   it("浏览器预览模式调用 window.open(url, \"_blank\", \"noopener,noreferrer\")，返回 null 也视为成功", async () => {
@@ -112,7 +132,13 @@ describe("openExternalUrl", () => {
     installDesktop(invoke);
     const open = vi.spyOn(window, "open").mockReturnValue(null);
 
-    for (const href of ["javascript:alert(1)", "file:///etc/passwd", "tauri://localhost/", "mailto:a@b.c"]) {
+    for (const href of [
+      "javascript:alert(1)",
+      "file:///etc/passwd",
+      "tauri://localhost/",
+      "mailto:a@b.c",
+      "http:example.com",
+    ]) {
       await expect(openExternalUrl(href)).resolves.toEqual({ ok: false, message: OPEN_URL_FAILED_MESSAGE });
     }
     expect(invoke).not.toHaveBeenCalled();

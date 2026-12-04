@@ -434,8 +434,13 @@ export async function installTauriMock(page: Page, handlers: TauriMockHandlers =
           return Promise.resolve(dialogPaths.length > 0 ? (dialogPaths.shift() ?? null) : null);
         }
 
-        // opener 插件替身：只记录调用（见上方 detailedCalls），真实 scope 匹配只能在桌面端验证。
+        // opener 插件替身：模拟 capabilities/default.json 大小写敏感的 https://* 与 http://* scope，
+        // 真实 glob 匹配与系统浏览器拉起只能在桌面端验证。
         if (cmd === "plugin:opener|open_url") {
+          const rawUrl = (args as { url?: unknown } | undefined)?.url;
+          if (typeof rawUrl !== "string" || !/^https?:\/\//.test(rawUrl)) {
+            return Promise.reject(new Error(`url not allowed on the configured scope: ${String(rawUrl)}`));
+          }
           return Promise.resolve(undefined);
         }
 
