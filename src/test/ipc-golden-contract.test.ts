@@ -40,6 +40,7 @@ import type {
   SetSessionWorkspaceInput,
   SyncProviderModelsInput,
   SyncProviderModelsResult,
+  TimelineStep,
   TraceStepDto,
   TraceToolCallDto,
 } from "@/types/chat";
@@ -187,6 +188,9 @@ describe("双端黄金 DTO 契约对齐（共享 src/test/fixtures/session-ipc-g
     expect(envelopes.map((e) => e.type)).toEqual([
       "redacted_thinking",
       "tool_call_started",
+      "tool_output_delta",
+      "tool_output_delta",
+      "tool_output_delta",
       "tool_call_finished",
       "step_finished",
     ]);
@@ -194,7 +198,24 @@ describe("双端黄金 DTO 契约对齐（共享 src/test/fixtures/session-ipc-g
       expect(Object.keys(envelope)).toEqual(expect.arrayContaining(["sessionId", "runId", "seq", "stepIndex"]));
     }
 
-    const steps = envelopes.reduce<TraceStepDto[]>(
+    const deltas = envelopes.filter((e) => e.type === "tool_output_delta");
+    expect(deltas).toHaveLength(3);
+    expect(deltas.map((d) => [d.toolUseId, d.channel, d.text])).toEqual([
+      ["tu-1", "stdout", "running 2 tests\n"],
+      ["tu-1", "stderr", "export API_KEY=[REDACTED]\n"],
+      ["tu-1", "stdout", "[REDACTED]\n"],
+    ]);
+
+    // tool_call_finished 之前：增量依次归并进视图层 liveOutput，脱敏文本完整保留。
+    const midSteps = envelopes
+      .slice(0, 5)
+      .reduce<TimelineStep[]>((acc, envelope) => applyStepEvent(acc, envelope.runId, envelope), []);
+    expect(midSteps[0]?.toolCalls[0]?.liveOutput).toEqual({
+      text: "running 2 tests\nexport API_KEY=[REDACTED]\n[REDACTED]\n",
+      truncated: false,
+    });
+
+    const steps = envelopes.reduce<TimelineStep[]>(
       (acc, envelope) => applyStepEvent(acc, envelope.runId, envelope),
       [],
     );
@@ -211,12 +232,13 @@ describe("双端黄金 DTO 契约对齐（共享 src/test/fixtures/session-ipc-g
     });
     const call = step?.toolCalls[0];
     expect(call).toMatchObject({ toolUseId: "tu-1", toolName: "read_file", status: "error", durationMs: 42 });
+    expect("liveOutput" in (call ?? {})).toBe(false);
     expect(call?.arguments).toMatchObject({ api_key: "[REDACTED]", path: "README.md" });
     expect(call?.output?.content[1]).toMatchObject({ type: "image", source: { type: "url" } });
 
     const raw = JSON.stringify(envelopes);
     expect(raw).not.toMatch(/opaque|payload|item_id|signature|"data"/);
-    expect(raw).not.toMatch(/sk-ant-|ghp_|hunter2/);
+    expect(raw).not.toMatch(/sk-ant-|ghp_|hunter2|MIIE_GOLDEN_PEM/);
   });
 
   it("工作区绑定、审批恢复 DTO、INVALID_WORKSPACE、预览守卫与 approval_* 流事件与黄金样本一致", async () => {

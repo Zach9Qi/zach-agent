@@ -6,7 +6,7 @@ use std::fmt;
 use agent_core::{
     AgentEvent, CoreError, ImageSource, ModelStreamEvent, ProtocolKind, ReasoningEffort, RiskLevel,
     SecretString, SessionRecord, StopReason, StreamBlockDelta, StreamBlockKind, TokenUsage,
-    ToolOutput, ToolResultContent,
+    ToolOutput, ToolOutputChannel, ToolResultContent,
 };
 use approval_policy::{PolicyEffect, PolicyRule, RuleMatcher, WorkspaceBoundary};
 use provider_anthropic::AuthMode;
@@ -971,6 +971,23 @@ impl From<TokenUsage> for TokenUsageDto {
     }
 }
 
+/// 工具实时增量输出所属通道 DTO，序列化为 `"stdout"` / `"stderr"`（ADR-0015 第 5 节）。
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum ToolOutputChannelDto {
+    Stdout,
+    Stderr,
+}
+
+impl From<ToolOutputChannel> for ToolOutputChannelDto {
+    fn from(channel: ToolOutputChannel) -> Self {
+        match channel {
+            ToolOutputChannel::Stdout => Self::Stdout,
+            ToolOutputChannel::Stderr => Self::Stderr,
+        }
+    }
+}
+
 /// 单轮运行的终态分类 DTO。
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
@@ -1031,6 +1048,13 @@ pub enum ChatStreamEvent {
         approved: bool,
         #[serde(default, skip_serializing_if = "Option::is_none")]
         reason: Option<String>,
+    },
+    /// 工具执行期逐行脱敏后的实时增量输出；仅供时间轴实时显示，不落盘（ADR-0015 第 5 节）。
+    ToolOutputDelta {
+        step_index: u32,
+        tool_use_id: String,
+        channel: ToolOutputChannelDto,
+        text: String,
     },
     /// 输出已经 `storage_sqlite::redact_tool_output` 脱敏；`durationMs` 仅计工具执行耗时。
     ToolCallFinished {
@@ -1187,7 +1211,8 @@ pub fn project_agent_event(event: &AgentEvent) -> Option<ChatStreamEvent> {
         AgentEvent::ModelStream { .. }
         | AgentEvent::ModelCompleted { .. }
         | AgentEvent::RunFinished { .. } => None,
-        // 增量须先经宿主行缓冲脱敏才能下发（ADR-0015 第 5 节），由 T-034 接入；此前不出 Rust。
+        // 增量须先经有状态 `ToolOutputLineRedactor` 行缓冲脱敏才能下发（runtime.rs 拦截处理），
+        // 无状态的 `project_agent_event` 不得直接透传原始增量。
         AgentEvent::ToolOutputDelta { .. } => None,
     }
 }
@@ -1297,6 +1322,11 @@ fn redact_sk_tokens(input: &str) -> String {
 
 /// 擦除位于 `i` 处的带引号值或非引号令牌，返回消费后的新字节位置。
 fn consume_secret_value(bytes: &[u8], mut i: usize, out: &mut String) -> usize {
+    // 叠加在 storage_sqlite::redact_text 之后时可能直接遇到已脱敏占位，整体跳过避免残留末尾 `]`。
+    if bytes[i..].starts_with(b"[REDACTED]") {
+        out.push_str("[REDACTED]");
+        return i + b"[REDACTED]".len();
+    }
     if i < bytes.len() && matches!(bytes[i], b'"' | b'\'') {
         let quote = bytes[i];
         out.push(quote as char);

@@ -9,6 +9,7 @@ mod navigation;
 mod policy_config;
 mod runtime;
 mod session_projection;
+mod stream_redact;
 mod workspace;
 
 use std::sync::Arc;
@@ -50,9 +51,9 @@ pub use dto::{
     SendMessageInput, SessionDetailDto, SessionIdInput, SessionSummaryDto, SetActiveModelInput,
     SetMaxStepsInput, SetModelReasoningEffortInput, SetSessionWorkspaceInput, StartRunAck,
     StopReasonDto, SyncProviderModelsInput, SyncProviderModelsResult, TokenUsageDto,
-    ToolCallStatusDto, ToolOutputDto, ToolResultContentDto, TraceStepDto, TraceStepStatusDto,
-    TraceToolCallDto, WorkspaceBoundaryDto, project_agent_event, redact_sensitive_text,
-    to_ipc_error,
+    ToolCallStatusDto, ToolOutputChannelDto, ToolOutputDto, ToolResultContentDto, TraceStepDto,
+    TraceStepStatusDto, TraceToolCallDto, WorkspaceBoundaryDto, project_agent_event,
+    redact_sensitive_text, to_ipc_error,
 };
 pub use keychain::{
     DEFAULT_SERVICE_NAME, KeychainCredentialStore, KeychainDriver, OsKeychainDriver,
@@ -68,6 +69,7 @@ pub use runtime::{
     WorkspaceSlotGuard,
 };
 pub use session_projection::project_session_detail;
+pub use stream_redact::{MAX_STREAM_LINE_BYTES, OVERLONG_LINE_PLACEHOLDER, ToolOutputLineRedactor};
 pub use workspace::validate_and_canonicalize_workspace_root;
 
 /// 按 `tauri.conf.json` 主窗口配置构造跨平台主窗口：

@@ -88,7 +88,8 @@ CREATE INDEX IF NOT EXISTS idx_traces_session_step
 - `append_traces` 写入前必须对每个 `TraceToolRecord` 的 `arguments`（`serde_json::Value`）与 `output`（`ToolOutput`）执行脱敏，替换为 `"[REDACTED]"`：
   1. **JSON 敏感键递归替换**：忽略大小写与 `-`/`_` 分隔符匹配键名 `api_key`、`apikey`、`x-api-key`、`authorization`、`auth_token`、`access_token`、`refresh_token`、`id_token`、`secret`、`client_secret`、`password`、`passwd`、`private_key`、`credential`、`session_token`、`bearer_token`，将其非 `null` 值替换为 `"[REDACTED]"`；若 `ToolResultContent::Text` 自身可解析为 JSON，同样递归执行键脱敏后再做文本内联脱敏。
   2. **内联凭据模式清洗**：扫描所有字符串（含 `arguments` 任意字段值与 `ToolResultContent::Text`），擦除 `sk-` / `sk-ant-`、GitHub Token（`ghp_`/`gho_`）、`AIza...`、`AKIA...`、`Bearer <token>`、`x-api-key[:=]<token>`、`authorization[:=]<token>`、`api_key=/token=/secret=/password=` 参数串及 URL 内嵌 `user:pass@` 凭据段。
-  3. **多模态保留边界**：`ToolResultContent::Image(ImageSource::Url { url })` 仅清洗 URL 内嵌凭据与敏感查询参数；`ImageSource::Base64.data` 与 `messages.message_json` 中的 `ReasoningOpaque.payload` 保持原样，避免破坏图片数据或模型签名鉴权。
+  3. **裸 PEM 私钥块清洗**（2026-12-04 加强，随 [ADR-0015](0015-streaming-tool-output-channel.md) 第 5 节与 [T-034](../../specs/T-034-streaming-tool-output-ui.md) 落地）：不跟在敏感键之后的裸 PEM / PGP 私钥块（含行号 `N| `、缩进 YAML、diff `-`/`+` 前缀与同行字面量 `\n` 转义形态，只要行内任意位置出现 `-----BEGIN ` 且头含 `PRIVATE KEY`）整块替换为 `"[REDACTED]"`；跨行块结束于“含 `-----END ` 的行”与“BEGIN 后满 400 行或累计 32 KiB”中先到者，不预读上限之外的 END，与宿主实时行缓冲抑制态边界严格一致；并导出唯一判断函数 `unclosed_secret_quote` 供宿主复用。
+  4. **多模态保留边界**：`ToolResultContent::Image(ImageSource::Url { url })` 仅清洗 URL 内嵌凭据与敏感查询参数；`ImageSource::Base64.data` 与 `messages.message_json` 中的 `ReasoningOpaque.payload` 保持原样，避免破坏图片数据或模型签名鉴权。
 
 ## 备选方案与放弃原因
 

@@ -1,5 +1,5 @@
 ---
-status: todo
+status: done
 updated: 2026-12-04
 task: T-034
 ---
@@ -21,7 +21,7 @@ task: T-034
   - **`src-tauri`**：
     - `ChatStreamEvent::ToolOutputDelta { step_index, tool_use_id, channel: ToolOutputChannelDto, text }`，`ToolOutputChannelDto` 序列化为 `"stdout"`/`"stderr"`；
     - 新模块 `src-tauri/src/stream_redact.rs`，实现 `ToolOutputLineRedactor`：按 `tool_use_id` 和 `channel` 维护行缓冲，只输出完整行，行内调用 `storage_sqlite::redact_text` 与 `redact_sensitive_text`，用抑制态兜住跨行的 PEM 块（行内任意位置出现 `-----BEGIN ` 且含 `PRIVATE KEY`）与敏感键后未闭合的多行引号值（ADR-0015 第 5 节），未结束行超过 8 KiB 时丢弃并输出占位行；
-  - **`storage-sqlite`**：`redact_text` 新增裸 PEM 私钥块规则（不跟在敏感键之后的 `-----BEGIN … PRIVATE KEY-----` 至 `-----END … -----` 整块替换为 `[REDACTED]`；块结束于含 END 的行与 BEGIN 后 400 行或 32 KiB 中先到者，不预读上限外的 END，边界与实时抑制态一致且不依赖行前缀或缩进，见 ADR-0015 第 5 节），补单测；导出 `pub fn unclosed_secret_quote(line: &str) -> Option<char>` 作为“敏感键后未闭合引号”的唯一判断来源，`stream_redact.rs` 直接调用，不复制敏感键表；实现 PR 同步在 ADR-0008 第 5 节脱敏清单加一条；
+  - **`storage-sqlite`**：`redact_text` 新增裸 PEM 私钥块规则（不跟在敏感键之后的 `-----BEGIN … PRIVATE KEY-----` 至 `-----END … -----` 整块替换为 `[REDACTED]`；块结束于含 END 的行与 BEGIN 后 400 行或 32 KiB 中先到者，不预读上限外的 END，边界与实时抑制态一致且不依赖行前缀或缩进，见 ADR-0015 第 5 节），补单测；导出 `pub fn unclosed_secret_quote(line: &str) -> Option<SecretQuote>` 作为“敏感键后未闭合引号”的唯一判断来源，`stream_redact.rs` 直接调用，不复制敏感键表；实现 PR 同步在 ADR-0008 第 5 节脱敏清单加一条；
     - 在 `run_turn_with_sink` 回调中，`ToolOutputDelta` 先经过行缓冲再投影。收到同一 `tool_use_id` 的 `ToolCallFinished`，或本次运行结束时，清空对应缓冲，不补发残行。
   - **黄金夹具**：`streamEvents` 增加 `tool_output_delta` 样本，至少一条普通行和一条已脱敏行；Rust 与 TS 两端同步断言。
   - **前端**：

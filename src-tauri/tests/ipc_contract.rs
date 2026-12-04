@@ -34,9 +34,9 @@ use zach_agent_lib::{
     SecurityPolicyDto, SendMessageInput, SessionDetailDto, SessionIdInput, SessionSummaryDto,
     SetActiveModelInput, SetMaxStepsInput, SetModelReasoningEffortInput, SetSessionWorkspaceInput,
     StartRunAck, StopReasonDto, SyncProviderModelsInput, SyncProviderModelsResult, TokenUsageDto,
-    ToolCallStatusDto, ToolOutputDto, ToolResultContentDto, TraceStepStatusDto,
-    WorkspaceBoundaryDto, configure_builder, project_agent_event, project_session_detail,
-    to_ipc_error,
+    ToolCallStatusDto, ToolOutputChannelDto, ToolOutputDto, ToolOutputLineRedactor,
+    ToolResultContentDto, TraceStepStatusDto, WorkspaceBoundaryDto, configure_builder,
+    project_agent_event, project_session_detail, to_ipc_error,
 };
 
 #[derive(Default)]
@@ -2594,6 +2594,36 @@ fn stream_projection_redacts_tool_payloads_and_strips_redacted_thinking_cipherte
             tool_name: "read_file".into(),
             arguments: secret_args,
         },
+        AgentEvent::ToolOutputDelta {
+            session_id: "s1".into(),
+            step_index: 0,
+            tool_use_id: "tu-1".into(),
+            channel: ToolOutputChannel::Stdout,
+            text: "running 2 tests\n".into(),
+        },
+        AgentEvent::ToolOutputDelta {
+            session_id: "s1".into(),
+            step_index: 0,
+            tool_use_id: "tu-1".into(),
+            channel: ToolOutputChannel::Stderr,
+            text: "export API_".into(),
+        },
+        AgentEvent::ToolOutputDelta {
+            session_id: "s1".into(),
+            step_index: 0,
+            tool_use_id: "tu-1".into(),
+            channel: ToolOutputChannel::Stderr,
+            text: "KEY=sk-ant-api03-DELTASECRET02\n".into(),
+        },
+        AgentEvent::ToolOutputDelta {
+            session_id: "s1".into(),
+            step_index: 0,
+            tool_use_id: "tu-1".into(),
+            channel: ToolOutputChannel::Stdout,
+            text:
+                "-----BEGIN PRIVATE KEY-----\nMIIE_GOLDEN_PEM_SECRET\n-----END PRIVATE KEY-----\n"
+                    .into(),
+        },
         AgentEvent::ToolCallFinished {
             session_id: "s1".into(),
             step_index: 0,
@@ -2623,19 +2653,49 @@ fn stream_projection_redacts_tool_payloads_and_strips_redacted_thinking_cipherte
             model: Some("claude-sonnet-4-5".into()),
         },
     ];
-    let projected: Vec<Value> = events
-        .iter()
-        .enumerate()
-        .map(|(idx, event)| {
-            let envelope = ChatStreamEnvelope {
-                session_id: "s1".into(),
-                run_id: "r1".into(),
-                seq: u64::try_from(idx).unwrap(),
-                event: project_agent_event(event).expect("T-019 事件必须投影"),
-            };
-            serde_json::to_value(envelope).unwrap()
-        })
-        .collect();
+    let mut line_redactor = ToolOutputLineRedactor::new();
+    let mut seq: u64 = 0;
+    let mut projected: Vec<Value> = Vec::new();
+    for event in &events {
+        match event {
+            AgentEvent::ToolOutputDelta {
+                step_index,
+                tool_use_id,
+                channel,
+                text,
+                ..
+            } => {
+                for clean_line in line_redactor.push(tool_use_id, *channel, text) {
+                    let envelope = ChatStreamEnvelope {
+                        session_id: "s1".into(),
+                        run_id: "r1".into(),
+                        seq,
+                        event: ChatStreamEvent::ToolOutputDelta {
+                            step_index: *step_index,
+                            tool_use_id: tool_use_id.clone(),
+                            channel: ToolOutputChannelDto::from(*channel),
+                            text: clean_line,
+                        },
+                    };
+                    seq += 1;
+                    projected.push(serde_json::to_value(envelope).unwrap());
+                }
+            }
+            _ => {
+                if let AgentEvent::ToolCallFinished { tool_use_id, .. } = event {
+                    line_redactor.finish_tool(tool_use_id);
+                }
+                let envelope = ChatStreamEnvelope {
+                    session_id: "s1".into(),
+                    run_id: "r1".into(),
+                    seq,
+                    event: project_agent_event(event).expect("T-019 事件必须投影"),
+                };
+                seq += 1;
+                projected.push(serde_json::to_value(envelope).unwrap());
+            }
+        }
+    }
     assert_eq!(Value::Array(projected.clone()), golden["streamEvents"]);
 
     // redacted_thinking 信封只含位置字段，任何结构化密文键都不得出现。
@@ -2665,6 +2725,8 @@ fn stream_projection_redacts_tool_payloads_and_strips_redacted_thinking_cipherte
         "redacted_opaque_must_not_leak_002",
         "item_must_not_leak",
         "sk-ant-api03-STREAMSECRET01",
+        "sk-ant-api03-DELTASECRET02",
+        "MIIE_GOLDEN_PEM_SECRET",
         "user:pw@",
         "ghp_StreamLeak",
         "u:p@",
@@ -2673,7 +2735,7 @@ fn stream_projection_redacts_tool_payloads_and_strips_redacted_thinking_cipherte
         assert!(!raw.contains(leak), "流事件泄露 `{leak}`：{raw}");
     }
 
-    let finished: ChatStreamEnvelope = serde_json::from_value(projected[2].clone()).unwrap();
+    let finished: ChatStreamEnvelope = serde_json::from_value(projected[5].clone()).unwrap();
     match finished.event {
         ChatStreamEvent::ToolCallFinished {
             output: ToolOutputDto { is_error, content },
