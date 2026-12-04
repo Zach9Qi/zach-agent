@@ -62,12 +62,12 @@ updated: 2026-12-04
   - 只下发完整行（以 `\n`、`\r\n` 或单独的 `\r` 结尾），每行经 `storage_sqlite::redact_text` 与 `redact_sensitive_text` 处理后再下发；
   - 跨行结构用抑制态兜住，抑制期间的行一律不下发，结束时以一行 `[REDACTED]` 代替：
     - 一行中**任意位置**出现 `-----BEGIN ` 且该行含 `PRIVATE KEY`（含 `PGP PRIVATE KEY BLOCK`）、同一行内没有对应的 `-----END `，即进入抑制态。该行 `-----BEGIN` 之前的部分照常脱敏下发，因此 `PRIVATE_KEY="-----BEGIN RSA PRIVATE KEY-----` 这类带键前缀的块也会被抑制。同一行内 BEGIN…END 都出现（如 JSON 里用 `\n` 转义的 `private_key`）时由 `redact_text` 行内替换，不进入抑制态；
-    - PEM 抑制态在遇到含 `-----END ` 的行时结束（该行一并抑制）；后续行不是 PEM 内容（base64 字符集 `[A-Za-z0-9+/=]`、空行、`Proc-Type:`/`DEK-Info:` 头之外的行）时也立即结束，该行照常脱敏下发。没有 END 的残缺 BEGIN（例如 `grep "PRIVATE KEY"` 的结果）因此不会吞掉之后的全部输出；
+    - PEM 抑制态在遇到含 `-----END ` 的行时结束（该行一并抑制）。块边界不依赖行内容格式：工具输出里的私钥正文常带行号（`tool-fs` 的 `N| ` 前缀，`read.rs:274`）、缩进（YAML `tls_key: |`）或 diff 的 `-`/`+` 前缀，按“首条非 base64 行”截止会让正文泄露。没有 END 时按固定上限截止：BEGIN 行之后满 `100` 行或累计 `8 KiB`（足以覆盖 RSA-4096 约 51 行正文加头部）即结束抑制，上限之后的行照常脱敏下发。没有 END 的残缺 BEGIN（例如 `grep "PRIVATE KEY"` 的结果）因此最多吞掉上限内的输出，不会吞掉之后的全部输出；
     - 敏感键后紧跟的引号值在本行未闭合（`password="abc` 换行 `def"`），即进入抑制态，直到出现闭合同种引号的行为止。是否“敏感键后未闭合引号”由 `storage-sqlite` 导出的单一判断函数（如 `pub fn unclosed_secret_quote(line: &str) -> Option<char>`）给出，`src-tauri` 不复制敏感键表，避免两份表各自演进；
   - 未结束的行超过 `8 KiB` 时丢弃，改为下发一行 `[实时输出已省略过长行]`；
   - 收到该调用的 `ToolCallFinished` 或本次运行的 `RunFinished` 时清空缓冲与抑制态，不补发残行，完整内容以最终输出为准。
 - 行缓冲脱敏的强度不得弱于整段 `redact_text`：凡是 `redact_text(全文)` 中不再出现的原始秘密子串，在把全文按任意字节边界切成两片、经行缓冲下发后的拼接结果中也不得出现（性质测试，见“如何机械地守住”）。
-- 最终输出与 Trace 共用的 `storage_sqlite::redact_text` 补一条规则：不跟在敏感键之后的裸 PEM 私钥块（`-----BEGIN … PRIVATE KEY-----` 到 `-----END … -----`）同样整块替换为 `[REDACTED]`；块的边界与上文抑制态一致（到 END 行为止，或遇到第一条非 PEM 内容的行为止），找不到 END 时不替换到全文末尾。现状只在敏感键之后处理 PEM（`crates/storage-sqlite/src/redact.rs:773`），`cat ~/.ssh/id_rsa` 的最终输出会原样进时间轴和 Trace；不补的话，实时侧打了码，`tool_call_finished` 到达后又被最终输出原文替换。这一条属于 [ADR-0008](0008-sqlite-storage-schema-and-trace-redaction.md) 第 5 节脱敏清单的加强，其余规则不变。
+- 最终输出与 Trace 共用的 `storage_sqlite::redact_text` 补一条规则：不跟在敏感键之后的裸 PEM 私钥块（`-----BEGIN … PRIVATE KEY-----` 到 `-----END … -----`）同样整块替换为 `[REDACTED]`；块的边界与上文抑制态一致（到 END 所在行为止；找不到 END 时到 BEGIN 之后 100 行或 8 KiB 为止，不替换到全文末尾），不依赖行前缀或缩进格式。现状只在敏感键之后处理 PEM（`crates/storage-sqlite/src/redact.rs:773`），`cat ~/.ssh/id_rsa` 的最终输出会原样进时间轴和 Trace；不补的话，实时侧打了码，`tool_call_finished` 到达后又被最终输出原文替换。这一条属于 [ADR-0008](0008-sqlite-storage-schema-and-trace-redaction.md) 第 5 节脱敏清单的加强，其余规则不变。
 
 ### 6. 前端
 
@@ -95,6 +95,6 @@ updated: 2026-12-04
 - `crates/agent-core/tests/manifest.rs`（现有）继续断言 `agent-core` 的依赖闭包里没有 `tokio*`。
 - `crates/tool-terminal/tests/terminal_integration.rs`：锁定进程退出前就能收到首个增量；增量不切开 UTF-8 多字节字符；超过单流上限后停止发增量，最终输出逐字节不变；流式进行中取消，能清理进程树且不再发增量。
 - `src-tauri/tests/ipc_contract.rs` 与 `src/test/ipc-golden-contract.test.ts`：共享黄金夹具中的 `streamEvents` 含 `tool_output_delta` 样本，并断言跨行密钥与 PEM 块已脱敏。
-- `src-tauri/src/stream_redact.rs` 性质测试：复用 `storage-sqlite` 脱敏单测的敏感样本，在每个字节边界切成两片输入行缓冲，断言 `redact_text(全文)` 已去除的秘密子串不出现在拼接后的增量中。
-- `crates/storage-sqlite` 脱敏单测：裸 PEM 私钥块整块替换。
+- `src-tauri/src/stream_redact.rs` 性质测试：复用 `storage-sqlite` 脱敏单测的敏感样本，在每个字节边界切成两片输入行缓冲，断言 `redact_text(全文)` 已去除的秘密子串不出现在拼接后的增量中。参照实现可能与被测实现一起退化，因此语料中的私钥块样本另外标注正文 base64 子串，对“全文 `redact_text`”与“行缓冲拼接结果”分别做绝对断言（子串不得出现）；语料包含 `N| ` 行号前缀、缩进 YAML、diff `-`/`+` 前缀三种变体。
+- `crates/storage-sqlite` 脱敏单测：裸 PEM 私钥块整块替换，含上述三种前缀变体，以及 BEGIN 无 END 时上限之后的行照常保留。
 - 前端单测锁定按帧批量合并与 64 KiB 尾部缓冲。
