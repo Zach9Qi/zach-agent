@@ -88,6 +88,59 @@ async function settle(page: Page): Promise<void> {
   );
 }
 
+// T-032 内置工具语义化展示：file_edit 入参差异与 terminal_exec 非 0 退出码，出参格式取自 crates/tool-fs 与 tool-terminal。
+const BUILTIN_HISTORY: ChatMessageDto[] = [
+  { id: "m-u1", role: "user", content: "修复失败的测试" },
+  {
+    id: "m-a1",
+    role: "assistant",
+    content: "已修改 src/lib.rs，测试仍有 1 个失败。",
+    status: "completed",
+    usage: { inputTokens: 800, outputTokens: 200 },
+    steps: [
+      {
+        id: "run-b:step:0",
+        stepIndex: 0,
+        model: "claude-sonnet-4-5",
+        durationMs: 2400,
+        stopReason: { kind: "end_turn" },
+        usage: { inputTokens: 800, outputTokens: 200 },
+        toolCalls: [
+          {
+            toolUseId: "tu-edit",
+            toolName: "file_edit",
+            arguments: {
+              path: "src/lib.rs",
+              old_string: "fn total(items: &[u32]) -> u32 {\n    items.iter().count() as u32\n}",
+              new_string: "fn total(items: &[u32]) -> u32 {\n    items.iter().sum()\n}",
+            },
+            output: { content: [{ type: "text", text: "已在 src/lib.rs 中替换 1 处匹配（共 58 字节）" }], isError: false },
+            durationMs: 4,
+            status: "completed",
+          },
+          {
+            toolUseId: "tu-test",
+            toolName: "terminal_exec",
+            arguments: { command: "cargo test", cwd: "crates/core" },
+            output: {
+              content: [
+                {
+                  type: "text",
+                  text: "exit_code: 101\nstdout:\nrunning 3 tests\ntest total_sums ... FAILED\nstderr:\nerror: test failed, to rerun pass `--lib`\n",
+                },
+              ],
+              isError: true,
+            },
+            durationMs: 2100,
+            status: "error",
+          },
+        ],
+        status: "completed",
+      },
+    ],
+  },
+];
+
 for (const scheme of ["light", "dark"] as const) {
   test.describe(`步骤时间轴（${scheme}）`, () => {
     test.use({ colorScheme: scheme });
@@ -137,7 +190,7 @@ for (const scheme of ["light", "dark"] as const) {
       await expect(list.getByRole("listitem")).toHaveCount(4);
 
       await list.getByRole("button", { name: /run_cmd env/ }).click();
-      const io = page.getByRole("region", { name: "run_cmd 的入参与出参" });
+      const io = page.getByRole("region", { name: "run_cmd env 的详情" });
       await expect(io).toBeVisible();
       await expect(io).toContainText('"api_key": "[REDACTED]"');
       await expect(io).toContainText("TOKEN=[REDACTED]");
@@ -214,8 +267,8 @@ for (const scheme of ["light", "dark"] as const) {
       await expect(transcript.locator(".animate-breathe")).toHaveCount(0);
       const toolRow = transcript.getByRole("button", { name: /^grep unwrap/ });
       // 用户主动停止不是故障：被打断的工具行与“已中止”说明保持中性灰，时间轴内不出现 text-danger。
-      await expect(toolRow.locator(".lucide-search")).toHaveClass(/text-fg-secondary/);
-      await expect(toolRow.locator(".lucide-search")).not.toHaveClass(/text-danger/);
+      await expect(toolRow.locator(".lucide-wrench")).toHaveClass(/text-fg-secondary/);
+      await expect(toolRow.locator(".lucide-wrench")).not.toHaveClass(/text-danger/);
       // 出参等宽块（收折中）用 pre 渲染，这里只取行下方的说明文字。
       await expect(transcript.locator("p", { hasText: "已中止" })).toBeVisible();
       await expect(transcript.locator("[data-step-timeline] .text-danger")).toHaveCount(0);
@@ -224,7 +277,7 @@ for (const scheme of ["light", "dark"] as const) {
 
       // T-026：被打断的工具收口为 cancelled，未收到出参，展开区以“已中止”占位而非“无输出”。
       await toolRow.click();
-      const io = page.getByRole("region", { name: "grep 的入参与出参" });
+      const io = page.getByRole("region", { name: "grep unwrap 的详情" });
       await expect(io).toBeVisible();
       await expect(io).toContainText("已中止");
       await expect(io).not.toContainText("无输出");
@@ -291,7 +344,7 @@ for (const scheme of ["light", "dark"] as const) {
       const rows = list.getByRole("listitem");
       await expect(rows).toHaveCount(3);
       const toolItem = list.locator('[data-timeline-row="tool"]');
-      await expect(toolItem.locator(".lucide-terminal")).toHaveClass(/text-danger/);
+      await expect(toolItem.locator(".lucide-wrench")).toHaveClass(/text-danger/);
       await expect(toolItem.locator("p", { hasText: "退出码 101" })).toHaveClass(/text-danger/);
       const abortedItem = list.locator('[data-timeline-row="abnormal"]');
       await expect(abortedItem).toContainText("已中止");
@@ -299,6 +352,79 @@ for (const scheme of ["light", "dark"] as const) {
       await expect(abortedItem.locator(".lucide-circle-slash")).toHaveClass(/text-fg-secondary/);
       await settle(page);
       await page.screenshot({ path: testInfo.outputPath(`t026-error-stop-${scheme}.png`) });
+      expect(pageErrors).toEqual([]);
+    });
+
+    test("内置工具：file_edit 灰阶差异与 terminal_exec 非 0 退出码", async ({ page }, testInfo) => {
+      const pageErrors: string[] = [];
+      page.on("pageerror", (error) => pageErrors.push(error.message));
+      const now = Date.now();
+      await installTauriMock(page, {
+        platform: "windows",
+        apiKeyConfigured: true,
+        initialSessions: [
+          {
+            id: "sess-builtin",
+            title: "修复失败的测试",
+            model: "claude-sonnet-4-5",
+            createdAtMs: now - 5_000,
+            updatedAtMs: now,
+            isActive: false,
+          },
+        ],
+        initialMessages: { "sess-builtin": BUILTIN_HISTORY },
+      });
+      await page.goto("/");
+
+      const transcript = page.getByLabel("对话记录");
+      await transcript.getByRole("button", { name: /^已完成 1 步/ }).click();
+      const list = transcript.getByRole("list", { name: "执行步骤" });
+      await expect(list).toBeVisible();
+
+      const editRow = list.getByRole("button", { name: /^编辑 src\/lib\.rs/ });
+      await expect(editRow.locator(".lucide-file-pen")).toHaveClass(/text-fg-secondary/);
+      await editRow.click();
+      const editDetail = page.getByRole("region", { name: "编辑 src/lib.rs 的详情" });
+      await expect(editDetail).toBeVisible();
+      await expect(editDetail).toContainText("file_edit");
+      const diffLines = editDetail.locator("[data-diff-line]");
+      await expect(diffLines).toHaveText([
+        "  fn total(items: &[u32]) -> u32 {",
+        "-     items.iter().count() as u32",
+        "+     items.iter().sum()",
+        "  }",
+      ]);
+      await expect(editDetail).toContainText("已在 src/lib.rs 中替换 1 处匹配");
+      // 展开区不加卡片外框，差异行不刷彩色底（anti-patterns 第 2 节）。
+      const frame = await editDetail.evaluate((el) => {
+        const style = window.getComputedStyle(el);
+        return { border: style.borderTopWidth, shadow: style.boxShadow };
+      });
+      expect(frame).toEqual({ border: "0px", shadow: "none" });
+      const lineBackgrounds = await diffLines.evaluateAll((els) =>
+        els.map((el) => window.getComputedStyle(el).backgroundColor),
+      );
+      expect(new Set(lineBackgrounds)).toEqual(new Set(["rgba(0, 0, 0, 0)"]));
+      await settle(page);
+      await page.screenshot({ path: testInfo.outputPath(`t032-edit-diff-${scheme}.png`), fullPage: true });
+
+      await editRow.click();
+      const execItem = list.locator('[data-timeline-row="tool"]', { hasText: "运行 cargo test" });
+      const execRow = execItem.getByRole("button");
+      await expect(execRow).toHaveAccessibleName(/^运行 cargo test · crates\/core/);
+      await expect(execRow.locator(".lucide-terminal")).toHaveClass(/text-danger/);
+      await expect(execItem.locator(":scope > p")).toHaveText("退出码 101");
+      await expect(execItem.locator(":scope > p")).toHaveClass(/text-danger/);
+      await execRow.click();
+      const execDetail = page.getByRole("region", { name: "运行 cargo test · crates/core 的详情" });
+      await expect(execDetail).toBeVisible();
+      await expect(execDetail.locator("pre", { hasText: "$ cargo test" })).toBeVisible();
+      await expect(execDetail.getByText("退出码 101", { exact: true })).toHaveClass(/text-danger/);
+      await expect(execDetail.getByText("stdout", { exact: true })).toBeVisible();
+      await expect(execDetail.getByText("stderr", { exact: true })).toBeVisible();
+      await expect(execDetail).toContainText("error: test failed, to rerun pass `--lib`");
+      await settle(page);
+      await page.screenshot({ path: testInfo.outputPath(`t032-terminal-error-${scheme}.png`), fullPage: true });
       expect(pageErrors).toEqual([]);
     });
   });
