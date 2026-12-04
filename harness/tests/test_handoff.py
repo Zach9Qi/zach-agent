@@ -1679,6 +1679,17 @@ class HookSessionAndStopIOTest(IsolatedGitTestCase):
                 ok2, _ = handoff.stop_check(POLICY)
             self.assertTrue(ok2)
 
+            # 工作区干净但分支领先基线且仅存错名交接文件时同样应拦截并指出正确 slug
+            git_run(repo, "add", "README.md")
+            git_run(repo, "commit", "-m", "docs: 领先基线提交")
+            (hdir / "docs__T-030-plan.md").unlink()
+            (hdir / "docs-T-030-plan.md").write_text("# 交接\n\n- 状态：进行中\n", encoding="utf-8")
+            with mock.patch.object(core, "ROOT", repo):
+                ok3, reason3 = handoff.stop_check(POLICY)
+            self.assertFalse(ok3)
+            self.assertIn("docs-T-030-plan.md", reason3)
+            self.assertIn("docs__T-030-plan.md", reason3)
+
 
 if __name__ == "__main__":
     unittest.main()

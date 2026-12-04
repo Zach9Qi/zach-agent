@@ -59,6 +59,7 @@ class GuardTest(unittest.TestCase):
                   "git commit -m 'feat: x'; git push -u origin task/T-001",
                   f"gh pr checks 12; gh pr merge 12 --squash --match-head-commit {full_sha}",
                   "bun run test; echo done; git commit -m 'feat: x'",
+                  'bun run test; echo "$LASTEXITCODE"; git commit -m "feat: x"',
                   "cat .env", "type .env.local", "Get-Content .env", "head -n 3 secrets/token.txt",
                   "cat ./secrets/prod.json"]:
             self.check("deny", command=c)
@@ -74,6 +75,8 @@ class GuardTest(unittest.TestCase):
                   "cargo test --workspace; if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }; git push -u origin task/T-001",
                   "git add a.ts; if ($?) { git commit -m 'feat: x' }",
                   "git add a.ts && git commit -m 'feat: x'",
+                  'git add a.ts && git commit -m "fix(ui): 调整样式; 修复滚动" && git push -u origin task/T-001',
+                  'git commit -m "docs: 禁用 bun test; git push"',
                   f"gh pr merge 12 --squash --match-head-commit {full_sha}; echo done",
                   "bun run test", "bun run test:e2e", "cargo clippy --workspace", "cargo test --workspace",
                   "rm -rf node_modules", "rm -rf dist target", "cat .env.example", "ls 2>/dev/null",

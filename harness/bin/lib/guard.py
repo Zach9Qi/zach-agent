@@ -320,6 +320,33 @@ def _matches_secret_glob(raw_glob: str, secrets: list[str]) -> bool:
     return False
 
 
+def _strip_quoted_strings(command: str) -> str:
+    """将成对单/双引号内文本替换为空引号，避免 commit message 等字面量中的 ';' 误触分号链规则；未闭合引号不剥离（fail-closed）。"""
+    out: list[str] = []
+    i, n = 0, len(command)
+    while i < n:
+        ch = command[i]
+        if ch in ("'", '"'):
+            quote = ch
+            j = i + 1
+            while j < n:
+                if command[j] == quote:
+                    break
+                if quote == '"' and command[j] in ("\\", "`") and j + 1 < n:
+                    j += 2
+                    continue
+                j += 1
+            if j < n:
+                out.append(quote + quote)
+                i = j + 1
+                continue
+            out.append(command[i:])
+            break
+        out.append(ch)
+        i += 1
+    return "".join(out)
+
+
 def evaluate(*, command: str | None = None, read_path: str | None = None,
              read_glob: str | None = None, policy: dict | None = None) -> tuple[str, str]:
     """返回 ("allow"|"deny", 原因)。"""
@@ -335,7 +362,13 @@ def evaluate(*, command: str | None = None, read_path: str | None = None,
         return "deny", f"{read_glob} 搜索模式可匹配密钥类文件，禁止读取。"
 
     if command:
+        stripped = None
         for rule in policy["command_rules"]:
-            if re.search(rule["pattern"], command):
+            target_cmd = command
+            if rule["id"] == "unsafe-ps-chain":
+                if stripped is None:
+                    stripped = _strip_quoted_strings(command)
+                target_cmd = stripped
+            if re.search(rule["pattern"], target_cmd):
                 return "deny", f"[{rule['id']}] {rule['message']}"
     return "allow", ""

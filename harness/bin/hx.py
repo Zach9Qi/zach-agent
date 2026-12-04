@@ -180,9 +180,19 @@ def cmd_gate(args) -> int:
             failed.append("harness-test")
         if cmd_sync_agents(True) != 0:
             failed.append("sync-agents")
-    for what in ("slop", "tests", "docs", "pr-size"):
-        if cmd_check(argparse.Namespace(what=what, all=False, file=None, range=None)) != 0:
-            failed.append(what)
+    prev_base = os.environ.get("HX_BASE")
+    if args.base:
+        os.environ["HX_BASE"] = args.base
+    try:
+        for what in ("slop", "tests", "docs", "pr-size"):
+            if cmd_check(argparse.Namespace(what=what, all=False, file=None, range=None)) != 0:
+                failed.append(what)
+    finally:
+        if args.base:
+            if prev_base is None:
+                os.environ.pop("HX_BASE", None)
+            else:
+                os.environ["HX_BASE"] = prev_base
     if failed:
         print("[gate] 失败：" + ", ".join(failed), flush=True)
         return 1

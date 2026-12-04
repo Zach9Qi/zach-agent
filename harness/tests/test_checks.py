@@ -171,11 +171,21 @@ class DocsTest(IsolatedGitTestCase):
                 tid = f"T-00{idx}"
                 fname = f"{tid}-item.md"
                 rows.append(f"| {tid} | [任务{idx}]({fname}) | todo | low | - |")
-                body = (
-                    f"---\nstatus: active\nupdated: 2026-12-04\ntask: {tid}\n---\n\n# {tid}\n\n"
-                    + ("改动 `src/features/chat/View.tsx` 布局。\n" if idx == 1 else "纯后端改动 `crates/agent-core/`。\n"
-                       "## 非目标\n不修改 `src/features/chat/View.tsx`。\n")
-                )
+                if idx == 1:
+                    body = f"---\nstatus: active\nupdated: 2026-12-04\ntask: {tid}\n---\n\n# {tid}\n\n改动 `src/features/chat/View.tsx` 布局。\n"
+                elif idx == 2:
+                    body = (
+                        f"---\nstatus: active\nupdated: 2026-12-04\ntask: {tid}\n---\n\n# {tid}\n\n"
+                        "## 范围\n- 做：仅改 `crates/agent-core/`。\n"
+                        "- **不做**：不修改 `src/features/chat/View.tsx`。\n"
+                        "  - 不涉及 `src/styles.css` 主题样式。\n"
+                    )
+                else:
+                    body = (
+                        f"---\nstatus: active\nupdated: 2026-12-04\ntask: {tid}\n---\n\n# {tid}\n\n"
+                        "纯后端改动 `crates/agent-core/`。\n"
+                        "## 非目标\n不修改 `src/components/Foo.tsx`。\n"
+                    )
                 (repo / "docs" / "specs" / fname).write_text(body, encoding="utf-8")
             (repo / "docs" / "specs" / "README.md").write_text(
                 "---\nstatus: active\nupdated: 2026-12-04\n---\n\n"
@@ -185,8 +195,9 @@ class DocsTest(IsolatedGitTestCase):
                 errors, _ = checks.check_docs(POLICY)
             self.assertTrue(any("单批新增" in e and "4" in e for e in errors), errors)
             self.assertTrue(any("T-001-item.md" in e and "亮/暗" in e for e in errors), errors)
-            # 非目标段提到 UI 路径的后端 spec 不应误报
+            # 模板 `- **不做**：`（含缩进子项）与 `## 非目标` 提到 UI 路径的后端 spec 均不应误报
             self.assertFalse(any("T-002-item.md" in e and "亮/暗" in e for e in errors), errors)
+            self.assertFalse(any("T-003-item.md" in e and "亮/暗" in e for e in errors), errors)
 
             # 删除第 4 份 spec 并为 T-001 补亮/暗截图验收项后应通过
             (repo / "docs" / "specs" / "T-004-item.md").unlink()
@@ -210,12 +221,15 @@ class DocsTest(IsolatedGitTestCase):
                 "---\nstatus: active\nupdated: 2026-12-04\n---\n\n"
                 "| 任务 | 规格 | 状态 | 风险 | 依赖 |\n|---|---|---|---|---|\n"
                 "| T-001 | [任务一](T-001.md) | todo | low | - |\n"
-                "| T-002 | [任务二](T-002.md) | doing | medium | T-001 |\n",
+                "| T-002 | [任务二](T-002.md) | doing | medium | T-001 |\n"
+                "| T-003 | [任务三](T-003.md) | done | low | - |\n",
                 encoding="utf-8")
             (repo / "docs" / "specs" / "T-001.md").write_text(
                 "---\nstatus: done\nupdated: 2026-12-04\ntask: T-001\n---\n\n# T-001\n", encoding="utf-8")
             (repo / "docs" / "specs" / "T-002.md").write_text(
                 "---\nstatus: active\nupdated: 2026-12-04\ntask: T-002\n---\n\n# T-002\n", encoding="utf-8")
+            (repo / "docs" / "specs" / "T-003.md").write_text(
+                "---\nstatus: active\nupdated: 2026-12-04\ntask: T-003\n---\n\n# T-003\n", encoding="utf-8")
             with mock.patch.object(core, "ROOT", repo):
                 buf = io.StringIO()
                 with contextlib.redirect_stdout(buf):
@@ -224,21 +238,24 @@ class DocsTest(IsolatedGitTestCase):
             updated = (repo / "docs" / "specs" / "README.md").read_text(encoding="utf-8")
             self.assertIn("| T-001 | [任务一](T-001.md) | done | low | - |", updated)
             self.assertIn("| T-002 | [任务二](T-002.md) | doing | medium | T-001 |", updated)
+            self.assertIn("| T-003 | [任务三](T-003.md) | doing | low | - |", updated)
 
     def test_pr_size_check_warns_only_on_oversized_code_changes(self):
-        big_changes = {
-            f"src/file_{i}.ts": {"status": "A", "added": ["const x = 1;"] * 80, "removed": []}
-            for i in range(31)
-        }
+        lines_only = {"src/huge.ts": {"status": "A", "added": ["const x = 1;"] * 2100, "removed": []}}
+        files_only = {f"src/f_{i}.ts": {"status": "A", "added": ["export const n = 1;"], "removed": []} for i in range(31)}
         small_with_lock = {
             "src/a.ts": {"status": "M", "added": ["const a = 1;"] * 10, "removed": []},
             "Cargo.lock": {"status": "M", "added": ["line"] * 5000, "removed": []},
             "docs/specs/T-001.md": {"status": "A", "added": ["text"] * 500, "removed": []},
         }
-        with mock.patch.object(core, "changes", return_value=big_changes):
-            warns_big = checks.check_pr_size(POLICY)
-        self.assertTrue(warns_big)
-        self.assertTrue(any("2000" in w or "30" in w for w in warns_big), warns_big)
+        with mock.patch.object(core, "changes", return_value=lines_only):
+            warns_lines = checks.check_pr_size(POLICY)
+        self.assertTrue(warns_lines)
+        self.assertTrue(any("2100 行" in w for w in warns_lines), warns_lines)
+        with mock.patch.object(core, "changes", return_value=files_only):
+            warns_files = checks.check_pr_size(POLICY)
+        self.assertTrue(warns_files)
+        self.assertTrue(any("31 个文件" in w for w in warns_files), warns_files)
         with mock.patch.object(core, "changes", return_value=small_with_lock):
             warns_small = checks.check_pr_size(POLICY)
         self.assertEqual(warns_small, [])
@@ -438,6 +455,58 @@ class NativeGatesTest(unittest.TestCase):
         m_sync.assert_called_once_with(True)
         checked = [call.args[0].what for call in m_chk.call_args_list]
         self.assertEqual(checked, ["slop", "tests", "docs", "pr-size"])
+
+    def test_hx_gate_dispatches_frontend_rust_cargo_env_base_and_failure_exit(self):
+        recorded: list[tuple[list[str], dict | None]] = []
+        seen_hx_bases: list[str | None] = []
+        alt_env = {"CARGO_TARGET_DIR": "/tmp/zach-agent-alt-target"}
+
+        def fake_run(cmd, **kwargs):
+            recorded.append((list(cmd), kwargs.get("env")))
+            return subprocess.CompletedProcess(cmd, 0, "", "")
+
+        def fake_check(ns):
+            seen_hx_bases.append(hx.os.environ.get("HX_BASE"))
+            return 0
+
+        fe_rs = {
+            "src/App.tsx": {"status": "M", "added": [], "removed": []},
+            "crates/agent-core/src/lib.rs": {"status": "M", "added": [], "removed": []},
+        }
+        with mock.patch.object(core, "changes", return_value=fe_rs), \
+                mock.patch.object(hx, "_cargo_env", return_value=(alt_env, Path("/tmp/zach-agent-alt-target"))), \
+                mock.patch.object(hx.subprocess, "run", side_effect=fake_run), \
+                mock.patch.object(hx, "cmd_check", side_effect=fake_check), \
+                mock.patch.dict(hx.os.environ, {}, clear=False):
+            hx.os.environ.pop("HX_BASE", None)
+            buf = io.StringIO()
+            with contextlib.redirect_stdout(buf):
+                rc = hx.main(["gate", "--base", "HEAD~1"])
+            self.assertIsNone(hx.os.environ.get("HX_BASE"))
+
+        self.assertEqual(rc, 0, buf.getvalue())
+        self.assertEqual(seen_hx_bases, ["HEAD~1", "HEAD~1", "HEAD~1", "HEAD~1"])
+        fe_cmds = [c for c, _ in recorded if Path(c[0]).stem.lower() == "bun"]
+        rs_entries = [(c, e) for c, e in recorded if Path(c[0]).stem.lower() == "cargo"]
+        self.assertEqual([c[1:] for c in fe_cmds], [["run", "lint"], ["run", "typecheck"], ["run", "test"]])
+        self.assertEqual(len(rs_entries), 3)
+        for _, env in rs_entries:
+            self.assertEqual(env, alt_env)
+
+        # 任一子检查失败时必须返回退出码 1
+        def fail_on_clippy(cmd, **kwargs):
+            code = 101 if "clippy" in cmd else 0
+            return subprocess.CompletedProcess(cmd, code, "", "clippy err\n")
+
+        with mock.patch.object(core, "changes", return_value={"crates/agent-core/src/lib.rs": {"status": "M", "added": [], "removed": []}}), \
+                mock.patch.object(hx, "_cargo_env", return_value=(alt_env, None)), \
+                mock.patch.object(hx.subprocess, "run", side_effect=fail_on_clippy), \
+                mock.patch.object(hx, "cmd_check", return_value=0):
+            buf_fail = io.StringIO()
+            with contextlib.redirect_stdout(buf_fail):
+                rc_fail = hx.main(["gate"])
+        self.assertEqual(rc_fail, 1)
+        self.assertIn("FAIL rs-clippy", buf_fail.getvalue())
 
     def test_cargo_env_falls_back_to_shared_alt_target_when_exe_locked_on_windows(self):
         with tempfile.TemporaryDirectory() as tmp:

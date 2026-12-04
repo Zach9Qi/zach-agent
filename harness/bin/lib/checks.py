@@ -144,16 +144,36 @@ def check_docs(policy: dict) -> tuple[list[str], list[str]]:
     return errors, warns
 
 
+NON_GOAL_BULLET_RE = re.compile(r"^(\s*)[-*]\s*(?:\*\*)?不做(?:\*\*)?\s*[：:]")
+
+
 def _strip_non_goals(text: str) -> str:
-    """移除 `## 非目标` 小节，避免后端 spec 写“不修改 src/features/”触发 UI 误判。"""
+    """移除 `## 非目标` 小节与模板 `- 不做：`/`- **不做**：` 块，避免后端 spec 提及前端排除路径触发 UI 误判。"""
     out: list[str] = []
-    skipping = False
+    skip_section = False
+    skip_bullet_indent: int | None = None
     for line in text.splitlines():
         s = line.strip()
         if s.startswith("## "):
-            skipping = "非目标" in s
-        if not skipping:
-            out.append(line)
+            skip_section = "非目标" in s
+            skip_bullet_indent = None
+            if not skip_section:
+                out.append(line)
+            continue
+        if skip_section:
+            continue
+        if skip_bullet_indent is not None:
+            if not s:
+                continue
+            indent = len(line) - len(line.lstrip(" \t"))
+            if indent > skip_bullet_indent:
+                continue
+            skip_bullet_indent = None
+        m = NON_GOAL_BULLET_RE.match(line)
+        if m:
+            skip_bullet_indent = len(m.group(1))
+            continue
+        out.append(line)
     return "\n".join(out)
 
 
