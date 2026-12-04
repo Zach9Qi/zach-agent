@@ -8,8 +8,8 @@ use std::collections::HashMap;
 
 use agent_core::ToolOutputChannel;
 use storage_sqlite::{
-    PEM_MAX_SUPPRESS_BYTES, PEM_MAX_SUPPRESS_LINES, REDACTED_PLACEHOLDER, is_pem_end_line,
-    pem_private_key_begin_offset, redact_text, unclosed_secret_quote,
+    PEM_MAX_SUPPRESS_BYTES, PEM_MAX_SUPPRESS_LINES, REDACTED_PLACEHOLDER, SecretQuote,
+    pem_end_marker_end_offset, redact_text, scan_pem_line_inline, unclosed_secret_quote,
 };
 
 use crate::dto::redact_sensitive_text;
@@ -27,9 +27,7 @@ enum SuppressState {
         lines_after_begin: usize,
         bytes_after_begin: usize,
     },
-    Quoted {
-        quote: char,
-    },
+    Quoted(SecretQuote),
 }
 
 #[derive(Debug)]
@@ -85,6 +83,19 @@ impl ToolOutputLineRedactor {
             state.skip_leading_lf = false;
             if bytes.first() == Some(&b'\n') {
                 pos = 1;
+                // 若该跨分片 `\r\n` 属于 PEM BEGIN 之后的正文行（lines_after_begin > 0），补记这 1 字节以与 redact_text 边界完全一致。
+                if let SuppressState::Pem {
+                    lines_after_begin,
+                    bytes_after_begin,
+                } = &mut state.suppress
+                    && *lines_after_begin > 0
+                {
+                    *bytes_after_begin = bytes_after_begin.saturating_add(1);
+                    if *bytes_after_begin >= PEM_MAX_SUPPRESS_BYTES {
+                        state.suppress = SuppressState::None;
+                        out.push(format!("{REDACTED_PLACEHOLDER}\n"));
+                    }
+                }
             }
         }
 
@@ -210,6 +221,20 @@ fn account_suppressed_overlong(
     }
 }
 
+fn transition_from_tail(tail: &str) -> SuppressState {
+    let (tail_redacted, next_unclosed) = scan_pem_line_inline(tail);
+    if next_unclosed.is_some() {
+        return SuppressState::Pem {
+            lines_after_begin: 0,
+            bytes_after_begin: 0,
+        };
+    }
+    if let Some(next_quote) = unclosed_secret_quote(&tail_redacted) {
+        return SuppressState::Quoted(next_quote);
+    }
+    SuppressState::None
+}
+
 fn process_complete_line(
     state: &mut ChannelBuffer,
     content: &str,
@@ -221,9 +246,10 @@ fn process_complete_line(
             lines_after_begin,
             bytes_after_begin,
         } => {
-            if is_pem_end_line(content) {
-                state.suppress = SuppressState::None;
+            if let Some(end_pos) = pem_end_marker_end_offset(content) {
                 out.push(format!("{REDACTED_PLACEHOLDER}\n"));
+                // END 行尾可能紧跟新的跨行 BEGIN（如 `-----END ...----------BEGIN ...-----`）或未闭合敏感引号，必须重扫行尾。
+                state.suppress = transition_from_tail(&content[end_pos..]);
                 return;
             }
             *lines_after_begin += 1;
@@ -236,40 +262,24 @@ fn process_complete_line(
             }
             return;
         }
-        SuppressState::Quoted { quote } => {
+        SuppressState::Quoted(quote) => {
             let expected = *quote;
-            let Some(close_pos) = find_unescaped_quote(content, expected) else {
+            let Some(after_close) = find_closing_secret_quote_end(content, expected) else {
                 return;
             };
-            let tail = &content[close_pos + expected.len_utf8()..];
-            if let Some(begin_pos) = pem_private_key_begin_offset(tail)
-                && !is_pem_end_line(&tail[begin_pos..])
-            {
-                state.suppress = SuppressState::Pem {
-                    lines_after_begin: 0,
-                    bytes_after_begin: 0,
-                };
-                return;
-            }
-            if let Some(next_quote) = unclosed_secret_quote(tail) {
-                state.suppress = SuppressState::Quoted { quote: next_quote };
-                return;
-            }
-            state.suppress = SuppressState::None;
             out.push(format!("{REDACTED_PLACEHOLDER}\n"));
+            state.suppress = transition_from_tail(&content[after_close..]);
             return;
         }
         SuppressState::None => {}
     }
 
-    // 1. 跨行 PEM 私钥块：行内任意位置出现起始标记且无同行结束标记即进入抑制态；
-    //    起始标记之前的非空白前缀照常脱敏下发，避免丢失所在行上下文（ADR-0015 第 5 节）。
-    if let Some(begin_pos) = pem_private_key_begin_offset(content)
-        && !is_pem_end_line(&content[begin_pos..])
-    {
-        let prefix = &content[..begin_pos];
-        if !prefix.trim().is_empty() {
-            let clean_prefix = redact_line_inline(prefix);
+    // 1. 跨行 PEM 私钥块：先消费同行内完整的内联 PEM 片段；若行尾仍有未闭合 BEGIN（含头含 PRIVATE KEY）即进入抑制态，
+    //    此前缀照常脱敏下发，避免丢失所在行上下文（ADR-0015 第 5 节）。
+    let (prefix_redacted, unclosed_begin) = scan_pem_line_inline(content);
+    if unclosed_begin.is_some() {
+        if !prefix_redacted.trim().is_empty() {
+            let clean_prefix = redact_line_inline(&prefix_redacted);
             out.push(format!("{clean_prefix}\n"));
         }
         state.suppress = SuppressState::Pem {
@@ -279,31 +289,50 @@ fn process_complete_line(
         return;
     }
 
-    // 2. 敏感键后未闭合的多行引号值：由 storage-sqlite 唯一函数判定。
-    if let Some(quote) = unclosed_secret_quote(content) {
-        state.suppress = SuppressState::Quoted { quote };
+    // 2. 敏感键后未闭合的多行引号值：由 storage-sqlite 唯一函数判定（区分普通引号与日志转义 `\"`）。
+    if let Some(quote) = unclosed_secret_quote(&prefix_redacted) {
+        state.suppress = SuppressState::Quoted(quote);
         return;
     }
 
     // 3. 常规完整行：与 Trace 一致的脱敏再叠加传输边界二次擦除。
-    let clean = redact_line_inline(content);
+    let clean = redact_line_inline(&prefix_redacted);
     out.push(format!("{clean}\n"));
 }
 
-fn find_unescaped_quote(line: &str, quote: char) -> Option<usize> {
-    let mut escaped = false;
-    for (idx, ch) in line.char_indices() {
-        if escaped {
-            escaped = false;
-            continue;
+fn find_closing_secret_quote_end(line: &str, quote: SecretQuote) -> Option<usize> {
+    match quote {
+        SecretQuote::Plain(expected) => {
+            let mut escaped = false;
+            for (idx, ch) in line.char_indices() {
+                if escaped {
+                    escaped = false;
+                    continue;
+                }
+                if ch == '\\' {
+                    escaped = true;
+                    continue;
+                }
+                if ch == expected {
+                    return Some(idx + ch.len_utf8());
+                }
+            }
+            None
         }
-        if ch == '\\' {
-            escaped = true;
-            continue;
-        }
-        if ch == quote {
-            return Some(idx);
+        SecretQuote::EscapedDouble => {
+            let bytes = line.as_bytes();
+            let mut i = 0;
+            while i < bytes.len() {
+                if bytes[i] == b'\\' && i + 1 < bytes.len() {
+                    if bytes[i + 1] == b'"' {
+                        return Some(i + 2);
+                    }
+                    i += 2;
+                    continue;
+                }
+                i += 1;
+            }
+            None
         }
     }
-    None
 }

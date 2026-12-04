@@ -1344,8 +1344,15 @@ fn skip_single_line_ending(bytes: &[u8], pos: usize) -> usize {
     }
 }
 
+/// 敏感键后未闭合多行引号的定界形态：普通单/双引号或日志转义双引号（`\"`）。
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum SecretQuote {
+    Plain(char),
+    EscapedDouble,
+}
+
 /// 判断单行中是否存在 PEM 私钥块起始标记（`-----BEGIN ` 且头含 `PRIVATE KEY`），返回其字节偏移。
-pub(crate) fn pem_private_key_begin_offset(line: &str) -> Option<usize> {
+fn pem_private_key_begin_offset(line: &str) -> Option<usize> {
     let mut cursor = 0;
     while let Some(rel) = line[cursor..].find(PEM_BEGIN_MARKER) {
         let pos = cursor + rel;
@@ -1359,9 +1366,10 @@ pub(crate) fn pem_private_key_begin_offset(line: &str) -> Option<usize> {
     None
 }
 
-/// 判断单行是否包含 PEM 结束标记 `-----END `。
-pub(crate) fn is_pem_end_line(line: &str) -> bool {
-    line.contains(PEM_END_MARKER)
+/// 查找单行中首个 PEM 结束标记 `-----END ...-----` 结束后的字节偏移。
+pub(crate) fn pem_end_marker_end_offset(line: &str) -> Option<usize> {
+    let end_rel = line.find(PEM_END_MARKER)?;
+    Some(scan_pem_end_line_suffix(line.as_bytes(), end_rel))
 }
 
 /// 按行切分文本并保留每行精确行尾（`\r\n`、`\n`、`\r` 或末行空串）。
@@ -1394,29 +1402,31 @@ fn split_lines_preserving_endings(input: &str) -> Vec<(&str, &str)> {
     lines
 }
 
-/// 将单行内完整的 `-----BEGIN ... PRIVATE KEY...-----END ...-----` 片段替换为 `[REDACTED]`。
-fn redact_inline_pem_spans(content: &str) -> String {
+/// 扫描单行中全部完整的内联 PEM 私钥片段并替换为 `[REDACTED]`；
+/// 若行尾还开启了无同行 END 的跨行 PEM 私钥块，返回 `(前缀替换结果, Some(未闭合 BEGIN 字节偏移))`。
+pub(crate) fn scan_pem_line_inline(content: &str) -> (String, Option<usize>) {
     let mut out = String::with_capacity(content.len());
     let mut cursor = 0;
     while let Some(begin_rel) = pem_private_key_begin_offset(&content[cursor..]) {
         let begin_pos = cursor + begin_rel;
-        if let Some(end_rel) = content[begin_pos..].find(PEM_END_MARKER) {
-            let end_pos = scan_pem_end_line_suffix(content.as_bytes(), begin_pos + end_rel);
+        if let Some(end_rel) = pem_end_marker_end_offset(&content[begin_pos..]) {
             out.push_str(&content[cursor..begin_pos]);
             out.push_str(REDACTED);
-            cursor = end_pos;
+            cursor = begin_pos + end_rel;
         } else {
-            break;
+            out.push_str(&content[cursor..begin_pos]);
+            return (out, Some(begin_pos));
         }
     }
     out.push_str(&content[cursor..]);
-    out
+    (out, None)
 }
 
 /// 裸 PEM 私钥块与带前缀/缩进/diff 前缀的 PEM 私钥块整块脱敏（ADR-0015 第 5 节）。
 ///
 /// 块边界与 `src-tauri::stream_redact` 实时抑制态完全一致：
 /// 结束于“含 `-----END ` 的行”与“BEGIN 之后满 400 行或累计 32 KiB”中先到者，不预读上限之外的 END。
+/// 若同一行先出现完整内联 PEM 再开启跨行 BEGIN，或 END 标记尾部紧跟新 BEGIN，均继续进入下一段抑制态。
 fn redact_pem_private_key_blocks(input: &str) -> String {
     let lines = split_lines_preserving_endings(input);
     let mut out = String::with_capacity(input.len());
@@ -1424,22 +1434,15 @@ fn redact_pem_private_key_blocks(input: &str) -> String {
 
     while idx < lines.len() {
         let (content, ending) = lines[idx];
-        let Some(begin_pos) = pem_private_key_begin_offset(content) else {
-            out.push_str(content);
-            out.push_str(ending);
-            idx += 1;
-            continue;
-        };
-
-        // 同一行内 BEGIN 与 END 都出现（如 JSON 中字面量 `\n` 转义的私钥）：仅做行内替换，不进入跨行吞并。
-        if content[begin_pos..].contains(PEM_END_MARKER) {
-            out.push_str(&redact_inline_pem_spans(content));
+        let (prefix_redacted, unclosed_begin) = scan_pem_line_inline(content);
+        if unclosed_begin.is_none() {
+            out.push_str(&prefix_redacted);
             out.push_str(ending);
             idx += 1;
             continue;
         }
 
-        out.push_str(&content[..begin_pos]);
+        out.push_str(&prefix_redacted);
         out.push_str(REDACTED);
 
         let mut j = idx + 1;
@@ -1449,9 +1452,19 @@ fn redact_pem_private_key_blocks(input: &str) -> String {
 
         while j < lines.len() {
             let (next_content, next_ending) = lines[j];
-            if let Some(end_rel) = next_content.find(PEM_END_MARKER) {
-                let end_pos = scan_pem_end_line_suffix(next_content.as_bytes(), end_rel);
-                out.push_str(&next_content[end_pos..]);
+            if let Some(end_pos) = pem_end_marker_end_offset(next_content) {
+                let (tail_redacted, next_unclosed) = scan_pem_line_inline(&next_content[end_pos..]);
+                if next_unclosed.is_some() {
+                    if !tail_redacted.is_empty() {
+                        out.push_str(&tail_redacted);
+                        out.push_str(REDACTED);
+                    }
+                    lines_after_begin = 0;
+                    bytes_after_begin = 0;
+                    j += 1;
+                    continue;
+                }
+                out.push_str(&tail_redacted);
                 out.push_str(next_ending);
                 j += 1;
                 closed_with_tail = true;
@@ -1481,8 +1494,8 @@ fn redact_pem_private_key_blocks(input: &str) -> String {
     out
 }
 
-/// 判断单行中是否存在敏感键（或 `Bearer`）后紧跟的未闭合引号值，返回待闭合的引号字符（`"` 或 `'`）。
-pub(crate) fn unclosed_secret_quote(line: &str) -> Option<char> {
+/// 判断单行中是否存在敏感键（或 `Bearer`）后紧跟的未闭合引号值，返回待闭合的引号形态（普通引号或 `\"`）。
+pub(crate) fn unclosed_secret_quote(line: &str) -> Option<SecretQuote> {
     let trimmed = line.trim_end_matches(['\r', '\n']);
     let bytes = trimmed.as_bytes();
     let lower = trimmed.to_ascii_lowercase();
@@ -1503,7 +1516,7 @@ pub(crate) fn unclosed_secret_quote(line: &str) -> Option<char> {
                         i = close + 2;
                         continue;
                     }
-                    return Some('"');
+                    return Some(SecretQuote::EscapedDouble);
                 }
                 if pos < bytes.len() && matches!(bytes[pos], b'"' | b'\'') {
                     let quote = bytes[pos];
@@ -1511,7 +1524,7 @@ pub(crate) fn unclosed_secret_quote(line: &str) -> Option<char> {
                         i = close + 1;
                         continue;
                     }
-                    return Some(quote as char);
+                    return Some(SecretQuote::Plain(quote as char));
                 }
             }
         }
@@ -1527,7 +1540,7 @@ pub(crate) fn unclosed_secret_quote(line: &str) -> Option<char> {
                     i = close + 2;
                     continue;
                 }
-                return Some('"');
+                return Some(SecretQuote::EscapedDouble);
             }
             if pos < bytes.len() && matches!(bytes[pos], b'"' | b'\'') {
                 let quote = bytes[pos];
@@ -1535,7 +1548,7 @@ pub(crate) fn unclosed_secret_quote(line: &str) -> Option<char> {
                     i = close + 1;
                     continue;
                 }
-                return Some(quote as char);
+                return Some(SecretQuote::Plain(quote as char));
             }
             i = after_sep;
             continue;
@@ -1580,8 +1593,8 @@ mod tests {
     use serde_json::{Value, json};
 
     use super::{
-        PEM_MAX_SUPPRESS_BYTES, PEM_MAX_SUPPRESS_LINES, REDACTED, redact_json_value, redact_text,
-        redact_tool_record, redact_url, unclosed_secret_quote,
+        PEM_MAX_SUPPRESS_BYTES, PEM_MAX_SUPPRESS_LINES, REDACTED, SecretQuote, redact_json_value,
+        redact_text, redact_tool_record, redact_url, unclosed_secret_quote,
     };
 
     #[test]
@@ -2012,42 +2025,83 @@ mod tests {
         // 4. 非私钥 PEM（如公钥证书）不触发裸 PEM 脱敏。
         let cert = "-----BEGIN CERTIFICATE-----\nMIIBIjANBgkqhkiG9w0BAQEFAAOCAQ8A\n-----END CERTIFICATE-----\n";
         assert_eq!(redact_text(cert, 0), cert);
+
+        // 5. 两把 PEM 共享 `-----END ...----------BEGIN ...-----` 行，以及同行内联 PEM 后紧跟跨行 BEGIN：第二把私钥正文均不得泄露。
+        let chained = concat!(
+            "-----BEGIN PRIVATE KEY-----\n",
+            "MIIE_FIRST_CHAINED_SECRET\n",
+            "-----END PRIVATE KEY----------BEGIN PRIVATE KEY-----\n",
+            "MIIE_SECOND_CHAINED_SECRET\n",
+            "-----END PRIVATE KEY-----\n",
+            "after_chained\n"
+        );
+        let chained_clean = redact_text(chained, 0);
+        assert!(!chained_clean.contains("MIIE_FIRST_CHAINED_SECRET"));
+        assert!(!chained_clean.contains("MIIE_SECOND_CHAINED_SECRET"));
+        assert!(chained_clean.contains("[REDACTED]"));
+        assert!(chained_clean.ends_with("after_chained\n"));
+
+        let inline_then_multiline = concat!(
+            "note -----BEGIN PRIVATE KEY-----\\nMIIE_INLINE_ONE\\n-----END PRIVATE KEY----- -----BEGIN PRIVATE KEY-----\n",
+            "MIIE_MULTILINE_TWO_SECRET\n",
+            "-----END PRIVATE KEY-----\n",
+            "after_inline_multi\n"
+        );
+        let inline_multi_clean = redact_text(inline_then_multiline, 0);
+        assert!(!inline_multi_clean.contains("MIIE_INLINE_ONE"));
+        assert!(!inline_multi_clean.contains("MIIE_MULTILINE_TWO_SECRET"));
+        assert!(inline_multi_clean.starts_with("note [REDACTED] "));
+        assert!(inline_multi_clean.ends_with("after_inline_multi\n"));
     }
 
     #[test]
     fn unclosed_secret_quote_matches_only_open_quoted_values_after_sensitive_keys() {
-        // 正例：敏感键与 Bearer 后未闭合单/双引号与转义引号。
-        assert_eq!(unclosed_secret_quote("password=\"abc\n"), Some('"'));
-        assert_eq!(unclosed_secret_quote("password='abc"), Some('\''));
+        // 正例：敏感键与 Bearer 后未闭合单/双引号与转义双引号。
+        assert_eq!(
+            unclosed_secret_quote("password=\"abc\n"),
+            Some(SecretQuote::Plain('"'))
+        );
+        assert_eq!(
+            unclosed_secret_quote("password='abc"),
+            Some(SecretQuote::Plain('\''))
+        );
         assert_eq!(
             unclosed_secret_quote("export API_KEY=\"part1\r\n"),
-            Some('"')
+            Some(SecretQuote::Plain('"'))
         );
         assert_eq!(
             unclosed_secret_quote("\"client_secret\": \"line1"),
-            Some('"')
+            Some(SecretQuote::Plain('"'))
         );
         assert_eq!(
             unclosed_secret_quote("Authorization: Bearer \"eyJabc"),
-            Some('"')
+            Some(SecretQuote::Plain('"'))
         );
         assert_eq!(
             unclosed_secret_quote("password=\"escaped \\\" still_open"),
-            Some('"')
+            Some(SecretQuote::Plain('"'))
         );
         assert_eq!(
             unclosed_secret_quote("api_key=\"ok\" secret='open"),
-            Some('\'')
+            Some(SecretQuote::Plain('\''))
         );
         assert_eq!(
             unclosed_secret_quote("raw: \\\"password\\\": \\\"open"),
-            Some('"')
+            Some(SecretQuote::EscapedDouble)
+        );
+        assert_eq!(
+            unclosed_secret_quote("Authorization: Bearer \\\"escaped_open"),
+            Some(SecretQuote::EscapedDouble)
         );
 
         // 反例：已闭合引号、未加引号、同行 JSON 转义 PEM、非敏感键与复合词。
         assert_eq!(unclosed_secret_quote("password=\"closed\"\n"), None);
         assert_eq!(
             unclosed_secret_quote("password=\"escaped \\\" closed\""),
+            None
+        );
+        assert_eq!(
+            unclosed_secret_quote("raw: \\\"password\\\": \\\"closed\\\""),
             None
         );
         assert_eq!(unclosed_secret_quote("password=unquoted_value"), None);

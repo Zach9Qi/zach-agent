@@ -19,6 +19,7 @@ use rusqlite::{Connection, OptionalExtension, TransactionBehavior, params};
 use serde_json::Value;
 use tokio::sync::Mutex;
 
+pub use crate::redact::SecretQuote;
 pub use crate::schema::CURRENT_SCHEMA_VERSION;
 
 /// 脱敏占位符；前端据此识别被清洗的凭据位置。
@@ -30,23 +31,24 @@ pub const PEM_MAX_SUPPRESS_LINES: usize = redact::PEM_MAX_SUPPRESS_LINES;
 /// PEM 私钥块抑制上限：BEGIN 行之后最多吞并 32 KiB（与实时行缓冲共享，ADR-0015 第 5 节）。
 pub const PEM_MAX_SUPPRESS_BYTES: usize = redact::PEM_MAX_SUPPRESS_BYTES;
 
-/// 判断单行中是否存在 PEM 私钥块起始标记（`-----BEGIN ` 且头含 `PRIVATE KEY`），返回 `-----BEGIN ` 的字节偏移。
+/// 查找单行中首个 PEM 结束标记 `-----END ...-----` 结束后的字节偏移。
 #[must_use]
-pub fn pem_private_key_begin_offset(line: &str) -> Option<usize> {
-    redact::pem_private_key_begin_offset(line)
+pub fn pem_end_marker_end_offset(line: &str) -> Option<usize> {
+    redact::pem_end_marker_end_offset(line)
 }
 
-/// 判断单行是否包含 PEM 结束标记 `-----END `。
+/// 扫描单行中全部完整的内联 PEM 私钥片段并替换为 `[REDACTED]`；
+/// 若行尾还开启了无同行 END 的跨行 PEM 私钥块，返回 `(前缀替换结果, Some(未闭合 BEGIN 字节偏移))`。
 #[must_use]
-pub fn is_pem_end_line(line: &str) -> bool {
-    redact::is_pem_end_line(line)
+pub fn scan_pem_line_inline(line: &str) -> (String, Option<usize>) {
+    redact::scan_pem_line_inline(line)
 }
 
-/// 判断单行中是否存在“敏感键（或 `Bearer`）后紧跟的未闭合引号值”，返回等待闭合的引号字符。
+/// 判断单行中是否存在“敏感键（或 `Bearer`）后紧跟的未闭合引号值”，返回等待闭合的引号形态。
 ///
 /// 作为全仓唯一敏感键判断来源，供 `src-tauri` 实时行缓冲脱敏直接复用，避免复制敏感键表（ADR-0015 第 5 节）。
 #[must_use]
-pub fn unclosed_secret_quote(line: &str) -> Option<char> {
+pub fn unclosed_secret_quote(line: &str) -> Option<SecretQuote> {
     redact::unclosed_secret_quote(line)
 }
 

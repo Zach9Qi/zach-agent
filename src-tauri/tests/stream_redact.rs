@@ -503,6 +503,42 @@ fn line_redaction_is_never_weaker_than_whole_text() {
             absolute_pem_bodies: vec!["suppressed_body_1", "suppressed_body_400"],
             expected_preserved_tail: Some("kept_after_cap_401\n"),
         },
+        CorpusCase {
+            name: "chained_pem_sharing_end_begin_line",
+            text: concat!(
+                "-----BEGIN PRIVATE KEY-----\n",
+                "MIIE_PROP_CHAINED_BODY_ONE\n",
+                "-----END PRIVATE KEY----------BEGIN PRIVATE KEY-----\n",
+                "MIIE_PROP_CHAINED_BODY_TWO\n",
+                "-----END PRIVATE KEY-----\n",
+                "chained_tail_visible\n"
+            )
+            .to_owned(),
+            secrets: vec!["MIIE_PROP_CHAINED_BODY_ONE", "MIIE_PROP_CHAINED_BODY_TWO"],
+            absolute_pem_bodies: vec!["MIIE_PROP_CHAINED_BODY_ONE", "MIIE_PROP_CHAINED_BODY_TWO"],
+            expected_preserved_tail: Some("chained_tail_visible\n"),
+        },
+        CorpusCase {
+            name: "inline_pem_followed_by_unclosed_multiline_begin",
+            text: concat!(
+                "note -----BEGIN PRIVATE KEY-----\\nMIIE_PROP_INLINE_ONE\\n-----END PRIVATE KEY----- -----BEGIN PRIVATE KEY-----\n",
+                "MIIE_PROP_AFTER_INLINE_BODY_TWO\n",
+                "-----END PRIVATE KEY-----\n",
+                "after_inline_tail_visible\n"
+            )
+            .to_owned(),
+            secrets: vec!["MIIE_PROP_INLINE_ONE", "MIIE_PROP_AFTER_INLINE_BODY_TWO"],
+            absolute_pem_bodies: vec!["MIIE_PROP_INLINE_ONE", "MIIE_PROP_AFTER_INLINE_BODY_TWO"],
+            expected_preserved_tail: Some("after_inline_tail_visible\n"),
+        },
+        CorpusCase {
+            name: "escaped_multiline_quoted_secret",
+            text: "raw: \\\"password\\\": \\\"PropEscLine1\nPropEscLine2\\\"\nafter_escaped_ok=1\n"
+                .to_owned(),
+            secrets: vec!["PropEscLine1", "PropEscLine2"],
+            absolute_pem_bodies: vec![],
+            expected_preserved_tail: Some("after_escaped_ok=1\n"),
+        },
     ];
 
     for case in &corpus {
@@ -572,6 +608,118 @@ fn line_redaction_is_never_weaker_than_whole_text() {
                 );
             }
         }
+    }
+}
+
+/// 覆盖审查发现的 3 类高危边界：
+/// 1) END 行尾紧跟新 BEGIN 或同行内联 PEM 后接跨行 BEGIN；
+/// 2) 日志转义双引号（`\"`）多行敏感值闭合后恢复下发后续正常行；
+/// 3) `\r\n` 跨分片切开时 32 KiB 字节上限计数与 `redact_text` 严格对齐。
+#[test]
+fn handles_chained_pem_escaped_multiline_quote_and_split_crlf_byte_cap() {
+    // 1a. 两把私钥共享 `-----END ...----------BEGIN ...-----` 行，任意切分均不泄露第二把私钥正文。
+    let chained = concat!(
+        "-----BEGIN PRIVATE KEY-----\n",
+        "MIIE_FIRST_KEY_SECRET\n",
+        "-----END PRIVATE KEY----------BEGIN PRIVATE KEY-----\n",
+        "MIIE_SECOND_KEY_SECRET\n",
+        "-----END PRIVATE KEY-----\n",
+        "after_chained_keys\n"
+    );
+    let chained_whole = redact_text(chained);
+    assert!(!chained_whole.contains("MIIE_FIRST_KEY_SECRET"));
+    assert!(!chained_whole.contains("MIIE_SECOND_KEY_SECRET"));
+    assert!(chained_whole.contains("after_chained_keys\n"));
+    for (idx, _) in chained.char_indices() {
+        let streamed = concat_stream(chained, idx);
+        assert!(
+            !streamed.contains("MIIE_FIRST_KEY_SECRET"),
+            "split={idx} 泄露第一把私钥：{streamed}"
+        );
+        assert!(
+            !streamed.contains("MIIE_SECOND_KEY_SECRET"),
+            "split={idx} 泄露第二把私钥：{streamed}"
+        );
+        assert!(
+            streamed.ends_with("after_chained_keys\n"),
+            "split={idx} 未恢复后续行：{streamed}"
+        );
+    }
+
+    // 1b. 同行先有完整内联 PEM，行尾又开启无 END 的跨行 PEM。
+    let inline_plus_multiline = concat!(
+        "note -----BEGIN PRIVATE KEY-----\\nMIIE_INLINE_BODY_1\\n-----END PRIVATE KEY----- -----BEGIN PRIVATE KEY-----\n",
+        "MIIE_MULTILINE_BODY_2\n",
+        "-----END PRIVATE KEY-----\n",
+        "after_inline_plus_multi\n"
+    );
+    let inline_whole = redact_text(inline_plus_multiline);
+    assert!(!inline_whole.contains("MIIE_INLINE_BODY_1"));
+    assert!(!inline_whole.contains("MIIE_MULTILINE_BODY_2"));
+    assert!(inline_whole.contains("after_inline_plus_multi\n"));
+    for (idx, _) in inline_plus_multiline.char_indices() {
+        let streamed = concat_stream(inline_plus_multiline, idx);
+        assert!(
+            !streamed.contains("MIIE_INLINE_BODY_1"),
+            "split={idx} 泄露同行内联私钥：{streamed}"
+        );
+        assert!(
+            !streamed.contains("MIIE_MULTILINE_BODY_2"),
+            "split={idx} 泄露后续跨行私钥：{streamed}"
+        );
+        assert!(
+            streamed.ends_with("after_inline_plus_multi\n"),
+            "split={idx} 未恢复后续行：{streamed}"
+        );
+    }
+
+    // 2. 转义双引号多行敏感值：第 2 行按 `\"` 正常闭合，不永久吞掉后续正常输出。
+    let escaped_multi =
+        "raw: \\\"password\\\": \\\"esc_secret_line1\nesc_secret_line2\\\"\nafter=ok\n";
+    let escaped_whole = redact_text(escaped_multi);
+    assert!(!escaped_whole.contains("esc_secret_line1"));
+    assert!(!escaped_whole.contains("esc_secret_line2"));
+    assert!(escaped_whole.contains("after=ok\n"));
+    for (idx, _) in escaped_multi.char_indices() {
+        let streamed = concat_stream(escaped_multi, idx);
+        assert!(!streamed.contains("esc_secret_line1"));
+        assert!(!streamed.contains("esc_secret_line2"));
+        assert!(
+            streamed.ends_with("after=ok\n"),
+            "split={idx} 转义多行引号未闭合导致后续行丢失：{streamed}"
+        );
+    }
+
+    // 3. `\r\n` 换行且恰达 32 KiB 上限（8 * 4096 = 32768），在 BEGIN、中间行及第 8 行 `\r` 与 `\n` 之间切分均与 redact_text 一致。
+    let mut crlf_cap = String::from("-----BEGIN PRIVATE KEY-----\r\n");
+    let begin_cr_split = crlf_cap.len() - 1;
+    let payload_line = format!("{}\r\n", "B".repeat(4094));
+    assert_eq!(payload_line.len(), 4096);
+    assert_eq!(payload_line.len() * 8, PEM_MAX_SUPPRESS_BYTES);
+    let mut mid_cr_split = 0;
+    for i in 0..8 {
+        crlf_cap.push_str(&payload_line);
+        if i == 3 {
+            mid_cr_split = crlf_cap.len() - 1;
+        }
+    }
+    let last_cr_split = crlf_cap.len() - 1;
+    crlf_cap.push_str("after-cap\r\n");
+
+    let crlf_whole = redact_text(&crlf_cap);
+    assert_eq!(crlf_whole, "[REDACTED]\r\nafter-cap\r\n");
+    for split_at in [
+        0,
+        begin_cr_split,
+        mid_cr_split,
+        last_cr_split,
+        crlf_cap.len(),
+    ] {
+        let streamed = concat_stream(&crlf_cap, split_at);
+        assert_eq!(
+            streamed, "[REDACTED]\nafter-cap\n",
+            "split_at={split_at} 跨分片 CRLF 32 KiB 上限计数必须与 redact_text 放行行完全一致"
+        );
     }
 }
 
