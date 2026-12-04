@@ -47,7 +47,7 @@ updated: 2026-12-04
 | T-033 | 工具增量输出（内核与工具）：`Tool::execute` 增 `ToolProgress`、`AgentEvent::ToolOutputDelta`、内核合并与 256 KiB 排队上限、`tool-terminal` 边读边推（[spec](../../specs/T-033-streaming-tool-output-core.md)，[ADR-0015](../../architecture/adr/0015-streaming-tool-output-channel.md)） | T-022、T-023 | high | todo |
 | T-034 | 工具增量输出（宿主与前端）：`ChatStreamEvent::ToolOutputDelta`、宿主行缓冲逐行脱敏与 PEM 抑制、黄金夹具、前端按帧批量合并与 64 KiB 尾部实时显示（[spec](../../specs/T-034-streaming-tool-output-ui.md)） | T-032、T-033 | high | todo |
 
-关键路径：`T-008`～`T-030` 均已完成。`T-031`、`T-032`、`T-033` 改动文件互不相交（T-031：`ChatWorkspace` 正文与 opener；T-032：`StepTimeline` 与展示注册表；T-033：只改 Rust），可以用 `hx worktree add` 并行推进；`T-032` 与 `T-033` 都合入后做 `T-034`；`T-031`～`T-034` 全部完成后，再做 Windows 与 macOS 手动冒烟并归档本执行计划。
+关键路径：`T-008`～`T-030` 均已完成。`T-031`、`T-032`、`T-033` 可以用 `hx worktree add` 并行推进（T-031：`ChatWorkspace` 正文与 opener；T-032：`StepTimeline` 与展示注册表；T-033：只改 Rust）。T-031 与 T-032 都要改 `e2e/tauri-mock.ts`，后合入者 rebase 并重跑 E2E；`T-032` 与 `T-033` 都合入后做 `T-034`；`T-031`～`T-034` 全部完成后，再做 Windows 与 macOS 手动冒烟并归档本执行计划。
 
 ## 风险
 - IR 设计失误会在三个适配器与存储层同时返工：T-008 先过 ADR-0007 的三协议对照表，T-010 用真实形状 fixture 回验，T-014/T-015 发现缺口时先改 ADR 再改 IR。

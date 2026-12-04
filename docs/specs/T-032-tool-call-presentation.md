@@ -41,7 +41,7 @@ task: T-032
 ### 行内（折叠态）
 | 工具 | 图标 | 动作 | 目标 | 运行态胶囊 |
 |---|---|---|---|---|
-| `file_read` | `FileText` | 读取 | `path`；有 `offset`/`limit` 时追加 ` · 第 A–B 行`（`B = offset + limit - 1`，省略时用默认值 1 和 200） | `正在读取 <path>` |
+| `file_read` | `FileText` | 读取 | `path`；有 `offset`/`limit` 时追加 ` · 第 A–B 行`（`B = offset + min(limit, 1000) - 1`，1000 为 `tool-fs` 的 `MAX_READ_LIMIT`（`crates/tool-fs/src/lib.rs:40`）；省略时用默认值 1 和 200） | `正在读取 <path>` |
 | `file_write` | `FilePen` | 写入 | `path` | `正在写入 <path>` |
 | `file_edit` | `FilePen` | 编辑 | `path`；`replace_all: true` 时追加 ` · 全部替换` | `正在编辑 <path>` |
 | `file_list` | `FolderOpen` | 列出 | `path`；`"."` 显示为“工作区根目录” | `正在列出 <path 或 工作区根目录>` |
@@ -72,7 +72,7 @@ task: T-032
 ## 验收项
 | id | 描述 | 检查命令 |
 |---|---|---|
-| A1 | `tool-presenters.test.tsx` 逐工具覆盖行内表格的每一行（含 `offset`/`limit` 派生行号、`replace_all`、`file_list` 的 `"."`、多行命令和 `cwd`）、入参缺失或类型错误时不抛异常、未知工具兜底格式与现有格式完全一致 | `bun run test -- src/features/chat/tool-presenters.test.tsx` |
+| A1 | `tool-presenters.test.tsx` 逐工具覆盖行内表格的每一行（含 `offset`/`limit` 派生行号及 `limit` 超过 1000 时按 1000 截取、`replace_all`、`file_list` 的 `"."`、多行命令和 `cwd`）、入参缺失或类型错误时不抛异常、未知工具兜底格式与现有格式完全一致 | `bun run test -- src/features/chat/tool-presenters.test.tsx` |
 | A2 | `parseTerminalOutput` 单测：覆盖 `exit_code` 为 0 和非 0、`terminated_by_signal`、`exit_code: unknown`、`timeout`、只有 stdout、只有 stderr、两者都有、带截断提示、格式不符返回 `null` 共 10 种；样本文本逐字取自 `crates/tool-terminal/src/output.rs` 与 `process.rs` 的现有格式。`line-diff` 单测：覆盖纯新增、纯删除、混合修改、完全相同、超过 400 行时降级 | `bun run test -- src/features/chat src/lib` |
 | A3 | `StepTimeline.test.tsx`：内置工具行显示中文动作、`terminal_exec` 报错时说明行为“退出码 1”且为 `text-danger`、`cancelled` 仍为中性；同一调用分别来自历史 DTO 和实时归并时，渲染文字相等。`ChatWorkspace.test.tsx`、`App.test.tsx` 的既有断言（用的都是 `read_file`、`run_cmd` 等未知工具名）继续通过；其中依赖展开区名称的断言（`StepTimeline.test.tsx:117,128,274,297,322`、`App.test.tsx:1411`）按新命名等量替换，断言总数不净减 | `bun run test && python harness/bin/hx.py check tests` |
 | A4 | E2E：`e2e/step-timeline.spec.ts` 新增内置工具场景（`file_edit` 差异、`terminal_exec` 非 0 退出码）；既有场景依赖展开区名称的断言（`:140`、`:227`）等量替换 | `bun run test:e2e` |

@@ -20,8 +20,12 @@ task: T-031
   - 新增依赖 `react-markdown` 与 `remark-gfm`（选型见设计要点，可在“待澄清”中改）。新组件 `src/features/chat/MarkdownContent.tsx` 只用于助手正文，替换 `ChatWorkspace.tsx:361` 的调用。
   - 用 `components` 映射，把各元素逐一映射到 [tokens.md](../design/tokens.md) 的语义类：段落、h1–h6、有序/无序列表、GFM 任务列表、GFM 表格、引用、分隔线、行内代码、代码块、链接、删除线、图片。
   - 代码块组件 `CodeBlock`：围栏语言名用 `text-meta text-fg-secondary` 显示在左上角，右上角放复制图标按钮（`lucide-react` 的 `Copy`，`aria-label="复制代码"`；复制成功后约 1.5 秒内显示 `Check`，`aria-label` 改为“已复制”）；内容横向滚动，不自动换行。
-  - 外链：新增 `src/services/opener.ts`，桌面端调用 `@tauri-apps/plugin-opener` 的 `openUrl`，浏览器预览模式调用 `window.open(url, "_blank", "noopener,noreferrer")`。`src-tauri` 引入 `tauri-plugin-opener` 并注册插件。capability 只新增一条带 scope 的 `opener:allow-open-url`，允许 `https://*` 与 `http://*`，同步更新 `config_contract.rs` 的期望集合。
-  - 纵深防御：`build_main_window` 增加 `on_navigation`，只允许导航到应用自身来源（开发态 `devUrl`、生产态 Tauri 资源协议）。判断逻辑写成纯函数 `is_app_navigation(url: &Url) -> bool`，单测覆盖。
+  - 外链：新增 `src/services/opener.ts`，桌面端调用 `@tauri-apps/plugin-opener` 的 `openUrl`，浏览器预览模式调用 `window.open(url, "_blank", "noopener,noreferrer")`。`src-tauri` 引入 `tauri-plugin-opener` 并注册插件。capability 只新增一条带 scope 的 `opener:allow-open-url`，允许 `https://*` 与 `http://*`，同步更新 `config_contract.rs` 的期望集合。`opener.ts` 捕获 `openUrl` / `window.open` 的失败（scope 不匹配、插件报错），用现有提示组件显示“无法打开链接”，不产生未处理的 Promise rejection。
+  - `config_contract.rs` 的 capability 解析改为穷举两种形状：字符串条目，以及 `{ identifier, allow?, deny? }` 对象条目；遇到其他形状或对象里出现其他键直接失败。对象条目的 `identifier` 一并纳入最小授权集合与现有的宽权限、通配检查。现状 `filter_map(Value::as_str)`（`config_contract.rs:187`）会静默跳过对象条目，本任务的 opener 条目正是第一个对象条目。
+  - 纵深防御：`build_main_window` 增加 `on_navigation` 与 `on_new_window`（tauri 2.13 均已提供）：
+    - `on_navigation` 只放行应用自身来源，判断逻辑写成纯函数 `is_app_navigation(url: &Url) -> bool`，按 (scheme, host, port) 三元组精确比较，不做前缀匹配。放行集合：`tauri://localhost`（macOS/Linux 生产态）、`http://tauri.localhost` 与 `https://tauri.localhost`（Windows 生产态，后者对应 `useHttpsScheme`），以及仅在 `cfg(debug_assertions)` 下放行的 `devUrl` `http://127.0.0.1:1420`；
+    - `on_new_window` 一律返回 `NewWindowResponse::Deny`，防止中键、`target=_blank` 等新窗口请求绕过链接组件；
+    - 链接组件同时处理 `onClick` 与 `onAuxClick`（中键），都 `preventDefault` 后走 `opener.ts`。
 - 不做：
   - 语法高亮（见“待澄清” Q2）；数学公式（KaTeX）；Mermaid 图。
   - 原始 HTML 渲染：不接 `rehype-raw`，HTML 节点不生成 DOM。
@@ -49,14 +53,17 @@ task: T-031
 - 给定 `[文档](https://example.com/x)`，当点击时，那么调用 `preventDefault`，并且只调用一次 `openUrl("https://example.com/x")`，WebView 的 `location` 不变。
 - 给定 `http://`、`https://` 之外的链接（`javascript:`、`file:`、`data:`、相对路径、`#锚点`、`tauri:`、`mailto:`），那么渲染为普通文本，不生成 `a` 元素（`mailto:` 是否放行见 Q3）。
 - 给定浏览器预览模式（`!isTauriDesktop()`），当点击 https 链接时，那么调用 `window.open(url, "_blank", "noopener,noreferrer")`，不调用 Tauri 插件。
-- 给定 `is_app_navigation` 收到外部 `https://` URL，那么返回 `false`；收到应用自身来源的 URL，那么返回 `true`。
+- 给定中键点击链接（`auxclick`，`button === 1`），那么同样 `preventDefault` 并只调用一次 `openUrl`。
+- 给定 `openUrl` reject，那么显示“无法打开链接”提示，不抛出未处理的 rejection。
+- 给定 `is_app_navigation` 收到 `tauri://localhost/`、`http://tauri.localhost/`、`https://tauri.localhost/x`，那么返回 `true`；debug 构建下收到 `http://127.0.0.1:1420/`，那么返回 `true`。
+- 给定 `is_app_navigation` 收到外部 `https://example.com/`、`http://tauri.localhost.evil.com/`、`http://127.0.0.1:1420@evil.com/`、`http://127.0.0.1:1421/`、`http://localhost:1420/`，那么返回 `false`。
 
 ## 验收项
 | id | 描述 | 检查命令 |
 |---|---|---|
 | A1 | `MarkdownContent.test.tsx` 覆盖上述渲染、原始 HTML 不生成元素、图片降级、任务列表只读图标、代码块复制（`navigator.clipboard.writeText` 被调用一次且参数为原文）、流式未闭合围栏/表格两种中间态、200 次增量与一次性渲染的 DOM 相等 | `bun run test -- src/features/chat/MarkdownContent.test.tsx` |
-| A2 | 链接：`opener.test.ts` 覆盖桌面端走 `openUrl`、预览模式走 `window.open`；`MarkdownContent.test.tsx` 覆盖点击 `preventDefault`、非 http(s) 协议不生成 `a`；`ChatWorkspace.test.tsx` 断言用户消息不解析 Markdown（`# x` 原样显示、无 `h1`） | `bun run test` |
-| A3 | Rust：`config_contract.rs` 期望集合新增带 scope 的 `opener:allow-open-url`（scope 只含 `https://*`、`http://*`），并断言不出现 `opener:default`；`is_app_navigation` 单测覆盖外部 https、开发态 `devUrl`、生产态资源协议三种情况 | `cargo test -p zach-agent` |
+| A2 | 链接：`opener.test.ts` 覆盖桌面端走 `openUrl`、预览模式走 `window.open`、`openUrl` reject 时显示提示且无未处理 rejection；`MarkdownContent.test.tsx` 覆盖点击与中键点击都 `preventDefault`、非 http(s) 协议不生成 `a`；`ChatWorkspace.test.tsx` 断言用户消息不解析 Markdown（`# x` 原样显示、无 `h1`） | `bun run test` |
+| A3 | Rust：`config_contract.rs` 穷举解析字符串与对象两种 capability 条目（未知形状或多余键直接失败），对象条目纳入宽权限与通配检查；精确断言 opener 条目的 `allow` 等于 `[{"url":"https://*"},{"url":"http://*"}]` 且无 `deny`；断言不出现 `opener:default`；新增反例测试：对象形式的 `{"identifier":"opener:default"}` 会被判失败。`is_app_navigation` 单测覆盖行为规格中全部放行与拒绝样例（含 `tauri.localhost.evil.com` 与 `127.0.0.1:1420@evil.com`） | `cargo test -p zach-agent` |
 | A4 | 依赖与分层：`@tauri-apps/plugin-opener` 只在 `src/services/` 中被 import（现有 boundaries 规则会拦截违规）；`package.json` 新增的运行时依赖只有 `react-markdown`、`remark-gfm`、`@tauri-apps/plugin-opener`（审查时核对 diff） | `bun run lint && bun run typecheck` |
 | A5 | E2E：`e2e/markdown-message.spec.ts` 用 `tauri-mock` 下发含标题、表格、任务列表、代码块、链接的助手消息，断言各元素存在、点击复制后按钮名变为“已复制”、点击链接后页面 URL 不变且 mock 记录到 `plugin:opener|open_url` 调用 | `bun run test:e2e` |
 | A6 | 全量门禁 | `cargo fmt --all -- --check && cargo clippy --workspace --all-targets -- -D warnings && cargo test --workspace && bun run lint && bun run typecheck && bun run build && python harness/bin/hx.py check slop && python harness/bin/hx.py check tests && python harness/bin/hx.py check docs` |
@@ -74,6 +81,7 @@ task: T-031
   - 表头用 `font-medium text-fg`。
 - 流式性能：每个 `text_delta` 都会整段重新解析。先不做分块缓存，在 M1 冒烟中观察长回复（约 20 KB）的输入延迟；如果出现卡顿，另立任务按“已闭合的顶层块”做 memo。
 - 涉及 IPC 权限，实现 PR 须调用 `reviewer` 审查。
+- 真实 opener scope 的 glob 匹配只能在桌面端验证（E2E 走 `tauri-mock`）：M1 双平台冒烟清单加一项“点击助手消息中的 https 链接，在系统浏览器中打开，应用页面不跳转”。
 - 涉及文件：`package.json`、`bun.lock`、`src/features/chat/{MarkdownContent.tsx,MarkdownContent.test.tsx,ChatWorkspace.tsx,ChatWorkspace.test.tsx}`、`src/services/{opener.ts,opener.test.ts}`、`src-tauri/{Cargo.toml,src/lib.rs,capabilities/default.json,tests/config_contract.rs}`、`e2e/{markdown-message.spec.ts,tauri-mock.ts}`。预计 diff 约 380 行。
 - 风险标 high（任务表依赖与理由）：新增 opener 插件与 capability 权限，按规划规则属于“IPC 权限”。如果 Q3 决定不打开外链，链接只显示为文本，本任务可降为 medium。
 

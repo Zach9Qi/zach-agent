@@ -7,7 +7,7 @@ task: T-034
 # T-034 工具增量输出：IPC 事件、行级脱敏与时间轴实时显示
 
 ## 目标
-用户在时间轴中能看到 `terminal_exec` 的输出随命令执行逐行出现。下发给前端的每一行都经过与 Trace 相同的脱敏；被切到两个分片里的密钥和 PEM 私钥块也不会泄露。
+用户在时间轴中能看到 `terminal_exec` 的输出随命令执行逐行出现。下发给前端的每一行都经过与 Trace 相同的脱敏，强度不弱于对全文整段脱敏；被切到两个分片里的密钥、跨行的 PEM 私钥块和多行引号值也不会泄露。最终输出与 Trace 补上裸 PEM 私钥块的脱敏，实时显示与结束后显示一致。
 
 ## 背景与现状
 - [T-033](T-033-streaming-tool-output-core.md) 合入后，内核会发出 `AgentEvent::ToolOutputDelta`，但 `src-tauri/src/dto.rs:1081` 的 `project_agent_event` 对它返回 `None`，前端收不到。
@@ -20,7 +20,8 @@ task: T-034
 - 做：
   - **`src-tauri`**：
     - `ChatStreamEvent::ToolOutputDelta { step_index, tool_use_id, channel: ToolOutputChannelDto, text }`，`ToolOutputChannelDto` 序列化为 `"stdout"`/`"stderr"`；
-    - 新模块 `src-tauri/src/stream_redact.rs`，实现 `ToolOutputLineRedactor`：按 `tool_use_id` 和 `channel` 维护行缓冲，只输出完整行，行内调用 `storage_sqlite::redact_text` 与 `redact_sensitive_text`，用状态机抑制 PEM 块，未结束行超过 8 KiB 时丢弃并输出占位行；
+    - 新模块 `src-tauri/src/stream_redact.rs`，实现 `ToolOutputLineRedactor`：按 `tool_use_id` 和 `channel` 维护行缓冲，只输出完整行，行内调用 `storage_sqlite::redact_text` 与 `redact_sensitive_text`，用抑制态兜住跨行的 PEM 块（行内任意位置出现 `-----BEGIN ` 且含 `PRIVATE KEY`）与敏感键后未闭合的多行引号值（ADR-0015 第 5 节），未结束行超过 8 KiB 时丢弃并输出占位行；
+  - **`storage-sqlite`**：`redact_text` 新增裸 PEM 私钥块规则（不跟在敏感键之后的 `-----BEGIN … PRIVATE KEY-----` 至 `-----END … -----` 整块替换为 `[REDACTED]`），补单测；实现 PR 同步在 ADR-0008 第 5 节脱敏清单加一条；
     - 在 `run_turn_with_sink` 回调中，`ToolOutputDelta` 先经过行缓冲再投影。收到同一 `tool_use_id` 的 `ToolCallFinished`，或本次运行结束时，清空对应缓冲，不补发残行。
   - **黄金夹具**：`streamEvents` 增加 `tool_output_delta` 样本，至少一条普通行和一条已脱敏行；Rust 与 TS 两端同步断言。
   - **前端**：
@@ -41,12 +42,16 @@ task: T-034
 - 给定同一调用依次收到 `stdout` 增量 `"a\nb"` 和 `"c\n"`，那么依次下发 `text: "a\n"` 和 `text: "bc\n"`。
 - 给定增量 `"export API_"` 和 `"KEY=sk-ant-xxxx\n"`，那么下发的那一行中，原始密钥值已被替换为 `[REDACTED]`，原值在任何 `tool_output_delta` 中都不出现。
 - 给定连续输入 `-----BEGIN PRIVATE KEY-----`、3 行 base64、`-----END PRIVATE KEY-----`（按任意边界切分），那么这 5 行在下发中合并为一行 `[REDACTED]`，base64 行的内容不出现。
+- 给定 `cat .env` 输出 `PRIVATE_KEY="-----BEGIN RSA PRIVATE KEY-----`、若干行 base64、`-----END RSA PRIVATE KEY-----"`（按任意边界切分），那么 base64 行的内容不出现在任何 `tool_output_delta` 中。
+- 给定 `password="abc` 换行 `def"`，那么 `abc` 与 `def` 都不出现在任何 `tool_output_delta` 中。
+- 给定 `storage-sqlite` 脱敏单测中的任一敏感样本，当在每个字节边界切成两片依次输入行缓冲，那么凡是 `redact_text(全文)` 中已去除的原始秘密子串，都不出现在下发文本的拼接结果中。
+- 给定终端最终输出含裸 PEM 私钥块（`cat ~/.ssh/id_rsa`），那么 `tool_call_finished.output` 与 Trace 中该块为 `[REDACTED]`，结束后时间轴不显示私钥原文。
 - 给定未结束的行累计超过 8 KiB，那么这部分不下发，改为下发一次 `[实时输出已省略过长行]\n`；之后从下一个换行处恢复正常。
 - 给定 `\r\n` 与单独的 `\r`，那么都视为行结束。
 - 给定 `stdout` 与 `stderr` 交替到达，那么两个通道各自维护缓冲，下发的 `channel` 与来源一致，同一通道内的顺序不变。
 - 给定调用结束时缓冲中有残行 `"tail"`，那么不下发 `"tail"`；`tool_call_finished.output` 照常包含完整输出。
 - 给定运行被取消或失败，那么清空该运行的全部缓冲，不再下发 `tool_output_delta`。
-- 给定任意 `tool_output_delta`，那么它的 `seq` 与前后事件连续，并且位于同一 `toolUseId` 的 `tool_call_started` 与 `tool_call_finished` 之间。
+- 给定任意 `tool_output_delta`，那么它的 `seq` 与前后事件连续，并且位于同一 `toolUseId` 的 `tool_call_started` 之后；该调用有 `tool_call_finished` 时在其之前，否则（取消、失败）在 `run_finished` 之前。
 
 ### 前端
 - 给定实时收到 3 个 `tool_output_delta`，然后收到 `tool_call_finished`，那么运行中的展开区按到达顺序显示 3 段文本；结束后显示 T-032 的最终输出视图，`liveOutput` 被删除。
@@ -58,7 +63,8 @@ task: T-034
 ## 验收项
 | id | 描述 | 检查命令 |
 |---|---|---|
-| A1 | `stream_redact.rs` 单测覆盖上述宿主行缓冲的 9 条规格：密钥跨片、PEM 跨片任意切分、8 KiB 过长行、`\r` 与 `\r\n`、双通道交错、残行不补发、取消与失败时清空、`seq` 连续；`chat_bridge.rs` 用发增量的 mock 工具跑通全链路，断言事件序与已脱敏文本 | `cargo test -p zach-agent` |
+| A1 | `stream_redact.rs` 单测覆盖上述宿主行缓冲规格：密钥跨片、裸 PEM 跨片任意切分、带键前缀的 PEM、多行引号值、8 KiB 过长行、`\r` 与 `\r\n`、双通道交错、残行不补发、取消与失败时清空、`seq` 连续，以及按每个字节边界两片切分的性质测试 `line_redaction_is_never_weaker_than_whole_text`；`chat_bridge.rs` 用发增量的 mock 工具跑通全链路（含取消路径无 `tool_call_finished` 时的位置断言），断言事件序与已脱敏文本 | `cargo test -p zach-agent` |
+| A1b | `storage-sqlite` 脱敏单测新增裸 PEM 私钥块整块替换；既有脱敏单测全部继续通过 | `cargo test -p storage-sqlite` |
 | A2 | 黄金夹具：`ipc_contract.rs` 断言 `streamEvents` 含 `tool_output_delta`（普通行和脱敏行各一条），字段为 `stepIndex`/`toolUseId`/`channel`/`text`；`ipc-golden-contract.test.ts` 更新事件类型列表断言，并把增量归并进 `liveOutput`；原始密钥值在夹具中不出现 | `cargo test -p zach-agent --test ipc_contract && bun run test -- src/test/ipc-golden-contract.test.ts` |
 | A3 | 前端单测：`trace-steps.test.ts` 覆盖追加、64 KiB 尾部截断（含代理对边界）、`tool_call_finished` 清除、`closeRunningSteps` 保留；`frame-batcher.test.ts` 用假定时器覆盖同帧合并、`run_finished` 前强制刷新、无 `requestAnimationFrame` 时退回 50 ms；`StepTimeline.test.tsx` 覆盖运行中显示实时文本与截断提示；`App.test.tsx` 覆盖后台会话增量归并 | `bun run test` |
 | A4 | E2E：`e2e/step-timeline.spec.ts` 新增场景：mock 按 200 ms 间隔下发 3 个增量后再结束，断言第一个增量文本在 `tool_call_finished` 之前可见；中途点停止后，仍可见已收到的文本，且工具行为中性 | `bun run test:e2e` |
@@ -71,7 +77,7 @@ task: T-034
 - 前端的 `liveOutput` 不进 IPC 类型：`TraceToolCallDto` 继续由 Rust DTO 与黄金夹具约束，实时字段只存在于 `TimelineToolCall`。
 - 帧批处理放在 `App.tsx` 的事件分发处，只对 `tool_output_delta` 生效；其他事件仍按原样立即处理，并且先刷新已排队的增量，保证顺序。
 - 涉及 IPC 契约与脱敏安全，实现 PR 须调用 `reviewer` 审查。合入时在 ADR-0011 第 4 节 `ChatStreamEvent` 列表中补上 `tool_output_delta`（本规划已加修订标注，实现 PR 核对）。
-- 涉及文件：`src-tauri/src/{dto.rs,runtime.rs,stream_redact.rs,lib.rs}`、`src-tauri/tests/{ipc_contract.rs,chat_bridge.rs}`、`src/test/fixtures/session-ipc-golden.json`、`src/test/ipc-golden-contract.test.ts`、`src/types/chat.ts`、`src/features/chat/{trace-steps.ts,trace-steps.test.ts,frame-batcher.ts,frame-batcher.test.ts,tool-presenters.tsx,StepTimeline.tsx,StepTimeline.test.tsx}`、`src/app/{App.tsx,App.test.tsx}`、`e2e/{step-timeline.spec.ts,tauri-mock.ts}`。预计 diff 约 400 行。
+- 涉及文件：`crates/storage-sqlite/src/redact.rs`、`docs/architecture/adr/0008-*.md`、`src-tauri/src/{dto.rs,runtime.rs,stream_redact.rs,lib.rs}`、`src-tauri/tests/{ipc_contract.rs,chat_bridge.rs}`、`src/test/fixtures/session-ipc-golden.json`、`src/test/ipc-golden-contract.test.ts`、`src/types/chat.ts`、`src/features/chat/{trace-steps.ts,trace-steps.test.ts,frame-batcher.ts,frame-batcher.test.ts,tool-presenters.tsx,StepTimeline.tsx,StepTimeline.test.tsx}`、`src/app/{App.tsx,App.test.tsx}`、`e2e/{step-timeline.spec.ts,tauri-mock.ts}`。预计 diff 约 400 行。
 
 ## 待澄清
 2026-12-04 人类确认：以下各项全部采纳推荐默认值，已写进行为规格。

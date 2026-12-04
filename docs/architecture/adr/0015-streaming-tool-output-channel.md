@@ -22,19 +22,24 @@ updated: 2026-12-04
 - 新增 `ToolProgress`（`spi.rs`，`Clone + Send + Sync`，手写 `Debug`）：
   - `fn emit(&self, delta: ToolOutputDelta)`：同步、不阻塞、不返回错误。`execute` 返回之后或调用被取消之后再调用 `emit`，一律是空操作。
   - `fn noop() -> Self`：不连接任何消费者的句柄，供工具单测和直接调用 `execute` 的地方使用。
+  - `fn from_fn(f: impl Fn(ToolOutputDelta) + Send + Sync + 'static) -> Self`：把每个增量交给回调，供工具 crate 的测试记录增量内容与到达时间（例如 `terminal_integration.rs` 断言首个增量早于进程退出）。
   - 内部只用 `std`（`Arc<Mutex<..>>` 与 `Waker` 槽位），不引入任何新依赖，守住 ADR-0007 第 4 节的依赖边界。
+  - 防丢唤醒：运行时一侧“检查队列为空”与“登记 `Waker`”必须在同一临界区内完成；`emit` 在锁内入队并取出已登记的 `Waker`，出锁后再 `wake`。这与 ADR-0007 对 `CancelFuture` 的二次复查要求同理：终端工具从 `tokio::spawn` 的读协程跨线程 `emit`，而工具 Future 本身可能在进程退出前一直不自唤醒，丢一次唤醒就等于整条命令期间不显示输出。
 - `Tool::execute` 改为 `execute(&self, call: ToolCallContext, cancel: CancelToken, progress: ToolProgress) -> BoxFuture<'_, Result<ToolOutput, CoreError>>`，返回类型和语义不变：最终 `ToolOutput` 仍是发给模型、写进 Trace、交给 `Hook::after_tool` 的唯一结果。不提供旧签名、默认方法或适配层。
 - `ToolCallContext` 不加字段：它派生了 `Serialize`/`PartialEq`，也会传给 Hook，不应承载运行期句柄。
 
 ### 2. 新事件 `AgentEvent::ToolOutputDelta` 与事件顺序
 
 - `AgentEvent::ToolOutputDelta { session_id, step_index, tool_use_id, channel: ToolOutputChannel, text: String }`，经 `emit_event` 发出，因此 `Hook::on_event` 也会收到。
-- 同一 `tool_use_id` 的事件顺序固定为：`ToolCallStarted` →（可选 `ApprovalRequested` → `ApprovalResolved { approved: true }`）→ `ToolOutputDelta*` → `ToolCallFinished`。增量只会在 `Tool::execute` 运行期间及其返回后、`after_tool` 之前的排空阶段出现，不会出现在审批挂起期间，也不会出现在该调用的 `ToolCallFinished` 之后。
-- 运行时驱动方式：`execute` 的 Future 与进度队列放在同一个手写 `poll` 组合子里一起轮询（写法同 `race_cancel`，`runtime.rs:1630`）。队列非空就取出全部增量逐条 `emit_event(..).await`，再接着轮询工具；工具返回后先把剩余增量全部发完，再进入 `after_tool` 与 `ToolCallFinished`。
+- 同一 `tool_use_id` 的增量位置：在 `ToolCallStarted`（及可选的 `ApprovalRequested` → `ApprovalResolved { approved: true }`）之后；该调用有 `ToolCallFinished` 时位于其之前，没有时（取消、`execute` 返回 `Err`）位于本次运行的 `RunFinished` 之前。增量只会在 `Tool::execute` 运行期间及其返回后、`after_tool` 之前的排空阶段出现，不会出现在审批挂起期间。
+- 运行时驱动方式：`execute` 的 Future 与进度队列放在同一个手写 `poll` 组合子里一起轮询（写法同 `race_cancel`，`runtime.rs:1630`）。队列非空就取出全部增量，由外层循环逐条 `emit_event(..).await`，**每发一条之前都检查 `cancel`**，再接着轮询工具；工具返回后先把剩余增量全部发完，再进入 `after_tool` 与 `ToolCallFinished`。
+- 工具 Future 一旦返回，组合子先把结果（`Ok` 或 `Err`）保存下来，再进入排空阶段。排空阶段检测到取消不得把已保存的结果替换成 `Err(Cancelled)`，处理方式见下文“取消”。
 - 进度队列的两条内核上限，防止 M2 插件工具或宿主异常时内存无界增长：
   - 入队时，相邻同 `channel` 的增量拼接成一条，因此队列长度不超过通道切换次数；
   - 单次调用中排队未发出的文本超过 `256 KiB` 后，新增量直接丢弃。只影响实时显示，最终 `ToolOutput` 不受影响。
-- 取消：检测到 `cancel` 后，立即丢弃工具 Future（保持 `ProcessTreeGuard` 的 `Drop` 清理语义）和队列中尚未发出的增量，关闭句柄，此后不再发该调用的 `ToolOutputDelta`。取消路径仍不发 `ToolCallFinished`，Trace 仍记 `TraceToolStatus::Cancelled`（ADR-0011 第 1 节，`T-026`）。
+- 取消分两种情况，两者都立即丢弃队列中尚未发出的增量、关闭句柄，此后不再发该调用的 `ToolOutputDelta`，也不发 `ToolCallFinished`，Trace 记 `TraceToolStatus::Cancelled`（ADR-0011 第 1 节，`T-026`）：
+  - 工具尚未返回：丢弃工具 Future（保持 `ProcessTreeGuard` 的 `Drop` 清理语义），出参为内核取消文案 `cancelled_tool_output()`，与现状一致。
+  - 工具已返回、处于排空阶段：沿用现有“工具已执行完毕则保留真实输出”的取消路径（`runtime.rs:1019-1025`），以保存下来的真实输出调用 `record_cancelled_tool` 并写入 `ToolResult`。否则像 `git commit` 这类已产生副作用的命令会被记成“已取消”，下一轮模型会误判提交没有发生。
 - 失败：`execute` 返回非取消的 `Err` 时，先发完已入队的增量，再走现有 `finish_failed` 路径。
 
 ### 3. 持久化与模型可见性
@@ -53,12 +58,15 @@ updated: 2026-12-04
 ### 5. 宿主投影与脱敏（`src-tauri`）
 
 - `ChatStreamEvent::ToolOutputDelta { stepIndex, toolUseId, channel: "stdout" | "stderr", text }`，继续沿用 `ChatStreamEnvelope` 的 `seq` 连续编号。
-- 分片会把密钥切开，比如 `api_` 和 `key=sk-…` 落在两个增量里，逐片脱敏就会漏掉。因此宿主按 `tool_use_id` 维护行缓冲：
+- 分片会把密钥切开，比如 `api_` 和 `key=sk-…` 落在两个增量里，逐片脱敏就会漏掉。因此宿主按 `(tool_use_id, channel)` 分别维护行缓冲，两个通道互不拼接：
   - 只下发完整行（以 `\n`、`\r\n` 或单独的 `\r` 结尾），每行经 `storage_sqlite::redact_text` 与 `redact_sensitive_text` 处理后再下发；
-  - 遇到 `-----BEGIN … PRIVATE KEY-----` 行后，直到对应 `-----END` 行之间的所有行合并为一行 `[REDACTED]`；
+  - 跨行结构用抑制态兜住，抑制期间的行一律不下发，结束时以一行 `[REDACTED]` 代替：
+    - 一行中**任意位置**出现 `-----BEGIN ` 且该行含 `PRIVATE KEY`（含 `PGP PRIVATE KEY BLOCK`），即进入抑制态，直到含 `-----END ` 的行为止。该行 `-----BEGIN` 之前的部分照常脱敏下发，因此 `PRIVATE_KEY="-----BEGIN RSA PRIVATE KEY-----` 这类带键前缀的块也会被抑制；
+    - 敏感键后紧跟的引号值在本行未闭合（`password="abc` 换行 `def"`），即进入抑制态，直到出现闭合同种引号的行为止；
   - 未结束的行超过 `8 KiB` 时丢弃，改为下发一行 `[实时输出已省略过长行]`；
-  - 收到该调用的 `ToolCallFinished` 或本次运行的 `RunFinished` 时清空缓冲，不补发残行，完整内容以最终输出为准。
-- 最终 `tool_call_finished.output` 的脱敏规则不变。
+  - 收到该调用的 `ToolCallFinished` 或本次运行的 `RunFinished` 时清空缓冲与抑制态，不补发残行，完整内容以最终输出为准。
+- 行缓冲脱敏的强度不得弱于整段 `redact_text`：凡是 `redact_text(全文)` 中不再出现的原始秘密子串，在把全文按任意字节边界切成两片、经行缓冲下发后的拼接结果中也不得出现（性质测试，见“如何机械地守住”）。
+- 最终输出与 Trace 共用的 `storage_sqlite::redact_text` 补一条规则：不跟在敏感键之后的裸 PEM 私钥块（`-----BEGIN … PRIVATE KEY-----` 到 `-----END … -----`）同样整块替换为 `[REDACTED]`。现状只在敏感键之后处理 PEM（`crates/storage-sqlite/src/redact.rs:773`），`cat ~/.ssh/id_rsa` 的最终输出会原样进时间轴和 Trace；不补的话，实时侧打了码，`tool_call_finished` 到达后又被最终输出原文替换。这一条属于 [ADR-0008](0008-sqlite-storage-schema-and-trace-redaction.md) 第 5 节脱敏清单的加强，其余规则不变。
 
 ### 6. 前端
 
@@ -82,8 +90,10 @@ updated: 2026-12-04
 
 ## 如何机械地守住这个决策
 
-- `crates/agent-core/tests/react_loop.rs`：锁定 `ToolOutputDelta` 一定出现在同一调用的 `ToolCallStarted` 与 `ToolCallFinished` 之间；取消后不再出现增量；增量不进 Trace 和消息；相邻同通道合并；超过 256 KiB 后丢弃；`execute` 返回后再 `emit` 是空操作。
+- `crates/agent-core/tests/react_loop.rs`：锁定增量位于 `ToolCallStarted` 之后、`ToolCallFinished`（无则 `RunFinished`）之前；取消后不再出现增量；排空阶段取消保留真实输出；批量发送中途取消即停发；跨线程 `emit` 能唤醒运行时；增量不进 Trace 和消息；相邻同通道合并；超过 256 KiB 后丢弃；`execute` 返回后再 `emit` 是空操作。
 - `crates/agent-core/tests/manifest.rs`（现有）继续断言 `agent-core` 的依赖闭包里没有 `tokio*`。
 - `crates/tool-terminal/tests/terminal_integration.rs`：锁定进程退出前就能收到首个增量；增量不切开 UTF-8 多字节字符；超过单流上限后停止发增量，最终输出逐字节不变；流式进行中取消，能清理进程树且不再发增量。
 - `src-tauri/tests/ipc_contract.rs` 与 `src/test/ipc-golden-contract.test.ts`：共享黄金夹具中的 `streamEvents` 含 `tool_output_delta` 样本，并断言跨行密钥与 PEM 块已脱敏。
+- `src-tauri/src/stream_redact.rs` 性质测试：复用 `storage-sqlite` 脱敏单测的敏感样本，在每个字节边界切成两片输入行缓冲，断言 `redact_text(全文)` 已去除的秘密子串不出现在拼接后的增量中。
+- `crates/storage-sqlite` 脱敏单测：裸 PEM 私钥块整块替换。
 - 前端单测锁定按帧批量合并与 64 KiB 尾部缓冲。
