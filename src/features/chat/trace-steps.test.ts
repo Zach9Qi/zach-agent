@@ -189,6 +189,20 @@ describe("closeRunningSteps 收口", () => {
 });
 
 describe("胶囊文案与格式化", () => {
+  it("运行态胶囊对内置工具使用注册表文案，未知工具保持“正在执行 名称 目标”", () => {
+    const running = (toolName: string, args: unknown): TraceStepDto[] => [
+      { id: "r", stepIndex: 0, toolCalls: [{ toolUseId: "t", toolName, arguments: args, status: "running" }], status: "running" },
+    ];
+    expect(describeRunningAction(running("terminal_exec", { command: "cargo test\n--all", cwd: "crates" }))).toBe(
+      "正在运行 cargo test",
+    );
+    expect(describeRunningAction(running("file_read", { path: "src/main.tsx", offset: 5 }))).toBe(
+      "正在读取 src/main.tsx",
+    );
+    expect(describeRunningAction(running("file_list", { path: "." }))).toBe("正在列出 工作区根目录");
+    expect(describeRunningAction(running("grep", { pattern: "unwrap" }))).toBe("正在执行 grep unwrap");
+  });
+
   const steps: TraceStepDto[] = [
     {
       id: "a",

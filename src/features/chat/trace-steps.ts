@@ -11,6 +11,9 @@ import type {
   TraceToolCallDto,
 } from "@/types/chat";
 
+// 与 tool-presenters 互相引用：两侧只在函数调用时取对方导出，模块求值阶段不触发循环。
+import { presentTool } from "./tool-presenters";
+
 // 与 Rust 侧 TraceEntry.id 同构，实时步与落盘步的 key 保持一致。
 export function liveStepId(runId: string, stepIndex: number): string {
   return `${runId}:step:${stepIndex}`;
@@ -172,8 +175,7 @@ export function describeRunningAction(steps: readonly TraceStepDto[]): string | 
   for (let i = steps.length - 1; i >= 0; i -= 1) {
     const running = steps[i]?.toolCalls.findLast((call) => call.status === "running");
     if (running) {
-      const target = describeToolTarget(running.arguments);
-      return target ? `正在执行 ${running.toolName} ${target}` : `正在执行 ${running.toolName}`;
+      return presentTool(running).runningLabel;
     }
   }
   return null;

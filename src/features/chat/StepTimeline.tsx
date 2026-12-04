@@ -2,12 +2,10 @@ import {
   ChevronRight,
   CircleSlash,
   CircleX,
-  FileText,
   Lightbulb,
   ListChecks,
   MessageSquareText,
-  Search,
-  Terminal,
+  type LucideIcon,
 } from "lucide-react";
 import { useId, useState, type ReactNode } from "react";
 
@@ -15,14 +13,8 @@ import { cn } from "@/lib/cn";
 import { Collapse } from "@/lib/ui/collapse";
 import type { TraceStepDto, TraceToolCallDto } from "@/types/chat";
 
-import {
-  ABORTED_TOOL_TEXT,
-  buildTimelineRows,
-  describeToolTarget,
-  formatDuration,
-  formatToolArguments,
-  formatToolOutput,
-} from "./trace-steps";
+import { presentTool } from "./tool-presenters";
+import { ABORTED_TOOL_TEXT, buildTimelineRows, formatDuration, formatToolOutput } from "./trace-steps";
 
 const ROW =
   "flex w-full min-w-0 items-center gap-2 rounded-sm px-2 text-left transition-colors duration-140 ease-apple " +
@@ -33,13 +25,6 @@ const DETAIL_BLOCK =
 
 function BreathingDot() {
   return <span aria-hidden className="size-1.5 shrink-0 rounded-full bg-fg-secondary animate-breathe" />;
-}
-
-function toolIcon(toolName: string): typeof FileText {
-  const name = toolName.toLowerCase();
-  if (/search|grep|find|glob|query|web/.test(name)) return Search;
-  if (/read|write|edit|file|patch|list|dir/.test(name)) return FileText;
-  return Terminal;
 }
 
 function Metric({ running, durationMs }: { running: boolean; durationMs: number | undefined }) {
@@ -67,7 +52,7 @@ function UsageDetail({ step }: { step: TraceStepDto }) {
 
 interface ExpandableRowProps {
   label: string;
-  icon: typeof FileText;
+  icon: LucideIcon;
   action: string;
   target: string;
   danger?: boolean;
@@ -179,29 +164,33 @@ function ModelRow({ step }: { step: TraceStepDto }) {
 function ToolRow({ step, call }: { step: TraceStepDto; call: TraceToolCallDto }) {
   const isError = call.status === "error";
   const cancelled = call.status === "cancelled";
-  const outputText = call.output ? formatToolOutput(call.output) : "";
+  const presentation = presentTool(call);
   // 用户主动停止不是故障：cancelled 工具中性显示，说明固定为中止文案；出参（可能带 isError 的真实输出）只在展开区审计。
   const note = cancelled
     ? { text: ABORTED_TOOL_TEXT, tone: "neutral" as const }
     : isError
-      ? { text: firstLine(outputText) || step.error || "执行失败", tone: "danger" as const }
+      ? {
+          text:
+            presentation.errorNote ||
+            firstLine(call.output ? formatToolOutput(call.output) : "") ||
+            step.error ||
+            "执行失败",
+          tone: "danger" as const,
+        }
       : undefined;
-  const outputPlaceholder = call.status === "running" ? "执行中" : cancelled ? ABORTED_TOOL_TEXT : "无输出";
+  const { icon, action, target } = presentation;
   return (
     <ExpandableRow
       label="tool"
-      icon={toolIcon(call.toolName)}
-      action={call.toolName}
-      target={describeToolTarget(call.arguments)}
+      icon={icon}
+      action={action}
+      target={target}
       danger={isError}
       metric={<Metric running={call.status === "running"} durationMs={call.durationMs} />}
       note={note}
-      detailLabel={`${call.toolName} 的入参与出参`}
+      detailLabel={`${action}${target ? ` ${target}` : ""} 的详情`}
     >
-      <p className="text-fg">入参</p>
-      <pre className="whitespace-pre-wrap">{formatToolArguments(call.arguments)}</pre>
-      <p className="mt-2 text-fg">出参</p>
-      <pre className="whitespace-pre-wrap">{call.output ? outputText : outputPlaceholder}</pre>
+      {presentation.detail}
     </ExpandableRow>
   );
 }
