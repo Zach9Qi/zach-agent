@@ -4828,16 +4828,39 @@ fn oversized_single_delta_is_truncated_on_utf8_boundary_and_latches_cap() {
 
 #[test]
 fn emit_after_execute_returns_is_noop() {
+    let hook_gate = Gate::new();
     let tool = StreamingTool::new(vec![stdout("a")], Ok(text_output("X")));
     let probe = Arc::new(AfterToolProbe {
         tool: Arc::clone(&tool),
         outputs: Mutex::new(Vec::new()),
     });
     let storage = RecordingStorage::new();
-    let runtime =
-        stream_runtime(&tool, &storage).with_hooks(vec![Arc::clone(&probe) as Arc<dyn Hook>]);
-    let (result, events) = run_stream(&runtime, "sess_delta_late", CancelSource::new().token());
+    let runtime = stream_runtime(&tool, &storage).with_hooks(vec![
+        Arc::new(HangOnFirstDelta {
+            gate: Arc::clone(&hook_gate),
+            fired: AtomicBool::new(false),
+        }) as Arc<dyn Hook>,
+        Arc::clone(&probe) as Arc<dyn Hook>,
+    ]);
+
+    let (result, events) = thread::scope(|scope| {
+        scope.spawn(|| {
+            // 工具已返回 Ok(X) 且正处于排空首条增量阶段（ToolDrive 尚未 drop）：
+            // 此时通过保存的句柄 emit 必须被 queue.close() / self.closed 拦截为空操作。
+            hook_gate.wait_entered();
+            tool.saved_progress().emit(ToolOutputDelta {
+                channel: ToolOutputChannel::Stderr,
+                text: "late-during-drain".into(),
+            });
+            hook_gate.open();
+        });
+        run_stream(&runtime, "sess_delta_late", CancelSource::new().token())
+    });
     assert_eq!(result.expect("运行应成功").outcome, RunOutcome::Completed);
+    assert!(
+        has_tool_finished(&events),
+        "排空期拦截后应正常发出 ToolCallFinished"
+    );
 
     // 运行结束后再用保存的句柄 emit：不发事件、不 panic。
     tool.saved_progress().emit(ToolOutputDelta {
@@ -4847,7 +4870,7 @@ fn emit_after_execute_returns_is_noop() {
     assert_eq!(
         deltas_of(&events),
         vec![(ToolOutputChannel::Stdout, "a".to_owned())],
-        "after_tool 阶段与运行结束后的 emit 都是空操作"
+        "排空阶段、after_tool 阶段与运行结束后的 emit 都必须是空操作"
     );
     assert_eq!(probe.outputs.lock().expect("outputs lock").len(), 1);
 }

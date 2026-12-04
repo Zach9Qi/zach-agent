@@ -1365,3 +1365,79 @@ async fn timeout_streams_partial_output_then_reports_timeout() {
     let arrived = partial_at.expect("超时前的输出必须已通过增量发出");
     assert!(arrived <= finished_at, "超时前增量应早于 execute 返回到达");
 }
+
+#[tokio::test]
+async fn streams_stderr_channel_before_process_exit() {
+    let temp = TempDir::new().expect("创建临时目录失败");
+    let tool = TerminalTool::new(TerminalConfig::new(temp.path())).expect("初始化工具失败");
+    let cancel = CancelSource::new();
+
+    // 同时向 stdout 与 stderr 分两段输出，验证 stderr 通道独立推送且早于进程退出到达。
+    let cmd = if cfg!(windows) {
+        "(echo out-1 && echo err-1 1>&2) && ping -n 3 127.0.0.1 >nul && (echo out-2 && echo err-2 1>&2)"
+    } else {
+        "sh -c 'printf \"out-1\\n\"; printf \"err-1\\n\" >&2; sleep 1.5; printf \"out-2\\n\"; printf \"err-2\\n\" >&2'"
+    };
+
+    let recorded: Arc<Mutex<Vec<(Instant, ToolOutputDelta)>>> = Arc::new(Mutex::new(Vec::new()));
+    let recorded_cb = Arc::clone(&recorded);
+    let progress = ToolProgress::from_fn(move |delta| {
+        recorded_cb
+            .lock()
+            .expect("delta lock")
+            .push((Instant::now(), delta));
+    });
+
+    let out = tokio::time::timeout(
+        Duration::from_secs(10),
+        tool.execute(
+            make_call(json!({ "command": cmd })),
+            cancel.token(),
+            progress,
+        ),
+    )
+    .await
+    .expect("命令应在限定时间内完成")
+    .expect("不应抛出宿主错误");
+    let finished_at = Instant::now();
+
+    assert!(!out.is_error, "{out:?}");
+    let events = recorded.lock().expect("delta lock").clone();
+    let mut stdout_acc = String::new();
+    let mut stderr_acc = String::new();
+    let mut first_stderr_at: Option<Instant> = None;
+    for (at, delta) in &events {
+        match delta.channel {
+            ToolOutputChannel::Stdout => stdout_acc.push_str(&delta.text),
+            ToolOutputChannel::Stderr => {
+                stderr_acc.push_str(&delta.text);
+                if first_stderr_at.is_none() && stderr_acc.contains("err-1") {
+                    first_stderr_at = Some(*at);
+                }
+            }
+        }
+    }
+
+    assert!(
+        stdout_acc.contains("out-1") && stdout_acc.contains("out-2"),
+        "stdout 增量应包含两段输出：{stdout_acc:?}"
+    );
+    assert!(
+        !stdout_acc.contains("err-1") && !stdout_acc.contains("err-2"),
+        "stderr 内容不得混入 stdout 通道：{stdout_acc:?}"
+    );
+    assert!(
+        stderr_acc.contains("err-1") && stderr_acc.contains("err-2"),
+        "stderr 增量应包含两段输出：{stderr_acc:?}"
+    );
+    assert!(
+        !stderr_acc.contains("out-1") && !stderr_acc.contains("out-2"),
+        "stdout 内容不得混入 stderr 通道：{stderr_acc:?}"
+    );
+    let first_err = first_stderr_at.expect("必须收到包含 err-1 的 stderr 增量");
+    let lead = finished_at.saturating_duration_since(first_err);
+    assert!(
+        lead >= Duration::from_secs(1),
+        "首个含 err-1 的 stderr 增量必须早于 execute 返回至少 1 秒，实际提前 {lead:?}"
+    );
+}
