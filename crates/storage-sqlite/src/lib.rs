@@ -24,6 +24,32 @@ pub use crate::schema::CURRENT_SCHEMA_VERSION;
 /// 脱敏占位符；前端据此识别被清洗的凭据位置。
 pub const REDACTED_PLACEHOLDER: &str = redact::REDACTED;
 
+/// PEM 私钥块抑制上限：BEGIN 行之后最多吞并 400 行（与实时行缓冲共享，ADR-0015 第 5 节）。
+pub const PEM_MAX_SUPPRESS_LINES: usize = redact::PEM_MAX_SUPPRESS_LINES;
+
+/// PEM 私钥块抑制上限：BEGIN 行之后最多吞并 32 KiB（与实时行缓冲共享，ADR-0015 第 5 节）。
+pub const PEM_MAX_SUPPRESS_BYTES: usize = redact::PEM_MAX_SUPPRESS_BYTES;
+
+/// 判断单行中是否存在 PEM 私钥块起始标记（`-----BEGIN ` 且头含 `PRIVATE KEY`），返回 `-----BEGIN ` 的字节偏移。
+#[must_use]
+pub fn pem_private_key_begin_offset(line: &str) -> Option<usize> {
+    redact::pem_private_key_begin_offset(line)
+}
+
+/// 判断单行是否包含 PEM 结束标记 `-----END `。
+#[must_use]
+pub fn is_pem_end_line(line: &str) -> bool {
+    redact::is_pem_end_line(line)
+}
+
+/// 判断单行中是否存在“敏感键（或 `Bearer`）后紧跟的未闭合引号值”，返回等待闭合的引号字符。
+///
+/// 作为全仓唯一敏感键判断来源，供 `src-tauri` 实时行缓冲脱敏直接复用，避免复制敏感键表（ADR-0015 第 5 节）。
+#[must_use]
+pub fn unclosed_secret_quote(line: &str) -> Option<char> {
+    redact::unclosed_secret_quote(line)
+}
+
 /// 对工具入参 JSON 深拷贝脱敏（敏感键整体替换、字符串值内联凭据清洗）。
 ///
 /// 与 `append_traces` 落盘前使用同一规则，供 `src-tauri` 在流式推送与历史投影时复用。
