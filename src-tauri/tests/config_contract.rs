@@ -457,6 +457,14 @@ fn build_rs_commands_lib_and_capabilities_are_in_sync() {
         lib_src.contains("tauri_plugin_opener::init()"),
         "src/lib.rs 必须在 Builder 上注册 .plugin(tauri_plugin_opener::init())"
     );
+    assert!(
+        lib_src.contains(".on_navigation(is_app_navigation)"),
+        "src/lib.rs 主窗口必须绑定 .on_navigation(is_app_navigation) 拦截外部导航"
+    );
+    assert!(
+        lib_src.contains("NewWindowResponse::Deny"),
+        "src/lib.rs 主窗口必须通过 on_new_window 拒绝新窗口请求"
+    );
     let handler_cmds: BTreeSet<String> = parse_generate_handler_commands(&lib_src)
         .into_iter()
         .collect();
