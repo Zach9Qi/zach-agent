@@ -1,6 +1,6 @@
 ---
 status: accepted
-updated: 2026-12-03
+updated: 2026-12-04
 ---
 
 # ADR-0011 会话持久化、Trace 全链路与步骤时间轴契约
@@ -46,6 +46,7 @@ updated: 2026-12-03
   - `step_finished { stepIndex, durationMs, usage, stopReason?, model? }`（升级原单字段负载）
   - `tool_call_started { stepIndex, toolUseId, toolName, arguments }`（`arguments` 经 `redact_tool_arguments` 脱敏）
   - `tool_call_finished { stepIndex, toolUseId, toolName, output, durationMs }`（`output: ToolOutputDto` 经 `redact_tool_output` 脱敏）
+  - `tool_output_delta { stepIndex, toolUseId, channel, text }`（2026-12-04 修订，[ADR-0015](0015-streaming-tool-output-channel.md) 第 5 节，随 [T-034](../../specs/T-034-streaming-tool-output-ui.md) 生效：宿主按 `(toolUseId, channel)` 行缓冲后逐行脱敏下发，跨行 PEM 块与多行引号值以抑制态合并为 `[REDACTED]`，不落盘）
   - `redacted_thinking { stepIndex, blockIndex }`（仅传位置索引提示加密推理，严禁传任何 `opaque`/`payload`/`item_id`/`data`；同步更新 `src-tauri/src/dto.rs:294` 注释，将 `chat_bridge.rs:734` 演进为校验密文字段黑名单而非屏蔽事件标签字面量）。
 - **新增与演进 DTO 精确定义（外层均 `#[serde(rename_all = "camelCase")]`，输入结构体均 `#[serde(deny_unknown_fields)]`）**：
 

@@ -1,6 +1,6 @@
 ---
 status: accepted
-updated: 2026-12-03
+updated: 2026-12-04
 ---
 
 # ADR-0012 内置工具沙箱、按会话工作区与流内审批闭环契约
@@ -31,7 +31,7 @@ updated: 2026-12-03
   - Windows 固定 `cmd.exe /D /S /C` 并通过标准库 `std::os::windows::process::CommandExt::raw_arg(format!("\"{command}\""))` 传入命令行（`/D` 禁用 AutoRun，`/S /C` 仅剥离最外层双引号以保留内部引号与 `&&`/`||`/`|`，零 `unsafe`）。
 - **子进程隔离、超时与进程树清理**：
   - `Stdio::null()` 关闭标准输入，注入 `CI=true`、`TERM=dumb`、`NO_COLOR=1`、`GIT_TERMINAL_PROMPT=0`，并从继承环境中剔除名含 `API_KEY`、`SECRET`、`TOKEN`、`PASSWORD`、`CREDENTIAL`、`AWS_ACCESS_KEY_ID`、`AWS_SECRET_ACCESS_KEY`、`AWS_SESSION_TOKEN`（ASCII 大小写不敏感）的敏感变量。
-  - **并发有界采集**：双协程流式读取 `stdout`/`stderr`，单流内存缓存上限 `128 KiB`，合并格式化输出截断至 `64 KiB`（UTF-8 边界安全，附 `[输出已截断：丢弃了 N 字节]`），防止无限输出导致 OOM。非 0 退出码、信号终止与超时均返回 `ToolOutput { is_error: true }`。
+  - **并发有界采集**：双协程流式读取 `stdout`/`stderr`，单流内存缓存上限 `128 KiB`，合并格式化输出截断至 `64 KiB`（UTF-8 边界安全，附 `[输出已截断：丢弃了 N 字节]`），防止无限输出导致 OOM。非 0 退出码、信号终止与超时均返回 `ToolOutput { is_error: true }`。2026-12-04 修订（[ADR-0015](0015-streaming-tool-output-channel.md) 第 4 节，随 [T-033](../../specs/T-033-streaming-tool-output-core.md) 生效）：读协程同时经 `ToolProgress` 按 UTF-8 边界、每流 50 ms 或 8 KiB 推送增量，单流累计 128 KiB 后停止推送；本条的捕获上限、64 KiB 最终截断与状态头格式不变。
   - **进程树清理与 `race_cancel` 兼容**：因 `agent-core::AgentRuntime` 的 `race_cancel` 在取消就绪时会立即 `Drop` `tool.execute` Future，子进程句柄必须由显式 RAII `ProcessTreeGuard` 托管；**子进程正常退出并在准备 `wait` 回收前必须显式调用 `guard.disarm()`**，防止 PID 回收复用后 `Drop` 误杀其他进程：
     - Unix：`CommandExt::process_group(0)` 建独立进程组；异步取消/超时先发 `nix::sys::signal::killpg(..., SIGTERM)` 等待 `200ms` 后 `SIGKILL`；`Drop` 中同步 `SIGKILL` 整组。
     - Windows：`CommandExt::creation_flags(CREATE_NO_WINDOW | CREATE_NEW_PROCESS_GROUP)`；异常/超时/取消清理顺序固定为**先执行 `taskkill /PID <pid> /T /F`（带 `CREATE_NO_WINDOW`），再调用 `start_kill()` 与 `wait` 回收**（`Drop` 同序同步清理并兜底 `kill_on_drop(true)`），防止父进程先退导致孙进程逃逸。
