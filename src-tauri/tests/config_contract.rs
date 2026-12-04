@@ -35,7 +35,92 @@ const EXPECTED_WINDOW_PERMISSIONS: &[&str] = &[
     "core:window:allow-close",
 ];
 
-const EXPECTED_PLUGIN_PERMISSIONS: &[&str] = &["dialog:allow-open"];
+const EXPECTED_PLUGIN_PERMISSIONS: &[&str] = &["dialog:allow-open", "opener:allow-open-url"];
+
+/// capability 中出现的插件宽权限集合：默认集把未列出的命令或无 scope 的能力一并放开。
+const FORBIDDEN_BROAD_PERMISSIONS: &[&str] = &["core:default", "dialog:default", "opener:default"];
+
+/// capability `permissions` 数组的单个条目。Tauri 允许两种形状：纯字符串标识符，
+/// 以及带 scope 的 `{ identifier, allow?, deny? }` 对象；契约测试只认这两种，其余形状直接判失败，
+/// 防止新形状的条目被解析时静默跳过而绕过最小授权集合检查。
+#[derive(Debug, Clone, PartialEq)]
+struct PermissionEntry {
+    identifier: String,
+    allow: Option<Vec<Value>>,
+    deny: Option<Vec<Value>>,
+}
+
+fn parse_scope_list(entry: &Value, key: &str) -> Result<Option<Vec<Value>>, String> {
+    match entry.get(key) {
+        None => Ok(None),
+        Some(Value::Array(items)) => Ok(Some(items.clone())),
+        Some(other) => Err(format!("对象条目的 {key} 必须是数组：{other}")),
+    }
+}
+
+fn parse_permission_entry(entry: &Value) -> Result<PermissionEntry, String> {
+    match entry {
+        Value::String(identifier) => Ok(PermissionEntry {
+            identifier: identifier.clone(),
+            allow: None,
+            deny: None,
+        }),
+        Value::Object(map) => {
+            if let Some(extra) = map
+                .keys()
+                .find(|key| !matches!(key.as_str(), "identifier" | "allow" | "deny"))
+            {
+                return Err(format!("对象条目出现未知键 `{extra}`：{entry}"));
+            }
+            let identifier = match map.get("identifier") {
+                Some(Value::String(identifier)) => identifier.clone(),
+                Some(other) => return Err(format!("对象条目的 identifier 必须是字符串：{other}")),
+                None => return Err(format!("对象条目缺少 identifier：{entry}")),
+            };
+            Ok(PermissionEntry {
+                identifier,
+                allow: parse_scope_list(entry, "allow")?,
+                deny: parse_scope_list(entry, "deny")?,
+            })
+        }
+        other => Err(format!(
+            "capability 条目只能是字符串或 {{ identifier, allow?, deny? }} 对象：{other}"
+        )),
+    }
+}
+
+fn parse_capability_permissions(capability: &Value) -> Result<Vec<PermissionEntry>, String> {
+    capability["permissions"]
+        .as_array()
+        .ok_or_else(|| "capability 缺少 permissions 数组".to_owned())?
+        .iter()
+        .map(parse_permission_entry)
+        .collect()
+}
+
+fn default_capability_permissions() -> Vec<PermissionEntry> {
+    parse_capability_permissions(&read_json("capabilities/default.json"))
+        .unwrap_or_else(|err| panic!("capabilities/default.json 条目形状不合契约：{err}"))
+}
+
+/// 宽权限、事件权限与通配标识符检查，字符串与对象条目一视同仁。
+fn check_no_broad_permissions(entries: &[PermissionEntry]) -> Result<(), String> {
+    for entry in entries {
+        let id = entry.identifier.as_str();
+        if FORBIDDEN_BROAD_PERMISSIONS.contains(&id) {
+            return Err(format!("禁止授予 {id} 宽泛权限"));
+        }
+        if id.starts_with("core:event:") {
+            return Err(format!(
+                "事件流使用 Channel，禁止授予 core:event:* 权限：{id}"
+            ));
+        }
+        if id.contains('*') {
+            return Err(format!("禁止在 capability 中使用通配权限：{id}"));
+        }
+    }
+    Ok(())
+}
 
 fn manifest_dir() -> &'static Path {
     Path::new(env!("CARGO_MANIFEST_DIR"))
@@ -135,16 +220,128 @@ fn parse_command_fn_names(source: &str) -> Vec<String> {
 fn default_capability_allows_drag_region_double_click_maximize() {
     // 自绘标题栏带 data-tauri-drag-region，双击时 Tauri 内置脚本调用的是
     // internal_toggle_maximize，而不是按钮使用的 toggle_maximize，两者权限分开授予。
-    let capability = read_json("capabilities/default.json");
-    let permissions: Vec<&str> = capability["permissions"]
-        .as_array()
-        .unwrap()
-        .iter()
-        .filter_map(Value::as_str)
-        .collect();
+    let entries = default_capability_permissions();
+    let permissions: Vec<&str> = entries.iter().map(|e| e.identifier.as_str()).collect();
     assert!(
         permissions.contains(&"core:window:allow-internal-toggle-maximize"),
         "缺少 core:window:allow-internal-toggle-maximize，实际权限：{permissions:?}"
+    );
+}
+
+#[test]
+fn capability_entry_parser_accepts_only_string_and_scoped_object_shapes() {
+    let string_entry = parse_permission_entry(&serde_json::json!("dialog:allow-open")).unwrap();
+    assert_eq!(string_entry.identifier, "dialog:allow-open");
+    assert_eq!(string_entry.allow, None);
+    assert_eq!(string_entry.deny, None);
+
+    let object_entry = parse_permission_entry(&serde_json::json!({
+        "identifier": "opener:allow-open-url",
+        "allow": [{ "url": "https://*" }],
+        "deny": [{ "url": "https://evil.example/*" }]
+    }))
+    .unwrap();
+    assert_eq!(object_entry.identifier, "opener:allow-open-url");
+    assert_eq!(
+        object_entry.allow,
+        Some(vec![serde_json::json!({ "url": "https://*" })])
+    );
+    assert_eq!(
+        object_entry.deny,
+        Some(vec![serde_json::json!({ "url": "https://evil.example/*" })])
+    );
+
+    let bare_object = parse_permission_entry(&serde_json::json!({ "identifier": "x:y" })).unwrap();
+    assert_eq!(bare_object.allow, None);
+    assert_eq!(bare_object.deny, None);
+
+    let rejected = [
+        serde_json::json!(1),
+        serde_json::json!(null),
+        serde_json::json!(true),
+        serde_json::json!(["dialog:allow-open"]),
+        serde_json::json!({}),
+        serde_json::json!({ "allow": [{ "url": "https://*" }] }),
+        serde_json::json!({ "identifier": 1 }),
+        serde_json::json!({ "identifier": "opener:allow-open-url", "allow": { "url": "https://*" } }),
+        serde_json::json!({ "identifier": "opener:allow-open-url", "deny": "https://*" }),
+        serde_json::json!({ "identifier": "opener:allow-open-url", "scope": [] }),
+        serde_json::json!({ "identifier": "opener:allow-open-url", "allow": [], "windows": ["main"] }),
+    ];
+    for sample in rejected {
+        assert!(
+            parse_permission_entry(&sample).is_err(),
+            "未知形状或多余键的条目必须判失败：{sample}"
+        );
+    }
+
+    let capability = serde_json::json!({ "permissions": ["dialog:allow-open", 42] });
+    assert!(
+        parse_capability_permissions(&capability).is_err(),
+        "permissions 数组中混入未知形状时整体解析必须失败"
+    );
+}
+
+#[test]
+fn broad_permission_check_covers_object_entries() {
+    let object_default = parse_capability_permissions(&serde_json::json!({
+        "permissions": [{ "identifier": "opener:default" }]
+    }))
+    .unwrap();
+    assert!(
+        check_no_broad_permissions(&object_default).is_err(),
+        "对象形式的 opener:default 必须被判为宽权限"
+    );
+
+    for broad in [
+        serde_json::json!("opener:default"),
+        serde_json::json!({ "identifier": "core:default", "allow": [] }),
+        serde_json::json!({ "identifier": "dialog:default" }),
+        serde_json::json!({ "identifier": "core:event:allow-listen" }),
+        serde_json::json!({ "identifier": "opener:allow-*", "allow": [{ "url": "https://*" }] }),
+    ] {
+        let entries =
+            parse_capability_permissions(&serde_json::json!({ "permissions": [broad] })).unwrap();
+        assert!(
+            check_no_broad_permissions(&entries).is_err(),
+            "宽权限检查必须覆盖：{:?}",
+            entries[0]
+        );
+    }
+
+    let narrow = parse_capability_permissions(&serde_json::json!({
+        "permissions": ["dialog:allow-open", { "identifier": "opener:allow-open-url", "allow": [{ "url": "https://*" }] }]
+    }))
+    .unwrap();
+    assert!(check_no_broad_permissions(&narrow).is_ok());
+}
+
+#[test]
+fn opener_capability_is_scoped_to_http_and_https_urls_only() {
+    let entries = default_capability_permissions();
+    let opener: Vec<&PermissionEntry> = entries
+        .iter()
+        .filter(|e| e.identifier.starts_with("opener:"))
+        .collect();
+    assert_eq!(
+        opener.len(),
+        1,
+        "opener 只允许一条 opener:allow-open-url 条目：{opener:?}"
+    );
+    let entry = opener[0];
+    assert_eq!(entry.identifier, "opener:allow-open-url");
+    assert_eq!(
+        entry.allow,
+        Some(vec![
+            serde_json::json!({ "url": "https://*" }),
+            serde_json::json!({ "url": "http://*" }),
+        ]),
+        "opener scope 只放行 https://* 与 http://*"
+    );
+    assert_eq!(entry.deny, None, "opener 条目不应声明 deny");
+    assert!(
+        entries.iter().all(|e| e.identifier != "opener:default"),
+        "禁止授予 opener:default"
     );
 }
 
@@ -180,21 +377,25 @@ fn default_capability_enforces_least_privilege_for_main_window() {
         .collect();
     assert_eq!(windows, ["main"], "capability 仅允许绑定 main 窗口");
 
-    let permissions: Vec<&str> = capability["permissions"]
-        .as_array()
-        .expect("capabilities/default.json 缺少 permissions 数组")
-        .iter()
-        .filter_map(Value::as_str)
-        .collect();
+    let entries = default_capability_permissions();
+    if let Err(err) = check_no_broad_permissions(&entries) {
+        panic!("{err}；实际条目：{entries:?}");
+    }
+    let permissions: Vec<&str> = entries.iter().map(|e| e.identifier.as_str()).collect();
 
-    for perm in &permissions {
+    for entry in &entries {
+        let perm = entry.identifier.as_str();
         assert!(
-            *perm != "core:default",
+            perm != "core:default",
             "禁止授予 core:default 宽泛权限：{permissions:?}"
         );
         assert!(
-            *perm != "dialog:default",
+            perm != "dialog:default",
             "禁止授予 dialog:default 宽泛权限，仅允许 dialog:allow-open：{permissions:?}"
+        );
+        assert!(
+            perm != "opener:default",
+            "禁止授予 opener:default 宽泛权限，仅允许带 scope 的 opener:allow-open-url：{permissions:?}"
         );
         assert!(
             !perm.starts_with("core:event:"),
@@ -204,9 +405,20 @@ fn default_capability_enforces_least_privilege_for_main_window() {
             !perm.contains('*'),
             "禁止在 capability 中使用通配权限：{perm}"
         );
+        if perm != "opener:allow-open-url" {
+            assert!(
+                entry.allow.is_none() && entry.deny.is_none(),
+                "只有 opener:allow-open-url 需要 scope，其余条目不得携带 allow/deny：{entry:?}"
+            );
+        }
     }
 
     let actual: BTreeSet<String> = permissions.iter().map(|s| (*s).to_owned()).collect();
+    assert_eq!(
+        actual.len(),
+        permissions.len(),
+        "capability 条目不得重复：{permissions:?}"
+    );
     let expected: BTreeSet<String> = EXPECTED_WINDOW_PERMISSIONS
         .iter()
         .chain(EXPECTED_PLUGIN_PERMISSIONS.iter())
@@ -241,6 +453,10 @@ fn build_rs_commands_lib_and_capabilities_are_in_sync() {
         lib_src.contains("tauri_plugin_dialog::init()"),
         "src/lib.rs 必须在 Builder 上注册 .plugin(tauri_plugin_dialog::init())"
     );
+    assert!(
+        lib_src.contains("tauri_plugin_opener::init()"),
+        "src/lib.rs 必须在 Builder 上注册 .plugin(tauri_plugin_opener::init())"
+    );
     let handler_cmds: BTreeSet<String> = parse_generate_handler_commands(&lib_src)
         .into_iter()
         .collect();
@@ -257,14 +473,10 @@ fn build_rs_commands_lib_and_capabilities_are_in_sync() {
         "src/commands.rs 中的 #[tauri::command] 定义必须与预期 18 个命令完全一致"
     );
 
-    let capability = read_json("capabilities/default.json");
-    let app_perms: BTreeSet<String> = capability["permissions"]
-        .as_array()
-        .unwrap()
-        .iter()
-        .filter_map(Value::as_str)
+    let app_perms: BTreeSet<String> = default_capability_permissions()
+        .into_iter()
+        .map(|e| e.identifier)
         .filter(|p| p.starts_with("allow-"))
-        .map(str::to_owned)
         .collect();
     let expected_app_perms: BTreeSet<String> = expected_cmds
         .iter()
