@@ -47,24 +47,31 @@ def _agy_transcript(path: Path, turn_ts: float, tool: str = "edit_file") -> Path
 
 
 class MergeGuardTest(unittest.TestCase):
+    SHA = "eba11f38cd4a594b6c1c3ddf880ba3707420427d"
+
     def check(self, expected: str, command: str) -> None:
         decision, reason = guard.evaluate(command=command, policy=POLICY)
         self.assertEqual(decision, expected, f"{command} -> {reason}")
 
     def test_merge_must_pin_verified_head_and_never_use_admin(self):
+        s = self.SHA
         for c in [
             "gh pr merge 12 --squash",
             "gh pr merge --auto 12",
             "cd repo && gh pr merge 3 --squash --delete-branch",
             "gh pr merge 12 --squash && echo --match-head-commit",
-            "gh pr merge 12 --squash --admin --match-head-commit abc1234",
-            "gh  pr  merge 12 --match-head-commit abc1234 --admin",
+            f"gh pr merge 12 --squash --admin --match-head-commit {s}",
+            f"gh  pr  merge 12 --match-head-commit {s} --admin",
+            # GitHub GraphQL expectedHeadOid 要求完整 40 位 SHA，拒绝短 SHA 或非 40 位串
+            "gh pr merge 12 --squash --delete-branch --match-head-commit abc1234",
+            f"gh pr merge 12 --squash --match-head-commit {s[:39]}",
+            f"gh pr merge 12 --squash --match-head-commit {s}a",
         ]:
             with self.subTest(c=c):
                 self.check("deny", c)
         for c in [
-            "gh pr merge 12 --squash --delete-branch --match-head-commit abc1234",
-            "gh pr merge 12 --match-head-commit=abc1234 --squash && git pull --ff-only",
+            f"gh pr merge 12 --squash --delete-branch --match-head-commit {s}",
+            f"gh pr merge 12 --match-head-commit={s} --squash && git pull --ff-only",
             "gh pr view 12 --json mergeStateStatus",
             "gh pr checks 12",
         ]:
@@ -72,9 +79,10 @@ class MergeGuardTest(unittest.TestCase):
                 self.check("allow", c)
 
     def test_merge_guard_review_round1_bypasses_and_continuations(self):
+        s = self.SHA
         for c in [
-            "gh pr merge 12 --squash --match-head-commit abc1234 \\\n  --admin",
-            "gh pr -R o/r merge 12 --admin --match-head-commit abc1234",
+            f"gh pr merge 12 --squash --match-head-commit {s} \\\n  --admin",
+            f"gh pr -R o/r merge 12 --admin --match-head-commit {s}",
             "gh -R o/r pr merge 12 --squash",
             "gh pr merge 12 --match-head-commit $(gh pr view 12 --json headRefOid -q .headRefOid)",
             "gh pr merge 12 --match-head-commit `git rev-parse HEAD`",
@@ -83,40 +91,41 @@ class MergeGuardTest(unittest.TestCase):
             with self.subTest(c=c):
                 self.check("deny", c)
         for c in [
-            "gh pr merge 12 --squash --delete-branch \\\n  --match-head-commit 0123abc",
-            "gh pr -R o/r merge 12 --squash --match-head-commit 0123abcdef",
-            "gh pr merge 12 --squash --match-head-commit 'eba11f38cd4a594b6c1c3ddf880ba3707420427d'",
+            f"gh pr merge 12 --squash --delete-branch \\\n  --match-head-commit {s}",
+            f"gh pr -R o/r merge 12 --squash --match-head-commit {s}",
+            f"gh pr merge 12 --squash --match-head-commit '{s}'",
         ]:
             with self.subTest(c=c):
                 self.check("allow", c)
         # 已知局限（护栏而非安全边界）：--match-head-commit 只出现在 --body 引号文本里时无法识别
 
     def test_merge_guard_handles_powershell_backtick_continuation(self):
+        s = self.SHA
         for c in [
-            "gh pr merge 12 --squash --match-head-commit abc1234 `\r\n  --admin",
-            "gh pr merge 12 --squash --match-head-commit abc1234 `\n  --admin",
+            f"gh pr merge 12 --squash --match-head-commit {s} `\r\n  --admin",
+            f"gh pr merge 12 --squash --match-head-commit {s} `\n  --admin",
             "gh pr \\\n  merge 12 --squash",
-            "gh pr `\r\n  merge 12 --admin --match-head-commit abc1234",
+            f"gh pr `\r\n  merge 12 --admin --match-head-commit {s}",
             "gh `\r\n  pr `\r\n  merge 12 --squash",
-            "gh pr merge 12 --squash --match-head-commit\n0123abc",
+            f"gh pr merge 12 --squash --match-head-commit\n{s}",
             "gh.exe pr merge 12 --squash",
-            "gh.exe pr merge 12 --admin --match-head-commit abc1234",
+            f"gh.exe pr merge 12 --admin --match-head-commit {s}",
             "GH.EXE pr merge 12 --squash",
-            "gh pr merge 12 --squash && echo --match-head-commit abc1234",
-            "gh pr merge 12 --squash; echo --match-head-commit abc1234",
-            "gh pr merge 12 --squash | cat --match-head-commit abc1234",
+            f"gh pr merge 12 --squash && echo --match-head-commit {s}",
+            f"gh pr merge 12 --squash; echo --match-head-commit {s}",
+            f"gh pr merge 12 --squash | cat --match-head-commit {s}",
         ]:
             with self.subTest(deny=c):
                 self.check("deny", c)
         for c in [
-            "gh pr merge 12 --squash --delete-branch `\r\n  --match-head-commit 0123abc",
-            "gh pr merge 12 --squash --delete-branch `\n  --match-head-commit 0123abc",
-            "gh pr merge 12 --squash --match-head-commit \\\n  0123abc",
-            "gh pr merge 12 --squash --match-head-commit `\r\n  0123abc",
-            "gh pr \\\n  merge 12 --squash --match-head-commit 0123abc",
-            "gh.exe pr merge 12 --squash --match-head-commit 0123abc",
-            "gh pr merge 12 --squash --match-head-commit abc1234 && echo --admin",
-            "gh pr merge 12 --squash --match-head-commit abc1234; echo --admin",
+            f"gh pr merge 12 --squash --delete-branch `\r\n  --match-head-commit {s}",
+            f"gh pr merge 12 --squash --delete-branch `\n  --match-head-commit {s}",
+            f"gh pr merge 12 --squash --match-head-commit \\\n  {s}",
+            f"gh pr merge 12 --squash --match-head-commit `\r\n  {s}",
+            f"gh pr \\\n  merge 12 --squash --match-head-commit {s}",
+            f"gh.exe pr merge 12 --squash --match-head-commit {s}",
+            f"gh pr merge 12 --squash --match-head-commit {s} && echo --admin",
+            f"gh pr merge 12 --squash --match-head-commit {s}; echo --admin",
         ]:
             with self.subTest(allow=c):
                 self.check("allow", c)
@@ -125,6 +134,7 @@ class MergeGuardTest(unittest.TestCase):
         _, reason = guard.evaluate(command="gh pr merge 12 --squash", policy=POLICY)
         self.assertIn("--match-head-commit", reason)
         self.assertIn("--admin", reason)
+        self.assertIn("40", reason)
 
 
 class ConfigParityTest(unittest.TestCase):

@@ -559,6 +559,32 @@ def _changed_since(since: float, hf: Path, policy: dict | None) -> bool:
     return False
 
 
+def _find_misnamed_handoff(hf: Path, policy: dict | None) -> Path | None:
+    """检测 .handoffs/ 中把分支 '/' 错写成单连字符 '-' 的同名交接文件（如 docs-T-030.md vs docs__T-030.md）。"""
+    if "__" not in hf.stem:
+        return None
+    hdir = handoff_dir(policy)
+    if not hdir.is_dir():
+        return None
+    target_norm = hf.stem.replace("__", "-")
+    for cand in sorted(hdir.glob("*.md")):
+        if cand.name != hf.name and cand.stem.replace("__", "-") == target_norm:
+            return cand
+    return None
+
+
+def _missing_handoff_reason(hf: Path, hf_rel: str, cfg: dict, policy: dict | None, default_msg: str) -> str:
+    misnamed = _find_misnamed_handoff(hf, policy)
+    if misnamed is not None:
+        mis_rel = f"{cfg['dir']}/{misnamed.name}"
+        return (
+            f"[hx-handoff] 检测到疑似写错分支分隔符的交接文件 {mis_rel}（`/` 应映射为 `__`）；"
+            f"请改写为 {hf_rel}（可用 `python harness/bin/hx.py handoff --path` 获取准确路径）"
+            "并删除错名文件，然后结束回复。"
+        )
+    return default_msg
+
+
 def stop_check(policy: dict | None = None, since: float | None = None) -> tuple[bool, str]:
     """轻量 Stop 检查（只读）：改动文件或分支新提交后确保当前分支交接已刷新且未超预算。
 
@@ -583,8 +609,14 @@ def stop_check(policy: dict | None = None, since: float | None = None) -> tuple[
         if not hf.is_file():
             return (
                 False,
-                f"[hx-handoff] 你本轮改动了 {len(dirty)} 个文件，尚未创建当前分支交接文件 {hf_rel}。"
-                f"请按 harness/templates/handoff.md 写入当前现场与下一步（不超过 {cfg['max_lines']} 行），然后结束回复。",
+                _missing_handoff_reason(
+                    hf,
+                    hf_rel,
+                    cfg,
+                    policy,
+                    f"[hx-handoff] 你本轮改动了 {len(dirty)} 个文件，尚未创建当前分支交接文件 {hf_rel}。"
+                    f"请按 harness/templates/handoff.md 写入当前现场与下一步（不超过 {cfg['max_lines']} 行），然后结束回复。",
+                ),
             )
         hf_mtime = hf.stat().st_mtime
         mtimes = [mt for _, rel_p in dirty if (mt := _effective_mtime(core.ROOT / rel_p)) is not None]
@@ -601,8 +633,14 @@ def stop_check(policy: dict | None = None, since: float | None = None) -> tuple[
         if not hf.is_file():
             return (
                 False,
-                f"[hx-handoff] 当前分支 {branch} 已有新提交，尚未创建交接文件 {hf_rel}。"
-                f"请按 harness/templates/handoff.md 写入现场与下一步（不超过 {cfg['max_lines']} 行），然后结束回复。",
+                _missing_handoff_reason(
+                    hf,
+                    hf_rel,
+                    cfg,
+                    policy,
+                    f"[hx-handoff] 当前分支 {branch} 已有新提交，尚未创建交接文件 {hf_rel}。"
+                    f"请按 harness/templates/handoff.md 写入现场与下一步（不超过 {cfg['max_lines']} 行），然后结束回复。",
+                ),
             )
         head_ts = _head_commit_ts()
         if head_ts is not None and hf.stat().st_mtime < head_ts:

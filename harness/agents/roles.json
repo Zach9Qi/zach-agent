@@ -23,5 +23,10 @@
     "description": "文档园丁：定期核对文档与代码是否一致，清理过期计划，把反复出现的问题整理成 harness 改进建议。每周或每个里程碑结束时使用。",
     "claude": {"tools": "Read, Grep, Glob, Edit, Write, Bash", "model": "sonnet"},
     "agy": {"tools": ["view_file", "grep_search", "find_by_name", "list_dir", "write_to_file", "replace_file_content", "multi_replace_file_content", "run_command"], "model": "flash"}
+  },
+  "implementer": {
+    "description": "常规实现者：在独立 worktree 或明确 spec 边界内实施 risk: low/medium 任务与局部模块改动（Claude 侧用 Sonnet 灰度控本，高风险核心任务由主会话强模型实施）。",
+    "claude": {"tools": "Read, Grep, Glob, Edit, Write, Bash", "model": "sonnet"},
+    "agy": {"tools": ["view_file", "grep_search", "find_by_name", "list_dir", "write_to_file", "replace_file_content", "multi_replace_file_content", "run_command"], "model": "pro"}
   }
 }

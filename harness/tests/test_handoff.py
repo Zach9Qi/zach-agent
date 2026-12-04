@@ -1655,6 +1655,30 @@ class HookSessionAndStopIOTest(IsolatedGitTestCase):
                 self.assertIn("补齐运行时测试", out_all)
                 self.assertIn("M1 桌面助手执行计划", out_all)
 
+    def test_stop_check_flags_misnamed_single_hyphen_handoff_file(self):
+        """把分支 '/' 误写成单连字符 '-'（如 docs-T-030.md）时，Stop 检查应指出错名并给出正确路径。"""
+        with tempfile.TemporaryDirectory() as tmp:
+            repo = init_temp_repo(tmp)
+            git_run(repo, "checkout", "-b", "docs/T-030-plan")
+            (repo / "README.md").write_text("dirty\n", encoding="utf-8")
+            hdir = repo / ".handoffs"
+            hdir.mkdir()
+            (hdir / "docs-T-030-plan.md").write_text("# 交接\n\n- 状态：进行中\n", encoding="utf-8")
+
+            with mock.patch.object(core, "ROOT", repo):
+                ok, reason = handoff.stop_check(POLICY)
+            self.assertFalse(ok)
+            self.assertIn("docs-T-030-plan.md", reason)
+            self.assertIn("docs__T-030-plan.md", reason)
+            self.assertIn("handoff --path", reason)
+
+            # 改回正确 slug 并删除错名后应放行
+            (hdir / "docs-T-030-plan.md").unlink()
+            (hdir / "docs__T-030-plan.md").write_text("# 交接\n\n- 状态：进行中\n", encoding="utf-8")
+            with mock.patch.object(core, "ROOT", repo):
+                ok2, _ = handoff.stop_check(POLICY)
+            self.assertTrue(ok2)
+
 
 if __name__ == "__main__":
     unittest.main()

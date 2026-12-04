@@ -147,6 +147,102 @@ class DocsTest(IsolatedGitTestCase):
                 errors_ok, _ = checks.check_docs(POLICY)
             self.assertEqual(errors_ok, [])
 
+    def test_batch_spec_cap_and_ui_spec_screenshot_check(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            repo = Path(tmp)
+            (repo / "docs" / "specs").mkdir(parents=True)
+            (repo / "docs" / "README.md").write_text(
+                "---\nstatus: active\nupdated: 2026-12-04\n---\n\n- [specs](specs/README.md)\n",
+                encoding="utf-8")
+            (repo / "docs" / "specs" / "README.md").write_text(
+                "---\nstatus: active\nupdated: 2026-12-04\n---\n\n"
+                "| 任务 | 规格 | 状态 | 风险 | 依赖 |\n|---|---|---|---|---|\n",
+                encoding="utf-8")
+            subprocess.run(["git", "init", "-b", "main"], cwd=repo, check=True, capture_output=True)
+            subprocess.run(["git", "config", "user.name", "Test"], cwd=repo, check=True, capture_output=True)
+            subprocess.run(["git", "config", "user.email", "t@e.com"], cwd=repo, check=True, capture_output=True)
+            subprocess.run(["git", "add", "."], cwd=repo, check=True, capture_output=True)
+            subprocess.run(["git", "commit", "-m", "chore: 初始化"], cwd=repo, check=True, capture_output=True)
+            subprocess.run(["git", "checkout", "-b", "docs/plan-batch"], cwd=repo, check=True, capture_output=True)
+
+            # 单批新增 4 份 spec（超过上限 3 份）且 T-001 触及 UI 路径却缺亮/暗截图验收项
+            rows = []
+            for idx in range(1, 5):
+                tid = f"T-00{idx}"
+                fname = f"{tid}-item.md"
+                rows.append(f"| {tid} | [任务{idx}]({fname}) | todo | low | - |")
+                body = (
+                    f"---\nstatus: active\nupdated: 2026-12-04\ntask: {tid}\n---\n\n# {tid}\n\n"
+                    + ("改动 `src/features/chat/View.tsx` 布局。\n" if idx == 1 else "纯后端改动 `crates/agent-core/`。\n"
+                       "## 非目标\n不修改 `src/features/chat/View.tsx`。\n")
+                )
+                (repo / "docs" / "specs" / fname).write_text(body, encoding="utf-8")
+            (repo / "docs" / "specs" / "README.md").write_text(
+                "---\nstatus: active\nupdated: 2026-12-04\n---\n\n"
+                "| 任务 | 规格 | 状态 | 风险 | 依赖 |\n|---|---|---|---|---|\n" + "\n".join(rows) + "\n",
+                encoding="utf-8")
+            with mock.patch.object(core, "ROOT", repo):
+                errors, _ = checks.check_docs(POLICY)
+            self.assertTrue(any("单批新增" in e and "4" in e for e in errors), errors)
+            self.assertTrue(any("T-001-item.md" in e and "亮/暗" in e for e in errors), errors)
+            # 非目标段提到 UI 路径的后端 spec 不应误报
+            self.assertFalse(any("T-002-item.md" in e and "亮/暗" in e for e in errors), errors)
+
+            # 删除第 4 份 spec 并为 T-001 补亮/暗截图验收项后应通过
+            (repo / "docs" / "specs" / "T-004-item.md").unlink()
+            (repo / "docs" / "specs" / "T-001-item.md").write_text(
+                "---\nstatus: active\nupdated: 2026-12-04\ntask: T-001\n---\n\n# T-001\n\n"
+                "改动 `src/features/chat/View.tsx`。\n验收：产出亮/暗双模式截图并核对 anti-patterns。\n",
+                encoding="utf-8")
+            (repo / "docs" / "specs" / "README.md").write_text(
+                "---\nstatus: active\nupdated: 2026-12-04\n---\n\n"
+                "| 任务 | 规格 | 状态 | 风险 | 依赖 |\n|---|---|---|---|---|\n" + "\n".join(rows[:3]) + "\n",
+                encoding="utf-8")
+            with mock.patch.object(core, "ROOT", repo):
+                errors_ok, _ = checks.check_docs(POLICY)
+            self.assertEqual(errors_ok, [])
+
+    def test_sync_specs_aligns_readme_table_from_frontmatter(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            repo = Path(tmp)
+            (repo / "docs" / "specs").mkdir(parents=True)
+            (repo / "docs" / "specs" / "README.md").write_text(
+                "---\nstatus: active\nupdated: 2026-12-04\n---\n\n"
+                "| 任务 | 规格 | 状态 | 风险 | 依赖 |\n|---|---|---|---|---|\n"
+                "| T-001 | [任务一](T-001.md) | todo | low | - |\n"
+                "| T-002 | [任务二](T-002.md) | doing | medium | T-001 |\n",
+                encoding="utf-8")
+            (repo / "docs" / "specs" / "T-001.md").write_text(
+                "---\nstatus: done\nupdated: 2026-12-04\ntask: T-001\n---\n\n# T-001\n", encoding="utf-8")
+            (repo / "docs" / "specs" / "T-002.md").write_text(
+                "---\nstatus: active\nupdated: 2026-12-04\ntask: T-002\n---\n\n# T-002\n", encoding="utf-8")
+            with mock.patch.object(core, "ROOT", repo):
+                buf = io.StringIO()
+                with contextlib.redirect_stdout(buf):
+                    rc = hx.main(["sync-specs"])
+            self.assertEqual(rc, 0, buf.getvalue())
+            updated = (repo / "docs" / "specs" / "README.md").read_text(encoding="utf-8")
+            self.assertIn("| T-001 | [任务一](T-001.md) | done | low | - |", updated)
+            self.assertIn("| T-002 | [任务二](T-002.md) | doing | medium | T-001 |", updated)
+
+    def test_pr_size_check_warns_only_on_oversized_code_changes(self):
+        big_changes = {
+            f"src/file_{i}.ts": {"status": "A", "added": ["const x = 1;"] * 80, "removed": []}
+            for i in range(31)
+        }
+        small_with_lock = {
+            "src/a.ts": {"status": "M", "added": ["const a = 1;"] * 10, "removed": []},
+            "Cargo.lock": {"status": "M", "added": ["line"] * 5000, "removed": []},
+            "docs/specs/T-001.md": {"status": "A", "added": ["text"] * 500, "removed": []},
+        }
+        with mock.patch.object(core, "changes", return_value=big_changes):
+            warns_big = checks.check_pr_size(POLICY)
+        self.assertTrue(warns_big)
+        self.assertTrue(any("2000" in w or "30" in w for w in warns_big), warns_big)
+        with mock.patch.object(core, "changes", return_value=small_with_lock):
+            warns_small = checks.check_pr_size(POLICY)
+        self.assertEqual(warns_small, [])
+
 
 class AgentsTest(unittest.TestCase):
     def test_generated_agents_in_sync(self):
@@ -161,11 +257,19 @@ class AgentsTest(unittest.TestCase):
 
     def test_writers_include_multi_replace_tool(self):
         roles = core.read_json(ROOT / "harness" / "agents" / "roles.json")
-        for name in ("planner", "gardener"):
+        for name in ("planner", "gardener", "implementer"):
             self.assertIn("multi_replace_file_content", roles[name]["agy"]["tools"], name)
             self.assertIn("multi_replace_file_content", read(f".agents/agents/{name}.md"), name)
         for name in ("explorer", "reviewer", "evaluator"):
             self.assertNotIn("multi_replace_file_content", roles[name]["agy"]["tools"], name)
+
+    def test_implementer_role_uses_sonnet_on_claude_and_pro_on_agy(self):
+        roles = core.read_json(ROOT / "harness" / "agents" / "roles.json")
+        self.assertIn("implementer", roles)
+        self.assertEqual(roles["implementer"]["claude"]["model"], "sonnet")
+        self.assertEqual(roles["implementer"]["agy"]["model"], "pro")
+        self.assertIn("model: sonnet", read(".claude/agents/implementer.md"))
+        self.assertIn("model: pro", read(".agents/agents/implementer.md"))
 
     def test_review_schema_supports_static_review(self):
         schema = core.read_json(ROOT / "harness" / "templates" / "review-schema.json")
@@ -177,7 +281,7 @@ class AgentsTest(unittest.TestCase):
         self.assertIn("unverifiable", schema["properties"]["acceptance"]["items"]["properties"]["verdict"]["enum"])
 
     def test_agent_docs_drop_state_machine_commands(self):
-        for name in ("planner", "reviewer", "evaluator", "gardener", "explorer"):
+        for name in ("planner", "reviewer", "evaluator", "gardener", "explorer", "implementer"):
             text = read(f"harness/agents/{name}.md")
             for gone in ("hx task", "hx log", "hx review", "tasks.json", "harness/state"):
                 self.assertNotIn(gone, text, f"{name}: {gone}")
@@ -213,6 +317,20 @@ class AgentsTest(unittest.TestCase):
         agents_md = read("AGENTS.md")
         self.assertIn("docs/...", agents_md)
         self.assertIn("PowerShell", agents_md)
+        self.assertIn("禁 `&&`", agents_md)
+        self.assertIn("rg", agents_md)
+        self.assertIn("hx gate", agents_md)
+
+    def test_review_caps_rounds_forbids_minor_rereview_and_resolves_unverifiable(self):
+        reviewer = read("harness/agents/reviewer.md")
+        multi_agent = read("docs/runbooks/multi-agent.md")
+        self.assertIn("minor", reviewer)
+        self.assertIn("3 轮", reviewer)
+        self.assertIn("所有可静态核验的验收项", reviewer)
+        self.assertIn("禁止再次调用", multi_agent)
+        self.assertIn("implementer", multi_agent)
+        pr_tpl = read(".github/pull_request_template.md")
+        self.assertIn("gate_gap", pr_tpl)
 
 
 class NativeGatesTest(unittest.TestCase):
@@ -291,7 +409,7 @@ class NativeGatesTest(unittest.TestCase):
     def test_ci_runs_tests_and_clippy_without_label_gate(self):
         text = read(".github/workflows/ci.yml")
         for cmd in ("bun run test", "cargo clippy --workspace --all-targets -- -D warnings", "cargo test --workspace",
-                    "hx.py check slop", "hx.py check tests", "hx.py check docs",
+                    "hx.py check slop", "hx.py check tests", "hx.py check docs", "hx.py check pr-size",
                     "playwright install --with-deps --only-shell chromium",
                     "playwright install --only-shell chromium",
                     "bun run test:e2e", "ci_scope.py",
@@ -299,6 +417,50 @@ class NativeGatesTest(unittest.TestCase):
             self.assertIn(cmd, text)
         for gone in ("ci-gate", "verify --full", "labeled"):
             self.assertNotIn(gone, text)
+
+    def test_hx_gate_dispatches_scoped_checks(self):
+        calls: list[list[str]] = []
+
+        def fake_run(cmd, **kwargs):
+            calls.append(list(cmd))
+            return subprocess.CompletedProcess(cmd, 0, "", "")
+
+        with mock.patch.object(core, "changes", return_value={"harness/policy.json": {"status": "M", "added": [], "removed": []}}), \
+                mock.patch.object(hx.subprocess, "run", side_effect=fake_run), \
+                mock.patch.object(hx, "cmd_check", return_value=0) as m_chk, \
+                mock.patch.object(hx, "cmd_sync_agents", return_value=0) as m_sync:
+            buf = io.StringIO()
+            with contextlib.redirect_stdout(buf):
+                rc = hx.main(["gate"])
+        self.assertEqual(rc, 0, buf.getvalue())
+        self.assertTrue(any("unittest" in " ".join(c) for c in calls), calls)
+        self.assertFalse(any(c[0] in ("bun", "cargo") for c in calls), calls)
+        m_sync.assert_called_once_with(True)
+        checked = [call.args[0].what for call in m_chk.call_args_list]
+        self.assertEqual(checked, ["slop", "tests", "docs", "pr-size"])
+
+    def test_cargo_env_falls_back_to_shared_alt_target_when_exe_locked_on_windows(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            repo = Path(tmp)
+            exe = repo / "target" / "debug" / "zach-agent.exe"
+            exe.parent.mkdir(parents=True)
+            exe.write_bytes(b"bin")
+            with mock.patch.object(core, "ROOT", repo), \
+                    mock.patch.object(hx.os, "name", "nt"), \
+                    mock.patch.dict(hx.os.environ, {}, clear=True), \
+                    mock.patch.object(Path, "open", side_effect=PermissionError("locked")):
+                env, alt = hx._cargo_env()
+            self.assertIsNotNone(alt)
+            self.assertTrue(str(alt).endswith("zach-agent-alt-target"))
+            self.assertEqual(env["CARGO_TARGET_DIR"], str(alt))
+
+            # 已有显式 CARGO_TARGET_DIR 时不覆盖
+            with mock.patch.object(core, "ROOT", repo), \
+                    mock.patch.object(hx.os, "name", "nt"), \
+                    mock.patch.dict(hx.os.environ, {"CARGO_TARGET_DIR": "/custom/target"}, clear=True):
+                env2, alt2 = hx._cargo_env()
+            self.assertIsNone(alt2)
+            self.assertEqual(env2["CARGO_TARGET_DIR"], "/custom/target")
 
     def test_hx_has_no_state_machine_commands(self):
         for cmd in ("task", "log", "review", "loop", "verify", "boot", "archive", "stats", "ci-gate"):

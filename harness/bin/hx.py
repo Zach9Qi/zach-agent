@@ -1,22 +1,29 @@
 #!/usr/bin/env python3
 """hx：仓库自带的小工具集，给 git 钩子、CI 和代理用。不维护仓库内状态文件。
 
-  hx check slop|tests|docs       机械检查（pre-commit / CI 调用）
-  hx check commit-msg --file F   检查单条提交信息（commit-msg 钩子调用）
-  hx check commits [--range R]   检查分支上的全部提交信息（CI 调用）
+  hx check slop|tests|docs|pr-size  机械检查（pre-commit / CI 调用）
+  hx check commit-msg --file F      检查单条提交信息（commit-msg 钩子调用）
+  hx check commits [--range R]      检查分支上的全部提交信息（CI 调用）
+  hx gate [--base REF]              按变更域一键执行本地门禁（替代零散手跑）
+  hx sync-specs                     从各 spec frontmatter 同步 docs/specs/README.md 状态
   hx handoff [--full|--all|--path|--prune]  查看当前分支交接简报 / 全文 / 同工作区多分支 / 路径 / 清理旧交接
-  hx worktree add|list|remove    管理多会话并行的独立 git worktree
-  hx sync-agents [--check]       从 harness/agents/ 生成 .claude/agents 与 .agents/agents
-  hx setup                       设置 core.hooksPath=.githooks 并同步子代理
+  hx worktree add|list|remove       管理多会话并行的独立 git worktree
+  hx sync-agents [--check]          从 harness/agents/ 生成 .claude/agents 与 .agents/agents
+  hx setup                          设置 core.hooksPath=.githooks 并同步子代理
 """
 from __future__ import annotations
 
 import argparse
+import os
+import shutil
+import subprocess
 import sys
+import tempfile
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 
+import ci_scope  # noqa: E402
 from lib import checks, core, handoff, worktree  # noqa: E402
 from lib.core import HxError  # noqa: E402
 
@@ -77,6 +84,13 @@ def cmd_check(args) -> int:
         errors = checks.check_slop(policy, all_files=args.all)
     elif args.what == "tests":
         errors = checks.check_tests(policy)
+    elif args.what == "pr-size":
+        warns = checks.check_pr_size(policy)
+        for w in warns:
+            print(f"提醒：{w}")
+        if not warns:
+            print("check pr-size：通过")
+        return 0
     elif args.what == "commit-msg":
         if not args.file:
             raise HxError("check commit-msg 需要 --file")
@@ -93,6 +107,87 @@ def cmd_check(args) -> int:
     if not errors:
         print(f"check {args.what}：通过")
     return 1 if errors else 0
+
+
+def cmd_sync_specs() -> int:
+    changed = checks.sync_specs()
+    print("已同步任务表：" + (", ".join(changed) if changed else "无变化"))
+    return 0
+
+
+def _cargo_env() -> tuple[dict[str, str], Path | None]:
+    """Windows 下 target/debug/zach-agent.exe 被运行中的 tauri dev 占用时，自动切到统一临时构建目录复用缓存。"""
+    env = dict(os.environ)
+    if os.name != "nt" or env.get("CARGO_TARGET_DIR"):
+        return env, None
+    exe = core.ROOT / "target" / "debug" / "zach-agent.exe"
+    if not exe.is_file():
+        return env, None
+    try:
+        with exe.open("r+b"):
+            return env, None
+    except PermissionError:
+        alt = Path(tempfile.gettempdir()) / "zach-agent-alt-target"
+        env["CARGO_TARGET_DIR"] = str(alt)
+        return env, alt
+    except OSError:
+        return env, None
+
+
+def _run_gate_cmd(name: str, cmd: list[str], *, env: dict[str, str] | None = None) -> bool:
+    exe = shutil.which(cmd[0]) or cmd[0]
+    res = subprocess.run(
+        [exe, *cmd[1:]],
+        cwd=core.ROOT, capture_output=True, text=True, encoding="utf-8", errors="replace", env=env,
+    )
+    if res.returncode == 0:
+        print(f"[gate] PASS {name}", flush=True)
+        return True
+    print(f"[gate] FAIL {name} (exit {res.returncode})", flush=True)
+    combined = ((res.stdout or "") + "\n" + (res.stderr or "")).strip().splitlines()
+    for line in combined[-30:]:
+        print("  " + line, flush=True)
+    return False
+
+
+def cmd_gate(args) -> int:
+    changed_paths = sorted(core.changes(args.base).keys())
+    scope = ci_scope.classify_paths(changed_paths)
+    active = [k for k in ("frontend", "rust", "harness") if scope[k]]
+    print("[gate] 变更域：" + (", ".join(active) if active else "docs-only"), flush=True)
+    failed: list[str] = []
+    if scope["frontend"]:
+        for name, cmd in (
+            ("fe-lint", ["bun", "run", "lint"]),
+            ("fe-typecheck", ["bun", "run", "typecheck"]),
+            ("fe-test", ["bun", "run", "test"]),
+        ):
+            if not _run_gate_cmd(name, cmd):
+                failed.append(name)
+    if scope["rust"]:
+        cargo_env, alt_target = _cargo_env()
+        if alt_target is not None:
+            print(f"[gate] 检测到 target/debug/zach-agent.exe 被占用，自动复用共享构建目录：{alt_target}", flush=True)
+        for name, cmd in (
+            ("rs-fmt", ["cargo", "fmt", "--all", "--", "--check"]),
+            ("rs-clippy", ["cargo", "clippy", "--workspace", "--all-targets", "--", "-D", "warnings"]),
+            ("rs-test", ["cargo", "test", "--workspace"]),
+        ):
+            if not _run_gate_cmd(name, cmd, env=cargo_env):
+                failed.append(name)
+    if scope["harness"]:
+        if not _run_gate_cmd("harness-test", [sys.executable, "-m", "unittest", "discover", "-s", "harness/tests", "-q"]):
+            failed.append("harness-test")
+        if cmd_sync_agents(True) != 0:
+            failed.append("sync-agents")
+    for what in ("slop", "tests", "docs", "pr-size"):
+        if cmd_check(argparse.Namespace(what=what, all=False, file=None, range=None)) != 0:
+            failed.append(what)
+    if failed:
+        print("[gate] 失败：" + ", ".join(failed), flush=True)
+        return 1
+    print("[gate] 全部通过", flush=True)
+    return 0
 
 
 def cmd_handoff(args) -> int:
@@ -124,6 +219,7 @@ def cmd_worktree(args) -> int:
         mode = "新建分支" if created else "挂载已有分支"
         print(f"已创建 worktree（{mode}）：{branch} -> {path}")
         print("提示：纯 Rust/文档任务无需安装 node_modules；涉及前端改动时在该目录运行一次 `bun install`。")
+        print("提示：Windows 若主工作区运行着 tauri dev 导致 target/ 被锁，可复用 `$env:CARGO_TARGET_DIR = \"$env:TEMP\\zach-agent-alt-target\"` 避免每任务冷编译。")
         return 0
     path, branch = worktree.remove_worktree(args.target, force=args.force)
     print(f"已移除 worktree：{branch} -> {path}")
@@ -146,10 +242,13 @@ def main(argv: list[str] | None = None) -> int:
     p = argparse.ArgumentParser(prog="hx", description="zach-agent 仓库工具")
     sub = p.add_subparsers(dest="cmd", required=True)
     c = sub.add_parser("check")
-    c.add_argument("what", choices=["docs", "slop", "tests", "commit-msg", "commits"])
+    c.add_argument("what", choices=["docs", "slop", "tests", "pr-size", "commit-msg", "commits"])
     c.add_argument("--all", action="store_true")
     c.add_argument("--file")
     c.add_argument("--range")
+    gt = sub.add_parser("gate")
+    gt.add_argument("--base")
+    sub.add_parser("sync-specs")
     ho = sub.add_parser("handoff")
     ho.add_argument("--path", action="store_true")
     ho.add_argument("--prune", action="store_true")
@@ -172,6 +271,10 @@ def main(argv: list[str] | None = None) -> int:
     try:
         if args.cmd == "check":
             return cmd_check(args)
+        if args.cmd == "gate":
+            return cmd_gate(args)
+        if args.cmd == "sync-specs":
+            return cmd_sync_specs()
         if args.cmd == "handoff":
             return cmd_handoff(args)
         if args.cmd == "worktree":
