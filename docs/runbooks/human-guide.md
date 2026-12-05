@@ -25,7 +25,7 @@ updated: 2026-12-02
 
 ## 改 harness 本身
 代理可以直接改 AGENTS.md、CLAUDE.md、harness/、.claude/、.agents/、.githooks/、.github/，本地不再自锁（见 ADR-0004）。这些 PR 同样由代理在审查 approve 后自行合并，你事后抽查；以下放宽门禁或守卫的改动代理不自行合并，交你决定：
-- 删减门禁（pre-commit、pre-push、ci.yml 里少了命令）、放宽 `policy.json` / `.claude/settings.json` / `.agents/hooks.json` 的规则或钩子、往 `harness/test-waivers.json` 加豁免，或放宽 `AGENTS.md` 第 6 步合并授权，都要在 PR 描述里写清理由并交你合并。
+- 删减门禁（pre-commit、pre-push、ci.yml 里少了命令）、放宽 `policy.json` / `.claude/settings.json` / `.agents/hooks.json` / `.pi/extensions/` 的规则或钩子、往 `harness/test-waivers.json` 加豁免，或放宽 `AGENTS.md` 第 6 步合并授权，都要在 PR 描述里写清理由并交你合并。
 - harness 自测（`python -m unittest discover -s harness/tests`）按变更域在 pre-push 和 CI 里触发（改动 harness 时必跑），`NativeGatesTest` 会在三处门禁缺少关键命令或保守默认时失败。
 
 ## 启动工作与跨会话交接

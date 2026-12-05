@@ -57,7 +57,7 @@ BOTH_FE_HARNESS_PREFIXES = ("harness/eslint/",)
 # 根 Cargo.toml 同时受 Rust 构建与 NativeGatesTest（workspace 通配成员守卫）约束。
 BOTH_RS_HARNESS_FILES = frozenset({"Cargo.toml"})
 
-HARNESS_PREFIXES = ("harness/", ".githooks/", ".claude/", ".agents/", ".github/")
+HARNESS_PREFIXES = ("harness/", ".githooks/", ".claude/", ".agents/", ".pi/", ".github/")
 HARNESS_FILES = frozenset({"AGENTS.md", "CLAUDE.md", ".gitignore", "docs/runbooks/multi-agent.md"})
 
 

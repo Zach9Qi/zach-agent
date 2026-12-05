@@ -95,6 +95,7 @@ class ClassifyPathsTest(unittest.TestCase):
             ".githooks/pre-push",
             ".claude/settings.json",
             ".agents/hooks.json",
+            ".pi/extensions/hx/index.ts",
             ".github/CODEOWNERS",
             "AGENTS.md",
             "CLAUDE.md",
