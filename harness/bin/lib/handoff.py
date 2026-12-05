@@ -123,16 +123,22 @@ def build_brief(policy: dict | None = None) -> str:
     return "\n".join(out)
 
 
+def _change_mtime(rel_path: str) -> float:
+    """改动时间；文件已删除时取最近一级仍存在的父目录（删除会更新父目录 mtime）。"""
+    p = core.ROOT / rel_path
+    while not p.exists() and p != core.ROOT and p.parent != p:
+        p = p.parent
+    return p.stat().st_mtime
+
+
 def stop_check(policy: dict | None = None) -> tuple[bool, str]:
     """没有未提交的已跟踪改动，或交接文件不早于全部改动时放行；否则返回拦截原因。"""
     dirty = dirty_files()
     if not dirty:
         return True, ""
     hf = handoff_path(policy)
-    if hf.is_file():
-        hf_mtime = hf.stat().st_mtime
-        if all((core.ROOT / p).stat().st_mtime <= hf_mtime for p in dirty if (core.ROOT / p).exists()):
-            return True, ""
+    if hf.is_file() and all(_change_mtime(p) <= hf.stat().st_mtime for p in dirty):
+        return True, ""
     cfg = _cfg(policy)
     commit_hint = "先拉任务分支再提交" if current_branch() in _MAIN else "提交到当前分支（WIP 提交可以）"
     return False, (

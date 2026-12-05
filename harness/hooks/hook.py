@@ -9,6 +9,7 @@ from __future__ import annotations
 
 import argparse
 import json
+import re
 import sys
 import traceback
 from pathlib import Path
@@ -22,6 +23,7 @@ CMD_TOOLS = {"Bash", "PowerShell", "run_command"}
 # Antigravity 运行时载荷的元数据键：出现任一个就说明是真实事件，而不是最小冒烟载荷
 _AGY_RUNTIME_KEYS = ("conversationId", "transcriptPath", "hookEventName", "workspacePaths",
                      "artifactDirectoryPath", "lastUserInput")
+_SYS_MSG_OPEN = re.compile(r"(?:^|\n)<SYSTEM_MESSAGE>[ \t]*\r?\n")
 
 
 def tool_call(cli: str, p: dict) -> tuple[str | None, list[str], list[str]]:
@@ -108,12 +110,19 @@ def is_subagent(cli: str, p: dict) -> bool:
     return not any(s.get("type") == "USER_INPUT" for s in _agy_steps(p.get("transcriptPath")))
 
 
+def _is_stop_block_message(content: object) -> bool:
+    """只认正文以拦截原因开头的系统消息；子代理 `[Message] ...` 回执里引用到同样文字不算。"""
+    body = str(content or "")
+    m = _SYS_MSG_OPEN.search(body)
+    body = (body[m.end():] if m else body).lstrip()
+    return body.startswith(("[hx-handoff]", "Stop hook blocked termination:"))
+
+
 def _agy_blocked_this_turn(transcript_path: object) -> bool:
     """本轮（最后一条 USER_INPUT 之后）已经拦过一次就不再拦，防止续跑死循环。"""
     steps = _agy_steps(transcript_path)
     last = max((i for i, s in enumerate(steps) if s.get("type") == "USER_INPUT"), default=-1)
-    return any(s.get("type") == "SYSTEM_MESSAGE" and "[hx-handoff]" in str(s.get("content") or "")
-               for s in steps[last + 1:])
+    return any(s.get("type") == "SYSTEM_MESSAGE" and _is_stop_block_message(s.get("content")) for s in steps[last + 1:])
 
 
 def on_session_start(cli: str, p: dict, policy: dict) -> dict | None:

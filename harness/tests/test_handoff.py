@@ -3,6 +3,7 @@ from __future__ import annotations
 
 import json
 import os
+import shutil
 import subprocess
 import sys
 import tempfile
@@ -143,6 +144,17 @@ class StopCheckTest(RepoTestCase):
         self.assertIn("2 个", reason)
         self.assertIn("先拉任务分支", reason)
 
+    def test_deletions_only_still_block_a_stale_handoff(self):
+        git_run(self.repo, "checkout", "-b", "task/T-005")
+        hf = self.write_handoff("task/T-005")
+        touch_later(hf, -30)  # 上一个会话留下的旧交接
+        for delete in (lambda: (self.repo / "README.md").unlink(), lambda: shutil.rmtree(self.repo / "docs" / "specs")):
+            delete()
+            self.assertFalse(handoff.stop_check(POLICY)[0])
+            touch_later(hf, 5)  # 重写交接后放行
+            self.assertEqual(handoff.stop_check(POLICY), (True, ""))
+            touch_later(hf, -30)
+
 
 class HookTest(RepoTestCase):
     def test_session_start_and_stop_io_shapes_for_both_clis(self):
@@ -190,6 +202,13 @@ class HookTest(RepoTestCase):
             self.assertEqual(hook.on_stop("agy", {"transcriptPath": str(t)}, POLICY), {"decision": "allow"})
             t.write_text("\n".join(json.dumps(s) for s in [*steps, {"type": "USER_INPUT"}]), encoding="utf-8")
             self.assertEqual(hook.on_stop("agy", {"transcriptPath": str(t)}, POLICY)["decision"], "continue")
+            # 子代理回执里引用拦截原因不算“本轮已拦”
+            quoted = [{"type": "USER_INPUT"}, {"type": "SYSTEM_MESSAGE", "content": "[Message] sender=reviewer [hx-handoff] x"}]
+            t.write_text("\n".join(json.dumps(s) for s in quoted), encoding="utf-8")
+            self.assertEqual(hook.on_stop("agy", {"transcriptPath": str(t)}, POLICY)["decision"], "continue")
+            wrapped = {"type": "SYSTEM_MESSAGE", "content": "前言\n<SYSTEM_MESSAGE>\n[hx-handoff] 有未提交改动"}
+            t.write_text("\n".join(json.dumps(s) for s in [quoted[0], wrapped]), encoding="utf-8")
+            self.assertEqual(hook.on_stop("agy", {"transcriptPath": str(t)}, POLICY), {"decision": "allow"})
 
     def test_session_root_binds_worktree_of_same_repo_only(self):
         wt = self.repo.parent / f"{self.repo.name}-wt"
