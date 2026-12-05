@@ -13,31 +13,53 @@ import { spawnSync } from "node:child_process";
 import { existsSync } from "node:fs";
 import { dirname, join, resolve } from "node:path";
 
-type HookEvent = "pre_tool" | "session_start" | "stop";
+export type HookEvent = "pre_tool" | "session_start" | "stop";
 
-type Payload = Record<string, unknown>;
+export type Payload = Record<string, unknown>;
 
-interface HookResult {
+export interface HookResult {
   block?: boolean;
   reason?: string;
   brief?: string;
   reminder?: string;
 }
 
+export type HookRunner = (event: HookEvent, payload: Payload) => HookResult;
+
 interface ToolCallEvent extends Payload {
   toolName?: string;
   toolCallId?: string;
   input?: Payload;
+  args?: Payload;
 }
 
-interface PiApi {
+export interface PiApi {
   on(event: string, handler: (event: ToolCallEvent, ctx?: unknown) => unknown): () => void;
 }
 
 const HOOK_SCRIPT = join("harness", "hooks", "hook.py");
-const HOOK_TIMEOUT_MS = 15000;
+// 同步 spawn 会阻塞 pi 的终端渲染，宁可早失败也不要长时间冻结 UI
+const HOOK_TIMEOUT_MS = 5000;
+const PYTHON_CANDIDATES = ["python", "python3"];
 
-function findRepoRoot(start: string): string | null {
+// 认识但取不到关键字段的工具名：接线失配时给出一次性告警，而不是静默放行
+const CMD_TOOLS = new Set(["bash", "powershell"]);
+const PATH_TOOLS = new Set(["read", "ls", "find", "grep"]);
+// 子代理标识原样透传，hook 侧据此跳过作者交接简报
+const SUBAGENT_KEYS = ["isSubagent", "subagent", "agentType", "parentConversationId", "parentSessionId"];
+
+const warned = new Set<string>();
+
+/** 同一条告警只打一次：守卫失效要看得见，但不能刷屏污染会话。 */
+function warnOnce(message: string): void {
+  if (warned.has(message)) {
+    return;
+  }
+  warned.add(message);
+  process.stderr.write(`[hx] ${message}\n`);
+}
+
+export function findRepoRoot(start: string): string | null {
   let dir = resolve(start);
   for (;;) {
     if (existsSync(join(dir, HOOK_SCRIPT))) {
@@ -51,82 +73,139 @@ function findRepoRoot(start: string): string | null {
   }
 }
 
-function runHook(root: string, event: HookEvent, payload: Payload): HookResult {
-  const python = process.env.PYTHON ?? "python";
-  const res = spawnSync(python, [join(root, HOOK_SCRIPT), "--cli", "pi", "--event", event], {
-    cwd: root,
-    input: JSON.stringify(payload),
-    encoding: "utf-8",
-    timeout: HOOK_TIMEOUT_MS,
-    windowsHide: true,
-  });
-  // 钩子崩溃或输出不可解析时一律放行：守卫坏了不能锁死代理（与 hook.py 的 Claude 侧取舍一致）
-  if (res.error || res.status !== 0 || typeof res.stdout !== "string" || !res.stdout.trim()) {
-    return {};
-  }
-  try {
-    const parsed: unknown = JSON.parse(res.stdout);
-    return parsed !== null && typeof parsed === "object" ? (parsed as HookResult) : {};
-  } catch {
-    return {};
-  }
+/**
+ * 选一个可用的 python：环境变量 PYTHON 优先，其次 python、python3（macOS/Linux 常见只有后者）。
+ * 探测结果缓存；一个都找不到时返回 null，由调用方告警一次。
+ */
+export function createPythonResolver(probe: (candidate: string) => boolean = defaultProbe): () => string | null {
+  let resolved: string | null | undefined;
+  return () => {
+    if (resolved !== undefined) {
+      return resolved;
+    }
+    const env = process.env.PYTHON;
+    const candidates = [...(env ? [env] : []), ...PYTHON_CANDIDATES];
+    resolved = candidates.find((candidate) => probe(candidate)) ?? null;
+    return resolved;
+  };
 }
 
-export default function hxExtension(pi: PiApi): void {
+function defaultProbe(candidate: string): boolean {
+  const probe = spawnSync(candidate, ["-c", "pass"], { stdio: "ignore", timeout: HOOK_TIMEOUT_MS, windowsHide: true });
+  return !probe.error && probe.status === 0;
+}
+
+export function createRunHook(root: string, python = createPythonResolver()): HookRunner {
+  return (event, payload) => {
+    const interpreter = python();
+    if (interpreter === null) {
+      warnOnce("找不到可用的 python（PYTHON / python / python3），harness 守卫本轮未生效");
+      return {};
+    }
+    const res = spawnSync(interpreter, [join(root, HOOK_SCRIPT), "--cli", "pi", "--event", event], {
+      cwd: root,
+      input: JSON.stringify(payload),
+      encoding: "utf-8",
+      timeout: HOOK_TIMEOUT_MS,
+      windowsHide: true,
+    });
+    // 失败一律放行：守卫坏了不能锁死代理；但要让人看得见，否则“守卫静默消失”无从发现
+    if (res.error || res.status !== 0 || typeof res.stdout !== "string" || !res.stdout.trim()) {
+      const detail = res.error ? String(res.error) : `exit ${String(res.status)} ${(res.stderr ?? "").trim()}`;
+      warnOnce(`hook.py ${event} 调用失败，已放行：${detail}`);
+      return {};
+    }
+    try {
+      const parsed: unknown = JSON.parse(res.stdout);
+      if (parsed === null || typeof parsed !== "object") {
+        warnOnce(`hook.py ${event} 输出不是对象，已放行`);
+        return {};
+      }
+      return parsed as HookResult;
+    } catch {
+      warnOnce(`hook.py ${event} 输出不是合法 JSON，已放行`);
+      return {};
+    }
+  };
+}
+
+function subagentFlags(event: Payload): Payload {
+  const out: Payload = {};
+  for (const key of SUBAGENT_KEYS) {
+    if (event[key] !== undefined) {
+      out[key] = event[key];
+    }
+  }
+  return out;
+}
+
+/** 扩展主体：run 可注入，行为单测见 index.test.ts。 */
+export function createHxExtension(options: { run: HookRunner; cwd: string }): (pi: PiApi) => void {
+  const { run, cwd } = options;
+  return (pi) => {
+    let brief: string | null = null;
+    let reminder: string | null = null;
+    let turnStartedAt = Date.now() / 1000;
+    let turnSettled = false;
+
+    pi.on("session_start", (event) => {
+      const out = run("session_start", { cwd, ...subagentFlags(event) });
+      brief = typeof out.brief === "string" && out.brief.trim() !== "" ? out.brief : null;
+    });
+
+    pi.on("before_agent_start", () => {
+      // 先在上一轮起点上结算交接到期，再开始计新一轮：检查的是上一轮的最终状态
+      if (turnSettled) {
+        const out = run("stop", { cwd, turnStartedAt });
+        reminder = typeof out.reminder === "string" && out.reminder.trim() !== "" ? out.reminder : null;
+      }
+      turnSettled = true;
+      turnStartedAt = Date.now() / 1000;
+
+      const text = [reminder, brief].filter((item): item is string => item !== null).join("\n\n");
+      reminder = null;
+      brief = null;
+      if (text === "") {
+        return undefined;
+      }
+      return {
+        message: {
+          role: "custom",
+          customType: "hx-handoff",
+          content: text,
+          display: false,
+          timestamp: Date.now(),
+        },
+      };
+    });
+
+    pi.on("tool_call", (event) => {
+      const toolName = event.toolName;
+      if (typeof toolName !== "string" || toolName === "") {
+        return undefined;
+      }
+      // pi 的载荷把工具入参放在 input；保留 args 回退，避免字段改名后守卫静默失效
+      const input = event.input ?? event.args ?? {};
+      if (CMD_TOOLS.has(toolName) && typeof input.command !== "string") {
+        warnOnce(`${toolName} 调用没有 command 字段，harness 守卫无法判定，已放行`);
+      } else if (PATH_TOOLS.has(toolName) && typeof input.path !== "string") {
+        warnOnce(`${toolName} 调用没有 path 字段，harness 守卫无法判定，已放行`);
+      }
+      const out = run("pre_tool", { cwd, toolName, toolCallId: event.toolCallId ?? "", input });
+      if (out.block !== true) {
+        return undefined;
+      }
+      return { block: true, reason: out.reason ?? "harness 守卫拦截了这次工具调用" };
+    });
+  };
+}
+
+function defaultExtension(): (pi: PiApi) => void {
   const root = findRepoRoot(process.cwd());
   if (root === null) {
-    return;
+    return () => {};
   }
-
-  let brief: string | null = null;
-  let reminder: string | null = null;
-  let turnStartedAt = Date.now() / 1000;
-  let turnSettled = false;
-
-  pi.on("session_start", () => {
-    const out = runHook(root, "session_start", { cwd: root });
-    brief = typeof out.brief === "string" && out.brief.trim() ? out.brief : null;
-  });
-
-  pi.on("before_agent_start", () => {
-    // 先在上一轮的起点上结算交接到期，再开始计新一轮：这样检查的是上一轮的最终状态
-    if (turnSettled) {
-      const out = runHook(root, "stop", { cwd: root, turnStartedAt });
-      reminder = typeof out.reminder === "string" && out.reminder.trim() ? out.reminder : null;
-    }
-    turnSettled = true;
-    turnStartedAt = Date.now() / 1000;
-
-    const text = [reminder, brief].filter((item): item is string => item !== null).join("\n\n");
-    reminder = null;
-    brief = null;
-    if (text === "") {
-      return undefined;
-    }
-    return {
-      message: {
-        role: "custom",
-        customType: "hx-handoff",
-        content: text,
-        display: false,
-        timestamp: Date.now(),
-      },
-    };
-  });
-
-  pi.on("tool_call", (event) => {
-    if (typeof event.toolName !== "string") {
-      return undefined;
-    }
-    const out = runHook(root, "pre_tool", {
-      cwd: root,
-      toolName: event.toolName,
-      toolCallId: event.toolCallId ?? "",
-      input: event.input ?? {},
-    });
-    if (out.block !== true) {
-      return undefined;
-    }
-    return { block: true, reason: out.reason ?? "harness 守卫拦截了这次工具调用" };
-  });
+  return createHxExtension({ run: createRunHook(root), cwd: root });
 }
+
+export default defaultExtension();

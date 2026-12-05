@@ -2,8 +2,10 @@
 from __future__ import annotations
 
 import ast
+import fnmatch
 import io
 import contextlib
+import json
 import sys
 import tempfile
 import unittest
@@ -15,6 +17,7 @@ sys.path.insert(0, str(ROOT / "harness" / "bin"))
 
 import ci_scope  # noqa: E402
 from git_env import IsolatedGitTestCase  # noqa: E402
+from lib import core  # noqa: E402
 
 
 FULL = {"frontend": True, "rust": True, "harness": True}
@@ -95,7 +98,6 @@ class ClassifyPathsTest(unittest.TestCase):
             ".githooks/pre-push",
             ".claude/settings.json",
             ".agents/hooks.json",
-            ".pi/extensions/hx/index.ts",
             ".github/CODEOWNERS",
             "AGENTS.md",
             "CLAUDE.md",
@@ -127,6 +129,52 @@ class ClassifyPathsTest(unittest.TestCase):
             ci_scope.classify_paths(["harness/eslint/design-guard.js"]),
             {"frontend": True, "rust": False, "harness": True},
         )
+
+    def test_pi_extensions_enable_both_frontend_and_harness(self):
+        """pi 扩展是 TypeScript：只走 harness 域会永远等不到 lint 与 typecheck。"""
+        for path in (".pi/extensions/hx/index.ts", ".pi/extensions/hx/index.test.ts",
+                     ".pi/extensions/hx/package.json"):
+            with self.subTest(path=path):
+                self.assertEqual(
+                    ci_scope.classify_paths([path]),
+                    {"frontend": True, "rust": False, "harness": True},
+                )
+
+    def test_every_typescript_file_is_covered_by_a_tsconfig(self):
+        """结构守卫：仓库里的每个 .ts/.tsx 都必须落在某个 tsconfig 的 include 里，否则它没有任何静态检查。"""
+        configs = ("tsconfig.json", "tsconfig.node.json", "tsconfig.e2e.json")
+        includes: list[str] = []
+        for name in configs:
+            data = json.loads((ROOT / name).read_text(encoding="utf-8"))
+            includes += data["include"]
+        self.assertIn("src", includes)  # 防止解析失效导致空转通过
+
+        def variants(pat: str) -> set[str]:
+            """TypeScript 的 `**/` 可匹配零层目录，fnmatch 的 `*` 才跨目录；两种写法都要试。"""
+            out = {pat}
+            frontier = {pat}
+            while frontier:
+                frontier = {p.replace("**/", "", 1) for p in frontier if "**/" in p}
+                out |= frontier
+            return out
+
+        def covered(rel: str) -> bool:
+            for pat in includes:
+                for variant in variants(pat):
+                    if "*" not in variant:
+                        if rel == variant or rel.startswith(variant.rstrip("/") + "/"):
+                            return True
+                    elif fnmatch.fnmatch(rel, variant):
+                        return True
+            return False
+
+        # 只扫索引里的文件（含已暂存的新文件）：`--others` 会把整棵工作树扫一遍，node_modules 下极慢
+        tracked = core.git("ls-files", "*.ts", "*.tsx").stdout.splitlines()
+        checked = [p for p in tracked if p and "/node_modules/" not in p and not p.startswith("dist/")]
+        self.assertGreater(len(checked), 30, "扫描器没抓到文件，检查 git ls-files 调用")
+        for rel in checked:
+            with self.subTest(path=rel):
+                self.assertTrue(covered(rel), f"{rel} 不在任何 tsconfig 的 include 里，typecheck 永远碰不到它")
 
     def test_all_repo_files_read_by_harness_tests_trigger_harness_scope(self):
         """结构守卫：凡被 harness/tests 直接读取断言的仓库静态文件，变更时必须触发 harness=True。"""

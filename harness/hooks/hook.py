@@ -20,17 +20,20 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "bin"))
 
 from lib import core, guard, handoff  # noqa: E402
 
-READ_TOOLS = {"Read", "Grep", "read_file", "view_file", "grep_search"}
-CMD_TOOLS = {"Bash", "PowerShell", "run_command"}
-# pi 的工具名是小写，入参键名与 Claude 一致（command / path / glob）
-PI_READ_TOOLS = frozenset({"read", "ls", "find", "grep"})
-PI_CMD_TOOLS = frozenset({"bash", "powershell"})
-READ_TOOLS |= PI_READ_TOOLS
-CMD_TOOLS |= PI_CMD_TOOLS
+# 宿主 -> (读取类工具, 命令类工具)。按宿主分开，避免一个宿主新增工具名时静默改变另一个宿主的判定。
+# pi 的 ls / find 也按读取路径检查（比 Claude 的 LS / Glob 更严）：它们直接接受 path 参数指向目录或文件。
+HOST_TOOLS = {
+    "claude": (frozenset({"Read", "Grep"}), frozenset({"Bash", "PowerShell"})),
+    "agy": (frozenset({"read_file", "view_file", "grep_search"}), frozenset({"run_command"})),
+    "pi": (frozenset({"read", "ls", "find", "grep"}), frozenset({"bash", "powershell"})),
+}
+# 放行时的返回值形状：Claude 侧靠“无输出”放行；pi 在 on_stop 里自带返回值，不进这张表
+_ALLOW = {"claude": None, "agy": {"decision": "allow"}}
 
 
 def tool_call(cli: str, p: dict) -> tuple[str | None, list[str], list[str]]:
     """返回 (命令, 待检查的读取路径列表, 待检查的搜索 glob 模式列表)。"""
+    read_tools, cmd_tools = HOST_TOOLS.get(cli, (frozenset(), frozenset()))
     if cli == "claude":
         name, args = p.get("tool_name", ""), p.get("tool_input") or {}
     elif cli == "pi":
@@ -39,8 +42,8 @@ def tool_call(cli: str, p: dict) -> tuple[str | None, list[str], list[str]]:
     else:
         tc = p.get("toolCall") or {}
         name, args = tc.get("name", ""), tc.get("args") or {}
-    command = (args.get("command") or args.get("CommandLine")) if name in CMD_TOOLS else None
-    if name not in READ_TOOLS:
+    command = (args.get("command") or args.get("CommandLine")) if name in cmd_tools else None
+    if name not in read_tools:
         return command, [], []
     raw_path = (args.get("file_path") or args.get("path") or args.get("AbsolutePath") or args.get("TargetFile")
                 or args.get("Path") or args.get("SearchPath"))
@@ -527,12 +530,14 @@ def _claude_transcript_allows_stop(transcript_path: str | None) -> bool:
 
 
 def on_stop(cli: str, p: dict, policy: dict) -> dict | None:
-    allow = None if cli == "claude" else ({} if cli == "pi" else {"decision": "allow"})
     if cli == "pi":
         # pi 没有能拦截回合结束的事件：退化为提醒，由扩展在下一轮 before_agent_start 注入一次
-        since = p.get("turnStartedAt") if isinstance(p.get("turnStartedAt"), (int, float)) else None
+        raw_since = p.get("turnStartedAt")
+        # bool 是 int 子类，true/false 不能当 epoch 秒
+        since = float(raw_since) if isinstance(raw_since, (int, float)) and not isinstance(raw_since, bool) else None
         ok, reason = handoff.stop_check(policy, since=since)
         return {} if ok else {"reminder": reason}
+    allow = _ALLOW[cli]
     # 用 CLI 原生续行标记与只读会话日志防死循环、豁免子代理与纯只读轮次，不写任何状态文件
     if cli == "claude":
         if p.get("stop_hook_active") or _claude_transcript_allows_stop(p.get("transcript_path")):

@@ -122,12 +122,19 @@ class PiStopTest(IsolatedGitTestCase):
                 hf = handoff.handoff_path("task/T-035-pi-host-hooks", POLICY)
                 hf.parent.mkdir(parents=True, exist_ok=True)
                 hf.write_text("# 交接\n\n- 分支 task/T-035-pi-host-hooks：已记录\n", encoding="utf-8")
-                stamp = time.time() + 5
+                stamp = time.time()
                 os.utime(hf, (stamp, stamp))
                 self.assertEqual(hook.on_stop("pi", {"cwd": str(repo)}, POLICY), {})
-                # 本轮开始时间晚于所有改动时不要求代写交接
-                self.assertEqual(hook.on_stop("pi", {"cwd": str(repo), "turnStartedAt": time.time() + 60},
+
+            # 让改动晚于交接：此时只有 turnStartedAt 能决定放不放行，才真正锁住 since 语义
+            newer = time.time() + 30
+            os.utime(repo / "README.md", (newer, newer))
+            with mock.patch.object(core, "ROOT", repo):
+                self.assertIn("reminder", hook.on_stop("pi", {"cwd": str(repo)}, POLICY))
+                self.assertEqual(hook.on_stop("pi", {"cwd": str(repo), "turnStartedAt": time.time() + 120},
                                               POLICY), {})
+                # 布尔不是 epoch 秒：不能因为 true 就当成 1970 年而每轮都提醒
+                self.assertIn("reminder", hook.on_stop("pi", {"cwd": str(repo), "turnStartedAt": True}, POLICY))
 
     def test_stop_without_changes_does_not_nag(self):
         with tempfile.TemporaryDirectory() as tmp:
@@ -191,20 +198,27 @@ class PiExtensionSourceTest(unittest.TestCase):
             with self.subTest(event=event):
                 self.assertIn(f'on("{event}"', text)
         # 必须走同一个 Python 入口，规则不得在扩展里复制一份
-        self.assertIn("harness/hooks/hook.py", text.replace("\\", "/"))
-        self.assertIn("--cli", text)
-        self.assertIn('"pi"', text)
+        self.assertIn('join("harness", "hooks", "hook.py")', text)
+        self.assertIn('"--cli", "pi"', text)
         for banned in ("permissionDecision", "command_rules", "no-verify"):
             with self.subTest(banned=banned):
                 self.assertNotIn(banned, text)
 
+    def test_extension_behaviour_is_covered_by_vitest(self):
+        """扩展的行为由 vitest 覆盖；这里只守住“用例还在、且被 vitest 纳入”这两件事。"""
+        spec = EXTENSION.with_name("index.test.ts")
+        self.assertTrue(spec.is_file(), f"缺少扩展行为单测：{spec}")
+        config = (ROOT / "vite.config.ts").read_text(encoding="utf-8")
+        self.assertIn(".pi/**/*.test.ts", config)
+
 
 class PiScopeTest(unittest.TestCase):
     def test_pi_files_run_harness_checks(self):
+        """pi 扩展是 TypeScript：前端域（lint/typecheck/vitest）与 harness 域都要跑。"""
         for path in (".pi/extensions/hx/index.ts", ".pi/extensions/hx/package.json", ".pi/settings.json"):
             with self.subTest(path=path):
                 self.assertEqual(ci_scope.classify_paths([path]),
-                                 {"frontend": False, "rust": False, "harness": True})
+                                 {"frontend": True, "rust": False, "harness": True})
 
 
 if __name__ == "__main__":

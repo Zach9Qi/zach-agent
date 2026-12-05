@@ -52,12 +52,13 @@ RUST_FILES = frozenset({
 
 # 同时影响壳层构建与前端窗口/端口集成的配置。
 BOTH_FE_RS_FILES = frozenset({"src-tauri/tauri.conf.json"})
-# 本地 ESLint 插件直接被 eslint.config.js 导入，同时影响前端 lint 与 harness。
-BOTH_FE_HARNESS_PREFIXES = ("harness/eslint/",)
+# 本地 ESLint 插件直接被 eslint.config.js 导入；pi 扩展是 TypeScript，需要前端工具链做 lint 与 typecheck。
+# 两者都同时影响前端域与 harness 域。
+BOTH_FE_HARNESS_PREFIXES = ("harness/eslint/", ".pi/")
 # 根 Cargo.toml 同时受 Rust 构建与 NativeGatesTest（workspace 通配成员守卫）约束。
 BOTH_RS_HARNESS_FILES = frozenset({"Cargo.toml"})
 
-HARNESS_PREFIXES = ("harness/", ".githooks/", ".claude/", ".agents/", ".pi/", ".github/")
+HARNESS_PREFIXES = ("harness/", ".githooks/", ".claude/", ".agents/", ".github/")
 HARNESS_FILES = frozenset({"AGENTS.md", "CLAUDE.md", ".gitignore", "docs/runbooks/multi-agent.md"})
 
 
