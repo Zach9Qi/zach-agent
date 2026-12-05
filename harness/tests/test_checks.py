@@ -3,6 +3,9 @@ from __future__ import annotations
 
 import contextlib
 import io
+import json
+import os
+import shutil
 import subprocess
 import sys
 import tempfile
@@ -191,7 +194,6 @@ class GateTest(IsolatedGitTestCase):
 
         with mock.patch.object(core, "changes", return_value=changes), \
                 mock.patch.object(hx, "_staged_paths", return_value=staged), \
-                mock.patch.object(hx, "_cargo_env", side_effect=lambda: (hx._tool_env(), None)), \
                 mock.patch.object(hx.subprocess, "run", side_effect=fake_run), \
                 mock.patch.object(hx, "cmd_check", return_value=0) as m_chk, \
                 mock.patch.object(hx, "cmd_sync_agents", return_value=0):
@@ -235,6 +237,88 @@ class GateTest(IsolatedGitTestCase):
                 rc = hx.main(["gate", "--staged", "--fast"])
         self.assertEqual(rc, 1)
         self.assertIn("FAIL fe-lint", buf.getvalue())
+
+    def test_gate_fails_when_sync_agents_or_cmd_check_fails(self):
+        with mock.patch.object(core, "changes", return_value={"harness/policy.json": {"status": "M", "added": [], "removed": []}}), \
+                mock.patch.object(hx.subprocess, "run", return_value=subprocess.CompletedProcess([], 0, "", "")), \
+                mock.patch.object(hx, "cmd_check", return_value=0), \
+                mock.patch.object(hx, "cmd_sync_agents", return_value=1):
+            buf = io.StringIO()
+            with contextlib.redirect_stdout(buf):
+                rc = hx.main(["gate"])
+        self.assertEqual(rc, 1)
+        self.assertIn("sync-agents", buf.getvalue())
+
+        def fail_docs(ns):
+            return 1 if ns.what == "docs" else 0
+
+        for argv in (["gate"], ["gate", "--staged", "--fast"]):
+            with mock.patch.object(core, "changes", return_value={"docs/a.md": {"status": "M", "added": [], "removed": []}}), \
+                    mock.patch.object(hx, "_staged_paths", return_value=["docs/a.md"]), \
+                    mock.patch.object(hx, "cmd_check", side_effect=fail_docs):
+                buf_doc = io.StringIO()
+                with contextlib.redirect_stdout(buf_doc):
+                    rc_doc = hx.main(argv)
+            self.assertEqual(rc_doc, 1, argv)
+            self.assertIn("docs", buf_doc.getvalue())
+
+    @staticmethod
+    def _find_sh() -> str:
+        found = shutil.which("sh")
+        if found:
+            return found
+        git = shutil.which("git")
+        if git:
+            for rel in ("../bin/sh.exe", "../usr/bin/sh.exe", "../../bin/sh.exe", "../../usr/bin/sh.exe"):
+                cand = (Path(git).resolve().parent / rel).resolve()
+                if cand.is_file():
+                    return str(cand)
+        raise AssertionError("未找到 POSIX sh 以运行 .githooks 行为测试")
+
+    def test_git_hooks_enforce_main_guard_and_delegate_to_hx_gate(self):
+        sh = self._find_sh()
+        with tempfile.TemporaryDirectory() as tmp:
+            work = Path(tmp)
+            stub = work / "harness" / "bin" / "hx.py"
+            stub.parent.mkdir(parents=True)
+            stub.write_text(
+                "import json, os, pathlib, sys\n"
+                "pathlib.Path('called.json').write_text(json.dumps(sys.argv[1:]), encoding='utf-8')\n"
+                "sys.exit(int(os.environ.get('FAKE_HX_RC', '0')))\n",
+                encoding="utf-8",
+            )
+            called = work / "called.json"
+            base_env = {**os.environ, "PATH": str(Path(sys.executable).parent) + os.pathsep + os.environ.get("PATH", "")}
+            base_env.pop("HX_HUMAN", None)
+            base_env.pop("FAKE_HX_RC", None)
+
+            # 1) pre-commit 必须委托到 hx gate --staged --fast 并透传非 0 退出码
+            r_pc = subprocess.run([sh, str(ROOT / ".githooks" / "pre-commit")], cwd=work, env=base_env,
+                                  capture_output=True, text=True, encoding="utf-8")
+            self.assertEqual(r_pc.returncode, 0, r_pc.stdout + r_pc.stderr)
+            self.assertEqual(json.loads(called.read_text(encoding="utf-8")), ["gate", "--staged", "--fast"])
+            called.unlink()
+            r_pc_fail = subprocess.run([sh, str(ROOT / ".githooks" / "pre-commit")], cwd=work,
+                                       env={**base_env, "FAKE_HX_RC": "1"}, capture_output=True, text=True, encoding="utf-8")
+            self.assertEqual(r_pc_fail.returncode, 1)
+            called.unlink()
+
+            # 2) pre-push 禁止直推 main/master（未设 HX_HUMAN=1 时直接拒，不调用 hx gate）
+            for protected in ("refs/heads/main", "refs/heads/master"):
+                line = f"0000000 1111111 {protected} 0000000\n"
+                r_blk = subprocess.run([sh, str(ROOT / ".githooks" / "pre-push")], cwd=work, env=base_env,
+                                       input=line, capture_output=True, text=True, encoding="utf-8")
+                self.assertNotEqual(r_blk.returncode, 0, protected)
+                self.assertFalse(called.exists(), protected)
+
+            # 3) pre-push 在 HX_HUMAN=1 推 main 或普通分支推送时，委托到 hx gate
+            for env_extra, ref in (({"HX_HUMAN": "1"}, "refs/heads/main"), ({}, "refs/heads/task/T-001")):
+                line = f"0000000 1111111 {ref} 0000000\n"
+                r_ok = subprocess.run([sh, str(ROOT / ".githooks" / "pre-push")], cwd=work,
+                                      env={**base_env, **env_extra}, input=line, capture_output=True, text=True, encoding="utf-8")
+                self.assertEqual(r_ok.returncode, 0, r_ok.stdout + r_ok.stderr)
+                self.assertEqual(json.loads(called.read_text(encoding="utf-8")), ["gate"])
+                called.unlink()
 
     def test_child_tools_do_not_inherit_git_hook_location_env(self):
         hook_env = {"GIT_DIR": "/outer/.git", "GIT_INDEX_FILE": "/outer/.git/index", "GIT_WORK_TREE": "/outer"}
@@ -356,8 +440,9 @@ class GateTest(IsolatedGitTestCase):
             exe = repo / "target" / "debug" / "zach-agent.exe"
             exe.parent.mkdir(parents=True)
             exe.write_bytes(b"bin")
+            leaked = {"GIT_DIR": "/outer/.git", "GIT_INDEX_FILE": "/outer/.git/index"}
             with mock.patch.object(core, "ROOT", repo), \
-                    mock.patch.dict(hx.os.environ, {}, clear=True), \
+                    mock.patch.dict(hx.os.environ, leaked, clear=True), \
                     mock.patch.object(Path, "open", side_effect=PermissionError("locked")):
                 env, alt = hx._cargo_env(is_windows=True)
                 env_posix, alt_posix = hx._cargo_env(is_windows=False)
@@ -366,6 +451,9 @@ class GateTest(IsolatedGitTestCase):
             self.assertEqual(env["CARGO_TARGET_DIR"], str(alt))
             self.assertIsNone(alt_posix)
             self.assertNotIn("CARGO_TARGET_DIR", env_posix)
+            for key in leaked:
+                self.assertNotIn(key, env)
+                self.assertNotIn(key, env_posix)
 
             # 已有显式 CARGO_TARGET_DIR 时不覆盖
             with mock.patch.object(core, "ROOT", repo), \

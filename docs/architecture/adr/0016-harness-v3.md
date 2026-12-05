@@ -55,6 +55,6 @@ ADR-0005 的交接闭环在 M1（11-29 至 12-05）期间的实际成本：
 - 坏（门禁与文档）：单批 spec 数量、UI spec 亮/暗截图要求与跨文档同步措辞不再由机械检查拦截，退回文档指南与审查判断；`docs/specs/README.md` 本身不再展示状态列，需看 SessionStart 简报或各 spec frontmatter。
 
 ## 如何机械地守住这个决策
-- `harness/tests/test_checks.py`（`GateTest`）：`hx gate` 与 `--staged --fast` 按域分派、空暂存回退全量、子检查失败返回非 0、子进程不继承 git 钩子仓库定位环境变量、跨目录重命名同时报出新旧路径；`hx sync-specs` 已移除。`test_ci_scope.py`：路径分类、跨目录被测文件结构守卫、CI 事件输出。
+- `harness/tests/test_checks.py`（`GateTest`）：`.githooks/pre-commit` 与 `.githooks/pre-push` 行为测试（禁推 main/master 与委托 `hx gate`）；`hx gate` 与 `--staged --fast` 按域分派、空暂存回退全量、子检查/`sync-agents`/`cmd_check` 失败返回非 0、子进程与 `_cargo_env` 不继承 git 钩子仓库定位环境变量、跨目录重命名同时报出新旧路径；`hx sync-specs` 已移除。`test_ci_scope.py`：路径分类、跨目录被测文件结构守卫、CI 事件输出与 `changed_paths` 跨目录重命名。
 - `harness/tests/test_guard.py`：命令规则恰好是 6 条且每条 ≤ 200 字符；Claude 原生 deny 包含上述 5 条命令规则与密钥读取规则；`;` 串联放行。`test_cli_parity.py`：合并锁正反用例、两种 CLI 的搜索 glob 判定一致。
 - `harness/tests/test_handoff.py`：简报内容（分支、提交、前 3 个未完成任务的顺序、当前任务、交接全文）；Stop 在干净/仅未跟踪/已跟踪改动/交接更新/交接过期/提交后各状态的结果；子代理豁免、防死循环与非正常终止放行；worktree 绑定只接受同一仓库。

@@ -191,6 +191,36 @@ class CliTest(IsolatedGitTestCase):
             lines = out_file.read_text(encoding="utf-8").splitlines()
             self.assertEqual(lines, ["frontend=false", "rust=false", "harness=false"])
 
+    def test_pull_request_scope_reads_git_diff_and_keeps_both_paths_on_rename(self):
+        import subprocess
+        from unittest import mock
+        from lib import core
+
+        with tempfile.TemporaryDirectory() as tmp:
+            repo = Path(tmp)
+            for args in (("init", "-b", "main"), ("config", "user.name", "Test"), ("config", "user.email", "t@e.com")):
+                subprocess.run(["git", *args], cwd=repo, check=True, capture_output=True)
+            (repo / "crates" / "demo" / "src").mkdir(parents=True)
+            (repo / "crates" / "demo" / "src" / "lib.rs").write_text("pub fn a() {}\n", encoding="utf-8")
+            subprocess.run(["git", "add", "."], cwd=repo, check=True, capture_output=True)
+            subprocess.run(["git", "commit", "-m", "chore: 初始化"], cwd=repo, check=True, capture_output=True)
+
+            with mock.patch.object(core, "ROOT", repo):
+                # 无领先提交时保守回退全量
+                self.assertEqual(ci_scope.changed_paths("main"), [])
+                self.assertEqual(ci_scope.resolve_scope(event="pull_request", base="main"), FULL)
+
+                # 跨目录重命名（Rust -> docs）必须同时保留旧路径与新路径，不得漏跑 Rust 检查
+                subprocess.run(["git", "checkout", "-b", "task/T-rename"], cwd=repo, check=True, capture_output=True)
+                (repo / "docs").mkdir()
+                subprocess.run(["git", "mv", "crates/demo/src/lib.rs", "docs/a.md"], cwd=repo, check=True, capture_output=True)
+                subprocess.run(["git", "commit", "-m", "docs: 移动示例"], cwd=repo, check=True, capture_output=True)
+                self.assertEqual(sorted(ci_scope.changed_paths("main")), ["crates/demo/src/lib.rs", "docs/a.md"])
+                self.assertEqual(
+                    ci_scope.resolve_scope(event="pull_request", base="main"),
+                    {"frontend": False, "rust": True, "harness": False},
+                )
+
 
 if __name__ == "__main__":
     unittest.main()
