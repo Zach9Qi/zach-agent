@@ -1,14 +1,15 @@
 #!/usr/bin/env python3
-"""Claude Code 与 Antigravity 共用的生命周期钩子入口（只读，不写状态文件）。
+"""Claude Code、Antigravity 与 pi 共用的生命周期钩子入口（只读，不写状态文件）。
 
-  python harness/hooks/hook.py --cli claude|agy --event pre_tool|session_start|stop
+  python harness/hooks/hook.py --cli claude|agy|pi --event pre_tool|session_start|stop
 
-两个 CLI 的输入输出格式不同，这里只做格式适配；规则在 harness/bin/lib/guard.py 与 handoff.py。
+三个宿主的输入输出格式不同，这里只做格式适配；规则在 harness/bin/lib/guard.py 与 handoff.py。
 """
 from __future__ import annotations
 
 import argparse
 import json
+import math
 import re
 import sys
 import time
@@ -20,25 +21,41 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "bin"))
 
 from lib import core, guard, handoff  # noqa: E402
 
-READ_TOOLS = {"Read", "Grep", "read_file", "view_file", "grep_search"}
-CMD_TOOLS = {"Bash", "PowerShell", "run_command"}
+# 宿主 -> (读取类工具, 命令类工具)。按宿主分开，避免一个宿主新增工具名时静默改变另一个宿主的判定。
+# pi 的 ls / find 也按读取路径检查（比 Claude 的 LS / Glob 更严）：它们直接接受 path 参数指向目录或文件。
+HOST_TOOLS = {
+    "claude": (frozenset({"Read", "Grep"}), frozenset({"Bash", "PowerShell"})),
+    "agy": (frozenset({"read_file", "view_file", "grep_search"}), frozenset({"run_command"})),
+    "pi": (frozenset({"read", "ls", "find", "grep"}), frozenset({"bash", "powershell"})),
+}
+# 放行时的返回值形状：Claude 侧靠“无输出”放行；pi 在 on_stop 里自带返回值，不进这张表
+_ALLOW = {"claude": None, "agy": {"decision": "allow"}}
 
 
 def tool_call(cli: str, p: dict) -> tuple[str | None, list[str], list[str]]:
     """返回 (命令, 待检查的读取路径列表, 待检查的搜索 glob 模式列表)。"""
+    read_tools, cmd_tools = HOST_TOOLS.get(cli, (frozenset(), frozenset()))
     if cli == "claude":
         name, args = p.get("tool_name", ""), p.get("tool_input") or {}
+    elif cli == "pi":
+        # pi 扩展的事件载荷：{type: "tool_call", toolName, toolCallId, input}
+        name, args = p.get("toolName", ""), p.get("input") or {}
     else:
         tc = p.get("toolCall") or {}
         name, args = tc.get("name", ""), tc.get("args") or {}
-    command = (args.get("command") or args.get("CommandLine")) if name in CMD_TOOLS else None
-    if name not in READ_TOOLS:
+    # 载荷来自外部 JSON，字段类型不可信：非 dict 一律当空参数，别让 AttributeError 变成崩溃堆栈
+    if not isinstance(name, str):
+        name = ""
+    if not isinstance(args, dict):
+        args = {}
+    command = (args.get("command") or args.get("CommandLine")) if name in cmd_tools else None
+    if name not in read_tools:
         return command, [], []
     raw_path = (args.get("file_path") or args.get("path") or args.get("AbsolutePath") or args.get("TargetFile")
                 or args.get("Path") or args.get("SearchPath"))
     paths = [raw_path] if raw_path else []
     globs: list[str] = []
-    if name == "Grep" and isinstance(args.get("glob"), str) and args["glob"].strip():
+    if name in ("Grep", "grep") and isinstance(args.get("glob"), str) and args["glob"].strip():
         g = args["glob"].strip()
         if not g.startswith("!"):
             globs.append(g)
@@ -55,6 +72,9 @@ def bind_session_root(cli: str, p: dict) -> None:
     if cli == "claude":
         # 优先取会话日志首条记录的 cwd（会话起始工作区）：Bash 的 cd 会让载荷 cwd 漂移到别的 worktree
         cands = (_transcript_session_cwd(p.get("transcript_path")), p.get("cwd"))
+    elif cli == "pi":
+        # pi 扩展显式传入会话工作区（扩展本身跑在进程 cwd 之外时也能定位）
+        cands = (p.get("cwd"),)
     else:
         # Antigravity 只给工作区列表；仅单一工作区时能确定会话所在检出
         ws = p.get("workspacePaths")
@@ -146,8 +166,13 @@ def decide(cli: str, p: dict, policy: dict) -> dict | None:
         if cli == "claude":
             return {"hookSpecificOutput": {"hookEventName": "PreToolUse",
                                            "permissionDecision": "deny", "permissionDecisionReason": reason}}
+        if cli == "pi":
+            # pi 的 tool_call 回调：{block: true, reason} 会被转成错误工具结果并阻止执行
+            return {"block": True, "reason": reason}
         return {"decision": "deny", "reason": reason}
-    return None if cli == "claude" else {"decision": "allow"}
+    if cli == "claude":
+        return None
+    return {} if cli == "pi" else {"decision": "allow"}
 
 
 _AGY_RUNTIME_KEYS = (
@@ -194,6 +219,9 @@ def on_session_start(cli: str, p: dict, policy: dict) -> dict | None:
     brief = handoff.build_brief(policy, compact=compact)
     if cli == "claude":
         return {"hookSpecificOutput": {"hookEventName": "SessionStart", "additionalContext": brief}}
+    if cli == "pi":
+        # pi 扩展把它在首个 before_agent_start 以 custom message 注入一次
+        return {"brief": brief}
     return {"injectSteps": [{"systemMessage": {"systemMessage": brief}}]}
 
 
@@ -508,7 +536,15 @@ def _claude_transcript_allows_stop(transcript_path: str | None) -> bool:
 
 
 def on_stop(cli: str, p: dict, policy: dict) -> dict | None:
-    allow = None if cli == "claude" else {"decision": "allow"}
+    if cli == "pi":
+        # pi 没有能拦截回合结束的事件：退化为提醒，由扩展在下一轮 before_agent_start 注入一次
+        raw_since = p.get("turnStartedAt")
+        # bool 是 int 子类；NaN / Infinity 会让 _changed_since 的阈值比较恒为 False 而永久放行
+        since = (float(raw_since) if isinstance(raw_since, (int, float)) and not isinstance(raw_since, bool)
+                 and math.isfinite(raw_since) else None)
+        ok, reason = handoff.stop_check(policy, since=since)
+        return {} if ok else {"reminder": reason}
+    allow = _ALLOW.get(cli)
     # 用 CLI 原生续行标记与只读会话日志防死循环、豁免子代理与纯只读轮次，不写任何状态文件
     if cli == "claude":
         if p.get("stop_hook_active") or _claude_transcript_allows_stop(p.get("transcript_path")):
@@ -539,7 +575,7 @@ HANDLERS = {"pre_tool": decide, "session_start": on_session_start, "stop": on_st
 def main() -> int:
     core.setup_stdio()
     ap = argparse.ArgumentParser()
-    ap.add_argument("--cli", choices=["claude", "agy"], required=True)
+    ap.add_argument("--cli", choices=["claude", "agy", "pi"], required=True)
     ap.add_argument("--event", choices=list(HANDLERS), default="pre_tool")
     args = ap.parse_args()
     raw = sys.stdin.read()
@@ -555,6 +591,8 @@ def main() -> int:
         if args.cli == "agy":
             out = ({"decision": "ask", "reason": "harness 钩子异常，需要人工确认"} if args.event == "pre_tool"
                    else {"decision": "allow"} if args.event == "stop" else {})
+        elif args.cli == "pi":
+            out = {}
         else:
             out = None
     if out is not None:

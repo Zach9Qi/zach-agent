@@ -54,6 +54,11 @@ export default tseslint.config(
     files: ["e2e/**/*.{ts,mts,cts}"],
     languageOptions: { globals: { ...globals.browser, ...globals.node } },
   },
+  {
+    // pi 扩展跑在 Node 里（process、node: 内置），没有 DOM；按 node 全局校验，避免浏览器全局被当成合法
+    files: [".pi/**/*.{ts,mts,cts}"],
+    languageOptions: { globals: globals.node },
+  },
   // 防 AI 味视觉门禁（ADR-0006 第二层）：拦截 docs/design/anti-patterns.md 第 1 节的禁止模式，
   // 合法例外用 `design-waiver: 原因` 注释豁免。规则由 src/test/design-guard.test.ts 用正反样例锁住。
   {

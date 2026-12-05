@@ -20,6 +20,17 @@ updated: 2026-12-04
 | evaluator | Sonnet | flash | 复杂交互或真实桌面端视觉验收（常规 UI 亮/暗截图默认由 `e2e/*.spec.ts` 产出） |
 | gardener | Sonnet | flash | 每周或每个里程碑结束 |
 
+## 宿主适配
+三个宿主共用同一套判定，`harness/hooks/hook.py --cli claude|agy|pi` 只做格式适配：
+
+| 宿主 | 接线 | 会话简报 | 命令与密钥守卫 | 交接到期 |
+|---|---|---|---|---|
+| Claude Code | `.claude/settings.json` | SessionStart 注入 | PreToolUse 硬拦 | Stop 拦回合结束 |
+| Antigravity | `.agents/hooks.json` | SessionStart 注入 | PreToolUse 硬拦 | Stop 拦回合结束 |
+| pi（`@earendil-works/pi-coding-agent`） | `.pi/extensions/hx/index.ts` | 首个 `before_agent_start` 注入 | `tool_call` 返回 `{block: true}` 硬拦 | 下一轮 `before_agent_start` 注入提醒，不硬拦 |
+
+pi 侧的局限：没有能拦截回合结束的事件，交接只提醒；`codemode` 脚本内部的工具调用是否都经过 `tool_call` 未验证；`session_start` 与 `stop` 都会透传子代理标识，但字段名未在真实载荷上核对过，子代理会话仍可能拿到作者交接简报；子代理角色没有 `.pi` 载体（宿主应用的 `agentTypes` 来自应用设置，不读 `.agents/agents/`）。
+
 ## 审查
 - 先让门禁全绿（推荐一次跑完 `python harness/bin/hx.py gate`，或过 pre-push / CI），再调用 reviewer。能用代码查出来的错误不应该留到审查里才发现。
 - 调用 reviewer 时给它 spec 路径、验收项和 diff 范围（如 `git diff main...HEAD`），不要给作者自述。reviewer 只做静态审查，不构建、不跑测试。

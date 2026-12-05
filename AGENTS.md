@@ -1,6 +1,6 @@
 # AGENTS.md：zach-agent 工作地图
 
-AI 代理入口文件（Claude Code 与 Antigravity 共用）。只写读代码看不出的约定，细节按需查 `docs/`。
+AI 代理入口文件（Claude Code、Antigravity 与 pi 共用）。只写读代码看不出的约定，细节按需查 `docs/`。
 
 ## 项目
 Tauri 2 桌面 AI agent 应用。前端 TypeScript + React（Vite + Bun），后端 Rust（根 Cargo Workspace：`crates/*` 与 `src-tauri/`）。

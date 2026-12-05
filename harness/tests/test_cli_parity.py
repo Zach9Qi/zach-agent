@@ -1,4 +1,4 @@
-"""Claude Code 与 Antigravity 两侧 harness 行为对齐，以及代理自行合并的守卫约束。"""
+"""Claude Code 与 Antigravity 两侧 harness 行为对齐，以及代理自行合并的守卫约束（pi 侧见 test_pi_host.py）。"""
 from __future__ import annotations
 
 import json

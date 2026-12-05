@@ -1,6 +1,6 @@
 ---
 status: active
-updated: 2026-12-04
+updated: 2026-12-05
 ---
 
 # 任务规格
@@ -44,3 +44,4 @@ updated: 2026-12-04
 | T-032 | [内置工具调用的语义化展示](T-032-tool-call-presentation.md) | done | medium | T-019、T-022、T-027 |
 | T-033 | [工具增量输出：Tool SPI、内核事件与终端边读边推](T-033-streaming-tool-output-core.md) | done | high | T-022、T-023 |
 | T-034 | [工具增量输出：IPC 事件、行级脱敏与时间轴实时显示](T-034-streaming-tool-output-ui.md) | done | high | T-032、T-033 |
+| T-035 | [pi 宿主接入 harness 钩子与门禁](T-035-pi-hook-host.md) | done | medium | - |
