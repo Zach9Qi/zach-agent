@@ -31,9 +31,9 @@ updated: 2026-12-05
 | 风险 | 典型改动 | 审查与合并规则 |
 |---|---|---|
 | `low` | 纯 UI 微调、文案、普通文档、只补测试、局部重构 | 门禁 + CI，不调 `reviewer`；但若新增 `design-waiver`，按 `medium` 触发审查 |
-| `medium` | 单模块功能、新 provider 适配、UI 功能页 | `reviewer` 首轮 1 次；只有 `blocker` 才复审（至 `approve`，最多 3 轮）。0 `blocker` 仅余 `major` 由作者修复，在 PR 描述逐条写 `finding → 修复提交 → 约束测试名`，CI 全绿后合并 |
+| `medium` | 单模块功能、新 provider 适配、UI 功能页 | `reviewer` 首轮 1 次；只有存在 `blocker` 时才发起复审（总计最多 3 轮，第 3 轮仍有 `blocker` 交人类决定）；首轮或复审后一旦已 0 `blocker` 仅余 `major`，停止复审，由作者修复并在 PR 描述逐条写 `finding → 修复提交 → 约束测试名`，CI 全绿后合并 |
 | `high` | 安全（审批、沙箱、脱敏、凭据）、IPC、持久化 Schema、跨模块 SPI/ADR | 有 `blocker`/`major` 均须复审，最多 3 轮，第 3 轮未过交人类；`approve`（0 blocker / 0 major，仅余 `minor`）即停；需要时可跨模型 |
-| `harness` | `harness/`、钩子、CI、流程与权限配置 | 放宽类改动（门禁/守卫/测试豁免/审查与合并授权）经审查（有 `blocker`/`major` 均须复审，最多 3 轮）并交人类合并；其余非放宽改动 `reviewer` 1 轮（仅 `blocker` 复审，0 `blocker` 仅余 `major` 按 `medium` 逐条附证据后合并） |
+| `harness` | `harness/`、钩子、CI、流程与权限配置 | 放宽类改动（门禁/守卫/测试豁免/审查与合并授权）按 `high` 审查（有 `blocker`/`major` 均须复审，最多 3 轮）并交人类合并；其余非放宽改动按 `medium` 审查（仅 `blocker` 复审，最多 3 轮，第 3 轮仍有 `blocker` 交人类；首轮或复审后 0 `blocker` 仅余 `major` 停审并逐条附证据后合并） |
 
 - **UI 视觉验收**：常规亮/暗截图默认由 `e2e/*.spec.ts` 产出并核对 [anti-patterns.md](../design/anti-patterns.md) 第 2 节；复杂交互或桌面壳层由主会话用内置浏览器验收。
 

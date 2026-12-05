@@ -25,7 +25,7 @@ reviewer 子代理和人类抽查都用这份标准。reviewer 的输出结构�
 | major | 特定条件下出错，或关键行为没有测试约束 | 超时分支吞掉错误；只测了 happy path |
 | minor | 确实的小缺陷，不是风格 | 错误提示文案与 spec 不一致 |
 
-有 blocker 或 major 就必须 request_changes。是否进入复审按 [操作手册](../runbooks/README.md) 风险分级执行：`high` 与放宽类 `harness` 有任何 blocker/major 均须复审；`medium` 与非放宽 `harness` 仅 `blocker` 复审，0 `blocker` 仅余 `major` 由作者修复并在 PR 描述逐条附“finding → 修复提交 → 约束测试名”后合并。
+有 blocker 或 major 就必须 request_changes。是否进入复审按 [操作手册](../runbooks/README.md) 风险分级执行：`high` 与放宽类 `harness` 有任何 blocker/major 均须复审（最多 3 轮）；`medium` 与非放宽 `harness` 仅存在 `blocker` 时复审（最多 3 轮，第 3 轮仍有 `blocker` 交人类），首轮或复审后已 0 `blocker` 仅余 `major` 时停止复审，由作者修复并在 PR 描述逐条附“finding → 修复提交 → 约束测试名”后合并。
 
 ## 什么不算问题
 - 编译、类型、格式、lint、测试是否通过：门禁管。

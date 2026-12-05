@@ -43,9 +43,9 @@ updated: 2026-12-05
    - 删除锁定文档原文与钩子脚本命令字符串的测试，改为只测行为与配置。
 9. **独立静态审查按风险分级**（继承自 ADR-0004，第 5 批分级）：门禁全绿后由 `reviewer`（Claude `effort: high`、Antigravity `pro`）静态推演语义、测试约束力与失败场景，不跑构建与测试，可由机器拦住的缺陷填 `gate_gap`；无论风险等级，有 `blocker` 或 `major` 一律输出 `request_changes`。轮次按风险分级（详见 [操作手册](../../runbooks/README.md)）：
    - `low`（纯 UI 微调、文案、普通文档、只补测试、局部重构）：门禁 + CI，不调 `reviewer`（新增 `design-waiver` 按 `medium` 审）；
-   - `medium`（单模块功能、新 provider 适配、UI 功能页）：不再单开文档 PR（spec 与实现同 PR 送审）；`reviewer` 首轮 1 次，只有 `blocker` 才复审，0 `blocker` 仅余 `major` 由作者修复并在 PR 描述逐条附“finding → 修复提交 → 约束测试名”后合并；
+   - `medium`（单模块功能、新 provider 适配、UI 功能页）：不再单开文档 PR（spec 与实现同 PR 送审）；`reviewer` 首轮 1 次，只有存在 `blocker` 时才发起复审（总计最多 3 轮，第 3 轮仍有 `blocker` 交人类决定），首轮或复审后已 0 `blocker` 仅余 `major` 时停止复审，由作者修复并在 PR 描述逐条附“finding → 修复提交 → 约束测试名”后合并；
    - `high`（安全/审批/沙箱/脱敏/凭据、IPC、持久化 Schema、跨模块 SPI/ADR）：保持现行规则，有 `blocker`/`major` 均须复审，最多 3 轮，approve（仅余 `minor`）即停，需要时跨模型；
-   - `harness`：放宽类改动须审查（最多 3 轮）并交人类合并；其余非放宽改动 `reviewer` 1 轮（仅 `blocker` 复审，0 `blocker` 仅余 `major` 按 `medium` 逐条附证据后合并）。
+   - `harness`：放宽类改动按 `high` 审查（最多 3 轮）并交人类合并；其余非放宽改动按 `medium` 审查（仅 `blocker` 复审，最多 3 轮，第 3 轮仍有 `blocker` 交人类，0 `blocker` 仅余 `major` 停审并逐条附证据后合并）。
 10. **子代理精简与 worktree 去包装**（第 4 批）：
     - 子代理角色从 6 个精简为 3 个（唯一真相源 `harness/agents/roles.json` + prompt）：`planner`（Opus / pro，高风险契约批次用，中低风险主会话直接写 spec）、`explorer`（Claude 用内置 `Explore` 不生成自定义文件，Antigravity 用 `flash`）、`reviewer`（Opus `effort: high` / pro）。删除 `gardener`、`evaluator`、`implementer`（Claude 侧并行实现传 `model: sonnet`；UI 亮/暗截图默认由 `e2e/*.spec.ts` 产出，复杂交互由主会话用内置浏览器验收）。`hx sync-agents` 自动检测并清理 `.claude/agents/`、`.agents/agents/` 中已删除角色的遗留生成文件。
     - 删除 `hx worktree` 包装（`harness/bin/lib/worktree.py` 及 `test_worktree.py`），改用原生 `git worktree` 与 Claude `EnterWorktree`。
