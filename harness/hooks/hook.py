@@ -198,7 +198,8 @@ def _is_subagent_session_start(cli: str, p: dict) -> bool:
         return isinstance(agent_type, str) and bool(agent_type.strip())
     if p.get("isSubagent") is True or p.get("subagent") is True:
         return True
-    for key in ("agentType", "parentConversationId"):
+    # parentSessionId 是 pi 扩展 SUBAGENT_KEYS 里透传的字段，两侧必须同源，否则标识到了 hook 也不认
+    for key in ("agentType", "parentConversationId", "parentSessionId"):
         val = p.get(key)
         if isinstance(val, str) and val.strip():
             return True
@@ -537,6 +538,9 @@ def _claude_transcript_allows_stop(transcript_path: str | None) -> bool:
 
 def on_stop(cli: str, p: dict, policy: dict) -> dict | None:
     if cli == "pi":
+        # 子代理会话不该被要求写作者分支的交接文件：扩展已把标识透传进 stop 载荷
+        if _is_subagent_session_start(cli, p):
+            return {}
         # pi 没有能拦截回合结束的事件：退化为提醒，由扩展在下一轮 before_agent_start 注入一次
         raw_since = p.get("turnStartedAt")
         # bool 是 int 子类；NaN / Infinity 会让 _changed_since 的阈值比较恒为 False 而永久放行

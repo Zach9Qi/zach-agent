@@ -55,8 +55,9 @@ BOTH_FE_RS_FILES = frozenset({"src-tauri/tauri.conf.json"})
 # 本地 ESLint 插件直接被 eslint.config.js 导入；pi 扩展是 TypeScript，需要前端工具链做 lint 与 typecheck。
 # 两者都同时影响前端域与 harness 域。
 BOTH_FE_HARNESS_PREFIXES = ("harness/eslint/", ".pi/")
-# 被 harness/tests 直接读取断言的前端侧配置：改了它们必须连同 harness 测试一起跑。
-BOTH_FE_HARNESS_FILES = frozenset({"vite.config.ts", "tsconfig.pi.json"})
+# 被 harness/tests 直接读取断言的前端侧配置（tsconfig 覆盖守卫读全部 tsconfig）：改了它们必须连同 harness 测试一起跑。
+BOTH_FE_HARNESS_FILES = frozenset({"vite.config.ts", "tsconfig.json", "tsconfig.node.json",
+                                   "tsconfig.e2e.json", "tsconfig.pi.json"})
 # 根 Cargo.toml 同时受 Rust 构建与 NativeGatesTest（workspace 通配成员守卫）约束。
 BOTH_RS_HARNESS_FILES = frozenset({"Cargo.toml"})
 

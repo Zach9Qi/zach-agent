@@ -1,6 +1,7 @@
 import { describe, expect, it, vi } from "vitest";
 import { readFileSync } from "node:fs";
-import { resolve } from "node:path";
+import { dirname, resolve } from "node:path";
+import { fileURLToPath } from "node:url";
 
 import {
   CMD_TOOLS,
@@ -260,14 +261,82 @@ describe("解释器解析与失败告警", () => {
   });
 });
 
+/**
+ * 取出 hook.py 里 HOST_TOOLS["pi"] 的两个工具集合。
+ * 锚定在 `HOST_TOOLS = {` 字典块上按括号配对解析，而不是对整份源码跑一条格式敏感的正则：
+ * 换个换行或加个注释就会失效的正则等于没有守卫。
+ */
+export function parseHostTools(source: string): { readTools: string[]; cmdTools: string[] } {
+  // 注释里可能出现同形文本，先逐行去掉 `#` 之后的内容（工具名里不含 `#`）
+  const code = source
+    .split("\n")
+    .map((line) => line.replace(/#.*$/, ""))
+    .join("\n");
+  const anchor = /^HOST_TOOLS\s*=\s*\{/m.exec(code);
+  expect(anchor, "hook.py 里找不到 HOST_TOOLS 字典").not.toBeNull();
+  const open = (anchor?.index ?? 0) + (anchor?.[0].length ?? 0) - 1;
+  let depth = 0;
+  let close = -1;
+  for (let i = open; i < code.length; i += 1) {
+    if (code[i] === "{") {
+      depth += 1;
+    } else if (code[i] === "}") {
+      depth -= 1;
+      if (depth === 0) {
+        close = i;
+        break;
+      }
+    }
+  }
+  expect(close, "HOST_TOOLS 字典没有闭合").toBeGreaterThan(open);
+  const block = code.slice(open + 1, close);
+
+  const entries = [...block.matchAll(/^[ \t]*"([a-z]+)"[ \t]*:/gm)];
+  expect(entries.filter((m) => m[1] === "pi")).toHaveLength(1);
+  const piIndex = entries.findIndex((m) => m[1] === "pi");
+  // 取到下一个宿主条目为止：多扫一个条目就会把别人的集合也算进来
+  const piBlock = block.slice(entries[piIndex]?.index ?? 0, entries[piIndex + 1]?.index ?? block.length);
+  const sets = [...piBlock.matchAll(/frozenset\(\{([^}]*)\}\)/g)].map((m) => m[1] ?? "");
+  expect(sets, "HOST_TOOLS['pi'] 应恰好是 (读取类, 命令类) 两个 frozenset").toHaveLength(2);
+  const names = (raw: string): string[] =>
+    raw.split(",").map((item) => item.trim().replace(/"/g, "")).filter((item) => item !== "").sort();
+  return { readTools: names(sets[0] ?? ""), cmdTools: names(sets[1] ?? "") };
+}
+
 describe("与 hook.py 的工具名对齐", () => {
+  // 相对本文件定位：vitest 从仓库根跑、从子目录跑、在 worktree 里跑都指向同一份 hook.py
+  const HOOK_PY = resolve(dirname(fileURLToPath(import.meta.url)), "..", "..", "..", "harness", "hooks", "hook.py");
+
   it("扩展认识的命令/路径工具名与 HOST_TOOLS['pi'] 完全一致", () => {
-    const source = readFileSync(resolve(process.cwd(), "harness", "hooks", "hook.py"), "utf-8");
-    const match = /"pi": \(frozenset\(\{([^}]*)\}\), frozenset\(\{([^}]*)\}\)\)/.exec(source);
-    expect(match).not.toBeNull();
-    const names = (raw?: string): string[] =>
-      (raw ?? "").split(",").map((item) => item.trim().replace(/"/g, "")).filter((item) => item !== "").sort();
-    expect(names(match?.[1])).toEqual([...PATH_TOOLS].sort());
-    expect(names(match?.[2])).toEqual([...CMD_TOOLS].sort());
+    const parsed = parseHostTools(readFileSync(HOOK_PY, "utf-8"));
+    expect(parsed.readTools).toEqual([...PATH_TOOLS].sort());
+    expect(parsed.cmdTools).toEqual([...CMD_TOOLS].sort());
+  });
+
+  it("解析器不看格式：集合换行、注释里的同形文本都不影响结果", () => {
+    const source = [
+      "# HOST_TOOLS = {",
+      "#   \"pi\": (frozenset({\"bogus\"}), frozenset({\"bogus\"})),",
+      "# }",
+      "HOST_TOOLS = {",
+      "    \"claude\": (frozenset({\"Read\"}), frozenset({\"Bash\"})),",
+      "    \"pi\": (",
+      "        frozenset({",
+      "            \"read\",",
+      "            \"grep\",",
+      "        }),",
+      "        frozenset({\"bash\"}),",
+      "    ),",
+      "}",
+    ].join("\n");
+    expect(parseHostTools(source)).toEqual({ readTools: ["grep", "read"], cmdTools: ["bash"] });
+  });
+
+  it("结构变了就报错，不静默返回空集合", () => {
+    expect(() => parseHostTools("OTHER = {}\n")).toThrow(/HOST_TOOLS/);
+    expect(() => parseHostTools("HOST_TOOLS = {\n  \"pi\": (frozenset({\"read\"}), frozenset({\"bash\"})),\n"))
+      .toThrow(/闭合/);
+    const single = "HOST_TOOLS = {\n  \"pi\": (frozenset({\"read\"}),),\n}";
+    expect(() => parseHostTools(single)).toThrow(/两个 frozenset/);
   });
 });

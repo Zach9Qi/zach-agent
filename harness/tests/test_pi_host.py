@@ -147,6 +147,22 @@ class PiStopTest(IsolatedGitTestCase):
             with mock.patch.object(core, "ROOT", repo):
                 self.assertEqual(hook.on_stop("pi", {"cwd": str(repo)}, POLICY), {})
 
+    def test_subagent_stop_gets_no_author_handoff_reminder(self):
+        """扩展把子代理标识透传进 stop 载荷，hook 侧必须据此跳过作者交接提醒。
+
+        未接线时子代理会话会收到作者分支的交接要求，而被要求写的是别人的交接文件。
+        """
+        with tempfile.TemporaryDirectory() as tmp:
+            repo = self._repo(tmp)
+            # 先确认这组载荷下主会话确实会提醒，否则下面的断言等于空转
+            (repo / "README.md").write_text("本轮改动\n", encoding="utf-8")
+            with mock.patch.object(core, "ROOT", repo):
+                self.assertIn("reminder", hook.on_stop("pi", {"cwd": str(repo)}, POLICY))
+                for flag in ({"isSubagent": True}, {"subagent": True}, {"agentType": "explorer"},
+                             {"parentSessionId": "parent-1"}, {"parentConversationId": "conv-0"}):
+                    with self.subTest(flag=flag):
+                        self.assertEqual(hook.on_stop("pi", {"cwd": str(repo), **flag}, POLICY), {})
+
 
 class PiSessionRootTest(IsolatedGitTestCase):
     def test_binds_worktree_cwd_and_ignores_foreign_repo(self):

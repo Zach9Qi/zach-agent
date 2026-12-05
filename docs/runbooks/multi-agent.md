@@ -29,7 +29,7 @@ updated: 2026-12-04
 | Antigravity | `.agents/hooks.json` | SessionStart 注入 | PreToolUse 硬拦 | Stop 拦回合结束 |
 | pi（`@earendil-works/pi-coding-agent`） | `.pi/extensions/hx/index.ts` | 首个 `before_agent_start` 注入 | `tool_call` 返回 `{block: true}` 硬拦 | 下一轮 `before_agent_start` 注入提醒，不硬拦 |
 
-pi 侧的局限：没有能拦截回合结束的事件，交接只提醒；`codemode` 脚本内部的工具调用是否都经过 `tool_call` 未验证；`session_start` 与 `stop` 都会透传子代理标识，但字段名未在真实载荷上核对过，子代理会话仍可能拿到作者交接简报；子代理角色没有 `.pi` 载体（宿主应用的 `agentTypes` 来自应用设置，不读 `.agents/agents/`）。
+pi 侧的局限：没有能拦截回合结束的事件，交接只提醒；`codemode` 脚本内部的工具调用是否都经过 `tool_call` 未验证；`session_start` 与 `stop` 都透传子代理标识，`hook.py` 的 `_is_subagent_session_start` 两侧都会据此跳过作者交接，但字段名未在真实载荷上核对过，pi 若换名子代理会重新拿到作者交接；子代理角色没有 `.pi` 载体（宿主应用的 `agentTypes` 来自应用设置，不读 `.agents/agents/`）。
 
 ## 审查
 - 先让门禁全绿（推荐一次跑完 `python harness/bin/hx.py gate`，或过 pre-push / CI），再调用 reviewer。能用代码查出来的错误不应该留到审查里才发现。

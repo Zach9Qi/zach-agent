@@ -22,6 +22,201 @@ from lib import core  # noqa: E402
 
 FULL = {"frontend": True, "rust": True, "harness": True}
 
+# harness/tests 里静态不可解析的仓库路径读取：解析失败的读取必须据此显式登记，否则守卫直接失败，
+# 免得新增一条读盘写法后守卫静默跳过、改了该文件也不跑 harness 域。
+UNRESOLVED_ALLOWED = {
+    ("test_checks.py", "ROOT / rel"): "rel 是 read() 的形参；调用点传字面量，由 read(\"…\") 分支逐条收集",
+    ("test_checks.py", "ROOT / POLICY['tests']['waivers']"): "policy 运行时加载的字典不可静态求值；上两行已断言取值为 harness/test-waivers.json",
+}
+
+_UNRESOLVED = object()
+# 本文件所在目录相对仓库根的位置；`Path(__file__)` 链按它换算
+_TEST_DIR = ("harness", "tests")
+
+
+def _chain(node: ast.AST) -> tuple[ast.AST, list[ast.AST]]:
+    """把 `a / b / c` 拆成 (根表达式, [b, c])。"""
+    legs: list[ast.AST] = []
+    cur = node
+    while isinstance(cur, ast.BinOp) and isinstance(cur.op, ast.Div):
+        legs.append(cur.right)
+        cur = cur.left
+    return cur, list(reversed(legs))
+
+
+def _module_chains(tree: ast.Module) -> dict[str, tuple[ast.AST, list[ast.AST]]]:
+    """模块级 `NAME = <路径链>` 绑定：读取处只剩常量名时靠它还原字面量。"""
+    chains: dict[str, tuple[ast.AST, list[ast.AST]]] = {}
+    for stmt in tree.body:
+        if isinstance(stmt, ast.Assign) and len(stmt.targets) == 1 and isinstance(stmt.targets[0], ast.Name):
+            chains[stmt.targets[0].id] = _chain(stmt.value)
+    return chains
+
+
+def _file_dir_prefix(root: ast.AST) -> list[str] | None:
+    """`Path(__file__).resolve().parent` / `.parents[N]` 换算成本文件所在目录的仓库相对路径。"""
+    depth = 0  # 相对 harness/tests 向上几层
+    cur = root
+    while True:
+        if isinstance(cur, ast.Call) and not cur.args and not cur.keywords and isinstance(cur.func, ast.Attribute):
+            # `.resolve()` / `.absolute()` 之类无参方法调用不改变路径
+            cur = cur.func.value
+            continue
+        if isinstance(cur, ast.Attribute):
+            if cur.attr == "parent":
+                depth += 1
+            elif cur.attr != "resolve":
+                return None
+            cur = cur.value
+        elif isinstance(cur, ast.Subscript) and isinstance(cur.value, ast.Attribute) and cur.value.attr == "parents":
+            index = cur.slice
+            if not (isinstance(index, ast.Constant) and isinstance(index.value, int)):
+                return None
+            depth += index.value
+            cur = cur.value.value
+        elif (isinstance(cur, ast.Call) and isinstance(cur.func, ast.Name) and cur.func.id == "Path"
+              and len(cur.args) == 1 and isinstance(cur.args[0], ast.Name) and cur.args[0].id == "__file__"):
+            break
+        else:
+            return None
+    # `.parent` 的第一次只到本文件所在目录，再往上才离开 harness/tests
+    levels = max(depth - 1, 0) if depth else 0
+    return list(_TEST_DIR[: max(len(_TEST_DIR) - levels, 0)])
+
+
+def _leg_str(leg: ast.AST, chains: dict[str, tuple[ast.AST, list[ast.AST]]]) -> str | None:
+    if isinstance(leg, ast.Constant) and isinstance(leg.value, str):
+        return leg.value
+    if isinstance(leg, ast.Name) and leg.id in chains:
+        root, legs = chains[leg.id]
+        if not legs and isinstance(root, ast.Constant) and isinstance(root.value, str):
+            return root.value
+    return None
+
+
+def _resolve_parts(root: ast.AST, legs: list[ast.AST],
+                   chains: dict[str, tuple[ast.AST, list[ast.AST]]], depth: int = 0):  # noqa: ANN001
+    """把一条路径链解析成仓库相对路径；返回字符串、None（不是仓库路径）或 `_UNRESOLVED`。"""
+    if isinstance(root, ast.Name):
+        if root.id == "ROOT":
+            prefix: list[str] | None | object = []
+        elif root.id in chains and depth < 8:
+            # 常量自身的腿在前，读取处的腿在后：`EXTENSION` / "index.test.ts" 也要拼进去
+            inner_root, inner_legs = chains[root.id]
+            return _resolve_parts(inner_root, inner_legs + legs, chains, depth + 1)
+        else:
+            return None  # 局部变量、临时仓库、文件句柄：不是仓库内的静态路径
+    else:
+        prefix = _file_dir_prefix(root)
+        if prefix is None:
+            return None
+    assert isinstance(prefix, list)
+    parts = list(prefix)
+    for leg in legs:
+        value = _leg_str(leg, chains)
+        if value is None:
+            return _UNRESOLVED
+        parts.append(value)
+    return "/".join(part for part in parts if part)
+
+
+def repo_rel_paths(source: str, filename: str = "<inline>") -> tuple[set[str], list[tuple[int, str]]]:
+    """扫出源码里读取的仓库相对路径；解析不出的读取单独列出，由 `assert_no_unresolved` 判定放行或失败。"""
+    tree = ast.parse(source, filename=filename)
+    chains = _module_chains(tree)
+    resolved: set[str] = set()
+    unresolved: list[tuple[int, str]] = []
+    for node in ast.walk(tree):
+        if not isinstance(node, ast.Call):
+            continue
+        receiver: ast.AST | None = None
+        if isinstance(node.func, ast.Name) and node.func.id == "read" and node.args:
+            first = node.args[0]
+            if isinstance(first, ast.Constant) and isinstance(first.value, str):
+                resolved.add(first.value)
+            continue
+        if isinstance(node.func, ast.Attribute) and node.func.attr in ("read_text", "read_bytes"):
+            receiver = node.func.value
+        elif (isinstance(node.func, ast.Attribute) and node.func.attr == "read_json"
+              and isinstance(node.func.value, ast.Name) and node.func.value.id == "core" and node.args):
+            receiver = node.args[0]
+        if receiver is None:
+            continue
+        rel = _resolve_parts(*_chain(receiver), chains)
+        if rel is _UNRESOLVED:
+            unresolved.append((node.lineno, ast.unparse(receiver)))
+        elif rel is not None and rel != "":
+            resolved.add(rel)
+    return resolved, unresolved
+
+
+def assert_no_unresolved(filename: str, unresolved: list[tuple[int, str]]) -> None:
+    for lineno, expr in unresolved:
+        if (filename, expr) in UNRESOLVED_ALLOWED:
+            continue
+        raise AssertionError(
+            f"{filename}:{lineno} 读取的仓库路径静态解析不出来：{expr}。"
+            "请在 repo_rel_paths 里支持该写法，或在 UNRESOLVED_ALLOWED 登记理由。"
+        )
+
+
+class RepoRelPathsTest(unittest.TestCase):
+    """扫描器自身的用例：仓库文件读取的解析规则写死在源码模式上，改规则必须先改这里。"""
+
+    def test_inline_chain(self):
+        resolved, unresolved = repo_rel_paths('(ROOT / "docs" / "a.md").read_text(encoding="utf-8")\n')
+        self.assertEqual((resolved, unresolved), ({"docs/a.md"}, []))
+
+    def test_module_level_constant_chain(self):
+        """模块级常量是最容易漏掉的写法：常量名出现在读取处，字面量在别处。"""
+        source = (
+            'ROOT = Path(__file__).resolve().parents[2]\n'
+            'EXTENSION = ROOT / ".pi" / "extensions" / "hx" / "index.ts"\n'
+            'def test_x(self):\n'
+            '    EXTENSION.read_text(encoding="utf-8")\n'
+        )
+        self.assertEqual(repo_rel_paths(source), ({".pi/extensions/hx/index.ts"}, []))
+
+    def test_constant_aliasing_another_constant(self):
+        source = (
+            'BASE = ROOT / "harness"\n'
+            'POLICY_FILE = BASE / "policy.json"\n'
+            'core.read_json(POLICY_FILE)\n'
+            'core.read_json(ROOT / "AGENTS.md")\n'
+        )
+        self.assertEqual(repo_rel_paths(source), ({"harness/policy.json", "AGENTS.md"}, []))
+
+    def test_file_relative_path_counts_as_repo_path(self):
+        """`Path(__file__)` 链也要解析：fixtures 目录一旦挪出 harness/ 就会漏掉 harness 域。"""
+        source = 'FIXTURE = Path(__file__).resolve().parent / "fixtures" / "x.jsonl"\nFIXTURE.read_text()\n'
+        self.assertEqual(repo_rel_paths(source), ({"harness/tests/fixtures/x.jsonl"}, []))
+
+    def test_unresolvable_root_chain_is_reported(self):
+        """不可静态求值的腿（下标、形参）必须报出来，由调用方决定放行还是失败。"""
+        for expr in ('(ROOT / POLICY["tests"]["waivers"]).read_text()', "(ROOT / rel).read_text()"):
+            with self.subTest(expr=expr):
+                resolved, unresolved = repo_rel_paths(expr + "\n")
+                self.assertEqual(resolved, set())
+                self.assertEqual(len(unresolved), 1)
+                self.assertIn("ROOT", unresolved[0][1])
+
+    def test_non_repo_paths_are_ignored(self):
+        """临时仓库、文件句柄、目录遍历都不是仓库路径，报出来只会制造噪音。"""
+        source = (
+            '(repo / "docs" / "README.md").read_text()\n'
+            'path.read_text()\n'
+            'test_file.read_text()\n'
+            'f.read_text()\n'
+        )
+        self.assertEqual(repo_rel_paths(source), (set(), []))
+
+    def test_unregistered_unresolved_read_fails_the_guard(self):
+        resolved, unresolved = repo_rel_paths('(ROOT / POLICY["x"]).read_text()\n', "test_unknown.py")
+        with self.assertRaises(AssertionError) as ctx:
+            assert_no_unresolved("test_unknown.py", unresolved)
+        self.assertIn("UNRESOLVED_ALLOWED", str(ctx.exception))
+        self.assertEqual(resolved, set())
+
 
 class ClassifyPathsTest(unittest.TestCase):
     def test_docs_only_skips_heavy_domains(self):
@@ -47,9 +242,6 @@ class ClassifyPathsTest(unittest.TestCase):
             "package.json",
             "bun.lock",
             "bunfig.toml",
-            "tsconfig.json",
-            "tsconfig.node.json",
-            "tsconfig.e2e.json",
             "vitest.config.ts",
             "eslint.config.js",
             "playwright.config.ts",
@@ -139,6 +331,15 @@ class ClassifyPathsTest(unittest.TestCase):
                     {"frontend": True, "rust": False, "harness": True},
                 )
 
+    def test_tsconfigs_read_by_harness_tests_run_both_domains(self):
+        """tsconfig 覆盖守卫直接读这几个配置：只跑前端域会漏掉守卫自身的回归。"""
+        for path in ("tsconfig.json", "tsconfig.node.json", "tsconfig.pi.json", "tsconfig.e2e.json"):
+            with self.subTest(path=path):
+                self.assertEqual(
+                    ci_scope.classify_paths([path]),
+                    {"frontend": True, "rust": False, "harness": True},
+                )
+
     def test_every_typescript_file_is_covered_by_a_tsconfig(self):
         """结构守卫：仓库里的每个 .ts/.tsx 都必须落在某个 tsconfig 的 include 里，否则它没有任何静态检查。"""
         configs = ("tsconfig.json", "tsconfig.node.json", "tsconfig.pi.json", "tsconfig.e2e.json")
@@ -179,47 +380,16 @@ class ClassifyPathsTest(unittest.TestCase):
         """结构守卫：凡被 harness/tests 直接读取断言的仓库静态文件，变更时必须触发 harness=True。"""
         checked_paths: set[str] = set()
 
-        def extract_root_rel(node: ast.AST) -> str | None:
-            parts: list[str] = []
-            cur = node
-            while isinstance(cur, ast.BinOp) and isinstance(cur.op, ast.Div):
-                if not (isinstance(cur.right, ast.Constant) and isinstance(cur.right.value, str)):
-                    return None
-                parts.append(cur.right.value)
-                cur = cur.left
-            if isinstance(cur, ast.Name) and cur.id == "ROOT" and parts:
-                return "/".join(reversed(parts))
-            return None
-
         for test_file in sorted((ROOT / "harness" / "tests").glob("test_*.py")):
             if test_file.name == "test_ci_scope.py":
                 continue  # 本文件断言的是分类器本身，跳过以免自指
-            tree = ast.parse(test_file.read_text(encoding="utf-8"))
-            for node in ast.walk(tree):
-                if not isinstance(node, ast.Call):
-                    continue
-                if isinstance(node.func, ast.Name) and node.func.id == "read" and node.args:
-                    arg = node.args[0]
-                    if isinstance(arg, ast.Constant) and isinstance(arg.value, str):
-                        checked_paths.add(arg.value)
-                elif isinstance(node.func, ast.Attribute) and node.func.attr in ("read_text", "read_bytes"):
-                    # （ROOT / "x").read_text()：没有位置参数，参数全在关键字里
-                    rel = extract_root_rel(node.func.value)
-                    if rel:
-                        checked_paths.add(rel)
-                elif (
-                    isinstance(node.func, ast.Attribute)
-                    and node.func.attr == "read_json"
-                    and isinstance(node.func.value, ast.Name)
-                    and node.func.value.id == "core"
-                    and node.args
-                ):
-                    rel = extract_root_rel(node.args[0])
-                    if rel:
-                        checked_paths.add(rel)
+            resolved, unresolved = repo_rel_paths(test_file.read_text(encoding="utf-8"), test_file.name)
+            checked_paths |= resolved
+            assert_no_unresolved(test_file.name, unresolved)
 
         # 确认扫描器确实抓到了已知跨目录被测文件（防止 AST 模式失效导致空转通过）
-        for expected in ("AGENTS.md", ".gitignore", "Cargo.toml", "docs/runbooks/multi-agent.md", ".githooks/pre-push"):
+        for expected in ("AGENTS.md", ".gitignore", "Cargo.toml", "docs/runbooks/multi-agent.md", ".githooks/pre-push",
+                         ".pi/extensions/hx/index.ts"):
             self.assertIn(expected, checked_paths)
         for path in sorted(checked_paths):
             self.assertTrue(
