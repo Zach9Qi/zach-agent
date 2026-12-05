@@ -6,7 +6,6 @@
   hx check commits [--range R]      检查分支上的全部提交信息（CI 调用）
   hx gate [--base REF]              唯一的本地门禁：按变更域跑检查（pre-push 调用，也可手跑）
   hx gate --staged --fast           按暂存域只跑 lint/typecheck/rs-fmt 与秒级检查（pre-commit 调用）
-  hx worktree add|list|remove       管理多会话并行的独立 git worktree
   hx sync-agents [--check]          从 harness/agents/ 生成 .claude/agents 与 .agents/agents
   hx setup                          设置 core.hooksPath=.githooks 并同步子代理
 """
@@ -23,7 +22,7 @@ from pathlib import Path
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 
 import ci_scope  # noqa: E402
-from lib import checks, core, worktree  # noqa: E402
+from lib import checks, core  # noqa: E402
 from lib.core import HxError  # noqa: E402
 
 GEN_NOTE = "<!-- 由 `hx sync-agents` 从 harness/agents/ 生成，不要手改。 -->\n\n"
@@ -40,30 +39,47 @@ def render_agents() -> dict[Path, str]:
     out = {}
     for name, spec in roles.items():
         body = (core.HARNESS / "agents" / f"{name}.md").read_text(encoding="utf-8")
-        c = spec["claude"]
-        effort = f"effort: {c['effort']}\n" if c.get("effort") else ""
-        out[core.ROOT / ".claude" / "agents" / f"{name}.md"] = (
-            f"---\nname: {name}\ndescription: {_q(spec['description'])}\ntools: {c['tools']}\nmodel: {c['model']}\n"
-            f"{effort}---\n" + GEN_NOTE + body)
-        a = spec["agy"]
-        tools = "".join(f"  - {x}\n" for x in a["tools"])
-        out[core.ROOT / ".agents" / "agents" / f"{name}.md"] = (
-            f"---\nname: {name}\ndescription: {_q(spec['description'])}\ntools:\n{tools}"
-            f"model: {a['model']}\nsubagent: true\nmainAgent: {str(a.get('mainAgent', False)).lower()}\n"
-            f"commandExecutionPolicy: {a.get('commandExecutionPolicy', 'sandbox')}\n---\n"
-            + GEN_NOTE + body)
+        c = spec.get("claude")  # 为空表示 Claude 侧用内置角色，不生成自定义定义
+        if c:
+            effort = f"effort: {c['effort']}\n" if c.get("effort") else ""
+            out[core.ROOT / ".claude" / "agents" / f"{name}.md"] = (
+                f"---\nname: {name}\ndescription: {_q(spec['description'])}\ntools: {c['tools']}\nmodel: {c['model']}\n"
+                f"{effort}---\n" + GEN_NOTE + body)
+        a = spec.get("agy")
+        if a:
+            tools = "".join(f"  - {x}\n" for x in a["tools"])
+            out[core.ROOT / ".agents" / "agents" / f"{name}.md"] = (
+                f"---\nname: {name}\ndescription: {_q(spec['description'])}\ntools:\n{tools}"
+                f"model: {a['model']}\nsubagent: true\nmainAgent: {str(a.get('mainAgent', False)).lower()}\n"
+                f"commandExecutionPolicy: {a.get('commandExecutionPolicy', 'sandbox')}\n---\n"
+                + GEN_NOTE + body)
     return out
+
+
+def _orphan_generated(expected: dict[Path, str]) -> list[Path]:
+    """生成目录里带生成标记、却已不在 roles.json 中的文件（角色被删或改为内置后遗留）。"""
+    found = []
+    for d in (core.ROOT / ".claude" / "agents", core.ROOT / ".agents" / "agents"):
+        for p in sorted(d.glob("*.md")) if d.is_dir() else []:
+            if p not in expected and GEN_NOTE.strip() in p.read_text(encoding="utf-8", errors="replace"):
+                found.append(p)
+    return found
 
 
 def cmd_sync_agents(check: bool) -> int:
     stale = []
-    for path, content in render_agents().items():
+    expected = render_agents()
+    for path, content in expected.items():
         cur = path.read_text(encoding="utf-8") if path.exists() else None
         if cur != content:
             stale.append(path.relative_to(core.ROOT).as_posix())
             if not check:
                 path.parent.mkdir(parents=True, exist_ok=True)
-                path.write_text(content, encoding="utf-8")
+                path.write_text(content, encoding="utf-8", newline="\n")
+    for path in _orphan_generated(expected):
+        stale.append(path.relative_to(core.ROOT).as_posix())
+        if not check:
+            path.unlink()
     if check and stale:
         print("子代理定义与 harness/agents/ 不一致：" + ", ".join(stale) + "。运行 `hx sync-agents`。")
         return 1
@@ -216,26 +232,6 @@ def cmd_gate(args) -> int:
     return 0
 
 
-def cmd_worktree(args) -> int:
-    if args.action == "list":
-        items = worktree.list_worktrees()
-        for item in items:
-            tag = " [主工作区]" if item["is_primary"] else ""
-            print(f"{item['branch']} ({item['head']}){tag} -> {item['path']}")
-        return 0
-    if args.action == "add":
-        path, branch, created = worktree.add_worktree(args.branch, base=args.base, dest=args.path)
-        mode = "新建分支" if created else "挂载已有分支"
-        print(f"已创建 worktree（{mode}）：{branch} -> {path}")
-        print("提示：纯 Rust/文档任务无需安装 node_modules；涉及前端改动时在该目录运行一次 `bun install`。")
-        print("提示：Windows 若主工作区运行着 tauri dev 导致 target/ 被锁，可复用 `$env:CARGO_TARGET_DIR = \"$env:TEMP\\zach-agent-alt-target\"` 避免每任务冷编译。")
-        return 0
-    path, branch = worktree.remove_worktree(args.target, force=args.force)
-    print(f"已移除 worktree：{branch} -> {path}")
-    print(f"提示：若分支已合并，可运行 `git branch -d {branch}`。")
-    return 0
-
-
 def cmd_setup() -> int:
     core.git("config", "core.hooksPath", ".githooks")
     for name in ("pre-commit", "commit-msg", "pre-push"):
@@ -259,16 +255,6 @@ def main(argv: list[str] | None = None) -> int:
     gt.add_argument("--base")
     gt.add_argument("--staged", action="store_true", help="按暂存区路径判定变更域（pre-commit）")
     gt.add_argument("--fast", action="store_true", help="跳过单测、clippy 与 harness 自测")
-    wt = sub.add_parser("worktree")
-    wt_sub = wt.add_subparsers(dest="action", required=True)
-    wt_add = wt_sub.add_parser("add")
-    wt_add.add_argument("branch")
-    wt_add.add_argument("--base")
-    wt_add.add_argument("--path")
-    wt_sub.add_parser("list")
-    wt_rm = wt_sub.add_parser("remove")
-    wt_rm.add_argument("target")
-    wt_rm.add_argument("--force", action="store_true")
     sa = sub.add_parser("sync-agents")
     sa.add_argument("--check", action="store_true")
     sub.add_parser("setup")
@@ -278,8 +264,6 @@ def main(argv: list[str] | None = None) -> int:
             return cmd_check(args)
         if args.cmd == "gate":
             return cmd_gate(args)
-        if args.cmd == "worktree":
-            return cmd_worktree(args)
         if args.cmd == "sync-agents":
             return cmd_sync_agents(args.check)
         return cmd_setup()

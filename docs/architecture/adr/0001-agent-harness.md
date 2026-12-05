@@ -1,11 +1,11 @@
 ---
 status: superseded
-updated: 2026-11-30
+updated: 2026-12-05
 ---
 
 # ADR-0001 AI 长期自主迭代的 harness 设计
 
-> 已被 [ADR-0004](0004-harness-slimming.md) 部分替代：状态机、回执、Stop/SessionStart/PostToolUse 钩子、受保护路径自锁、强制跨模型审查与 ci-gate 均已移除。下文保留作为历史记录。
+> 已被 [ADR-0004](0004-harness-slimming.md) 与 [ADR-0016](0016-harness-v3.md) 替代。下文保留作为历史记录。
 
 ## 背景
 
@@ -18,7 +18,7 @@ updated: 2026-11-30
 5. 怎么在没有人逐行看代码的情况下守住质量、防止回归。
 6. 人站在哪一层、在哪些点介入。
 
-调研结论（来源与原文要点见 [调研摘要](../../research/2026-11-harness-research.md)）可以归成一句话：**能用命令机械判定的，绝不交给模型自觉**；模型只负责需要判断力的部分，而且它的判断要有外部证据支撑，并由另一个模型复核。
+调研结论（来源与原文要点见 [调研摘要](../../archive/2026-11-harness-research.md)）可以归成一句话：**能用命令机械判定的，绝不交给模型自觉**；模型只负责需要判断力的部分，而且它的判断要有外部证据支撑，并由另一个模型复核。
 
 ## 决策
 
@@ -108,7 +108,7 @@ Anthropic 在应用开发 harness 里观察到：开箱即用的 Claude 做 QA �
 
 ### 7. 人类的位置
 
-人类只做五件事（详见 [人类指南](../../runbooks/human-guide.md)）：
+人类只做五件事（详见 [操作手册](../../runbooks/README.md)）：
 
 1. 写产品愿景和优先级（docs/product/vision.md）。
 2. 处理收件箱：`human_gate` 的 spec 审批、熔断的任务、高风险 PR 加标签。

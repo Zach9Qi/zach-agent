@@ -1,6 +1,6 @@
 ---
 name: planner
-description: "规划者：把人类的高层意图拆成 spec（docs/specs/）、任务表条目和执行计划。新功能立项、需求变更、任务过大需要拆分时使用。不写产品代码。"
+description: "规划者：把人类的高层意图拆成 spec（docs/specs/）、任务表条目和执行计划。高风险契约批次、新功能立项或任务过大需要拆分时使用（中低风险任务由主会话直接写 spec）。不写产品代码。"
 tools:
   - view_file
   - grep_search

@@ -1,13 +1,13 @@
 ---
-status: accepted
-updated: 2026-11-30
+status: superseded
+updated: 2026-12-05
 ---
 
 # ADR-0004 harness 瘦身：回归原生 Git/CI 门禁
 
 替代 [ADR-0001](0001-agent-harness.md) 中的状态机、回执、本地自锁与强制跨模型审查部分。机械检查（slop、测试完整性、文档健康、提交信息格式）与子代理定义保留。
 
-> 补充：跨会话交接先由 [ADR-0005](0005-branch-isolated-session-handoff.md) 补回，现已由 [ADR-0016](0016-harness-v3.md) 改为 git 即交接；状态机、回执与写路径自锁仍保持移除。
+> 已被 [ADR-0016](0016-harness-v3.md) 替代：本地门禁收口到 `hx gate`、守卫原生权限优先、交接改为 git 即交接、子代理与 worktree 精简均合并至 ADR-0016。下文保留作为历史记录。
 
 ## 背景
 ADR-0001 的 harness 跑完 T-001、T-002 两个任务后，仪式成本超过了收益：

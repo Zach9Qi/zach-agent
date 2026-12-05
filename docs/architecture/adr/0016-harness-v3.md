@@ -3,58 +3,64 @@ status: accepted
 updated: 2026-12-05
 ---
 
-# ADR-0016 harness v3：git 即交接与轻量化
+# ADR-0016 harness v3：轻量化设计总纲
 
-替代 [ADR-0005](0005-branch-isolated-session-handoff.md)。本 ADR 按 harness 轻量化方案（2026-12-05）分批落地，目前覆盖第 1 批“交接与 Stop”、第 2 批“守卫”和第 3 批“门禁与文档”；子代理、worktree 与审查分级在后续批次补进本文件，届时一并替代 ADR-0001、ADR-0004。
+替代 [ADR-0001](0001-agent-harness.md)、[ADR-0004](0004-harness-slimming.md) 与 [ADR-0005](0005-branch-isolated-session-handoff.md)，作为当前唯一的 harness 架构决策记录（按 2026-12-05 轻量化方案第 1~4 批落地；第 5 批“审查按风险分级”待本版稳定、跑完 2~3 个任务后再评估补入）。
 
 ## 背景
-ADR-0005 的交接闭环在 M1（11-29 至 12-05）期间的实际成本：
-- 交接与 Stop 相关代码约 1,200 行、测试约 2,200 行，占 harness 代码加测试的一半左右。
-- 第一次瘦身后的 19 个 harness/CI 提交里，至少 8 个在修交接与 Stop 的误拦和边界（回合边界解析、只读命令白名单、cwd 漂移、reflog 时间比较、错名文件检测）。reviewer 在这部分代码里报了 1 个 blocker、13 个 major，全部是 harness 自身缺陷。
-- 两侧共写交接文件约 190 次，Stop 强制续跑至少 29 次，用户 3 次明确抱怨“只问了个问题就要写交接”。
-
-根因是 Stop 试图在“已提交但交接更旧”这种低价值情况下也拦截，于是必须猜“本轮做了什么”，边界情况没有尽头。已经提交、已经开 PR 的进展，提交信息、PR 描述与 spec 状态本身就是交接。
+经过 M1（2026-11-29 至 2026-12-05，100 条提交）的实战复盘：
+- 真正产生质量的是三件事：**机械门禁**（lint/类型/格式/单测/clippy/分层结构测试/design-guard/tests-integrity）、**独立静态 reviewer**（75 份审查产出 17 blocker、107 major）与 **spec + 验收项**。
+- 消耗最大且不产生质量的是执行层的“交接 + Stop 钩子 + 正则守卫 + 双 CLI 对齐 + 冗余角色/包装”：
+  - ADR-0005 交接与 Stop 代码约 1,230 行、测试约 2,200 行，占 harness 总量一半；第一次瘦身（ADR-0004）后仍有 19 个 harness/CI 提交，其中至少 8 个在修交接和 Stop 误拦，reviewer 在这部分报了 1 个 blocker、13 个 major；两侧共写交接约 190 次、强制续跑至少 29 次。
+  - `policy.json` 里单条合并锁正则长达约 900 字符；本地门禁在 `pre-commit`、`pre-push`、`hx gate` 三处重复实现；`docs/specs/README.md` 与 frontmatter 双源同步在并行 PR 中频发冲突；6 个子代理角色里有 3 个基本不用（`gardener` 0 次、`implementer` 0 次、`evaluator` 1 次）；`hx worktree` 仅包装原生 `git worktree`。
+- 变重的根因是棘轮效应：每出一次问题就加规则、测试与文档措辞断言，却不删除旧机制。
 
 ## 决策
-1. **git 即交接**：会话结束前，未提交的改动二选一：提交到任务分支（WIP 提交可以，squash 合并会抹平），或写 `.handoffs/<分支slug>.md`（≤ 20 行，只写未提交改动的意图、卡点和下一步，模板 [handoff.md](../../../harness/templates/handoff.md)）。待人类决定的事项写进 PR 描述或 spec“待澄清”。
-2. **SessionStart 只读简报**（[handoff.py](../../../harness/bin/lib/handoff.py) `build_brief`）：当前分支与对应 PR 号（`gh` 可用时，5 秒超时）、未提交的已跟踪改动数、本分支相对 main 的最近 3 条提交（main 上为最近 3 条）、按任务表顺序的前 3 个未完成任务（状态取 spec frontmatter）、分支名匹配到的当前任务，交接文件存在就整段附上，不做摘要或截断。子代理不注入。
-3. **Stop 只管未提交的半成品**（`stop_check`）：
+1. **入口地图、无状态机与合并授权**（继承自 ADR-0001/0004）：
+   - `AGENTS.md` 重写为约 30 行的工作地图与红线（预算 ≤ 60 行 / 3,000 字符），`CLAUDE.md` 以 `@AGENTS.md` 复用并附 2 行 Claude 专属说明；`docs/` 是系统记录，操作手册合并为单页 [docs/runbooks/README.md](../../runbooks/README.md)，历史调研归档于 [docs/archive/2026-11-harness-research.md](../../archive/2026-11-harness-research.md)。
+   - 不维护 `harness/state/` 状态机、验证回执或本地写路径自锁（移除 `HX_UNLOCK_HARNESS`）。CI 全绿且需审查的已获 reviewer approve 后，代理锁定 40 位 HEAD SHA 自行 squash 合并；**发布 PR、放宽门禁或守卫（删减门禁命令、放宽 `policy.json`/`.claude/settings.json`/`.agents/hooks.json` 规则、新增 `test-waivers` 豁免或放宽合并授权）或 PR 写明须人类拍板**时交人类合并。
+2. **git 即交接**（第 1 批）：会话结束前，未提交的改动二选一：提交到任务分支（WIP 提交可以，squash 合并会抹平），或写 `.handoffs/<分支slug>.md`（≤ 20 行，只写未提交改动的意图、卡点和下一步，模板 [handoff.md](../../../harness/templates/handoff.md)）。已提交的进展看提交信息、PR 描述与 spec 状态；待人类决定的事项写进 PR 描述或 spec“待澄清”。
+3. **SessionStart 只读简报**（[handoff.py](../../../harness/bin/lib/handoff.py) `build_brief`）：当前分支与对应 PR 号（`gh` 可用时，5 秒超时）、未提交的已跟踪改动数、本分支相对 main 的最近 3 条提交（main 上为最近 3 条）、按任务表顺序的前 3 个未完成任务（状态取 spec frontmatter）、分支名匹配到的当前任务，交接文件存在就整段附上，不做摘要或截断。子代理不注入。
+4. **Stop 只管未提交的半成品**（`stop_check`）：
    - Claude `stop_hook_active`、Antigravity `continuationActive`/`fullyIdle=false`/非正常终止、本轮已拦过一次、子代理 → 放行；
-   - 没有未提交的已跟踪文件改动 → 放行（未跟踪文件不算，避免别处留下的草稿让每次问答都被拦）；
-   - 交接文件存在且修改时间不早于所有改动文件 → 放行；
+   - 没有未提交的已跟踪文件改动 → 放行（未跟踪文件不算，避免别处留下的草稿让纯问答被拦）；
+   - 交接文件存在且修改时间不早于所有改动文件（已删除路径取最近一级仍存在的父目录 mtime）→ 放行；
    - 否则拦一次，提示提交或写交接，并给出交接文件路径。
    不解析会话日志里的回合边界，没有只读命令白名单，不比较提交时间或 reflog。
-4. **工作区定位**：Claude 用载荷 `cwd`、Antigravity 用唯一的 `workspacePaths`，经 `git rev-parse --show-toplevel` 解析，并校验与钩子所在检出属于同一仓库，否则保持钩子所在检出。
-5. 删除 `hx handoff` 全部子命令（`--full/--all/--path/--prune`）。
+5. **工作区定位与删除 `hx handoff`**：Claude 用载荷 `cwd`、Antigravity 用唯一的 `workspacePaths`，经 `git rev-parse --show-toplevel` 解析并校验与钩子所在检出属于同一仓库，否则保持钩子所在检出；删除 `hx handoff` 全部子命令（`--full/--all/--path/--prune`）。
 6. **守卫原生权限优先**（第 2 批）：
    - Claude 先由 `.claude/settings.json` 的 `deny` 拦截：密钥读取（Read 规则同时作用于 Grep/Glob）、`git push --force*`/`git push *--force*`、`git reset --hard*`、`*--no-verify*`、`git commit -n*`、`gh pr merge *--admin*`。
    - 两种 CLI 共用的钩子兜底只留 6 条单行正则（`policy.json`）：`no-verify`、`force-push`、`push-main`、`reset-hard`、`rm-root`、`secrets-shell`，每条不超过 200 字符。
-   - 合并锁从约 900 字符的正则改为 [guard.py](../../../harness/bin/lib/guard.py) 里约 10 行的可读判定：`gh pr merge` 所在语句必须带 40 位十六进制的 `--match-head-commit`，且不得带 `--admin`；`gh` 与 `pr`、`pr` 与 `merge` 之间只认选项，其他子命令参数里出现 merge 一词不算合并。
-   - 删除 `unsafe-ps-chain` 与配套的 PowerShell 引号剥离：`;` 前的检查失败时，`git commit` 仍会触发 pre-commit 门禁。
-   - 搜索 glob 的密钥判定从约 270 行的字符区间 DP 改为按路径段 fnmatch：glob 能匹配密钥样本、却匹配不到同形的中性对照（如 `x.pem` 对 `x.txt`）才拒绝；后缀规则的样本沿用 glob 字面前缀，并在前缀的每个字面点处截断再试（`prod.k?y` 对 `prod.key`）。guard.py 从 381 行降到 116 行。
+   - 合并锁改为 [guard.py](../../../harness/bin/lib/guard.py) 里约 10 行的可读判定：`gh pr merge` 所在语句必须带 40 位十六进制的 `--match-head-commit`，且不得带 `--admin`；`gh` 与 `pr`、`pr` 与 `merge` 之间只认选项。
+   - 删除 `unsafe-ps-chain` 与配套的 PowerShell 引号剥离；搜索 glob 的密钥判定改为按路径段 fnmatch + 同形中性对照（含字面前缀含点截断），`guard.py` 降到 116 行。
 7. **本地门禁单源化**（第 3 批）：
-   - [hx.py](../../../harness/bin/hx.py) 的 `hx gate` 成为唯一的本地门禁实现，复用 [ci_scope.py](../../../harness/bin/ci_scope.py) 的 `classify_paths`；子工具进程统一清除 git 钩子注入的仓库定位环境变量（`GIT_DIR`、`GIT_INDEX_FILE` 等），避免临时仓库夹具被劫持。
+   - [hx.py](../../../harness/bin/hx.py) 的 `hx gate` 成为唯一的本地门禁实现，复用 [ci_scope.py](../../../harness/bin/ci_scope.py) 的 `classify_paths`；子工具进程统一清除 git 钩子注入的仓库定位环境变量（`GIT_DIR`、`GIT_INDEX_FILE` 等），Windows 下 `target/debug/zach-agent.exe` 被锁时自动复用 `%TEMP%\zach-agent-alt-target`。
    - `.githooks/pre-commit` 只做 `exec "$PY" harness/bin/hx.py gate --staged --fast`（按暂存域跑 `fe-lint`/`fe-typecheck`/`rs-fmt`，每次都跑 `slop`/`tests`/`docs`；空暂存回退全量静态检查，`--no-renames` 防止跨目录重命名漏域）。
-   - `.githooks/pre-push` 保留禁推 main，随后 `exec "$PY" harness/bin/hx.py gate`（按相对基线变更域跑全量单测、clippy、harness 自测、子代理同步及 `slop`/`tests`/`docs`/`pr-size`）。
-   - 删除 `ci_scope.py` 仅供 shell 钩子使用的 `--mode`、`--format shell`、`staged_paths` 与 `resolve_local_scope`；CI 保持双平台按域跳过。
+   - `.githooks/pre-push` 保留禁推 main，随后 `exec "$PY" harness/bin/hx.py gate`（按相对基线变更域跑全量单测、clippy、harness 自测、子代理同步及 `slop`/`tests`/`docs`/`pr-size`）。CI 保持双平台按域跳过。
 8. **任务状态单一真相源与删除措辞测试**（第 3 批）：
-   - 任务状态只写在各 spec 的 frontmatter `status`；[docs/specs/README.md](../../specs/README.md) 去掉“状态”列（只留任务、规格、风险、依赖），删除 `hx sync-specs` 与任务表一致性检查，消除并行 PR 表格冲突。
-   - 删除单批 3 份 spec 上限、UI spec 截图措辞与 `max_active_exec_plans` 机械检查（`checks.py` 降到 190 行）；保留文档预算、链接、孤立文档、slop、测试完整性、提交信息与 `pr-size` 软提示。
-   - 删除锁定文档原文与钩子脚本命令字符串的测试（`NativeGatesTest`、`AgentsTest` 与 `ConfigParityTest` 中的文档措辞断言），改为只测行为与配置。
+   - 任务状态只写在各 spec 的 frontmatter `status`；[docs/specs/README.md](../../specs/README.md) 去掉“状态”列，删除 `hx sync-specs` 与任务表一致性检查，消除并行 PR 表格冲突。
+   - 删除单批 3 份 spec 上限、UI spec 截图措辞与 `max_active_exec_plans` 机械检查；保留文档预算、链接、孤立文档、slop、测试完整性、提交信息（不要求 Task trailer）与 `pr-size` 软提示。
+   - 删除锁定文档原文与钩子脚本命令字符串的测试，改为只测行为与配置。
+9. **独立静态审查**（继承自 ADR-0004）：门禁全绿后按需调用 `reviewer`，不跑构建与测试，对照 spec 推演语义、测试约束力与失败场景；可由机器拦住的缺陷填 `gate_gap`；Claude 保持 `effort: high`、Antigravity 保持 `pro`；approve 仅余 minor 即停，最多 3 轮；普通纯文档改动不审；跨模型审查可选。
+10. **子代理精简与 worktree 去包装**（第 4 批）：
+    - 子代理角色从 6 个精简为 3 个（唯一真相源 `harness/agents/roles.json` + prompt）：`planner`（Opus / pro，高风险契约批次用，中低风险主会话直接写 spec）、`explorer`（Claude 用内置 `Explore` 不生成自定义文件，Antigravity 用 `flash`）、`reviewer`（Opus `effort: high` / pro）。删除 `gardener`、`evaluator`、`implementer`（Claude 侧并行实现传 `model: sonnet`；UI 亮/暗截图默认由 `e2e/*.spec.ts` 产出，复杂交互由主会话用内置浏览器验收）。`hx sync-agents` 自动检测并清理 `.claude/agents/`、`.agents/agents/` 中已删除角色的遗留生成文件。
+    - 删除 `hx worktree` 包装（`harness/bin/lib/worktree.py` 及 `test_worktree.py`），改用原生 `git worktree` 与 Claude `EnterWorktree`。
+11. **防止再次变重**：里程碑中途冻结 harness（只修阻塞性 bug），其余改进记入 [harness-backlog.md](../../exec-plans/harness-backlog.md) 且必须写清“替换/删除什么”，里程碑结束统一处理并复核规则命中率；行为用测试锁、流程用文档写，不再用测试锁文档措辞。
 
 ## 备选方案与放弃原因
-- **继续修补 ADR-0005 的判定**：每个边界都能修，但修复本身在增加体积，这正是 ADR-0004 已经指出过的循环。
-- **完全去掉 Stop 钩子**：有未提交半成品时没有任何提醒，下一个会话可能在不知情的情况下覆盖或丢弃。保留一条最便宜的规则即可覆盖这个真实风险。
-- **把未跟踪文件也算进去**：新建文件的半成品会漏拦，但用户或其他工具留下的草稿会让纯问答也被拦，后者正是 M1 抱怨最多的情况。
+- **继续修补 ADR-0005 的判定**：每个边界都能修，但修复本身在增加体积，重演 ADR-0004 指出的循环。
+- **完全去掉 Stop 钩子**：有未提交半成品时没有提醒，下个会话可能误覆盖或丢弃；保留一条只看已跟踪改动 mtime 的便宜规则即可兜底。
+- **把未跟踪文件也算进 Stop**：别处留下的草稿会让纯问答反复被拦；未跟踪文件留在磁盘上，`git status` 可见。
+- **保留 `implementer`/`evaluator`/`gardener` 与 `hx worktree`**：M1 实测几乎零使用，却增加同步与文档维护负担，原生能力已足够覆盖。
 
 ## 后果（好的和坏的）
-- 好：纯问答在干净工作区永远不被拦；在别人留下的脏工作区里问答，若对方已写交接也不被拦。交接与 Stop 代码从约 1,230 行降到约 320 行，自测从约 2,200 行降到约 210 行。
-- 坏：“已提交但下一步计划只在脑子里”的情况不再强制记录，新会话要多读 git log 和 PR。应对：简报自带本分支提交与 PR 号；多步计划写在 spec 或执行计划；WIP 提交信息写清下一步。
-- 坏：只新建了未跟踪文件就结束会话时不会被拦；这些文件仍在磁盘上，下个会话 `git status` 可见。
-- 坏（守卫）：Antigravity 侧没有原生 deny，钩子正则是唯一一层本地拦截，少见写法（如 `git -C . push --force`）可能漏过；远端仍有分支保护拒绝强推和直推 main。PowerShell 里无保护 `;` 串联不再被拦，只剩 AGENTS.md 的文字约定。
-- 坏（门禁与文档）：单批 spec 数量、UI spec 亮/暗截图要求与跨文档同步措辞不再由机械检查拦截，退回文档指南与审查判断；`docs/specs/README.md` 本身不再展示状态列，需看 SessionStart 简报或各 spec frontmatter。
+- 好：纯问答在干净工作区永远不被拦；harness 生产代码从约 2,720 行降到约 1,230 行，自测从约 3,840 行降到约 1,460 行，子代理从 6 个减到 3 个，操作手册与 harness ADR 各收敛为单份。
+- 坏：“已提交但下一步只在脑子里”的情况不再强制写交接；应对：简报自带本分支提交与 PR 号，多步计划写在 spec 或执行计划，WIP 提交写清下一步。
+- 坏（守卫）：Antigravity 侧没有原生 deny，钩子正则是唯一本地拦截，少见写法可能漏过；远端分支保护仍拒绝强推与直推 main。PowerShell 无保护 `;` 串联退回文字约定，由 pre-commit 兜底。
+- 坏（门禁与角色）：单批 spec 数量、UI 截图措辞、跨文档同步措辞与 `worktree` 路径约定不再机械拦截；复杂 UI 交互改为由主会话直接用内置浏览器验收。
 
 ## 如何机械地守住这个决策
-- `harness/tests/test_checks.py`（`GateTest`）：`.githooks/pre-commit` 与 `.githooks/pre-push` 行为测试（禁推 main/master 与委托 `hx gate`）；`hx gate` 与 `--staged --fast` 按域分派、空暂存回退全量、子检查/`sync-agents`/`cmd_check` 失败返回非 0、子进程与 `_cargo_env` 不继承 git 钩子仓库定位环境变量、跨目录重命名同时报出新旧路径；`hx sync-specs` 已移除。`test_ci_scope.py`：路径分类、跨目录被测文件结构守卫、CI 事件输出与 `changed_paths` 跨目录重命名。
-- `harness/tests/test_guard.py`：命令规则恰好是 6 条且每条 ≤ 200 字符；Claude 原生 deny 包含上述 5 条命令规则与密钥读取规则；`;` 串联放行。`test_cli_parity.py`：合并锁正反用例、两种 CLI 的搜索 glob 判定一致。
-- `harness/tests/test_handoff.py`：简报内容（分支、提交、前 3 个未完成任务的顺序、当前任务、交接全文）；Stop 在干净/仅未跟踪/已跟踪改动/交接更新/交接过期/提交后各状态的结果；子代理豁免、防死循环与非正常终止放行；worktree 绑定只接受同一仓库。
+- `harness/tests/test_checks.py`（`AgentsTest`、`GitEnvTest`、`GateTest`、`DocsTest`）：锁定 3 个子代理角色、`explorer` 仅生成 Antigravity 侧、`hx sync-agents` 双目录孤儿生成文件检测与清理、`.githooks/pre-commit` 与 `pre-push` 行为、`hx gate` 按域分派与失败传播、子进程与 `_cargo_env` 清除 git 钩子环境变量、`isolated_git_env` 隔离、已移除命令（含 `sync-specs`、`worktree`）拒绝执行、`AGENTS.md`/`CLAUDE.md` 与交接预算上限。
+- `harness/tests/test_ci_scope.py`：路径分类、跨目录被测文件结构守卫、CI 事件输出与 `changed_paths` 跨目录重命名。
+- `harness/tests/test_guard.py` 与 `test_cli_parity.py`：6 条单行命令规则（每条 ≤ 200 字符）、Claude 原生 deny 对齐、`;` 串联放行、合并锁正反用例、双 CLI 搜索 glob 判定一致、零状态写入。
+- `harness/tests/test_handoff.py`：简报内容、Stop 各状态（含仅删除文件时旧交接仍拦）、子代理豁免、防死循环与同仓库 worktree 绑定。

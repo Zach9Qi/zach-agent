@@ -1,11 +1,11 @@
 ---
 status: active
-updated: 2026-12-03
+updated: 2026-12-05
 ---
 
 # 审查标准
 
-reviewer 子代理和人类抽查都用这份标准。reviewer 的输出结构见 harness/templates/review-schema.json；审查按需进行，见 [multi-agent](../runbooks/multi-agent.md)。
+reviewer 子代理和人类抽查都用这份标准。reviewer 的输出结构见 harness/templates/review-schema.json；审查按需进行，见 [操作手册](../runbooks/README.md)。
 
 ## 分工原则
 - 能用代码检查出来的错误必须在审查前暴露：编译、类型、格式、lint、slop、测试完整性、分层结构、单测与 clippy 都由 pre-commit、pre-push、CI 负责。门禁没全绿就不进入审查。

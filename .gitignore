@@ -29,5 +29,5 @@ __pycache__/
 # Cargo Workspace 构建产物在根目录
 /target/
 
-# 本地按分支隔离的会话交接快照（不入库，见 ADR-0005）
+# 本地按分支隔离的会话交接快照（不入库，见 ADR-0016）
 .handoffs/

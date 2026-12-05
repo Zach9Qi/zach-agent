@@ -18,7 +18,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parent))
 sys.path.insert(0, str(ROOT / "harness" / "bin"))
 
 import hx  # noqa: E402
-from git_env import IsolatedGitTestCase  # noqa: E402
+from git_env import IsolatedGitTestCase, isolated_git_env  # noqa: E402
 from lib import checks, core  # noqa: E402
 
 POLICY = core.load_policy()
@@ -141,8 +141,10 @@ class DocsTest(IsolatedGitTestCase):
 
 class AgentsTest(unittest.TestCase):
     def test_generated_agents_in_sync(self):
-        for path, content in hx.render_agents().items():
+        expected = hx.render_agents()
+        for path, content in expected.items():
             self.assertEqual(path.read_text(encoding="utf-8"), content, path)
+        self.assertEqual(hx._orphan_generated(expected), [])
 
     def test_reviewer_runs_at_high_effort(self):
         roles = core.read_json(ROOT / "harness" / "agents" / "roles.json")
@@ -150,21 +152,59 @@ class AgentsTest(unittest.TestCase):
         self.assertEqual(roles["reviewer"]["agy"].get("model"), "pro")
         self.assertIn("effort: high", read(".claude/agents/reviewer.md"))
 
+    def test_roles_are_exactly_planner_explorer_reviewer(self):
+        roles = core.read_json(ROOT / "harness" / "agents" / "roles.json")
+        self.assertEqual(list(roles), ["planner", "explorer", "reviewer"])
+        for name in roles:
+            self.assertTrue((ROOT / "harness" / "agents" / f"{name}.md").is_file(), name)
+            self.assertTrue((ROOT / ".agents" / "agents" / f"{name}.md").is_file(), name)
+        # Claude 侧检索用内置 Explore，不生成自定义 explorer
+        self.assertIsNone(roles["explorer"]["claude"])
+        rendered = hx.render_agents()
+        self.assertNotIn(ROOT / ".claude" / "agents" / "explorer.md", rendered)
+        self.assertIn(ROOT / ".agents" / "agents" / "explorer.md", rendered)
+        self.assertFalse((ROOT / ".claude" / "agents" / "explorer.md").exists())
+        self.assertTrue((ROOT / ".claude" / "agents" / "planner.md").is_file())
+        self.assertTrue((ROOT / ".claude" / "agents" / "reviewer.md").is_file())
+
+    def test_sync_agents_reports_and_removes_orphaned_generated_files(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            repo = Path(tmp)
+            for rel in (".claude/agents", ".agents/agents"):
+                (repo / rel).mkdir(parents=True)
+            orphan_claude = repo / ".claude" / "agents" / "gardener.md"
+            orphan_claude.write_text("---\nname: gardener\n---\n" + hx.GEN_NOTE + "旧角色\n", encoding="utf-8")
+            orphan_agy = repo / ".agents" / "agents" / "evaluator.md"
+            orphan_agy.write_text("---\nname: evaluator\n---\n" + hx.GEN_NOTE + "旧角色\n", encoding="utf-8")
+            handwritten_claude = repo / ".claude" / "agents" / "custom.md"
+            handwritten_claude.write_text("---\nname: custom\n---\n手写角色\n", encoding="utf-8")
+            handwritten_agy = repo / ".agents" / "agents" / "local.md"
+            handwritten_agy.write_text("---\nname: local\n---\n手写角色\n", encoding="utf-8")
+            with mock.patch.object(core, "ROOT", repo), \
+                    mock.patch.object(hx, "render_agents", return_value={repo / ".claude" / "agents" / "planner.md": "a\nb\n"}):
+                buf = io.StringIO()
+                with contextlib.redirect_stdout(buf):
+                    rc_check = hx.cmd_sync_agents(True)
+                self.assertEqual(rc_check, 1)
+                self.assertIn(".claude/agents/gardener.md", buf.getvalue())
+                self.assertIn(".agents/agents/evaluator.md", buf.getvalue())
+                self.assertTrue(orphan_claude.exists())
+                self.assertTrue(orphan_agy.exists())
+                with contextlib.redirect_stdout(io.StringIO()):
+                    self.assertEqual(hx.cmd_sync_agents(False), 0)
+            self.assertFalse(orphan_claude.exists())
+            self.assertFalse(orphan_agy.exists())
+            self.assertTrue(handwritten_claude.exists())
+            self.assertTrue(handwritten_agy.exists())
+            self.assertTrue((repo / ".claude" / "agents" / "planner.md").is_file())
+            self.assertEqual((repo / ".claude" / "agents" / "planner.md").read_bytes(), b"a\nb\n")
+
     def test_writers_include_multi_replace_tool(self):
         roles = core.read_json(ROOT / "harness" / "agents" / "roles.json")
-        for name in ("planner", "gardener", "implementer"):
-            self.assertIn("multi_replace_file_content", roles[name]["agy"]["tools"], name)
-            self.assertIn("multi_replace_file_content", read(f".agents/agents/{name}.md"), name)
-        for name in ("explorer", "reviewer", "evaluator"):
+        self.assertIn("multi_replace_file_content", roles["planner"]["agy"]["tools"])
+        self.assertIn("multi_replace_file_content", read(".agents/agents/planner.md"))
+        for name in ("explorer", "reviewer"):
             self.assertNotIn("multi_replace_file_content", roles[name]["agy"]["tools"], name)
-
-    def test_implementer_role_uses_sonnet_on_claude_and_pro_on_agy(self):
-        roles = core.read_json(ROOT / "harness" / "agents" / "roles.json")
-        self.assertIn("implementer", roles)
-        self.assertEqual(roles["implementer"]["claude"]["model"], "sonnet")
-        self.assertEqual(roles["implementer"]["agy"]["model"], "pro")
-        self.assertIn("model: sonnet", read(".claude/agents/implementer.md"))
-        self.assertIn("model: pro", read(".agents/agents/implementer.md"))
 
     def test_review_schema_supports_static_review(self):
         schema = core.read_json(ROOT / "harness" / "templates" / "review-schema.json")
@@ -179,6 +219,31 @@ class AgentsTest(unittest.TestCase):
         roles = core.read_json(ROOT / "harness" / "agents" / "roles.json")
         self.assertNotIn("finish", roles["reviewer"]["agy"]["tools"])
         self.assertNotIn("- finish", read(".agents/agents/reviewer.md"))
+
+
+class GitEnvTest(unittest.TestCase):
+    def test_isolated_git_env_shields_outer_git_dir_from_temp_repo_fixtures(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            base = Path(tmp).resolve()
+            outer, inner = base / "outer", base / "inner"
+            for repo in (outer, inner):
+                repo.mkdir()
+            for args in (("init", "-b", "main"), ("config", "user.name", "OuterUser")):
+                subprocess.run(["git", *args], cwd=outer, check=True, capture_output=True)
+            outer_cfg_before = (outer / ".git" / "config").read_text(encoding="utf-8")
+            leaked = {"GIT_DIR": str(outer / ".git"), "GIT_WORK_TREE": str(outer),
+                      "GIT_INDEX_FILE": str(outer / ".git" / "index"), "GIT_COMMON_DIR": str(outer / ".git")}
+            with mock.patch.dict(os.environ, leaked):
+                with isolated_git_env():
+                    subprocess.run(["git", "init", "-b", "main"], cwd=inner, check=True, capture_output=True)
+                    subprocess.run(["git", "config", "user.name", "Test"], cwd=inner, check=True, capture_output=True)
+                    with mock.patch.object(core, "ROOT", inner):
+                        top = core.git("rev-parse", "--show-toplevel").stdout.strip()
+                    self.assertEqual(Path(top).resolve(), inner)
+            self.assertEqual((outer / ".git" / "config").read_text(encoding="utf-8"), outer_cfg_before)
+            local_name = subprocess.run(["git", "config", "--local", "user.name"], cwd=outer, capture_output=True,
+                                        text=True, encoding="utf-8").stdout.strip()
+            self.assertEqual(local_name, "OuterUser")
 
 
 class GateTest(IsolatedGitTestCase):
@@ -463,7 +528,7 @@ class GateTest(IsolatedGitTestCase):
             self.assertEqual(env2["CARGO_TARGET_DIR"], "/custom/target")
 
     def test_hx_has_no_state_machine_commands(self):
-        for cmd in ("task", "log", "review", "loop", "verify", "boot", "archive", "stats", "ci-gate", "sync-specs"):
+        for cmd in ("task", "log", "review", "loop", "verify", "boot", "archive", "stats", "ci-gate", "sync-specs", "worktree"):
             with self.assertRaises(SystemExit), contextlib.redirect_stderr(io.StringIO()):
                 hx.main([cmd])
 

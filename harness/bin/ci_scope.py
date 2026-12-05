@@ -58,7 +58,7 @@ BOTH_FE_HARNESS_PREFIXES = ("harness/eslint/",)
 BOTH_RS_HARNESS_FILES = frozenset({"Cargo.toml"})
 
 HARNESS_PREFIXES = ("harness/", ".githooks/", ".claude/", ".agents/", ".github/")
-HARNESS_FILES = frozenset({"AGENTS.md", "CLAUDE.md", ".gitignore", "docs/runbooks/multi-agent.md"})
+HARNESS_FILES = frozenset({"AGENTS.md", "CLAUDE.md", ".gitignore"})
 
 
 def _normalize(path: str) -> str:

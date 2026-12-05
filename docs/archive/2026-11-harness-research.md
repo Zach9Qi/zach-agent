@@ -1,6 +1,6 @@
 ---
-status: active
-updated: 2026-11-30
+status: deprecated
+updated: 2026-12-05
 ---
 
 # 调研摘要：长任务编码代理的 harness 实践（2026-11）
