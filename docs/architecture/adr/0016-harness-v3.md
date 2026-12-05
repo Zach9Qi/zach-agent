@@ -5,7 +5,7 @@ updated: 2026-12-05
 
 # ADR-0016 harness v3：git 即交接与轻量化
 
-替代 [ADR-0005](0005-branch-isolated-session-handoff.md)。本 ADR 按 harness 轻量化方案（2026-12-05）分批落地，本次只覆盖第 1 批“交接与 Stop”；守卫、门禁、子代理与审查分级在后续批次补进本文件，届时一并替代 ADR-0001、ADR-0004。
+替代 [ADR-0005](0005-branch-isolated-session-handoff.md)。本 ADR 按 harness 轻量化方案（2026-12-05）分批落地，目前覆盖第 1 批“交接与 Stop”和第 2 批“守卫”；门禁、子代理与审查分级在后续批次补进本文件，届时一并替代 ADR-0001、ADR-0004。
 
 ## 背景
 ADR-0005 的交接闭环在 M1（11-29 至 12-05）期间的实际成本：
@@ -26,6 +26,12 @@ ADR-0005 的交接闭环在 M1（11-29 至 12-05）期间的实际成本：
    不解析会话日志里的回合边界，没有只读命令白名单，不比较提交时间或 reflog。
 4. **工作区定位**：Claude 用载荷 `cwd`、Antigravity 用唯一的 `workspacePaths`，经 `git rev-parse --show-toplevel` 解析，并校验与钩子所在检出属于同一仓库，否则保持钩子所在检出。
 5. 删除 `hx handoff` 全部子命令（`--full/--all/--path/--prune`）。
+6. **守卫原生权限优先**（第 2 批）：
+   - Claude 先由 `.claude/settings.json` 的 `deny` 拦截：密钥读取（Read 规则同时作用于 Grep/Glob）、`git push --force*`/`git push *--force*`、`git reset --hard*`、`*--no-verify*`、`gh pr merge *--admin*`。
+   - 两种 CLI 共用的钩子兜底只留 6 条单行正则（`policy.json`）：`no-verify`、`force-push`、`push-main`、`reset-hard`、`rm-root`、`secrets-shell`，每条不超过 200 字符。
+   - 合并锁从约 900 字符的正则改为 [guard.py](../../../harness/bin/lib/guard.py) 里约 10 行的可读判定：`gh pr merge` 所在语句必须带 40 位十六进制的 `--match-head-commit`，且不得带 `--admin`。
+   - 删除 `unsafe-ps-chain` 与配套的 PowerShell 引号剥离：`;` 前的检查失败时，`git commit` 仍会触发 pre-commit 门禁。
+   - 搜索 glob 的密钥判定从约 270 行的字符区间 DP 改为按路径段 fnmatch：glob 能匹配密钥样本、却匹配不到同形的中性对照（如 `x.pem` 对 `x.txt`）才拒绝。guard.py 从 381 行降到 113 行。
 
 ## 备选方案与放弃原因
 - **继续修补 ADR-0005 的判定**：每个边界都能修，但修复本身在增加体积，这正是 ADR-0004 已经指出过的循环。
@@ -36,6 +42,8 @@ ADR-0005 的交接闭环在 M1（11-29 至 12-05）期间的实际成本：
 - 好：纯问答在干净工作区永远不被拦；在别人留下的脏工作区里问答，若对方已写交接也不被拦。交接与 Stop 代码从约 1,230 行降到约 320 行，自测从约 2,200 行降到约 210 行。
 - 坏：“已提交但下一步计划只在脑子里”的情况不再强制记录，新会话要多读 git log 和 PR。应对：简报自带本分支提交与 PR 号；多步计划写在 spec 或执行计划；WIP 提交信息写清下一步。
 - 坏：只新建了未跟踪文件就结束会话时不会被拦；这些文件仍在磁盘上，下个会话 `git status` 可见。
+- 坏（守卫）：Antigravity 侧没有原生 deny，钩子正则是唯一一层本地拦截，少见写法（如 `git -C . push --force`）可能漏过；远端仍有分支保护拒绝强推和直推 main。PowerShell 里无保护 `;` 串联不再被拦，只剩 AGENTS.md 的文字约定。
 
 ## 如何机械地守住这个决策
+- `harness/tests/test_guard.py`：命令规则恰好是 6 条且每条 ≤ 200 字符；Claude 原生 deny 包含上述 5 条命令规则与密钥读取规则；`;` 串联放行。`test_cli_parity.py`：合并锁正反用例、两种 CLI 的搜索 glob 判定一致。
 - `harness/tests/test_handoff.py`：简报内容（分支、提交、前 3 个未完成任务的顺序、当前任务、交接全文）；Stop 在干净/仅未跟踪/已跟踪改动/交接更新/交接过期/提交后各状态的结果；子代理豁免、防死循环与非正常终止放行；worktree 绑定只接受同一仓库。
