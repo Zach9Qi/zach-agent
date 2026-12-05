@@ -10,9 +10,9 @@ updated: 2026-12-05
 ## 1. 初始化与人类职责
 - **一次性初始化**：运行 `python harness/bin/hx.py setup`（配置 `core.hooksPath=.githooks` 并同步子代理）；在 GitHub 开启 `main` 分支保护（必需检查 `verify (ubuntu-latest)`、`verify (windows-latest)`，禁强推）；填好 `.github/CODEOWNERS` 与 [vision.md](../product/vision.md)。
 - **日常操作**：
-  - 代理在 CI 全绿且审查 approve 后自行 squash 合并，人类随时抽查已合并 PR（对照 [review-rubric.md](../quality/review-rubric.md)）；发现漏审记入 [harness-backlog.md](../exec-plans/harness-backlog.md)。
+  - 代理在 CI 全绿且按风险分级满足审查条件后自行 squash 合并，人类随时抽查已合并的 `low` / 免复审 `medium` PR（对照 [review-rubric.md](../quality/review-rubric.md)）；发现漏审或 major 修复不到位记入 [harness-backlog.md](../exec-plans/harness-backlog.md)，若合并后修复 PR 增多则回退 `medium` 免复审。
   - spec frontmatter 标为 `blocked` 时，读“待澄清”并写下决定，把 `status` 改回 `todo`。
-  - 代理可直接维护 `AGENTS.md`、`harness/`、`.githooks/`、`.github/`；但凡涉及**发布 PR、放宽门禁或守卫（删减门禁命令、放宽 `policy.json`/`.claude/settings.json`/`.agents/hooks.json` 规则、新增 `test-waivers` 豁免或放宽合并授权）**或 PR 写明须人类拍板的改动，由人类合并。
+  - 代理可直接维护 `AGENTS.md`、`harness/`、`.githooks/`、`.github/`；但凡涉及**发布 PR、放宽门禁/守卫/审查或合并授权（删减门禁命令、放宽 `policy.json`/`.claude/settings.json`/`.agents/hooks.json` 规则、新增 `test-waivers` 豁免或放宽审查与合并条件）**或 PR 写明须人类拍板的改动，由人类合并。
 - **跨会话交接（git 即交接）**：`SessionStart` 注入只读简报（分支/PR、改动数、最近提交、前 3 个未完成任务与交接正文）；只有未提交的已跟踪改动才触发 `Stop` 拦一次，提示提交（WIP 可）或写 `.handoffs/<分支slug>.md`（≤ 20 行）。
 
 ## 2. 子代理、审查与并行
@@ -23,10 +23,18 @@ updated: 2026-12-05
 | 主会话 | Opus（高风险核心）；日常可 Sonnet | 主力模型 | 任务编排、实现与中低风险 spec 编写 |
 | `planner` | Opus | pro | 高风险契约批次、新功能立项或需拆分大任务 |
 | `explorer` | 内置 `Explore`（不生成自定义文件） | flash | 需读多文件的大范围只读检索，只返结论与 `文件:行号` |
-| `reviewer` | Opus（`effort: high`） | pro | 门禁全绿后按需静态审查 |
+| `reviewer` | Opus（`effort: high`） | pro | 门禁全绿后按风险分级静态审查 |
 
 - **并行与体量**：同工作区写代码单线程，不让两个代理同时改同一组文件。Claude 侧需低成本子代理实现时直接传 `model: sonnet`。互不相交的任务需并行时用原生 `git worktree` 或 Claude `EnterWorktree`（Windows 若 `target/debug/zach-agent.exe` 被 `tauri dev` 占用，`hx gate` 自动复用 `%TEMP%\zach-agent-alt-target`）。单个任务目标控制生产代码 ≤ 800 行、总 diff ≤ 1,500 行；高风险规划单批建议 ≤ 3 份 spec 或 1 个高风险域。
-- **审查边界**：先跑 `python harness/bin/hx.py gate` 全绿再调 `reviewer`，提供 spec 路径、验收项与 diff 范围，不给作者自述；`reviewer` 不构建、不跑测试。普通文档、README、操作手册、勘误及不涉及跨模块契约的纯 UI 需求微调 spec 不单独审；跨模块、公共接口、安全/IPC、含 `design-waiver` 或新 UI 模式的改动与契约级 ADR/基础 spec 须审。已获 `approve`（0 blocker / 0 major，仅余 minor）即停，不复审；同一改动最多 3 轮，第 3 轮未过交人类；`gate_gap` 须补机械检查或入 `harness-backlog.md`；跨模型审查可选。
+- **审查按风险分级**：先跑 `python harness/bin/hx.py gate` 全绿再调 `reviewer`，提供 spec 路径、验收项、风险等级与 diff 范围，不给作者自述；`reviewer` 不构建、不跑测试；带 `gate_gap` 的 finding 须补机械检查或记入 `harness-backlog.md`。除 `high` 风险契约批次外不再单开文档 PR，`medium` 任务的 spec 与实现放在同一 PR 同步审查。
+
+| 风险 | 典型改动 | 审查与合并规则 |
+|---|---|---|
+| `low` | 纯 UI 微调、文案、普通文档、只补测试、局部重构 | 门禁 + CI，不调 `reviewer`；但若新增 `design-waiver`，按 `medium` 触发审查 |
+| `medium` | 单模块功能、新 provider 适配、UI 功能页 | `reviewer` 首轮 1 次；只有 `blocker` 才复审（至 `approve`，最多 3 轮）。0 `blocker` 仅余 `major` 由作者修复，在 PR 描述逐条写 `finding → 修复提交 → 约束测试名`，CI 全绿后合并 |
+| `high` | 安全（审批、沙箱、脱敏、凭据）、IPC、持久化 Schema、跨模块 SPI/ADR | 有 `blocker`/`major` 均须复审，最多 3 轮，第 3 轮未过交人类；`approve`（0 blocker / 0 major，仅余 `minor`）即停；需要时可跨模型 |
+| `harness` | `harness/`、钩子、CI、流程与权限配置 | 放宽类改动（门禁/守卫/测试豁免/审查与合并授权）经审查（有 `blocker`/`major` 均须复审，最多 3 轮）并交人类合并；其余非放宽改动 `reviewer` 1 轮（仅 `blocker` 复审，0 `blocker` 仅余 `major` 按 `medium` 逐条附证据后合并） |
+
 - **UI 视觉验收**：常规亮/暗截图默认由 `e2e/*.spec.ts` 产出并核对 [anti-patterns.md](../design/anti-patterns.md) 第 2 节；复杂交互或桌面壳层由主会话用内置浏览器验收。
 
 ## 3. 发布与回滚
