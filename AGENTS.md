@@ -7,10 +7,10 @@ Tauri 2 桌面 AI agent 应用。前端 TypeScript + React（Vite + Bun），后
 **项目语言是中文**：文档、注释、提交信息、PR 描述与审查意见用中文；标识符与文件名用英文。
 
 ## 工作流程
-1. **恢复现场**：先核对 `SessionStart` 简报（已标“无需重读”时不重读交接文件；摘要有省略时按需读 `.handoffs/<分支slug>.md` 或跑 `hx handoff --full`）。
-2. **取任务与并行**：任务来自 [docs/specs/README.md](docs/specs/README.md)，无任务停下问人。同工作区写代码不并行；互不相交任务用 `hx worktree add <分支>` 开独立工作区（各 worktree 独立 `.handoffs/`）。
+1. **恢复现场**：先核对 `SessionStart` 简报（分支、PR、最近提交、未完成任务；交接文件存在时已整段附上，无需重读）。
+2. **取任务与并行**：任务来自 [docs/specs/README.md](docs/specs/README.md)，无任务停下问人。同工作区写代码不并行；互不相交任务用 `hx worktree add <分支>` 开独立工作区。
 3. **读 spec 与 TDD**：歧义写进 spec“待澄清”并问人，不猜；从 `main` 拉分支（任务 `task/T-xxx-短名`，文档/基建 `docs/...` 或 `chore/...`；钩子不限分支前缀，仅禁直推 `main`），改既有模块先写失败测试，新建独立 crate 可先搭编译骨架再红→绿。
-4. **会话交接**：改动代码、达成关键结论或切换会话前，按 `harness/templates/handoff.md` 覆写本工作区交接文件（路径用 `hx handoff --path`）；本轮有提交时在最后一次提交**之后**再覆写（Stop 钩子要求交接不早于本轮的改动与提交）。≤ 30 行 / 1500 字符，只记现场、阻塞与下一步，不复述已提交 PR 明细。
+4. **会话交接（git 即交接）**：结束会话前，未提交的改动二选一：提交到任务分支（WIP 可，如 `chore(wip): T-0xx 存储层完成，UI 未接`），或按 `harness/templates/handoff.md` 写 `.handoffs/<分支slug>.md`（≤ 20 行，只写未提交改动的意图、卡点和下一步）。已提交的进展靠提交信息、PR 描述与 spec 交接；待人类决定的写进 PR 描述或 spec“待澄清”。
 5. **独立审查**：门禁全绿后按需调用 `reviewer` 静态审查（跨模块、公共接口、安全/IPC，或契约级 ADR 与基础 spec；普通纯文档改动不审，见 [multi-agent](docs/runbooks/multi-agent.md)），已 approve 仅余 minor 不再复审，最多 3 轮；`gate_gap` 须补检查或入 backlog。
 6. **收尾与合并**：同 PR 用 `hx sync-specs` 同步任务表与 spec `done`；汇报先说结论并附可复核的命令与数字（不写“已测试”，失败和未做项明说）。CI 全绿且需审查的已获 reviewer 最终 approve 后，代理自行 `gh pr merge <号> --squash --delete-branch --match-head-commit <40位已验证 HEAD>` 合并，不再请求人类；改 harness 本身同样适用；发布 PR、放宽门禁或守卫（删减 pre-commit/pre-push/CI 命令、放宽 `policy.json`/`.claude/settings.json`/`.agents/hooks.json` 规则、新增 `test-waivers` 豁免或放宽本条第 6 步授权）或 PR 写明须人类拍板时交人类合并。
 
@@ -33,5 +33,5 @@ Tauri 2 桌面 AI agent 应用。前端 TypeScript + React（Vite + Bun），后
 ```
 bun run lint | bun run typecheck | bun run test
 cargo fmt --all | cargo clippy --workspace --all-targets -- -D warnings | cargo test --workspace
-python harness/bin/hx.py gate                    # check/sync-specs/handoff/worktree/sync-agents 见 --help
+python harness/bin/hx.py gate                    # check/sync-specs/worktree/sync-agents 见 --help
 ```

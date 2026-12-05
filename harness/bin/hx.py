@@ -6,7 +6,6 @@
   hx check commits [--range R]      检查分支上的全部提交信息（CI 调用）
   hx gate [--base REF]              按变更域一键执行本地门禁（替代零散手跑）
   hx sync-specs                     从各 spec frontmatter 同步 docs/specs/README.md 状态
-  hx handoff [--full|--all|--path|--prune]  查看当前分支交接简报 / 全文 / 同工作区多分支 / 路径 / 清理旧交接
   hx worktree add|list|remove       管理多会话并行的独立 git worktree
   hx sync-agents [--check]          从 harness/agents/ 生成 .claude/agents 与 .agents/agents
   hx setup                          设置 core.hooksPath=.githooks 并同步子代理
@@ -24,7 +23,7 @@ from pathlib import Path
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 
 import ci_scope  # noqa: E402
-from lib import checks, core, handoff, worktree  # noqa: E402
+from lib import checks, core, worktree  # noqa: E402
 from lib.core import HxError  # noqa: E402
 
 GEN_NOTE = "<!-- 由 `hx sync-agents` 从 harness/agents/ 生成，不要手改。 -->\n\n"
@@ -201,23 +200,6 @@ def cmd_gate(args) -> int:
     return 0
 
 
-def cmd_handoff(args) -> int:
-    policy = core.load_policy()
-    if args.prune:
-        removed = handoff.prune_stale(policy)
-        if removed:
-            print("已清理已删分支的旧交接：" + ", ".join(p.name for p in removed))
-        else:
-            print("无可清理的旧交接文件。")
-        return 0
-    if args.path:
-        p = handoff.handoff_path(policy=policy)
-        print(f"{policy['handoff']['dir']}/{p.name}")
-        return 0
-    print(handoff.build_brief(policy, full=args.full, include_all=args.all))
-    return 0
-
-
 def cmd_worktree(args) -> int:
     if args.action == "list":
         items = worktree.list_worktrees()
@@ -234,7 +216,7 @@ def cmd_worktree(args) -> int:
         return 0
     path, branch = worktree.remove_worktree(args.target, force=args.force)
     print(f"已移除 worktree：{branch} -> {path}")
-    print(f"提示：该 worktree 的独立 .handoffs/ 已随目录清理；若分支已合并，可运行 `git branch -d {branch}`。")
+    print(f"提示：若分支已合并，可运行 `git branch -d {branch}`。")
     return 0
 
 
@@ -260,11 +242,6 @@ def main(argv: list[str] | None = None) -> int:
     gt = sub.add_parser("gate")
     gt.add_argument("--base")
     sub.add_parser("sync-specs")
-    ho = sub.add_parser("handoff")
-    ho.add_argument("--path", action="store_true")
-    ho.add_argument("--prune", action="store_true")
-    ho.add_argument("--full", action="store_true")
-    ho.add_argument("--all", action="store_true")
     wt = sub.add_parser("worktree")
     wt_sub = wt.add_subparsers(dest="action", required=True)
     wt_add = wt_sub.add_parser("add")
@@ -286,8 +263,6 @@ def main(argv: list[str] | None = None) -> int:
             return cmd_gate(args)
         if args.cmd == "sync-specs":
             return cmd_sync_specs()
-        if args.cmd == "handoff":
-            return cmd_handoff(args)
         if args.cmd == "worktree":
             return cmd_worktree(args)
         if args.cmd == "sync-agents":
