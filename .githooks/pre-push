@@ -1,5 +1,5 @@
 #!/bin/sh
-# 推送前门禁：禁止直推 main，按分支相对基线的变更范围跑对应语言栈全量单测、clippy 与 harness 自测（与 CI 一致）。
+# 推送前门禁：禁止直推 main，其余逻辑全部在 hx gate（按分支相对基线的变更域跑全量检查）。
 # 安装：python harness/bin/hx.py setup
 PY=python; command -v python >/dev/null 2>&1 || PY=python3
 
@@ -15,54 +15,4 @@ while read -r _local_ref _local_sha remote_ref _remote_sha; do
   esac
 done
 
-# 清除 git 钩子注入的仓库定位环境变量，避免在独立 worktree 内运行测试（临时 git 夹具）被外层 GIT_DIR 劫持
-unset GIT_DIR GIT_WORK_TREE GIT_IMPLICIT_WORK_TREE GIT_INDEX_FILE GIT_COMMON_DIR GIT_OBJECT_DIRECTORY GIT_ALTERNATE_OBJECT_DIRECTORIES GIT_PREFIX GIT_SUPER_PREFIX
-
-failed=""
-run() {
-  name=$1; shift
-  echo "[pre-push] $name: $*"
-  "$@" || failed="$failed $name"
-}
-
-# 默认保守全量，仅当 ci_scope.py 明确判定分支相对基线未触及对应域时跳过该域重检
-scope_frontend=true
-scope_rust=true
-scope_harness=true
-scope_out=$("$PY" harness/bin/ci_scope.py --mode branch --format shell 2>/dev/null | tr -d '\r') || scope_out=""
-if [ -n "$scope_out" ]; then
-  for kv in $scope_out; do
-    case "$kv" in
-      frontend=true)  scope_frontend=true ;;
-      frontend=false) scope_frontend=false ;;
-      rust=true)      scope_rust=true ;;
-      rust=false)     scope_rust=false ;;
-      harness=true)   scope_harness=true ;;
-      harness=false)  scope_harness=false ;;
-    esac
-  done
-fi
-
-if [ "$scope_frontend" = "true" ]; then
-  run fe-test bun run test
-else
-  echo "[pre-push] 跳过 fe-test（分支改动未涉及前端）"
-fi
-
-if [ "$scope_rust" = "true" ]; then
-  run rs-clippy cargo clippy --workspace --all-targets -- -D warnings
-  run rs-test cargo test --workspace
-else
-  echo "[pre-push] 跳过 rs-clippy / rs-test（分支改动未涉及 Rust）"
-fi
-
-if [ "$scope_harness" = "true" ]; then
-  run harness-test "$PY" -m unittest discover -s harness/tests -q
-else
-  echo "[pre-push] 跳过 harness-test（分支改动未涉及 harness）"
-fi
-
-if [ -n "$failed" ]; then
-  echo "[pre-push] 失败：$failed。修复后再推送。"
-  exit 1
-fi
+exec "$PY" harness/bin/hx.py gate

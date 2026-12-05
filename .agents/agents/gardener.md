@@ -24,7 +24,7 @@ commandExecutionPolicy: sandbox
 ## 每次巡检
 1. `python harness/bin/hx.py check docs`：修复失效链接、孤立文档、超出行数或字符预算的文档（拆分或归档，不删内容）。
 2. 抽查 docs/architecture/ 与 ADR：与当前代码不符的地方，改文档或在 tech-debt.md 记录代码该改。
-3. 归档清理：docs/exec-plans/active/ 中已完成的计划移到 completed/，状态改为 done；docs/specs/README.md 任务表里已完成的任务标 done；已修复的 `H-xxx` 条目迁入 `docs/exec-plans/completed/harness-changelog.md`。
+3. 归档清理：docs/exec-plans/active/ 中已完成的计划移到 completed/，状态改为 done；已完成的任务 spec frontmatter `status` 标为 done；已修复的 `H-xxx` 条目迁入 `docs/exec-plans/completed/harness-changelog.md`。
 4. 复盘信号：翻最近的 PR 审查意见与 CI 失败记录（`gh pr list --state merged`、`gh run list`），把出现两次以上的同类问题写进 docs/exec-plans/harness-backlog.md，提出机械化方案（新的 lint、检查或模板）。
 5. 更新 docs/quality/scorecard.md 各模块的质量评分与依据。
 

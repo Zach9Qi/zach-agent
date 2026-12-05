@@ -4,8 +4,8 @@
   hx check slop|tests|docs|pr-size  机械检查（pre-commit / CI 调用）
   hx check commit-msg --file F      检查单条提交信息（commit-msg 钩子调用）
   hx check commits [--range R]      检查分支上的全部提交信息（CI 调用）
-  hx gate [--base REF]              按变更域一键执行本地门禁（替代零散手跑）
-  hx sync-specs                     从各 spec frontmatter 同步 docs/specs/README.md 状态
+  hx gate [--base REF]              唯一的本地门禁：按变更域跑检查（pre-push 调用，也可手跑）
+  hx gate --staged --fast           按暂存域只跑 lint/typecheck/rs-fmt 与秒级检查（pre-commit 调用）
   hx worktree add|list|remove       管理多会话并行的独立 git worktree
   hx sync-agents [--check]          从 harness/agents/ 生成 .claude/agents 与 .agents/agents
   hx setup                          设置 core.hooksPath=.githooks 并同步子代理
@@ -108,15 +108,18 @@ def cmd_check(args) -> int:
     return 1 if errors else 0
 
 
-def cmd_sync_specs() -> int:
-    changed = checks.sync_specs()
-    print("已同步任务表：" + (", ".join(changed) if changed else "无变化"))
-    return 0
+# git 钩子会注入这些仓库定位变量；传给子进程会让 harness 自测里的临时 git 夹具指回外层仓库
+_GIT_HOOK_ENV = ("GIT_DIR", "GIT_WORK_TREE", "GIT_IMPLICIT_WORK_TREE", "GIT_INDEX_FILE", "GIT_COMMON_DIR",
+                 "GIT_OBJECT_DIRECTORY", "GIT_ALTERNATE_OBJECT_DIRECTORIES", "GIT_PREFIX", "GIT_SUPER_PREFIX")
+
+
+def _tool_env() -> dict[str, str]:
+    return {k: v for k, v in os.environ.items() if k not in _GIT_HOOK_ENV}
 
 
 def _cargo_env(*, is_windows: bool | None = None) -> tuple[dict[str, str], Path | None]:
     """Windows 下 target/debug/zach-agent.exe 被运行中的 tauri dev 占用时，自动切到统一临时构建目录复用缓存。"""
-    env = dict(os.environ)
+    env = _tool_env()
     win = (os.name == "nt") if is_windows is None else is_windows
     if not win or env.get("CARGO_TARGET_DIR"):
         return env, None
@@ -138,7 +141,8 @@ def _run_gate_cmd(name: str, cmd: list[str], *, env: dict[str, str] | None = Non
     exe = shutil.which(cmd[0]) or cmd[0]
     res = subprocess.run(
         [exe, *cmd[1:]],
-        cwd=core.ROOT, capture_output=True, text=True, encoding="utf-8", errors="replace", env=env,
+        cwd=core.ROOT, capture_output=True, text=True, encoding="utf-8", errors="replace",
+        env=_tool_env() if env is None else env,
     )
     if res.returncode == 0:
         print(f"[gate] PASS {name}", flush=True)
@@ -150,32 +154,44 @@ def _run_gate_cmd(name: str, cmd: list[str], *, env: dict[str, str] | None = Non
     return False
 
 
+def _staged_paths() -> list[str]:
+    r = core.git("diff", "--cached", "--name-only", "--no-renames")
+    return [line for line in r.stdout.splitlines() if line.strip()] if r.returncode == 0 else []
+
+
+# (名称, 命令, 是否属于 --fast)；--fast 只留秒级到十秒级的静态检查，测试与 clippy 留给 pre-push / CI
+_FRONTEND_STEPS = (
+    ("fe-lint", ["bun", "run", "lint"], True),
+    ("fe-typecheck", ["bun", "run", "typecheck"], True),
+    ("fe-test", ["bun", "run", "test"], False),
+)
+_RUST_STEPS = (
+    ("rs-fmt", ["cargo", "fmt", "--all", "--", "--check"], True),
+    ("rs-clippy", ["cargo", "clippy", "--workspace", "--all-targets", "--", "-D", "warnings"], False),
+    ("rs-test", ["cargo", "test", "--workspace"], False),
+)
+
+
 def cmd_gate(args) -> int:
-    changed_paths = sorted(core.changes(args.base).keys())
-    scope = ci_scope.classify_paths(changed_paths)
+    # 暂存模式只看暂存区路径；默认看相对基线的全部改动（含工作区与未跟踪文件）。空列表按全量处理
+    paths = _staged_paths() if args.staged else sorted(core.changes(args.base).keys())
+    scope = ci_scope.classify_paths(paths)
     active = [k for k in ("frontend", "rust", "harness") if scope[k]]
-    print("[gate] 变更域：" + (", ".join(active) if active else "docs-only"), flush=True)
+    mode = "暂存区" if args.staged else "分支"
+    print(f"[gate] {mode}变更域：" + (", ".join(active) if active else "docs-only"), flush=True)
     failed: list[str] = []
     if scope["frontend"]:
-        for name, cmd in (
-            ("fe-lint", ["bun", "run", "lint"]),
-            ("fe-typecheck", ["bun", "run", "typecheck"]),
-            ("fe-test", ["bun", "run", "test"]),
-        ):
-            if not _run_gate_cmd(name, cmd):
+        for name, cmd, fast in _FRONTEND_STEPS:
+            if (fast or not args.fast) and not _run_gate_cmd(name, cmd):
                 failed.append(name)
     if scope["rust"]:
         cargo_env, alt_target = _cargo_env()
         if alt_target is not None:
             print(f"[gate] 检测到 target/debug/zach-agent.exe 被占用，自动复用共享构建目录：{alt_target}", flush=True)
-        for name, cmd in (
-            ("rs-fmt", ["cargo", "fmt", "--all", "--", "--check"]),
-            ("rs-clippy", ["cargo", "clippy", "--workspace", "--all-targets", "--", "-D", "warnings"]),
-            ("rs-test", ["cargo", "test", "--workspace"]),
-        ):
-            if not _run_gate_cmd(name, cmd, env=cargo_env):
+        for name, cmd, fast in _RUST_STEPS:
+            if (fast or not args.fast) and not _run_gate_cmd(name, cmd, env=cargo_env):
                 failed.append(name)
-    if scope["harness"]:
+    if scope["harness"] and not args.fast:
         if not _run_gate_cmd("harness-test", [sys.executable, "-m", "unittest", "discover", "-s", "harness/tests", "-q"]):
             failed.append("harness-test")
         if cmd_sync_agents(True) != 0:
@@ -184,7 +200,7 @@ def cmd_gate(args) -> int:
     if args.base:
         os.environ["HX_BASE"] = args.base
     try:
-        for what in ("slop", "tests", "docs", "pr-size"):
+        for what in ("slop", "tests", "docs") if args.fast else ("slop", "tests", "docs", "pr-size"):
             if cmd_check(argparse.Namespace(what=what, all=False, file=None, range=None)) != 0:
                 failed.append(what)
     finally:
@@ -241,7 +257,8 @@ def main(argv: list[str] | None = None) -> int:
     c.add_argument("--range")
     gt = sub.add_parser("gate")
     gt.add_argument("--base")
-    sub.add_parser("sync-specs")
+    gt.add_argument("--staged", action="store_true", help="按暂存区路径判定变更域（pre-commit）")
+    gt.add_argument("--fast", action="store_true", help="跳过单测、clippy 与 harness 自测")
     wt = sub.add_parser("worktree")
     wt_sub = wt.add_subparsers(dest="action", required=True)
     wt_add = wt_sub.add_parser("add")
@@ -261,8 +278,6 @@ def main(argv: list[str] | None = None) -> int:
             return cmd_check(args)
         if args.cmd == "gate":
             return cmd_gate(args)
-        if args.cmd == "sync-specs":
-            return cmd_sync_specs()
         if args.cmd == "worktree":
             return cmd_worktree(args)
         if args.cmd == "sync-agents":

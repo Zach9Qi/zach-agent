@@ -143,7 +143,7 @@ class ClassifyPathsTest(unittest.TestCase):
                 return "/".join(reversed(parts))
             return None
 
-        for test_file in ("test_checks.py", "test_guard.py"):
+        for test_file in ("test_checks.py", "test_guard.py", "test_cli_parity.py"):
             tree = ast.parse((ROOT / "harness" / "tests" / test_file).read_text(encoding="utf-8"))
             for node in ast.walk(tree):
                 if not isinstance(node, ast.Call) or not node.args:
@@ -163,7 +163,7 @@ class ClassifyPathsTest(unittest.TestCase):
                         checked_paths.add(rel)
 
         # 确认扫描器确实抓到了已知跨目录被测文件（防止 AST 模式失效导致空转通过）
-        for expected in ("AGENTS.md", ".gitignore", "Cargo.toml", "docs/runbooks/multi-agent.md", ".githooks/pre-push"):
+        for expected in (".gitignore", "Cargo.toml", ".claude/settings.json", ".agents/hooks.json"):
             self.assertIn(expected, checked_paths)
         for path in sorted(checked_paths):
             self.assertTrue(
@@ -191,81 +191,35 @@ class CliTest(IsolatedGitTestCase):
             lines = out_file.read_text(encoding="utf-8").splitlines()
             self.assertEqual(lines, ["frontend=false", "rust=false", "harness=false"])
 
-    def test_local_staged_and_branch_modes_with_shell_format(self):
+    def test_pull_request_scope_reads_git_diff_and_keeps_both_paths_on_rename(self):
         import subprocess
         from unittest import mock
         from lib import core
 
         with tempfile.TemporaryDirectory() as tmp:
             repo = Path(tmp)
-            subprocess.run(["git", "init", "-b", "main"], cwd=repo, check=True, capture_output=True)
-            subprocess.run(["git", "config", "user.name", "Test"], cwd=repo, check=True, capture_output=True)
-            subprocess.run(["git", "config", "user.email", "test@example.com"], cwd=repo, check=True, capture_output=True)
-            (repo / "README.md").write_text("init\n", encoding="utf-8")
+            for args in (("init", "-b", "main"), ("config", "user.name", "Test"), ("config", "user.email", "t@e.com")):
+                subprocess.run(["git", *args], cwd=repo, check=True, capture_output=True)
+            (repo / "crates" / "demo" / "src").mkdir(parents=True)
+            (repo / "crates" / "demo" / "src" / "lib.rs").write_text("pub fn a() {}\n", encoding="utf-8")
             subprocess.run(["git", "add", "."], cwd=repo, check=True, capture_output=True)
             subprocess.run(["git", "commit", "-m", "chore: 初始化"], cwd=repo, check=True, capture_output=True)
 
             with mock.patch.object(core, "ROOT", repo):
-                # 无暂存改动时保守回退全量
-                self.assertEqual(ci_scope.resolve_local_scope("staged"), FULL)
+                # 无领先提交时保守回退全量
+                self.assertEqual(ci_scope.changed_paths("main"), [])
+                self.assertEqual(ci_scope.resolve_scope(event="pull_request", base="main"), FULL)
 
-                # 仅暂存纯 Rust 文件
-                (repo / "crates" / "demo" / "src").mkdir(parents=True)
-                (repo / "crates" / "demo" / "src" / "lib.rs").write_text("pub fn a() {}\n", encoding="utf-8")
-                subprocess.run(["git", "add", "crates/demo/src/lib.rs"], cwd=repo, check=True, capture_output=True)
-                self.assertEqual(
-                    ci_scope.resolve_local_scope("staged"),
-                    {"frontend": False, "rust": True, "harness": False},
-                )
-
-                buf = io.StringIO()
-                with contextlib.redirect_stdout(buf):
-                    code = ci_scope.main(["--mode", "staged", "--format", "shell"])
-                self.assertEqual(code, 0)
-                self.assertEqual(buf.getvalue().splitlines(), ["frontend=false", "rust=true", "harness=false"])
-
-                # 切特性分支提交后，branch 模式仅启用 rust
-                subprocess.run(["git", "checkout", "-b", "task/T-014-demo"], cwd=repo, check=True, capture_output=True)
-                subprocess.run(["git", "commit", "-m", "feat(demo): 新增示例"], cwd=repo, check=True, capture_output=True)
-                self.assertEqual(
-                    ci_scope.resolve_local_scope("branch"),
-                    {"frontend": False, "rust": True, "harness": False},
-                )
-
-                # 仅暂存文档，staged 模式跳过前端与 Rust
+                # 跨目录重命名（Rust -> docs）必须同时保留旧路径与新路径，不得漏跑 Rust 检查
+                subprocess.run(["git", "checkout", "-b", "task/T-rename"], cwd=repo, check=True, capture_output=True)
                 (repo / "docs").mkdir()
-                (repo / "docs" / "note.md").write_text("hi\n", encoding="utf-8")
-                subprocess.run(["git", "add", "docs/note.md"], cwd=repo, check=True, capture_output=True)
+                subprocess.run(["git", "mv", "crates/demo/src/lib.rs", "docs/a.md"], cwd=repo, check=True, capture_output=True)
+                subprocess.run(["git", "commit", "-m", "docs: 移动示例"], cwd=repo, check=True, capture_output=True)
+                self.assertEqual(sorted(ci_scope.changed_paths("main")), ["crates/demo/src/lib.rs", "docs/a.md"])
                 self.assertEqual(
-                    ci_scope.resolve_local_scope("staged"),
-                    {"frontend": False, "rust": False, "harness": False},
+                    ci_scope.resolve_scope(event="pull_request", base="main"),
+                    {"frontend": False, "rust": True, "harness": False},
                 )
-
-                # 切回 main 无领先提交，branch 模式保守回退全量
-                subprocess.run(["git", "reset", "--hard", "HEAD"], cwd=repo, check=True, capture_output=True)
-                subprocess.run(["git", "checkout", "main"], cwd=repo, check=True, capture_output=True)
-                self.assertEqual(ci_scope.resolve_local_scope("branch"), FULL)
-
-    def test_shell_format_subprocess_emits_lf_only_without_cr(self):
-        import subprocess
-
-        proc = subprocess.run(
-            [
-                sys.executable,
-                str(ROOT / "harness" / "bin" / "ci_scope.py"),
-                "--mode",
-                "staged",
-                "--format",
-                "shell",
-                "--paths",
-                "crates/demo/src/lib.rs",
-            ],
-            capture_output=True,
-            cwd=ROOT,
-            check=True,
-        )
-        self.assertNotIn(b"\r", proc.stdout)
-        self.assertEqual(proc.stdout, b"frontend=false\nrust=true\nharness=false\n")
 
 
 if __name__ == "__main__":

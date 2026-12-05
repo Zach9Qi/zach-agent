@@ -12,8 +12,6 @@
     {"id": "secrets-shell", "pattern": "(cat|type|Get-Content|gc|less|more|head|tail|bat)\\s+[^\\n|;]*(\\.env(?!\\.example)(\\.\\w+)?(['\"\\s]|$)|(^|[\\s'\"/\\\\])secrets[/\\\\])", "message": "禁止读取密钥文件。"}
   ],
 
-  "max_active_exec_plans": 3,
-  "max_specs_per_batch": 3,
   "pr_size": {
     "max_code_lines": 2000,
     "max_files": 30
