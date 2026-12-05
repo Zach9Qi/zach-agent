@@ -5,13 +5,13 @@ updated: 2026-12-05
 
 # 审查标准
 
-reviewer 子代理和人类抽查都用这份标准。reviewer 的输出结构见 harness/templates/review-schema.json；审查按需进行，见 [操作手册](../runbooks/README.md)。
+reviewer 子代理和人类抽查都用这份标准。reviewer 的输出结构见 harness/templates/review-schema.json；审查按风险分级进行，见 [操作手册](../runbooks/README.md)。
 
 ## 分工原则
 - 能用代码检查出来的错误必须在审查前暴露：编译、类型、格式、lint、slop、测试完整性、分层结构、单测与 clippy 都由 pre-commit、pre-push、CI 负责。门禁没全绿就不进入审查。
 - 审查只做静态阅读：对照 spec 判断语义、推演测试约束力、构造失败场景、审视安全设计。reviewer 不构建、不跑测试、不写探针脚本。
 - 只有运行才能确认的疑点，说明缺测试，按 major 报并给出该补的测试。
-- 审查里发现的、本可被机器拦住的问题记在 finding 的 `gate_gap`。修复时同一个 PR 里补上对应检查（harness 层面的检查较大时登记到 harness-backlog），复审核验检查已补。
+- 审查里发现的、本可被机器拦住的问题记在 finding 的 `gate_gap`。修复时同一个 PR 里补上对应检查（harness 层面的检查较大时登记到 harness-backlog），在 PR 描述逐条勾对；进入复审时核验检查已补。
 
 ## 审查顺序
 1. **先看测试改动**。代理最常见的作弊方式是改断言去迁就错误的实现。测试被放宽却没有 spec 依据，直接 blocker。
@@ -25,7 +25,7 @@ reviewer 子代理和人类抽查都用这份标准。reviewer 的输出结构�
 | major | 特定条件下出错，或关键行为没有测试约束 | 超时分支吞掉错误；只测了 happy path |
 | minor | 确实的小缺陷，不是风格 | 错误提示文案与 spec 不一致 |
 
-有 blocker 或 major 就必须 request_changes。
+有 blocker 或 major 就必须 request_changes。是否进入复审按 [操作手册](../runbooks/README.md) 风险分级执行：`high` 与放宽类 `harness` 有任何 blocker/major 均须复审（最多 3 轮）；`medium` 与非放宽 `harness` 仅存在 `blocker` 时复审（最多 3 轮，第 3 轮仍有 `blocker` 交人类），首轮或复审后已 0 `blocker` 仅余 `major` 时停止复审，由作者修复并在 PR 描述逐条附“finding → 修复提交 → 约束测试名”后合并。
 
 ## 什么不算问题
 - 编译、类型、格式、lint、测试是否通过：门禁管。
@@ -41,4 +41,4 @@ reviewer 子代理和人类抽查都用这份标准。reviewer 的输出结构�
 - 不依赖执行顺序、不依赖真实网络和时间（用替身和假时钟）。
 
 ## 人类抽查
-人类每周随机抽一个已合并的低风险 PR，按本文件独立审查。如果发现 reviewer 漏掉了 blocker/major，把漏掉的模式补进 reviewer.md 的必查清单或校准示例（通过 harness-backlog），并考虑把它做成 lint。
+人类每周随机抽查已合并的 `low` 或免复审 `medium` PR，按本文件独立核对，并跟踪合并后修复 PR 的数量。如果发现 reviewer 漏掉 blocker/major 或 major 修复不到位，把漏掉的模式补进 reviewer.md 或 lint（通过 harness-backlog），必要时回退 `medium` 免复审策略。
