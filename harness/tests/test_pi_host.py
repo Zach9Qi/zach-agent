@@ -1,4 +1,4 @@
-"""pi（Enso 内置 coding agent）宿主：钩子载荷映射、判定与 Claude/Antigravity 对齐、扩展入口与门禁覆盖。"""
+"""pi（`@earendil-works/pi-coding-agent`）宿主：钩子载荷映射、判定与 Claude/Antigravity 对齐、扩展入口与门禁覆盖。"""
 from __future__ import annotations
 
 import io

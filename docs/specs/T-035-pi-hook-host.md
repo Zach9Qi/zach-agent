@@ -7,7 +7,7 @@ task: T-035
 # T-035 pi 宿主接入 harness 钩子与门禁
 
 ## 目标
-在 Enso 内置的 pi（`@earendil-works/pi-coding-agent`）里跑本仓库的会话时，命令与密钥读取的守卫、会话交接简报、交接到期提醒同样生效，`.pi/` 下的文件改走 harness 门禁。
+在 pi（`@earendil-works/pi-coding-agent`）里跑本仓库的会话时，命令与密钥读取的守卫、会话交接简报、交接到期提醒同样生效，`.pi/` 下的文件改走 harness 门禁。
 
 ## 范围
 - **做**：
@@ -16,7 +16,7 @@ task: T-035
   - `harness/bin/ci_scope.py` 的 `HARNESS_PREFIXES` 加 `.pi/`；`docs/runbooks/multi-agent.md` 与 `AGENTS.md` 说明 pi 是第三个宿主。
   - `harness/tests/` 补 pi 侧单测与两侧行为对齐断言。
 - **不做**：
-  - 不做 6 个子代理角色到 pi 的映射：Enso 的 `agentTypes` 来自应用设置（`BUILTIN_AGENT_TYPES` + `settings.agentTypes`），只从 `.agents/skills` 读 skills，不读 `.agents/agents/*.md`（那是 Antigravity 专用格式）。要落地得先定载体，另开任务。
+  - 不做 6 个子代理角色到 pi 的映射：宿主应用的 `agentTypes` 来自应用设置（`BUILTIN_AGENT_TYPES` + `settings.agentTypes`），只从 `.agents/skills` 读 skills，不读 `.agents/agents/*.md`（那是 Antigravity 专用格式）。要落地得先定载体，另开任务。
   - 不改 `.claude/settings.json`、`.agents/hooks.json` 的既有规则，不新增豁免。
 
 ## 行为规格
