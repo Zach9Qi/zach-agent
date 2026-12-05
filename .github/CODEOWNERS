@@ -1,4 +1,4 @@
-# harness 规则层：放宽门禁的改动须人类合并，其余由代理在 CI 全绿且审查 approve 后自行合并（AGENTS.md 第 6 步）。
+# harness 规则层：放宽门禁的改动须人类合并，其余由代理在 CI 全绿且审查 approve 后自行合并（见 AGENTS.md）。
 /harness/            @Zach9Qi
 /.claude/            @Zach9Qi
 /.agents/            @Zach9Qi

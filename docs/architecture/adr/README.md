@@ -9,10 +9,10 @@ updated: 2026-12-05
 
 | 编号 | 标题 | 状态 |
 |---|---|---|
-| [0001](0001-agent-harness.md) | AI 长期自主迭代的 harness 设计 | superseded（被 0004 部分替代） |
+| [0001](0001-agent-harness.md) | AI 长期自主迭代的 harness 设计 | superseded（被 0004、0016 替代） |
 | [0002](0002-tech-stack-and-workspace.md) | 技术栈、UI 原语方案与微内核 Cargo Workspace | accepted |
 | [0003](0003-layering-enforcement.md) | 分层规则的机械检查方式 | accepted |
-| [0004](0004-harness-slimming.md) | harness 瘦身：回归原生 Git/CI 门禁 | accepted |
+| [0004](0004-harness-slimming.md) | harness 瘦身：回归原生 Git/CI 门禁 | superseded（被 0016 替代） |
 | [0005](0005-branch-isolated-session-handoff.md) | 按分支隔离的跨会话交接闭环 | superseded（被 0016 替代） |
 | [0006](0006-ui-design-system-and-harness.md) | 苹果风设计系统与防 AI 味 UI Harness | accepted |
 | [0007](0007-protocol-agnostic-ir-and-plugin-spi.md) | 协议无关 IR、插件 SPI 与微内核依赖边界 | accepted |
@@ -24,4 +24,4 @@ updated: 2026-12-05
 | [0013](0013-multi-profile-providers-and-persistent-policy.md) | 多配置三协议连接、模型同步与持久化安全策略契约 | accepted |
 | [0014](0014-reasoning-effort-and-unbounded-steps.md) | 按模型推理强度与默认不设上限的执行步数契约 | accepted |
 | [0015](0015-streaming-tool-output-channel.md) | 工具执行期增量输出通道契约（演进 0007、0011、0012） | accepted |
-| [0016](0016-harness-v3.md) | harness v3：git 即交接与轻量化 | accepted |
+| [0016](0016-harness-v3.md) | harness v3：轻量化设计总纲 | accepted |

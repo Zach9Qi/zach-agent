@@ -25,7 +25,7 @@ class ClassifyPathsTest(unittest.TestCase):
         for paths in (
             ["docs/specs/T-008-ir-and-spi.md"],
             ["docs/architecture/adr/0007-protocol-agnostic-ir-and-plugin-spi.md", "README.md"],
-            ["CHANGELOG.md", "LICENSE", ".editorconfig", "docs/runbooks/human-guide.md"],
+            ["CHANGELOG.md", "LICENSE", ".editorconfig", "docs/runbooks/README.md"],
             ["docs\\exec-plans\\tech-debt.md"],
         ):
             self.assertEqual(
@@ -99,7 +99,6 @@ class ClassifyPathsTest(unittest.TestCase):
             "AGENTS.md",
             "CLAUDE.md",
             ".gitignore",
-            "docs/runbooks/multi-agent.md",
         ):
             self.assertEqual(
                 ci_scope.classify_paths([path]),

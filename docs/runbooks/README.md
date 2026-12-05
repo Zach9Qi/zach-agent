@@ -1,12 +1,37 @@
 ---
 status: active
-updated: 2026-11-30
+updated: 2026-12-05
 ---
 
 # 操作手册
 
-| 文档 | 给谁看 | 内容 |
-|---|---|---|
-| [human-guide.md](human-guide.md) | 人类 | 人类的职责、初始化步骤、日常要做什么、改 harness 时看什么 |
-| [multi-agent.md](multi-agent.md) | 代理 | 角色分工、模型选择、什么时候开子代理与审查 |
-| [release.md](release.md) | 人类 + 代理 | 版本号、CHANGELOG、发布前检查、打 tag |
+合并原人类指南、多代理分工与发布流程为一页，日常约定以根目录 `AGENTS.md` 为准，架构依据见 [ADR-0016](../architecture/adr/0016-harness-v3.md)。
+
+## 1. 初始化与人类职责
+- **一次性初始化**：运行 `python harness/bin/hx.py setup`（配置 `core.hooksPath=.githooks` 并同步子代理）；在 GitHub 开启 `main` 分支保护（必需检查 `verify (ubuntu-latest)`、`verify (windows-latest)`，禁强推）；填好 `.github/CODEOWNERS` 与 [vision.md](../product/vision.md)。
+- **日常操作**：
+  - 代理在 CI 全绿且审查 approve 后自行 squash 合并，人类随时抽查已合并 PR（对照 [review-rubric.md](../quality/review-rubric.md)）；发现漏审记入 [harness-backlog.md](../exec-plans/harness-backlog.md)。
+  - spec frontmatter 标为 `blocked` 时，读“待澄清”并写下决定，把 `status` 改回 `todo`。
+  - 代理可直接维护 `AGENTS.md`、`harness/`、`.githooks/`、`.github/`；但凡涉及**发布 PR、放宽门禁或守卫（删减门禁命令、放宽 `policy.json`/`.claude/settings.json`/`.agents/hooks.json` 规则、新增 `test-waivers` 豁免或放宽合并授权）**或 PR 写明须人类拍板的改动，由人类合并。
+- **跨会话交接（git 即交接）**：`SessionStart` 注入只读简报（分支/PR、改动数、最近提交、前 3 个未完成任务与交接正文）；只有未提交的已跟踪改动才触发 `Stop` 拦一次，提示提交（WIP 可）或写 `.handoffs/<分支slug>.md`（≤ 20 行）。
+
+## 2. 子代理、审查与并行
+子代理定义的唯一来源是 `harness/agents/`（`roles.json` + 各角色 prompt），由 `python harness/bin/hx.py sync-agents` 生成 `.claude/agents/` 与 `.agents/agents/` 并清理已删角色的遗留生成文件。
+
+| 角色 | Claude Code | Antigravity | 使用时机 |
+|---|---|---|---|
+| 主会话 | Opus（高风险核心）；日常可 Sonnet | 主力模型 | 任务编排、实现与中低风险 spec 编写 |
+| `planner` | Opus | pro | 高风险契约批次、新功能立项或需拆分大任务 |
+| `explorer` | 内置 `Explore`（不生成自定义文件） | flash | 需读多文件的大范围只读检索，只返结论与 `文件:行号` |
+| `reviewer` | Opus（`effort: high`） | pro | 门禁全绿后按需静态审查 |
+
+- **并行与体量**：同工作区写代码单线程，不让两个代理同时改同一组文件。Claude 侧需低成本子代理实现时直接传 `model: sonnet`。互不相交的任务需并行时用原生 `git worktree` 或 Claude `EnterWorktree`（Windows 若 `target/debug/zach-agent.exe` 被 `tauri dev` 占用，`hx gate` 自动复用 `%TEMP%\zach-agent-alt-target`）。单个任务目标控制生产代码 ≤ 800 行、总 diff ≤ 1,500 行；高风险规划单批建议 ≤ 3 份 spec 或 1 个高风险域。
+- **审查边界**：先跑 `python harness/bin/hx.py gate` 全绿再调 `reviewer`，提供 spec 路径、验收项与 diff 范围，不给作者自述；`reviewer` 不构建、不跑测试。普通文档、README、操作手册、勘误及不涉及跨模块契约的纯 UI 需求微调 spec 不单独审；跨模块、公共接口、安全/IPC、含 `design-waiver` 或新 UI 模式的改动与契约级 ADR/基础 spec 须审。已获 `approve`（0 blocker / 0 major，仅余 minor）即停，不复审；同一改动最多 3 轮，第 3 轮未过交人类；`gate_gap` 须补机械检查或入 `harness-backlog.md`；跨模型审查可选。
+- **UI 视觉验收**：常规亮/暗截图默认由 `e2e/*.spec.ts` 产出并核对 [anti-patterns.md](../design/anti-patterns.md) 第 2 节；复杂交互或桌面壳层由主会话用内置浏览器验收。
+
+## 3. 发布与回滚
+代理负责准备发布 PR，人类负责打 tag 与发布；代理不打 tag、不运行 `gh release`、不 publish。
+
+1. **代理准备发布 PR**：从 `main` 拉分支 `release/vX.Y.Z`；统一 `package.json`、`src-tauri/tauri.conf.json`、`src-tauri/Cargo.toml` 三处语义化版本号；按提交记录在 `CHANGELOG.md` 补充 `## X.Y.Z`（新增 / 修复 / 变更，引用任务号）；**首个正式版本**同步删除 `AGENTS.md`、`reviewer.md`、`review-rubric.md`、`planner.md` 中的“发布前不做兼容”条款并写 ADR 约定兼容策略；提交 `chore(release): 准备 vX.Y.Z` 开 PR 交人类合并。
+2. **人类发布**：发布 PR CI 全绿并合并后，切回最新 `main`，核对工作区干净、三处版本号一致且 `CHANGELOG.md` 就绪，执行 `git tag vX.Y.Z` 与 `git push origin vX.Y.Z`。签名密钥只在人类手里。
+3. **回滚**：发布出问题时发布新修订版，不删除已发布 tag。

@@ -73,7 +73,7 @@ def check_docs(policy: dict) -> tuple[list[str], list[str]]:
             continue
         try:
             if meta["status"] == "active" and datetime.strptime(meta["updated"], "%Y-%m-%d") < cutoff:
-                warns.append(f"{p}: 超过 {policy['stale_days']} 天未更新，请 gardener 核对是否仍准确。")
+                warns.append(f"{p}: 超过 {policy['stale_days']} 天未更新，请核对是否仍准确。")
         except ValueError:
             errors.append(f"{p}: updated 必须是 YYYY-MM-DD")
 
