@@ -186,8 +186,10 @@ class AgentsTest(unittest.TestCase):
                 with contextlib.redirect_stdout(buf):
                     rc_check = hx.cmd_sync_agents(True)
                 self.assertEqual(rc_check, 1)
+                self.assertIn(".claude/agents/planner.md", buf.getvalue())
                 self.assertIn(".claude/agents/gardener.md", buf.getvalue())
                 self.assertIn(".agents/agents/evaluator.md", buf.getvalue())
+                self.assertFalse((repo / ".claude" / "agents" / "planner.md").exists())
                 self.assertTrue(orphan_claude.exists())
                 self.assertTrue(orphan_agy.exists())
                 with contextlib.redirect_stdout(io.StringIO()):

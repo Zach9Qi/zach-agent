@@ -26,7 +26,7 @@ updated: 2026-12-05
 | `reviewer` | Opus（`effort: high`） | pro | 门禁全绿后按需静态审查 |
 
 - **并行与体量**：同工作区写代码单线程，不让两个代理同时改同一组文件。Claude 侧需低成本子代理实现时直接传 `model: sonnet`。互不相交的任务需并行时用原生 `git worktree` 或 Claude `EnterWorktree`（Windows 若 `target/debug/zach-agent.exe` 被 `tauri dev` 占用，`hx gate` 自动复用 `%TEMP%\zach-agent-alt-target`）。单个任务目标控制生产代码 ≤ 800 行、总 diff ≤ 1,500 行；高风险规划单批建议 ≤ 3 份 spec 或 1 个高风险域。
-- **审查边界**：先跑 `python harness/bin/hx.py gate` 全绿再调 `reviewer`，提供 spec 路径、验收项与 diff 范围，不给作者自述；`reviewer` 不构建、不跑测试。普通文档、README、操作手册、勘误及不涉及跨模块契约的局部 UI 微调不审；跨模块、公共接口、安全/IPC 代码与契约级 ADR/基础 spec 须审。已获 `approve`（0 blocker / 0 major，仅余 minor）即停，不复审；同一改动最多 3 轮，第 3 轮未过交人类；`gate_gap` 须补机械检查或入 `harness-backlog.md`；跨模型审查可选。
+- **审查边界**：先跑 `python harness/bin/hx.py gate` 全绿再调 `reviewer`，提供 spec 路径、验收项与 diff 范围，不给作者自述；`reviewer` 不构建、不跑测试。普通文档、README、操作手册、勘误及不涉及跨模块契约的纯 UI 需求微调 spec 不单独审；跨模块、公共接口、安全/IPC、含 `design-waiver` 或新 UI 模式的改动与契约级 ADR/基础 spec 须审。已获 `approve`（0 blocker / 0 major，仅余 minor）即停，不复审；同一改动最多 3 轮，第 3 轮未过交人类；`gate_gap` 须补机械检查或入 `harness-backlog.md`；跨模型审查可选。
 - **UI 视觉验收**：常规亮/暗截图默认由 `e2e/*.spec.ts` 产出并核对 [anti-patterns.md](../design/anti-patterns.md) 第 2 节；复杂交互或桌面壳层由主会话用内置浏览器验收。
 
 ## 3. 发布与回滚
