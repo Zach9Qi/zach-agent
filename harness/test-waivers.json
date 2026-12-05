@@ -2,6 +2,8 @@
   "harness/tests/test_harness.py": "harness 瘦身（ADR-0004）：旧文件测试的是已删除的写路径自锁、Stop 回执、任务状态机、审查循环与归档统计；仍然有效的守卫、钩子 I/O 与机械检查用例迁到 test_guard.py 与 test_checks.py。人类在 2026-11-30 的瘦身请求中批准删除。",
   "harness/tests/test_handoff.py": "git 即交接（ADR-0016）：被测的回合边界解析、只读命令白名单、提交/reflog 时间比较、摘要截断、错名检测与 hx handoff 子命令已删除；保留并重写简报、Stop 判定（含仅删除文件时旧交接仍须拦截）、子代理豁免、防死循环与 worktree 绑定用例。需人类合并时批准。",
   "harness/tests/test_session_root.py": "git 即交接（ADR-0016）：会话日志首条 cwd 解析与按本轮时间放行的逻辑已删除；worktree 绑定用例迁到 test_handoff.py。需人类合并时批准。",
-  "harness/tests/test_cli_parity.py": "git 即交接（ADR-0016）：删除依赖 Antigravity 回合时间的 Stop 用例；Antigravity 单工作区绑定用例迁到 test_handoff.py。合并守卫与配置对齐用例不变。需人类合并时批准。",
+  "harness/tests/test_cli_parity.py": "git 即交接与轻量化（ADR-0016）：第 1 批删除依赖 Antigravity 回合时间的 Stop 用例（worktree 绑定用例迁到 test_handoff.py）；第 3 批删除 3 条锁定 AGENTS.md/human-guide/ADR-0004/CODEOWNERS 措辞的测试；合并守卫与配置/钩子行为对齐用例不变。需人类合并时批准。",
+  "harness/tests/test_checks.py": "本地门禁单源化与轻量化（ADR-0016 第 3 批）：删除已移除的 sync-specs、任务表一致性、单批 3 份 spec、UI 截图、max_active_exec_plans 检查用例，以及锁定 AGENTS.md/multi-agent/pre-commit/pre-push/ci.yml 措辞的断言；新增 hx gate --staged --fast 分派、空暂存全量回退、失败退出码、git 钩子环境变量隔离与跨目录重命名用例。需人类合并时批准。",
+  "harness/tests/test_ci_scope.py": "本地门禁单源化与轻量化（ADR-0016 第 3 批）：删除已移除的 ci_scope.py --mode/--format shell/resolve_local_scope 用例（本地门禁收口到 hx gate 并在 test_checks.py 覆盖），并按现有跨目录被测文件更新结构守卫样本。需人类合并时批准。",
   "harness/tests/fixtures/claude_user_records.jsonl": "git 即交接（ADR-0016）：Claude 真人回合识别已删除，该样例表不再有被测对象。需人类合并时批准。"
 }

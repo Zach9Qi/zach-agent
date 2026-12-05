@@ -18,7 +18,7 @@ updated: 2026-12-05
 | 事情 | 频率 | 做法 |
 |---|---|---|
 | 抽查已合并 PR | 随时 | 代理在 CI 全绿且审查 approve 后自行 squash 合并（发布 PR 与写明须人类拍板的除外）；看 PR 描述里的证据和“风险与人类关注点”，有问题开 revert PR 或提新任务 |
-| 处理 blocked 任务 | 任务表出现 blocked 时 | 读 spec 的“待澄清”，在 spec 里写下决定，把状态改回 todo |
+| 处理 blocked 任务 | spec 出现 blocked 时 | 读 spec 的“待澄清”，在 spec 里写下决定，把 frontmatter `status` 改回 `todo` |
 | 抽查 PR | 每周一个 | 按 docs/quality/review-rubric.md 独立看一遍；发现漏审就记入 harness-backlog |
 | 调整方向 | 按需 | 改 vision.md，然后让 planner 重新拆任务 |
 | 发布 | 按里程碑 | 见 release.md |
@@ -26,7 +26,7 @@ updated: 2026-12-05
 ## 改 harness 本身
 代理可以直接改 AGENTS.md、CLAUDE.md、harness/、.claude/、.agents/、.githooks/、.github/，本地不再自锁（见 ADR-0004）。这些 PR 同样由代理在审查 approve 后自行合并，你事后抽查；以下放宽门禁或守卫的改动代理不自行合并，交你决定：
 - 删减门禁（pre-commit、pre-push、ci.yml 里少了命令）、放宽 `policy.json` / `.claude/settings.json` / `.agents/hooks.json` 的规则或钩子、往 `harness/test-waivers.json` 加豁免，或放宽 `AGENTS.md` 第 6 步合并授权，都要在 PR 描述里写清理由并交你合并。
-- harness 自测（`python -m unittest discover -s harness/tests`）按变更域在 pre-push 和 CI 里触发（改动 harness 时必跑），`NativeGatesTest` 会在三处门禁缺少关键命令或保守默认时失败。
+- 本地门禁统一由 `hx gate` 实现（`pre-commit` 调用 `hx gate --staged --fast`，`pre-push` 禁推 main 后调用 `hx gate`）；harness 自测（`python -m unittest discover -s harness/tests`）按变更域在 `hx gate` 和 CI 里触发，`GateTest` 守住其分派行为与环境变量隔离。
 
 ## 启动工作与跨会话交接
 - 在仓库里打开 Claude Code 或 `agy`，`SessionStart` 钩子会注入启动简报：分支与 PR 号、未提交改动数、最近提交、前 3 个未完成任务，有交接文件就整段附上（子代理跳过）。
@@ -37,4 +37,4 @@ updated: 2026-12-05
 ## 什么时候要警惕
 - PR 改了测试文件且断言变少，或新增了测试豁免。
 - 同一类审查意见反复出现：应该把它变成 lint。
-- 任务表里 blocked 的任务越积越多：通常是 spec 太大或太含糊，回到 vision 和 spec 层面解决，而不是在代码层面推。
+- spec 里 `blocked` 的任务越积越多：通常是 spec 太大或太含糊，回到 vision 和 spec 层面解决，而不是在代码层面推。

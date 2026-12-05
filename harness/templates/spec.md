@@ -27,4 +27,4 @@ UI 任务另加一条：亮/暗双模式截图核验（默认由 `e2e/*.spec.ts`
 涉及的模块、IPC 命令、数据结构。有取舍就链接 ADR。
 
 ## 待澄清
-代理遇到歧义写在这里，在 docs/specs/README.md 任务表把状态标为 blocked，并告诉人类。
+代理遇到歧义写在这里，把本 spec frontmatter `status` 标为 `blocked`，并告诉人类。

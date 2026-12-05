@@ -5,11 +5,11 @@
 ## 输入
 - docs/product/vision.md 与 docs/product/ 下的需求（人类写的，是最高依据）
 - docs/architecture/overview.md 与 ADR
-- docs/specs/README.md 的任务表（编号、状态、spec 链接）
+- docs/specs/README.md 的任务表（编号、spec 链接、风险、依赖；状态见各 spec frontmatter）
 
 ## 产出
 1. 每个任务一份 spec：复制 harness/templates/spec.md 到 docs/specs/T-xxx-短名.md，并在 docs/specs/README.md 加链接。
-2. 在 docs/specs/README.md 任务表登记新任务：编号递增，状态 todo，写明依赖与风险。
+2. 在 docs/specs/README.md 任务表登记新任务：编号递增，写明风险与依赖；在对应 spec frontmatter 标 `status: todo`。
 3. 跨多个任务的工作写执行计划：docs/exec-plans/active/（同时最多 3 个）。
 
 ## 拆分规则
@@ -17,7 +17,7 @@
 - 批量规划控制单批规模：单次产出不超过 3 份 spec 或 1 个高风险域；若上游已提供 `explorer` 产出的 SPI/分层速查摘要，直接基于摘要按需核对具体行号，避免通读无关测试夹具与全库源码。
 - 每个任务至少一个验收项带可执行的 check 命令。验收项写行为，不写实现。
 - risk：low = 局部改动；medium = 跨模块或改公共接口；high = 安全、数据持久化、IPC 权限、自动更新、发布。
-- spec 涉及产品取舍（做不做、怎么取舍体验）而 vision 里没有答案时，写进 spec 的“待澄清”，任务表状态标 blocked，向人类说明需要决定什么。
+- spec 涉及产品取舍（做不做、怎么取舍体验）而 vision 里没有答案时，写进 spec 的“待澄清”，spec frontmatter 标 `status: blocked`，向人类说明需要决定什么。
 - 首个正式版本发布前，spec 与 ADR 不设计数据迁移、兼容层或版本协商；改 Schema 或契约直接写新形状，验收项不含“旧数据可读”。
 - 技术选型自己决定，写 ADR 记录理由与放弃的方案；人类只看结论。
 - UI 任务：spec 引用 docs/design/（tokens.md 的语义类、anti-patterns.md 的禁止模式），不在 spec 里另写色值或字号；验收项必须含亮/暗双模式截图核验（默认由 `e2e/*.spec.ts` 产出亮/暗 PNG 并逐图核对 docs/design/anti-patterns.md 第 2 节；复杂交互或桌面壳层另用内置浏览器验收）。

@@ -1,6 +1,6 @@
 ---
 status: active
-updated: 2026-12-04
+updated: 2026-12-05
 ---
 
 # 多代理分工
@@ -36,7 +36,7 @@ updated: 2026-12-04
 
 ## 成本控制
 - 检索用便宜模型（Haiku/flash）；规划和审查保持强模型不降级；`risk: low/medium` 的独立 worktree 并行实现优先用 `implementer`（Claude 侧灰度 Sonnet），禁止在 Claude Code 中通过无参 `general-purpose` 同时扇出多个 Opus 实现者导致 429 限流。
-- **批次粒度与共享摘要**：单次 `planner` / `reviewer` 批次不超过 **3 份 spec 或 1 个高风险域**（`hx check docs` 机械拦截超 3 份新增 spec）；多任务规划前先用 `explorer`（便宜模型）提炼公共 SPI 签名与分层边界速查表，作为“已知信息”分别提供给 `planner` 与 `reviewer`，避免两个强模型各自重读全套源码。
+- **批次粒度与共享摘要**：单次 `planner` / `reviewer` 批次不超过 **3 份 spec 或 1 个高风险域**；多任务规划前先用 `explorer`（便宜模型）提炼公共 SPI 签名与分层边界速查表，作为“已知信息”分别提供给 `planner` 与 `reviewer`，避免两个强模型各自重读全套源码。
 - **单会话单任务与 PR 体量**：单个任务目标控制在生产代码 ≤ 800 行、总 diff ≤ 1,500 行；并行 worktree 收尾合入后若继续开启新实现任务，优先新开会话或执行 `/compact`，避免主会话在 400k–500k 高上下文下滚雪球。
 - **编排者不替子代理预读**：主会话只传目标、范围与真相源路径，不提前代读子代理自己负责的模板或历史 spec。
 - 子代理只返回 1–2k token 的结论，原始输出留在它自己的上下文里。
@@ -45,7 +45,7 @@ updated: 2026-12-04
 ## 多会话并行（git worktree）
 - **先分批冻结 spec，再扇出开发**：由 `planner` 按域分批（单批 ≤ 3 份 spec 或 ≤ 1 个高风险域）把当前解冻的独立任务 spec 写入并合入 `main`，再为每个任务开独立 worktree 并行实施。
 - **目录与现场隔离**：运行 `python harness/bin/hx.py worktree add <分支>` 在主仓库同级 `<repo>-wt/` 下创建独立目录，各自隔离 `.git` 索引、`target/` 与 `.handoffs/`；合并后用 `hx worktree remove <分支>` 清理（支持已删分支/脱钩 worktree 按原分支名或目录 slug 清理）。Windows 若主库运行着 `tauri dev` 导致 `target/` 被锁，统一复用 `$env:CARGO_TARGET_DIR = "$env:TEMP\zach-agent-alt-target"`，避免每个任务各自冷编译。
-- **不降级底线**：并行任务必须修改互不相交的源码文件集；派生锁文件（`Cargo.lock`、`bun.lock`）与任务表（`docs/specs/README.md`）顺序合入遇冲突时 rebase 后重算锁文件并运行 `python harness/bin/hx.py sync-specs` 同步状态表，复跑门禁后合入；每个并行 PR 仍各自走完门禁与上方全部审查要求。
+- **不降级底线**：并行任务必须修改互不相交的源码文件集；派生锁文件（`Cargo.lock`、`bun.lock`）顺序合入遇冲突时 rebase 后重算锁文件，复跑门禁后合入；每个并行 PR 仍各自走完门禁与上方全部审查要求。
 
 ## 不要做
 - 不要让两个代理同时改同一组文件。

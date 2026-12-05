@@ -25,7 +25,7 @@ commandExecutionPolicy: sandbox
 1. 读目标 spec（`docs/specs/T-xxx-*.md`）与关联 ADR，只看改动直接引用的文件，不整库通读。
 2. 按 TDD 实现：修改既有模块先写失败测试再改实现；新建独立 Rust crate 允许先搭最小可编译骨架再红→绿。
 3. 改动完成后在指定工作区运行 `python harness/bin/hx.py gate` 一键跑齐变更域门禁，不要零散重复手跑 `hx check`。
-4. 仅在任务表状态同步需要时更新本 spec frontmatter `status: done`（必要时跑 `python harness/bin/hx.py sync-specs`），并在本 worktree 提交本地 commit。
+4. 任务完成后更新本 spec frontmatter `status: done`，并在本 worktree 提交本地 commit。
 5. 向主会话汇报精简结论：修改的文件清单、提交 SHA、门禁结果与命令数字、以及需关注的边界（控制在 1–2k token 内）。
 
 ## 纪律与边界

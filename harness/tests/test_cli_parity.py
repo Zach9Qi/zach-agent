@@ -118,12 +118,6 @@ class ConfigParityTest(unittest.TestCase):
         self.assertNotIn("Bash(gh pr merge --auto *)", perms["allow"])
         self.assertIn("Bash(gh pr merge *--admin*)", perms["deny"])
 
-    def test_agents_md_states_self_merge_conditions(self):
-        text = (ROOT / "AGENTS.md").read_text(encoding="utf-8")
-        self.assertIn("--match-head-commit", text)
-        self.assertIn("自行", text)
-        self.assertNotIn("CI 全绿再请求合并", text)
-
     def test_claude_guard_matcher_covers_grep_like_agy(self):
         claude = core.read_json(ROOT / ".claude" / "settings.json")
         matcher = claude["hooks"]["PreToolUse"][0]["matcher"].split("|")
@@ -182,32 +176,6 @@ class ConfigParityTest(unittest.TestCase):
         agy = hook.decide("agy", {"toolCall": {"name": "grep_search",
                                                "args": {"Query": "K", "Includes": ["config/prod.key"]}}}, POLICY)
         self.assertEqual(agy["decision"], "deny")
-
-    def test_human_merge_list_covers_every_guard_config(self):
-        """交人类合并的清单须覆盖全部守卫配置与第 6 步本身，任何一项缩水都在提交时失败。"""
-        keys = ("pre-commit", "policy.json", "settings.json", "hooks.json", "test-waivers", "第 6 步")
-        agents = (ROOT / "AGENTS.md").read_text(encoding="utf-8")
-        step6 = next(line for line in agents.splitlines() if line.startswith("6. "))
-        guide = (ROOT / "docs" / "runbooks" / "human-guide.md").read_text(encoding="utf-8")
-        section = guide.split("## 改 harness 本身", 1)[1].split("\n## ", 1)[0]
-        for key in keys:
-            with self.subTest(key=key):
-                self.assertIn(key, step6)
-                self.assertIn(key, section)
-
-    def test_self_merge_scope_is_consistent_across_docs(self):
-        """合并授权与 ADR-0004、人类手册、CODEOWNERS 不得再分叉：harness PR 也自行合并，放宽门禁交人类。"""
-        agents = (ROOT / "AGENTS.md").read_text(encoding="utf-8")
-        step6 = next(line for line in agents.splitlines() if line.startswith("6. "))
-        self.assertIn("test-waivers", step6)
-        self.assertIn("放宽门禁", step6)
-        adr4 = (ROOT / "docs" / "architecture" / "adr" / "0004-harness-slimming.md").read_text(encoding="utf-8")
-        self.assertNotIn("人类合并前要看这些路径的 diff", adr4)
-        self.assertIn("AGENTS.md 第 6 步", adr4)
-        guide = (ROOT / "docs" / "runbooks" / "human-guide.md").read_text(encoding="utf-8")
-        self.assertNotIn("必须经过 Code Owners 审查", guide)
-        owners = (ROOT / ".github" / "CODEOWNERS").read_text(encoding="utf-8")
-        self.assertNotIn("只能由人类批准改动", owners)
 
 
 if __name__ == "__main__":

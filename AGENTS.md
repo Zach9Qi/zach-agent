@@ -12,7 +12,7 @@ Tauri 2 桌面 AI agent 应用。前端 TypeScript + React（Vite + Bun），后
 3. **读 spec 与 TDD**：歧义写进 spec“待澄清”并问人，不猜；从 `main` 拉分支（任务 `task/T-xxx-短名`，文档/基建 `docs/...` 或 `chore/...`；钩子不限分支前缀，仅禁直推 `main`），改既有模块先写失败测试，新建独立 crate 可先搭编译骨架再红→绿。
 4. **会话交接（git 即交接）**：结束会话前，未提交的改动二选一：提交到任务分支（WIP 可，如 `chore(wip): T-0xx 存储层完成，UI 未接`），或按 `harness/templates/handoff.md` 写 `.handoffs/<分支slug>.md`（≤ 20 行，只写未提交改动的意图、卡点和下一步）。已提交的进展靠提交信息、PR 描述与 spec 交接；待人类决定的写进 PR 描述或 spec“待澄清”。
 5. **独立审查**：门禁全绿后按需调用 `reviewer` 静态审查（跨模块、公共接口、安全/IPC，或契约级 ADR 与基础 spec；普通纯文档改动不审，见 [multi-agent](docs/runbooks/multi-agent.md)），已 approve 仅余 minor 不再复审，最多 3 轮；`gate_gap` 须补检查或入 backlog。
-6. **收尾与合并**：同 PR 用 `hx sync-specs` 同步任务表与 spec `done`；汇报先说结论并附可复核的命令与数字（不写“已测试”，失败和未做项明说）。CI 全绿且需审查的已获 reviewer 最终 approve 后，代理自行 `gh pr merge <号> --squash --delete-branch --match-head-commit <40位已验证 HEAD>` 合并，不再请求人类；改 harness 本身同样适用；发布 PR、放宽门禁或守卫（删减 pre-commit/pre-push/CI 命令、放宽 `policy.json`/`.claude/settings.json`/`.agents/hooks.json` 规则、新增 `test-waivers` 豁免或放宽本条第 6 步授权）或 PR 写明须人类拍板时交人类合并。
+6. **收尾与合并**：同 PR 把对应 spec frontmatter 改为 `done`；汇报先说结论并附可复核的命令与数字（不写“已测试”，失败和未做项明说）。CI 全绿且需审查的已获 reviewer 最终 approve 后，代理自行 `gh pr merge <号> --squash --delete-branch --match-head-commit <40位已验证 HEAD>` 合并，不再请求人类；改 harness 本身同样适用；发布 PR、放宽门禁或守卫（删减 pre-commit/pre-push/CI 命令、放宽 `policy.json`/`.claude/settings.json`/`.agents/hooks.json` 规则、新增 `test-waivers` 豁免或放宽本条第 6 步授权）或 PR 写明须人类拍板时交人类合并。
 
 ## 编码与提交红线
 - 禁止直推 `main`；不打 tag、不发布（见 [release](docs/runbooks/release.md)）。
@@ -33,5 +33,5 @@ Tauri 2 桌面 AI agent 应用。前端 TypeScript + React（Vite + Bun），后
 ```
 bun run lint | bun run typecheck | bun run test
 cargo fmt --all | cargo clippy --workspace --all-targets -- -D warnings | cargo test --workspace
-python harness/bin/hx.py gate                    # check/sync-specs/worktree/sync-agents 见 --help
+python harness/bin/hx.py gate                    # check/worktree/sync-agents 见 --help
 ```
