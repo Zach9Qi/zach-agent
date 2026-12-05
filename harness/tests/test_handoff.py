@@ -206,9 +206,15 @@ class HookTest(RepoTestCase):
             quoted = [{"type": "USER_INPUT"}, {"type": "SYSTEM_MESSAGE", "content": "[Message] sender=reviewer [hx-handoff] x"}]
             t.write_text("\n".join(json.dumps(s) for s in quoted), encoding="utf-8")
             self.assertEqual(hook.on_stop("agy", {"transcriptPath": str(t)}, POLICY)["decision"], "continue")
-            wrapped = {"type": "SYSTEM_MESSAGE", "content": "前言\n<SYSTEM_MESSAGE>\n[hx-handoff] 有未提交改动"}
-            t.write_text("\n".join(json.dumps(s) for s in [quoted[0], wrapped]), encoding="utf-8")
-            self.assertEqual(hook.on_stop("agy", {"transcriptPath": str(t)}, POLICY), {"decision": "allow"})
+            # Antigravity 实际写入日志的拦截消息格式，以及包装形式，都算本轮已拦
+            for content in ("前言\n<SYSTEM_MESSAGE>\n[hx-handoff] 有未提交改动",
+                            "Stop hook blocked termination: [hx-handoff] 有未提交改动"):
+                t.write_text("\n".join(json.dumps(s) for s in [quoted[0], {"type": "SYSTEM_MESSAGE", "content": content}]),
+                             encoding="utf-8")
+                self.assertEqual(hook.on_stop("agy", {"transcriptPath": str(t)}, POLICY), {"decision": "allow"}, content)
+            relayed = {"type": "SYSTEM_MESSAGE", "content": "[Message] sender=reviewer Stop hook blocked termination: x"}
+            t.write_text("\n".join(json.dumps(s) for s in [quoted[0], relayed]), encoding="utf-8")
+            self.assertEqual(hook.on_stop("agy", {"transcriptPath": str(t)}, POLICY)["decision"], "continue")
 
     def test_session_root_binds_worktree_of_same_repo_only(self):
         wt = self.repo.parent / f"{self.repo.name}-wt"
