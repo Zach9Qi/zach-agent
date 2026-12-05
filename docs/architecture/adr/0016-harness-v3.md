@@ -27,11 +27,11 @@ ADR-0005 的交接闭环在 M1（11-29 至 12-05）期间的实际成本：
 4. **工作区定位**：Claude 用载荷 `cwd`、Antigravity 用唯一的 `workspacePaths`，经 `git rev-parse --show-toplevel` 解析，并校验与钩子所在检出属于同一仓库，否则保持钩子所在检出。
 5. 删除 `hx handoff` 全部子命令（`--full/--all/--path/--prune`）。
 6. **守卫原生权限优先**（第 2 批）：
-   - Claude 先由 `.claude/settings.json` 的 `deny` 拦截：密钥读取（Read 规则同时作用于 Grep/Glob）、`git push --force*`/`git push *--force*`、`git reset --hard*`、`*--no-verify*`、`gh pr merge *--admin*`。
+   - Claude 先由 `.claude/settings.json` 的 `deny` 拦截：密钥读取（Read 规则同时作用于 Grep/Glob）、`git push --force*`/`git push *--force*`、`git reset --hard*`、`*--no-verify*`、`git commit -n*`、`gh pr merge *--admin*`。
    - 两种 CLI 共用的钩子兜底只留 6 条单行正则（`policy.json`）：`no-verify`、`force-push`、`push-main`、`reset-hard`、`rm-root`、`secrets-shell`，每条不超过 200 字符。
-   - 合并锁从约 900 字符的正则改为 [guard.py](../../../harness/bin/lib/guard.py) 里约 10 行的可读判定：`gh pr merge` 所在语句必须带 40 位十六进制的 `--match-head-commit`，且不得带 `--admin`。
+   - 合并锁从约 900 字符的正则改为 [guard.py](../../../harness/bin/lib/guard.py) 里约 10 行的可读判定：`gh pr merge` 所在语句必须带 40 位十六进制的 `--match-head-commit`，且不得带 `--admin`；`gh` 与 `pr`、`pr` 与 `merge` 之间只认选项，其他子命令参数里出现 merge 一词不算合并。
    - 删除 `unsafe-ps-chain` 与配套的 PowerShell 引号剥离：`;` 前的检查失败时，`git commit` 仍会触发 pre-commit 门禁。
-   - 搜索 glob 的密钥判定从约 270 行的字符区间 DP 改为按路径段 fnmatch：glob 能匹配密钥样本、却匹配不到同形的中性对照（如 `x.pem` 对 `x.txt`）才拒绝。guard.py 从 381 行降到 113 行。
+   - 搜索 glob 的密钥判定从约 270 行的字符区间 DP 改为按路径段 fnmatch：glob 能匹配密钥样本、却匹配不到同形的中性对照（如 `x.pem` 对 `x.txt`）才拒绝；后缀规则的样本沿用 glob 字面前缀，并在前缀的每个字面点处截断再试（`prod.k?y` 对 `prod.key`）。guard.py 从 381 行降到 116 行。
 
 ## 备选方案与放弃原因
 - **继续修补 ADR-0005 的判定**：每个边界都能修，但修复本身在增加体积，这正是 ADR-0004 已经指出过的循环。

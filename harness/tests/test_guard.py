@@ -53,7 +53,7 @@ class GuardTest(unittest.TestCase):
                   "echo ok && git push origin main", "git push origin feat; git push origin main",
                   "git commit --no-verify -m x", "git config core.hooksPath /dev/null",
                   "git -c core.hooksPath=/dev/null commit -m x", "git config --unset core.hooksPath",
-                  "HUSKY=0 git commit -m x",
+                  "HUSKY=0 git commit -m x", "git commit -n -m x", "git commit -nm x", "git commit -m x -n",
                   "git reset --hard HEAD~1", "git reset --hard",
                   "rm -rf /", "rm -rf .", "rm -rf ~", "rm -rf *", "rm -fr $HOME",
                   "Remove-Item -Recurse -Force .",
@@ -74,6 +74,7 @@ class GuardTest(unittest.TestCase):
                   "cargo test --workspace; if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }; git push -u origin task/T-001",
                   "git add a.ts; if ($?) { git commit -m 'feat: x' }",
                   "git add a.ts && git commit -m 'feat: x'",
+                  "git commit --amend --no-edit", "git commit -m 'fix(cli): 支持 -n 参数'",
                   'git add a.ts && git commit -m "fix(ui): 调整样式; 修复滚动" && git push -u origin task/T-001',
                   'git commit -m "docs: 禁用 bun test; git push"',
                   'git commit -m "docs: 禁用 `"bun test; git push`""',
@@ -200,7 +201,7 @@ class HookIOTest(unittest.TestCase):
             self.assertNotIn(old, perms["deny"])
         # 原生 deny 优先：强推（含 --force-with-lease）、硬重置、绕过钩子、--admin 合并不靠钩子正则也会被拒
         for rule in ("Bash(git push --force*)", "Bash(git push *--force*)", "Bash(git reset --hard*)",
-                     "Bash(*--no-verify*)", "Bash(gh pr merge *--admin*)"):
+                     "Bash(*--no-verify*)", "Bash(git commit -n*)", "Bash(gh pr merge *--admin*)"):
             self.assertIn(rule, perms["deny"])
 
 

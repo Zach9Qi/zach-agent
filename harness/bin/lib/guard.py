@@ -16,8 +16,9 @@ _MAX_BRACE_EXPAND = 128
 # 合并锁：gh [选项] pr [选项] merge ... 所在语句（到 ; & | 或非续行的换行为止）
 # 必须带 40 位十六进制的 --match-head-commit，且不得带 --admin。
 _SEP = r"(?:[ \t]|[\\`]\r?\n)+"  # 空白或 bash/PowerShell 行尾续行符
-_WORD = r"[^\s;&|]+"
-_MERGE = re.compile(rf"\bgh(?:\.exe)?{_SEP}(?:{_WORD}{_SEP})*?pr{_SEP}(?:{_WORD}{_SEP})*?merge\b", re.I)
+# gh 与 pr、pr 与 merge 之间只允许选项（可带值，如 -R o/r），否则 gh pr create --title "merge ..." 会被误拦
+_OPT = rf"-{{1,2}}[A-Za-z][\w-]*(?:=[^\s;&|]*|{_SEP}[^\s;&|-][^\s;&|]*)?"
+_MERGE = re.compile(rf"\bgh(?:\.exe)?{_SEP}(?:{_OPT}{_SEP})*?pr{_SEP}(?:{_OPT}{_SEP})*?merge\b", re.I)
 _STMT_REST = re.compile(r"(?:[\\`]\r?\n|[^\n;&|])*")
 _PIN = re.compile(rf"--match-head-commit(?:=|{_SEP})['\"]?[0-9a-fA-F]{{40}}\b")
 MERGE_LOCK_MESSAGE = ("[merge-lock] 代理自行合并须锁定已通过 CI 与审查的提交：gh pr merge <号> --squash --delete-branch "
@@ -51,12 +52,14 @@ def _expand_braces(pattern: str) -> list[str] | None:
 def _probe_pairs(segment: str, secrets: list[str]) -> list[tuple[str, str]]:
     """为单段 glob 生成 (密钥样本, 中性对照)：glob 能匹配样本却匹配不到对照，才算定向指向密钥。"""
     prefix = re.split(r"[*?\[]", segment, maxsplit=1)[0]
+    # 后缀规则的样本沿用 glob 字面前缀；前缀可能已含后缀的一部分（prod.k?y），所以也在每个字面点处截断再试
+    bases = {prefix} | {prefix[:i] for i, ch in enumerate(prefix) if ch == "."}
     pairs = []
     for rule in secrets:
         if rule.endswith("/"):
             continue
-        if rule.startswith("*"):  # *.pem 这类后缀规则，样本沿用 glob 的字面前缀，如 prod*.k?y -> prodx.key
-            pairs.append((f"{prefix}x{rule[1:]}", f"{prefix}x.txt"))
+        if rule.startswith("*"):  # *.pem 这类后缀规则：prod*.k?y -> prodx.key，prod.k?y -> prod.key
+            pairs += [(f"{b}{fill}{rule[1:]}", f"{b}{fill}.txt") for b in bases for fill in ("", "x")]
         else:  # .env / .env.* 这类前缀规则
             sample = rule.replace("*", "local")
             pairs.append((sample, re.sub(r"^\.[^.]*", "normal", sample)))
