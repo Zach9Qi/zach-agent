@@ -55,11 +55,22 @@ BOTH_FE_RS_FILES = frozenset({"src-tauri/tauri.conf.json"})
 # 本地 ESLint 插件直接被 eslint.config.js 导入；pi 扩展是 TypeScript，需要前端工具链做 lint 与 typecheck。
 # 两者都同时影响前端域与 harness 域。
 BOTH_FE_HARNESS_PREFIXES = ("harness/eslint/", ".pi/")
+# 被 harness/tests 直接读取断言的前端侧配置：改了它们必须连同 harness 测试一起跑。
+BOTH_FE_HARNESS_FILES = frozenset({"vite.config.ts", "tsconfig.pi.json"})
 # 根 Cargo.toml 同时受 Rust 构建与 NativeGatesTest（workspace 通配成员守卫）约束。
 BOTH_RS_HARNESS_FILES = frozenset({"Cargo.toml"})
 
 HARNESS_PREFIXES = ("harness/", ".githooks/", ".claude/", ".agents/", ".github/")
-HARNESS_FILES = frozenset({"AGENTS.md", "CLAUDE.md", ".gitignore", "docs/runbooks/multi-agent.md"})
+HARNESS_FILES = frozenset({
+    "AGENTS.md",
+    "CLAUDE.md",
+    ".gitignore",
+    "docs/runbooks/multi-agent.md",
+    # harness/tests/test_cli_parity.py 断言人类手册“改 harness 本身”一节的清单
+    "docs/runbooks/human-guide.md",
+    # harness/tests/test_cli_parity.py 断言该 ADR 的合并授权表述
+    "docs/architecture/adr/0004-harness-slimming.md",
+})
 
 
 def _normalize(path: str) -> str:
@@ -88,6 +99,10 @@ def classify_paths(paths: list[str]) -> dict[str, bool]:
             scope["rust"] = True
             continue
         if p.startswith(BOTH_FE_HARNESS_PREFIXES):
+            scope["frontend"] = True
+            scope["harness"] = True
+            continue
+        if p in BOTH_FE_HARNESS_FILES:
             scope["frontend"] = True
             scope["harness"] = True
             continue

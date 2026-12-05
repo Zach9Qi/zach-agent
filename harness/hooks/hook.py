@@ -9,6 +9,7 @@ from __future__ import annotations
 
 import argparse
 import json
+import math
 import re
 import sys
 import time
@@ -42,6 +43,11 @@ def tool_call(cli: str, p: dict) -> tuple[str | None, list[str], list[str]]:
     else:
         tc = p.get("toolCall") or {}
         name, args = tc.get("name", ""), tc.get("args") or {}
+    # 载荷来自外部 JSON，字段类型不可信：非 dict 一律当空参数，别让 AttributeError 变成崩溃堆栈
+    if not isinstance(name, str):
+        name = ""
+    if not isinstance(args, dict):
+        args = {}
     command = (args.get("command") or args.get("CommandLine")) if name in cmd_tools else None
     if name not in read_tools:
         return command, [], []
@@ -533,11 +539,12 @@ def on_stop(cli: str, p: dict, policy: dict) -> dict | None:
     if cli == "pi":
         # pi 没有能拦截回合结束的事件：退化为提醒，由扩展在下一轮 before_agent_start 注入一次
         raw_since = p.get("turnStartedAt")
-        # bool 是 int 子类，true/false 不能当 epoch 秒
-        since = float(raw_since) if isinstance(raw_since, (int, float)) and not isinstance(raw_since, bool) else None
+        # bool 是 int 子类；NaN / Infinity 会让 _changed_since 的阈值比较恒为 False 而永久放行
+        since = (float(raw_since) if isinstance(raw_since, (int, float)) and not isinstance(raw_since, bool)
+                 and math.isfinite(raw_since) else None)
         ok, reason = handoff.stop_check(policy, since=since)
         return {} if ok else {"reminder": reason}
-    allow = _ALLOW[cli]
+    allow = _ALLOW.get(cli)
     # 用 CLI 原生续行标记与只读会话日志防死循环、豁免子代理与纯只读轮次，不写任何状态文件
     if cli == "claude":
         if p.get("stop_hook_active") or _claude_transcript_allows_stop(p.get("transcript_path")):

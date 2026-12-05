@@ -135,6 +135,11 @@ class PiStopTest(IsolatedGitTestCase):
                                               POLICY), {})
                 # 布尔不是 epoch 秒：不能因为 true 就当成 1970 年而每轮都提醒
                 self.assertIn("reminder", hook.on_stop("pi", {"cwd": str(repo), "turnStartedAt": True}, POLICY))
+                # NaN / Infinity 同理：都不能被当成“本轮起点”，否则交接检查永久放行
+                for bad in (float("nan"), float("inf"), float("-inf")):
+                    with self.subTest(turnStartedAt=bad):
+                        out = hook.on_stop("pi", {"cwd": str(repo), "turnStartedAt": bad}, POLICY)
+                        self.assertIn("reminder", out)
 
     def test_stop_without_changes_does_not_nag(self):
         with tempfile.TemporaryDirectory() as tmp:
@@ -191,6 +196,8 @@ class PiHookMainTest(unittest.TestCase):
 
 
 class PiExtensionSourceTest(unittest.TestCase):
+    """源码锚点：只守住“扩展还在、入口没被替换、规则没被复制”，行为由 index.test.ts 覆盖。"""
+
     def test_extension_registers_every_hooked_event(self):
         self.assertTrue(EXTENSION.is_file(), f"缺少 pi 扩展入口：{EXTENSION}")
         text = EXTENSION.read_text(encoding="utf-8")

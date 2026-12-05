@@ -1,6 +1,10 @@
 import { describe, expect, it, vi } from "vitest";
+import { readFileSync } from "node:fs";
+import { resolve } from "node:path";
 
 import {
+  CMD_TOOLS,
+  PATH_TOOLS,
   createHxExtension,
   createPythonResolver,
   createRunHook,
@@ -11,7 +15,7 @@ import {
   type Payload,
 } from "./index";
 
-type Handler = (event: Record<string, unknown>) => unknown;
+type Handler = (event: Record<string, unknown>, ctx?: { cwd?: unknown }) => unknown;
 
 function createPi() {
   const handlers: Record<string, Handler[]> = {};
@@ -21,8 +25,8 @@ function createPi() {
       return () => {};
     },
   };
-  const fire = (event: string, payload: Record<string, unknown> = {}): unknown =>
-    (handlers[event] ?? []).map((handler) => handler(payload))[0];
+  const fire = (event: string, payload: Record<string, unknown> = {}, ctx?: { cwd?: unknown }): unknown =>
+    (handlers[event] ?? []).map((handler) => handler(payload, ctx))[0];
   return { api, handlers, fire };
 }
 
@@ -44,7 +48,9 @@ function injected(result: unknown): string | null {
 }
 
 describe("createHxExtension 结算时机", () => {
-  it("首轮不结算交接，只在第二轮用上一轮起点结算", () => {
+  it("首轮不结算交接，第二轮用上一轮起点（而不是本轮起点）结算", () => {
+    vi.useFakeTimers({ toFake: ["Date"] });
+    vi.setSystemTime(new Date(1_700_000_000_000));
     const { run, calls } = createRecorder(() => ({}));
     const { api, fire } = createPi();
     createHxExtension({ run, cwd: "/repo" })(api);
@@ -52,14 +58,31 @@ describe("createHxExtension 结算时机", () => {
     fire("before_agent_start");
     expect(calls.map((call) => call.event)).toEqual([]);
 
-    const before = Date.now() / 1000;
+    vi.advanceTimersByTime(60_000);
     fire("before_agent_start");
     const stop = calls.find((call) => call.event === "stop");
     expect(stop).toBeDefined();
     expect(stop?.payload.cwd).toBe("/repo");
-    expect(typeof stop?.payload.turnStartedAt).toBe("number");
-    // 用的是上一轮起点，不是本轮刚更新的时间
-    expect(stop?.payload.turnStartedAt as number).toBeLessThanOrEqual(before);
+    // 锁死数值：上一轮起点是 1_700_000_000，若实现改用“本轮刚更新的时间”，这里会变成 +60
+    expect(stop?.payload.turnStartedAt).toBe(1_700_000_000);
+    vi.useRealTimers();
+  });
+
+  it("结算后才更新起点：连续两轮的 stop 载荷分别对应各自的上一轮起点", () => {
+    vi.useFakeTimers({ toFake: ["Date"] });
+    vi.setSystemTime(new Date(1_700_000_000_000));
+    const { run, calls } = createRecorder(() => ({}));
+    const { api, fire } = createPi();
+    createHxExtension({ run, cwd: "/repo" })(api);
+
+    fire("before_agent_start");
+    vi.advanceTimersByTime(10_000);
+    fire("before_agent_start");
+    vi.advanceTimersByTime(10_000);
+    fire("before_agent_start");
+    expect(calls.filter((call) => call.event === "stop").map((call) => call.payload.turnStartedAt))
+      .toEqual([1_700_000_000, 1_700_000_010]);
+    vi.useRealTimers();
   });
 
   it("hook 返回空对象时不注入任何消息", () => {
@@ -98,11 +121,41 @@ describe("createHxExtension 结算时机", () => {
     fire("session_start", { isSubagent: true, parentSessionId: "s1", unrelated: "x" });
     expect(calls[0]?.payload).toEqual({ cwd: "/repo", isSubagent: true, parentSessionId: "s1" });
   });
+
+  it("新会话重置结算状态，不会结算上一会话的回合", () => {
+    const { run, calls } = createRecorder(() => ({}));
+    const { api, fire } = createPi();
+    createHxExtension({ run, cwd: "/repo" })(api);
+    fire("before_agent_start");
+    fire("session_start");
+    fire("before_agent_start");
+    expect(calls.filter((call) => call.event === "stop")).toHaveLength(0);
+  });
+
+  it("会话自带 cwd 指向 worktree 时以它为准；找不到仓库时保留原 cwd", () => {
+    const { run, calls } = createRecorder(() => ({}));
+    const { api, fire } = createPi();
+    createHxExtension({ run, cwd: "/repo" })(api);
+    fire("session_start", {}, { cwd: process.cwd() });
+    expect(calls[0]?.payload.cwd).toBe(findRepoRoot(process.cwd()));
+    fire("session_start", {}, { cwd: "/nonexistent-dir-for-hx" });
+    expect(calls[1]?.payload.cwd).toBe(findRepoRoot(process.cwd()));
+  });
+
+  it("stop 结算带上子代理标识，避免往子代理上下文塞作者交接提醒", () => {
+    const { run, calls } = createRecorder(() => ({}));
+    const { api, fire } = createPi();
+    createHxExtension({ run, cwd: "/repo" })(api);
+    fire("before_agent_start");
+    fire("before_agent_start", { isSubagent: true });
+    const stop = calls.find((call) => call.event === "stop");
+    expect(stop?.payload.isSubagent).toBe(true);
+  });
 });
 
 describe("createHxExtension 工具拦截", () => {
   it("{block: true} 转成 pi 的阻断结果，其余放行", () => {
-    const { run, calls } = createRecorder((event, payload) =>
+    const { run, calls } = createRecorder((_event, payload) =>
       payload.toolName === "bash" && (payload.input as Payload).command === "cat .env"
         ? { block: true, reason: "禁止读取密钥文件" }
         : {},
@@ -145,6 +198,14 @@ describe("解释器解析与失败告警", () => {
     vi.unstubAllEnvs();
   });
 
+  it("PYTHON 环境变量优先作为第一个候选", () => {
+    vi.stubEnv("PYTHON", "/opt/py");
+    const probe = vi.fn((candidate: string) => candidate === "/opt/py");
+    expect(createPythonResolver(probe)()).toBe("/opt/py");
+    expect(probe.mock.calls.map(([name]) => name)).toEqual(["/opt/py"]);
+    vi.unstubAllEnvs();
+  });
+
   it("一个解释器都没有时返回 null", () => {
     expect(createPythonResolver(() => false)()).toBeNull();
   });
@@ -158,10 +219,55 @@ describe("解释器解析与失败告警", () => {
     write.mockRestore();
   });
 
+  it("非零退出、非 JSON、非对象 JSON 都放行并各告警一次", () => {
+    const write = vi.spyOn(process.stderr, "write").mockImplementation(() => true);
+    const cases = [
+      { status: 1, stdout: "", stderr: "boom" },
+      { status: 0, stdout: "not-json" },
+      { status: 0, stdout: "[1,2]" },
+    ];
+    for (const [index, result] of cases.entries()) {
+      const run = createRunHook(`/repo-${String(index)}`, () => "python", () => result);
+      expect(run("pre_tool", {})).toEqual({});
+    }
+    expect(write).toHaveBeenCalledTimes(3);
+    for (const call of write.mock.calls) {
+      expect(String(call[0])).toContain("[hx]");
+    }
+    write.mockRestore();
+  });
+
+  it("同一条失败告警不重复刷屏", () => {
+    const write = vi.spyOn(process.stderr, "write").mockImplementation(() => true);
+    const run = createRunHook("/repo-dedupe", () => "python", () => ({ status: 1, stderr: "same" }));
+    run("pre_tool", {});
+    run("pre_tool", {});
+    expect(write).toHaveBeenCalledTimes(1);
+    write.mockRestore();
+  });
+
+  it("正常输出按对象解析，block 透传", () => {
+    const run = createRunHook("/repo-ok", () => "python",
+                              () => ({ status: 0, stdout: JSON.stringify({ block: true, reason: "x" }) }));
+    expect(run("pre_tool", {})).toEqual({ block: true, reason: "x" });
+  });
+
   it("能从子目录向上找到仓库根，找不到时返回 null", () => {
     const root = findRepoRoot(process.cwd());
     expect(root).not.toBeNull();
     expect(findRepoRoot(String(root))).toBe(root);
     expect(findRepoRoot("/nonexistent-dir-for-hx")).toBeNull();
+  });
+});
+
+describe("与 hook.py 的工具名对齐", () => {
+  it("扩展认识的命令/路径工具名与 HOST_TOOLS['pi'] 完全一致", () => {
+    const source = readFileSync(resolve(process.cwd(), "harness", "hooks", "hook.py"), "utf-8");
+    const match = /"pi": \(frozenset\(\{([^}]*)\}\), frozenset\(\{([^}]*)\}\)\)/.exec(source);
+    expect(match).not.toBeNull();
+    const names = (raw?: string): string[] =>
+      (raw ?? "").split(",").map((item) => item.trim().replace(/"/g, "")).filter((item) => item !== "").sort();
+    expect(names(match?.[1])).toEqual([...PATH_TOOLS].sort());
+    expect(names(match?.[2])).toEqual([...CMD_TOOLS].sort());
   });
 });
