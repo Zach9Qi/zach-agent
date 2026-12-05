@@ -37,8 +37,13 @@ class GuardTest(unittest.TestCase):
 
     def test_command_rules_are_exactly_the_high_risk_set(self):
         ids = {r["id"] for r in POLICY["command_rules"]}
-        self.assertEqual(ids, {"no-verify", "force-push", "push-main", "reset-hard", "rm-root", "merge-guard",
-                               "unsafe-ps-chain", "secrets"})
+        self.assertEqual(ids, {"no-verify", "force-push", "push-main", "reset-hard", "rm-root", "secrets-shell"})
+
+    def test_command_rules_stay_single_line_and_readable(self):
+        # 规则只求可读：超过 200 字符说明又在用正则追各种写法，应改成原生 deny 或 guard.py 里的可读判定
+        for rule in POLICY["command_rules"]:
+            with self.subTest(rule=rule["id"]):
+                self.assertLessEqual(len(rule["pattern"]), 200)
 
     def test_dangerous_commands_denied(self):
         full_sha = "eba11f38cd4a594b6c1c3ddf880ba3707420427d"
@@ -48,23 +53,12 @@ class GuardTest(unittest.TestCase):
                   "echo ok && git push origin main", "git push origin feat; git push origin main",
                   "git commit --no-verify -m x", "git config core.hooksPath /dev/null",
                   "git -c core.hooksPath=/dev/null commit -m x", "git config --unset core.hooksPath",
-                  "HUSKY=0 git commit -m x",
+                  "HUSKY=0 git commit -m x", "git commit -n -m x", "git commit -nm x", "git commit -m x -n",
                   "git reset --hard HEAD~1", "git reset --hard",
                   "rm -rf /", "rm -rf .", "rm -rf ~", "rm -rf *", "rm -fr $HOME",
                   "Remove-Item -Recurse -Force .",
-                  "bun run test; git commit -m 'feat: x'",
-                  "cargo test --workspace; git push -u origin task/T-001",
-                  "python harness/bin/hx.py check docs; git commit -m 'docs: x'",
-                  "git add -A; git commit -m 'feat: x'",
-                  "git commit -m 'feat: x'; git push -u origin task/T-001",
-                  f"gh pr checks 12; gh pr merge 12 --squash --match-head-commit {full_sha}",
-                  "bun run test; echo done; git commit -m 'feat: x'",
-                  'bun run test; echo "$LASTEXITCODE"; git commit -m "feat: x"',
-                  'Set-Location "C:\\wt\\task__T-001\\"; bun run test; git commit -m "feat: x"',
-                  'git add a.ts; echo "C:\\dir\\"; git commit -m "feat: x"',
-                  'bun run test; echo it\'s; git commit -m "feat: x"',
-                  'bun run test; echo "unclosed; git commit -m x',
-                  'bun run test; echo "a`"b"; git commit -m "feat: x"',
+                  "bun run test; git push origin main", "bun run test; git commit --no-verify -m x",
+                  "gh pr checks 12; gh pr merge 12 --squash",
                   "cat .env", "type .env.local", "Get-Content .env", "head -n 3 secrets/token.txt",
                   "cat ./secrets/prod.json"]:
             self.check("deny", command=c)
@@ -80,6 +74,7 @@ class GuardTest(unittest.TestCase):
                   "cargo test --workspace; if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }; git push -u origin task/T-001",
                   "git add a.ts; if ($?) { git commit -m 'feat: x' }",
                   "git add a.ts && git commit -m 'feat: x'",
+                  "git commit --amend --no-edit", "git commit -m 'fix(cli): 支持 -n 参数'",
                   'git add a.ts && git commit -m "fix(ui): 调整样式; 修复滚动" && git push -u origin task/T-001',
                   'git commit -m "docs: 禁用 bun test; git push"',
                   'git commit -m "docs: 禁用 `"bun test; git push`""',
@@ -91,6 +86,19 @@ class GuardTest(unittest.TestCase):
                   "git config core.hooksPath", "git config --get core.hooksPath", "git reset HEAD file.txt",
                   "git reset --soft HEAD~1", "python harness/bin/hx.py check slop"]:
             self.check("allow", command=c)
+
+    def test_unguarded_semicolon_chain_is_left_to_pre_commit(self):
+        # unsafe-ps-chain 已删除：`;` 前的检查失败时，git commit 仍会触发 pre-commit 门禁并拦下提交
+        full_sha = "eba11f38cd4a594b6c1c3ddf880ba3707420427d"
+        for c in ["bun run test; git commit -m 'feat: x'", "git add -A; git commit -m 'feat: x'",
+                  "cargo test --workspace; git push -u origin task/T-001",
+                  'Set-Location "C:\\wt\\task__T-001\\"; bun run test; git commit -m "feat: x"',
+                  f"gh pr checks 12; gh pr merge 12 --squash --match-head-commit {full_sha}"]:
+            self.check("allow", command=c)
+
+    def test_merge_lock_reason_names_the_rule(self):
+        _, reason = guard.evaluate(command="gh pr merge 12 --squash", policy=POLICY)
+        self.assertTrue(reason.startswith("[merge-lock]"), reason)
 
     def test_writes_to_former_protected_paths_are_allowed(self):
         # 本地自锁已移除：harness/、.claude/、AGENTS.md 等改动交给 PR 审查
@@ -191,6 +199,10 @@ class HookIOTest(unittest.TestCase):
                         f"missing: {sorted(expected_deny - set(perms['deny']))}")
         for old in ("Read(./.env)", "Read(./.env.*)", "Read(./secrets/**)"):
             self.assertNotIn(old, perms["deny"])
+        # 原生 deny 优先：强推（含 --force-with-lease）、硬重置、绕过钩子、--admin 合并不靠钩子正则也会被拒
+        for rule in ("Bash(git push --force*)", "Bash(git push *--force*)", "Bash(git reset --hard*)",
+                     "Bash(*--no-verify*)", "Bash(git commit -n*)", "Bash(gh pr merge *--admin*)"):
+            self.assertIn(rule, perms["deny"])
 
 
 class NoStateTest(unittest.TestCase):

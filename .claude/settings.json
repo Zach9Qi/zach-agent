@@ -13,8 +13,8 @@
     "deny": [
       "Read(**/.env)", "Read(**/.env.*)", "Read(**/secrets/**)",
       "Read(**/*.pem)", "Read(**/*.key)", "Read(**/*.p12)", "Read(**/*.pfx)",
-      "Bash(git push --force *)", "Bash(git reset --hard *)", "Bash(git commit --no-verify *)",
-      "Bash(gh pr merge *--admin*)"
+      "Bash(git push --force*)", "Bash(git push *--force*)", "Bash(git reset --hard*)",
+      "Bash(*--no-verify*)", "Bash(git commit -n*)", "Bash(gh pr merge *--admin*)"
     ]
   },
   "hooks": {

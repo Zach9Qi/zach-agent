@@ -43,6 +43,11 @@ class MergeGuardTest(unittest.TestCase):
             f"gh pr merge 12 --match-head-commit={s} --squash && git pull --ff-only",
             "gh pr view 12 --json mergeStateStatus",
             "gh pr checks 12",
+            # pr 与 merge 之间只认选项：其他子命令参数里出现 merge 一词不是合并
+            'gh pr create --base main --title "fix: merge lock 误拦" --body x',
+            'gh pr comment 12 --body "LGTM, ready to merge"',
+            "gh pr edit 12 --add-label merge-queue",
+            'gh issue comment 5 --body "see pr merge flow"',
         ]:
             with self.subTest(c=c):
                 self.check("allow", c)
@@ -148,6 +153,8 @@ class ConfigParityTest(unittest.TestCase):
             "prod*.k?y", "prod*.[k]ey", "secrets/**", "secrets/*.yml", "[s]ecrets/**",
             "s?crets/**", "**/*.pem", "./.env.local", ".ENV*",
             "{a,b}{a,b}{a,b}{a,b}{a,b}{a,b}{a,b}{a,b}",
+            # 字面前缀已含点、后缀用通配写出
+            "prod.k?y", "server.p[e]m", "id.ke?", "id.ke[y]", "certs/client.p1?", "a.pf[x]",
         )
         for glob_pat in deny_globs:
             with self.subTest(glob=glob_pat):
@@ -161,6 +168,7 @@ class ConfigParityTest(unittest.TestCase):
         allow_globs = (
             "*.rs", "src/**/*.ts", "*", "**/*", "*.{md,toml}", "config/prod.key.md",
             "!*.pem", "*.d.ts", "*.vue", "*.[ch]", "*.local", "*_test.rs",
+            "server.*", "*.py", "prod.k*.md",
         )
         for glob_pat in allow_globs:
             with self.subTest(glob=glob_pat):
