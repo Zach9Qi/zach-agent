@@ -214,7 +214,7 @@ class NoStateTest(unittest.TestCase):
                                       input=json.dumps(p), capture_output=True, text=True, encoding="utf-8",
                                       env=env, cwd=ROOT, timeout=60)
                 self.assertEqual(r_ev.returncode, 0, r_ev.stderr)
-        r_ho = subprocess.run([sys.executable, str(ROOT / "harness" / "bin" / "hx.py"), "handoff"],
+        r_ho = subprocess.run([sys.executable, str(ROOT / "harness" / "bin" / "hx.py"), "check", "pr-size"],
                               capture_output=True, text=True, encoding="utf-8", env=env, cwd=ROOT, timeout=60)
         self.assertEqual(r_ho.returncode, 0, r_ho.stdout + r_ho.stderr)
         r = subprocess.run([sys.executable, str(ROOT / "harness" / "bin" / "hx.py"), "sync-agents", "--check"],

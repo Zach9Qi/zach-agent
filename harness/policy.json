@@ -24,7 +24,7 @@
 
   "handoff": {
     "dir": ".handoffs",
-    "max_lines": 30,
+    "max_lines": 20,
     "max_chars": 1500
   },
 

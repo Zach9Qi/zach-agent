@@ -1,6 +1,6 @@
 ---
 status: active
-updated: 2026-12-02
+updated: 2026-12-05
 ---
 
 # 人类指南
@@ -29,10 +29,10 @@ updated: 2026-12-02
 - harness 自测（`python -m unittest discover -s harness/tests`）按变更域在 pre-push 和 CI 里触发（改动 harness 时必跑），`NativeGatesTest` 会在三处门禁缺少关键命令或保守默认时失败。
 
 ## 启动工作与跨会话交接
-- 在仓库里打开 Claude Code 或 `agy`，`SessionStart` 钩子会按当前分支注入薄启动简报（现场锚点、未合并提交或最新基线、当前分支交接摘要与按需指针；子代理自动跳过）；随时可用 `python harness/bin/hx.py handoff [--full|--all]` 查看全文或同工作区其他分支摘要。
-- 交接文件按工作区（含各 worktree）与分支独立隔离在 `.handoffs/<分支slug>.md`（上限 30 行 / 1500 字符，不进 PR diff）；改动文件或新提交后 `Stop` 钩子会兜底刷新。主工作区旧分支删除后可运行 `python harness/bin/hx.py handoff --prune` 清理。
-- 多会话并行：有多个依赖已就绪且不改同一组源码文件的任务时，先由 planner 按域分批（单批 ≤ 3 份 spec 或 ≤ 1 个高风险域）合入 spec 到 `main`，再用 `python harness/bin/hx.py worktree add <分支>` 为每个任务建独立目录（含独立 `.handoffs/`），各开一个会话并行开发；合并后运行 `python harness/bin/hx.py worktree remove <分支>` 一并清理目录与该 worktree 交接。
-- 平时直接说“做任务表里的下一个任务”即可开工；纯聊天讨论完关键决定准备换会话时，可顺口说一句“写交接”。
+- 在仓库里打开 Claude Code 或 `agy`，`SessionStart` 钩子会注入启动简报：分支与 PR 号、未提交改动数、最近提交、前 3 个未完成任务，有交接文件就整段附上（子代理跳过）。
+- git 即交接（[ADR-0016](../architecture/adr/0016-harness-v3.md)）：已提交的进展看提交信息与 PR。只有会话结束时还有未提交的已跟踪改动，`Stop` 钩子才拦一次，要求提交到分支（WIP 可）或写 `.handoffs/<分支slug>.md`（≤ 20 行，不进 PR diff）；纯问答在干净工作区不会被拦。
+- 多会话并行：有多个依赖已就绪且不改同一组源码文件的任务时，先由 planner 按域分批（单批 ≤ 3 份 spec 或 ≤ 1 个高风险域）合入 spec 到 `main`，再用 `python harness/bin/hx.py worktree add <分支>` 为每个任务建独立目录，各开一个会话并行开发；合并后运行 `python harness/bin/hx.py worktree remove <分支>` 清理目录。
+- 平时直接说“做任务表里的下一个任务”即可开工；纯聊天讨论出的关键决定，让代理写进 spec 或 PR 描述。
 
 ## 什么时候要警惕
 - PR 改了测试文件且断言变少，或新增了测试豁免。

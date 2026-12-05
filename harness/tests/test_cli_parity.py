@@ -1,15 +1,9 @@
 """Claude Code 与 Antigravity 两侧 harness 行为对齐，以及代理自行合并的守卫约束。"""
 from __future__ import annotations
 
-import json
-import os
 import sys
-import tempfile
-import time
 import unittest
-from datetime import datetime, timezone
 from pathlib import Path
-from unittest import mock
 
 ROOT = Path(__file__).resolve().parents[2]
 sys.path.insert(0, str(ROOT / "harness" / "bin"))
@@ -17,33 +11,8 @@ sys.path.insert(0, str(ROOT / "harness" / "hooks"))
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 
 import hook  # noqa: E402
-from git_env import IsolatedGitTestCase  # noqa: E402
 from lib import core, guard  # noqa: E402
-from test_handoff import POLICY, git_run, init_temp_repo  # noqa: E402
-from test_session_root import _age_reflog, _backdated_repo  # noqa: E402
-
-
-def _agy_ts(ts: float) -> str:
-    return datetime.fromtimestamp(ts, tz=timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
-
-
-def _agy_transcript(path: Path, turn_ts: float, tool: str = "edit_file") -> Path:
-    steps = [
-        {"step_index": "0", "source": "USER_EXPLICIT", "type": "USER_INPUT", "created_at": _agy_ts(turn_ts - 900),
-         "content": "<USER_REQUEST>\n上一轮\n</USER_REQUEST>"},
-        {"step_index": "1", "source": "MODEL", "type": "PLANNER_RESPONSE", "created_at": _agy_ts(turn_ts - 890),
-         "content": "好的"},
-        {"step_index": "2", "source": "USER_EXPLICIT", "type": "USER_INPUT", "created_at": _agy_ts(turn_ts),
-         "content": "<USER_REQUEST>\n本轮请求\n</USER_REQUEST>"},
-        {"step_index": "3", "source": "SYSTEM_SDK", "type": "SYSTEM_MESSAGE", "created_at": _agy_ts(turn_ts + 1),
-         "content": "系统提示"},
-        {"step_index": "4", "source": "MODEL", "type": "PLANNER_RESPONSE", "created_at": _agy_ts(turn_ts + 2),
-         "tool_calls": [{"name": tool, "args": {"TargetFile": "README.md"}}]},
-        {"step_index": "5", "source": "MODEL", "type": "PLANNER_RESPONSE", "created_at": _agy_ts(turn_ts + 3),
-         "content": "完成"},
-    ]
-    path.write_text("\n".join(json.dumps(s, ensure_ascii=False) for s in steps) + "\n", encoding="utf-8")
-    return path
+from test_handoff import POLICY  # noqa: E402
 
 
 class MergeGuardTest(unittest.TestCase):
@@ -231,88 +200,6 @@ class ConfigParityTest(unittest.TestCase):
         self.assertNotIn("必须经过 Code Owners 审查", guide)
         owners = (ROOT / ".github" / "CODEOWNERS").read_text(encoding="utf-8")
         self.assertNotIn("只能由人类批准改动", owners)
-
-
-class AgyTurnScopedStopTest(IsolatedGitTestCase):
-    def _repo_with_old_change(self, tmp: str, change_ts: float) -> Path:
-        repo = _backdated_repo(tmp)
-        git_run(repo, "checkout", "-b", "task/T-004")
-        _age_reflog(repo)
-        src = repo / "README.md"
-        src.write_text("其他会话留下的改动\n", encoding="utf-8")
-        os.utime(src, (change_ts, change_ts))
-        return repo
-
-    def test_agy_turn_start_parsed_from_last_user_input(self):
-        with tempfile.TemporaryDirectory() as tmp:
-            t = _agy_transcript(Path(tmp) / "t.jsonl", time.time() - 30)
-            self.assertAlmostEqual(hook.agy_turn_started_at(str(t)), time.time() - 30, delta=3)
-            bad = Path(tmp) / "bad.jsonl"
-            bad.write_text(json.dumps({"type": "USER_INPUT", "created_at": "坏时间"}) + "\n", encoding="utf-8")
-            self.assertIsNone(hook.agy_turn_started_at(str(bad)))
-            self.assertIsNone(hook.agy_turn_started_at(None))
-
-    def test_agy_turn_start_rejects_naive_and_future_timestamps(self):
-        with tempfile.TemporaryDirectory() as tmp:
-            base = Path(tmp)
-            naive = base / "naive.jsonl"
-            naive.write_text(json.dumps({"type": "USER_INPUT", "created_at": "2026-12-02T10:00:00"}) + "\n",
-                             encoding="utf-8")
-            self.assertIsNone(hook.agy_turn_started_at(str(naive)))
-            future = _agy_transcript(base / "future.jsonl", time.time() + 3600)
-            self.assertIsNone(hook.agy_turn_started_at(str(future)))
-            # 起点不可信时回退严格判定：本轮新改动、无交接 -> continue
-            (base / "repo").mkdir()
-            repo = _backdated_repo(str(base / "repo"))
-            git_run(repo, "checkout", "-b", "task/T-004")
-            (repo / "README.md").write_text("本轮改动\n", encoding="utf-8")
-            with mock.patch.object(core, "ROOT", repo):
-                out = hook.on_stop("agy", {"transcriptPath": str(future), "terminationReason": "NO_TOOL_CALL"}, POLICY)
-            self.assertEqual(out["decision"], "continue")
-
-    def test_agy_turn_start_parses_real_log_sample(self):
-        """按本机真实 Antigravity 日志格式脱敏的 USER_INPUT 样例锁定解析结果。"""
-        sample = Path(__file__).resolve().parent / "fixtures" / "agy_transcript_sample.jsonl"
-        expected = datetime(2026, 12, 2, 6, 40, 58, tzinfo=timezone.utc).timestamp()
-        self.assertEqual(hook.agy_turn_started_at(str(sample)), expected)
-
-    def test_agy_stop_skips_changes_older_than_turn_and_blocks_fresh_ones(self):
-        with tempfile.TemporaryDirectory() as tmp:
-            base = Path(tmp)
-            (base / "repo").mkdir()
-            turn = time.time() - 30
-            repo = self._repo_with_old_change(str(base / "repo"), turn - 600)
-            t = _agy_transcript(base / "t.jsonl", turn)
-            payload = {"transcriptPath": str(t), "terminationReason": "NO_TOOL_CALL"}
-            with mock.patch.object(core, "ROOT", repo):
-                self.assertEqual(hook.on_stop("agy", payload, POLICY), {"decision": "allow"})
-                fresh = time.time()
-                os.utime(repo / "README.md", (fresh, fresh))
-                out = hook.on_stop("agy", payload, POLICY)
-            self.assertEqual(out["decision"], "continue")
-            self.assertIn("task__T-004.md", out["reason"])
-
-
-class AgyWorkspaceRootTest(IsolatedGitTestCase):
-    def test_agy_binds_single_workspace_path_of_same_repo(self):
-        with tempfile.TemporaryDirectory() as tmp:
-            base = Path(tmp)
-            (base / "main").mkdir()
-            repo = init_temp_repo(str(base / "main"))
-            wt = base / "wt"
-            git_run(repo, "worktree", "add", "-b", "task/T-004", str(wt), "main")
-            try:
-                with mock.patch.object(core, "ROOT", repo):
-                    hook.bind_session_root("agy", {"workspacePaths": [str(wt)]})
-                    self.assertEqual(Path(core.ROOT).resolve(), wt.resolve())
-                with mock.patch.object(core, "ROOT", repo):
-                    # 多工作区或缺失时无法确定会话所在工作区，保持脚本所在检出
-                    hook.bind_session_root("agy", {"workspacePaths": [str(wt), str(repo)]})
-                    self.assertEqual(Path(core.ROOT).resolve(), repo.resolve())
-                    hook.bind_session_root("agy", {})
-                    self.assertEqual(Path(core.ROOT).resolve(), repo.resolve())
-            finally:
-                git_run(repo, "worktree", "remove", "--force", str(wt))
 
 
 if __name__ == "__main__":

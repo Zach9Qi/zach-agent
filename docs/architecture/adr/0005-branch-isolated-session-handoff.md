@@ -1,9 +1,11 @@
 ---
-status: accepted
-updated: 2026-12-02
+status: superseded
+updated: 2026-12-05
 ---
 
 # ADR-0005 按分支与 worktree 隔离的跨会话交接闭环
+
+> 已被 [ADR-0016](0016-harness-v3.md) 替代：交接改为 git 即交接，Stop 只拦未提交的已跟踪改动，`hx handoff` 已删除。下文保留作为历史记录。
 
 补充 [ADR-0004](0004-harness-slimming.md)：不恢复状态机、`harness/state/` 与全量回执拦截，而是用“本工作区按分支隔离的精简覆写快照 + 按分支裁剪的薄 `SessionStart` + 轻量 `Stop` + 任务表一致性检查”补齐跨会话交接。
 
