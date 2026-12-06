@@ -420,7 +420,7 @@ describe("design-guard：合法写法不被误伤", () => {
     const classes = [
       "max-w-[740px] w-[248px] grid-cols-[1fr_auto] h-[calc(100vh-40px)] translate-x-[3px] w-1/2",
       "bg-ink text-fg-secondary border-hairline text-on-ink bg-surface-canvas hover:bg-fill-hover",
-      "shadow-composer shadow-popover shadow-none surface-glass animate-breathe animate-none",
+      "shadow-composer shadow-popover shadow-none surface-glass composer-fade animate-breathe animate-none",
       "ring-accent focus-visible:ring-2 focus-visible:ring-accent outline-accent bg-accent/10",
       "rounded-md rounded-none text-ui text-meta duration-140 ease-apple [--gap:4px] [width:12px]",
       "bg-transparent text-current border-current disabled:opacity-50",

@@ -511,22 +511,46 @@ for (const scheme of ["light", "dark"] as const) {
       expect(scrolledBand.equals(blankBand)).toBe(true);
 
       // 像素带只证明底缝不露字，遮挡形状另用几何量钉住：整宽覆盖、底部实色向上渐隐、渐隐区伸到输入舱上方。
-      const veil = await page.evaluate(() => {
-        const main = document.querySelector("main") as HTMLElement | null;
-        const scroller = main?.parentElement as HTMLElement | null;
-        const form = main?.querySelector("form") as HTMLElement | null;
-        const fade = document.querySelector("[data-composer-fade]") as HTMLElement | null;
-        if (!scroller || !form || !fade) throw new Error("缺少滚动容器、输入舱或遮挡层");
-        return {
-          backgroundImage: getComputedStyle(fade).backgroundImage,
-          veilWidth: fade.getBoundingClientRect().width,
-          scrollerWidth: scroller.clientWidth,
-          fadeAboveComposer: form.getBoundingClientRect().top - fade.getBoundingClientRect().top,
-        };
-      });
+      const measureVeil = () =>
+        page.evaluate(() => {
+          const main = document.querySelector("main") as HTMLElement | null;
+          const scrollerEl = main?.parentElement as HTMLElement | null;
+          const form = main?.querySelector("form") as HTMLElement | null;
+          const fade = document.querySelector("[data-composer-fade]") as HTMLElement | null;
+          if (!scrollerEl || !form || !fade) throw new Error("缺少滚动容器、输入舱或遮挡层");
+          const formRect = form.getBoundingClientRect();
+          const fadeRect = fade.getBoundingClientRect();
+          const scrollerRect = scrollerEl.getBoundingClientRect();
+          return {
+            backgroundImage: getComputedStyle(fade).backgroundImage,
+            veilWidth: fadeRect.width,
+            scrollerWidth: scrollerEl.clientWidth,
+            fadeAboveComposer: formRect.top - fadeRect.top,
+            formHeight: formRect.height,
+            veilBottomGap: Math.abs(fadeRect.bottom - scrollerRect.bottom),
+          };
+        });
+
+      const veil = await measureVeil();
       expect(veil.backgroundImage).toContain("linear-gradient");
       expect(Math.abs(veil.veilWidth - veil.scrollerWidth)).toBeLessThanOrEqual(1);
       expect(veil.fadeAboveComposer).toBeGreaterThanOrEqual(16);
+
+      // 多行草稿撑高输入舱（至 min(140px, 22vh) 上限）时，遮挡仍贴底覆盖整条底缝与两侧。
+      const composer = page.getByLabel("输入消息");
+      await composer.fill(Array.from({ length: 12 }, (_, i) => `第 ${i + 1} 行撑高草稿`).join("\n"));
+      await composer.blur();
+      await afterTwoFrames(page);
+      expect(await distanceToBottom(scroller)).toBeGreaterThan(100);
+
+      const tallVeil = await measureVeil();
+      expect(tallVeil.formHeight).toBeGreaterThan(veil.formHeight + 40);
+      expect(Math.abs(tallVeil.veilWidth - tallVeil.scrollerWidth)).toBeLessThanOrEqual(1);
+      expect(tallVeil.fadeAboveComposer).toBeGreaterThanOrEqual(16);
+      expect(tallVeil.veilBottomGap).toBeLessThanOrEqual(1);
+
+      const { band: tallScrolledBand } = await composerBottomBand(page);
+      expect(tallScrolledBand.equals(blankBand)).toBe(true);
     });
   });
 }

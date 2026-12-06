@@ -118,6 +118,27 @@ describe("DesignSpecimen 实景元素", () => {
     await user.type(screen.getByRole("textbox", { name: "输入消息" }), "继续");
     expect(send).toBeEnabled();
   });
+
+  it("工作台实景输入舱采用整宽停靠层与不拦截指针的 composer-fade 遮挡，且遮挡排在阅读列之前", () => {
+    render(<DesignSpecimen />);
+
+    const form = screen.getByRole("textbox", { name: "输入消息" }).closest("form");
+    const column = form?.parentElement;
+    const dock = column?.parentElement;
+    expect(dock).not.toBeNull();
+    expect(dock).toHaveClass("sticky", "bottom-0", "z-10", "w-full");
+    expect(dock?.className).not.toContain("max-w-");
+
+    expect(column).toHaveClass("relative", "mx-auto", "w-full", "max-w-[680px]", "pt-2", "pb-4");
+
+    const veil = dock?.querySelector(".composer-fade");
+    expect(veil).not.toBeNull();
+    expect(veil).toHaveClass("pointer-events-none", "absolute", "inset-x-0", "-top-8", "bottom-0");
+    expect(veil).toHaveAttribute("aria-hidden", "true");
+    expect(
+      (veil as Element).compareDocumentPosition(column as Node) & Node.DOCUMENT_POSITION_FOLLOWING,
+    ).toBe(Node.DOCUMENT_POSITION_FOLLOWING);
+  });
 });
 
 describe("DesignSpecimen 设置面板演示", () => {
