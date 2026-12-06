@@ -155,6 +155,8 @@ describe("双端黄金 DTO 契约对齐（共享 src/test/fixtures/session-ipc-g
       ["run-g:step:1", 1, "completed", "end_turn"],
     ]);
     expect(steps[0]?.hasRedactedThinking).toBe(true);
+    expect(steps[0]?.firstTokenMs).toBe(320);
+    expect(steps[0]?.modelDurationMs).toBe(1420);
     expect(steps[0]?.text).toBe("先检查 README 与环境。\n\n已完成工具读取。");
     const calls: TraceToolCallDto[] = steps[0]?.toolCalls ?? [];
     expect(calls.map((c) => [c.toolUseId, c.status, c.output?.isError])).toEqual([
@@ -162,12 +164,16 @@ describe("双端黄金 DTO 契约对齐（共享 src/test/fixtures/session-ipc-g
       ["tu-2", "error", true],
     ]);
     expect(calls[1]?.arguments).toMatchObject({ api_key: "[REDACTED]" });
+    expect(steps[1]?.firstTokenMs).toBe(250);
+    expect(steps[1]?.modelDurationMs).toBe(780);
     expect(steps[1]?.text).toBe("配置正常");
     expect(steps[1]?.toolCalls).toEqual([]);
 
     const failedStep = detail.messages[3]?.steps?.[0];
     expect(failedStep?.status).toBe("failed");
     expect("text" in (failedStep ?? {})).toBe(false);
+    expect("firstTokenMs" in (failedStep ?? {})).toBe(false);
+    expect(failedStep?.modelDurationMs).toBe(50);
     expect(failedStep?.error).toContain("[REDACTED]");
     expect(buildTimelineRows(detail.messages[3]?.steps ?? []).map((row) => row.kind)).toEqual([
       "model",
@@ -178,6 +184,8 @@ describe("双端黄金 DTO 契约对齐（共享 src/test/fixtures/session-ipc-g
     const cancelledStep = detail.messages[5]?.steps?.[0];
     expect(cancelledStep?.status).toBe("cancelled");
     expect("text" in (cancelledStep ?? {})).toBe(false);
+    expect(cancelledStep?.firstTokenMs).toBe(110);
+    expect(cancelledStep?.modelDurationMs).toBe(150);
     const cancelledCall: TraceToolCallDto | undefined = cancelledStep?.toolCalls[0];
     expect(cancelledCall).toMatchObject({ toolUseId: "tu-3", status: "cancelled", durationMs: 250 });
     expect(cancelledCall?.output?.isError).toBe(true);
@@ -191,7 +199,9 @@ describe("双端黄金 DTO 契约对齐（共享 src/test/fixtures/session-ipc-g
   it("Rust 生成的流事件黄金样本可被实时归并为与历史同构的步骤，脱敏占位原样保留", () => {
     const envelopes = GOLDEN.streamEvents as unknown as ChatStreamEnvelope[];
     expect(envelopes.map((e) => e.type)).toEqual([
+      "step_started",
       "redacted_thinking",
+      "model_finished",
       "tool_call_started",
       "tool_output_delta",
       "tool_output_delta",
@@ -203,6 +213,20 @@ describe("双端黄金 DTO 契约对齐（共享 src/test/fixtures/session-ipc-g
       expect(Object.keys(envelope)).toEqual(expect.arrayContaining(["sessionId", "runId", "seq", "stepIndex"]));
     }
 
+    // model_finished 到达后（尚未进入 tool_call_finished / step_finished）即已更新上游快照模型与计时指标。
+    const afterModelSteps = envelopes
+      .slice(0, 3)
+      .reduce<TimelineStep[]>((acc, envelope) => applyStepEvent(acc, envelope.runId, envelope), []);
+    expect(afterModelSteps[0]).toMatchObject({
+      id: "r1:step:0",
+      status: "running",
+      model: "claude-sonnet-4-5-20250929",
+      firstTokenMs: 240,
+      modelDurationMs: 1180,
+      usage: { inputTokens: 12, outputTokens: 34 },
+      stopReason: { kind: "other", value: "custom [REDACTED]" },
+    });
+
     const deltas = envelopes.filter((e) => e.type === "tool_output_delta");
     expect(deltas).toHaveLength(3);
     expect(deltas.map((d) => [d.toolUseId, d.channel, d.text])).toEqual([
@@ -213,7 +237,7 @@ describe("双端黄金 DTO 契约对齐（共享 src/test/fixtures/session-ipc-g
 
     // tool_call_finished 之前：增量依次归并进视图层 liveOutput，脱敏文本完整保留。
     const midSteps = envelopes
-      .slice(0, 5)
+      .slice(0, 7)
       .reduce<TimelineStep[]>((acc, envelope) => applyStepEvent(acc, envelope.runId, envelope), []);
     expect(midSteps[0]?.toolCalls[0]?.liveOutput).toEqual({
       text: "running 2 tests\nexport API_KEY=[REDACTED]\n[REDACTED]\n",
@@ -231,9 +255,11 @@ describe("双端黄金 DTO 契约对齐（共享 src/test/fixtures/session-ipc-g
       status: "completed",
       hasRedactedThinking: true,
       durationMs: 1234,
+      firstTokenMs: 240,
+      modelDurationMs: 1180,
       usage: { inputTokens: 12, outputTokens: 34 },
       stopReason: { kind: "other", value: "custom" },
-      model: "claude-sonnet-4-5",
+      model: "claude-sonnet-4-5-20250929",
     });
     const call = step?.toolCalls[0];
     expect(call).toMatchObject({ toolUseId: "tu-1", toolName: "read_file", status: "error", durationMs: 42 });

@@ -488,6 +488,7 @@ fn ir_roundtrip_covers_all_protocol_matrix_capabilities() {
         AgentEvent::StepStarted {
             session_id: "sess_1".into(),
             step_index: 0,
+            model: Some("claude-sonnet-4-5".into()),
         },
         AgentEvent::ModelStream {
             session_id: "sess_1".into(),
@@ -498,6 +499,9 @@ fn ir_roundtrip_covers_all_protocol_matrix_capabilities() {
             session_id: "sess_1".into(),
             step_index: 0,
             response: response.clone(),
+            model: Some("claude-sonnet-4-5-20250929".into()),
+            first_token_ms: Some(120),
+            model_duration_ms: 280,
         },
         AgentEvent::ToolCallStarted {
             session_id: "sess_1".into(),
@@ -535,6 +539,8 @@ fn ir_roundtrip_covers_all_protocol_matrix_capabilities() {
             session_id: "sess_1".into(),
             step_index: 0,
             duration_ms: 350,
+            first_token_ms: Some(120),
+            model_duration_ms: Some(280),
             usage: full_usage,
             stop_reason: Some(StopReason::ToolUse),
             model: Some("claude-sonnet-4-5".into()),
@@ -615,6 +621,8 @@ fn ir_roundtrip_covers_all_protocol_matrix_capabilities() {
         error: Some("工具宿主错误".into()),
         model: Some("claude-sonnet-4-5".into()),
         duration_ms: 350,
+        first_token_ms: Some(120),
+        model_duration_ms: Some(280),
         stop_reason: Some(StopReason::ToolUse),
         usage: full_usage,
         tool_calls: vec![TraceToolRecord {
@@ -632,7 +640,42 @@ fn ir_roundtrip_covers_all_protocol_matrix_capabilities() {
     assert_eq!(trace_json["status"], json!("failed"));
     assert_eq!(trace_json["turn_seq"], json!(4));
     assert_eq!(trace_json["run_id"], json!("run_1"));
+    assert_eq!(trace_json["first_token_ms"], json!(120));
+    assert_eq!(trace_json["model_duration_ms"], json!(280));
     assert_eq!(trace_json["tool_calls"][0]["status"], json!("error"));
+
+    // 新增计时与模型字段为 None 时须省略序列化，不输出 null。
+    let none_step_started = serde_json::to_value(AgentEvent::StepStarted {
+        session_id: "sess_1".into(),
+        step_index: 0,
+        model: None,
+    })
+    .unwrap();
+    assert!(none_step_started.get("model").is_none());
+    let none_model_completed = serde_json::to_value(AgentEvent::ModelCompleted {
+        session_id: "sess_1".into(),
+        step_index: 0,
+        response: response.clone(),
+        model: None,
+        first_token_ms: None,
+        model_duration_ms: 50,
+    })
+    .unwrap();
+    assert!(none_model_completed.get("model").is_none());
+    assert!(none_model_completed.get("first_token_ms").is_none());
+    let none_step_finished = serde_json::to_value(AgentEvent::StepFinished {
+        session_id: "sess_1".into(),
+        step_index: 0,
+        duration_ms: 50,
+        first_token_ms: None,
+        model_duration_ms: None,
+        usage: full_usage,
+        stop_reason: None,
+        model: None,
+    })
+    .unwrap();
+    assert!(none_step_finished.get("first_token_ms").is_none());
+    assert!(none_step_finished.get("model_duration_ms").is_none());
 
     // 工具状态 snake_case 稳定取值；缺 status 的工具记录直接拒绝，发布前不做缺省兜底。
     for (status, text) in [
@@ -667,6 +710,11 @@ fn ir_roundtrip_covers_all_protocol_matrix_capabilities() {
     assert_eq!(legacy.turn_seq, 0);
     assert!(legacy.run_id.is_empty());
     assert_eq!(legacy.error, None);
+    assert_eq!(legacy.first_token_ms, None);
+    assert_eq!(legacy.model_duration_ms, None);
+    let legacy_json = serde_json::to_value(&legacy).unwrap();
+    assert!(legacy_json.get("first_token_ms").is_none());
+    assert!(legacy_json.get("model_duration_ms").is_none());
     assert_eq!(
         serde_json::to_value(TraceStepStatus::Cancelled).unwrap(),
         json!("cancelled")
@@ -1445,6 +1493,8 @@ fn spi_traits_are_dyn_compatible_and_contracts_hold() {
         error: None,
         model: None,
         duration_ms: 10,
+        first_token_ms: None,
+        model_duration_ms: None,
         stop_reason: Some(StopReason::EndTurn),
         usage: TokenUsage::default(),
         tool_calls: vec![],

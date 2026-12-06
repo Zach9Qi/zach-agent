@@ -5150,3 +5150,703 @@ fn deltas_are_not_persisted_in_trace_or_messages() {
         "after_tool 只收到最终输出"
     );
 }
+
+// --- T-037：单步模型名同步、TTFT 与纯模型耗时不变量 ---
+
+struct SleepingContext {
+    delay: Duration,
+    fail: Option<CoreError>,
+}
+
+impl ContextPlugin for SleepingContext {
+    fn prepare(&self, input: ContextInput) -> BoxFuture<'_, Result<PreparedContext, CoreError>> {
+        let delay = self.delay;
+        let fail = self.fail.clone();
+        Box::pin(async move {
+            if !delay.is_zero() {
+                thread::sleep(delay);
+            }
+            if let Some(err) = fail {
+                return Err(err);
+            }
+            Ok(PreparedContext {
+                system: input.system,
+                messages: input.history,
+            })
+        })
+    }
+}
+
+struct RewriteModelHook {
+    target_model: Option<String>,
+    delay: Duration,
+    require_approval: bool,
+    fail_before_model: Option<CoreError>,
+    cancel_on_tool_start: Option<CancelSource>,
+}
+
+impl Hook for RewriteModelHook {
+    fn before_model<'a>(
+        &'a self,
+        _step: u32,
+        request: &'a mut ModelRequest,
+    ) -> BoxFuture<'a, Result<(), CoreError>> {
+        let delay = self.delay;
+        let target = self.target_model.clone();
+        let fail = self.fail_before_model.clone();
+        Box::pin(async move {
+            if !delay.is_zero() {
+                thread::sleep(delay);
+            }
+            if let Some(err) = fail {
+                return Err(err);
+            }
+            if let Some(model) = target {
+                request.model = model;
+            }
+            Ok(())
+        })
+    }
+
+    fn before_tool<'a>(
+        &'a self,
+        _call: &'a ToolCallContext,
+    ) -> BoxFuture<'a, Result<ToolHookDecision, CoreError>> {
+        let decision = if self.require_approval {
+            ToolHookDecision::RequireApproval {
+                reason: "需要人工确认".into(),
+                risk_level: RiskLevel::Medium,
+            }
+        } else {
+            ToolHookDecision::Allow
+        };
+        Box::pin(std::future::ready(Ok(decision)))
+    }
+
+    fn on_event<'a>(&'a self, event: &'a AgentEvent) -> BoxFuture<'a, ()> {
+        if let (Some(cancel), AgentEvent::ToolCallStarted { .. }) =
+            (&self.cancel_on_tool_start, event)
+        {
+            cancel.cancel();
+        }
+        Box::pin(std::future::ready(()))
+    }
+}
+
+type TimedStreamItem = (Duration, Result<ModelStreamEvent, CoreError>);
+
+struct TimedStream {
+    items: VecDeque<TimedStreamItem>,
+}
+
+impl Stream for TimedStream {
+    type Item = Result<ModelStreamEvent, CoreError>;
+
+    fn poll_next(mut self: Pin<&mut Self>, _cx: &mut TaskContext<'_>) -> Poll<Option<Self::Item>> {
+        match self.items.pop_front() {
+            Some((delay, item)) => {
+                if !delay.is_zero() {
+                    thread::sleep(delay);
+                }
+                Poll::Ready(Some(item))
+            }
+            None => Poll::Ready(None),
+        }
+    }
+}
+
+struct TimedProvider {
+    batches: Mutex<VecDeque<Vec<TimedStreamItem>>>,
+}
+
+impl ModelProvider for TimedProvider {
+    fn id(&self) -> &str {
+        "timed-provider"
+    }
+
+    fn protocol(&self) -> ProtocolKind {
+        ProtocolKind::AnthropicMessages
+    }
+
+    fn stream(
+        &self,
+        _request: ModelRequest,
+        _cancel: CancelToken,
+    ) -> BoxFuture<'_, Result<ModelStream, CoreError>> {
+        Box::pin(async move {
+            let items = self
+                .batches
+                .lock()
+                .expect("timed batches lock")
+                .pop_front()
+                .expect("缺少定时流脚本");
+            let stream: ModelStream = Box::pin(TimedStream {
+                items: items.into(),
+            });
+            Ok(stream)
+        })
+    }
+}
+
+struct SleepingApproval {
+    delay: Duration,
+}
+
+impl ApprovalHandler for SleepingApproval {
+    fn request_approval(
+        &self,
+        _req: ApprovalRequest,
+        _cancel: CancelToken,
+    ) -> BoxFuture<'_, Result<ApprovalDecision, CoreError>> {
+        let delay = self.delay;
+        Box::pin(async move {
+            thread::sleep(delay);
+            Ok(ApprovalDecision::Approve)
+        })
+    }
+}
+
+#[test]
+fn before_model_rewrite_propagates_when_upstream_omits_or_blanks_model() {
+    for upstream_model in [None, Some("   ".to_owned())] {
+        let stream = vec![
+            Ok(ModelStreamEvent::MessageStart {
+                response_id: Some("msg_none_model".into()),
+                model: upstream_model.clone(),
+                usage: Some(PartialUsage {
+                    input_tokens: Some(30),
+                    output_tokens: Some(10),
+                    ..PartialUsage::default()
+                }),
+            }),
+            Ok(ModelStreamEvent::BlockStart {
+                index: 0,
+                kind: StreamBlockKind::Text,
+            }),
+            Ok(ModelStreamEvent::BlockDelta {
+                index: 0,
+                delta: StreamBlockDelta::Text("完成".into()),
+            }),
+            Ok(ModelStreamEvent::BlockStop { index: 0 }),
+            Ok(ModelStreamEvent::MessageDelta {
+                stop_reason: Some(StopReason::EndTurn),
+                usage: None,
+            }),
+            Ok(ModelStreamEvent::MessageStop),
+        ];
+        let provider = ScriptedProvider::from_event_batches(vec![stream]);
+        let storage = RecordingStorage::new();
+        let hook = Arc::new(RewriteModelHook {
+            target_model: Some("gpt-4o-mini".into()),
+            delay: Duration::ZERO,
+            require_approval: false,
+            fail_before_model: None,
+            cancel_on_tool_start: None,
+        });
+        let runtime = AgentRuntime::new(provider)
+            .with_storage(Arc::clone(&storage) as Arc<dyn Storage>)
+            .with_hooks(vec![hook]);
+
+        let mut events = Vec::new();
+        let req = TurnRequest::new("sess_rewrite", "router-auto", vec![user_text("hi")]);
+        let res = block_on_with_timeout(
+            runtime
+                .run_turn_with_sink(req, CancelSource::new().token(), |e| events.push(e.clone())),
+            Duration::from_secs(2),
+        )
+        .expect("改模运行应成功");
+        assert_eq!(res.outcome, RunOutcome::Completed);
+
+        let started_model = events.iter().find_map(|ev| match ev {
+            AgentEvent::StepStarted { model, .. } => Some(model.clone()),
+            _ => None,
+        });
+        assert_eq!(started_model, Some(Some("router-auto".into())));
+
+        let completed = events.iter().find_map(|ev| match ev {
+            AgentEvent::ModelCompleted {
+                response,
+                model,
+                first_token_ms,
+                model_duration_ms,
+                ..
+            } => Some((
+                response.model.clone(),
+                model.clone(),
+                *first_token_ms,
+                *model_duration_ms,
+            )),
+            _ => None,
+        });
+        let (raw_resp_model, effective_model, ttft, model_dur) =
+            completed.expect("应发出 ModelCompleted");
+        assert_eq!(
+            raw_resp_model, upstream_model,
+            "保留上游原始 response.model"
+        );
+        assert_eq!(effective_model.as_deref(), Some("gpt-4o-mini"));
+        assert!(ttft.is_some());
+        assert!(ttft.unwrap() <= model_dur);
+
+        let finished = events.iter().find_map(|ev| match ev {
+            AgentEvent::StepFinished {
+                model,
+                first_token_ms,
+                model_duration_ms,
+                duration_ms,
+                ..
+            } => Some((
+                model.clone(),
+                *first_token_ms,
+                *model_duration_ms,
+                *duration_ms,
+            )),
+            _ => None,
+        });
+        let (fin_model, fin_ttft, fin_model_dur, fin_dur) = finished.expect("应发出 StepFinished");
+        assert_eq!(fin_model.as_deref(), Some("gpt-4o-mini"));
+        assert_eq!(fin_ttft, ttft);
+        assert_eq!(fin_model_dur, Some(model_dur));
+        assert!(model_dur <= fin_dur);
+
+        let traces = storage.traces();
+        assert_eq!(traces.len(), 1);
+        assert_eq!(traces[0].model.as_deref(), Some("gpt-4o-mini"));
+        assert_eq!(traces[0].first_token_ms, ttft);
+        assert_eq!(traces[0].model_duration_ms, Some(model_dur));
+    }
+
+    // 工具期取消场景：无 StepFinished，但 ModelCompleted.model 与落盘 TraceEntry.model 均为改模后的 gpt-4o-mini。
+    let cancel_source = CancelSource::new();
+    let tool_stream = vec![
+        Ok(ModelStreamEvent::MessageStart {
+            response_id: Some("msg_tool_none_model".into()),
+            model: None,
+            usage: Some(PartialUsage {
+                input_tokens: Some(40),
+                output_tokens: Some(15),
+                ..PartialUsage::default()
+            }),
+        }),
+        Ok(ModelStreamEvent::BlockStart {
+            index: 0,
+            kind: StreamBlockKind::ToolUse {
+                id: "tu_1".into(),
+                name: "hang_tool".into(),
+            },
+        }),
+        Ok(ModelStreamEvent::BlockStop { index: 0 }),
+        Ok(ModelStreamEvent::MessageDelta {
+            stop_reason: Some(StopReason::ToolUse),
+            usage: None,
+        }),
+        Ok(ModelStreamEvent::MessageStop),
+    ];
+    let provider = ScriptedProvider::from_event_batches(vec![tool_stream]);
+    let storage = RecordingStorage::new();
+    let hook = Arc::new(RewriteModelHook {
+        target_model: Some("gpt-4o-mini".into()),
+        delay: Duration::ZERO,
+        require_approval: false,
+        fail_before_model: None,
+        cancel_on_tool_start: Some(cancel_source.clone()),
+    });
+    let runtime = AgentRuntime::new(provider)
+        .with_storage(Arc::clone(&storage) as Arc<dyn Storage>)
+        .with_tools(vec![MockTool::hanging("hang_tool", None)])
+        .with_hooks(vec![hook]);
+
+    let mut events = Vec::new();
+    let req = TurnRequest::new("sess_rewrite_cancel", "router-auto", vec![user_text("run")]);
+    let res = block_on_with_timeout(
+        runtime.run_turn_with_sink(req, cancel_source.token(), |e| events.push(e.clone())),
+        Duration::from_secs(2),
+    )
+    .expect("取消路径应返回 Ok(Cancelled)");
+    assert_eq!(res.outcome, RunOutcome::Cancelled);
+    let completed_model = events.iter().find_map(|ev| match ev {
+        AgentEvent::ModelCompleted { model, .. } => Some(model.clone()),
+        _ => None,
+    });
+    assert_eq!(completed_model, Some(Some("gpt-4o-mini".into())));
+    let traces = storage.traces();
+    assert_eq!(traces.len(), 1);
+    assert_eq!(traces[0].status, TraceStepStatus::Cancelled);
+    assert_eq!(traces[0].model.as_deref(), Some("gpt-4o-mini"));
+    assert!(traces[0].first_token_ms.is_some());
+    assert!(traces[0].model_duration_ms.is_some());
+}
+
+#[test]
+fn message_start_snapshot_model_survives_mid_stream_failure_and_completion() {
+    // 正常完成：上游快照模型覆盖 request.model 与 before_model。
+    let ok_stream = vec![
+        Ok(ModelStreamEvent::MessageStart {
+            response_id: Some("msg_snap".into()),
+            model: Some("claude-sonnet-4-5-20250929".into()),
+            usage: Some(PartialUsage {
+                input_tokens: Some(12),
+                output_tokens: Some(8),
+                ..PartialUsage::default()
+            }),
+        }),
+        Ok(ModelStreamEvent::BlockStart {
+            index: 0,
+            kind: StreamBlockKind::Text,
+        }),
+        Ok(ModelStreamEvent::BlockDelta {
+            index: 0,
+            delta: StreamBlockDelta::Text("你好".into()),
+        }),
+        Ok(ModelStreamEvent::BlockStop { index: 0 }),
+        Ok(ModelStreamEvent::MessageDelta {
+            stop_reason: Some(StopReason::EndTurn),
+            usage: None,
+        }),
+        Ok(ModelStreamEvent::MessageStop),
+    ];
+    let provider = ScriptedProvider::from_event_batches(vec![ok_stream]);
+    let storage = RecordingStorage::new();
+    let runtime =
+        AgentRuntime::new(provider).with_storage(Arc::clone(&storage) as Arc<dyn Storage>);
+    let mut events = Vec::new();
+    let req = TurnRequest::new("sess_snap_ok", "claude-sonnet-4-5", vec![user_text("hi")]);
+    let res = block_on_with_timeout(
+        runtime.run_turn_with_sink(req, CancelSource::new().token(), |e| events.push(e.clone())),
+        Duration::from_secs(2),
+    )
+    .expect("应成功");
+    assert_eq!(res.outcome, RunOutcome::Completed);
+    assert!(events.iter().any(|ev| matches!(
+        ev,
+        AgentEvent::ModelCompleted {
+            model: Some(m),
+            ..
+        } if m == "claude-sonnet-4-5-20250929"
+    )));
+    assert_eq!(
+        storage.traces()[0].model.as_deref(),
+        Some("claude-sonnet-4-5-20250929")
+    );
+
+    // 流中途断流：MessageStart 之后立即返回上游错误，落盘 Trace 仍保留快照模型与冻结的 model_duration_ms。
+    let broken_stream = vec![
+        Ok(ModelStreamEvent::MessageStart {
+            response_id: Some("msg_snap_err".into()),
+            model: Some("claude-sonnet-4-5-20250929".into()),
+            usage: None,
+        }),
+        Err(CoreError::Provider {
+            code: Some("stream_disconnected".into()),
+            message: "流中断".into(),
+            retryable: true,
+            status_code: None,
+        }),
+    ];
+    let provider = ScriptedProvider::from_event_batches(vec![broken_stream]);
+    let storage = RecordingStorage::new();
+    let runtime =
+        AgentRuntime::new(provider).with_storage(Arc::clone(&storage) as Arc<dyn Storage>);
+    let req = TurnRequest::new("sess_snap_err", "claude-sonnet-4-5", vec![user_text("hi")]);
+    let res = block_on_with_timeout(
+        runtime.run_turn(req, CancelSource::new().token()),
+        Duration::from_secs(2),
+    );
+    assert!(matches!(res, Err(CoreError::Provider { .. })));
+    let traces = storage.traces();
+    assert_eq!(traces.len(), 1);
+    assert_eq!(traces[0].status, TraceStepStatus::Failed);
+    assert_eq!(
+        traces[0].model.as_deref(),
+        Some("claude-sonnet-4-5-20250929")
+    );
+    assert_eq!(traces[0].first_token_ms, None);
+    assert!(traces[0].model_duration_ms.is_some());
+    assert!(traces[0].model_duration_ms.unwrap() <= traces[0].duration_ms);
+}
+
+#[test]
+fn step_timing_isolates_ttft_and_model_duration_from_context_hooks_tools_and_approval() {
+    let batch_step0 = vec![
+        (
+            Duration::from_millis(20),
+            Ok(ModelStreamEvent::MessageStart {
+                response_id: Some("msg_timed".into()),
+                model: Some("claude-sonnet-4-5".into()),
+                usage: Some(PartialUsage {
+                    input_tokens: Some(100),
+                    output_tokens: Some(40),
+                    ..PartialUsage::default()
+                }),
+            }),
+        ),
+        (
+            Duration::from_millis(20),
+            Ok(ModelStreamEvent::BlockStart {
+                index: 0,
+                kind: StreamBlockKind::Text,
+            }),
+        ),
+        // 空增量不触发 TTFT。
+        (
+            Duration::from_millis(20),
+            Ok(ModelStreamEvent::BlockDelta {
+                index: 0,
+                delta: StreamBlockDelta::Text(String::new()),
+            }),
+        ),
+        // 首个非空文本增量触发 TTFT（模型阶段累计约 80ms）。
+        (
+            Duration::from_millis(20),
+            Ok(ModelStreamEvent::BlockDelta {
+                index: 0,
+                delta: StreamBlockDelta::Text("检查中".into()),
+            }),
+        ),
+        (
+            Duration::from_millis(45),
+            Ok(ModelStreamEvent::BlockStop { index: 0 }),
+        ),
+        (
+            Duration::ZERO,
+            Ok(ModelStreamEvent::BlockStart {
+                index: 1,
+                kind: StreamBlockKind::ToolUse {
+                    id: "tu_slow".into(),
+                    name: "slow_tool".into(),
+                },
+            }),
+        ),
+        (Duration::ZERO, Ok(ModelStreamEvent::BlockStop { index: 1 })),
+        (
+            Duration::ZERO,
+            Ok(ModelStreamEvent::MessageDelta {
+                stop_reason: Some(StopReason::ToolUse),
+                usage: None,
+            }),
+        ),
+        (Duration::ZERO, Ok(ModelStreamEvent::MessageStop)),
+    ];
+    let batch_step1 = vec![
+        (
+            Duration::ZERO,
+            Ok(ModelStreamEvent::MessageStart {
+                response_id: Some("msg_done".into()),
+                model: Some("claude-sonnet-4-5".into()),
+                usage: Some(PartialUsage {
+                    input_tokens: Some(120),
+                    output_tokens: Some(20),
+                    ..PartialUsage::default()
+                }),
+            }),
+        ),
+        (
+            Duration::ZERO,
+            Ok(ModelStreamEvent::BlockStart {
+                index: 0,
+                kind: StreamBlockKind::Text,
+            }),
+        ),
+        (
+            Duration::ZERO,
+            Ok(ModelStreamEvent::BlockDelta {
+                index: 0,
+                delta: StreamBlockDelta::Text("完成".into()),
+            }),
+        ),
+        (Duration::ZERO, Ok(ModelStreamEvent::BlockStop { index: 0 })),
+        (
+            Duration::ZERO,
+            Ok(ModelStreamEvent::MessageDelta {
+                stop_reason: Some(StopReason::EndTurn),
+                usage: None,
+            }),
+        ),
+        (Duration::ZERO, Ok(ModelStreamEvent::MessageStop)),
+    ];
+
+    let provider = Arc::new(TimedProvider {
+        batches: Mutex::new(VecDeque::from([batch_step0, batch_step1])),
+    });
+    let storage = RecordingStorage::new();
+    let runtime = AgentRuntime::new(provider)
+        .with_storage(Arc::clone(&storage) as Arc<dyn Storage>)
+        .with_context(Arc::new(SleepingContext {
+            delay: Duration::from_millis(70),
+            fail: None,
+        }))
+        .with_hooks(vec![Arc::new(RewriteModelHook {
+            target_model: None,
+            delay: Duration::from_millis(70),
+            require_approval: true,
+            fail_before_model: None,
+            cancel_on_tool_start: None,
+        })])
+        .with_approval_handler(Arc::new(SleepingApproval {
+            delay: Duration::from_millis(160),
+        }))
+        .with_tools(vec![MockTool::sleeping(
+            "slow_tool",
+            Duration::from_millis(80),
+            "ok",
+        )]);
+
+    let req = TurnRequest::new("sess_timed", "claude-sonnet-4-5", vec![user_text("run")]);
+    let res = block_on_with_timeout(
+        runtime.run_turn(req, CancelSource::new().token()),
+        Duration::from_secs(5),
+    )
+    .expect("定时测试应成功");
+    assert_eq!(res.outcome, RunOutcome::Completed);
+
+    let traces = storage.traces();
+    assert_eq!(traces.len(), 2);
+    let step0 = &traces[0];
+    let ttft = step0.first_token_ms.expect("应记录首字耗时");
+    let model_dur = step0.model_duration_ms.expect("应记录模型耗时");
+    // context(70) + before_model(70) = 140ms 不计入 TTFT；TTFT 涵盖 4 个 20ms 间隔 ≈ 80ms。
+    assert!(
+        ttft >= 60,
+        "TTFT 须覆盖空 BlockStart 与空增量之后的真实首字延迟，实际 {ttft}ms"
+    );
+    assert!(
+        model_dur >= ttft + 30,
+        "模型耗时须大于 TTFT 并包含后续生成时间，实际 model={model_dur}ms ttft={ttft}ms"
+    );
+    // 整步耗时含 context(70) + before_model(70) + model + tool(80)，因此显著大于 model_dur。
+    assert!(
+        step0.duration_ms >= model_dur + 180,
+        "整步耗时应含 context/hook/tool 而模型耗时不含工具与前置阶段，实际 step={}ms model={model_dur}ms",
+        step0.duration_ms
+    );
+    assert!(ttft <= model_dur && model_dur <= step0.duration_ms);
+}
+
+#[test]
+fn empty_output_and_pre_model_failures_leave_timing_fields_none_as_specified() {
+    // 1. 空输出响应：first_token_ms 为 None，model_duration_ms 为 Some。
+    let empty_stream = vec![
+        Ok(ModelStreamEvent::MessageStart {
+            response_id: Some("msg_empty".into()),
+            model: Some("claude-sonnet-4-5".into()),
+            usage: Some(PartialUsage {
+                input_tokens: Some(10),
+                output_tokens: Some(0),
+                ..PartialUsage::default()
+            }),
+        }),
+        Ok(ModelStreamEvent::BlockStart {
+            index: 0,
+            kind: StreamBlockKind::Text,
+        }),
+        Ok(ModelStreamEvent::BlockDelta {
+            index: 0,
+            delta: StreamBlockDelta::Text(String::new()),
+        }),
+        Ok(ModelStreamEvent::BlockStop { index: 0 }),
+        Ok(ModelStreamEvent::MessageDelta {
+            stop_reason: Some(StopReason::EndTurn),
+            usage: None,
+        }),
+        Ok(ModelStreamEvent::MessageStop),
+    ];
+    let provider = ScriptedProvider::from_event_batches(vec![empty_stream]);
+    let storage = RecordingStorage::new();
+    let runtime =
+        AgentRuntime::new(provider).with_storage(Arc::clone(&storage) as Arc<dyn Storage>);
+    let res = block_on_with_timeout(
+        runtime.run_turn(
+            TurnRequest::new("sess_empty", "claude-sonnet-4-5", vec![user_text("hi")]),
+            CancelSource::new().token(),
+        ),
+        Duration::from_secs(2),
+    )
+    .expect("空输出应完成");
+    assert_eq!(res.outcome, RunOutcome::Completed);
+    let traces = storage.traces();
+    assert_eq!(traces[0].first_token_ms, None);
+    assert!(traces[0].model_duration_ms.is_some());
+
+    // 2. RedactedThinking 块开启直接触发 TTFT。
+    let redacted_stream = vec![
+        Ok(ModelStreamEvent::MessageStart {
+            response_id: Some("msg_redacted".into()),
+            model: Some("claude-sonnet-4-5".into()),
+            usage: None,
+        }),
+        Ok(ModelStreamEvent::BlockStart {
+            index: 0,
+            kind: StreamBlockKind::RedactedThinking {
+                opaque: ReasoningOpaque {
+                    protocol: ProtocolKind::AnthropicMessages,
+                    payload: "enc".into(),
+                    item_id: None,
+                },
+            },
+        }),
+        Ok(ModelStreamEvent::BlockStop { index: 0 }),
+        Ok(ModelStreamEvent::MessageDelta {
+            stop_reason: Some(StopReason::EndTurn),
+            usage: None,
+        }),
+        Ok(ModelStreamEvent::MessageStop),
+    ];
+    let provider = ScriptedProvider::from_event_batches(vec![redacted_stream]);
+    let storage = RecordingStorage::new();
+    let runtime =
+        AgentRuntime::new(provider).with_storage(Arc::clone(&storage) as Arc<dyn Storage>);
+    let _ = block_on_with_timeout(
+        runtime.run_turn(
+            TurnRequest::new("sess_redacted", "claude-sonnet-4-5", vec![user_text("hi")]),
+            CancelSource::new().token(),
+        ),
+        Duration::from_secs(2),
+    )
+    .expect("RedactedThinking 应完成");
+    assert!(storage.traces()[0].first_token_ms.is_some());
+    assert!(storage.traces()[0].model_duration_ms.is_some());
+
+    // 3. context.prepare 失败与 before_model 失败：未进入模型阶段，两字段均为 None。
+    let storage_ctx = RecordingStorage::new();
+    let runtime_ctx = AgentRuntime::new(ScriptedProvider::from_event_batches(vec![]))
+        .with_storage(Arc::clone(&storage_ctx) as Arc<dyn Storage>)
+        .with_context(Arc::new(SleepingContext {
+            delay: Duration::ZERO,
+            fail: Some(CoreError::Context {
+                message: "上下文构建失败".into(),
+            }),
+        }));
+    let err = block_on_with_timeout(
+        runtime_ctx.run_turn(
+            TurnRequest::new("sess_ctx_err", "claude-sonnet-4-5", vec![user_text("hi")]),
+            CancelSource::new().token(),
+        ),
+        Duration::from_secs(2),
+    );
+    assert!(matches!(err, Err(CoreError::Context { .. })));
+    assert_eq!(storage_ctx.traces()[0].first_token_ms, None);
+    assert_eq!(storage_ctx.traces()[0].model_duration_ms, None);
+
+    let storage_hook = RecordingStorage::new();
+    let runtime_hook = AgentRuntime::new(ScriptedProvider::from_event_batches(vec![]))
+        .with_storage(Arc::clone(&storage_hook) as Arc<dyn Storage>)
+        .with_hooks(vec![Arc::new(RewriteModelHook {
+            target_model: None,
+            delay: Duration::ZERO,
+            require_approval: false,
+            fail_before_model: Some(CoreError::Internal {
+                message: "before_model 失败".into(),
+            }),
+            cancel_on_tool_start: None,
+        })]);
+    let err = block_on_with_timeout(
+        runtime_hook.run_turn(
+            TurnRequest::new("sess_hook_err", "claude-sonnet-4-5", vec![user_text("hi")]),
+            CancelSource::new().token(),
+        ),
+        Duration::from_secs(2),
+    );
+    assert!(matches!(err, Err(CoreError::Internal { .. })));
+    assert_eq!(storage_hook.traces()[0].first_token_ms, None);
+    assert_eq!(storage_hook.traces()[0].model_duration_ms, None);
+}

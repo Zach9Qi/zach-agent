@@ -78,6 +78,8 @@
             "stepIndex": 0,
             "model": "claude-sonnet-4-5",
             "durationMs": 1500,
+            "firstTokenMs": 320,
+            "modelDurationMs": 1420,
             "stopReason": {
               "kind": "tool_use"
             },
@@ -134,6 +136,8 @@
             "stepIndex": 1,
             "model": "claude-sonnet-4-5",
             "durationMs": 800,
+            "firstTokenMs": 250,
+            "modelDurationMs": 780,
             "stopReason": {
               "kind": "end_turn"
             },
@@ -167,6 +171,7 @@
             "stepIndex": 0,
             "model": "claude-sonnet-4-5",
             "durationMs": 50,
+            "modelDurationMs": 50,
             "usage": {
               "inputTokens": 0,
               "outputTokens": 0
@@ -197,6 +202,8 @@
             "stepIndex": 0,
             "model": "claude-sonnet-4-5",
             "durationMs": 400,
+            "firstTokenMs": 110,
+            "modelDurationMs": 150,
             "stopReason": {
               "kind": "tool_use"
             },
@@ -236,6 +243,14 @@
       "sessionId": "s1",
       "runId": "r1",
       "seq": 0,
+      "type": "step_started",
+      "stepIndex": 0,
+      "model": "claude-sonnet-4-5"
+    },
+    {
+      "sessionId": "s1",
+      "runId": "r1",
+      "seq": 1,
       "type": "redacted_thinking",
       "stepIndex": 0,
       "blockIndex": 1
@@ -243,7 +258,25 @@
     {
       "sessionId": "s1",
       "runId": "r1",
-      "seq": 1,
+      "seq": 2,
+      "type": "model_finished",
+      "stepIndex": 0,
+      "model": "claude-sonnet-4-5-20250929",
+      "firstTokenMs": 240,
+      "modelDurationMs": 1180,
+      "usage": {
+        "inputTokens": 12,
+        "outputTokens": 34
+      },
+      "stopReason": {
+        "kind": "other",
+        "value": "custom [REDACTED]"
+      }
+    },
+    {
+      "sessionId": "s1",
+      "runId": "r1",
+      "seq": 3,
       "type": "tool_call_started",
       "stepIndex": 0,
       "toolUseId": "tu-1",
@@ -257,7 +290,7 @@
     {
       "sessionId": "s1",
       "runId": "r1",
-      "seq": 2,
+      "seq": 4,
       "type": "tool_output_delta",
       "stepIndex": 0,
       "toolUseId": "tu-1",
@@ -267,7 +300,7 @@
     {
       "sessionId": "s1",
       "runId": "r1",
-      "seq": 3,
+      "seq": 5,
       "type": "tool_output_delta",
       "stepIndex": 0,
       "toolUseId": "tu-1",
@@ -277,7 +310,7 @@
     {
       "sessionId": "s1",
       "runId": "r1",
-      "seq": 4,
+      "seq": 6,
       "type": "tool_output_delta",
       "stepIndex": 0,
       "toolUseId": "tu-1",
@@ -287,7 +320,7 @@
     {
       "sessionId": "s1",
       "runId": "r1",
-      "seq": 5,
+      "seq": 7,
       "type": "tool_call_finished",
       "stepIndex": 0,
       "toolUseId": "tu-1",
@@ -313,10 +346,12 @@
     {
       "sessionId": "s1",
       "runId": "r1",
-      "seq": 6,
+      "seq": 8,
       "type": "step_finished",
       "stepIndex": 0,
       "durationMs": 1234,
+      "firstTokenMs": 240,
+      "modelDurationMs": 1180,
       "usage": {
         "inputTokens": 12,
         "outputTokens": 34
@@ -325,7 +360,7 @@
         "kind": "other",
         "value": "custom"
       },
-      "model": "claude-sonnet-4-5"
+      "model": "claude-sonnet-4-5-20250929"
     }
   ],
   "setSessionWorkspaceInput": {

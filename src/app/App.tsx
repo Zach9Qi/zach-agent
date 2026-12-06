@@ -1162,6 +1162,7 @@ function WorkbenchShell() {
         }
         case "step_started":
         case "redacted_thinking":
+        case "model_finished":
         case "tool_call_started":
         case "tool_call_finished":
         case "step_finished":

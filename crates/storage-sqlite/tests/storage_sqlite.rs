@@ -170,6 +170,8 @@ async fn reopen_file_restores_sessions_ir_messages_traces_and_updated_at() {
         step_index: 1,
         model: None,
         duration_ms: 420,
+        first_token_ms: Some(110),
+        model_duration_ms: Some(400),
         stop_reason: Some(StopReason::EndTurn),
         usage: TokenUsage {
             input_tokens: 300,
@@ -192,6 +194,8 @@ async fn reopen_file_restores_sessions_ir_messages_traces_and_updated_at() {
         step_index: 0,
         model: Some("claude-3-7-sonnet".into()),
         duration_ms: 950,
+        first_token_ms: Some(200),
+        model_duration_ms: Some(900),
         stop_reason: Some(StopReason::ToolUse),
         usage: TokenUsage {
             input_tokens: 512,
@@ -224,6 +228,8 @@ async fn reopen_file_restores_sessions_ir_messages_traces_and_updated_at() {
         step_index: 0,
         model: Some("claude-3-7-sonnet".into()),
         duration_ms: 80,
+        first_token_ms: None,
+        model_duration_ms: None,
         stop_reason: None,
         usage: TokenUsage {
             input_tokens: 5,
@@ -243,6 +249,8 @@ async fn reopen_file_restores_sessions_ir_messages_traces_and_updated_at() {
         step_index: 0,
         model: Some("claude-3-7-sonnet".into()),
         duration_ms: 100,
+        first_token_ms: Some(30),
+        model_duration_ms: Some(95),
         stop_reason: Some(StopReason::Other("custom_reason".into())),
         usage: TokenUsage {
             input_tokens: 10,
@@ -542,6 +550,8 @@ async fn batch_append_rolls_back_atomically_on_fk_or_unique_conflict_and_validat
                 step_index: 0,
                 model: None,
                 duration_ms: 10,
+                first_token_ms: None,
+                model_duration_ms: None,
                 stop_reason: None,
                 usage: TokenUsage::default(),
                 tool_calls: Vec::new(),
@@ -642,6 +652,8 @@ async fn batch_append_rolls_back_atomically_on_fk_or_unique_conflict_and_validat
                 step_index: 0,
                 model: None,
                 duration_ms: 50,
+                first_token_ms: None,
+                model_duration_ms: None,
                 stop_reason: None,
                 usage: TokenUsage::default(),
                 tool_calls: Vec::new(),
@@ -665,6 +677,8 @@ async fn batch_append_rolls_back_atomically_on_fk_or_unique_conflict_and_validat
                     step_index: 1,
                     model: None,
                     duration_ms: 60,
+                    first_token_ms: None,
+                    model_duration_ms: None,
                     stop_reason: None,
                     usage: TokenUsage::default(),
                     tool_calls: Vec::new(),
@@ -680,6 +694,8 @@ async fn batch_append_rolls_back_atomically_on_fk_or_unique_conflict_and_validat
                     step_index: 2,
                     model: None,
                     duration_ms: 70,
+                    first_token_ms: None,
+                    model_duration_ms: None,
                     stop_reason: None,
                     usage: TokenUsage::default(),
                     tool_calls: Vec::new(),
@@ -792,6 +808,8 @@ async fn batch_append_rolls_back_atomically_on_fk_or_unique_conflict_and_validat
                     step_index: 0,
                     model: None,
                     duration_ms: 1,
+                    first_token_ms: None,
+                    model_duration_ms: None,
                     stop_reason: None,
                     usage: TokenUsage::default(),
                     tool_calls: Vec::new(),
@@ -815,6 +833,8 @@ async fn batch_append_rolls_back_atomically_on_fk_or_unique_conflict_and_validat
                     step_index: 0,
                     model: None,
                     duration_ms: u64::MAX,
+                    first_token_ms: None,
+                    model_duration_ms: None,
                     stop_reason: None,
                     usage: TokenUsage::default(),
                     tool_calls: Vec::new(),
@@ -838,6 +858,8 @@ async fn batch_append_rolls_back_atomically_on_fk_or_unique_conflict_and_validat
                     step_index: 0,
                     model: None,
                     duration_ms: 1,
+                    first_token_ms: None,
+                    model_duration_ms: None,
                     stop_reason: None,
                     usage: TokenUsage {
                         input_tokens: 1,
@@ -902,6 +924,8 @@ async fn concurrent_wal_reads_and_writes_across_tasks_and_instances() {
                             step_index: u32::try_from(seq).expect("seq 不超 u32"),
                             model: Some("gpt-5".into()),
                             duration_ms: 10 + seq,
+                            first_token_ms: None,
+                            model_duration_ms: None,
                             stop_reason: Some(StopReason::EndTurn),
                             usage: TokenUsage {
                                 input_tokens: 10,
@@ -1032,6 +1056,8 @@ async fn trace_redacts_secrets_verified_via_raw_sql_while_preserving_ir_and_base
         step_index: 0,
         model: Some("claude-3-7".into()),
         duration_ms: 330,
+        first_token_ms: None,
+        model_duration_ms: None,
         stop_reason: Some(StopReason::ToolUse),
         usage: TokenUsage {
             input_tokens: 100,
@@ -1733,6 +1759,8 @@ async fn rename_session_preserves_updated_at_order_and_delete_cascades_all_child
                 step_index: 0,
                 model: Some("claude-sonnet-4-5".into()),
                 duration_ms: 25,
+                first_token_ms: None,
+                model_duration_ms: None,
                 stop_reason: Some(StopReason::EndTurn),
                 usage: TokenUsage::default(),
                 tool_calls: Vec::new(),
@@ -1860,6 +1888,8 @@ fn v2_trace(id: &str, run_id: &str, turn_seq: u64, step_index: u32, created: i64
         error: None,
         model: Some("m".into()),
         duration_ms: 5,
+        first_token_ms: None,
+        model_duration_ms: None,
         stop_reason: Some(StopReason::EndTurn),
         usage: TokenUsage::default(),
         tool_calls: Vec::new(),
@@ -1997,8 +2027,8 @@ async fn file_db_orders_traces_by_turn_across_reopen_and_rejects_unknown_status(
     let version: i32 = raw
         .pragma_query_value(None, "user_version", |row| row.get(0))
         .expect("读 user_version 失败");
-    assert_eq!(version, 3);
-    assert_eq!(CURRENT_SCHEMA_VERSION, 3);
+    assert_eq!(version, 4);
+    assert_eq!(CURRENT_SCHEMA_VERSION, 4);
     let index_names: Vec<String> = raw
         .prepare("SELECT name FROM sqlite_master WHERE type = 'index' AND tbl_name = 'traces' AND name LIKE 'idx_%'")
         .expect("查询索引失败")
@@ -2358,4 +2388,176 @@ async fn session_workspace_root_persists_across_reopen_and_preserves_updated_at(
         .expect("读取会话失败")
         .expect("应存在");
     assert_eq!(got.workspace_root.as_deref(), Some("/repo/beta"));
+}
+
+#[tokio::test]
+async fn rejects_v3_file_database_without_modifying_it() {
+    let (_dir, path) = temp_db_path();
+    {
+        let raw = Connection::open(&path).expect("构造 v3 库失败");
+        raw.execute_batch(
+            "CREATE TABLE sessions (
+                 id TEXT PRIMARY KEY NOT NULL,
+                 title TEXT NOT NULL,
+                 model TEXT NULL,
+                 workspace_root TEXT NULL,
+                 created_at_ms INTEGER NOT NULL,
+                 updated_at_ms INTEGER NOT NULL
+             );
+             CREATE TABLE traces (
+                 id TEXT PRIMARY KEY NOT NULL,
+                 session_id TEXT NOT NULL REFERENCES sessions(id) ON DELETE CASCADE,
+                 step_index INTEGER NOT NULL,
+                 model TEXT NULL,
+                 duration_ms INTEGER NOT NULL,
+                 stop_reason_json TEXT NULL,
+                 input_tokens INTEGER NOT NULL,
+                 output_tokens INTEGER NOT NULL,
+                 cache_read_tokens INTEGER NULL,
+                 cache_creation_tokens INTEGER NULL,
+                 reasoning_tokens INTEGER NULL,
+                 total_tokens INTEGER NULL,
+                 tool_calls_json TEXT NOT NULL,
+                 created_at_ms INTEGER NOT NULL,
+                 turn_seq INTEGER NOT NULL,
+                 run_id TEXT NOT NULL,
+                 status TEXT NOT NULL,
+                 error TEXT NULL
+             );
+             INSERT INTO sessions VALUES ('s-v3', '旧 v3 会话', 'claude-sonnet-4-5', '/repo', 100, 200);
+             INSERT INTO traces VALUES (
+                 'r-v3:step:0', 's-v3', 0, 'claude-sonnet-4-5', 300, NULL,
+                 10, 5, NULL, NULL, NULL, NULL, '[]', 210, 0, 'r-v3', 'completed', NULL
+             );
+             PRAGMA user_version = 3;",
+        )
+        .expect("写入 v3 结构失败");
+    }
+
+    let err = SqliteStorage::open(&path).expect_err("v3 库必须被 Schema v4 拒绝");
+    let CoreError::Storage { message } = &err else {
+        panic!("预期 CoreError::Storage，实际：{err:?}");
+    };
+    assert!(
+        message.contains("删除") && message.contains("-wal") && message.contains("-shm"),
+        "错误须提示删库及 -wal/-shm 重建：{message}"
+    );
+    assert!(
+        message.contains(&path.display().to_string()),
+        "错误须包含数据库文件路径：{message}"
+    );
+
+    let raw = Connection::open(&path).expect("原生连接失败");
+    let version: i32 = raw
+        .pragma_query_value(None, "user_version", |row| row.get(0))
+        .expect("读 user_version 失败");
+    assert_eq!(version, 3, "拒绝后不得改写 v3 user_version");
+    let journal_mode: String = raw
+        .pragma_query_value(None, "journal_mode", |row| row.get(0))
+        .expect("读 journal_mode 失败");
+    assert_ne!(
+        journal_mode.to_ascii_lowercase(),
+        "wal",
+        "拒绝 v3 库时不得提前修改 journal_mode"
+    );
+    let added_cols: i64 = raw
+        .query_row(
+            "SELECT COUNT(*) FROM pragma_table_info('traces') WHERE name IN ('first_token_ms', 'model_duration_ms')",
+            [],
+            |row| row.get(0),
+        )
+        .expect("查询 traces 列失败");
+    assert_eq!(added_cols, 0, "拒绝后不得给 v3 traces 表加列");
+    let duration: i64 = raw
+        .query_row(
+            "SELECT duration_ms FROM traces WHERE id = 'r-v3:step:0'",
+            [],
+            |row| row.get(0),
+        )
+        .expect("v3 存量 Trace 必须完好");
+    assert_eq!(duration, 300);
+}
+
+#[tokio::test]
+async fn persists_first_token_ms_and_model_duration_ms_and_rejects_overflow_or_negative_rows() {
+    let (_dir, path) = temp_db_path();
+    let storage = SqliteStorage::open(&path).expect("打开 Schema v4 文件库失败");
+    storage
+        .create_session(make_session("sess-v4", "v4 计时会话", None, 100, 100))
+        .await
+        .expect("创建会话失败");
+
+    let mut timed = v2_trace("r4:step:0", "r4", 0, 0, 120);
+    timed.session_id = "sess-v4".into();
+    timed.duration_ms = 1800;
+    timed.first_token_ms = Some(420);
+    timed.model_duration_ms = Some(1420);
+
+    let mut untimed = v2_trace("r4:step:1", "r4", 0, 1, 130);
+    untimed.session_id = "sess-v4".into();
+    untimed.duration_ms = 50;
+    untimed.first_token_ms = None;
+    untimed.model_duration_ms = None;
+
+    storage
+        .append_traces("sess-v4", &[timed.clone(), untimed.clone()])
+        .await
+        .expect("写入 v4 Trace 失败");
+
+    // u64 溢出（超 i64::MAX）写入须在入参校验期返回 InvalidInput。
+    let mut bad_ttft = v2_trace("r4:bad-ttft", "r4", 0, 2, 140);
+    bad_ttft.session_id = "sess-v4".into();
+    bad_ttft.first_token_ms = Some(u64::MAX);
+    assert!(matches!(
+        storage.append_traces("sess-v4", &[bad_ttft]).await,
+        Err(CoreError::InvalidInput { .. })
+    ));
+
+    let mut bad_model_dur = v2_trace("r4:bad-md", "r4", 0, 3, 141);
+    bad_model_dur.session_id = "sess-v4".into();
+    bad_model_dur.model_duration_ms = Some(u64::MAX);
+    assert!(matches!(
+        storage.append_traces("sess-v4", &[bad_model_dur]).await,
+        Err(CoreError::InvalidInput { .. })
+    ));
+    drop(storage);
+
+    // 重开后精确保留 Some 与 None。
+    let reopened = SqliteStorage::open(&path).expect("重开 Schema v4 库失败");
+    let loaded = reopened
+        .load_traces("sess-v4")
+        .await
+        .expect("读取 v4 Trace 失败");
+    assert_eq!(loaded, vec![timed, untimed]);
+    drop(reopened);
+
+    // 数据库行被篡改为负数时，load_traces 必须报 CoreError::Storage。
+    {
+        let raw = Connection::open(&path).expect("原生连接失败");
+        raw.execute(
+            "UPDATE traces SET first_token_ms = -5 WHERE id = 'r4:step:0'",
+            [],
+        )
+        .expect("注入负 first_token_ms 失败");
+    }
+    let corrupted1 = SqliteStorage::open(&path).expect("重开库失败");
+    assert!(matches!(
+        corrupted1.load_traces("sess-v4").await,
+        Err(CoreError::Storage { message }) if message.contains("first_token_ms")
+    ));
+    drop(corrupted1);
+
+    {
+        let raw = Connection::open(&path).expect("原生连接失败");
+        raw.execute(
+            "UPDATE traces SET first_token_ms = 420, model_duration_ms = -1 WHERE id = 'r4:step:0'",
+            [],
+        )
+        .expect("注入负 model_duration_ms 失败");
+    }
+    let corrupted2 = SqliteStorage::open(&path).expect("重开库失败");
+    assert!(matches!(
+        corrupted2.load_traces("sess-v4").await,
+        Err(CoreError::Storage { message }) if message.contains("model_duration_ms")
+    ));
 }

@@ -252,6 +252,8 @@ export interface TraceStepDto {
   stepIndex: number;
   model?: string;
   durationMs?: number;
+  firstTokenMs?: number;
+  modelDurationMs?: number;
   stopReason?: StopReasonDto;
   usage?: TokenUsageDto;
   thinkingText?: string;
@@ -325,10 +327,19 @@ export type ToolOutputChannel = "stdout" | "stderr";
 
 export type ChatStreamEvent =
   | { type: "run_started" }
-  | { type: "step_started"; stepIndex: number }
+  | { type: "step_started"; stepIndex: number; model?: string }
   | { type: "text_delta"; stepIndex: number; blockIndex: number; delta: string }
   | { type: "thinking_delta"; stepIndex: number; blockIndex: number; delta: string }
   | { type: "redacted_thinking"; stepIndex: number; blockIndex: number }
+  | {
+      type: "model_finished";
+      stepIndex: number;
+      model?: string;
+      firstTokenMs?: number;
+      modelDurationMs: number;
+      usage: TokenUsageDto;
+      stopReason?: StopReasonDto;
+    }
   | {
       type: "tool_call_started";
       stepIndex: number;
@@ -371,6 +382,8 @@ export type ChatStreamEvent =
       type: "step_finished";
       stepIndex: number;
       durationMs: number;
+      firstTokenMs?: number;
+      modelDurationMs?: number;
       usage: TokenUsageDto;
       stopReason?: StopReasonDto;
       model?: string;
