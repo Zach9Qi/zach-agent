@@ -3,7 +3,13 @@ import { lazy, Suspense, useCallback, useEffect, useMemo, useRef, useState } fro
 import { AppInfoPanel } from "@/features/app-info/AppInfoPanel";
 import { ChatWorkspace } from "@/features/chat/ChatWorkspace";
 import { createFrameBatcher, type FrameBatcher } from "@/features/chat/frame-batcher";
-import { applyStepEvent, closeRunningSteps, stripLiveOutput } from "@/features/chat/trace-steps";
+import {
+  applyStepEvent,
+  closeRunningSteps,
+  joinStepTexts,
+  mergeTerminalSteps,
+  stripLiveOutput,
+} from "@/features/chat/trace-steps";
 import { SettingsView } from "@/features/settings/SettingsView";
 import { Sidebar } from "@/features/window-chrome/Sidebar";
 import { TitleBar } from "@/features/window-chrome/TitleBar";
@@ -148,11 +154,12 @@ function mergeDetailWithTerminal(
   const diskUserCount = merged.filter((item) => item.role === "user").length;
   if (diskUserCount < terminal.expectedUserCount) {
     // 若报错发生在用户消息尚未落库前，补齐本轮提问与终态助手占位，绝不误改上一轮已完成回复的状态。
+    const fallbackContent = joinStepTexts(terminal.steps) || terminal.content;
     merged.push(terminal.userMessage);
     merged.push({
       id: terminal.assistantMessageId,
       role: "assistant",
-      content: terminal.content,
+      content: fallbackContent,
       status: terminal.outcome,
       runId: terminal.runId,
       ...(terminal.error ? { error: terminal.error } : {}),
@@ -163,20 +170,25 @@ function mergeDetailWithTerminal(
 
   const last = merged[merged.length - 1];
   if (last && last.role === "assistant") {
+    const mergedSteps = mergeTerminalSteps(last.steps ?? [], terminal.steps);
+    const mergedContent = joinStepTexts(mergedSteps) || last.content || terminal.content;
     merged[merged.length - 1] = {
       ...last,
+      content: mergedContent,
       status: terminal.outcome,
       runId: terminal.runId,
+      ...(mergedSteps.length > 0 ? { steps: mergedSteps } : {}),
       ...(terminal.error ? { error: terminal.error } : {}),
     };
     return merged;
   }
 
   // 出错或取消发生在任何助手正文落盘之前时，project_session_detail 会略过空助手回合；补齐终态占位保留反馈与已收增量。
+  const fallbackContent = joinStepTexts(terminal.steps) || terminal.content;
   merged.push({
     id: terminal.assistantMessageId,
     role: "assistant",
-    content: terminal.content,
+    content: fallbackContent,
     status: terminal.outcome,
     runId: terminal.runId,
     ...(terminal.error ? { error: terminal.error } : {}),
@@ -989,8 +1001,8 @@ function WorkbenchShell() {
       };
 
       switch (envelope.type) {
-        case "thinking_delta":
-          syncSteps();
+        case "thinking_delta": {
+          const steps = runState.steps;
           setTranscripts((prev) => {
             const current = prev[envelope.sessionId];
             if (!current) return prev;
@@ -999,15 +1011,17 @@ function WorkbenchShell() {
               [envelope.sessionId]: {
                 ...current,
                 messages: current.messages.map((item) =>
-                  item.id === assistantMessageId ? { ...item, isThinking: true } : item,
+                  item.id === assistantMessageId ? { ...item, steps, isThinking: true } : item,
                 ),
               },
             };
           });
           break;
-        case "text_delta":
-          syncSteps();
-          runState.streamedText += envelope.delta;
+        }
+        case "text_delta": {
+          const steps = runState.steps;
+          const nextContent = joinStepTexts(steps);
+          runState.streamedText = nextContent;
           setTranscripts((prev) => {
             const current = prev[envelope.sessionId];
             if (!current) return prev;
@@ -1017,13 +1031,14 @@ function WorkbenchShell() {
                 ...current,
                 messages: current.messages.map((item) =>
                   item.id === assistantMessageId
-                    ? { ...item, content: item.content + envelope.delta, isThinking: false }
+                    ? { ...item, steps, content: nextContent, isThinking: false }
                     : item,
                 ),
               },
             };
           });
           break;
+        }
         case "approval_requested":
           setApprovalsBySession((prev) => {
             const existing = prev[envelope.sessionId] ?? [];

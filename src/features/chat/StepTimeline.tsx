@@ -11,10 +11,26 @@ import { useId, useState, type ReactNode } from "react";
 
 import { cn } from "@/lib/cn";
 import { Collapse } from "@/lib/ui/collapse";
-import type { TimelineStep, TimelineToolCall } from "@/types/chat";
+import type {
+  ApprovalCardItem,
+  ApprovalDecision,
+  ChatMessageStatus,
+  TimelineStep,
+  TimelineToolCall,
+} from "@/types/chat";
 
+import { ApprovalCard } from "./ApprovalCard";
+import { MarkdownContent } from "./MarkdownContent";
 import { presentTool } from "./tool-presenters";
-import { ABORTED_TOOL_TEXT, buildTimelineRows, formatDuration, formatToolOutput } from "./trace-steps";
+import {
+  ABORTED_TOOL_TEXT,
+  approvalCardKey,
+  buildStepRows,
+  formatDuration,
+  formatStepHeader,
+  formatToolOutput,
+  isPendingApproval,
+} from "./trace-steps";
 
 const ROW =
   "flex w-full min-w-0 items-center gap-2 rounded-sm px-2 text-left transition-colors duration-140 ease-apple " +
@@ -22,6 +38,8 @@ const ROW =
 
 const DETAIL_BLOCK =
   "mb-1.5 ml-7.5 max-h-48 overflow-auto rounded-sm bg-surface-subtle p-2.5 font-mono text-meta text-fg-secondary";
+
+const NOOP_APPROVAL = () => undefined;
 
 function BreathingDot() {
   return <span aria-hidden className="size-1.5 shrink-0 rounded-full bg-fg-secondary animate-breathe" />;
@@ -56,12 +74,13 @@ interface ExpandableRowProps {
   action: string;
   target: string;
   danger?: boolean;
-  // 时间轴已展开且该行为运行中终端时自动展开一次；用户手动收起后不再抢夺，结束后不自动收起（T-034 Q1）。
+  // 时间轴与所属步骤均已展开且该行为运行中终端时自动展开一次；用户手动收起后不再抢夺，结束后不自动收起（T-034 Q1）。
   autoExpand?: boolean;
   metric: ReactNode;
   // 行下方的说明文字：报错原因用 text-danger，用户主动中止用中性灰。
   note?: { text: string; tone: "danger" | "neutral" } | undefined;
   detailLabel: string;
+  afterDetail?: ReactNode;
   children: ReactNode;
 }
 
@@ -75,6 +94,7 @@ function ExpandableRow({
   metric,
   note,
   detailLabel,
+  afterDetail,
   children,
 }: ExpandableRowProps) {
   const [open, setOpen] = useState(autoExpand);
@@ -122,6 +142,7 @@ function ExpandableRow({
           {children}
         </section>
       </Collapse>
+      {afterDetail}
     </li>
   );
 }
@@ -172,11 +193,17 @@ function ModelRow({ step }: { step: TimelineStep }) {
 function ToolRow({
   step,
   call,
-  timelineOpen,
+  stepVisible,
+  approvals,
+  latestPendingApprovalKey,
+  onResolveApproval,
 }: {
   step: TimelineStep;
   call: TimelineToolCall;
-  timelineOpen: boolean;
+  stepVisible: boolean;
+  approvals: readonly ApprovalCardItem[];
+  latestPendingApprovalKey: string | null;
+  onResolveApproval: (item: ApprovalCardItem, decision: ApprovalDecision) => void;
 }) {
   const isError = call.status === "error";
   const cancelled = call.status === "cancelled";
@@ -195,6 +222,22 @@ function ToolRow({
         }
       : undefined;
   const { icon, action, target } = presentation;
+  const afterDetail =
+    approvals.length > 0 ? (
+      <div className="pl-2">
+        {approvals.map((card) => {
+          const key = approvalCardKey(card);
+          return (
+            <ApprovalCard
+              key={key}
+              item={card}
+              autoFocus={key === latestPendingApprovalKey}
+              onResolve={onResolveApproval}
+            />
+          );
+        })}
+      </div>
+    ) : undefined;
   return (
     <ExpandableRow
       label="tool"
@@ -202,10 +245,11 @@ function ToolRow({
       action={action}
       target={target}
       danger={isError}
-      autoExpand={timelineOpen && call.toolName === "terminal_exec" && call.status === "running"}
+      autoExpand={stepVisible && call.toolName === "terminal_exec" && call.status === "running"}
       metric={<Metric running={call.status === "running"} durationMs={call.durationMs} />}
       note={note}
       detailLabel={`${action}${target ? ` ${target}` : ""} 的详情`}
+      afterDetail={afterDetail}
     >
       {presentation.detail}
     </ExpandableRow>
@@ -231,30 +275,235 @@ function AbnormalRow({ step }: { step: TimelineStep }) {
   );
 }
 
+function inferTimelineStatus(steps: readonly TimelineStep[], running: boolean): ChatMessageStatus {
+  if (running) return "streaming";
+  if (steps.some((step) => step.status === "failed")) return "failed";
+  if (steps.some((step) => step.status === "cancelled")) return "cancelled";
+  return "completed";
+}
+
+function computeStepAutoOpen(
+  turnStatus: ChatMessageStatus,
+  step: TimelineStep,
+  isLastStep: boolean,
+  totalSteps: number,
+): boolean {
+  if (turnStatus === "streaming") return true;
+  if (turnStatus === "completed") {
+    if (totalSteps === 1) return true;
+    return step.status === "failed";
+  }
+  return (
+    isLastStep ||
+    step.status !== "completed" ||
+    step.toolCalls.some((call) => call.status === "error" || call.status === "cancelled")
+  );
+}
+
+interface StepGroupProps {
+  step: TimelineStep;
+  displayIndex: number;
+  totalSteps: number;
+  isLastStep: boolean;
+  turnStatus: ChatMessageStatus;
+  outerOpen: boolean;
+  hideText: boolean;
+  approvals: readonly ApprovalCardItem[];
+  latestPendingApprovalKey: string | null;
+  onResolveApproval: (item: ApprovalCardItem, decision: ApprovalDecision) => void;
+}
+
+// 单步聚合容器：轻量步头支持按步折叠，严禁卡片套框、彩色左竖条、渐变与阴影（ADR-0017 第 3–4 节）。
+function StepGroup({
+  step,
+  displayIndex,
+  totalSteps,
+  isLastStep,
+  turnStatus,
+  outerOpen,
+  hideText,
+  approvals,
+  latestPendingApprovalKey,
+  onResolveApproval,
+}: StepGroupProps) {
+  const stepAutoOpen = computeStepAutoOpen(turnStatus, step, isLastStep, totalSteps);
+  const stepLockedOpen = approvals.some(isPendingApproval);
+  const [manualOpen, setManualOpen] = useState<boolean | null>(null);
+  const effectiveOpen = stepLockedOpen || (manualOpen ?? stepAutoOpen);
+  const bodyId = useId();
+
+  function handleStepToggle() {
+    // 存在 pending/submitting 审批卡锁定展开期间，忽略折叠点击以免破坏原有展开记忆（ADR-0017 第 4 节）。
+    if (stepLockedOpen) return;
+    setManualOpen(!(manualOpen ?? stepAutoOpen));
+  }
+
+  const label = `第 ${displayIndex} 步`;
+  const headerText = formatStepHeader(displayIndex, step);
+  const metaSuffix = headerText.length > label.length ? headerText.slice(label.length + 3) : "";
+
+  const rows = buildStepRows(step, { hideText });
+  const leadRow = rows.find((row) => row.kind === "reasoning" || row.kind === "model");
+  const toolRows = rows.filter((row): row is Extract<typeof row, { kind: "tool" }> => row.kind === "tool");
+  const abnormalRow = rows.find((row) => row.kind === "abnormal");
+  const visibleStepText = !hideText && step.text ? step.text : null;
+
+  const approvalsByToolUseId = new Map<string, ApprovalCardItem[]>();
+  const matchedApprovalKeys = new Set<string>();
+  for (const card of approvals) {
+    const list = approvalsByToolUseId.get(card.toolUseId);
+    if (list) {
+      list.push(card);
+    } else {
+      approvalsByToolUseId.set(card.toolUseId, [card]);
+    }
+  }
+  for (const row of toolRows) {
+    for (const card of approvalsByToolUseId.get(row.call.toolUseId) ?? []) {
+      matchedApprovalKeys.add(approvalCardKey(card));
+    }
+  }
+  const trailingApprovals = approvals.filter((card) => !matchedApprovalKeys.has(approvalCardKey(card)));
+  const stepVisible = outerOpen && effectiveOpen;
+
+  return (
+    <li data-timeline-step={step.id} data-step-index={step.stepIndex}>
+      <button
+        type="button"
+        aria-expanded={effectiveOpen}
+        aria-controls={bodyId}
+        onClick={handleStepToggle}
+        className={cn(ROW, "h-7 text-ui")}
+      >
+        <ChevronRight
+          size={14}
+          strokeWidth={1.6}
+          aria-hidden
+          className={cn(
+            "shrink-0 text-fg-secondary transition-transform duration-180 ease-apple",
+            effectiveOpen && "rotate-90",
+          )}
+        />
+        <span className="min-w-0 flex-1 truncate tabular-nums">
+          <span className="text-fg">{label}</span>
+          {metaSuffix && " · "}
+          {metaSuffix && <span className="text-meta text-fg-secondary">{metaSuffix}</span>}
+        </span>
+        {step.status === "running" && <BreathingDot />}
+      </button>
+
+      <Collapse open={effectiveOpen} id={bodyId}>
+        <div className="space-y-1 pt-0.5 pb-1 pl-3">
+          {leadRow && (
+            <ul aria-label={`${label}推理与响应`} className="space-y-0.5">
+              {leadRow.kind === "reasoning" ? (
+                <ReasoningRow key={leadRow.key} step={leadRow.step} />
+              ) : (
+                <ModelRow key={leadRow.key} step={leadRow.step} />
+              )}
+            </ul>
+          )}
+
+          {visibleStepText !== null && (
+            <div data-step-text className="px-2 py-1 text-body text-fg">
+              <MarkdownContent content={visibleStepText} />
+            </div>
+          )}
+
+          {toolRows.length > 0 && (
+            <ul aria-label={`${label}工具调用`} className="space-y-0.5">
+              {toolRows.map((row) => (
+                <ToolRow
+                  key={row.key}
+                  step={row.step}
+                  call={row.call}
+                  stepVisible={stepVisible}
+                  approvals={approvalsByToolUseId.get(row.call.toolUseId) ?? []}
+                  latestPendingApprovalKey={latestPendingApprovalKey}
+                  onResolveApproval={onResolveApproval}
+                />
+              ))}
+            </ul>
+          )}
+
+          {trailingApprovals.length > 0 && (
+            <div data-step-approvals className="px-2">
+              {trailingApprovals.map((card) => {
+                const key = approvalCardKey(card);
+                return (
+                  <ApprovalCard
+                    key={key}
+                    item={card}
+                    autoFocus={key === latestPendingApprovalKey}
+                    onResolve={onResolveApproval}
+                  />
+                );
+              })}
+            </div>
+          )}
+
+          {abnormalRow && (
+            <ul aria-label={`${label}状态`} className="space-y-0.5">
+              <AbnormalRow key={abnormalRow.key} step={abnormalRow.step} />
+            </ul>
+          )}
+        </div>
+      </Collapse>
+    </li>
+  );
+}
+
 export interface StepTimelineProps {
   steps: readonly TimelineStep[];
   summary: string;
   running?: boolean;
+  status?: ChatMessageStatus;
+  closingStepId?: string | null;
+  approvalsByStepId?: ReadonlyMap<string, readonly ApprovalCardItem[]>;
+  latestPendingApprovalKey?: string | null;
+  onResolveApproval?: (item: ApprovalCardItem, decision: ApprovalDecision) => void;
 }
 
-// 汇总胶囊默认收敛，点击原位展开 1px 竖向导轨时间轴；不包外框卡片、不加阴影（patterns.md 第 4 节）。
-export function StepTimeline({ steps, summary, running = false }: StepTimelineProps) {
-  const [open, setOpen] = useState(false);
+// 汇总条与按步聚合时间轴：流中展开、正常完成自动收折（尊重用户手动切换）、异常终态保持展开；
+// 外层 1px 竖向导轨无外框卡片、无阴影（patterns.md 第 4 节、ADR-0017 第 3–4 节）。
+export function StepTimeline({
+  steps,
+  summary,
+  running = false,
+  status,
+  closingStepId = null,
+  approvalsByStepId,
+  latestPendingApprovalKey = null,
+  onResolveApproval = NOOP_APPROVAL,
+}: StepTimelineProps) {
+  const effectiveStatus = status ?? inferTimelineStatus(steps, running);
+  const isRunning = effectiveStatus === "streaming";
+  const outerAutoOpen = effectiveStatus !== "completed";
+  const outerLockedOpen = steps.some((step) =>
+    (approvalsByStepId?.get(step.id) ?? []).some(isPendingApproval),
+  );
+  const [outerManualOpen, setOuterManualOpen] = useState<boolean | null>(null);
+  const effectiveOuterOpen = outerLockedOpen || (outerManualOpen ?? outerAutoOpen);
   const listId = useId();
-  const rows = buildTimelineRows(steps);
+
+  function handleOuterToggle() {
+    // 存在 pending/submitting 审批卡锁定展开期间，忽略折叠点击以免篡改手动记忆态（ADR-0017 第 4 节）。
+    if (outerLockedOpen) return;
+    setOuterManualOpen(!(outerManualOpen ?? outerAutoOpen));
+  }
 
   return (
     <div data-step-timeline>
       {/* status 不支持从内容取名：放在按钮内部会让 Chromium 算出空的按钮名称，所以包在按钮外层 */}
-      <div role={running ? "status" : undefined} className="flex">
+      <div role={isRunning ? "status" : undefined} className="flex">
         <button
           type="button"
-          aria-expanded={open}
+          aria-expanded={effectiveOuterOpen}
           aria-controls={listId}
-          onClick={() => setOpen((value) => !value)}
+          onClick={handleOuterToggle}
           className={cn(ROW, "-mx-2 h-8 w-auto max-w-full text-ui text-fg-secondary hover:text-fg")}
         >
-          {running ? (
+          {isRunning ? (
             <BreathingDot />
           ) : (
             <ListChecks size={14} strokeWidth={1.6} aria-hidden className="shrink-0" />
@@ -264,24 +513,30 @@ export function StepTimeline({ steps, summary, running = false }: StepTimelinePr
             size={14}
             strokeWidth={1.6}
             aria-hidden
-            className={cn("shrink-0 transition-transform duration-180 ease-apple", open && "rotate-90")}
+            className={cn(
+              "shrink-0 transition-transform duration-180 ease-apple",
+              effectiveOuterOpen && "rotate-90",
+            )}
           />
         </button>
       </div>
-      <Collapse open={open} id={listId}>
-        <ol aria-label="执行步骤" className="mt-1 ml-1.5 border-l border-hairline py-0.5 pl-2">
-          {rows.map((row) => {
-            switch (row.kind) {
-              case "reasoning":
-                return <ReasoningRow key={row.key} step={row.step} />;
-              case "model":
-                return <ModelRow key={row.key} step={row.step} />;
-              case "tool":
-                return <ToolRow key={row.key} step={row.step} call={row.call} timelineOpen={open} />;
-              case "abnormal":
-                return <AbnormalRow key={row.key} step={row.step} />;
-            }
-          })}
+      <Collapse open={effectiveOuterOpen} id={listId}>
+        <ol aria-label="执行步骤" className="mt-1 ml-1.5 space-y-1 border-l border-hairline py-0.5 pl-2">
+          {steps.map((step, index) => (
+            <StepGroup
+              key={step.id}
+              step={step}
+              displayIndex={index + 1}
+              totalSteps={steps.length}
+              isLastStep={index === steps.length - 1}
+              turnStatus={effectiveStatus}
+              outerOpen={effectiveOuterOpen}
+              hideText={closingStepId === step.id}
+              approvals={approvalsByStepId?.get(step.id) ?? []}
+              latestPendingApprovalKey={latestPendingApprovalKey}
+              onResolveApproval={onResolveApproval}
+            />
+          ))}
         </ol>
       </Collapse>
     </div>

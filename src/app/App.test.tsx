@@ -63,6 +63,7 @@ interface DeferredDetailRequest {
 interface DesktopTestHarness {
   invoke: ReturnType<typeof vi.fn<InvokeFn>>;
   channels: Map<string, string>;
+  messagesBySession: Map<string, ChatMessageDto[]>;
   emit: (runId: string, envelope: ChatStreamEnvelope) => void;
   setStatus: (status: RuntimeStatusDto) => void;
   sendInputs: SendMessageInput[];
@@ -214,6 +215,7 @@ function setupDesktopMock(options?: {
   const harness: DesktopTestHarness = {
     invoke: vi.fn<InvokeFn>(),
     channels,
+    messagesBySession: messagesMap,
     sendInputs,
     cancelInputs,
     saveProfileInputs,
@@ -1316,18 +1318,28 @@ describe("App 桌面工作台：跨平台窗口、设置、流式对话与多会
 
     const capsule = await screen.findByRole("button", { name: /已完成 2 步 · 2\.3s · 300 tokens/ });
     expect(screen.queryByRole("status")).not.toBeInTheDocument();
+    // T-036：正常完成后外层自动收折、纯正文收尾步铺在画布底部且不重复。
+    expect(capsule).toHaveAttribute("aria-expanded", "false");
+    expect(screen.getAllByText("读取完成")).toHaveLength(1);
     await userEvent.click(capsule);
     const list = screen.getByRole("list", { name: "执行步骤" });
+    const step1Header = within(list).getByRole("button", { name: "第 1 步 · 1.5s · 120 tokens" });
+    const step2Header = within(list).getByRole("button", { name: "第 2 步 · 800ms · 180 tokens" });
+    expect(step1Header).toHaveAttribute("aria-expanded", "false");
+    expect(step2Header).toHaveAttribute("aria-expanded", "false");
+    await userEvent.click(step1Header);
+    await userEvent.click(step2Header);
     expect(
-      within(list)
-        .getAllByRole("listitem")
-        .map((item) => item.dataset.timelineRow),
+      Array.from(list.querySelectorAll<HTMLElement>("[data-timeline-row]")).map(
+        (item) => item.dataset.timelineRow,
+      ),
     ).toEqual(["reasoning", "tool", "model"]);
     expect(within(list).getByRole("button", { name: /推理 内容已加密/ })).toBeInTheDocument();
     expect(within(list).getByRole("button", { name: /read_file README\.md\s*12ms/ })).toBeInTheDocument();
+    expect(screen.getAllByText("读取完成")).toHaveLength(1);
   });
 
-  it("工具执行中取消：run_finished 统一闭合 running 步与工具，呼吸点立即停止且不需要 step_finished", async () => {
+  it("工具执行中取消：run_finished 统一闭合 running 步与工具，呼吸点立即停止且不需要 step_finished（异常终态保持展开）", async () => {
     const harness = setupDesktopMock({ platform: "windows", apiKeyConfigured: true });
     render(<App />);
 
@@ -1362,9 +1374,10 @@ describe("App 桌面工作台：跨平台窗口、设置、流式对话与多会
     });
 
     const capsule = await screen.findByRole("button", { name: /已停止 1 步 · 10 tokens/ });
+    // T-036：取消终态外层与异常步保持展开，工具行直接可见。
+    expect(capsule).toHaveAttribute("aria-expanded", "true");
     expect(transcript.querySelector(".animate-breathe")).toBeNull();
     expect(screen.getByText("已停止生成")).toBeInTheDocument();
-    await userEvent.click(capsule);
     const toolRow = screen.getByRole("button", { name: /run_cmd sleep 60/ });
     // 用户主动停止不是故障：被打断的工具行保持中性色，只有真正的报错行才切 text-danger。
     expect(toolRow.querySelector(".lucide-wrench")).toHaveClass("text-fg-secondary");
@@ -1374,7 +1387,7 @@ describe("App 桌面工作台：跨平台窗口、设置、流式对话与多会
     expect(screen.getByLabelText("对话记录").querySelector("[data-step-timeline] .text-danger")).toBeNull();
   });
 
-  it("工具执行中宿主报错：run_finished(failed) 把运行错误写进该工具行，失败原因在时间轴可见", async () => {
+  it("工具执行中宿主报错：run_finished(failed) 把运行错误写进该工具行，失败原因在时间轴直接可见", async () => {
     const harness = setupDesktopMock({ platform: "windows", apiKeyConfigured: true });
     render(<App />);
 
@@ -1402,7 +1415,9 @@ describe("App 桌面工作台：跨平台窗口、设置、流式对话与多会
       error: { code: "INTERNAL_ERROR", message: "磁盘只读", retryable: false },
     });
 
-    await userEvent.click(await screen.findByRole("button", { name: /未完成 1 步/ }));
+    // T-036：失败终态保持展开，报错工具行直接可见。
+    const capsule = await screen.findByRole("button", { name: /未完成 1 步/ });
+    expect(capsule).toHaveAttribute("aria-expanded", "true");
     const toolRow = screen.getByRole("button", { name: /write_file \/ro\/out\.txt/ });
     expect(toolRow.querySelector(".lucide-wrench")).toHaveClass("text-danger");
     const note = screen.getByText("磁盘只读", { selector: "p" });
@@ -1411,7 +1426,7 @@ describe("App 桌面工作台：跨平台窗口、设置、流式对话与多会
     expect(screen.getByRole("region", { name: "write_file /ro/out.txt 的详情" })).toHaveTextContent("磁盘只读");
   });
 
-  it("运行失败时把错误文案收口到仍在运行的步骤异常行", async () => {
+  it("运行失败时把错误文案收口到仍在运行的步骤异常行（失败终态保持展开）", async () => {
     const harness = setupDesktopMock({ platform: "windows", apiKeyConfigured: true });
     render(<App />);
 
@@ -1432,11 +1447,11 @@ describe("App 桌面工作台：跨平台窗口、设置、流式对话与多会
     });
 
     const capsule = await screen.findByRole("button", { name: /未完成 1 步/ });
-    await userEvent.click(capsule);
+    expect(capsule).toHaveAttribute("aria-expanded", "true");
     const list = screen.getByRole("list", { name: "执行步骤" });
-    const abnormal = within(list)
-      .getAllByRole("listitem")
-      .find((item) => item.dataset.timelineRow === "abnormal");
+    const abnormal = Array.from(list.querySelectorAll<HTMLElement>("[data-timeline-row]")).find(
+      (item) => item.dataset.timelineRow === "abnormal",
+    );
     expect(abnormal).toHaveTextContent("执行失败");
     expect(within(abnormal as HTMLElement).getByText("上游返回 503")).toHaveClass("text-danger");
   });
@@ -2034,10 +2049,10 @@ describe("App 桌面工作台：跨平台窗口、设置、流式对话与多会
     // 后台增量不抢焦点：当前仍停留在历史会话。
     expect(screen.getByText("旧回复")).toBeInTheDocument();
 
-    // 切回后台会话：可见已归并的实时输出。
+    // 切回后台会话：T-036 流式时间轴默认展开，已归并的实时输出直接可见。
     await userEvent.click(screen.getByRole("button", { name: /^跑编译检查/ }));
     const capsule = await screen.findByRole("button", { name: /正在运行 cargo check/ });
-    await userEvent.click(capsule);
+    expect(capsule).toHaveAttribute("aria-expanded", "true");
     const detail = await screen.findByRole("region", { name: "运行 cargo check 的详情" });
     await waitFor(() => {
       expect(detail).toHaveTextContent("Checking background-crate");
@@ -2068,20 +2083,234 @@ describe("App 桌面工作台：跨平台窗口、设置、流式对话与多会
     await waitFor(() => {
       expect(detail).toHaveTextContent("batch-line-49");
     });
-    expect(screen.getByRole("button", { name: /^已停止 1 步/ })).toBeInTheDocument();
+    expect(screen.getByRole("button", { name: /^已停止 1 步/ })).toHaveAttribute("aria-expanded", "true");
 
-    // 切离再切回该已取消会话：显示历史投影（“已中止”，不再显示实时文本）。
+    // 切离再切回该已取消会话：异常终态默认展开，历史投影显示“已中止”且不再保留已剥离的实时文本。
     await userEvent.click(screen.getByRole("button", { name: "历史会话" }));
     await screen.findByText("旧回复");
     await userEvent.click(screen.getByRole("button", { name: /^跑编译检查/ }));
     const stoppedCapsule = await screen.findByRole("button", { name: /^已停止 1 步/ });
-    await userEvent.click(stoppedCapsule);
+    expect(stoppedCapsule).toHaveAttribute("aria-expanded", "true");
     const execRow = screen.getByRole("button", { name: /^运行 cargo check/ });
     await userEvent.click(execRow);
     const reloadedDetail = screen.getByRole("region", { name: "运行 cargo check 的详情" });
     expect(reloadedDetail).toHaveTextContent("已中止");
     expect(reloadedDetail).not.toHaveTextContent("Checking background-crate");
     expect(reloadedDetail).not.toHaveTextContent("batch-line-49");
+  });
+
+  it("T-036 跨块与跨步实时 text_delta 以 \\n\\n 同构拼接，流中按步展开，完成后自动收折且尊重手动切换", async () => {
+    const harness = setupDesktopMock({ platform: "windows", apiKeyConfigured: true });
+    render(<App />);
+
+    await screen.findByRole("heading", { level: 1, name: "开始新对话" });
+    await userEvent.type(screen.getByLabelText("输入消息"), "分步分析代码{enter}");
+    await waitFor(() => {
+      expect(harness.channels.has("run-1")).toBe(true);
+    });
+    const base = { sessionId: "sess-1", runId: "run-1" };
+    harness.emit("run-1", { ...base, seq: 0, type: "step_started", stepIndex: 0 });
+    harness.emit("run-1", { ...base, seq: 1, type: "text_delta", stepIndex: 0, blockIndex: 0, delta: "第一段说明" });
+    harness.emit("run-1", { ...base, seq: 2, type: "text_delta", stepIndex: 0, blockIndex: 1, delta: "第二段说明" });
+    harness.emit("run-1", {
+      ...base,
+      seq: 3,
+      type: "tool_call_started",
+      stepIndex: 0,
+      toolUseId: "tu-a",
+      toolName: "file_read",
+      arguments: { path: "src/app/App.tsx" },
+    });
+    harness.emit("run-1", {
+      ...base,
+      seq: 4,
+      type: "tool_call_finished",
+      stepIndex: 0,
+      toolUseId: "tu-a",
+      toolName: "file_read",
+      output: { content: [{ type: "text", text: "1| ok" }], isError: false },
+      durationMs: 5,
+    });
+    harness.emit("run-1", {
+      ...base,
+      seq: 5,
+      type: "step_finished",
+      stepIndex: 0,
+      durationMs: 300,
+      usage: { inputTokens: 40, outputTokens: 10 },
+      stopReason: { kind: "tool_use" },
+      model: "claude-sonnet-4-5",
+    });
+    harness.emit("run-1", { ...base, seq: 6, type: "step_started", stepIndex: 1 });
+    harness.emit("run-1", { ...base, seq: 7, type: "text_delta", stepIndex: 1, blockIndex: 0, delta: "最终整理答复" });
+
+    // 流中两步文本均在各自步骤内分段渲染（blockIndex 0 与 1 独立成段），底部尚未抽离收尾正文。
+    const step0El = document.querySelector('[data-timeline-step="run-1:step:0"]') as HTMLElement;
+    const step1El = document.querySelector('[data-timeline-step="run-1:step:1"]') as HTMLElement;
+    expect(within(step0El).getByText("第一段说明")).toBeVisible();
+    expect(within(step0El).getByText("第二段说明")).toBeVisible();
+    expect(within(step1El).getByText("最终整理答复")).toBeVisible();
+
+    harness.emit("run-1", {
+      ...base,
+      seq: 8,
+      type: "step_finished",
+      stepIndex: 1,
+      durationMs: 200,
+      usage: { inputTokens: 60, outputTokens: 20 },
+      stopReason: { kind: "end_turn" },
+      model: "claude-sonnet-4-5",
+    });
+    harness.emit("run-1", {
+      ...base,
+      seq: 9,
+      type: "run_finished",
+      outcome: "completed",
+      usage: { inputTokens: 100, outputTokens: 30 },
+    });
+
+    const summary = await screen.findByRole("button", { name: /已完成 2 步 · 500ms · 130 tokens/ });
+    expect(summary).toHaveAttribute("aria-expanded", "false");
+    expect(screen.getAllByText("最终整理答复")).toHaveLength(1);
+    const finalNode = screen.getByText("最终整理答复");
+    expect(finalNode.closest("[data-step-timeline]")).toBeNull();
+  });
+
+  it("T-036 mergeDetailWithTerminal 对磁盘 fallback_step 去重，并补齐断流取消前未落盘正文/思考与错误", async () => {
+    const now = Date.now();
+    const otherSession: SessionSummaryDto = {
+      id: "sess-other",
+      title: "其他会话",
+      model: "claude-sonnet-4-5",
+      createdAtMs: now - 10_000,
+      updatedAtMs: now - 5_000,
+      isActive: false,
+    };
+    const harness = setupDesktopMock({
+      platform: "windows",
+      apiKeyConfigured: true,
+      initialSessions: [otherSession],
+      initialMessages: {
+        "sess-other": [
+          { id: "o-u1", role: "user", content: "hi" },
+          { id: "o-a1", role: "assistant", content: "hello", status: "completed" },
+        ],
+      },
+    });
+    render(<App />);
+
+    await screen.findByText("hello");
+    await userEvent.click(screen.getByRole("button", { name: "新建会话" }));
+    await userEvent.type(screen.getByLabelText("输入消息"), "场景一兜底去重{enter}");
+    await waitFor(() => {
+      expect(harness.channels.has("run-1")).toBe(true);
+    });
+    // 切离到其他会话，后台步骤收到思考/正文/工具后因 append_traces 失败结束，磁盘仅落盘 fallback_step（m-fb:step）。
+    await userEvent.click(screen.getByRole("button", { name: "其他会话" }));
+    await screen.findByText("hello");
+
+    const base1 = { sessionId: "sess-1", runId: "run-1" };
+    harness.emit("run-1", { ...base1, seq: 0, type: "step_started", stepIndex: 0 });
+    harness.emit("run-1", { ...base1, seq: 1, type: "thinking_delta", stepIndex: 0, blockIndex: 0, delta: "内存思考" });
+    harness.emit("run-1", { ...base1, seq: 2, type: "text_delta", stepIndex: 0, blockIndex: 0, delta: "内存正文" });
+    harness.emit("run-1", {
+      ...base1,
+      seq: 3,
+      type: "tool_call_started",
+      stepIndex: 0,
+      toolUseId: "tu-fb",
+      toolName: "file_read",
+      arguments: { path: "a.rs" },
+    });
+    harness.emit("run-1", {
+      ...base1,
+      seq: 4,
+      type: "run_finished",
+      outcome: "failed",
+      usage: { inputTokens: 10, outputTokens: 5 },
+      error: { code: "STORAGE_ERROR", message: "Trace 写入失败", retryable: false },
+    });
+
+    // 模拟磁盘 get_session_detail 返回 id 为 ":step" 的 fallback_step（保留磁盘脱敏结果）。
+    harness.messagesBySession.set("sess-1", [
+      { id: "u-fb", role: "user", content: "场景一兜底去重" },
+      {
+        id: "m-fb",
+        role: "assistant",
+        content: "磁盘正文",
+        status: "completed",
+        steps: [
+          {
+            id: "m-fb:step",
+            stepIndex: 0,
+            thinkingText: "磁盘脱敏思考 [REDACTED]",
+            text: "磁盘正文",
+            toolCalls: [
+              {
+                toolUseId: "tu-fb",
+                toolName: "file_read",
+                arguments: { path: "a.rs", api_key: "[REDACTED]" },
+                status: "completed",
+              },
+            ],
+            status: "completed",
+          },
+        ],
+      },
+    ]);
+
+    await userEvent.click(screen.getByRole("button", { name: /^场景一兜底去重/ }));
+    expect(await screen.findByRole("alert")).toHaveTextContent("Trace 写入失败");
+    // 去重后只渲染 1 步（绝不把 run-1:step:0 重复追加成第 2 步），并保留磁盘脱敏思考与正文。
+    expect(document.querySelectorAll("[data-timeline-step]")).toHaveLength(1);
+    expect(screen.getByText("磁盘正文")).toBeVisible();
+    expect(screen.getByRole("button", { name: /推理 磁盘脱敏思考 \[REDACTED\]/ })).toBeVisible();
+
+    // 场景二：新建第 2 个后台会话，MessageStop 前取消，磁盘仅有无 text/thinking 的残缺 TraceEntry。
+    await userEvent.click(screen.getByRole("button", { name: "新建会话" }));
+    await userEvent.type(screen.getByLabelText("输入消息"), "场景二断流补全{enter}");
+    await waitFor(() => {
+      expect(harness.channels.has("run-2")).toBe(true);
+    });
+    await userEvent.click(screen.getByRole("button", { name: "其他会话" }));
+    await screen.findByText("hello");
+
+    const base2 = { sessionId: "sess-2", runId: "run-2" };
+    harness.emit("run-2", { ...base2, seq: 0, type: "step_started", stepIndex: 0 });
+    harness.emit("run-2", { ...base2, seq: 1, type: "thinking_delta", stepIndex: 0, blockIndex: 0, delta: "断流前推理" });
+    harness.emit("run-2", { ...base2, seq: 2, type: "redacted_thinking", stepIndex: 0, blockIndex: 1 });
+    harness.emit("run-2", { ...base2, seq: 3, type: "text_delta", stepIndex: 0, blockIndex: 0, delta: "断流前已流出正文" });
+    harness.emit("run-2", {
+      ...base2,
+      seq: 4,
+      type: "run_finished",
+      outcome: "cancelled",
+      usage: { inputTokens: 12, outputTokens: 4 },
+    });
+
+    harness.messagesBySession.set("sess-2", [
+      { id: "u-cut", role: "user", content: "场景二断流补全" },
+      {
+        id: "run-2:step:0",
+        role: "assistant",
+        content: "",
+        status: "cancelled",
+        steps: [
+          {
+            id: "run-2:step:0",
+            stepIndex: 0,
+            durationMs: 250,
+            toolCalls: [],
+            status: "cancelled",
+          },
+        ],
+      },
+    ]);
+
+    await userEvent.click(screen.getByRole("button", { name: /^场景二断流补全/ }));
+    expect(await screen.findByText("断流前已流出正文")).toBeVisible();
+    expect(screen.getByRole("button", { name: /推理 断流前推理/ })).toBeVisible();
+    expect(screen.getByText("已停止生成")).toBeVisible();
   });
 });
 

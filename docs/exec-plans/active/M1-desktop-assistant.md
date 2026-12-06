@@ -46,10 +46,10 @@ updated: 2026-12-06
 | T-032 | 内置工具调用的语义化展示：按工具名的展示注册表（中文动作与精简目标、`file_edit` 按行差异、`terminal_exec` 命令/输出/退出码），未知工具保持通用兜底（[spec](../../specs/T-032-tool-call-presentation.md)） | T-019、T-022、T-027 | medium | done |
 | T-033 | 工具增量输出（内核与工具）：`Tool::execute` 增 `ToolProgress`、`AgentEvent::ToolOutputDelta`、内核合并与 256 KiB 排队上限、`tool-terminal` 边读边推（[spec](../../specs/T-033-streaming-tool-output-core.md)，[ADR-0015](../../architecture/adr/0015-streaming-tool-output-channel.md)） | T-022、T-023 | high | done |
 | T-034 | 工具增量输出（宿主与前端）：`ChatStreamEvent::ToolOutputDelta`、宿主行缓冲逐行脱敏与 PEM 抑制、黄金夹具、前端按帧批量合并与 64 KiB 尾部实时显示（[spec](../../specs/T-034-streaming-tool-output-ui.md)） | T-032、T-033 | high | done |
-| T-035 | 按步聚合的步骤正文 DTO 与历史投影契约：`TraceStepDto` 增 `text`、`session_projection` 按步提取与 `fallback_step` 尾步补全、统一脱敏边界与双端黄金夹具（[spec](../../specs/T-035-step-text-projection-and-dto.md)，[ADR-0017](../../architecture/adr/0017-step-aggregated-turn-timeline.md)） | - | high | todo |
-| T-036 | 前端按步聚合时间轴、流内审批归位与流式同构：`text_delta` 按 `(stepIndex, blockIndex)` 归并、流中展开/完成自动收折/异常保持展开、轻量步头与审批卡 `(runId, stepIndex)` 归步穿透（[spec](../../specs/T-036-step-aggregated-timeline-ui.md)，[ADR-0017](../../architecture/adr/0017-step-aggregated-turn-timeline.md)） | T-035 | high | todo |
+| T-035 | 按步聚合的步骤正文 DTO 与历史投影契约：`TraceStepDto` 增 `text`、`session_projection` 按步提取与 `fallback_step` 尾步补全、统一脱敏边界与双端黄金夹具（[spec](../../specs/T-035-step-text-projection-and-dto.md)，[ADR-0017](../../architecture/adr/0017-step-aggregated-turn-timeline.md)） | - | high | done |
+| T-036 | 前端按步聚合时间轴、流内审批归位与流式同构：`text_delta` 按 `(stepIndex, blockIndex)` 归并、流中展开/完成自动收折/异常保持展开、轻量步头与审批卡 `(runId, stepIndex)` 归步穿透（[spec](../../specs/T-036-step-aggregated-timeline-ui.md)，[ADR-0017](../../architecture/adr/0017-step-aggregated-turn-timeline.md)） | T-035 | high | done |
 
-关键路径：`T-008`～`T-034` 均已完成（[M1 归档索引](../../specs/archive-M1.md)）。剩余收尾严格串行：`T-035`（后端步骤正文 DTO 与黄金夹具）→ `T-036`（前端按步聚合时间轴、审批归步与亮/暗双模式截图验收）；`T-036` 合入后执行 Windows 与 macOS 双平台手动冒烟并归档本执行计划。
+关键路径：`T-008`～`T-036` 全部功能任务已完成，剩余仅 Windows 与 macOS 双平台手动冒烟与本执行计划归档。
 
 ## 风险
 - IR 设计失误会在三个适配器与存储层同时返工：T-008 先过 ADR-0007 的三协议对照表，T-010 用真实形状 fixture 回验，T-014/T-015 发现缺口时先改 ADR 再改 IR。
@@ -89,4 +89,4 @@ updated: 2026-12-06
 - 2026-12-03：`T-025` 完成：新增纯离线 `crates/context-budget/` 实现 `Context` 并接入 `src-tauri` `ChatRuntime`，通过 `AgentRuntime` 多步、三协议编码往返及 `SqliteStorage` 全量保留验证。
 - 2026-12-03：`T-030` 完成：`agent-core` 升级 `ReasoningEffort` 七值并集与 `Option<NonZeroU32>` 默认不设上限步数、`provider-anthropic` 切换至 `thinking: {type: "adaptive"}` + `output_config.effort` 与档位默认 `max_tokens`、`context-budget` 增补 `effective_output_tokens` 并按 `ContextInput.max_output_tokens` 对齐输出预留、`src-tauri` 扩展按模型 `reasoningEfforts`/`maxSteps`/`maxOutputTokens` 与 18 项最小授权命令、前端落地 `ModelSwitcher` 内联单选组与设置页步数/输出上限配置，[ADR-0014](../../architecture/adr/0014-reasoning-effort-and-unbounded-steps.md) 转为 `accepted`。
 - 2026-12-04～2026-12-05：第六批 `T-031`～`T-034` 全部完成并归档至 [M1 归档索引](../../specs/archive-M1.md)：落地助手 Markdown 渲染与 `opener:allow-open-url` 安全外链、内置工具语义化展示与按行灰阶差异、`Tool::execute` 四参数 `ToolProgress` 与 `terminal_exec` 边读边推、`ChatStreamEvent::ToolOutputDelta` 行级脱敏（含裸 PEM 抑制）与按帧批量合并，`ADR-0015` 转为 `accepted`。
-- 2026-12-06：完成按步聚合 Turn 时间轴方案 B 规划：新增 [ADR-0017](../../architecture/adr/0017-step-aggregated-turn-timeline.md)、[T-035](../../specs/T-035-step-text-projection-and-dto.md) 与 [T-036](../../specs/T-036-step-aggregated-timeline-ui.md)，更新 [patterns.md](../../design/patterns.md) 第 4–5 节及 [ADR-0011](../../architecture/adr/0011-sqlite-persistence-and-trace-timeline-contract.md) / [ADR-0012](../../architecture/adr/0012-builtin-tools-session-workspace-and-in-stream-approval.md) 演进标注。
+- 2026-12-06：完成按步聚合 Turn 时间轴方案 B 规划与实现：`T-035` 落地 `TraceStepDto.text` 历史投影与双端黄金夹具，`T-036` 落地前端按步聚合时间轴、流式按块归并、两级折叠生命周期、`mergeDetailWithTerminal` 去重补全与审批卡 `(runId, stepIndex)` 归步穿透，通过亮/暗双模式截图验收，[ADR-0017](../../architecture/adr/0017-step-aggregated-turn-timeline.md) 转为 `accepted`。

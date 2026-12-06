@@ -282,7 +282,14 @@ describe("ChatWorkspace 键盘交互、流式状态与安全渲染", () => {
           usage: { inputTokens: 200, outputTokens: 50 },
           steps: [
             { id: "r:step:0", stepIndex: 0, durationMs: 1500, toolCalls: [], status: "completed" },
-            { id: "r:step:1", stepIndex: 1, durationMs: 800, toolCalls: [], status: "completed" },
+            {
+              id: "r:step:1",
+              stepIndex: 1,
+              durationMs: 800,
+              text: "配置正常",
+              toolCalls: [],
+              status: "completed",
+            },
           ],
         },
         { id: "u2", role: "user", content: "旧会话问题" },
@@ -297,6 +304,7 @@ describe("ChatWorkspace 键盘交互、流式状态与安全渲染", () => {
     // 胶囊紧贴正文上方：DOM 顺序在正文段落之前。
     expect(capsule.compareDocumentPosition(paragraph) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
     expect(screen.getAllByRole("button", { name: /已完成/ })).toHaveLength(1);
+    expect(screen.getByText("旧会话回复")).toBeInTheDocument();
   });
 
   it("流式中有步骤时由胶囊承接运行态，不再重复渲染底部状态行；工具在跑时展示实时动作", () => {
@@ -839,5 +847,134 @@ describe("ChatWorkspace 键盘交互、流式状态与安全渲染", () => {
     expect(textarea).toHaveClass("max-h-[min(140px,22vh)]", "min-h-11", "overflow-y-auto");
     expect(textarea.className).not.toContain("max-h-[200px]");
     expect(textarea.className).not.toContain("field-sizing-content");
+  });
+
+  it("T-036 单步简单纯文本问答保留顶部单行指标条与底部干净正文，点开仅见模型/Token 详情不重复正文", async () => {
+    renderWorkspace({
+      messages: [
+        { id: "u-simple", role: "user", content: "你好" },
+        {
+          id: "a-simple",
+          role: "assistant",
+          content: "你好，有什么可以帮你的？",
+          status: "completed",
+          usage: { inputTokens: 80, outputTokens: 40 },
+          steps: [
+            {
+              id: "r-simple:step:0",
+              stepIndex: 0,
+              model: "claude-sonnet-4-5",
+              durationMs: 800,
+              stopReason: { kind: "end_turn" },
+              usage: { inputTokens: 80, outputTokens: 40 },
+              text: "你好，有什么可以帮你的？",
+              toolCalls: [],
+              status: "completed",
+            },
+          ],
+        },
+      ],
+    });
+
+    const summary = screen.getByRole("button", { name: /已完成 1 步 · 800ms · 120 tokens/ });
+    expect(summary).toHaveAttribute("aria-expanded", "false");
+    expect(screen.getAllByText("你好，有什么可以帮你的？")).toHaveLength(1);
+
+    await userEvent.click(summary);
+    // 单步完成态点开外层即展开该步，仅见模型响应行，绝不重复渲染正文。
+    expect(screen.getByRole("button", { name: "第 1 步 · 800ms · 120 tokens" })).toHaveAttribute(
+      "aria-expanded",
+      "true",
+    );
+    expect(screen.getByRole("button", { name: /模型响应 claude-sonnet-4-5/ })).toBeVisible();
+    expect(screen.getAllByText("你好，有什么可以帮你的？")).toHaveLength(1);
+  });
+
+  it("T-036 审批卡按 (runId, stepIndex) 精确归步嵌入、绝不跨 runId 错绑，无匹配步走同轮兜底，跨轮走 orphanApprovals", () => {
+    renderWorkspace({
+      isStreaming: true,
+      messages: [
+        { id: "u-app", role: "user", content: "执行多步检查" },
+        {
+          id: "a-app",
+          role: "assistant",
+          content: "",
+          status: "streaming",
+          runId: "run-2",
+          steps: [
+            // 同回合旧运行残留步骤 run-1:step:0，绝不得吸附 run-2 的 stepIndex=0 审批卡。
+            { id: "run-1:step:0", stepIndex: 0, toolCalls: [], status: "failed", error: "首次失败" },
+            {
+              id: "run-2:step:1",
+              stepIndex: 1,
+              toolCalls: [
+                {
+                  toolUseId: "tu-in-step",
+                  toolName: "terminal_exec",
+                  arguments: { command: "cargo test" },
+                  status: "running",
+                },
+              ],
+              status: "running",
+            },
+          ],
+        },
+      ],
+      approvals: [
+        {
+          sessionId: "sess-1",
+          runId: "run-2",
+          stepIndex: 1,
+          toolUseId: "tu-in-step",
+          toolName: "terminal_exec",
+          arguments: { command: "cargo test" },
+          reason: "步骤内审批",
+          riskLevel: "medium",
+          status: "pending",
+        },
+        {
+          sessionId: "sess-1",
+          runId: "run-2",
+          stepIndex: 0,
+          toolUseId: "tu-turn-fallback",
+          toolName: "file_read",
+          arguments: { path: "/etc/hosts" },
+          reason: "同轮尚未建步兜底",
+          riskLevel: "high",
+          status: "pending",
+        },
+        {
+          sessionId: "sess-1",
+          runId: "run-orphan",
+          stepIndex: 0,
+          toolUseId: "tu-orphan",
+          toolName: "file_write",
+          arguments: { path: "/tmp/a.txt" },
+          reason: "跨轮孤立审批",
+          riskLevel: "high",
+          status: "pending",
+        },
+      ],
+    });
+
+    const stepOld = document.querySelector('[data-timeline-step="run-1:step:0"]') as HTMLElement;
+    const stepNew = document.querySelector('[data-timeline-step="run-2:step:1"]') as HTMLElement;
+    // run-2 的 step 1 审批卡精确嵌入 run-2:step:1 内部；run-1:step:0 不得吸附 run-2 的 step 0 卡。
+    expect(stepNew.querySelector('[data-approval-card="tu-in-step"]')).not.toBeNull();
+    expect(stepOld.querySelector('[data-approval-card="tu-turn-fallback"]')).toBeNull();
+
+    // 同轮无匹配步审批卡落在同 article 内、但在 StepTimeline 外；跨轮卡落在 article 外的 orphanApprovals。
+    const article = document.querySelector('[data-message-role="assistant"]') as HTMLElement;
+    const turnFallbackCard = article.querySelector('[data-approval-card="tu-turn-fallback"]') as HTMLElement;
+    expect(turnFallbackCard).not.toBeNull();
+    expect(turnFallbackCard.closest("[data-step-timeline]")).toBeNull();
+    expect(within(turnFallbackCard).queryByRole("button", { name: "始终允许" })).toBeNull();
+
+    const orphanCard = document.querySelector('[data-approval-card="tu-orphan"]') as HTMLElement;
+    expect(orphanCard).not.toBeNull();
+    expect(orphanCard.closest('[data-message-role="assistant"]')).toBeNull();
+    // 全局多卡并存时，仅最新一张 pending 卡（orphanCard）获得默认焦点“拒绝”。
+    expect(within(orphanCard).getByRole("button", { name: "拒绝" })).toHaveFocus();
+    expect(within(stepNew).getByRole("button", { name: "拒绝" })).not.toHaveFocus();
   });
 });
