@@ -690,3 +690,56 @@ async fn list_models_honors_pre_cancel_inflight_cancel_and_timeouts() {
     assert!(matches!(err_c, CoreError::Cancelled));
     assert!(t0.elapsed() < Duration::from_millis(500));
 }
+
+#[tokio::test]
+async fn list_models_does_not_retry_501_or_505() {
+    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let addr = listener.local_addr().unwrap();
+    let hits = Arc::new(AtomicUsize::new(0));
+    let hits_srv = Arc::clone(&hits);
+
+    let server = tokio::spawn(async move {
+        for status in ["501 Not Implemented", "505 HTTP Version Not Supported"] {
+            let (mut sock, _) = listener.accept().await.unwrap();
+            let _ = read_http_request(&mut sock).await;
+            hits_srv.fetch_add(1, Ordering::SeqCst);
+            let body =
+                r#"{"type":"error","error":{"type":"not_supported","message":"unsupported"}}"#;
+            write_json_response(&mut sock, status, body).await;
+        }
+    });
+
+    let provider = AnthropicProvider::with_client(
+        AnthropicConfig {
+            base_url: format!("http://{addr}"),
+            credential_key: "ant".into(),
+            max_retries: 2,
+            initial_backoff: Duration::from_millis(5),
+            max_backoff: Duration::from_millis(10),
+            ..AnthropicConfig::default()
+        },
+        MemoryCredentials::with_key("ant", "sk-ant-501-models"),
+        no_proxy_client(),
+    );
+
+    for (idx, expected_status) in [501u16, 505u16].into_iter().enumerate() {
+        let err = provider
+            .list_models(CancelSource::new().token())
+            .await
+            .expect_err("501/505 必须立即报错");
+        assert_eq!(
+            hits.load(Ordering::SeqCst),
+            idx + 1,
+            "HTTP {expected_status} 不得重试"
+        );
+        assert!(matches!(
+            err,
+            CoreError::Provider {
+                retryable: false,
+                status_code: Some(s),
+                ..
+            } if s == expected_status
+        ));
+    }
+    server.await.unwrap();
+}

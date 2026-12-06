@@ -3136,11 +3136,26 @@ version = "0.1.0"
 dependencies = [
  "agent-core",
  "bytes",
- "futures-core",
+ "provider-common",
  "reqwest",
  "serde",
  "serde_json",
  "tokio",
+]
+
+[[package]]
+name = "provider-common"
+version = "0.1.0"
+dependencies = [
+ "agent-core",
+ "bytes",
+ "futures-core",
+ "reqwest",
+ "security-redact",
+ "serde",
+ "serde_json",
+ "tokio",
+ "toml",
 ]
 
 [[package]]
@@ -3149,7 +3164,7 @@ version = "0.1.0"
 dependencies = [
  "agent-core",
  "bytes",
- "futures-core",
+ "provider-common",
  "reqwest",
  "serde",
  "serde_json",
@@ -3162,7 +3177,7 @@ version = "0.1.0"
 dependencies = [
  "agent-core",
  "bytes",
- "futures-core",
+ "provider-common",
  "reqwest",
  "serde",
  "serde_json",
@@ -5711,6 +5726,7 @@ dependencies = [
  "context-budget",
  "keyring",
  "provider-anthropic",
+ "provider-common",
  "provider-openai-chat",
  "provider-openai-responses",
  "reqwest",

@@ -1287,3 +1287,229 @@ async fn blank_base_url_fails_fast_without_reading_credentials() {
     assert!(matches!(err, CoreError::InvalidInput { .. }));
     assert_eq!(creds.read_count(), 0, "空白 base_url 不得触发凭据读取");
 }
+
+#[tokio::test]
+async fn http_501_and_505_do_not_retry_and_numeric_code_and_529_retry_work() {
+    let listener = TcpListener::bind("127.0.0.1:0").await.expect("绑定失败");
+    let addr = listener.local_addr().expect("地址失败");
+    let hits = Arc::new(AtomicUsize::new(0));
+    let hits_srv = Arc::clone(&hits);
+
+    let server = tokio::spawn(async move {
+        // 1. 501 + 数值型 error.code -> 不重试且提取数值 code
+        let (mut sock1, _) = listener.accept().await.expect("accept 失败");
+        let _ = read_http_request(&mut sock1).await;
+        hits_srv.fetch_add(1, Ordering::SeqCst);
+        let body501 =
+            r#"{"error":{"code":5010,"type":"not_implemented","message":"feature unavailable"}}"#;
+        let resp501 = format!(
+            "HTTP/1.1 501 Not Implemented\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}",
+            body501.len(),
+            body501
+        );
+        sock1
+            .write_all(resp501.as_bytes())
+            .await
+            .expect("写 501 失败");
+
+        // 2. 505 -> 不重试
+        let (mut sock2, _) = listener.accept().await.expect("accept 失败");
+        let _ = read_http_request(&mut sock2).await;
+        hits_srv.fetch_add(1, Ordering::SeqCst);
+        let body505 = r#"{"error":{"type":"version_not_supported","message":"bad http version"}}"#;
+        let resp505 = format!(
+            "HTTP/1.1 505 HTTP Version Not Supported\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}",
+            body505.len(),
+            body505
+        );
+        sock2
+            .write_all(resp505.as_bytes())
+            .await
+            .expect("写 505 失败");
+
+        // 3. 529 -> 可重试，第二次 200 成功
+        for attempt in 0..2 {
+            let (mut sock, _) = listener.accept().await.expect("accept 失败");
+            let _ = read_http_request(&mut sock).await;
+            hits_srv.fetch_add(1, Ordering::SeqCst);
+            if attempt == 0 {
+                let body529 = r#"{"error":{"type":"overloaded_error","message":"busy"}}"#;
+                let resp529 = format!(
+                    "HTTP/1.1 529 Overloaded\r\nRetry-After: 0\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}",
+                    body529.len(),
+                    body529
+                );
+                sock.write_all(resp529.as_bytes())
+                    .await
+                    .expect("写 529 失败");
+            } else {
+                let sse = minimal_ok_sse();
+                let resp200 = format!(
+                    "HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}",
+                    sse.len(),
+                    sse
+                );
+                sock.write_all(resp200.as_bytes())
+                    .await
+                    .expect("写 200 失败");
+            }
+        }
+    });
+
+    let provider = OpenAiChatProvider::with_client(
+        OpenAiChatConfig {
+            base_url: format!("http://{addr}"),
+            max_retries: 2,
+            initial_backoff: Duration::from_millis(5),
+            max_backoff: Duration::from_millis(10),
+            ..OpenAiChatConfig::default()
+        },
+        MemoryCredentials::with_key("openai", "sk-proj-status-matrix"),
+        no_proxy_client(),
+    );
+
+    let err_501 = expect_stream_err(
+        provider
+            .stream(sample_request(), CancelSource::new().token())
+            .await,
+        "HTTP 501 必须立即报错",
+    );
+    assert_eq!(hits.load(Ordering::SeqCst), 1, "HTTP 501 不得重试");
+    match err_501 {
+        CoreError::Provider {
+            code,
+            retryable,
+            status_code,
+            ..
+        } => {
+            assert_eq!(code.as_deref(), Some("5010"));
+            assert!(!retryable);
+            assert_eq!(status_code, Some(501));
+        }
+        other => panic!("预期 Provider(501)，实际：{other:?}"),
+    }
+
+    let err_505 = expect_stream_err(
+        provider
+            .stream(sample_request(), CancelSource::new().token())
+            .await,
+        "HTTP 505 必须立即报错",
+    );
+    assert_eq!(hits.load(Ordering::SeqCst), 2, "HTTP 505 不得重试");
+    assert!(matches!(
+        err_505,
+        CoreError::Provider {
+            retryable: false,
+            status_code: Some(505),
+            ..
+        }
+    ));
+
+    let mut stream_529 = provider
+        .stream(sample_request(), CancelSource::new().token())
+        .await
+        .expect("HTTP 529 应按配置重试并成功");
+    let mut acc = ResponseAccumulator::new();
+    while let Some(item) = next_event(&mut stream_529).await {
+        acc.push(&item.expect("事件不应失败")).expect("推入失败");
+    }
+    assert_eq!(
+        acc.finish().expect("收敛失败").stop_reason,
+        StopReason::EndTurn
+    );
+    assert_eq!(hits.load(Ordering::SeqCst), 4);
+    server.await.expect("mock server 失败");
+}
+
+#[tokio::test]
+async fn post_200_sse_error_and_transport_error_redact_unprefixed_custom_secret() {
+    let listener = TcpListener::bind("127.0.0.1:0").await.expect("绑定失败");
+    let addr = listener.local_addr().expect("地址失败");
+    let custom_secret = "gw-chat-opaque-stream-secret-55";
+
+    let server = tokio::spawn(async move {
+        // 1. 200 OK 后 SSE 内嵌 error 回显无前缀自定义网关密钥
+        let (mut s1, _) = listener.accept().await.expect("accept 失败");
+        let _ = read_http_request(&mut s1).await;
+        let sse = format!(
+            "data: {{\"error\":{{\"code\":\"authentication_error\",\"message\":\"denied key {custom_secret}\"}}}}\n\n"
+        );
+        let resp = format!(
+            "HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}",
+            sse.len(),
+            sse
+        );
+        s1.write_all(resp.as_bytes()).await.expect("写 SSE 失败");
+
+        // 2. 200 OK 后 Content-Length 截断触发底层传输错误
+        let (mut s2, _) = listener.accept().await.expect("accept 失败");
+        let _ = read_http_request(&mut s2).await;
+        let head = "HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\nContent-Length: 4096\r\nConnection: close\r\n\r\n";
+        let partial = "data: {\"id\":\"chatcmpl-tr\",\"model\":\"gpt-4o\",\"choices\":[{\"index\":0,\"delta\":{\"content\":\"ok\"},\"finish_reason\":null}]}\n\n";
+        s2.write_all(head.as_bytes()).await.expect("写头失败");
+        s2.write_all(partial.as_bytes())
+            .await
+            .expect("写半截体失败");
+        s2.flush().await.expect("flush 失败");
+        drop(s2);
+    });
+
+    let provider1 = OpenAiChatProvider::with_client(
+        OpenAiChatConfig {
+            base_url: format!("http://{addr}"),
+            credential_key: "gw".into(),
+            ..OpenAiChatConfig::default()
+        },
+        MemoryCredentials::with_key("gw", custom_secret),
+        no_proxy_client(),
+    );
+    let mut stream1 = provider1
+        .stream(sample_request(), CancelSource::new().token())
+        .await
+        .expect("建连应成功");
+    let mut err1 = None;
+    while let Some(item) = next_event(&mut stream1).await {
+        if let Err(err) = item {
+            err1 = Some(err);
+            break;
+        }
+    }
+    let err1 = err1.expect("必须产出 SSE 内嵌错误");
+    assert!(!format!("{err1}").contains(custom_secret));
+    assert!(!format!("{err1:?}").contains(custom_secret));
+    assert!(format!("{err1}").contains("[REDACTED]"));
+
+    let provider2 = OpenAiChatProvider::with_client(
+        OpenAiChatConfig {
+            base_url: format!("http://{addr}/gw/{custom_secret}"),
+            credential_key: "gw".into(),
+            ..OpenAiChatConfig::default()
+        },
+        MemoryCredentials::with_key("gw", custom_secret),
+        no_proxy_client(),
+    );
+    let mut stream2 = provider2
+        .stream(sample_request(), CancelSource::new().token())
+        .await
+        .expect("建连应成功");
+    let mut err2 = None;
+    while let Some(item) = next_event(&mut stream2).await {
+        if let Err(err) = item {
+            err2 = Some(err);
+            break;
+        }
+    }
+    let err2 = err2.expect("截断 Content-Length 必须产出传输错误");
+    assert!(matches!(
+        err2,
+        CoreError::Provider {
+            code: Some(ref c),
+            retryable: true,
+            ..
+        } if c == "transport_error"
+    ));
+    assert!(!format!("{err2}").contains(custom_secret));
+    assert!(!format!("{err2:?}").contains(custom_secret));
+
+    server.await.expect("mock server 失败");
+}

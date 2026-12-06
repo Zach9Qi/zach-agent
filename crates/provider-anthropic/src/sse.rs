@@ -3,21 +3,19 @@
 use std::collections::{BTreeMap, BTreeSet, VecDeque};
 
 use agent_core::{
-    CoreError, ModelStreamEvent, PartialUsage, ProtocolKind, ReasoningOpaque, StopReason,
-    StreamBlockDelta, StreamBlockKind,
+    CoreError, ModelStreamEvent, PartialUsage, ProtocolKind, ReasoningOpaque, SecretString,
+    StopReason, StreamBlockDelta, StreamBlockKind,
+};
+use provider_common::{
+    SseEventDecoder, SseFrame, SseLineFramer, invalid_sse_json_error, invalid_utf8_error,
+    redact_message, stream_disconnected_error,
 };
 use serde::Deserialize;
 use serde_json::Value;
 
-use crate::redact_tokens;
-
 #[derive(Debug, Default)]
 pub(crate) struct SseDecoder {
-    raw_buf: Vec<u8>,
-    read_pos: usize,
-    event_type: Option<String>,
-    data_buf: String,
-    has_data: bool,
+    framer: SseLineFramer,
     pending_signatures: BTreeMap<u32, String>,
     fallback_tool_inputs: BTreeMap<u32, String>,
     ignored_blocks: BTreeSet<u32>,
@@ -137,123 +135,17 @@ impl SseDecoder {
         Self::default()
     }
 
-    /// 推入任意边界切分的原始字节块，按 `\n` 切行确保多字节 UTF-8 与 `\r\n` 无损解码。
-    pub(crate) fn push_bytes(
+    fn dispatch_frame(
         &mut self,
-        chunk: &[u8],
+        frame: SseFrame,
+        at_eof: bool,
+        active_secret: Option<&SecretString>,
         out: &mut VecDeque<Result<ModelStreamEvent, CoreError>>,
     ) {
-        if self.errored || chunk.is_empty() {
-            return;
-        }
-        self.raw_buf.extend_from_slice(chunk);
-
-        while !self.errored {
-            let unread = &self.raw_buf[self.read_pos..];
-            let Some(rel_nl) = unread.iter().position(|&b| b == b'\n') else {
-                break;
-            };
-            let line_end = self.read_pos + rel_nl;
-            let mut slice = &self.raw_buf[self.read_pos..line_end];
-            if slice.last() == Some(&b'\r') {
-                slice = &slice[..slice.len() - 1];
-            }
-            let line_bytes = slice.to_vec();
-            self.read_pos = line_end + 1;
-            self.process_line_bytes(&line_bytes, out);
-        }
-
-        if self.read_pos == self.raw_buf.len() {
-            self.raw_buf.clear();
-            self.read_pos = 0;
-        } else if self.read_pos >= 4096 {
-            self.raw_buf.drain(..self.read_pos);
-            self.read_pos = 0;
-        }
-    }
-
-    /// 底层字节流到达 EOF 时冲洗尾部缓冲并校验是否完整收到 `message_stop`。
-    pub(crate) fn finish_eof(&mut self, out: &mut VecDeque<Result<ModelStreamEvent, CoreError>>) {
-        if self.errored {
-            return;
-        }
-        if self.read_pos < self.raw_buf.len() {
-            let mut tail = &self.raw_buf[self.read_pos..];
-            if tail.last() == Some(&b'\r') {
-                tail = &tail[..tail.len() - 1];
-            }
-            let line_bytes = tail.to_vec();
-            self.raw_buf.clear();
-            self.read_pos = 0;
-            self.process_line_bytes(&line_bytes, out);
-        }
-        if !self.errored && self.has_data {
-            self.dispatch_frame(out);
-        }
-        if !self.errored && !self.seen_message_stop {
-            self.errored = true;
-            out.push_back(Err(CoreError::Provider {
-                code: Some("stream_disconnected".into()),
-                message: "Anthropic SSE 流在收到 message_stop 前中断".into(),
-                retryable: true,
-                status_code: None,
-            }));
-        }
-    }
-
-    fn process_line_bytes(
-        &mut self,
-        line_bytes: &[u8],
-        out: &mut VecDeque<Result<ModelStreamEvent, CoreError>>,
-    ) {
-        let Ok(line) = std::str::from_utf8(line_bytes) else {
-            self.errored = true;
-            out.push_back(Err(CoreError::Provider {
-                code: Some("invalid_utf8".into()),
-                message: "Anthropic SSE 帧包含非法 UTF-8 字节".into(),
-                retryable: false,
-                status_code: None,
-            }));
-            return;
-        };
-
-        if line.is_empty() {
-            if self.has_data {
-                self.dispatch_frame(out);
-            } else {
-                self.event_type = None;
-            }
-            return;
-        }
-
-        if line.starts_with(':') {
-            return;
-        }
-
-        let (field, raw_value) = match line.split_once(':') {
-            Some((f, v)) => (f, v.strip_prefix(' ').unwrap_or(v)),
-            None => (line, ""),
-        };
-
-        match field {
-            "event" => {
-                self.event_type = Some(raw_value.to_owned());
-            }
-            "data" => {
-                if self.has_data {
-                    self.data_buf.push('\n');
-                }
-                self.data_buf.push_str(raw_value);
-                self.has_data = true;
-            }
-            _ => {}
-        }
-    }
-
-    fn dispatch_frame(&mut self, out: &mut VecDeque<Result<ModelStreamEvent, CoreError>>) {
-        let event_name = self.event_type.take();
-        let data = std::mem::take(&mut self.data_buf);
-        self.has_data = false;
+        let SseFrame {
+            event: event_name,
+            data,
+        } = frame;
 
         let trimmed = data.trim();
         if trimmed.is_empty() || (trimmed == "[DONE]" && self.seen_message_stop) {
@@ -263,13 +155,30 @@ impl SseDecoder {
         let value: Value = match serde_json::from_str(trimmed) {
             Ok(v) => v,
             Err(err) => {
+                if at_eof {
+                    if event_name.as_deref() == Some("error") && !trimmed.starts_with('{') {
+                        self.errored = true;
+                        out.push_back(Err(CoreError::Provider {
+                            code: Some("stream_error".into()),
+                            message: redact_message(trimmed, active_secret),
+                            retryable: false,
+                            status_code: None,
+                        }));
+                    }
+                    // EOF 尾部半截 JSON 帧交由 finish_eof 统一归类为可重试 stream_disconnected。
+                    return;
+                }
                 self.errored = true;
-                out.push_back(Err(CoreError::Provider {
-                    code: Some("invalid_sse_json".into()),
-                    message: format!("解析 Anthropic SSE JSON 负载失败: {err}"),
-                    retryable: false,
-                    status_code: None,
-                }));
+                if event_name.as_deref() == Some("error") {
+                    out.push_back(Err(CoreError::Provider {
+                        code: Some("stream_error".into()),
+                        message: redact_message(trimmed, active_secret),
+                        retryable: false,
+                        status_code: None,
+                    }));
+                } else {
+                    out.push_back(Err(invalid_sse_json_error("Anthropic", &err)));
+                }
                 return;
             }
         };
@@ -368,7 +277,7 @@ impl SseDecoder {
                 let retryable = is_retryable_error_type(code.as_deref());
                 out.push_back(Err(CoreError::Provider {
                     code,
-                    message: redact_tokens(&raw_msg),
+                    message: redact_message(&raw_msg, active_secret),
                     retryable,
                     status_code: None,
                 }));
@@ -511,6 +420,50 @@ impl SseDecoder {
     }
 }
 
+impl SseEventDecoder for SseDecoder {
+    fn push_bytes(
+        &mut self,
+        chunk: &[u8],
+        active_secret: Option<&SecretString>,
+        out: &mut VecDeque<Result<ModelStreamEvent, CoreError>>,
+    ) {
+        if self.errored || self.seen_message_stop || chunk.is_empty() {
+            return;
+        }
+        self.framer.push_chunk(chunk);
+        while !self.errored && !self.seen_message_stop {
+            match self.framer.next_frame() {
+                Ok(Some(frame)) => self.dispatch_frame(frame, false, active_secret, out),
+                Ok(None) => break,
+                Err(_) => {
+                    self.errored = true;
+                    out.push_back(Err(invalid_utf8_error("Anthropic")));
+                    break;
+                }
+            }
+        }
+    }
+
+    fn finish_eof(
+        &mut self,
+        active_secret: Option<&SecretString>,
+        out: &mut VecDeque<Result<ModelStreamEvent, CoreError>>,
+    ) {
+        if self.errored || self.seen_message_stop {
+            return;
+        }
+        if let Some(frame) = self.framer.finish_eof() {
+            self.dispatch_frame(frame, true, active_secret, out);
+        }
+        if !self.errored && !self.seen_message_stop {
+            self.errored = true;
+            out.push_back(Err(stream_disconnected_error(
+                "Anthropic SSE 流在收到 message_stop 前中断",
+            )));
+        }
+    }
+}
+
 fn normalize_start_usage(usage: WireUsage) -> PartialUsage {
     let has_any_input = usage.input_tokens.is_some()
         || usage.cache_read_input_tokens.is_some()
@@ -558,30 +511,39 @@ mod tests {
 
     use agent_core::{
         ContentBlock, CoreError, ImageSource, Message, ModelRequest, ModelStreamEvent,
-        PartialUsage, ProtocolKind, ReasoningOpaque, ResponseAccumulator, Role, StopReason,
-        StreamBlockDelta, ToolResultContent,
+        PartialUsage, ProtocolKind, ReasoningOpaque, ResponseAccumulator, Role, SecretString,
+        StopReason, StreamBlockDelta, ToolResultContent,
     };
+    use provider_common::SseEventDecoder;
     use serde::Deserialize;
     use serde_json::{Value, json};
 
     use super::SseDecoder;
     use crate::encode::encode_request;
 
-    fn decode_in_chunks(raw: &[u8], chunk_size: usize) -> Vec<Result<ModelStreamEvent, CoreError>> {
+    fn decode_in_chunks_with_secret(
+        raw: &[u8],
+        chunk_size: usize,
+        secret: Option<SecretString>,
+    ) -> Vec<Result<ModelStreamEvent, CoreError>> {
         let mut decoder = SseDecoder::new();
         let mut queue = VecDeque::new();
         let mut items = Vec::new();
         for chunk in raw.chunks(chunk_size) {
-            decoder.push_bytes(chunk, &mut queue);
+            decoder.push_bytes(chunk, secret.as_ref(), &mut queue);
             while let Some(item) = queue.pop_front() {
                 items.push(item);
             }
         }
-        decoder.finish_eof(&mut queue);
+        decoder.finish_eof(secret.as_ref(), &mut queue);
         while let Some(item) = queue.pop_front() {
             items.push(item);
         }
         items
+    }
+
+    fn decode_in_chunks(raw: &[u8], chunk_size: usize) -> Vec<Result<ModelStreamEvent, CoreError>> {
+        decode_in_chunks_with_secret(raw, chunk_size, None)
     }
 
     #[test]
@@ -990,5 +952,80 @@ mod tests {
                 input: json!({ "path": "README.md" }),
             }]
         );
+    }
+
+    #[test]
+    fn classifies_mid_utf8_and_mid_json_eof_as_stream_disconnected_and_redacts_active_secret() {
+        // 1. 半截多字节 UTF-8 中文字符处 EOF 断流 -> 统一归类为可重试 stream_disconnected（而非 invalid_utf8）
+        let mut cut_utf8 =
+            b"event: content_block_delta\ndata: {\"type\":\"content_block_delta\",\"index\":0,\"delta\":{\"type\":\"text_delta\",\"text\":\""
+                .to_vec();
+        // '中' 的 UTF-8 为 [0xE4, 0xB8, 0xAD]，仅写入前 2 字节模拟 TCP 行中切断
+        cut_utf8.extend_from_slice(&[0xE4, 0xB8]);
+        let utf8_eof_err = decode_in_chunks(&cut_utf8, 7)
+            .into_iter()
+            .find_map(Result::err)
+            .expect("半截 UTF-8 EOF 必须报错");
+        assert!(matches!(
+            utf8_eof_err,
+            CoreError::Provider {
+                code: Some(ref c),
+                retryable: true,
+                ..
+            } if c == "stream_disconnected"
+        ));
+
+        // 2. 半截 JSON 帧处 EOF 断流 -> 统一归类为可重试 stream_disconnected（而非 invalid_sse_json）
+        let cut_json =
+            b"event: content_block_delta\ndata: {\"type\":\"content_block_delta\",\"index\":0,\"delta\":{\"text\":\"hello";
+        let json_eof_err = decode_in_chunks(cut_json, 9)
+            .into_iter()
+            .find_map(Result::err)
+            .expect("半截 JSON EOF 必须报错");
+        assert!(matches!(
+            json_eof_err,
+            CoreError::Provider {
+                code: Some(ref c),
+                retryable: true,
+                ..
+            } if c == "stream_disconnected"
+        ));
+
+        // 3. SSE event: error 回显无前缀自定义网关密钥与紧邻中文 Bearer/点号 sk- 密钥时完全擦除且保留中文
+        let gw_secret = "gw-anthropic-xapikey-9911";
+        let err_sse = format!(
+            "event: error\ndata: {{\"type\":\"error\",\"error\":{{\"type\":\"authentication_error\",\"message\":\"rejected {gw_secret} and Bearer tok_88失败原因 and sk-proj.secret123\"}}}}\n\n"
+        );
+        let sse_err = decode_in_chunks_with_secret(
+            err_sse.as_bytes(),
+            13,
+            Some(SecretString::new(gw_secret)),
+        )
+        .into_iter()
+        .find_map(Result::err)
+        .expect("event: error 必须返回 Err");
+        match sse_err {
+            CoreError::Provider {
+                code,
+                message,
+                retryable,
+                ..
+            } => {
+                assert_eq!(code.as_deref(), Some("authentication_error"));
+                assert!(!retryable);
+                assert!(!message.contains(gw_secret), "残留自定义密钥：{message}");
+                assert!(!message.contains("tok_88"), "残留 Bearer 令牌：{message}");
+                assert!(
+                    !message.contains("sk-proj.secret123"),
+                    "残留点号 sk- 令牌：{message}"
+                );
+                assert!(
+                    message.contains("失败原因"),
+                    "紧邻中文提示被吞掉：{message}"
+                );
+                assert!(message.contains("[REDACTED]"));
+            }
+            other => panic!("预期 CoreError::Provider，实际：{other:?}"),
+        }
     }
 }

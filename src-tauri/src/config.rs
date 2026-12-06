@@ -31,8 +31,8 @@ pub const DEFAULT_PROFILE_NAME: &str = "Anthropic";
 /// 默认模型名称。
 pub const DEFAULT_MODEL: &str = "claude-sonnet-4-5";
 
-/// 模型标识最大字符数（与三协议 `list_models` 归一化口径完全一致）。
-pub const MAX_MODEL_ID_CHARS: usize = 128;
+/// 模型标识最大字符数（复用 `provider-common` 唯一真相源，与三协议 `list_models` 归一化口径完全一致）。
+pub use provider_common::MAX_MODEL_ID_CHARS;
 
 /// Profile ID 最大字节数（ASCII `[a-zA-Z0-9_-]`）。
 pub const MAX_PROFILE_ID_BYTES: usize = 64;
