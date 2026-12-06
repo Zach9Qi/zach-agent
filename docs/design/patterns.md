@@ -44,15 +44,21 @@ updated: 2026-12-06
 
 Agent 执行推理、中间正文输出、文件读写与命令执行时，采用“流中按步展开、完成后收敛、异常态保持可见”的原位结构：
 
-- **运行态（默认展开）**：流式生成期间外层时间轴与当前步默认展开，按步实时呈现推理、中间流出的文本（`text-body text-fg`，无气泡无边框）、工具调用（含终端实时输出）与流内审批卡；流式期间不提前猜测收尾步，防止文本在步间跳动闪烁。顶部汇总条显示 `6px` 呼吸点（`rounded-full bg-fg-secondary animate-breathe`）与当前动作（如 `正在运行 cargo test` / `正在思考` / `正在生成`）。禁止旋转、弹跳、彩虹环与边框扫光。
+- **运行态（默认展开）**：流式生成期间外层时间轴与当前步默认展开，按步实时呈现推理、中间流出的文本（`text-body text-fg`，无气泡无边框）、工具调用（含终端实时输出）与流内审批卡；流式期间不提前猜测收尾步，防止文本在步间跳动闪烁。顶部汇总条（`min-h-8 py-1 flex-wrap`，允许窄屏自然折行）显示 `6px` 呼吸点（`rounded-full bg-fg-secondary animate-breathe`）、按阶段切换的当前状态（`等待审批` → 正在执行的工具动作如 `正在运行 cargo test` → `等待模型响应` → `正在思考` → `正在生成`）、实时跳动总耗时微分组（已完成步 `durationMs` + 当前运行步扣除审批等待后的实时耗时）与实时累计已收到的真实上下行 Token 微分组；严禁离线估算或 `~` 前缀。存在 `pending`/`submitting` 审批卡时，汇总条、所属步与对应工具行统一暂停计时并显示中性 `等待审批`（`text-fg-secondary`，琥珀色仅限 `ApprovalCard` 内部）。禁止旋转、弹跳、彩虹环与边框扫光。
 - **正常完成（自动收折）**：
-  - 回合正常完成（`completed`）时，外层时间轴自动收折为紧贴底部正文上方的单行汇总条（高 `32px`、`hover:bg-fill-hover rounded-sm`）：`14px` 线性图标 `ListChecks` + 事实摘要（`text-ui tabular-nums text-fg-secondary`，如 `已完成 4 步 · 3.2s · ↑1,240 ↓340`，上下行固定英文千分位整数）+ 轻量 `ChevronRight`，不贴绿色徽章。若用户在本轮期间手动切换过总时间轴折叠状态，尊重用户选择，不在结束时强行抢夺。
-  - **纯正文收尾步与单步简单问答**：若最后一步为无工具、非空正文的收尾步，该步正文零气泡零边框直接铺在画布底部；点开外层汇总条及步头后，**不得重复渲染已在底部铺出的收尾正文**。只有 1 步且无工具、无推理的简单纯文本问答，同样保留顶部单行轻量指标条（如 `已完成 1 步 · 0.8s · ↑80 ↓40`），下方直接渲染干净的助手正文。
+  - 回合正常完成（`completed`）时，外层时间轴自动收折为紧贴底部正文上方的轻量汇总条（`min-h-8 py-1 flex-wrap hover:bg-fill-hover rounded-sm`）：`14px` 线性图标 `ListChecks` + 状态步数（`text-ui tabular-nums text-fg-secondary`，如 `已完成 4 步`）+ 总耗时与真实上下行 Token 微分组（固定英文千分位整数）+ 轻量 `ChevronRight`，不贴绿色徽章。若用户在本轮期间手动切换过总时间轴折叠状态，尊重用户选择，不在结束时强行抢夺。
+  - **纯正文收尾步与单步简单问答**：若最后一步为无工具、非空正文的收尾步，该步正文零气泡零边框直接铺在画布底部；点开外层汇总条及步头后，**不得重复渲染已在底部铺出的收尾正文**。只有 1 步且无工具、无推理的简单纯文本问答，同样保留顶部轻量汇总条，下方直接渲染干净的助手正文。
 - **异常终态（保持展开）**：回合以 `failed`、`cancelled` 或 `max_steps_exceeded` 结束时，外层时间轴保持或默认展开（汇总条前缀切为 `未完成`、`已停止`、`已达步数上限`），且异常步或末步默认展开，确保报错原因（`text-danger`）、已中止工具与中断前已流出的部分文本或实时终端输出不被隐藏。
-- **单步容器与按步折叠（原位展开态）**：
-  - 点击汇总条原位平滑展开（`duration-180 ease-apple`），外层左侧绘制 `1px border-hairline` 竖向导轨，**严禁卡片套卡片、禁止彩色左竖条、禁止渐变与装饰阴影**。
-  - 每步显示单行轻量步头（`h-7 rounded-sm hover:bg-fill-hover`，`14px` 旋转 `ChevronRight` + 左右两栏），支持按步折叠/展开：左侧（`min-w-0 flex-1 flex items-center gap-1.5`）显示 `第 K 步`（`shrink-0 text-fg`）与当前具体模型名（`min-w-0 truncate text-meta text-fg-secondary`，带 `title` 悬浮全名，超长模型 ID 仅截断模型名本身，运行中即时显示并在上游返回快照模型名后刷新）；右侧（`shrink-0 text-meta text-fg-secondary tabular-nums`）显示 `首字 420ms · 64.5 tok/s · ↑1,240 ↓340`（缺项省略；TTFT 与 `tok/s` 均缺失但有整步耗时时回落显示整步耗时）+ 运行中右端 `6px` 呼吸点。多步完成态点开外层时各步默认折叠（异常步与含未决审批卡步除外）；单步完成态点开外层时直接展开该步。
-  - 步内依次呈现：① 推理摘要行（`14px` `Lightbulb`；无推理且无工具/可见正文时为 `模型响应` 行，两者展开详情区均展示模型名、首字耗时、模型耗时、整步耗时、输出速率与上下行/缓存/推理 Token 细分）；② 该步中间文本或中断前部分文本（收尾步不重复）；③ 语义化工具调用行（点击展开 `bg-surface-subtle rounded-sm font-mono text-meta` 详情块，失败时仅该步骤/工具图标与报错行切 `text-danger`）；④ 归属该步的流内审批卡；⑤ 无工具行承接的异常/中止状态行。
+- **单步容器、双行结构化步头与微分组（原位展开态）**：
+  - 点击汇总条原位平滑展开（`duration-180 ease-apple`），外层左侧绘制 `1px border-hairline` 竖向导轨，**严禁卡片套卡片、禁止彩色左竖条、禁止渐变、彩色胶囊与装饰阴影**。
+  - 每步显示双行结构化步头（`min-h-7 py-1 rounded-sm hover:bg-fill-hover`），支持按步折叠/展开：
+    - **首行**：`14px` 旋转 `ChevronRight` + `第 K 步`（`shrink-0 font-medium text-fg`）+ 当前具体模型名（`min-w-0 flex-1 truncate font-mono text-meta text-fg-secondary`，带 `title` 悬浮全名，获充裕横向空间，绝不被大数字挤压）+ 右侧整步耗时（运行中为实时跳动 `X.Xs`、审批挂起显示中性 `等待审批`、终态为权威 `durationMs`）+ 运行中右端 `6px` `animate-breathe` 圆点。
+    - **次行**：与 `第 K 步` 左对齐的独立指标带（`mt-1 flex flex-wrap items-center gap-x-2 gap-y-1 pl-5.5`），窄屏或大数字下自然换行且各步纵向对齐；若步骤既非等待首字态又无任何 TTFT/`tok/s`/真实 Token 指标则不渲染次行，保持紧凑单行。
+  - **极简微分组（次行与顶部汇总条指标区共享）**：容器采用 `bg-surface-subtle rounded-xs px-1.5 py-0.5 text-meta tabular-nums`，组内相邻子项以 `h-2.5 w-px bg-hairline` 发丝竖线隔开，图标统一 `12px` `strokeWidth={1.6}`：
+    - **计时/速率组**：`Clock` + 弱灰标签（`等待首字`/`首字`）+ 深墨数值（`font-medium text-fg`，等待首字期间实时跳动 `等待首字 X.Xs`，首个有效输出到达即刻锁定精确 `首字 Xms`）；有速率时竖线后接 `Gauge` + 深墨数值 + 弱灰单位 `tok/s`；
+    - **上下行 Token 组**：`ArrowUp` + 深墨千分位上行；仅当收到真实下行时才以竖线隔开并渲染 `ArrowDown` + 深墨千分位下行（流首仅知上行时绝不虚构 `↓0`）。
+  - 多步完成态点开外层时各步默认折叠（异常步与含未决审批卡步除外）；单步完成态点开外层时直接展开该步。
+  - 步内依次呈现：① 推理摘要行（`14px` `Lightbulb`；无推理且无工具/可见正文时为 `模型响应` 行，运行态紧邻呼吸点跳动秒表；两者展开详情区 `UsageDetail` 改为结构化响应式 `<dl>` 键值网格，以 `border-t border-hairline` 分隔模型名（整行 `break-all`）、计时段（首字 / 模型 / 整步 / 速率）与 Token 段（上行 / 下行 / 缓存读 / 缓存写 / 推理））；② 该步中间文本或中断前部分文本（收尾步不重复）；③ 语义化工具调用行（运行态紧邻呼吸点跳动秒表、审批挂起时暂停并显示中性 `等待审批`，点击展开 `bg-surface-subtle rounded-sm font-mono text-meta` 详情块，失败时仅该步骤/工具图标与报错行切 `text-danger`）；④ 归属该步的流内审批卡；⑤ 无工具行承接的异常/中止状态行。
 
 ## 5. 流内审批卡（In-stream Approval Card）
 
@@ -88,6 +94,6 @@ Agent 执行推理、中间正文输出、文件读写与命令执行时，采�
 
 ## 8. 图标与空白/错误态
 
-- **图标规范**：全站仅使用 `lucide-react`，默认 `strokeWidth={1.6}`；导航/按钮 `16px`，时间轴与元信息 `14px`，空状态唯一主图标 `24px text-fg-tertiary`。
+- **图标规范**：全站仅使用 `lucide-react`，默认 `strokeWidth={1.6}`；导航/按钮 `16px`，时间轴与元信息 `14px`，微分组内联图标 `12px`，空状态唯一主图标 `24px text-fg-tertiary`。
 - **空状态**：居中 1 个 `24px` 线性图标 + 1 句事实标题（`text-heading`）+ 1 句精简说明（`text-ui text-fg-secondary`）+ 最多 1 个主动作按钮，不放营销口号、插画或彩色渐变卡片。
 - **错误提示**：内联显示在触发位置附近（`bg-danger-soft text-danger rounded-sm px-3 py-2 text-ui`），写明具体错误原因与可执行的下一步操作。

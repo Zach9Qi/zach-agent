@@ -17,7 +17,7 @@ updated: 2026-12-06
 - 每个任务的验收命令全绿，Windows 与 macOS 手动冒烟通过，Linux 编译与单测通过。
 
 ## 任务拆分
-`T-008`～`T-021` 与 `T-026` 均已完成并合入 `main`（含“能对话”切片与第四批“持久化与可观测”切片及配套收尾，详见 [任务表](../../specs/README.md)）；原预留给文件沙箱工具的 `T-021` 编号已用于 SQLite Schema 单版本直建，文件沙箱工具重编为 `T-027`。第五批“工具与审批闭环”（`T-027`、`T-022`、`T-023`）已按 [ADR-0012](../../architecture/adr/0012-builtin-tools-session-workspace-and-in-stream-approval.md) 完成；`T-024` 已按 [ADR-0013](../../architecture/adr/0013-multi-profile-providers-and-persistent-policy.md) 完成；`T-025`（[spec](../../specs/T-025-context-budget.md)）已沿用 [ADR-0007](../../architecture/adr/0007-protocol-agnostic-ir-and-plugin-spi.md) 既定 `Context` SPI 完成实现与运行时接入。第六批 `T-031`～`T-034`（Markdown 渲染、工具调用展示、终端输出流式显示）已完成并归档至 [M1 归档索引](../../specs/archive-M1.md)。2026-12-06 补立第七批 `T-035`～`T-036`（按步聚合 Turn 时间轴与流内审批归步，[ADR-0017](../../architecture/adr/0017-step-aggregated-turn-timeline.md)）及第八批 `T-037`～`T-038`（单步模型名、TTFT/`tok/s` 计时与上下行 Token 展示，[ADR-0018](../../architecture/adr/0018-step-model-timing-and-directional-tokens.md)），排在双平台冒烟之前。
+`T-008`～`T-021` 与 `T-026` 均已完成并合入 `main`（含“能对话”切片与第四批“持久化与可观测”切片及配套收尾，详见 [任务表](../../specs/README.md)）；原预留给文件沙箱工具的 `T-021` 编号已用于 SQLite Schema 单版本直建，文件沙箱工具重编为 `T-027`。第五批“工具与审批闭环”（`T-027`、`T-022`、`T-023`）已按 [ADR-0012](../../architecture/adr/0012-builtin-tools-session-workspace-and-in-stream-approval.md) 完成；`T-024` 已按 [ADR-0013](../../architecture/adr/0013-multi-profile-providers-and-persistent-policy.md) 完成；`T-025`（[spec](../../specs/T-025-context-budget.md)）已沿用 [ADR-0007](../../architecture/adr/0007-protocol-agnostic-ir-and-plugin-spi.md) 既定 `Context` SPI 完成实现与运行时接入。第六批 `T-031`～`T-034`（Markdown 渲染、工具调用展示、终端输出流式显示）已完成并归档至 [M1 归档索引](../../specs/archive-M1.md)。2026-12-06 补立第七批 `T-035`～`T-036`（[ADR-0017](../../architecture/adr/0017-step-aggregated-turn-timeline.md)）、第八批 `T-037`～`T-038`（[ADR-0018](../../architecture/adr/0018-step-model-timing-and-directional-tokens.md)）与第九批 `T-039`～`T-040`（实时模型进度流事件与全链路动态计时/双行结构化指标 UI，[ADR-0019](../../architecture/adr/0019-live-model-progress-and-structured-step-metrics-ui.md)），排在双平台冒烟之前。
 
 | 任务 | 一句话范围 | 依赖 | 风险 | 状态 |
 |---|---|---|---|---|
@@ -50,8 +50,10 @@ updated: 2026-12-06
 | T-036 | 前端按步聚合时间轴、流内审批归位与流式同构：`text_delta` 按 `(stepIndex, blockIndex)` 归并、流中展开/完成自动收折/异常保持展开、轻量步头与审批卡 `(runId, stepIndex)` 归步穿透（[spec](../../specs/T-036-step-aggregated-timeline-ui.md)，[ADR-0017](../../architecture/adr/0017-step-aggregated-turn-timeline.md)） | T-035 | high | done |
 | T-037 | 单步模型名、首字/模型计时、Schema v4 与流事件/DTO 契约：`agent-core` `first_token_ms`/`model_duration_ms` 与 `StepStarted.model`、`storage-sqlite` Schema v4、`ModelFinished` 脱敏投影、双端黄金夹具与最小 TS 接入（[spec](../../specs/T-037-step-model-timing-metrics-contract.md)，[ADR-0018](../../architecture/adr/0018-step-model-timing-and-directional-tokens.md)） | - | high | done |
 | T-038 | 单步模型、首字/速率与上下行 Token 展示 UI：固定千分位 `↑上行 ↓下行` 汇总条与步头分栏、TTFT 与 `tok/s` 计算/回落、`fallback_step` 指标补齐、详情区扩展与双模式截图核验（[spec](../../specs/T-038-step-metrics-and-directional-tokens-ui.md)，[ADR-0018](../../architecture/adr/0018-step-model-timing-and-directional-tokens.md)） | T-037 | medium | done |
+| T-039 | 实时模型进度流事件契约与双端最小接入：零改动 `agent-core`/SQLite v4，新增 `PartialUsageDto`/`model_progress`、过滤 `MessageStart` 占位 `output_tokens`、末位 `Hook::before_model` + `LiveModelProgressTracker` 首字触发、双端黄金夹具与视图层暂停/合并接入（[spec](../../specs/T-039-live-model-progress-ipc.md)，[ADR-0019](../../architecture/adr/0019-live-model-progress-and-structured-step-metrics-ui.md)） | - | high | todo |
+| T-040 | 全链路动态计时、审批暂停与结构化步头指标 UI：`useLiveClock`、审批挂起统一暂停与中性 `等待审批`、双行结构化步头与左对齐指标微分组（流首无虚构 `↓0`）、`<dl>` 详情网格与亮/暗三视口截图核验（[spec](../../specs/T-040-live-timers-and-structured-step-ui.md)，[ADR-0019](../../architecture/adr/0019-live-model-progress-and-structured-step-metrics-ui.md)） | T-039 | medium | todo |
 
-关键路径：`T-008`～`T-038` 已全部完成；下一步执行 Windows 与 macOS 双平台手动冒烟与计划归档。
+关键路径：`T-039`（high）→ `T-040`（medium）→ Windows 与 macOS 双平台手动冒烟与计划归档。
 
 ## 风险
 - IR 设计失误会在三个适配器与存储层同时返工：T-008 先过 ADR-0007 的三协议对照表，T-010 用真实形状 fixture 回验，T-014/T-015 发现缺口时先改 ADR 再改 IR。
@@ -78,6 +80,7 @@ updated: 2026-12-06
 - 2026-12-04：人类确认 4 任务拆分、`T-031` 风险 high，以及 `T-031`～`T-034` 各 spec“待澄清”的全部推荐默认值。
 - 2026-12-06：人类拍板在 M1 双平台冒烟前补立“Turn 消息时间线按每一步（Step）聚合展示（方案 B）”，零改动 `agent-core` 与 SQLite Schema。规划拆分为高风险纵切 `T-035`（`TraceStepDto.text` 与历史投影、黄金夹具）→ `T-036`（前端按步聚合时间轴、流式默认展开/完成收折/异常留存、单步轻量步头与审批卡 `(runId, stepIndex)` 归步穿透），冻结契约至 [ADR-0017](../../architecture/adr/0017-step-aggregated-turn-timeline.md)（`proposed`）并演进 [patterns.md](../../design/patterns.md) 第 4–5 节。
 - 2026-12-06：人类拍板补立第八批 `T-037`～`T-038` 并确认全部取舍：每步实时/历史展示当前模型、TTFT 与 `tok/s`，外层汇总条与步头统一采用固定英文千分位 `↑上行 ↓下行`；首个正式版本前不做数据迁移与兼容层，SQLite Schema 直升 `v4`；新增脱敏 `ModelFinished` 流事件使长工具/审批前即可见模型指标。契约写入 [ADR-0018](../../architecture/adr/0018-step-model-timing-and-directional-tokens.md)（`proposed`）并同步演进 [patterns.md](../../design/patterns.md) 第 4 节。
+- 2026-12-06：人类拍板补立第九批 `T-039`～`T-040` 并确认全部 4 项取舍：仅显示模型真实返回 Token（Anthropic `message_start` 即显真实上行及缓存并过滤占位 `output_tokens`，禁估算与 `↓0` 虚构）；全链路实时动态计时并在存在 `pending`/`submitting` 审批卡时统一暂停并显示中性 `等待审批`（与后端 `StepTrace::exclude_wait` 一致）；步头采用双行结构化布局保障长模型名不被挤压且各步指标纵向对齐；次行与汇总条采用灰阶微分组、`UsageDetail` 改为 `<dl>` 键值网格，零改动 `agent-core` 与 SQLite v4。契约写入 [ADR-0019](../../architecture/adr/0019-live-model-progress-and-structured-step-metrics-ui.md)（`proposed`）并更新 [patterns.md](../../design/patterns.md) 第 4 节。
 
 ## 进展
 - 2026-12-01：计划建立（完成后移至 `docs/exec-plans/completed/` 并置 `status: done`）；`T-008`～`T-011` 完成（`agent-core` IR/SPI 与可中断 ReAct 循环、`provider-anthropic` 流式适配、`src-tauri` `KeychainCredentialStore`），[ADR-0007](../../architecture/adr/0007-protocol-agnostic-ir-and-plugin-spi.md) 转为 `accepted`。
