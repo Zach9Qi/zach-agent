@@ -1,14 +1,55 @@
 //! `TerminalConfig`、`OutsidePolicy` 与工作目录纵深防御校验。
 
 use std::ffi::OsString;
+use std::fmt;
 use std::fs;
 use std::path::PathBuf;
 
-use approval_policy::PolicyError;
+use agent_core::CoreError;
 use workspace_sandbox::{
-    PathCheckOutcome, PathViolation, WorkspacePathValidator, apply_denied_path_patterns,
-    find_denied_path_pattern, strip_display_path,
+    PathCheckOutcome, PathViolation, SandboxError, WorkspacePathValidator,
+    apply_denied_path_patterns, find_denied_path_pattern, strip_display_path,
 };
+
+/// 终端工具初始化或配置错误。
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum TerminalConfigError {
+    /// 工作区根目录或额外授权目录不存在、不可规范化或不是目录。
+    InvalidWorkspaceRoot { path: PathBuf, reason: String },
+    /// 超时等配置参数无效。
+    InvalidConfig { message: String },
+}
+
+impl fmt::Display for TerminalConfigError {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::InvalidWorkspaceRoot { path, reason } => {
+                write!(f, "无效的工作区目录 `{}`: {reason}", path.display())
+            }
+            Self::InvalidConfig { message } => write!(f, "终端配置无效: {message}"),
+        }
+    }
+}
+
+impl std::error::Error for TerminalConfigError {}
+
+impl From<SandboxError> for TerminalConfigError {
+    fn from(value: SandboxError) -> Self {
+        match value {
+            SandboxError::InvalidWorkspaceRoot { path, reason } => {
+                Self::InvalidWorkspaceRoot { path, reason }
+            }
+        }
+    }
+}
+
+impl From<TerminalConfigError> for CoreError {
+    fn from(value: TerminalConfigError) -> Self {
+        Self::InvalidInput {
+            message: value.to_string(),
+        }
+    }
+}
 
 /// 默认单次命令执行超时（30 秒）。
 pub const DEFAULT_TIMEOUT_MS: u64 = 30_000;
@@ -45,7 +86,7 @@ pub struct TerminalConfig {
     pub min_timeout_ms: u64,
     /// 允许的最大超时毫秒数（默认 `120_000`）。
     pub max_timeout_ms: u64,
-    /// 是否在执行期启用 `approval_policy::CommandAnalyzer` 高危命令基线（默认 `true`）。
+    /// 是否在执行期启用 `command_guard::CommandAnalyzer` 高危命令基线（默认 `true`）。
     pub enable_high_risk_baseline: bool,
     /// 可选自定义原始继承环境变量源（默认 `None` 使用 `std::env::vars_os()`；
     /// 注入的键值仍经过同一套敏感键过滤与非交互覆盖，便于零 `unsafe` 测试环境隔离）。
@@ -149,14 +190,14 @@ impl TerminalConfig {
     }
 
     /// 校验超时区间配置合法性。
-    pub(crate) fn validate_timeouts(&self) -> Result<(), PolicyError> {
+    pub(crate) fn validate_timeouts(&self) -> Result<(), TerminalConfigError> {
         if self.min_timeout_ms == 0 {
-            return Err(PolicyError::InvalidConfig {
+            return Err(TerminalConfigError::InvalidConfig {
                 message: "min_timeout_ms 必须大于 0".to_owned(),
             });
         }
         if self.min_timeout_ms > self.max_timeout_ms {
-            return Err(PolicyError::InvalidConfig {
+            return Err(TerminalConfigError::InvalidConfig {
                 message: format!(
                     "min_timeout_ms ({}) 不能大于 max_timeout_ms ({})",
                     self.min_timeout_ms, self.max_timeout_ms
@@ -166,7 +207,7 @@ impl TerminalConfig {
         if self.default_timeout_ms < self.min_timeout_ms
             || self.default_timeout_ms > self.max_timeout_ms
         {
-            return Err(PolicyError::InvalidConfig {
+            return Err(TerminalConfigError::InvalidConfig {
                 message: format!(
                     "default_timeout_ms ({}) 必须位于 [{}, {}] 区间内",
                     self.default_timeout_ms, self.min_timeout_ms, self.max_timeout_ms
@@ -260,8 +301,8 @@ pub(crate) fn resolve_and_validate_cwd(
 mod tests {
     use std::fs;
 
-    use approval_policy::WorkspacePathValidator;
     use tempfile::TempDir;
+    use workspace_sandbox::WorkspacePathValidator;
 
     use super::{
         DEFAULT_MAX_TIMEOUT_MS, DEFAULT_MIN_TIMEOUT_MS, DEFAULT_TIMEOUT_MS, OutsidePolicy,

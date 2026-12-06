@@ -7,7 +7,7 @@
 //! - 子进程 `Stdio::null()` 封闭标准输入、敏感环境变量过滤与非交互变量注入；
 //! - 并发有界输出采集（单流 128 KiB 排空，合并 UTF-8 安全截断至 64 KiB）；
 //! - 显式 RAII `ProcessTreeGuard` 兼容 `AgentRuntime` `race_cancel` 立即 Drop，正常路径 `disarm()` 防 PID 复用误杀；
-//! - 执行期复用 `approval-policy` 的 `CommandAnalyzer` 与 `WorkspacePathValidator` 纵深防御。
+//! - 执行期复用 `command-guard` 的 `CommandAnalyzer` 与 `workspace-sandbox` 的 `WorkspacePathValidator` 纵深防御。
 
 pub mod config;
 mod env;
@@ -20,15 +20,17 @@ use std::process::ExitStatus;
 use std::time::Duration;
 
 use agent_core::{
-    BoxFuture, CancelToken, CoreError, Tool, ToolCallContext, ToolDefinition, ToolOutput,
-    ToolOutputChannel, ToolProgress, ToolResultContent,
+    BoxFuture, CancelToken, CommandArgSpec, CoreError, PathArgAccess, PathArgSpec,
+    SessionAlwaysScope, Tool, ToolCallContext, ToolDefinition, ToolOutput, ToolOutputChannel,
+    ToolPolicyMetadata, ToolProgress, ToolResultContent,
 };
-use approval_policy::{CommandAnalyzer, CommandToolSpec, PolicyError, WorkspacePathValidator};
+use command_guard::CommandAnalyzer;
 use serde_json::{Value, json};
+use workspace_sandbox::WorkspacePathValidator;
 
 pub use config::{
     DEFAULT_MAX_TIMEOUT_MS, DEFAULT_MIN_TIMEOUT_MS, DEFAULT_TIMEOUT_MS, OutsidePolicy,
-    TerminalConfig,
+    TerminalConfig, TerminalConfigError,
 };
 pub use output::{MAX_OUTPUT_BYTES, MAX_STREAM_CAPTURE_BYTES};
 
@@ -42,10 +44,10 @@ use crate::process::{ProcessTreeGuard, build_shell_command, format_exit_status};
 /// 暴露给模型与策略引擎的终端工具标准名称。
 pub const TERMINAL_TOOL_NAME: &str = "terminal_exec";
 
-/// 构造配套 `approval_policy::CommandToolSpec`（供宿主与 `T-023` 直接装配策略引擎）。
+/// 返回受控终端工具的 `(工具名, 声明式策略元数据)`（与 `Tool::policy_metadata` 单源同步）。
 #[must_use]
-pub fn terminal_command_tool_spec() -> CommandToolSpec {
-    CommandToolSpec::new(TERMINAL_TOOL_NAME, "command").with_optional_cwd("cwd")
+pub fn terminal_tool_metadata() -> (&'static str, ToolPolicyMetadata) {
+    (TERMINAL_TOOL_NAME, TerminalTool::policy_metadata_spec())
 }
 
 /// 受控终端执行工具，实现 `agent_core::Tool`。
@@ -71,7 +73,7 @@ enum WaitOutcome {
 
 impl TerminalTool {
     /// 校验配置、规范化工作区与额外授权目录并构建 `TerminalTool`。
-    pub fn new(mut config: TerminalConfig) -> Result<Self, PolicyError> {
+    pub fn new(mut config: TerminalConfig) -> Result<Self, TerminalConfigError> {
         config.validate_timeouts()?;
         let path_validator = WorkspacePathValidator::new(
             &config.workspace_root,
@@ -99,10 +101,14 @@ impl TerminalTool {
         &self.config
     }
 
-    /// 返回配套的 `CommandToolSpec`。
+    /// 返回 `terminal_exec` 的声明式审批策略元数据。
     #[must_use]
-    pub fn command_tool_spec() -> CommandToolSpec {
-        terminal_command_tool_spec()
+    pub fn policy_metadata_spec() -> ToolPolicyMetadata {
+        ToolPolicyMetadata::declared(
+            vec![PathArgSpec::optional("cwd", PathArgAccess::Read)],
+            vec![CommandArgSpec::required("command").with_optional_cwd("cwd")],
+            SessionAlwaysScope::CommandPrefix,
+        )
     }
 
     fn validate_command(&self, command: &str) -> Result<(), String> {
@@ -282,6 +288,10 @@ impl Tool for TerminalTool {
         }
     }
 
+    fn policy_metadata(&self) -> ToolPolicyMetadata {
+        Self::policy_metadata_spec()
+    }
+
     fn execute(
         &self,
         call: ToolCallContext,
@@ -366,13 +376,15 @@ mod tests {
     use std::fs;
     use std::path::PathBuf;
 
-    use agent_core::{CancelSource, Tool, ToolCallContext};
+    use agent_core::{
+        CancelSource, CommandArgSpec, PathArgAccess, PathArgSpec, SessionAlwaysScope, Tool,
+        ToolCallContext,
+    };
     use serde_json::{Value, json};
     use tempfile::TempDir;
 
     use super::{
-        TERMINAL_TOOL_NAME, TerminalConfig, TerminalTool, parse_arguments,
-        terminal_command_tool_spec,
+        TERMINAL_TOOL_NAME, TerminalConfig, TerminalTool, parse_arguments, terminal_tool_metadata,
     };
 
     fn make_call(arguments: Value) -> ToolCallContext {
@@ -411,7 +423,7 @@ mod tests {
     }
 
     #[test]
-    fn tool_definition_and_command_tool_spec_match_adr_0012() {
+    fn tool_definition_and_policy_metadata_match_adr_0012() {
         let temp = TempDir::new().expect("创建临时目录失败");
         let tool = TerminalTool::new(TerminalConfig::new(temp.path())).expect("初始化工具失败");
         let def = tool.definition();
@@ -419,11 +431,18 @@ mod tests {
         assert_eq!(def.strict, None);
         assert_eq!(def.input_schema["required"], json!(["command"]));
 
-        let spec = terminal_command_tool_spec();
-        assert_eq!(spec.tool_name, "terminal_exec");
-        assert_eq!(spec.command_key, "command");
-        assert_eq!(spec.optional_cwd_key.as_deref(), Some("cwd"));
-        assert_eq!(TerminalTool::command_tool_spec(), spec);
+        let meta = tool.policy_metadata();
+        assert!(meta.declared);
+        assert_eq!(
+            meta.path_args,
+            vec![PathArgSpec::optional("cwd", PathArgAccess::Read)]
+        );
+        assert_eq!(
+            meta.command_args,
+            vec![CommandArgSpec::required("command").with_optional_cwd("cwd")]
+        );
+        assert_eq!(meta.session_always, SessionAlwaysScope::CommandPrefix);
+        assert_eq!(terminal_tool_metadata(), (TERMINAL_TOOL_NAME, meta));
     }
 
     #[test]

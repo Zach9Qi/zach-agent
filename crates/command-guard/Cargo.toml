@@ -1,0 +1,16 @@
+[package]
+name = "command-guard"
+version = "0.1.0"
+description = "跨平台命令词法切分、包装器解包、高危基线分析与安全前缀白名单（零上层与运行时依赖）"
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+publish = false
+
+[dependencies]
+
+[lints]
+workspace = true
+
+[dev-dependencies]
+toml = "1"

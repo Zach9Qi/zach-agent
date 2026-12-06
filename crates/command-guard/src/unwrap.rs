@@ -1,0 +1,463 @@
+//! 命令组解包、程序名归一化、包装器剥离与内联脚本提取。
+
+use crate::lexer::{
+    RedirectionTokenKind, classify_redirection_token, is_only_shell_redirections,
+    strip_leading_bangs,
+};
+
+pub(crate) struct EffectiveCommand<'a> {
+    pub(crate) program: Option<String>,
+    pub(crate) args: &'a [String],
+    pub(crate) extra_scripts: Vec<String>,
+}
+
+/// 检测整段文本是否由外层配对的子壳 `(...)` 或花括号命令组 `{ ... }` 构成
+/// （允许附带前导 `!` 以及闭合符后跟随合法 shell 重定向如 `2>&1`、`>/dev/null`），
+/// 若是则返回 `(内部脚本文本, 闭合符后的尾部重定向文本)`。
+pub(crate) fn unwrap_outer_command_group(s: &str) -> Option<(&str, &str)> {
+    let trimmed = strip_leading_bangs(s).trim_end();
+    if trimmed.len() < 2 {
+        return None;
+    }
+    let (open, close, require_group_body) = match trimmed.as_bytes()[0] {
+        b'(' => ('(', ')', false),
+        b'{' => ('{', '}', true),
+        _ => return None,
+    };
+
+    let chars: Vec<(usize, char)> = trimmed.char_indices().collect();
+    let mut i = 1usize;
+    let mut depth = 1usize;
+    let mut in_single = false;
+    let mut in_double = false;
+    let mut in_backtick = false;
+
+    while i < chars.len() {
+        let (byte_pos, ch) = chars[i];
+        if in_single {
+            if ch == '\'' {
+                in_single = false;
+            }
+            i += 1;
+            continue;
+        }
+        if in_double {
+            if ch == '\\' && i + 1 < chars.len() {
+                i += 2;
+                continue;
+            }
+            if ch == '"' {
+                in_double = false;
+            }
+            i += 1;
+            continue;
+        }
+        if in_backtick {
+            if ch == '\\' && i + 1 < chars.len() {
+                i += 2;
+                continue;
+            }
+            if ch == '`' {
+                in_backtick = false;
+            }
+            i += 1;
+            continue;
+        }
+        if ch == '$' && i + 1 < chars.len() && chars[i + 1].1 == '\'' {
+            i += 2;
+            while i < chars.len() {
+                let (_, c) = chars[i];
+                if c == '\\' && i + 1 < chars.len() {
+                    i += 2;
+                    continue;
+                }
+                i += 1;
+                if c == '\'' {
+                    break;
+                }
+            }
+            continue;
+        }
+        if ch == '\\' && i + 1 < chars.len() {
+            i += 2;
+            continue;
+        }
+        if ch == '\'' {
+            in_single = true;
+            i += 1;
+            continue;
+        }
+        if ch == '"' {
+            in_double = true;
+            i += 1;
+            continue;
+        }
+        if ch == '`' {
+            in_backtick = true;
+            i += 1;
+            continue;
+        }
+        if ch == open {
+            depth += 1;
+        } else if ch == close {
+            depth -= 1;
+            if depth == 0 {
+                let inner = &trimmed[1..byte_pos];
+                let trailing = trimmed[byte_pos + close.len_utf8()..].trim();
+                if require_group_body {
+                    // 花括号命令组首字符须为空白/换行，或内部含空白/`;`/`|`/`&`/`\n`
+                    let starts_with_ws = inner.chars().next().is_some_and(char::is_whitespace);
+                    let has_cmd_sep = inner
+                        .chars()
+                        .any(|c| c.is_whitespace() || matches!(c, ';' | '|' | '&' | '\n'));
+                    if !(starts_with_ws || has_cmd_sep) {
+                        return None;
+                    }
+                }
+                // 仅当尾部为空或全部为合法重定向时才解包（排除 `(a) && (b)` 或普通拼接语法）
+                if trailing.is_empty() || is_only_shell_redirections(trailing) {
+                    return Some((inner.trim(), trailing));
+                }
+                return None;
+            }
+        }
+        i += 1;
+    }
+
+    None
+}
+
+fn is_env_assignment(tok: &str) -> bool {
+    let Some((name, _)) = tok.split_once('=') else {
+        return false;
+    };
+    let mut chars = name.chars();
+    let Some(first) = chars.next() else {
+        return false;
+    };
+    (first.is_ascii_alphabetic() || first == '_')
+        && chars.all(|c| c.is_ascii_alphanumeric() || c == '_')
+}
+
+fn is_windows_backslash_command_path(token: &str) -> bool {
+    if !token.contains('\\') {
+        return false;
+    }
+    let bytes = token.as_bytes();
+    let has_drive_backslash =
+        token.len() >= 3 && bytes[0].is_ascii_alphabetic() && bytes[1] == b':' && bytes[2] == b'\\';
+    if has_drive_backslash
+        || token.starts_with(r"\\")
+        || token.starts_with(r".\")
+        || token.starts_with(r"..\")
+    {
+        return true;
+    }
+    let lower = token.to_ascii_lowercase();
+    [".exe", ".cmd", ".bat", ".com", ".ps1"]
+        .iter()
+        .any(|ext| lower.ends_with(ext))
+}
+
+/// 归一化可执行程序名：
+/// - 含 Unix `/` 的路径先按 `/` 取末段，再无条件剥离壳层单字符反斜杠转义（阻止 `/bin/r\m`、`/usr/bin/s\udo` 绕过）；
+/// - 明确 Windows 反斜杠路径形态按 `\` 取末段；
+/// - 其余命令词元无条件剥离反斜杠转义（阻止 `r\m`、`p\ython3`、`e\nv`、`xarg\s` 绕过）；
+/// - 统一剥离 `.exe`/`.cmd`/`.bat`/`.com` 后缀并转 ASCII 小写。
+pub(crate) fn normalize_program_name(token: &str) -> String {
+    let raw_name = if token.contains('/') {
+        let tail = token.rsplit('/').next().unwrap_or(token);
+        tail.replace('\\', "")
+    } else if is_windows_backslash_command_path(token) {
+        token.rsplit('\\').next().unwrap_or(token).to_owned()
+    } else {
+        token.replace('\\', "")
+    };
+
+    let lower = raw_name.to_ascii_lowercase();
+    for suffix in [".exe", ".cmd", ".bat", ".com"] {
+        if let Some(stripped) = lower.strip_suffix(suffix)
+            && !stripped.is_empty()
+        {
+            return stripped.to_owned();
+        }
+    }
+    lower
+}
+
+/// 剥离前导环境变量赋值与常见命令包装器（`env`/`command`/`nohup`/`time`/`nice`/`timeout`/`stdbuf`/`exec`/`xargs`），
+/// 正确消费其带值选项，并收集 `env -S` 携带的额外内联脚本。
+pub(crate) fn extract_effective_command(tokens: &[String]) -> EffectiveCommand<'_> {
+    let mut idx = 0usize;
+    let mut extra_scripts = Vec::new();
+
+    while idx < tokens.len() {
+        let tok = &tokens[idx];
+        // 剥离前导 POSIX 逻辑取反符 `!`（如 `! rm -rf /`、`! curl ... | sh`）与环境变量赋值
+        if tok == "!" || is_env_assignment(tok) {
+            idx += 1;
+            continue;
+        }
+        // 剥离命令前导重定向（如 `>/dev/null rm -rf /`、`2>&1 rm -rf /`）
+        match classify_redirection_token(tok) {
+            RedirectionTokenKind::SelfContained => {
+                idx += 1;
+                continue;
+            }
+            RedirectionTokenKind::NeedsTarget => {
+                idx += 2;
+                continue;
+            }
+            RedirectionTokenKind::NotRedirection => {}
+        }
+        let prog = normalize_program_name(tok);
+        match prog.as_str() {
+            "env" => {
+                idx += 1;
+                while idx < tokens.len() {
+                    let arg = tokens[idx].as_str();
+                    if arg == "--" {
+                        idx += 1;
+                        break;
+                    }
+                    if is_env_assignment(arg) {
+                        idx += 1;
+                        continue;
+                    }
+                    if !arg.starts_with('-') || arg == "-" {
+                        break;
+                    }
+                    if let Some(script) = arg
+                        .strip_prefix("--split-string=")
+                        .or_else(|| arg.strip_prefix("-S").filter(|s| !s.is_empty()))
+                    {
+                        extra_scripts.push(script.to_owned());
+                        idx += 1;
+                        continue;
+                    }
+                    if arg == "-S" || arg == "--split-string" {
+                        idx += 1;
+                        if idx < tokens.len() {
+                            extra_scripts.push(tokens[idx].clone());
+                            idx += 1;
+                        }
+                        continue;
+                    }
+                    // 消费带值选项：-u/--unset、-C/--chdir、-P
+                    if matches!(arg, "-u" | "--unset" | "-C" | "--chdir" | "-P") {
+                        idx += 1;
+                        if idx < tokens.len() {
+                            idx += 1;
+                        }
+                        continue;
+                    }
+                    idx += 1;
+                }
+            }
+            "command" | "builtin" | "nohup" | "time" | "exec" => {
+                idx += 1;
+                while idx < tokens.len() && tokens[idx].starts_with('-') {
+                    let arg = tokens[idx].as_str();
+                    idx += 1;
+                    if arg == "--" {
+                        break;
+                    }
+                    if prog == "exec" && arg == "-a" && idx < tokens.len() {
+                        idx += 1;
+                    }
+                }
+            }
+            "nice" => {
+                idx += 1;
+                while idx < tokens.len() && tokens[idx].starts_with('-') {
+                    let arg = tokens[idx].as_str();
+                    idx += 1;
+                    if arg == "--" {
+                        break;
+                    }
+                    if matches!(arg, "-n" | "--adjustment") && idx < tokens.len() {
+                        idx += 1;
+                    }
+                }
+            }
+            "timeout" => {
+                idx += 1;
+                while idx < tokens.len() && tokens[idx].starts_with('-') {
+                    let arg = tokens[idx].as_str();
+                    idx += 1;
+                    if arg == "--" {
+                        break;
+                    }
+                    if matches!(arg, "-s" | "--signal" | "-k" | "--kill-after")
+                        && idx < tokens.len()
+                    {
+                        idx += 1;
+                    }
+                }
+                // `timeout` 第一个非选项位置参数为 DURATION（如 `5`、`10s`、`0.5m`）
+                if idx < tokens.len() {
+                    idx += 1;
+                }
+            }
+            "stdbuf" => {
+                idx += 1;
+                while idx < tokens.len() && tokens[idx].starts_with('-') {
+                    let arg = tokens[idx].as_str();
+                    idx += 1;
+                    if arg == "--" {
+                        break;
+                    }
+                    if matches!(arg, "-i" | "-o" | "-e" | "--input" | "--output" | "--error")
+                        && idx < tokens.len()
+                    {
+                        idx += 1;
+                    }
+                }
+            }
+            "xargs" => {
+                idx += 1;
+                while idx < tokens.len() && tokens[idx].starts_with('-') {
+                    let flag = tokens[idx].as_str();
+                    idx += 1;
+                    if flag == "--" {
+                        break;
+                    }
+                    // 常见携带独立参数的 xargs 选项（-n 1 / -I {} / -P 4 / -L 1 / -d '\n'）
+                    if matches!(flag, "-n" | "-I" | "-L" | "-P" | "-d" | "-E" | "-s" | "-a")
+                        && idx < tokens.len()
+                    {
+                        idx += 1;
+                    }
+                }
+            }
+            _ => {
+                return EffectiveCommand {
+                    program: Some(prog),
+                    args: &tokens[idx + 1..],
+                    extra_scripts,
+                };
+            }
+        }
+    }
+
+    EffectiveCommand {
+        program: None,
+        args: &[],
+        extra_scripts,
+    }
+}
+
+/// 提取 `sh -c "..."`、`bash -c -- "..."`、`cmd /c "..."`、`powershell -Command:...` 中的内联脚本文本。
+pub(crate) fn extract_shell_inline_script(prog: &str, args: &[String]) -> Option<String> {
+    match prog {
+        "sh" | "bash" | "zsh" | "dash" | "ash" | "ksh" => {
+            // 按 POSIX sh 语义：`-c` 是开关标志，其对应脚本为跳过后续选项及 `--` 后的第一个位置参数。
+            let mut saw_c = false;
+            let mut after_double_dash = false;
+            let mut i = 0usize;
+            while i < args.len() {
+                let arg = args[i].as_str();
+                if after_double_dash {
+                    if saw_c {
+                        return Some(arg.to_owned());
+                    }
+                    return None;
+                }
+                if arg == "--" {
+                    after_double_dash = true;
+                    i += 1;
+                    continue;
+                }
+                if matches!(arg, "-o" | "+o" | "-O" | "+O" | "--rcfile" | "--init-file") {
+                    // `-o`/`+o`（set）、`-O`/`+O`（bash shopt）与 `--rcfile`/`--init-file` 消费 1 个选项值
+                    i += 2;
+                    continue;
+                }
+                if arg == "-c" {
+                    saw_c = true;
+                    i += 1;
+                    continue;
+                }
+                if arg.starts_with('-') && !arg.starts_with("--") && arg.len() > 2 {
+                    if let Some(pos) = arg[1..].find('c') {
+                        let after_c = &arg[1 + pos + 1..];
+                        // 支持 `-c"rm -rf /"` 无空格紧贴内联脚本，同时兼容 `-ce` / `-lc` 等组合短标志
+                        if pos == 0 && (after_c.contains(' ') || after_c.contains('/')) {
+                            return Some(after_c.to_owned());
+                        }
+                        saw_c = true;
+                    }
+                    // 组合短选项以 `o` 或 `O` 结尾时（如 `-eO extglob`）消费后续 1 个选项名
+                    if arg.ends_with('o') || arg.ends_with('O') {
+                        i += 2;
+                    } else {
+                        i += 1;
+                    }
+                    continue;
+                }
+                if arg.starts_with('+')
+                    && arg.len() > 2
+                    && (arg.ends_with('o') || arg.ends_with('O'))
+                {
+                    i += 2;
+                    continue;
+                }
+                if arg.starts_with('-') || arg.starts_with('+') {
+                    i += 1;
+                    continue;
+                }
+                if saw_c {
+                    return Some(arg.to_owned());
+                }
+                return None;
+            }
+            None
+        }
+        "cmd" => {
+            for (i, arg) in args.iter().enumerate() {
+                let lower = arg.to_ascii_lowercase();
+                if lower == "/c" || lower == "/k" {
+                    let rest = &args[i + 1..];
+                    if !rest.is_empty() {
+                        return Some(rest.join(" "));
+                    }
+                } else if (lower.starts_with("/c") || lower.starts_with("/k")) && arg.len() > 2 {
+                    let mut parts = vec![arg[2..].to_owned()];
+                    parts.extend(args[i + 1..].iter().cloned());
+                    return Some(parts.join(" "));
+                }
+            }
+            None
+        }
+        "powershell" | "pwsh" => {
+            for (i, arg) in args.iter().enumerate() {
+                let Some(rest_raw) = arg.strip_prefix('-').or_else(|| arg.strip_prefix('/')) else {
+                    continue;
+                };
+                if let Some((opt_name, inline_val)) = rest_raw.split_once(':') {
+                    let lower_name = opt_name.to_ascii_lowercase();
+                    if !lower_name.is_empty() && "command".starts_with(&lower_name) {
+                        let mut parts = Vec::new();
+                        if !inline_val.is_empty() {
+                            parts.push(inline_val.to_owned());
+                        }
+                        parts.extend(args[i + 1..].iter().cloned());
+                        if !parts.is_empty() {
+                            return Some(parts.join(" "));
+                        }
+                    }
+                } else {
+                    let lower_name = rest_raw.to_ascii_lowercase();
+                    if !lower_name.is_empty() && "command".starts_with(&lower_name) {
+                        let rest = &args[i + 1..];
+                        if !rest.is_empty() {
+                            return Some(rest.join(" "));
+                        }
+                    }
+                }
+            }
+            None
+        }
+        _ => None,
+    }
+}

@@ -1,6 +1,6 @@
 ---
 status: active
-updated: 2026-12-05
+updated: 2026-12-06
 ---
 
 # 架构总览
@@ -22,7 +22,7 @@ updated: 2026-12-05
 | 路径 | 职责 |
 |---|---|
 | `crates/agent-core/` | **独立微内核 crate**：仅包含可中断单 Agent ReAct 循环、生命周期事件分发与插件 Trait SPI（`Storage` / `Context` / `Retriever` / `Tool` / `Hook` / `ModelProvider`），**严禁依赖 `tauri`**，支持后续独立编译为无头服务或 CLI |
-| `crates/security-redact/`、`crates/workspace-sandbox/` | 零存储/零策略/零桌面壳依赖的基础安全原语 crate：全仓统一凭据与流式脱敏（`security-redact`）、跨平台工作区路径边界校验与禁用模式匹配（`workspace-sandbox`），见 [ADR-0020](adr/0020-architecture-boundaries-and-primitives-extraction.md) |
+| `crates/security-redact/`、`crates/workspace-sandbox/`、`crates/command-guard/` | 零存储/零策略/零桌面壳依赖的基础安全原语 crate：全仓统一凭据与流式脱敏（`security-redact`）、跨平台工作区路径边界校验与禁用模式匹配（`workspace-sandbox`）、跨平台命令词法切分/高危基线与安全前缀白名单（`command-guard`），见 [ADR-0020](adr/0020-architecture-boundaries-and-primitives-extraction.md) |
 | `crates/provider-common/` | 多协议模型适配器共享的传输、退避重试、错误脱敏与 SSE 字节切行基础设施，见 [ADR-0020](adr/0020-architecture-boundaries-and-primitives-extraction.md) |
 | `crates/`（其余子包） | 官方底座插件 crate（如 SQLite 会话与 Trace 存储、模型协议适配、审批策略引擎、内置沙箱工具、上下文预算） |
 | `src-tauri/` | Tauri 2 桌面宿主壳：窗口配置、系统钥匙串适配、capabilities 最小权限声明、将微内核事件桥接为前端 IPC 命令与事件流 |

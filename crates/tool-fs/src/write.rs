@@ -6,7 +6,8 @@ use std::io::{ErrorKind, Write};
 use std::sync::Arc;
 
 use agent_core::{
-    BoxFuture, CancelToken, CoreError, Tool, ToolCallContext, ToolDefinition, ToolOutput,
+    BoxFuture, CancelToken, CoreError, PathArgAccess, PathArgSpec, SessionAlwaysScope, Tool,
+    ToolCallContext, ToolDefinition, ToolOutput, ToolPolicyMetadata,
 };
 use serde_json::json;
 use workspace_sandbox::SandboxError;
@@ -34,6 +35,16 @@ impl FileWriteTool {
     pub(crate) fn from_sandbox(sandbox: Arc<FsSandbox>) -> Self {
         Self { sandbox }
     }
+
+    /// 返回 `file_write` 的声明式审批策略元数据。
+    #[must_use]
+    pub fn policy_metadata_spec() -> ToolPolicyMetadata {
+        ToolPolicyMetadata::declared(
+            vec![PathArgSpec::required("path", PathArgAccess::Write)],
+            Vec::new(),
+            SessionAlwaysScope::WorkspacePath,
+        )
+    }
 }
 
 impl Tool for FileWriteTool {
@@ -59,6 +70,10 @@ impl Tool for FileWriteTool {
             }),
             strict: None,
         }
+    }
+
+    fn policy_metadata(&self) -> ToolPolicyMetadata {
+        Self::policy_metadata_spec()
     }
 
     fn execute(

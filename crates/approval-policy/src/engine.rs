@@ -2,7 +2,10 @@
 
 use std::collections::HashSet;
 
-use agent_core::{BoxFuture, CoreError, Hook, RiskLevel, ToolCallContext, ToolHookDecision};
+use agent_core::{
+    BoxFuture, CoreError, Hook, RiskLevel, ToolCallContext, ToolHookDecision, ToolPolicyMetadata,
+};
+use command_guard::{CommandAnalysis, CommandAnalyzer};
 use serde_json::Value;
 use workspace_sandbox::{
     PathCheckOutcome, PathViolation, WorkspacePathValidator, apply_denied_path_patterns,
@@ -10,11 +13,17 @@ use workspace_sandbox::{
     wildcard_match,
 };
 
-use crate::command::{CommandAnalysis, CommandAnalyzer};
 use crate::model::{
     DEFAULT_COMMAND_ARG_KEYS, DEFAULT_PATH_ARG_KEYS, PathArgCheck, PolicyConfig, PolicyEffect,
     PolicyError, PolicyEvaluation, PolicyRule, WorkspaceBoundary,
 };
+
+#[derive(Default)]
+struct EvalAccumulator {
+    matched_rule_ids: Vec<String>,
+    deny_reasons: Vec<String>,
+    ask_candidates: Vec<(RiskLevel, String)>,
+}
 
 /// 基于 `allow / ask / deny` 的审批策略引擎。
 ///
@@ -60,24 +69,32 @@ impl ApprovalPolicyEngine {
         &self.command_analyzer
     }
 
+    /// 返回指定工具的声明式策略元数据；未注册时 fail-closed 返回 `ToolPolicyMetadata::default()`。
+    #[must_use]
+    pub fn tool_metadata(&self, tool_name: &str) -> ToolPolicyMetadata {
+        self.config
+            .tool_metadata
+            .get(tool_name)
+            .cloned()
+            .unwrap_or_default()
+    }
+
     /// 同步评估单次工具调用，返回裁决结果及完整诊断信息。
     ///
     /// 裁决优先级严格遵循 `Deny > Ask > Allow`，多条 `Ask` 取最高 `RiskLevel`，
     /// 无规则命中时失败安全回退 `RequireApproval { risk_level: default_fallback_risk_level, .. }`。
     #[must_use]
     pub fn evaluate(&self, call: &ToolCallContext) -> PolicyEvaluation {
-        let mut deny_reasons: Vec<String> = Vec::new();
-        let mut ask_candidates: Vec<(RiskLevel, String)> = Vec::new();
-        let mut matched_rule_ids: Vec<String> = Vec::new();
+        let mut acc = EvalAccumulator::default();
 
         // 1. 路径参数提取与工作区边界校验
         let path_checks = self.inspect_path_arguments(call);
         let observed_boundary =
-            summarize_path_checks(&path_checks, &mut deny_reasons, &mut ask_candidates);
+            summarize_path_checks(&path_checks, &mut acc.deny_reasons, &mut acc.ask_candidates);
 
         // 2. 命令参数提取、两级复合命令拆解与高危基线检测
         let command_analysis =
-            self.inspect_command_argument(call, &mut deny_reasons, &mut ask_candidates);
+            self.inspect_command_argument(call, &mut acc.deny_reasons, &mut acc.ask_candidates);
 
         // 3. 策略规则匹配与合并
         let all_allowed = if let Some(analysis) = &command_analysis {
@@ -86,33 +103,29 @@ impl ApprovalPolicyEngine {
                 &path_checks,
                 observed_boundary,
                 analysis,
-                &mut matched_rule_ids,
-                &mut deny_reasons,
-                &mut ask_candidates,
+                &mut acc,
             )
         } else {
             self.evaluate_rules_for_non_command_call(
                 call,
                 &path_checks,
                 observed_boundary,
-                &mut matched_rule_ids,
-                &mut deny_reasons,
-                &mut ask_candidates,
+                &mut acc,
             )
         };
 
         // 4. 严格按 deny > ask > allow 收敛最终裁决
         let decision = resolve_final_decision(
             &call.tool_name,
-            &deny_reasons,
-            &ask_candidates,
+            &acc.deny_reasons,
+            &acc.ask_candidates,
             all_allowed,
             self.config.default_fallback_risk_level,
         );
 
         PolicyEvaluation {
             decision,
-            matched_rule_ids,
+            matched_rule_ids: acc.matched_rule_ids,
             path_checks,
             command_analysis,
         }
@@ -128,8 +141,30 @@ impl ApprovalPolicyEngine {
         let mut checks = Vec::new();
         let mut checked_keys: HashSet<String> = HashSet::new();
         let obj = call.arguments.as_object();
+        let meta = self.config.tool_metadata.get(&call.tool_name);
+        let is_declared = meta.is_some_and(|m| m.declared);
 
-        // 显式注册的路径受控工具
+        // 1. 声明式元数据路径参数及命令工具附带的可选 cwd 参数
+        if let Some(meta) = meta {
+            for spec in &meta.path_args {
+                if spec.required {
+                    if checked_keys.insert(spec.key.clone()) {
+                        checks.push(self.check_single_path_arg(obj, &spec.key, true));
+                    }
+                } else if has_present_non_null_arg(obj, &spec.key)
+                    && checked_keys.insert(spec.key.clone())
+                {
+                    checks.push(self.check_single_path_arg(obj, &spec.key, false));
+                }
+            }
+            for cmd_spec in &meta.command_args {
+                if let Some(cwd_key) = &cmd_spec.optional_cwd_key {
+                    self.inspect_optional_cwd_arg(obj, cwd_key, &mut checked_keys, &mut checks);
+                }
+            }
+        }
+
+        // 2. 显式注册的路径受控工具（旧式规格接口）
         for spec in &self.config.path_tools {
             if spec.tool_name != call.tool_name {
                 continue;
@@ -146,44 +181,19 @@ impl ApprovalPolicyEngine {
             }
         }
 
-        // 显式注册命令工具附带的可选 cwd 路径参数；缺省 cwd 时同步核对默认 workspace_root 是否命中禁用模式。
+        // 3. 显式注册命令工具附带的可选 cwd 路径参数
         for spec in &self.config.command_tools {
             if spec.tool_name != call.tool_name {
                 continue;
             }
             if let Some(cwd_key) = &spec.optional_cwd_key {
-                if has_present_non_null_arg(obj, cwd_key) && checked_keys.insert(cwd_key.clone()) {
-                    checks.push(self.check_single_path_arg(obj, cwd_key, false));
-                } else if !has_present_non_null_arg(obj, cwd_key)
-                    && !self.config.denied_path_patterns.is_empty()
-                {
-                    let root_str = self
-                        .path_validator
-                        .workspace_root()
-                        .to_string_lossy()
-                        .into_owned();
-                    if let Some(pattern) = find_denied_path_pattern(
-                        &self.config.denied_path_patterns,
-                        true,
-                        Some(""),
-                        &root_str,
-                    ) && checked_keys.insert(cwd_key.clone())
-                    {
-                        checks.push(PathArgCheck {
-                            arg_key: cwd_key.clone(),
-                            raw_value: None,
-                            outcome: PathCheckOutcome::Violation(PathViolation::DeniedByPattern {
-                                pattern: pattern.to_owned(),
-                                resolved: root_str,
-                            }),
-                        });
-                    }
-                }
+                self.inspect_optional_cwd_arg(obj, cwd_key, &mut checked_keys, &mut checks);
             }
         }
 
-        // 默认常见路径键自动检测（纵深防御）
-        if self.config.inspect_default_path_keys
+        // 4. 仅当工具未显式声明策略元数据（declared == false）时，回退默认常见路径键检查（fail-closed 兜底）。
+        if !is_declared
+            && self.config.inspect_default_path_keys
             && let Some(map) = obj
         {
             for &default_key in &DEFAULT_PATH_ARG_KEYS {
@@ -200,6 +210,44 @@ impl ApprovalPolicyEngine {
         }
 
         checks
+    }
+
+    fn inspect_optional_cwd_arg(
+        &self,
+        obj: Option<&serde_json::Map<String, Value>>,
+        cwd_key: &str,
+        checked_keys: &mut HashSet<String>,
+        checks: &mut Vec<PathArgCheck>,
+    ) {
+        if has_present_non_null_arg(obj, cwd_key) {
+            if checked_keys.insert(cwd_key.to_owned()) {
+                checks.push(self.check_single_path_arg(obj, cwd_key, false));
+            }
+            return;
+        }
+        if !self.config.denied_path_patterns.is_empty() {
+            let root_str = self
+                .path_validator
+                .workspace_root()
+                .to_string_lossy()
+                .into_owned();
+            if let Some(pattern) = find_denied_path_pattern(
+                &self.config.denied_path_patterns,
+                true,
+                Some(""),
+                &root_str,
+            ) && checked_keys.insert(cwd_key.to_owned())
+            {
+                checks.push(PathArgCheck {
+                    arg_key: cwd_key.to_owned(),
+                    raw_value: None,
+                    outcome: PathCheckOutcome::Violation(PathViolation::DeniedByPattern {
+                        pattern: pattern.to_owned(),
+                        resolved: root_str,
+                    }),
+                });
+            }
+        }
     }
 
     fn check_single_path_arg(
@@ -261,29 +309,76 @@ impl ApprovalPolicyEngine {
         ask_candidates: &mut Vec<(RiskLevel, String)>,
     ) -> Option<CommandAnalysis> {
         let obj = call.arguments.as_object();
-        let explicit_spec = self
-            .config
-            .command_tools
-            .iter()
-            .find(|spec| spec.tool_name == call.tool_name);
+        let meta = self.config.tool_metadata.get(&call.tool_name);
+        let is_declared = meta.is_some_and(|m| m.declared);
 
-        let command_value: Option<(&str, Option<&Value>)> = if let Some(spec) = explicit_spec {
-            Some((
-                spec.command_key.as_str(),
-                obj.and_then(|m| m.get(&spec.command_key)),
-            ))
-        } else if self.config.inspect_default_command_keys {
-            obj.and_then(|m| {
-                DEFAULT_COMMAND_ARG_KEYS
-                    .iter()
-                    .find_map(|&k| m.get(k).filter(|v| !v.is_null()).map(|v| (k, Some(v))))
-            })
-        } else {
-            None
-        };
+        let mut explicit_specs: Vec<(&str, bool)> = Vec::new();
+        if let Some(meta) = meta {
+            for spec in &meta.command_args {
+                if !explicit_specs.iter().any(|(k, _)| *k == spec.key) {
+                    explicit_specs.push((spec.key.as_str(), spec.required));
+                }
+            }
+        }
+        for spec in &self.config.command_tools {
+            if spec.tool_name == call.tool_name
+                && !explicit_specs.iter().any(|(k, _)| *k == spec.command_key)
+            {
+                explicit_specs.push((spec.command_key.as_str(), true));
+            }
+        }
 
-        let (key_name, maybe_val) = command_value?;
+        if !explicit_specs.is_empty() {
+            let mut merged: Option<CommandAnalysis> = None;
+            for (key_name, required) in explicit_specs {
+                let maybe_val = obj.and_then(|m| m.get(key_name));
+                if !required && maybe_val.is_none_or(Value::is_null) {
+                    continue;
+                }
+                if let Some(analysis) = self.analyze_single_command_arg(
+                    key_name,
+                    maybe_val,
+                    deny_reasons,
+                    ask_candidates,
+                ) {
+                    merge_command_analysis(&mut merged, analysis);
+                }
+            }
+            return merged;
+        }
 
+        // 仅当工具未显式声明策略元数据（declared == false）时，回退默认命令键检查（fail-closed 兜底）。
+        if !is_declared
+            && self.config.inspect_default_command_keys
+            && let Some(map) = obj
+        {
+            let mut merged: Option<CommandAnalysis> = None;
+            for &key_name in &DEFAULT_COMMAND_ARG_KEYS {
+                let Some(val) = map.get(key_name).filter(|v| !v.is_null()) else {
+                    continue;
+                };
+                if let Some(analysis) = self.analyze_single_command_arg(
+                    key_name,
+                    Some(val),
+                    deny_reasons,
+                    ask_candidates,
+                ) {
+                    merge_command_analysis(&mut merged, analysis);
+                }
+            }
+            return merged;
+        }
+
+        None
+    }
+
+    fn analyze_single_command_arg(
+        &self,
+        key_name: &str,
+        maybe_val: Option<&Value>,
+        deny_reasons: &mut Vec<String>,
+        ask_candidates: &mut Vec<(RiskLevel, String)>,
+    ) -> Option<CommandAnalysis> {
         let Some(val) = maybe_val else {
             deny_reasons.push(format!("缺少必需命令参数 `{key_name}`"));
             return None;
@@ -321,16 +416,13 @@ impl ApprovalPolicyEngine {
         Some(analysis)
     }
 
-    #[allow(clippy::too_many_arguments)]
     fn evaluate_rules_for_command_call(
         &self,
         call: &ToolCallContext,
         path_checks: &[PathArgCheck],
         observed_boundary: Option<WorkspaceBoundary>,
         analysis: &CommandAnalysis,
-        matched_rule_ids: &mut Vec<String>,
-        deny_reasons: &mut Vec<String>,
-        ask_candidates: &mut Vec<(RiskLevel, String)>,
+        acc: &mut EvalAccumulator,
     ) -> bool {
         if analysis.simple_commands.is_empty() {
             return false;
@@ -364,12 +456,12 @@ impl ApprovalPolicyEngine {
                 }
 
                 cmd_matched_any = true;
-                push_unique_id(matched_rule_ids, &rule.id);
+                push_unique_id(&mut acc.matched_rule_ids, &rule.id);
 
                 match rule.effect {
-                    PolicyEffect::Deny => deny_reasons.push(rule.reason.clone()),
+                    PolicyEffect::Deny => acc.deny_reasons.push(rule.reason.clone()),
                     PolicyEffect::Ask { risk_level } => {
-                        ask_candidates.push((risk_level, rule.reason.clone()));
+                        acc.ask_candidates.push((risk_level, rule.reason.clone()));
                     }
                     PolicyEffect::Allow => cmd_allowed = true,
                 }
@@ -377,7 +469,7 @@ impl ApprovalPolicyEngine {
 
             if !cmd_matched_any {
                 // 复合命令中任意一段未命中规则时，该段失败安全回退 Ask，严禁随其他 Allow 段偷渡。
-                ask_candidates.push((
+                acc.ask_candidates.push((
                     self.config.default_fallback_risk_level,
                     format!("子命令 `{}` 未命中任何放行策略，需人工确认", cmd.raw),
                 ));
@@ -395,9 +487,7 @@ impl ApprovalPolicyEngine {
         call: &ToolCallContext,
         path_checks: &[PathArgCheck],
         observed_boundary: Option<WorkspaceBoundary>,
-        matched_rule_ids: &mut Vec<String>,
-        deny_reasons: &mut Vec<String>,
-        ask_candidates: &mut Vec<(RiskLevel, String)>,
+        acc: &mut EvalAccumulator,
     ) -> bool {
         let mut any_allow = false;
 
@@ -409,11 +499,11 @@ impl ApprovalPolicyEngine {
                 continue;
             }
 
-            push_unique_id(matched_rule_ids, &rule.id);
+            push_unique_id(&mut acc.matched_rule_ids, &rule.id);
             match rule.effect {
-                PolicyEffect::Deny => deny_reasons.push(rule.reason.clone()),
+                PolicyEffect::Deny => acc.deny_reasons.push(rule.reason.clone()),
                 PolicyEffect::Ask { risk_level } => {
-                    ask_candidates.push((risk_level, rule.reason.clone()));
+                    acc.ask_candidates.push((risk_level, rule.reason.clone()));
                 }
                 PolicyEffect::Allow => any_allow = true,
             }
@@ -435,6 +525,26 @@ impl Hook for ApprovalPolicyEngine {
 
 fn has_present_non_null_arg(obj: Option<&serde_json::Map<String, Value>>, key: &str) -> bool {
     obj.and_then(|m| m.get(key)).is_some_and(|v| !v.is_null())
+}
+
+fn merge_command_analysis(slot: &mut Option<CommandAnalysis>, next: CommandAnalysis) {
+    match slot {
+        None => *slot = Some(next),
+        Some(existing) => {
+            if !existing.raw_command.is_empty() && !next.raw_command.is_empty() {
+                existing.raw_command.push('\n');
+            }
+            existing.raw_command.push_str(&next.raw_command);
+            existing.statements.extend(next.statements);
+            existing.simple_commands.extend(next.simple_commands);
+            existing.high_risk_matches.extend(next.high_risk_matches);
+            for issue in next.parse_issues {
+                if !existing.parse_issues.contains(&issue) {
+                    existing.parse_issues.push(issue);
+                }
+            }
+        }
+    }
 }
 
 fn summarize_path_checks(
@@ -590,7 +700,10 @@ fn join_unique_reasons(reasons: &[String]) -> String {
 
 #[cfg(test)]
 mod tests {
-    use agent_core::{RiskLevel, ToolCallContext, ToolHookDecision};
+    use agent_core::{
+        CommandArgSpec, PathArgAccess, PathArgSpec, RiskLevel, SessionAlwaysScope, ToolCallContext,
+        ToolHookDecision, ToolPolicyMetadata,
+    };
     use serde_json::{Value, json};
     use tempfile::TempDir;
     use workspace_sandbox::{PathCheckOutcome, PathViolation};
@@ -1111,6 +1224,164 @@ mod tests {
         assert!(matches!(
             ctrl_eval.path_checks[0].outcome,
             PathCheckOutcome::Violation(PathViolation::ControlChar)
+        ));
+    }
+
+    #[test]
+    fn undeclared_tool_falls_back_to_default_path_and_command_keys_fail_closed() {
+        let temp = TempDir::new().expect("创建临时目录失败");
+        let config = PolicyConfig::new(temp.path())
+            // 注册一个未覆写 policy_metadata 的工具（declared == false）
+            .with_tool_metadata("plugin_undeclared", ToolPolicyMetadata::default())
+            .with_rule(rule(
+                "allow-plugin",
+                "plugin_undeclared",
+                PolicyEffect::Allow,
+                "即使配置宽放行也不得绕过未声明工具默认边界检测",
+            ));
+        let engine = ApprovalPolicyEngine::new(config).expect("初始化失败");
+
+        let meta = engine.tool_metadata("plugin_undeclared");
+        assert!(!meta.declared);
+        assert_eq!(meta.session_always, SessionAlwaysScope::Disabled);
+        assert!(!engine.tool_metadata("unregistered_tool").declared);
+
+        // 1. 传入越界 path 自动回退 DEFAULT_PATH_ARG_KEYS 并升格 Ask(High)
+        let outside_path = if cfg!(windows) {
+            r"C:\Windows\System32\drivers\etc\hosts"
+        } else {
+            "/etc/passwd"
+        };
+        let path_eval = engine.evaluate(&make_call(
+            "plugin_undeclared",
+            json!({ "path": outside_path }),
+        ));
+        assert!(matches!(
+            path_eval.decision,
+            ToolHookDecision::RequireApproval {
+                risk_level: RiskLevel::High,
+                ..
+            }
+        ));
+        assert_eq!(path_eval.path_checks.len(), 1);
+
+        // 2. 传入高危 command 自动回退 DEFAULT_COMMAND_ARG_KEYS 并直接 Deny
+        let cmd_eval = engine.evaluate(&make_call(
+            "plugin_undeclared",
+            json!({ "command": "rm -rf /" }),
+        ));
+        assert!(matches!(cmd_eval.decision, ToolHookDecision::Deny { .. }));
+        assert!(
+            cmd_eval
+                .command_analysis
+                .as_ref()
+                .is_some_and(|a| a.has_high_risk())
+        );
+
+        // 3. 同时携带无害 command 与高危 cmd 时两个默认命令键均被检查
+        let dual_cmd_eval = engine.evaluate(&make_call(
+            "unregistered_tool",
+            json!({ "command": "echo ok", "cmd": "rm -rf /" }),
+        ));
+        assert!(matches!(
+            dual_cmd_eval.decision,
+            ToolHookDecision::Deny { .. }
+        ));
+    }
+
+    #[test]
+    fn declared_and_pure_tool_metadata_disables_default_key_guessing() {
+        let temp = TempDir::new().expect("创建临时目录失败");
+        let config = PolicyConfig::new(temp.path())
+            .with_tool_metadata(
+                "custom_reader",
+                ToolPolicyMetadata::declared(
+                    vec![PathArgSpec::required("file", PathArgAccess::Read)],
+                    Vec::new(),
+                    SessionAlwaysScope::WorkspacePath,
+                ),
+            )
+            .with_tool_metadata(
+                "pure_calc",
+                ToolPolicyMetadata::pure(SessionAlwaysScope::ToolName),
+            )
+            .with_tool_metadata(
+                "custom_runner",
+                ToolPolicyMetadata::declared(
+                    vec![PathArgSpec::optional("cwd", PathArgAccess::Read)],
+                    vec![CommandArgSpec::required("script").with_optional_cwd("cwd")],
+                    SessionAlwaysScope::CommandPrefix,
+                ),
+            )
+            .with_denied_path_pattern("**/.env")
+            .with_rule(PolicyRule {
+                id: "allow-custom-reader".into(),
+                effect: PolicyEffect::Allow,
+                matcher: RuleMatcher {
+                    tool_name: Some("custom_reader".into()),
+                    workspace_boundary: WorkspaceBoundary::InsideWorkspace,
+                    path_pattern: None,
+                    command_pattern: None,
+                },
+                reason: "允许工作区内自定义读取".into(),
+            })
+            .with_rule(rule(
+                "allow-pure-calc",
+                "pure_calc",
+                PolicyEffect::Allow,
+                "允许纯计算工具",
+            ));
+        let engine = ApprovalPolicyEngine::new(config).expect("初始化失败");
+
+        // 1. declared 自定义路径工具携带无关 command 字段不误触命令基线与规则
+        let reader_ok = engine.evaluate(&make_call(
+            "custom_reader",
+            json!({ "file": "notes.md", "command": "rm -rf /" }),
+        ));
+        assert_eq!(reader_ok.decision, ToolHookDecision::Allow);
+        assert!(reader_ok.command_analysis.is_none());
+        assert_eq!(reader_ok.path_checks.len(), 1);
+        assert_eq!(reader_ok.path_checks[0].arg_key, "file");
+
+        // 缺少声明的必需路径键 `file` 仍硬拒绝；越界 `file` 仍升格 High
+        assert!(matches!(
+            engine.evaluate_decision(&make_call("custom_reader", json!({ "path": "notes.md" }))),
+            ToolHookDecision::Deny { .. }
+        ));
+        assert!(matches!(
+            engine.evaluate_decision(&make_call(
+                "custom_reader",
+                json!({ "file": "../secret.txt" })
+            )),
+            ToolHookDecision::RequireApproval {
+                risk_level: RiskLevel::High,
+                ..
+            }
+        ));
+
+        // 2. pure 工具不触发默认 path / command 猜键
+        let calc_ok = engine.evaluate(&make_call(
+            "pure_calc",
+            json!({ "expr": "1+1", "path": "../outside", "command": "rm -rf /" }),
+        ));
+        assert_eq!(calc_ok.decision, ToolHookDecision::Allow);
+        assert!(calc_ok.path_checks.is_empty());
+        assert!(calc_ok.command_analysis.is_none());
+
+        // 3. declared 自定义命令工具按声明的 `script` 键校验高危命令，按 `cwd` 校验路径边界
+        assert!(matches!(
+            engine.evaluate_decision(&make_call("custom_runner", json!({ "script": "rm -rf /" }))),
+            ToolHookDecision::Deny { .. }
+        ));
+        assert!(matches!(
+            engine.evaluate_decision(&make_call(
+                "custom_runner",
+                json!({ "script": "echo hi", "cwd": "../.." })
+            )),
+            ToolHookDecision::RequireApproval {
+                risk_level: RiskLevel::High,
+                ..
+            }
         ));
     }
 }

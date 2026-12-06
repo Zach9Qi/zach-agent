@@ -73,6 +73,7 @@ name = "approval-policy"
 version = "0.1.0"
 dependencies = [
  "agent-core",
+ "command-guard",
  "futures-core",
  "serde",
  "serde_json",
@@ -554,6 +555,13 @@ checksum = "4356eba6976435498d05a311ee9fc486da3bc81c200d3f0d7dd9703b41913f92"
 dependencies = [
  "bytes",
  "memchr",
+]
+
+[[package]]
+name = "command-guard"
+version = "0.1.0"
+dependencies = [
+ "toml",
 ]
 
 [[package]]
@@ -4717,6 +4725,7 @@ version = "0.1.0"
 dependencies = [
  "agent-core",
  "approval-policy",
+ "command-guard",
  "futures-core",
  "nix",
  "serde",
@@ -5723,6 +5732,7 @@ version = "0.1.0"
 dependencies = [
  "agent-core",
  "approval-policy",
+ "command-guard",
  "context-budget",
  "keyring",
  "provider-anthropic",

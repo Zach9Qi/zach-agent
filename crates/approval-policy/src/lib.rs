@@ -1,19 +1,21 @@
-//! `approval-policy`：审批策略引擎与高危命令拦截基线（路径沙箱与通配匹配委托 `workspace-sandbox`）。
+//! `approval-policy`：审批策略引擎（路径沙箱委托 `workspace-sandbox`，命令词法与高危基线委托 `command-guard`）。
 //!
 //! 实现 [ADR-0009](../../docs/architecture/adr/0009-approval-policy-and-workspace-boundary.md) 与
 //! [ADR-0020](../../docs/architecture/adr/0020-architecture-boundaries-and-primitives-extraction.md) 冻结的安全契约：
 //! - 规则裁决优先级严格遵循 `deny > ask > allow`，无命中时失败安全回退 `ask (Medium)`；
 //! - 跨 Windows / Unix 的工作区路径边界校验与通配匹配复用 `workspace-sandbox`；
-//! - 内置高危命令默认 `Deny` 基线与引号/转义感知的两级复合命令拆解；
+//! - 复合命令两级拆解、高危基线拦截与安全前缀白名单复用 `command-guard`；
+//! - 支持从 `agent_core::Tool::policy_metadata()` 注册声明式策略规格，未声明工具 fail-closed 回退默认参数键检查；
 //! - 实现 `agent_core::Hook::before_tool` 无状态接入 `AgentRuntime`，同时导出同步领域判定 API。
 
-pub mod command;
 pub mod engine;
 pub mod model;
 
-pub use command::{
+pub use command_guard::{
     CommandAnalysis, CommandAnalyzer, CommandParseIssue, CommandStatement, HighRiskCategory,
-    HighRiskMatch, SimpleCommand,
+    HighRiskMatch, SafeCommandPrefix, SimpleCommand, classify_safe_command_prefix,
+    classify_safe_command_prefix_for, has_unquoted_redirection_or_wildcard,
+    has_unquoted_redirection_or_wildcard_for,
 };
 pub use engine::ApprovalPolicyEngine;
 pub use model::{
