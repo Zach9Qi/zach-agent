@@ -52,6 +52,7 @@ updated: 2026-12-06
 | T-038 | 单步模型、首字/速率与上下行 Token 展示 UI：固定千分位 `↑上行 ↓下行` 汇总条与步头分栏、TTFT 与 `tok/s` 计算/回落、`fallback_step` 指标补齐、详情区扩展与双模式截图核验（[spec](../../specs/T-038-step-metrics-and-directional-tokens-ui.md)，[ADR-0018](../../architecture/adr/0018-step-model-timing-and-directional-tokens.md)） | T-037 | medium | done |
 | T-039 | 实时模型进度流事件契约与双端最小接入：零改动 `agent-core`/SQLite v4，新增 `PartialUsageDto`/`model_progress`、过滤 `MessageStart` 占位 `output_tokens`、末位 `Hook::before_model` + `LiveModelProgressTracker` 首字触发、双端黄金夹具与视图层暂停/合并接入（[spec](../../specs/T-039-live-model-progress-ipc.md)，[ADR-0019](../../architecture/adr/0019-live-model-progress-and-structured-step-metrics-ui.md)） | - | high | done |
 | T-040 | 全链路动态计时、审批暂停与结构化步头指标 UI：`useLiveClock`、审批挂起统一暂停与中性 `等待审批`、双行结构化步头与左对齐指标微分组（流首无虚构 `↓0`）、`<dl>` 详情网格与亮/暗三视口截图核验（[spec](../../specs/T-040-live-timers-and-structured-step-ui.md)，[ADR-0019](../../architecture/adr/0019-live-model-progress-and-structured-step-metrics-ui.md)） | T-039 | medium | done |
+| T-041 | 指标带 Token 平滑与缩写、流中逐步收起：万级起 k/M 缩写与速率缩写（`title` 精确值）、流中 Token 缓出逐帧过渡、每步完成即收起（[spec](../../specs/T-041-smooth-compact-step-metrics.md)） | T-040 | medium | done |
 
 关键路径：Windows 与 macOS 双平台手动冒烟与计划归档。
 
@@ -98,3 +99,4 @@ updated: 2026-12-06
 - 2026-12-06：完成按步聚合 Turn 时间轴方案 B 规划与实现：`T-035` 落地 `TraceStepDto.text` 历史投影与双端黄金夹具，`T-036` 落地前端按步聚合时间轴、流式按块归并、两级折叠生命周期、`mergeDetailWithTerminal` 去重补全与审批卡 `(runId, stepIndex)` 归步穿透，通过亮/暗双模式截图验收，[ADR-0017](../../architecture/adr/0017-step-aggregated-turn-timeline.md) 转为 `accepted`。
 - 2026-12-06：完成第八批单步模型、计时与上下行 Token 规划与实现：`T-037` 落地内核 `first_token_ms`/`model_duration_ms` 与 `StepStarted.model`、SQLite Schema v4、`ModelFinished` 脱敏投影与双端黄金夹具，`T-038` 落地固定千分位 `↑上行 ↓下行`、TTFT 与 `tok/s` 速率计算、步头左右分栏截断保护、详情区细分与 `fallback_step` 指标及用量同步，通过亮/暗双模式截图核验，[ADR-0018](../../architecture/adr/0018-step-model-timing-and-directional-tokens.md) 转为 `accepted`。
 - 2026-12-06：完成第九批实时模型进度与全链路动态计时、双行结构化步头指标 UI：`T-039` 在零改动 `agent-core` 与 SQLite v4 前提下落地 `PartialUsageDto` / `model_progress`、`LiveModelProgressHook` 首字触发、双端黄金夹具与前端审批暂停/恢复计时；`T-040` 落地 `useLiveClock`、全链路实时秒表与中性 `等待审批` 停表、双行结构化步头与左对齐极简微分组（流首无虚构 `↓0`）及 `<dl>` 详情网格，通过亮/暗双模式与 `680×800`/`920×800`/`1280×800` 三档视口截图核验，[ADR-0019](../../architecture/adr/0019-live-model-progress-and-structured-step-metrics-ui.md) 转为 `accepted`。
+- 2026-12-06：按人类反馈补立 `T-041`：指标带 Token 与速率缩写、流中 Token 平滑递增、流中每步完成即收起，仅改前端展示与折叠策略。

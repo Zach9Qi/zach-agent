@@ -54,6 +54,12 @@ updated: 2026-12-06
     - 上下行 Token 组：`ArrowUp` + `<span className="sr-only">↑</span>` + `font-medium text-fg` 千分位上行；仅当收到真实下行时才以竖线隔开渲染 `ArrowDown` + `<span className="sr-only">↓</span>` + `font-medium text-fg` 千分位下行；
   - `UsageDetail` 改为结构化响应式 `<dl>` 键值网格，以 `border-t border-hairline` 分隔模型名（整行 `break-all`）、计时段（首字 / 模型 / 整步 / 速率）与 Token 段（上行 / 下行 / 缓存读 / 缓存写 / 推理）；样式仅用 [tokens.md](../../design/tokens.md) 语义类，零边框、零阴影、零彩色胶囊、零 `design-waiver`。
 
+### 3. 指标带平滑与缩写、流中逐步收起（[T-041](../../specs/T-041-smooth-compact-step-metrics.md) 补充）
+
+- 汇总条与步头次行的 Token 数值改为万级起 k/M 缩写（`formatCompactTokenCount`），速率改为 `formatCompactRate`，两者以 `title` 给出精确值；第 2 节“千分位”口径在指标带内仅适用于 `10,000` 以下，`<dl>` 详情网格仍为精确千分位。
+- 流中 Token 增长经 `useSmoothedCount` 按缓出曲线逐帧过渡，终态、下降与减少动态效果时立即落定，不改变“仅展示真实已上报 Token”的口径（首次出现直显，不从 0 计数）。
+- 流中每步完成即收起，演进 [ADR-0017](0017-step-aggregated-turn-timeline.md) 单步收敛规则。
+
 ## 备选方案与放弃原因
 
 - **修改 `crates/agent-core/` 新增内部实时进度事件**：会扩大会涉及的 SPI 与工作区范围；宿主末位 `Hook::before_model` + 复用 `is_first_token_event` 判据已能得到一致首字计时，并保持微内核零外部依赖与零改动。

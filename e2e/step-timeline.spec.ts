@@ -222,10 +222,10 @@ for (const scheme of ["light", "dark"] as const) {
 
       // 多步完成态点开外层后各步默认折叠；点开第 1 步与第 2 步检查双行步头模型名、首字/速率/上下行微分组、中间正文、工具与加密推理，且末步不重复渲染正文。
       const step1Btn = list.getByRole("button", {
-        name: /^第 1 步 claude-sonnet-4-5 1\.5s 首字 420ms 200\.0 tok\/s ↑\s*900 ↓\s*200$/,
+        name: /^第 1 步 claude-sonnet-4-5 1\.5s 首字 420ms 200 tok\/s ↑\s*900 ↓\s*200$/,
       });
       const step2Btn = list.getByRole("button", {
-        name: /^第 2 步 claude-sonnet-4-5 1\.7s 首字 300ms 100\.0 tok\/s ↑\s*200 ↓\s*100$/,
+        name: /^第 2 步 claude-sonnet-4-5 1\.7s 首字 300ms 100 tok\/s ↑\s*200 ↓\s*100$/,
       });
       await expect(step1Btn).toHaveAttribute("aria-expanded", "false");
       await expect(step2Btn).toHaveAttribute("aria-expanded", "false");
@@ -1055,7 +1055,7 @@ for (const scheme of ["light", "dark"] as const) {
       await expect(step1Model).toHaveText(longModel);
       await expect(step1Model).toHaveAttribute("title", longModel);
       await expect(step1Duration).toHaveText("2.1s");
-      await expect(step1Metrics).toHaveText("首字 380ms 200.0 tok/s ↑1,240 ↓200");
+      await expect(step1Metrics).toHaveText("首字 380ms 200 tok/s ↑1,240 ↓200");
 
       const step2 = list.locator('[data-timeline-step="run-m:step:1"]');
       await expect(step2.locator("[data-step-model]")).toHaveText("claude-sonnet-4-5-20250929");
@@ -1157,7 +1157,7 @@ for (const scheme of ["light", "dark"] as const) {
       await expect(liveStep.locator("[data-step-model]")).toHaveText("claude-sonnet-4-5-20250929");
       await expect(liveStep.locator("[data-step-duration]")).toHaveText("等待审批");
       await expect(liveStep.locator("[data-step-metrics]")).toHaveText(
-        "首字 420ms 100.0 tok/s ↑1,240 ↓100",
+        "首字 420ms 100 tok/s ↑1,240 ↓100",
       );
       await expect(liveStep.locator('[data-approval-card="tu-t038-exec"]')).toBeVisible();
 
@@ -1465,7 +1465,10 @@ for (const scheme of ["light", "dark"] as const) {
       await page.goto("/");
 
       const transcript = page.getByLabel("对话记录");
-      const summaryBtn = transcript.getByRole("button", { name: /^已完成 3 步 6\.7s ↑\s*129,690 ↓\s*14,640$/ });
+      const summaryBtn = transcript.getByRole("button", { name: /^已完成 3 步 6\.7s ↑\s*130k ↓\s*14\.6k$/ });
+      // 指标带万级起缩写，悬浮 title 给出精确千分位（T-041）。
+      await expect(summaryBtn.locator('[data-token-direction="input"]')).toHaveAttribute("title", "上行 129,690");
+      await expect(summaryBtn.locator('[data-token-direction="output"]')).toHaveAttribute("title", "下行 14,640");
       await summaryBtn.click();
 
       const list = transcript.getByRole("list", { name: "执行步骤" }).first();

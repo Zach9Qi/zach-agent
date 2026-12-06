@@ -2690,12 +2690,12 @@ describe("App 桌面工作台：跨平台窗口、设置、流式对话与多会
     expect(await screen.findByRole("button", { name: "已停止 2 步 900ms ↑300 ↓130" })).toBeVisible();
     expect(
       screen.getByRole("button", {
-        name: "第 1 步 claude-sonnet-4-5 900ms 首字 200ms 100.0 tok/s ↑100 ↓50",
+        name: "第 1 步 claude-sonnet-4-5 900ms 首字 200ms 100 tok/s ↑100 ↓50",
       }),
     ).toBeVisible();
     expect(
       screen.getByRole("button", {
-        name: "第 2 步 claude-sonnet-4-5-20250929 首字 300ms 100.0 tok/s ↑200 ↓80",
+        name: "第 2 步 claude-sonnet-4-5-20250929 首字 300ms 100 tok/s ↑200 ↓80",
       }),
     ).toBeVisible();
   });

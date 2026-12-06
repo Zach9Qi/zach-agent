@@ -429,6 +429,49 @@ export function formatTokenCount(count: number): string {
   return String(normalized).replace(/\B(?=(\d{3})+(?!\d))/g, ",");
 }
 
+const COMPACT_UNITS = [
+  { value: 1_000_000, suffix: "M" },
+  { value: 1_000, suffix: "k" },
+] as const;
+
+/**
+ * 按 k/M 缩写非负数值：缩写后小于 100 保留 1 位小数（`12.3k`），否则取整（`123k`）；
+ * 舍入进位到下一档时升档（`999,500` → `1.0M`，不出现 `1000k`）。返回 `null` 表示低于最小档位。
+ */
+function formatWithUnit(value: number): string | null {
+  for (let i = COMPACT_UNITS.length - 1; i >= 0; i -= 1) {
+    const unit = COMPACT_UNITS[i];
+    if (!unit) continue;
+    const scaled = value / unit.value;
+    const oneDecimal = Math.round(scaled * 10) / 10;
+    if (oneDecimal < 1) continue;
+    const text = oneDecimal < 100 ? oneDecimal.toFixed(1) : String(Math.round(scaled));
+    const higher = COMPACT_UNITS[i - 1];
+    if (higher && Math.round(scaled) >= higher.value / unit.value) continue;
+    return `${text}${unit.suffix}`;
+  }
+  return null;
+}
+
+/**
+ * 指标带（汇总条与步头次行）Token 缩写（T-041）：四舍五入后小于 `10,000` 保持千分位精确值（如 `9,999`），
+ * 万级起按 k/M 缩写（`12.3k`、`123k`、`1.2M`）；展开详情仍用 `formatTokenCount` 精确值。
+ */
+export function formatCompactTokenCount(count: number): string {
+  const normalized = Math.max(0, Math.round(count));
+  if (normalized < 10_000) return formatTokenCount(normalized);
+  return formatWithUnit(normalized) ?? formatTokenCount(normalized);
+}
+
+/** 指标带速率数值缩写（不含单位，T-041）：`<0.1`、百以下 1 位小数、百级取整、千级起按 k 缩写。 */
+export function formatCompactRate(rate: number): string {
+  if (rate < 0.1) return "<0.1";
+  const oneDecimal = Math.round(rate * 10) / 10;
+  if (oneDecimal < 100) return oneDecimal.toFixed(1);
+  if (Math.round(rate) < 1000) return String(Math.round(rate));
+  return formatWithUnit(rate) ?? String(Math.round(rate));
+}
+
 /** 上下行 Token 拆分展示：`↑上行 ↓下行`（如 `↑1,240 ↓340`；ADR-0018 第 4 节）。 */
 export function formatTokenPair(usage: Pick<TokenUsageDto, "inputTokens" | "outputTokens">): string {
   return `↑${formatTokenCount(usage.inputTokens)} ↓${formatTokenCount(usage.outputTokens)}`;
