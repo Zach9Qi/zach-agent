@@ -1,7 +1,8 @@
-//! 历史会话详情投影：纯文本回合聚合与步骤时间轴对齐（契约见 ADR-0011 第 6 节）。
+//! 历史会话详情投影：纯文本回合聚合与步骤时间轴对齐（契约见 ADR-0011 第 6 节、ADR-0017 第 1 节）。
 //!
 //! 只读投影，绝不输出 `Role::Tool` 独立消息、`Thinking.opaque` 或 `RedactedThinking.opaque`；
-//! 推理摘要、工具入出参与错误文本在出 Rust 前再次经 `storage_sqlite::redact_*` 脱敏。
+//! 推理摘要、工具入出参与错误文本在出 Rust 前再次经 `storage_sqlite::redact_*` 脱敏；
+//! 助手 `ContentBlock::Text`（`ChatMessageDto.content` 与 `TraceStepDto.text`）不经 `redact_text`，避免误伤示例代码。
 
 use std::collections::HashMap;
 
@@ -200,7 +201,8 @@ fn project_assistant_turn(
 /// - 无模型响应的 Trace（`stop_reason == None`，如模型流中途失败）不消费消息；
 /// - 含工具的 Trace 只与包含其首个 `tool_use_id` 的消息配对，避免“首个工具即失败、消息未落盘”
 ///   的 Trace 错配到下一次重试的消息；
-/// - 未被配对的尾部消息（如 T-018 无 Trace 旧会话）仅在含推理或工具块时合成只读兜底步骤。
+/// - 未被配对的尾部消息按 ADR-0017 第 1 节合成只读兜底步骤：含推理或工具块时合成，
+///   当 `steps` 已非空时尾部纯正文消息亦合成兜底步骤承载 `text`；单条纯文本且无 Trace 时不合成步骤。
 fn align_steps(
     assistants: &[&StoredMessage],
     traces: &[&TraceEntry],
@@ -219,7 +221,7 @@ fn align_steps(
         steps.push(step_from_trace(trace, paired));
     }
     for message in assistants.iter().skip(cursor) {
-        if let Some(step) = fallback_step(message, tool_results, steps.len()) {
+        if let Some(step) = fallback_step(message, tool_results, steps.len(), !steps.is_empty()) {
             steps.push(step);
         }
     }
@@ -236,6 +238,7 @@ fn trace_matches(trace: &TraceEntry, message: &StoredMessage) -> bool {
 
 fn step_from_trace(trace: &TraceEntry, message: Option<&StoredMessage>) -> TraceStepDto {
     let (thinking_text, has_redacted) = message.map_or((None, false), reasoning_summary);
+    let text = message.and_then(step_text);
     TraceStepDto {
         id: trace.id.clone(),
         step_index: trace.step_index,
@@ -245,6 +248,7 @@ fn step_from_trace(trace: &TraceEntry, message: Option<&StoredMessage>) -> Trace
         usage: Some(TokenUsageDto::from(trace.usage)),
         thinking_text,
         has_redacted_thinking: has_redacted.then_some(true),
+        text,
         tool_calls: trace
             .tool_calls
             .iter()
@@ -274,8 +278,10 @@ fn fallback_step(
     message: &StoredMessage,
     tool_results: &HashMap<&str, ToolOutput>,
     position: usize,
+    allow_text_only: bool,
 ) -> Option<TraceStepDto> {
     let (thinking_text, has_redacted) = reasoning_summary(message);
+    let text = step_text(message);
     let tool_calls: Vec<TraceToolCallDto> = message
         .message
         .content
@@ -295,7 +301,8 @@ fn fallback_step(
             _ => None,
         })
         .collect();
-    if thinking_text.is_none() && !has_redacted && tool_calls.is_empty() {
+    let has_structural = thinking_text.is_some() || has_redacted || !tool_calls.is_empty();
+    if !has_structural && !(allow_text_only && text.is_some()) {
         return None;
     }
     Some(TraceStepDto {
@@ -307,10 +314,19 @@ fn fallback_step(
         usage: None,
         thinking_text,
         has_redacted_thinking: has_redacted.then_some(true),
+        text,
         tool_calls,
         error: None,
         status: TraceStepStatusDto::Completed,
     })
+}
+
+/// 提取单步助手非空 `ContentBlock::Text` 块并按块序以 `"\n\n"` 拼接；
+/// 全空时返回 `None`，绝不产出 `Some("")`。不经 `redact_text`，避免误伤示例代码（ADR-0017 第 1 节）。
+fn step_text(message: &StoredMessage) -> Option<String> {
+    let mut parts = Vec::new();
+    extract_non_empty_text_blocks(&message.message.content, &mut parts);
+    (!parts.is_empty()).then(|| parts.join("\n\n"))
 }
 
 /// 抽取只读推理摘要：`Thinking.text` 脱敏后拼接，`RedactedThinking` 仅置标志位，两者的 `opaque` 一律丢弃。

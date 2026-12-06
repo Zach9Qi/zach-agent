@@ -834,7 +834,7 @@ pub struct TraceToolCallDto {
     pub status: ToolCallStatusDto,
 }
 
-/// 时间轴中单个 ReAct 步骤的投影（契约见 ADR-0011 第 4 节）。
+/// 时间轴中单个 ReAct 步骤的投影（契约见 ADR-0011 第 4 节、ADR-0017 第 1 节）。
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct TraceStepDto {
@@ -852,6 +852,8 @@ pub struct TraceStepDto {
     pub thinking_text: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub has_redacted_thinking: Option<bool>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub text: Option<String>,
     pub tool_calls: Vec<TraceToolCallDto>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub error: Option<String>,

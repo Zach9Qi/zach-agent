@@ -147,6 +147,7 @@ describe("双端黄金 DTO 契约对齐（共享 src/test/fixtures/session-ipc-g
     expect("usage" in (detail.messages[0] ?? {})).toBe(false);
 
     const assistant = detail.messages[1];
+    expect(assistant?.content).toBe("先检查 README 与环境。\n\n已完成工具读取。\n\n配置正常");
     expect(assistant?.usage).toEqual({ inputTokens: 250, outputTokens: 50 });
     const steps: TraceStepDto[] = assistant?.steps ?? [];
     expect(steps.map((s) => [s.id, s.stepIndex, s.status, s.stopReason?.kind])).toEqual([
@@ -154,16 +155,19 @@ describe("双端黄金 DTO 契约对齐（共享 src/test/fixtures/session-ipc-g
       ["run-g:step:1", 1, "completed", "end_turn"],
     ]);
     expect(steps[0]?.hasRedactedThinking).toBe(true);
+    expect(steps[0]?.text).toBe("先检查 README 与环境。\n\n已完成工具读取。");
     const calls: TraceToolCallDto[] = steps[0]?.toolCalls ?? [];
     expect(calls.map((c) => [c.toolUseId, c.status, c.output?.isError])).toEqual([
       ["tu-1", "completed", false],
       ["tu-2", "error", true],
     ]);
     expect(calls[1]?.arguments).toMatchObject({ api_key: "[REDACTED]" });
+    expect(steps[1]?.text).toBe("配置正常");
     expect(steps[1]?.toolCalls).toEqual([]);
 
     const failedStep = detail.messages[3]?.steps?.[0];
     expect(failedStep?.status).toBe("failed");
+    expect("text" in (failedStep ?? {})).toBe(false);
     expect(failedStep?.error).toContain("[REDACTED]");
     expect(buildTimelineRows(detail.messages[3]?.steps ?? []).map((row) => row.kind)).toEqual([
       "model",
@@ -173,6 +177,7 @@ describe("双端黄金 DTO 契约对齐（共享 src/test/fixtures/session-ipc-g
     // 执行中被停止的工具：status 为 cancelled，与出参 isError（仍为 true）无关；由它承接中止，不另补中止行。
     const cancelledStep = detail.messages[5]?.steps?.[0];
     expect(cancelledStep?.status).toBe("cancelled");
+    expect("text" in (cancelledStep ?? {})).toBe(false);
     const cancelledCall: TraceToolCallDto | undefined = cancelledStep?.toolCalls[0];
     expect(cancelledCall).toMatchObject({ toolUseId: "tu-3", status: "cancelled", durationMs: 250 });
     expect(cancelledCall?.output?.isError).toBe(true);

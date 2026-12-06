@@ -2752,16 +2752,113 @@ async fn mock_tool_run_streams_redacted_tool_events_and_projects_persisted_steps
     assert_eq!(assistant.content, "读取完成");
     assert_eq!(assistant.steps.len(), 2);
     assert_eq!(assistant.steps[0].has_redacted_thinking, Some(true));
+    assert_eq!(assistant.steps[0].text, None);
     assert_eq!(assistant.steps[0].tool_calls.len(), 1);
     assert_eq!(
         assistant.steps[0].tool_calls[0].status,
         ToolCallStatusDto::Completed
     );
     assert!(assistant.steps[0].tool_calls[0].duration_ms.is_some());
+    assert_eq!(assistant.steps[1].text.as_deref(), Some("读取完成"));
     assert!(assistant.usage.is_some_and(|u| u.input_tokens == 31));
     let detail_raw = serde_json::to_string(&detail).unwrap();
     assert!(!detail_raw.contains("\"role\":\"tool\""));
     assert_no_tool_secrets(&detail_raw);
+}
+
+#[tokio::test]
+async fn mock_tool_run_projects_per_step_intermediate_and_final_text_from_sqlite() {
+    let tmp = TempDir::new("trace-step-text");
+    let runtime = make_sqlite_runtime_with_tool(
+        &tmp,
+        ScriptedTool {
+            name: "read_file",
+            script: ToolScript::Output(ToolOutput {
+                content: vec![ToolResultContent::Text("文件内容正常".into())],
+                is_error: false,
+            }),
+        },
+    );
+    let step0_sse = [
+        sse_event(
+            "message_start",
+            &json!({"type":"message_start","message":{"id":"msg_step0","model":"claude-sonnet-4-5","usage":{"input_tokens":15,"output_tokens":0}}}),
+        ),
+        sse_event(
+            "content_block_start",
+            &json!({"type":"content_block_start","index":0,"content_block":{"type":"text","text":""}}),
+        ),
+        sse_event(
+            "content_block_delta",
+            &json!({"type":"content_block_delta","index":0,"delta":{"type":"text_delta","text":"先读一下 README。"}}),
+        ),
+        sse_event(
+            "content_block_stop",
+            &json!({"type":"content_block_stop","index":0}),
+        ),
+        sse_event(
+            "content_block_start",
+            &json!({"type":"content_block_start","index":1,"content_block":{"type":"tool_use","id":"toolu_035","name":"read_file","input":{}}}),
+        ),
+        sse_event(
+            "content_block_delta",
+            &json!({"type":"content_block_delta","index":1,"delta":{"type":"input_json_delta","partial_json":"{\"path\":\"README.md\"}"}}),
+        ),
+        sse_event(
+            "content_block_stop",
+            &json!({"type":"content_block_stop","index":1}),
+        ),
+        sse_event(
+            "message_delta",
+            &json!({"type":"message_delta","delta":{"stop_reason":"tool_use"},"usage":{"output_tokens":8}}),
+        ),
+        sse_event("message_stop", &json!({"type":"message_stop"})),
+    ]
+    .concat();
+    configure_mock(
+        &runtime,
+        vec![
+            MockResponse::Sse(step0_sse),
+            MockResponse::Sse(sse_text_turn("已核验完成，一切正常。")),
+        ],
+    )
+    .await;
+
+    let (channel, captured) = capture_channel(Arc::clone(&runtime));
+    let ack = runtime
+        .send_message(
+            SendMessageInput {
+                session_id: None,
+                content: "检查 README".into(),
+                workspace_root: None,
+            },
+            channel,
+        )
+        .await
+        .expect("发起运行失败");
+    wait_finish(&captured).await;
+
+    let detail = runtime
+        .get_session_detail(SessionIdInput {
+            session_id: ack.session_id,
+        })
+        .await
+        .expect("读取会话详情失败");
+    assert_eq!(detail.messages.len(), 2);
+    let assistant = &detail.messages[1];
+    assert_eq!(
+        assistant.content,
+        "先读一下 README。\n\n已核验完成，一切正常。"
+    );
+    assert_eq!(assistant.steps.len(), 2);
+    assert_eq!(
+        assistant.steps[0].text.as_deref(),
+        Some("先读一下 README。")
+    );
+    assert_eq!(
+        assistant.steps[1].text.as_deref(),
+        Some("已核验完成，一切正常。")
+    );
 }
 
 #[tokio::test]
