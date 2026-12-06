@@ -21,6 +21,35 @@ function longHistory(turns: number): ChatMessageDto[] {
   return messages;
 }
 
+// 历史回合含多步已完成步骤：加载后整轮收起，步头 Token 组带 sr-only 的 ↑/↓ 标签（position: absolute）。
+function collapsedStepsHistory(): ChatMessageDto[] {
+  const steps = Array.from({ length: 10 }, (_, i) => ({
+    id: `run-c:step:${i}`,
+    stepIndex: i,
+    model: "claude-sonnet-4-5",
+    durationMs: 1200,
+    stopReason: { kind: i === 9 ? ("end_turn" as const) : ("tool_use" as const) },
+    usage: { inputTokens: 1200 + i, outputTokens: 300 + i },
+    text: `第 ${i + 1} 步说明。
+
+${PARAGRAPH}`,
+    toolCalls: [],
+    status: "completed" as const,
+  }));
+  return [
+    ...longHistory(3),
+    { id: "m-uc", role: "user", content: "分步骤检查项目" },
+    {
+      id: "m-ac",
+      role: "assistant",
+      content: "检查完成。",
+      status: "completed",
+      usage: { inputTokens: 12_000, outputTokens: 3_000 },
+      steps,
+    },
+  ];
+}
+
 function chatScroller(page: Page): Locator {
   return page.locator("main").locator("..");
 }
@@ -138,6 +167,40 @@ for (const scheme of ["light", "dark"] as const) {
       await expect.poll(() => distanceToBottom(scroller)).toBeLessThanOrEqual(2);
 
       await finishMockRun(page, "run-scroll", "completed");
+    });
+
+    test("收起的历史步骤不在输入舱下方撑出空白滚动区", async ({ page }, testInfo) => {
+      const now = Date.now();
+      await installTauriMock(page, {
+        platform: "windows",
+        apiKeyConfigured: true,
+        initialSessions: [
+          {
+            id: "sess-steps",
+            title: "多步历史",
+            model: "claude-sonnet-4-5",
+            createdAtMs: now - 10_000,
+            updatedAtMs: now,
+            isActive: false,
+          },
+        ],
+        initialMessages: { "sess-steps": collapsedStepsHistory() },
+      });
+      await page.setViewportSize({ width: 1200, height: 800 });
+      await page.goto("/");
+      await page.getByRole("button", { name: /多步历史/ }).first().click();
+      await expect(page.getByLabel("对话记录").getByText("分步骤检查项目")).toBeVisible();
+
+      const scroller = chatScroller(page);
+      await expect.poll(() => distanceToBottom(scroller)).toBeLessThanOrEqual(2);
+      // 滚到底时输入舱贴住视口底部（sticky bottom-4 留 16px），下方没有空白滚动区。
+      const gapBelowComposer = await scroller.evaluate((el) => {
+        const form = el.querySelector("form");
+        if (!form) throw new Error("缺少输入舱");
+        return el.getBoundingClientRect().bottom - form.getBoundingClientRect().bottom;
+      });
+      expect(gapBelowComposer).toBeLessThanOrEqual(20);
+      await page.screenshot({ path: testInfo.outputPath(`t042-collapsed-steps-bottom-${scheme}.png`) });
     });
 
     test("指针在实时终端输出区内上滚只滚动内层，主画布保持贴底并继续跟随", async ({ page }) => {

@@ -18,6 +18,7 @@ task: T-042
   - `src/styles.css` 三个主题块新增 `--scrollbar-thumb`、`--scrollbar-thumb-hover`，全局 `::-webkit-scrollbar-*` 规则：11px 轨道、透明轨道与角落、隐藏箭头、圆角滑块靠 3px 透明边框留白（可见 5px），仅指针悬停滚动区域时显出，悬停/拖动滑块边框收至 2px（可见 7px）并加深。
   - 新增 `src/lib/ui/use-stick-to-bottom.ts`，`App.tsx` 主画布滚动容器接入，`handleSend` 发送时调用 `pinToBottom`。
   - 同步 [tokens.md](../design/tokens.md) 与 [patterns.md](../design/patterns.md) 第 3 节。
+  - `src/lib/ui/collapse.tsx` 裁剪层加 `relative`：收折步骤里步头 Token 组的 `sr-only` ↑/↓ 标签（`position: absolute`）原以主画布为包含块，按完整展开高度的静态位置定位，越过 `overflow-hidden` 撑大滚动区；贴底后人类实测输入舱下方出现约 255px 空白（`main` 既有缺陷，贴底前停在顶部看不到）。
   - 新增 `e2e/chat-scroll.spec.ts`；`e2e/step-timeline.spec.ts` 与 `e2e/approval-workspace.spec.ts` 的 `settle` 把被取消的 CSS 过渡视为落定：贴底跟随把步头按钮滚到静止指针下又滚走，悬停变色过渡中途取消，`finished` 以 AbortError 拒绝（改前 T-036 用例在本分支 8 次重复约 2～4 次失败，`main` 上 12/12 通过；改后 16/16 通过）。
 - 不做：
   - 标准 `scrollbar-width` / `scrollbar-color`（Chromium 121+ 设置后会忽略 `::-webkit-scrollbar` 伪元素样式）。
@@ -43,6 +44,7 @@ task: T-042
 | A1 | 贴底跟随 26 条行为用例（含设置页返回后重挂、滚动事件晚于内容增长、收缩钳制后再增长（贴底态与暂停态）、内层滚动区与未溢出时的滚轮、手势锁定恢复、scroll 与 wheel 到达顺序、发送与卸载取消确认窗口） | `bunx vitest run src/lib/ui/use-stick-to-bottom.test.tsx` |
 | A2 | 滚动条 Token 三主题配对、规则引用语义变量、无标准 `scrollbar-width/color` | `bunx vitest run src/test/design-tokens.test.ts` |
 | A3 | 真实 Chromium 亮/暗：打开长会话落底、上翻后发送回底、流式跟随、上翻停驻、滚回恢复；指针在实时终端输出区内上滚只滚内层、主画布继续跟随（CDP 合成滚轮无法稳定复现手势锁定，该路径由 A1 单测约束），产出 `t042-follow-hover-{light,dark}.png`（无头模式隐藏滚动条，滑块外观需 `--headed` 核对） | `bunx playwright test e2e/chat-scroll.spec.ts` |
+| A5 | 含 10 个已完成步骤的历史回合收起后滚到底，输入舱距视口底 ≤ 20px（修复前 277px）；收折裁剪层为定位上下文 | `bunx playwright test e2e/chat-scroll.spec.ts -g 收起的历史步骤`、`bunx vitest run src/lib/ui/collapse.test.tsx` |
 | A4 | 门禁全绿 | `python harness/bin/hx.py gate` |
 
 ## 设计要点
