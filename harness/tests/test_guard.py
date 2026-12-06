@@ -218,8 +218,9 @@ class NoStateTest(unittest.TestCase):
         before = harness_files()
         run_hook("claude", {"tool_name": "Bash", "tool_input": {"command": "git push --force"}})
         run_hook("agy", {"toolCall": {"name": "run_command", "args": {"CommandLine": "ls"}}})
+        run_hook("pi", {"toolName": "bash", "input": {"command": "git status"}})
         env = {**os.environ, "PYTHONDONTWRITEBYTECODE": "1"}
-        for cli in ("claude", "agy"):
+        for cli in ("claude", "agy", "pi"):
             for ev in ("session_start", "stop"):
                 p = {"stop_hook_active": True} if (cli == "claude" and ev == "stop") else {"continuationActive": True}
                 r_ev = subprocess.run([sys.executable, str(HOOK), "--cli", cli, "--event", ev],

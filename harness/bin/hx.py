@@ -6,7 +6,7 @@
   hx check commits [--range R]      检查分支上的全部提交信息（CI 调用）
   hx gate [--base REF]              唯一的本地门禁：按变更域跑检查（pre-push 调用，也可手跑）
   hx gate --staged --fast           按暂存域只跑 lint/typecheck/rs-fmt 与秒级检查（pre-commit 调用）
-  hx sync-agents [--check]          从 harness/agents/ 生成 .claude/agents 与 .agents/agents
+  hx sync-agents [--check]          从 harness/agents/ 生成 .claude/agents、.agents/agents 与 .pi/agents
   hx setup                          设置 core.hooksPath=.githooks 并同步子代理
 """
 from __future__ import annotations
@@ -53,13 +53,20 @@ def render_agents() -> dict[Path, str]:
                 f"model: {a['model']}\nsubagent: true\nmainAgent: {str(a.get('mainAgent', False)).lower()}\n"
                 f"commandExecutionPolicy: {a.get('commandExecutionPolicy', 'sandbox')}\n---\n"
                 + GEN_NOTE + body)
+        p = spec.get("pi")
+        if p:
+            model = f"model: {p['model']}\n" if p.get("model") else ""
+            thinking = f"thinking: {p['thinking']}\n" if p.get("thinking") else ""
+            out[core.ROOT / ".pi" / "agents" / f"{name}.md"] = (
+                f"---\nname: {name}\ndescription: {_q(spec['description'])}\ntools: {p['tools']}\n"
+                f"{model}{thinking}---\n" + GEN_NOTE + body)
     return out
 
 
 def _orphan_generated(expected: dict[Path, str]) -> list[Path]:
     """生成目录里带生成标记、却已不在 roles.json 中的文件（角色被删或改为内置后遗留）。"""
     found = []
-    for d in (core.ROOT / ".claude" / "agents", core.ROOT / ".agents" / "agents"):
+    for d in (core.ROOT / ".claude" / "agents", core.ROOT / ".agents" / "agents", core.ROOT / ".pi" / "agents"):
         for p in sorted(d.glob("*.md")) if d.is_dir() else []:
             if p not in expected and GEN_NOTE.strip() in p.read_text(encoding="utf-8", errors="replace"):
                 found.append(p)

@@ -2,16 +2,19 @@
   "planner": {
     "description": "规划者：把人类的高层意图拆成 spec（docs/specs/）、任务表条目和执行计划。高风险契约批次、新功能立项或任务过大需要拆分时使用（中低风险任务由主会话直接写 spec）。不写产品代码。",
     "claude": {"tools": "Read, Grep, Glob, Write, Edit, Bash, WebSearch, WebFetch", "model": "opus"},
-    "agy": {"tools": ["view_file", "grep_search", "find_by_name", "list_dir", "write_to_file", "replace_file_content", "multi_replace_file_content", "run_command", "search_web", "read_url_content"], "model": "pro"}
+    "agy": {"tools": ["view_file", "grep_search", "find_by_name", "list_dir", "write_to_file", "replace_file_content", "multi_replace_file_content", "run_command", "search_web", "read_url_content"], "model": "pro"},
+    "pi": {"tools": "read, grep, find, ls, write, edit, bash", "thinking": "high"}
   },
   "explorer": {
     "description": "只读检索员：需要大范围搜索或读很多文件才能回答的问题交给它，它只返回结论和 文件:行号，保护主上下文。",
     "claude": null,
-    "agy": {"tools": ["view_file", "grep_search", "find_by_name", "list_dir"], "model": "flash"}
+    "agy": {"tools": ["view_file", "grep_search", "find_by_name", "list_dir"], "model": "flash"},
+    "pi": {"tools": "read, grep, find, ls", "thinking": "low"}
   },
   "reviewer": {
     "description": "独立审查员：门禁全绿后按风险等级调用（low 无新增 design-waiver 不审；medium/非放宽 harness 首轮 1 次，有 blocker 复审至最多 3 轮，首轮 0 blocker 但修复改写有状态生产逻辑或生产改动 > 30 行时补 1 轮增量复审；high 与放宽类 harness 最多 3 轮），静态审查分支 diff 寻找可复现的正确性或契约缺陷并标出门禁缺口。不运行构建和测试，不改文件，按 schema 输出结构化审查结果。",
     "claude": {"tools": "Read, Grep, Glob, Bash", "model": "opus", "effort": "high"},
-    "agy": {"tools": ["view_file", "grep_search", "find_by_name", "list_dir", "run_command"], "model": "pro", "mainAgent": true}
+    "agy": {"tools": ["view_file", "grep_search", "find_by_name", "list_dir", "run_command"], "model": "pro", "mainAgent": true},
+    "pi": {"tools": "read, grep, find, ls, bash", "thinking": "high"}
   }
 }

@@ -45,9 +45,7 @@ class ClassifyPathsTest(unittest.TestCase):
             "bun.lock",
             "bunfig.toml",
             "tsconfig.json",
-            "tsconfig.node.json",
             "tsconfig.e2e.json",
-            "vite.config.ts",
             "vitest.config.ts",
             "eslint.config.js",
             "playwright.config.ts",
@@ -95,6 +93,7 @@ class ClassifyPathsTest(unittest.TestCase):
             ".githooks/pre-push",
             ".claude/settings.json",
             ".agents/hooks.json",
+            ".pi/agents/reviewer.md",
             ".github/CODEOWNERS",
             "AGENTS.md",
             "CLAUDE.md",
@@ -120,11 +119,19 @@ class ClassifyPathsTest(unittest.TestCase):
             {"frontend": True, "rust": True, "harness": False},
         )
 
-    def test_harness_eslint_enables_both_frontend_and_harness(self):
-        self.assertEqual(
-            ci_scope.classify_paths(["harness/eslint/design-guard.js"]),
-            {"frontend": True, "rust": False, "harness": True},
-        )
+    def test_harness_eslint_and_pi_extensions_enable_both_frontend_and_harness(self):
+        for path in (
+            "harness/eslint/design-guard.js",
+            ".pi/extensions/hx/index.ts",
+            ".pi/extensions/hx/index.test.ts",
+            "vite.config.ts",
+            "tsconfig.node.json",
+        ):
+            self.assertEqual(
+                ci_scope.classify_paths([path]),
+                {"frontend": True, "rust": False, "harness": True},
+                path,
+            )
 
     def test_all_repo_files_read_by_harness_tests_trigger_harness_scope(self):
         """结构守卫：凡被 harness/tests 直接读取断言的仓库静态文件，变更时必须触发 harness=True。"""
@@ -142,27 +149,31 @@ class ClassifyPathsTest(unittest.TestCase):
                 return "/".join(reversed(parts))
             return None
 
-        for test_file in ("test_checks.py", "test_guard.py", "test_cli_parity.py"):
+        for test_file in ("test_checks.py", "test_guard.py", "test_cli_parity.py", "test_pi_host.py"):
             tree = ast.parse((ROOT / "harness" / "tests" / test_file).read_text(encoding="utf-8"))
             for node in ast.walk(tree):
-                if not isinstance(node, ast.Call) or not node.args:
+                if not isinstance(node, ast.Call):
                     continue
                 if isinstance(node.func, ast.Name) and node.func.id == "read":
-                    arg = node.args[0]
-                    if isinstance(arg, ast.Constant) and isinstance(arg.value, str):
-                        checked_paths.add(arg.value)
+                    if node.args and isinstance(node.args[0], ast.Constant) and isinstance(node.args[0].value, str):
+                        checked_paths.add(node.args[0].value)
                 elif (
                     isinstance(node.func, ast.Attribute)
                     and node.func.attr == "read_json"
                     and isinstance(node.func.value, ast.Name)
                     and node.func.value.id == "core"
                 ):
-                    rel = extract_root_rel(node.args[0])
+                    rel = extract_root_rel(node.args[0]) if node.args else None
+                    if rel:
+                        checked_paths.add(rel)
+                elif isinstance(node.func, ast.Attribute) and node.func.attr in ("read_text", "read_bytes"):
+                    rel = extract_root_rel(node.func.value)
                     if rel:
                         checked_paths.add(rel)
 
         # 确认扫描器确实抓到了已知跨目录被测文件（防止 AST 模式失效导致空转通过）
-        for expected in (".gitignore", "Cargo.toml", ".claude/settings.json", ".agents/hooks.json"):
+        for expected in (".gitignore", "Cargo.toml", ".claude/settings.json", ".agents/hooks.json",
+                         "vite.config.ts", "tsconfig.node.json"):
             self.assertIn(expected, checked_paths)
         for path in sorted(checked_paths):
             self.assertTrue(

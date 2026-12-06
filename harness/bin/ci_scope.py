@@ -52,12 +52,13 @@ RUST_FILES = frozenset({
 
 # 同时影响壳层构建与前端窗口/端口集成的配置。
 BOTH_FE_RS_FILES = frozenset({"src-tauri/tauri.conf.json"})
-# 本地 ESLint 插件直接被 eslint.config.js 导入，同时影响前端 lint 与 harness。
-BOTH_FE_HARNESS_PREFIXES = ("harness/eslint/",)
+# 本地 ESLint 插件、.pi/extensions/ TS 扩展与纳入 .pi/ 的前端配置同时受前端工具链与 harness 约束。
+BOTH_FE_HARNESS_PREFIXES = ("harness/eslint/", ".pi/extensions/")
+BOTH_FE_HARNESS_FILES = frozenset({"vite.config.ts", "tsconfig.node.json"})
 # 根 Cargo.toml 同时受 Rust 构建与 harness 自测（workspace 通配成员守卫）约束。
 BOTH_RS_HARNESS_FILES = frozenset({"Cargo.toml"})
 
-HARNESS_PREFIXES = ("harness/", ".githooks/", ".claude/", ".agents/", ".github/")
+HARNESS_PREFIXES = ("harness/", ".githooks/", ".claude/", ".agents/", ".pi/", ".github/")
 HARNESS_FILES = frozenset({"AGENTS.md", "CLAUDE.md", ".gitignore"})
 
 
@@ -86,7 +87,7 @@ def classify_paths(paths: list[str]) -> dict[str, bool]:
             scope["frontend"] = True
             scope["rust"] = True
             continue
-        if p.startswith(BOTH_FE_HARNESS_PREFIXES):
+        if p in BOTH_FE_HARNESS_FILES or p.startswith(BOTH_FE_HARNESS_PREFIXES):
             scope["frontend"] = True
             scope["harness"] = True
             continue
