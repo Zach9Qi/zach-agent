@@ -9,8 +9,9 @@ use std::sync::{Arc, Barrier, Mutex};
 use std::time::Duration;
 
 use agent_core::{
-    BoxFuture, CoreError, RiskLevel, SecretString, SessionRecord, Storage, StoredMessage,
-    TraceEntry,
+    BoxFuture, CancelToken, CoreError, RiskLevel, SecretString, SessionAlwaysScope, SessionRecord,
+    Storage, StoredMessage, Tool, ToolCallContext, ToolDefinition, ToolOutput, ToolPolicyMetadata,
+    ToolProgress, ToolResultContent, TraceEntry,
 };
 use approval_policy::{PolicyEffect, PolicyRule, RuleMatcher, WorkspaceBoundary};
 use serde_json::{Value, json};
@@ -1554,4 +1555,243 @@ async fn terminal_safe_prefix_recheck_cat_exact_match_high_risk_deny_and_explici
             .resolved
     );
     stream_b.wait_finished().await;
+}
+
+struct PureCalcRuntimeTool {
+    calls: Arc<AtomicU64>,
+}
+
+impl Tool for PureCalcRuntimeTool {
+    fn definition(&self) -> ToolDefinition {
+        ToolDefinition {
+            name: "pure_calc_tool".to_owned(),
+            description: "用于验证绑定工作区后外部纯工具策略元数据的测试工具".to_owned(),
+            input_schema: json!({
+                "type": "object",
+                "properties": { "expr": { "type": "string" } },
+                "required": ["expr"]
+            }),
+            strict: None,
+        }
+    }
+
+    fn policy_metadata(&self) -> ToolPolicyMetadata {
+        ToolPolicyMetadata::pure(SessionAlwaysScope::ToolName)
+    }
+
+    fn execute(
+        &self,
+        _call: ToolCallContext,
+        _cancel: CancelToken,
+        _progress: ToolProgress,
+    ) -> BoxFuture<'_, Result<ToolOutput, CoreError>> {
+        self.calls.fetch_add(1, Ordering::SeqCst);
+        Box::pin(std::future::ready(Ok(ToolOutput {
+            content: vec![ToolResultContent::Text("42".to_owned())],
+            is_error: false,
+        })))
+    }
+}
+
+struct UndeclaredRuntimeTool {
+    calls: Arc<AtomicU64>,
+}
+
+impl Tool for UndeclaredRuntimeTool {
+    fn definition(&self) -> ToolDefinition {
+        ToolDefinition {
+            name: "undeclared_ext_tool".to_owned(),
+            description: "未覆写 policy_metadata 的外部测试工具".to_owned(),
+            input_schema: json!({ "type": "object" }),
+            strict: None,
+        }
+    }
+
+    fn execute(
+        &self,
+        _call: ToolCallContext,
+        _cancel: CancelToken,
+        _progress: ToolProgress,
+    ) -> BoxFuture<'_, Result<ToolOutput, CoreError>> {
+        self.calls.fetch_add(1, Ordering::SeqCst);
+        Box::pin(std::future::ready(Ok(ToolOutput {
+            content: vec![ToolResultContent::Text("ran".to_owned())],
+            is_error: false,
+        })))
+    }
+}
+
+#[tokio::test]
+async fn workspace_bound_runtime_applies_extra_tool_metadata_and_session_always_end_to_end() {
+    let tmp = TempDir::new("extra-tool-metadata-e2e");
+    let ws = tmp.subdir("ws");
+    fs::write(ws.join("ok.txt"), "hello").expect("写入测试文件失败");
+
+    let calc_calls = Arc::new(AtomicU64::new(0));
+    let undeclared_calls = Arc::new(AtomicU64::new(0));
+
+    // Turn 1（新建会话路径）：调用 pure_calc_tool（触发 Medium 审批 -> Always 升级）；
+    // Turn 2（已有会话路径）：再次调用 pure_calc_tool（由 SessionApprovalHook 自动放行免弹卡），
+    //   再调用 undeclared_ext_tool 携带高危 command（直接 Deny 不弹卡不执行）与工作区内 path（Always 必被拒，Once 放行）。
+    let (base_url, _) = spawn_sse_server(vec![
+        sse_tool_use_turn(
+            "calc_1",
+            "pure_calc_tool",
+            json!({ "expr": "6*7", "command": "rm -rf /" }),
+        ),
+        sse_text_turn("turn1 done"),
+        sse_tool_use_turn(
+            "calc_2",
+            "pure_calc_tool",
+            json!({ "expr": "21*2", "path": "../outside" }),
+        ),
+        sse_tool_use_turn(
+            "undec_hr",
+            "undeclared_ext_tool",
+            json!({ "command": "rm -rf /" }),
+        ),
+        sse_tool_use_turn(
+            "undec_safe",
+            "undeclared_ext_tool",
+            json!({ "path": "ok.txt" }),
+        ),
+        sse_text_turn("turn2 done"),
+    ])
+    .await;
+
+    let driver = Arc::new(MemoryDriver::default());
+    let creds = Arc::new(KeychainCredentialStore::with_driver(
+        "zach-agent-t047-extra-tools",
+        driver,
+    ));
+    let runtime = Arc::new(
+        ChatRuntime::with_components(tmp.config_path(), creds, no_proxy_client())
+            .expect("构造 ChatRuntime 失败")
+            .with_tools(vec![
+                Arc::new(PureCalcRuntimeTool {
+                    calls: Arc::clone(&calc_calls),
+                }) as Arc<dyn Tool>,
+                Arc::new(UndeclaredRuntimeTool {
+                    calls: Arc::clone(&undeclared_calls),
+                }) as Arc<dyn Tool>,
+            ]),
+    );
+    runtime
+        .save_provider_profile(SaveProviderProfileInput {
+            id: DEFAULT_PROFILE_ID.into(),
+            name: DEFAULT_PROFILE_NAME.into(),
+            protocol: ProtocolKindDto::AnthropicMessages,
+            base_url,
+            anthropic: Some(AnthropicProfileOptionsDto {
+                auth_mode: AuthModeDto::ApiKey,
+                max_output_tokens: None,
+            }),
+            openai_chat: None,
+            synced_models: Vec::new(),
+            custom_models: vec![DEFAULT_MODEL.into()],
+            api_key: Some(SecretString::new("sk-ant-t047-test-key-0001")),
+            clear_api_key: false,
+            activate: Some(true),
+            preferred_model: Some(DEFAULT_MODEL.into()),
+        })
+        .await
+        .expect("保存连接配置失败");
+
+    // Turn 1（新建会话绑定工作区）：pure_calc_tool 携带无关 command 不误触高危 Deny，审批升级为 Always 成功
+    let (ch1, stream1) = capture_channel();
+    let ack1 = runtime
+        .send_message(
+            SendMessageInput {
+                session_id: None,
+                content: "第一轮调用纯计算工具".into(),
+                workspace_root: Some(ws.to_string_lossy().into_owned()),
+            },
+            ch1,
+        )
+        .await
+        .expect("Turn 1 启动失败");
+    let req1 = stream1.wait_for_approval(1).await;
+    assert!(matches!(
+        &req1.event,
+        ChatStreamEvent::ApprovalRequested {
+            tool_use_id,
+            risk_level: ApprovalRiskLevelDto::Medium,
+            ..
+        } if tool_use_id == "calc_1"
+    ));
+    let res1 = runtime
+        .resolve_approval(ResolveApprovalInput {
+            session_id: ack1.session_id.clone(),
+            run_id: ack1.run_id.clone(),
+            tool_use_id: "calc_1".into(),
+            decision: ApprovalDecisionDto::Always,
+            reason: None,
+        })
+        .expect("pure_calc_tool 升级 Always 应成功");
+    assert!(res1.resolved);
+    stream1.wait_finished().await;
+    assert_eq!(calc_calls.load(Ordering::SeqCst), 1);
+
+    // Turn 2（已有会话复原工作区）：
+    // - calc_2 应直接由会话 Always 放行，不触发 ApprovalRequested；
+    // - undec_hr 应因未声明工具回退默认命令键被直接 Deny，不触发 ApprovalRequested 且不执行；
+    // - undec_safe 触发唯一一次 ApprovalRequested，拒绝 Always 升级，仅允许 Once。
+    let (ch2, stream2) = capture_channel();
+    let ack2 = runtime
+        .send_message(
+            SendMessageInput {
+                session_id: Some(ack1.session_id.clone()),
+                content: "第二轮复验外部工具策略".into(),
+                workspace_root: None,
+            },
+            ch2,
+        )
+        .await
+        .expect("Turn 2 启动失败");
+    let req2 = stream2.wait_for_approval(1).await;
+    assert!(matches!(
+        &req2.event,
+        ChatStreamEvent::ApprovalRequested {
+            tool_use_id,
+            risk_level: ApprovalRiskLevelDto::Medium,
+            ..
+        } if tool_use_id == "undec_safe"
+    ));
+    let err_always = runtime
+        .resolve_approval(ResolveApprovalInput {
+            session_id: ack2.session_id.clone(),
+            run_id: ack2.run_id.clone(),
+            tool_use_id: "undec_safe".into(),
+            decision: ApprovalDecisionDto::Always,
+            reason: None,
+        })
+        .expect_err("未声明外部工具绝不得升级为 Always");
+    assert_eq!(err_always.code, IpcErrorCode::InvalidInput);
+    assert!(
+        runtime
+            .resolve_approval(ResolveApprovalInput {
+                session_id: ack2.session_id.clone(),
+                run_id: ack2.run_id.clone(),
+                tool_use_id: "undec_safe".into(),
+                decision: ApprovalDecisionDto::Once,
+                reason: None,
+            })
+            .expect("Once 放行应成功")
+            .resolved
+    );
+    let events2 = stream2.wait_finished().await;
+    assert_eq!(
+        events2
+            .iter()
+            .filter(|e| matches!(e.event, ChatStreamEvent::ApprovalRequested { .. }))
+            .count(),
+        1,
+        "Turn 2 应仅对 undec_safe 弹一次审批卡（calc_2 命中 Always 免卡，undec_hr 直接 Deny）"
+    );
+    assert_eq!(calc_calls.load(Ordering::SeqCst), 2);
+    assert_eq!(
+        undeclared_calls.load(Ordering::SeqCst),
+        1,
+        "undec_hr 绝不得被执行，仅 undec_safe 经 Once 后执行 1 次"
+    );
 }

@@ -12,7 +12,7 @@ mod write;
 
 use std::sync::Arc;
 
-use agent_core::Tool;
+use agent_core::{Tool, ToolPolicyMetadata};
 pub use workspace_sandbox::SandboxError;
 
 pub use crate::edit::FileEditTool;
@@ -51,6 +51,17 @@ pub const DEFAULT_LIST_LIMIT: usize = 200;
 /// `file_list` 最大返回条目上限。
 pub const MAX_LIST_LIMIT: usize = 500;
 
+/// 返回全部 4 个内置文件工具的 `(工具名, 声明式策略元数据)` 清单（与 `Tool::policy_metadata` 单源同步）。
+#[must_use]
+pub fn builtin_fs_tool_metadata() -> Vec<(&'static str, ToolPolicyMetadata)> {
+    vec![
+        (TOOL_FILE_READ, FileReadTool::policy_metadata_spec()),
+        (TOOL_FILE_WRITE, FileWriteTool::policy_metadata_spec()),
+        (TOOL_FILE_EDIT, FileEditTool::policy_metadata_spec()),
+        (TOOL_FILE_LIST, FileListTool::policy_metadata_spec()),
+    ]
+}
+
 /// 校验配置并构造全部 4 个内置文件沙箱工具（共享同一份规范化路径边界校验器）。
 ///
 /// # Errors
@@ -71,7 +82,8 @@ mod tests {
     use std::path::Path;
 
     use agent_core::{
-        CancelSource, CancelToken, CoreError, Tool, ToolCallContext, ToolOutput, ToolResultContent,
+        CancelSource, CancelToken, CoreError, PathArgAccess, SessionAlwaysScope, Tool,
+        ToolCallContext, ToolOutput, ToolResultContent,
     };
     use serde_json::{Value, json};
     use tempfile::TempDir;
@@ -81,7 +93,7 @@ mod tests {
     use super::{
         FileEditTool, FileListTool, FileReadTool, FileWriteTool, FsSandboxConfig,
         MAX_READ_OUTPUT_BYTES, MAX_WRITE_BYTES, OutsidePolicy, TOOL_FILE_EDIT, TOOL_FILE_LIST,
-        TOOL_FILE_READ, TOOL_FILE_WRITE, builtin_fs_tools,
+        TOOL_FILE_READ, TOOL_FILE_WRITE, builtin_fs_tool_metadata, builtin_fs_tools,
     };
 
     fn make_call(tool_name: &str, arguments: Value) -> ToolCallContext {
@@ -168,8 +180,11 @@ mod tests {
             ]
         );
 
-        for tool in &tools {
+        let expected_meta = builtin_fs_tool_metadata();
+        assert_eq!(expected_meta.len(), 4);
+        for (tool, (expected_name, expected_policy)) in tools.iter().zip(expected_meta.iter()) {
             let def = tool.definition();
+            assert_eq!(def.name, *expected_name);
             assert_eq!(def.strict, None);
             assert_eq!(def.input_schema["type"], "object");
             let required = def.input_schema["required"]
@@ -180,6 +195,20 @@ mod tests {
                 "工具 `{}` 必须声明 path 为必填参数",
                 def.name
             );
+            let meta = tool.policy_metadata();
+            assert_eq!(&meta, expected_policy);
+            assert!(meta.declared);
+            assert!(meta.command_args.is_empty());
+            assert_eq!(meta.session_always, SessionAlwaysScope::WorkspacePath);
+            assert_eq!(meta.path_args.len(), 1);
+            assert_eq!(meta.path_args[0].key, "path");
+            assert!(meta.path_args[0].required);
+            let expected_access = match def.name.as_str() {
+                TOOL_FILE_READ | TOOL_FILE_LIST => PathArgAccess::Read,
+                TOOL_FILE_WRITE | TOOL_FILE_EDIT => PathArgAccess::Write,
+                other => panic!("未知内置文件工具: {other}"),
+            };
+            assert_eq!(meta.path_args[0].access, expected_access);
         }
 
         let missing = temp.path().join("nonexistent_ws");

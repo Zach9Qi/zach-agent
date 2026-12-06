@@ -568,3 +568,418 @@ fn non_bootstrap_tauri_modules_do_not_reference_storage_sqlite() {
         "src-tauri 业务模块不得直接引用 storage_sqlite（仅 lib.rs 装配存储实例，脱敏改用 security_redact）：{offending:#?}"
     );
 }
+
+// --- G-11：审批运行期作用域禁止硬编码内置工具名字面量、常量或 inspect_default_command_keys 补丁 ---
+
+const BUILTIN_TOOL_LITERALS: &[&str] = &[
+    "file_read",
+    "file_list",
+    "file_write",
+    "file_edit",
+    "terminal_exec",
+];
+
+const APPROVAL_WHITELIST_ASSEMBLY_FN: &str = "append_builtin_tool_default_rules";
+
+const APPROVAL_REQUIRED_RUNTIME_SYMBOLS: &[&str] = &[
+    "SessionApprovalStore",
+    "SessionApprovalHook",
+    "validate_always_upgrade",
+    "is_eligible_for_session_always",
+];
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+enum ApprovalTokKind {
+    Ident(String),
+    StrLit(String),
+    Punct(char),
+}
+
+#[derive(Debug, Clone)]
+struct ApprovalTok {
+    line: usize,
+    kind: ApprovalTokKind,
+}
+
+fn try_parse_raw_string_lit(
+    chars: &[char],
+    start: usize,
+    line: &mut usize,
+) -> Option<(usize, String)> {
+    let mut i = if chars[start] == 'b' {
+        start + 2
+    } else {
+        start + 1
+    };
+    let mut hashes = 0usize;
+    while i < chars.len() && chars[i] == '#' {
+        hashes += 1;
+        i += 1;
+    }
+    if chars.get(i) != Some(&'"') {
+        return None;
+    }
+    i += 1;
+    let body_start = i;
+    while i < chars.len() {
+        if chars[i] == '\n' {
+            *line += 1;
+        }
+        if chars[i] == '"' {
+            let mut matched = 0usize;
+            while matched < hashes && chars.get(i + 1 + matched) == Some(&'#') {
+                matched += 1;
+            }
+            if matched == hashes {
+                let body: String = chars[body_start..i].iter().collect();
+                return Some((i + 1 + hashes, body));
+            }
+        }
+        i += 1;
+    }
+    let body: String = chars[body_start..].iter().collect();
+    Some((chars.len(), body))
+}
+
+fn tokenize_approval_preserving_strings(source: &str) -> Vec<ApprovalTok> {
+    let chars: Vec<char> = source.chars().collect();
+    let len = chars.len();
+    let mut i = 0usize;
+    let mut line = 1usize;
+    let mut block_depth = 0usize;
+    let mut out = Vec::new();
+
+    while i < len {
+        let c = chars[i];
+        if c == '\n' {
+            line += 1;
+            i += 1;
+            continue;
+        }
+        if block_depth > 0 {
+            if c == '/' && chars.get(i + 1) == Some(&'*') {
+                block_depth += 1;
+                i += 2;
+            } else if c == '*' && chars.get(i + 1) == Some(&'/') {
+                block_depth -= 1;
+                i += 2;
+            } else {
+                i += 1;
+            }
+            continue;
+        }
+        if c == '/' && chars.get(i + 1) == Some(&'/') {
+            while i < len && chars[i] != '\n' {
+                i += 1;
+            }
+            continue;
+        }
+        if c == '/' && chars.get(i + 1) == Some(&'*') {
+            block_depth = 1;
+            i += 2;
+            continue;
+        }
+        if (c == 'r' || (c == 'b' && chars.get(i + 1) == Some(&'r')))
+            && let Some((next_i, body)) = try_parse_raw_string_lit(&chars, i, &mut line)
+        {
+            out.push(ApprovalTok {
+                line,
+                kind: ApprovalTokKind::StrLit(body),
+            });
+            i = next_i;
+            continue;
+        }
+        if c == '"' || (c == 'b' && chars.get(i + 1) == Some(&'"')) {
+            let start_line = line;
+            i += if c == 'b' { 2 } else { 1 };
+            let mut body = String::new();
+            while i < len {
+                let ch = chars[i];
+                if ch == '\n' {
+                    line += 1;
+                }
+                if ch == '\\' && i + 1 < len {
+                    let next = chars[i + 1];
+                    if next == '\n' {
+                        line += 1;
+                    }
+                    body.push(next);
+                    i += 2;
+                    continue;
+                }
+                i += 1;
+                if ch == '"' {
+                    break;
+                }
+                body.push(ch);
+            }
+            out.push(ApprovalTok {
+                line: start_line,
+                kind: ApprovalTokKind::StrLit(body),
+            });
+            continue;
+        }
+        if c == '\'' {
+            let char_lit_len = match (chars.get(i + 1), chars.get(i + 2)) {
+                (Some('\\'), _) => chars[i + 2..]
+                    .iter()
+                    .position(|&ch| ch == '\'' || ch == '\n')
+                    .and_then(|p| (chars[i + 2 + p] == '\'').then_some(p + 3)),
+                (Some(ch), Some('\'')) if *ch != '\n' => Some(3),
+                _ => None,
+            };
+            if let Some(skip) = char_lit_len {
+                i += skip;
+                continue;
+            }
+            out.push(ApprovalTok {
+                line,
+                kind: ApprovalTokKind::Punct('\''),
+            });
+            i += 1;
+            continue;
+        }
+        if c.is_whitespace() {
+            i += 1;
+            continue;
+        }
+        if c.is_alphanumeric() || c == '_' {
+            let start = i;
+            while i < len && (chars[i].is_alphanumeric() || chars[i] == '_') {
+                i += 1;
+            }
+            out.push(ApprovalTok {
+                line,
+                kind: ApprovalTokKind::Ident(chars[start..i].iter().collect()),
+            });
+            continue;
+        }
+        out.push(ApprovalTok {
+            line,
+            kind: ApprovalTokKind::Punct(c),
+        });
+        i += 1;
+    }
+
+    out
+}
+
+fn matching_close_approval(toks: &[ApprovalTok], open: usize) -> usize {
+    let (left, right) = match toks[open].kind {
+        ApprovalTokKind::Punct('[') => ('[', ']'),
+        ApprovalTokKind::Punct('(') => ('(', ')'),
+        _ => ('{', '}'),
+    };
+    let mut depth = 0usize;
+    for (idx, tok) in toks.iter().enumerate().skip(open) {
+        if tok.kind == ApprovalTokKind::Punct(left) {
+            depth += 1;
+        } else if tok.kind == ApprovalTokKind::Punct(right) {
+            depth -= 1;
+            if depth == 0 {
+                return idx;
+            }
+        }
+    }
+    toks.len()
+}
+
+fn strip_cfg_test_items(toks: Vec<ApprovalTok>) -> Vec<ApprovalTok> {
+    let mut out = Vec::new();
+    let mut i = 0usize;
+    while i < toks.len() {
+        let is_cfg_test = toks[i].kind == ApprovalTokKind::Punct('#')
+            && toks
+                .get(i + 1)
+                .is_some_and(|t| t.kind == ApprovalTokKind::Punct('['))
+            && toks
+                .get(i + 2)
+                .is_some_and(|t| t.kind == ApprovalTokKind::Ident("cfg".to_owned()))
+            && toks
+                .get(i + 3)
+                .is_some_and(|t| t.kind == ApprovalTokKind::Punct('('))
+            && toks
+                .get(i + 4)
+                .is_some_and(|t| t.kind == ApprovalTokKind::Ident("test".to_owned()))
+            && toks
+                .get(i + 5)
+                .is_some_and(|t| t.kind == ApprovalTokKind::Punct(')'))
+            && toks
+                .get(i + 6)
+                .is_some_and(|t| t.kind == ApprovalTokKind::Punct(']'));
+        if is_cfg_test {
+            i += 7;
+            while i + 1 < toks.len()
+                && toks[i].kind == ApprovalTokKind::Punct('#')
+                && toks[i + 1].kind == ApprovalTokKind::Punct('[')
+            {
+                i = matching_close_approval(&toks, i + 1).saturating_add(1);
+            }
+            while i < toks.len() {
+                if toks[i].kind == ApprovalTokKind::Punct(';') {
+                    i += 1;
+                    break;
+                }
+                if toks[i].kind == ApprovalTokKind::Punct('{') {
+                    i = matching_close_approval(&toks, i).saturating_add(1);
+                    break;
+                }
+                i += 1;
+            }
+            continue;
+        }
+        out.push(toks[i].clone());
+        i += 1;
+    }
+    out
+}
+
+struct ApprovalHardcodingScan {
+    whitelisted_fn_count: usize,
+    seen_runtime_symbols: Vec<String>,
+    violations: Vec<(usize, String)>,
+}
+
+fn scan_approval_runtime_hardcoding(source: &str) -> ApprovalHardcodingScan {
+    let toks = strip_cfg_test_items(tokenize_approval_preserving_strings(source));
+    let mut whitelisted_fn_count = 0usize;
+    let mut seen_runtime_symbols = Vec::new();
+    let mut violations = Vec::new();
+    let mut brace_depth = 0usize;
+    let mut i = 0usize;
+
+    while i < toks.len() {
+        // 仅跳过顶层白名单装配函数 `fn append_builtin_tool_default_rules(...) { ... }`
+        if brace_depth == 0
+            && toks[i].kind == ApprovalTokKind::Ident("fn".to_owned())
+            && toks.get(i + 1).is_some_and(|t| {
+                t.kind == ApprovalTokKind::Ident(APPROVAL_WHITELIST_ASSEMBLY_FN.to_owned())
+            })
+        {
+            whitelisted_fn_count += 1;
+            i += 2;
+            while i < toks.len() && toks[i].kind != ApprovalTokKind::Punct('{') {
+                i += 1;
+            }
+            if i < toks.len() {
+                i = matching_close_approval(&toks, i).saturating_add(1);
+            }
+            continue;
+        }
+
+        match &toks[i].kind {
+            ApprovalTokKind::Punct('{') => brace_depth += 1,
+            ApprovalTokKind::Punct('}') => brace_depth = brace_depth.saturating_sub(1),
+            ApprovalTokKind::StrLit(s) if BUILTIN_TOOL_LITERALS.contains(&s.as_str()) => {
+                violations.push((toks[i].line, format!("\"{s}\"")));
+            }
+            ApprovalTokKind::Ident(id) => {
+                if APPROVAL_REQUIRED_RUNTIME_SYMBOLS.contains(&id.as_str())
+                    && !seen_runtime_symbols.contains(id)
+                {
+                    seen_runtime_symbols.push(id.clone());
+                }
+                if id.starts_with("TOOL_FILE_")
+                    || id == "TOOL_TERMINAL_EXEC"
+                    || id == "TERMINAL_TOOL_NAME"
+                    || id == "inspect_default_command_keys"
+                {
+                    violations.push((toks[i].line, id.clone()));
+                }
+            }
+            _ => {}
+        }
+        i += 1;
+    }
+
+    ApprovalHardcodingScan {
+        whitelisted_fn_count,
+        seen_runtime_symbols,
+        violations,
+    }
+}
+
+#[test]
+fn approval_runtime_hardcoding_detector_catches_violations_and_allows_isolated_assembly() {
+    let bad = "\
+use tool_fs::TOOL_FILE_READ;
+fn append_builtin_tool_default_rules() {
+    let ok = \"terminal_exec\";
+    let _ = TOOL_FILE_WRITE;
+}
+pub fn is_eligible_for_session_always() -> bool {
+    let q = '\"';
+    name == \"terminal_exec\" || name == TOOL_TERMINAL_EXEC
+}
+pub fn validate_always_upgrade() {
+    let _ = r#\"file_write\"#;
+    config.inspect_default_command_keys = false;
+}
+struct SessionApprovalStore;
+impl SessionApprovalStore {
+    fn matches() { let _ = \"file_read\"; }
+}
+struct SessionApprovalHook;
+impl SessionApprovalHook {
+    fn evaluate_decision() { let _ = TERMINAL_TOOL_NAME; }
+}
+";
+    let bad_scan = scan_approval_runtime_hardcoding(bad);
+    assert_eq!(bad_scan.whitelisted_fn_count, 1);
+    assert_eq!(
+        bad_scan.violations,
+        vec![
+            (1, "TOOL_FILE_READ".to_owned()),
+            (8, "\"terminal_exec\"".to_owned()),
+            (8, "TOOL_TERMINAL_EXEC".to_owned()),
+            (11, "\"file_write\"".to_owned()),
+            (12, "inspect_default_command_keys".to_owned()),
+            (16, "\"file_read\"".to_owned()),
+            (20, "TERMINAL_TOOL_NAME".to_owned()),
+        ]
+    );
+
+    let clean = "\
+// 注释允许提及 \"terminal_exec\" 与 TOOL_FILE_READ 与 inspect_default_command_keys
+/* 块注释允许提及 \"file_write\" 与 TOOL_TERMINAL_EXEC */
+fn append_builtin_tool_default_rules() {
+    use tool_fs::{TOOL_FILE_READ, TOOL_FILE_WRITE};
+    let _ = \"terminal_exec\";
+}
+pub fn is_eligible_for_session_always() -> bool { true }
+pub fn validate_always_upgrade() {}
+pub struct SessionApprovalStore;
+pub struct SessionApprovalHook;
+#[cfg(test)]
+mod tests {
+    const X: &str = \"terminal_exec\";
+    const Y: &str = \"file_write\";
+}
+";
+    let clean_scan = scan_approval_runtime_hardcoding(clean);
+    assert_eq!(clean_scan.whitelisted_fn_count, 1);
+    assert!(clean_scan.violations.is_empty());
+}
+
+#[test]
+fn approval_runtime_scope_has_no_hardcoded_builtin_tools_or_command_key_bandaid() {
+    let path = src_dir().join("approval.rs");
+    let text = std::fs::read_to_string(&path).expect("读取 src-tauri/src/approval.rs 失败");
+    let scan = scan_approval_runtime_hardcoding(&text);
+
+    assert_eq!(
+        scan.whitelisted_fn_count, 1,
+        "approval.rs 必须且仅允许 1 个独立装配白名单函数 `{APPROVAL_WHITELIST_ASSEMBLY_FN}`"
+    );
+    for required in APPROVAL_REQUIRED_RUNTIME_SYMBOLS {
+        assert!(
+            scan.seen_runtime_symbols.iter().any(|s| s == required),
+            "运行期审批符号 `{required}` 必须出现在非白名单扫描区域内（防测试空转）"
+        );
+    }
+    assert!(
+        scan.violations.is_empty(),
+        "src-tauri/src/approval.rs 运行期作用域禁止硬编码内置工具名/常量或 inspect_default_command_keys 补丁：{:#?}",
+        scan.violations
+    );
+}

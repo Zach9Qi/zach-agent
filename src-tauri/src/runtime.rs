@@ -30,8 +30,8 @@ use provider_openai_responses::{OpenAiResponsesConfig, OpenAiResponsesProvider};
 use tauri::ipc::Channel;
 
 use crate::approval::{
-    SessionApprovalHook, SessionApprovalStore, build_workspace_tools_and_engine_with_policy,
-    validate_always_upgrade,
+    SessionApprovalHook, SessionApprovalStore,
+    build_workspace_tools_and_engine_with_policy_and_tools, validate_always_upgrade,
 };
 use crate::config::{
     ConnectionStoreConfig, MAX_MAX_STEPS, MIN_MAX_STEPS, ProviderProfileConfig,
@@ -1810,10 +1810,11 @@ impl ChatRuntime {
 
         let (resolved_workspace, bound_bundle) = if is_new_session {
             let bundle = match &new_session_workspace {
-                Some(ws) => Some(build_workspace_tools_and_engine_with_policy(
+                Some(ws) => Some(build_workspace_tools_and_engine_with_policy_and_tools(
                     ws,
                     &policy_snapshot,
                     &self.extra_policy_rules,
+                    &self.tools,
                 )?),
                 None => None,
             };
@@ -1846,10 +1847,11 @@ impl ChatRuntime {
             match session.workspace_root {
                 Some(stored_ws) => {
                     let canonical = validate_and_canonicalize_workspace_root(&stored_ws)?;
-                    let bundle = build_workspace_tools_and_engine_with_policy(
+                    let bundle = build_workspace_tools_and_engine_with_policy_and_tools(
                         &canonical,
                         &policy_snapshot,
                         &self.extra_policy_rules,
+                        &self.tools,
                     )?;
                     (Some(canonical), Some(bundle))
                 }
@@ -1859,16 +1861,10 @@ impl ChatRuntime {
 
         let mut run_tools: Vec<Arc<dyn Tool>> = Vec::new();
         let mut run_hooks: Vec<Arc<dyn Hook>> = Vec::new();
-        if let (Some(canonical_ws), Some((builtin_tools, base_engine))) =
+        if let (Some(canonical_ws), Some((all_tools, base_engine))) =
             (&resolved_workspace, bound_bundle)
         {
-            run_tools.extend(builtin_tools);
-            for extra in &self.tools {
-                let extra_name = extra.definition().name;
-                if !run_tools.iter().any(|t| t.definition().name == extra_name) {
-                    run_tools.push(Arc::clone(extra));
-                }
-            }
+            run_tools.extend(all_tools);
             let approval_hook = Arc::new(SessionApprovalHook::new(
                 session_id.clone(),
                 canonical_ws.clone(),

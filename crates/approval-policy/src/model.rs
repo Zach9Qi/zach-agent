@@ -1,13 +1,13 @@
 //! 审批策略引擎规则模型、配置与错误类型。
 
+use std::collections::BTreeMap;
 use std::fmt;
 use std::path::PathBuf;
 
-use agent_core::{CoreError, RiskLevel, ToolHookDecision};
+use agent_core::{CoreError, RiskLevel, Tool, ToolHookDecision, ToolPolicyMetadata};
+use command_guard::CommandAnalysis;
 use serde::{Deserialize, Serialize};
 use workspace_sandbox::{PathCheckOutcome, SandboxError};
-
-use crate::command::CommandAnalysis;
 
 /// 默认自动识别的路径参数键清单（见 ADR-0009 第 3 节）。
 pub const DEFAULT_PATH_ARG_KEYS: [&str; 10] = [
@@ -204,6 +204,8 @@ pub struct PolicyConfig {
     pub path_tools: Vec<PathToolSpec>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub command_tools: Vec<CommandToolSpec>,
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub tool_metadata: BTreeMap<String, ToolPolicyMetadata>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub denied_path_patterns: Vec<String>,
     #[serde(default = "default_true")]
@@ -226,6 +228,7 @@ impl PolicyConfig {
             rules: Vec::new(),
             path_tools: Vec::new(),
             command_tools: Vec::new(),
+            tool_metadata: BTreeMap::new(),
             denied_path_patterns: Vec::new(),
             inspect_default_path_keys: true,
             inspect_default_command_keys: true,
@@ -262,6 +265,25 @@ impl PolicyConfig {
     pub fn with_command_tool(mut self, spec: CommandToolSpec) -> Self {
         self.command_tools.push(spec);
         self
+    }
+
+    /// 注册单个工具的声明式策略元数据（`declared == true` 时关闭默认猜键回退）。
+    #[must_use]
+    pub fn with_tool_metadata(
+        mut self,
+        tool_name: impl Into<String>,
+        metadata: ToolPolicyMetadata,
+    ) -> Self {
+        self.tool_metadata.insert(tool_name.into(), metadata);
+        self
+    }
+
+    /// 直接从 `agent_core::Tool` 读取工具名与 `Tool::policy_metadata()` 注册策略规格。
+    #[must_use]
+    pub fn with_tool(self, tool: &dyn Tool) -> Self {
+        let name = tool.definition().name;
+        let metadata = tool.policy_metadata();
+        self.with_tool_metadata(name, metadata)
     }
 
     #[must_use]

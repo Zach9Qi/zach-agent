@@ -30,8 +30,9 @@ pub use ir::{
 pub use runtime::{AgentRuntime, NoopStorage, PassThroughContext, TurnRequest};
 pub use secret::SecretString;
 pub use spi::{
-    ApprovalHandler, BoxFuture, BoxStream, Context, ContextInput, CredentialStore, Hook,
-    ModelProvider, ModelStream, PreparedContext, Storage, Tool, ToolCallContext, ToolHookDecision,
+    ApprovalHandler, BoxFuture, BoxStream, CommandArgSpec, Context, ContextInput, CredentialStore,
+    Hook, ModelProvider, ModelStream, PathArgAccess, PathArgSpec, PreparedContext,
+    SessionAlwaysScope, Storage, Tool, ToolCallContext, ToolHookDecision, ToolPolicyMetadata,
     ToolProgress,
 };
 

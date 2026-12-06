@@ -24,7 +24,7 @@ use tempfile::TempDir;
 use tokio::sync::Notify;
 use tool_terminal::{
     MAX_OUTPUT_BYTES, MAX_STREAM_CAPTURE_BYTES, OutsidePolicy, TERMINAL_TOOL_NAME, TerminalConfig,
-    TerminalTool, terminal_command_tool_spec,
+    TerminalTool,
 };
 
 fn make_call(arguments: Value) -> ToolCallContext {
@@ -752,13 +752,13 @@ async fn agent_runtime_with_policy_engine_and_broker_denies_high_risk_and_gates_
     let temp = TempDir::new().expect("创建临时目录失败");
     let workspace = temp.path();
 
+    let terminal_tool =
+        Arc::new(TerminalTool::new(TerminalConfig::new(workspace)).expect("终端工具初始化失败"));
     let policy_cfg = PolicyConfig::new(workspace)
-        .with_command_tool(terminal_command_tool_spec())
+        .with_tool(terminal_tool.as_ref())
         .with_denied_path_pattern("**/.env")
         .with_denied_path_pattern("secrets/**");
     let engine = Arc::new(ApprovalPolicyEngine::new(policy_cfg).expect("策略引擎初始化失败"));
-    let terminal_tool =
-        Arc::new(TerminalTool::new(TerminalConfig::new(workspace)).expect("终端工具初始化失败"));
 
     // 场景 1：高危命令由 Hook 直接 Deny，绝不触发 ApprovalRequested，也不产生副作用
     {

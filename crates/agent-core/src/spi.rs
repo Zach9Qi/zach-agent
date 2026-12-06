@@ -238,10 +238,165 @@ impl fmt::Debug for ToolProgress {
     }
 }
 
+/// 路径参数的访问语义分类。
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum PathArgAccess {
+    /// 只读访问（如读文件、列举目录、设定工作目录）。
+    Read,
+    /// 写入或修改访问（如创建、覆写或局部编辑文件）。
+    Write,
+}
+
+/// 单个路径参数的声明式策略规格。
+#[derive(Debug, Clone, PartialEq, Eq, Hash, Serialize, Deserialize)]
+pub struct PathArgSpec {
+    pub key: String,
+    pub required: bool,
+    pub access: PathArgAccess,
+}
+
+impl PathArgSpec {
+    /// 构造必需路径参数规格。
+    #[must_use]
+    pub fn required(key: impl Into<String>, access: PathArgAccess) -> Self {
+        Self {
+            key: key.into(),
+            required: true,
+            access,
+        }
+    }
+
+    /// 构造可选路径参数规格。
+    #[must_use]
+    pub fn optional(key: impl Into<String>, access: PathArgAccess) -> Self {
+        Self {
+            key: key.into(),
+            required: false,
+            access,
+        }
+    }
+}
+
+const fn default_command_arg_required() -> bool {
+    true
+}
+
+/// 单个命令参数的声明式策略规格。
+#[derive(Debug, Clone, PartialEq, Eq, Hash, Serialize, Deserialize)]
+pub struct CommandArgSpec {
+    /// 承载命令字符串的参数键（例如 `"command"`）。
+    pub key: String,
+    /// 是否为必需参数（默认 `true`）。
+    #[serde(default = "default_command_arg_required")]
+    pub required: bool,
+    /// 可选工作目录参数键（例如 `"cwd"`），省略时仍会核对默认工作区根目录是否命中禁用模式。
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub optional_cwd_key: Option<String>,
+}
+
+impl CommandArgSpec {
+    /// 构造必需命令参数规格。
+    #[must_use]
+    pub fn required(key: impl Into<String>) -> Self {
+        Self {
+            key: key.into(),
+            required: true,
+            optional_cwd_key: None,
+        }
+    }
+
+    /// 构造可选命令参数规格。
+    #[must_use]
+    pub fn optional(key: impl Into<String>) -> Self {
+        Self {
+            key: key.into(),
+            required: false,
+            optional_cwd_key: None,
+        }
+    }
+
+    /// 声明该命令参数关联的可选工作目录参数键。
+    #[must_use]
+    pub fn with_optional_cwd(mut self, cwd_key: impl Into<String>) -> Self {
+        self.optional_cwd_key = Some(cwd_key.into());
+        self
+    }
+}
+
+/// 运行期会话“始终允许”授权的适用作用域。
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum SessionAlwaysScope {
+    /// 禁止升级为会话“始终允许”（fail-closed 默认值）。
+    #[default]
+    Disabled,
+    /// 工作区内路径受控工具：要求本次调用存在至少一个落在工作区内的已校验路径参数。
+    WorkspacePath,
+    /// 命令受控工具：按安全前缀白名单或精确命令字面量授权，并在每次调用时重新词法复检。
+    CommandPrefix,
+    /// 无路径/无命令的纯工具：经非高危审批后按工具名记入会话“始终允许”。
+    ToolName,
+}
+
+/// 工具的声明式审批策略元数据（见 ADR-0020 第 3 节）。
+///
+/// 冻结 fail-closed 默认语义：`ToolPolicyMetadata::default()` 恒返回 `declared: false` 与
+/// `session_always: SessionAlwaysScope::Disabled`，确保未覆写 `Tool::policy_metadata()`
+/// 的外部工具自动回退默认路径/命令键检查且禁止升级为会话“始终允许”。
+#[derive(Debug, Clone, PartialEq, Eq, Default, Serialize, Deserialize)]
+pub struct ToolPolicyMetadata {
+    /// 是否显式声明了参数安全契约；为 `false` 时策略引擎回退默认参数键兜底检查。
+    #[serde(default)]
+    pub declared: bool,
+    /// 显式声明的路径参数规格。
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub path_args: Vec<PathArgSpec>,
+    /// 显式声明的命令参数规格。
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub command_args: Vec<CommandArgSpec>,
+    /// 运行期会话“始终允许”授权作用域。
+    #[serde(default)]
+    pub session_always: SessionAlwaysScope,
+}
+
+impl ToolPolicyMetadata {
+    /// 构造已显式声明策略契约的工具元数据（关闭默认猜键回退）。
+    #[must_use]
+    pub fn declared(
+        path_args: Vec<PathArgSpec>,
+        command_args: Vec<CommandArgSpec>,
+        session_always: SessionAlwaysScope,
+    ) -> Self {
+        Self {
+            declared: true,
+            path_args,
+            command_args,
+            session_always,
+        }
+    }
+
+    /// 构造无路径、无命令参数的纯工具元数据（关闭默认猜键回退）。
+    #[must_use]
+    pub fn pure(session_always: SessionAlwaysScope) -> Self {
+        Self {
+            declared: true,
+            path_args: Vec::new(),
+            command_args: Vec::new(),
+            session_always,
+        }
+    }
+}
+
 /// 工具插件 SPI。
 pub trait Tool: Send + Sync {
     /// 暴露给模型的名称、说明与 JSON Schema。
     fn definition(&self) -> ToolDefinition;
+
+    /// 声明该工具的审批策略元数据（默认返回 fail-closed 的未声明元数据）。
+    fn policy_metadata(&self) -> ToolPolicyMetadata {
+        ToolPolicyMetadata::default()
+    }
 
     /// 执行工具调用；可恢复业务报错返回 `Ok(ToolOutput { is_error: true, .. })`。
     /// 执行期增量输出经 `progress.emit` 上报，最终 `ToolOutput` 仍是发给模型、写进 Trace 的唯一结果。
@@ -366,4 +521,84 @@ pub trait CredentialStore: Send + Sync {
     ) -> BoxFuture<'a, Result<(), CoreError>>;
 
     fn delete_secret<'a>(&'a self, key: &'a str) -> BoxFuture<'a, Result<(), CoreError>>;
+}
+
+#[cfg(test)]
+mod tests {
+    use serde_json::json;
+
+    use super::{
+        BoxFuture, CancelToken, CommandArgSpec, CoreError, PathArgAccess, PathArgSpec,
+        SessionAlwaysScope, Tool, ToolCallContext, ToolDefinition, ToolOutput, ToolPolicyMetadata,
+        ToolProgress,
+    };
+
+    struct DefaultMetadataTool;
+
+    impl Tool for DefaultMetadataTool {
+        fn definition(&self) -> ToolDefinition {
+            ToolDefinition {
+                name: "undeclared_tool".to_owned(),
+                description: "未覆写 policy_metadata 的外部工具".to_owned(),
+                input_schema: json!({ "type": "object" }),
+                strict: None,
+            }
+        }
+
+        fn execute(
+            &self,
+            _call: ToolCallContext,
+            _cancel: CancelToken,
+            _progress: ToolProgress,
+        ) -> BoxFuture<'_, Result<ToolOutput, CoreError>> {
+            Box::pin(std::future::ready(Ok(ToolOutput {
+                content: Vec::new(),
+                is_error: false,
+            })))
+        }
+    }
+
+    #[test]
+    fn default_tool_policy_metadata_is_fail_closed() {
+        let default_meta = ToolPolicyMetadata::default();
+        assert!(!default_meta.declared);
+        assert!(default_meta.path_args.is_empty());
+        assert!(default_meta.command_args.is_empty());
+        assert_eq!(default_meta.session_always, SessionAlwaysScope::Disabled);
+
+        let tool = DefaultMetadataTool;
+        assert_eq!(tool.policy_metadata(), default_meta);
+    }
+
+    #[test]
+    fn declared_and_pure_metadata_constructors_round_trip_serde() {
+        let declared = ToolPolicyMetadata::declared(
+            vec![
+                PathArgSpec::required("file", PathArgAccess::Write),
+                PathArgSpec::optional("cwd", PathArgAccess::Read),
+            ],
+            vec![CommandArgSpec::required("command").with_optional_cwd("cwd")],
+            SessionAlwaysScope::CommandPrefix,
+        );
+        assert!(declared.declared);
+        assert_eq!(declared.path_args.len(), 2);
+        assert_eq!(declared.command_args.len(), 1);
+        assert_eq!(
+            declared.command_args[0].optional_cwd_key.as_deref(),
+            Some("cwd")
+        );
+
+        let pure = ToolPolicyMetadata::pure(SessionAlwaysScope::ToolName);
+        assert!(pure.declared);
+        assert!(pure.path_args.is_empty());
+        assert!(pure.command_args.is_empty());
+        assert_eq!(pure.session_always, SessionAlwaysScope::ToolName);
+
+        for sample in [ToolPolicyMetadata::default(), declared, pure] {
+            let encoded = serde_json::to_string(&sample).expect("序列化 ToolPolicyMetadata 失败");
+            let decoded: ToolPolicyMetadata =
+                serde_json::from_str(&encoded).expect("反序列化 ToolPolicyMetadata 失败");
+            assert_eq!(decoded, sample);
+        }
+    }
 }

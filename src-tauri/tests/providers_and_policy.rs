@@ -937,7 +937,7 @@ async fn persistent_policy_enforces_five_tool_defaults_custom_denied_paths_and_c
     let _ = runtime.session_approvals().insert_grant(
         "sess-1",
         &ws_str,
-        SessionAlwaysGrant::FileTool("file_write".into()),
+        SessionAlwaysGrant::WorkspacePathTool("file_write".into()),
     );
     assert!(runtime.session_approvals().has_any_for_session("sess-1"));
 
@@ -1043,7 +1043,8 @@ async fn persistent_policy_enforces_five_tool_defaults_custom_denied_paths_and_c
     let _ = store.insert_grant(
         "s1",
         &ws_str,
-        SessionAlwaysGrant::TerminalCommands {
+        SessionAlwaysGrant::CommandTool {
+            tool_name: "terminal_exec".into(),
             prefixes: vec![SafeCommandPrefix::GitStatus],
             exact_commands: Vec::new(),
         },
@@ -1217,7 +1218,8 @@ fn property_matrix_blocks_cross_tool_allow_bypasses_for_file_write_and_terminal_
     let _ = store.insert_grant(
         "s1",
         &ws_str,
-        SessionAlwaysGrant::TerminalCommands {
+        SessionAlwaysGrant::CommandTool {
+            tool_name: "terminal_exec".into(),
             prefixes: vec![SafeCommandPrefix::GitStatus],
             exact_commands: vec!["git status".into()],
         },
