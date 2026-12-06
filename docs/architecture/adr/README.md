@@ -28,3 +28,4 @@ updated: 2026-12-06
 | [0017](0017-step-aggregated-turn-timeline.md) | 按步聚合的 Turn 时间轴、流内审批归位与正文投影契约（演进 0011、0012） | accepted |
 | [0018](0018-step-model-timing-and-directional-tokens.md) | 单步模型名、首字/模型计时、ModelFinished 流事件与上下行 Token 契约（演进 0007、0008、0010、0011、0017） | accepted |
 | [0019](0019-live-model-progress-and-structured-step-metrics-ui.md) | 实时模型进度流事件与全链路动态计时、结构化步指标 UI 契约（演进 0010、0015、0017、0018） | accepted |
+| [0020](0020-architecture-boundaries-and-primitives-extraction.md) | 全仓架构边界重组、公共原语下沉与模块化拆分契约 | accepted |
