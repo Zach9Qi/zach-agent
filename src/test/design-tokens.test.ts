@@ -318,6 +318,36 @@ describe("T-006 填充层可分辨度", () => {
   });
 });
 
+describe("T-044 输入舱遮挡渐变", () => {
+  const css = stripComments(CSS);
+
+  // design-guard 只扫 TSX 里的 class token，@utility 块里的渐变没人看管；
+  // 这里把"全站只有一条渐变、且它只能待在 composer-fade 里"钉死。
+  it("全站只有 .composer-fade 一条渐变，且它是画布实色到透明的线性渐变", () => {
+    expect(css.match(/gradient\(/g) ?? []).toHaveLength(1);
+
+    const body = blockBody(css, "@utility composer-fade");
+    expect(body).not.toBeNull();
+    expect(body).toContain("linear-gradient(");
+    expect(body).toContain("var(--surface-canvas)");
+    expect(body).toContain("transparent");
+  });
+
+  it("composer-fade 只出现在输入舱组件与设计样板里，不被当成通用背景铺开", () => {
+    // 测试文件自己会写这个类名做断言，只扫生产源码。
+    const sources = import.meta.glob<string>(
+      ["/src/app/**/*.tsx", "/src/features/**/*.tsx", "/src/lib/ui/**/*.tsx", "!/src/**/*.test.tsx"],
+      { query: "?raw", import: "default", eager: true },
+    );
+    const users = Object.keys(sources).filter((path) => sources[path]?.includes("composer-fade"));
+    expect(users.sort()).toEqual([
+      "/src/features/chat/ChatWorkspace.tsx",
+      // 样板页是 patterns.md 第 6 节的实景对照，必须与生产一致；新增第三处即视为把遮挡层铺开。
+      "/src/features/design-specimen/Workbench.tsx",
+    ]);
+  });
+});
+
 describe("T-042 macOS 风格滚动条", () => {
   const css = stripComments(CSS);
 

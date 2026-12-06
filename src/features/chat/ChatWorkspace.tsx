@@ -447,7 +447,9 @@ export function ChatWorkspace({
       )}
 
       {/* 停靠层整宽铺满：输入舱是悬浮层，正文会从它下方 16px 底缝与阅读列两侧露出半截行，
-          `composer-fade` 把这段区域盖成画布实色并向上渐隐，内容退到输入舱之后。 */}
+          `composer-fade` 把这段区域盖成画布实色并向上渐隐，内容退到输入舱之后。
+          `-top-8` 必须等于上方对话流尾部的 `pb-8`：落底静止时最后一行正好落在渐隐区之外，改一个就得改另一个。
+          遮挡层要排在阅读列之前，否则不透明画布色会盖住输入舱本身。 */}
       <div data-composer-dock className="sticky bottom-0 z-10 w-full">
         <div
           data-composer-fade

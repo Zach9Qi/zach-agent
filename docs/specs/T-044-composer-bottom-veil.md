@@ -35,14 +35,16 @@ task: T-044
 | id | 描述 | 检查命令 |
 |---|---|---|
 | A1 | 停靠层整宽、阅读列收窄、遮挡层存在且 `pointer-events-none` / `aria-hidden` | `bunx vitest run src/features/chat/ChatWorkspace.test.tsx` |
-| A2 | 真实 Chromium 亮/暗双模式：非底部滚动中，输入舱下方条带像素与落底静止条带完全一致；产出 `t044-composer-band-{light,dark}.png` | `bunx playwright test e2e/chat-scroll.spec.ts` |
-| A3 | 门禁全绿（`design-guard` 零未豁免报错，渐变仍只经 `.composer-fade`） | `python harness/bin/hx.py gate` |
+| A2 | 真实 Chromium 亮/暗双模式：非底部滚动中，输入舱底边到画布底边的整条 16px（整宽，含阅读列两侧）像素与落底静止完全一致；遮挡层实测 `background-image` 含 `linear-gradient`、宽度等于画布可视宽、渐隐区伸到输入舱上方 ≥ `16px`；产出 `t044-composer-band-{light,dark}.png` | `bunx playwright test e2e/chat-scroll.spec.ts` |
+| A3 | 门禁全绿（`design-guard` 零未豁免报错）；CSS 侧结构测试锁死“全站只有 `@utility composer-fade` 一条渐变”与“该类只出现在输入舱组件与设计样板” | `python harness/bin/hx.py gate`；`bunx vitest run src/test/design-tokens.test.ts` |
 
 ## 设计要点
 - 渐变经 `@utility` 收口，与 `.surface-glass` 同一套路：TSX 里只出现语义类名 `composer-fade`，装饰性渐变照旧被门禁拦截。
 - 遮挡层的高度写死 `-top-8`，透明度分界用 `calc(100% - 40px)` 而不是百分比：输入舱被草稿撑高时，底缝仍然整条实色，只是渐隐区相对变短。
 - 阅读列必须 `relative` 且排在遮挡层之后，否则绝对定位的遮挡会盖住输入舱本身。
 - `composer-fade` 用 `var(--surface-canvas)` 而非写死白/黑，自动跟随亮暗主题；主画布背景同为 `bg-surface-canvas`，落底时看不出遮挡层边界。
+- 遮挡层的 `-top-8` 与对话流尾部 `pb-8` 必须相等：落底静止时最后一行正好落在渐隐区之外。两处各有一条约束测试，改一个另一个会红。
+- `design-guard` 只管 TSX 里的梯度类名，CSS 侧的“唯一渐变”由 `design-tokens.test.ts` 的 T-044 结构测试兜住；把这条机械化进 `design-guard` 记在 [harness 改进清单](../exec-plans/harness-backlog.md) H-040。
 
 ## 待澄清
 无。

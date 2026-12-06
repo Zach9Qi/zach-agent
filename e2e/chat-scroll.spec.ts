@@ -87,11 +87,12 @@ async function composerBottomBand(page: Page): Promise<{ band: Buffer; height: n
     if (!scroller || !form) throw new Error("缺少主画布滚动容器或输入舱表单");
     const formRect = form.getBoundingClientRect();
     const scrollerRect = scroller.getBoundingClientRect();
+    // 取样带取整宽（含 680px 阅读列两侧的缝）与输入舱底边到画布底边的整条 16px，不留 1-2px 盲区。
     return {
-      x: Math.round(formRect.left),
-      y: Math.round(formRect.bottom) + 1,
-      width: Math.round(formRect.width),
-      height: Math.round(scrollerRect.bottom) - Math.round(formRect.bottom) - 2,
+      x: Math.round(scrollerRect.left),
+      y: Math.round(formRect.bottom),
+      width: Math.round(scroller.clientWidth),
+      height: Math.round(scrollerRect.bottom) - Math.round(formRect.bottom),
     };
   });
   if (clip.height < 8 || clip.width < 8) {
@@ -217,7 +218,8 @@ for (const scheme of ["light", "dark"] as const) {
 
       const scroller = chatScroller(page);
       await expect.poll(() => distanceToBottom(scroller)).toBeLessThanOrEqual(2);
-      // 滚到底时输入舱贴住视口底部（sticky bottom-4 留 16px），下方没有空白滚动区，且无横向溢出。
+      // 滚到底时输入舱贴住视口底部（停靠层 sticky bottom-0，16px 底距由阅读列 pb-4 提供），
+      // 下方没有空白滚动区，且无横向溢出。
       const layout = await measureChatLayout(page);
       expect(layout.gapBelowComposer).toBeGreaterThanOrEqual(0);
       expect(layout.gapBelowComposer).toBeLessThanOrEqual(20);
@@ -507,6 +509,24 @@ for (const scheme of ["light", "dark"] as const) {
       const { band: scrolledBand } = await composerBottomBand(page);
       await page.screenshot({ path: testInfo.outputPath(`t044-composer-band-${scheme}.png`) });
       expect(scrolledBand.equals(blankBand)).toBe(true);
+
+      // 像素带只证明底缝不露字，遮挡形状另用几何量钉住：整宽覆盖、底部实色向上渐隐、渐隐区伸到输入舱上方。
+      const veil = await page.evaluate(() => {
+        const main = document.querySelector("main") as HTMLElement | null;
+        const scroller = main?.parentElement as HTMLElement | null;
+        const form = main?.querySelector("form") as HTMLElement | null;
+        const fade = document.querySelector("[data-composer-fade]") as HTMLElement | null;
+        if (!scroller || !form || !fade) throw new Error("缺少滚动容器、输入舱或遮挡层");
+        return {
+          backgroundImage: getComputedStyle(fade).backgroundImage,
+          veilWidth: fade.getBoundingClientRect().width,
+          scrollerWidth: scroller.clientWidth,
+          fadeAboveComposer: form.getBoundingClientRect().top - fade.getBoundingClientRect().top,
+        };
+      });
+      expect(veil.backgroundImage).toContain("linear-gradient");
+      expect(Math.abs(veil.veilWidth - veil.scrollerWidth)).toBeLessThanOrEqual(1);
+      expect(veil.fadeAboveComposer).toBeGreaterThanOrEqual(16);
     });
   });
 }
