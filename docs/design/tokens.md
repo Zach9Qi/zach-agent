@@ -1,6 +1,6 @@
 ---
 status: active
-updated: 2026-12-03
+updated: 2026-12-06
 ---
 
 # 语义 Token 规范
@@ -148,7 +148,7 @@ T-006 样板页在左栏实景下校准：亮色悬停原为 0.045，合成到 s
 注意：这四个类名与 Tailwind 默认同名档位数值不同（默认 `rounded-md` 为 6px、`rounded-lg` 为 8px），迁移现有组件时按用途重选，不能原样保留。任意圆角括号（`rounded-[14px]`）由门禁拦截。
 
 ### 阴影（全站上限 2 档，静态容器零阴影）
-- `shadow-composer`（仅悬浮输入舱）：
+- `shadow-composer`（仅悬浮输入舱及其正上方的快速回底圆形悬浮按钮）：
   - 亮：`0 2px 10px rgb(0 0 0 / 0.05), 0 0 0 1px rgb(0 0 0 / 0.06)`
   - 暗：`0 4px 16px rgb(0 0 0 / 0.32), 0 0 0 1px rgb(255 255 255 / 0.10)`
 - `shadow-popover`（仅浮层菜单与对话框）：
@@ -162,6 +162,6 @@ T-006 样板页在左栏实景下校准：亮色悬停原为 0.045，合成到 s
 - `ease-apple`（`--ease-apple: cubic-bezier(0.2, 0.8, 0.2, 1)`）
 - `--duration-fast: 140ms`（hover、按压、小图标显隐），类名写 `duration-140`
 - `--duration-base: 180ms`（步骤时间轴展开/收折、审批卡入场、侧栏收折），类名写 `duration-180`
-- `animate-breathe`（`--animate-breathe: breathe 2.4s ease-in-out infinite`，关键帧只改 `opacity`：`1 → 0.35 → 1`）：全站唯一循环动画，仅用于时间轴运行态的 `6px` 指示点。
+- `animate-breathe`（`--animate-breathe: breathe 2.4s ease-in-out infinite`，关键帧只改 `opacity`：`1 → 0.35 → 1`）：全站唯一循环动画，用于运行态 `6px` 指示点（时间轴与侧栏活跃会话）以及运行中的快速回底按钮图标。
 - `motion` 弹簧参数基线：`{ type: "spring", stiffness: 420, damping: 36 }`（零过冲），引入 `motion` 前不生效。
 - `@media (prefers-reduced-motion: reduce)`：过渡压缩至 `0.01ms`，`animate-breathe` 改为 `animation: none`（静态圆点）。

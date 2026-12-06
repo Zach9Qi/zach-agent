@@ -1,5 +1,5 @@
 import { act, fireEvent, render, screen } from "@testing-library/react";
-import { useCallback } from "react";
+import { useCallback, useEffect } from "react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 import { useStickToBottom, WHEEL_SETTLE_MS } from "./use-stick-to-bottom";
@@ -35,6 +35,12 @@ function fireContentResize() {
   }
 }
 
+function fireResizeFor(target: Element) {
+  for (const { callback, targets } of [...observers]) {
+    if (targets.includes(target)) callback([], {} as ResizeObserver);
+  }
+}
+
 function attachGeometry(el: HTMLElement, geometry: Geometry) {
   Object.defineProperty(el, "scrollHeight", { configurable: true, get: () => geometry.scrollHeight });
   Object.defineProperty(el, "clientHeight", { configurable: true, get: () => geometry.clientHeight });
@@ -42,8 +48,19 @@ function attachGeometry(el: HTMLElement, geometry: Geometry) {
 
 const geometry: Geometry = { scrollHeight: 1000, clientHeight: 400 };
 
-function Harness({ resetKey, mounted = true }: { resetKey: string; mounted?: boolean }) {
-  const { scrollRef, contentRef, pinToBottom } = useStickToBottom(resetKey);
+function Harness({
+  resetKey,
+  mounted = true,
+  onRender,
+}: {
+  resetKey: string;
+  mounted?: boolean;
+  onRender?: (snapshot: { isAtBottom: boolean; scrollRef: unknown; contentRef: unknown; pinToBottom: unknown }) => void;
+}) {
+  const { scrollRef, contentRef, pinToBottom, isAtBottom } = useStickToBottom(resetKey);
+  useEffect(() => {
+    onRender?.({ isAtBottom, scrollRef, contentRef, pinToBottom });
+  });
   const attachScroller = useCallback(
     (el: HTMLDivElement | null) => {
       if (el) attachGeometry(el, geometry);
@@ -56,6 +73,7 @@ function Harness({ resetKey, mounted = true }: { resetKey: string; mounted?: boo
       <button type="button" onClick={pinToBottom}>
         回到底部
       </button>
+      <span data-testid="at-bottom">{String(isAtBottom)}</span>
       {mounted && (
         <div data-testid="scroller" ref={attachScroller}>
           <div ref={contentRef}>
@@ -67,6 +85,12 @@ function Harness({ resetKey, mounted = true }: { resetKey: string; mounted?: boo
       )}
     </>
   );
+}
+
+function isAtBottomFlag(container: HTMLElement): boolean {
+  const el = container.querySelector<HTMLElement>('[data-testid="at-bottom"]');
+  if (!el) throw new Error("缺少贴底状态标记");
+  return el.textContent === "true";
 }
 
 function scroller(container: HTMLElement): HTMLElement {
@@ -524,5 +548,175 @@ describe("useStickToBottom", () => {
     vi.stubGlobal("ResizeObserver", undefined);
     const { container } = render(<Harness resetKey="s1" />);
     expect(scroller(container).scrollTop).toBe(1000);
+    expect(isAtBottomFlag(container)).toBe(true);
+  });
+
+  it("离开底部时 isAtBottom 切为 false，连续上翻不重复渲染，滚回底部与 pinToBottom 恢复 true", () => {
+    const snapshots: { isAtBottom: boolean; scrollRef: unknown; contentRef: unknown; pinToBottom: unknown }[] = [];
+    const { container } = render(<Harness resetKey="s1" onRender={(s) => snapshots.push(s)} />);
+    const el = scroller(container);
+    expect(isAtBottomFlag(container)).toBe(true);
+    const initialRenders = snapshots.length;
+
+    userScrollTo(el, 200);
+    expect(isAtBottomFlag(container)).toBe(false);
+    expect(snapshots.length).toBe(initialRenders + 1);
+
+    // 连续向上/向下滚动但仍离底超过阈值，不应触发额外重渲染。
+    userScrollTo(el, 150);
+    userScrollTo(el, 100);
+    userScrollTo(el, 300);
+    expect(isAtBottomFlag(container)).toBe(false);
+    expect(snapshots.length).toBe(initialRenders + 1);
+
+    // 滚回距底阈值内恢复 true。
+    userScrollTo(el, 1000 - 400 - 20);
+    expect(isAtBottomFlag(container)).toBe(true);
+    expect(snapshots.length).toBe(initialRenders + 2);
+
+    // 再次上翻后点击 pinToBottom 立即恢复 true 并重新跟随增长，且回调引用保持稳定。
+    userScrollTo(el, 100);
+    expect(isAtBottomFlag(container)).toBe(false);
+    act(() => pinTo(container));
+    expect(isAtBottomFlag(container)).toBe(true);
+    expect(el.scrollTop).toBe(1000);
+    geometry.scrollHeight = 1500;
+    act(() => fireContentResize());
+    expect(el.scrollTop).toBe(1500);
+    expect(isAtBottomFlag(container)).toBe(true);
+
+    const first = snapshots[0];
+    expect(snapshots.every((s) => s.scrollRef === first?.scrollRef)).toBe(true);
+    expect(snapshots.every((s) => s.contentRef === first?.contentRef)).toBe(true);
+    expect(snapshots.every((s) => s.pinToBottom === first?.pinToBottom)).toBe(true);
+  });
+
+  it("滚轮暂停确认窗口内（手势锁定、主画布未动）isAtBottom 保持 true 不误闪，确认上移后才切为 false", () => {
+    vi.useFakeTimers();
+    try {
+      const { container, getByTestId } = render(<Harness resetKey="s1" />);
+      const el = scroller(container);
+      attachInnerGeometry(container, 0);
+
+      // 内层已到顶时上滚进入 150ms 暂停窗口，主画布未动期间 isAtBottom 不应闪烁。
+      fireEvent.wheel(getByTestId("inner-text"), { deltaY: -40 });
+      expect(isAtBottomFlag(container)).toBe(true);
+      geometry.scrollHeight = 1400;
+      act(() => fireContentResize());
+      expect(isAtBottomFlag(container)).toBe(true);
+
+      act(() => vi.advanceTimersByTime(WHEEL_SETTLE_MS));
+      expect(isAtBottomFlag(container)).toBe(true);
+      expect(el.scrollTop).toBe(1400);
+
+      // 真实上翻：scroll 确认后立即切为 false。
+      fireEvent.wheel(el, { deltaY: -40 });
+      expect(isAtBottomFlag(container)).toBe(true);
+      userScrollTo(el, 400);
+      expect(isAtBottomFlag(container)).toBe(false);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it("滚轮暂停期间收缩钳制下调基线，迟到的钳制 scroll 不让 isAtBottom 误闪", () => {
+    vi.useFakeTimers();
+    try {
+      geometry.scrollHeight = 1600;
+      const { container, getByTestId } = render(<Harness resetKey="s1" />);
+      const el = scroller(container);
+      clampScrollTop(el);
+      act(() => pinTo(container));
+      fireEvent.scroll(el);
+      attachInnerGeometry(container, 0);
+
+      fireEvent.wheel(getByTestId("inner-text"), { deltaY: -40 });
+      geometry.scrollHeight = 1300;
+      expect(el.scrollTop).toBe(900);
+      act(() => fireContentResize());
+      geometry.scrollHeight = 1400;
+      fireEvent.scroll(el);
+      expect(isAtBottomFlag(container)).toBe(true);
+
+      act(() => vi.advanceTimersByTime(WHEEL_SETTLE_MS));
+      expect(isAtBottomFlag(container)).toBe(true);
+      expect(el.scrollTop).toBe(1000);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it("滚轮暂停窗口到期时主画布已低于基线且离底超过阈值（无 scroll 事件），isAtBottom 切为 false", () => {
+    vi.useFakeTimers();
+    try {
+      const { container } = render(<Harness resetKey="s1" />);
+      const el = scroller(container);
+      expect(isAtBottomFlag(container)).toBe(true);
+
+      fireEvent.wheel(el, { deltaY: -40 });
+      expect(isAtBottomFlag(container)).toBe(true);
+      el.scrollTop = 200;
+      act(() => vi.advanceTimersByTime(WHEEL_SETTLE_MS));
+      expect(isAtBottomFlag(container)).toBe(false);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it("切换会话与重挂后 isAtBottom 重置为 true", () => {
+    const { container, rerender } = render(<Harness resetKey="s1" />);
+    userScrollTo(scroller(container), 100);
+    expect(isAtBottomFlag(container)).toBe(false);
+
+    rerender(<Harness resetKey="s2" />);
+    expect(isAtBottomFlag(container)).toBe(true);
+
+    userScrollTo(scroller(container), 100);
+    expect(isAtBottomFlag(container)).toBe(false);
+    rerender(<Harness resetKey="s2" mounted={false} />);
+    rerender(<Harness resetKey="s2" mounted={true} />);
+    expect(isAtBottomFlag(container)).toBe(true);
+  });
+
+  it("解除跟随后内容收折或容器变高使距底落入阈值内，isAtBottom 恢复 true；再度长高时重回 false 且不拉回底", () => {
+    const { container } = render(<Harness resetKey="s1" />);
+    const el = scroller(container);
+    clampScrollTop(el);
+    act(() => pinTo(container));
+    fireEvent.scroll(el);
+
+    userScrollTo(el, 200);
+    expect(isAtBottomFlag(container)).toBe(false);
+
+    // 内容收折，最大 scrollTop 恰为 200（scrollTop 未变化，不会派发 scroll 事件）。
+    geometry.scrollHeight = 600;
+    act(() => fireContentResize());
+    expect(isAtBottomFlag(container)).toBe(true);
+
+    // 之后内容再度长高：用户此前已解除跟随，视图停在 200 不被强拉回底，isAtBottom 重新切为 false。
+    geometry.scrollHeight = 1100;
+    act(() => fireContentResize());
+    expect(el.scrollTop).toBe(200);
+    expect(isAtBottomFlag(container)).toBe(false);
+
+    // 窗口变高使滚动容器 clientHeight 足以覆盖剩余内容：仅触发滚动容器自身 RO 即隐藏按钮。
+    geometry.clientHeight = 900;
+    act(() => fireResizeFor(el));
+    expect(isAtBottomFlag(container)).toBe(true);
+  });
+
+  it("贴底态下窗口变矮（仅滚动容器 RO 触发）时继续保持贴底", () => {
+    geometry.scrollHeight = 1600;
+    geometry.clientHeight = 600;
+    const { container } = render(<Harness resetKey="s1" />);
+    const el = scroller(container);
+    clampScrollTop(el);
+    act(() => pinTo(container));
+    expect(el.scrollTop).toBe(1000);
+
+    geometry.clientHeight = 400;
+    act(() => fireResizeFor(el));
+    expect(el.scrollTop).toBe(1200);
+    expect(isAtBottomFlag(container)).toBe(true);
   });
 });
