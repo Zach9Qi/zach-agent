@@ -66,7 +66,7 @@
       {
         "id": "m-a1",
         "role": "assistant",
-        "content": "配置正常",
+        "content": "先检查 README 与环境。\n\n已完成工具读取。\n\n配置正常",
         "status": "completed",
         "usage": {
           "inputTokens": 250,
@@ -87,6 +87,7 @@
             },
             "thinkingText": "先读 README",
             "hasRedactedThinking": true,
+            "text": "先检查 README 与环境。\n\n已完成工具读取。",
             "toolCalls": [
               {
                 "toolUseId": "tu-1",
@@ -140,6 +141,7 @@
               "inputTokens": 150,
               "outputTokens": 30
             },
+            "text": "配置正常",
             "toolCalls": [],
             "status": "completed"
           }

@@ -1680,8 +1680,8 @@ fn project_session_detail_excludes_tool_results_opaque_and_all_secret_patterns()
     let fallback = &detail.messages[2].steps;
     assert_eq!(
         fallback.len(),
-        1,
-        "仅含推理/工具块的 m-a1 合成兜底步骤，纯文本 m-a2 不合成"
+        2,
+        "m-a1 合成兜底步骤后 steps 非空，尾部纯文本 m-a2 亦合成兜底步骤承载正文（ADR-0017）"
     );
     assert_eq!(fallback[0].id, "m-a1:step");
     assert_eq!(fallback[0].duration_ms, None);
@@ -1691,6 +1691,7 @@ fn project_session_detail_excludes_tool_results_opaque_and_all_secret_patterns()
         Some("思考过程不应混入正文")
     );
     assert_eq!(fallback[0].has_redacted_thinking, Some(true));
+    assert_eq!(fallback[0].text.as_deref(), Some("正在分析配置"));
     assert_eq!(fallback[0].tool_calls.len(), 1);
     assert_eq!(fallback[0].tool_calls[0].tool_use_id, "tu-secret");
     assert_eq!(fallback[0].tool_calls[0].arguments["api_key"], "[REDACTED]");
@@ -1698,6 +1699,15 @@ fn project_session_detail_excludes_tool_results_opaque_and_all_secret_patterns()
         fallback[0].tool_calls[0].status,
         ToolCallStatusDto::Completed
     );
+    assert_eq!(fallback[1].id, "m-a2:step");
+    assert_eq!(fallback[1].step_index, 1);
+    assert_eq!(fallback[1].duration_ms, None);
+    assert_eq!(fallback[1].status, TraceStepStatusDto::Completed);
+    assert_eq!(
+        fallback[1].text.as_deref(),
+        Some("已核验完成，未发现异常。")
+    );
+    assert!(fallback[1].tool_calls.is_empty());
     assert!(detail.messages[2].usage.is_none(), "无 Trace 不合成用量");
 
     assert_eq!(detail.messages[4].role, ChatMessageRoleDto::Assistant);
@@ -1799,6 +1809,10 @@ fn golden_steps_inputs() -> (SessionRecord, Vec<StoredMessage>, Vec<TraceEntry>)
                         item_id: None,
                     }),
                 },
+                ContentBlock::Text { text: "".into() },
+                ContentBlock::Text {
+                    text: "先检查 README 与环境。".into(),
+                },
                 ContentBlock::ToolUse {
                     id: "tu-1".into(),
                     name: "read_file".into(),
@@ -1808,6 +1822,9 @@ fn golden_steps_inputs() -> (SessionRecord, Vec<StoredMessage>, Vec<TraceEntry>)
                     id: "tu-2".into(),
                     name: "run_cmd".into(),
                     input: secret_args.clone(),
+                },
+                ContentBlock::Text {
+                    text: "已完成工具读取。".into(),
                 },
             ],
         ),
@@ -1988,7 +2005,10 @@ fn session_detail_with_trace_steps_matches_shared_golden_fixture_without_secrets
 
     let assistant = &detail.messages[1];
     assert_eq!(assistant.id, "m-a1");
-    assert_eq!(assistant.content, "配置正常");
+    assert_eq!(
+        assistant.content,
+        "先检查 README 与环境。\n\n已完成工具读取。\n\n配置正常"
+    );
     assert_eq!(assistant.status, Some(RunFinishedOutcomeDto::Completed));
     assert_eq!(
         assistant.usage,
@@ -2005,19 +2025,26 @@ fn session_detail_with_trace_steps_matches_shared_golden_fixture_without_secrets
         Some("先读 README")
     );
     assert_eq!(assistant.steps[0].has_redacted_thinking, Some(true));
+    assert_eq!(
+        assistant.steps[0].text.as_deref(),
+        Some("先检查 README 与环境。\n\n已完成工具读取。")
+    );
     assert_eq!(assistant.steps[0].tool_calls.len(), 2);
     assert_eq!(
         assistant.steps[0].tool_calls[1].status,
         ToolCallStatusDto::Error
     );
     assert_eq!(assistant.steps[1].thinking_text, None);
+    assert_eq!(assistant.steps[1].text.as_deref(), Some("配置正常"));
 
-    // 第 2 回合仅有失败 Trace、无 Assistant 消息：以 Trace 标量独立生成步骤并标记失败。
+    // 第 2 回合仅有失败 Trace、无 Assistant 消息：以 Trace 标量独立生成步骤并标记失败，省略 text。
     let failed = &detail.messages[3];
     assert_eq!(failed.id, "run-h:step:0");
     assert_eq!(failed.content, "");
     assert_eq!(failed.status, Some(RunFinishedOutcomeDto::Failed));
     assert_eq!(failed.steps[0].status, TraceStepStatusDto::Failed);
+    assert_eq!(failed.steps[0].text, None);
+    assert!(value["messages"][3]["steps"][0].get("text").is_none());
     assert!(
         failed.steps[0]
             .error
@@ -2026,11 +2053,13 @@ fn session_detail_with_trace_steps_matches_shared_golden_fixture_without_secrets
             .contains("上游拒绝")
     );
 
-    // 第 3 回合：执行中被停止的工具投影为 cancelled，状态与出参 isError（仍为 true）无关。
+    // 第 3 回合：执行中被停止的工具投影为 cancelled，状态与出参 isError（仍为 true）无关，且无文本时省略 text。
     let cancelled = &detail.messages[5];
     assert_eq!(cancelled.id, "m-a3");
     assert_eq!(cancelled.status, Some(RunFinishedOutcomeDto::Cancelled));
     assert_eq!(cancelled.steps[0].status, TraceStepStatusDto::Cancelled);
+    assert_eq!(cancelled.steps[0].text, None);
+    assert!(value["messages"][5]["steps"][0].get("text").is_none());
     let cancelled_call = &cancelled.steps[0].tool_calls[0];
     assert_eq!(cancelled_call.status, ToolCallStatusDto::Cancelled);
     assert!(cancelled_call.output.as_ref().is_some_and(|o| o.is_error));
@@ -2451,7 +2480,294 @@ fn step_alignment_never_lets_an_unpersisted_failed_step_steal_a_later_retry_mess
     let ids_none: Vec<&str> = steps_none.iter().map(|s| s.id.as_str()).collect();
     assert_eq!(ids_none, vec!["a:step:0", "b:step:0"]);
     assert_eq!(steps_none[0].thinking_text, None);
+    assert_eq!(steps_none[0].text, None);
     assert_eq!(steps_none[1].thinking_text.as_deref(), Some("B思考"));
+}
+
+#[test]
+fn step_text_projection_covers_multiblock_retries_single_step_and_redaction_boundary() {
+    // 1. 2 步正常工具回合 + 单步多 Text 块空块过滤 + 示例代码免脱敏与秘密严格脱敏。
+    let example_text =
+        "示例请求头：Authorization: Bearer example_token\n配置：{\"api_key\": \"demo\"}";
+    let messages = vec![
+        user_q("u0", 0),
+        stored(
+            "a0",
+            1,
+            Role::Assistant,
+            vec![
+                ContentBlock::Thinking {
+                    text: "排查 sk-ant-api03-THINKINGSECRET99".into(),
+                    opaque: None,
+                },
+                ContentBlock::Text { text: "".into() },
+                ContentBlock::Text {
+                    text: "第一段".into(),
+                },
+                ContentBlock::ToolUse {
+                    id: "tu-1".into(),
+                    name: "read_file".into(),
+                    input: json!({ "path": "a.rs", "api_key": "sk-ant-api03-ARGSECRET99" }),
+                },
+                ContentBlock::Text {
+                    text: "第二段".into(),
+                },
+            ],
+        ),
+        stored(
+            "t0",
+            2,
+            Role::Tool,
+            vec![ContentBlock::ToolResult {
+                tool_use_id: "tu-1".into(),
+                content: vec![ToolResultContent::Text(
+                    "ghp_ToolResultLeak0123456789abcdefAB".into(),
+                )],
+                is_error: false,
+            }],
+        ),
+        stored(
+            "a1",
+            3,
+            Role::Assistant,
+            vec![ContentBlock::Text {
+                text: example_text.into(),
+            }],
+        ),
+        // 回合 2：单步纯文本问答（带 TraceEntry）。
+        user_q("u1", 4),
+        stored(
+            "a2",
+            5,
+            Role::Assistant,
+            vec![ContentBlock::Text {
+                text: "答案".into(),
+            }],
+        ),
+        // 回合 3：首跑未落盘失败（工具不匹配 + stop=None）后同回合重试成功，失败步不得偷取正文。
+        user_q("u2", 6),
+        stored(
+            "a3",
+            7,
+            Role::Assistant,
+            vec![
+                ContentBlock::Text {
+                    text: "重试中执行工具".into(),
+                },
+                ContentBlock::ToolUse {
+                    id: "tu-retry".into(),
+                    name: "read_file".into(),
+                    input: json!({ "path": "b.rs" }),
+                },
+            ],
+        ),
+        stored(
+            "t3",
+            8,
+            Role::Tool,
+            vec![ContentBlock::ToolResult {
+                tool_use_id: "tu-retry".into(),
+                content: vec![ToolResultContent::Text("ok".into())],
+                is_error: false,
+            }],
+        ),
+        stored(
+            "a4",
+            9,
+            Role::Assistant,
+            vec![ContentBlock::Text { text: "".into() }],
+        ),
+    ];
+
+    let mut t0_trace = trace_from(&TraceSpec {
+        run: "r1",
+        turn: 0,
+        step: 0,
+        status: TraceStepStatus::Completed,
+        stop: Some(StopReason::ToolUse),
+        tool_use_ids: &[],
+        created: 10,
+    });
+    t0_trace.tool_calls = vec![TraceToolRecord {
+        tool_use_id: "tu-1".into(),
+        tool_name: "read_file".into(),
+        arguments: json!({ "path": "a.rs", "api_key": "sk-ant-api03-ARGSECRET99" }),
+        output: text_output("ghp_ToolResultLeak0123456789abcdefAB", false),
+        duration_ms: 5,
+        status: TraceToolStatus::Completed,
+    }];
+    let mut retry_fail_none = trace_from(&TraceSpec {
+        run: "r3-a",
+        turn: 6,
+        step: 0,
+        status: TraceStepStatus::Failed,
+        stop: None,
+        tool_use_ids: &[],
+        created: 40,
+    });
+    retry_fail_none.error = Some("拒绝 sk-ant-api03-ERRSECRET99".into());
+
+    let traces = vec![
+        t0_trace,
+        trace_from(&TraceSpec {
+            run: "r1",
+            turn: 0,
+            step: 1,
+            status: TraceStepStatus::Completed,
+            stop: Some(StopReason::EndTurn),
+            tool_use_ids: &[],
+            created: 20,
+        }),
+        trace_from(&TraceSpec {
+            run: "r2",
+            turn: 4,
+            step: 0,
+            status: TraceStepStatus::Completed,
+            stop: Some(StopReason::EndTurn),
+            tool_use_ids: &[],
+            created: 30,
+        }),
+        retry_fail_none,
+        trace_from(&TraceSpec {
+            run: "r3-b",
+            turn: 6,
+            step: 0,
+            status: TraceStepStatus::Failed,
+            stop: Some(StopReason::ToolUse),
+            tool_use_ids: &["tu-lost"],
+            created: 45,
+        }),
+        trace_from(&TraceSpec {
+            run: "r3-c",
+            turn: 6,
+            step: 0,
+            status: TraceStepStatus::Completed,
+            stop: Some(StopReason::ToolUse),
+            tool_use_ids: &["tu-retry"],
+            created: 50,
+        }),
+        trace_from(&TraceSpec {
+            run: "r3-c",
+            turn: 6,
+            step: 1,
+            status: TraceStepStatus::Completed,
+            stop: Some(StopReason::EndTurn),
+            tool_use_ids: &[],
+            created: 60,
+        }),
+    ];
+
+    let detail = project_session_detail(plain_session(), &messages, &traces, false);
+    let value = serde_json::to_value(&detail).unwrap();
+
+    // 回合 1：多块过滤空串并按 "\n\n" 连接；示例代码原样保留，推理/工具/错误严格脱敏。
+    let turn1 = &detail.messages[1];
+    assert_eq!(turn1.steps.len(), 2);
+    assert_eq!(turn1.steps[0].text.as_deref(), Some("第一段\n\n第二段"));
+    assert_eq!(turn1.steps[1].text.as_deref(), Some(example_text));
+    assert_eq!(turn1.content, format!("第一段\n\n第二段\n\n{example_text}"));
+    assert_eq!(
+        turn1.steps[0].thinking_text.as_deref(),
+        Some("排查 [REDACTED]")
+    );
+    assert_eq!(
+        turn1.steps[0].tool_calls[0].arguments["api_key"],
+        "[REDACTED]"
+    );
+    let tool_out = match &turn1.steps[0].tool_calls[0]
+        .output
+        .as_ref()
+        .unwrap()
+        .content[0]
+    {
+        ToolResultContentDto::Text { text } => text.as_str(),
+        ToolResultContentDto::Image { .. } => "",
+    };
+    assert_eq!(tool_out, "[REDACTED]");
+
+    // 回合 2：单步纯文本带 TraceEntry。
+    let turn2 = &detail.messages[3];
+    assert_eq!(turn2.steps.len(), 1);
+    assert_eq!(turn2.steps[0].text.as_deref(), Some("答案"));
+    assert!(turn2.steps[0].tool_calls.is_empty());
+
+    // 回合 3：两次未落盘失败步均不得偷取重试正文，空文本步省略 text。
+    let turn3 = &detail.messages[5];
+    assert_eq!(turn3.steps.len(), 4);
+    assert_eq!(turn3.steps[0].text, None);
+    assert_eq!(turn3.steps[0].error.as_deref(), Some("拒绝 [REDACTED]"));
+    assert_eq!(turn3.steps[1].text, None);
+    assert_eq!(turn3.steps[2].text.as_deref(), Some("重试中执行工具"));
+    assert_eq!(turn3.steps[3].text, None);
+    assert!(value["messages"][5]["steps"][0].get("text").is_none());
+    assert!(value["messages"][5]["steps"][1].get("text").is_none());
+    assert!(value["messages"][5]["steps"][3].get("text").is_none());
+
+    let serialized = serde_json::to_string(&detail).unwrap();
+    for leak in [
+        "sk-ant-api03-THINKINGSECRET99",
+        "sk-ant-api03-ARGSECRET99",
+        "sk-ant-api03-ERRSECRET99",
+        "ghp_ToolResultLeak0123456789abcdefAB",
+    ] {
+        assert!(!serialized.contains(leak), "投影泄露敏感值 `{leak}`");
+    }
+
+    // 2. 无 Trace 回合边界：单条纯文本不合成 steps；工具步后跟空文本消息亦不合成多余空步。
+    let legacy_single = project_session_detail(
+        plain_session(),
+        &[
+            user_q("lu0", 0),
+            stored(
+                "la0",
+                1,
+                Role::Assistant,
+                vec![ContentBlock::Text {
+                    text: "仅单条纯文本".into(),
+                }],
+            ),
+        ],
+        &[],
+        false,
+    );
+    assert!(legacy_single.messages[1].steps.is_empty());
+    let legacy_single_val = serde_json::to_value(&legacy_single).unwrap();
+    assert!(legacy_single_val["messages"][1].get("steps").is_none());
+
+    let legacy_empty_tail = project_session_detail(
+        plain_session(),
+        &[
+            user_q("lu1", 0),
+            stored(
+                "la1",
+                1,
+                Role::Assistant,
+                vec![
+                    ContentBlock::Text {
+                        text: "先查".into(),
+                    },
+                    ContentBlock::ToolUse {
+                        id: "tu-l".into(),
+                        name: "read_file".into(),
+                        input: json!({ "path": "c.rs" }),
+                    },
+                ],
+            ),
+            stored(
+                "la2",
+                2,
+                Role::Assistant,
+                vec![ContentBlock::Text { text: "".into() }],
+            ),
+        ],
+        &[],
+        false,
+    );
+    assert_eq!(legacy_empty_tail.messages[1].steps.len(), 1);
+    assert_eq!(
+        legacy_empty_tail.messages[1].steps[0].text.as_deref(),
+        Some("先查")
+    );
 }
 
 #[test]

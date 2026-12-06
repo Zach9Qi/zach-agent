@@ -256,6 +256,7 @@ export interface TraceStepDto {
   usage?: TokenUsageDto;
   thinkingText?: string;
   hasRedactedThinking?: boolean;
+  text?: string;
   toolCalls: TraceToolCallDto[];
   error?: string;
   status: TraceStepStatus;
