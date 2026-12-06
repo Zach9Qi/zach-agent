@@ -28,7 +28,7 @@ task: T-047
     - `src-tauri/src/approval.rs` 移除 `inspect_default_command_keys = false` 补丁与运行期硬编码工具名分支（`SessionApprovalStore`/`SessionApprovalHook`/`validate_always_upgrade`/`is_eligible_for_session_always` 全部由 `ToolPolicyMetadata` 与 `SessionAlwaysScope` 驱动；仅在读取冻结 IPC `BuiltinToolDefaultsDto` 构造默认规则的装配层保留 5 个默认开关映射）；
     - 保持 `ADR-0013` §3 第 4 条的 `src-tauri/src/policy_config.rs` 既有 5 个受控内置工具校验行为不变（不破坏既有安全单测 `blocks_cross_tool_allow_bypass_outside_allow_and_reserved_prefixes`）。
   - 新增带正/负向样例自检（`ADR-0003`）的结构测试（对应 [mechanical-guards.md](../quality/mechanical-guards.md) `G-01`、`G-07`、`G-11`）：
-    - 锁定 `command-guard` 零 `agent-core`/DB/HTTP/Tauri 依赖、`tool-terminal` 生产 `[dependencies]` 闭包与 `src/` 去注释源码零 `approval-policy`；
+    - 锁定 `command-guard` 生产依赖（含 `[target.*.dependencies]`）零 `agent-core`/DB/HTTP/Tauri 依赖、`tool-terminal` 生产依赖（含 `[target.*.dependencies]`）闭包与 `src/` 去注释源码零 `approval-policy`；
     - 锁定除 `command-guard` 外不再定义 `fn has_unquoted_redirection_or_wildcard*`；
     - 锁定 `crates/approval-policy/src/` 全部生产代码与 `src-tauri/src/approval.rs` 运行期决策/会话豁免作用域内禁止出现内置工具名字面量或 `TOOL_FILE_*`/`TOOL_TERMINAL_EXEC` 常量分支。
   - 同步更新 `docs/architecture/overview.md`。

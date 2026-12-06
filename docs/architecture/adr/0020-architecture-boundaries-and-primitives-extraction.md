@@ -54,6 +54,6 @@ M1 功能闭环（`T-001`～`T-044`）交付后，纯代码层面的架构审查
 ## 如何机械地守住这个决策
 
 完整可程序化约束规范见 [mechanical-guards.md](../../quality/mechanical-guards.md)，所有结构测试均按 `ADR-0003` 先用违规样例证明拦得住、再断言真仓干净：
-1. Workspace 依赖矩阵（解析 `Cargo.toml` `[dependencies]` normal 闭包）+ 去注释源码扫描锁定：`security-redact`/`workspace-sandbox`/`command-guard` 零上层与 IO/DB 依赖、`tool-fs`/`tool-terminal` 生产依赖零 `approval-policy`、`src-tauri` 业务文件不直引 `storage_sqlite::`。
+1. Workspace 依赖矩阵（解析 `Cargo.toml` `[dependencies]` 与 `[target.*.dependencies]` 生产闭包，排除 `[dev-dependencies]`/`[build-dependencies]`）+ 去注释源码扫描锁定：`security-redact`/`workspace-sandbox`/`command-guard` 零上层与 IO/DB 依赖、`tool-fs`/`tool-terminal` 生产依赖零 `approval-policy`、`src-tauri` 业务文件不直引 `storage_sqlite::`。
 2. 结构测试锁定仅 `security-redact` 定义字符扫描脱敏器、仅 `workspace-sandbox` 定义路径归一化与禁用模式匹配、仅 `provider-common` 定义公共 HTTP/SSE 原语、仅 `command-guard` 定义命令词法分析；审批运行期作用域禁止硬编码内置工具名常量与字面量。
 3. 前端 `layering.test.ts` 锁死零模块循环依赖，配套 `hx check arch` / `clippy.toml` / `arch-guard.js` 锁住体量与反补丁棘轮。

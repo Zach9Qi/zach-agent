@@ -19,7 +19,7 @@ task: T-045
   - 接入 `security-redact`：
     - `storage-sqlite` 改为依赖 `security-redact`，保留面向 `agent-core` 结构（`TraceToolRecord`/`ToolOutput`）的薄字段遍历包装（`redact_tool_records`/`redact_tool_output`）供数据库落盘与既有 `storage_sqlite.rs` 测试使用；
     - `src-tauri/src/stream_redact.rs` 改为绑定 `agent_core::ToolOutputChannel` 的薄适配封装（委托 `security_redact::ToolOutputLineRedactor`），`src-tauri/tests/stream_redact.rs` 同步更新对 `security_redact` 的结构断言（断言只增不减），同时在 `crates/security-redact/tests/` 新增核心结构测试；
-    - `src-tauri/src/dto.rs` 直接遍历 `ToolOutput.content` 调用 `security_redact::{redact_text, redact_url}`，并删除 `dto.rs` 中重复的 255 行手写 `redact_sensitive_text` 二次扫描器（将 `dto::redact_sensitive_text` 收口为委托 `security_redact::redact_text`，并确保所有既有测试模式由 `security_redact` 完整覆盖）；`src-tauri/src/session_projection.rs` 切换至 `security_redact`。
+    - `src-tauri/src/dto.rs` 直接遍历 `ToolOutput.content` 调用 `security_redact::{redact_text, redact_url}`，彻底删除 `dto.rs` 中重复的 255 行手写 `fn redact_sensitive_text` 与辅助扫描器定义，改为 `pub use security_redact::redact_text as redact_sensitive_text;` 保持对外符号重导出（并确保所有既有测试模式由 `security_redact` 完整覆盖）；`src-tauri/src/session_projection.rs` 切换至 `security_redact`。
   - 新增 `crates/workspace-sandbox/`（零 `agent-core`/`approval-policy`/DB/Tauri 依赖）：
     - 迁入 `crates/approval-policy/src/{path,matcher}.rs` 的跨平台路径分类、Windows `\\?\` 剥离、`WorkspacePathValidator`、glob `matcher`、`strip_display_path` 与统一的 `denied_path_patterns` 校验器；
     - 提供独立错误类型 `SandboxError`（由 `approval-policy::PolicyError` 经 `From` 转换）；
@@ -28,8 +28,8 @@ task: T-045
     - `approval-policy`、`tool-fs`、`tool-terminal`、`src-tauri/src/workspace.rs` 统一切换至 `workspace-sandbox`，删除 `tool-fs/src/sandbox.rs`、`tool-terminal/src/config.rs`、`src-tauri/src/workspace.rs` 中重复的路径分类与 `denied_path_patterns` 匹配代码；
     - `crates/tool-fs` 错误类型切换为 `SandboxError`（同步更新 `src-tauri/src/approval.rs` 调用点）；将 `fs_path_tool_specs()` 的构造临时迁入 `src-tauri/src/approval.rs`（直到 `T-047` 由 `Tool::policy_metadata()` 替代；`crates/tool-fs/tests/runtime_integration.rs` 内联测试用 spec 保持断言不变）；从 `crates/tool-fs/Cargo.toml` 的 `[dependencies]` 移除 `approval-policy`（仅在 `[dev-dependencies]` 保留供既有联合集成测试 `runtime_integration.rs` 编译，确保零断言删减）。
   - 新增带正/负向样例自检（`ADR-0003`）的结构测试（对应 [mechanical-guards.md](../quality/mechanical-guards.md) `G-01`、`G-07`）：
-    - 锁定 `security-redact` 与 `workspace-sandbox` 的 `[dependencies]` 闭包零 `agent-core`/DB/HTTP/Tauri/审批策略；
-    - 锁定 `tool-fs` 生产 `[dependencies]` 闭包与 `src/` 去注释源码零 `approval-policy`；
+    - 锁定 `security-redact` 与 `workspace-sandbox` 的生产依赖（`[dependencies]` 含 `[target.*.dependencies]`，排除 `[dev-dependencies]`/`[build-dependencies]`）闭包零 `agent-core`/DB/HTTP/Tauri/审批策略；
+    - 锁定 `tool-fs` 生产依赖（含 `[target.*.dependencies]`）闭包与 `src/` 去注释源码零 `approval-policy`；
     - 锁定 `src-tauri/src/` 除 `lib.rs` 外（去注释源码）不出现 `storage_sqlite::`；
     - 锁定除 `security-redact` / `workspace-sandbox` 外不再重定义底层字符脱敏扫描器与路径分类/禁用模式匹配函数。
   - 同步更新 `docs/architecture/overview.md` 的 workspace 目录与依赖约束说明。
