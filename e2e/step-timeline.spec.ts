@@ -193,7 +193,7 @@ for (const scheme of ["light", "dark"] as const) {
       const transcript = page.getByLabel("对话记录");
       await expect(transcript.getByText("配置正常，入口在 README。")).toHaveCount(1);
       await expect(transcript.getByText("配置正常，入口在 README。")).toBeVisible();
-      const capsule = transcript.getByRole("button", { name: /已完成 2 步 · 3\.2s · ↑1,100 ↓300/ });
+      const capsule = transcript.getByRole("button", { name: /^已完成 2 步 3\.2s ↑\s*1,100 ↓\s*300$/ });
       await expect(capsule).toBeVisible();
       await expect(capsule).toHaveAttribute("aria-expanded", "false");
       const capsuleBox = await capsule.boundingBox();
@@ -220,12 +220,12 @@ for (const scheme of ["light", "dark"] as const) {
       expect(rail).toEqual({ borderLeft: "1px", borderTop: "0px", shadow: "none" });
       await expect(list.locator("[data-timeline-step]")).toHaveCount(2);
 
-      // 多步完成态点开外层后各步默认折叠；点开第 1 步与第 2 步检查模型名、首字/速率/上下行指标、中间正文、工具与加密推理，且末步不重复渲染正文。
+      // 多步完成态点开外层后各步默认折叠；点开第 1 步与第 2 步检查双行步头模型名、首字/速率/上下行微分组、中间正文、工具与加密推理，且末步不重复渲染正文。
       const step1Btn = list.getByRole("button", {
-        name: "第 1 步 claude-sonnet-4-5 首字 420ms · 200.0 tok/s · ↑900 ↓200",
+        name: /^第 1 步 claude-sonnet-4-5 1\.5s 首字 420ms 200\.0 tok\/s ↑\s*900 ↓\s*200$/,
       });
       const step2Btn = list.getByRole("button", {
-        name: "第 2 步 claude-sonnet-4-5 首字 300ms · 100.0 tok/s · ↑200 ↓100",
+        name: /^第 2 步 claude-sonnet-4-5 1\.7s 首字 300ms 100\.0 tok\/s ↑\s*200 ↓\s*100$/,
       });
       await expect(step1Btn).toHaveAttribute("aria-expanded", "false");
       await expect(step2Btn).toHaveAttribute("aria-expanded", "false");
@@ -245,9 +245,18 @@ for (const scheme of ["light", "dark"] as const) {
       await list.getByRole("button", { name: /推理 先读 README/ }).click();
       const reasoningDetail = page.getByRole("region", { name: "推理与 Token 详情" }).first();
       await expect(reasoningDetail).toContainText("部分推理内容已由模型加密，无法查看");
-      await expect(reasoningDetail).toContainText("模型 claude-sonnet-4-5");
-      await expect(reasoningDetail).toContainText("耗时 首字 420ms · 模型 1.4s · 整步 1.5s · 200.0 tok/s");
-      await expect(reasoningDetail).toContainText("Token ↑900 ↓200 · 缓存读 420 · 缓存写 80 · 推理 60");
+      await expect(reasoningDetail.locator('dl[data-usage-section="identity"]')).toContainText(
+        "claude-sonnet-4-5",
+      );
+      await expect(reasoningDetail.locator('dl[data-usage-section="timing"]')).toContainText("420ms");
+      await expect(reasoningDetail.locator('dl[data-usage-section="timing"]')).toContainText("1.4s");
+      await expect(reasoningDetail.locator('dl[data-usage-section="timing"]')).toContainText("1.5s");
+      await expect(reasoningDetail.locator('dl[data-usage-section="timing"]')).toContainText("200.0 tok/s");
+      await expect(reasoningDetail.locator('dl[data-usage-section="tokens"]')).toContainText("900");
+      await expect(reasoningDetail.locator('dl[data-usage-section="tokens"]')).toContainText("200");
+      await expect(reasoningDetail.locator('dl[data-usage-section="tokens"]')).toContainText("420");
+      await expect(reasoningDetail.locator('dl[data-usage-section="tokens"]')).toContainText("80");
+      await expect(reasoningDetail.locator('dl[data-usage-section="tokens"]')).toContainText("60");
 
       await settle(page);
       await page.screenshot({ path: testInfo.outputPath(`t019-timeline-${scheme}.png`), fullPage: true });
@@ -298,7 +307,8 @@ for (const scheme of ["light", "dark"] as const) {
         arguments: { pattern: "unwrap", token: "[REDACTED]" },
       });
       const status = transcript.getByRole("status");
-      await expect(status).toHaveText("正在执行 grep unwrap");
+      await expect(status).toContainText("正在执行 grep unwrap");
+      await expect(status.locator("[data-summary-duration]")).toHaveText(/^\d+\.\ds$/);
       const capsule = transcript.getByRole("button", { name: /正在执行 grep unwrap/ });
       // T-036：流式期间外层与当前步默认展开，无需点击胶囊即可实时看到工具行。
       await expect(capsule).toHaveAttribute("aria-expanded", "true");
@@ -844,11 +854,11 @@ for (const scheme of ["light", "dark"] as const) {
       const approvalCard = step1Box.locator('[data-approval-card="tu-exec-test"]');
       await expect(approvalCard).toBeVisible();
       await expect(approvalCard.getByRole("button", { name: "拒绝" })).toBeFocused();
-      // 审批锁定期点击外层与第 2 步折叠按钮：一律忽略，不关闭也不篡改记忆。
-      const runningCapsule = transcript.getByRole("button", { name: /正在运行 cargo test -p agent-core/ });
-      await expect(runningCapsule).toHaveAttribute("aria-expanded", "true");
-      await runningCapsule.click();
-      await expect(runningCapsule).toHaveAttribute("aria-expanded", "true");
+      // 审批锁定期顶部汇总条切“等待审批”，点击外层与第 2 步折叠按钮一律忽略，不关闭也不篡改记忆。
+      const pausedCapsule = transcript.getByRole("button", { name: /^等待审批/ });
+      await expect(pausedCapsule).toHaveAttribute("aria-expanded", "true");
+      await pausedCapsule.click();
+      await expect(pausedCapsule).toHaveAttribute("aria-expanded", "true");
       await expect(approvalCard).toBeVisible();
       await settle(page);
       await page.screenshot({
@@ -856,9 +866,9 @@ for (const scheme of ["light", "dark"] as const) {
         fullPage: true,
       });
 
-      // 点击“仅本次允许”后解除锁定，手动点击再展开以观察第 3 步流式并验证手动覆盖不被 run_finished 抢夺；
-      // 这里再开启一个干净的第 2 轮来验证自动收折。
+      // 点击“仅本次允许”后解除锁定恢复“正在运行 ...”，恢复先前手动收折态，再手动展开观察第 3 步流式。
       await approvalCard.getByRole("button", { name: "仅本次允许" }).click();
+      const runningCapsule = transcript.getByRole("button", { name: /正在运行 cargo test -p agent-core/ });
       await expect(runningCapsule).toHaveAttribute("aria-expanded", "false");
       await runningCapsule.click();
       await expect(runningCapsule).toHaveAttribute("aria-expanded", "true");
@@ -1032,7 +1042,7 @@ for (const scheme of ["light", "dark"] as const) {
       await page.goto("/");
 
       const transcript = page.getByLabel("对话记录");
-      const summaryBtn = transcript.getByRole("button", { name: /已完成 2 步 · 2\.6s · ↑3,040 ↓220/ });
+      const summaryBtn = transcript.getByRole("button", { name: /^已完成 2 步 2\.6s ↑\s*3,040 ↓\s*220$/ });
       await expect(summaryBtn).toBeVisible();
       await summaryBtn.click();
 
@@ -1040,39 +1050,48 @@ for (const scheme of ["light", "dark"] as const) {
       const step1 = list.locator('[data-timeline-step="run-m:step:0"]');
       const step1Btn = step1.locator(":scope > button");
       const step1Model = step1Btn.locator("[data-step-model]");
+      const step1Duration = step1Btn.locator("[data-step-duration]");
       const step1Metrics = step1Btn.locator("[data-step-metrics]");
       await expect(step1Model).toHaveText(longModel);
       await expect(step1Model).toHaveAttribute("title", longModel);
-      await expect(step1Metrics).toHaveText("首字 380ms · 200.0 tok/s · ↑1,240 ↓200");
+      await expect(step1Duration).toHaveText("2.1s");
+      await expect(step1Metrics).toHaveText("首字 380ms 200.0 tok/s ↑1,240 ↓200");
 
       const step2 = list.locator('[data-timeline-step="run-m:step:1"]');
       await expect(step2.locator("[data-step-model]")).toHaveText("claude-sonnet-4-5-20250929");
-      await expect(step2.locator("[data-step-metrics]")).toHaveText("首字 500ms · 40.0 tok/s · ↑1,800 ↓20");
+      await expect(step2.locator("[data-step-duration]")).toHaveText("520ms");
+      await expect(step2.locator("[data-step-metrics]")).toHaveText("首字 500ms 40.0 tok/s ↑1,800 ↓20");
 
-      // 校验超长模型名在左右分栏下仅截断自身，不挤压右侧指标且保持单行对齐。
+      // 校验双行结构化步头：首行超长模型名获充裕横向空间仅截断自身且不与右侧耗时重叠，次行首个微分组在首行下方与“第 1 步”左对齐且无溢出。
       const layout = await step1Btn.evaluate((btn) => {
+        const labelEl = btn.querySelector("[data-step-label]");
         const modelEl = btn.querySelector("[data-step-model]");
+        const durationEl = btn.querySelector("[data-step-duration]");
         const metricsEl = btn.querySelector("[data-step-metrics]");
-        if (!modelEl || !metricsEl) return null;
+        const firstGroupEl = metricsEl?.querySelector("[data-metric-group]");
+        if (!labelEl || !modelEl || !durationEl || !metricsEl || !firstGroupEl) return null;
+        const labelRect = labelEl.getBoundingClientRect();
         const modelRect = modelEl.getBoundingClientRect();
+        const durationRect = durationEl.getBoundingClientRect();
         const metricsRect = metricsEl.getBoundingClientRect();
+        const firstGroupRect = firstGroupEl.getBoundingClientRect();
         const btnStyle = window.getComputedStyle(btn);
         return {
           modelTruncated: modelEl.scrollWidth > modelEl.clientWidth,
+          primaryNonOverlapping: modelRect.right <= durationRect.left + 1,
+          metricsBelowPrimary: metricsRect.top >= modelRect.bottom - 1,
           metricsOverflow: metricsEl.scrollWidth > metricsEl.clientWidth,
-          sameLine: Math.abs(modelRect.top - metricsRect.top) <= 6,
-          nonOverlapping: modelRect.right <= metricsRect.left + 1,
-          metricsSingleLine: metricsRect.height <= 24,
+          metricsAlignedWithLabel: Math.abs(firstGroupRect.left - labelRect.left) <= 2,
           btnBorder: btnStyle.borderTopWidth,
           btnShadow: btnStyle.boxShadow,
         };
       });
       expect(layout).toEqual({
         modelTruncated: true,
+        primaryNonOverlapping: true,
+        metricsBelowPrimary: true,
         metricsOverflow: false,
-        sameLine: true,
-        nonOverlapping: true,
-        metricsSingleLine: true,
+        metricsAlignedWithLabel: true,
         btnBorder: "0px",
         btnShadow: "none",
       });
@@ -1080,9 +1099,16 @@ for (const scheme of ["light", "dark"] as const) {
       await step1Btn.click();
       await step1.getByRole("button", { name: /推理 先核对模型快照/ }).click();
       const detail = step1.getByRole("region", { name: "推理与 Token 详情" });
-      await expect(detail).toContainText(`模型 ${longModel}`);
-      await expect(detail).toContainText("耗时 首字 380ms · 模型 1.4s · 整步 2.1s · 200.0 tok/s");
-      await expect(detail).toContainText("Token ↑1,240 ↓200 · 缓存读 640 · 缓存写 120 · 推理 45");
+      await expect(detail.locator('dl[data-usage-section="identity"]')).toContainText(longModel);
+      await expect(detail.locator('dl[data-usage-section="timing"]')).toContainText("380ms");
+      await expect(detail.locator('dl[data-usage-section="timing"]')).toContainText("1.4s");
+      await expect(detail.locator('dl[data-usage-section="timing"]')).toContainText("2.1s");
+      await expect(detail.locator('dl[data-usage-section="timing"]')).toContainText("200.0 tok/s");
+      await expect(detail.locator('dl[data-usage-section="tokens"]')).toContainText("1,240");
+      await expect(detail.locator('dl[data-usage-section="tokens"]')).toContainText("200");
+      await expect(detail.locator('dl[data-usage-section="tokens"]')).toContainText("640");
+      await expect(detail.locator('dl[data-usage-section="tokens"]')).toContainText("120");
+      await expect(detail.locator('dl[data-usage-section="tokens"]')).toContainText("45");
 
       // 发起实时流：step_started 即时显示初始模型，model_finished 在审批挂起前即刻刷新快照模型、首字、速率与上下行 Token。
       const composer = page.getByLabel("输入消息");
@@ -1129,8 +1155,9 @@ for (const scheme of ["light", "dark"] as const) {
       });
 
       await expect(liveStep.locator("[data-step-model]")).toHaveText("claude-sonnet-4-5-20250929");
+      await expect(liveStep.locator("[data-step-duration]")).toHaveText("等待审批");
       await expect(liveStep.locator("[data-step-metrics]")).toHaveText(
-        "首字 420ms · 100.0 tok/s · ↑1,240 ↓100",
+        "首字 420ms 100.0 tok/s ↑1,240 ↓100",
       );
       await expect(liveStep.locator('[data-approval-card="tu-t038-exec"]')).toBeVisible();
 
@@ -1139,6 +1166,438 @@ for (const scheme of ["light", "dark"] as const) {
         path: testInfo.outputPath(`t038-metrics-${scheme}.png`),
         fullPage: true,
       });
+      expect(pageErrors).toEqual([]);
+    });
+
+    test("T-040 实时动态计时、Anthropic 流首无 ↓0 与多步 stepIndex=1 审批暂停/恢复", async ({
+      page,
+    }, testInfo) => {
+      const pageErrors: string[] = [];
+      page.on("pageerror", (error) => pageErrors.push(error.message));
+      await installTauriMock(page, {
+        platform: "windows",
+        apiKeyConfigured: true,
+        sendPlans: [
+          {
+            kind: "stream",
+            sessionId: "sess-t040-live",
+            runId: "run-t040-live",
+            chunks: [],
+            holdOpen: true,
+          },
+        ],
+      });
+      await page.setViewportSize({ width: 920, height: 800 });
+      await page.goto("/");
+
+      const composer = page.getByLabel("输入消息");
+      await composer.fill("排查全链路实时指标与多步审批");
+      await composer.press("Enter");
+
+      const transcript = page.getByLabel("对话记录");
+      const status = transcript.locator('[data-step-timeline] > [role="status"]');
+      const step0 = transcript.locator('[data-timeline-step="run-t040-live:step:0"]');
+
+      // 1. 等待首字期间：顶部显示“等待模型响应”+ 跳动总耗时，步头次行显示跳动中的“等待首字 X.Xs”。
+      await expect(status).toContainText("等待模型响应");
+      const timing0 = step0.locator('[data-metric-group="timing"]');
+      await expect(timing0).toContainText("等待首字");
+      const initialWaitText = (await timing0.textContent()) ?? "";
+      await expect
+        .poll(
+          async () => {
+            const text = (await timing0.textContent()) ?? "";
+            const match = /(\d+\.\d)s/.exec(text);
+            return match ? Number(match[1]) : 0;
+          },
+          { timeout: 3000 },
+        )
+        .toBeGreaterThan(0.1);
+      expect(initialWaitText).toContain("等待首字");
+
+      // 2. Anthropic message_start 投影出的 model_progress 仅带上行与缓存读：顶部与步头均立即显示 ↑1,500，严禁出现 ↓0。
+      await emitMockEvent(page, "run-t040-live", {
+        sessionId: "sess-t040-live",
+        runId: "run-t040-live",
+        seq: 10,
+        type: "model_progress",
+        stepIndex: 0,
+        model: "claude-sonnet-4-5-20250929",
+        usage: { inputTokens: 1500, cacheReadTokens: 1000 },
+      });
+      await expect(step0.locator("[data-step-model]")).toHaveText("claude-sonnet-4-5-20250929");
+      await expect(status.locator('[data-token-scope="summary"]')).toHaveText("↑1,500");
+      await expect(status.locator('[data-token-direction="output"]')).toHaveCount(0);
+      await expect(step0.locator('[data-token-scope="step"]')).toHaveText("↑1,500");
+      await expect(step0.locator('[data-token-direction="output"]')).toHaveCount(0);
+      await settle(page);
+      await page.screenshot({
+        path: testInfo.outputPath(`t040-live-progress-${scheme}.png`),
+        fullPage: true,
+      });
+
+      // 3. 首字到达锁定精确 ms，完成第 1 步并进入第 2 步（stepIndex=1）触发工具与审批挂起。
+      await emitMockEvent(page, "run-t040-live", {
+        sessionId: "sess-t040-live",
+        runId: "run-t040-live",
+        seq: 11,
+        type: "model_progress",
+        stepIndex: 0,
+        firstTokenMs: 320,
+      });
+      await expect(timing0).toHaveText("首字 320ms");
+      await emitMockEvent(page, "run-t040-live", {
+        sessionId: "sess-t040-live",
+        runId: "run-t040-live",
+        seq: 12,
+        type: "step_finished",
+        stepIndex: 0,
+        durationMs: 1100,
+        firstTokenMs: 320,
+        modelDurationMs: 1020,
+        usage: { inputTokens: 1500, outputTokens: 140, cacheReadTokens: 1000 },
+        stopReason: { kind: "tool_use" },
+        model: "claude-sonnet-4-5-20250929",
+      });
+
+      await emitMockEvent(page, "run-t040-live", {
+        sessionId: "sess-t040-live",
+        runId: "run-t040-live",
+        seq: 13,
+        type: "step_started",
+        stepIndex: 1,
+        model: "claude-sonnet-4-5-20250929",
+      });
+      await emitMockEvent(page, "run-t040-live", {
+        sessionId: "sess-t040-live",
+        runId: "run-t040-live",
+        seq: 14,
+        type: "tool_call_started",
+        stepIndex: 1,
+        toolUseId: "tu-step1-read",
+        toolName: "file_read",
+        arguments: { path: "Cargo.toml" },
+      });
+      await emitMockEvent(page, "run-t040-live", {
+        sessionId: "sess-t040-live",
+        runId: "run-t040-live",
+        seq: 15,
+        type: "tool_call_finished",
+        stepIndex: 1,
+        toolUseId: "tu-step1-read",
+        toolName: "file_read",
+        output: { content: [{ type: "text", text: "1| [workspace]" }], isError: false },
+        durationMs: 120,
+      });
+      await emitMockEvent(page, "run-t040-live", {
+        sessionId: "sess-t040-live",
+        runId: "run-t040-live",
+        seq: 16,
+        type: "tool_call_started",
+        stepIndex: 1,
+        toolUseId: "tu-step1-exec",
+        toolName: "terminal_exec",
+        arguments: { command: "cargo test -p agent-core" },
+      });
+
+      const step1 = transcript.locator('[data-timeline-step="run-t040-live:step:1"]');
+      // 等待第 2 步实时计时走过 0.3s 后再进入审批挂起，便于验证暂停与恢复不掉回 0.0s。
+      await expect
+        .poll(
+          async () => {
+            const text = (await step1.locator("[data-step-duration]").textContent()) ?? "";
+            const match = /(\d+\.\d)s/.exec(text);
+            return match ? Number(match[1]) : 0;
+          },
+          { timeout: 3000 },
+        )
+        .toBeGreaterThanOrEqual(0.3);
+
+      await emitMockEvent(page, "run-t040-live", {
+        sessionId: "sess-t040-live",
+        runId: "run-t040-live",
+        seq: 17,
+        type: "approval_requested",
+        stepIndex: 1,
+        toolUseId: "tu-step1-exec",
+        toolName: "terminal_exec",
+        arguments: { command: "cargo test -p agent-core" },
+        reason: "执行测试命令需确认",
+        riskLevel: "medium",
+      });
+
+      // 挂起期间：顶部/步 1 右侧/待审工具行统一显示中性“等待审批”，先前已完成的 file_read 保留 120ms，且总耗时冻结不动。
+      await expect(status).toContainText("等待审批");
+      await expect(step1.locator("[data-step-duration]")).toHaveText("等待审批");
+      const step1ToolMetrics = step1.locator('[data-timeline-row="tool"] [data-row-metric]');
+      await expect(step1ToolMetrics.nth(0)).toHaveText("120ms");
+      await expect(step1ToolMetrics.nth(1)).toHaveText("等待审批");
+      const warningsOutsideApprovalCard = await transcript.evaluate((root) =>
+        Array.from(root.querySelectorAll(".text-warning")).filter(
+          (node) => node.closest("[data-approval-card]") === null,
+        ).length,
+      );
+      expect(warningsOutsideApprovalCard).toBe(0);
+
+      const pausedSummaryDuration = (await status.locator("[data-summary-duration]").textContent()) ?? "";
+      await page.waitForTimeout(500);
+      await expect(status.locator("[data-summary-duration]")).toHaveText(pausedSummaryDuration);
+      await settle(page);
+      await page.screenshot({
+        path: testInfo.outputPath(`t040-approval-paused-${scheme}.png`),
+        fullPage: true,
+      });
+
+      // 批准第 2 步审批：tauri-mock 按待决 stepIndex=1 回传 approval_resolved，步 1 秒表从暂停值连续续跑（绝不掉回 0.0s）。
+      await step1.locator('[data-approval-card="tu-step1-exec"]').getByRole("button", { name: "仅本次允许" }).click();
+      await expect(status).toContainText("正在运行 cargo test -p agent-core");
+      const resumedStepDuration = await step1.locator("[data-step-duration]").textContent();
+      const resumedSeconds = Number(/(\d+\.\d)s/.exec(resumedStepDuration ?? "")?.[1] ?? "0");
+      expect(resumedSeconds).toBeGreaterThanOrEqual(0.3);
+
+      await finishMockRun(page, "run-t040-live", "completed");
+      expect(pageErrors).toEqual([]);
+    });
+
+    test("T-040 三档视口（680×800 / 920×800 / 1280×800）双行步头对齐、大数字换行、极简步紧缩与 <dl> 详情网格", async ({
+      page,
+    }, testInfo) => {
+      const pageErrors: string[] = [];
+      page.on("pageerror", (error) => pageErrors.push(error.message));
+      const longModel = "accounts/fireworks/models/deepseek-v3p1-very-long-snapshot-identifier-20261206";
+      const now = Date.now();
+      const responsiveHistory: ChatMessageDto[] = [
+        { id: "m-r-u1", role: "user", content: "对比长模型名、超大 Token 与极简步在多视口下的对齐效果" },
+        {
+          id: "m-r-a1",
+          role: "assistant",
+          content: "三档视口下双行步头、微分组与 `<dl>` 详情网格核对完毕。",
+          status: "completed",
+          usage: { inputTokens: 129_690, outputTokens: 14_640 },
+          steps: [
+            {
+              id: "run-vp:step:0",
+              stepIndex: 0,
+              model: longModel,
+              durationMs: 4800,
+              firstTokenMs: 1200,
+              modelDurationMs: 4200,
+              stopReason: { kind: "tool_use" },
+              usage: {
+                inputTokens: 128_450,
+                outputTokens: 14_320,
+                cacheReadTokens: 96_200,
+                cacheCreationTokens: 12_800,
+                reasoningTokens: 3_420,
+              },
+              thinkingText: "先汇总超长模型名与大数字指标下的排版表现",
+              text: "正在核对大上下文步骤的计时与 Token 分项。",
+              toolCalls: [
+                {
+                  toolUseId: "tu-vp-1",
+                  toolName: "file_read",
+                  arguments: { path: "docs/design/patterns.md" },
+                  output: { content: [{ type: "text", text: "1| # 交互模式" }], isError: false },
+                  durationMs: 18,
+                  status: "completed",
+                },
+              ],
+              status: "completed",
+            },
+            {
+              id: "run-vp:step:1",
+              stepIndex: 1,
+              model: "claude-sonnet-4-5",
+              durationMs: 1400,
+              firstTokenMs: 320,
+              modelDurationMs: 1320,
+              stopReason: { kind: "tool_use" },
+              usage: { inputTokens: 1240, outputTokens: 320 },
+              toolCalls: [
+                {
+                  toolUseId: "tu-vp-2",
+                  toolName: "file_list",
+                  arguments: { path: "src/features/chat" },
+                  output: { content: [{ type: "text", text: "StepTimeline.tsx" }], isError: false },
+                  durationMs: 9,
+                  status: "completed",
+                },
+              ],
+              status: "completed",
+            },
+            {
+              id: "run-vp:step:2",
+              stepIndex: 2,
+              durationMs: 500,
+              text: "三档视口下双行步头、微分组与 `<dl>` 详情网格核对完毕。",
+              toolCalls: [],
+              status: "completed",
+            },
+          ],
+        },
+      ];
+
+      await installTauriMock(page, {
+        platform: "windows",
+        apiKeyConfigured: true,
+        initialSessions: [
+          {
+            id: "sess-t040-vp",
+            title: "多视口双行步头核验",
+            model: "claude-sonnet-4-5",
+            createdAtMs: now - 5_000,
+            updatedAtMs: now,
+            isActive: false,
+          },
+        ],
+        initialMessages: { "sess-t040-vp": responsiveHistory },
+        sendPlans: [
+          {
+            kind: "stream",
+            sessionId: "sess-t040-vp",
+            runId: "run-vp-narrow-live",
+            chunks: [],
+            holdOpen: true,
+          },
+        ],
+      });
+      await page.setViewportSize({ width: 1280, height: 800 });
+      await page.goto("/");
+
+      const transcript = page.getByLabel("对话记录");
+      const summaryBtn = transcript.getByRole("button", { name: /^已完成 3 步 6\.7s ↑\s*129,690 ↓\s*14,640$/ });
+      await summaryBtn.click();
+
+      const list = transcript.getByRole("list", { name: "执行步骤" }).first();
+      const step0 = list.locator('[data-timeline-step="run-vp:step:0"]');
+      const step1 = list.locator('[data-timeline-step="run-vp:step:1"]');
+      const step2 = list.locator('[data-timeline-step="run-vp:step:2"]');
+      // 展开第 1 步及其推理 <dl> 详情，方便三档视口截图一并核验双行步头与详情网格。
+      await step0.locator(":scope > button").click();
+      await step0.getByRole("button", { name: /推理 先汇总超长模型名/ }).click();
+      await expect(step0.locator('dl[data-usage-section="tokens"]')).toBeVisible();
+      await expect(step1.locator("[data-step-metrics]")).toBeVisible();
+      // 极简第 3 步无 TTFT/速率/Token，严禁渲染次行 [data-step-metrics]。
+      await expect(step2.locator("[data-step-metrics]")).toHaveCount(0);
+
+      for (const vp of [
+        { width: 680, height: 800 },
+        { width: 920, height: 800 },
+        { width: 1280, height: 800 },
+      ]) {
+        await page.setViewportSize(vp);
+        await settle(page);
+
+        const metrics = await page.evaluate(() => {
+          const step0El = document.querySelector('[data-timeline-step="run-vp:step:0"]');
+          const step1El = document.querySelector('[data-timeline-step="run-vp:step:1"]');
+          const step2El = document.querySelector('[data-timeline-step="run-vp:step:2"]');
+          if (!step0El || !step1El || !step2El) return null;
+
+          const s0Label = step0El.querySelector("[data-step-label]")?.getBoundingClientRect();
+          const s0Model = step0El.querySelector("[data-step-model]")?.getBoundingClientRect();
+          const s0Dur = step0El.querySelector("[data-step-duration]")?.getBoundingClientRect();
+          const s0FirstGroup = step0El
+            .querySelector("[data-step-metrics] [data-metric-group]")
+            ?.getBoundingClientRect();
+          const s1FirstGroup = step1El
+            .querySelector("[data-step-metrics] [data-metric-group]")
+            ?.getBoundingClientRect();
+          const s2Btn = step2El.querySelector(":scope > button")?.getBoundingClientRect();
+          const detailSection = step0El
+            .querySelector('section[aria-label="推理与 Token 详情"]')
+            ?.getBoundingClientRect();
+          const tokensDl = step0El
+            .querySelector('dl[data-usage-section="tokens"]')
+            ?.getBoundingClientRect();
+          const microGroups = Array.from(document.querySelectorAll("[data-metric-group]")).map((el) => {
+            const style = window.getComputedStyle(el);
+            return { border: style.borderTopWidth, shadow: style.boxShadow };
+          });
+          if (
+            !s0Label ||
+            !s0Model ||
+            !s0Dur ||
+            !s0FirstGroup ||
+            !s1FirstGroup ||
+            !s2Btn ||
+            !detailSection ||
+            !tokensDl
+          ) {
+            return null;
+          }
+          return {
+            pageHorizontalOverflow: document.documentElement.scrollWidth > window.innerWidth + 1,
+            modelWidth: Math.round(s0Model.width),
+            primaryNonOverlapping: s0Model.right <= s0Dur.left + 1,
+            step0AlignedWithLabel: Math.abs(s0FirstGroup.left - s0Label.left) <= 2,
+            step0Step1Aligned: Math.abs(s0FirstGroup.left - s1FirstGroup.left) <= 2,
+            minimalStepCompactHeight: s2Btn.height <= 32,
+            tokensSectionUnclipped: tokensDl.bottom <= detailSection.bottom + 1,
+            allMicroGroupsBorderless: microGroups.every((g) => g.border === "0px" && g.shadow === "none"),
+          };
+        });
+
+        expect(metrics).not.toBeNull();
+        expect(metrics?.pageHorizontalOverflow).toBe(false);
+        expect(metrics?.modelWidth).toBeGreaterThanOrEqual(160);
+        expect(metrics?.primaryNonOverlapping).toBe(true);
+        expect(metrics?.step0AlignedWithLabel).toBe(true);
+        expect(metrics?.step0Step1Aligned).toBe(true);
+        expect(metrics?.minimalStepCompactHeight).toBe(true);
+        expect(metrics?.tokensSectionUnclipped).toBe(true);
+        expect(metrics?.allMicroGroupsBorderless).toBe(true);
+
+        await page.screenshot({
+          path: testInfo.outputPath(`t040-layout-${vp.width}-${scheme}.png`),
+          fullPage: true,
+        });
+      }
+
+      // 680×800 窄屏流式长无空格路径工具运行态：汇总条文案必须安全折行且不撑破容器或引起页面横向溢出。
+      await page.setViewportSize({ width: 680, height: 800 });
+      const composer = page.getByLabel("输入消息");
+      await composer.fill("检查超长路径文件");
+      await composer.press("Enter");
+      const longPath =
+        "crates/storage-sqlite/src/very_long_unspaced_session_projection_repository_implementation.rs";
+      await emitMockEvent(page, "run-vp-narrow-live", {
+        sessionId: "sess-t040-vp",
+        runId: "run-vp-narrow-live",
+        seq: 10,
+        type: "tool_call_started",
+        stepIndex: 0,
+        toolUseId: "tu-vp-long-path",
+        toolName: "file_read",
+        arguments: { path: longPath },
+      });
+      const liveStatus = transcript.locator('[data-step-timeline] > [role="status"]');
+      await expect(liveStatus).toContainText(longPath);
+      await expect(liveStatus.locator("[data-summary-duration]")).toBeVisible();
+      const narrowLiveLayout = await page.evaluate(() => {
+        const statusBtn = document.querySelector('[data-step-timeline] > [role="status"] > button');
+        const mainEl = document.querySelector("main");
+        if (!statusBtn || !mainEl) return null;
+        const btnRect = statusBtn.getBoundingClientRect();
+        const mainRect = mainEl.getBoundingClientRect();
+        return {
+          pageHorizontalOverflow: document.documentElement.scrollWidth > window.innerWidth + 1,
+          buttonFitsInsideMain: btnRect.right <= mainRect.right + 1,
+          buttonSelfOverflow: statusBtn.scrollWidth > statusBtn.clientWidth + 1,
+        };
+      });
+      expect(narrowLiveLayout).toEqual({
+        pageHorizontalOverflow: false,
+        buttonFitsInsideMain: true,
+        buttonSelfOverflow: false,
+      });
+      await liveStatus.scrollIntoViewIfNeeded();
+      await settle(page);
+      await page.screenshot({
+        path: testInfo.outputPath(`t040-narrow-streaming-${scheme}.png`),
+        fullPage: true,
+      });
+      await finishMockRun(page, "run-vp-narrow-live", "completed");
       expect(pageErrors).toEqual([]);
     });
   });

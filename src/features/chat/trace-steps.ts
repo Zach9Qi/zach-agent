@@ -367,9 +367,60 @@ export function closeRunningSteps(
   });
 }
 
+export interface LiveTimingTarget {
+  startedAtMs?: number | undefined;
+  pausedAtMs?: number | undefined;
+  excludedWaitMs?: number | undefined;
+}
+
+export interface DirectionalTokens {
+  inputTokens?: number | undefined;
+  outputTokens?: number | undefined;
+}
+
 export function formatDuration(ms: number): string {
   if (ms < 1000) return `${Math.max(0, Math.round(ms))}ms`;
   return `${(ms / 1000).toFixed(1)}s`;
+}
+
+/** 运行中实时秒表格式：统一保留 1 位小数（如 `0.4s`、`12.3s`），配合 `tabular-nums` 防抖动（ADR-0019 第 2 节）。 */
+export function formatLiveSeconds(ms: number): string {
+  return `${(Math.max(0, ms) / 1000).toFixed(1)}s`;
+}
+
+/**
+ * 计算单步或单个工具调用的实时已用耗时（毫秒，扣除人工审批挂起时长，ADR-0019 第 2 节）：
+ * 缺失 `startedAtMs` 时返回 `undefined`，绝不虚构 `0.0s`。
+ */
+export function computeLiveElapsedMs(
+  target: LiveTimingTarget,
+  nowMs: number,
+): number | undefined {
+  if (target.startedAtMs === undefined) return undefined;
+  const effectiveNow = target.pausedAtMs ?? nowMs;
+  return Math.max(0, effectiveNow - target.startedAtMs - (target.excludedWaitMs ?? 0));
+}
+
+/** 汇总回合内已完成步的权威 `durationMs` 与运行步的实时耗时；无任何步可计时时返回 `undefined`。 */
+export function computeTurnLiveElapsedMs(
+  steps: readonly TimelineStep[],
+  nowMs: number,
+): number | undefined {
+  let total = 0;
+  let hasAny = false;
+  for (const step of steps) {
+    if (step.durationMs !== undefined) {
+      total += Math.max(0, step.durationMs);
+      hasAny = true;
+    } else if (step.status === "running") {
+      const live = computeLiveElapsedMs(step, nowMs);
+      if (live !== undefined) {
+        total += live;
+        hasAny = true;
+      }
+    }
+  }
+  return hasAny ? total : undefined;
 }
 
 /** 固定英文千分位整数格式（不依赖宿主系统 locale，如 `1,240`；ADR-0018 第 4 节）。 */
@@ -381,6 +432,171 @@ export function formatTokenCount(count: number): string {
 /** 上下行 Token 拆分展示：`↑上行 ↓下行`（如 `↑1,240 ↓340`；ADR-0018 第 4 节）。 */
 export function formatTokenPair(usage: Pick<TokenUsageDto, "inputTokens" | "outputTokens">): string {
   return `↑${formatTokenCount(usage.inputTokens)} ↓${formatTokenCount(usage.outputTokens)}`;
+}
+
+/** 按已真实上报的方向格式化 Token：仅知上行时输出 `↑1,500`，绝不虚构 `↓0`（ADR-0019 第 2 节）。 */
+export function formatDirectionalTokens(tokens: DirectionalTokens): string {
+  const parts: string[] = [];
+  if (tokens.inputTokens !== undefined) {
+    parts.push(`↑${formatTokenCount(tokens.inputTokens)}`);
+  }
+  if (tokens.outputTokens !== undefined) {
+    parts.push(`↓${formatTokenCount(tokens.outputTokens)}`);
+  }
+  return parts.join(" ");
+}
+
+/** 提取单步已真实上报的上下行用量：优先权威 `usage`，其次流中 `liveUsage`；未上报方向保持 `undefined`。 */
+export function aggregateStepTokens(
+  step: Pick<TimelineStep, "usage" | "liveUsage">,
+): DirectionalTokens | undefined {
+  if (step.usage !== undefined) {
+    return {
+      inputTokens: step.usage.inputTokens,
+      outputTokens: step.usage.outputTokens,
+    };
+  }
+  if (step.liveUsage !== undefined) {
+    const result: DirectionalTokens = {};
+    if (step.liveUsage.inputTokens !== undefined) {
+      result.inputTokens = step.liveUsage.inputTokens;
+    }
+    if (step.liveUsage.outputTokens !== undefined) {
+      result.outputTokens = step.liveUsage.outputTokens;
+    }
+    if (result.inputTokens !== undefined || result.outputTokens !== undefined) {
+      return result;
+    }
+  }
+  return undefined;
+}
+
+/**
+ * 聚合回合级真实上下行 Token（ADR-0019 第 2 节）：
+ * - 运行中（`streaming`）：分步累加 `usage ?? liveUsage` 中已真实上报的方向，绝不虚构未上报方向；
+ * - 终态：若所有步骤均无权威 `step.usage` 且 `messageUsage` 为全零 `0/0`（如流中途取消/报错），返回 `undefined` 省略 Token 组；
+ *   其余情况优先采用 `messageUsage`，缺失时按各步累加。
+ */
+export function aggregateTurnTokens(
+  steps: readonly Pick<TimelineStep, "usage" | "liveUsage">[],
+  messageUsage?: TokenUsageDto,
+  status?: ChatMessageStatus,
+): DirectionalTokens | undefined {
+  if (status === "streaming") {
+    let inputSum = 0;
+    let outputSum = 0;
+    let hasInput = false;
+    let hasOutput = false;
+    for (const step of steps) {
+      const part = aggregateStepTokens(step);
+      if (!part) continue;
+      if (part.inputTokens !== undefined) {
+        inputSum += part.inputTokens;
+        hasInput = true;
+      }
+      if (part.outputTokens !== undefined) {
+        outputSum += part.outputTokens;
+        hasOutput = true;
+      }
+    }
+    if (!hasInput && !hasOutput) return undefined;
+    return {
+      ...(hasInput ? { inputTokens: inputSum } : {}),
+      ...(hasOutput ? { outputTokens: outputSum } : {}),
+    };
+  }
+
+  const hasAuthoritativeStepUsage = steps.some((step) => step.usage !== undefined);
+  if (messageUsage !== undefined) {
+    if (
+      !hasAuthoritativeStepUsage &&
+      messageUsage.inputTokens === 0 &&
+      messageUsage.outputTokens === 0
+    ) {
+      return undefined;
+    }
+    return {
+      inputTokens: messageUsage.inputTokens,
+      outputTokens: messageUsage.outputTokens,
+    };
+  }
+
+  let inputSum = 0;
+  let outputSum = 0;
+  let hasInput = false;
+  let hasOutput = false;
+  for (const step of steps) {
+    const part = aggregateStepTokens(step);
+    if (!part) continue;
+    if (part.inputTokens !== undefined) {
+      inputSum += part.inputTokens;
+      hasInput = true;
+    }
+    if (part.outputTokens !== undefined) {
+      outputSum += part.outputTokens;
+      hasOutput = true;
+    }
+  }
+  if (!hasInput && !hasOutput) return undefined;
+  return {
+    ...(hasInput ? { inputTokens: inputSum } : {}),
+    ...(hasOutput ? { outputTokens: outputSum } : {}),
+  };
+}
+
+/** 判定运行中步骤是否处于“等待首字”阶段且具备可计时的 `startedAtMs`（ADR-0019 第 2 节）。 */
+export function isStepWaitingForFirstToken(step: TimelineStep): boolean {
+  return (
+    step.status === "running" &&
+    step.startedAtMs !== undefined &&
+    step.firstTokenMs === undefined &&
+    step.modelDurationMs === undefined &&
+    !step.thinkingText &&
+    !step.hasRedactedThinking &&
+    !step.text &&
+    step.toolCalls.length === 0
+  );
+}
+
+/** 按严格优先级推导流式运行态阶段文案：等待审批 → 正在执行的工具 → 等待模型响应 → 正在思考 → 正在生成。 */
+export function resolveStreamingPhase(
+  message: Pick<ChatMessage, "content" | "isThinking" | "steps">,
+  hasPendingApproval: boolean,
+): string {
+  if (hasPendingApproval) return "等待审批";
+  const steps = message.steps ?? [];
+  const runningTool = describeRunningAction(steps);
+  if (runningTool !== null) return runningTool;
+  if (steps.some((step) => step.toolCalls.some((call) => call.status === "running"))) {
+    return "正在执行工具";
+  }
+  if (steps.length === 0) {
+    if (message.content.length === 0 && message.isThinking) return "正在思考";
+    if (message.content.length === 0) return "等待模型响应";
+    return "正在生成";
+  }
+  const latest = steps[steps.length - 1];
+  if (
+    latest &&
+    latest.status === "running" &&
+    latest.firstTokenMs === undefined &&
+    latest.modelDurationMs === undefined &&
+    !latest.thinkingText &&
+    !latest.hasRedactedThinking &&
+    !latest.text &&
+    latest.toolCalls.length === 0
+  ) {
+    return "等待模型响应";
+  }
+  if (
+    latest &&
+    latest.status === "running" &&
+    !latest.text &&
+    (message.isThinking || Boolean(latest.thinkingText) || latest.hasRedactedThinking === true)
+  ) {
+    return "正在思考";
+  }
+  return "正在生成";
 }
 
 /**
@@ -458,28 +674,39 @@ const TERMINAL_LABELS: Record<RunFinishedOutcome, string> = {
   max_steps_exceeded: "已达步数上限",
 };
 
-/** 完成态胶囊文案：`已完成 N 步 · X.Xs · ↑上行 ↓下行`；缺耗时或用量（旧会话兜底步骤）时省略对应段（ADR-0018 第 4 节）。 */
+/** 终态顶部汇总条前缀文案：`已完成 N 步` / `已停止 N 步` / `未完成 N 步` / `已达步数上限 N 步`。 */
+export function formatStepStatusLabel(
+  steps: readonly TimelineStep[],
+  status: ChatMessageStatus | undefined,
+): string {
+  const label = TERMINAL_LABELS[status === undefined || status === "streaming" ? "completed" : status];
+  return `${label} ${steps.length} 步`;
+}
+
+/** 完成态胶囊文案：`已完成 N 步 · X.Xs · ↑上行 ↓下行`；缺耗时、单向用量或未收敛全零终态时省略对应段（ADR-0018/0019）。 */
 export function formatStepSummary(
   steps: readonly TimelineStep[],
   status: ChatMessageStatus | undefined,
   usage?: TokenUsageDto,
 ): string {
-  const label = TERMINAL_LABELS[status === undefined || status === "streaming" ? "completed" : status];
-  const parts = [`${label} ${steps.length} 步`];
+  const parts = [formatStepStatusLabel(steps, status)];
   const timed = steps.filter((step) => step.durationMs !== undefined);
   if (timed.length > 0) {
     parts.push(formatDuration(timed.reduce((sum, step) => sum + (step.durationMs ?? 0), 0)));
   }
-  const effectiveUsage = usage ?? sumStepUsages(steps);
-  if (effectiveUsage !== undefined) {
-    parts.push(formatTokenPair(effectiveUsage));
+  const effectiveTokens = aggregateTurnTokens(steps, usage, status);
+  if (effectiveTokens !== undefined) {
+    const tokenText = formatDirectionalTokens(effectiveTokens);
+    if (tokenText.length > 0) {
+      parts.push(tokenText);
+    }
   }
   return parts.join(" · ");
 }
 
 /**
  * 单步右侧指标串：`首字 420ms · 64.5 tok/s · ↑1,240 ↓340`（缺项省略；
- * TTFT 与速率均缺失但有整步耗时时回落显示整步耗时），供 `formatStepHeader` 与 `StepGroup` 共用（ADR-0018 第 4 节）。
+ * 仅知单向真实用量时不虚构 `↓0`；TTFT 与速率均缺失但有整步耗时时回落显示整步耗时）。
  */
 export function formatStepMetrics(step: TimelineStep): string {
   const parts: string[] = [];
@@ -493,8 +720,12 @@ export function formatStepMetrics(step: TimelineStep): string {
   if (step.firstTokenMs === undefined && rate === null && step.durationMs !== undefined) {
     parts.push(formatDuration(step.durationMs));
   }
-  if (step.usage !== undefined) {
-    parts.push(formatTokenPair(step.usage));
+  const stepTokens = aggregateStepTokens(step);
+  if (stepTokens !== undefined) {
+    const tokenText = formatDirectionalTokens(stepTokens);
+    if (tokenText.length > 0) {
+      parts.push(tokenText);
+    }
   }
   return parts.join(" · ");
 }

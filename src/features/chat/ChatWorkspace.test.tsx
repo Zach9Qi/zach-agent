@@ -297,7 +297,7 @@ describe("ChatWorkspace 键盘交互、流式状态与安全渲染", () => {
       ],
     });
 
-    const capsule = screen.getByRole("button", { name: /已完成 2 步 · 2\.3s · ↑200 ↓50/ });
+    const capsule = screen.getByRole("button", { name: "已完成 2 步 2.3s ↑200 ↓50" });
     const article = capsule.closest("article");
     expect(article).not.toBeNull();
     const paragraph = screen.getByText("配置正常");
@@ -340,9 +340,10 @@ describe("ChatWorkspace 键盘交互、流式状态与安全渲染", () => {
     const statuses = screen.getAllByRole("status");
     expect(statuses).toHaveLength(1);
     expect(statuses[0]).toHaveTextContent("正在执行 read_file README.md");
-    // 胶囊按钮必须有可访问名称（status 角色放在按钮外层，不吞掉按钮名）。
+    // 胶囊按钮必须有可访问名称（status 角色放在按钮外层，不吞掉按钮名），并使用允许窄屏折行的 min-h-8。
     expect(within(statuses[0] as HTMLElement).getByRole("button", { name: /正在执行 read_file/ })).toHaveClass(
-      "h-8",
+      "min-h-8",
+      "flex-wrap",
     );
   });
 
@@ -876,13 +877,13 @@ describe("ChatWorkspace 键盘交互、流式状态与安全渲染", () => {
       ],
     });
 
-    const summary = screen.getByRole("button", { name: /已完成 1 步 · 800ms · ↑80 ↓40/ });
+    const summary = screen.getByRole("button", { name: "已完成 1 步 800ms ↑80 ↓40" });
     expect(summary).toHaveAttribute("aria-expanded", "false");
     expect(screen.getAllByText("你好，有什么可以帮你的？")).toHaveLength(1);
 
     await userEvent.click(summary);
     // 单步完成态点开外层即展开该步，仅见模型响应行，绝不重复渲染正文。
-    expect(screen.getByRole("button", { name: "第 1 步 claude-sonnet-4-5 800ms · ↑80 ↓40" })).toHaveAttribute(
+    expect(screen.getByRole("button", { name: "第 1 步 claude-sonnet-4-5 800ms ↑80 ↓40" })).toHaveAttribute(
       "aria-expanded",
       "true",
     );
@@ -938,12 +939,65 @@ describe("ChatWorkspace 键盘交互、流式状态与安全渲染", () => {
       ],
     });
 
+    expect(screen.getByRole("status")).toHaveTextContent("等待审批");
     expect(
       screen.getByRole("button", {
-        name: "第 1 步 claude-sonnet-4-5-20250929 首字 320ms · 80.0 tok/s · ↑1,500 ↓80",
+        name: "第 1 步 claude-sonnet-4-5-20250929 等待审批 首字 320ms 80.0 tok/s ↑1,500 ↓80",
       }),
     ).toBeVisible();
     expect(screen.getByRole("button", { name: "拒绝" })).toHaveFocus();
+  });
+
+  it("T-040 流式无步骤与首字前阶段显示“等待模型响应”，存在 Anthropic liveUsage 仅显示上行无 ↓0", () => {
+    const { rerender } = renderWorkspace({
+      isStreaming: true,
+      messages: [
+        { id: "u-wait", role: "user", content: "分析项目" },
+        { id: "a-wait", role: "assistant", content: "", status: "streaming", isThinking: false },
+      ],
+    });
+    expect(screen.getByRole("status")).toHaveTextContent("等待模型响应");
+
+    rerender(
+      <ChatWorkspace
+        isDesktop
+        runtimeStatus={readyStatus}
+        runtimeLoading={false}
+        runtimeError={null}
+        messages={[
+          { id: "u-wait", role: "user", content: "分析项目" },
+          {
+            id: "a-wait",
+            role: "assistant",
+            content: "",
+            status: "streaming",
+            runId: "run-w",
+            steps: [
+              {
+                id: "run-w:step:0",
+                stepIndex: 0,
+                model: "claude-sonnet-4-5-20250929",
+                startedAtMs: Date.now(),
+                liveUsage: { inputTokens: 1500, cacheReadTokens: 1000 },
+                toolCalls: [],
+                status: "running",
+              },
+            ],
+          },
+        ]}
+        draft=""
+        isStreaming
+        chatError={null}
+        onDraftChange={vi.fn()}
+        onSend={vi.fn()}
+        onStop={vi.fn()}
+        onOpenSettings={vi.fn()}
+      />,
+    );
+    const status = screen.getByRole("status");
+    expect(status).toHaveTextContent("等待模型响应");
+    expect(status).toHaveTextContent("↑1,500");
+    expect(status.querySelector('[data-token-direction="output"]')).toBeNull();
   });
 
   it("T-036 审批卡按 (runId, stepIndex) 精确归步嵌入、绝不跨 runId 错绑，无匹配步走同轮兜底，跨轮走 orphanApprovals", () => {

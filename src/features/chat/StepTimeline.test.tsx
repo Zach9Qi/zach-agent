@@ -1,6 +1,6 @@
-import { render, screen, within } from "@testing-library/react";
+import { act, render, screen, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
-import { describe, expect, it, vi } from "vitest";
+import { afterEach, describe, expect, it, vi } from "vitest";
 
 import type { ApprovalCardItem, ChatStreamEvent, TimelineStep, TraceStepDto } from "@/types/chat";
 
@@ -48,14 +48,26 @@ function timelineSteps(container: HTMLElement = timelineList()): HTMLElement[] {
 }
 
 describe("StepTimeline", () => {
-  it("完成态胶囊：h-8 悬停填充、中性灰 ListChecks、tabular-nums 摘要与旋转 ChevronRight，默认收折", async () => {
-    render(<StepTimeline steps={[MULTI_TOOL_STEP]} summary="已完成 1 步 · 1.5s · ↑100 ↓20" />);
+  it("完成态胶囊：min-h-8 悬停填充、中性灰 ListChecks、结构化微分组与旋转 ChevronRight，默认收折", async () => {
+    render(<StepTimeline steps={[MULTI_TOOL_STEP]} summary="已完成 1 步" />);
 
-    const capsule = screen.getByRole("button", { name: /已完成 1 步/ });
-    expect(capsule).toHaveClass("h-8", "hover:bg-fill-hover", "rounded-sm", "text-fg-secondary");
+    const capsule = screen.getByRole("button", { name: "已完成 1 步 1.5s ↑100 ↓20" });
+    expect(capsule).toHaveClass(
+      "min-h-8",
+      "flex-wrap",
+      "hover:bg-fill-hover",
+      "rounded-sm",
+      "text-fg-secondary",
+    );
     expect(capsule).toHaveAttribute("aria-expanded", "false");
     expect(capsule.className).not.toMatch(/success|green|shadow|border/);
-    expect(screen.getByText("已完成 1 步 · 1.5s · ↑100 ↓20")).toHaveClass("tabular-nums");
+    expect(screen.getByText("已完成 1 步")).toHaveClass("tabular-nums");
+    const durationGroup = capsule.querySelector('[data-metric-group="duration"]') as HTMLElement;
+    const tokenGroup = capsule.querySelector('[data-metric-group="tokens"]') as HTMLElement;
+    expect(durationGroup).toHaveClass("bg-surface-subtle", "rounded-xs", "tabular-nums");
+    expect(durationGroup).toHaveTextContent("1.5s");
+    expect(tokenGroup).toHaveClass("bg-surface-subtle", "rounded-xs", "tabular-nums");
+    expect(tokenGroup).toHaveTextContent("↑100 ↓20");
     expect(capsule.querySelector(".lucide-list-checks")).not.toBeNull();
     expect(capsule.querySelector(".animate-breathe")).toBeNull();
     expect(screen.queryByRole("status")).not.toBeInTheDocument();
@@ -93,13 +105,15 @@ describe("StepTimeline", () => {
     expect(list).toHaveClass("border-l", "border-hairline");
     expect(list.className).not.toMatch(/shadow|rounded|bg-/);
 
-    // T-036/T-038：外层含单步聚合容器（1 步完成态点开外层即默认展开该步），步头左右分栏带清晰空格分隔，步内依次展示推理与工具行。
+    // T-036/T-038/T-040：外层含单步聚合容器（1 步完成态点开外层即默认展开该步），双行步头带清晰空格分隔，步内依次展示推理与工具行。
     const stepItems = timelineSteps(list);
     expect(stepItems).toHaveLength(1);
     const stepHeader = within(stepItems[0] as HTMLElement).getByRole("button", {
-      name: "第 1 步 claude-sonnet-4-5 1.5s · ↑100 ↓20",
+      name: "第 1 步 claude-sonnet-4-5 1.5s ↑100 ↓20",
     });
     expect(stepHeader).toHaveAttribute("aria-expanded", "true");
+    expect(stepHeader.querySelector("[data-step-duration]")).toHaveTextContent("1.5s");
+    expect(stepHeader.querySelector("[data-step-metrics]")).toHaveTextContent("↑100 ↓20");
 
     const rows = timelineRows(list);
     expect(rows.map((row) => row.dataset.timelineRow)).toEqual(["reasoning", "tool", "tool"]);
@@ -176,7 +190,11 @@ describe("StepTimeline", () => {
     await userEvent.click(row);
     const detail = screen.getByRole("region", { name: "推理与 Token 详情" });
     expect(detail).toHaveTextContent("部分推理内容已由模型加密，无法查看");
-    expect(detail).toHaveTextContent("Token ↑5 ↓7 · 推理 3");
+    const tokenSection = detail.querySelector('dl[data-usage-section="tokens"]') as HTMLElement;
+    expect(tokenSection).not.toBeNull();
+    expect(tokenSection).toHaveTextContent("上行5");
+    expect(tokenSection).toHaveTextContent("下行7");
+    expect(tokenSection).toHaveTextContent("推理3");
     expect(document.body.innerHTML).not.toMatch(/opaque|payload|signature/);
   });
 
@@ -669,7 +687,7 @@ describe("StepTimeline", () => {
     // 流式期间外层与两步均展开，步内文本直接可见。
     const outer = screen.getByRole("button", { name: /正在生成/ });
     expect(outer).toHaveAttribute("aria-expanded", "true");
-    expect(screen.getByRole("button", { name: "第 1 步 1.2s · ↑600 ↓240" })).toHaveAttribute(
+    expect(screen.getByRole("button", { name: "第 1 步 1.2s ↑600 ↓240" })).toHaveAttribute(
       "aria-expanded",
       "true",
     );
@@ -691,16 +709,16 @@ describe("StepTimeline", () => {
         status="completed"
         closingStepId="r1:step:1"
         steps={[step0, step1Done]}
-        summary="已完成 2 步 · 2.0s · ↑700 ↓260"
+        summary="已完成 2 步"
       />,
     );
-    const completedOuter = screen.getByRole("button", { name: /已完成 2 步/ });
+    const completedOuter = screen.getByRole("button", { name: "已完成 2 步 2.0s ↑700 ↓260" });
     expect(completedOuter).toHaveAttribute("aria-expanded", "false");
 
     await userEvent.click(completedOuter);
     expect(completedOuter).toHaveAttribute("aria-expanded", "true");
-    const step1Header = screen.getByRole("button", { name: "第 1 步 1.2s · ↑600 ↓240" });
-    const step2Header = screen.getByRole("button", { name: "第 2 步 claude-sonnet-4-5 800ms · ↑100 ↓20" });
+    const step1Header = screen.getByRole("button", { name: "第 1 步 1.2s ↑600 ↓240" });
+    const step2Header = screen.getByRole("button", { name: "第 2 步 claude-sonnet-4-5 800ms ↑100 ↓20" });
     expect(step1Header).toHaveAttribute("aria-expanded", "false");
     expect(step2Header).toHaveAttribute("aria-expanded", "false");
 
@@ -794,9 +812,10 @@ describe("StepTimeline", () => {
       />,
     );
     const outerLocked = screen.getByRole("button", { name: /正在运行 cargo test/ });
-    const stepLocked = screen.getByRole("button", { name: "第 1 步" });
+    const stepLocked = screen.getByRole("button", { name: "第 1 步 等待审批" });
     expect(outerLocked).toHaveAttribute("aria-expanded", "true");
     expect(stepLocked).toHaveAttribute("aria-expanded", "true");
+    expect(stepLocked.querySelector("[data-step-duration]")).toHaveClass("text-fg-secondary");
     const denyBtn = screen.getByRole("button", { name: "拒绝" });
     expect(denyBtn).toBeVisible();
     expect(denyBtn).toHaveFocus();
@@ -826,12 +845,12 @@ describe("StepTimeline", () => {
       />,
     );
     expect(screen.getByRole("button", { name: /正在运行 cargo test/ })).toHaveAttribute("aria-expanded", "true");
-    expect(screen.getByRole("button", { name: "第 1 步" })).toHaveAttribute("aria-expanded", "true");
+    expect(screen.getByRole("button", { name: "第 1 步 等待审批" })).toHaveAttribute("aria-expanded", "true");
     expect(screen.getByRole("button", { name: "仅本次允许" })).toBeDisabled();
     await userEvent.click(screen.getByRole("button", { name: /正在运行 cargo test/ }));
-    await userEvent.click(screen.getByRole("button", { name: "第 1 步" }));
+    await userEvent.click(screen.getByRole("button", { name: "第 1 步 等待审批" }));
     expect(screen.getByRole("button", { name: /正在运行 cargo test/ })).toHaveAttribute("aria-expanded", "true");
-    expect(screen.getByRole("button", { name: "第 1 步" })).toHaveAttribute("aria-expanded", "true");
+    expect(screen.getByRole("button", { name: "第 1 步 等待审批" })).toHaveAttribute("aria-expanded", "true");
 
     // 审批裁决完成解除锁定：恢复先前手动收折状态（未被 pending/submitting 锁定期点击翻转）。
     const resolvedCard: ApprovalCardItem = { ...pendingCard, status: "approved", submittedDecision: "once" };
@@ -882,7 +901,7 @@ describe("StepTimeline", () => {
     );
 
     expect(screen.getByRole("button", { name: /已完成 1 步/ })).toHaveAttribute("aria-expanded", "true");
-    expect(screen.getByRole("button", { name: "第 1 步" })).toHaveAttribute("aria-expanded", "true");
+    expect(screen.getByRole("button", { name: "第 1 步 等待审批" })).toHaveAttribute("aria-expanded", "true");
     const trailingBox = document.querySelector("[data-step-approvals]") as HTMLElement;
     expect(trailingBox).not.toBeNull();
     expect(trailingBox.querySelector('[data-approval-card="tu-unstarted"]')).not.toBeNull();
@@ -938,7 +957,7 @@ describe("StepTimeline", () => {
     }
   });
 
-  it("T-038 步头左右分栏：超长模型名仅截断自身并带 title，右侧 TTFT/速率/↑↓ 不被挤压，展开详情含完整细分", async () => {
+  it("T-038/T-040 双行结构化步头：超长模型名在首行独享横向空间仅截断自身，次行微分组对齐无挤压，展开详情渲染 <dl> 键值网格", async () => {
     const longModel = "accounts/fireworks/models/deepseek-v3p1-very-long-snapshot-identifier-20261206";
     const step: TimelineStep = {
       id: "r-metrics:step:0",
@@ -960,37 +979,53 @@ describe("StepTimeline", () => {
       status: "completed",
     };
 
-    render(
-      <StepTimeline
-        status="completed"
-        steps={[step]}
-        summary="已完成 1 步 · 1.9s · ↑1,240 ↓100"
-      />,
-    );
-    await userEvent.click(screen.getByRole("button", { name: /已完成 1 步 · 1\.9s · ↑1,240 ↓100/ }));
+    render(<StepTimeline status="completed" steps={[step]} summary="已完成 1 步" />);
+    await userEvent.click(screen.getByRole("button", { name: "已完成 1 步 1.9s ↑1,240 ↓100" }));
 
     const headerBtn = screen.getByRole("button", {
-      name: `第 1 步 ${longModel} 首字 420ms · 100.0 tok/s · ↑1,240 ↓100`,
+      name: `第 1 步 ${longModel} 1.9s 首字 420ms 100.0 tok/s ↑1,240 ↓100`,
     });
     const modelNode = headerBtn.querySelector("[data-step-model]") as HTMLElement;
+    const durationNode = headerBtn.querySelector("[data-step-duration]") as HTMLElement;
     const metricsNode = headerBtn.querySelector("[data-step-metrics]") as HTMLElement;
+    const timingGroup = metricsNode.querySelector('[data-metric-group="timing"]') as HTMLElement;
+    const tokenGroup = metricsNode.querySelector('[data-metric-group="tokens"]') as HTMLElement;
     expect(modelNode).not.toBeNull();
     expect(modelNode).toHaveTextContent(longModel);
     expect(modelNode).toHaveAttribute("title", longModel);
-    expect(modelNode).toHaveClass("min-w-0", "truncate", "text-meta", "text-fg-secondary");
-    expect(metricsNode).not.toBeNull();
-    expect(metricsNode).toHaveTextContent("首字 420ms · 100.0 tok/s · ↑1,240 ↓100");
-    expect(metricsNode).toHaveClass("shrink-0", "text-meta", "text-fg-secondary", "tabular-nums");
+    expect(modelNode).toHaveClass("min-w-0", "truncate", "font-mono", "text-meta", "text-fg-secondary");
+    expect(durationNode).toHaveTextContent("1.9s");
+    expect(metricsNode).toHaveClass("flex-wrap", "pl-5.5", "text-meta", "tabular-nums");
+    expect(timingGroup).toHaveClass("bg-surface-subtle", "rounded-xs");
+    expect(timingGroup).toHaveTextContent("首字 420ms 100.0 tok/s");
+    expect(tokenGroup).toHaveClass("bg-surface-subtle", "rounded-xs");
+    expect(tokenGroup).toHaveTextContent("↑1,240 ↓100");
+    expect(timingGroup.className).not.toMatch(/shadow|border/);
+    expect(tokenGroup.className).not.toMatch(/shadow|border/);
 
-    // 展开推理详情区：完整呈现模型名、首字/模型/整步耗时、输出速率及上下行/缓存读写/推理 Token。
+    // 展开推理详情区：以 <dl> 键值网格分三段呈现模型名（break-all）、计时与 Token 细分。
     await userEvent.click(screen.getByRole("button", { name: /推理 先分析指标/ }));
     const detail = screen.getByRole("region", { name: "推理与 Token 详情" });
-    expect(detail).toHaveTextContent(`模型 ${longModel}`);
-    expect(detail).toHaveTextContent("耗时 首字 420ms · 模型 1.4s · 整步 1.9s · 100.0 tok/s");
-    expect(detail).toHaveTextContent("Token ↑1,240 ↓100 · 缓存读 800 · 缓存写 120 · 推理 45");
+    const identityDl = detail.querySelector('dl[data-usage-section="identity"]') as HTMLElement;
+    const timingDl = detail.querySelector('dl[data-usage-section="timing"]') as HTMLElement;
+    const tokensDl = detail.querySelector('dl[data-usage-section="tokens"]') as HTMLElement;
+    expect(identityDl).toHaveClass("border-t", "border-hairline");
+    expect(identityDl.querySelector("dd")).toHaveClass("break-all");
+    expect(identityDl).toHaveTextContent(`模型${longModel}`);
+    expect(timingDl).toHaveClass("border-t", "border-hairline");
+    expect(timingDl).toHaveTextContent("首字420ms");
+    expect(timingDl).toHaveTextContent("模型1.4s");
+    expect(timingDl).toHaveTextContent("整步1.9s");
+    expect(timingDl).toHaveTextContent("速率100.0 tok/s");
+    expect(tokensDl).toHaveClass("border-t", "border-hairline");
+    expect(tokensDl).toHaveTextContent("上行1,240");
+    expect(tokensDl).toHaveTextContent("下行100");
+    expect(tokensDl).toHaveTextContent("缓存读800");
+    expect(tokensDl).toHaveTextContent("缓存写120");
+    expect(tokensDl).toHaveTextContent("推理45");
   });
 
-  it("T-038 ModelRow 展开模型步详情完整呈现停止原因与 UsageDetail，空白 model 回退未知且步头不渲染空模型元素", async () => {
+  it("T-038/T-040 ModelRow 展开模型步详情完整呈现停止原因与 <dl> 网格，空白 model 回退未知且极简步省略次行", async () => {
     const modelStep: TimelineStep = {
       id: "r-model:step:0",
       stepIndex: 0,
@@ -1019,39 +1054,459 @@ describe("StepTimeline", () => {
       status: "completed",
     };
 
-    render(
-      <StepTimeline
-        status="completed"
-        steps={[modelStep, blankModelStep]}
-        summary="已完成 2 步 · 1.9s · ↑1,240 ↓100"
-      />,
-    );
-    await userEvent.click(screen.getByRole("button", { name: /已完成 2 步 · 1\.9s · ↑1,240 ↓100/ }));
+    render(<StepTimeline status="completed" steps={[modelStep, blankModelStep]} summary="已完成 2 步" />);
+    await userEvent.click(screen.getByRole("button", { name: "已完成 2 步 1.9s ↑1,240 ↓100" }));
 
-    // 第 1 步（有模型）：点开步头再点开“模型响应”，断言“模型步详情”内模型行不重复，且呈现停止原因与 UsageDetail 全量字段。
+    // 第 1 步（有模型）：点开步头再点开“模型响应”，断言“模型步详情”内模型项不重复，且呈现停止原因与三段 <dl> 细分。
     const step1Header = screen.getByRole("button", {
-      name: "第 1 步 claude-sonnet-4-5-20250929 首字 360ms · 100.0 tok/s · ↑1,240 ↓100",
+      name: "第 1 步 claude-sonnet-4-5-20250929 1.4s 首字 360ms 100.0 tok/s ↑1,240 ↓100",
     });
     const step1Item = step1Header.closest("[data-timeline-step]") as HTMLElement;
     await userEvent.click(step1Header);
     await userEvent.click(within(step1Item).getByRole("button", { name: /^模型响应 claude-sonnet-4-5-20250929/ }));
     const modelDetail1 = within(step1Item).getByRole("region", { name: "模型步详情" });
-    expect(within(modelDetail1).getAllByText(/^模型 /)).toHaveLength(1);
-    expect(modelDetail1).toHaveTextContent("模型 claude-sonnet-4-5-20250929");
-    expect(modelDetail1).toHaveTextContent("停止原因 end_turn");
-    expect(modelDetail1).toHaveTextContent("耗时 首字 360ms · 模型 1.4s · 整步 1.4s · 100.0 tok/s");
-    expect(modelDetail1).toHaveTextContent("Token ↑1,240 ↓100 · 缓存读 600 · 缓存写 80 · 推理 20");
+    const identity1 = modelDetail1.querySelector('dl[data-usage-section="identity"]') as HTMLElement;
+    const timing1 = modelDetail1.querySelector('dl[data-usage-section="timing"]') as HTMLElement;
+    const tokens1 = modelDetail1.querySelector('dl[data-usage-section="tokens"]') as HTMLElement;
+    expect(within(identity1).getAllByText("模型")).toHaveLength(1);
+    expect(identity1).toHaveTextContent("模型claude-sonnet-4-5-20250929");
+    expect(identity1).toHaveTextContent("停止原因end_turn");
+    expect(timing1).toHaveTextContent("首字360ms");
+    expect(timing1).toHaveTextContent("模型1.4s");
+    expect(timing1).toHaveTextContent("整步1.4s");
+    expect(timing1).toHaveTextContent("速率100.0 tok/s");
+    expect(tokens1).toHaveTextContent("上行1,240");
+    expect(tokens1).toHaveTextContent("下行100");
+    expect(tokens1).toHaveTextContent("缓存读600");
+    expect(tokens1).toHaveTextContent("缓存写80");
+    expect(tokens1).toHaveTextContent("推理20");
 
-    // 第 2 步（纯空白 model）：步头不渲染 [data-step-model] 且按钮无障碍名称无多余空白；模型步详情回退“模型 未知”。
+    // 第 2 步（纯空白 model + 极简步无 TTFT/速率/Token）：步头不渲染 [data-step-model] 也不渲染 [data-step-metrics] 保持紧凑单行；模型步详情回退“模型 未知”。
     const step2Header = screen.getByRole("button", { name: "第 2 步 500ms" });
     expect(step2Header.querySelector("[data-step-model]")).toBeNull();
+    expect(step2Header.querySelector("[data-step-metrics]")).toBeNull();
     const step2Item = step2Header.closest("[data-timeline-step]") as HTMLElement;
     await userEvent.click(step2Header);
     await userEvent.click(within(step2Item).getByRole("button", { name: /^模型响应/ }));
     const modelDetail2 = within(step2Item).getByRole("region", { name: "模型步详情" });
-    expect(within(modelDetail2).getAllByText(/^模型 /)).toHaveLength(1);
-    expect(modelDetail2).toHaveTextContent("模型 未知");
-    expect(modelDetail2).toHaveTextContent("停止原因 other custom_stop");
-    expect(modelDetail2).toHaveTextContent("耗时 整步 500ms");
+    const identity2 = modelDetail2.querySelector('dl[data-usage-section="identity"]') as HTMLElement;
+    const timing2 = modelDetail2.querySelector('dl[data-usage-section="timing"]') as HTMLElement;
+    expect(within(identity2).getAllByText("模型")).toHaveLength(1);
+    expect(identity2).toHaveTextContent("模型未知");
+    expect(identity2).toHaveTextContent("停止原因other custom_stop");
+    expect(timing2).toHaveTextContent("整步500ms");
+    expect(modelDetail2.querySelector('dl[data-usage-section="tokens"]')).toBeNull();
+  });
+
+  describe("T-040 实时秒表、Anthropic 流首无 ↓0 与审批挂起暂停/恢复", () => {
+    afterEach(() => {
+      vi.useRealTimers();
+    });
+
+    it("等待首字跳动 X.Xs、Anthropic 流首仅展示真实上行绝不虚构 ↓0、首字到达即锁精确 ms 且 model_finished 补齐速率与 ↓", () => {
+      vi.useFakeTimers();
+      vi.setSystemTime(10_000);
+
+      // 1. step_started 尚未收到首字：顶部与步头同步实时秒表，次行展示“等待首字 X.Xs”。
+      let steps = applyStepEvent(
+        [],
+        "run-live",
+        { type: "step_started", stepIndex: 0, model: "claude-sonnet-4-5" },
+        10_000,
+      );
+      const { rerender } = render(
+        <StepTimeline running status="streaming" steps={steps} summary="等待模型响应" />,
+      );
+
+      expect(screen.getByRole("status")).toHaveTextContent("等待模型响应");
+      expect(document.querySelector("[data-summary-duration]")).toHaveTextContent("0.0s");
+      expect(document.querySelector('[data-metric-group="timing"]')).toHaveTextContent("等待首字 0.0s");
+      expect(document.querySelector('[data-timeline-row="model"] [data-row-metric]')).toHaveTextContent("0.0s");
+      expect(document.querySelector('[data-metric-group="tokens"]')).toBeNull();
+      expect(vi.getTimerCount()).toBe(1);
+
+      act(() => {
+        vi.advanceTimersByTime(300);
+      });
+      expect(document.querySelector("[data-summary-duration]")).toHaveTextContent("0.3s");
+      expect(document.querySelector("[data-step-duration]")).toHaveTextContent("0.3s");
+      expect(document.querySelector('[data-metric-group="timing"]')).toHaveTextContent("等待首字 0.3s");
+      expect(document.querySelector('[data-timeline-row="model"] [data-row-metric]')).toHaveTextContent("0.3s");
+
+      // 2. Anthropic message_start 仅带来真实上行 + 缓存读：绝不出现虚构 ↓0。
+      steps = applyStepEvent(
+        steps,
+        "run-live",
+        {
+          type: "model_progress",
+          stepIndex: 0,
+          model: "claude-sonnet-4-5-20250929",
+          usage: { inputTokens: 1500, cacheReadTokens: 1000 },
+        },
+        10_300,
+      );
+      rerender(<StepTimeline running status="streaming" steps={steps} summary="等待模型响应" />);
+      const summaryTokenGroup = document.querySelector('[data-token-scope="summary"]') as HTMLElement;
+      const stepTokenGroup = document.querySelector('[data-token-scope="step"]') as HTMLElement;
+      expect(summaryTokenGroup).toHaveTextContent("↑1,500");
+      expect(summaryTokenGroup.querySelector('[data-token-direction="output"]')).toBeNull();
+      expect(stepTokenGroup).toHaveTextContent("↑1,500");
+      expect(stepTokenGroup.querySelector('[data-token-direction="output"]')).toBeNull();
+
+      // 3. 首个内容块到达并收到 firstTokenMs=320：次行即刻锁定“首字 320ms”，整步耗时继续跳动。
+      steps = applyStepEvent(
+        steps,
+        "run-live",
+        { type: "model_progress", stepIndex: 0, firstTokenMs: 320 },
+        10_320,
+      );
+      steps = applyStepEvent(
+        steps,
+        "run-live",
+        { type: "thinking_delta", stepIndex: 0, blockIndex: 0, delta: "正在推理方案" },
+        10_320,
+      );
+      rerender(<StepTimeline running status="streaming" steps={steps} summary="正在思考" />);
+      expect(document.querySelector('[data-metric-group="timing"]')).toHaveTextContent("首字 320ms");
+      expect(document.querySelector('[data-metric-group="timing"]')).not.toHaveTextContent("等待首字");
+
+      act(() => {
+        vi.advanceTimersByTime(500);
+      });
+      // 整步与推理行继续跳动至 0.8s，首字保持锁定 320ms。
+      expect(document.querySelector("[data-step-duration]")).toHaveTextContent("0.8s");
+      expect(document.querySelector('[data-timeline-row="reasoning"] [data-row-metric]')).toHaveTextContent(
+        "0.8s",
+      );
+
+      // 4. model_finished 到达：刷新精确速率与完整 ↑/↓；step_finished 后停止全部定时器。
+      steps = applyStepEvent(
+        steps,
+        "run-live",
+        {
+          type: "model_finished",
+          stepIndex: 0,
+          model: "claude-sonnet-4-5-20250929",
+          firstTokenMs: 320,
+          modelDurationMs: 1320,
+          usage: { inputTokens: 1500, outputTokens: 100, cacheReadTokens: 1000 },
+          stopReason: { kind: "end_turn" },
+        },
+        11_320,
+      );
+      rerender(<StepTimeline running status="streaming" steps={steps} summary="正在生成" />);
+      expect(document.querySelector('[data-metric-group="timing"]')).toHaveTextContent(
+        "首字 320ms 100.0 tok/s",
+      );
+      expect(document.querySelector('[data-token-scope="step"]')).toHaveTextContent("↑1,500 ↓100");
+      expect(document.querySelector('[data-token-scope="summary"]')).toHaveTextContent("↑1,500 ↓100");
+
+      steps = applyStepEvent(
+        steps,
+        "run-live",
+        {
+          type: "step_finished",
+          stepIndex: 0,
+          durationMs: 1350,
+          usage: { inputTokens: 1500, outputTokens: 100, cacheReadTokens: 1000 },
+        },
+        11_350,
+      );
+      rerender(<StepTimeline status="completed" steps={steps} summary="已完成 1 步" />);
+      expect(vi.getTimerCount()).toBe(0);
+    });
+
+    it("审批挂起期间汇总条/步头/工具行统一暂停并呈中性等待审批，同一步已完成工具保留 durationMs，审批批准后从 0.4s 连续续跑", () => {
+      vi.useFakeTimers();
+      vi.setSystemTime(20_000);
+      // 仅追踪本时钟创建的 100ms interval（排除 jsdom focus fixup 内部渲染定时器）。
+      const activeClockIntervals = new Set<number>();
+      const origSetInterval = window.setInterval.bind(window);
+      const origClearInterval = window.clearInterval.bind(window);
+      vi.spyOn(window, "setInterval").mockImplementation(((
+        handler: TimerHandler,
+        timeout?: number,
+        ...args: unknown[]
+      ) => {
+        const id = origSetInterval(handler, timeout, ...args);
+        if (timeout === 100) activeClockIntervals.add(id);
+        return id;
+      }) as typeof window.setInterval);
+      vi.spyOn(window, "clearInterval").mockImplementation(((id?: number) => {
+        if (id !== undefined) activeClockIntervals.delete(id);
+        origClearInterval(id);
+      }) as typeof window.clearInterval);
+
+      let steps = applyStepEvent(
+        [],
+        "run-ap",
+        { type: "step_started", stepIndex: 0, model: "claude-sonnet-4-5" },
+        20_000,
+      );
+      // 先执行并完成工具 1（180ms）。
+      steps = applyStepEvent(
+        steps,
+        "run-ap",
+        {
+          type: "tool_call_started",
+          stepIndex: 0,
+          toolUseId: "tu-done",
+          toolName: "file_read",
+          arguments: { path: "README.md" },
+        },
+        20_050,
+      );
+      steps = applyStepEvent(
+        steps,
+        "run-ap",
+        {
+          type: "tool_call_finished",
+          stepIndex: 0,
+          toolUseId: "tu-done",
+          toolName: "file_read",
+          output: { content: [{ type: "text", text: "1| ok" }], isError: false },
+          durationMs: 180,
+        },
+        20_230,
+      );
+      // 在 t=20_000+400 附近启动需审批的工具 2 并运行 400ms。
+      steps = applyStepEvent(
+        steps,
+        "run-ap",
+        {
+          type: "tool_call_started",
+          stepIndex: 0,
+          toolUseId: "tu-wait",
+          toolName: "terminal_exec",
+          arguments: { command: "cargo test" },
+        },
+        20_300,
+      );
+
+      const { rerender } = render(
+        <StepTimeline running status="streaming" steps={steps} summary="正在运行 cargo test" />,
+      );
+      expect(activeClockIntervals.size).toBe(1);
+      act(() => {
+        vi.advanceTimersByTime(700);
+      });
+      // 当前系统时间 20_700：步已运行 0.7s，工具 2 已运行 0.4s，工具 1 保持 180ms。
+      expect(document.querySelector("[data-summary-duration]")).toHaveTextContent("0.7s");
+      expect(document.querySelector("[data-step-duration]")).toHaveTextContent("0.7s");
+      const toolMetricsBefore = Array.from(
+        document.querySelectorAll('[data-timeline-row="tool"] [data-row-metric]'),
+      );
+      expect(toolMetricsBefore[0]).toHaveTextContent("180ms");
+      expect(toolMetricsBefore[1]).toHaveTextContent("0.4s");
+
+      // 在 t=20_700 触发审批挂起：暂停计时，停止后台 interval，三处显示中性“等待审批”。
+      steps = applyStepEvent(
+        steps,
+        "run-ap",
+        {
+          type: "approval_requested",
+          stepIndex: 0,
+          toolUseId: "tu-wait",
+          toolName: "terminal_exec",
+          arguments: { command: "cargo test" },
+          reason: "执行测试命令需确认",
+          riskLevel: "medium",
+        },
+        20_700,
+      );
+      const pendingCard: ApprovalCardItem = {
+        sessionId: "s1",
+        runId: "run-ap",
+        stepIndex: 0,
+        toolUseId: "tu-wait",
+        toolName: "terminal_exec",
+        arguments: { command: "cargo test" },
+        reason: "执行测试命令需确认",
+        riskLevel: "medium",
+        status: "pending",
+      };
+      rerender(
+        <StepTimeline
+          running
+          status="streaming"
+          steps={steps}
+          summary="等待审批"
+          hasPendingApproval
+          approvalsByStepId={new Map([[steps[0]?.id ?? "", [pendingCard]]])}
+          latestPendingApprovalKey="run-ap:tu-wait"
+        />,
+      );
+      expect(activeClockIntervals.size).toBe(0);
+      expect(document.querySelector("[data-summary-duration]")).toHaveTextContent("0.7s");
+      expect(document.querySelector("[data-step-duration]")).toHaveTextContent("等待审批");
+      expect(document.querySelector("[data-step-duration]")).toHaveClass("text-fg-secondary");
+
+      const toolMetricsPaused = Array.from(
+        document.querySelectorAll('[data-timeline-row="tool"] [data-row-metric]'),
+      );
+      expect(toolMetricsPaused[0]).toHaveTextContent("180ms");
+      expect(toolMetricsPaused[1]).toHaveTextContent("等待审批");
+      expect(toolMetricsPaused[1]).toHaveClass("text-fg-secondary");
+      // 琥珀色仅允许出现在 ApprovalCard 内部。
+      const warningsOutsideCard = Array.from(document.querySelectorAll(".text-warning")).filter(
+        (node) => node.closest("[data-approval-card]") === null,
+      );
+      expect(warningsOutsideCard).toHaveLength(0);
+
+      // 挂起等待 5000ms：计时严格静止在 0.7s。
+      act(() => {
+        vi.advanceTimersByTime(5000);
+      });
+      expect(document.querySelector("[data-summary-duration]")).toHaveTextContent("0.7s");
+
+      // 在 t=25_700 审批批准恢复：不推进定时器，恢复首帧立刻从 0.7s（步）/ 0.4s（工具）连续续跑，绝不闪现 0.0s。
+      steps = applyStepEvent(
+        steps,
+        "run-ap",
+        {
+          type: "approval_resolved",
+          stepIndex: 0,
+          toolUseId: "tu-wait",
+          approved: true,
+        },
+        25_700,
+      );
+      const approvedCard: ApprovalCardItem = { ...pendingCard, status: "approved", submittedDecision: "once" };
+      rerender(
+        <StepTimeline
+          running
+          status="streaming"
+          steps={steps}
+          summary="正在运行 cargo test"
+          hasPendingApproval={false}
+          approvalsByStepId={new Map([[steps[0]?.id ?? "", [approvedCard]]])}
+          latestPendingApprovalKey={null}
+        />,
+      );
+      expect(activeClockIntervals.size).toBe(1);
+      expect(document.querySelector("[data-summary-duration]")).toHaveTextContent("0.7s");
+      expect(document.querySelector("[data-step-duration]")).toHaveTextContent("0.7s");
+      const toolMetricsResumed = Array.from(
+        document.querySelectorAll('[data-timeline-row="tool"] [data-row-metric]'),
+      );
+      expect(toolMetricsResumed[0]).toHaveTextContent("180ms");
+      expect(toolMetricsResumed[1]).toHaveTextContent("0.4s");
+
+      // 再跑 200ms：步到 0.9s，工具 2 到 0.6s。
+      act(() => {
+        vi.advanceTimersByTime(200);
+      });
+      expect(document.querySelector("[data-step-duration]")).toHaveTextContent("0.9s");
+      expect(
+        document.querySelectorAll('[data-timeline-row="tool"] [data-row-metric]')[1],
+      ).toHaveTextContent("0.6s");
+    });
+
+    it("UsageDetail 仅渲染真实已上报键：Anthropic 流首仅知上行与缓存读时不虚构下行 0", async () => {
+      const partialStep: TimelineStep = {
+        id: "r-partial:step:0",
+        stepIndex: 0,
+        model: "claude-sonnet-4-5-20250929",
+        startedAtMs: 1000,
+        liveUsage: { inputTokens: 1500, cacheReadTokens: 1000 },
+        thinkingText: "先分析上下文",
+        toolCalls: [],
+        status: "running",
+      };
+      render(<StepTimeline running status="streaming" steps={[partialStep]} summary="正在思考" />);
+
+      await userEvent.click(screen.getByRole("button", { name: /推理 先分析上下文/ }));
+      const detail = screen.getByRole("region", { name: "推理与 Token 详情" });
+      const tokensDl = detail.querySelector('dl[data-usage-section="tokens"]') as HTMLElement;
+      expect(tokensDl).not.toBeNull();
+      expect(tokensDl).toHaveTextContent("上行1,500");
+      expect(tokensDl).toHaveTextContent("缓存读1,000");
+      expect(tokensDl).not.toHaveTextContent("下行");
+      expect(tokensDl).not.toHaveTextContent("推理");
+    });
+
+    it("运行中 summary 含中点分隔符（如带 cwd 的终端命令）仍完整渲染顶部耗时与 Token 微分组", () => {
+      vi.useFakeTimers();
+      vi.setSystemTime(30_000);
+
+      const runningStep: TimelineStep = {
+        id: "r-dot:step:0",
+        stepIndex: 0,
+        model: "claude-sonnet-4-5",
+        startedAtMs: 29_500,
+        liveUsage: { inputTokens: 1200 },
+        toolCalls: [
+          {
+            toolUseId: "tu-cwd",
+            toolName: "terminal_exec",
+            arguments: { command: "echo a · b", cwd: "crates/agent-core" },
+            startedAtMs: 29_700,
+            status: "running",
+          },
+        ],
+        status: "running",
+      };
+
+      render(
+        <StepTimeline
+          running
+          status="streaming"
+          steps={[runningStep]}
+          summary="正在运行 echo a · b · crates/agent-core"
+        />,
+      );
+
+      const status = screen.getByRole("status");
+      expect(status).toHaveTextContent("正在运行 echo a · b · crates/agent-core");
+      expect(status.querySelector("[data-summary-duration]")).toHaveTextContent("0.5s");
+      expect(status.querySelector('[data-token-scope="summary"]')).toHaveTextContent("↑1,200");
+      expect(status.querySelector('[data-token-direction="output"]')).toBeNull();
+    });
+
+    it("缺失 startedAtMs 的运行步与工具/推理/模型行仅显示呼吸点，绝不虚构 0.0s", () => {
+      const untimedSteps: TimelineStep[] = [
+        {
+          id: "r-untimed:step:0",
+          stepIndex: 0,
+          model: "claude-sonnet-4-5",
+          toolCalls: [],
+          status: "running",
+        },
+        {
+          id: "r-untimed:step:1",
+          stepIndex: 1,
+          thinkingText: "正在分析",
+          toolCalls: [],
+          status: "running",
+        },
+        {
+          id: "r-untimed:step:2",
+          stepIndex: 2,
+          toolCalls: [
+            {
+              toolUseId: "tu-untimed",
+              toolName: "file_read",
+              arguments: { path: "README.md" },
+              status: "running",
+            },
+          ],
+          status: "running",
+        },
+      ];
+
+      render(
+        <StepTimeline running status="streaming" steps={untimedSteps} summary="正在读取 README.md" />,
+      );
+
+      expect(document.querySelector("[data-summary-duration]")).toBeNull();
+      expect(document.querySelectorAll("[data-step-duration]")).toHaveLength(0);
+      expect(document.querySelectorAll("[data-row-metric]")).toHaveLength(0);
+      expect(document.querySelector('[data-metric-group="timing"]')).toBeNull();
+      expect(document.body.textContent).not.toContain("0.0s");
+      // 缺 startedAtMs 时各行仍保留呼吸点指示运行态。
+      expect(document.querySelectorAll('[data-timeline-row="model"] .animate-breathe')).toHaveLength(1);
+      expect(document.querySelectorAll('[data-timeline-row="reasoning"] .animate-breathe')).toHaveLength(1);
+      expect(document.querySelectorAll('[data-timeline-row="tool"] .animate-breathe')).toHaveLength(1);
+    });
   });
 });
