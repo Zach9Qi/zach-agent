@@ -1,6 +1,6 @@
 ---
 status: active
-updated: 2026-12-05
+updated: 2026-12-06
 ---
 
 # 执行计划：M1 日常主力使用的极简多模型桌面助手
@@ -17,7 +17,7 @@ updated: 2026-12-05
 - 每个任务的验收命令全绿，Windows 与 macOS 手动冒烟通过，Linux 编译与单测通过。
 
 ## 任务拆分
-`T-008`～`T-021` 与 `T-026` 均已完成并合入 `main`（含“能对话”切片与第四批“持久化与可观测”切片及配套收尾，详见 [任务表](../../specs/README.md)）；原预留给文件沙箱工具的 `T-021` 编号已用于 SQLite Schema 单版本直建，文件沙箱工具重编为 `T-027`。第五批“工具与审批闭环”（`T-027`、`T-022`、`T-023`）已按 [ADR-0012](../../architecture/adr/0012-builtin-tools-session-workspace-and-in-stream-approval.md) 完成；`T-024` 已按 [ADR-0013](../../architecture/adr/0013-multi-profile-providers-and-persistent-policy.md) 完成；`T-025`（[spec](../../specs/T-025-context-budget.md)）已沿用 [ADR-0007](../../architecture/adr/0007-protocol-agnostic-ir-and-plugin-spi.md) 既定 `Context` SPI 完成实现与运行时接入。2026-12-04 补立第六批 `T-031`～`T-034`（Markdown 渲染、工具调用展示、终端输出流式显示），排在双平台冒烟之前。
+`T-008`～`T-021` 与 `T-026` 均已完成并合入 `main`（含“能对话”切片与第四批“持久化与可观测”切片及配套收尾，详见 [任务表](../../specs/README.md)）；原预留给文件沙箱工具的 `T-021` 编号已用于 SQLite Schema 单版本直建，文件沙箱工具重编为 `T-027`。第五批“工具与审批闭环”（`T-027`、`T-022`、`T-023`）已按 [ADR-0012](../../architecture/adr/0012-builtin-tools-session-workspace-and-in-stream-approval.md) 完成；`T-024` 已按 [ADR-0013](../../architecture/adr/0013-multi-profile-providers-and-persistent-policy.md) 完成；`T-025`（[spec](../../specs/T-025-context-budget.md)）已沿用 [ADR-0007](../../architecture/adr/0007-protocol-agnostic-ir-and-plugin-spi.md) 既定 `Context` SPI 完成实现与运行时接入。第六批 `T-031`～`T-034`（Markdown 渲染、工具调用展示、终端输出流式显示）已完成并归档至 [M1 归档索引](../../specs/archive-M1.md)。2026-12-06 补立第七批 `T-035`～`T-036`（按步聚合的 Turn 时间轴与流内审批归步展示，[ADR-0017](../../architecture/adr/0017-step-aggregated-turn-timeline.md)），排在双平台冒烟之前。
 
 | 任务 | 一句话范围 | 依赖 | 风险 | 状态 |
 |---|---|---|---|---|
@@ -42,12 +42,14 @@ updated: 2026-12-05
 | T-026 | Trace 工具调用显式 `cancelled` 状态：`TraceToolRecord.status`、`ToolCallStatusDto::Cancelled` 与前端按状态渲染，删除 `isAbortedTool` 启发式（[spec](../../specs/T-026-tool-call-cancelled-status.md)） | T-019 | high | done |
 | T-027 | 文件沙箱工具（`crates/tool-fs/`，原预留 T-021）：`file_read`/`file_write`/`file_edit`/`file_list`、工作区边界与禁用模式纵深复核、二进制拦截与输出截断（[spec](../../specs/T-027-tool-file-sandbox.md)） | T-020 | high | done |
 | T-030 | 按模型推理强度与可配置执行步数：IR `ReasoningEffort` 七值并集与按协议可选档位、Anthropic 改 `output_config.effort`、`max_steps` 默认不设上限、`connection.json` 按模型档位/2 条新 IPC 与输入舱/设置页入口（[spec](../../specs/T-030-reasoning-effort-and-step-limit.md)） | T-024、T-025 | high | done |
-| T-031 | 助手消息 Markdown 渲染与外链安全打开：`react-markdown` + `remark-gfm` 映射语义 Token、代码块复制、禁原始 HTML 与远程图片、`opener:allow-open-url` 仅 http(s) 与主窗口导航拦截（[spec](../../specs/T-031-assistant-markdown-rendering.md)） | T-019、T-023 | high | todo |
-| T-032 | 内置工具调用的语义化展示：按工具名的展示注册表（中文动作与精简目标、`file_edit` 按行差异、`terminal_exec` 命令/输出/退出码），未知工具保持通用兜底（[spec](../../specs/T-032-tool-call-presentation.md)） | T-019、T-022、T-027 | medium | todo |
-| T-033 | 工具增量输出（内核与工具）：`Tool::execute` 增 `ToolProgress`、`AgentEvent::ToolOutputDelta`、内核合并与 256 KiB 排队上限、`tool-terminal` 边读边推（[spec](../../specs/T-033-streaming-tool-output-core.md)，[ADR-0015](../../architecture/adr/0015-streaming-tool-output-channel.md)） | T-022、T-023 | high | todo |
-| T-034 | 工具增量输出（宿主与前端）：`ChatStreamEvent::ToolOutputDelta`、宿主行缓冲逐行脱敏与 PEM 抑制、黄金夹具、前端按帧批量合并与 64 KiB 尾部实时显示（[spec](../../specs/T-034-streaming-tool-output-ui.md)） | T-032、T-033 | high | todo |
+| T-031 | 助手消息 Markdown 渲染与外链安全打开：`react-markdown` + `remark-gfm` 映射语义 Token、代码块复制、禁原始 HTML 与远程图片、`opener:allow-open-url` 仅 http(s) 与主窗口导航拦截（[spec](../../specs/T-031-assistant-markdown-rendering.md)） | T-019、T-023 | high | done |
+| T-032 | 内置工具调用的语义化展示：按工具名的展示注册表（中文动作与精简目标、`file_edit` 按行差异、`terminal_exec` 命令/输出/退出码），未知工具保持通用兜底（[spec](../../specs/T-032-tool-call-presentation.md)） | T-019、T-022、T-027 | medium | done |
+| T-033 | 工具增量输出（内核与工具）：`Tool::execute` 增 `ToolProgress`、`AgentEvent::ToolOutputDelta`、内核合并与 256 KiB 排队上限、`tool-terminal` 边读边推（[spec](../../specs/T-033-streaming-tool-output-core.md)，[ADR-0015](../../architecture/adr/0015-streaming-tool-output-channel.md)） | T-022、T-023 | high | done |
+| T-034 | 工具增量输出（宿主与前端）：`ChatStreamEvent::ToolOutputDelta`、宿主行缓冲逐行脱敏与 PEM 抑制、黄金夹具、前端按帧批量合并与 64 KiB 尾部实时显示（[spec](../../specs/T-034-streaming-tool-output-ui.md)） | T-032、T-033 | high | done |
+| T-035 | 按步聚合的步骤正文 DTO 与历史投影契约：`TraceStepDto` 增 `text`、`session_projection` 按步提取与 `fallback_step` 尾步补全、统一脱敏边界与双端黄金夹具（[spec](../../specs/T-035-step-text-projection-and-dto.md)，[ADR-0017](../../architecture/adr/0017-step-aggregated-turn-timeline.md)） | - | high | todo |
+| T-036 | 前端按步聚合时间轴、流内审批归位与流式同构：`text_delta` 按 `(stepIndex, blockIndex)` 归并、流中展开/完成自动收折/异常保持展开、轻量步头与审批卡 `(runId, stepIndex)` 归步穿透（[spec](../../specs/T-036-step-aggregated-timeline-ui.md)，[ADR-0017](../../architecture/adr/0017-step-aggregated-turn-timeline.md)） | T-035 | high | todo |
 
-关键路径：`T-008`～`T-030` 均已完成。`T-031`、`T-032`、`T-033` 可以用原生 `git worktree` 并行推进（T-031：`ChatWorkspace` 正文与 opener；T-032：`StepTimeline` 与展示注册表；T-033：只改 Rust）。T-031 与 T-032 都要改 `e2e/tauri-mock.ts`，后合入者 rebase 并重跑 E2E；`T-032` 与 `T-033` 都合入后做 `T-034`；`T-031`～`T-034` 全部完成后，再做 Windows 与 macOS 手动冒烟并归档本执行计划。
+关键路径：`T-008`～`T-034` 均已完成（[M1 归档索引](../../specs/archive-M1.md)）。剩余收尾严格串行：`T-035`（后端步骤正文 DTO 与黄金夹具）→ `T-036`（前端按步聚合时间轴、审批归步与亮/暗双模式截图验收）；`T-036` 合入后执行 Windows 与 macOS 双平台手动冒烟并归档本执行计划。
 
 ## 风险
 - IR 设计失误会在三个适配器与存储层同时返工：T-008 先过 ADR-0007 的三协议对照表，T-010 用真实形状 fixture 回验，T-014/T-015 发现缺口时先改 ADR 再改 IR。
@@ -72,6 +74,7 @@ updated: 2026-12-05
   - 流式输出要改 Tool SPI，必须在 M2 `@zach-agent/plugin-sdk` 把 Tool 接口开放给 TS 插件之前完成。
 - 2026-12-04：规划时把终端流式输出拆成 `T-033`（内核与工具）和 `T-034`（宿主与前端）。原因：`Tool::execute` 签名迁移涉及 17 处实现、约 70 处调用，单个 PR 会远超 400 行。拆分后只有 `T-034` 依赖 `T-032` 的终端输出区，`T-033` 可以与 `T-031`、`T-032` 并行。契约写入 [ADR-0015](../../architecture/adr/0015-streaming-tool-output-channel.md)（`proposed`，演进 ADR-0007、ADR-0011、ADR-0012）。增量不落盘、宿主按行缓冲后再脱敏。`T-031` 因新增 opener IPC 权限，风险定为 high。
 - 2026-12-04：人类确认 4 任务拆分、`T-031` 风险 high，以及 `T-031`～`T-034` 各 spec“待澄清”的全部推荐默认值。
+- 2026-12-06：人类拍板在 M1 双平台冒烟前补立“Turn 消息时间线按每一步（Step）聚合展示（方案 B）”，零改动 `agent-core` 与 SQLite Schema。规划拆分为高风险纵切 `T-035`（`TraceStepDto.text` 与历史投影、黄金夹具）→ `T-036`（前端按步聚合时间轴、流式默认展开/完成收折/异常留存、单步轻量步头与审批卡 `(runId, stepIndex)` 归步穿透），冻结契约至 [ADR-0017](../../architecture/adr/0017-step-aggregated-turn-timeline.md)（`proposed`）并演进 [patterns.md](../../design/patterns.md) 第 4–5 节。
 
 ## 进展
 - 2026-12-01：计划建立（完成后移至 `docs/exec-plans/completed/` 并置 `status: done`）；`T-008`～`T-011` 完成（`agent-core` IR/SPI 与可中断 ReAct 循环、`provider-anthropic` 流式适配、`src-tauri` `KeychainCredentialStore`），[ADR-0007](../../architecture/adr/0007-protocol-agnostic-ir-and-plugin-spi.md) 转为 `accepted`。
@@ -85,3 +88,5 @@ updated: 2026-12-05
 - 2026-12-03：`T-024` 完成：三协议 crate 落地 `/v1/models` 有界同步与归一化；`src-tauri` 落地多 Profile 隔离钥匙串、三协议单次快照路由、16 项最小授权 IPC 命令与 `policy.json` 持久化安全策略（含跨工具 `Allow` 防绕过校验）；前端落地 `SettingsView` 多配置/安全策略分组与输入舱 `ModelSwitcher` 浮层，[ADR-0013](../../architecture/adr/0013-multi-profile-providers-and-persistent-policy.md) 转为 `accepted`。
 - 2026-12-03：`T-025` 完成：新增纯离线 `crates/context-budget/` 实现 `Context` 并接入 `src-tauri` `ChatRuntime`，通过 `AgentRuntime` 多步、三协议编码往返及 `SqliteStorage` 全量保留验证。
 - 2026-12-03：`T-030` 完成：`agent-core` 升级 `ReasoningEffort` 七值并集与 `Option<NonZeroU32>` 默认不设上限步数、`provider-anthropic` 切换至 `thinking: {type: "adaptive"}` + `output_config.effort` 与档位默认 `max_tokens`、`context-budget` 增补 `effective_output_tokens` 并按 `ContextInput.max_output_tokens` 对齐输出预留、`src-tauri` 扩展按模型 `reasoningEfforts`/`maxSteps`/`maxOutputTokens` 与 18 项最小授权命令、前端落地 `ModelSwitcher` 内联单选组与设置页步数/输出上限配置，[ADR-0014](../../architecture/adr/0014-reasoning-effort-and-unbounded-steps.md) 转为 `accepted`。
+- 2026-12-04～2026-12-05：第六批 `T-031`～`T-034` 全部完成并归档至 [M1 归档索引](../../specs/archive-M1.md)：落地助手 Markdown 渲染与 `opener:allow-open-url` 安全外链、内置工具语义化展示与按行灰阶差异、`Tool::execute` 四参数 `ToolProgress` 与 `terminal_exec` 边读边推、`ChatStreamEvent::ToolOutputDelta` 行级脱敏（含裸 PEM 抑制）与按帧批量合并，`ADR-0015` 转为 `accepted`。
+- 2026-12-06：完成按步聚合 Turn 时间轴方案 B 规划：新增 [ADR-0017](../../architecture/adr/0017-step-aggregated-turn-timeline.md)、[T-035](../../specs/T-035-step-text-projection-and-dto.md) 与 [T-036](../../specs/T-036-step-aggregated-timeline-ui.md)，更新 [patterns.md](../../design/patterns.md) 第 4–5 节及 [ADR-0011](../../architecture/adr/0011-sqlite-persistence-and-trace-timeline-contract.md) / [ADR-0012](../../architecture/adr/0012-builtin-tools-session-workspace-and-in-stream-approval.md) 演进标注。

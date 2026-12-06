@@ -1,6 +1,6 @@
 ---
 status: active
-updated: 2026-12-03
+updated: 2026-12-06
 ---
 
 # 核心界面原型与组件模式
@@ -40,16 +40,19 @@ updated: 2026-12-03
   - Markdown 标题、列表、表格、引用块遵循纸面排版：代码块使用 `bg-surface-subtle border border-hairline rounded-md font-mono text-code`，右上角放安静的复制图标按钮。
   - 辅助操作（复制、重试）放在消息末尾左侧，低对比 `text-fg-secondary`，默认轻淡、悬停清晰。
 
-## 4. 汇总胶囊与原位步骤时间轴
+## 4. 汇总条与按步聚合时间轴
 
-Agent 执行推理、文件读写、命令执行与知识检索时，过程默认收敛、按需原位展开：
+Agent 执行推理、中间正文输出、文件读写与命令执行时，采用“流中按步展开、完成后收敛、异常态保持可见”的原位结构：
 
-- **折叠态（汇总条）**：紧贴助手正文上方，单行 `32px` 内高、无边框或极弱悬停底（`hover:bg-fill-hover rounded-sm`）。内容为：`14px` 线性图标 + 事实摘要（`text-ui`，如 `已完成 4 步 · 3.2s · 1.4k tokens`）+ 轻量 `ChevronRight`。数字配 `tabular-nums`，完成态保持 `text-fg-secondary` 中性灰，不贴绿色徽章。
-- **运行态**：摘要文字切换为当前动作（如 `正在读取 crates/agent-core/src/lib.rs`），前导 1 个静态线性图标，或 `6px` 圆点 `rounded-full bg-fg-secondary animate-breathe`（2.4s 透明度呼吸，减弱动效时静止）。禁止旋转、弹跳、彩虹环与边框扫光。
-- **展开态（原位时间轴）**：
-  - 点击汇总条原位平滑展开（`duration-180 ease-apple`），在内容左侧绘制 `1px border-hairline` 竖向导轨，**不包外框卡片、不加阴影**。
-  - 每个步骤为单行紧凑布局：左侧 `14px` 单色线性图标（文件、终端、搜索、思考）+ 动作与精简目标（`text-ui truncate`）+ 右侧 `text-meta text-fg-secondary tabular-nums` 单步耗时。
-  - 点击单步原位展开入参/出参等宽块（`bg-surface-subtle rounded-sm font-mono text-meta`，限高可滚动）。步骤失败时仅该步骤图标与报错行切为 `text-danger`。
+- **运行态（默认展开）**：流式生成期间外层时间轴与当前步默认展开，按步实时呈现推理、中间流出的文本（`text-body text-fg`，无气泡无边框）、工具调用（含终端实时输出）与流内审批卡；流式期间不提前猜测收尾步，防止文本在步间跳动闪烁。顶部汇总条显示 `6px` 呼吸点（`rounded-full bg-fg-secondary animate-breathe`）与当前动作（如 `正在运行 cargo test` / `正在思考` / `正在生成`）。禁止旋转、弹跳、彩虹环与边框扫光。
+- **正常完成（自动收折）**：
+  - 回合正常完成（`completed`）时，外层时间轴自动收折为紧贴底部正文上方的单行汇总条（高 `32px`、`hover:bg-fill-hover rounded-sm`）：`14px` 线性图标 `ListChecks` + 事实摘要（`text-ui tabular-nums text-fg-secondary`，如 `已完成 4 步 · 3.2s · 1.4k tokens`）+ 轻量 `ChevronRight`，不贴绿色徽章。若用户在本轮期间手动切换过总时间轴折叠状态，尊重用户选择，不在结束时强行抢夺。
+  - **纯正文收尾步与单步简单问答**：若最后一步为无工具、非空正文的收尾步，该步正文零气泡零边框直接铺在画布底部；点开外层汇总条及步头后，**不得重复渲染已在底部铺出的收尾正文**。只有 1 步且无工具、无推理的简单纯文本问答，同样保留顶部单行轻量指标条（如 `已完成 1 步 · 0.8s · 120 tokens`），下方直接渲染干净的助手正文。
+- **异常终态（保持展开）**：回合以 `failed`、`cancelled` 或 `max_steps_exceeded` 结束时，外层时间轴保持或默认展开（汇总条前缀切为 `未完成`、`已停止`、`已达步数上限`），且异常步或末步默认展开，确保报错原因（`text-danger`）、已中止工具与中断前已流出的部分文本或实时终端输出不被隐藏。
+- **单步容器与按步折叠（原位展开态）**：
+  - 点击汇总条原位平滑展开（`duration-180 ease-apple`），外层左侧绘制 `1px border-hairline` 竖向导轨，**严禁卡片套卡片、禁止彩色左竖条、禁止渐变与装饰阴影**。
+  - 每步显示单行轻量步头（`h-7 rounded-sm hover:bg-fill-hover`，`14px` 旋转 `ChevronRight` + `第 K 步` + `text-meta text-fg-secondary tabular-nums` 单步耗时与 Token，如 `第 1 步 · 1.2s · 840 tokens`，缺项省略；运行中右端显示 `6px` 呼吸点），支持按步折叠/展开。多步完成态点开外层时各步默认折叠（异常步与含未决审批卡步除外）；单步完成态点开外层时直接展开该步。
+  - 步内依次呈现：① 推理摘要行（`14px` `Lightbulb`）；② 该步中间文本或中断前部分文本（收尾步不重复）；③ 语义化工具调用行（点击展开 `bg-surface-subtle rounded-sm font-mono text-meta` 详情块，失败时仅该步骤/工具图标与报错行切 `text-danger`）；④ 归属该步的流内审批卡；⑤ 无工具行承接的异常/中止状态行。
 
 ## 5. 流内审批卡（In-stream Approval Card）
 
@@ -63,7 +66,7 @@ Agent 执行推理、文件读写、命令执行与知识检索时，过程默�
      - `始终允许`：最弱的纯文字按钮（`text-ui text-fg-secondary hover:bg-fill-hover rounded-sm`）；
      - `拒绝`：描边按钮（`text-ui text-fg border border-border-strong rounded-sm`）；
      - `仅本次允许`：唯一实心墨色按钮（`text-ui bg-ink text-on-ink hover:bg-ink-hover rounded-sm`），按 macOS 习惯放在最右。
-- **焦点与放行规则**：卡片出现时默认焦点一律落在 `拒绝`；风险级别为高时不渲染 `始终允许`。对话流里同时有多张待审批卡时，只有最新出现的一张拿默认焦点，其余不抢焦点。
+- **归步嵌入、折叠穿透与焦点规则**：审批卡按 `(runId, stepIndex)` 精确归属到触发它的步骤内部展示（紧邻对应工具行下方，严禁跨不同 `runId` 错配）；当外层时间轴或所属步骤处于折叠态时，只要存在 `pending` / `submitting` 未决审批卡，必须保证外层与该步强制展开且卡片对用户可见可交互，且锁定展开期间忽略折叠切换点击以免破坏原有折叠记忆；无匹配步骤或跨轮历史卡依次走同轮兜底与轮次外兜底。卡片出现时默认焦点一律落在 `拒绝`；风险级别为高时不渲染 `始终允许`；当前可见会话同时有多张待审批卡时，只有最新一张拿默认焦点。
 
 ## 6. 底部悬浮输入舱（Floating Composer）
 

@@ -1,6 +1,6 @@
 ---
 status: accepted
-updated: 2026-12-04
+updated: 2026-12-06
 ---
 
 # ADR-0012 内置工具沙箱、按会话工作区与流内审批闭环契约
@@ -81,7 +81,7 @@ updated: 2026-12-04
   - `ChatStreamEvent` 新增：`approval_requested { stepIndex, toolUseId, toolName, arguments, reason, riskLevel }` 与 `approval_resolved { stepIndex, toolUseId, approved, reason? }`（入参/原因经 `storage_sqlite::redact_*` 与 `redact_sensitive_text` 脱敏）。
 - **前端行为与视觉规范（对齐 [patterns.md](../../design/patterns.md) §5/§6 与 [tokens.md](../../design/tokens.md)）**：
   - 正式组件置于 `src/features/chat/ApprovalCard.tsx`（严禁跨 feature import `design-specimen/`）：默认焦点落 `拒绝`，`riskLevel === "high"` 隐藏 `始终允许` 并用 `bg-warning-soft` 展示完整命令或路径。
-  - 并发与状态保留：`App.tsx` 按 `sessionId` 保存待审卡队列，后台会话不抢当前会话焦点，切回保留待审卡，仅当前可见会话最新未决卡拿初始焦点；`run_finished`（`cancelled`/`failed`）立即将未决卡收敛为不可交互已中止态。
+  - 并发与状态保留：`App.tsx` 按 `sessionId` 保存待审卡队列，后台会话不抢当前会话焦点，切回保留待审卡，仅当前可见会话最新未决卡拿初始焦点；`run_finished`（`cancelled`/`failed`）立即将未决卡收敛为不可交互已中止态。2026-12-06 演进（[ADR-0017](0017-step-aggregated-turn-timeline.md) 第 4 节，随 [T-036](../../specs/T-036-step-aggregated-timeline-ui.md) 生效）：流内审批卡改按 `(runId, stepIndex)` 嵌入触发它的步骤内部展示，折叠态下未决卡强制穿透可见与可交互，安全焦点与高风险规则不变。
   - 正式输入舱位于 `src/features/chat/ChatWorkspace.tsx`（可按需拆出 `src/features/chat/WorkspacePicker.tsx`，严禁误改 `src/features/design-specimen/Composer.tsx`），左侧模型触发器旁新增轻量工作区按钮与 `shadow-popover` 弹层（运行态禁用），仅凭 `error.code === "INVALID_WORKSPACE"` 渲染内联重选/清除入口。
 
 ## 备选方案与放弃原因
