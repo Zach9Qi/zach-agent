@@ -26,10 +26,10 @@ task: T-036
     - **外层折叠策略**：`running` 默认展开；`completed` 在 `run_finished(completed)` 时自动收折为 `32px` 单行汇总条，历史加载默认收折；**若用户在本轮期间手动切换过总时间轴，尊重用户选择，不在结束时强行抢夺**；`failed` / `cancelled` / `max_steps_exceeded` 默认保持/初始展开；
     - **单步容器**：1px `border-hairline` 外层导轨内按步分组；每步顶部渲染轻量步头（`h-7 rounded-sm hover:bg-fill-hover`、`14px` 旋转 `ChevronRight`、`第 K 步`、单步耗时与 Token、运行中 `6px` `animate-breathe` 点），支持按步折叠/展开。严守 [tokens.md](../design/tokens.md) 与 [anti-patterns.md](../design/anti-patterns.md)（零嵌套卡片框、零彩色左竖条、零渐变、零装饰阴影）；
     - **单步内容与去重**：步内渲染推理行、步内 `MarkdownContent` 正文（**当该步已被底部 `closingText` 渲染时不再重复渲染正文**；单步纯文本问答点开步头后仅见模型/停止原因/Token 详情）、`T-032`/`T-034` 工具调用行、归属本步的 `ApprovalCard`（紧邻匹配 `toolUseId` 工具行下方或步末）与无工具承接的异常/中止行；
-    - **按步默认展开**：运行态步默认展开；异常终态默认展开非完成步、含失败/取消工具步及末步；完成态 1 步默认展开该步、多步默认收折各步（含 `failed` 或未决审批卡的步除外）。
+    - **按步默认展开与终态收敛**：运行态步默认展开；从 `streaming` 收口至 `completed` 且总步数 `> 1` 时，将未手动切换过的单步收敛为折叠态（含 `failed` 或未决审批卡的步除外），保证实时收尾后点开汇总条与历史加载一致；收口至异常终态时确保未手动关闭的非完成步、含失败/取消工具步及末步保持展开；完成态 1 步默认展开该步；用户手动切换过的单步始终尊重其选择。
   - **工作台组装、审批归位与状态同步（`src/features/chat/ChatWorkspace.tsx`、`src/app/App.tsx`）**：
-    - `ChatWorkspace` 使用 `resolveTurnPresentation` 渲染：简单 1 步纯文本问答完成态保留顶部 `已完成 1 步 · ...` 指标条与底部零气泡零边框正文；按 `(runId, stepIndex)` 把回合审批卡分发进 `StepTimeline` 对应步骤，确保任意存在 `pending` / `submitting` 卡时外层与所属步强制穿透展开（清除 `inert`/`aria-hidden`）；保留同轮无匹配步兜底与跨轮 `orphanApprovals` 兜底，并维持全局单张最新 `pending` 卡聚焦 `拒绝`；
-    - `App.tsx` 的 `handleStreamEvent` 用 `joinStepTexts(runState.steps)` 更新 `message.content`；`mergeDetailWithTerminal` 按 `step.id` 合并磁盘与 `SessionTerminalSnapshot.steps`，保留未落盘的部分步正文与错误（不保留已剥离的 `liveOutput`）。
+    - `ChatWorkspace` 使用 `resolveTurnPresentation` 渲染：简单 1 步纯文本问答完成态保留顶部 `已完成 1 步 · ...` 指标条与底部零气泡零边框正文；按 `(runId, stepIndex)` 精确匹配 `step.id === "${runId}:step:${stepIndex}"` 把回合审批卡分发进 `StepTimeline` 对应步骤（仅对非 `/:step:\d+$/` 的合成兜底步允许按 `stepIndex` 回退匹配，严禁跨不同 `runId` 错配）；存在 `pending` / `submitting` 卡时外层与所属步强制穿透展开（清除 `inert`/`aria-hidden`），且**锁定期忽略折叠切换点击、不篡改内部展开态与手动覆盖记忆**，审批结束后恢复正常控制；保留同轮无匹配步兜底与跨轮 `orphanApprovals` 兜底，并维持全局单张最新 `pending` 卡聚焦 `拒绝`；
+    - `App.tsx` 的 `handleStreamEvent` 用 `joinStepTexts(runState.steps)` 更新 `message.content`；`mergeDetailWithTerminal` 先按 `step.id` 对齐磁盘与 `SessionTerminalSnapshot.steps`，对无匹配 `id` 的磁盘 `fallback_step`（`id.endsWith(":step")`）按 `stepIndex` 去重（保留磁盘脱敏后的工具与推理字段），补齐磁盘缺失的未落盘 `text`/`thinkingText`/`hasRedactedThinking`/`error` 与尾部未落盘步（不保留已剥离的 `liveOutput`），合并后同步用 `joinStepTexts(mergedSteps)`（空串时回退原 `last.content` / `terminal.content`）更新 `message.content`。
   - **测试与文档收口**：更新并强化 `trace-steps.test.ts`、`StepTimeline.test.tsx`、`ChatWorkspace.test.tsx`、`App.test.tsx`、`e2e/tauri-mock.ts`、`e2e/step-timeline.spec.ts`、`e2e/approval-workspace.spec.ts`（旧断言因行为改变而替换时，保证断言数量只增不减并在注释说明）；合并时将 [ADR-0017](../architecture/adr/0017-step-aggregated-turn-timeline.md) 状态升为 `accepted` 并同步 `docs/architecture/adr/README.md`。
 - 不做：
   - 修改任何 Rust 代码、IPC 契约或 `src/features/design-specimen/` 静态样板。
@@ -42,15 +42,15 @@ task: T-036
 - 给定只有 1 步且无工具、无推理的简单纯文本问答完成，那么顶部显示单行 `已完成 1 步 · X.Xs · Y tokens`，下方直接铺出干净正文；点开汇总条及步头可见模型与 Token 详情且不重复正文。
 - 给定 `run_finished` 为 `failed`、`cancelled` 或 `max_steps_exceeded`，或从历史加载这些终态，那么外层时间轴保持/默认展开，异常步或末步展开显示报错原因、已中止状态与中断前部分正文，不伪装成底部最终正文。
 - 给定多块 `text_delta`（`blockIndex: 0` 与 `blockIndex: 1`，或跨步 `stepIndex: 0` 与 `1`），那么 `step.text` 与 `message.content` 均以 `"\n\n"` 拼接，与历史投影 `session_projection.rs` 逐字符一致。
-- 给定后台正在流式输出部分正文的会话在收到 `failed`/`cancelled` 后切回并拉取 `get_session_detail`，那么 `mergeDetailWithTerminal` 保留该未落盘步的部分正文与错误，不保留切离前已剥离的 `liveOutput`。
-- 给定某步触发 `approval_requested`，那么该审批卡渲染在对应 `(runId, stepIndex)` 步骤内部（紧邻对应工具行下方）；即便用户先前手动收折了外层时间轴或该步骤，只要该卡处于 `pending` 或 `submitting`，外层与所属步强制可见且可交互，`拒绝` 按钮获得焦点（多卡并存仅最新 `pending` 卡拿焦点，高风险不渲染 `始终允许`）；无匹配步骤或无匹配 `runId` 时按同轮与 `orphanApprovals` 兜底展示。
+- 给定后台运行中的会话出现（a）`append_messages` 已落盘但 `append_traces` 失败/取消导致磁盘产出 `fallback_step`（`id` 以 `":step"` 结尾），或（b）模型流在 `MessageStop` 前断流/取消导致磁盘仅存无 `Assistant` 消息的残缺 `TraceEntry`，当切回该会话拉取 `get_session_detail` 时，那么 `mergeDetailWithTerminal` 对 `fallback_step` 按 `stepIndex` 去重绝不渲染重复步，补齐未落盘的 `text`/`thinkingText`/`hasRedactedThinking`/`error` 并同步更新 `message.content`，且不保留切离前已剥离的 `liveOutput`。
+- 给定某步触发 `approval_requested`，那么该审批卡按精确 `step.id === "${runId}:step:${stepIndex}"` 渲染在对应步骤内部（仅对非 `/:step:\d+$/` 兜底步允许按 `stepIndex` 回退，多 `runId` 同回合绝不跨运行错绑）；即便用户先前手动收折了外层时间轴或该步骤，只要该卡处于 `pending` 或 `submitting`，外层与所属步强制可见且可交互、锁定期点击折叠按钮不篡改内部记忆态，`拒绝` 按钮获得焦点（多卡并存仅最新 `pending` 卡拿焦点，高风险不渲染 `始终允许`）；裁决或中止解除锁定后恢复原折叠控制；无匹配步骤或无匹配 `runId` 时按同轮与 `orphanApprovals` 兜底展示。
 
 ## 验收项
 | id | 描述 | 检查命令 |
 |---|---|---|
 | A1 | `trace-steps.test.ts` 覆盖 `text_delta` 按 `(stepIndex, blockIndex)` 归并、`"\n\n"` 拼接与空块跳过、`stripLiveOutput` 剥离 `textBlocks`、`formatStepHeader`（含缺项省略）、`resolveTurnPresentation`（流中/1步纯文本/多步纯文本收尾/工具收尾/异常终态） | `bun run test -- src/features/chat/trace-steps.test.ts` |
-| A2 | `StepTimeline.test.tsx` 与 `ChatWorkspace.test.tsx` 覆盖：流式默认展开、完成后自动收折、手动切换不被 `run_finished` 抢夺、异常终态默认展开、步头按步折叠、收尾正文不重复渲染、1 步简单问答、审批卡按 `(runId, stepIndex)` 归步与折叠穿透聚焦 `拒绝` 及高风险规则、同轮/跨轮审批兜底 | `bun run test -- src/features/chat` |
-| A3 | `App.test.tsx` 覆盖跨块/跨步实时 `"\n\n"` 同构、`run_finished` 自动收折与用户覆盖尊重、`mergeDetailWithTerminal` 保留失败/取消前未落盘步正文、`approval_requested` 跨会话与切回焦点安全 | `bun run test -- src/app/App.test.tsx` |
+| A2 | `StepTimeline.test.tsx` 与 `ChatWorkspace.test.tsx` 覆盖：流式默认展开、完成后自动收折（含多步 `streaming -> completed` 未手动切换单步收敛为折叠与异常终态保持展开）、手动切换不被 `run_finished` 抢夺、步头按步折叠、收尾正文不重复渲染、1 步简单问答、审批卡按 `(runId, stepIndex)` 精确归步（含多 `runId` 不错绑）、锁定期点击折叠钮不篡改记忆态及穿透聚焦 `拒绝` 与高风险规则、同轮/跨轮审批兜底 | `bun run test -- src/features/chat` |
+| A3 | `App.test.tsx` 覆盖跨块/跨步实时 `"\n\n"` 同构、`run_finished` 自动收折与用户覆盖尊重、`mergeDetailWithTerminal` 的 `fallback_step` 去重与补全未落盘 `text`/`thinkingText`/`hasRedactedThinking`/`error` 及同步 `message.content`、`approval_requested` 跨会话与切回焦点安全 | `bun run test -- src/app/App.test.tsx` |
 | A4 | E2E（`step-timeline.spec.ts`、`approval-workspace.spec.ts`、`markdown-message.spec.ts`）通过并输出亮/暗双模式 PNG 截图，逐图核对 [anti-patterns.md](../design/anti-patterns.md) 第 2 节（无嵌套卡片、无彩色左竖条、无渐变/阴影、对比度与暗色模式正常）；`design-guard` 零未豁免报错 | `bun run test:e2e && bun run lint` |
 | A5 | 全量门禁通过且 `ADR-0017` 升为 `accepted` | `python harness/bin/hx.py gate` |
 

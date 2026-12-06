@@ -43,7 +43,10 @@ updated: 2026-12-06
   - 正常完成（`completed`）且存在纯正文收尾步（含“只有 1 步且无工具、无推理的简单问答”与“多步工具后纯正文收尾”）：将 `last.text` 直接零气泡零边框铺在画布底部，并在时间轴内部隐藏 `last.text` 以防重复渲染两遍；若 `last.toolCalls.length > 0` 或 `last.text` 为空，则 `closingText = null`，步内文本保留在各自步骤内。
   - 异常终态（`failed` / `cancelled` / `max_steps_exceeded`）：**绝不判定为纯正文收尾步**（`closingText = null`），中断前已流出的部分文本与 `liveOutput`（当屏）全部留存在各自步骤内，配合回合状态提示展示，不伪装成正常回答。
 - **后台切换会话合并（`mergeDetailWithTerminal`）**：
-  - 非运行态切回会话调用 `get_session_detail` 时，按 `step.id` 将磁盘 `detail.steps` 与内存 `SessionTerminalSnapshot.steps` 合并：保留磁盘侧经脱敏与计时的规范字段；当磁盘步缺少未落盘的流式部分输出（如模型流中断或取消发生于 `MessageStop` 前，磁盘仅有无 `text` 的残缺 `TraceEntry`）时，以快照中对应步的 `text` / `error` 及尚未落盘的尾部步补全，且 `liveOutput` 仍按 [ADR-0015](0015-streaming-tool-output-channel.md) 第 6 节在切离时由 `stripLiveOutput` 剥离。
+  - 非运行态切回会话调用 `get_session_detail` 时，将磁盘 `detail.steps` 与内存 `SessionTerminalSnapshot.steps` 按以下规则合并去重：
+    1. **优先按 `step.id` 对齐，兼容 `fallback_step` 去重**：先按 `step.id` 精确匹配；若快照步未命中同 `id` 磁盘步，且磁盘存在 `id` 满足 `id.endsWith(":step")`（非 `/:step:\d+$/` 规范格式）且同 `stepIndex` 的 `fallback_step`，按 `stepIndex` 对齐为同一步去重（保留磁盘步的 `id` 及经 `redact_*` 脱敏的工具与推理字段，避免 `append_messages` 已落盘而 `append_traces` 失败/取消时渲染出重复步骤）。
+    2. **补全未落盘流式字段与尾部步**：对齐后的步骤在保留磁盘经脱敏与计时的规范字段前提下，若磁盘侧因 `Assistant` 消息未落盘（如模型流在 `MessageStop` 前断流/取消，或首工具即宿主报错跳过写消息）而缺失 `text`、`thinkingText`、`hasRedactedThinking` 或 `error`，则以快照对应步的字段补齐；既未命中 `id` 也未命中 `fallback_step` 的快照尾部步按序追加。`liveOutput` 仍按 [ADR-0015](0015-streaming-tool-output-channel.md) 第 6 节在切离时由 `stripLiveOutput` 剥离。
+    3. **同步消息 `content`**：合并完成后，同步以 `joinStepTexts(mergedSteps)`（若为空串则回退保留原 `last.content` 或 `terminal.content`）更新该消息的 `content`，避免 `last.content` 与合并后各步正文口径分叉。
 
 ### 3. 按步聚合折叠策略与单步形态（`T-036`，对齐 [patterns.md](../../design/patterns.md) §4）
 
@@ -53,14 +56,17 @@ updated: 2026-12-06
   - `failed` / `cancelled` / `max_steps_exceeded`：默认保持/初始展开（`open = true`），确保报错原因、已中止工具与中断前部分输出直接可见。
 - **单步容器与按步折叠**：
   - 每步显示轻量步头（`第 K 步` + 单步耗时 + Token，例如 `第 1 步 · 1.2s · 840 tokens`，缺项省略；运行中右端显示 `6px` 呼吸点），其中 `K` 取回合展示序列 `1..N`（避免同回合重试多个 `run_id` 时出现重复 `第 1 步`）。严禁卡片套卡片、彩色左竖条、渐变或装饰阴影。
-  - 单步初始展开规则：`streaming` 期间新建步默认展开；异常终态默认展开非 `completed` 步、含 `error`/`cancelled` 工具步及末步；`completed` 下总步数为 `1` 时点开外层即展开该步，总步数 `> 1` 时点开外层默认收折各步（含 `failed` 或未决审批卡的步骤除外）。
+  - 单步初始与终态收敛规则：`streaming` 期间新建步默认展开；状态从 `streaming` 收口至终态时，按以下规则同步未手动切换过的单步折叠态（保持同挂载实例与历史加载行为一致）：
+    - 收口至 `completed` 且总步数 `> 1` 时，将未手动切换过的单步收敛为折叠态（含 `failed` 状态或未决审批卡的步骤除外）；总步数为 `1` 时点开外层即展开该步；
+    - 收口至 `failed` / `cancelled` / `max_steps_exceeded` 时，确保未手动关闭的非 `completed` 步、含 `error`/`cancelled` 工具步及末步保持展开态；
+    - 历史加载直接按上述终态规则初始化各步折叠态；用户手动切换过的单步始终尊重其选择。
   - 只有 1 步且无工具、无推理的简单纯文本问答：完成态保留顶部单行轻量指标条（如 `已完成 1 步 · 0.8s · 120 tokens`），下方直接渲染干净助手正文；点开指标条及步头后仅见模型/停止原因/Token 明细，不重复渲染正文。
   - 为 M2 子 Agent 委托预留结构简洁性：步骤列表组件按单个 `TimelineStep` 递归单元组织，但当前不在 `TraceStepDto` 添加 `parentStepId` 或 `children` 等死字段。
 
 ### 4. 流内审批卡归步嵌入、折叠穿透与兜底规则（`T-036`，对齐 [ADR-0012](0012-builtin-tools-session-workspace-and-in-stream-approval.md) 与 [patterns.md](../../design/patterns.md) §5）
 
-- **归步绑定**：按 `(runId, stepIndex)` 匹配 `step.id === "${runId}:step:${stepIndex}"`（若合成步骤无标准前缀则回退比对 `step.stepIndex === card.stepIndex`），将 `ApprovalCard` 嵌入对应步骤内部、紧邻同一 `toolUseId` 工具行下方（未找到工具行时置于该步末尾）。
-- **折叠态穿透可见性**：只要某步存在 `pending` 或 `submitting` 状态的审批卡，外层时间轴与该所属步骤的真实展开态 `effectiveOpen` 均强制为 `true`（`Collapse` `open={true}`，清除 `aria-hidden` 与 `inert`），确保待审卡在任何折叠状态下对用户即时可见、可聚焦且可交互。审批裁决完成或中止后恢复各自的折叠控制。
+- **归步绑定**：优先按 `(runId, stepIndex)` 精确匹配 `step.id === "${runId}:step:${stepIndex}"`；仅当未命中且目标步属于无标准运行前缀的合成兜底步（`!/:step:\d+$/.test(step.id)`，如 `fallback_step` 生成的 `"<messageId>:step"`）时，才允许按 `step.stepIndex === card.stepIndex` 回退匹配（**严禁跨不同 `runId` 的标准步骤错配**）。命中后将 `ApprovalCard` 嵌入对应步骤内部、紧邻同一 `toolUseId` 工具行下方（未找到工具行时置于该步末尾）。
+- **折叠态穿透可见性与锁定点击语义**：只要某步存在 `pending` 或 `submitting` 状态的审批卡，外层时间轴与该所属步骤的真实展开态 `effectiveOpen` 均强制为 `true`（`Collapse` `open={true}`，清除 `aria-hidden` 与 `inert`），确保待审卡在任何折叠状态下对用户即时可见、可聚焦且可交互。**在 `pending`/`submitting` 审批锁定展开期间，外层或该所属步的折叠切换点击一律忽略（不修改内部 `userOpen` 与手动覆盖记忆态）**，避免出现“点击无反应却在审批裁决后意外弹回折叠”或篡改原有折叠记忆的错乱；审批裁决完成或中止解除锁定后，恢复各自原有的折叠状态与正常切换控制。
 - **无匹配兜底规则（不弱化安全规则）**：
   1. **同轮兜底**：审批卡匹配到 `message.runId`，但 `message.steps` 尚无对应步骤时，渲染在所属助手消息 `<article>` 内的轮次兜底区；
   2. **跨轮/历史兜底**：无任意消息匹配 `card.runId`（如切换会话加载历史后仍有未决审批卡）时，渲染在对话列表底部 `orphanApprovals` 兜底区（已决/已中止旧卡随 `get_session_detail` 清理规则回收）。
@@ -81,5 +87,5 @@ updated: 2026-12-06
 ## 如何机械地守住这个决策
 
 - `src-tauri/tests/ipc_contract.rs` 与 `src/test/ipc-golden-contract.test.ts`（`T-035`）：锁定 `TraceStepDto.text` 黄金契约、多块 `"\n\n"` 拼接、空块省略、未配对失败步 `text: None`、`fallback_step` 含尾步纯正文，以及 `TraceStepDto.text` 不误伤示例代码的同时 `thinkingText`/`toolCalls`/`error` 仍严格脱敏。
-- `src/features/chat/trace-steps.test.ts`、`StepTimeline.test.tsx`、`ChatWorkspace.test.tsx`、`App.test.tsx`（`T-036`）：锁定 `text_delta` 按 `(stepIndex, blockIndex)` 归并、`resolveTurnPresentation` 纯正文收尾与不重复渲染、`streaming` 展开 / `completed` 自动收折 / 手动切换不被抢夺 / 异常终态保持展开、`mergeDetailWithTerminal` 保留失败或取消前部分步正文、以及 `(runId, stepIndex)` 审批嵌入与折叠穿透聚焦 `拒绝`。
+- `src/features/chat/trace-steps.test.ts`、`StepTimeline.test.tsx`、`ChatWorkspace.test.tsx`、`App.test.tsx`（`T-036`）：锁定 `text_delta` 按 `(stepIndex, blockIndex)` 归并、`resolveTurnPresentation` 纯正文收尾与不重复渲染、`streaming` 展开 / `completed` 自动收折（含多步单步收敛与手动切换不被抢夺）/ 异常终态保持展开、`mergeDetailWithTerminal` 的 `fallback_step` 去重与未落盘 `text`/`thinkingText`/`hasRedactedThinking`/`content` 补全、以及 `(runId, stepIndex)` 审批精确归步（不跨 `runId` 错绑）与锁定期点击不篡改记忆态及聚焦 `拒绝`。
 - `e2e/step-timeline.spec.ts`、`e2e/approval-workspace.spec.ts` 与 `design-guard`（`T-036`）：产出亮/暗双模式截图并核对 [anti-patterns.md](../../design/anti-patterns.md) 第 2 节，校验无嵌套卡片、无彩色左竖条、`design-guard` 零未豁免报错。
