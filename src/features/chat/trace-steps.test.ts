@@ -338,11 +338,15 @@ describe("胶囊文案与格式化", () => {
     ).toBe("已完成 1 步");
   });
 
-  it("指标带 Token 缩写：万以下保留千分位，万级起按 k/M 缩写并在进位边界升档", () => {
+  it("指标带 Token 缩写：千以下原样显示，千级起按 k/M 缩写并在进位边界升档", () => {
     expect(formatCompactTokenCount(0)).toBe("0");
     expect(formatCompactTokenCount(999)).toBe("999");
-    expect(formatCompactTokenCount(1500)).toBe("1,500");
-    expect(formatCompactTokenCount(9999)).toBe("9,999");
+    // 999.6 四舍五入为 1,000，进入 k 档。
+    expect(formatCompactTokenCount(999.6)).toBe("1.0k");
+    expect(formatCompactTokenCount(1000)).toBe("1.0k");
+    expect(formatCompactTokenCount(1240)).toBe("1.2k");
+    expect(formatCompactTokenCount(1500)).toBe("1.5k");
+    expect(formatCompactTokenCount(9999)).toBe("10.0k");
     expect(formatCompactTokenCount(9999.6)).toBe("10.0k");
     expect(formatCompactTokenCount(10_000)).toBe("10.0k");
     expect(formatCompactTokenCount(12_345)).toBe("12.3k");
@@ -365,6 +369,8 @@ describe("胶囊文案与格式化", () => {
     expect(formatCompactRate(64.54)).toBe("64.5");
     expect(formatCompactRate(99.96)).toBe("100");
     expect(formatCompactRate(153.4)).toBe("153");
+    expect(formatCompactRate(960)).toBe("960");
+    expect(formatCompactRate(999.4)).toBe("999");
     expect(formatCompactRate(999.6)).toBe("1.0k");
     expect(formatCompactRate(1234)).toBe("1.2k");
   });

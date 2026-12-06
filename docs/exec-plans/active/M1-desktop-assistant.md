@@ -52,7 +52,7 @@ updated: 2026-12-06
 | T-038 | 单步模型、首字/速率与上下行 Token 展示 UI：固定千分位 `↑上行 ↓下行` 汇总条与步头分栏、TTFT 与 `tok/s` 计算/回落、`fallback_step` 指标补齐、详情区扩展与双模式截图核验（[spec](../../specs/T-038-step-metrics-and-directional-tokens-ui.md)，[ADR-0018](../../architecture/adr/0018-step-model-timing-and-directional-tokens.md)） | T-037 | medium | done |
 | T-039 | 实时模型进度流事件契约与双端最小接入：零改动 `agent-core`/SQLite v4，新增 `PartialUsageDto`/`model_progress`、过滤 `MessageStart` 占位 `output_tokens`、末位 `Hook::before_model` + `LiveModelProgressTracker` 首字触发、双端黄金夹具与视图层暂停/合并接入（[spec](../../specs/T-039-live-model-progress-ipc.md)，[ADR-0019](../../architecture/adr/0019-live-model-progress-and-structured-step-metrics-ui.md)） | - | high | done |
 | T-040 | 全链路动态计时、审批暂停与结构化步头指标 UI：`useLiveClock`、审批挂起统一暂停与中性 `等待审批`、双行结构化步头与左对齐指标微分组（流首无虚构 `↓0`）、`<dl>` 详情网格与亮/暗三视口截图核验（[spec](../../specs/T-040-live-timers-and-structured-step-ui.md)，[ADR-0019](../../architecture/adr/0019-live-model-progress-and-structured-step-metrics-ui.md)） | T-039 | medium | done |
-| T-041 | 指标带 Token 平滑与缩写、流中逐步收起：万级起 k/M 缩写与速率缩写（`title` 精确值）、流中 Token 缓出逐帧过渡、每步完成即收起（[spec](../../specs/T-041-smooth-compact-step-metrics.md)） | T-040 | medium | done |
+| T-041 | 指标带 Token 平滑与缩写、流中逐步收起：千级起 k/M 缩写与速率缩写（`title` 精确值）、流中 Token 缓出逐帧过渡、每步完成即收起（[spec](../../specs/T-041-smooth-compact-step-metrics.md)） | T-040 | medium | done |
 
 关键路径：Windows 与 macOS 双平台手动冒烟与计划归档。
 

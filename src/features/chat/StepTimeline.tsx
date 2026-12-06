@@ -85,7 +85,7 @@ function TokenMicroGroup({
   dataAttr: "summary" | "step";
   live: boolean;
 }) {
-  // 流中 Token 按帧缓出过渡到真实值（终态立即落定），万级起缩写，悬浮 title 给出精确千分位值（T-041）。
+  // 流中 Token 按帧缓出过渡到真实值（终态立即落定），千级起缩写，悬浮 title 给出精确千分位值（T-041）。
   const smoothedInput = useSmoothedCount(tokens.inputTokens, live);
   const smoothedOutput = useSmoothedCount(tokens.outputTokens, live);
   const hasInput = tokens.inputTokens !== undefined && smoothedInput !== undefined;
@@ -602,7 +602,8 @@ function computeStepAutoOpen(
   totalSteps: number,
 ): boolean {
   // 流中每步完成即收起，不等整轮结束；运行步与失败/中止步保持展开（T-041）。
-  if (turnStatus === "streaming") return step.status !== "completed";
+  // 末步完成后暂不收起，留到 run_finished 按终态规则处理，避免异常收口时先收后展的抖动。
+  if (turnStatus === "streaming") return step.status !== "completed" || isLastStep;
   if (turnStatus === "completed") {
     if (totalSteps === 1) return true;
     return step.status === "failed";

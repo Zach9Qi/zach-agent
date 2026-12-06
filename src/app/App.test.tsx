@@ -2746,7 +2746,7 @@ describe("App 桌面工作台：跨平台窗口、设置、流式对话与多会
       });
       expect(
         await screen.findByRole("button", {
-          name: /^第 1 步 claude-sonnet-4-5-20250929 \d+\.\ds 首字 320ms ↑1,500$/,
+          name: /^第 1 步 claude-sonnet-4-5-20250929 \d+\.\ds 首字 320ms ↑1.5k$/,
         }),
       ).toBeVisible();
       expect(document.querySelector('[data-token-direction="output"]')).toBeNull();

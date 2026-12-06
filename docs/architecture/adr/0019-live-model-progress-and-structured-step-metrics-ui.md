@@ -56,9 +56,9 @@ updated: 2026-12-06
 
 ### 3. 指标带平滑与缩写、流中逐步收起（[T-041](../../specs/T-041-smooth-compact-step-metrics.md) 补充）
 
-- 汇总条与步头次行的 Token 数值改为万级起 k/M 缩写（`formatCompactTokenCount`），速率改为 `formatCompactRate`，两者以 `title` 给出精确值；第 2 节“千分位”口径在指标带内仅适用于 `10,000` 以下，`<dl>` 详情网格仍为精确千分位。
+- 汇总条与步头次行的 Token 数值改为千级起 k/M 缩写（`formatCompactTokenCount`），速率改为 `formatCompactRate`，两者以 `title` 给出精确值；第 2 节“千分位”口径在指标带内不再适用，仅保留于 `title` 与 `<dl>` 详情网格。
 - 流中 Token 增长经 `useSmoothedCount` 按缓出曲线逐帧过渡，终态、下降与减少动态效果时立即落定，不改变“仅展示真实已上报 Token”的口径（首次出现直显，不从 0 计数）。
-- 流中每步完成即收起，演进 [ADR-0017](0017-step-aggregated-turn-timeline.md) 单步收敛规则。
+- 流中已有后继的步完成即收起（末步留到 `run_finished` 按终态规则处理），演进 [ADR-0017](0017-step-aggregated-turn-timeline.md) 单步收敛规则。
 
 ## 备选方案与放弃原因
 

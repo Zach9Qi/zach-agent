@@ -35,11 +35,17 @@ class SmoothedCountStore {
   getSnapshot = () => this.value;
 
   retarget(target: number | undefined, enabled: boolean, durationMs: number) {
+    // 先处理 enabled=false：即便目标值未变（如权威用量恰等于流中最后一次累计），进行中的过渡也须立即落定。
+    if (!enabled) {
+      this.target = target;
+      this.cancel();
+      this.set(target);
+      return;
+    }
     if (target === this.target) return;
     this.target = target;
     const current = this.value;
     const canAnimate =
-      enabled &&
       target !== undefined &&
       current !== undefined &&
       target > current &&

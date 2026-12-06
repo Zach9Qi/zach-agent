@@ -942,7 +942,7 @@ describe("ChatWorkspace 键盘交互、流式状态与安全渲染", () => {
     expect(screen.getByRole("status")).toHaveTextContent("等待审批");
     expect(
       screen.getByRole("button", {
-        name: "第 1 步 claude-sonnet-4-5-20250929 等待审批 首字 320ms 80.0 tok/s ↑1,500 ↓80",
+        name: "第 1 步 claude-sonnet-4-5-20250929 等待审批 首字 320ms 80.0 tok/s ↑1.5k ↓80",
       }),
     ).toBeVisible();
     expect(screen.getByRole("button", { name: "拒绝" })).toHaveFocus();
@@ -996,7 +996,7 @@ describe("ChatWorkspace 键盘交互、流式状态与安全渲染", () => {
     );
     const status = screen.getByRole("status");
     expect(status).toHaveTextContent("等待模型响应");
-    expect(status).toHaveTextContent("↑1,500");
+    expect(status).toHaveTextContent("↑1.5k");
     expect(status.querySelector('[data-token-direction="output"]')).toBeNull();
   });
 

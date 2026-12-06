@@ -454,12 +454,12 @@ function formatWithUnit(value: number): string | null {
 }
 
 /**
- * 指标带（汇总条与步头次行）Token 缩写（T-041）：四舍五入后小于 `10,000` 保持千分位精确值（如 `9,999`），
- * 万级起按 k/M 缩写（`12.3k`、`123k`、`1.2M`）；展开详情仍用 `formatTokenCount` 精确值。
+ * 指标带（汇总条与步头次行）Token 缩写（T-041）：四舍五入后小于 `1,000` 原样显示（如 `999`），
+ * 千级起按 k/M 缩写（`1.5k`、`12.3k`、`123k`、`1.2M`）；展开详情仍用 `formatTokenCount` 精确值。
  */
 export function formatCompactTokenCount(count: number): string {
   const normalized = Math.max(0, Math.round(count));
-  if (normalized < 10_000) return formatTokenCount(normalized);
+  if (normalized < 1_000) return String(normalized);
   return formatWithUnit(normalized) ?? formatTokenCount(normalized);
 }
 

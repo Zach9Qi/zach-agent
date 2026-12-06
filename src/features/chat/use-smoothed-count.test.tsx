@@ -139,6 +139,18 @@ describe("useSmoothedCount", () => {
     expect(frameQueue.size).toBe(0);
   });
 
+  it("enabled 转为 false 而目标值不变时，进行中的过渡同样立即落定", () => {
+    const { rerender } = render(<CountProbe target={100} />);
+    rerender(<CountProbe target={900} />);
+    expect(frameQueue.size).toBe(1);
+    flushFrame(0);
+    flushFrame(100);
+    expect(Number(shown())).toBeLessThan(900);
+    rerender(<CountProbe target={900} enabled={false} />);
+    expect(shown()).toBe("900");
+    expect(frameQueue.size).toBe(0);
+  });
+
   it("系统开启减少动态效果时直接显示新值，不排动画帧", () => {
     mockReducedMotion(true);
     const { rerender } = render(<CountProbe target={100} />);
