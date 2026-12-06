@@ -1,0 +1,36 @@
+//! IPC 传输 DTO、事件脱敏投影与结构化错误映射（契约见 ADR-0010 第 2 节）。
+
+mod approval;
+mod common;
+mod policy;
+mod provider;
+mod session;
+mod stream;
+
+pub use approval::{
+    ApprovalDecisionDto, ApprovalRiskLevelDto, ResolveApprovalAck, ResolveApprovalInput,
+};
+pub(crate) use common::non_blank_model;
+pub use common::{IpcError, IpcErrorCode, PlatformDto, redact_sensitive_text, to_ipc_error};
+pub use policy::{
+    BuiltinToolDefaultsDto, BuiltinToolPolicyActionDto, CustomPolicyRuleDto, PolicyEffectKindDto,
+    SaveSecurityPolicyInput, SecurityPolicyDto, WorkspaceBoundaryDto,
+};
+pub use provider::{
+    AnthropicProfileOptionsDto, AuthModeDto, DeleteProviderProfileInput,
+    OpenAiChatProfileOptionsDto, OpenAiMaxTokensParamDto, OpenAiSystemRoleDto, ProtocolKindDto,
+    ProviderProfileDto, ReasoningEffortDto, RuntimeStatusDto, SaveProviderProfileInput,
+    SetActiveModelInput, SetMaxStepsInput, SetModelReasoningEffortInput, SyncProviderModelsInput,
+    SyncProviderModelsResult,
+};
+pub use session::{
+    CancelRunAck, CancelRunInput, ChatMessageDto, ChatMessageRoleDto, DeleteSessionAck,
+    ImageSourceDto, RenameSessionInput, RunFinishedOutcomeDto, SendMessageInput, SessionDetailDto,
+    SessionIdInput, SessionSummaryDto, SetSessionWorkspaceInput, StartRunAck, StopReasonDto,
+    TokenUsageDto, ToolCallStatusDto, ToolOutputDto, ToolResultContentDto, TraceStepDto,
+    TraceStepStatusDto, TraceToolCallDto,
+};
+pub use stream::{
+    ChatStreamEnvelope, ChatStreamEvent, PartialUsageDto, ToolOutputChannelDto, project_agent_event,
+};
+pub(crate) use stream::{project_message_start_usage, project_partial_usage};

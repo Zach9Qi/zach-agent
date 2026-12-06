@@ -983,3 +983,265 @@ fn approval_runtime_scope_has_no_hardcoded_builtin_tools_or_command_key_bandaid(
         scan.violations
     );
 }
+
+const MAX_TAURI_SPLIT_FILE_LINES: usize = 650;
+const MAX_TAURI_SPLIT_FN_LINES: usize = 150;
+
+fn strip_rust_comments_and_strings(src: &str) -> String {
+    let bytes = src.as_bytes();
+    let len = bytes.len();
+    let mut out = String::with_capacity(len);
+    let mut i = 0usize;
+    let mut block_depth = 0usize;
+
+    while i < len {
+        if block_depth > 0 {
+            if i + 1 < len && bytes[i] == b'/' && bytes[i + 1] == b'*' {
+                block_depth += 1;
+                out.push_str("  ");
+                i += 2;
+            } else if i + 1 < len && bytes[i] == b'*' && bytes[i + 1] == b'/' {
+                block_depth -= 1;
+                out.push_str("  ");
+                i += 2;
+            } else if bytes[i] == b'\n' {
+                out.push('\n');
+                i += 1;
+            } else {
+                out.push(' ');
+                i += 1;
+            }
+            continue;
+        }
+        if i + 1 < len && bytes[i] == b'/' && bytes[i + 1] == b'/' {
+            while i < len && bytes[i] != b'\n' {
+                out.push(' ');
+                i += 1;
+            }
+            continue;
+        }
+        if i + 1 < len && bytes[i] == b'/' && bytes[i + 1] == b'*' {
+            block_depth = 1;
+            out.push_str("  ");
+            i += 2;
+            continue;
+        }
+        if bytes[i] == b'r'
+            && (i == 0
+                || !(bytes[i - 1].is_ascii_alphanumeric() || bytes[i - 1] == b'_')
+                || (bytes[i - 1] == b'b'
+                    && (i == 1 || !(bytes[i - 2].is_ascii_alphanumeric() || bytes[i - 2] == b'_'))))
+        {
+            let mut hashes = 0usize;
+            let mut j = i + 1;
+            while j < len && bytes[j] == b'#' {
+                hashes += 1;
+                j += 1;
+            }
+            if j < len && bytes[j] == b'"' {
+                for _ in i..=j {
+                    out.push(' ');
+                }
+                i = j + 1;
+                while i < len {
+                    if bytes[i] == b'"'
+                        && i + hashes < len
+                        && bytes[i + 1..=i + hashes].iter().all(|&b| b == b'#')
+                    {
+                        for _ in 0..=hashes {
+                            out.push(' ');
+                        }
+                        i += hashes + 1;
+                        break;
+                    }
+                    out.push(if bytes[i] == b'\n' { '\n' } else { ' ' });
+                    i += 1;
+                }
+                continue;
+            }
+        }
+        if bytes[i] == b'"' {
+            out.push(' ');
+            i += 1;
+            while i < len {
+                if bytes[i] == b'\\' && i + 1 < len {
+                    out.push(' ');
+                    out.push(if bytes[i + 1] == b'\n' { '\n' } else { ' ' });
+                    i += 2;
+                } else if bytes[i] == b'"' {
+                    out.push(' ');
+                    i += 1;
+                    break;
+                } else {
+                    out.push(if bytes[i] == b'\n' { '\n' } else { ' ' });
+                    i += 1;
+                }
+            }
+            continue;
+        }
+        if bytes[i] == b'\''
+            && let Some(ch) = src[i + 1..].chars().next()
+        {
+            if ch == '\\' {
+                let mut j = i + 2;
+                while j < len && bytes[j] != b'\'' && bytes[j] != b'\n' {
+                    j += 1;
+                }
+                if j < len && bytes[j] == b'\'' {
+                    for _ in i..=j {
+                        out.push(' ');
+                    }
+                    i = j + 1;
+                    continue;
+                }
+            } else {
+                let close_idx = i + 1 + ch.len_utf8();
+                if close_idx < len && bytes[close_idx] == b'\'' {
+                    for _ in i..=close_idx {
+                        out.push(' ');
+                    }
+                    i = close_idx + 1;
+                    continue;
+                }
+            }
+        }
+        out.push(if bytes[i].is_ascii() {
+            bytes[i] as char
+        } else {
+            ' '
+        });
+        i += 1;
+    }
+    out
+}
+
+fn fn_name_on_line(trimmed: &str) -> Option<&str> {
+    let mut rest = trimmed;
+    if let Some(after_pub) = rest.strip_prefix("pub") {
+        let after_pub = after_pub.trim_start();
+        if let Some(after_paren) = after_pub.strip_prefix('(') {
+            let (_, tail) = after_paren.split_once(')')?;
+            rest = tail.trim_start();
+        } else if trimmed.starts_with("pub ") || trimmed.starts_with("pub\t") {
+            rest = after_pub;
+        }
+    }
+    for kw in ["default ", "const ", "async ", "unsafe "] {
+        if let Some(tail) = rest.strip_prefix(kw) {
+            rest = tail.trim_start();
+        }
+    }
+    let after_fn = rest.strip_prefix("fn ")?.trim_start();
+    let end = after_fn
+        .find(|c: char| !(c.is_ascii_alphanumeric() || c == '_'))
+        .unwrap_or(after_fn.len());
+    (end > 0).then_some(&after_fn[..end])
+}
+
+fn check_size_budget(label: &str, src: &str) -> Vec<String> {
+    let stripped = strip_rust_comments_and_strings(src);
+    let raw_lines: Vec<&str> = src.lines().collect();
+    let code_lines: Vec<&str> = stripped.lines().collect();
+    let prod_limit = raw_lines
+        .iter()
+        .position(|line| line.trim() == "#[cfg(test)]")
+        .unwrap_or(raw_lines.len());
+    let mut violations = Vec::new();
+    if prod_limit > MAX_TAURI_SPLIT_FILE_LINES {
+        violations.push(format!(
+            "{label}: 生产有效行数 {prod_limit} 超出上限 {MAX_TAURI_SPLIT_FILE_LINES}"
+        ));
+    }
+
+    let mut i = 0usize;
+    while i < prod_limit {
+        let trimmed = code_lines.get(i).copied().unwrap_or("").trim_start();
+        if let Some(name) = fn_name_on_line(trimmed) {
+            let start = i;
+            let mut depth = 0isize;
+            let mut started = false;
+            let mut j = i;
+            while j < prod_limit {
+                for ch in code_lines.get(j).copied().unwrap_or("").chars() {
+                    if ch == '{' {
+                        depth += 1;
+                        started = true;
+                    } else if ch == '}' {
+                        depth -= 1;
+                    } else if !started && ch == ';' {
+                        break;
+                    }
+                }
+                if started && depth <= 0 {
+                    break;
+                }
+                if !started && code_lines.get(j).copied().unwrap_or("").contains(';') {
+                    break;
+                }
+                j += 1;
+            }
+            if started {
+                let len = j - start + 1;
+                if len > MAX_TAURI_SPLIT_FN_LINES {
+                    violations.push(format!(
+                        "{label}:{} fn {name} 共 {len} 行，超出上限 {MAX_TAURI_SPLIT_FN_LINES}",
+                        start + 1
+                    ));
+                }
+                i = j + 1;
+                continue;
+            }
+        }
+        i += 1;
+    }
+    violations
+}
+
+#[test]
+fn runtime_and_dto_split_size_budget() {
+    // 负向样例自检（ADR-0003）：先证明超限文件与超限函数必被拦住。
+    let big_file = "fn ok() {}\n".repeat(MAX_TAURI_SPLIT_FILE_LINES + 1);
+    assert!(
+        !check_size_budget("synthetic_big_file.rs", &big_file).is_empty(),
+        "负向样例：超 650 行文件必须被拦住"
+    );
+    let big_fn = format!(
+        "pub async fn oversized() {{\n{}}}\n",
+        "    let _x = 1;\n".repeat(MAX_TAURI_SPLIT_FN_LINES)
+    );
+    assert!(
+        !check_size_budget("synthetic_big_fn.rs", &big_fn).is_empty(),
+        "负向样例：超 150 行函数必须被拦住"
+    );
+
+    let mut violations = Vec::new();
+    for subdir in ["runtime", "dto"] {
+        let dir = src_dir().join(subdir);
+        assert!(
+            dir.is_dir(),
+            "T-048 应将 src-tauri/src/{subdir}.rs 拆分为 src-tauri/src/{subdir}/ 子模块目录"
+        );
+        let files = rust_files(&dir);
+        assert!(
+            !files.is_empty(),
+            "src-tauri/src/{subdir}/ 下应存在拆分子模块"
+        );
+        for file in &files {
+            if file.file_name().and_then(|s| s.to_str()) == Some("tests.rs") {
+                continue;
+            }
+            let src = std::fs::read_to_string(file).expect("读取源码失败");
+            let label = file
+                .strip_prefix(src_dir())
+                .unwrap_or(file)
+                .display()
+                .to_string();
+            violations.extend(check_size_budget(&label, &src));
+        }
+    }
+    assert!(
+        violations.is_empty(),
+        "src-tauri runtime/dto 体量核验失败:\n{}",
+        violations.join("\n")
+    );
+}

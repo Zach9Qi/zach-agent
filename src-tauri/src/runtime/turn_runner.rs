@@ -1,0 +1,490 @@
+//! 单轮对话发起、运行前校验与工作区工具装配、后台 ReAct 执行循环及取消。
+
+use std::num::NonZeroU32;
+use std::sync::Arc;
+
+use agent_core::{
+    AgentEvent, AgentRuntime, CancelSource, ContentBlock, Hook, Message, ReasoningConfig,
+    ReasoningEffort, Role, RunOutcome, SessionRecord, TokenUsage, Tool, TurnRequest,
+};
+use approval_policy::ApprovalPolicyEngine;
+use context_budget::{ContextBudgetConfig, effective_output_tokens, resolve_model_context_window};
+use tauri::ipc::Channel;
+
+use crate::approval::{
+    SessionApprovalHook, build_workspace_tools_and_engine_with_policy_and_tools,
+};
+use crate::config::ProviderProfileConfig;
+use crate::dto::{
+    CancelRunAck, CancelRunInput, ChatStreamEnvelope, ChatStreamEvent, IpcError, IpcErrorCode,
+    ProtocolKindDto, RunFinishedOutcomeDto, SendMessageInput, StartRunAck, TokenUsageDto,
+    ToolOutputChannelDto, redact_sensitive_text, to_ipc_error,
+};
+use crate::policy_config::PersistentPolicyConfig;
+use crate::stream_redact::ToolOutputLineRedactor;
+use crate::workspace::validate_and_canonicalize_workspace_root;
+
+use super::progress::LiveModelProgressTracker;
+use super::registry::{RunApprovalContext, RunTerminalGuard, SlotAcquireGuard, StreamEmitter};
+use super::session_ops::derive_session_title;
+use super::{ChatRuntime, now_unix_ms};
+
+struct ValidatedRunPrep {
+    existing_session_id: Option<String>,
+    new_session_workspace: Option<String>,
+    active_profile: ProviderProfileConfig,
+    active_model: String,
+    snapshot_max_steps: Option<NonZeroU32>,
+}
+
+type WorkspaceBundle = (Vec<Arc<dyn Tool>>, Arc<ApprovalPolicyEngine>);
+
+struct AssembledRunHooks {
+    tools: Vec<Arc<dyn Tool>>,
+    hooks: Vec<Arc<dyn Hook>>,
+    progress_tracker: LiveModelProgressTracker,
+}
+
+impl ChatRuntime {
+    /// 同步校验输入、会话存在性与钥匙串凭据并抢占会话锁，随后在后台启动单轮对话并立即返回确认。
+    pub async fn send_message(
+        &self,
+        input: SendMessageInput,
+        on_event: Channel<ChatStreamEnvelope>,
+    ) -> Result<StartRunAck, IpcError> {
+        let (ack, _handle) = self.spawn_message_run(input, on_event).await?;
+        Ok(ack)
+    }
+
+    /// 同 [`Self::send_message`]，同时返回后台任务的 `JoinHandle` 以便生命周期观测与 abort 测试。
+    pub async fn spawn_message_run(
+        &self,
+        input: SendMessageInput,
+        on_event: Channel<ChatStreamEnvelope>,
+    ) -> Result<(StartRunAck, tauri::async_runtime::JoinHandle<()>), IpcError> {
+        let prep = self.validate_send_inputs_and_profile(&input).await?;
+
+        let (session_id, is_new_session) = match prep.existing_session_id {
+            Some(id) => (id, false),
+            None => (self.next_id("sess"), true),
+        };
+        let run_id = self.next_id("run");
+
+        let (cancel_source, approval_broker) = self.runs.try_acquire(&session_id, &run_id)?;
+        let mut acquire_guard = SlotAcquireGuard::new(&self.runs, &session_id, &run_id);
+        let policy_snapshot = self.policy_snapshot();
+
+        let (resolved_workspace, bound_bundle) = self
+            .resolve_run_workspace_and_session(
+                &session_id,
+                is_new_session,
+                &input.content,
+                &prep.active_model,
+                prep.new_session_workspace,
+                &policy_snapshot,
+            )
+            .await?;
+
+        let assembled = self.assemble_run_tools_and_hooks(
+            &session_id,
+            &run_id,
+            resolved_workspace.as_deref(),
+            bound_bundle,
+        );
+
+        let provider =
+            self.build_provider_for_profile(&prep.active_profile, Arc::clone(&self.credentials))?;
+        let agent_runtime = AgentRuntime::new(provider)
+            .with_storage(Arc::clone(&self.storage))
+            .with_context(Arc::clone(&self.context))
+            .with_tools(assembled.tools)
+            .with_hooks(assembled.hooks)
+            .with_approval_handler(approval_broker);
+
+        let turn_request = build_turn_request(
+            &session_id,
+            &run_id,
+            &prep.active_profile,
+            prep.active_model,
+            prep.snapshot_max_steps,
+            input.content,
+        );
+
+        let emitter = Arc::new(StreamEmitter::new(
+            session_id.clone(),
+            run_id.clone(),
+            on_event,
+        ));
+        let guard = RunTerminalGuard::new(
+            Arc::clone(&self.runs),
+            session_id.clone(),
+            run_id.clone(),
+            Arc::clone(&emitter),
+        );
+        acquire_guard.disarm();
+        let join_handle = spawn_background_turn(
+            agent_runtime,
+            turn_request,
+            cancel_source,
+            assembled.progress_tracker,
+            emitter,
+            guard,
+        );
+
+        Ok((
+            StartRunAck {
+                session_id,
+                run_id,
+                workspace_root: resolved_workspace,
+            },
+            join_handle,
+        ))
+    }
+
+    /// 幂等取消指定会话的活跃运行。
+    pub fn cancel_run(&self, input: CancelRunInput) -> Result<CancelRunAck, IpcError> {
+        if input.session_id.trim().is_empty() {
+            return Err(IpcError::invalid_input("sessionId 不能为空"));
+        }
+        if let Some(ref run_id) = input.run_id
+            && run_id.trim().is_empty()
+        {
+            return Err(IpcError::invalid_input("runId 不能为空白"));
+        }
+        let accepted = self.runs.cancel(&input.session_id, input.run_id.as_deref());
+        Ok(CancelRunAck { accepted })
+    }
+
+    async fn validate_send_inputs_and_profile(
+        &self,
+        input: &SendMessageInput,
+    ) -> Result<ValidatedRunPrep, IpcError> {
+        if input.content.trim().is_empty() {
+            return Err(IpcError::invalid_input("消息内容不能为空"));
+        }
+        if input.session_id.is_some() && input.workspace_root.is_some() {
+            return Err(IpcError::invalid_input(
+                "已有会话不能在 send_message 中传入 workspaceRoot，请调用 set_session_workspace",
+            ));
+        }
+
+        let existing_session_id = match input.session_id.as_ref() {
+            Some(raw) => {
+                if raw.trim().is_empty() {
+                    return Err(IpcError::invalid_input("sessionId 不能为空白"));
+                }
+                let found = self
+                    .storage
+                    .get_session(raw)
+                    .await
+                    .map_err(|err| to_ipc_error(&err))?;
+                if found.is_none() {
+                    return Err(IpcError::invalid_input(format!("会话 `{raw}` 不存在")));
+                }
+                Some(raw.clone())
+            }
+            None => None,
+        };
+
+        // 新会话附带 workspaceRoot 时，在凭据检查与建会话前即做路径校验，非法路径直接返回 INVALID_WORKSPACE。
+        let new_session_workspace = match input.workspace_root.as_deref() {
+            Some(raw) => Some(validate_and_canonicalize_workspace_root(raw)?),
+            None => None,
+        };
+
+        // 仅读取一次连接配置快照并复用至凭据校验与运行构建，消除并发切换配置导致的密钥与模型错配。
+        let config_snapshot = self.config_snapshot();
+        let Some(active_profile_id) = config_snapshot.active_profile_id.as_deref() else {
+            return Err(IpcError::invalid_input(
+                "尚未配置激活的模型连接，请先在设置中新增或选择连接配置",
+            ));
+        };
+        let Some(active_profile) = config_snapshot.find_profile(active_profile_id).cloned() else {
+            return Err(IpcError::invalid_input(format!(
+                "当前激活连接配置 `{active_profile_id}` 不存在，请重新选择"
+            )));
+        };
+        let Some(active_model) = config_snapshot
+            .active_model
+            .clone()
+            .filter(|m| !m.trim().is_empty())
+        else {
+            return Err(IpcError::invalid_input(format!(
+                "连接配置 `{}` 尚未选择可用模型，请先同步或手动添加模型",
+                active_profile.name
+            )));
+        };
+
+        // 同步查验凭据存在性与钥匙串可用性，缺失或故障时绝不建空会话、不占锁、不发流事件。
+        let active_cred_key = active_profile.credential_key();
+        match self.credentials.get_secret(&active_cred_key).await {
+            Ok(Some(secret)) => {
+                let is_blank = secret.expose().trim().is_empty();
+                drop(secret);
+                if is_blank {
+                    return Err(IpcError::missing_api_key(format!(
+                        "尚未配置 `{}` 的 API 密钥，请先在设置中填写",
+                        active_profile.name
+                    )));
+                }
+            }
+            Ok(None) => {
+                return Err(IpcError::missing_api_key(format!(
+                    "尚未配置 `{}` 的 API 密钥，请先在设置中填写",
+                    active_profile.name
+                )));
+            }
+            Err(err) => return Err(to_ipc_error(&err)),
+        }
+
+        let snapshot_max_steps = config_snapshot.max_steps.and_then(NonZeroU32::new);
+        Ok(ValidatedRunPrep {
+            existing_session_id,
+            new_session_workspace,
+            active_profile,
+            active_model,
+            snapshot_max_steps,
+        })
+    }
+
+    async fn resolve_run_workspace_and_session(
+        &self,
+        session_id: &str,
+        is_new_session: bool,
+        content: &str,
+        active_model: &str,
+        new_session_workspace: Option<String>,
+        policy_snapshot: &PersistentPolicyConfig,
+    ) -> Result<(Option<String>, Option<WorkspaceBundle>), IpcError> {
+        if is_new_session {
+            let bundle = match &new_session_workspace {
+                Some(ws) => Some(build_workspace_tools_and_engine_with_policy_and_tools(
+                    ws,
+                    policy_snapshot,
+                    &self.extra_policy_rules,
+                    &self.tools,
+                )?),
+                None => None,
+            };
+            let now = now_unix_ms();
+            let record = SessionRecord {
+                id: session_id.to_owned(),
+                title: derive_session_title(content),
+                model: Some(active_model.to_owned()),
+                workspace_root: new_session_workspace.clone(),
+                created_at_ms: now,
+                updated_at_ms: now,
+            };
+            self.storage
+                .create_session(record)
+                .await
+                .map_err(|err| to_ipc_error(&err))?;
+            Ok((new_session_workspace, bundle))
+        } else {
+            // 抢占 Running 槽位后二次读库确认会话存在及最终 workspace_root，消除与 delete/set_workspace 的 TOCTOU。
+            let Some(session) = self
+                .storage
+                .get_session(session_id)
+                .await
+                .map_err(|err| to_ipc_error(&err))?
+            else {
+                return Err(IpcError::invalid_input(format!(
+                    "会话 `{session_id}` 不存在"
+                )));
+            };
+            match session.workspace_root {
+                Some(stored_ws) => {
+                    let canonical = validate_and_canonicalize_workspace_root(&stored_ws)?;
+                    let bundle = build_workspace_tools_and_engine_with_policy_and_tools(
+                        &canonical,
+                        policy_snapshot,
+                        &self.extra_policy_rules,
+                        &self.tools,
+                    )?;
+                    Ok((Some(canonical), Some(bundle)))
+                }
+                None => Ok((None, None)),
+            }
+        }
+    }
+
+    fn assemble_run_tools_and_hooks(
+        &self,
+        session_id: &str,
+        run_id: &str,
+        resolved_workspace: Option<&str>,
+        bound_bundle: Option<WorkspaceBundle>,
+    ) -> AssembledRunHooks {
+        let mut run_tools: Vec<Arc<dyn Tool>> = Vec::new();
+        let mut run_hooks: Vec<Arc<dyn Hook>> = Vec::new();
+        if let (Some(canonical_ws), Some((all_tools, base_engine))) =
+            (resolved_workspace, bound_bundle)
+        {
+            run_tools.extend(all_tools);
+            let approval_hook = Arc::new(SessionApprovalHook::new(
+                session_id.to_owned(),
+                canonical_ws.to_owned(),
+                Arc::clone(&base_engine),
+                Arc::clone(&self.session_approvals),
+            ));
+            run_hooks.push(approval_hook);
+            self.runs.set_running_approval_context(
+                session_id,
+                run_id,
+                RunApprovalContext {
+                    canonical_workspace_root: canonical_ws.to_owned(),
+                    base_engine,
+                },
+            );
+        } else {
+            // 未绑定工作区的纯对话会话不装配内置 file_* / terminal_exec 工具，仅保留测试注入的 self.tools。
+            run_tools.extend(self.tools.iter().cloned());
+        }
+
+        let progress_tracker = LiveModelProgressTracker::new();
+        // 固定追加在 run_hooks 末位，确保仅在 context.prepare 与前序 before_model 完成后才启表并捕获改模结果。
+        run_hooks.push(progress_tracker.hook());
+        AssembledRunHooks {
+            tools: run_tools,
+            hooks: run_hooks,
+            progress_tracker,
+        }
+    }
+}
+
+fn build_turn_request(
+    session_id: &str,
+    run_id: &str,
+    active_profile: &ProviderProfileConfig,
+    active_model: String,
+    snapshot_max_steps: Option<NonZeroU32>,
+    content: String,
+) -> TurnRequest {
+    let reasoning_effort: Option<ReasoningEffort> = active_profile
+        .reasoning_efforts
+        .get(&active_model)
+        .copied()
+        .map(ReasoningEffort::from);
+
+    let max_context_tokens =
+        resolve_model_context_window(active_profile.protocol.into(), &active_model);
+    let mut turn_request = TurnRequest::new(
+        session_id.to_owned(),
+        active_model,
+        vec![Message {
+            role: Role::User,
+            content: vec![ContentBlock::Text { text: content }],
+        }],
+    );
+    turn_request.max_context_tokens = Some(max_context_tokens);
+    turn_request.reasoning = reasoning_effort.map(|effort| ReasoningConfig { effort });
+    turn_request.max_steps = snapshot_max_steps;
+    if active_profile.protocol == ProtocolKindDto::AnthropicMessages {
+        let desired = active_profile
+            .anthropic
+            .and_then(|opts| opts.max_output_tokens)
+            .unwrap_or_else(|| provider_anthropic::default_max_tokens(reasoning_effort));
+        let budget_cfg = ContextBudgetConfig {
+            output_reserve_tokens: u64::from(desired),
+            ..ContextBudgetConfig::default()
+        };
+        let effective = effective_output_tokens(max_context_tokens, &budget_cfg);
+        turn_request.max_tokens = Some(u32::try_from(effective).unwrap_or(u32::MAX));
+    }
+    // Trace 以宿主 run_id 为前缀，流事件信封与落盘 Trace 共用同一运行标识。
+    turn_request.run_id = Some(run_id.to_owned());
+    turn_request
+}
+
+fn spawn_background_turn(
+    agent_runtime: AgentRuntime,
+    turn_request: TurnRequest,
+    cancel_source: CancelSource,
+    progress_tracker: LiveModelProgressTracker,
+    emitter: Arc<StreamEmitter>,
+    guard: RunTerminalGuard,
+) -> tauri::async_runtime::JoinHandle<()> {
+    let cancel_token = cancel_source.token();
+    tauri::async_runtime::spawn(async move {
+        let _keep_cancel_alive = cancel_source;
+        let emitter_for_sink = Arc::clone(&emitter);
+        let mut captured_usage: Option<TokenUsage> = None;
+        let mut line_redactor = ToolOutputLineRedactor::new();
+
+        let turn_result = agent_runtime
+            .run_turn_with_sink(turn_request, cancel_token, |event| {
+                match event {
+                    AgentEvent::RunFinished { usage, .. } => {
+                        // 过滤跳过内核 RunFinished，仅暂存已累计用量供失败路径上报；
+                        // 唯一终态在释放 RunRegistry 锁后统一发出，同时清空未结束的实时输出缓冲。
+                        line_redactor.clear_all();
+                        captured_usage = Some(*usage);
+                        return;
+                    }
+                    AgentEvent::ToolOutputDelta {
+                        step_index,
+                        tool_use_id,
+                        channel,
+                        text,
+                        ..
+                    } => {
+                        for clean_line in line_redactor.push(tool_use_id, *channel, text) {
+                            emitter_for_sink.emit(ChatStreamEvent::ToolOutputDelta {
+                                step_index: *step_index,
+                                tool_use_id: tool_use_id.clone(),
+                                channel: ToolOutputChannelDto::from(*channel),
+                                text: clean_line,
+                            });
+                        }
+                        return;
+                    }
+                    AgentEvent::ToolCallFinished { tool_use_id, .. } => {
+                        // 清空该调用行缓冲与抑制态，不补发残行，完整内容以最终输出为准。
+                        line_redactor.finish_tool(tool_use_id);
+                    }
+                    _ => {}
+                }
+                for projected in progress_tracker.project_event(event) {
+                    emitter_for_sink.emit(projected);
+                }
+            })
+            .await;
+        line_redactor.clear_all();
+
+        match turn_result {
+            Ok(run_result) => {
+                let usage = TokenUsageDto::from(run_result.usage);
+                match run_result.outcome {
+                    RunOutcome::Completed => {
+                        guard.finish(RunFinishedOutcomeDto::Completed, usage, None);
+                    }
+                    RunOutcome::Cancelled => {
+                        guard.finish(RunFinishedOutcomeDto::Cancelled, usage, None);
+                    }
+                    RunOutcome::MaxStepsExceeded => {
+                        guard.finish(RunFinishedOutcomeDto::MaxStepsExceeded, usage, None);
+                    }
+                    RunOutcome::Failed { error } => {
+                        guard.finish(
+                            RunFinishedOutcomeDto::Failed,
+                            usage,
+                            Some(IpcError {
+                                code: IpcErrorCode::InternalError,
+                                message: redact_sensitive_text(&error),
+                                retryable: false,
+                            }),
+                        );
+                    }
+                }
+            }
+            Err(core_err) => {
+                let usage = TokenUsageDto::from(captured_usage.unwrap_or_default());
+                guard.finish(
+                    RunFinishedOutcomeDto::Failed,
+                    usage,
+                    Some(to_ipc_error(&core_err)),
+                );
+            }
+        }
+    })
+}
