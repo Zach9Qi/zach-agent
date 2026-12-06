@@ -285,6 +285,7 @@ export async function installTauriMock(page: Page, handlers: TauriMockHandlers =
         run.lastStepFinished = false;
       } else if (
         envelope.type === "step_started" ||
+        envelope.type === "model_finished" ||
         envelope.type === "thinking_delta" ||
         envelope.type === "redacted_thinking" ||
         envelope.type === "tool_call_started" ||
@@ -1114,6 +1115,7 @@ export async function installTauriMock(page: Page, handlers: TauriMockHandlers =
                 seq: run.seq++,
                 type: "step_started",
                 stepIndex: 0,
+                ...(status.activeModel ? { model: status.activeModel } : {}),
               });
             }, 0);
             run.timers.push(startTimer);

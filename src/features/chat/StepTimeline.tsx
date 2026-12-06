@@ -26,8 +26,12 @@ import {
   ABORTED_TOOL_TEXT,
   approvalCardKey,
   buildStepRows,
+  computeTokensPerSecond,
   formatDuration,
-  formatStepHeader,
+  formatStepMetrics,
+  formatTokenCount,
+  formatTokenPair,
+  formatTokensPerSecond,
   formatToolOutput,
   isPendingApproval,
 } from "./trace-steps";
@@ -57,14 +61,48 @@ function firstLine(text: string): string {
   return text.trim().split(/\r?\n/)[0] ?? "";
 }
 
-function UsageDetail({ step }: { step: TimelineStep }) {
-  if (!step.usage) return null;
-  const reasoning = step.usage.reasoningTokens;
+function UsageDetail({ step, includeModel = false }: { step: TimelineStep; includeModel?: boolean }) {
+  const modelName = step.model && step.model.trim() !== "" ? step.model : null;
+  const rate = computeTokensPerSecond(step);
+  const timingParts: string[] = [];
+  if (step.firstTokenMs !== undefined) {
+    timingParts.push(`首字 ${formatDuration(step.firstTokenMs)}`);
+  }
+  if (step.modelDurationMs !== undefined) {
+    timingParts.push(`模型 ${formatDuration(step.modelDurationMs)}`);
+  }
+  if (step.durationMs !== undefined) {
+    timingParts.push(`整步 ${formatDuration(step.durationMs)}`);
+  }
+  if (rate !== null) {
+    timingParts.push(formatTokensPerSecond(rate));
+  }
+
+  const tokenExtras: string[] = [];
+  if (step.usage?.cacheReadTokens !== undefined) {
+    tokenExtras.push(`缓存读 ${formatTokenCount(step.usage.cacheReadTokens)}`);
+  }
+  if (step.usage?.cacheCreationTokens !== undefined) {
+    tokenExtras.push(`缓存写 ${formatTokenCount(step.usage.cacheCreationTokens)}`);
+  }
+  if (step.usage?.reasoningTokens !== undefined) {
+    tokenExtras.push(`推理 ${formatTokenCount(step.usage.reasoningTokens)}`);
+  }
+
+  const showModel = includeModel && modelName !== null;
+  if (!showModel && timingParts.length === 0 && !step.usage) return null;
+
   return (
-    <p className="mt-2 tabular-nums">
-      Token 输入 {step.usage.inputTokens} · 输出 {step.usage.outputTokens}
-      {reasoning !== undefined ? ` · 推理 ${reasoning}` : ""}
-    </p>
+    <div className="mt-2 space-y-0.5 tabular-nums">
+      {showModel && <p>模型 {modelName}</p>}
+      {timingParts.length > 0 && <p>耗时 {timingParts.join(" · ")}</p>}
+      {step.usage && (
+        <p>
+          Token {formatTokenPair(step.usage)}
+          {tokenExtras.length > 0 ? ` · ${tokenExtras.join(" · ")}` : ""}
+        </p>
+      )}
+    </div>
   );
 }
 
@@ -163,22 +201,23 @@ function ReasoningRow({ step }: { step: TimelineStep }) {
       {step.hasRedactedThinking && (
         <p className={cn(step.thinkingText && "mt-2")}>部分推理内容已由模型加密，无法查看</p>
       )}
-      <UsageDetail step={step} />
+      <UsageDetail step={step} includeModel />
     </ExpandableRow>
   );
 }
 
 function ModelRow({ step }: { step: TimelineStep }) {
+  const modelName = step.model && step.model.trim() !== "" ? step.model : null;
   return (
     <ExpandableRow
       label="model"
       icon={MessageSquareText}
       action="模型响应"
-      target={step.model ?? ""}
+      target={modelName ?? ""}
       metric={<Metric running={step.status === "running"} durationMs={step.durationMs} />}
       detailLabel="模型步详情"
     >
-      <p>模型 {step.model ?? "未知"}</p>
+      <p>模型 {modelName ?? "未知"}</p>
       {step.stopReason && (
         <p>
           停止原因 {step.stopReason.kind}
@@ -339,8 +378,8 @@ function StepGroup({
   }
 
   const label = `第 ${displayIndex} 步`;
-  const headerText = formatStepHeader(displayIndex, step);
-  const metaSuffix = headerText.length > label.length ? headerText.slice(label.length + 3) : "";
+  const modelName = step.model && step.model.trim() !== "" ? step.model : null;
+  const metricsText = formatStepMetrics(step);
 
   const rows = buildStepRows(step, { hideText });
   const leadRow = rows.find((row) => row.kind === "reasoning" || row.kind === "model");
@@ -384,11 +423,22 @@ function StepGroup({
             effectiveOpen && "rotate-90",
           )}
         />
-        <span className="min-w-0 flex-1 truncate tabular-nums">
-          <span className="text-fg">{label}</span>
-          {metaSuffix && " · "}
-          {metaSuffix && <span className="text-meta text-fg-secondary">{metaSuffix}</span>}
+        <span className="flex min-w-0 flex-1 items-center gap-1.5">
+          <span className="shrink-0 text-fg">{label}</span>
+          {/* 空格须作为独立文本节点，确保按钮可访问名称在步序、模型与右侧指标间保持清晰分隔 */}
+          {modelName && " "}
+          {modelName && (
+            <span data-step-model title={modelName} className="min-w-0 truncate text-meta text-fg-secondary">
+              {modelName}
+            </span>
+          )}
         </span>
+        {metricsText && " "}
+        {metricsText && (
+          <span data-step-metrics className="shrink-0 text-meta text-fg-secondary tabular-nums">
+            {metricsText}
+          </span>
+        )}
         {step.status === "running" && <BreathingDot />}
       </button>
 

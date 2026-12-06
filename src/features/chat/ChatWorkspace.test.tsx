@@ -297,7 +297,7 @@ describe("ChatWorkspace 键盘交互、流式状态与安全渲染", () => {
       ],
     });
 
-    const capsule = screen.getByRole("button", { name: /已完成 2 步 · 2\.3s · 250 tokens/ });
+    const capsule = screen.getByRole("button", { name: /已完成 2 步 · 2\.3s · ↑200 ↓50/ });
     const article = capsule.closest("article");
     expect(article).not.toBeNull();
     const paragraph = screen.getByText("配置正常");
@@ -876,18 +876,74 @@ describe("ChatWorkspace 键盘交互、流式状态与安全渲染", () => {
       ],
     });
 
-    const summary = screen.getByRole("button", { name: /已完成 1 步 · 800ms · 120 tokens/ });
+    const summary = screen.getByRole("button", { name: /已完成 1 步 · 800ms · ↑80 ↓40/ });
     expect(summary).toHaveAttribute("aria-expanded", "false");
     expect(screen.getAllByText("你好，有什么可以帮你的？")).toHaveLength(1);
 
     await userEvent.click(summary);
     // 单步完成态点开外层即展开该步，仅见模型响应行，绝不重复渲染正文。
-    expect(screen.getByRole("button", { name: "第 1 步 · 800ms · 120 tokens" })).toHaveAttribute(
+    expect(screen.getByRole("button", { name: "第 1 步 claude-sonnet-4-5 800ms · ↑80 ↓40" })).toHaveAttribute(
       "aria-expanded",
       "true",
     );
     expect(screen.getByRole("button", { name: /模型响应 claude-sonnet-4-5/ })).toBeVisible();
     expect(screen.getAllByText("你好，有什么可以帮你的？")).toHaveLength(1);
+  });
+
+  it("T-038 流式审批挂起期间步头已展示 model_finished 刷新的上游模型、TTFT、tok/s 与 ↑/↓ Token", () => {
+    renderWorkspace({
+      isStreaming: true,
+      messages: [
+        { id: "u-live", role: "user", content: "运行测试" },
+        {
+          id: "a-live",
+          role: "assistant",
+          content: "",
+          status: "streaming",
+          runId: "run-live-metrics",
+          steps: [
+            {
+              id: "run-live-metrics:step:0",
+              stepIndex: 0,
+              model: "claude-sonnet-4-5-20250929",
+              firstTokenMs: 320,
+              modelDurationMs: 1320,
+              usage: { inputTokens: 1500, outputTokens: 80 },
+              stopReason: { kind: "tool_use" },
+              toolCalls: [
+                {
+                  toolUseId: "tu-approval",
+                  toolName: "terminal_exec",
+                  arguments: { command: "cargo test" },
+                  status: "running",
+                },
+              ],
+              status: "running",
+            },
+          ],
+        },
+      ],
+      approvals: [
+        {
+          sessionId: "sess-1",
+          runId: "run-live-metrics",
+          stepIndex: 0,
+          toolUseId: "tu-approval",
+          toolName: "terminal_exec",
+          arguments: { command: "cargo test" },
+          reason: "执行测试命令需确认",
+          riskLevel: "medium",
+          status: "pending",
+        },
+      ],
+    });
+
+    expect(
+      screen.getByRole("button", {
+        name: "第 1 步 claude-sonnet-4-5-20250929 首字 320ms · 80.0 tok/s · ↑1,500 ↓80",
+      }),
+    ).toBeVisible();
+    expect(screen.getByRole("button", { name: "拒绝" })).toHaveFocus();
   });
 
   it("T-036 审批卡按 (runId, stepIndex) 精确归步嵌入、绝不跨 runId 错绑，无匹配步走同轮兜底，跨轮走 orphanApprovals", () => {

@@ -1316,15 +1316,15 @@ describe("App 桌面工作台：跨平台窗口、设置、流式对话与多会
       usage: { inputTokens: 250, outputTokens: 50 },
     });
 
-    const capsule = await screen.findByRole("button", { name: /已完成 2 步 · 2\.3s · 300 tokens/ });
+    const capsule = await screen.findByRole("button", { name: /已完成 2 步 · 2\.3s · ↑250 ↓50/ });
     expect(screen.queryByRole("status")).not.toBeInTheDocument();
     // T-036：正常完成后外层自动收折、纯正文收尾步铺在画布底部且不重复。
     expect(capsule).toHaveAttribute("aria-expanded", "false");
     expect(screen.getAllByText("读取完成")).toHaveLength(1);
     await userEvent.click(capsule);
     const list = screen.getByRole("list", { name: "执行步骤" });
-    const step1Header = within(list).getByRole("button", { name: "第 1 步 · 1.5s · 120 tokens" });
-    const step2Header = within(list).getByRole("button", { name: "第 2 步 · 800ms · 180 tokens" });
+    const step1Header = within(list).getByRole("button", { name: "第 1 步 claude-sonnet-4-5 1.5s · ↑100 ↓20" });
+    const step2Header = within(list).getByRole("button", { name: "第 2 步 800ms · ↑150 ↓30" });
     expect(step1Header).toHaveAttribute("aria-expanded", "false");
     expect(step2Header).toHaveAttribute("aria-expanded", "false");
     await userEvent.click(step1Header);
@@ -1373,7 +1373,7 @@ describe("App 桌面工作台：跨平台窗口、设置、流式对话与多会
       usage: { inputTokens: 9, outputTokens: 1 },
     });
 
-    const capsule = await screen.findByRole("button", { name: /已停止 1 步 · 10 tokens/ });
+    const capsule = await screen.findByRole("button", { name: /已停止 1 步 · ↑9 ↓1/ });
     // T-036：取消终态外层与异常步保持展开，工具行直接可见。
     expect(capsule).toHaveAttribute("aria-expanded", "true");
     expect(transcript.querySelector(".animate-breathe")).toBeNull();
@@ -2169,7 +2169,7 @@ describe("App 桌面工作台：跨平台窗口、设置、流式对话与多会
       usage: { inputTokens: 100, outputTokens: 30 },
     });
 
-    const summary = await screen.findByRole("button", { name: /已完成 2 步 · 500ms · 130 tokens/ });
+    const summary = await screen.findByRole("button", { name: /已完成 2 步 · 500ms · ↑100 ↓30/ });
     expect(summary).toHaveAttribute("aria-expanded", "false");
     expect(screen.getAllByText("最终整理答复")).toHaveLength(1);
     const finalNode = screen.getByText("最终整理答复");
@@ -2213,7 +2213,7 @@ describe("App 桌面工作台：跨平台窗口、设置、流式对话与多会
       usage: { inputTokens: 20, outputTokens: 10 },
     });
 
-    const manualSummary = await screen.findByRole("button", { name: /已完成 1 步 · 150ms · 30 tokens/ });
+    const manualSummary = await screen.findByRole("button", { name: /已完成 1 步 · 150ms · ↑20 ↓10/ });
     expect(manualSummary).toHaveAttribute("aria-expanded", "true");
     // 底部正文以 "\n\n" 分为两段渲染且时间轴内不重复。
     expect(screen.getAllByText("手动轮段一")).toHaveLength(1);
@@ -2563,6 +2563,131 @@ describe("App 桌面工作台：跨平台窗口、设置、流式对话与多会
       await screen.findByRole("button", { name: /模型响应 claude-sonnet-4-5-20250929/ }),
     ).toBeInTheDocument();
     expect(screen.queryByRole("button", { name: /模型响应 router-auto/ })).toBeNull();
+    // T-038：步头亦在 model_finished 到达后立即刷新为上游模型、TTFT、tok/s 与 ↑/↓。
+    expect(
+      screen.getByRole("button", {
+        name: "第 1 步 claude-sonnet-4-5-20250929 首字 240ms · 66.2 tok/s · ↑120 ↓45",
+      }),
+    ).toBeVisible();
+  });
+
+  it("T-038 步 0 有落盘 Trace + 步 1 为 fallback_step 切回会话时补齐步指标并重算消息级 ↑/↓ 汇总条", async () => {
+    const now = Date.now();
+    const otherSession: SessionSummaryDto = {
+      id: "sess-bg-other",
+      title: "切换目标会话",
+      model: "claude-sonnet-4-5",
+      createdAtMs: now - 10_000,
+      updatedAtMs: now - 5_000,
+      isActive: false,
+    };
+    const harness = setupDesktopMock({
+      platform: "windows",
+      apiKeyConfigured: true,
+      initialSessions: [otherSession],
+      initialMessages: {
+        "sess-bg-other": [
+          { id: "o-u1", role: "user", content: "对比会话" },
+          { id: "o-a1", role: "assistant", content: "对比回复", status: "completed" },
+        ],
+      },
+    });
+    render(<App />);
+
+    await screen.findByText("对比回复");
+    await userEvent.click(screen.getByRole("button", { name: "新建会话" }));
+    await userEvent.type(screen.getByLabelText("输入消息"), "两步部分落盘{enter}");
+    await waitFor(() => {
+      expect(harness.channels.has("run-1")).toBe(true);
+    });
+    // 切离到其他会话，后台完成步 0 后在步 1 取消，切回时触发 get_session_detail + mergeDetailWithTerminal。
+    await userEvent.click(screen.getByRole("button", { name: "切换目标会话" }));
+    await screen.findByText("对比回复");
+
+    const base = { sessionId: "sess-1", runId: "run-1" };
+    // 第 0 步完整结束（100/50）；第 1 步模型完成（200/80）后工具阶段取消。
+    harness.emit("run-1", { ...base, seq: 0, type: "step_started", stepIndex: 0, model: "claude-sonnet-4-5" });
+    harness.emit("run-1", {
+      ...base,
+      seq: 1,
+      type: "step_finished",
+      stepIndex: 0,
+      durationMs: 900,
+      firstTokenMs: 200,
+      modelDurationMs: 700,
+      usage: { inputTokens: 100, outputTokens: 50 },
+      stopReason: { kind: "tool_use" },
+      model: "claude-sonnet-4-5",
+    });
+    harness.emit("run-1", { ...base, seq: 2, type: "step_started", stepIndex: 1, model: "claude-sonnet-4-5" });
+    harness.emit("run-1", { ...base, seq: 3, type: "text_delta", stepIndex: 1, blockIndex: 0, delta: "正在执行第二步" });
+    harness.emit("run-1", {
+      ...base,
+      seq: 4,
+      type: "model_finished",
+      stepIndex: 1,
+      model: "claude-sonnet-4-5-20250929",
+      firstTokenMs: 300,
+      modelDurationMs: 1100,
+      usage: { inputTokens: 200, outputTokens: 80 },
+      stopReason: { kind: "tool_use" },
+    });
+    harness.emit("run-1", {
+      ...base,
+      seq: 5,
+      type: "run_finished",
+      outcome: "cancelled",
+      usage: { inputTokens: 300, outputTokens: 130 },
+    });
+
+    // 模拟磁盘落盘：步 0 有 Trace（磁盘消息级 usage 仅统计了步 0 的 100/50），步 1 仅消息落盘产出 fallback_step。
+    harness.messagesBySession.set("sess-1", [
+      { id: "m-u1", role: "user", content: "两步部分落盘" },
+      {
+        id: "m-a1",
+        role: "assistant",
+        content: "正在执行第二步",
+        status: "cancelled",
+        usage: { inputTokens: 100, outputTokens: 50 },
+        steps: [
+          {
+            id: "run-1:step:0",
+            stepIndex: 0,
+            model: "claude-sonnet-4-5",
+            durationMs: 900,
+            firstTokenMs: 200,
+            modelDurationMs: 700,
+            usage: { inputTokens: 100, outputTokens: 50 },
+            stopReason: { kind: "tool_use" },
+            toolCalls: [],
+            status: "completed",
+          },
+          {
+            id: "m-a2:step",
+            stepIndex: 1,
+            text: "正在执行第二步",
+            toolCalls: [],
+            status: "completed",
+          },
+        ],
+      },
+    ]);
+
+    // 切回触发 get_session_detail + mergeDetailWithTerminal。
+    await userEvent.click(screen.getByRole("button", { name: /^两步部分落盘/ }));
+
+    // 外层汇总条须同步重算为 ↑300 ↓130（而非停在残缺的 ↑100 ↓50），且第 2 步补齐上游模型、首字、速率与 ↑200 ↓80。
+    expect(await screen.findByRole("button", { name: /已停止 2 步 · 900ms · ↑300 ↓130/ })).toBeVisible();
+    expect(
+      screen.getByRole("button", {
+        name: "第 1 步 claude-sonnet-4-5 首字 200ms · 100.0 tok/s · ↑100 ↓50",
+      }),
+    ).toBeVisible();
+    expect(
+      screen.getByRole("button", {
+        name: "第 2 步 claude-sonnet-4-5-20250929 首字 300ms · 100.0 tok/s · ↑200 ↓80",
+      }),
+    ).toBeVisible();
   });
 });
 

@@ -260,13 +260,72 @@ export function formatDuration(ms: number): string {
   return `${(ms / 1000).toFixed(1)}s`;
 }
 
-export function formatTokens(total: number): string {
-  if (total < 1000) return `${total} tokens`;
-  return `${(total / 1000).toFixed(1)}k tokens`;
+/** 固定英文千分位整数格式（不依赖宿主系统 locale，如 `1,240`；ADR-0018 第 4 节）。 */
+export function formatTokenCount(count: number): string {
+  const normalized = Math.max(0, Math.round(count));
+  return String(normalized).replace(/\B(?=(\d{3})+(?!\d))/g, ",");
 }
 
-function totalTokens(usage: TokenUsageDto): number {
-  return usage.inputTokens + usage.outputTokens;
+/** 上下行 Token 拆分展示：`↑上行 ↓下行`（如 `↑1,240 ↓340`；ADR-0018 第 4 节）。 */
+export function formatTokenPair(usage: Pick<TokenUsageDto, "inputTokens" | "outputTokens">): string {
+  return `↑${formatTokenCount(usage.inputTokens)} ↓${formatTokenCount(usage.outputTokens)}`;
+}
+
+/**
+ * 计算单步模型输出速率（`tok/s`，ADR-0018 第 4 节）：
+ * - 仅当 `outputTokens > 0` 且 `modelDurationMs > 0` 时计算；
+ * - 若 `firstTokenMs` 存在且 `modelDurationMs > firstTokenMs`，以纯生成阶段 `decodeMs = modelDurationMs - firstTokenMs` 计算；
+ * - 否则回落使用 `modelDurationMs`（防止单帧或瞬时 flush 除零）。
+ */
+export function computeTokensPerSecond(
+  step: Pick<TimelineStep, "usage" | "firstTokenMs" | "modelDurationMs">,
+): number | null {
+  const outputTokens = step.usage?.outputTokens;
+  const modelDurationMs = step.modelDurationMs;
+  if (outputTokens === undefined || outputTokens <= 0) return null;
+  if (modelDurationMs === undefined || modelDurationMs <= 0) return null;
+  const elapsedMs =
+    step.firstTokenMs !== undefined && modelDurationMs > step.firstTokenMs
+      ? modelDurationMs - step.firstTokenMs
+      : modelDurationMs;
+  if (elapsedMs <= 0) return null;
+  return (outputTokens * 1000) / elapsedMs;
+}
+
+/** 格式化输出速率：小于 `0.1` 显示 `"<0.1 tok/s"`，其余保留 1 位小数（如 `"64.5 tok/s"`）。 */
+export function formatTokensPerSecond(rate: number): string {
+  if (rate < 0.1) return "<0.1 tok/s";
+  return `${rate.toFixed(1)} tok/s`;
+}
+
+function addOptNumber(lhs: number | undefined, rhs: number | undefined): number | undefined {
+  if (lhs !== undefined && rhs !== undefined) return lhs + rhs;
+  return lhs ?? rhs;
+}
+
+/** 汇总步骤列表中所有带 `usage` 的步骤用量；无任意步携带用量时返回 `undefined`。 */
+export function sumStepUsages(steps: readonly Pick<TimelineStep, "usage">[]): TokenUsageDto | undefined {
+  let acc: TokenUsageDto | undefined;
+  for (const step of steps) {
+    if (!step.usage) continue;
+    if (!acc) {
+      acc = { ...step.usage };
+      continue;
+    }
+    const cacheRead = addOptNumber(acc.cacheReadTokens, step.usage.cacheReadTokens);
+    const cacheCreation = addOptNumber(acc.cacheCreationTokens, step.usage.cacheCreationTokens);
+    const reasoning = addOptNumber(acc.reasoningTokens, step.usage.reasoningTokens);
+    const total = addOptNumber(acc.totalTokens, step.usage.totalTokens);
+    acc = {
+      inputTokens: acc.inputTokens + step.usage.inputTokens,
+      outputTokens: acc.outputTokens + step.usage.outputTokens,
+      ...(cacheRead !== undefined ? { cacheReadTokens: cacheRead } : {}),
+      ...(cacheCreation !== undefined ? { cacheCreationTokens: cacheCreation } : {}),
+      ...(reasoning !== undefined ? { reasoningTokens: reasoning } : {}),
+      ...(total !== undefined ? { totalTokens: total } : {}),
+    };
+  }
+  return acc;
 }
 
 /** 当前运行中的动作；无工具在跑时返回 null，由调用方回落为“正在思考/正在生成”。 */
@@ -287,7 +346,7 @@ const TERMINAL_LABELS: Record<RunFinishedOutcome, string> = {
   max_steps_exceeded: "已达步数上限",
 };
 
-/** 完成态胶囊文案：`已完成 N 步 · X.Xs · Y tokens`；缺耗时或用量（旧会话兜底步骤）时省略对应段。 */
+/** 完成态胶囊文案：`已完成 N 步 · X.Xs · ↑上行 ↓下行`；缺耗时或用量（旧会话兜底步骤）时省略对应段（ADR-0018 第 4 节）。 */
 export function formatStepSummary(
   steps: readonly TimelineStep[],
   status: ChatMessageStatus | undefined,
@@ -299,26 +358,44 @@ export function formatStepSummary(
   if (timed.length > 0) {
     parts.push(formatDuration(timed.reduce((sum, step) => sum + (step.durationMs ?? 0), 0)));
   }
-  const stepUsage = steps.filter((step) => step.usage !== undefined);
-  const tokens = usage
-    ? totalTokens(usage)
-    : stepUsage.length > 0
-      ? stepUsage.reduce((sum, step) => sum + (step.usage ? totalTokens(step.usage) : 0), 0)
-      : null;
-  if (tokens !== null) {
-    parts.push(formatTokens(tokens));
+  const effectiveUsage = usage ?? sumStepUsages(steps);
+  if (effectiveUsage !== undefined) {
+    parts.push(formatTokenPair(effectiveUsage));
   }
   return parts.join(" · ");
 }
 
-/** 单步轻量步头：`第 K 步 · X.Xs · Y tokens`，其中 `K` 取展示序 `1..N`，缺项省略（ADR-0017 第 3 节）。 */
-export function formatStepHeader(displayIndex: number, step: TimelineStep): string {
-  const parts = [`第 ${displayIndex} 步`];
-  if (step.durationMs !== undefined) {
+/**
+ * 单步右侧指标串：`首字 420ms · 64.5 tok/s · ↑1,240 ↓340`（缺项省略；
+ * TTFT 与速率均缺失但有整步耗时时回落显示整步耗时），供 `formatStepHeader` 与 `StepGroup` 共用（ADR-0018 第 4 节）。
+ */
+export function formatStepMetrics(step: TimelineStep): string {
+  const parts: string[] = [];
+  const rate = computeTokensPerSecond(step);
+  if (step.firstTokenMs !== undefined) {
+    parts.push(`首字 ${formatDuration(step.firstTokenMs)}`);
+  }
+  if (rate !== null) {
+    parts.push(formatTokensPerSecond(rate));
+  }
+  if (step.firstTokenMs === undefined && rate === null && step.durationMs !== undefined) {
     parts.push(formatDuration(step.durationMs));
   }
   if (step.usage !== undefined) {
-    parts.push(formatTokens(totalTokens(step.usage)));
+    parts.push(formatTokenPair(step.usage));
+  }
+  return parts.join(" · ");
+}
+
+/** 单步完整步头摘要：`第 K 步 · 模型名 · 首字 ... · ... tok/s · ↑... ↓...`，缺项省略（ADR-0018 第 4 节）。 */
+export function formatStepHeader(displayIndex: number, step: TimelineStep): string {
+  const parts = [`第 ${displayIndex} 步`];
+  if (step.model && step.model.trim() !== "") {
+    parts.push(step.model);
+  }
+  const metrics = formatStepMetrics(step);
+  if (metrics.length > 0) {
+    parts.push(metrics);
   }
   return parts.join(" · ");
 }
@@ -448,9 +525,27 @@ export function mergeTerminalSteps(
     if (next.error === undefined && snap.error !== undefined) {
       next.error = snap.error;
     }
-    // 磁盘无 Trace 的兜底步（id 以 ":step" 结尾）在投影期硬编码了 completed 状态，
-    // 合并异常/取消快照时须恢复真实步态与无出参工具的 cancelled/error 状态，防止报错与中止信息被吞掉。
+    // 磁盘无 Trace 的兜底步（id 以 ":step" 结尾）在投影期缺失指标且硬编码了 completed 状态，
+    // 合并终态快照时须补齐模型/计时/用量/停止原因并恢复真实步态与无出参工具的 cancelled/error 状态（ADR-0018 第 4 节）。
     if (isDiskFallback) {
+      if (next.model === undefined && snap.model !== undefined && snap.model.trim() !== "") {
+        next.model = snap.model;
+      }
+      if (next.durationMs === undefined && snap.durationMs !== undefined) {
+        next.durationMs = snap.durationMs;
+      }
+      if (next.firstTokenMs === undefined && snap.firstTokenMs !== undefined) {
+        next.firstTokenMs = snap.firstTokenMs;
+      }
+      if (next.modelDurationMs === undefined && snap.modelDurationMs !== undefined) {
+        next.modelDurationMs = snap.modelDurationMs;
+      }
+      if (next.usage === undefined && snap.usage !== undefined) {
+        next.usage = snap.usage;
+      }
+      if (next.stopReason === undefined && snap.stopReason !== undefined) {
+        next.stopReason = snap.stopReason;
+      }
       if (snap.status !== "completed") {
         next.status = snap.status;
       }
