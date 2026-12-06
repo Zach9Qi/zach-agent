@@ -324,7 +324,7 @@ describe("T-044 输入舱遮挡渐变", () => {
   // design-guard 只扫 TSX 里的 class token，@utility 块里的渐变没人看管；
   // 这里把"全站只有一条渐变、且它只能待在 composer-fade 里"钉死。
   it("全站只有 .composer-fade 一条渐变，且它是画布实色到透明的线性渐变", () => {
-    expect(css.match(/gradient\(/g) ?? []).toHaveLength(1);
+    expect(css.match(/gradient\(/gi) ?? []).toHaveLength(1);
 
     const body = blockBody(css, "@utility composer-fade");
     expect(body).not.toBeNull();
@@ -334,11 +334,12 @@ describe("T-044 输入舱遮挡渐变", () => {
   });
 
   it("composer-fade 只出现在输入舱组件与设计样板里，不被当成通用背景铺开", () => {
-    // 测试文件自己会写这个类名做断言，只扫生产源码。
+    // 测试文件自己会写这个类名做断言，只扫生产源码（含 .ts 样式常量模块与 .tsx 组件）。
     const sources = import.meta.glob<string>(
-      ["/src/app/**/*.tsx", "/src/features/**/*.tsx", "/src/lib/ui/**/*.tsx", "!/src/**/*.test.tsx"],
+      ["/src/**/*.{ts,tsx}", "!/src/**/*.test.{ts,tsx}", "!/src/test/**"],
       { query: "?raw", import: "default", eager: true },
     );
+    expect(Object.keys(sources).length).toBeGreaterThan(5);
     const users = Object.keys(sources).filter((path) => sources[path]?.includes("composer-fade"));
     expect(users.sort()).toEqual([
       "/src/features/chat/ChatWorkspace.tsx",
