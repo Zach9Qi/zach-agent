@@ -1,7 +1,7 @@
 //! 历史会话详情投影：纯文本回合聚合与步骤时间轴对齐（契约见 ADR-0011 第 6 节、ADR-0017 第 1 节）。
 //!
 //! 只读投影，绝不输出 `Role::Tool` 独立消息、`Thinking.opaque` 或 `RedactedThinking.opaque`；
-//! 推理摘要、工具入出参与错误文本在出 Rust 前再次经 `storage_sqlite::redact_*` 脱敏；
+//! 推理摘要、工具入出参与错误文本在出 Rust 前经 `security-redact` 统一脱敏；
 //! 助手 `ContentBlock::Text`（`ChatMessageDto.content` 与 `TraceStepDto.text`）不经 `redact_text`，避免误伤示例代码。
 
 use std::collections::HashMap;
@@ -257,7 +257,7 @@ fn step_from_trace(trace: &TraceEntry, message: Option<&StoredMessage>) -> Trace
             .map(|call| TraceToolCallDto {
                 tool_use_id: call.tool_use_id.clone(),
                 tool_name: call.tool_name.clone(),
-                arguments: storage_sqlite::redact_tool_arguments(&call.arguments),
+                arguments: security_redact::redact_json_value(&call.arguments),
                 output: Some(ToolOutputDto::redacted(&call.output)),
                 duration_ms: Some(call.duration_ms),
                 status: match call.status {
@@ -267,7 +267,7 @@ fn step_from_trace(trace: &TraceEntry, message: Option<&StoredMessage>) -> Trace
                 },
             })
             .collect(),
-        error: trace.error.as_deref().map(storage_sqlite::redact_text),
+        error: trace.error.as_deref().map(security_redact::redact_text),
         status: match trace.status {
             TraceStepStatus::Completed => TraceStepStatusDto::Completed,
             TraceStepStatus::Cancelled => TraceStepStatusDto::Cancelled,
@@ -294,7 +294,7 @@ fn fallback_step(
                 Some(TraceToolCallDto {
                     tool_use_id: id.clone(),
                     tool_name: name.clone(),
-                    arguments: storage_sqlite::redact_tool_arguments(input),
+                    arguments: security_redact::redact_json_value(input),
                     output: output.map(ToolOutputDto::redacted),
                     duration_ms: None,
                     status: tool_status(output.is_some_and(|out| out.is_error)),
@@ -340,7 +340,7 @@ fn reasoning_summary(message: &StoredMessage) -> (Option<String>, bool) {
     for block in &message.message.content {
         match block {
             ContentBlock::Thinking { text, .. } if !text.is_empty() => {
-                texts.push(storage_sqlite::redact_text(text));
+                texts.push(security_redact::redact_text(text));
             }
             ContentBlock::RedactedThinking { .. } => has_redacted = true,
             _ => {}

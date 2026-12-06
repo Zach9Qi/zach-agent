@@ -19,59 +19,22 @@ use rusqlite::{Connection, OptionalExtension, TransactionBehavior, params};
 use serde_json::Value;
 use tokio::sync::Mutex;
 
-pub use crate::redact::SecretQuote;
 pub use crate::schema::CURRENT_SCHEMA_VERSION;
+pub use security_redact::{
+    PEM_MAX_SUPPRESS_BYTES, PEM_MAX_SUPPRESS_LINES, REDACTED_PLACEHOLDER, SecretQuote,
+    pem_end_marker_end_offset, redact_text, scan_pem_line_inline, unclosed_secret_quote,
+};
 
-/// 脱敏占位符；前端据此识别被清洗的凭据位置。
-pub const REDACTED_PLACEHOLDER: &str = redact::REDACTED;
-
-/// PEM 私钥块抑制上限：BEGIN 行之后最多吞并 400 行（与实时行缓冲共享，ADR-0015 第 5 节）。
-pub const PEM_MAX_SUPPRESS_LINES: usize = redact::PEM_MAX_SUPPRESS_LINES;
-
-/// PEM 私钥块抑制上限：BEGIN 行之后最多吞并 32 KiB（与实时行缓冲共享，ADR-0015 第 5 节）。
-pub const PEM_MAX_SUPPRESS_BYTES: usize = redact::PEM_MAX_SUPPRESS_BYTES;
-
-/// 查找单行中首个 PEM 结束标记 `-----END ...-----` 结束后的字节偏移。
-#[must_use]
-pub fn pem_end_marker_end_offset(line: &str) -> Option<usize> {
-    redact::pem_end_marker_end_offset(line)
-}
-
-/// 扫描单行中全部完整的内联 PEM 私钥片段并替换为 `[REDACTED]`；
-/// 若行尾还开启了无同行 END 的跨行 PEM 私钥块，返回 `(前缀替换结果, Some(未闭合 BEGIN 字节偏移))`。
-#[must_use]
-pub fn scan_pem_line_inline(line: &str) -> (String, Option<usize>) {
-    redact::scan_pem_line_inline(line)
-}
-
-/// 判断单行中是否存在“敏感键（或 `Bearer`）后紧跟的未闭合引号值”，返回等待闭合的引号形态。
-///
-/// 作为全仓唯一敏感键判断来源，供 `src-tauri` 实时行缓冲脱敏直接复用，避免复制敏感键表（ADR-0015 第 5 节）。
-#[must_use]
-pub fn unclosed_secret_quote(line: &str) -> Option<SecretQuote> {
-    redact::unclosed_secret_quote(line)
-}
-
-/// 对工具入参 JSON 深拷贝脱敏（敏感键整体替换、字符串值内联凭据清洗）。
-///
-/// 与 `append_traces` 落盘前使用同一规则，供 `src-tauri` 在流式推送与历史投影时复用。
+/// 对工具入参 JSON 深拷贝脱敏（敏感键整体替换、字符串值内联凭据清洗），委托给 `security-redact`。
 #[must_use]
 pub fn redact_tool_arguments(arguments: &Value) -> Value {
-    let mut redacted = arguments.clone();
-    redact::redact_json_value(&mut redacted, 0);
-    redacted
+    security_redact::redact_json_value(arguments)
 }
 
 /// 对工具输出深拷贝脱敏：文本项清洗内联凭据，URL 图片清洗 userinfo 与敏感查询参数，Base64 原样保留。
 #[must_use]
 pub fn redact_tool_output(output: &ToolOutput) -> ToolOutput {
     redact::redact_tool_output(output)
-}
-
-/// 对任意自由文本（推理摘要、错误信息等）执行与 Trace 落盘一致的凭据脱敏。
-#[must_use]
-pub fn redact_text(input: &str) -> String {
-    redact::redact_text(input, 0)
 }
 
 /// 基于单文件 SQLite 的 `agent_core::Storage` 实现。
@@ -852,10 +815,7 @@ fn prepare_traces_batch(entries: &[TraceEntry]) -> Result<Vec<PreparedTraceRow>,
             run_id: entry.run_id.clone(),
             status: entry.status.as_str(),
             // 错误文本可能内联上游返回的凭据或带签名 URL，落盘前同规则脱敏。
-            error: entry
-                .error
-                .as_deref()
-                .map(|text| redact::redact_text(text, 0)),
+            error: entry.error.as_deref().map(security_redact::redact_text),
             first_token_ms: opt_u64_to_i64("trace.first_token_ms", entry.first_token_ms)?,
             model_duration_ms: opt_u64_to_i64("trace.model_duration_ms", entry.model_duration_ms)?,
         });

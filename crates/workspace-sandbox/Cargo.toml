@@ -1,0 +1,17 @@
+[package]
+name = "workspace-sandbox"
+version = "0.1.0"
+description = "跨平台工作区路径边界校验器、glob 通配匹配与禁用路径模式引擎（零策略/零存储/零桌面壳依赖）"
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+publish = false
+
+[dependencies]
+
+[lints]
+workspace = true
+
+[dev-dependencies]
+tempfile = "3.27.0"
+toml = "1.2.3"

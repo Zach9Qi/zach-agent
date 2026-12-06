@@ -1,8 +1,8 @@
 #![forbid(unsafe_code)]
 //! 受工作区沙箱与审批策略约束的内置文件工具集（见 ADR-0012 第 1 节与 T-027 规格）。
 //!
-//! 导出 `file_read`、`file_write`、`file_edit`、`file_list` 四个 `agent_core::Tool` 实现、
-//! 统一装配入口 [`builtin_fs_tools`] 与配套 [`fs_path_tool_specs`]。
+//! 导出 `file_read`、`file_write`、`file_edit`、`file_list` 四个 `agent_core::Tool` 实现与
+//! 统一装配入口 [`builtin_fs_tools`]。
 
 mod edit;
 mod list;
@@ -13,7 +13,7 @@ mod write;
 use std::sync::Arc;
 
 use agent_core::Tool;
-use approval_policy::{PathToolSpec, PolicyError};
+pub use workspace_sandbox::SandboxError;
 
 pub use crate::edit::FileEditTool;
 pub use crate::list::FileListTool;
@@ -54,8 +54,8 @@ pub const MAX_LIST_LIMIT: usize = 500;
 /// 校验配置并构造全部 4 个内置文件沙箱工具（共享同一份规范化路径边界校验器）。
 ///
 /// # Errors
-/// 当 `workspace_root` 或任意 `extra_allowed_roots` 不存在、不是目录或无法规范化时返回 [`PolicyError`]。
-pub fn builtin_fs_tools(config: FsSandboxConfig) -> Result<Vec<Arc<dyn Tool>>, PolicyError> {
+/// 当 `workspace_root` 或任意 `extra_allowed_roots` 不存在、不是目录或无法规范化时返回 [`SandboxError`]。
+pub fn builtin_fs_tools(config: FsSandboxConfig) -> Result<Vec<Arc<dyn Tool>>, SandboxError> {
     let sandbox = Arc::new(FsSandbox::new(config)?);
     Ok(vec![
         Arc::new(FileReadTool::from_sandbox(Arc::clone(&sandbox))),
@@ -63,17 +63,6 @@ pub fn builtin_fs_tools(config: FsSandboxConfig) -> Result<Vec<Arc<dyn Tool>>, P
         Arc::new(FileEditTool::from_sandbox(Arc::clone(&sandbox))),
         Arc::new(FileListTool::from_sandbox(sandbox)),
     ])
-}
-
-/// 返回与 4 个内置文件工具配套的 `approval_policy::PathToolSpec` 清单，供宿主装配策略引擎。
-#[must_use]
-pub fn fs_path_tool_specs() -> Vec<PathToolSpec> {
-    vec![
-        PathToolSpec::required(TOOL_FILE_READ, ["path"]),
-        PathToolSpec::required(TOOL_FILE_WRITE, ["path"]),
-        PathToolSpec::required(TOOL_FILE_EDIT, ["path"]),
-        PathToolSpec::required(TOOL_FILE_LIST, ["path"]),
-    ]
 }
 
 #[cfg(test)]
@@ -84,15 +73,15 @@ mod tests {
     use agent_core::{
         CancelSource, CancelToken, CoreError, Tool, ToolCallContext, ToolOutput, ToolResultContent,
     };
-    use approval_policy::PolicyError;
     use serde_json::{Value, json};
     use tempfile::TempDir;
     use toml::Table;
+    use workspace_sandbox::SandboxError;
 
     use super::{
         FileEditTool, FileListTool, FileReadTool, FileWriteTool, FsSandboxConfig,
         MAX_READ_OUTPUT_BYTES, MAX_WRITE_BYTES, OutsidePolicy, TOOL_FILE_EDIT, TOOL_FILE_LIST,
-        TOOL_FILE_READ, TOOL_FILE_WRITE, builtin_fs_tools, fs_path_tool_specs,
+        TOOL_FILE_READ, TOOL_FILE_WRITE, builtin_fs_tools,
     };
 
     fn make_call(tool_name: &str, arguments: Value) -> ToolCallContext {
@@ -140,10 +129,10 @@ mod tests {
             .expect("缺少 [dependencies]");
         let allowed = [
             "agent-core",
-            "approval-policy",
             "serde",
             "serde_json",
             "tokio",
+            "workspace-sandbox",
         ];
         for key in deps.keys() {
             assert!(
@@ -193,18 +182,10 @@ mod tests {
             );
         }
 
-        let specs = fs_path_tool_specs();
-        assert_eq!(specs.len(), 4);
-        for (spec, expected_name) in specs.iter().zip(names.iter()) {
-            assert_eq!(&spec.tool_name, expected_name);
-            assert_eq!(spec.required_path_keys, vec!["path".to_owned()]);
-            assert!(spec.optional_path_keys.is_empty());
-        }
-
         let missing = temp.path().join("nonexistent_ws");
         assert!(matches!(
             builtin_fs_tools(FsSandboxConfig::new(&missing)),
-            Err(PolicyError::InvalidWorkspaceRoot { .. })
+            Err(SandboxError::InvalidWorkspaceRoot { .. })
         ));
     }
 

@@ -3,7 +3,7 @@
 use std::path::Path;
 
 use agent_core::ToolOutputChannel;
-use storage_sqlite::{PEM_MAX_SUPPRESS_BYTES, PEM_MAX_SUPPRESS_LINES, redact_text};
+use security_redact::{PEM_MAX_SUPPRESS_BYTES, PEM_MAX_SUPPRESS_LINES, redact_text};
 use zach_agent_lib::{MAX_STREAM_LINE_BYTES, OVERLONG_LINE_PLACEHOLDER, ToolOutputLineRedactor};
 
 fn collect_lines(chunks: &[&str]) -> Vec<String> {
@@ -56,7 +56,8 @@ fn redacts_secrets_split_across_chunks() {
     assert!(lines[0].contains("[REDACTED]"), "{lines:?}");
 
     let auth = collect_lines(&["Authorization: Bea", "rer tok_cross_chunk_888\n"]);
-    assert_eq!(auth, vec!["Authorization: [REDACTED]\n"]);
+    assert_eq!(auth, vec!["Authorization: Bearer [REDACTED]\n"]);
+    assert!(!auth[0].contains("tok_cross_chunk_888"), "{auth:?}");
     let bearer = collect_lines(&["Bea", "rer tok_standalone_777\n"]);
     assert_eq!(bearer, vec!["Bearer [REDACTED]\n"]);
 }
@@ -723,39 +724,58 @@ fn handles_chained_pem_escaped_multiline_quote_and_split_crlf_byte_cap() {
     }
 }
 
-/// 结构守护（T-034 A1c）：强制 `src-tauri/src/stream_redact.rs` 复用 `storage_sqlite::unclosed_secret_quote`，
-/// 禁止在 `stream_redact.rs` 中复制敏感键字面量表。
+/// 结构守护（T-034 A1c / T-045）：强制 `src-tauri/src/stream_redact.rs` 委托 `security_redact::LineRedactor`，
+/// 且 `crates/security-redact/src/stream.rs` 复用 `unclosed_secret_quote`，两处均禁止复制敏感键字面量表。
 #[test]
 fn stream_redact_source_does_not_duplicate_sensitive_key_table() {
-    let source_path = Path::new(env!("CARGO_MANIFEST_DIR")).join("src/stream_redact.rs");
-    let source = std::fs::read_to_string(&source_path)
-        .unwrap_or_else(|err| panic!("读取 {} 失败：{err}", source_path.display()));
+    let manifest_dir = Path::new(env!("CARGO_MANIFEST_DIR"));
+    let tauri_source_path = manifest_dir.join("src/stream_redact.rs");
+    let tauri_source = std::fs::read_to_string(&tauri_source_path)
+        .unwrap_or_else(|err| panic!("读取 {} 失败：{err}", tauri_source_path.display()));
 
     assert!(
-        source.contains("unclosed_secret_quote"),
-        "src/stream_redact.rs 必须复用 storage_sqlite::unclosed_secret_quote"
+        tauri_source.contains("security_redact") && tauri_source.contains("LineRedactor"),
+        "src-tauri/src/stream_redact.rs 必须委托 security_redact::LineRedactor"
     );
-    let lower = source.to_ascii_lowercase();
-    for forbidden_literal in [
-        "\"password\"",
-        "\"passwd\"",
-        "\"client_secret\"",
-        "\"client-secret\"",
-        "\"api_key\"",
-        "\"api-key\"",
-        "\"apikey\"",
-        "\"x-api-key\"",
-        "\"auth_token\"",
-        "\"access_token\"",
-        "\"refresh_token\"",
-        "\"session_token\"",
-        "\"bearer_token\"",
-        "\"private_key\"",
-        "\"authorization\"",
+    assert!(
+        !tauri_source.contains("storage_sqlite"),
+        "src-tauri/src/stream_redact.rs 不得直接引用 storage_sqlite"
+    );
+
+    let core_stream_path = manifest_dir.join("../crates/security-redact/src/stream.rs");
+    let core_stream = std::fs::read_to_string(&core_stream_path)
+        .unwrap_or_else(|err| panic!("读取 {} 失败：{err}", core_stream_path.display()));
+    assert!(
+        core_stream.contains("unclosed_secret_quote"),
+        "crates/security-redact/src/stream.rs 必须复用 unclosed_secret_quote"
+    );
+
+    for (label, source) in [
+        ("src-tauri/src/stream_redact.rs", tauri_source),
+        ("crates/security-redact/src/stream.rs", core_stream),
     ] {
-        assert!(
-            !lower.contains(forbidden_literal),
-            "src/stream_redact.rs 不得复制敏感键字面量 `{forbidden_literal}`，请复用 storage_sqlite::unclosed_secret_quote"
-        );
+        let lower = source.to_ascii_lowercase();
+        for forbidden_literal in [
+            "\"password\"",
+            "\"passwd\"",
+            "\"client_secret\"",
+            "\"client-secret\"",
+            "\"api_key\"",
+            "\"api-key\"",
+            "\"apikey\"",
+            "\"x-api-key\"",
+            "\"auth_token\"",
+            "\"access_token\"",
+            "\"refresh_token\"",
+            "\"session_token\"",
+            "\"bearer_token\"",
+            "\"private_key\"",
+            "\"authorization\"",
+        ] {
+            assert!(
+                !lower.contains(forbidden_literal),
+                "{label} 不得复制敏感键字面量 `{forbidden_literal}`，请复用唯一敏感键表"
+            );
+        }
     }
 }

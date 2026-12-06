@@ -7,12 +7,13 @@ use std::os::windows::fs::MetadataExt;
 use std::path::{Path, PathBuf};
 
 use agent_core::{CancelToken, CoreError, ToolOutput, ToolResultContent};
-use approval_policy::{
-    PathCheckOutcome, PathViolation, PolicyError, WorkspacePathValidator, is_absolute_path_pattern,
-    is_unanchored_glob_pattern, path_glob_match, path_glob_match_unanchored,
-    strip_windows_verbatim_drive_prefix,
-};
 use serde_json::{Map, Value};
+pub(crate) use workspace_sandbox::strip_display_path;
+#[cfg(windows)]
+use workspace_sandbox::strip_windows_verbatim_drive_prefix;
+use workspace_sandbox::{
+    PathCheckOutcome, PathViolation, SandboxError, WorkspacePathValidator, find_denied_path_pattern,
+};
 
 #[cfg(windows)]
 const FILE_ATTRIBUTE_REPARSE_POINT: u32 = 0x0000_0400;
@@ -111,7 +112,7 @@ pub(crate) struct FsSandbox {
 
 impl FsSandbox {
     /// 校验并规范化工作区根目录与额外授权目录，初始化共享沙箱上下文。
-    pub(crate) fn new(config: FsSandboxConfig) -> Result<Self, PolicyError> {
+    pub(crate) fn new(config: FsSandboxConfig) -> Result<Self, SandboxError> {
         let validator =
             WorkspacePathValidator::new(&config.workspace_root, config.extra_allowed_roots)?;
         Ok(Self {
@@ -184,29 +185,13 @@ impl FsSandbox {
         relative_path: Option<&str>,
         resolved_str: &str,
     ) -> Option<String> {
-        if self.denied_path_patterns.is_empty() {
-            return None;
-        }
-        let ci = cfg!(windows);
-        for pat in &self.denied_path_patterns {
-            let matched = if inside_workspace {
-                if let Some(rel) = relative_path {
-                    if is_absolute_path_pattern(pat) {
-                        path_glob_match(pat, resolved_str, ci)
-                    } else {
-                        path_glob_match(pat, rel, ci)
-                    }
-                } else {
-                    matches_outside_pattern(pat, resolved_str, ci)
-                }
-            } else {
-                matches_outside_pattern(pat, resolved_str, ci)
-            };
-            if matched {
-                return Some(pat.clone());
-            }
-        }
-        None
+        find_denied_path_pattern(
+            &self.denied_path_patterns,
+            inside_workspace,
+            relative_path,
+            resolved_str,
+        )
+        .map(str::to_owned)
     }
 
     /// 打开已有文件前的二次核对：验证非软链/非目录，重新 `canonicalize` 并复核边界与禁用模式。
@@ -491,16 +476,6 @@ impl FsSandbox {
     }
 }
 
-fn matches_outside_pattern(pattern: &str, resolved_str: &str, ci: bool) -> bool {
-    if is_absolute_path_pattern(pattern) {
-        path_glob_match(pattern, resolved_str, ci)
-    } else if is_unanchored_glob_pattern(pattern) {
-        path_glob_match_unanchored(pattern, resolved_str, ci)
-    } else {
-        false
-    }
-}
-
 /// 判断给定路径条目是否为符号链接或 Windows Directory Junction（重解析点重定向）。
 ///
 /// Rust 1.97 在 Windows 上对 `mklink /J` 目录联接（`IO_REPARSE_TAG_MOUNT_POINT`）
@@ -537,12 +512,6 @@ pub(crate) fn is_symlink_or_reparse_link(path: &Path, meta: &fs::Metadata) -> bo
 
     let _ = path;
     false
-}
-
-/// 剥离 Windows `\\?\` 盘符逐字前缀以获得稳定的展示/校验路径。
-pub(crate) fn strip_display_path(path: &Path) -> PathBuf {
-    let raw = path.to_string_lossy();
-    PathBuf::from(strip_windows_verbatim_drive_prefix(&raw))
 }
 
 /// 比较两个路径在当前平台上是否指向同一逻辑位置（剥离 Windows `\\?\` 并按盘符/分量 ASCII 大小写不敏感比较）。

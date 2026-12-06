@@ -5,9 +5,9 @@ use std::path::PathBuf;
 
 use agent_core::{CoreError, RiskLevel, ToolHookDecision};
 use serde::{Deserialize, Serialize};
+use workspace_sandbox::{PathCheckOutcome, SandboxError};
 
 use crate::command::CommandAnalysis;
-use crate::path::PathCheckOutcome;
 
 /// 默认自动识别的路径参数键清单（见 ADR-0009 第 3 节）。
 pub const DEFAULT_PATH_ARG_KEYS: [&str; 10] = [
@@ -47,6 +47,16 @@ impl fmt::Display for PolicyError {
 }
 
 impl std::error::Error for PolicyError {}
+
+impl From<SandboxError> for PolicyError {
+    fn from(value: SandboxError) -> Self {
+        match value {
+            SandboxError::InvalidWorkspaceRoot { path, reason } => {
+                Self::InvalidWorkspaceRoot { path, reason }
+            }
+        }
+    }
+}
 
 impl From<PolicyError> for CoreError {
     fn from(value: PolicyError) -> Self {

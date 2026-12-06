@@ -1,0 +1,377 @@
+//! 工具实时增量输出的行级缓冲与跨行结构脱敏（见 ADR-0015 第 5 节、ADR-0020 第 1 节）。
+//!
+//! 仅下发完整行（以 `\n`、`\r\n` 或单独 `\r` 结尾），按调用方泛型键 `K` 独立维护状态，
+//! 直接复用同 crate 的 `text` 脱敏原语、PEM 边界常量与唯一引号判断来源 `unclosed_secret_quote`。
+
+use std::collections::HashMap;
+use std::hash::Hash;
+
+use crate::text::{
+    PEM_MAX_SUPPRESS_BYTES, PEM_MAX_SUPPRESS_LINES, REDACTED_PLACEHOLDER, SecretQuote,
+    pem_end_marker_end_offset, redact_text_with_depth, scan_pem_line_inline, unclosed_secret_quote,
+};
+
+/// 单行未结束时的最大缓冲字节数（8 KiB）；超过即丢弃并输出占位行。
+pub const MAX_STREAM_LINE_BYTES: usize = 8 * 1024;
+
+/// 过长未结束行的替换占位行。
+pub const OVERLONG_LINE_PLACEHOLDER: &str = "[实时输出已省略过长行]\n";
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum SuppressState {
+    None,
+    Pem {
+        lines_after_begin: usize,
+        bytes_after_begin: usize,
+    },
+    Quoted(SecretQuote),
+}
+
+#[derive(Debug)]
+struct ChannelBuffer {
+    pending: String,
+    skip_leading_lf: bool,
+    dropping_overlong: bool,
+    overlong_bytes: usize,
+    suppress: SuppressState,
+}
+
+impl Default for ChannelBuffer {
+    fn default() -> Self {
+        Self {
+            pending: String::new(),
+            skip_leading_lf: false,
+            dropping_overlong: false,
+            overlong_bytes: 0,
+            suppress: SuppressState::None,
+        }
+    }
+}
+
+/// 按泛型流键 `K` 维护的行缓冲与跨行结构脱敏器（纯同步，零外部通道依赖）。
+#[derive(Debug)]
+pub struct LineRedactor<K> {
+    buffers: HashMap<K, ChannelBuffer>,
+}
+
+impl<K> Default for LineRedactor<K> {
+    fn default() -> Self {
+        Self {
+            buffers: HashMap::new(),
+        }
+    }
+}
+
+impl<K: Eq + Hash> LineRedactor<K> {
+    #[must_use]
+    pub fn new() -> Self {
+        Self::default()
+    }
+
+    /// 喂入一段增量文本，返回已脱敏且可立即下发的完整行列表；未结束的残行留在缓冲中。
+    pub fn push(&mut self, key: K, chunk: &str) -> Vec<String> {
+        if chunk.is_empty() {
+            return Vec::new();
+        }
+        let state = self.buffers.entry(key).or_default();
+        let mut out = Vec::new();
+        let bytes = chunk.as_bytes();
+        let mut pos = 0;
+
+        if state.skip_leading_lf {
+            state.skip_leading_lf = false;
+            if bytes.first() == Some(&b'\n') {
+                pos = 1;
+                // 若该跨分片 `\r\n` 属于 PEM BEGIN 之后的正文行（lines_after_begin > 0），补记这 1 字节以与 redact_text 边界完全一致。
+                if let SuppressState::Pem {
+                    lines_after_begin,
+                    bytes_after_begin,
+                } = &mut state.suppress
+                    && *lines_after_begin > 0
+                {
+                    *bytes_after_begin = bytes_after_begin.saturating_add(1);
+                    if *bytes_after_begin >= PEM_MAX_SUPPRESS_BYTES {
+                        state.suppress = SuppressState::None;
+                        out.push(format!("{REDACTED_PLACEHOLDER}\n"));
+                    }
+                }
+            }
+        }
+
+        while pos < bytes.len() {
+            if state.dropping_overlong {
+                if let Some(rel) = find_line_break(&bytes[pos..]) {
+                    let break_pos = pos + rel;
+                    let ending_len =
+                        consume_line_ending(bytes, break_pos, &mut state.skip_leading_lf);
+                    let total_line_bytes = state.overlong_bytes.saturating_add(rel + ending_len);
+                    state.dropping_overlong = false;
+                    state.overlong_bytes = 0;
+                    account_suppressed_overlong(state, total_line_bytes, &mut out);
+                    pos = break_pos + ending_len;
+                    continue;
+                }
+                state.overlong_bytes = state.overlong_bytes.saturating_add(bytes.len() - pos);
+                break;
+            }
+
+            let Some(rel) = find_line_break(&bytes[pos..]) else {
+                let tail = &chunk[pos..];
+                if state.pending.len().saturating_add(tail.len()) > MAX_STREAM_LINE_BYTES {
+                    state.overlong_bytes = state.pending.len().saturating_add(tail.len());
+                    state.pending.clear();
+                    state.dropping_overlong = true;
+                    if matches!(state.suppress, SuppressState::None) {
+                        out.push(OVERLONG_LINE_PLACEHOLDER.to_owned());
+                    }
+                } else {
+                    state.pending.push_str(tail);
+                }
+                break;
+            };
+
+            let break_pos = pos + rel;
+            let segment = &chunk[pos..break_pos];
+            let ending_len = consume_line_ending(bytes, break_pos, &mut state.skip_leading_lf);
+            pos = break_pos + ending_len;
+
+            if state.pending.len().saturating_add(segment.len()) > MAX_STREAM_LINE_BYTES {
+                let total_line_bytes = state
+                    .pending
+                    .len()
+                    .saturating_add(segment.len())
+                    .saturating_add(ending_len);
+                state.pending.clear();
+                if matches!(state.suppress, SuppressState::None) {
+                    out.push(OVERLONG_LINE_PLACEHOLDER.to_owned());
+                } else {
+                    account_suppressed_overlong(state, total_line_bytes, &mut out);
+                }
+                continue;
+            }
+
+            let line = if state.pending.is_empty() {
+                segment.to_owned()
+            } else {
+                let mut combined = std::mem::take(&mut state.pending);
+                combined.push_str(segment);
+                combined
+            };
+            process_complete_line(state, &line, ending_len, &mut out);
+        }
+
+        out
+    }
+
+    /// 移除指定键对应的缓冲与抑制态，不补发残行。
+    pub fn remove(&mut self, key: &K) {
+        self.buffers.remove(key);
+    }
+
+    /// 清空全部缓冲与抑制态。
+    pub fn clear_all(&mut self) {
+        self.buffers.clear();
+    }
+}
+
+fn find_line_break(bytes: &[u8]) -> Option<usize> {
+    bytes.iter().position(|&b| b == b'\n' || b == b'\r')
+}
+
+/// 返回在 `break_pos` 处消费的行尾字节数（1 或 2）；若 `\r` 位于分片末尾则置 `skip_leading_lf`。
+fn consume_line_ending(bytes: &[u8], break_pos: usize, skip_leading_lf: &mut bool) -> usize {
+    if bytes[break_pos] == b'\r' {
+        if break_pos + 1 < bytes.len() {
+            if bytes[break_pos + 1] == b'\n' { 2 } else { 1 }
+        } else {
+            *skip_leading_lf = true;
+            1
+        }
+    } else {
+        1
+    }
+}
+
+fn redact_line_inline(content: &str) -> String {
+    redact_text_with_depth(content, 0)
+}
+
+fn account_suppressed_overlong(
+    state: &mut ChannelBuffer,
+    total_line_bytes: usize,
+    out: &mut Vec<String>,
+) {
+    if let SuppressState::Pem {
+        lines_after_begin,
+        bytes_after_begin,
+    } = &mut state.suppress
+    {
+        *lines_after_begin += 1;
+        *bytes_after_begin = bytes_after_begin.saturating_add(total_line_bytes);
+        if *lines_after_begin >= PEM_MAX_SUPPRESS_LINES
+            || *bytes_after_begin >= PEM_MAX_SUPPRESS_BYTES
+        {
+            state.suppress = SuppressState::None;
+            out.push(format!("{REDACTED_PLACEHOLDER}\n"));
+        }
+    }
+}
+
+fn transition_from_tail(tail: &str) -> SuppressState {
+    let (tail_redacted, next_unclosed) = scan_pem_line_inline(tail);
+    if next_unclosed.is_some() {
+        return SuppressState::Pem {
+            lines_after_begin: 0,
+            bytes_after_begin: 0,
+        };
+    }
+    if let Some(next_quote) = unclosed_secret_quote(&tail_redacted) {
+        return SuppressState::Quoted(next_quote);
+    }
+    SuppressState::None
+}
+
+fn process_complete_line(
+    state: &mut ChannelBuffer,
+    content: &str,
+    ending_len: usize,
+    out: &mut Vec<String>,
+) {
+    match &mut state.suppress {
+        SuppressState::Pem {
+            lines_after_begin,
+            bytes_after_begin,
+        } => {
+            if let Some(end_pos) = pem_end_marker_end_offset(content) {
+                out.push(format!("{REDACTED_PLACEHOLDER}\n"));
+                // END 行尾可能紧跟新的跨行 BEGIN（如 `-----END ...----------BEGIN ...-----`）或未闭合敏感引号，必须重扫行尾。
+                state.suppress = transition_from_tail(&content[end_pos..]);
+                return;
+            }
+            *lines_after_begin += 1;
+            *bytes_after_begin = bytes_after_begin.saturating_add(content.len() + ending_len);
+            if *lines_after_begin >= PEM_MAX_SUPPRESS_LINES
+                || *bytes_after_begin >= PEM_MAX_SUPPRESS_BYTES
+            {
+                state.suppress = SuppressState::None;
+                out.push(format!("{REDACTED_PLACEHOLDER}\n"));
+            }
+            return;
+        }
+        SuppressState::Quoted(quote) => {
+            let expected = *quote;
+            let Some(after_close) = find_closing_secret_quote_end(content, expected) else {
+                return;
+            };
+            out.push(format!("{REDACTED_PLACEHOLDER}\n"));
+            state.suppress = transition_from_tail(&content[after_close..]);
+            return;
+        }
+        SuppressState::None => {}
+    }
+
+    // 1. 跨行 PEM 私钥块：先消费同行内完整的内联 PEM 片段；若行尾仍有未闭合 BEGIN（含头含 PRIVATE KEY）即进入抑制态，
+    //    此前缀照常脱敏下发，避免丢失所在行上下文（ADR-0015 第 5 节）。
+    let (prefix_redacted, unclosed_begin) = scan_pem_line_inline(content);
+    if unclosed_begin.is_some() {
+        if !prefix_redacted.trim().is_empty() {
+            let clean_prefix = redact_line_inline(&prefix_redacted);
+            out.push(format!("{clean_prefix}\n"));
+        }
+        state.suppress = SuppressState::Pem {
+            lines_after_begin: 0,
+            bytes_after_begin: 0,
+        };
+        return;
+    }
+
+    // 2. 敏感键后未闭合的多行引号值：由统一 `unclosed_secret_quote` 判定（区分普通引号与日志转义 `\"`）。
+    if let Some(quote) = unclosed_secret_quote(&prefix_redacted) {
+        state.suppress = SuppressState::Quoted(quote);
+        return;
+    }
+
+    // 3. 常规完整行：单遍统一脱敏，不再二次叠跑。
+    let clean = redact_line_inline(&prefix_redacted);
+    out.push(format!("{clean}\n"));
+}
+
+fn find_closing_secret_quote_end(line: &str, quote: SecretQuote) -> Option<usize> {
+    match quote {
+        SecretQuote::Plain(expected) => {
+            let mut escaped = false;
+            for (idx, ch) in line.char_indices() {
+                if escaped {
+                    escaped = false;
+                    continue;
+                }
+                if ch == '\\' {
+                    escaped = true;
+                    continue;
+                }
+                if ch == expected {
+                    return Some(idx + ch.len_utf8());
+                }
+            }
+            None
+        }
+        SecretQuote::EscapedDouble => {
+            let bytes = line.as_bytes();
+            let mut i = 0;
+            while i < bytes.len() {
+                if bytes[i] == b'\\' && i + 1 < bytes.len() {
+                    if bytes[i + 1] == b'"' {
+                        return Some(i + 2);
+                    }
+                    i += 2;
+                    continue;
+                }
+                i += 1;
+            }
+            None
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{LineRedactor, MAX_STREAM_LINE_BYTES, OVERLONG_LINE_PLACEHOLDER};
+
+    #[test]
+    fn isolates_generic_keys_handles_crlf_remove_clear_and_overlong() {
+        let mut redactor: LineRedactor<u8> = LineRedactor::new();
+
+        // 两个独立泛型键互不干扰，且跨分片 CRLF 仅产出单行。
+        assert!(redactor.push(1, "Authorization: Bas").is_empty());
+        assert_eq!(
+            redactor.push(2, "sk-proj.secret123\r\n"),
+            vec!["[REDACTED]\n"]
+        );
+        assert_eq!(
+            redactor.push(1, "ic 'cross_line_open\r"),
+            Vec::<String>::new()
+        );
+        assert_eq!(
+            redactor.push(1, "\nsecret_body_line\nclosing_quote'\n"),
+            vec!["[REDACTED]\n"]
+        );
+
+        // 过长未结束行输出占位符并丢弃直至换行，后续行恢复正常。
+        let overlong = "a".repeat(MAX_STREAM_LINE_BYTES + 16);
+        assert_eq!(
+            redactor.push(3, &overlong),
+            vec![OVERLONG_LINE_PLACEHOLDER.to_owned()]
+        );
+        assert!(redactor.push(3, "tail_still_dropped").is_empty());
+        assert_eq!(redactor.push(3, "\nrecovered\n"), vec!["recovered\n"]);
+
+        // remove / clear_all 丢弃未结束残行，不影响后续写入。
+        assert!(redactor.push(1, "dangling_secret").is_empty());
+        redactor.remove(&1);
+        assert_eq!(redactor.push(1, "fresh\n"), vec!["fresh\n"]);
+
+        assert!(redactor.push(2, "dangling_two").is_empty());
+        redactor.clear_all();
+        assert_eq!(redactor.push(2, "after_clear\n"), vec!["after_clear\n"]);
+    }
+}

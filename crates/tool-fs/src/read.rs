@@ -9,8 +9,8 @@ use std::sync::Arc;
 use agent_core::{
     BoxFuture, CancelToken, CoreError, Tool, ToolCallContext, ToolDefinition, ToolOutput,
 };
-use approval_policy::PolicyError;
 use serde_json::json;
+use workspace_sandbox::SandboxError;
 
 use crate::sandbox::{
     FsSandbox, FsSandboxConfig, err_text, ok_text, optional_positive_usize, parse_object,
@@ -31,7 +31,7 @@ pub struct FileReadTool {
 
 impl FileReadTool {
     /// 以独立配置构造 `file_read` 工具实例。
-    pub fn new(config: FsSandboxConfig) -> Result<Self, PolicyError> {
+    pub fn new(config: FsSandboxConfig) -> Result<Self, SandboxError> {
         Ok(Self {
             sandbox: Arc::new(FsSandbox::new(config)?),
         })
