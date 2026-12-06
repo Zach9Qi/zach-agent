@@ -19,8 +19,16 @@ const HISTORY: ChatMessageDto[] = [
         stepIndex: 0,
         model: "claude-sonnet-4-5",
         durationMs: 1500,
+        firstTokenMs: 420,
+        modelDurationMs: 1420,
         stopReason: { kind: "tool_use" },
-        usage: { inputTokens: 900, outputTokens: 200 },
+        usage: {
+          inputTokens: 900,
+          outputTokens: 200,
+          cacheReadTokens: 420,
+          cacheCreationTokens: 80,
+          reasoningTokens: 60,
+        },
         thinkingText: "先读 README，再执行环境检查",
         hasRedactedThinking: true,
         text: "先读取 README 并检查当前环境变量。",
@@ -49,6 +57,8 @@ const HISTORY: ChatMessageDto[] = [
         stepIndex: 1,
         model: "claude-sonnet-4-5",
         durationMs: 1700,
+        firstTokenMs: 300,
+        modelDurationMs: 1300,
         stopReason: { kind: "end_turn" },
         usage: { inputTokens: 200, outputTokens: 100 },
         hasRedactedThinking: true,
@@ -183,7 +193,7 @@ for (const scheme of ["light", "dark"] as const) {
       const transcript = page.getByLabel("对话记录");
       await expect(transcript.getByText("配置正常，入口在 README。")).toHaveCount(1);
       await expect(transcript.getByText("配置正常，入口在 README。")).toBeVisible();
-      const capsule = transcript.getByRole("button", { name: /已完成 2 步 · 3\.2s · 1\.4k tokens/ });
+      const capsule = transcript.getByRole("button", { name: /已完成 2 步 · 3\.2s · ↑1,100 ↓300/ });
       await expect(capsule).toBeVisible();
       await expect(capsule).toHaveAttribute("aria-expanded", "false");
       const capsuleBox = await capsule.boundingBox();
@@ -210,9 +220,13 @@ for (const scheme of ["light", "dark"] as const) {
       expect(rail).toEqual({ borderLeft: "1px", borderTop: "0px", shadow: "none" });
       await expect(list.locator("[data-timeline-step]")).toHaveCount(2);
 
-      // 多步完成态点开外层后各步默认折叠；点开第 1 步与第 2 步检查中间正文、工具与加密推理，且末步不重复渲染正文。
-      const step1Btn = list.getByRole("button", { name: "第 1 步 · 1.5s · 1.1k tokens" });
-      const step2Btn = list.getByRole("button", { name: "第 2 步 · 1.7s · 300 tokens" });
+      // 多步完成态点开外层后各步默认折叠；点开第 1 步与第 2 步检查模型名、首字/速率/上下行指标、中间正文、工具与加密推理，且末步不重复渲染正文。
+      const step1Btn = list.getByRole("button", {
+        name: "第 1 步 claude-sonnet-4-5 首字 420ms · 200.0 tok/s · ↑900 ↓200",
+      });
+      const step2Btn = list.getByRole("button", {
+        name: "第 2 步 claude-sonnet-4-5 首字 300ms · 100.0 tok/s · ↑200 ↓100",
+      });
       await expect(step1Btn).toHaveAttribute("aria-expanded", "false");
       await expect(step2Btn).toHaveAttribute("aria-expanded", "false");
       await step1Btn.click();
@@ -229,9 +243,11 @@ for (const scheme of ["light", "dark"] as const) {
       expect(await io.evaluate((el) => window.getComputedStyle(el).fontFamily)).toMatch(/mono|Consolas|Menlo/i);
 
       await list.getByRole("button", { name: /推理 先读 README/ }).click();
-      await expect(page.getByRole("region", { name: "推理与 Token 详情" }).first()).toContainText(
-        "部分推理内容已由模型加密，无法查看",
-      );
+      const reasoningDetail = page.getByRole("region", { name: "推理与 Token 详情" }).first();
+      await expect(reasoningDetail).toContainText("部分推理内容已由模型加密，无法查看");
+      await expect(reasoningDetail).toContainText("模型 claude-sonnet-4-5");
+      await expect(reasoningDetail).toContainText("耗时 首字 420ms · 模型 1.4s · 整步 1.5s · 200.0 tok/s");
+      await expect(reasoningDetail).toContainText("Token ↑900 ↓200 · 缓存读 420 · 缓存写 80 · 推理 60");
 
       await settle(page);
       await page.screenshot({ path: testInfo.outputPath(`t019-timeline-${scheme}.png`), fullPage: true });
@@ -921,6 +937,206 @@ for (const scheme of ["light", "dark"] as const) {
       await settle(page);
       await page.screenshot({
         path: testInfo.outputPath(`t036-completed-expanded-${scheme}.png`),
+        fullPage: true,
+      });
+      expect(pageErrors).toEqual([]);
+    });
+
+    test("T-038 超长模型名截断不挤压指标、单帧速率回落与 model_finished 审批前实时刷新", async ({
+      page,
+    }, testInfo) => {
+      const pageErrors: string[] = [];
+      page.on("pageerror", (error) => pageErrors.push(error.message));
+      const longModel = "accounts/fireworks/models/deepseek-v3p1-very-long-snapshot-identifier-20261206";
+      const now = Date.now();
+      const metricsHistory: ChatMessageDto[] = [
+        { id: "m-u1", role: "user", content: "对比两步模型指标与长模型名截断" },
+        {
+          id: "m-a1",
+          role: "assistant",
+          content: "两步均已核对完毕。",
+          status: "completed",
+          usage: { inputTokens: 3040, outputTokens: 220 },
+          steps: [
+            {
+              id: "run-m:step:0",
+              stepIndex: 0,
+              model: longModel,
+              durationMs: 2100,
+              firstTokenMs: 380,
+              modelDurationMs: 1380,
+              stopReason: { kind: "tool_use" },
+              usage: {
+                inputTokens: 1240,
+                outputTokens: 200,
+                cacheReadTokens: 640,
+                cacheCreationTokens: 120,
+                reasoningTokens: 45,
+              },
+              thinkingText: "先核对模型快照与缓存命中统计",
+              text: "正在读取本地状态并比对速率。",
+              toolCalls: [
+                {
+                  toolUseId: "tu-m-read",
+                  toolName: "file_read",
+                  arguments: { path: "Cargo.toml" },
+                  output: { content: [{ type: "text", text: "1| [workspace]" }], isError: false },
+                  durationMs: 14,
+                  status: "completed",
+                },
+              ],
+              status: "completed",
+            },
+            {
+              id: "run-m:step:1",
+              stepIndex: 1,
+              model: "claude-sonnet-4-5-20250929",
+              durationMs: 520,
+              firstTokenMs: 500,
+              modelDurationMs: 500,
+              stopReason: { kind: "end_turn" },
+              usage: { inputTokens: 1800, outputTokens: 20 },
+              text: "两步均已核对完毕。",
+              toolCalls: [],
+              status: "completed",
+            },
+          ],
+        },
+      ];
+
+      await installTauriMock(page, {
+        platform: "windows",
+        apiKeyConfigured: true,
+        initialSessions: [
+          {
+            id: "sess-t038",
+            title: "模型指标与上下行 Token 核验",
+            model: "claude-sonnet-4-5",
+            createdAtMs: now - 5_000,
+            updatedAtMs: now,
+            isActive: false,
+          },
+        ],
+        initialMessages: { "sess-t038": metricsHistory },
+        sendPlans: [
+          {
+            kind: "stream",
+            sessionId: "sess-t038",
+            runId: "run-t038-live",
+            chunks: [],
+            holdOpen: true,
+          },
+        ],
+      });
+      await page.setViewportSize({ width: 920, height: 800 });
+      await page.goto("/");
+
+      const transcript = page.getByLabel("对话记录");
+      const summaryBtn = transcript.getByRole("button", { name: /已完成 2 步 · 2\.6s · ↑3,040 ↓220/ });
+      await expect(summaryBtn).toBeVisible();
+      await summaryBtn.click();
+
+      const list = transcript.getByRole("list", { name: "执行步骤" }).first();
+      const step1 = list.locator('[data-timeline-step="run-m:step:0"]');
+      const step1Btn = step1.locator(":scope > button");
+      const step1Model = step1Btn.locator("[data-step-model]");
+      const step1Metrics = step1Btn.locator("[data-step-metrics]");
+      await expect(step1Model).toHaveText(longModel);
+      await expect(step1Model).toHaveAttribute("title", longModel);
+      await expect(step1Metrics).toHaveText("首字 380ms · 200.0 tok/s · ↑1,240 ↓200");
+
+      const step2 = list.locator('[data-timeline-step="run-m:step:1"]');
+      await expect(step2.locator("[data-step-model]")).toHaveText("claude-sonnet-4-5-20250929");
+      await expect(step2.locator("[data-step-metrics]")).toHaveText("首字 500ms · 40.0 tok/s · ↑1,800 ↓20");
+
+      // 校验超长模型名在左右分栏下仅截断自身，不挤压右侧指标且保持单行对齐。
+      const layout = await step1Btn.evaluate((btn) => {
+        const modelEl = btn.querySelector("[data-step-model]");
+        const metricsEl = btn.querySelector("[data-step-metrics]");
+        if (!modelEl || !metricsEl) return null;
+        const modelRect = modelEl.getBoundingClientRect();
+        const metricsRect = metricsEl.getBoundingClientRect();
+        const btnStyle = window.getComputedStyle(btn);
+        return {
+          modelTruncated: modelEl.scrollWidth > modelEl.clientWidth,
+          metricsOverflow: metricsEl.scrollWidth > metricsEl.clientWidth,
+          sameLine: Math.abs(modelRect.top - metricsRect.top) <= 6,
+          nonOverlapping: modelRect.right <= metricsRect.left + 1,
+          metricsSingleLine: metricsRect.height <= 24,
+          btnBorder: btnStyle.borderTopWidth,
+          btnShadow: btnStyle.boxShadow,
+        };
+      });
+      expect(layout).toEqual({
+        modelTruncated: true,
+        metricsOverflow: false,
+        sameLine: true,
+        nonOverlapping: true,
+        metricsSingleLine: true,
+        btnBorder: "0px",
+        btnShadow: "none",
+      });
+
+      await step1Btn.click();
+      await step1.getByRole("button", { name: /推理 先核对模型快照/ }).click();
+      const detail = step1.getByRole("region", { name: "推理与 Token 详情" });
+      await expect(detail).toContainText(`模型 ${longModel}`);
+      await expect(detail).toContainText("耗时 首字 380ms · 模型 1.4s · 整步 2.1s · 200.0 tok/s");
+      await expect(detail).toContainText("Token ↑1,240 ↓200 · 缓存读 640 · 缓存写 120 · 推理 45");
+
+      // 发起实时流：step_started 即时显示初始模型，model_finished 在审批挂起前即刻刷新快照模型、首字、速率与上下行 Token。
+      const composer = page.getByLabel("输入消息");
+      await composer.fill("运行一次需要审批的检查");
+      await composer.press("Enter");
+
+      const liveStep = transcript.locator('[data-timeline-step="run-t038-live:step:0"]');
+      await expect(liveStep.locator("[data-step-model]")).toHaveText("claude-sonnet-4-5");
+      await expect(liveStep.locator(":scope > button .animate-breathe")).toHaveCount(1);
+
+      await emitMockEvent(page, "run-t038-live", {
+        sessionId: "sess-t038",
+        runId: "run-t038-live",
+        seq: 10,
+        type: "model_finished",
+        stepIndex: 0,
+        model: "claude-sonnet-4-5-20250929",
+        firstTokenMs: 420,
+        modelDurationMs: 1420,
+        usage: { inputTokens: 1240, outputTokens: 100 },
+        stopReason: { kind: "tool_use" },
+      });
+      await emitMockEvent(page, "run-t038-live", {
+        sessionId: "sess-t038",
+        runId: "run-t038-live",
+        seq: 11,
+        type: "tool_call_started",
+        stepIndex: 0,
+        toolUseId: "tu-t038-exec",
+        toolName: "terminal_exec",
+        arguments: { command: "cargo test -p agent-core" },
+      });
+      await emitMockEvent(page, "run-t038-live", {
+        sessionId: "sess-t038",
+        runId: "run-t038-live",
+        seq: 12,
+        type: "approval_requested",
+        stepIndex: 0,
+        toolUseId: "tu-t038-exec",
+        toolName: "terminal_exec",
+        arguments: { command: "cargo test -p agent-core" },
+        reason: "执行测试命令需要审批确认",
+        riskLevel: "medium",
+      });
+
+      await expect(liveStep.locator("[data-step-model]")).toHaveText("claude-sonnet-4-5-20250929");
+      await expect(liveStep.locator("[data-step-metrics]")).toHaveText(
+        "首字 420ms · 100.0 tok/s · ↑1,240 ↓100",
+      );
+      await expect(liveStep.locator('[data-approval-card="tu-t038-exec"]')).toBeVisible();
+
+      await settle(page);
+      await page.screenshot({
+        path: testInfo.outputPath(`t038-metrics-${scheme}.png`),
         fullPage: true,
       });
       expect(pageErrors).toEqual([]);

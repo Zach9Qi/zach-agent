@@ -9,6 +9,7 @@ import {
   joinStepTexts,
   mergeTerminalSteps,
   stripLiveOutput,
+  sumStepUsages,
 } from "@/features/chat/trace-steps";
 import { SettingsView } from "@/features/settings/SettingsView";
 import { Sidebar } from "@/features/window-chrome/Sidebar";
@@ -155,6 +156,7 @@ function mergeDetailWithTerminal(
   if (diskUserCount < terminal.expectedUserCount) {
     // 若报错发生在用户消息尚未落库前，补齐本轮提问与终态助手占位，绝不误改上一轮已完成回复的状态。
     const fallbackContent = joinStepTexts(terminal.steps) || terminal.content;
+    const fallbackUsage = sumStepUsages(terminal.steps);
     merged.push(terminal.userMessage);
     merged.push({
       id: terminal.assistantMessageId,
@@ -162,6 +164,7 @@ function mergeDetailWithTerminal(
       content: fallbackContent,
       status: terminal.outcome,
       runId: terminal.runId,
+      ...(fallbackUsage !== undefined ? { usage: fallbackUsage } : {}),
       ...(terminal.error ? { error: terminal.error } : {}),
       ...(terminal.steps.length > 0 ? { steps: terminal.steps } : {}),
     });
@@ -172,11 +175,16 @@ function mergeDetailWithTerminal(
   if (last && last.role === "assistant") {
     const mergedSteps = mergeTerminalSteps(last.steps ?? [], terminal.steps);
     const mergedContent = joinStepTexts(mergedSteps) || last.content || terminal.content;
+    const diskUsageCount = (last.steps ?? []).filter((step) => step.usage !== undefined).length;
+    const mergedUsageCount = mergedSteps.filter((step) => step.usage !== undefined).length;
+    const mergedUsage =
+      mergedUsageCount > diskUsageCount ? sumStepUsages(mergedSteps) : last.usage;
     merged[merged.length - 1] = {
       ...last,
       content: mergedContent,
       status: terminal.outcome,
       runId: terminal.runId,
+      ...(mergedUsage !== undefined ? { usage: mergedUsage } : {}),
       ...(mergedSteps.length > 0 ? { steps: mergedSteps } : {}),
       ...(terminal.error ? { error: terminal.error } : {}),
     };
@@ -185,12 +193,14 @@ function mergeDetailWithTerminal(
 
   // 出错或取消发生在任何助手正文落盘之前时，project_session_detail 会略过空助手回合；补齐终态占位保留反馈与已收增量。
   const fallbackContent = joinStepTexts(terminal.steps) || terminal.content;
+  const fallbackUsage = sumStepUsages(terminal.steps);
   merged.push({
     id: terminal.assistantMessageId,
     role: "assistant",
     content: fallbackContent,
     status: terminal.outcome,
     runId: terminal.runId,
+    ...(fallbackUsage !== undefined ? { usage: fallbackUsage } : {}),
     ...(terminal.error ? { error: terminal.error } : {}),
     ...(terminal.steps.length > 0 ? { steps: terminal.steps } : {}),
   });

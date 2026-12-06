@@ -8,12 +8,16 @@ import {
   buildStepRows,
   buildTimelineRows,
   closeRunningSteps,
+  computeTokensPerSecond,
   describeRunningAction,
   describeToolTarget,
   formatDuration,
   formatStepHeader,
+  formatStepMetrics,
   formatStepSummary,
-  formatTokens,
+  formatTokenCount,
+  formatTokenPair,
+  formatTokensPerSecond,
   formatToolOutput,
   joinStepTexts,
   LIVE_OUTPUT_MAX_CODE_UNITS,
@@ -21,6 +25,7 @@ import {
   mergeTerminalSteps,
   resolveTurnPresentation,
   stripLiveOutput,
+  sumStepUsages,
 } from "./trace-steps";
 
 function reduce(events: ChatStreamEvent[], runId = "run-1"): TimelineStep[] {
@@ -305,10 +310,11 @@ describe("胶囊文案与格式化", () => {
     },
   ];
 
-  it("完成态输出“已完成 N 步 · X.Xs · Y tokens”，优先使用消息级用量", () => {
-    expect(formatStepSummary(steps, "completed")).toBe("已完成 2 步 · 3.2s · 1.4k tokens");
-    expect(formatStepSummary(steps, "completed", { inputTokens: 10, outputTokens: 5 })).toBe(
-      "已完成 2 步 · 3.2s · 15 tokens",
+  it("完成态输出“已完成 N 步 · X.Xs · ↑上行 ↓下行”，优先使用消息级用量", () => {
+    // T-038：原合并总 tokens 升级为固定英文千分位上下行拆分。
+    expect(formatStepSummary(steps, "completed")).toBe("已完成 2 步 · 3.2s · ↑1,050 ↓350");
+    expect(formatStepSummary(steps, "completed", { inputTokens: 1240, outputTokens: 340 })).toBe(
+      "已完成 2 步 · 3.2s · ↑1,240 ↓340",
     );
   });
 
@@ -321,11 +327,66 @@ describe("胶囊文案与格式化", () => {
     ).toBe("已完成 1 步");
   });
 
-  it("耗时、Token 与工具目标、出参格式化", () => {
+  it("耗时、千分位上下行 Token、输出速率与工具目标/出参格式化", () => {
     expect(formatDuration(42)).toBe("42ms");
     expect(formatDuration(1234)).toBe("1.2s");
-    expect(formatTokens(999)).toBe("999 tokens");
-    expect(formatTokens(1400)).toBe("1.4k tokens");
+    expect(formatTokenCount(0)).toBe("0");
+    expect(formatTokenCount(999)).toBe("999");
+    expect(formatTokenCount(1240)).toBe("1,240");
+    expect(formatTokenCount(1234567)).toBe("1,234,567");
+    expect(formatTokenPair({ inputTokens: 1240, outputTokens: 340 })).toBe("↑1,240 ↓340");
+    expect(
+      computeTokensPerSecond({
+        firstTokenMs: 420,
+        modelDurationMs: 1420,
+        usage: { inputTokens: 1000, outputTokens: 100 },
+      }),
+    ).toBeCloseTo(100, 5);
+    // 单帧响应 firstTokenMs === modelDurationMs 回落使用 modelDurationMs，不除零。
+    expect(
+      computeTokensPerSecond({
+        firstTokenMs: 500,
+        modelDurationMs: 500,
+        usage: { inputTokens: 80, outputTokens: 20 },
+      }),
+    ).toBeCloseTo(40, 5);
+    // 缺 firstTokenMs 时按 modelDurationMs 计算；零输出或零耗时/缺失返回 null。
+    expect(
+      computeTokensPerSecond({
+        modelDurationMs: 2000,
+        usage: { inputTokens: 50, outputTokens: 50 },
+      }),
+    ).toBeCloseTo(25, 5);
+    expect(
+      computeTokensPerSecond({
+        firstTokenMs: 100,
+        modelDurationMs: 500,
+        usage: { inputTokens: 50, outputTokens: 0 },
+      }),
+    ).toBeNull();
+    expect(
+      computeTokensPerSecond({
+        modelDurationMs: 0,
+        usage: { inputTokens: 50, outputTokens: 10 },
+      }),
+    ).toBeNull();
+    expect(computeTokensPerSecond({ usage: { inputTokens: 50, outputTokens: 10 } })).toBeNull();
+    expect(formatTokensPerSecond(0.04)).toBe("<0.1 tok/s");
+    expect(formatTokensPerSecond(64.54)).toBe("64.5 tok/s");
+    expect(formatTokensPerSecond(120)).toBe("120.0 tok/s");
+    expect(
+      sumStepUsages([
+        { usage: { inputTokens: 100, outputTokens: 50, cacheReadTokens: 20 } },
+        {},
+        { usage: { inputTokens: 200, outputTokens: 80, cacheReadTokens: 30, reasoningTokens: 40 } },
+      ]),
+    ).toEqual({
+      inputTokens: 300,
+      outputTokens: 130,
+      cacheReadTokens: 50,
+      reasoningTokens: 40,
+    });
+    expect(sumStepUsages([{}])).toBeUndefined();
     expect(describeToolTarget({ api_key: "[REDACTED]", path: "README.md" })).toBe("README.md");
     expect(describeToolTarget(["x"])).toBe("");
     expect(describeToolTarget(null)).toBe("");
@@ -576,7 +637,25 @@ describe("T-036 按步文本归并、步头格式化、收尾步判定、审批�
     expect("text" in (stripped[1] ?? {})).toBe(false);
   });
 
-  it("formatStepHeader 按连续展示序号输出轻量步头，缺耗时或用量时省略对应段", () => {
+  it("formatStepMetrics 与 formatStepHeader 输出模型名、TTFT、tok/s 与 ↑/↓ Token，缺项省略或回落整步耗时", () => {
+    // 完整指标：步头展示模型 + 首字 + tok/s + ↑/↓（不重复拼接整步耗时）。
+    const fullStep: TimelineStep = {
+      id: "r:step:0",
+      stepIndex: 0,
+      model: "claude-sonnet-4-5-20250929",
+      durationMs: 1800,
+      firstTokenMs: 420,
+      modelDurationMs: 1420,
+      usage: { inputTokens: 1240, outputTokens: 100 },
+      toolCalls: [],
+      status: "completed",
+    };
+    expect(formatStepMetrics(fullStep)).toBe("首字 420ms · 100.0 tok/s · ↑1,240 ↓100");
+    expect(formatStepHeader(1, fullStep)).toBe(
+      "第 1 步 · claude-sonnet-4-5-20250929 · 首字 420ms · 100.0 tok/s · ↑1,240 ↓100",
+    );
+
+    // 缺少 firstTokenMs 与 tok/s 时回落展示 durationMs（兼容无新计时字段或模型阶段前中止）。
     expect(
       formatStepHeader(1, {
         id: "r:step:0",
@@ -586,11 +665,12 @@ describe("T-036 按步文本归并、步头格式化、收尾步判定、审批�
         toolCalls: [],
         status: "completed",
       }),
-    ).toBe("第 1 步 · 1.2s · 840 tokens");
+    ).toBe("第 1 步 · 1.2s · ↑600 ↓240");
     expect(
       formatStepHeader(2, {
         id: "r2:step:0",
         stepIndex: 0,
+        model: "   ",
         durationMs: 420,
         toolCalls: [],
         status: "completed",
@@ -873,6 +953,71 @@ describe("T-036 按步文本归并、步头格式化、收尾步判定、审批�
       text: "未落盘尾步",
       error: "断流",
       status: "failed",
+    });
+
+    // T-038 场景 3：磁盘 fallback_step 缺失 model/durationMs/firstTokenMs/modelDurationMs/usage/stopReason 时从快照补齐；
+    // 已有规范 Trace 的步骤保持磁盘权威字段不被快照覆盖。
+    const diskMixed: TraceStepDto[] = [
+      {
+        id: "run-m:step:0",
+        stepIndex: 0,
+        model: "claude-sonnet-4-5",
+        durationMs: 900,
+        firstTokenMs: 200,
+        modelDurationMs: 800,
+        usage: { inputTokens: 100, outputTokens: 50 },
+        toolCalls: [],
+        status: "completed",
+      },
+      {
+        id: "m-a2:step",
+        stepIndex: 1,
+        text: "第 2 步部分正文",
+        toolCalls: [],
+        status: "completed",
+      },
+    ];
+    const snapMixed: TraceStepDto[] = [
+      {
+        id: "run-m:step:0",
+        stepIndex: 0,
+        model: "should-not-overwrite",
+        durationMs: 1,
+        usage: { inputTokens: 999, outputTokens: 999 },
+        toolCalls: [],
+        status: "completed",
+      },
+      {
+        id: "run-m:step:1",
+        stepIndex: 1,
+        model: "claude-sonnet-4-5-20250929",
+        durationMs: 1200,
+        firstTokenMs: 310,
+        modelDurationMs: 1100,
+        usage: { inputTokens: 200, outputTokens: 80 },
+        stopReason: { kind: "end_turn" },
+        text: "第 2 步部分正文",
+        toolCalls: [],
+        status: "cancelled",
+      },
+    ];
+    const mergedMixed = mergeTerminalSteps(diskMixed, snapMixed);
+    expect(mergedMixed).toHaveLength(2);
+    expect(mergedMixed[0]).toMatchObject({
+      id: "run-m:step:0",
+      model: "claude-sonnet-4-5",
+      durationMs: 900,
+      usage: { inputTokens: 100, outputTokens: 50 },
+    });
+    expect(mergedMixed[1]).toMatchObject({
+      id: "m-a2:step",
+      model: "claude-sonnet-4-5-20250929",
+      durationMs: 1200,
+      firstTokenMs: 310,
+      modelDurationMs: 1100,
+      usage: { inputTokens: 200, outputTokens: 80 },
+      stopReason: { kind: "end_turn" },
+      status: "cancelled",
     });
   });
 });
