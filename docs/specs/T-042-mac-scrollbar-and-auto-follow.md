@@ -28,7 +28,9 @@ task: T-042
 - 给定主画布挂载或 `resetKey`（`activeSessionId ?? new:<viewId>`）变化，那么滚动到底部并进入贴底状态。
 - 给定贴底状态（距底 ≤ 32px），当内容区尺寸变化，那么 `scrollTop` 设为 `scrollHeight`。
 - 给定用户上翻（`scrollTop` 较最近一次已知位置减小且距底 > 32px），那么解除贴底，后续内容增长不改 `scrollTop`；任何 scroll 事件时距底 ≤ 32px 即恢复。“最近一次已知位置”在每次 scroll 事件和每次程序滚动后更新。
-- 给定滚轮 `deltaY < 0` 且主画布 `scrollTop > 0`、目标到主画布之间没有还能上滚的内层可滚元素（`overflow-y: auto|scroll`、`scrollHeight > clientHeight`、`scrollTop > 0`），那么立即解除贴底；否则（主画布尚未溢出或已在顶部、上滚由实时工具输出等内层区域消费）保持贴底。
+- 给定滚轮 `deltaY < 0` 且主画布 `scrollTop > 0`、目标到主画布之间没有还能上滚的内层可滚元素（`overflow-y: auto|scroll`、`scrollHeight > clientHeight`、`scrollTop > 0`），那么立即暂停贴底并以最近已知位置为基线开 150ms 确认窗口（`WHEEL_SETTLE_MS`，每个新的上滚事件重新计时）；否则（主画布尚未溢出或已在顶部、上滚由实时工具输出等内层区域消费）保持贴底。
+- 给定确认窗口内 scroll 事件见到 `scrollTop` 低于基线，那么上翻被确认，窗口结束后保持解除；给定窗口结束时主画布始终不低于基线（手势锁定在内层、内层到顶后的后续事件不带动主画布），那么恢复贴底并补滚到底部。
+- 给定 scroll 事件早于 wheel 到达并已确认离开底部，那么该 wheel 不再开确认窗口；给定 wheel 到达时 `scrollTop` 已被合成器更新而 scroll 事件未派发，基线仍取最近已知位置，随后的 scroll 照常确认上翻。主画布卸载时取消确认定时器。
 - 给定贴底状态，当内容收缩使 `scrollTop` 被钳制、钳制的 scroll 事件派发前内容又长高，那么仍保持贴底。
 - 给定贴底状态，当内容已长高后才派发上一次程序滚动的 scroll 事件（距底 > 32px 但 `scrollTop` 未减小），那么仍保持贴底。
 - 给定用户在翻看历史时发送消息，那么立即回到底部并恢复贴底。
@@ -37,9 +39,9 @@ task: T-042
 ## 验收项
 | id | 描述 | 检查命令 |
 |---|---|---|
-| A1 | 贴底跟随 17 条行为用例（含设置页返回后重挂、滚动事件晚于内容增长、收缩钳制后再增长、内层滚动区与未溢出时的滚轮） | `bunx vitest run src/lib/ui/use-stick-to-bottom.test.tsx` |
+| A1 | 贴底跟随 23 条行为用例（含设置页返回后重挂、滚动事件晚于内容增长、收缩钳制后再增长、内层滚动区与未溢出时的滚轮、手势锁定恢复、scroll 与 wheel 到达顺序、卸载取消定时器） | `bunx vitest run src/lib/ui/use-stick-to-bottom.test.tsx` |
 | A2 | 滚动条 Token 三主题配对、规则引用语义变量、无标准 `scrollbar-width/color` | `bunx vitest run src/test/design-tokens.test.ts` |
-| A3 | 真实 Chromium 亮/暗：打开长会话落底、上翻后发送回底、流式跟随、上翻停驻、滚回恢复，产出 `t042-follow-hover-{light,dark}.png`（无头模式隐藏滚动条，滑块外观需 `--headed` 核对） | `bunx playwright test e2e/chat-scroll.spec.ts` |
+| A3 | 真实 Chromium 亮/暗：打开长会话落底、上翻后发送回底、流式跟随、上翻停驻、滚回恢复；指针在实时终端输出区内上滚只滚内层、主画布继续跟随（CDP 合成滚轮无法稳定复现手势锁定，该路径由 A1 单测约束），产出 `t042-follow-hover-{light,dark}.png`（无头模式隐藏滚动条，滑块外观需 `--headed` 核对） | `bunx playwright test e2e/chat-scroll.spec.ts` |
 | A4 | 门禁全绿 | `python harness/bin/hx.py gate` |
 
 ## 设计要点

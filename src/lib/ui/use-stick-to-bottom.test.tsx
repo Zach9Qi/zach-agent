@@ -2,7 +2,7 @@ import { act, fireEvent, render, screen } from "@testing-library/react";
 import { useCallback } from "react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
-import { useStickToBottom } from "./use-stick-to-bottom";
+import { useStickToBottom, WHEEL_SETTLE_MS } from "./use-stick-to-bottom";
 
 // jsdom 不做布局：scrollHeight/clientHeight 恒为 0，ResizeObserver 不存在。
 // 这里给滚动容器装上可控的几何量，并用手动触发的 ResizeObserver 模拟“内容长高”。
@@ -216,6 +216,124 @@ describe("useStickToBottom", () => {
     geometry.scrollHeight = 1600;
     act(() => fireContentResize());
     expect(el.scrollTop).toBe(1000);
+  });
+
+  it("手势锁定在内层：内层滚到顶后的上滚滚轮暂停跟随，主画布始终未动则静止后恢复贴底", () => {
+    vi.useFakeTimers();
+    try {
+      const { container, getByTestId } = render(<Harness resetKey="s1" />);
+      const el = scroller(container);
+      attachInnerGeometry(container, 0);
+
+      // 同一手势里内层已到顶，后续事件仍锁定在内层，主画布不动、不派发 scroll。
+      fireEvent.wheel(getByTestId("inner-text"), { deltaY: -40 });
+      act(() => vi.advanceTimersByTime(100));
+      fireEvent.wheel(getByTestId("inner-text"), { deltaY: -40 });
+      geometry.scrollHeight = 1600;
+      act(() => fireContentResize());
+      expect(el.scrollTop).toBe(1000);
+
+      // 每个新的上滚事件重新计时：首个事件的窗口已过，但手势仍在继续，跟随保持暂停。
+      act(() => vi.advanceTimersByTime(WHEEL_SETTLE_MS - 50));
+      expect(el.scrollTop).toBe(1000);
+      act(() => vi.advanceTimersByTime(50));
+      expect(el.scrollTop).toBe(1600);
+      geometry.scrollHeight = 2000;
+      act(() => fireContentResize());
+      expect(el.scrollTop).toBe(2000);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it("滚轮后主画布确实上移（scroll 事件 scrollTop 减小），静止后不被拉回底部", () => {
+    vi.useFakeTimers();
+    try {
+      const { container } = render(<Harness resetKey="s1" />);
+      const el = scroller(container);
+
+      fireEvent.wheel(el, { deltaY: -40 });
+      userScrollTo(el, 500);
+      act(() => vi.advanceTimersByTime(WHEEL_SETTLE_MS));
+      geometry.scrollHeight = 1600;
+      act(() => fireContentResize());
+      expect(el.scrollTop).toBe(500);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it("滚轮上翻已被 scroll 确认后，静止窗口内又往回滚到基线以下仍高于底部，不被当作手势锁定拉回", () => {
+    vi.useFakeTimers();
+    try {
+      geometry.scrollHeight = 3000;
+      const { container } = render(<Harness resetKey="s1" />);
+      const el = scroller(container);
+      clampScrollTop(el);
+      act(() => pinTo(container));
+      expect(el.scrollTop).toBe(2600);
+
+      fireEvent.wheel(el, { deltaY: -40 });
+      userScrollTo(el, 2000);
+      geometry.scrollHeight = 4000;
+      act(() => fireContentResize());
+      userScrollTo(el, 2700);
+      act(() => vi.advanceTimersByTime(WHEEL_SETTLE_MS));
+      expect(el.scrollTop).toBe(2700);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it("合成器先滚动、scroll 事件早于 wheel 到达时，已确认的上翻不被定时器当作手势锁定拉回", () => {
+    vi.useFakeTimers();
+    try {
+      const { container } = render(<Harness resetKey="s1" />);
+      const el = scroller(container);
+
+      userScrollTo(el, 500);
+      fireEvent.wheel(el, { deltaY: -40 });
+      act(() => vi.advanceTimersByTime(WHEEL_SETTLE_MS));
+      geometry.scrollHeight = 1600;
+      act(() => fireContentResize());
+      expect(el.scrollTop).toBe(500);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it("wheel 到达时 scrollTop 已被合成器更新、scroll 事件尚未派发，基线取最近已知位置，上翻仍被确认", () => {
+    vi.useFakeTimers();
+    try {
+      const { container } = render(<Harness resetKey="s1" />);
+      const el = scroller(container);
+
+      el.scrollTop = 500;
+      fireEvent.wheel(el, { deltaY: -40 });
+      fireEvent.scroll(el);
+      act(() => vi.advanceTimersByTime(WHEEL_SETTLE_MS));
+      geometry.scrollHeight = 1600;
+      act(() => fireContentResize());
+      expect(el.scrollTop).toBe(500);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it("滚轮暂停期间主画布卸载（切到设置页），待确认定时器随之取消，不再滚动已卸载的容器", () => {
+    vi.useFakeTimers();
+    try {
+      const { container, rerender } = render(<Harness resetKey="s1" />);
+      const el = scroller(container);
+
+      fireEvent.wheel(el, { deltaY: -40 });
+      rerender(<Harness resetKey="s1" mounted={false} />);
+      geometry.scrollHeight = 1600;
+      act(() => vi.advanceTimersByTime(WHEEL_SETTLE_MS));
+      expect(el.scrollTop).toBe(1000);
+    } finally {
+      vi.useRealTimers();
+    }
   });
 
   it("主画布尚未溢出（scrollTop 为 0）时上滚不解除跟随，内容超出一屏后照常跟随", () => {

@@ -139,5 +139,81 @@ for (const scheme of ["light", "dark"] as const) {
 
       await finishMockRun(page, "run-scroll", "completed");
     });
+
+    test("指针在实时终端输出区内上滚只滚动内层，主画布保持贴底并继续跟随", async ({ page }) => {
+      const now = Date.now();
+      const bulkLines = Array.from({ length: 200 }, (_, i) => `compiling module-${i} ... ok
+`).join("");
+      await installTauriMock(page, {
+        platform: "windows",
+        apiKeyConfigured: true,
+        initialSessions: [
+          {
+            id: "sess-long",
+            title: "长对话",
+            model: "claude-sonnet-4-5",
+            createdAtMs: now - 10_000,
+            updatedAtMs: now,
+            isActive: false,
+          },
+        ],
+        initialMessages: { "sess-long": longHistory(6) },
+        sendPlans: [
+          {
+            kind: "stream",
+            sessionId: "sess-long",
+            runId: "run-scroll",
+            chunks: [
+              {
+                delayMs: 10,
+                event: {
+                  type: "tool_call_started",
+                  stepIndex: 0,
+                  toolUseId: "tu-live",
+                  toolName: "terminal_exec",
+                  arguments: { command: "cargo build", cwd: "crates/agent-core" },
+                },
+              },
+              {
+                delayMs: 50,
+                event: {
+                  type: "tool_output_delta",
+                  stepIndex: 0,
+                  toolUseId: "tu-live",
+                  channel: "stdout",
+                  text: bulkLines,
+                },
+              },
+            ],
+            holdOpen: true,
+          },
+        ],
+      });
+      await page.goto("/");
+      await page.getByRole("button", { name: /长对话/ }).first().click();
+      const composer = page.getByLabel("输入消息");
+      await composer.fill("编译一下");
+      await composer.press("Enter");
+
+      const liveOutput = page.locator("[data-live-output]");
+      await expect(liveOutput).toContainText("module-199");
+      const scroller = chatScroller(page);
+      await expect.poll(() => distanceToBottom(scroller)).toBeLessThanOrEqual(2);
+      const innerBefore = await liveOutput.evaluate((el) => el.scrollTop);
+      expect(innerBefore).toBeGreaterThan(400);
+
+      await liveOutput.hover();
+      await page.mouse.wheel(0, -150);
+      await page.mouse.wheel(0, -150);
+      await expect.poll(() => liveOutput.evaluate((el) => el.scrollTop)).toBeLessThan(innerBefore - 100);
+      expect(await distanceToBottom(scroller)).toBeLessThanOrEqual(2);
+
+      const heightBefore = await scroller.evaluate((el) => el.scrollHeight);
+      await emitParagraphs(page, 3);
+      await expect.poll(() => scroller.evaluate((el) => el.scrollHeight)).toBeGreaterThan(heightBefore + 200);
+      await expect.poll(() => distanceToBottom(scroller)).toBeLessThanOrEqual(2);
+
+      await finishMockRun(page, "run-scroll", "completed");
+    });
   });
 }
