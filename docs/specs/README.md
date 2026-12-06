@@ -25,7 +25,7 @@ updated: 2026-12-06
 | T-044 | [输入舱底缝正文遮挡](T-044-composer-bottom-veil.md) | medium | T-043 |
 | T-045 | [抽离安全脱敏与工作区沙箱原语 crate](T-045-security-redact-and-workspace-sandbox-crates.md) | high | - |
 | T-046 | [抽离 provider-common 并拆解 Responses SSE](T-046-provider-common-and-responses-sse-split.md) | high | T-045 |
-| T-047 | [Tool 策略元数据与 approval-policy 拆分](T-047-tool-policy-metadata-and-command-split.md) | high | T-045 |
+| T-047 | [抽离 command-guard、Tool 策略元数据与 approval-policy 拆分](T-047-tool-policy-metadata-and-command-split.md) | high | T-045 |
 
 ## 已归档索引
 - [M1（含工程骨架与设计系统，T-001～T-034，共 33 项）](archive-M1.md)
