@@ -123,6 +123,14 @@ class PiGuardTest(unittest.TestCase):
         self.assertIsNone(hook.decide("claude", {"tool_name": "bash", "tool_input": {"command": "git reset --hard"}}, POLICY))
         self.assertIsNone(hook.decide("claude", {"tool_name": "read", "tool_input": {"path": ".env"}}, POLICY))
 
+    def test_subagent_is_still_subject_to_pre_tool_guard(self):
+        for flag in ({"isSubagent": True}, {"subagent": True}, {"agentType": "explorer"}, {"parentSessionId": "s-1"}):
+            with self.subTest(flag=flag):
+                out = hook.decide("pi", {**_pi_tool("bash", {"command": "cat .env"}), **flag}, POLICY)
+                self.assertIs(out.get("block"), True, out)
+                out_read = hook.decide("pi", {**_pi_tool("read", {"path": ".env"}), **flag}, POLICY)
+                self.assertIs(out_read.get("block"), True, out_read)
+
     def test_pi_decisions_match_claude_and_agy_on_shared_cases(self):
         cases = (
             ("read", "Read", "read_file", {"path": ".env"}, {"file_path": ".env"}, {"Path": ".env"}),
@@ -291,7 +299,8 @@ class PiAgentsAndWiringTest(unittest.TestCase):
         self.assertIn(".pi/extensions/**/*.ts", (ROOT / "tsconfig.node.json").read_text(encoding="utf-8"))
 
     def test_ci_scope_classifies_pi_extension_and_agents(self):
-        for path in (".pi/extensions/hx/index.ts", ".pi/extensions/hx/index.test.ts"):
+        for path in (".pi/extensions/hx/index.ts", ".pi/extensions/hx/index.test.ts",
+                     "vite.config.ts", "tsconfig.node.json"):
             self.assertEqual(ci_scope.classify_paths([path]), {"frontend": True, "rust": False, "harness": True}, path)
         for path in (".pi/agents/reviewer.md", ".pi/settings.json"):
             self.assertEqual(ci_scope.classify_paths([path]), {"frontend": False, "rust": False, "harness": True}, path)

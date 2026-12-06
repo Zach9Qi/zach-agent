@@ -1,6 +1,6 @@
 // @vitest-environment node
 import { readFileSync } from "node:fs";
-import { dirname, resolve } from "node:path";
+import { dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 
 import { describe, expect, it } from "vitest";
@@ -37,7 +37,13 @@ function createDeferred<T>() {
 
 type Handler = (event: PiEvent, ctx?: PiContext) => unknown;
 
-function createFakePi(options: { withSendMessage?: boolean; sendError?: Error } = {}) {
+function createFakePi(
+  options: {
+    withSendMessage?: boolean;
+    sendError?: Error;
+    sendImpl?: (message: PiCustomMessage, options?: PiSendMessageOptions) => unknown;
+  } = {},
+) {
   const handlers: Record<string, Handler[]> = {};
   const sent: Array<{ message: PiCustomMessage; options?: PiSendMessageOptions }> = [];
   const api: PiApi = {
@@ -48,10 +54,14 @@ function createFakePi(options: { withSendMessage?: boolean; sendError?: Error } 
   };
   if (options.withSendMessage !== false) {
     api.sendMessage = (message, sendOpts) => {
+      if (options.sendImpl) {
+        return options.sendImpl(message, sendOpts);
+      }
       if (options.sendError) {
         throw options.sendError;
       }
       sent.push({ message, ...(sendOpts ? { options: sendOpts } : {}) });
+      return undefined;
     };
   }
   const fire = async (event: string, payload: PiEvent = {}, ctx?: PiContext): Promise<unknown> => {
@@ -126,6 +136,33 @@ describe("createHxExtension 简报与会话切换", () => {
     await firstStart;
 
     expect(injectedContent(await fire("before_agent_start"))).toBe("新会话简报");
+  });
+
+  it("session_switch 清除上一会话的拦截态与降级提醒，不污染新会话", async () => {
+    // 路径 A：有 sendMessage 时，旧会话已触发 block（stopBlockedThisTurn=true, awaitingContinuationStart=true）
+    const { run } = createRecorder((event) =>
+      event === "stop" ? { decision: "block", reason: "[hx-handoff] 旧会话未提交" } : {},
+    );
+    const withSend = createFakePi();
+    createHxExtension({ run, cwd: "/repo", env: {}, resolveRoot: () => null })(withSend.api);
+
+    await withSend.fire("before_agent_start");
+    await withSend.fire("agent_end");
+    expect(withSend.sent).toHaveLength(1);
+
+    await withSend.fire("session_switch", {}, { cwd: "/repo-b" });
+    await withSend.fire("before_agent_start");
+    await withSend.fire("agent_end");
+    expect(withSend.sent).toHaveLength(2);
+
+    // 路径 B：无 sendMessage 降级模式下，旧会话挂起的 pendingReminder 必须在切换后清零
+    const noSend = createFakePi({ withSendMessage: false });
+    createHxExtension({ run, cwd: "/repo", env: {}, resolveRoot: () => null })(noSend.api);
+
+    await noSend.fire("before_agent_start");
+    await noSend.fire("agent_end");
+    await noSend.fire("session_switch", {}, { cwd: "/repo-b" });
+    expect(await noSend.fire("before_agent_start")).toBeUndefined();
   });
 
   it("ctx.cwd 指向仓库外目录时保留已绑定的仓库根，不使守卫失效", async () => {
@@ -282,6 +319,118 @@ describe("createHxExtension Stop 续跑与防死循环", () => {
 
     expect(sent).toEqual([]);
   });
+
+  it("agent_end 收到放行 {} 时不发续跑也不注入提醒，后续变脏仍可正常拦截", async () => {
+    let dirty = false;
+    const { run } = createRecorder((event) =>
+      event === "stop" && dirty ? { decision: "block", reason: "[hx-handoff] 已有改动" } : {},
+    );
+    const withSend = createFakePi();
+    createHxExtension({ run, cwd: "/repo", env: {}, resolveRoot: () => null })(withSend.api);
+
+    await withSend.fire("before_agent_start");
+    await withSend.fire("agent_end");
+    expect(withSend.sent).toEqual([]);
+    expect(await withSend.fire("before_agent_start")).toBeUndefined();
+
+    dirty = true;
+    await withSend.fire("agent_end");
+    expect(withSend.sent).toHaveLength(1);
+
+    // 降级模式同样在放行 {} 时不产生提醒
+    dirty = false;
+    const noSend = createFakePi({ withSendMessage: false });
+    createHxExtension({ run, cwd: "/repo", env: {}, resolveRoot: () => null })(noSend.api);
+    await noSend.fire("before_agent_start");
+    await noSend.fire("agent_end");
+    expect(await noSend.fire("before_agent_start")).toBeUndefined();
+  });
+
+  it("同轮并发触发 agent_end 只执行一次 stop 检查且只发一次续跑消息", async () => {
+    const stopDeferred = createDeferred<HookResult>();
+    const { run, calls } = createRecorder((event) => (event === "stop" ? stopDeferred.promise : {}));
+    const { api, sent, fire } = createFakePi();
+    createHxExtension({ run, cwd: "/repo", env: {}, resolveRoot: () => null })(api);
+
+    await fire("before_agent_start");
+    const firstEnd = fire("agent_end");
+    const secondEnd = fire("agent_end");
+    stopDeferred.resolve({ decision: "block", reason: "[hx-handoff] 并发去重" });
+    await Promise.all([firstEnd, secondEnd]);
+
+    expect(calls.filter((c) => c.event === "stop")).toHaveLength(1);
+    expect(sent).toHaveLength(1);
+  });
+
+  it("agent_end 等待 stop hook 期间出现挂起消息时，返回后不再触发续跑", async () => {
+    const stopDeferred = createDeferred<HookResult>();
+    const { run } = createRecorder((event) => (event === "stop" ? stopDeferred.promise : {}));
+    const { api, sent, fire } = createFakePi();
+    createHxExtension({ run, cwd: "/repo", env: {}, resolveRoot: () => null })(api);
+
+    let pending = false;
+    await fire("before_agent_start");
+    const endPromise = fire("agent_end", {}, { hasPendingMessages: () => pending });
+    pending = true;
+    stopDeferred.resolve({ decision: "block", reason: "[hx-handoff] 已有排队消息" });
+    await endPromise;
+
+    expect(sent).toEqual([]);
+  });
+
+  it("异步 pi.sendMessage 在 session_switch 后才 reject 时，不向新会话注入过期提醒", async () => {
+    const sendStarted = createDeferred<boolean>();
+    const sendRejection = createDeferred<Error>();
+    const warnings: string[] = [];
+    const { run } = createRecorder((event) =>
+      event === "stop" ? { decision: "block", reason: "[hx-handoff] 旧会话提醒" } : {},
+    );
+    const { api, fire } = createFakePi({
+      sendImpl: async () => {
+        sendStarted.resolve(true);
+        throw await sendRejection.promise;
+      },
+    });
+    createHxExtension({
+      run,
+      cwd: "/repo",
+      env: {},
+      warn: (msg) => warnings.push(msg),
+      resolveRoot: () => null,
+    })(api);
+
+    await fire("before_agent_start");
+    const endPromise = fire("agent_end");
+    await sendStarted.promise;
+    await fire("session_switch", {}, { cwd: "/repo-new" });
+    sendRejection.resolve(new Error("closed"));
+    await endPromise;
+
+    expect(warnings.some((w) => w.includes("closed"))).toBe(true);
+    expect(await fire("before_agent_start")).toBeUndefined();
+  });
+
+  it("PI_SUBAGENT=1 子代理下 agent_end 透传子代理标记放行，但 tool_call 守卫仍拦截", async () => {
+    const { run, calls } = createRecorder((event, payload) => {
+      if (event === "stop") {
+        return payload.isSubagent === true ? {} : { decision: "block", reason: "main only" };
+      }
+      if (event === "pre_tool" && payload.toolName === "bash") {
+        return { block: true, reason: "[secrets-shell] 禁止读取密钥" };
+      }
+      return {};
+    });
+    const { api, sent, fire } = createFakePi();
+    createHxExtension({ run, cwd: "/repo", env: { PI_SUBAGENT: "1" }, resolveRoot: () => null })(api);
+
+    await fire("before_agent_start");
+    await fire("agent_end");
+    expect(sent).toEqual([]);
+    expect(calls.find((c) => c.event === "stop")?.payload.isSubagent).toBe(true);
+
+    const blocked = await fire("tool_call", { toolName: "bash", input: { command: "cat .env" } });
+    expect(blocked).toEqual({ block: true, reason: "[secrets-shell] 禁止读取密钥" });
+  });
 });
 
 describe("createHxExtension tool_call 守卫与字段告警", () => {
@@ -330,10 +479,13 @@ describe("createHxExtension tool_call 守卫与字段告警", () => {
 });
 
 describe("createPythonResolver、createRunHook 与辅助函数", () => {
-  it("优先探测 PYTHON 环境变量，再回退 python/python3，且并发调用共享探测结果", async () => {
+  it("优先探测 PYTHON 环境变量，首候选 reject 仍回退 python/python3，全失败返回 null 且缓存结果", async () => {
     const probed: string[] = [];
     const resolver = createPythonResolver(async (cand) => {
       probed.push(cand);
+      if (cand === "custom-py") {
+        throw new Error("bad env python");
+      }
       return cand === "python3";
     }, { PYTHON: "custom-py" });
 
@@ -341,15 +493,67 @@ describe("createPythonResolver、createRunHook 与辅助函数", () => {
     expect(a).toBe("python3");
     expect(b).toBe("python3");
     expect(probed).toEqual(["custom-py", "python", "python3"]);
+
+    const allFailProbed: string[] = [];
+    const missing = createPythonResolver(async (cand) => {
+      allFailProbed.push(cand);
+      return false;
+    }, {});
+    expect(await missing()).toBeNull();
+    expect(await missing()).toBeNull();
+    expect(allFailProbed).toEqual(["python", "python3"]);
   });
 
-  it("createRunHook 遇到缺失 python、退出码非 0、非法 JSON 或非对象输出时 fail-open 并去重告警", async () => {
+  it("createRunHook 遇到找不到仓库根、缺失/异常 python、spawn 拒绝或非法输出时 fail-open 并去重告警", async () => {
+    const rootLines: string[] = [];
+    let spawnCalled = false;
+    const noRoot = createRunHook({
+      root: null,
+      python: async () => "python",
+      spawn: async () => {
+        spawnCalled = true;
+        return { status: 0, stdout: "{}" };
+      },
+      warn: createWarner((line) => rootLines.push(line)),
+      resolveRoot: () => null,
+    });
+    expect(await noRoot("pre_tool", { cwd: "/outside" })).toEqual({});
+    expect(await noRoot("pre_tool", { cwd: "/outside" })).toEqual({});
+    expect(spawnCalled).toBe(false);
+    expect(rootLines).toHaveLength(1);
+    expect(rootLines[0]).toContain("hook.py");
+
     const lines: string[] = [];
     const warn = createWarner((line) => lines.push(line));
     const noPy = createRunHook({ root: "/repo", python: async () => null, warn, resolveRoot: () => "/repo" });
     expect(await noPy("pre_tool", {})).toEqual({});
     expect(await noPy("pre_tool", {})).toEqual({});
     expect(lines).toHaveLength(1);
+
+    const rejectLines: string[] = [];
+    const rejectWarn = createWarner((line) => rejectLines.push(line));
+    const pyReject = createRunHook({
+      root: "/repo",
+      python: async () => {
+        throw new Error("probe crash");
+      },
+      warn: rejectWarn,
+      resolveRoot: () => "/repo",
+    });
+    expect(await pyReject("pre_tool", {})).toEqual({});
+    expect(await pyReject("pre_tool", {})).toEqual({});
+    const spawnReject = createRunHook({
+      root: "/repo",
+      python: async () => "python",
+      spawn: async () => {
+        throw new Error("spawn crash");
+      },
+      warn: rejectWarn,
+      resolveRoot: () => "/repo",
+    });
+    expect(await spawnReject("pre_tool", {})).toEqual({});
+    expect(await spawnReject("pre_tool", {})).toEqual({});
+    expect(rejectLines).toHaveLength(2);
 
     const badCases: SpawnResult[] = [
       { error: new Error("spawn ENOENT"), status: null, stdout: "" },
@@ -375,19 +579,20 @@ describe("createPythonResolver、createRunHook 与辅助函数", () => {
     }
   });
 
-  it("createRunHook 正常解析对象结果并透传 --cli pi 参数", async () => {
-    const seenArgs: string[][] = [];
+  it("createRunHook 按 payload.cwd 动态定位 worktree 并透传 --cli pi 参数", async () => {
+    const seen: Array<{ args: string[]; cwd: string }> = [];
     const run = createRunHook({
-      root: "/repo",
+      root: "/repo-main",
       python: async () => "python3",
-      spawn: async (_cmd, args) => {
-        seenArgs.push(args);
+      spawn: async (_cmd, args, _input, cwd) => {
+        seen.push({ args, cwd });
         return { status: 0, stdout: JSON.stringify({ block: true, reason: "denied" }) };
       },
-      resolveRoot: () => "/repo",
+      resolveRoot: (dir) => (dir.startsWith("/repo-wt") ? "/repo-wt" : null),
     });
-    expect(await run("pre_tool", { cwd: "/repo" })).toEqual({ block: true, reason: "denied" });
-    expect(seenArgs[0]?.slice(1)).toEqual(["--cli", "pi", "--event", "pre_tool"]);
+    expect(await run("pre_tool", { cwd: "/repo-wt/src" })).toEqual({ block: true, reason: "denied" });
+    expect(seen[0]?.cwd).toBe("/repo-wt");
+    expect(seen[0]?.args).toEqual([join("/repo-wt", "harness", "hooks", "hook.py"), "--cli", "pi", "--event", "pre_tool"]);
   });
 
   it("detectSubagent 正确区分真假环境变量值，extractStopReason 取最后一条 assistant 的 stopReason", () => {
@@ -432,6 +637,11 @@ describe("createPythonResolver、createRunHook 与辅助函数", () => {
     const missing = await runAsyncSpawn("nonexistent-hx-binary-xyz", [], "", process.cwd(), 2_000);
     expect(missing.error).toBeDefined();
 
+    // 含空字节的命令会令 child_process.spawn 同步抛 TypeError，必须被捕获并转成 error 字段
+    const syncThrow = await runAsyncSpawn("bad\0cmd", [], "", process.cwd(), 2_000);
+    expect(syncThrow.error).toBeDefined();
+    expect(syncThrow.status).toBeNull();
+
     const timedOut = await runAsyncSpawn(
       process.execPath,
       ["-e", "setTimeout(() => {}, 10000);"],
@@ -454,6 +664,18 @@ describe("createPythonResolver、createRunHook 与辅助函数", () => {
 
     const allowed = await fire("tool_call", { toolName: "bash", toolCallId: "e2e-3", input: { command: "git status" } });
     expect(allowed).toBeUndefined();
+
+    // 子代理环境（PI_SUBAGENT=1）端到端验证：跳过简报与 Stop，但 tool_call 仍拦截
+    const subPi = createFakePi();
+    const repoRoot = findRepoRoot(process.cwd());
+    createHxExtension({ run: createRunHook({ root: repoRoot }), cwd: repoRoot, env: { PI_SUBAGENT: "1" } })(subPi.api);
+    await subPi.fire("session_start", {}, { cwd: repoRoot });
+    expect(await subPi.fire("before_agent_start")).toBeUndefined();
+    await subPi.fire("agent_end", {}, { cwd: repoRoot });
+    expect(subPi.sent).toEqual([]);
+    expect(await subPi.fire("tool_call", { toolName: "bash", input: { command: "cat .env" } })).toMatchObject({
+      block: true,
+    });
   });
 });
 

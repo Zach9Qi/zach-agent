@@ -10,9 +10,10 @@
  *
  * 零第三方运行时依赖：工作区不安装 pi 包，下面使用与 ExtensionAPI 对齐的最小结构类型。
  */
-import { spawn } from "node:child_process";
+import { spawn, type ChildProcessByStdio } from "node:child_process";
 import { existsSync } from "node:fs";
 import { dirname, join, resolve } from "node:path";
+import type { Readable, Writable } from "node:stream";
 
 export type HookEvent = "pre_tool" | "session_start" | "stop";
 export type Payload = Record<string, unknown>;
@@ -123,11 +124,17 @@ export function runAsyncSpawn(
     let stdout = "";
     let stderr = "";
 
-    const child = spawn(command, args, {
-      cwd,
-      stdio: ["pipe", "pipe", "pipe"],
-      windowsHide: true,
-    });
+    let child: ChildProcessByStdio<Writable, Readable, Readable>;
+    try {
+      child = spawn(command, args, {
+        cwd,
+        stdio: ["pipe", "pipe", "pipe"],
+        windowsHide: true,
+      });
+    } catch (error) {
+      resolvePromise({ error, status: null, stdout, stderr });
+      return;
+    }
 
     const finish = (result: SpawnResult): void => {
       if (settled) {
@@ -196,8 +203,13 @@ export function createPythonResolver(
     const candidates = [...new Set([...(envPython ? [envPython] : []), ...PYTHON_CANDIDATES])];
     pending = (async () => {
       for (const candidate of candidates) {
-        if (await probe(candidate)) {
-          return candidate;
+        try {
+          if (await probe(candidate)) {
+            return candidate;
+          }
+        } catch {
+          // 单个候选探测异常时继续尝试下一个候选，不把异常缓存成永久失败
+          continue;
         }
       }
       return null;
@@ -227,17 +239,29 @@ export function createRunHook(options: RunHookOptions = {}): HookRunner {
       warn("未在上级目录找到 harness/hooks/hook.py，harness 守卫未生效");
       return {};
     }
-    const interpreter = await python();
+    let interpreter: string | null;
+    try {
+      interpreter = await python();
+    } catch (error) {
+      warn(`python 探测异常，已放行：${String(error)}`);
+      return {};
+    }
     if (interpreter === null) {
       warn("找不到可用的 python（PYTHON / python / python3），harness 守卫本轮未生效");
       return {};
     }
-    const res = await spawnFn(
-      interpreter,
-      [join(targetRoot, HOOK_SCRIPT), "--cli", "pi", "--event", event],
-      JSON.stringify(payload),
-      targetRoot,
-    );
+    let res: SpawnResult;
+    try {
+      res = await spawnFn(
+        interpreter,
+        [join(targetRoot, HOOK_SCRIPT), "--cli", "pi", "--event", event],
+        JSON.stringify(payload),
+        targetRoot,
+      );
+    } catch (error) {
+      warn(`hook.py ${event} 调用异常，已放行：${String(error)}`);
+      return {};
+    }
     // fail-open：守卫异常不能卡死会话，但必须打一条可见告警，避免静默失效
     if (res.error || res.status !== 0 || typeof res.stdout !== "string" || !res.stdout.trim()) {
       const detail = res.error ? String(res.error) : `exit ${String(res.status)} ${(res.stderr ?? "").trim()}`.trim();
@@ -326,6 +350,7 @@ export function createHxExtension(options: HxExtensionOptions): (pi: PiApi) => v
     let pendingReminder: string | null = null;
     let stopBlockedThisTurn = false;
     let awaitingContinuationStart = false;
+    let inFlightStopKey: string | null = null;
     let sessionEpoch = 0;
     let turnEpoch = 0;
 
@@ -439,17 +464,30 @@ export function createHxExtension(options: HxExtensionOptions): (pi: PiApi) => v
 
       const mySession = sessionEpoch;
       const myTurn = turnEpoch;
+      const stopKey = `${String(mySession)}:${String(myTurn)}`;
+      if (inFlightStopKey === stopKey) {
+        return;
+      }
+      inFlightStopKey = stopKey;
+
       const cwd = effectiveCwd(ctx);
       const cwdPayload = cwd !== null ? { cwd } : {};
       const reasonPayload = stopReason !== null ? { stopReason } : {};
 
-      const out = await run("stop", {
-        ...cwdPayload,
-        ...reasonPayload,
-        continuationActive: false,
-        ...detectSubagent(event, env),
-      });
-      if (mySession !== sessionEpoch || myTurn !== turnEpoch) {
+      let out: HookResult;
+      try {
+        out = await run("stop", {
+          ...cwdPayload,
+          ...reasonPayload,
+          continuationActive: false,
+          ...detectSubagent(event, env),
+        });
+      } finally {
+        if (inFlightStopKey === stopKey) {
+          inFlightStopKey = null;
+        }
+      }
+      if (mySession !== sessionEpoch || myTurn !== turnEpoch || stopBlockedThisTurn || ctx?.hasPendingMessages?.() === true) {
         return;
       }
       if (out.decision !== "block") {
@@ -469,8 +507,10 @@ export function createHxExtension(options: HxExtensionOptions): (pi: PiApi) => v
           );
           return;
         } catch (err) {
-          awaitingContinuationStart = false;
-          pendingReminder = reason;
+          if (mySession === sessionEpoch && myTurn === turnEpoch) {
+            awaitingContinuationStart = false;
+            pendingReminder = reason;
+          }
           warn(`pi.sendMessage 触发续跑失败，已降级为下轮提醒：${String(err)}`);
           return;
         }
