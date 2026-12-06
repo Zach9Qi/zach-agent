@@ -17,7 +17,13 @@ import { ApprovalCard } from "./ApprovalCard";
 import { MarkdownContent } from "./MarkdownContent";
 import { ModelSwitcher } from "./ModelSwitcher";
 import { StepTimeline } from "./StepTimeline";
-import { describeRunningAction, formatStepSummary } from "./trace-steps";
+import {
+  approvalCardKey,
+  assignApprovalsToSteps,
+  describeRunningAction,
+  formatStepSummary,
+  resolveTurnPresentation,
+} from "./trace-steps";
 import { WorkspacePicker } from "./WorkspacePicker";
 
 export interface ChatWorkspaceProps {
@@ -238,10 +244,6 @@ const NOOP_ASYNC_FALSE = async () => false;
 const NOOP_ASYNC_VOID = async () => undefined;
 const NOOP = () => undefined;
 
-function approvalCardKey(item: ApprovalCardItem): string {
-  return `${item.runId}:${item.toolUseId}`;
-}
-
 // 主画布对话流与悬浮输入舱（patterns.md 第 3、5、6、8 节）。
 export function ChatWorkspace({
   sessionKey = "default",
@@ -335,6 +337,12 @@ export function ChatWorkspace({
     for (const card of turnApprovals) {
       matchedApprovalKeys.add(approvalCardKey(card));
     }
+    const steps = message.steps ?? [];
+    const { byStepId: stepApprovals, unmatched: turnFallbackApprovals } = assignApprovalsToSteps(
+      steps,
+      turnApprovals,
+    );
+    const { closingStepId, closingText } = resolveTurnPresentation(message);
 
     return (
       <article
@@ -342,14 +350,19 @@ export function ChatWorkspace({
         data-message-role="assistant"
         className="space-y-3 text-body text-fg"
       >
-        {message.steps && message.steps.length > 0 && (
+        {steps.length > 0 && (
           <StepTimeline
-            steps={message.steps}
+            steps={steps}
             summary={capsuleSummary(message)}
             running={message.status === "streaming"}
+            {...(message.status !== undefined ? { status: message.status } : {})}
+            closingStepId={closingStepId}
+            approvalsByStepId={stepApprovals}
+            latestPendingApprovalKey={latestPendingKey}
+            onResolveApproval={onResolveApproval}
           />
         )}
-        {turnApprovals.map((card) => {
+        {turnFallbackApprovals.map((card) => {
           const key = approvalCardKey(card);
           return (
             <ApprovalCard
@@ -360,10 +373,10 @@ export function ChatWorkspace({
             />
           );
         })}
-        {message.content.length > 0 && <MarkdownContent content={message.content} />}
+        {closingText !== null && <MarkdownContent content={closingText} />}
         {message.status === "streaming" &&
-          (message.steps?.length ?? 0) === 0 &&
-          turnApprovals.length === 0 && (
+          steps.length === 0 &&
+          turnFallbackApprovals.length === 0 && (
             <p role="status" className="flex items-center gap-2 text-ui text-fg-secondary">
               <span
                 className="size-1.5 rounded-full bg-fg-secondary animate-breathe"
@@ -378,7 +391,7 @@ export function ChatWorkspace({
         {message.status === "max_steps_exceeded" && (
           <p className="text-meta text-fg-secondary">已达到单轮最大步数上限</p>
         )}
-        {message.status === "failed" && message.content.length === 0 && (
+        {message.status === "failed" && closingText === null && message.content.length === 0 && (
           <p className="text-meta text-fg-secondary">本次回复未完成</p>
         )}
       </article>

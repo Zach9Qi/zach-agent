@@ -1,7 +1,9 @@
-// 实时流事件到步骤时间轴的纯函数归并，以及汇总胶囊文案（契约见 ADR-0011 第 4 节）。
+// 实时流事件到步骤时间轴的纯函数归并，以及汇总胶囊文案（契约见 ADR-0011 第 4 节、ADR-0017 第 2–4 节）。
 // 归并结果与历史投影共用 TraceStepDto 与步骤 id（`{runId}:step:{stepIndex}`），切回会话后直接换成 get_session_detail 的落盘步骤。
 
 import type {
+  ApprovalCardItem,
+  ChatMessage,
   ChatMessageStatus,
   ChatStreamEvent,
   LiveOutput,
@@ -70,6 +72,18 @@ function updateToolCall(
   };
 }
 
+// 规范运行步骤 ID 后缀（`<runId>:step:<u32>`），与无前缀兜底步骤（`<messageId>:step`）互斥。
+const CANONICAL_STEP_ID_RE = /:step:\d+$/;
+
+function joinTextBlocks(blocks: Readonly<Record<number, string>>): string | undefined {
+  const parts = Object.entries(blocks)
+    .map(([index, text]) => [Number(index), text] as const)
+    .sort((a, b) => a[0] - b[0])
+    .map(([, text]) => text)
+    .filter((text) => text.length > 0);
+  return parts.length > 0 ? parts.join("\n\n") : undefined;
+}
+
 /** 将单个流事件归并进当前回合的步骤列表；与步骤无关的事件原样返回。 */
 export function applyStepEvent(
   steps: readonly TimelineStep[],
@@ -78,8 +92,22 @@ export function applyStepEvent(
 ): TimelineStep[] {
   switch (event.type) {
     case "step_started":
-    case "text_delta":
       return upsertStep(steps, runId, event.stepIndex, (step) => step);
+    case "text_delta":
+      return upsertStep(steps, runId, event.stepIndex, (step) => {
+        const nextBlocks: Record<number, string> = {
+          ...(step.textBlocks ?? {}),
+          [event.blockIndex]: (step.textBlocks?.[event.blockIndex] ?? "") + event.delta,
+        };
+        const nextText = joinTextBlocks(nextBlocks);
+        const nextStep: TimelineStep = { ...step, textBlocks: nextBlocks };
+        if (nextText !== undefined) {
+          nextStep.text = nextText;
+        } else {
+          delete nextStep.text;
+        }
+        return nextStep;
+      });
     case "thinking_delta":
       return upsertStep(steps, runId, event.stepIndex, (step) => ({
         ...step,
@@ -140,17 +168,29 @@ export function applyStepEvent(
   }
 }
 
-/** 移除实时视图层字段，还原为纯历史投影结构（用于会话切换回退快照，切回会话后只展示历史投影）。 */
+/** 移除实时视图层字段（`liveOutput` 与 `textBlocks`），还原为纯历史投影结构（用于会话切换回退快照）。 */
 export function stripLiveOutput(steps: readonly TimelineStep[]): TraceStepDto[] {
-  return steps.map((step) => ({
-    ...step,
-    toolCalls: step.toolCalls.map((call): TraceToolCallDto => {
-      if (!("liveOutput" in call)) return call;
-      const copy: TimelineToolCall = { ...call };
-      delete copy.liveOutput;
-      return copy;
-    }),
-  }));
+  return steps.map((step) => {
+    const copy: TimelineStep = { ...step };
+    delete copy.textBlocks;
+    return {
+      ...copy,
+      toolCalls: step.toolCalls.map((call): TraceToolCallDto => {
+        if (!("liveOutput" in call)) return call;
+        const callCopy: TimelineToolCall = { ...call };
+        delete callCopy.liveOutput;
+        return callCopy;
+      }),
+    };
+  });
+}
+
+/** 将回合内各步骤的非空正文按 `"\n\n"` 拼接，与 Rust `session_projection.rs` 保持逐字符一致（ADR-0017 第 2 节）。 */
+export function joinStepTexts(steps: readonly TimelineStep[]): string {
+  return steps
+    .map((step) => step.text ?? "")
+    .filter((text) => text.length > 0)
+    .join("\n\n");
 }
 
 // 已中止工具的说明文字与空出参占位；工具状态本身由 status 表达，不写进出参。
@@ -257,6 +297,172 @@ export function formatStepSummary(
   return parts.join(" · ");
 }
 
+/** 单步轻量步头：`第 K 步 · X.Xs · Y tokens`，其中 `K` 取展示序 `1..N`，缺项省略（ADR-0017 第 3 节）。 */
+export function formatStepHeader(displayIndex: number, step: TimelineStep): string {
+  const parts = [`第 ${displayIndex} 步`];
+  if (step.durationMs !== undefined) {
+    parts.push(formatDuration(step.durationMs));
+  }
+  if (step.usage !== undefined) {
+    parts.push(formatTokens(totalTokens(step.usage)));
+  }
+  return parts.join(" · ");
+}
+
+export interface TurnPresentation {
+  closingStepId: string | null;
+  closingText: string | null;
+}
+
+/**
+ * 判定助手回合是否拥有可铺在画布底部的“纯正文收尾步”（ADR-0017 第 2 节）：
+ * - 无步骤回合直接铺 `message.content`；
+ * - 流式运行中与异常终态绝不铺底；
+ * - 正常完成且末步 `status === "completed"`、无工具调用、正文非空时，末步正文铺底并在时间轴内去重。
+ */
+export function resolveTurnPresentation(
+  message: Pick<ChatMessage, "content" | "status" | "steps">,
+): TurnPresentation {
+  const steps = message.steps ?? [];
+  if (steps.length === 0) {
+    return {
+      closingStepId: null,
+      closingText: message.content.length > 0 ? message.content : null,
+    };
+  }
+  if (message.status !== "completed") {
+    return { closingStepId: null, closingText: null };
+  }
+  const last = steps[steps.length - 1];
+  if (
+    last !== undefined &&
+    last.status === "completed" &&
+    last.toolCalls.length === 0 &&
+    typeof last.text === "string" &&
+    last.text.length > 0
+  ) {
+    return { closingStepId: last.id, closingText: last.text };
+  }
+  return { closingStepId: null, closingText: null };
+}
+
+export function approvalCardKey(item: Pick<ApprovalCardItem, "runId" | "toolUseId">): string {
+  return `${item.runId}:${item.toolUseId}`;
+}
+
+export function isPendingApproval(card: ApprovalCardItem): boolean {
+  return card.status === "pending" || card.status === "submitting";
+}
+
+export interface StepApprovalAssignment {
+  byStepId: Map<string, ApprovalCardItem[]>;
+  unmatched: ApprovalCardItem[];
+}
+
+/**
+ * 按 `(runId, stepIndex)` 将回合内审批卡分发至所属步骤（ADR-0017 第 4 节）：
+ * 优先精确匹配 `step.id === "${runId}:step:${stepIndex}"`；仅当未命中时允许回退匹配非规范兜底步
+ * （`!/:step:\d+$/.test(step.id)` 且同 `stepIndex`），严禁跨不同 `runId` 错绑。
+ */
+export function assignApprovalsToSteps(
+  steps: readonly TimelineStep[],
+  turnApprovals: readonly ApprovalCardItem[],
+): StepApprovalAssignment {
+  const byStepId = new Map<string, ApprovalCardItem[]>();
+  const unmatched: ApprovalCardItem[] = [];
+  for (const card of turnApprovals) {
+    const exactId = liveStepId(card.runId, card.stepIndex);
+    const matched =
+      steps.find((step) => step.id === exactId) ??
+      steps.find((step) => !CANONICAL_STEP_ID_RE.test(step.id) && step.stepIndex === card.stepIndex);
+    if (!matched) {
+      unmatched.push(card);
+      continue;
+    }
+    const list = byStepId.get(matched.id);
+    if (list) {
+      list.push(card);
+    } else {
+      byStepId.set(matched.id, [card]);
+    }
+  }
+  return { byStepId, unmatched };
+}
+
+/**
+ * 切回后台已结束会话时合并磁盘步骤与内存终态快照（ADR-0017 第 2 节）：
+ * 1) 优先按 `step.id` 对齐；未命中时对磁盘 `fallback_step`（`id.endsWith(":step")` 且非规范格式）按 `stepIndex` 去重；
+ * 2) 保留磁盘经脱敏与计时的规范字段，仅补齐磁盘因未落盘而缺失的 `text`、`thinkingText`、`hasRedactedThinking`、`error`；
+ * 3) 既未命中 `id` 也未命中兜底步的未落盘快照尾部步按序追加。
+ */
+export function mergeTerminalSteps(
+  diskSteps: readonly TraceStepDto[],
+  snapshotSteps: readonly TraceStepDto[],
+): TraceStepDto[] {
+  const merged: TraceStepDto[] = diskSteps.map((step) => ({ ...step }));
+  const matchedDiskIndices = new Set<number>();
+
+  for (const snap of snapshotSteps) {
+    let diskIndex = merged.findIndex((step) => step.id === snap.id);
+    if (diskIndex === -1) {
+      diskIndex = merged.findIndex(
+        (step, idx) =>
+          !matchedDiskIndices.has(idx) &&
+          step.id.endsWith(":step") &&
+          !CANONICAL_STEP_ID_RE.test(step.id) &&
+          step.stepIndex === snap.stepIndex,
+      );
+    }
+    if (diskIndex === -1) {
+      merged.push({ ...snap });
+      continue;
+    }
+    matchedDiskIndices.add(diskIndex);
+    const disk = merged[diskIndex];
+    if (!disk) continue;
+    const isDiskFallback = disk.id.endsWith(":step") && !CANONICAL_STEP_ID_RE.test(disk.id);
+    const next: TraceStepDto = { ...disk };
+    if (next.text === undefined && snap.text !== undefined) {
+      next.text = snap.text;
+    }
+    if (next.thinkingText === undefined && snap.thinkingText !== undefined) {
+      next.thinkingText = snap.thinkingText;
+    }
+    if (next.hasRedactedThinking === undefined && snap.hasRedactedThinking !== undefined) {
+      next.hasRedactedThinking = snap.hasRedactedThinking;
+    }
+    if (next.error === undefined && snap.error !== undefined) {
+      next.error = snap.error;
+    }
+    // 磁盘无 Trace 的兜底步（id 以 ":step" 结尾）在投影期硬编码了 completed 状态，
+    // 合并异常/取消快照时须恢复真实步态与无出参工具的 cancelled/error 状态，防止报错与中止信息被吞掉。
+    if (isDiskFallback) {
+      if (snap.status !== "completed") {
+        next.status = snap.status;
+      }
+      if (disk.toolCalls.length > 0 && snap.toolCalls.length > 0) {
+        next.toolCalls = disk.toolCalls.map((call) => {
+          if (call.output !== undefined) return call;
+          const snapCall = snap.toolCalls.find((candidate) => candidate.toolUseId === call.toolUseId);
+          if (!snapCall || (snapCall.status !== "cancelled" && snapCall.status !== "error")) {
+            return call;
+          }
+          return {
+            ...call,
+            status: snapCall.status,
+            ...(snapCall.status === "error" && snapCall.output !== undefined
+              ? { output: snapCall.output }
+              : {}),
+          };
+        });
+      }
+    }
+    merged[diskIndex] = next;
+  }
+
+  return merged;
+}
+
 const TARGET_KEYS = ["path", "file", "file_path", "cmd", "command", "query", "pattern", "url"];
 
 /** 从（已脱敏的）工具入参中挑一个最能说明目标的字符串字段，供子行“动作 + 目标”展示。 */
@@ -289,28 +495,35 @@ export type TimelineRow =
   | { kind: "abnormal"; key: string; step: TimelineStep };
 
 /**
- * 每个步骤按需投影为若干子行：① 推理行（无推理且无工具时改为 1 行模型步）；② 每个工具独占一行；
- * ③ 失败步没有 error 工具行、或取消步没有 cancelled 工具行承接时补 1 行状态。
+ * 将单个步骤投影为子行：① 推理行（无推理、无工具且步内无可见正文时改为 1 行模型步）；
+ * ② 每个工具独占一行；③ 失败步没有 error 工具行、或取消步没有 cancelled 工具行承接时补 1 行状态。
  * 取消步里的 error 工具是取消前的真实报错，不承接中止，所以仍补中性中止行。
  */
-export function buildTimelineRows(steps: readonly TimelineStep[]): TimelineRow[] {
+export function buildStepRows(
+  step: TimelineStep,
+  options?: { hideText?: boolean },
+): TimelineRow[] {
   const rows: TimelineRow[] = [];
-  for (const step of steps) {
-    const hasReasoning = Boolean(step.thinkingText) || step.hasRedactedThinking === true;
-    if (hasReasoning) {
-      rows.push({ kind: "reasoning", key: `${step.id}:reasoning`, step });
-    } else if (step.toolCalls.length === 0) {
-      rows.push({ kind: "model", key: `${step.id}:model`, step });
-    }
-    for (const call of step.toolCalls) {
-      rows.push({ kind: "tool", key: `${step.id}:tool:${call.toolUseId}`, step, call });
-    }
-    const carrier = step.status === "failed" ? "error" : step.status === "cancelled" ? "cancelled" : null;
-    if (carrier && !step.toolCalls.some((call) => call.status === carrier)) {
-      rows.push({ kind: "abnormal", key: `${step.id}:abnormal`, step });
-    }
+  const hasReasoning = Boolean(step.thinkingText) || step.hasRedactedThinking === true;
+  const hasVisibleText = !(options?.hideText ?? false) && Boolean(step.text);
+  if (hasReasoning) {
+    rows.push({ kind: "reasoning", key: `${step.id}:reasoning`, step });
+  } else if (step.toolCalls.length === 0 && !hasVisibleText) {
+    rows.push({ kind: "model", key: `${step.id}:model`, step });
+  }
+  for (const call of step.toolCalls) {
+    rows.push({ kind: "tool", key: `${step.id}:tool:${call.toolUseId}`, step, call });
+  }
+  const carrier = step.status === "failed" ? "error" : step.status === "cancelled" ? "cancelled" : null;
+  if (carrier && !step.toolCalls.some((call) => call.status === carrier)) {
+    rows.push({ kind: "abnormal", key: `${step.id}:abnormal`, step });
   }
   return rows;
+}
+
+/** 将多个步骤依次展开为子行列表（保留供双端黄金契约测试使用）。 */
+export function buildTimelineRows(steps: readonly TimelineStep[]): TimelineRow[] {
+  return steps.flatMap((step) => buildStepRows(step, { hideText: true }));
 }
 
 export function formatToolArguments(args: unknown): string {

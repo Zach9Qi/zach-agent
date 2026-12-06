@@ -274,6 +274,8 @@ export type TimelineToolCall = TraceToolCallDto & {
 
 export type TimelineStep = Omit<TraceStepDto, "toolCalls"> & {
   toolCalls: TimelineToolCall[];
+  // 前端流式按块归并缓存（仅视图层，不进 IPC 契约，经 stripLiveOutput 剥离；ADR-0017 第 2 节）。
+  textBlocks?: Record<number, string>;
 };
 
 export interface ChatMessageDto {

@@ -1,19 +1,25 @@
 import { describe, expect, it } from "vitest";
 
-import type { ChatStreamEvent, TimelineStep, TraceStepDto } from "@/types/chat";
+import type { ApprovalCardItem, ChatStreamEvent, TimelineStep, TraceStepDto } from "@/types/chat";
 
 import {
   applyStepEvent,
+  assignApprovalsToSteps,
+  buildStepRows,
   buildTimelineRows,
   closeRunningSteps,
   describeRunningAction,
   describeToolTarget,
   formatDuration,
+  formatStepHeader,
   formatStepSummary,
   formatTokens,
   formatToolOutput,
+  joinStepTexts,
   LIVE_OUTPUT_MAX_CODE_UNITS,
   liveStepId,
+  mergeTerminalSteps,
+  resolveTurnPresentation,
   stripLiveOutput,
 } from "./trace-steps";
 
@@ -466,5 +472,332 @@ describe("tool_output_delta 实时输出归并、尾部 64 KiB 截断与生命�
 
     const stripped = stripLiveOutput(cancelled);
     expect("liveOutput" in (stripped[0]?.toolCalls[0] ?? {})).toBe(false);
+  });
+});
+
+describe("T-036 按步文本归并、步头格式化、收尾步判定、审批归步与终态合并", () => {
+  it("text_delta 按 (stepIndex, blockIndex) 数值升序归并并以 \\n\\n 拼接，空块不产出空串，stripLiveOutput 剥离 textBlocks", () => {
+    const steps = reduce([
+      { type: "step_started", stepIndex: 0 },
+      { type: "text_delta", stepIndex: 0, blockIndex: 0, delta: "" },
+      { type: "text_delta", stepIndex: 0, blockIndex: 10, delta: "末块" },
+      { type: "text_delta", stepIndex: 0, blockIndex: 2, delta: "第一" },
+      { type: "text_delta", stepIndex: 0, blockIndex: 2, delta: "段" },
+      { type: "step_started", stepIndex: 1 },
+      { type: "text_delta", stepIndex: 1, blockIndex: 0, delta: "" },
+      { type: "step_started", stepIndex: 2 },
+      { type: "text_delta", stepIndex: 2, blockIndex: 0, delta: "收尾结论" },
+    ]);
+
+    expect(steps[0]?.text).toBe("第一段\n\n末块");
+    expect(steps[0]?.textBlocks).toEqual({ 0: "", 2: "第一段", 10: "末块" });
+    expect("text" in (steps[1] ?? {})).toBe(false);
+    expect(steps[2]?.text).toBe("收尾结论");
+    expect(joinStepTexts(steps)).toBe("第一段\n\n末块\n\n收尾结论");
+
+    const stripped = stripLiveOutput(steps);
+    expect("textBlocks" in (stripped[0] ?? {})).toBe(false);
+    expect(stripped[0]?.text).toBe("第一段\n\n末块");
+    expect("text" in (stripped[1] ?? {})).toBe(false);
+  });
+
+  it("formatStepHeader 按连续展示序号输出轻量步头，缺耗时或用量时省略对应段", () => {
+    expect(
+      formatStepHeader(1, {
+        id: "r:step:0",
+        stepIndex: 0,
+        durationMs: 1200,
+        usage: { inputTokens: 600, outputTokens: 240 },
+        toolCalls: [],
+        status: "completed",
+      }),
+    ).toBe("第 1 步 · 1.2s · 840 tokens");
+    expect(
+      formatStepHeader(2, {
+        id: "r2:step:0",
+        stepIndex: 0,
+        durationMs: 420,
+        toolCalls: [],
+        status: "completed",
+      }),
+    ).toBe("第 2 步 · 420ms");
+    expect(
+      formatStepHeader(3, {
+        id: "r2:step:1",
+        stepIndex: 1,
+        toolCalls: [],
+        status: "running",
+      }),
+    ).toBe("第 3 步");
+  });
+
+  it("resolveTurnPresentation 严格判定纯正文收尾步：流中与异常终态绝不铺底，纯正文收尾与单步问答返回 closingText", () => {
+    // 1) 无步骤旧消息直接铺 content。
+    expect(resolveTurnPresentation({ content: "旧回复", status: "completed" })).toEqual({
+      closingStepId: null,
+      closingText: "旧回复",
+    });
+
+    // 2) 流中绝不提前猜测收尾步。
+    expect(
+      resolveTurnPresentation({
+        content: "正在输出",
+        status: "streaming",
+        steps: [{ id: "r:step:0", stepIndex: 0, text: "正在输出", toolCalls: [], status: "running" }],
+      }),
+    ).toEqual({ closingStepId: null, closingText: null });
+
+    // 3) 1 步简单纯文本问答完成态铺底。
+    expect(
+      resolveTurnPresentation({
+        content: "你好",
+        status: "completed",
+        steps: [{ id: "r:step:0", stepIndex: 0, text: "你好", toolCalls: [], status: "completed" }],
+      }),
+    ).toEqual({ closingStepId: "r:step:0", closingText: "你好" });
+
+    // 4) 多步工具后纯正文收尾铺底末步。
+    expect(
+      resolveTurnPresentation({
+        content: "先看\n\n最终结论",
+        status: "completed",
+        steps: [
+          {
+            id: "r:step:0",
+            stepIndex: 0,
+            text: "先看",
+            toolCalls: [{ toolUseId: "t1", toolName: "file_read", arguments: {}, status: "completed" }],
+            status: "completed",
+          },
+          { id: "r:step:1", stepIndex: 1, text: "最终结论", toolCalls: [], status: "completed" },
+        ],
+      }),
+    ).toEqual({ closingStepId: "r:step:1", closingText: "最终结论" });
+
+    // 5) 末步含工具调用时不铺底。
+    expect(
+      resolveTurnPresentation({
+        content: "只调工具",
+        status: "completed",
+        steps: [
+          {
+            id: "r:step:0",
+            stepIndex: 0,
+            text: "只调工具",
+            toolCalls: [{ toolUseId: "t1", toolName: "file_read", arguments: {}, status: "completed" }],
+            status: "completed",
+          },
+        ],
+      }),
+    ).toEqual({ closingStepId: null, closingText: null });
+
+    // 6) failed / cancelled / max_steps_exceeded 绝不伪装成底部最终正文。
+    for (const status of ["failed", "cancelled", "max_steps_exceeded"] as const) {
+      expect(
+        resolveTurnPresentation({
+          content: "中断前内容",
+          status,
+          steps: [{ id: "r:step:0", stepIndex: 0, text: "中断前内容", toolCalls: [], status: "completed" }],
+        }),
+      ).toEqual({ closingStepId: null, closingText: null });
+    }
+
+    // 7) 末步正文为空串/缺失，或回合 completed 但末步状态非 completed，均不得铺底。
+    expect(
+      resolveTurnPresentation({
+        content: "",
+        status: "completed",
+        steps: [{ id: "r:step:0", stepIndex: 0, text: "", toolCalls: [], status: "completed" }],
+      }),
+    ).toEqual({ closingStepId: null, closingText: null });
+    expect(
+      resolveTurnPresentation({
+        content: "旧文案",
+        status: "completed",
+        steps: [{ id: "r:step:0", stepIndex: 0, toolCalls: [], status: "completed" }],
+      }),
+    ).toEqual({ closingStepId: null, closingText: null });
+    for (const stepStatus of ["failed", "cancelled", "running"] as const) {
+      expect(
+        resolveTurnPresentation({
+          content: "异常末步正文",
+          status: "completed",
+          steps: [{ id: "r:step:0", stepIndex: 0, text: "异常末步正文", toolCalls: [], status: stepStatus }],
+        }),
+      ).toEqual({ closingStepId: null, closingText: null });
+    }
+  });
+
+  it("buildStepRows 在步内存在可见正文时不为无推理无工具步多生 model 占位，隐藏收尾正文时保留 model 行", () => {
+    const pureTextStep: TimelineStep = {
+      id: "r:step:1",
+      stepIndex: 1,
+      model: "claude-sonnet-4-5",
+      text: "最终结论",
+      toolCalls: [],
+      status: "completed",
+    };
+    expect(buildStepRows(pureTextStep, { hideText: false })).toEqual([]);
+    expect(buildStepRows(pureTextStep, { hideText: true }).map((row) => row.kind)).toEqual(["model"]);
+  });
+
+  it("assignApprovalsToSteps 精确按 runId:step:stepIndex 归步，仅允许回退到非规范兜底步且绝不跨 runId 错绑", () => {
+    const makeCard = (runId: string, stepIndex: number, toolUseId: string): ApprovalCardItem => ({
+      sessionId: "s1",
+      runId,
+      stepIndex,
+      toolUseId,
+      toolName: "terminal_exec",
+      arguments: { command: "cargo test" },
+      reason: "需审批",
+      riskLevel: "medium",
+      status: "pending",
+    });
+
+    const multiRunSteps: TimelineStep[] = [
+      { id: "run-1:step:0", stepIndex: 0, toolCalls: [], status: "failed" },
+      { id: "m-fallback:step", stepIndex: 1, toolCalls: [], status: "completed" },
+    ];
+    // run-2 的 step 0 尚未建步：不得错绑到 run-1:step:0，进入 unmatched 同轮兜底；
+    // run-2 的 step 1 命中无规范前缀的 m-fallback:step。
+    const result = assignApprovalsToSteps(multiRunSteps, [
+      makeCard("run-1", 0, "tu-r1"),
+      makeCard("run-2", 0, "tu-r2-unmatched"),
+      makeCard("run-2", 1, "tu-r2-fallback"),
+    ]);
+    expect(result.byStepId.get("run-1:step:0")?.map((c) => c.toolUseId)).toEqual(["tu-r1"]);
+    expect(result.byStepId.get("m-fallback:step")?.map((c) => c.toolUseId)).toEqual(["tu-r2-fallback"]);
+    expect(result.unmatched.map((c) => c.toolUseId)).toEqual(["tu-r2-unmatched"]);
+  });
+
+  it("mergeTerminalSteps 按 id 对齐、对 :step 兜底步按 stepIndex 去重，并补齐未落盘正文/思考/错误", () => {
+    // 场景 1：append_messages 落盘但 append_traces 失败 -> 磁盘产出 m-a1:step，按 stepIndex 去重保留磁盘脱敏工具。
+    const diskFallback: TraceStepDto[] = [
+      {
+        id: "m-a1:step",
+        stepIndex: 0,
+        thinkingText: "磁盘脱敏思考 [REDACTED]",
+        text: "磁盘正文",
+        toolCalls: [
+          {
+            toolUseId: "tu-1",
+            toolName: "read_file",
+            arguments: { api_key: "[REDACTED]" },
+            status: "completed",
+          },
+        ],
+        status: "completed",
+      },
+    ];
+    const snapForFallback: TraceStepDto[] = [
+      {
+        id: "run-1:step:0",
+        stepIndex: 0,
+        thinkingText: "内存思考",
+        text: "内存正文",
+        error: "Trace 写盘失败",
+        toolCalls: [{ toolUseId: "tu-1", toolName: "read_file", arguments: { api_key: "raw" }, status: "completed" }],
+        status: "failed",
+      },
+    ];
+    const mergedFallback = mergeTerminalSteps(diskFallback, snapForFallback);
+    expect(mergedFallback).toHaveLength(1);
+    expect(mergedFallback[0]).toMatchObject({
+      id: "m-a1:step",
+      thinkingText: "磁盘脱敏思考 [REDACTED]",
+      text: "磁盘正文",
+      error: "Trace 写盘失败",
+      status: "failed",
+    });
+    expect(mergedFallback[0]?.toolCalls[0]?.arguments).toEqual({ api_key: "[REDACTED]" });
+
+    // 场景 1b：append_messages 落盘但运行中取消跳过写 Trace -> 恢复 fallback_step 为 cancelled 且无出参工具恢复为 cancelled。
+    const diskCancelFallback: TraceStepDto[] = [
+      {
+        id: "m-cancel:step",
+        stepIndex: 0,
+        toolCalls: [
+          {
+            toolUseId: "tu-done",
+            toolName: "file_read",
+            arguments: { path: "a.rs" },
+            output: { content: [{ type: "text", text: "1| ok" }], isError: false },
+            status: "completed",
+          },
+          {
+            toolUseId: "tu-cut",
+            toolName: "terminal_exec",
+            arguments: { command: "sleep 60", api_key: "[REDACTED]" },
+            status: "completed",
+          },
+        ],
+        status: "completed",
+      },
+    ];
+    const snapCancelFallback: TraceStepDto[] = [
+      {
+        id: "run-c:step:0",
+        stepIndex: 0,
+        toolCalls: [
+          { toolUseId: "tu-done", toolName: "file_read", arguments: { path: "a.rs" }, status: "completed" },
+          { toolUseId: "tu-cut", toolName: "terminal_exec", arguments: { command: "sleep 60" }, status: "cancelled" },
+        ],
+        status: "cancelled",
+      },
+    ];
+    const mergedCancel = mergeTerminalSteps(diskCancelFallback, snapCancelFallback);
+    expect(mergedCancel).toHaveLength(1);
+    expect(mergedCancel[0]?.status).toBe("cancelled");
+    expect(mergedCancel[0]?.toolCalls.map((call) => [call.toolUseId, call.status])).toEqual([
+      ["tu-done", "completed"],
+      ["tu-cut", "cancelled"],
+    ]);
+    expect(mergedCancel[0]?.toolCalls[1]?.arguments).toEqual({ command: "sleep 60", api_key: "[REDACTED]" });
+
+    // 场景 2：MessageStop 前断流/取消 -> 磁盘有残缺 TraceEntry，快照补齐 text/thinkingText/hasRedactedThinking 与尾部未落盘步。
+    const diskPartial: TraceStepDto[] = [
+      {
+        id: "run-2:step:0",
+        stepIndex: 0,
+        durationMs: 320,
+        toolCalls: [],
+        status: "cancelled",
+      },
+    ];
+    const snapPartial: TraceStepDto[] = [
+      {
+        id: "run-2:step:0",
+        stepIndex: 0,
+        thinkingText: "思考到一半",
+        hasRedactedThinking: true,
+        text: "部分生成内容",
+        toolCalls: [],
+        status: "cancelled",
+      },
+      {
+        id: "run-2:step:1",
+        stepIndex: 1,
+        text: "未落盘尾步",
+        error: "断流",
+        toolCalls: [],
+        status: "failed",
+      },
+    ];
+    const mergedPartial = mergeTerminalSteps(diskPartial, snapPartial);
+    expect(mergedPartial).toHaveLength(2);
+    expect(mergedPartial[0]).toMatchObject({
+      id: "run-2:step:0",
+      durationMs: 320,
+      thinkingText: "思考到一半",
+      hasRedactedThinking: true,
+      text: "部分生成内容",
+      status: "cancelled",
+    });
+    expect(mergedPartial[1]).toMatchObject({
+      id: "run-2:step:1",
+      text: "未落盘尾步",
+      error: "断流",
+      status: "failed",
+    });
   });
 });

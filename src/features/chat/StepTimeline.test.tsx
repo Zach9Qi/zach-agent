@@ -1,8 +1,8 @@
 import { render, screen, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
-import { describe, expect, it } from "vitest";
+import { describe, expect, it, vi } from "vitest";
 
-import type { ChatStreamEvent, TimelineStep, TraceStepDto } from "@/types/chat";
+import type { ApprovalCardItem, ChatStreamEvent, TimelineStep, TraceStepDto } from "@/types/chat";
 
 import { StepTimeline } from "./StepTimeline";
 import { applyStepEvent, closeRunningSteps } from "./trace-steps";
@@ -39,6 +39,14 @@ function timelineList() {
   return screen.getByRole("list", { name: "执行步骤", hidden: true });
 }
 
+function timelineRows(container: HTMLElement = timelineList()): HTMLElement[] {
+  return Array.from(container.querySelectorAll<HTMLElement>("[data-timeline-row]"));
+}
+
+function timelineSteps(container: HTMLElement = timelineList()): HTMLElement[] {
+  return Array.from(container.querySelectorAll<HTMLElement>("[data-timeline-step]"));
+}
+
 describe("StepTimeline", () => {
   it("完成态胶囊：h-8 悬停填充、中性灰 ListChecks、tabular-nums 摘要与旋转 ChevronRight，默认收折", async () => {
     render(<StepTimeline steps={[MULTI_TOOL_STEP]} summary="已完成 1 步 · 1.5s · 120 tokens" />);
@@ -59,7 +67,7 @@ describe("StepTimeline", () => {
     expect(chevron).toHaveClass("rotate-90");
   });
 
-  it("运行态胶囊：6px 呼吸点与 role=status 的实时动作，不出现 ListChecks", () => {
+  it("运行态胶囊：6px 呼吸点与 role=status 的实时动作，默认展开外层与当前步，不出现 ListChecks", () => {
     render(
       <StepTimeline
         running
@@ -70,11 +78,14 @@ describe("StepTimeline", () => {
 
     expect(screen.getByRole("status")).toHaveTextContent("正在执行 read_file README.md");
     const capsule = screen.getByRole("button", { name: /正在执行/ });
+    expect(capsule).toHaveAttribute("aria-expanded", "true");
     expect(capsule.querySelector(".animate-breathe")).toHaveClass("size-1.5", "rounded-full", "bg-fg-secondary");
     expect(capsule.querySelector(".lucide-list-checks")).toBeNull();
+    const stepHeader = screen.getByRole("button", { name: /^第 1 步/ });
+    expect(stepHeader).toHaveAttribute("aria-expanded", "true");
   });
 
-  it("单步多工具：1px 导轨无套框，推理行与每个工具各占一行，仅错误行切 text-danger", async () => {
+  it("单步多工具：1px 导轨无套框，轻量步头下推理行与每个工具各占一行，仅错误行切 text-danger", async () => {
     render(<StepTimeline steps={[MULTI_TOOL_STEP]} summary="已完成 1 步" />);
     await userEvent.click(screen.getByRole("button", { name: /已完成 1 步/ }));
 
@@ -82,7 +93,15 @@ describe("StepTimeline", () => {
     expect(list).toHaveClass("border-l", "border-hairline");
     expect(list.className).not.toMatch(/shadow|rounded|bg-/);
 
-    const rows = within(list).getAllByRole("listitem");
+    // T-036：外层含单步聚合容器（1 步完成态点开外层即默认展开该步），步内依次展示推理与工具行。
+    const stepItems = timelineSteps(list);
+    expect(stepItems).toHaveLength(1);
+    const stepHeader = within(stepItems[0] as HTMLElement).getByRole("button", {
+      name: "第 1 步 · 1.5s · 120 tokens",
+    });
+    expect(stepHeader).toHaveAttribute("aria-expanded", "true");
+
+    const rows = timelineRows(list);
     expect(rows.map((row) => row.dataset.timelineRow)).toEqual(["reasoning", "tool", "tool"]);
 
     const reasoning = within(rows[0] as HTMLElement).getByRole("button");
@@ -148,7 +167,7 @@ describe("StepTimeline", () => {
     );
     await userEvent.click(screen.getByRole("button", { name: /已完成 1 步/ }));
 
-    const rows = within(timelineList()).getAllByRole("listitem");
+    const rows = timelineRows();
     expect(rows).toHaveLength(1);
     const row = within(rows[0] as HTMLElement).getByRole("button");
     expect(row).toHaveTextContent("推理 内容已加密");
@@ -161,9 +180,10 @@ describe("StepTimeline", () => {
     expect(document.body.innerHTML).not.toMatch(/opaque|payload|signature/);
   });
 
-  it("纯文本步渲染 1 行模型步；失败步无错误工具时补异常行，取消步补中止行", async () => {
+  it("纯文本步渲染 1 行模型步；失败步无错误工具时补异常行，取消步补中止行（异常终态默认展开异常步）", async () => {
     render(
       <StepTimeline
+        status="failed"
         steps={[
           {
             id: "s:step:0",
@@ -180,9 +200,17 @@ describe("StepTimeline", () => {
         summary="未完成 3 步"
       />,
     );
-    await userEvent.click(screen.getByRole("button", { name: /未完成 3 步/ }));
 
-    const rows = within(timelineList()).getAllByRole("listitem");
+    // T-036：异常终态外层默认展开，第 1 步（已完成非末步）默认折叠，第 2 步（failed）与第 3 步（cancelled/末步）默认展开。
+    expect(screen.getByRole("button", { name: /未完成 3 步/ })).toHaveAttribute("aria-expanded", "true");
+    const step0Header = screen.getByRole("button", { name: /^第 1 步/ });
+    expect(step0Header).toHaveAttribute("aria-expanded", "false");
+    expect(screen.getByRole("button", { name: /^第 2 步/ })).toHaveAttribute("aria-expanded", "true");
+    expect(screen.getByRole("button", { name: /^第 3 步/ })).toHaveAttribute("aria-expanded", "true");
+    await userEvent.click(step0Header);
+    expect(step0Header).toHaveAttribute("aria-expanded", "true");
+
+    const rows = timelineRows();
     expect(rows.map((row) => row.dataset.timelineRow)).toEqual([
       "model",
       "model",
@@ -202,9 +230,10 @@ describe("StepTimeline", () => {
     expect(cancelledRow.querySelector(".text-danger")).toBeNull();
   });
 
-  it("已取消步骤中的 error 工具是真实报错：图标与出参首行为 danger，另补中性中止行", async () => {
+  it("已取消步骤中的 error 工具是真实报错：图标与出参首行为 danger，另补中性中止行（异常终态默认展开）", () => {
     render(
       <StepTimeline
+        status="cancelled"
         steps={[
           {
             id: "s:step:0",
@@ -225,9 +254,9 @@ describe("StepTimeline", () => {
         summary="已停止 1 步"
       />,
     );
-    await userEvent.click(screen.getByRole("button", { name: /已停止 1 步/ }));
 
-    const rows = within(timelineList()).getAllByRole("listitem");
+    expect(screen.getByRole("button", { name: /已停止 1 步/ })).toHaveAttribute("aria-expanded", "true");
+    const rows = timelineRows();
     expect(rows.map((row) => row.dataset.timelineRow)).toEqual(["tool", "abnormal"]);
     const toolRow = rows[0] as HTMLElement;
     expect(within(toolRow).getByText("退出码 2", { selector: "p" })).toHaveClass("text-danger");
@@ -241,6 +270,7 @@ describe("StepTimeline", () => {
     // after_tool 期间取消：出参是工具真实输出（可带 isError），说明不取出参首行，配色不随 isError 变红。
     render(
       <StepTimeline
+        status="cancelled"
         steps={[
           {
             id: "s:step:0",
@@ -261,9 +291,10 @@ describe("StepTimeline", () => {
         summary="已停止 1 步"
       />,
     );
-    await userEvent.click(screen.getByRole("button", { name: /已停止 1 步/ }));
 
-    const rows = within(timelineList()).getAllByRole("listitem");
+    // T-036：cancelled 异常终态默认展开，工具行直接可见。
+    expect(screen.getByRole("button", { name: /已停止 1 步/ })).toHaveAttribute("aria-expanded", "true");
+    const rows = timelineRows();
     expect(rows.map((row) => row.dataset.timelineRow)).toEqual(["tool"]);
     const toolRow = rows[0] as HTMLElement;
     expect(within(toolRow).getByText("已中止", { selector: "p" })).toHaveClass("text-fg-secondary");
@@ -280,6 +311,7 @@ describe("StepTimeline", () => {
   it("cancelled 工具无出参时展开区显示“已中止”", async () => {
     render(
       <StepTimeline
+        status="cancelled"
         steps={[
           {
             id: "s:step:0",
@@ -291,7 +323,7 @@ describe("StepTimeline", () => {
         summary="已停止 1 步"
       />,
     );
-    await userEvent.click(screen.getByRole("button", { name: /已停止 1 步/ }));
+    expect(screen.getByRole("button", { name: /已停止 1 步/ })).toHaveAttribute("aria-expanded", "true");
     const toolRow = screen.getByRole("button", { name: /^grep unwrap/ });
     expect(toolRow.querySelector(".lucide-wrench")).toHaveClass("text-fg-secondary");
     await userEvent.click(toolRow);
@@ -300,7 +332,7 @@ describe("StepTimeline", () => {
     expect(detail).not.toHaveTextContent("无输出");
   });
 
-  it("运行中的工具行显示呼吸点而非耗时，出参显示执行中", async () => {
+  it("运行中的工具行默认可见且显示呼吸点而非耗时，出参显示执行中", async () => {
     render(
       <StepTimeline
         running
@@ -315,7 +347,7 @@ describe("StepTimeline", () => {
         summary="正在执行 grep unwrap"
       />,
     );
-    await userEvent.click(screen.getByRole("button", { name: /正在执行 grep unwrap/ }));
+    expect(screen.getByRole("button", { name: /正在执行 grep unwrap/ })).toHaveAttribute("aria-expanded", "true");
     const toolRow = screen.getByRole("button", { name: /^grep unwrap/ });
     expect(toolRow.querySelector(".animate-breathe")).not.toBeNull();
     expect(toolRow.querySelector(".lucide-wrench")).not.toBeNull();
@@ -413,7 +445,7 @@ describe("StepTimeline", () => {
     );
     await userEvent.click(screen.getByRole("button", { name: /已完成 1 步/ }));
 
-    const rows = within(timelineList()).getAllByRole("listitem");
+    const rows = timelineRows();
     const failed = rows[0] as HTMLElement;
     // 说明行是 li 的直接子段落；折叠的展开区仍在 DOM 中，其中的状态行也叫“退出码 1”。
     expect(within(failed).getByText("退出码 1", { selector: "li > p" })).toHaveClass("text-meta", "text-danger");
@@ -422,9 +454,10 @@ describe("StepTimeline", () => {
     expect(within(blocked).getByText("命令命中内置高危拦截基线", { selector: "li > p" })).toHaveClass("text-danger");
   });
 
-  it("cancelled 的内置工具仍中性显示“已中止”", async () => {
+  it("cancelled 的内置工具仍中性显示“已中止”", () => {
     render(
       <StepTimeline
+        status="cancelled"
         steps={[
           {
             id: "c:step:0",
@@ -444,9 +477,9 @@ describe("StepTimeline", () => {
         summary="已停止 1 步"
       />,
     );
-    await userEvent.click(screen.getByRole("button", { name: /已停止 1 步/ }));
+    expect(screen.getByRole("button", { name: /已停止 1 步/ })).toHaveAttribute("aria-expanded", "true");
 
-    const toolRow = within(timelineList()).getAllByRole("listitem")[0] as HTMLElement;
+    const toolRow = timelineRows()[0] as HTMLElement;
     expect(within(toolRow).getByText("已中止", { selector: "li > p" })).toHaveClass("text-fg-secondary");
     expect(within(toolRow).queryByText("退出码 1", { selector: "li > p" })).not.toBeInTheDocument();
     expect(within(toolRow).getByRole("button").querySelector(".lucide-terminal")).toHaveClass("text-fg-secondary");
@@ -485,7 +518,7 @@ describe("StepTimeline", () => {
     expect(fromHistory.detail).toContain("+   new();");
   });
 
-  it("运行中 terminal_exec 在展开时间轴后自动展开显示实时输出与截断提示，结束后保持展开并切换最终输出", async () => {
+  it("运行中 terminal_exec 随流式时间轴自动展开显示实时输出与截断提示，结束后外层收折、点开时该行保持展开并切换最终输出", async () => {
     const runningSteps: TimelineStep[] = [
       {
         id: "r-live:step:0",
@@ -507,15 +540,12 @@ describe("StepTimeline", () => {
     ];
 
     const { rerender } = render(
-      <StepTimeline running steps={runningSteps} summary="正在运行 cargo test" />,
+      <StepTimeline running status="streaming" steps={runningSteps} summary="正在运行 cargo test" />,
     );
 
-    // 胶囊默认收敛，不因输出到达而自动展开。
+    // T-036：流式期间外层与当前步默认展开，运行中 terminal_exec 立即自动展开显示实时文本与截断提示。
     const capsule = screen.getByRole("button", { name: /正在运行 cargo test/ });
-    expect(capsule).toHaveAttribute("aria-expanded", "false");
-
-    // 展开时间轴后，运行中的 terminal_exec 行自动展开显示实时文本与截断提示。
-    await userEvent.click(capsule);
+    expect(capsule).toHaveAttribute("aria-expanded", "true");
     const execRow = screen.getByRole("button", { name: /^运行 cargo test/ });
     expect(execRow).toHaveAttribute("aria-expanded", "true");
     const detail = screen.getByRole("region", { name: "运行 cargo test 的详情" });
@@ -525,7 +555,7 @@ describe("StepTimeline", () => {
     expect(detail.querySelector("[data-live-output]")).toHaveTextContent("line 1");
     expect(detail.querySelector("[data-live-output]")).toHaveTextContent("line 2");
 
-    // tool_call_finished 到达：行保持展开（不自动收起），输出区切换为 T-032 最终视图。
+    // tool_call_finished 后进入 completed：外层自动收折，点击展开后工具行仍保持展开且已切换 T-032 最终视图。
     const finishedSteps = applyStepEvent(runningSteps, "r-live", {
       type: "tool_call_finished",
       stepIndex: 0,
@@ -534,13 +564,16 @@ describe("StepTimeline", () => {
       output: { content: [{ type: "text", text: "exit_code: 0\nstdout:\nall passed\n" }], isError: false },
       durationMs: 420,
     });
-    rerender(<StepTimeline steps={finishedSteps} summary="已完成 1 步" />);
+    rerender(<StepTimeline status="completed" steps={finishedSteps} summary="已完成 1 步" />);
 
-    expect(execRow).toHaveAttribute("aria-expanded", "true");
-    expect(detail.querySelector("[data-live-output]")).toBeNull();
-    expect(within(detail).queryByText("仅显示最近 64 KiB 输出")).not.toBeInTheDocument();
-    expect(detail).toHaveTextContent("退出码 0");
-    expect(detail).toHaveTextContent("all passed");
+    expect(screen.getByRole("button", { name: /已完成 1 步/ })).toHaveAttribute("aria-expanded", "false");
+    await userEvent.click(screen.getByRole("button", { name: /已完成 1 步/ }));
+    expect(screen.getByRole("button", { name: /^运行 cargo test/ })).toHaveAttribute("aria-expanded", "true");
+    const finalDetail = screen.getByRole("region", { name: "运行 cargo test 的详情" });
+    expect(finalDetail.querySelector("[data-live-output]")).toBeNull();
+    expect(within(finalDetail).queryByText("仅显示最近 64 KiB 输出")).not.toBeInTheDocument();
+    expect(finalDetail).toHaveTextContent("退出码 0");
+    expect(finalDetail).toHaveTextContent("all passed");
   });
 
   it("用户手动收起运行中的 terminal_exec 行后，后续增量不会重新抢夺展开状态", async () => {
@@ -562,7 +595,6 @@ describe("StepTimeline", () => {
     ];
 
     const { rerender } = render(<StepTimeline running steps={stepWith("first\n")} summary="正在运行 npm test" />);
-    await userEvent.click(screen.getByRole("button", { name: /正在运行 npm test/ }));
     const execRow = screen.getByRole("button", { name: /^运行 npm test/ });
     expect(execRow).toHaveAttribute("aria-expanded", "true");
 
@@ -573,7 +605,7 @@ describe("StepTimeline", () => {
     expect(execRow).toHaveAttribute("aria-expanded", "false");
   });
 
-  it("cancelled 终端调用保留已收到的实时输出且整行保持中性灰", async () => {
+  it("cancelled 终端调用默认展开保留已收到的实时输出且整行保持中性灰", async () => {
     const runningSteps: TimelineStep[] = [
       {
         id: "r-cancel:step:0",
@@ -592,14 +624,317 @@ describe("StepTimeline", () => {
     ];
     const cancelled = closeRunningSteps(runningSteps, "cancelled");
 
-    render(<StepTimeline steps={cancelled} summary="已停止 1 步" />);
-    await userEvent.click(screen.getByRole("button", { name: /已停止 1 步/ }));
-    const toolItem = within(timelineList()).getAllByRole("listitem")[0] as HTMLElement;
+    render(<StepTimeline status="cancelled" steps={cancelled} summary="已停止 1 步" />);
+    expect(screen.getByRole("button", { name: /已停止 1 步/ })).toHaveAttribute("aria-expanded", "true");
+    const toolItem = timelineRows()[0] as HTMLElement;
     expect(within(toolItem).getByText("已中止", { selector: "li > p" })).toHaveClass("text-fg-secondary");
     expect(toolItem.querySelector(".text-danger")).toBeNull();
 
     await userEvent.click(within(toolItem).getByRole("button"));
     const detail = screen.getByRole("region", { name: "运行 cargo check 的详情" });
     expect(detail.querySelector("[data-live-output]")).toHaveTextContent("Checking agent-core");
+  });
+
+  it("T-036 多步流式转 completed：外层自动收折且未手动切换的单步收敛为折叠态，尊重用户手动切换，收尾步不重复渲染正文", async () => {
+    const step0: TimelineStep = {
+      id: "r1:step:0",
+      stepIndex: 0,
+      durationMs: 1200,
+      usage: { inputTokens: 600, outputTokens: 240 },
+      text: "先读取配置并排查。",
+      toolCalls: [
+        {
+          toolUseId: "tu-read",
+          toolName: "file_read",
+          arguments: { path: "README.md" },
+          output: { content: [{ type: "text", text: "1| ok" }], isError: false },
+          durationMs: 8,
+          status: "completed",
+        },
+      ],
+      status: "completed",
+    };
+    const step1Live: TimelineStep = {
+      id: "r1:step:1",
+      stepIndex: 1,
+      text: "最终回复结论",
+      toolCalls: [],
+      status: "running",
+    };
+
+    const { rerender } = render(
+      <StepTimeline running status="streaming" steps={[step0, step1Live]} summary="正在生成" />,
+    );
+
+    // 流式期间外层与两步均展开，步内文本直接可见。
+    const outer = screen.getByRole("button", { name: /正在生成/ });
+    expect(outer).toHaveAttribute("aria-expanded", "true");
+    expect(screen.getByRole("button", { name: "第 1 步 · 1.2s · 840 tokens" })).toHaveAttribute(
+      "aria-expanded",
+      "true",
+    );
+    expect(screen.getByRole("button", { name: "第 2 步" })).toHaveAttribute("aria-expanded", "true");
+    expect(screen.getByText("先读取配置并排查。")).toBeVisible();
+    expect(screen.getByText("最终回复结论")).toBeVisible();
+
+    // 正常完成且用户未手动切换：外层自动收折，点开外层后两步默认收敛为折叠态（与历史加载一致）。
+    const step1Done: TimelineStep = {
+      ...step1Live,
+      durationMs: 800,
+      usage: { inputTokens: 100, outputTokens: 20 },
+      model: "claude-sonnet-4-5",
+      stopReason: { kind: "end_turn" },
+      status: "completed",
+    };
+    rerender(
+      <StepTimeline
+        status="completed"
+        closingStepId="r1:step:1"
+        steps={[step0, step1Done]}
+        summary="已完成 2 步 · 2.0s · 960 tokens"
+      />,
+    );
+    const completedOuter = screen.getByRole("button", { name: /已完成 2 步/ });
+    expect(completedOuter).toHaveAttribute("aria-expanded", "false");
+
+    await userEvent.click(completedOuter);
+    expect(completedOuter).toHaveAttribute("aria-expanded", "true");
+    const step1Header = screen.getByRole("button", { name: "第 1 步 · 1.2s · 840 tokens" });
+    const step2Header = screen.getByRole("button", { name: "第 2 步 · 800ms · 120 tokens" });
+    expect(step1Header).toHaveAttribute("aria-expanded", "false");
+    expect(step2Header).toHaveAttribute("aria-expanded", "false");
+
+    // 点开第 2 步：因为 closingStepId 命中，仅见模型响应行，绝不重复渲染已在底部铺出的“最终回复结论”。
+    await userEvent.click(step2Header);
+    expect(step2Header).toHaveAttribute("aria-expanded", "true");
+    expect(screen.getByRole("button", { name: /模型响应 claude-sonnet-4-5/ })).toBeVisible();
+    expect(screen.queryByText("最终回复结论")).not.toBeInTheDocument();
+
+    // 点开第 1 步：可见中间正文与工具行。
+    await userEvent.click(step1Header);
+    expect(screen.getByText("先读取配置并排查。")).toBeVisible();
+    expect(screen.getByRole("button", { name: /^读取 README\.md/ })).toBeVisible();
+  });
+
+  it("T-036 流式期间用户手动切换总时间轴与单步后，run_finished(completed) 尊重用户选择不被抢夺", async () => {
+    const liveSteps: TimelineStep[] = [
+      { id: "m:step:0", stepIndex: 0, text: "步1", toolCalls: [], status: "completed" },
+      { id: "m:step:1", stepIndex: 1, text: "步2", toolCalls: [], status: "running" },
+    ];
+    const { rerender } = render(
+      <StepTimeline running status="streaming" steps={liveSteps} summary="正在生成" />,
+    );
+
+    const outer = screen.getByRole("button", { name: /正在生成/ });
+    // 先收起再重新展开外层（manualOpen=true），同时手动收起第 1 步（manualOpen=false）。
+    await userEvent.click(outer);
+    expect(outer).toHaveAttribute("aria-expanded", "false");
+    await userEvent.click(outer);
+    expect(outer).toHaveAttribute("aria-expanded", "true");
+    const step1Header = screen.getByRole("button", { name: "第 1 步" });
+    await userEvent.click(step1Header);
+    expect(step1Header).toHaveAttribute("aria-expanded", "false");
+
+    const doneSteps: TimelineStep[] = [
+      liveSteps[0] as TimelineStep,
+      { ...(liveSteps[1] as TimelineStep), status: "completed" },
+    ];
+    rerender(<StepTimeline status="completed" steps={doneSteps} summary="已完成 2 步" />);
+    // 外层保持用户手动展开态；第 1 步保持手动折叠；未碰过的第 2 步收敛为折叠态。
+    expect(screen.getByRole("button", { name: /已完成 2 步/ })).toHaveAttribute("aria-expanded", "true");
+    expect(screen.getByRole("button", { name: "第 1 步" })).toHaveAttribute("aria-expanded", "false");
+    expect(screen.getByRole("button", { name: "第 2 步" })).toHaveAttribute("aria-expanded", "false");
+  });
+
+  it("T-036 审批卡穿透折叠并锁定点击：锁定期忽略外层与步头点击不篡改记忆态，裁决解除锁定后恢复原折叠态", async () => {
+    const onResolve = vi.fn();
+    const step0: TimelineStep = {
+      id: "run-a:step:0",
+      stepIndex: 0,
+      toolCalls: [
+        {
+          toolUseId: "tu-approve",
+          toolName: "terminal_exec",
+          arguments: { command: "cargo test" },
+          status: "running",
+        },
+      ],
+      status: "running",
+    };
+    const pendingCard: ApprovalCardItem = {
+      sessionId: "s1",
+      runId: "run-a",
+      stepIndex: 0,
+      toolUseId: "tu-approve",
+      toolName: "terminal_exec",
+      arguments: { command: "cargo test" },
+      reason: "需要确认终端命令",
+      riskLevel: "medium",
+      status: "pending",
+    };
+
+    const { rerender } = render(
+      <StepTimeline running status="streaming" steps={[step0]} summary="正在运行 cargo test" />,
+    );
+    // 先由用户手动收折第 1 步与外层时间轴。
+    await userEvent.click(screen.getByRole("button", { name: "第 1 步" }));
+    await userEvent.click(screen.getByRole("button", { name: /正在运行 cargo test/ }));
+    expect(screen.getByRole("button", { name: /正在运行 cargo test/ })).toHaveAttribute("aria-expanded", "false");
+
+    // 触发 pending 审批卡：外层与第 1 步强制穿透展开（无 inert），“拒绝”自动聚焦。
+    rerender(
+      <StepTimeline
+        running
+        status="streaming"
+        steps={[step0]}
+        summary="正在运行 cargo test"
+        approvalsByStepId={new Map([[step0.id, [pendingCard]]])}
+        latestPendingApprovalKey="run-a:tu-approve"
+        onResolveApproval={onResolve}
+      />,
+    );
+    const outerLocked = screen.getByRole("button", { name: /正在运行 cargo test/ });
+    const stepLocked = screen.getByRole("button", { name: "第 1 步" });
+    expect(outerLocked).toHaveAttribute("aria-expanded", "true");
+    expect(stepLocked).toHaveAttribute("aria-expanded", "true");
+    const denyBtn = screen.getByRole("button", { name: "拒绝" });
+    expect(denyBtn).toBeVisible();
+    expect(denyBtn).toHaveFocus();
+
+    // 锁定期点击外层与步头折叠按钮：一律忽略，不关闭也不篡改先前的 manualOpen=false 记忆。
+    await userEvent.click(outerLocked);
+    await userEvent.click(stepLocked);
+    expect(outerLocked).toHaveAttribute("aria-expanded", "true");
+    expect(stepLocked).toHaveAttribute("aria-expanded", "true");
+    expect(screen.getByRole("button", { name: "拒绝" })).toBeVisible();
+
+    // 进入 submitting 状态等待 resolve_approval：外层与所属步保持穿透锁定、按钮置灰且点击折叠仍被忽略。
+    const submittingCard: ApprovalCardItem = {
+      ...pendingCard,
+      status: "submitting",
+      submittedDecision: "once",
+    };
+    rerender(
+      <StepTimeline
+        running
+        status="streaming"
+        steps={[step0]}
+        summary="正在运行 cargo test"
+        approvalsByStepId={new Map([[step0.id, [submittingCard]]])}
+        latestPendingApprovalKey={null}
+        onResolveApproval={onResolve}
+      />,
+    );
+    expect(screen.getByRole("button", { name: /正在运行 cargo test/ })).toHaveAttribute("aria-expanded", "true");
+    expect(screen.getByRole("button", { name: "第 1 步" })).toHaveAttribute("aria-expanded", "true");
+    expect(screen.getByRole("button", { name: "仅本次允许" })).toBeDisabled();
+    await userEvent.click(screen.getByRole("button", { name: /正在运行 cargo test/ }));
+    await userEvent.click(screen.getByRole("button", { name: "第 1 步" }));
+    expect(screen.getByRole("button", { name: /正在运行 cargo test/ })).toHaveAttribute("aria-expanded", "true");
+    expect(screen.getByRole("button", { name: "第 1 步" })).toHaveAttribute("aria-expanded", "true");
+
+    // 审批裁决完成解除锁定：恢复先前手动收折状态（未被 pending/submitting 锁定期点击翻转）。
+    const resolvedCard: ApprovalCardItem = { ...pendingCard, status: "approved", submittedDecision: "once" };
+    rerender(
+      <StepTimeline
+        running
+        status="streaming"
+        steps={[step0]}
+        summary="正在运行 cargo test"
+        approvalsByStepId={new Map([[step0.id, [resolvedCard]]])}
+        latestPendingApprovalKey={null}
+        onResolveApproval={onResolve}
+      />,
+    );
+    expect(screen.getByRole("button", { name: /正在运行 cargo test/ })).toHaveAttribute("aria-expanded", "false");
+    await userEvent.click(screen.getByRole("button", { name: /正在运行 cargo test/ }));
+    expect(screen.getByRole("button", { name: "第 1 步" })).toHaveAttribute("aria-expanded", "false");
+  });
+
+  it("T-036 步骤尚无匹配工具行时，审批卡通过步末 [data-step-approvals] 穿透渲染并严守高风险与聚焦规则", () => {
+    const stepNoTools: TimelineStep = {
+      id: "run-tail:step:0",
+      stepIndex: 0,
+      thinkingText: "准备读取工作区外文件",
+      toolCalls: [],
+      status: "running",
+    };
+    const highCard: ApprovalCardItem = {
+      sessionId: "s1",
+      runId: "run-tail",
+      stepIndex: 0,
+      toolUseId: "tu-unstarted",
+      toolName: "file_read",
+      arguments: { path: "/etc/shadow" },
+      reason: "路径超出工作区",
+      riskLevel: "high",
+      status: "pending",
+    };
+
+    render(
+      <StepTimeline
+        status="completed"
+        steps={[stepNoTools]}
+        summary="已完成 1 步"
+        approvalsByStepId={new Map([[stepNoTools.id, [highCard]]])}
+        latestPendingApprovalKey="run-tail:tu-unstarted"
+      />,
+    );
+
+    expect(screen.getByRole("button", { name: /已完成 1 步/ })).toHaveAttribute("aria-expanded", "true");
+    expect(screen.getByRole("button", { name: "第 1 步" })).toHaveAttribute("aria-expanded", "true");
+    const trailingBox = document.querySelector("[data-step-approvals]") as HTMLElement;
+    expect(trailingBox).not.toBeNull();
+    expect(trailingBox.querySelector('[data-approval-card="tu-unstarted"]')).not.toBeNull();
+    expect(within(trailingBox).queryByRole("button", { name: "始终允许" })).toBeNull();
+    expect(within(trailingBox).getByRole("button", { name: "拒绝" })).toHaveFocus();
+  });
+
+  it("T-036 多步流式收口至异常终态（cancelled/max_steps_exceeded/failed）：正常前置步收敛，含异常工具步与末步保持展开", () => {
+    const steps: TimelineStep[] = [
+      {
+        id: "r-abn:step:0",
+        stepIndex: 0,
+        toolCalls: [{ toolUseId: "t0", toolName: "file_read", arguments: { path: "a.rs" }, status: "completed" }],
+        status: "completed",
+      },
+      {
+        id: "r-abn:step:1",
+        stepIndex: 1,
+        toolCalls: [
+          {
+            toolUseId: "t1",
+            toolName: "terminal_exec",
+            arguments: { command: "cargo test" },
+            output: { content: [{ type: "text", text: "exit_code: 1" }], isError: true },
+            status: "error",
+          },
+        ],
+        status: "completed",
+      },
+      {
+        id: "r-abn:step:2",
+        stepIndex: 2,
+        text: "达到步数上限前的最后一步",
+        toolCalls: [{ toolUseId: "t2", toolName: "file_list", arguments: { path: "." }, status: "completed" }],
+        status: "completed",
+      },
+    ];
+
+    const { rerender } = render(
+      <StepTimeline running status="streaming" steps={steps} summary="正在生成" />,
+    );
+    expect(screen.getByRole("button", { name: "第 1 步" })).toHaveAttribute("aria-expanded", "true");
+    expect(screen.getByRole("button", { name: "第 2 步" })).toHaveAttribute("aria-expanded", "true");
+    expect(screen.getByRole("button", { name: "第 3 步" })).toHaveAttribute("aria-expanded", "true");
+
+    for (const outcome of ["max_steps_exceeded", "cancelled", "failed"] as const) {
+      rerender(<StepTimeline status={outcome} steps={steps} summary="异常终态 3 步" />);
+      expect(screen.getByRole("button", { name: /异常终态 3 步/ })).toHaveAttribute("aria-expanded", "true");
+      expect(screen.getByRole("button", { name: "第 1 步" })).toHaveAttribute("aria-expanded", "false");
+      // 第 2 步虽为 completed 但含 error 工具，第 3 步为末步：均保持展开。
+      expect(screen.getByRole("button", { name: "第 2 步" })).toHaveAttribute("aria-expanded", "true");
+      expect(screen.getByRole("button", { name: "第 3 步" })).toHaveAttribute("aria-expanded", "true");
+    }
   });
 });

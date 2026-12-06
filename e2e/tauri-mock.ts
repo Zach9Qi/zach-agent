@@ -90,6 +90,8 @@ interface ActiveMockRun {
   seq: number;
   finished: boolean;
   assistantText: string;
+  lastStepIndex: number;
+  lastStepFinished: boolean;
   timers: number[];
 }
 
@@ -279,6 +281,21 @@ export async function installTauriMock(page: Page, handlers: TauriMockHandlers =
     function sendEnvelope(run: ActiveMockRun, envelope: ChatStreamEnvelope): void {
       if (envelope.type === "text_delta") {
         run.assistantText += envelope.delta;
+        run.lastStepIndex = envelope.stepIndex;
+        run.lastStepFinished = false;
+      } else if (
+        envelope.type === "step_started" ||
+        envelope.type === "thinking_delta" ||
+        envelope.type === "redacted_thinking" ||
+        envelope.type === "tool_call_started" ||
+        envelope.type === "tool_output_delta" ||
+        envelope.type === "tool_call_finished"
+      ) {
+        run.lastStepIndex = envelope.stepIndex;
+        run.lastStepFinished = false;
+      } else if (envelope.type === "step_finished") {
+        run.lastStepIndex = envelope.stepIndex;
+        run.lastStepFinished = true;
       }
       pushPacket(run.channelId, { message: envelope });
     }
@@ -1076,6 +1093,8 @@ export async function installTauriMock(page: Page, handlers: TauriMockHandlers =
               seq: 0,
               finished: false,
               assistantText: "",
+              lastStepIndex: 0,
+              lastStepFinished: false,
               timers: [],
             };
             runs.set(runId, run);
@@ -1140,17 +1159,19 @@ export async function installTauriMock(page: Page, handlers: TauriMockHandlers =
             if (!plan.holdOpen) {
               const finishTimer = window.setTimeout(() => {
                 if (run.finished) return;
-                sendEnvelope(run, {
-                  sessionId,
-                  runId,
-                  seq: run.seq++,
-                  type: "step_finished",
-                  stepIndex: 0,
-                  durationMs: elapsed + 15,
-                  usage: { inputTokens: 12, outputTokens: plan.chunks.length },
-                  stopReason: { kind: "end_turn" },
-                  model: status.activeModel ?? "claude-sonnet-4-5",
-                });
+                if (!run.lastStepFinished) {
+                  sendEnvelope(run, {
+                    sessionId,
+                    runId,
+                    seq: run.seq++,
+                    type: "step_finished",
+                    stepIndex: run.lastStepIndex,
+                    durationMs: elapsed + 15,
+                    usage: { inputTokens: 12, outputTokens: plan.chunks.length },
+                    stopReason: { kind: "end_turn" },
+                    model: status.activeModel ?? "claude-sonnet-4-5",
+                  });
+                }
                 concludeRun(run, plan.outcome ?? "completed", plan.error);
               }, elapsed + 15);
               run.timers.push(finishTimer);

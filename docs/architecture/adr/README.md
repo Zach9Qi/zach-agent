@@ -25,4 +25,4 @@ updated: 2026-12-06
 | [0014](0014-reasoning-effort-and-unbounded-steps.md) | 按模型推理强度与默认不设上限的执行步数契约 | accepted |
 | [0015](0015-streaming-tool-output-channel.md) | 工具执行期增量输出通道契约（演进 0007、0011、0012） | accepted |
 | [0016](0016-harness-v3.md) | harness v3：轻量化设计总纲 | accepted |
-| [0017](0017-step-aggregated-turn-timeline.md) | 按步聚合的 Turn 时间轴、流内审批归位与正文投影契约（演进 0011、0012） | proposed |
+| [0017](0017-step-aggregated-turn-timeline.md) | 按步聚合的 Turn 时间轴、流内审批归位与正文投影契约（演进 0011、0012） | accepted |
