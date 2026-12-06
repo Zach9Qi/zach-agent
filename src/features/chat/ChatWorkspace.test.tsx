@@ -1190,6 +1190,8 @@ describe("ChatWorkspace 键盘交互、流式状态与安全渲染", () => {
 
     const button = screen.getByRole("button", { name: "回到底部" });
     expect(button).toHaveAttribute("title", "回到底部");
+    expect(button.parentElement).toHaveClass("pointer-events-auto", "rounded-full", "bg-surface-raised", "shadow-composer");
+    expect(button.parentElement?.parentElement).toHaveClass("pointer-events-none");
     expect(button.querySelector("svg.lucide-arrow-down")).not.toBeNull();
     expect(button.querySelector("svg.lucide-chevrons-down")).toBeNull();
     expect(button.querySelector(".animate-breathe")).toBeNull();

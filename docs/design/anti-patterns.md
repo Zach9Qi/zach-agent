@@ -1,6 +1,6 @@
 ---
 status: active
-updated: 2026-12-05
+updated: 2026-12-06
 ---
 
 # 视觉去 AI 味黑名单与反模式
@@ -17,9 +17,9 @@ updated: 2026-12-05
 | 视觉任意值括号 | `bg-[#f5f5f7]`、`text-[rgb(0,0,0)]`、`rounded-[14px]`、`text-[13px]`、`shadow-[0_0_20px_…]`、`backdrop-blur-[8px]`、`animate-[spin_1s]` | 语义 Token 类；缺档时先在 `src/styles.css` 与 tokens.md 增补 |
 | 硬编码色值属性 | `fill="#0071e3"`、`stroke="rgb(0 0 0)"`、图标 `color="#0071e3"`、`stopColor="#fff"` | `fill="currentColor"` 配语义文字色 |
 | 装饰性背景渐变 | `bg-gradient-to-r`、`bg-linear-to-br`、`bg-radial`、`bg-conic`、`from-indigo-500` | 实体中性表面 `bg-surface-canvas` / `bg-surface-sidebar` / `bg-surface-subtle` |
-| 超标阴影与发光阴影 | `shadow-md`、`shadow-2xl`、`drop-shadow-lg`、`inset-shadow-sm`、`text-shadow-md` | 仅悬浮输入舱用 `shadow-composer`，弹层用 `shadow-popover`，其余零阴影 |
+| 超标阴影与发光阴影 | `shadow-md`、`shadow-2xl`、`drop-shadow-lg`、`inset-shadow-sm`、`text-shadow-md` | 仅悬浮输入舱及其上方回到底部悬浮按钮用 `shadow-composer`，弹层用 `shadow-popover`，其余零阴影 |
 | 裸毛玻璃模糊类 | `backdrop-blur-sm`、`backdrop-blur-2xl`、`blur-md` | 仅允许在指定浮层使用统一语义类 `.surface-glass` |
-| 循环与夸张动画 | `animate-bounce`、`animate-ping`、`animate-pulse`、`animate-spin` | `duration-140` / `duration-180` 过渡；运行态指示点只用 `animate-breathe` |
+| 循环与夸张动画 | `animate-bounce`、`animate-ping`、`animate-pulse`、`animate-spin` | `duration-140` / `duration-180` 过渡；运行态指示点与运行中回到底部图标只用 `animate-breathe` |
 | 带透明度的焦点指示 | `ring-accent/35`、`focus-visible:outline-accent/50` | 实色 `ring-accent` / `outline-accent`（≥ 3:1） |
 | AI 俗套图标 | 从 `lucide-react` 导入 `Sparkle`、`Sparkles`、`Stars`、`Wand`、`Wand2`、`WandSparkles`、`Bot`、`BrainCircuit`、`Rocket`、`Flame`，含别名 `SparklesIcon`、`LucideSparkles`，深路径 `lucide-react/icons/sparkles`，命名空间导入后的 `L.Sparkles` / `icons.Bot`，以及 `<DynamicIcon name="sparkles" />` | 中性语义图标（`Terminal`、`FileText`、`Search`、`SlidersHorizontal`、`Plus`） |
 | 内联视觉样式 | `style={{ color: … }}`、`style={{ background: … }}`、`style={{ fontFamily: … }}`、`style={styles}` | `style` 只允许字面量对象，键限白名单：`width`/`height`/`min*`/`max*`、`inset`/`top`/`right`/`bottom`/`left`、`transform`/`translate`、`flexBasis`、`gridTemplateColumns`/`gridTemplateRows` 与 `--*` CSS 变量；其余键与非字面量对象一律拦截。`--*` 只能是新变量，不得改写 `src/styles.css` 已声明的 Token 或 Tailwind 内部 `--tw-*`（`style` 与 `[--accent:…]` 一样） |

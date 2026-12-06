@@ -335,16 +335,23 @@ for (const scheme of ["light", "dark"] as const) {
       await expect(idleBtn.locator(".animate-breathe")).toHaveCount(0);
 
       const geometry = await page.evaluate(() => {
+        const scrollerEl = document.querySelector("main")?.parentElement;
         const btn = document.querySelector('button[aria-label="回到底部"]');
         const form = document.querySelector("main form");
-        if (!btn || !form) throw new Error("缺少回底按钮或输入舱");
+        if (!scrollerEl || !btn || !form) throw new Error("缺少滚动容器、回底按钮或输入舱");
+        const s = scrollerEl.getBoundingClientRect();
         const b = btn.getBoundingClientRect();
         const f = form.getBoundingClientRect();
+        // 按钮左侧水平带不拦截指针，命中应穿透至对话区或滚动容器而非按钮外层。
+        const sideHit = document.elementFromPoint(f.left + 24, b.top + b.height / 2);
+        const wrapper = btn.parentElement?.parentElement ?? null;
         return {
           width: b.width,
           height: b.height,
           centerDiff: Math.abs(b.left + b.width / 2 - (f.left + f.width / 2)),
           gap: f.top - b.bottom,
+          gapBelowComposer: s.bottom - f.bottom,
+          sideHitsWrapper: wrapper !== null && sideHit !== null && wrapper.contains(sideHit),
         };
       });
       expect(geometry.width).toBeCloseTo(32, 0);
@@ -352,6 +359,30 @@ for (const scheme of ["light", "dark"] as const) {
       expect(geometry.centerDiff).toBeLessThanOrEqual(2);
       expect(geometry.gap).toBeGreaterThanOrEqual(8);
       expect(geometry.gap).toBeLessThanOrEqual(16);
+      expect(geometry.gapBelowComposer).toBeLessThanOrEqual(20);
+      expect(geometry.sideHitsWrapper).toBe(false);
+
+      // 打开模型选择弹层时（z-20），弹层压盖在回底按钮之上，按钮中心点击命中弹层而非回底按钮。
+      await page.getByRole("button", { name: /模型配置/ }).click();
+      await expect(page.getByRole("dialog", { name: "切换模型" })).toBeVisible();
+      const overlayCheck = await page.evaluate(() => {
+        const btn = document.querySelector('button[aria-label="回到底部"]');
+        const dialog = document.querySelector('[role="dialog"]');
+        if (!btn || !dialog) throw new Error("缺少回底按钮或模型弹层");
+        const b = btn.getBoundingClientRect();
+        const d = dialog.getBoundingClientRect();
+        const cx = b.left + b.width / 2;
+        const cy = b.top + b.height / 2;
+        const hit = document.elementFromPoint(cx, cy);
+        return {
+          overlaps: cx >= d.left && cx <= d.right && cy >= d.top && cy <= d.bottom,
+          hitInsideDialog: hit !== null && dialog.contains(hit),
+        };
+      });
+      expect(overlayCheck.overlaps).toBe(true);
+      expect(overlayCheck.hitInsideDialog).toBe(true);
+      await page.keyboard.press("Escape");
+      await expect(page.getByRole("dialog", { name: "切换模型" })).toBeHidden();
 
       await page.mouse.move(10, 10);
       await page.screenshot({ path: testInfo.outputPath(`t043-scroll-btn-idle-${scheme}.png`) });
@@ -383,8 +414,16 @@ for (const scheme of ["light", "dark"] as const) {
 
       const runningBtn = page.getByRole("button", { name: "回到底部（正在生成）", exact: true });
       await expect(runningBtn).toBeVisible();
-      await expect(runningBtn.locator("svg.lucide-chevrons-down.animate-breathe")).toBeVisible();
+      const runningSvg = runningBtn.locator("svg.lucide-chevrons-down.animate-breathe");
+      await expect(runningSvg).toBeVisible();
       await expect(runningBtn.locator("svg.lucide-arrow-down")).toHaveCount(0);
+
+      // 常规模式下呼吸动画生效；开启 prefers-reduced-motion: reduce 时停掉动画但保留双下箭头。
+      expect(await runningSvg.evaluate((el) => getComputedStyle(el).animationName)).toBe("breathe");
+      await page.emulateMedia({ reducedMotion: "reduce" });
+      await expect(runningSvg).toBeVisible();
+      expect(await runningSvg.evaluate((el) => getComputedStyle(el).animationName)).toBe("none");
+      await page.emulateMedia({ reducedMotion: "no-preference" });
 
       await page.mouse.move(10, 10);
       await page.screenshot({ path: testInfo.outputPath(`t043-scroll-btn-running-${scheme}.png`) });

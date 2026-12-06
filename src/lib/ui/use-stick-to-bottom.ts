@@ -111,6 +111,7 @@ export function useStickToBottom(resetKey: unknown): StickToBottom {
         if (wheelTop !== null && top < wheelTop) clearPendingWheel();
         if (distance <= STICK_THRESHOLD_PX) {
           pinnedRef.current = true;
+          clearPendingWheel();
           syncAtBottom(true);
         } else if (top < lastTopRef.current) {
           pinnedRef.current = false;

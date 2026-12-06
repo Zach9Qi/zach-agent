@@ -1,5 +1,5 @@
 ---
-status: doing
+status: done
 updated: 2026-12-06
 task: T-043
 ---
@@ -18,7 +18,7 @@ task: T-043
 - 做：
   - `src/lib/ui/use-stick-to-bottom.ts`：`StickToBottom` 新增 `isAtBottom: boolean`（仅在布尔状态变化时触发重渲染，连续滚动零多余重渲染），同步观察滚动容器与内容区尺寸变化；滚轮 150ms 暂停确认窗口内不提前切为 `false`，避免内层可滚区手势锁定或收缩钳制竞态引起按钮闪烁。
   - `src/features/chat/ChatWorkspace.tsx` 与 `src/app/App.tsx`：在粘性输入舱容器上方居中（`absolute inset-x-0 bottom-full mb-1`、零文档流占位）渲染 `32×32px` 圆形悬浮按钮（外层 `bg-surface-raised shadow-composer rounded-full`，内层 `<Button variant="plain" className="size-8 rounded-full active:bg-fill-active">`）。仅当存在对话记录或待展示审批卡且 `!isAtBottom` 时渲染；静止态展示 `ArrowDown`（`16px`，`aria-label="回到底部"`），当前会话运行中（`isStreaming`）切换为 `ChevronsDown` + `animate-breathe`（`16px`，`aria-label="回到底部（正在生成）"`）；点击触发 `pinToBottom` 立即落底并恢复贴底跟随。
-  - 同步 [tokens.md](../design/tokens.md)（`shadow-composer`、`animate-breathe` 使用范围）与 [patterns.md](../design/patterns.md) 第 3、6 节。
+  - 同步 [tokens.md](../design/tokens.md)（`shadow-composer`、`animate-breathe` 使用范围）、[anti-patterns.md](../design/anti-patterns.md) 第 1 节与 [patterns.md](../design/patterns.md) 第 3、6 节。
   - 补全 `src/lib/ui/use-stick-to-bottom.test.tsx`、`src/features/chat/ChatWorkspace.test.tsx` 单测与 `e2e/chat-scroll.spec.ts` 亮/暗双模式 E2E 及截图验收。
 - 不做：
   - 平滑滚动动画（沿用 T-042 取舍，避免流式增长与平滑滚动互相追赶）。
@@ -28,7 +28,7 @@ task: T-043
 - 给定初始挂载、切换会话（`resetKey` 变化）、设置页返回重挂、短会话未溢出或空会话，那么 `isAtBottom` 为 `true`，回底按钮不渲染。
 - 给定长会话用户向上滚动使距底超过 `32px`（拖动滚动条、键盘翻页或主画布滚轮确认上移），那么 `isAtBottom` 变为 `false`，回底按钮居中悬浮于输入舱正上方（与输入舱水平中线对齐、底边位于输入舱顶边之上、不改变输入舱下方留白）。
 - 给定滚轮向上触发 `150ms` 暂停确认窗口但主画布未真正低于基线（内层滚动区手势锁定或收缩钳制下调基线），那么 `isAtBottom` 保持 `true`，按钮不闪烁；窗口到期若主画布确低于基线且距底 > `32px`，那么 `isAtBottom` 切为 `false`。
-- 给定主画布已离开底部（`isAtBottom === false`），当用户手动滚回距底 ≤ `32px`、内容收折或窗口变高使距底 ≤ `32px`、发送新消息、或点击回底按钮，那么 `isAtBottom` 变为 `true`，按钮隐藏；点击回底按钮同时立即落底并恢复后续内容增长的自动贴底跟随。
+- 给定主画布已离开底部（`isAtBottom === false`），当用户手动滚回距底 ≤ `32px`（同时清除任何残留的滚轮暂停窗口基线）、内容收折或窗口变高使距底 ≤ `32px`、发送新消息、或点击回底按钮，那么 `isAtBottom` 变为 `true`，按钮隐藏；点击回底按钮同时立即落底并恢复后续内容增长的自动贴底跟随。
 - 给定主画布已处于解除跟随态（`!pinned` 且无待确认滚轮窗口），当内容收折使距底暂时 ≤ `32px` 后又有新内容增长超过 `32px`，那么按钮先隐藏再重现，且不破坏已解除跟随的阅读位置。
 - 给定当前会话静止（`!isStreaming`）且按钮可见，那么按钮展示静态 `ArrowDown` 图标（无 `animate-breathe`），无障碍名称与 `title` 为“回到底部”。
 - 给定当前会话运行中（`isStreaming`）且按钮可见，那么按钮展示带 `animate-breathe` 的 `ChevronsDown` 图标，无障碍名称与 `title` 为“回到底部（正在生成）”；运行结束而用户仍未回到底部时，按钮保持可见并切回静态 `ArrowDown`。

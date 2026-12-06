@@ -54,7 +54,7 @@ updated: 2026-12-06
 | T-040 | 全链路动态计时、审批暂停与结构化步头指标 UI：`useLiveClock`、审批挂起统一暂停与中性 `等待审批`、双行结构化步头与左对齐指标微分组（流首无虚构 `↓0`）、`<dl>` 详情网格与亮/暗三视口截图核验（[spec](../../specs/T-040-live-timers-and-structured-step-ui.md)，[ADR-0019](../../architecture/adr/0019-live-model-progress-and-structured-step-metrics-ui.md)） | T-039 | medium | done |
 | T-041 | 指标带 Token 平滑与缩写、流中逐步收起：千级起 k/M 缩写与速率缩写（`title` 精确值）、流中 Token 缓出逐帧过渡、每步完成即收起（[spec](../../specs/T-041-smooth-compact-step-metrics.md)） | T-040 | medium | done |
 | T-042 | macOS 风格细滚动条与对话贴底跟随：全局细滑块悬停显出、停在底部时自动跟随新内容、上翻解除、发送回底（[spec](../../specs/T-042-mac-scrollbar-and-auto-follow.md)） | - | medium | done |
-| T-043 | 对话流快速回到底部悬浮按钮：不在底部时在输入舱上方居中显示圆形悬浮按钮，静止态单向下箭头、运行中切双向下箭头配柔和呼吸，点击落底并恢复跟随（[spec](../../specs/T-043-scroll-to-bottom-button.md)） | T-042 | medium | doing |
+| T-043 | 对话流快速回到底部悬浮按钮：不在底部时在输入舱上方居中显示圆形悬浮按钮，静止态单向下箭头、运行中切双向下箭头配柔和呼吸，点击落底并恢复跟随（[spec](../../specs/T-043-scroll-to-bottom-button.md)） | T-042 | medium | done |
 
 关键路径：Windows 与 macOS 双平台手动冒烟与计划归档。
 

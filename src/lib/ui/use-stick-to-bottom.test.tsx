@@ -596,23 +596,65 @@ describe("useStickToBottom", () => {
     try {
       const { container, getByTestId } = render(<Harness resetKey="s1" />);
       const el = scroller(container);
+      // 启用持久化钳制（初始 scrollTop=600），确保内容长到 1400 时距底为 400px (>32px)，真实约束暂停期防误闪分支。
+      clampScrollTop(el);
+      act(() => pinTo(container));
+      fireEvent.scroll(el);
+      expect(el.scrollTop).toBe(600);
       attachInnerGeometry(container, 0);
 
-      // 内层已到顶时上滚进入 150ms 暂停窗口，主画布未动期间 isAtBottom 不应闪烁。
+      // 内层已到顶时上滚进入 150ms 暂停窗口，主画布未动期间即使内容长高使距底 > 32px，isAtBottom 也不应闪烁。
       fireEvent.wheel(getByTestId("inner-text"), { deltaY: -40 });
       expect(isAtBottomFlag(container)).toBe(true);
       geometry.scrollHeight = 1400;
       act(() => fireContentResize());
+      expect(el.scrollHeight - el.scrollTop - el.clientHeight).toBe(400);
       expect(isAtBottomFlag(container)).toBe(true);
 
       act(() => vi.advanceTimersByTime(WHEEL_SETTLE_MS));
       expect(isAtBottomFlag(container)).toBe(true);
-      expect(el.scrollTop).toBe(1400);
+      expect(el.scrollTop).toBe(1000);
 
       // 真实上翻：scroll 确认后立即切为 false。
       fireEvent.wheel(el, { deltaY: -40 });
       expect(isAtBottomFlag(container)).toBe(true);
       userScrollTo(el, 400);
+      expect(isAtBottomFlag(container)).toBe(false);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it("滚轮暂停窗口内经收缩钳制恢复贴底时清除旧基线，随后增长并上翻立即显出按钮且不被拉回", () => {
+    vi.useFakeTimers();
+    try {
+      geometry.scrollHeight = 1600;
+      const { container, getByTestId } = render(<Harness resetKey="s1" />);
+      const el = scroller(container);
+      clampScrollTop(el);
+      act(() => pinTo(container));
+      fireEvent.scroll(el);
+      expect(el.scrollTop).toBe(1200);
+      attachInnerGeometry(container, 0);
+
+      // 进入暂停窗口后步骤收折把 scrollTop 钳到 900，RO 下调基线至 900，迟到的 scroll 见距底 0 恢复贴底并必须清除旧基线。
+      fireEvent.wheel(getByTestId("inner-text"), { deltaY: -40 });
+      geometry.scrollHeight = 1300;
+      expect(el.scrollTop).toBe(900);
+      act(() => fireContentResize());
+      fireEvent.scroll(el);
+      expect(isAtBottomFlag(container)).toBe(true);
+
+      // 流式长高至 1800（贴底滚到 1400），窗口尚未过期时用户真实上翻到 1200（>900 且距底 200px>32px）。
+      geometry.scrollHeight = 1800;
+      act(() => fireContentResize());
+      expect(el.scrollTop).toBe(1400);
+      fireEvent.wheel(el, { deltaY: -40 });
+      userScrollTo(el, 1200);
+      expect(isAtBottomFlag(container)).toBe(false);
+
+      act(() => vi.advanceTimersByTime(WHEEL_SETTLE_MS));
+      expect(el.scrollTop).toBe(1200);
       expect(isAtBottomFlag(container)).toBe(false);
     } finally {
       vi.useRealTimers();
@@ -703,6 +745,33 @@ describe("useStickToBottom", () => {
     geometry.clientHeight = 900;
     act(() => fireResizeFor(el));
     expect(isAtBottomFlag(container)).toBe(true);
+  });
+
+  it("解除跟随后先收折隐藏按钮，再度长高且在 RO 前先触发向下 scroll 时立即重显按钮且保持未贴底", () => {
+    const { container } = render(<Harness resetKey="s1" />);
+    const el = scroller(container);
+    clampScrollTop(el);
+    act(() => pinTo(container));
+    fireEvent.scroll(el);
+
+    userScrollTo(el, 200);
+    expect(isAtBottomFlag(container)).toBe(false);
+
+    // 收折使距底落入阈值内，按钮隐藏但 pinnedRef 仍保持 false。
+    geometry.scrollHeight = 600;
+    act(() => fireContentResize());
+    expect(isAtBottomFlag(container)).toBe(true);
+
+    // 内容再度长高至 1100，在 RO 触发前用户略微向下滚到 250（distance=450>32 且 top > lastTopRef）。
+    geometry.scrollHeight = 1100;
+    userScrollTo(el, 250);
+    expect(isAtBottomFlag(container)).toBe(false);
+
+    // 后续内容继续增长仍停在 250，不强行拉回底部。
+    geometry.scrollHeight = 1500;
+    act(() => fireContentResize());
+    expect(el.scrollTop).toBe(250);
+    expect(isAtBottomFlag(container)).toBe(false);
   });
 
   it("贴底态下窗口变矮（仅滚动容器 RO 触发）时继续保持贴底", () => {
