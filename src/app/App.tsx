@@ -1072,6 +1072,9 @@ function WorkbenchShell() {
                 : existing.map((card, position) => (position === idx ? nextCard : card));
             return { ...prev, [envelope.sessionId]: updated };
           });
+          if (runState.steps.length > 0) {
+            syncSteps();
+          }
           break;
         case "approval_resolved":
           setApprovalsBySession((prev) => {
@@ -1088,6 +1091,9 @@ function WorkbenchShell() {
             );
             return { ...prev, [envelope.sessionId]: updated };
           });
+          if (runState.steps.length > 0) {
+            syncSteps();
+          }
           break;
         case "run_finished": {
           // 取消、失败或任意终态收敛该运行下所有未决审批卡为不可交互已中止态（ADR-0012 第 5 节）。
@@ -1172,6 +1178,7 @@ function WorkbenchShell() {
         }
         case "step_started":
         case "redacted_thinking":
+        case "model_progress":
         case "model_finished":
         case "tool_call_started":
         case "tool_call_finished":

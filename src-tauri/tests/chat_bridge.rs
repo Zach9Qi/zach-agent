@@ -10,9 +10,9 @@ use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 use agent_core::{
-    BoxFuture, CancelToken, CoreError, CredentialStore, SecretString, SessionRecord, Storage,
-    StoredMessage, Tool, ToolCallContext, ToolDefinition, ToolOutput, ToolResultContent,
-    TraceEntry, TraceStepStatus,
+    BoxFuture, CancelToken, Context, ContextInput, CoreError, CredentialStore, PreparedContext,
+    SecretString, SessionRecord, Storage, StoredMessage, Tool, ToolCallContext, ToolDefinition,
+    ToolOutput, ToolResultContent, TraceEntry, TraceStepStatus,
 };
 use serde_json::{Value, json};
 use storage_sqlite::SqliteStorage;
@@ -3273,4 +3273,356 @@ async fn streaming_tool_emits_redacted_line_deltas_with_contiguous_seq_and_handl
     );
     assert!(cancel_deltas[0].0 > start_c && cancel_deltas[0].0 < end_c);
     assert_eq!(cancel_deltas[0].1, "before-cancel\n");
+}
+
+#[tokio::test]
+async fn live_model_progress_emits_start_input_tokens_and_first_token_before_deltas_and_tool_use() {
+    let tmp = TempDir::new("live-model-progress");
+    let runtime = make_sqlite_runtime_with_tool(
+        &tmp,
+        ScriptedTool {
+            name: "demo_tool",
+            script: ToolScript::Output(ToolOutput {
+                content: vec![ToolResultContent::Text("ok".into())],
+                is_error: false,
+            }),
+        },
+    );
+
+    // 第 0 步：Anthropic message_start 携带输入/缓存与占位 output_tokens: 2，随后直接触发 tool_use（无正文增量）；
+    // 第 1 步：Anthropic message_start 携带真实输入，随后输出 thinking + text。
+    let step0_sse = concat!(
+        "event: message_start\n",
+        "data: {\"type\":\"message_start\",\"message\":{\"id\":\"msg_live_0\",\"model\":\"claude-sonnet-4-5-20250929\",\"usage\":{\"input_tokens\":500,\"output_tokens\":2,\"cache_read_input_tokens\":900,\"cache_creation_input_tokens\":100}}}\n\n",
+        "event: content_block_start\n",
+        "data: {\"type\":\"content_block_start\",\"index\":0,\"content_block\":{\"type\":\"tool_use\",\"id\":\"tu_live_0\",\"name\":\"demo_tool\",\"input\":{}}}\n\n",
+        "event: content_block_delta\n",
+        "data: {\"type\":\"content_block_delta\",\"index\":0,\"delta\":{\"type\":\"input_json_delta\",\"partial_json\":\"{\\\"k\\\":\\\"v\\\"}\"}}\n\n",
+        "event: content_block_stop\n",
+        "data: {\"type\":\"content_block_stop\",\"index\":0}\n\n",
+        "event: message_delta\n",
+        "data: {\"type\":\"message_delta\",\"delta\":{\"stop_reason\":\"tool_use\"},\"usage\":{\"output_tokens\":42}}\n\n",
+        "event: message_stop\n",
+        "data: {\"type\":\"message_stop\"}\n\n",
+    )
+    .to_owned();
+    let step1_sse = concat!(
+        "event: message_start\n",
+        "data: {\"type\":\"message_start\",\"message\":{\"id\":\"msg_live_1\",\"model\":\"claude-sonnet-4-5-20250929\",\"usage\":{\"input_tokens\":800,\"output_tokens\":1}}}\n\n",
+        "event: content_block_start\n",
+        "data: {\"type\":\"content_block_start\",\"index\":0,\"content_block\":{\"type\":\"thinking\",\"thinking\":\"\"}}\n\n",
+        "event: content_block_delta\n",
+        "data: {\"type\":\"content_block_delta\",\"index\":0,\"delta\":{\"type\":\"thinking_delta\",\"thinking\":\"先核对工具结果\"}}\n\n",
+        "event: content_block_stop\n",
+        "data: {\"type\":\"content_block_stop\",\"index\":0}\n\n",
+        "event: content_block_start\n",
+        "data: {\"type\":\"content_block_start\",\"index\":1,\"content_block\":{\"type\":\"text\",\"text\":\"\"}}\n\n",
+        "event: content_block_delta\n",
+        "data: {\"type\":\"content_block_delta\",\"index\":1,\"delta\":{\"type\":\"text_delta\",\"text\":\"处理完成\"}}\n\n",
+        "event: content_block_stop\n",
+        "data: {\"type\":\"content_block_stop\",\"index\":1}\n\n",
+        "event: message_delta\n",
+        "data: {\"type\":\"message_delta\",\"delta\":{\"stop_reason\":\"end_turn\"},\"usage\":{\"output_tokens\":25}}\n\n",
+        "event: message_stop\n",
+        "data: {\"type\":\"message_stop\"}\n\n",
+    )
+    .to_owned();
+
+    configure_mock(
+        &runtime,
+        vec![MockResponse::Sse(step0_sse), MockResponse::Sse(step1_sse)],
+    )
+    .await;
+
+    let (channel, captured) = capture_channel(Arc::clone(&runtime));
+    let _ack = runtime
+        .send_message(
+            SendMessageInput {
+                session_id: None,
+                content: "验证实时进度事件".into(),
+                workspace_root: None,
+            },
+            channel,
+        )
+        .await
+        .expect("发起运行失败");
+    wait_finish(&captured).await;
+
+    let envelopes = captured.envelopes.lock().unwrap().clone();
+    let seqs: Vec<u64> = envelopes.iter().map(|e| e.seq).collect();
+    assert_eq!(seqs, (0..envelopes.len() as u64).collect::<Vec<_>>());
+
+    // Step 0：message_start 投影出归一化总输入 1500（500+900+100）与缓存字段，严禁含占位 output_tokens。
+    let step0_start_progress_idx = envelopes
+        .iter()
+        .position(|e| {
+            matches!(
+                &e.event,
+                ChatStreamEvent::ModelProgress {
+                    step_index: 0,
+                    model: Some(m),
+                    first_token_ms: None,
+                    usage: Some(u),
+                } if m == "claude-sonnet-4-5-20250929"
+                    && u.input_tokens == Some(1500)
+                    && u.cache_read_tokens == Some(900)
+                    && u.cache_creation_tokens == Some(100)
+                    && u.output_tokens.is_none()
+            )
+        })
+        .expect("第 0 步必须发出流首 ModelProgress（含输入与缓存，不含占位输出）");
+    // Step 0：BlockStart(ToolUse) 触发首字 ModelProgress，先于 ModelFinished 与 ToolCallStarted。
+    let step0_ft_idx = envelopes
+        .iter()
+        .position(|e| {
+            matches!(
+                &e.event,
+                ChatStreamEvent::ModelProgress {
+                    step_index: 0,
+                    first_token_ms: Some(_),
+                    ..
+                }
+            )
+        })
+        .expect("第 0 步仅含 ToolUse 时必须发出首字 ModelProgress");
+    let step0_model_finished_idx = envelopes
+        .iter()
+        .position(|e| {
+            matches!(
+                &e.event,
+                ChatStreamEvent::ModelFinished { step_index: 0, .. }
+            )
+        })
+        .expect("第 0 步必须有 ModelFinished");
+    assert!(step0_start_progress_idx < step0_ft_idx);
+    assert!(step0_ft_idx < step0_model_finished_idx);
+
+    // Step 1：首字 ModelProgress 必须严格先于首个 ThinkingDelta。
+    let step1_ft_idx = envelopes
+        .iter()
+        .position(|e| {
+            matches!(
+                &e.event,
+                ChatStreamEvent::ModelProgress {
+                    step_index: 1,
+                    first_token_ms: Some(_),
+                    ..
+                }
+            )
+        })
+        .expect("第 1 步必须发出首字 ModelProgress");
+    let step1_thinking_idx = envelopes
+        .iter()
+        .position(|e| {
+            matches!(
+                &e.event,
+                ChatStreamEvent::ThinkingDelta { step_index: 1, .. }
+            )
+        })
+        .expect("第 1 步必须发出 ThinkingDelta");
+    assert!(
+        step1_ft_idx < step1_thinking_idx,
+        "首字 ModelProgress 必须先于 ThinkingDelta"
+    );
+
+    // Step 0 与 Step 1 的 message_delta 分别产出带真实 output_tokens 的 ModelProgress。
+    assert!(
+        envelopes.iter().any(|e| matches!(
+            &e.event,
+            ChatStreamEvent::ModelProgress {
+                step_index: 0,
+                usage: Some(u),
+                ..
+            } if u.output_tokens == Some(42)
+        )),
+        "第 0 步 message_delta 必须产出 output_tokens=42 的 ModelProgress"
+    );
+    assert!(
+        envelopes.iter().any(|e| matches!(
+            &e.event,
+            ChatStreamEvent::ModelProgress {
+                step_index: 1,
+                usage: Some(u),
+                ..
+            } if u.output_tokens == Some(25)
+        )),
+        "第 1 步 message_delta 必须产出 output_tokens=25 的 ModelProgress"
+    );
+
+    // 全程原始 JSON 零 null、零空 usage、零 response_id 泄露。
+    for raw in captured.raw_jsons.lock().unwrap().iter() {
+        assert!(!raw.contains("msg_live_0"), "response_id 不得泄露：{raw}");
+        assert!(!raw.contains("msg_live_1"), "response_id 不得泄露：{raw}");
+        assert!(!raw.contains("\"usage\":{}"), "禁止空 usage 对象：{raw}");
+        assert!(!raw.contains(":null"), "禁止 JSON null：{raw}");
+    }
+}
+
+#[tokio::test]
+async fn live_model_progress_hook_excludes_context_prepare_duration_matching_model_finished() {
+    struct SlowContext(Duration);
+    impl Context for SlowContext {
+        fn prepare(
+            &self,
+            input: ContextInput,
+        ) -> BoxFuture<'_, Result<PreparedContext, CoreError>> {
+            let delay = self.0;
+            Box::pin(async move {
+                tokio::time::sleep(delay).await;
+                Ok(PreparedContext {
+                    system: input.system,
+                    messages: input.history,
+                })
+            })
+        }
+    }
+
+    let tmp = TempDir::new("live-progress-hook-prepare");
+    let driver = Arc::new(MemoryDriver::default());
+    let creds = Arc::new(KeychainCredentialStore::with_driver(
+        "zach-agent-bridge-test",
+        driver,
+    ));
+    let storage = Arc::new(SqliteStorage::open(tmp.db_path()).unwrap());
+    let runtime = Arc::new(
+        ChatRuntime::with_components(tmp.config_path(), creds, no_proxy_client())
+            .unwrap()
+            .with_storage(storage)
+            .with_context(Arc::new(SlowContext(Duration::from_millis(80)))),
+    );
+    configure_mock(&runtime, vec![MockResponse::Sse(sse_text_turn("ok"))]).await;
+
+    let (channel, captured) = capture_channel(Arc::clone(&runtime));
+    let _ack = runtime
+        .send_message(
+            SendMessageInput {
+                session_id: None,
+                content: "验证排除 context.prepare 耗时".into(),
+                workspace_root: None,
+            },
+            channel,
+        )
+        .await
+        .expect("发起运行失败");
+    wait_finish(&captured).await;
+
+    let envelopes = captured.envelopes.lock().unwrap().clone();
+    let progress_ft = envelopes
+        .iter()
+        .find_map(|e| match &e.event {
+            ChatStreamEvent::ModelProgress {
+                step_index: 0,
+                first_token_ms: Some(ms),
+                ..
+            } => Some(*ms),
+            _ => None,
+        })
+        .expect("必须收到首字 ModelProgress");
+    let finished_ft = envelopes
+        .iter()
+        .find_map(|e| match &e.event {
+            ChatStreamEvent::ModelFinished {
+                step_index: 0,
+                first_token_ms: Some(ms),
+                ..
+            } => Some(*ms),
+            _ => None,
+        })
+        .expect("必须收到 ModelFinished.first_token_ms");
+    let step_duration = envelopes
+        .iter()
+        .find_map(|e| match &e.event {
+            ChatStreamEvent::StepFinished {
+                step_index: 0,
+                duration_ms,
+                ..
+            } => Some(*duration_ms),
+            _ => None,
+        })
+        .expect("必须收到 StepFinished.duration_ms");
+
+    // StepFinished.duration_ms 含 80ms context.prepare；
+    // LiveModelProgressHook 在 before_model 启表，首字 ModelProgress 必须排除该 80ms 并与 ModelFinished 同口径。
+    assert!(
+        step_duration >= 70,
+        "整步耗时应包含 SlowContext 休眠，实际 {step_duration}ms"
+    );
+    assert!(
+        progress_ft + 40 <= step_duration,
+        "ModelProgress.first_token_ms({progress_ft}ms) 应明显小于含 prepare 的 step_duration({step_duration}ms)"
+    );
+    assert!(
+        progress_ft.abs_diff(finished_ft) <= 20,
+        "ModelProgress({progress_ft}ms) 与 ModelFinished({finished_ft}ms) 应同口径排除 prepare 耗时"
+    );
+
+    // 额外校验空响应与加密推理首块两条真实 SSE 路径下，ModelProgress 与 ModelFinished 的首字有无严格一致。
+    let empty_sse = concat!(
+        "event: message_start\n",
+        "data: {\"type\":\"message_start\",\"message\":{\"id\":\"msg_e\",\"model\":\"claude-sonnet-4-5\",\"usage\":{\"input_tokens\":10,\"output_tokens\":0}}}\n\n",
+        "event: message_delta\n",
+        "data: {\"type\":\"message_delta\",\"delta\":{\"stop_reason\":\"end_turn\"},\"usage\":{\"output_tokens\":0}}\n\n",
+        "event: message_stop\n",
+        "data: {\"type\":\"message_stop\"}\n\n",
+    )
+    .to_owned();
+    let redacted_sse = concat!(
+        "event: message_start\n",
+        "data: {\"type\":\"message_start\",\"message\":{\"id\":\"msg_r\",\"model\":\"claude-sonnet-4-5\",\"usage\":{\"input_tokens\":10,\"output_tokens\":0}}}\n\n",
+        "event: content_block_start\n",
+        "data: {\"type\":\"content_block_start\",\"index\":0,\"content_block\":{\"type\":\"redacted_thinking\",\"data\":\"enc_body\"}}\n\n",
+        "event: content_block_stop\n",
+        "data: {\"type\":\"content_block_stop\",\"index\":0}\n\n",
+        "event: message_delta\n",
+        "data: {\"type\":\"message_delta\",\"delta\":{\"stop_reason\":\"end_turn\"},\"usage\":{\"output_tokens\":5}}\n\n",
+        "event: message_stop\n",
+        "data: {\"type\":\"message_stop\"}\n\n",
+    )
+    .to_owned();
+    for (label, sse, expected_ft) in [
+        ("empty_sse", empty_sse, false),
+        ("redacted_sse", redacted_sse, true),
+    ] {
+        configure_mock(&runtime, vec![MockResponse::Sse(sse)]).await;
+        let (ch, cap) = capture_channel(Arc::clone(&runtime));
+        let _ = runtime
+            .send_message(
+                SendMessageInput {
+                    session_id: None,
+                    content: label.into(),
+                    workspace_root: None,
+                },
+                ch,
+            )
+            .await
+            .unwrap();
+        wait_finish(&cap).await;
+        let envs = cap.envelopes.lock().unwrap().clone();
+        let has_progress_ft = envs.iter().any(|e| {
+            matches!(
+                e.event,
+                ChatStreamEvent::ModelProgress {
+                    first_token_ms: Some(_),
+                    ..
+                }
+            )
+        });
+        let has_finished_ft = envs.iter().any(|e| {
+            matches!(
+                e.event,
+                ChatStreamEvent::ModelFinished {
+                    first_token_ms: Some(_),
+                    ..
+                }
+            )
+        });
+        assert_eq!(
+            has_progress_ft, expected_ft,
+            "{label} ModelProgress 首字不符"
+        );
+        assert_eq!(
+            has_progress_ft, has_finished_ft,
+            "{label} ModelProgress 与 ModelFinished 首字判定漂移"
+        );
+    }
 }

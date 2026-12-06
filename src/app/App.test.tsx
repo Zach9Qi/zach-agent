@@ -2,7 +2,17 @@ import { act, render, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { afterEach, describe, expect, it, vi } from "vitest";
 
+import { StepTimeline } from "@/features/chat/StepTimeline";
+import type * as StepTimelineModule from "@/features/chat/StepTimeline";
 import { THEME_STORAGE_KEY } from "@/lib/theme";
+
+vi.mock("@/features/chat/StepTimeline", async (importOriginal) => {
+  const actual = await importOriginal<typeof StepTimelineModule>();
+  return {
+    ...actual,
+    StepTimeline: vi.fn(actual.StepTimeline),
+  };
+});
 import type {
   CancelRunInput,
   ChatMessageDto,
@@ -2688,6 +2698,125 @@ describe("App 桌面工作台：跨平台窗口、设置、流式对话与多会
         name: "第 2 步 claude-sonnet-4-5-20250929 首字 300ms · 100.0 tok/s · ↑200 ↓80",
       }),
     ).toBeVisible();
+  });
+
+  it("T-039 App 实时处理 model_progress 刷新模型与首字，approval 挂起/恢复与取消收口保持无错误与状态同步", async () => {
+    const timelineSpy = vi.mocked(StepTimeline);
+    const latestStep = () => {
+      const lastCall = timelineSpy.mock.calls[timelineSpy.mock.calls.length - 1];
+      return lastCall?.[0].steps[0];
+    };
+    const harness = setupDesktopMock({ platform: "windows", apiKeyConfigured: true });
+    render(<App />);
+
+    await screen.findByRole("heading", { level: 1, name: "开始新对话" });
+    await userEvent.type(screen.getByLabelText("输入消息"), "验证实时进度接入{enter}");
+    await waitFor(() => {
+      expect(harness.channels.has("run-1")).toBe(true);
+    });
+
+    const nowSpy = vi.spyOn(Date, "now");
+    try {
+      const base = { sessionId: "sess-1", runId: "run-1" };
+      nowSpy.mockReturnValue(1000);
+      harness.emit("run-1", { ...base, seq: 0, type: "step_started", stepIndex: 0, model: "router-auto" });
+      expect(await screen.findByRole("button", { name: "第 1 步 router-auto" })).toBeVisible();
+      expect(latestStep()?.startedAtMs).toBe(1000);
+
+      // 1. model_progress 在 model_finished 之前即刻刷新上游模型名、liveUsage 与首字耗时。
+      nowSpy.mockReturnValue(1100);
+      harness.emit("run-1", {
+        ...base,
+        seq: 1,
+        type: "model_progress",
+        stepIndex: 0,
+        model: "claude-sonnet-4-5-20250929",
+        usage: { inputTokens: 1500, cacheReadTokens: 1000 },
+      });
+      nowSpy.mockReturnValue(1320);
+      harness.emit("run-1", {
+        ...base,
+        seq: 2,
+        type: "model_progress",
+        stepIndex: 0,
+        firstTokenMs: 320,
+      });
+      expect(
+        await screen.findByRole("button", { name: "第 1 步 claude-sonnet-4-5-20250929 首字 320ms" }),
+      ).toBeVisible();
+      expect(latestStep()?.liveUsage).toEqual({ inputTokens: 1500, cacheReadTokens: 1000 });
+      expect(latestStep()?.firstTokenMs).toBe(320);
+
+      // 2. 触发审批挂起与恢复均必须经 App.tsx syncSteps() 即时把 pausedAtMs / excludedWaitMs 推入 StepTimeline。
+      nowSpy.mockReturnValue(2000);
+      harness.emit("run-1", {
+        ...base,
+        seq: 3,
+        type: "tool_call_started",
+        stepIndex: 0,
+        toolUseId: "tu-live-app",
+        toolName: "terminal_exec",
+        arguments: { command: "cargo test" },
+      });
+      await waitFor(() => {
+        expect(latestStep()?.toolCalls[0]?.startedAtMs).toBe(2000);
+      });
+
+      nowSpy.mockReturnValue(5000);
+      harness.emit("run-1", {
+        ...base,
+        seq: 4,
+        type: "approval_requested",
+        stepIndex: 0,
+        toolUseId: "tu-live-app",
+        toolName: "terminal_exec",
+        arguments: { command: "cargo test" },
+        reason: "执行测试需审批",
+        riskLevel: "medium",
+      });
+      expect(await screen.findByText("请求执行终端命令")).toBeVisible();
+      await waitFor(() => {
+        expect(latestStep()?.pausedAtMs).toBe(5000);
+        expect(latestStep()?.toolCalls[0]?.pausedAtMs).toBe(5000);
+      });
+
+      nowSpy.mockReturnValue(9500);
+      harness.emit("run-1", {
+        ...base,
+        seq: 5,
+        type: "approval_resolved",
+        stepIndex: 0,
+        toolUseId: "tu-live-app",
+        approved: true,
+      });
+      await waitFor(() => {
+        expect(latestStep()?.pausedAtMs).toBeUndefined();
+        expect(latestStep()?.excludedWaitMs).toBe(4500);
+        expect(latestStep()?.toolCalls[0]?.pausedAtMs).toBeUndefined();
+        expect(latestStep()?.toolCalls[0]?.excludedWaitMs).toBe(4500);
+      });
+
+      // 3. 流中途取消收口后立即清空 liveUsage 与全部瞬态计时字段。
+      nowSpy.mockReturnValue(10_000);
+      harness.emit("run-1", {
+        ...base,
+        seq: 6,
+        type: "run_finished",
+        outcome: "cancelled",
+        usage: { inputTokens: 0, outputTokens: 0 },
+      });
+      expect(await screen.findByText("已停止生成")).toBeVisible();
+      await waitFor(() => {
+        const closed = latestStep();
+        expect(closed?.status).toBe("cancelled");
+        expect("liveUsage" in (closed ?? {})).toBe(false);
+        expect("startedAtMs" in (closed ?? {})).toBe(false);
+        expect("pausedAtMs" in (closed ?? {})).toBe(false);
+        expect("excludedWaitMs" in (closed ?? {})).toBe(false);
+      });
+    } finally {
+      nowSpy.mockRestore();
+    }
   });
 });
 
