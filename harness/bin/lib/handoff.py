@@ -93,12 +93,24 @@ def spec_tasks() -> list[dict]:
     return out
 
 
+def _head_commit_ts() -> float | None:
+    """HEAD 提交的 committer 时间戳（秒）；无提交或 git 失败时返回 None。"""
+    r = core.git("log", "-1", "--format=%ct", "HEAD")
+    if r.returncode != 0:
+        return None
+    try:
+        return float(r.stdout.strip())
+    except ValueError:
+        return None
+
+
 def build_brief(policy: dict | None = None) -> str:
     cfg = _cfg(policy)
     branch = current_branch()
     hf = handoff_path(policy, branch)
     pr = pr_label(branch)
-    out = [f"[会话启动简报] 分支：{branch}{f'（PR {pr}）' if pr else ''} | 未提交的已跟踪改动：{len(dirty_files())} 个"]
+    dirty = dirty_files()
+    out = [f"[会话启动简报] 分支：{branch}{f'（PR {pr}）' if pr else ''} | 未提交的已跟踪改动：{len(dirty)} 个"]
 
     base, head = core.base_ref(), core.head()
     on_branch = branch not in _MAIN and head is not None and base not in (head, core.EMPTY_TREE)
@@ -118,8 +130,14 @@ def build_brief(policy: dict | None = None) -> str:
         out += [f"- {t['id']} [{t['status']}] {t['title']}（{t['spec']}）" for t in pending]
 
     if hf.is_file():
-        text = hf.read_text(encoding="utf-8", errors="replace").strip()
-        out.append(f"\n## 交接（{cfg['dir']}/{hf.name}）\n{text or '（空）'}")
+        head_ts = None if dirty else _head_commit_ts()
+        try:
+            stale = not dirty and head_ts is not None and hf.stat().st_mtime < head_ts
+        except OSError:
+            stale = False
+        if not stale:
+            text = hf.read_text(encoding="utf-8", errors="replace").strip()
+            out.append(f"\n## 交接（{cfg['dir']}/{hf.name}）\n{text or '（空）'}")
     return "\n".join(out)
 
 

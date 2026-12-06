@@ -112,6 +112,34 @@ class BriefTest(RepoTestCase):
                      "下一步：接 UI"):
             self.assertIn(want, brief)
 
+    def test_clean_tree_skips_handoff_older_than_head_commit_but_keeps_fresh_or_dirty(self):
+        hf = self.write_handoff("main", "# 交接：main\n- 过期内容：旧分支残留\n")
+        # 干净工作区 + 交接早于 HEAD 提交时间：不注入过期交接正文
+        touch_later(hf, -120)
+        brief_stale = handoff.build_brief(POLICY)
+        self.assertNotIn("## 交接", brief_stale)
+        self.assertNotIn("旧分支残留", brief_stale)
+        # 工作区有未提交已跟踪改动时，即使交接较旧仍照常展示供续作参考
+        (self.repo / "README.md").write_text("半成品\n", encoding="utf-8")
+        brief_dirty = handoff.build_brief(POLICY)
+        self.assertIn("## 交接（.handoffs/main.md）", brief_dirty)
+        self.assertIn("旧分支残留", brief_dirty)
+        # 提交后工作区恢复干净，此时与 HEAD 同秒或晚于 HEAD 的交接仍应展示
+        git_run(self.repo, "commit", "-am", "chore: 提交半成品")
+        head_ts = handoff._head_commit_ts()
+        self.assertIsNotNone(head_ts)
+        os.utime(hf, (head_ts, head_ts))
+        self.assertIn("## 交接（.handoffs/main.md）", handoff.build_brief(POLICY))
+        touch_later(hf, 60)
+        brief_fresh = handoff.build_brief(POLICY)
+        self.assertIn("## 交接（.handoffs/main.md）", brief_fresh)
+        self.assertIn("旧分支残留", brief_fresh)
+        # 无法解析 HEAD 提交时间时（如空仓库）保守展示交接
+        touch_later(hf, -120)
+        with mock.patch.object(handoff, "_head_commit_ts", return_value=None):
+            brief_unknown = handoff.build_brief(POLICY)
+        self.assertIn("## 交接（.handoffs/main.md）", brief_unknown)
+
 
 class StopCheckTest(RepoTestCase):
     def test_clean_tree_and_untracked_only_pass(self):

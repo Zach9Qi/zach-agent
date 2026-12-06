@@ -41,9 +41,10 @@ function fireResizeFor(target: Element) {
   }
 }
 
-function attachGeometry(el: HTMLElement, geometry: Geometry) {
+function attachGeometry(el: HTMLElement, geometry: Geometry, clamp = true) {
   Object.defineProperty(el, "scrollHeight", { configurable: true, get: () => geometry.scrollHeight });
   Object.defineProperty(el, "clientHeight", { configurable: true, get: () => geometry.clientHeight });
+  if (clamp) clampScrollTop(el, geometry);
 }
 
 const geometry: Geometry = { scrollHeight: 1000, clientHeight: 400 };
@@ -51,10 +52,12 @@ const geometry: Geometry = { scrollHeight: 1000, clientHeight: 400 };
 function Harness({
   resetKey,
   mounted = true,
+  clamp = true,
   onRender,
 }: {
   resetKey: string;
   mounted?: boolean;
+  clamp?: boolean;
   onRender?: (snapshot: { isAtBottom: boolean; scrollRef: unknown; contentRef: unknown; pinToBottom: unknown }) => void;
 }) {
   const { scrollRef, contentRef, pinToBottom, isAtBottom } = useStickToBottom(resetKey);
@@ -63,10 +66,10 @@ function Harness({
   });
   const attachScroller = useCallback(
     (el: HTMLDivElement | null) => {
-      if (el) attachGeometry(el, geometry);
+      if (el) attachGeometry(el, geometry, clamp);
       return scrollRef(el);
     },
-    [scrollRef],
+    [clamp, scrollRef],
   );
   return (
     <>
@@ -99,11 +102,11 @@ function scroller(container: HTMLElement): HTMLElement {
   return el;
 }
 
-// 模拟浏览器把 scrollTop 钳制在 [0, scrollHeight - clientHeight]，且钳制本身不同步派发 scroll 事件。
-// 钳制结果持久化：内容收缩后读到的钳制值即为新位置，内容再长回去也不会弹回原值（与浏览器一致）。
-function clampScrollTop(el: HTMLElement) {
+// 默认启用持久化钳制（H-039）：模拟浏览器把 scrollTop 钳制在 [0, scrollHeight - clientHeight]，
+// 且钳制本身不同步派发 scroll 事件；内容收缩后读到的钳制值即为新位置，内容再长回去也不会弹回原值。
+function clampScrollTop(el: HTMLElement, targetGeometry: Geometry = geometry) {
   let value = el.scrollTop;
-  const max = () => Math.max(0, geometry.scrollHeight - geometry.clientHeight);
+  const max = () => Math.max(0, targetGeometry.scrollHeight - targetGeometry.clientHeight);
   Object.defineProperty(el, "scrollTop", {
     configurable: true,
     get: () => {
@@ -153,9 +156,19 @@ afterEach(() => {
 });
 
 describe("useStickToBottom", () => {
+  it("默认滚动夹具持久化钳制 scrollTop，内容收缩再长高不会弹回旧值", () => {
+    const { container } = render(<Harness resetKey="s1" />);
+    const el = scroller(container);
+    expect(el.scrollTop).toBe(600);
+    geometry.scrollHeight = 700;
+    expect(el.scrollTop).toBe(300);
+    geometry.scrollHeight = 1000;
+    expect(el.scrollTop).toBe(300);
+  });
+
   it("挂载时直接落到底部，展示最新一轮对话", () => {
     const { container } = render(<Harness resetKey="s1" />);
-    expect(scroller(container).scrollTop).toBe(1000);
+    expect(scroller(container).scrollTop).toBe(600);
   });
 
   it("停在底部时内容长高会自动跟随到新的底部", () => {
@@ -164,7 +177,7 @@ describe("useStickToBottom", () => {
 
     geometry.scrollHeight = 1600;
     act(() => fireContentResize());
-    expect(el.scrollTop).toBe(1600);
+    expect(el.scrollTop).toBe(1200);
   });
 
   it("距底部在阈值内仍视为贴底，继续跟随", () => {
@@ -174,7 +187,7 @@ describe("useStickToBottom", () => {
     userScrollTo(el, 1000 - 400 - 20);
     geometry.scrollHeight = 1300;
     act(() => fireContentResize());
-    expect(el.scrollTop).toBe(1300);
+    expect(el.scrollTop).toBe(900);
   });
 
   it("用户向上翻看历史后不再被拉回底部，回到底部后恢复跟随", () => {
@@ -189,7 +202,7 @@ describe("useStickToBottom", () => {
     userScrollTo(el, 1600 - 400);
     geometry.scrollHeight = 2000;
     act(() => fireContentResize());
-    expect(el.scrollTop).toBe(2000);
+    expect(el.scrollTop).toBe(1600);
   });
 
   it("内容长高后先派发的 scroll 事件（scrollTop 未减小）不会被误判为用户离开底部", () => {
@@ -200,14 +213,14 @@ describe("useStickToBottom", () => {
     geometry.scrollHeight = 1600;
     fireEvent.scroll(el);
     act(() => fireContentResize());
-    expect(el.scrollTop).toBe(1600);
+    expect(el.scrollTop).toBe(1200);
   });
 
   it("滚动条拖动或键盘上翻（scrollTop 减小且离底超过阈值）解除跟随", () => {
     const { container } = render(<Harness resetKey="s1" />);
     const el = scroller(container);
 
-    userScrollTo(el, 900);
+    userScrollTo(el, 580);
     userScrollTo(el, 500);
     geometry.scrollHeight = 1600;
     act(() => fireContentResize());
@@ -221,7 +234,7 @@ describe("useStickToBottom", () => {
     fireEvent.wheel(el, { deltaY: -40 });
     geometry.scrollHeight = 1600;
     act(() => fireContentResize());
-    expect(el.scrollTop).toBe(1000);
+    expect(el.scrollTop).toBe(600);
   });
 
   it("内层可滚区域还能向上滚时，冒泡上来的上滚滚轮不解除主画布跟随", () => {
@@ -232,7 +245,7 @@ describe("useStickToBottom", () => {
     fireEvent.wheel(getByTestId("inner-text"), { deltaY: -40 });
     geometry.scrollHeight = 1600;
     act(() => fireContentResize());
-    expect(el.scrollTop).toBe(1600);
+    expect(el.scrollTop).toBe(1200);
   });
 
   it("内层滚动区已在顶部时上滚会传递给主画布，照常解除跟随", () => {
@@ -243,7 +256,7 @@ describe("useStickToBottom", () => {
     fireEvent.wheel(getByTestId("inner-text"), { deltaY: -40 });
     geometry.scrollHeight = 1600;
     act(() => fireContentResize());
-    expect(el.scrollTop).toBe(1000);
+    expect(el.scrollTop).toBe(600);
   });
 
   it("手势锁定在内层：内层滚到顶后的上滚滚轮暂停跟随，主画布始终未动则静止后恢复贴底", () => {
@@ -259,16 +272,16 @@ describe("useStickToBottom", () => {
       fireEvent.wheel(getByTestId("inner-text"), { deltaY: -40 });
       geometry.scrollHeight = 1600;
       act(() => fireContentResize());
-      expect(el.scrollTop).toBe(1000);
+      expect(el.scrollTop).toBe(600);
 
       // 每个新的上滚事件重新计时：首个事件的窗口已过，但手势仍在继续，跟随保持暂停。
       act(() => vi.advanceTimersByTime(WHEEL_SETTLE_MS - 50));
-      expect(el.scrollTop).toBe(1000);
+      expect(el.scrollTop).toBe(600);
       act(() => vi.advanceTimersByTime(50));
-      expect(el.scrollTop).toBe(1600);
+      expect(el.scrollTop).toBe(1200);
       geometry.scrollHeight = 2000;
       act(() => fireContentResize());
-      expect(el.scrollTop).toBe(2000);
+      expect(el.scrollTop).toBe(1600);
     } finally {
       vi.useRealTimers();
     }
@@ -297,8 +310,6 @@ describe("useStickToBottom", () => {
       geometry.scrollHeight = 3000;
       const { container } = render(<Harness resetKey="s1" />);
       const el = scroller(container);
-      clampScrollTop(el);
-      act(() => pinTo(container));
       expect(el.scrollTop).toBe(2600);
 
       fireEvent.wheel(el, { deltaY: -40 });
@@ -354,8 +365,6 @@ describe("useStickToBottom", () => {
       geometry.scrollHeight = 1600;
       const { container, getByTestId } = render(<Harness resetKey="s1" />);
       const el = scroller(container);
-      clampScrollTop(el);
-      act(() => pinTo(container));
       fireEvent.scroll(el);
       expect(el.scrollTop).toBe(1200);
       attachInnerGeometry(container, 0);
@@ -384,8 +393,6 @@ describe("useStickToBottom", () => {
       geometry.scrollHeight = 1600;
       const { container } = render(<Harness resetKey="s1" />);
       const el = scroller(container);
-      clampScrollTop(el);
-      act(() => pinTo(container));
       fireEvent.scroll(el);
 
       fireEvent.wheel(el, { deltaY: -40 });
@@ -410,7 +417,7 @@ describe("useStickToBottom", () => {
       fireEvent.wheel(getByTestId("inner-text"), { deltaY: -40 });
       geometry.scrollHeight = 2400;
       act(() => pinTo(container));
-      expect(el.scrollTop).toBe(2400);
+      expect(el.scrollTop).toBe(2000);
       fireEvent.wheel(el, { deltaY: -40 });
       userScrollTo(el, 1400);
       act(() => vi.advanceTimersByTime(WHEEL_SETTLE_MS));
@@ -432,7 +439,7 @@ describe("useStickToBottom", () => {
       rerender(<Harness resetKey="s1" mounted={false} />);
       geometry.scrollHeight = 1600;
       act(() => vi.advanceTimersByTime(WHEEL_SETTLE_MS));
-      expect(el.scrollTop).toBe(1000);
+      expect(el.scrollTop).toBe(600);
     } finally {
       vi.useRealTimers();
     }
@@ -442,7 +449,6 @@ describe("useStickToBottom", () => {
     geometry.scrollHeight = 400;
     const { container } = render(<Harness resetKey="s1" />);
     const el = scroller(container);
-    clampScrollTop(el);
     expect(el.scrollTop).toBe(0);
 
     fireEvent.wheel(el, { deltaY: -40 });
@@ -455,7 +461,7 @@ describe("useStickToBottom", () => {
     const { container } = render(<Harness resetKey="s1" />);
     const el = scroller(container);
 
-    // 挂载时程序滚动停在 1000；内容已长到 3000 但 RO 未触发，用户直接拖到距底 10px。
+    // 挂载时程序滚动停在 600；内容已长到 3000 但 RO 未触发，用户直接拖到距底 10px。
     geometry.scrollHeight = 3000;
     userScrollTo(el, 2590);
     userScrollTo(el, 2000);
@@ -468,8 +474,6 @@ describe("useStickToBottom", () => {
     geometry.scrollHeight = 1600;
     const { container } = render(<Harness resetKey="s1" />);
     const el = scroller(container);
-    clampScrollTop(el);
-    act(() => pinTo(container));
     fireEvent.scroll(el);
     expect(el.scrollTop).toBe(1200);
 
@@ -491,7 +495,7 @@ describe("useStickToBottom", () => {
     fireEvent.wheel(el, { deltaY: 40 });
     geometry.scrollHeight = 1600;
     act(() => fireContentResize());
-    expect(el.scrollTop).toBe(1600);
+    expect(el.scrollTop).toBe(1200);
   });
 
   it("切换会话时重新贴底并滚到底部", () => {
@@ -501,11 +505,11 @@ describe("useStickToBottom", () => {
     userScrollTo(el, 100);
     geometry.scrollHeight = 3000;
     rerender(<Harness resetKey="s2" />);
-    expect(el.scrollTop).toBe(3000);
+    expect(el.scrollTop).toBe(2600);
 
     geometry.scrollHeight = 3500;
     act(() => fireContentResize());
-    expect(el.scrollTop).toBe(3500);
+    expect(el.scrollTop).toBe(3100);
   });
 
   it("pinToBottom 让翻看历史的用户在发送后回到底部并恢复跟随", () => {
@@ -514,11 +518,11 @@ describe("useStickToBottom", () => {
 
     userScrollTo(el, 100);
     fireEvent.click(screen.getByRole("button", { name: "回到底部" }));
-    expect(el.scrollTop).toBe(1000);
+    expect(el.scrollTop).toBe(600);
 
     geometry.scrollHeight = 1800;
     act(() => fireContentResize());
-    expect(el.scrollTop).toBe(1800);
+    expect(el.scrollTop).toBe(1400);
   });
 
   it("滚动容器卸载后重新挂载（设置页返回）会重新贴底并恢复跟随", () => {
@@ -531,11 +535,11 @@ describe("useStickToBottom", () => {
     geometry.scrollHeight = 2400;
     rerender(<Harness resetKey="s1" />);
     const el = scroller(container);
-    expect(el.scrollTop).toBe(2400);
+    expect(el.scrollTop).toBe(2000);
 
     geometry.scrollHeight = 2600;
     act(() => fireContentResize());
-    expect(el.scrollTop).toBe(2600);
+    expect(el.scrollTop).toBe(2200);
 
     userScrollTo(el, 300);
     geometry.scrollHeight = 2800;
@@ -547,7 +551,7 @@ describe("useStickToBottom", () => {
     vi.unstubAllGlobals();
     vi.stubGlobal("ResizeObserver", undefined);
     const { container } = render(<Harness resetKey="s1" />);
-    expect(scroller(container).scrollTop).toBe(1000);
+    expect(scroller(container).scrollTop).toBe(600);
     expect(isAtBottomFlag(container)).toBe(true);
   });
 
@@ -579,10 +583,10 @@ describe("useStickToBottom", () => {
     expect(isAtBottomFlag(container)).toBe(false);
     act(() => pinTo(container));
     expect(isAtBottomFlag(container)).toBe(true);
-    expect(el.scrollTop).toBe(1000);
+    expect(el.scrollTop).toBe(600);
     geometry.scrollHeight = 1500;
     act(() => fireContentResize());
-    expect(el.scrollTop).toBe(1500);
+    expect(el.scrollTop).toBe(1100);
     expect(isAtBottomFlag(container)).toBe(true);
 
     const first = snapshots[0];
@@ -596,9 +600,6 @@ describe("useStickToBottom", () => {
     try {
       const { container, getByTestId } = render(<Harness resetKey="s1" />);
       const el = scroller(container);
-      // 启用持久化钳制（初始 scrollTop=600），确保内容长到 1400 时距底为 400px (>32px)，真实约束暂停期防误闪分支。
-      clampScrollTop(el);
-      act(() => pinTo(container));
       fireEvent.scroll(el);
       expect(el.scrollTop).toBe(600);
       attachInnerGeometry(container, 0);
@@ -631,8 +632,6 @@ describe("useStickToBottom", () => {
       geometry.scrollHeight = 1600;
       const { container, getByTestId } = render(<Harness resetKey="s1" />);
       const el = scroller(container);
-      clampScrollTop(el);
-      act(() => pinTo(container));
       fireEvent.scroll(el);
       expect(el.scrollTop).toBe(1200);
       attachInnerGeometry(container, 0);
@@ -667,8 +666,6 @@ describe("useStickToBottom", () => {
       geometry.scrollHeight = 1600;
       const { container, getByTestId } = render(<Harness resetKey="s1" />);
       const el = scroller(container);
-      clampScrollTop(el);
-      act(() => pinTo(container));
       fireEvent.scroll(el);
       attachInnerGeometry(container, 0);
 
@@ -723,8 +720,6 @@ describe("useStickToBottom", () => {
   it("解除跟随后内容收折或容器变高使距底落入阈值内，isAtBottom 恢复 true；再度长高时重回 false 且不拉回底", () => {
     const { container } = render(<Harness resetKey="s1" />);
     const el = scroller(container);
-    clampScrollTop(el);
-    act(() => pinTo(container));
     fireEvent.scroll(el);
 
     userScrollTo(el, 200);
@@ -750,8 +745,6 @@ describe("useStickToBottom", () => {
   it("解除跟随后先收折隐藏按钮，再度长高且在 RO 前先触发向下 scroll 时立即重显按钮且保持未贴底", () => {
     const { container } = render(<Harness resetKey="s1" />);
     const el = scroller(container);
-    clampScrollTop(el);
-    act(() => pinTo(container));
     fireEvent.scroll(el);
 
     userScrollTo(el, 200);
@@ -779,8 +772,6 @@ describe("useStickToBottom", () => {
     geometry.clientHeight = 600;
     const { container } = render(<Harness resetKey="s1" />);
     const el = scroller(container);
-    clampScrollTop(el);
-    act(() => pinTo(container));
     expect(el.scrollTop).toBe(1000);
 
     geometry.clientHeight = 400;

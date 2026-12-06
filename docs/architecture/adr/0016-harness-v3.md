@@ -1,6 +1,6 @@
 ---
 status: accepted
-updated: 2026-12-05
+updated: 2026-12-06
 ---
 
 # ADR-0016 harness v3：轻量化设计总纲
@@ -20,7 +20,7 @@ updated: 2026-12-05
    - `AGENTS.md` 重写为约 30 行的工作地图与红线（预算 ≤ 60 行 / 3,000 字符），`CLAUDE.md` 以 `@AGENTS.md` 复用并附 2 行 Claude 专属说明；`docs/` 是系统记录，操作手册合并为单页 [docs/runbooks/README.md](../../runbooks/README.md)，历史调研归档于 [docs/archive/2026-11-harness-research.md](../../archive/2026-11-harness-research.md)。
    - 不维护 `harness/state/` 状态机、验证回执或本地写路径自锁（移除 `HX_UNLOCK_HARNESS`）。CI 全绿且按风险分级满足审查条件后，代理锁定 40 位 HEAD SHA 自行 squash 合并；**发布 PR、放宽门禁/守卫/审查或合并授权（删减门禁命令、放宽 `policy.json`/`.claude/settings.json`/`.agents/hooks.json` 规则、新增 `test-waivers` 豁免或放宽审查与合并条件）或 PR 写明须人类拍板**时交人类合并。
 2. **git 即交接**（第 1 批）：会话结束前，未提交的改动二选一：提交到任务分支（WIP 提交可以，squash 合并会抹平），或写 `.handoffs/<分支slug>.md`（≤ 20 行，只写未提交改动的意图、卡点和下一步，模板 [handoff.md](../../../harness/templates/handoff.md)）。已提交的进展看提交信息、PR 描述与 spec 状态；待人类决定的事项写进 PR 描述或 spec“待澄清”。
-3. **SessionStart 只读简报**（[handoff.py](../../../harness/bin/lib/handoff.py) `build_brief`）：当前分支与对应 PR 号（`gh` 可用时，5 秒超时）、未提交的已跟踪改动数、本分支相对 main 的最近 3 条提交（main 上为最近 3 条）、按任务表顺序的前 3 个未完成任务（状态取 spec frontmatter）、分支名匹配到的当前任务，交接文件存在就整段附上，不做摘要或截断。子代理不注入。
+3. **SessionStart 只读简报**（[handoff.py](../../../harness/bin/lib/handoff.py) `build_brief`）：当前分支与对应 PR 号（`gh` 可用时，5 秒超时）、未提交的已跟踪改动数、本分支相对 main 的最近 3 条提交（main 上为最近 3 条）、按任务表顺序的前 3 个未完成任务（状态取 spec frontmatter）、分支名匹配到的当前任务；交接文件存在且有效时整段附上，不做摘要或截断（当工作区无未提交已跟踪改动且交接文件 mtime 早于 `HEAD` 提交时间时视为过期交接并跳过，防止历史残留污染新会话）。子代理不注入。
 4. **Stop 只管未提交的半成品**（`stop_check`）：
    - Claude `stop_hook_active`、Antigravity `continuationActive`/`fullyIdle=false`/非正常终止、本轮已拦过一次、子代理 → 放行；
    - 没有未提交的已跟踪文件改动 → 放行（未跟踪文件不算，避免别处留下的草稿让纯问答被拦）；
@@ -43,9 +43,9 @@ updated: 2026-12-05
    - 删除锁定文档原文与钩子脚本命令字符串的测试，改为只测行为与配置。
 9. **独立静态审查按风险分级**（继承自 ADR-0004，第 5 批分级）：门禁全绿后由 `reviewer`（Claude `effort: high`、Antigravity `pro`）静态推演语义、测试约束力与失败场景，不跑构建与测试，可由机器拦住的缺陷填 `gate_gap`；无论风险等级，有 `blocker` 或 `major` 一律输出 `request_changes`。轮次按风险分级（详见 [操作手册](../../runbooks/README.md)）：
    - `low`（纯 UI 微调、文案、普通文档、只补测试、局部重构）：门禁 + CI，不调 `reviewer`（新增 `design-waiver` 按 `medium` 审）；
-   - `medium`（单模块功能、新 provider 适配、UI 功能页）：不再单开文档 PR（spec 与实现同 PR 送审）；`reviewer` 首轮 1 次，只有存在 `blocker` 时才发起复审（总计最多 3 轮，第 3 轮仍有 `blocker` 交人类决定），首轮或复审后已 0 `blocker` 仅余 `major` 时停止复审，由作者修复并在 PR 描述逐条附“finding → 修复提交 → 约束测试名”后合并；
+   - `medium`（单模块功能、新 provider 适配、UI 功能页）：不再单开文档 PR（spec 与实现同 PR 送审）；`reviewer` 首轮 1 次，出现 `blocker` 时复审（总计最多 3 轮，第 3 轮仍有 `blocker` 交人类决定）；首轮 0 `blocker` 仅余 `major` 时，若修复仅补测试/文档或局部展示微调则停止复审，若修复改写了有状态生产逻辑（交互 hook、计时器、事件状态机、异步控制流，或修复提交改动生产代码 > 30 行）须补 1 轮增量复审（复审 0 `blocker` 即停审，不再为 `major` 开第 3 轮）；停审后剩余 `major` 由作者修复并在 PR 描述逐条附“finding → 修复提交 → 约束测试名”后合并；
    - `high`（安全/审批/沙箱/脱敏/凭据、IPC、持久化 Schema、跨模块 SPI/ADR）：保持现行规则，有 `blocker`/`major` 均须复审，最多 3 轮，approve（仅余 `minor`）即停，需要时跨模型；
-   - `harness`：放宽类改动按 `high` 审查（最多 3 轮）并交人类合并；其余非放宽改动按 `medium` 审查（仅 `blocker` 复审，最多 3 轮，第 3 轮仍有 `blocker` 交人类，0 `blocker` 仅余 `major` 停审并逐条附证据后合并）。
+   - `harness`：放宽类改动按 `high` 审查（最多 3 轮）并交人类合并；其余非放宽改动按 `medium` 审查（同上：出现 `blocker` 复审至最多 3 轮；首轮 0 `blocker` 仅余 `major` 且修复改写有状态生产逻辑或生产改动 > 30 行时补 1 轮增量复审，复审 0 `blocker` 即停审；其余直接停审并逐条附证据后合并）。
 10. **子代理精简与 worktree 去包装**（第 4 批）：
     - 子代理角色从 6 个精简为 3 个（唯一真相源 `harness/agents/roles.json` + prompt）：`planner`（Opus / pro，高风险契约批次用，中低风险主会话直接写 spec）、`explorer`（Claude 用内置 `Explore` 不生成自定义文件，Antigravity 用 `flash`）、`reviewer`（Opus `effort: high` / pro）。删除 `gardener`、`evaluator`、`implementer`（Claude 侧并行实现传 `model: sonnet`；UI 亮/暗截图默认由 `e2e/*.spec.ts` 产出，复杂交互由主会话用内置浏览器验收）。`hx sync-agents` 自动检测并清理 `.claude/agents/`、`.agents/agents/` 中已删除角色的遗留生成文件。
     - 删除 `hx worktree` 包装（`harness/bin/lib/worktree.py` 及 `test_worktree.py`），改用原生 `git worktree` 与 Claude `EnterWorktree`。
@@ -62,7 +62,7 @@ updated: 2026-12-05
 - 坏：“已提交但下一步只在脑子里”的情况不再强制写交接；应对：简报自带本分支提交与 PR 号，多步计划写在 spec 或执行计划，WIP 提交写清下一步。
 - 坏（守卫）：Antigravity 侧没有原生 deny，钩子正则是唯一本地拦截，少见写法可能漏过；远端分支保护仍拒绝强推与直推 main。PowerShell 无保护 `;` 串联退回文字约定，由 pre-commit 兜底。
 - 坏（门禁与角色）：单批 spec 数量、UI 截图措辞、跨文档同步措辞与 `worktree` 路径约定不再机械拦截；复杂 UI 交互改为由主会话直接用内置浏览器验收。
-- 坏（审查分级）：`medium` 任务仅余 `major` 时不复审，存在修复不到位漏网的风险；应对：作者必须在 PR 描述逐条附修复提交与约束测试名，CI 必须全绿，`high` 风险规则不变，M2 前 2~5 个任务完成后对比“合并后修复 PR”数量，若上升则回退 `medium` 免复审。
+- 坏（审查分级）：`medium` 任务仅余 `major` 且未改写有状态生产逻辑时不复审，仍存在修复不到位漏网的风险；应对：作者必须在 PR 描述逐条附修复提交与约束测试名，CI 必须全绿；涉及有状态生产逻辑或较大修复（> 30 行）已收紧为强制补 1 轮增量复审，`high` 风险规则不变。
 
 ## 如何机械地守住这个决策
 - `harness/tests/test_checks.py`（`AgentsTest`、`GitEnvTest`、`GateTest`、`DocsTest`）：锁定 3 个子代理角色、`explorer` 仅生成 Antigravity 侧、`hx sync-agents` 双目录孤儿生成文件检测与清理、`.githooks/pre-commit` 与 `pre-push` 行为、`hx gate` 按域分派与失败传播、子进程与 `_cargo_env` 清除 git 钩子环境变量、`isolated_git_env` 隔离、已移除命令（含 `sync-specs`、`worktree`）拒绝执行、`AGENTS.md`/`CLAUDE.md` 与交接预算上限。
