@@ -332,3 +332,46 @@ fn find_closing_secret_quote_end(line: &str, quote: SecretQuote) -> Option<usize
         }
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::{LineRedactor, MAX_STREAM_LINE_BYTES, OVERLONG_LINE_PLACEHOLDER};
+
+    #[test]
+    fn isolates_generic_keys_handles_crlf_remove_clear_and_overlong() {
+        let mut redactor: LineRedactor<u8> = LineRedactor::new();
+
+        // 两个独立泛型键互不干扰，且跨分片 CRLF 仅产出单行。
+        assert!(redactor.push(1, "Authorization: Bas").is_empty());
+        assert_eq!(
+            redactor.push(2, "sk-proj.secret123\r\n"),
+            vec!["[REDACTED]\n"]
+        );
+        assert_eq!(
+            redactor.push(1, "ic 'cross_line_open\r"),
+            Vec::<String>::new()
+        );
+        assert_eq!(
+            redactor.push(1, "\nsecret_body_line\nclosing_quote'\n"),
+            vec!["[REDACTED]\n"]
+        );
+
+        // 过长未结束行输出占位符并丢弃直至换行，后续行恢复正常。
+        let overlong = "a".repeat(MAX_STREAM_LINE_BYTES + 16);
+        assert_eq!(
+            redactor.push(3, &overlong),
+            vec![OVERLONG_LINE_PLACEHOLDER.to_owned()]
+        );
+        assert!(redactor.push(3, "tail_still_dropped").is_empty());
+        assert_eq!(redactor.push(3, "\nrecovered\n"), vec!["recovered\n"]);
+
+        // remove / clear_all 丢弃未结束残行，不影响后续写入。
+        assert!(redactor.push(1, "dangling_secret").is_empty());
+        redactor.remove(&1);
+        assert_eq!(redactor.push(1, "fresh\n"), vec!["fresh\n"]);
+
+        assert!(redactor.push(2, "dangling_two").is_empty());
+        redactor.clear_all();
+        assert_eq!(redactor.push(2, "after_clear\n"), vec!["after_clear\n"]);
+    }
+}

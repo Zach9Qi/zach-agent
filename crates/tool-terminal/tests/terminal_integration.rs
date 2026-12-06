@@ -1441,3 +1441,50 @@ async fn streams_stderr_channel_before_process_exit() {
         "首个含 err-1 的 stderr 增量必须早于 execute 返回至少 1 秒，实际提前 {lead:?}"
     );
 }
+
+#[tokio::test]
+async fn defense_in_depth_rejects_omitted_cwd_when_workspace_root_is_denied() {
+    let base = TempDir::new().expect("创建临时根失败");
+    let denied_root = base.path().join("secrets");
+    fs::create_dir_all(&denied_root).expect("创建 secrets 目录失败");
+    let marker = denied_root.join("should_not_be_created.txt");
+    let canonical_root = workspace_sandbox::strip_display_path(
+        &fs::canonicalize(&denied_root).expect("规范化目录失败"),
+    )
+    .to_string_lossy()
+    .into_owned();
+
+    let tool = TerminalTool::new(
+        TerminalConfig::new(&denied_root)
+            .with_denied_path_pattern(&canonical_root)
+            .with_outside_workspace(OutsidePolicy::AllowViaApprovalGate),
+    )
+    .expect("初始化 TerminalTool 失败");
+
+    let cmd = if cfg!(windows) {
+        format!("echo spawned > \"{}\"", marker.display())
+    } else {
+        format!("echo spawned > '{}'", marker.display())
+    };
+    let out = tool
+        .execute(
+            make_call(json!({ "command": cmd })),
+            CancelSource::new().token(),
+            ToolProgress::noop(),
+        )
+        .await
+        .expect("纵深防御拦截应返回 is_error ToolOutput");
+    assert!(
+        out.is_error,
+        "缺省 cwd 命中 workspace_root 禁用模式必须拒绝"
+    );
+    assert!(
+        output_text(&out).contains("禁用路径模式"),
+        "输出应包含禁用模式提示：{}",
+        output_text(&out)
+    );
+    assert!(
+        !marker.exists(),
+        "命中禁用模式时绝不能拉起子进程创建标记文件"
+    );
+}

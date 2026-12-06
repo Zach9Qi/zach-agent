@@ -1284,4 +1284,34 @@ mod tests {
 
         let _ = fs::remove_dir_all(&ws);
     }
+
+    #[test]
+    fn fs_path_tool_specs_covers_all_builtin_file_tools_and_denies_missing_path() {
+        let specs = super::fs_path_tool_specs();
+        let expected_names = [
+            super::TOOL_FILE_READ,
+            super::TOOL_FILE_WRITE,
+            super::TOOL_FILE_EDIT,
+            super::TOOL_FILE_LIST,
+        ];
+        assert_eq!(specs.len(), 4);
+        for (spec, expected_name) in specs.iter().zip(expected_names.iter()) {
+            assert_eq!(spec.tool_name, *expected_name);
+            assert_eq!(spec.required_path_keys, vec!["path".to_owned()]);
+            assert!(spec.optional_path_keys.is_empty());
+        }
+
+        let ws = temp_workspace("fs-specs");
+        let ws_str = ws.to_str().expect("UTF-8 路径");
+        let engine = ApprovalPolicyEngine::new(build_default_policy_config(ws_str, &[]))
+            .expect("策略引擎初始化失败");
+        let eval = engine.evaluate(&make_call("s1", super::TOOL_FILE_LIST, json!({})));
+        assert!(
+            matches!(eval.decision, ToolHookDecision::Deny { .. }),
+            "file_list 缺少必需 path 字段时必须硬拒绝 Deny，实际：{:?}",
+            eval.decision
+        );
+
+        let _ = fs::remove_dir_all(&ws);
+    }
 }

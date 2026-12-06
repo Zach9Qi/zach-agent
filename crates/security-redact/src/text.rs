@@ -1922,12 +1922,37 @@ mod tests {
             r#"Authorization: Basic \"[REDACTED]\""#
         );
         assert_eq!(
+            redact_text("Authorization: Token 'quoted_token_92'", 0),
+            "Authorization: Token '[REDACTED]'"
+        );
+        // 未闭合单引号、双引号与转义双引号兜底分支（截断到行尾，不吞下一行正常键值）
+        assert_eq!(
+            redact_text("Authorization: Basic 'open_basic\nnext=ok", 0),
+            "Authorization: Basic '[REDACTED]\nnext=ok"
+        );
+        assert_eq!(
+            redact_text("Authorization: Token \"open_token\nnext=ok", 0),
+            "Authorization: Token \"[REDACTED]\nnext=ok"
+        );
+        assert_eq!(
+            redact_text(r#"Authorization: Basic \"open_escaped"#, 0),
+            r#"Authorization: Basic \"[REDACTED]"#
+        );
+        assert_eq!(
+            redact_text("Authorization: Basic \\\"open_escaped\nnext=ok", 0),
+            "Authorization: Basic \\\"[REDACTED]\nnext=ok"
+        );
+        assert_eq!(
             unclosed_secret_quote("Authorization: Basic 'open_basic"),
             Some(SecretQuote::Plain('\''))
         );
         assert_eq!(
             unclosed_secret_quote(r#"Authorization: Basic \"open_escaped"#),
             Some(SecretQuote::EscapedDouble)
+        );
+        assert_eq!(
+            unclosed_secret_quote("Authorization: Token \"open_token"),
+            Some(SecretQuote::Plain('"'))
         );
     }
 

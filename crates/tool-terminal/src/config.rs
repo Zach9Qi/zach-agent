@@ -389,4 +389,21 @@ mod tests {
             );
         }
     }
+
+    #[test]
+    fn omitted_cwd_denies_when_workspace_root_matches_denied_pattern() {
+        let base = TempDir::new().expect("创建临时根失败");
+        let denied_root = base.path().join("secrets");
+        fs::create_dir_all(&denied_root).expect("创建 secrets 目录失败");
+        let validator = WorkspacePathValidator::new(&denied_root, Vec::new()).expect("初始化失败");
+        let root_pattern = validator.workspace_root().to_string_lossy().into_owned();
+        let cfg = TerminalConfig::new(&denied_root).with_denied_path_pattern(&root_pattern);
+
+        let err = resolve_and_validate_cwd(&validator, &cfg, None)
+            .expect_err("缺省 cwd 命中 workspace_root 禁用模式必须被拒绝");
+        assert!(
+            err.contains("禁用路径模式"),
+            "错误信息应说明命中禁用模式，实际：{err}"
+        );
+    }
 }
