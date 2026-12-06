@@ -39,7 +39,7 @@ updated: 2026-12-06
   - **零气泡、零边框、零机器人头像**，直接左对齐铺在 `bg-surface-canvas` 上，正文 `text-body`。
   - Markdown 标题、列表、表格、引用块遵循纸面排版：代码块使用 `bg-surface-subtle border border-hairline rounded-md font-mono text-code`，右上角放安静的复制图标按钮。
   - 辅助操作（复制、重试）放在消息末尾左侧，低对比 `text-fg-secondary`，默认轻淡、悬停清晰。
-- **贴底跟随**（T-042，`useStickToBottom`）：打开或切换会话直接落到最新一轮；停在底部（距底 ≤ `32px`）时，流式正文、步骤展开与审批卡出现都自动滚到新底部。用户向上翻看历史（`scrollTop` 减小且离底超过阈值）即解除跟随，滚轮向上立即生效，自己滚回底部恢复；发送新消息强制回到底部并恢复跟随。
+- **贴底跟随与快速回底按钮**（T-042、T-043，`useStickToBottom`）：打开或切换会话直接落到最新一轮；停在底部（距底 ≤ `32px`）时，流式正文、步骤展开与审批卡出现都自动滚到新底部。用户向上翻看历史（`scrollTop` 减小且离底超过阈值）即解除跟随，滚轮向上先暂停并在 `150ms` 内确认主画布确实上移；自己滚回底部或点击回底按钮恢复跟随，发送新消息强制回到底部。当存在对话记录且确认不在底部时，输入舱正上方居中悬浮一枚 `32×32px` 圆形按钮（不占文档流高度，外层 `bg-surface-raised shadow-composer rounded-full`，内层 `Button variant="plain"`，`16px` 线性图标）：静止态为 `ArrowDown`，运行中切换为带 `animate-breathe` 的 `ChevronsDown`，点击立即落底并恢复跟随。
 - **滚动条**（T-042）：全站统一 macOS 风格细滚动条，无轨道、无箭头，圆角滑块只在指针悬停滚动区域时显出（静止可见 `5px`，悬停滑块 `7px` 且加深），颜色取 `--scrollbar-thumb` / `--scrollbar-thumb-hover`。
 
 ## 4. 汇总条与按步聚合时间轴
@@ -82,6 +82,7 @@ Agent 执行推理、中间正文输出、文件读写与命令执行时，采�
 - 容器：`bg-surface-raised rounded-lg shadow-composer px-3.5 pt-3 pb-2.5`。聚焦时用实色 1px 焦点环 `focus-within:ring-1 focus-within:ring-accent`（对比度 ≥ 3:1），不做外发光，不用 `ring-accent/35` 这类透明度修饰：文本框本身无边框，这个环是唯一的焦点指示。
 - 输入区：无边框自适应多行文本框（`text-body`，占位符 `text-fg-tertiary`，必须带 `aria-label`），默认 1–2 行（`min-h-11`），经 `useAutoResizeTextarea` 跨平台按 `scrollHeight` 扩展至 `min(140px, 22vh)`（默认窗口约 6 行、最小 `560px` 窗口约 5 行）后内部滚动，清空后自动回缩。
 - 底部工具行：左侧仅放模型选择轻量触发器（`text-ui text-fg-secondary`）与工作区纯选择器（不支持手填路径，可选“不使用工作区”、历史工作区或调用系统目录选择器）；右侧单一 `32×32px` 实心墨色按钮（`rounded-full` 或 `rounded-sm`，`bg-ink text-on-ink hover:bg-ink-hover`），空输入时禁用降透明度，生成中切为墨色方形停止图标。
+- 上方快速回底悬浮按钮（T-043）：当存在对话记录且主画布确认不在底部时，在粘性输入舱容器正上方居中悬浮（`absolute inset-x-0 bottom-full mb-1`，外层 `pointer-events-none`，不占文档流高度），复用 `bg-surface-raised shadow-composer rounded-full`，位于输入舱工具弹层（`z-20`）下方以免遮挡选择面板。
 
 ## 7. 独立设置页、自定义 Select 与插件声明式面板
 

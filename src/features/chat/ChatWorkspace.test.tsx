@@ -84,6 +84,8 @@ function renderWorkspace(overrides?: {
   onSelectWorkspace?: (path: string) => Promise<boolean>;
   onClearWorkspace?: () => Promise<boolean>;
   onResolveApproval?: (item: ApprovalCardItem, decision: "once" | "always" | "deny") => void;
+  showScrollToBottom?: boolean;
+  onScrollToBottom?: () => void;
 }) {
   return render(
     <ChatWorkspace
@@ -117,6 +119,10 @@ function renderWorkspace(overrides?: {
         : {})}
       {...(overrides?.onClearWorkspace ? { onClearWorkspace: overrides.onClearWorkspace } : {})}
       {...(overrides?.onResolveApproval ? { onResolveApproval: overrides.onResolveApproval } : {})}
+      {...(overrides?.showScrollToBottom !== undefined
+        ? { showScrollToBottom: overrides.showScrollToBottom }
+        : {})}
+      {...(overrides?.onScrollToBottom ? { onScrollToBottom: overrides.onScrollToBottom } : {})}
     />,
   );
 }
@@ -1141,5 +1147,124 @@ describe("ChatWorkspace 键盘交互、流式状态与安全渲染", () => {
     const step3Text = screen.getByText("步 3 末步文本");
     expect(step3Text.closest('[data-timeline-step="r-max:step:2"]')).not.toBeNull();
     expect(screen.getByText("已达到单轮最大步数上限")).toBeVisible();
+  });
+
+  it("T-043 在底部或空会话时不渲染回到底部按钮", () => {
+    const messages: ChatMessage[] = [{ id: "u-1", role: "user", content: "你好" }];
+    const { rerender } = renderWorkspace({ messages, showScrollToBottom: false });
+    expect(screen.queryByRole("button", { name: /回到底部/ })).toBeNull();
+
+    // 空会话即使传入 showScrollToBottom 也不渲染按钮。
+    rerender(
+      <ChatWorkspace
+        isDesktop
+        runtimeStatus={readyStatus}
+        runtimeLoading={false}
+        runtimeError={null}
+        messages={[]}
+        draft=""
+        isStreaming={false}
+        chatError={null}
+        showScrollToBottom
+        onDraftChange={vi.fn()}
+        onSend={vi.fn()}
+        onStop={vi.fn()}
+        onOpenSettings={vi.fn()}
+        onScrollToBottom={vi.fn()}
+      />,
+    );
+    expect(screen.queryByRole("button", { name: /回到底部/ })).toBeNull();
+  });
+
+  it("T-043 静止态离开底部时展示单向下箭头，点击触发 onScrollToBottom", async () => {
+    const onScrollToBottom = vi.fn();
+    renderWorkspace({
+      messages: [
+        { id: "u-1", role: "user", content: "测试问题" },
+        { id: "a-1", role: "assistant", content: "测试回答", status: "completed" },
+      ],
+      isStreaming: false,
+      showScrollToBottom: true,
+      onScrollToBottom,
+    });
+
+    const button = screen.getByRole("button", { name: "回到底部" });
+    expect(button).toHaveAttribute("title", "回到底部");
+    expect(button.parentElement).toHaveClass("pointer-events-auto", "rounded-full", "bg-surface-raised", "shadow-composer");
+    expect(button.parentElement?.parentElement).toHaveClass("pointer-events-none");
+    expect(button.querySelector("svg.lucide-arrow-down")).not.toBeNull();
+    expect(button.querySelector("svg.lucide-chevrons-down")).toBeNull();
+    expect(button.querySelector(".animate-breathe")).toBeNull();
+
+    await userEvent.click(button);
+    expect(onScrollToBottom).toHaveBeenCalledOnce();
+  });
+
+  it("T-043 运行中离开底部时切换为带呼吸动效的双向下箭头，运行结束后切回单箭头", () => {
+    const messages: ChatMessage[] = [
+      { id: "u-1", role: "user", content: "继续生成" },
+      { id: "a-1", role: "assistant", content: "正在输出", status: "streaming" },
+    ];
+    const { rerender } = renderWorkspace({
+      messages,
+      isStreaming: true,
+      showScrollToBottom: true,
+    });
+
+    const runningButton = screen.getByRole("button", { name: "回到底部（正在生成）" });
+    expect(runningButton).toHaveAttribute("title", "回到底部（正在生成）");
+    expect(runningButton.querySelector("svg.lucide-chevrons-down.animate-breathe")).not.toBeNull();
+    expect(runningButton.querySelector("svg.lucide-arrow-down")).toBeNull();
+
+    rerender(
+      <ChatWorkspace
+        isDesktop
+        runtimeStatus={readyStatus}
+        runtimeLoading={false}
+        runtimeError={null}
+        messages={[
+          { id: "u-1", role: "user", content: "继续生成" },
+          { id: "a-1", role: "assistant", content: "输出完成", status: "completed" },
+        ]}
+        draft=""
+        isStreaming={false}
+        chatError={null}
+        showScrollToBottom
+        onDraftChange={vi.fn()}
+        onSend={vi.fn()}
+        onStop={vi.fn()}
+        onOpenSettings={vi.fn()}
+        onScrollToBottom={vi.fn()}
+      />,
+    );
+
+    const idleButton = screen.getByRole("button", { name: "回到底部" });
+    expect(idleButton).toHaveAttribute("title", "回到底部");
+    expect(idleButton.querySelector("svg.lucide-arrow-down")).not.toBeNull();
+    expect(idleButton.querySelector("svg.lucide-chevrons-down")).toBeNull();
+    expect(idleButton.querySelector(".animate-breathe")).toBeNull();
+  });
+
+  it("T-043 仅存在待展示审批卡且离开底部时也渲染回到底部按钮", () => {
+    renderWorkspace({
+      messages: [],
+      approvals: [
+        {
+          sessionId: "sess-1",
+          runId: "run-1",
+          stepIndex: 0,
+          toolUseId: "tu-1",
+          toolName: "terminal_exec",
+          arguments: { command: "echo hi" },
+          reason: "执行命令",
+          riskLevel: "medium",
+          status: "pending",
+        },
+      ],
+      isStreaming: true,
+      showScrollToBottom: true,
+    });
+
+    expect(screen.getByRole("button", { name: "回到底部（正在生成）" })).toBeVisible();
   });
 });

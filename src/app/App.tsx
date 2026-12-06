@@ -247,6 +247,7 @@ function WorkbenchShell() {
     scrollRef: chatScrollRef,
     contentRef: chatContentRef,
     pinToBottom: pinChatToBottom,
+    isAtBottom: isChatAtBottom,
   } = useStickToBottom(activeSessionId ?? `new:${newSessionViewId}`);
 
   const mountedRef = useRef(true);
@@ -1463,6 +1464,8 @@ function WorkbenchShell() {
             onClearWorkspace={handleClearWorkspace}
             onClearWorkspaceError={() => setWorkspaceError(null)}
             onResolveApproval={handleResolveApproval}
+            showScrollToBottom={!isChatAtBottom}
+            onScrollToBottom={pinChatToBottom}
           />
         </main>
       </div>

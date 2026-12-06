@@ -1,4 +1,13 @@
-import { ArrowUp, KeyRound, MessageSquare, Monitor, SlidersHorizontal, Square } from "lucide-react";
+import {
+  ArrowDown,
+  ArrowUp,
+  ChevronsDown,
+  KeyRound,
+  MessageSquare,
+  Monitor,
+  SlidersHorizontal,
+  Square,
+} from "lucide-react";
 import { Fragment, useRef, type FormEvent, type KeyboardEvent, type ReactNode } from "react";
 
 import { Button } from "@/lib/ui/button";
@@ -58,6 +67,8 @@ export interface ChatWorkspaceProps {
   onClearWorkspace?: () => Promise<boolean>;
   onClearWorkspaceError?: () => void;
   onResolveApproval?: (item: ApprovalCardItem, decision: ApprovalDecision) => void;
+  showScrollToBottom?: boolean;
+  onScrollToBottom?: () => void;
 }
 
 // 用户消息不解析 Markdown（spec T-031 Q1）：按双换行分段、单换行折行安全渲染，严禁拼接原始 HTML。
@@ -269,6 +280,8 @@ export function ChatWorkspace({
   onClearWorkspace = NOOP_ASYNC_FALSE,
   onClearWorkspaceError = NOOP,
   onResolveApproval = NOOP,
+  showScrollToBottom = false,
+  onScrollToBottom = NOOP,
 }: ChatWorkspaceProps) {
   const textareaRef = useRef<HTMLTextAreaElement>(null);
   useAutoResizeTextarea(textareaRef, draft);
@@ -399,10 +412,12 @@ export function ChatWorkspace({
   });
 
   const orphanApprovals = approvals.filter((item) => !matchedApprovalKeys.has(approvalCardKey(item)));
+  const hasConversation = messages.length > 0 || orphanApprovals.length > 0;
+  const scrollToBottomLabel = isStreaming ? "回到底部（正在生成）" : "回到底部";
 
   return (
     <div className="flex flex-1 flex-col">
-      {messages.length === 0 && orphanApprovals.length === 0 ? (
+      {!hasConversation ? (
         <ChatEmptyState
           isDesktop={isDesktop}
           runtimeStatus={runtimeStatus}
@@ -432,6 +447,25 @@ export function ChatWorkspace({
       )}
 
       <div className="sticky bottom-4 z-10 mx-auto w-full max-w-[680px] px-6 pt-2">
+        {showScrollToBottom && hasConversation && (
+          <div className="pointer-events-none absolute inset-x-0 bottom-full mb-1 flex justify-center">
+            <span className="pointer-events-auto inline-flex rounded-full bg-surface-raised shadow-composer">
+              <Button
+                variant="plain"
+                aria-label={scrollToBottomLabel}
+                title={scrollToBottomLabel}
+                className="size-8 rounded-full active:bg-fill-active"
+                onClick={onScrollToBottom}
+              >
+                {isStreaming ? (
+                  <ChevronsDown size={16} strokeWidth={1.6} aria-hidden className="animate-breathe" />
+                ) : (
+                  <ArrowDown size={16} strokeWidth={1.6} aria-hidden />
+                )}
+              </Button>
+            </span>
+          </div>
+        )}
         {chatError && (
           <div
             role="alert"

@@ -54,6 +54,7 @@ updated: 2026-12-06
 | T-040 | 全链路动态计时、审批暂停与结构化步头指标 UI：`useLiveClock`、审批挂起统一暂停与中性 `等待审批`、双行结构化步头与左对齐指标微分组（流首无虚构 `↓0`）、`<dl>` 详情网格与亮/暗三视口截图核验（[spec](../../specs/T-040-live-timers-and-structured-step-ui.md)，[ADR-0019](../../architecture/adr/0019-live-model-progress-and-structured-step-metrics-ui.md)） | T-039 | medium | done |
 | T-041 | 指标带 Token 平滑与缩写、流中逐步收起：千级起 k/M 缩写与速率缩写（`title` 精确值）、流中 Token 缓出逐帧过渡、每步完成即收起（[spec](../../specs/T-041-smooth-compact-step-metrics.md)） | T-040 | medium | done |
 | T-042 | macOS 风格细滚动条与对话贴底跟随：全局细滑块悬停显出、停在底部时自动跟随新内容、上翻解除、发送回底（[spec](../../specs/T-042-mac-scrollbar-and-auto-follow.md)） | - | medium | done |
+| T-043 | 对话流快速回到底部悬浮按钮：不在底部时在输入舱上方居中显示圆形悬浮按钮，静止态单向下箭头、运行中切双向下箭头配柔和呼吸，点击落底并恢复跟随（[spec](../../specs/T-043-scroll-to-bottom-button.md)） | T-042 | medium | done |
 
 关键路径：Windows 与 macOS 双平台手动冒烟与计划归档。
 
@@ -102,3 +103,4 @@ updated: 2026-12-06
 - 2026-12-06：完成第九批实时模型进度与全链路动态计时、双行结构化步头指标 UI：`T-039` 在零改动 `agent-core` 与 SQLite v4 前提下落地 `PartialUsageDto` / `model_progress`、`LiveModelProgressHook` 首字触发、双端黄金夹具与前端审批暂停/恢复计时；`T-040` 落地 `useLiveClock`、全链路实时秒表与中性 `等待审批` 停表、双行结构化步头与左对齐极简微分组（流首无虚构 `↓0`）及 `<dl>` 详情网格，通过亮/暗双模式与 `680×800`/`920×800`/`1280×800` 三档视口截图核验，[ADR-0019](../../architecture/adr/0019-live-model-progress-and-structured-step-metrics-ui.md) 转为 `accepted`。
 - 2026-12-06：按人类反馈补立 `T-041`：指标带 Token 与速率缩写、流中 Token 平滑递增、流中每步完成即收起，仅改前端展示与折叠策略。
 - 2026-12-06：按人类反馈补立 `T-042`：滚动条改为 macOS 风格细滑块，主画布对话贴底跟随，仅改前端样式与滚动行为。
+- 2026-12-06：按人类反馈补立 `T-043`：不在底部时在输入舱上方居中渲染快速回底圆形悬浮按钮，运行中切换为带柔和呼吸的双下箭头。

@@ -270,13 +270,184 @@ for (const scheme of ["light", "dark"] as const) {
       await page.mouse.wheel(0, -150);
       await expect.poll(() => liveOutput.evaluate((el) => el.scrollTop)).toBeLessThan(innerBefore - 100);
       expect(await distanceToBottom(scroller)).toBeLessThanOrEqual(2);
+      await expect(page.getByRole("button", { name: /回到底部/ })).toBeHidden();
 
       const heightBefore = await scroller.evaluate((el) => el.scrollHeight);
       await emitParagraphs(page, 3);
       await expect.poll(() => scroller.evaluate((el) => el.scrollHeight)).toBeGreaterThan(heightBefore + 200);
       await expect.poll(() => distanceToBottom(scroller)).toBeLessThanOrEqual(2);
+      await expect(page.getByRole("button", { name: /回到底部/ })).toBeHidden();
 
       await finishMockRun(page, "run-scroll", "completed");
+    });
+
+    test("T-043 不在底部时居中悬浮回底按钮，静止单箭头、运行中切双箭头并可一键恢复贴底", async ({
+      page,
+    }, testInfo) => {
+      const now = Date.now();
+      await installTauriMock(page, {
+        platform: "windows",
+        apiKeyConfigured: true,
+        initialSessions: [
+          {
+            id: "sess-long",
+            title: "长对话",
+            model: "claude-sonnet-4-5",
+            createdAtMs: now - 10_000,
+            updatedAtMs: now,
+            isActive: false,
+          },
+        ],
+        initialMessages: { "sess-long": longHistory(12) },
+        sendPlans: [
+          {
+            kind: "stream",
+            sessionId: "sess-long",
+            runId: "run-scroll",
+            chunks: [{ delayMs: 10, delta: "开始流式回答。" }],
+            holdOpen: true,
+          },
+        ],
+      });
+      await page.setViewportSize({ width: 1200, height: 800 });
+      await page.goto("/");
+      await page.getByRole("button", { name: /长对话/ }).first().click();
+
+      const transcript = page.getByLabel("对话记录");
+      await expect(transcript.getByText("第 12 轮回答。")).toBeVisible();
+      const scroller = chatScroller(page);
+      const scrollBtn = page.getByRole("button", { name: /回到底部/ });
+
+      // 初始落底不显示按钮。
+      await expect.poll(() => distanceToBottom(scroller)).toBeLessThanOrEqual(2);
+      await expect(scrollBtn).toBeHidden();
+
+      // 静止态上翻：显示单向下箭头，居中悬浮于输入舱正上方。
+      await scroller.hover();
+      await page.mouse.wheel(0, -800);
+      await expect.poll(() => distanceToBottom(scroller)).toBeGreaterThan(300);
+      await waitForScrollIdle(scroller);
+
+      const idleBtn = page.getByRole("button", { name: "回到底部", exact: true });
+      await expect(idleBtn).toBeVisible();
+      await expect(idleBtn.locator("svg.lucide-arrow-down")).toBeVisible();
+      await expect(idleBtn.locator("svg.lucide-chevrons-down")).toHaveCount(0);
+      await expect(idleBtn.locator(".animate-breathe")).toHaveCount(0);
+
+      const geometry = await page.evaluate(() => {
+        const scrollerEl = document.querySelector("main")?.parentElement;
+        const btn = document.querySelector('button[aria-label="回到底部"]');
+        const form = document.querySelector("main form");
+        if (!scrollerEl || !btn || !form) throw new Error("缺少滚动容器、回底按钮或输入舱");
+        const s = scrollerEl.getBoundingClientRect();
+        const b = btn.getBoundingClientRect();
+        const f = form.getBoundingClientRect();
+        // 按钮左侧水平带不拦截指针，命中应穿透至对话区或滚动容器而非按钮外层。
+        const sideHit = document.elementFromPoint(f.left + 24, b.top + b.height / 2);
+        const wrapper = btn.parentElement?.parentElement ?? null;
+        return {
+          width: b.width,
+          height: b.height,
+          centerDiff: Math.abs(b.left + b.width / 2 - (f.left + f.width / 2)),
+          gap: f.top - b.bottom,
+          gapBelowComposer: s.bottom - f.bottom,
+          sideHitsWrapper: wrapper !== null && sideHit !== null && wrapper.contains(sideHit),
+        };
+      });
+      expect(geometry.width).toBeCloseTo(32, 0);
+      expect(geometry.height).toBeCloseTo(32, 0);
+      expect(geometry.centerDiff).toBeLessThanOrEqual(2);
+      expect(geometry.gap).toBeGreaterThanOrEqual(8);
+      expect(geometry.gap).toBeLessThanOrEqual(16);
+      expect(geometry.gapBelowComposer).toBeLessThanOrEqual(20);
+      expect(geometry.sideHitsWrapper).toBe(false);
+
+      // 打开模型选择弹层时（z-20），弹层压盖在回底按钮之上，按钮中心点击命中弹层而非回底按钮。
+      await page.getByRole("button", { name: /模型配置/ }).click();
+      await expect(page.getByRole("dialog", { name: "切换模型" })).toBeVisible();
+      const overlayCheck = await page.evaluate(() => {
+        const btn = document.querySelector('button[aria-label="回到底部"]');
+        const dialog = document.querySelector('[role="dialog"]');
+        if (!btn || !dialog) throw new Error("缺少回底按钮或模型弹层");
+        const b = btn.getBoundingClientRect();
+        const d = dialog.getBoundingClientRect();
+        const cx = b.left + b.width / 2;
+        const cy = b.top + b.height / 2;
+        const hit = document.elementFromPoint(cx, cy);
+        return {
+          overlaps: cx >= d.left && cx <= d.right && cy >= d.top && cy <= d.bottom,
+          hitInsideDialog: hit !== null && dialog.contains(hit),
+        };
+      });
+      expect(overlayCheck.overlaps).toBe(true);
+      expect(overlayCheck.hitInsideDialog).toBe(true);
+      await page.keyboard.press("Escape");
+      await expect(page.getByRole("dialog", { name: "切换模型" })).toBeHidden();
+
+      await page.mouse.move(10, 10);
+      await page.screenshot({ path: testInfo.outputPath(`t043-scroll-btn-idle-${scheme}.png`) });
+
+      // 点击静止态按钮直接落底并隐藏。
+      await idleBtn.click();
+      await expect.poll(() => distanceToBottom(scroller)).toBeLessThanOrEqual(2);
+      await expect(scrollBtn).toBeHidden();
+
+      // 新建空白会话也不显示按钮；再切回长对话开始流式运行。
+      await page.getByRole("button", { name: "新建会话" }).click();
+      await expect(scrollBtn).toBeHidden();
+      await page.getByRole("button", { name: /长对话/ }).first().click();
+      await expect.poll(() => distanceToBottom(scroller)).toBeLessThanOrEqual(2);
+
+      const composer = page.getByLabel("输入消息");
+      await composer.fill("继续流式输出");
+      await composer.press("Enter");
+      await expect(transcript.getByText("开始流式回答。")).toBeVisible();
+      await emitParagraphs(page, 4);
+      await expect.poll(() => distanceToBottom(scroller)).toBeLessThanOrEqual(2);
+      await expect(scrollBtn).toBeHidden();
+
+      // 运行中上翻：切换为带呼吸动效的双向下箭头。
+      await scroller.hover();
+      await page.mouse.wheel(0, -700);
+      await expect.poll(() => distanceToBottom(scroller)).toBeGreaterThan(300);
+      await waitForScrollIdle(scroller);
+
+      const runningBtn = page.getByRole("button", { name: "回到底部（正在生成）", exact: true });
+      await expect(runningBtn).toBeVisible();
+      const runningSvg = runningBtn.locator("svg.lucide-chevrons-down.animate-breathe");
+      await expect(runningSvg).toBeVisible();
+      await expect(runningBtn.locator("svg.lucide-arrow-down")).toHaveCount(0);
+
+      // 常规模式下呼吸动画生效；开启 prefers-reduced-motion: reduce 时停掉动画但保留双下箭头。
+      expect(await runningSvg.evaluate((el) => getComputedStyle(el).animationName)).toBe("breathe");
+      await page.emulateMedia({ reducedMotion: "reduce" });
+      await expect(runningSvg).toBeVisible();
+      expect(await runningSvg.evaluate((el) => getComputedStyle(el).animationName)).toBe("none");
+      await page.emulateMedia({ reducedMotion: "no-preference" });
+
+      await page.mouse.move(10, 10);
+      await page.screenshot({ path: testInfo.outputPath(`t043-scroll-btn-running-${scheme}.png`) });
+
+      // 点击运行态按钮落底、隐藏并恢复贴底跟随。
+      await runningBtn.click();
+      await expect.poll(() => distanceToBottom(scroller)).toBeLessThanOrEqual(2);
+      await expect(scrollBtn).toBeHidden();
+      await emitParagraphs(page, 3);
+      await expect.poll(() => distanceToBottom(scroller)).toBeLessThanOrEqual(2);
+      await expect(scrollBtn).toBeHidden();
+
+      // 再次上翻后结束运行：按钮保持可见并切回静态单向下箭头。
+      await scroller.hover();
+      await page.mouse.wheel(0, -700);
+      await expect.poll(() => distanceToBottom(scroller)).toBeGreaterThan(300);
+      await waitForScrollIdle(scroller);
+      await expect(runningBtn).toBeVisible();
+
+      await finishMockRun(page, "run-scroll", "completed");
+      await expect(idleBtn).toBeVisible();
+      await expect(idleBtn.locator("svg.lucide-arrow-down")).toBeVisible();
+      await expect(idleBtn.locator("svg.lucide-chevrons-down")).toHaveCount(0);
+      await expect(idleBtn.locator(".animate-breathe")).toHaveCount(0);
     });
   });
 }
