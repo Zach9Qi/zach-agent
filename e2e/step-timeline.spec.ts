@@ -1466,7 +1466,7 @@ for (const scheme of ["light", "dark"] as const) {
 
       const transcript = page.getByLabel("对话记录");
       const summaryBtn = transcript.getByRole("button", { name: /^已完成 3 步 6\.7s ↑\s*130k ↓\s*14\.6k$/ });
-      // 指标带万级起缩写，悬浮 title 给出精确千分位（T-041）。
+      // 指标带千级起缩写，悬浮 title 给出精确千分位（T-041）。
       await expect(summaryBtn.locator('[data-token-direction="input"]')).toHaveAttribute("title", "上行 129,690");
       await expect(summaryBtn.locator('[data-token-direction="output"]')).toHaveAttribute("title", "下行 14,640");
       await summaryBtn.click();
