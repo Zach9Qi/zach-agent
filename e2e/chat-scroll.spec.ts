@@ -2,6 +2,7 @@ import { expect, test } from "@playwright/test";
 import type { Locator, Page } from "@playwright/test";
 
 import type { ChatMessageDto } from "../src/types/chat";
+import { measureChatLayout } from "./layout-invariants";
 import { emitMockEvent, finishMockRun, installTauriMock } from "./tauri-mock";
 
 // T-042 主画布贴底跟随与 macOS 风格细滚动条：jsdom 不做布局，这里在真实 Chromium 里核对几何量。
@@ -193,13 +194,11 @@ for (const scheme of ["light", "dark"] as const) {
 
       const scroller = chatScroller(page);
       await expect.poll(() => distanceToBottom(scroller)).toBeLessThanOrEqual(2);
-      // 滚到底时输入舱贴住视口底部（sticky bottom-4 留 16px），下方没有空白滚动区。
-      const gapBelowComposer = await scroller.evaluate((el) => {
-        const form = el.querySelector("form");
-        if (!form) throw new Error("缺少输入舱");
-        return el.getBoundingClientRect().bottom - form.getBoundingClientRect().bottom;
-      });
-      expect(gapBelowComposer).toBeLessThanOrEqual(20);
+      // 滚到底时输入舱贴住视口底部（sticky bottom-4 留 16px），下方没有空白滚动区，且无横向溢出。
+      const layout = await measureChatLayout(page);
+      expect(layout.gapBelowComposer).toBeGreaterThanOrEqual(0);
+      expect(layout.gapBelowComposer).toBeLessThanOrEqual(20);
+      expect(layout.horizontalOverflow).toBeLessThanOrEqual(1);
       await page.screenshot({ path: testInfo.outputPath(`t042-collapsed-steps-bottom-${scheme}.png`) });
     });
 

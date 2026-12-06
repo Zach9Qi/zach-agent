@@ -112,6 +112,71 @@ class BriefTest(RepoTestCase):
                      "下一步：接 UI"):
             self.assertIn(want, brief)
 
+    def test_clean_tree_skips_handoff_older_than_head_commit_but_keeps_fresh_or_dirty(self):
+        hf = self.write_handoff("main", "# 交接：main\n- 过期内容：旧分支残留\n")
+        # 干净工作区 + 交接早于 HEAD 提交时间：不注入过期交接正文
+        touch_later(hf, -120)
+        brief_stale = handoff.build_brief(POLICY)
+        self.assertNotIn("## 交接", brief_stale)
+        self.assertNotIn("旧分支残留", brief_stale)
+        # 工作区有未提交已跟踪改动时，即使交接较旧仍照常展示供续作参考
+        (self.repo / "README.md").write_text("半成品\n", encoding="utf-8")
+        brief_dirty = handoff.build_brief(POLICY)
+        self.assertIn("## 交接（.handoffs/main.md）", brief_dirty)
+        self.assertIn("旧分支残留", brief_dirty)
+        # 提交后工作区恢复干净，此时与 HEAD 同秒或晚于 HEAD 的交接仍应展示
+        git_run(self.repo, "commit", "-am", "chore: 提交半成品")
+        head_ts = handoff._head_commit_ts()
+        self.assertIsNotNone(head_ts)
+        os.utime(hf, (head_ts, head_ts))
+        self.assertIn("## 交接（.handoffs/main.md）", handoff.build_brief(POLICY))
+        touch_later(hf, 60)
+        brief_fresh = handoff.build_brief(POLICY)
+        self.assertIn("## 交接（.handoffs/main.md）", brief_fresh)
+        self.assertIn("旧分支残留", brief_fresh)
+        # git 报错或非数值时间戳时 _head_commit_ts 返回 None，且无提交空仓库保守展示交接
+        for fake in (subprocess.CompletedProcess(["git"], 128, "", "bad"), subprocess.CompletedProcess(["git"], 0, "invalid\n", "")):
+            with mock.patch.object(core, "git", return_value=fake):
+                self.assertIsNone(handoff._head_commit_ts())
+        with tempfile.TemporaryDirectory() as empty_tmp:
+            empty_repo = Path(empty_tmp)
+            git_run(empty_repo, "init", "-b", "main")
+            empty_hf = empty_repo / ".handoffs" / "main.md"
+            empty_hf.parent.mkdir()
+            empty_hf.write_text("# 交接\n- 空仓库草稿\n", encoding="utf-8")
+            touch_later(empty_hf, -120)
+            with mock.patch.object(core, "ROOT", empty_repo):
+                self.assertIsNone(handoff._head_commit_ts())
+                brief_empty = handoff.build_brief(POLICY)
+            self.assertIn("## 交接（.handoffs/main.md）", brief_empty)
+            self.assertIn("空仓库草稿", brief_empty)
+        # stat 或读取交接文件触发 OSError 时安全跳过交接段，不中断简报
+        real_stat, real_read = Path.stat, Path.read_text
+        stat_calls = 0
+        read_called = False
+
+        def fail_second_stat(p: Path, *a, **kw):
+            nonlocal stat_calls
+            if p == hf:
+                stat_calls += 1
+                if stat_calls >= 2:  # 第 1 次由 is_file() 触发，第 2 次命中 mtime 读取
+                    raise OSError("gone")
+            return real_stat(p, *a, **kw)
+
+        def fail_hf_read(p: Path, *a, **kw):
+            nonlocal read_called
+            if p == hf:
+                read_called = True
+                raise OSError("denied")
+            return real_read(p, *a, **kw)
+
+        with mock.patch.object(Path, "stat", fail_second_stat):
+            self.assertNotIn("## 交接", handoff.build_brief(POLICY))
+        self.assertGreaterEqual(stat_calls, 2)
+        with mock.patch.object(Path, "read_text", fail_hf_read):
+            self.assertNotIn("## 交接", handoff.build_brief(POLICY))
+        self.assertTrue(read_called)
+
 
 class StopCheckTest(RepoTestCase):
     def test_clean_tree_and_untracked_only_pass(self):

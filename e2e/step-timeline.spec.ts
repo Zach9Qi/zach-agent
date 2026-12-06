@@ -2,6 +2,7 @@ import { expect, test } from "@playwright/test";
 import type { Page } from "@playwright/test";
 
 import type { ChatMessageDto } from "../src/types/chat";
+import { assertChatLayoutInvariants } from "./layout-invariants";
 import { emitMockEvent, finishMockRun, installTauriMock } from "./tauri-mock";
 
 // T-019/T-036 历史步骤与实时按步聚合时间轴的端到端路径；亮/暗两种外观各跑一遍并留存截图供视觉核验。
@@ -206,6 +207,7 @@ for (const scheme of ["light", "dark"] as const) {
       await expect(transcript.getByText("执行失败")).toBeVisible();
       await expect(transcript.getByText("上游拒绝 [REDACTED]")).toBeVisible();
       await settle(page);
+      await assertChatLayoutInvariants(page);
       await page.screenshot({ path: testInfo.outputPath(`t019-capsule-${scheme}.png`) });
 
       await capsule.click();
