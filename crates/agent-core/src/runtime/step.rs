@@ -20,6 +20,18 @@ use super::futures::{NextStreamEvent, race_cancel};
 use super::tool_dispatch::ToolUseSpec;
 use super::trace::{StepTrace, TraceScope};
 
+/// 单步内部阶段控制流：以 `Box` 包装终态结果，避免异步状态机栈帧膨胀并消除 `clippy::result_large_err`。
+pub(super) enum StepFlow<T> {
+    Continue(T),
+    Finish(Box<Result<RunResult, CoreError>>),
+}
+
+impl<T> StepFlow<T> {
+    pub(super) fn finish(terminal: Result<RunResult, CoreError>) -> Self {
+        Self::Finish(Box::new(terminal))
+    }
+}
+
 /// 单轮循环内跨步骤共享的状态载体，减少各阶段辅助函数的参数膨胀。
 pub(super) struct TurnState {
     pub(super) session_id: String,
@@ -191,7 +203,7 @@ impl AgentRuntime {
         request: &TurnRequest,
         cancel: &CancelToken,
         event_sink: &mut F,
-    ) -> Result<TurnState, Result<RunResult, CoreError>>
+    ) -> StepFlow<TurnState>
     where
         F: FnMut(&AgentEvent) + Send,
     {
@@ -207,26 +219,13 @@ impl AgentRuntime {
         .await;
 
         if let Err(err) = validate_turn_request(request) {
-            return Err(
+            return StepFlow::finish(
                 finish_failed(&self.hooks, event_sink, &session_id, total_usage, err).await,
             );
         }
         if cancel.is_cancelled() {
-            return Err(finish_cancelled(
-                &self.hooks,
-                event_sink,
-                session_id,
-                Vec::new(),
-                0,
-                total_usage,
-            )
-            .await);
-        }
-
-        let mut loaded = match race_cancel(cancel, self.storage.load_messages(&session_id)).await {
-            Ok(messages) => messages,
-            Err(CoreError::Cancelled) => {
-                return Err(finish_cancelled(
+            return StepFlow::finish(
+                finish_cancelled(
                     &self.hooks,
                     event_sink,
                     session_id,
@@ -234,10 +233,27 @@ impl AgentRuntime {
                     0,
                     total_usage,
                 )
-                .await);
+                .await,
+            );
+        }
+
+        let mut loaded = match race_cancel(cancel, self.storage.load_messages(&session_id)).await {
+            Ok(messages) => messages,
+            Err(CoreError::Cancelled) => {
+                return StepFlow::finish(
+                    finish_cancelled(
+                        &self.hooks,
+                        event_sink,
+                        session_id,
+                        Vec::new(),
+                        0,
+                        total_usage,
+                    )
+                    .await,
+                );
             }
             Err(err) => {
-                return Err(
+                return StepFlow::finish(
                     finish_failed(&self.hooks, event_sink, &session_id, total_usage, err).await,
                 );
             }
@@ -260,25 +276,22 @@ impl AgentRuntime {
             {
                 Ok(()) => history.extend(request.messages.iter().cloned()),
                 Err(CoreError::Cancelled) => {
-                    return Err(finish_cancelled(
-                        &self.hooks,
-                        event_sink,
-                        session_id,
-                        Vec::new(),
-                        0,
-                        total_usage,
-                    )
-                    .await);
+                    return StepFlow::finish(
+                        finish_cancelled(
+                            &self.hooks,
+                            event_sink,
+                            session_id,
+                            Vec::new(),
+                            0,
+                            total_usage,
+                        )
+                        .await,
+                    );
                 }
                 Err(err) => {
-                    return Err(finish_failed(
-                        &self.hooks,
-                        event_sink,
-                        &session_id,
-                        total_usage,
-                        err,
-                    )
-                    .await);
+                    return StepFlow::finish(
+                        finish_failed(&self.hooks, event_sink, &session_id, total_usage, err).await,
+                    );
                 }
             }
         }
@@ -290,7 +303,7 @@ impl AgentRuntime {
             session_id: session_id.clone(),
             turn_seq,
         };
-        Ok(TurnState {
+        StepFlow::Continue(TurnState {
             session_id,
             total_usage,
             turn_messages: Vec::new(),
@@ -310,7 +323,7 @@ impl AgentRuntime {
         step: &mut StepTrace,
         cancel: &CancelToken,
         event_sink: &mut F,
-    ) -> Result<ModelRequest, Result<RunResult, CoreError>>
+    ) -> StepFlow<ModelRequest>
     where
         F: FnMut(&AgentEvent) + Send,
     {
@@ -329,9 +342,10 @@ impl AgentRuntime {
         {
             Ok(prepared) => prepared,
             Err(err) => {
-                return Err(self
-                    .abort_step_and_finish(state, step, err, event_sink)
-                    .await);
+                return StepFlow::finish(
+                    self.abort_step_and_finish(state, step, err, event_sink)
+                        .await,
+                );
             }
         };
 
@@ -353,16 +367,17 @@ impl AgentRuntime {
             )
             .await
             {
-                return Err(self
-                    .abort_step_and_finish(state, step, err, event_sink)
-                    .await);
+                return StepFlow::finish(
+                    self.abort_step_and_finish(state, step, err, event_sink)
+                        .await,
+                );
             }
         }
 
         if !model_request.model.trim().is_empty() {
             step.observe_model(&model_request.model);
         }
-        Ok(model_request)
+        StepFlow::Continue(model_request)
     }
 
     /// 发起模型流式调用、逐事件累加并广播 `ModelStream`，完成后发出 `ModelCompleted`。
@@ -373,7 +388,7 @@ impl AgentRuntime {
         step: &mut StepTrace,
         cancel: &CancelToken,
         event_sink: &mut F,
-    ) -> Result<ModelResponse, Result<RunResult, CoreError>>
+    ) -> StepFlow<ModelResponse>
     where
         F: FnMut(&AgentEvent) + Send,
     {
@@ -383,9 +398,10 @@ impl AgentRuntime {
                 Ok(stream) => stream,
                 Err(err) => {
                     step.finish_model_call();
-                    return Err(self
-                        .abort_step_and_finish(state, step, err, event_sink)
-                        .await);
+                    return StepFlow::finish(
+                        self.abort_step_and_finish(state, step, err, event_sink)
+                            .await,
+                    );
                 }
             };
 
@@ -402,9 +418,10 @@ impl AgentRuntime {
                 Ok(Some(event)) => {
                     if let Err(err) = acc.push(&event) {
                         step.finish_model_call();
-                        return Err(self
-                            .abort_step_and_finish(state, step, err, event_sink)
-                            .await);
+                        return StepFlow::finish(
+                            self.abort_step_and_finish(state, step, err, event_sink)
+                                .await,
+                        );
                     }
                     step.observe_stream_event(&event);
                     emit_event(
@@ -421,9 +438,10 @@ impl AgentRuntime {
                 Ok(None) => break,
                 Err(err) => {
                     step.finish_model_call();
-                    return Err(self
-                        .abort_step_and_finish(state, step, err, event_sink)
-                        .await);
+                    return StepFlow::finish(
+                        self.abort_step_and_finish(state, step, err, event_sink)
+                            .await,
+                    );
                 }
             }
         }
@@ -432,9 +450,10 @@ impl AgentRuntime {
             Ok(response) => response,
             Err(err) => {
                 step.finish_model_call();
-                return Err(self
-                    .abort_step_and_finish(state, step, err, event_sink)
-                    .await);
+                return StepFlow::finish(
+                    self.abort_step_and_finish(state, step, err, event_sink)
+                        .await,
+                );
             }
         };
 
@@ -454,7 +473,7 @@ impl AgentRuntime {
             },
         )
         .await;
-        Ok(response)
+        StepFlow::Continue(response)
     }
 
     /// 非 `ToolUse` 或无工具调用的终步收口：补齐未执行工具配对、落盘消息与 Trace 后发出 `RunFinished(Completed)`。

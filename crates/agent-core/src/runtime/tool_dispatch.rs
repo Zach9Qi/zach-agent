@@ -15,7 +15,7 @@ use crate::spi::{ProgressQueue, Tool, ToolCallContext, ToolProgress};
 use super::AgentRuntime;
 use super::defaults::make_stored_batch;
 use super::futures::{DriveOutcome, DriveStep, ToolDrive, race_cancel};
-use super::step::{TurnState, emit_event, finish_cancelled};
+use super::step::{StepFlow, TurnState, emit_event, finish_cancelled};
 use super::tool_approval::{ApprovalGateOutcome, evaluate_before_tool};
 use super::trace::{StepTrace, duration_to_ms};
 
@@ -78,7 +78,7 @@ enum SingleToolOutcome {
 
 impl AgentRuntime {
     /// 串行执行本步全部工具调用，在步末原子落盘 `[Assistant(ToolUse×N), Tool(ToolResult×N)]`。
-    /// 返回 `Ok(())` 表示进入下一步，返回 `Err(terminal)` 表示本轮已终态收口。
+    /// 返回 `StepFlow::Continue(())` 表示进入下一步，返回 `StepFlow::Finish(terminal)` 表示本轮已终态收口。
     pub(super) async fn execute_tool_step<F>(
         &self,
         state: &mut TurnState,
@@ -87,7 +87,7 @@ impl AgentRuntime {
         tool_uses: &[ToolUseSpec],
         cancel: &CancelToken,
         event_sink: &mut F,
-    ) -> Result<(), Result<RunResult, CoreError>>
+    ) -> StepFlow<()>
     where
         F: FnMut(&AgentEvent) + Send,
     {
@@ -127,14 +127,16 @@ impl AgentRuntime {
                     .await;
                     self.record_aborted_step(&state.scope, step, Some(&err))
                         .await;
-                    return Err(state.finish_failed(&self.hooks, event_sink, err).await);
+                    return StepFlow::finish(
+                        state.finish_failed(&self.hooks, event_sink, err).await,
+                    );
                 }
             }
         }
 
         if cancelled_in_tools || cancel.is_cancelled() {
-            return Err(self
-                .finalize_cancelled_tool_step(
+            return StepFlow::finish(
+                self.finalize_cancelled_tool_step(
                     state,
                     step,
                     assistant_message,
@@ -142,7 +144,8 @@ impl AgentRuntime {
                     tool_result_blocks,
                     event_sink,
                 )
-                .await);
+                .await,
+            );
         }
 
         self.commit_tool_step(
@@ -426,7 +429,7 @@ impl AgentRuntime {
         assistant_message: Message,
         tool_result_blocks: Vec<ContentBlock>,
         event_sink: &mut F,
-    ) -> Result<(), Result<RunResult, CoreError>>
+    ) -> StepFlow<()>
     where
         F: FnMut(&AgentEvent) + Send,
     {
@@ -443,17 +446,21 @@ impl AgentRuntime {
         {
             Ok(()) => {}
             Err(CoreError::Cancelled) => {
-                return Err(finish_cancelled(
-                    &self.hooks,
-                    event_sink,
-                    state.session_id.clone(),
-                    std::mem::take(&mut state.turn_messages),
-                    state.steps_completed,
-                    state.total_usage,
-                )
-                .await);
+                return StepFlow::finish(
+                    finish_cancelled(
+                        &self.hooks,
+                        event_sink,
+                        state.session_id.clone(),
+                        std::mem::take(&mut state.turn_messages),
+                        state.steps_completed,
+                        state.total_usage,
+                    )
+                    .await,
+                );
             }
-            Err(err) => return Err(state.finish_failed(&self.hooks, event_sink, err).await),
+            Err(err) => {
+                return StepFlow::finish(state.finish_failed(&self.hooks, event_sink, err).await);
+            }
         }
         state.history.push(assistant_message.clone());
         state.history.push(tool_message.clone());
@@ -464,20 +471,24 @@ impl AgentRuntime {
         let step_finished = match self.commit_step_trace(&state.scope, step).await {
             Ok(event) => event,
             Err(CoreError::Cancelled) => {
-                return Err(finish_cancelled(
-                    &self.hooks,
-                    event_sink,
-                    state.session_id.clone(),
-                    std::mem::take(&mut state.turn_messages),
-                    state.steps_completed,
-                    state.total_usage,
-                )
-                .await);
+                return StepFlow::finish(
+                    finish_cancelled(
+                        &self.hooks,
+                        event_sink,
+                        state.session_id.clone(),
+                        std::mem::take(&mut state.turn_messages),
+                        state.steps_completed,
+                        state.total_usage,
+                    )
+                    .await,
+                );
             }
-            Err(err) => return Err(state.finish_failed(&self.hooks, event_sink, err).await),
+            Err(err) => {
+                return StepFlow::finish(state.finish_failed(&self.hooks, event_sink, err).await);
+            }
         };
         emit_event(&self.hooks, event_sink, step_finished).await;
-        Ok(())
+        StepFlow::Continue(())
     }
 
     /// 当某步前序工具已成功执行、但后续工具遇到非取消宿主错误时，尽力将配对完整的

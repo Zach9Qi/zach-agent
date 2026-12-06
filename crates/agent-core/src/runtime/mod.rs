@@ -23,7 +23,7 @@ use crate::spi::{ApprovalHandler, BoxFuture, Context, Hook, ModelProvider, Stora
 
 pub use defaults::{NoopStorage, PassThroughContext};
 
-use step::emit_event;
+use step::{StepFlow, emit_event};
 use tool_dispatch::extract_tool_uses;
 use trace::StepTrace;
 
@@ -186,8 +186,8 @@ impl AgentRuntime {
             .init_turn_state(&request, &cancel, &mut event_sink)
             .await
         {
-            Ok(state) => state,
-            Err(terminal) => return terminal,
+            StepFlow::Continue(state) => state,
+            StepFlow::Finish(terminal) => return *terminal,
         };
 
         let limit = request.max_steps.map_or(u32::MAX, NonZeroU32::get);
@@ -218,8 +218,8 @@ impl AgentRuntime {
                 .prepare_model_request(&request, &state, &mut step, &cancel, &mut event_sink)
                 .await
             {
-                Ok(model_request) => model_request,
-                Err(terminal) => return terminal,
+                StepFlow::Continue(model_request) => model_request,
+                StepFlow::Finish(terminal) => return *terminal,
             };
 
             let response = match self
@@ -232,8 +232,8 @@ impl AgentRuntime {
                 )
                 .await
             {
-                Ok(response) => response,
-                Err(terminal) => return terminal,
+                StepFlow::Continue(response) => response,
+                StepFlow::Finish(terminal) => return *terminal,
             };
 
             let assistant_message = Message {
@@ -255,7 +255,7 @@ impl AgentRuntime {
                     .await;
             }
 
-            if let Err(terminal) = self
+            if let StepFlow::Finish(terminal) = self
                 .execute_tool_step(
                     &mut state,
                     &mut step,
@@ -266,7 +266,7 @@ impl AgentRuntime {
                 )
                 .await
             {
-                return terminal;
+                return *terminal;
             }
         }
 
