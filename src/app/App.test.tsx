@@ -2174,9 +2174,53 @@ describe("App 桌面工作台：跨平台窗口、设置、流式对话与多会
     expect(screen.getAllByText("最终整理答复")).toHaveLength(1);
     const finalNode = screen.getByText("最终整理答复");
     expect(finalNode.closest("[data-step-timeline]")).toBeNull();
+
+    // 第 2 轮：验证流中用户手动切换外层与单步后，run_finished(completed) 尊重用户选择不被抢夺，
+    // 且实时 message.content 按 "\n\n" 同步（后续 thinking_delta 期间不误回落“正在思考”，失败时也不误现“本次回复未完成”）。
+    await userEvent.type(screen.getByLabelText("输入消息"), "第二轮手动切换测试{enter}");
+    await waitFor(() => {
+      expect(harness.channels.has("run-2")).toBe(true);
+    });
+    const base2 = { sessionId: "sess-1", runId: "run-2" };
+    harness.emit("run-2", { ...base2, seq: 0, type: "step_started", stepIndex: 0 });
+    harness.emit("run-2", { ...base2, seq: 1, type: "text_delta", stepIndex: 0, blockIndex: 0, delta: "手动轮段一" });
+    harness.emit("run-2", { ...base2, seq: 2, type: "text_delta", stepIndex: 0, blockIndex: 1, delta: "手动轮段二" });
+    harness.emit("run-2", { ...base2, seq: 3, type: "thinking_delta", stepIndex: 0, blockIndex: 2, delta: "继续推理" });
+    // message.content 已同步为非空（"手动轮段一\n\n手动轮段二"），状态条保持“正在生成”而非“正在思考”。
+    expect(screen.getByRole("status")).toHaveTextContent("正在生成");
+
+    const liveOuter = within(screen.getByRole("status")).getByRole("button", { name: /正在生成/ });
+    await userEvent.click(liveOuter);
+    expect(liveOuter).toHaveAttribute("aria-expanded", "false");
+    await userEvent.click(liveOuter);
+    expect(liveOuter).toHaveAttribute("aria-expanded", "true");
+
+    harness.emit("run-2", {
+      ...base2,
+      seq: 4,
+      type: "step_finished",
+      stepIndex: 0,
+      durationMs: 150,
+      usage: { inputTokens: 20, outputTokens: 10 },
+      stopReason: { kind: "end_turn" },
+      model: "claude-sonnet-4-5",
+    });
+    harness.emit("run-2", {
+      ...base2,
+      seq: 5,
+      type: "run_finished",
+      outcome: "completed",
+      usage: { inputTokens: 20, outputTokens: 10 },
+    });
+
+    const manualSummary = await screen.findByRole("button", { name: /已完成 1 步 · 150ms · 30 tokens/ });
+    expect(manualSummary).toHaveAttribute("aria-expanded", "true");
+    // 底部正文以 "\n\n" 分为两段渲染且时间轴内不重复。
+    expect(screen.getAllByText("手动轮段一")).toHaveLength(1);
+    expect(screen.getAllByText("手动轮段二")).toHaveLength(1);
   });
 
-  it("T-036 mergeDetailWithTerminal 对磁盘 fallback_step 去重，并补齐断流取消前未落盘正文/思考与错误", async () => {
+  it("T-036 mergeDetailWithTerminal 对磁盘 fallback_step 去重并恢复异常/中止步态，补齐断流失败前正文/加密推理并同步 content", async () => {
     const now = Date.now();
     const otherSession: SessionSummaryDto = {
       id: "sess-other",
@@ -2225,13 +2269,24 @@ describe("App 桌面工作台：跨平台窗口、设置、流式对话与多会
     harness.emit("run-1", {
       ...base1,
       seq: 4,
+      type: "tool_call_finished",
+      stepIndex: 0,
+      toolUseId: "tu-fb",
+      toolName: "file_read",
+      output: { content: [{ type: "text", text: "1| ok" }], isError: false },
+      durationMs: 6,
+    });
+    harness.emit("run-1", {
+      ...base1,
+      seq: 5,
       type: "run_finished",
       outcome: "failed",
       usage: { inputTokens: 10, outputTokens: 5 },
       error: { code: "STORAGE_ERROR", message: "Trace 写入失败", retryable: false },
     });
 
-    // 模拟磁盘 get_session_detail 返回 id 为 ":step" 的 fallback_step（保留磁盘脱敏结果）。
+    // 模拟磁盘 get_session_detail 返回 id 为 ":step" 的 fallback_step（append_messages 含工具结果已落盘，
+    // 但 append_traces 失败导致硬编码 status: "completed"，合并必须恢复 failed 步态以展示步骤报错）。
     harness.messagesBySession.set("sess-1", [
       { id: "u-fb", role: "user", content: "场景一兜底去重" },
       {
@@ -2250,6 +2305,7 @@ describe("App 桌面工作台：跨平台窗口、设置、流式对话与多会
                 toolUseId: "tu-fb",
                 toolName: "file_read",
                 arguments: { path: "a.rs", api_key: "[REDACTED]" },
+                output: { content: [{ type: "text", text: "1| ok" }], isError: false },
                 status: "completed",
               },
             ],
@@ -2261,56 +2317,209 @@ describe("App 桌面工作台：跨平台窗口、设置、流式对话与多会
 
     await userEvent.click(screen.getByRole("button", { name: /^场景一兜底去重/ }));
     expect(await screen.findByRole("alert")).toHaveTextContent("Trace 写入失败");
-    // 去重后只渲染 1 步（绝不把 run-1:step:0 重复追加成第 2 步），并保留磁盘脱敏思考与正文。
+    // 去重后只渲染 1 步（绝不把 run-1:step:0 重复追加成第 2 步），恢复 failed 步态使时间轴内可见“执行失败”+错误原因，
+    // 并保留磁盘脱敏思考与正文。
     expect(document.querySelectorAll("[data-timeline-step]")).toHaveLength(1);
     expect(screen.getByText("磁盘正文")).toBeVisible();
     expect(screen.getByRole("button", { name: /推理 磁盘脱敏思考 \[REDACTED\]/ })).toBeVisible();
+    const fallbackTimeline = document.querySelector("[data-step-timeline]") as HTMLElement;
+    expect(within(fallbackTimeline).getByText("执行失败")).toBeVisible();
+    expect(within(fallbackTimeline).getByText("Trace 写入失败")).toBeVisible();
 
-    // 场景二：新建第 2 个后台会话，MessageStop 前取消，磁盘仅有无 text/thinking 的残缺 TraceEntry。
+    // 场景一b：后台工具执行中被取消且未落 Trace（磁盘产出无出参 fallback_step），切回后工具恢复 cancelled 显示“已中止”。
     await userEvent.click(screen.getByRole("button", { name: "新建会话" }));
-    await userEvent.type(screen.getByLabelText("输入消息"), "场景二断流补全{enter}");
+    await userEvent.type(screen.getByLabelText("输入消息"), "场景一b取消兜底{enter}");
     await waitFor(() => {
       expect(harness.channels.has("run-2")).toBe(true);
     });
     await userEvent.click(screen.getByRole("button", { name: "其他会话" }));
     await screen.findByText("hello");
 
-    const base2 = { sessionId: "sess-2", runId: "run-2" };
-    harness.emit("run-2", { ...base2, seq: 0, type: "step_started", stepIndex: 0 });
-    harness.emit("run-2", { ...base2, seq: 1, type: "thinking_delta", stepIndex: 0, blockIndex: 0, delta: "断流前推理" });
-    harness.emit("run-2", { ...base2, seq: 2, type: "redacted_thinking", stepIndex: 0, blockIndex: 1 });
-    harness.emit("run-2", { ...base2, seq: 3, type: "text_delta", stepIndex: 0, blockIndex: 0, delta: "断流前已流出正文" });
+    const base1b = { sessionId: "sess-2", runId: "run-2" };
+    harness.emit("run-2", { ...base1b, seq: 0, type: "step_started", stepIndex: 0 });
     harness.emit("run-2", {
-      ...base2,
-      seq: 4,
+      ...base1b,
+      seq: 1,
+      type: "tool_call_started",
+      stepIndex: 0,
+      toolUseId: "tu-cut",
+      toolName: "terminal_exec",
+      arguments: { command: "sleep 60" },
+    });
+    harness.emit("run-2", {
+      ...base1b,
+      seq: 2,
       type: "run_finished",
       outcome: "cancelled",
-      usage: { inputTokens: 12, outputTokens: 4 },
+      usage: { inputTokens: 8, outputTokens: 1 },
     });
-
     harness.messagesBySession.set("sess-2", [
-      { id: "u-cut", role: "user", content: "场景二断流补全" },
+      { id: "u-cut-fb", role: "user", content: "场景一b取消兜底" },
       {
-        id: "run-2:step:0",
+        id: "m-cut-fb",
         role: "assistant",
         content: "",
-        status: "cancelled",
+        status: "completed",
         steps: [
           {
-            id: "run-2:step:0",
+            id: "m-cut-fb:step",
+            stepIndex: 0,
+            toolCalls: [
+              {
+                toolUseId: "tu-cut",
+                toolName: "terminal_exec",
+                arguments: { command: "sleep 60", api_key: "[REDACTED]" },
+                status: "completed",
+              },
+            ],
+            status: "completed",
+          },
+        ],
+      },
+    ]);
+
+    await userEvent.click(screen.getByRole("button", { name: /^场景一b取消兜底/ }));
+    expect(await screen.findByText("已停止生成")).toBeVisible();
+    expect(document.querySelectorAll("[data-timeline-step]")).toHaveLength(1);
+    const cancelTimeline = document.querySelector("[data-step-timeline]") as HTMLElement;
+    expect(within(cancelTimeline).getByText("已中止", { selector: "p" })).toHaveClass("text-fg-secondary");
+
+    // 场景二：新建第 3 个后台会话，MessageStop 前断流失败，磁盘返回空 content 与无 text/thinking 的残缺 TraceEntry。
+    await userEvent.click(screen.getByRole("button", { name: "新建会话" }));
+    await userEvent.type(screen.getByLabelText("输入消息"), "场景二断流补全{enter}");
+    await waitFor(() => {
+      expect(harness.channels.has("run-3")).toBe(true);
+    });
+    await userEvent.click(screen.getByRole("button", { name: "其他会话" }));
+    await screen.findByText("hello");
+
+    const base2 = { sessionId: "sess-3", runId: "run-3" };
+    harness.emit("run-3", { ...base2, seq: 0, type: "step_started", stepIndex: 0 });
+    harness.emit("run-3", { ...base2, seq: 1, type: "thinking_delta", stepIndex: 0, blockIndex: 0, delta: "断流前推理" });
+    harness.emit("run-3", { ...base2, seq: 2, type: "redacted_thinking", stepIndex: 0, blockIndex: 1 });
+    harness.emit("run-3", { ...base2, seq: 3, type: "text_delta", stepIndex: 0, blockIndex: 0, delta: "断流前段一" });
+    harness.emit("run-3", { ...base2, seq: 4, type: "text_delta", stepIndex: 0, blockIndex: 1, delta: "断流前段二" });
+    harness.emit("run-3", {
+      ...base2,
+      seq: 5,
+      type: "run_finished",
+      outcome: "failed",
+      usage: { inputTokens: 12, outputTokens: 4 },
+      error: { code: "PROVIDER_ERROR", message: "流式连接中断", retryable: true },
+    });
+
+    harness.messagesBySession.set("sess-3", [
+      { id: "u-cut", role: "user", content: "场景二断流补全" },
+      {
+        id: "run-3:step:0",
+        role: "assistant",
+        content: "",
+        status: "failed",
+        steps: [
+          {
+            id: "run-3:step:0",
             stepIndex: 0,
             durationMs: 250,
             toolCalls: [],
-            status: "cancelled",
+            status: "failed",
           },
         ],
       },
     ]);
 
     await userEvent.click(screen.getByRole("button", { name: /^场景二断流补全/ }));
-    expect(await screen.findByText("断流前已流出正文")).toBeVisible();
-    expect(screen.getByRole("button", { name: /推理 断流前推理/ })).toBeVisible();
-    expect(screen.getByText("已停止生成")).toBeVisible();
+    expect(await screen.findByText("断流前段一")).toBeVisible();
+    expect(screen.getByText("断流前段二")).toBeVisible();
+    // mergeDetailWithTerminal 必须同步更新 message.content，失败态不得误渲染“本次回复未完成”。
+    expect(screen.queryByText("本次回复未完成")).toBeNull();
+    // 展开推理行验证 hasRedactedThinking 已从快照完整恢复。
+    await userEvent.click(screen.getByRole("button", { name: /推理 断流前推理/ }));
+    expect(screen.getByRole("region", { name: "推理与 Token 详情" })).toHaveTextContent(
+      "部分推理内容已由模型加密，无法查看",
+    );
+  });
+
+  it("T-036 跨会话 approval_requested 不抢当前会话焦点，切回被手动收折的后台会话时穿透折叠并聚焦拒绝", async () => {
+    const now = Date.now();
+    const fgSession: SessionSummaryDto = {
+      id: "sess-fg",
+      title: "前台输入会话",
+      model: "claude-sonnet-4-5",
+      createdAtMs: now - 10_000,
+      updatedAtMs: now - 5_000,
+      isActive: false,
+    };
+    const harness = setupDesktopMock({
+      platform: "windows",
+      apiKeyConfigured: true,
+      initialSessions: [fgSession],
+      initialMessages: {
+        "sess-fg": [
+          { id: "fg-u1", role: "user", content: "前台问题" },
+          { id: "fg-a1", role: "assistant", content: "前台回复", status: "completed" },
+        ],
+      },
+    });
+    render(<App />);
+
+    await screen.findByText("前台回复");
+    await userEvent.click(screen.getByRole("button", { name: "新建会话" }));
+    await userEvent.type(screen.getByLabelText("输入消息"), "后台待审批任务{enter}");
+    await waitFor(() => {
+      expect(harness.channels.has("run-1")).toBe(true);
+    });
+    const base = { sessionId: "sess-1", runId: "run-1" };
+    harness.emit("run-1", { ...base, seq: 0, type: "step_started", stepIndex: 0 });
+    harness.emit("run-1", { ...base, seq: 1, type: "thinking_delta", stepIndex: 0, blockIndex: 0, delta: "检查文件" });
+
+    // 先在后台会话手动收折外层时间轴与第 1 步，再切去前台会话并聚焦输入框。
+    await userEvent.click(screen.getByRole("button", { name: "第 1 步" }));
+    const outerBeforeSwitch = within(screen.getByRole("status")).getByRole("button", { name: /正在思考/ });
+    await userEvent.click(outerBeforeSwitch);
+    expect(outerBeforeSwitch).toHaveAttribute("aria-expanded", "false");
+
+    await userEvent.click(screen.getByRole("button", { name: "前台输入会话" }));
+    await screen.findByText("前台回复");
+    const composer = screen.getByLabelText("输入消息");
+    await userEvent.click(composer);
+    expect(composer).toHaveFocus();
+
+    // 后台会话触发审批请求：不得抢走前台输入框焦点，也不得在前台渲染审批卡。
+    harness.emit("run-1", {
+      ...base,
+      seq: 2,
+      type: "tool_call_started",
+      stepIndex: 0,
+      toolUseId: "tu-cross",
+      toolName: "terminal_exec",
+      arguments: { command: "cargo test" },
+    });
+    harness.emit("run-1", {
+      ...base,
+      seq: 3,
+      type: "approval_requested",
+      stepIndex: 0,
+      toolUseId: "tu-cross",
+      toolName: "terminal_exec",
+      arguments: { command: "cargo test" },
+      reason: "需要审批终端命令",
+      riskLevel: "medium",
+    });
+    expect(composer).toHaveFocus();
+    expect(document.querySelector('[data-approval-card="tu-cross"]')).toBeNull();
+
+    // 切回后台会话：尽管先前手动收折过外层与第 1 步，待审批卡仍穿透折叠并自动聚焦“拒绝”。
+    await userEvent.click(screen.getByRole("button", { name: /^后台待审批任务/ }));
+    const step0 = document.querySelector('[data-timeline-step="run-1:step:0"]') as HTMLElement;
+    expect(step0).not.toBeNull();
+    const card = step0.querySelector('[data-approval-card="tu-cross"]') as HTMLElement;
+    expect(card).not.toBeNull();
+    expect(within(card).getByRole("button", { name: "拒绝" })).toHaveFocus();
+    expect(within(screen.getByRole("status")).getByRole("button", { name: /正在运行 cargo test/ })).toHaveAttribute(
+      "aria-expanded",
+      "true",
+    );
+    expect(screen.getByRole("button", { name: "第 1 步" })).toHaveAttribute("aria-expanded", "true");
   });
 });
 

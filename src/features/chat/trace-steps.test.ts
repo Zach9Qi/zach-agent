@@ -601,6 +601,31 @@ describe("T-036 按步文本归并、步头格式化、收尾步判定、审批�
         }),
       ).toEqual({ closingStepId: null, closingText: null });
     }
+
+    // 7) 末步正文为空串/缺失，或回合 completed 但末步状态非 completed，均不得铺底。
+    expect(
+      resolveTurnPresentation({
+        content: "",
+        status: "completed",
+        steps: [{ id: "r:step:0", stepIndex: 0, text: "", toolCalls: [], status: "completed" }],
+      }),
+    ).toEqual({ closingStepId: null, closingText: null });
+    expect(
+      resolveTurnPresentation({
+        content: "旧文案",
+        status: "completed",
+        steps: [{ id: "r:step:0", stepIndex: 0, toolCalls: [], status: "completed" }],
+      }),
+    ).toEqual({ closingStepId: null, closingText: null });
+    for (const stepStatus of ["failed", "cancelled", "running"] as const) {
+      expect(
+        resolveTurnPresentation({
+          content: "异常末步正文",
+          status: "completed",
+          steps: [{ id: "r:step:0", stepIndex: 0, text: "异常末步正文", toolCalls: [], status: stepStatus }],
+        }),
+      ).toEqual({ closingStepId: null, closingText: null });
+    }
   });
 
   it("buildStepRows 在步内存在可见正文时不为无推理无工具步多生 model 占位，隐藏收尾正文时保留 model 行", () => {
@@ -682,8 +707,52 @@ describe("T-036 按步文本归并、步头格式化、收尾步判定、审批�
       thinkingText: "磁盘脱敏思考 [REDACTED]",
       text: "磁盘正文",
       error: "Trace 写盘失败",
+      status: "failed",
     });
     expect(mergedFallback[0]?.toolCalls[0]?.arguments).toEqual({ api_key: "[REDACTED]" });
+
+    // 场景 1b：append_messages 落盘但运行中取消跳过写 Trace -> 恢复 fallback_step 为 cancelled 且无出参工具恢复为 cancelled。
+    const diskCancelFallback: TraceStepDto[] = [
+      {
+        id: "m-cancel:step",
+        stepIndex: 0,
+        toolCalls: [
+          {
+            toolUseId: "tu-done",
+            toolName: "file_read",
+            arguments: { path: "a.rs" },
+            output: { content: [{ type: "text", text: "1| ok" }], isError: false },
+            status: "completed",
+          },
+          {
+            toolUseId: "tu-cut",
+            toolName: "terminal_exec",
+            arguments: { command: "sleep 60", api_key: "[REDACTED]" },
+            status: "completed",
+          },
+        ],
+        status: "completed",
+      },
+    ];
+    const snapCancelFallback: TraceStepDto[] = [
+      {
+        id: "run-c:step:0",
+        stepIndex: 0,
+        toolCalls: [
+          { toolUseId: "tu-done", toolName: "file_read", arguments: { path: "a.rs" }, status: "completed" },
+          { toolUseId: "tu-cut", toolName: "terminal_exec", arguments: { command: "sleep 60" }, status: "cancelled" },
+        ],
+        status: "cancelled",
+      },
+    ];
+    const mergedCancel = mergeTerminalSteps(diskCancelFallback, snapCancelFallback);
+    expect(mergedCancel).toHaveLength(1);
+    expect(mergedCancel[0]?.status).toBe("cancelled");
+    expect(mergedCancel[0]?.toolCalls.map((call) => [call.toolUseId, call.status])).toEqual([
+      ["tu-done", "completed"],
+      ["tu-cut", "cancelled"],
+    ]);
+    expect(mergedCancel[0]?.toolCalls[1]?.arguments).toEqual({ command: "sleep 60", api_key: "[REDACTED]" });
 
     // 场景 2：MessageStop 前断流/取消 -> 磁盘有残缺 TraceEntry，快照补齐 text/thinkingText/hasRedactedThinking 与尾部未落盘步。
     const diskPartial: TraceStepDto[] = [

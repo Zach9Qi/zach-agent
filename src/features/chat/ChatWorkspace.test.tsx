@@ -977,4 +977,59 @@ describe("ChatWorkspace 键盘交互、流式状态与安全渲染", () => {
     expect(within(orphanCard).getByRole("button", { name: "拒绝" })).toHaveFocus();
     expect(within(stepNew).getByRole("button", { name: "拒绝" })).not.toHaveFocus();
   });
+
+  it("T-036 历史 max_steps_exceeded（全部步骤均为 completed）透传 status 保持外层与末步/含错工具步展开且不铺底", () => {
+    renderWorkspace({
+      messages: [
+        { id: "u-max", role: "user", content: "循环排查" },
+        {
+          id: "a-max",
+          role: "assistant",
+          content: "步 1 文本\n\n步 2 文本\n\n步 3 末步文本",
+          status: "max_steps_exceeded",
+          steps: [
+            {
+              id: "r-max:step:0",
+              stepIndex: 0,
+              text: "步 1 文本",
+              toolCalls: [{ toolUseId: "t0", toolName: "file_read", arguments: { path: "a.rs" }, status: "completed" }],
+              status: "completed",
+            },
+            {
+              id: "r-max:step:1",
+              stepIndex: 1,
+              text: "步 2 文本",
+              toolCalls: [
+                {
+                  toolUseId: "t1",
+                  toolName: "terminal_exec",
+                  arguments: { command: "cargo test" },
+                  output: { content: [{ type: "text", text: "exit_code: 1" }], isError: true },
+                  status: "error",
+                },
+              ],
+              status: "completed",
+            },
+            {
+              id: "r-max:step:2",
+              stepIndex: 2,
+              text: "步 3 末步文本",
+              toolCalls: [],
+              status: "completed",
+            },
+          ],
+        },
+      ],
+    });
+
+    // 若 ChatWorkspace 未透传 status={message.status}，StepTimeline 会误按全 completed 步骤收折。
+    expect(screen.getByRole("button", { name: /^已达步数上限 3 步/ })).toHaveAttribute("aria-expanded", "true");
+    expect(screen.getByRole("button", { name: "第 1 步" })).toHaveAttribute("aria-expanded", "false");
+    expect(screen.getByRole("button", { name: "第 2 步" })).toHaveAttribute("aria-expanded", "true");
+    expect(screen.getByRole("button", { name: "第 3 步" })).toHaveAttribute("aria-expanded", "true");
+    // 末步正文保留在时间轴第 3 步内，不得作为底部最终答复铺出。
+    const step3Text = screen.getByText("步 3 末步文本");
+    expect(step3Text.closest('[data-timeline-step="r-max:step:2"]')).not.toBeNull();
+    expect(screen.getByText("已达到单轮最大步数上限")).toBeVisible();
+  });
 });

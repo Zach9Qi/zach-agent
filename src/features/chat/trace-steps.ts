@@ -420,6 +420,7 @@ export function mergeTerminalSteps(
     matchedDiskIndices.add(diskIndex);
     const disk = merged[diskIndex];
     if (!disk) continue;
+    const isDiskFallback = disk.id.endsWith(":step") && !CANONICAL_STEP_ID_RE.test(disk.id);
     const next: TraceStepDto = { ...disk };
     if (next.text === undefined && snap.text !== undefined) {
       next.text = snap.text;
@@ -432,6 +433,29 @@ export function mergeTerminalSteps(
     }
     if (next.error === undefined && snap.error !== undefined) {
       next.error = snap.error;
+    }
+    // 磁盘无 Trace 的兜底步（id 以 ":step" 结尾）在投影期硬编码了 completed 状态，
+    // 合并异常/取消快照时须恢复真实步态与无出参工具的 cancelled/error 状态，防止报错与中止信息被吞掉。
+    if (isDiskFallback) {
+      if (snap.status !== "completed") {
+        next.status = snap.status;
+      }
+      if (disk.toolCalls.length > 0 && snap.toolCalls.length > 0) {
+        next.toolCalls = disk.toolCalls.map((call) => {
+          if (call.output !== undefined) return call;
+          const snapCall = snap.toolCalls.find((candidate) => candidate.toolUseId === call.toolUseId);
+          if (!snapCall || (snapCall.status !== "cancelled" && snapCall.status !== "error")) {
+            return call;
+          }
+          return {
+            ...call,
+            status: snapCall.status,
+            ...(snapCall.status === "error" && snapCall.output !== undefined
+              ? { output: snapCall.output }
+              : {}),
+          };
+        });
+      }
     }
     merged[diskIndex] = next;
   }

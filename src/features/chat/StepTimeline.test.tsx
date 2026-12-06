@@ -808,7 +808,32 @@ describe("StepTimeline", () => {
     expect(stepLocked).toHaveAttribute("aria-expanded", "true");
     expect(screen.getByRole("button", { name: "拒绝" })).toBeVisible();
 
-    // 审批裁决完成解除锁定：恢复先前手动收折状态（未被锁定期点击翻转）。
+    // 进入 submitting 状态等待 resolve_approval：外层与所属步保持穿透锁定、按钮置灰且点击折叠仍被忽略。
+    const submittingCard: ApprovalCardItem = {
+      ...pendingCard,
+      status: "submitting",
+      submittedDecision: "once",
+    };
+    rerender(
+      <StepTimeline
+        running
+        status="streaming"
+        steps={[step0]}
+        summary="正在运行 cargo test"
+        approvalsByStepId={new Map([[step0.id, [submittingCard]]])}
+        latestPendingApprovalKey={null}
+        onResolveApproval={onResolve}
+      />,
+    );
+    expect(screen.getByRole("button", { name: /正在运行 cargo test/ })).toHaveAttribute("aria-expanded", "true");
+    expect(screen.getByRole("button", { name: "第 1 步" })).toHaveAttribute("aria-expanded", "true");
+    expect(screen.getByRole("button", { name: "仅本次允许" })).toBeDisabled();
+    await userEvent.click(screen.getByRole("button", { name: /正在运行 cargo test/ }));
+    await userEvent.click(screen.getByRole("button", { name: "第 1 步" }));
+    expect(screen.getByRole("button", { name: /正在运行 cargo test/ })).toHaveAttribute("aria-expanded", "true");
+    expect(screen.getByRole("button", { name: "第 1 步" })).toHaveAttribute("aria-expanded", "true");
+
+    // 审批裁决完成解除锁定：恢复先前手动收折状态（未被 pending/submitting 锁定期点击翻转）。
     const resolvedCard: ApprovalCardItem = { ...pendingCard, status: "approved", submittedDecision: "once" };
     rerender(
       <StepTimeline
@@ -824,5 +849,92 @@ describe("StepTimeline", () => {
     expect(screen.getByRole("button", { name: /正在运行 cargo test/ })).toHaveAttribute("aria-expanded", "false");
     await userEvent.click(screen.getByRole("button", { name: /正在运行 cargo test/ }));
     expect(screen.getByRole("button", { name: "第 1 步" })).toHaveAttribute("aria-expanded", "false");
+  });
+
+  it("T-036 步骤尚无匹配工具行时，审批卡通过步末 [data-step-approvals] 穿透渲染并严守高风险与聚焦规则", () => {
+    const stepNoTools: TimelineStep = {
+      id: "run-tail:step:0",
+      stepIndex: 0,
+      thinkingText: "准备读取工作区外文件",
+      toolCalls: [],
+      status: "running",
+    };
+    const highCard: ApprovalCardItem = {
+      sessionId: "s1",
+      runId: "run-tail",
+      stepIndex: 0,
+      toolUseId: "tu-unstarted",
+      toolName: "file_read",
+      arguments: { path: "/etc/shadow" },
+      reason: "路径超出工作区",
+      riskLevel: "high",
+      status: "pending",
+    };
+
+    render(
+      <StepTimeline
+        status="completed"
+        steps={[stepNoTools]}
+        summary="已完成 1 步"
+        approvalsByStepId={new Map([[stepNoTools.id, [highCard]]])}
+        latestPendingApprovalKey="run-tail:tu-unstarted"
+      />,
+    );
+
+    expect(screen.getByRole("button", { name: /已完成 1 步/ })).toHaveAttribute("aria-expanded", "true");
+    expect(screen.getByRole("button", { name: "第 1 步" })).toHaveAttribute("aria-expanded", "true");
+    const trailingBox = document.querySelector("[data-step-approvals]") as HTMLElement;
+    expect(trailingBox).not.toBeNull();
+    expect(trailingBox.querySelector('[data-approval-card="tu-unstarted"]')).not.toBeNull();
+    expect(within(trailingBox).queryByRole("button", { name: "始终允许" })).toBeNull();
+    expect(within(trailingBox).getByRole("button", { name: "拒绝" })).toHaveFocus();
+  });
+
+  it("T-036 多步流式收口至异常终态（cancelled/max_steps_exceeded/failed）：正常前置步收敛，含异常工具步与末步保持展开", () => {
+    const steps: TimelineStep[] = [
+      {
+        id: "r-abn:step:0",
+        stepIndex: 0,
+        toolCalls: [{ toolUseId: "t0", toolName: "file_read", arguments: { path: "a.rs" }, status: "completed" }],
+        status: "completed",
+      },
+      {
+        id: "r-abn:step:1",
+        stepIndex: 1,
+        toolCalls: [
+          {
+            toolUseId: "t1",
+            toolName: "terminal_exec",
+            arguments: { command: "cargo test" },
+            output: { content: [{ type: "text", text: "exit_code: 1" }], isError: true },
+            status: "error",
+          },
+        ],
+        status: "completed",
+      },
+      {
+        id: "r-abn:step:2",
+        stepIndex: 2,
+        text: "达到步数上限前的最后一步",
+        toolCalls: [{ toolUseId: "t2", toolName: "file_list", arguments: { path: "." }, status: "completed" }],
+        status: "completed",
+      },
+    ];
+
+    const { rerender } = render(
+      <StepTimeline running status="streaming" steps={steps} summary="正在生成" />,
+    );
+    expect(screen.getByRole("button", { name: "第 1 步" })).toHaveAttribute("aria-expanded", "true");
+    expect(screen.getByRole("button", { name: "第 2 步" })).toHaveAttribute("aria-expanded", "true");
+    expect(screen.getByRole("button", { name: "第 3 步" })).toHaveAttribute("aria-expanded", "true");
+
+    for (const outcome of ["max_steps_exceeded", "cancelled", "failed"] as const) {
+      rerender(<StepTimeline status={outcome} steps={steps} summary="异常终态 3 步" />);
+      expect(screen.getByRole("button", { name: /异常终态 3 步/ })).toHaveAttribute("aria-expanded", "true");
+      expect(screen.getByRole("button", { name: "第 1 步" })).toHaveAttribute("aria-expanded", "false");
+      // 第 2 步虽为 completed 但含 error 工具，第 3 步为末步：均保持展开。
+      expect(screen.getByRole("button", { name: "第 2 步" })).toHaveAttribute("aria-expanded", "true");
+      expect(screen.getByRole("button", { name: "第 3 步" })).toHaveAttribute("aria-expanded", "true");
+    }
   });
 });
