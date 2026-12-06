@@ -18,15 +18,15 @@ task: T-040
 ## 范围
 - 做：
   - **时钟 Hook 与纯函数计时/聚合逻辑（`src/features/chat/use-live-clock.ts`、`src/features/chat/trace-steps.ts`）**：
-    - 新增 `useLiveClock(active: boolean, intervalMs = 100): number`：仅在存在运行中且非全量审批挂起的计时目标时启动 `100ms` 节拍刷新时间戳，空闲、暂停或卸载时清理定时器。
+    - 新增 `useLiveClock(active: boolean, intervalMs = 100): number`：仅在存在运行中且非全量审批挂起的计时目标时启动 `100ms` 节拍刷新时间戳，空闲、暂停或卸载时清理定时器；当 `active` 由 `false` 切回 `true`（审批恢复）时同帧立即同步当前时间戳且不回退，防止恢复首帧闪现 `0.0s`。
     - 扩展 `trace-steps.ts`：
       - `computeLiveElapsedMs(target, nowMs)` 按 `max(0, (pausedAtMs ?? nowMs) - startedAtMs - (excludedWaitMs ?? 0))` 计算步/工具扣除审批等待后的实时耗时（缺 `startedAtMs` 返回 `undefined`，不虚构 `0.0s`）；
       - `computeTurnLiveElapsedMs(steps, nowMs)` 汇总已完成步 `durationMs` 与运行步实时耗时；
       - `formatLiveSeconds(ms)` 输出 `X.Xs` 一位小数实时秒表；
-      - `aggregateStepTokens(step)` 与 `aggregateTurnTokens(steps, messageUsage?)` 优先取权威 `usage` 否则取 `liveUsage`，分别统计真实已上报的 `inputTokens` 与 `outputTokens`（**严禁引入离线估算或 `~` 前缀，绝不在仅知上行时虚构 `↓0`**）；
-      - `isStepWaitingForFirstToken(step)` 判定运行中尚无 `firstTokenMs` 且无推理/正文/工具输出的步骤；
+      - `aggregateStepTokens(step)` 与 `aggregateTurnTokens(steps, messageUsage?)` 优先取权威 `usage` 否则取 `liveUsage`，分别统计真实已上报的 `inputTokens` 与 `outputTokens`（终态下若所有步均无权威 `step.usage` 且 `messageUsage` 为全零 `0/0`，返回 `undefined` 不输出虚构 `↑0 ↓0`；**严禁引入离线估算或 `~` 前缀，绝不在仅知上行时虚构 `↓0`**）；
+      - `isStepWaitingForFirstToken(step)` 严格判定：`step.status === "running" && step.startedAtMs !== undefined && step.firstTokenMs === undefined && step.modelDurationMs === undefined && !step.thinkingText && !step.hasRedactedThinking && !step.text && step.toolCalls.length === 0`；
       - `resolveStreamingPhase(message, hasPendingApproval)` 按顺序输出 `等待审批` → 正在执行的工具动作（`describeRunningAction` 或回落 `正在执行工具`）→ `等待模型响应` → `正在思考` → `正在生成`；
-      - 同步使 `formatStepSummary`/`formatStepMetrics` 在仅知单向真实用量时不输出虚构 `↓0`。
+      - 同步使 `formatStepSummary`/`formatStepMetrics` 复用上述口径：仅知单向真实用量时不输出虚构 `↓0`，未收敛全零终态不输出 `↑0 ↓0`。
   - **汇总条、双行步头、微分组与 `<dl>` 详情网格（`src/features/chat/StepTimeline.tsx`、`src/features/chat/ChatWorkspace.tsx`）**：
     - **顶部汇总条**：外层触发器改用 `min-h-8 py-1 flex-wrap items-center gap-x-2 gap-y-1` 允许窄屏自然折行；运行中渲染 `6px` `animate-breathe` 点 + 当前阶段文案 + 计时微分组（`Clock` 12px + 实时总耗时，审批挂起暂停）+ 已收到的真实上下行 Token 微分组（`ArrowUp`/`ArrowDown` 12px）；终态保留 `ListChecks` + 状态步数 + 耗时/Token 微分组 + `ChevronRight`；无步骤运行态同步采用 `resolveStreamingPhase`。
     - **双行结构化步头（`StepGroup`）**：按钮改用 `min-h-7 py-1` 纵向容器：
@@ -39,7 +39,7 @@ task: T-040
     - **步内 `<dl>` 键值网格**：`UsageDetail` 改为结构化响应式 `<dl>` 键值网格，以 `border-t border-hairline` 分隔模型名（整行 `break-all`）、计时段（首字 / 模型 / 整步 / 速率）与 Token 段（上行 / 下行 / 缓存读 / 缓存写 / 推理），不虚构未上报字段；保留 `ModelRow` 的 `停止原因` 与未知模型回退显示；全部样式仅用 [tokens.md](../design/tokens.md) 语义类，零 `design-waiver`。
   - **测试、E2E 多视口/双模式核验与 ADR 收口**：
     - 更新并强化 `trace-steps.test.ts`、`StepTimeline.test.tsx`、`ChatWorkspace.test.tsx`、`App.test.tsx`（含 `useLiveClock` 与计时暂停单测，各文件断言总数只增不减）；
-    - 更新 `e2e/tauri-mock.ts`、`e2e/step-timeline.spec.ts`：覆盖亮/暗双模式与 `680×800`、`920×800`、`1280×800` 三档视口截图核验；
+    - 更新 `e2e/tauri-mock.ts`（`resolve_approval` 按待决 `approval_requested` 匹配实际 `stepIndex` 回传，不再硬编码 `0`，支持多步流中 `stepIndex >= 1` 审批恢复）、`e2e/step-timeline.spec.ts`：覆盖亮/暗双模式与 `680×800`、`920×800`、`1280×800` 三档视口截图核验；
     - 合并时将 [ADR-0019](../architecture/adr/0019-live-model-progress-and-structured-step-metrics-ui.md) 状态升为 `accepted` 并更新 [adr/README.md](../architecture/adr/README.md)。
 - 不做：
   - 修改任何 Rust 代码、SQLite Schema 或 IPC 契约。

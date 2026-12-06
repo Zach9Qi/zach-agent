@@ -25,8 +25,8 @@ updated: 2026-12-06
   - `PartialUsageDto`（TS `PartialTokenUsageDto`）：`input_tokens`、`output_tokens`、`cache_read_tokens`、`cache_creation_tokens`、`reasoning_tokens`、`total_tokens` 全部为 `Option<u64>`，均带 `#[serde(default, skip_serializing_if = "Option::is_none")]`；
   - `ChatStreamEvent::ModelProgress`（TS `type: "model_progress"`）：包含 `step_index: u32` 及可选字段 `model?: String`、`first_token_ms?: u64`、`usage?: PartialUsageDto`，全部可选字段省略 `None` 以保证序列化递归零 `Value::Null`，严禁透传 `response_id`/`content`/`ReasoningOpaque`/`signature`/`payload`/`item_id`/`data`。
 - **静态投影 `project_agent_event`（`src-tauri/src/dto.rs`）**：
-  - `ModelStreamEvent::MessageStart`：提取非空白 `model` 与输入侧真实字段（`input_tokens`、`cache_read_tokens`、`cache_creation_tokens`），**显式过滤占位 `output_tokens`**（以及 `reasoning_tokens`/`total_tokens`）；若 `model` 与三项输入字段均为空则返回 `None`；
-  - `ModelStreamEvent::MessageDelta`：提取非空 `PartialUsage` 真实字段；6 项均为空则返回 `None`。
+  - `ModelStreamEvent::MessageStart`：提取非空白 `model` 与输入侧真实字段（`input_tokens`、`cache_read_tokens`、`cache_creation_tokens`），**显式过滤占位 `output_tokens`**（以及 `reasoning_tokens`/`total_tokens`）；构造 `PartialUsageDto` 后若 6 项字段全为 `None` 必须折叠为 `usage: None`（禁止序列化出空对象 `"usage": {}`）；若 `model` 与 `usage` 均为空则返回 `None`；
+  - `ModelStreamEvent::MessageDelta`：提取非空 `PartialUsage` 真实字段；6 项均为空折叠为 `None` 并返回 `None`。
 - **末位 `Hook::before_model` + `LiveModelProgressTracker`（`src-tauri/src/runtime.rs`）**：
   - 在 `run_hooks` 末尾固定挂载轻量 `LiveModelProgressHook`，于 `before_model` 记录步内 `model_started = Instant::now()` 与改模后的非空白 `model_request.model`；
   - 在 `run_turn_with_sink` 回调中，`LiveModelProgressTracker` 复用与 `agent-core::runtime::is_first_token_event` 一致的首字判据（非空 `Text`/`Thinking`/`ToolInputJson` 增量，或 `BlockStart(ToolUse | RedactedThinking)`）：
@@ -35,14 +35,14 @@ updated: 2026-12-06
     - 随后 `ModelFinished` 到达时仍以 `agent-core` 权威值覆盖 `model`、`first_token_ms`、`model_duration_ms` 与 `usage`。
 - **前端视图状态与归并（`src/types/chat.ts`、`src/features/chat/trace-steps.ts`、`src/app/App.tsx`）**：
   - `TimelineStep` 新增纯视图层字段 `liveUsage?: PartialTokenUsageDto`、`startedAtMs?: number`、`pausedAtMs?: number`、`excludedWaitMs?: number`；`TimelineToolCall` 新增 `startedAtMs?: number`、`pausedAtMs?: number`、`excludedWaitMs?: number`；`stripLiveOutput` 剥离上述全部视图层字段（连同 `textBlocks` 与 `call.liveOutput`），确保回退快照与 `TraceStepDto` 纯净对齐；
-  - `applyStepEvent(steps, runId, event, nowMs = Date.now())`：`step_started`/隐式建步初始化步计时，`tool_call_started` 初始化工具计时，`tool_call_finished` 清理工具瞬态计时；`model_progress` 非破坏性合并 `liveUsage`、刷新非空白 `model`、首次锁定 `firstTokenMs`；`approval_requested` 为运行中步与对应工具记录 `pausedAtMs: nowMs`（已暂停不覆盖），`approval_resolved` 累加 `max(0, nowMs - pausedAtMs)` 至 `excludedWaitMs` 并清除 `pausedAtMs`；`model_finished`/`step_finished` 收敛时清空 `liveUsage`（`step_finished` 同时清空步瞬态计时字段）；
+  - `applyStepEvent(steps, runId, event, nowMs = Date.now())`：`step_started`/隐式建步初始化步计时，`tool_call_started` 初始化工具计时，`tool_output_delta` 更新 `liveOutput` 时必须保留工具的 `startedAtMs`/`pausedAtMs`/`excludedWaitMs`，`tool_call_finished` 清理工具瞬态计时；`model_progress` 非破坏性合并 `liveUsage`、刷新非空白 `model`、首次锁定 `firstTokenMs`；`approval_requested` 为运行中步与对应工具记录 `pausedAtMs: nowMs`（已暂停不覆盖），`approval_resolved` 累加 `max(0, nowMs - pausedAtMs)` 至 `excludedWaitMs` 并清除 `pausedAtMs`；`model_finished`/`step_finished` 收敛时清空 `liveUsage`（`step_finished` 同时清空步瞬态计时字段）；`closeRunningSteps` 在终态同步清空 `liveUsage` 与步/工具全部瞬态计时字段（`startedAtMs`/`pausedAtMs`/`excludedWaitMs`），使当屏终态、回退快照与 SQLite 重载口径严格一致；
   - `App.tsx` `handleStreamEvent` 保持穷尽分支，并在 `model_progress`、`approval_requested`、`approval_resolved` 同步调用 `syncSteps()` 刷新步骤状态。`T-039` 不修改 `T-038` 既有渲染文案与组件布局。
 
 ### 2. 全链路动态计时、审批暂停与结构化步头/微分组 UI（`T-040`，对齐 [patterns.md](../../design/patterns.md) §4 与 [tokens.md](../../design/tokens.md)）
 
-- **真实 Token 口径**：仅展示模型真实返回的 Token（Anthropic `message_start` 仅展示真实上行与缓存字段，绝不在仅知上行时虚构 `↓0`；OpenAI 等无流首用量的协议在 `message_delta`/`model_finished` 前不展示 Token）；严禁离线估算或 `~` 估算前缀。
+- **真实 Token 口径**：仅展示模型真实返回的 Token（Anthropic `message_start` 仅展示真实上行与缓存字段，绝不在仅知上行时虚构 `↓0`；OpenAI 等无流首用量的协议在 `message_delta`/`model_finished` 前不展示 Token）；终态下若所有步骤均无权威 `step.usage` 且回合 `messageUsage` 为全零（`0/0`，如模型未完成即取消或报错），汇总条省略 Token 组而非虚构 `↑0 ↓0`；严禁离线估算或 `~` 估算前缀。
 - **全链路动态计时与审批暂停（`use-live-clock.ts`、`trace-steps.ts`、`StepTimeline.tsx`、`ChatWorkspace.tsx`）**：
-  - `useLiveClock(active, intervalMs = 100)` 仅在存在运行中且非全量审批暂停的计时对象时按 `100ms` 节拍刷新时间戳；单步/工具实时耗时统一按 `max(0, (pausedAtMs ?? nowMs) - startedAtMs - (excludedWaitMs ?? 0))` 计算，与后端 `StepTrace::exclude_wait` 保持一致；
+  - `useLiveClock(active, intervalMs = 100)` 仅在存在运行中且非全量审批暂停的计时对象时按 `100ms` 节拍刷新时间戳，且在 `active` 由 `false` 切为 `true`（如审批恢复）的同帧立即同步当前时间戳不回退，避免恢复首帧闪现 `0.0s`；单步/工具实时耗时统一按 `max(0, (pausedAtMs ?? nowMs) - startedAtMs - (excludedWaitMs ?? 0))` 计算，与后端 `StepTrace::exclude_wait` 保持一致；
   - 存在 `pending`/`submitting` 审批卡时，汇总条、所属步与对应工具行计时统一暂停并显示中性 `等待审批`（`text-fg-secondary`；琥珀色严格限定于 `ApprovalCard` 内部）；
   - 顶部汇总条采用 `min-h-8 py-1 flex-wrap` 允许窄屏折行，运行中显示累计真实耗时（已完成步 `durationMs` + 当前运行步实时耗时）、累计真实上下行 Token 与当前阶段（`等待审批` → 正在执行的工具动作 / `等待模型响应` → `正在思考` → `正在生成`）；运行中工具行与推理/模型行紧邻呼吸点跳动实时耗时秒表（`X.Xs`）。
 - **双行结构化步头（`StepGroup`）**：
@@ -67,5 +67,5 @@ updated: 2026-12-06
 
 ## 如何机械地守住这个决策
 
-- `src-tauri/tests/{ipc_contract.rs,chat_bridge.rs}` 与 `src/test/ipc-golden-contract.test.ts`（`T-039`）：锁定 `PartialUsageDto`/`ModelProgress` 零 `Value::Null` 与零密文泄露、`MessageStart` 丢弃占位 `output_tokens`、空事件过滤、`Hook::before_model` 改模透传、`BlockStart(ToolUse)` 首字触发先于增量事件、以及双端黄金夹具同步。
+- `src-tauri/tests/{ipc_contract.rs,chat_bridge.rs}` 与 `src/test/ipc-golden-contract.test.ts`（`T-039`）：锁定 `PartialUsageDto`/`ModelProgress` 零 `Value::Null`、禁止序列化空对象 `"usage": {}` 与零密文泄露、`MessageStart` 丢弃占位 `output_tokens`、空事件过滤、`Hook::before_model` 改模透传、`BlockStart(ToolUse)` 首字触发先于增量事件、以及双端黄金夹具同步。
 - `src/features/chat/{trace-steps.test.ts,StepTimeline.test.tsx,ChatWorkspace.test.tsx}`、`src/app/App.test.tsx`、`e2e/step-timeline.spec.ts` 与 `design-guard`（`T-040`）：锁定实时秒表、审批暂停/恢复、双行对齐不重叠、Anthropic 流首无 `↓0`、`<dl>` 键值网格、亮/暗双模式与 `680×800`/`920×800`/`1280×800` 三档视口截图核验，以及 `bun run lint` 零 `design-guard` 报错与零 `design-waiver`。
