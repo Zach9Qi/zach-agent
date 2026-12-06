@@ -251,20 +251,25 @@ impl LiveModelProgressTracker {
 }
 
 /// 与 `agent-core::runtime::is_first_token_event` 保持逐项一致的首字内容判定（ADR-0018/0019）。
+///
+/// 对 `ModelStreamEvent`、`StreamBlockDelta` 与 `StreamBlockKind` 均采用穷尽匹配（禁 `_ =>` 通配），
+/// 新增流事件变体时由编译器强制同步首字判据。
 fn is_first_token_stream_event(event: &ModelStreamEvent) -> bool {
     match event {
-        ModelStreamEvent::BlockDelta {
-            delta:
-                StreamBlockDelta::Text(text)
-                | StreamBlockDelta::Thinking(text)
-                | StreamBlockDelta::ToolInputJson(text),
-            ..
-        } => !text.is_empty(),
-        ModelStreamEvent::BlockStart {
-            kind: StreamBlockKind::ToolUse { .. } | StreamBlockKind::RedactedThinking { .. },
-            ..
-        } => true,
-        _ => false,
+        ModelStreamEvent::BlockDelta { delta, .. } => match delta {
+            StreamBlockDelta::Text(text)
+            | StreamBlockDelta::Thinking(text)
+            | StreamBlockDelta::ToolInputJson(text) => !text.is_empty(),
+            StreamBlockDelta::ThinkingOpaque(_) => false,
+        },
+        ModelStreamEvent::BlockStart { kind, .. } => match kind {
+            StreamBlockKind::ToolUse { .. } | StreamBlockKind::RedactedThinking { .. } => true,
+            StreamBlockKind::Text | StreamBlockKind::Thinking => false,
+        },
+        ModelStreamEvent::MessageStart { .. }
+        | ModelStreamEvent::BlockStop { .. }
+        | ModelStreamEvent::MessageDelta { .. }
+        | ModelStreamEvent::MessageStop => false,
     }
 }
 

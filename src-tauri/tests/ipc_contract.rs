@@ -4126,4 +4126,275 @@ async fn live_model_progress_tracker_propagates_rewritten_model_and_first_token_
             delta: "世界".into(),
         }]
     );
+
+    // 场景 C：ToolInputJson("") 不触发首字，非空 ToolInputJson 首次触发；
+    // RedactedThinking 作为首块时 ModelProgress 严格先于 RedactedThinking。
+    let _ = tracker.project_event(&AgentEvent::StepStarted {
+        session_id: "s1".into(),
+        step_index: 2,
+        model: Some("claude-sonnet-4-5".into()),
+    });
+    let empty_tool_json = tracker.project_event(&AgentEvent::ModelStream {
+        session_id: "s1".into(),
+        step_index: 2,
+        event: ModelStreamEvent::BlockDelta {
+            index: 0,
+            delta: StreamBlockDelta::ToolInputJson(String::new()),
+        },
+    });
+    assert!(empty_tool_json.is_empty(), "空 ToolInputJson 不得触发首字");
+    let first_tool_json = tracker.project_event(&AgentEvent::ModelStream {
+        session_id: "s1".into(),
+        step_index: 2,
+        event: ModelStreamEvent::BlockDelta {
+            index: 0,
+            delta: StreamBlockDelta::ToolInputJson("{\"a\":1}".into()),
+        },
+    });
+    assert!(matches!(
+        first_tool_json.as_slice(),
+        [ChatStreamEvent::ModelProgress {
+            step_index: 2,
+            model: None,
+            first_token_ms: Some(_),
+            usage: None,
+        }]
+    ));
+
+    let _ = tracker.project_event(&AgentEvent::StepStarted {
+        session_id: "s1".into(),
+        step_index: 3,
+        model: Some("claude-sonnet-4-5".into()),
+    });
+    let redacted_first = tracker.project_event(&AgentEvent::ModelStream {
+        session_id: "s1".into(),
+        step_index: 3,
+        event: ModelStreamEvent::BlockStart {
+            index: 0,
+            kind: StreamBlockKind::RedactedThinking {
+                opaque: ReasoningOpaque {
+                    protocol: ProtocolKind::AnthropicMessages,
+                    payload: "opaque_secret".into(),
+                    item_id: None,
+                },
+            },
+        },
+    });
+    assert_eq!(redacted_first.len(), 2);
+    assert!(matches!(
+        &redacted_first[0],
+        ChatStreamEvent::ModelProgress {
+            step_index: 3,
+            model: None,
+            first_token_ms: Some(_),
+            usage: None,
+        }
+    ));
+    assert_eq!(
+        redacted_first[1],
+        ChatStreamEvent::RedactedThinking {
+            step_index: 3,
+            block_index: 0,
+        }
+    );
+
+    // 场景 D：LiveModelProgressTracker 处理 MessageDelta：
+    // 透传 output_tokens/reasoning_tokens/total_tokens、消费未下发的改模模型名、全空时返回空。
+    let _ = tracker.project_event(&AgentEvent::StepStarted {
+        session_id: "s1".into(),
+        step_index: 4,
+        model: Some("router-auto".into()),
+    });
+    req.model = "router-auto".into();
+    rewrite.before_model(4, &mut req).await.unwrap();
+    tracker_hook.before_model(4, &mut req).await.unwrap();
+
+    let delta_with_rewrite = tracker.project_event(&AgentEvent::ModelStream {
+        session_id: "s1".into(),
+        step_index: 4,
+        event: ModelStreamEvent::MessageDelta {
+            stop_reason: Some(StopReason::EndTurn),
+            usage: Some(PartialUsage {
+                output_tokens: Some(64),
+                reasoning_tokens: Some(12),
+                total_tokens: Some(164),
+                ..PartialUsage::default()
+            }),
+        },
+    });
+    assert_eq!(
+        delta_with_rewrite,
+        vec![ChatStreamEvent::ModelProgress {
+            step_index: 4,
+            model: Some("gpt-4o-mini".into()),
+            first_token_ms: None,
+            usage: Some(PartialUsageDto {
+                output_tokens: Some(64),
+                reasoning_tokens: Some(12),
+                total_tokens: Some(164),
+                ..PartialUsageDto::default()
+            }),
+        }]
+    );
+    let empty_delta_after = tracker.project_event(&AgentEvent::ModelStream {
+        session_id: "s1".into(),
+        step_index: 4,
+        event: ModelStreamEvent::MessageDelta {
+            stop_reason: Some(StopReason::EndTurn),
+            usage: Some(PartialUsage::default()),
+        },
+    });
+    assert!(empty_delta_after.is_empty());
+}
+
+#[test]
+fn live_model_progress_first_token_variant_matrix_covers_all_stream_events() {
+    let opaque = ReasoningOpaque {
+        protocol: ProtocolKind::AnthropicMessages,
+        payload: "sig".into(),
+        item_id: None,
+    };
+    let matrix: Vec<(&str, ModelStreamEvent, bool)> = vec![
+        (
+            "message_start",
+            ModelStreamEvent::MessageStart {
+                response_id: None,
+                model: None,
+                usage: None,
+            },
+            false,
+        ),
+        (
+            "block_start_text",
+            ModelStreamEvent::BlockStart {
+                index: 0,
+                kind: StreamBlockKind::Text,
+            },
+            false,
+        ),
+        (
+            "block_start_thinking",
+            ModelStreamEvent::BlockStart {
+                index: 0,
+                kind: StreamBlockKind::Thinking,
+            },
+            false,
+        ),
+        (
+            "block_start_redacted_thinking",
+            ModelStreamEvent::BlockStart {
+                index: 0,
+                kind: StreamBlockKind::RedactedThinking {
+                    opaque: opaque.clone(),
+                },
+            },
+            true,
+        ),
+        (
+            "block_start_tool_use",
+            ModelStreamEvent::BlockStart {
+                index: 0,
+                kind: StreamBlockKind::ToolUse {
+                    id: "tu".into(),
+                    name: "demo".into(),
+                },
+            },
+            true,
+        ),
+        (
+            "delta_text_empty",
+            ModelStreamEvent::BlockDelta {
+                index: 0,
+                delta: StreamBlockDelta::Text(String::new()),
+            },
+            false,
+        ),
+        (
+            "delta_text_non_empty",
+            ModelStreamEvent::BlockDelta {
+                index: 0,
+                delta: StreamBlockDelta::Text("a".into()),
+            },
+            true,
+        ),
+        (
+            "delta_thinking_empty",
+            ModelStreamEvent::BlockDelta {
+                index: 0,
+                delta: StreamBlockDelta::Thinking(String::new()),
+            },
+            false,
+        ),
+        (
+            "delta_thinking_non_empty",
+            ModelStreamEvent::BlockDelta {
+                index: 0,
+                delta: StreamBlockDelta::Thinking("t".into()),
+            },
+            true,
+        ),
+        (
+            "delta_thinking_opaque",
+            ModelStreamEvent::BlockDelta {
+                index: 0,
+                delta: StreamBlockDelta::ThinkingOpaque(opaque),
+            },
+            false,
+        ),
+        (
+            "delta_tool_json_empty",
+            ModelStreamEvent::BlockDelta {
+                index: 0,
+                delta: StreamBlockDelta::ToolInputJson(String::new()),
+            },
+            false,
+        ),
+        (
+            "delta_tool_json_non_empty",
+            ModelStreamEvent::BlockDelta {
+                index: 0,
+                delta: StreamBlockDelta::ToolInputJson("{}".into()),
+            },
+            true,
+        ),
+        (
+            "block_stop",
+            ModelStreamEvent::BlockStop { index: 0 },
+            false,
+        ),
+        (
+            "message_delta",
+            ModelStreamEvent::MessageDelta {
+                stop_reason: Some(StopReason::EndTurn),
+                usage: None,
+            },
+            false,
+        ),
+        ("message_stop", ModelStreamEvent::MessageStop, false),
+    ];
+
+    for (idx, (name, stream_event, expected_ft)) in matrix.into_iter().enumerate() {
+        let tracker = LiveModelProgressTracker::new();
+        let step_index = u32::try_from(idx).unwrap();
+        let _ = tracker.project_event(&AgentEvent::StepStarted {
+            session_id: "s-m".into(),
+            step_index,
+            model: Some("claude-sonnet-4-5".into()),
+        });
+        let emitted = tracker.project_event(&AgentEvent::ModelStream {
+            session_id: "s-m".into(),
+            step_index,
+            event: stream_event,
+        });
+        let got_ft = emitted.iter().any(|ev| {
+            matches!(
+                ev,
+                ChatStreamEvent::ModelProgress {
+                    first_token_ms: Some(_),
+                    ..
+                }
+            )
+        });
+        assert_eq!(got_ft, expected_ft, "变体 `{name}` 首字判定不符");
+    }
 }

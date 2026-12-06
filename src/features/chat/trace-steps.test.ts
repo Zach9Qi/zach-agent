@@ -1078,11 +1078,16 @@ describe("T-036 按步文本归并、步头格式化、收尾步判定、审批�
     expect(steps[0]?.model).toBe("claude-sonnet-4-5-20250929");
     expect(steps[0]?.firstTokenMs).toBe(320);
 
-    // 3. 后续 model_progress 非破坏性合入 outputTokens 且不覆写已锁定的 firstTokenMs。
+    // 3. 后续 model_progress 非破坏性合入 outputTokens、reasoningTokens（含 0 值）与 totalTokens，且不覆写已锁定的 firstTokenMs。
     steps = applyStepEvent(
       steps,
       "run-p",
-      { type: "model_progress", stepIndex: 0, firstTokenMs: 999, usage: { outputTokens: 80 } },
+      {
+        type: "model_progress",
+        stepIndex: 0,
+        firstTokenMs: 999,
+        usage: { outputTokens: 80, reasoningTokens: 0, totalTokens: 1580 },
+      },
       1800,
     );
     expect(steps[0]?.firstTokenMs).toBe(320);
@@ -1090,6 +1095,25 @@ describe("T-036 按步文本归并、步头格式化、收尾步判定、审批�
       inputTokens: 1500,
       cacheReadTokens: 1000,
       outputTokens: 80,
+      reasoningTokens: 0,
+      totalTokens: 1580,
+    });
+    steps = applyStepEvent(
+      steps,
+      "run-p",
+      {
+        type: "model_progress",
+        stepIndex: 0,
+        usage: { reasoningTokens: 16, totalTokens: 1600 },
+      },
+      1900,
+    );
+    expect(steps[0]?.liveUsage).toEqual({
+      inputTokens: 1500,
+      cacheReadTokens: 1000,
+      outputTokens: 80,
+      reasoningTokens: 16,
+      totalTokens: 1600,
     });
 
     // 4. model_finished 覆盖权威 firstTokenMs 与 usage，并彻底清空 liveUsage；滞后的 model_progress 也不重建 liveUsage。
@@ -1227,6 +1251,25 @@ describe("T-036 按步文本归并、步头格式化、收尾步判定、审批�
     }
     for (const key of ["liveOutput", "startedAtMs", "pausedAtMs", "excludedWaitMs"]) {
       expect(key in (stripped[0]?.toolCalls[0] ?? {})).toBe(false);
+    }
+
+    // step_finished 必须彻底清除步上的 liveUsage 与全部瞬态计时（含 excludedWaitMs / pausedAtMs / startedAtMs）。
+    const finishedAfterApproval = applyStepEvent(
+      steps,
+      "run-t",
+      {
+        type: "step_finished",
+        stepIndex: 0,
+        durationMs: 2200,
+        usage: { inputTokens: 640, outputTokens: 90 },
+        stopReason: { kind: "end_turn" },
+        model: "claude-sonnet-4-5",
+      },
+      7000,
+    );
+    expect(finishedAfterApproval[0]?.status).toBe("completed");
+    for (const key of ["liveUsage", "startedAtMs", "pausedAtMs", "excludedWaitMs"]) {
+      expect(key in (finishedAfterApproval[0] ?? {})).toBe(false);
     }
 
     // 流中途取消调用 closeRunningSteps：同步清空 liveUsage 与步/工具瞬态计时，但保留当屏 liveOutput。
