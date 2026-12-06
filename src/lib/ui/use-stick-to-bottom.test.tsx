@@ -76,12 +76,16 @@ function scroller(container: HTMLElement): HTMLElement {
 }
 
 // 模拟浏览器把 scrollTop 钳制在 [0, scrollHeight - clientHeight]，且钳制本身不同步派发 scroll 事件。
+// 钳制结果持久化：内容收缩后读到的钳制值即为新位置，内容再长回去也不会弹回原值（与浏览器一致）。
 function clampScrollTop(el: HTMLElement) {
   let value = el.scrollTop;
   const max = () => Math.max(0, geometry.scrollHeight - geometry.clientHeight);
   Object.defineProperty(el, "scrollTop", {
     configurable: true,
-    get: () => Math.min(value, max()),
+    get: () => {
+      value = Math.min(value, max());
+      return value;
+    },
     set: (next: number) => {
       value = Math.min(Math.max(0, next), max());
     },
@@ -315,6 +319,80 @@ describe("useStickToBottom", () => {
       geometry.scrollHeight = 1600;
       act(() => fireContentResize());
       expect(el.scrollTop).toBe(500);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it("滚轮暂停期间内容收缩钳制后又长高，迟到的钳制 scroll 不被确认为上翻，窗口结束后恢复贴底", () => {
+    vi.useFakeTimers();
+    try {
+      geometry.scrollHeight = 1600;
+      const { container, getByTestId } = render(<Harness resetKey="s1" />);
+      const el = scroller(container);
+      clampScrollTop(el);
+      act(() => pinTo(container));
+      fireEvent.scroll(el);
+      expect(el.scrollTop).toBe(1200);
+      attachInnerGeometry(container, 0);
+
+      // 手势锁定在已到顶的内层，进入暂停；窗口内步骤收起，scrollTop 被钳到 900，钳制的 scroll 排到下一帧。
+      fireEvent.wheel(getByTestId("inner-text"), { deltaY: -40 });
+      geometry.scrollHeight = 1300;
+      expect(el.scrollTop).toBe(900);
+      act(() => fireContentResize());
+      // 派发前又到达增量，内容长到 1400。
+      geometry.scrollHeight = 1400;
+      fireEvent.scroll(el);
+      act(() => fireContentResize());
+      act(() => vi.advanceTimersByTime(WHEEL_SETTLE_MS));
+      geometry.scrollHeight = 1800;
+      act(() => fireContentResize());
+      expect(el.scrollTop).toBe(1400);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it("滚轮暂停期间用户真实上翻离底较远，即使 RO 先于其 scroll 事件执行，基线也不被下调，上翻仍被确认", () => {
+    vi.useFakeTimers();
+    try {
+      geometry.scrollHeight = 1600;
+      const { container } = render(<Harness resetKey="s1" />);
+      const el = scroller(container);
+      clampScrollTop(el);
+      act(() => pinTo(container));
+      fireEvent.scroll(el);
+
+      fireEvent.wheel(el, { deltaY: -40 });
+      el.scrollTop = 500;
+      geometry.scrollHeight = 1700;
+      act(() => fireContentResize());
+      fireEvent.scroll(el);
+      act(() => vi.advanceTimersByTime(WHEEL_SETTLE_MS));
+      expect(el.scrollTop).toBe(500);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it("滚轮暂停窗口内发送消息（pinToBottom）清除旧基线，随后真实上翻不被定时器拉回", () => {
+    vi.useFakeTimers();
+    try {
+      const { container, getByTestId } = render(<Harness resetKey="s1" />);
+      const el = scroller(container);
+      attachInnerGeometry(container, 0);
+
+      fireEvent.wheel(getByTestId("inner-text"), { deltaY: -40 });
+      geometry.scrollHeight = 2400;
+      act(() => pinTo(container));
+      expect(el.scrollTop).toBe(2400);
+      fireEvent.wheel(el, { deltaY: -40 });
+      userScrollTo(el, 1400);
+      act(() => vi.advanceTimersByTime(WHEEL_SETTLE_MS));
+      geometry.scrollHeight = 2800;
+      act(() => fireContentResize());
+      expect(el.scrollTop).toBe(1400);
     } finally {
       vi.useRealTimers();
     }

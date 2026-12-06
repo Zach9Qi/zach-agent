@@ -34,17 +34,28 @@ export function useStickToBottom(resetKey: unknown): StickToBottom {
   // 最近一次已知的实际滚动位置。程序滚动后立即写入（钳制后的真实值），
   // “scrollTop 减小”只与它比较，迟到的 scroll 事件不会拿过期位置误判。
   const lastTopRef = useRef(0);
+  // 滚轮暂停跟随后待确认的基线位置与确认定时器；scroll 事件见到 scrollTop 低于基线即确认为真实上翻。
+  const wheelTopRef = useRef<number | null>(null);
+  const wheelTimerRef = useRef<ReturnType<typeof setTimeout> | undefined>(undefined);
+
+  const clearPendingWheel = useCallback(() => {
+    if (wheelTimerRef.current !== undefined) clearTimeout(wheelTimerRef.current);
+    wheelTimerRef.current = undefined;
+    wheelTopRef.current = null;
+  }, []);
 
   const scrollToEnd = useCallback((el: HTMLElement) => {
     el.scrollTop = el.scrollHeight;
     lastTopRef.current = el.scrollTop;
   }, []);
 
+  // 发送或切换会话强制贴底时一并撤销待确认的暂停，旧基线不能留到之后的上翻里误判。
   const pinToBottom = useCallback(() => {
     pinnedRef.current = true;
+    clearPendingWheel();
     const el = scrollElRef.current;
     if (el) scrollToEnd(el);
-  }, [scrollToEnd]);
+  }, [clearPendingWheel, scrollToEnd]);
 
   useLayoutEffect(() => {
     pinToBottom();
@@ -58,15 +69,6 @@ export function useStickToBottom(resetKey: unknown): StickToBottom {
 
       // 只有 scrollTop 减小（滚轮、拖动滑块、键盘上翻）才算用户离开底部。浏览器在下一帧滚动步骤才派发
       // 程序滚动的 scroll 事件，那时新内容可能已排版、距底变大而 scrollTop 未变，不能据距离判为离开。
-      // 滚轮暂停跟随后待确认的基线位置与确认定时器；scroll 事件见到 scrollTop 低于基线即确认为真实上翻。
-      let wheelTop: number | null = null;
-      let wheelTimer: ReturnType<typeof setTimeout> | undefined;
-      const clearPendingWheel = () => {
-        if (wheelTimer !== undefined) clearTimeout(wheelTimer);
-        wheelTimer = undefined;
-        wheelTop = null;
-      };
-
       const handleScroll = () => {
         const top = el.scrollTop;
         const distance = el.scrollHeight - top - el.clientHeight;
@@ -75,6 +77,7 @@ export function useStickToBottom(resetKey: unknown): StickToBottom {
         } else if (top < lastTopRef.current) {
           pinnedRef.current = false;
         }
+        const wheelTop = wheelTopRef.current;
         if (wheelTop !== null && top < wheelTop) clearPendingWheel();
         lastTopRef.current = top;
       };
@@ -88,16 +91,16 @@ export function useStickToBottom(resetKey: unknown): StickToBottom {
         if (innerCanConsumeScrollUp(event.target, el)) return;
         // 合成器线程可能先完成滚动，scroll 事件早于 wheel 到达并已确认离开底部；此时没有需要撤销的暂停，
         // 若再以已移动后的位置为基线开窗口，定时器会误判“主画布未动”而把用户拉回底部。
-        if (!pinnedRef.current && wheelTop === null) return;
+        if (!pinnedRef.current && wheelTopRef.current === null) return;
         pinnedRef.current = false;
         // 基线取最近已知位置而非当前 scrollTop：合成器可能已更新 scrollTop、scroll 事件却还没派发，
         // 以移动后的值为基线会让随后的 scroll 无法确认上翻。
-        if (wheelTop === null) wheelTop = lastTopRef.current;
-        if (wheelTimer !== undefined) clearTimeout(wheelTimer);
-        wheelTimer = setTimeout(() => {
-          const baseline = wheelTop;
-          wheelTimer = undefined;
-          wheelTop = null;
+        if (wheelTopRef.current === null) wheelTopRef.current = lastTopRef.current;
+        if (wheelTimerRef.current !== undefined) clearTimeout(wheelTimerRef.current);
+        wheelTimerRef.current = setTimeout(() => {
+          const baseline = wheelTopRef.current;
+          wheelTimerRef.current = undefined;
+          wheelTopRef.current = null;
           if (baseline !== null && !pinnedRef.current && el.scrollTop >= baseline) {
             pinnedRef.current = true;
             scrollToEnd(el);
@@ -114,14 +117,26 @@ export function useStickToBottom(resetKey: unknown): StickToBottom {
         if (scrollElRef.current === el) scrollElRef.current = null;
       };
     },
-    [pinToBottom, scrollToEnd],
+    [clearPendingWheel, pinToBottom, scrollToEnd],
   );
 
   const contentRef = useCallback<RefCallback<HTMLElement>>((el) => {
     if (!el || typeof ResizeObserver === "undefined") return;
     const observer = new ResizeObserver(() => {
       const scroller = scrollElRef.current;
-      if (pinnedRef.current && scroller) scrollToEnd(scroller);
+      if (!scroller) return;
+      if (pinnedRef.current) {
+        scrollToEnd(scroller);
+        return;
+      }
+      // 暂停窗口内内容收缩会把 scrollTop 钳到新底部，钳制的 scroll 事件迟一帧派发；若期间内容又长高，
+      // 它会被当成上翻确认。RO 在布局后执行，此时停在最底部即是钳制结果，把基线下调到该位置。
+      // 只认“恰在底部”：用户真实上翻的位置离底较远，其 scroll 事件在同帧 RO 之前派发，不受影响。
+      const wheelTop = wheelTopRef.current;
+      const top = scroller.scrollTop;
+      if (wheelTop !== null && scroller.scrollHeight - top - scroller.clientHeight <= 1) {
+        wheelTopRef.current = Math.min(wheelTop, top);
+      }
     });
     observer.observe(el);
     return () => observer.disconnect();
