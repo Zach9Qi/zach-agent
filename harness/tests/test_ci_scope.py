@@ -95,6 +95,7 @@ class ClassifyPathsTest(unittest.TestCase):
             ".githooks/pre-push",
             ".claude/settings.json",
             ".agents/hooks.json",
+            ".pi/agents/reviewer.md",
             ".github/CODEOWNERS",
             "AGENTS.md",
             "CLAUDE.md",
@@ -120,11 +121,13 @@ class ClassifyPathsTest(unittest.TestCase):
             {"frontend": True, "rust": True, "harness": False},
         )
 
-    def test_harness_eslint_enables_both_frontend_and_harness(self):
-        self.assertEqual(
-            ci_scope.classify_paths(["harness/eslint/design-guard.js"]),
-            {"frontend": True, "rust": False, "harness": True},
-        )
+    def test_harness_eslint_and_pi_extensions_enable_both_frontend_and_harness(self):
+        for path in ("harness/eslint/design-guard.js", ".pi/extensions/hx/index.ts", ".pi/extensions/hx/index.test.ts"):
+            self.assertEqual(
+                ci_scope.classify_paths([path]),
+                {"frontend": True, "rust": False, "harness": True},
+                path,
+            )
 
     def test_all_repo_files_read_by_harness_tests_trigger_harness_scope(self):
         """结构守卫：凡被 harness/tests 直接读取断言的仓库静态文件，变更时必须触发 harness=True。"""
@@ -142,7 +145,7 @@ class ClassifyPathsTest(unittest.TestCase):
                 return "/".join(reversed(parts))
             return None
 
-        for test_file in ("test_checks.py", "test_guard.py", "test_cli_parity.py"):
+        for test_file in ("test_checks.py", "test_guard.py", "test_cli_parity.py", "test_pi_host.py"):
             tree = ast.parse((ROOT / "harness" / "tests" / test_file).read_text(encoding="utf-8"))
             for node in ast.walk(tree):
                 if not isinstance(node, ast.Call) or not node.args:

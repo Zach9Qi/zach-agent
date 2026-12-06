@@ -1,9 +1,9 @@
 #!/usr/bin/env python3
-"""Claude Code 与 Antigravity 共用的生命周期钩子入口（只读，不写状态文件）。
+"""Claude Code、Antigravity 与 pi CLI 共用的生命周期钩子入口（只读，不写状态文件）。
 
-  python harness/hooks/hook.py --cli claude|agy --event pre_tool|session_start|stop
+  python harness/hooks/hook.py --cli claude|agy|pi --event pre_tool|session_start|stop
 
-两个 CLI 的输入输出格式不同，这里只做格式适配；规则在 harness/bin/lib/guard.py 与 handoff.py。
+三个宿主的输入输出格式不同，这里只做格式适配；规则在 harness/bin/lib/guard.py 与 handoff.py。
 """
 from __future__ import annotations
 
@@ -18,8 +18,12 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "bin"))
 
 from lib import core, guard, handoff  # noqa: E402
 
-READ_TOOLS = {"Read", "Grep", "read_file", "view_file", "grep_search"}
-CMD_TOOLS = {"Bash", "PowerShell", "run_command"}
+# 宿主 -> (读取类工具, 命令类工具)；按宿主隔离，避免一个宿主新增工具名影响另一个宿主
+HOST_TOOLS = {
+    "claude": (frozenset({"Read", "Grep"}), frozenset({"Bash", "PowerShell"})),
+    "agy": (frozenset({"read_file", "view_file", "grep_search"}), frozenset({"run_command"})),
+    "pi": (frozenset({"read", "grep", "find", "ls"}), frozenset({"bash", "powershell"})),
+}
 # Antigravity 运行时载荷的元数据键：出现任一个就说明是真实事件，而不是最小冒烟载荷
 _AGY_RUNTIME_KEYS = ("conversationId", "transcriptPath", "hookEventName", "workspacePaths",
                      "artifactDirectoryPath", "lastUserInput")
@@ -28,22 +32,34 @@ _SYS_MSG_OPEN = re.compile(r"(?:^|\n)<SYSTEM_MESSAGE>[ \t]*\r?\n")
 
 def tool_call(cli: str, p: dict) -> tuple[str | None, list[str], list[str]]:
     """返回 (命令, 待检查的读取路径列表, 待检查的搜索 glob 模式列表)。"""
+    read_tools, cmd_tools = HOST_TOOLS.get(cli, (frozenset(), frozenset()))
     if cli == "claude":
         name, args = p.get("tool_name", ""), p.get("tool_input") or {}
+    elif cli == "pi":
+        name, args = p.get("toolName", ""), p.get("input") or {}
     else:
         tc = p.get("toolCall") or {}
         name, args = tc.get("name", ""), tc.get("args") or {}
-    command = (args.get("command") or args.get("CommandLine")) if name in CMD_TOOLS else None
-    if name not in READ_TOOLS:
+    if not isinstance(name, str):
+        name = ""
+    if not isinstance(args, dict):
+        args = {}
+    command = (next((v for k in ("command", "CommandLine") if isinstance(v := args.get(k), str) and v), None)
+               if name in cmd_tools else None)
+    if name not in read_tools:
         return command, [], []
-    raw_path = (args.get("file_path") or args.get("path") or args.get("AbsolutePath") or args.get("TargetFile")
-                or args.get("Path") or args.get("SearchPath"))
+    raw_path = next((v for k in ("file_path", "path", "AbsolutePath", "TargetFile", "Path", "SearchPath")
+                     if isinstance(v := args.get(k), str) and v), None)
     paths = [raw_path] if raw_path else []
     globs: list[str] = []
-    if name == "Grep" and isinstance(args.get("glob"), str) and args["glob"].strip():
+    if name in ("Grep", "grep") and isinstance(args.get("glob"), str) and args["glob"].strip():
         g = args["glob"].strip()
         if not g.startswith("!"):
             globs.append(g)
+    if name == "find" and isinstance(args.get("pattern"), str) and args["pattern"].strip():
+        pat = args["pattern"].strip()
+        if not pat.startswith("!"):
+            globs.append(pat)
     if name == "grep_search" and isinstance(args.get("Includes"), list):
         globs += [x.strip() for x in args["Includes"] if isinstance(x, str) and x.strip() and not x.strip().startswith("!")]
     return command, paths, globs
@@ -51,7 +67,7 @@ def tool_call(cli: str, p: dict) -> tuple[str | None, list[str], list[str]]:
 
 def bind_session_root(cli: str, p: dict) -> None:
     """把 core.ROOT 切到载荷所在工作区（同仓库的 worktree）；解析不了就保持脚本所在检出。"""
-    if cli == "claude":
+    if cli in ("claude", "pi"):
         cand = p.get("cwd")
     else:
         ws = p.get("workspacePaths")  # 只有单一工作区时才能确定会话所在检出
@@ -76,8 +92,12 @@ def decide(cli: str, p: dict, policy: dict) -> dict | None:
         if cli == "claude":
             return {"hookSpecificOutput": {"hookEventName": "PreToolUse",
                                            "permissionDecision": "deny", "permissionDecisionReason": reason}}
+        if cli == "pi":
+            return {"block": True, "reason": reason}
         return {"decision": "deny", "reason": reason}
-    return None if cli == "claude" else {"decision": "allow"}
+    if cli == "claude":
+        return None
+    return {} if cli == "pi" else {"decision": "allow"}
 
 
 def _agy_steps(transcript_path: object) -> list[dict]:
@@ -101,8 +121,10 @@ def is_subagent(cli: str, p: dict) -> bool:
         return bool(str(p.get("agent_type") or "").strip())
     if p.get("isSubagent") is True or p.get("subagent") is True:
         return True
-    if any(str(p.get(k) or "").strip() for k in ("agentType", "parentConversationId")):
+    if any(str(p.get(k) or "").strip() for k in ("agentType", "parentConversationId", "parentSessionId")):
         return True
+    if cli == "pi":
+        return False
     if not any(k in p for k in _AGY_RUNTIME_KEYS):
         return False
     if str(p.get("lastUserInput") or "").strip():
@@ -131,12 +153,16 @@ def on_session_start(cli: str, p: dict, policy: dict) -> dict | None:
     brief = handoff.build_brief(policy)
     if cli == "claude":
         return {"hookSpecificOutput": {"hookEventName": "SessionStart", "additionalContext": brief}}
+    if cli == "pi":
+        return {"brief": brief}
     return {"injectSteps": [{"systemMessage": {"systemMessage": brief}}]}
 
 
 def on_stop(cli: str, p: dict, policy: dict) -> dict | None:
-    allow = None if cli == "claude" else {"decision": "allow"}
+    allow = None if cli == "claude" else ({} if cli == "pi" else {"decision": "allow"})
     if cli == "claude" and p.get("stop_hook_active"):
+        return allow
+    if cli == "pi" and (p.get("continuationActive") or p.get("stopReason") in ("aborted", "error")):
         return allow
     if cli == "agy":
         if p.get("continuationActive") or p.get("fullyIdle") is False:
@@ -148,7 +174,9 @@ def on_stop(cli: str, p: dict, policy: dict) -> dict | None:
     ok, reason = handoff.stop_check(policy)
     if ok:
         return allow
-    return {"decision": "block", "reason": reason} if cli == "claude" else {"decision": "continue", "reason": reason}
+    if cli in ("claude", "pi"):
+        return {"decision": "block", "reason": reason}
+    return {"decision": "continue", "reason": reason}
 
 
 HANDLERS = {"pre_tool": decide, "session_start": on_session_start, "stop": on_stop}
@@ -157,22 +185,25 @@ HANDLERS = {"pre_tool": decide, "session_start": on_session_start, "stop": on_st
 def main() -> int:
     core.setup_stdio()
     ap = argparse.ArgumentParser()
-    ap.add_argument("--cli", choices=["claude", "agy"], required=True)
+    ap.add_argument("--cli", choices=["claude", "agy", "pi"], required=True)
     ap.add_argument("--event", choices=list(HANDLERS), default="pre_tool")
     args = ap.parse_args()
     raw = sys.stdin.read()
     try:
-        payload = json.loads(raw) if raw.strip() else {}
+        parsed = json.loads(raw) if raw.strip() else {}
+        payload = parsed if isinstance(parsed, dict) else {}
     except ValueError:
         payload = {}
     try:
         bind_session_root(args.cli, payload)
         out = HANDLERS[args.event](args.cli, payload, core.load_policy())
-    except Exception:  # 钩子崩溃不能卡死代理；Claude 侧放行，agy 侧按事件降级
+    except Exception:  # 钩子崩溃不能卡死代理；Claude 与 pi 放行，agy 按事件降级
         sys.stderr.write("harness 钩子异常：\n" + traceback.format_exc())
         if args.cli == "agy":
             out = ({"decision": "ask", "reason": "harness 钩子异常，需要人工确认"} if args.event == "pre_tool"
                    else {"decision": "allow"} if args.event == "stop" else {})
+        elif args.cli == "pi":
+            out = {}
         else:
             out = None
     if out is not None:

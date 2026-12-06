@@ -31,7 +31,7 @@ export default defineConfig({
     // 不注入全局 describe/expect，测试文件显式 import，避免源码误用全局变量也能通过类型检查。
     globals: false,
     setupFiles: ["./src/test/setup.ts"],
-    include: ["src/**/*.test.{ts,tsx}"],
+    include: ["src/**/*.test.{ts,tsx}", ".pi/**/*.test.ts"],
     restoreMocks: true,
     // vitest 默认把 CSS 导入替换成空串，连 ?raw 也拿不到原文；只放行 Token 真相源（供
     // src/test/design-tokens.test.ts 解析）和 Tailwind 默认主题（供 src/test/design-guard.test.ts 读取色族名）。

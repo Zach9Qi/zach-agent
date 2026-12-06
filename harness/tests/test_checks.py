@@ -158,11 +158,13 @@ class AgentsTest(unittest.TestCase):
         for name in roles:
             self.assertTrue((ROOT / "harness" / "agents" / f"{name}.md").is_file(), name)
             self.assertTrue((ROOT / ".agents" / "agents" / f"{name}.md").is_file(), name)
+            self.assertTrue((ROOT / ".pi" / "agents" / f"{name}.md").is_file(), name)
         # Claude 侧检索用内置 Explore，不生成自定义 explorer
         self.assertIsNone(roles["explorer"]["claude"])
         rendered = hx.render_agents()
         self.assertNotIn(ROOT / ".claude" / "agents" / "explorer.md", rendered)
         self.assertIn(ROOT / ".agents" / "agents" / "explorer.md", rendered)
+        self.assertIn(ROOT / ".pi" / "agents" / "explorer.md", rendered)
         self.assertFalse((ROOT / ".claude" / "agents" / "explorer.md").exists())
         self.assertTrue((ROOT / ".claude" / "agents" / "planner.md").is_file())
         self.assertTrue((ROOT / ".claude" / "agents" / "reviewer.md").is_file())
@@ -170,16 +172,20 @@ class AgentsTest(unittest.TestCase):
     def test_sync_agents_reports_and_removes_orphaned_generated_files(self):
         with tempfile.TemporaryDirectory() as tmp:
             repo = Path(tmp)
-            for rel in (".claude/agents", ".agents/agents"):
+            for rel in (".claude/agents", ".agents/agents", ".pi/agents"):
                 (repo / rel).mkdir(parents=True)
             orphan_claude = repo / ".claude" / "agents" / "gardener.md"
             orphan_claude.write_text("---\nname: gardener\n---\n" + hx.GEN_NOTE + "旧角色\n", encoding="utf-8")
             orphan_agy = repo / ".agents" / "agents" / "evaluator.md"
             orphan_agy.write_text("---\nname: evaluator\n---\n" + hx.GEN_NOTE + "旧角色\n", encoding="utf-8")
+            orphan_pi = repo / ".pi" / "agents" / "implementer.md"
+            orphan_pi.write_text("---\nname: implementer\n---\n" + hx.GEN_NOTE + "旧角色\n", encoding="utf-8")
             handwritten_claude = repo / ".claude" / "agents" / "custom.md"
             handwritten_claude.write_text("---\nname: custom\n---\n手写角色\n", encoding="utf-8")
             handwritten_agy = repo / ".agents" / "agents" / "local.md"
             handwritten_agy.write_text("---\nname: local\n---\n手写角色\n", encoding="utf-8")
+            handwritten_pi = repo / ".pi" / "agents" / "local.md"
+            handwritten_pi.write_text("---\nname: local\n---\n手写角色\n", encoding="utf-8")
             with mock.patch.object(core, "ROOT", repo), \
                     mock.patch.object(hx, "render_agents", return_value={repo / ".claude" / "agents" / "planner.md": "a\nb\n"}):
                 buf = io.StringIO()
@@ -189,15 +195,19 @@ class AgentsTest(unittest.TestCase):
                 self.assertIn(".claude/agents/planner.md", buf.getvalue())
                 self.assertIn(".claude/agents/gardener.md", buf.getvalue())
                 self.assertIn(".agents/agents/evaluator.md", buf.getvalue())
+                self.assertIn(".pi/agents/implementer.md", buf.getvalue())
                 self.assertFalse((repo / ".claude" / "agents" / "planner.md").exists())
                 self.assertTrue(orphan_claude.exists())
                 self.assertTrue(orphan_agy.exists())
+                self.assertTrue(orphan_pi.exists())
                 with contextlib.redirect_stdout(io.StringIO()):
                     self.assertEqual(hx.cmd_sync_agents(False), 0)
             self.assertFalse(orphan_claude.exists())
             self.assertFalse(orphan_agy.exists())
+            self.assertFalse(orphan_pi.exists())
             self.assertTrue(handwritten_claude.exists())
             self.assertTrue(handwritten_agy.exists())
+            self.assertTrue(handwritten_pi.exists())
             self.assertTrue((repo / ".claude" / "agents" / "planner.md").is_file())
             self.assertEqual((repo / ".claude" / "agents" / "planner.md").read_bytes(), b"a\nb\n")
 

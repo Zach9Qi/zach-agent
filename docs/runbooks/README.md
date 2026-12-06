@@ -12,18 +12,18 @@ updated: 2026-12-06
 - **日常操作**：
   - 代理在 CI 全绿且按风险分级满足审查条件后自行 squash 合并，人类随时抽查已合并的 `low` / 免复审 `medium` PR（对照 [review-rubric.md](../quality/review-rubric.md)）；发现漏审或 major 修复不到位记入 [harness-backlog.md](../exec-plans/harness-backlog.md)，若合并后修复 PR 增多则回退 `medium` 免复审。
   - spec frontmatter 标为 `blocked` 时，读“待澄清”并写下决定，把 `status` 改回 `todo`。
-  - 代理可直接维护 `AGENTS.md`、`harness/`、`.githooks/`、`.github/`；但凡涉及**发布 PR、放宽门禁/守卫/审查或合并授权（删减门禁命令、放宽 `policy.json`/`.claude/settings.json`/`.agents/hooks.json` 规则、新增 `test-waivers` 豁免或放宽审查与合并条件）**或 PR 写明须人类拍板的改动，由人类合并。
-- **跨会话交接（git 即交接）**：`SessionStart` 注入只读简报（分支/PR、改动数、最近提交、前 3 个未完成任务与交接正文；工作区无未提交已跟踪改动且交接早于 `HEAD` 提交时间时跳过过期交接）；只有未提交的已跟踪改动才触发 `Stop` 拦一次，提示提交（WIP 可）或写 `.handoffs/<分支slug>.md`（≤ 20 行）。
+  - 代理可直接维护 `AGENTS.md`、`harness/`、`.githooks/`、`.github/`、`.pi/`；但凡涉及**发布 PR、放宽门禁/守卫/审查或合并授权（删减门禁命令、放宽 `policy.json`/`.claude/settings.json`/`.agents/hooks.json`/`.pi/extensions/hx/index.ts` 规则、新增 `test-waivers` 豁免或放宽审查与合并条件）**或 PR 写明须人类拍板的改动，由人类合并。
+- **跨会话交接（git 即交接）**：`SessionStart` 注入只读简报（分支/PR、改动数、最近提交、前 3 个未完成任务与交接正文；工作区无未提交已跟踪改动且交接早于 `HEAD` 提交时间时跳过过期交接）；只有未提交的已跟踪改动才触发 `Stop` 拦一次，提示提交（WIP 可）或写 `.handoffs/<分支slug>.md`（≤ 20 行）。标准 pi CLI 直接读取根目录 `AGENTS.md`，并在工作区受信任后自动加载 `.pi/extensions/hx/index.ts`（`session_start`/`session_switch` 拉取简报于 `before_agent_start` 注入、`tool_call` 执行守卫、`agent_end` 经 `pi.sendMessage(..., { triggerTurn: true })` 触发一次续跑，宿主无 `sendMessage` 时自动降级为下轮 `before_agent_start` 提醒）。
 
 ## 2. 子代理、审查与并行
-子代理定义的唯一来源是 `harness/agents/`（`roles.json` + 各角色 prompt），由 `python harness/bin/hx.py sync-agents` 生成 `.claude/agents/` 与 `.agents/agents/` 并清理已删角色的遗留生成文件。
+子代理定义的唯一来源是 `harness/agents/`（`roles.json` + 各角色 prompt），由 `python harness/bin/hx.py sync-agents` 生成 `.claude/agents/`、`.agents/agents/` 与 `.pi/agents/`（适配 `pi-subagents`，不写死 `model`，默认继承主会话或按个人 `settings.json` 的 `agentOverrides` 覆写），并清理已删角色的遗留生成文件。
 
-| 角色 | Claude Code | Antigravity | 使用时机 |
-|---|---|---|---|
-| 主会话 | Opus（高风险核心）；日常可 Sonnet | 主力模型 | 任务编排、实现与中低风险 spec 编写 |
-| `planner` | Opus | pro | 高风险契约批次、新功能立项或需拆分大任务 |
-| `explorer` | 内置 `Explore`（不生成自定义文件） | flash | 需读多文件的大范围只读检索，只返结论与 `文件:行号` |
-| `reviewer` | Opus（`effort: high`） | pro | 门禁全绿后按风险分级静态审查 |
+| 角色 | Claude Code | Antigravity | pi CLI（`pi-subagents`） | 使用时机 |
+|---|---|---|---|---|
+| 主会话 | Opus（高风险核心）；日常可 Sonnet | 主力模型 | 当前所选模型 | 任务编排、实现与中低风险 spec 编写 |
+| `planner` | Opus | pro | 继承主模型（`thinking: high`） | 高风险契约批次、新功能立项或需拆分大任务 |
+| `explorer` | 内置 `Explore`（不生成自定义文件） | flash | 继承主模型（`thinking: low`） | 需读多文件的大范围只读检索，只返结论与 `文件:行号` |
+| `reviewer` | Opus（`effort: high`） | pro | 继承主模型（`thinking: high`） | 门禁全绿后按风险分级静态审查 |
 
 - **并行、体量与上下文控制**：同工作区写代码单线程，不让两个代理同时改同一组文件。Claude 侧需低成本子代理实现时直接传 `model: sonnet`。互不相交的任务需并行时用原生 `git worktree` 或 Claude `EnterWorktree`（Windows 若 `target/debug/zach-agent.exe` 被 `tauri dev` 占用，`hx gate` 自动复用 `%TEMP%\zach-agent-alt-target`）。单个任务目标控制生产代码 ≤ 800 行、总 diff ≤ 1,500 行；高风险规划单批建议 ≤ 3 份 spec 或 1 个高风险域。高风险文档 PR 合并后若继续做实现，或单会话准备连续推进第 2 个以上 PR，先 `/compact` 或新开会话，避免上下文冲破 500k；Windows PowerShell 5.1 发 PR 正文统一用 `--body-file` 或单引号 here-string（`@'...'@`），避免双引号破坏反引号与转义。
 - **审查按风险分级**：先跑 `python harness/bin/hx.py gate` 全绿再调 `reviewer`，提供 spec 路径、验收项、风险等级与 diff 范围，不给作者自述（高风险纯文档批次可附带只读 `explorer` 产出的纯事实符号表作为检索起点）；`reviewer` 不构建、不跑测试；带 `gate_gap` 的 finding 须补机械检查或记入 `harness-backlog.md`。除 `high` 风险契约批次外不再单开文档 PR，`medium` 任务的 spec 与实现放在同一 PR 同步审查。

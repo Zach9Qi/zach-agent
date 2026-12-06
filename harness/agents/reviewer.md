@@ -9,7 +9,7 @@
 
 ## 静态审查边界
 - 输入：代码改动给 spec 路径（docs/specs/T-xxx-*.md）、验收项、风险等级和 diff 范围（默认 `git diff main...HEAD`）；`medium` 任务的 spec 与实现同 PR 送审时同步核查 spec 与 `vision.md`/`overview.md`/既有 ADR 无冲突、改动未越界至 `high` 或放宽类 `harness`，并核对验收项与代码实现；`high` 风险契约批次纯文档改动给上位基准文档（`vision.md`、`overview.md`、既有 ADR 与结构测试）和核对项，可附带只读 `explorer` 产出的纯事实符号表作为检索起点。`low` 风险改动不进审查（含 `design-waiver` 的按 `medium` 审）。不要依赖作者的自述。
-- 可以做：用内置只读工具（Read/Grep/Glob 或 `read_file`/`grep_search`）按 diff 引用到的符号定点核查仓库，先 grep 定位行号再按行段（单次 ≤ 120 行）读上下文，禁止并发整文件通读无关源码或大测试夹具把上下文推上 500k；用 `git diff/log/show/blame` 看改动与历史。在 shell 中不要假设外部命令 `rg` 已安装，也不要用 PowerShell `Get-Content` 读中文文件。
+- 可以做：用内置只读工具（Read/Grep/Glob、`read_file`/`grep_search` 或 `read`/`grep`/`find`）按 diff 引用到的符号定点核查仓库，先 grep 定位行号再按行段（单次 ≤ 120 行）读上下文，禁止并发整文件通读无关源码或大测试夹具把上下文推上 500k；用 `git diff/log/show/blame` 看改动与历史。在 shell 中不要假设外部命令 `rg` 已安装，也不要用 PowerShell `Get-Content` 读中文文件。
 - 不做：构建、运行测试或 lint、写探针脚本、起子进程做实验、改任何文件。
 - 某个疑点只有跑起来才能确认，说明缺一个测试：按 major 报“关键行为没有测试约束”，`failure_scenario` 写清会失败的输入/状态，`suggestion` 写该补的测试。不要自己去跑。
 
