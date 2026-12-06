@@ -14,6 +14,13 @@ pub const THINKING_OVERHEAD_TOKENS: u64 = 4;
 pub const OPAQUE_OVERHEAD_TOKENS: u64 = 4;
 pub const IMAGE_TOKEN_ESTIMATE: u64 = 1_600;
 
+/// 单一字符计数到 Token 数的纯整数公式（ASCII 每 4 字符向上取整计 1 token，非 ASCII 每字符计 2 tokens）。
+const fn tokens_from_char_counts(ascii_chars: u64, non_ascii_chars: u64) -> u64 {
+    ascii_chars
+        .div_ceil(4)
+        .saturating_add(non_ascii_chars.saturating_mul(2))
+}
+
 /// 估算纯文本的 Token 数（ASCII 每 4 字符向上取整计 1 token，非 ASCII 每字符计 2 tokens）。
 #[must_use]
 pub fn estimate_text_tokens(text: &str) -> u64 {
@@ -26,9 +33,29 @@ pub fn estimate_text_tokens(text: &str) -> u64 {
             non_ascii_chars = non_ascii_chars.saturating_add(1);
         }
     }
-    ascii_chars
-        .div_ceil(4)
-        .saturating_add(non_ascii_chars.saturating_mul(2))
+    tokens_from_char_counts(ascii_chars, non_ascii_chars)
+}
+
+/// 沿 UTF-8 字符边界截取最大前缀，使其估算 Token 数不超过 `max_tokens`。
+pub(crate) fn take_utf8_prefix_within_tokens(text: &str, max_tokens: u64) -> &str {
+    if max_tokens == 0 || text.is_empty() {
+        return "";
+    }
+    let mut ascii_chars: u64 = 0;
+    let mut non_ascii_chars: u64 = 0;
+    let mut end_byte: usize = 0;
+
+    for (byte_idx, ch) in text.char_indices() {
+        let next_ascii = ascii_chars.saturating_add(u64::from(ch.is_ascii()));
+        let next_non_ascii = non_ascii_chars.saturating_add(u64::from(!ch.is_ascii()));
+        if tokens_from_char_counts(next_ascii, next_non_ascii) > max_tokens {
+            break;
+        }
+        ascii_chars = next_ascii;
+        non_ascii_chars = next_non_ascii;
+        end_byte = byte_idx + ch.len_utf8();
+    }
+    &text[..end_byte]
 }
 
 fn estimate_json_tokens(value: &Value) -> u64 {
@@ -80,7 +107,7 @@ fn estimate_block_tokens(block: &ContentBlock) -> u64 {
     BLOCK_OVERHEAD_TOKENS.saturating_add(body)
 }
 
-pub(crate) fn estimate_system_tokens(system: Option<&str>) -> u64 {
+fn estimate_system_tokens(system: Option<&str>) -> u64 {
     match system {
         Some(text) if !text.is_empty() => {
             SYSTEM_OVERHEAD_TOKENS.saturating_add(estimate_text_tokens(text))
@@ -89,7 +116,7 @@ pub(crate) fn estimate_system_tokens(system: Option<&str>) -> u64 {
     }
 }
 
-pub(crate) fn estimate_tool_definition_tokens(tool: &ToolDefinition) -> u64 {
+fn estimate_tool_definition_tokens(tool: &ToolDefinition) -> u64 {
     TOOL_DEF_OVERHEAD_TOKENS
         .saturating_add(estimate_text_tokens(&tool.name))
         .saturating_add(estimate_text_tokens(&tool.description))
@@ -107,6 +134,13 @@ pub fn estimate_message_tokens(message: &Message) -> u64 {
         })
 }
 
+/// 估算消息列表的累计 Token 数（与 `estimate_request_tokens` 共用同一求和口径）。
+pub(crate) fn estimate_messages_tokens(messages: &[Message]) -> u64 {
+    messages.iter().fold(0u64, |acc, msg| {
+        acc.saturating_add(estimate_message_tokens(msg))
+    })
+}
+
 /// 估算整次模型输入请求（含 `system`、`tools` 与 `messages`）的 Token 数。
 #[must_use]
 pub fn estimate_request_tokens(
@@ -118,10 +152,7 @@ pub fn estimate_request_tokens(
     for tool in tools {
         total = total.saturating_add(estimate_tool_definition_tokens(tool));
     }
-    for msg in messages {
-        total = total.saturating_add(estimate_message_tokens(msg));
-    }
-    total
+    total.saturating_add(estimate_messages_tokens(messages))
 }
 
 #[cfg(test)]
@@ -357,5 +388,27 @@ mod tests {
             estimate_message_tokens(&redacted_large_payload)
                 > estimate_message_tokens(&redacted_with_item_id)
         );
+    }
+
+    #[test]
+    fn take_utf8_prefix_within_tokens_matches_estimate_formula_on_utf8_boundaries() {
+        assert_eq!(take_utf8_prefix_within_tokens("", 10), "");
+        assert_eq!(take_utf8_prefix_within_tokens("abcdef", 0), "");
+        // 4 个 ASCII 计 1 token，第 5 个进位到 2 tokens。
+        assert_eq!(take_utf8_prefix_within_tokens("abcdefgh", 1), "abcd");
+        assert_eq!(take_utf8_prefix_within_tokens("abcdefgh", 2), "abcdefgh");
+        // 每个非 ASCII 计 2 tokens：budget=1 无法装下首个中文，budget=3 装下“你abcd”（2 + 1 = 3）。
+        assert_eq!(take_utf8_prefix_within_tokens("你好", 1), "");
+        assert_eq!(take_utf8_prefix_within_tokens("你abcdef", 3), "你abcd");
+        // Emoji 为单 Unicode 标量值（2 tokens），绝不切破多字节序列。
+        assert_eq!(
+            take_utf8_prefix_within_tokens("\u{1F680}ab", 2),
+            "\u{1F680}"
+        );
+        let sample = "中文\u{1F680}abcdefgh测试";
+        for budget in 0..=estimate_text_tokens(sample) {
+            let prefix = take_utf8_prefix_within_tokens(sample, budget);
+            assert!(estimate_text_tokens(prefix) <= budget);
+        }
     }
 }
