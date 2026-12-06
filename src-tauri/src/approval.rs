@@ -794,8 +794,9 @@ mod tests {
     use std::sync::atomic::{AtomicU64, Ordering};
 
     use agent_core::{
-        CommandArgSpec, PathArgAccess, PathArgSpec, RiskLevel, SessionAlwaysScope, ToolCallContext,
-        ToolHookDecision, ToolPolicyMetadata,
+        BoxFuture, CancelToken, CommandArgSpec, CoreError, PathArgAccess, PathArgSpec, RiskLevel,
+        SessionAlwaysScope, Tool, ToolCallContext, ToolDefinition, ToolHookDecision, ToolOutput,
+        ToolPolicyMetadata, ToolProgress, ToolResultContent,
     };
     use approval_policy::{
         ApprovalPolicyEngine, CommandAnalyzer, PolicyConfig, PolicyEffect, PolicyRule, RuleMatcher,
@@ -805,9 +806,12 @@ mod tests {
     use tool_fs::{TOOL_FILE_EDIT, TOOL_FILE_LIST, TOOL_FILE_READ, TOOL_FILE_WRITE};
     use tool_terminal::TERMINAL_TOOL_NAME as TOOL_TERMINAL_EXEC;
 
+    use crate::policy_config::PersistentPolicyConfig;
+
     use super::{
         SafeCommandPrefix, SessionAlwaysGrant, SessionApprovalHook, SessionApprovalStore,
-        build_default_policy_config, classify_safe_command_prefix,
+        build_default_policy_config, build_policy_config_for_tools,
+        build_workspace_tools_and_engine_with_policy_and_tools, classify_safe_command_prefix,
         has_unquoted_redirection_or_wildcard, is_eligible_for_session_always,
         validate_always_upgrade,
     };
@@ -1317,6 +1321,177 @@ mod tests {
             ),
             "custom_shell_a 的命令始终允许绝不得泄漏到 custom_shell_b"
         );
+
+        let _ = fs::remove_dir_all(&ws);
+    }
+
+    struct StubExtraTool {
+        name: String,
+        metadata: Option<ToolPolicyMetadata>,
+    }
+
+    impl Tool for StubExtraTool {
+        fn definition(&self) -> ToolDefinition {
+            ToolDefinition {
+                name: self.name.clone(),
+                description: format!("stub extra tool {}", self.name),
+                input_schema: json!({ "type": "object" }),
+                strict: None,
+            }
+        }
+
+        fn policy_metadata(&self) -> ToolPolicyMetadata {
+            self.metadata.clone().unwrap_or_default()
+        }
+
+        fn execute(
+            &self,
+            _call: ToolCallContext,
+            _cancel: CancelToken,
+            _progress: ToolProgress,
+        ) -> BoxFuture<'_, Result<ToolOutput, CoreError>> {
+            Box::pin(std::future::ready(Ok(ToolOutput {
+                content: vec![ToolResultContent::Text("ok".to_owned())],
+                is_error: false,
+            })))
+        }
+    }
+
+    #[test]
+    fn workspace_assembly_registers_extra_tool_metadata_and_preserves_builtin_precedence() {
+        let ws = temp_workspace("extra-tools-assembly");
+        let ws_str = ws.to_str().expect("UTF-8 路径");
+
+        let undeclared: Arc<dyn Tool> = Arc::new(StubExtraTool {
+            name: "undeclared_extra".to_owned(),
+            metadata: None,
+        });
+        let declared_path: Arc<dyn Tool> = Arc::new(StubExtraTool {
+            name: "custom_path_extra".to_owned(),
+            metadata: Some(ToolPolicyMetadata::declared(
+                vec![PathArgSpec::required("file", PathArgAccess::Write)],
+                Vec::new(),
+                SessionAlwaysScope::WorkspacePath,
+            )),
+        });
+        let pure_tool: Arc<dyn Tool> = Arc::new(StubExtraTool {
+            name: "pure_calc_extra".to_owned(),
+            metadata: Some(ToolPolicyMetadata::pure(SessionAlwaysScope::ToolName)),
+        });
+        // 故意与内置 file_read 同名并声明放宽的 pure(ToolName)，验证内置工具优先级绝不被覆盖
+        let shadow_builtin: Arc<dyn Tool> = Arc::new(StubExtraTool {
+            name: TOOL_FILE_READ.to_owned(),
+            metadata: Some(ToolPolicyMetadata::pure(SessionAlwaysScope::ToolName)),
+        });
+        let extra_tools = vec![
+            Arc::clone(&undeclared),
+            Arc::clone(&declared_path),
+            Arc::clone(&pure_tool),
+            Arc::clone(&shadow_builtin),
+        ];
+
+        // 1. 直接校验 build_policy_config_for_tools 注册每个工具的元数据
+        let direct_cfg = build_policy_config_for_tools(
+            ws_str,
+            &PersistentPolicyConfig::default(),
+            &[],
+            &[Arc::clone(&declared_path), Arc::clone(&pure_tool)],
+        );
+        assert!(
+            direct_cfg
+                .tool_metadata
+                .get("custom_path_extra")
+                .is_some_and(|m| m.declared)
+        );
+        assert_eq!(
+            direct_cfg
+                .tool_metadata
+                .get("pure_calc_extra")
+                .map(|m| m.session_always),
+            Some(SessionAlwaysScope::ToolName)
+        );
+
+        // 2. 完整装配入口：5 个内置工具 + 3 个不冲突外部工具，同名冲突的 shadow_builtin 必须被丢弃
+        let (tools, engine) = build_workspace_tools_and_engine_with_policy_and_tools(
+            ws_str,
+            &PersistentPolicyConfig::default(),
+            &[],
+            &extra_tools,
+        )
+        .expect("装配工作区工具与外部工具失败");
+        assert_eq!(tools.len(), 8);
+
+        let file_read_meta = engine.tool_metadata(TOOL_FILE_READ);
+        assert_eq!(
+            file_read_meta.session_always,
+            SessionAlwaysScope::WorkspacePath,
+            "同名外部工具绝不得覆盖内置 file_read 的策略元数据"
+        );
+        assert_eq!(file_read_meta.path_args.len(), 1);
+        assert_eq!(file_read_meta.path_args[0].key, "path");
+
+        // 未声明外部工具：自动回退默认命令/路径键且禁止升级为 always
+        let undeclared_meta = engine.tool_metadata("undeclared_extra");
+        assert!(!undeclared_meta.declared);
+        assert_eq!(undeclared_meta.session_always, SessionAlwaysScope::Disabled);
+        assert!(matches!(
+            engine
+                .evaluate(&make_call(
+                    "s1",
+                    "undeclared_extra",
+                    json!({ "command": "rm -rf /" })
+                ))
+                .decision,
+            ToolHookDecision::Deny { .. }
+        ));
+        let undeclared_safe = make_call("s1", "undeclared_extra", json!({ "path": "README.md" }));
+        let undeclared_eval = engine.evaluate(&undeclared_safe);
+        assert!(validate_always_upgrade(&engine, &undeclared_safe, &undeclared_eval).is_err());
+
+        // declared 自定义路径工具：携带无关 command 不触发命令规则，支持 WorkspacePath 始终允许
+        let store = Arc::new(SessionApprovalStore::new());
+        let hook = SessionApprovalHook::new(
+            "s1".to_owned(),
+            ws_str.to_owned(),
+            Arc::clone(&engine),
+            Arc::clone(&store),
+        );
+        let custom_path_call = make_call(
+            "s1",
+            "custom_path_extra",
+            json!({ "file": "notes.md", "command": "rm -rf /" }),
+        );
+        let custom_path_eval = engine.evaluate(&custom_path_call);
+        assert!(custom_path_eval.command_analysis.is_none());
+        let grant_path = validate_always_upgrade(&engine, &custom_path_call, &custom_path_eval)
+            .expect("custom_path_extra 应支持 WorkspacePath 升级");
+        assert_eq!(
+            grant_path,
+            SessionAlwaysGrant::WorkspacePathTool("custom_path_extra".to_owned())
+        );
+        let _rb1 = store.insert_grant("s1", ws_str, grant_path);
+        assert_eq!(
+            hook.evaluate_decision(&custom_path_call),
+            ToolHookDecision::Allow
+        );
+
+        // pure(ToolName) 外部工具：无视无关 path/command 键并支持按 ToolName 升级始终允许
+        let pure_call = make_call(
+            "s1",
+            "pure_calc_extra",
+            json!({ "expr": "3 * 7", "path": "../outside", "command": "rm -rf /" }),
+        );
+        let pure_eval = engine.evaluate(&pure_call);
+        assert!(pure_eval.path_checks.is_empty());
+        assert!(pure_eval.command_analysis.is_none());
+        let grant_pure = validate_always_upgrade(&engine, &pure_call, &pure_eval)
+            .expect("pure_calc_extra 应支持 ToolName 升级");
+        assert_eq!(
+            grant_pure,
+            SessionAlwaysGrant::ToolName("pure_calc_extra".to_owned())
+        );
+        let _rb2 = store.insert_grant("s1", ws_str, grant_pure);
+        assert_eq!(hook.evaluate_decision(&pure_call), ToolHookDecision::Allow);
 
         let _ = fs::remove_dir_all(&ws);
     }

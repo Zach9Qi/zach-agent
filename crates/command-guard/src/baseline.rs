@@ -1,6 +1,8 @@
 //! ADR-0009 内置 7 类高危命令拦截基线规则引擎（原始级、管道级与单命令级）。
 
-use crate::unwrap::extract_effective_command;
+use crate::unwrap::{
+    extract_effective_command, normalize_posix_dash_flag, unescape_posix_shell_chars,
+};
 use crate::{HighRiskCategory, HighRiskMatch, SimpleCommand};
 
 /// 统一的受保护 Unix 系统根目录表（由破坏性删除与权限/属主变更基线共用）。
@@ -200,13 +202,21 @@ pub(crate) fn is_stream_decoder(cmd: &SimpleCommand) -> bool {
     };
     match prog {
         "base64" => cmd.tokens.iter().any(|t| {
-            t == "-d"
-                || t == "-D"
-                || t == "--decode"
-                || (t.starts_with('-') && !t.starts_with("--") && t.contains('d'))
+            normalize_posix_dash_flag(t).is_some_and(|flag| {
+                flag == "-d"
+                    || flag == "-D"
+                    || flag == "--decode"
+                    || (!flag.starts_with("--") && flag[1..].contains('d'))
+            })
         }),
-        "xxd" => cmd.tokens.iter().any(|t| t == "-r"),
-        "openssl" => cmd.tokens.iter().any(|t| t == "-d"),
+        "xxd" => cmd
+            .tokens
+            .iter()
+            .any(|t| normalize_posix_dash_flag(t).as_deref() == Some("-r")),
+        "openssl" => cmd
+            .tokens
+            .iter()
+            .any(|t| normalize_posix_dash_flag(t).as_deref() == Some("-d")),
         _ => false,
     }
 }
@@ -402,7 +412,7 @@ pub(crate) fn check_single_command_baseline(cmd: &SimpleCommand, matches: &mut V
         "init" | "telinit" => {
             if args
                 .iter()
-                .find(|a| !a.starts_with('-'))
+                .find(|a| normalize_posix_dash_flag(a).is_none())
                 .is_some_and(|level| level == "0" || level == "6")
             {
                 matches.push(HighRiskMatch {
@@ -457,28 +467,29 @@ fn check_rm_command(raw: &str, args: &[String], matches: &mut Vec<HighRiskMatch>
     let mut targets: Vec<&str> = Vec::new();
 
     for arg in args {
-        if !positional_only && arg == "--" {
-            positional_only = true;
-            continue;
-        }
-        if !positional_only && arg.starts_with("--") {
-            let clean = arg.replace('\\', "").to_ascii_lowercase();
-            if clean == "--recursive" {
-                recursive = true;
-            } else if clean == "--no-preserve-root" {
-                no_preserve_root = true;
+        if !positional_only && let Some(clean) = normalize_posix_dash_flag(arg) {
+            if clean == "--" {
+                positional_only = true;
+                continue;
             }
-            continue;
-        }
-        if !positional_only && arg.starts_with('-') && arg.len() > 1 {
-            let clean = arg.replace('\\', "");
-            // 兼容 PowerShell `rm -Recurse` 与 Unix 短标志 `-rf` / `-R`
-            if clean.eq_ignore_ascii_case("-recurse")
-                || clean[1..].chars().any(|c| c == 'r' || c == 'R')
-            {
-                recursive = true;
+            if clean.starts_with("--") {
+                let lower = clean.to_ascii_lowercase();
+                if lower == "--recursive" {
+                    recursive = true;
+                } else if lower == "--no-preserve-root" {
+                    no_preserve_root = true;
+                }
+                continue;
             }
-            continue;
+            if clean.len() > 1 {
+                // 兼容 PowerShell `rm -Recurse` 与 Unix 短标志 `-rf` / `-R`（含 `\-rf` 混淆）
+                if clean.eq_ignore_ascii_case("-recurse")
+                    || clean[1..].chars().any(|c| c == 'r' || c == 'R')
+                {
+                    recursive = true;
+                }
+                continue;
+            }
         }
         targets.push(arg.as_str());
     }
@@ -532,10 +543,11 @@ fn check_windows_recursive_delete_command(
             if switches.contains(&"s") {
                 recursive = true;
             }
-        } else if lower == "-recurse" || lower == "-r" {
-            recursive = true;
-        } else if lower.starts_with('-') {
-            continue;
+        } else if let Some(flag) = normalize_posix_dash_flag(arg) {
+            let flag_lower = flag.to_ascii_lowercase();
+            if flag_lower == "-recurse" || flag_lower == "-r" {
+                recursive = true;
+            }
         } else {
             targets.push(arg.as_str());
         }
@@ -553,11 +565,11 @@ fn check_powershell_remove_item(raw: &str, args: &[String], matches: &mut Vec<Hi
     let mut recursive = false;
     let mut targets: Vec<&str> = Vec::new();
     for arg in args {
-        let lower = arg.to_ascii_lowercase();
-        if lower == "-recurse" || lower == "-r" {
-            recursive = true;
-        } else if lower.starts_with('-') {
-            continue;
+        if let Some(flag) = normalize_posix_dash_flag(arg) {
+            let flag_lower = flag.to_ascii_lowercase();
+            if flag_lower == "-recurse" || flag_lower == "-r" {
+                recursive = true;
+            }
         } else {
             targets.push(arg.as_str());
         }
@@ -817,58 +829,59 @@ fn parse_perm_args(args: &[String], is_chmod: bool) -> PermArgs<'_> {
             i += 1;
             continue;
         }
-        if arg == "--" {
-            positional_only = true;
-            i += 1;
-            continue;
-        }
-        if arg.starts_with("--") {
-            let opt_name = arg
-                .split_once('=')
-                .map_or(arg, |(k, _)| k)
-                .replace('\\', "");
-            if opt_name == "--recursive"
-                || (opt_name.len() >= 5 && "--recursive".starts_with(&opt_name))
-            {
-                recursive = true;
+        if let Some(clean) = normalize_posix_dash_flag(arg) {
+            if clean == "--" {
+                positional_only = true;
                 i += 1;
                 continue;
             }
-            if opt_name == "--reference"
-                || (opt_name.len() >= 5 && "--reference".starts_with(&opt_name))
-            {
-                has_reference = true;
-                // `--reference=<path>` 仅占当前词元；`--reference <path>` 消费后续 1 个参考路径。
-                i += if arg.contains('=') { 1 } else { 2 };
-                continue;
-            }
-            if !is_chmod && opt_name == "--from" {
-                i += if arg.contains('=') { 1 } else { 2 };
-                continue;
-            }
-            i += 1;
-            continue;
-        }
-        if arg.starts_with('-') && arg.len() > 1 {
-            let clean = arg.replace('\\', "");
-            if is_chmod {
-                if is_chmod_short_flag(&clean) {
-                    if clean[1..].contains('R') {
-                        recursive = true;
-                    }
+            if clean.starts_with("--") {
+                let opt_name = clean.split_once('=').map_or(clean.as_str(), |(k, _)| k);
+                if opt_name == "--recursive"
+                    || (opt_name.len() >= 5 && "--recursive".starts_with(opt_name))
+                {
+                    recursive = true;
                     i += 1;
                     continue;
                 }
-                // `chmod` 支持 `-x`/`-rwx` 等以 `-` 开头的符号模式，必须作为位置参数保留。
-                positionals.push(arg);
+                if opt_name == "--reference"
+                    || (opt_name.len() >= 5 && "--reference".starts_with(opt_name))
+                {
+                    has_reference = true;
+                    // `--reference=<path>` 仅占当前词元；`--reference <path>` 消费后续 1 个参考路径。
+                    i += if clean.contains('=') { 1 } else { 2 };
+                    continue;
+                }
+                if !is_chmod
+                    && (opt_name == "--from"
+                        || (opt_name.len() >= 3 && "--from".starts_with(opt_name)))
+                {
+                    i += if clean.contains('=') { 1 } else { 2 };
+                    continue;
+                }
                 i += 1;
                 continue;
             }
-            if clean[1..].contains('R') {
-                recursive = true;
+            if clean.len() > 1 {
+                if is_chmod {
+                    if is_chmod_short_flag(&clean) {
+                        if clean[1..].contains('R') {
+                            recursive = true;
+                        }
+                        i += 1;
+                        continue;
+                    }
+                    // `chmod` 支持 `-x`/`-rwx` 等以 `-` 开头的符号模式，必须作为位置参数保留。
+                    positionals.push(arg);
+                    i += 1;
+                    continue;
+                }
+                if clean[1..].contains('R') {
+                    recursive = true;
+                }
+                i += 1;
+                continue;
             }
-            i += 1;
-            continue;
         }
         positionals.push(arg);
         i += 1;
@@ -885,8 +898,9 @@ fn check_chmod_command(raw: &str, args: &[String], matches: &mut Vec<HighRiskMat
     let parsed = parse_perm_args(args, true);
     let wide_open = !parsed.has_reference
         && parsed.positionals.first().is_some_and(|m| {
+            let clean_mode = unescape_posix_shell_chars(m);
             matches!(
-                *m,
+                clean_mode.as_str(),
                 "777" | "0777" | "a+rwx" | "a=rwx" | "ugo+rwx" | "ugo=rwx"
             )
         });
@@ -944,7 +958,12 @@ fn check_windows_perm_command(raw: &str, args: &[String], matches: &mut Vec<High
 /// `-e`/`-ec`/`-en`/`-enc`...），精确排除 `-ExecutionPolicy` 等合法参数。
 fn has_powershell_encoded_command_flag(args: &[String]) -> bool {
     for arg in args {
-        let Some(rest) = arg.strip_prefix('-').or_else(|| arg.strip_prefix('/')) else {
+        let normalized = normalize_posix_dash_flag(arg);
+        let effective = normalized.as_deref().unwrap_or(arg.as_str());
+        let Some(rest) = effective
+            .strip_prefix('-')
+            .or_else(|| effective.strip_prefix('/'))
+        else {
             continue;
         };
         let opt_name = rest.split(':').next().unwrap_or(rest).to_ascii_lowercase();

@@ -311,32 +311,21 @@ impl ApprovalPolicyEngine {
         let obj = call.arguments.as_object();
         let meta = self.config.tool_metadata.get(&call.tool_name);
         let is_declared = meta.is_some_and(|m| m.declared);
+        let mut checked_keys: HashSet<String> = HashSet::new();
+        let mut merged: Option<CommandAnalysis> = None;
 
-        let mut explicit_specs: Vec<(&str, bool)> = Vec::new();
+        // 1. 声明式元数据命令参数
         if let Some(meta) = meta {
             for spec in &meta.command_args {
-                if !explicit_specs.iter().any(|(k, _)| *k == spec.key) {
-                    explicit_specs.push((spec.key.as_str(), spec.required));
+                if !checked_keys.insert(spec.key.clone()) {
+                    continue;
                 }
-            }
-        }
-        for spec in &self.config.command_tools {
-            if spec.tool_name == call.tool_name
-                && !explicit_specs.iter().any(|(k, _)| *k == spec.command_key)
-            {
-                explicit_specs.push((spec.command_key.as_str(), true));
-            }
-        }
-
-        if !explicit_specs.is_empty() {
-            let mut merged: Option<CommandAnalysis> = None;
-            for (key_name, required) in explicit_specs {
-                let maybe_val = obj.and_then(|m| m.get(key_name));
-                if !required && maybe_val.is_none_or(Value::is_null) {
+                let maybe_val = obj.and_then(|m| m.get(&spec.key));
+                if !spec.required && maybe_val.is_none_or(Value::is_null) {
                     continue;
                 }
                 if let Some(analysis) = self.analyze_single_command_arg(
-                    key_name,
+                    &spec.key,
                     maybe_val,
                     deny_reasons,
                     ask_candidates,
@@ -344,19 +333,37 @@ impl ApprovalPolicyEngine {
                     merge_command_analysis(&mut merged, analysis);
                 }
             }
-            return merged;
         }
 
-        // 仅当工具未显式声明策略元数据（declared == false）时，回退默认命令键检查（fail-closed 兜底）。
+        // 2. 兼容显式注册的旧式 CommandToolSpec
+        for spec in &self.config.command_tools {
+            if spec.tool_name != call.tool_name || !checked_keys.insert(spec.command_key.clone()) {
+                continue;
+            }
+            let maybe_val = obj.and_then(|m| m.get(&spec.command_key));
+            if let Some(analysis) = self.analyze_single_command_arg(
+                &spec.command_key,
+                maybe_val,
+                deny_reasons,
+                ask_candidates,
+            ) {
+                merge_command_analysis(&mut merged, analysis);
+            }
+        }
+
+        // 3. 仅当工具未显式声明策略元数据（declared == false）时，继续对未检查的默认命令键执行 fail-closed 兜底。
         if !is_declared
             && self.config.inspect_default_command_keys
             && let Some(map) = obj
         {
-            let mut merged: Option<CommandAnalysis> = None;
             for &key_name in &DEFAULT_COMMAND_ARG_KEYS {
+                if checked_keys.contains(key_name) {
+                    continue;
+                }
                 let Some(val) = map.get(key_name).filter(|v| !v.is_null()) else {
                     continue;
                 };
+                checked_keys.insert(key_name.to_owned());
                 if let Some(analysis) = self.analyze_single_command_arg(
                     key_name,
                     Some(val),
@@ -366,10 +373,9 @@ impl ApprovalPolicyEngine {
                     merge_command_analysis(&mut merged, analysis);
                 }
             }
-            return merged;
         }
 
-        None
+        merged
     }
 
     fn analyze_single_command_arg(
@@ -1383,5 +1389,130 @@ mod tests {
                 ..
             }
         ));
+    }
+
+    #[test]
+    fn undeclared_with_command_args_still_falls_back_and_optional_or_multi_command_args_work() {
+        let temp = TempDir::new().expect("创建临时目录失败");
+        let config = PolicyConfig::new(temp.path())
+            // 反序列化或手工构造 declared == false 但携带 command_args 的元数据：仍必须 fail-closed 回退默认命令键
+            .with_tool_metadata(
+                "undeclared_with_opt_cmd",
+                ToolPolicyMetadata {
+                    declared: false,
+                    path_args: Vec::new(),
+                    command_args: vec![CommandArgSpec::optional("script")],
+                    session_always: SessionAlwaysScope::Disabled,
+                },
+            )
+            // 已声明可选命令参数工具
+            .with_tool_metadata(
+                "optional_cmd_tool",
+                ToolPolicyMetadata::declared(
+                    Vec::new(),
+                    vec![CommandArgSpec::optional("script")],
+                    SessionAlwaysScope::CommandPrefix,
+                ),
+            )
+            // 已声明多命令参数工具
+            .with_tool_metadata(
+                "multi_cmd_tool",
+                ToolPolicyMetadata::declared(
+                    Vec::new(),
+                    vec![
+                        CommandArgSpec::required("pre_cmd"),
+                        CommandArgSpec::required("post_cmd"),
+                    ],
+                    SessionAlwaysScope::CommandPrefix,
+                ),
+            )
+            .with_rule(rule(
+                "allow-opt-tool",
+                "optional_cmd_tool",
+                PolicyEffect::Allow,
+                "允许无命令或安全命令调用",
+            ))
+            .with_rule(PolicyRule {
+                id: "allow-multi-echo".into(),
+                effect: PolicyEffect::Allow,
+                matcher: RuleMatcher {
+                    tool_name: Some("multi_cmd_tool".into()),
+                    workspace_boundary: WorkspaceBoundary::Any,
+                    path_pattern: None,
+                    command_pattern: Some("echo *".into()),
+                },
+                reason: "仅允许双段均为 echo 的多命令调用".into(),
+            });
+        let engine = ApprovalPolicyEngine::new(config).expect("初始化失败");
+
+        // 1. declared == false 携带 optional("script") 时，省略 script 仍回退默认 `command` 键拦截高危命令
+        assert!(matches!(
+            engine.evaluate_decision(&make_call(
+                "undeclared_with_opt_cmd",
+                json!({ "command": "rm -rf /" })
+            )),
+            ToolHookDecision::Deny { .. }
+        ));
+        assert!(matches!(
+            engine.evaluate_decision(&make_call(
+                "undeclared_with_opt_cmd",
+                json!({ "script": "echo ok", "command": "rm -rf /" })
+            )),
+            ToolHookDecision::Deny { .. }
+        ));
+
+        // 2. declared == true + CommandArgSpec::optional("script")：省略/null 不报缺失；传入高危命令仍 Deny
+        let opt_omitted = engine.evaluate(&make_call("optional_cmd_tool", json!({})));
+        assert_eq!(opt_omitted.decision, ToolHookDecision::Allow);
+        assert!(opt_omitted.command_analysis.is_none());
+
+        let opt_null = engine.evaluate(&make_call("optional_cmd_tool", json!({ "script": null })));
+        assert_eq!(opt_null.decision, ToolHookDecision::Allow);
+        assert!(opt_null.command_analysis.is_none());
+
+        let opt_dangerous = engine.evaluate(&make_call(
+            "optional_cmd_tool",
+            json!({ "script": "rm -rf /" }),
+        ));
+        assert!(matches!(
+            opt_dangerous.decision,
+            ToolHookDecision::Deny { .. }
+        ));
+
+        // 3. 多命令参数合并：双段均命中 Allow 才放行；任一段未命中回退 Ask；任一段高危直接 Deny
+        assert_eq!(
+            engine.evaluate_decision(&make_call(
+                "multi_cmd_tool",
+                json!({ "pre_cmd": "echo a", "post_cmd": "echo b" })
+            )),
+            ToolHookDecision::Allow
+        );
+        assert!(matches!(
+            engine.evaluate_decision(&make_call(
+                "multi_cmd_tool",
+                json!({ "pre_cmd": "echo a", "post_cmd": "cat README.md" })
+            )),
+            ToolHookDecision::RequireApproval {
+                risk_level: RiskLevel::Medium,
+                ..
+            }
+        ));
+        let multi_danger = engine.evaluate(&make_call(
+            "multi_cmd_tool",
+            json!({ "pre_cmd": "echo a", "post_cmd": "rm -rf /" }),
+        ));
+        assert!(matches!(
+            multi_danger.decision,
+            ToolHookDecision::Deny { .. }
+        ));
+        assert_eq!(
+            multi_danger
+                .command_analysis
+                .as_ref()
+                .expect("应保留合并后的命令分析")
+                .simple_commands
+                .len(),
+            2
+        );
     }
 }

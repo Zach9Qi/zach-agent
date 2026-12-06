@@ -185,6 +185,48 @@ pub(crate) fn normalize_program_name(token: &str) -> String {
     lower
 }
 
+/// 按 POSIX 壳层单字符转义语义剥离单个反斜杠（`\-` -> `-`，`\\` -> `\`）。
+pub(crate) fn unescape_posix_shell_chars(s: &str) -> String {
+    let mut out = String::with_capacity(s.len());
+    let mut chars = s.chars();
+    while let Some(ch) = chars.next() {
+        if ch == '\\' {
+            if let Some(next) = chars.next() {
+                out.push(next);
+            } else {
+                out.push(ch);
+            }
+        } else {
+            out.push(ch);
+        }
+    }
+    out
+}
+
+/// 归一化 POSIX 选项词元，剥离前导与内部单字符反斜杠混淆（如 `\-R`、`\-\-reference=ref.txt`、`\-c`、`\+O`）。
+///
+/// 若词元含 `=`，仅对 `=` 左侧的选项名执行反斜杠去混淆并保留右侧路径/值原文；
+/// 仅当归一化结果以 `-` 或 `+` 开头时返回 `Some(...)`，防止将 Windows 路径误判为选项。
+pub(crate) fn normalize_posix_flag_token(arg: &str) -> Option<String> {
+    if !arg.contains('\\') {
+        return (arg.starts_with('-') || arg.starts_with('+')).then(|| arg.to_owned());
+    }
+    if let Some((lhs, rhs)) = arg.split_once('=') {
+        let clean_lhs = unescape_posix_shell_chars(lhs);
+        if clean_lhs.starts_with('-') || clean_lhs.starts_with('+') {
+            return Some(format!("{clean_lhs}={rhs}"));
+        }
+        return None;
+    }
+    let clean = unescape_posix_shell_chars(arg);
+    (clean.starts_with('-') || clean.starts_with('+')).then_some(clean)
+}
+
+/// 仅接受以 `-` 开头的 POSIX 选项词元（含反斜杠去混淆，如 `\-rf`、`\-\-recursive`、`\-S`）。
+pub(crate) fn normalize_posix_dash_flag(arg: &str) -> Option<String> {
+    normalize_posix_flag_token(arg).filter(|clean| clean.starts_with('-'))
+}
+
 /// 剥离前导环境变量赋值与常见命令包装器（`env`/`command`/`nohup`/`time`/`nice`/`timeout`/`stdbuf`/`exec`/`xargs`），
 /// 正确消费其带值选项，并收集 `env -S` 携带的额外内联脚本。
 pub(crate) fn extract_effective_command(tokens: &[String]) -> EffectiveCommand<'_> {
@@ -215,27 +257,30 @@ pub(crate) fn extract_effective_command(tokens: &[String]) -> EffectiveCommand<'
             "env" => {
                 idx += 1;
                 while idx < tokens.len() {
-                    let arg = tokens[idx].as_str();
-                    if arg == "--" {
-                        idx += 1;
-                        break;
-                    }
-                    if is_env_assignment(arg) {
+                    let raw_arg = tokens[idx].as_str();
+                    if is_env_assignment(raw_arg) {
                         idx += 1;
                         continue;
                     }
-                    if !arg.starts_with('-') || arg == "-" {
+                    let Some(flag) = normalize_posix_dash_flag(raw_arg) else {
+                        break;
+                    };
+                    if flag == "-" {
                         break;
                     }
-                    if let Some(script) = arg
+                    if flag == "--" {
+                        idx += 1;
+                        break;
+                    }
+                    if let Some(script) = flag
                         .strip_prefix("--split-string=")
-                        .or_else(|| arg.strip_prefix("-S").filter(|s| !s.is_empty()))
+                        .or_else(|| flag.strip_prefix("-S").filter(|s| !s.is_empty()))
                     {
                         extra_scripts.push(script.to_owned());
                         idx += 1;
                         continue;
                     }
-                    if arg == "-S" || arg == "--split-string" {
+                    if flag == "-S" || flag == "--split-string" {
                         idx += 1;
                         if idx < tokens.len() {
                             extra_scripts.push(tokens[idx].clone());
@@ -244,7 +289,7 @@ pub(crate) fn extract_effective_command(tokens: &[String]) -> EffectiveCommand<'
                         continue;
                     }
                     // 消费带值选项：-u/--unset、-C/--chdir、-P
-                    if matches!(arg, "-u" | "--unset" | "-C" | "--chdir" | "-P") {
+                    if matches!(flag.as_str(), "-u" | "--unset" | "-C" | "--chdir" | "-P") {
                         idx += 1;
                         if idx < tokens.len() {
                             idx += 1;
@@ -256,39 +301,45 @@ pub(crate) fn extract_effective_command(tokens: &[String]) -> EffectiveCommand<'
             }
             "command" | "builtin" | "nohup" | "time" | "exec" => {
                 idx += 1;
-                while idx < tokens.len() && tokens[idx].starts_with('-') {
-                    let arg = tokens[idx].as_str();
+                while idx < tokens.len() {
+                    let Some(flag) = normalize_posix_dash_flag(&tokens[idx]) else {
+                        break;
+                    };
                     idx += 1;
-                    if arg == "--" {
+                    if flag == "--" {
                         break;
                     }
-                    if prog == "exec" && arg == "-a" && idx < tokens.len() {
+                    if prog == "exec" && flag == "-a" && idx < tokens.len() {
                         idx += 1;
                     }
                 }
             }
             "nice" => {
                 idx += 1;
-                while idx < tokens.len() && tokens[idx].starts_with('-') {
-                    let arg = tokens[idx].as_str();
+                while idx < tokens.len() {
+                    let Some(flag) = normalize_posix_dash_flag(&tokens[idx]) else {
+                        break;
+                    };
                     idx += 1;
-                    if arg == "--" {
+                    if flag == "--" {
                         break;
                     }
-                    if matches!(arg, "-n" | "--adjustment") && idx < tokens.len() {
+                    if matches!(flag.as_str(), "-n" | "--adjustment") && idx < tokens.len() {
                         idx += 1;
                     }
                 }
             }
             "timeout" => {
                 idx += 1;
-                while idx < tokens.len() && tokens[idx].starts_with('-') {
-                    let arg = tokens[idx].as_str();
+                while idx < tokens.len() {
+                    let Some(flag) = normalize_posix_dash_flag(&tokens[idx]) else {
+                        break;
+                    };
                     idx += 1;
-                    if arg == "--" {
+                    if flag == "--" {
                         break;
                     }
-                    if matches!(arg, "-s" | "--signal" | "-k" | "--kill-after")
+                    if matches!(flag.as_str(), "-s" | "--signal" | "-k" | "--kill-after")
                         && idx < tokens.len()
                     {
                         idx += 1;
@@ -301,14 +352,18 @@ pub(crate) fn extract_effective_command(tokens: &[String]) -> EffectiveCommand<'
             }
             "stdbuf" => {
                 idx += 1;
-                while idx < tokens.len() && tokens[idx].starts_with('-') {
-                    let arg = tokens[idx].as_str();
+                while idx < tokens.len() {
+                    let Some(flag) = normalize_posix_dash_flag(&tokens[idx]) else {
+                        break;
+                    };
                     idx += 1;
-                    if arg == "--" {
+                    if flag == "--" {
                         break;
                     }
-                    if matches!(arg, "-i" | "-o" | "-e" | "--input" | "--output" | "--error")
-                        && idx < tokens.len()
+                    if matches!(
+                        flag.as_str(),
+                        "-i" | "-o" | "-e" | "--input" | "--output" | "--error"
+                    ) && idx < tokens.len()
                     {
                         idx += 1;
                     }
@@ -316,15 +371,19 @@ pub(crate) fn extract_effective_command(tokens: &[String]) -> EffectiveCommand<'
             }
             "xargs" => {
                 idx += 1;
-                while idx < tokens.len() && tokens[idx].starts_with('-') {
-                    let flag = tokens[idx].as_str();
+                while idx < tokens.len() {
+                    let Some(flag) = normalize_posix_dash_flag(&tokens[idx]) else {
+                        break;
+                    };
                     idx += 1;
                     if flag == "--" {
                         break;
                     }
                     // 常见携带独立参数的 xargs 选项（-n 1 / -I {} / -P 4 / -L 1 / -d '\n'）
-                    if matches!(flag, "-n" | "-I" | "-L" | "-P" | "-d" | "-E" | "-s" | "-a")
-                        && idx < tokens.len()
+                    if matches!(
+                        flag.as_str(),
+                        "-n" | "-I" | "-L" | "-P" | "-d" | "-E" | "-s" | "-a"
+                    ) && idx < tokens.len()
                     {
                         idx += 1;
                     }
@@ -356,31 +415,40 @@ pub(crate) fn extract_shell_inline_script(prog: &str, args: &[String]) -> Option
             let mut after_double_dash = false;
             let mut i = 0usize;
             while i < args.len() {
-                let arg = args[i].as_str();
+                let raw_arg = args[i].as_str();
                 if after_double_dash {
                     if saw_c {
-                        return Some(arg.to_owned());
+                        return Some(raw_arg.to_owned());
                     }
                     return None;
                 }
-                if arg == "--" {
+                let Some(flag) = normalize_posix_flag_token(raw_arg) else {
+                    if saw_c {
+                        return Some(raw_arg.to_owned());
+                    }
+                    return None;
+                };
+                if flag == "--" {
                     after_double_dash = true;
                     i += 1;
                     continue;
                 }
-                if matches!(arg, "-o" | "+o" | "-O" | "+O" | "--rcfile" | "--init-file") {
+                if matches!(
+                    flag.as_str(),
+                    "-o" | "+o" | "-O" | "+O" | "--rcfile" | "--init-file"
+                ) {
                     // `-o`/`+o`（set）、`-O`/`+O`（bash shopt）与 `--rcfile`/`--init-file` 消费 1 个选项值
                     i += 2;
                     continue;
                 }
-                if arg == "-c" {
+                if flag == "-c" {
                     saw_c = true;
                     i += 1;
                     continue;
                 }
-                if arg.starts_with('-') && !arg.starts_with("--") && arg.len() > 2 {
-                    if let Some(pos) = arg[1..].find('c') {
-                        let after_c = &arg[1 + pos + 1..];
+                if flag.starts_with('-') && !flag.starts_with("--") && flag.len() > 2 {
+                    if let Some(pos) = flag[1..].find('c') {
+                        let after_c = &flag[1 + pos + 1..];
                         // 支持 `-c"rm -rf /"` 无空格紧贴内联脚本，同时兼容 `-ce` / `-lc` 等组合短标志
                         if pos == 0 && (after_c.contains(' ') || after_c.contains('/')) {
                             return Some(after_c.to_owned());
@@ -388,28 +456,21 @@ pub(crate) fn extract_shell_inline_script(prog: &str, args: &[String]) -> Option
                         saw_c = true;
                     }
                     // 组合短选项以 `o` 或 `O` 结尾时（如 `-eO extglob`）消费后续 1 个选项名
-                    if arg.ends_with('o') || arg.ends_with('O') {
+                    if flag.ends_with('o') || flag.ends_with('O') {
                         i += 2;
                     } else {
                         i += 1;
                     }
                     continue;
                 }
-                if arg.starts_with('+')
-                    && arg.len() > 2
-                    && (arg.ends_with('o') || arg.ends_with('O'))
+                if flag.starts_with('+')
+                    && flag.len() > 2
+                    && (flag.ends_with('o') || flag.ends_with('O'))
                 {
                     i += 2;
                     continue;
                 }
-                if arg.starts_with('-') || arg.starts_with('+') {
-                    i += 1;
-                    continue;
-                }
-                if saw_c {
-                    return Some(arg.to_owned());
-                }
-                return None;
+                i += 1;
             }
             None
         }
@@ -431,7 +492,12 @@ pub(crate) fn extract_shell_inline_script(prog: &str, args: &[String]) -> Option
         }
         "powershell" | "pwsh" => {
             for (i, arg) in args.iter().enumerate() {
-                let Some(rest_raw) = arg.strip_prefix('-').or_else(|| arg.strip_prefix('/')) else {
+                let normalized = normalize_posix_dash_flag(arg);
+                let effective_arg = normalized.as_deref().unwrap_or(arg.as_str());
+                let Some(rest_raw) = effective_arg
+                    .strip_prefix('-')
+                    .or_else(|| effective_arg.strip_prefix('/'))
+                else {
                     continue;
                 };
                 if let Some((opt_name, inline_val)) = rest_raw.split_once(':') {

@@ -591,6 +591,57 @@ mod tests {
                 "chown -R --from root:root nobody:nogroup /etc/sub/..",
                 HighRiskCategory::PrivilegeEscalationOrRootPerm,
             ),
+            // R1 审查回归：POSIX 前导反斜杠转义标志（\-R / \-\-reference / \-rf / \-c / \-S / \-d）不得绕过基线
+            (
+                r"chmod \-\-reference=ref.txt /",
+                HighRiskCategory::PrivilegeEscalationOrRootPerm,
+            ),
+            (
+                r"chmod \-\-reference ref.txt /",
+                HighRiskCategory::PrivilegeEscalationOrRootPerm,
+            ),
+            (
+                r"chmod \-R 777 /",
+                HighRiskCategory::PrivilegeEscalationOrRootPerm,
+            ),
+            (
+                r"chmod \777 /",
+                HighRiskCategory::PrivilegeEscalationOrRootPerm,
+            ),
+            (
+                r"chown \-R nobody:nogroup /",
+                HighRiskCategory::PrivilegeEscalationOrRootPerm,
+            ),
+            (
+                r"chown \-R \-\-reference=ref.txt /",
+                HighRiskCategory::PrivilegeEscalationOrRootPerm,
+            ),
+            (r"rm \-rf /", HighRiskCategory::DestructiveDelete),
+            (
+                r"rm \-\-no-preserve-root /",
+                HighRiskCategory::DestructiveDelete,
+            ),
+            (
+                r#"bash \-c "rm -rf /""#,
+                HighRiskCategory::DestructiveDelete,
+            ),
+            (
+                r#"bash \-c \-\- "rm -rf /""#,
+                HighRiskCategory::DestructiveDelete,
+            ),
+            (r#"env \-S "rm -rf /""#, HighRiskCategory::DestructiveDelete),
+            (
+                r"env \-u HOME rm \-rf /",
+                HighRiskCategory::DestructiveDelete,
+            ),
+            (
+                r"echo cm0gLXJmIC8= | base64 \-d | sh",
+                HighRiskCategory::EncodedScriptExecution,
+            ),
+            (
+                r"powershell \-EncodedCommand ZQBjAGgAbwA=",
+                HighRiskCategory::EncodedScriptExecution,
+            ),
             (
                 "powershell -EncodedCommand ZQBjAGgAbwA=",
                 HighRiskCategory::EncodedScriptExecution,
