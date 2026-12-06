@@ -23,7 +23,7 @@ updated: 2026-12-06
 - **IR 与事件字段扩展（`crates/agent-core/src/ir.rs`）**：
   - `TraceEntry` 新增 `first_token_ms: Option<u64>` 与 `model_duration_ms: Option<u64>`，均带 `#[serde(default, skip_serializing_if = "Option::is_none")]`。
   - `AgentEvent::StepStarted` 新增 `#[serde(default, skip_serializing_if = "Option::is_none")] model: Option<String>`。
-  - `AgentEvent::ModelCompleted` 新增 `#[serde(default, skip_serializing_if = "Option::is_none")] first_token_ms: Option<u64>` 与 `#[serde(default)] model_duration_ms: u64`。
+  - `AgentEvent::ModelCompleted` 新增 `#[serde(default, skip_serializing_if = "Option::is_none")] model: Option<String>`（填入运行时已合并 `request.model` → `before_model` 改模 → 非空白上游 `response.model` 后的权威 `StepTrace.model`，同时保留 `response.model` 上游原始值）、`#[serde(default, skip_serializing_if = "Option::is_none")] first_token_ms: Option<u64>` 与 `#[serde(default)] model_duration_ms: u64`。
   - `AgentEvent::StepFinished` 新增 `#[serde(default, skip_serializing_if = "Option::is_none")] first_token_ms: Option<u64>` 与 `#[serde(default, skip_serializing_if = "Option::is_none")] model_duration_ms: Option<u64>`。
 - **计时与模型名规则（`crates/agent-core/src/runtime.rs`）**：
   - `StepStarted` 保持在 `context.prepare` 之前发出，携带 `model: Some(request.model.clone())`。
@@ -49,8 +49,8 @@ updated: 2026-12-06
 - **`TraceStepDto`**（`src-tauri/src/dto.rs:840-861`、`src/types/chat.ts:250-263`）：新增可选字段 `first_token_ms: Option<u64>`（TS `firstTokenMs?: number`）与 `model_duration_ms: Option<u64>`（TS `modelDurationMs?: number`），`None` 时省略序列化。
 - **`ChatStreamEvent`**（`src-tauri/src/dto.rs:1010-1085`、`src/types/chat.ts:326-383`）：
   - `StepStarted` 新增 `#[serde(default, skip_serializing_if = "Option::is_none")] model: Option<String>`（TS `model?: string`）。
-  - `StepFinished` 新增 `first_token_ms: Option<u64>`、`model_duration_ms: Option<u64>`（TS `firstTokenMs?: number`、`modelDurationMs?: number`）。
-  - 新增 `ModelFinished { step_index: u32, model: Option<String>, first_token_ms: Option<u64>, model_duration_ms: u64, usage: TokenUsageDto, stop_reason: Option<StopReasonDto> }`（TS `type: "model_finished"`）：由 `project_agent_event` 从 `AgentEvent::ModelCompleted` 安全投影，仅传标量观测字段（`model` 仅取非空白 `response.model`；`StopReason::Other` 经 `redact_text_shared` 脱敏），**严禁包含 `response.content` 及任何 `ReasoningOpaque`/`signature`/`payload`/`item_id`/`data`**。前端在模型阶段结束、工具执行或审批挂起前即可实时展示上游模型、TTFT、`tok/s` 与上下行 Token。
+  - `StepFinished` 新增 `#[serde(default, skip_serializing_if = "Option::is_none")] first_token_ms: Option<u64>`、`#[serde(default, skip_serializing_if = "Option::is_none")] model_duration_ms: Option<u64>`（TS `firstTokenMs?: number`、`modelDurationMs?: number`）。
+  - 新增 `ModelFinished { step_index: u32, #[serde(default, skip_serializing_if = "Option::is_none")] model: Option<String>, #[serde(default, skip_serializing_if = "Option::is_none")] first_token_ms: Option<u64>, model_duration_ms: u64, usage: TokenUsageDto, #[serde(default, skip_serializing_if = "Option::is_none")] stop_reason: Option<StopReasonDto> }`（TS `type: "model_finished"`）：由 `project_agent_event` 从 `AgentEvent::ModelCompleted` 安全投影，仅传标量观测字段（`model` 优先取非空白 `AgentEvent::ModelCompleted.model`，缺失时回退非空白 `response.model`，保证 `before_model` 改模且上游 `MessageStart { model: None }` 时仍输出有效模型；`StopReason::Other` 经 `redact_text_shared` 脱敏），**严禁包含 `response.content` 及任何 `ReasoningOpaque`/`signature`/`payload`/`item_id`/`data`**。所有可选字段均带 `skip_serializing_if = "Option::is_none"`，避免序列化出 `null` 破坏 TS `exactOptionalPropertyTypes` 与 `!== undefined` 判据。前端在模型阶段结束、工具执行或审批挂起前即可实时展示上游或改模后模型、TTFT、`tok/s` 与上下行 Token。
 - **历史投影（`src-tauri/src/session_projection.rs:239-322`）**：`step_from_trace` 透传 `first_token_ms` 与 `model_duration_ms`；`fallback_step` 置 `None`；`is_step_boundary_marker` 维持原判据。
 - **前端契约接入（`T-037` 同步完成）**：`src/features/chat/trace-steps.ts` 的 `applyStepEvent` 与 `src/app/App.tsx` 的 `handleStreamEvent` 同步接入 `step_started.model`、`model_finished`、`step_finished` 新字段并保持穷尽分支；同步演进 `src/test/fixtures/session-ipc-golden.json` 及双端黄金测试，确保 `T-037` 独立合并时前后端类型检查与测试全绿。
 
@@ -63,12 +63,13 @@ updated: 2026-12-06
   - `computeTokensPerSecond(step)` 仅当 `usage.outputTokens > 0` 且 `modelDurationMs > 0` 时计算：若 `firstTokenMs !== undefined && modelDurationMs > firstTokenMs`，以生成阶段耗时 `decodeMs = modelDurationMs - firstTokenMs` 计算 `(outputTokens * 1000) / decodeMs`，否则回落按 `modelDurationMs` 计算（防止单帧或瞬时 flush 除零）；其余情况返回 `null`。
   - `formatTokensPerSecond(rate)` 小于 `0.1` 返回 `"<0.1 tok/s"`，否则保留 1 位小数（如 `"64.5 tok/s"`）。
 - **外层总汇总条（`formatStepSummary`）**：输出 `${前缀} N 步 · X.Xs · ↑上行 ↓下行`（如 `已完成 3 步 · 3.2s · ↑1,240 ↓340`），缺耗时或用量时省略对应段。
-- **单步步头左右分栏（`formatStepHeader` 与 `StepTimeline.tsx` `StepGroup`）**：
-  - 左侧（`min-w-0 flex-1 flex items-center gap-1.5`）：`第 K 步`（`shrink-0 text-fg`）+ 具体模型名（`min-w-0 truncate text-meta text-fg-secondary`，带 `title={step.model}`；超长模型 ID 仅截断模型名本身，不挤压右侧数值）；
-  - 右侧（`shrink-0 text-meta text-fg-secondary tabular-nums`）：`首字 420ms · 64.5 tok/s · ↑1,240 ↓340`（缺项省略；当 `firstTokenMs` 与 `tok/s` 均缺失但有 `durationMs` 时回落显示 `formatDuration(durationMs)`）+ 运行中右端显示 `6px` `animate-breathe` 圆点。
+- **单步步头左右分栏（`formatStepMetrics`、`formatStepHeader` 与 `StepTimeline.tsx` `StepGroup`）**：
+  - 抽取共享纯函数 `formatStepMetrics(step)` 输出单步指标串（`首字 420ms · 64.5 tok/s · ↑1,240 ↓340`，缺项省略；当 `firstTokenMs` 与 `tok/s` 均缺失但有 `durationMs` 时回落显示 `formatDuration(durationMs)`），由 `formatStepHeader` 与 `StepGroup` 右栏共同复用，防止文案漂移；
+  - 左侧（`min-w-0 flex-1 flex items-center gap-1.5`）：`第 K 步`（`shrink-0 text-fg`）+ 独立空白文本节点 + 具体模型名（`min-w-0 truncate text-meta text-fg-secondary`，带 `title={step.model}`；超长模型 ID 仅截断模型名本身，不挤压右侧数值）；
+  - 右侧（`shrink-0 text-meta text-fg-secondary tabular-nums`）：独立空白文本节点后渲染 `formatStepMetrics(step)` + 运行中右端显示 `6px` `animate-breathe` 圆点（确保按钮无障碍名称中序号、模型名与指标之间具备清晰空格分隔，不粘连）。
 - **步内展开详情区与快照补齐**：
   - `UsageDetail` / `ModelRow` / `ReasoningRow` 展示模型名、首字耗时、模型耗时、整步耗时、输出速率与上下行/缓存读写/推理 Token 细分；
-  - `mergeTerminalSteps` 对磁盘无 Trace 的 `fallback_step`（`id.endsWith(":step")`）从终态快照补齐缺失的 `model`、`durationMs`、`firstTokenMs`、`modelDurationMs`、`usage`、`stopReason`。
+  - `mergeTerminalSteps` 对磁盘无 Trace 的 `fallback_step`（`id.endsWith(":step")`）从终态快照补齐缺失的 `model`、`durationMs`、`firstTokenMs`、`modelDurationMs`、`usage`、`stopReason`；`App.tsx` 的 `mergeDetailWithTerminal` 在合并补齐或追加带 `usage` 的步骤后同步按 `sumStepUsages(mergedSteps)` 重算消息级 `last.usage`，避免部分 Trace 落盘失败时外层汇总条少算。
 - **视觉约束**：全部颜色与字号仅使用 [tokens.md](../../design/tokens.md) 语义类，严禁卡片套框、彩色徽章/胶囊、彩色左竖条、渐变与阴影。
 
 ## 备选方案与放弃原因
@@ -85,7 +86,7 @@ updated: 2026-12-06
 
 ## 如何机械地守住这个决策
 
-- `crates/agent-core/tests/{ir_capability.rs,react_loop.rs}`（`T-037`）：锁定新增字段序列化与 `None` 省略、`first_token_ms <= model_duration_ms <= duration_ms`、`before_model` 改模型同步、`MessageStart` 刷新、模型期报错/取消 `model_duration_ms` 冻结与未入模型阶段 `None`、空输出 `first_token_ms: None`。
+- `crates/agent-core/tests/{ir_capability.rs,react_loop.rs}`（`T-037`）：锁定新增字段序列化与 `None` 省略、`first_token_ms <= model_duration_ms <= duration_ms`、`before_model` 改模叠加“上游 `MessageStart { model: None }`”独立路径、`MessageStart` 刷新、模型期报错/取消 `model_duration_ms` 冻结与未入模型阶段 `None`、空输出 `first_token_ms: None`。
 - `crates/storage-sqlite/tests/storage_sqlite.rs` 与 `schema.rs`（`T-037`）：锁定 `CURRENT_SCHEMA_VERSION == 4`、20 列 `traces` 表、拒绝 `v1/v2/v3`/未来/负版本且零改写、新增列读写及负值报错。
-- `src-tauri/tests/{ipc_contract.rs,chat_bridge.rs}` 与 `src/test/ipc-golden-contract.test.ts`（`T-037`）：锁定 `ModelFinished`/`StepStarted`/`StepFinished`/`TraceStepDto`、`session_projection` 透传与兜底、`ModelFinished` 严禁含 `content`/`opaque`/`signature`/`payload` 及 `StopReason::Other` 脱敏、双端黄金夹具一致。
-- `src/features/chat/{trace-steps.test.ts,StepTimeline.test.tsx,ChatWorkspace.test.tsx}`、`src/app/App.test.tsx`、`e2e/step-timeline.spec.ts` 与 `design-guard`（`T-038`）：锁定千分位、速率计算与回落、`mergeTerminalSteps` 补齐、长模型名截断不挤压数值、亮/暗双模式截图核验及零 `design-guard` 报错。
+- `src-tauri/tests/{ipc_contract.rs,chat_bridge.rs}` 与 `src/test/ipc-golden-contract.test.ts`（`T-037`）：锁定 `ModelFinished`/`StepStarted`/`StepFinished`/`TraceStepDto`、`session_projection` 透传与兜底、`ModelFinished` 严禁含 `content`/`opaque`/`signature`/`payload` 及 `StopReason::Other` 脱敏、全量含 `None` 的 `ChatStreamEvent`/`TraceStepDto` 序列化递归零 `Value::Null` 校验（含 `first_token_ms: None`/`model: None` 键省略）及双端黄金夹具一致。
+- `src/features/chat/{trace-steps.test.ts,StepTimeline.test.tsx,ChatWorkspace.test.tsx}`、`src/app/App.test.tsx`、`e2e/step-timeline.spec.ts` 与 `design-guard`（`T-038`）：锁定千分位、速率计算与回落、`formatStepMetrics` 共享复用与按钮无障碍名称分隔、`mergeTerminalSteps` + `mergeDetailWithTerminal` 补齐步级与消息级 `usage`、长模型名截断不挤压数值、亮/暗双模式截图核验及零 `design-guard` 报错。
