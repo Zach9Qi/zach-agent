@@ -83,6 +83,7 @@ Agent 执行推理、中间正文输出、文件读写与命令执行时，采�
 - 输入区：无边框自适应多行文本框（`text-body`，占位符 `text-fg-tertiary`，必须带 `aria-label`），默认 1–2 行（`min-h-11`），经 `useAutoResizeTextarea` 跨平台按 `scrollHeight` 扩展至 `min(140px, 22vh)`（默认窗口约 6 行、最小 `560px` 窗口约 5 行）后内部滚动，清空后自动回缩。
 - 底部工具行：左侧仅放模型选择轻量触发器（`text-ui text-fg-secondary`）与工作区纯选择器（不支持手填路径，可选“不使用工作区”、历史工作区或调用系统目录选择器）；右侧单一 `32×32px` 实心墨色按钮（`rounded-full` 或 `rounded-sm`，`bg-ink text-on-ink hover:bg-ink-hover`），空输入时禁用降透明度，生成中切为墨色方形停止图标。
 - 上方快速回底悬浮按钮（T-043）：当存在对话记录且主画布确认不在底部时，在粘性输入舱容器正上方居中悬浮（`absolute inset-x-0 bottom-full mb-1`，外层 `pointer-events-none`，不占文档流高度），复用 `bg-surface-raised shadow-composer rounded-full`，位于输入舱工具弹层（`z-20`）下方以免遮挡选择面板。
+- 停靠层与正文遮挡（T-044）：输入舱是悬浮层，正文会从它下方 `16px` 底缝与阅读列两侧露出半截行。停靠层（`sticky bottom-0 z-10 w-full`）整宽铺满，内部再收 `max-w-[680px] px-6` 的阅读列；停靠层里 `absolute inset-x-0 -top-8 bottom-0` 铺一层 `.composer-fade`（`pointer-events-none`、`aria-hidden`）盖成画布实色并向上渐隐，正文退到输入舱之后而不是被切出半行。遮挡层必须排在阅读列之前并让阅读列 `relative`，否则会盖住输入舱本身。
 
 ## 7. 独立设置页、自定义 Select 与插件声明式面板
 

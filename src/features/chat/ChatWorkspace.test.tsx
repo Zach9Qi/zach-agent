@@ -1176,6 +1176,27 @@ describe("ChatWorkspace 键盘交互、流式状态与安全渲染", () => {
     expect(screen.queryByRole("button", { name: /回到底部/ })).toBeNull();
   });
 
+  it("T-044 输入舱整宽停靠并带一层不拦截指针的渐隐遮挡，正文不暴露在半透明缝隙里", () => {
+    const messages: ChatMessage[] = [{ id: "u-1", role: "user", content: "你好" }];
+    renderWorkspace({ messages });
+
+    const dock = document.querySelector("[data-composer-dock]");
+    expect(dock).not.toBeNull();
+    // 停靠层不设 max-w：底缝要整宽铺满，正文在 680px 阅读列两侧也不漏。
+    expect(dock).toHaveClass("sticky", "bottom-0", "w-full");
+    expect(dock?.className).not.toContain("max-w-");
+
+    const veil = document.querySelector("[data-composer-fade]");
+    expect(veil).not.toBeNull();
+    expect(veil).toHaveClass("composer-fade", "pointer-events-none", "absolute");
+    expect(veil).toHaveAttribute("aria-hidden", "true");
+
+    // 阅读列收在停靠层内部，输入舱仍居中且左右留白由内层负责。
+    const column = screen.getByLabelText("输入消息").closest("form")?.parentElement;
+    expect(column).toHaveClass("relative", "mx-auto", "w-full", "max-w-[680px]");
+    expect(dock?.contains(column ?? null)).toBe(true);
+  });
+
   it("T-043 静止态离开底部时展示单向下箭头，点击触发 onScrollToBottom", async () => {
     const onScrollToBottom = vi.fn();
     renderWorkspace({

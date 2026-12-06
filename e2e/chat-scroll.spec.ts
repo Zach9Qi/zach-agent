@@ -77,6 +77,29 @@ async function afterTwoFrames(page: Page): Promise<void> {
   );
 }
 
+// T-044：输入舱是悬浮层，滚动中的正文会从它下方 16px 底缝与四边露出半截字。
+// 直接比像素：截取"输入舱底边到主画布底边"这一条带，与静止落底（那里天然空白）的同一区域逐字节比对。
+async function composerBottomBand(page: Page): Promise<{ band: Buffer; height: number }> {
+  const clip = await page.evaluate(() => {
+    const main = document.querySelector("main");
+    const scroller = main?.parentElement as HTMLElement | undefined;
+    const form = main?.querySelector("form") as HTMLElement | undefined;
+    if (!scroller || !form) throw new Error("缺少主画布滚动容器或输入舱表单");
+    const formRect = form.getBoundingClientRect();
+    const scrollerRect = scroller.getBoundingClientRect();
+    return {
+      x: Math.round(formRect.left),
+      y: Math.round(formRect.bottom) + 1,
+      width: Math.round(formRect.width),
+      height: Math.round(scrollerRect.bottom) - Math.round(formRect.bottom) - 2,
+    };
+  });
+  if (clip.height < 8 || clip.width < 8) {
+    throw new Error(`输入舱下方底缝尺寸异常：${JSON.stringify(clip)}`);
+  }
+  return { band: await page.screenshot({ clip }), height: clip.height };
+}
+
 let seq = 100;
 async function emitParagraphs(page: Page, count: number): Promise<void> {
   for (let i = 0; i < count; i += 1) {
@@ -447,6 +470,43 @@ for (const scheme of ["light", "dark"] as const) {
       await expect(idleBtn.locator("svg.lucide-arrow-down")).toBeVisible();
       await expect(idleBtn.locator("svg.lucide-chevrons-down")).toHaveCount(0);
       await expect(idleBtn.locator(".animate-breathe")).toHaveCount(0);
+    });
+    test("T-044 滚动中的正文不从输入舱下方底缝露出半截字", async ({ page }, testInfo) => {
+      const now = Date.now();
+      await installTauriMock(page, {
+        platform: "windows",
+        apiKeyConfigured: true,
+        initialSessions: [
+          {
+            id: "sess-long",
+            title: "长对话",
+            model: "claude-sonnet-4-5",
+            createdAtMs: now - 10_000,
+            updatedAtMs: now,
+            isActive: false,
+          },
+        ],
+        initialMessages: { "sess-long": longHistory(10) },
+      });
+      await page.goto("/");
+      await page.getByRole("button", { name: /长对话/ }).first().click();
+      await expect(page.getByLabel("对话记录").getByText("第 10 轮回答。")).toBeVisible();
+
+      const scroller = chatScroller(page);
+      await expect.poll(() => distanceToBottom(scroller)).toBeLessThanOrEqual(2);
+      const { band: blankBand, height } = await composerBottomBand(page);
+      expect(height).toBeGreaterThanOrEqual(10);
+
+      // 上翻到中途：正文正在输入舱下方经过。
+      await scroller.hover();
+      await page.mouse.wheel(0, -600);
+      await expect.poll(() => distanceToBottom(scroller)).toBeGreaterThan(300);
+      await waitForScrollIdle(scroller);
+      await afterTwoFrames(page);
+
+      const { band: scrolledBand } = await composerBottomBand(page);
+      await page.screenshot({ path: testInfo.outputPath(`t044-composer-band-${scheme}.png`) });
+      expect(scrolledBand.equals(blankBand)).toBe(true);
     });
   });
 }
