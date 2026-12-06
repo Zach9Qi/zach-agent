@@ -1495,4 +1495,83 @@ describe("T-040 实时计时纯函数、真实 Token 聚合与 5 阶段流式文
       ),
     ).toBe("正在生成");
   });
+
+  it("T-040 多步含中间正文后进入后续步思考（thinkingText / redacted_thinking）仍判定为正在思考", () => {
+    const step0WithText: TimelineStep = {
+      id: "r:step:0",
+      stepIndex: 0,
+      text: "先查看配置文件",
+      toolCalls: [
+        { toolUseId: "t0", toolName: "file_read", arguments: { path: "Cargo.toml" }, status: "completed" },
+      ],
+      status: "completed",
+    };
+
+    // 第 1 步已产出中间正文使 message.content 非空，第 2 步运行中仅收到 thinking_delta：必须判定为“正在思考”。
+    expect(
+      resolveStreamingPhase(
+        {
+          content: "先查看配置文件",
+          isThinking: true,
+          steps: [
+            step0WithText,
+            {
+              id: "r:step:1",
+              stepIndex: 1,
+              startedAtMs: 2000,
+              thinkingText: "分析依赖版本",
+              toolCalls: [],
+              status: "running",
+            },
+          ],
+        },
+        false,
+      ),
+    ).toBe("正在思考");
+
+    // 第 2 步仅收到 redacted_thinking 且尚未产出正文：同样必须判定为“正在思考”。
+    expect(
+      resolveStreamingPhase(
+        {
+          content: "先查看配置文件",
+          isThinking: false,
+          steps: [
+            step0WithText,
+            {
+              id: "r:step:1",
+              stepIndex: 1,
+              startedAtMs: 2000,
+              hasRedactedThinking: true,
+              toolCalls: [],
+              status: "running",
+            },
+          ],
+        },
+        false,
+      ),
+    ).toBe("正在思考");
+
+    // 第 2 步开始产出正文后立即切回“正在生成”（即使随后继续收到 thinking_delta）。
+    expect(
+      resolveStreamingPhase(
+        {
+          content: "先查看配置文件\n\n核对完毕",
+          isThinking: true,
+          steps: [
+            step0WithText,
+            {
+              id: "r:step:1",
+              stepIndex: 1,
+              startedAtMs: 2000,
+              thinkingText: "补充核验",
+              text: "核对完毕",
+              toolCalls: [],
+              status: "running",
+            },
+          ],
+        },
+        false,
+      ),
+    ).toBe("正在生成");
+  });
 });

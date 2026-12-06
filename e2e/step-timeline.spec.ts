@@ -1451,6 +1451,15 @@ for (const scheme of ["light", "dark"] as const) {
           },
         ],
         initialMessages: { "sess-t040-vp": responsiveHistory },
+        sendPlans: [
+          {
+            kind: "stream",
+            sessionId: "sess-t040-vp",
+            runId: "run-vp-narrow-live",
+            chunks: [],
+            holdOpen: true,
+          },
+        ],
       });
       await page.setViewportSize({ width: 1280, height: 800 });
       await page.goto("/");
@@ -1544,6 +1553,51 @@ for (const scheme of ["light", "dark"] as const) {
           fullPage: true,
         });
       }
+
+      // 680×800 窄屏流式长无空格路径工具运行态：汇总条文案必须安全折行且不撑破容器或引起页面横向溢出。
+      await page.setViewportSize({ width: 680, height: 800 });
+      const composer = page.getByLabel("输入消息");
+      await composer.fill("检查超长路径文件");
+      await composer.press("Enter");
+      const longPath =
+        "crates/storage-sqlite/src/very_long_unspaced_session_projection_repository_implementation.rs";
+      await emitMockEvent(page, "run-vp-narrow-live", {
+        sessionId: "sess-t040-vp",
+        runId: "run-vp-narrow-live",
+        seq: 10,
+        type: "tool_call_started",
+        stepIndex: 0,
+        toolUseId: "tu-vp-long-path",
+        toolName: "file_read",
+        arguments: { path: longPath },
+      });
+      const liveStatus = transcript.locator('[data-step-timeline] > [role="status"]');
+      await expect(liveStatus).toContainText(longPath);
+      await expect(liveStatus.locator("[data-summary-duration]")).toBeVisible();
+      const narrowLiveLayout = await page.evaluate(() => {
+        const statusBtn = document.querySelector('[data-step-timeline] > [role="status"] > button');
+        const mainEl = document.querySelector("main");
+        if (!statusBtn || !mainEl) return null;
+        const btnRect = statusBtn.getBoundingClientRect();
+        const mainRect = mainEl.getBoundingClientRect();
+        return {
+          pageHorizontalOverflow: document.documentElement.scrollWidth > window.innerWidth + 1,
+          buttonFitsInsideMain: btnRect.right <= mainRect.right + 1,
+          buttonSelfOverflow: statusBtn.scrollWidth > statusBtn.clientWidth + 1,
+        };
+      });
+      expect(narrowLiveLayout).toEqual({
+        pageHorizontalOverflow: false,
+        buttonFitsInsideMain: true,
+        buttonSelfOverflow: false,
+      });
+      await liveStatus.scrollIntoViewIfNeeded();
+      await settle(page);
+      await page.screenshot({
+        path: testInfo.outputPath(`t040-narrow-streaming-${scheme}.png`),
+        fullPage: true,
+      });
+      await finishMockRun(page, "run-vp-narrow-live", "completed");
       expect(pageErrors).toEqual([]);
     });
   });

@@ -589,8 +589,10 @@ export function resolveStreamingPhase(
     return "等待模型响应";
   }
   if (
-    message.content.length === 0 &&
-    (message.isThinking || Boolean(latest?.thinkingText) || latest?.hasRedactedThinking === true)
+    latest &&
+    latest.status === "running" &&
+    !latest.text &&
+    (message.isThinking || Boolean(latest.thinkingText) || latest.hasRedactedThinking === true)
   ) {
     return "正在思考";
   }

@@ -921,8 +921,6 @@ export function StepTimeline({
     setOuterManualOpen(!(outerManualOpen ?? outerAutoOpen));
   }
 
-  // 若调用方传入已预先拼接“ · ”的旧摘要字符串（如开发样板页），原样渲染不重复拼接微分组。
-  const showSummaryGroups = !summary.includes(" · ");
   const summaryDurationMs = isRunning
     ? computeTurnLiveElapsedMs(steps, nowMs)
     : (() => {
@@ -932,14 +930,12 @@ export function StepTimeline({
           : undefined;
       })();
   const summaryDurationText =
-    showSummaryGroups && summaryDurationMs !== undefined
+    summaryDurationMs !== undefined
       ? isRunning
         ? formatLiveSeconds(summaryDurationMs)
         : formatDuration(summaryDurationMs)
       : null;
-  const summaryTokens = showSummaryGroups
-    ? aggregateTurnTokens(steps, summaryUsage, effectiveStatus)
-    : undefined;
+  const summaryTokens = aggregateTurnTokens(steps, summaryUsage, effectiveStatus);
   const hasSummaryTokens =
     summaryTokens !== undefined &&
     (summaryTokens.inputTokens !== undefined || summaryTokens.outputTokens !== undefined);
@@ -958,12 +954,16 @@ export function StepTimeline({
             "-mx-2 min-h-8 w-auto max-w-full flex-wrap gap-x-2 gap-y-1 py-1 text-ui text-fg-secondary hover:text-fg",
           )}
         >
-          {isRunning ? (
-            <BreathingDot />
-          ) : (
-            <ListChecks size={14} strokeWidth={1.6} aria-hidden className="shrink-0" />
-          )}
-          <span className="tabular-nums">{summary}</span>
+          <span className="inline-flex min-w-0 max-w-full items-center gap-2">
+            {isRunning ? (
+              <BreathingDot />
+            ) : (
+              <ListChecks size={14} strokeWidth={1.6} aria-hidden className="shrink-0" />
+            )}
+            <span className="min-w-0 truncate tabular-nums" title={summary}>
+              {summary}
+            </span>
+          </span>
           {summaryDurationText && " "}
           {summaryDurationText && (
             <span data-summary-duration data-metric-group="duration" className={MICRO_GROUP}>

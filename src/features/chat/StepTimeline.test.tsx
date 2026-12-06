@@ -1121,6 +1121,7 @@ describe("StepTimeline", () => {
       expect(screen.getByRole("status")).toHaveTextContent("等待模型响应");
       expect(document.querySelector("[data-summary-duration]")).toHaveTextContent("0.0s");
       expect(document.querySelector('[data-metric-group="timing"]')).toHaveTextContent("等待首字 0.0s");
+      expect(document.querySelector('[data-timeline-row="model"] [data-row-metric]')).toHaveTextContent("0.0s");
       expect(document.querySelector('[data-metric-group="tokens"]')).toBeNull();
       expect(vi.getTimerCount()).toBe(1);
 
@@ -1130,6 +1131,7 @@ describe("StepTimeline", () => {
       expect(document.querySelector("[data-summary-duration]")).toHaveTextContent("0.3s");
       expect(document.querySelector("[data-step-duration]")).toHaveTextContent("0.3s");
       expect(document.querySelector('[data-metric-group="timing"]')).toHaveTextContent("等待首字 0.3s");
+      expect(document.querySelector('[data-timeline-row="model"] [data-row-metric]')).toHaveTextContent("0.3s");
 
       // 2. Anthropic message_start 仅带来真实上行 + 缓存读：绝不出现虚构 ↓0。
       steps = applyStepEvent(
@@ -1421,6 +1423,90 @@ describe("StepTimeline", () => {
       expect(tokensDl).toHaveTextContent("缓存读1,000");
       expect(tokensDl).not.toHaveTextContent("下行");
       expect(tokensDl).not.toHaveTextContent("推理");
+    });
+
+    it("运行中 summary 含中点分隔符（如带 cwd 的终端命令）仍完整渲染顶部耗时与 Token 微分组", () => {
+      vi.useFakeTimers();
+      vi.setSystemTime(30_000);
+
+      const runningStep: TimelineStep = {
+        id: "r-dot:step:0",
+        stepIndex: 0,
+        model: "claude-sonnet-4-5",
+        startedAtMs: 29_500,
+        liveUsage: { inputTokens: 1200 },
+        toolCalls: [
+          {
+            toolUseId: "tu-cwd",
+            toolName: "terminal_exec",
+            arguments: { command: "echo a · b", cwd: "crates/agent-core" },
+            startedAtMs: 29_700,
+            status: "running",
+          },
+        ],
+        status: "running",
+      };
+
+      render(
+        <StepTimeline
+          running
+          status="streaming"
+          steps={[runningStep]}
+          summary="正在运行 echo a · b · crates/agent-core"
+        />,
+      );
+
+      const status = screen.getByRole("status");
+      expect(status).toHaveTextContent("正在运行 echo a · b · crates/agent-core");
+      expect(status.querySelector("[data-summary-duration]")).toHaveTextContent("0.5s");
+      expect(status.querySelector('[data-token-scope="summary"]')).toHaveTextContent("↑1,200");
+      expect(status.querySelector('[data-token-direction="output"]')).toBeNull();
+    });
+
+    it("缺失 startedAtMs 的运行步与工具/推理/模型行仅显示呼吸点，绝不虚构 0.0s", () => {
+      const untimedSteps: TimelineStep[] = [
+        {
+          id: "r-untimed:step:0",
+          stepIndex: 0,
+          model: "claude-sonnet-4-5",
+          toolCalls: [],
+          status: "running",
+        },
+        {
+          id: "r-untimed:step:1",
+          stepIndex: 1,
+          thinkingText: "正在分析",
+          toolCalls: [],
+          status: "running",
+        },
+        {
+          id: "r-untimed:step:2",
+          stepIndex: 2,
+          toolCalls: [
+            {
+              toolUseId: "tu-untimed",
+              toolName: "file_read",
+              arguments: { path: "README.md" },
+              status: "running",
+            },
+          ],
+          status: "running",
+        },
+      ];
+
+      render(
+        <StepTimeline running status="streaming" steps={untimedSteps} summary="正在读取 README.md" />,
+      );
+
+      expect(document.querySelector("[data-summary-duration]")).toBeNull();
+      expect(document.querySelectorAll("[data-step-duration]")).toHaveLength(0);
+      expect(document.querySelectorAll("[data-row-metric]")).toHaveLength(0);
+      expect(document.querySelector('[data-metric-group="timing"]')).toBeNull();
+      expect(document.body.textContent).not.toContain("0.0s");
+      // 缺 startedAtMs 时各行仍保留呼吸点指示运行态。
+      expect(document.querySelectorAll('[data-timeline-row="model"] .animate-breathe')).toHaveLength(1);
+      expect(document.querySelectorAll('[data-timeline-row="reasoning"] .animate-breathe')).toHaveLength(1);
+      expect(document.querySelectorAll('[data-timeline-row="tool"] .animate-breathe')).toHaveLength(1);
     });
   });
 });
