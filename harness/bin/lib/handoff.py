@@ -133,10 +133,10 @@ def build_brief(policy: dict | None = None) -> str:
         head_ts = None if dirty else _head_commit_ts()
         try:
             stale = not dirty and head_ts is not None and hf.stat().st_mtime < head_ts
+            text = None if stale else hf.read_text(encoding="utf-8", errors="replace").strip()
         except OSError:
-            stale = False
-        if not stale:
-            text = hf.read_text(encoding="utf-8", errors="replace").strip()
+            text = None
+        if text is not None:
             out.append(f"\n## 交接（{cfg['dir']}/{hf.name}）\n{text or '（空）'}")
     return "\n".join(out)
 
