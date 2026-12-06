@@ -52,10 +52,10 @@ updated: 2026-12-06
 
 - **外层总时间轴默认状态**：
   - `streaming`：默认展开（`open = true`），实时显示每步内容；
-  - `completed`：到达 `run_finished(completed)` 时自动收折为顶部单行汇总条（高 `32px`，`已完成 N 步 · X.Xs · Y tokens`），历史加载亦默认收折；**若用户在本轮期间手动切换过总时间轴折叠状态，尊重用户选择，不在 `run_finished` 时强行覆盖**；
+  - `completed`：到达 `run_finished(completed)` 时自动收折为顶部单行汇总条（高 `32px`，`已完成 N 步 · X.Xs · ↑上行 ↓下行`；原 `Y tokens` 由 [ADR-0018](0018-step-model-timing-and-directional-tokens.md) 第 4 节演进），历史加载亦默认收折；**若用户在本轮期间手动切换过总时间轴折叠状态，尊重用户选择，不在 `run_finished` 时强行覆盖**；
   - `failed` / `cancelled` / `max_steps_exceeded`：默认保持/初始展开（`open = true`），确保报错原因、已中止工具与中断前部分输出直接可见。
 - **单步容器与按步折叠**：
-  - 每步显示轻量步头（`第 K 步` + 单步耗时 + Token，例如 `第 1 步 · 1.2s · 840 tokens`，缺项省略；运行中右端显示 `6px` 呼吸点），其中 `K` 取回合展示序列 `1..N`（避免同回合重试多个 `run_id` 时出现重复 `第 1 步`）。严禁卡片套卡片、彩色左竖条、渐变或装饰阴影。
+  - 每步显示轻量步头（`第 K 步` + 模型名 + 首字耗时/`tok/s`/上下行 Token，缺项省略；运行中右端显示 `6px` 呼吸点；详细分栏与指标口径演进见 [ADR-0018](0018-step-model-timing-and-directional-tokens.md) 第 4 节），其中 `K` 取回合展示序列 `1..N`（避免同回合重试多个 `run_id` 时出现重复 `第 1 步`）。严禁卡片套卡片、彩色左竖条、渐变或装饰阴影。
   - 单步初始与终态收敛规则：`streaming` 期间新建步默认展开；状态从 `streaming` 收口至终态时，按以下规则同步未手动切换过的单步折叠态（保持同挂载实例与历史加载行为一致）：
     - 收口至 `completed` 且总步数 `> 1` 时，将未手动切换过的单步收敛为折叠态（含 `failed` 状态或未决审批卡的步骤除外）；总步数为 `1` 时点开外层即展开该步；
     - 收口至 `failed` / `cancelled` / `max_steps_exceeded` 时，确保未手动关闭的非 `completed` 步、含 `error`/`cancelled` 工具步及末步保持展开态；
