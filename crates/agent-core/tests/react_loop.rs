@@ -5850,3 +5850,602 @@ fn empty_output_and_pre_model_failures_leave_timing_fields_none_as_specified() {
     assert_eq!(storage_hook.traces()[0].first_token_ms, None);
     assert_eq!(storage_hook.traces()[0].model_duration_ms, None);
 }
+
+struct HangingStreamProvider;
+
+impl ModelProvider for HangingStreamProvider {
+    fn id(&self) -> &str {
+        "hanging-stream-provider"
+    }
+
+    fn protocol(&self) -> ProtocolKind {
+        ProtocolKind::AnthropicMessages
+    }
+
+    fn stream(
+        &self,
+        _request: ModelRequest,
+        _cancel: CancelToken,
+    ) -> BoxFuture<'_, Result<ModelStream, CoreError>> {
+        struct PendingStream;
+        impl Future for PendingStream {
+            type Output = Result<ModelStream, CoreError>;
+            fn poll(self: Pin<&mut Self>, _cx: &mut TaskContext<'_>) -> Poll<Self::Output> {
+                Poll::Pending
+            }
+        }
+        Box::pin(PendingStream)
+    }
+}
+
+struct CancellingContext {
+    cancel: CancelSource,
+}
+
+impl ContextPlugin for CancellingContext {
+    fn prepare(&self, input: ContextInput) -> BoxFuture<'_, Result<PreparedContext, CoreError>> {
+        self.cancel.cancel();
+        Box::pin(async move {
+            struct PendingPrep;
+            impl Future for PendingPrep {
+                type Output = Result<PreparedContext, CoreError>;
+                fn poll(self: Pin<&mut Self>, _cx: &mut TaskContext<'_>) -> Poll<Self::Output> {
+                    Poll::Pending
+                }
+            }
+            let _ = input;
+            PendingPrep.await
+        })
+    }
+}
+
+struct CancellingBeforeModelHook {
+    cancel: CancelSource,
+    cancel_on_step_finished: bool,
+}
+
+impl Hook for CancellingBeforeModelHook {
+    fn before_model<'a>(
+        &'a self,
+        _step: u32,
+        _request: &'a mut ModelRequest,
+    ) -> BoxFuture<'a, Result<(), CoreError>> {
+        if self.cancel_on_step_finished {
+            return Box::pin(std::future::ready(Ok(())));
+        }
+        self.cancel.cancel();
+        Box::pin(async {
+            struct PendingHook;
+            impl Future for PendingHook {
+                type Output = Result<(), CoreError>;
+                fn poll(self: Pin<&mut Self>, _cx: &mut TaskContext<'_>) -> Poll<Self::Output> {
+                    Poll::Pending
+                }
+            }
+            PendingHook.await
+        })
+    }
+
+    fn on_event<'a>(&'a self, event: &'a AgentEvent) -> BoxFuture<'a, ()> {
+        if self.cancel_on_step_finished && matches!(event, AgentEvent::StepFinished { .. }) {
+            self.cancel.cancel();
+        }
+        Box::pin(std::future::ready(()))
+    }
+}
+
+struct CancelOnEventHook {
+    cancel: CancelSource,
+    trigger_on_text_delta: bool,
+}
+
+impl Hook for CancelOnEventHook {
+    fn on_event<'a>(&'a self, event: &'a AgentEvent) -> BoxFuture<'a, ()> {
+        match event {
+            AgentEvent::StepStarted { .. } if !self.trigger_on_text_delta => {
+                // 等待进入 provider.stream 后在另一线程取消由测试主线程控制；本钩子留作消息流触发。
+            }
+            AgentEvent::ModelStream {
+                event: ModelStreamEvent::MessageStart { .. },
+                ..
+            } if !self.trigger_on_text_delta => {
+                self.cancel.cancel();
+            }
+            AgentEvent::ModelStream {
+                event:
+                    ModelStreamEvent::BlockDelta {
+                        delta: StreamBlockDelta::Text(t),
+                        ..
+                    },
+                ..
+            } if self.trigger_on_text_delta && !t.is_empty() => {
+                self.cancel.cancel();
+            }
+            _ => {}
+        }
+        Box::pin(std::future::ready(()))
+    }
+}
+
+#[test]
+fn model_stage_cancel_and_errors_freeze_model_duration_while_pre_model_and_boundary_cancel_stay_none()
+ {
+    // 1a. provider.stream 挂起被取消：model_duration_ms 冻结为 Some，first_token_ms 为 None。
+    {
+        let cancel = CancelSource::new();
+        let cancel_bg = cancel.clone();
+        let storage = RecordingStorage::new();
+        let runtime = AgentRuntime::new(Arc::new(HangingStreamProvider))
+            .with_storage(Arc::clone(&storage) as Arc<dyn Storage>);
+        let handle = thread::spawn(move || {
+            thread::sleep(Duration::from_millis(25));
+            cancel_bg.cancel();
+        });
+        let res = block_on_with_timeout(
+            runtime.run_turn(
+                TurnRequest::new(
+                    "sess_cancel_stream_open",
+                    "claude-sonnet-4-5",
+                    vec![user_text("hi")],
+                ),
+                cancel.token(),
+            ),
+            Duration::from_secs(2),
+        )
+        .expect("取消返回 Ok(Cancelled)");
+        handle.join().expect("取消线程退出");
+        assert_eq!(res.outcome, RunOutcome::Cancelled);
+        let traces = storage.traces();
+        assert_eq!(traces.len(), 1);
+        assert_eq!(traces[0].status, TraceStepStatus::Cancelled);
+        assert_eq!(traces[0].first_token_ms, None);
+        assert!(traces[0].model_duration_ms.is_some());
+        assert!(traces[0].model_duration_ms.unwrap() <= traces[0].duration_ms);
+    }
+
+    // 1b. 流消费首字前（MessageStart 后）取消：model_duration_ms 冻结为 Some，first_token_ms 为 None。
+    {
+        let cancel = CancelSource::new();
+        let provider = ScriptedProvider::from_steps(vec![ProviderStep::Stream(vec![
+            StreamAction::Emit(Ok(ModelStreamEvent::MessageStart {
+                response_id: Some("m_pre_ttft".into()),
+                model: Some("claude-sonnet-4-5-20250929".into()),
+                usage: None,
+            })),
+            StreamAction::HangForever,
+        ])]);
+        let storage = RecordingStorage::new();
+        let runtime = AgentRuntime::new(provider)
+            .with_storage(Arc::clone(&storage) as Arc<dyn Storage>)
+            .with_hooks(vec![Arc::new(CancelOnEventHook {
+                cancel: cancel.clone(),
+                trigger_on_text_delta: false,
+            })]);
+        let res = block_on_with_timeout(
+            runtime.run_turn(
+                TurnRequest::new(
+                    "sess_cancel_pre_ttft",
+                    "claude-sonnet-4-5",
+                    vec![user_text("hi")],
+                ),
+                cancel.token(),
+            ),
+            Duration::from_secs(2),
+        )
+        .expect("取消返回 Ok(Cancelled)");
+        assert_eq!(res.outcome, RunOutcome::Cancelled);
+        let traces = storage.traces();
+        assert_eq!(traces.len(), 1);
+        assert_eq!(traces[0].status, TraceStepStatus::Cancelled);
+        assert_eq!(
+            traces[0].model.as_deref(),
+            Some("claude-sonnet-4-5-20250929")
+        );
+        assert_eq!(traces[0].first_token_ms, None);
+        assert!(traces[0].model_duration_ms.is_some());
+        assert!(traces[0].model_duration_ms.unwrap() <= traces[0].duration_ms);
+    }
+
+    // 1c. 流消费首字后取消：first_token_ms 与 model_duration_ms 均为 Some 且满足单调不变量。
+    {
+        let cancel = CancelSource::new();
+        let provider = ScriptedProvider::from_steps(vec![ProviderStep::Stream(vec![
+            StreamAction::Emit(Ok(ModelStreamEvent::MessageStart {
+                response_id: Some("m_post_ttft".into()),
+                model: Some("claude-sonnet-4-5".into()),
+                usage: None,
+            })),
+            StreamAction::Emit(Ok(ModelStreamEvent::BlockStart {
+                index: 0,
+                kind: StreamBlockKind::Text,
+            })),
+            StreamAction::Emit(Ok(ModelStreamEvent::BlockDelta {
+                index: 0,
+                delta: StreamBlockDelta::Text("部".into()),
+            })),
+            StreamAction::HangForever,
+        ])]);
+        let storage = RecordingStorage::new();
+        let runtime = AgentRuntime::new(provider)
+            .with_storage(Arc::clone(&storage) as Arc<dyn Storage>)
+            .with_hooks(vec![Arc::new(CancelOnEventHook {
+                cancel: cancel.clone(),
+                trigger_on_text_delta: true,
+            })]);
+        let res = block_on_with_timeout(
+            runtime.run_turn(
+                TurnRequest::new(
+                    "sess_cancel_post_ttft",
+                    "claude-sonnet-4-5",
+                    vec![user_text("hi")],
+                ),
+                cancel.token(),
+            ),
+            Duration::from_secs(2),
+        )
+        .expect("取消返回 Ok(Cancelled)");
+        assert_eq!(res.outcome, RunOutcome::Cancelled);
+        let traces = storage.traces();
+        assert_eq!(traces.len(), 1);
+        assert_eq!(traces[0].status, TraceStepStatus::Cancelled);
+        let ttft = traces[0]
+            .first_token_ms
+            .expect("首字后取消应保留 first_token_ms");
+        let md = traces[0]
+            .model_duration_ms
+            .expect("应冻结 model_duration_ms");
+        assert!(ttft <= md && md <= traces[0].duration_ms);
+    }
+
+    // 2a. provider.stream 报错：model_duration_ms 冻结为 Some，first_token_ms 为 None。
+    {
+        let provider =
+            ScriptedProvider::from_steps(vec![ProviderStep::Error(CoreError::Provider {
+                code: Some("http_502".into()),
+                message: "网关错误".into(),
+                retryable: true,
+                status_code: Some(502),
+            })]);
+        let storage = RecordingStorage::new();
+        let runtime =
+            AgentRuntime::new(provider).with_storage(Arc::clone(&storage) as Arc<dyn Storage>);
+        let res = block_on_with_timeout(
+            runtime.run_turn(
+                TurnRequest::new(
+                    "sess_stream_open_err",
+                    "claude-sonnet-4-5",
+                    vec![user_text("hi")],
+                ),
+                CancelSource::new().token(),
+            ),
+            Duration::from_secs(2),
+        );
+        assert!(matches!(res, Err(CoreError::Provider { .. })));
+        let traces = storage.traces();
+        assert_eq!(traces[0].status, TraceStepStatus::Failed);
+        assert_eq!(traces[0].first_token_ms, None);
+        assert!(traces[0].model_duration_ms.is_some());
+    }
+
+    // 2b. acc.push 协议违规报错（未开启块直接 BlockDelta）：model_duration_ms 冻结为 Some，first_token_ms 为 None。
+    {
+        let provider =
+            ScriptedProvider::from_event_batches(vec![vec![Ok(ModelStreamEvent::BlockDelta {
+                index: 9,
+                delta: StreamBlockDelta::Text("非法未开块增量".into()),
+            })]]);
+        let storage = RecordingStorage::new();
+        let runtime =
+            AgentRuntime::new(provider).with_storage(Arc::clone(&storage) as Arc<dyn Storage>);
+        let res = block_on_with_timeout(
+            runtime.run_turn(
+                TurnRequest::new(
+                    "sess_acc_push_err",
+                    "claude-sonnet-4-5",
+                    vec![user_text("hi")],
+                ),
+                CancelSource::new().token(),
+            ),
+            Duration::from_secs(2),
+        );
+        assert!(matches!(res, Err(CoreError::Provider { .. })));
+        let traces = storage.traces();
+        assert_eq!(traces[0].status, TraceStepStatus::Failed);
+        assert_eq!(
+            traces[0].first_token_ms, None,
+            "未通过 acc.push 的畸形帧不得触发 TTFT"
+        );
+        assert!(traces[0].model_duration_ms.is_some());
+    }
+
+    // 2c. acc.finish() 缺少 MessageStop 报错：保留已记录的 first_token_ms 并冻结 model_duration_ms。
+    {
+        let provider = ScriptedProvider::from_event_batches(vec![vec![
+            Ok(ModelStreamEvent::MessageStart {
+                response_id: Some("m_no_stop".into()),
+                model: Some("claude-sonnet-4-5".into()),
+                usage: None,
+            }),
+            Ok(ModelStreamEvent::BlockStart {
+                index: 0,
+                kind: StreamBlockKind::Text,
+            }),
+            Ok(ModelStreamEvent::BlockDelta {
+                index: 0,
+                delta: StreamBlockDelta::Text("半截".into()),
+            }),
+            Ok(ModelStreamEvent::BlockStop { index: 0 }),
+        ]]);
+        let storage = RecordingStorage::new();
+        let runtime =
+            AgentRuntime::new(provider).with_storage(Arc::clone(&storage) as Arc<dyn Storage>);
+        let res = block_on_with_timeout(
+            runtime.run_turn(
+                TurnRequest::new(
+                    "sess_acc_finish_err",
+                    "claude-sonnet-4-5",
+                    vec![user_text("hi")],
+                ),
+                CancelSource::new().token(),
+            ),
+            Duration::from_secs(2),
+        );
+        assert!(matches!(res, Err(CoreError::Provider { .. })));
+        let traces = storage.traces();
+        assert_eq!(traces[0].status, TraceStepStatus::Failed);
+        let ttft = traces[0].first_token_ms.expect("应保留首字耗时");
+        let md = traces[0].model_duration_ms.expect("应冻结模型耗时");
+        assert!(ttft <= md && md <= traces[0].duration_ms);
+    }
+
+    // 3a. 步间取消边界 Trace：first_token_ms 与 model_duration_ms 均为 None。
+    {
+        let cancel = CancelSource::new();
+        let provider = ScriptedProvider::from_event_batches(vec![tool_use_stream(
+            &[("tu_1", "echo_tool", "{}")],
+            PartialUsage::default(),
+        )]);
+        let storage = RecordingStorage::new();
+        let runtime = AgentRuntime::new(provider)
+            .with_storage(Arc::clone(&storage) as Arc<dyn Storage>)
+            .with_tools(vec![MockTool::succeeding("echo_tool", "ok", None)])
+            .with_hooks(vec![Arc::new(CancellingBeforeModelHook {
+                cancel: cancel.clone(),
+                cancel_on_step_finished: true,
+            })]);
+        let res = block_on_with_timeout(
+            runtime.run_turn(
+                TurnRequest::new(
+                    "sess_boundary_cancel",
+                    "claude-sonnet-4-5",
+                    vec![user_text("hi")],
+                ),
+                cancel.token(),
+            ),
+            Duration::from_secs(2),
+        )
+        .expect("步间取消返回 Ok(Cancelled)");
+        assert_eq!(res.outcome, RunOutcome::Cancelled);
+        let traces = storage.traces();
+        assert_eq!(traces.len(), 2);
+        assert_eq!(traces[1].status, TraceStepStatus::Cancelled);
+        assert_eq!(traces[1].model, None);
+        assert_eq!(traces[1].first_token_ms, None);
+        assert_eq!(traces[1].model_duration_ms, None);
+    }
+
+    // 3b. context.prepare 取消：first_token_ms 与 model_duration_ms 均为 None。
+    {
+        let cancel = CancelSource::new();
+        let storage = RecordingStorage::new();
+        let runtime = AgentRuntime::new(ScriptedProvider::from_event_batches(vec![]))
+            .with_storage(Arc::clone(&storage) as Arc<dyn Storage>)
+            .with_context(Arc::new(CancellingContext {
+                cancel: cancel.clone(),
+            }));
+        let res = block_on_with_timeout(
+            runtime.run_turn(
+                TurnRequest::new(
+                    "sess_ctx_cancel",
+                    "claude-sonnet-4-5",
+                    vec![user_text("hi")],
+                ),
+                cancel.token(),
+            ),
+            Duration::from_secs(2),
+        )
+        .expect("context 取消返回 Ok(Cancelled)");
+        assert_eq!(res.outcome, RunOutcome::Cancelled);
+        assert_eq!(storage.traces()[0].status, TraceStepStatus::Cancelled);
+        assert_eq!(storage.traces()[0].first_token_ms, None);
+        assert_eq!(storage.traces()[0].model_duration_ms, None);
+    }
+
+    // 3c. before_model 取消：first_token_ms 与 model_duration_ms 均为 None。
+    {
+        let cancel = CancelSource::new();
+        let storage = RecordingStorage::new();
+        let runtime = AgentRuntime::new(ScriptedProvider::from_event_batches(vec![]))
+            .with_storage(Arc::clone(&storage) as Arc<dyn Storage>)
+            .with_hooks(vec![Arc::new(CancellingBeforeModelHook {
+                cancel: cancel.clone(),
+                cancel_on_step_finished: false,
+            })]);
+        let res = block_on_with_timeout(
+            runtime.run_turn(
+                TurnRequest::new(
+                    "sess_hook_cancel",
+                    "claude-sonnet-4-5",
+                    vec![user_text("hi")],
+                ),
+                cancel.token(),
+            ),
+            Duration::from_secs(2),
+        )
+        .expect("before_model 取消返回 Ok(Cancelled)");
+        assert_eq!(res.outcome, RunOutcome::Cancelled);
+        assert_eq!(storage.traces()[0].status, TraceStepStatus::Cancelled);
+        assert_eq!(storage.traces()[0].first_token_ms, None);
+        assert_eq!(storage.traces()[0].model_duration_ms, None);
+    }
+}
+
+#[test]
+fn thinking_ttft_ignores_empty_thinking_and_opaque_and_triggers_on_first_non_empty_thinking_delta()
+{
+    // 1. 延迟到达的 BlockStart(Thinking) + 空 Thinking 增量 + ThinkingOpaque 不触发 TTFT。
+    let opaque_only_batch = vec![
+        (
+            Duration::from_millis(15),
+            Ok(ModelStreamEvent::MessageStart {
+                response_id: Some("msg_think_empty".into()),
+                model: Some("claude-sonnet-4-5".into()),
+                usage: None,
+            }),
+        ),
+        (
+            Duration::from_millis(20),
+            Ok(ModelStreamEvent::BlockStart {
+                index: 0,
+                kind: StreamBlockKind::Thinking,
+            }),
+        ),
+        (
+            Duration::from_millis(20),
+            Ok(ModelStreamEvent::BlockDelta {
+                index: 0,
+                delta: StreamBlockDelta::Thinking(String::new()),
+            }),
+        ),
+        (
+            Duration::from_millis(20),
+            Ok(ModelStreamEvent::BlockDelta {
+                index: 0,
+                delta: StreamBlockDelta::ThinkingOpaque(ReasoningOpaque {
+                    protocol: ProtocolKind::AnthropicMessages,
+                    payload: "sig_only".into(),
+                    item_id: None,
+                }),
+            }),
+        ),
+        (Duration::ZERO, Ok(ModelStreamEvent::BlockStop { index: 0 })),
+        (
+            Duration::ZERO,
+            Ok(ModelStreamEvent::MessageDelta {
+                stop_reason: Some(StopReason::EndTurn),
+                usage: None,
+            }),
+        ),
+        (Duration::ZERO, Ok(ModelStreamEvent::MessageStop)),
+    ];
+    let provider1 = Arc::new(TimedProvider {
+        batches: Mutex::new(VecDeque::from([opaque_only_batch])),
+    });
+    let storage1 = RecordingStorage::new();
+    let runtime1 =
+        AgentRuntime::new(provider1).with_storage(Arc::clone(&storage1) as Arc<dyn Storage>);
+    let res1 = block_on_with_timeout(
+        runtime1.run_turn(
+            TurnRequest::new(
+                "sess_think_empty",
+                "claude-sonnet-4-5",
+                vec![user_text("hi")],
+            ),
+            CancelSource::new().token(),
+        ),
+        Duration::from_secs(2),
+    )
+    .expect("空思考+签名应完成");
+    assert_eq!(res1.outcome, RunOutcome::Completed);
+    assert_eq!(
+        storage1.traces()[0].first_token_ms,
+        None,
+        "空 BlockStart(Thinking)、空增量与 ThinkingOpaque 均不得触发 TTFT"
+    );
+    assert!(storage1.traces()[0].model_duration_ms.is_some());
+
+    // 2. 延迟到达的 BlockStart(Thinking) + 空增量后，首个非空 BlockDelta::Thinking 才停表记录 TTFT。
+    let non_empty_thinking_batch = vec![
+        (
+            Duration::from_millis(20),
+            Ok(ModelStreamEvent::MessageStart {
+                response_id: Some("msg_think_ok".into()),
+                model: Some("claude-sonnet-4-5".into()),
+                usage: Some(PartialUsage {
+                    input_tokens: Some(20),
+                    output_tokens: Some(15),
+                    ..PartialUsage::default()
+                }),
+            }),
+        ),
+        (
+            Duration::from_millis(20),
+            Ok(ModelStreamEvent::BlockStart {
+                index: 0,
+                kind: StreamBlockKind::Thinking,
+            }),
+        ),
+        (
+            Duration::from_millis(25),
+            Ok(ModelStreamEvent::BlockDelta {
+                index: 0,
+                delta: StreamBlockDelta::Thinking(String::new()),
+            }),
+        ),
+        (
+            Duration::from_millis(25),
+            Ok(ModelStreamEvent::BlockDelta {
+                index: 0,
+                delta: StreamBlockDelta::Thinking("开始推理".into()),
+            }),
+        ),
+        (
+            Duration::from_millis(45),
+            Ok(ModelStreamEvent::BlockDelta {
+                index: 0,
+                delta: StreamBlockDelta::ThinkingOpaque(ReasoningOpaque {
+                    protocol: ProtocolKind::AnthropicMessages,
+                    payload: "sig_after_thinking".into(),
+                    item_id: None,
+                }),
+            }),
+        ),
+        (Duration::ZERO, Ok(ModelStreamEvent::BlockStop { index: 0 })),
+        (
+            Duration::ZERO,
+            Ok(ModelStreamEvent::MessageDelta {
+                stop_reason: Some(StopReason::EndTurn),
+                usage: None,
+            }),
+        ),
+        (Duration::ZERO, Ok(ModelStreamEvent::MessageStop)),
+    ];
+    let provider2 = Arc::new(TimedProvider {
+        batches: Mutex::new(VecDeque::from([non_empty_thinking_batch])),
+    });
+    let storage2 = RecordingStorage::new();
+    let runtime2 =
+        AgentRuntime::new(provider2).with_storage(Arc::clone(&storage2) as Arc<dyn Storage>);
+    let res2 = block_on_with_timeout(
+        runtime2.run_turn(
+            TurnRequest::new("sess_think_ok", "claude-sonnet-4-5", vec![user_text("hi")]),
+            CancelSource::new().token(),
+        ),
+        Duration::from_secs(2),
+    )
+    .expect("仅非空思考块应完成");
+    assert_eq!(res2.outcome, RunOutcome::Completed);
+    let trace = &storage2.traces()[0];
+    let ttft = trace
+        .first_token_ms
+        .expect("首个非空 Thinking 增量必须触发 TTFT");
+    let md = trace.model_duration_ms.expect("应记录 model_duration_ms");
+    assert!(
+        ttft >= 70,
+        "TTFT 须落在空 BlockStart(Thinking) 与空增量之后，实际 {ttft}ms"
+    );
+    assert!(
+        md >= ttft + 30,
+        "model_duration_ms 须晚于 TTFT 并涵盖后续 ThinkingOpaque 阶段，实际 model={md}ms ttft={ttft}ms"
+    );
+}

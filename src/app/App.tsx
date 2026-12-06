@@ -1170,6 +1170,10 @@ function WorkbenchShell() {
           break;
         case "run_started":
           break;
+        default: {
+          const _exhaustive: never = envelope;
+          return _exhaustive;
+        }
       }
     };
 
