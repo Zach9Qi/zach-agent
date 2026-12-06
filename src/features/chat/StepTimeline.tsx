@@ -1,7 +1,11 @@
 import {
+  ArrowDown,
+  ArrowUp,
   ChevronRight,
   CircleSlash,
   CircleX,
+  Clock,
+  Gauge,
   Lightbulb,
   ListChecks,
   MessageSquareText,
@@ -17,6 +21,7 @@ import type {
   ChatMessageStatus,
   TimelineStep,
   TimelineToolCall,
+  TokenUsageDto,
 } from "@/types/chat";
 
 import { ApprovalCard } from "./ApprovalCard";
@@ -24,24 +29,39 @@ import { MarkdownContent } from "./MarkdownContent";
 import { presentTool } from "./tool-presenters";
 import {
   ABORTED_TOOL_TEXT,
+  aggregateStepTokens,
+  aggregateTurnTokens,
   approvalCardKey,
   buildStepRows,
+  computeLiveElapsedMs,
   computeTokensPerSecond,
+  computeTurnLiveElapsedMs,
   formatDuration,
-  formatStepMetrics,
+  formatLiveSeconds,
   formatTokenCount,
-  formatTokenPair,
   formatTokensPerSecond,
   formatToolOutput,
   isPendingApproval,
+  isStepWaitingForFirstToken,
+  type DirectionalTokens,
 } from "./trace-steps";
+import { useLiveClock } from "./use-live-clock";
 
 const ROW =
   "flex w-full min-w-0 items-center gap-2 rounded-sm px-2 text-left transition-colors duration-140 ease-apple " +
   "hover:bg-fill-hover focus-visible:ring-2 focus-visible:ring-accent focus-visible:outline-none";
 
-const DETAIL_BLOCK =
-  "mb-1.5 ml-7.5 max-h-48 overflow-auto rounded-sm bg-surface-subtle p-2.5 font-mono text-meta text-fg-secondary";
+const STEP_BUTTON =
+  "flex w-full min-w-0 flex-col rounded-sm px-2 py-1 text-left transition-colors duration-140 ease-apple " +
+  "hover:bg-fill-hover focus-visible:ring-2 focus-visible:ring-accent focus-visible:outline-none";
+
+const MICRO_GROUP =
+  "inline-flex items-center gap-1.5 rounded-xs bg-surface-subtle px-1.5 py-0.5 text-meta tabular-nums";
+
+const DETAIL_BLOCK_BASE =
+  "mb-1.5 ml-7.5 rounded-sm bg-surface-subtle p-2.5 font-mono text-meta text-fg-secondary";
+
+const DETAIL_BLOCK = `${DETAIL_BLOCK_BASE} max-h-48 overflow-auto`;
 
 const NOOP_APPROVAL = () => undefined;
 
@@ -49,11 +69,91 @@ function BreathingDot() {
   return <span aria-hidden className="size-1.5 shrink-0 rounded-full bg-fg-secondary animate-breathe" />;
 }
 
-function Metric({ running, durationMs }: { running: boolean; durationMs: number | undefined }) {
-  if (running) return <BreathingDot />;
+function HairlineDivider() {
+  return <span aria-hidden className="h-2.5 w-px shrink-0 bg-hairline" />;
+}
+
+function TokenMicroGroup({
+  tokens,
+  dataAttr,
+}: {
+  tokens: DirectionalTokens;
+  dataAttr: "summary" | "step";
+}) {
+  const hasInput = tokens.inputTokens !== undefined;
+  const hasOutput = tokens.outputTokens !== undefined;
+  if (!hasInput && !hasOutput) return null;
+  return (
+    <span
+      data-metric-group="tokens"
+      data-token-scope={dataAttr}
+      className={MICRO_GROUP}
+    >
+      {hasInput && (
+        <span data-token-direction="input" className="inline-flex items-center gap-0.5">
+          <ArrowUp size={12} strokeWidth={1.6} aria-hidden className="shrink-0 text-fg-secondary" />
+          <span className="sr-only">↑</span>
+          <span className="font-medium text-fg">{formatTokenCount(tokens.inputTokens as number)}</span>
+        </span>
+      )}
+      {hasInput && hasOutput && (
+        <>
+          {" "}
+          <HairlineDivider />
+        </>
+      )}
+      {hasOutput && (
+        <span data-token-direction="output" className="inline-flex items-center gap-0.5">
+          <ArrowDown size={12} strokeWidth={1.6} aria-hidden className="shrink-0 text-fg-secondary" />
+          <span className="sr-only">↓</span>
+          <span className="font-medium text-fg">{formatTokenCount(tokens.outputTokens as number)}</span>
+        </span>
+      )}
+    </span>
+  );
+}
+
+function Metric({
+  running,
+  awaitingApproval = false,
+  durationMs,
+  liveMs,
+}: {
+  running: boolean;
+  awaitingApproval?: boolean;
+  durationMs: number | undefined;
+  liveMs?: number | undefined;
+}) {
+  if (running) {
+    if (awaitingApproval) {
+      return (
+        <span
+          data-row-metric
+          className="inline-flex shrink-0 items-center gap-1.5 text-meta text-fg-secondary tabular-nums"
+        >
+          <span>等待审批</span>
+          <BreathingDot />
+        </span>
+      );
+    }
+    if (liveMs !== undefined) {
+      return (
+        <span
+          data-row-metric
+          className="inline-flex shrink-0 items-center gap-1.5 text-meta text-fg-secondary tabular-nums"
+        >
+          <span>{formatLiveSeconds(liveMs)}</span>
+          <BreathingDot />
+        </span>
+      );
+    }
+    return <BreathingDot />;
+  }
   if (durationMs === undefined) return null;
   return (
-    <span className="shrink-0 text-meta text-fg-secondary tabular-nums">{formatDuration(durationMs)}</span>
+    <span data-row-metric className="shrink-0 text-meta text-fg-secondary tabular-nums">
+      {formatDuration(durationMs)}
+    </span>
   );
 }
 
@@ -61,47 +161,149 @@ function firstLine(text: string): string {
   return text.trim().split(/\r?\n/)[0] ?? "";
 }
 
-function UsageDetail({ step, includeModel = false }: { step: TimelineStep; includeModel?: boolean }) {
+interface DetailField {
+  key: string;
+  label: string;
+  value: string;
+  fullRow?: boolean;
+}
+
+function DetailGridSection({
+  section,
+  fields,
+  separated,
+}: {
+  section: string;
+  fields: readonly DetailField[];
+  separated: boolean;
+}) {
+  if (fields.length === 0) return null;
+  return (
+    <dl
+      data-usage-section={section}
+      className={cn(
+        "grid grid-cols-[repeat(auto-fill,minmax(88px,1fr))] gap-x-3 gap-y-1.5 tabular-nums",
+        separated && "mt-2 border-t border-hairline pt-2",
+      )}
+    >
+      {fields.map((field) => (
+        <div
+          key={field.key}
+          className={cn("min-w-0", field.fullRow && "col-span-full")}
+        >
+          <dt className="font-sans text-meta text-fg-secondary">{field.label}</dt>
+          <dd className={cn("font-mono text-meta font-medium text-fg", field.fullRow && "break-all")}>
+            {field.value}
+          </dd>
+        </div>
+      ))}
+    </dl>
+  );
+}
+
+function UsageDetail({
+  step,
+  includeModel = false,
+  fallbackUnknownModel = false,
+  includeStopReason = false,
+  hasPrecedingContent = false,
+}: {
+  step: TimelineStep;
+  includeModel?: boolean;
+  fallbackUnknownModel?: boolean;
+  includeStopReason?: boolean;
+  hasPrecedingContent?: boolean;
+}) {
   const modelName = step.model && step.model.trim() !== "" ? step.model : null;
+  const identityFields: DetailField[] = [];
+  if (includeModel && (modelName !== null || fallbackUnknownModel)) {
+    identityFields.push({
+      key: "model",
+      label: "模型",
+      value: modelName ?? "未知",
+      fullRow: true,
+    });
+  }
+  if (includeStopReason && step.stopReason) {
+    identityFields.push({
+      key: "stopReason",
+      label: "停止原因",
+      value:
+        step.stopReason.kind === "other"
+          ? `${step.stopReason.kind} ${step.stopReason.value}`
+          : step.stopReason.kind,
+      fullRow: true,
+    });
+  }
+
   const rate = computeTokensPerSecond(step);
-  const timingParts: string[] = [];
+  const timingFields: DetailField[] = [];
   if (step.firstTokenMs !== undefined) {
-    timingParts.push(`首字 ${formatDuration(step.firstTokenMs)}`);
+    timingFields.push({ key: "firstToken", label: "首字", value: formatDuration(step.firstTokenMs) });
   }
   if (step.modelDurationMs !== undefined) {
-    timingParts.push(`模型 ${formatDuration(step.modelDurationMs)}`);
+    timingFields.push({ key: "modelDuration", label: "模型", value: formatDuration(step.modelDurationMs) });
   }
   if (step.durationMs !== undefined) {
-    timingParts.push(`整步 ${formatDuration(step.durationMs)}`);
+    timingFields.push({ key: "stepDuration", label: "整步", value: formatDuration(step.durationMs) });
   }
   if (rate !== null) {
-    timingParts.push(formatTokensPerSecond(rate));
+    timingFields.push({ key: "rate", label: "速率", value: formatTokensPerSecond(rate) });
   }
 
-  const tokenExtras: string[] = [];
-  if (step.usage?.cacheReadTokens !== undefined) {
-    tokenExtras.push(`缓存读 ${formatTokenCount(step.usage.cacheReadTokens)}`);
+  const effectiveUsage = step.usage ?? step.liveUsage;
+  const tokenFields: DetailField[] = [];
+  if (effectiveUsage?.inputTokens !== undefined) {
+    tokenFields.push({ key: "input", label: "上行", value: formatTokenCount(effectiveUsage.inputTokens) });
   }
-  if (step.usage?.cacheCreationTokens !== undefined) {
-    tokenExtras.push(`缓存写 ${formatTokenCount(step.usage.cacheCreationTokens)}`);
+  if (effectiveUsage?.outputTokens !== undefined) {
+    tokenFields.push({ key: "output", label: "下行", value: formatTokenCount(effectiveUsage.outputTokens) });
   }
-  if (step.usage?.reasoningTokens !== undefined) {
-    tokenExtras.push(`推理 ${formatTokenCount(step.usage.reasoningTokens)}`);
+  if (effectiveUsage?.cacheReadTokens !== undefined) {
+    tokenFields.push({
+      key: "cacheRead",
+      label: "缓存读",
+      value: formatTokenCount(effectiveUsage.cacheReadTokens),
+    });
+  }
+  if (effectiveUsage?.cacheCreationTokens !== undefined) {
+    tokenFields.push({
+      key: "cacheCreation",
+      label: "缓存写",
+      value: formatTokenCount(effectiveUsage.cacheCreationTokens),
+    });
+  }
+  if (effectiveUsage?.reasoningTokens !== undefined) {
+    tokenFields.push({
+      key: "reasoning",
+      label: "推理",
+      value: formatTokenCount(effectiveUsage.reasoningTokens),
+    });
   }
 
-  const showModel = includeModel && modelName !== null;
-  if (!showModel && timingParts.length === 0 && !step.usage) return null;
+  if (identityFields.length === 0 && timingFields.length === 0 && tokenFields.length === 0) {
+    return null;
+  }
 
+  const hasIdentity = identityFields.length > 0;
+  const hasTiming = timingFields.length > 0;
   return (
-    <div className="mt-2 space-y-0.5 tabular-nums">
-      {showModel && <p>模型 {modelName}</p>}
-      {timingParts.length > 0 && <p>耗时 {timingParts.join(" · ")}</p>}
-      {step.usage && (
-        <p>
-          Token {formatTokenPair(step.usage)}
-          {tokenExtras.length > 0 ? ` · ${tokenExtras.join(" · ")}` : ""}
-        </p>
-      )}
+    <div data-usage-detail>
+      <DetailGridSection
+        section="identity"
+        fields={identityFields}
+        separated={hasPrecedingContent}
+      />
+      <DetailGridSection
+        section="timing"
+        fields={timingFields}
+        separated={hasPrecedingContent || hasIdentity}
+      />
+      <DetailGridSection
+        section="tokens"
+        fields={tokenFields}
+        separated={hasPrecedingContent || hasIdentity || hasTiming}
+      />
     </div>
   );
 }
@@ -118,6 +320,8 @@ interface ExpandableRowProps {
   // 行下方的说明文字：报错原因用 text-danger，用户主动中止用中性灰。
   note?: { text: string; tone: "danger" | "neutral" } | undefined;
   detailLabel: string;
+  // 工具出参详情整体限高可滚动；推理/模型步仅对长文本正文限高，避免底部 <dl> 指标网格在窄屏被裁切。
+  constrainDetailHeight?: boolean;
   afterDetail?: ReactNode;
   children: ReactNode;
 }
@@ -132,6 +336,7 @@ function ExpandableRow({
   metric,
   note,
   detailLabel,
+  constrainDetailHeight = true,
   afterDetail,
   children,
 }: ExpandableRowProps) {
@@ -176,7 +381,10 @@ function ExpandableRow({
         </p>
       )}
       <Collapse open={open} id={detailId}>
-        <section aria-label={detailLabel} className={DETAIL_BLOCK}>
+        <section
+          aria-label={detailLabel}
+          className={constrainDetailHeight ? DETAIL_BLOCK : DETAIL_BLOCK_BASE}
+        >
           {children}
         </section>
       </Collapse>
@@ -185,46 +393,83 @@ function ExpandableRow({
   );
 }
 
-function ReasoningRow({ step }: { step: TimelineStep }) {
-  const running = step.status === "running" && step.toolCalls.length === 0;
+function ReasoningRow({
+  step,
+  nowMs,
+  stepAwaitingApproval,
+}: {
+  step: TimelineStep;
+  nowMs: number;
+  stepAwaitingApproval: boolean;
+}) {
+  const running =
+    step.status === "running" && step.toolCalls.length === 0 && step.modelDurationMs === undefined;
+  const liveMs = running ? computeLiveElapsedMs(step, nowMs) : undefined;
   const target = step.thinkingText ? firstLine(step.thinkingText) : "内容已加密";
+  const hasPreceding = Boolean(step.thinkingText) || step.hasRedactedThinking === true;
   return (
     <ExpandableRow
       label="reasoning"
       icon={Lightbulb}
       action="推理"
       target={target}
-      metric={<Metric running={running} durationMs={step.toolCalls.length === 0 ? step.durationMs : undefined} />}
+      metric={
+        <Metric
+          running={running}
+          awaitingApproval={running && stepAwaitingApproval}
+          durationMs={step.toolCalls.length === 0 ? (step.durationMs ?? step.modelDurationMs) : undefined}
+          liveMs={liveMs}
+        />
+      }
       detailLabel="推理与 Token 详情"
+      constrainDetailHeight={false}
     >
-      {step.thinkingText && <pre className="whitespace-pre-wrap">{step.thinkingText}</pre>}
+      {step.thinkingText && (
+        <pre className="max-h-48 overflow-auto whitespace-pre-wrap">{step.thinkingText}</pre>
+      )}
       {step.hasRedactedThinking && (
         <p className={cn(step.thinkingText && "mt-2")}>部分推理内容已由模型加密，无法查看</p>
       )}
-      <UsageDetail step={step} includeModel />
+      <UsageDetail step={step} includeModel hasPrecedingContent={hasPreceding} />
     </ExpandableRow>
   );
 }
 
-function ModelRow({ step }: { step: TimelineStep }) {
+function ModelRow({
+  step,
+  nowMs,
+  stepAwaitingApproval,
+}: {
+  step: TimelineStep;
+  nowMs: number;
+  stepAwaitingApproval: boolean;
+}) {
   const modelName = step.model && step.model.trim() !== "" ? step.model : null;
+  const running = step.status === "running" && step.modelDurationMs === undefined;
+  const liveMs = running ? computeLiveElapsedMs(step, nowMs) : undefined;
   return (
     <ExpandableRow
       label="model"
       icon={MessageSquareText}
       action="模型响应"
       target={modelName ?? ""}
-      metric={<Metric running={step.status === "running"} durationMs={step.durationMs} />}
+      metric={
+        <Metric
+          running={running}
+          awaitingApproval={running && stepAwaitingApproval}
+          durationMs={step.durationMs ?? step.modelDurationMs}
+          liveMs={liveMs}
+        />
+      }
       detailLabel="模型步详情"
+      constrainDetailHeight={false}
     >
-      <p>模型 {modelName ?? "未知"}</p>
-      {step.stopReason && (
-        <p>
-          停止原因 {step.stopReason.kind}
-          {step.stopReason.kind === "other" ? ` ${step.stopReason.value}` : ""}
-        </p>
-      )}
-      <UsageDetail step={step} />
+      <UsageDetail
+        step={step}
+        includeModel
+        fallbackUnknownModel
+        includeStopReason
+      />
     </ExpandableRow>
   );
 }
@@ -232,6 +477,7 @@ function ModelRow({ step }: { step: TimelineStep }) {
 function ToolRow({
   step,
   call,
+  nowMs,
   stepVisible,
   approvals,
   latestPendingApprovalKey,
@@ -239,6 +485,7 @@ function ToolRow({
 }: {
   step: TimelineStep;
   call: TimelineToolCall;
+  nowMs: number;
   stepVisible: boolean;
   approvals: readonly ApprovalCardItem[];
   latestPendingApprovalKey: string | null;
@@ -261,6 +508,10 @@ function ToolRow({
         }
       : undefined;
   const { icon, action, target } = presentation;
+  const toolRunning = call.status === "running";
+  const toolAwaitingApproval =
+    toolRunning && (approvals.some(isPendingApproval) || call.pausedAtMs !== undefined);
+  const liveMs = toolRunning ? computeLiveElapsedMs(call, nowMs) : undefined;
   const afterDetail =
     approvals.length > 0 ? (
       <div className="pl-2">
@@ -285,7 +536,14 @@ function ToolRow({
       target={target}
       danger={isError}
       autoExpand={stepVisible && call.toolName === "terminal_exec" && call.status === "running"}
-      metric={<Metric running={call.status === "running"} durationMs={call.durationMs} />}
+      metric={
+        <Metric
+          running={toolRunning}
+          awaitingApproval={toolAwaitingApproval}
+          durationMs={call.durationMs}
+          liveMs={liveMs}
+        />
+      }
       note={note}
       detailLabel={`${action}${target ? ` ${target}` : ""} 的详情`}
       afterDetail={afterDetail}
@@ -345,6 +603,7 @@ interface StepGroupProps {
   totalSteps: number;
   isLastStep: boolean;
   turnStatus: ChatMessageStatus;
+  nowMs: number;
   outerOpen: boolean;
   hideText: boolean;
   approvals: readonly ApprovalCardItem[];
@@ -352,13 +611,15 @@ interface StepGroupProps {
   onResolveApproval: (item: ApprovalCardItem, decision: ApprovalDecision) => void;
 }
 
-// 单步聚合容器：轻量步头支持按步折叠，严禁卡片套框、彩色左竖条、渐变与阴影（ADR-0017 第 3–4 节）。
+// 单步聚合容器：双行结构化步头（首行步序+模型名+整步耗时，次行左对齐极简微分组指标带），
+// 严禁卡片套框、彩色左竖条、彩色胶囊、渐变与阴影（ADR-0017/0019、patterns.md 第 4 节）。
 function StepGroup({
   step,
   displayIndex,
   totalSteps,
   isLastStep,
   turnStatus,
+  nowMs,
   outerOpen,
   hideText,
   approvals,
@@ -379,7 +640,29 @@ function StepGroup({
 
   const label = `第 ${displayIndex} 步`;
   const modelName = step.model && step.model.trim() !== "" ? step.model : null;
-  const metricsText = formatStepMetrics(step);
+  const isStepRunning = step.status === "running";
+  const stepAwaitingApproval = isStepRunning && (stepLockedOpen || step.pausedAtMs !== undefined);
+  const liveStepMs = isStepRunning ? computeLiveElapsedMs(step, nowMs) : undefined;
+  const stepRightStatus = stepAwaitingApproval
+    ? "等待审批"
+    : isStepRunning
+      ? liveStepMs !== undefined
+        ? formatLiveSeconds(liveStepMs)
+        : null
+      : step.durationMs !== undefined
+        ? formatDuration(step.durationMs)
+        : null;
+
+  const waitingForFirstToken = isStepWaitingForFirstToken(step);
+  const showWaitingTtft = waitingForFirstToken && liveStepMs !== undefined;
+  const hasLockedTtft = !showWaitingTtft && step.firstTokenMs !== undefined;
+  const rate = computeTokensPerSecond(step);
+  const hasTimingGroup = showWaitingTtft || hasLockedTtft || rate !== null;
+  const stepTokens = aggregateStepTokens(step);
+  const hasTokenGroup =
+    stepTokens !== undefined &&
+    (stepTokens.inputTokens !== undefined || stepTokens.outputTokens !== undefined);
+  const hasSecondaryRow = hasTimingGroup || hasTokenGroup;
 
   const rows = buildStepRows(step, { hideText });
   const leadRow = rows.find((row) => row.kind === "reasoning" || row.kind === "model");
@@ -412,34 +695,96 @@ function StepGroup({
         aria-expanded={effectiveOpen}
         aria-controls={bodyId}
         onClick={handleStepToggle}
-        className={cn(ROW, "h-7 text-ui")}
+        className={cn(STEP_BUTTON, "min-h-7 text-ui")}
       >
-        <ChevronRight
-          size={14}
-          strokeWidth={1.6}
-          aria-hidden
-          className={cn(
-            "shrink-0 text-fg-secondary transition-transform duration-180 ease-apple",
-            effectiveOpen && "rotate-90",
-          )}
-        />
-        <span className="flex min-w-0 flex-1 items-center gap-1.5">
-          <span className="shrink-0 text-fg">{label}</span>
-          {/* 空格须作为独立文本节点，确保按钮可访问名称在步序、模型与右侧指标间保持清晰分隔 */}
-          {modelName && " "}
-          {modelName && (
-            <span data-step-model title={modelName} className="min-w-0 truncate text-meta text-fg-secondary">
-              {modelName}
+        <span data-step-primary className="flex w-full min-w-0 items-center gap-2">
+          <ChevronRight
+            size={14}
+            strokeWidth={1.6}
+            aria-hidden
+            className={cn(
+              "shrink-0 text-fg-secondary transition-transform duration-180 ease-apple",
+              effectiveOpen && "rotate-90",
+            )}
+          />
+          <span className="flex min-w-0 flex-1 items-center gap-1.5">
+            <span data-step-label className="shrink-0 font-medium text-fg">
+              {label}
+            </span>
+            {/* 空格须作为独立文本节点，确保按钮可访问名称在步序、模型、耗时与指标间保持清晰分隔 */}
+            {modelName && " "}
+            {modelName && (
+              <span
+                data-step-model
+                title={modelName}
+                className="min-w-0 truncate font-mono text-meta text-fg-secondary"
+              >
+                {modelName}
+              </span>
+            )}
+          </span>
+          {stepRightStatus && " "}
+          {stepRightStatus && (
+            <span
+              data-step-duration
+              className="shrink-0 text-meta text-fg-secondary tabular-nums"
+            >
+              {stepRightStatus}
             </span>
           )}
+          {isStepRunning && <BreathingDot />}
         </span>
-        {metricsText && " "}
-        {metricsText && (
-          <span data-step-metrics className="shrink-0 text-meta text-fg-secondary tabular-nums">
-            {metricsText}
-          </span>
+
+        {hasSecondaryRow && (
+          <>
+            {" "}
+            <span
+              data-step-metrics
+              className="mt-1 flex w-full min-w-0 flex-wrap items-center gap-x-2 gap-y-1 pl-5.5 text-meta tabular-nums"
+            >
+              {hasTimingGroup && (
+                <span data-metric-group="timing" className={MICRO_GROUP}>
+                  {showWaitingTtft && (
+                    <span className="inline-flex items-center gap-1">
+                      <Clock size={12} strokeWidth={1.6} aria-hidden className="shrink-0 text-fg-secondary" />
+                      <span className="text-fg-secondary">等待首字</span>
+                      {" "}
+                      <span className="font-medium text-fg">{formatLiveSeconds(liveStepMs)}</span>
+                    </span>
+                  )}
+                  {hasLockedTtft && (
+                    <span className="inline-flex items-center gap-1">
+                      <Clock size={12} strokeWidth={1.6} aria-hidden className="shrink-0 text-fg-secondary" />
+                      <span className="text-fg-secondary">首字</span>
+                      {" "}
+                      <span className="font-medium text-fg">{formatDuration(step.firstTokenMs as number)}</span>
+                    </span>
+                  )}
+                  {(showWaitingTtft || hasLockedTtft) && rate !== null && (
+                    <>
+                      {" "}
+                      <HairlineDivider />
+                    </>
+                  )}
+                  {rate !== null && (
+                    <span className="inline-flex items-center gap-1">
+                      <Gauge size={12} strokeWidth={1.6} aria-hidden className="shrink-0 text-fg-secondary" />
+                      <span className="font-medium text-fg">
+                        {rate < 0.1 ? "<0.1" : rate.toFixed(1)}
+                      </span>
+                      {" "}
+                      <span className="text-fg-secondary">tok/s</span>
+                    </span>
+                  )}
+                </span>
+              )}
+              {hasTimingGroup && hasTokenGroup && " "}
+              {hasTokenGroup && stepTokens && (
+                <TokenMicroGroup tokens={stepTokens} dataAttr="step" />
+              )}
+            </span>
+          </>
         )}
-        {step.status === "running" && <BreathingDot />}
       </button>
 
       <Collapse open={effectiveOpen} id={bodyId}>
@@ -447,9 +792,19 @@ function StepGroup({
           {leadRow && (
             <ul aria-label={`${label}推理与响应`} className="space-y-0.5">
               {leadRow.kind === "reasoning" ? (
-                <ReasoningRow key={leadRow.key} step={leadRow.step} />
+                <ReasoningRow
+                  key={leadRow.key}
+                  step={leadRow.step}
+                  nowMs={nowMs}
+                  stepAwaitingApproval={stepAwaitingApproval}
+                />
               ) : (
-                <ModelRow key={leadRow.key} step={leadRow.step} />
+                <ModelRow
+                  key={leadRow.key}
+                  step={leadRow.step}
+                  nowMs={nowMs}
+                  stepAwaitingApproval={stepAwaitingApproval}
+                />
               )}
             </ul>
           )}
@@ -467,6 +822,7 @@ function StepGroup({
                   key={row.key}
                   step={row.step}
                   call={row.call}
+                  nowMs={nowMs}
                   stepVisible={stepVisible}
                   approvals={approvalsByToolUseId.get(row.call.toolUseId) ?? []}
                   latestPendingApprovalKey={latestPendingApprovalKey}
@@ -506,6 +862,8 @@ function StepGroup({
 export interface StepTimelineProps {
   steps: readonly TimelineStep[];
   summary: string;
+  summaryUsage?: TokenUsageDto | undefined;
+  hasPendingApproval?: boolean;
   running?: boolean;
   status?: ChatMessageStatus;
   closingStepId?: string | null;
@@ -515,10 +873,12 @@ export interface StepTimelineProps {
 }
 
 // 汇总条与按步聚合时间轴：流中展开、正常完成自动收折（尊重用户手动切换）、异常终态保持展开；
-// 外层 1px 竖向导轨无外框卡片、无阴影（patterns.md 第 4 节、ADR-0017 第 3–4 节）。
+// 外层 1px 竖向导轨无外框卡片、无阴影（patterns.md 第 4 节、ADR-0017/0019）。
 export function StepTimeline({
   steps,
   summary,
+  summaryUsage,
+  hasPendingApproval = false,
   running = false,
   status,
   closingStepId = null,
@@ -529,18 +889,60 @@ export function StepTimeline({
   const effectiveStatus = status ?? inferTimelineStatus(steps, running);
   const isRunning = effectiveStatus === "streaming";
   const outerAutoOpen = effectiveStatus !== "completed";
-  const outerLockedOpen = steps.some((step) =>
-    (approvalsByStepId?.get(step.id) ?? []).some(isPendingApproval),
-  );
+  const outerLockedOpen =
+    hasPendingApproval ||
+    steps.some((step) => (approvalsByStepId?.get(step.id) ?? []).some(isPendingApproval));
   const [outerManualOpen, setOuterManualOpen] = useState<boolean | null>(null);
   const effectiveOuterOpen = outerLockedOpen || (outerManualOpen ?? outerAutoOpen);
   const listId = useId();
+
+  // 仅当存在运行中且非审批挂起的计时目标时开启 100ms 时钟，空闲/暂停/卸载零后台定时器（ADR-0019 第 2 节）。
+  const hasActiveTicker =
+    isRunning &&
+    !hasPendingApproval &&
+    steps.some((step) => {
+      if (step.status !== "running") return false;
+      const stepApprovals = approvalsByStepId?.get(step.id) ?? [];
+      const stepPaused = step.pausedAtMs !== undefined || stepApprovals.some(isPendingApproval);
+      if (stepPaused) return false;
+      return (
+        step.startedAtMs !== undefined ||
+        step.toolCalls.some(
+          (call) =>
+            call.status === "running" && call.startedAtMs !== undefined && call.pausedAtMs === undefined,
+        )
+      );
+    });
+  const nowMs = useLiveClock(hasActiveTicker);
 
   function handleOuterToggle() {
     // 存在 pending/submitting 审批卡锁定展开期间，忽略折叠点击以免篡改手动记忆态（ADR-0017 第 4 节）。
     if (outerLockedOpen) return;
     setOuterManualOpen(!(outerManualOpen ?? outerAutoOpen));
   }
+
+  // 若调用方传入已预先拼接“ · ”的旧摘要字符串（如开发样板页），原样渲染不重复拼接微分组。
+  const showSummaryGroups = !summary.includes(" · ");
+  const summaryDurationMs = isRunning
+    ? computeTurnLiveElapsedMs(steps, nowMs)
+    : (() => {
+        const timed = steps.filter((step) => step.durationMs !== undefined);
+        return timed.length > 0
+          ? timed.reduce((sum, step) => sum + (step.durationMs ?? 0), 0)
+          : undefined;
+      })();
+  const summaryDurationText =
+    showSummaryGroups && summaryDurationMs !== undefined
+      ? isRunning
+        ? formatLiveSeconds(summaryDurationMs)
+        : formatDuration(summaryDurationMs)
+      : null;
+  const summaryTokens = showSummaryGroups
+    ? aggregateTurnTokens(steps, summaryUsage, effectiveStatus)
+    : undefined;
+  const hasSummaryTokens =
+    summaryTokens !== undefined &&
+    (summaryTokens.inputTokens !== undefined || summaryTokens.outputTokens !== undefined);
 
   return (
     <div data-step-timeline>
@@ -551,14 +953,28 @@ export function StepTimeline({
           aria-expanded={effectiveOuterOpen}
           aria-controls={listId}
           onClick={handleOuterToggle}
-          className={cn(ROW, "-mx-2 h-8 w-auto max-w-full text-ui text-fg-secondary hover:text-fg")}
+          className={cn(
+            ROW,
+            "-mx-2 min-h-8 w-auto max-w-full flex-wrap gap-x-2 gap-y-1 py-1 text-ui text-fg-secondary hover:text-fg",
+          )}
         >
           {isRunning ? (
             <BreathingDot />
           ) : (
             <ListChecks size={14} strokeWidth={1.6} aria-hidden className="shrink-0" />
           )}
-          <span className="truncate tabular-nums">{summary}</span>
+          <span className="tabular-nums">{summary}</span>
+          {summaryDurationText && " "}
+          {summaryDurationText && (
+            <span data-summary-duration data-metric-group="duration" className={MICRO_GROUP}>
+              <Clock size={12} strokeWidth={1.6} aria-hidden className="shrink-0 text-fg-secondary" />
+              <span className="font-medium text-fg">{summaryDurationText}</span>
+            </span>
+          )}
+          {hasSummaryTokens && summaryTokens && " "}
+          {hasSummaryTokens && summaryTokens && (
+            <TokenMicroGroup tokens={summaryTokens} dataAttr="summary" />
+          )}
           <ChevronRight
             size={14}
             strokeWidth={1.6}
@@ -580,6 +996,7 @@ export function StepTimeline({
               totalSteps={steps.length}
               isLastStep={index === steps.length - 1}
               turnStatus={effectiveStatus}
+              nowMs={nowMs}
               outerOpen={effectiveOuterOpen}
               hideText={closingStepId === step.id}
               approvals={approvalsByStepId?.get(step.id) ?? []}

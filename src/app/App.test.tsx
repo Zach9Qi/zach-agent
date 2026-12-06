@@ -1326,15 +1326,15 @@ describe("App 桌面工作台：跨平台窗口、设置、流式对话与多会
       usage: { inputTokens: 250, outputTokens: 50 },
     });
 
-    const capsule = await screen.findByRole("button", { name: /已完成 2 步 · 2\.3s · ↑250 ↓50/ });
+    const capsule = await screen.findByRole("button", { name: "已完成 2 步 2.3s ↑250 ↓50" });
     expect(screen.queryByRole("status")).not.toBeInTheDocument();
     // T-036：正常完成后外层自动收折、纯正文收尾步铺在画布底部且不重复。
     expect(capsule).toHaveAttribute("aria-expanded", "false");
     expect(screen.getAllByText("读取完成")).toHaveLength(1);
     await userEvent.click(capsule);
     const list = screen.getByRole("list", { name: "执行步骤" });
-    const step1Header = within(list).getByRole("button", { name: "第 1 步 claude-sonnet-4-5 1.5s · ↑100 ↓20" });
-    const step2Header = within(list).getByRole("button", { name: "第 2 步 800ms · ↑150 ↓30" });
+    const step1Header = within(list).getByRole("button", { name: "第 1 步 claude-sonnet-4-5 1.5s ↑100 ↓20" });
+    const step2Header = within(list).getByRole("button", { name: "第 2 步 800ms ↑150 ↓30" });
     expect(step1Header).toHaveAttribute("aria-expanded", "false");
     expect(step2Header).toHaveAttribute("aria-expanded", "false");
     await userEvent.click(step1Header);
@@ -1383,7 +1383,7 @@ describe("App 桌面工作台：跨平台窗口、设置、流式对话与多会
       usage: { inputTokens: 9, outputTokens: 1 },
     });
 
-    const capsule = await screen.findByRole("button", { name: /已停止 1 步 · ↑9 ↓1/ });
+    const capsule = await screen.findByRole("button", { name: "已停止 1 步 ↑9 ↓1" });
     // T-036：取消终态外层与异常步保持展开，工具行直接可见。
     expect(capsule).toHaveAttribute("aria-expanded", "true");
     expect(transcript.querySelector(".animate-breathe")).toBeNull();
@@ -2179,7 +2179,7 @@ describe("App 桌面工作台：跨平台窗口、设置、流式对话与多会
       usage: { inputTokens: 100, outputTokens: 30 },
     });
 
-    const summary = await screen.findByRole("button", { name: /已完成 2 步 · 500ms · ↑100 ↓30/ });
+    const summary = await screen.findByRole("button", { name: "已完成 2 步 500ms ↑100 ↓30" });
     expect(summary).toHaveAttribute("aria-expanded", "false");
     expect(screen.getAllByText("最终整理答复")).toHaveLength(1);
     const finalNode = screen.getByText("最终整理答复");
@@ -2223,7 +2223,7 @@ describe("App 桌面工作台：跨平台窗口、设置、流式对话与多会
       usage: { inputTokens: 20, outputTokens: 10 },
     });
 
-    const manualSummary = await screen.findByRole("button", { name: /已完成 1 步 · 150ms · ↑20 ↓10/ });
+    const manualSummary = await screen.findByRole("button", { name: "已完成 1 步 150ms ↑20 ↓10" });
     expect(manualSummary).toHaveAttribute("aria-expanded", "true");
     // 底部正文以 "\n\n" 分为两段渲染且时间轴内不重复。
     expect(screen.getAllByText("手动轮段一")).toHaveLength(1);
@@ -2483,7 +2483,7 @@ describe("App 桌面工作台：跨平台窗口、设置、流式对话与多会
     harness.emit("run-1", { ...base, seq: 1, type: "thinking_delta", stepIndex: 0, blockIndex: 0, delta: "检查文件" });
 
     // 先在后台会话手动收折外层时间轴与第 1 步，再切去前台会话并聚焦输入框。
-    await userEvent.click(screen.getByRole("button", { name: "第 1 步" }));
+    await userEvent.click(screen.getByRole("button", { name: /^第 1 步/ }));
     const outerBeforeSwitch = within(screen.getByRole("status")).getByRole("button", { name: /正在思考/ });
     await userEvent.click(outerBeforeSwitch);
     expect(outerBeforeSwitch).toHaveAttribute("aria-expanded", "false");
@@ -2518,18 +2518,18 @@ describe("App 桌面工作台：跨平台窗口、设置、流式对话与多会
     expect(composer).toHaveFocus();
     expect(document.querySelector('[data-approval-card="tu-cross"]')).toBeNull();
 
-    // 切回后台会话：尽管先前手动收折过外层与第 1 步，待审批卡仍穿透折叠并自动聚焦“拒绝”。
+    // 切回后台会话：尽管先前手动收折过外层与第 1 步，待审批卡仍穿透折叠并自动聚焦“拒绝”，且汇总条/步头显示中性“等待审批”。
     await userEvent.click(screen.getByRole("button", { name: /^后台待审批任务/ }));
     const step0 = document.querySelector('[data-timeline-step="run-1:step:0"]') as HTMLElement;
     expect(step0).not.toBeNull();
     const card = step0.querySelector('[data-approval-card="tu-cross"]') as HTMLElement;
     expect(card).not.toBeNull();
     expect(within(card).getByRole("button", { name: "拒绝" })).toHaveFocus();
-    expect(within(screen.getByRole("status")).getByRole("button", { name: /正在运行 cargo test/ })).toHaveAttribute(
+    expect(within(screen.getByRole("status")).getByRole("button", { name: /^等待审批/ })).toHaveAttribute(
       "aria-expanded",
       "true",
     );
-    expect(screen.getByRole("button", { name: "第 1 步" })).toHaveAttribute("aria-expanded", "true");
+    expect(screen.getByRole("button", { name: "第 1 步 等待审批" })).toHaveAttribute("aria-expanded", "true");
   });
 
   it("T-037 收到 step_started(model) 与 model_finished 后在 step_finished 前立即同步模型名与用量到界面", async () => {
@@ -2573,10 +2573,10 @@ describe("App 桌面工作台：跨平台窗口、设置、流式对话与多会
       await screen.findByRole("button", { name: /模型响应 claude-sonnet-4-5-20250929/ }),
     ).toBeInTheDocument();
     expect(screen.queryByRole("button", { name: /模型响应 router-auto/ })).toBeNull();
-    // T-038：步头亦在 model_finished 到达后立即刷新为上游模型、TTFT、tok/s 与 ↑/↓。
+    // T-038/T-040：步头亦在 model_finished 到达后立即刷新为上游模型、TTFT、tok/s 与 ↑/↓。
     expect(
       screen.getByRole("button", {
-        name: "第 1 步 claude-sonnet-4-5-20250929 首字 240ms · 66.2 tok/s · ↑120 ↓45",
+        name: /^第 1 步 claude-sonnet-4-5-20250929 \d+\.\ds 首字 240ms 66\.2 tok\/s ↑120 ↓45$/,
       }),
     ).toBeVisible();
   });
@@ -2687,15 +2687,15 @@ describe("App 桌面工作台：跨平台窗口、设置、流式对话与多会
     await userEvent.click(screen.getByRole("button", { name: /^两步部分落盘/ }));
 
     // 外层汇总条须同步重算为 ↑300 ↓130（而非停在残缺的 ↑100 ↓50），且第 2 步补齐上游模型、首字、速率与 ↑200 ↓80。
-    expect(await screen.findByRole("button", { name: /已停止 2 步 · 900ms · ↑300 ↓130/ })).toBeVisible();
+    expect(await screen.findByRole("button", { name: "已停止 2 步 900ms ↑300 ↓130" })).toBeVisible();
     expect(
       screen.getByRole("button", {
-        name: "第 1 步 claude-sonnet-4-5 首字 200ms · 100.0 tok/s · ↑100 ↓50",
+        name: "第 1 步 claude-sonnet-4-5 900ms 首字 200ms 100.0 tok/s ↑100 ↓50",
       }),
     ).toBeVisible();
     expect(
       screen.getByRole("button", {
-        name: "第 2 步 claude-sonnet-4-5-20250929 首字 300ms · 100.0 tok/s · ↑200 ↓80",
+        name: "第 2 步 claude-sonnet-4-5-20250929 首字 300ms 100.0 tok/s ↑200 ↓80",
       }),
     ).toBeVisible();
   });
@@ -2720,10 +2720,13 @@ describe("App 桌面工作台：跨平台窗口、设置、流式对话与多会
       const base = { sessionId: "sess-1", runId: "run-1" };
       nowSpy.mockReturnValue(1000);
       harness.emit("run-1", { ...base, seq: 0, type: "step_started", stepIndex: 0, model: "router-auto" });
-      expect(await screen.findByRole("button", { name: "第 1 步 router-auto" })).toBeVisible();
+      expect(
+        await screen.findByRole("button", { name: /^第 1 步 router-auto \d+\.\ds 等待首字 \d+\.\ds$/ }),
+      ).toBeVisible();
+      expect(screen.getByRole("status")).toHaveTextContent("等待模型响应");
       expect(latestStep()?.startedAtMs).toBe(1000);
 
-      // 1. model_progress 在 model_finished 之前即刻刷新上游模型名、liveUsage 与首字耗时。
+      // 1. model_progress 在 model_finished 之前即刻刷新上游模型名、liveUsage（无 ↓0）与首字耗时。
       nowSpy.mockReturnValue(1100);
       harness.emit("run-1", {
         ...base,
@@ -2742,8 +2745,11 @@ describe("App 桌面工作台：跨平台窗口、设置、流式对话与多会
         firstTokenMs: 320,
       });
       expect(
-        await screen.findByRole("button", { name: "第 1 步 claude-sonnet-4-5-20250929 首字 320ms" }),
+        await screen.findByRole("button", {
+          name: /^第 1 步 claude-sonnet-4-5-20250929 \d+\.\ds 首字 320ms ↑1,500$/,
+        }),
       ).toBeVisible();
+      expect(document.querySelector('[data-token-direction="output"]')).toBeNull();
       expect(latestStep()?.liveUsage).toEqual({ inputTokens: 1500, cacheReadTokens: 1000 });
       expect(latestStep()?.firstTokenMs).toBe(320);
 
@@ -2775,6 +2781,7 @@ describe("App 桌面工作台：跨平台窗口、设置、流式对话与多会
         riskLevel: "medium",
       });
       expect(await screen.findByText("请求执行终端命令")).toBeVisible();
+      expect(screen.getByRole("status")).toHaveTextContent("等待审批");
       await waitFor(() => {
         expect(latestStep()?.pausedAtMs).toBe(5000);
         expect(latestStep()?.toolCalls[0]?.pausedAtMs).toBe(5000);
@@ -2796,7 +2803,7 @@ describe("App 桌面工作台：跨平台窗口、设置、流式对话与多会
         expect(latestStep()?.toolCalls[0]?.excludedWaitMs).toBe(4500);
       });
 
-      // 3. 流中途取消收口后立即清空 liveUsage 与全部瞬态计时字段。
+      // 3. 流中途取消收口后立即清空 liveUsage 与全部瞬态计时字段，且未收敛 0/0 不渲染虚构 Token 组。
       nowSpy.mockReturnValue(10_000);
       harness.emit("run-1", {
         ...base,
@@ -2806,6 +2813,8 @@ describe("App 桌面工作台：跨平台窗口、设置、流式对话与多会
         usage: { inputTokens: 0, outputTokens: 0 },
       });
       expect(await screen.findByText("已停止生成")).toBeVisible();
+      expect(screen.getByRole("button", { name: "已停止 1 步" })).toBeVisible();
+      expect(document.querySelector('[data-token-scope="summary"]')).toBeNull();
       await waitFor(() => {
         const closed = latestStep();
         expect(closed?.status).toBe("cancelled");

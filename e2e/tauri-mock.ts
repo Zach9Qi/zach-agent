@@ -247,6 +247,7 @@ export async function installTauriMock(page: Page, handlers: TauriMockHandlers =
     const callbacks = new Map<number, (packet: ChannelPacket) => void>();
     const channelNextIndex = new Map<number, number>();
     const runs = new Map<string, ActiveMockRun>();
+    const pendingApprovalSteps = new Map<string, number>();
     let nextCallbackId = 1;
     let runCounter = 0;
     let sessionCounter = 0;
@@ -285,6 +286,7 @@ export async function installTauriMock(page: Page, handlers: TauriMockHandlers =
         run.lastStepFinished = false;
       } else if (
         envelope.type === "step_started" ||
+        envelope.type === "model_progress" ||
         envelope.type === "model_finished" ||
         envelope.type === "thinking_delta" ||
         envelope.type === "redacted_thinking" ||
@@ -294,6 +296,12 @@ export async function installTauriMock(page: Page, handlers: TauriMockHandlers =
       ) {
         run.lastStepIndex = envelope.stepIndex;
         run.lastStepFinished = false;
+      } else if (envelope.type === "approval_requested") {
+        pendingApprovalSteps.set(`${run.runId}:${envelope.toolUseId}`, envelope.stepIndex);
+        run.lastStepIndex = envelope.stepIndex;
+        run.lastStepFinished = false;
+      } else if (envelope.type === "approval_resolved") {
+        pendingApprovalSteps.delete(`${run.runId}:${envelope.toolUseId}`);
       } else if (envelope.type === "step_finished") {
         run.lastStepIndex = envelope.stepIndex;
         run.lastStepFinished = true;
@@ -982,12 +990,15 @@ export async function installTauriMock(page: Page, handlers: TauriMockHandlers =
               const approved = input.decision !== "deny";
               const resolvedReason =
                 planned?.reason ?? (approved ? undefined : "用户拒绝了本次工具调用");
+              const approvalKey = `${run.runId}:${input.toolUseId}`;
+              const matchedStepIndex = pendingApprovalSteps.get(approvalKey) ?? 0;
+              pendingApprovalSteps.delete(approvalKey);
               sendEnvelope(run, {
                 sessionId: run.sessionId,
                 runId: run.runId,
                 seq: run.seq++,
                 type: "approval_resolved",
-                stepIndex: 0,
+                stepIndex: matchedStepIndex,
                 toolUseId: input.toolUseId,
                 approved,
                 ...(resolvedReason !== undefined ? { reason: resolvedReason } : {}),

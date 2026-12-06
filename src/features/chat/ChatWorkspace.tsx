@@ -20,8 +20,9 @@ import { StepTimeline } from "./StepTimeline";
 import {
   approvalCardKey,
   assignApprovalsToSteps,
-  describeRunningAction,
-  formatStepSummary,
+  formatStepStatusLabel,
+  isPendingApproval,
+  resolveStreamingPhase,
   resolveTurnPresentation,
 } from "./trace-steps";
 import { WorkspacePicker } from "./WorkspacePicker";
@@ -97,17 +98,13 @@ function formatErrorHint(error: IpcError): string {
   }
 }
 
-function streamingLabel(message: ChatMessage): string {
-  return message.content.length === 0 && message.isThinking ? "正在思考" : "正在生成";
-}
-
-// 运行态胶囊优先展示正在执行的工具动作，没有工具在跑时回落为“正在思考/正在生成”。
-function capsuleSummary(message: ChatMessage): string {
+// 运行态汇总条展示实时阶段（含审批暂停与等待首字），终态展示状态步数前缀，耗时与真实上下行 Token 由 StepTimeline 微分组承接。
+function summaryLabelForTurn(message: ChatMessage, hasPendingApproval: boolean): string {
   const steps = message.steps ?? [];
   if (message.status === "streaming") {
-    return describeRunningAction(steps) ?? streamingLabel(message);
+    return resolveStreamingPhase(message, hasPendingApproval);
   }
-  return formatStepSummary(steps, message.status, message.usage);
+  return formatStepStatusLabel(steps, message.status);
 }
 
 interface EmptyStateProps {
@@ -342,6 +339,7 @@ export function ChatWorkspace({
       steps,
       turnApprovals,
     );
+    const hasTurnPendingApproval = turnApprovals.some(isPendingApproval);
     const { closingStepId, closingText } = resolveTurnPresentation(message);
 
     return (
@@ -353,7 +351,9 @@ export function ChatWorkspace({
         {steps.length > 0 && (
           <StepTimeline
             steps={steps}
-            summary={capsuleSummary(message)}
+            summary={summaryLabelForTurn(message, hasTurnPendingApproval)}
+            {...(message.usage !== undefined ? { summaryUsage: message.usage } : {})}
+            hasPendingApproval={hasTurnPendingApproval}
             running={message.status === "streaming"}
             {...(message.status !== undefined ? { status: message.status } : {})}
             closingStepId={closingStepId}
@@ -382,7 +382,7 @@ export function ChatWorkspace({
                 className="size-1.5 rounded-full bg-fg-secondary animate-breathe"
                 aria-hidden
               />
-              <span>{streamingLabel(message)}</span>
+              <span>{resolveStreamingPhase(message, hasTurnPendingApproval)}</span>
             </p>
           )}
         {message.status === "cancelled" && (
