@@ -33,4 +33,15 @@ describe("Collapse", () => {
     expect(region?.className).not.toMatch(/shadow|border/);
     expect(screen.getByRole("button", { name: "内部按钮" })).toBeInTheDocument();
   });
+
+  it("裁剪层是定位上下文：收折内容里的 absolute 后代（如 sr-only 标签）同样被裁剪，不撑大外层滚动区", () => {
+    render(
+      <Collapse open={false} id="c3">
+        <span className="sr-only">↑</span>
+      </Collapse>,
+    );
+
+    const clip = document.getElementById("c3")?.firstElementChild;
+    expect(clip).toHaveClass("min-h-0", "overflow-hidden", "relative");
+  });
 });

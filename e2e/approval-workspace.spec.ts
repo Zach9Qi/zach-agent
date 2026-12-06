@@ -8,13 +8,14 @@ import {
   readInvokedCalls,
 } from "./tauri-mock";
 
+// 被取消的过渡也算落定：贴底跟随（T-042）滚动时悬停变色过渡可能中途取消，finished 以 AbortError 拒绝。
 async function settle(page: Page): Promise<void> {
   await page.evaluate(() =>
     Promise.all(
       document
         .getAnimations()
         .filter((animation) => animation instanceof CSSTransition)
-        .map((animation) => animation.finished),
+        .map((animation) => animation.finished.catch(() => undefined)),
     ),
   );
 }

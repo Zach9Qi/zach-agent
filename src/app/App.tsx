@@ -14,6 +14,7 @@ import {
 import { SettingsView } from "@/features/settings/SettingsView";
 import { Sidebar } from "@/features/window-chrome/Sidebar";
 import { TitleBar } from "@/features/window-chrome/TitleBar";
+import { useStickToBottom } from "@/lib/ui/use-stick-to-bottom";
 import {
   applyThemePreference,
   readThemePreference,
@@ -241,6 +242,12 @@ function WorkbenchShell() {
   const [approvalsBySession, setApprovalsBySession] = useState<Record<string, ApprovalCardItem[]>>({});
   const [activeRunSessionIds, setActiveRunSessionIds] = useState<ReadonlySet<string>>(() => new Set());
   const [pendingNewViewIds, setPendingNewViewIds] = useState<ReadonlySet<number>>(() => new Set());
+  // 对话流贴底跟随：切换会话或进入新的空白会话时重新贴底。
+  const {
+    scrollRef: chatScrollRef,
+    contentRef: chatContentRef,
+    pinToBottom: pinChatToBottom,
+  } = useStickToBottom(activeSessionId ?? `new:${newSessionViewId}`);
 
   const mountedRef = useRef(true);
   const activeSessionIdRef = useRef<string | null>(activeSessionId);
@@ -916,6 +923,8 @@ function WorkbenchShell() {
     }
 
     userActedRef.current = true;
+    // 用户此前即便在翻看历史，发送后也回到底部并恢复跟随，看到自己的消息与本轮回复。
+    pinChatToBottom();
     // 无论新会话还是重访旧会话，发送新消息时立即令任何在途 get_session_detail 失效，防止旧快照覆盖新轮次。
     const startViewSeq = ++loadSeqRef.current;
     setLoadingSessionId(null);
@@ -1415,7 +1424,10 @@ function WorkbenchShell() {
           onOpenSettings={() => openSettings("general")}
         />
       )}
-      <div className="relative flex min-w-0 flex-1 flex-col overflow-y-auto bg-surface-canvas">
+      <div
+        ref={chatScrollRef}
+        className="relative flex min-w-0 flex-1 flex-col overflow-y-auto bg-surface-canvas"
+      >
         <TitleBar
           title={sessionTitle}
           platform={effectivePlatform}
@@ -1423,7 +1435,7 @@ function WorkbenchShell() {
           sidebarCollapsed={sidebarCollapsed}
           onExpandSidebar={() => setSidebarCollapsed(false)}
         />
-        <main className="flex flex-1 flex-col">
+        <main ref={chatContentRef} className="flex flex-1 flex-col">
           <ChatWorkspace
             sessionKey={activeSessionId ?? `new:${newSessionViewId}`}
             isDesktop={isDesktop}

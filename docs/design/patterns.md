@@ -39,6 +39,8 @@ updated: 2026-12-06
   - **零气泡、零边框、零机器人头像**，直接左对齐铺在 `bg-surface-canvas` 上，正文 `text-body`。
   - Markdown 标题、列表、表格、引用块遵循纸面排版：代码块使用 `bg-surface-subtle border border-hairline rounded-md font-mono text-code`，右上角放安静的复制图标按钮。
   - 辅助操作（复制、重试）放在消息末尾左侧，低对比 `text-fg-secondary`，默认轻淡、悬停清晰。
+- **贴底跟随**（T-042，`useStickToBottom`）：打开或切换会话直接落到最新一轮；停在底部（距底 ≤ `32px`）时，流式正文、步骤展开与审批卡出现都自动滚到新底部。用户向上翻看历史（`scrollTop` 减小且离底超过阈值）即解除跟随，滚轮向上立即生效，自己滚回底部恢复；发送新消息强制回到底部并恢复跟随。
+- **滚动条**（T-042）：全站统一 macOS 风格细滚动条，无轨道、无箭头，圆角滑块只在指针悬停滚动区域时显出（静止可见 `5px`，悬停滑块 `7px` 且加深），颜色取 `--scrollbar-thumb` / `--scrollbar-thumb-hover`。
 
 ## 4. 汇总条与按步聚合时间轴
 

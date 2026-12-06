@@ -89,13 +89,15 @@ const HISTORY: ChatMessageDto[] = [
 ];
 
 // 展开/旋转过渡为 180ms，截图前等 CSS 过渡结束，避免拍到半展开状态；呼吸点是无限动画，不能等。
+// 被取消的过渡也算落定：T-042 贴底跟随会把步头按钮滚到静止指针下又滚走，悬停变色过渡中途取消，
+// 其 finished 以 AbortError 拒绝，不应让截图前的等待失败。
 async function settle(page: Page): Promise<void> {
   await page.evaluate(() =>
     Promise.all(
       document
         .getAnimations()
         .filter((animation) => animation instanceof CSSTransition)
-        .map((animation) => animation.finished),
+        .map((animation) => animation.finished.catch(() => undefined)),
     ),
   );
 }
