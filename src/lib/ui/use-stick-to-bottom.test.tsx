@@ -58,7 +58,11 @@ function Harness({ resetKey, mounted = true }: { resetKey: string; mounted?: boo
       </button>
       {mounted && (
         <div data-testid="scroller" ref={attachScroller}>
-          <div ref={contentRef}>content</div>
+          <div ref={contentRef}>
+            <pre data-testid="inner" className="overflow-y-auto">
+              <span data-testid="inner-text">实时工具输出</span>
+            </pre>
+          </div>
         </div>
       )}
     </>
@@ -71,10 +75,43 @@ function scroller(container: HTMLElement): HTMLElement {
   return el;
 }
 
+// 模拟浏览器把 scrollTop 钳制在 [0, scrollHeight - clientHeight]，且钳制本身不同步派发 scroll 事件。
+function clampScrollTop(el: HTMLElement) {
+  let value = el.scrollTop;
+  const max = () => Math.max(0, geometry.scrollHeight - geometry.clientHeight);
+  Object.defineProperty(el, "scrollTop", {
+    configurable: true,
+    get: () => Math.min(value, max()),
+    set: (next: number) => {
+      value = Math.min(Math.max(0, next), max());
+    },
+  });
+}
+
+function attachInnerGeometry(container: HTMLElement, scrollTop: number) {
+  const inner = container.querySelector<HTMLElement>('[data-testid="inner"]');
+  if (!inner) throw new Error("缺少内层滚动区");
+  Object.defineProperty(inner, "scrollHeight", { configurable: true, get: () => 300 });
+  Object.defineProperty(inner, "clientHeight", { configurable: true, get: () => 96 });
+  inner.scrollTop = scrollTop;
+  return inner;
+}
+
+function pinTo(container: HTMLElement) {
+  const button = container.ownerDocument.querySelector<HTMLButtonElement>("button");
+  if (!button) throw new Error("缺少回到底部按钮");
+  button.click();
+}
+
 function userScrollTo(el: HTMLElement, top: number) {
   el.scrollTop = top;
   fireEvent.scroll(el);
 }
+
+// jsdom 不加载 Tailwind，补一条等价规则让 getComputedStyle 读到 overflow-y: auto。
+const innerStyle = document.createElement("style");
+innerStyle.textContent = ".overflow-y-auto { overflow-y: auto; }";
+document.head.append(innerStyle);
 
 beforeEach(() => {
   geometry.scrollHeight = 1000;
@@ -155,6 +192,74 @@ describe("useStickToBottom", () => {
 
     fireEvent.wheel(el, { deltaY: -40 });
     geometry.scrollHeight = 1600;
+    act(() => fireContentResize());
+    expect(el.scrollTop).toBe(1000);
+  });
+
+  it("内层可滚区域还能向上滚时，冒泡上来的上滚滚轮不解除主画布跟随", () => {
+    const { container, getByTestId } = render(<Harness resetKey="s1" />);
+    const el = scroller(container);
+    attachInnerGeometry(container, 120);
+
+    fireEvent.wheel(getByTestId("inner-text"), { deltaY: -40 });
+    geometry.scrollHeight = 1600;
+    act(() => fireContentResize());
+    expect(el.scrollTop).toBe(1600);
+  });
+
+  it("内层滚动区已在顶部时上滚会传递给主画布，照常解除跟随", () => {
+    const { container, getByTestId } = render(<Harness resetKey="s1" />);
+    const el = scroller(container);
+    attachInnerGeometry(container, 0);
+
+    fireEvent.wheel(getByTestId("inner-text"), { deltaY: -40 });
+    geometry.scrollHeight = 1600;
+    act(() => fireContentResize());
+    expect(el.scrollTop).toBe(1000);
+  });
+
+  it("主画布尚未溢出（scrollTop 为 0）时上滚不解除跟随，内容超出一屏后照常跟随", () => {
+    geometry.scrollHeight = 400;
+    const { container } = render(<Harness resetKey="s1" />);
+    const el = scroller(container);
+    clampScrollTop(el);
+    expect(el.scrollTop).toBe(0);
+
+    fireEvent.wheel(el, { deltaY: -40 });
+    geometry.scrollHeight = 1600;
+    act(() => fireContentResize());
+    expect(el.scrollTop).toBe(1200);
+  });
+
+  it("用户先拖到接近底部再上翻（位置高于上次程序滚动值）仍解除跟随", () => {
+    const { container } = render(<Harness resetKey="s1" />);
+    const el = scroller(container);
+
+    // 挂载时程序滚动停在 1000；内容已长到 3000 但 RO 未触发，用户直接拖到距底 10px。
+    geometry.scrollHeight = 3000;
+    userScrollTo(el, 2590);
+    userScrollTo(el, 2000);
+    geometry.scrollHeight = 3500;
+    act(() => fireContentResize());
+    expect(el.scrollTop).toBe(2000);
+  });
+
+  it("内容收缩被钳制后又长高，迟到的钳制 scroll 事件不误解除跟随", () => {
+    geometry.scrollHeight = 1600;
+    const { container } = render(<Harness resetKey="s1" />);
+    const el = scroller(container);
+    clampScrollTop(el);
+    act(() => pinTo(container));
+    fireEvent.scroll(el);
+    expect(el.scrollTop).toBe(1200);
+
+    // 步骤收起：高度减少 300，scrollTop 被钳到 900，钳制产生的 scroll 事件排到下一帧。
+    geometry.scrollHeight = 1300;
+    act(() => fireContentResize());
+    expect(el.scrollTop).toBe(900);
+    // 派发前又到达增量，内容再长 100px。
+    geometry.scrollHeight = 1400;
+    fireEvent.scroll(el);
     act(() => fireContentResize());
     expect(el.scrollTop).toBe(1000);
   });

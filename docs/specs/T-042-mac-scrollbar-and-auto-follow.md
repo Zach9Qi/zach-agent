@@ -27,7 +27,9 @@ task: T-042
 - 给定任一可滚动区域，当指针不在其上，那么滑块透明；当指针悬停，那么滑块以 `--scrollbar-thumb` 显出；当悬停或拖动滑块，那么滑块加粗并改用 `--scrollbar-thumb-hover`。
 - 给定主画布挂载或 `resetKey`（`activeSessionId ?? new:<viewId>`）变化，那么滚动到底部并进入贴底状态。
 - 给定贴底状态（距底 ≤ 32px），当内容区尺寸变化，那么 `scrollTop` 设为 `scrollHeight`。
-- 给定用户上翻（`scrollTop` 较上次减小且距底 > 32px），或滚轮 `deltaY < 0`，那么解除贴底，后续内容增长不改 `scrollTop`；任何 scroll 事件时距底 ≤ 32px 即恢复。
+- 给定用户上翻（`scrollTop` 较最近一次已知位置减小且距底 > 32px），那么解除贴底，后续内容增长不改 `scrollTop`；任何 scroll 事件时距底 ≤ 32px 即恢复。“最近一次已知位置”在每次 scroll 事件和每次程序滚动后更新。
+- 给定滚轮 `deltaY < 0` 且主画布 `scrollTop > 0`、目标到主画布之间没有还能上滚的内层可滚元素（`overflow-y: auto|scroll`、`scrollHeight > clientHeight`、`scrollTop > 0`），那么立即解除贴底；否则（主画布尚未溢出或已在顶部、上滚由实时工具输出等内层区域消费）保持贴底。
+- 给定贴底状态，当内容收缩使 `scrollTop` 被钳制、钳制的 scroll 事件派发前内容又长高，那么仍保持贴底。
 - 给定贴底状态，当内容已长高后才派发上一次程序滚动的 scroll 事件（距底 > 32px 但 `scrollTop` 未减小），那么仍保持贴底。
 - 给定用户在翻看历史时发送消息，那么立即回到底部并恢复贴底。
 - 给定运行环境没有 `ResizeObserver`，那么不抛错，挂载与切换会话时仍贴底。
@@ -35,7 +37,7 @@ task: T-042
 ## 验收项
 | id | 描述 | 检查命令 |
 |---|---|---|
-| A1 | 贴底跟随 12 条行为用例（含设置页返回后重挂、滚动事件晚于内容增长的竞态） | `bunx vitest run src/lib/ui/use-stick-to-bottom.test.tsx` |
+| A1 | 贴底跟随 17 条行为用例（含设置页返回后重挂、滚动事件晚于内容增长、收缩钳制后再增长、内层滚动区与未溢出时的滚轮） | `bunx vitest run src/lib/ui/use-stick-to-bottom.test.tsx` |
 | A2 | 滚动条 Token 三主题配对、规则引用语义变量、无标准 `scrollbar-width/color` | `bunx vitest run src/test/design-tokens.test.ts` |
 | A3 | 真实 Chromium 亮/暗：打开长会话落底、上翻后发送回底、流式跟随、上翻停驻、滚回恢复，产出 `t042-follow-hover-{light,dark}.png`（无头模式隐藏滚动条，滑块外观需 `--headed` 核对） | `bunx playwright test e2e/chat-scroll.spec.ts` |
 | A4 | 门禁全绿 | `python harness/bin/hx.py gate` |

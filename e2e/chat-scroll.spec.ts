@@ -29,6 +29,24 @@ async function distanceToBottom(scroller: Locator): Promise<number> {
   return scroller.evaluate((el) => el.scrollHeight - el.scrollTop - el.clientHeight);
 }
 
+// 等滚轮平滑滚动动画停下：连续两次相隔 150ms 读到同一 scrollTop。
+async function waitForScrollIdle(scroller: Locator): Promise<number> {
+  let previous = -1;
+  for (;;) {
+    const top = await scroller.evaluate((el) => el.scrollTop);
+    if (top === previous) return top;
+    previous = top;
+    await scroller.page().waitForTimeout(150);
+  }
+}
+
+// 两帧之后 ResizeObserver 回调必然已执行，此时读到的位置才反映贴底逻辑的决定。
+async function afterTwoFrames(page: Page): Promise<void> {
+  await page.evaluate(
+    () => new Promise<void>((resolve) => requestAnimationFrame(() => requestAnimationFrame(() => resolve()))),
+  );
+}
+
 let seq = 100;
 async function emitParagraphs(page: Page, count: number): Promise<void> {
   for (let i = 0; i < count; i += 1) {
@@ -106,9 +124,11 @@ for (const scheme of ["light", "dark"] as const) {
       // 上翻后继续增长：视图停在原处，不被拉回。
       await page.mouse.wheel(0, -600);
       await expect.poll(() => distanceToBottom(scroller)).toBeGreaterThan(300);
-      const parkedTop = await scroller.evaluate((el) => el.scrollTop);
+      const parkedTop = await waitForScrollIdle(scroller);
+      const heightBefore = await scroller.evaluate((el) => el.scrollHeight);
       await emitParagraphs(page, 3);
-      await expect(transcript.getByText(PARAGRAPH).last()).toBeAttached();
+      await expect.poll(() => scroller.evaluate((el) => el.scrollHeight)).toBeGreaterThan(heightBefore + 200);
+      await afterTwoFrames(page);
       expect(await scroller.evaluate((el) => el.scrollTop)).toBe(parkedTop);
 
       // 滚回底部后恢复跟随。
