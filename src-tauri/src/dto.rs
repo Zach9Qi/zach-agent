@@ -845,6 +845,10 @@ pub struct TraceStepDto {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub duration_ms: Option<u64>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub first_token_ms: Option<u64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub model_duration_ms: Option<u64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub stop_reason: Option<StopReasonDto>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub usage: Option<TokenUsageDto>,
@@ -1000,7 +1004,7 @@ pub enum RunFinishedOutcomeDto {
     Failed,
 }
 
-/// 经脱敏投影后的对话流事件体（不包含任何 `ReasoningOpaque` 或 `ModelCompleted`）。
+/// 经脱敏投影后的对话流事件体（不包含任何 `ReasoningOpaque` 或原始 `ModelCompleted` 正文）。
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(
     tag = "type",
@@ -1011,6 +1015,8 @@ pub enum ChatStreamEvent {
     RunStarted,
     StepStarted {
         step_index: u32,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        model: Option<String>,
     },
     TextDelta {
         step_index: u32,
@@ -1026,6 +1032,18 @@ pub enum ChatStreamEvent {
     RedactedThinking {
         step_index: u32,
         block_index: u32,
+    },
+    /// 单步模型流收敛后的脱敏标量观测快照（严禁含 `response.content` 与任何 `ReasoningOpaque`；ADR-0018 第 3 节）。
+    ModelFinished {
+        step_index: u32,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        model: Option<String>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        first_token_ms: Option<u64>,
+        model_duration_ms: u64,
+        usage: TokenUsageDto,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        stop_reason: Option<StopReasonDto>,
     },
     /// 入参已经 `storage_sqlite::redact_tool_arguments` 脱敏。
     ToolCallStarted {
@@ -1070,6 +1088,10 @@ pub enum ChatStreamEvent {
     StepFinished {
         step_index: u32,
         duration_ms: u64,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        first_token_ms: Option<u64>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        model_duration_ms: Option<u64>,
         usage: TokenUsageDto,
         #[serde(default, skip_serializing_if = "Option::is_none")]
         stop_reason: Option<StopReasonDto>,
@@ -1097,9 +1119,11 @@ pub struct ChatStreamEnvelope {
 
 /// 将内核 `AgentEvent` 投影为可安全下发前端的 `ChatStreamEvent`。
 ///
-/// 显式过滤：
+/// 显式过滤与脱敏：
 /// - `AgentEvent::RunFinished`：由后台任务在释放 `RunRegistry` 锁后统一构造并发送唯一终态；
-/// - `AgentEvent::ModelCompleted` 与 `ThinkingOpaque`：包含协议签名/密文，严禁出 Rust；
+/// - `ThinkingOpaque`：包含协议签名/密文，严禁出 Rust；
+/// - `AgentEvent::ModelCompleted`：仅投影标量观测字段为 `ChatStreamEvent::ModelFinished`，
+///   严禁透传 `response.content` 及任何 `ReasoningOpaque`/`signature`/`payload`/`item_id`/`data`；
 /// - `RedactedThinking` 块开启只投影为 `redacted_thinking { stepIndex, blockIndex }` 位置提示，
 ///   丢弃 `opaque`（`protocol`/`payload`/`item_id`）全部字段；
 /// - 工具入参与输出在投影时经 `storage_sqlite::redact_*` 脱敏，与 Trace 落盘规则一致。
@@ -1107,8 +1131,27 @@ pub struct ChatStreamEnvelope {
 pub fn project_agent_event(event: &AgentEvent) -> Option<ChatStreamEvent> {
     match event {
         AgentEvent::RunStarted { .. } => Some(ChatStreamEvent::RunStarted),
-        AgentEvent::StepStarted { step_index, .. } => Some(ChatStreamEvent::StepStarted {
+        AgentEvent::StepStarted {
+            step_index, model, ..
+        } => Some(ChatStreamEvent::StepStarted {
             step_index: *step_index,
+            model: non_blank_model(model.as_deref()),
+        }),
+        AgentEvent::ModelCompleted {
+            step_index,
+            response,
+            model,
+            first_token_ms,
+            model_duration_ms,
+            ..
+        } => Some(ChatStreamEvent::ModelFinished {
+            step_index: *step_index,
+            model: non_blank_model(model.as_deref())
+                .or_else(|| non_blank_model(response.model.as_deref())),
+            first_token_ms: *first_token_ms,
+            model_duration_ms: *model_duration_ms,
+            usage: TokenUsageDto::from(response.usage),
+            stop_reason: Some(StopReasonDto::from(&response.stop_reason)),
         }),
         AgentEvent::ModelStream {
             step_index,
@@ -1177,6 +1220,8 @@ pub fn project_agent_event(event: &AgentEvent) -> Option<ChatStreamEvent> {
         AgentEvent::StepFinished {
             step_index,
             duration_ms,
+            first_token_ms,
+            model_duration_ms,
             usage,
             stop_reason,
             model,
@@ -1184,9 +1229,11 @@ pub fn project_agent_event(event: &AgentEvent) -> Option<ChatStreamEvent> {
         } => Some(ChatStreamEvent::StepFinished {
             step_index: *step_index,
             duration_ms: *duration_ms,
+            first_token_ms: *first_token_ms,
+            model_duration_ms: *model_duration_ms,
             usage: TokenUsageDto::from(*usage),
             stop_reason: stop_reason.as_ref().map(StopReasonDto::from),
-            model: model.clone(),
+            model: non_blank_model(model.as_deref()),
         }),
         AgentEvent::ApprovalRequested { request } => Some(ChatStreamEvent::ApprovalRequested {
             step_index: request.step_index,
@@ -1210,13 +1257,17 @@ pub fn project_agent_event(event: &AgentEvent) -> Option<ChatStreamEvent> {
                 .as_deref()
                 .map(|text| redact_sensitive_text(&storage_sqlite::redact_text(text))),
         }),
-        AgentEvent::ModelStream { .. }
-        | AgentEvent::ModelCompleted { .. }
-        | AgentEvent::RunFinished { .. } => None,
+        AgentEvent::ModelStream { .. } | AgentEvent::RunFinished { .. } => None,
         // 增量须先经有状态 `ToolOutputLineRedactor` 行缓冲脱敏才能下发（runtime.rs 拦截处理），
         // 无状态的 `project_agent_event` 不得直接透传原始增量。
         AgentEvent::ToolOutputDelta { .. } => None,
     }
+}
+
+fn non_blank_model(model: Option<&str>) -> Option<String> {
+    model
+        .filter(|value| !value.trim().is_empty())
+        .map(str::to_owned)
 }
 
 fn redact_value_sensitive_strings(value: &mut Value) {

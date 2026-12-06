@@ -353,6 +353,8 @@ pub enum AgentEvent {
     StepStarted {
         session_id: String,
         step_index: u32,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        model: Option<String>,
     },
     ModelStream {
         session_id: String,
@@ -363,6 +365,15 @@ pub enum AgentEvent {
         session_id: String,
         step_index: u32,
         response: ModelResponse,
+        /// 已合并 `request.model`、`before_model` 改模与上游非空白 `response.model` 的权威模型名（ADR-0018 第 1 节）。
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        model: Option<String>,
+        /// 首字响应耗时（TTFT，毫秒）；空输出响应为 `None`。
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        first_token_ms: Option<u64>,
+        /// 纯模型请求与流式生成总耗时（毫秒，扣除上下文准备、Hook、工具执行与人工审批等待）。
+        #[serde(default)]
+        model_duration_ms: u64,
     },
     ToolCallStarted {
         session_id: String,
@@ -405,6 +416,10 @@ pub enum AgentEvent {
         step_index: u32,
         /// 本步模型请求、Hook 与工具总耗时，已扣除人工审批挂起时间。
         duration_ms: u64,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        first_token_ms: Option<u64>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        model_duration_ms: Option<u64>,
         usage: TokenUsage,
         #[serde(default, skip_serializing_if = "Option::is_none")]
         stop_reason: Option<StopReason>,
@@ -517,6 +532,10 @@ pub struct TraceEntry {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub model: Option<String>,
     pub duration_ms: u64,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub first_token_ms: Option<u64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub model_duration_ms: Option<u64>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub stop_reason: Option<StopReason>,
     pub usage: TokenUsage,

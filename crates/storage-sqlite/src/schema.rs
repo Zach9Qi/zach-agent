@@ -7,7 +7,7 @@ use agent_core::CoreError;
 use rusqlite::{Connection, TransactionBehavior};
 
 /// 当前单文件 SQLite Schema 版本（写入 `PRAGMA user_version`）；改 Schema 时直接改 DDL 并递增。
-pub const CURRENT_SCHEMA_VERSION: u32 = 3;
+pub const CURRENT_SCHEMA_VERSION: u32 = 4;
 
 /// 连接锁等待超时（毫秒），防止 WAL 并发写时瞬时触发 `SQLITE_BUSY`。
 pub(crate) const BUSY_TIMEOUT_MS: u32 = 5000;
@@ -54,7 +54,9 @@ CREATE TABLE traces (
     turn_seq INTEGER NOT NULL,
     run_id TEXT NOT NULL,
     status TEXT NOT NULL,
-    error TEXT NULL
+    error TEXT NULL,
+    first_token_ms INTEGER NULL,
+    model_duration_ms INTEGER NULL
 );
 CREATE INDEX idx_traces_session_turn_step
     ON traces (session_id, turn_seq ASC, step_index ASC, created_at_ms ASC, id ASC);
@@ -265,7 +267,7 @@ mod tests {
 
     #[test]
     fn rejects_non_current_user_version() {
-        for bad_version in [1, 2, 4, 99, -1] {
+        for bad_version in [1, 2, 3, 5, 99, -1] {
             let mut conn = Connection::open_in_memory().expect("打开内存库失败");
             conn.pragma_update(None, "user_version", bad_version)
                 .expect("写入测试 user_version 失败");
@@ -385,6 +387,8 @@ mod tests {
                 "run_id",
                 "status",
                 "error",
+                "first_token_ms",
+                "model_duration_ms",
             ]
         );
         // 新增列由写入方显式给出；漏绑时应触发 NOT NULL 报错，而不是静默写入回填值。

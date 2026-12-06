@@ -21,9 +21,9 @@ use crate::error::CoreError;
 use crate::ir::{
     AgentEvent, ApprovalDecision, ApprovalRequest, ContentBlock, Message, ModelRequest,
     ModelResponse, ModelStreamEvent, ReasoningConfig, RiskLevel, Role, RunOutcome, RunResult,
-    SessionRecord, StopReason, StoredMessage, TokenUsage, ToolDefinition, ToolOutput,
-    ToolOutputDelta, ToolResultContent, TraceEntry, TraceStepStatus, TraceToolRecord,
-    TraceToolStatus,
+    SessionRecord, StopReason, StoredMessage, StreamBlockDelta, StreamBlockKind, TokenUsage,
+    ToolDefinition, ToolOutput, ToolOutputDelta, ToolResultContent, TraceEntry, TraceStepStatus,
+    TraceToolRecord, TraceToolStatus,
 };
 use crate::spi::{
     ApprovalHandler, BoxFuture, Context, ContextInput, Hook, ModelProvider, ModelStream,
@@ -396,6 +396,7 @@ impl AgentRuntime {
                 AgentEvent::StepStarted {
                     session_id: session_id.clone(),
                     step_index,
+                    model: Some(request.model.clone()),
                 },
             )
             .await;
@@ -481,12 +482,18 @@ impl AgentRuntime {
                 }
             }
 
+            if !model_request.model.trim().is_empty() {
+                step.observe_model(&model_request.model);
+            }
+            step.begin_model_call();
+
             let mut stream =
                 match race_cancel(&cancel, self.provider.stream(model_request, cancel.clone()))
                     .await
                 {
                     Ok(stream) => stream,
                     Err(CoreError::Cancelled) => {
+                        step.finish_model_call();
                         self.record_aborted_step(&scope, &step, None).await;
                         return finish_cancelled(
                             &self.hooks,
@@ -499,6 +506,7 @@ impl AgentRuntime {
                         .await;
                     }
                     Err(err) => {
+                        step.finish_model_call();
                         self.record_aborted_step(&scope, &step, Some(&err)).await;
                         return finish_failed(
                             &self.hooks,
@@ -523,6 +531,7 @@ impl AgentRuntime {
                 {
                     Ok(Some(event)) => {
                         if let Err(err) = acc.push(&event) {
+                            step.finish_model_call();
                             self.record_aborted_step(&scope, &step, Some(&err)).await;
                             return finish_failed(
                                 &self.hooks,
@@ -533,6 +542,7 @@ impl AgentRuntime {
                             )
                             .await;
                         }
+                        step.observe_stream_event(&event);
                         emit_event(
                             &self.hooks,
                             &mut event_sink,
@@ -546,6 +556,7 @@ impl AgentRuntime {
                     }
                     Ok(None) => break,
                     Err(CoreError::Cancelled) => {
+                        step.finish_model_call();
                         self.record_aborted_step(&scope, &step, None).await;
                         return finish_cancelled(
                             &self.hooks,
@@ -558,6 +569,7 @@ impl AgentRuntime {
                         .await;
                     }
                     Err(err) => {
+                        step.finish_model_call();
                         self.record_aborted_step(&scope, &step, Some(&err)).await;
                         return finish_failed(
                             &self.hooks,
@@ -574,6 +586,7 @@ impl AgentRuntime {
             let response = match acc.finish() {
                 Ok(response) => response,
                 Err(err) => {
+                    step.finish_model_call();
                     self.record_aborted_step(&scope, &step, Some(&err)).await;
                     return finish_failed(
                         &self.hooks,
@@ -586,6 +599,7 @@ impl AgentRuntime {
                 }
             };
 
+            let model_duration_ms = step.finish_model_call();
             total_usage = add_token_usage(total_usage, response.usage);
             step.observe_response(&response);
             emit_event(
@@ -595,6 +609,9 @@ impl AgentRuntime {
                     session_id: session_id.clone(),
                     step_index,
                     response: response.clone(),
+                    model: step.model.clone(),
+                    first_token_ms: step.first_token_ms,
+                    model_duration_ms,
                 },
             )
             .await;
@@ -1251,6 +1268,8 @@ impl AgentRuntime {
             session_id: scope.session_id.clone(),
             step_index: entry.step_index,
             duration_ms: entry.duration_ms,
+            first_token_ms: entry.first_token_ms,
+            model_duration_ms: entry.model_duration_ms,
             usage: entry.usage,
             stop_reason: entry.stop_reason,
             model: entry.model,
@@ -1348,6 +1367,9 @@ struct StepTrace {
     step_index: u32,
     started: Instant,
     excluded_wait: Duration,
+    model_started: Option<Instant>,
+    first_token_ms: Option<u64>,
+    model_duration_ms: Option<u64>,
     model: Option<String>,
     stop_reason: Option<StopReason>,
     usage: TokenUsage,
@@ -1360,6 +1382,9 @@ impl StepTrace {
             step_index,
             started: Instant::now(),
             excluded_wait: Duration::ZERO,
+            model_started: None,
+            first_token_ms: None,
+            model_duration_ms: None,
             model: Some(model),
             stop_reason: None,
             usage: TokenUsage::default(),
@@ -1374,9 +1399,48 @@ impl StepTrace {
         }
     }
 
+    fn observe_model(&mut self, model: &str) {
+        if !model.trim().is_empty() {
+            self.model = Some(model.to_owned());
+        }
+    }
+
+    fn begin_model_call(&mut self) {
+        self.model_started = Some(Instant::now());
+    }
+
+    /// 消费已通过 `ResponseAccumulator::push` 校验的流式事件：同步刷新上游实际模型并记录首个内容块 TTFT。
+    fn observe_stream_event(&mut self, event: &ModelStreamEvent) {
+        if let ModelStreamEvent::MessageStart {
+            model: Some(model), ..
+        } = event
+        {
+            self.observe_model(model);
+        }
+        if self.first_token_ms.is_none()
+            && is_first_token_event(event)
+            && let Some(started) = self.model_started
+        {
+            self.first_token_ms = Some(duration_to_ms(started.elapsed()));
+        }
+    }
+
+    /// 冻结模型阶段耗时（正常完成或模型阶段取消/报错），并保证 `model_duration_ms >= first_token_ms`。
+    fn finish_model_call(&mut self) -> u64 {
+        if let Some(existing) = self.model_duration_ms {
+            return existing;
+        }
+        let Some(started) = self.model_started.take() else {
+            return 0;
+        };
+        let elapsed = duration_to_ms(started.elapsed()).max(self.first_token_ms.unwrap_or(0));
+        self.model_duration_ms = Some(elapsed);
+        elapsed
+    }
+
     fn observe_response(&mut self, response: &ModelResponse) {
         if let Some(model) = &response.model {
-            self.model = Some(model.clone());
+            self.observe_model(model);
         }
         self.stop_reason = Some(response.stop_reason.clone());
         self.usage = response.usage;
@@ -1428,6 +1492,8 @@ impl StepTrace {
         status: TraceStepStatus,
         error: Option<String>,
     ) -> TraceEntry {
+        let duration_ms = duration_to_ms(self.started.elapsed().saturating_sub(self.excluded_wait))
+            .max(self.model_duration_ms.unwrap_or(0));
         TraceEntry {
             id: format!("{}:step:{}", scope.run_id, self.step_index),
             session_id: scope.session_id.clone(),
@@ -1437,12 +1503,34 @@ impl StepTrace {
             status,
             error,
             model: self.model.clone(),
-            duration_ms: duration_to_ms(self.started.elapsed().saturating_sub(self.excluded_wait)),
+            duration_ms,
+            first_token_ms: self.first_token_ms,
+            model_duration_ms: self.model_duration_ms,
             stop_reason: self.stop_reason.clone(),
             usage: self.usage,
             tool_calls: self.tool_calls.clone(),
             created_at_ms: now_unix_ms(),
         }
+    }
+}
+
+/// 判定某条流式事件是否构成“首个实际模型输出内容”（ADR-0018 第 1 节）：
+/// 仅非空 `Text`/`Thinking`/`ToolInputJson` 增量，或 `ToolUse`/`RedactedThinking` 块开启触发 TTFT；
+/// `MessageStart`、空 `BlockStart(Text | Thinking)`、空增量与 `ThinkingOpaque` 不触发。
+fn is_first_token_event(event: &ModelStreamEvent) -> bool {
+    match event {
+        ModelStreamEvent::BlockDelta {
+            delta:
+                StreamBlockDelta::Text(text)
+                | StreamBlockDelta::Thinking(text)
+                | StreamBlockDelta::ToolInputJson(text),
+            ..
+        } => !text.is_empty(),
+        ModelStreamEvent::BlockStart {
+            kind: StreamBlockKind::ToolUse { .. } | StreamBlockKind::RedactedThinking { .. },
+            ..
+        } => true,
+        _ => false,
     }
 }
 

@@ -2521,6 +2521,49 @@ describe("App 桌面工作台：跨平台窗口、设置、流式对话与多会
     );
     expect(screen.getByRole("button", { name: "第 1 步" })).toHaveAttribute("aria-expanded", "true");
   });
+
+  it("T-037 收到 step_started(model) 与 model_finished 后在 step_finished 前立即同步模型名与用量到界面", async () => {
+    const harness = setupDesktopMock({
+      platform: "windows",
+      apiKeyConfigured: true,
+    });
+    render(<App />);
+
+    await screen.findByText("开始新对话");
+    await userEvent.type(screen.getByLabelText("输入消息"), "验证实时模型刷新{enter}");
+    await waitFor(() => {
+      expect(harness.channels.has("run-1")).toBe(true);
+    });
+    const base = { sessionId: "sess-1", runId: "run-1" };
+    harness.emit("run-1", {
+      ...base,
+      seq: 0,
+      type: "step_started",
+      stepIndex: 0,
+      model: "router-auto",
+    });
+
+    // step_started 到达后，ModelRow 立即呈现初始请求模型名（无需等 step_finished）。
+    expect(await screen.findByRole("button", { name: /模型响应 router-auto/ })).toBeInTheDocument();
+
+    // model_finished 到达（尚未收到 step_finished），界面立即刷新为上游快照模型名与用量。
+    harness.emit("run-1", {
+      ...base,
+      seq: 1,
+      type: "model_finished",
+      stepIndex: 0,
+      model: "claude-sonnet-4-5-20250929",
+      firstTokenMs: 240,
+      modelDurationMs: 920,
+      usage: { inputTokens: 120, outputTokens: 45 },
+      stopReason: { kind: "tool_use" },
+    });
+
+    expect(
+      await screen.findByRole("button", { name: /模型响应 claude-sonnet-4-5-20250929/ }),
+    ).toBeInTheDocument();
+    expect(screen.queryByRole("button", { name: /模型响应 router-auto/ })).toBeNull();
+  });
 });
 
 // vitest 里 DEV 恒为 true，上面的用例测不到生产分支；这里锁住源码形态，产物本身由 CI 的 dist 检查兜底。

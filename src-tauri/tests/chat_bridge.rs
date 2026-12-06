@@ -772,9 +772,21 @@ async fn send_message_streams_ordered_events_isolates_thinking_opaque_and_allows
     );
     assert!(matches!(envs1[0].event, ChatStreamEvent::RunStarted));
     assert!(matches!(
-        envs1[1].event,
-        ChatStreamEvent::StepStarted { step_index: 0 }
+        &envs1[1].event,
+        ChatStreamEvent::StepStarted {
+            step_index: 0,
+            model: Some(model),
+        } if !model.is_empty()
     ));
+    assert!(envs1.iter().any(|e| matches!(
+        &e.event,
+        ChatStreamEvent::ModelFinished {
+            step_index: 0,
+            model: Some(model),
+            usage,
+            ..
+        } if !model.is_empty() && usage.input_tokens == 15
+    )));
     assert!(envs1.iter().any(|e| matches!(
         &e.event,
         ChatStreamEvent::ThinkingDelta { delta, .. } if delta == "推理过程文本"
@@ -2674,6 +2686,7 @@ async fn mock_tool_run_streams_redacted_tool_events_and_projects_persisted_steps
         .iter()
         .filter_map(|e| match &e.event {
             ChatStreamEvent::RedactedThinking { .. } => Some("redacted_thinking"),
+            ChatStreamEvent::ModelFinished { .. } => Some("model_finished"),
             ChatStreamEvent::ToolCallStarted { .. } => Some("tool_call_started"),
             ChatStreamEvent::ToolCallFinished { .. } => Some("tool_call_finished"),
             ChatStreamEvent::StepFinished { .. } => Some("step_finished"),
@@ -2685,9 +2698,11 @@ async fn mock_tool_run_streams_redacted_tool_events_and_projects_persisted_steps
         kinds,
         vec![
             "redacted_thinking",
+            "model_finished",
             "tool_call_started",
             "tool_call_finished",
             "step_finished",
+            "model_finished",
             "step_finished",
             "run_finished"
         ]

@@ -417,10 +417,10 @@ impl Storage for SqliteStorage {
                                 id, session_id, step_index, model, duration_ms, stop_reason_json,
                                 input_tokens, output_tokens, cache_read_tokens, cache_creation_tokens,
                                 reasoning_tokens, total_tokens, tool_calls_json, created_at_ms,
-                                turn_seq, run_id, status, error
+                                turn_seq, run_id, status, error, first_token_ms, model_duration_ms
                              ) VALUES (
                                 ?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14,
-                                ?15, ?16, ?17, ?18
+                                ?15, ?16, ?17, ?18, ?19, ?20
                              )",
                         )
                         .map_err(|err| CoreError::Storage {
@@ -448,6 +448,8 @@ impl Storage for SqliteStorage {
                                 item.run_id,
                                 item.status,
                                 item.error,
+                                item.first_token_ms,
+                                item.model_duration_ms,
                             ])
                             .map_err(|err| CoreError::Storage {
                                 message: format!("写入 Trace `{}` 失败: {err}", item.id),
@@ -494,7 +496,7 @@ impl Storage for SqliteStorage {
                             id, session_id, step_index, model, duration_ms, stop_reason_json,
                             input_tokens, output_tokens, cache_read_tokens, cache_creation_tokens,
                             reasoning_tokens, total_tokens, tool_calls_json, created_at_ms,
-                            turn_seq, run_id, status, error
+                            turn_seq, run_id, status, error, first_token_ms, model_duration_ms
                          FROM traces
                          WHERE session_id = ?1
                          ORDER BY turn_seq ASC, step_index ASC, created_at_ms ASC, id ASC",
@@ -523,6 +525,8 @@ impl Storage for SqliteStorage {
                             run_id: row.get(15)?,
                             status: row.get(16)?,
                             error: row.get(17)?,
+                            first_token_ms: row.get(18)?,
+                            model_duration_ms: row.get(19)?,
                         })
                     })
                     .map_err(|err| CoreError::Storage {
@@ -697,6 +701,8 @@ struct PreparedTraceRow {
     run_id: String,
     status: &'static str,
     error: Option<String>,
+    first_token_ms: Option<i64>,
+    model_duration_ms: Option<i64>,
 }
 
 struct RawTraceRow {
@@ -718,6 +724,8 @@ struct RawTraceRow {
     run_id: String,
     status: String,
     error: Option<String>,
+    first_token_ms: Option<i64>,
+    model_duration_ms: Option<i64>,
 }
 
 fn map_session_row(row: &rusqlite::Row<'_>) -> rusqlite::Result<SessionRecord> {
@@ -775,6 +783,8 @@ fn validate_traces_batch(session_id: &str, entries: &[TraceEntry]) -> Result<(),
             });
         }
         let _ = u64_to_i64("trace.duration_ms", entry.duration_ms)?;
+        let _ = opt_u64_to_i64("trace.first_token_ms", entry.first_token_ms)?;
+        let _ = opt_u64_to_i64("trace.model_duration_ms", entry.model_duration_ms)?;
         let _ = u64_to_i64("trace.turn_seq", entry.turn_seq)?;
         let _ = u64_to_i64("trace.usage.input_tokens", entry.usage.input_tokens)?;
         let _ = u64_to_i64("trace.usage.output_tokens", entry.usage.output_tokens)?;
@@ -846,6 +856,8 @@ fn prepare_traces_batch(entries: &[TraceEntry]) -> Result<Vec<PreparedTraceRow>,
                 .error
                 .as_deref()
                 .map(|text| redact::redact_text(text, 0)),
+            first_token_ms: opt_u64_to_i64("trace.first_token_ms", entry.first_token_ms)?,
+            model_duration_ms: opt_u64_to_i64("trace.model_duration_ms", entry.model_duration_ms)?,
         });
     }
     Ok(prepared)
@@ -893,6 +905,14 @@ fn decode_trace_row(raw: RawTraceRow) -> Result<TraceEntry, CoreError> {
         ),
     })?;
     let turn_seq = i64_to_u64("traces.turn_seq", raw.turn_seq)?;
+    let first_token_ms = raw
+        .first_token_ms
+        .map(|v| i64_to_u64("traces.first_token_ms", v))
+        .transpose()?;
+    let model_duration_ms = raw
+        .model_duration_ms
+        .map(|v| i64_to_u64("traces.model_duration_ms", v))
+        .transpose()?;
     Ok(TraceEntry {
         id: raw.id,
         session_id: raw.session_id,
@@ -903,6 +923,8 @@ fn decode_trace_row(raw: RawTraceRow) -> Result<TraceEntry, CoreError> {
         error: raw.error,
         model: raw.model,
         duration_ms,
+        first_token_ms,
+        model_duration_ms,
         stop_reason,
         usage,
         tool_calls,
@@ -1101,6 +1123,8 @@ mod tests {
                         step_index: 0,
                         model: None,
                         duration_ms: 1,
+                        first_token_ms: None,
+                        model_duration_ms: None,
                         stop_reason: None,
                         usage: TokenUsage::default(),
                         tool_calls: Vec::new(),
@@ -1125,6 +1149,8 @@ mod tests {
                         step_index: 0,
                         model: None,
                         duration_ms: 1,
+                        first_token_ms: None,
+                        model_duration_ms: None,
                         stop_reason: None,
                         usage: TokenUsage::default(),
                         tool_calls: vec![TraceToolRecord {

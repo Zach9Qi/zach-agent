@@ -92,7 +92,10 @@ export function applyStepEvent(
 ): TimelineStep[] {
   switch (event.type) {
     case "step_started":
-      return upsertStep(steps, runId, event.stepIndex, (step) => step);
+      return upsertStep(steps, runId, event.stepIndex, (step) => ({
+        ...step,
+        ...(event.model && event.model.trim() !== "" ? { model: event.model } : {}),
+      }));
     case "text_delta":
       return upsertStep(steps, runId, event.stepIndex, (step) => {
         const nextBlocks: Record<number, string> = {
@@ -117,6 +120,15 @@ export function applyStepEvent(
       return upsertStep(steps, runId, event.stepIndex, (step) => ({
         ...step,
         hasRedactedThinking: true,
+      }));
+    case "model_finished":
+      return upsertStep(steps, runId, event.stepIndex, (step) => ({
+        ...step,
+        ...(event.model && event.model.trim() !== "" ? { model: event.model } : {}),
+        ...(event.firstTokenMs !== undefined ? { firstTokenMs: event.firstTokenMs } : {}),
+        modelDurationMs: event.modelDurationMs,
+        usage: event.usage,
+        ...(event.stopReason ? { stopReason: event.stopReason } : {}),
       }));
     case "tool_call_started":
       return upsertStep(steps, runId, event.stepIndex, (step) =>
@@ -155,9 +167,11 @@ export function applyStepEvent(
       return upsertStep(steps, runId, event.stepIndex, (step) => ({
         ...step,
         durationMs: event.durationMs,
+        ...(event.firstTokenMs !== undefined ? { firstTokenMs: event.firstTokenMs } : {}),
+        ...(event.modelDurationMs !== undefined ? { modelDurationMs: event.modelDurationMs } : {}),
         usage: event.usage,
         ...(event.stopReason ? { stopReason: event.stopReason } : {}),
-        ...(event.model ? { model: event.model } : {}),
+        ...(event.model && event.model.trim() !== "" ? { model: event.model } : {}),
         status: "completed",
       }));
     case "approval_requested":

@@ -114,6 +114,81 @@ describe("applyStepEvent 实时归并", () => {
     expect(describeRunningAction(steps)).toBeNull();
   });
 
+  it("step_started 写入初始模型，model_finished 在工具运行前即时刷新上游模型与计时，step_finished 补齐总耗时", () => {
+    const afterStart = reduce([
+      { type: "step_started", stepIndex: 0, model: "router-auto" },
+    ]);
+    expect(afterStart[0]).toMatchObject({
+      id: "run-1:step:0",
+      status: "running",
+      model: "router-auto",
+    });
+
+    const afterModel = reduce([
+      { type: "step_started", stepIndex: 0, model: "router-auto" },
+      {
+        type: "model_finished",
+        stepIndex: 0,
+        model: "claude-sonnet-4-5-20250929",
+        firstTokenMs: 320,
+        modelDurationMs: 1200,
+        usage: { inputTokens: 800, outputTokens: 160 },
+        stopReason: { kind: "tool_use" },
+      },
+      {
+        type: "tool_call_started",
+        stepIndex: 0,
+        toolUseId: "tu-9",
+        toolName: "file_read",
+        arguments: { path: "README.md" },
+      },
+    ]);
+    expect(afterModel[0]).toMatchObject({
+      status: "running",
+      model: "claude-sonnet-4-5-20250929",
+      firstTokenMs: 320,
+      modelDurationMs: 1200,
+      usage: { inputTokens: 800, outputTokens: 160 },
+      stopReason: { kind: "tool_use" },
+    });
+
+    // model_finished 若省略 model 或为空白，保留 step_started 写入的模型名；firstTokenMs 省略时保持 undefined。
+    const keepModel = reduce([
+      { type: "step_started", stepIndex: 0, model: "gpt-4o-mini" },
+      {
+        type: "model_finished",
+        stepIndex: 0,
+        model: "   ",
+        modelDurationMs: 400,
+        usage: { inputTokens: 10, outputTokens: 0 },
+      },
+    ]);
+    expect(keepModel[0]?.model).toBe("gpt-4o-mini");
+    expect(keepModel[0]?.firstTokenMs).toBeUndefined();
+    expect(keepModel[0]?.modelDurationMs).toBe(400);
+
+    const finished = reduce([
+      { type: "step_started", stepIndex: 0, model: "router-auto" },
+      {
+        type: "step_finished",
+        stepIndex: 0,
+        durationMs: 1600,
+        firstTokenMs: 320,
+        modelDurationMs: 1200,
+        usage: { inputTokens: 800, outputTokens: 160 },
+        stopReason: { kind: "end_turn" },
+        model: "claude-sonnet-4-5-20250929",
+      },
+    ]);
+    expect(finished[0]).toMatchObject({
+      status: "completed",
+      durationMs: 1600,
+      firstTokenMs: 320,
+      modelDurationMs: 1200,
+      model: "claude-sonnet-4-5-20250929",
+    });
+  });
+
   it("与步骤无关的事件不改变内容，且不原地修改入参数组", () => {
     const before = reduce(TOOL_RUN);
     const snapshot = JSON.stringify(before);
