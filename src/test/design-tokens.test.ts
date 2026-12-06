@@ -317,3 +317,29 @@ describe("T-006 填充层可分辨度", () => {
     ]);
   });
 });
+
+describe("T-042 macOS 风格滚动条", () => {
+  const css = stripComments(CSS);
+
+  it("滑块与悬停滑块都取滚动条语义变量，轨道透明且隐藏箭头", () => {
+    expect(blockBody(css, ":hover::-webkit-scrollbar-thumb")).toMatch(
+      /background-color:\s*var\(--scrollbar-thumb\);/,
+    );
+    expect(css).toMatch(
+      /::-webkit-scrollbar-thumb:hover,\s*::-webkit-scrollbar-thumb:active\s*\{[^}]*background-color:\s*var\(--scrollbar-thumb-hover\);/,
+    );
+    expect(blockBody(css, "::-webkit-scrollbar-button")).toMatch(/display:\s*none;/);
+    expect(css).toMatch(/::-webkit-scrollbar-corner\s*\{[^}]*background-color:\s*transparent;/);
+  });
+
+  it("滚动条保持细轨道，滑块用透明边框留白而非整条轨道着色", () => {
+    const bar = blockBody(css, "::-webkit-scrollbar");
+    const width = /width:\s*(\d+)px;/.exec(bar ?? "")?.[1];
+    expect(Number(width)).toBeLessThanOrEqual(12);
+    expect(blockBody(css, "::-webkit-scrollbar-thumb")).toMatch(/background-clip:\s*padding-box;/);
+  });
+
+  it("不出现标准 scrollbar-width/scrollbar-color，否则 Chromium 121+ 会忽略伪元素样式", () => {
+    expect(css).not.toMatch(/scrollbar-(?:width|color)\s*:/);
+  });
+});

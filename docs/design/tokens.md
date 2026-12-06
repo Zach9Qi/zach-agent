@@ -72,6 +72,15 @@ T-006 样板页在左栏实景下校准：亮色悬停原为 0.045，合成到 s
 | `--hairline` | `border-hairline` | `rgb(0 0 0 / 0.07)` | `rgb(255 255 255 / 0.09)` | 双栏分隔线、时间轴 1px 竖向导轨、弱分隔 |
 | `--border-strong` | `border-border-strong` | `rgb(0 0 0 / 0.13)` | `rgb(255 255 255 / 0.16)` | 输入框轮廓、描边按钮、流内审批卡外框，低于 3:1，见 2.2 |
 
+### 滚动条（Scrollbar）
+
+不映射 Tailwind 语义类，只由 `src/styles.css` 的 `::-webkit-scrollbar-*` 全局规则引用（T-042）。
+
+| CSS 变量 | Tailwind 语义类 | 亮色值 | 暗色值 | 用途 |
+|---|---|---|---|---|
+| `--scrollbar-thumb` | - | `rgb(0 0 0 / 0.24)` | `rgb(255 255 255 / 0.24)` | 悬停滚动区域时显出的滑块，纯装饰，不计对比度 |
+| `--scrollbar-thumb-hover` | - | `rgb(0 0 0 / 0.42)` | `rgb(255 255 255 / 0.40)` | 指针悬停或拖动滑块时加深 |
+
 ### 信号语义色（Signal，严格节制使用）
 
 | CSS 变量 | Tailwind 语义类 | 亮色值 | 暗色值 | 用途 |

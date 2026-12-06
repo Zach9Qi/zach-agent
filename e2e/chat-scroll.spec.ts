@@ -1,0 +1,123 @@
+import { expect, test } from "@playwright/test";
+import type { Locator, Page } from "@playwright/test";
+
+import type { ChatMessageDto } from "../src/types/chat";
+import { emitMockEvent, finishMockRun, installTauriMock } from "./tauri-mock";
+
+// T-042 主画布贴底跟随与 macOS 风格细滚动条：jsdom 不做布局，这里在真实 Chromium 里核对几何量。
+const PARAGRAPH = "这是一段用于撑高对话流的历史回复，包含足够多的文字以便在默认窗口中折行显示。".repeat(3);
+
+function longHistory(turns: number): ChatMessageDto[] {
+  const messages: ChatMessageDto[] = [];
+  for (let i = 0; i < turns; i += 1) {
+    messages.push({ id: `m-u${i}`, role: "user", content: `第 ${i + 1} 个问题` });
+    messages.push({
+      id: `m-a${i}`,
+      role: "assistant",
+      content: `第 ${i + 1} 轮回答。\n\n${PARAGRAPH}\n\n${PARAGRAPH}`,
+      status: "completed",
+    });
+  }
+  return messages;
+}
+
+function chatScroller(page: Page): Locator {
+  return page.locator("main").locator("..");
+}
+
+async function distanceToBottom(scroller: Locator): Promise<number> {
+  return scroller.evaluate((el) => el.scrollHeight - el.scrollTop - el.clientHeight);
+}
+
+let seq = 100;
+async function emitParagraphs(page: Page, count: number): Promise<void> {
+  for (let i = 0; i < count; i += 1) {
+    await emitMockEvent(page, "run-scroll", {
+      sessionId: "sess-long",
+      runId: "run-scroll",
+      seq: seq++,
+      type: "text_delta",
+      stepIndex: 0,
+      blockIndex: 0,
+      delta: `\n\n${PARAGRAPH}`,
+    });
+  }
+}
+
+for (const scheme of ["light", "dark"] as const) {
+  test.describe(`对话贴底跟随与细滚动条（${scheme}）`, () => {
+    test.use({ colorScheme: scheme });
+
+    test("打开长会话落到底部，流式跟随，上翻解除，回到底部恢复", async ({ page }, testInfo) => {
+      const now = Date.now();
+      await installTauriMock(page, {
+        platform: "windows",
+        apiKeyConfigured: true,
+        initialSessions: [
+          {
+            id: "sess-long",
+            title: "长对话",
+            model: "claude-sonnet-4-5",
+            createdAtMs: now - 10_000,
+            updatedAtMs: now,
+            isActive: false,
+          },
+        ],
+        initialMessages: { "sess-long": longHistory(12) },
+        sendPlans: [
+          {
+            kind: "stream",
+            sessionId: "sess-long",
+            runId: "run-scroll",
+            chunks: [{ delayMs: 10, delta: "开始回答。" }],
+            holdOpen: true,
+          },
+        ],
+      });
+      await page.goto("/");
+      await page.getByRole("button", { name: /长对话/ }).first().click();
+
+      const transcript = page.getByLabel("对话记录");
+      await expect(transcript.getByText("第 12 轮回答。")).toBeVisible();
+      const scroller = chatScroller(page);
+      await expect.poll(() => distanceToBottom(scroller)).toBeLessThanOrEqual(2);
+
+      // 无头 Chromium 默认隐藏滚动条（--hide-scrollbars），轨道宽度无法在此测量，
+      // 滚动条规则由 src/test/design-tokens.test.ts 的 T-042 结构测试锁住。
+
+      // 先上翻再发送：发送强制回到底部并恢复跟随。
+      await scroller.hover();
+      await page.mouse.wheel(0, -800);
+      await expect.poll(() => distanceToBottom(scroller)).toBeGreaterThan(300);
+
+      const composer = page.getByLabel("输入消息");
+      await composer.fill("继续展开说明");
+      await composer.press("Enter");
+      await expect(transcript.getByText("开始回答。")).toBeVisible();
+      await expect.poll(() => distanceToBottom(scroller)).toBeLessThanOrEqual(2);
+
+      await emitParagraphs(page, 4);
+      await expect.poll(() => distanceToBottom(scroller)).toBeLessThanOrEqual(2);
+
+      await page.mouse.move(400, 300);
+      await scroller.hover();
+      await page.screenshot({ path: testInfo.outputPath(`t042-follow-hover-${scheme}.png`) });
+
+      // 上翻后继续增长：视图停在原处，不被拉回。
+      await page.mouse.wheel(0, -600);
+      await expect.poll(() => distanceToBottom(scroller)).toBeGreaterThan(300);
+      const parkedTop = await scroller.evaluate((el) => el.scrollTop);
+      await emitParagraphs(page, 3);
+      await expect(transcript.getByText(PARAGRAPH).last()).toBeAttached();
+      expect(await scroller.evaluate((el) => el.scrollTop)).toBe(parkedTop);
+
+      // 滚回底部后恢复跟随。
+      await page.mouse.wheel(0, 100_000);
+      await expect.poll(() => distanceToBottom(scroller)).toBeLessThanOrEqual(2);
+      await emitParagraphs(page, 3);
+      await expect.poll(() => distanceToBottom(scroller)).toBeLessThanOrEqual(2);
+
+      await finishMockRun(page, "run-scroll", "completed");
+    });
+  });
+}
