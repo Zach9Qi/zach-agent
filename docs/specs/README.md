@@ -9,7 +9,7 @@ updated: 2026-12-06
 
 任务状态只写在各 spec 的 frontmatter `status` 中（`todo / doing / blocked / done`）。验收通过准备提 PR 时，在同一 PR 内把对应 spec 的 frontmatter `status` 改为 `done`；卡住时改成 `blocked` 并在 spec 的“待澄清”写明原因。按表中顺序取第一个 frontmatter 为 `todo` 且依赖已完成的任务。
 
-里程碑收尾时只将已完成条目归档至 `archive-M*.md` 子索引，不移动原 `T-xxx-*.md` 文件，以保持 ADR 与跨文档链接稳定（下一可用编号：`T-044`）。
+里程碑收尾时只将已完成条目归档至 `archive-M*.md` 子索引，不移动原 `T-xxx-*.md` 文件，以保持 ADR 与跨文档链接稳定（下一可用编号：`T-045`）。
 
 | 任务 | 规格 | 风险 | 依赖 |
 |---|---|---|---|
@@ -22,6 +22,7 @@ updated: 2026-12-06
 | T-041 | [指标带 Token 平滑与缩写、流中逐步收起](T-041-smooth-compact-step-metrics.md) | medium | T-040 |
 | T-042 | [macOS 风格细滚动条与对话贴底跟随](T-042-mac-scrollbar-and-auto-follow.md) | medium | - |
 | T-043 | [对话流快速回到底部悬浮按钮](T-043-scroll-to-bottom-button.md) | medium | T-042 |
+| T-044 | [输入舱底缝正文遮挡](T-044-composer-bottom-veil.md) | medium | T-043 |
 
 ## 已归档索引
 - [M1（含工程骨架与设计系统，T-001～T-034，共 33 项）](archive-M1.md)

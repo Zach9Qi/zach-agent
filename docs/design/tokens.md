@@ -158,6 +158,9 @@ T-006 样板页在左栏实景下校准：亮色悬停原为 0.045，合成到 s
 ### 磨砂工具类（唯一入口）
 - `.surface-glass`：`background-color: var(--surface-glass); backdrop-filter: blur(12px); -webkit-backdrop-filter: blur(12px);`。`--blur-*` 已清空，`backdrop-blur-*` 不生成 CSS；`backdrop-blur-[…]` 由门禁拦截。
 
+### 遮挡工具类（唯一入口）
+- `.composer-fade`：`background-image: linear-gradient(to top, var(--surface-canvas) calc(100% - 40px), transparent)`。只用于底部悬浮输入舱的停靠层：底部为画布实色（盖住输入舱下方 `16px` 底缝），向上 `40px` 渐隐到透明，让滚动中的正文退到输入舱之后。这是全站唯一允许的渐变，且只能以这个语义类名出现；`bg-linear-*`、`bg-gradient-*`、`from-*`、`via-*`、`to-*` 与任意值渐变仍由门禁拦截。
+
 ### 动效曲线与时长
 - `ease-apple`（`--ease-apple: cubic-bezier(0.2, 0.8, 0.2, 1)`）
 - `--duration-fast: 140ms`（hover、按压、小图标显隐），类名写 `duration-140`

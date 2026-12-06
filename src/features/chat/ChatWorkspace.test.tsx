@@ -1176,6 +1176,36 @@ describe("ChatWorkspace 键盘交互、流式状态与安全渲染", () => {
     expect(screen.queryByRole("button", { name: /回到底部/ })).toBeNull();
   });
 
+  it("T-044 输入舱整宽停靠并带一层不拦截指针的渐隐遮挡，正文不暴露在半透明缝隙里", () => {
+    const messages: ChatMessage[] = [{ id: "u-1", role: "user", content: "你好" }];
+    renderWorkspace({ messages });
+
+    const dock = document.querySelector("[data-composer-dock]");
+    expect(dock).not.toBeNull();
+    // 停靠层不设 max-w：底缝要整宽铺满，正文在 680px 阅读列两侧也不漏。
+    expect(dock).toHaveClass("sticky", "bottom-0", "w-full");
+    expect(dock?.className).not.toContain("max-w-");
+
+    const veil = document.querySelector("[data-composer-fade]");
+    expect(veil).not.toBeNull();
+    expect(veil).toHaveClass("composer-fade", "pointer-events-none", "absolute");
+    expect(veil).toHaveAttribute("aria-hidden", "true");
+
+    // 阅读列收在停靠层内部，输入舱仍居中且左右留白由内层负责。
+    const column = screen.getByLabelText("输入消息").closest("form")?.parentElement;
+    expect(column).toHaveClass("relative", "mx-auto", "w-full", "max-w-[680px]");
+    expect(dock?.contains(column ?? null)).toBe(true);
+
+    // 遮挡层必须整宽（inset-x-0）且排在阅读列之前：不整宽漏侧缝，排在后面则用不透明画布色盖住输入舱本身。
+    expect(veil).toHaveClass("inset-x-0", "bottom-0", "-top-8");
+    expect(
+      (veil as Element).compareDocumentPosition(column as Node) & Node.DOCUMENT_POSITION_FOLLOWING,
+    ).toBe(Node.DOCUMENT_POSITION_FOLLOWING);
+
+    // 对话流尾部 pb-8 与遮挡层的 -top-8 必须相等：落底静止时末行正好落在渐隐区之外。
+    expect(screen.getByLabelText("对话记录")).toHaveClass("pb-8");
+  });
+
   it("T-043 静止态离开底部时展示单向下箭头，点击触发 onScrollToBottom", async () => {
     const onScrollToBottom = vi.fn();
     renderWorkspace({

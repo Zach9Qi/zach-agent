@@ -211,6 +211,17 @@
   backdrop-filter: blur(12px);
 }
 
+/* 正文遮挡的唯一入口：底部悬浮输入舱停靠层专用。底部为画布实色（盖住 16px 底缝），
+   向上 40px 渐隐到透明，滚动中的正文退到输入舱之后而不是露出半截字。
+   装饰性渐变仍由 design-guard 拦截，这个类名是唯一例外。 */
+@utility composer-fade {
+  background-image: linear-gradient(
+    to top,
+    var(--surface-canvas) calc(100% - 40px),
+    transparent
+  );
+}
+
 /* 不放进 @layer：未分层规则优先于 Tailwind 工具类层，animate-breathe 才能被停掉。 */
 @media (prefers-reduced-motion: reduce) {
   *,

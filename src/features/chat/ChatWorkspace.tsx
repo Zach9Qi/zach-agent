@@ -446,123 +446,134 @@ export function ChatWorkspace({
         </div>
       )}
 
-      <div className="sticky bottom-4 z-10 mx-auto w-full max-w-[680px] px-6 pt-2">
-        {showScrollToBottom && hasConversation && (
-          <div className="pointer-events-none absolute inset-x-0 bottom-full mb-1 flex justify-center">
-            <span className="pointer-events-auto inline-flex rounded-full bg-surface-raised shadow-composer">
-              <Button
-                variant="plain"
-                aria-label={scrollToBottomLabel}
-                title={scrollToBottomLabel}
-                className="size-8 rounded-full active:bg-fill-active"
-                onClick={onScrollToBottom}
-              >
-                {isStreaming ? (
-                  <ChevronsDown size={16} strokeWidth={1.6} aria-hidden className="animate-breathe" />
-                ) : (
-                  <ArrowDown size={16} strokeWidth={1.6} aria-hidden />
-                )}
-              </Button>
-            </span>
-          </div>
-        )}
-        {chatError && (
-          <div
-            role="alert"
-            className="mb-2 flex items-center justify-between gap-3 rounded-sm bg-danger-soft px-3 py-2 text-ui text-danger"
-          >
-            <span className="min-w-0 flex-1 break-words">{formatErrorHint(chatError)}</span>
-            {(chatError.code === "MISSING_API_KEY" || chatError.code === "CREDENTIAL_ERROR") && (
-              <Button
-                variant="outline"
-                className="h-7 shrink-0 px-2.5"
-                onClick={() => onOpenSettings("providers")}
-              >
-                前往设置
-              </Button>
-            )}
-            {chatError.code === "INVALID_WORKSPACE" && (
-              <div className="flex shrink-0 items-center gap-1.5">
+      {/* 停靠层整宽铺满：输入舱是悬浮层，正文会从它下方 16px 底缝与阅读列两侧露出半截行，
+          `composer-fade` 把这段区域盖成画布实色并向上渐隐，内容退到输入舱之后。
+          `-top-8` 必须等于上方对话流尾部的 `pb-8`：落底静止时最后一行正好落在渐隐区之外，改一个就得改另一个。
+          遮挡层要排在阅读列之前，否则不透明画布色会盖住输入舱本身。 */}
+      <div data-composer-dock className="sticky bottom-0 z-10 w-full">
+        <div
+          data-composer-fade
+          aria-hidden
+          className="composer-fade pointer-events-none absolute inset-x-0 -top-8 bottom-0"
+        />
+        <div className="relative mx-auto w-full max-w-[680px] px-6 pt-2 pb-4">
+          {showScrollToBottom && hasConversation && (
+            <div className="pointer-events-none absolute inset-x-0 bottom-full mb-1 flex justify-center">
+              <span className="pointer-events-auto inline-flex rounded-full bg-surface-raised shadow-composer">
+                <Button
+                  variant="plain"
+                  aria-label={scrollToBottomLabel}
+                  title={scrollToBottomLabel}
+                  className="size-8 rounded-full active:bg-fill-active"
+                  onClick={onScrollToBottom}
+                >
+                  {isStreaming ? (
+                    <ChevronsDown size={16} strokeWidth={1.6} aria-hidden className="animate-breathe" />
+                  ) : (
+                    <ArrowDown size={16} strokeWidth={1.6} aria-hidden />
+                  )}
+                </Button>
+              </span>
+            </div>
+          )}
+          {chatError && (
+            <div
+              role="alert"
+              className="mb-2 flex items-center justify-between gap-3 rounded-sm bg-danger-soft px-3 py-2 text-ui text-danger"
+            >
+              <span className="min-w-0 flex-1 break-words">{formatErrorHint(chatError)}</span>
+              {(chatError.code === "MISSING_API_KEY" || chatError.code === "CREDENTIAL_ERROR") && (
                 <Button
                   variant="outline"
-                  className="h-7 px-2.5"
-                  disabled={!isDesktop || isStreaming || workspaceSaving}
-                  onClick={() => void onPickWorkspace()}
+                  className="h-7 shrink-0 px-2.5"
+                  onClick={() => onOpenSettings("providers")}
                 >
-                  重选工作区
+                  前往设置
                 </Button>
-                <Button
-                  className="h-7 px-2.5"
-                  disabled={!isDesktop || isStreaming || workspaceSaving}
-                  onClick={() => void onClearWorkspace()}
-                >
-                  解除绑定
-                </Button>
-              </div>
-            )}
-          </div>
-        )}
+              )}
+              {chatError.code === "INVALID_WORKSPACE" && (
+                <div className="flex shrink-0 items-center gap-1.5">
+                  <Button
+                    variant="outline"
+                    className="h-7 px-2.5"
+                    disabled={!isDesktop || isStreaming || workspaceSaving}
+                    onClick={() => void onPickWorkspace()}
+                  >
+                    重选工作区
+                  </Button>
+                  <Button
+                    className="h-7 px-2.5"
+                    disabled={!isDesktop || isStreaming || workspaceSaving}
+                    onClick={() => void onClearWorkspace()}
+                  >
+                    解除绑定
+                  </Button>
+                </div>
+              )}
+            </div>
+          )}
 
-        <form
-          onSubmit={handleSubmit}
-          className="rounded-lg bg-surface-raised px-3.5 pt-3 pb-2.5 shadow-composer focus-within:ring-1 focus-within:ring-accent"
-        >
-          <textarea
-            ref={textareaRef}
-            aria-label="输入消息"
-            rows={1}
-            value={draft}
-            onChange={(event) => onDraftChange(event.target.value)}
-            onKeyDown={handleKeyDown}
-            placeholder={
-              isDesktop ? "输入消息，Enter 发送，Shift+Enter 换行" : "桌面端运行时连接后可发送消息"
-            }
-            className="block max-h-[min(140px,22vh)] min-h-11 w-full resize-none overflow-y-auto bg-transparent text-body text-fg outline-none placeholder:text-fg-tertiary"
-          />
-          <div className="mt-1.5 flex items-center gap-1">
-            <ModelSwitcher
-              isDesktop={isDesktop}
-              runtimeStatus={runtimeStatus}
-              runtimeLoading={runtimeLoading}
-              onSelectModel={onSelectActiveModel}
-              onSetModelReasoningEffort={onSetModelReasoningEffort}
-              onOpenSettings={() => onOpenSettings("providers")}
+          <form
+            onSubmit={handleSubmit}
+            className="rounded-lg bg-surface-raised px-3.5 pt-3 pb-2.5 shadow-composer focus-within:ring-1 focus-within:ring-accent"
+          >
+            <textarea
+              ref={textareaRef}
+              aria-label="输入消息"
+              rows={1}
+              value={draft}
+              onChange={(event) => onDraftChange(event.target.value)}
+              onKeyDown={handleKeyDown}
+              placeholder={
+                isDesktop ? "输入消息，Enter 发送，Shift+Enter 换行" : "桌面端运行时连接后可发送消息"
+              }
+              className="block max-h-[min(140px,22vh)] min-h-11 w-full resize-none overflow-y-auto bg-transparent text-body text-fg outline-none placeholder:text-fg-tertiary"
             />
-            <WorkspacePicker
-              key={sessionKey}
-              isDesktop={isDesktop}
-              workspaceRoot={workspaceRoot}
-              recentWorkspaces={recentWorkspaces}
-              disabled={isStreaming || sessionLoading}
-              saving={workspaceSaving}
-              error={workspaceError}
-              onPickDirectory={onPickWorkspace}
-              onSelectWorkspace={onSelectWorkspace}
-              onClearWorkspace={onClearWorkspace}
-              onClearError={onClearWorkspaceError}
-            />
-            {isStreaming ? (
-              <Button
-                variant="ink"
-                aria-label="停止生成"
-                className="ml-auto size-8 rounded-full"
-                onClick={onStop}
-              >
-                <Square size={12} strokeWidth={1.6} aria-hidden className="fill-current" />
-              </Button>
-            ) : (
-              <Button
-                type="submit"
-                variant="ink"
-                aria-label="发送"
-                disabled={!canSend}
-                className="ml-auto size-8 rounded-full"
-              >
-                <ArrowUp size={16} strokeWidth={1.6} aria-hidden />
-              </Button>
-            )}
-          </div>
-        </form>
+            <div className="mt-1.5 flex items-center gap-1">
+              <ModelSwitcher
+                isDesktop={isDesktop}
+                runtimeStatus={runtimeStatus}
+                runtimeLoading={runtimeLoading}
+                onSelectModel={onSelectActiveModel}
+                onSetModelReasoningEffort={onSetModelReasoningEffort}
+                onOpenSettings={() => onOpenSettings("providers")}
+              />
+              <WorkspacePicker
+                key={sessionKey}
+                isDesktop={isDesktop}
+                workspaceRoot={workspaceRoot}
+                recentWorkspaces={recentWorkspaces}
+                disabled={isStreaming || sessionLoading}
+                saving={workspaceSaving}
+                error={workspaceError}
+                onPickDirectory={onPickWorkspace}
+                onSelectWorkspace={onSelectWorkspace}
+                onClearWorkspace={onClearWorkspace}
+                onClearError={onClearWorkspaceError}
+              />
+              {isStreaming ? (
+                <Button
+                  variant="ink"
+                  aria-label="停止生成"
+                  className="ml-auto size-8 rounded-full"
+                  onClick={onStop}
+                >
+                  <Square size={12} strokeWidth={1.6} aria-hidden className="fill-current" />
+                </Button>
+              ) : (
+                <Button
+                  type="submit"
+                  variant="ink"
+                  aria-label="发送"
+                  disabled={!canSend}
+                  className="ml-auto size-8 rounded-full"
+                >
+                  <ArrowUp size={16} strokeWidth={1.6} aria-hidden />
+                </Button>
+              )}
+            </div>
+          </form>
+        </div>
       </div>
     </div>
   );
