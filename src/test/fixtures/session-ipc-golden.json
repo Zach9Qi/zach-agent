@@ -251,6 +251,19 @@
       "sessionId": "s1",
       "runId": "r1",
       "seq": 1,
+      "type": "model_progress",
+      "stepIndex": 0,
+      "model": "claude-sonnet-4-5-20250929",
+      "usage": {
+        "inputTokens": 12,
+        "cacheReadTokens": 4,
+        "cacheCreationTokens": 2
+      }
+    },
+    {
+      "sessionId": "s1",
+      "runId": "r1",
+      "seq": 2,
       "type": "redacted_thinking",
       "stepIndex": 0,
       "blockIndex": 1
@@ -258,7 +271,17 @@
     {
       "sessionId": "s1",
       "runId": "r1",
-      "seq": 2,
+      "seq": 3,
+      "type": "model_progress",
+      "stepIndex": 0,
+      "usage": {
+        "outputTokens": 34
+      }
+    },
+    {
+      "sessionId": "s1",
+      "runId": "r1",
+      "seq": 4,
       "type": "model_finished",
       "stepIndex": 0,
       "model": "claude-sonnet-4-5-20250929",
@@ -276,7 +299,7 @@
     {
       "sessionId": "s1",
       "runId": "r1",
-      "seq": 3,
+      "seq": 5,
       "type": "tool_call_started",
       "stepIndex": 0,
       "toolUseId": "tu-1",
@@ -290,7 +313,7 @@
     {
       "sessionId": "s1",
       "runId": "r1",
-      "seq": 4,
+      "seq": 6,
       "type": "tool_output_delta",
       "stepIndex": 0,
       "toolUseId": "tu-1",
@@ -300,7 +323,7 @@
     {
       "sessionId": "s1",
       "runId": "r1",
-      "seq": 5,
+      "seq": 7,
       "type": "tool_output_delta",
       "stepIndex": 0,
       "toolUseId": "tu-1",
@@ -310,7 +333,7 @@
     {
       "sessionId": "s1",
       "runId": "r1",
-      "seq": 6,
+      "seq": 8,
       "type": "tool_output_delta",
       "stepIndex": 0,
       "toolUseId": "tu-1",
@@ -320,7 +343,7 @@
     {
       "sessionId": "s1",
       "runId": "r1",
-      "seq": 7,
+      "seq": 9,
       "type": "tool_call_finished",
       "stepIndex": 0,
       "toolUseId": "tu-1",
@@ -346,7 +369,7 @@
     {
       "sessionId": "s1",
       "runId": "r1",
-      "seq": 8,
+      "seq": 10,
       "type": "step_finished",
       "stepIndex": 0,
       "durationMs": 1234,
@@ -363,6 +386,14 @@
       "model": "claude-sonnet-4-5-20250929"
     }
   ],
+  "modelProgressFirstToken": {
+    "sessionId": "s1",
+    "runId": "r1",
+    "seq": 2,
+    "type": "model_progress",
+    "stepIndex": 0,
+    "firstTokenMs": 240
+  },
   "setSessionWorkspaceInput": {
     "sessionId": "sess-golden-1",
     "workspaceRoot": "/repo/zach-agent"

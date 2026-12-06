@@ -200,7 +200,9 @@ describe("双端黄金 DTO 契约对齐（共享 src/test/fixtures/session-ipc-g
     const envelopes = GOLDEN.streamEvents as unknown as ChatStreamEnvelope[];
     expect(envelopes.map((e) => e.type)).toEqual([
       "step_started",
+      "model_progress",
       "redacted_thinking",
+      "model_progress",
       "model_finished",
       "tool_call_started",
       "tool_output_delta",
@@ -213,10 +215,43 @@ describe("双端黄金 DTO 契约对齐（共享 src/test/fixtures/session-ipc-g
       expect(Object.keys(envelope)).toEqual(expect.arrayContaining(["sessionId", "runId", "seq", "stepIndex"]));
     }
 
-    // model_finished 到达后（尚未进入 tool_call_finished / step_finished）即已更新上游快照模型与计时指标。
+    // 流首 MessageStart 投影的 model_progress 仅携带输入与缓存用量，绝不虚构 outputTokens。
+    const afterStartProgress = envelopes
+      .slice(0, 2)
+      .reduce<TimelineStep[]>((acc, envelope) => applyStepEvent(acc, envelope.runId, envelope, 1000), []);
+    expect(afterStartProgress[0]).toMatchObject({
+      id: "r1:step:0",
+      status: "running",
+      model: "claude-sonnet-4-5-20250929",
+      liveUsage: { inputTokens: 12, cacheReadTokens: 4, cacheCreationTokens: 2 },
+    });
+    expect("outputTokens" in (afterStartProgress[0]?.liveUsage ?? {})).toBe(false);
+
+    // 独立首字 model_progress 黄金样本精确锁定 firstTokenMs 且不污染 liveUsage。
+    const firstTokenEnvelope = GOLDEN.modelProgressFirstToken as unknown as ChatStreamEnvelope;
+    const afterFirstToken = applyStepEvent(afterStartProgress, firstTokenEnvelope.runId, firstTokenEnvelope, 1240);
+    expect(afterFirstToken[0]?.firstTokenMs).toBe(240);
+    expect(afterFirstToken[0]?.liveUsage).toEqual({
+      inputTokens: 12,
+      cacheReadTokens: 4,
+      cacheCreationTokens: 2,
+    });
+
+    // MessageDelta 投影的 model_progress 非破坏性合入 outputTokens。
+    const afterDeltaProgress = envelopes
+      .slice(0, 4)
+      .reduce<TimelineStep[]>((acc, envelope) => applyStepEvent(acc, envelope.runId, envelope, 1500), []);
+    expect(afterDeltaProgress[0]?.liveUsage).toEqual({
+      inputTokens: 12,
+      cacheReadTokens: 4,
+      cacheCreationTokens: 2,
+      outputTokens: 34,
+    });
+
+    // model_finished 到达后（尚未进入 tool_call_finished / step_finished）即已更新上游快照模型与计时指标，并清空 liveUsage。
     const afterModelSteps = envelopes
-      .slice(0, 3)
-      .reduce<TimelineStep[]>((acc, envelope) => applyStepEvent(acc, envelope.runId, envelope), []);
+      .slice(0, 5)
+      .reduce<TimelineStep[]>((acc, envelope) => applyStepEvent(acc, envelope.runId, envelope, 2000), []);
     expect(afterModelSteps[0]).toMatchObject({
       id: "r1:step:0",
       status: "running",
@@ -226,6 +261,7 @@ describe("双端黄金 DTO 契约对齐（共享 src/test/fixtures/session-ipc-g
       usage: { inputTokens: 12, outputTokens: 34 },
       stopReason: { kind: "other", value: "custom [REDACTED]" },
     });
+    expect("liveUsage" in (afterModelSteps[0] ?? {})).toBe(false);
 
     const deltas = envelopes.filter((e) => e.type === "tool_output_delta");
     expect(deltas).toHaveLength(3);
@@ -237,15 +273,15 @@ describe("双端黄金 DTO 契约对齐（共享 src/test/fixtures/session-ipc-g
 
     // tool_call_finished 之前：增量依次归并进视图层 liveOutput，脱敏文本完整保留。
     const midSteps = envelopes
-      .slice(0, 7)
-      .reduce<TimelineStep[]>((acc, envelope) => applyStepEvent(acc, envelope.runId, envelope), []);
+      .slice(0, 9)
+      .reduce<TimelineStep[]>((acc, envelope) => applyStepEvent(acc, envelope.runId, envelope, 2500), []);
     expect(midSteps[0]?.toolCalls[0]?.liveOutput).toEqual({
       text: "running 2 tests\nexport API_KEY=[REDACTED]\n[REDACTED]\n",
       truncated: false,
     });
 
     const steps = envelopes.reduce<TimelineStep[]>(
-      (acc, envelope) => applyStepEvent(acc, envelope.runId, envelope),
+      (acc, envelope) => applyStepEvent(acc, envelope.runId, envelope, 3000),
       [],
     );
     expect(steps).toHaveLength(1);
@@ -261,14 +297,17 @@ describe("双端黄金 DTO 契约对齐（共享 src/test/fixtures/session-ipc-g
       stopReason: { kind: "other", value: "custom" },
       model: "claude-sonnet-4-5-20250929",
     });
+    expect("liveUsage" in (step ?? {})).toBe(false);
+    expect("startedAtMs" in (step ?? {})).toBe(false);
     const call = step?.toolCalls[0];
     expect(call).toMatchObject({ toolUseId: "tu-1", toolName: "read_file", status: "error", durationMs: 42 });
     expect("liveOutput" in (call ?? {})).toBe(false);
+    expect("startedAtMs" in (call ?? {})).toBe(false);
     expect(call?.arguments).toMatchObject({ api_key: "[REDACTED]", path: "README.md" });
     expect(call?.output?.content[1]).toMatchObject({ type: "image", source: { type: "url" } });
 
-    const raw = JSON.stringify(envelopes);
-    expect(raw).not.toMatch(/opaque|payload|item_id|signature|"data"/);
+    const raw = JSON.stringify([envelopes, firstTokenEnvelope]);
+    expect(raw).not.toMatch(/opaque|payload|item_id|signature|"data"|responseId|response_id/);
     expect(raw).not.toMatch(/sk-ant-|ghp_|hunter2|MIIE_GOLDEN_PEM/);
   });
 

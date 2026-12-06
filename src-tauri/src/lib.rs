@@ -44,8 +44,8 @@ pub use dto::{
     BuiltinToolDefaultsDto, BuiltinToolPolicyActionDto, CancelRunAck, CancelRunInput,
     ChatMessageDto, ChatMessageRoleDto, ChatStreamEnvelope, ChatStreamEvent, CustomPolicyRuleDto,
     DeleteProviderProfileInput, DeleteSessionAck, ImageSourceDto, IpcError, IpcErrorCode,
-    OpenAiChatProfileOptionsDto, OpenAiMaxTokensParamDto, OpenAiSystemRoleDto, PlatformDto,
-    PolicyEffectKindDto, ProtocolKindDto, ProviderProfileDto, ReasoningEffortDto,
+    OpenAiChatProfileOptionsDto, OpenAiMaxTokensParamDto, OpenAiSystemRoleDto, PartialUsageDto,
+    PlatformDto, PolicyEffectKindDto, ProtocolKindDto, ProviderProfileDto, ReasoningEffortDto,
     RenameSessionInput, ResolveApprovalAck, ResolveApprovalInput, RunFinishedOutcomeDto,
     RuntimeStatusDto, SaveProviderProfileInput, SaveSecurityPolicyInput, SecurityPolicyDto,
     SendMessageInput, SessionDetailDto, SessionIdInput, SessionSummaryDto, SetActiveModelInput,
@@ -65,8 +65,8 @@ pub use policy_config::{
     validate_custom_policy_rule, validate_denied_path_patterns, validate_persistent_policy_config,
 };
 pub use runtime::{
-    ChatRuntime, DATABASE_FILENAME, DeleteSlotGuard, InMemoryStorage, RunRegistry,
-    WorkspaceSlotGuard,
+    ChatRuntime, DATABASE_FILENAME, DeleteSlotGuard, InMemoryStorage, LiveModelProgressTracker,
+    RunRegistry, WorkspaceSlotGuard,
 };
 pub use session_projection::project_session_detail;
 pub use stream_redact::{MAX_STREAM_LINE_BYTES, OVERLONG_LINE_PLACEHOLDER, ToolOutputLineRedactor};

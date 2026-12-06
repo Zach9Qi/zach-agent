@@ -4,9 +4,9 @@ use std::collections::BTreeMap;
 use std::fmt;
 
 use agent_core::{
-    AgentEvent, CoreError, ImageSource, ModelStreamEvent, ProtocolKind, ReasoningEffort, RiskLevel,
-    SecretString, SessionRecord, StopReason, StreamBlockDelta, StreamBlockKind, TokenUsage,
-    ToolOutput, ToolOutputChannel, ToolResultContent,
+    AgentEvent, CoreError, ImageSource, ModelStreamEvent, PartialUsage, ProtocolKind,
+    ReasoningEffort, RiskLevel, SecretString, SessionRecord, StopReason, StreamBlockDelta,
+    StreamBlockKind, TokenUsage, ToolOutput, ToolOutputChannel, ToolResultContent,
 };
 use approval_policy::{PolicyEffect, PolicyRule, RuleMatcher, WorkspaceBoundary};
 use provider_anthropic::AuthMode;
@@ -977,6 +977,66 @@ impl From<TokenUsage> for TokenUsageDto {
     }
 }
 
+/// 流式进行中的部分真实 Token 用量 DTO；未上报字段保持 `None` 并在序列化时省略（ADR-0019 第 1 节）。
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct PartialUsageDto {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub input_tokens: Option<u64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub output_tokens: Option<u64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub cache_read_tokens: Option<u64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub cache_creation_tokens: Option<u64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub reasoning_tokens: Option<u64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub total_tokens: Option<u64>,
+}
+
+impl PartialUsageDto {
+    /// 6 个字段全为 `None` 时返回 `true`，用于折叠为 `Option::None` 禁止序列化出 `"usage": {}`。
+    #[must_use]
+    pub const fn is_empty(&self) -> bool {
+        self.input_tokens.is_none()
+            && self.output_tokens.is_none()
+            && self.cache_read_tokens.is_none()
+            && self.cache_creation_tokens.is_none()
+            && self.reasoning_tokens.is_none()
+            && self.total_tokens.is_none()
+    }
+}
+
+/// 从 `MessageStart.usage` 提取真实输入侧字段（`input_tokens`/`cache_read_tokens`/`cache_creation_tokens`），
+/// 显式忽略上游流首占位 `output_tokens`；若过滤后全为空则折叠为 `None`。
+#[must_use]
+pub(crate) fn project_message_start_usage(usage: &PartialUsage) -> Option<PartialUsageDto> {
+    let dto = PartialUsageDto {
+        input_tokens: usage.input_tokens,
+        output_tokens: None,
+        cache_read_tokens: usage.cache_read_tokens,
+        cache_creation_tokens: usage.cache_creation_tokens,
+        reasoning_tokens: None,
+        total_tokens: None,
+    };
+    (!dto.is_empty()).then_some(dto)
+}
+
+/// 从 `MessageDelta.usage` 提取非空真实部分用量；6 项均为空时折叠为 `None`。
+#[must_use]
+pub(crate) fn project_partial_usage(usage: &PartialUsage) -> Option<PartialUsageDto> {
+    let dto = PartialUsageDto {
+        input_tokens: usage.input_tokens,
+        output_tokens: usage.output_tokens,
+        cache_read_tokens: usage.cache_read_tokens,
+        cache_creation_tokens: usage.cache_creation_tokens,
+        reasoning_tokens: usage.reasoning_tokens,
+        total_tokens: usage.total_tokens,
+    };
+    (!dto.is_empty()).then_some(dto)
+}
+
 /// 工具实时增量输出所属通道 DTO，序列化为 `"stdout"` / `"stderr"`（ADR-0015 第 5 节）。
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
@@ -1032,6 +1092,17 @@ pub enum ChatStreamEvent {
     RedactedThinking {
         step_index: u32,
         block_index: u32,
+    },
+    /// 单步流式模型进行中的真实增量观测（模型快照、首字耗时与部分真实用量）；
+    /// 严禁包含 `response_id`、`content` 与任何 `ReasoningOpaque`/估算值（ADR-0019 第 1 节）。
+    ModelProgress {
+        step_index: u32,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        model: Option<String>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        first_token_ms: Option<u64>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        usage: Option<PartialUsageDto>,
     },
     /// 单步模型流收敛后的脱敏标量观测快照（严禁含 `response.content` 与任何 `ReasoningOpaque`；ADR-0018 第 3 节）。
     ModelFinished {
@@ -1155,6 +1226,37 @@ pub fn project_agent_event(event: &AgentEvent) -> Option<ChatStreamEvent> {
         }),
         AgentEvent::ModelStream {
             step_index,
+            event: ModelStreamEvent::MessageStart { model, usage, .. },
+            ..
+        } => {
+            let model = non_blank_model(model.as_deref());
+            let usage = usage.as_ref().and_then(project_message_start_usage);
+            if model.is_none() && usage.is_none() {
+                None
+            } else {
+                Some(ChatStreamEvent::ModelProgress {
+                    step_index: *step_index,
+                    model,
+                    first_token_ms: None,
+                    usage,
+                })
+            }
+        }
+        AgentEvent::ModelStream {
+            step_index,
+            event:
+                ModelStreamEvent::MessageDelta {
+                    usage: Some(usage), ..
+                },
+            ..
+        } => project_partial_usage(usage).map(|partial| ChatStreamEvent::ModelProgress {
+            step_index: *step_index,
+            model: None,
+            first_token_ms: None,
+            usage: Some(partial),
+        }),
+        AgentEvent::ModelStream {
+            step_index,
             event:
                 ModelStreamEvent::BlockDelta {
                     index,
@@ -1264,7 +1366,7 @@ pub fn project_agent_event(event: &AgentEvent) -> Option<ChatStreamEvent> {
     }
 }
 
-fn non_blank_model(model: Option<&str>) -> Option<String> {
+pub(crate) fn non_blank_model(model: Option<&str>) -> Option<String> {
     model
         .filter(|value| !value.trim().is_empty())
         .map(str::to_owned)

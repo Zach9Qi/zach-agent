@@ -7,6 +7,7 @@ import type {
   ChatMessageStatus,
   ChatStreamEvent,
   LiveOutput,
+  PartialTokenUsageDto,
   RunFinishedOutcome,
   TimelineStep,
   TimelineToolCall,
@@ -41,17 +42,55 @@ function appendLiveOutput(prev: LiveOutput | undefined, delta: string): LiveOutp
   return { text: combined.slice(start), truncated: true };
 }
 
+function mergePartialUsage(
+  prev: PartialTokenUsageDto | undefined,
+  patch: PartialTokenUsageDto,
+): PartialTokenUsageDto | undefined {
+  const next: PartialTokenUsageDto = { ...(prev ?? {}) };
+  if (patch.inputTokens !== undefined) next.inputTokens = patch.inputTokens;
+  if (patch.outputTokens !== undefined) next.outputTokens = patch.outputTokens;
+  if (patch.cacheReadTokens !== undefined) next.cacheReadTokens = patch.cacheReadTokens;
+  if (patch.cacheCreationTokens !== undefined) next.cacheCreationTokens = patch.cacheCreationTokens;
+  if (patch.reasoningTokens !== undefined) next.reasoningTokens = patch.reasoningTokens;
+  if (patch.totalTokens !== undefined) next.totalTokens = patch.totalTokens;
+  return Object.keys(next).length > 0 ? next : undefined;
+}
+
+function clearStepTransientTiming(step: TimelineStep): TimelineStep {
+  const next: TimelineStep = { ...step };
+  delete next.liveUsage;
+  delete next.startedAtMs;
+  delete next.pausedAtMs;
+  delete next.excludedWaitMs;
+  return next;
+}
+
+function clearToolTransientTiming(call: TimelineToolCall): TimelineToolCall {
+  const next: TimelineToolCall = { ...call };
+  delete next.startedAtMs;
+  delete next.pausedAtMs;
+  delete next.excludedWaitMs;
+  return next;
+}
+
 function upsertStep(
   steps: readonly TimelineStep[],
   runId: string,
   stepIndex: number,
+  nowMs: number,
   update: (step: TimelineStep) => TimelineStep,
 ): TimelineStep[] {
   const id = liveStepId(runId, stepIndex);
   const index = steps.findIndex((step) => step.id === id);
   if (index === -1) {
     // 宿主可能跳过 step_started 直接下发增量（或事件在 ack 前缓冲），按需补建运行中步骤。
-    const created: TimelineStep = { id, stepIndex, toolCalls: [], status: "running" };
+    const created: TimelineStep = {
+      id,
+      stepIndex,
+      toolCalls: [],
+      status: "running",
+      startedAtMs: nowMs,
+    };
     return [...steps, update(created)];
   }
   return steps.map((step, position) => (position === index ? update(step) : step));
@@ -89,15 +128,17 @@ export function applyStepEvent(
   steps: readonly TimelineStep[],
   runId: string,
   event: ChatStreamEvent,
+  nowMs: number = Date.now(),
 ): TimelineStep[] {
   switch (event.type) {
     case "step_started":
-      return upsertStep(steps, runId, event.stepIndex, (step) => ({
+      return upsertStep(steps, runId, event.stepIndex, nowMs, (step) => ({
         ...step,
+        startedAtMs: step.startedAtMs ?? nowMs,
         ...(event.model && event.model.trim() !== "" ? { model: event.model } : {}),
       }));
     case "text_delta":
-      return upsertStep(steps, runId, event.stepIndex, (step) => {
+      return upsertStep(steps, runId, event.stepIndex, nowMs, (step) => {
         const nextBlocks: Record<number, string> = {
           ...(step.textBlocks ?? {}),
           [event.blockIndex]: (step.textBlocks?.[event.blockIndex] ?? "") + event.delta,
@@ -112,36 +153,58 @@ export function applyStepEvent(
         return nextStep;
       });
     case "thinking_delta":
-      return upsertStep(steps, runId, event.stepIndex, (step) => ({
+      return upsertStep(steps, runId, event.stepIndex, nowMs, (step) => ({
         ...step,
         thinkingText: (step.thinkingText ?? "") + event.delta,
       }));
     case "redacted_thinking":
-      return upsertStep(steps, runId, event.stepIndex, (step) => ({
+      return upsertStep(steps, runId, event.stepIndex, nowMs, (step) => ({
         ...step,
         hasRedactedThinking: true,
       }));
+    case "model_progress":
+      return upsertStep(steps, runId, event.stepIndex, nowMs, (step) => {
+        const next: TimelineStep = { ...step };
+        if (event.model && event.model.trim() !== "") {
+          next.model = event.model;
+        }
+        if (event.firstTokenMs !== undefined && next.firstTokenMs === undefined) {
+          next.firstTokenMs = event.firstTokenMs;
+        }
+        if (event.usage !== undefined && next.usage === undefined) {
+          const merged = mergePartialUsage(next.liveUsage, event.usage);
+          if (merged !== undefined) {
+            next.liveUsage = merged;
+          }
+        }
+        return next;
+      });
     case "model_finished":
-      return upsertStep(steps, runId, event.stepIndex, (step) => ({
-        ...step,
-        ...(event.model && event.model.trim() !== "" ? { model: event.model } : {}),
-        ...(event.firstTokenMs !== undefined ? { firstTokenMs: event.firstTokenMs } : {}),
-        modelDurationMs: event.modelDurationMs,
-        usage: event.usage,
-        ...(event.stopReason ? { stopReason: event.stopReason } : {}),
-      }));
+      return upsertStep(steps, runId, event.stepIndex, nowMs, (step) => {
+        const next: TimelineStep = {
+          ...step,
+          ...(event.model && event.model.trim() !== "" ? { model: event.model } : {}),
+          ...(event.firstTokenMs !== undefined ? { firstTokenMs: event.firstTokenMs } : {}),
+          modelDurationMs: event.modelDurationMs,
+          usage: event.usage,
+          ...(event.stopReason ? { stopReason: event.stopReason } : {}),
+        };
+        delete next.liveUsage;
+        return next;
+      });
     case "tool_call_started":
-      return upsertStep(steps, runId, event.stepIndex, (step) =>
+      return upsertStep(steps, runId, event.stepIndex, nowMs, (step) =>
         updateToolCall(step, event.toolUseId, (call) => ({
           ...call,
           toolUseId: event.toolUseId,
           toolName: event.toolName,
           arguments: event.arguments,
           status: "running",
+          startedAtMs: call?.startedAtMs ?? nowMs,
         })),
       );
     case "tool_output_delta":
-      return upsertStep(steps, runId, event.stepIndex, (step) =>
+      return upsertStep(steps, runId, event.stepIndex, nowMs, (step) =>
         updateToolCall(step, event.toolUseId, (call) => ({
           toolUseId: event.toolUseId,
           toolName: call?.toolName ?? "",
@@ -149,11 +212,14 @@ export function applyStepEvent(
           status: call?.status ?? "running",
           ...(call?.output ? { output: call.output } : {}),
           ...(call?.durationMs !== undefined ? { durationMs: call.durationMs } : {}),
+          ...(call?.startedAtMs !== undefined ? { startedAtMs: call.startedAtMs } : {}),
+          ...(call?.pausedAtMs !== undefined ? { pausedAtMs: call.pausedAtMs } : {}),
+          ...(call?.excludedWaitMs !== undefined ? { excludedWaitMs: call.excludedWaitMs } : {}),
           liveOutput: appendLiveOutput(call?.liveOutput, event.text),
         })),
       );
     case "tool_call_finished":
-      return upsertStep(steps, runId, event.stepIndex, (step) =>
+      return upsertStep(steps, runId, event.stepIndex, nowMs, (step) =>
         updateToolCall(step, event.toolUseId, (call) => ({
           toolUseId: event.toolUseId,
           toolName: event.toolName,
@@ -163,35 +229,79 @@ export function applyStepEvent(
           status: event.output.isError ? "error" : "completed",
         })),
       );
+    case "approval_requested": {
+      const targetId = liveStepId(runId, event.stepIndex);
+      return steps.map((step) => {
+        if (step.id !== targetId || step.status !== "running") return step;
+        const nextToolCalls = step.toolCalls.map((call) => {
+          if (call.toolUseId !== event.toolUseId || call.status !== "running") return call;
+          return {
+            ...call,
+            pausedAtMs: call.pausedAtMs ?? nowMs,
+          };
+        });
+        return {
+          ...step,
+          pausedAtMs: step.pausedAtMs ?? nowMs,
+          toolCalls: nextToolCalls,
+        };
+      });
+    }
+    case "approval_resolved": {
+      const targetId = liveStepId(runId, event.stepIndex);
+      return steps.map((step) => {
+        if (step.id !== targetId) return step;
+        let changed = false;
+        const nextStep: TimelineStep = { ...step };
+        if (nextStep.pausedAtMs !== undefined) {
+          const waited = Math.max(0, nowMs - nextStep.pausedAtMs);
+          nextStep.excludedWaitMs = (nextStep.excludedWaitMs ?? 0) + waited;
+          delete nextStep.pausedAtMs;
+          changed = true;
+        }
+        const nextToolCalls = step.toolCalls.map((call) => {
+          if (call.toolUseId !== event.toolUseId || call.pausedAtMs === undefined) return call;
+          changed = true;
+          const nextCall: TimelineToolCall = { ...call };
+          const waited = Math.max(0, nowMs - call.pausedAtMs);
+          nextCall.excludedWaitMs = (nextCall.excludedWaitMs ?? 0) + waited;
+          delete nextCall.pausedAtMs;
+          return nextCall;
+        });
+        if (!changed) return step;
+        nextStep.toolCalls = nextToolCalls;
+        return nextStep;
+      });
+    }
     case "step_finished":
-      return upsertStep(steps, runId, event.stepIndex, (step) => ({
-        ...step,
-        durationMs: event.durationMs,
-        ...(event.firstTokenMs !== undefined ? { firstTokenMs: event.firstTokenMs } : {}),
-        ...(event.modelDurationMs !== undefined ? { modelDurationMs: event.modelDurationMs } : {}),
-        usage: event.usage,
-        ...(event.stopReason ? { stopReason: event.stopReason } : {}),
-        ...(event.model && event.model.trim() !== "" ? { model: event.model } : {}),
-        status: "completed",
-      }));
-    case "approval_requested":
-    case "approval_resolved":
+      return upsertStep(steps, runId, event.stepIndex, nowMs, (step) => {
+        const cleaned = clearStepTransientTiming(step);
+        return {
+          ...cleaned,
+          durationMs: event.durationMs,
+          ...(event.firstTokenMs !== undefined ? { firstTokenMs: event.firstTokenMs } : {}),
+          ...(event.modelDurationMs !== undefined ? { modelDurationMs: event.modelDurationMs } : {}),
+          usage: event.usage,
+          ...(event.stopReason ? { stopReason: event.stopReason } : {}),
+          ...(event.model && event.model.trim() !== "" ? { model: event.model } : {}),
+          status: "completed",
+        };
+      });
     case "run_started":
     case "run_finished":
       return [...steps];
   }
 }
 
-/** 移除实时视图层字段（`liveOutput` 与 `textBlocks`），还原为纯历史投影结构（用于会话切换回退快照）。 */
+/** 移除实时视图层字段（`liveOutput`/`textBlocks`/`liveUsage` 与瞬态计时字段），还原为纯历史投影结构。 */
 export function stripLiveOutput(steps: readonly TimelineStep[]): TraceStepDto[] {
   return steps.map((step) => {
-    const copy: TimelineStep = { ...step };
+    const copy: TimelineStep = clearStepTransientTiming(step);
     delete copy.textBlocks;
     return {
       ...copy,
       toolCalls: step.toolCalls.map((call): TraceToolCallDto => {
-        if (!("liveOutput" in call)) return call;
-        const callCopy: TimelineToolCall = { ...call };
+        const callCopy: TimelineToolCall = clearToolTransientTiming(call);
         delete callCopy.liveOutput;
         return callCopy;
       }),
@@ -220,8 +330,10 @@ export function closeRunningSteps(
   outcome: RunFinishedOutcome,
   errorMessage?: string,
 ): TimelineStep[] {
-  return steps.map((step) => {
-    const toolCalls = step.toolCalls.map((call): TimelineToolCall => {
+  return steps.map((rawStep) => {
+    const step = clearStepTransientTiming(rawStep);
+    const toolCalls = step.toolCalls.map((rawCall): TimelineToolCall => {
+      const call = clearToolTransientTiming(rawCall);
       if (call.status !== "running") return call;
       if (outcome === "cancelled") return { ...call, status: "cancelled" };
       if (outcome === "failed") {

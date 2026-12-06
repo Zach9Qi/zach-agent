@@ -3274,3 +3274,162 @@ async fn streaming_tool_emits_redacted_line_deltas_with_contiguous_seq_and_handl
     assert!(cancel_deltas[0].0 > start_c && cancel_deltas[0].0 < end_c);
     assert_eq!(cancel_deltas[0].1, "before-cancel\n");
 }
+
+#[tokio::test]
+async fn live_model_progress_emits_start_input_tokens_and_first_token_before_deltas_and_tool_use() {
+    let tmp = TempDir::new("live-model-progress");
+    let runtime = make_sqlite_runtime_with_tool(
+        &tmp,
+        ScriptedTool {
+            name: "demo_tool",
+            script: ToolScript::Output(ToolOutput {
+                content: vec![ToolResultContent::Text("ok".into())],
+                is_error: false,
+            }),
+        },
+    );
+
+    // 第 0 步：Anthropic message_start 携带输入/缓存与占位 output_tokens: 2，随后直接触发 tool_use（无正文增量）；
+    // 第 1 步：Anthropic message_start 携带真实输入，随后输出 thinking + text。
+    let step0_sse = concat!(
+        "event: message_start\n",
+        "data: {\"type\":\"message_start\",\"message\":{\"id\":\"msg_live_0\",\"model\":\"claude-sonnet-4-5-20250929\",\"usage\":{\"input_tokens\":500,\"output_tokens\":2,\"cache_read_input_tokens\":900,\"cache_creation_input_tokens\":100}}}\n\n",
+        "event: content_block_start\n",
+        "data: {\"type\":\"content_block_start\",\"index\":0,\"content_block\":{\"type\":\"tool_use\",\"id\":\"tu_live_0\",\"name\":\"demo_tool\",\"input\":{}}}\n\n",
+        "event: content_block_delta\n",
+        "data: {\"type\":\"content_block_delta\",\"index\":0,\"delta\":{\"type\":\"input_json_delta\",\"partial_json\":\"{\\\"k\\\":\\\"v\\\"}\"}}\n\n",
+        "event: content_block_stop\n",
+        "data: {\"type\":\"content_block_stop\",\"index\":0}\n\n",
+        "event: message_delta\n",
+        "data: {\"type\":\"message_delta\",\"delta\":{\"stop_reason\":\"tool_use\"},\"usage\":{\"output_tokens\":42}}\n\n",
+        "event: message_stop\n",
+        "data: {\"type\":\"message_stop\"}\n\n",
+    )
+    .to_owned();
+    let step1_sse = concat!(
+        "event: message_start\n",
+        "data: {\"type\":\"message_start\",\"message\":{\"id\":\"msg_live_1\",\"model\":\"claude-sonnet-4-5-20250929\",\"usage\":{\"input_tokens\":800,\"output_tokens\":1}}}\n\n",
+        "event: content_block_start\n",
+        "data: {\"type\":\"content_block_start\",\"index\":0,\"content_block\":{\"type\":\"thinking\",\"thinking\":\"\"}}\n\n",
+        "event: content_block_delta\n",
+        "data: {\"type\":\"content_block_delta\",\"index\":0,\"delta\":{\"type\":\"thinking_delta\",\"thinking\":\"先核对工具结果\"}}\n\n",
+        "event: content_block_stop\n",
+        "data: {\"type\":\"content_block_stop\",\"index\":0}\n\n",
+        "event: content_block_start\n",
+        "data: {\"type\":\"content_block_start\",\"index\":1,\"content_block\":{\"type\":\"text\",\"text\":\"\"}}\n\n",
+        "event: content_block_delta\n",
+        "data: {\"type\":\"content_block_delta\",\"index\":1,\"delta\":{\"type\":\"text_delta\",\"text\":\"处理完成\"}}\n\n",
+        "event: content_block_stop\n",
+        "data: {\"type\":\"content_block_stop\",\"index\":1}\n\n",
+        "event: message_delta\n",
+        "data: {\"type\":\"message_delta\",\"delta\":{\"stop_reason\":\"end_turn\"},\"usage\":{\"output_tokens\":25}}\n\n",
+        "event: message_stop\n",
+        "data: {\"type\":\"message_stop\"}\n\n",
+    )
+    .to_owned();
+
+    configure_mock(
+        &runtime,
+        vec![MockResponse::Sse(step0_sse), MockResponse::Sse(step1_sse)],
+    )
+    .await;
+
+    let (channel, captured) = capture_channel(Arc::clone(&runtime));
+    let _ack = runtime
+        .send_message(
+            SendMessageInput {
+                session_id: None,
+                content: "验证实时进度事件".into(),
+                workspace_root: None,
+            },
+            channel,
+        )
+        .await
+        .expect("发起运行失败");
+    wait_finish(&captured).await;
+
+    let envelopes = captured.envelopes.lock().unwrap().clone();
+    let seqs: Vec<u64> = envelopes.iter().map(|e| e.seq).collect();
+    assert_eq!(seqs, (0..envelopes.len() as u64).collect::<Vec<_>>());
+
+    // Step 0：message_start 投影出归一化总输入 1500（500+900+100）与缓存字段，严禁含占位 output_tokens。
+    let step0_start_progress_idx = envelopes
+        .iter()
+        .position(|e| {
+            matches!(
+                &e.event,
+                ChatStreamEvent::ModelProgress {
+                    step_index: 0,
+                    model: Some(m),
+                    first_token_ms: None,
+                    usage: Some(u),
+                } if m == "claude-sonnet-4-5-20250929"
+                    && u.input_tokens == Some(1500)
+                    && u.cache_read_tokens == Some(900)
+                    && u.cache_creation_tokens == Some(100)
+                    && u.output_tokens.is_none()
+            )
+        })
+        .expect("第 0 步必须发出流首 ModelProgress（含输入与缓存，不含占位输出）");
+    // Step 0：BlockStart(ToolUse) 触发首字 ModelProgress，先于 ModelFinished 与 ToolCallStarted。
+    let step0_ft_idx = envelopes
+        .iter()
+        .position(|e| {
+            matches!(
+                &e.event,
+                ChatStreamEvent::ModelProgress {
+                    step_index: 0,
+                    first_token_ms: Some(_),
+                    ..
+                }
+            )
+        })
+        .expect("第 0 步仅含 ToolUse 时必须发出首字 ModelProgress");
+    let step0_model_finished_idx = envelopes
+        .iter()
+        .position(|e| {
+            matches!(
+                &e.event,
+                ChatStreamEvent::ModelFinished { step_index: 0, .. }
+            )
+        })
+        .expect("第 0 步必须有 ModelFinished");
+    assert!(step0_start_progress_idx < step0_ft_idx);
+    assert!(step0_ft_idx < step0_model_finished_idx);
+
+    // Step 1：首字 ModelProgress 必须严格先于首个 ThinkingDelta。
+    let step1_ft_idx = envelopes
+        .iter()
+        .position(|e| {
+            matches!(
+                &e.event,
+                ChatStreamEvent::ModelProgress {
+                    step_index: 1,
+                    first_token_ms: Some(_),
+                    ..
+                }
+            )
+        })
+        .expect("第 1 步必须发出首字 ModelProgress");
+    let step1_thinking_idx = envelopes
+        .iter()
+        .position(|e| {
+            matches!(
+                &e.event,
+                ChatStreamEvent::ThinkingDelta { step_index: 1, .. }
+            )
+        })
+        .expect("第 1 步必须发出 ThinkingDelta");
+    assert!(
+        step1_ft_idx < step1_thinking_idx,
+        "首字 ModelProgress 必须先于 ThinkingDelta"
+    );
+
+    // 全程原始 JSON 零 null、零空 usage、零 response_id 泄露。
+    for raw in captured.raw_jsons.lock().unwrap().iter() {
+        assert!(!raw.contains("msg_live_0"), "response_id 不得泄露：{raw}");
+        assert!(!raw.contains("msg_live_1"), "response_id 不得泄露：{raw}");
+        assert!(!raw.contains("\"usage\":{}"), "禁止空 usage 对象：{raw}");
+        assert!(!raw.contains(":null"), "禁止 JSON null：{raw}");
+    }
+}

@@ -1045,4 +1045,199 @@ describe("T-036 按步文本归并、步头格式化、收尾步判定、审批�
       status: "cancelled",
     });
   });
+
+  it("T-039 model_progress 非破坏性合并 liveUsage、首次锁定 firstTokenMs，model_finished 权威覆盖并清空 liveUsage", () => {
+    let steps = applyStepEvent([], "run-p", { type: "step_started", stepIndex: 0, model: "router-auto" }, 1000);
+    expect(steps[0]?.startedAtMs).toBe(1000);
+
+    // 1. Anthropic 流首仅带上行与缓存。
+    steps = applyStepEvent(
+      steps,
+      "run-p",
+      {
+        type: "model_progress",
+        stepIndex: 0,
+        model: "claude-sonnet-4-5-20250929",
+        usage: { inputTokens: 1500, cacheReadTokens: 1000 },
+      },
+      1100,
+    );
+    expect(steps[0]).toMatchObject({
+      model: "claude-sonnet-4-5-20250929",
+      liveUsage: { inputTokens: 1500, cacheReadTokens: 1000 },
+    });
+    expect("outputTokens" in (steps[0]?.liveUsage ?? {})).toBe(false);
+
+    // 2. 首个有效内容锁定 firstTokenMs，空白模型名与空 usage 不覆盖已有值。
+    steps = applyStepEvent(
+      steps,
+      "run-p",
+      { type: "model_progress", stepIndex: 0, model: "  ", firstTokenMs: 320, usage: {} },
+      1320,
+    );
+    expect(steps[0]?.model).toBe("claude-sonnet-4-5-20250929");
+    expect(steps[0]?.firstTokenMs).toBe(320);
+
+    // 3. 后续 model_progress 非破坏性合入 outputTokens 且不覆写已锁定的 firstTokenMs。
+    steps = applyStepEvent(
+      steps,
+      "run-p",
+      { type: "model_progress", stepIndex: 0, firstTokenMs: 999, usage: { outputTokens: 80 } },
+      1800,
+    );
+    expect(steps[0]?.firstTokenMs).toBe(320);
+    expect(steps[0]?.liveUsage).toEqual({
+      inputTokens: 1500,
+      cacheReadTokens: 1000,
+      outputTokens: 80,
+    });
+
+    // 4. model_finished 覆盖权威 firstTokenMs 与 usage，并彻底清空 liveUsage；滞后的 model_progress 也不重建 liveUsage。
+    steps = applyStepEvent(
+      steps,
+      "run-p",
+      {
+        type: "model_finished",
+        stepIndex: 0,
+        model: "claude-sonnet-4-5-20250929",
+        firstTokenMs: 318,
+        modelDurationMs: 1120,
+        usage: { inputTokens: 1500, outputTokens: 84, cacheReadTokens: 1000 },
+        stopReason: { kind: "tool_use" },
+      },
+      2120,
+    );
+    expect(steps[0]?.firstTokenMs).toBe(318);
+    expect("liveUsage" in (steps[0] ?? {})).toBe(false);
+
+    steps = applyStepEvent(
+      steps,
+      "run-p",
+      { type: "model_progress", stepIndex: 0, usage: { inputTokens: 1 } },
+      2130,
+    );
+    expect("liveUsage" in (steps[0] ?? {})).toBe(false);
+  });
+
+  it("T-039 tool_output_delta 保留工具计时、审批暂停/恢复累计等待，closeRunningSteps 与 stripLiveOutput 完整清理瞬态字段", () => {
+    let steps = applyStepEvent([], "run-t", { type: "step_started", stepIndex: 0, model: "claude-sonnet-4-5" }, 1000);
+    steps = applyStepEvent(
+      steps,
+      "run-t",
+      { type: "model_progress", stepIndex: 0, usage: { inputTokens: 640 } },
+      1050,
+    );
+    steps = applyStepEvent(
+      steps,
+      "run-t",
+      {
+        type: "tool_call_started",
+        stepIndex: 0,
+        toolUseId: "tu-exec",
+        toolName: "terminal_exec",
+        arguments: { command: "cargo test" },
+      },
+      1200,
+    );
+    // tool_output_delta 必须保留工具 startedAtMs，不得在重建对象时丢失。
+    steps = applyStepEvent(
+      steps,
+      "run-t",
+      {
+        type: "tool_output_delta",
+        stepIndex: 0,
+        toolUseId: "tu-exec",
+        channel: "stdout",
+        text: "running 1 test\n",
+      },
+      1300,
+    );
+    expect(steps[0]?.toolCalls[0]?.startedAtMs).toBe(1200);
+    expect(steps[0]?.toolCalls[0]?.liveOutput?.text).toBe("running 1 test\n");
+
+    // 审批暂停（重复收到不覆写已有的 pausedAtMs）。
+    steps = applyStepEvent(
+      steps,
+      "run-t",
+      {
+        type: "approval_requested",
+        stepIndex: 0,
+        toolUseId: "tu-exec",
+        toolName: "terminal_exec",
+        arguments: { command: "cargo test" },
+        reason: "需要确认",
+        riskLevel: "medium",
+      },
+      1500,
+    );
+    steps = applyStepEvent(
+      steps,
+      "run-t",
+      {
+        type: "approval_requested",
+        stepIndex: 0,
+        toolUseId: "tu-exec",
+        toolName: "terminal_exec",
+        arguments: { command: "cargo test" },
+        reason: "重复通知",
+        riskLevel: "medium",
+      },
+      2000,
+    );
+    expect(steps[0]?.pausedAtMs).toBe(1500);
+    expect(steps[0]?.toolCalls[0]?.pausedAtMs).toBe(1500);
+
+    // 再次收到 tool_output_delta 时同样必须保留 pausedAtMs 与 startedAtMs。
+    steps = applyStepEvent(
+      steps,
+      "run-t",
+      {
+        type: "tool_output_delta",
+        stepIndex: 0,
+        toolUseId: "tu-exec",
+        channel: "stdout",
+        text: "still waiting\n",
+      },
+      2100,
+    );
+    expect(steps[0]?.toolCalls[0]?.startedAtMs).toBe(1200);
+    expect(steps[0]?.toolCalls[0]?.pausedAtMs).toBe(1500);
+
+    // 审批恢复：累加 5000ms 至 excludedWaitMs 并清除 pausedAtMs。
+    steps = applyStepEvent(
+      steps,
+      "run-t",
+      {
+        type: "approval_resolved",
+        stepIndex: 0,
+        toolUseId: "tu-exec",
+        approved: true,
+      },
+      6500,
+    );
+    expect("pausedAtMs" in (steps[0] ?? {})).toBe(false);
+    expect(steps[0]?.excludedWaitMs).toBe(5000);
+    expect("pausedAtMs" in (steps[0]?.toolCalls[0] ?? {})).toBe(false);
+    expect(steps[0]?.toolCalls[0]?.excludedWaitMs).toBe(5000);
+
+    // stripLiveOutput 剥离全部视图层字段。
+    const stripped = stripLiveOutput(steps);
+    for (const key of ["liveUsage", "textBlocks", "startedAtMs", "pausedAtMs", "excludedWaitMs"]) {
+      expect(key in (stripped[0] ?? {})).toBe(false);
+    }
+    for (const key of ["liveOutput", "startedAtMs", "pausedAtMs", "excludedWaitMs"]) {
+      expect(key in (stripped[0]?.toolCalls[0] ?? {})).toBe(false);
+    }
+
+    // 流中途取消调用 closeRunningSteps：同步清空 liveUsage 与步/工具瞬态计时，但保留当屏 liveOutput。
+    const closed = closeRunningSteps(steps, "cancelled");
+    expect(closed[0]?.status).toBe("cancelled");
+    for (const key of ["liveUsage", "startedAtMs", "pausedAtMs", "excludedWaitMs"]) {
+      expect(key in (closed[0] ?? {})).toBe(false);
+    }
+    for (const key of ["startedAtMs", "pausedAtMs", "excludedWaitMs"]) {
+      expect(key in (closed[0]?.toolCalls[0] ?? {})).toBe(false);
+    }
+    expect(closed[0]?.toolCalls[0]?.liveOutput?.text).toBe("running 1 test\nstill waiting\n");
+  });
 });

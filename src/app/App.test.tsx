@@ -2689,6 +2689,80 @@ describe("App 桌面工作台：跨平台窗口、设置、流式对话与多会
       }),
     ).toBeVisible();
   });
+
+  it("T-039 App 实时处理 model_progress 刷新模型与首字，approval 挂起/恢复与取消收口保持无错误与状态同步", async () => {
+    const harness = setupDesktopMock({ platform: "windows", apiKeyConfigured: true });
+    render(<App />);
+
+    await screen.findByRole("heading", { level: 1, name: "开始新对话" });
+    await userEvent.type(screen.getByLabelText("输入消息"), "验证实时进度接入{enter}");
+    await waitFor(() => {
+      expect(harness.channels.has("run-1")).toBe(true);
+    });
+
+    const base = { sessionId: "sess-1", runId: "run-1" };
+    harness.emit("run-1", { ...base, seq: 0, type: "step_started", stepIndex: 0, model: "router-auto" });
+    expect(await screen.findByRole("button", { name: "第 1 步 router-auto" })).toBeVisible();
+
+    // 1. model_progress 在 model_finished 之前即刻刷新上游模型名与首字耗时。
+    harness.emit("run-1", {
+      ...base,
+      seq: 1,
+      type: "model_progress",
+      stepIndex: 0,
+      model: "claude-sonnet-4-5-20250929",
+      usage: { inputTokens: 1500, cacheReadTokens: 1000 },
+    });
+    harness.emit("run-1", {
+      ...base,
+      seq: 2,
+      type: "model_progress",
+      stepIndex: 0,
+      firstTokenMs: 320,
+    });
+    expect(
+      await screen.findByRole("button", { name: "第 1 步 claude-sonnet-4-5-20250929 首字 320ms" }),
+    ).toBeVisible();
+
+    // 2. 触发审批挂起与恢复均同步刷新步骤，取消收口后无残留运行态。
+    harness.emit("run-1", {
+      ...base,
+      seq: 3,
+      type: "tool_call_started",
+      stepIndex: 0,
+      toolUseId: "tu-live-app",
+      toolName: "terminal_exec",
+      arguments: { command: "cargo test" },
+    });
+    harness.emit("run-1", {
+      ...base,
+      seq: 4,
+      type: "approval_requested",
+      stepIndex: 0,
+      toolUseId: "tu-live-app",
+      toolName: "terminal_exec",
+      arguments: { command: "cargo test" },
+      reason: "执行测试需审批",
+      riskLevel: "medium",
+    });
+    expect(await screen.findByText("请求执行终端命令")).toBeVisible();
+    harness.emit("run-1", {
+      ...base,
+      seq: 5,
+      type: "approval_resolved",
+      stepIndex: 0,
+      toolUseId: "tu-live-app",
+      approved: true,
+    });
+    harness.emit("run-1", {
+      ...base,
+      seq: 6,
+      type: "run_finished",
+      outcome: "cancelled",
+      usage: { inputTokens: 0, outputTokens: 0 },
+    });
+    expect(await screen.findByText("已停止生成")).toBeVisible();
+  });
 });
 
 // vitest 里 DEV 恒为 true，上面的用例测不到生产分支；这里锁住源码形态，产物本身由 CI 的 dist 检查兜底。

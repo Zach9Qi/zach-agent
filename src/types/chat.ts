@@ -272,12 +272,21 @@ export interface LiveOutput {
 
 export type TimelineToolCall = TraceToolCallDto & {
   liveOutput?: LiveOutput;
+  // 运行中工具的瞬态秒表与审批等待挂起状态（仅视图层，经 stripLiveOutput 剥离；ADR-0019 第 1 节）。
+  startedAtMs?: number;
+  pausedAtMs?: number;
+  excludedWaitMs?: number;
 };
 
 export type TimelineStep = Omit<TraceStepDto, "toolCalls"> & {
   toolCalls: TimelineToolCall[];
   // 前端流式按块归并缓存（仅视图层，不进 IPC 契约，经 stripLiveOutput 剥离；ADR-0017 第 2 节）。
   textBlocks?: Record<number, string>;
+  // 前端流式真实增量观测与瞬态计时字段（仅视图层，不进 IPC 契约，经 stripLiveOutput 剥离；ADR-0019 第 1 节）。
+  liveUsage?: PartialTokenUsageDto;
+  startedAtMs?: number;
+  pausedAtMs?: number;
+  excludedWaitMs?: number;
 };
 
 export interface ChatMessageDto {
@@ -321,6 +330,15 @@ export interface TokenUsageDto {
   totalTokens?: number;
 }
 
+export interface PartialTokenUsageDto {
+  inputTokens?: number;
+  outputTokens?: number;
+  cacheReadTokens?: number;
+  cacheCreationTokens?: number;
+  reasoningTokens?: number;
+  totalTokens?: number;
+}
+
 export type RunFinishedOutcome = "completed" | "cancelled" | "max_steps_exceeded" | "failed";
 
 export type ToolOutputChannel = "stdout" | "stderr";
@@ -331,6 +349,13 @@ export type ChatStreamEvent =
   | { type: "text_delta"; stepIndex: number; blockIndex: number; delta: string }
   | { type: "thinking_delta"; stepIndex: number; blockIndex: number; delta: string }
   | { type: "redacted_thinking"; stepIndex: number; blockIndex: number }
+  | {
+      type: "model_progress";
+      stepIndex: number;
+      model?: string;
+      firstTokenMs?: number;
+      usage?: PartialTokenUsageDto;
+    }
   | {
       type: "model_finished";
       stepIndex: number;

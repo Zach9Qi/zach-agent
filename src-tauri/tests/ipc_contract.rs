@@ -10,10 +10,11 @@ use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
 
 use agent_core::{
-    AgentEvent, ApprovalRequest, ContentBlock, CoreError, ImageSource, Message, ModelResponse,
-    ModelStreamEvent, ProtocolKind, ReasoningOpaque, RiskLevel, Role, SecretString, SessionRecord,
-    StopReason, StoredMessage, StreamBlockKind, TokenUsage, ToolOutput, ToolOutputChannel,
-    ToolResultContent, TraceEntry, TraceStepStatus, TraceToolRecord, TraceToolStatus,
+    AgentEvent, ApprovalRequest, BoxFuture, ContentBlock, CoreError, Hook, ImageSource, Message,
+    ModelRequest, ModelResponse, ModelStreamEvent, PartialUsage, ProtocolKind, ReasoningOpaque,
+    RiskLevel, Role, SecretString, SessionRecord, StopReason, StoredMessage, StreamBlockDelta,
+    StreamBlockKind, TokenUsage, ToolOutput, ToolOutputChannel, ToolResultContent, TraceEntry,
+    TraceStepStatus, TraceToolRecord, TraceToolStatus,
 };
 use serde_json::{Value, json};
 use tauri::Manager;
@@ -27,13 +28,14 @@ use zach_agent_lib::{
     ChatMessageDto, ChatMessageRoleDto, ChatRuntime, ChatStreamEnvelope, ChatStreamEvent,
     CustomPolicyRuleDto, DEFAULT_DENIED_PATH_PATTERNS, DEFAULT_MODEL, DEFAULT_PROFILE_ID,
     DEFAULT_PROFILE_NAME, DeleteProviderProfileInput, DeleteSessionAck, IpcError, IpcErrorCode,
-    KeychainCredentialStore, KeychainDriver, OpenAiChatProfileOptionsDto, OpenAiMaxTokensParamDto,
-    OpenAiSystemRoleDto, PlatformDto, PolicyEffectKindDto, ProtocolKindDto, ProviderProfileDto,
-    ReasoningEffortDto, RenameSessionInput, ResolveApprovalAck, ResolveApprovalInput,
-    RunFinishedOutcomeDto, RuntimeStatusDto, SaveProviderProfileInput, SaveSecurityPolicyInput,
-    SecurityPolicyDto, SendMessageInput, SessionDetailDto, SessionIdInput, SessionSummaryDto,
-    SetActiveModelInput, SetMaxStepsInput, SetModelReasoningEffortInput, SetSessionWorkspaceInput,
-    StartRunAck, StopReasonDto, SyncProviderModelsInput, SyncProviderModelsResult, TokenUsageDto,
+    KeychainCredentialStore, KeychainDriver, LiveModelProgressTracker, OpenAiChatProfileOptionsDto,
+    OpenAiMaxTokensParamDto, OpenAiSystemRoleDto, PartialUsageDto, PlatformDto,
+    PolicyEffectKindDto, ProtocolKindDto, ProviderProfileDto, ReasoningEffortDto,
+    RenameSessionInput, ResolveApprovalAck, ResolveApprovalInput, RunFinishedOutcomeDto,
+    RuntimeStatusDto, SaveProviderProfileInput, SaveSecurityPolicyInput, SecurityPolicyDto,
+    SendMessageInput, SessionDetailDto, SessionIdInput, SessionSummaryDto, SetActiveModelInput,
+    SetMaxStepsInput, SetModelReasoningEffortInput, SetSessionWorkspaceInput, StartRunAck,
+    StopReasonDto, SyncProviderModelsInput, SyncProviderModelsResult, TokenUsageDto,
     ToolCallStatusDto, ToolOutputChannelDto, ToolOutputDto, ToolOutputLineRedactor,
     ToolResultContentDto, TraceStepDto, TraceStepStatusDto, WorkspaceBoundaryDto,
     configure_builder, project_agent_event, project_session_detail, to_ipc_error,
@@ -2948,6 +2950,22 @@ fn stream_projection_redacts_tool_payloads_and_strips_redacted_thinking_cipherte
         AgentEvent::ModelStream {
             session_id: "s1".into(),
             step_index: 0,
+            event: ModelStreamEvent::MessageStart {
+                response_id: Some("msg_secret_id_must_not_leak".into()),
+                model: Some("claude-sonnet-4-5-20250929".into()),
+                usage: Some(PartialUsage {
+                    input_tokens: Some(12),
+                    output_tokens: Some(1),
+                    cache_read_tokens: Some(4),
+                    cache_creation_tokens: Some(2),
+                    reasoning_tokens: Some(9),
+                    total_tokens: Some(21),
+                }),
+            },
+        },
+        AgentEvent::ModelStream {
+            session_id: "s1".into(),
+            step_index: 0,
             event: ModelStreamEvent::BlockStart {
                 index: 1,
                 kind: StreamBlockKind::RedactedThinking {
@@ -2957,6 +2975,17 @@ fn stream_projection_redacts_tool_payloads_and_strips_redacted_thinking_cipherte
                         item_id: Some("item_must_not_leak".into()),
                     },
                 },
+            },
+        },
+        AgentEvent::ModelStream {
+            session_id: "s1".into(),
+            step_index: 0,
+            event: ModelStreamEvent::MessageDelta {
+                stop_reason: Some(StopReason::Other("custom sk-ant-api03-DELTASTOP".into())),
+                usage: Some(PartialUsage {
+                    output_tokens: Some(34),
+                    ..PartialUsage::default()
+                }),
             },
         },
         AgentEvent::ModelCompleted {
@@ -3109,8 +3138,25 @@ fn stream_projection_redacts_tool_payloads_and_strips_redacted_thinking_cipherte
     }
     assert_eq!(Value::Array(projected.clone()), golden["streamEvents"]);
 
+    // model_progress（含 firstTokenMs）黄金样本双向序列化一致且零 null、零空 usage。
+    let first_token_progress = ChatStreamEnvelope {
+        session_id: "s1".into(),
+        run_id: "r1".into(),
+        seq: 2,
+        event: ChatStreamEvent::ModelProgress {
+            step_index: 0,
+            model: None,
+            first_token_ms: Some(240),
+            usage: None,
+        },
+    };
+    let first_token_val = serde_json::to_value(&first_token_progress).unwrap();
+    assert_eq!(first_token_val, golden["modelProgressFirstToken"]);
+    assert_no_json_null(&first_token_val, "modelProgressFirstToken");
+    assert_no_empty_usage_object(&first_token_val, "modelProgressFirstToken");
+
     // redacted_thinking 信封只含位置字段，任何结构化密文键都不得出现。
-    let keys: Vec<&str> = projected[1]
+    let keys: Vec<&str> = projected[2]
         .as_object()
         .unwrap()
         .keys()
@@ -3134,6 +3180,10 @@ fn stream_projection_redacts_tool_payloads_and_strips_redacted_thinking_cipherte
         "\"item_id\"",
         "\"data\"",
         "\"signature\"",
+        "\"responseId\"",
+        "\"response_id\"",
+        "msg_secret_id_must_not_leak",
+        "DELTASTOP",
         "redacted_opaque_must_not_leak_002",
         "sig_opaque_must_not_leak_003",
         "enc_payload_must_not_leak_004",
@@ -3154,7 +3204,7 @@ fn stream_projection_redacts_tool_payloads_and_strips_redacted_thinking_cipherte
         assert!(!raw.contains(leak), "流事件泄露 `{leak}`：{raw}");
     }
 
-    let finished: ChatStreamEnvelope = serde_json::from_value(projected[7].clone()).unwrap();
+    let finished: ChatStreamEnvelope = serde_json::from_value(projected[9].clone()).unwrap();
     match finished.event {
         ChatStreamEvent::ToolCallFinished {
             output: ToolOutputDto { is_error, content },
@@ -3542,13 +3592,41 @@ fn assert_no_json_null(value: &Value, path: &str) {
     }
 }
 
+fn assert_no_empty_usage_object(value: &Value, path: &str) {
+    match value {
+        Value::Array(items) => {
+            for (idx, item) in items.iter().enumerate() {
+                assert_no_empty_usage_object(item, &format!("{path}[{idx}]"));
+            }
+        }
+        Value::Object(map) => {
+            if let Some(Value::Object(usage_map)) = map.get("usage") {
+                assert!(
+                    !usage_map.is_empty(),
+                    "禁止序列化为空对象 \"usage\": {{}}（路径：{path}.usage）"
+                );
+            }
+            for (key, item) in map {
+                assert_no_empty_usage_object(item, &format!("{path}.{key}"));
+            }
+        }
+        Value::Null | Value::Bool(_) | Value::Number(_) | Value::String(_) => {}
+    }
+}
+
 #[test]
 fn chat_stream_events_and_trace_step_dto_omit_none_without_json_null_and_preserve_model_priority() {
-    // 1. 全量含 None 字段的 ChatStreamEvent 与 TraceStepDto 序列化结果递归不含 Value::Null（ADR-0018 第 3 节）。
+    // 1. 全量含 None 字段的 ChatStreamEvent 与 TraceStepDto 序列化结果递归不含 Value::Null 与空 "usage": {}（ADR-0018/0019）。
     let none_events = vec![
         ChatStreamEvent::StepStarted {
             step_index: 0,
             model: None,
+        },
+        ChatStreamEvent::ModelProgress {
+            step_index: 0,
+            model: None,
+            first_token_ms: None,
+            usage: None,
         },
         ChatStreamEvent::ModelFinished {
             step_index: 0,
@@ -3588,6 +3666,7 @@ fn chat_stream_events_and_trace_step_dto_omit_none_without_json_null_and_preserv
         };
         let val = serde_json::to_value(&envelope).unwrap();
         assert_no_json_null(&val, &format!("none_events[{idx}]"));
+        assert_no_empty_usage_object(&val, &format!("none_events[{idx}]"));
         assert!(val.get("model").is_none());
         assert!(val.get("firstTokenMs").is_none());
         assert!(val.get("stopReason").is_none());
@@ -3712,4 +3791,339 @@ fn chat_stream_events_and_trace_step_dto_omit_none_without_json_null_and_preserv
     assert_eq!(fb_step.model_duration_ms, None);
     let fb_val = serde_json::to_value(fb_step).unwrap();
     assert_no_json_null(&fb_val, "fallback_step");
+}
+
+#[test]
+fn model_progress_projection_filters_placeholder_outputs_folds_empty_usage_and_skips_empty_frames()
+{
+    // 1. Anthropic MessageStart 仅含输入侧与占位 output_tokens：必须保留输入/缓存字段、过滤占位 output/reasoning/total。
+    let start_with_usage = AgentEvent::ModelStream {
+        session_id: "s1".into(),
+        step_index: 0,
+        event: ModelStreamEvent::MessageStart {
+            response_id: Some("msg_internal_01".into()),
+            model: Some("claude-sonnet-4-5-20250929".into()),
+            usage: Some(PartialUsage {
+                input_tokens: Some(1500),
+                output_tokens: Some(2),
+                cache_read_tokens: Some(1000),
+                cache_creation_tokens: Some(180),
+                reasoning_tokens: Some(5),
+                total_tokens: Some(1502),
+            }),
+        },
+    };
+    let projected =
+        project_agent_event(&start_with_usage).expect("MessageStart 应投影为 ModelProgress");
+    assert_eq!(
+        projected,
+        ChatStreamEvent::ModelProgress {
+            step_index: 0,
+            model: Some("claude-sonnet-4-5-20250929".into()),
+            first_token_ms: None,
+            usage: Some(PartialUsageDto {
+                input_tokens: Some(1500),
+                output_tokens: None,
+                cache_read_tokens: Some(1000),
+                cache_creation_tokens: Some(180),
+                reasoning_tokens: None,
+                total_tokens: None,
+            }),
+        }
+    );
+    let start_val = serde_json::to_value(&projected).unwrap();
+    assert_no_json_null(&start_val, "start_with_usage");
+    assert_no_empty_usage_object(&start_val, "start_with_usage");
+    assert!(start_val.get("responseId").is_none());
+    assert!(start_val.get("response_id").is_none());
+    assert!(start_val["usage"].get("outputTokens").is_none());
+    assert!(start_val["usage"].get("reasoningTokens").is_none());
+    assert!(start_val["usage"].get("totalTokens").is_none());
+
+    // 2. MessageStart 含非空白 model 但仅有占位 output_tokens：usage 必须折叠为 None，严禁输出 "usage": {}。
+    let start_model_only = AgentEvent::ModelStream {
+        session_id: "s1".into(),
+        step_index: 0,
+        event: ModelStreamEvent::MessageStart {
+            response_id: Some("msg_internal_02".into()),
+            model: Some("claude-sonnet-4-5-20250929".into()),
+            usage: Some(PartialUsage {
+                output_tokens: Some(1),
+                ..PartialUsage::default()
+            }),
+        },
+    };
+    let projected_model_only =
+        project_agent_event(&start_model_only).expect("含非空白模型名时应产出 ModelProgress");
+    assert_eq!(
+        projected_model_only,
+        ChatStreamEvent::ModelProgress {
+            step_index: 0,
+            model: Some("claude-sonnet-4-5-20250929".into()),
+            first_token_ms: None,
+            usage: None,
+        }
+    );
+    let model_only_val = serde_json::to_value(&projected_model_only).unwrap();
+    assert_no_json_null(&model_only_val, "start_model_only");
+    assert_no_empty_usage_object(&model_only_val, "start_model_only");
+    assert!(model_only_val.get("usage").is_none());
+
+    // 3. 空/空白 MessageStart（即使带占位 output_tokens）与全空 MessageDelta 必须返回 None。
+    let empty_start = AgentEvent::ModelStream {
+        session_id: "s1".into(),
+        step_index: 0,
+        event: ModelStreamEvent::MessageStart {
+            response_id: Some("msg_empty".into()),
+            model: Some("   ".into()),
+            usage: Some(PartialUsage {
+                output_tokens: Some(1),
+                ..PartialUsage::default()
+            }),
+        },
+    };
+    assert_eq!(project_agent_event(&empty_start), None);
+
+    let empty_delta = AgentEvent::ModelStream {
+        session_id: "s1".into(),
+        step_index: 0,
+        event: ModelStreamEvent::MessageDelta {
+            stop_reason: Some(StopReason::EndTurn),
+            usage: Some(PartialUsage::default()),
+        },
+    };
+    assert_eq!(project_agent_event(&empty_delta), None);
+
+    // 4. 非空 MessageDelta 透传真实用量且零 null。
+    let real_delta = AgentEvent::ModelStream {
+        session_id: "s1".into(),
+        step_index: 0,
+        event: ModelStreamEvent::MessageDelta {
+            stop_reason: Some(StopReason::EndTurn),
+            usage: Some(PartialUsage {
+                output_tokens: Some(88),
+                reasoning_tokens: Some(20),
+                ..PartialUsage::default()
+            }),
+        },
+    };
+    let projected_delta = project_agent_event(&real_delta).expect("非空 MessageDelta 应投影");
+    assert_eq!(
+        projected_delta,
+        ChatStreamEvent::ModelProgress {
+            step_index: 0,
+            model: None,
+            first_token_ms: None,
+            usage: Some(PartialUsageDto {
+                output_tokens: Some(88),
+                reasoning_tokens: Some(20),
+                ..PartialUsageDto::default()
+            }),
+        }
+    );
+    let delta_val = serde_json::to_value(&projected_delta).unwrap();
+    assert_no_json_null(&delta_val, "real_delta");
+    assert_no_empty_usage_object(&delta_val, "real_delta");
+}
+
+#[tokio::test]
+async fn live_model_progress_tracker_propagates_rewritten_model_and_first_token_before_deltas() {
+    struct RewriteModelHook(&'static str);
+    impl Hook for RewriteModelHook {
+        fn before_model<'a>(
+            &'a self,
+            _step_index: u32,
+            request: &'a mut ModelRequest,
+        ) -> BoxFuture<'a, Result<(), CoreError>> {
+            request.model = self.0.to_owned();
+            Box::pin(std::future::ready(Ok(())))
+        }
+    }
+
+    // 场景 A：before_model 改模 + MessageStart { model: None, usage: None } + BlockStart(ToolUse) 触发首字。
+    let tracker = LiveModelProgressTracker::new();
+    let rewrite = RewriteModelHook("gpt-4o-mini");
+    let tracker_hook = tracker.hook();
+
+    let step0_started = tracker.project_event(&AgentEvent::StepStarted {
+        session_id: "s1".into(),
+        step_index: 0,
+        model: Some("router-auto".into()),
+    });
+    assert_eq!(
+        step0_started,
+        vec![ChatStreamEvent::StepStarted {
+            step_index: 0,
+            model: Some("router-auto".into()),
+        }]
+    );
+
+    let mut req = ModelRequest {
+        model: "router-auto".into(),
+        system: None,
+        messages: Vec::new(),
+        tools: Vec::new(),
+        max_tokens: None,
+        temperature: None,
+        stop_sequences: Vec::new(),
+        reasoning: None,
+    };
+    rewrite.before_model(0, &mut req).await.unwrap();
+    tracker_hook.before_model(0, &mut req).await.unwrap();
+
+    // 上游 MessageStart 未带 model 与 usage：必须透传改模后的 "gpt-4o-mini"。
+    let after_start = tracker.project_event(&AgentEvent::ModelStream {
+        session_id: "s1".into(),
+        step_index: 0,
+        event: ModelStreamEvent::MessageStart {
+            response_id: Some("resp_1".into()),
+            model: None,
+            usage: None,
+        },
+    });
+    assert_eq!(
+        after_start,
+        vec![ChatStreamEvent::ModelProgress {
+            step_index: 0,
+            model: Some("gpt-4o-mini".into()),
+            first_token_ms: None,
+            usage: None,
+        }]
+    );
+
+    // 非首字事件（空 BlockStart(Text)、空增量、ThinkingOpaque）不得触发首字。
+    for non_trigger in [
+        ModelStreamEvent::BlockStart {
+            index: 0,
+            kind: StreamBlockKind::Text,
+        },
+        ModelStreamEvent::BlockStart {
+            index: 1,
+            kind: StreamBlockKind::Thinking,
+        },
+        ModelStreamEvent::BlockDelta {
+            index: 0,
+            delta: StreamBlockDelta::Text(String::new()),
+        },
+        ModelStreamEvent::BlockDelta {
+            index: 1,
+            delta: StreamBlockDelta::Thinking(String::new()),
+        },
+        ModelStreamEvent::BlockDelta {
+            index: 1,
+            delta: StreamBlockDelta::ThinkingOpaque(ReasoningOpaque {
+                protocol: ProtocolKind::AnthropicMessages,
+                payload: "sig_hidden".into(),
+                item_id: None,
+            }),
+        },
+    ] {
+        let emitted = tracker.project_event(&AgentEvent::ModelStream {
+            session_id: "s1".into(),
+            step_index: 0,
+            event: non_trigger,
+        });
+        assert!(
+            emitted.iter().all(|ev| !matches!(
+                ev,
+                ChatStreamEvent::ModelProgress {
+                    first_token_ms: Some(_),
+                    ..
+                }
+            )),
+            "非首字事件不得触发 first_token_ms：{emitted:?}"
+        );
+    }
+
+    tokio::time::sleep(std::time::Duration::from_millis(15)).await;
+
+    // BlockStart(ToolUse) 无对应前端正文事件，但必须立即发出带 first_token_ms 的 ModelProgress。
+    let after_tool_start = tracker.project_event(&AgentEvent::ModelStream {
+        session_id: "s1".into(),
+        step_index: 0,
+        event: ModelStreamEvent::BlockStart {
+            index: 2,
+            kind: StreamBlockKind::ToolUse {
+                id: "tu-1".into(),
+                name: "file_read".into(),
+            },
+        },
+    });
+    assert_eq!(after_tool_start.len(), 1);
+    assert!(matches!(
+        &after_tool_start[0],
+        ChatStreamEvent::ModelProgress {
+            step_index: 0,
+            model: None,
+            first_token_ms: Some(ms),
+            usage: None,
+        } if *ms >= 10
+    ));
+
+    // 后续 ToolInputJson 与 TextDelta 不得重复触发首字。
+    let after_tool_json = tracker.project_event(&AgentEvent::ModelStream {
+        session_id: "s1".into(),
+        step_index: 0,
+        event: ModelStreamEvent::BlockDelta {
+            index: 2,
+            delta: StreamBlockDelta::ToolInputJson("{\"path\":\"README.md\"}".into()),
+        },
+    });
+    assert!(after_tool_json.is_empty());
+
+    // 场景 B：第 1 步跳过 MessageStart，改模后直接收到首个 Text 增量：
+    // ModelProgress(model + first_token_ms) 必须严格排在 TextDelta 之前。
+    let _ = tracker.project_event(&AgentEvent::StepStarted {
+        session_id: "s1".into(),
+        step_index: 1,
+        model: Some("router-auto".into()),
+    });
+    req.model = "router-auto".into();
+    rewrite.before_model(1, &mut req).await.unwrap();
+    tracker_hook.before_model(1, &mut req).await.unwrap();
+
+    let after_first_text = tracker.project_event(&AgentEvent::ModelStream {
+        session_id: "s1".into(),
+        step_index: 1,
+        event: ModelStreamEvent::BlockDelta {
+            index: 0,
+            delta: StreamBlockDelta::Text("你好".into()),
+        },
+    });
+    assert_eq!(after_first_text.len(), 2);
+    assert!(matches!(
+        &after_first_text[0],
+        ChatStreamEvent::ModelProgress {
+            step_index: 1,
+            model: Some(m),
+            first_token_ms: Some(_),
+            usage: None,
+        } if m == "gpt-4o-mini"
+    ));
+    assert_eq!(
+        after_first_text[1],
+        ChatStreamEvent::TextDelta {
+            step_index: 1,
+            block_index: 0,
+            delta: "你好".into(),
+        }
+    );
+
+    // 同一第 1 步后续正文增量不再重复发射 ModelProgress。
+    let after_second_text = tracker.project_event(&AgentEvent::ModelStream {
+        session_id: "s1".into(),
+        step_index: 1,
+        event: ModelStreamEvent::BlockDelta {
+            index: 0,
+            delta: StreamBlockDelta::Text("世界".into()),
+        },
+    });
+    assert_eq!(
+        after_second_text,
+        vec![ChatStreamEvent::TextDelta {
+            step_index: 1,
+            block_index: 0,
+            delta: "世界".into(),
+        }]
+    );
 }
