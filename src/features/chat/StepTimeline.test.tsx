@@ -684,15 +684,15 @@ describe("StepTimeline", () => {
       <StepTimeline running status="streaming" steps={[step0, step1Live]} summary="正在生成" />,
     );
 
-    // 流式期间外层与两步均展开，步内文本直接可见。
+    // 流式期间外层与运行中的第 2 步展开；已完成的第 1 步即时收起（T-041），其正文不可见。
     const outer = screen.getByRole("button", { name: /正在生成/ });
     expect(outer).toHaveAttribute("aria-expanded", "true");
     expect(screen.getByRole("button", { name: "第 1 步 1.2s ↑600 ↓240" })).toHaveAttribute(
       "aria-expanded",
-      "true",
+      "false",
     );
     expect(screen.getByRole("button", { name: "第 2 步" })).toHaveAttribute("aria-expanded", "true");
-    expect(screen.getByText("先读取配置并排查。")).toBeVisible();
+    expect(screen.getByText("先读取配置并排查。").closest("[inert]")).not.toBeNull();
     expect(screen.getByText("最终回复结论")).toBeVisible();
 
     // 正常完成且用户未手动切换：外层自动收折，点开外层后两步默认收敛为折叠态（与历史加载一致）。
@@ -744,24 +744,285 @@ describe("StepTimeline", () => {
     );
 
     const outer = screen.getByRole("button", { name: /正在生成/ });
-    // 先收起再重新展开外层（manualOpen=true），同时手动收起第 1 步（manualOpen=false）。
+    // 先收起再重新展开外层（manualOpen=true）；已完成的第 1 步流中默认收起，用户手动展开（manualOpen=true），
+    // 再手动收起运行中的第 2 步（manualOpen=false）。
     await userEvent.click(outer);
     expect(outer).toHaveAttribute("aria-expanded", "false");
     await userEvent.click(outer);
     expect(outer).toHaveAttribute("aria-expanded", "true");
     const step1Header = screen.getByRole("button", { name: "第 1 步" });
-    await userEvent.click(step1Header);
     expect(step1Header).toHaveAttribute("aria-expanded", "false");
+    await userEvent.click(step1Header);
+    expect(step1Header).toHaveAttribute("aria-expanded", "true");
+    const step2Header = screen.getByRole("button", { name: "第 2 步" });
+    await userEvent.click(step2Header);
+    expect(step2Header).toHaveAttribute("aria-expanded", "false");
 
     const doneSteps: TimelineStep[] = [
       liveSteps[0] as TimelineStep,
       { ...(liveSteps[1] as TimelineStep), status: "completed" },
     ];
     rerender(<StepTimeline status="completed" steps={doneSteps} summary="已完成 2 步" />);
-    // 外层保持用户手动展开态；第 1 步保持手动折叠；未碰过的第 2 步收敛为折叠态。
+    // 外层保持用户手动展开态；第 1 步保持手动展开；第 2 步保持手动折叠。
     expect(screen.getByRole("button", { name: /已完成 2 步/ })).toHaveAttribute("aria-expanded", "true");
-    expect(screen.getByRole("button", { name: "第 1 步" })).toHaveAttribute("aria-expanded", "false");
+    expect(screen.getByRole("button", { name: "第 1 步" })).toHaveAttribute("aria-expanded", "true");
     expect(screen.getByRole("button", { name: "第 2 步" })).toHaveAttribute("aria-expanded", "false");
+  });
+
+  it("T-041 流式期间每步完成即收起：运行步展开、失败步保持展开，用户手动展开的已完成步不被收起", async () => {
+    const step0Running: TimelineStep = {
+      id: "c:step:0",
+      stepIndex: 0,
+      text: "第一步中间正文",
+      toolCalls: [],
+      status: "running",
+    };
+    const { rerender } = render(
+      <StepTimeline running status="streaming" steps={[step0Running]} summary="正在生成" />,
+    );
+    expect(screen.getByRole("button", { name: "第 1 步" })).toHaveAttribute("aria-expanded", "true");
+    expect(screen.getByText("第一步中间正文")).toBeVisible();
+
+    // 第 1 步完成、第 2 步开始：不等整轮结束，第 1 步即时收起，第 2 步展开。
+    const step0Done: TimelineStep = { ...step0Running, durationMs: 900, status: "completed" };
+    const step1Running: TimelineStep = {
+      id: "c:step:1",
+      stepIndex: 1,
+      text: "第二步中间正文",
+      toolCalls: [],
+      status: "running",
+    };
+    rerender(
+      <StepTimeline running status="streaming" steps={[step0Done, step1Running]} summary="正在生成" />,
+    );
+    const step1Header = screen.getByRole("button", { name: "第 1 步 900ms" });
+    expect(step1Header).toHaveAttribute("aria-expanded", "false");
+    expect(screen.getByText("第一步中间正文").closest("[inert]")).not.toBeNull();
+    expect(screen.getByRole("button", { name: "第 2 步" })).toHaveAttribute("aria-expanded", "true");
+
+    // 用户手动展开已完成的第 1 步后，后续步骤推进不再把它收起。
+    await userEvent.click(step1Header);
+    expect(step1Header).toHaveAttribute("aria-expanded", "true");
+
+    // 第 2 步失败（流仍未收口）：失败步保持展开，暴露错误原因。
+    const step1Failed: TimelineStep = {
+      ...step1Running,
+      durationMs: 400,
+      error: "上游超时",
+      status: "failed",
+    };
+    const step2Running: TimelineStep = {
+      id: "c:step:2",
+      stepIndex: 2,
+      toolCalls: [],
+      status: "running",
+    };
+    rerender(
+      <StepTimeline
+        running
+        status="streaming"
+        steps={[step0Done, step1Failed, step2Running]}
+        summary="正在生成"
+      />,
+    );
+    expect(screen.getByRole("button", { name: "第 1 步 900ms" })).toHaveAttribute("aria-expanded", "true");
+    expect(screen.getByRole("button", { name: "第 2 步 400ms" })).toHaveAttribute("aria-expanded", "true");
+    expect(screen.getByText("上游超时")).toBeVisible();
+    expect(screen.getByRole("button", { name: "第 3 步" })).toHaveAttribute("aria-expanded", "true");
+  });
+
+  it("T-041 指标带 Token 与速率缩写：千级起按 k/M 显示并以 title 给出精确值，展开详情保留千分位原值", async () => {
+    const bigStep: TimelineStep = {
+      id: "big:step:0",
+      stepIndex: 0,
+      model: "claude-sonnet-4-5",
+      durationMs: 2500,
+      modelDurationMs: 2000,
+      usage: { inputTokens: 123_456, outputTokens: 2_468, cacheReadTokens: 1_234_567 },
+      thinkingText: "长上下文推理",
+      toolCalls: [],
+      status: "completed",
+    };
+    render(
+      <StepTimeline
+        status="completed"
+        steps={[bigStep]}
+        summary="已完成 1 步"
+        summaryUsage={{ inputTokens: 1_234_567, outputTokens: 98_765 }}
+      />,
+    );
+
+    const summaryTokens = document.querySelector('[data-token-scope="summary"]') as HTMLElement;
+    const summaryInput = summaryTokens.querySelector('[data-token-direction="input"]') as HTMLElement;
+    const summaryOutput = summaryTokens.querySelector('[data-token-direction="output"]') as HTMLElement;
+    expect(summaryInput).toHaveTextContent("1.2M");
+    expect(summaryInput).toHaveAttribute("title", "上行 1,234,567");
+    expect(summaryOutput).toHaveTextContent("98.8k");
+    expect(summaryOutput).toHaveAttribute("title", "下行 98,765");
+
+    // 完成态外层默认收折，点开后单步直接展开。
+    await userEvent.click(screen.getByRole("button", { name: /^已完成 1 步/ }));
+    const stepTokens = document.querySelector('[data-token-scope="step"]') as HTMLElement;
+    expect(stepTokens.querySelector('[data-token-direction="input"]')).toHaveTextContent("123k");
+    // 千级起同样缩写，title 仍给精确值。
+    expect(stepTokens.querySelector('[data-token-direction="output"]')).toHaveTextContent("2.5k");
+    expect(stepTokens.querySelector('[data-token-direction="output"]')).toHaveAttribute("title", "下行 2,468");
+
+    // 2,468 tok × 1000 / 2000ms = 1,234 tok/s，指标带缩写为 1.2k。
+    const timing = document.querySelector('[data-step-metrics] [data-metric-group="timing"]') as HTMLElement;
+    expect(timing).toHaveTextContent("1.2k tok/s");
+    expect(timing.querySelector("[data-metric-rate]")).toHaveAttribute("title", "1234.0 tok/s");
+
+    await userEvent.click(screen.getByRole("button", { name: /推理 长上下文推理/ }));
+    const detail = screen.getByRole("region", { name: "推理与 Token 详情" });
+    expect(detail).toHaveTextContent("上行123,456");
+    expect(detail).toHaveTextContent("缓存读1,234,567");
+    expect(detail).toHaveTextContent("速率1234.0 tok/s");
+  });
+
+  it("T-041 流中 Token 增长逐帧平滑过渡到真实值，不直接跳变", () => {
+    const frames = new Map<number, FrameRequestCallback>();
+    let nextId = 1;
+    vi.spyOn(globalThis, "requestAnimationFrame").mockImplementation((callback) => {
+      const id = nextId;
+      nextId += 1;
+      frames.set(id, callback);
+      return id;
+    });
+    vi.spyOn(globalThis, "cancelAnimationFrame").mockImplementation((id) => {
+      frames.delete(id);
+    });
+    function flush(timestampMs: number) {
+      const callbacks = [...frames.values()];
+      frames.clear();
+      act(() => {
+        for (const callback of callbacks) callback(timestampMs);
+      });
+    }
+    const outputOf = () =>
+      Number(
+        (
+          document.querySelector('[data-token-scope="step"] [data-token-direction="output"]')
+            ?.textContent ?? ""
+        ).replace(/[^\d]/g, ""),
+      );
+
+    const base: TimelineStep = {
+      id: "s:step:0",
+      stepIndex: 0,
+      liveUsage: { inputTokens: 1200, outputTokens: 100 },
+      text: "生成中",
+      toolCalls: [],
+      status: "running",
+    };
+    const { rerender } = render(
+      <StepTimeline running status="streaming" steps={[base]} summary="正在生成" />,
+    );
+    expect(outputOf()).toBe(100);
+
+    rerender(
+      <StepTimeline
+        running
+        status="streaming"
+        steps={[{ ...base, liveUsage: { inputTokens: 1200, outputTokens: 900 } }]}
+        summary="正在生成"
+      />,
+    );
+    // 变化当帧仍是旧值，随动画帧逐步逼近，最终精确落到 900。
+    expect(outputOf()).toBe(100);
+    flush(0);
+    flush(120);
+    const mid = outputOf();
+    expect(mid).toBeGreaterThan(100);
+    expect(mid).toBeLessThan(900);
+    flush(1000);
+    expect(outputOf()).toBe(900);
+  });
+
+  it("T-041 回合收口时进行中的 Token 过渡立即落定：权威用量与流中最后累计相同也不继续递增", () => {
+    const frames = new Map<number, FrameRequestCallback>();
+    let nextId = 1;
+    vi.spyOn(globalThis, "requestAnimationFrame").mockImplementation((callback) => {
+      const id = nextId;
+      nextId += 1;
+      frames.set(id, callback);
+      return id;
+    });
+    vi.spyOn(globalThis, "cancelAnimationFrame").mockImplementation((id) => {
+      frames.delete(id);
+    });
+    function flush(timestampMs: number) {
+      const callbacks = [...frames.values()];
+      frames.clear();
+      act(() => {
+        for (const callback of callbacks) callback(timestampMs);
+      });
+    }
+    const outputOf = (scope: "summary" | "step") =>
+      document.querySelector(`[data-token-scope="${scope}"] [data-token-direction="output"]`)?.textContent ?? "";
+
+    const base: TimelineStep = {
+      id: "f:step:0",
+      stepIndex: 0,
+      liveUsage: { inputTokens: 1200, outputTokens: 100 },
+      text: "生成中",
+      toolCalls: [],
+      status: "running",
+    };
+    const { rerender } = render(
+      <StepTimeline running status="streaming" steps={[base]} summary="正在生成" />,
+    );
+    rerender(
+      <StepTimeline
+        running
+        status="streaming"
+        steps={[{ ...base, liveUsage: { inputTokens: 1200, outputTokens: 900 } }]}
+        summary="正在生成"
+      />,
+    );
+    flush(0);
+    flush(120);
+    expect(Number(outputOf("step").replace(/[^\d]/g, ""))).toBeLessThan(900);
+    expect(Number(outputOf("summary").replace(/[^\d]/g, ""))).toBeLessThan(900);
+
+    // 收口：步与汇总的目标值仍为 900，不再推进动画帧也应同步显示精确终值。
+    const settled: TimelineStep = { id: base.id, stepIndex: base.stepIndex, text: "生成中", toolCalls: [], status: "running" };
+    rerender(
+      <StepTimeline
+        status="completed"
+        steps={[
+          {
+            ...settled,
+            usage: { inputTokens: 1200, outputTokens: 900 },
+            durationMs: 700,
+            status: "completed",
+          },
+        ]}
+        summary="已完成 1 步"
+        summaryUsage={{ inputTokens: 1200, outputTokens: 900 }}
+      />,
+    );
+    expect(outputOf("step")).toBe("↓900");
+    expect(outputOf("summary")).toBe("↓900");
+    expect(frames.size).toBe(0);
+  });
+
+  it("T-041 流中末步完成后暂不收起，以异常终态收口时保持展开不抖动", () => {
+    const onlyStepDone: TimelineStep = {
+      id: "l:step:0",
+      stepIndex: 0,
+      text: "末步正文",
+      durationMs: 300,
+      toolCalls: [],
+      status: "completed",
+    };
+    const { rerender } = render(
+      <StepTimeline running status="streaming" steps={[onlyStepDone]} summary="正在生成" />,
+    );
+    const header = screen.getByRole("button", { name: "第 1 步 300ms" });
+    expect(header).toHaveAttribute("aria-expanded", "true");
+    rerender(<StepTimeline status="max_steps_exceeded" steps={[onlyStepDone]} summary="已达步数上限 1 步" />);
+    expect(screen.getByRole("button", { name: "第 1 步 300ms" })).toHaveAttribute("aria-expanded", "true");
   });
 
   it("T-036 审批卡穿透折叠并锁定点击：锁定期忽略外层与步头点击不篡改记忆态，裁决解除锁定后恢复原折叠态", async () => {
@@ -943,8 +1204,10 @@ describe("StepTimeline", () => {
     const { rerender } = render(
       <StepTimeline running status="streaming" steps={steps} summary="正在生成" />,
     );
-    expect(screen.getByRole("button", { name: "第 1 步" })).toHaveAttribute("aria-expanded", "true");
-    expect(screen.getByRole("button", { name: "第 2 步" })).toHaveAttribute("aria-expanded", "true");
+    // 流中三步均已完成：已有后继的步完成即收起（T-041），含工具报错的步也不例外（报错会回传模型继续推进）；
+    // 末步留到 run_finished 按终态规则处理，避免异常收口时先收后展。
+    expect(screen.getByRole("button", { name: "第 1 步" })).toHaveAttribute("aria-expanded", "false");
+    expect(screen.getByRole("button", { name: "第 2 步" })).toHaveAttribute("aria-expanded", "false");
     expect(screen.getByRole("button", { name: "第 3 步" })).toHaveAttribute("aria-expanded", "true");
 
     for (const outcome of ["max_steps_exceeded", "cancelled", "failed"] as const) {
@@ -980,10 +1243,10 @@ describe("StepTimeline", () => {
     };
 
     render(<StepTimeline status="completed" steps={[step]} summary="已完成 1 步" />);
-    await userEvent.click(screen.getByRole("button", { name: "已完成 1 步 1.9s ↑1,240 ↓100" }));
+    await userEvent.click(screen.getByRole("button", { name: "已完成 1 步 1.9s ↑1.2k ↓100" }));
 
     const headerBtn = screen.getByRole("button", {
-      name: `第 1 步 ${longModel} 1.9s 首字 420ms 100.0 tok/s ↑1,240 ↓100`,
+      name: `第 1 步 ${longModel} 1.9s 首字 420ms 100 tok/s ↑1.2k ↓100`,
     });
     const modelNode = headerBtn.querySelector("[data-step-model]") as HTMLElement;
     const durationNode = headerBtn.querySelector("[data-step-duration]") as HTMLElement;
@@ -997,9 +1260,9 @@ describe("StepTimeline", () => {
     expect(durationNode).toHaveTextContent("1.9s");
     expect(metricsNode).toHaveClass("flex-wrap", "pl-5.5", "text-meta", "tabular-nums");
     expect(timingGroup).toHaveClass("bg-surface-subtle", "rounded-xs");
-    expect(timingGroup).toHaveTextContent("首字 420ms 100.0 tok/s");
+    expect(timingGroup).toHaveTextContent("首字 420ms 100 tok/s");
     expect(tokenGroup).toHaveClass("bg-surface-subtle", "rounded-xs");
-    expect(tokenGroup).toHaveTextContent("↑1,240 ↓100");
+    expect(tokenGroup).toHaveTextContent("↑1.2k ↓100");
     expect(timingGroup.className).not.toMatch(/shadow|border/);
     expect(tokenGroup.className).not.toMatch(/shadow|border/);
 
@@ -1055,11 +1318,11 @@ describe("StepTimeline", () => {
     };
 
     render(<StepTimeline status="completed" steps={[modelStep, blankModelStep]} summary="已完成 2 步" />);
-    await userEvent.click(screen.getByRole("button", { name: "已完成 2 步 1.9s ↑1,240 ↓100" }));
+    await userEvent.click(screen.getByRole("button", { name: "已完成 2 步 1.9s ↑1.2k ↓100" }));
 
     // 第 1 步（有模型）：点开步头再点开“模型响应”，断言“模型步详情”内模型项不重复，且呈现停止原因与三段 <dl> 细分。
     const step1Header = screen.getByRole("button", {
-      name: "第 1 步 claude-sonnet-4-5-20250929 1.4s 首字 360ms 100.0 tok/s ↑1,240 ↓100",
+      name: "第 1 步 claude-sonnet-4-5-20250929 1.4s 首字 360ms 100 tok/s ↑1.2k ↓100",
     });
     const step1Item = step1Header.closest("[data-timeline-step]") as HTMLElement;
     await userEvent.click(step1Header);
@@ -1148,9 +1411,9 @@ describe("StepTimeline", () => {
       rerender(<StepTimeline running status="streaming" steps={steps} summary="等待模型响应" />);
       const summaryTokenGroup = document.querySelector('[data-token-scope="summary"]') as HTMLElement;
       const stepTokenGroup = document.querySelector('[data-token-scope="step"]') as HTMLElement;
-      expect(summaryTokenGroup).toHaveTextContent("↑1,500");
+      expect(summaryTokenGroup).toHaveTextContent("↑1.5k");
       expect(summaryTokenGroup.querySelector('[data-token-direction="output"]')).toBeNull();
-      expect(stepTokenGroup).toHaveTextContent("↑1,500");
+      expect(stepTokenGroup).toHaveTextContent("↑1.5k");
       expect(stepTokenGroup.querySelector('[data-token-direction="output"]')).toBeNull();
 
       // 3. 首个内容块到达并收到 firstTokenMs=320：次行即刻锁定“首字 320ms”，整步耗时继续跳动。
@@ -1196,10 +1459,10 @@ describe("StepTimeline", () => {
       );
       rerender(<StepTimeline running status="streaming" steps={steps} summary="正在生成" />);
       expect(document.querySelector('[data-metric-group="timing"]')).toHaveTextContent(
-        "首字 320ms 100.0 tok/s",
+        "首字 320ms 100 tok/s",
       );
-      expect(document.querySelector('[data-token-scope="step"]')).toHaveTextContent("↑1,500 ↓100");
-      expect(document.querySelector('[data-token-scope="summary"]')).toHaveTextContent("↑1,500 ↓100");
+      expect(document.querySelector('[data-token-scope="step"]')).toHaveTextContent("↑1.5k ↓100");
+      expect(document.querySelector('[data-token-scope="summary"]')).toHaveTextContent("↑1.5k ↓100");
 
       steps = applyStepEvent(
         steps,
@@ -1459,7 +1722,7 @@ describe("StepTimeline", () => {
       const status = screen.getByRole("status");
       expect(status).toHaveTextContent("正在运行 echo a · b · crates/agent-core");
       expect(status.querySelector("[data-summary-duration]")).toHaveTextContent("0.5s");
-      expect(status.querySelector('[data-token-scope="summary"]')).toHaveTextContent("↑1,200");
+      expect(status.querySelector('[data-token-scope="summary"]')).toHaveTextContent("↑1.2k");
       expect(status.querySelector('[data-token-direction="output"]')).toBeNull();
     });
 

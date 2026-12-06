@@ -36,6 +36,8 @@ import {
   computeLiveElapsedMs,
   computeTokensPerSecond,
   computeTurnLiveElapsedMs,
+  formatCompactRate,
+  formatCompactTokenCount,
   formatDuration,
   formatLiveSeconds,
   formatTokenCount,
@@ -46,6 +48,7 @@ import {
   type DirectionalTokens,
 } from "./trace-steps";
 import { useLiveClock } from "./use-live-clock";
+import { useSmoothedCount } from "./use-smoothed-count";
 
 const ROW =
   "flex w-full min-w-0 items-center gap-2 rounded-sm px-2 text-left transition-colors duration-140 ease-apple " +
@@ -76,12 +79,17 @@ function HairlineDivider() {
 function TokenMicroGroup({
   tokens,
   dataAttr,
+  live,
 }: {
   tokens: DirectionalTokens;
   dataAttr: "summary" | "step";
+  live: boolean;
 }) {
-  const hasInput = tokens.inputTokens !== undefined;
-  const hasOutput = tokens.outputTokens !== undefined;
+  // 流中 Token 按帧缓出过渡到真实值（终态立即落定），千级起缩写，悬浮 title 给出精确千分位值（T-041）。
+  const smoothedInput = useSmoothedCount(tokens.inputTokens, live);
+  const smoothedOutput = useSmoothedCount(tokens.outputTokens, live);
+  const hasInput = tokens.inputTokens !== undefined && smoothedInput !== undefined;
+  const hasOutput = tokens.outputTokens !== undefined && smoothedOutput !== undefined;
   if (!hasInput && !hasOutput) return null;
   return (
     <span
@@ -90,10 +98,14 @@ function TokenMicroGroup({
       className={MICRO_GROUP}
     >
       {hasInput && (
-        <span data-token-direction="input" className="inline-flex items-center gap-0.5">
+        <span
+          data-token-direction="input"
+          title={`上行 ${formatTokenCount(tokens.inputTokens as number)}`}
+          className="inline-flex items-center gap-0.5"
+        >
           <ArrowUp size={12} strokeWidth={1.6} aria-hidden className="shrink-0 text-fg-secondary" />
           <span className="sr-only">↑</span>
-          <span className="font-medium text-fg">{formatTokenCount(tokens.inputTokens as number)}</span>
+          <span className="font-medium text-fg">{formatCompactTokenCount(smoothedInput)}</span>
         </span>
       )}
       {hasInput && hasOutput && (
@@ -103,10 +115,14 @@ function TokenMicroGroup({
         </>
       )}
       {hasOutput && (
-        <span data-token-direction="output" className="inline-flex items-center gap-0.5">
+        <span
+          data-token-direction="output"
+          title={`下行 ${formatTokenCount(tokens.outputTokens as number)}`}
+          className="inline-flex items-center gap-0.5"
+        >
           <ArrowDown size={12} strokeWidth={1.6} aria-hidden className="shrink-0 text-fg-secondary" />
           <span className="sr-only">↓</span>
-          <span className="font-medium text-fg">{formatTokenCount(tokens.outputTokens as number)}</span>
+          <span className="font-medium text-fg">{formatCompactTokenCount(smoothedOutput)}</span>
         </span>
       )}
     </span>
@@ -585,7 +601,9 @@ function computeStepAutoOpen(
   isLastStep: boolean,
   totalSteps: number,
 ): boolean {
-  if (turnStatus === "streaming") return true;
+  // 流中每步完成即收起，不等整轮结束；运行步与失败/中止步保持展开（T-041）。
+  // 末步完成后暂不收起，留到 run_finished 按终态规则处理，避免异常收口时先收后展的抖动。
+  if (turnStatus === "streaming") return step.status !== "completed" || isLastStep;
   if (turnStatus === "completed") {
     if (totalSteps === 1) return true;
     return step.status === "failed";
@@ -767,11 +785,13 @@ function StepGroup({
                     </>
                   )}
                   {rate !== null && (
-                    <span className="inline-flex items-center gap-1">
+                    <span
+                      data-metric-rate
+                      title={formatTokensPerSecond(rate)}
+                      className="inline-flex items-center gap-1"
+                    >
                       <Gauge size={12} strokeWidth={1.6} aria-hidden className="shrink-0 text-fg-secondary" />
-                      <span className="font-medium text-fg">
-                        {rate < 0.1 ? "<0.1" : rate.toFixed(1)}
-                      </span>
+                      <span className="font-medium text-fg">{formatCompactRate(rate)}</span>
                       {" "}
                       <span className="text-fg-secondary">tok/s</span>
                     </span>
@@ -780,7 +800,7 @@ function StepGroup({
               )}
               {hasTimingGroup && hasTokenGroup && " "}
               {hasTokenGroup && stepTokens && (
-                <TokenMicroGroup tokens={stepTokens} dataAttr="step" />
+                <TokenMicroGroup tokens={stepTokens} dataAttr="step" live={turnStatus === "streaming"} />
               )}
             </span>
           </>
@@ -973,7 +993,7 @@ export function StepTimeline({
           )}
           {hasSummaryTokens && summaryTokens && " "}
           {hasSummaryTokens && summaryTokens && (
-            <TokenMicroGroup tokens={summaryTokens} dataAttr="summary" />
+            <TokenMicroGroup tokens={summaryTokens} dataAttr="summary" live={isRunning} />
           )}
           <ChevronRight
             size={14}

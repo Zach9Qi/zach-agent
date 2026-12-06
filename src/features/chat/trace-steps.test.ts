@@ -15,6 +15,8 @@ import {
   computeTurnLiveElapsedMs,
   describeRunningAction,
   describeToolTarget,
+  formatCompactRate,
+  formatCompactTokenCount,
   formatDirectionalTokens,
   formatDuration,
   formatLiveSeconds,
@@ -334,6 +336,43 @@ describe("胶囊文案与格式化", () => {
     expect(
       formatStepSummary([{ id: "x:step", stepIndex: 0, toolCalls: [], status: "completed" }], undefined),
     ).toBe("已完成 1 步");
+  });
+
+  it("指标带 Token 缩写：千以下原样显示，千级起按 k/M 缩写并在进位边界升档", () => {
+    expect(formatCompactTokenCount(0)).toBe("0");
+    expect(formatCompactTokenCount(999)).toBe("999");
+    // 999.6 四舍五入为 1,000，进入 k 档。
+    expect(formatCompactTokenCount(999.6)).toBe("1.0k");
+    expect(formatCompactTokenCount(1000)).toBe("1.0k");
+    expect(formatCompactTokenCount(1240)).toBe("1.2k");
+    expect(formatCompactTokenCount(1500)).toBe("1.5k");
+    expect(formatCompactTokenCount(9999)).toBe("10.0k");
+    expect(formatCompactTokenCount(9999.6)).toBe("10.0k");
+    expect(formatCompactTokenCount(10_000)).toBe("10.0k");
+    expect(formatCompactTokenCount(12_345)).toBe("12.3k");
+    expect(formatCompactTokenCount(99_949)).toBe("99.9k");
+    // 99,950 按一位小数会进位成 100.0k，须升档为整数 k。
+    expect(formatCompactTokenCount(99_950)).toBe("100k");
+    expect(formatCompactTokenCount(123_456)).toBe("123k");
+    // 999,500 按整数 k 会进位成 1000k，须升档为 M。
+    expect(formatCompactTokenCount(999_499)).toBe("999k");
+    expect(formatCompactTokenCount(999_500)).toBe("1.0M");
+    expect(formatCompactTokenCount(1_234_567)).toBe("1.2M");
+    expect(formatCompactTokenCount(99_950_000)).toBe("100M");
+    expect(formatCompactTokenCount(123_456_789)).toBe("123M");
+    expect(formatCompactTokenCount(-5)).toBe("0");
+  });
+
+  it("指标带速率缩写：百以下一位小数，百级取整，千级按 k 缩写", () => {
+    expect(formatCompactRate(0.05)).toBe("<0.1");
+    expect(formatCompactRate(0.1)).toBe("0.1");
+    expect(formatCompactRate(64.54)).toBe("64.5");
+    expect(formatCompactRate(99.96)).toBe("100");
+    expect(formatCompactRate(153.4)).toBe("153");
+    expect(formatCompactRate(960)).toBe("960");
+    expect(formatCompactRate(999.4)).toBe("999");
+    expect(formatCompactRate(999.6)).toBe("1.0k");
+    expect(formatCompactRate(1234)).toBe("1.2k");
   });
 
   it("耗时、千分位上下行 Token、输出速率与工具目标/出参格式化", () => {
