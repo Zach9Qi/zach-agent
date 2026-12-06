@@ -4,8 +4,8 @@
 //! 1. `security-redact` 的全部生产依赖（`[dependencies]` 与 `[target.*.dependencies]`，
 //!    含 `package = "..."` 改名与 `-`/`_` 归一化）及传递闭包不得包含 `agent-core`、
 //!    存储插件、审批策略、异步运行时、HTTP/TLS、数据库、钥匙串或桌面壳；
-//! 2. 除 `crates/security-redact`（及尚未迁入 `provider-common` 的 `provider-*`）外，
-//!    全仓生产代码不得重定义底层字符脱敏扫描器 `fn redact_sk_tokens`/`fn redact_prefixed_secret`/
+//! 2. 除 `crates/security-redact` 外，全仓生产代码（含 `provider-common` 及全部 `provider-*`）
+//!    不得重定义底层字符脱敏扫描器 `fn redact_sk_tokens`/`fn redact_prefixed_secret`/
 //!    `fn redact_sensitive_text`/`fn is_secret_token_char`。
 
 use std::collections::{BTreeSet, HashMap};
@@ -418,8 +418,7 @@ fn no_other_crate_redefines_low_level_secret_scanners() {
     for entry in std::fs::read_dir(root.join("crates")).expect("读取 crates/ 失败") {
         let dir = entry.expect("读取目录项失败").path();
         let name = dir.file_name().and_then(|n| n.to_str()).unwrap_or_default();
-        // provider-* 遗留扫描器将在 T-046 收口至 provider-common 后纳入全仓扫描。
-        if name == "security-redact" || name.starts_with("provider-") {
+        if name == "security-redact" {
             continue;
         }
         scan_dirs.push(dir.join("src"));

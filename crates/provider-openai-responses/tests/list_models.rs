@@ -488,3 +488,82 @@ async fn list_models_cancels_mid_flight_without_hanging() {
     assert!(matches!(err, CoreError::Cancelled));
     assert!(t0.elapsed() < Duration::from_millis(500));
 }
+
+#[tokio::test]
+async fn list_models_does_not_retry_501_or_505_and_extracts_numeric_error_code() {
+    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let addr = listener.local_addr().unwrap();
+    let hits = Arc::new(AtomicUsize::new(0));
+    let hits_srv = Arc::clone(&hits);
+
+    let server = tokio::spawn(async move {
+        let cases = [
+            (
+                "501 Not Implemented",
+                r#"{"error":{"code":5013,"type":"not_implemented","message":"models not supported"}}"#,
+            ),
+            (
+                "505 HTTP Version Not Supported",
+                r#"{"error":{"type":"version_not_supported","message":"bad version"}}"#,
+            ),
+        ];
+        for (status, body) in cases {
+            let (mut sock, _) = listener.accept().await.unwrap();
+            let _ = read_http_request(&mut sock).await;
+            hits_srv.fetch_add(1, Ordering::SeqCst);
+            let raw = format!(
+                "HTTP/1.1 {status}\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
+                body.len()
+            );
+            let _ = sock.write_all(raw.as_bytes()).await;
+            let _ = sock.shutdown().await;
+        }
+    });
+
+    let provider = OpenAiResponsesProvider::with_client(
+        OpenAiResponsesConfig {
+            base_url: format!("http://{addr}"),
+            credential_key: "resp".into(),
+            max_retries: 2,
+            initial_backoff: Duration::from_millis(5),
+            max_backoff: Duration::from_millis(10),
+            ..OpenAiResponsesConfig::default()
+        },
+        MemoryCredentials::with_key("resp", "sk-resp-501-models"),
+        no_proxy_client(),
+    );
+
+    let err_501 = provider
+        .list_models(CancelSource::new().token())
+        .await
+        .expect_err("501 必须立即报错");
+    assert_eq!(hits.load(Ordering::SeqCst), 1, "HTTP 501 不得重试");
+    match err_501 {
+        CoreError::Provider {
+            code,
+            retryable,
+            status_code,
+            ..
+        } => {
+            assert_eq!(code.as_deref(), Some("5013"));
+            assert!(!retryable);
+            assert_eq!(status_code, Some(501));
+        }
+        other => panic!("预期 Provider(501)，实际：{other:?}"),
+    }
+
+    let err_505 = provider
+        .list_models(CancelSource::new().token())
+        .await
+        .expect_err("505 必须立即报错");
+    assert_eq!(hits.load(Ordering::SeqCst), 2, "HTTP 505 不得重试");
+    assert!(matches!(
+        err_505,
+        CoreError::Provider {
+            retryable: false,
+            status_code: Some(505),
+            ..
+        }
+    ));
+    server.await.unwrap();
+}

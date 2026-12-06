@@ -20,6 +20,7 @@ use tokio::sync::{Mutex, Notify};
 
 struct MemoryCredentials {
     entries: Mutex<HashMap<String, SecretString>>,
+    reads: AtomicUsize,
 }
 
 impl MemoryCredentials {
@@ -28,13 +29,19 @@ impl MemoryCredentials {
         map.insert(key.to_owned(), SecretString::new(secret));
         Arc::new(Self {
             entries: Mutex::new(map),
+            reads: AtomicUsize::new(0),
         })
     }
 
     fn empty() -> Arc<Self> {
         Arc::new(Self {
             entries: Mutex::new(HashMap::new()),
+            reads: AtomicUsize::new(0),
         })
+    }
+
+    fn read_count(&self) -> usize {
+        self.reads.load(Ordering::SeqCst)
     }
 }
 
@@ -44,6 +51,7 @@ impl CredentialStore for MemoryCredentials {
         key: &'a str,
     ) -> BoxFuture<'a, Result<Option<SecretString>, CoreError>> {
         Box::pin(async move {
+            self.reads.fetch_add(1, Ordering::SeqCst);
             let guard = self.entries.lock().await;
             Ok(guard.get(key).cloned())
         })
@@ -1136,5 +1144,256 @@ async fn unsupported_effort_http_400_returns_provider_error_without_retry() {
         other => panic!("预期 Provider 错误，实际：{other:?}"),
     }
     assert_eq!(hits.load(Ordering::SeqCst), 1, "上游 400 不得自动降档重试");
+    server.await.expect("mock server 失败");
+}
+
+#[tokio::test]
+async fn blank_base_url_fails_fast_without_reading_credentials() {
+    let creds = MemoryCredentials::with_key("anthropic", "sk-ant-unused");
+    let provider = AnthropicProvider::with_client(
+        AnthropicConfig {
+            base_url: "   ".into(),
+            ..AnthropicConfig::default()
+        },
+        Arc::clone(&creds) as Arc<dyn CredentialStore>,
+        no_proxy_client(),
+    );
+
+    let err = expect_stream_err(
+        provider
+            .stream(sample_request(), CancelSource::new().token())
+            .await,
+        "空白 base_url 必须快速返回 InvalidInput",
+    );
+    assert!(matches!(err, CoreError::InvalidInput { .. }));
+    assert_eq!(creds.read_count(), 0, "空白 base_url 不得触发凭据读取");
+}
+
+#[tokio::test]
+async fn http_501_and_505_do_not_retry_and_error_redaction_preserves_chinese_and_scrubs_dotted_sk()
+{
+    let listener = TcpListener::bind("127.0.0.1:0").await.expect("绑定失败");
+    let addr = listener.local_addr().expect("地址失败");
+    let hits = Arc::new(AtomicUsize::new(0));
+    let hits_srv = Arc::clone(&hits);
+
+    let cases = [
+        (
+            501u16,
+            "Not Implemented",
+            r#"{"type":"error","error":{"type":"not_implemented","message":"拒绝 Bearer tok_88失败原因 与 sk-proj.secret123"}}"#,
+        ),
+        (
+            505u16,
+            "HTTP Version Not Supported",
+            r#"{"type":"error","error":{"type":"version_not_supported","message":"unsupported http version"}}"#,
+        ),
+    ];
+
+    let server = tokio::spawn(async move {
+        for (status, reason, body) in cases {
+            let (mut socket, _) = listener.accept().await.expect("accept 失败");
+            let _ = read_http_request(&mut socket).await;
+            hits_srv.fetch_add(1, Ordering::SeqCst);
+            let resp = format!(
+                "HTTP/1.1 {status} {reason}\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}",
+                body.len(),
+                body
+            );
+            socket
+                .write_all(resp.as_bytes())
+                .await
+                .expect("写 501/505 失败");
+        }
+    });
+
+    let provider = AnthropicProvider::with_client(
+        AnthropicConfig {
+            base_url: format!("http://{addr}"),
+            max_retries: 2,
+            initial_backoff: Duration::from_millis(5),
+            max_backoff: Duration::from_millis(10),
+            ..AnthropicConfig::default()
+        },
+        MemoryCredentials::with_key("anthropic", "sk-ant-501-test"),
+        no_proxy_client(),
+    );
+
+    let err_501 = expect_stream_err(
+        provider
+            .stream(sample_request(), CancelSource::new().token())
+            .await,
+        "HTTP 501 必须立即报错",
+    );
+    assert_eq!(hits.load(Ordering::SeqCst), 1, "HTTP 501 不得重试");
+    match err_501 {
+        CoreError::Provider {
+            code,
+            message,
+            retryable,
+            status_code,
+        } => {
+            assert_eq!(code.as_deref(), Some("not_implemented"));
+            assert!(!retryable);
+            assert_eq!(status_code, Some(501));
+            assert!(!message.contains("tok_88"));
+            assert!(!message.contains("sk-proj.secret123"));
+            assert!(message.contains("失败原因"));
+            assert!(message.contains("[REDACTED]"));
+        }
+        other => panic!("预期 CoreError::Provider(501)，实际：{other:?}"),
+    }
+
+    let err_505 = expect_stream_err(
+        provider
+            .stream(sample_request(), CancelSource::new().token())
+            .await,
+        "HTTP 505 必须立即报错",
+    );
+    assert_eq!(hits.load(Ordering::SeqCst), 2, "HTTP 505 不得重试");
+    assert!(matches!(
+        err_505,
+        CoreError::Provider {
+            retryable: false,
+            status_code: Some(505),
+            ..
+        }
+    ));
+
+    server.await.expect("mock server 失败");
+}
+
+#[tokio::test]
+async fn post_200_sse_error_and_transport_error_redact_api_key_and_bearer_secrets() {
+    let listener = TcpListener::bind("127.0.0.1:0").await.expect("绑定失败");
+    let addr = listener.local_addr().expect("地址失败");
+    let api_key_secret = "gw-anthropic-apikey-opaque-77";
+    let bearer_secret = "gw-anthropic-bearer-opaque-88";
+
+    let server = tokio::spawn(async move {
+        // 1. ApiKey 模式：200 OK 后 SSE error 事件回显无前缀 x-api-key
+        let sse1 = format!(
+            "event: error\ndata: {{\"type\":\"error\",\"error\":{{\"type\":\"authentication_error\",\"message\":\"bad x-api-key value {api_key_secret}\"}}}}\n\n"
+        );
+        // 2. Bearer 模式：200 OK 后 SSE error 事件回显无前缀 bearer 密钥
+        let sse2 = format!(
+            "event: error\ndata: {{\"type\":\"error\",\"error\":{{\"type\":\"authentication_error\",\"message\":\"bad gateway key {bearer_secret}\"}}}}\n\n"
+        );
+        for body in [sse1, sse2] {
+            let (mut socket, _) = listener.accept().await.expect("accept 失败");
+            let _ = read_http_request(&mut socket).await;
+            let resp = format!(
+                "HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}",
+                body.len(),
+                body
+            );
+            socket
+                .write_all(resp.as_bytes())
+                .await
+                .expect("写 SSE 失败");
+        }
+
+        // 3. ApiKey 模式：200 OK 后 Content-Length 截断触发底层传输错误（URL 路径内含活跃密钥）
+        let (mut socket, _) = listener.accept().await.expect("accept 失败");
+        let _ = read_http_request(&mut socket).await;
+        let head = "HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\nContent-Length: 4096\r\nConnection: close\r\n\r\n";
+        let partial = "event: message_start\ndata: {\"type\":\"message_start\",\"message\":{\"id\":\"m_s\",\"model\":\"claude-sonnet-4-5\",\"usage\":{\"input_tokens\":1,\"output_tokens\":1}}}\n\n";
+        socket.write_all(head.as_bytes()).await.expect("写头失败");
+        socket
+            .write_all(partial.as_bytes())
+            .await
+            .expect("写半截体失败");
+        socket.flush().await.expect("flush 失败");
+        drop(socket);
+    });
+
+    // 场景 1：ApiKey (x-api-key) 200 OK 后 SSE 错误擦除
+    let api_key_provider = AnthropicProvider::with_client(
+        AnthropicConfig {
+            base_url: format!("http://{addr}"),
+            credential_key: "gw-api".into(),
+            auth_mode: AuthMode::ApiKey,
+            ..AnthropicConfig::default()
+        },
+        MemoryCredentials::with_key("gw-api", api_key_secret),
+        no_proxy_client(),
+    );
+    let mut s1 = api_key_provider
+        .stream(sample_request(), CancelSource::new().token())
+        .await
+        .expect("建连应成功");
+    let mut err1 = None;
+    while let Some(item) = next_event(&mut s1).await {
+        if let Err(err) = item {
+            err1 = Some(err);
+            break;
+        }
+    }
+    let err1 = err1.expect("必须产出流内错误");
+    assert!(!format!("{err1}").contains(api_key_secret));
+    assert!(!format!("{err1:?}").contains(api_key_secret));
+    assert!(format!("{err1}").contains("[REDACTED]"));
+
+    // 场景 2：Bearer (Authorization) 200 OK 后 SSE 错误擦除
+    let bearer_provider = AnthropicProvider::with_client(
+        AnthropicConfig {
+            base_url: format!("http://{addr}"),
+            credential_key: "gw-bearer".into(),
+            auth_mode: AuthMode::Bearer,
+            ..AnthropicConfig::default()
+        },
+        MemoryCredentials::with_key("gw-bearer", bearer_secret),
+        no_proxy_client(),
+    );
+    let mut s2 = bearer_provider
+        .stream(sample_request(), CancelSource::new().token())
+        .await
+        .expect("建连应成功");
+    let mut err2 = None;
+    while let Some(item) = next_event(&mut s2).await {
+        if let Err(err) = item {
+            err2 = Some(err);
+            break;
+        }
+    }
+    let err2 = err2.expect("必须产出流内错误");
+    assert!(!format!("{err2}").contains(bearer_secret));
+    assert!(!format!("{err2:?}").contains(bearer_secret));
+    assert!(format!("{err2}").contains("[REDACTED]"));
+
+    // 场景 3：ApiKey (x-api-key) 200 OK 后传输错误不泄露活跃密钥
+    let transport_provider = AnthropicProvider::with_client(
+        AnthropicConfig {
+            base_url: format!("http://{addr}/gw/{api_key_secret}"),
+            credential_key: "gw-api".into(),
+            auth_mode: AuthMode::ApiKey,
+            ..AnthropicConfig::default()
+        },
+        MemoryCredentials::with_key("gw-api", api_key_secret),
+        no_proxy_client(),
+    );
+    let mut s3 = transport_provider
+        .stream(sample_request(), CancelSource::new().token())
+        .await
+        .expect("建连应成功");
+    let mut err3 = None;
+    while let Some(item) = next_event(&mut s3).await {
+        if let Err(err) = item {
+            err3 = Some(err);
+            break;
+        }
+    }
+    let err3 = err3.expect("截断 Content-Length 必须产出传输错误");
+    assert!(matches!(
+        err3,
+        CoreError::Provider {
+            code: Some(ref c),
+            retryable: true,
+            ..
+        } if c == "transport_error"
+    ));
+    assert!(!format!("{err3}").contains(api_key_secret));
+    assert!(!format!("{err3:?}").contains(api_key_secret));
+
     server.await.expect("mock server 失败");
 }

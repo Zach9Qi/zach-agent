@@ -3,12 +3,15 @@
 use std::collections::{BTreeMap, VecDeque};
 
 use agent_core::{
-    CoreError, ModelStreamEvent, PartialUsage, StopReason, StreamBlockDelta, StreamBlockKind,
+    CoreError, ModelStreamEvent, PartialUsage, SecretString, StopReason, StreamBlockDelta,
+    StreamBlockKind,
+};
+use provider_common::{
+    SseEventDecoder, SseFrame, SseLineFramer, invalid_sse_json_error, invalid_utf8_error,
+    is_retryable_status, redact_message, stream_disconnected_error, value_to_code_string,
 };
 use serde::{Deserialize, Deserializer};
 use serde_json::Value;
-
-use crate::{is_retryable_status, redact_tokens};
 
 fn deserialize_null_default<'de, D, T>(deserializer: D) -> Result<T, D::Error>
 where
@@ -28,11 +31,7 @@ struct ToolBlockState {
 
 #[derive(Debug, Default)]
 pub(crate) struct SseDecoder {
-    raw_buf: Vec<u8>,
-    read_pos: usize,
-    event_type: Option<String>,
-    data_buf: String,
-    has_data: bool,
+    framer: SseLineFramer,
     started_message: bool,
     next_block_index: u32,
     thinking_block: Option<u32>,
@@ -124,147 +123,23 @@ impl SseDecoder {
         Self::default()
     }
 
-    /// 推入任意边界切分的原始字节块，按 `\n` 切行确保多字节 UTF-8 与 `\r\n` 无损解码。
-    pub(crate) fn push_bytes(
-        &mut self,
-        chunk: &[u8],
-        out: &mut VecDeque<Result<ModelStreamEvent, CoreError>>,
-    ) {
-        if self.errored || self.seen_done || chunk.is_empty() {
-            return;
-        }
-        self.raw_buf.extend_from_slice(chunk);
-
-        while !self.errored && !self.seen_done {
-            let unread = &self.raw_buf[self.read_pos..];
-            let Some(rel_nl) = unread.iter().position(|&b| b == b'\n') else {
-                break;
-            };
-            let line_end = self.read_pos + rel_nl;
-            let mut slice = &self.raw_buf[self.read_pos..line_end];
-            if slice.last() == Some(&b'\r') {
-                slice = &slice[..slice.len() - 1];
-            }
-            let line_bytes = slice.to_vec();
-            self.read_pos = line_end + 1;
-            self.process_line_bytes(&line_bytes, out);
-        }
-
-        if self.read_pos == self.raw_buf.len() {
-            self.raw_buf.clear();
-            self.read_pos = 0;
-        } else if self.read_pos >= 4096 {
-            self.raw_buf.drain(..self.read_pos);
-            self.read_pos = 0;
-        }
-    }
-
-    /// 底层字节流到达 EOF 时冲洗尾部缓冲并校验是否完整收到 `data: [DONE]`。
-    ///
-    /// 若 `Connection: close` 响应在半个多字节 UTF-8 字符或半截 JSON 行处被切断，
-    /// 在尚未收到 `[DONE]` 时统一归类为可重试断流（`stream_disconnected`），而非协议畸形。
-    pub(crate) fn finish_eof(&mut self, out: &mut VecDeque<Result<ModelStreamEvent, CoreError>>) {
-        if self.errored || self.seen_done {
-            return;
-        }
-        if self.read_pos < self.raw_buf.len() {
-            let mut tail = &self.raw_buf[self.read_pos..];
-            if tail.last() == Some(&b'\r') {
-                tail = &tail[..tail.len() - 1];
-            }
-            let line_bytes = tail.to_vec();
-            self.raw_buf.clear();
-            self.read_pos = 0;
-            // 无换行尾部若含半截多字节 UTF-8 字节，说明连接在行中被切断，落入下方断流报错。
-            if std::str::from_utf8(&line_bytes).is_ok() {
-                self.process_line_bytes(&line_bytes, out);
-            }
-        }
-        if !self.errored && !self.seen_done && self.has_data {
-            let event_name = self.event_type.take();
-            let data = std::mem::take(&mut self.data_buf);
-            self.has_data = false;
-            let trimmed = data.trim();
-            if trimmed == "[DONE]" {
-                self.finish_done(out);
-            } else if let Ok(value) = serde_json::from_str::<Value>(trimmed) {
-                if let Some(err_val) = value.get("error").filter(|v| !v.is_null()) {
-                    self.push_embedded_error(err_val, out);
-                } else if event_name.as_deref() == Some("error") {
-                    self.push_embedded_error(&value, out);
-                }
-            }
-        }
-        if !self.errored && !self.seen_done {
-            self.errored = true;
-            out.push_back(Err(CoreError::Provider {
-                code: Some("stream_disconnected".into()),
-                message: "OpenAI Chat Completions SSE 流在收到 [DONE] 前中断".into(),
-                retryable: true,
-                status_code: None,
-            }));
-        }
-    }
-
     fn alloc_block_index(&mut self) -> u32 {
         let idx = self.next_block_index;
         self.next_block_index = self.next_block_index.saturating_add(1);
         idx
     }
 
-    fn process_line_bytes(
+    fn dispatch_frame(
         &mut self,
-        line_bytes: &[u8],
+        frame: SseFrame,
+        at_eof: bool,
+        active_secret: Option<&SecretString>,
         out: &mut VecDeque<Result<ModelStreamEvent, CoreError>>,
     ) {
-        let Ok(line) = std::str::from_utf8(line_bytes) else {
-            self.errored = true;
-            out.push_back(Err(CoreError::Provider {
-                code: Some("invalid_utf8".into()),
-                message: "OpenAI Chat Completions SSE 帧包含非法 UTF-8 字节".into(),
-                retryable: false,
-                status_code: None,
-            }));
-            return;
-        };
-
-        if line.is_empty() {
-            if self.has_data {
-                self.dispatch_frame(out);
-            } else {
-                self.event_type = None;
-            }
-            return;
-        }
-
-        if line.starts_with(':') {
-            return;
-        }
-
-        let (field, raw_value) = match line.split_once(':') {
-            Some((f, v)) => (f, v.strip_prefix(' ').unwrap_or(v)),
-            None => (line, ""),
-        };
-
-        match field {
-            "event" => {
-                self.event_type = Some(raw_value.to_owned());
-            }
-            "data" => {
-                if self.has_data {
-                    self.data_buf.push('\n');
-                }
-                self.data_buf.push_str(raw_value);
-                self.has_data = true;
-            }
-            _ => {}
-        }
-    }
-
-    fn dispatch_frame(&mut self, out: &mut VecDeque<Result<ModelStreamEvent, CoreError>>) {
-        let event_name = self.event_type.take();
-        let data = std::mem::take(&mut self.data_buf);
-        self.has_data = false;
+        let SseFrame {
+            event: event_name,
+            data,
+        } = frame;
 
         if self.seen_done {
             return;
@@ -283,32 +158,44 @@ impl SseDecoder {
         let value: Value = match serde_json::from_str(trimmed) {
             Ok(v) => v,
             Err(err) => {
+                if at_eof {
+                    if event_name.as_deref() == Some("error") && !trimmed.starts_with('{') {
+                        self.errored = true;
+                        out.push_back(Err(CoreError::Provider {
+                            code: Some("stream_error".into()),
+                            message: redact_message(trimmed, active_secret),
+                            retryable: false,
+                            status_code: None,
+                        }));
+                    }
+                    // EOF 尾部半截 JSON 帧交由 finish_eof 统一归类为可重试 stream_disconnected。
+                    return;
+                }
                 self.errored = true;
                 if event_name.as_deref() == Some("error") {
                     out.push_back(Err(CoreError::Provider {
                         code: Some("stream_error".into()),
-                        message: redact_tokens(trimmed),
+                        message: redact_message(trimmed, active_secret),
                         retryable: false,
                         status_code: None,
                     }));
                 } else {
-                    out.push_back(Err(CoreError::Provider {
-                        code: Some("invalid_sse_json".into()),
-                        message: format!("解析 OpenAI Chat Completions SSE JSON 负载失败: {err}"),
-                        retryable: false,
-                        status_code: None,
-                    }));
+                    out.push_back(Err(invalid_sse_json_error("OpenAI Chat Completions", &err)));
                 }
                 return;
             }
         };
 
         if let Some(err_val) = value.get("error").filter(|v| !v.is_null()) {
-            self.push_embedded_error(err_val, out);
+            self.push_embedded_error(err_val, active_secret, out);
             return;
         }
         if event_name.as_deref() == Some("error") {
-            self.push_embedded_error(&value, out);
+            self.push_embedded_error(&value, active_secret, out);
+            return;
+        }
+        if at_eof {
+            // EOF 尾部未遇 [DONE] 的普通 chunk 不再补发事件，统一落入 stream_disconnected。
             return;
         }
 
@@ -535,6 +422,7 @@ impl SseDecoder {
     fn push_embedded_error(
         &mut self,
         err_val: &Value,
+        active_secret: Option<&SecretString>,
         out: &mut VecDeque<Result<ModelStreamEvent, CoreError>>,
     ) {
         self.errored = true;
@@ -568,18 +456,54 @@ impl SseDecoder {
 
         out.push_back(Err(CoreError::Provider {
             code: code.or(kind),
-            message: redact_tokens(&raw_msg),
+            message: redact_message(&raw_msg, active_secret),
             retryable,
             status_code,
         }));
     }
 }
 
-fn value_to_code_string(v: &Value) -> Option<String> {
-    match v {
-        Value::String(s) if !s.is_empty() => Some(s.clone()),
-        Value::Number(n) => Some(n.to_string()),
-        _ => None,
+impl SseEventDecoder for SseDecoder {
+    fn push_bytes(
+        &mut self,
+        chunk: &[u8],
+        active_secret: Option<&SecretString>,
+        out: &mut VecDeque<Result<ModelStreamEvent, CoreError>>,
+    ) {
+        if self.errored || self.seen_done || chunk.is_empty() {
+            return;
+        }
+        self.framer.push_chunk(chunk);
+        while !self.errored && !self.seen_done {
+            match self.framer.next_frame() {
+                Ok(Some(frame)) => self.dispatch_frame(frame, false, active_secret, out),
+                Ok(None) => break,
+                Err(_) => {
+                    self.errored = true;
+                    out.push_back(Err(invalid_utf8_error("OpenAI Chat Completions")));
+                    break;
+                }
+            }
+        }
+    }
+
+    fn finish_eof(
+        &mut self,
+        active_secret: Option<&SecretString>,
+        out: &mut VecDeque<Result<ModelStreamEvent, CoreError>>,
+    ) {
+        if self.errored || self.seen_done {
+            return;
+        }
+        if let Some(frame) = self.framer.finish_eof() {
+            self.dispatch_frame(frame, true, active_secret, out);
+        }
+        if !self.errored && !self.seen_done {
+            self.errored = true;
+            out.push_back(Err(stream_disconnected_error(
+                "OpenAI Chat Completions SSE 流在收到 [DONE] 前中断",
+            )));
+        }
     }
 }
 
@@ -637,9 +561,10 @@ mod tests {
 
     use agent_core::{
         ContentBlock, CoreError, ImageSource, Message, ModelRequest, ModelStreamEvent,
-        PartialUsage, ResponseAccumulator, Role, StopReason, StreamBlockDelta, StreamBlockKind,
-        ToolResultContent,
+        PartialUsage, ResponseAccumulator, Role, SecretString, StopReason, StreamBlockDelta,
+        StreamBlockKind, ToolResultContent,
     };
+    use provider_common::SseEventDecoder;
     use serde::Deserialize;
     use serde_json::{Value, json};
 
@@ -647,21 +572,29 @@ mod tests {
     use crate::OpenAiChatConfig;
     use crate::encode::encode_request;
 
-    fn decode_in_chunks(raw: &[u8], chunk_size: usize) -> Vec<Result<ModelStreamEvent, CoreError>> {
+    fn decode_in_chunks_with_secret(
+        raw: &[u8],
+        chunk_size: usize,
+        secret: Option<SecretString>,
+    ) -> Vec<Result<ModelStreamEvent, CoreError>> {
         let mut decoder = SseDecoder::new();
         let mut queue = VecDeque::new();
         let mut items = Vec::new();
         for chunk in raw.chunks(chunk_size) {
-            decoder.push_bytes(chunk, &mut queue);
+            decoder.push_bytes(chunk, secret.as_ref(), &mut queue);
             while let Some(item) = queue.pop_front() {
                 items.push(item);
             }
         }
-        decoder.finish_eof(&mut queue);
+        decoder.finish_eof(secret.as_ref(), &mut queue);
         while let Some(item) = queue.pop_front() {
             items.push(item);
         }
         items
+    }
+
+    fn decode_in_chunks(raw: &[u8], chunk_size: usize) -> Vec<Result<ModelStreamEvent, CoreError>> {
+        decode_in_chunks_with_secret(raw, chunk_size, None)
     }
 
     #[test]
@@ -1124,5 +1057,43 @@ mod tests {
                 ..
             } if c == "stream_disconnected"
         ));
+    }
+
+    #[test]
+    fn redacts_unprefixed_active_secret_in_sse_embedded_and_plain_errors() {
+        let secret = "gw-chat-custom-opaque-7744";
+        let embedded = format!(
+            "data: {{\"error\":{{\"code\":5001,\"type\":\"authentication_error\",\"message\":\"invalid key {secret} and Bearer tok_88失败原因\"}}}}\n\n"
+        );
+        let err =
+            decode_in_chunks_with_secret(embedded.as_bytes(), 11, Some(SecretString::new(secret)))
+                .into_iter()
+                .find_map(Result::err)
+                .expect("内嵌 error 必须返回 Err");
+        match err {
+            CoreError::Provider {
+                code,
+                message,
+                retryable,
+                ..
+            } => {
+                assert_eq!(code.as_deref(), Some("5001"));
+                assert!(!retryable);
+                assert!(!message.contains(secret), "残留自定义密钥：{message}");
+                assert!(!message.contains("tok_88"));
+                assert!(message.contains("失败原因"));
+                assert!(message.contains("[REDACTED]"));
+            }
+            other => panic!("预期 Provider 错误，实际：{other:?}"),
+        }
+
+        let plain_eof = format!("event: error\ndata: denied custom secret {secret}");
+        let plain_err =
+            decode_in_chunks_with_secret(plain_eof.as_bytes(), 7, Some(SecretString::new(secret)))
+                .into_iter()
+                .find_map(Result::err)
+                .expect("EOF 纯文本 error 必须返回 Err");
+        assert!(!format!("{plain_err}").contains(secret));
+        assert!(format!("{plain_err}").contains("[REDACTED]"));
     }
 }
