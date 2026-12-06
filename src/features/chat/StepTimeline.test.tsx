@@ -989,4 +989,69 @@ describe("StepTimeline", () => {
     expect(detail).toHaveTextContent("耗时 首字 420ms · 模型 1.4s · 整步 1.9s · 100.0 tok/s");
     expect(detail).toHaveTextContent("Token ↑1,240 ↓100 · 缓存读 800 · 缓存写 120 · 推理 45");
   });
+
+  it("T-038 ModelRow 展开模型步详情完整呈现停止原因与 UsageDetail，空白 model 回退未知且步头不渲染空模型元素", async () => {
+    const modelStep: TimelineStep = {
+      id: "r-model:step:0",
+      stepIndex: 0,
+      model: "claude-sonnet-4-5-20250929",
+      durationMs: 1400,
+      firstTokenMs: 360,
+      modelDurationMs: 1360,
+      stopReason: { kind: "end_turn" },
+      usage: {
+        inputTokens: 1240,
+        outputTokens: 100,
+        cacheReadTokens: 600,
+        cacheCreationTokens: 80,
+        reasoningTokens: 20,
+      },
+      toolCalls: [],
+      status: "completed",
+    };
+    const blankModelStep: TimelineStep = {
+      id: "r-model:step:1",
+      stepIndex: 1,
+      model: "   ",
+      durationMs: 500,
+      stopReason: { kind: "other", value: "custom_stop" },
+      toolCalls: [],
+      status: "completed",
+    };
+
+    render(
+      <StepTimeline
+        status="completed"
+        steps={[modelStep, blankModelStep]}
+        summary="已完成 2 步 · 1.9s · ↑1,240 ↓100"
+      />,
+    );
+    await userEvent.click(screen.getByRole("button", { name: /已完成 2 步 · 1\.9s · ↑1,240 ↓100/ }));
+
+    // 第 1 步（有模型）：点开步头再点开“模型响应”，断言“模型步详情”内模型行不重复，且呈现停止原因与 UsageDetail 全量字段。
+    const step1Header = screen.getByRole("button", {
+      name: "第 1 步 claude-sonnet-4-5-20250929 首字 360ms · 100.0 tok/s · ↑1,240 ↓100",
+    });
+    const step1Item = step1Header.closest("[data-timeline-step]") as HTMLElement;
+    await userEvent.click(step1Header);
+    await userEvent.click(within(step1Item).getByRole("button", { name: /^模型响应 claude-sonnet-4-5-20250929/ }));
+    const modelDetail1 = within(step1Item).getByRole("region", { name: "模型步详情" });
+    expect(within(modelDetail1).getAllByText(/^模型 /)).toHaveLength(1);
+    expect(modelDetail1).toHaveTextContent("模型 claude-sonnet-4-5-20250929");
+    expect(modelDetail1).toHaveTextContent("停止原因 end_turn");
+    expect(modelDetail1).toHaveTextContent("耗时 首字 360ms · 模型 1.4s · 整步 1.4s · 100.0 tok/s");
+    expect(modelDetail1).toHaveTextContent("Token ↑1,240 ↓100 · 缓存读 600 · 缓存写 80 · 推理 20");
+
+    // 第 2 步（纯空白 model）：步头不渲染 [data-step-model] 且按钮无障碍名称无多余空白；模型步详情回退“模型 未知”。
+    const step2Header = screen.getByRole("button", { name: "第 2 步 500ms" });
+    expect(step2Header.querySelector("[data-step-model]")).toBeNull();
+    const step2Item = step2Header.closest("[data-timeline-step]") as HTMLElement;
+    await userEvent.click(step2Header);
+    await userEvent.click(within(step2Item).getByRole("button", { name: /^模型响应/ }));
+    const modelDetail2 = within(step2Item).getByRole("region", { name: "模型步详情" });
+    expect(within(modelDetail2).getAllByText(/^模型 /)).toHaveLength(1);
+    expect(modelDetail2).toHaveTextContent("模型 未知");
+    expect(modelDetail2).toHaveTextContent("停止原因 other custom_stop");
+    expect(modelDetail2).toHaveTextContent("耗时 整步 500ms");
+  });
 });

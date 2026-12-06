@@ -655,6 +655,31 @@ describe("T-036 按步文本归并、步头格式化、收尾步判定、审批�
       "第 1 步 · claude-sonnet-4-5-20250929 · 首字 420ms · 100.0 tok/s · ↑1,240 ↓100",
     );
 
+    // 单侧缺失边界：仅存在 firstTokenMs（0 输出无速率）或仅存在速率（无 TTFT）时均不得回落拼接整步 durationMs。
+    expect(
+      formatStepMetrics({
+        id: "r:step:only-ttft",
+        stepIndex: 0,
+        firstTokenMs: 200,
+        modelDurationMs: 500,
+        durationMs: 1500,
+        usage: { inputTokens: 80, outputTokens: 0 },
+        toolCalls: [],
+        status: "cancelled",
+      }),
+    ).toBe("首字 200ms · ↑80 ↓0");
+    expect(
+      formatStepMetrics({
+        id: "r:step:only-rate",
+        stepIndex: 0,
+        modelDurationMs: 1000,
+        durationMs: 1500,
+        usage: { inputTokens: 80, outputTokens: 50 },
+        toolCalls: [],
+        status: "completed",
+      }),
+    ).toBe("50.0 tok/s · ↑80 ↓50");
+
     // 缺少 firstTokenMs 与 tok/s 时回落展示 durationMs（兼容无新计时字段或模型阶段前中止）。
     expect(
       formatStepHeader(1, {
