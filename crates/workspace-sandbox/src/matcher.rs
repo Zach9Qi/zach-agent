@@ -52,22 +52,10 @@ enum PathRoot {
     WindowsDrive(char),
 }
 
-fn strip_verbatim_prefix_for_glob(raw: &str) -> &str {
-    if let Some(rest) = raw.strip_prefix(r"\\?\") {
-        let bytes = rest.as_bytes();
-        if bytes.len() >= 3
-            && bytes[0].is_ascii_alphabetic()
-            && bytes[1] == b':'
-            && (bytes[2] == b'\\' || bytes[2] == b'/')
-        {
-            return rest;
-        }
-    }
-    raw
-}
+use crate::path::strip_windows_verbatim_drive_prefix;
 
 fn parse_path_root_and_segments(raw: &str) -> (PathRoot, Vec<String>) {
-    let cleaned = strip_verbatim_prefix_for_glob(raw);
+    let cleaned = strip_windows_verbatim_drive_prefix(raw);
     let replaced = cleaned.replace('\\', "/");
     let bytes = replaced.as_bytes();
 

@@ -13,12 +13,12 @@ use std::sync::{Arc, Mutex};
 
 use agent_core::{BoxFuture, CoreError, Hook, RiskLevel, Tool, ToolCallContext, ToolHookDecision};
 use approval_policy::{
-    ApprovalPolicyEngine, PathCheckOutcome, PolicyConfig, PolicyEffect, PolicyError,
+    ApprovalPolicyEngine, PathCheckOutcome, PathToolSpec, PolicyConfig, PolicyEffect, PolicyError,
     PolicyEvaluation, PolicyRule, RuleMatcher, SimpleCommand, WorkspaceBoundary,
 };
 use tool_fs::{
     FsSandboxConfig, OutsidePolicy as FsOutsidePolicy, TOOL_FILE_EDIT, TOOL_FILE_LIST,
-    TOOL_FILE_READ, TOOL_FILE_WRITE, builtin_fs_tools, fs_path_tool_specs,
+    TOOL_FILE_READ, TOOL_FILE_WRITE, builtin_fs_tools,
 };
 use tool_terminal::{
     OutsidePolicy as TerminalOutsidePolicy, TERMINAL_TOOL_NAME as TOOL_TERMINAL_EXEC,
@@ -54,6 +54,16 @@ pub enum SafeCommandPrefix {
     BunTest,
     BunRunLint,
     BunRunTypecheck,
+}
+
+/// 临时承接内置文件工具的 `PathToolSpec` 构造（T-047 落地 `Tool::policy_metadata()` 后整体移除）。
+fn fs_path_tool_specs() -> Vec<PathToolSpec> {
+    vec![
+        PathToolSpec::required(TOOL_FILE_READ, ["path"]),
+        PathToolSpec::required(TOOL_FILE_WRITE, ["path"]),
+        PathToolSpec::required(TOOL_FILE_EDIT, ["path"]),
+        PathToolSpec::required(TOOL_FILE_LIST, ["path"]),
+    ]
 }
 
 /// 构造绑定工作区的默认不可变策略配置（允许注入测试用附加基线规则）。
@@ -220,7 +230,7 @@ pub fn build_workspace_tools_and_engine_with_policy(
     let fs_config = FsSandboxConfig::new(canonical_workspace_root)
         .with_denied_path_patterns(policy.denied_path_patterns.iter().cloned())
         .with_outside_workspace(FsOutsidePolicy::AllowViaApprovalGate);
-    let mut tools = builtin_fs_tools(fs_config).map_err(map_policy_err)?;
+    let mut tools = builtin_fs_tools(fs_config).map_err(|err| map_policy_err(err.into()))?;
 
     let terminal_config = TerminalConfig::new(canonical_workspace_root)
         .with_denied_path_patterns(policy.denied_path_patterns.iter().cloned())

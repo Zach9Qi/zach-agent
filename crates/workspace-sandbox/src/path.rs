@@ -14,17 +14,19 @@ use std::fs;
 use std::io::ErrorKind;
 use std::path::{Component, Path, PathBuf};
 
-use crate::model::PolicyError;
+use crate::error::SandboxError;
 
 /// 原始路径或边界校验的违规原因分类。
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum PathViolation {
     /// 缺失必需路径参数或参数类型不是字符串。
     MissingOrInvalidType { detail: String },
-    /// 路径为空字符串。
+    /// 路径为空字符串或纯空白字符串。
     EmptyPath,
     /// 路径包含 NUL (`\0`) 字节。
     NullByte,
+    /// 路径包含非法控制字符（如 `\n`、`\r`、`\x1b` 等）。
+    ControlChar,
     /// Windows 驱动器相对路径（如 `C:foo`、`C:`）或当前盘符根相对路径（如 `\Windows`）。
     DriveRelativePath { raw: String },
     /// UNC 网络路径（如 `\\server\share\x`、`\\?\UNC\server\share\x`）。
@@ -52,6 +54,7 @@ impl PathViolation {
             Self::MissingOrInvalidType { .. }
                 | Self::EmptyPath
                 | Self::NullByte
+                | Self::ControlChar
                 | Self::DriveRelativePath { .. }
                 | Self::UncPath { .. }
                 | Self::DevicePath { .. }
@@ -66,6 +69,7 @@ impl PathViolation {
             Self::MissingOrInvalidType { detail } => format!("路径参数缺失或类型无效: {detail}"),
             Self::EmptyPath => "路径参数为空字符串".to_owned(),
             Self::NullByte => "路径参数包含非法空字符 (\\0)".to_owned(),
+            Self::ControlChar => "路径参数包含非法控制字符".to_owned(),
             Self::DriveRelativePath { raw } => {
                 format!("拒绝驱动器相对路径 `{raw}`（禁止依赖进程盘符当前目录）")
             }
@@ -166,6 +170,12 @@ fn classify_raw_path(raw: &str) -> RawPathKind<'_> {
     }
     if raw.contains('\0') {
         return RawPathKind::Invalid(PathViolation::NullByte);
+    }
+    if raw.chars().any(char::is_control) {
+        return RawPathKind::Invalid(PathViolation::ControlChar);
+    }
+    if raw.trim().is_empty() {
+        return RawPathKind::Invalid(PathViolation::EmptyPath);
     }
 
     // 1. 设备/内核对象命名空间（\\.\、//./、\??\）
@@ -437,33 +447,92 @@ impl NormalizedPathKey {
     }
 }
 
-fn strip_display_path(path: &Path) -> PathBuf {
+/// 剥离展示路径上的 Windows 盘符逐字长路径前缀 `\\?\`。
+#[must_use]
+pub fn strip_display_path(path: &Path) -> PathBuf {
     let raw = path.to_string_lossy();
     let stripped = strip_windows_verbatim_drive_prefix(&raw);
     PathBuf::from(stripped)
 }
 
-fn build_canonical_root(path: &Path) -> Result<CanonicalRoot, PolicyError> {
+/// 校验并规范化会话/运行时绑定的本地工作区根目录。
+///
+/// 统一复用 [`classify_raw_path`]：拒绝空串、纯空白、`\0`、控制字符、相对路径、驱动器相对路径、
+/// UNC 与设备命名空间路径，经 `fs::canonicalize` 核验有效目录并剥离 Windows `\\?\` 前缀，
+/// 并在规范化后二次核验防止经由符号链接逃逸到网络共享或设备命名空间。
+pub fn canonicalize_workspace_root(raw: &str) -> Result<String, SandboxError> {
+    let invalid = |reason: String| SandboxError::InvalidWorkspaceRoot {
+        path: PathBuf::from(raw),
+        reason,
+    };
+
+    let candidate = match classify_raw_path(raw) {
+        RawPathKind::Invalid(violation) => return Err(invalid(violation.reason())),
+        RawPathKind::WindowsAbsolute(abs) => {
+            if cfg!(windows) {
+                abs
+            } else {
+                return Err(invalid("工作区路径必须是当前操作系统的绝对路径".to_owned()));
+            }
+        }
+        RawPathKind::UnixAbsolute(abs) => {
+            if cfg!(windows) {
+                return Err(invalid(
+                    "Windows 下工作区路径必须包含盘符绝对路径".to_owned(),
+                ));
+            }
+            abs
+        }
+        RawPathKind::Relative(_) => {
+            return Err(invalid(
+                "工作区路径必须是绝对路径，不支持相对路径".to_owned(),
+            ));
+        }
+    };
+
+    let canonical = fs::canonicalize(Path::new(candidate))
+        .map_err(|err| invalid(format!("工作区目录不存在或无法访问: {err}")))?;
+    if !canonical.is_dir() {
+        return Err(invalid("所选工作区路径不是有效目录".to_owned()));
+    }
+    let canon_str = canonical
+        .to_str()
+        .ok_or_else(|| invalid("工作区路径包含无效 UTF-8 字符".to_owned()))?;
+    let stripped = strip_windows_verbatim_drive_prefix(canon_str);
+    let post_ok = match classify_raw_path(stripped) {
+        RawPathKind::WindowsAbsolute(_) => cfg!(windows),
+        RawPathKind::UnixAbsolute(_) => !cfg!(windows),
+        RawPathKind::Invalid(_) | RawPathKind::Relative(_) => false,
+    };
+    if !post_ok {
+        return Err(invalid(
+            "规范化后的工作区路径落在不受支持的网络或设备命名空间内".to_owned(),
+        ));
+    }
+    Ok(stripped.to_owned())
+}
+
+fn build_canonical_root(path: &Path) -> Result<CanonicalRoot, SandboxError> {
     let raw = path.to_string_lossy();
-    if raw.is_empty() || raw.contains('\0') {
-        return Err(PolicyError::InvalidWorkspaceRoot {
+    if raw.trim().is_empty() || raw.contains('\0') || raw.chars().any(char::is_control) {
+        return Err(SandboxError::InvalidWorkspaceRoot {
             path: path.to_path_buf(),
-            reason: "工作区路径为空或包含空字符".to_owned(),
+            reason: "工作区路径为空、包含空字符或控制字符".to_owned(),
         });
     }
-    let canonical = fs::canonicalize(path).map_err(|err| PolicyError::InvalidWorkspaceRoot {
+    let canonical = fs::canonicalize(path).map_err(|err| SandboxError::InvalidWorkspaceRoot {
         path: path.to_path_buf(),
         reason: format!("无法规范化目录: {err}"),
     })?;
     if !canonical.is_dir() {
-        return Err(PolicyError::InvalidWorkspaceRoot {
+        return Err(SandboxError::InvalidWorkspaceRoot {
             path: path.to_path_buf(),
             reason: "目标路径不是目录".to_owned(),
         });
     }
     let display = strip_display_path(&canonical);
     let match_key = NormalizedPathKey::from_canonical_path(&canonical).map_err(|reason| {
-        PolicyError::InvalidWorkspaceRoot {
+        SandboxError::InvalidWorkspaceRoot {
             path: path.to_path_buf(),
             reason,
         }
@@ -488,7 +557,7 @@ impl WorkspacePathValidator {
     pub fn new(
         workspace_root: impl AsRef<Path>,
         extra_allowed_roots: impl IntoIterator<Item = PathBuf>,
-    ) -> Result<Self, PolicyError> {
+    ) -> Result<Self, SandboxError> {
         let workspace_root = build_canonical_root(workspace_root.as_ref())?;
         let mut extras = Vec::new();
         let mut extra_displays = Vec::new();
@@ -820,7 +889,8 @@ mod tests {
 
     use super::{
         PathCheckOutcome, PathViolation, WindowsLexicalOutcome, WorkspacePathValidator,
-        strip_windows_verbatim_drive_prefix, validate_windows_path_lexical,
+        canonicalize_workspace_root, strip_windows_verbatim_drive_prefix,
+        validate_windows_path_lexical,
     };
 
     #[test]
@@ -925,9 +995,27 @@ mod tests {
             PathCheckOutcome::Violation(PathViolation::EmptyPath)
         ));
         assert!(matches!(
+            validator.validate("   \t  "),
+            PathCheckOutcome::Violation(PathViolation::ControlChar)
+        ));
+        assert!(matches!(
+            validator.validate("   "),
+            PathCheckOutcome::Violation(PathViolation::EmptyPath)
+        ));
+        assert!(matches!(
             validator.validate("src/a\0b.rs"),
             PathCheckOutcome::Violation(PathViolation::NullByte)
         ));
+        assert!(matches!(
+            validator.validate("src/a\nb.rs"),
+            PathCheckOutcome::Violation(PathViolation::ControlChar)
+        ));
+        assert!(matches!(
+            validator.validate("src/a\x1bb.rs"),
+            PathCheckOutcome::Violation(PathViolation::ControlChar)
+        ));
+        assert!(PathViolation::EmptyPath.is_hard_deny());
+        assert!(PathViolation::ControlChar.is_hard_deny());
         assert!(matches!(
             validator.validate("C:rel.txt"),
             PathCheckOutcome::Violation(PathViolation::DriveRelativePath { .. })
@@ -944,6 +1032,33 @@ mod tests {
             validator.validate(r"\\.\PhysicalDrive0"),
             PathCheckOutcome::Violation(PathViolation::DevicePath { .. })
         ));
+    }
+
+    #[test]
+    fn canonicalize_workspace_root_rejects_blank_control_relative_and_accepts_dir() {
+        let temp = TempDir::new().expect("创建临时目录失败");
+        let file = temp.path().join("file.txt");
+        fs::write(&file, "x").expect("写入文件失败");
+        for bad in [
+            "",
+            "   ",
+            "relative/dir",
+            "/tmp/has\0nul",
+            "/tmp/has\nnewline",
+            "C:rel",
+            r"\\server\share\repo",
+            r"\\.\PhysicalDrive0",
+            file.to_str().expect("UTF-8 路径"),
+        ] {
+            assert!(
+                canonicalize_workspace_root(bad).is_err(),
+                "非法工作区根 `{bad}` 必须被拒绝"
+            );
+        }
+
+        let ok = canonicalize_workspace_root(temp.path().to_str().expect("UTF-8 路径"))
+            .expect("合法临时目录应通过规范化");
+        assert!(!ok.starts_with(r"\\?\"));
     }
 
     #[test]

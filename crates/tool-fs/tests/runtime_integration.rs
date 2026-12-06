@@ -25,15 +25,25 @@ use agent_core::{
     StreamBlockDelta, StreamBlockKind, TurnRequest,
 };
 use approval_policy::{
-    ApprovalPolicyEngine, PolicyConfig, PolicyEffect, PolicyRule, RuleMatcher, WorkspaceBoundary,
+    ApprovalPolicyEngine, PathToolSpec, PolicyConfig, PolicyEffect, PolicyRule, RuleMatcher,
+    WorkspaceBoundary,
 };
 use futures_core::Stream;
 use serde_json::{Value, json};
 use tempfile::TempDir;
 use tool_fs::{
     FsSandboxConfig, OutsidePolicy, TOOL_FILE_EDIT, TOOL_FILE_LIST, TOOL_FILE_READ,
-    TOOL_FILE_WRITE, builtin_fs_tools, fs_path_tool_specs,
+    TOOL_FILE_WRITE, builtin_fs_tools,
 };
+
+fn fs_path_tool_specs() -> Vec<PathToolSpec> {
+    vec![
+        PathToolSpec::required(TOOL_FILE_READ, ["path"]),
+        PathToolSpec::required(TOOL_FILE_WRITE, ["path"]),
+        PathToolSpec::required(TOOL_FILE_EDIT, ["path"]),
+        PathToolSpec::required(TOOL_FILE_LIST, ["path"]),
+    ]
+}
 
 struct VecModelStream {
     events: VecDeque<Result<ModelStreamEvent, CoreError>>,

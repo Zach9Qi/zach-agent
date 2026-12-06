@@ -22,6 +22,7 @@ provider-anthropic = { path = "../crates/provider-anthropic" }
 provider-openai-chat = { path = "../crates/provider-openai-chat" }
 provider-openai-responses = { path = "../crates/provider-openai-responses" }
 reqwest = { version = "0.13.5", default-features = false, features = ["json", "stream", "native-tls", "http2", "charset", "system-proxy"] }
+security-redact = { path = "../crates/security-redact" }
 serde = { version = "1.0.229", features = ["derive"] }
 serde_json = "1.0.154"
 storage-sqlite = { path = "../crates/storage-sqlite" }
@@ -31,6 +32,7 @@ tauri-plugin-opener = "2"
 tokio = { version = "1.54.1", features = ["rt", "sync", "time", "macros"] }
 tool-fs = { path = "../crates/tool-fs" }
 tool-terminal = { path = "../crates/tool-terminal" }
+workspace-sandbox = { path = "../crates/workspace-sandbox" }
 
 # Linux 选 zbus 纯 Rust Secret Service + crypto-rust，避免依赖 libdbus 开发包，无头 CI 也能编译。
 [target.'cfg(target_os = "linux")'.dependencies]

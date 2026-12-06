@@ -772,29 +772,35 @@ pub struct ToolOutputDto {
 }
 
 impl ToolOutputDto {
-    /// 先按 Trace 落盘规则脱敏，再转换为传输 DTO；任何工具输出出 Rust 前都必须经过这里。
+    /// 先按 `security-redact` 统一规则脱敏，再转换为传输 DTO；任何工具输出出 Rust 前都必须经过这里。
     #[must_use]
     pub fn redacted(output: &ToolOutput) -> Self {
-        let cleaned = storage_sqlite::redact_tool_output(output);
         Self {
-            content: cleaned
+            content: output
                 .content
-                .into_iter()
+                .iter()
                 .map(|item| match item {
-                    ToolResultContent::Text(text) => ToolResultContentDto::Text { text },
+                    ToolResultContent::Text(text) => ToolResultContentDto::Text {
+                        text: security_redact::redact_text(text),
+                    },
                     ToolResultContent::Image(ImageSource::Base64 { media_type, data }) => {
                         ToolResultContentDto::Image {
-                            source: ImageSourceDto::Base64 { media_type, data },
+                            source: ImageSourceDto::Base64 {
+                                media_type: media_type.clone(),
+                                data: data.clone(),
+                            },
                         }
                     }
                     ToolResultContent::Image(ImageSource::Url { url }) => {
                         ToolResultContentDto::Image {
-                            source: ImageSourceDto::Url { url },
+                            source: ImageSourceDto::Url {
+                                url: security_redact::redact_url(url),
+                            },
                         }
                     }
                 })
                 .collect(),
-            is_error: cleaned.is_error,
+            is_error: output.is_error,
         }
     }
 }
@@ -864,9 +870,9 @@ pub struct TraceStepDto {
     pub status: TraceStepStatusDto,
 }
 
-/// 复用 `storage_sqlite` 的文本脱敏规则，保证流式推送、历史投影与落盘口径一致。
+/// 复用 `security-redact` 的文本脱敏规则，保证流式推送、历史投影与落盘口径一致。
 fn redact_text_shared(input: &str) -> String {
-    storage_sqlite::redact_text(input)
+    security_redact::redact_text(input)
 }
 
 /// 面向前端的稳定错误码枚举。
@@ -1116,7 +1122,7 @@ pub enum ChatStreamEvent {
         #[serde(default, skip_serializing_if = "Option::is_none")]
         stop_reason: Option<StopReasonDto>,
     },
-    /// 入参已经 `storage_sqlite::redact_tool_arguments` 脱敏。
+    /// 入参已经 `security_redact::redact_json_value` 脱敏。
     ToolCallStarted {
         step_index: u32,
         tool_use_id: String,
@@ -1147,7 +1153,7 @@ pub enum ChatStreamEvent {
         channel: ToolOutputChannelDto,
         text: String,
     },
-    /// 输出已经 `storage_sqlite::redact_tool_output` 脱敏；`durationMs` 仅计工具执行耗时。
+    /// 输出已经 `ToolOutputDto::redacted` 脱敏；`durationMs` 仅计工具执行耗时。
     ToolCallFinished {
         step_index: u32,
         tool_use_id: String,
@@ -1197,7 +1203,7 @@ pub struct ChatStreamEnvelope {
 ///   严禁透传 `response.content` 及任何 `ReasoningOpaque`/`signature`/`payload`/`item_id`/`data`；
 /// - `RedactedThinking` 块开启只投影为 `redacted_thinking { stepIndex, blockIndex }` 位置提示，
 ///   丢弃 `opaque`（`protocol`/`payload`/`item_id`）全部字段；
-/// - 工具入参与输出在投影时经 `storage_sqlite::redact_*` 脱敏，与 Trace 落盘规则一致。
+/// - 工具入参与输出在投影时经 `security-redact` 脱敏，与 Trace 落盘规则一致。
 #[must_use]
 pub fn project_agent_event(event: &AgentEvent) -> Option<ChatStreamEvent> {
     match event {
@@ -1303,7 +1309,7 @@ pub fn project_agent_event(event: &AgentEvent) -> Option<ChatStreamEvent> {
             step_index: *step_index,
             tool_use_id: tool_use_id.clone(),
             tool_name: tool_name.clone(),
-            arguments: storage_sqlite::redact_tool_arguments(arguments),
+            arguments: security_redact::redact_json_value(arguments),
         }),
         AgentEvent::ToolCallFinished {
             step_index,
@@ -1341,8 +1347,8 @@ pub fn project_agent_event(event: &AgentEvent) -> Option<ChatStreamEvent> {
             step_index: request.step_index,
             tool_use_id: request.tool_use_id.clone(),
             tool_name: request.tool_name.clone(),
-            arguments: redact_approval_arguments(&request.arguments),
-            reason: redact_sensitive_text(&storage_sqlite::redact_text(&request.reason)),
+            arguments: security_redact::redact_json_value(&request.arguments),
+            reason: security_redact::redact_text(&request.reason),
             risk_level: ApprovalRiskLevelDto::from(request.risk_level),
         }),
         AgentEvent::ApprovalResolved {
@@ -1355,9 +1361,7 @@ pub fn project_agent_event(event: &AgentEvent) -> Option<ChatStreamEvent> {
             step_index: *step_index,
             tool_use_id: tool_use_id.clone(),
             approved: *approved,
-            reason: reason
-                .as_deref()
-                .map(|text| redact_sensitive_text(&storage_sqlite::redact_text(text))),
+            reason: reason.as_deref().map(security_redact::redact_text),
         }),
         AgentEvent::ModelStream { .. } | AgentEvent::RunFinished { .. } => None,
         // 增量须先经有状态 `ToolOutputLineRedactor` 行缓冲脱敏才能下发（runtime.rs 拦截处理），
@@ -1372,32 +1376,10 @@ pub(crate) fn non_blank_model(model: Option<&str>) -> Option<String> {
         .map(str::to_owned)
 }
 
-fn redact_value_sensitive_strings(value: &mut Value) {
-    match value {
-        Value::String(text) => {
-            *text = redact_sensitive_text(text);
-        }
-        Value::Array(items) => {
-            for item in items {
-                redact_value_sensitive_strings(item);
-            }
-        }
-        Value::Object(map) => {
-            for val in map.values_mut() {
-                redact_value_sensitive_strings(val);
-            }
-        }
-        Value::Null | Value::Bool(_) | Value::Number(_) => {}
-    }
-}
+/// 复用全仓唯一脱敏入口 `security_redact::redact_text`，保持既有公开符号名称不变。
+pub use security_redact::redact_text as redact_sensitive_text;
 
-fn redact_approval_arguments(arguments: &Value) -> Value {
-    let mut cleaned = storage_sqlite::redact_tool_arguments(arguments);
-    redact_value_sensitive_strings(&mut cleaned);
-    cleaned
-}
-
-/// 将 `CoreError` 映射为结构化 `IpcError`，并在传输边界执行二次密钥擦除。
+/// 将 `CoreError` 映射为结构化 `IpcError`，并在传输边界执行统一凭据脱敏。
 #[must_use]
 pub fn to_ipc_error(err: &CoreError) -> IpcError {
     match err {
@@ -1431,199 +1413,4 @@ pub fn to_ipc_error(err: &CoreError) -> IpcError {
             retryable: false,
         },
     }
-}
-
-/// 二次擦除文本中可能残留的 `sk-`、`Bearer `、`x-api-key`、`authorization` 等敏感片段。
-#[must_use]
-pub fn redact_sensitive_text(input: &str) -> String {
-    let mut result = redact_sk_tokens(input);
-    // 先擦除带键值前缀（允许引号包裹键名与冒号/等号间带空白，以及 `Authorization: Bearer/Basic "..."`），
-    // 再擦除独立 `Bearer <token>` / `Bearer "<token>"`。
-    result = redact_key_value_secret(&result, "authorization", true);
-    result = redact_key_value_secret(&result, "x-api-key", false);
-    result = redact_bearer_secret(&result);
-    result
-}
-
-fn is_sk_token_char(b: u8) -> bool {
-    b.is_ascii_alphanumeric() || matches!(b, b'-' | b'_' | b'.')
-}
-
-fn redact_sk_tokens(input: &str) -> String {
-    let bytes = input.as_bytes();
-    let mut out = String::with_capacity(input.len());
-    let mut i = 0;
-    while i < bytes.len() {
-        let boundary_ok = i == 0 || !bytes[i - 1].is_ascii_alphanumeric();
-        if boundary_ok && bytes[i..].starts_with(b"sk-") {
-            let mut end = i + 3;
-            while end < bytes.len() && is_sk_token_char(bytes[end]) {
-                end += 1;
-            }
-            if end - (i + 3) >= 6 {
-                out.push_str("[REDACTED]");
-                i = end;
-                continue;
-            }
-        }
-        let Some(ch) = input[i..].chars().next() else {
-            break;
-        };
-        out.push(ch);
-        i += ch.len_utf8();
-    }
-    out
-}
-
-/// 擦除位于 `i` 处的带引号值或非引号令牌，返回消费后的新字节位置。
-fn consume_secret_value(bytes: &[u8], mut i: usize, out: &mut String) -> usize {
-    // 叠加在 storage_sqlite::redact_text 之后时可能直接遇到已脱敏占位，整体跳过避免残留末尾 `]`。
-    if bytes[i..].starts_with(b"[REDACTED]") {
-        out.push_str("[REDACTED]");
-        return i + b"[REDACTED]".len();
-    }
-    if i < bytes.len() && matches!(bytes[i], b'"' | b'\'') {
-        let quote = bytes[i];
-        out.push(quote as char);
-        i += 1;
-        let start = i;
-        while i < bytes.len() && bytes[i] != quote {
-            if bytes[i] == b'\\' && i + 1 < bytes.len() {
-                i += 2;
-            } else {
-                i += 1;
-            }
-        }
-        if i > start {
-            out.push_str("[REDACTED]");
-        }
-        if i < bytes.len() && bytes[i] == quote {
-            out.push(quote as char);
-            i += 1;
-        }
-        return i;
-    }
-
-    let start = i;
-    while i < bytes.len()
-        && !bytes[i].is_ascii_whitespace()
-        && !matches!(bytes[i], b'"' | b'\'' | b',' | b'}' | b')' | b']' | b';')
-    {
-        i += 1;
-    }
-    if i > start {
-        out.push_str("[REDACTED]");
-    }
-    i
-}
-
-/// 匹配 `<key> <ws>* (:|=)` 或 `("<key>"|'<key>') <ws>* (:|=)` 并返回分隔符后的字节位置。
-fn match_key_separator(lower_bytes: &[u8], i: usize, key_lower: &[u8]) -> Option<usize> {
-    let mut cursor = i;
-    if matches!(lower_bytes.get(cursor), Some(b'"' | b'\'')) {
-        let quote = lower_bytes[cursor];
-        cursor += 1;
-        if !lower_bytes[cursor..].starts_with(key_lower) {
-            return None;
-        }
-        cursor += key_lower.len();
-        if lower_bytes.get(cursor) != Some(&quote) {
-            return None;
-        }
-        cursor += 1;
-    } else {
-        let boundary_ok = i == 0 || !lower_bytes[i - 1].is_ascii_alphanumeric();
-        if !boundary_ok || !lower_bytes[cursor..].starts_with(key_lower) {
-            return None;
-        }
-        cursor += key_lower.len();
-    }
-
-    while cursor < lower_bytes.len() && matches!(lower_bytes[cursor], b' ' | b'\t') {
-        cursor += 1;
-    }
-    if matches!(lower_bytes.get(cursor), Some(b':' | b'=')) {
-        Some(cursor + 1)
-    } else {
-        None
-    }
-}
-
-fn redact_key_value_secret(input: &str, key_lower: &str, is_auth_header: bool) -> String {
-    // 仅转换 ASCII 大小写，保证与原串字节长度和 UTF-8 字符边界严格一致。
-    let lower = input.to_ascii_lowercase();
-    let lower_bytes = lower.as_bytes();
-    let bytes = input.as_bytes();
-    let key_bytes = key_lower.as_bytes();
-
-    let mut out = String::with_capacity(input.len());
-    let mut i = 0;
-    while i < bytes.len() {
-        if let Some(after_sep) = match_key_separator(lower_bytes, i, key_bytes) {
-            out.push_str(&input[i..after_sep]);
-            i = after_sep;
-            while i < bytes.len() && matches!(bytes[i], b' ' | b'\t') {
-                out.push(bytes[i] as char);
-                i += 1;
-            }
-
-            // `authorization: Bearer <val>` / `authorization: Basic <val>`（含引号包裹值）跳过方案名后再擦除值段。
-            if is_auth_header
-                && (lower_bytes[i..].starts_with(b"bearer ")
-                    || lower_bytes[i..].starts_with(b"bearer\t")
-                    || lower_bytes[i..].starts_with(b"basic ")
-                    || lower_bytes[i..].starts_with(b"basic\t"))
-            {
-                let scheme_len = if lower_bytes[i..].starts_with(b"bearer") {
-                    7
-                } else {
-                    6
-                };
-                i += scheme_len;
-                while i < bytes.len() && matches!(bytes[i], b' ' | b'\t') {
-                    i += 1;
-                }
-            }
-
-            i = consume_secret_value(bytes, i, &mut out);
-            continue;
-        }
-        let Some(ch) = input[i..].chars().next() else {
-            break;
-        };
-        out.push(ch);
-        i += ch.len_utf8();
-    }
-    out
-}
-
-fn redact_bearer_secret(input: &str) -> String {
-    let lower = input.to_ascii_lowercase();
-    let lower_bytes = lower.as_bytes();
-    let bytes = input.as_bytes();
-
-    let mut out = String::with_capacity(input.len());
-    let mut i = 0;
-    while i < bytes.len() {
-        let boundary_ok = i == 0 || !bytes[i - 1].is_ascii_alphanumeric();
-        if boundary_ok
-            && (lower_bytes[i..].starts_with(b"bearer ")
-                || lower_bytes[i..].starts_with(b"bearer\t"))
-        {
-            out.push_str(&input[i..i + 7]);
-            i += 7;
-            while i < bytes.len() && matches!(bytes[i], b' ' | b'\t') {
-                out.push(bytes[i] as char);
-                i += 1;
-            }
-            i = consume_secret_value(bytes, i, &mut out);
-            continue;
-        }
-        let Some(ch) = input[i..].chars().next() else {
-            break;
-        };
-        out.push(ch);
-        i += ch.len_utf8();
-    }
-    out
 }

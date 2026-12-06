@@ -2,12 +2,12 @@
 
 use std::ffi::OsString;
 use std::fs;
-use std::path::{Path, PathBuf};
+use std::path::PathBuf;
 
-use approval_policy::{
-    PathCheckOutcome, PathViolation, PolicyError, WorkspacePathValidator, is_absolute_path_pattern,
-    is_unanchored_glob_pattern, path_glob_match, path_glob_match_unanchored,
-    strip_windows_verbatim_drive_prefix,
+use approval_policy::PolicyError;
+use workspace_sandbox::{
+    PathCheckOutcome, PathViolation, WorkspacePathValidator, apply_denied_path_patterns,
+    find_denied_path_pattern, strip_display_path,
 };
 
 /// 默认单次命令执行超时（30 秒）。
@@ -197,63 +197,13 @@ impl TerminalConfig {
     }
 }
 
-fn matches_inside_path_pattern(pattern: &str, relative_path: &str, resolved_path: &str) -> bool {
-    let ci = cfg!(windows);
-    if is_absolute_path_pattern(pattern) {
-        path_glob_match(pattern, resolved_path, ci)
-    } else {
-        path_glob_match(pattern, relative_path, ci)
-    }
-}
-
-fn matches_outside_path_pattern(pattern: &str, resolved_path: &str) -> bool {
-    let ci = cfg!(windows);
-    if is_absolute_path_pattern(pattern) {
-        path_glob_match(pattern, resolved_path, ci)
-    } else if is_unanchored_glob_pattern(pattern) {
-        path_glob_match_unanchored(pattern, resolved_path, ci)
-    } else {
-        false
-    }
-}
-
-fn strip_display_path(path: &Path) -> PathBuf {
-    let raw = path.to_string_lossy();
-    PathBuf::from(strip_windows_verbatim_drive_prefix(&raw))
-}
-
 fn check_outcome_against_policy(
     outcome: PathCheckOutcome,
     config: &TerminalConfig,
 ) -> Result<PathBuf, String> {
-    match outcome {
-        PathCheckOutcome::InsideWorkspace {
-            resolved_path,
-            relative_path,
-            ..
-        } => {
-            let resolved_str = resolved_path.to_string_lossy().into_owned();
-            for pat in &config.denied_path_patterns {
-                if matches_inside_path_pattern(pat, &relative_path, &resolved_str) {
-                    return Err(PathViolation::DeniedByPattern {
-                        pattern: pat.clone(),
-                        resolved: resolved_str,
-                    }
-                    .reason());
-                }
-            }
-            Ok(resolved_path)
-        }
+    match apply_denied_path_patterns(outcome, &config.denied_path_patterns) {
+        PathCheckOutcome::InsideWorkspace { resolved_path, .. } => Ok(resolved_path),
         PathCheckOutcome::Violation(PathViolation::OutsideWorkspace { resolved }) => {
-            for pat in &config.denied_path_patterns {
-                if matches_outside_path_pattern(pat, &resolved) {
-                    return Err(PathViolation::DeniedByPattern {
-                        pattern: pat.clone(),
-                        resolved,
-                    }
-                    .reason());
-                }
-            }
             match config.outside_workspace {
                 OutsidePolicy::Deny => Err(PathViolation::OutsideWorkspace { resolved }.reason()),
                 OutsidePolicy::AllowViaApprovalGate => Ok(PathBuf::from(resolved)),
@@ -274,14 +224,14 @@ pub(crate) fn resolve_and_validate_cwd(
         None => {
             let root = validator.workspace_root().to_path_buf();
             let root_str = root.to_string_lossy().into_owned();
-            for pat in &config.denied_path_patterns {
-                if matches_inside_path_pattern(pat, "", &root_str) {
-                    return Err(PathViolation::DeniedByPattern {
-                        pattern: pat.clone(),
-                        resolved: root_str,
-                    }
-                    .reason());
+            if let Some(pattern) =
+                find_denied_path_pattern(&config.denied_path_patterns, true, Some(""), &root_str)
+            {
+                return Err(PathViolation::DeniedByPattern {
+                    pattern: pattern.to_owned(),
+                    resolved: root_str,
                 }
+                .reason());
             }
             root
         }

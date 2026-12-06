@@ -4,17 +4,17 @@ use std::collections::HashSet;
 
 use agent_core::{BoxFuture, CoreError, Hook, RiskLevel, ToolCallContext, ToolHookDecision};
 use serde_json::Value;
+use workspace_sandbox::{
+    PathCheckOutcome, PathViolation, WorkspacePathValidator, apply_denied_path_patterns,
+    find_denied_path_pattern, matches_inside_path_pattern, matches_outside_path_pattern,
+    wildcard_match,
+};
 
 use crate::command::{CommandAnalysis, CommandAnalyzer};
-use crate::matcher::{
-    is_absolute_path_pattern, is_unanchored_glob_pattern, path_glob_match,
-    path_glob_match_unanchored, wildcard_match,
-};
 use crate::model::{
     DEFAULT_COMMAND_ARG_KEYS, DEFAULT_PATH_ARG_KEYS, PathArgCheck, PolicyConfig, PolicyEffect,
     PolicyError, PolicyEvaluation, PolicyRule, WorkspaceBoundary,
 };
-use crate::path::{PathCheckOutcome, PathViolation, WorkspacePathValidator};
 
 /// 基于 `allow / ask / deny` 的审批策略引擎。
 ///
@@ -146,16 +146,39 @@ impl ApprovalPolicyEngine {
             }
         }
 
-        // 显式注册命令工具附带的可选 cwd 路径参数
+        // 显式注册命令工具附带的可选 cwd 路径参数；缺省 cwd 时同步核对默认 workspace_root 是否命中禁用模式。
         for spec in &self.config.command_tools {
             if spec.tool_name != call.tool_name {
                 continue;
             }
-            if let Some(cwd_key) = &spec.optional_cwd_key
-                && has_present_non_null_arg(obj, cwd_key)
-                && checked_keys.insert(cwd_key.clone())
-            {
-                checks.push(self.check_single_path_arg(obj, cwd_key, false));
+            if let Some(cwd_key) = &spec.optional_cwd_key {
+                if has_present_non_null_arg(obj, cwd_key) && checked_keys.insert(cwd_key.clone()) {
+                    checks.push(self.check_single_path_arg(obj, cwd_key, false));
+                } else if !has_present_non_null_arg(obj, cwd_key)
+                    && !self.config.denied_path_patterns.is_empty()
+                {
+                    let root_str = self
+                        .path_validator
+                        .workspace_root()
+                        .to_string_lossy()
+                        .into_owned();
+                    if let Some(pattern) = find_denied_path_pattern(
+                        &self.config.denied_path_patterns,
+                        true,
+                        Some(""),
+                        &root_str,
+                    ) && checked_keys.insert(cwd_key.clone())
+                    {
+                        checks.push(PathArgCheck {
+                            arg_key: cwd_key.clone(),
+                            raw_value: None,
+                            outcome: PathCheckOutcome::Violation(PathViolation::DeniedByPattern {
+                                pattern: pattern.to_owned(),
+                                resolved: root_str,
+                            }),
+                        });
+                    }
+                }
             }
         }
 
@@ -219,42 +242,10 @@ impl ApprovalPolicyEngine {
             };
         };
 
-        let mut outcome = self.path_validator.validate(raw);
-
-        // 额外核对禁用路径模式（工作区内严格区分绝对/相对锚点；越界路径仅匹配绝对模式或 `**` 无锚点模式）
-        if !self.config.denied_path_patterns.is_empty() {
-            match &outcome {
-                PathCheckOutcome::InsideWorkspace {
-                    resolved_path,
-                    relative_path,
-                    ..
-                } => {
-                    let resolved_str = resolved_path.to_string_lossy().into_owned();
-                    for pat in &self.config.denied_path_patterns {
-                        if matches_inside_path_pattern(pat, relative_path, &resolved_str) {
-                            outcome = PathCheckOutcome::Violation(PathViolation::DeniedByPattern {
-                                pattern: pat.clone(),
-                                resolved: resolved_str,
-                            });
-                            break;
-                        }
-                    }
-                }
-                PathCheckOutcome::Violation(PathViolation::OutsideWorkspace { resolved }) => {
-                    let resolved_str = resolved.clone();
-                    for pat in &self.config.denied_path_patterns {
-                        if matches_outside_path_pattern(pat, &resolved_str) {
-                            outcome = PathCheckOutcome::Violation(PathViolation::DeniedByPattern {
-                                pattern: pat.clone(),
-                                resolved: resolved_str,
-                            });
-                            break;
-                        }
-                    }
-                }
-                PathCheckOutcome::Violation(_) => {}
-            }
-        }
+        let outcome = apply_denied_path_patterns(
+            self.path_validator.validate(raw),
+            &self.config.denied_path_patterns,
+        );
 
         PathArgCheck {
             arg_key: key.to_owned(),
@@ -541,26 +532,6 @@ fn rule_matches_non_command(
     true
 }
 
-fn matches_inside_path_pattern(pattern: &str, relative_path: &str, resolved_path: &str) -> bool {
-    let ci = cfg!(windows);
-    if is_absolute_path_pattern(pattern) {
-        path_glob_match(pattern, resolved_path, ci)
-    } else {
-        path_glob_match(pattern, relative_path, ci)
-    }
-}
-
-fn matches_outside_path_pattern(pattern: &str, resolved_path: &str) -> bool {
-    let ci = cfg!(windows);
-    if is_absolute_path_pattern(pattern) {
-        path_glob_match(pattern, resolved_path, ci)
-    } else if is_unanchored_glob_pattern(pattern) {
-        path_glob_match_unanchored(pattern, resolved_path, ci)
-    } else {
-        false
-    }
-}
-
 fn push_unique_id(ids: &mut Vec<String>, id: &str) {
     if !ids.iter().any(|existing| existing == id) {
         ids.push(id.to_owned());
@@ -622,6 +593,7 @@ mod tests {
     use agent_core::{RiskLevel, ToolCallContext, ToolHookDecision};
     use serde_json::{Value, json};
     use tempfile::TempDir;
+    use workspace_sandbox::{PathCheckOutcome, PathViolation};
 
     use super::ApprovalPolicyEngine;
     use crate::model::{
@@ -1087,5 +1059,58 @@ mod tests {
         let restored: PolicyConfig =
             serde_json::from_str(&json_str).expect("反序列化 PolicyConfig 应成功");
         assert_eq!(cfg, restored);
+    }
+
+    #[test]
+    fn command_tool_with_omitted_cwd_denies_when_workspace_root_matches_denied_pattern() {
+        let base = TempDir::new().expect("创建临时根失败");
+        let denied_root = base.path().join("secrets");
+        std::fs::create_dir_all(&denied_root).expect("创建 secrets 目录失败");
+        let canonical_root = workspace_sandbox::strip_display_path(
+            &std::fs::canonicalize(&denied_root).expect("规范化目录失败"),
+        )
+        .to_string_lossy()
+        .into_owned();
+
+        let config = PolicyConfig::new(&denied_root)
+            .with_command_tool(CommandToolSpec::new("exec", "command").with_optional_cwd("cwd"))
+            .with_denied_path_pattern(&canonical_root)
+            .with_rule(rule("allow-exec", "exec", PolicyEffect::Allow, "放行测试"));
+        let engine = ApprovalPolicyEngine::new(config).expect("初始化失败");
+
+        let eval = engine.evaluate(&make_call("exec", json!({ "command": "echo ok" })));
+        assert!(matches!(eval.decision, ToolHookDecision::Deny { .. }));
+        assert!(eval.path_checks.iter().any(|c| matches!(
+            c.outcome,
+            PathCheckOutcome::Violation(PathViolation::DeniedByPattern { .. })
+        )));
+    }
+
+    #[test]
+    fn blank_and_control_char_path_arguments_are_hard_denied() {
+        let temp = TempDir::new().expect("创建临时目录失败");
+        let config = PolicyConfig::new(temp.path())
+            .with_path_tool(PathToolSpec::required("read_file", ["path"]))
+            .with_rule(rule(
+                "allow-read",
+                "read_file",
+                PolicyEffect::Allow,
+                "放行工作区内读取",
+            ));
+        let engine = ApprovalPolicyEngine::new(config).expect("初始化失败");
+
+        let blank_eval = engine.evaluate(&make_call("read_file", json!({ "path": "   " })));
+        assert!(matches!(blank_eval.decision, ToolHookDecision::Deny { .. }));
+        assert!(matches!(
+            blank_eval.path_checks[0].outcome,
+            PathCheckOutcome::Violation(PathViolation::EmptyPath)
+        ));
+
+        let ctrl_eval = engine.evaluate(&make_call("read_file", json!({ "path": "src/\nfoo.rs" })));
+        assert!(matches!(ctrl_eval.decision, ToolHookDecision::Deny { .. }));
+        assert!(matches!(
+            ctrl_eval.path_checks[0].outcome,
+            PathCheckOutcome::Violation(PathViolation::ControlChar)
+        ));
     }
 }

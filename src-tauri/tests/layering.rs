@@ -526,3 +526,45 @@ fn keychain_module_has_no_filesystem_or_logging() {
     let hits = forbidden_credential_tokens(&text);
     assert!(hits.is_empty(), "{CREDENTIAL_HINT}。违规位置：{hits:?}");
 }
+
+/// 返回源码（已去注释与字符串内容）中出现 `storage_sqlite` 标识符的行号。
+fn storage_sqlite_ident_lines(source: &str) -> Vec<usize> {
+    tokens(source)
+        .into_iter()
+        .filter(|(_, t)| t == "storage_sqlite")
+        .map(|(line, _)| line)
+        .collect()
+}
+
+#[test]
+fn storage_sqlite_boundary_detection_on_samples() {
+    let bad = "use storage_sqlite::redact_text;\nlet x = storage_sqlite::REDACTED;\n";
+    assert_eq!(storage_sqlite_ident_lines(bad), vec![1, 2]);
+
+    let allowed = "\
+/// 注释中提及 storage_sqlite::SqliteStorage 不应误报。
+let note = \"storage_sqlite::redact_text\";
+use security_redact::redact_text;
+";
+    assert!(storage_sqlite_ident_lines(allowed).is_empty());
+}
+
+#[test]
+fn non_bootstrap_tauri_modules_do_not_reference_storage_sqlite() {
+    let root = src_dir();
+    let mut offending = Vec::new();
+    for file in rust_files(&root) {
+        let relative = file.strip_prefix(&root).expect("文件不在 src 下");
+        if relative == Path::new("lib.rs") {
+            continue;
+        }
+        let text = std::fs::read_to_string(&file).expect("读取源码失败");
+        for line in storage_sqlite_ident_lines(&text) {
+            offending.push(format!("{}:{line}", file.display()));
+        }
+    }
+    assert!(
+        offending.is_empty(),
+        "src-tauri 业务模块不得直接引用 storage_sqlite（仅 lib.rs 装配存储实例，脱敏改用 security_redact）：{offending:#?}"
+    );
+}
