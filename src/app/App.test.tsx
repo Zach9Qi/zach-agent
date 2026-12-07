@@ -1291,6 +1291,19 @@ describe("App 桌面工作台：跨平台窗口、设置、流式对话与多会
       "title",
       "本会话缓存命中 59%：缓存读 1,420 / 上行 2,400 · 缓存写 80（统计 2 步）",
     );
+    // T-056：标题栏整会话命中率与各回合汇总条本轮命中率共存且各自独立统计。
+    const turnCaches = Array.from(document.querySelectorAll('[data-cache-scope="turn"]'));
+    expect(turnCaches).toHaveLength(2);
+    expect(turnCaches[0]).toHaveTextContent("缓存 47%");
+    expect(turnCaches[0]).toHaveAttribute(
+      "title",
+      "本轮缓存命中 47%：缓存读 420 / 上行 900 · 缓存写 80（统计 1 步）",
+    );
+    expect(turnCaches[1]).toHaveTextContent("缓存 67%");
+    expect(turnCaches[1]).toHaveAttribute(
+      "title",
+      "本轮缓存命中 67%：缓存读 1,000 / 上行 1,500（统计 1 步）",
+    );
 
     await userEvent.click(screen.getByRole("button", { name: "无缓存会话" }));
     await waitFor(() => {
@@ -1298,6 +1311,7 @@ describe("App 桌面工作台：跨平台窗口、设置、流式对话与多会
       expect(document.querySelector('[data-timeline-step="run-p1:step:0"]')).not.toBeNull();
     });
     expect(screen.getByRole("banner").querySelector("[data-session-cache]")).toBeNull();
+    expect(document.querySelector('[data-cache-scope="turn"]')).toBeNull();
   });
 
   it("冷启动 list_sessions 返回前用户已主动点击新建会话，返回后不得劫持画布", async () => {
@@ -2838,8 +2852,8 @@ describe("App 桌面工作台：跨平台窗口、设置、流式对话与多会
     // 切回触发 get_session_detail + mergeDetailWithTerminal。
     await userEvent.click(screen.getByRole("button", { name: /^两步部分落盘/ }));
 
-    // 外层汇总条须同步重算为 ↑300 ↓130（而非停在残缺的 ↑100 ↓50），且第 2 步补齐上游模型、首字、速率与 ↑200 ↓80。
-    expect(await screen.findByRole("button", { name: "已停止 2 步 900ms ↑300 ↓130" })).toBeVisible();
+    // 外层汇总条须同步重算为 100 tok/s 与 ↑300 ↓130（而非停在残缺的 ↑100 ↓50），且第 2 步补齐上游模型、首字、速率与 ↑200 ↓80。
+    expect(await screen.findByRole("button", { name: "已停止 2 步 900ms 100 tok/s ↑300 ↓130" })).toBeVisible();
     expect(
       screen.getByRole("button", {
         name: "第 1 步 claude-sonnet-4-5 900ms 首字 200ms 100 tok/s ↑100 ↓50",

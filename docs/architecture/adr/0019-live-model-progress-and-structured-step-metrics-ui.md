@@ -72,10 +72,11 @@ updated: 2026-12-07
 - 外层展开时于顶部汇总行右侧提供克制的 `按步` / `过程` 视图切换入口，切换记忆按生命周期隔离，大循环结束自动落回按步回溯视图；外层收折时隐藏该入口，审批挂起期间允许切入按步视图核查指标且不抢夺审批卡默认焦点。
 - 前端视图层 `TimelineStep` 增加 `thinkingStartedAtMs` / `thinkingDurationMs` 纯瞬态字段（经 `stripLiveOutput` / `closeRunningSteps` 剥离），供过程叙事流展示思考耗时，零 Rust/IPC/Schema 改动。
 
-### 6. 单步与单会话缓存命中率（[T-055](../../specs/T-055-cache-hit-rate-ui.md) 补充）
+### 6. 单步、回合汇总条与单会话缓存命中率及平均速率（[T-055](../../specs/T-055-cache-hit-rate-ui.md)、[T-056](../../specs/T-056-turn-summary-rate-and-cache.md) 补充）
 
 - 命中率 = 缓存读 / 总上行（IR `input_tokens` 已含缓存读写），仅统计真实上报 `cacheReadTokens` 且上行 > 0 的步骤；未上报不进分母、不显示 `0%`，延续第 2 节“只展示真实上报 Token”口径。
-- 单步取 `usage ?? liveUsage`（Anthropic `message_start` 流首即可显示），步头次行在 Token 组后渲染 `cache` 微分组，`UsageDetail` Token 段追加 `缓存命中`；会话级只累加权威 `step.usage`（按 Token 加权），经 `TitleBar` 新增的 `trailing` 插槽展示，零 Rust/IPC/Schema 改动。
+- 单步取 `usage ?? liveUsage`（Anthropic `message_start` 流首即可显示），步头次行在 Token 组后渲染 `cache` 微分组，`UsageDetail` Token 段追加 `缓存命中`；会话级只累加权威 `step.usage`（按 Token 加权），经 `TitleBar` 新增的 `trailing` 插槽展示。
+- 回合汇总条（[T-056](../../specs/T-056-turn-summary-rate-and-cache.md)）仅在终态（`!isRunning`）追加本轮加权平均纯生成速率（复用与单步 `computeTokensPerSecond` 相同的 `stepDecodeSample`，按 `Σ outputTokens / Σ decodeMs` 加权，与总耗时合入 `[data-metric-group="duration"]` 并以 `HairlineDivider` 隔开）与本轮缓存命中微分组（累加本轮权威 `step.usage`，挂于 `TokenMicroGroup` 之后），运行态不展示以保持过程叙事流汇总条精简，标题栏会话级指示保持保留，零 Rust/IPC/Schema 改动。
 
 ## 备选方案与放弃原因
 

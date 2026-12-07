@@ -1,6 +1,6 @@
 // 步骤时间轴内指标微分组与展开区详情网格展示原语（ADR-0018 / ADR-0019、T-041）。
 
-import { ArrowDown, ArrowUp } from "lucide-react";
+import { ArrowDown, ArrowUp, Gauge } from "lucide-react";
 
 import { cn } from "@/lib/cn";
 import type { TimelineStep } from "@/types/ui-chat";
@@ -8,6 +8,7 @@ import type { TimelineStep } from "@/types/ui-chat";
 import { formatCacheHitRate, formatCacheHitTitle, stepCacheStats, type CacheHitStats } from "./cache-stats";
 import {
   computeTokensPerSecond,
+  formatCompactRate,
   formatCompactTokenCount,
   formatDuration,
   formatLiveSeconds,
@@ -87,10 +88,46 @@ export function TokenMicroGroup({
   );
 }
 
-/** 单步缓存命中微分组（T-055）：弱灰标签 + 整数百分比，悬浮 title 给出精确缓存读写与上行。 */
-export function CacheMicroGroup({ stats }: { stats: CacheHitStats }) {
+/** 速率指标项（T-040 / T-041 / T-056）：`Gauge` + 缩写数值 + `tok/s`，悬浮 title 给出精确说明。 */
+export function RateMetric({
+  rate,
+  title,
+  scope = "step",
+}: {
+  rate: number;
+  title?: string | undefined;
+  scope?: "step" | "turn" | undefined;
+}) {
   return (
-    <span data-metric-group="cache" title={formatCacheHitTitle(stats)} className={MICRO_GROUP_CLASS}>
+    <span
+      data-metric-rate
+      data-rate-scope={scope}
+      title={title ?? formatTokensPerSecond(rate)}
+      className="inline-flex items-center gap-1"
+    >
+      <Gauge size={12} strokeWidth={1.6} aria-hidden className="shrink-0 text-fg-secondary" />
+      <span className="font-medium text-fg">{formatCompactRate(rate)}</span>
+      {" "}
+      <span className="text-fg-secondary">tok/s</span>
+    </span>
+  );
+}
+
+/** 缓存命中微分组（T-055 / T-056）：弱灰标签 + 整数百分比，悬浮 title 给出精确缓存读写与上行（回合级附统计步数）。 */
+export function CacheMicroGroup({
+  stats,
+  scope = "step",
+}: {
+  stats: CacheHitStats;
+  scope?: "step" | "turn" | undefined;
+}) {
+  return (
+    <span
+      data-metric-group="cache"
+      data-cache-scope={scope}
+      title={formatCacheHitTitle(stats, { scope })}
+      className={MICRO_GROUP_CLASS}
+    >
       <span className="text-fg-secondary">缓存</span>
       {" "}
       <span className="font-medium text-fg">{formatCacheHitRate(stats)}</span>

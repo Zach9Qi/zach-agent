@@ -8,6 +8,7 @@ import {
   formatCacheHitTitle,
   sessionCacheStats,
   stepCacheStats,
+  turnCacheStats,
 } from "./cache-stats";
 
 function step(usage?: TokenUsageDto, liveUsage?: TimelineStep["liveUsage"]): Pick<TimelineStep, "usage" | "liveUsage"> {
@@ -56,6 +57,45 @@ describe("stepCacheStats 单步缓存统计", () => {
   });
 });
 
+describe("turnCacheStats 回合缓存统计", () => {
+  it("按 Token 加权累加本轮权威 usage，未上报步骤不进分母，忽略流中 liveUsage", () => {
+    const stats = turnCacheStats([
+      step({ inputTokens: 900, outputTokens: 200, cacheReadTokens: 420, cacheCreationTokens: 80 }),
+      step({ inputTokens: 200, outputTokens: 100 }),
+      step(undefined, { inputTokens: 1500, cacheReadTokens: 1000 }),
+      step({ inputTokens: 1500, outputTokens: 30, cacheReadTokens: 1000 }),
+    ]);
+    expect(stats).toEqual({ cacheReadTokens: 1420, inputTokens: 2400, cacheCreationTokens: 80, steps: 2 });
+    expect(stats && formatCacheHitRate(stats)).toBe("59%");
+  });
+
+  it("多步均上报 cacheCreationTokens 时累加而非覆盖，首步缺失次步上报时正确累计且非 NaN", () => {
+    const both = turnCacheStats([
+      step({ inputTokens: 900, outputTokens: 100, cacheReadTokens: 420, cacheCreationTokens: 80 }),
+      step({ inputTokens: 1100, outputTokens: 120, cacheReadTokens: 580, cacheCreationTokens: 50 }),
+    ]);
+    expect(both).toEqual({ cacheReadTokens: 1000, inputTokens: 2000, cacheCreationTokens: 130, steps: 2 });
+
+    const laterOnly = turnCacheStats([
+      step({ inputTokens: 1000, outputTokens: 50, cacheReadTokens: 400 }),
+      step({ inputTokens: 1000, outputTokens: 50, cacheReadTokens: 600, cacheCreationTokens: 60 }),
+    ]);
+    expect(laterOnly).toEqual({ cacheReadTokens: 1000, inputTokens: 2000, cacheCreationTokens: 60, steps: 2 });
+  });
+
+  it("真实上报 0 命中时返回 0%，无可统计步骤或除零保护返回 undefined", () => {
+    const zero = turnCacheStats([
+      step({ inputTokens: 1200, outputTokens: 50, cacheReadTokens: 0 }),
+    ]);
+    expect(zero).toEqual({ cacheReadTokens: 0, inputTokens: 1200, steps: 1 });
+    expect(zero && formatCacheHitRate(zero)).toBe("0%");
+
+    expect(turnCacheStats([])).toBeUndefined();
+    expect(turnCacheStats([step({ inputTokens: 300, outputTokens: 40 })])).toBeUndefined();
+    expect(turnCacheStats([step({ inputTokens: 0, outputTokens: 0, cacheReadTokens: 0 })])).toBeUndefined();
+  });
+});
+
 describe("sessionCacheStats 会话缓存统计", () => {
   it("按 Token 加权累加，未上报缓存的步骤不进分母", () => {
     const stats = sessionCacheStats([
@@ -73,6 +113,18 @@ describe("sessionCacheStats 会话缓存统计", () => {
     ]);
     expect(stats).toEqual({ cacheReadTokens: 1420, inputTokens: 2400, cacheCreationTokens: 80, steps: 2 });
     expect(stats && formatCacheHitRate(stats)).toBe("59%");
+
+    // 跨消息多步均有缓存写以及首消息无缓存写、后消息有缓存写均须正确累加。
+    const multiWrite = sessionCacheStats([
+      { steps: [step({ inputTokens: 1000, outputTokens: 10, cacheReadTokens: 500 })] as TimelineStep[] },
+      {
+        steps: [
+          step({ inputTokens: 1000, outputTokens: 10, cacheReadTokens: 500, cacheCreationTokens: 80 }),
+          step({ inputTokens: 1000, outputTokens: 10, cacheReadTokens: 500, cacheCreationTokens: 50 }),
+        ] as TimelineStep[],
+      },
+    ]);
+    expect(multiWrite).toEqual({ cacheReadTokens: 1500, inputTokens: 3000, cacheCreationTokens: 130, steps: 3 });
   });
 
   it("只用权威 usage，流中 liveUsage 不计入会话", () => {
@@ -121,6 +173,18 @@ describe("formatCacheHitRate / formatCacheHitTitle", () => {
     expect(formatCacheHitTitle({ cacheReadTokens: 12_400, inputTokens: 14_250, steps: 1 })).toBe(
       "缓存命中 87%：缓存读 12,400 / 上行 14,250",
     );
+    expect(
+      formatCacheHitTitle(
+        { cacheReadTokens: 1420, inputTokens: 2400, cacheCreationTokens: 80, steps: 2 },
+        { scope: "turn" },
+      ),
+    ).toBe("本轮缓存命中 59%：缓存读 1,420 / 上行 2,400 · 缓存写 80（统计 2 步）");
+    expect(
+      formatCacheHitTitle(
+        { cacheReadTokens: 0, inputTokens: 1200, steps: 1 },
+        { scope: "turn" },
+      ),
+    ).toBe("本轮缓存命中 0%：缓存读 0 / 上行 1,200（统计 1 步）");
     expect(
       formatCacheHitTitle(
         { cacheReadTokens: 1420, inputTokens: 2400, cacheCreationTokens: 80, steps: 2 },

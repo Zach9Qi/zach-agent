@@ -1,7 +1,7 @@
 // 单步聚合容器：双行结构化步头（首行步序+模型名+整步耗时，次行左对齐极简微分组指标带），
 // 严禁卡片套框、彩色左竖条、彩色胶囊、渐变与阴影（ADR-0017/0019、patterns.md 第 4 节）。
 
-import { ChevronRight, Clock, Gauge } from "lucide-react";
+import { ChevronRight, Clock } from "lucide-react";
 import { useId, useState } from "react";
 
 import { cn } from "@/lib/cn";
@@ -16,10 +16,8 @@ import {
   aggregateStepTokens,
   computeLiveElapsedMs,
   computeTokensPerSecond,
-  formatCompactRate,
   formatDuration,
   formatLiveSeconds,
-  formatTokensPerSecond,
 } from "./step-format";
 import {
   approvalCardKey,
@@ -34,6 +32,7 @@ import {
   CacheMicroGroup,
   HairlineDivider,
   MICRO_GROUP_CLASS,
+  RateMetric,
   TokenMicroGroup,
 } from "./step-timeline-metrics";
 import { AbnormalRow, ModelRow, ReasoningRow, ToolRow } from "./StepTimelineRows";
@@ -214,18 +213,7 @@ export function StepGroup({
                       <HairlineDivider />
                     </>
                   )}
-                  {rate !== null && (
-                    <span
-                      data-metric-rate
-                      title={formatTokensPerSecond(rate)}
-                      className="inline-flex items-center gap-1"
-                    >
-                      <Gauge size={12} strokeWidth={1.6} aria-hidden className="shrink-0 text-fg-secondary" />
-                      <span className="font-medium text-fg">{formatCompactRate(rate)}</span>
-                      {" "}
-                      <span className="text-fg-secondary">tok/s</span>
-                    </span>
-                  )}
+                  {rate !== null && <RateMetric rate={rate} />}
                 </span>
               )}
               {hasTimingGroup && hasTokenGroup && " "}

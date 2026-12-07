@@ -1274,7 +1274,9 @@ describe("StepTimeline", () => {
     };
 
     render(<StepTimeline status="completed" steps={[step]} summary="已完成 1 步" />);
-    await userEvent.click(screen.getByRole("button", { name: "已完成 1 步 1.9s ↑1.2k ↓100" }));
+    await userEvent.click(
+      screen.getByRole("button", { name: "已完成 1 步 1.9s 100 tok/s ↑1.2k ↓100 缓存 65%" }),
+    );
 
     const headerBtn = screen.getByRole("button", {
       name: `第 1 步 ${longModel} 1.9s 首字 420ms 100 tok/s ↑1.2k ↓100 缓存 65%`,
@@ -1356,6 +1358,143 @@ describe("StepTimeline", () => {
     expect(step0.querySelector('[data-metric-group="cache"]')).toBeNull();
     expect(step0).not.toHaveTextContent("缓存命中");
     expect(step1.querySelector('[data-metric-group="cache"]')).toHaveTextContent("缓存 0%");
+    // T-056：终态汇总条对真实 0 命中同样展示 0%，未上报步不稀释分母。
+    const summaryCache = document.querySelector('[data-cache-scope="turn"]') as HTMLElement;
+    expect(summaryCache).toHaveTextContent("缓存 0%");
+    expect(summaryCache).toHaveAttribute("title", "本轮缓存命中 0%：缓存读 0 / 上行 1,200（统计 1 步）");
+  });
+
+  it("T-056 终态回合汇总条展示加权平均纯生成速率与本轮缓存命中率；运行态隐藏、终态显现", () => {
+    const step0: TimelineStep = {
+      id: "t56:step:0",
+      stepIndex: 0,
+      model: "claude-sonnet-4-5",
+      durationMs: 1500,
+      firstTokenMs: 420,
+      modelDurationMs: 1420,
+      usage: { inputTokens: 900, outputTokens: 200, cacheReadTokens: 420, cacheCreationTokens: 80 },
+      toolCalls: [],
+      status: "completed",
+    };
+    const step1Live: TimelineStep = {
+      id: "t56:step:1",
+      stepIndex: 1,
+      model: "claude-sonnet-4-5",
+      startedAtMs: 10_000,
+      liveUsage: { inputTokens: 1500, cacheReadTokens: 1000 },
+      toolCalls: [],
+      status: "running",
+    };
+
+    // 运行态：即便前序步已有权威速率/缓存且当前步带 liveUsage，汇总条不展示平均速率与缓存命中率。
+    const { rerender } = render(
+      <StepTimeline running status="streaming" steps={[step0, step1Live]} summary="正在生成" />,
+    );
+    const liveHeader = document.querySelector("[data-timeline-header]") as HTMLElement;
+    expect(liveHeader.querySelector('[data-metric-group="duration"] .bg-hairline')).toBeNull();
+    expect(liveHeader.querySelector('[data-rate-scope="turn"]')).toBeNull();
+    expect(liveHeader.querySelector('[data-cache-scope="turn"]')).toBeNull();
+
+    // 切入终态：汇总条同时展示总耗时、发丝竖线、加权平均纯生成速率（300 tok / 2000ms = 150 tok/s）与本轮缓存命中率（420/900 = 47%，第 2 步未上报不稀释）。
+    const step1Done: TimelineStep = {
+      id: "t56:step:1",
+      stepIndex: 1,
+      model: "claude-sonnet-4-5",
+      durationMs: 1700,
+      firstTokenMs: 300,
+      modelDurationMs: 1300,
+      usage: { inputTokens: 200, outputTokens: 100 },
+      toolCalls: [],
+      status: "completed",
+    };
+    rerender(<StepTimeline status="completed" steps={[step0, step1Done]} summary="已完成 2 步" />);
+
+    const summaryBtn = screen.getByRole("button", {
+      name: "已完成 2 步 3.2s 150 tok/s ↑1.1k ↓300 缓存 47%",
+    });
+    const durationGroup = summaryBtn.querySelector('[data-metric-group="duration"]') as HTMLElement;
+    expect(durationGroup.querySelector("[data-summary-duration]")).toHaveTextContent("3.2s");
+    expect(durationGroup.querySelector(".bg-hairline")).not.toBeNull();
+    const rateNode = durationGroup.querySelector('[data-rate-scope="turn"]') as HTMLElement;
+    expect(rateNode).toHaveTextContent("150 tok/s");
+    expect(rateNode).toHaveAttribute(
+      "title",
+      "本轮平均速率 150.0 tok/s：下行 300 / 纯生成 2.0s（统计 2 步）",
+    );
+
+    const tokenGroup = summaryBtn.querySelector('[data-token-scope="summary"]') as HTMLElement;
+    const cacheGroup = summaryBtn.querySelector('[data-cache-scope="turn"]') as HTMLElement;
+    expect(cacheGroup).toHaveTextContent("缓存 47%");
+    expect(cacheGroup).toHaveAttribute(
+      "title",
+      "本轮缓存命中 47%：缓存读 420 / 上行 900 · 缓存写 80（统计 1 步）",
+    );
+    expect(tokenGroup.compareDocumentPosition(cacheGroup) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
+  });
+
+  it("T-056 终态仅有速率无整步耗时时不画多余分隔线；异常终态有已完成步照常展示、全无统计项则省略", () => {
+    const rateOnlyStep: TimelineStep = {
+      id: "t56-rate:step:0",
+      stepIndex: 0,
+      modelDurationMs: 1000,
+      usage: { inputTokens: 100, outputTokens: 80 },
+      toolCalls: [],
+      status: "completed",
+    };
+    const { rerender } = render(
+      <StepTimeline status="completed" steps={[rateOnlyStep]} summary="已完成 1 步" />,
+    );
+    const rateOnlyBtn = screen.getByRole("button", { name: "已完成 1 步 80.0 tok/s ↑100 ↓80" });
+    const durationGroup = rateOnlyBtn.querySelector('[data-metric-group="duration"]') as HTMLElement;
+    expect(durationGroup.querySelector("[data-summary-duration]")).toBeNull();
+    expect(durationGroup.querySelector(".bg-hairline")).toBeNull();
+    expect(durationGroup.querySelector('[data-rate-scope="turn"]')).toHaveTextContent("80.0 tok/s");
+    expect(rateOnlyBtn.querySelector('[data-cache-scope="turn"]')).toBeNull();
+
+    // 异常终态（cancelled）：前序已完成步贡献速率与缓存，后序被中止空步不稀释。
+    rerender(
+      <StepTimeline
+        status="cancelled"
+        steps={[
+          {
+            id: "t56-cancel:step:0",
+            stepIndex: 0,
+            durationMs: 1200,
+            firstTokenMs: 200,
+            modelDurationMs: 1200,
+            usage: { inputTokens: 1000, outputTokens: 64, cacheReadTokens: 600 },
+            toolCalls: [],
+            status: "completed",
+          },
+          { id: "t56-cancel:step:1", stepIndex: 1, toolCalls: [], status: "cancelled" },
+        ]}
+        summary="已停止 2 步"
+      />,
+    );
+    const cancelledBtn = screen.getByRole("button", {
+      name: "已停止 2 步 1.2s 64.0 tok/s ↑1.0k ↓64 缓存 60%",
+    });
+    expect(cancelledBtn.querySelector('[data-rate-scope="turn"]')).toHaveAttribute(
+      "title",
+      "本轮平均速率 64.0 tok/s：下行 64 / 纯生成 1.0s（统计 1 步）",
+    );
+    expect(cancelledBtn.querySelector('[data-cache-scope="turn"]')).toHaveAttribute(
+      "title",
+      "本轮缓存命中 60%：缓存读 600 / 上行 1,000（统计 1 步）",
+    );
+
+    // 异常终态（failed）全部步骤均无可统计数据：绝不虚构 0 tok/s 或 0%。
+    rerender(
+      <StepTimeline
+        status="failed"
+        steps={[{ id: "t56-fail:step:0", stepIndex: 0, durationMs: 50, error: "超时", toolCalls: [], status: "failed" }]}
+        summary="未完成 1 步"
+      />,
+    );
+    const failedBtn = screen.getByRole("button", { name: "未完成 1 步 50ms" });
+    expect(failedBtn.querySelector('[data-metric-group="duration"] .bg-hairline')).toBeNull();
+    expect(failedBtn.querySelector('[data-rate-scope="turn"]')).toBeNull();
+    expect(failedBtn.querySelector('[data-cache-scope="turn"]')).toBeNull();
   });
 
   it("T-038/T-040 ModelRow 展开模型步详情完整呈现停止原因与 <dl> 网格，空白 model 回退未知且极简步省略次行", async () => {
@@ -1388,7 +1527,9 @@ describe("StepTimeline", () => {
     };
 
     render(<StepTimeline status="completed" steps={[modelStep, blankModelStep]} summary="已完成 2 步" />);
-    await userEvent.click(screen.getByRole("button", { name: "已完成 2 步 1.9s ↑1.2k ↓100" }));
+    await userEvent.click(
+      screen.getByRole("button", { name: "已完成 2 步 1.9s 100 tok/s ↑1.2k ↓100 缓存 48%" }),
+    );
 
     // 第 1 步（有模型）：T-052 终态全步默认展开，直接点开“模型响应”核验三段 <dl> 细分。
     const step1Header = screen.getByRole("button", {
