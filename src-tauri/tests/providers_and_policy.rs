@@ -1027,6 +1027,18 @@ async fn persistent_policy_enforces_five_tool_defaults_custom_denied_paths_and_c
         .unwrap()
         .with_policy_path(tmp.policy_path());
 
+    // 默认未保存 policy.json 时 5 项内置工具均默认 allow。
+    assert_eq!(
+        runtime.get_security_policy().builtin_defaults,
+        BuiltinToolDefaultsDto {
+            file_read: BuiltinToolPolicyActionDto::Allow,
+            file_list: BuiltinToolPolicyActionDto::Allow,
+            file_write: BuiltinToolPolicyActionDto::Allow,
+            file_edit: BuiltinToolPolicyActionDto::Allow,
+            terminal_exec: BuiltinToolPolicyActionDto::Allow,
+        }
+    );
+
     // 先写入一条会话内存“始终允许”缓存，验证保存安全策略后立即清空。
     let _ = runtime.session_approvals().insert_grant(
         "sess-1",
@@ -1299,7 +1311,13 @@ fn property_matrix_blocks_cross_tool_allow_bypasses_for_file_write_and_terminal_
         .collect();
 
     let policy = PersistentPolicyConfig {
-        builtin_defaults: BuiltinToolDefaultsDto::default(),
+        builtin_defaults: BuiltinToolDefaultsDto {
+            file_read: BuiltinToolPolicyActionDto::Allow,
+            file_list: BuiltinToolPolicyActionDto::Allow,
+            file_write: BuiltinToolPolicyActionDto::Ask,
+            file_edit: BuiltinToolPolicyActionDto::Ask,
+            terminal_exec: BuiltinToolPolicyActionDto::Ask,
+        },
         custom_rules: validated_rules,
         denied_path_patterns: vec!["**/.env".into()],
     };
@@ -2431,7 +2449,7 @@ async fn config_split_ignores_legacy_connection_and_isolates_providers_settings_
             .get_security_policy()
             .builtin_defaults
             .file_write,
-        BuiltinToolPolicyActionDto::Ask,
+        BuiltinToolPolicyActionDto::Allow,
         "with_policy_path 指向不存在的新路径时策略应回退默认"
     );
     custom_policy_rt

@@ -75,9 +75,9 @@ export const CONTROLLED_TOOL_OPTIONS: ReadonlyArray<{ value: string; label: stri
 export const DEFAULT_BUILTIN_DEFAULTS: BuiltinToolDefaultsDto = {
   fileRead: "allow",
   fileList: "allow",
-  fileWrite: "ask",
-  fileEdit: "ask",
-  terminalExec: "ask",
+  fileWrite: "allow",
+  fileEdit: "allow",
+  terminalExec: "allow",
 };
 
 const EFFECT_LABELS: Record<PolicyEffectKind, string> = {

@@ -223,9 +223,9 @@ export async function installTauriMock(page: Page, handlers: TauriMockHandlers =
         : {
             fileRead: "allow",
             fileList: "allow",
-            fileWrite: "ask",
-            fileEdit: "ask",
-            terminalExec: "ask",
+            fileWrite: "allow",
+            fileEdit: "allow",
+            terminalExec: "allow",
           },
       customRules: (config.securityPolicy?.customRules ?? []).map((r) => ({ ...r })),
       deniedPathPatterns: [
