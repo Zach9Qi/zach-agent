@@ -86,13 +86,14 @@ export function AppInfoPanel({
   }, [load, runtimeAvailable]);
 
   async function handleCopy(info: AppInfo) {
+    if (typeof navigator.clipboard?.writeText !== "function") return;
     const lines = [
       `zach-agent v${info.shellVersion}`,
       `${info.coreName} ${info.coreVersion}`,
       ...(platform ? [`平台 ${PLATFORM_LABELS[platform]}`] : []),
     ];
     try {
-      await navigator.clipboard?.writeText(lines.join("\n"));
+      await navigator.clipboard.writeText(lines.join("\n"));
       setCopied(true);
       if (copyTimerRef.current !== null) {
         window.clearTimeout(copyTimerRef.current);
@@ -101,7 +102,7 @@ export function AppInfoPanel({
         setCopied(false);
       }, 1800);
     } catch {
-      // 剪贴板不可用时静默忽略。
+      // 剪贴板不可用或被拒绝时保持原按钮状态，不伪报“已复制”。
     }
   }
 

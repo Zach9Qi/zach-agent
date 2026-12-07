@@ -170,6 +170,7 @@ export function SecurityPolicySection({
             if (pendingNextRef.current === null) {
               latestDraftRef.current = null;
               setOptimisticPolicy(null);
+              setRuleDraftTarget((prev) => (prev && prev.editingIndex !== null ? null : prev));
               setSaveError(normalizeIpcError(error));
               setFeedback(null);
             }
@@ -317,6 +318,9 @@ export function SecurityPolicySection({
     deniedPatterns.some((pattern) => matchSettingsQuery(searchQuery, pattern));
 
   const statusText = saving ? "保存中…" : feedback;
+  const statusOnBuiltin = builtinGroupHit;
+  const statusOnCustomRules = !builtinGroupHit && customRulesGroupHit;
+  const statusOnDeniedPaths = !builtinGroupHit && !customRulesGroupHit && deniedPathsGroupHit;
 
   return (
     <div className="space-y-5">
@@ -324,7 +328,7 @@ export function SecurityPolicySection({
         <SettingsGroup
           title="工具权限"
           action={
-            statusText ? (
+            statusOnBuiltin && statusText ? (
               <span role="status" className="text-meta text-fg-secondary">
                 {statusText}
               </span>
@@ -406,15 +410,22 @@ export function SecurityPolicySection({
         <SettingsGroup
           title="自定义规则"
           action={
-            <Button
-              variant="plain"
-              className="h-7 gap-1 px-2 text-meta"
-              disabled={!policyReady}
-              onClick={() => setRuleDraftTarget(createNewRuleDraft(customRules))}
-            >
-              <Plus size={13} strokeWidth={1.6} aria-hidden />
-              <span>添加规则</span>
-            </Button>
+            <div className="flex items-center gap-2">
+              {statusOnCustomRules && statusText && (
+                <span role="status" className="text-meta text-fg-secondary">
+                  {statusText}
+                </span>
+              )}
+              <Button
+                variant="plain"
+                className="h-7 gap-1 px-2 text-meta"
+                disabled={!policyReady || saving}
+                onClick={() => setRuleDraftTarget(createNewRuleDraft(customRules))}
+              >
+                <Plus size={13} strokeWidth={1.6} aria-hidden />
+                <span>添加规则</span>
+              </Button>
+            </div>
           }
         >
           {customRules.length === 0 ? (
@@ -457,7 +468,7 @@ export function SecurityPolicySection({
                       aria-label={`编辑规则 ${rule.id}`}
                       title="编辑规则"
                       className="size-7"
-                      disabled={!policyReady}
+                      disabled={!policyReady || saving}
                       onClick={() => setRuleDraftTarget(createDraftFromRule(rule, index))}
                     >
                       <Pencil size={14} strokeWidth={1.6} aria-hidden />
@@ -467,7 +478,7 @@ export function SecurityPolicySection({
                       aria-label={`删除规则 ${rule.id}`}
                       title="删除规则"
                       className="size-7 text-fg-secondary hover:text-danger"
-                      disabled={!policyReady}
+                      disabled={!policyReady || saving}
                       onClick={() => handleDeleteRule(index)}
                     >
                       <Trash2 size={14} strokeWidth={1.6} aria-hidden />
@@ -485,6 +496,7 @@ export function SecurityPolicySection({
           patterns={deniedPatterns}
           defaultPatterns={defaultDeniedPatterns}
           disabled={!policyReady}
+          statusText={statusOnDeniedPaths ? statusText : null}
           onAddPattern={handleAddDeniedPattern}
           onRemovePattern={handleRemoveDeniedPattern}
           onResetPatterns={handleResetDeniedPatterns}

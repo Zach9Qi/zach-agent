@@ -862,6 +862,182 @@ describe("SettingsView 独立多 Tab、搜索、多协议连接配置与持久�
     });
   });
 
+  it("安全策略删除规则在途禁用编辑防错位、弹窗保存失败留窗报错可重试、连点部分失败回滚至最近持久化快照且搜索态可见保存状态", async () => {
+    const user = userEvent.setup();
+    let currentPolicy: SecurityPolicyDto = {
+      ...basePolicy,
+      customRules: [
+        {
+          id: "rule-0",
+          effect: "deny",
+          toolName: "file_write",
+          workspaceBoundary: "outside_workspace",
+          reason: "禁止越界写入",
+        },
+        {
+          id: "rule-1",
+          effect: "ask",
+          riskLevel: "medium",
+          toolName: "file_edit",
+          workspaceBoundary: "inside_workspace",
+          reason: "编辑前确认",
+        },
+      ],
+    };
+
+    const rerenderHolder: { current: (next: SecurityPolicyDto) => void } = {
+      current: () => undefined,
+    };
+    const pendingGate: {
+      mode: "resolve" | "reject-next" | "hold-reject" | "hold-resolve";
+      release: (() => void) | null;
+      rejectNext: boolean;
+    } = { mode: "resolve", release: null, rejectNext: false };
+
+    const savedPayloads: SaveSecurityPolicyInput[] = [];
+    const onSaveSecurityPolicy = vi.fn(async (input: SaveSecurityPolicyInput) => {
+      savedPayloads.push(input);
+      if (pendingGate.mode === "hold-reject") {
+        pendingGate.mode = "resolve";
+        await new Promise<void>((resolve) => {
+          pendingGate.release = resolve;
+        });
+        throw { code: "INTERNAL_ERROR", message: "删除规则写入失败", retryable: true };
+      }
+      if (pendingGate.mode === "hold-resolve") {
+        pendingGate.mode = "resolve";
+        await new Promise<void>((resolve) => {
+          pendingGate.release = resolve;
+        });
+        currentPolicy = { ...currentPolicy, ...input };
+        rerenderHolder.current(currentPolicy);
+        return;
+      }
+      if (pendingGate.rejectNext) {
+        pendingGate.rejectNext = false;
+        throw { code: "INTERNAL_ERROR", message: "持久化落盘失败", retryable: true };
+      }
+      currentPolicy = { ...currentPolicy, ...input };
+      rerenderHolder.current(currentPolicy);
+    });
+
+    const rendered = renderSettings({
+      initialTab: "security",
+      securityPolicy: currentPolicy,
+      onSaveSecurityPolicy,
+      aboutSlot: null,
+    });
+    rerenderHolder.current = (next) => {
+      rendered.rerender(
+        <SettingsView
+          theme="system"
+          onThemeChange={vi.fn()}
+          isDesktop
+          platform="windows"
+          initialTab="security"
+          runtimeStatus={baseStatus}
+          securityPolicy={next}
+          onSaveProfile={vi.fn().mockResolvedValue(baseStatus)}
+          onDeleteProfile={vi.fn().mockResolvedValue(undefined)}
+          onSyncModels={vi.fn().mockResolvedValue({ models: [] })}
+          onSelectActiveModel={vi.fn().mockResolvedValue(undefined)}
+          onSaveSecurityPolicy={onSaveSecurityPolicy}
+          aboutSlot={null}
+        />,
+      );
+    };
+
+    // 1) 删除 rule-0 在途期间禁用所有规则的添加/编辑/删除按钮，杜绝回滚后索引错位覆盖；失败后完整回滚 [rule-0, rule-1]。
+    pendingGate.mode = "hold-reject";
+    await user.click(screen.getByRole("button", { name: "删除规则 rule-0" }));
+    expect(screen.getByRole("button", { name: "添加规则" })).toBeDisabled();
+    expect(screen.getByRole("button", { name: "编辑规则 rule-1" })).toBeDisabled();
+    expect(screen.getByRole("button", { name: "删除规则 rule-1" })).toBeDisabled();
+
+    pendingGate.release?.();
+    await vi.waitFor(() => {
+      expect(screen.getByRole("alert")).toHaveTextContent("删除规则写入失败");
+    });
+    expect(screen.getByText("rule-0")).toBeInTheDocument();
+    expect(screen.getByText("rule-1")).toBeInTheDocument();
+    expect(screen.getByRole("button", { name: "编辑规则 rule-1" })).toBeEnabled();
+
+    // 2) 回滚后编辑 rule-1：首次提交失败保持弹窗打开并展示弹窗内 alert，重试成功后仅更新 rule-1 不覆盖 rule-0。
+    await user.click(screen.getByRole("button", { name: "编辑规则 rule-1" }));
+    const editDialog = screen.getByRole("dialog", { name: "编辑规则：rule-1" });
+    const reasonInput = within(editDialog).getByLabelText("原因说明");
+    await user.clear(reasonInput);
+    await user.type(reasonInput, "更新后的确认理由");
+
+    pendingGate.rejectNext = true;
+    await user.click(within(editDialog).getByRole("button", { name: "保存规则" }));
+    await vi.waitFor(() => {
+      expect(within(editDialog).getByRole("alert")).toHaveTextContent("持久化落盘失败");
+    });
+    expect(screen.getByRole("dialog", { name: "编辑规则：rule-1" })).toBeInTheDocument();
+
+    await user.click(within(editDialog).getByRole("button", { name: "保存规则" }));
+    await vi.waitFor(() => {
+      expect(screen.queryByRole("dialog")).toBeNull();
+    });
+    expect(currentPolicy.customRules.map((r) => [r.id, r.reason])).toEqual([
+      ["rule-0", "禁止越界写入"],
+      ["rule-1", "更新后的确认理由"],
+    ]);
+
+    // 3) 连续连点两项工具权限：第 1 次成功、第 2 次失败 -> 回滚至第 1 次已持久化快照（fileWrite=ask, fileEdit=allow）。
+    pendingGate.mode = "hold-resolve";
+    pendingGate.rejectNext = true;
+    await user.click(
+      within(screen.getByRole("radiogroup", { name: "写入文件" })).getByRole("radio", {
+        name: "询问",
+      }),
+    );
+    await user.click(
+      within(screen.getByRole("radiogroup", { name: "编辑文件" })).getByRole("radio", {
+        name: "拒绝",
+      }),
+    );
+    pendingGate.release?.();
+    await vi.waitFor(() => {
+      expect(screen.getByRole("alert")).toHaveTextContent("持久化落盘失败");
+    });
+    expect(
+      within(screen.getByRole("radiogroup", { name: "写入文件" })).getByRole("radio", {
+        name: "询问",
+      }),
+    ).toHaveAttribute("aria-checked", "true");
+    expect(
+      within(screen.getByRole("radiogroup", { name: "编辑文件" })).getByRole("radio", {
+        name: "允许",
+      }),
+    ).toHaveAttribute("aria-checked", "true");
+
+    // 4) 禁用路径新增失败回滚；切入搜索仅命中“禁止访问的路径”时新增成功仍能展示“已保存”状态。
+    pendingGate.rejectNext = true;
+    const pathInput = screen.getByLabelText("新增禁止访问路径");
+    await user.type(pathInput, "**/*.bad");
+    await user.click(screen.getByRole("button", { name: "添加" }));
+    await vi.waitFor(() => {
+      expect(screen.getByRole("alert")).toHaveTextContent("持久化落盘失败");
+    });
+    expect(screen.getByRole("list", { name: "禁止访问路径列表" })).not.toHaveTextContent(
+      "**/*.bad",
+    );
+
+    await user.type(screen.getByRole("searchbox", { name: "搜索设置" }), "禁止访问的路径");
+    expect(screen.queryByRole("radiogroup", { name: "读取文件" })).toBeNull();
+    await user.type(screen.getByLabelText("新增禁止访问路径"), "**/*.ok");
+    await user.click(screen.getByRole("button", { name: "添加" }));
+    await vi.waitFor(() => {
+      expect(
+        screen.getAllByRole("status").some((node) => node.textContent === "已保存"),
+      ).toBe(true);
+    });
+    expect(screen.getByRole("list", { name: "禁止访问路径列表" })).toHaveTextContent("**/*.ok");
+    expect(savedPayloads.at(-1)?.deniedPathPatterns).toContain("**/*.ok");
+  });
+
   it("保存配置与删除配置异步进行中禁用弹窗关闭按钮、屏蔽 Escape 与遮罩点击，完成后关闭", async () => {
     const user = userEvent.setup();
     let resolveSave!: (status: RuntimeStatusDto) => void;

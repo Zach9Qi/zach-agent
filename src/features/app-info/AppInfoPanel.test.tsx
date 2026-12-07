@@ -72,4 +72,41 @@ describe("AppInfoPanel", () => {
     expect(screen.getByRole("status")).toHaveTextContent("浏览器预览模式未连接桌面端运行时");
     expect(screen.queryByRole("alert")).not.toBeInTheDocument();
   });
+
+  it("navigator.clipboard 不可用或 writeText 拒绝时保持“复制信息”不伪报“已复制”", async () => {
+    const user = userEvent.setup();
+    const originalClipboard = navigator.clipboard;
+
+    try {
+      Object.defineProperty(navigator, "clipboard", {
+        configurable: true,
+        value: undefined,
+      });
+
+      const { unmount } = render(<AppInfoPanel load={() => Promise.resolve(sample)} />);
+      const copyBtn = await screen.findByRole("button", { name: "复制信息" });
+      await user.click(copyBtn);
+      expect(screen.getByRole("button", { name: "复制信息" })).toBeInTheDocument();
+      expect(screen.queryByRole("button", { name: "已复制" })).not.toBeInTheDocument();
+      unmount();
+
+      const writeText = vi.fn(() => Promise.reject(new Error("clipboard denied")));
+      Object.defineProperty(navigator, "clipboard", {
+        configurable: true,
+        value: { writeText },
+      });
+
+      render(<AppInfoPanel load={() => Promise.resolve(sample)} />);
+      const retryBtn = await screen.findByRole("button", { name: "复制信息" });
+      await user.click(retryBtn);
+      expect(writeText).toHaveBeenCalledOnce();
+      expect(screen.getByRole("button", { name: "复制信息" })).toBeInTheDocument();
+      expect(screen.queryByRole("button", { name: "已复制" })).not.toBeInTheDocument();
+    } finally {
+      Object.defineProperty(navigator, "clipboard", {
+        configurable: true,
+        value: originalClipboard,
+      });
+    }
+  });
 });

@@ -8,6 +8,7 @@ export interface SecurityDeniedPathsGroupProps {
   patterns: readonly string[];
   defaultPatterns: readonly string[];
   disabled: boolean;
+  statusText?: string | null;
   onAddPattern: (pattern: string) => void;
   onRemovePattern: (pattern: string) => void;
   onResetPatterns: () => void;
@@ -17,6 +18,7 @@ export function SecurityDeniedPathsGroup({
   patterns,
   defaultPatterns,
   disabled,
+  statusText = null,
   onAddPattern,
   onRemovePattern,
   onResetPatterns,
@@ -34,15 +36,22 @@ export function SecurityDeniedPathsGroup({
     <SettingsGroup
       title="禁止访问的路径"
       action={
-        <Button
-          variant="plain"
-          className="h-7 gap-1 px-2 text-meta"
-          disabled={disabled || defaultPatterns.length === 0}
-          onClick={onResetPatterns}
-        >
-          <RotateCcw size={13} strokeWidth={1.6} aria-hidden />
-          <span>恢复默认</span>
-        </Button>
+        <div className="flex items-center gap-2">
+          {statusText && (
+            <span role="status" className="text-meta text-fg-secondary">
+              {statusText}
+            </span>
+          )}
+          <Button
+            variant="plain"
+            className="h-7 gap-1 px-2 text-meta"
+            disabled={disabled || defaultPatterns.length === 0}
+            onClick={onResetPatterns}
+          >
+            <RotateCcw size={13} strokeWidth={1.6} aria-hidden />
+            <span>恢复默认</span>
+          </Button>
+        </div>
       }
     >
       <div className="space-y-3 p-3.5">
