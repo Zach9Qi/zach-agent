@@ -209,7 +209,7 @@ export function ProviderPlazaCard({
                       }
                     }}
                     placeholder="搜索模型…"
-                    className="h-7 w-full rounded-sm border border-hairline bg-surface-subtle pr-6 pl-7 text-meta text-fg placeholder:text-fg-tertiary transition-colors duration-140 ease-apple hover:border-border-strong focus-visible:ring-2 focus-visible:ring-accent focus-visible:outline-none"
+                    className="h-7 w-full rounded-sm border border-hairline bg-surface-subtle pr-7 pl-7 text-meta text-fg placeholder:text-fg-tertiary transition-colors duration-140 ease-apple hover:border-border-strong focus-visible:ring-2 focus-visible:ring-accent focus-visible:outline-none"
                   />
                   {modelQuery !== "" && (
                     <Button

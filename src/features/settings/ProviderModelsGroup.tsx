@@ -136,7 +136,7 @@ export function ProviderModelsGroup({
                 }
               }}
               placeholder="搜索模型…"
-              className="h-7 w-full rounded-sm border border-hairline bg-surface-canvas pr-6 pl-7 text-meta text-fg placeholder:text-fg-tertiary transition-colors duration-140 ease-apple hover:border-border-strong focus-visible:ring-2 focus-visible:ring-accent focus-visible:outline-none disabled:pointer-events-none disabled:opacity-50"
+              className="h-7 w-full rounded-sm border border-hairline bg-surface-canvas pr-7 pl-7 text-meta text-fg placeholder:text-fg-tertiary transition-colors duration-140 ease-apple hover:border-border-strong focus-visible:ring-2 focus-visible:ring-accent focus-visible:outline-none disabled:pointer-events-none disabled:opacity-50"
             />
             {modelFilter !== "" && (
               <Button

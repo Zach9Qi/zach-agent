@@ -24,11 +24,6 @@ export const AUTH_MODE_OPTIONS: readonly SelectOption<AuthMode>[] = [
   { value: "bearer", label: "Bearer Token" },
 ];
 
-export const INCLUDE_USAGE_OPTIONS: readonly SelectOption<"on" | "off">[] = [
-  { value: "on", label: "开启" },
-  { value: "off", label: "关闭" },
-];
-
 export const PROTOCOL_SHORT_LABELS: Record<ProtocolKind, string> = {
   anthropic_messages: "Anthropic",
   openai_chat_completions: "OpenAI Chat",
@@ -553,25 +548,4 @@ export function shouldAutoRefreshAfterSave(
     }
   }
   return false;
-}
-
-export function formatProfileSummary(
-  profile: ProviderProfileDto,
-  activeProfileId: string | null,
-  activeModel: string | null,
-): string {
-  const isCurrent = profile.id === activeProfileId;
-  const totalModels = combineModels(profile.syncedModels, profile.customModels).length;
-  const summaryParts = [
-    PROTOCOL_SHORT_LABELS[profile.protocol],
-    profile.baseUrl,
-    profile.apiKeyConfigured ? "已存密钥" : "未配密钥",
-    `${totalModels} 个模型`,
-  ];
-  if (isCurrent && activeModel) {
-    summaryParts.unshift(`当前：${activeModel}`);
-  } else if (isCurrent) {
-    summaryParts.unshift("当前激活");
-  }
-  return summaryParts.join(" · ");
 }

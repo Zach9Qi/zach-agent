@@ -1863,9 +1863,12 @@ describe("SettingsView 独立多 Tab、搜索、多协议连接配置与持久�
       aboutSlot: null,
     });
 
-    // 1. 激活服务商默认展开、展示厂商图标与 260px 独立滚动视口，模型搜索支持即时过滤/计数/空结果清空。
+    // 1. 激活服务商默认展开、展示厂商图标与 260px 独立滚动视口，内置预设不暴露官方域名而自定义网关展示主机名。
     const orCard = screen.getByRole("article", { name: "OpenRouter 聚合" });
     expect(orCard.querySelector('svg[data-provider-icon="openrouter"]')).not.toBeNull();
+    expect(orCard).not.toHaveTextContent("openrouter.ai");
+    const customChatCard = screen.getByRole("article", { name: "OpenAI Chat 网关" });
+    expect(customChatCard).toHaveTextContent("chat-gw.example.com");
     const modelList = within(orCard).getByRole("list", { name: "OpenRouter 聚合 模型列表" });
     expect(modelList).toHaveClass("max-h-[260px]", "overflow-y-auto");
     expect(within(orCard).getByText("19 个模型")).toBeVisible();
@@ -1922,9 +1925,83 @@ describe("SettingsView 独立多 Tab、搜索、多协议连接配置与持久�
     const zpDialog = screen.getByRole("dialog", { name: "添加服务商" });
     expect(within(zpDialog).getByRole("combobox", { name: "服务商" })).toHaveTextContent("智谱");
     expect(within(zpDialog).getByRole("list", { name: "模型列表" })).toHaveTextContent("glm-5.4");
+    await user.click(within(zpDialog).getByRole("button", { name: "取消" }));
   });
 
-  it("模型实际连通测试：卡片并发探测/成功延迟/失败告警/编辑或删除失效防乱序，以及弹窗保存前探测与改参失效", async () => {
+  it("卡片零模型空态区分“同步模型”与“去配置”分支，自定义主机摘要与内置预设隔离展示", async () => {
+    const user = userEvent.setup();
+    const emptyModelsStatus: RuntimeStatusDto = {
+      ...baseStatus,
+      activeProfileId: "ds-empty-ready",
+      activeModel: null,
+      profiles: [
+        {
+          id: "ds-empty-ready",
+          name: "DeepSeek 空模型有密钥",
+          preset: "deepseek",
+          protocol: "openai_chat_completions",
+          baseUrl: "https://api.deepseek.com",
+          maxOutputTokens: null,
+          syncedModels: [],
+          customModels: [],
+          reasoningEfforts: {},
+          supportedReasoningEfforts: OPENAI_EFFORTS,
+          supportsModelListing: true,
+          apiKeyConfigured: true,
+        },
+        {
+          id: "custom-empty-nokey",
+          name: "自建网关空模型无密钥",
+          preset: "custom",
+          protocol: "openai_chat_completions",
+          baseUrl: "https://empty-gw.example.com:8443/v1",
+          custom: {
+            protocol: "openai_chat_completions",
+            baseUrl: "https://empty-gw.example.com:8443/v1",
+          },
+          maxOutputTokens: null,
+          syncedModels: [],
+          customModels: [],
+          reasoningEfforts: {},
+          supportedReasoningEfforts: OPENAI_EFFORTS,
+          supportsModelListing: true,
+          apiKeyConfigured: false,
+        },
+      ],
+    };
+
+    const onRefreshModels = vi.fn(
+      async (): Promise<RefreshProviderModelsOutcome> => ({
+        status: "updated",
+        runtimeStatus: emptyModelsStatus,
+      }),
+    );
+
+    renderSettings({
+      initialTab: "providers",
+      runtimeStatus: emptyModelsStatus,
+      onRefreshModels,
+      aboutSlot: null,
+    });
+
+    // 已配密钥且支持列模型的零模型卡片默认展开并显示“同步模型”，点击调用 onRefreshModels。
+    const readyEmptyCard = screen.getByRole("article", { name: "DeepSeek 空模型有密钥" });
+    expect(readyEmptyCard).not.toHaveTextContent("api.deepseek.com");
+    expect(within(readyEmptyCard).getByText("暂无可用模型")).toBeVisible();
+    await user.click(within(readyEmptyCard).getByRole("button", { name: "同步模型" }));
+    expect(onRefreshModels).toHaveBeenCalledWith("ds-empty-ready");
+
+    // 缺密钥零模型自定义卡片显示主机与“未配密钥”，展开后展示“去配置”并打开编辑弹窗。
+    const nokeyCard = screen.getByRole("article", { name: "自建网关空模型无密钥" });
+    expect(nokeyCard).toHaveTextContent("empty-gw.example.com:8443");
+    expect(within(nokeyCard).getByText("未配密钥")).toBeVisible();
+    await user.click(within(nokeyCard).getByRole("button", { name: "展开 自建网关空模型无密钥 模型列表" }));
+    expect(within(nokeyCard).getByText("暂无可用模型")).toBeVisible();
+    await user.click(within(nokeyCard).getByRole("button", { name: "去配置" }));
+    expect(screen.getByRole("dialog", { name: "编辑服务商：自建网关空模型无密钥" })).toBeVisible();
+  });
+
+  it("模型实际连通测试：卡片并发/清除密钥取消/刷新/删除失效防乱序，弹窗失败告警与 A->B->A 及全连接参数变更失效", async () => {
     const user = userEvent.setup();
     const pendingProbes: Array<{
       input: { profileId?: string | null; preset: string; model: string; apiKey?: string | null };
@@ -1962,49 +2039,118 @@ describe("SettingsView 独立多 Tab、搜索、多协议连接配置与持久�
     expect(await within(antCard).findByText("连接失败")).toBeVisible();
     expect(within(antCard).getByRole("alert")).toHaveTextContent("模型 claude-custom-preview 不存在（404）");
 
-    // 2. 再次触发探测挂起期间编辑并保存该服务商 -> 旧结果立即清空，迟到探测响应不得回写。
+    // 2. 卡片探测在途期间进入编辑弹窗点击“清除”密钥后直接点“取消”关闭 -> 卡片旧结果清空且迟到在途响应被丢弃。
     await user.click(
       within(antCard).getByRole("button", { name: /重新测试模型 claude-sonnet-4-5 连通性/ }),
     );
     expect(pendingProbes).toHaveLength(3);
     await user.click(within(antCard).getByRole("button", { name: "编辑 Anthropic 官方" }));
-    const editDialog = screen.getByRole("dialog", { name: "编辑服务商：Anthropic 官方" });
-    await user.click(within(editDialog).getByRole("button", { name: "保存配置" }));
+    let editDialog = screen.getByRole("dialog", { name: "编辑服务商：Anthropic 官方" });
+    await user.click(within(editDialog).getByRole("button", { name: "清除" }));
+    await user.click(within(editDialog).getByRole("button", { name: "取消" }));
     expect(screen.queryByRole("dialog")).toBeNull();
     expect(within(antCard).queryByText("已连通 · 184ms")).toBeNull();
     expect(within(antCard).queryByText("连接失败")).toBeNull();
+    expect(within(antCard).queryByText("测试中")).toBeNull();
 
-    pendingProbes[2]?.resolve({ model: "claude-sonnet-4-5", latencyMs: 999 });
+    pendingProbes[2]?.resolve({ model: "claude-sonnet-4-5", latencyMs: 888 });
+    await vi.waitFor(() => {
+      expect(within(antCard).queryByText("已连通 · 888ms")).toBeNull();
+    });
+
+    // 3. 再次触发探测挂起期间编辑并保存该服务商 -> 迟到探测响应不得回写。
+    await user.click(within(antCard).getByRole("button", { name: "测试模型 claude-sonnet-4-5 连通性" }));
+    expect(pendingProbes).toHaveLength(4);
+    await user.click(within(antCard).getByRole("button", { name: "编辑 Anthropic 官方" }));
+    editDialog = screen.getByRole("dialog", { name: "编辑服务商：Anthropic 官方" });
+    await user.click(within(editDialog).getByRole("button", { name: "保存配置" }));
+    expect(screen.queryByRole("dialog")).toBeNull();
+
+    pendingProbes[3]?.resolve({ model: "claude-sonnet-4-5", latencyMs: 999 });
     await vi.waitFor(() => {
       expect(within(antCard).queryByText("已连通 · 999ms")).toBeNull();
     });
 
-    // 3. 弹窗保存前模型连通测试：携带草稿输入密钥，改密钥后立即清除旧测试态并丢弃迟到响应。
+    // 4. 弹窗保存前模型连通测试：覆盖成功、失败告警、A->B->A 改密钥不复活且丢弃迟到响应。
     await user.click(screen.getByRole("button", { name: "添加服务商" }));
     const newDialog = screen.getByRole("dialog", { name: "添加服务商" });
     await pickCustomSelectOption(user, "服务商", "智谱");
-    await user.type(within(newDialog).getByLabelText("API 密钥"), "sk-zhipu-draft-1");
+    const keyInput = within(newDialog).getByLabelText("API 密钥");
+    await user.type(keyInput, "sk-zhipu-draft-1");
     await user.click(within(newDialog).getByRole("button", { name: "测试模型 glm-5.4 连通性" }));
-    expect(pendingProbes).toHaveLength(4);
-    expect(pendingProbes[3]?.input).toEqual({
+    expect(pendingProbes).toHaveLength(5);
+    expect(pendingProbes[4]?.input).toEqual({
       preset: "zhipu",
       apiKey: "sk-zhipu-draft-1",
       model: "glm-5.4",
     });
 
-    pendingProbes[3]?.resolve({ model: "glm-5.4", latencyMs: 215 });
+    // 先测失败分支：弹窗模型行下展示 role=alert 与“连接失败”。
+    pendingProbes[4]?.reject({
+      code: "PROVIDER_ERROR",
+      message: "智谱 API Key 无效（401）",
+      retryable: false,
+    });
+    expect(await within(newDialog).findByText("连接失败")).toBeVisible();
+    expect(within(newDialog).getByRole("alert")).toHaveTextContent("智谱 API Key 无效（401）");
+
+    // 重试成功显示“已连通 · 215ms”，随后执行 A->B->A 改密钥（加 '2' 再退格删回原串）：旧成功态不得复活。
+    await user.click(within(newDialog).getByRole("button", { name: "重试测试模型 glm-5.4 连通性" }));
+    expect(pendingProbes).toHaveLength(6);
+    pendingProbes[5]?.resolve({ model: "glm-5.4", latencyMs: 215 });
     expect(await within(newDialog).findByText("已连通 · 215ms")).toBeVisible();
 
-    // 再次发起探测并在挂起期间修改 API 密钥 -> 旧态清空，迟到响应丢弃。
-    await user.click(
-      within(newDialog).getByRole("button", { name: /重新测试模型 glm-5.4 连通性/ }),
-    );
-    expect(pendingProbes).toHaveLength(5);
-    await user.type(within(newDialog).getByLabelText("API 密钥"), "-rotated");
+    await user.type(keyInput, "2");
+    expect(within(newDialog).queryByText("已连通 · 215ms")).toBeNull();
+    await user.type(keyInput, "{Backspace}");
+    expect(keyInput).toHaveValue("sk-zhipu-draft-1");
+    expect(within(newDialog).queryByText("已连通 · 215ms")).toBeNull();
+
+    // 在途请求期间执行 A->B->A 改回原密钥：迟到响应必须被单调纪元丢弃。
+    await user.click(within(newDialog).getByRole("button", { name: "测试模型 glm-5.4 连通性" }));
+    expect(pendingProbes).toHaveLength(7);
+    await user.type(keyInput, "x{Backspace}");
     expect(within(newDialog).queryByText("测试中")).toBeNull();
-    pendingProbes[4]?.resolve({ model: "glm-5.4", latencyMs: 777 });
+    pendingProbes[6]?.resolve({ model: "glm-5.4", latencyMs: 777 });
     await vi.waitFor(() => {
       expect(within(newDialog).queryByText("已连通 · 777ms")).toBeNull();
+    });
+
+    // 5. 切自定义服务商验证 authMode / baseUrl / protocol / preset 变更均清空弹窗探测结果。
+    await pickCustomSelectOption(user, "服务商", "自定义");
+    await user.type(within(newDialog).getByLabelText("Base URL"), "https://probe-gw.example.com");
+    await user.type(within(newDialog).getByLabelText("手动添加模型"), "custom-probe-model");
+    await user.click(within(newDialog).getByRole("button", { name: "添加" }));
+
+    // 5a. 改 authMode 清空探测态。
+    await user.click(within(newDialog).getByRole("button", { name: "测试模型 custom-probe-model 连通性" }));
+    pendingProbes.at(-1)?.resolve({ model: "custom-probe-model", latencyMs: 111 });
+    expect(await within(newDialog).findByText("已连通 · 111ms")).toBeVisible();
+    await user.click(within(newDialog).getByRole("button", { name: /高级选项/ }));
+    await pickCustomSelectOption(user, "认证模式", "Bearer Token");
+    expect(within(newDialog).queryByText("已连通 · 111ms")).toBeNull();
+
+    // 5b. 改 baseUrl 清空探测态。
+    await user.click(within(newDialog).getByRole("button", { name: "测试模型 custom-probe-model 连通性" }));
+    pendingProbes.at(-1)?.resolve({ model: "custom-probe-model", latencyMs: 112 });
+    expect(await within(newDialog).findByText("已连通 · 112ms")).toBeVisible();
+    await user.type(within(newDialog).getByLabelText("Base URL"), "/v2");
+    expect(within(newDialog).queryByText("已连通 · 112ms")).toBeNull();
+
+    // 5c. 改 protocol 清空探测态。
+    await user.click(within(newDialog).getByRole("button", { name: "测试模型 custom-probe-model 连通性" }));
+    pendingProbes.at(-1)?.resolve({ model: "custom-probe-model", latencyMs: 113 });
+    expect(await within(newDialog).findByText("已连通 · 113ms")).toBeVisible();
+    await pickCustomSelectOption(user, "接口类型", "OpenAI Responses");
+    expect(within(newDialog).queryByText("已连通 · 113ms")).toBeNull();
+
+    // 5d. 改 preset 清空在途探测态。
+    await user.click(within(newDialog).getByRole("button", { name: "测试模型 custom-probe-model 连通性" }));
+    const presetSwitchProbe = pendingProbes.at(-1);
+    await pickCustomSelectOption(user, "服务商", "智谱");
+    presetSwitchProbe?.resolve({ model: "custom-probe-model", latencyMs: 114 });
+    await vi.waitFor(() => {
+      expect(within(newDialog).queryByText("已连通 · 114ms")).toBeNull();
     });
   });
 });

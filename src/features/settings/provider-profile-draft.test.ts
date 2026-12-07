@@ -15,7 +15,6 @@ import {
   createDraftFromProfile,
   createNewDraft,
   formatCustomHost,
-  formatProfileSummary,
   generatePresetDefaultName,
   generateProfileId,
   getAdvancedFieldsVisibility,
@@ -518,15 +517,6 @@ describe("provider-profile-draft 纯函数", () => {
         sampleCustomChatProfile,
       ),
     ).toBe(false);
-  });
-
-  it("formatProfileSummary 合并去重模型总数与激活态前缀", () => {
-    expect(formatProfileSummary(samplePresetProfile, "ant-main", "claude-sonnet-4-5")).toBe(
-      "当前：claude-sonnet-4-5 · Anthropic · https://api.anthropic.com · 已存密钥 · 3 个模型",
-    );
-    expect(formatProfileSummary(samplePresetProfile, "other", null)).toBe(
-      "Anthropic · https://api.anthropic.com · 已存密钥 · 3 个模型",
-    );
   });
 
   it("createNewDraft 支持指定 preferredPreset，buildTestModelPayload 与 formatCustomHost 符合契约", () => {

@@ -64,6 +64,7 @@ export interface ProviderProfileDialogProps {
   onSaved: (event: ProviderProfileSavedEvent) => void;
   onSaveProfile: (input: SaveProviderProfileInput) => Promise<RuntimeStatusDto>;
   onSyncModels: (input: SyncProviderModelsInput) => Promise<SyncProviderModelsResult>;
+  onKeyCleared?: (profileId: string) => void;
   onTestModel?: (input: TestProviderModelInput) => Promise<TestProviderModelResult>;
 }
 
@@ -80,6 +81,7 @@ export function ProviderProfileDialog({
   onSaved,
   onSaveProfile,
   onSyncModels,
+  onKeyCleared,
   onTestModel,
 }: ProviderProfileDialogProps) {
   const [draft, setDraft] = useState<ProfileDraft>(initialDraft);
@@ -93,27 +95,21 @@ export function ProviderProfileDialog({
   const effectiveKeyConfigured =
     draft.savedKeyConfigured && (liveProfile ? liveProfile.apiKeyConfigured : true);
 
-  const connectionFingerprint = JSON.stringify([
-    draft.preset,
-    draft.protocol,
-    draft.baseUrl.trim(),
-    draft.authMode,
-    draft.apiKeyInput,
-    effectiveKeyConfigured,
-  ]);
   const [probeBucket, setProbeBucket] = useState<{
-    fingerprint: string;
+    epoch: number;
+    keyConfigured: boolean;
     map: Record<string, ModelProbeState>;
-  }>({ fingerprint: connectionFingerprint, map: {} });
+  }>({ epoch: 0, keyConfigured: effectiveKeyConfigured, map: {} });
 
   const advancedPanelId = useId();
   const advancedPanelRef = useRef<HTMLDivElement | null>(null);
   const mountedRef = useRef(true);
-  const latestFingerprintRef = useRef(connectionFingerprint);
+  const probeEpochRef = useRef(0);
+  const latestKeyConfiguredRef = useRef(effectiveKeyConfigured);
   const probeSeqRef = useRef<Map<string, number>>(new Map());
 
   useEffect(() => {
-    latestFingerprintRef.current = connectionFingerprint;
+    latestKeyConfiguredRef.current = effectiveKeyConfigured;
   });
 
   useEffect(() => {
@@ -128,8 +124,18 @@ export function ProviderProfileDialog({
     advancedPanelRef.current?.scrollIntoView?.({ block: "nearest" });
   }, [advancedOpen]);
 
+  // 任一连接参数变化时调用：严格递增单调纪元并清空旧展示桶，避免 A->B->A 改回时旧结果复活或迟到响应回写。
+  function invalidateDialogProbes(nextKeyConfigured = effectiveKeyConfigured) {
+    probeEpochRef.current += 1;
+    setProbeBucket({
+      epoch: probeEpochRef.current,
+      keyConfigured: nextKeyConfigured,
+      map: {},
+    });
+  }
+
   const activeProbeMap =
-    probeBucket.fingerprint === connectionFingerprint ? probeBucket.map : {};
+    probeBucket.keyConfigured === effectiveKeyConfigured ? probeBucket.map : {};
 
   const editorBusy = saving || clearingKey || syncing;
   const isCustom = draft.preset === "custom";
@@ -193,14 +199,18 @@ export function ProviderProfileDialog({
 
   async function handleTestDraftModel(modelId: string) {
     if (!configReady || editorBusy || !canTestDraftModel || !onTestModel) return;
-    const capturedFingerprint = connectionFingerprint;
+    const capturedEpoch = probeEpochRef.current;
+    const capturedKeyConfigured = effectiveKeyConfigured;
     const seq = (probeSeqRef.current.get(modelId) ?? 0) + 1;
     probeSeqRef.current.set(modelId, seq);
 
     setProbeBucket((prev) => ({
-      fingerprint: capturedFingerprint,
+      epoch: capturedEpoch,
+      keyConfigured: capturedKeyConfigured,
       map: {
-        ...(prev.fingerprint === capturedFingerprint ? prev.map : {}),
+        ...(prev.epoch === capturedEpoch && prev.keyConfigured === capturedKeyConfigured
+          ? prev.map
+          : {}),
         [modelId]: { status: "testing" },
       },
     }));
@@ -209,30 +219,38 @@ export function ProviderProfileDialog({
       const result = await onTestModel(buildTestModelPayloadFromDraft(draft, modelId));
       if (
         !mountedRef.current ||
-        latestFingerprintRef.current !== capturedFingerprint ||
+        probeEpochRef.current !== capturedEpoch ||
+        latestKeyConfiguredRef.current !== capturedKeyConfigured ||
         probeSeqRef.current.get(modelId) !== seq
       ) {
         return;
       }
       setProbeBucket((prev) => ({
-        fingerprint: capturedFingerprint,
+        epoch: capturedEpoch,
+        keyConfigured: capturedKeyConfigured,
         map: {
-          ...(prev.fingerprint === capturedFingerprint ? prev.map : {}),
+          ...(prev.epoch === capturedEpoch && prev.keyConfigured === capturedKeyConfigured
+            ? prev.map
+            : {}),
           [modelId]: { status: "ok", latencyMs: result.latencyMs },
         },
       }));
     } catch (error) {
       if (
         !mountedRef.current ||
-        latestFingerprintRef.current !== capturedFingerprint ||
+        probeEpochRef.current !== capturedEpoch ||
+        latestKeyConfiguredRef.current !== capturedKeyConfigured ||
         probeSeqRef.current.get(modelId) !== seq
       ) {
         return;
       }
       setProbeBucket((prev) => ({
-        fingerprint: capturedFingerprint,
+        epoch: capturedEpoch,
+        keyConfigured: capturedKeyConfigured,
         map: {
-          ...(prev.fingerprint === capturedFingerprint ? prev.map : {}),
+          ...(prev.epoch === capturedEpoch && prev.keyConfigured === capturedKeyConfigured
+            ? prev.map
+            : {}),
           [modelId]: { status: "error", message: normalizeIpcError(error).message },
         },
       }));
@@ -305,6 +323,8 @@ export function ProviderProfileDialog({
     try {
       await onSaveProfile(buildSaveProfilePayload(snapshot, { clearApiKey: true }));
       if (!mountedRef.current) return;
+      invalidateDialogProbes(false);
+      onKeyCleared?.(draft.id);
       setDraft((prev) => ({ ...prev, apiKeyInput: "", savedKeyConfigured: false }));
       setDialogError(null);
       setDialogFeedback("已清除密钥");
@@ -376,6 +396,7 @@ export function ProviderProfileDialog({
                   options={presetOptions}
                   disabled={!configReady || editorBusy}
                   onValueChange={(nextPreset) => {
+                    invalidateDialogProbes();
                     setDraft((prev) =>
                       applyPresetChangeToDraft(
                         prev,
@@ -432,6 +453,7 @@ export function ProviderProfileDialog({
                     options={PROTOCOL_OPTIONS}
                     disabled={!configReady || editorBusy}
                     onValueChange={(nextProtocol) => {
+                      invalidateDialogProbes();
                       setDraft((prev) => applyProtocolChangeToDraft(prev, nextProtocol));
                       setDialogError(null);
                       setDialogFeedback(null);
@@ -450,6 +472,7 @@ export function ProviderProfileDialog({
                     disabled={!configReady || editorBusy}
                     onChange={(event) => {
                       const value = event.target.value;
+                      invalidateDialogProbes();
                       setDraft((prev) => ({ ...prev, baseUrl: value }));
                       setDialogError(null);
                       setDialogFeedback(null);
@@ -478,6 +501,7 @@ export function ProviderProfileDialog({
                     disabled={!configReady || editorBusy}
                     onChange={(event) => {
                       const value = event.target.value;
+                      invalidateDialogProbes();
                       setDraft((prev) => ({ ...prev, apiKeyInput: value }));
                       setDialogError(null);
                       setDialogFeedback(null);
@@ -503,6 +527,7 @@ export function ProviderProfileDialog({
                   disabled={!configReady || editorBusy}
                   onChange={(event) => {
                     const value = event.target.value;
+                    invalidateDialogProbes();
                     setDraft((prev) => ({ ...prev, apiKeyInput: value }));
                     setDialogError(null);
                     setDialogFeedback(null);
@@ -575,6 +600,7 @@ export function ProviderProfileDialog({
                         options={AUTH_MODE_OPTIONS}
                         disabled={!configReady || editorBusy}
                         onValueChange={(value) => {
+                          invalidateDialogProbes();
                           setDraft((prev) => ({ ...prev, authMode: value }));
                           setDialogFeedback(null);
                         }}

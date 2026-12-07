@@ -446,6 +446,7 @@ export function ProviderProfilesSection({
           onSaved={(result) => void handleProfileSaved(result)}
           onSaveProfile={onSaveProfile}
           onSyncModels={onSyncModels}
+          onKeyCleared={invalidateProfileProbes}
           {...(onTestModel ? { onTestModel } : {})}
         />
       )}
