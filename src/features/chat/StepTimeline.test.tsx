@@ -1391,6 +1391,7 @@ describe("StepTimeline", () => {
       <StepTimeline running status="streaming" steps={[step0, step1Live]} summary="正在生成" />,
     );
     const liveHeader = document.querySelector("[data-timeline-header]") as HTMLElement;
+    expect(liveHeader.querySelector('[data-metric-group="duration"] .bg-hairline')).toBeNull();
     expect(liveHeader.querySelector('[data-rate-scope="turn"]')).toBeNull();
     expect(liveHeader.querySelector('[data-cache-scope="turn"]')).toBeNull();
 
@@ -1491,6 +1492,7 @@ describe("StepTimeline", () => {
       />,
     );
     const failedBtn = screen.getByRole("button", { name: "未完成 1 步 50ms" });
+    expect(failedBtn.querySelector('[data-metric-group="duration"] .bg-hairline')).toBeNull();
     expect(failedBtn.querySelector('[data-rate-scope="turn"]')).toBeNull();
     expect(failedBtn.querySelector('[data-cache-scope="turn"]')).toBeNull();
   });

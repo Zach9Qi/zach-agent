@@ -69,6 +69,20 @@ describe("turnCacheStats 回合缓存统计", () => {
     expect(stats && formatCacheHitRate(stats)).toBe("59%");
   });
 
+  it("多步均上报 cacheCreationTokens 时累加而非覆盖，首步缺失次步上报时正确累计且非 NaN", () => {
+    const both = turnCacheStats([
+      step({ inputTokens: 900, outputTokens: 100, cacheReadTokens: 420, cacheCreationTokens: 80 }),
+      step({ inputTokens: 1100, outputTokens: 120, cacheReadTokens: 580, cacheCreationTokens: 50 }),
+    ]);
+    expect(both).toEqual({ cacheReadTokens: 1000, inputTokens: 2000, cacheCreationTokens: 130, steps: 2 });
+
+    const laterOnly = turnCacheStats([
+      step({ inputTokens: 1000, outputTokens: 50, cacheReadTokens: 400 }),
+      step({ inputTokens: 1000, outputTokens: 50, cacheReadTokens: 600, cacheCreationTokens: 60 }),
+    ]);
+    expect(laterOnly).toEqual({ cacheReadTokens: 1000, inputTokens: 2000, cacheCreationTokens: 60, steps: 2 });
+  });
+
   it("真实上报 0 命中时返回 0%，无可统计步骤或除零保护返回 undefined", () => {
     const zero = turnCacheStats([
       step({ inputTokens: 1200, outputTokens: 50, cacheReadTokens: 0 }),
@@ -99,6 +113,18 @@ describe("sessionCacheStats 会话缓存统计", () => {
     ]);
     expect(stats).toEqual({ cacheReadTokens: 1420, inputTokens: 2400, cacheCreationTokens: 80, steps: 2 });
     expect(stats && formatCacheHitRate(stats)).toBe("59%");
+
+    // 跨消息多步均有缓存写以及首消息无缓存写、后消息有缓存写均须正确累加。
+    const multiWrite = sessionCacheStats([
+      { steps: [step({ inputTokens: 1000, outputTokens: 10, cacheReadTokens: 500 })] as TimelineStep[] },
+      {
+        steps: [
+          step({ inputTokens: 1000, outputTokens: 10, cacheReadTokens: 500, cacheCreationTokens: 80 }),
+          step({ inputTokens: 1000, outputTokens: 10, cacheReadTokens: 500, cacheCreationTokens: 50 }),
+        ] as TimelineStep[],
+      },
+    ]);
+    expect(multiWrite).toEqual({ cacheReadTokens: 1500, inputTokens: 3000, cacheCreationTokens: 130, steps: 3 });
   });
 
   it("只用权威 usage，流中 liveUsage 不计入会话", () => {

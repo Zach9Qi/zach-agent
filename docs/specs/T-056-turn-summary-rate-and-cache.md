@@ -1,5 +1,5 @@
 ---
-status: doing
+status: done
 updated: 2026-12-07
 task: T-056
 ---
