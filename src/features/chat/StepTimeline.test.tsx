@@ -6,6 +6,7 @@ import type { ChatStreamEvent, TraceStepDto } from "@/types/ipc-chat";
 import type { ApprovalCardItem, TimelineStep } from "@/types/ui-chat";
 
 import { StepTimeline } from "./StepTimeline";
+import { ToolRow } from "./StepTimelineRows";
 import { applyStepEvent, closeRunningSteps } from "./trace-steps";
 
 const MULTI_TOOL_STEP: TraceStepDto = {
@@ -1845,6 +1846,66 @@ describe("StepTimeline", () => {
       // 手动收起后保持收起。
       await userEvent.click(screen.getByRole("button", { name: /^运行 cargo test/ }));
       expect(screen.getByRole("button", { name: /^运行 cargo test/ })).toHaveAttribute(
+        "aria-expanded",
+        "false",
+      );
+    });
+
+    it("ExpandableRow 在 autoExpand 激活前被用户手动展开再收起，后续 autoExpand 变真时不覆盖用户选择", async () => {
+      const runningCall: TimelineStep["toolCalls"][number] = {
+        toolUseId: "tu-pre-manual",
+        toolName: "terminal_exec",
+        arguments: { command: "bun test" },
+        status: "running",
+        liveOutput: { text: "starting...\n", truncated: false },
+      };
+      const step: TimelineStep = {
+        id: "r-pre-manual:step:0",
+        stepIndex: 0,
+        toolCalls: [runningCall],
+        status: "running",
+      };
+      const onResolve = vi.fn();
+
+      const { rerender } = render(
+        <ul>
+          <ToolRow
+            step={step}
+            call={runningCall}
+            nowMs={1000}
+            stepVisible={false}
+            approvals={[]}
+            latestPendingApprovalKey={null}
+            onResolveApproval={onResolve}
+          />
+        </ul>,
+      );
+
+      // 初始 stepVisible=false（autoExpand=false）：行默认折叠。
+      const rowButton = screen.getByRole("button", { name: /^运行 bun test/ });
+      expect(rowButton).toHaveAttribute("aria-expanded", "false");
+
+      // 用户在 autoExpand 激活前手动展开再手动收起，状态机脱离 "idle" 进入 "closed"。
+      await userEvent.click(rowButton);
+      expect(rowButton).toHaveAttribute("aria-expanded", "true");
+      await userEvent.click(rowButton);
+      expect(rowButton).toHaveAttribute("aria-expanded", "false");
+
+      // 后续 stepVisible 切换为 true（autoExpand 从 false 变为 true）：不得覆盖用户已显式收起的选择。
+      rerender(
+        <ul>
+          <ToolRow
+            step={step}
+            call={runningCall}
+            nowMs={1200}
+            stepVisible
+            approvals={[]}
+            latestPendingApprovalKey={null}
+            onResolveApproval={onResolve}
+          />
+        </ul>,
+      );
+      expect(screen.getByRole("button", { name: /^运行 bun test/ })).toHaveAttribute(
         "aria-expanded",
         "false",
       );

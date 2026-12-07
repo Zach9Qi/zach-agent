@@ -171,6 +171,23 @@ describe("前端分层：违规必须被拦截并给出修复方法", () => {
     );
     expect(reactImportErrors).toHaveLength(1);
     expect(reactImportErrors[0]).toContain("UI 框架包");
+
+    // 非 .ts 脚本扩展名（.tsx / .mts）同样受 G-03 约束，防止扩展名绕过。
+    for (const ext of ["tsx", "mts"]) {
+      const extReactErrors = await layerErrors(
+        `src/types/ipc-sample.${ext}`,
+        'import type { ReactNode } from "react";\nexport type N = ReactNode;\n',
+      );
+      expect(extReactErrors).toHaveLength(1);
+      expect(extReactErrors[0]).toContain("UI 框架包");
+
+      const extUiErrors = await layerErrors(
+        `src/types/ipc-sample.${ext}`,
+        'import type { TimelineStep } from "@/types/ui-chat";\nexport type S = TimelineStep;\n',
+      );
+      expect(extUiErrors).toHaveLength(1);
+      expect(extUiErrors[0]).toContain("ipc-*.ts");
+    }
   });
 
   it("services 和 lib 依赖 types-ui 时被拦截（G-03）", async () => {

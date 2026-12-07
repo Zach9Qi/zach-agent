@@ -161,4 +161,67 @@ describe("useDismissibleLayer 共享轻浮层关闭 Hook", () => {
       removeSpy.mockRestore();
     }
   });
+
+  it("重渲染更新回调闭包与 refs 容器列表后，不重绑监听且同步执行最新回调与新 ref 判定", () => {
+    const seen: Array<{ reason: DismissReason; version: number }> = [];
+
+    function UpdatingLayerHarness() {
+      const [open, setOpen] = useState(true);
+      const [version, setVersion] = useState(1);
+      const primaryRef = useRef<HTMLDivElement>(null);
+      const extraRef = useRef<HTMLDivElement>(null);
+
+      // version >= 2 时切换为包含 extraRef 的新 refs 列表，且回调闭包捕获最新 version。
+      useDismissibleLayer({
+        open,
+        refs: version >= 2 ? [primaryRef, extraRef] : [primaryRef],
+        onDismiss: (reason) => {
+          seen.push({ reason, version });
+          setOpen(false);
+        },
+      });
+
+      return (
+        <div>
+          <div ref={primaryRef}>
+            <button type="button" onClick={() => setVersion((v) => v + 1)}>
+              升级版本
+            </button>
+          </div>
+          <div ref={extraRef}>
+            <button type="button">扩展内部区域</button>
+          </div>
+          <button type="button">外部区域</button>
+          <button type="button" onClick={() => setOpen(true)}>
+            重新打开
+          </button>
+          {open && <div role="dialog" aria-label="动态浮层" />}
+        </div>
+      );
+    }
+
+    render(<UpdatingLayerHarness />);
+
+    // 升级至 version=2：不重绑监听，但 useLayoutEffect 须同步最新 refs（包含 extraRef）与最新回调闭包。
+    fireEvent.click(screen.getByRole("button", { name: "升级版本" }));
+
+    // 若 refs 未同步，点击扩展内部区域会被误判为外部点击并关闭浮层。
+    fireEvent.pointerDown(screen.getByRole("button", { name: "扩展内部区域" }));
+    expect(seen).toEqual([]);
+    expect(screen.getByRole("dialog", { name: "动态浮层" })).toBeInTheDocument();
+
+    // 点击外部区域时须调用 version=2 的最新闭包，而非挂载时的 version=1。
+    fireEvent.pointerDown(screen.getByRole("button", { name: "外部区域" }));
+    expect(seen).toEqual([{ reason: "outside", version: 2 }]);
+    expect(screen.queryByRole("dialog", { name: "动态浮层" })).not.toBeInTheDocument();
+
+    // 重新打开后再次升级到 version=3，按 Escape 同样拿到最新闭包。
+    fireEvent.click(screen.getByRole("button", { name: "重新打开" }));
+    fireEvent.click(screen.getByRole("button", { name: "升级版本" }));
+    fireEvent.keyDown(document.body, { key: "Escape" });
+    expect(seen).toEqual([
+      { reason: "outside", version: 2 },
+      { reason: "escape", version: 3 },
+    ]);
+  });
 });

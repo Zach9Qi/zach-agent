@@ -12,8 +12,9 @@ const ALL_ELEMENTS = ["types", "lib", "services", "features", "app", "test-suppo
 const ENTRY = { file: { categories: "entry" } };
 const TYPES_IPC = { file: { categories: "types-ipc" } };
 const TYPES_UI = { file: { categories: "types-ui" } };
+const SCRIPT_EXTS = "{ts,tsx,mts,cts,js,jsx,mjs,cjs}";
 // src 下所有脚本扩展名都要过分层检查，只列 ts/tsx 时 .mts/.js 等文件能整个绕过（T-002 首轮审查）。
-const SRC_SCRIPTS = "src/**/*.{ts,tsx,mts,cts,js,jsx,mjs,cjs}";
+const SRC_SCRIPTS = `src/**/*.${SCRIPT_EXTS}`;
 
 export default tseslint.config(
   { ignores: ["dist", "coverage", "target", "src-tauri", "node_modules", "playwright-report", "test-results"] },
@@ -93,11 +94,11 @@ export default tseslint.config(
         // 测试基础设施不属于业务分层，单独归类，避免被 no-unknown-files 误报。
         { type: "test-support", pattern: "src/test", partialMatch: false },
       ],
-      // 入口文件与纯 IPC / UI 类型按文件描述符细分类别（G-03）。
+      // 入口文件与纯 IPC / UI 类型按文件描述符细分类别（G-03），覆盖全部脚本扩展名防止绕过。
       "boundaries/files": [
         { pattern: "src/main.tsx", category: "entry" },
-        { pattern: "src/types/ipc-*.ts", category: "types-ipc" },
-        { pattern: "src/types/ui-*.ts", category: "types-ui" },
+        { pattern: `src/types/**/ipc-*.${SCRIPT_EXTS}`, category: "types-ipc" },
+        { pattern: `src/types/**/ui-*.${SCRIPT_EXTS}`, category: "types-ui" },
       ],
     },
     rules: {
