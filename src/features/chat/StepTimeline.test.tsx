@@ -2,9 +2,11 @@ import { act, render, screen, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { afterEach, describe, expect, it, vi } from "vitest";
 
-import type { ApprovalCardItem, ChatStreamEvent, TimelineStep, TraceStepDto } from "@/types/chat";
+import type { ChatStreamEvent, TraceStepDto } from "@/types/ipc-chat";
+import type { ApprovalCardItem, TimelineStep } from "@/types/ui-chat";
 
 import { StepTimeline } from "./StepTimeline";
+import { ToolRow } from "./StepTimelineRows";
 import { applyStepEvent, closeRunningSteps } from "./trace-steps";
 
 const MULTI_TOOL_STEP: TraceStepDto = {
@@ -1770,6 +1772,143 @@ describe("StepTimeline", () => {
       expect(document.querySelectorAll('[data-timeline-row="model"] .animate-breathe')).toHaveLength(1);
       expect(document.querySelectorAll('[data-timeline-row="reasoning"] .animate-breathe')).toHaveLength(1);
       expect(document.querySelectorAll('[data-timeline-row="tool"] .animate-breathe')).toHaveLength(1);
+    });
+
+    it("外层先折叠时挂载的运行中 terminal_exec 在展开外层后自动展开一次，手动收起后不抢夺且结束后保持当前态", async () => {
+      const initialStep: TimelineStep = {
+        id: "r-delayed:step:0",
+        stepIndex: 0,
+        toolCalls: [],
+        status: "running",
+      };
+      const withRunningTerminal: TimelineStep = {
+        id: "r-delayed:step:0",
+        stepIndex: 0,
+        toolCalls: [
+          {
+            toolUseId: "tu-delayed",
+            toolName: "terminal_exec",
+            arguments: { command: "cargo test" },
+            status: "running",
+            liveOutput: { text: "running...\n", truncated: false },
+          },
+        ],
+        status: "running",
+      };
+
+      const { rerender } = render(
+        <StepTimeline running status="streaming" steps={[initialStep]} summary="正在生成" />,
+      );
+
+      // 用户在终端开始前先收起外层时间轴。
+      const outer = screen.getByRole("button", { name: /正在生成/ });
+      await userEvent.click(outer);
+      expect(outer).toHaveAttribute("aria-expanded", "false");
+
+      // 外层收起状态下 terminal_exec 挂载，此时 stepVisible=false，不应提前自动展开。
+      rerender(
+        <StepTimeline
+          running
+          status="streaming"
+          steps={[withRunningTerminal]}
+          summary="正在运行 cargo test"
+        />,
+      );
+      const execRowHidden = screen.getByRole("button", { name: /^运行 cargo test/, hidden: true });
+      expect(execRowHidden).toHaveAttribute("aria-expanded", "false");
+
+      // 用户重新展开外层时间轴：stepVisible 首次转真，终端行自动展开一次。
+      await userEvent.click(screen.getByRole("button", { name: /正在运行 cargo test/ }));
+      const execRow = screen.getByRole("button", { name: /^运行 cargo test/ });
+      expect(execRow).toHaveAttribute("aria-expanded", "true");
+
+      // 终端结束（autoExpand 退回 false）：自动展开态保持不收起。
+      const finishedStep: TimelineStep = {
+        ...withRunningTerminal,
+        status: "completed",
+        toolCalls: [
+          {
+            toolUseId: "tu-delayed",
+            toolName: "terminal_exec",
+            arguments: { command: "cargo test" },
+            output: { content: [{ type: "text", text: "exit_code: 0\nstdout:\nok\n" }], isError: false },
+            durationMs: 120,
+            status: "completed",
+          },
+        ],
+      };
+      rerender(<StepTimeline status="completed" steps={[finishedStep]} summary="已完成 1 步" />);
+      expect(screen.getByRole("button", { name: /^运行 cargo test/ })).toHaveAttribute(
+        "aria-expanded",
+        "true",
+      );
+
+      // 手动收起后保持收起。
+      await userEvent.click(screen.getByRole("button", { name: /^运行 cargo test/ }));
+      expect(screen.getByRole("button", { name: /^运行 cargo test/ })).toHaveAttribute(
+        "aria-expanded",
+        "false",
+      );
+    });
+
+    it("ExpandableRow 在 autoExpand 激活前被用户手动展开再收起，后续 autoExpand 变真时不覆盖用户选择", async () => {
+      const runningCall: TimelineStep["toolCalls"][number] = {
+        toolUseId: "tu-pre-manual",
+        toolName: "terminal_exec",
+        arguments: { command: "bun test" },
+        status: "running",
+        liveOutput: { text: "starting...\n", truncated: false },
+      };
+      const step: TimelineStep = {
+        id: "r-pre-manual:step:0",
+        stepIndex: 0,
+        toolCalls: [runningCall],
+        status: "running",
+      };
+      const onResolve = vi.fn();
+
+      const { rerender } = render(
+        <ul>
+          <ToolRow
+            step={step}
+            call={runningCall}
+            nowMs={1000}
+            stepVisible={false}
+            approvals={[]}
+            latestPendingApprovalKey={null}
+            onResolveApproval={onResolve}
+          />
+        </ul>,
+      );
+
+      // 初始 stepVisible=false（autoExpand=false）：行默认折叠。
+      const rowButton = screen.getByRole("button", { name: /^运行 bun test/ });
+      expect(rowButton).toHaveAttribute("aria-expanded", "false");
+
+      // 用户在 autoExpand 激活前手动展开再手动收起，状态机脱离 "idle" 进入 "closed"。
+      await userEvent.click(rowButton);
+      expect(rowButton).toHaveAttribute("aria-expanded", "true");
+      await userEvent.click(rowButton);
+      expect(rowButton).toHaveAttribute("aria-expanded", "false");
+
+      // 后续 stepVisible 切换为 true（autoExpand 从 false 变为 true）：不得覆盖用户已显式收起的选择。
+      rerender(
+        <ul>
+          <ToolRow
+            step={step}
+            call={runningCall}
+            nowMs={1200}
+            stepVisible
+            approvals={[]}
+            latestPendingApprovalKey={null}
+            onResolveApproval={onResolve}
+          />
+        </ul>,
+      );
+      expect(screen.getByRole("button", { name: /^运行 bun test/ })).toHaveAttribute(
+        "aria-expanded",
+        "false",
+      );
     });
   });
 });

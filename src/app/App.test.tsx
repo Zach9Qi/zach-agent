@@ -17,29 +17,29 @@ import type {
   CancelRunInput,
   ChatMessageDto,
   ChatStreamEnvelope,
-  DeleteProviderProfileInput,
-  IpcError,
-  Platform,
-  ProtocolKind,
-  ProviderProfileDto,
-  ReasoningEffort,
   RenameSessionInput,
   ResolveApprovalInput,
-  RuntimeStatusDto,
-  SaveProviderProfileInput,
-  SaveSecurityPolicyInput,
-  SecurityPolicyDto,
   SendMessageInput,
   SessionDetailDto,
   SessionIdInput,
   SessionSummaryDto,
+  SetSessionWorkspaceInput,
+  StartRunAck,
+} from "@/types/ipc-chat";
+import type { IpcError, Platform } from "@/types/ipc-common";
+import type { SaveSecurityPolicyInput, SecurityPolicyDto } from "@/types/ipc-policy";
+import type {
+  DeleteProviderProfileInput,
+  ProtocolKind,
+  ProviderProfileDto,
+  ReasoningEffort,
+  RuntimeStatusDto,
+  SaveProviderProfileInput,
   SetActiveModelInput,
   SetMaxStepsInput,
   SetModelReasoningEffortInput,
-  SetSessionWorkspaceInput,
-  StartRunAck,
   SyncProviderModelsInput,
-} from "@/types/chat";
+} from "@/types/ipc-provider";
 
 import { App } from "./App";
 import APP_SOURCE from "./App.tsx?raw";

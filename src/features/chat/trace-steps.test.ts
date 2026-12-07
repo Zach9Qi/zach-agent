@@ -1,6 +1,7 @@
 import { describe, expect, it } from "vitest";
 
-import type { ApprovalCardItem, ChatStreamEvent, TimelineStep, TraceStepDto } from "@/types/chat";
+import type { ChatStreamEvent, TraceStepDto } from "@/types/ipc-chat";
+import type { ApprovalCardItem, TimelineStep } from "@/types/ui-chat";
 
 import {
   aggregateStepTokens,

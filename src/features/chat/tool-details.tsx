@@ -5,7 +5,7 @@ import { useEffect, useRef, type ReactNode } from "react";
 
 import { cn } from "@/lib/cn";
 import type { DiffLine } from "@/lib/line-diff";
-import type { LiveOutput } from "@/types/chat";
+import type { LiveOutput } from "@/types/ui-chat";
 
 /** 内置工具展开区首行：原始工具名，保留调试与审计所需的信息。 */
 export function BuiltinDetail({ toolName, children }: { toolName: string; children: ReactNode }) {

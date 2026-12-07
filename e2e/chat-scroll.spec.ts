@@ -1,7 +1,7 @@
 import { expect, test } from "@playwright/test";
 import type { Locator, Page } from "@playwright/test";
 
-import type { ChatMessageDto } from "../src/types/chat";
+import type { ChatMessageDto } from "../src/types/ipc-chat";
 import { measureChatLayout } from "./layout-invariants";
 import { emitMockEvent, finishMockRun, installTauriMock } from "./tauri-mock";
 

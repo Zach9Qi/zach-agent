@@ -1,4 +1,6 @@
-import type { ProviderProfileDto, SecurityPolicyDto, SettingsTabId } from "@/types/chat";
+import type { SecurityPolicyDto } from "@/types/ipc-policy";
+import type { ProviderProfileDto } from "@/types/ipc-provider";
+import type { SettingsTabId } from "@/types/ui-navigation";
 
 export type { SettingsTabId };
 

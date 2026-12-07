@@ -1,0 +1,66 @@
+// 前端对话、实时时间轴与流内审批卡片视图态类型（不进 IPC 黄金契约与后端序列化）。
+
+import type {
+  PartialTokenUsageDto,
+  RunFinishedOutcome,
+  TokenUsageDto,
+  TraceStepDto,
+  TraceToolCallDto,
+} from "./ipc-chat";
+import type { ApprovalDecision, ApprovalRiskLevel, IpcError } from "./ipc-common";
+
+// 前端实时视图层扩展：不进 IPC 契约与黄金夹具，仅承载运行中与取消刚结束时的尾部 64 KiB 实时输出（ADR-0015 第 6 节）。
+export interface LiveOutput {
+  text: string;
+  truncated: boolean;
+}
+
+export type TimelineToolCall = TraceToolCallDto & {
+  liveOutput?: LiveOutput;
+  // 运行中工具的瞬态秒表与审批等待挂起状态（仅视图层，经 stripLiveOutput 剥离；ADR-0019 第 1 节）。
+  startedAtMs?: number;
+  pausedAtMs?: number;
+  excludedWaitMs?: number;
+};
+
+export type TimelineStep = Omit<TraceStepDto, "toolCalls"> & {
+  toolCalls: TimelineToolCall[];
+  // 前端流式按块归并缓存（仅视图层，不进 IPC 契约，经 stripLiveOutput 剥离；ADR-0017 第 2 节）。
+  textBlocks?: Record<number, string>;
+  // 前端流式真实增量观测与瞬态计时字段（仅视图层，不进 IPC 契约，经 stripLiveOutput 剥离；ADR-0019 第 1 节）。
+  liveUsage?: PartialTokenUsageDto;
+  startedAtMs?: number;
+  pausedAtMs?: number;
+  excludedWaitMs?: number;
+};
+
+export type ChatMessageStatus = "streaming" | RunFinishedOutcome;
+
+export interface ChatMessage {
+  id: string;
+  role: "user" | "assistant";
+  content: string;
+  status?: ChatMessageStatus;
+  runId?: string;
+  isThinking?: boolean;
+  usage?: TokenUsageDto;
+  error?: IpcError;
+  steps?: TimelineStep[];
+}
+
+export type ApprovalCardStatus = "pending" | "submitting" | "approved" | "denied" | "aborted";
+
+export interface ApprovalCardItem {
+  sessionId: string;
+  runId: string;
+  stepIndex: number;
+  toolUseId: string;
+  toolName: string;
+  arguments: unknown;
+  reason: string;
+  riskLevel: ApprovalRiskLevel;
+  status: ApprovalCardStatus;
+  submittedDecision?: ApprovalDecision;
+  resolvedReason?: string;
+  error?: IpcError;
+}

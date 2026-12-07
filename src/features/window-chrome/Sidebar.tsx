@@ -3,7 +3,9 @@ import { BookOpen, ChartColumn, PanelLeft, Puzzle, Settings, SquarePen } from "l
 import { cn } from "@/lib/cn";
 import { Button } from "@/lib/ui/button";
 import { ListRow } from "@/lib/ui/list-row";
-import type { IpcError, Platform, SessionSummaryDto, WorkbenchView } from "@/types/chat";
+import type { SessionSummaryDto } from "@/types/ipc-chat";
+import type { IpcError, Platform } from "@/types/ipc-common";
+import type { WorkbenchView } from "@/types/ui-navigation";
 
 import { SessionList } from "./SessionList";
 

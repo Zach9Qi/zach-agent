@@ -6,9 +6,9 @@ import { Dialog } from "@/lib/ui/dialog";
 import { Select, type SelectOption } from "@/lib/ui/select";
 import { SettingsGroup, SettingsRow } from "@/lib/ui/settings-group";
 import { normalizeIpcError } from "@/services/chat";
+import type { IpcError } from "@/types/ipc-common";
 import type {
   AuthMode,
-  IpcError,
   OpenAiMaxTokensParam,
   OpenAiSystemRole,
   ProtocolKind,
@@ -17,7 +17,7 @@ import type {
   SaveProviderProfileInput,
   SyncProviderModelsInput,
   SyncProviderModelsResult,
-} from "@/types/chat";
+} from "@/types/ipc-provider";
 
 import {
   matchSettingsQuery,

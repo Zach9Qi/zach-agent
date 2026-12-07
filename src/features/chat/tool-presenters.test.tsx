@@ -2,7 +2,7 @@ import { render, screen } from "@testing-library/react";
 import { FilePen, FileText, FolderOpen, Terminal, Wrench } from "lucide-react";
 import { describe, expect, it } from "vitest";
 
-import type { ToolCallStatus, TraceToolCallDto } from "@/types/chat";
+import type { ToolCallStatus, TraceToolCallDto } from "@/types/ipc-chat";
 
 import { parseTerminalOutput, presentTool } from "./tool-presenters";
 

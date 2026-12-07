@@ -4,7 +4,7 @@ import type { ReactNode } from "react";
 import { cn } from "@/lib/cn";
 import { Button } from "@/lib/ui/button";
 import { closeWindow, minimizeWindow, toggleMaximizeWindow } from "@/services/window";
-import type { Platform } from "@/types/chat";
+import type { Platform } from "@/types/ipc-common";
 
 // 窗口控制失败（例如权限被收紧）不应让界面崩溃，只是按钮无效。
 function ignoreFailure(action: () => Promise<void>) {

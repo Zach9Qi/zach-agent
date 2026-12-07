@@ -6,7 +6,7 @@ import { FilePen, FileText, FolderOpen, Terminal, Wrench, type LucideIcon } from
 import type { ReactNode } from "react";
 
 import { diffLines } from "@/lib/line-diff";
-import type { TimelineToolCall } from "@/types/chat";
+import type { TimelineToolCall } from "@/types/ui-chat";
 
 import {
   BuiltinDetail,
@@ -24,7 +24,7 @@ import {
   formatDuration,
   formatToolArguments,
   formatToolOutput,
-} from "./trace-steps";
+} from "./step-format";
 
 export interface ToolPresentation {
   icon: LucideIcon;

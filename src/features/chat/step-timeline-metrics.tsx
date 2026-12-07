@@ -1,0 +1,276 @@
+// 步骤时间轴内指标微分组与展开区详情网格展示原语（ADR-0018 / ADR-0019、T-041）。
+
+import { ArrowDown, ArrowUp } from "lucide-react";
+
+import { cn } from "@/lib/cn";
+import type { TimelineStep } from "@/types/ui-chat";
+
+import {
+  computeTokensPerSecond,
+  formatCompactTokenCount,
+  formatDuration,
+  formatLiveSeconds,
+  formatTokenCount,
+  formatTokensPerSecond,
+  type DirectionalTokens,
+} from "./step-format";
+import { useSmoothedCount } from "./use-smoothed-count";
+
+export const ROW_BUTTON_CLASS =
+  "flex w-full min-w-0 items-center gap-2 rounded-sm px-2 text-left transition-colors duration-140 ease-apple " +
+  "hover:bg-fill-hover focus-visible:ring-2 focus-visible:ring-accent focus-visible:outline-none";
+
+export const MICRO_GROUP_CLASS =
+  "inline-flex items-center gap-1.5 rounded-xs bg-surface-subtle px-1.5 py-0.5 text-meta tabular-nums";
+
+export function BreathingDot() {
+  return <span aria-hidden className="size-1.5 shrink-0 rounded-full bg-fg-secondary animate-breathe" />;
+}
+
+export function HairlineDivider() {
+  return <span aria-hidden className="h-2.5 w-px shrink-0 bg-hairline" />;
+}
+
+export function TokenMicroGroup({
+  tokens,
+  dataAttr,
+  live,
+}: {
+  tokens: DirectionalTokens;
+  dataAttr: "summary" | "step";
+  live: boolean;
+}) {
+  // 流中 Token 按帧缓出过渡到真实值（终态立即落定），千级起缩写，悬浮 title 给出精确千分位值（T-041）。
+  const smoothedInput = useSmoothedCount(tokens.inputTokens, live);
+  const smoothedOutput = useSmoothedCount(tokens.outputTokens, live);
+  const hasInput = tokens.inputTokens !== undefined && smoothedInput !== undefined;
+  const hasOutput = tokens.outputTokens !== undefined && smoothedOutput !== undefined;
+  if (!hasInput && !hasOutput) return null;
+  return (
+    <span
+      data-metric-group="tokens"
+      data-token-scope={dataAttr}
+      className={MICRO_GROUP_CLASS}
+    >
+      {hasInput && (
+        <span
+          data-token-direction="input"
+          title={`上行 ${formatTokenCount(tokens.inputTokens as number)}`}
+          className="inline-flex items-center gap-0.5"
+        >
+          <ArrowUp size={12} strokeWidth={1.6} aria-hidden className="shrink-0 text-fg-secondary" />
+          <span className="sr-only">↑</span>
+          <span className="font-medium text-fg">{formatCompactTokenCount(smoothedInput)}</span>
+        </span>
+      )}
+      {hasInput && hasOutput && (
+        <>
+          {" "}
+          <HairlineDivider />
+        </>
+      )}
+      {hasOutput && (
+        <span
+          data-token-direction="output"
+          title={`下行 ${formatTokenCount(tokens.outputTokens as number)}`}
+          className="inline-flex items-center gap-0.5"
+        >
+          <ArrowDown size={12} strokeWidth={1.6} aria-hidden className="shrink-0 text-fg-secondary" />
+          <span className="sr-only">↓</span>
+          <span className="font-medium text-fg">{formatCompactTokenCount(smoothedOutput)}</span>
+        </span>
+      )}
+    </span>
+  );
+}
+
+export function Metric({
+  running,
+  awaitingApproval = false,
+  durationMs,
+  liveMs,
+}: {
+  running: boolean;
+  awaitingApproval?: boolean;
+  durationMs: number | undefined;
+  liveMs?: number | undefined;
+}) {
+  if (running) {
+    if (awaitingApproval) {
+      return (
+        <span
+          data-row-metric
+          className="inline-flex shrink-0 items-center gap-1.5 text-meta text-fg-secondary tabular-nums"
+        >
+          <span>等待审批</span>
+          <BreathingDot />
+        </span>
+      );
+    }
+    if (liveMs !== undefined) {
+      return (
+        <span
+          data-row-metric
+          className="inline-flex shrink-0 items-center gap-1.5 text-meta text-fg-secondary tabular-nums"
+        >
+          <span>{formatLiveSeconds(liveMs)}</span>
+          <BreathingDot />
+        </span>
+      );
+    }
+    return <BreathingDot />;
+  }
+  if (durationMs === undefined) return null;
+  return (
+    <span data-row-metric className="shrink-0 text-meta text-fg-secondary tabular-nums">
+      {formatDuration(durationMs)}
+    </span>
+  );
+}
+
+interface DetailField {
+  key: string;
+  label: string;
+  value: string;
+  fullRow?: boolean;
+}
+
+function DetailGridSection({
+  section,
+  fields,
+  separated,
+}: {
+  section: string;
+  fields: readonly DetailField[];
+  separated: boolean;
+}) {
+  if (fields.length === 0) return null;
+  return (
+    <dl
+      data-usage-section={section}
+      className={cn(
+        "grid grid-cols-[repeat(auto-fill,minmax(88px,1fr))] gap-x-3 gap-y-1.5 tabular-nums",
+        separated && "mt-2 border-t border-hairline pt-2",
+      )}
+    >
+      {fields.map((field) => (
+        <div
+          key={field.key}
+          className={cn("min-w-0", field.fullRow && "col-span-full")}
+        >
+          <dt className="font-sans text-meta text-fg-secondary">{field.label}</dt>
+          <dd className={cn("font-mono text-meta font-medium text-fg", field.fullRow && "break-all")}>
+            {field.value}
+          </dd>
+        </div>
+      ))}
+    </dl>
+  );
+}
+
+export function UsageDetail({
+  step,
+  includeModel = false,
+  fallbackUnknownModel = false,
+  includeStopReason = false,
+  hasPrecedingContent = false,
+}: {
+  step: TimelineStep;
+  includeModel?: boolean;
+  fallbackUnknownModel?: boolean;
+  includeStopReason?: boolean;
+  hasPrecedingContent?: boolean;
+}) {
+  const modelName = step.model && step.model.trim() !== "" ? step.model : null;
+  const identityFields: DetailField[] = [];
+  if (includeModel && (modelName !== null || fallbackUnknownModel)) {
+    identityFields.push({
+      key: "model",
+      label: "模型",
+      value: modelName ?? "未知",
+      fullRow: true,
+    });
+  }
+  if (includeStopReason && step.stopReason) {
+    identityFields.push({
+      key: "stopReason",
+      label: "停止原因",
+      value:
+        step.stopReason.kind === "other"
+          ? `${step.stopReason.kind} ${step.stopReason.value}`
+          : step.stopReason.kind,
+      fullRow: true,
+    });
+  }
+
+  const rate = computeTokensPerSecond(step);
+  const timingFields: DetailField[] = [];
+  if (step.firstTokenMs !== undefined) {
+    timingFields.push({ key: "firstToken", label: "首字", value: formatDuration(step.firstTokenMs) });
+  }
+  if (step.modelDurationMs !== undefined) {
+    timingFields.push({ key: "modelDuration", label: "模型", value: formatDuration(step.modelDurationMs) });
+  }
+  if (step.durationMs !== undefined) {
+    timingFields.push({ key: "stepDuration", label: "整步", value: formatDuration(step.durationMs) });
+  }
+  if (rate !== null) {
+    timingFields.push({ key: "rate", label: "速率", value: formatTokensPerSecond(rate) });
+  }
+
+  const effectiveUsage = step.usage ?? step.liveUsage;
+  const tokenFields: DetailField[] = [];
+  if (effectiveUsage?.inputTokens !== undefined) {
+    tokenFields.push({ key: "input", label: "上行", value: formatTokenCount(effectiveUsage.inputTokens) });
+  }
+  if (effectiveUsage?.outputTokens !== undefined) {
+    tokenFields.push({ key: "output", label: "下行", value: formatTokenCount(effectiveUsage.outputTokens) });
+  }
+  if (effectiveUsage?.cacheReadTokens !== undefined) {
+    tokenFields.push({
+      key: "cacheRead",
+      label: "缓存读",
+      value: formatTokenCount(effectiveUsage.cacheReadTokens),
+    });
+  }
+  if (effectiveUsage?.cacheCreationTokens !== undefined) {
+    tokenFields.push({
+      key: "cacheCreation",
+      label: "缓存写",
+      value: formatTokenCount(effectiveUsage.cacheCreationTokens),
+    });
+  }
+  if (effectiveUsage?.reasoningTokens !== undefined) {
+    tokenFields.push({
+      key: "reasoning",
+      label: "推理",
+      value: formatTokenCount(effectiveUsage.reasoningTokens),
+    });
+  }
+
+  if (identityFields.length === 0 && timingFields.length === 0 && tokenFields.length === 0) {
+    return null;
+  }
+
+  const hasIdentity = identityFields.length > 0;
+  const hasTiming = timingFields.length > 0;
+  return (
+    <div data-usage-detail>
+      <DetailGridSection
+        section="identity"
+        fields={identityFields}
+        separated={hasPrecedingContent}
+      />
+      <DetailGridSection
+        section="timing"
+        fields={timingFields}
+        separated={hasPrecedingContent || hasIdentity}
+      />
+      <DetailGridSection
+        section="tokens"
+        fields={tokenFields}
+        separated={hasPrecedingContent || hasIdentity || hasTiming}
+      />
+    </div>
+  );
+}

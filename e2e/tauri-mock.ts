@@ -6,28 +6,28 @@ import type {
   ChatMessageDto,
   ChatStreamEnvelope,
   ChatStreamEvent,
-  DeleteProviderProfileInput,
-  IpcError,
-  Platform,
-  ProtocolKind,
-  ProviderProfileDto,
-  ReasoningEffort,
   RenameSessionInput,
   ResolveApprovalInput,
   RunFinishedOutcome,
-  RuntimeStatusDto,
-  SaveProviderProfileInput,
-  SaveSecurityPolicyInput,
-  SecurityPolicyDto,
   SendMessageInput,
   SessionIdInput,
   SessionSummaryDto,
+  SetSessionWorkspaceInput,
+} from "../src/types/ipc-chat";
+import type { IpcError, Platform } from "../src/types/ipc-common";
+import type { SaveSecurityPolicyInput, SecurityPolicyDto } from "../src/types/ipc-policy";
+import type {
+  DeleteProviderProfileInput,
+  ProtocolKind,
+  ProviderProfileDto,
+  ReasoningEffort,
+  RuntimeStatusDto,
+  SaveProviderProfileInput,
   SetActiveModelInput,
   SetMaxStepsInput,
   SetModelReasoningEffortInput,
-  SetSessionWorkspaceInput,
   SyncProviderModelsInput,
-} from "../src/types/chat";
+} from "../src/types/ipc-provider";
 
 export type CommandOutcome<T> =
   | { ok: true; value: T }

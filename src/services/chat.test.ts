@@ -2,15 +2,16 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 
 import type {
   ChatStreamEnvelope,
-  RuntimeStatusDto,
-  SaveProviderProfileInput,
-  SaveSecurityPolicyInput,
-  SecurityPolicyDto,
   SessionDetailDto,
   SessionSummaryDto,
   StartRunAck,
+} from "@/types/ipc-chat";
+import type { SaveSecurityPolicyInput, SecurityPolicyDto } from "@/types/ipc-policy";
+import type {
+  RuntimeStatusDto,
+  SaveProviderProfileInput,
   SyncProviderModelsInput,
-} from "@/types/chat";
+} from "@/types/ipc-provider";
 
 import {
   cancelRun,
