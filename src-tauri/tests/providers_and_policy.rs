@@ -30,9 +30,10 @@ use zach_agent_lib::{
     ProviderPresetIdDto, ReasoningEffortDto, RefreshProviderModelsInput, RunFinishedOutcomeDto,
     SafeCommandPrefix, SaveProviderProfileInput, SaveSecurityPolicyInput, SendMessageInput,
     SessionAlwaysGrant, SessionApprovalHook, SessionApprovalStore, SetActiveModelInput,
-    SetMaxStepsInput, SetModelReasoningEffortInput, SyncProviderModelsInput, WorkspaceBoundaryDto,
-    build_policy_config_from_settings, build_workspace_tools_and_engine_with_policy,
-    profile_credential_key, validate_custom_policy_rule,
+    SetMaxStepsInput, SetModelReasoningEffortInput, SyncProviderModelsInput,
+    TestProviderModelInput, WorkspaceBoundaryDto, build_policy_config_from_settings,
+    build_workspace_tools_and_engine_with_policy, profile_credential_key,
+    validate_custom_policy_rule,
 };
 
 #[derive(Default)]
@@ -4730,4 +4731,537 @@ async fn refresh_provider_models_sync_barrier_blocks_keychain_toctou_and_mid_rea
     assert_eq!(auth_err.code, IpcErrorCode::InvalidInput);
     assert_eq!(auth_err.message, "连接配置在同步期间已变更，请重试");
     assert!(old_reqs.lock().unwrap().is_empty());
+}
+
+#[tokio::test]
+async fn test_provider_model_probes_three_protocols_enforces_key_boundaries_and_timeout() {
+    let tmp = TempDir::new("t061-probe-core");
+    let driver = Arc::new(MemoryDriver::default());
+    let creds = Arc::new(KeychainCredentialStore::with_driver(
+        "zach-agent-test-probe",
+        Arc::clone(&driver) as Arc<dyn KeychainDriver>,
+    ));
+    let runtime = Arc::new(
+        ChatRuntime::with_components(
+            tmp.config_dir(),
+            creds as Arc<dyn CredentialStore>,
+            no_proxy_client(),
+        )
+        .unwrap(),
+    );
+
+    // 1. 三大协议真实 HTTP SSE 探测成功：验证最小请求体、认证头与不写盘/不改密钥约束。
+    let (ant_url, ant_reqs) = spawn_http_server(vec![
+        MockReply {
+            content_type: "text/event-stream",
+            body: anthropic_sse_text("OK"),
+            gate: None,
+        },
+        MockReply {
+            content_type: "text/event-stream",
+            body: anthropic_sse_text("OK"),
+            gate: None,
+        },
+    ])
+    .await;
+    let (chat_url, chat_reqs) = spawn_http_server(vec![MockReply {
+        content_type: "text/event-stream",
+        body: openai_chat_sse_text("OK"),
+        gate: None,
+    }])
+    .await;
+    let (resp_url, resp_reqs) = spawn_http_server(vec![MockReply {
+        content_type: "text/event-stream",
+        body: openai_responses_sse_text("OK"),
+        gate: None,
+    }])
+    .await;
+
+    runtime
+        .save_provider_profile(SaveProviderProfileInput {
+            id: "ant-custom".into(),
+            name: "Anthropic 网关".into(),
+            preset: ProviderPresetIdDto::Custom,
+            custom: Some(CustomConnectionDto {
+                protocol: ProtocolKindDto::AnthropicMessages,
+                base_url: ant_url.clone(),
+                auth_mode: Some(AuthModeDto::Bearer),
+                include_usage: None,
+            }),
+            max_output_tokens: None,
+            synced_models: vec!["claude-sonnet-4-5".into()],
+            custom_models: vec![],
+            api_key: Some(SecretString::new("sk-ant-saved-111")),
+            clear_api_key: false,
+            activate: Some(true),
+            preferred_model: Some("claude-sonnet-4-5".into()),
+        })
+        .await
+        .unwrap();
+    runtime
+        .save_provider_profile(SaveProviderProfileInput {
+            id: "chat-custom".into(),
+            name: "Chat 网关".into(),
+            preset: ProviderPresetIdDto::Custom,
+            custom: Some(CustomConnectionDto {
+                protocol: ProtocolKindDto::OpenAiChatCompletions,
+                base_url: chat_url.clone(),
+                auth_mode: None,
+                include_usage: Some(true),
+            }),
+            max_output_tokens: None,
+            synced_models: vec!["deepseek-chat".into()],
+            custom_models: vec![],
+            api_key: Some(SecretString::new("sk-chat-saved-222")),
+            clear_api_key: false,
+            activate: Some(false),
+            preferred_model: None,
+        })
+        .await
+        .unwrap();
+    runtime
+        .save_provider_profile(SaveProviderProfileInput {
+            id: "resp-custom".into(),
+            name: "Responses 网关".into(),
+            preset: ProviderPresetIdDto::Custom,
+            custom: Some(CustomConnectionDto {
+                protocol: ProtocolKindDto::OpenAiResponses,
+                base_url: resp_url.clone(),
+                auth_mode: None,
+                include_usage: None,
+            }),
+            max_output_tokens: None,
+            synced_models: vec!["gpt-5".into()],
+            custom_models: vec![],
+            api_key: Some(SecretString::new("sk-resp-saved-333")),
+            clear_api_key: false,
+            activate: Some(false),
+            preferred_model: None,
+        })
+        .await
+        .unwrap();
+
+    let providers_before = fs::read_to_string(tmp.config_dir().join("providers.json")).unwrap();
+    let set_calls_before = driver.set_calls.load(Ordering::SeqCst);
+
+    // Anthropic（省略 custom.authMode 时自动沿用已存 Bearer）
+    let ant_res = runtime
+        .test_provider_model(TestProviderModelInput {
+            profile_id: Some("ant-custom".into()),
+            preset: ProviderPresetIdDto::Custom,
+            custom: Some(CustomConnectionDto {
+                protocol: ProtocolKindDto::AnthropicMessages,
+                base_url: ant_url.clone(),
+                auth_mode: None,
+                include_usage: None,
+            }),
+            api_key: None,
+            model: "  claude-sonnet-4-5  ".into(),
+        })
+        .await
+        .expect("Anthropic 连通探测应成功");
+    assert_eq!(ant_res.model, "claude-sonnet-4-5");
+    {
+        let reqs = ant_reqs.lock().unwrap();
+        assert_eq!(reqs.len(), 1);
+        assert!(reqs[0].request_line.contains("/v1/messages"));
+        assert_eq!(
+            reqs[0].headers.get("authorization").map(String::as_str),
+            Some("Bearer sk-ant-saved-111")
+        );
+        let body: Value = serde_json::from_str(&reqs[0].body).unwrap();
+        assert_eq!(body["model"], "claude-sonnet-4-5");
+        assert_eq!(body["max_tokens"], 16);
+        assert_eq!(body["stream"], true);
+        assert!(body.get("thinking").is_none());
+    }
+
+    // OpenAI Chat Completions（不发送 max_completion_tokens / max_tokens）
+    let chat_res = runtime
+        .test_provider_model(TestProviderModelInput {
+            profile_id: Some("chat-custom".into()),
+            preset: ProviderPresetIdDto::Custom,
+            custom: Some(CustomConnectionDto {
+                protocol: ProtocolKindDto::OpenAiChatCompletions,
+                base_url: chat_url.clone(),
+                auth_mode: None,
+                include_usage: None,
+            }),
+            api_key: None,
+            model: "deepseek-chat".into(),
+        })
+        .await
+        .expect("OpenAI Chat 连通探测应成功");
+    assert_eq!(chat_res.model, "deepseek-chat");
+    {
+        let reqs = chat_reqs.lock().unwrap();
+        assert_eq!(reqs.len(), 1);
+        assert!(reqs[0].request_line.contains("/v1/chat/completions"));
+        assert_eq!(
+            reqs[0].headers.get("authorization").map(String::as_str),
+            Some("Bearer sk-chat-saved-222")
+        );
+        let body: Value = serde_json::from_str(&reqs[0].body).unwrap();
+        assert_eq!(body["model"], "deepseek-chat");
+        assert!(body.get("max_completion_tokens").is_none());
+        assert!(body.get("max_tokens").is_none());
+    }
+
+    // OpenAI Responses（不发送 max_output_tokens）
+    let resp_res = runtime
+        .test_provider_model(TestProviderModelInput {
+            profile_id: Some("resp-custom".into()),
+            preset: ProviderPresetIdDto::Custom,
+            custom: Some(CustomConnectionDto {
+                protocol: ProtocolKindDto::OpenAiResponses,
+                base_url: resp_url.clone(),
+                auth_mode: None,
+                include_usage: None,
+            }),
+            api_key: None,
+            model: "gpt-5".into(),
+        })
+        .await
+        .expect("OpenAI Responses 连通探测应成功");
+    assert_eq!(resp_res.model, "gpt-5");
+    {
+        let reqs = resp_reqs.lock().unwrap();
+        assert_eq!(reqs.len(), 1);
+        assert!(reqs[0].request_line.contains("/v1/responses"));
+        let body: Value = serde_json::from_str(&reqs[0].body).unwrap();
+        assert_eq!(body["model"], "gpt-5");
+        assert!(body.get("max_output_tokens").is_none());
+    }
+
+    // 2. 临时 apiKey（无 profileId）：仅用于本次请求，绝不写入钥匙串或磁盘。
+    let ephemeral_res = runtime
+        .test_provider_model(TestProviderModelInput {
+            profile_id: None,
+            preset: ProviderPresetIdDto::Custom,
+            custom: Some(CustomConnectionDto {
+                protocol: ProtocolKindDto::AnthropicMessages,
+                base_url: ant_url.clone(),
+                auth_mode: Some(AuthModeDto::ApiKey),
+                include_usage: None,
+            }),
+            api_key: Some(SecretString::new("sk-ephemeral-probe-999")),
+            model: "claude-opus-4-1".into(),
+        })
+        .await
+        .expect("临时密钥连通探测应成功");
+    assert_eq!(ephemeral_res.model, "claude-opus-4-1");
+    {
+        let reqs = ant_reqs.lock().unwrap();
+        assert_eq!(reqs.len(), 2);
+        assert_eq!(
+            reqs[1].headers.get("x-api-key").map(String::as_str),
+            Some("sk-ephemeral-probe-999")
+        );
+    }
+    assert_eq!(driver.set_calls.load(Ordering::SeqCst), set_calls_before);
+    assert_eq!(
+        fs::read_to_string(tmp.config_dir().join("providers.json")).unwrap(),
+        providers_before
+    );
+
+    // 3. 安全与前置校验边界：空模型、跨源复用已存密钥、空临时密钥、缺密钥、不支持列模型的预设（智谱）仍允许探测到达缺密钥检查。
+    let empty_model_err = runtime
+        .test_provider_model(TestProviderModelInput {
+            profile_id: Some("ant-custom".into()),
+            preset: ProviderPresetIdDto::Custom,
+            custom: Some(CustomConnectionDto {
+                protocol: ProtocolKindDto::AnthropicMessages,
+                base_url: ant_url.clone(),
+                auth_mode: None,
+                include_usage: None,
+            }),
+            api_key: None,
+            model: "   ".into(),
+        })
+        .await
+        .expect_err("空白模型名应被拒");
+    assert_eq!(empty_model_err.code, IpcErrorCode::InvalidInput);
+
+    let hijack_err = runtime
+        .test_provider_model(TestProviderModelInput {
+            profile_id: Some("ant-custom".into()),
+            preset: ProviderPresetIdDto::Custom,
+            custom: Some(CustomConnectionDto {
+                protocol: ProtocolKindDto::AnthropicMessages,
+                base_url: chat_url.clone(),
+                auth_mode: None,
+                include_usage: None,
+            }),
+            api_key: None,
+            model: "claude-sonnet-4-5".into(),
+        })
+        .await
+        .expect_err("跨源复用已存密钥必须被拒");
+    assert_eq!(hijack_err.code, IpcErrorCode::InvalidInput);
+
+    let blank_key_err = runtime
+        .test_provider_model(TestProviderModelInput {
+            profile_id: None,
+            preset: ProviderPresetIdDto::Anthropic,
+            custom: None,
+            api_key: Some(SecretString::new("  \n  ")),
+            model: "claude-sonnet-4-5".into(),
+        })
+        .await
+        .expect_err("空白或含控制字符的临时密钥应被拒");
+    assert_eq!(blank_key_err.code, IpcErrorCode::InvalidInput);
+
+    // 不支持列模型的预设（智谱）不被 supports_model_listing 拒绝：无密钥时应进入钥匙串检查并返回 MISSING_API_KEY。
+    runtime
+        .save_provider_profile(SaveProviderProfileInput {
+            id: "zhipu-1".into(),
+            name: "智谱".into(),
+            preset: ProviderPresetIdDto::Zhipu,
+            custom: None,
+            max_output_tokens: None,
+            synced_models: vec![],
+            custom_models: vec!["glm-5.4".into()],
+            api_key: None,
+            clear_api_key: false,
+            activate: Some(false),
+            preferred_model: None,
+        })
+        .await
+        .unwrap();
+    let zhipu_missing = runtime
+        .test_provider_model(TestProviderModelInput {
+            profile_id: Some("zhipu-1".into()),
+            preset: ProviderPresetIdDto::Zhipu,
+            custom: None,
+            api_key: None,
+            model: "glm-5.4".into(),
+        })
+        .await
+        .expect_err("智谱预设缺密钥应报 MISSING_API_KEY 而非拒绝列模型");
+    assert_eq!(zhipu_missing.code, IpcErrorCode::MissingApiKey);
+
+    // 4. 上游 HTTP 401 报错脱敏不泄密钥 + 空流返回 PROVIDER_ERROR。
+    let err_secret = "sk-ant-leak-check-1234567890abcdef";
+    let err_body = format!("{{\"error\":{{\"message\":\"invalid key {err_secret}\"}}}}");
+    let raw_401 = format!(
+        "HTTP/1.1 401 Unauthorized\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}",
+        err_body.len(),
+        err_body
+    );
+    let raw_empty_sse =
+        "HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\nContent-Length: 0\r\nConnection: close\r\n\r\n"
+            .to_owned();
+    let (err_url, _) = spawn_raw_http_server(vec![
+        RawMockReply {
+            raw_response: raw_401,
+            arrived: None,
+            gate: None,
+        },
+        RawMockReply {
+            raw_response: raw_empty_sse,
+            arrived: None,
+            gate: None,
+        },
+    ])
+    .await;
+
+    let auth_fail = runtime
+        .test_provider_model(TestProviderModelInput {
+            profile_id: None,
+            preset: ProviderPresetIdDto::Custom,
+            custom: Some(CustomConnectionDto {
+                protocol: ProtocolKindDto::AnthropicMessages,
+                base_url: err_url.clone(),
+                auth_mode: Some(AuthModeDto::ApiKey),
+                include_usage: None,
+            }),
+            api_key: Some(SecretString::new(err_secret)),
+            model: "claude-sonnet-4-5".into(),
+        })
+        .await
+        .expect_err("401 上游错误应返回 PROVIDER_ERROR");
+    assert_eq!(auth_fail.code, IpcErrorCode::ProviderError);
+    assert!(
+        !auth_fail.message.contains(err_secret),
+        "错误信息绝不得泄露密钥原文：{}",
+        auth_fail.message
+    );
+
+    let empty_err = runtime
+        .test_provider_model(TestProviderModelInput {
+            profile_id: None,
+            preset: ProviderPresetIdDto::Custom,
+            custom: Some(CustomConnectionDto {
+                protocol: ProtocolKindDto::AnthropicMessages,
+                base_url: err_url,
+                auth_mode: Some(AuthModeDto::ApiKey),
+                include_usage: None,
+            }),
+            api_key: Some(SecretString::new("sk-ant-empty-stream")),
+            model: "claude-sonnet-4-5".into(),
+        })
+        .await
+        .expect_err("空 SSE 流应返回 PROVIDER_ERROR");
+    assert_eq!(empty_err.code, IpcErrorCode::ProviderError);
+
+    // 5. 超时自动取消并返回 retryable: true 的 PROVIDER_ERROR；挂起期间不阻塞其他写命令。
+    let hang_gate = Arc::new(Notify::new());
+    let (hang_url, _) = spawn_http_server(vec![MockReply {
+        content_type: "text/event-stream",
+        body: openai_chat_sse_text("late"),
+        gate: Some(Arc::clone(&hang_gate)),
+    }])
+    .await;
+    let rt_hang = Arc::clone(&runtime);
+    let hang_url_task = hang_url.clone();
+    let probe_task = tokio::spawn(async move {
+        rt_hang
+            .test_provider_model_with_timeout(
+                TestProviderModelInput {
+                    profile_id: None,
+                    preset: ProviderPresetIdDto::Custom,
+                    custom: Some(CustomConnectionDto {
+                        protocol: ProtocolKindDto::OpenAiChatCompletions,
+                        base_url: hang_url_task,
+                        auth_mode: None,
+                        include_usage: None,
+                    }),
+                    api_key: Some(SecretString::new("sk-hang-test")),
+                    model: "deepseek-chat".into(),
+                },
+                Duration::from_millis(120),
+            )
+            .await
+    });
+
+    // 网络挂起期间并发调用 set_active_model 应立刻完成而不被阻塞。
+    tokio::time::timeout(
+        Duration::from_secs(1),
+        runtime.set_active_model(SetActiveModelInput {
+            profile_id: "chat-custom".into(),
+            model: "deepseek-chat".into(),
+        }),
+    )
+    .await
+    .expect("连通测试网络挂起期间不得阻塞 set_active_model")
+    .unwrap();
+
+    let timeout_err = probe_task
+        .await
+        .unwrap()
+        .expect_err("超出探针总超时应返回 PROVIDER_ERROR");
+    assert_eq!(timeout_err.code, IpcErrorCode::ProviderError);
+    assert!(timeout_err.retryable);
+    hang_gate.notify_waiters();
+}
+
+#[tokio::test]
+async fn test_provider_model_sync_barrier_blocks_keychain_toctou() {
+    let tmp = TempDir::new("t061-probe-toctou");
+    let creds = Arc::new(GatedCredentialStore::default());
+    let runtime = Arc::new(
+        ChatRuntime::with_components(
+            tmp.config_dir(),
+            Arc::clone(&creds) as Arc<dyn CredentialStore>,
+            no_proxy_client(),
+        )
+        .unwrap(),
+    );
+
+    let (old_url, old_reqs) = spawn_http_server(vec![MockReply {
+        content_type: "text/event-stream",
+        body: openai_chat_sse_text("should-not-hit"),
+        gate: None,
+    }])
+    .await;
+    let (new_url, _) = spawn_http_server(vec![]).await;
+
+    runtime
+        .save_provider_profile(SaveProviderProfileInput {
+            id: "probe-toctou".into(),
+            name: "探针并发测试".into(),
+            preset: ProviderPresetIdDto::Custom,
+            custom: Some(CustomConnectionDto {
+                protocol: ProtocolKindDto::OpenAiChatCompletions,
+                base_url: old_url.clone(),
+                auth_mode: None,
+                include_usage: Some(true),
+            }),
+            max_output_tokens: None,
+            synced_models: vec!["deepseek-chat".into()],
+            custom_models: vec![],
+            api_key: Some(SecretString::new("sk-old-1")),
+            clear_api_key: false,
+            activate: Some(false),
+            preferred_model: None,
+        })
+        .await
+        .unwrap();
+
+    let get_entered = Arc::new(Notify::new());
+    let get_release = Arc::new(Notify::new());
+    creds.arm_get_block(
+        &profile_credential_key("probe-toctou"),
+        true,
+        Arc::clone(&get_entered),
+        Arc::clone(&get_release),
+    );
+
+    let rt_probe = Arc::clone(&runtime);
+    let old_url_task = old_url.clone();
+    let probe_task = tokio::spawn(async move {
+        rt_probe
+            .test_provider_model(TestProviderModelInput {
+                profile_id: Some("probe-toctou".into()),
+                preset: ProviderPresetIdDto::Custom,
+                custom: Some(CustomConnectionDto {
+                    protocol: ProtocolKindDto::OpenAiChatCompletions,
+                    base_url: old_url_task,
+                    auth_mode: None,
+                    include_usage: None,
+                }),
+                api_key: None,
+                model: "deepseek-chat".into(),
+            })
+            .await
+    });
+
+    tokio::time::timeout(Duration::from_secs(2), get_entered.notified())
+        .await
+        .expect("test_provider_model 应进入 get_secret 挂起点");
+
+    // 读密钥期间并发把配置切到新主机并写入新密钥，写锁屏障必须在发请求前拦截。
+    runtime
+        .save_provider_profile(SaveProviderProfileInput {
+            id: "probe-toctou".into(),
+            name: "探针并发测试".into(),
+            preset: ProviderPresetIdDto::Custom,
+            custom: Some(CustomConnectionDto {
+                protocol: ProtocolKindDto::OpenAiChatCompletions,
+                base_url: new_url,
+                auth_mode: None,
+                include_usage: Some(true),
+            }),
+            max_output_tokens: None,
+            synced_models: vec!["deepseek-chat".into()],
+            custom_models: vec![],
+            api_key: Some(SecretString::new("sk-new-secret")),
+            clear_api_key: false,
+            activate: Some(false),
+            preferred_model: None,
+        })
+        .await
+        .unwrap();
+
+    get_release.notify_waiters();
+    let err = probe_task
+        .await
+        .unwrap()
+        .expect_err("读密钥期间改源必须在发请求前被写锁屏障拦下");
+    assert_eq!(err.code, IpcErrorCode::InvalidInput);
+    assert_eq!(err.message, "连接配置在测试期间已变更，请重试");
+    assert!(
+        old_reqs.lock().unwrap().is_empty(),
+        "被屏障拦下后不得向旧地址发出任何请求"
+    );
 }

@@ -614,6 +614,15 @@
   "refreshProviderModelsInput": {
     "profileId": "ant-main"
   },
+  "testProviderModelInput": {
+    "profileId": "ant-main",
+    "preset": "anthropic",
+    "model": "claude-sonnet-4-5"
+  },
+  "testProviderModelResult": {
+    "model": "claude-sonnet-4-5",
+    "latencyMs": 318
+  },
   "securityPolicy": {
     "builtinDefaults": {
       "fileRead": "allow",

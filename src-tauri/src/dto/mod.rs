@@ -21,7 +21,7 @@ pub use provider::{
     ProviderPresetDto, ProviderPresetIdDto, ProviderProfileDto, ReasoningEffortDto,
     RefreshProviderModelsInput, RuntimeStatusDto, SaveProviderProfileInput, SetActiveModelInput,
     SetMaxStepsInput, SetModelReasoningEffortInput, SyncProviderModelsInput,
-    SyncProviderModelsResult,
+    SyncProviderModelsResult, TestProviderModelInput, TestProviderModelResult,
 };
 pub use session::{
     CancelRunAck, CancelRunInput, ChatMessageDto, ChatMessageRoleDto, DeleteSessionAck,

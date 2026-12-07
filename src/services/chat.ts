@@ -28,6 +28,8 @@ import type {
   SetModelReasoningEffortInput,
   SyncProviderModelsInput,
   SyncProviderModelsResult,
+  TestProviderModelInput,
+  TestProviderModelResult,
 } from "@/types/ipc-provider";
 
 import { isTauriDesktop } from "./window";
@@ -175,6 +177,19 @@ export async function refreshProviderModels(
   }
   try {
     return await invoke<RuntimeStatusDto>("refresh_provider_models", { input });
+  } catch (error) {
+    throw normalizeIpcError(error);
+  }
+}
+
+export async function testProviderModel(
+  input: TestProviderModelInput,
+): Promise<TestProviderModelResult> {
+  if (!isTauriDesktop()) {
+    throw previewRuntimeUnavailableError("测试模型连通性");
+  }
+  try {
+    return await invoke<TestProviderModelResult>("test_provider_model", { input });
   } catch (error) {
     throw normalizeIpcError(error);
   }

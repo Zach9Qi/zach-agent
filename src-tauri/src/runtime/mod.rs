@@ -7,6 +7,7 @@
 
 mod approval_flow;
 mod memory_storage;
+mod model_probe;
 mod model_sync;
 mod profile_ops;
 mod progress;

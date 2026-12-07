@@ -35,10 +35,11 @@ use zach_agent_lib::{
     SaveSecurityPolicyInput, SecurityPolicyDto, SendMessageInput, SessionDetailDto, SessionIdInput,
     SessionSummaryDto, SetActiveModelInput, SetMaxStepsInput, SetModelReasoningEffortInput,
     SetSessionWorkspaceInput, StartRunAck, StopReasonDto, SyncProviderModelsInput,
-    SyncProviderModelsResult, TokenUsageDto, ToolCallStatusDto, ToolOutputChannelDto,
-    ToolOutputDto, ToolOutputLineRedactor, ToolResultContentDto, TraceStepDto, TraceStepStatusDto,
-    WorkspaceBoundaryDto, configure_builder, list_provider_preset_dtos, project_agent_event,
-    project_session_detail, to_ipc_error,
+    SyncProviderModelsResult, TestProviderModelInput, TestProviderModelResult, TokenUsageDto,
+    ToolCallStatusDto, ToolOutputChannelDto, ToolOutputDto, ToolOutputLineRedactor,
+    ToolResultContentDto, TraceStepDto, TraceStepStatusDto, WorkspaceBoundaryDto,
+    configure_builder, list_provider_preset_dtos, project_agent_event, project_session_detail,
+    to_ipc_error,
 };
 
 #[derive(Default)]
@@ -1105,6 +1106,25 @@ fn acl_allows_all_nine_commands_from_main_local_origin() {
             serde_json::from_str(&refresh_err.to_string()).expect("应返回结构化 IpcError");
         assert_eq!(refresh_val["code"], "INVALID_INPUT");
 
+        // 3d3. test_provider_model (空 model 返回业务 INVALID_INPUT 证明 ACL 放行与入参绑定)
+        let probe_err = tauri::test::get_ipc_response(
+            &main_window,
+            make_invoke(
+                "test_provider_model",
+                local_origin(),
+                json!({
+                    "input": {
+                        "preset": "anthropic",
+                        "model": "   "
+                    }
+                }),
+            ),
+        )
+        .expect_err("空白模型名连通探测应返回业务错误");
+        let probe_val: Value =
+            serde_json::from_str(&probe_err.to_string()).expect("应返回结构化 IpcError");
+        assert_eq!(probe_val["code"], "INVALID_INPUT");
+
         // 3e. get_security_policy & save_security_policy
         let policy_res = tauri::test::get_ipc_response(
             &main_window,
@@ -1363,6 +1383,16 @@ fn acl_rejects_non_main_window_remote_origin_and_undeclared_event_listen() {
                 json!({
                     "input": {
                         "profileId": "ant-1"
+                    }
+                }),
+            ),
+            (
+                "test_provider_model",
+                json!({
+                    "input": {
+                        "profileId": "ant-1",
+                        "preset": "anthropic",
+                        "model": "claude-sonnet-4-5"
                     }
                 }),
             ),
@@ -3677,6 +3707,48 @@ fn multi_profile_and_security_policy_dtos_align_with_golden_fixture() {
             "RefreshProviderModelsInput 必须拒绝蛇形字段、未知字段或缺失必填字段：{rejected_refresh}"
         );
     }
+
+    let test_model_input: TestProviderModelInput =
+        serde_json::from_value(golden["testProviderModelInput"].clone())
+            .expect("黄金 TestProviderModelInput 应反序列化成功");
+    assert_eq!(test_model_input.profile_id.as_deref(), Some("ant-main"));
+    assert_eq!(test_model_input.preset, ProviderPresetIdDto::Anthropic);
+    assert_eq!(test_model_input.model, "claude-sonnet-4-5");
+    assert!(test_model_input.custom.is_none());
+    assert!(test_model_input.api_key.is_none());
+
+    let secret_probe: TestProviderModelInput = serde_json::from_value(json!({
+        "preset": "anthropic",
+        "apiKey": "sk-ant-probe-very-secret-9999",
+        "model": "claude-sonnet-4-5"
+    }))
+    .expect("带临时 apiKey 的 TestProviderModelInput 应反序列化成功");
+    let probe_debug = format!("{secret_probe:?}");
+    assert!(
+        !probe_debug.contains("sk-ant-probe-very-secret-9999"),
+        "TestProviderModelInput Debug 不得输出明文密钥：{probe_debug}"
+    );
+    assert!(probe_debug.contains("[REDACTED]"));
+
+    for rejected_probe in [
+        json!({ "profile_id": "ant-main", "preset": "anthropic", "model": "claude-sonnet-4-5" }),
+        json!({ "preset": "anthropic", "api_key": "sk-1", "model": "claude-sonnet-4-5" }),
+        json!({ "preset": "anthropic", "model": "claude-sonnet-4-5", "extra": true }),
+        json!({ "preset": "anthropic" }),
+    ] {
+        assert!(
+            serde_json::from_value::<TestProviderModelInput>(rejected_probe.clone()).is_err(),
+            "TestProviderModelInput 必须拒绝蛇形字段、未知字段或缺失必填字段：{rejected_probe}"
+        );
+    }
+
+    let test_model_result = TestProviderModelResult {
+        model: "claude-sonnet-4-5".into(),
+        latency_ms: 318,
+    };
+    let test_result_json = serde_json::to_value(&test_model_result).unwrap();
+    assert_eq!(sorted_keys(&test_result_json), ["latencyMs", "model"]);
+    assert_eq!(test_result_json, golden["testProviderModelResult"]);
 
     let security_policy = SecurityPolicyDto {
         builtin_defaults: BuiltinToolDefaultsDto::default(),

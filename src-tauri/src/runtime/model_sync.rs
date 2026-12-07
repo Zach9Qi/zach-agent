@@ -20,14 +20,14 @@ use crate::provider_presets::{ResolvedConnection, resolve_connection_spec};
 
 use super::ChatRuntime;
 
-/// 仅在单次模型列表同步调用期存活的内存只读凭据存储，绝不写入钥匙串或磁盘。
-struct SingleSecretCredentialStore {
+/// 仅在单次模型同步或连通探测调用期存活的内存只读凭据存储，绝不写入钥匙串或磁盘。
+pub(super) struct SingleSecretCredentialStore {
     expected_key: String,
     secret: SecretString,
 }
 
 impl SingleSecretCredentialStore {
-    fn new(expected_key: String, secret: SecretString) -> Self {
+    pub(super) fn new(expected_key: String, secret: SecretString) -> Self {
         Self {
             expected_key,
             secret,

@@ -304,3 +304,39 @@ pub struct SyncProviderModelsResult {
 pub struct RefreshProviderModelsInput {
     pub profile_id: String,
 }
+
+/// 针对指定连接配置与具体模型发起真实流式连通探测的入参（T-061）。
+///
+/// `api_key` 仅在本次调用期间存于内存临时存储，绝不写钥匙串或磁盘；手写 `Debug` 强制输出 `[REDACTED]`。
+#[derive(Clone, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct TestProviderModelInput {
+    #[serde(default)]
+    pub profile_id: Option<String>,
+    pub preset: ProviderPresetIdDto,
+    #[serde(default)]
+    pub custom: Option<CustomConnectionDto>,
+    #[serde(default)]
+    pub api_key: Option<SecretString>,
+    pub model: String,
+}
+
+impl fmt::Debug for TestProviderModelInput {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("TestProviderModelInput")
+            .field("profile_id", &self.profile_id)
+            .field("preset", &self.preset)
+            .field("custom", &self.custom)
+            .field("api_key", &self.api_key.as_ref().map(|_| "[REDACTED]"))
+            .field("model", &self.model)
+            .finish()
+    }
+}
+
+/// `test_provider_model` 探测成功返回的目标模型与实测首响延迟（毫秒）。
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct TestProviderModelResult {
+    pub model: String,
+    pub latency_ms: u64,
+}
