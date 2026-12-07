@@ -2841,5 +2841,80 @@ describe("StepTimeline", () => {
       expect(compactCard.querySelector("pre")).toBeNull();
       expect(compactCard).toHaveTextContent("已拒绝：用户拒绝了本次工具调用");
     });
+
+    it("T-053 竞态下 running（含 pausedAtMs）工具挂接 aborted 或无 reason 的 denied 审批卡：卡片退场、不误显等待审批且由工具行承接状态说明", () => {
+      const raceStep: TimelineStep = {
+        id: "t53-race:step:0",
+        stepIndex: 0,
+        toolCalls: [
+          {
+            toolUseId: "tu-race-abort",
+            toolName: "terminal_exec",
+            arguments: { command: "cargo test" },
+            startedAtMs: 1000,
+            pausedAtMs: 1500,
+            status: "running",
+          },
+          {
+            toolUseId: "tu-race-deny",
+            toolName: "file_write",
+            arguments: { path: "draft.md" },
+            startedAtMs: 1000,
+            pausedAtMs: 1600,
+            status: "running",
+          },
+        ],
+        status: "running",
+      };
+      const abortedCard: ApprovalCardItem = {
+        sessionId: "s1",
+        runId: "t53-race",
+        stepIndex: 0,
+        toolUseId: "tu-race-abort",
+        toolName: "terminal_exec",
+        arguments: { command: "cargo test" },
+        reason: "终端命令需审批",
+        riskLevel: "medium",
+        status: "aborted",
+      };
+      const deniedNoReason: ApprovalCardItem = {
+        sessionId: "s1",
+        runId: "t53-race",
+        stepIndex: 0,
+        toolUseId: "tu-race-deny",
+        toolName: "file_write",
+        arguments: { path: "draft.md" },
+        reason: "写入需审批",
+        riskLevel: "medium",
+        status: "denied",
+      };
+
+      render(
+        <StepTimeline
+          running
+          status="streaming"
+          steps={[raceStep]}
+          summary="正在生成"
+          approvalsByStepId={new Map([[raceStep.id, [abortedCard, deniedNoReason]]])}
+        />,
+      );
+
+      expect(document.querySelectorAll("[data-approval-card]")).toHaveLength(0);
+      const rows = Array.from(document.querySelectorAll('[data-timeline-row="tool"]')) as HTMLElement[];
+      expect(rows).toHaveLength(2);
+
+      // aborted 竞态行：显示中性“已中止”，不倒退显示“等待审批”或呼吸点，且终端不自动展开。
+      const abortRow = rows[0] as HTMLElement;
+      expect(abortRow.querySelector("p")).toHaveTextContent("已中止");
+      expect(abortRow.querySelector("p")).toHaveClass("text-fg-secondary");
+      expect(abortRow.querySelector("[data-row-metric]")).toBeNull();
+      expect(within(abortRow).getByRole("button")).toHaveAttribute("aria-expanded", "false");
+
+      // running + 无 resolvedReason 的 denied 行：立即显示红字“已拒绝”（无多余冒号），不显示“等待审批”。
+      const denyRow = rows[1] as HTMLElement;
+      expect(denyRow.querySelector("p")).toHaveTextContent(/^已拒绝$/);
+      expect(denyRow.querySelector("p")).toHaveClass("text-danger");
+      expect(denyRow.querySelector("[data-row-metric]")).toBeNull();
+    });
   });
 });

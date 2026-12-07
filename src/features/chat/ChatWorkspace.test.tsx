@@ -1423,5 +1423,70 @@ describe("ChatWorkspace 键盘交互、流式状态与安全渲染", () => {
     );
     expect(document.querySelector('[data-approval-card="tu-fb-approved"]')).toBeNull();
     expect(screen.getByRole("status")).toHaveTextContent("等待模型响应");
+
+    // 空消息会话仅含孤立 approved 卡时：不误判 hasConversation，维持“开始新对话”空态且不显示回到底部按钮。
+    rerender(
+      <ChatWorkspace
+        isDesktop
+        runtimeStatus={readyStatus}
+        runtimeLoading={false}
+        runtimeError={null}
+        workspaceRoot="C:\\work\\zach-agent"
+        messages={[]}
+        approvals={[
+          {
+            ...pendingCard,
+            runId: "run-orphan",
+            toolUseId: "tu-orphan-approved",
+            status: "approved",
+            submittedDecision: "once",
+          },
+        ]}
+        showScrollToBottom
+        draft=""
+        isStreaming={false}
+        chatError={null}
+        onDraftChange={vi.fn()}
+        onSend={vi.fn()}
+        onStop={vi.fn()}
+        onOpenSettings={vi.fn()}
+      />,
+    );
+    expect(screen.getByRole("heading", { level: 1, name: "开始新对话" })).toBeInTheDocument();
+    expect(document.querySelector("[data-approval-card]")).toBeNull();
+    expect(screen.queryByRole("button", { name: "回到底部" })).toBeNull();
+
+    // 空消息会话含孤立 denied 卡时：以单行轻量状态行呈现且不保留大卡片框。
+    rerender(
+      <ChatWorkspace
+        isDesktop
+        runtimeStatus={readyStatus}
+        runtimeLoading={false}
+        runtimeError={null}
+        workspaceRoot="C:\\work\\zach-agent"
+        messages={[]}
+        approvals={[
+          {
+            ...pendingCard,
+            runId: "run-orphan",
+            toolUseId: "tu-orphan-denied",
+            status: "denied",
+            resolvedReason: "用户拒绝",
+          },
+        ]}
+        draft=""
+        isStreaming={false}
+        chatError={null}
+        onDraftChange={vi.fn()}
+        onSend={vi.fn()}
+        onStop={vi.fn()}
+        onOpenSettings={vi.fn()}
+      />,
+    );
+    const orphanDenied = document.querySelector('[data-approval-card="tu-orphan-denied"]') as HTMLElement;
+    expect(orphanDenied).not.toBeNull();
+    expect(orphanDenied).toHaveAttribute("role", "status");
+    expect(orphanDenied).not.toHaveClass("border-border-strong");
+    expect(orphanDenied).toHaveTextContent("已拒绝：用户拒绝");
   });
 });

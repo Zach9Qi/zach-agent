@@ -306,10 +306,12 @@ function ProcessSegmentList({
                 case "action": {
                   const isTerminal = block.call.toolName === "terminal_exec";
                   const wasDenied = block.approvals.some((card) => card.status === "denied");
-                  // 过程流中终端运行中自动展开实时输出；成功结束后离场即收起；真实执行报错保持展开；拒绝卡下方已有说明不重复弹开。
+                  const wasAborted = block.approvals.some((card) => card.status === "aborted");
+                  // 过程流中终端运行中自动展开实时输出；成功结束后离场即收起；真实执行报错保持展开；拒绝或中止审批不弹开重复/空详情。
                   const terminalAutoExpand =
                     isTerminal &&
-                    (block.call.status === "running" ||
+                    !wasAborted &&
+                    ((block.call.status === "running" && !wasDenied) ||
                       (block.call.status === "error" && !wasDenied) ||
                       (block.call.status === "completed" && block.isFrontier));
                   const statsText =

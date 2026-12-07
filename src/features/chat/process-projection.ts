@@ -88,11 +88,15 @@ function isExplorationToolCall(
   call: TimelineToolCall,
   attachedApprovals: readonly ApprovalCardItem[],
 ): boolean {
-  // 仅已知只读内置工具可归入探索簇；报错、中止或存在未决/被拒审批的调用必须独立露出，
+  // 仅已知只读内置工具可归入探索簇；报错、中止或存在未决/被拒/已中止审批的调用必须独立露出，
   // 审批通过后卡片退场，恢复正常探索簇合并（T-053）。
   if (!EXPLORATION_TOOLS.has(call.toolName)) return false;
   if (call.status === "error" || call.status === "cancelled") return false;
-  if (attachedApprovals.some((card) => isPendingApproval(card) || card.status === "denied")) {
+  if (
+    attachedApprovals.some(
+      (card) => isPendingApproval(card) || card.status === "denied" || card.status === "aborted",
+    )
+  ) {
     return false;
   }
   return true;

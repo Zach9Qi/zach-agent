@@ -21,7 +21,7 @@ task: T-053
     - `StepGroup`、`ProcessStream` 与 `ChatWorkspace` 对 `trailingApprovals` / `turnFallbackApprovals` / `orphanApprovals` 按 `isVisibleFallbackApproval` 过滤；无可见兜底卡时不渲染空包装容器。
     - `useSessionApprovals.recordApprovalResolved` 在收到 `approved: true` 时即刻从会话审批列表中移除该条目，避免长会话内存累积，并保留 `denied` 条目支撑当屏 `ToolRow` 回退说明与 `ProcessStream` 拒绝终端免自动展开。
   - **过程叙事流探索簇恢复（`src/features/chat/process-projection.ts`）**：
-    - `isExplorationToolCall` 仅对存在未决审批（`pending` / `submitting`）或 `denied` 审批的只读工具（`file_read` / `file_list`）禁止并入探索簇；获批放行后的只读调用自动恢复与相邻只读调用合并为探索簇。
+    - `isExplorationToolCall` 仅对存在未决审批（`pending` / `submitting`）、`denied` 或 `aborted` 审批的只读工具（`file_read` / `file_list`）禁止并入探索簇；获批放行后的只读调用自动恢复与相邻只读调用合并为探索簇。
     - `buildProcessBlocks` 仅在 `trailing` 存在可见兜底卡时产出 `trailing_approvals` 块，避免已批准兜底卡打断探索簇或膨胀前序折叠计数。
   - **样板页、设计规范与测试同步**：
     - 同步更新 `src/features/design-specimen/ApprovalCard.tsx`（批准退场、拒绝收敛为单行轻量状态行）、`docs/design/patterns.md` 第 4–5 节、[ADR-0017](../architecture/adr/0017-step-aggregated-turn-timeline.md) 第 4 节、[ADR-0019](../architecture/adr/0019-live-model-progress-and-structured-step-metrics-ui.md) 第 4 节及全部单测与 E2E。
@@ -39,7 +39,7 @@ task: T-053
 ## 验收项
 | id | 描述 | 检查命令 |
 |---|---|---|
-| A1 | 单测与集成测试覆盖 `ApprovalCard` 批准退场与无卡兜底紧凑态、`ToolRow` 已决不挂卡与拒绝回退说明、`process-projection` 获批只读工具回归探索簇与空兜底过滤、`ChatWorkspace`/`App` 状态清理及 `design-specimen` 同步 | `bun run test -- src/features/chat src/features/design-specimen src/app/App.test.tsx` |
+| A1 | 单测与集成测试覆盖 `ApprovalCard` 批准退场与无卡兜底紧凑态、`ToolRow` 已决不挂卡与拒绝/中止回退说明、`process-projection` 获批只读工具回归探索簇与空兜底过滤、`useSessionApprovals` 内存清理、`ChatWorkspace`/`App` 兜底与空态清理及 `design-specimen` 同步 | `bun run test -- src/features/chat src/features/design-specimen src/app` |
 | A2 | 亮/暗双模式截图核验：由 `e2e/approval-workspace.spec.ts` 与 `e2e/step-timeline.spec.ts` 产出亮/暗 PNG 并逐图核对 [anti-patterns.md](../design/anti-patterns.md) 第 2 节；样式只用 [tokens.md](../design/tokens.md) 语义类，`design-guard` 零未豁免报错、零 `design-waiver` | `bun run test:e2e -- e2e/approval-workspace.spec.ts e2e/step-timeline.spec.ts && bun run lint` |
 | A3 | 全工作区门禁全绿 | `python harness/bin/hx.py gate` |
 

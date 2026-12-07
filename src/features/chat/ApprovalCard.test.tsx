@@ -333,6 +333,18 @@ describe("ApprovalCard 流内审批卡行为、焦点与高低风险约束", () 
     expect(deniedRow).toHaveTextContent("请求执行终端命令");
     expect(deniedRow).toHaveTextContent("已拒绝：用户取消该命令");
 
+    // 无 resolvedReason 时回退为纯净“已拒绝”，不出现多余冒号。
+    rerender(
+      <ApprovalCard
+        item={makeItem({ status: "denied" })}
+        autoFocus={false}
+        onResolve={vi.fn()}
+      />,
+    );
+    const deniedNoReasonRow = screen.getByRole("status");
+    expect(deniedNoReasonRow).toHaveTextContent("请求执行终端命令 · 已拒绝");
+    expect(deniedNoReasonRow.textContent).not.toContain("已拒绝：");
+
     rerender(
       <ApprovalCard
         item={makeItem({ status: "approved", submittedDecision: "once" })}
