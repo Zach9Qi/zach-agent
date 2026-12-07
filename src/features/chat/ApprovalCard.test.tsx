@@ -259,7 +259,7 @@ describe("ApprovalCard 流内审批卡行为、焦点与高低风险约束", () 
     expect(detail).toHaveTextContent("/etc/hosts/very/long/outside/workspace/path/secret.conf");
   });
 
-  it("多张卡并存时仅 autoFocus=true 的最新卡获得焦点，收敛态移除全部操作按钮", () => {
+  it("多张卡并存时仅 autoFocus=true 的最新卡获得焦点；批准态直接退场，中止态收敛为单行轻量状态且无大卡片框", () => {
     const first = makeItem({ toolUseId: "tu-old", arguments: { command: "git status" } });
     const second = makeItem({ toolUseId: "tu-new", arguments: { command: "git diff" } });
     const { rerender } = render(
@@ -289,11 +289,22 @@ describe("ApprovalCard 流内审批卡行为、焦点与高低风险约束", () 
     );
 
     expect(screen.queryByRole("button")).toBeNull();
-    expect(screen.getByText("已在本会话始终允许")).toBeInTheDocument();
-    expect(screen.getByText("已中止")).toBeInTheDocument();
+    // 批准通过后直接退场，不留 DOM 占位。
+    expect(document.querySelector('[data-approval-card="tu-old"]')).toBeNull();
+    expect(screen.queryByText("已在本会话始终允许")).toBeNull();
+    // 无工具行兜底的中止态收敛为无边框、无详情块的单行状态。
+    const abortedRow = document.querySelector('[data-approval-card="tu-new"]') as HTMLElement;
+    expect(abortedRow).not.toBeNull();
+    expect(abortedRow).toHaveAttribute("role", "status");
+    expect(abortedRow).toHaveAttribute("data-approval-status", "aborted");
+    expect(abortedRow).not.toHaveClass("border-border-strong");
+    expect(abortedRow).not.toHaveClass("bg-surface-raised");
+    expect(abortedRow.querySelector("pre")).toBeNull();
+    expect(abortedRow).toHaveTextContent("请求执行终端命令");
+    expect(abortedRow).toHaveTextContent("已中止");
   });
 
-  it("拒绝态展示原因，内联错误展示 role=alert 且不锁定重试", () => {
+  it("无工具行兜底的拒绝态收敛为单行危险状态，内联错误展示 role=alert 且不锁定重试", () => {
     const { rerender } = render(
       <ApprovalCard
         item={makeItem({
@@ -313,6 +324,22 @@ describe("ApprovalCard 流内审批卡行为、焦点与高低风险约束", () 
         onResolve={vi.fn()}
       />,
     );
-    expect(screen.getByRole("status")).toHaveTextContent("已拒绝：用户取消该命令");
+    const deniedRow = screen.getByRole("status");
+    expect(deniedRow).toHaveAttribute("data-approval-status", "denied");
+    expect(deniedRow).not.toHaveClass("border-border-strong");
+    expect(deniedRow).not.toHaveClass("bg-surface-raised");
+    expect(deniedRow.querySelector("pre")).toBeNull();
+    expect(deniedRow.querySelector("svg.lucide-circle-x")).toHaveClass("text-danger");
+    expect(deniedRow).toHaveTextContent("请求执行终端命令");
+    expect(deniedRow).toHaveTextContent("已拒绝：用户取消该命令");
+
+    rerender(
+      <ApprovalCard
+        item={makeItem({ status: "approved", submittedDecision: "once" })}
+        autoFocus={false}
+        onResolve={vi.fn()}
+      />,
+    );
+    expect(document.querySelector("[data-approval-card]")).toBeNull();
   });
 });

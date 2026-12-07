@@ -1382,5 +1382,46 @@ describe("ChatWorkspace 键盘交互、流式状态与安全渲染", () => {
       "输入消息，Enter 发送，Shift+Enter 换行",
     );
     expect(screen.getByRole("button", { name: "停止生成" })).toHaveClass("bg-ink");
+    // 审批通过后卡片从工具行下方退场，不残留大框占位。
+    expect(document.querySelector('[data-approval-card="tu-list"]')).toBeNull();
+    expect(screen.queryByText("已允许本次")).toBeNull();
+
+    // 无步骤时的同轮兜底卡获批退场后，流式阶段提示恢复展示且无空卡片残留。
+    const streamingNoSteps: ChatMessage = {
+      id: "a-empty-steps",
+      role: "assistant",
+      content: "",
+      status: "streaming",
+      runId: "run-fallback",
+      steps: [],
+    };
+    rerender(
+      <ChatWorkspace
+        isDesktop
+        runtimeStatus={readyStatus}
+        runtimeLoading={false}
+        runtimeError={null}
+        workspaceRoot="C:\\work\\zach-agent"
+        messages={[{ id: "u-fb", role: "user", content: "检查环境" }, streamingNoSteps]}
+        approvals={[
+          {
+            ...pendingCard,
+            runId: "run-fallback",
+            toolUseId: "tu-fb-approved",
+            status: "approved",
+            submittedDecision: "once",
+          },
+        ]}
+        draft=""
+        isStreaming
+        chatError={null}
+        onDraftChange={vi.fn()}
+        onSend={vi.fn()}
+        onStop={vi.fn()}
+        onOpenSettings={vi.fn()}
+      />,
+    );
+    expect(document.querySelector('[data-approval-card="tu-fb-approved"]')).toBeNull();
+    expect(screen.getByRole("status")).toHaveTextContent("等待模型响应");
   });
 });

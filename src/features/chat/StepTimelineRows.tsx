@@ -247,7 +247,15 @@ export function ToolRow({
   const isError = call.status === "error";
   const cancelled = call.status === "cancelled";
   const presentation = presentTool(call);
+  const pendingApprovals = approvals.filter(isPendingApproval);
+  const deniedCard = approvals.find((card) => card.status === "denied");
+  const deniedNote = deniedCard
+    ? deniedCard.resolvedReason
+      ? `已拒绝：${deniedCard.resolvedReason}`
+      : "已拒绝"
+    : undefined;
   // 用户主动停止不是故障：cancelled 工具中性显示，说明固定为中止文案；出参（可能带 isError 的真实输出）只在展开区审计。
+  // 归属工具行的拒绝/中止卡不保留大卡片（T-053），无出参时由本行红字说明回退承接拒绝原因。
   const note = cancelled
     ? { text: ABORTED_TOOL_TEXT, tone: "neutral" as const }
     : isError
@@ -255,21 +263,25 @@ export function ToolRow({
           text:
             presentation.errorNote ||
             firstLine(call.output ? formatToolOutput(call.output) : "") ||
+            deniedNote ||
             step.error ||
             "执行失败",
           tone: "danger" as const,
         }
-      : undefined;
+      : deniedNote
+        ? { text: deniedNote, tone: "danger" as const }
+        : undefined;
   const { icon, action, target } = presentation;
   const toolRunning = call.status === "running";
-  const hasPendingAttachedApproval = approvals.some(isPendingApproval);
+  const hasPendingAttachedApproval = pendingApprovals.length > 0;
   const toolAwaitingApproval =
     toolRunning && (hasPendingAttachedApproval || call.pausedAtMs !== undefined);
   const liveMs = toolRunning ? computeLiveElapsedMs(call, nowMs) : undefined;
+  // 仅未决审批卡挂载在工具行正下方；已批准、已拒绝、已中止均退场由工具行自身状态承接（T-053）。
   const afterDetail =
-    approvals.length > 0 ? (
+    pendingApprovals.length > 0 ? (
       <div className="px-2">
-        {approvals.map((card) => {
+        {pendingApprovals.map((card) => {
           const key = approvalCardKey(card);
           return (
             <ApprovalCard

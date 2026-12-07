@@ -25,6 +25,7 @@ import {
   buildStepRows,
   isPendingApproval,
   isStepWaitingForFirstToken,
+  isVisibleFallbackApproval,
   partitionStepApprovals,
 } from "./step-projection";
 import {
@@ -122,10 +123,11 @@ export function StepGroup({
   const abnormalRow = rows.find((row) => row.kind === "abnormal");
   const visibleStepText = !hideText && step.text ? step.text : null;
 
-  const { byToolUseId: approvalsByToolUseId, trailing: trailingApprovals } = partitionStepApprovals(
+  const { byToolUseId: approvalsByToolUseId, trailing: rawTrailingApprovals } = partitionStepApprovals(
     step.toolCalls,
     approvals,
   );
+  const trailingApprovals = rawTrailingApprovals.filter(isVisibleFallbackApproval);
   const stepVisible = outerOpen && effectiveOpen;
 
   return (

@@ -1817,9 +1817,11 @@ describe("App 桌面工作台：跨平台窗口、设置、流式对话与多会
       toolUseId: "tu-retry",
       approved: true,
     });
-    expect(within(card1).getByRole("status")).toHaveTextContent("已允许本次");
+    // 审批通过后卡片直接退场并从会话状态清理，不再滞留大框占位。
+    expect(document.querySelector('[data-approval-card="tu-retry"]')).toBeNull();
+    expect(screen.queryByText("已允许本次")).toBeNull();
 
-    // 卡 2：后端因竞态返回 { resolved: false } -> 立即从 submitting 收敛为 aborted（已中止），不永久置灰卡死。
+    // 卡 2：后端因竞态返回 { resolved: false } -> 立即从 submitting 收敛为无框单行 aborted（已中止），不永久置灰卡死。
     harness.emit("run-1", {
       ...base,
       seq: 2,
@@ -1835,10 +1837,15 @@ describe("App 桌面工作台：跨平台窗口、设置、流式对话与多会
     harness.resolveApprovalQueue.push({ resolved: false });
     await userEvent.click(within(card2).getByRole("button", { name: "仅本次允许" }));
     await waitFor(() => {
-      expect(card2).toHaveAttribute("data-approval-status", "aborted");
+      const converged = document.querySelector('[data-approval-card="tu-stale"]') as HTMLElement;
+      expect(converged).not.toBeNull();
+      expect(converged).toHaveAttribute("data-approval-status", "aborted");
+      expect(converged).toHaveAttribute("role", "status");
+      expect(converged).not.toHaveClass("border-border-strong");
+      expect(converged.querySelector("pre")).toBeNull();
+      expect(converged).toHaveTextContent("已中止");
+      expect(within(converged).queryAllByRole("button")).toHaveLength(0);
     });
-    expect(within(card2).getByRole("status")).toHaveTextContent("已中止");
-    expect(within(card2).queryAllByRole("button")).toHaveLength(0);
 
     // 完成第 1 轮并再完成第 2 轮普通问答；切到 s-two 再切回 s-one（重拉无 runId 的持久化消息），
     // 第 1 轮历史已决/已中止审批卡必须被清理，绝不落入 orphanApprovals 堆积在对话底部。

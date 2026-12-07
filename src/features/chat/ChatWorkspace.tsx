@@ -25,6 +25,7 @@ import {
   approvalCardKey,
   assignApprovalsToSteps,
   isPendingApproval,
+  isVisibleFallbackApproval,
   resolveStreamingPhase,
   resolveTurnPresentation,
 } from "./step-projection";
@@ -345,10 +346,11 @@ export function ChatWorkspace({
       matchedApprovalKeys.add(approvalCardKey(card));
     }
     const steps = message.steps ?? [];
-    const { byStepId: stepApprovals, unmatched: turnFallbackApprovals } = assignApprovalsToSteps(
+    const { byStepId: stepApprovals, unmatched: rawTurnFallbackApprovals } = assignApprovalsToSteps(
       steps,
       turnApprovals,
     );
+    const turnFallbackApprovals = rawTurnFallbackApprovals.filter(isVisibleFallbackApproval);
     const hasTurnPendingApproval = turnApprovals.some(isPendingApproval);
     const { closingStepId, closingText } = resolveTurnPresentation(message);
 
@@ -410,7 +412,9 @@ export function ChatWorkspace({
     );
   });
 
-  const orphanApprovals = approvals.filter((item) => !matchedApprovalKeys.has(approvalCardKey(item)));
+  const orphanApprovals = approvals.filter(
+    (item) => !matchedApprovalKeys.has(approvalCardKey(item)) && isVisibleFallbackApproval(item),
+  );
   const hasConversation = messages.length > 0 || orphanApprovals.length > 0;
   const scrollToBottomLabel = isStreaming ? "回到底部（正在生成）" : "回到底部";
 

@@ -231,7 +231,41 @@ for (const scheme of ["light", "dark"] as const) {
       await page.screenshot({ path: testInfo.outputPath(`t051-approval-file-list-${scheme}.png`) });
 
       await listCard.getByRole("button", { name: "仅本次允许" }).click();
-      await expect(listCard).toHaveAttribute("data-approval-status", "approved");
+      // T-053：批准通过后审批卡直接退场，工具行正常完成并与后续只读工具合并进探索簇，零大卡片残留。
+      await expect(listCard).toHaveCount(0);
+      await emitMockEvent(page, "run-app", {
+        sessionId: "sess-app",
+        runId: "run-app",
+        seq: 191,
+        type: "tool_call_finished",
+        stepIndex: 0,
+        toolUseId: "tu-list",
+        toolName: "file_list",
+        output: { content: [{ type: "text", text: "Cargo.toml\ndocs/\nsrc/" }], isError: false },
+        durationMs: 18,
+      });
+      await emitMockEvent(page, "run-app", {
+        sessionId: "sess-app",
+        runId: "run-app",
+        seq: 192,
+        type: "tool_call_started",
+        stepIndex: 0,
+        toolUseId: "tu-read-cargo",
+        toolName: "file_read",
+        arguments: { path: "Cargo.toml" },
+      });
+      await emitMockEvent(page, "run-app", {
+        sessionId: "sess-app",
+        runId: "run-app",
+        seq: 193,
+        type: "tool_call_finished",
+        stepIndex: 0,
+        toolUseId: "tu-read-cargo",
+        toolName: "file_read",
+        output: { content: [{ type: "text", text: "[workspace]" }], isError: false },
+        durationMs: 5,
+      });
+      await expect(transcript.getByRole("button", { name: /已查阅 1 个文件、1 个目录/ })).toBeVisible();
 
       // 1) 普通风险终端命令审批卡：三按钮（左下本会话始终允许 + 右下拒绝/仅本次允许）、无左彩条、无阴影、默认焦点落“拒绝”、完整命令不截断。
       const longCommand =
@@ -276,11 +310,10 @@ for (const scheme of ["light", "dark"] as const) {
       await page.screenshot({ path: testInfo.outputPath(`t023-approval-normal-${scheme}.png`) });
 
       await normalCard.getByRole("button", { name: "仅本次允许" }).click();
-      await expect(normalCard).toHaveAttribute("data-approval-status", "approved");
-      await expect(normalCard.getByRole("status")).toHaveText("已允许本次");
-      await expect(normalCard.getByRole("button")).toHaveCount(0);
+      await expect(normalCard).toHaveCount(0);
 
-      // 2) 高风险审批卡：隐藏“始终允许”、bg-warning-soft、完整外部路径不截断、默认焦点落“拒绝”。
+      // 2) 高风险审批卡（无工具行兜底）：隐藏“始终允许”、bg-warning-soft、完整外部路径不截断、默认焦点落“拒绝”；
+      //    点击拒绝后收敛为无边框、无详情块的单行轻量状态行。
       const outsidePath =
         "C:\\Users\\alice\\outside-workspace\\very-long-directory\\production-secrets\\settings.toml";
       await emitMockEvent(page, "run-app", {
@@ -309,10 +342,55 @@ for (const scheme of ["light", "dark"] as const) {
 
       await highCard.getByRole("button", { name: "拒绝" }).click();
       await expect(highCard).toHaveAttribute("data-approval-status", "denied");
-      await expect(highCard.getByRole("status")).toHaveText("已拒绝：用户拒绝了本次工具调用");
+      await expect(highCard).toHaveAttribute("role", "status");
+      await expect(highCard).toContainText("请求读取文件");
+      await expect(highCard).toContainText("已拒绝：用户拒绝了本次工具调用");
+      await expect(highCard.locator("pre")).toHaveCount(0);
       await expect(highCard.getByRole("button")).toHaveCount(0);
 
-      // 2.5) file_edit 审批卡：路径下方呈现灰阶 diff 变更预览。
+      // 2.2) 归属工具行的拒绝审批：点击拒绝后大卡片直接退场，由对应工具行以红字承接拒绝原因。
+      await emitMockEvent(page, "run-app", {
+        sessionId: "sess-app",
+        runId: "run-app",
+        seq: 212,
+        type: "tool_call_started",
+        stepIndex: 0,
+        toolUseId: "tu-denied-row",
+        toolName: "terminal_exec",
+        arguments: { command: "rm -rf /tmp/demo" },
+      });
+      await emitMockEvent(page, "run-app", {
+        sessionId: "sess-app",
+        runId: "run-app",
+        seq: 213,
+        type: "approval_requested",
+        stepIndex: 0,
+        toolUseId: "tu-denied-row",
+        toolName: "terminal_exec",
+        arguments: { command: "rm -rf /tmp/demo" },
+        reason: "删除命令需高风险确认",
+        riskLevel: "high",
+      });
+      const deniedRowCard = transcript.locator('[data-approval-card="tu-denied-row"]');
+      await expect(deniedRowCard).toBeVisible();
+      await deniedRowCard.getByRole("button", { name: "拒绝" }).click();
+      await expect(deniedRowCard).toHaveCount(0);
+      await emitMockEvent(page, "run-app", {
+        sessionId: "sess-app",
+        runId: "run-app",
+        seq: 214,
+        type: "tool_call_finished",
+        stepIndex: 0,
+        toolUseId: "tu-denied-row",
+        toolName: "terminal_exec",
+        output: { content: [{ type: "text", text: "用户拒绝了本次工具调用" }], isError: true },
+        durationMs: 2,
+      });
+      await expect(
+        transcript.locator('[data-timeline-row="tool"]', { hasText: "rm -rf /tmp/demo" }).locator("> p"),
+      ).toHaveText("用户拒绝了本次工具调用");
+
+      // 2.5) file_edit 审批卡：路径下方呈现灰阶 diff 变更预览，获批后直接退场不留大 diff 框。
       await emitMockEvent(page, "run-app", {
         sessionId: "sess-app",
         runId: "run-app",
@@ -337,9 +415,9 @@ for (const scheme of ["light", "dark"] as const) {
       await settle(page);
       await page.screenshot({ path: testInfo.outputPath(`t051-approval-file-edit-${scheme}.png`) });
       await editCard.getByRole("button", { name: "仅本次允许" }).click();
-      await expect(editCard).toHaveAttribute("data-approval-status", "approved");
+      await expect(editCard).toHaveCount(0);
 
-      // 3) 待审批期间按 Escape 触发 cancel_run，未决卡立即收敛为不可交互“已中止”。
+      // 3) 待审批期间按 Escape 触发 cancel_run，无工具行兜底的未决卡立即收敛为无框单行“已中止”。
       await emitMockEvent(page, "run-app", {
         sessionId: "sess-app",
         runId: "run-app",
@@ -358,7 +436,10 @@ for (const scheme of ["light", "dark"] as const) {
 
       await page.keyboard.press("Escape");
       await expect(abortCard).toHaveAttribute("data-approval-status", "aborted");
-      await expect(abortCard.getByRole("status")).toHaveText("已中止");
+      await expect(abortCard).toHaveAttribute("role", "status");
+      await expect(abortCard).toContainText("请求写入文件");
+      await expect(abortCard).toContainText("已中止");
+      await expect(abortCard.locator("pre")).toHaveCount(0);
       await expect(abortCard.getByRole("button")).toHaveCount(0);
       const stoppedLabel = transcript.getByText("已停止生成");
       await expect(stoppedLabel).toBeVisible();
@@ -393,6 +474,14 @@ for (const scheme of ["light", "dark"] as const) {
             sessionId: "sess-app",
             runId: "run-app",
             toolUseId: "tu-high",
+            decision: "deny",
+          },
+        },
+        {
+          input: {
+            sessionId: "sess-app",
+            runId: "run-app",
+            toolUseId: "tu-denied-row",
             decision: "deny",
           },
         },
@@ -483,8 +572,20 @@ for (const scheme of ["light", "dark"] as const) {
       await expect(bgCard.getByRole("button", { name: "拒绝" })).toBeFocused();
 
       await bgCard.getByRole("button", { name: "本会话始终允许" }).click();
-      await expect(bgCard).toHaveAttribute("data-approval-status", "approved");
-      await expect(bgCard.getByRole("status")).toHaveText("已在本会话始终允许");
+      await expect(bgCard).toHaveCount(0);
+      const bgCalls = await readInvokedCalls(page);
+      expect(
+        bgCalls.filter((call) => call.cmd === "resolve_approval").map((call) => call.args),
+      ).toEqual([
+        {
+          input: {
+            sessionId: "sess-bg-1",
+            runId: "run-bg-1",
+            toolUseId: "tu-bg",
+            decision: "always",
+          },
+        },
+      ]);
 
       await finishMockRun(page, "run-bg-1", "completed");
       expect(pageErrors).toEqual([]);

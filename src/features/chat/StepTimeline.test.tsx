@@ -2717,5 +2717,129 @@ describe("StepTimeline", () => {
       expect(liveOuter).toHaveAttribute("aria-expanded", "true");
       expect(screen.getByRole("button", { name: "切换为按步查看" })).toBeVisible();
     });
+
+    it("T-053 已归属工具行的批准/拒绝/中止审批卡不再工具行下方渲染大卡片，拒绝无出参时由工具行回退承接，兜底仅渲染非批准状态", async () => {
+      const step0: TimelineStep = {
+        id: "t53:step:0",
+        stepIndex: 0,
+        toolCalls: [
+          {
+            toolUseId: "tu-ok",
+            toolName: "file_list",
+            arguments: { path: "." },
+            durationMs: 20,
+            status: "completed",
+          },
+          {
+            toolUseId: "tu-denied-no-out",
+            toolName: "terminal_exec",
+            arguments: { command: "rm -rf /tmp/x" },
+            status: "error",
+          },
+          {
+            toolUseId: "tu-aborted",
+            toolName: "file_write",
+            arguments: { path: "notes.md" },
+            status: "cancelled",
+          },
+        ],
+        status: "completed",
+      };
+      const approvedCard: ApprovalCardItem = {
+        sessionId: "s1",
+        runId: "t53",
+        stepIndex: 0,
+        toolUseId: "tu-ok",
+        toolName: "file_list",
+        arguments: { path: "." },
+        reason: "默认策略",
+        riskLevel: "medium",
+        status: "approved",
+        submittedDecision: "once",
+      };
+      const deniedCard: ApprovalCardItem = {
+        sessionId: "s1",
+        runId: "t53",
+        stepIndex: 0,
+        toolUseId: "tu-denied-no-out",
+        toolName: "terminal_exec",
+        arguments: { command: "rm -rf /tmp/x" },
+        reason: "高危命令",
+        riskLevel: "high",
+        status: "denied",
+        resolvedReason: "用户拒绝了本次工具调用",
+      };
+      const abortedCard: ApprovalCardItem = {
+        sessionId: "s1",
+        runId: "t53",
+        stepIndex: 0,
+        toolUseId: "tu-aborted",
+        toolName: "file_write",
+        arguments: { path: "notes.md" },
+        reason: "写入文件",
+        riskLevel: "medium",
+        status: "aborted",
+      };
+      const approvedTrailing: ApprovalCardItem = {
+        sessionId: "s1",
+        runId: "t53",
+        stepIndex: 0,
+        toolUseId: "tu-trailing-approved",
+        toolName: "file_read",
+        arguments: { path: "README.md" },
+        reason: "默认策略",
+        riskLevel: "medium",
+        status: "approved",
+        submittedDecision: "once",
+      };
+
+      const { rerender } = render(
+        <StepTimeline
+          running={false}
+          status="completed"
+          steps={[step0]}
+          summary="已完成 1 步"
+          approvalsByStepId={
+            new Map([[step0.id, [approvedCard, deniedCard, abortedCard, approvedTrailing]]])
+          }
+        />,
+      );
+
+      await userEvent.click(screen.getByRole("button", { name: /已完成 1 步/ }));
+      // 归属工具行的全部已决卡与已批准兜底卡均退场，零 [data-approval-card] 与零空 [data-step-approvals]。
+      expect(document.querySelectorAll("[data-approval-card]")).toHaveLength(0);
+      expect(document.querySelector("[data-step-approvals]")).toBeNull();
+
+      // 工具行自身完整承接拒绝红字说明与中止中性说明。
+      const rows = Array.from(document.querySelectorAll('[data-timeline-row="tool"]')) as HTMLElement[];
+      expect(rows).toHaveLength(3);
+      expect(rows[1]?.querySelector("p")).toHaveTextContent("已拒绝：用户拒绝了本次工具调用");
+      expect(rows[1]?.querySelector("p")).toHaveClass("text-danger");
+      expect(rows[2]?.querySelector("p")).toHaveTextContent("已中止");
+      expect(rows[2]?.querySelector("p")).toHaveClass("text-fg-secondary");
+
+      // 无工具行承接的兜底拒绝卡渲染为单行轻量状态行（无大卡片边框与详情块）。
+      const deniedTrailing: ApprovalCardItem = {
+        ...deniedCard,
+        toolUseId: "tu-trailing-denied",
+      };
+      rerender(
+        <StepTimeline
+          running={false}
+          status="completed"
+          steps={[step0]}
+          summary="已完成 1 步"
+          approvalsByStepId={new Map([[step0.id, [approvedCard, deniedTrailing]]])}
+        />,
+      );
+      const trailingBox = document.querySelector("[data-step-approvals]") as HTMLElement;
+      expect(trailingBox).not.toBeNull();
+      const compactCard = trailingBox.querySelector('[data-approval-card="tu-trailing-denied"]') as HTMLElement;
+      expect(compactCard).not.toBeNull();
+      expect(compactCard).toHaveAttribute("role", "status");
+      expect(compactCard).not.toHaveClass("border-border-strong");
+      expect(compactCard.querySelector("pre")).toBeNull();
+      expect(compactCard).toHaveTextContent("已拒绝：用户拒绝了本次工具调用");
+    });
   });
 });

@@ -62,7 +62,7 @@ updated: 2026-12-07
 
 ### 4. 流内审批卡归步嵌入、折叠穿透与兜底规则（`T-036`，对齐 [ADR-0012](0012-builtin-tools-session-workspace-and-in-stream-approval.md) 与 [patterns.md](../../design/patterns.md) §5）
 
-- **归步绑定**：优先按 `(runId, stepIndex)` 精确匹配 `step.id === "${runId}:step:${stepIndex}"`；仅当未命中且目标步属于无标准运行前缀的合成兜底步（`!/:step:\d+$/.test(step.id)`，如 `fallback_step` 生成的 `"<messageId>:step"`）时，才允许按 `step.stepIndex === card.stepIndex` 回退匹配（**严禁跨不同 `runId` 的标准步骤错配**）。命中后将 `ApprovalCard` 嵌入对应步骤内部、紧邻同一 `toolUseId` 工具行下方（未找到工具行时置于该步末尾）。
+- **归步绑定与裁决退场**：优先按 `(runId, stepIndex)` 精确匹配 `step.id === "${runId}:step:${stepIndex}"`；仅当未命中且目标步属于无标准运行前缀的合成兜底步（`!/:step:\d+$/.test(step.id)`，如 `fallback_step` 生成的 `"<messageId>:step"`）时，才允许按 `step.stepIndex === card.stepIndex` 回退匹配（**严禁跨不同 `runId` 的标准步骤错配**）。命中后仅在 `pending`/`submitting` 态将完整 `ApprovalCard` 嵌入对应步骤内部、紧邻同一 `toolUseId` 工具行下方（未找到工具行时置于该步末尾）。按 [T-053](../../specs/T-053-resolved-approval-dismissal.md) 演进：审批通过（`approved`）后卡片直接退场并从会话状态清理，保证当屏终态与 SQLite 历史加载同构；已归属工具行的拒绝（`denied`）与中止（`aborted`）亦退去大卡片容器，由工具行自身状态与说明行承接；仅无匹配工具行的兜底槽位在 `denied`/`aborted` 时收敛为无边框单行轻量状态行。
 - **折叠态穿透可见性与锁定点击语义**：只要某步存在 `pending` 或 `submitting` 状态的审批卡，外层时间轴与该所属步骤的真实展开态 `effectiveOpen` 均强制为 `true`（`Collapse` `open={true}`，清除 `aria-hidden` 与 `inert`），确保待审卡在任何折叠状态下对用户即时可见、可聚焦且可交互。**在 `pending`/`submitting` 审批锁定展开期间，外层或该所属步的折叠切换点击一律忽略（不修改内部 `userOpen` 与手动覆盖记忆态）**，避免出现“点击无反应却在审批裁决后意外弹回折叠”或篡改原有折叠记忆的错乱；审批裁决完成或中止解除锁定后，恢复各自原有的折叠状态与正常切换控制。
 - **无匹配兜底规则（不弱化安全规则）**：
   1. **同轮兜底**：审批卡匹配到 `message.runId`，但 `message.steps` 尚无对应步骤时，渲染在所属助手消息 `<article>` 内的轮次兜底区；
