@@ -11,7 +11,7 @@ task: T-060
 
 ## 范围
 - 做：
-  - `src/features/settings/ProviderProfileDialog.tsx`、`ProviderModelsGroup.tsx`、`provider-profile-draft.ts`、`ProviderProfilesSection.tsx`，以及 `src/app/hooks/use-runtime-settings.ts`、`SettingsView.tsx` 中保存与按需刷新回调的接线。
+  - `src/features/settings/ProviderProfileDialog.tsx`、`ProviderModelsGroup.tsx`、`provider-profile-draft.ts`、`ProviderProfilesSection.tsx`，以及 `src/app/hooks/use-runtime-settings.ts`、`src/app/App.tsx`、`src/features/settings/SettingsView.tsx` 中保存返回状态与按需刷新回调（含常驻序号去重）的完整接线。
   - 「服务商」选择行、预设与自定义两种主表单、「高级」折叠区、API 密钥行内清除、删除只读冗余行、编辑自定义配置改主机时的前端密钥必填/清除校验、不支持列模型时的同步按钮状态与提示、保存后按需调用 `refresh_provider_models`（含按 `profileId` 的序号去重）并在设置页显示结果。
   - `src/features/settings/settings-index.ts` 与 `settings-index.test.ts`：移除已删控件词（「协议类型」「会话状态模式」「钥匙串状态」「清除密钥」），新增「服务商」「接口类型」「高级」；拆出静态界面关键词集合 `PROVIDERS_UI_KEYWORDS` 并补源码覆盖结构守卫。
   - `e2e/settings-providers-policy.spec.ts` 与 `e2e/smoke.spec.ts` 覆盖新流程并产出亮/暗截图；适配 `src/app/App.test.tsx` 与 `src/features/settings/SettingsView.test.tsx`。
@@ -68,7 +68,7 @@ API 密钥行
 - 给定刷新成功且为该 `profileId` 的最新一次刷新，那么反馈区显示「连接配置已保存，已同步 N 个模型」（N 为该配置刷新后 `syncedModels` 数量），配置列表与 `ModelSwitcher` 使用刷新后的状态。
 - 给定刷新失败且为该 `profileId` 的最新一次刷新，那么设置页显示 `role="alert"` 的提示「连接配置已保存，但模型同步失败：<错误信息>。可编辑该配置重试同步或手动添加模型」，配置保持已保存状态。
 - 给定满足触发情形但该配置未配置密钥或 `supportsModelListing == false`，那么不调用 `refresh_provider_models`，反馈区只显示「连接配置已保存」。
-- 给定刷新进行中用户再次打开编辑器或切换设置分类，那么不阻塞操作；同一配置按 `profileId` 记录最新一次刷新的单调递增序号，先发后到的过期刷新结果（无论成功或失败）不更新反馈区也不覆盖更新的运行时状态。
+- 给定刷新进行中用户再次打开编辑器、切换设置分类或点击「返回对话」（卸载 `SettingsView` 与 `ProviderProfilesSection`），那么不阻塞操作；常驻的 `use-runtime-settings.ts` 按 `profileId` 维护单调递增序号表（每次发起刷新及同一配置的保存/删除均递增该配置序号），先发后到的过期刷新结果（无论成功或失败）均直接忽略，既不调用 `applyUpdatedRuntimeStatus` 覆盖全局 `runtimeStatus` / `ModelSwitcher`，也不更新设置页反馈区。
 
 设置搜索索引
 - 给定在设置搜索框输入「服务商」「接口类型」或「高级」，那么命中「模型与连接」分类。
@@ -80,7 +80,7 @@ API 密钥行
 |---|---|---|
 | A1 | 草稿单测：预填名称与去重后缀、切换预设时模型与名称的重置规则、`defaultModels` 预填、各类配置的保存载荷（预设不含 `custom`、开启用量不传 `includeUsage`、非 Anthropic 不含 `maxOutputTokens`）、自定义改源判定（含无密钥时自动 `clearApiKey: true`）、`SyncProviderModelsInput` 载荷、「是否需要自动同步」判定函数覆盖新建 / 新密钥 / 改 Base URL / 改接口类型 / 只改名 / 只改高级项六种情形 | `bun run test -- src/features/settings/provider-profile-draft.test.ts` |
 | A2 | 组件测试：预设主表单为服务商、名称、密钥三行，自定义为五行；编辑态服务商只读；自定义改主机且已存密钥未填新密钥时内联提示并拦截提交；「高级」默认折叠、按配置类型的项集、无可放项时不渲染；非法最大输出 Token 自动展开；密钥行内清除；无「钥匙串状态」/「会话状态模式」/「系统提示词角色」/「输出上限字段」行；不支持列模型时无同步按钮并显示说明 | `bun run test -- src/features/settings/SettingsView.test.tsx` |
-| A3 | 保存后按需同步与乱序防护：新建与新填密钥时调用一次 `refresh_provider_models` 并显示成功条数；只改名不调用；失败显示 `role="alert"` 且配置仍在列表中；无密钥或不支持列模型时不调用；同一配置两次保存触发两次 refresh（deferred promise），先 resolve 后发的 B 成功、再 reject 先发的 A，断言反馈区仍为「连接配置已保存，已同步 N 个模型」且无 `role="alert"` | `bun run test -- src/features/settings/SettingsView.test.tsx` |
+| A3 | 保存后按需同步与乱序防护：新建与新填密钥时调用一次 `refresh_provider_models` 并显示成功条数；只改名不调用；失败显示 `role="alert"` 且配置仍在列表中；无密钥或不支持列模型时不调用；同一配置两次保存触发两次 refresh（deferred promise）：(a) 先 resolve 后发的 B 成功、再 reject 先发的 A，断言反馈区仍为「连接配置已保存，已同步 N 个模型」且无 `role="alert"`；(b) 先 resolve 后发的 B（新模型列表）、再 resolve 先发的 A（旧模型列表，含点击「返回对话」卸载设置页后 A 才返回的路径），断言反馈区条数与全局 `runtimeStatus` / `ModelSwitcher` 均保持 B 的新模型列表而不被 A 回写 | `bun run test -- src/features/settings/SettingsView.test.tsx src/app/App.test.tsx` |
 | A4 | 设置搜索索引与防残留守卫：搜索「服务商」「接口类型」「高级」命中「模型与连接」；已删控件词不命中；断言 `PROVIDERS_UI_KEYWORDS` 每一项均出现在 `src/features/settings/` 非测试源码中（排除 `settings-index.ts` 自身） | `bun run test -- src/features/settings/settings-index.test.ts` |
 | A5 | 亮/暗双模式截图核验：`e2e/settings-providers-policy.spec.ts` 覆盖新建 DeepSeek 预设填名称与密钥保存并自动同步成功、自定义 OpenAI Chat 展开「高级」、智谱预设预置模型且无「高级」、同步失败提示，各产出亮/暗 PNG，逐图核对 [anti-patterns.md](../design/anti-patterns.md) 第 2 节；`e2e/smoke.spec.ts` 同步通过；样式仅用 [tokens.md](../design/tokens.md) 语义类，`design-guard` 零未豁免报错 | `bun run test:e2e -- e2e/settings-providers-policy.spec.ts e2e/smoke.spec.ts` 与 `bun run lint` |
 | A6 | 全工作区门禁全绿 | `python harness/bin/hx.py gate` |
@@ -88,13 +88,13 @@ API 密钥行
 ## 设计要点
 - 契约见 [ADR-0021](../architecture/adr/0021-config-file-split-and-provider-presets.md) 第 3、5、6 节；界面遵守 [patterns.md](../design/patterns.md) 第 7 节：下拉一律用自定义 `Select` 原语，行一律用 `SettingsGroup` / `SettingsRow`（不传 `className`），不做卡片套卡片，不加彩色状态胶囊。
 - 「高级」用 `SettingsGroup` 内的一行可点击标题（`ChevronRight` 旋转指示展开）加条件渲染，不引入新的折叠原语；颜色与字号只用 [tokens.md](../design/tokens.md) 语义类。
-- 「是否需要自动同步」与「自定义配置是否变更归一化源」均写成 `provider-profile-draft.ts` 中的纯函数，便于单测全覆盖；保存后同步与按 `profileId` 的单调序号表（`useRef<Map<string, number>>`）放在 `ProviderProfilesSection`（弹窗保存成功即卸载，避免明文密钥滞留内存；各设置分类在 `SettingsView.tsx` 中以 `hidden` 常驻挂载，切分类不丢失进行中的刷新序号）。
+- 「是否需要自动同步」与「自定义配置是否变更归一化源」均写成 `provider-profile-draft.ts` 中的纯函数，便于单测全覆盖；按 `profileId` 的单调序号表（`useRef<Map<string, number>>`）与状态更新守卫放在常驻的 `src/app/hooks/use-runtime-settings.ts`（`handleRefreshModels` 过期时跳过 `applyUpdatedRuntimeStatus` 并返回 `{ status: "stale" }`；`handleSaveProfile` 返回更新后的 `RuntimeStatusDto` 并与 `handleDeleteProfile` 一同递增该配置序号，防止旧刷新覆盖后续改名或删除），经 `src/app/App.tsx` 传入 `SettingsView`；`ProviderProfilesSection` 负责保存后触发刷新、在组件未卸载且返回非 `stale` 时更新页面反馈（弹窗保存成功即卸载，避免明文密钥滞留内存）。
 - 预设数据经 `use-runtime-settings` 暴露的运行时状态传入弹窗，弹窗不直接调用 IPC。
 - `settings-index.ts` 将界面控件/标签词定义为 `PROVIDERS_UI_KEYWORDS`（与英文同义检索词合并导出为 `PROVIDERS_SECTION_KEYWORDS`），既保持中英文检索体验，又让 `settings-index.test.ts` 能精确扫描每个界面词是否仍存在于源码。
-- 文件清单（14 个）：
-  - 生产（7 个）：`src/features/settings/ProviderProfileDialog.tsx`、`ProviderModelsGroup.tsx`、`provider-profile-draft.ts`、`ProviderProfilesSection.tsx`、`SettingsView.tsx`、`settings-index.ts`、`src/app/hooks/use-runtime-settings.ts`。
+- 文件清单（15 个）：
+  - 生产（8 个）：`src/app/hooks/use-runtime-settings.ts`、`src/app/App.tsx`、`src/features/settings/SettingsView.tsx`、`ProviderProfilesSection.tsx`、`ProviderProfileDialog.tsx`、`ProviderModelsGroup.tsx`、`provider-profile-draft.ts`、`settings-index.ts`。
   - 测试与 E2E（7 个）：`src/features/settings/provider-profile-draft.test.ts`、`SettingsView.test.tsx`、`settings-index.test.ts`、`src/app/App.test.tsx`、`e2e/settings-providers-policy.spec.ts`、`e2e/smoke.spec.ts`、`e2e/tauri-mock.ts`（如需补充模拟场景）。
-- 体量预估：TS 生产代码约 470 行，测试与 E2E 约 600 行，合计约 1,070 行、14 个文件。
+- 体量预估：TS 生产代码约 490 行，测试与 E2E 约 640 行，合计约 1,130 行、15 个文件。
 - 风险 `medium`：单一设置页功能改版，零后端与契约改动。
 
 ## 待澄清

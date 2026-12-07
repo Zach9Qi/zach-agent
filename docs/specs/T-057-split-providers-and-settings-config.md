@@ -21,6 +21,10 @@ task: T-057
   - Profile 形状变化、服务商预设（[T-058](T-058-provider-presets-contract.md)）。
   - 读取、迁移或删除旧 `connection.json`；清理旧钥匙串孤儿条目。
   - `policy.json` 的形状与语义。
+- 删除的行为与对应断言（供 `tests-integrity` 与审查核对）：
+  - 删除 `ConnectionStoreConfig.maxSteps` 与 `connection.json` 读写路径（无断言净减少）：
+    - `src-tauri/src/provider_config.rs`（原 `config.rs` 第 849、893、906、961–971 行）：原 `maxSteps` 单测断言移出并迁入 `src-tauri/src/settings_config.rs` 单测，同时在 `provider_config.rs` 补测 `providers.json` 含 `maxSteps` 按未知字段回退默认。
+    - `src-tauri/tests/chat_bridge.rs`（第 505、514 行）与 `src-tauri/tests/providers_and_policy.rs`（第 1604–1618 行）：原检查 `connection.json` 落盘的断言目标改写为 `providers.json` / `settings.json`，并新增旧 `connection.json` 被忽略且原样保留、旧钥匙串条目阻断等集成测试。
 
 ## 行为规格
 文件拆分
@@ -58,6 +62,7 @@ task: T-057
 - 本任务完成后 Profile 仍是旧形状（顶层 `protocol` / `baseUrl` 等），只是存放在 `providers.json`；形状变化在 T-058。默认配置与新建即清必须在本任务落地，否则 T-057 合入到 T-058 合入之间，旧 `provider-profile:anthropic-default` 的中转密钥会发往 `api.anthropic.com`，旧 `anthropic-1` 的密钥会被同名新配置继承。
 - 新建即清的判定以加写锁后重读的快照为准（列表中不存在该 `id`），删除放在全部校验之后、写盘之前；删除失败直接返回，不写盘。
 - `providers_write_lock` 与 `settings_write_lock` 是两把独立的 `tokio::sync::Mutex`，任何命令都不同时持有两把。
+- `src-tauri/src/runtime/profile_ops.rs` 改动后控制在约 625 行（`save_provider_profile` 约 120 行），守住 `src-tauri/tests/layering.rs`（`runtime_and_dto_split_size_budget`）的 650 行/文件与 150 行/函数预算。
 - 文件清单（15 个）：
   - 生产（9 个）：`src-tauri/src/config_store.rs`（新）、`config.rs` → `provider_config.rs`、`settings_config.rs`（新）、`policy_config.rs`、`lib.rs`、`commands.rs`、`runtime/mod.rs`、`runtime/profile_ops.rs`、`runtime/turn_runner.rs`。
   - 测试（6 个）：`src-tauri/src/runtime/tests.rs`、`src-tauri/tests/approval_workspace.rs`、`chat_bridge.rs`、`context_budget.rs`、`ipc_contract.rs`、`providers_and_policy.rs`。
