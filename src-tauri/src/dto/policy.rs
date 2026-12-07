@@ -15,7 +15,7 @@ pub enum BuiltinToolPolicyActionDto {
     Deny,
 }
 
-/// 内置 5 项工具默认动作配置（`fileRead`/`fileList` 默认 `allow`，其余默认 `ask`）。
+/// 内置 5 项工具默认动作配置（全部 5 项默认 `allow`，工作区内自动放行）。
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct BuiltinToolDefaultsDto {
@@ -31,9 +31,9 @@ impl Default for BuiltinToolDefaultsDto {
         Self {
             file_read: BuiltinToolPolicyActionDto::Allow,
             file_list: BuiltinToolPolicyActionDto::Allow,
-            file_write: BuiltinToolPolicyActionDto::Ask,
-            file_edit: BuiltinToolPolicyActionDto::Ask,
-            terminal_exec: BuiltinToolPolicyActionDto::Ask,
+            file_write: BuiltinToolPolicyActionDto::Allow,
+            file_edit: BuiltinToolPolicyActionDto::Allow,
+            terminal_exec: BuiltinToolPolicyActionDto::Allow,
         }
     }
 }

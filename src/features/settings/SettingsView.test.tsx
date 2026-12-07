@@ -102,9 +102,9 @@ const basePolicy: SecurityPolicyDto = {
   builtinDefaults: {
     fileRead: "allow",
     fileList: "allow",
-    fileWrite: "ask",
-    fileEdit: "ask",
-    terminalExec: "ask",
+    fileWrite: "allow",
+    fileEdit: "allow",
+    terminalExec: "allow",
   },
   customRules: [
     {
@@ -614,7 +614,7 @@ describe("SettingsView 独立多 Tab、搜索、多协议连接配置与持久�
     expect(screen.getByText("强制开启")).toBeVisible();
 
     // 修改内置工具默认权限。
-    await pickCustomSelectOption(user, "写入文件（file_write）", "允许（工作区内）");
+    await pickCustomSelectOption(user, "写入文件（file_write）", "每次询问");
     await pickCustomSelectOption(user, "编辑文件（file_edit）", "一律拒绝");
 
     // 新增自定义规则：打开模态对话框，测 allow 约束与 Esc 优先关闭 Select 不关对话框。
@@ -670,9 +670,9 @@ describe("SettingsView 独立多 Tab、搜索、多协议连接配置与持久�
     expect(savedPolicies[0]?.builtinDefaults).toEqual({
       fileRead: "allow",
       fileList: "allow",
-      fileWrite: "allow",
+      fileWrite: "ask",
       fileEdit: "deny",
-      terminalExec: "ask",
+      terminalExec: "allow",
     });
     expect(savedPolicies[0]?.customRules).toHaveLength(2);
     expect(savedPolicies[0]?.deniedPathPatterns).toHaveLength(9);

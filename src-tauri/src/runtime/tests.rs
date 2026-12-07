@@ -14,14 +14,15 @@ use agent_core::{
 use serde_json::json;
 use tauri::ipc::{Channel, InvokeResponseBody};
 
-use crate::approval::{SessionApprovalHook, build_workspace_tools_and_engine};
+use crate::approval::{SessionApprovalHook, build_workspace_tools_and_engine_with_policy};
 use crate::dto::{
-    ApprovalDecisionDto, ChatStreamEnvelope, ChatStreamEvent, CustomConnectionDto,
-    DeleteProviderProfileInput, IpcErrorCode, ProtocolKindDto, ProviderPresetIdDto,
-    ReasoningEffortDto, ResolveApprovalInput, RunFinishedOutcomeDto, SaveProviderProfileInput,
-    SendMessageInput, SetActiveModelInput, SetMaxStepsInput, SetModelReasoningEffortInput,
-    TokenUsageDto,
+    ApprovalDecisionDto, BuiltinToolDefaultsDto, BuiltinToolPolicyActionDto, ChatStreamEnvelope,
+    ChatStreamEvent, CustomConnectionDto, DeleteProviderProfileInput, IpcErrorCode,
+    ProtocolKindDto, ProviderPresetIdDto, ReasoningEffortDto, ResolveApprovalInput,
+    RunFinishedOutcomeDto, SaveProviderProfileInput, SendMessageInput, SetActiveModelInput,
+    SetMaxStepsInput, SetModelReasoningEffortInput, TokenUsageDto,
 };
+use crate::policy_config::PersistentPolicyConfig;
 use crate::workspace::validate_and_canonicalize_workspace_root;
 
 use super::ChatRuntime;
@@ -141,8 +142,16 @@ fn make_workspace_approval_context(dir: &TempTestDir) -> (String, RunApprovalCon
     std::fs::create_dir_all(&ws_dir).expect("创建测试工作区失败");
     let canonical = validate_and_canonicalize_workspace_root(&ws_dir.to_string_lossy())
         .expect("规范化测试工作区失败");
+    let ask_write_policy = PersistentPolicyConfig {
+        builtin_defaults: BuiltinToolDefaultsDto {
+            file_write: BuiltinToolPolicyActionDto::Ask,
+            ..BuiltinToolDefaultsDto::default()
+        },
+        ..PersistentPolicyConfig::default()
+    };
     let (_tools, engine) =
-        build_workspace_tools_and_engine(&canonical, &[]).expect("构造工作区策略引擎失败");
+        build_workspace_tools_and_engine_with_policy(&canonical, &ask_write_policy, &[])
+            .expect("构造工作区策略引擎失败");
     let ctx = RunApprovalContext {
         canonical_workspace_root: canonical.clone(),
         base_engine: engine,

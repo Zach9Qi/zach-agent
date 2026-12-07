@@ -201,9 +201,9 @@ function setupDesktopMock(options?: {
     builtinDefaults: {
       fileRead: "allow",
       fileList: "allow",
-      fileWrite: "ask",
-      fileEdit: "ask",
-      terminalExec: "ask",
+      fileWrite: "allow",
+      fileEdit: "allow",
+      terminalExec: "allow",
     },
     customRules: [],
     deniedPathPatterns: [...DEFAULT_DENIED_PATTERNS],
@@ -2177,13 +2177,13 @@ describe("App 桌面工作台：跨平台窗口、设置、流式对话与多会
     await userEvent.type(screen.getByRole("searchbox", { name: "搜索设置" }), "file_write");
     await userEvent.click(screen.getByRole("combobox", { name: "写入文件（file_write）" }));
     await userEvent.click(
-      within(screen.getByRole("listbox")).getByRole("option", { name: "允许（工作区内）" }),
+      within(screen.getByRole("listbox")).getByRole("option", { name: "每次询问" }),
     );
     await userEvent.click(screen.getByRole("button", { name: "保存安全策略" }));
     await waitFor(() => {
       expect(harness.savePolicyInputs).toHaveLength(1);
     });
-    expect(harness.savePolicyInputs[0]?.builtinDefaults.fileWrite).toBe("allow");
+    expect(harness.savePolicyInputs[0]?.builtinDefaults.fileWrite).toBe("ask");
 
     // 返回对话并在 ModelSwitcher 切换到新配置同步出来的 claude-opus-4-1 模型。
     await userEvent.click(screen.getByRole("button", { name: "返回对话" }));

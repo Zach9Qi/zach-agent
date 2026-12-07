@@ -618,9 +618,9 @@
     "builtinDefaults": {
       "fileRead": "allow",
       "fileList": "allow",
-      "fileWrite": "ask",
-      "fileEdit": "ask",
-      "terminalExec": "ask"
+      "fileWrite": "allow",
+      "fileEdit": "allow",
+      "terminalExec": "allow"
     },
     "customRules": [
       {

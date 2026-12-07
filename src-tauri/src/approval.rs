@@ -806,14 +806,15 @@ mod tests {
     use tool_fs::{TOOL_FILE_EDIT, TOOL_FILE_LIST, TOOL_FILE_READ, TOOL_FILE_WRITE};
     use tool_terminal::TERMINAL_TOOL_NAME as TOOL_TERMINAL_EXEC;
 
+    use crate::dto::{BuiltinToolDefaultsDto, BuiltinToolPolicyActionDto};
     use crate::policy_config::PersistentPolicyConfig;
 
     use super::{
         SafeCommandPrefix, SessionAlwaysGrant, SessionApprovalHook, SessionApprovalStore,
         build_default_policy_config, build_policy_config_for_tools,
-        build_workspace_tools_and_engine_with_policy_and_tools, classify_safe_command_prefix,
-        has_unquoted_redirection_or_wildcard, is_eligible_for_session_always,
-        validate_always_upgrade,
+        build_policy_config_from_settings, build_workspace_tools_and_engine_with_policy_and_tools,
+        classify_safe_command_prefix, has_unquoted_redirection_or_wildcard,
+        is_eligible_for_session_always, validate_always_upgrade,
     };
 
     fn temp_workspace(tag: &str) -> PathBuf {
@@ -1057,9 +1058,20 @@ mod tests {
     fn outer_command_group_and_windows_cmd_quoting_differentials_cannot_bypass_session_always() {
         let ws = temp_workspace("bypass-guards");
         let ws_str = ws.to_str().expect("UTF-8");
+        let ask_terminal_policy = PersistentPolicyConfig {
+            builtin_defaults: BuiltinToolDefaultsDto {
+                terminal_exec: BuiltinToolPolicyActionDto::Ask,
+                ..BuiltinToolDefaultsDto::default()
+            },
+            ..PersistentPolicyConfig::default()
+        };
         let engine = Arc::new(
-            ApprovalPolicyEngine::new(build_default_policy_config(ws_str, &[]))
-                .expect("初始化策略引擎失败"),
+            ApprovalPolicyEngine::new(build_policy_config_from_settings(
+                ws_str,
+                &ask_terminal_policy,
+                &[],
+            ))
+            .expect("初始化策略引擎失败"),
         );
         let term_meta = engine.tool_metadata(TOOL_TERMINAL_EXEC);
         let store = Arc::new(SessionApprovalStore::new());
@@ -1184,6 +1196,35 @@ mod tests {
         assert_eq!(term_meta.session_always, SessionAlwaysScope::CommandPrefix);
 
         let engine = ApprovalPolicyEngine::new(cfg).expect("策略引擎初始化失败");
+        for (tool, args) in [
+            (TOOL_FILE_READ, json!({ "path": "README.md" })),
+            (TOOL_FILE_LIST, json!({ "path": "." })),
+            (
+                TOOL_FILE_WRITE,
+                json!({ "path": "out.txt", "content": "ok" }),
+            ),
+            (
+                TOOL_FILE_EDIT,
+                json!({ "path": "out.txt", "old_string": "a", "new_string": "b" }),
+            ),
+            (TOOL_TERMINAL_EXEC, json!({ "command": "git status" })),
+        ] {
+            assert_eq!(
+                engine.evaluate(&make_call("s1", tool, args)).decision,
+                ToolHookDecision::Allow,
+                "默认策略下工作区内内置工具 `{tool}` 应默认允许"
+            );
+        }
+        assert!(matches!(
+            engine
+                .evaluate(&make_call(
+                    "s1",
+                    TOOL_TERMINAL_EXEC,
+                    json!({ "command": "rm -rf /" })
+                ))
+                .decision,
+            ToolHookDecision::Deny { .. }
+        ));
         let eval = engine.evaluate(&make_call("s1", TOOL_FILE_LIST, json!({})));
         assert!(
             matches!(eval.decision, ToolHookDecision::Deny { .. }),

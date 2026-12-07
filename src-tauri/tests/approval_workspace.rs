@@ -21,11 +21,13 @@ use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::net::{TcpListener, TcpStream};
 use tokio::sync::Notify;
 use zach_agent_lib::{
-    ApprovalDecisionDto, ApprovalRiskLevelDto, AuthModeDto, CancelRunInput, ChatRuntime,
-    ChatStreamEnvelope, ChatStreamEvent, CustomConnectionDto, DATABASE_FILENAME, DEFAULT_MODEL,
+    ApprovalDecisionDto, ApprovalRiskLevelDto, AuthModeDto, BuiltinToolDefaultsDto,
+    BuiltinToolPolicyActionDto, CancelRunInput, ChatRuntime, ChatStreamEnvelope, ChatStreamEvent,
+    CustomConnectionDto, DATABASE_FILENAME, DEFAULT_DENIED_PATH_PATTERNS, DEFAULT_MODEL,
     DEFAULT_PROFILE_NAME, InMemoryStorage, IpcErrorCode, KeychainCredentialStore, KeychainDriver,
     ProtocolKindDto, ProviderPresetIdDto, ResolveApprovalInput, RunFinishedOutcomeDto,
-    SaveProviderProfileInput, SendMessageInput, SessionIdInput, SetSessionWorkspaceInput,
+    SaveProviderProfileInput, SaveSecurityPolicyInput, SendMessageInput, SessionIdInput,
+    SetSessionWorkspaceInput,
 };
 
 #[derive(Default)]
@@ -357,6 +359,26 @@ async fn make_configured_runtime(
     .await
     .expect("保存测试连接配置失败");
     rt
+}
+
+async fn configure_ask_for_mutating_tools(runtime: &ChatRuntime) {
+    runtime
+        .save_security_policy(SaveSecurityPolicyInput {
+            builtin_defaults: BuiltinToolDefaultsDto {
+                file_read: BuiltinToolPolicyActionDto::Allow,
+                file_list: BuiltinToolPolicyActionDto::Allow,
+                file_write: BuiltinToolPolicyActionDto::Ask,
+                file_edit: BuiltinToolPolicyActionDto::Ask,
+                terminal_exec: BuiltinToolPolicyActionDto::Ask,
+            },
+            custom_rules: Vec::new(),
+            denied_path_patterns: DEFAULT_DENIED_PATH_PATTERNS
+                .iter()
+                .map(|p| (*p).to_owned())
+                .collect(),
+        })
+        .await
+        .expect("配置 ask 测试策略失败");
 }
 
 struct GatedWorkspaceStorage {
@@ -731,6 +753,7 @@ async fn concurrent_sessions_colliding_tool_use_id_stale_run_id_and_always_deny_
 
     // 共享同一 ChatRuntime：通过两次配置切换（每轮发送前快照）分别连到独立队列服务器，避免并发请求抢序。
     let runtime = make_configured_runtime(&tmp, base_url_s1, None, Vec::new()).await;
+    configure_ask_for_mutating_tools(&runtime).await;
 
     let (ch1, stream1) = capture_channel();
     let ack1 = runtime
@@ -993,6 +1016,7 @@ async fn file_policy_always_scope_outside_high_risk_and_denied_patterns_enforced
     .await;
 
     let runtime = make_configured_runtime(&tmp, base_url, None, Vec::new()).await;
+    configure_ask_for_mutating_tools(&runtime).await;
 
     let (ch1, stream1) = capture_channel();
     let ack1 = runtime
@@ -1301,6 +1325,7 @@ async fn terminal_safe_prefix_recheck_cat_exact_match_high_risk_deny_and_explici
     .await;
 
     let runtime_a = make_configured_runtime(&tmp, base_url_a, None, Vec::new()).await;
+    configure_ask_for_mutating_tools(&runtime_a).await;
     let (ch_a, stream_a) = capture_channel();
     let ack_a = runtime_a
         .send_message(

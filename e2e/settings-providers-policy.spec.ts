@@ -256,7 +256,7 @@ for (const scheme of ["light", "dark"] as const) {
       await expect(page.getByText("高危命令拒绝基线", { exact: true })).toBeVisible();
       await expect(page.getByText("强制开启", { exact: true })).toBeVisible();
 
-      await selectCustomOption(page, "写入文件（file_write）", "允许（工作区内）");
+      await selectCustomOption(page, "写入文件（file_write）", "每次询问");
       await selectCustomOption(page, "编辑文件（file_edit）", "一律拒绝");
       await page.getByRole("button", { name: "新增规则" }).click();
       const ruleDialog = page.getByRole("dialog", { name: "新增自定义规则" });
