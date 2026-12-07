@@ -2,13 +2,15 @@
 
 mod approval;
 mod commands;
-mod config;
+mod config_store;
 mod dto;
 mod keychain;
 mod navigation;
 mod policy_config;
+mod provider_config;
 mod runtime;
 mod session_projection;
+mod settings_config;
 mod stream_redact;
 mod workspace;
 
@@ -29,15 +31,8 @@ pub use commands::{
     save_provider_profile, save_security_policy, send_message, set_active_model, set_max_steps,
     set_model_reasoning_effort, set_session_workspace, sync_provider_models,
 };
-pub use config::{
-    CONNECTION_CONFIG_FILENAME, ConnectionStoreConfig, DEFAULT_MODEL, DEFAULT_PROFILE_ID,
-    DEFAULT_PROFILE_NAME, MAX_MAX_OUTPUT_TOKENS, MAX_MAX_STEPS, MAX_MODEL_ID_CHARS,
-    MIN_MAX_OUTPUT_TOKENS, MIN_MAX_STEPS, ProviderProfileConfig,
-    converge_profile_reasoning_efforts, load_connection_store_or_default, profile_credential_key,
-    save_connection_store_atomic, validate_base_url, validate_connection_store_config,
-    validate_max_output_tokens, validate_max_steps, validate_model, validate_model_list,
-    validate_profile_id, validate_profile_name, validate_protocol_options,
-    validate_provider_profile, validate_reasoning_effort_for_protocol,
+pub use config_store::{
+    ConfigPaths, POLICY_CONFIG_FILENAME, PROVIDERS_CONFIG_FILENAME, SETTINGS_CONFIG_FILENAME,
 };
 pub use dto::{
     AnthropicProfileOptionsDto, ApprovalDecisionDto, ApprovalRiskLevelDto, AuthModeDto,
@@ -60,15 +55,28 @@ pub use keychain::{
 };
 pub use navigation::is_app_navigation;
 pub use policy_config::{
-    CONTROLLED_BUILTIN_TOOLS, POLICY_CONFIG_FILENAME, PersistentPolicyConfig,
-    derive_policy_path_from_config, load_policy_config_or_default, save_policy_config_atomic,
-    validate_custom_policy_rule, validate_denied_path_patterns, validate_persistent_policy_config,
+    CONTROLLED_BUILTIN_TOOLS, PersistentPolicyConfig, load_policy_config_or_default,
+    save_policy_config_atomic, validate_custom_policy_rule, validate_denied_path_patterns,
+    validate_persistent_policy_config,
+};
+pub use provider_config::{
+    DEFAULT_MODEL, DEFAULT_PROFILE_ID, DEFAULT_PROFILE_NAME, MAX_MAX_OUTPUT_TOKENS,
+    MAX_MODEL_ID_CHARS, MIN_MAX_OUTPUT_TOKENS, ProviderProfileConfig, ProviderStoreConfig,
+    converge_profile_reasoning_efforts, load_provider_store_or_default, profile_credential_key,
+    save_provider_store_atomic, validate_base_url, validate_max_output_tokens, validate_model,
+    validate_model_list, validate_profile_id, validate_profile_name, validate_protocol_options,
+    validate_provider_profile, validate_provider_store_config,
+    validate_reasoning_effort_for_protocol,
 };
 pub use runtime::{
     ChatRuntime, DATABASE_FILENAME, DeleteSlotGuard, InMemoryStorage, LiveModelProgressTracker,
     RunRegistry, WorkspaceSlotGuard,
 };
 pub use session_projection::project_session_detail;
+pub use settings_config::{
+    AppSettingsConfig, MAX_MAX_STEPS, MIN_MAX_STEPS, load_settings_config_or_default,
+    save_settings_config_atomic, validate_app_settings_config, validate_max_steps,
+};
 pub use stream_redact::{MAX_STREAM_LINE_BYTES, OVERLONG_LINE_PLACEHOLDER, ToolOutputLineRedactor};
 pub use workspace::validate_and_canonicalize_workspace_root;
 
@@ -96,8 +104,8 @@ fn build_main_window<R: tauri::Runtime>(
 
 /// 为任意 Tauri `Runtime`（生产 `Wry` 或测试 `MockRuntime`）装配运行时状态、跨平台主窗口与 IPC 命令。
 ///
-/// 传入 `Some(runtime)` 时立即通过 `Builder::manage` 注册测试运行时（内存钥匙串、临时配置路径与无代理 HTTP 客户端）；
-/// 传入 `None` 时在 `.setup` 中基于 `app_config_dir/connection.json`、`app_config_dir/policy.json`、`app_data_dir/zach-agent.sqlite`
+/// 传入 `Some(runtime)` 时立即通过 `Builder::manage` 注册测试运行时（内存钥匙串、临时配置目录与无代理 HTTP 客户端）；
+/// 传入 `None` 时在 `.setup` 中基于 `app_config_dir`（`providers.json`、`settings.json`、`policy.json`）、`app_data_dir/zach-agent.sqlite`
 /// 与系统钥匙串初始化默认持久化运行时（数据库损坏或非当前 Schema 版本直接拒绝启动且绝不覆盖原文件；发布前不迁移，须删库重建）。
 pub fn configure_builder<R: tauri::Runtime>(
     mut builder: tauri::Builder<R>,
@@ -112,13 +120,10 @@ pub fn configure_builder<R: tauri::Runtime>(
         .plugin(tauri_plugin_opener::init())
         .setup(move |app| {
             if !has_injected {
-                let config_path = app
-                    .path()
-                    .app_config_dir()?
-                    .join(CONNECTION_CONFIG_FILENAME);
+                let config_dir = app.path().app_config_dir()?;
                 let db_path = app.path().app_data_dir()?.join(DATABASE_FILENAME);
                 let storage = Arc::new(SqliteStorage::open(&db_path)?);
-                app.manage(ChatRuntime::new(config_path)?.with_storage(storage));
+                app.manage(ChatRuntime::new(config_dir)?.with_storage(storage));
             }
             if app.get_webview_window("main").is_none() {
                 build_main_window(app.handle())?;

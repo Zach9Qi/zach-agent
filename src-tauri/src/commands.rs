@@ -43,7 +43,7 @@ pub async fn get_runtime_status<R: Runtime>(app: AppHandle<R>) -> RuntimeStatusD
     runtime.get_runtime_status().await
 }
 
-/// 新增或更新单条连接配置（原子落盘 `connection.json`）及可选钥匙串密钥更新/清除。
+/// 新增或更新单条连接配置（原子落盘 `providers.json`）及可选钥匙串密钥更新/清除。
 #[tauri::command]
 pub async fn save_provider_profile(
     state: State<'_, ChatRuntime>,
@@ -79,7 +79,7 @@ pub async fn set_model_reasoning_effort(
     state.set_model_reasoning_effort(input).await
 }
 
-/// 设置或清除全局单轮最大执行步数（`maxSteps: null` 不设上限，非空范围 `1..=1000`）。
+/// 设置或清除全局单轮最大执行步数（原子落盘 `settings.json`，`maxSteps: null` 不设上限，非空范围 `1..=1000`）。
 #[tauri::command]
 pub async fn set_max_steps(
     state: State<'_, ChatRuntime>,

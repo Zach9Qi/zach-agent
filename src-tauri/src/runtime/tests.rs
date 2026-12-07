@@ -115,7 +115,7 @@ fn build_test_runtime(dir: &TempTestDir, creds: Arc<dyn CredentialStore>) -> Cha
         .no_proxy()
         .build()
         .expect("构造测试 HTTP 客户端失败");
-    ChatRuntime::with_components(dir.path().join("connection.json"), creds, client)
+    ChatRuntime::with_components(dir.path().to_path_buf(), creds, client)
         .expect("构造测试 ChatRuntime 失败")
 }
 

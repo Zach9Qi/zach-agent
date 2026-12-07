@@ -37,6 +37,8 @@ use zach_agent_lib::{
 #[derive(Default)]
 struct MemoryDriver {
     entries: Mutex<HashMap<(String, String), String>>,
+    set_calls: AtomicU64,
+    delete_calls: AtomicU64,
 }
 
 impl KeychainDriver for MemoryDriver {
@@ -50,6 +52,7 @@ impl KeychainDriver for MemoryDriver {
     }
 
     fn set_password(&self, service: &str, user: &str, password: &str) -> keyring::Result<()> {
+        self.set_calls.fetch_add(1, Ordering::SeqCst);
         self.entries
             .lock()
             .expect("锁中毒")
@@ -58,12 +61,29 @@ impl KeychainDriver for MemoryDriver {
     }
 
     fn delete_credential(&self, service: &str, user: &str) -> keyring::Result<()> {
+        self.delete_calls.fetch_add(1, Ordering::SeqCst);
         self.entries
             .lock()
             .expect("锁中毒")
             .remove(&(service.to_owned(), user.to_owned()))
             .map(|_| ())
             .ok_or(keyring::Error::NoEntry)
+    }
+}
+
+struct FaultDriver;
+
+impl KeychainDriver for FaultDriver {
+    fn get_password(&self, _service: &str, _user: &str) -> keyring::Result<String> {
+        Err(keyring::Error::PlatformFailure("simulated fault".into()))
+    }
+
+    fn set_password(&self, _service: &str, _user: &str, _password: &str) -> keyring::Result<()> {
+        Err(keyring::Error::PlatformFailure("simulated fault".into()))
+    }
+
+    fn delete_credential(&self, _service: &str, _user: &str) -> keyring::Result<()> {
+        Err(keyring::Error::PlatformFailure("simulated fault".into()))
     }
 }
 
@@ -81,12 +101,24 @@ impl TempDir {
         Self { path }
     }
 
-    fn config_path(&self) -> PathBuf {
-        self.path.join("cfg").join("connection.json")
+    fn config_dir(&self) -> PathBuf {
+        self.path.join("cfg")
+    }
+
+    fn providers_path(&self) -> PathBuf {
+        self.config_dir().join("providers.json")
+    }
+
+    fn settings_path(&self) -> PathBuf {
+        self.config_dir().join("settings.json")
     }
 
     fn policy_path(&self) -> PathBuf {
-        self.path.join("cfg").join("policy.json")
+        self.config_dir().join("policy.json")
+    }
+
+    fn legacy_connection_path(&self) -> PathBuf {
+        self.config_dir().join("connection.json")
     }
 
     fn workspace(&self, name: &str) -> PathBuf {
@@ -341,8 +373,7 @@ async fn multi_profile_three_protocol_routing_mid_run_isolation_and_state_machin
         "zach-agent-t024-multi",
         Arc::clone(&driver) as Arc<dyn KeychainDriver>,
     ));
-    let runtime =
-        ChatRuntime::with_components(tmp.config_path(), creds, no_proxy_client()).unwrap();
+    let runtime = ChatRuntime::with_components(tmp.config_dir(), creds, no_proxy_client()).unwrap();
 
     let slow_gate = Arc::new(Notify::new());
     let (ant1_url, ant1_reqs) = spawn_http_server(vec![MockReply {
@@ -750,8 +781,7 @@ async fn sync_provider_models_enforces_ephemeral_key_and_prevents_url_hijack() {
         "zach-agent-t024-sync",
         Arc::clone(&driver) as Arc<dyn KeychainDriver>,
     ));
-    let runtime =
-        ChatRuntime::with_components(tmp.config_path(), creds, no_proxy_client()).unwrap();
+    let runtime = ChatRuntime::with_components(tmp.config_dir(), creds, no_proxy_client()).unwrap();
 
     let models_json = json!({
         "object": "list",
@@ -929,7 +959,7 @@ async fn persistent_policy_enforces_five_tool_defaults_custom_denied_paths_and_c
         "zach-agent-t024-policy",
         driver,
     ));
-    let runtime = ChatRuntime::with_components(tmp.config_path(), creds, no_proxy_client())
+    let runtime = ChatRuntime::with_components(tmp.config_dir(), creds, no_proxy_client())
         .unwrap()
         .with_policy_path(tmp.policy_path());
 
@@ -974,7 +1004,7 @@ async fn persistent_policy_enforces_five_tool_defaults_custom_denied_paths_and_c
 
     // 验证重启重建运行时后 policy.json 持久恢复。
     let reloaded = ChatRuntime::with_components(
-        tmp.config_path(),
+        tmp.config_dir(),
         Arc::new(KeychainCredentialStore::with_driver(
             "zach-agent-t024-policy-2",
             Arc::new(MemoryDriver::default()),
@@ -1294,7 +1324,7 @@ async fn reasoning_effort_persistence_convergence_and_validation_rules() {
     }])
     .await;
 
-    let runtime = ChatRuntime::with_components(tmp.config_path(), creds, no_proxy_client())
+    let runtime = ChatRuntime::with_components(tmp.config_dir(), creds, no_proxy_client())
         .expect("构造 ChatRuntime 失败");
 
     // 1. 校验 Anthropic maxOutputTokens 边界（0 与 1_000_001 拒绝；null、1、8192 成功）。
@@ -1321,7 +1351,7 @@ async fn reasoning_effort_persistence_convergence_and_validation_rules() {
             .expect_err("越界 maxOutputTokens 必须失败");
         assert_eq!(err.code, IpcErrorCode::InvalidInput);
     }
-    assert!(!tmp.config_path().exists(), "非法保存不得产生磁盘副作用");
+    assert!(!tmp.providers_path().exists(), "非法保存不得产生磁盘副作用");
 
     for good_limit in [None, Some(1), Some(8192)] {
         let st = runtime
@@ -1358,7 +1388,7 @@ async fn reasoning_effort_persistence_convergence_and_validation_rules() {
         );
     }
 
-    // 2. 按模型独立设置档位，写入 connection.json 且同步返回 RuntimeStatusDto；null 删除条目。
+    // 2. 按模型独立设置档位，写入 providers.json 且同步返回 RuntimeStatusDto；null 删除条目。
     let st = runtime
         .set_model_reasoning_effort(SetModelReasoningEffortInput {
             profile_id: "p1".into(),
@@ -1396,7 +1426,7 @@ async fn reasoning_effort_persistence_convergence_and_validation_rules() {
         ])
     );
 
-    let before_invalid = fs::read_to_string(tmp.config_path()).unwrap();
+    let before_invalid = fs::read_to_string(tmp.providers_path()).unwrap();
 
     // 3. 非法 set_model_reasoning_effort（不存在 Profile、非可用模型、Anthropic 传 none/minimal）返回 INVALID_INPUT 且文件不变。
     for bad_input in [
@@ -1428,9 +1458,9 @@ async fn reasoning_effort_persistence_convergence_and_validation_rules() {
         assert_eq!(err.code, IpcErrorCode::InvalidInput);
     }
     assert_eq!(
-        fs::read_to_string(tmp.config_path()).unwrap(),
+        fs::read_to_string(tmp.providers_path()).unwrap(),
         before_invalid,
-        "失败的 set_model_reasoning_effort 不得改写 connection.json"
+        "失败的 set_model_reasoning_effort 不得改写 providers.json"
     );
 
     // 4. 改名保存 Profile 保留既有 reasoningEfforts 不变。
@@ -1468,7 +1498,7 @@ async fn reasoning_effort_persistence_convergence_and_validation_rules() {
     );
 
     // 5. sync_provider_models 只返回列表不写盘；用新列表保存后移除的模型条目被收敛删除。
-    let disk_before_sync = fs::read_to_string(tmp.config_path()).unwrap();
+    let disk_before_sync = fs::read_to_string(tmp.providers_path()).unwrap();
     let synced = runtime
         .sync_provider_models(SyncProviderModelsInput {
             profile_id: Some("p1".into()),
@@ -1484,7 +1514,7 @@ async fn reasoning_effort_persistence_convergence_and_validation_rules() {
         .expect("同步模型应成功");
     assert_eq!(synced.models, vec!["m2".to_owned()]);
     assert_eq!(
-        fs::read_to_string(tmp.config_path()).unwrap(),
+        fs::read_to_string(tmp.providers_path()).unwrap(),
         disk_before_sync,
         "只调用 sync_provider_models 不得写盘"
     );
@@ -1600,8 +1630,12 @@ async fn reasoning_effort_persistence_convergence_and_validation_rules() {
         BTreeMap::from([("m2".into(), ReasoningEffortDto::High)])
     );
 
-    // 8. set_max_steps 边界与越界检查（0 / 1001 返回 INVALID_INPUT 且文件不变；1 / 1000 / null 成功）。
-    let disk_before_steps = fs::read_to_string(tmp.config_path()).unwrap();
+    // 8. set_max_steps 边界与越界检查（0 / 1001 返回 INVALID_INPUT 且两份文件均不变；1 / 1000 / null 只写 settings.json）。
+    let providers_before_steps = fs::read_to_string(tmp.providers_path()).unwrap();
+    assert!(
+        !tmp.settings_path().exists(),
+        "未调用 set_max_steps 前不得创建 settings.json"
+    );
     for bad_steps in [0u32, 1001] {
         let err = runtime
             .set_max_steps(SetMaxStepsInput {
@@ -1611,10 +1645,14 @@ async fn reasoning_effort_persistence_convergence_and_validation_rules() {
             .expect_err("越界 maxSteps 必须返回 INVALID_INPUT");
         assert_eq!(err.code, IpcErrorCode::InvalidInput);
     }
+    assert!(
+        !tmp.settings_path().exists(),
+        "非法 set_max_steps 不得创建 settings.json"
+    );
     assert_eq!(
-        fs::read_to_string(tmp.config_path()).unwrap(),
-        disk_before_steps,
-        "非法 set_max_steps 不得改写 connection.json"
+        fs::read_to_string(tmp.providers_path()).unwrap(),
+        providers_before_steps,
+        "非法 set_max_steps 不得改写 providers.json"
     );
     for good_steps in [Some(1), Some(1000), None] {
         let st = runtime
@@ -1624,7 +1662,28 @@ async fn reasoning_effort_persistence_convergence_and_validation_rules() {
             .await
             .expect("合法 maxSteps 应成功");
         assert_eq!(st.max_steps, good_steps);
+        let settings_json: Value =
+            serde_json::from_str(&fs::read_to_string(tmp.settings_path()).unwrap()).unwrap();
+        assert_eq!(settings_json, json!({ "maxSteps": good_steps }));
     }
+    let settings_after_valid = fs::read_to_string(tmp.settings_path()).unwrap();
+    let err = runtime
+        .set_max_steps(SetMaxStepsInput {
+            max_steps: Some(1001),
+        })
+        .await
+        .expect_err("已有 settings.json 时越界 maxSteps 仍须返回 INVALID_INPUT");
+    assert_eq!(err.code, IpcErrorCode::InvalidInput);
+    assert_eq!(
+        fs::read_to_string(tmp.settings_path()).unwrap(),
+        settings_after_valid,
+        "非法 set_max_steps 不得改写已有 settings.json"
+    );
+    assert_eq!(
+        fs::read_to_string(tmp.providers_path()).unwrap(),
+        providers_before_steps,
+        "set_max_steps 全程不得改写 providers.json"
+    );
 }
 
 struct EchoTool;
@@ -1694,7 +1753,7 @@ async fn send_message_snapshots_effort_and_max_steps_runs_past_16_steps_and_surf
     ])
     .await;
 
-    let runtime = ChatRuntime::with_components(tmp.config_path(), creds, no_proxy_client())
+    let runtime = ChatRuntime::with_components(tmp.config_dir(), creds, no_proxy_client())
         .expect("构造 ChatRuntime 失败")
         .with_tools(vec![Arc::new(EchoTool)]);
 
@@ -2025,5 +2084,722 @@ async fn send_message_snapshots_effort_and_max_steps_runs_past_16_steps_and_surf
         !finished_err.message.contains("sk-ant-snap-secret-999"),
         "错误消息不得泄露密钥：{}",
         finished_err.message
+    );
+}
+
+#[tokio::test]
+async fn config_split_ignores_legacy_connection_and_isolates_providers_settings_and_policy() {
+    // 1. 空目录启动：默认单条 Anthropic（id == "anthropic"）、maxSteps == null，且三个文件都不被创建。
+    let empty_tmp = TempDir::new("t057-empty");
+    let empty_runtime = ChatRuntime::with_components(
+        empty_tmp.config_dir(),
+        Arc::new(KeychainCredentialStore::with_driver(
+            "zach-agent-t057-empty",
+            Arc::new(MemoryDriver::default()),
+        )),
+        no_proxy_client(),
+    )
+    .expect("空目录构造 ChatRuntime 失败");
+    let empty_status = empty_runtime.get_runtime_status().await;
+    assert_eq!(empty_status.active_profile_id.as_deref(), Some("anthropic"));
+    assert_eq!(empty_status.profiles.len(), 1);
+    assert_eq!(empty_status.profiles[0].id, "anthropic");
+    assert_eq!(empty_status.max_steps, None);
+    assert!(!empty_tmp.providers_path().exists());
+    assert!(!empty_tmp.settings_path().exists());
+    assert!(!empty_tmp.policy_path().exists());
+
+    // 2. 只有旧 connection.json：忽略它且内容与修改时间保持不变。
+    let legacy_tmp = TempDir::new("t057-legacy");
+    fs::create_dir_all(legacy_tmp.config_dir()).unwrap();
+    let legacy_content = json!({
+        "activeProfileId": "relay-old",
+        "activeModel": "gpt-5",
+        "maxSteps": 25,
+        "profiles": [
+            {
+                "id": "anthropic-default",
+                "name": "旧默认",
+                "protocol": "anthropic_messages",
+                "baseUrl": "https://relay.invalid",
+                "anthropic": { "authMode": "api_key" },
+                "syncedModels": ["claude-sonnet-4-5"],
+                "customModels": []
+            },
+            {
+                "id": "relay-old",
+                "name": "旧中转",
+                "protocol": "openai_responses",
+                "baseUrl": "https://openai-relay.invalid",
+                "syncedModels": ["gpt-5"],
+                "customModels": []
+            }
+        ]
+    })
+    .to_string();
+    fs::write(legacy_tmp.legacy_connection_path(), &legacy_content).unwrap();
+    let legacy_mtime_before = fs::metadata(legacy_tmp.legacy_connection_path())
+        .unwrap()
+        .modified()
+        .unwrap();
+
+    let legacy_runtime = ChatRuntime::with_components(
+        legacy_tmp.config_dir(),
+        Arc::new(KeychainCredentialStore::with_driver(
+            "zach-agent-t057-legacy",
+            Arc::new(MemoryDriver::default()),
+        )),
+        no_proxy_client(),
+    )
+    .unwrap();
+    let legacy_status = legacy_runtime.get_runtime_status().await;
+    assert_eq!(
+        legacy_status.active_profile_id.as_deref(),
+        Some("anthropic")
+    );
+    assert_eq!(legacy_status.profiles.len(), 1);
+    assert_eq!(legacy_status.profiles[0].id, "anthropic");
+    assert_eq!(legacy_status.max_steps, None);
+    assert!(legacy_tmp.legacy_connection_path().exists());
+    assert_eq!(
+        fs::read_to_string(legacy_tmp.legacy_connection_path()).unwrap(),
+        legacy_content
+    );
+    assert_eq!(
+        fs::metadata(legacy_tmp.legacy_connection_path())
+            .unwrap()
+            .modified()
+            .unwrap(),
+        legacy_mtime_before
+    );
+
+    // 3. set_max_steps 只写 settings.json（{ "maxSteps": 40 }），不创建 providers.json 且无临时文件残留；重启后生效。
+    let after_steps = legacy_runtime
+        .set_max_steps(SetMaxStepsInput {
+            max_steps: Some(40),
+        })
+        .await
+        .expect("set_max_steps(40) 应成功");
+    assert_eq!(after_steps.max_steps, Some(40));
+    assert!(!legacy_tmp.providers_path().exists());
+    let settings_val: Value =
+        serde_json::from_str(&fs::read_to_string(legacy_tmp.settings_path()).unwrap()).unwrap();
+    assert_eq!(settings_val, json!({ "maxSteps": 40 }));
+    let mut legacy_dir_names: Vec<String> = fs::read_dir(legacy_tmp.config_dir())
+        .unwrap()
+        .map(|e| e.unwrap().file_name().to_string_lossy().into_owned())
+        .collect();
+    legacy_dir_names.sort();
+    assert_eq!(legacy_dir_names, vec!["connection.json", "settings.json"]);
+
+    let reloaded_steps = ChatRuntime::with_components(
+        legacy_tmp.config_dir(),
+        Arc::new(KeychainCredentialStore::with_driver(
+            "zach-agent-t057-legacy-reload",
+            Arc::new(MemoryDriver::default()),
+        )),
+        no_proxy_client(),
+    )
+    .unwrap();
+    assert_eq!(
+        reloaded_steps.get_runtime_status().await.max_steps,
+        Some(40)
+    );
+
+    // 4. save_provider_profile 只写 providers.json（不含 maxSteps），不创建也不修改 settings.json。
+    let settings_text_before_save = fs::read_to_string(legacy_tmp.settings_path()).unwrap();
+    let settings_mtime_before_save = fs::metadata(legacy_tmp.settings_path())
+        .unwrap()
+        .modified()
+        .unwrap();
+    legacy_runtime
+        .save_provider_profile(SaveProviderProfileInput {
+            id: "p-with-settings".into(),
+            name: "保留已有 settings".into(),
+            protocol: ProtocolKindDto::OpenAiResponses,
+            base_url: "https://api.openai.com".into(),
+            anthropic: None,
+            openai_chat: None,
+            synced_models: vec!["gpt-5".into()],
+            custom_models: Vec::new(),
+            api_key: Some(SecretString::new("sk-with-settings-1")),
+            clear_api_key: false,
+            activate: Some(true),
+            preferred_model: Some("gpt-5".into()),
+        })
+        .await
+        .expect("已有 settings.json 时保存服务商配置应成功");
+    assert_eq!(
+        fs::read_to_string(legacy_tmp.settings_path()).unwrap(),
+        settings_text_before_save,
+        "save_provider_profile 不得修改已有 settings.json 内容"
+    );
+    assert_eq!(
+        fs::metadata(legacy_tmp.settings_path())
+            .unwrap()
+            .modified()
+            .unwrap(),
+        settings_mtime_before_save,
+        "save_provider_profile 不得触碰已有 settings.json 修改时间"
+    );
+
+    let providers_only_tmp = TempDir::new("t057-providers-only");
+    let providers_only_rt = ChatRuntime::with_components(
+        providers_only_tmp.config_dir(),
+        Arc::new(KeychainCredentialStore::with_driver(
+            "zach-agent-t057-providers-only",
+            Arc::new(MemoryDriver::default()),
+        )),
+        no_proxy_client(),
+    )
+    .unwrap();
+    providers_only_rt
+        .save_provider_profile(SaveProviderProfileInput {
+            id: "p-only".into(),
+            name: "仅服务商配置".into(),
+            protocol: ProtocolKindDto::OpenAiResponses,
+            base_url: "https://api.openai.com".into(),
+            anthropic: None,
+            openai_chat: None,
+            synced_models: vec!["gpt-5".into()],
+            custom_models: Vec::new(),
+            api_key: Some(SecretString::new("sk-only-1")),
+            clear_api_key: false,
+            activate: Some(true),
+            preferred_model: Some("gpt-5".into()),
+        })
+        .await
+        .expect("保存服务商配置应成功");
+    assert!(providers_only_tmp.providers_path().exists());
+    assert!(!providers_only_tmp.settings_path().exists());
+    let providers_json: Value =
+        serde_json::from_str(&fs::read_to_string(providers_only_tmp.providers_path()).unwrap())
+            .unwrap();
+    assert!(
+        providers_json.get("maxSteps").is_none(),
+        "providers.json 不得包含 maxSteps 键"
+    );
+    let only_dir_names: Vec<String> = fs::read_dir(providers_only_tmp.config_dir())
+        .unwrap()
+        .map(|e| e.unwrap().file_name().to_string_lossy().into_owned())
+        .collect();
+    assert_eq!(only_dir_names, vec!["providers.json"]);
+
+    // 5. with_components(dir, ..) 映射三份路径，with_policy_path(p) 只替换策略路径。
+    let paths_tmp = TempDir::new("t057-paths");
+    fs::create_dir_all(paths_tmp.config_dir()).unwrap();
+    fs::write(paths_tmp.settings_path(), r#"{ "maxSteps": 25 }"#).unwrap();
+    fs::write(
+        paths_tmp.policy_path(),
+        json!({
+            "builtinDefaults": {
+                "fileRead": "allow",
+                "fileList": "allow",
+                "fileWrite": "deny",
+                "fileEdit": "ask",
+                "terminalExec": "ask"
+            },
+            "customRules": [],
+            "deniedPathPatterns": ["**/.env"]
+        })
+        .to_string(),
+    )
+    .unwrap();
+    let default_paths_rt = ChatRuntime::with_components(
+        paths_tmp.config_dir(),
+        Arc::new(KeychainCredentialStore::with_driver(
+            "zach-agent-t057-paths-default",
+            Arc::new(MemoryDriver::default()),
+        )),
+        no_proxy_client(),
+    )
+    .unwrap();
+    assert_eq!(
+        default_paths_rt
+            .get_security_policy()
+            .builtin_defaults
+            .file_write,
+        BuiltinToolPolicyActionDto::Deny,
+        "with_components(dir, ..) 默认应加载 dir/policy.json"
+    );
+    let default_policy_before = fs::read_to_string(paths_tmp.policy_path()).unwrap();
+
+    let custom_policy_path = paths_tmp.path.join("alt-policy").join("policy.json");
+    let custom_policy_rt = ChatRuntime::with_components(
+        paths_tmp.config_dir(),
+        Arc::new(KeychainCredentialStore::with_driver(
+            "zach-agent-t057-paths",
+            Arc::new(MemoryDriver::default()),
+        )),
+        no_proxy_client(),
+    )
+    .unwrap()
+    .with_policy_path(custom_policy_path.clone());
+    assert_eq!(
+        custom_policy_rt.get_runtime_status().await.max_steps,
+        Some(25)
+    );
+    assert_eq!(
+        custom_policy_rt
+            .get_security_policy()
+            .builtin_defaults
+            .file_write,
+        BuiltinToolPolicyActionDto::Ask,
+        "with_policy_path 指向不存在的新路径时策略应回退默认"
+    );
+    custom_policy_rt
+        .save_security_policy(SaveSecurityPolicyInput {
+            builtin_defaults: BuiltinToolDefaultsDto {
+                file_read: BuiltinToolPolicyActionDto::Allow,
+                file_list: BuiltinToolPolicyActionDto::Allow,
+                file_write: BuiltinToolPolicyActionDto::Allow,
+                file_edit: BuiltinToolPolicyActionDto::Deny,
+                terminal_exec: BuiltinToolPolicyActionDto::Ask,
+            },
+            custom_rules: Vec::new(),
+            denied_path_patterns: vec!["**/.env".into()],
+        })
+        .await
+        .expect("保存自定义路径策略应成功");
+    assert!(custom_policy_path.exists());
+    assert_eq!(
+        fs::read_to_string(paths_tmp.policy_path()).unwrap(),
+        default_policy_before,
+        "with_policy_path 只写替换后的策略路径，不得改写 dir/policy.json"
+    );
+
+    // 6. 单文件损坏隔离：settings.json 越界/损坏/未知字段/非对象不影响 providers.json；providers.json 损坏或含 maxSteps 不影响 settings.json。
+    let isolate_tmp = TempDir::new("t057-isolate");
+    let iso_driver = Arc::new(MemoryDriver::default());
+    let iso_rt = ChatRuntime::with_components(
+        isolate_tmp.config_dir(),
+        Arc::new(KeychainCredentialStore::with_driver(
+            "zach-agent-t057-iso",
+            Arc::clone(&iso_driver) as Arc<dyn KeychainDriver>,
+        )),
+        no_proxy_client(),
+    )
+    .unwrap();
+    iso_rt
+        .save_provider_profile(SaveProviderProfileInput {
+            id: "p-keep".into(),
+            name: "保留服务商".into(),
+            protocol: ProtocolKindDto::OpenAiResponses,
+            base_url: "https://api.openai.com".into(),
+            anthropic: None,
+            openai_chat: None,
+            synced_models: vec!["gpt-5".into()],
+            custom_models: Vec::new(),
+            api_key: Some(SecretString::new("sk-keep-1")),
+            clear_api_key: false,
+            activate: Some(true),
+            preferred_model: Some("gpt-5".into()),
+        })
+        .await
+        .unwrap();
+    let valid_providers_raw = fs::read_to_string(isolate_tmp.providers_path()).unwrap();
+
+    for bad_settings in [
+        r#"{ "maxSteps": 5000 }"#,
+        "{ corrupt",
+        r#"{ "maxSteps": 25, "unknown": 1 }"#,
+        "[]",
+    ] {
+        fs::write(isolate_tmp.settings_path(), bad_settings).unwrap();
+        let rt = ChatRuntime::with_components(
+            isolate_tmp.config_dir(),
+            Arc::new(KeychainCredentialStore::with_driver(
+                "zach-agent-t057-iso",
+                Arc::clone(&iso_driver) as Arc<dyn KeychainDriver>,
+            )),
+            no_proxy_client(),
+        )
+        .unwrap();
+        let st = rt.get_runtime_status().await;
+        assert_eq!(
+            st.max_steps, None,
+            "非法 settings.json 应回退 null：{bad_settings}"
+        );
+        assert_eq!(
+            st.active_profile_id.as_deref(),
+            Some("p-keep"),
+            "settings.json 损坏不得影响 providers.json"
+        );
+    }
+
+    fs::write(isolate_tmp.settings_path(), r#"{ "maxSteps": 25 }"#).unwrap();
+    let providers_with_max_steps = json!({
+        "activeProfileId": "p-keep",
+        "activeModel": "gpt-5",
+        "maxSteps": 10,
+        "profiles": [{
+            "id": "p-keep",
+            "name": "含旧字段",
+            "protocol": "openai_responses",
+            "baseUrl": "https://api.openai.com",
+            "syncedModels": ["gpt-5"],
+            "customModels": []
+        }]
+    })
+    .to_string();
+    for bad_providers in ["{ broken providers", &providers_with_max_steps] {
+        fs::write(isolate_tmp.providers_path(), bad_providers).unwrap();
+        let rt = ChatRuntime::with_components(
+            isolate_tmp.config_dir(),
+            Arc::new(KeychainCredentialStore::with_driver(
+                "zach-agent-t057-iso",
+                Arc::clone(&iso_driver) as Arc<dyn KeychainDriver>,
+            )),
+            no_proxy_client(),
+        )
+        .unwrap();
+        let st = rt.get_runtime_status().await;
+        assert_eq!(
+            st.active_profile_id.as_deref(),
+            Some("anthropic"),
+            "损坏或含 maxSteps 的 providers.json 应整文件回退默认"
+        );
+        assert_eq!(
+            st.max_steps,
+            Some(25),
+            "providers.json 损坏不得影响 settings.json 的 maxSteps"
+        );
+    }
+    fs::write(isolate_tmp.providers_path(), valid_providers_raw).unwrap();
+
+    // 7. 并发写 set_max_steps 与 save_provider_profile：两者均成功，各自落盘最终值且无临时文件残留。
+    let conc_tmp = TempDir::new("t057-concurrent");
+    let conc_driver = Arc::new(MemoryDriver::default());
+    let conc_rt = Arc::new(
+        ChatRuntime::with_components(
+            conc_tmp.config_dir(),
+            Arc::new(KeychainCredentialStore::with_driver(
+                "zach-agent-t057-conc",
+                Arc::clone(&conc_driver) as Arc<dyn KeychainDriver>,
+            )),
+            no_proxy_client(),
+        )
+        .unwrap(),
+    );
+    let rt_a = Arc::clone(&conc_rt);
+    let rt_b = Arc::clone(&conc_rt);
+    let (res_steps, res_profile) = tokio::join!(
+        async move {
+            for step in [12u32, 24, 36] {
+                rt_a.set_max_steps(SetMaxStepsInput {
+                    max_steps: Some(step),
+                })
+                .await?;
+            }
+            Ok::<_, zach_agent_lib::IpcError>(())
+        },
+        async move {
+            for idx in 1..=3 {
+                rt_b.save_provider_profile(SaveProviderProfileInput {
+                    id: format!("conc-{idx}"),
+                    name: format!("并发配置 {idx}"),
+                    protocol: ProtocolKindDto::OpenAiResponses,
+                    base_url: "https://api.openai.com".into(),
+                    anthropic: None,
+                    openai_chat: None,
+                    synced_models: vec!["gpt-5".into()],
+                    custom_models: Vec::new(),
+                    api_key: Some(SecretString::new(format!("sk-conc-{idx}"))),
+                    clear_api_key: false,
+                    activate: Some(true),
+                    preferred_model: Some("gpt-5".into()),
+                })
+                .await?;
+            }
+            Ok::<_, zach_agent_lib::IpcError>(())
+        }
+    );
+    res_steps.expect("并发 set_max_steps 必须全部成功");
+    res_profile.expect("并发 save_provider_profile 必须全部成功");
+
+    let conc_reloaded = ChatRuntime::with_components(
+        conc_tmp.config_dir(),
+        Arc::new(KeychainCredentialStore::with_driver(
+            "zach-agent-t057-conc",
+            conc_driver,
+        )),
+        no_proxy_client(),
+    )
+    .unwrap();
+    let conc_status = conc_reloaded.get_runtime_status().await;
+    assert_eq!(conc_status.max_steps, Some(36));
+    assert_eq!(conc_status.active_profile_id.as_deref(), Some("conc-3"));
+    assert!(conc_status.profiles.iter().any(|p| p.id == "conc-1"));
+    assert!(conc_status.profiles.iter().any(|p| p.id == "conc-2"));
+    assert!(conc_status.profiles.iter().any(|p| p.id == "conc-3"));
+    let mut conc_files: Vec<String> = fs::read_dir(conc_tmp.config_dir())
+        .unwrap()
+        .map(|e| e.unwrap().file_name().to_string_lossy().into_owned())
+        .collect();
+    conc_files.sort();
+    assert_eq!(conc_files, vec!["providers.json", "settings.json"]);
+}
+
+#[tokio::test]
+async fn legacy_keychain_blocking_prevents_default_and_recreated_profile_inheritance() {
+    let service = "zach-agent-t057-keychain";
+
+    // 1. 预置旧 connection.json 与旧钥匙串 provider-profile:anthropic-default，启动后默认 ID 为 anthropic 且 apiKeyConfigured == false。
+    let tmp = TempDir::new("t057-keychain");
+    fs::create_dir_all(tmp.config_dir()).unwrap();
+    fs::write(
+        tmp.legacy_connection_path(),
+        r#"{"activeProfileId":"anthropic-default","activeModel":"claude-sonnet-4-5","profiles":[]}"#,
+    )
+    .unwrap();
+
+    let driver = Arc::new(MemoryDriver::default());
+    driver
+        .set_password(
+            service,
+            &profile_credential_key("anthropic-default"),
+            "sk-legacy-default-relay",
+        )
+        .unwrap();
+    driver
+        .set_password(
+            service,
+            &profile_credential_key("anthropic-1"),
+            "sk-legacy-orphan-1",
+        )
+        .unwrap();
+    driver
+        .set_password(
+            service,
+            &profile_credential_key("anthropic-2"),
+            "sk-legacy-orphan-2",
+        )
+        .unwrap();
+    driver.set_calls.store(0, Ordering::SeqCst);
+    driver.delete_calls.store(0, Ordering::SeqCst);
+
+    let runtime = ChatRuntime::with_components(
+        tmp.config_dir(),
+        Arc::new(KeychainCredentialStore::with_driver(
+            service,
+            Arc::clone(&driver) as Arc<dyn KeychainDriver>,
+        )),
+        no_proxy_client(),
+    )
+    .unwrap();
+
+    let initial = runtime.get_runtime_status().await;
+    assert_eq!(initial.profiles.len(), 1);
+    assert_eq!(initial.profiles[0].id, "anthropic");
+    assert!(!initial.profiles[0].api_key_configured);
+    // 不主动清理旧孤儿条目。
+    assert_eq!(
+        driver
+            .get_password(service, &profile_credential_key("anthropic-default"))
+            .unwrap(),
+        "sk-legacy-default-relay"
+    );
+
+    // 2a. 新建配置但输入校验失败时（如非法 baseUrl），绝不得先删钥匙串条目或落盘。
+    let invalid_new_err = runtime
+        .save_provider_profile(SaveProviderProfileInput {
+            id: "anthropic-1".into(),
+            name: "非法 URL".into(),
+            protocol: ProtocolKindDto::AnthropicMessages,
+            base_url: "ftp://invalid.example.com".into(),
+            anthropic: Some(AnthropicProfileOptionsDto::default()),
+            openai_chat: None,
+            synced_models: vec!["claude-sonnet-4-5".into()],
+            custom_models: Vec::new(),
+            api_key: None,
+            clear_api_key: false,
+            activate: Some(false),
+            preferred_model: None,
+        })
+        .await
+        .expect_err("非法 baseUrl 应在校验阶段被拒");
+    assert_eq!(invalid_new_err.code, IpcErrorCode::InvalidInput);
+    assert_eq!(driver.delete_calls.load(Ordering::SeqCst), 0);
+    assert_eq!(
+        driver
+            .get_password(service, &profile_credential_key("anthropic-1"))
+            .unwrap(),
+        "sk-legacy-orphan-1"
+    );
+    assert!(!tmp.providers_path().exists());
+
+    // 2b. 新建列表不存在的 anthropic-1 且不传 apiKey：先删旧钥匙串条目再落盘，返回 apiKeyConfigured == false。
+    let saved_new_no_key = runtime
+        .save_provider_profile(SaveProviderProfileInput {
+            id: "anthropic-1".into(),
+            name: "新建无密钥".into(),
+            protocol: ProtocolKindDto::AnthropicMessages,
+            base_url: "https://api.anthropic.com".into(),
+            anthropic: Some(AnthropicProfileOptionsDto::default()),
+            openai_chat: None,
+            synced_models: vec!["claude-sonnet-4-5".into()],
+            custom_models: Vec::new(),
+            api_key: None,
+            clear_api_key: false,
+            activate: Some(false),
+            preferred_model: None,
+        })
+        .await
+        .expect("新建不带密钥配置应先清旧条目并保存成功");
+    let created_1 = saved_new_no_key
+        .profiles
+        .iter()
+        .find(|p| p.id == "anthropic-1")
+        .expect("应包含新建的 anthropic-1");
+    assert!(!created_1.api_key_configured);
+    assert!(matches!(
+        driver.get_password(service, &profile_credential_key("anthropic-1")),
+        Err(keyring::Error::NoEntry)
+    ));
+    assert_eq!(driver.delete_calls.load(Ordering::SeqCst), 1);
+
+    // 2c. 钥匙串中不存在对应孤儿条目时，新建不传 apiKey 走幂等删除（NoEntry 视作成功）并正常落盘。
+    let saved_new_missing_entry = runtime
+        .save_provider_profile(SaveProviderProfileInput {
+            id: "anthropic-fresh".into(),
+            name: "无旧条目新建".into(),
+            protocol: ProtocolKindDto::AnthropicMessages,
+            base_url: "https://api.anthropic.com".into(),
+            anthropic: Some(AnthropicProfileOptionsDto::default()),
+            openai_chat: None,
+            synced_models: vec!["claude-sonnet-4-5".into()],
+            custom_models: Vec::new(),
+            api_key: None,
+            clear_api_key: false,
+            activate: Some(false),
+            preferred_model: None,
+        })
+        .await
+        .expect("无旧钥匙串条目时新建即清应幂等成功");
+    assert!(
+        !saved_new_missing_entry
+            .profiles
+            .iter()
+            .find(|p| p.id == "anthropic-fresh")
+            .unwrap()
+            .api_key_configured
+    );
+
+    // 3. 新建且传了 apiKey：直接覆盖写入，不先删除，返回 apiKeyConfigured == true。
+    let deletes_before_overwrite = driver.delete_calls.load(Ordering::SeqCst);
+    let saved_new_with_key = runtime
+        .save_provider_profile(SaveProviderProfileInput {
+            id: "anthropic-2".into(),
+            name: "新建带密钥".into(),
+            protocol: ProtocolKindDto::AnthropicMessages,
+            base_url: "https://api.anthropic.com".into(),
+            anthropic: Some(AnthropicProfileOptionsDto::default()),
+            openai_chat: None,
+            synced_models: vec!["claude-sonnet-4-5".into()],
+            custom_models: Vec::new(),
+            api_key: Some(SecretString::new("sk-fresh-key-2")),
+            clear_api_key: false,
+            activate: Some(false),
+            preferred_model: None,
+        })
+        .await
+        .expect("新建带密钥配置应直接覆盖写入并成功");
+    let created_2 = saved_new_with_key
+        .profiles
+        .iter()
+        .find(|p| p.id == "anthropic-2")
+        .expect("应包含新建的 anthropic-2");
+    assert!(created_2.api_key_configured);
+    assert_eq!(
+        driver.delete_calls.load(Ordering::SeqCst),
+        deletes_before_overwrite,
+        "新建且传 apiKey 时不得先执行 delete_secret"
+    );
+    assert_eq!(
+        driver
+            .get_password(service, &profile_credential_key("anthropic-2"))
+            .unwrap(),
+        "sk-fresh-key-2"
+    );
+
+    // 4. 编辑已存在的 anthropic-2 且未传 apiKey、未传 clearApiKey：钥匙串条目保持不变。
+    let sets_before_edit = driver.set_calls.load(Ordering::SeqCst);
+    let deletes_before_edit = driver.delete_calls.load(Ordering::SeqCst);
+    let edited_2 = runtime
+        .save_provider_profile(SaveProviderProfileInput {
+            id: "anthropic-2".into(),
+            name: "已改名保留密钥".into(),
+            protocol: ProtocolKindDto::AnthropicMessages,
+            base_url: "https://api.anthropic.com".into(),
+            anthropic: Some(AnthropicProfileOptionsDto::default()),
+            openai_chat: None,
+            synced_models: vec!["claude-sonnet-4-5".into()],
+            custom_models: Vec::new(),
+            api_key: None,
+            clear_api_key: false,
+            activate: Some(false),
+            preferred_model: None,
+        })
+        .await
+        .expect("编辑已有配置且不传密钥应保留原密钥");
+    let updated_2 = edited_2
+        .profiles
+        .iter()
+        .find(|p| p.id == "anthropic-2")
+        .unwrap();
+    assert!(updated_2.api_key_configured);
+    assert_eq!(driver.set_calls.load(Ordering::SeqCst), sets_before_edit);
+    assert_eq!(
+        driver.delete_calls.load(Ordering::SeqCst),
+        deletes_before_edit
+    );
+    assert_eq!(
+        driver
+            .get_password(service, &profile_credential_key("anthropic-2"))
+            .unwrap(),
+        "sk-fresh-key-2"
+    );
+
+    // 5. 新建不传 apiKey 但钥匙串删除失败（FaultDriver）：返回 CREDENTIAL_ERROR，且 providers.json 不存在、内存未新增。
+    let fault_tmp = TempDir::new("t057-keychain-fault");
+    let fault_runtime = ChatRuntime::with_components(
+        fault_tmp.config_dir(),
+        Arc::new(KeychainCredentialStore::with_driver(
+            "zach-agent-t057-fault",
+            Arc::new(FaultDriver),
+        )),
+        no_proxy_client(),
+    )
+    .unwrap();
+    let err = fault_runtime
+        .save_provider_profile(SaveProviderProfileInput {
+            id: "anthropic-1".into(),
+            name: "删除失败不得落盘".into(),
+            protocol: ProtocolKindDto::AnthropicMessages,
+            base_url: "https://api.anthropic.com".into(),
+            anthropic: Some(AnthropicProfileOptionsDto::default()),
+            openai_chat: None,
+            synced_models: vec!["claude-sonnet-4-5".into()],
+            custom_models: Vec::new(),
+            api_key: None,
+            clear_api_key: false,
+            activate: Some(false),
+            preferred_model: None,
+        })
+        .await
+        .expect_err("钥匙串删除失败必须返回 CREDENTIAL_ERROR");
+    assert_eq!(err.code, IpcErrorCode::CredentialError);
+    assert!(
+        !fault_tmp.providers_path().exists(),
+        "钥匙串删除失败不得创建 providers.json"
+    );
+    assert!(
+        !fault_runtime
+            .get_runtime_status()
+            .await
+            .profiles
+            .iter()
+            .any(|p| p.id == "anthropic-1"),
+        "钥匙串删除失败不得修改内存配置列表"
     );
 }

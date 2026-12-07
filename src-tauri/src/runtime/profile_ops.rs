@@ -11,13 +11,6 @@ use provider_anthropic::{AnthropicConfig, AnthropicProvider};
 use provider_openai_chat::{OpenAiChatConfig, OpenAiChatProvider};
 use provider_openai_responses::{OpenAiResponsesConfig, OpenAiResponsesProvider};
 
-use crate::config::{
-    ConnectionStoreConfig, ProviderProfileConfig, converge_profile_reasoning_efforts,
-    profile_credential_key, save_connection_store_atomic, validate_base_url,
-    validate_connection_store_config, validate_max_steps, validate_model, validate_model_list,
-    validate_profile_id, validate_profile_name, validate_protocol_options,
-    validate_reasoning_effort_for_protocol,
-};
 use crate::dto::{
     DeleteProviderProfileInput, IpcError, PlatformDto, ProtocolKindDto, RuntimeStatusDto,
     SaveProviderProfileInput, SaveSecurityPolicyInput, SecurityPolicyDto, SetActiveModelInput,
@@ -26,6 +19,16 @@ use crate::dto::{
 };
 use crate::policy_config::{
     PersistentPolicyConfig, save_policy_config_atomic, validate_persistent_policy_config,
+};
+use crate::provider_config::{
+    ProviderProfileConfig, ProviderStoreConfig, converge_profile_reasoning_efforts,
+    profile_credential_key, save_provider_store_atomic, validate_base_url, validate_model,
+    validate_model_list, validate_profile_id, validate_profile_name, validate_protocol_options,
+    validate_provider_store_config, validate_reasoning_effort_for_protocol,
+};
+use crate::settings_config::{
+    AppSettingsConfig, save_settings_config_atomic, validate_app_settings_config,
+    validate_max_steps,
 };
 
 use super::ChatRuntime;
@@ -88,10 +91,11 @@ impl CredentialStore for SingleSecretCredentialStore {
 impl ChatRuntime {
     pub(super) async fn build_runtime_status_dto(
         &self,
-        cfg: &ConnectionStoreConfig,
+        providers: &ProviderStoreConfig,
+        settings: &AppSettingsConfig,
     ) -> RuntimeStatusDto {
-        let mut profiles = Vec::with_capacity(cfg.profiles.len());
-        for profile in &cfg.profiles {
+        let mut profiles = Vec::with_capacity(providers.profiles.len());
+        for profile in &providers.profiles {
             let api_key_configured = matches!(
                 self.credentials.get_secret(&profile.credential_key()).await,
                 Ok(Some(secret)) if !secret.expose().trim().is_empty()
@@ -100,36 +104,39 @@ impl ChatRuntime {
         }
         RuntimeStatusDto {
             platform: PlatformDto::current(),
-            active_profile_id: cfg.active_profile_id.clone(),
-            active_model: cfg.active_model.clone(),
+            active_profile_id: providers.active_profile_id.clone(),
+            active_model: providers.active_model.clone(),
             profiles,
-            max_steps: cfg.max_steps,
+            max_steps: settings.max_steps,
         }
     }
 
-    /// 在调用方已持有 `config_write_lock` 的前提下，将已校验配置原子落盘、刷新内存快照并返回状态摘要。
-    async fn persist_connection_store(
+    /// 在调用方已持有 `providers_write_lock` 的前提下，将已校验服务商配置原子落盘、刷新内存快照并返回状态摘要。
+    async fn persist_provider_store(
         &self,
         _write_guard: &tokio::sync::MutexGuard<'_, ()>,
-        validated_store: ConnectionStoreConfig,
+        validated_store: ProviderStoreConfig,
     ) -> Result<RuntimeStatusDto, IpcError> {
-        let path = self.config_path.clone();
+        let path = self.providers_path.clone();
         let store_for_disk = validated_store.clone();
         tauri::async_runtime::spawn_blocking(move || {
-            save_connection_store_atomic(&path, &store_for_disk)
+            save_provider_store_atomic(&path, &store_for_disk)
         })
         .await
-        .map_err(|_| IpcError::internal_error("保存连接配置后台任务异常终止"))??;
+        .map_err(|_| IpcError::internal_error("保存服务商配置后台任务异常终止"))??;
 
         {
             let mut guard = self
-                .config
+                .providers
                 .write()
                 .unwrap_or_else(|poisoned| poisoned.into_inner());
             *guard = validated_store.clone();
         }
 
-        Ok(self.build_runtime_status_dto(&validated_store).await)
+        let settings = self.settings_snapshot();
+        Ok(self
+            .build_runtime_status_dto(&validated_store, &settings)
+            .await)
     }
 
     pub(super) fn build_provider_for_profile(
@@ -171,10 +178,11 @@ impl ChatRuntime {
         }
     }
 
-    /// 读取当前宿主机平台、多 Profile 非敏感连接配置及各配置钥匙串状态（绝不含密钥明文）。
+    /// 读取当前宿主机平台、多 Profile 非敏感连接配置、通用运行偏好及各配置钥匙串状态（绝不含密钥明文）。
     pub async fn get_runtime_status(&self) -> RuntimeStatusDto {
-        let cfg = self.config_snapshot();
-        self.build_runtime_status_dto(&cfg).await
+        let providers = self.providers_snapshot();
+        let settings = self.settings_snapshot();
+        self.build_runtime_status_dto(&providers, &settings).await
     }
 
     /// 新增或更新单条连接配置与可选钥匙串凭据变更（契约见 ADR-0013 第 2、4 节）。
@@ -237,25 +245,28 @@ impl ChatRuntime {
             None => None,
         };
 
-        let write_guard = self.config_write_lock.lock().await;
+        let write_guard = self.providers_write_lock.lock().await;
 
-        let mut next_store = self.config_snapshot();
+        let mut next_store = self.providers_snapshot();
         let editing_same_active = next_store.active_profile_id.as_deref() == Some(id.as_str());
         let should_recompute_active = input.activate == Some(true)
             || next_store.active_profile_id.is_none()
             || editing_same_active;
 
-        if let Some(existing) = next_store.profiles.iter_mut().find(|p| p.id == id) {
-            next_profile.reasoning_efforts = converge_profile_reasoning_efforts(
-                next_profile.protocol,
-                &next_profile.synced_models,
-                &next_profile.custom_models,
-                &existing.reasoning_efforts,
-            );
-            *existing = next_profile.clone();
-        } else {
-            next_store.profiles.push(next_profile.clone());
-        }
+        let is_new_profile =
+            if let Some(existing) = next_store.profiles.iter_mut().find(|p| p.id == id) {
+                next_profile.reasoning_efforts = converge_profile_reasoning_efforts(
+                    next_profile.protocol,
+                    &next_profile.synced_models,
+                    &next_profile.custom_models,
+                    &existing.reasoning_efforts,
+                );
+                *existing = next_profile.clone();
+                false
+            } else {
+                next_store.profiles.push(next_profile.clone());
+                true
+            };
 
         if should_recompute_active {
             let resolved_model = preferred_model
@@ -275,7 +286,7 @@ impl ChatRuntime {
             next_store.active_model = resolved_model;
         }
 
-        let validated_store = validate_connection_store_config(&next_store)?;
+        let validated_store = validate_provider_store_config(&next_store)?;
         let credential_key = next_profile.credential_key();
 
         if let Some(secret) = secret_to_save {
@@ -283,14 +294,15 @@ impl ChatRuntime {
                 .set_secret(&credential_key, secret)
                 .await
                 .map_err(|err| to_ipc_error(&err))?;
-        } else if input.clear_api_key {
+        } else if input.clear_api_key || is_new_profile {
+            // 新建且未传 apiKey 时先幂等清掉同名旧钥匙串条目，阻断静默继承旧密钥（ADR-0021 第 1 节）。
             self.credentials
                 .delete_secret(&credential_key)
                 .await
                 .map_err(|err| to_ipc_error(&err))?;
         }
 
-        self.persist_connection_store(&write_guard, validated_store)
+        self.persist_provider_store(&write_guard, validated_store)
             .await
     }
 
@@ -300,9 +312,9 @@ impl ChatRuntime {
         input: DeleteProviderProfileInput,
     ) -> Result<RuntimeStatusDto, IpcError> {
         let profile_id = validate_profile_id(&input.profile_id)?;
-        let write_guard = self.config_write_lock.lock().await;
+        let write_guard = self.providers_write_lock.lock().await;
 
-        let mut next_store = self.config_snapshot();
+        let mut next_store = self.providers_snapshot();
         let Some(pos) = next_store.profiles.iter().position(|p| p.id == profile_id) else {
             return Err(IpcError::invalid_input(format!(
                 "连接配置 `{profile_id}` 不存在"
@@ -327,7 +339,7 @@ impl ChatRuntime {
             }
         }
 
-        let validated_store = validate_connection_store_config(&next_store)?;
+        let validated_store = validate_provider_store_config(&next_store)?;
 
         // 先删除系统钥匙串条目；钥匙串失败时返回 CREDENTIAL_ERROR 且绝不修改磁盘与内存状态。
         self.credentials
@@ -335,7 +347,7 @@ impl ChatRuntime {
             .await
             .map_err(|err| to_ipc_error(&err))?;
 
-        self.persist_connection_store(&write_guard, validated_store)
+        self.persist_provider_store(&write_guard, validated_store)
             .await
     }
 
@@ -346,9 +358,9 @@ impl ChatRuntime {
     ) -> Result<RuntimeStatusDto, IpcError> {
         let profile_id = validate_profile_id(&input.profile_id)?;
         let model = validate_model(&input.model)?;
-        let write_guard = self.config_write_lock.lock().await;
+        let write_guard = self.providers_write_lock.lock().await;
 
-        let mut next_store = self.config_snapshot();
+        let mut next_store = self.providers_snapshot();
         let Some(profile) = next_store.find_profile(&profile_id) else {
             return Err(IpcError::invalid_input(format!(
                 "连接配置 `{profile_id}` 不存在"
@@ -362,9 +374,9 @@ impl ChatRuntime {
 
         next_store.active_profile_id = Some(profile_id);
         next_store.active_model = Some(model);
-        let validated_store = validate_connection_store_config(&next_store)?;
+        let validated_store = validate_provider_store_config(&next_store)?;
 
-        self.persist_connection_store(&write_guard, validated_store)
+        self.persist_provider_store(&write_guard, validated_store)
             .await
     }
 
@@ -378,9 +390,9 @@ impl ChatRuntime {
     ) -> Result<RuntimeStatusDto, IpcError> {
         let profile_id = validate_profile_id(&input.profile_id)?;
         let model = validate_model(&input.model)?;
-        let write_guard = self.config_write_lock.lock().await;
+        let write_guard = self.providers_write_lock.lock().await;
 
-        let mut next_store = self.config_snapshot();
+        let mut next_store = self.providers_snapshot();
         let Some(profile) = next_store.profiles.iter_mut().find(|p| p.id == profile_id) else {
             return Err(IpcError::invalid_input(format!(
                 "连接配置 `{profile_id}` 不存在"
@@ -403,25 +415,40 @@ impl ChatRuntime {
             }
         }
 
-        let validated_store = validate_connection_store_config(&next_store)?;
-        self.persist_connection_store(&write_guard, validated_store)
+        let validated_store = validate_provider_store_config(&next_store)?;
+        self.persist_provider_store(&write_guard, validated_store)
             .await
     }
 
-    /// 设置或清除全局单轮最大执行步数（`None` 不设上限，非空须在 `1..=1000`，ADR-0014 决策 7、9）。
+    /// 设置或清除全局单轮最大执行步数（只写 `settings.json`，`None` 不设上限，非空须在 `1..=1000`，ADR-0021 第 1 节）。
     pub async fn set_max_steps(
         &self,
         input: SetMaxStepsInput,
     ) -> Result<RuntimeStatusDto, IpcError> {
         let max_steps = validate_max_steps(input.max_steps)?;
-        let write_guard = self.config_write_lock.lock().await;
+        let write_guard = self.settings_write_lock.lock().await;
 
-        let mut next_store = self.config_snapshot();
-        next_store.max_steps = max_steps;
-        let validated_store = validate_connection_store_config(&next_store)?;
+        let mut next_settings = self.settings_snapshot();
+        next_settings.max_steps = max_steps;
+        let validated = validate_app_settings_config(&next_settings)?;
 
-        self.persist_connection_store(&write_guard, validated_store)
+        let path = self.settings_path.clone();
+        let for_disk = validated.clone();
+        tauri::async_runtime::spawn_blocking(move || save_settings_config_atomic(&path, &for_disk))
             .await
+            .map_err(|_| IpcError::internal_error("保存运行偏好配置后台任务异常终止"))??;
+
+        {
+            let mut guard = self
+                .settings
+                .write()
+                .unwrap_or_else(|poisoned| poisoned.into_inner());
+            *guard = validated.clone();
+        }
+        drop(write_guard);
+
+        let providers = self.providers_snapshot();
+        Ok(self.build_runtime_status_dto(&providers, &validated).await)
     }
 
     /// 从上游网关 `/v1/models` 同步可用模型列表（ADR-0013 第 1、2 节密钥安全边界）。
@@ -466,7 +493,7 @@ impl ChatRuntime {
                         ));
                     };
                     let profile_id = validate_profile_id(raw_profile_id)?;
-                    let snapshot = self.config_snapshot();
+                    let snapshot = self.providers_snapshot();
                     let Some(saved) = snapshot.find_profile(&profile_id) else {
                         return Err(IpcError::invalid_input(format!(
                             "连接配置 `{profile_id}` 不存在"

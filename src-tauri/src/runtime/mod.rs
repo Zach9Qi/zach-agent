@@ -27,26 +27,29 @@ use approval_policy::PolicyRule;
 use context_budget::ContextBudgetPlugin;
 
 use crate::approval::SessionApprovalStore;
-use crate::config::{
-    ConnectionStoreConfig, MAX_MAX_STEPS, MIN_MAX_STEPS, load_connection_store_or_default,
-};
+use crate::config_store::ConfigPaths;
 use crate::keychain::KeychainCredentialStore;
-use crate::policy_config::{
-    PersistentPolicyConfig, derive_policy_path_from_config, load_policy_config_or_default,
+use crate::policy_config::{PersistentPolicyConfig, load_policy_config_or_default};
+use crate::provider_config::{ProviderStoreConfig, load_provider_store_or_default};
+use crate::settings_config::{
+    AppSettingsConfig, MAX_MAX_STEPS, MIN_MAX_STEPS, load_settings_config_or_default,
 };
 
 pub use memory_storage::InMemoryStorage;
 pub use progress::LiveModelProgressTracker;
 pub use registry::{DeleteSlotGuard, RunRegistry, WorkspaceSlotGuard};
 
-/// 单文件 SQLite 数据库文件名（存放于 `app_data_dir` 下，与 `app_config_dir/connection.json` 分离）。
+/// 单文件 SQLite 数据库文件名（存放于 `app_data_dir` 下，与 `app_config_dir` 下的配置文件分离）。
 pub const DATABASE_FILENAME: &str = "zach-agent.sqlite";
 
-/// Tauri 桌面壳托管的对话运行时（多配置三协议路由、钥匙串隔离与持久化安全策略）。
+/// Tauri 桌面壳托管的对话运行时（多配置三协议路由、钥匙串隔离、通用运行偏好与持久化安全策略）。
 pub struct ChatRuntime {
-    config_path: PathBuf,
-    config: RwLock<ConnectionStoreConfig>,
-    config_write_lock: tokio::sync::Mutex<()>,
+    providers_path: PathBuf,
+    providers: RwLock<ProviderStoreConfig>,
+    providers_write_lock: tokio::sync::Mutex<()>,
+    settings_path: PathBuf,
+    settings: RwLock<AppSettingsConfig>,
+    settings_write_lock: tokio::sync::Mutex<()>,
     policy_path: PathBuf,
     policy: RwLock<PersistentPolicyConfig>,
     policy_write_lock: tokio::sync::Mutex<()>,
@@ -63,14 +66,16 @@ pub struct ChatRuntime {
 
 impl fmt::Debug for ChatRuntime {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        let cfg = self.config_snapshot();
+        let providers = self.providers_snapshot();
+        let settings = self.settings_snapshot();
         f.debug_struct("ChatRuntime")
-            .field("config_path", &self.config_path)
+            .field("providers_path", &self.providers_path)
+            .field("settings_path", &self.settings_path)
             .field("policy_path", &self.policy_path)
-            .field("active_profile_id", &cfg.active_profile_id)
-            .field("active_model", &cfg.active_model)
-            .field("profile_count", &cfg.profiles.len())
-            .field("max_steps", &cfg.max_steps)
+            .field("active_profile_id", &providers.active_profile_id)
+            .field("active_model", &providers.active_model)
+            .field("profile_count", &providers.profiles.len())
+            .field("max_steps", &settings.max_steps)
             .field("tool_count", &self.tools.len())
             .finish_non_exhaustive()
     }
@@ -78,7 +83,7 @@ impl fmt::Debug for ChatRuntime {
 
 impl ChatRuntime {
     /// 使用系统钥匙串、共享 `reqwest::Client` 与内存会话存储构造生产运行时。
-    pub fn new(config_path: PathBuf) -> Result<Self, CoreError> {
+    pub fn new(config_dir: PathBuf) -> Result<Self, CoreError> {
         let http_client =
             reqwest::Client::builder()
                 .build()
@@ -86,23 +91,27 @@ impl ChatRuntime {
                     message: format!("构造共享 HTTP 客户端失败: {err}"),
                 })?;
         let credentials: Arc<dyn CredentialStore> = Arc::new(KeychainCredentialStore::new());
-        Self::with_components(config_path, credentials, http_client)
+        Self::with_components(config_dir, credentials, http_client)
     }
 
-    /// 注入自定义配置路径、凭据存储与 HTTP 客户端（同目录推导 `policy.json`，供测试隔离宿主机钥匙串与代理）。
+    /// 注入自定义配置目录、凭据存储与 HTTP 客户端（解析同目录下 `providers.json`/`settings.json`/`policy.json`，供测试隔离宿主机钥匙串与代理）。
     pub fn with_components(
-        config_path: PathBuf,
+        config_dir: PathBuf,
         credentials: Arc<dyn CredentialStore>,
         http_client: reqwest::Client,
     ) -> Result<Self, CoreError> {
-        let policy_path = derive_policy_path_from_config(&config_path);
-        let initial_config = load_connection_store_or_default(&config_path);
-        let initial_policy = load_policy_config_or_default(&policy_path);
+        let paths = ConfigPaths::in_dir(&config_dir);
+        let initial_providers = load_provider_store_or_default(&paths.providers);
+        let initial_settings = load_settings_config_or_default(&paths.settings);
+        let initial_policy = load_policy_config_or_default(&paths.policy);
         Ok(Self {
-            config_path,
-            config: RwLock::new(initial_config),
-            config_write_lock: tokio::sync::Mutex::new(()),
-            policy_path,
+            providers_path: paths.providers,
+            providers: RwLock::new(initial_providers),
+            providers_write_lock: tokio::sync::Mutex::new(()),
+            settings_path: paths.settings,
+            settings: RwLock::new(initial_settings),
+            settings_write_lock: tokio::sync::Mutex::new(()),
+            policy_path: paths.policy,
             policy: RwLock::new(initial_policy),
             policy_write_lock: tokio::sync::Mutex::new(()),
             credentials,
@@ -155,11 +164,11 @@ impl ChatRuntime {
         self
     }
 
-    /// 为测试预置单轮最大 ReAct 步数上限（钳位至 `1..=1000`；默认 `None` 表示不设上限）。
+    /// 为测试预置单轮最大 ReAct 步数上限（改写内存 `AppSettingsConfig`，钳位至 `1..=1000`；默认 `None` 表示不设上限）。
     #[must_use]
     pub fn with_max_steps(self, max_steps: u32) -> Self {
         let clamped = max_steps.clamp(MIN_MAX_STEPS, MAX_MAX_STEPS);
-        self.config
+        self.settings
             .write()
             .unwrap_or_else(|poisoned| poisoned.into_inner())
             .max_steps = Some(clamped);
@@ -184,8 +193,15 @@ impl ChatRuntime {
         self.runs.is_active(session_id)
     }
 
-    pub(super) fn config_snapshot(&self) -> ConnectionStoreConfig {
-        self.config
+    pub(super) fn providers_snapshot(&self) -> ProviderStoreConfig {
+        self.providers
+            .read()
+            .unwrap_or_else(|poisoned| poisoned.into_inner())
+            .clone()
+    }
+
+    pub(super) fn settings_snapshot(&self) -> AppSettingsConfig {
+        self.settings
             .read()
             .unwrap_or_else(|poisoned| poisoned.into_inner())
             .clone()

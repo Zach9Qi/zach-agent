@@ -22,11 +22,11 @@ use tokio::net::{TcpListener, TcpStream};
 use tokio::sync::Notify;
 use zach_agent_lib::{
     AnthropicProfileOptionsDto, AuthModeDto, CancelRunInput, ChatMessageRoleDto, ChatRuntime,
-    ChatStreamEnvelope, ChatStreamEvent, ConnectionStoreConfig, DATABASE_FILENAME, DEFAULT_MODEL,
-    DEFAULT_PROFILE_ID, DEFAULT_PROFILE_NAME, InMemoryStorage, IpcErrorCode,
-    KeychainCredentialStore, KeychainDriver, PlatformDto, ProtocolKindDto, RenameSessionInput,
-    RunFinishedOutcomeDto, SaveProviderProfileInput, SendMessageInput, SessionIdInput,
-    ToolCallStatusDto, ToolResultContentDto, TraceStepStatusDto, profile_credential_key,
+    ChatStreamEnvelope, ChatStreamEvent, DATABASE_FILENAME, DEFAULT_MODEL, DEFAULT_PROFILE_ID,
+    DEFAULT_PROFILE_NAME, InMemoryStorage, IpcErrorCode, KeychainCredentialStore, KeychainDriver,
+    PlatformDto, ProtocolKindDto, ProviderStoreConfig, RenameSessionInput, RunFinishedOutcomeDto,
+    SaveProviderProfileInput, SendMessageInput, SessionIdInput, ToolCallStatusDto,
+    ToolResultContentDto, TraceStepStatusDto, profile_credential_key,
 };
 
 fn anthropic_profile_input(
@@ -123,8 +123,12 @@ impl TempDir {
         Self { path }
     }
 
-    fn config_path(&self) -> PathBuf {
-        self.path.join("nested").join("connection.json")
+    fn config_dir(&self) -> PathBuf {
+        self.path.join("nested")
+    }
+
+    fn providers_path(&self) -> PathBuf {
+        self.config_dir().join("providers.json")
     }
 
     fn db_path(&self) -> PathBuf {
@@ -152,7 +156,7 @@ fn make_runtime(tmp: &TempDir) -> (Arc<ChatRuntime>, Arc<MemoryDriver>) {
         driver.clone(),
     ));
     let runtime = Arc::new(
-        ChatRuntime::with_components(tmp.config_path(), creds, no_proxy_client())
+        ChatRuntime::with_components(tmp.config_dir(), creds, no_proxy_client())
             .expect("构造测试 ChatRuntime 失败"),
     );
     (runtime, driver)
@@ -501,21 +505,22 @@ async fn save_provider_profile_persists_atomically_without_secrets_and_supports_
     );
     assert!(saved.profiles[0].api_key_configured);
 
-    // 验证磁盘文件存在、无密钥明文、父目录无残留临时文件
-    let disk_text = std::fs::read_to_string(tmp.config_path()).expect("应写入 connection.json");
+    // 验证磁盘文件存在、无密钥明文、不含 maxSteps、父目录无残留临时文件
+    let disk_text = std::fs::read_to_string(tmp.providers_path()).expect("应写入 providers.json");
     assert!(!disk_text.contains("sk-ant-secret-1"));
     assert!(!disk_text.contains("apiKey"));
-    let parsed_disk: ConnectionStoreConfig = serde_json::from_str(&disk_text).unwrap();
+    assert!(!disk_text.contains("maxSteps"));
+    let parsed_disk: ProviderStoreConfig = serde_json::from_str(&disk_text).unwrap();
     assert_eq!(parsed_disk.active_model.as_deref(), Some("claude-opus-4-1"));
-    let parent_files: Vec<String> = std::fs::read_dir(tmp.config_path().parent().unwrap())
+    let parent_files: Vec<String> = std::fs::read_dir(tmp.config_dir())
         .unwrap()
         .map(|e| e.unwrap().file_name().to_string_lossy().into_owned())
         .collect();
-    assert_eq!(parent_files, vec!["connection.json"]);
+    assert_eq!(parent_files, vec!["providers.json"]);
 
     // 重建 runtime 应自动恢复磁盘配置与钥匙串状态
     let reloaded = ChatRuntime::with_components(
-        tmp.config_path(),
+        tmp.config_dir(),
         Arc::new(KeychainCredentialStore::with_driver(
             "zach-agent-bridge-test",
             driver.clone(),
@@ -592,7 +597,7 @@ async fn save_provider_profile_rejects_invalid_inputs_without_side_effects() {
         ))
         .await
         .unwrap();
-    let baseline_disk = std::fs::read_to_string(tmp.config_path()).unwrap();
+    let baseline_disk = std::fs::read_to_string(tmp.providers_path()).unwrap();
     let calls_before = driver.calls.load(Ordering::SeqCst);
 
     let invalid_cases = vec![
@@ -700,7 +705,7 @@ async fn save_provider_profile_rejects_invalid_inputs_without_side_effects() {
     // 钥匙串与磁盘文件均未被改写
     assert_eq!(driver.calls.load(Ordering::SeqCst), calls_before);
     assert_eq!(
-        std::fs::read_to_string(tmp.config_path()).unwrap(),
+        std::fs::read_to_string(tmp.providers_path()).unwrap(),
         baseline_disk
     );
     assert_eq!(
@@ -1021,7 +1026,7 @@ async fn send_message_synchronously_rejects_precheck_failures_and_reentry() {
         blank_driver,
     ));
     let blank_runtime = Arc::new(
-        ChatRuntime::with_components(tmp.path.join("blank.json"), blank_creds, no_proxy_client())
+        ChatRuntime::with_components(tmp.path.join("blank-cfg"), blank_creds, no_proxy_client())
             .unwrap(),
     );
     assert!(!blank_runtime.get_runtime_status().await.profiles[0].api_key_configured);
@@ -1054,7 +1059,7 @@ async fn send_message_synchronously_rejects_precheck_failures_and_reentry() {
         Arc::new(FaultDriver),
     ));
     let fault_runtime = Arc::new(
-        ChatRuntime::with_components(tmp.path.join("fault.json"), fault_creds, no_proxy_client())
+        ChatRuntime::with_components(tmp.path.join("fault-cfg"), fault_creds, no_proxy_client())
             .unwrap(),
     );
     let (ch, cap) = capture_channel(Arc::clone(&fault_runtime));
@@ -1505,7 +1510,7 @@ async fn max_steps_exceeded_unlocks_before_single_terminal_event() {
         driver,
     ));
     let runtime = Arc::new(
-        ChatRuntime::with_components(tmp.config_path(), creds, no_proxy_client())
+        ChatRuntime::with_components(tmp.config_dir(), creds, no_proxy_client())
             .unwrap()
             .with_max_steps(2),
     );
@@ -1650,7 +1655,7 @@ async fn background_panic_and_abort_unlock_before_single_fallback_failed_termina
         should_panic: AtomicBool::new(true),
     });
     let runtime_p = Arc::new(
-        ChatRuntime::with_components(tmp_panic.config_path(), creds_p, no_proxy_client())
+        ChatRuntime::with_components(tmp_panic.config_dir(), creds_p, no_proxy_client())
             .unwrap()
             .with_storage(Arc::clone(&panic_storage) as Arc<dyn Storage>),
     );
@@ -1805,13 +1810,13 @@ async fn background_panic_and_abort_unlock_before_single_fallback_failed_termina
 }
 
 #[tokio::test]
-async fn corrupt_connection_json_falls_back_to_defaults_and_subsequent_save_recovers() {
+async fn corrupt_providers_json_falls_back_to_defaults_and_subsequent_save_recovers() {
     let tmp = TempDir::new("corrupt-config");
-    let config_path = tmp.config_path();
-    std::fs::create_dir_all(config_path.parent().unwrap()).unwrap();
+    let providers_path = tmp.providers_path();
+    std::fs::create_dir_all(providers_path.parent().unwrap()).unwrap();
 
     // 1. 语法损坏 JSON 回退默认值
-    std::fs::write(&config_path, "{ not valid json").unwrap();
+    std::fs::write(&providers_path, "{ not valid json").unwrap();
     let (runtime, _) = make_runtime(&tmp);
     let status = runtime.get_runtime_status().await;
     assert_eq!(
@@ -1858,7 +1863,7 @@ async fn corrupt_connection_json_falls_back_to_defaults_and_subsequent_save_reco
             }]
         }),
     ] {
-        std::fs::write(&config_path, invalid_json.to_string()).unwrap();
+        std::fs::write(&providers_path, invalid_json.to_string()).unwrap();
         let (reloaded, _) = make_runtime(&tmp);
         let reloaded_status = reloaded.get_runtime_status().await;
         assert_eq!(
@@ -1882,8 +1887,8 @@ async fn corrupt_connection_json_falls_back_to_defaults_and_subsequent_save_reco
         ))
         .await
         .unwrap();
-    let recovered: ConnectionStoreConfig =
-        serde_json::from_str(&std::fs::read_to_string(&config_path).unwrap()).unwrap();
+    let recovered: ProviderStoreConfig =
+        serde_json::from_str(&std::fs::read_to_string(&providers_path).unwrap()).unwrap();
     assert_eq!(recovered.active_model.as_deref(), Some(DEFAULT_MODEL));
 }
 
@@ -1895,7 +1900,7 @@ fn make_sqlite_runtime(tmp: &TempDir) -> (Arc<ChatRuntime>, Arc<MemoryDriver>) {
     ));
     let storage = Arc::new(SqliteStorage::open(tmp.db_path()).expect("打开 SQLite 失败"));
     let runtime = Arc::new(
-        ChatRuntime::with_components(tmp.config_path(), creds, no_proxy_client())
+        ChatRuntime::with_components(tmp.config_dir(), creds, no_proxy_client())
             .expect("构造测试 ChatRuntime 失败")
             .with_storage(storage),
     );
@@ -2322,7 +2327,7 @@ async fn toctou_delete_and_send_message_race_is_mutually_exclusive_and_never_lea
         driver_b,
     ));
     let runtime_b = Arc::new(
-        ChatRuntime::with_components(tmp_b.config_path(), creds_b, no_proxy_client())
+        ChatRuntime::with_components(tmp_b.config_dir(), creds_b, no_proxy_client())
             .unwrap()
             .with_storage(gated_storage as Arc<dyn Storage>),
     );
@@ -2409,7 +2414,7 @@ async fn toctou_delete_and_send_message_race_is_mutually_exclusive_and_never_lea
         .unwrap();
     let runtime_c = Arc::new(
         ChatRuntime::with_components(
-            tmp_c.config_path(),
+            tmp_c.config_dir(),
             gated_creds as Arc<dyn CredentialStore>,
             no_proxy_client(),
         )
@@ -2592,7 +2597,7 @@ fn make_sqlite_runtime_with_tool(tmp: &TempDir, tool: ScriptedTool) -> Arc<ChatR
     ));
     let storage = Arc::new(SqliteStorage::open(tmp.db_path()).expect("打开 SQLite 失败"));
     Arc::new(
-        ChatRuntime::with_components(tmp.config_path(), creds, no_proxy_client())
+        ChatRuntime::with_components(tmp.config_dir(), creds, no_proxy_client())
             .expect("构造测试 ChatRuntime 失败")
             .with_storage(storage)
             .with_tools(vec![Arc::new(tool) as Arc<dyn Tool>]),
@@ -3485,7 +3490,7 @@ async fn live_model_progress_hook_excludes_context_prepare_duration_matching_mod
     ));
     let storage = Arc::new(SqliteStorage::open(tmp.db_path()).unwrap());
     let runtime = Arc::new(
-        ChatRuntime::with_components(tmp.config_path(), creds, no_proxy_client())
+        ChatRuntime::with_components(tmp.config_dir(), creds, no_proxy_client())
             .unwrap()
             .with_storage(storage)
             .with_context(Arc::new(SlowContext(Duration::from_millis(80)))),
