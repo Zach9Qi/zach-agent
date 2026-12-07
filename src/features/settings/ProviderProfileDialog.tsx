@@ -19,15 +19,13 @@ import {
   applySyncedModelsToDraft,
   AUTH_MODE_OPTIONS,
   buildSaveProfilePayload,
+  buildSyncModelsPayload,
   createDraftFromProfile,
   INCLUDE_USAGE_OPTIONS,
-  MAX_TOKENS_OPTIONS,
   parseMaxOutputTokensInput,
-  PROTOCOL_DEFAULT_BASE_URL,
   PROTOCOL_OPTIONS,
   PROVIDER_FIELD_CLASS,
   removeModelFromDraft,
-  SYSTEM_ROLE_OPTIONS,
   type ProfileDraft,
 } from "./provider-profile-draft";
 import { ProviderModelsGroup } from "./ProviderModelsGroup";
@@ -63,6 +61,7 @@ export function ProviderProfileDialog({
   const [dialogFeedback, setDialogFeedback] = useState<string | null>(null);
 
   const editorBusy = saving || clearingKey || syncing;
+  const isPreset = draft.preset !== "custom";
   // 当后端更新了正在编辑的 Profile（如清除密钥或保存后），同步刷新草稿里的钥匙串状态。
   const effectiveKeyConfigured = liveProfile
     ? liveProfile.apiKeyConfigured
@@ -79,15 +78,7 @@ export function ProviderProfileDialog({
     setDialogError(null);
     setDialogFeedback(null);
 
-    const payload: SyncProviderModelsInput = {
-      ...(!draft.isNew ? { profileId: draft.id } : {}),
-      protocol: draft.protocol,
-      baseUrl: draft.baseUrl.trim(),
-      ...(draft.protocol === "anthropic_messages"
-        ? { anthropic: { authMode: draft.authMode } }
-        : {}),
-      ...(draft.apiKeyInput !== "" ? { apiKey: draft.apiKeyInput } : {}),
-    };
+    const payload = buildSyncModelsPayload(draft);
 
     try {
       const result = await onSyncModels(payload);
@@ -226,7 +217,7 @@ export function ProviderProfileDialog({
                 {...ids}
                 value={draft.protocol}
                 options={PROTOCOL_OPTIONS}
-                disabled={!configReady || editorBusy}
+                disabled={!configReady || editorBusy || isPreset}
                 onValueChange={(nextProtocol) => {
                   setDraft((prev) => applyProtocolChangeToDraft(prev, nextProtocol));
                   setDialogFeedback(null);
@@ -243,13 +234,13 @@ export function ProviderProfileDialog({
                 {...ids}
                 type="text"
                 value={draft.baseUrl}
-                disabled={!configReady || editorBusy}
+                disabled={!configReady || editorBusy || isPreset}
                 onChange={(event) => {
                   const value = event.target.value;
                   setDraft((prev) => ({ ...prev, baseUrl: value }));
                   setDialogFeedback(null);
                 }}
-                placeholder={PROTOCOL_DEFAULT_BASE_URL[draft.protocol]}
+                placeholder="https://api.example.com"
                 className={PROVIDER_FIELD_CLASS}
               />
             )}
@@ -265,7 +256,7 @@ export function ProviderProfileDialog({
                     {...ids}
                     value={draft.authMode}
                     options={AUTH_MODE_OPTIONS}
-                    disabled={!configReady || editorBusy}
+                    disabled={!configReady || editorBusy || isPreset}
                     onValueChange={(value) => {
                       setDraft((prev) => ({ ...prev, authMode: value }));
                       setDialogFeedback(null);
@@ -298,57 +289,23 @@ export function ProviderProfileDialog({
           )}
 
           {draft.protocol === "openai_chat_completions" && (
-            <>
-              <SettingsRow
-                label="系统提示词角色"
-                description="OpenAI 官方默认使用 developer，部分兼容网关需切为 system"
-                control={(ids) => (
-                  <Select
-                    {...ids}
-                    value={draft.systemRole}
-                    options={SYSTEM_ROLE_OPTIONS}
-                    disabled={!configReady || editorBusy}
-                    onValueChange={(value) => {
-                      setDraft((prev) => ({ ...prev, systemRole: value }));
-                      setDialogFeedback(null);
-                    }}
-                  />
-                )}
-              />
-              <SettingsRow
-                label="输出上限字段"
-                description="兼容仅识别 max_tokens 的旧版 OpenAI 网关"
-                control={(ids) => (
-                  <Select
-                    {...ids}
-                    value={draft.maxTokensParam}
-                    options={MAX_TOKENS_OPTIONS}
-                    disabled={!configReady || editorBusy}
-                    onValueChange={(value) => {
-                      setDraft((prev) => ({ ...prev, maxTokensParam: value }));
-                      setDialogFeedback(null);
-                    }}
-                  />
-                )}
-              />
-              <SettingsRow
-                label="流式用量统计"
-                description="在流式请求中附带 stream_options.include_usage"
-                control={(ids) => (
-                  <Select
-                    {...ids}
-                    value={draft.includeUsage ? "on" : "off"}
-                    options={INCLUDE_USAGE_OPTIONS}
-                    disabled={!configReady || editorBusy}
-                    onValueChange={(value) => {
-                      const includeUsage = value === "on";
-                      setDraft((prev) => ({ ...prev, includeUsage }));
-                      setDialogFeedback(null);
-                    }}
-                  />
-                )}
-              />
-            </>
+            <SettingsRow
+              label="流式用量统计"
+              description="在流式请求中附带 stream_options.include_usage"
+              control={(ids) => (
+                <Select
+                  {...ids}
+                  value={draft.includeUsage ? "on" : "off"}
+                  options={INCLUDE_USAGE_OPTIONS}
+                  disabled={!configReady || editorBusy || isPreset}
+                  onValueChange={(value) => {
+                    const includeUsage = value === "on";
+                    setDraft((prev) => ({ ...prev, includeUsage }));
+                    setDialogFeedback(null);
+                  }}
+                />
+              )}
+            />
           )}
 
           {draft.protocol === "openai_responses" && (

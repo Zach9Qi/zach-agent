@@ -24,9 +24,9 @@ use tauri::ipc::{Channel, InvokeResponseBody};
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::net::{TcpListener, TcpStream};
 use zach_agent_lib::{
-    AnthropicProfileOptionsDto, AuthModeDto, ChatRuntime, ChatStreamEnvelope, ChatStreamEvent,
-    DATABASE_FILENAME, KeychainCredentialStore, KeychainDriver, OpenAiChatProfileOptionsDto,
-    ProtocolKindDto, ReasoningEffortDto, RunFinishedOutcomeDto, SaveProviderProfileInput,
+    AuthModeDto, ChatRuntime, ChatStreamEnvelope, ChatStreamEvent, CustomConnectionDto,
+    DATABASE_FILENAME, KeychainCredentialStore, KeychainDriver, ProtocolKindDto,
+    ProviderPresetIdDto, ReasoningEffortDto, RunFinishedOutcomeDto, SaveProviderProfileInput,
     SendMessageInput, SessionIdInput, SetModelReasoningEffortInput,
 };
 
@@ -305,10 +305,7 @@ async fn chat_runtime_resolves_and_injects_model_window_across_three_protocols()
         (
             "p-anth",
             ProtocolKindDto::AnthropicMessages,
-            Some(AnthropicProfileOptionsDto {
-                auth_mode: AuthModeDto::ApiKey,
-                max_output_tokens: None,
-            }),
+            Some(AuthModeDto::ApiKey),
             None,
             "claude-sonnet-4-5",
             200_000u64,
@@ -317,7 +314,7 @@ async fn chat_runtime_resolves_and_injects_model_window_across_three_protocols()
             "p-chat",
             ProtocolKindDto::OpenAiChatCompletions,
             None,
-            Some(OpenAiChatProfileOptionsDto::default()),
+            Some(true),
             "gpt-4",
             8_192u64,
         ),
@@ -333,21 +330,25 @@ async fn chat_runtime_resolves_and_injects_model_window_across_three_protocols()
             "p-unk",
             ProtocolKindDto::OpenAiChatCompletions,
             None,
-            Some(OpenAiChatProfileOptionsDto::default()),
+            Some(true),
             "custom-local-llm",
             32_768u64,
         ),
     ];
 
-    for (id, protocol, anthropic, openai_chat, model, _expected_window) in cases {
+    for (id, protocol, auth_mode, include_usage, model, _expected_window) in cases {
         runtime
             .save_provider_profile(SaveProviderProfileInput {
                 id: id.into(),
                 name: id.into(),
-                protocol,
-                base_url: base_url.clone(),
-                anthropic,
-                openai_chat,
+                preset: ProviderPresetIdDto::Custom,
+                custom: Some(CustomConnectionDto {
+                    protocol,
+                    base_url: base_url.clone(),
+                    auth_mode,
+                    include_usage,
+                }),
+                max_output_tokens: None,
                 synced_models: Vec::new(),
                 custom_models: vec![model.into()],
                 api_key: Some(agent_core::SecretString::new("sk-test-key")),
@@ -421,13 +422,14 @@ async fn anthropic_max_tokens_aligns_context_input_and_wire_body_across_effort_a
         .save_provider_profile(SaveProviderProfileInput {
             id: "ant-200k".into(),
             name: "Anthropic 200k".into(),
-            protocol: ProtocolKindDto::AnthropicMessages,
-            base_url: base_url.clone(),
-            anthropic: Some(AnthropicProfileOptionsDto {
-                auth_mode: AuthModeDto::ApiKey,
-                max_output_tokens: None,
+            preset: ProviderPresetIdDto::Custom,
+            custom: Some(CustomConnectionDto {
+                protocol: ProtocolKindDto::AnthropicMessages,
+                base_url: base_url.clone(),
+                auth_mode: Some(AuthModeDto::ApiKey),
+                include_usage: None,
             }),
-            openai_chat: None,
+            max_output_tokens: None,
             synced_models: Vec::new(),
             custom_models: vec!["claude-sonnet-4-5".into()],
             api_key: Some(agent_core::SecretString::new("sk-ant-ctx-max")),
@@ -490,13 +492,14 @@ async fn anthropic_max_tokens_aligns_context_input_and_wire_body_across_effort_a
         .save_provider_profile(SaveProviderProfileInput {
             id: "ant-200k".into(),
             name: "Anthropic 200k".into(),
-            protocol: ProtocolKindDto::AnthropicMessages,
-            base_url,
-            anthropic: Some(AnthropicProfileOptionsDto {
-                auth_mode: AuthModeDto::ApiKey,
-                max_output_tokens: Some(8_192),
+            preset: ProviderPresetIdDto::Custom,
+            custom: Some(CustomConnectionDto {
+                protocol: ProtocolKindDto::AnthropicMessages,
+                base_url,
+                auth_mode: Some(AuthModeDto::ApiKey),
+                include_usage: None,
             }),
-            openai_chat: None,
+            max_output_tokens: Some(8_192),
             synced_models: Vec::new(),
             custom_models: vec!["claude-sonnet-4-5".into()],
             api_key: None,
@@ -885,10 +888,14 @@ async fn chat_runtime_with_sqlite_trims_outbound_request_but_retains_full_histor
         .save_provider_profile(SaveProviderProfileInput {
             id: "openai-gpt4".into(),
             name: "OpenAI GPT-4".into(),
-            protocol: ProtocolKindDto::OpenAiChatCompletions,
-            base_url,
-            anthropic: None,
-            openai_chat: Some(OpenAiChatProfileOptionsDto::default()),
+            preset: ProviderPresetIdDto::Custom,
+            custom: Some(CustomConnectionDto {
+                protocol: ProtocolKindDto::OpenAiChatCompletions,
+                base_url,
+                auth_mode: None,
+                include_usage: Some(true),
+            }),
+            max_output_tokens: None,
             synced_models: Vec::new(),
             custom_models: vec!["gpt-4".into()],
             api_key: Some(agent_core::SecretString::new("sk-gpt4-test")),

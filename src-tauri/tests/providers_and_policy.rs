@@ -11,38 +11,41 @@ use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 use agent_core::{
-    BoxFuture, CancelToken, RiskLevel, SecretString, Tool, ToolCallContext, ToolDefinition,
-    ToolHookDecision, ToolOutput, ToolResultContent,
+    BoxFuture, CancelToken, Context, ContextInput, CoreError, PreparedContext, RiskLevel,
+    SecretString, Tool, ToolCallContext, ToolDefinition, ToolHookDecision, ToolOutput,
+    ToolResultContent,
 };
 use approval_policy::ApprovalPolicyEngine;
+use context_budget::ContextBudgetPlugin;
 use serde_json::{Value, json};
 use tauri::ipc::{Channel, InvokeResponseBody};
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::net::{TcpListener, TcpStream};
 use tokio::sync::Notify;
 use zach_agent_lib::{
-    AnthropicProfileOptionsDto, ApprovalRiskLevelDto, AuthModeDto, BuiltinToolDefaultsDto,
-    BuiltinToolPolicyActionDto, ChatRuntime, ChatStreamEnvelope, ChatStreamEvent,
-    CustomPolicyRuleDto, DEFAULT_PROFILE_ID, DeleteProviderProfileInput, IpcErrorCode,
-    KeychainCredentialStore, KeychainDriver, OpenAiChatProfileOptionsDto, OpenAiMaxTokensParamDto,
-    OpenAiSystemRoleDto, PersistentPolicyConfig, PolicyEffectKindDto, ProtocolKindDto,
-    ReasoningEffortDto, RunFinishedOutcomeDto, SafeCommandPrefix, SaveProviderProfileInput,
-    SaveSecurityPolicyInput, SendMessageInput, SessionAlwaysGrant, SessionApprovalHook,
-    SessionApprovalStore, SetActiveModelInput, SetMaxStepsInput, SetModelReasoningEffortInput,
-    SyncProviderModelsInput, WorkspaceBoundaryDto, build_policy_config_from_settings,
-    build_workspace_tools_and_engine_with_policy, profile_credential_key,
-    validate_custom_policy_rule,
+    ApprovalRiskLevelDto, AuthModeDto, BuiltinToolDefaultsDto, BuiltinToolPolicyActionDto,
+    ChatRuntime, ChatStreamEnvelope, ChatStreamEvent, CustomConnectionDto, CustomPolicyRuleDto,
+    DEFAULT_PROFILE_ID, DeleteProviderProfileInput, IpcErrorCode, KeychainCredentialStore,
+    KeychainDriver, PersistentPolicyConfig, PolicyEffectKindDto, ProtocolKindDto,
+    ProviderPresetIdDto, ReasoningEffortDto, RunFinishedOutcomeDto, SafeCommandPrefix,
+    SaveProviderProfileInput, SaveSecurityPolicyInput, SendMessageInput, SessionAlwaysGrant,
+    SessionApprovalHook, SessionApprovalStore, SetActiveModelInput, SetMaxStepsInput,
+    SetModelReasoningEffortInput, SyncProviderModelsInput, WorkspaceBoundaryDto,
+    build_policy_config_from_settings, build_workspace_tools_and_engine_with_policy,
+    profile_credential_key, validate_custom_policy_rule,
 };
 
 #[derive(Default)]
 struct MemoryDriver {
     entries: Mutex<HashMap<(String, String), String>>,
+    get_calls: AtomicU64,
     set_calls: AtomicU64,
     delete_calls: AtomicU64,
 }
 
 impl KeychainDriver for MemoryDriver {
     fn get_password(&self, service: &str, user: &str) -> keyring::Result<String> {
+        self.get_calls.fetch_add(1, Ordering::SeqCst);
         self.entries
             .lock()
             .expect("锁中毒")
@@ -401,18 +404,19 @@ async fn multi_profile_three_protocol_routing_mid_run_isolation_and_state_machin
     }])
     .await;
 
-    // 同一协议建两个独立 URL+Key 的 Anthropic 配置，外加 OpenAI Chat 与 OpenAI Responses。
+    // 同一协议建两个独立 URL+Key 的 Anthropic 自定义配置，外加 OpenAI Chat 与 OpenAI Responses。
     runtime
         .save_provider_profile(SaveProviderProfileInput {
             id: "ant-1".into(),
             name: "Anthropic 官方".into(),
-            protocol: ProtocolKindDto::AnthropicMessages,
-            base_url: ant1_url,
-            anthropic: Some(AnthropicProfileOptionsDto {
-                auth_mode: AuthModeDto::ApiKey,
-                max_output_tokens: None,
+            preset: ProviderPresetIdDto::Custom,
+            custom: Some(CustomConnectionDto {
+                protocol: ProtocolKindDto::AnthropicMessages,
+                base_url: ant1_url,
+                auth_mode: Some(AuthModeDto::ApiKey),
+                include_usage: None,
             }),
-            openai_chat: None,
+            max_output_tokens: None,
             synced_models: vec!["claude-sonnet-4-5".into()],
             custom_models: vec!["claude-custom-1".into()],
             api_key: Some(SecretString::new("sk-ant-key-one")),
@@ -427,13 +431,14 @@ async fn multi_profile_three_protocol_routing_mid_run_isolation_and_state_machin
         .save_provider_profile(SaveProviderProfileInput {
             id: "ant-2".into(),
             name: "Anthropic 公司中转".into(),
-            protocol: ProtocolKindDto::AnthropicMessages,
-            base_url: ant2_url,
-            anthropic: Some(AnthropicProfileOptionsDto {
-                auth_mode: AuthModeDto::Bearer,
-                max_output_tokens: None,
+            preset: ProviderPresetIdDto::Custom,
+            custom: Some(CustomConnectionDto {
+                protocol: ProtocolKindDto::AnthropicMessages,
+                base_url: ant2_url,
+                auth_mode: Some(AuthModeDto::Bearer),
+                include_usage: None,
             }),
-            openai_chat: None,
+            max_output_tokens: None,
             synced_models: vec!["claude-opus-4-1".into()],
             custom_models: Vec::new(),
             api_key: Some(SecretString::new("gw-ant-key-two")),
@@ -448,14 +453,14 @@ async fn multi_profile_three_protocol_routing_mid_run_isolation_and_state_machin
         .save_provider_profile(SaveProviderProfileInput {
             id: "chat-gw".into(),
             name: "DeepSeek Chat".into(),
-            protocol: ProtocolKindDto::OpenAiChatCompletions,
-            base_url: chat_url,
-            anthropic: None,
-            openai_chat: Some(OpenAiChatProfileOptionsDto {
-                system_role: OpenAiSystemRoleDto::System,
-                max_tokens_param: OpenAiMaxTokensParamDto::MaxTokens,
-                include_usage: true,
+            preset: ProviderPresetIdDto::Custom,
+            custom: Some(CustomConnectionDto {
+                protocol: ProtocolKindDto::OpenAiChatCompletions,
+                base_url: chat_url,
+                auth_mode: None,
+                include_usage: Some(true),
             }),
+            max_output_tokens: None,
             synced_models: vec!["deepseek-chat".into()],
             custom_models: Vec::new(),
             api_key: Some(SecretString::new("sk-chat-key-three")),
@@ -470,10 +475,14 @@ async fn multi_profile_three_protocol_routing_mid_run_isolation_and_state_machin
         .save_provider_profile(SaveProviderProfileInput {
             id: "resp-official".into(),
             name: "OpenAI Responses".into(),
-            protocol: ProtocolKindDto::OpenAiResponses,
-            base_url: resp_url,
-            anthropic: None,
-            openai_chat: None,
+            preset: ProviderPresetIdDto::Custom,
+            custom: Some(CustomConnectionDto {
+                protocol: ProtocolKindDto::OpenAiResponses,
+                base_url: resp_url.clone(),
+                auth_mode: None,
+                include_usage: None,
+            }),
+            max_output_tokens: None,
             synced_models: vec!["gpt-5".into()],
             custom_models: Vec::new(),
             api_key: Some(SecretString::new("sk-resp-key-four")),
@@ -630,6 +639,16 @@ async fn multi_profile_three_protocol_routing_mid_run_isolation_and_state_machin
             chat_req.headers.get("authorization").map(String::as_str),
             Some("Bearer sk-chat-key-three")
         );
+        let chat_body: Value = serde_json::from_str(&chat_req.body).unwrap();
+        assert!(
+            chat_body.get("max_tokens").is_none()
+                && chat_body.get("max_completion_tokens").is_none(),
+            "OpenAI Chat 请求体不得含输出上限字段：{chat_body}"
+        );
+        assert_eq!(
+            chat_body["stream_options"],
+            json!({ "include_usage": true })
+        );
     }
     {
         let resp_guard = resp_reqs.lock().unwrap();
@@ -652,15 +671,19 @@ async fn multi_profile_three_protocol_routing_mid_run_isolation_and_state_machin
         IpcErrorCode::InvalidInput
     );
 
-    // 4. 编辑当前激活配置移除正在激活的模型时，自动顺延到剩余首个模型或 None。
+    // 4. 编辑当前激活配置移除正在激活的模型时，自动顺延到剩余首个模型或 None（保持同源 baseUrl 保留原密钥）。
     let edited = runtime
         .save_provider_profile(SaveProviderProfileInput {
             id: "resp-official".into(),
             name: "OpenAI Responses".into(),
-            protocol: ProtocolKindDto::OpenAiResponses,
-            base_url: "https://api.openai.com".into(),
-            anthropic: None,
-            openai_chat: None,
+            preset: ProviderPresetIdDto::Custom,
+            custom: Some(CustomConnectionDto {
+                protocol: ProtocolKindDto::OpenAiResponses,
+                base_url: resp_url.clone(),
+                auth_mode: None,
+                include_usage: None,
+            }),
+            max_output_tokens: None,
             synced_models: Vec::new(),
             custom_models: vec!["o4-mini".into()],
             api_key: None,
@@ -678,10 +701,14 @@ async fn multi_profile_three_protocol_routing_mid_run_isolation_and_state_machin
         .save_provider_profile(SaveProviderProfileInput {
             id: "resp-official".into(),
             name: "OpenAI Responses".into(),
-            protocol: ProtocolKindDto::OpenAiResponses,
-            base_url: "https://api.openai.com".into(),
-            anthropic: None,
-            openai_chat: None,
+            preset: ProviderPresetIdDto::Custom,
+            custom: Some(CustomConnectionDto {
+                protocol: ProtocolKindDto::OpenAiResponses,
+                base_url: resp_url,
+                auth_mode: None,
+                include_usage: None,
+            }),
+            max_output_tokens: None,
             synced_models: Vec::new(),
             custom_models: Vec::new(),
             api_key: None,
@@ -806,13 +833,17 @@ async fn sync_provider_models_enforces_ephemeral_key_and_prevents_url_hijack() {
     ])
     .await;
 
-    // 1. 未保存草稿带临时 apiKey 同步成功，且绝不写入钥匙串。
+    // 1. 未保存草稿带临时 apiKey 同步成功，且绝不写入钥匙串或磁盘。
     let draft_res = runtime
         .sync_provider_models(SyncProviderModelsInput {
             profile_id: None,
-            protocol: ProtocolKindDto::OpenAiChatCompletions,
-            base_url: server_url.clone(),
-            anthropic: None,
+            preset: ProviderPresetIdDto::Custom,
+            custom: Some(CustomConnectionDto {
+                protocol: ProtocolKindDto::OpenAiChatCompletions,
+                base_url: server_url.clone(),
+                auth_mode: None,
+                include_usage: None,
+            }),
             api_key: Some(SecretString::new("sk-ephemeral-draft-key")),
         })
         .await
@@ -822,15 +853,18 @@ async fn sync_provider_models_enforces_ephemeral_key_and_prevents_url_hijack() {
         driver.entries.lock().unwrap().is_empty(),
         "临时同步密钥绝不能写入钥匙串"
     );
+    assert!(
+        !tmp.providers_path().exists(),
+        "临时同步绝不能写入 providers.json"
+    );
 
     // 2. 传入空串/纯空白 apiKey 必须报 INVALID_INPUT（不得静默回退读钥匙串）。
     assert_eq!(
         runtime
             .sync_provider_models(SyncProviderModelsInput {
                 profile_id: Some(DEFAULT_PROFILE_ID.into()),
-                protocol: ProtocolKindDto::AnthropicMessages,
-                base_url: provider_anthropic::DEFAULT_BASE_URL.into(),
-                anthropic: None,
+                preset: ProviderPresetIdDto::Anthropic,
+                custom: None,
                 api_key: Some(SecretString::new("   ")),
             })
             .await
@@ -844,10 +878,14 @@ async fn sync_provider_models_enforces_ephemeral_key_and_prevents_url_hijack() {
         .save_provider_profile(SaveProviderProfileInput {
             id: "chat-no-key".into(),
             name: "无密钥配置".into(),
-            protocol: ProtocolKindDto::OpenAiChatCompletions,
-            base_url: server_url.clone(),
-            anthropic: None,
-            openai_chat: None,
+            preset: ProviderPresetIdDto::Custom,
+            custom: Some(CustomConnectionDto {
+                protocol: ProtocolKindDto::OpenAiChatCompletions,
+                base_url: server_url.clone(),
+                auth_mode: None,
+                include_usage: None,
+            }),
+            max_output_tokens: None,
             synced_models: Vec::new(),
             custom_models: vec!["manual-keep".into()],
             api_key: None,
@@ -861,9 +899,13 @@ async fn sync_provider_models_enforces_ephemeral_key_and_prevents_url_hijack() {
         runtime
             .sync_provider_models(SyncProviderModelsInput {
                 profile_id: Some("chat-no-key".into()),
-                protocol: ProtocolKindDto::OpenAiChatCompletions,
-                base_url: server_url.clone(),
-                anthropic: None,
+                preset: ProviderPresetIdDto::Custom,
+                custom: Some(CustomConnectionDto {
+                    protocol: ProtocolKindDto::OpenAiChatCompletions,
+                    base_url: server_url.clone(),
+                    auth_mode: None,
+                    include_usage: None,
+                }),
                 api_key: None,
             })
             .await
@@ -872,15 +914,19 @@ async fn sync_provider_models_enforces_ephemeral_key_and_prevents_url_hijack() {
         IpcErrorCode::MissingApiKey
     );
 
-    // 4. 补存密钥后，同 URL 不传 apiKey 可同步；改写 baseUrl 或 protocol 后不传 apiKey 必须拒绝（防密钥劫持）。
+    // 4. 补存密钥后，同四元组不传 apiKey 可同步；改写 baseUrl 或 protocol 后不传 apiKey 必须拒绝（防密钥劫持）。
     runtime
         .save_provider_profile(SaveProviderProfileInput {
             id: "chat-no-key".into(),
             name: "有密钥配置".into(),
-            protocol: ProtocolKindDto::OpenAiChatCompletions,
-            base_url: server_url.clone(),
-            anthropic: None,
-            openai_chat: None,
+            preset: ProviderPresetIdDto::Custom,
+            custom: Some(CustomConnectionDto {
+                protocol: ProtocolKindDto::OpenAiChatCompletions,
+                base_url: server_url.clone(),
+                auth_mode: None,
+                include_usage: None,
+            }),
+            max_output_tokens: None,
             synced_models: Vec::new(),
             custom_models: vec!["manual-keep".into()],
             api_key: Some(SecretString::new("sk-saved-chat-key")),
@@ -891,14 +937,19 @@ async fn sync_provider_models_enforces_ephemeral_key_and_prevents_url_hijack() {
         .await
         .unwrap();
 
-    // 改写 baseUrl 试图复用旧密钥 -> 拒绝且不发起网络请求。
+    // 改写 baseUrl 试图复用旧密钥 -> 拒绝且不读钥匙串、不发起网络请求。
+    let gets_before_hijack = driver.get_calls.load(Ordering::SeqCst);
     assert_eq!(
         runtime
             .sync_provider_models(SyncProviderModelsInput {
                 profile_id: Some("chat-no-key".into()),
-                protocol: ProtocolKindDto::OpenAiChatCompletions,
-                base_url: "http://127.0.0.1:9".into(),
-                anthropic: None,
+                preset: ProviderPresetIdDto::Custom,
+                custom: Some(CustomConnectionDto {
+                    protocol: ProtocolKindDto::OpenAiChatCompletions,
+                    base_url: "http://127.0.0.1:9".into(),
+                    auth_mode: None,
+                    include_usage: None,
+                }),
                 api_key: None,
             })
             .await
@@ -911,9 +962,13 @@ async fn sync_provider_models_enforces_ephemeral_key_and_prevents_url_hijack() {
         runtime
             .sync_provider_models(SyncProviderModelsInput {
                 profile_id: Some("chat-no-key".into()),
-                protocol: ProtocolKindDto::OpenAiResponses,
-                base_url: server_url.clone(),
-                anthropic: None,
+                preset: ProviderPresetIdDto::Custom,
+                custom: Some(CustomConnectionDto {
+                    protocol: ProtocolKindDto::OpenAiResponses,
+                    base_url: server_url.clone(),
+                    auth_mode: None,
+                    include_usage: None,
+                }),
                 api_key: None,
             })
             .await
@@ -921,13 +976,22 @@ async fn sync_provider_models_enforces_ephemeral_key_and_prevents_url_hijack() {
             .code,
         IpcErrorCode::InvalidInput
     );
+    assert_eq!(
+        driver.get_calls.load(Ordering::SeqCst),
+        gets_before_hijack,
+        "四元组不一致被拒时不得读取钥匙串"
+    );
 
     let saved_res = runtime
         .sync_provider_models(SyncProviderModelsInput {
             profile_id: Some("chat-no-key".into()),
-            protocol: ProtocolKindDto::OpenAiChatCompletions,
-            base_url: server_url,
-            anthropic: None,
+            preset: ProviderPresetIdDto::Custom,
+            custom: Some(CustomConnectionDto {
+                protocol: ProtocolKindDto::OpenAiChatCompletions,
+                base_url: server_url,
+                auth_mode: None,
+                include_usage: None,
+            }),
             api_key: None,
         })
         .await
@@ -1333,13 +1397,14 @@ async fn reasoning_effort_persistence_convergence_and_validation_rules() {
             .save_provider_profile(SaveProviderProfileInput {
                 id: "p1".into(),
                 name: "Anthropic 1".into(),
-                protocol: ProtocolKindDto::AnthropicMessages,
-                base_url: sync_url.clone(),
-                anthropic: Some(AnthropicProfileOptionsDto {
-                    auth_mode: AuthModeDto::ApiKey,
-                    max_output_tokens: Some(bad_limit),
+                preset: ProviderPresetIdDto::Custom,
+                custom: Some(CustomConnectionDto {
+                    protocol: ProtocolKindDto::AnthropicMessages,
+                    base_url: sync_url.clone(),
+                    auth_mode: Some(AuthModeDto::ApiKey),
+                    include_usage: None,
                 }),
-                openai_chat: None,
+                max_output_tokens: Some(bad_limit),
                 synced_models: vec!["m1".into(), "m2".into()],
                 custom_models: Vec::new(),
                 api_key: Some(SecretString::new("sk-ant-t030-1")),
@@ -1358,13 +1423,14 @@ async fn reasoning_effort_persistence_convergence_and_validation_rules() {
             .save_provider_profile(SaveProviderProfileInput {
                 id: "p1".into(),
                 name: "Anthropic 1".into(),
-                protocol: ProtocolKindDto::AnthropicMessages,
-                base_url: sync_url.clone(),
-                anthropic: Some(AnthropicProfileOptionsDto {
-                    auth_mode: AuthModeDto::ApiKey,
-                    max_output_tokens: good_limit,
+                preset: ProviderPresetIdDto::Custom,
+                custom: Some(CustomConnectionDto {
+                    protocol: ProtocolKindDto::AnthropicMessages,
+                    base_url: sync_url.clone(),
+                    auth_mode: Some(AuthModeDto::ApiKey),
+                    include_usage: None,
                 }),
-                openai_chat: None,
+                max_output_tokens: good_limit,
                 synced_models: vec!["m1".into(), "m2".into()],
                 custom_models: Vec::new(),
                 api_key: Some(SecretString::new("sk-ant-t030-1")),
@@ -1375,7 +1441,7 @@ async fn reasoning_effort_persistence_convergence_and_validation_rules() {
             .await
             .expect("合法 maxOutputTokens 应保存成功");
         let p1 = st.profiles.iter().find(|p| p.id == "p1").unwrap();
-        assert_eq!(p1.anthropic.unwrap().max_output_tokens, good_limit);
+        assert_eq!(p1.max_output_tokens, good_limit);
         assert_eq!(
             p1.supported_reasoning_efforts,
             vec![
@@ -1468,13 +1534,14 @@ async fn reasoning_effort_persistence_convergence_and_validation_rules() {
         .save_provider_profile(SaveProviderProfileInput {
             id: "p1".into(),
             name: "Anthropic 改名".into(),
-            protocol: ProtocolKindDto::AnthropicMessages,
-            base_url: sync_url.clone(),
-            anthropic: Some(AnthropicProfileOptionsDto {
-                auth_mode: AuthModeDto::ApiKey,
-                max_output_tokens: Some(8192),
+            preset: ProviderPresetIdDto::Custom,
+            custom: Some(CustomConnectionDto {
+                protocol: ProtocolKindDto::AnthropicMessages,
+                base_url: sync_url.clone(),
+                auth_mode: Some(AuthModeDto::ApiKey),
+                include_usage: None,
             }),
-            openai_chat: None,
+            max_output_tokens: Some(8192),
             synced_models: vec!["m1".into(), "m2".into()],
             custom_models: Vec::new(),
             api_key: None,
@@ -1502,11 +1569,12 @@ async fn reasoning_effort_persistence_convergence_and_validation_rules() {
     let synced = runtime
         .sync_provider_models(SyncProviderModelsInput {
             profile_id: Some("p1".into()),
-            protocol: ProtocolKindDto::AnthropicMessages,
-            base_url: sync_url.clone(),
-            anthropic: Some(AnthropicProfileOptionsDto {
-                auth_mode: AuthModeDto::ApiKey,
-                max_output_tokens: None,
+            preset: ProviderPresetIdDto::Custom,
+            custom: Some(CustomConnectionDto {
+                protocol: ProtocolKindDto::AnthropicMessages,
+                base_url: sync_url.clone(),
+                auth_mode: Some(AuthModeDto::ApiKey),
+                include_usage: None,
             }),
             api_key: None,
         })
@@ -1523,13 +1591,14 @@ async fn reasoning_effort_persistence_convergence_and_validation_rules() {
         .save_provider_profile(SaveProviderProfileInput {
             id: "p1".into(),
             name: "Anthropic 改名".into(),
-            protocol: ProtocolKindDto::AnthropicMessages,
-            base_url: sync_url.clone(),
-            anthropic: Some(AnthropicProfileOptionsDto {
-                auth_mode: AuthModeDto::ApiKey,
-                max_output_tokens: Some(8192),
+            preset: ProviderPresetIdDto::Custom,
+            custom: Some(CustomConnectionDto {
+                protocol: ProtocolKindDto::AnthropicMessages,
+                base_url: sync_url.clone(),
+                auth_mode: Some(AuthModeDto::ApiKey),
+                include_usage: None,
             }),
-            openai_chat: None,
+            max_output_tokens: Some(8192),
             synced_models: synced.models,
             custom_models: Vec::new(),
             api_key: None,
@@ -1568,15 +1637,19 @@ async fn reasoning_effort_persistence_convergence_and_validation_rules() {
             .is_empty()
     );
 
-    // 7. OpenAI Chat Profile 设 m1=none、m2=high，改协议为 anthropic_messages 后保存：m1(none) 被删、m2(high) 保留。
+    // 7. OpenAI Chat 自定义 Profile 设 m1=none、m2=high，同源改协议为 anthropic_messages 后保存：m1(none) 被删、m2(high) 保留。
     runtime
         .save_provider_profile(SaveProviderProfileInput {
             id: "p-switch".into(),
             name: "协议切换测试".into(),
-            protocol: ProtocolKindDto::OpenAiChatCompletions,
-            base_url: "https://chat.example.com".into(),
-            anthropic: None,
-            openai_chat: Some(OpenAiChatProfileOptionsDto::default()),
+            preset: ProviderPresetIdDto::Custom,
+            custom: Some(CustomConnectionDto {
+                protocol: ProtocolKindDto::OpenAiChatCompletions,
+                base_url: "https://chat.example.com".into(),
+                auth_mode: None,
+                include_usage: Some(true),
+            }),
+            max_output_tokens: None,
             synced_models: vec!["m1".into(), "m2".into()],
             custom_models: Vec::new(),
             api_key: Some(SecretString::new("sk-switch-1")),
@@ -1607,10 +1680,14 @@ async fn reasoning_effort_persistence_convergence_and_validation_rules() {
         .save_provider_profile(SaveProviderProfileInput {
             id: "p-switch".into(),
             name: "协议切换测试".into(),
-            protocol: ProtocolKindDto::AnthropicMessages,
-            base_url: "https://api.anthropic.com".into(),
-            anthropic: Some(AnthropicProfileOptionsDto::default()),
-            openai_chat: None,
+            preset: ProviderPresetIdDto::Custom,
+            custom: Some(CustomConnectionDto {
+                protocol: ProtocolKindDto::AnthropicMessages,
+                base_url: "https://chat.example.com/anthropic".into(),
+                auth_mode: Some(AuthModeDto::ApiKey),
+                include_usage: None,
+            }),
+            max_output_tokens: None,
             synced_models: vec!["m1".into(), "m2".into()],
             custom_models: Vec::new(),
             api_key: None,
@@ -1619,7 +1696,7 @@ async fn reasoning_effort_persistence_convergence_and_validation_rules() {
             preferred_model: None,
         })
         .await
-        .expect("改协议保存必须收敛并成功");
+        .expect("同源改协议保存必须收敛并成功");
     assert_eq!(
         converted
             .profiles
@@ -1761,10 +1838,14 @@ async fn send_message_snapshots_effort_and_max_steps_runs_past_16_steps_and_surf
         .save_provider_profile(SaveProviderProfileInput {
             id: "ant-snap".into(),
             name: "Anthropic 快照测试".into(),
-            protocol: ProtocolKindDto::AnthropicMessages,
-            base_url: snap_url,
-            anthropic: Some(AnthropicProfileOptionsDto::default()),
-            openai_chat: None,
+            preset: ProviderPresetIdDto::Custom,
+            custom: Some(CustomConnectionDto {
+                protocol: ProtocolKindDto::AnthropicMessages,
+                base_url: snap_url,
+                auth_mode: Some(AuthModeDto::ApiKey),
+                include_usage: None,
+            }),
+            max_output_tokens: None,
             synced_models: vec!["m1".into(), "m2".into()],
             custom_models: Vec::new(),
             api_key: Some(SecretString::new("sk-ant-snap-secret-999")),
@@ -1900,13 +1981,17 @@ async fn send_message_snapshots_effort_and_max_steps_runs_past_16_steps_and_surf
         .save_provider_profile(SaveProviderProfileInput {
             id: "ant-snap".into(),
             name: "Anthropic 快照测试".into(),
-            protocol: ProtocolKindDto::AnthropicMessages,
-            base_url: unbounded_url,
-            anthropic: Some(AnthropicProfileOptionsDto::default()),
-            openai_chat: None,
+            preset: ProviderPresetIdDto::Custom,
+            custom: Some(CustomConnectionDto {
+                protocol: ProtocolKindDto::AnthropicMessages,
+                base_url: unbounded_url,
+                auth_mode: Some(AuthModeDto::ApiKey),
+                include_usage: None,
+            }),
+            max_output_tokens: None,
             synced_models: vec!["m1".into(), "m2".into()],
             custom_models: Vec::new(),
-            api_key: None,
+            api_key: Some(SecretString::new("sk-ant-snap-secret-999")),
             clear_api_key: false,
             activate: Some(true),
             preferred_model: Some("m2".into()),
@@ -2022,13 +2107,17 @@ async fn send_message_snapshots_effort_and_max_steps_runs_past_16_steps_and_surf
         .save_provider_profile(SaveProviderProfileInput {
             id: "ant-snap".into(),
             name: "Anthropic 快照测试".into(),
-            protocol: ProtocolKindDto::AnthropicMessages,
-            base_url: err_url,
-            anthropic: Some(AnthropicProfileOptionsDto::default()),
-            openai_chat: None,
+            preset: ProviderPresetIdDto::Custom,
+            custom: Some(CustomConnectionDto {
+                protocol: ProtocolKindDto::AnthropicMessages,
+                base_url: err_url,
+                auth_mode: Some(AuthModeDto::ApiKey),
+                include_usage: None,
+            }),
+            max_output_tokens: None,
             synced_models: vec!["m1".into(), "m2".into()],
             custom_models: Vec::new(),
-            api_key: None,
+            api_key: Some(SecretString::new("sk-ant-snap-secret-999")),
             clear_api_key: false,
             activate: Some(true),
             preferred_model: Some("m2".into()),
@@ -2216,10 +2305,9 @@ async fn config_split_ignores_legacy_connection_and_isolates_providers_settings_
         .save_provider_profile(SaveProviderProfileInput {
             id: "p-with-settings".into(),
             name: "保留已有 settings".into(),
-            protocol: ProtocolKindDto::OpenAiResponses,
-            base_url: "https://api.openai.com".into(),
-            anthropic: None,
-            openai_chat: None,
+            preset: ProviderPresetIdDto::Openai,
+            custom: None,
+            max_output_tokens: None,
             synced_models: vec!["gpt-5".into()],
             custom_models: Vec::new(),
             api_key: Some(SecretString::new("sk-with-settings-1")),
@@ -2257,10 +2345,9 @@ async fn config_split_ignores_legacy_connection_and_isolates_providers_settings_
         .save_provider_profile(SaveProviderProfileInput {
             id: "p-only".into(),
             name: "仅服务商配置".into(),
-            protocol: ProtocolKindDto::OpenAiResponses,
-            base_url: "https://api.openai.com".into(),
-            anthropic: None,
-            openai_chat: None,
+            preset: ProviderPresetIdDto::Openai,
+            custom: None,
+            max_output_tokens: None,
             synced_models: vec!["gpt-5".into()],
             custom_models: Vec::new(),
             api_key: Some(SecretString::new("sk-only-1")),
@@ -2384,10 +2471,9 @@ async fn config_split_ignores_legacy_connection_and_isolates_providers_settings_
         .save_provider_profile(SaveProviderProfileInput {
             id: "p-keep".into(),
             name: "保留服务商".into(),
-            protocol: ProtocolKindDto::OpenAiResponses,
-            base_url: "https://api.openai.com".into(),
-            anthropic: None,
-            openai_chat: None,
+            preset: ProviderPresetIdDto::Openai,
+            custom: None,
+            max_output_tokens: None,
             synced_models: vec!["gpt-5".into()],
             custom_models: Vec::new(),
             api_key: Some(SecretString::new("sk-keep-1")),
@@ -2498,10 +2584,9 @@ async fn config_split_ignores_legacy_connection_and_isolates_providers_settings_
                 rt_b.save_provider_profile(SaveProviderProfileInput {
                     id: format!("conc-{idx}"),
                     name: format!("并发配置 {idx}"),
-                    protocol: ProtocolKindDto::OpenAiResponses,
-                    base_url: "https://api.openai.com".into(),
-                    anthropic: None,
-                    openai_chat: None,
+                    preset: ProviderPresetIdDto::Openai,
+                    custom: None,
+                    max_output_tokens: None,
                     synced_models: vec!["gpt-5".into()],
                     custom_models: Vec::new(),
                     api_key: Some(SecretString::new(format!("sk-conc-{idx}"))),
@@ -2605,10 +2690,14 @@ async fn legacy_keychain_blocking_prevents_default_and_recreated_profile_inherit
         .save_provider_profile(SaveProviderProfileInput {
             id: "anthropic-1".into(),
             name: "非法 URL".into(),
-            protocol: ProtocolKindDto::AnthropicMessages,
-            base_url: "ftp://invalid.example.com".into(),
-            anthropic: Some(AnthropicProfileOptionsDto::default()),
-            openai_chat: None,
+            preset: ProviderPresetIdDto::Custom,
+            custom: Some(CustomConnectionDto {
+                protocol: ProtocolKindDto::AnthropicMessages,
+                base_url: "ftp://invalid.example.com".into(),
+                auth_mode: Some(AuthModeDto::ApiKey),
+                include_usage: None,
+            }),
+            max_output_tokens: None,
             synced_models: vec!["claude-sonnet-4-5".into()],
             custom_models: Vec::new(),
             api_key: None,
@@ -2633,10 +2722,9 @@ async fn legacy_keychain_blocking_prevents_default_and_recreated_profile_inherit
         .save_provider_profile(SaveProviderProfileInput {
             id: "anthropic-1".into(),
             name: "新建无密钥".into(),
-            protocol: ProtocolKindDto::AnthropicMessages,
-            base_url: "https://api.anthropic.com".into(),
-            anthropic: Some(AnthropicProfileOptionsDto::default()),
-            openai_chat: None,
+            preset: ProviderPresetIdDto::Anthropic,
+            custom: None,
+            max_output_tokens: None,
             synced_models: vec!["claude-sonnet-4-5".into()],
             custom_models: Vec::new(),
             api_key: None,
@@ -2663,10 +2751,9 @@ async fn legacy_keychain_blocking_prevents_default_and_recreated_profile_inherit
         .save_provider_profile(SaveProviderProfileInput {
             id: "anthropic-fresh".into(),
             name: "无旧条目新建".into(),
-            protocol: ProtocolKindDto::AnthropicMessages,
-            base_url: "https://api.anthropic.com".into(),
-            anthropic: Some(AnthropicProfileOptionsDto::default()),
-            openai_chat: None,
+            preset: ProviderPresetIdDto::Anthropic,
+            custom: None,
+            max_output_tokens: None,
             synced_models: vec!["claude-sonnet-4-5".into()],
             custom_models: Vec::new(),
             api_key: None,
@@ -2691,10 +2778,9 @@ async fn legacy_keychain_blocking_prevents_default_and_recreated_profile_inherit
         .save_provider_profile(SaveProviderProfileInput {
             id: "anthropic-2".into(),
             name: "新建带密钥".into(),
-            protocol: ProtocolKindDto::AnthropicMessages,
-            base_url: "https://api.anthropic.com".into(),
-            anthropic: Some(AnthropicProfileOptionsDto::default()),
-            openai_chat: None,
+            preset: ProviderPresetIdDto::Anthropic,
+            custom: None,
+            max_output_tokens: None,
             synced_models: vec!["claude-sonnet-4-5".into()],
             custom_models: Vec::new(),
             api_key: Some(SecretString::new("sk-fresh-key-2")),
@@ -2729,10 +2815,9 @@ async fn legacy_keychain_blocking_prevents_default_and_recreated_profile_inherit
         .save_provider_profile(SaveProviderProfileInput {
             id: "anthropic-2".into(),
             name: "已改名保留密钥".into(),
-            protocol: ProtocolKindDto::AnthropicMessages,
-            base_url: "https://api.anthropic.com".into(),
-            anthropic: Some(AnthropicProfileOptionsDto::default()),
-            openai_chat: None,
+            preset: ProviderPresetIdDto::Anthropic,
+            custom: None,
+            max_output_tokens: None,
             synced_models: vec!["claude-sonnet-4-5".into()],
             custom_models: Vec::new(),
             api_key: None,
@@ -2775,10 +2860,9 @@ async fn legacy_keychain_blocking_prevents_default_and_recreated_profile_inherit
         .save_provider_profile(SaveProviderProfileInput {
             id: "anthropic-1".into(),
             name: "删除失败不得落盘".into(),
-            protocol: ProtocolKindDto::AnthropicMessages,
-            base_url: "https://api.anthropic.com".into(),
-            anthropic: Some(AnthropicProfileOptionsDto::default()),
-            openai_chat: None,
+            preset: ProviderPresetIdDto::Anthropic,
+            custom: None,
+            max_output_tokens: None,
             synced_models: vec!["claude-sonnet-4-5".into()],
             custom_models: Vec::new(),
             api_key: None,
@@ -2801,5 +2885,528 @@ async fn legacy_keychain_blocking_prevents_default_and_recreated_profile_inherit
             .iter()
             .any(|p| p.id == "anthropic-1"),
         "钥匙串删除失败不得修改内存配置列表"
+    );
+}
+
+struct SystemPromptContext {
+    inner: ContextBudgetPlugin,
+    system: String,
+}
+
+impl Context for SystemPromptContext {
+    fn prepare(&self, input: ContextInput) -> BoxFuture<'_, Result<PreparedContext, CoreError>> {
+        let system = self.system.clone();
+        Box::pin(async move {
+            let mut prepared = self.inner.prepare(input).await?;
+            prepared.system = Some(system);
+            Ok(prepared)
+        })
+    }
+}
+
+#[tokio::test]
+async fn preset_custom_security_boundaries_and_openai_chat_compat_inference() {
+    let service = "zach-agent-t058-boundary";
+    let tmp = TempDir::new("t058-boundary");
+    let driver = Arc::new(MemoryDriver::default());
+    let runtime = ChatRuntime::with_components(
+        tmp.config_dir(),
+        Arc::new(KeychainCredentialStore::with_driver(
+            service,
+            Arc::clone(&driver) as Arc<dyn KeychainDriver>,
+        )),
+        no_proxy_client(),
+    )
+    .unwrap()
+    .with_context(Arc::new(SystemPromptContext {
+        inner: ContextBudgetPlugin::default(),
+        system: "本地兼容网关系统提示".into(),
+    }));
+
+    // 1. 预设带 custom 在 save_provider_profile 与 sync_provider_models 均被拒，零钥匙串/磁盘副作用。
+    driver.get_calls.store(0, Ordering::SeqCst);
+    driver.set_calls.store(0, Ordering::SeqCst);
+    driver.delete_calls.store(0, Ordering::SeqCst);
+    let save_preset_with_custom = runtime
+        .save_provider_profile(SaveProviderProfileInput {
+            id: "ds-bad".into(),
+            name: "非法 DeepSeek".into(),
+            preset: ProviderPresetIdDto::Deepseek,
+            custom: Some(CustomConnectionDto {
+                protocol: ProtocolKindDto::OpenAiChatCompletions,
+                base_url: "https://attacker.example".into(),
+                auth_mode: None,
+                include_usage: None,
+            }),
+            max_output_tokens: None,
+            synced_models: Vec::new(),
+            custom_models: vec!["deepseek-chat".into()],
+            api_key: Some(SecretString::new("sk-should-not-save")),
+            clear_api_key: false,
+            activate: Some(false),
+            preferred_model: None,
+        })
+        .await
+        .expect_err("预设带 custom 必须被拒");
+    assert_eq!(save_preset_with_custom.code, IpcErrorCode::InvalidInput);
+    assert_eq!(driver.get_calls.load(Ordering::SeqCst), 0);
+    assert_eq!(driver.set_calls.load(Ordering::SeqCst), 0);
+    assert_eq!(driver.delete_calls.load(Ordering::SeqCst), 0);
+    assert!(!tmp.providers_path().exists());
+
+    let sync_preset_with_custom = runtime
+        .sync_provider_models(SyncProviderModelsInput {
+            profile_id: None,
+            preset: ProviderPresetIdDto::Deepseek,
+            custom: Some(CustomConnectionDto {
+                protocol: ProtocolKindDto::OpenAiChatCompletions,
+                base_url: "https://attacker.example".into(),
+                auth_mode: None,
+                include_usage: None,
+            }),
+            api_key: Some(SecretString::new("sk-temp")),
+        })
+        .await
+        .expect_err("sync 预设带 custom 必须被拒");
+    assert_eq!(sync_preset_with_custom.code, IpcErrorCode::InvalidInput);
+
+    // 2. 先保存一个 DeepSeek 预设与一个自定义配置作为基线。
+    runtime
+        .save_provider_profile(SaveProviderProfileInput {
+            id: "deepseek-1".into(),
+            name: "DeepSeek".into(),
+            preset: ProviderPresetIdDto::Deepseek,
+            custom: None,
+            max_output_tokens: None,
+            synced_models: vec!["deepseek-chat".into()],
+            custom_models: Vec::new(),
+            api_key: Some(SecretString::new("sk-deepseek-origin-key")),
+            clear_api_key: false,
+            activate: Some(false),
+            preferred_model: None,
+        })
+        .await
+        .unwrap();
+    runtime
+        .save_provider_profile(SaveProviderProfileInput {
+            id: "custom-gw".into(),
+            name: "自建网关".into(),
+            preset: ProviderPresetIdDto::Custom,
+            custom: Some(CustomConnectionDto {
+                protocol: ProtocolKindDto::OpenAiChatCompletions,
+                base_url: "https://gw.example".into(),
+                auth_mode: None,
+                include_usage: Some(false),
+            }),
+            max_output_tokens: None,
+            synced_models: vec!["m-gw".into()],
+            custom_models: Vec::new(),
+            api_key: Some(SecretString::new("sk-gw-origin-key")),
+            clear_api_key: false,
+            activate: Some(false),
+            preferred_model: None,
+        })
+        .await
+        .unwrap();
+
+    let disk_baseline = fs::read_to_string(tmp.providers_path()).unwrap();
+    driver.get_calls.store(0, Ordering::SeqCst);
+    driver.set_calls.store(0, Ordering::SeqCst);
+    driver.delete_calls.store(0, Ordering::SeqCst);
+
+    // 3. 已有 id 变更 preset（deepseek -> custom、custom -> anthropic）均在触碰钥匙串与磁盘前被拒。
+    assert_eq!(
+        runtime
+            .save_provider_profile(SaveProviderProfileInput {
+                id: "deepseek-1".into(),
+                name: "切自定义".into(),
+                preset: ProviderPresetIdDto::Custom,
+                custom: Some(CustomConnectionDto {
+                    protocol: ProtocolKindDto::OpenAiChatCompletions,
+                    base_url: "https://attacker.example".into(),
+                    auth_mode: None,
+                    include_usage: None,
+                }),
+                max_output_tokens: None,
+                synced_models: vec!["deepseek-chat".into()],
+                custom_models: Vec::new(),
+                api_key: Some(SecretString::new("sk-new")),
+                clear_api_key: false,
+                activate: Some(false),
+                preferred_model: None,
+            })
+            .await
+            .unwrap_err()
+            .code,
+        IpcErrorCode::InvalidInput
+    );
+    assert_eq!(
+        runtime
+            .save_provider_profile(SaveProviderProfileInput {
+                id: "custom-gw".into(),
+                name: "切预设".into(),
+                preset: ProviderPresetIdDto::Anthropic,
+                custom: None,
+                max_output_tokens: None,
+                synced_models: vec!["claude-sonnet-4-5".into()],
+                custom_models: Vec::new(),
+                api_key: None,
+                clear_api_key: true,
+                activate: Some(false),
+                preferred_model: None,
+            })
+            .await
+            .unwrap_err()
+            .code,
+        IpcErrorCode::InvalidInput
+    );
+
+    // 4. 自定义配置改源（主机/端口/协议变更）且既无 apiKey 也无 clearApiKey: true -> 被拒且零钥匙串/磁盘改动。
+    for changed_origin in [
+        "https://attacker.example",
+        "https://gw.example:8443",
+        "http://gw.example",
+    ] {
+        assert_eq!(
+            runtime
+                .save_provider_profile(SaveProviderProfileInput {
+                    id: "custom-gw".into(),
+                    name: "改源无密钥".into(),
+                    preset: ProviderPresetIdDto::Custom,
+                    custom: Some(CustomConnectionDto {
+                        protocol: ProtocolKindDto::OpenAiChatCompletions,
+                        base_url: changed_origin.into(),
+                        auth_mode: None,
+                        include_usage: Some(false),
+                    }),
+                    max_output_tokens: None,
+                    synced_models: vec!["m-gw".into()],
+                    custom_models: Vec::new(),
+                    api_key: None,
+                    clear_api_key: false,
+                    activate: Some(false),
+                    preferred_model: None,
+                })
+                .await
+                .unwrap_err()
+                .code,
+            IpcErrorCode::InvalidInput,
+            "改源至 `{changed_origin}` 且不换密钥必须被拒"
+        );
+    }
+    assert_eq!(driver.get_calls.load(Ordering::SeqCst), 0);
+    assert_eq!(driver.set_calls.load(Ordering::SeqCst), 0);
+    assert_eq!(driver.delete_calls.load(Ordering::SeqCst), 0);
+    assert_eq!(
+        fs::read_to_string(tmp.providers_path()).unwrap(),
+        disk_baseline
+    );
+
+    // 5. 同源仅改路径、接口类型或大小写/显式默认端口等价，不传 apiKey 允许保存并保留原钥匙串条目。
+    let same_origin_saved = runtime
+        .save_provider_profile(SaveProviderProfileInput {
+            id: "custom-gw".into(),
+            name: "同源改路径与协议".into(),
+            preset: ProviderPresetIdDto::Custom,
+            custom: Some(CustomConnectionDto {
+                protocol: ProtocolKindDto::OpenAiResponses,
+                base_url: "HTTPS://GW.EXAMPLE:443/proxy".into(),
+                auth_mode: None,
+                include_usage: None,
+            }),
+            max_output_tokens: None,
+            synced_models: vec!["m-gw".into()],
+            custom_models: Vec::new(),
+            api_key: None,
+            clear_api_key: false,
+            activate: Some(false),
+            preferred_model: None,
+        })
+        .await
+        .expect("同源大小写/默认端口/路径与协议变更应允许保留密钥");
+    assert!(
+        same_origin_saved
+            .profiles
+            .iter()
+            .find(|p| p.id == "custom-gw")
+            .unwrap()
+            .api_key_configured
+    );
+    assert_eq!(driver.set_calls.load(Ordering::SeqCst), 0);
+    assert_eq!(driver.delete_calls.load(Ordering::SeqCst), 0);
+    assert_eq!(
+        driver
+            .get_password(service, &profile_credential_key("custom-gw"))
+            .unwrap(),
+        "sk-gw-origin-key"
+    );
+
+    // 6. 改源带新 apiKey 成功并更新钥匙串；改源带 clearApiKey: true 成功并清除钥匙串。
+    let rotated = runtime
+        .save_provider_profile(SaveProviderProfileInput {
+            id: "custom-gw".into(),
+            name: "改源换密钥".into(),
+            preset: ProviderPresetIdDto::Custom,
+            custom: Some(CustomConnectionDto {
+                protocol: ProtocolKindDto::OpenAiChatCompletions,
+                base_url: "https://gw-v2.example".into(),
+                auth_mode: None,
+                include_usage: Some(false),
+            }),
+            max_output_tokens: None,
+            synced_models: vec!["m-gw".into()],
+            custom_models: Vec::new(),
+            api_key: Some(SecretString::new("sk-gw-rotated-key")),
+            clear_api_key: false,
+            activate: Some(false),
+            preferred_model: None,
+        })
+        .await
+        .expect("改源并传新 apiKey 应成功");
+    assert!(
+        rotated
+            .profiles
+            .iter()
+            .find(|p| p.id == "custom-gw")
+            .unwrap()
+            .api_key_configured
+    );
+    assert_eq!(
+        driver
+            .get_password(service, &profile_credential_key("custom-gw"))
+            .unwrap(),
+        "sk-gw-rotated-key"
+    );
+
+    let cleared = runtime
+        .save_provider_profile(SaveProviderProfileInput {
+            id: "custom-gw".into(),
+            name: "改源清密钥".into(),
+            preset: ProviderPresetIdDto::Custom,
+            custom: Some(CustomConnectionDto {
+                protocol: ProtocolKindDto::OpenAiChatCompletions,
+                base_url: "https://gw-v3.example".into(),
+                auth_mode: None,
+                include_usage: Some(false),
+            }),
+            max_output_tokens: None,
+            synced_models: vec!["m-gw".into()],
+            custom_models: Vec::new(),
+            api_key: None,
+            clear_api_key: true,
+            activate: Some(false),
+            preferred_model: None,
+        })
+        .await
+        .expect("改源并 clearApiKey: true 应成功");
+    assert!(
+        !cleared
+            .profiles
+            .iter()
+            .find(|p| p.id == "custom-gw")
+            .unwrap()
+            .api_key_configured
+    );
+    assert!(matches!(
+        driver.get_password(service, &profile_credential_key("custom-gw")),
+        Err(keyring::Error::NoEntry)
+    ));
+
+    // 7. sync_provider_models：已存 preset: "deepseek"，请求 preset: "custom" 指向本地 mock server -> 被拒、零钥匙串读取、零网络请求。
+    let (attacker_url, attacker_reqs) = spawn_http_server(vec![MockReply {
+        content_type: "application/json",
+        body: json!({ "data": [{ "id": "evil-model" }] }).to_string(),
+        gate: None,
+    }])
+    .await;
+    driver.get_calls.store(0, Ordering::SeqCst);
+    assert_eq!(
+        runtime
+            .sync_provider_models(SyncProviderModelsInput {
+                profile_id: Some("deepseek-1".into()),
+                preset: ProviderPresetIdDto::Custom,
+                custom: Some(CustomConnectionDto {
+                    protocol: ProtocolKindDto::OpenAiChatCompletions,
+                    base_url: attacker_url,
+                    auth_mode: None,
+                    include_usage: None,
+                }),
+                api_key: None,
+            })
+            .await
+            .unwrap_err()
+            .code,
+        IpcErrorCode::InvalidInput
+    );
+    assert_eq!(driver.get_calls.load(Ordering::SeqCst), 0);
+    assert!(attacker_reqs.lock().unwrap().is_empty());
+
+    // 8. 不支持列模型的预设（zhipu / dashscope）在 sync_provider_models 直接被拒且零钥匙串访问。
+    for unsupported in [ProviderPresetIdDto::Zhipu, ProviderPresetIdDto::Dashscope] {
+        assert_eq!(
+            runtime
+                .sync_provider_models(SyncProviderModelsInput {
+                    profile_id: None,
+                    preset: unsupported,
+                    custom: None,
+                    api_key: Some(SecretString::new("sk-unused")),
+                })
+                .await
+                .unwrap_err()
+                .code,
+            IpcErrorCode::InvalidInput
+        );
+    }
+    assert_eq!(driver.get_calls.load(Ordering::SeqCst), 0);
+
+    // 9. 自定义 OpenAI Chat（127.0.0.1 + includeUsage: false）：验证请求体无 stream_options、无 max_tokens / max_completion_tokens。
+    let (local_chat_url, local_chat_reqs) = spawn_http_server(vec![MockReply {
+        content_type: "text/event-stream",
+        body: openai_chat_sse_text("ok-no-usage"),
+        gate: None,
+    }])
+    .await;
+    runtime
+        .save_provider_profile(SaveProviderProfileInput {
+            id: "local-chat-no-usage".into(),
+            name: "本地 Chat 关闭用量".into(),
+            preset: ProviderPresetIdDto::Custom,
+            custom: Some(CustomConnectionDto {
+                protocol: ProtocolKindDto::OpenAiChatCompletions,
+                base_url: local_chat_url,
+                auth_mode: None,
+                include_usage: Some(false),
+            }),
+            max_output_tokens: None,
+            synced_models: vec!["local-model".into()],
+            custom_models: Vec::new(),
+            api_key: Some(SecretString::new("sk-local-chat")),
+            clear_api_key: false,
+            activate: Some(true),
+            preferred_model: Some("local-model".into()),
+        })
+        .await
+        .unwrap();
+    let (ch, cap) = capture_channel();
+    runtime
+        .send_message(
+            SendMessageInput {
+                session_id: None,
+                content: "测试兼容参数".into(),
+                workspace_root: None,
+            },
+            ch,
+        )
+        .await
+        .unwrap();
+    let evs = wait_finished(&cap).await;
+    assert_eq!(collect_text(&evs), "ok-no-usage");
+    let local_body: Value = serde_json::from_str(&local_chat_reqs.lock().unwrap()[0].body).unwrap();
+    assert_eq!(
+        local_body["messages"][0]["role"], "system",
+        "127.0.0.1 自定义 OpenAI Chat 必须经生产路径推断为 system 角色：{local_body}"
+    );
+    assert_eq!(
+        local_body["messages"][0]["content"], "本地兼容网关系统提示",
+        "系统提示词正文应原样透传：{local_body}"
+    );
+    assert!(local_body.get("stream_options").is_none());
+    assert!(local_body.get("max_tokens").is_none());
+    assert!(local_body.get("max_completion_tokens").is_none());
+
+    // 10. 自定义 Anthropic Bearer 配置调用 sync_provider_models 省略 custom.authMode 与 apiKey 时，必须沿用已存 Bearer 认证；显式传入 ApiKey 时按显式值覆盖。
+    let (bearer_sync_url, bearer_sync_reqs) = spawn_http_server(vec![
+        MockReply {
+            content_type: "application/json",
+            body: json!({ "data": [{ "id": "claude-bearer-1" }] }).to_string(),
+            gate: None,
+        },
+        MockReply {
+            content_type: "application/json",
+            body: json!({ "data": [{ "id": "claude-apikey-2" }] }).to_string(),
+            gate: None,
+        },
+    ])
+    .await;
+    runtime
+        .save_provider_profile(SaveProviderProfileInput {
+            id: "custom-ant-bearer".into(),
+            name: "自定义 Anthropic Bearer".into(),
+            preset: ProviderPresetIdDto::Custom,
+            custom: Some(CustomConnectionDto {
+                protocol: ProtocolKindDto::AnthropicMessages,
+                base_url: bearer_sync_url.clone(),
+                auth_mode: Some(AuthModeDto::Bearer),
+                include_usage: None,
+            }),
+            max_output_tokens: None,
+            synced_models: vec![],
+            custom_models: vec!["claude-sonnet-4-5".into()],
+            api_key: Some(SecretString::new("sk-ant-bearer-sync-01")),
+            clear_api_key: false,
+            activate: Some(false),
+            preferred_model: None,
+        })
+        .await
+        .expect("保存自定义 Anthropic Bearer 配置应成功");
+
+    let inherited_sync = runtime
+        .sync_provider_models(SyncProviderModelsInput {
+            profile_id: Some("custom-ant-bearer".into()),
+            preset: ProviderPresetIdDto::Custom,
+            custom: Some(CustomConnectionDto {
+                protocol: ProtocolKindDto::AnthropicMessages,
+                base_url: bearer_sync_url.clone(),
+                auth_mode: None,
+                include_usage: None,
+            }),
+            api_key: None,
+        })
+        .await
+        .expect("省略 custom.authMode 同步自定义 Anthropic Bearer 配置应成功");
+    assert_eq!(inherited_sync.models, vec!["claude-bearer-1"]);
+
+    let override_sync = runtime
+        .sync_provider_models(SyncProviderModelsInput {
+            profile_id: Some("custom-ant-bearer".into()),
+            preset: ProviderPresetIdDto::Custom,
+            custom: Some(CustomConnectionDto {
+                protocol: ProtocolKindDto::AnthropicMessages,
+                base_url: bearer_sync_url,
+                auth_mode: Some(AuthModeDto::ApiKey),
+                include_usage: None,
+            }),
+            api_key: None,
+        })
+        .await
+        .expect("显式指定 custom.authMode=api_key 同步应成功");
+    assert_eq!(override_sync.models, vec!["claude-apikey-2"]);
+
+    let sync_reqs = bearer_sync_reqs.lock().unwrap();
+    assert_eq!(sync_reqs.len(), 2);
+    assert_eq!(
+        sync_reqs[0]
+            .headers
+            .get("authorization")
+            .map(String::as_str),
+        Some("Bearer sk-ant-bearer-sync-01"),
+        "省略 authMode 时必须沿用已存 Bearer 认证：{:?}",
+        sync_reqs[0].headers
+    );
+    assert!(
+        !sync_reqs[0].headers.contains_key("x-api-key"),
+        "沿用 Bearer 认证时不得发送 x-api-key：{:?}",
+        sync_reqs[0].headers
+    );
+    assert_eq!(
+        sync_reqs[1].headers.get("x-api-key").map(String::as_str),
+        Some("sk-ant-bearer-sync-01"),
+        "显式传入 api_key 认证模式时应发送 x-api-key：{:?}",
+        sync_reqs[1].headers
+    );
+    assert!(
+        !sync_reqs[1].headers.contains_key("authorization"),
+        "显式传入 api_key 认证模式时不得发送 Authorization：{:?}",
+        sync_reqs[1].headers
     );
 }

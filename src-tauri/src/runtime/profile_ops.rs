@@ -1,30 +1,30 @@
-//! 多 Provider 连接配置维护、上游模型同步与持久化安全策略写盘操作。
+//! 多 Provider 连接配置维护、通用运行偏好与持久化安全策略写盘操作。
 
 use std::collections::BTreeMap;
-use std::fmt;
 use std::sync::Arc;
 
-use agent_core::{
-    BoxFuture, CancelSource, CoreError, CredentialStore, ModelProvider, SecretString,
-};
-use provider_anthropic::{AnthropicConfig, AnthropicProvider};
-use provider_openai_chat::{OpenAiChatConfig, OpenAiChatProvider};
-use provider_openai_responses::{OpenAiResponsesConfig, OpenAiResponsesProvider};
+use agent_core::{CredentialStore, ModelProvider, SecretString};
+use provider_anthropic::AnthropicProvider;
+use provider_openai_chat::OpenAiChatProvider;
+use provider_openai_responses::OpenAiResponsesProvider;
 
 use crate::dto::{
-    DeleteProviderProfileInput, IpcError, PlatformDto, ProtocolKindDto, RuntimeStatusDto,
-    SaveProviderProfileInput, SaveSecurityPolicyInput, SecurityPolicyDto, SetActiveModelInput,
-    SetMaxStepsInput, SetModelReasoningEffortInput, SyncProviderModelsInput,
-    SyncProviderModelsResult, to_ipc_error,
+    DeleteProviderProfileInput, IpcError, PlatformDto, ProtocolKindDto, ProviderPresetIdDto,
+    RuntimeStatusDto, SaveProviderProfileInput, SaveSecurityPolicyInput, SecurityPolicyDto,
+    SetActiveModelInput, SetMaxStepsInput, SetModelReasoningEffortInput, to_ipc_error,
 };
 use crate::policy_config::{
     PersistentPolicyConfig, save_policy_config_atomic, validate_persistent_policy_config,
 };
 use crate::provider_config::{
-    ProviderProfileConfig, ProviderStoreConfig, converge_profile_reasoning_efforts,
-    profile_credential_key, save_provider_store_atomic, validate_base_url, validate_model,
-    validate_model_list, validate_profile_id, validate_profile_name, validate_protocol_options,
+    CustomConnectionConfig, ProviderProfileConfig, ProviderStoreConfig,
+    converge_profile_reasoning_efforts, extract_normalized_origin, profile_credential_key,
+    save_provider_store_atomic, validate_max_output_tokens_for_protocol, validate_model,
+    validate_model_list, validate_profile_id, validate_profile_name,
     validate_provider_store_config, validate_reasoning_effort_for_protocol,
+};
+use crate::provider_presets::{
+    ResolvedConnection, list_provider_preset_dtos, resolve_connection_spec,
 };
 use crate::settings_config::{
     AppSettingsConfig, save_settings_config_atomic, validate_app_settings_config,
@@ -33,59 +33,42 @@ use crate::settings_config::{
 
 use super::ChatRuntime;
 
-/// 仅在单次 `sync_provider_models` 调用期存活的内存只读凭据存储，绝不写入钥匙串或磁盘。
-struct SingleSecretCredentialStore {
-    expected_key: String,
-    secret: SecretString,
-}
-
-impl SingleSecretCredentialStore {
-    fn new(expected_key: String, secret: SecretString) -> Self {
-        Self {
-            expected_key,
-            secret,
+/// 校验对已存在 Profile 的更新安全边界（ADR-0021 第 6 节），在触碰钥匙串与磁盘前执行：
+/// 1. 禁止变更 `preset`（改服务商须新建连接配置）；
+/// 2. 自定义配置修改归一化源（scheme / host / port）时须传入新 `apiKey` 或 `clearApiKey: true`。
+fn validate_profile_update_boundary(
+    existing: &ProviderProfileConfig,
+    next_profile: &ProviderProfileConfig,
+    has_new_api_key: bool,
+    clear_api_key: bool,
+) -> Result<(), IpcError> {
+    if existing.preset != next_profile.preset {
+        return Err(IpcError::invalid_input(
+            "已有连接配置不允许变更服务商预设，请新建连接配置",
+        ));
+    }
+    if existing.preset == ProviderPresetIdDto::Custom {
+        let existing_url = existing
+            .custom
+            .as_ref()
+            .map(|c| c.base_url.as_str())
+            .ok_or_else(|| IpcError::internal_error("已存自定义连接缺少 custom 配置"))?;
+        let next_url = next_profile
+            .custom
+            .as_ref()
+            .map(|c| c.base_url.as_str())
+            .ok_or_else(|| {
+                IpcError::invalid_input("preset 为 custom 时必须提供 custom 连接配置")
+            })?;
+        let existing_origin = extract_normalized_origin(existing_url)?;
+        let next_origin = extract_normalized_origin(next_url)?;
+        if existing_origin != next_origin && !has_new_api_key && !clear_api_key {
+            return Err(IpcError::invalid_input(
+                "自定义连接修改协议、主机或端口后须重新输入 API 密钥或显式清除既有密钥，不允许跨源复用已存密钥",
+            ));
         }
     }
-}
-
-impl fmt::Debug for SingleSecretCredentialStore {
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        f.debug_struct("SingleSecretCredentialStore")
-            .field("expected_key", &self.expected_key)
-            .field("secret", &"[REDACTED]")
-            .finish()
-    }
-}
-
-impl CredentialStore for SingleSecretCredentialStore {
-    fn get_secret<'a>(
-        &'a self,
-        key: &'a str,
-    ) -> BoxFuture<'a, Result<Option<SecretString>, CoreError>> {
-        let matched = key == self.expected_key;
-        let cloned = matched.then(|| self.secret.clone());
-        Box::pin(async move { Ok(cloned) })
-    }
-
-    fn set_secret<'a>(
-        &'a self,
-        _key: &'a str,
-        _secret: SecretString,
-    ) -> BoxFuture<'a, Result<(), CoreError>> {
-        Box::pin(async {
-            Err(CoreError::Credential {
-                message: "临时凭据存储不支持写入".into(),
-            })
-        })
-    }
-
-    fn delete_secret<'a>(&'a self, _key: &'a str) -> BoxFuture<'a, Result<(), CoreError>> {
-        Box::pin(async {
-            Err(CoreError::Credential {
-                message: "临时凭据存储不支持删除".into(),
-            })
-        })
-    }
+    Ok(())
 }
 
 impl ChatRuntime {
@@ -107,12 +90,13 @@ impl ChatRuntime {
             active_profile_id: providers.active_profile_id.clone(),
             active_model: providers.active_model.clone(),
             profiles,
+            provider_presets: list_provider_preset_dtos(),
             max_steps: settings.max_steps,
         }
     }
 
     /// 在调用方已持有 `providers_write_lock` 的前提下，将已校验服务商配置原子落盘、刷新内存快照并返回状态摘要。
-    async fn persist_provider_store(
+    pub(super) async fn persist_provider_store(
         &self,
         _write_guard: &tokio::sync::MutexGuard<'_, ()>,
         validated_store: ProviderStoreConfig,
@@ -139,38 +123,45 @@ impl ChatRuntime {
             .await)
     }
 
-    pub(super) fn build_provider_for_profile(
+    /// 基于统一解析结果 [`ResolvedConnection`] 构造对应协议适配器（ADR-0021 第 3、4 节）。
+    pub(super) fn build_provider_for_connection(
         &self,
-        profile: &ProviderProfileConfig,
+        profile_id: &str,
+        credential_key: String,
+        resolved: &ResolvedConnection,
         credentials: Arc<dyn CredentialStore>,
     ) -> Result<Arc<dyn ModelProvider>, IpcError> {
-        match profile.protocol {
+        match resolved.protocol {
             ProtocolKindDto::AnthropicMessages => {
-                let cfg = profile
-                    .to_anthropic_config()
-                    .ok_or_else(|| IpcError::internal_error("构造 Anthropic 适配器配置失败"))?;
+                let config = resolved
+                    .to_anthropic_config(Some(profile_id), credential_key)
+                    .ok_or_else(|| IpcError::internal_error("解析协议与 Anthropic 适配器不匹配"))?;
                 Ok(Arc::new(AnthropicProvider::with_client(
-                    cfg,
+                    config,
                     credentials,
                     self.http_client.clone(),
                 )))
             }
             ProtocolKindDto::OpenAiChatCompletions => {
-                let cfg = profile
-                    .to_openai_chat_config()
-                    .ok_or_else(|| IpcError::internal_error("构造 OpenAI Chat 适配器配置失败"))?;
+                let config = resolved
+                    .to_openai_chat_config(Some(profile_id), credential_key)
+                    .ok_or_else(|| {
+                        IpcError::internal_error("解析协议与 OpenAI Chat 适配器不匹配")
+                    })?;
                 Ok(Arc::new(OpenAiChatProvider::with_client(
-                    cfg,
+                    config,
                     credentials,
                     self.http_client.clone(),
                 )))
             }
             ProtocolKindDto::OpenAiResponses => {
-                let cfg = profile.to_openai_responses_config().ok_or_else(|| {
-                    IpcError::internal_error("构造 OpenAI Responses 适配器配置失败")
-                })?;
+                let config = resolved
+                    .to_openai_responses_config(Some(profile_id), credential_key)
+                    .ok_or_else(|| {
+                        IpcError::internal_error("解析协议与 OpenAI Responses 适配器不匹配")
+                    })?;
                 Ok(Arc::new(OpenAiResponsesProvider::with_client(
-                    cfg,
+                    config,
                     credentials,
                     self.http_client.clone(),
                 )))
@@ -178,35 +169,35 @@ impl ChatRuntime {
         }
     }
 
-    /// 读取当前宿主机平台、多 Profile 非敏感连接配置、通用运行偏好及各配置钥匙串状态（绝不含密钥明文）。
+    /// 读取当前宿主机平台、多 Profile 非敏感连接配置、官方服务商预设、通用运行偏好及各配置钥匙串状态（绝不含密钥明文）。
     pub async fn get_runtime_status(&self) -> RuntimeStatusDto {
         let providers = self.providers_snapshot();
         let settings = self.settings_snapshot();
         self.build_runtime_status_dto(&providers, &settings).await
     }
 
-    /// 新增或更新单条连接配置与可选钥匙串凭据变更（契约见 ADR-0013 第 2、4 节）。
+    /// 新增或更新单条连接配置与可选钥匙串凭据变更（契约见 ADR-0013 第 2、4 节与 ADR-0021 第 4～6 节）。
     ///
-    /// 全部字段与跨字段一致性校验完成后才触碰钥匙串或磁盘，非法输入绝不产生副作用。
+    /// 全部字段、更新安全边界与跨字段一致性校验完成后才触碰钥匙串或磁盘，非法输入绝不产生副作用。
     pub async fn save_provider_profile(
         &self,
         input: SaveProviderProfileInput,
     ) -> Result<RuntimeStatusDto, IpcError> {
         let id = validate_profile_id(&input.id)?;
         let name = validate_profile_name(&input.name)?;
-        let base_url = validate_base_url(&input.base_url)?;
-        let (anthropic, openai_chat) =
-            validate_protocol_options(input.protocol, input.anthropic, input.openai_chat)?;
+        let raw_custom = input.custom.as_ref().map(CustomConnectionConfig::from);
+        let (resolved, custom) = resolve_connection_spec(input.preset, raw_custom.as_ref())?;
+        let max_output_tokens =
+            validate_max_output_tokens_for_protocol(resolved.protocol, input.max_output_tokens)?;
         let synced_models = validate_model_list(&input.synced_models)?;
         let custom_models = validate_model_list(&input.custom_models)?;
 
         let mut next_profile = ProviderProfileConfig {
             id: id.clone(),
             name,
-            protocol: input.protocol,
-            base_url,
-            anthropic,
-            openai_chat,
+            preset: input.preset,
+            custom,
+            max_output_tokens,
             synced_models,
             custom_models,
             reasoning_efforts: BTreeMap::new(),
@@ -255,8 +246,14 @@ impl ChatRuntime {
 
         let is_new_profile =
             if let Some(existing) = next_store.profiles.iter_mut().find(|p| p.id == id) {
+                validate_profile_update_boundary(
+                    existing,
+                    &next_profile,
+                    secret_to_save.is_some(),
+                    input.clear_api_key,
+                )?;
                 next_profile.reasoning_efforts = converge_profile_reasoning_efforts(
-                    next_profile.protocol,
+                    resolved.protocol,
                     &next_profile.synced_models,
                     &next_profile.custom_models,
                     &existing.reasoning_efforts,
@@ -403,11 +400,12 @@ impl ChatRuntime {
                 "模型 `{model}` 不属于连接配置 `{profile_id}` 的可用模型列表"
             )));
         }
+        let resolved = profile.resolve()?;
 
         match input.effort {
             Some(effort) => {
                 let validated_effort =
-                    validate_reasoning_effort_for_protocol(profile.protocol, effort)?;
+                    validate_reasoning_effort_for_protocol(resolved.protocol, effort)?;
                 profile.reasoning_efforts.insert(model, validated_effort);
             }
             None => {
@@ -449,141 +447,6 @@ impl ChatRuntime {
 
         let providers = self.providers_snapshot();
         Ok(self.build_runtime_status_dto(&providers, &validated).await)
-    }
-
-    /// 从上游网关 `/v1/models` 同步可用模型列表（ADR-0013 第 1、2 节密钥安全边界）。
-    ///
-    /// - 传入 `Some(apiKey)`：校验非空无控制字符，仅在本次调用存活的内存存储中使用，绝不落盘或写钥匙串；
-    /// - 未传 `apiKey`（`None`）：必须提供已存在 `profileId` 且 `(protocol, baseUrl)` 与已存配置一致（防止变更 URL 劫持已存密钥），缺密钥返回 `MISSING_API_KEY`。
-    pub async fn sync_provider_models(
-        &self,
-        input: SyncProviderModelsInput,
-    ) -> Result<SyncProviderModelsResult, IpcError> {
-        let base_url = validate_base_url(&input.base_url)?;
-        if input.protocol != ProtocolKindDto::AnthropicMessages && input.anthropic.is_some() {
-            return Err(IpcError::invalid_input(
-                "仅 anthropic_messages 协议允许传入 anthropic 专属选项",
-            ));
-        }
-
-        let (credentials, credential_key, auth_mode): (Arc<dyn CredentialStore>, String, _) =
-            match input.api_key {
-                Some(secret) => {
-                    let raw = secret.expose();
-                    if raw.chars().any(char::is_control) {
-                        return Err(IpcError::invalid_input("API Key 不能包含控制字符"));
-                    }
-                    let trimmed = raw.trim();
-                    if trimmed.is_empty() {
-                        return Err(IpcError::invalid_input("API Key 不能为空或纯空白"));
-                    }
-                    let ephemeral_key = "sync-ephemeral".to_owned();
-                    let store: Arc<dyn CredentialStore> =
-                        Arc::new(SingleSecretCredentialStore::new(
-                            ephemeral_key.clone(),
-                            SecretString::new(trimmed),
-                        ));
-                    let auth_mode = input.anthropic.unwrap_or_default().auth_mode;
-                    (store, ephemeral_key, auth_mode)
-                }
-                None => {
-                    let Some(raw_profile_id) = input.profile_id.as_deref() else {
-                        return Err(IpcError::invalid_input(
-                            "未传入临时 API Key 时必须指定已保存的 profileId",
-                        ));
-                    };
-                    let profile_id = validate_profile_id(raw_profile_id)?;
-                    let snapshot = self.providers_snapshot();
-                    let Some(saved) = snapshot.find_profile(&profile_id) else {
-                        return Err(IpcError::invalid_input(format!(
-                            "连接配置 `{profile_id}` 不存在"
-                        )));
-                    };
-                    if saved.protocol != input.protocol || saved.base_url != base_url {
-                        return Err(IpcError::invalid_input(
-                            "修改协议或 Base URL 后须重新输入 API Key 或先保存配置，不允许跨地址复用已存密钥",
-                        ));
-                    }
-                    let key = saved.credential_key();
-                    match self.credentials.get_secret(&key).await {
-                        Ok(Some(secret)) => {
-                            let is_blank = secret.expose().trim().is_empty();
-                            drop(secret);
-                            if is_blank {
-                                return Err(IpcError::missing_api_key(format!(
-                                    "连接配置 `{}` 尚未配置 API 密钥",
-                                    saved.name
-                                )));
-                            }
-                        }
-                        Ok(None) => {
-                            return Err(IpcError::missing_api_key(format!(
-                                "连接配置 `{}` 尚未配置 API 密钥",
-                                saved.name
-                            )));
-                        }
-                        Err(err) => return Err(to_ipc_error(&err)),
-                    }
-                    let auth_mode = input
-                        .anthropic
-                        .or(saved.anthropic)
-                        .unwrap_or_default()
-                        .auth_mode;
-                    (Arc::clone(&self.credentials), key, auth_mode)
-                }
-            };
-
-        let cancel = CancelSource::new();
-        let models = match input.protocol {
-            ProtocolKindDto::AnthropicMessages => {
-                let provider = AnthropicProvider::with_client(
-                    AnthropicConfig {
-                        base_url,
-                        credential_key,
-                        auth_mode: auth_mode.into(),
-                        ..AnthropicConfig::default()
-                    },
-                    credentials,
-                    self.http_client.clone(),
-                );
-                provider
-                    .list_models(cancel.token())
-                    .await
-                    .map_err(|err| to_ipc_error(&err))?
-            }
-            ProtocolKindDto::OpenAiChatCompletions => {
-                let provider = OpenAiChatProvider::with_client(
-                    OpenAiChatConfig {
-                        base_url,
-                        credential_key,
-                        ..OpenAiChatConfig::default()
-                    },
-                    credentials,
-                    self.http_client.clone(),
-                );
-                provider
-                    .list_models(cancel.token())
-                    .await
-                    .map_err(|err| to_ipc_error(&err))?
-            }
-            ProtocolKindDto::OpenAiResponses => {
-                let provider = OpenAiResponsesProvider::with_client(
-                    OpenAiResponsesConfig {
-                        base_url,
-                        credential_key,
-                        ..OpenAiResponsesConfig::default()
-                    },
-                    credentials,
-                    self.http_client.clone(),
-                );
-                provider
-                    .list_models(cancel.token())
-                    .await
-                    .map_err(|err| to_ipc_error(&err))?
-            }
-        };
-
-        Ok(SyncProviderModelsResult { models })
     }
 
     /// 读取当前持久化安全策略配置快照（含只读默认禁用路径基线与强制开启的高危基线状态）。

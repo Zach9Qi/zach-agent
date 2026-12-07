@@ -80,8 +80,6 @@ export const PROVIDERS_SECTION_KEYWORDS = [
   "认证模式",
   "最大输出 Token",
   "maxOutputTokens",
-  "系统提示词角色",
-  "输出上限字段",
   "流式用量统计",
   "会话状态模式",
   "API 密钥",

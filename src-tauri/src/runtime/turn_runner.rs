@@ -21,6 +21,7 @@ use crate::dto::{
 };
 use crate::policy_config::PersistentPolicyConfig;
 use crate::provider_config::ProviderProfileConfig;
+use crate::provider_presets::ResolvedConnection;
 use crate::stream_redact::ToolOutputLineRedactor;
 use crate::workspace::validate_and_canonicalize_workspace_root;
 
@@ -33,6 +34,7 @@ struct ValidatedRunPrep {
     existing_session_id: Option<String>,
     new_session_workspace: Option<String>,
     active_profile: ProviderProfileConfig,
+    active_connection: ResolvedConnection,
     active_model: String,
     snapshot_max_steps: Option<NonZeroU32>,
 }
@@ -92,8 +94,12 @@ impl ChatRuntime {
             bound_bundle,
         );
 
-        let provider =
-            self.build_provider_for_profile(&prep.active_profile, Arc::clone(&self.credentials))?;
+        let provider = self.build_provider_for_connection(
+            &prep.active_profile.id,
+            prep.active_profile.credential_key(),
+            &prep.active_connection,
+            Arc::clone(&self.credentials),
+        )?;
         let agent_runtime = AgentRuntime::new(provider)
             .with_storage(Arc::clone(&self.storage))
             .with_context(Arc::clone(&self.context))
@@ -105,6 +111,7 @@ impl ChatRuntime {
             &session_id,
             &run_id,
             &prep.active_profile,
+            &prep.active_connection,
             prep.active_model,
             prep.snapshot_max_steps,
             input.content,
@@ -239,11 +246,13 @@ impl ChatRuntime {
             Err(err) => return Err(to_ipc_error(&err)),
         }
 
+        let active_connection = active_profile.resolve()?;
         let snapshot_max_steps = settings_snapshot.max_steps.and_then(NonZeroU32::new);
         Ok(ValidatedRunPrep {
             existing_session_id,
             new_session_workspace,
             active_profile,
+            active_connection,
             active_model,
             snapshot_max_steps,
         })
@@ -358,6 +367,7 @@ fn build_turn_request(
     session_id: &str,
     run_id: &str,
     active_profile: &ProviderProfileConfig,
+    active_connection: &ResolvedConnection,
     active_model: String,
     snapshot_max_steps: Option<NonZeroU32>,
     content: String,
@@ -369,7 +379,7 @@ fn build_turn_request(
         .map(ReasoningEffort::from);
 
     let max_context_tokens =
-        resolve_model_context_window(active_profile.protocol.into(), &active_model);
+        resolve_model_context_window(active_connection.protocol.into(), &active_model);
     let mut turn_request = TurnRequest::new(
         session_id.to_owned(),
         active_model,
@@ -381,10 +391,9 @@ fn build_turn_request(
     turn_request.max_context_tokens = Some(max_context_tokens);
     turn_request.reasoning = reasoning_effort.map(|effort| ReasoningConfig { effort });
     turn_request.max_steps = snapshot_max_steps;
-    if active_profile.protocol == ProtocolKindDto::AnthropicMessages {
+    if active_connection.protocol == ProtocolKindDto::AnthropicMessages {
         let desired = active_profile
-            .anthropic
-            .and_then(|opts| opts.max_output_tokens)
+            .max_output_tokens
             .unwrap_or_else(|| provider_anthropic::default_max_tokens(reasoning_effort));
         let budget_cfg = ContextBudgetConfig {
             output_reserve_tokens: u64::from(desired),

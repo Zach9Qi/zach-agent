@@ -570,3 +570,58 @@ async fn list_models_does_not_retry_501_or_505_and_extracts_numeric_error_code()
     ));
     server.await.unwrap();
 }
+
+#[tokio::test]
+async fn list_models_applies_api_path_prefix() {
+    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let addr = listener.local_addr().unwrap();
+    let recorded = Arc::new(Mutex::new(Vec::<RecordedRequest>::new()));
+    let recorded_srv = Arc::clone(&recorded);
+
+    let cases = [
+        ("", "GET /models HTTP/1.1"),
+        ("/v1", "GET /v1/models HTTP/1.1"),
+        ("/v4", "GET /v4/models HTTP/1.1"),
+    ];
+
+    let server = tokio::spawn(async move {
+        let body = json!({ "object": "list", "data": [{ "id": "deepseek-chat" }] }).to_string();
+        for _ in 0..cases.len() {
+            let (mut sock, _) = listener.accept().await.unwrap();
+            let req = read_http_request(&mut sock).await;
+            recorded_srv.lock().await.push(req);
+            let raw = format!(
+                "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
+                body.len()
+            );
+            let _ = sock.write_all(raw.as_bytes()).await;
+            let _ = sock.shutdown().await;
+        }
+    });
+
+    for (prefix, _) in cases {
+        let provider = OpenAiChatProvider::with_client(
+            OpenAiChatConfig {
+                base_url: format!("http://{addr}"),
+                api_path_prefix: prefix.to_owned(),
+                credential_key: "chat".into(),
+                ..OpenAiChatConfig::default()
+            },
+            MemoryCredentials::with_key("chat", "sk-prefix-models"),
+            no_proxy_client(),
+        );
+        let models = provider
+            .list_models(CancelSource::new().token())
+            .await
+            .expect("带路径前缀拉取模型应成功");
+        assert_eq!(models, vec!["deepseek-chat"]);
+    }
+
+    server.await.unwrap();
+
+    let reqs = recorded.lock().await;
+    assert_eq!(reqs.len(), cases.len());
+    for ((_, expected_line), req) in cases.iter().zip(reqs.iter()) {
+        assert_eq!(req.request_line, *expected_line);
+    }
+}

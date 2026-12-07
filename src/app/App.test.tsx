@@ -32,6 +32,7 @@ import type { SaveSecurityPolicyInput, SecurityPolicyDto } from "@/types/ipc-pol
 import type {
   DeleteProviderProfileInput,
   ProtocolKind,
+  ProviderPresetDto,
   ProviderProfileDto,
   ReasoningEffort,
   RuntimeStatusDto,
@@ -127,23 +128,50 @@ function supportedEffortsForProtocol(protocol: ProtocolKind): ReasoningEffort[] 
     : ["none", "minimal", "low", "medium", "high", "xhigh", "max"];
 }
 
+const TEST_PROVIDER_PRESETS: ProviderPresetDto[] = [
+  {
+    id: "anthropic",
+    name: "Anthropic",
+    protocol: "anthropic_messages",
+    baseUrl: "https://api.anthropic.com",
+    defaultModels: ["claude-sonnet-4-5"],
+    supportsModelListing: true,
+  },
+  {
+    id: "openai",
+    name: "OpenAI",
+    protocol: "openai_responses",
+    baseUrl: "https://api.openai.com",
+    defaultModels: ["gpt-5.2"],
+    supportsModelListing: true,
+  },
+];
+
 function makeDefaultStatus(platform: Platform, apiKeyConfigured: boolean): RuntimeStatusDto {
+  const presets = TEST_PROVIDER_PRESETS.map((preset) => ({
+    ...preset,
+    defaultModels: [...preset.defaultModels],
+  }));
+  const anthropicPreset = presets.find((preset) => preset.id === "anthropic");
   return {
     platform,
     activeProfileId: "anthropic-default",
     activeModel: "claude-sonnet-4-5",
     maxSteps: null,
+    providerPresets: presets,
     profiles: [
       {
         id: "anthropic-default",
         name: "Anthropic 默认",
-        protocol: "anthropic_messages",
-        baseUrl: "https://api.anthropic.com",
-        anthropic: { authMode: "api_key", maxOutputTokens: null },
+        preset: "anthropic",
+        protocol: anthropicPreset?.protocol ?? "anthropic_messages",
+        baseUrl: anthropicPreset?.baseUrl ?? "https://api.anthropic.com",
+        maxOutputTokens: null,
         syncedModels: ["claude-sonnet-4-5"],
         customModels: [],
         reasoningEfforts: {},
         supportedReasoningEfforts: supportedEffortsForProtocol("anthropic_messages"),
+        supportsModelListing: anthropicPreset?.supportsModelListing ?? true,
         apiKeyConfigured,
       },
     ],
@@ -224,8 +252,13 @@ function setupDesktopMock(options?: {
   function cloneStatus(): RuntimeStatusDto {
     return {
       ...status,
+      providerPresets: status.providerPresets.map((preset) => ({
+        ...preset,
+        defaultModels: [...preset.defaultModels],
+      })),
       profiles: status.profiles.map((p) => ({
         ...p,
+        ...(p.custom ? { custom: { ...p.custom } } : {}),
         syncedModels: [...p.syncedModels],
         customModels: [...p.customModels],
         reasoningEfforts: { ...p.reasoningEfforts },
@@ -497,7 +530,21 @@ function setupDesktopMock(options?: {
         const existingIdx = status.profiles.findIndex((p) => p.id === input.id);
         const existingProfile = existingIdx >= 0 ? status.profiles[existingIdx] : undefined;
         const prevConfigured = existingProfile?.apiKeyConfigured ?? false;
-        const supported = supportedEffortsForProtocol(input.protocol);
+        const matchedPreset =
+          input.preset === "custom"
+            ? undefined
+            : status.providerPresets.find((preset) => preset.id === input.preset);
+        const resolvedProtocol: ProtocolKind =
+          input.preset === "custom"
+            ? (input.custom?.protocol ?? "anthropic_messages")
+            : (matchedPreset?.protocol ?? "anthropic_messages");
+        const resolvedBaseUrl =
+          input.preset === "custom"
+            ? (input.custom?.baseUrl ?? "")
+            : (matchedPreset?.baseUrl ?? "");
+        const resolvedSupportsListing =
+          input.preset === "custom" ? true : (matchedPreset?.supportsModelListing ?? true);
+        const supported = supportedEffortsForProtocol(resolvedProtocol);
         const availableSet = new Set([...input.syncedModels, ...input.customModels]);
         const nextEfforts: Record<string, ReasoningEffort> = {};
         if (existingProfile) {
@@ -510,14 +557,17 @@ function setupDesktopMock(options?: {
         const nextProfile: ProviderProfileDto = {
           id: input.id,
           name: input.name,
-          protocol: input.protocol,
-          baseUrl: input.baseUrl,
-          ...(input.anthropic ? { anthropic: input.anthropic } : {}),
-          ...(input.openaiChat ? { openaiChat: input.openaiChat } : {}),
+          preset: input.preset,
+          protocol: resolvedProtocol,
+          baseUrl: resolvedBaseUrl,
+          ...(input.preset === "custom" && input.custom ? { custom: { ...input.custom } } : {}),
+          maxOutputTokens:
+            resolvedProtocol === "anthropic_messages" ? (input.maxOutputTokens ?? null) : null,
           syncedModels: [...input.syncedModels],
           customModels: [...input.customModels],
           reasoningEfforts: nextEfforts,
           supportedReasoningEfforts: supported,
+          supportsModelListing: resolvedSupportsListing,
           apiKeyConfigured: input.clearApiKey
             ? false
             : input.apiKey
@@ -833,21 +883,27 @@ describe("App 桌面工作台：跨平台窗口、设置、流式对话与多会
     editDialog = screen.getByRole("dialog", { name: "编辑连接配置：Anthropic 默认" });
     expect((within(editDialog).getByLabelText("API 密钥") as HTMLInputElement).value).toBe("");
     expect(within(editDialog).getByText("已存入系统钥匙串")).toBeInTheDocument();
+    expect(within(editDialog).getByLabelText("Base URL")).toBeDisabled();
+    await userEvent.click(within(editDialog).getByRole("button", { name: "取消" }));
+    expect(screen.queryByRole("dialog")).toBeNull();
 
+    // 在自定义配置弹窗中提交非法 Base URL，报错时弹窗保持打开并展示 role=alert。
+    await userEvent.click(screen.getByRole("button", { name: "新增配置" }));
+    const customDialog = screen.getByRole("dialog", { name: "新增连接配置" });
     harness.failNextSave = {
       code: "INVALID_INPUT",
       message: "baseUrl 仅允许 http:// 或 https:// 协议",
       retryable: false,
     };
-    const urlInput = within(editDialog).getByLabelText("Base URL");
-    await userEvent.clear(urlInput);
+    await userEvent.type(within(customDialog).getByLabelText("配置名称"), "自定义错误测试");
+    const urlInput = within(customDialog).getByLabelText("Base URL");
     await userEvent.type(urlInput, "file:///etc/passwd");
-    await userEvent.click(within(editDialog).getByRole("button", { name: "保存配置" }));
+    await userEvent.click(within(customDialog).getByRole("button", { name: "保存配置" }));
 
-    expect(await within(editDialog).findByRole("alert")).toHaveTextContent(
+    expect(await within(customDialog).findByRole("alert")).toHaveTextContent(
       "baseUrl 仅允许 http:// 或 https:// 协议",
     );
-    expect(within(editDialog).getByText("已存入系统钥匙串")).toBeInTheDocument();
+    expect(screen.getByRole("dialog", { name: "新增连接配置" })).toBeInTheDocument();
   });
 
   it("流式多轮对话、切设置返回保留转录、停止取消，以及新建会话保留后台流隔离且左栏显示呼吸点", async () => {
@@ -2034,8 +2090,12 @@ describe("App 桌面工作台：跨平台窗口、设置、流式对话与多会
     });
     expect(harness.saveProfileInputs[0]).toMatchObject({
       name: "Anthropic 中转",
-      protocol: "anthropic_messages",
-      baseUrl: "https://relay.example.com",
+      preset: "custom",
+      custom: {
+        protocol: "anthropic_messages",
+        baseUrl: "https://relay.example.com",
+        authMode: "api_key",
+      },
       syncedModels: ["claude-sonnet-4-5", "claude-opus-4-1"],
       customModels: ["claude-custom-fast"],
     });

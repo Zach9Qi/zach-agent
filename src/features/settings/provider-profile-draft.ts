@@ -1,11 +1,12 @@
 import type { SelectOption } from "@/lib/ui/select";
 import type {
   AuthMode,
-  OpenAiMaxTokensParam,
-  OpenAiSystemRole,
+  CustomConnectionDto,
   ProtocolKind,
+  ProviderPresetId,
   ProviderProfileDto,
   SaveProviderProfileInput,
+  SyncProviderModelsInput,
 } from "@/types/ipc-provider";
 
 export const PROTOCOL_OPTIONS: readonly SelectOption<ProtocolKind>[] = [
@@ -19,16 +20,6 @@ export const AUTH_MODE_OPTIONS: readonly SelectOption<AuthMode>[] = [
   { value: "bearer", label: "Bearer Token" },
 ];
 
-export const SYSTEM_ROLE_OPTIONS: readonly SelectOption<OpenAiSystemRole>[] = [
-  { value: "developer", label: "developer（标准）" },
-  { value: "system", label: "system（兼容网关）" },
-];
-
-export const MAX_TOKENS_OPTIONS: readonly SelectOption<OpenAiMaxTokensParam>[] = [
-  { value: "max_completion_tokens", label: "max_completion_tokens" },
-  { value: "max_tokens", label: "max_tokens" },
-];
-
 export const INCLUDE_USAGE_OPTIONS: readonly SelectOption<"on" | "off">[] = [
   { value: "on", label: "开启" },
   { value: "off", label: "关闭" },
@@ -40,12 +31,6 @@ export const PROTOCOL_SHORT_LABELS: Record<ProtocolKind, string> = {
   openai_responses: "OpenAI Responses",
 };
 
-export const PROTOCOL_DEFAULT_BASE_URL: Record<ProtocolKind, string> = {
-  anthropic_messages: "https://api.anthropic.com",
-  openai_chat_completions: "https://api.openai.com",
-  openai_responses: "https://api.openai.com",
-};
-
 export const PROVIDER_FIELD_CLASS =
   "h-8 w-60 max-w-full rounded-sm border border-border-strong bg-surface-canvas px-2.5 text-ui text-fg placeholder:text-fg-tertiary focus-visible:ring-2 focus-visible:ring-accent focus-visible:outline-none disabled:pointer-events-none disabled:opacity-50";
 
@@ -53,13 +38,13 @@ export interface ProfileDraft {
   isNew: boolean;
   id: string;
   name: string;
+  preset: ProviderPresetId;
   protocol: ProtocolKind;
   baseUrl: string;
   authMode: AuthMode;
   maxOutputTokensInput: string;
-  systemRole: OpenAiSystemRole;
-  maxTokensParam: OpenAiMaxTokensParam;
   includeUsage: boolean;
+  supportsModelListing: boolean;
   syncedModels: string[];
   customModels: string[];
   preferredModel: string | null;
@@ -157,16 +142,14 @@ export function createDraftFromProfile(
     isNew: false,
     id: profile.id,
     name: profile.name,
+    preset: profile.preset,
     protocol: profile.protocol,
     baseUrl: profile.baseUrl,
-    authMode: profile.anthropic?.authMode ?? "api_key",
+    authMode: profile.custom?.authMode ?? "api_key",
     maxOutputTokensInput:
-      profile.anthropic?.maxOutputTokens != null
-        ? String(profile.anthropic.maxOutputTokens)
-        : "",
-    systemRole: profile.openaiChat?.systemRole ?? "developer",
-    maxTokensParam: profile.openaiChat?.maxTokensParam ?? "max_completion_tokens",
-    includeUsage: profile.openaiChat?.includeUsage ?? true,
+      profile.maxOutputTokens != null ? String(profile.maxOutputTokens) : "",
+    includeUsage: profile.custom?.includeUsage ?? true,
+    supportsModelListing: profile.supportsModelListing,
     syncedModels: [...profile.syncedModels],
     customModels: [...profile.customModels],
     preferredModel: preferred,
@@ -183,13 +166,13 @@ export function createNewDraft(existingIds: readonly string[]): ProfileDraft {
     isNew: true,
     id: generateProfileId(protocol, existingIds),
     name: "",
+    preset: "custom",
     protocol,
-    baseUrl: PROTOCOL_DEFAULT_BASE_URL[protocol],
+    baseUrl: "",
     authMode: "api_key",
     maxOutputTokensInput: "",
-    systemRole: "developer",
-    maxTokensParam: "max_completion_tokens",
     includeUsage: true,
+    supportsModelListing: true,
     syncedModels: [],
     customModels: [],
     preferredModel: null,
@@ -202,12 +185,12 @@ export function applyProtocolChangeToDraft(
   prev: ProfileDraft,
   nextProtocol: ProtocolKind,
 ): ProfileDraft {
-  const wasDefaultUrl = Object.values(PROTOCOL_DEFAULT_BASE_URL).includes(prev.baseUrl.trim());
+  if (prev.preset !== "custom") {
+    return prev;
+  }
   return {
     ...prev,
     protocol: nextProtocol,
-    baseUrl:
-      prev.isNew && wasDefaultUrl ? PROTOCOL_DEFAULT_BASE_URL[nextProtocol] : prev.baseUrl,
   };
 }
 
@@ -253,6 +236,26 @@ export function applySyncedModelsToDraft(
   };
 }
 
+function buildCustomConnectionPayload(current: ProfileDraft): CustomConnectionDto {
+  return {
+    protocol: current.protocol,
+    baseUrl: current.baseUrl.trim(),
+    ...(current.protocol === "anthropic_messages" ? { authMode: current.authMode } : {}),
+    ...(current.protocol === "openai_chat_completions"
+      ? { includeUsage: current.includeUsage }
+      : {}),
+  };
+}
+
+export function buildSyncModelsPayload(current: ProfileDraft): SyncProviderModelsInput {
+  return {
+    ...(!current.isNew ? { profileId: current.id } : {}),
+    preset: current.preset,
+    ...(current.preset === "custom" ? { custom: buildCustomConnectionPayload(current) } : {}),
+    ...(current.apiKeyInput !== "" ? { apiKey: current.apiKeyInput } : {}),
+  };
+}
+
 export function buildSaveProfilePayload(
   current: ProfileDraft,
   options: { clearApiKey?: boolean; activate?: boolean; maxOutputTokens?: number | null },
@@ -273,20 +276,9 @@ export function buildSaveProfilePayload(
   return {
     id: current.id.trim(),
     name: current.name.trim(),
-    protocol: current.protocol,
-    baseUrl: current.baseUrl.trim(),
-    ...(current.protocol === "anthropic_messages"
-      ? { anthropic: { authMode: current.authMode, maxOutputTokens: parsedMaxTokens } }
-      : {}),
-    ...(current.protocol === "openai_chat_completions"
-      ? {
-          openaiChat: {
-            systemRole: current.systemRole,
-            maxTokensParam: current.maxTokensParam,
-            includeUsage: current.includeUsage,
-          },
-        }
-      : {}),
+    preset: current.preset,
+    ...(current.preset === "custom" ? { custom: buildCustomConnectionPayload(current) } : {}),
+    ...(current.protocol === "anthropic_messages" ? { maxOutputTokens: parsedMaxTokens } : {}),
     syncedModels: current.syncedModels,
     customModels: current.customModels,
     ...(!clearApiKey && current.apiKeyInput !== "" ? { apiKey: current.apiKeyInput } : {}),

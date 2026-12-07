@@ -16,10 +16,11 @@ use tauri::ipc::{Channel, InvokeResponseBody};
 
 use crate::approval::{SessionApprovalHook, build_workspace_tools_and_engine};
 use crate::dto::{
-    ApprovalDecisionDto, ChatStreamEnvelope, ChatStreamEvent, DeleteProviderProfileInput,
-    IpcErrorCode, ProtocolKindDto, ReasoningEffortDto, ResolveApprovalInput, RunFinishedOutcomeDto,
-    SaveProviderProfileInput, SendMessageInput, SetActiveModelInput, SetMaxStepsInput,
-    SetModelReasoningEffortInput, TokenUsageDto,
+    ApprovalDecisionDto, ChatStreamEnvelope, ChatStreamEvent, CustomConnectionDto,
+    DeleteProviderProfileInput, IpcErrorCode, ProtocolKindDto, ProviderPresetIdDto,
+    ReasoningEffortDto, ResolveApprovalInput, RunFinishedOutcomeDto, SaveProviderProfileInput,
+    SendMessageInput, SetActiveModelInput, SetMaxStepsInput, SetModelReasoningEffortInput,
+    TokenUsageDto,
 };
 use crate::workspace::validate_and_canonicalize_workspace_root;
 
@@ -469,10 +470,14 @@ async fn configure_active_profile(runtime: &ChatRuntime) {
         .save_provider_profile(SaveProviderProfileInput {
             id: "test-prof".into(),
             name: "测试配置".into(),
-            protocol: ProtocolKindDto::AnthropicMessages,
-            base_url: "https://api.example.invalid".into(),
-            anthropic: None,
-            openai_chat: None,
+            preset: ProviderPresetIdDto::Custom,
+            custom: Some(CustomConnectionDto {
+                protocol: ProtocolKindDto::AnthropicMessages,
+                base_url: "https://api.example.invalid".into(),
+                auth_mode: None,
+                include_usage: None,
+            }),
+            max_output_tokens: None,
             synced_models: vec!["claude-sonnet-4-5".into()],
             custom_models: vec![],
             api_key: Some(SecretString::new("sk-ant-test-secret")),
@@ -815,10 +820,9 @@ async fn persist_connection_store_keeps_five_config_ops_and_keychain_atomicity_c
         .save_provider_profile(SaveProviderProfileInput {
             id: "p1".into(),
             name: "主力".into(),
-            protocol: ProtocolKindDto::OpenAiResponses,
-            base_url: "https://api.openai.com/v1".into(),
-            anthropic: None,
-            openai_chat: None,
+            preset: ProviderPresetIdDto::Openai,
+            custom: None,
+            max_output_tokens: None,
             synced_models: vec!["gpt-5".into(), "gpt-5-mini".into()],
             custom_models: vec![],
             api_key: Some(SecretString::new("sk-saved-1")),

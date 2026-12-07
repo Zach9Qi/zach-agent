@@ -7,6 +7,7 @@ import {
   applyProtocolChangeToDraft,
   applySyncedModelsToDraft,
   buildSaveProfilePayload,
+  buildSyncModelsPayload,
   combineModels,
   createDraftFromProfile,
   createNewDraft,
@@ -16,16 +17,38 @@ import {
   removeModelFromDraft,
 } from "./provider-profile-draft";
 
-const sampleProfile: ProviderProfileDto = {
+const samplePresetProfile: ProviderProfileDto = {
   id: "ant-main",
   name: "Anthropic 官方",
+  preset: "anthropic",
   protocol: "anthropic_messages",
   baseUrl: "https://api.anthropic.com",
-  anthropic: { authMode: "api_key", maxOutputTokens: 8192 },
+  maxOutputTokens: 8192,
   syncedModels: ["claude-sonnet-4-5", "claude-haiku-3-5"],
   customModels: ["claude-haiku-3-5", "claude-custom"],
   reasoningEfforts: {},
   supportedReasoningEfforts: ["low", "medium", "high"],
+  supportsModelListing: true,
+  apiKeyConfigured: true,
+};
+
+const sampleCustomChatProfile: ProviderProfileDto = {
+  id: "chat-gw",
+  name: "自建 OpenAI Chat",
+  preset: "custom",
+  protocol: "openai_chat_completions",
+  baseUrl: "https://gateway.internal.example",
+  custom: {
+    protocol: "openai_chat_completions",
+    baseUrl: "https://gateway.internal.example",
+    includeUsage: false,
+  },
+  maxOutputTokens: null,
+  syncedModels: ["deepseek-chat"],
+  customModels: [],
+  reasoningEfforts: {},
+  supportedReasoningEfforts: ["none", "low", "medium", "high"],
+  supportsModelListing: true,
   apiKeyConfigured: true,
 };
 
@@ -57,20 +80,27 @@ describe("provider-profile-draft 纯函数", () => {
     ]);
   });
 
-  it("applyProtocolChangeToDraft 仅在新建且为默认地址时切换默认 Base URL", () => {
+  it("新建草稿固定 preset=custom 且 Base URL 初始为空；切协议不自动填充域名，编辑预设不可改协议", () => {
     const fresh = createNewDraft([]);
+    expect(fresh.preset).toBe("custom");
+    expect(fresh.baseUrl).toBe("");
+
     const switched = applyProtocolChangeToDraft(fresh, "openai_responses");
-    expect(switched.baseUrl).toBe("https://api.openai.com");
+    expect(switched.protocol).toBe("openai_responses");
+    expect(switched.baseUrl).toBe("");
 
     const customUrlNew = { ...fresh, baseUrl: "https://gateway.internal.example" };
-    expect(applyProtocolChangeToDraft(customUrlNew, "openai_chat_completions").baseUrl).toBe(
-      "https://gateway.internal.example",
-    );
+    const switchedCustom = applyProtocolChangeToDraft(customUrlNew, "openai_chat_completions");
+    expect(switchedCustom.protocol).toBe("openai_chat_completions");
+    expect(switchedCustom.baseUrl).toBe("https://gateway.internal.example");
 
-    const editing = createDraftFromProfile(sampleProfile, "ant-main", "claude-sonnet-4-5");
-    expect(applyProtocolChangeToDraft(editing, "openai_responses").baseUrl).toBe(
-      "https://api.anthropic.com",
+    const editingPreset = createDraftFromProfile(
+      samplePresetProfile,
+      "ant-main",
+      "claude-sonnet-4-5",
     );
+    expect(editingPreset.preset).toBe("anthropic");
+    expect(applyProtocolChangeToDraft(editingPreset, "openai_responses")).toBe(editingPreset);
   });
 
   it("手动增删与同步模型严格保留自定义模型并维护 preferredModel 回退", () => {
@@ -93,28 +123,62 @@ describe("provider-profile-draft 纯函数", () => {
     expect(draft.preferredModel).toBe("gpt-5");
   });
 
-  it("buildSaveProfilePayload 按协议裁剪专属字段并确保 clearApiKey 不携带明文密钥", () => {
-    const draft = {
-      ...createDraftFromProfile(sampleProfile, "ant-main", "claude-sonnet-4-5"),
+  it("buildSaveProfilePayload 与 buildSyncModelsPayload 按预设/自定义输出合规载荷且不含已删字段", () => {
+    const presetDraft = {
+      ...createDraftFromProfile(samplePresetProfile, "ant-main", "claude-sonnet-4-5"),
       apiKeyInput: "sk-ant-temp",
     };
 
-    const normal = buildSaveProfilePayload(draft, { activate: true, maxOutputTokens: 16384 });
-    expect(normal.anthropic).toEqual({ authMode: "api_key", maxOutputTokens: 16384 });
-    expect(normal.openaiChat).toBeUndefined();
-    expect(normal.apiKey).toBe("sk-ant-temp");
-    expect(normal.clearApiKey).toBeUndefined();
+    const presetPayload = buildSaveProfilePayload(presetDraft, {
+      activate: true,
+      maxOutputTokens: 16384,
+    });
+    expect(presetPayload.preset).toBe("anthropic");
+    expect(presetPayload.custom).toBeUndefined();
+    expect(presetPayload.maxOutputTokens).toBe(16384);
+    expect(presetPayload.apiKey).toBe("sk-ant-temp");
+    expect(presetPayload.clearApiKey).toBeUndefined();
 
-    const cleared = buildSaveProfilePayload(draft, { clearApiKey: true });
+    const cleared = buildSaveProfilePayload(presetDraft, { clearApiKey: true });
     expect(cleared.clearApiKey).toBe(true);
     expect(cleared.apiKey).toBeUndefined();
+
+    expect(buildSyncModelsPayload(presetDraft)).toEqual({
+      profileId: "ant-main",
+      preset: "anthropic",
+      apiKey: "sk-ant-temp",
+    });
+
+    const customChatDraft = createDraftFromProfile(
+      sampleCustomChatProfile,
+      "chat-gw",
+      "deepseek-chat",
+    );
+    const customChatPayload = buildSaveProfilePayload(customChatDraft, { activate: false });
+    expect(customChatPayload.preset).toBe("custom");
+    expect(customChatPayload.custom).toEqual({
+      protocol: "openai_chat_completions",
+      baseUrl: "https://gateway.internal.example",
+      includeUsage: false,
+    });
+    expect(customChatPayload.maxOutputTokens).toBeUndefined();
+
+    expect(buildSyncModelsPayload(customChatDraft)).toEqual({
+      profileId: "chat-gw",
+      preset: "custom",
+      custom: {
+        protocol: "openai_chat_completions",
+        baseUrl: "https://gateway.internal.example",
+        includeUsage: false,
+      },
+    });
   });
 
   it("formatProfileSummary 合并去重模型总数与激活态前缀", () => {
-    expect(formatProfileSummary(sampleProfile, "ant-main", "claude-sonnet-4-5")).toBe(
+    expect(formatProfileSummary(samplePresetProfile, "ant-main", "claude-sonnet-4-5")).toBe(
       "当前：claude-sonnet-4-5 · Anthropic · https://api.anthropic.com · 已存密钥 · 3 个模型",
     );
-    expect(formatProfileSummary(sampleProfile, "other", null)).toBe(
+    expect(formatProfileSummary(samplePresetProfile, "other", null)).toBe(
       "Anthropic · https://api.anthropic.com · 已存密钥 · 3 个模型",
     );
   });

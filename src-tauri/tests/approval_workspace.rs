@@ -21,12 +21,11 @@ use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::net::{TcpListener, TcpStream};
 use tokio::sync::Notify;
 use zach_agent_lib::{
-    AnthropicProfileOptionsDto, ApprovalDecisionDto, ApprovalRiskLevelDto, AuthModeDto,
-    CancelRunInput, ChatRuntime, ChatStreamEnvelope, ChatStreamEvent, DATABASE_FILENAME,
-    DEFAULT_MODEL, DEFAULT_PROFILE_ID, DEFAULT_PROFILE_NAME, InMemoryStorage, IpcErrorCode,
-    KeychainCredentialStore, KeychainDriver, ProtocolKindDto, ResolveApprovalInput,
-    RunFinishedOutcomeDto, SaveProviderProfileInput, SendMessageInput, SessionIdInput,
-    SetSessionWorkspaceInput,
+    ApprovalDecisionDto, ApprovalRiskLevelDto, AuthModeDto, CancelRunInput, ChatRuntime,
+    ChatStreamEnvelope, ChatStreamEvent, CustomConnectionDto, DATABASE_FILENAME, DEFAULT_MODEL,
+    DEFAULT_PROFILE_NAME, InMemoryStorage, IpcErrorCode, KeychainCredentialStore, KeychainDriver,
+    ProtocolKindDto, ProviderPresetIdDto, ResolveApprovalInput, RunFinishedOutcomeDto,
+    SaveProviderProfileInput, SendMessageInput, SessionIdInput, SetSessionWorkspaceInput,
 };
 
 #[derive(Default)]
@@ -338,15 +337,16 @@ async fn make_configured_runtime(
     }
     let rt = Arc::new(rt);
     rt.save_provider_profile(SaveProviderProfileInput {
-        id: DEFAULT_PROFILE_ID.into(),
+        id: "mock-anthropic".into(),
         name: DEFAULT_PROFILE_NAME.into(),
-        protocol: ProtocolKindDto::AnthropicMessages,
-        base_url,
-        anthropic: Some(AnthropicProfileOptionsDto {
-            auth_mode: AuthModeDto::ApiKey,
-            max_output_tokens: None,
+        preset: ProviderPresetIdDto::Custom,
+        custom: Some(CustomConnectionDto {
+            protocol: ProtocolKindDto::AnthropicMessages,
+            base_url,
+            auth_mode: Some(AuthModeDto::ApiKey),
+            include_usage: None,
         }),
-        openai_chat: None,
+        max_output_tokens: None,
         synced_models: Vec::new(),
         custom_models: vec![DEFAULT_MODEL.into()],
         api_key: Some(SecretString::new("sk-ant-t023-test-key-0001")),
@@ -767,21 +767,22 @@ async fn concurrent_sessions_colliding_tool_use_id_stale_run_id_and_always_deny_
         IpcErrorCode::RunAlreadyActive
     );
 
-    // 切换 base_url 给 S2（S1 已拿快照继续走 base_url_s1）。
+    // 切换 base_url 给 S2（S1 已拿快照继续走 base_url_s1；跨端口改源须显式传新 apiKey）。
     runtime
         .save_provider_profile(SaveProviderProfileInput {
-            id: DEFAULT_PROFILE_ID.into(),
+            id: "mock-anthropic".into(),
             name: DEFAULT_PROFILE_NAME.into(),
-            protocol: ProtocolKindDto::AnthropicMessages,
-            base_url: base_url_s2,
-            anthropic: Some(AnthropicProfileOptionsDto {
-                auth_mode: AuthModeDto::ApiKey,
-                max_output_tokens: None,
+            preset: ProviderPresetIdDto::Custom,
+            custom: Some(CustomConnectionDto {
+                protocol: ProtocolKindDto::AnthropicMessages,
+                base_url: base_url_s2,
+                auth_mode: Some(AuthModeDto::ApiKey),
+                include_usage: None,
             }),
-            openai_chat: None,
+            max_output_tokens: None,
             synced_models: Vec::new(),
             custom_models: vec![DEFAULT_MODEL.into()],
-            api_key: None,
+            api_key: Some(SecretString::new("sk-ant-t023-test-key-0002")),
             clear_api_key: false,
             activate: Some(true),
             preferred_model: Some(DEFAULT_MODEL.into()),
@@ -1678,15 +1679,16 @@ async fn workspace_bound_runtime_applies_extra_tool_metadata_and_session_always_
     );
     runtime
         .save_provider_profile(SaveProviderProfileInput {
-            id: DEFAULT_PROFILE_ID.into(),
+            id: "mock-anthropic-t047".into(),
             name: DEFAULT_PROFILE_NAME.into(),
-            protocol: ProtocolKindDto::AnthropicMessages,
-            base_url,
-            anthropic: Some(AnthropicProfileOptionsDto {
-                auth_mode: AuthModeDto::ApiKey,
-                max_output_tokens: None,
+            preset: ProviderPresetIdDto::Custom,
+            custom: Some(CustomConnectionDto {
+                protocol: ProtocolKindDto::AnthropicMessages,
+                base_url,
+                auth_mode: Some(AuthModeDto::ApiKey),
+                include_usage: None,
             }),
-            openai_chat: None,
+            max_output_tokens: None,
             synced_models: Vec::new(),
             custom_models: vec![DEFAULT_MODEL.into()],
             api_key: Some(SecretString::new("sk-ant-t047-test-key-0001")),

@@ -31,6 +31,9 @@ pub use provider_common::{MAX_MODEL_ID_CHARS, normalize_model_id};
 /// OpenAI 官方 API 默认根地址。
 pub const DEFAULT_BASE_URL: &str = "https://api.openai.com";
 
+/// OpenAI Chat Completions 默认接口路径前缀（ADR-0021 第 3 节）。
+pub const DEFAULT_API_PATH_PREFIX: &str = "/v1";
+
 /// 顶层 `system` 提示词在 `messages[0]` 中使用的角色名。
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub enum SystemRole {
@@ -56,6 +59,7 @@ pub enum MaxTokensParam {
 pub struct OpenAiChatConfig {
     pub provider_id: String,
     pub base_url: String,
+    pub api_path_prefix: String,
     pub credential_key: String,
     pub extra_headers: Vec<(String, String)>,
     pub system_role: SystemRole,
@@ -72,6 +76,7 @@ impl Default for OpenAiChatConfig {
         Self {
             provider_id: "openai-chat".to_owned(),
             base_url: DEFAULT_BASE_URL.to_owned(),
+            api_path_prefix: DEFAULT_API_PATH_PREFIX.to_owned(),
             credential_key: "openai".to_owned(),
             extra_headers: Vec::new(),
             system_role: SystemRole::Developer,
@@ -106,6 +111,7 @@ impl fmt::Debug for OpenAiChatProvider {
         f.debug_struct("OpenAiChatProvider")
             .field("provider_id", &self.config.provider_id)
             .field("base_url", &self.config.base_url)
+            .field("api_path_prefix", &self.config.api_path_prefix)
             .field("credential_key", &self.config.credential_key)
             .field("system_role", &self.config.system_role)
             .field("max_tokens_param", &self.config.max_tokens_param)
@@ -138,7 +144,7 @@ impl OpenAiChatProvider {
         }
     }
 
-    /// 拉取当前配置网关的可用模型列表（`GET {base_url}/v1/models`，含有界流读取、超时与脱敏）。
+    /// 拉取当前配置网关的可用模型列表（`GET {base_url}{api_path_prefix}/models`，含有界流读取、超时与脱敏）。
     pub async fn list_models(&self, cancel: CancelToken) -> Result<Vec<String>, CoreError> {
         self.list_models_with_timeouts(
             cancel,
@@ -159,6 +165,7 @@ impl OpenAiChatProvider {
             return Err(CoreError::Cancelled);
         }
         let base = validate_base_url_non_empty(&self.config.base_url, "OpenAI Chat Completions")?;
+        let prefix = normalize_api_path_prefix(&self.config.api_path_prefix)?;
 
         let secret = load_required_secret(
             self.credentials.as_ref(),
@@ -170,7 +177,7 @@ impl OpenAiChatProvider {
         let active_secret = active_secret_from_credential(&secret);
         drop(secret);
 
-        let endpoint = format!("{base}/v1/models");
+        let endpoint = format!("{base}{prefix}/models");
         let total_deadline = tokio::time::Instant::now() + total_timeout;
         let body = fetch_get_bounded_with_retry(
             &self.client,
@@ -219,6 +226,7 @@ impl OpenAiChatProvider {
             return Err(CoreError::Cancelled);
         }
         let base = validate_base_url_non_empty(&self.config.base_url, "OpenAI Chat Completions")?;
+        let prefix = normalize_api_path_prefix(&self.config.api_path_prefix)?;
 
         let encoded = encode_request(&request, &self.config)?;
         let body_bytes =
@@ -239,7 +247,7 @@ impl OpenAiChatProvider {
         let active_secret = active_secret_from_credential(&secret);
         drop(secret);
 
-        let endpoint = format!("{base}/v1/chat/completions");
+        let endpoint = format!("{base}{prefix}/chat/completions");
         let response = send_post_stream_with_retry(
             &self.client,
             &endpoint,
@@ -278,6 +286,28 @@ impl ModelProvider for OpenAiChatProvider {
     }
 }
 
+fn normalize_api_path_prefix(raw: &str) -> Result<&str, CoreError> {
+    if raw.chars().any(char::is_control)
+        || raw.contains('?')
+        || raw.contains('#')
+        || raw.contains('\\')
+    {
+        return Err(CoreError::InvalidInput {
+            message: "OpenAI Chat Completions 的 api_path_prefix 包含非法字符".into(),
+        });
+    }
+    let trimmed = raw.trim().trim_end_matches('/');
+    if trimmed.is_empty() {
+        return Ok("");
+    }
+    if !trimmed.starts_with('/') {
+        return Err(CoreError::InvalidInput {
+            message: "OpenAI Chat Completions 的 api_path_prefix 必须为空串或以 `/` 开头".into(),
+        });
+    }
+    Ok(trimmed)
+}
+
 fn build_headers(
     config: &OpenAiChatConfig,
     secret: &SecretString,
@@ -313,7 +343,7 @@ mod tests {
     };
     use reqwest::header::{HeaderMap, HeaderValue, RETRY_AFTER};
 
-    use super::{OpenAiChatConfig, build_headers};
+    use super::{OpenAiChatConfig, build_headers, normalize_api_path_prefix};
 
     #[test]
     fn redacts_api_keys_and_bearer_tokens_in_error_messages() {
@@ -468,5 +498,22 @@ mod tests {
         assert_eq!(backoff_delay(&retry, 2), Duration::from_millis(200));
         assert_eq!(backoff_delay(&retry, 3), Duration::from_millis(300));
         assert_eq!(backoff_delay(&retry, 20), Duration::from_millis(300));
+    }
+
+    #[test]
+    fn normalizes_and_validates_api_path_prefix() {
+        assert_eq!(normalize_api_path_prefix("").unwrap(), "");
+        assert_eq!(normalize_api_path_prefix("/").unwrap(), "");
+        assert_eq!(normalize_api_path_prefix("/v1").unwrap(), "/v1");
+        assert_eq!(normalize_api_path_prefix("/v4/").unwrap(), "/v4");
+        for bad in ["v1", "api/v1", "/v1?a=1", "/v1#frag", "/v1\\x", "/v1\n"] {
+            assert!(
+                matches!(
+                    normalize_api_path_prefix(bad),
+                    Err(CoreError::InvalidInput { .. })
+                ),
+                "应拒绝非法前缀 {bad:?}"
+            );
+        }
     }
 }

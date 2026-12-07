@@ -453,51 +453,114 @@
     "activeProfileId": "ant-main",
     "activeModel": "claude-sonnet-4-5",
     "maxSteps": 32,
+    "providerPresets": [
+      {
+        "id": "anthropic",
+        "name": "Anthropic",
+        "protocol": "anthropic_messages",
+        "baseUrl": "https://api.anthropic.com",
+        "supportsModelListing": true,
+        "defaultModels": []
+      },
+      {
+        "id": "openai",
+        "name": "OpenAI",
+        "protocol": "openai_responses",
+        "baseUrl": "https://api.openai.com",
+        "supportsModelListing": true,
+        "defaultModels": []
+      },
+      {
+        "id": "deepseek",
+        "name": "DeepSeek",
+        "protocol": "openai_chat_completions",
+        "baseUrl": "https://api.deepseek.com",
+        "supportsModelListing": true,
+        "defaultModels": []
+      },
+      {
+        "id": "openrouter",
+        "name": "OpenRouter",
+        "protocol": "openai_chat_completions",
+        "baseUrl": "https://openrouter.ai/api",
+        "supportsModelListing": true,
+        "defaultModels": []
+      },
+      {
+        "id": "moonshot",
+        "name": "Moonshot（Kimi）",
+        "protocol": "openai_chat_completions",
+        "baseUrl": "https://api.moonshot.cn",
+        "supportsModelListing": true,
+        "defaultModels": []
+      },
+      {
+        "id": "zhipu",
+        "name": "智谱",
+        "protocol": "openai_chat_completions",
+        "baseUrl": "https://open.bigmodel.cn/api/paas",
+        "supportsModelListing": false,
+        "defaultModels": ["glm-5.4"]
+      },
+      {
+        "id": "dashscope",
+        "name": "通义（DashScope）",
+        "protocol": "openai_chat_completions",
+        "baseUrl": "https://dashscope.aliyuncs.com/compatible-mode",
+        "supportsModelListing": false,
+        "defaultModels": ["qwen4-max", "qwen3.7-plus", "qwen3.8-flash"]
+      }
+    ],
     "profiles": [
       {
         "id": "ant-main",
         "name": "Anthropic 主账号",
+        "preset": "anthropic",
         "protocol": "anthropic_messages",
         "baseUrl": "https://api.anthropic.com",
-        "anthropic": {
-          "authMode": "api_key",
-          "maxOutputTokens": 8192
-        },
+        "maxOutputTokens": 8192,
         "syncedModels": ["claude-sonnet-4-5"],
         "customModels": ["claude-opus-4-1"],
         "reasoningEfforts": {
           "claude-sonnet-4-5": "high"
         },
         "supportedReasoningEfforts": ["low", "medium", "high", "xhigh", "max"],
+        "supportsModelListing": true,
         "apiKeyConfigured": true
       },
       {
         "id": "chat-relay",
         "name": "OpenAI Chat 网关",
+        "preset": "custom",
         "protocol": "openai_chat_completions",
         "baseUrl": "https://relay.example.com",
-        "openaiChat": {
-          "systemRole": "system",
-          "maxTokensParam": "max_tokens",
+        "custom": {
+          "protocol": "openai_chat_completions",
+          "baseUrl": "https://relay.example.com",
           "includeUsage": true
         },
+        "maxOutputTokens": null,
         "syncedModels": ["deepseek-chat"],
         "customModels": [],
         "reasoningEfforts": {},
         "supportedReasoningEfforts": ["none", "minimal", "low", "medium", "high", "xhigh", "max"],
+        "supportsModelListing": true,
         "apiKeyConfigured": false
       },
       {
         "id": "resp-official",
         "name": "OpenAI Responses",
+        "preset": "openai",
         "protocol": "openai_responses",
         "baseUrl": "https://api.openai.com",
+        "maxOutputTokens": null,
         "syncedModels": ["gpt-5"],
         "customModels": ["o4-mini"],
         "reasoningEfforts": {
           "gpt-5": "xhigh"
         },
         "supportedReasoningEfforts": ["none", "minimal", "low", "medium", "high", "xhigh", "max"],
+        "supportsModelListing": true,
         "apiKeyConfigured": true
       }
     ]
@@ -505,12 +568,13 @@
   "saveProviderProfileInput": {
     "id": "ant-relay",
     "name": "Anthropic 中转",
-    "protocol": "anthropic_messages",
-    "baseUrl": "https://relay.anthropic.example.com",
-    "anthropic": {
-      "authMode": "bearer",
-      "maxOutputTokens": null
+    "preset": "custom",
+    "custom": {
+      "protocol": "anthropic_messages",
+      "baseUrl": "https://relay.anthropic.example.com",
+      "authMode": "bearer"
     },
+    "maxOutputTokens": null,
     "syncedModels": ["claude-sonnet-4-5"],
     "customModels": ["claude-custom"],
     "clearApiKey": false,
@@ -542,11 +606,7 @@
   },
   "syncProviderModelsInput": {
     "profileId": "ant-main",
-    "protocol": "anthropic_messages",
-    "baseUrl": "https://api.anthropic.com",
-    "anthropic": {
-      "authMode": "api_key"
-    }
+    "preset": "anthropic"
   },
   "syncProviderModelsResult": {
     "models": ["claude-sonnet-4-5", "claude-opus-4-1"]

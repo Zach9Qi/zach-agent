@@ -1446,3 +1446,195 @@ fn runtime_and_dto_split_size_budget() {
         violations.join("\n")
     );
 }
+
+fn is_ident_byte(b: u8) -> bool {
+    b.is_ascii_alphanumeric() || b == b'_'
+}
+
+fn contains_struct_literal(masked: &str, type_name: &str) -> bool {
+    let bytes = masked.as_bytes();
+    let needle = type_name.as_bytes();
+    let mut start = 0usize;
+    while let Some(rel) = masked[start..].find(type_name) {
+        let idx = start + rel;
+        let left_ok = idx == 0 || !is_ident_byte(bytes[idx - 1]);
+        let after = idx + needle.len();
+        let right_boundary = after >= bytes.len() || !is_ident_byte(bytes[after]);
+        if left_ok && right_boundary {
+            let mut cursor = after;
+            while cursor < bytes.len() && bytes[cursor].is_ascii_whitespace() {
+                cursor += 1;
+            }
+            if cursor < bytes.len() && bytes[cursor] == b'{' {
+                return true;
+            }
+        }
+        start = after;
+    }
+    false
+}
+
+fn contains_builder_call(masked: &str, method_name: &str) -> bool {
+    let bytes = masked.as_bytes();
+    let needle = method_name.as_bytes();
+    let mut start = 0usize;
+    while let Some(rel) = masked[start..].find(method_name) {
+        let idx = start + rel;
+        let after = idx + needle.len();
+        let right_boundary = after >= bytes.len() || !is_ident_byte(bytes[after]);
+        if right_boundary {
+            let mut left = idx;
+            while left > 0 && bytes[left - 1].is_ascii_whitespace() {
+                left -= 1;
+            }
+            let has_call_prefix = (left > 0 && bytes[left - 1] == b'.')
+                || (left >= 2 && bytes[left - 2] == b':' && bytes[left - 1] == b':');
+            let mut right = after;
+            while right < bytes.len() && bytes[right].is_ascii_whitespace() {
+                right += 1;
+            }
+            if has_call_prefix && right < bytes.len() && bytes[right] == b'(' {
+                return true;
+            }
+        }
+        start = after;
+    }
+    false
+}
+
+fn check_adapter_config_builder_guard(sources: &[(&str, &str)]) -> (Vec<String>, Vec<String>) {
+    let masked_files: Vec<(String, String)> = sources
+        .iter()
+        .map(|(label, src)| {
+            let normalized = label.replace('\\', "/");
+            let stripped = strip_rust_comments_and_strings(src);
+            let (masked, _) = mask_cfg_test_items(&stripped);
+            (normalized, masked)
+        })
+        .collect();
+
+    let mut declared_builders = Vec::new();
+    let mut violations = Vec::new();
+
+    for (label, masked) in &masked_files {
+        if label == "provider_presets.rs" || label == "provider_config.rs" {
+            for line in masked.lines() {
+                if let Some(name) = fn_name_on_line(line.trim_start())
+                    && name.starts_with("to_")
+                    && name.ends_with("_config")
+                {
+                    declared_builders.push((label.clone(), name.to_owned()));
+                }
+            }
+        }
+
+        if label.starts_with("runtime/") {
+            for forbidden in [
+                "AnthropicConfig",
+                "OpenAiChatConfig",
+                "OpenAiResponsesConfig",
+            ] {
+                if contains_struct_literal(masked, forbidden) {
+                    violations.push(format!(
+                        "{label}: 禁止在 runtime/ 中直接构造 `{forbidden} {{ ... }}` 字面量，请统一调用 ResolvedConnection::to_*_config"
+                    ));
+                }
+            }
+        }
+    }
+
+    for (decl_file, builder_name) in &declared_builders {
+        let called_in_prod = masked_files
+            .iter()
+            .any(|(_, masked)| contains_builder_call(masked, builder_name));
+        if !called_in_prod {
+            violations.push(format!(
+                "{decl_file}: 适配器配置构造器 `{builder_name}` 在 src-tauri/src 生产代码中无任何调用方（死代码）"
+            ));
+        }
+    }
+
+    let names = declared_builders.into_iter().map(|(_, n)| n).collect();
+    (names, violations)
+}
+
+#[test]
+fn provider_adapter_config_builders_are_single_source_and_used() {
+    // 负向样例 1：provider_config.rs 声明了仅测试调用的死构造器必须被拦住。
+    let (_, dead_builder_violations) = check_adapter_config_builder_guard(&[
+        (
+            "provider_config.rs",
+            "pub fn to_unused_config(&self) {}\n#[cfg(test)]\nmod tests { fn t() { x.to_unused_config(); } }\n",
+        ),
+        ("runtime/profile_ops.rs", "pub fn noop() {}\n"),
+    ]);
+    assert!(
+        dead_builder_violations
+            .iter()
+            .any(|v| v.contains("to_unused_config")),
+        "负向样例：生产零调用方的 to_*_config 必须被拦住，实际={dead_builder_violations:?}"
+    );
+
+    // 负向样例 2：runtime/ 中直接手写适配器配置结构体字面量（含换行）必须被拦住。
+    let (_, direct_literal_violations) = check_adapter_config_builder_guard(&[(
+        "runtime/profile_ops.rs",
+        "pub fn bad() { let _ = OpenAiChatConfig\n { base_url: String::new() }; }\n",
+    )]);
+    assert!(
+        direct_literal_violations
+            .iter()
+            .any(|v| v.contains("OpenAiChatConfig")),
+        "负向样例：runtime/ 直接构造 OpenAiChatConfig 字面量必须被拦住，实际={direct_literal_violations:?}"
+    );
+
+    // 正向样例：注释与 #[cfg(test)] 内的字面量以及生产有调用方的 builder 不误报。
+    let (_, clean_violations) = check_adapter_config_builder_guard(&[
+        ("provider_presets.rs", "pub fn to_demo_config(&self) {}\n"),
+        (
+            "runtime/profile_ops.rs",
+            "// AnthropicConfig { comment }\npub fn ok() { resolved.to_demo_config(); }\n#[cfg(test)]\nmod tests { fn t() { let _ = AnthropicConfig { x: 1 }; } }\n",
+        ),
+    ]);
+    assert!(
+        clean_violations.is_empty(),
+        "正向样例不应误报：{clean_violations:?}"
+    );
+
+    // 真实仓库全量生产源码扫描。
+    let base = src_dir();
+    let files = rust_files(&base);
+    let loaded: Vec<(String, String)> = files
+        .iter()
+        .filter(|path| path.file_name().and_then(|s| s.to_str()) != Some("tests.rs"))
+        .map(|path| {
+            let label = path
+                .strip_prefix(&base)
+                .unwrap_or(path)
+                .display()
+                .to_string();
+            let src = std::fs::read_to_string(path).expect("读取 src-tauri 源码失败");
+            (label, src)
+        })
+        .collect();
+    let refs: Vec<(&str, &str)> = loaded
+        .iter()
+        .map(|(l, s)| (l.as_str(), s.as_str()))
+        .collect();
+
+    let (builders, violations) = check_adapter_config_builder_guard(&refs);
+    for expected in [
+        "to_anthropic_config",
+        "to_openai_chat_config",
+        "to_openai_responses_config",
+    ] {
+        assert!(
+            builders.iter().any(|name| name == expected),
+            "应声明统一适配器配置构造器 {expected}，实际={builders:?}"
+        );
+    }
+    assert!(
+        violations.is_empty(),
+        "适配器配置构造器唯一真相源守卫失败:\n{}",
+        violations.join("\n")
+    );
+}

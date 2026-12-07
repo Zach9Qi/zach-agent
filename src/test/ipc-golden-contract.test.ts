@@ -452,6 +452,16 @@ describe("双端黄金 DTO 契约对齐（共享 src/test/fixtures/session-ipc-g
     const status: RuntimeStatusDto = await getRuntimeStatus();
     expect(status).toEqual(GOLDEN.runtimeStatus);
     expect(status.maxSteps).toBe(32);
+    expect(status.providerPresets.map((preset) => preset.id)).toEqual([
+      "anthropic",
+      "openai",
+      "deepseek",
+      "openrouter",
+      "moonshot",
+      "zhipu",
+      "dashscope",
+    ]);
+    expect(status.profiles.map((p) => p.preset)).toEqual(["anthropic", "custom", "openai"]);
     expect(status.profiles.map((p) => p.protocol)).toEqual([
       "anthropic_messages",
       "openai_chat_completions",
@@ -474,7 +484,15 @@ describe("双端黄金 DTO 契约对齐（共享 src/test/fixtures/session-ipc-g
       "max",
     ]);
     expect(status.profiles[0]?.reasoningEfforts).toEqual({ "claude-sonnet-4-5": "high" });
-    expect(status.profiles[0]?.anthropic?.maxOutputTokens).toBe(8192);
+    expect(status.profiles[0]?.maxOutputTokens).toBe(8192);
+    expect(status.profiles[0]?.custom).toBeUndefined();
+    expect(status.profiles[0]?.supportsModelListing).toBe(true);
+    expect(status.profiles[1]?.custom).toEqual({
+      protocol: "openai_chat_completions",
+      baseUrl: "https://relay.example.com",
+      includeUsage: true,
+    });
+    expect(status.profiles[2]?.maxOutputTokens).toBeNull();
 
     expect(await saveProviderProfile(saveProfileSample)).toEqual(GOLDEN.runtimeStatus);
     expect(await deleteProviderProfile(deleteProfileSample)).toEqual(GOLDEN.runtimeStatus);

@@ -220,22 +220,25 @@ test.describe("桌面双栏工作台端到端冒烟路径", () => {
     });
     expect(storageSnapshot).toEqual([["zach-agent:theme", "light"]]);
 
-    // 提交非法 URL 报错时弹窗保持打开、内联展示 role=alert 且不丢失“已存入系统钥匙串”指示。
-    const urlInput = editDialog.getByLabel("Base URL");
-    await urlInput.fill("file:///etc/passwd");
-    await editDialog.getByRole("button", { name: "保存配置" }).click();
-
-    const alert = editDialog.getByRole("alert");
-    await expect(alert).toBeVisible();
-    await expect(alert).toContainText("仅允许 http:// 或 https:// 协议");
-    await expect(editDialog.getByText("已存入系统钥匙串")).toBeVisible();
-
-    // 恢复合法 URL 后测试清除密钥，弹窗保持打开并更新钥匙串状态。
-    await urlInput.fill("https://api.anthropic.com");
+    // 编辑默认预设时 Base URL 置灰显示解析值，清除密钥后弹窗保持打开并更新钥匙串状态。
+    await expect(editDialog.getByLabel("Base URL")).toBeDisabled();
     await editDialog.getByRole("button", { name: "清除密钥" }).click();
     await expect(editDialog.getByText("尚未配置密钥")).toBeVisible();
     await editDialog.getByRole("button", { name: "关闭对话框" }).click();
     await expect(editDialog).toHaveCount(0);
+
+    // 在新建自定义配置中提交非法 URL：报错时弹窗保持打开并内联展示 role=alert。
+    await page.getByRole("button", { name: "新增配置" }).click();
+    const customDialog = page.getByRole("dialog", { name: "新增连接配置" });
+    await customDialog.getByLabel("配置名称").fill("自定义非法地址测试");
+    await customDialog.getByLabel("Base URL").fill("file:///etc/passwd");
+    await customDialog.getByRole("button", { name: "保存配置" }).click();
+
+    const alert = customDialog.getByRole("alert");
+    await expect(alert).toBeVisible();
+    await expect(alert).toContainText("仅允许 http:// 或 https:// 协议");
+    await customDialog.getByRole("button", { name: "关闭对话框" }).click();
+    await expect(customDialog).toHaveCount(0);
 
     expect(await readInvokedCommands(page)).toContain("app_info");
     expect(errors.pageErrors).toEqual([]);
