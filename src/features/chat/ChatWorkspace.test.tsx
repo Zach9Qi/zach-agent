@@ -893,7 +893,7 @@ describe("ChatWorkspace 键盘交互、流式状态与安全渲染", () => {
     expect(screen.getAllByText("你好，有什么可以帮你的？")).toHaveLength(1);
   });
 
-  it("T-038 流式审批挂起期间步头已展示 model_finished 刷新的上游模型、TTFT、tok/s 与 ↑/↓ Token", () => {
+  it("T-038 流式审批挂起期间切至按步视图可查看 model_finished 刷新的上游模型、TTFT、tok/s 与 ↑/↓ Token", async () => {
     renderWorkspace({
       isStreaming: true,
       messages: [
@@ -942,6 +942,15 @@ describe("ChatWorkspace 键盘交互、流式状态与安全渲染", () => {
     });
 
     expect(screen.getByRole("status")).toHaveTextContent("等待审批");
+    // 运行中默认过程叙事流：审批卡直接可见且聚焦“拒绝”，输入舱切为审批等待态。
+    expect(screen.getByRole("button", { name: "拒绝" })).toHaveFocus();
+    expect(screen.getByLabelText("输入消息")).toHaveAttribute("placeholder", "请先处理上方审批请求");
+    const stopBtn = screen.getByRole("button", { name: "停止生成" });
+    expect(stopBtn).toHaveClass("border", "border-border-strong");
+    expect(stopBtn).not.toHaveClass("bg-ink");
+
+    // 审批挂起期间允许通过顶部轻量切换按钮切入按步视图核查模型与指标，且切换后审批卡仍锁定展开并聚焦“拒绝”。
+    await userEvent.click(screen.getByRole("button", { name: "切换为按步查看" }));
     const stepButton = screen.getByRole("button", {
       name: "第 1 步 claude-sonnet-4-5-20250929 首字 320ms 80.0 tok/s ↑1.5k ↓80",
     });
@@ -949,11 +958,6 @@ describe("ChatWorkspace 键盘交互、流式状态与安全渲染", () => {
     expect(stepButton).toHaveAttribute("aria-disabled", "true");
     expect(stepButton.querySelector(".animate-breathe")).toBeNull();
     expect(screen.getByRole("button", { name: "拒绝" })).toHaveFocus();
-    // 审批挂起期间：输入舱切换提示占位符并将停止按钮退为描边态，突出审批卡唯一实心墨黑主动作。
-    expect(screen.getByLabelText("输入消息")).toHaveAttribute("placeholder", "请先处理上方审批请求");
-    const stopBtn = screen.getByRole("button", { name: "停止生成" });
-    expect(stopBtn).toHaveClass("border", "border-border-strong");
-    expect(stopBtn).not.toHaveClass("bg-ink");
   });
 
   it("T-040 流式无步骤与首字前阶段显示“等待模型响应”，存在 Anthropic liveUsage 仅显示上行无 ↓0", () => {
@@ -1008,7 +1012,7 @@ describe("ChatWorkspace 键盘交互、流式状态与安全渲染", () => {
     expect(status.querySelector('[data-token-direction="output"]')).toBeNull();
   });
 
-  it("T-036 审批卡按 (runId, stepIndex) 精确归步嵌入、绝不跨 runId 错绑，无匹配步走同轮兜底，跨轮走 orphanApprovals", () => {
+  it("T-036 审批卡按 (runId, stepIndex) 精确归步嵌入、绝不跨 runId 错绑，无匹配步走同轮兜底，跨轮走 orphanApprovals", async () => {
     renderWorkspace({
       isStreaming: true,
       messages: [
@@ -1075,12 +1079,6 @@ describe("ChatWorkspace 键盘交互、流式状态与安全渲染", () => {
       ],
     });
 
-    const stepOld = document.querySelector('[data-timeline-step="run-1:step:0"]') as HTMLElement;
-    const stepNew = document.querySelector('[data-timeline-step="run-2:step:1"]') as HTMLElement;
-    // run-2 的 step 1 审批卡精确嵌入 run-2:step:1 内部；run-1:step:0 不得吸附 run-2 的 step 0 卡。
-    expect(stepNew.querySelector('[data-approval-card="tu-in-step"]')).not.toBeNull();
-    expect(stepOld.querySelector('[data-approval-card="tu-turn-fallback"]')).toBeNull();
-
     // 同轮无匹配步审批卡落在同 article 内、但在 StepTimeline 外；跨轮卡落在 article 外的 orphanApprovals。
     const article = document.querySelector('[data-message-role="assistant"]') as HTMLElement;
     const turnFallbackCard = article.querySelector('[data-approval-card="tu-turn-fallback"]') as HTMLElement;
@@ -1093,10 +1091,21 @@ describe("ChatWorkspace 键盘交互、流式状态与安全渲染", () => {
     expect(orphanCard.closest('[data-message-role="assistant"]')).toBeNull();
     // 全局多卡并存时，仅最新一张 pending 卡（orphanCard）获得默认焦点“拒绝”。
     expect(within(orphanCard).getByRole("button", { name: "拒绝" })).toHaveFocus();
+    // 默认过程叙事流中 tu-in-step 紧贴工具行在时间轴内渲染。
+    expect(
+      article.querySelector('[data-step-timeline] [data-approval-card="tu-in-step"]'),
+    ).not.toBeNull();
+
+    // 切入按步视图进一步验证精确归步：run-2:step:1 吸附 tu-in-step，run-1:step:0 绝不吸附 run-2 的 step 0 卡。
+    await userEvent.click(screen.getByRole("button", { name: "切换为按步查看" }));
+    const stepOld = document.querySelector('[data-timeline-step="run-1:step:0"]') as HTMLElement;
+    const stepNew = document.querySelector('[data-timeline-step="run-2:step:1"]') as HTMLElement;
+    expect(stepNew.querySelector('[data-approval-card="tu-in-step"]')).not.toBeNull();
+    expect(stepOld.querySelector('[data-approval-card="tu-turn-fallback"]')).toBeNull();
     expect(within(stepNew).getByRole("button", { name: "拒绝" })).not.toHaveFocus();
   });
 
-  it("T-036 历史 max_steps_exceeded（全部步骤均为 completed）透传 status 保持外层与末步/含错工具步展开且不铺底", () => {
+  it("T-036/T-052 历史 max_steps_exceeded（全部步骤均为 completed）透传 status 保持外层与全部步展开且不铺底", () => {
     renderWorkspace({
       messages: [
         { id: "u-max", role: "user", content: "循环排查" },
@@ -1142,7 +1151,8 @@ describe("ChatWorkspace 键盘交互、流式状态与安全渲染", () => {
 
     // 若 ChatWorkspace 未透传 status={message.status}，StepTimeline 会误按全 completed 步骤收折。
     expect(screen.getByRole("button", { name: /^已达步数上限 3 步/ })).toHaveAttribute("aria-expanded", "true");
-    expect(screen.getByRole("button", { name: "第 1 步" })).toHaveAttribute("aria-expanded", "false");
+    // T-052：终态按步回溯视图展开外层时全部步骤默认展开。
+    expect(screen.getByRole("button", { name: "第 1 步" })).toHaveAttribute("aria-expanded", "true");
     expect(screen.getByRole("button", { name: "第 2 步" })).toHaveAttribute("aria-expanded", "true");
     expect(screen.getByRole("button", { name: "第 3 步" })).toHaveAttribute("aria-expanded", "true");
     // 末步正文保留在时间轴第 3 步内，不得作为底部最终答复铺出。

@@ -1614,4 +1614,112 @@ describe("T-040 实时计时纯函数、真实 Token 聚合与 5 阶段流式文
       ),
     ).toBe("正在生成");
   });
+
+  it("T-052 applyStepEvent 记录思考瞬态起止耗时，stripLiveOutput 与 closeRunningSteps 完整剥离", () => {
+    let steps = applyStepEvent([], "run-think", { type: "step_started", stepIndex: 0 }, 1000);
+    steps = applyStepEvent(
+      steps,
+      "run-think",
+      { type: "thinking_delta", stepIndex: 0, blockIndex: 0, delta: "先分析" },
+      1200,
+    );
+    expect(steps[0]?.thinkingStartedAtMs).toBe(1200);
+    expect(steps[0]?.thinkingDurationMs).toBeUndefined();
+
+    // 后续思考增量不覆写起点。
+    steps = applyStepEvent(
+      steps,
+      "run-think",
+      { type: "thinking_delta", stepIndex: 0, blockIndex: 0, delta: "再定位" },
+      1900,
+    );
+    expect(steps[0]?.thinkingStartedAtMs).toBe(1200);
+
+    // 收到正文增量时冻结思考耗时（2500 - 1200 = 1300ms），step_finished 保留 thinkingDurationMs 供同轮过程流展示。
+    steps = applyStepEvent(
+      steps,
+      "run-think",
+      { type: "text_delta", stepIndex: 0, blockIndex: 1, delta: "开始执行" },
+      2500,
+    );
+    expect(steps[0]?.thinkingDurationMs).toBe(1300);
+
+    steps = applyStepEvent(
+      steps,
+      "run-think",
+      {
+        type: "step_finished",
+        stepIndex: 0,
+        durationMs: 1800,
+        usage: { inputTokens: 100, outputTokens: 40 },
+      },
+      2800,
+    );
+    expect(steps[0]?.thinkingDurationMs).toBe(1300);
+    expect("thinkingStartedAtMs" in (steps[0] ?? {})).toBe(false);
+
+    // stripLiveOutput 与 closeRunningSteps 必须彻底清理思考瞬态计时字段。
+    const stripped = stripLiveOutput(steps);
+    expect("thinkingStartedAtMs" in (stripped[0] ?? {})).toBe(false);
+    expect("thinkingDurationMs" in (stripped[0] ?? {})).toBe(false);
+
+    const closed = closeRunningSteps(steps, "completed");
+    expect("thinkingStartedAtMs" in (closed[0] ?? {})).toBe(false);
+    expect("thinkingDurationMs" in (closed[0] ?? {})).toBe(false);
+
+    // 思考后直接发起 tool_call_started（无前置 text_delta）：同样冻结 thinkingDurationMs。
+    let toolThink = applyStepEvent([], "run-th-tool", { type: "step_started", stepIndex: 0 }, 2000);
+    toolThink = applyStepEvent(
+      toolThink,
+      "run-th-tool",
+      { type: "thinking_delta", stepIndex: 0, blockIndex: 0, delta: "直接调工具" },
+      2100,
+    );
+    toolThink = applyStepEvent(
+      toolThink,
+      "run-th-tool",
+      {
+        type: "tool_call_started",
+        stepIndex: 0,
+        toolUseId: "tu-th",
+        toolName: "file_read",
+        arguments: { path: "README.md" },
+      },
+      2950,
+    );
+    expect(toolThink[0]?.thinkingDurationMs).toBe(850);
+
+    // 思考后仅收到 model_finished（无 text_delta 与工具）：同样冻结 thinkingDurationMs。
+    let modelThink = applyStepEvent([], "run-th-model", { type: "step_started", stepIndex: 0 }, 3000);
+    modelThink = applyStepEvent(
+      modelThink,
+      "run-th-model",
+      { type: "thinking_delta", stepIndex: 0, blockIndex: 0, delta: "仅思考完结" },
+      3200,
+    );
+    modelThink = applyStepEvent(
+      modelThink,
+      "run-th-model",
+      {
+        type: "model_finished",
+        stepIndex: 0,
+        modelDurationMs: 600,
+        usage: { inputTokens: 10, outputTokens: 5 },
+      },
+      3800,
+    );
+    expect(modelThink[0]?.thinkingDurationMs).toBe(600);
+
+    // 仅 redacted_thinking：初始化 thinkingStartedAtMs，且在 stripLiveOutput 与 closeRunningSteps 中完整剥离。
+    let redactedThink = applyStepEvent([], "run-th-red", { type: "step_started", stepIndex: 0 }, 4000);
+    redactedThink = applyStepEvent(
+      redactedThink,
+      "run-th-red",
+      { type: "redacted_thinking", stepIndex: 0, blockIndex: 0 },
+      4150,
+    );
+    expect(redactedThink[0]?.thinkingStartedAtMs).toBe(4150);
+    expect("thinkingStartedAtMs" in (stripLiveOutput(redactedThink)[0] ?? {})).toBe(false);
+    expect("thinkingStartedAtMs" in (closeRunningSteps(redactedThink, "cancelled")[0] ?? {})).toBe(false);
+  });
 });

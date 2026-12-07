@@ -1,6 +1,6 @@
 ---
 status: accepted
-updated: 2026-12-06
+updated: 2026-12-07
 ---
 
 # ADR-0017 按步聚合的 Turn 时间轴、流内审批归位与正文投影契约
@@ -56,10 +56,7 @@ updated: 2026-12-06
   - `failed` / `cancelled` / `max_steps_exceeded`：默认保持/初始展开（`open = true`），确保报错原因、已中止工具与中断前部分输出直接可见。
 - **单步容器与按步折叠**：
   - 每步显示轻量步头（`第 K 步` + 模型名 + 首字耗时/`tok/s`/上下行 Token，缺项省略；运行中右端显示 `6px` 呼吸点；详细分栏与指标口径演进见 [ADR-0018](0018-step-model-timing-and-directional-tokens.md) 第 4 节），其中 `K` 取回合展示序列 `1..N`（避免同回合重试多个 `run_id` 时出现重复 `第 1 步`）。严禁卡片套卡片、彩色左竖条、渐变或装饰阴影。
-  - 单步初始与终态收敛规则：`streaming` 期间新建步默认展开，已有后继的步状态转为 `completed` 即收起（失败/中止步与末步保持展开，手动切换过的步尊重其选择；[T-041](../../specs/T-041-smooth-compact-step-metrics.md) 演进）；状态从 `streaming` 收口至终态时，按以下规则同步未手动切换过的单步折叠态（保持同挂载实例与历史加载行为一致）：
-    - 收口至 `completed` 且总步数 `> 1` 时，将未手动切换过的单步收敛为折叠态（含 `failed` 状态或未决审批卡的步骤除外）；总步数为 `1` 时点开外层即展开该步；
-    - 收口至 `failed` / `cancelled` / `max_steps_exceeded` 时，确保未手动关闭的非 `completed` 步、含 `error`/`cancelled` 工具步及末步保持展开态；
-    - 历史加载直接按上述终态规则初始化各步折叠态；用户手动切换过的单步始终尊重其选择。
+  - 单步初始与终态收敛规则：`streaming` 默认由 [T-052](../../specs/T-052-dual-mode-chat-timeline.md) 演进为无步界的过程叙事流；用户手动切入流中按步视图时沿用 [T-041](../../specs/T-041-smooth-compact-step-metrics.md) 逐步收起策略（已有后继的 `completed` 步即时收起，运行/失败/中止/末步保持展开）。收口至任何终态（`completed` / `failed` / `cancelled` / `max_steps_exceeded`）与历史加载时，按 [T-052](../../specs/T-052-dual-mode-chat-timeline.md) 演进为默认进入按步回溯视图且展开外层后**所有步骤默认全部展开**（步内原始详情仍按需点开，用户手动切换过的单步始终尊重其选择）。
   - 只有 1 步且无工具、无推理的简单纯文本问答：完成态保留顶部单行轻量指标条（如 `已完成 1 步 · 0.8s · 120 tokens`），下方直接渲染干净助手正文；点开指标条及步头后仅见模型/停止原因/Token 明细，不重复渲染正文。
   - 为 M2 子 Agent 委托预留结构简洁性：步骤列表组件按单个 `TimelineStep` 递归单元组织，但当前不在 `TraceStepDto` 添加 `parentStepId` 或 `children` 等死字段。
 

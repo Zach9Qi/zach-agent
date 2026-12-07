@@ -152,6 +152,35 @@ export function assignApprovalsToSteps(
   return { byStepId, unmatched };
 }
 
+export interface StepToolApprovalPartition {
+  byToolUseId: Map<string, ApprovalCardItem[]>;
+  trailing: ApprovalCardItem[];
+}
+
+/** 将归属单步的审批卡按 toolUseId 挂到对应工具行，未命中任何工具行的归入步末兜底列表。 */
+export function partitionStepApprovals(
+  toolCalls: readonly TimelineToolCall[],
+  approvals: readonly ApprovalCardItem[],
+): StepToolApprovalPartition {
+  const byToolUseId = new Map<string, ApprovalCardItem[]>();
+  const matchedKeys = new Set<string>();
+  for (const card of approvals) {
+    const list = byToolUseId.get(card.toolUseId);
+    if (list) {
+      list.push(card);
+    } else {
+      byToolUseId.set(card.toolUseId, [card]);
+    }
+  }
+  for (const call of toolCalls) {
+    for (const card of byToolUseId.get(call.toolUseId) ?? []) {
+      matchedKeys.add(approvalCardKey(card));
+    }
+  }
+  const trailing = approvals.filter((card) => !matchedKeys.has(approvalCardKey(card)));
+  return { byToolUseId, trailing };
+}
+
 export type TimelineRow =
   | { kind: "reasoning"; key: string; step: TimelineStep }
   | { kind: "model"; key: string; step: TimelineStep }

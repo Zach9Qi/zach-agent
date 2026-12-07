@@ -27,11 +27,13 @@ export type TimelineStep = Omit<TraceStepDto, "toolCalls"> & {
   toolCalls: TimelineToolCall[];
   // 前端流式按块归并缓存（仅视图层，不进 IPC 契约，经 stripLiveOutput 剥离；ADR-0017 第 2 节）。
   textBlocks?: Record<number, string>;
-  // 前端流式真实增量观测与瞬态计时字段（仅视图层，不进 IPC 契约，经 stripLiveOutput 剥离；ADR-0019 第 1 节）。
+  // 前端流式真实增量观测与瞬态计时字段（仅视图层，不进 IPC 契约，经 stripLiveOutput 剥离；ADR-0019 第 1、5 节）。
   liveUsage?: PartialTokenUsageDto;
   startedAtMs?: number;
   pausedAtMs?: number;
   excludedWaitMs?: number;
+  thinkingStartedAtMs?: number;
+  thinkingDurationMs?: number;
 };
 
 export type ChatMessageStatus = "streaming" | RunFinishedOutcome;

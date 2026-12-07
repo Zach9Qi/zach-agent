@@ -1,7 +1,7 @@
-// 汇总条与按步聚合时间轴壳组件：流中展开、正常完成自动收折（尊重用户手动切换）、异常终态保持展开；
-// 外层 1px 竖向导轨无外框卡片、无阴影（patterns.md 第 4 节、ADR-0017/0019）。
+// 汇总条与双模式时间轴壳组件：运行中默认进入过程叙事流，大循环结束默认切回按步回溯视图（正常完成自动收折，
+// 点开后全步展开；异常终态保持展开）；外层展开时提供克制的“按步 / 过程”视图切换（patterns.md 第 4 节、T-052）。
 
-import { ChevronRight, Clock, ListChecks } from "lucide-react";
+import { AlignLeft, ChevronRight, Clock, ListChecks, ListTree } from "lucide-react";
 import { useId, useState } from "react";
 
 import { cn } from "@/lib/cn";
@@ -10,6 +10,7 @@ import type { TokenUsageDto } from "@/types/ipc-chat";
 import type { ApprovalDecision } from "@/types/ipc-common";
 import type { ApprovalCardItem, ChatMessageStatus, TimelineStep } from "@/types/ui-chat";
 
+import { ProcessStream } from "./ProcessStream";
 import {
   aggregateTurnTokens,
   computeTurnLiveElapsedMs,
@@ -26,6 +27,8 @@ import {
 } from "./step-timeline-metrics";
 import { StepGroup } from "./StepGroup";
 import { useLiveClock } from "./use-live-clock";
+
+export type TimelineViewMode = "process" | "steps";
 
 const NOOP_APPROVAL = () => undefined;
 
@@ -71,6 +74,18 @@ export function StepTimeline({
     steps.some((step) => (approvalsByStepId?.get(step.id) ?? []).some(isPendingApproval));
   const [outerManualOpen, setOuterManualOpen] = useState<boolean | null>(null);
   const effectiveOuterOpen = outerLockedOpen || (outerManualOpen ?? outerAutoOpen);
+
+  // 视图切换记忆绑定当前生命周期阶段（运行中 vs 终态），大循环结束自动落回终态按步回溯视图（T-052）。
+  const autoViewMode: TimelineViewMode = isRunning ? "process" : "steps";
+  const [manualView, setManualView] = useState<{
+    forRunning: boolean;
+    mode: TimelineViewMode;
+  } | null>(null);
+  const effectiveViewMode: TimelineViewMode =
+    manualView !== null && manualView.forRunning === isRunning ? manualView.mode : autoViewMode;
+  // 外层收折时隐藏切换入口保持收折胶囊零冗余；外层展开期间（含审批挂起时）允许切入按步视图核查模型与指标。
+  const showViewSwitcher = effectiveOuterOpen;
+
   const listId = useId();
 
   // 仅当存在运行中且非审批挂起的计时目标时开启 100ms 时钟，空闲/暂停/卸载零后台定时器（ADR-0019 第 2 节）。
@@ -84,6 +99,7 @@ export function StepTimeline({
       if (stepPaused) return false;
       return (
         step.startedAtMs !== undefined ||
+        step.thinkingStartedAtMs !== undefined ||
         step.toolCalls.some(
           (call) =>
             call.status === "running" && call.startedAtMs !== undefined && call.pausedAtMs === undefined,
@@ -96,6 +112,11 @@ export function StepTimeline({
     // 存在 pending/submitting 审批卡锁定展开期间，忽略折叠点击以免篡改手动记忆态（ADR-0017 第 4 节）。
     if (outerLockedOpen) return;
     setOuterManualOpen(!(outerManualOpen ?? outerAutoOpen));
+  }
+
+  function handleViewToggle() {
+    const nextMode: TimelineViewMode = effectiveViewMode === "process" ? "steps" : "process";
+    setManualView(nextMode === autoViewMode ? null : { forRunning: isRunning, mode: nextMode });
   }
 
   const summaryDurationMs = isRunning
@@ -118,76 +139,113 @@ export function StepTimeline({
     (summaryTokens.inputTokens !== undefined || summaryTokens.outputTokens !== undefined);
 
   return (
-    <div data-step-timeline>
-      {/* status 不支持从内容取名：放在按钮内部会让 Chromium 算出空的按钮名称，所以包在按钮外层 */}
-      <div role={isRunning ? "status" : undefined} className="flex">
-        <button
-          type="button"
-          aria-expanded={effectiveOuterOpen}
-          aria-disabled={outerLockedOpen || undefined}
-          aria-controls={listId}
-          onClick={handleOuterToggle}
-          className={cn(
-            outerLockedOpen
-              ? `${ROW_BUTTON_BASE_CLASS} cursor-default`
-              : `${ROW_BUTTON_CLASS} hover:text-fg`,
-            "-mx-2 min-h-8 w-auto max-w-full flex-wrap gap-x-2 gap-y-1 py-1 text-ui text-fg-secondary",
-          )}
-        >
-          <span className="inline-flex min-w-0 max-w-full items-center gap-2">
-            {isRunning ? (
-              <BreathingDot />
-            ) : (
-              <ListChecks size={14} strokeWidth={1.6} aria-hidden className="shrink-0" />
+    <div data-step-timeline data-timeline-view={effectiveViewMode}>
+      <div data-timeline-header className="flex items-start justify-between gap-2">
+        {/* status 不支持从内容取名：放在按钮外层，避免 Chromium 算出空的按钮名称 */}
+        <div role={isRunning ? "status" : undefined} className="flex min-w-0 flex-1">
+          <button
+            type="button"
+            aria-expanded={effectiveOuterOpen}
+            aria-disabled={outerLockedOpen || undefined}
+            aria-controls={listId}
+            onClick={handleOuterToggle}
+            className={cn(
+              outerLockedOpen
+                ? `${ROW_BUTTON_BASE_CLASS} cursor-default`
+                : `${ROW_BUTTON_CLASS} hover:text-fg`,
+              "-mx-2 min-h-8 w-auto max-w-full flex-wrap gap-x-2 gap-y-1 py-1 text-ui text-fg-secondary",
             )}
-            <span className="min-w-0 truncate tabular-nums" title={summary}>
-              {summary}
-            </span>
-          </span>
-          {summaryDurationText && " "}
-          {summaryDurationText && (
-            <span data-summary-duration data-metric-group="duration" className={MICRO_GROUP_CLASS}>
-              <Clock size={12} strokeWidth={1.6} aria-hidden className="shrink-0 text-fg-secondary" />
-              <span className="font-medium text-fg">{summaryDurationText}</span>
-            </span>
-          )}
-          {hasSummaryTokens && summaryTokens && " "}
-          {hasSummaryTokens && summaryTokens && (
-            <TokenMicroGroup tokens={summaryTokens} dataAttr="summary" live={isRunning} />
-          )}
-          {!outerLockedOpen && (
-            <ChevronRight
-              size={14}
-              strokeWidth={1.6}
-              aria-hidden
-              className={cn(
-                "shrink-0 transition-transform duration-180 ease-apple",
-                effectiveOuterOpen && "rotate-90",
+          >
+            <span className="inline-flex min-w-0 max-w-full items-center gap-2">
+              {isRunning ? (
+                <BreathingDot />
+              ) : (
+                <ListChecks size={14} strokeWidth={1.6} aria-hidden className="shrink-0" />
               )}
-            />
-          )}
-        </button>
+              <span className="min-w-0 truncate tabular-nums" title={summary}>
+                {summary}
+              </span>
+            </span>
+            {summaryDurationText && " "}
+            {summaryDurationText && (
+              <span data-summary-duration data-metric-group="duration" className={MICRO_GROUP_CLASS}>
+                <Clock size={12} strokeWidth={1.6} aria-hidden className="shrink-0 text-fg-secondary" />
+                <span className="font-medium text-fg">{summaryDurationText}</span>
+              </span>
+            )}
+            {hasSummaryTokens && summaryTokens && " "}
+            {hasSummaryTokens && summaryTokens && (
+              <TokenMicroGroup tokens={summaryTokens} dataAttr="summary" live={isRunning} />
+            )}
+            {!outerLockedOpen && (
+              <ChevronRight
+                size={14}
+                strokeWidth={1.6}
+                aria-hidden
+                className={cn(
+                  "shrink-0 transition-transform duration-180 ease-apple",
+                  effectiveOuterOpen && "rotate-90",
+                )}
+              />
+            )}
+          </button>
+        </div>
+        {showViewSwitcher && (
+          <button
+            type="button"
+            data-timeline-view-toggle
+            aria-label={effectiveViewMode === "process" ? "切换为按步查看" : "切换为过程视图"}
+            title={effectiveViewMode === "process" ? "切换为按步回溯视图" : "切换为过程叙事视图"}
+            onClick={handleViewToggle}
+            className="inline-flex h-8 shrink-0 items-center gap-1 rounded-sm px-2 text-meta text-fg-secondary transition-colors duration-140 ease-apple hover:bg-fill-hover hover:text-fg focus-visible:ring-2 focus-visible:ring-accent focus-visible:outline-none"
+          >
+            {effectiveViewMode === "process" ? (
+              <>
+                <ListTree size={12} strokeWidth={1.6} aria-hidden className="shrink-0" />
+                <span>按步</span>
+              </>
+            ) : (
+              <>
+                <AlignLeft size={12} strokeWidth={1.6} aria-hidden className="shrink-0" />
+                <span>过程</span>
+              </>
+            )}
+          </button>
+        )}
       </div>
       <Collapse open={effectiveOuterOpen} id={listId}>
-        <ol aria-label="执行步骤" className="mt-1 ml-1.5 space-y-1 border-l border-hairline py-0.5 pl-2">
-          {steps.map((step, index) => (
-            <StepGroup
-              key={step.id}
-              step={step}
-              displayIndex={index + 1}
-              totalSteps={steps.length}
-              isLastStep={index === steps.length - 1}
-              turnStatus={effectiveStatus}
-              nowMs={nowMs}
-              outerOpen={effectiveOuterOpen}
-              hideText={closingStepId === step.id}
-              workspaceRoot={workspaceRoot}
-              approvals={approvalsByStepId?.get(step.id) ?? []}
-              latestPendingApprovalKey={latestPendingApprovalKey}
-              onResolveApproval={onResolveApproval}
-            />
-          ))}
-        </ol>
+        {effectiveViewMode === "process" ? (
+          <ProcessStream
+            steps={steps}
+            isRunning={isRunning}
+            nowMs={nowMs}
+            outerOpen={effectiveOuterOpen}
+            closingStepId={closingStepId}
+            workspaceRoot={workspaceRoot}
+            approvalsByStepId={approvalsByStepId}
+            latestPendingApprovalKey={latestPendingApprovalKey}
+            onResolveApproval={onResolveApproval}
+          />
+        ) : (
+          <ol aria-label="执行步骤" className="mt-1 ml-1.5 space-y-1 border-l border-hairline py-0.5 pl-2">
+            {steps.map((step, index) => (
+              <StepGroup
+                key={step.id}
+                step={step}
+                displayIndex={index + 1}
+                isLastStep={index === steps.length - 1}
+                turnStatus={effectiveStatus}
+                nowMs={nowMs}
+                outerOpen={effectiveOuterOpen}
+                hideText={closingStepId === step.id}
+                workspaceRoot={workspaceRoot}
+                approvals={approvalsByStepId?.get(step.id) ?? []}
+                latestPendingApprovalKey={latestPendingApprovalKey}
+                onResolveApproval={onResolveApproval}
+              />
+            ))}
+          </ol>
+        )}
       </Collapse>
     </div>
   );
