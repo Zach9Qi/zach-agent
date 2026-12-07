@@ -5,6 +5,8 @@ updated: 2026-12-03
 
 # ADR-0013 多配置三协议连接、模型同步与持久化安全策略契约
 
+> 部分取代：第 2 节的协议专属选项挂载、`connection.json` 中 Profile 形状与默认配置，第 4 节的 `ProviderProfileDto` / `RuntimeStatusDto` / `SaveProviderProfileInput` / `SyncProviderModelsInput` 形状与命令数（18 → 19），由 [ADR-0021](0021-provider-presets-and-connection-simplification.md) 取代。`sync_provider_models` 密钥安全边界、钥匙串账户名 `provider-profile:<id>`、`send_message` 单次快照与第 1、3 节不变。
+
 ## 背景
 
 [M1 执行计划](../../exec-plans/active/M1-desktop-assistant.md) 已完成内核循环（`T-009`）、三协议流式适配（`T-010`/`T-014`/`T-015`）、SQLite 存储（`T-016`～`T-019`、`T-021`/`T-026`）、审批引擎与内置沙箱闭环（`T-020`、`T-022`、`T-023`、`T-027`）。[T-024](../../specs/T-024-settings-multi-profile-and-policy.md) 需将单配置 Anthropic 连接与硬编码默认策略演进为：三协议任意多连接配置（Profile）与独立钥匙串隔离、`/v1/models` 模型同步与自定义模型并存、对话输入舱模型快速切换，以及跨重启 `policy.json` 持久化安全策略配置。本决策演进 [ADR-0009](0009-approval-policy-and-workspace-boundary.md)、[ADR-0010](0010-tauri-ipc-streaming-and-window-shell.md) 与 [ADR-0012](0012-builtin-tools-session-workspace-and-in-stream-approval.md)，不修改 `crates/agent-core/` 与 SQLite Schema v3。

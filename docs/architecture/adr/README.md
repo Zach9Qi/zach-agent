@@ -21,7 +21,7 @@ updated: 2026-12-06
 | [0010](0010-tauri-ipc-streaming-and-window-shell.md) | Tauri IPC 事件流、运行生命周期、密钥边界与跨平台窗口契约 | accepted |
 | [0011](0011-sqlite-persistence-and-trace-timeline-contract.md) | 会话持久化、Trace 全链路与步骤时间轴契约 | accepted |
 | [0012](0012-builtin-tools-session-workspace-and-in-stream-approval.md) | 内置工具沙箱、按会话工作区与流内审批闭环契约 | accepted |
-| [0013](0013-multi-profile-providers-and-persistent-policy.md) | 多配置三协议连接、模型同步与持久化安全策略契约 | accepted |
+| [0013](0013-multi-profile-providers-and-persistent-policy.md) | 多配置三协议连接、模型同步与持久化安全策略契约 | accepted（第 2、4 节连接配置形状部分被 0021 取代） |
 | [0014](0014-reasoning-effort-and-unbounded-steps.md) | 按模型推理强度与默认不设上限的执行步数契约 | accepted |
 | [0015](0015-streaming-tool-output-channel.md) | 工具执行期增量输出通道契约（演进 0007、0011、0012） | accepted |
 | [0016](0016-harness-v3.md) | harness v3：轻量化设计总纲 | accepted |
@@ -29,3 +29,4 @@ updated: 2026-12-06
 | [0018](0018-step-model-timing-and-directional-tokens.md) | 单步模型名、首字/模型计时、ModelFinished 流事件与上下行 Token 契约（演进 0007、0008、0010、0011、0017） | accepted |
 | [0019](0019-live-model-progress-and-structured-step-metrics-ui.md) | 实时模型进度流事件与全链路动态计时、结构化步指标 UI 契约（演进 0010、0015、0017、0018） | accepted |
 | [0020](0020-architecture-boundaries-and-primitives-extraction.md) | 全仓架构边界重组、公共原语下沉与模块化拆分契约 | accepted |
+| [0021](0021-provider-presets-and-connection-simplification.md) | 服务商预设注册表、兼容选项收敛与保存后模型同步契约（部分取代 0013） | proposed |
