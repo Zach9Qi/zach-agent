@@ -1,15 +1,13 @@
-//! 非敏感多配置连接管理与原子落盘（`connection.json`，契约见 ADR-0013 第 2 节）。
+//! 非敏感多配置服务商连接管理与原子落盘（`providers.json`，契约见 ADR-0021 第 1 节与 ADR-0013 第 2 节）。
 //!
 //! 约束：
-//! - 本模块结构体与落盘 JSON 严禁包含任何 API 密钥或凭据字段；
-//! - 首个正式版本前不做旧单配置格式迁移或兼容层：解析或一致性校验失败直接回退默认配置；
-//! - 写入时在同一父目录创建唯一临时文件、刷盘后关闭句柄再 `rename` 原子替换（兼容 Windows 文件锁）。
+//! - 本模块结构体与落盘 JSON 严禁包含任何 API 密钥或凭据字段，也不再包含通用运行偏好（`maxSteps` 已拆入 `settings.json`）；
+//! - 首个正式版本前不做旧配置文件格式迁移或兼容层：解析或一致性校验失败直接回退默认配置；
+//! - 写入时复用意图明确的同目录原子写原语 `config_store::write_json_atomic`。
 
 use std::collections::{BTreeMap, HashSet};
-use std::fs::{self, OpenOptions};
-use std::io::Write;
-use std::path::{Path, PathBuf};
-use std::sync::atomic::{AtomicU64, Ordering};
+use std::fs;
+use std::path::Path;
 
 use agent_core::{ProtocolKind, ReasoningEffort};
 use provider_anthropic::AnthropicConfig;
@@ -17,13 +15,14 @@ use provider_openai_chat::OpenAiChatConfig;
 use provider_openai_responses::OpenAiResponsesConfig;
 use serde::{Deserialize, Serialize};
 
+use crate::config_store::{PROVIDERS_CONFIG_FILENAME, write_json_atomic};
 use crate::dto::{
     AnthropicProfileOptionsDto, IpcError, OpenAiChatProfileOptionsDto, ProtocolKindDto,
     ProviderProfileDto, ReasoningEffortDto,
 };
 
-/// 默认连接配置 ID。
-pub const DEFAULT_PROFILE_ID: &str = "anthropic-default";
+/// 默认连接配置 ID（ADR-0021 第 1 节：改名以阻断继承旧 `provider-profile:anthropic-default` 钥匙串条目）。
+pub const DEFAULT_PROFILE_ID: &str = "anthropic";
 
 /// 默认连接配置名称。
 pub const DEFAULT_PROFILE_NAME: &str = "Anthropic";
@@ -40,20 +39,11 @@ pub const MAX_PROFILE_ID_BYTES: usize = 64;
 /// Profile 展示名称最大字符数。
 pub const MAX_PROFILE_NAME_CHARS: usize = 80;
 
-/// 单轮最大执行步数允许最小值（ADR-0014 决策 7）。
-pub const MIN_MAX_STEPS: u32 = 1;
-
-/// 单轮最大执行步数允许最大值（ADR-0014 决策 7）。
-pub const MAX_MAX_STEPS: u32 = 1_000;
-
 /// Anthropic 单次输出上限允许最小值（ADR-0014 决策 8）。
 pub const MIN_MAX_OUTPUT_TOKENS: u32 = 1;
 
 /// Anthropic 单次输出上限允许最大值（ADR-0014 决策 8）。
 pub const MAX_MAX_OUTPUT_TOKENS: u32 = 1_000_000;
-
-/// 非敏感连接配置文件名（存放于 `app_config_dir` 下）。
-pub const CONNECTION_CONFIG_FILENAME: &str = "connection.json";
 
 /// 返回指定 Profile 在系统钥匙串中使用的隔离账户名（`provider-profile:<id>`）。
 #[must_use]
@@ -61,7 +51,7 @@ pub fn profile_credential_key(profile_id: &str) -> String {
     format!("provider-profile:{profile_id}")
 }
 
-/// 落盘至 `connection.json` 的单条非敏感连接配置。
+/// 落盘至 `providers.json` 的单条非敏感连接配置。
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct ProviderProfileConfig {
@@ -179,18 +169,16 @@ impl ProviderProfileConfig {
     }
 }
 
-/// 落盘至 `connection.json` 的多配置存储根结构。
+/// 落盘至 `providers.json` 的多配置服务商存储根结构。
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
-pub struct ConnectionStoreConfig {
+pub struct ProviderStoreConfig {
     pub active_profile_id: Option<String>,
     pub active_model: Option<String>,
     pub profiles: Vec<ProviderProfileConfig>,
-    #[serde(default)]
-    pub max_steps: Option<u32>,
 }
 
-impl Default for ConnectionStoreConfig {
+impl Default for ProviderStoreConfig {
     fn default() -> Self {
         let default_profile = ProviderProfileConfig {
             id: DEFAULT_PROFILE_ID.to_owned(),
@@ -207,12 +195,11 @@ impl Default for ConnectionStoreConfig {
             active_profile_id: Some(DEFAULT_PROFILE_ID.to_owned()),
             active_model: Some(DEFAULT_MODEL.to_owned()),
             profiles: vec![default_profile],
-            max_steps: None,
         }
     }
 }
 
-impl ConnectionStoreConfig {
+impl ProviderStoreConfig {
     /// 按 `profile_id` 查找配置。
     #[must_use]
     pub fn find_profile(&self, profile_id: &str) -> Option<&ProviderProfileConfig> {
@@ -290,17 +277,6 @@ pub fn validate_model_list(raw: &[String]) -> Result<Vec<String>, IpcError> {
         }
     }
     Ok(out)
-}
-
-/// 校验全局单轮最大执行步数：`None` 表示不设上限，非空时必须在 `1..=1000` 内（ADR-0014 决策 7）。
-pub fn validate_max_steps(raw: Option<u32>) -> Result<Option<u32>, IpcError> {
-    match raw {
-        None => Ok(None),
-        Some(v) if (MIN_MAX_STEPS..=MAX_MAX_STEPS).contains(&v) => Ok(Some(v)),
-        Some(v) => Err(IpcError::invalid_input(format!(
-            "单轮最大步数须在 {MIN_MAX_STEPS} 到 {MAX_MAX_STEPS} 之间，当前为 {v}"
-        ))),
-    }
 }
 
 /// 校验 Anthropic 可选最大输出 Token：`None` 表示按档位默认，非空时必须在 `1..=1_000_000` 内（ADR-0014 决策 8）。
@@ -480,11 +456,10 @@ pub fn validate_provider_profile(
     })
 }
 
-/// 校验完整 `ConnectionStoreConfig` 跨字段不变量并返回归一化副本。
-pub fn validate_connection_store_config(
-    config: &ConnectionStoreConfig,
-) -> Result<ConnectionStoreConfig, IpcError> {
-    let max_steps = validate_max_steps(config.max_steps)?;
+/// 校验完整 `ProviderStoreConfig` 跨字段不变量并返回归一化副本。
+pub fn validate_provider_store_config(
+    config: &ProviderStoreConfig,
+) -> Result<ProviderStoreConfig, IpcError> {
     let mut profiles = Vec::with_capacity(config.profiles.len());
     let mut seen_ids = HashSet::with_capacity(config.profiles.len());
     for raw_profile in &config.profiles {
@@ -529,21 +504,15 @@ pub fn validate_connection_store_config(
         }
     };
 
-    Ok(ConnectionStoreConfig {
+    Ok(ProviderStoreConfig {
         active_profile_id,
         active_model,
         profiles,
-        max_steps,
     })
 }
 
 /// 在磁盘加载路径清理越界的可选上限字段（重置为 `None`），防止仅因取值越界触发整文件回退（ADR-0014 决策 6）。
-fn sanitize_loaded_store_bounds(store: &mut ConnectionStoreConfig) {
-    if let Some(steps) = store.max_steps
-        && !(MIN_MAX_STEPS..=MAX_MAX_STEPS).contains(&steps)
-    {
-        store.max_steps = None;
-    }
+fn sanitize_loaded_store_bounds(store: &mut ProviderStoreConfig) {
     for profile in &mut store.profiles {
         if let Some(ref mut anthropic) = profile.anthropic
             && let Some(limit) = anthropic.max_output_tokens
@@ -554,99 +523,31 @@ fn sanitize_loaded_store_bounds(store: &mut ConnectionStoreConfig) {
     }
 }
 
-/// 从磁盘加载 `connection.json`；文件不存在、损坏或不符合核心跨字段不变量时回退默认配置。
+/// 从磁盘加载 `providers.json`；文件不存在、损坏、含未知字段（含旧 `maxSteps`）或不符合核心跨字段不变量时回退默认配置。
 ///
-/// 无效的 `reasoningEfforts` 条目在内存中丢弃，越界的 `maxSteps`/`maxOutputTokens` 重置为 `None`，
+/// 无效的 `reasoningEfforts` 条目在内存中丢弃，越界的 `maxOutputTokens` 重置为 `None`，
 /// 不触发整文件回退（ADR-0014 决策 6）。
 #[must_use]
-pub fn load_connection_store_or_default(path: &Path) -> ConnectionStoreConfig {
+pub fn load_provider_store_or_default(path: &Path) -> ProviderStoreConfig {
     let Ok(text) = fs::read_to_string(path) else {
-        return ConnectionStoreConfig::default();
+        return ProviderStoreConfig::default();
     };
-    let Ok(mut parsed) = serde_json::from_str::<ConnectionStoreConfig>(&text) else {
-        return ConnectionStoreConfig::default();
+    let Ok(mut parsed) = serde_json::from_str::<ProviderStoreConfig>(&text) else {
+        return ProviderStoreConfig::default();
     };
     sanitize_loaded_store_bounds(&mut parsed);
-    validate_connection_store_config(&parsed).unwrap_or_default()
+    validate_provider_store_config(&parsed).unwrap_or_default()
 }
 
-/// 在目标文件同一父目录下写临时文件、刷盘后 `rename` 原子替换 `connection.json`。
-pub fn save_connection_store_atomic(
+/// 在目标文件同一父目录下写临时文件、刷盘后 `rename` 原子替换 `providers.json`。
+pub fn save_provider_store_atomic(
     path: &Path,
-    config: &ConnectionStoreConfig,
+    config: &ProviderStoreConfig,
 ) -> Result<(), IpcError> {
-    let validated = validate_connection_store_config(config)?;
+    let validated = validate_provider_store_config(config)?;
     let payload = serde_json::to_vec_pretty(&validated)
-        .map_err(|err| IpcError::internal_error(format!("序列化连接配置失败：{err}")))?;
-    write_json_atomic(path, CONNECTION_CONFIG_FILENAME, &payload)
-}
-
-/// 通用的同目录临时文件写 + `sync_all` + 关闭句柄 + `rename` 原子替换写入。
-pub(crate) fn write_json_atomic(
-    path: &Path,
-    file_label: &str,
-    payload: &[u8],
-) -> Result<(), IpcError> {
-    let parent = path
-        .parent()
-        .filter(|p| !p.as_os_str().is_empty())
-        .unwrap_or_else(|| Path::new("."));
-    fs::create_dir_all(parent).map_err(|err| {
-        IpcError::storage_error(format!("创建配置目录 `{}` 失败：{err}", parent.display()))
-    })?;
-
-    let (tmp_path, mut tmp_file) = create_unique_temp_file(parent, file_label)?;
-    let write_res = (|| -> std::io::Result<()> {
-        tmp_file.write_all(payload)?;
-        tmp_file.write_all(b"\n")?;
-        tmp_file.sync_all()?;
-        Ok(())
-    })();
-    // Windows 上 rename 目标前必须先关闭临时文件句柄，否则会触发共享冲突。
-    drop(tmp_file);
-
-    if let Err(err) = write_res {
-        let _ = fs::remove_file(&tmp_path);
-        return Err(IpcError::storage_error(format!(
-            "写入 {file_label} 临时文件失败：{err}"
-        )));
-    }
-
-    if let Err(err) = fs::rename(&tmp_path, path) {
-        let _ = fs::remove_file(&tmp_path);
-        return Err(IpcError::storage_error(format!(
-            "原子替换 {file_label} 失败：{err}"
-        )));
-    }
-    Ok(())
-}
-
-fn create_unique_temp_file(
-    parent: &Path,
-    file_label: &str,
-) -> Result<(PathBuf, fs::File), IpcError> {
-    static TMP_COUNTER: AtomicU64 = AtomicU64::new(0);
-    let pid = std::process::id();
-    for _ in 0..64 {
-        let seq = TMP_COUNTER.fetch_add(1, Ordering::Relaxed);
-        let candidate = parent.join(format!(".{file_label}.tmp.{pid}.{seq}"));
-        match OpenOptions::new()
-            .write(true)
-            .create_new(true)
-            .open(&candidate)
-        {
-            Ok(file) => return Ok((candidate, file)),
-            Err(err) if err.kind() == std::io::ErrorKind::AlreadyExists => continue,
-            Err(err) => {
-                return Err(IpcError::storage_error(format!(
-                    "创建 {file_label} 临时文件失败：{err}"
-                )));
-            }
-        }
-    }
-    Err(IpcError::storage_error(format!(
-        "创建 {file_label} 临时文件重试次数超限"
-    )))
+        .map_err(|err| IpcError::internal_error(format!("序列化服务商配置失败：{err}")))?;
+    write_json_atomic(path, PROVIDERS_CONFIG_FILENAME, &payload)
 }
 
 #[cfg(test)]
@@ -764,49 +665,78 @@ mod tests {
     }
 
     #[test]
-    fn enforces_store_cross_field_invariants_and_falls_back_on_legacy_or_corrupt_json() {
+    fn default_provider_store_uses_anthropic_profile_id() {
+        assert_eq!(DEFAULT_PROFILE_ID, "anthropic");
+        let default_store = ProviderStoreConfig::default();
+        assert_eq!(
+            default_store.active_profile_id.as_deref(),
+            Some("anthropic")
+        );
+        assert_eq!(default_store.active_model.as_deref(), Some(DEFAULT_MODEL));
+        assert_eq!(default_store.profiles.len(), 1);
+        assert_eq!(default_store.profiles[0].id, "anthropic");
+    }
+
+    #[test]
+    fn enforces_store_cross_field_invariants_and_falls_back_on_legacy_max_steps_or_corrupt_json() {
         let dir =
             std::env::temp_dir().join(format!("zach-agent-config-unit-{}", std::process::id()));
-        let path = dir.join("deep").join("connection.json");
+        let path = dir.join("deep").join("providers.json");
         let _ = fs::remove_dir_all(&dir);
 
-        // 旧单配置 JSON 解析不匹配，自动回退默认配置（不做兼容迁移）。
+        // 旧单配置 JSON、语法损坏 JSON、含未知字段 maxSteps 的 JSON 均回退默认配置（不做兼容迁移）。
         fs::create_dir_all(path.parent().unwrap()).unwrap();
-        fs::write(
-            &path,
+        for invalid_raw in [
             r#"{"provider":"anthropic","model":"claude-sonnet-4-5","baseUrl":"https://api.anthropic.com","authMode":"api_key"}"#,
-        )
-        .unwrap();
-        assert_eq!(
-            load_connection_store_or_default(&path),
-            ConnectionStoreConfig::default()
-        );
+            "{ not valid json",
+            r#"{
+              "activeProfileId": "p1",
+              "activeModel": "claude-sonnet-4-5",
+              "maxSteps": 25,
+              "profiles": [
+                {
+                  "id": "p1",
+                  "name": "含旧 maxSteps 键",
+                  "protocol": "anthropic_messages",
+                  "baseUrl": "https://api.anthropic.com",
+                  "anthropic": { "authMode": "api_key" },
+                  "syncedModels": ["claude-sonnet-4-5"],
+                  "customModels": []
+                }
+              ]
+            }"#,
+        ] {
+            fs::write(&path, invalid_raw).unwrap();
+            assert_eq!(
+                load_provider_store_or_default(&path),
+                ProviderStoreConfig::default(),
+                "非法或含未知字段的 providers.json 必须整文件回退默认"
+            );
+        }
 
         // 跨字段不变量：悬空 activeProfileId、activeProfileId=None 但 activeModel!=None、模型不属于该配置均应拒登。
-        let bad_store = ConnectionStoreConfig {
+        let bad_store = ProviderStoreConfig {
             active_profile_id: None,
             ..Default::default()
         };
         assert_eq!(
-            validate_connection_store_config(&bad_store)
-                .unwrap_err()
-                .code,
+            validate_provider_store_config(&bad_store).unwrap_err().code,
             IpcErrorCode::InvalidInput
         );
 
-        let ghost_model = ConnectionStoreConfig {
+        let ghost_model = ProviderStoreConfig {
             active_model: Some("nonexistent-model".into()),
             ..Default::default()
         };
         assert_eq!(
-            validate_connection_store_config(&ghost_model)
+            validate_provider_store_config(&ghost_model)
                 .unwrap_err()
                 .code,
             IpcErrorCode::InvalidInput
         );
 
-        // 多配置原子落盘与重读。
-        let multi = ConnectionStoreConfig {
+        // 多配置原子落盘与重读；落盘 JSON 不含 maxSteps 且同目录无残留临时文件。
+        let multi = ProviderStoreConfig {
             active_profile_id: Some("chat-relay".into()),
             active_model: Some("deepseek-chat".into()),
             profiles: vec![
@@ -846,16 +776,21 @@ mod tests {
                     )]),
                 },
             ],
-            max_steps: Some(25),
         };
-        save_connection_store_atomic(&path, &multi).unwrap();
-        assert_eq!(load_connection_store_or_default(&path), multi);
+        save_provider_store_atomic(&path, &multi).unwrap();
+        let disk_val: serde_json::Value =
+            serde_json::from_str(&fs::read_to_string(&path).unwrap()).unwrap();
+        assert!(
+            disk_val.get("maxSteps").is_none(),
+            "providers.json 不得包含 maxSteps 键"
+        );
+        assert_eq!(load_provider_store_or_default(&path), multi);
 
         let names: Vec<String> = fs::read_dir(path.parent().unwrap())
             .unwrap()
             .map(|e| e.unwrap().file_name().to_string_lossy().into_owned())
             .collect();
-        assert_eq!(names, vec!["connection.json"]);
+        assert_eq!(names, vec!["providers.json"]);
         let _ = fs::remove_dir_all(&dir);
     }
 
@@ -864,11 +799,11 @@ mod tests {
      {
         let dir =
             std::env::temp_dir().join(format!("zach-agent-config-sanitize-{}", std::process::id()));
-        let path = dir.join("connection.json");
+        let path = dir.join("providers.json");
         let _ = fs::remove_dir_all(&dir);
         fs::create_dir_all(&dir).unwrap();
 
-        // 1. 缺少 reasoningEfforts / maxSteps / maxOutputTokens 的旧多配置 JSON 正常读入为空表与 null。
+        // 1. 缺少 reasoningEfforts / maxOutputTokens 的多配置 JSON 正常读入为空表与 null。
         fs::write(
             &path,
             r#"{
@@ -888,22 +823,20 @@ mod tests {
             }"#,
         )
         .unwrap();
-        let loaded_old = load_connection_store_or_default(&path);
+        let loaded_old = load_provider_store_or_default(&path);
         assert_eq!(loaded_old.active_profile_id.as_deref(), Some("p1"));
-        assert_eq!(loaded_old.max_steps, None);
         assert!(loaded_old.profiles[0].reasoning_efforts.is_empty());
         assert_eq!(
             loaded_old.profiles[0].anthropic.unwrap().max_output_tokens,
             None
         );
 
-        // 2. 含不可用模型、协议不支持档位及越界 maxSteps(5000)/maxOutputTokens(0)：仅丢弃/重置非法项，不整文件回退。
+        // 2. 含不可用模型、协议不支持档位及越界 maxOutputTokens(0)：仅丢弃/重置非法项，不整文件回退。
         fs::write(
             &path,
             r#"{
               "activeProfileId": "p2",
               "activeModel": "gpt-5",
-              "maxSteps": 5000,
               "profiles": [
                 {
                   "id": "p1",
@@ -935,10 +868,9 @@ mod tests {
             }"#,
         )
         .unwrap();
-        let loaded_sanitized = load_connection_store_or_default(&path);
+        let loaded_sanitized = load_provider_store_or_default(&path);
         assert_eq!(loaded_sanitized.active_profile_id.as_deref(), Some("p2"));
         assert_eq!(loaded_sanitized.active_model.as_deref(), Some("gpt-5"));
-        assert_eq!(loaded_sanitized.max_steps, None);
         assert_eq!(loaded_sanitized.profiles.len(), 2);
         assert_eq!(loaded_sanitized.profiles[0].name, "Anthropic 保留");
         assert_eq!(
@@ -957,19 +889,7 @@ mod tests {
             BTreeMap::from([("gpt-5".into(), ReasoningEffortDto::Off)])
         );
 
-        // 3. 写入校验函数对边界与越界值的精确判定。
-        assert_eq!(validate_max_steps(None).unwrap(), None);
-        assert_eq!(validate_max_steps(Some(1)).unwrap(), Some(1));
-        assert_eq!(validate_max_steps(Some(1000)).unwrap(), Some(1000));
-        assert_eq!(
-            validate_max_steps(Some(0)).unwrap_err().code,
-            IpcErrorCode::InvalidInput
-        );
-        assert_eq!(
-            validate_max_steps(Some(1001)).unwrap_err().code,
-            IpcErrorCode::InvalidInput
-        );
-
+        // 3. 写入校验函数对 maxOutputTokens 边界与越界值的精确判定。
         assert_eq!(validate_max_output_tokens(None).unwrap(), None);
         assert_eq!(validate_max_output_tokens(Some(1)).unwrap(), Some(1));
         assert_eq!(validate_max_output_tokens(Some(8192)).unwrap(), Some(8192));

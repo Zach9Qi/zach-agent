@@ -8,21 +8,18 @@
 
 use std::collections::HashSet;
 use std::fs;
-use std::path::{Path, PathBuf};
+use std::path::Path;
 
 use serde::{Deserialize, Serialize};
 use tool_fs::{TOOL_FILE_EDIT, TOOL_FILE_LIST, TOOL_FILE_READ, TOOL_FILE_WRITE};
 use tool_terminal::TERMINAL_TOOL_NAME as TOOL_TERMINAL_EXEC;
 
 use crate::approval::DEFAULT_DENIED_PATH_PATTERNS;
-use crate::config::write_json_atomic;
+use crate::config_store::{POLICY_CONFIG_FILENAME, write_json_atomic};
 use crate::dto::{
     BuiltinToolDefaultsDto, CustomPolicyRuleDto, IpcError, PolicyEffectKindDto, SecurityPolicyDto,
     WorkspaceBoundaryDto,
 };
-
-/// 持久化安全策略文件名（存放于 `app_config_dir` 下，与 `connection.json` 同目录）。
-pub const POLICY_CONFIG_FILENAME: &str = "policy.json";
 
 /// 允许出现在自定义 `Allow` 规则中的受控内置工具清单。
 pub const CONTROLLED_BUILTIN_TOOLS: [&str; 5] = [
@@ -75,16 +72,6 @@ impl PersistentPolicyConfig {
             enable_high_risk_command_baseline: true,
         }
     }
-}
-
-/// 根据 `connection.json` 路径推导同目录下的 `policy.json` 路径。
-#[must_use]
-pub fn derive_policy_path_from_config(config_path: &Path) -> PathBuf {
-    let parent = config_path
-        .parent()
-        .filter(|p| !p.as_os_str().is_empty())
-        .unwrap_or_else(|| Path::new("."));
-    parent.join(POLICY_CONFIG_FILENAME)
 }
 
 fn validate_rule_id(raw: &str) -> Result<String, IpcError> {

@@ -90,8 +90,8 @@ impl TempConfigDir {
         Self { dir }
     }
 
-    fn config_path(&self) -> PathBuf {
-        self.dir.join("connection.json")
+    fn config_dir(&self) -> PathBuf {
+        self.dir.clone()
     }
 }
 
@@ -825,7 +825,7 @@ fn acl_allows_all_nine_commands_from_main_local_origin() {
         driver,
     ));
     let chat_runtime =
-        ChatRuntime::with_components(tmp.config_path(), creds, no_proxy_client()).unwrap();
+        ChatRuntime::with_components(tmp.config_dir(), creds, no_proxy_client()).unwrap();
 
     let app = configure_builder(tauri::test::mock_builder(), Some(chat_runtime))
         .build(tauri::generate_context!())
@@ -1186,7 +1186,7 @@ fn acl_rejects_non_main_window_remote_origin_and_undeclared_event_listen() {
         driver,
     ));
     let chat_runtime =
-        ChatRuntime::with_components(tmp.config_path(), creds, no_proxy_client()).unwrap();
+        ChatRuntime::with_components(tmp.config_dir(), creds, no_proxy_client()).unwrap();
 
     let app = configure_builder(tauri::test::mock_builder(), Some(chat_runtime))
         .build(tauri::generate_context!())

@@ -76,8 +76,8 @@ impl TempDir {
         Self { path }
     }
 
-    fn config_path(&self) -> PathBuf {
-        self.path.join("cfg").join("connection.json")
+    fn config_dir(&self) -> PathBuf {
+        self.path.join("cfg")
     }
 
     fn db_path(&self) -> PathBuf {
@@ -330,7 +330,7 @@ async fn make_configured_runtime(
         "zach-agent-t023-test",
         driver,
     ));
-    let mut rt = ChatRuntime::with_components(tmp.config_path(), creds, no_proxy_client())
+    let mut rt = ChatRuntime::with_components(tmp.config_dir(), creds, no_proxy_client())
         .expect("构造 ChatRuntime 失败")
         .with_policy_rules(extra_rules);
     if let Some(s) = storage {
@@ -1665,7 +1665,7 @@ async fn workspace_bound_runtime_applies_extra_tool_metadata_and_session_always_
         driver,
     ));
     let runtime = Arc::new(
-        ChatRuntime::with_components(tmp.config_path(), creds, no_proxy_client())
+        ChatRuntime::with_components(tmp.config_dir(), creds, no_proxy_client())
             .expect("构造 ChatRuntime 失败")
             .with_tools(vec![
                 Arc::new(PureCalcRuntimeTool {

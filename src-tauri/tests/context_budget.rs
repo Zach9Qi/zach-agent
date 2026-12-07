@@ -78,8 +78,8 @@ impl TempDir {
         Self { path }
     }
 
-    fn config_path(&self) -> PathBuf {
-        self.path.join("config").join("connection.json")
+    fn config_dir(&self) -> PathBuf {
+        self.path.join("config")
     }
 
     fn db_path(&self) -> PathBuf {
@@ -297,7 +297,7 @@ async fn chat_runtime_resolves_and_injects_model_window_across_three_protocols()
         driver,
     ));
     let (recording_ctx, seen_windows, seen_max_outputs) = RecordingContext::new();
-    let runtime = ChatRuntime::with_components(tmp.config_path(), creds, no_proxy_client())
+    let runtime = ChatRuntime::with_components(tmp.config_dir(), creds, no_proxy_client())
         .expect("构造 ChatRuntime 失败")
         .with_context(Arc::new(recording_ctx));
 
@@ -412,7 +412,7 @@ async fn anthropic_max_tokens_aligns_context_input_and_wire_body_across_effort_a
         driver,
     ));
     let (recording_ctx, seen_windows, seen_max_outputs) = RecordingContext::new();
-    let runtime = ChatRuntime::with_components(tmp.config_path(), creds, no_proxy_client())
+    let runtime = ChatRuntime::with_components(tmp.config_dir(), creds, no_proxy_client())
         .expect("构造 ChatRuntime 失败")
         .with_context(Arc::new(recording_ctx));
 
@@ -876,7 +876,7 @@ async fn chat_runtime_with_sqlite_trims_outbound_request_but_retains_full_histor
         "zach-agent-sqlite-ctx",
         driver,
     ));
-    let runtime = ChatRuntime::with_components(tmp.config_path(), creds, no_proxy_client())
+    let runtime = ChatRuntime::with_components(tmp.config_dir(), creds, no_proxy_client())
         .expect("构造 ChatRuntime 失败")
         .with_storage(Arc::clone(&storage) as Arc<dyn Storage>);
 

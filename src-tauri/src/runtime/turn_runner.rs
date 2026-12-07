@@ -14,13 +14,13 @@ use tauri::ipc::Channel;
 use crate::approval::{
     SessionApprovalHook, build_workspace_tools_and_engine_with_policy_and_tools,
 };
-use crate::config::ProviderProfileConfig;
 use crate::dto::{
     CancelRunAck, CancelRunInput, ChatStreamEnvelope, ChatStreamEvent, IpcError, IpcErrorCode,
     ProtocolKindDto, RunFinishedOutcomeDto, SendMessageInput, StartRunAck, TokenUsageDto,
     ToolOutputChannelDto, redact_sensitive_text, to_ipc_error,
 };
 use crate::policy_config::PersistentPolicyConfig;
+use crate::provider_config::ProviderProfileConfig;
 use crate::stream_redact::ToolOutputLineRedactor;
 use crate::workspace::validate_and_canonicalize_workspace_root;
 
@@ -192,19 +192,21 @@ impl ChatRuntime {
             None => None,
         };
 
-        // 仅读取一次连接配置快照并复用至凭据校验与运行构建，消除并发切换配置导致的密钥与模型错配。
-        let config_snapshot = self.config_snapshot();
-        let Some(active_profile_id) = config_snapshot.active_profile_id.as_deref() else {
+        // 仅各读取一次服务商配置与通用偏好快照并复用至凭据校验与运行构建，消除并发修改导致的错配。
+        let providers_snapshot = self.providers_snapshot();
+        let settings_snapshot = self.settings_snapshot();
+        let Some(active_profile_id) = providers_snapshot.active_profile_id.as_deref() else {
             return Err(IpcError::invalid_input(
                 "尚未配置激活的模型连接，请先在设置中新增或选择连接配置",
             ));
         };
-        let Some(active_profile) = config_snapshot.find_profile(active_profile_id).cloned() else {
+        let Some(active_profile) = providers_snapshot.find_profile(active_profile_id).cloned()
+        else {
             return Err(IpcError::invalid_input(format!(
                 "当前激活连接配置 `{active_profile_id}` 不存在，请重新选择"
             )));
         };
-        let Some(active_model) = config_snapshot
+        let Some(active_model) = providers_snapshot
             .active_model
             .clone()
             .filter(|m| !m.trim().is_empty())
@@ -237,7 +239,7 @@ impl ChatRuntime {
             Err(err) => return Err(to_ipc_error(&err)),
         }
 
-        let snapshot_max_steps = config_snapshot.max_steps.and_then(NonZeroU32::new);
+        let snapshot_max_steps = settings_snapshot.max_steps.and_then(NonZeroU32::new);
         Ok(ValidatedRunPrep {
             existing_session_id,
             new_session_workspace,
