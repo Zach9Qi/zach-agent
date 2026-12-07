@@ -252,7 +252,25 @@ impl ChatRuntime {
             (resolved, saved.credential_key(), saved.name.clone())
         };
 
-        let secret = match self.credentials.get_secret(&credential_key).await {
+        let secret_result = self.credentials.get_secret(&credential_key).await;
+
+        // 钥匙串读回后发请求前经 providers_write_lock 屏障复检完整连接参数：
+        // 若并发 save_provider_profile 已先写入新密钥（set_secret）但尚未落盘并刷新内存快照，
+        // 此处等待写锁释放后即可看到新配置，拦截把新主机密钥发往旧地址的跨源 TOCTOU 竞态；
+        // 同时在返回 MISSING_API_KEY 前捕获并发删除或 authMode 等连接参数变更，锁随即释放，不阻塞网络请求。
+        {
+            let _sync_barrier = self.providers_write_lock.lock().await;
+            let unchanged = self
+                .providers_snapshot()
+                .find_profile(&profile_id)
+                .and_then(|current| current.resolve().ok())
+                .is_some_and(|current| current == resolved);
+            if !unchanged {
+                return Err(IpcError::invalid_input(CONFLICT_MESSAGE));
+            }
+        }
+
+        let secret = match secret_result {
             Ok(Some(secret)) if !secret.expose().trim().is_empty() => secret,
             Ok(Some(_) | None) => {
                 return Err(IpcError::missing_api_key(format!(
@@ -261,16 +279,6 @@ impl ChatRuntime {
             }
             Err(err) => return Err(to_ipc_error(&err)),
         };
-
-        // 钥匙串读回后发请求前复检连接四元组，降低等待系统钥匙串期间并发改源导致旧地址发请求的风险。
-        if self
-            .providers_snapshot()
-            .find_profile(&profile_id)
-            .and_then(|current| current.resolve().ok())
-            .is_none_or(|current| current.identity_tuple() != resolved.identity_tuple())
-        {
-            return Err(IpcError::invalid_input(CONFLICT_MESSAGE));
-        }
 
         // 用单次已读密钥快照隔离后续网络请求与重试，不持有 providers_write_lock。
         let credentials: Arc<dyn CredentialStore> = Arc::new(SingleSecretCredentialStore::new(

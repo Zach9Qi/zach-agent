@@ -11,8 +11,8 @@ use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 use agent_core::{
-    BoxFuture, CancelToken, Context, ContextInput, CoreError, PreparedContext, RiskLevel,
-    SecretString, Tool, ToolCallContext, ToolDefinition, ToolHookDecision, ToolOutput,
+    BoxFuture, CancelToken, Context, ContextInput, CoreError, CredentialStore, PreparedContext,
+    RiskLevel, SecretString, Tool, ToolCallContext, ToolDefinition, ToolHookDecision, ToolOutput,
     ToolResultContent,
 };
 use approval_policy::ApprovalPolicyEngine;
@@ -3464,6 +3464,57 @@ fn json_ok_http_response(body: &str) -> String {
     )
 }
 
+fn preset_profile_input(
+    id: &str,
+    name: &str,
+    preset: ProviderPresetIdDto,
+    synced: &[&str],
+    custom: &[&str],
+    api_key: Option<&str>,
+) -> SaveProviderProfileInput {
+    SaveProviderProfileInput {
+        id: id.into(),
+        name: name.into(),
+        preset,
+        custom: None,
+        max_output_tokens: None,
+        synced_models: synced.iter().map(|s| (*s).to_owned()).collect(),
+        custom_models: custom.iter().map(|s| (*s).to_owned()).collect(),
+        api_key: api_key.map(SecretString::new),
+        clear_api_key: false,
+        activate: Some(false),
+        preferred_model: None,
+    }
+}
+
+fn custom_chat_profile_input(
+    id: &str,
+    name: &str,
+    base_url: String,
+    synced: &[&str],
+    custom: &[&str],
+    api_key: Option<&str>,
+) -> SaveProviderProfileInput {
+    SaveProviderProfileInput {
+        id: id.into(),
+        name: name.into(),
+        preset: ProviderPresetIdDto::Custom,
+        custom: Some(CustomConnectionDto {
+            protocol: ProtocolKindDto::OpenAiChatCompletions,
+            base_url,
+            auth_mode: None,
+            include_usage: Some(true),
+        }),
+        max_output_tokens: None,
+        synced_models: synced.iter().map(|s| (*s).to_owned()).collect(),
+        custom_models: custom.iter().map(|s| (*s).to_owned()).collect(),
+        api_key: api_key.map(SecretString::new),
+        clear_api_key: false,
+        activate: Some(false),
+        preferred_model: None,
+    }
+}
+
 #[tokio::test]
 async fn refresh_provider_models_writes_back_converges_and_validates_preconditions() {
     let service = "zach-agent-t059-writeback";
@@ -3481,51 +3532,36 @@ async fn refresh_provider_models_writes_back_converges_and_validates_preconditio
 
     // 1. 预设支持性、格式非法与不存在配置的零钥匙串/零网络前置校验。
     runtime
-        .save_provider_profile(SaveProviderProfileInput {
-            id: "zhipu-1".into(),
-            name: "智谱".into(),
-            preset: ProviderPresetIdDto::Zhipu,
-            custom: None,
-            max_output_tokens: None,
-            synced_models: vec![],
-            custom_models: vec!["glm-5.4".into()],
-            api_key: Some(SecretString::new("sk-zhipu-unused")),
-            clear_api_key: false,
-            activate: Some(false),
-            preferred_model: None,
-        })
+        .save_provider_profile(preset_profile_input(
+            "zhipu-1",
+            "智谱",
+            ProviderPresetIdDto::Zhipu,
+            &[],
+            &["glm-5.4"],
+            Some("sk-zhipu-unused"),
+        ))
         .await
         .unwrap();
     runtime
-        .save_provider_profile(SaveProviderProfileInput {
-            id: "dashscope-1".into(),
-            name: "通义".into(),
-            preset: ProviderPresetIdDto::Dashscope,
-            custom: None,
-            max_output_tokens: None,
-            synced_models: vec![],
-            custom_models: vec!["qwen4-max".into()],
-            api_key: Some(SecretString::new("sk-dashscope-unused")),
-            clear_api_key: false,
-            activate: Some(false),
-            preferred_model: None,
-        })
+        .save_provider_profile(preset_profile_input(
+            "dashscope-1",
+            "通义",
+            ProviderPresetIdDto::Dashscope,
+            &[],
+            &["qwen4-max"],
+            Some("sk-dashscope-unused"),
+        ))
         .await
         .unwrap();
     runtime
-        .save_provider_profile(SaveProviderProfileInput {
-            id: "deepseek-nokey".into(),
-            name: "DeepSeek 无密钥".into(),
-            preset: ProviderPresetIdDto::Deepseek,
-            custom: None,
-            max_output_tokens: None,
-            synced_models: vec![],
-            custom_models: vec![],
-            api_key: None,
-            clear_api_key: false,
-            activate: Some(false),
-            preferred_model: None,
-        })
+        .save_provider_profile(preset_profile_input(
+            "deepseek-nokey",
+            "DeepSeek 无密钥",
+            ProviderPresetIdDto::Deepseek,
+            &[],
+            &[],
+            None,
+        ))
         .await
         .unwrap();
 
@@ -3642,7 +3678,15 @@ async fn refresh_provider_models_writes_back_converges_and_validates_preconditio
             arrived: None,
             gate: None,
         },
-        // 第 3 次刷新：activeModel 已不在可用集合内，新列表非空 -> 改为首个可用模型（deepseek-v6）
+        // 第 3 次刷新：activeModel 位于 customModels（manual-keep）且不在返回列表内 -> 保持 manual-keep 不变
+        RawMockReply {
+            raw_response: json_ok_http_response(
+                &json!({ "data": [{ "id": "deepseek-v5b" }] }).to_string(),
+            ),
+            arrived: None,
+            gate: None,
+        },
+        // 第 4 次刷新：activeModel（deepseek-v5b）不在返回列表内且新列表非空 -> 改为首个 synced 模型（deepseek-v6）
         RawMockReply {
             raw_response: json_ok_http_response(
                 &json!({ "data": [{ "id": "deepseek-v6" }] }).to_string(),
@@ -3650,7 +3694,13 @@ async fn refresh_provider_models_writes_back_converges_and_validates_preconditio
             arrived: None,
             gate: None,
         },
-        // 第 4 次刷新（无 customModels 的配置）：上游返回空列表 -> activeModel 收敛为 None
+        // 第 5 次刷新：activeModel（deepseek-v6）消失、上游返回空列表但仍有 customModels -> 回退至 customModels 首项（manual-keep）
+        RawMockReply {
+            raw_response: json_ok_http_response(&json!({ "data": [] }).to_string()),
+            arrived: None,
+            gate: None,
+        },
+        // 第 6 次刷新（无 customModels 的配置）：上游返回空列表 -> activeModel 收敛为 None
         RawMockReply {
             raw_response: json_ok_http_response(&json!({ "data": [] }).to_string()),
             arrived: None,
@@ -3659,28 +3709,17 @@ async fn refresh_provider_models_writes_back_converges_and_validates_preconditio
     ])
     .await;
 
-    // 4a. 初始激活配置无模型（activeModel == None），但有 customModels? 先测试无模型空集合再添 customModels。
-    let initial_empty = runtime
-        .save_provider_profile(SaveProviderProfileInput {
-            id: "refresh-main".into(),
-            name: "刷新主配置".into(),
-            preset: ProviderPresetIdDto::Custom,
-            custom: Some(CustomConnectionDto {
-                protocol: ProtocolKindDto::OpenAiChatCompletions,
-                base_url: mock_url.clone(),
-                auth_mode: None,
-                include_usage: Some(true),
-            }),
-            max_output_tokens: None,
-            synced_models: vec![],
-            custom_models: vec![],
-            api_key: Some(SecretString::new("sk-refresh-key-1")),
-            clear_api_key: false,
-            activate: Some(true),
-            preferred_model: None,
-        })
-        .await
-        .unwrap();
+    // 4a. 初始激活配置无模型（activeModel == None），先测试空集合刷新再添 customModels。
+    let mut empty_input = custom_chat_profile_input(
+        "refresh-main",
+        "刷新主配置",
+        mock_url.clone(),
+        &[],
+        &[],
+        Some("sk-refresh-key-1"),
+    );
+    empty_input.activate = Some(true);
+    let initial_empty = runtime.save_provider_profile(empty_input).await.unwrap();
     assert_eq!(
         initial_empty.active_profile_id.as_deref(),
         Some("refresh-main")
@@ -3715,27 +3754,17 @@ async fn refresh_provider_models_writes_back_converges_and_validates_preconditio
     );
 
     // 添加 customModels（含手动模型 manual-keep）并为三个模型设置 reasoningEfforts，且把 activeModel 切到 deepseek-flash。
-    runtime
-        .save_provider_profile(SaveProviderProfileInput {
-            id: "refresh-main".into(),
-            name: "刷新主配置".into(),
-            preset: ProviderPresetIdDto::Custom,
-            custom: Some(CustomConnectionDto {
-                protocol: ProtocolKindDto::OpenAiChatCompletions,
-                base_url: mock_url.clone(),
-                auth_mode: None,
-                include_usage: Some(true),
-            }),
-            max_output_tokens: None,
-            synced_models: vec!["deepseek-v4-pro".into(), "deepseek-flash".into()],
-            custom_models: vec!["manual-keep".into()],
-            api_key: None,
-            clear_api_key: false,
-            activate: Some(true),
-            preferred_model: Some("deepseek-flash".into()),
-        })
-        .await
-        .unwrap();
+    let mut with_custom = custom_chat_profile_input(
+        "refresh-main",
+        "刷新主配置",
+        mock_url.clone(),
+        &["deepseek-v4-pro", "deepseek-flash"],
+        &["manual-keep"],
+        None,
+    );
+    with_custom.activate = Some(true);
+    with_custom.preferred_model = Some("deepseek-flash".into());
+    runtime.save_provider_profile(with_custom).await.unwrap();
     for (model, effort) in [
         ("deepseek-v4-pro", ReasoningEffortDto::High),
         ("deepseek-flash", ReasoningEffortDto::Low),
@@ -3771,58 +3800,121 @@ async fn refresh_provider_models_writes_back_converges_and_validates_preconditio
         ])
     );
 
-    // 第 3 次刷新：deepseek-flash 不再返回，activeModel 顺延为首个可用模型 deepseek-v6；
-    // deepseek-flash 的 reasoningEffort 被移除，manual-keep 仍在 customModels 中故保留。
-    let r3 = runtime
-        .refresh_provider_models(RefreshProviderModelsInput {
-            profile_id: "refresh-main".into(),
-        })
-        .await
-        .expect("第 3 次刷新应成功");
-    assert_eq!(r3.active_model.as_deref(), Some("deepseek-v6"));
-    let p3 = r3.profiles.iter().find(|p| p.id == "refresh-main").unwrap();
-    assert_eq!(p3.synced_models, vec!["deepseek-v6"]);
-    assert_eq!(p3.custom_models, vec!["manual-keep"]);
-    assert_eq!(
-        p3.reasoning_efforts,
-        BTreeMap::from([("manual-keep".to_owned(), ReasoningEffortDto::XHigh)])
-    );
-
-    // 第 4 次刷新：清空 customModels 后上游返回空数组 -> activeModel 变为 None。
+    // 第 3 次刷新：activeModel 位于 customModels（manual-keep），上游返回不含它的列表，
+    // 仍须保持 activeModel == manual-keep，且同步移除已消失的 deepseek-flash 推理强度。
     runtime
-        .save_provider_profile(SaveProviderProfileInput {
-            id: "refresh-main".into(),
-            name: "刷新主配置".into(),
-            preset: ProviderPresetIdDto::Custom,
-            custom: Some(CustomConnectionDto {
-                protocol: ProtocolKindDto::OpenAiChatCompletions,
-                base_url: mock_url,
-                auth_mode: None,
-                include_usage: Some(true),
-            }),
-            max_output_tokens: None,
-            synced_models: vec!["deepseek-v6".into()],
-            custom_models: vec![],
-            api_key: None,
-            clear_api_key: false,
-            activate: Some(true),
-            preferred_model: Some("deepseek-v6".into()),
+        .set_active_model(SetActiveModelInput {
+            profile_id: "refresh-main".into(),
+            model: "manual-keep".into(),
         })
         .await
         .unwrap();
-    let r4 = runtime
+    let r3_custom_active = runtime
         .refresh_provider_models(RefreshProviderModelsInput {
             profile_id: "refresh-main".into(),
         })
         .await
-        .expect("第 4 次刷新返回空列表应成功收敛");
-    assert_eq!(r4.active_profile_id.as_deref(), Some("refresh-main"));
-    assert_eq!(r4.active_model, None);
-    let p4 = r4.profiles.iter().find(|p| p.id == "refresh-main").unwrap();
-    assert!(p4.synced_models.is_empty());
+        .expect("第 3 次刷新（customModels 激活）应成功");
+    assert_eq!(
+        r3_custom_active.active_model.as_deref(),
+        Some("manual-keep")
+    );
+    let p3_custom = r3_custom_active
+        .profiles
+        .iter()
+        .find(|p| p.id == "refresh-main")
+        .unwrap();
+    assert_eq!(p3_custom.synced_models, vec!["deepseek-v5b"]);
+    assert_eq!(p3_custom.custom_models, vec!["manual-keep"]);
+    assert_eq!(
+        p3_custom.reasoning_efforts,
+        BTreeMap::from([("manual-keep".to_owned(), ReasoningEffortDto::XHigh)])
+    );
+
+    // 第 4 次刷新：切到 deepseek-v5b 后它不再返回，activeModel 顺延为首个可用模型 deepseek-v6；
+    // manual-keep 仍在 customModels 中故其推理强度继续保留。
+    runtime
+        .set_active_model(SetActiveModelInput {
+            profile_id: "refresh-main".into(),
+            model: "deepseek-v5b".into(),
+        })
+        .await
+        .unwrap();
+    let r4_synced_fallback = runtime
+        .refresh_provider_models(RefreshProviderModelsInput {
+            profile_id: "refresh-main".into(),
+        })
+        .await
+        .expect("第 4 次刷新应成功");
+    assert_eq!(
+        r4_synced_fallback.active_model.as_deref(),
+        Some("deepseek-v6")
+    );
+    let p4_synced = r4_synced_fallback
+        .profiles
+        .iter()
+        .find(|p| p.id == "refresh-main")
+        .unwrap();
+    assert_eq!(p4_synced.synced_models, vec!["deepseek-v6"]);
+    assert_eq!(p4_synced.custom_models, vec!["manual-keep"]);
+    assert_eq!(
+        p4_synced.reasoning_efforts,
+        BTreeMap::from([("manual-keep".to_owned(), ReasoningEffortDto::XHigh)])
+    );
+
+    // 第 5 次刷新：activeModel 为 deepseek-v6，上游返回空列表但仍保留 customModels: ["manual-keep"]，
+    // activeModel 必须回退至 customModels 首项 manual-keep 而非 None。
+    let r5_custom_fallback = runtime
+        .refresh_provider_models(RefreshProviderModelsInput {
+            profile_id: "refresh-main".into(),
+        })
+        .await
+        .expect("第 5 次刷新（空 synced 回退 customModels）应成功");
+    assert_eq!(
+        r5_custom_fallback.active_model.as_deref(),
+        Some("manual-keep")
+    );
+    let p5_custom = r5_custom_fallback
+        .profiles
+        .iter()
+        .find(|p| p.id == "refresh-main")
+        .unwrap();
+    assert!(p5_custom.synced_models.is_empty());
+    assert_eq!(p5_custom.custom_models, vec!["manual-keep"]);
+    assert_eq!(
+        p5_custom.reasoning_efforts,
+        BTreeMap::from([("manual-keep".to_owned(), ReasoningEffortDto::XHigh)])
+    );
+
+    // 第 6 次刷新：清空 customModels 后上游返回空数组 -> activeModel 变为 None。
+    let mut clear_custom = custom_chat_profile_input(
+        "refresh-main",
+        "刷新主配置",
+        mock_url,
+        &["deepseek-v6"],
+        &[],
+        None,
+    );
+    clear_custom.activate = Some(true);
+    clear_custom.preferred_model = Some("deepseek-v6".into());
+    runtime.save_provider_profile(clear_custom).await.unwrap();
+    let r6_empty = runtime
+        .refresh_provider_models(RefreshProviderModelsInput {
+            profile_id: "refresh-main".into(),
+        })
+        .await
+        .expect("第 6 次刷新返回空列表应成功收敛");
+    assert_eq!(r6_empty.active_profile_id.as_deref(), Some("refresh-main"));
+    assert_eq!(r6_empty.active_model, None);
+    let p6 = r6_empty
+        .profiles
+        .iter()
+        .find(|p| p.id == "refresh-main")
+        .unwrap();
+    assert!(p6.synced_models.is_empty());
 
     let reqs = mock_reqs.lock().unwrap();
-    assert_eq!(reqs.len(), 4);
+    assert_eq!(reqs.len(), 6);
     assert_eq!(reqs[0].request_line, "GET /v1/models HTTP/1.1");
     assert_eq!(
         reqs[0].headers.get("authorization").map(String::as_str),
@@ -3924,41 +4016,26 @@ async fn refresh_provider_models_concurrency_lock_freedom_conflict_and_error_red
     .await;
 
     // 预置两个配置：p-bg（待刷新）与 p-other（供 set_active_model 并发切换）。
+    let mut p_bg_input = custom_chat_profile_input(
+        "p-bg",
+        "后台刷新配置",
+        mock_url.clone(),
+        &["old-bg-model"],
+        &["keep-bg-custom"],
+        Some("sk-secret-leak-t059-9999999999999"),
+    );
+    p_bg_input.activate = Some(true);
+    p_bg_input.preferred_model = Some("old-bg-model".into());
+    runtime.save_provider_profile(p_bg_input).await.unwrap();
     runtime
-        .save_provider_profile(SaveProviderProfileInput {
-            id: "p-bg".into(),
-            name: "后台刷新配置".into(),
-            preset: ProviderPresetIdDto::Custom,
-            custom: Some(CustomConnectionDto {
-                protocol: ProtocolKindDto::OpenAiChatCompletions,
-                base_url: mock_url.clone(),
-                auth_mode: None,
-                include_usage: Some(true),
-            }),
-            max_output_tokens: None,
-            synced_models: vec!["old-bg-model".into()],
-            custom_models: vec!["keep-bg-custom".into()],
-            api_key: Some(SecretString::new("sk-secret-leak-t059-9999999999999")),
-            clear_api_key: false,
-            activate: Some(true),
-            preferred_model: Some("old-bg-model".into()),
-        })
-        .await
-        .unwrap();
-    runtime
-        .save_provider_profile(SaveProviderProfileInput {
-            id: "p-other".into(),
-            name: "另一个配置".into(),
-            preset: ProviderPresetIdDto::Anthropic,
-            custom: None,
-            max_output_tokens: None,
-            synced_models: vec!["claude-sonnet-4-5".into()],
-            custom_models: vec![],
-            api_key: None,
-            clear_api_key: false,
-            activate: Some(false),
-            preferred_model: None,
-        })
+        .save_provider_profile(preset_profile_input(
+            "p-other",
+            "另一个配置",
+            ProviderPresetIdDto::Anthropic,
+            &["claude-sonnet-4-5"],
+            &[],
+            None,
+        ))
         .await
         .unwrap();
 
@@ -4002,24 +4079,14 @@ async fn refresh_provider_models_concurrency_lock_freedom_conflict_and_error_red
 
     // 2. 挂起期间删除目标配置 -> 返回 INVALID_INPUT（固定文案）且 providers.json 不被回写。
     runtime
-        .save_provider_profile(SaveProviderProfileInput {
-            id: "p-del".into(),
-            name: "待删配置".into(),
-            preset: ProviderPresetIdDto::Custom,
-            custom: Some(CustomConnectionDto {
-                protocol: ProtocolKindDto::OpenAiChatCompletions,
-                base_url: mock_url.clone(),
-                auth_mode: None,
-                include_usage: Some(true),
-            }),
-            max_output_tokens: None,
-            synced_models: vec!["m-del".into()],
-            custom_models: vec![],
-            api_key: Some(SecretString::new("sk-del-key")),
-            clear_api_key: false,
-            activate: Some(false),
-            preferred_model: None,
-        })
+        .save_provider_profile(custom_chat_profile_input(
+            "p-del",
+            "待删配置",
+            mock_url.clone(),
+            &["m-del"],
+            &[],
+            Some("sk-del-key"),
+        ))
         .await
         .unwrap();
 
@@ -4066,24 +4133,14 @@ async fn refresh_provider_models_concurrency_lock_freedom_conflict_and_error_red
         .await
         .expect("改路径冲突测试请求应抵达 mock");
     runtime
-        .save_provider_profile(SaveProviderProfileInput {
-            id: "p-bg".into(),
-            name: "后台刷新配置".into(),
-            preset: ProviderPresetIdDto::Custom,
-            custom: Some(CustomConnectionDto {
-                protocol: ProtocolKindDto::OpenAiChatCompletions,
-                base_url: format!("{mock_url}/changed-path"),
-                auth_mode: None,
-                include_usage: Some(true),
-            }),
-            max_output_tokens: None,
-            synced_models: vec!["bg-fresh-model".into()],
-            custom_models: vec!["keep-bg-custom".into()],
-            api_key: None,
-            clear_api_key: false,
-            activate: Some(false),
-            preferred_model: None,
-        })
+        .save_provider_profile(custom_chat_profile_input(
+            "p-bg",
+            "后台刷新配置",
+            format!("{mock_url}/changed-path"),
+            &["bg-fresh-model"],
+            &["keep-bg-custom"],
+            None,
+        ))
         .await
         .unwrap();
     let disk_after_url_change = fs::read_to_string(tmp.providers_path()).unwrap();
@@ -4273,4 +4330,386 @@ async fn refresh_provider_models_concurrency_lock_freedom_conflict_and_error_red
             .map(String::as_str),
         Some("Bearer sk-ant-bearer-refresh-1")
     );
+}
+
+#[derive(Default)]
+struct CredentialGateConfig {
+    /// 命中指定 key 的 `get_secret` 时先通知 `entered`，等待 `release` 放行后再继续；
+    /// `read_before_wait` 为 `true` 时在挂起前先读出密钥（模拟读完即并发删除），为 `false` 时挂起后再读（模拟删除后读到 `None`）。
+    get_block: Option<(String, bool, Arc<Notify>, Arc<Notify>)>,
+    /// 命中指定 key 的 `get_secret` 返回前通知该信号（用于精确观测新密钥已被读出）。
+    get_done: Option<(String, Arc<Notify>)>,
+    /// 命中指定 key 的 `set_secret` 时先写入内存凭据再通知 `written`，等待 `release` 后返回，
+    /// 精确复现“钥匙串已写入新密钥但 providers.json 与内存快照尚未刷新”的跨锁窗口。
+    set_block_after_write: Option<(String, Arc<Notify>, Arc<Notify>)>,
+}
+
+#[derive(Default)]
+struct GatedCredentialStore {
+    entries: Mutex<HashMap<String, String>>,
+    gates: Mutex<CredentialGateConfig>,
+}
+
+impl GatedCredentialStore {
+    fn arm_get_block(
+        &self,
+        key: &str,
+        read_before_wait: bool,
+        entered: Arc<Notify>,
+        release: Arc<Notify>,
+    ) {
+        self.gates.lock().expect("锁中毒").get_block =
+            Some((key.to_owned(), read_before_wait, entered, release));
+    }
+
+    fn arm_get_done(&self, key: &str, done: Arc<Notify>) {
+        self.gates.lock().expect("锁中毒").get_done = Some((key.to_owned(), done));
+    }
+
+    fn arm_set_block_after_write(&self, key: &str, written: Arc<Notify>, release: Arc<Notify>) {
+        self.gates.lock().expect("锁中毒").set_block_after_write =
+            Some((key.to_owned(), written, release));
+    }
+}
+
+impl CredentialStore for GatedCredentialStore {
+    fn get_secret<'a>(
+        &'a self,
+        key: &'a str,
+    ) -> BoxFuture<'a, Result<Option<SecretString>, CoreError>> {
+        let key_owned = key.to_owned();
+        Box::pin(async move {
+            let block = {
+                let mut gates = self.gates.lock().expect("锁中毒");
+                if gates
+                    .get_block
+                    .as_ref()
+                    .is_some_and(|(target, _, _, _)| target == &key_owned)
+                {
+                    gates.get_block.take()
+                } else {
+                    None
+                }
+            };
+            let found = match block {
+                Some((_, true, entered, release)) => {
+                    let pre_read = self
+                        .entries
+                        .lock()
+                        .expect("锁中毒")
+                        .get(&key_owned)
+                        .cloned()
+                        .map(SecretString::new);
+                    entered.notify_waiters();
+                    release.notified().await;
+                    pre_read
+                }
+                Some((_, false, entered, release)) => {
+                    entered.notify_waiters();
+                    release.notified().await;
+                    self.entries
+                        .lock()
+                        .expect("锁中毒")
+                        .get(&key_owned)
+                        .cloned()
+                        .map(SecretString::new)
+                }
+                None => self
+                    .entries
+                    .lock()
+                    .expect("锁中毒")
+                    .get(&key_owned)
+                    .cloned()
+                    .map(SecretString::new),
+            };
+            let done = {
+                let mut gates = self.gates.lock().expect("锁中毒");
+                if gates
+                    .get_done
+                    .as_ref()
+                    .is_some_and(|(target, _)| target == &key_owned)
+                {
+                    gates.get_done.take().map(|(_, notify)| notify)
+                } else {
+                    None
+                }
+            };
+            if let Some(notify) = done {
+                notify.notify_waiters();
+            }
+            Ok(found)
+        })
+    }
+
+    fn set_secret<'a>(
+        &'a self,
+        key: &'a str,
+        secret: SecretString,
+    ) -> BoxFuture<'a, Result<(), CoreError>> {
+        let key_owned = key.to_owned();
+        let value = secret.expose().to_owned();
+        Box::pin(async move {
+            self.entries
+                .lock()
+                .expect("锁中毒")
+                .insert(key_owned.clone(), value);
+            let block = {
+                let mut gates = self.gates.lock().expect("锁中毒");
+                if gates
+                    .set_block_after_write
+                    .as_ref()
+                    .is_some_and(|(target, _, _)| target == &key_owned)
+                {
+                    gates.set_block_after_write.take()
+                } else {
+                    None
+                }
+            };
+            if let Some((_, written, release)) = block {
+                written.notify_waiters();
+                release.notified().await;
+            }
+            Ok(())
+        })
+    }
+
+    fn delete_secret<'a>(&'a self, key: &'a str) -> BoxFuture<'a, Result<(), CoreError>> {
+        let key_owned = key.to_owned();
+        Box::pin(async move {
+            self.entries.lock().expect("锁中毒").remove(&key_owned);
+            Ok(())
+        })
+    }
+}
+
+#[tokio::test]
+async fn refresh_provider_models_sync_barrier_blocks_keychain_toctou_and_mid_read_mutations() {
+    let tmp = TempDir::new("t059-toctou");
+    let creds = Arc::new(GatedCredentialStore::default());
+    let runtime = Arc::new(
+        ChatRuntime::with_components(
+            tmp.config_dir(),
+            Arc::clone(&creds) as Arc<dyn CredentialStore>,
+            no_proxy_client(),
+        )
+        .unwrap(),
+    );
+
+    let (old_url, old_reqs) = spawn_raw_http_server(vec![RawMockReply {
+        raw_response: json_ok_http_response(
+            &json!({ "data": [{ "id": "should-never-be-called" }] }).to_string(),
+        ),
+        arrived: None,
+        gate: None,
+    }])
+    .await;
+    let (new_url, new_reqs) = spawn_raw_http_server(vec![RawMockReply {
+        raw_response: json_ok_http_response(
+            &json!({ "data": [{ "id": "new-host-unused" }] }).to_string(),
+        ),
+        arrived: None,
+        gate: None,
+    }])
+    .await;
+
+    // 场景 1（核心跨源 TOCTOU）：save_provider_profile 已写新密钥 sk-new-official，
+    // 但尚未落盘更新内存快照期间，并发 refresh_provider_models 必须在写锁屏障处被拦住，
+    // 绝不把 sk-new-official 发往 old_url。
+    runtime
+        .save_provider_profile(custom_chat_profile_input(
+            "p-race",
+            "跨源竞态配置",
+            old_url.clone(),
+            &["m-old"],
+            &[],
+            Some("sk-old-relay"),
+        ))
+        .await
+        .unwrap();
+
+    let race_key = profile_credential_key("p-race");
+    let set_written = Arc::new(Notify::new());
+    let set_release = Arc::new(Notify::new());
+    let get_done = Arc::new(Notify::new());
+    creds.arm_set_block_after_write(
+        &race_key,
+        Arc::clone(&set_written),
+        Arc::clone(&set_release),
+    );
+    creds.arm_get_done(&race_key, Arc::clone(&get_done));
+
+    let rt_save = Arc::clone(&runtime);
+    let new_url_save = new_url.clone();
+    let save_task = tokio::spawn(async move {
+        rt_save
+            .save_provider_profile(custom_chat_profile_input(
+                "p-race",
+                "切到新主机",
+                new_url_save,
+                &["m-old"],
+                &[],
+                Some("sk-new-official"),
+            ))
+            .await
+    });
+    tokio::time::timeout(Duration::from_secs(2), set_written.notified())
+        .await
+        .expect("save_provider_profile 应已把新密钥写入凭据存储");
+
+    let rt_refresh = Arc::clone(&runtime);
+    let refresh_task = tokio::spawn(async move {
+        rt_refresh
+            .refresh_provider_models(RefreshProviderModelsInput {
+                profile_id: "p-race".into(),
+            })
+            .await
+    });
+    tokio::time::timeout(Duration::from_secs(2), get_done.notified())
+        .await
+        .expect("refresh_provider_models 应已读出新密钥并进入写锁屏障");
+
+    // 给调度器足够时间：若缺少 providers_write_lock 屏障，refresh_task 此刻会穿透并发往 old_url。
+    tokio::time::sleep(Duration::from_millis(30)).await;
+    assert!(
+        !refresh_task.is_finished(),
+        "写锁释放前 refresh_provider_models 必须在同步屏障等待，不得提前发请求"
+    );
+    assert!(
+        old_reqs.lock().unwrap().is_empty(),
+        "绝不得把新主机密钥 sk-new-official 发往旧地址 old_url"
+    );
+
+    set_release.notify_waiters();
+    save_task
+        .await
+        .unwrap()
+        .expect("改源并换密钥保存应成功完成");
+    let race_err = refresh_task
+        .await
+        .unwrap()
+        .expect_err("并发改源后的 refresh 必须在发请求前被拦截");
+    assert_eq!(race_err.code, IpcErrorCode::InvalidInput);
+    assert_eq!(race_err.message, "连接配置在同步期间已变更，请重试");
+    assert!(old_reqs.lock().unwrap().is_empty());
+    assert!(new_reqs.lock().unwrap().is_empty());
+
+    // 场景 2：get_secret 挂起期间删除配置（分别覆盖读前删除得 None 与读后删除得 Some(key) 两条路径），
+    // 放行后均须在发请求前直接报 INVALID_INPUT（固定文案）且零 HTTP 请求。
+    for (idx, read_before_wait) in [false, true].into_iter().enumerate() {
+        let pid = format!("p-get-del-{idx}");
+        runtime
+            .save_provider_profile(custom_chat_profile_input(
+                &pid,
+                "读密钥期删除",
+                old_url.clone(),
+                &["m-1"],
+                &[],
+                Some("sk-del-key"),
+            ))
+            .await
+            .unwrap();
+        let get_del_entered = Arc::new(Notify::new());
+        let get_del_release = Arc::new(Notify::new());
+        creds.arm_get_block(
+            &profile_credential_key(&pid),
+            read_before_wait,
+            Arc::clone(&get_del_entered),
+            Arc::clone(&get_del_release),
+        );
+        let rt_del = Arc::clone(&runtime);
+        let pid_task = pid.clone();
+        let del_task = tokio::spawn(async move {
+            rt_del
+                .refresh_provider_models(RefreshProviderModelsInput {
+                    profile_id: pid_task,
+                })
+                .await
+        });
+        tokio::time::timeout(Duration::from_secs(2), get_del_entered.notified())
+            .await
+            .expect("refresh 应进入 get_secret 挂起点");
+        runtime
+            .delete_provider_profile(DeleteProviderProfileInput { profile_id: pid })
+            .await
+            .unwrap();
+        get_del_release.notify_waiters();
+        let del_err = del_task
+            .await
+            .unwrap()
+            .expect_err("读密钥期间配置被删必须在发请求前被拒");
+        assert_eq!(del_err.code, IpcErrorCode::InvalidInput);
+        assert_eq!(del_err.message, "连接配置在同步期间已变更，请重试");
+        assert!(old_reqs.lock().unwrap().is_empty());
+    }
+
+    // 场景 3：get_secret 挂起期间同源修改 Anthropic authMode -> 放行后发请求前直接报 INVALID_INPUT，零 HTTP 请求。
+    runtime
+        .save_provider_profile(SaveProviderProfileInput {
+            id: "p-get-auth".into(),
+            name: "读密钥期改认证模式".into(),
+            preset: ProviderPresetIdDto::Custom,
+            custom: Some(CustomConnectionDto {
+                protocol: ProtocolKindDto::AnthropicMessages,
+                base_url: old_url.clone(),
+                auth_mode: Some(AuthModeDto::ApiKey),
+                include_usage: None,
+            }),
+            max_output_tokens: None,
+            synced_models: vec!["claude-sonnet-4-5".into()],
+            custom_models: vec![],
+            api_key: Some(SecretString::new("sk-ant-auth-1")),
+            clear_api_key: false,
+            activate: Some(false),
+            preferred_model: None,
+        })
+        .await
+        .unwrap();
+    let get_auth_entered = Arc::new(Notify::new());
+    let get_auth_release = Arc::new(Notify::new());
+    creds.arm_get_block(
+        &profile_credential_key("p-get-auth"),
+        true,
+        Arc::clone(&get_auth_entered),
+        Arc::clone(&get_auth_release),
+    );
+    let rt_auth = Arc::clone(&runtime);
+    let auth_task = tokio::spawn(async move {
+        rt_auth
+            .refresh_provider_models(RefreshProviderModelsInput {
+                profile_id: "p-get-auth".into(),
+            })
+            .await
+    });
+    tokio::time::timeout(Duration::from_secs(2), get_auth_entered.notified())
+        .await
+        .expect("Anthropic refresh 应进入 get_secret 挂起点");
+    runtime
+        .save_provider_profile(SaveProviderProfileInput {
+            id: "p-get-auth".into(),
+            name: "读密钥期改认证模式".into(),
+            preset: ProviderPresetIdDto::Custom,
+            custom: Some(CustomConnectionDto {
+                protocol: ProtocolKindDto::AnthropicMessages,
+                base_url: old_url,
+                auth_mode: Some(AuthModeDto::Bearer),
+                include_usage: None,
+            }),
+            max_output_tokens: None,
+            synced_models: vec!["claude-sonnet-4-5".into()],
+            custom_models: vec![],
+            api_key: None,
+            clear_api_key: false,
+            activate: Some(false),
+            preferred_model: None,
+        })
+        .await
+        .unwrap();
+    get_auth_release.notify_waiters();
+    let auth_err = auth_task
+        .await
+        .unwrap()
+        .expect_err("读密钥期间修改 authMode 必须在发请求前被拒");
+    assert_eq!(auth_err.code, IpcErrorCode::InvalidInput);
+    assert_eq!(auth_err.message, "连接配置在同步期间已变更，请重试");
+    assert!(old_reqs.lock().unwrap().is_empty());
 }

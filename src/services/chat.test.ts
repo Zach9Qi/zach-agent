@@ -180,9 +180,29 @@ describe("chat IPC 服务", () => {
     await expect(syncProviderModels(syncInput)).rejects.toMatchObject({
       code: "INTERNAL_ERROR",
     });
-    await expect(refreshProviderModels(refreshInput)).rejects.toMatchObject({
+    await expect(refreshProviderModels(refreshInput)).rejects.toEqual({
       code: "INTERNAL_ERROR",
+      message: "当前为浏览器预览模式，刷新远端模型列表仅在桌面应用中可用",
+      retryable: false,
     });
+    // 即使页面上存在 __TAURI_INTERNALS__.invoke，只要未标记 isTauri 桌面运行时，守卫必须直接拦截且零调用。
+    const previewInvokeSpy = vi.fn();
+    (window as TauriTestWindow).__TAURI_INTERNALS__ = {
+      invoke: previewInvokeSpy,
+      transformCallback: () => 1,
+      unregisterCallback: () => undefined,
+      metadata: {
+        currentWindow: { label: "main" },
+        currentWebview: { label: "main", windowLabel: "main" },
+      },
+    };
+    await expect(refreshProviderModels(refreshInput)).rejects.toEqual({
+      code: "INTERNAL_ERROR",
+      message: "当前为浏览器预览模式，刷新远端模型列表仅在桌面应用中可用",
+      retryable: false,
+    });
+    expect(previewInvokeSpy).not.toHaveBeenCalled();
+    delete (window as TauriTestWindow).__TAURI_INTERNALS__;
     await expect(getSecurityPolicy()).rejects.toMatchObject({ code: "INTERNAL_ERROR" });
     await expect(saveSecurityPolicy(savePolicyInput)).rejects.toMatchObject({
       code: "INTERNAL_ERROR",
@@ -240,7 +260,8 @@ describe("chat IPC 服务", () => {
         code: "PROVIDER_ERROR",
         message: "上游模型列表超时",
         retryable: true,
-      });
+      })
+      .mockRejectedValueOnce(new Error("IPC 通道断开"));
 
     await expect(getRuntimeStatus()).resolves.toEqual(status);
     expect(mock.invoke).toHaveBeenNthCalledWith(1, "get_runtime_status", {}, undefined);
@@ -330,6 +351,12 @@ describe("chat IPC 服务", () => {
       code: "PROVIDER_ERROR",
       message: "上游模型列表超时",
       retryable: true,
+    });
+
+    await expect(refreshProviderModels(refreshInput)).rejects.toEqual({
+      code: "INTERNAL_ERROR",
+      message: "IPC 通道断开",
+      retryable: false,
     });
   });
 
