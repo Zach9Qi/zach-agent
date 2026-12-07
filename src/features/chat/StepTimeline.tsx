@@ -20,6 +20,7 @@ import { isPendingApproval } from "./step-projection";
 import {
   BreathingDot,
   MICRO_GROUP_CLASS,
+  ROW_BUTTON_BASE_CLASS,
   ROW_BUTTON_CLASS,
   TokenMicroGroup,
 } from "./step-timeline-metrics";
@@ -43,6 +44,7 @@ export interface StepTimelineProps {
   running?: boolean;
   status?: ChatMessageStatus;
   closingStepId?: string | null;
+  workspaceRoot?: string | null | undefined;
   approvalsByStepId?: ReadonlyMap<string, readonly ApprovalCardItem[]>;
   latestPendingApprovalKey?: string | null;
   onResolveApproval?: (item: ApprovalCardItem, decision: ApprovalDecision) => void;
@@ -56,6 +58,7 @@ export function StepTimeline({
   running = false,
   status,
   closingStepId = null,
+  workspaceRoot,
   approvalsByStepId,
   latestPendingApprovalKey = null,
   onResolveApproval = NOOP_APPROVAL,
@@ -121,11 +124,14 @@ export function StepTimeline({
         <button
           type="button"
           aria-expanded={effectiveOuterOpen}
+          aria-disabled={outerLockedOpen || undefined}
           aria-controls={listId}
           onClick={handleOuterToggle}
           className={cn(
-            ROW_BUTTON_CLASS,
-            "-mx-2 min-h-8 w-auto max-w-full flex-wrap gap-x-2 gap-y-1 py-1 text-ui text-fg-secondary hover:text-fg",
+            outerLockedOpen
+              ? `${ROW_BUTTON_BASE_CLASS} cursor-default`
+              : `${ROW_BUTTON_CLASS} hover:text-fg`,
+            "-mx-2 min-h-8 w-auto max-w-full flex-wrap gap-x-2 gap-y-1 py-1 text-ui text-fg-secondary",
           )}
         >
           <span className="inline-flex min-w-0 max-w-full items-center gap-2">
@@ -149,15 +155,17 @@ export function StepTimeline({
           {hasSummaryTokens && summaryTokens && (
             <TokenMicroGroup tokens={summaryTokens} dataAttr="summary" live={isRunning} />
           )}
-          <ChevronRight
-            size={14}
-            strokeWidth={1.6}
-            aria-hidden
-            className={cn(
-              "shrink-0 transition-transform duration-180 ease-apple",
-              effectiveOuterOpen && "rotate-90",
-            )}
-          />
+          {!outerLockedOpen && (
+            <ChevronRight
+              size={14}
+              strokeWidth={1.6}
+              aria-hidden
+              className={cn(
+                "shrink-0 transition-transform duration-180 ease-apple",
+                effectiveOuterOpen && "rotate-90",
+              )}
+            />
+          )}
         </button>
       </div>
       <Collapse open={effectiveOuterOpen} id={listId}>
@@ -173,6 +181,7 @@ export function StepTimeline({
               nowMs={nowMs}
               outerOpen={effectiveOuterOpen}
               hideText={closingStepId === step.id}
+              workspaceRoot={workspaceRoot}
               approvals={approvalsByStepId?.get(step.id) ?? []}
               latestPendingApprovalKey={latestPendingApprovalKey}
               onResolveApproval={onResolveApproval}

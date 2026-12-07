@@ -1,6 +1,6 @@
 ---
 status: active
-updated: 2026-12-06
+updated: 2026-12-07
 ---
 
 # 核心界面原型与组件模式
@@ -46,7 +46,7 @@ updated: 2026-12-06
 
 Agent 执行推理、中间正文输出、文件读写与命令执行时，采用“流中按步展开、完成后收敛、异常态保持可见”的原位结构：
 
-- **运行态（默认展开）**：流式生成期间外层时间轴与当前步默认展开，每步完成即收起（不等整轮结束；失败/中止步与末步保持展开，末步留到收口按终态规则处理；用户手动切换过的步尊重其选择），按步实时呈现推理、中间流出的文本（`text-body text-fg`，无气泡无边框）、工具调用（含终端实时输出）与流内审批卡；流式期间不提前猜测收尾步，防止文本在步间跳动闪烁。顶部汇总条（`min-h-8 py-1 flex-wrap`，允许窄屏自然折行）显示 `6px` 呼吸点（`rounded-full bg-fg-secondary animate-breathe`）、按阶段切换的当前状态（`等待审批` → 正在执行的工具动作如 `正在运行 cargo test` → `等待模型响应` → `正在思考` → `正在生成`）、实时跳动总耗时微分组（已完成步 `durationMs` + 当前运行步扣除审批等待后的实时耗时）与实时累计已收到的真实上下行 Token 微分组；严禁离线估算或 `~` 前缀。存在 `pending`/`submitting` 审批卡时，汇总条、所属步与对应工具行统一暂停计时并显示中性 `等待审批`（`text-fg-secondary`，琥珀色仅限 `ApprovalCard` 内部）。禁止旋转、弹跳、彩虹环与边框扫光。
+- **运行态（默认展开）**：流式生成期间外层时间轴与当前步默认展开，每步完成即收起（不等整轮结束；失败/中止步与末步保持展开，末步留到收口按终态规则处理；用户手动切换过的步尊重其选择），按步实时呈现推理、中间流出的文本（`text-body text-fg`，无气泡无边框）、工具调用（含终端实时输出）与流内审批卡；流式期间不提前猜测收尾步，防止文本在步间跳动闪烁。顶部汇总条（`min-h-8 py-1 flex-wrap`，允许窄屏自然折行）显示 `6px` 呼吸点（`rounded-full bg-fg-secondary animate-breathe`）、按阶段切换的当前状态（`等待审批` → 正在执行的工具动作如 `正在运行 cargo test` → `等待模型响应` → `正在思考` → `正在生成`）、实时跳动总耗时微分组（已完成步 `durationMs` + 当前运行步扣除审批等待后的实时耗时）与实时累计已收到的真实上下行 Token 微分组；严禁离线估算或 `~` 前缀。存在 `pending`/`submitting` 审批卡时，全部计时暂停并仅在顶部汇总条保留唯一 `等待审批` 与呼吸点；所属步头右侧显示静态冻结耗时（无耗时则留空、无呼吸点），正下方已挂载未决审批卡的工具行右侧不重复显示 `等待审批` 与呼吸点（仅已运行 ≥ 100ms 时保留静态冻结秒表，刚起步拦截则留白）；琥珀色严格限定于高风险 `ApprovalCard` 内部。锁定展开期间，外层与所属步头按钮置 `aria-disabled="true"`、取消悬停反馈并隐去折叠箭头（步头保留图标占位避免横向跳动）。禁止旋转、弹跳、彩虹环与边框扫光。
 - **正常完成（自动收折）**：
   - 回合正常完成（`completed`）时，外层时间轴自动收折为紧贴底部正文上方的轻量汇总条（`min-h-8 py-1 flex-wrap hover:bg-fill-hover rounded-sm`）：`14px` 线性图标 `ListChecks` + 状态步数（`text-ui tabular-nums text-fg-secondary`，如 `已完成 4 步`）+ 总耗时与真实上下行 Token 微分组（千以下整数，千级起 k/M 缩写）+ 轻量 `ChevronRight`，不贴绿色徽章。若用户在本轮期间手动切换过总时间轴折叠状态，尊重用户选择，不在结束时强行抢夺。
   - **纯正文收尾步与单步简单问答**：若最后一步为无工具、非空正文的收尾步，该步正文零气泡零边框直接铺在画布底部；点开外层汇总条及步头后，**不得重复渲染已在底部铺出的收尾正文**。只有 1 步且无工具、无推理的简单纯文本问答，同样保留顶部轻量汇总条，下方直接渲染干净的助手正文。
@@ -54,27 +54,29 @@ Agent 执行推理、中间正文输出、文件读写与命令执行时，采�
 - **单步容器、双行结构化步头与微分组（原位展开态）**：
   - 点击汇总条原位平滑展开（`duration-180 ease-apple`），外层左侧绘制 `1px border-hairline` 竖向导轨，**严禁卡片套卡片、禁止彩色左竖条、禁止渐变、彩色胶囊与装饰阴影**。
   - 每步显示双行结构化步头（`min-h-7 py-1 rounded-sm hover:bg-fill-hover`），支持按步折叠/展开：
-    - **首行**：`14px` 旋转 `ChevronRight` + `第 K 步`（`shrink-0 font-medium text-fg`）+ 当前具体模型名（`min-w-0 flex-1 truncate font-mono text-meta text-fg-secondary`，带 `title` 悬浮全名，获充裕横向空间，绝不被大数字挤压）+ 右侧整步耗时（运行中为实时跳动 `X.Xs`、审批挂起显示中性 `等待审批`、终态为权威 `durationMs`）+ 运行中右端 `6px` `animate-breathe` 圆点。
+    - **首行**：`14px` 旋转 `ChevronRight`（审批锁定期保留占位但不可见）+ `第 K 步`（`shrink-0 font-medium text-fg`）+ 当前具体模型名（`min-w-0 flex-1 truncate font-mono text-meta text-fg-secondary`，带 `title` 悬浮全名，获充裕横向空间，绝不被大数字挤压）+ 右侧整步耗时（运行中为实时跳动 `X.Xs`、审批挂起显示静态冻结耗时或留空、终态为权威 `durationMs`）+ 正常非挂起运行中右端 `6px` `animate-breathe` 圆点。
     - **次行**：与 `第 K 步` 左对齐的独立指标带（`mt-1 flex flex-wrap items-center gap-x-2 gap-y-1 pl-5.5`），窄屏或大数字下自然换行且各步纵向对齐；若步骤既非等待首字态又无任何 TTFT/`tok/s`/真实 Token 指标则不渲染次行，保持紧凑单行。
   - **极简微分组（次行与顶部汇总条指标区共享）**：容器采用 `bg-surface-subtle rounded-xs px-1.5 py-0.5 text-meta tabular-nums`，组内相邻子项以 `h-2.5 w-px bg-hairline` 发丝竖线隔开，图标统一 `12px` `strokeWidth={1.6}`：
     - **计时/速率组**：`Clock` + 弱灰标签（`等待首字`/`首字`）+ 深墨数值（`font-medium text-fg`，等待首字期间实时跳动 `等待首字 X.Xs`，首个有效输出到达即刻锁定精确 `首字 Xms`）；有速率时竖线后接 `Gauge` + 深墨数值（百以下一位小数、百级取整、千级起 `1.2k`，`title` 给出精确值）+ 弱灰单位 `tok/s`；
     - **上下行 Token 组**：`ArrowUp` + 深墨上行；仅当收到真实下行时才以竖线隔开并渲染 `ArrowDown` + 深墨下行（流首仅知上行时绝不虚构 `↓0`）。数值四舍五入后小于 `1,000` 原样显示，千级起缩写为 `1.5k` / `12.3k` / `123k` / `1.2M`，悬浮 `title` 给出精确千分位；流中增长按 `400ms` 缓出逐帧过渡（首次出现直显、下降立即跳变、终态立即落定、`prefers-reduced-motion` 下不过渡）。展开详情 `<dl>` 网格始终显示精确值。
   - 多步完成态点开外层时各步默认折叠（异常步与含未决审批卡步除外）；单步完成态点开外层时直接展开该步。
-  - 步内依次呈现：① 推理摘要行（`14px` `Lightbulb`；无推理且无工具/可见正文时为 `模型响应` 行，运行态紧邻呼吸点跳动秒表；两者展开详情区 `UsageDetail` 改为结构化响应式 `<dl>` 键值网格，以 `border-t border-hairline` 分隔模型名（整行 `break-all`）、计时段（首字 / 模型 / 整步 / 速率）与 Token 段（上行 / 下行 / 缓存读 / 缓存写 / 推理））；② 该步中间文本或中断前部分文本（收尾步不重复）；③ 语义化工具调用行（运行态紧邻呼吸点跳动秒表、审批挂起时暂停并显示中性 `等待审批`，点击展开 `bg-surface-subtle rounded-sm font-mono text-meta` 详情块，失败时仅该步骤/工具图标与报错行切 `text-danger`）；④ 归属该步的流内审批卡；⑤ 无工具行承接的异常/中止状态行。
+  - 步内依次呈现：① 推理摘要行（`14px` `Lightbulb`；无推理且无工具/可见正文时为 `模型响应` 行，运行态紧邻呼吸点跳动秒表；两者展开详情区 `UsageDetail` 改为结构化响应式 `<dl>` 键值网格，以 `border-t border-hairline` 分隔模型名（整行 `break-all`）、计时段（首字 / 模型 / 整步 / 速率）与 Token 段（上行 / 下行 / 缓存读 / 缓存写 / 推理））；② 该步中间文本或中断前部分文本（收尾步不重复）；③ 语义化工具调用行（运行态紧邻呼吸点跳动秒表、下方已挂未决审批卡时暂停并去掉重复状态与呼吸点，点击展开 `bg-surface-subtle rounded-sm font-mono text-meta` 详情块，失败时仅该步骤/工具图标与报错行切 `text-danger`）；④ 归属该步的流内审批卡；⑤ 无工具行承接的异常/中止状态行。
 
 ## 5. 流内审批卡（In-stream Approval Card）
 
 高风险命令或工作区外路径触发停驻确认时，卡片在对话流中以嵌入式 macOS 系统确认样式呈现：
 
-- **容器**：`bg-surface-raised border border-border-strong rounded-md p-4`。**不加左侧彩色竖条、不加扩散阴影**：圆角卡片上的异色左边框在转角处会出现斜接色块，且“彩色左竖条”本身是常见的模板化特征。琥珀只出现在警告图标与风险级别标签上。
+- **容器**：`bg-surface-raised border border-border-strong rounded-md px-3.5 py-3`。**不加左侧彩色竖条、不加扩散阴影**：圆角卡片上的异色左边框在转角处会出现斜接色块，且“彩色左竖条”本身是常见的模板化特征。琥珀只在高风险卡的警告图标、风险标签与详情底色上显色，常规审批保持静谧中性灰阶。
 - **结构**：
-  1. 顶部一行：`16px` 警告图标（`text-warning`）+ 权限标题（`text-heading text-fg`，如“请求执行终端命令”）+ 风险级别纯文字标签（`text-meta text-warning`，不做彩色胶囊）。
-  2. 中部详情：`bg-surface-subtle rounded-sm p-3 font-mono text-code` 完整展示目标路径或完整命令；风险级别为高时底色换成 `bg-warning-soft`。超长可纵向滚，严禁截断隐藏危险参数。
-  3. 底部操作栏，右对齐，从左到右：
-     - `始终允许`：最弱的纯文字按钮（`text-ui text-fg-secondary hover:bg-fill-hover rounded-sm`）；
-     - `拒绝`：描边按钮（`text-ui text-fg border border-border-strong rounded-sm`）；
-     - `仅本次允许`：唯一实心墨色按钮（`text-ui bg-ink text-on-ink hover:bg-ink-hover rounded-sm`），按 macOS 习惯放在最右。
-- **归步嵌入、折叠穿透与焦点规则**：审批卡按 `(runId, stepIndex)` 精确归属到触发它的步骤内部展示（紧邻对应工具行下方，严禁跨不同 `runId` 错配）；当外层时间轴或所属步骤处于折叠态时，只要存在 `pending` / `submitting` 未决审批卡，必须保证外层与该步强制展开且卡片对用户可见可交互，且锁定展开期间忽略折叠切换点击以免破坏原有折叠记忆；无匹配步骤或跨轮历史卡依次走同轮兜底与轮次外兜底。卡片出现时默认焦点一律落在 `拒绝`；风险级别为高时不渲染 `始终允许`；当前可见会话同时有多张待审批卡时，只有最新一张拿默认焦点。
+  1. 顶部一行：
+     - **常规审批**：`16px` 对应工具的中性线性图标（`text-fg-secondary`）+ 权限标题（`text-heading text-fg`，动词与工具行一致，如“请求列出目录”“请求执行终端命令”），不贴“普通风险”标签；
+     - **高风险审批**：`16px` 警告图标 `TriangleAlert`（`text-warning`）+ 权限标题 + `高风险` 纯文字标签（`text-meta font-medium text-warning`，不做彩色胶囊）。
+  2. 说明行（按需渲染）：常规审批隐藏引擎默认回退话术（`工具 \`…\` 未命中任何放行规则…`）；特定策略理由与全部高风险理由完整展示，并将反引号片段安全渲染为行内 `<code>`，不裸露原始反引号。
+  3. 中部详情：`bg-surface-subtle rounded-sm font-mono text-code` 完整展示规范化目标路径（`file_list` 的 `.` 还原为工作区目录路径）、完整命令或写入/编辑变更预览（`file_write` 完整内容、`file_edit` 灰阶 diff）；单行短目标使用紧凑 `px-3 py-2`，多行/预览块使用 `px-3 py-2.5`；风险级别为高时底色换成 `bg-warning-soft`。超长可纵向滚，严禁截断隐藏危险参数。
+  4. 底部操作栏，左右物理分离（`justify-between`）：
+     - 左侧（仅常规审批）：`本会话始终允许`，最弱的纯文字按钮（`text-ui text-fg-secondary hover:bg-fill-hover rounded-sm`），明示仅对当前会话与工作区生效；
+     - 右侧（二元主决策）：`拒绝`（描边按钮 `text-ui text-fg border border-border-strong rounded-sm`）+ `仅本次允许`（唯一实心墨色按钮 `text-ui bg-ink text-on-ink hover:bg-ink-hover rounded-sm`，按 macOS 习惯放在最右）。
+- **归步嵌入、折叠穿透与焦点规则**：审批卡按 `(runId, stepIndex)` 精确归属到触发它的步骤内部展示（紧邻对应工具行下方并与步内正文左右对齐，严禁跨不同 `runId` 错配）；当外层时间轴或所属步骤处于折叠态时，只要存在 `pending` / `submitting` 未决审批卡，必须保证外层与该步强制展开且卡片对用户可见可交互，且锁定展开期间忽略折叠切换点击以免破坏原有折叠记忆；无匹配步骤或跨轮历史卡依次走同轮兜底与轮次外兜底。卡片出现时默认焦点一律落在 `拒绝`；风险级别为高时不渲染 `本会话始终允许`；当前可见会话同时有多张待审批卡时，只有最新一张拿默认焦点。
 
 ## 6. 底部悬浮输入舱（Floating Composer）
 
@@ -83,7 +85,7 @@ Agent 执行推理、中间正文输出、文件读写与命令执行时，采�
   不要在停靠层再写 `bottom-4`（会叠成 32px，并让投影与按钮定位跟着漂）。
 - 容器：`bg-surface-raised rounded-lg shadow-composer px-3.5 pt-3 pb-2.5`。聚焦时用实色 1px 焦点环 `focus-within:ring-1 focus-within:ring-accent`（对比度 ≥ 3:1），不做外发光，不用 `ring-accent/35` 这类透明度修饰：文本框本身无边框，这个环是唯一的焦点指示。
 - 输入区：无边框自适应多行文本框（`text-body`，占位符 `text-fg-tertiary`，必须带 `aria-label`），默认 1–2 行（`min-h-11`），经 `useAutoResizeTextarea` 跨平台按 `scrollHeight` 扩展至 `min(140px, 22vh)`（默认窗口约 6 行、最小 `560px` 窗口约 5 行）后内部滚动，清空后自动回缩。
-- 底部工具行：左侧仅放模型选择轻量触发器（`text-ui text-fg-secondary`）与工作区纯选择器（不支持手填路径，可选“不使用工作区”、历史工作区或调用系统目录选择器）；右侧单一 `32×32px` 实心墨色按钮（`rounded-full` 或 `rounded-sm`，`bg-ink text-on-ink hover:bg-ink-hover`），空输入时禁用降透明度，生成中切为墨色方形停止图标。
+- 底部工具行：左侧仅放模型选择轻量触发器（`text-ui text-fg-secondary`）与工作区纯选择器（不支持手填路径，可选“不使用工作区”、历史工作区或调用系统目录选择器）；右侧单一 `32×32px` 实心墨色按钮（`rounded-full` 或 `rounded-sm`，`bg-ink text-on-ink hover:bg-ink-hover`），空输入时禁用降透明度，生成中切为墨色方形停止图标。当存在未决审批卡阻塞当前回合时，输入区占位符切为审批等待提示，停止按钮临时退为描边态（`variant="outline"`），把当前视野内唯一的实心墨色主动作权重留给审批卡的 `仅本次允许`。
 - 上方快速回底悬浮按钮（T-043）：当存在对话记录且主画布确认不在底部时，在粘性输入舱容器正上方居中悬浮（`absolute inset-x-0 bottom-full mb-1`，外层 `pointer-events-none`，不占文档流高度），复用 `bg-surface-raised shadow-composer rounded-full`，位于输入舱工具弹层（`z-20`）下方以免遮挡选择面板。
 - 停靠层与正文遮挡（T-044）：输入舱是悬浮层，正文会从它下方 `16px` 底缝与阅读列两侧露出半截行。停靠层（`sticky bottom-0 z-10 w-full`）整宽铺满，内部再收 `max-w-[680px] px-6` 的阅读列；停靠层里 `absolute inset-x-0 -top-8 bottom-0` 铺一层 `.composer-fade`（`pointer-events-none`、`aria-hidden`）盖成画布实色并向上渐隐，正文退到输入舱之后而不是被切出半行。遮挡层必须排在阅读列之前并让阅读列 `relative`，否则会盖住输入舱本身。
 

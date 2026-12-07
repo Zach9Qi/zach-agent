@@ -60,9 +60,15 @@ const DIFF_TONE: Record<DiffLine["kind"], string | undefined> = {
   add: "text-fg",
 };
 
-export function DiffBlock({ lines }: { lines: readonly DiffLine[] }) {
+export function DiffBlock({
+  lines,
+  className = "mt-2 whitespace-pre-wrap",
+}: {
+  lines: readonly DiffLine[];
+  className?: string;
+}) {
   return (
-    <pre className="mt-2 whitespace-pre-wrap">
+    <pre className={className}>
       {lines.map((line, index) => (
         <span key={index} data-diff-line={line.kind} className={cn("block", DIFF_TONE[line.kind])}>
           {DIFF_PREFIX[line.kind] + line.text}

@@ -284,6 +284,8 @@ export function ChatWorkspace({
   const canSend =
     isDesktop && !isStreaming && !sessionLoading && !workspaceSaving && draft.trim() !== "";
 
+  const hasPendingApproval = approvals.some(isPendingApproval);
+
   // 多张待审批卡并存时仅让当前可见会话的最新一张待审批卡获得默认焦点（patterns.md 第 5 节）。
   let latestPendingKey: string | null = null;
   for (let i = approvals.length - 1; i >= 0; i -= 1) {
@@ -365,6 +367,7 @@ export function ChatWorkspace({
             running={message.status === "streaming"}
             {...(message.status !== undefined ? { status: message.status } : {})}
             closingStepId={closingStepId}
+            workspaceRoot={workspaceRoot}
             approvalsByStepId={stepApprovals}
             latestPendingApprovalKey={latestPendingKey}
             onResolveApproval={onResolveApproval}
@@ -376,6 +379,7 @@ export function ChatWorkspace({
             <ApprovalCard
               key={key}
               item={card}
+              workspaceRoot={workspaceRoot}
               autoFocus={key === latestPendingKey}
               onResolve={onResolveApproval}
             />
@@ -433,6 +437,7 @@ export function ChatWorkspace({
               <ApprovalCard
                 key={key}
                 item={card}
+                workspaceRoot={workspaceRoot}
                 autoFocus={key === latestPendingKey}
                 onResolve={onResolveApproval}
               />
@@ -520,7 +525,11 @@ export function ChatWorkspace({
               onChange={(event) => onDraftChange(event.target.value)}
               onKeyDown={handleKeyDown}
               placeholder={
-                isDesktop ? "输入消息，Enter 发送，Shift+Enter 换行" : "桌面端运行时连接后可发送消息"
+                !isDesktop
+                  ? "桌面端运行时连接后可发送消息"
+                  : hasPendingApproval
+                    ? "请先处理上方审批请求"
+                    : "输入消息，Enter 发送，Shift+Enter 换行"
               }
               className="block max-h-[min(140px,22vh)] min-h-11 w-full resize-none overflow-y-auto bg-transparent text-body text-fg outline-none placeholder:text-fg-tertiary"
             />
@@ -548,7 +557,7 @@ export function ChatWorkspace({
               />
               {isStreaming ? (
                 <Button
-                  variant="ink"
+                  variant={hasPendingApproval ? "outline" : "ink"}
                   aria-label="停止生成"
                   className="ml-auto size-8 rounded-full"
                   onClick={onStop}

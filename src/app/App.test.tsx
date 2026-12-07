@@ -1799,7 +1799,7 @@ describe("App 桌面工作台：跨平台窗口、设置、流式对话与多会
     harness.resolveApprovalQueue.push({
       error: { code: "INVALID_INPUT", message: "高风险策略拒绝升级", retryable: false },
     });
-    await userEvent.click(within(card1).getByRole("button", { name: "始终允许" }));
+    await userEvent.click(within(card1).getByRole("button", { name: "本会话始终允许" }));
 
     const cardAlert = await within(card1).findByRole("alert");
     expect(cardAlert).toHaveTextContent("高风险策略拒绝升级");
@@ -2564,18 +2564,21 @@ describe("App 桌面工作台：跨平台窗口、设置、流式对话与多会
     expect(composer).toHaveFocus();
     expect(document.querySelector('[data-approval-card="tu-cross"]')).toBeNull();
 
-    // 切回后台会话：尽管先前手动收折过外层与第 1 步，待审批卡仍穿透折叠并自动聚焦“拒绝”，且汇总条/步头显示中性“等待审批”。
+    // 切回后台会话：尽管先前手动收折过外层与第 1 步，待审批卡仍穿透折叠并自动聚焦“拒绝”，仅汇总条显示唯一中性“等待审批”。
     await userEvent.click(screen.getByRole("button", { name: /^后台待审批任务/ }));
     const step0 = document.querySelector('[data-timeline-step="run-1:step:0"]') as HTMLElement;
     expect(step0).not.toBeNull();
     const card = step0.querySelector('[data-approval-card="tu-cross"]') as HTMLElement;
     expect(card).not.toBeNull();
     expect(within(card).getByRole("button", { name: "拒绝" })).toHaveFocus();
-    expect(within(screen.getByRole("status")).getByRole("button", { name: /^等待审批/ })).toHaveAttribute(
-      "aria-expanded",
-      "true",
-    );
-    expect(screen.getByRole("button", { name: "第 1 步 等待审批" })).toHaveAttribute("aria-expanded", "true");
+    const outerBtn = within(screen.getByRole("status")).getByRole("button", { name: /^等待审批/ });
+    expect(outerBtn).toHaveAttribute("aria-expanded", "true");
+    expect(outerBtn).toHaveAttribute("aria-disabled", "true");
+    const stepBtn = screen.getByRole("button", { name: /^第 1 步(?: \d+\.\ds)?$/ });
+    expect(stepBtn).toHaveAttribute("aria-expanded", "true");
+    expect(stepBtn).toHaveAttribute("aria-disabled", "true");
+    expect(stepBtn).not.toHaveTextContent("等待审批");
+    expect(stepBtn.querySelector(".animate-breathe")).toBeNull();
   });
 
   it("T-037 收到 step_started(model) 与 model_finished 后在 step_finished 前立即同步模型名与用量到界面", async () => {
