@@ -213,6 +213,29 @@ export function aggregateTurnTokens(
   return sumStepDirectionalTokens(steps);
 }
 
+export interface TurnOutputRateStats {
+  rate: number;
+  outputTokens: number;
+  decodeMs: number;
+  /** 参与统计的步骤数。 */
+  steps: number;
+}
+
+function stepDecodeSample(
+  step: Pick<TimelineStep, "usage" | "firstTokenMs" | "modelDurationMs">,
+): { outputTokens: number; decodeMs: number } | null {
+  const outputTokens = step.usage?.outputTokens;
+  const modelDurationMs = step.modelDurationMs;
+  if (outputTokens === undefined || outputTokens <= 0) return null;
+  if (modelDurationMs === undefined || modelDurationMs <= 0) return null;
+  const decodeMs =
+    step.firstTokenMs !== undefined && modelDurationMs > step.firstTokenMs
+      ? modelDurationMs - step.firstTokenMs
+      : modelDurationMs;
+  if (decodeMs <= 0) return null;
+  return { outputTokens, decodeMs };
+}
+
 /**
  * 计算单步模型输出速率（`tok/s`，ADR-0018 第 4 节）：
  * - 仅当 `outputTokens > 0` 且 `modelDurationMs > 0` 时计算；
@@ -222,22 +245,47 @@ export function aggregateTurnTokens(
 export function computeTokensPerSecond(
   step: Pick<TimelineStep, "usage" | "firstTokenMs" | "modelDurationMs">,
 ): number | null {
-  const outputTokens = step.usage?.outputTokens;
-  const modelDurationMs = step.modelDurationMs;
-  if (outputTokens === undefined || outputTokens <= 0) return null;
-  if (modelDurationMs === undefined || modelDurationMs <= 0) return null;
-  const elapsedMs =
-    step.firstTokenMs !== undefined && modelDurationMs > step.firstTokenMs
-      ? modelDurationMs - step.firstTokenMs
-      : modelDurationMs;
-  if (elapsedMs <= 0) return null;
-  return (outputTokens * 1000) / elapsedMs;
+  const sample = stepDecodeSample(step);
+  if (!sample) return null;
+  return (sample.outputTokens * 1000) / sample.decodeMs;
+}
+
+/**
+ * 计算回合加权平均纯生成速率（`tok/s`，T-056）：
+ * 与 `computeTokensPerSecond` 保持严格同口径，按 `Σ outputTokens / Σ decodeMs` 加权，
+ * 跳过未上报输出或模型耗时的步骤以免稀释；无可统计步骤返回 `null`。
+ */
+export function computeTurnOutputRate(
+  steps: readonly Pick<TimelineStep, "usage" | "firstTokenMs" | "modelDurationMs">[],
+): TurnOutputRateStats | null {
+  let outputTokens = 0;
+  let decodeMs = 0;
+  let count = 0;
+  for (const step of steps) {
+    const sample = stepDecodeSample(step);
+    if (!sample) continue;
+    outputTokens += sample.outputTokens;
+    decodeMs += sample.decodeMs;
+    count += 1;
+  }
+  if (count === 0 || decodeMs <= 0) return null;
+  return {
+    rate: (outputTokens * 1000) / decodeMs,
+    outputTokens,
+    decodeMs,
+    steps: count,
+  };
 }
 
 /** 格式化输出速率：小于 `0.1` 显示 `"<0.1 tok/s"`，其余保留 1 位小数（如 `"64.5 tok/s"`）。 */
 export function formatTokensPerSecond(rate: number): string {
   if (rate < 0.1) return "<0.1 tok/s";
   return `${rate.toFixed(1)} tok/s`;
+}
+
+/** 回合平均速率悬浮说明：精确速率、总下行与纯生成耗时及统计步数（T-056）。 */
+export function formatTurnRateTitle(stats: TurnOutputRateStats): string {
+  return `本轮平均速率 ${formatTokensPerSecond(stats.rate)}：下行 ${formatTokenCount(stats.outputTokens)} / 纯生成 ${formatDuration(stats.decodeMs)}（统计 ${stats.steps} 步）`;
 }
 
 function addOptNumber(lhs: number | undefined, rhs: number | undefined): number | undefined {

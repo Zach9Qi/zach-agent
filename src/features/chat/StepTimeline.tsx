@@ -10,17 +10,23 @@ import type { TokenUsageDto } from "@/types/ipc-chat";
 import type { ApprovalDecision } from "@/types/ipc-common";
 import type { ApprovalCardItem, ChatMessageStatus, TimelineStep } from "@/types/ui-chat";
 
+import { turnCacheStats } from "./cache-stats";
 import { ProcessStream } from "./ProcessStream";
 import {
   aggregateTurnTokens,
   computeTurnLiveElapsedMs,
+  computeTurnOutputRate,
   formatDuration,
   formatLiveSeconds,
+  formatTurnRateTitle,
 } from "./step-format";
 import { isPendingApproval } from "./step-projection";
 import {
   BreathingDot,
+  CacheMicroGroup,
+  HairlineDivider,
   MICRO_GROUP_CLASS,
+  RateMetric,
   ROW_BUTTON_BASE_CLASS,
   ROW_BUTTON_CLASS,
   TokenMicroGroup,
@@ -133,10 +139,14 @@ export function StepTimeline({
         ? formatLiveSeconds(summaryDurationMs)
         : formatDuration(summaryDurationMs)
       : null;
+  // 本轮平均速率与缓存命中率仅在终态展示，避免运行中波动并保持过程叙事流汇总条精简（T-056）。
+  const summaryRate = isRunning ? null : computeTurnOutputRate(steps);
+  const hasSummaryTiming = summaryDurationText !== null || summaryRate !== null;
   const summaryTokens = aggregateTurnTokens(steps, summaryUsage, effectiveStatus);
   const hasSummaryTokens =
     summaryTokens !== undefined &&
     (summaryTokens.inputTokens !== undefined || summaryTokens.outputTokens !== undefined);
+  const summaryCache = isRunning ? undefined : turnCacheStats(steps);
 
   return (
     <div data-step-timeline data-timeline-view={effectiveViewMode}>
@@ -166,17 +176,32 @@ export function StepTimeline({
                 {summary}
               </span>
             </span>
-            {summaryDurationText && " "}
-            {summaryDurationText && (
-              <span data-summary-duration data-metric-group="duration" className={MICRO_GROUP_CLASS}>
-                <Clock size={12} strokeWidth={1.6} aria-hidden className="shrink-0 text-fg-secondary" />
-                <span className="font-medium text-fg">{summaryDurationText}</span>
+            {hasSummaryTiming && " "}
+            {hasSummaryTiming && (
+              <span data-metric-group="duration" className={MICRO_GROUP_CLASS}>
+                {summaryDurationText && (
+                  <span data-summary-duration className="inline-flex items-center gap-1">
+                    <Clock size={12} strokeWidth={1.6} aria-hidden className="shrink-0 text-fg-secondary" />
+                    <span className="font-medium text-fg">{summaryDurationText}</span>
+                  </span>
+                )}
+                {summaryDurationText && summaryRate !== null && (
+                  <>
+                    {" "}
+                    <HairlineDivider />
+                  </>
+                )}
+                {summaryRate !== null && (
+                  <RateMetric rate={summaryRate.rate} title={formatTurnRateTitle(summaryRate)} scope="turn" />
+                )}
               </span>
             )}
             {hasSummaryTokens && summaryTokens && " "}
             {hasSummaryTokens && summaryTokens && (
               <TokenMicroGroup tokens={summaryTokens} dataAttr="summary" live={isRunning} />
             )}
+            {summaryCache && " "}
+            {summaryCache && <CacheMicroGroup stats={summaryCache} scope="turn" />}
             {!outerLockedOpen && (
               <ChevronRight
                 size={14}

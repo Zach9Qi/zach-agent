@@ -196,9 +196,19 @@ for (const scheme of ["light", "dark"] as const) {
       const transcript = page.getByLabel("对话记录");
       await expect(transcript.getByText("配置正常，入口在 README。")).toHaveCount(1);
       await expect(transcript.getByText("配置正常，入口在 README。")).toBeVisible();
-      const capsule = transcript.getByRole("button", { name: /^已完成 2 步 3\.2s ↑\s*1\.1k ↓\s*300$/ });
+      const capsule = transcript.getByRole("button", {
+        name: /^已完成 2 步 3\.2s 150 tok\/s ↑\s*1\.1k ↓\s*300 缓存 47%$/,
+      });
       await expect(capsule).toBeVisible();
       await expect(capsule).toHaveAttribute("aria-expanded", "false");
+      await expect(capsule.locator('[data-rate-scope="turn"]')).toHaveAttribute(
+        "title",
+        "本轮平均速率 150.0 tok/s：下行 300 / 纯生成 2.0s（统计 2 步）",
+      );
+      await expect(capsule.locator('[data-cache-scope="turn"]')).toHaveAttribute(
+        "title",
+        "本轮缓存命中 47%：缓存读 420 / 上行 900 · 缓存写 80（统计 1 步）",
+      );
       const capsuleBox = await capsule.boundingBox();
       expect(capsuleBox?.height).toBe(32);
       // T-036：第 2 回合（failed 异常终态）默认直接展开显示报错原因。
@@ -1085,7 +1095,9 @@ for (const scheme of ["light", "dark"] as const) {
       await page.goto("/");
 
       const transcript = page.getByLabel("对话记录");
-      const summaryBtn = transcript.getByRole("button", { name: /^已完成 2 步 2\.6s ↑\s*3\.0k ↓\s*220$/ });
+      const summaryBtn = transcript.getByRole("button", {
+        name: /^已完成 2 步 2\.6s 147 tok\/s ↑\s*3\.0k ↓\s*220 缓存 52%$/,
+      });
       await expect(summaryBtn).toBeVisible();
       await summaryBtn.click();
 
@@ -1277,6 +1289,9 @@ for (const scheme of ["light", "dark"] as const) {
       await expect(step0.locator("[data-step-model]")).toHaveText("claude-sonnet-4-5-20250929");
       await expect(status.locator('[data-token-scope="summary"]')).toHaveText("↑1.5k");
       await expect(status.locator('[data-token-direction="output"]')).toHaveCount(0);
+      // T-056：运行态汇总条不展示回合平均速率与缓存命中率。
+      await expect(status.locator('[data-rate-scope="turn"]')).toHaveCount(0);
+      await expect(status.locator('[data-cache-scope="turn"]')).toHaveCount(0);
       await expect(step0.locator('[data-token-scope="step"]')).toHaveText("↑1.5k");
       await expect(step0.locator('[data-token-direction="output"]')).toHaveCount(0);
       await settle(page);
@@ -1412,6 +1427,18 @@ for (const scheme of ["light", "dark"] as const) {
       expect(resumedSeconds).toBeGreaterThanOrEqual(0.3);
 
       await finishMockRun(page, "run-t040-live", "completed");
+      // T-056：切入终态后，汇总条立即显现已完成第 1 步的加权平均纯生成速率与本轮缓存命中率。
+      const finishedBtn = transcript.getByRole("button", { name: /^已完成 2 步/ });
+      await expect(finishedBtn.locator('[data-rate-scope="turn"]')).toHaveText("200 tok/s");
+      await expect(finishedBtn.locator('[data-rate-scope="turn"]')).toHaveAttribute(
+        "title",
+        "本轮平均速率 200.0 tok/s：下行 140 / 纯生成 700ms（统计 1 步）",
+      );
+      await expect(finishedBtn.locator('[data-cache-scope="turn"]')).toHaveText("缓存 67%");
+      await expect(finishedBtn.locator('[data-cache-scope="turn"]')).toHaveAttribute(
+        "title",
+        "本轮缓存命中 67%：缓存读 1,000 / 上行 1,500（统计 1 步）",
+      );
       expect(pageErrors).toEqual([]);
     });
 
@@ -1521,10 +1548,20 @@ for (const scheme of ["light", "dark"] as const) {
       await page.goto("/");
 
       const transcript = page.getByLabel("对话记录");
-      const summaryBtn = transcript.getByRole("button", { name: /^已完成 3 步 6\.7s ↑\s*130k ↓\s*14\.6k$/ });
-      // 指标带千级起缩写，悬浮 title 给出精确千分位（T-041）。
+      const summaryBtn = transcript.getByRole("button", {
+        name: /^已完成 3 步 6\.7s 3\.7k tok\/s ↑\s*130k ↓\s*14\.6k 缓存 75%$/,
+      });
+      // 指标带千级起缩写，悬浮 title 给出精确千分位与本轮速率/缓存统计说明（T-041 / T-056）。
+      await expect(summaryBtn.locator('[data-rate-scope="turn"]')).toHaveAttribute(
+        "title",
+        "本轮平均速率 3660.0 tok/s：下行 14,640 / 纯生成 4.0s（统计 2 步）",
+      );
       await expect(summaryBtn.locator('[data-token-direction="input"]')).toHaveAttribute("title", "上行 129,690");
       await expect(summaryBtn.locator('[data-token-direction="output"]')).toHaveAttribute("title", "下行 14,640");
+      await expect(summaryBtn.locator('[data-cache-scope="turn"]')).toHaveAttribute(
+        "title",
+        "本轮缓存命中 75%：缓存读 96,200 / 上行 128,450 · 缓存写 12,800（统计 1 步）",
+      );
       await summaryBtn.click();
 
       const list = transcript.getByRole("list", { name: "执行步骤" }).first();
@@ -1569,6 +1606,8 @@ for (const scheme of ["light", "dark"] as const) {
           const tokensDl = step0El
             .querySelector('dl[data-usage-section="tokens"]')
             ?.getBoundingClientRect();
+          const summaryHeaderBtn = document.querySelector("[data-timeline-header] button");
+          const mainEl = document.querySelector("main");
           const microGroups = Array.from(document.querySelectorAll("[data-metric-group]")).map((el) => {
             const style = window.getComputedStyle(el);
             return { border: style.borderTopWidth, shadow: style.boxShadow };
@@ -1581,12 +1620,18 @@ for (const scheme of ["light", "dark"] as const) {
             !s1FirstGroup ||
             !s2Btn ||
             !detailSection ||
-            !tokensDl
+            !tokensDl ||
+            !summaryHeaderBtn ||
+            !mainEl
           ) {
             return null;
           }
+          const summaryRect = summaryHeaderBtn.getBoundingClientRect();
+          const mainRect = mainEl.getBoundingClientRect();
           return {
             pageHorizontalOverflow: document.documentElement.scrollWidth > window.innerWidth + 1,
+            summaryFitsInsideMain: summaryRect.right <= mainRect.right + 1,
+            summarySelfOverflow: summaryHeaderBtn.scrollWidth > summaryHeaderBtn.clientWidth + 1,
             modelWidth: Math.round(s0Model.width),
             primaryNonOverlapping: s0Model.right <= s0Dur.left + 1,
             step0AlignedWithLabel: Math.abs(s0FirstGroup.left - s0Label.left) <= 2,
@@ -1599,6 +1644,8 @@ for (const scheme of ["light", "dark"] as const) {
 
         expect(metrics).not.toBeNull();
         expect(metrics?.pageHorizontalOverflow).toBe(false);
+        expect(metrics?.summaryFitsInsideMain).toBe(true);
+        expect(metrics?.summarySelfOverflow).toBe(false);
         expect(metrics?.modelWidth).toBeGreaterThanOrEqual(160);
         expect(metrics?.primaryNonOverlapping).toBe(true);
         expect(metrics?.step0AlignedWithLabel).toBe(true);

@@ -14,6 +14,7 @@ import {
   computeLiveElapsedMs,
   computeTokensPerSecond,
   computeTurnLiveElapsedMs,
+  computeTurnOutputRate,
   describeRunningAction,
   describeToolTarget,
   formatCompactRate,
@@ -29,6 +30,7 @@ import {
   formatTokenPair,
   formatTokensPerSecond,
   formatToolOutput,
+  formatTurnRateTitle,
   isStepWaitingForFirstToken,
   joinStepTexts,
   LIVE_OUTPUT_MAX_CODE_UNITS,
@@ -423,6 +425,72 @@ describe("胶囊文案与格式化", () => {
     expect(formatTokensPerSecond(0.04)).toBe("<0.1 tok/s");
     expect(formatTokensPerSecond(64.54)).toBe("64.5 tok/s");
     expect(formatTokensPerSecond(120)).toBe("120.0 tok/s");
+  });
+
+  it("T-056 computeTurnOutputRate / formatTurnRateTitle：加权纯生成速率与单步口径一致，未上报/零输出不稀释", () => {
+    // 单步回合与单步 computeTokensPerSecond 严格一致。
+    const singleStep = {
+      firstTokenMs: 420,
+      modelDurationMs: 1420,
+      usage: { inputTokens: 900, outputTokens: 200 },
+    };
+    const singleRate = computeTurnOutputRate([singleStep]);
+    expect(singleRate).toEqual({ rate: 200, outputTokens: 200, decodeMs: 1000, steps: 1 });
+    expect(singleRate?.rate).toBeCloseTo(computeTokensPerSecond(singleStep) as number, 5);
+
+    // 多步不均匀时长按总下行 / 总纯生成耗时加权（1000 / 9.2s ≈ 108.7 tok/s），而非各步算术平均（300 tok/s）。
+    const weighted = computeTurnOutputRate([
+      { modelDurationMs: 9000, usage: { inputTokens: 1000, outputTokens: 900 } },
+      { modelDurationMs: 200, usage: { inputTokens: 1000, outputTokens: 100 } },
+    ]);
+    expect(weighted?.outputTokens).toBe(1000);
+    expect(weighted?.decodeMs).toBe(9200);
+    expect(weighted?.steps).toBe(2);
+    expect(weighted?.rate).toBeCloseTo((1000 * 1000) / 9200, 5);
+    expect(weighted && formatTurnRateTitle(weighted)).toBe(
+      "本轮平均速率 108.7 tok/s：下行 1,000 / 纯生成 9.2s（统计 2 步）",
+    );
+
+    // 混入单帧回落（firstTokenMs === modelDurationMs）、缺 modelDurationMs、0 输出与失败无 usage 步骤：不可计算步不进分母。
+    const mixed = computeTurnOutputRate([
+      { firstTokenMs: 420, modelDurationMs: 1420, usage: { inputTokens: 900, outputTokens: 200 } },
+      { firstTokenMs: 500, modelDurationMs: 500, usage: { inputTokens: 200, outputTokens: 20 } },
+      { firstTokenMs: 600, modelDurationMs: 500, usage: { inputTokens: 200, outputTokens: 80 } },
+      { modelDurationMs: 800, usage: { inputTokens: 50, outputTokens: 0 } },
+      { usage: { inputTokens: 50, outputTokens: 50 } },
+      {},
+    ]);
+    expect(mixed).toEqual({ rate: 150, outputTokens: 300, decodeMs: 2000, steps: 3 });
+    expect(mixed && formatTurnRateTitle(mixed)).toBe(
+      "本轮平均速率 150.0 tok/s：下行 300 / 纯生成 2.0s（统计 3 步）",
+    );
+
+    // 极低速率（<0.1 tok/s）与纯生成毫秒级格式。
+    const slow = computeTurnOutputRate([
+      { modelDurationMs: 25_000, usage: { inputTokens: 10, outputTokens: 1 } },
+    ]);
+    expect(slow && formatTurnRateTitle(slow)).toBe(
+      "本轮平均速率 <0.1 tok/s：下行 1 / 纯生成 25.0s（统计 1 步）",
+    );
+    const fast = computeTurnOutputRate([
+      { firstTokenMs: 100, modelDurationMs: 600, usage: { inputTokens: 10, outputTokens: 50 } },
+    ]);
+    expect(fast && formatTurnRateTitle(fast)).toBe(
+      "本轮平均速率 100.0 tok/s：下行 50 / 纯生成 500ms（统计 1 步）",
+    );
+
+    // 空列表或全部不可计算返回 null，绝不虚构 0 tok/s。
+    expect(computeTurnOutputRate([])).toBeNull();
+    expect(
+      computeTurnOutputRate([
+        { modelDurationMs: 0, usage: { inputTokens: 10, outputTokens: 10 } },
+        { modelDurationMs: 500, usage: { inputTokens: 10, outputTokens: 0 } },
+        {},
+      ]),
+    ).toBeNull();
+  });
+
+  it("sumStepUsages、describeToolTarget 与 formatToolOutput", () => {
     expect(
       sumStepUsages([
         { usage: { inputTokens: 100, outputTokens: 50, cacheReadTokens: 20 } },

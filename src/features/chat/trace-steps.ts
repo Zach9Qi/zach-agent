@@ -8,6 +8,7 @@ export {
   computeLiveElapsedMs,
   computeTokensPerSecond,
   computeTurnLiveElapsedMs,
+  computeTurnOutputRate,
   describeToolTarget,
   formatCompactRate,
   formatCompactTokenCount,
@@ -23,9 +24,11 @@ export {
   formatTokensPerSecond,
   formatToolArguments,
   formatToolOutput,
+  formatTurnRateTitle,
   sumStepUsages,
   type DirectionalTokens,
   type LiveTimingTarget,
+  type TurnOutputRateStats,
 } from "./step-format";
 export {
   approvalCardKey,
