@@ -14,13 +14,32 @@ enum WireRole {
     Assistant,
 }
 
+/// 提示缓存断点，固定使用官方默认 5 分钟 TTL。
+#[derive(Debug, Clone, Copy, Serialize)]
+struct WireCacheControl {
+    #[serde(rename = "type")]
+    kind: &'static str,
+}
+
+const EPHEMERAL: WireCacheControl = WireCacheControl { kind: "ephemeral" };
+
+#[derive(Debug, Serialize)]
+struct WireSystemBlock<'a> {
+    #[serde(rename = "type")]
+    kind: &'static str,
+    text: &'a str,
+    cache_control: WireCacheControl,
+}
+
 #[derive(Debug, Serialize)]
 struct WireRequest<'a> {
     model: &'a str,
     max_tokens: u32,
     stream: bool,
+    /// 顶层自动缓存：服务端把断点放在最后一个可缓存块并随对话前移。
+    cache_control: WireCacheControl,
     #[serde(skip_serializing_if = "Option::is_none")]
-    system: Option<&'a str>,
+    system: Option<[WireSystemBlock<'a>; 1]>,
     messages: Vec<WireMessage>,
     #[serde(skip_serializing_if = "Vec::is_empty")]
     tools: Vec<WireTool<'a>>,
@@ -50,6 +69,8 @@ struct WireTool<'a> {
     name: &'a str,
     description: &'a str,
     input_schema: &'a Value,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    cache_control: Option<WireCacheControl>,
 }
 
 #[derive(Debug, Serialize)]
@@ -301,14 +322,29 @@ pub(crate) fn encode_request(request: &ModelRequest) -> Result<Value, CoreError>
         });
     }
 
-    let system = request.system.as_deref().filter(|s| !s.is_empty());
+    // 稳定断点覆盖不随上下文裁剪变化的前缀（tools -> system）：有 system 时打在 system 块上，
+    // 否则打在最后一个工具定义上；消息侧断点交给顶层自动缓存，显式断点至多 1 个。
+    let system = request
+        .system
+        .as_deref()
+        .filter(|s| !s.is_empty())
+        .map(|text| {
+            [WireSystemBlock {
+                kind: "text",
+                text,
+                cache_control: EPHEMERAL,
+            }]
+        });
+    let last_tool = request.tools.len().checked_sub(1);
     let tools = request
         .tools
         .iter()
-        .map(|tool| WireTool {
+        .enumerate()
+        .map(|(index, tool)| WireTool {
             name: &tool.name,
             description: &tool.description,
             input_schema: &tool.input_schema,
+            cache_control: (system.is_none() && Some(index) == last_tool).then_some(EPHEMERAL),
         })
         .collect();
     let stop_sequences = request.stop_sequences.iter().map(String::as_str).collect();
@@ -324,6 +360,7 @@ pub(crate) fn encode_request(request: &ModelRequest) -> Result<Value, CoreError>
         model: &request.model,
         max_tokens,
         stream: true,
+        cache_control: EPHEMERAL,
         system,
         messages,
         tools,
@@ -348,6 +385,138 @@ mod tests {
 
     use super::encode_request;
     use crate::default_max_tokens;
+
+    /// 递归统计 JSON 中 `cache_control` 键的出现次数（含顶层自动断点）。
+    fn count_cache_controls(value: &Value) -> usize {
+        match value {
+            Value::Object(map) => map
+                .iter()
+                .map(|(key, child)| {
+                    usize::from(key == "cache_control") + count_cache_controls(child)
+                })
+                .sum(),
+            Value::Array(items) => items.iter().map(count_cache_controls).sum(),
+            _ => 0,
+        }
+    }
+
+    fn tool(name: &str) -> ToolDefinition {
+        ToolDefinition {
+            name: name.into(),
+            description: format!("{name} 工具"),
+            input_schema: json!({ "type": "object" }),
+            strict: None,
+        }
+    }
+
+    fn multi_step_request(system: Option<&str>, tools: Vec<ToolDefinition>) -> ModelRequest {
+        ModelRequest {
+            model: "claude-sonnet-4-5".into(),
+            system: system.map(Into::into),
+            messages: vec![
+                Message {
+                    role: Role::User,
+                    content: vec![ContentBlock::Text {
+                        text: "读取配置".into(),
+                    }],
+                },
+                Message {
+                    role: Role::Assistant,
+                    content: vec![
+                        ContentBlock::Thinking {
+                            text: "先读文件".into(),
+                            opaque: Some(ReasoningOpaque {
+                                protocol: ProtocolKind::AnthropicMessages,
+                                payload: "sig_cache".into(),
+                                item_id: None,
+                            }),
+                        },
+                        ContentBlock::Text {
+                            text: "我来读取".into(),
+                        },
+                        ContentBlock::ToolUse {
+                            id: "toolu_c1".into(),
+                            name: "read_file".into(),
+                            input: json!({ "path": "a.toml" }),
+                        },
+                    ],
+                },
+                Message {
+                    role: Role::Tool,
+                    content: vec![ContentBlock::ToolResult {
+                        tool_use_id: "toolu_c1".into(),
+                        content: vec![
+                            ToolResultContent::Text("key = 1".into()),
+                            ToolResultContent::Image(ImageSource::Url {
+                                url: "https://example.invalid/b.png".into(),
+                            }),
+                        ],
+                        is_error: false,
+                    }],
+                },
+            ],
+            tools,
+            max_tokens: Some(256),
+            temperature: None,
+            stop_sequences: vec![],
+            reasoning: None,
+        }
+    }
+
+    #[test]
+    fn enables_automatic_caching_with_one_stable_breakpoint() {
+        // 1. 有 system 有工具：稳定断点落在 system 数组块上，工具定义不带断点。
+        let body = encode_request(&multi_step_request(
+            Some("系统提示"),
+            vec![tool("read_file"), tool("list_dir")],
+        ))
+        .expect("编码应成功");
+        assert_eq!(body["cache_control"], json!({ "type": "ephemeral" }));
+        assert_eq!(
+            body["system"],
+            json!([{
+                "type": "text",
+                "text": "系统提示",
+                "cache_control": { "type": "ephemeral" }
+            }])
+        );
+        for tool in body["tools"].as_array().expect("tools 应为数组") {
+            assert!(
+                tool.get("cache_control").is_none(),
+                "有 system 时工具不带断点"
+            );
+        }
+        assert_eq!(count_cache_controls(&body), 2);
+        assert_eq!(count_cache_controls(&body["messages"]), 0, "消息块不带断点");
+
+        // 2. system 为空串或 None 且有工具：仅最后一个工具带稳定断点。
+        for system in [Some(""), None] {
+            let body = encode_request(&multi_step_request(
+                system,
+                vec![tool("read_file"), tool("list_dir"), tool("grep")],
+            ))
+            .expect("编码应成功");
+            let obj = body.as_object().expect("请求体必须为 JSON 对象");
+            assert!(!obj.contains_key("system"));
+            assert_eq!(body["cache_control"], json!({ "type": "ephemeral" }));
+            let tools = body["tools"].as_array().expect("tools 应为数组");
+            assert_eq!(tools.len(), 3);
+            assert!(tools[0].get("cache_control").is_none());
+            assert!(tools[1].get("cache_control").is_none());
+            assert_eq!(tools[2]["cache_control"], json!({ "type": "ephemeral" }));
+            assert_eq!(tools[2]["name"], "grep");
+            assert_eq!(count_cache_controls(&body), 2);
+            assert_eq!(count_cache_controls(&body["messages"]), 0);
+        }
+
+        // 3. 无 system 无工具：只有顶层自动断点。
+        let body = encode_request(&multi_step_request(None, vec![])).expect("编码应成功");
+        let obj = body.as_object().expect("请求体必须为 JSON 对象");
+        assert!(!obj.contains_key("system"));
+        assert!(!obj.contains_key("tools"));
+        assert_eq!(body["cache_control"], json!({ "type": "ephemeral" }));
+        assert_eq!(count_cache_controls(&body), 1);
+    }
 
     #[test]
     fn encodes_full_request_filters_foreign_thinking_and_merges_adjacent_users() {
@@ -488,7 +657,15 @@ mod tests {
         );
         assert_eq!(body["max_tokens"], 32_000);
         assert_eq!(body["stream"], true);
-        assert_eq!(body["system"], "你是桌面开发助手");
+        assert_eq!(
+            body["system"],
+            json!([{
+                "type": "text",
+                "text": "你是桌面开发助手",
+                "cache_control": { "type": "ephemeral" }
+            }])
+        );
+        assert_eq!(body["cache_control"], json!({ "type": "ephemeral" }));
         assert_eq!(body["stop_sequences"], json!(["</done>"]));
         assert_eq!(body["thinking"], json!({ "type": "adaptive" }));
         assert_eq!(body["output_config"], json!({ "effort": "high" }));
@@ -602,6 +779,9 @@ mod tests {
         };
         let encoded = encode_request(&minimal).expect("最小请求应编码成功");
         let obj = encoded.as_object().expect("请求体必须为 JSON 对象");
+        // 无 system 无工具时只保留顶层自动缓存断点。
+        assert_eq!(encoded["cache_control"], json!({ "type": "ephemeral" }));
+        assert_eq!(count_cache_controls(&encoded), 1);
         assert!(!obj.contains_key("system"));
         assert!(!obj.contains_key("tools"));
         assert!(!obj.contains_key("temperature"));

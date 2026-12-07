@@ -310,7 +310,16 @@ async fn stream_happy_path_verifies_headers_body_auth_modes_and_chunked_utf8_sse
     );
     let body0: Value = serde_json::from_str(&reqs[0].body).expect("请求体应为 JSON");
     assert_eq!(body0["stream"], true);
-    assert_eq!(body0["system"], "你是桌面开发助手");
+    // T-054：顶层自动缓存断点 + system 数组块稳定断点。
+    assert_eq!(body0["cache_control"], json!({ "type": "ephemeral" }));
+    assert_eq!(
+        body0["system"],
+        json!([{
+            "type": "text",
+            "text": "你是桌面开发助手",
+            "cache_control": { "type": "ephemeral" }
+        }])
+    );
     assert_eq!(
         body0["messages"]
             .as_array()
