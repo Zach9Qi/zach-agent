@@ -5,7 +5,7 @@ updated: 2026-12-03
 
 # ADR-0013 多配置三协议连接、模型同步与持久化安全策略契约
 
-> 部分取代：第 2 节的协议专属选项挂载、`connection.json` 中 Profile 形状与默认配置，第 4 节的 `ProviderProfileDto` / `RuntimeStatusDto` / `SaveProviderProfileInput` / `SyncProviderModelsInput` 形状与命令数（18 → 19），由 [ADR-0021](0021-provider-presets-and-connection-simplification.md) 取代。`sync_provider_models` 密钥安全边界、钥匙串账户名 `provider-profile:<id>`、`send_message` 单次快照与第 1、3 节不变。
+> 部分取代（[ADR-0021](0021-config-file-split-and-provider-presets.md)）：第 2 节的 `connection.json` 文件（拆为 `providers.json` 与 `settings.json`，不再读取旧文件）、协议专属选项挂载、Profile 形状与默认配置；第 3 节 `policy.json` 由 `connection.json` 路径推导（改由 `app_config_dir` 推导）；第 4 节的 `ProviderProfileDto` / `RuntimeStatusDto` / `SaveProviderProfileInput` / `SyncProviderModelsInput` 形状与命令数（18 → 19）。`sync_provider_models` 密钥安全边界、钥匙串账户名 `provider-profile:<id>`、`send_message` 前置阶段单次快照、`policy.json` 形状与第 1 节不变。
 
 ## 背景
 

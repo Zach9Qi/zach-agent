@@ -9,7 +9,7 @@ updated: 2026-12-07
 
 任务状态只写在各 spec 的 frontmatter `status` 中（`todo / doing / blocked / done`）。验收通过准备提 PR 时，在同一 PR 内把对应 spec 的 frontmatter `status` 改为 `done`；卡住时改成 `blocked` 并在 spec 的“待澄清”写明原因。按表中顺序取第一个 frontmatter 为 `todo` 且依赖已完成的任务。
 
-里程碑收尾时只将已完成条目归档至 `archive-M*.md` 子索引，不移动原 `T-xxx-*.md` 文件，以保持 ADR 与跨文档链接稳定（下一可用编号：`T-059`）。
+里程碑收尾时只将已完成条目归档至 `archive-M*.md` 子索引，不移动原 `T-xxx-*.md` 文件，以保持 ADR 与跨文档链接稳定（下一可用编号：`T-060`）。
 
 | 任务 | 规格 | 风险 | 依赖 |
 |---|---|---|---|
@@ -35,8 +35,9 @@ updated: 2026-12-07
 | T-054 | [Anthropic Messages 请求开启提示缓存](T-054-anthropic-prompt-caching.md) | medium | - |
 | T-055 | [单步与单会话提示缓存命中率展示](T-055-cache-hit-rate-ui.md) | medium | T-054 |
 | T-056 | [回合汇总条平均 Token 速率与缓存命中率展示](T-056-turn-summary-rate-and-cache.md) | medium | T-055 |
-| T-057 | [服务商预设注册表、连接 Schema/DTO 收敛与保存后模型同步命令契约](T-057-provider-presets-contract.md) | high | - |
-| T-058 | [设置页按服务商预设新建连接、高级折叠与保存后自动同步模型](T-058-provider-presets-settings-ui.md) | medium | T-057 |
+| T-057 | [拆分 connection.json 为 providers.json 与 settings.json](T-057-split-providers-and-settings-config.md) | high | - |
+| T-058 | [服务商预设注册表、连接 Schema/DTO 收敛与模型刷新命令契约](T-058-provider-presets-contract.md) | high | T-057 |
+| T-059 | [设置页按服务商预设新建连接、高级折叠与保存后按需同步模型](T-059-provider-presets-settings-ui.md) | medium | T-058 |
 
 ## 已归档索引
 - [M1（含工程骨架与设计系统，T-001～T-034，共 33 项）](archive-M1.md)
