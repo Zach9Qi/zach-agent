@@ -1,6 +1,6 @@
 ---
 status: active
-updated: 2026-12-06
+updated: 2026-12-07
 ---
 
 # 架构决策记录（ADR）
@@ -21,7 +21,7 @@ updated: 2026-12-06
 | [0010](0010-tauri-ipc-streaming-and-window-shell.md) | Tauri IPC 事件流、运行生命周期、密钥边界与跨平台窗口契约 | accepted |
 | [0011](0011-sqlite-persistence-and-trace-timeline-contract.md) | 会话持久化、Trace 全链路与步骤时间轴契约 | accepted |
 | [0012](0012-builtin-tools-session-workspace-and-in-stream-approval.md) | 内置工具沙箱、按会话工作区与流内审批闭环契约 | accepted |
-| [0013](0013-multi-profile-providers-and-persistent-policy.md) | 多配置三协议连接、模型同步与持久化安全策略契约 | accepted（第 2、3、4 节的配置文件、Profile 形状与命令数部分被 0021 取代） |
+| [0013](0013-multi-profile-providers-and-persistent-policy.md) | 多配置三协议连接、模型同步与持久化安全策略契约 | accepted（第 1 节 OpenAI Chat 端点拼接与第 2～4 节配置文件、Profile 形状、命令数部分被 0021 取代） |
 | [0014](0014-reasoning-effort-and-unbounded-steps.md) | 按模型推理强度与默认不设上限的执行步数契约 | accepted（决策 7、8 的存放位置部分被 0021 取代） |
 | [0015](0015-streaming-tool-output-channel.md) | 工具执行期增量输出通道契约（演进 0007、0011、0012） | accepted |
 | [0016](0016-harness-v3.md) | harness v3：轻量化设计总纲 | accepted |

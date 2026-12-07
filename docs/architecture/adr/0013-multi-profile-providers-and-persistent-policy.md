@@ -5,7 +5,7 @@ updated: 2026-12-03
 
 # ADR-0013 多配置三协议连接、模型同步与持久化安全策略契约
 
-> 部分取代（[ADR-0021](0021-config-file-split-and-provider-presets.md)）：第 2 节的 `connection.json` 文件（拆为 `providers.json` 与 `settings.json`，不再读取旧文件）、协议专属选项挂载、Profile 形状与默认配置；第 3 节 `policy.json` 由 `connection.json` 路径推导（改由 `app_config_dir` 推导）；第 4 节的 `ProviderProfileDto` / `RuntimeStatusDto` / `SaveProviderProfileInput` / `SyncProviderModelsInput` 形状与命令数（18 → 19）。`sync_provider_models` 密钥安全边界、钥匙串账户名 `provider-profile:<id>`、`send_message` 前置阶段单次快照、`policy.json` 形状与第 1 节不变。
+> 部分取代（[ADR-0021](0021-config-file-split-and-provider-presets.md)）：第 1 节端点拼接（OpenAI Chat 改为 `{base_url}{api_path_prefix}/models`，见 ADR-0021 第 3 节）；第 2 节 `connection.json`（拆为 `providers.json` / `settings.json`）、选项挂载与 Profile 形状；第 3 节 `policy.json` 路径推导；第 4 节连接 DTO 与命令数（18 → 19）。密钥边界、钥匙串账户名、单次快照与 `policy.json` 形状不变。
 
 ## 背景
 
