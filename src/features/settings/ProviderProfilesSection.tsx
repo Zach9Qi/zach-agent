@@ -1,5 +1,5 @@
 import { Pencil, Plus, Trash2 } from "lucide-react";
-import { useState } from "react";
+import { useEffect, useRef, useState } from "react";
 
 import { Button } from "@/lib/ui/button";
 import { SettingsGroup, SettingsRow } from "@/lib/ui/settings-group";
@@ -19,9 +19,10 @@ import {
   createNewDraft,
   formatProfileSummary,
   type ProfileDraft,
+  type RefreshProviderModelsOutcome,
 } from "./provider-profile-draft";
 import { ProviderDeleteDialog } from "./ProviderDeleteDialog";
-import { ProviderProfileDialog } from "./ProviderProfileDialog";
+import { ProviderProfileDialog, type ProviderProfileSavedEvent } from "./ProviderProfileDialog";
 import {
   matchSettingsQuery,
   profileMatchesQuery,
@@ -35,9 +36,10 @@ export interface ProviderProfilesSectionProps {
   runtimeLoading: boolean;
   runtimeError: IpcError | null;
   searchQuery?: string;
-  onSaveProfile: (input: SaveProviderProfileInput) => Promise<void>;
+  onSaveProfile: (input: SaveProviderProfileInput) => Promise<RuntimeStatusDto>;
   onDeleteProfile: (profileId: string) => Promise<void>;
   onSyncModels: (input: SyncProviderModelsInput) => Promise<SyncProviderModelsResult>;
+  onRefreshModels: (profileId: string) => Promise<RefreshProviderModelsOutcome>;
   onSelectActiveModel: (profileId: string, model: string) => Promise<void>;
 }
 
@@ -50,6 +52,7 @@ export function ProviderProfilesSection({
   onSaveProfile,
   onDeleteProfile,
   onSyncModels,
+  onRefreshModels,
   onSelectActiveModel,
 }: ProviderProfilesSectionProps) {
   const [editorInitialDraft, setEditorInitialDraft] = useState<ProfileDraft | null>(null);
@@ -57,9 +60,18 @@ export function ProviderProfilesSection({
   const [switchingKey, setSwitchingKey] = useState<string | null>(null);
   const [pageError, setPageError] = useState<IpcError | null>(null);
   const [pageFeedback, setPageFeedback] = useState<string | null>(null);
+  const mountedRef = useRef(true);
+
+  useEffect(() => {
+    mountedRef.current = true;
+    return () => {
+      mountedRef.current = false;
+    };
+  }, []);
 
   const configReady = isDesktop && runtimeStatus !== null;
   const profiles = runtimeStatus?.profiles ?? [];
+  const providerPresets = runtimeStatus?.providerPresets ?? [];
   const activeProfileId = runtimeStatus?.activeProfileId ?? null;
   const activeModel = runtimeStatus?.activeModel ?? null;
   const listBusy = switchingKey !== null;
@@ -74,7 +86,13 @@ export function ProviderProfilesSection({
     if (!configReady || interactionLocked) return;
     setPageError(null);
     setPageFeedback(null);
-    setEditorInitialDraft(createNewDraft(profiles.map((p) => p.id)));
+    setEditorInitialDraft(
+      createNewDraft(
+        providerPresets,
+        profiles.map((p) => p.id),
+        profiles.map((p) => p.name),
+      ),
+    );
   }
 
   function openEditEditor(profile: ProviderProfileDto) {
@@ -91,6 +109,43 @@ export function ProviderProfilesSection({
     setDeleteTarget(profile);
   }
 
+  async function handleProfileSaved(result: ProviderProfileSavedEvent) {
+    setEditorInitialDraft(null);
+    setPageError(null);
+    if (!result.shouldRefresh) {
+      setPageFeedback("连接配置已保存");
+      return;
+    }
+
+    setPageFeedback("连接配置已保存，正在同步模型…");
+    try {
+      const outcome = await onRefreshModels(result.profileId);
+      if (!mountedRef.current || outcome.status === "stale") return;
+      if (outcome.status === "updated") {
+        const refreshedProfile = outcome.runtimeStatus.profiles.find(
+          (p) => p.id === result.profileId,
+        );
+        const syncedCount = refreshedProfile?.syncedModels.length ?? 0;
+        setPageError(null);
+        setPageFeedback(`连接配置已保存，已同步 ${syncedCount} 个模型`);
+        return;
+      }
+      setPageFeedback(null);
+      setPageError({
+        ...outcome.error,
+        message: `连接配置已保存，但模型同步失败：${outcome.error.message}。可编辑该配置重试同步或手动添加模型`,
+      });
+    } catch (error) {
+      if (!mountedRef.current) return;
+      const normalized = normalizeIpcError(error);
+      setPageFeedback(null);
+      setPageError({
+        ...normalized,
+        message: `连接配置已保存，但模型同步失败：${normalized.message}。可编辑该配置重试同步或手动添加模型`,
+      });
+    }
+  }
+
   async function handleQuickActivate(profile: ProviderProfileDto) {
     if (!configReady || interactionLocked) return;
     const firstModel = profile.syncedModels[0] ?? profile.customModels[0];
@@ -101,11 +156,15 @@ export function ProviderProfilesSection({
     setPageFeedback(null);
     try {
       await onSelectActiveModel(profile.id, firstModel);
+      if (!mountedRef.current) return;
       setPageFeedback(`已切换为「${profile.name} · ${firstModel}」`);
     } catch (error) {
+      if (!mountedRef.current) return;
       setPageError(normalizeIpcError(error));
     } finally {
-      setSwitchingKey(null);
+      if (mountedRef.current) {
+        setSwitchingKey(null);
+      }
     }
   }
 
@@ -135,7 +194,7 @@ export function ProviderProfilesSection({
 
         {configReady && profiles.length === 0 && (
           <div className="px-4 py-3 text-ui text-fg-secondary">
-            暂无已保存的连接配置，点击下方按钮新增 Anthropic、OpenAI Chat 或 OpenAI Responses 配置。
+            暂无已保存的连接配置，点击下方按钮选择服务商预设或新增自定义连接配置。
           </div>
         )}
 
@@ -192,7 +251,7 @@ export function ProviderProfilesSection({
           <SettingsRow
             kind="action"
             label="新增连接配置"
-            description="同一协议可添加多个独立 URL 与钥匙串密钥的配置（如官方端点与企业中转网关）"
+            description="可按服务商预设快速添加，或自定义网关地址与独立钥匙串密钥"
             control={(ids) => (
               <Button
                 {...ids}
@@ -231,16 +290,15 @@ export function ProviderProfilesSection({
         <ProviderProfileDialog
           key={`${editorInitialDraft.isNew ? "new" : "edit"}:${editorInitialDraft.id}`}
           initialDraft={editorInitialDraft}
+          providerPresets={providerPresets}
+          existingProfileIds={profiles.map((p) => p.id)}
+          existingProfileNames={profiles.map((p) => p.name)}
           liveProfile={liveEditingProfile}
           activeProfileId={activeProfileId}
           activeModel={activeModel}
           configReady={configReady}
           onClose={() => setEditorInitialDraft(null)}
-          onSaved={() => {
-            setEditorInitialDraft(null);
-            setPageError(null);
-            setPageFeedback("连接配置已保存");
-          }}
+          onSaved={(result) => void handleProfileSaved(result)}
           onSaveProfile={onSaveProfile}
           onSyncModels={onSyncModels}
         />

@@ -195,7 +195,7 @@ test.describe("桌面双栏工作台端到端冒烟路径", () => {
     await expect(page.getByText("agent-core 0.1.0")).toBeVisible();
     await expect(page.getByText("桌面壳 0.2.0")).toBeVisible();
 
-    // 切到“模型与连接”Tab，打开默认连接配置弹窗并保存新 API Key：保存成功后弹窗自动关闭，重开密码框清空且状态切为“已存入系统钥匙串”，localStorage 零密钥。
+    // 切到“模型与连接”Tab，打开默认连接配置弹窗并保存新 API Key：保存成功后弹窗自动关闭，重开密码框清空且占位切为“已配置，留空保持不变”，localStorage 零密钥。
     await page.getByRole("tab", { name: "模型与连接" }).click();
     await expect(page.getByRole("heading", { level: 1, name: "模型与连接" })).toBeVisible();
     await page.getByRole("button", { name: "编辑 Anthropic 默认" }).click();
@@ -207,8 +207,13 @@ test.describe("桌面双栏工作台端到端冒烟路径", () => {
 
     await page.getByRole("button", { name: "编辑 Anthropic 默认" }).click();
     editDialog = page.getByRole("dialog", { name: "编辑连接配置：Anthropic 默认" });
-    await expect(editDialog.getByText("已存入系统钥匙串")).toBeVisible();
     await expect(editDialog.getByLabel("API 密钥")).toHaveValue("");
+    await expect(editDialog.getByLabel("API 密钥")).toHaveAttribute(
+      "placeholder",
+      "已配置，留空保持不变",
+    );
+    await expect(editDialog.getByRole("button", { name: "清除" })).toBeVisible();
+    await expect(editDialog.getByText("钥匙串状态")).toHaveCount(0);
 
     const storageSnapshot = await page.evaluate(() => {
       const entries: Array<[string, string]> = [];
@@ -220,16 +225,18 @@ test.describe("桌面双栏工作台端到端冒烟路径", () => {
     });
     expect(storageSnapshot).toEqual([["zach-agent:theme", "light"]]);
 
-    // 编辑默认预设时 Base URL 置灰显示解析值，清除密钥后弹窗保持打开并更新钥匙串状态。
-    await expect(editDialog.getByLabel("Base URL")).toBeDisabled();
-    await editDialog.getByRole("button", { name: "清除密钥" }).click();
-    await expect(editDialog.getByText("尚未配置密钥")).toBeVisible();
+    // 编辑默认预设时不显示 Base URL 控件，点击行内“清除”后弹窗保持打开、占位切回“输入 API 密钥”且按钮消失。
+    await expect(editDialog.getByLabel("Base URL")).toHaveCount(0);
+    await editDialog.getByRole("button", { name: "清除" }).click();
+    await expect(editDialog.getByLabel("API 密钥")).toHaveAttribute("placeholder", "输入 API 密钥");
+    await expect(editDialog.getByRole("button", { name: "清除" })).toHaveCount(0);
     await editDialog.getByRole("button", { name: "关闭对话框" }).click();
     await expect(editDialog).toHaveCount(0);
 
-    // 在新建自定义配置中提交非法 URL：报错时弹窗保持打开并内联展示 role=alert。
+    // 在新建自定义配置中提交非法 URL：先切换服务商为“自定义”，报错时弹窗保持打开并内联展示 role=alert。
     await page.getByRole("button", { name: "新增配置" }).click();
     const customDialog = page.getByRole("dialog", { name: "新增连接配置" });
+    await selectCustomOption(page, "服务商", "自定义");
     await customDialog.getByLabel("配置名称").fill("自定义非法地址测试");
     await customDialog.getByLabel("Base URL").fill("file:///etc/passwd");
     await customDialog.getByRole("button", { name: "保存配置" }).click();

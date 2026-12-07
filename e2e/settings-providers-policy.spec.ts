@@ -202,11 +202,15 @@ for (const scheme of ["light", "dark"] as const) {
       await page.keyboard.press("Escape");
       await expect(page.getByRole("listbox")).toHaveCount(0);
 
-      // 3. 切回“模型与连接”Tab 打开第一个配置编辑弹窗：验证最大输出 Token、同步模型保留自定义模型、关键字筛选与保存自动关闭。
+      // 3. 切回“模型与连接”Tab 打开第一个配置编辑弹窗：先展开默认折叠的“高级”再验证最大输出 Token、同步模型保留自定义模型、关键字筛选与保存自动关闭。
       await page.getByRole("tab", { name: "模型与连接" }).click();
       await page.getByRole("button", { name: "编辑 Anthropic 官方" }).click();
       const profileDialog = page.getByRole("dialog", { name: "编辑连接配置：Anthropic 官方" });
       await expect(profileDialog).toBeVisible();
+      const advancedBtn = profileDialog.getByRole("button", { name: /高级选项/ });
+      await expect(advancedBtn).toHaveAttribute("aria-expanded", "false");
+      await advancedBtn.click();
+      await expect(advancedBtn).toHaveAttribute("aria-expanded", "true");
       await expect(profileDialog.getByLabel("最大输出 Token")).toHaveValue("");
       await profileDialog.getByLabel("最大输出 Token").fill("16384");
       await profileDialog.getByRole("button", { name: "同步模型" }).click();
@@ -399,6 +403,110 @@ for (const scheme of ["light", "dark"] as const) {
       expect(policyPayload).toBeDefined();
       expect("enableHighRiskCommandBaseline" in (policyPayload ?? {})).toBe(false);
 
+      expect(errors.pageErrors).toEqual([]);
+      expect(errors.consoleErrors).toEqual([]);
+    });
+
+    test("T-060 服务商预设新建自动同步、自定义展开高级、智谱无列模型预置与同步失败提示", async ({
+      page,
+    }, testInfo) => {
+      const errors = trackPageErrors(page);
+
+      await installTauriMock(page, {
+        platform: "windows",
+        apiKeyConfigured: true,
+        refreshModelsResponses: [
+          ["deepseek-chat", "deepseek-reasoner"],
+          {
+            code: "PROVIDER_ERROR",
+            message: "上游模型接口返回 401 未授权",
+            retryable: false,
+          },
+        ],
+      });
+
+      await page.goto("/");
+      await page.getByRole("button", { name: "设置", exact: true }).click();
+      await page.getByRole("tab", { name: "模型与连接" }).click();
+      await expect(page.getByRole("heading", { level: 1, name: "模型与连接" })).toBeVisible();
+
+      // 1. 新建 DeepSeek 预设：选服务商、确认名称、填 API 密钥保存并自动同步成功。
+      await page.getByRole("button", { name: "新增配置" }).click();
+      let dialog = page.getByRole("dialog", { name: "新增连接配置" });
+      await expect(dialog).toBeVisible();
+      await selectCustomOption(page, "服务商", "DeepSeek");
+      await expect(dialog.getByLabel("配置名称")).toHaveValue("DeepSeek");
+      await expect(dialog.getByLabel("Base URL")).toHaveCount(0);
+      await expect(dialog.getByRole("button", { name: /高级选项/ })).toHaveCount(0);
+      await dialog.getByLabel("API 密钥").fill("sk-ds-e2e-token");
+      await dialog.getByRole("button", { name: "保存配置" }).click();
+      await expect(dialog).toHaveCount(0);
+      await expect(page.getByRole("status")).toHaveText("连接配置已保存，已同步 2 个模型");
+      await expect(page.getByText("DeepSeek", { exact: true })).toBeVisible();
+      await settle(page);
+      await page.screenshot({
+        path: testInfo.outputPath(`t060-deepseek-preset-synced-${scheme}.png`),
+      });
+
+      // 2. 新建自定义 OpenAI Chat 并展开「高级」查看「流式用量统计」。
+      await page.getByRole("button", { name: "新增配置" }).click();
+      dialog = page.getByRole("dialog", { name: "新增连接配置" });
+      await selectCustomOption(page, "服务商", "自定义");
+      await expect(dialog.getByLabel("配置名称")).toHaveValue("");
+      await dialog.getByLabel("配置名称").fill("自建 OpenAI Chat");
+      await selectCustomOption(page, "接口类型", "OpenAI Chat Completions");
+      await dialog.getByLabel("Base URL").fill("https://relay.example.com");
+      const advancedBtn = dialog.getByRole("button", { name: /高级选项/ });
+      await expect(advancedBtn).toHaveAttribute("aria-expanded", "false");
+      await advancedBtn.click();
+      await expect(advancedBtn).toHaveAttribute("aria-expanded", "true");
+      await expect(dialog.getByRole("combobox", { name: "流式用量统计" })).toBeVisible();
+      await settle(page);
+      await page.screenshot({
+        path: testInfo.outputPath(`t060-custom-openai-chat-advanced-${scheme}.png`),
+      });
+      await dialog.getByRole("button", { name: "取消" }).click();
+      await expect(dialog).toHaveCount(0);
+
+      // 3. 新建智谱预设：预置常用模型、不显示同步按钮且无「高级」。
+      await page.getByRole("button", { name: "新增配置" }).click();
+      dialog = page.getByRole("dialog", { name: "新增连接配置" });
+      await selectCustomOption(page, "服务商", "智谱");
+      await expect(dialog.getByLabel("配置名称")).toHaveValue("智谱");
+      await expect(dialog.getByRole("button", { name: /高级选项/ })).toHaveCount(0);
+      await expect(dialog.getByRole("button", { name: "同步模型" })).toHaveCount(0);
+      await expect(
+        dialog.getByText("该服务商未提供模型列表接口，已预置常用模型，可手动添加"),
+      ).toBeVisible();
+      await expect(dialog.getByRole("list", { name: "模型列表" })).toContainText("glm-5.4");
+      await settle(page);
+      await page.screenshot({
+        path: testInfo.outputPath(`t060-zhipu-preset-no-listing-${scheme}.png`),
+      });
+      await dialog.getByRole("button", { name: "取消" }).click();
+      await expect(dialog).toHaveCount(0);
+
+      // 4. 新建 OpenAI 预设保存后自动同步失败：展示 role=alert 原因提示，且配置已保存在列表中。
+      await page.getByRole("button", { name: "新增配置" }).click();
+      dialog = page.getByRole("dialog", { name: "新增连接配置" });
+      await selectCustomOption(page, "服务商", "OpenAI");
+      await expect(dialog.getByLabel("配置名称")).toHaveValue("OpenAI");
+      await dialog.getByLabel("API 密钥").fill("sk-openai-bad-key");
+      await dialog.getByRole("button", { name: "保存配置" }).click();
+      await expect(dialog).toHaveCount(0);
+      const syncAlert = page.getByRole("alert");
+      await expect(syncAlert).toBeVisible();
+      await expect(syncAlert).toContainText(
+        "连接配置已保存，但模型同步失败：上游模型接口返回 401 未授权。可编辑该配置重试同步或手动添加模型",
+      );
+      await expect(page.getByText("OpenAI", { exact: true })).toBeVisible();
+      await settle(page);
+      await page.screenshot({
+        path: testInfo.outputPath(`t060-auto-sync-failed-${scheme}.png`),
+      });
+
+      const commands = await readInvokedCommands(page);
+      expect(commands.filter((cmd) => cmd === "refresh_provider_models")).toHaveLength(2);
       expect(errors.pageErrors).toEqual([]);
       expect(errors.consoleErrors).toEqual([]);
     });

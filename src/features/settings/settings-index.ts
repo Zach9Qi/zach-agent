@@ -68,32 +68,36 @@ export const GENERAL_EXECUTION_KEYWORDS = [
   "unlimited",
 ].join(" ");
 
-export const PROVIDERS_SECTION_KEYWORDS = [
+// 静态界面控件与标签关键词：每项由 settings-index.test.ts 守卫核对真实存在于设置域非测试源码中。
+export const PROVIDERS_UI_KEYWORDS = [
   "模型与连接",
   "多协议连接配置、密钥与可用模型",
   "模型与连接配置",
   "新增连接配置",
   "新增配置",
+  "服务商",
   "配置名称",
-  "协议类型",
+  "接口类型",
   "Base URL",
+  "高级",
   "认证模式",
   "最大输出 Token",
-  "maxOutputTokens",
   "流式用量统计",
-  "会话状态模式",
   "API 密钥",
-  "钥匙串状态",
   "系统钥匙串",
-  "清除密钥",
   "同步可用模型",
   "同步模型",
   "手动添加模型",
   "自定义模型",
   "可用模型列表",
   "网关",
+] as const;
+
+const PROVIDERS_SYNONYM_KEYWORDS = [
+  "maxOutputTokens",
   "model",
   "provider",
+  "preset",
   "profile",
   "api",
   "key",
@@ -101,11 +105,17 @@ export const PROVIDERS_SECTION_KEYWORDS = [
   "base url",
   "sync",
   "custom",
+  "advanced",
   "anthropic",
   "openai",
   "chat",
   "completions",
   "responses",
+] as const;
+
+export const PROVIDERS_SECTION_KEYWORDS = [
+  ...PROVIDERS_UI_KEYWORDS,
+  ...PROVIDERS_SYNONYM_KEYWORDS,
 ].join(" ");
 
 export const SECURITY_BASELINE_KEYWORDS = [
@@ -248,6 +258,7 @@ export function profileMatchesQuery(profile: ProviderProfileDto, query: string):
     query,
     profile.name,
     profile.id,
+    profile.preset,
     profile.protocol,
     profile.baseUrl,
     ...profile.syncedModels,

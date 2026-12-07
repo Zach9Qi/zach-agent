@@ -15,6 +15,7 @@ import type {
 } from "@/types/ipc-provider";
 
 import { ExecutionStepsGroup } from "./ExecutionStepsGroup";
+import type { RefreshProviderModelsOutcome } from "./provider-profile-draft";
 import { ProviderProfilesSection } from "./ProviderProfilesSection";
 import { SecurityPolicySection } from "./SecurityPolicySection";
 import {
@@ -45,9 +46,10 @@ export interface SettingsViewProps {
   securityPolicy: SecurityPolicyDto | null;
   securityPolicyLoading?: boolean;
   securityPolicyError?: IpcError | null;
-  onSaveProfile: (input: SaveProviderProfileInput) => Promise<void>;
+  onSaveProfile: (input: SaveProviderProfileInput) => Promise<RuntimeStatusDto>;
   onDeleteProfile: (profileId: string) => Promise<void>;
   onSyncModels: (input: SyncProviderModelsInput) => Promise<SyncProviderModelsResult>;
+  onRefreshModels?: (profileId: string) => Promise<RefreshProviderModelsOutcome>;
   onSelectActiveModel: (profileId: string, model: string) => Promise<void>;
   onSetMaxSteps?: (maxSteps: number | null) => Promise<void>;
   onSaveSecurityPolicy: (input: SaveSecurityPolicyInput) => Promise<void>;
@@ -56,6 +58,9 @@ export interface SettingsViewProps {
 }
 
 const NOOP_ASYNC_VOID = async () => undefined;
+const NOOP_REFRESH_MODELS = async (): Promise<RefreshProviderModelsOutcome> => ({
+  status: "stale",
+});
 
 const THEME_OPTIONS: readonly SelectOption<ThemePreference>[] = [
   { value: "system", label: "跟随系统" },
@@ -112,6 +117,7 @@ export function SettingsView({
   onSaveProfile,
   onDeleteProfile,
   onSyncModels,
+  onRefreshModels = NOOP_REFRESH_MODELS,
   onSelectActiveModel,
   onSetMaxSteps = NOOP_ASYNC_VOID,
   onSaveSecurityPolicy,
@@ -272,6 +278,7 @@ export function SettingsView({
                 onSaveProfile={onSaveProfile}
                 onDeleteProfile={onDeleteProfile}
                 onSyncModels={onSyncModels}
+                onRefreshModels={onRefreshModels}
                 onSelectActiveModel={onSelectActiveModel}
               />
             </div>
