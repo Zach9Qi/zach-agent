@@ -1666,5 +1666,60 @@ describe("T-040 实时计时纯函数、真实 Token 聚合与 5 阶段流式文
     const closed = closeRunningSteps(steps, "completed");
     expect("thinkingStartedAtMs" in (closed[0] ?? {})).toBe(false);
     expect("thinkingDurationMs" in (closed[0] ?? {})).toBe(false);
+
+    // 思考后直接发起 tool_call_started（无前置 text_delta）：同样冻结 thinkingDurationMs。
+    let toolThink = applyStepEvent([], "run-th-tool", { type: "step_started", stepIndex: 0 }, 2000);
+    toolThink = applyStepEvent(
+      toolThink,
+      "run-th-tool",
+      { type: "thinking_delta", stepIndex: 0, blockIndex: 0, delta: "直接调工具" },
+      2100,
+    );
+    toolThink = applyStepEvent(
+      toolThink,
+      "run-th-tool",
+      {
+        type: "tool_call_started",
+        stepIndex: 0,
+        toolUseId: "tu-th",
+        toolName: "file_read",
+        arguments: { path: "README.md" },
+      },
+      2950,
+    );
+    expect(toolThink[0]?.thinkingDurationMs).toBe(850);
+
+    // 思考后仅收到 model_finished（无 text_delta 与工具）：同样冻结 thinkingDurationMs。
+    let modelThink = applyStepEvent([], "run-th-model", { type: "step_started", stepIndex: 0 }, 3000);
+    modelThink = applyStepEvent(
+      modelThink,
+      "run-th-model",
+      { type: "thinking_delta", stepIndex: 0, blockIndex: 0, delta: "仅思考完结" },
+      3200,
+    );
+    modelThink = applyStepEvent(
+      modelThink,
+      "run-th-model",
+      {
+        type: "model_finished",
+        stepIndex: 0,
+        modelDurationMs: 600,
+        usage: { inputTokens: 10, outputTokens: 5 },
+      },
+      3800,
+    );
+    expect(modelThink[0]?.thinkingDurationMs).toBe(600);
+
+    // 仅 redacted_thinking：初始化 thinkingStartedAtMs，且在 stripLiveOutput 与 closeRunningSteps 中完整剥离。
+    let redactedThink = applyStepEvent([], "run-th-red", { type: "step_started", stepIndex: 0 }, 4000);
+    redactedThink = applyStepEvent(
+      redactedThink,
+      "run-th-red",
+      { type: "redacted_thinking", stepIndex: 0, blockIndex: 0 },
+      4150,
+    );
+    expect(redactedThink[0]?.thinkingStartedAtMs).toBe(4150);
+    expect("thinkingStartedAtMs" in (stripLiveOutput(redactedThink)[0] ?? {})).toBe(false);
+    expect("thinkingStartedAtMs" in (closeRunningSteps(redactedThink, "cancelled")[0] ?? {})).toBe(false);
   });
 });

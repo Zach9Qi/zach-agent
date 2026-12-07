@@ -45,7 +45,7 @@ task: T-052
 ## 验收项
 | id | 描述 | 检查命令 |
 |---|---|---|
-| A1 | 新增 `process-projection.test.ts` 覆盖语义拍平、跨步探索聚类/单条直出/报错与审批拆出、思考吸收、变更统计与超长前序折叠边界；`trace-steps.test.ts` 覆盖思考瞬态计时与剥离；`StepTimeline.test.tsx` 覆盖双视图全行为、手动优先、审批锁定隐藏切换与终态全步展开；`layering.test.ts` 保持零循环依赖与文件体量达标 | `bun run test -- src/features/chat src/test/layering.test.ts src/app/App.test.tsx` |
+| A1 | 新增 `process-projection.test.ts` 覆盖语义拍平、跨步探索聚类/单条直出/报错与中止及审批拆出、思考吸收、变更统计与超长前序折叠边界；`trace-steps.test.ts` 覆盖思考瞬态计时与剥离；`StepTimeline.test.tsx` 覆盖双视图全行为、手动优先、审批挂起允许切换且不夺焦点、外层收折隐藏切换与终态全步展开；`layering.test.ts` 保持零循环依赖与文件体量达标 | `bun run test -- src/features/chat src/test/layering.test.ts src/app/App.test.tsx` |
 | A2 | 亮/暗双模式截图核验：由 `e2e/step-timeline.spec.ts` 与 `e2e/approval-workspace.spec.ts` 产出过程流（含探索收缩、编辑/终端、超长折叠）、视图切换、审批挂起与终态全步展开的亮/暗 PNG 并逐图核对 [anti-patterns.md](../design/anti-patterns.md) 第 2 节；样式只用 [tokens.md](../design/tokens.md) 语义类，`design-guard` 零未豁免报错、零 `design-waiver` | `bun run test:e2e -- e2e/step-timeline.spec.ts e2e/approval-workspace.spec.ts && bun run lint` |
 | A3 | 全工作区门禁全绿 | `python harness/bin/hx.py gate` |
 

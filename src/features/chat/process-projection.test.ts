@@ -166,6 +166,12 @@ describe("process-projection（过程叙事流纯函数投影）", () => {
             output: { content: [{ type: "text", text: "文件不存在" }], isError: true },
             status: "error",
           },
+          {
+            toolUseId: "tu-cancel",
+            toolName: "file_read",
+            arguments: { path: "aborted.ts" },
+            status: "cancelled",
+          },
         ],
         status: "running",
       },
@@ -177,7 +183,7 @@ describe("process-projection（过程叙事流纯函数投影）", () => {
       approvalsByStepId: new Map([["r:step:0", [approval]]]),
     });
 
-    expect(blocks.map((b) => b.kind)).toEqual(["exploration", "action", "action"]);
+    expect(blocks.map((b) => b.kind)).toEqual(["exploration", "action", "action", "action"]);
     if (blocks[0]?.kind === "exploration") {
       expect(blocks[0].items.map((item) => item.call.toolUseId)).toEqual(["tu-ok1", "tu-ok2"]);
       expect(blocks[0].active).toBe(false);
@@ -188,6 +194,77 @@ describe("process-projection（过程叙事流纯函数投影）", () => {
     }
     if (blocks[2]?.kind === "action") {
       expect(blocks[2].call.toolUseId).toBe("tu-err");
+    }
+    if (blocks[3]?.kind === "action") {
+      expect(blocks[3].call.toolUseId).toBe("tu-cancel");
+      expect(blocks[3].call.status).toBe("cancelled");
+    }
+  });
+
+  it("thinkingRunning 严格在收到正文、工具或 modelDurationMs 后收敛；探索簇后含正文的步骤不吸收其思考", () => {
+    const baseThinking: TimelineStep = {
+      id: "th:step:0",
+      stepIndex: 0,
+      thinkingText: "分析根因",
+      toolCalls: [],
+      status: "running",
+    };
+
+    const stillThinking = buildProcessBlocks({ steps: [baseThinking], isRunning: true });
+    expect(stillThinking[0]?.kind === "thinking" && stillThinking[0].running).toBe(true);
+
+    // 收到正文 -> thinking.running 转为 false。
+    const withText = buildProcessBlocks({
+      steps: [{ ...baseThinking, text: "已定位" }],
+      isRunning: true,
+    });
+    expect(withText[0]?.kind === "thinking" && withText[0].running).toBe(false);
+
+    // 收到工具调用 -> thinking.running 转为 false。
+    const withTool = buildProcessBlocks({
+      steps: [
+        {
+          ...baseThinking,
+          toolCalls: [{ toolUseId: "tu-1", toolName: "file_read", arguments: { path: "a.ts" }, status: "running" }],
+        },
+      ],
+      isRunning: true,
+    });
+    expect(withTool[0]?.kind === "thinking" && withTool[0].running).toBe(false);
+
+    // 收到 modelDurationMs（模型阶段结束）-> thinking.running 转为 false。
+    const withModelDone = buildProcessBlocks({
+      steps: [{ ...baseThinking, modelDurationMs: 420 }],
+      isRunning: true,
+    });
+    expect(withModelDone[0]?.kind === "thinking" && withModelDone[0].running).toBe(false);
+
+    // 前序已有探索簇，但后续步兼有思考、正文与只读调用：严禁把该步思考吸收进前序探索簇。
+    const nonAbsorbed = buildProcessBlocks({
+      steps: [
+        makeReadStep("na:step:0", 0, ["a.ts", "b.ts"]),
+        {
+          id: "na:step:1",
+          stepIndex: 1,
+          thinkingText: "总结前两份文件再读第三份",
+          text: "前两份文件核对完毕，接着看 c.ts。",
+          toolCalls: [
+            {
+              toolUseId: "na-r3",
+              toolName: "file_read",
+              arguments: { path: "c.ts" },
+              durationMs: 9,
+              status: "completed",
+            },
+          ],
+          status: "completed",
+        },
+      ],
+      isRunning: true,
+    });
+    expect(nonAbsorbed.map((b) => b.kind)).toEqual(["exploration", "thinking", "narrative", "action"]);
+    if (nonAbsorbed[0]?.kind === "exploration") {
+      expect(nonAbsorbed[0].absorbedThinking).toHaveLength(0);
     }
   });
 

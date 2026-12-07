@@ -545,7 +545,7 @@ describe("StepTimeline", () => {
     expect(fromHistory.detail).toContain("+   new();");
   });
 
-  it("运行中 terminal_exec 随流式时间轴自动展开显示实时输出与截断提示，结束后外层收折、点开时该行保持展开并切换最终输出", async () => {
+  it("运行中 terminal_exec 随流式时间轴自动展开显示实时输出与截断提示，结束后外层收折、点开外层即全步展开并按需查看最终输出", async () => {
     const runningSteps: TimelineStep[] = [
       {
         id: "r-live:step:0",
@@ -2517,6 +2517,205 @@ describe("StepTimeline", () => {
         />,
       );
       expect(screen.getByRole("button", { name: /模型响应 claude-sonnet-4-5/ })).toBeVisible();
+    });
+
+    it("过程叙事流细节约束：活跃探索簇默认展开并在离场后自动收起（尊重手动切换）；思考流中手动收起、已思考点开全文与纯加密思考不弹空框；被拒终端不自动展开", async () => {
+      // 1) 活跃探索簇（block.active=true）默认展开显示“正在查阅 …”，离场后自动收起，手动切换在后续 rerender 中保持。
+      const activeExploreSteps: TimelineStep[] = [
+        {
+          id: "ex:step:0",
+          stepIndex: 0,
+          toolCalls: [
+            {
+              toolUseId: "tu-ex-1",
+              toolName: "file_list",
+              arguments: { path: "." },
+              output: { content: [{ type: "text", text: "src/" }], isError: false },
+              durationMs: 5,
+              status: "completed",
+            },
+            {
+              toolUseId: "tu-ex-2",
+              toolName: "file_read",
+              arguments: { path: "src/app/App.tsx" },
+              status: "running",
+            },
+          ],
+          status: "running",
+        },
+      ];
+      const { rerender } = render(
+        <StepTimeline running status="streaming" steps={activeExploreSteps} summary="正在读取 src/app/App.tsx" />,
+      );
+      const activeClusterBtn = screen.getByRole("button", { name: /^正在查阅 1 个文件、1 个目录/ });
+      expect(activeClusterBtn).toHaveAttribute("aria-expanded", "true");
+
+      // 探索完成且后续进入编辑动作：自动收起为 false。
+      const settledExploreSteps: TimelineStep[] = [
+        {
+          id: "ex:step:0",
+          stepIndex: 0,
+          toolCalls: [
+            {
+              toolUseId: "tu-ex-1",
+              toolName: "file_list",
+              arguments: { path: "." },
+              output: { content: [{ type: "text", text: "src/" }], isError: false },
+              durationMs: 5,
+              status: "completed",
+            },
+            {
+              toolUseId: "tu-ex-2",
+              toolName: "file_read",
+              arguments: { path: "src/app/App.tsx" },
+              output: { content: [{ type: "text", text: "1| ok" }], isError: false },
+              durationMs: 8,
+              status: "completed",
+            },
+          ],
+          status: "completed",
+        },
+        {
+          id: "ex:step:1",
+          stepIndex: 1,
+          toolCalls: [
+            {
+              toolUseId: "tu-ex-edit",
+              toolName: "file_edit",
+              arguments: { path: "src/app/App.tsx", old_string: "a", new_string: "b" },
+              status: "running",
+            },
+          ],
+          status: "running",
+        },
+      ];
+      rerender(
+        <StepTimeline running status="streaming" steps={settledExploreSteps} summary="正在编辑 src/app/App.tsx" />,
+      );
+      const settledClusterBtn = screen.getByRole("button", { name: /^已查阅 1 个文件、1 个目录/ });
+      expect(settledClusterBtn).toHaveAttribute("aria-expanded", "false");
+
+      // 手动展开探索簇后，后续重渲染不得把它重新收起。
+      await userEvent.click(settledClusterBtn);
+      expect(settledClusterBtn).toHaveAttribute("aria-expanded", "true");
+      rerender(
+        <StepTimeline
+          running
+          status="streaming"
+          steps={[...settledExploreSteps, { id: "ex:step:2", stepIndex: 2, text: "继续", toolCalls: [], status: "running" }]}
+          summary="正在生成"
+        />,
+      );
+      expect(screen.getByRole("button", { name: /^已查阅 1 个文件、1 个目录/ })).toHaveAttribute(
+        "aria-expanded",
+        "true",
+      );
+
+      // 2) ProcessThinkingRow：流中手动收起后后续增量不强行弹开；点开“已思考”展开全文（max-h-48）；纯加密思考流中保持收起。
+      const thinkStep: TimelineStep = {
+        id: "th-ui:step:0",
+        stepIndex: 0,
+        thinkingText: "第一行思考\n第二行思考",
+        toolCalls: [],
+        status: "running",
+      };
+      const redactedStep: TimelineStep = {
+        id: "th-ui:step:1",
+        stepIndex: 1,
+        hasRedactedThinking: true,
+        toolCalls: [],
+        status: "running",
+      };
+      rerender(
+        <StepTimeline running status="streaming" steps={[thinkStep, redactedStep]} summary="正在思考" />,
+      );
+      const plainThinkBtn = screen.getByRole("button", { name: /^思考$/ });
+      const redactedThinkBtn = screen.getByRole("button", { name: /^思考 内容已加密/ });
+      expect(plainThinkBtn).toHaveAttribute("aria-expanded", "true");
+      expect(redactedThinkBtn).toHaveAttribute("aria-expanded", "false");
+
+      // 手动收起明文思考后追加思考增量，仍保持收起。
+      await userEvent.click(plainThinkBtn);
+      expect(plainThinkBtn).toHaveAttribute("aria-expanded", "false");
+      rerender(
+        <StepTimeline
+          running
+          status="streaming"
+          steps={[{ ...thinkStep, thinkingText: "第一行思考\n第二行思考\n第三行思考" }, redactedStep]}
+          summary="正在思考"
+        />,
+      );
+      expect(screen.getByRole("button", { name: /^思考 第一行思考/ })).toHaveAttribute(
+        "aria-expanded",
+        "false",
+      );
+
+      // 进入已思考态后点击可手动展开全文（max-h-48）。
+      rerender(
+        <StepTimeline
+          running
+          status="streaming"
+          steps={[{ ...thinkStep, text: "正文开始", thinkingDurationMs: 500 }]}
+          summary="正在生成"
+        />,
+      );
+      const doneThinkBtn = screen.getByRole("button", { name: /^已思考 第一行思考/ });
+      expect(doneThinkBtn).toHaveAttribute("aria-expanded", "false");
+      await userEvent.click(doneThinkBtn);
+      expect(doneThinkBtn).toHaveAttribute("aria-expanded", "true");
+      const fullThinkRegion = screen.getByRole("region", { name: "思考过程详情" });
+      expect(fullThinkRegion.querySelector("pre")).toHaveClass("max-h-48");
+      expect(fullThinkRegion).toHaveTextContent("第二行思考");
+
+      // 3) 过程流中被审批拒绝的 terminal_exec（card.status === "denied"）在 streaming 中不自动弹开重复报错详情。
+      const deniedStep: TimelineStep = {
+        id: "dn:step:0",
+        stepIndex: 0,
+        toolCalls: [
+          {
+            toolUseId: "tu-dn",
+            toolName: "terminal_exec",
+            arguments: { command: "rm -rf /tmp/demo" },
+            output: { content: [{ type: "text", text: "用户拒绝了本次工具调用" }], isError: true },
+            status: "error",
+          },
+        ],
+        status: "running",
+      };
+      const deniedCard: ApprovalCardItem = {
+        sessionId: "s1",
+        runId: "dn",
+        stepIndex: 0,
+        toolUseId: "tu-dn",
+        toolName: "terminal_exec",
+        arguments: { command: "rm -rf /tmp/demo" },
+        reason: "高危命令需确认",
+        riskLevel: "high",
+        status: "denied",
+      };
+      rerender(
+        <StepTimeline
+          running
+          status="streaming"
+          steps={[deniedStep]}
+          summary="正在生成"
+          approvalsByStepId={new Map([[deniedStep.id, [deniedCard]]])}
+        />,
+      );
+      expect(screen.getByRole("button", { name: /^运行 rm -rf \/tmp\/demo/ })).toHaveAttribute(
+        "aria-expanded",
+        "false",
+      );
+
+      // 4) 运行中手动收折外层时间轴时隐藏视图切换按钮，重新展开后恢复显示。
+      const liveOuter = screen.getByRole("button", { name: /正在生成/ });
+      expect(screen.getByRole("button", { name: "切换为按步查看" })).toBeVisible();
+      await userEvent.click(liveOuter);
+      expect(liveOuter).toHaveAttribute("aria-expanded", "false");
+      expect(screen.queryByRole("button", { name: /切换为/ })).toBeNull();
+      await userEvent.click(liveOuter);
+      expect(liveOuter).toHaveAttribute("aria-expanded", "true");
+      expect(screen.getByRole("button", { name: "切换为按步查看" })).toBeVisible();
     });
   });
 });
