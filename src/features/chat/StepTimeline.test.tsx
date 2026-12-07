@@ -1078,8 +1078,14 @@ describe("StepTimeline", () => {
     const stepLocked = screen.getByRole("button", { name: "第 1 步" });
     expect(outerLocked).toHaveAttribute("aria-expanded", "true");
     expect(outerLocked).toHaveAttribute("aria-disabled", "true");
+    expect(outerLocked).toHaveClass("cursor-default");
+    expect(outerLocked).not.toHaveClass("hover:bg-fill-hover");
+    expect(outerLocked.querySelector("svg.lucide-chevron-right")).toBeNull();
     expect(stepLocked).toHaveAttribute("aria-expanded", "true");
     expect(stepLocked).toHaveAttribute("aria-disabled", "true");
+    expect(stepLocked).toHaveClass("cursor-default");
+    expect(stepLocked).not.toHaveClass("hover:bg-fill-hover");
+    expect(stepLocked.querySelector("svg.lucide-chevron-right")).toHaveClass("invisible");
     expect(stepLocked.querySelector(".animate-breathe")).toBeNull();
     const denyBtn = screen.getByRole("button", { name: "拒绝" });
     expect(denyBtn).toBeVisible();
@@ -1130,9 +1136,17 @@ describe("StepTimeline", () => {
         onResolveApproval={onResolve}
       />,
     );
-    expect(screen.getByRole("button", { name: /正在运行 cargo test/ })).toHaveAttribute("aria-expanded", "false");
-    await userEvent.click(screen.getByRole("button", { name: /正在运行 cargo test/ }));
-    expect(screen.getByRole("button", { name: "第 1 步" })).toHaveAttribute("aria-expanded", "false");
+    const unlockedOuter = screen.getByRole("button", { name: /正在运行 cargo test/ });
+    expect(unlockedOuter).toHaveAttribute("aria-expanded", "false");
+    expect(unlockedOuter).not.toHaveAttribute("aria-disabled");
+    expect(unlockedOuter).toHaveClass("hover:bg-fill-hover");
+    expect(unlockedOuter.querySelector("svg.lucide-chevron-right")).not.toBeNull();
+    await userEvent.click(unlockedOuter);
+    const unlockedStep = screen.getByRole("button", { name: "第 1 步" });
+    expect(unlockedStep).toHaveAttribute("aria-expanded", "false");
+    expect(unlockedStep).not.toHaveAttribute("aria-disabled");
+    expect(unlockedStep).toHaveClass("hover:bg-fill-hover");
+    expect(unlockedStep.querySelector("svg.lucide-chevron-right")).not.toHaveClass("invisible");
   });
 
   it("T-036 步骤尚无匹配工具行时，审批卡通过步末 [data-step-approvals] 穿透渲染并严守高风险与聚焦规则", () => {
@@ -1973,21 +1987,19 @@ describe("StepTimeline", () => {
       expect(card.querySelector("pre")).toHaveTextContent("C:\\work\\zach-agent");
     });
 
-    it("T-051 terminal_exec 审批挂起期间不提前自动展开空“执行中”块，获批恢复运行后自动展开", () => {
-      const execCall: TimelineStep["toolCalls"][number] = {
+    it("T-051 terminal_exec 两阶段事件序（先 tool_call_started 再 approval_requested）暂收自动展开，获批恢复、拒绝不弹开且尊重手动展开", async () => {
+      const runningCall: TimelineStep["toolCalls"][number] = {
         toolUseId: "tu-exec-wait",
         toolName: "terminal_exec",
         arguments: { command: "cargo test" },
         startedAtMs: 1000,
-        pausedAtMs: 1020,
         status: "running",
       };
-      const step: TimelineStep = {
+      const runningStep: TimelineStep = {
         id: "r-exec:step:0",
         stepIndex: 0,
         startedAtMs: 500,
-        pausedAtMs: 1020,
-        toolCalls: [execCall],
+        toolCalls: [runningCall],
         status: "running",
       };
       const pendingCard: ApprovalCardItem = {
@@ -2002,43 +2014,160 @@ describe("StepTimeline", () => {
         status: "pending",
       };
 
+      // 阶段 1：先收到 tool_call_started(running)，自动展开为 "auto"。
       const { rerender } = render(
         <StepTimeline
           running
           status="streaming"
-          steps={[step]}
-          summary="等待审批"
-          hasPendingApproval
-          approvalsByStepId={new Map([[step.id, [pendingCard]]])}
-          latestPendingApprovalKey="r-exec:tu-exec-wait"
+          steps={[runningStep]}
+          summary="正在运行 cargo test"
         />,
       );
-      expect(screen.getByRole("button", { name: /^运行 cargo test/ })).toHaveAttribute("aria-expanded", "false");
+      expect(screen.getByRole("button", { name: /^运行 cargo test/ })).toHaveAttribute("aria-expanded", "true");
 
-      // 获批恢复运行后，autoExpand 激活一次自动展开终端实时输出块。
-      const { pausedAtMs: _stepPaused, ...resumedStepBase } = step;
-      const { pausedAtMs: _callPaused, ...resumedCall } = execCall;
-      void _stepPaused;
-      void _callPaused;
+      // 阶段 2：下一帧 approval_requested 到达，暂收空的“执行中”详情块。
       rerender(
         <StepTimeline
           running
           status="streaming"
           steps={[
             {
-              ...resumedStepBase,
-              toolCalls: [resumedCall],
+              ...runningStep,
+              pausedAtMs: 1020,
+              toolCalls: [{ ...runningCall, pausedAtMs: 1020 }],
             },
           ]}
+          summary="等待审批"
+          hasPendingApproval
+          approvalsByStepId={new Map([[runningStep.id, [pendingCard]]])}
+          latestPendingApprovalKey="r-exec:tu-exec-wait"
+        />,
+      );
+      expect(screen.getByRole("button", { name: /^运行 cargo test/ })).toHaveAttribute("aria-expanded", "false");
+
+      // 阶段 3a：获批恢复运行，autoExpand 重新激活自动展开。
+      rerender(
+        <StepTimeline
+          running
+          status="streaming"
+          steps={[runningStep]}
           summary="正在运行 cargo test"
           hasPendingApproval={false}
           approvalsByStepId={
-            new Map([[step.id, [{ ...pendingCard, status: "approved", submittedDecision: "once" }]]])
+            new Map([[runningStep.id, [{ ...pendingCard, status: "approved", submittedDecision: "once" }]]])
           }
           latestPendingApprovalKey={null}
         />,
       );
       expect(screen.getByRole("button", { name: /^运行 cargo test/ })).toHaveAttribute("aria-expanded", "true");
+
+      // 阶段 3b：若再次进入审批挂起后被拒绝结束（从未重新运行），详情块不得自动弹开。
+      rerender(
+        <StepTimeline
+          running
+          status="streaming"
+          steps={[
+            {
+              ...runningStep,
+              pausedAtMs: 2000,
+              toolCalls: [{ ...runningCall, pausedAtMs: 2000 }],
+            },
+          ]}
+          summary="等待审批"
+          hasPendingApproval
+          approvalsByStepId={new Map([[runningStep.id, [pendingCard]]])}
+          latestPendingApprovalKey="r-exec:tu-exec-wait"
+        />,
+      );
+      expect(screen.getByRole("button", { name: /^运行 cargo test/ })).toHaveAttribute("aria-expanded", "false");
+      rerender(
+        <StepTimeline
+          running={false}
+          status="completed"
+          steps={[
+            {
+              ...runningStep,
+              toolCalls: [{ ...runningCall, status: "error" }],
+              status: "completed",
+            },
+          ]}
+          summary="已完成 1 步"
+          hasPendingApproval={false}
+          approvalsByStepId={
+            new Map([[runningStep.id, [{ ...pendingCard, status: "denied" }]]])
+          }
+          latestPendingApprovalKey={null}
+        />,
+      );
+      await userEvent.click(screen.getByRole("button", { name: /已完成 1 步/ }));
+      expect(screen.getByRole("button", { name: /^运行 cargo test/ })).toHaveAttribute("aria-expanded", "false");
+
+      // 阶段 4：挂起期间用户主动点开详情，始终尊重手动选择不强行收回。
+      rerender(
+        <StepTimeline
+          running
+          status="streaming"
+          steps={[
+            {
+              ...runningStep,
+              pausedAtMs: 3000,
+              toolCalls: [{ ...runningCall, pausedAtMs: 3000 }],
+            },
+          ]}
+          summary="等待审批"
+          hasPendingApproval
+          approvalsByStepId={new Map([[runningStep.id, [pendingCard]]])}
+          latestPendingApprovalKey="r-exec:tu-exec-wait"
+        />,
+      );
+      await userEvent.click(screen.getByRole("button", { name: /^运行 cargo test/ }));
+      expect(screen.getByRole("button", { name: /^运行 cargo test/ })).toHaveAttribute("aria-expanded", "true");
+    });
+
+    it("T-051 无挂卡兜底审批暂停分支：工具行或推理行带 pausedAtMs 但无同 toolUseId 审批卡时显示静态“等待审批”且无呼吸点", () => {
+      const pausedToolStep: TimelineStep = {
+        id: "r-fallback:step:0",
+        stepIndex: 0,
+        startedAtMs: 1000,
+        pausedAtMs: 1500,
+        toolCalls: [
+          {
+            toolUseId: "tu-detached",
+            toolName: "file_read",
+            arguments: { path: "README.md" },
+            startedAtMs: 1200,
+            pausedAtMs: 1500,
+            status: "running",
+          },
+        ],
+        status: "running",
+      };
+      const pausedReasoningStep: TimelineStep = {
+        id: "r-fallback:step:1",
+        stepIndex: 1,
+        startedAtMs: 2000,
+        pausedAtMs: 2400,
+        thinkingText: "分析安全边界",
+        toolCalls: [],
+        status: "running",
+      };
+
+      render(
+        <StepTimeline
+          running
+          status="streaming"
+          steps={[pausedToolStep, pausedReasoningStep]}
+          summary="等待审批"
+          hasPendingApproval
+        />,
+      );
+
+      const toolMetric = document.querySelector('[data-timeline-row="tool"] [data-row-metric]');
+      expect(toolMetric).toHaveTextContent("等待审批");
+      expect(toolMetric?.querySelector(".animate-breathe")).toBeNull();
+      const reasoningMetric = document.querySelector('[data-timeline-row="reasoning"] [data-row-metric]');
+      expect(reasoningMetric).toHaveTextContent("等待审批");
+      expect(reasoningMetric?.querySelector(".animate-breathe")).toBeNull();
     });
   });
 });

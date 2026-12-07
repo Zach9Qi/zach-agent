@@ -9,10 +9,12 @@ import {
 import { Fragment, useEffect, useId, useRef, type ReactNode } from "react";
 
 import { cn } from "@/lib/cn";
-import { diffLines, type DiffLine } from "@/lib/line-diff";
+import { diffLines } from "@/lib/line-diff";
 import { Button } from "@/lib/ui/button";
 import type { ApprovalDecision } from "@/types/ipc-common";
 import type { ApprovalCardItem } from "@/types/ui-chat";
+
+import { DiffBlock } from "./tool-details";
 
 export interface ApprovalCardProps {
   item: ApprovalCardItem;
@@ -31,13 +33,6 @@ const INLINE_CODE_RE = /`([^`]+)`/g;
 const DEFAULT_READ_OFFSET = 1;
 const DEFAULT_READ_LIMIT = 200;
 const MAX_READ_LIMIT = 1000;
-
-const DIFF_PREFIX: Record<DiffLine["kind"], string> = { same: "  ", del: "- ", add: "+ " };
-const DIFF_TONE: Record<DiffLine["kind"], string | undefined> = {
-  same: undefined,
-  del: "text-fg-secondary",
-  add: "text-fg",
-};
 
 function approvalTitle(toolName: string): string {
   switch (toolName) {
@@ -214,15 +209,12 @@ function renderApprovalDetail(detail: ApprovalDetailModel, high: boolean): React
         {detail.replaceAll ? `${detail.path} · 全部替换` : detail.path}
       </div>
       {diff ? (
-        <pre className="max-h-40 overflow-y-auto border-t border-hairline px-3 py-2 break-all whitespace-pre-wrap">
-          {diff.map((line, index) => (
-            <span key={index} data-diff-line={line.kind} className={cn("block", DIFF_TONE[line.kind])}>
-              {DIFF_PREFIX[line.kind] + line.text}
-            </span>
-          ))}
-        </pre>
+        <DiffBlock
+          lines={diff}
+          className="max-h-40 overflow-y-auto border-t border-hairline px-3 py-2.5 break-all whitespace-pre-wrap"
+        />
       ) : (
-        <div className="max-h-40 overflow-y-auto border-t border-hairline px-3 py-2">
+        <div className="max-h-40 overflow-y-auto border-t border-hairline px-3 py-2.5">
           <p className="font-sans text-meta text-fg-secondary">原文</p>
           <pre className="mt-1 break-all whitespace-pre-wrap text-fg-secondary">{detail.oldString}</pre>
           <p className="mt-2 font-sans text-meta text-fg-secondary">新文</p>

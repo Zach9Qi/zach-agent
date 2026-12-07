@@ -858,6 +858,11 @@ for (const scheme of ["light", "dark"] as const) {
       const approvalCard = step1Box.locator('[data-approval-card="tu-exec-test"]');
       await expect(approvalCard).toBeVisible();
       await expect(approvalCard.getByRole("button", { name: "拒绝" })).toBeFocused();
+      // 审批挂起期间 terminal_exec 不保留空的“执行中”自动展开块。
+      await expect(step1Box.getByRole("button", { name: /^运行 cargo test -p agent-core/ })).toHaveAttribute(
+        "aria-expanded",
+        "false",
+      );
       // 审批锁定期顶部汇总条切“等待审批”并置 aria-disabled=true，点击外层与第 2 步折叠按钮一律忽略，不关闭也不篡改记忆。
       const pausedCapsule = transcript.getByRole("button", { name: /^等待审批/ });
       await expect(pausedCapsule).toHaveAttribute("aria-expanded", "true");
@@ -1337,6 +1342,8 @@ for (const scheme of ["light", "dark"] as const) {
       await expect(status).toContainText("等待审批");
       await expect(step1.locator("[data-step-duration]")).toHaveText(/^\d+\.\ds$/);
       await expect(step1.locator(".animate-breathe")).toHaveCount(0);
+      const step1ExecRow = step1.getByRole("button", { name: /^运行 cargo test -p agent-core/ });
+      await expect(step1ExecRow).toHaveAttribute("aria-expanded", "false");
       const step1ToolMetrics = step1.locator('[data-timeline-row="tool"] [data-row-metric]');
       await expect(step1ToolMetrics.nth(0)).toHaveText("120ms");
       await expect(step1ToolMetrics.nth(1)).toHaveText(/^\d+\.\ds$/);
@@ -1356,9 +1363,10 @@ for (const scheme of ["light", "dark"] as const) {
         fullPage: true,
       });
 
-      // 批准第 2 步审批：tauri-mock 按待决 stepIndex=1 回传 approval_resolved，步 1 秒表从暂停值连续续跑（绝不掉回 0.0s）。
+      // 批准第 2 步审批：tauri-mock 按待决 stepIndex=1 回传 approval_resolved，步 1 秒表从暂停值连续续跑（绝不掉回 0.0s），且终端行自动展开。
       await step1.locator('[data-approval-card="tu-step1-exec"]').getByRole("button", { name: "仅本次允许" }).click();
       await expect(status).toContainText("正在运行 cargo test -p agent-core");
+      await expect(step1ExecRow).toHaveAttribute("aria-expanded", "true");
       const resumedStepDuration = await step1.locator("[data-step-duration]").textContent();
       const resumedSeconds = Number(/(\d+\.\d)s/.exec(resumedStepDuration ?? "")?.[1] ?? "0");
       expect(resumedSeconds).toBeGreaterThanOrEqual(0.3);

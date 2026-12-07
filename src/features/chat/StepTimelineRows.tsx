@@ -23,7 +23,10 @@ function firstLine(text: string): string {
   return text.trim().split(/\r?\n/)[0] ?? "";
 }
 
-type ExpandMode = "idle" | "open" | "closed";
+// 4 态有限状态机：区分自动展开（"auto"）与用户手动展开/收起（"open"/"closed"），
+// 使两阶段事件序（tool_call_started -> approval_requested）可暂收未手动操作的自动展开并在获批后恢复，
+// 同时始终尊重用户手动切换与正常完成后的已展开状态。
+type ExpandMode = "idle" | "auto" | "open" | "closed";
 
 interface ExpandableRowProps {
   label: string;
@@ -33,6 +36,8 @@ interface ExpandableRowProps {
   danger?: boolean;
   // 时间轴与所属步骤均已展开且该行为运行中终端时自动展开一次；用户手动收起后不再抢夺，结束后不自动收起（T-034 Q1）。
   autoExpand?: boolean;
+  // 审批挂起期间抑制自动展开，若尚未被用户手动操作则从 "auto" 退回 "idle"（T-051）。
+  suppressAutoExpand?: boolean;
   metric: ReactNode;
   // 行下方的说明文字：报错原因用 text-danger，用户主动中止用中性灰。
   note?: { text: string; tone: "danger" | "neutral" } | undefined;
@@ -50,6 +55,7 @@ function ExpandableRow({
   target,
   danger = false,
   autoExpand = false,
+  suppressAutoExpand = false,
   metric,
   note,
   detailLabel,
@@ -57,12 +63,18 @@ function ExpandableRow({
   afterDetail,
   children,
 }: ExpandableRowProps) {
-  // 单一 3 态有限状态机：首次 autoExpand 时锁存为 "open"，一旦用户手动切换即脱离 "idle"，后续不再抢夺控制权。
-  const [mode, setMode] = useState<ExpandMode>(() => (autoExpand ? "open" : "idle"));
-  if (autoExpand && mode === "idle") {
-    setMode("open");
+  const [mode, setMode] = useState<ExpandMode>(() =>
+    autoExpand && !suppressAutoExpand ? "auto" : "idle",
+  );
+  if (suppressAutoExpand && mode === "auto") {
+    setMode("idle");
+  } else if (autoExpand && !suppressAutoExpand && mode === "idle") {
+    setMode("auto");
   }
-  const open = mode === "open" || (mode === "idle" && autoExpand);
+  const open =
+    mode === "open" ||
+    (mode === "auto" && !suppressAutoExpand) ||
+    (mode === "idle" && autoExpand && !suppressAutoExpand);
   const detailId = useId();
   return (
     <li data-timeline-row={label}>
@@ -256,13 +268,14 @@ export function ToolRow({
       action={action}
       target={target}
       danger={isError}
-      // 审批挂起时工具尚未获批执行，不提前自动展开“执行中”详情块与下方审批卡重复；获批恢复运行后再自动展开一次。
+      // 审批挂起时工具尚未获批执行，抑制并暂收未手动操作的自动展开；获批恢复运行后再自动展开一次（T-051）。
       autoExpand={
         stepVisible &&
         call.toolName === "terminal_exec" &&
         call.status === "running" &&
         !toolAwaitingApproval
       }
+      suppressAutoExpand={toolAwaitingApproval}
       metric={
         <Metric
           running={toolRunning}
