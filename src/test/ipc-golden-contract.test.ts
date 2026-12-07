@@ -22,28 +22,29 @@ import {
 } from "@/services/chat";
 import type {
   ChatStreamEnvelope,
-  DeleteProviderProfileInput,
   DeleteSessionAck,
   RenameSessionInput,
   ResolveApprovalAck,
   ResolveApprovalInput,
-  RuntimeStatusDto,
-  SaveProviderProfileInput,
-  SaveSecurityPolicyInput,
-  SecurityPolicyDto,
   SessionDetailDto,
   SessionIdInput,
   SessionSummaryDto,
+  SetSessionWorkspaceInput,
+  TraceStepDto,
+  TraceToolCallDto,
+} from "@/types/ipc-chat";
+import type { SaveSecurityPolicyInput, SecurityPolicyDto } from "@/types/ipc-policy";
+import type {
+  DeleteProviderProfileInput,
+  RuntimeStatusDto,
+  SaveProviderProfileInput,
   SetActiveModelInput,
   SetMaxStepsInput,
   SetModelReasoningEffortInput,
-  SetSessionWorkspaceInput,
   SyncProviderModelsInput,
   SyncProviderModelsResult,
-  TimelineStep,
-  TraceStepDto,
-  TraceToolCallDto,
-} from "@/types/chat";
+} from "@/types/ipc-provider";
+import type { TimelineStep } from "@/types/ui-chat";
 
 import GOLDEN from "./fixtures/session-ipc-golden.json";
 

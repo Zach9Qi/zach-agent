@@ -3,7 +3,8 @@ import { useEffect, useRef, useState } from "react";
 
 import { cn } from "@/lib/cn";
 import { Button } from "@/lib/ui/button";
-import type { IpcError, SessionSummaryDto } from "@/types/chat";
+import type { SessionSummaryDto } from "@/types/ipc-chat";
+import type { IpcError } from "@/types/ipc-common";
 
 import { groupSessionsByDate } from "./session-groups";
 

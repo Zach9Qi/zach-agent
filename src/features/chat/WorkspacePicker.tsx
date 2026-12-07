@@ -1,8 +1,9 @@
 import { Check, ChevronDown, Folder, FolderOpen, X } from "lucide-react";
-import { useEffect, useId, useMemo, useRef, useState } from "react";
+import { useId, useMemo, useRef, useState } from "react";
 
 import { Button } from "@/lib/ui/button";
-import type { IpcError } from "@/types/chat";
+import { useDismissibleLayer } from "@/lib/ui/use-dismissible-layer";
+import type { IpcError } from "@/types/ipc-common";
 
 export interface WorkspacePickerProps {
   isDesktop: boolean;
@@ -39,17 +40,13 @@ export function WorkspacePicker({
   onClearError,
 }: WorkspacePickerProps) {
   const [open, setOpen] = useState(false);
-  const [prevDisabled, setPrevDisabled] = useState(disabled);
   const containerRef = useRef<HTMLDivElement>(null);
   const dialogId = useId();
   const titleId = useId();
 
-  // 进入运行态/禁用态时同步复位 open，避免流式结束后未关闭的浮层意外自动弹出。
-  if (disabled !== prevDisabled) {
-    setPrevDisabled(disabled);
-    if (disabled && open) {
-      setOpen(false);
-    }
+  // 仅当展开态切入运行/禁用态时同步复位 open，避免流式结束后未关闭的浮层自动弹出，同时不在关闭态产生多余重渲染。
+  if (disabled && open) {
+    setOpen(false);
   }
   const effectiveOpen = open && !disabled;
 
@@ -69,27 +66,11 @@ export function WorkspacePicker({
     return list;
   }, [recentWorkspaces, workspaceRoot]);
 
-  useEffect(() => {
-    if (!effectiveOpen) return;
-    const handlePointerDown = (event: PointerEvent) => {
-      if (containerRef.current && !containerRef.current.contains(event.target as Node)) {
-        setOpen(false);
-      }
-    };
-    const handleKeyDown = (event: globalThis.KeyboardEvent) => {
-      if (event.key === "Escape") {
-        event.preventDefault();
-        event.stopPropagation();
-        setOpen(false);
-      }
-    };
-    window.addEventListener("pointerdown", handlePointerDown);
-    window.addEventListener("keydown", handleKeyDown, true);
-    return () => {
-      window.removeEventListener("pointerdown", handlePointerDown);
-      window.removeEventListener("keydown", handleKeyDown, true);
-    };
-  }, [effectiveOpen]);
+  useDismissibleLayer({
+    open: effectiveOpen,
+    refs: [containerRef],
+    onDismiss: () => setOpen(false),
+  });
 
   function handleToggle() {
     if (disabled) return;

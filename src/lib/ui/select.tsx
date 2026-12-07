@@ -12,6 +12,8 @@ import { createPortal } from "react-dom";
 
 import { cn } from "@/lib/cn";
 
+import { useDismissibleLayer } from "./use-dismissible-layer";
+
 export interface SelectOption<T extends string = string> {
   value: T;
   label: string;
@@ -135,7 +137,6 @@ export function Select<T extends string = string>({
   className,
 }: SelectProps<T>) {
   const [open, setOpen] = useState(false);
-  const [prevDisabled, setPrevDisabled] = useState(disabled);
   const [highlightedIndex, setHighlightedIndex] = useState(-1);
   const [placement, setPlacement] = useState<MenuPlacement | null>(null);
   const [fallbackListboxLabel, setFallbackListboxLabel] = useState<string | undefined>(undefined);
@@ -144,11 +145,10 @@ export function Select<T extends string = string>({
   const listboxRef = useRef<HTMLDivElement>(null);
   const listboxId = useId();
 
-  if (disabled !== prevDisabled) {
-    setPrevDisabled(disabled);
-    if (disabled && open) {
-      setOpen(false);
-    }
+  // 仅当展开态切入禁用态时同步收起，避免关闭态每次 disabled 切换都触发多余重渲染。
+  if (disabled && open) {
+    setOpen(false);
+    setHighlightedIndex(-1);
   }
 
   const effectiveOpen = open && !disabled;
@@ -232,25 +232,14 @@ export function Select<T extends string = string>({
     item?.scrollIntoView?.({ block: "nearest" });
   }, [effectiveOpen, highlightedIndex]);
 
+  useDismissibleLayer({
+    open: effectiveOpen,
+    refs: [triggerRef, listboxRef],
+    onDismiss: (reason) => closeMenu(reason === "escape"),
+  });
+
   useEffect(() => {
     if (!effectiveOpen) return;
-
-    const handlePointerDown = (event: PointerEvent) => {
-      const target = event.target;
-      if (!(target instanceof Node)) return;
-      if (triggerRef.current?.contains(target) || listboxRef.current?.contains(target)) {
-        return;
-      }
-      closeMenu(false);
-    };
-
-    const handleCaptureKeyDown = (event: globalThis.KeyboardEvent) => {
-      if (event.key === "Escape") {
-        event.preventDefault();
-        event.stopPropagation();
-        closeMenu(true);
-      }
-    };
 
     const handleReposition = (event: Event) => {
       const target = event.target;
@@ -269,13 +258,9 @@ export function Select<T extends string = string>({
       setPlacement(computePlacement(rect, menuWidth));
     };
 
-    window.addEventListener("pointerdown", handlePointerDown);
-    window.addEventListener("keydown", handleCaptureKeyDown, true);
     window.addEventListener("resize", handleReposition);
     window.addEventListener("scroll", handleReposition, true);
     return () => {
-      window.removeEventListener("pointerdown", handlePointerDown);
-      window.removeEventListener("keydown", handleCaptureKeyDown, true);
       window.removeEventListener("resize", handleReposition);
       window.removeEventListener("scroll", handleReposition, true);
     };

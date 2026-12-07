@@ -3,7 +3,8 @@ import { useEffect, useId, useRef } from "react";
 
 import { cn } from "@/lib/cn";
 import { Button } from "@/lib/ui/button";
-import type { ApprovalCardItem, ApprovalDecision } from "@/types/chat";
+import type { ApprovalDecision } from "@/types/ipc-common";
+import type { ApprovalCardItem } from "@/types/ui-chat";
 
 export interface ApprovalCardProps {
   item: ApprovalCardItem;

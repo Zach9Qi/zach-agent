@@ -2,14 +2,13 @@ import { render, screen, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { describe, expect, it, vi } from "vitest";
 
+import type { SaveSecurityPolicyInput, SecurityPolicyDto } from "@/types/ipc-policy";
 import type {
   ReasoningEffort,
   RuntimeStatusDto,
   SaveProviderProfileInput,
-  SaveSecurityPolicyInput,
-  SecurityPolicyDto,
   SyncProviderModelsInput,
-} from "@/types/chat";
+} from "@/types/ipc-provider";
 
 import { SettingsView } from "./SettingsView";
 

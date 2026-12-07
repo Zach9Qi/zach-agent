@@ -10,6 +10,8 @@ import designGuard from "./harness/eslint/design-guard.js";
 // 前端分层的全部元素类型，策略里“任意元素”要显式列出（boundaries 不接受空选择器）。
 const ALL_ELEMENTS = ["types", "lib", "services", "features", "app", "test-support"];
 const ENTRY = { file: { categories: "entry" } };
+const TYPES_IPC = { file: { categories: "types-ipc" } };
+const TYPES_UI = { file: { categories: "types-ui" } };
 // src 下所有脚本扩展名都要过分层检查，只列 ts/tsx 时 .mts/.js 等文件能整个绕过（T-002 首轮审查）。
 const SRC_SCRIPTS = "src/**/*.{ts,tsx,mts,cts,js,jsx,mjs,cjs}";
 
@@ -91,8 +93,12 @@ export default tseslint.config(
         // 测试基础设施不属于业务分层，单独归类，避免被 no-unknown-files 误报。
         { type: "test-support", pattern: "src/test", partialMatch: false },
       ],
-      // 入口文件不是目录，用文件描述符归类。
-      "boundaries/files": [{ pattern: "src/main.tsx", category: "entry" }],
+      // 入口文件与纯 IPC / UI 类型按文件描述符细分类别（G-03）。
+      "boundaries/files": [
+        { pattern: "src/main.tsx", category: "entry" },
+        { pattern: "src/types/ipc-*.ts", category: "types-ipc" },
+        { pattern: "src/types/ui-*.ts", category: "types-ui" },
+      ],
     },
     rules: {
       // 不归属任何层的文件（如新建 src/utils/）既不受分层约束也能直接调 Tauri，必须拦住。
@@ -103,8 +109,9 @@ export default tseslint.config(
         "error",
         {
           default: "disallow",
-          // 外部包也要过策略，才能拦住非 services 层直接 import @tauri-apps/*。
+          // 外部包与同元素内部依赖（如 src/types/ 下 ipc-* 与 ui-* 隔离）都过策略。
           checkAllOrigins: true,
+          checkInternals: true,
           message:
             "{{ from.element.types.[0] }} 不能依赖 {{ to.element.types.[0] }}：前端分层只允许 types → lib → services → features → app 单向依赖，把代码移到更低的层或通过参数注入",
           policies: [
@@ -114,6 +121,18 @@ export default tseslint.config(
               allow: { to: { module: { origin: ["external", "core"] } } },
             },
             { from: { element: { type: "types" } }, allow: { to: { element: { type: "types" } } } },
+            {
+              from: { element: { type: "types" } },
+              disallow: { to: TYPES_UI },
+              message:
+                "纯 IPC 或基础类型文件（src/types/ipc-*.ts 等）不能依赖前端视图/导航类型（src/types/ui-*.ts）",
+            },
+            { from: TYPES_UI, allow: { to: TYPES_UI } },
+            {
+              from: TYPES_IPC,
+              disallow: { to: { module: { origin: "external", source: ["react", "react-*", "lucide-react"] } } },
+              message: "types-ipc（src/types/ipc-*.ts）只能放纯后端 IPC DTO，不能依赖 UI 框架包",
+            },
             {
               from: { element: { type: "types" } },
               disallow: { to: { element: { type: ["lib", "services", "features", "app"] } } },
@@ -126,6 +145,12 @@ export default tseslint.config(
             },
             {
               from: { element: { type: "lib" } },
+              disallow: { to: TYPES_UI },
+              message:
+                "lib 只能依赖纯 IPC 类型（src/types/ipc-*.ts），不能 import types-ui（src/types/ui-*.ts）：将前端业务视图类型留在 features/app",
+            },
+            {
+              from: { element: { type: "lib" } },
               disallow: { to: { element: { type: ["services", "features", "app"] } } },
               message:
                 "lib 只能依赖 types，不能 import {{ to.element.types.[0] }}：lib 放无副作用的工具与基础组件，需要 IPC 或业务状态时由调用方作为参数传入",
@@ -133,6 +158,12 @@ export default tseslint.config(
             {
               from: { element: { type: "services" } },
               allow: { to: { element: { type: ["types", "lib", "services"] } } },
+            },
+            {
+              from: { element: { type: "services" } },
+              disallow: { to: TYPES_UI },
+              message:
+                "services 只能依赖纯 IPC 类型（src/types/ipc-*.ts），不能 import types-ui（src/types/ui-*.ts）：将后端契约放进 ipc-*.ts，前端运行态与导航枚举留在 features/app",
             },
             {
               from: { element: { type: "services" } },
@@ -149,6 +180,17 @@ export default tseslint.config(
               disallow: { to: { element: { type: "features" } } },
               message:
                 "features 之间不能互相依赖，把共享逻辑移到 services 或 lib（{{ from.element.captured.feature }} 正在 import {{ to.element.captured.feature }}）",
+            },
+            {
+              from: { element: { type: "features" } },
+              allow: {
+                to: {
+                  element: {
+                    type: "features",
+                    captured: { feature: "{{ from.element.captured.feature }}" },
+                  },
+                },
+              },
             },
             {
               from: { element: { type: "features" } },

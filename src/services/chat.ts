@@ -5,29 +5,29 @@ import type {
   CancelRunAck,
   CancelRunInput,
   ChatStreamEnvelope,
-  DeleteProviderProfileInput,
   DeleteSessionAck,
-  IpcError,
-  IpcErrorCode,
   RenameSessionInput,
   ResolveApprovalAck,
   ResolveApprovalInput,
-  RuntimeStatusDto,
-  SaveProviderProfileInput,
-  SaveSecurityPolicyInput,
-  SecurityPolicyDto,
   SendMessageInput,
   SessionDetailDto,
   SessionIdInput,
   SessionSummaryDto,
+  SetSessionWorkspaceInput,
+  StartRunAck,
+} from "@/types/ipc-chat";
+import type { IpcError, IpcErrorCode } from "@/types/ipc-common";
+import type { SaveSecurityPolicyInput, SecurityPolicyDto } from "@/types/ipc-policy";
+import type {
+  DeleteProviderProfileInput,
+  RuntimeStatusDto,
+  SaveProviderProfileInput,
   SetActiveModelInput,
   SetMaxStepsInput,
   SetModelReasoningEffortInput,
-  SetSessionWorkspaceInput,
-  StartRunAck,
   SyncProviderModelsInput,
   SyncProviderModelsResult,
-} from "@/types/chat";
+} from "@/types/ipc-provider";
 
 import { isTauriDesktop } from "./window";
 

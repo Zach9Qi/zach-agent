@@ -16,16 +16,14 @@ import { Button } from "@/lib/ui/button";
 import { Select, type SelectOption } from "@/lib/ui/select";
 import { SettingsGroup, SettingsRow } from "@/lib/ui/settings-group";
 import { normalizeIpcError } from "@/services/chat";
+import type { IpcError, Platform } from "@/types/ipc-common";
+import type { SaveSecurityPolicyInput, SecurityPolicyDto } from "@/types/ipc-policy";
 import type {
-  IpcError,
-  Platform,
   RuntimeStatusDto,
   SaveProviderProfileInput,
-  SaveSecurityPolicyInput,
-  SecurityPolicyDto,
   SyncProviderModelsInput,
   SyncProviderModelsResult,
-} from "@/types/chat";
+} from "@/types/ipc-provider";
 
 import { ProviderProfilesSection } from "./ProviderProfilesSection";
 import { SecurityPolicySection } from "./SecurityPolicySection";
@@ -111,23 +109,24 @@ function ExecutionStepsGroup({
 }: ExecutionStepsGroupProps) {
   const persistedMaxSteps = runtimeStatus?.maxSteps ?? null;
   const hasRuntime = runtimeStatus !== null;
-  const [syncedSource, setSyncedSource] = useState<{ ready: boolean; value: number | null }>({
-    ready: hasRuntime,
-    value: persistedMaxSteps,
-  });
-  const [unlimited, setUnlimited] = useState<boolean>(persistedMaxSteps === null);
-  const [stepsInput, setStepsInput] = useState<string>(
-    persistedMaxSteps !== null ? String(persistedMaxSteps) : "",
-  );
+  const sourceKey = `${hasRuntime ? "1" : "0"}:${persistedMaxSteps ?? "null"}`;
+  const [draft, setDraft] = useState<{
+    sourceKey: string;
+    unlimited: boolean;
+    stepsInput: string;
+  } | null>(null);
   const [saving, setSaving] = useState(false);
   const [error, setError] = useState<IpcError | null>(null);
   const [feedback, setFeedback] = useState<string | null>(null);
 
-  if (syncedSource.ready !== hasRuntime || syncedSource.value !== persistedMaxSteps) {
-    setSyncedSource({ ready: hasRuntime, value: persistedMaxSteps });
-    setUnlimited(persistedMaxSteps === null);
-    setStepsInput(persistedMaxSteps !== null ? String(persistedMaxSteps) : "");
-  }
+  // 以上游 runtimeStatus 版本为作用域派生本地草稿态，上游变化时自动回落最新持久化值，零渲染期 setState。
+  const activeDraft = draft && draft.sourceKey === sourceKey ? draft : null;
+  const unlimited = activeDraft ? activeDraft.unlimited : persistedMaxSteps === null;
+  const stepsInput = activeDraft
+    ? activeDraft.stepsInput
+    : persistedMaxSteps !== null
+      ? String(persistedMaxSteps)
+      : "";
 
   const configReady = isDesktop && hasRuntime;
 
@@ -136,16 +135,16 @@ function ExecutionStepsGroup({
     setError(null);
     setFeedback(null);
     if (unlimited) {
-      setUnlimited(false);
+      setDraft({ sourceKey, unlimited: false, stepsInput });
       return;
     }
-    setUnlimited(true);
+    setDraft({ sourceKey, unlimited: true, stepsInput });
     setSaving(true);
     try {
       await onSetMaxSteps(null);
       setFeedback("单轮最大步数已设为不限");
     } catch (err) {
-      setUnlimited(persistedMaxSteps === null);
+      setDraft({ sourceKey, unlimited: persistedMaxSteps === null, stepsInput });
       setError(normalizeIpcError(err));
     } finally {
       setSaving(false);
@@ -165,6 +164,7 @@ function ExecutionStepsGroup({
     setFeedback(null);
     try {
       await onSetMaxSteps(parsed.value);
+      setDraft({ sourceKey, unlimited: false, stepsInput: String(parsed.value) });
       setFeedback(`单轮最大步数已保存为 ${parsed.value} 步`);
     } catch (err) {
       setError(normalizeIpcError(err));
@@ -227,7 +227,7 @@ function ExecutionStepsGroup({
                 value={stepsInput}
                 disabled={!configReady || saving || unlimited}
                 onChange={(event) => {
-                  setStepsInput(event.target.value);
+                  setDraft({ sourceKey, unlimited, stepsInput: event.target.value });
                   setError(null);
                   setFeedback(null);
                 }}

@@ -2,7 +2,8 @@ import { act, render, screen, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { afterEach, describe, expect, it, vi } from "vitest";
 
-import type { ApprovalCardItem, ChatStreamEvent, TimelineStep, TraceStepDto } from "@/types/chat";
+import type { ChatStreamEvent, TraceStepDto } from "@/types/ipc-chat";
+import type { ApprovalCardItem, TimelineStep } from "@/types/ui-chat";
 
 import { StepTimeline } from "./StepTimeline";
 import { applyStepEvent, closeRunningSteps } from "./trace-steps";
@@ -1770,6 +1771,83 @@ describe("StepTimeline", () => {
       expect(document.querySelectorAll('[data-timeline-row="model"] .animate-breathe')).toHaveLength(1);
       expect(document.querySelectorAll('[data-timeline-row="reasoning"] .animate-breathe')).toHaveLength(1);
       expect(document.querySelectorAll('[data-timeline-row="tool"] .animate-breathe')).toHaveLength(1);
+    });
+
+    it("外层先折叠时挂载的运行中 terminal_exec 在展开外层后自动展开一次，手动收起后不抢夺且结束后保持当前态", async () => {
+      const initialStep: TimelineStep = {
+        id: "r-delayed:step:0",
+        stepIndex: 0,
+        toolCalls: [],
+        status: "running",
+      };
+      const withRunningTerminal: TimelineStep = {
+        id: "r-delayed:step:0",
+        stepIndex: 0,
+        toolCalls: [
+          {
+            toolUseId: "tu-delayed",
+            toolName: "terminal_exec",
+            arguments: { command: "cargo test" },
+            status: "running",
+            liveOutput: { text: "running...\n", truncated: false },
+          },
+        ],
+        status: "running",
+      };
+
+      const { rerender } = render(
+        <StepTimeline running status="streaming" steps={[initialStep]} summary="正在生成" />,
+      );
+
+      // 用户在终端开始前先收起外层时间轴。
+      const outer = screen.getByRole("button", { name: /正在生成/ });
+      await userEvent.click(outer);
+      expect(outer).toHaveAttribute("aria-expanded", "false");
+
+      // 外层收起状态下 terminal_exec 挂载，此时 stepVisible=false，不应提前自动展开。
+      rerender(
+        <StepTimeline
+          running
+          status="streaming"
+          steps={[withRunningTerminal]}
+          summary="正在运行 cargo test"
+        />,
+      );
+      const execRowHidden = screen.getByRole("button", { name: /^运行 cargo test/, hidden: true });
+      expect(execRowHidden).toHaveAttribute("aria-expanded", "false");
+
+      // 用户重新展开外层时间轴：stepVisible 首次转真，终端行自动展开一次。
+      await userEvent.click(screen.getByRole("button", { name: /正在运行 cargo test/ }));
+      const execRow = screen.getByRole("button", { name: /^运行 cargo test/ });
+      expect(execRow).toHaveAttribute("aria-expanded", "true");
+
+      // 终端结束（autoExpand 退回 false）：自动展开态保持不收起。
+      const finishedStep: TimelineStep = {
+        ...withRunningTerminal,
+        status: "completed",
+        toolCalls: [
+          {
+            toolUseId: "tu-delayed",
+            toolName: "terminal_exec",
+            arguments: { command: "cargo test" },
+            output: { content: [{ type: "text", text: "exit_code: 0\nstdout:\nok\n" }], isError: false },
+            durationMs: 120,
+            status: "completed",
+          },
+        ],
+      };
+      rerender(<StepTimeline status="completed" steps={[finishedStep]} summary="已完成 1 步" />);
+      expect(screen.getByRole("button", { name: /^运行 cargo test/ })).toHaveAttribute(
+        "aria-expanded",
+        "true",
+      );
+
+      // 手动收起后保持收起。
+      await userEvent.click(screen.getByRole("button", { name: /^运行 cargo test/ }));
+      expect(screen.getByRole("button", { name: /^运行 cargo test/ })).toHaveAttribute(
+        "aria-expanded",
+        "false",
+      );
     });
   });
 });

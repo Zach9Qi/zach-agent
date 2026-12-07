@@ -1,0 +1,164 @@
+import { fireEvent, render, screen } from "@testing-library/react";
+import { useRef, useState } from "react";
+import { createPortal } from "react-dom";
+import { describe, expect, it, vi } from "vitest";
+
+import { useDismissibleLayer, type DismissReason } from "./use-dismissible-layer";
+
+function PortalLayerHarness({
+  initialOpen = true,
+  captureEscape = true,
+  onDismiss,
+}: {
+  initialOpen?: boolean;
+  captureEscape?: boolean;
+  onDismiss: (reason: DismissReason) => void;
+}) {
+  const [open, setOpen] = useState(initialOpen);
+  const [tick, setTick] = useState(0);
+  const triggerRef = useRef<HTMLButtonElement>(null);
+  const popupRef = useRef<HTMLDivElement>(null);
+
+  useDismissibleLayer({
+    open,
+    refs: [triggerRef, popupRef],
+    captureEscape,
+    onDismiss: (reason) => {
+      onDismiss(reason);
+      setOpen(false);
+    },
+  });
+
+  return (
+    <div>
+      <button ref={triggerRef} type="button" onClick={() => setOpen((v) => !v)}>
+        触发器
+      </button>
+      <button type="button" onClick={() => setTick((v) => v + 1)}>
+        重渲染 {tick}
+      </button>
+      <button type="button">外部区域</button>
+      {open &&
+        createPortal(
+          <div ref={popupRef} role="dialog" aria-label="浮层内容">
+            <button type="button">浮层内按钮</button>
+          </div>,
+          document.body,
+        )}
+    </div>
+  );
+}
+
+describe("useDismissibleLayer 共享轻浮层关闭 Hook", () => {
+  it("点击触发器与 Portal 浮层内部均不关闭，点击外部区域触发 outside", () => {
+    const onDismiss = vi.fn();
+    render(<PortalLayerHarness onDismiss={onDismiss} />);
+
+    expect(screen.getByRole("dialog", { name: "浮层内容" })).toBeInTheDocument();
+
+    fireEvent.pointerDown(screen.getByRole("button", { name: "触发器" }));
+    fireEvent.pointerDown(screen.getByRole("button", { name: "浮层内按钮" }));
+    expect(onDismiss).not.toHaveBeenCalled();
+    expect(screen.getByRole("dialog", { name: "浮层内容" })).toBeInTheDocument();
+
+    fireEvent.pointerDown(screen.getByRole("button", { name: "外部区域" }));
+    expect(onDismiss).toHaveBeenCalledTimes(1);
+    expect(onDismiss).toHaveBeenCalledWith("outside");
+    expect(screen.queryByRole("dialog", { name: "浮层内容" })).not.toBeInTheDocument();
+  });
+
+  it("默认捕获阶段消费 Escape 并阻止冒泡，IME 组词或已被消费的 Escape 不误关", () => {
+    const onDismiss = vi.fn();
+    const bubbleKeyDown = vi.fn();
+    window.addEventListener("keydown", bubbleKeyDown);
+    try {
+      render(<PortalLayerHarness onDismiss={onDismiss} />);
+
+      // 输入法组词中的 Escape 忽略且不阻断事件冒泡，交由输入法正常取消候选词。
+      fireEvent.keyDown(document.body, { key: "Escape", isComposing: true });
+      expect(onDismiss).not.toHaveBeenCalled();
+      expect(bubbleKeyDown).toHaveBeenCalledTimes(1);
+
+      bubbleKeyDown.mockClear();
+
+      // 普通 Escape 在捕获阶段被消费并阻断冒泡（真实键盘事件目标为焦点元素或 document.body）。
+      fireEvent.keyDown(document.body, { key: "Escape" });
+      expect(onDismiss).toHaveBeenCalledTimes(1);
+      expect(onDismiss).toHaveBeenCalledWith("escape");
+      expect(bubbleKeyDown).not.toHaveBeenCalled();
+      expect(screen.queryByRole("dialog", { name: "浮层内容" })).not.toBeInTheDocument();
+    } finally {
+      window.removeEventListener("keydown", bubbleKeyDown);
+    }
+  });
+
+  it("captureEscape=false 时，若内层已 preventDefault 则不重复触发关闭", () => {
+    const onDismiss = vi.fn();
+    const innerCapture = (event: KeyboardEvent) => {
+      if (event.key === "Escape") {
+        event.preventDefault();
+      }
+    };
+    window.addEventListener("keydown", innerCapture, true);
+    try {
+      render(<PortalLayerHarness captureEscape={false} onDismiss={onDismiss} />);
+      fireEvent.keyDown(document.body, { key: "Escape" });
+      expect(onDismiss).not.toHaveBeenCalled();
+      expect(screen.getByRole("dialog", { name: "浮层内容" })).toBeInTheDocument();
+    } finally {
+      window.removeEventListener("keydown", innerCapture, true);
+    }
+  });
+
+  it("所有 ref 均未挂载时不误关；关闭态与重渲染期间不重复绑定 window 监听", () => {
+    const addSpy = vi.spyOn(window, "addEventListener");
+    const removeSpy = vi.spyOn(window, "removeEventListener");
+    try {
+      function UnmountedRefProbe({ open, onDismiss }: { open: boolean; onDismiss: () => void }) {
+        const emptyRef = useRef<HTMLDivElement>(null);
+        useDismissibleLayer({ open, refs: [emptyRef], onDismiss });
+        return <button type="button">外部点</button>;
+      }
+
+      const onEmptyDismiss = vi.fn();
+      const { unmount } = render(<UnmountedRefProbe open onDismiss={onEmptyDismiss} />);
+      fireEvent.pointerDown(screen.getByRole("button", { name: "外部点" }));
+      expect(onEmptyDismiss).not.toHaveBeenCalled();
+      unmount();
+
+      addSpy.mockClear();
+      removeSpy.mockClear();
+
+      const onDismiss = vi.fn();
+      const view = render(<PortalLayerHarness initialOpen={false} onDismiss={onDismiss} />);
+      // 初始关闭态不注册 pointerdown / keydown 监听。
+      const addedWhenClosed = addSpy.mock.calls.filter(
+        ([type]) => type === "pointerdown" || type === "keydown",
+      );
+      expect(addedWhenClosed).toHaveLength(0);
+
+      fireEvent.click(screen.getByRole("button", { name: "触发器" }));
+      const addedAfterOpen = addSpy.mock.calls.filter(
+        ([type]) => type === "pointerdown" || type === "keydown",
+      );
+      expect(addedAfterOpen).toHaveLength(2);
+
+      // 浮层开启期间父组件重渲染（内联 refs 数组与回调变化）不应反复解绑/重绑全局监听。
+      fireEvent.click(screen.getByRole("button", { name: /重渲染/ }));
+      fireEvent.click(screen.getByRole("button", { name: /重渲染/ }));
+      const addedAfterRerender = addSpy.mock.calls.filter(
+        ([type]) => type === "pointerdown" || type === "keydown",
+      );
+      expect(addedAfterRerender).toHaveLength(2);
+
+      view.unmount();
+      const removedOnUnmount = removeSpy.mock.calls.filter(
+        ([type]) => type === "pointerdown" || type === "keydown",
+      );
+      expect(removedOnUnmount).toHaveLength(2);
+    } finally {
+      addSpy.mockRestore();
+      removeSpy.mockRestore();
+    }
+  });
+});

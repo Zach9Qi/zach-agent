@@ -6,17 +6,16 @@ import { Dialog } from "@/lib/ui/dialog";
 import { Select, type SelectOption } from "@/lib/ui/select";
 import { SettingsGroup, SettingsRow } from "@/lib/ui/settings-group";
 import { normalizeIpcError } from "@/services/chat";
+import type { ApprovalRiskLevel, IpcError } from "@/types/ipc-common";
 import type {
-  ApprovalRiskLevel,
   BuiltinToolDefaultsDto,
   BuiltinToolPolicyAction,
   CustomPolicyRuleDto,
-  IpcError,
   PolicyEffectKind,
   SaveSecurityPolicyInput,
   SecurityPolicyDto,
   WorkspaceBoundary,
-} from "@/types/chat";
+} from "@/types/ipc-policy";
 
 import {
   matchSettingsQuery,

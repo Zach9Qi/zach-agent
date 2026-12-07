@@ -2,13 +2,9 @@ import { fireEvent, render, screen, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { describe, expect, it, vi } from "vitest";
 
-import type {
-  ApprovalCardItem,
-  ChatMessage,
-  IpcError,
-  ReasoningEffort,
-  RuntimeStatusDto,
-} from "@/types/chat";
+import type { IpcError } from "@/types/ipc-common";
+import type { ReasoningEffort, RuntimeStatusDto } from "@/types/ipc-provider";
+import type { ApprovalCardItem, ChatMessage } from "@/types/ui-chat";
 
 import { ChatWorkspace } from "./ChatWorkspace";
 

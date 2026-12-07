@@ -1,15 +1,16 @@
 import { Check, ChevronDown, SlidersHorizontal, X } from "lucide-react";
-import { useEffect, useId, useRef, useState } from "react";
+import { useId, useRef, useState } from "react";
 
 import { Button } from "@/lib/ui/button";
+import { useDismissibleLayer } from "@/lib/ui/use-dismissible-layer";
 import { normalizeIpcError } from "@/services/chat";
+import type { IpcError } from "@/types/ipc-common";
 import type {
-  IpcError,
   ProtocolKind,
   ProviderProfileDto,
   ReasoningEffort,
   RuntimeStatusDto,
-} from "@/types/chat";
+} from "@/types/ipc-provider";
 
 export interface ModelSwitcherProps {
   isDesktop: boolean;
@@ -84,27 +85,11 @@ export function ModelSwitcher({
     setExpandedRowKey(null);
   }
 
-  useEffect(() => {
-    if (!open) return;
-    const handlePointerDown = (event: PointerEvent) => {
-      if (containerRef.current && !containerRef.current.contains(event.target as Node)) {
-        closePopover();
-      }
-    };
-    const handleKeyDown = (event: globalThis.KeyboardEvent) => {
-      if (event.key === "Escape") {
-        event.preventDefault();
-        event.stopPropagation();
-        closePopover();
-      }
-    };
-    window.addEventListener("pointerdown", handlePointerDown);
-    window.addEventListener("keydown", handleKeyDown, true);
-    return () => {
-      window.removeEventListener("pointerdown", handlePointerDown);
-      window.removeEventListener("keydown", handleKeyDown, true);
-    };
-  }, [open]);
+  useDismissibleLayer({
+    open,
+    refs: [containerRef],
+    onDismiss: closePopover,
+  });
 
   const profiles = runtimeStatus?.profiles ?? [];
   const activeProfileId = runtimeStatus?.activeProfileId ?? null;

@@ -2,7 +2,7 @@ import { render, screen, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { afterEach, describe, expect, it, vi } from "vitest";
 
-import type { SessionSummaryDto } from "@/types/chat";
+import type { SessionSummaryDto } from "@/types/ipc-chat";
 
 import { groupSessionsByDate } from "./session-groups";
 import { SessionList } from "./SessionList";

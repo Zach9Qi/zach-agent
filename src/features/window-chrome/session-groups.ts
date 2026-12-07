@@ -1,4 +1,4 @@
-import type { SessionSummaryDto } from "@/types/chat";
+import type { SessionSummaryDto } from "@/types/ipc-chat";
 
 export type SessionDateGroupLabel = "今天" | "昨天" | "更早";
 

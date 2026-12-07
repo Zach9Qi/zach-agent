@@ -1,0 +1,290 @@
+// 步骤时间轴内的四类子行（推理、模型响应、工具调用、异常/中止）与可展开详情壳。
+
+import { CircleSlash, CircleX, Lightbulb, MessageSquareText, type LucideIcon } from "lucide-react";
+import { useId, useState, type ReactNode } from "react";
+
+import { cn } from "@/lib/cn";
+import { Collapse } from "@/lib/ui/collapse";
+import type { ApprovalDecision } from "@/types/ipc-common";
+import type { ApprovalCardItem, TimelineStep, TimelineToolCall } from "@/types/ui-chat";
+
+import { ApprovalCard } from "./ApprovalCard";
+import { ABORTED_TOOL_TEXT, computeLiveElapsedMs, formatToolOutput } from "./step-format";
+import { approvalCardKey, isPendingApproval } from "./step-projection";
+import { Metric, ROW_BUTTON_CLASS, UsageDetail } from "./step-timeline-metrics";
+import { presentTool } from "./tool-presenters";
+
+const DETAIL_BLOCK_BASE =
+  "mb-1.5 ml-7.5 rounded-sm bg-surface-subtle p-2.5 font-mono text-meta text-fg-secondary";
+
+const DETAIL_BLOCK = `${DETAIL_BLOCK_BASE} max-h-48 overflow-auto`;
+
+function firstLine(text: string): string {
+  return text.trim().split(/\r?\n/)[0] ?? "";
+}
+
+type ExpandMode = "idle" | "open" | "closed";
+
+interface ExpandableRowProps {
+  label: string;
+  icon: LucideIcon;
+  action: string;
+  target: string;
+  danger?: boolean;
+  // 时间轴与所属步骤均已展开且该行为运行中终端时自动展开一次；用户手动收起后不再抢夺，结束后不自动收起（T-034 Q1）。
+  autoExpand?: boolean;
+  metric: ReactNode;
+  // 行下方的说明文字：报错原因用 text-danger，用户主动中止用中性灰。
+  note?: { text: string; tone: "danger" | "neutral" } | undefined;
+  detailLabel: string;
+  // 工具出参详情整体限高可滚动；推理/模型步仅对长文本正文限高，避免底部 <dl> 指标网格在窄屏被裁切。
+  constrainDetailHeight?: boolean;
+  afterDetail?: ReactNode;
+  children: ReactNode;
+}
+
+function ExpandableRow({
+  label,
+  icon: Icon,
+  action,
+  target,
+  danger = false,
+  autoExpand = false,
+  metric,
+  note,
+  detailLabel,
+  constrainDetailHeight = true,
+  afterDetail,
+  children,
+}: ExpandableRowProps) {
+  // 单一 3 态有限状态机：首次 autoExpand 时锁存为 "open"，一旦用户手动切换即脱离 "idle"，后续不再抢夺控制权。
+  const [mode, setMode] = useState<ExpandMode>(() => (autoExpand ? "open" : "idle"));
+  if (autoExpand && mode === "idle") {
+    setMode("open");
+  }
+  const open = mode === "open" || (mode === "idle" && autoExpand);
+  const detailId = useId();
+  return (
+    <li data-timeline-row={label}>
+      <button
+        type="button"
+        aria-expanded={open}
+        aria-controls={detailId}
+        onClick={() => setMode(open ? "closed" : "open")}
+        className={cn(ROW_BUTTON_CLASS, "h-7 text-ui")}
+      >
+        <Icon
+          size={14}
+          strokeWidth={1.6}
+          aria-hidden
+          className={cn("shrink-0", danger ? "text-danger" : "text-fg-secondary")}
+        />
+        <span className="min-w-0 flex-1 truncate">
+          <span className="text-fg">{action}</span>
+          {/* 空格须作为独立文本节点，写进 span 内会在可访问名称计算中被裁掉 */}
+          {target && " "}
+          {target && <span className="text-fg-secondary">{target}</span>}
+        </span>
+        {metric}
+      </button>
+      {note && (
+        <p
+          className={cn(
+            "truncate pb-1 pl-7.5 text-meta",
+            note.tone === "danger" ? "text-danger" : "text-fg-secondary",
+          )}
+        >
+          {note.text}
+        </p>
+      )}
+      <Collapse open={open} id={detailId}>
+        <section
+          aria-label={detailLabel}
+          className={constrainDetailHeight ? DETAIL_BLOCK : DETAIL_BLOCK_BASE}
+        >
+          {children}
+        </section>
+      </Collapse>
+      {afterDetail}
+    </li>
+  );
+}
+
+export function ReasoningRow({
+  step,
+  nowMs,
+  stepAwaitingApproval,
+}: {
+  step: TimelineStep;
+  nowMs: number;
+  stepAwaitingApproval: boolean;
+}) {
+  const running =
+    step.status === "running" && step.toolCalls.length === 0 && step.modelDurationMs === undefined;
+  const liveMs = running ? computeLiveElapsedMs(step, nowMs) : undefined;
+  const target = step.thinkingText ? firstLine(step.thinkingText) : "内容已加密";
+  const hasPreceding = Boolean(step.thinkingText) || step.hasRedactedThinking === true;
+  return (
+    <ExpandableRow
+      label="reasoning"
+      icon={Lightbulb}
+      action="推理"
+      target={target}
+      metric={
+        <Metric
+          running={running}
+          awaitingApproval={running && stepAwaitingApproval}
+          durationMs={step.toolCalls.length === 0 ? (step.durationMs ?? step.modelDurationMs) : undefined}
+          liveMs={liveMs}
+        />
+      }
+      detailLabel="推理与 Token 详情"
+      constrainDetailHeight={false}
+    >
+      {step.thinkingText && (
+        <pre className="max-h-48 overflow-auto whitespace-pre-wrap">{step.thinkingText}</pre>
+      )}
+      {step.hasRedactedThinking && (
+        <p className={cn(step.thinkingText && "mt-2")}>部分推理内容已由模型加密，无法查看</p>
+      )}
+      <UsageDetail step={step} includeModel hasPrecedingContent={hasPreceding} />
+    </ExpandableRow>
+  );
+}
+
+export function ModelRow({
+  step,
+  nowMs,
+  stepAwaitingApproval,
+}: {
+  step: TimelineStep;
+  nowMs: number;
+  stepAwaitingApproval: boolean;
+}) {
+  const modelName = step.model && step.model.trim() !== "" ? step.model : null;
+  const running = step.status === "running" && step.modelDurationMs === undefined;
+  const liveMs = running ? computeLiveElapsedMs(step, nowMs) : undefined;
+  return (
+    <ExpandableRow
+      label="model"
+      icon={MessageSquareText}
+      action="模型响应"
+      target={modelName ?? ""}
+      metric={
+        <Metric
+          running={running}
+          awaitingApproval={running && stepAwaitingApproval}
+          durationMs={step.durationMs ?? step.modelDurationMs}
+          liveMs={liveMs}
+        />
+      }
+      detailLabel="模型步详情"
+      constrainDetailHeight={false}
+    >
+      <UsageDetail
+        step={step}
+        includeModel
+        fallbackUnknownModel
+        includeStopReason
+      />
+    </ExpandableRow>
+  );
+}
+
+export function ToolRow({
+  step,
+  call,
+  nowMs,
+  stepVisible,
+  approvals,
+  latestPendingApprovalKey,
+  onResolveApproval,
+}: {
+  step: TimelineStep;
+  call: TimelineToolCall;
+  nowMs: number;
+  stepVisible: boolean;
+  approvals: readonly ApprovalCardItem[];
+  latestPendingApprovalKey: string | null;
+  onResolveApproval: (item: ApprovalCardItem, decision: ApprovalDecision) => void;
+}) {
+  const isError = call.status === "error";
+  const cancelled = call.status === "cancelled";
+  const presentation = presentTool(call);
+  // 用户主动停止不是故障：cancelled 工具中性显示，说明固定为中止文案；出参（可能带 isError 的真实输出）只在展开区审计。
+  const note = cancelled
+    ? { text: ABORTED_TOOL_TEXT, tone: "neutral" as const }
+    : isError
+      ? {
+          text:
+            presentation.errorNote ||
+            firstLine(call.output ? formatToolOutput(call.output) : "") ||
+            step.error ||
+            "执行失败",
+          tone: "danger" as const,
+        }
+      : undefined;
+  const { icon, action, target } = presentation;
+  const toolRunning = call.status === "running";
+  const toolAwaitingApproval =
+    toolRunning && (approvals.some(isPendingApproval) || call.pausedAtMs !== undefined);
+  const liveMs = toolRunning ? computeLiveElapsedMs(call, nowMs) : undefined;
+  const afterDetail =
+    approvals.length > 0 ? (
+      <div className="pl-2">
+        {approvals.map((card) => {
+          const key = approvalCardKey(card);
+          return (
+            <ApprovalCard
+              key={key}
+              item={card}
+              autoFocus={key === latestPendingApprovalKey}
+              onResolve={onResolveApproval}
+            />
+          );
+        })}
+      </div>
+    ) : undefined;
+  return (
+    <ExpandableRow
+      label="tool"
+      icon={icon}
+      action={action}
+      target={target}
+      danger={isError}
+      autoExpand={stepVisible && call.toolName === "terminal_exec" && call.status === "running"}
+      metric={
+        <Metric
+          running={toolRunning}
+          awaitingApproval={toolAwaitingApproval}
+          durationMs={call.durationMs}
+          liveMs={liveMs}
+        />
+      }
+      note={note}
+      detailLabel={`${action}${target ? ` ${target}` : ""} 的详情`}
+      afterDetail={afterDetail}
+    >
+      {presentation.detail}
+    </ExpandableRow>
+  );
+}
+
+export function AbnormalRow({ step }: { step: TimelineStep }) {
+  const failed = step.status === "failed";
+  const Icon = failed ? CircleX : CircleSlash;
+  return (
+    <li data-timeline-row="abnormal">
+      <div className="flex h-7 min-w-0 items-center gap-2 px-2 text-ui">
+        <Icon
+          size={14}
+          strokeWidth={1.6}
+          aria-hidden
+          className={cn("shrink-0", failed ? "text-danger" : "text-fg-secondary")}
+        />
+        <span className="min-w-0 flex-1 truncate text-fg">{failed ? "执行失败" : "已中止"}</span>
+      </div>
+      {failed && step.error && <p className="truncate pb-1 pl-7.5 text-meta text-danger">{step.error}</p>}
+    </li>
+  );
+}

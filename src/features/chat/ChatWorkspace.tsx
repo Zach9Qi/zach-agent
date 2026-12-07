@@ -12,28 +12,23 @@ import { Fragment, useRef, type FormEvent, type KeyboardEvent, type ReactNode } 
 
 import { Button } from "@/lib/ui/button";
 import { useAutoResizeTextarea } from "@/lib/ui/use-auto-resize-textarea";
-import type {
-  ApprovalCardItem,
-  ApprovalDecision,
-  ChatMessage,
-  IpcError,
-  ReasoningEffort,
-  RuntimeStatusDto,
-  SettingsTabId,
-} from "@/types/chat";
+import type { ApprovalDecision, IpcError } from "@/types/ipc-common";
+import type { ReasoningEffort, RuntimeStatusDto } from "@/types/ipc-provider";
+import type { ApprovalCardItem, ChatMessage } from "@/types/ui-chat";
+import type { SettingsTabId } from "@/types/ui-navigation";
 
 import { ApprovalCard } from "./ApprovalCard";
 import { MarkdownContent } from "./MarkdownContent";
 import { ModelSwitcher } from "./ModelSwitcher";
-import { StepTimeline } from "./StepTimeline";
+import { formatStepStatusLabel } from "./step-format";
 import {
   approvalCardKey,
   assignApprovalsToSteps,
-  formatStepStatusLabel,
   isPendingApproval,
   resolveStreamingPhase,
   resolveTurnPresentation,
-} from "./trace-steps";
+} from "./step-projection";
+import { StepTimeline } from "./StepTimeline";
 import { WorkspacePicker } from "./WorkspacePicker";
 
 export interface ChatWorkspaceProps {
