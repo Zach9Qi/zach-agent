@@ -14,7 +14,11 @@ export function SessionCacheIndicator({ messages }: { messages: readonly Pick<Ch
       title={formatCacheHitTitle(stats, { scope: "session" })}
       className="shrink-0 text-meta text-fg-secondary tabular-nums"
     >
-      缓存命中 <span className="font-medium text-fg">{formatCacheHitRate(stats)}</span>
+      {/* Tauri 拖拽属性只对 mousedown 直接目标生效，子元素须同样挂载才不阻断拖动 */}
+      缓存命中{" "}
+      <span data-tauri-drag-region className="font-medium text-fg">
+        {formatCacheHitRate(stats)}
+      </span>
     </span>
   );
 }

@@ -9,7 +9,7 @@ updated: 2026-12-07
 
 每条写清：现象（附 PR、CI 运行或命令输出里的证据）、建议的机械化方案，以及**替换/删除什么**（写不出来默认只记录不实施）。同一问题出现两次以上才值得改 harness。
 
-已修复条目归档于 [completed/harness-changelog.md](completed/harness-changelog.md)（下一可用编号：`H-043`）。
+已修复条目归档于 [completed/harness-changelog.md](completed/harness-changelog.md)（下一可用编号：`H-044`）。
 
 | 编号 | 现象 | 证据 | 建议 | 替换/删除 | 状态 |
 |---|---|---|---|---|---|
@@ -20,3 +20,4 @@ updated: 2026-12-07
 | H-040 | `design-guard` 只扫 TSX 里的 class token 形态渐变，`src/**/*.css`（含新增 `@utility`）里的 `gradient(` 无人看管，“全站唯一渐变”只能靠结构测试守 | 2026-12-06 T-044 审查 R1 M2：`composer-fade` 落地后，任何人往 `styles.css` 再写一条渐变，`hx gate` 不响 | design-guard 增加 CSS 规则：`src/**/*.css` 中除 `@utility <name>` 块内的单条 `linear-gradient` 外禁止 `gradient(`，配正反用例 | 无（`src/test/design-tokens.test.ts` 的 T-044 结构测试已先兜住当前唯一渐变，待机械化后把该断言收敛到规则上） | todo |
 | H-041 | Rust 生产文件行数（≤ 650）与函数行数（≤ 150）目前依赖各 crate 手写词法扫描结构测试，易在 `#[cfg(test)]` 单项、签名分号与字面量转义处出现假阴性 | 2026-12-06 T-048 审查 R1 `gate_gap`（3 条 major）：`src-tauri/tests/layering.rs`、`crates/agent-core/tests/layering.rs`、`crates/context-budget/src/lib.rs` 手写体量检查在首个 `#[cfg(test)]` 处截断导致前置 `#[cfg(test)] mod tests;` / `use` 后的生产代码被跳过 | M1.5 结束独立 harness PR 按 [mechanical-guards.md](../quality/mechanical-guards.md) 落地 `G-04`（`hx check arch` + `arch-baseline.json` 棘轮）与 `G-05`（根目录 `clippy.toml` + `cargo clippy --workspace --lib --bins -- -D clippy::too_many_lines` 编译器 AST 检查） | 替换并删除上述 3 处 crate 内手写体量扫描器 | todo |
 | H-042 | 任务分支合并前 spec frontmatter 仍为 `doing`、spec 正文引用尚未登记的任务号，门禁均不报 | 2026-12-07 T-054 审查 R1 两条 minor `gate_gap`（作者合并前手工修正） | `hx check docs` 增加两项：`task/T-xxx-*` 分支在 PR 场景校验对应 spec `status: done`；spec 正文的 `T-\d{3}` 引用须在 `docs/specs/README.md` 或 `archive-M*.md` 任务表中存在 | 无（首次出现，按“同一问题出现两次以上才改 harness”先只记录） | todo |
+| H-043 | 带 `data-tauri-drag-region` 的非交互容器内，子元素漏挂该属性时按住子元素无法拖动窗口，单测与门禁均不报 | 2026-12-07 T-055 审查 R1 minor `gate_gap`（`SessionCacheIndicator` 百分比子 span 漏挂，作者修复并补断言） | 结构测试或 `design-guard` 规则：挂 `data-tauri-drag-region` 的非交互元素，其非交互后代也须挂载 | 无（首次出现，先只记录） | todo |

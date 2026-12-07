@@ -11,11 +11,11 @@ task: T-055
 
 ## 范围
 - 做：
-  - **纯函数（`src/features/chat/step-format.ts`）**：
+  - **纯函数（新增 `src/features/chat/cache-stats.ts`，避免 `step-format.ts` 继续膨胀）**：
     - `stepCacheStats(step)`：取 `usage ?? liveUsage`，仅当 `cacheReadTokens` 已真实上报且 `inputTokens > 0` 时返回 `{ cacheReadTokens, inputTokens, cacheCreationTokens?, steps: 1 }`，否则 `undefined`。
     - `sessionCacheStats(messages)`：遍历全部消息的 `steps`，只累加权威 `step.usage` 中上报了 `cacheReadTokens` 且 `inputTokens > 0` 的步骤（分母只含这些步骤，不被未上报步骤稀释）；无可统计步骤返回 `undefined`。
     - `formatCacheHitRate(stats)`：命中率 = `cacheReadTokens / inputTokens`（上限 1），按整数百分比输出；`0 < r` 且四舍五入为 0 时输出 `<1%`，`r < 1` 且四舍五入为 100 时输出 `99%`，恰为 0 / 1 时输出 `0%` / `100%`。
-    - `formatCacheHitTitle(stats)`：精确值说明串，如 `缓存命中 47%：缓存读 420 / 上行 900 · 缓存写 80`（无缓存写字段时省略该段）。
+    - `formatCacheHitTitle(stats, { scope })`：精确值说明串，如 `缓存命中 47%：缓存读 420 / 上行 900 · 缓存写 80`（无缓存写字段时省略该段）；`scope: "session"` 时前缀 `本会话` 并附 `（统计 N 步）`。
   - **步头次行（`StepGroup.tsx`）**：Token 微分组之后新增 `data-metric-group="cache"` 微分组，内容 `缓存 47%`（弱灰标签 + `font-medium text-fg` 数值），`title` 为 `formatCacheHitTitle`；仅当 `stepCacheStats` 有值时渲染，并参与次行显隐判定。
   - **步内详情（`step-timeline-metrics.tsx` `UsageDetail`）**：Token 段在 `缓存写` 之后新增 `缓存命中` 字段。
   - **会话级（`TitleBar.tsx`、`App.tsx`、新增 `src/features/chat/SessionCacheIndicator.tsx`）**：`TitleBar` 新增 `trailing?: ReactNode` 插槽（位于标题与窗口控制按钮之间）；`App` 以 `sessionCacheStats(chatSessions.currentMessages)` 渲染 `SessionCacheIndicator`：`缓存命中 47%`（`text-meta text-fg-secondary tabular-nums`，数值 `font-medium text-fg`），`title` 附精确值与统计步数，挂 `data-tauri-drag-region` 不阻断拖动；无可统计步骤时不渲染。

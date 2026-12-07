@@ -1281,6 +1281,12 @@ describe("App 桌面工作台：跨平台窗口、设置、流式对话与多会
     const indicator = banner.querySelector("[data-session-cache]") as HTMLElement;
     expect(indicator).toHaveTextContent("缓存命中 59%");
     expect(indicator).toHaveAttribute("data-tauri-drag-region");
+    // Tauri 拖拽属性不向子元素传递：指示器内每个元素都须挂载，按住百分比也能拖动窗口。
+    const indicatorChildren = indicator.querySelectorAll("*");
+    expect(indicatorChildren.length).toBeGreaterThan(0);
+    for (const child of indicatorChildren) {
+      expect(child).toHaveAttribute("data-tauri-drag-region");
+    }
     expect(indicator).toHaveAttribute(
       "title",
       "本会话缓存命中 59%：缓存读 1,420 / 上行 2,400 · 缓存写 80（统计 2 步）",
