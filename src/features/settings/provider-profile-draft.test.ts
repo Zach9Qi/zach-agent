@@ -9,10 +9,12 @@ import {
   applySyncedModelsToDraft,
   buildSaveProfilePayload,
   buildSyncModelsPayload,
+  buildTestModelPayloadFromDraft,
+  buildTestModelPayloadFromProfile,
   combineModels,
   createDraftFromProfile,
   createNewDraft,
-  formatProfileSummary,
+  formatCustomHost,
   generatePresetDefaultName,
   generateProfileId,
   getAdvancedFieldsVisibility,
@@ -517,12 +519,58 @@ describe("provider-profile-draft 纯函数", () => {
     ).toBe(false);
   });
 
-  it("formatProfileSummary 合并去重模型总数与激活态前缀", () => {
-    expect(formatProfileSummary(samplePresetProfile, "ant-main", "claude-sonnet-4-5")).toBe(
-      "当前：claude-sonnet-4-5 · Anthropic · https://api.anthropic.com · 已存密钥 · 3 个模型",
-    );
-    expect(formatProfileSummary(samplePresetProfile, "other", null)).toBe(
-      "Anthropic · https://api.anthropic.com · 已存密钥 · 3 个模型",
-    );
+  it("createNewDraft 支持指定 preferredPreset，buildTestModelPayload 与 formatCustomHost 符合契约", () => {
+    const zhipu = createNewDraft(TEST_PRESETS, [], [], "zhipu");
+    expect(zhipu.preset).toBe("zhipu");
+    expect(zhipu.name).toBe("智谱");
+    expect(zhipu.supportsModelListing).toBe(false);
+    expect(zhipu.customModels).toEqual(["glm-5.4"]);
+
+    const customDraft = createNewDraft(TEST_PRESETS, [], [], "custom");
+    expect(customDraft.preset).toBe("custom");
+    expect(customDraft.name).toBe("");
+    expect(customDraft.baseUrl).toBe("");
+
+    // 新建草稿探测不带 profileId，携带输入密钥与 trim 后 model。
+    expect(
+      buildTestModelPayloadFromDraft({ ...zhipu, apiKeyInput: "sk-zhipu-test" }, " glm-5.4 "),
+    ).toEqual({
+      preset: "zhipu",
+      apiKey: "sk-zhipu-test",
+      model: "glm-5.4",
+    });
+
+    // 编辑自定义草稿探测携带 profileId、custom 与输入密钥。
+    const editCustomDraft = {
+      ...createDraftFromProfile(sampleCustomChatProfile, "chat-gw", "deepseek-chat"),
+      apiKeyInput: "sk-custom-temp",
+    };
+    expect(buildTestModelPayloadFromDraft(editCustomDraft, "deepseek-chat")).toEqual({
+      profileId: "chat-gw",
+      preset: "custom",
+      custom: {
+        protocol: "openai_chat_completions",
+        baseUrl: "https://gateway.internal.example",
+        includeUsage: false,
+      },
+      apiKey: "sk-custom-temp",
+      model: "deepseek-chat",
+    });
+
+    // 卡片已存配置探测携带 profileId（不带 apiKey），预设不带 custom，自定义带 custom。
+    expect(buildTestModelPayloadFromProfile(samplePresetProfile, "claude-sonnet-4-5")).toEqual({
+      profileId: "ant-main",
+      preset: "anthropic",
+      model: "claude-sonnet-4-5",
+    });
+    expect(buildTestModelPayloadFromProfile(sampleCustomChatProfile, "deepseek-chat")).toEqual({
+      profileId: "chat-gw",
+      preset: "custom",
+      custom: sampleCustomChatProfile.custom,
+      model: "deepseek-chat",
+    });
+
+    expect(formatCustomHost("https://relay.example.com:8443/v1")).toBe("relay.example.com:8443");
+    expect(formatCustomHost("not-a-url")).toBe("not-a-url");
   });
 });

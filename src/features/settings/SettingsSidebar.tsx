@@ -1,7 +1,7 @@
 import {
   ArrowLeft,
+  Blocks,
   Info,
-  Plug,
   Search,
   Shield,
   SlidersHorizontal,
@@ -22,7 +22,7 @@ export function SettingsTabIcon({ tabId }: { tabId: SettingsTabId }) {
     case "general":
       return <SlidersHorizontal {...NAV_ICON} />;
     case "providers":
-      return <Plug {...NAV_ICON} />;
+      return <Blocks {...NAV_ICON} />;
     case "security":
       return <Shield {...NAV_ICON} />;
     case "about":

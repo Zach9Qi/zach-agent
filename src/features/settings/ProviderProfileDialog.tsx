@@ -1,8 +1,10 @@
 import { ChevronRight } from "lucide-react";
 import { useEffect, useId, useRef, useState, type FormEvent } from "react";
 
+import { cn } from "@/lib/cn";
 import { Button } from "@/lib/ui/button";
 import { Dialog } from "@/lib/ui/dialog";
+import { ProviderIcon } from "@/lib/ui/provider-icon";
 import { Select, type SelectOption } from "@/lib/ui/select";
 import { SettingsGroup, SettingsRow } from "@/lib/ui/settings-group";
 import { normalizeIpcError } from "@/services/chat";
@@ -15,8 +17,11 @@ import type {
   SaveProviderProfileInput,
   SyncProviderModelsInput,
   SyncProviderModelsResult,
+  TestProviderModelInput,
+  TestProviderModelResult,
 } from "@/types/ipc-provider";
 
+import type { ModelProbeState } from "./model-probe-state";
 import {
   addManualModelToDraft,
   applyPresetChangeToDraft,
@@ -25,10 +30,10 @@ import {
   AUTH_MODE_OPTIONS,
   buildSaveProfilePayload,
   buildSyncModelsPayload,
+  buildTestModelPayloadFromDraft,
   createDraftFromProfile,
   getAdvancedFieldsVisibility,
   hasCustomOriginChanged,
-  INCLUDE_USAGE_OPTIONS,
   ORIGIN_CHANGE_KEY_REQUIRED_MESSAGE,
   parseMaxOutputTokensInput,
   PROTOCOL_OPTIONS,
@@ -59,6 +64,8 @@ export interface ProviderProfileDialogProps {
   onSaved: (event: ProviderProfileSavedEvent) => void;
   onSaveProfile: (input: SaveProviderProfileInput) => Promise<RuntimeStatusDto>;
   onSyncModels: (input: SyncProviderModelsInput) => Promise<SyncProviderModelsResult>;
+  onKeyCleared?: (profileId: string) => void;
+  onTestModel?: (input: TestProviderModelInput) => Promise<TestProviderModelResult>;
 }
 
 export function ProviderProfileDialog({
@@ -74,6 +81,8 @@ export function ProviderProfileDialog({
   onSaved,
   onSaveProfile,
   onSyncModels,
+  onKeyCleared,
+  onTestModel,
 }: ProviderProfileDialogProps) {
   const [draft, setDraft] = useState<ProfileDraft>(initialDraft);
   const [advancedOpen, setAdvancedOpen] = useState(false);
@@ -82,19 +91,56 @@ export function ProviderProfileDialog({
   const [syncing, setSyncing] = useState(false);
   const [dialogError, setDialogError] = useState<IpcError | null>(null);
   const [dialogFeedback, setDialogFeedback] = useState<string | null>(null);
+
+  const effectiveKeyConfigured =
+    draft.savedKeyConfigured && (liveProfile ? liveProfile.apiKeyConfigured : true);
+
+  const [probeBucket, setProbeBucket] = useState<{
+    epoch: number;
+    keyConfigured: boolean;
+    map: Record<string, ModelProbeState>;
+  }>({ epoch: 0, keyConfigured: effectiveKeyConfigured, map: {} });
+
   const advancedPanelId = useId();
   const advancedPanelRef = useRef<HTMLDivElement | null>(null);
+  const mountedRef = useRef(true);
+  const probeEpochRef = useRef(0);
+  const latestKeyConfiguredRef = useRef(effectiveKeyConfigured);
+  const probeSeqRef = useRef<Map<string, number>>(new Map());
+
+  useEffect(() => {
+    latestKeyConfiguredRef.current = effectiveKeyConfigured;
+  });
+
+  useEffect(() => {
+    mountedRef.current = true;
+    return () => {
+      mountedRef.current = false;
+    };
+  }, []);
 
   useEffect(() => {
     if (!advancedOpen) return;
     advancedPanelRef.current?.scrollIntoView?.({ block: "nearest" });
   }, [advancedOpen]);
 
+  // 任一连接参数变化时调用：严格递增单调纪元并清空旧展示桶，避免 A->B->A 改回时旧结果复活或迟到响应回写。
+  function invalidateDialogProbes(nextKeyConfigured = effectiveKeyConfigured) {
+    probeEpochRef.current += 1;
+    setProbeBucket({
+      epoch: probeEpochRef.current,
+      keyConfigured: nextKeyConfigured,
+      map: {},
+    });
+  }
+
+  const activeProbeMap =
+    probeBucket.keyConfigured === effectiveKeyConfigured ? probeBucket.map : {};
+
   const editorBusy = saving || clearingKey || syncing;
   const isCustom = draft.preset === "custom";
-  // 以草稿状态为主并同步外部 liveProfile 的清除结果，确保弹窗内清除密钥后即时反映占位与按钮隐藏。
-  const effectiveKeyConfigured =
-    draft.savedKeyConfigured && (liveProfile ? liveProfile.apiKeyConfigured : true);
+  const canTestDraftModel =
+    Boolean(onTestModel) && (!isCustom || draft.baseUrl.trim() !== "");
 
   const needsKeyUpdateForOriginChange =
     !draft.isNew &&
@@ -138,12 +184,76 @@ export function ProviderProfileDialog({
 
     try {
       const result = await onSyncModels(payload);
+      if (!mountedRef.current) return;
       setDraft((prev) => applySyncedModelsToDraft(prev, result.models));
-      setDialogFeedback(`已同步 ${result.models.length} 个可用模型（自定义模型已保留）`);
+      setDialogFeedback(`已同步 ${result.models.length} 个模型`);
     } catch (error) {
+      if (!mountedRef.current) return;
       setDialogError(normalizeIpcError(error));
     } finally {
-      setSyncing(false);
+      if (mountedRef.current) {
+        setSyncing(false);
+      }
+    }
+  }
+
+  async function handleTestDraftModel(modelId: string) {
+    if (!configReady || editorBusy || !canTestDraftModel || !onTestModel) return;
+    const capturedEpoch = probeEpochRef.current;
+    const capturedKeyConfigured = effectiveKeyConfigured;
+    const seq = (probeSeqRef.current.get(modelId) ?? 0) + 1;
+    probeSeqRef.current.set(modelId, seq);
+
+    setProbeBucket((prev) => ({
+      epoch: capturedEpoch,
+      keyConfigured: capturedKeyConfigured,
+      map: {
+        ...(prev.epoch === capturedEpoch && prev.keyConfigured === capturedKeyConfigured
+          ? prev.map
+          : {}),
+        [modelId]: { status: "testing" },
+      },
+    }));
+
+    try {
+      const result = await onTestModel(buildTestModelPayloadFromDraft(draft, modelId));
+      if (
+        !mountedRef.current ||
+        probeEpochRef.current !== capturedEpoch ||
+        latestKeyConfiguredRef.current !== capturedKeyConfigured ||
+        probeSeqRef.current.get(modelId) !== seq
+      ) {
+        return;
+      }
+      setProbeBucket((prev) => ({
+        epoch: capturedEpoch,
+        keyConfigured: capturedKeyConfigured,
+        map: {
+          ...(prev.epoch === capturedEpoch && prev.keyConfigured === capturedKeyConfigured
+            ? prev.map
+            : {}),
+          [modelId]: { status: "ok", latencyMs: result.latencyMs },
+        },
+      }));
+    } catch (error) {
+      if (
+        !mountedRef.current ||
+        probeEpochRef.current !== capturedEpoch ||
+        latestKeyConfiguredRef.current !== capturedKeyConfigured ||
+        probeSeqRef.current.get(modelId) !== seq
+      ) {
+        return;
+      }
+      setProbeBucket((prev) => ({
+        epoch: capturedEpoch,
+        keyConfigured: capturedKeyConfigured,
+        map: {
+          ...(prev.epoch === capturedEpoch && prev.keyConfigured === capturedKeyConfigured
+            ? prev.map
+            : {}),
+          [modelId]: { status: "error", message: normalizeIpcError(error).message },
+        },
+      }));
     }
   }
 
@@ -212,13 +322,19 @@ export function ProviderProfileDialog({
 
     try {
       await onSaveProfile(buildSaveProfilePayload(snapshot, { clearApiKey: true }));
+      if (!mountedRef.current) return;
+      invalidateDialogProbes(false);
+      onKeyCleared?.(draft.id);
       setDraft((prev) => ({ ...prev, apiKeyInput: "", savedKeyConfigured: false }));
       setDialogError(null);
-      setDialogFeedback("已清除该配置在系统钥匙串中的密钥");
+      setDialogFeedback("已清除密钥");
     } catch (error) {
+      if (!mountedRef.current) return;
       setDialogError(normalizeIpcError(error));
     } finally {
-      setClearingKey(false);
+      if (mountedRef.current) {
+        setClearingKey(false);
+      }
     }
   }
 
@@ -226,8 +342,7 @@ export function ProviderProfileDialog({
     <Dialog
       open
       size="lg"
-      title={draft.isNew ? "新增连接配置" : `编辑连接配置：${draft.name || draft.id}`}
-      description="选择服务商预设或自定义网关，密钥按配置独立存入系统钥匙串"
+      title={draft.isNew ? "添加服务商" : `编辑服务商：${draft.name || draft.id}`}
       closeDisabled={editorBusy}
       onClose={handleClose}
       onSubmit={(event) => void handleSaveSubmit(event)}
@@ -273,7 +388,7 @@ export function ProviderProfileDialog({
           {draft.isNew ? (
             <SettingsRow
               label="服务商"
-              description="选择内置服务商预设，或切至自定义填写私有网关"
+              icon={<ProviderIcon preset={draft.preset} size={16} />}
               control={(ids) => (
                 <Select
                   {...ids}
@@ -281,6 +396,7 @@ export function ProviderProfileDialog({
                   options={presetOptions}
                   disabled={!configReady || editorBusy}
                   onValueChange={(nextPreset) => {
+                    invalidateDialogProbes();
                     setDraft((prev) =>
                       applyPresetChangeToDraft(
                         prev,
@@ -300,7 +416,7 @@ export function ProviderProfileDialog({
             <SettingsRow
               kind="action"
               label="服务商"
-              description="已保存配置不可切换服务商，如需更换请新建配置"
+              icon={<ProviderIcon preset={draft.preset} size={16} />}
               control={() => (
                 <span className="text-ui text-fg-secondary">{providerDisplayName}</span>
               )}
@@ -309,7 +425,6 @@ export function ProviderProfileDialog({
 
           <SettingsRow
             label="配置名称"
-            description="用于区分同服务商的多个账号或网关"
             control={(ids) => (
               <input
                 {...ids}
@@ -331,7 +446,6 @@ export function ProviderProfileDialog({
             <>
               <SettingsRow
                 label="接口类型"
-                description="选择自定义网关兼容的上游协议接口"
                 control={(ids) => (
                   <Select
                     {...ids}
@@ -339,6 +453,7 @@ export function ProviderProfileDialog({
                     options={PROTOCOL_OPTIONS}
                     disabled={!configReady || editorBusy}
                     onValueChange={(nextProtocol) => {
+                      invalidateDialogProbes();
                       setDraft((prev) => applyProtocolChangeToDraft(prev, nextProtocol));
                       setDialogError(null);
                       setDialogFeedback(null);
@@ -349,7 +464,6 @@ export function ProviderProfileDialog({
 
               <SettingsRow
                 label="Base URL"
-                description="仅允许 http 或 https 网关根地址，不支持内嵌凭据或查询参数"
                 control={(ids) => (
                   <input
                     {...ids}
@@ -358,6 +472,7 @@ export function ProviderProfileDialog({
                     disabled={!configReady || editorBusy}
                     onChange={(event) => {
                       const value = event.target.value;
+                      invalidateDialogProbes();
                       setDraft((prev) => ({ ...prev, baseUrl: value }));
                       setDialogError(null);
                       setDialogFeedback(null);
@@ -372,11 +487,9 @@ export function ProviderProfileDialog({
 
           <SettingsRow
             label="API 密钥"
-            description={
-              needsKeyUpdateForOriginChange
-                ? ORIGIN_CHANGE_KEY_REQUIRED_MESSAGE
-                : "按配置隔离写入系统钥匙串，留空保持既有密钥"
-            }
+            {...(needsKeyUpdateForOriginChange
+              ? { description: ORIGIN_CHANGE_KEY_REQUIRED_MESSAGE }
+              : {})}
             control={(ids) =>
               !draft.isNew && effectiveKeyConfigured ? (
                 <div className="flex w-60 max-w-full items-center gap-1.5">
@@ -388,6 +501,7 @@ export function ProviderProfileDialog({
                     disabled={!configReady || editorBusy}
                     onChange={(event) => {
                       const value = event.target.value;
+                      invalidateDialogProbes();
                       setDraft((prev) => ({ ...prev, apiKeyInput: value }));
                       setDialogError(null);
                       setDialogFeedback(null);
@@ -413,6 +527,7 @@ export function ProviderProfileDialog({
                   disabled={!configReady || editorBusy}
                   onChange={(event) => {
                     const value = event.target.value;
+                    invalidateDialogProbes();
                     setDraft((prev) => ({ ...prev, apiKeyInput: value }));
                     setDialogError(null);
                     setDialogFeedback(null);
@@ -430,6 +545,8 @@ export function ProviderProfileDialog({
           configReady={configReady}
           editorBusy={editorBusy}
           syncing={syncing}
+          probeStates={activeProbeMap}
+          canTestModel={canTestDraftModel}
           onSyncModels={() => void handleSyncModels()}
           onAddManualModel={(modelId) => {
             setDraft((prev) => addManualModelToDraft(prev, modelId));
@@ -441,6 +558,11 @@ export function ProviderProfileDialog({
           onSelectPreferredModel={(modelId) => {
             setDraft((prev) => ({ ...prev, preferredModel: modelId }));
           }}
+          {...(onTestModel
+            ? {
+                onTestModel: (modelId: string) => void handleTestDraftModel(modelId),
+              }
+            : {})}
         />
 
         {advancedVisibility.hasAny && (
@@ -471,7 +593,6 @@ export function ProviderProfileDialog({
                 {advancedVisibility.showAuthMode && (
                   <SettingsRow
                     label="认证模式"
-                    description="选择 Anthropic 上游 API 密钥请求头格式"
                     control={(ids) => (
                       <Select
                         {...ids}
@@ -479,6 +600,7 @@ export function ProviderProfileDialog({
                         options={AUTH_MODE_OPTIONS}
                         disabled={!configReady || editorBusy}
                         onValueChange={(value) => {
+                          invalidateDialogProbes();
                           setDraft((prev) => ({ ...prev, authMode: value }));
                           setDialogFeedback(null);
                         }}
@@ -490,7 +612,6 @@ export function ProviderProfileDialog({
                 {advancedVisibility.showMaxOutputTokens && (
                   <SettingsRow
                     label="最大输出 Token"
-                    description="可选（1–1000000）；留空按推理强度自动选择默认上限"
                     control={(ids) => (
                       <input
                         {...ids}
@@ -504,7 +625,7 @@ export function ProviderProfileDialog({
                           setDialogError(null);
                           setDialogFeedback(null);
                         }}
-                        placeholder="留空使用默认"
+                        placeholder="1–1000000，留空默认"
                         className={PROVIDER_FIELD_CLASS}
                       />
                     )}
@@ -514,19 +635,38 @@ export function ProviderProfileDialog({
                 {advancedVisibility.showIncludeUsage && (
                   <SettingsRow
                     label="流式用量统计"
-                    description="在流式请求中附带 stream_options.include_usage"
                     control={(ids) => (
-                      <Select
+                      <button
                         {...ids}
-                        value={draft.includeUsage ? "on" : "off"}
-                        options={INCLUDE_USAGE_OPTIONS}
+                        type="button"
+                        role="switch"
+                        aria-checked={draft.includeUsage}
                         disabled={!configReady || editorBusy}
-                        onValueChange={(value) => {
-                          const includeUsage = value === "on";
-                          setDraft((prev) => ({ ...prev, includeUsage }));
+                        onClick={() => {
+                          setDraft((prev) => ({ ...prev, includeUsage: !prev.includeUsage }));
                           setDialogFeedback(null);
                         }}
-                      />
+                        className="inline-flex h-8 items-center gap-2 rounded-sm px-1 text-ui text-fg transition-colors duration-140 ease-apple focus-visible:ring-2 focus-visible:ring-accent focus-visible:outline-none disabled:pointer-events-none disabled:opacity-50"
+                      >
+                        <span
+                          aria-hidden
+                          className={cn(
+                            "inline-flex h-5 w-9 shrink-0 items-center rounded-full border p-0.5 transition-colors duration-140 ease-apple",
+                            draft.includeUsage
+                              ? "border-accent bg-accent"
+                              : "border-border-strong bg-fill-selected",
+                          )}
+                        >
+                          <span
+                            className={cn(
+                              "size-3.5 rounded-full transition-transform duration-140 ease-apple",
+                              draft.includeUsage
+                                ? "translate-x-4 bg-on-accent"
+                                : "translate-x-0 bg-fg-secondary",
+                            )}
+                          />
+                        </span>
+                      </button>
                     )}
                   />
                 )}

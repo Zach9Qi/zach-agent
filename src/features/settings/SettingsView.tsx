@@ -11,6 +11,8 @@ import type {
   SaveProviderProfileInput,
   SyncProviderModelsInput,
   SyncProviderModelsResult,
+  TestProviderModelInput,
+  TestProviderModelResult,
 } from "@/types/ipc-provider";
 
 import { ExecutionStepsGroup } from "./ExecutionStepsGroup";
@@ -51,6 +53,7 @@ export interface SettingsViewProps {
   onSyncModels: (input: SyncProviderModelsInput) => Promise<SyncProviderModelsResult>;
   onRefreshModels?: (profileId: string) => Promise<RefreshProviderModelsOutcome>;
   onSelectActiveModel: (profileId: string, model: string) => Promise<void>;
+  onTestModel?: (input: TestProviderModelInput) => Promise<TestProviderModelResult>;
   onSetMaxSteps?: (maxSteps: number | null) => Promise<void>;
   onSaveSecurityPolicy: (input: SaveSecurityPolicyInput) => Promise<void>;
   // 由 src/app/ 经 slot 注入 AppInfoPanel，遵守 features 之间互不依赖的分层约束。
@@ -113,6 +116,7 @@ export function SettingsView({
   onSyncModels,
   onRefreshModels = NOOP_REFRESH_MODELS,
   onSelectActiveModel,
+  onTestModel,
   onSetMaxSteps = NOOP_ASYNC_VOID,
   onSaveSecurityPolicy,
   aboutSlot,
@@ -247,7 +251,7 @@ export function SettingsView({
               hidden={!showProviders}
             >
               {isSearching && (
-                <SearchCategoryHeader tabId="providers" label="模型与连接" onJump={selectTab} />
+                <SearchCategoryHeader tabId="providers" label="模型广场" onJump={selectTab} />
               )}
               <ProviderProfilesSection
                 isDesktop={isDesktop}
@@ -260,6 +264,7 @@ export function SettingsView({
                 onSyncModels={onSyncModels}
                 onRefreshModels={onRefreshModels}
                 onSelectActiveModel={onSelectActiveModel}
+                {...(onTestModel ? { onTestModel } : {})}
               />
             </div>
 

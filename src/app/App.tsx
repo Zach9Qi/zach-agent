@@ -171,6 +171,7 @@ function WorkbenchShell() {
           onSyncModels={runtime.handleSyncModels}
           onRefreshModels={runtime.handleRefreshModels}
           onSelectActiveModel={runtime.handleSelectActiveModel}
+          onTestModel={runtime.handleTestModel}
           onSetMaxSteps={runtime.handleSetMaxSteps}
           onSaveSecurityPolicy={runtime.handleSaveSecurityPolicy}
           aboutSlot={

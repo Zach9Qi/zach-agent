@@ -10,6 +10,7 @@ import type {
   RuntimeStatusDto,
   SaveProviderProfileInput,
   SyncProviderModelsInput,
+  TestProviderModelInput,
 } from "@/types/ipc-provider";
 
 export const PROTOCOL_OPTIONS: readonly SelectOption<ProtocolKind>[] = [
@@ -21,11 +22,6 @@ export const PROTOCOL_OPTIONS: readonly SelectOption<ProtocolKind>[] = [
 export const AUTH_MODE_OPTIONS: readonly SelectOption<AuthMode>[] = [
   { value: "api_key", label: "x-api-key" },
   { value: "bearer", label: "Bearer Token" },
-];
-
-export const INCLUDE_USAGE_OPTIONS: readonly SelectOption<"on" | "off">[] = [
-  { value: "on", label: "开启" },
-  { value: "off", label: "关闭" },
 ];
 
 export const PROTOCOL_SHORT_LABELS: Record<ProtocolKind, string> = {
@@ -262,23 +258,29 @@ export function createNewDraft(
   presets: readonly ProviderPresetDto[],
   existingIds: readonly string[],
   existingNames: readonly string[],
+  preferredPreset?: ProviderPresetId,
 ): ProfileDraft {
-  const firstPreset = presets[0];
-  if (firstPreset) {
-    const defaultName = generatePresetDefaultName(firstPreset.name, existingNames);
-    const defaultModels = [...firstPreset.defaultModels];
+  const targetPreset =
+    preferredPreset === "custom"
+      ? undefined
+      : preferredPreset
+        ? (presets.find((item) => item.id === preferredPreset) ?? presets[0])
+        : presets[0];
+  if (targetPreset) {
+    const defaultName = generatePresetDefaultName(targetPreset.name, existingNames);
+    const defaultModels = [...targetPreset.defaultModels];
     return {
       isNew: true,
-      id: generateProfileId(firstPreset.id, existingIds),
+      id: generateProfileId(targetPreset.id, existingIds),
       name: defaultName,
       autoFilledName: defaultName,
-      preset: firstPreset.id,
-      protocol: firstPreset.protocol,
-      baseUrl: firstPreset.baseUrl,
+      preset: targetPreset.id,
+      protocol: targetPreset.protocol,
+      baseUrl: targetPreset.baseUrl,
       authMode: "api_key",
       maxOutputTokensInput: "",
       includeUsage: true,
-      supportsModelListing: firstPreset.supportsModelListing,
+      supportsModelListing: targetPreset.supportsModelListing,
       syncedModels: [],
       customModels: defaultModels,
       preferredModel: defaultModels[0] ?? null,
@@ -443,6 +445,40 @@ export function buildSyncModelsPayload(current: ProfileDraft): SyncProviderModel
   };
 }
 
+export function buildTestModelPayloadFromDraft(
+  current: ProfileDraft,
+  model: string,
+): TestProviderModelInput {
+  return {
+    ...(!current.isNew ? { profileId: current.id } : {}),
+    preset: current.preset,
+    ...(current.preset === "custom" ? { custom: buildCustomConnectionPayload(current) } : {}),
+    ...(current.apiKeyInput !== "" ? { apiKey: current.apiKeyInput } : {}),
+    model: model.trim(),
+  };
+}
+
+export function buildTestModelPayloadFromProfile(
+  profile: ProviderProfileDto,
+  model: string,
+): TestProviderModelInput {
+  return {
+    profileId: profile.id,
+    preset: profile.preset,
+    ...(profile.preset === "custom" && profile.custom ? { custom: profile.custom } : {}),
+    model: model.trim(),
+  };
+}
+
+export function formatCustomHost(baseUrl: string): string {
+  try {
+    const parsed = new URL(baseUrl);
+    return parsed.host || baseUrl;
+  } catch {
+    return baseUrl;
+  }
+}
+
 export function buildSaveProfilePayload(
   current: ProfileDraft,
   options: {
@@ -512,25 +548,4 @@ export function shouldAutoRefreshAfterSave(
     }
   }
   return false;
-}
-
-export function formatProfileSummary(
-  profile: ProviderProfileDto,
-  activeProfileId: string | null,
-  activeModel: string | null,
-): string {
-  const isCurrent = profile.id === activeProfileId;
-  const totalModels = combineModels(profile.syncedModels, profile.customModels).length;
-  const summaryParts = [
-    PROTOCOL_SHORT_LABELS[profile.protocol],
-    profile.baseUrl,
-    profile.apiKeyConfigured ? "已存密钥" : "未配密钥",
-    `${totalModels} 个模型`,
-  ];
-  if (isCurrent && activeModel) {
-    summaryParts.unshift(`当前：${activeModel}`);
-  } else if (isCurrent) {
-    summaryParts.unshift("当前激活");
-  }
-  return summaryParts.join(" · ");
 }

@@ -1,7 +1,8 @@
-import { Check, ChevronDown, SlidersHorizontal, X } from "lucide-react";
+import { Blocks, Check, ChevronDown, X } from "lucide-react";
 import { useId, useRef, useState } from "react";
 
 import { Button } from "@/lib/ui/button";
+import { ProviderIcon } from "@/lib/ui/provider-icon";
 import { useDismissibleLayer } from "@/lib/ui/use-dismissible-layer";
 import { normalizeIpcError } from "@/services/chat";
 import type { IpcError } from "@/types/ipc-common";
@@ -169,7 +170,7 @@ export function ModelSwitcher({
         aria-expanded={open}
         aria-controls={open ? dialogId : undefined}
         aria-haspopup="dialog"
-        className="-ml-1.5 h-7 gap-1 px-2"
+        className="-ml-1.5 h-7 gap-1.5 px-2"
         onClick={() => {
           setError(null);
           if (open) {
@@ -179,6 +180,9 @@ export function ModelSwitcher({
           }
         }}
       >
+        {activeProfile && (
+          <ProviderIcon preset={activeProfile.preset} size={14} className="text-fg-secondary" />
+        )}
         <span className="max-w-[240px] truncate">{triggerLabel}</span>
         <ChevronDown size={14} strokeWidth={1.6} aria-hidden />
       </Button>
@@ -212,7 +216,7 @@ export function ModelSwitcher({
             </p>
           ) : profiles.length === 0 ? (
             <p className="px-2 py-3 text-meta text-fg-secondary">
-              尚未添加任何模型连接配置，请前往设置新增连接。
+              尚未添加服务商，请前往模型广场配置。
             </p>
           ) : (
             <div className="max-h-[300px] space-y-2 overflow-y-auto px-0.5 py-1">
@@ -234,8 +238,13 @@ export function ModelSwitcher({
                 return (
                   <div key={profile.id} className="space-y-0.5">
                     <div className="flex items-center justify-between gap-2 px-2 py-1 text-meta text-fg-secondary">
-                      <span className="truncate font-medium">
-                        {profile.name} · {PROTOCOL_SHORT[profile.protocol]}
+                      <span className="flex min-w-0 items-center gap-1.5 font-medium">
+                        <ProviderIcon preset={profile.preset} size={13} />
+                        <span className="truncate">
+                          {profile.preset === "custom"
+                            ? `${profile.name} · ${PROTOCOL_SHORT[profile.protocol]}`
+                            : profile.name}
+                        </span>
                       </span>
                       {!profile.apiKeyConfigured && (
                         <span className="shrink-0 text-meta text-warning">未配密钥</span>
@@ -367,8 +376,8 @@ export function ModelSwitcher({
               className="h-8 w-full justify-start gap-2 px-2 text-fg-secondary"
               onClick={handleManageClick}
             >
-              <SlidersHorizontal size={14} strokeWidth={1.6} aria-hidden />
-              <span>管理连接与模型...</span>
+              <Blocks size={14} strokeWidth={1.6} aria-hidden />
+              <span>前往模型广场...</span>
             </Button>
           </div>
         </div>

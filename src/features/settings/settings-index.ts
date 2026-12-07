@@ -11,7 +11,7 @@ export interface SettingsTabMeta {
 
 export const SETTINGS_TABS: readonly SettingsTabMeta[] = [
   { id: "general", label: "通用" },
-  { id: "providers", label: "模型与连接" },
+  { id: "providers", label: "模型广场" },
   { id: "security", label: "安全与权限" },
   { id: "about", label: "关于" },
 ];
@@ -70,10 +70,10 @@ export const GENERAL_EXECUTION_KEYWORDS = [
 
 // 静态界面控件与标签关键词：每项由 settings-index.test.ts 守卫核对真实存在于设置域非测试源码中。
 export const PROVIDERS_UI_KEYWORDS = [
-  "模型与连接",
-  "模型与连接配置",
-  "新增连接配置",
-  "新增配置",
+  "模型广场",
+  "已添加服务商",
+  "添加服务商",
+  "快速添加",
   "服务商",
   "配置名称",
   "接口类型",
@@ -83,16 +83,25 @@ export const PROVIDERS_UI_KEYWORDS = [
   "最大输出 Token",
   "流式用量统计",
   "API 密钥",
-  "系统钥匙串",
-  "同步可用模型",
+  "可用模型",
   "同步模型",
   "手动添加模型",
-  "自定义模型",
-  "可用模型列表",
-  "网关",
+  "搜索模型",
+  "连通性",
 ] as const;
 
 const PROVIDERS_SYNONYM_KEYWORDS = [
+  "模型与连接",
+  "模型与连接配置",
+  "新增连接配置",
+  "新增配置",
+  "系统钥匙串",
+  "同步可用模型",
+  "自定义模型",
+  "可用模型列表",
+  "网关",
+  "连通测试",
+  "测试连接",
   "maxOutputTokens",
   "model",
   "provider",
@@ -107,6 +116,13 @@ const PROVIDERS_SYNONYM_KEYWORDS = [
   "advanced",
   "anthropic",
   "openai",
+  "deepseek",
+  "openrouter",
+  "moonshot",
+  "kimi",
+  "zhipu",
+  "dashscope",
+  "qwen",
   "chat",
   "completions",
   "responses",
