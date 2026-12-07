@@ -169,6 +169,7 @@ function WorkbenchShell() {
           onSaveProfile={runtime.handleSaveProfile}
           onDeleteProfile={runtime.handleDeleteProfile}
           onSyncModels={runtime.handleSyncModels}
+          onRefreshModels={runtime.handleRefreshModels}
           onSelectActiveModel={runtime.handleSelectActiveModel}
           onSetMaxSteps={runtime.handleSetMaxSteps}
           onSaveSecurityPolicy={runtime.handleSaveSecurityPolicy}

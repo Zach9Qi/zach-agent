@@ -1,10 +1,12 @@
-import { useEffect, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 
+import type { RefreshProviderModelsOutcome } from "@/features/settings/provider-profile-draft";
 import {
   deleteProviderProfile,
   getRuntimeStatus,
   getSecurityPolicy,
   normalizeIpcError,
+  refreshProviderModels,
   saveProviderProfile,
   saveSecurityPolicy,
   setActiveModel,
@@ -37,6 +39,8 @@ export function useRuntimeSettings({ isDesktop, onApiKeyReady }: UseRuntimeSetti
   const [securityPolicy, setSecurityPolicy] = useState<SecurityPolicyDto | null>(null);
   const [securityPolicyLoading, setSecurityPolicyLoading] = useState(isDesktop);
   const [securityPolicyError, setSecurityPolicyError] = useState<IpcError | null>(null);
+  // 按 profileId 维护常驻单调递增序号表：每次发起刷新、保存或删除均递增，拦截先发后到的过期刷新回写。
+  const profileEpochRef = useRef<Map<string, number>>(new Map());
 
   useEffect(() => {
     if (!isDesktop) return;
@@ -83,14 +87,45 @@ export function useRuntimeSettings({ isDesktop, onApiKeyReady }: UseRuntimeSetti
     }
   }
 
-  async function handleSaveProfile(input: SaveProviderProfileInput): Promise<void> {
+  function bumpProfileEpoch(profileId: string): number {
+    const next = (profileEpochRef.current.get(profileId) ?? 0) + 1;
+    profileEpochRef.current.set(profileId, next);
+    return next;
+  }
+
+  function isLatestProfileEpoch(profileId: string, epoch: number): boolean {
+    return profileEpochRef.current.get(profileId) === epoch;
+  }
+
+  async function handleSaveProfile(input: SaveProviderProfileInput): Promise<RuntimeStatusDto> {
     const updated = await saveProviderProfile(input);
+    bumpProfileEpoch(input.id.trim());
     applyUpdatedRuntimeStatus(updated);
+    return updated;
   }
 
   async function handleDeleteProfile(profileId: string): Promise<void> {
     const updated = await deleteProviderProfile({ profileId });
+    bumpProfileEpoch(profileId.trim());
     applyUpdatedRuntimeStatus(updated);
+  }
+
+  async function handleRefreshModels(profileId: string): Promise<RefreshProviderModelsOutcome> {
+    const normalizedId = profileId.trim();
+    const epoch = bumpProfileEpoch(normalizedId);
+    try {
+      const updated = await refreshProviderModels({ profileId: normalizedId });
+      if (!isLatestProfileEpoch(normalizedId, epoch)) {
+        return { status: "stale" };
+      }
+      applyUpdatedRuntimeStatus(updated);
+      return { status: "updated", runtimeStatus: updated };
+    } catch (error) {
+      if (!isLatestProfileEpoch(normalizedId, epoch)) {
+        return { status: "stale" };
+      }
+      return { status: "error", error: normalizeIpcError(error) };
+    }
   }
 
   async function handleSelectActiveModel(profileId: string, model: string): Promise<void> {
@@ -144,6 +179,7 @@ export function useRuntimeSettings({ isDesktop, onApiKeyReady }: UseRuntimeSetti
     handleSetModelReasoningEffort,
     handleSetMaxSteps,
     handleSyncModels,
+    handleRefreshModels,
     handleSaveSecurityPolicy,
   };
 }

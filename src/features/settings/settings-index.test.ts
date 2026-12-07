@@ -2,10 +2,21 @@ import { describe, expect, it } from "vitest";
 
 import {
   evaluateSettingsSearch,
+  PROVIDERS_UI_KEYWORDS,
   SEARCH_EXAMPLE_KEYWORDS,
   SETTINGS_TABS,
   type SettingsSearchMatch,
 } from "./settings-index";
+
+// 通过 Vite ?raw glob 读取设置域非测试源码（排除 settings-index.ts 自身），避免引入 Node 类型。
+const SETTINGS_UI_SOURCES = import.meta.glob<string>(
+  [
+    "/src/features/settings/*.{ts,tsx}",
+    "!/src/features/settings/*.test.*",
+    "!/src/features/settings/settings-index.ts",
+  ],
+  { query: "?raw", import: "default", eager: true },
+);
 
 function hasAnyMatch(match: SettingsSearchMatch): boolean {
   return (
@@ -53,6 +64,9 @@ describe("settings-index 搜索语料与静态设置项一致性守卫", () => {
       { query: "模型与连接", check: (m) => m.providers },
       { query: "模型与连接配置", check: (m) => m.providers },
       { query: "新增连接配置", check: (m) => m.providers },
+      { query: "服务商", check: (m) => m.providers },
+      { query: "接口类型", check: (m) => m.providers },
+      { query: "高级", check: (m) => m.providers },
       { query: "最大输出 Token", check: (m) => m.providers },
       { query: "API 密钥", check: (m) => m.providers },
       { query: "系统钥匙串", check: (m) => m.providers },
@@ -78,6 +92,45 @@ describe("settings-index 搜索语料与静态设置项一致性守卫", () => {
     for (const { query, check } of expectedRoutes) {
       const result = evaluateSettingsSearch(query, [], null);
       expect(check(result), `查询“${query}”未命中预期分类：${JSON.stringify(result)}`).toBe(true);
+    }
+  });
+
+  it("已删除控件词不再命中模型与连接分类", () => {
+    const removedKeywords = [
+      "协议类型",
+      "系统提示词角色",
+      "输出上限字段",
+      "会话状态模式",
+      "钥匙串状态",
+      "清除密钥",
+    ];
+    for (const removed of removedKeywords) {
+      const result = evaluateSettingsSearch(removed, [], null);
+      expect(result.providers, `已删除词“${removed}”不应命中 providers`).toBe(false);
+    }
+  });
+
+  it("PROVIDERS_UI_KEYWORDS 每一项均真实出现在设置域非测试源码或 providers 分类元信息中", () => {
+    const sourceEntries = Object.entries(SETTINGS_UI_SOURCES);
+    expect(sourceEntries.length).toBeGreaterThanOrEqual(5);
+    expect(SETTINGS_UI_SOURCES["/src/features/settings/ProviderProfileDialog.tsx"]).toBeDefined();
+    expect(SETTINGS_UI_SOURCES["/src/features/settings/ProviderModelsGroup.tsx"]).toBeDefined();
+    expect(SETTINGS_UI_SOURCES["/src/features/settings/ProviderProfilesSection.tsx"]).toBeDefined();
+
+    const providersTab = SETTINGS_TABS.find((tab) => tab.id === "providers");
+    expect(providersTab).toBeDefined();
+
+    const corpus = [
+      providersTab?.label ?? "",
+      providersTab?.description ?? "",
+      ...sourceEntries.map(([, content]) => content),
+    ].join("\n");
+
+    for (const keyword of PROVIDERS_UI_KEYWORDS) {
+      expect(
+        corpus.includes(keyword),
+        `PROVIDERS_UI_KEYWORDS 中的“${keyword}”未在 src/features/settings/ 非测试源码中找到，疑似残留死词`,
+      ).toBe(true);
     }
   });
 });

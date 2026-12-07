@@ -1,9 +1,10 @@
 import { describe, expect, it } from "vitest";
 
-import type { ProviderProfileDto } from "@/types/ipc-provider";
+import type { ProviderPresetDto, ProviderProfileDto } from "@/types/ipc-provider";
 
 import {
   addManualModelToDraft,
+  applyPresetChangeToDraft,
   applyProtocolChangeToDraft,
   applySyncedModelsToDraft,
   buildSaveProfilePayload,
@@ -12,10 +13,24 @@ import {
   createDraftFromProfile,
   createNewDraft,
   formatProfileSummary,
+  generatePresetDefaultName,
   generateProfileId,
+  getAdvancedFieldsVisibility,
+  hasCustomOriginChanged,
   parseMaxOutputTokensInput,
   removeModelFromDraft,
+  shouldAutoRefreshAfterSave,
 } from "./provider-profile-draft";
+
+const TEST_PRESETS: ProviderPresetDto[] = [
+  { id: "anthropic", name: "Anthropic", protocol: "anthropic_messages", baseUrl: "https://api.anthropic.com", supportsModelListing: true, defaultModels: [] },
+  { id: "openai", name: "OpenAI", protocol: "openai_responses", baseUrl: "https://api.openai.com", supportsModelListing: true, defaultModels: [] },
+  { id: "deepseek", name: "DeepSeek", protocol: "openai_chat_completions", baseUrl: "https://api.deepseek.com", supportsModelListing: true, defaultModels: [] },
+  { id: "openrouter", name: "OpenRouter", protocol: "openai_chat_completions", baseUrl: "https://openrouter.ai/api", supportsModelListing: true, defaultModels: [] },
+  { id: "moonshot", name: "Moonshot（Kimi）", protocol: "openai_chat_completions", baseUrl: "https://api.moonshot.cn", supportsModelListing: true, defaultModels: [] },
+  { id: "zhipu", name: "智谱", protocol: "openai_chat_completions", baseUrl: "https://open.bigmodel.cn/api/paas", supportsModelListing: false, defaultModels: ["glm-5.4"] },
+  { id: "dashscope", name: "通义（DashScope）", protocol: "openai_chat_completions", baseUrl: "https://dashscope.aliyuncs.com/compatible-mode", supportsModelListing: false, defaultModels: ["qwen4-max", "qwen3.7-plus", "qwen3.8-flash"] },
+];
 
 const samplePresetProfile: ProviderProfileDto = {
   id: "ant-main",
@@ -52,6 +67,17 @@ const sampleCustomChatProfile: ProviderProfileDto = {
   apiKeyConfigured: true,
 };
 
+const sampleUnkeyedCustomProfile: ProviderProfileDto = {
+  ...sampleCustomChatProfile,
+  id: "chat-gw-nokey",
+  name: "未配密钥自定义网关",
+  custom: {
+    protocol: "openai_chat_completions",
+    baseUrl: "https://gateway.internal.example",
+  },
+  apiKeyConfigured: false,
+};
+
 describe("provider-profile-draft 纯函数", () => {
   it("parseMaxOutputTokensInput 校验空值、上下界与非法输入", () => {
     expect(parseMaxOutputTokensInput("  ")).toEqual({ ok: true, value: null });
@@ -62,7 +88,7 @@ describe("provider-profile-draft 纯函数", () => {
     }
   });
 
-  it("generateProfileId 按协议前缀跳过冲突编号", () => {
+  it("generateProfileId 按预设或协议前缀跳过冲突编号", () => {
     expect(generateProfileId("anthropic_messages", ["anthropic-1", "anthropic-2"])).toBe(
       "anthropic-3",
     );
@@ -70,6 +96,17 @@ describe("provider-profile-draft 纯函数", () => {
     expect(generateProfileId("openai_responses", ["openai-responses-1"])).toBe(
       "openai-responses-2",
     );
+    expect(generateProfileId("deepseek", ["deepseek-1"])).toBe("deepseek-2");
+    expect(generateProfileId("custom", [])).toBe("custom-1");
+  });
+
+  it("generatePresetDefaultName 无重名取展示名，重名依次递增 2/3 后缀", () => {
+    expect(generatePresetDefaultName("Anthropic", [])).toBe("Anthropic");
+    expect(generatePresetDefaultName("Anthropic", ["Anthropic"])).toBe("Anthropic 2");
+    expect(generatePresetDefaultName("Anthropic", ["Anthropic", "Anthropic 2", "DeepSeek"])).toBe(
+      "Anthropic 3",
+    );
+    expect(generatePresetDefaultName("智谱", [" 智谱 ", "智谱 3"])).toBe("智谱 2");
   });
 
   it("combineModels 去重并保留 synced 与 custom 双来源标记", () => {
@@ -80,11 +117,100 @@ describe("provider-profile-draft 纯函数", () => {
     ]);
   });
 
-  it("新建草稿固定 preset=custom 且 Base URL 初始为空；切协议不自动填充域名，编辑预设不可改协议", () => {
-    const fresh = createNewDraft([]);
-    expect(fresh.preset).toBe("custom");
-    expect(fresh.baseUrl).toBe("");
+  it("createNewDraft 默认选中首个预设并去重命名，无预设时回退自定义", () => {
+    const first = createNewDraft(TEST_PRESETS, ["anthropic"], ["Anthropic"]);
+    expect(first.isNew).toBe(true);
+    expect(first.preset).toBe("anthropic");
+    expect(first.name).toBe("Anthropic 2");
+    expect(first.protocol).toBe("anthropic_messages");
+    expect(first.supportsModelListing).toBe(true);
+    expect(first.customModels).toEqual([]);
+    expect(first.preferredModel).toBeNull();
 
+    const fallbackCustom = createNewDraft([], [], []);
+    expect(fallbackCustom.preset).toBe("custom");
+    expect(fallbackCustom.name).toBe("");
+    expect(fallbackCustom.baseUrl).toBe("");
+    expect(fallbackCustom.supportsModelListing).toBe(true);
+  });
+
+  it("切换服务商时重置模型与预填 defaultModels、按手改状态处理名称并保留密钥，编辑态禁止切换", () => {
+    let draft = createNewDraft(TEST_PRESETS, ["anthropic"], ["Anthropic"]);
+    draft = {
+      ...draft,
+      apiKeyInput: "sk-temp-keep",
+      syncedModels: ["claude-sonnet-4-5"],
+      customModels: ["manual-old"],
+      preferredModel: "claude-sonnet-4-5",
+    };
+
+    // 未手改名称，切到智谱（supportsModelListing: false）-> 预填默认模型、更新名称、保留密钥。
+    draft = applyPresetChangeToDraft(draft, "zhipu", TEST_PRESETS, ["anthropic"], ["Anthropic"]);
+    expect(draft.preset).toBe("zhipu");
+    expect(draft.name).toBe("智谱");
+    expect(draft.supportsModelListing).toBe(false);
+    expect(draft.syncedModels).toEqual([]);
+    expect(draft.customModels).toEqual(["glm-5.4"]);
+    expect(draft.preferredModel).toBe("glm-5.4");
+    expect(draft.apiKeyInput).toBe("sk-temp-keep");
+
+    // 切到通义 -> 替换 defaultModels 且首选首个模型。
+    draft = applyPresetChangeToDraft(
+      draft,
+      "dashscope",
+      TEST_PRESETS,
+      ["anthropic"],
+      ["Anthropic"],
+    );
+    expect(draft.preset).toBe("dashscope");
+    expect(draft.name).toBe("通义（DashScope）");
+    expect(draft.customModels).toEqual(["qwen4-max", "qwen3.7-plus", "qwen3.8-flash"]);
+    expect(draft.preferredModel).toBe("qwen4-max");
+    expect(draft.apiKeyInput).toBe("sk-temp-keep");
+
+    // 切到自定义 -> 名称预填为空、Base URL 为空、模型清空、密钥保留。
+    draft = applyPresetChangeToDraft(draft, "custom", TEST_PRESETS, ["anthropic"], ["Anthropic"]);
+    expect(draft.preset).toBe("custom");
+    expect(draft.name).toBe("");
+    expect(draft.baseUrl).toBe("");
+    expect(draft.supportsModelListing).toBe(true);
+    expect(draft.customModels).toEqual([]);
+    expect(draft.preferredModel).toBeNull();
+    expect(draft.apiKeyInput).toBe("sk-temp-keep");
+
+    // 用户手改名称后切回 DeepSeek -> 保留手改名称与密钥。
+    draft = { ...draft, name: "我的深度求索" };
+    draft = applyPresetChangeToDraft(
+      draft,
+      "deepseek",
+      TEST_PRESETS,
+      ["anthropic"],
+      ["Anthropic"],
+    );
+    expect(draft.preset).toBe("deepseek");
+    expect(draft.name).toBe("我的深度求索");
+    expect(draft.apiKeyInput).toBe("sk-temp-keep");
+
+    // 编辑已保存配置禁止切换服务商与预设协议。
+    const editingPreset = createDraftFromProfile(
+      samplePresetProfile,
+      "ant-main",
+      "claude-sonnet-4-5",
+    );
+    expect(
+      applyPresetChangeToDraft(editingPreset, "deepseek", TEST_PRESETS, ["ant-main"], []),
+    ).toBe(editingPreset);
+    expect(applyProtocolChangeToDraft(editingPreset, "openai_responses")).toBe(editingPreset);
+  });
+
+  it("自定义草稿切协议不填充官方域名并保留已填自定义地址", () => {
+    const fresh = applyPresetChangeToDraft(
+      createNewDraft(TEST_PRESETS, [], []),
+      "custom",
+      TEST_PRESETS,
+      [],
+      [],
+    );
     const switched = applyProtocolChangeToDraft(fresh, "openai_responses");
     expect(switched.protocol).toBe("openai_responses");
     expect(switched.baseUrl).toBe("");
@@ -93,18 +219,42 @@ describe("provider-profile-draft 纯函数", () => {
     const switchedCustom = applyProtocolChangeToDraft(customUrlNew, "openai_chat_completions");
     expect(switchedCustom.protocol).toBe("openai_chat_completions");
     expect(switchedCustom.baseUrl).toBe("https://gateway.internal.example");
+  });
 
-    const editingPreset = createDraftFromProfile(
-      samplePresetProfile,
-      "ant-main",
-      "claude-sonnet-4-5",
-    );
-    expect(editingPreset.preset).toBe("anthropic");
-    expect(applyProtocolChangeToDraft(editingPreset, "openai_responses")).toBe(editingPreset);
+  it("getAdvancedFieldsVisibility 按配置类型返回精确的高级项可见性", () => {
+    expect(getAdvancedFieldsVisibility("anthropic", "anthropic_messages")).toEqual({
+      showAuthMode: false,
+      showMaxOutputTokens: true,
+      showIncludeUsage: false,
+      hasAny: true,
+    });
+    expect(getAdvancedFieldsVisibility("custom", "anthropic_messages")).toEqual({
+      showAuthMode: true,
+      showMaxOutputTokens: true,
+      showIncludeUsage: false,
+      hasAny: true,
+    });
+    expect(getAdvancedFieldsVisibility("custom", "openai_chat_completions")).toEqual({
+      showAuthMode: false,
+      showMaxOutputTokens: false,
+      showIncludeUsage: true,
+      hasAny: true,
+    });
+    for (const [preset, protocol] of [
+      ["openai", "openai_responses"],
+      ["deepseek", "openai_chat_completions"],
+      ["openrouter", "openai_chat_completions"],
+      ["moonshot", "openai_chat_completions"],
+      ["zhipu", "openai_chat_completions"],
+      ["dashscope", "openai_chat_completions"],
+      ["custom", "openai_responses"],
+    ] as const) {
+      expect(getAdvancedFieldsVisibility(preset, protocol).hasAny).toBe(false);
+    }
   });
 
   it("手动增删与同步模型严格保留自定义模型并维护 preferredModel 回退", () => {
-    let draft = createNewDraft([]);
+    let draft = createNewDraft(TEST_PRESETS, [], []);
     draft = addManualModelToDraft(draft, " custom-a ");
     expect(draft.customModels).toEqual(["custom-a"]);
     expect(draft.preferredModel).toBe("custom-a");
@@ -123,7 +273,34 @@ describe("provider-profile-draft 纯函数", () => {
     expect(draft.preferredModel).toBe("gpt-5");
   });
 
-  it("buildSaveProfilePayload 与 buildSyncModelsPayload 按预设/自定义输出合规载荷且不含已删字段", () => {
+  it("hasCustomOriginChanged 正确归一化 scheme/host/port，忽略路径变化与非法 URL", () => {
+    expect(
+      hasCustomOriginChanged(
+        "https://gateway.internal.example",
+        "https://GATEWAY.INTERNAL.EXAMPLE:443/v2",
+      ),
+    ).toBe(false);
+    expect(hasCustomOriginChanged("http://localhost:80/a", "http://localhost/b")).toBe(false);
+    expect(
+      hasCustomOriginChanged("https://gateway.internal.example", "http://gateway.internal.example"),
+    ).toBe(true);
+    expect(
+      hasCustomOriginChanged("https://gateway.internal.example", "https://other.internal.example"),
+    ).toBe(true);
+    expect(
+      hasCustomOriginChanged(
+        "https://gateway.internal.example",
+        "https://gateway.internal.example:8443",
+      ),
+    ).toBe(true);
+    // 非法 URL 交由后端 validate_base_url 报错，不误判为改源
+    expect(hasCustomOriginChanged("https://gateway.internal.example", "file:///etc/passwd")).toBe(
+      false,
+    );
+    expect(hasCustomOriginChanged("https://gateway.internal.example", "not-a-url")).toBe(false);
+  });
+
+  it("buildSaveProfilePayload 与 buildSyncModelsPayload 按规则输出载荷（开启用量省 includeUsage、无密钥改源自动 clearApiKey）", () => {
     const presetDraft = {
       ...createDraftFromProfile(samplePresetProfile, "ant-main", "claude-sonnet-4-5"),
       apiKeyInput: "sk-ant-temp",
@@ -149,21 +326,22 @@ describe("provider-profile-draft 纯函数", () => {
       apiKey: "sk-ant-temp",
     });
 
-    const customChatDraft = createDraftFromProfile(
+    // 自定义 OpenAI Chat 关闭用量传 includeUsage: false；开启时不传 includeUsage。
+    const customChatOffDraft = createDraftFromProfile(
       sampleCustomChatProfile,
       "chat-gw",
       "deepseek-chat",
     );
-    const customChatPayload = buildSaveProfilePayload(customChatDraft, { activate: false });
-    expect(customChatPayload.preset).toBe("custom");
-    expect(customChatPayload.custom).toEqual({
+    const customChatOffPayload = buildSaveProfilePayload(customChatOffDraft, { activate: false });
+    expect(customChatOffPayload.preset).toBe("custom");
+    expect(customChatOffPayload.custom).toEqual({
       protocol: "openai_chat_completions",
       baseUrl: "https://gateway.internal.example",
       includeUsage: false,
     });
-    expect(customChatPayload.maxOutputTokens).toBeUndefined();
+    expect(customChatOffPayload.maxOutputTokens).toBeUndefined();
 
-    expect(buildSyncModelsPayload(customChatDraft)).toEqual({
+    expect(buildSyncModelsPayload(customChatOffDraft)).toEqual({
       profileId: "chat-gw",
       preset: "custom",
       custom: {
@@ -172,6 +350,171 @@ describe("provider-profile-draft 纯函数", () => {
         includeUsage: false,
       },
     });
+
+    const customChatOnDraft = { ...customChatOffDraft, includeUsage: true };
+    const customChatOnPayload = buildSaveProfilePayload(customChatOnDraft, { activate: false });
+    expect(customChatOnPayload.custom).toEqual({
+      protocol: "openai_chat_completions",
+      baseUrl: "https://gateway.internal.example",
+    });
+    expect("includeUsage" in (customChatOnPayload.custom ?? {})).toBe(false);
+
+    // 编辑自定义配置且未存密钥，修改 Base URL 源且未填新密钥 -> 自动带 clearApiKey: true。
+    const unkeyedMovedOriginDraft = {
+      ...createDraftFromProfile(sampleUnkeyedCustomProfile, null, null),
+      baseUrl: "https://other.internal.example",
+    };
+    const unkeyedMovedPayload = buildSaveProfilePayload(unkeyedMovedOriginDraft, {});
+    expect(unkeyedMovedPayload.clearApiKey).toBe(true);
+    expect(unkeyedMovedPayload.apiKey).toBeUndefined();
+
+    // 同源改路径不自动带 clearApiKey。
+    const unkeyedSameOriginDraft = {
+      ...createDraftFromProfile(sampleUnkeyedCustomProfile, null, null),
+      baseUrl: "https://gateway.internal.example/v2",
+    };
+    expect(buildSaveProfilePayload(unkeyedSameOriginDraft, {}).clearApiKey).toBeUndefined();
+
+    // 未存密钥改源但填了新密钥 -> 带 apiKey 不带 clearApiKey。
+    const unkeyedWithNewKeyPayload = buildSaveProfilePayload(
+      { ...unkeyedMovedOriginDraft, apiKeyInput: "sk-new-host" },
+      {},
+    );
+    expect(unkeyedWithNewKeyPayload.apiKey).toBe("sk-new-host");
+    expect(unkeyedWithNewKeyPayload.clearApiKey).toBeUndefined();
+  });
+
+  it("shouldAutoRefreshAfterSave 覆盖新建、新密钥、改 Base URL、改接口类型、只改名、只改高级项与前置条件", () => {
+    // 1. 新建配置（有密钥 + 支持列模型 -> true；无密钥或不支持列模型 -> false）
+    const newDeepSeekDraft = {
+      ...applyPresetChangeToDraft(
+        createNewDraft(TEST_PRESETS, [], []),
+        "deepseek",
+        TEST_PRESETS,
+        [],
+        [],
+      ),
+      apiKeyInput: "sk-ds-1",
+    };
+    const newDeepSeekPayload = buildSaveProfilePayload(newDeepSeekDraft, { activate: true });
+    const savedDeepSeek: ProviderProfileDto = {
+      id: newDeepSeekDraft.id,
+      name: newDeepSeekDraft.name,
+      preset: "deepseek",
+      protocol: "openai_chat_completions",
+      baseUrl: "https://api.deepseek.com",
+      maxOutputTokens: null,
+      syncedModels: [],
+      customModels: [],
+      reasoningEfforts: {},
+      supportedReasoningEfforts: ["low", "high"],
+      supportsModelListing: true,
+      apiKeyConfigured: true,
+    };
+    expect(shouldAutoRefreshAfterSave(newDeepSeekDraft, newDeepSeekPayload, savedDeepSeek)).toBe(
+      true,
+    );
+    expect(
+      shouldAutoRefreshAfterSave(newDeepSeekDraft, newDeepSeekPayload, {
+        ...savedDeepSeek,
+        apiKeyConfigured: false,
+      }),
+    ).toBe(false);
+    expect(
+      shouldAutoRefreshAfterSave(newDeepSeekDraft, newDeepSeekPayload, {
+        ...savedDeepSeek,
+        supportsModelListing: false,
+      }),
+    ).toBe(false);
+
+    // 2. 编辑已有配置：填新密钥 -> true
+    const editKeyDraft = {
+      ...createDraftFromProfile(samplePresetProfile, "ant-main", "claude-sonnet-4-5"),
+      apiKeyInput: "sk-ant-rotated",
+    };
+    expect(
+      shouldAutoRefreshAfterSave(
+        editKeyDraft,
+        buildSaveProfilePayload(editKeyDraft, {}),
+        samplePresetProfile,
+      ),
+    ).toBe(true);
+
+    // 3. 编辑自定义配置：改 Base URL（同源改路径） -> true；仅加尾斜杠 -> false
+    const editUrlDraft = {
+      ...createDraftFromProfile(sampleCustomChatProfile, "chat-gw", "deepseek-chat"),
+      baseUrl: "https://gateway.internal.example/v2",
+    };
+    expect(
+      shouldAutoRefreshAfterSave(
+        editUrlDraft,
+        buildSaveProfilePayload(editUrlDraft, {}),
+        sampleCustomChatProfile,
+      ),
+    ).toBe(true);
+
+    const trailingSlashOnlyDraft = {
+      ...createDraftFromProfile(sampleCustomChatProfile, "chat-gw", "deepseek-chat"),
+      baseUrl: "https://gateway.internal.example/",
+    };
+    expect(
+      shouldAutoRefreshAfterSave(
+        trailingSlashOnlyDraft,
+        buildSaveProfilePayload(trailingSlashOnlyDraft, {}),
+        sampleCustomChatProfile,
+      ),
+    ).toBe(false);
+
+    // 4. 编辑自定义配置：改接口类型 -> true
+    const editProtocolDraft = applyProtocolChangeToDraft(
+      createDraftFromProfile(sampleCustomChatProfile, "chat-gw", "deepseek-chat"),
+      "openai_responses",
+    );
+    expect(
+      shouldAutoRefreshAfterSave(
+        editProtocolDraft,
+        buildSaveProfilePayload(editProtocolDraft, {}),
+        { ...sampleCustomChatProfile, protocol: "openai_responses" },
+      ),
+    ).toBe(true);
+
+    // 5. 只改名称 -> false
+    const renameOnlyDraft = {
+      ...createDraftFromProfile(samplePresetProfile, "ant-main", "claude-sonnet-4-5"),
+      name: "Anthropic 改名",
+    };
+    expect(
+      shouldAutoRefreshAfterSave(
+        renameOnlyDraft,
+        buildSaveProfilePayload(renameOnlyDraft, {}),
+        samplePresetProfile,
+      ),
+    ).toBe(false);
+
+    // 6. 只改高级项（maxOutputTokens / includeUsage） -> false
+    const editAdvancedPresetDraft = {
+      ...createDraftFromProfile(samplePresetProfile, "ant-main", "claude-sonnet-4-5"),
+      maxOutputTokensInput: "16384",
+    };
+    expect(
+      shouldAutoRefreshAfterSave(
+        editAdvancedPresetDraft,
+        buildSaveProfilePayload(editAdvancedPresetDraft, { maxOutputTokens: 16384 }),
+        samplePresetProfile,
+      ),
+    ).toBe(false);
+
+    const editAdvancedCustomDraft = {
+      ...createDraftFromProfile(sampleCustomChatProfile, "chat-gw", "deepseek-chat"),
+      includeUsage: true,
+    };
+    expect(
+      shouldAutoRefreshAfterSave(
+        editAdvancedCustomDraft,
+        buildSaveProfilePayload(editAdvancedCustomDraft, {}),
+        sampleCustomChatProfile,
+      ),
+    ).toBe(false);
   });
 
   it("formatProfileSummary 合并去重模型总数与激活态前缀", () => {

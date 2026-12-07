@@ -45,27 +45,33 @@ export function ProviderModelsGroup({
 
   return (
     <SettingsGroup title="可用模型">
-      <SettingsRow
-        kind="action"
-        label="同步可用模型"
-        description="调用协议 /v1/models 自动同步；重新同步不会覆盖已手动添加的模型"
-        control={(ids) => (
-          <Button
-            {...ids}
-            variant="outline"
-            className="h-8 gap-1.5 px-3"
-            disabled={!configReady || editorBusy || draft.baseUrl.trim() === ""}
-            onClick={onSyncModels}
-          >
-            <RefreshCw size={14} strokeWidth={1.6} aria-hidden />
-            <span>{syncing ? "同步中..." : "同步模型"}</span>
-          </Button>
-        )}
-      />
+      {draft.supportsModelListing ? (
+        <SettingsRow
+          kind="action"
+          label="同步可用模型"
+          description="调用远端模型列表接口自动同步；重新同步不会覆盖已手动添加的模型"
+          control={(ids) => (
+            <Button
+              {...ids}
+              variant="outline"
+              className="h-8 gap-1.5 px-3"
+              disabled={!configReady || editorBusy || draft.baseUrl.trim() === ""}
+              onClick={onSyncModels}
+            >
+              <RefreshCw size={14} strokeWidth={1.6} aria-hidden />
+              <span>{syncing ? "同步中..." : "同步模型"}</span>
+            </Button>
+          )}
+        />
+      ) : (
+        <div className="px-4 py-3 text-ui text-fg-secondary">
+          该服务商未提供模型列表接口，已预置常用模型，可手动添加
+        </div>
+      )}
 
       <SettingsRow
         label="手动添加模型"
-        description="补充网关未在 /v1/models 返回的自定义模型标识"
+        description="补充远端未返回的自定义模型标识"
         control={(ids) => (
           <div className="flex items-center gap-1.5">
             <input
@@ -117,7 +123,9 @@ export function ProviderModelsGroup({
 
         {combinedDraftModels.length === 0 ? (
           <p className="text-meta text-fg-secondary">
-            尚未配置可用模型，请点击上方“同步模型”或手动添加模型标识。
+            {draft.supportsModelListing
+              ? "尚未配置可用模型，请点击上方“同步模型”或手动添加模型标识。"
+              : "尚未配置可用模型，请通过上方“手动添加模型”补充模型标识。"}
           </p>
         ) : filteredDraftModels.length === 0 ? (
           <p className="text-meta text-fg-secondary">无匹配“{modelFilter}”的模型。</p>
