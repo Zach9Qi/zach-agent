@@ -3507,6 +3507,45 @@ describe("App 桌面工作台：跨平台窗口、设置、流式对话与多会
     expect(screen.getByText("Anthropic 改名后")).toBeVisible();
     expect(screen.getByRole("status")).toHaveTextContent("连接配置已保存");
   });
+
+  it("刷新进行中删除同一配置递增序号：迟到的在途刷新失败或返回均不弹窗报错也不复活已删配置", async () => {
+    const user = userEvent.setup();
+    const harness = setupDesktopMock({ platform: "windows", apiKeyConfigured: true });
+    harness.deferRefresh = true;
+    render(<App />);
+
+    await screen.findByRole("heading", { level: 1, name: "开始新对话" });
+    await user.click(screen.getByRole("button", { name: "设置" }));
+    await user.click(screen.getByRole("tab", { name: "模型与连接" }));
+
+    // 1. 触发在途 refresh_provider_models（deferred）。
+    await user.click(screen.getByRole("button", { name: "编辑 Anthropic 默认" }));
+    const editDialog = screen.getByRole("dialog", { name: "编辑连接配置：Anthropic 默认" });
+    await user.type(within(editDialog).getByLabelText("API 密钥"), "sk-ant-before-delete");
+    await user.click(within(editDialog).getByRole("button", { name: "保存配置" }));
+    expect(await screen.findByText("连接配置已保存，正在同步模型…")).toBeVisible();
+    expect(harness.deferredRefreshes).toHaveLength(1);
+    const inFlightRefresh = harness.deferredRefreshes[0];
+
+    // 2. 在刷新挂起期间删除并确认删除该配置（handleDeleteProfile 递增该配置序号）。
+    await user.click(screen.getByRole("button", { name: "删除连接配置 Anthropic 默认" }));
+    const confirmDialog = screen.getByRole("dialog", { name: "删除连接配置" });
+    await user.click(within(confirmDialog).getByRole("button", { name: "确认删除" }));
+    expect(await screen.findByRole("status")).toHaveTextContent("已删除连接配置并清理系统钥匙串密钥");
+    expect(screen.queryByRole("button", { name: "编辑 Anthropic 默认" })).toBeNull();
+
+    // 3. 迟到在途刷新因后端检测到已删而 reject，须被序号守卫忽略，页面无 role=alert 且配置不复活。
+    await act(async () => {
+      inFlightRefresh?.reject({
+        code: "INVALID_INPUT",
+        message: "连接配置在同步期间已变更，请重试",
+        retryable: false,
+      });
+    });
+    expect(screen.queryByRole("alert")).toBeNull();
+    expect(screen.getByRole("status")).toHaveTextContent("已删除连接配置并清理系统钥匙串密钥");
+    expect(screen.queryByRole("button", { name: "编辑 Anthropic 默认" })).toBeNull();
+  });
 });
 
 // vitest 里 DEV 恒为 true，上面的用例测不到生产分支；这里锁住源码形态，产物本身由 CI 的 dist 检查兜底。

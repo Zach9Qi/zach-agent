@@ -1392,4 +1392,128 @@ describe("SettingsView 独立多 Tab、搜索、多协议连接配置与持久�
     expect(screen.queryByRole("alert")).toBeNull();
     expect(screen.getByRole("status")).toHaveTextContent("连接配置已保存，正在同步模型…");
   });
+
+  it("编辑已存密钥自定义配置改主机后先点击行内清除再保存：清除仅传原地址快照，随后直接保存提交新地址与 clearApiKey", async () => {
+    const user = userEvent.setup();
+    const submitted: SaveProviderProfileInput[] = [];
+    const onSaveProfile = vi.fn(async (input: SaveProviderProfileInput) => {
+      submitted.push(input);
+      return buildSavedStatus(baseStatus, input);
+    });
+
+    renderSettings({ initialTab: "providers", onSaveProfile, aboutSlot: null });
+
+    await user.click(screen.getByRole("button", { name: "编辑 OpenAI Chat 网关" }));
+    const dialog = screen.getByRole("dialog", { name: "编辑连接配置：OpenAI Chat 网关" });
+    const urlInput = within(dialog).getByLabelText("Base URL");
+    await user.clear(urlInput);
+    await user.type(urlInput, "https://migrated-gateway.example.com");
+
+    // 未填新密钥直接提交被前端拦截且不发请求。
+    await user.click(within(dialog).getByRole("button", { name: "保存配置" }));
+    expect(within(dialog).getByRole("alert")).toHaveTextContent(
+      "修改服务地址的主机后须重新填写或清除 API 密钥",
+    );
+    expect(submitted).toHaveLength(0);
+
+    // 点击行内“清除”：仅按原 liveProfile 快照发送原地址与 clearApiKey: true，不泄露未保存新地址。
+    await user.click(within(dialog).getByRole("button", { name: "清除" }));
+    expect(submitted).toHaveLength(1);
+    expect(submitted[0]).toMatchObject({
+      id: "chat-gateway",
+      preset: "custom",
+      custom: {
+        protocol: "openai_chat_completions",
+        baseUrl: "https://chat-gw.example.com",
+      },
+      clearApiKey: true,
+    });
+    expect("apiKey" in (submitted[0] ?? {})).toBe(false);
+    expect(within(dialog).queryByRole("alert")).toBeNull();
+    expect(within(dialog).getByLabelText("API 密钥")).toHaveAttribute("placeholder", "输入 API 密钥");
+    expect(within(dialog).queryByRole("button", { name: "清除" })).toBeNull();
+    expect(within(dialog).getByLabelText("Base URL")).toHaveValue(
+      "https://migrated-gateway.example.com",
+    );
+
+    // 清除后不填新密钥直接保存：成功提交新地址并自动附带 clearApiKey: true，弹窗关闭。
+    await user.click(within(dialog).getByRole("button", { name: "保存配置" }));
+    expect(submitted).toHaveLength(2);
+    expect(submitted[1]).toMatchObject({
+      id: "chat-gateway",
+      preset: "custom",
+      custom: {
+        protocol: "openai_chat_completions",
+        baseUrl: "https://migrated-gateway.example.com",
+      },
+      clearApiKey: true,
+    });
+    expect("apiKey" in (submitted[1] ?? {})).toBe(false);
+    expect(screen.queryByRole("dialog")).toBeNull();
+  });
+
+  it("高级折叠区内认证模式与流式用量统计 Select 交互切换后正确写入保存载荷", async () => {
+    const user = userEvent.setup();
+    const submitted: SaveProviderProfileInput[] = [];
+    const onSaveProfile = vi.fn(async (input: SaveProviderProfileInput) => {
+      submitted.push(input);
+      return buildSavedStatus(baseStatus, input);
+    });
+
+    renderSettings({ initialTab: "providers", onSaveProfile, aboutSlot: null });
+
+    // 1. 自定义 Anthropic 展开高级并切换认证模式为 Bearer Token 后保存。
+    await user.click(screen.getByRole("button", { name: "新增配置" }));
+    let dialog = screen.getByRole("dialog", { name: "新增连接配置" });
+    await pickCustomSelectOption(user, "服务商", "自定义");
+    await user.type(within(dialog).getByLabelText("配置名称"), "自定义 Anthropic Bearer");
+    await user.type(within(dialog).getByLabelText("Base URL"), "https://ant-custom.example.com");
+    await user.click(within(dialog).getByRole("button", { name: /高级选项/ }));
+    await pickCustomSelectOption(user, "认证模式", "Bearer Token");
+    await user.click(within(dialog).getByRole("button", { name: "保存配置" }));
+
+    expect(submitted).toHaveLength(1);
+    expect(submitted[0]?.custom).toEqual({
+      protocol: "anthropic_messages",
+      baseUrl: "https://ant-custom.example.com",
+      authMode: "bearer",
+    });
+    expect(screen.queryByRole("dialog")).toBeNull();
+
+    // 2. 自定义 OpenAI Chat 展开高级并将流式用量统计从默认“开启”切换为“关闭”后保存。
+    await user.click(screen.getByRole("button", { name: "新增配置" }));
+    dialog = screen.getByRole("dialog", { name: "新增连接配置" });
+    await pickCustomSelectOption(user, "服务商", "自定义");
+    await user.type(within(dialog).getByLabelText("配置名称"), "自定义 Chat 关用量");
+    await pickCustomSelectOption(user, "接口类型", "OpenAI Chat Completions");
+    await user.type(within(dialog).getByLabelText("Base URL"), "https://chat-custom.example.com");
+    await user.click(within(dialog).getByRole("button", { name: /高级选项/ }));
+    expect(within(dialog).getByRole("combobox", { name: "流式用量统计" })).toHaveTextContent("开启");
+    await pickCustomSelectOption(user, "流式用量统计", "关闭");
+    expect(within(dialog).getByRole("combobox", { name: "流式用量统计" })).toHaveTextContent("关闭");
+    await user.click(within(dialog).getByRole("button", { name: "保存配置" }));
+
+    expect(submitted).toHaveLength(2);
+    expect(submitted[1]?.custom).toEqual({
+      protocol: "openai_chat_completions",
+      baseUrl: "https://chat-custom.example.com",
+      includeUsage: false,
+    });
+    expect(screen.queryByRole("dialog")).toBeNull();
+
+    // 3. 编辑自定义 OpenAI Chat 将流式用量统计切到关闭再切回开启保存：不传 includeUsage。
+    await user.click(screen.getByRole("button", { name: "编辑 OpenAI Chat 网关" }));
+    dialog = screen.getByRole("dialog", { name: "编辑连接配置：OpenAI Chat 网关" });
+    await user.click(within(dialog).getByRole("button", { name: /高级选项/ }));
+    await pickCustomSelectOption(user, "流式用量统计", "关闭");
+    await pickCustomSelectOption(user, "流式用量统计", "开启");
+    await user.click(within(dialog).getByRole("button", { name: "保存配置" }));
+
+    expect(submitted).toHaveLength(3);
+    expect(submitted[2]?.custom).toEqual({
+      protocol: "openai_chat_completions",
+      baseUrl: "https://chat-gw.example.com",
+    });
+    expect("includeUsage" in (submitted[2]?.custom ?? {})).toBe(false);
+  });
 });
