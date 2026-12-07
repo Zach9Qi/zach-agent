@@ -5,23 +5,26 @@ import { describe, expect, it } from "vitest";
 import { ApprovalCard } from "./ApprovalCard";
 
 describe("ApprovalCard", () => {
-  it("普通风险渲染三个按钮，从左到右为始终允许、拒绝、仅本次允许，焦点在拒绝", () => {
+  it("常规风险渲染三个按钮，从左到右为本会话始终允许、拒绝、仅本次允许，无普通风险琥珀标签且焦点在拒绝", () => {
     render(<ApprovalCard risk="normal" title="请求执行终端命令" detail="cargo test -p agent-core" />);
 
     const card = screen.getByRole("group", { name: "请求执行终端命令" });
+    expect(within(card).queryByText("普通风险")).not.toBeInTheDocument();
+    expect(card.querySelector(".text-warning")).toBeNull();
     const buttons = within(card).getAllByRole("button");
-    expect(buttons.map((b) => b.textContent)).toEqual(["始终允许", "拒绝", "仅本次允许"]);
+    expect(buttons.map((b) => b.textContent)).toEqual(["本会话始终允许", "拒绝", "仅本次允许"]);
     expect(within(card).getByRole("button", { name: "拒绝" })).toHaveFocus();
     expect(within(card).getByRole("button", { name: "仅本次允许" })).toHaveClass("bg-ink");
   });
 
-  it("高危风险不渲染始终允许，焦点仍在拒绝，详情块换警告浅底且不截断", () => {
+  it("高危风险不渲染本会话始终允许，焦点仍在拒绝，详情块换警告浅底且不截断", () => {
     render(<ApprovalCard risk="high" title="请求删除工作区外文件" detail="rm -r ../shared/cache" />);
 
     const card = screen.getByRole("group", { name: "请求删除工作区外文件" });
-    expect(within(card).queryByRole("button", { name: "始终允许" })).not.toBeInTheDocument();
+    expect(within(card).queryByRole("button", { name: "本会话始终允许" })).not.toBeInTheDocument();
     expect(within(card).getByRole("button", { name: "拒绝" })).toHaveFocus();
     expect(within(card).getByText("高风险")).toHaveClass("text-warning");
+    expect(card.querySelector("svg.text-warning")).not.toBeNull();
     const detail = within(card).getByText("rm -r ../shared/cache");
     expect(detail.closest("pre")).toHaveClass("bg-warning-soft");
     expect(detail.closest("pre")?.className).not.toMatch(/truncate|line-clamp/);

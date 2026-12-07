@@ -196,6 +196,7 @@ export function ToolRow({
   call,
   nowMs,
   stepVisible,
+  workspaceRoot,
   approvals,
   latestPendingApprovalKey,
   onResolveApproval,
@@ -204,6 +205,7 @@ export function ToolRow({
   call: TimelineToolCall;
   nowMs: number;
   stepVisible: boolean;
+  workspaceRoot?: string | null | undefined;
   approvals: readonly ApprovalCardItem[];
   latestPendingApprovalKey: string | null;
   onResolveApproval: (item: ApprovalCardItem, decision: ApprovalDecision) => void;
@@ -226,18 +228,20 @@ export function ToolRow({
       : undefined;
   const { icon, action, target } = presentation;
   const toolRunning = call.status === "running";
+  const hasPendingAttachedApproval = approvals.some(isPendingApproval);
   const toolAwaitingApproval =
-    toolRunning && (approvals.some(isPendingApproval) || call.pausedAtMs !== undefined);
+    toolRunning && (hasPendingAttachedApproval || call.pausedAtMs !== undefined);
   const liveMs = toolRunning ? computeLiveElapsedMs(call, nowMs) : undefined;
   const afterDetail =
     approvals.length > 0 ? (
-      <div className="pl-2">
+      <div className="px-2">
         {approvals.map((card) => {
           const key = approvalCardKey(card);
           return (
             <ApprovalCard
               key={key}
               item={card}
+              workspaceRoot={workspaceRoot}
               autoFocus={key === latestPendingApprovalKey}
               onResolve={onResolveApproval}
             />
@@ -252,11 +256,18 @@ export function ToolRow({
       action={action}
       target={target}
       danger={isError}
-      autoExpand={stepVisible && call.toolName === "terminal_exec" && call.status === "running"}
+      // 审批挂起时工具尚未获批执行，不提前自动展开“执行中”详情块与下方审批卡重复；获批恢复运行后再自动展开一次。
+      autoExpand={
+        stepVisible &&
+        call.toolName === "terminal_exec" &&
+        call.status === "running" &&
+        !toolAwaitingApproval
+      }
       metric={
         <Metric
           running={toolRunning}
           awaitingApproval={toolAwaitingApproval}
+          hasAttachedApproval={hasPendingAttachedApproval}
           durationMs={call.durationMs}
           liveMs={liveMs}
         />

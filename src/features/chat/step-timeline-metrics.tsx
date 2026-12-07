@@ -16,9 +16,11 @@ import {
 } from "./step-format";
 import { useSmoothedCount } from "./use-smoothed-count";
 
-export const ROW_BUTTON_CLASS =
+export const ROW_BUTTON_BASE_CLASS =
   "flex w-full min-w-0 items-center gap-2 rounded-sm px-2 text-left transition-colors duration-140 ease-apple " +
-  "hover:bg-fill-hover focus-visible:ring-2 focus-visible:ring-accent focus-visible:outline-none";
+  "focus-visible:ring-2 focus-visible:ring-accent focus-visible:outline-none";
+
+export const ROW_BUTTON_CLASS = `${ROW_BUTTON_BASE_CLASS} hover:bg-fill-hover`;
 
 export const MICRO_GROUP_CLASS =
   "inline-flex items-center gap-1.5 rounded-xs bg-surface-subtle px-1.5 py-0.5 text-meta tabular-nums";
@@ -87,23 +89,32 @@ export function TokenMicroGroup({
 export function Metric({
   running,
   awaitingApproval = false,
+  hasAttachedApproval = false,
   durationMs,
   liveMs,
 }: {
   running: boolean;
   awaitingApproval?: boolean;
+  hasAttachedApproval?: boolean;
   durationMs: number | undefined;
   liveMs?: number | undefined;
 }) {
   if (running) {
     if (awaitingApproval) {
+      // 下方已直接挂载未决审批卡时不重复“等待审批”与呼吸点；已跑 ≥ 100ms 保留静态冻结秒表，刚启动拦截时留白（T-051）。
+      if (hasAttachedApproval) {
+        if (liveMs !== undefined && liveMs >= 100) {
+          return (
+            <span data-row-metric className="shrink-0 text-meta text-fg-secondary tabular-nums">
+              {formatLiveSeconds(liveMs)}
+            </span>
+          );
+        }
+        return null;
+      }
       return (
-        <span
-          data-row-metric
-          className="inline-flex shrink-0 items-center gap-1.5 text-meta text-fg-secondary tabular-nums"
-        >
-          <span>等待审批</span>
-          <BreathingDot />
+        <span data-row-metric className="shrink-0 text-meta text-fg-secondary tabular-nums">
+          等待审批
         </span>
       );
     }

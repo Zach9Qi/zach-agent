@@ -192,7 +192,48 @@ for (const scheme of ["light", "dark"] as const) {
         page.getByRole("button", { name: "当前工作区：C:\\work\\zach-agent" }),
       ).toBeDisabled();
 
-      // 1) 普通风险审批卡：三按钮、无左彩条、无阴影、默认焦点落“拒绝”、完整命令不截断。
+      // 0) 常规 file_list（path: "." + 后端默认回退黑话）：统一标题动词为“列出”、过滤黑话、还原工作区目录路径、整卡中性静谧。
+      await emitMockEvent(page, "run-app", {
+        sessionId: "sess-app",
+        runId: "run-app",
+        seq: 18,
+        type: "tool_call_started",
+        stepIndex: 0,
+        toolUseId: "tu-list",
+        toolName: "file_list",
+        arguments: { path: "." },
+      });
+      await emitMockEvent(page, "run-app", {
+        sessionId: "sess-app",
+        runId: "run-app",
+        seq: 19,
+        type: "approval_requested",
+        stepIndex: 0,
+        toolUseId: "tu-list",
+        toolName: "file_list",
+        arguments: { path: "." },
+        reason: "工具 `file_list` 未命中任何放行规则，按默认策略需人工审批",
+        riskLevel: "medium",
+      });
+
+      const listCard = transcript.locator('[data-approval-card="tu-list"]');
+      await expect(listCard).toBeVisible();
+      await expect(listCard).toContainText("请求列出目录");
+      await expect(listCard).not.toContainText("普通风险");
+      await expect(listCard).not.toContainText("未命中任何放行规则");
+      await expect(listCard).toContainText("C:\\work\\zach-agent");
+      await expect(listCard.locator(".text-warning")).toHaveCount(0);
+      await expect(listCard.getByRole("button", { name: "本会话始终允许" })).toBeVisible();
+      await expect(listCard.getByRole("button", { name: "拒绝" })).toBeFocused();
+      await expect(composer).toHaveAttribute("placeholder", "请先处理上方审批请求");
+      await expect(page.getByRole("button", { name: "停止生成" })).not.toHaveClass(/bg-ink/);
+      await settle(page);
+      await page.screenshot({ path: testInfo.outputPath(`t051-approval-file-list-${scheme}.png`) });
+
+      await listCard.getByRole("button", { name: "仅本次允许" }).click();
+      await expect(listCard).toHaveAttribute("data-approval-status", "approved");
+
+      // 1) 普通风险终端命令审批卡：三按钮（左下本会话始终允许 + 右下拒绝/仅本次允许）、无左彩条、无阴影、默认焦点落“拒绝”、完整命令不截断。
       const longCommand =
         "cargo test --workspace --all-targets -- --nocapture --test-threads=4";
       await emitMockEvent(page, "run-app", {
@@ -211,9 +252,10 @@ for (const scheme of ["light", "dark"] as const) {
       const normalCard = transcript.locator('[data-approval-card="tu-normal"]');
       await expect(normalCard).toBeVisible();
       await expect(normalCard).toContainText("请求执行终端命令");
-      await expect(normalCard).toContainText("普通风险");
+      await expect(normalCard).not.toContainText("普通风险");
+      await expect(normalCard.locator(".text-warning")).toHaveCount(0);
       await expect(normalCard).toContainText(longCommand);
-      await expect(normalCard.getByRole("button", { name: "始终允许" })).toBeVisible();
+      await expect(normalCard.getByRole("button", { name: "本会话始终允许" })).toBeVisible();
       await expect(normalCard.getByRole("button", { name: "拒绝" })).toBeFocused();
       await expect(normalCard.getByRole("button", { name: "仅本次允许" })).toBeVisible();
 
@@ -257,9 +299,10 @@ for (const scheme of ["light", "dark"] as const) {
       const highCard = transcript.locator('[data-approval-card="tu-high"]');
       await expect(highCard).toBeVisible();
       await expect(highCard).toContainText("高风险");
+      await expect(highCard.locator("svg.text-warning")).toHaveCount(1);
       await expect(highCard).toContainText(outsidePath);
       await expect(highCard.locator("pre")).toHaveClass(/bg-warning-soft/);
-      await expect(highCard.getByRole("button", { name: "始终允许" })).toHaveCount(0);
+      await expect(highCard.getByRole("button", { name: "本会话始终允许" })).toHaveCount(0);
       await expect(highCard.getByRole("button", { name: "拒绝" })).toBeFocused();
       await settle(page);
       await page.screenshot({ path: testInfo.outputPath(`t023-approval-high-${scheme}.png`) });
@@ -268,6 +311,33 @@ for (const scheme of ["light", "dark"] as const) {
       await expect(highCard).toHaveAttribute("data-approval-status", "denied");
       await expect(highCard.getByRole("status")).toHaveText("已拒绝：用户拒绝了本次工具调用");
       await expect(highCard.getByRole("button")).toHaveCount(0);
+
+      // 2.5) file_edit 审批卡：路径下方呈现灰阶 diff 变更预览。
+      await emitMockEvent(page, "run-app", {
+        sessionId: "sess-app",
+        runId: "run-app",
+        seq: 215,
+        type: "approval_requested",
+        stepIndex: 0,
+        toolUseId: "tu-edit",
+        toolName: "file_edit",
+        arguments: {
+          path: "src/features/chat/ApprovalCard.tsx",
+          old_string: 'return "请求列举目录";',
+          new_string: 'return "请求列出目录";',
+        },
+        reason: "编辑工作区内源码文件需要确认",
+        riskLevel: "medium",
+      });
+      const editCard = transcript.locator('[data-approval-card="tu-edit"]');
+      await expect(editCard).toBeVisible();
+      await expect(editCard).toContainText("src/features/chat/ApprovalCard.tsx");
+      await expect(editCard.locator('[data-diff-line="del"]')).toContainText("请求列举目录");
+      await expect(editCard.locator('[data-diff-line="add"]')).toContainText("请求列出目录");
+      await settle(page);
+      await page.screenshot({ path: testInfo.outputPath(`t051-approval-file-edit-${scheme}.png`) });
+      await editCard.getByRole("button", { name: "仅本次允许" }).click();
+      await expect(editCard).toHaveAttribute("data-approval-status", "approved");
 
       // 3) 待审批期间按 Escape 触发 cancel_run，未决卡立即收敛为不可交互“已中止”。
       await emitMockEvent(page, "run-app", {
@@ -306,6 +376,14 @@ for (const scheme of ["light", "dark"] as const) {
           input: {
             sessionId: "sess-app",
             runId: "run-app",
+            toolUseId: "tu-list",
+            decision: "once",
+          },
+        },
+        {
+          input: {
+            sessionId: "sess-app",
+            runId: "run-app",
             toolUseId: "tu-normal",
             decision: "once",
           },
@@ -316,6 +394,14 @@ for (const scheme of ["light", "dark"] as const) {
             runId: "run-app",
             toolUseId: "tu-high",
             decision: "deny",
+          },
+        },
+        {
+          input: {
+            sessionId: "sess-app",
+            runId: "run-app",
+            toolUseId: "tu-edit",
+            decision: "once",
           },
         },
       ]);
@@ -390,15 +476,15 @@ for (const scheme of ["light", "dark"] as const) {
       await expect(composer).toBeFocused();
       await expect(page.locator('[data-approval-card="tu-bg"]')).toHaveCount(0);
 
-      // 切回后台会话：待审批卡仍在，焦点落“拒绝”，点击“始终允许”正常收敛。
+      // 切回后台会话：待审批卡仍在，焦点落“拒绝”，点击“本会话始终允许”正常收敛。
       await page.locator('[data-session-id="sess-bg-1"] > button').click();
       const bgCard = page.locator('[data-approval-card="tu-bg"]');
       await expect(bgCard).toBeVisible();
       await expect(bgCard.getByRole("button", { name: "拒绝" })).toBeFocused();
 
-      await bgCard.getByRole("button", { name: "始终允许" }).click();
+      await bgCard.getByRole("button", { name: "本会话始终允许" }).click();
       await expect(bgCard).toHaveAttribute("data-approval-status", "approved");
-      await expect(bgCard.getByRole("status")).toHaveText("已设为始终允许");
+      await expect(bgCard.getByRole("status")).toHaveText("已在本会话始终允许");
 
       await finishMockRun(page, "run-bg-1", "completed");
       expect(pageErrors).toEqual([]);

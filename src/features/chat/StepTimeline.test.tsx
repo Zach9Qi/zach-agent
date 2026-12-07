@@ -1075,10 +1075,12 @@ describe("StepTimeline", () => {
       />,
     );
     const outerLocked = screen.getByRole("button", { name: /正在运行 cargo test/ });
-    const stepLocked = screen.getByRole("button", { name: "第 1 步 等待审批" });
+    const stepLocked = screen.getByRole("button", { name: "第 1 步" });
     expect(outerLocked).toHaveAttribute("aria-expanded", "true");
+    expect(outerLocked).toHaveAttribute("aria-disabled", "true");
     expect(stepLocked).toHaveAttribute("aria-expanded", "true");
-    expect(stepLocked.querySelector("[data-step-duration]")).toHaveClass("text-fg-secondary");
+    expect(stepLocked).toHaveAttribute("aria-disabled", "true");
+    expect(stepLocked.querySelector(".animate-breathe")).toBeNull();
     const denyBtn = screen.getByRole("button", { name: "拒绝" });
     expect(denyBtn).toBeVisible();
     expect(denyBtn).toHaveFocus();
@@ -1108,12 +1110,12 @@ describe("StepTimeline", () => {
       />,
     );
     expect(screen.getByRole("button", { name: /正在运行 cargo test/ })).toHaveAttribute("aria-expanded", "true");
-    expect(screen.getByRole("button", { name: "第 1 步 等待审批" })).toHaveAttribute("aria-expanded", "true");
+    expect(screen.getByRole("button", { name: "第 1 步" })).toHaveAttribute("aria-expanded", "true");
     expect(screen.getByRole("button", { name: "仅本次允许" })).toBeDisabled();
     await userEvent.click(screen.getByRole("button", { name: /正在运行 cargo test/ }));
-    await userEvent.click(screen.getByRole("button", { name: "第 1 步 等待审批" }));
+    await userEvent.click(screen.getByRole("button", { name: "第 1 步" }));
     expect(screen.getByRole("button", { name: /正在运行 cargo test/ })).toHaveAttribute("aria-expanded", "true");
-    expect(screen.getByRole("button", { name: "第 1 步 等待审批" })).toHaveAttribute("aria-expanded", "true");
+    expect(screen.getByRole("button", { name: "第 1 步" })).toHaveAttribute("aria-expanded", "true");
 
     // 审批裁决完成解除锁定：恢复先前手动收折状态（未被 pending/submitting 锁定期点击翻转）。
     const resolvedCard: ApprovalCardItem = { ...pendingCard, status: "approved", submittedDecision: "once" };
@@ -1164,11 +1166,11 @@ describe("StepTimeline", () => {
     );
 
     expect(screen.getByRole("button", { name: /已完成 1 步/ })).toHaveAttribute("aria-expanded", "true");
-    expect(screen.getByRole("button", { name: "第 1 步 等待审批" })).toHaveAttribute("aria-expanded", "true");
+    expect(screen.getByRole("button", { name: "第 1 步" })).toHaveAttribute("aria-expanded", "true");
     const trailingBox = document.querySelector("[data-step-approvals]") as HTMLElement;
     expect(trailingBox).not.toBeNull();
     expect(trailingBox.querySelector('[data-approval-card="tu-unstarted"]')).not.toBeNull();
-    expect(within(trailingBox).queryByRole("button", { name: "始终允许" })).toBeNull();
+    expect(within(trailingBox).queryByRole("button", { name: "本会话始终允许" })).toBeNull();
     expect(within(trailingBox).getByRole("button", { name: "拒绝" })).toHaveFocus();
   });
 
@@ -1603,16 +1605,19 @@ describe("StepTimeline", () => {
       );
       expect(activeClockIntervals.size).toBe(0);
       expect(document.querySelector("[data-summary-duration]")).toHaveTextContent("0.7s");
-      expect(document.querySelector("[data-step-duration]")).toHaveTextContent("等待审批");
+      // T-051 去重：仅顶部汇总条显示“等待审批”与呼吸点；步头与已挂卡工具行显示静态冻结耗时，无多余“等待审批”与呼吸点。
+      expect(document.querySelector("[data-step-duration]")).toHaveTextContent("0.7s");
       expect(document.querySelector("[data-step-duration]")).toHaveClass("text-fg-secondary");
+      expect(document.querySelector('[data-timeline-step="run-ap:step:0"] .animate-breathe')).toBeNull();
 
       const toolMetricsPaused = Array.from(
         document.querySelectorAll('[data-timeline-row="tool"] [data-row-metric]'),
       );
       expect(toolMetricsPaused[0]).toHaveTextContent("180ms");
-      expect(toolMetricsPaused[1]).toHaveTextContent("等待审批");
+      expect(toolMetricsPaused[1]).toHaveTextContent("0.4s");
       expect(toolMetricsPaused[1]).toHaveClass("text-fg-secondary");
-      // 琥珀色仅允许出现在 ApprovalCard 内部。
+      expect(toolMetricsPaused[1]?.querySelector(".animate-breathe")).toBeNull();
+      // 琥珀色仅允许出现在高风险 ApprovalCard 内部，常规卡整卡亦无琥珀色。
       const warningsOutsideCard = Array.from(document.querySelectorAll(".text-warning")).filter(
         (node) => node.closest("[data-approval-card]") === null,
       );
@@ -1909,6 +1914,131 @@ describe("StepTimeline", () => {
         "aria-expanded",
         "false",
       );
+    });
+
+    it("T-051 刚启动即被审批拦截的工具行（< 100ms）右侧留白，不渲染 0.0s、等待审批或多余呼吸点", () => {
+      const step: TimelineStep = {
+        id: "r-quick:step:0",
+        stepIndex: 0,
+        startedAtMs: 1000,
+        pausedAtMs: 3000,
+        toolCalls: [
+          {
+            toolUseId: "tu-list",
+            toolName: "file_list",
+            arguments: { path: "." },
+            startedAtMs: 2980,
+            pausedAtMs: 3000,
+            status: "running",
+          },
+        ],
+        status: "running",
+      };
+      const pendingCard: ApprovalCardItem = {
+        sessionId: "s1",
+        runId: "r-quick",
+        stepIndex: 0,
+        toolUseId: "tu-list",
+        toolName: "file_list",
+        arguments: { path: "." },
+        reason: "工具 `file_list` 未命中任何放行规则，按默认策略需人工审批",
+        riskLevel: "medium",
+        status: "pending",
+      };
+
+      render(
+        <StepTimeline
+          running
+          status="streaming"
+          steps={[step]}
+          summary="等待审批"
+          hasPendingApproval
+          workspaceRoot={"C:\\work\\zach-agent"}
+          approvalsByStepId={new Map([[step.id, [pendingCard]]])}
+          latestPendingApprovalKey="r-quick:tu-list"
+        />,
+      );
+
+      // 仅顶部汇总条带 1 个呼吸点与“等待审批”。
+      expect(screen.getByRole("status")).toHaveTextContent("等待审批");
+      expect(document.querySelectorAll("[data-step-timeline] .animate-breathe")).toHaveLength(1);
+      // 步头右侧显示静态冻结耗时 2.0s，不重复“等待审批”。
+      expect(document.querySelector("[data-step-duration]")).toHaveTextContent("2.0s");
+      // 刚启动（20ms < 100ms）即拦截的工具行右侧完全留白。
+      expect(document.querySelector('[data-timeline-row="tool"] [data-row-metric]')).toBeNull();
+      expect(document.body.textContent).not.toContain("0.0s");
+      // 审批卡对齐到 px-2 容器并展示还原后的工作区路径。
+      const card = screen.getByRole("group", { name: "请求列出目录" });
+      expect(card.parentElement).toHaveClass("px-2");
+      expect(card.querySelector("pre")).toHaveTextContent("C:\\work\\zach-agent");
+    });
+
+    it("T-051 terminal_exec 审批挂起期间不提前自动展开空“执行中”块，获批恢复运行后自动展开", () => {
+      const execCall: TimelineStep["toolCalls"][number] = {
+        toolUseId: "tu-exec-wait",
+        toolName: "terminal_exec",
+        arguments: { command: "cargo test" },
+        startedAtMs: 1000,
+        pausedAtMs: 1020,
+        status: "running",
+      };
+      const step: TimelineStep = {
+        id: "r-exec:step:0",
+        stepIndex: 0,
+        startedAtMs: 500,
+        pausedAtMs: 1020,
+        toolCalls: [execCall],
+        status: "running",
+      };
+      const pendingCard: ApprovalCardItem = {
+        sessionId: "s1",
+        runId: "r-exec",
+        stepIndex: 0,
+        toolUseId: "tu-exec-wait",
+        toolName: "terminal_exec",
+        arguments: { command: "cargo test" },
+        reason: "执行终端命令需确认",
+        riskLevel: "medium",
+        status: "pending",
+      };
+
+      const { rerender } = render(
+        <StepTimeline
+          running
+          status="streaming"
+          steps={[step]}
+          summary="等待审批"
+          hasPendingApproval
+          approvalsByStepId={new Map([[step.id, [pendingCard]]])}
+          latestPendingApprovalKey="r-exec:tu-exec-wait"
+        />,
+      );
+      expect(screen.getByRole("button", { name: /^运行 cargo test/ })).toHaveAttribute("aria-expanded", "false");
+
+      // 获批恢复运行后，autoExpand 激活一次自动展开终端实时输出块。
+      const { pausedAtMs: _stepPaused, ...resumedStepBase } = step;
+      const { pausedAtMs: _callPaused, ...resumedCall } = execCall;
+      void _stepPaused;
+      void _callPaused;
+      rerender(
+        <StepTimeline
+          running
+          status="streaming"
+          steps={[
+            {
+              ...resumedStepBase,
+              toolCalls: [resumedCall],
+            },
+          ]}
+          summary="正在运行 cargo test"
+          hasPendingApproval={false}
+          approvalsByStepId={
+            new Map([[step.id, [{ ...pendingCard, status: "approved", submittedDecision: "once" }]]])
+          }
+          latestPendingApprovalKey={null}
+        />,
+      );
+      expect(screen.getByRole("button", { name: /^运行 cargo test/ })).toHaveAttribute("aria-expanded", "true");
     });
   });
 });

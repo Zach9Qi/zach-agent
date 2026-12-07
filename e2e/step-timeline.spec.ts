@@ -858,10 +858,11 @@ for (const scheme of ["light", "dark"] as const) {
       const approvalCard = step1Box.locator('[data-approval-card="tu-exec-test"]');
       await expect(approvalCard).toBeVisible();
       await expect(approvalCard.getByRole("button", { name: "拒绝" })).toBeFocused();
-      // 审批锁定期顶部汇总条切“等待审批”，点击外层与第 2 步折叠按钮一律忽略，不关闭也不篡改记忆。
+      // 审批锁定期顶部汇总条切“等待审批”并置 aria-disabled=true，点击外层与第 2 步折叠按钮一律忽略，不关闭也不篡改记忆。
       const pausedCapsule = transcript.getByRole("button", { name: /^等待审批/ });
       await expect(pausedCapsule).toHaveAttribute("aria-expanded", "true");
-      await pausedCapsule.click();
+      await expect(pausedCapsule).toHaveAttribute("aria-disabled", "true");
+      await pausedCapsule.click({ force: true });
       await expect(pausedCapsule).toHaveAttribute("aria-expanded", "true");
       await expect(approvalCard).toBeVisible();
       await settle(page);
@@ -1159,7 +1160,8 @@ for (const scheme of ["light", "dark"] as const) {
       });
 
       await expect(liveStep.locator("[data-step-model]")).toHaveText("claude-sonnet-4-5-20250929");
-      await expect(liveStep.locator("[data-step-duration]")).toHaveText("等待审批");
+      await expect(liveStep.locator("[data-step-duration]")).toHaveText(/^\d+\.\ds$/);
+      await expect(liveStep.locator(".animate-breathe")).toHaveCount(0);
       await expect(liveStep.locator("[data-step-metrics]")).toHaveText(
         "首字 420ms 100 tok/s ↑1.2k ↓100",
       );
@@ -1330,12 +1332,14 @@ for (const scheme of ["light", "dark"] as const) {
         riskLevel: "medium",
       });
 
-      // 挂起期间：顶部/步 1 右侧/待审工具行统一显示中性“等待审批”，先前已完成的 file_read 保留 120ms，且总耗时冻结不动。
+      // 挂起期间：仅顶部汇总条显示唯一中性“等待审批”与呼吸点；步 1 右侧与待审工具行显示静态冻结耗时（无重复“等待审批”与呼吸点），
+      // 先前已完成的 file_read 保留 120ms，且总耗时冻结不动。
       await expect(status).toContainText("等待审批");
-      await expect(step1.locator("[data-step-duration]")).toHaveText("等待审批");
+      await expect(step1.locator("[data-step-duration]")).toHaveText(/^\d+\.\ds$/);
+      await expect(step1.locator(".animate-breathe")).toHaveCount(0);
       const step1ToolMetrics = step1.locator('[data-timeline-row="tool"] [data-row-metric]');
       await expect(step1ToolMetrics.nth(0)).toHaveText("120ms");
-      await expect(step1ToolMetrics.nth(1)).toHaveText("等待审批");
+      await expect(step1ToolMetrics.nth(1)).toHaveText(/^\d+\.\ds$/);
       const warningsOutsideApprovalCard = await transcript.evaluate((root) =>
         Array.from(root.querySelectorAll(".text-warning")).filter(
           (node) => node.closest("[data-approval-card]") === null,

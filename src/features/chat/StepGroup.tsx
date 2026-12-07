@@ -34,9 +34,11 @@ import {
 } from "./step-timeline-metrics";
 import { AbnormalRow, ModelRow, ReasoningRow, ToolRow } from "./StepTimelineRows";
 
-const STEP_BUTTON =
+const STEP_BUTTON_BASE =
   "flex w-full min-w-0 flex-col rounded-sm px-2 py-1 text-left transition-colors duration-140 ease-apple " +
-  "hover:bg-fill-hover focus-visible:ring-2 focus-visible:ring-accent focus-visible:outline-none";
+  "focus-visible:ring-2 focus-visible:ring-accent focus-visible:outline-none";
+
+const STEP_BUTTON = `${STEP_BUTTON_BASE} hover:bg-fill-hover`;
 
 function computeStepAutoOpen(
   turnStatus: ChatMessageStatus,
@@ -67,6 +69,7 @@ export interface StepGroupProps {
   nowMs: number;
   outerOpen: boolean;
   hideText: boolean;
+  workspaceRoot?: string | null | undefined;
   approvals: readonly ApprovalCardItem[];
   latestPendingApprovalKey: string | null;
   onResolveApproval: (item: ApprovalCardItem, decision: ApprovalDecision) => void;
@@ -81,6 +84,7 @@ export function StepGroup({
   nowMs,
   outerOpen,
   hideText,
+  workspaceRoot,
   approvals,
   latestPendingApprovalKey,
   onResolveApproval,
@@ -102,15 +106,14 @@ export function StepGroup({
   const isStepRunning = step.status === "running";
   const stepAwaitingApproval = isStepRunning && (stepLockedOpen || step.pausedAtMs !== undefined);
   const liveStepMs = isStepRunning ? computeLiveElapsedMs(step, nowMs) : undefined;
-  const stepRightStatus = stepAwaitingApproval
-    ? "等待审批"
-    : isStepRunning
-      ? liveStepMs !== undefined
-        ? formatLiveSeconds(liveStepMs)
-        : null
-      : step.durationMs !== undefined
-        ? formatDuration(step.durationMs)
-        : null;
+  // 审批挂起时仅顶部汇总条展示“等待审批”，步头右侧保持静态冻结耗时（无耗时则留空、无额外呼吸点，T-051）。
+  const stepRightStatus = isStepRunning
+    ? liveStepMs !== undefined
+      ? formatLiveSeconds(liveStepMs)
+      : null
+    : step.durationMs !== undefined
+      ? formatDuration(step.durationMs)
+      : null;
 
   const waitingForFirstToken = isStepWaitingForFirstToken(step);
   const showWaitingTtft = waitingForFirstToken && liveStepMs !== undefined;
@@ -152,9 +155,10 @@ export function StepGroup({
       <button
         type="button"
         aria-expanded={effectiveOpen}
+        aria-disabled={stepLockedOpen || undefined}
         aria-controls={bodyId}
         onClick={handleStepToggle}
-        className={cn(STEP_BUTTON, "min-h-7 text-ui")}
+        className={cn(stepLockedOpen ? `${STEP_BUTTON_BASE} cursor-default` : STEP_BUTTON, "min-h-7 text-ui")}
       >
         <span data-step-primary className="flex w-full min-w-0 items-center gap-2">
           <ChevronRight
@@ -164,6 +168,8 @@ export function StepGroup({
             className={cn(
               "shrink-0 text-fg-secondary transition-transform duration-180 ease-apple",
               effectiveOpen && "rotate-90",
+              // 锁定期保留图标占位，避免首行“第 K 步”左移并与次行 pl-5.5 错位。
+              stepLockedOpen && "invisible",
             )}
           />
           <span className="flex min-w-0 flex-1 items-center gap-1.5">
@@ -191,7 +197,7 @@ export function StepGroup({
               {stepRightStatus}
             </span>
           )}
-          {isStepRunning && <BreathingDot />}
+          {isStepRunning && !stepAwaitingApproval && <BreathingDot />}
         </span>
 
         {hasSecondaryRow && (
@@ -285,6 +291,7 @@ export function StepGroup({
                   call={row.call}
                   nowMs={nowMs}
                   stepVisible={stepVisible}
+                  workspaceRoot={workspaceRoot}
                   approvals={approvalsByToolUseId.get(row.call.toolUseId) ?? []}
                   latestPendingApprovalKey={latestPendingApprovalKey}
                   onResolveApproval={onResolveApproval}
@@ -301,6 +308,7 @@ export function StepGroup({
                   <ApprovalCard
                     key={key}
                     item={card}
+                    workspaceRoot={workspaceRoot}
                     autoFocus={key === latestPendingApprovalKey}
                     onResolve={onResolveApproval}
                   />

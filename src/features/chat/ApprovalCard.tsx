@@ -1,17 +1,43 @@
-import { TriangleAlert } from "lucide-react";
-import { useEffect, useId, useRef } from "react";
+import {
+  FilePen,
+  FileText,
+  FolderOpen,
+  Terminal,
+  TriangleAlert,
+  Wrench,
+} from "lucide-react";
+import { Fragment, useEffect, useId, useRef, type ReactNode } from "react";
 
 import { cn } from "@/lib/cn";
+import { diffLines, type DiffLine } from "@/lib/line-diff";
 import { Button } from "@/lib/ui/button";
 import type { ApprovalDecision } from "@/types/ipc-common";
 import type { ApprovalCardItem } from "@/types/ui-chat";
 
 export interface ApprovalCardProps {
   item: ApprovalCardItem;
+  // 当前会话绑定的工作区根目录，用于将 file_list 的 "." 还原为可读目录路径。
+  workspaceRoot?: string | null | undefined;
   // 多张卡或跨会话并存时仅对当前可见会话的最新待审批卡传 true，避免后台或旧卡抢焦点。
   autoFocus?: boolean;
   onResolve: (item: ApprovalCardItem, decision: ApprovalDecision) => void;
 }
+
+// 后端默认未命中规则时的机械回退话术（crates/approval-policy/src/engine.rs）：常规审批无需向用户复述策略内部回退原因。
+const DEFAULT_FALLBACK_REASON_RE = /^工具\s+`[^`]+`\s+未命中任何放行规则，按默认策略需人工审批$/;
+const INLINE_CODE_RE = /`([^`]+)`/g;
+
+// 与 tool-fs（crates/tool-fs/src/lib.rs）及 tool-presenters.tsx 保持一致的读取行窗口常量。
+const DEFAULT_READ_OFFSET = 1;
+const DEFAULT_READ_LIMIT = 200;
+const MAX_READ_LIMIT = 1000;
+
+const DIFF_PREFIX: Record<DiffLine["kind"], string> = { same: "  ", del: "- ", add: "+ " };
+const DIFF_TONE: Record<DiffLine["kind"], string | undefined> = {
+  same: undefined,
+  del: "text-fg-secondary",
+  add: "text-fg",
+};
 
 function approvalTitle(toolName: string): string {
   switch (toolName) {
@@ -24,36 +50,192 @@ function approvalTitle(toolName: string): string {
     case "file_read":
       return "请求读取文件";
     case "file_list":
-      return "请求列举目录";
+      return "请求列出目录";
     default:
       return `请求执行工具 ${toolName}`;
   }
 }
 
-// 完整展示命令或路径，严禁省略号截断以免隐藏危险参数（patterns.md 第 5 节）。
-function formatApprovalDetail(toolName: string, args: unknown): string {
+function ApprovalHeaderIcon({ toolName, high }: { toolName: string; high: boolean }) {
+  const className = cn("shrink-0", high ? "text-warning" : "text-fg-secondary");
+  if (high) return <TriangleAlert size={16} strokeWidth={1.6} aria-hidden className={className} />;
+  switch (toolName) {
+    case "terminal_exec":
+      return <Terminal size={16} strokeWidth={1.6} aria-hidden className={className} />;
+    case "file_write":
+    case "file_edit":
+      return <FilePen size={16} strokeWidth={1.6} aria-hidden className={className} />;
+    case "file_read":
+      return <FileText size={16} strokeWidth={1.6} aria-hidden className={className} />;
+    case "file_list":
+      return <FolderOpen size={16} strokeWidth={1.6} aria-hidden className={className} />;
+    default:
+      return <Wrench size={16} strokeWidth={1.6} aria-hidden className={className} />;
+  }
+}
+
+function positiveInt(record: Record<string, unknown>, key: string): number | undefined {
+  const value = record[key];
+  return typeof value === "number" && Number.isInteger(value) && value >= 1 ? value : undefined;
+}
+
+function renderReasonInlineCode(reason: string): ReactNode {
+  const parts: ReactNode[] = [];
+  let lastIndex = 0;
+  for (const match of reason.matchAll(INLINE_CODE_RE)) {
+    const start = match.index ?? 0;
+    if (start > lastIndex) {
+      parts.push(<Fragment key={`t-${lastIndex}`}>{reason.slice(lastIndex, start)}</Fragment>);
+    }
+    parts.push(
+      <code key={`c-${start}`} className="rounded-xs bg-surface-subtle px-1 font-mono text-fg">
+        {match[1]}
+      </code>,
+    );
+    lastIndex = start + match[0].length;
+  }
+  if (lastIndex === 0) return reason;
+  if (lastIndex < reason.length) {
+    parts.push(<Fragment key={`t-${lastIndex}`}>{reason.slice(lastIndex)}</Fragment>);
+  }
+  return parts;
+}
+
+type ApprovalDetailModel =
+  | { kind: "text"; text: string; compact: boolean }
+  | { kind: "write"; path: string; content: string }
+  | { kind: "edit"; path: string; replaceAll: boolean; oldString: string; newString: string };
+
+// 完整展示命令、路径与文件变更，严禁省略号截断以免隐藏危险参数（patterns.md 第 5 节）。
+function buildApprovalDetail(
+  toolName: string,
+  args: unknown,
+  workspaceRoot?: string | null,
+): ApprovalDetailModel {
   if (typeof args === "object" && args !== null && !Array.isArray(args)) {
     const record = args as Record<string, unknown>;
     if (toolName === "terminal_exec" && typeof record.command === "string") {
-      if (typeof record.cwd === "string" && record.cwd.length > 0) {
-        return `cwd: ${record.cwd}\n${record.command}`;
-      }
-      return record.command;
+      const text =
+        typeof record.cwd === "string" && record.cwd.length > 0
+          ? `cwd: ${record.cwd}\n${record.command}`
+          : record.command;
+      return { kind: "text", text, compact: !text.includes("\n") };
     }
     if (typeof record.path === "string" && record.path.length > 0) {
-      return record.path;
+      const rawPath = record.path;
+      if (toolName === "file_list") {
+        const displayPath =
+          rawPath === "."
+            ? workspaceRoot && workspaceRoot.trim().length > 0
+              ? workspaceRoot.trim()
+              : "工作区根目录 (.)"
+            : rawPath;
+        return { kind: "text", text: displayPath, compact: !displayPath.includes("\n") };
+      }
+      if (toolName === "file_read") {
+        const offset = positiveInt(record, "offset");
+        const limit = positiveInt(record, "limit");
+        if (offset !== undefined || limit !== undefined) {
+          const start = offset ?? DEFAULT_READ_OFFSET;
+          const end = start + Math.min(limit ?? DEFAULT_READ_LIMIT, MAX_READ_LIMIT) - 1;
+          const text = `${rawPath} · 第 ${start}–${end} 行`;
+          return { kind: "text", text, compact: !text.includes("\n") };
+        }
+        return { kind: "text", text: rawPath, compact: !rawPath.includes("\n") };
+      }
+      if (toolName === "file_write" && typeof record.content === "string" && record.content.length > 0) {
+        return { kind: "write", path: rawPath, content: record.content };
+      }
+      if (
+        toolName === "file_edit" &&
+        typeof record.old_string === "string" &&
+        typeof record.new_string === "string"
+      ) {
+        return {
+          kind: "edit",
+          path: rawPath,
+          replaceAll: record.replace_all === true,
+          oldString: record.old_string,
+          newString: record.new_string,
+        };
+      }
+      if (toolName === "file_edit" && record.replace_all === true) {
+        const text = `${rawPath} · 全部替换`;
+        return { kind: "text", text, compact: !text.includes("\n") };
+      }
+      return { kind: "text", text: rawPath, compact: !rawPath.includes("\n") };
     }
   }
   try {
-    return JSON.stringify(args, null, 2) ?? String(args);
+    const text = JSON.stringify(args, null, 2) ?? String(args);
+    return { kind: "text", text, compact: !text.includes("\n") };
   } catch {
-    return String(args);
+    const text = String(args);
+    return { kind: "text", text, compact: !text.includes("\n") };
   }
+}
+
+function renderApprovalDetail(detail: ApprovalDetailModel, high: boolean): ReactNode {
+  const surfaceClass = high ? "bg-warning-soft" : "bg-surface-subtle";
+  if (detail.kind === "text") {
+    return (
+      <pre
+        data-approval-detail
+        className={cn(
+          "mt-2.5 max-h-40 overflow-y-auto rounded-sm font-mono text-code break-all whitespace-pre-wrap text-fg",
+          detail.compact ? "px-3 py-2" : "px-3 py-2.5",
+          surfaceClass,
+        )}
+      >
+        <code>{detail.text}</code>
+      </pre>
+    );
+  }
+  if (detail.kind === "write") {
+    return (
+      <div
+        data-approval-detail
+        className={cn("mt-2.5 overflow-hidden rounded-sm font-mono text-code text-fg", surfaceClass)}
+      >
+        <div className="px-3 py-2 text-meta font-medium break-all text-fg">{detail.path}</div>
+        <pre className="max-h-40 overflow-y-auto border-t border-hairline px-3 py-2.5 break-all whitespace-pre-wrap text-fg">
+          <code>{detail.content}</code>
+        </pre>
+      </div>
+    );
+  }
+  const diff = diffLines(detail.oldString, detail.newString);
+  return (
+    <div
+      data-approval-detail
+      className={cn("mt-2.5 overflow-hidden rounded-sm font-mono text-code text-fg", surfaceClass)}
+    >
+      <div className="px-3 py-2 text-meta font-medium break-all text-fg">
+        {detail.replaceAll ? `${detail.path} · 全部替换` : detail.path}
+      </div>
+      {diff ? (
+        <pre className="max-h-40 overflow-y-auto border-t border-hairline px-3 py-2 break-all whitespace-pre-wrap">
+          {diff.map((line, index) => (
+            <span key={index} data-diff-line={line.kind} className={cn("block", DIFF_TONE[line.kind])}>
+              {DIFF_PREFIX[line.kind] + line.text}
+            </span>
+          ))}
+        </pre>
+      ) : (
+        <div className="max-h-40 overflow-y-auto border-t border-hairline px-3 py-2">
+          <p className="font-sans text-meta text-fg-secondary">原文</p>
+          <pre className="mt-1 break-all whitespace-pre-wrap text-fg-secondary">{detail.oldString}</pre>
+          <p className="mt-2 font-sans text-meta text-fg-secondary">新文</p>
+          <pre className="mt-1 break-all whitespace-pre-wrap text-fg">{detail.newString}</pre>
+        </div>
+      )}
+    </div>
+  );
 }
 
 function resolvedStatusText(item: ApprovalCardItem): string {
   if (item.status === "approved") {
-    return item.submittedDecision === "always" ? "已设为始终允许" : "已允许本次";
+    return item.submittedDecision === "always" ? "已在本会话始终允许" : "已允许本次";
   }
   if (item.status === "denied") {
     return item.resolvedReason ? `已拒绝：${item.resolvedReason}` : "已拒绝";
@@ -61,18 +243,27 @@ function resolvedStatusText(item: ApprovalCardItem): string {
   return "已中止";
 }
 
-// 正式流内审批卡（patterns.md 第 5 节）：
+// 正式流内审批卡（patterns.md 第 5 节、T-051）：
 // - 无左侧彩色竖条、无扩散阴影；默认焦点落“拒绝”；
-// - riskLevel === "high" 隐藏“始终允许”并切 bg-warning-soft 完整展示命令/路径；
+// - 常规审批采用中性工具图标与静谧灰阶，不贴“普通风险”标签，过滤引擎默认回退话术；
+// - riskLevel === "high" 启用琥珀警告图标与“高风险”标签、隐藏“本会话始终允许”并切 bg-warning-soft 完整展示；
 // - 收到 approval_resolved 或 run_finished（cancelled/failed）后即时收敛为不可交互态。
-export function ApprovalCard({ item, autoFocus = false, onResolve }: ApprovalCardProps) {
+export function ApprovalCard({
+  item,
+  workspaceRoot,
+  autoFocus = false,
+  onResolve,
+}: ApprovalCardProps) {
   const denyRef = useRef<HTMLButtonElement>(null);
   const focusedOnceRef = useRef(false);
   const titleId = useId();
   const high = item.riskLevel === "high";
   const interactive = item.status === "pending" || item.status === "submitting";
   const submitting = item.status === "submitting";
-  const detail = formatApprovalDetail(item.toolName, item.arguments);
+  const trimmedReason = item.reason.trim();
+  const showReason =
+    trimmedReason.length > 0 && (high || !DEFAULT_FALLBACK_REASON_RE.test(trimmedReason));
+  const detail = buildApprovalDetail(item.toolName, item.arguments, workspaceRoot);
 
   useEffect(() => {
     if (autoFocus && item.status === "pending") {
@@ -92,28 +283,23 @@ export function ApprovalCard({ item, autoFocus = false, onResolve }: ApprovalCar
       data-approval-status={item.status}
       data-approval-risk={item.riskLevel}
       aria-labelledby={titleId}
-      className="my-3 rounded-md border border-border-strong bg-surface-raised p-4"
+      className="my-2 rounded-md border border-border-strong bg-surface-raised px-3.5 py-3"
     >
       <div className="flex items-center gap-2">
-        <TriangleAlert size={16} strokeWidth={1.6} aria-hidden className="shrink-0 text-warning" />
+        <ApprovalHeaderIcon toolName={item.toolName} high={high} />
         <h3 id={titleId} className="min-w-0 flex-1 text-heading text-fg">
           {approvalTitle(item.toolName)}
         </h3>
-        <span className="shrink-0 text-meta text-warning">{high ? "高风险" : "普通风险"}</span>
+        {high && <span className="shrink-0 text-meta font-medium text-warning">高风险</span>}
       </div>
 
-      {item.reason.length > 0 && (
-        <p className="mt-1.5 break-words text-meta text-fg-secondary">{item.reason}</p>
+      {showReason && (
+        <p className="mt-1.5 break-words text-meta text-fg-secondary">
+          {renderReasonInlineCode(trimmedReason)}
+        </p>
       )}
 
-      <pre
-        className={cn(
-          "mt-3 max-h-40 overflow-y-auto rounded-sm p-3 font-mono text-code break-all whitespace-pre-wrap text-fg",
-          high ? "bg-warning-soft" : "bg-surface-subtle",
-        )}
-      >
-        <code>{detail}</code>
-      </pre>
+      {renderApprovalDetail(detail, high)}
 
       {item.error && (
         <div
@@ -125,36 +311,39 @@ export function ApprovalCard({ item, autoFocus = false, onResolve }: ApprovalCar
       )}
 
       {interactive ? (
-        <div className="mt-3 flex justify-end gap-2">
+        <div className="mt-3 flex flex-wrap items-center justify-between gap-2">
           {!high && (
             <Button
-              className="h-7 px-3"
+              className="-ml-2.5 h-7 px-2.5"
+              title="仅在当前会话与工作区内生效，关闭或切换会话后失效"
               disabled={submitting}
               onClick={() => onResolve(item, "always")}
             >
-              始终允许
+              本会话始终允许
             </Button>
           )}
-          <Button
-            ref={denyRef}
-            variant="outline"
-            className="h-7 px-3"
-            disabled={submitting}
-            onClick={() => onResolve(item, "deny")}
-          >
-            拒绝
-          </Button>
-          <Button
-            variant="ink"
-            className="h-7 px-3"
-            disabled={submitting}
-            onClick={() => onResolve(item, "once")}
-          >
-            仅本次允许
-          </Button>
+          <div className="ml-auto flex items-center gap-2">
+            <Button
+              ref={denyRef}
+              variant="outline"
+              className="h-7 px-3"
+              disabled={submitting}
+              onClick={() => onResolve(item, "deny")}
+            >
+              拒绝
+            </Button>
+            <Button
+              variant="ink"
+              className="h-7 px-3"
+              disabled={submitting}
+              onClick={() => onResolve(item, "once")}
+            >
+              仅本次允许
+            </Button>
+          </div>
         </div>
       ) : (
-        <p role="status" className="mt-3 text-right text-meta text-fg-secondary">
+        <p role="status" className="mt-2.5 text-right text-meta text-fg-secondary">
           {resolvedStatusText(item)}
         </p>
       )}

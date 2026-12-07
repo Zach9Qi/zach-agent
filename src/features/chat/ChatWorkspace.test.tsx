@@ -942,12 +942,18 @@ describe("ChatWorkspace 键盘交互、流式状态与安全渲染", () => {
     });
 
     expect(screen.getByRole("status")).toHaveTextContent("等待审批");
-    expect(
-      screen.getByRole("button", {
-        name: "第 1 步 claude-sonnet-4-5-20250929 等待审批 首字 320ms 80.0 tok/s ↑1.5k ↓80",
-      }),
-    ).toBeVisible();
+    const stepButton = screen.getByRole("button", {
+      name: "第 1 步 claude-sonnet-4-5-20250929 首字 320ms 80.0 tok/s ↑1.5k ↓80",
+    });
+    expect(stepButton).toBeVisible();
+    expect(stepButton).toHaveAttribute("aria-disabled", "true");
+    expect(stepButton.querySelector(".animate-breathe")).toBeNull();
     expect(screen.getByRole("button", { name: "拒绝" })).toHaveFocus();
+    // 审批挂起期间：输入舱切换提示占位符并将停止按钮退为描边态，突出审批卡唯一实心墨黑主动作。
+    expect(screen.getByLabelText("输入消息")).toHaveAttribute("placeholder", "请先处理上方审批请求");
+    const stopBtn = screen.getByRole("button", { name: "停止生成" });
+    expect(stopBtn).toHaveClass("border", "border-border-strong");
+    expect(stopBtn).not.toHaveClass("bg-ink");
   });
 
   it("T-040 流式无步骤与首字前阶段显示“等待模型响应”，存在 Anthropic liveUsage 仅显示上行无 ↓0", () => {
@@ -1080,7 +1086,7 @@ describe("ChatWorkspace 键盘交互、流式状态与安全渲染", () => {
     const turnFallbackCard = article.querySelector('[data-approval-card="tu-turn-fallback"]') as HTMLElement;
     expect(turnFallbackCard).not.toBeNull();
     expect(turnFallbackCard.closest("[data-step-timeline]")).toBeNull();
-    expect(within(turnFallbackCard).queryByRole("button", { name: "始终允许" })).toBeNull();
+    expect(within(turnFallbackCard).queryByRole("button", { name: "本会话始终允许" })).toBeNull();
 
     const orphanCard = document.querySelector('[data-approval-card="tu-orphan"]') as HTMLElement;
     expect(orphanCard).not.toBeNull();
@@ -1292,5 +1298,79 @@ describe("ChatWorkspace 键盘交互、流式状态与安全渲染", () => {
     });
 
     expect(screen.getByRole("button", { name: "回到底部（正在生成）" })).toBeVisible();
+  });
+
+  it("T-051 透传 workspaceRoot 还原 file_list 目录路径，并在审批收敛后恢复输入舱默认占位符与实心停止按钮", () => {
+    const step: ChatMessage = {
+      id: "a-ws",
+      role: "assistant",
+      content: "",
+      status: "streaming",
+      runId: "run-ws",
+      steps: [
+        {
+          id: "run-ws:step:0",
+          stepIndex: 0,
+          toolCalls: [
+            {
+              toolUseId: "tu-list",
+              toolName: "file_list",
+              arguments: { path: "." },
+              status: "running",
+            },
+          ],
+          status: "running",
+        },
+      ],
+    };
+    const pendingCard: ApprovalCardItem = {
+      sessionId: "sess-1",
+      runId: "run-ws",
+      stepIndex: 0,
+      toolUseId: "tu-list",
+      toolName: "file_list",
+      arguments: { path: "." },
+      reason: "工具 `file_list` 未命中任何放行规则，按默认策略需人工审批",
+      riskLevel: "medium",
+      status: "pending",
+    };
+
+    const { rerender } = renderWorkspace({
+      isStreaming: true,
+      workspaceRoot: "C:\\work\\zach-agent",
+      messages: [{ id: "u-ws", role: "user", content: "看看根目录" }, step],
+      approvals: [pendingCard],
+    });
+
+    const card = screen.getByRole("group", { name: "请求列出目录" });
+    expect(card.querySelector("pre")).toHaveTextContent("C:\\work\\zach-agent");
+    expect(within(card).queryByText(/未命中任何放行规则/)).toBeNull();
+    expect(screen.getByLabelText("输入消息")).toHaveAttribute("placeholder", "请先处理上方审批请求");
+    expect(screen.getByRole("button", { name: "停止生成" })).not.toHaveClass("bg-ink");
+
+    rerender(
+      <ChatWorkspace
+        isDesktop
+        runtimeStatus={readyStatus}
+        runtimeLoading={false}
+        runtimeError={null}
+        workspaceRoot="C:\\work\\zach-agent"
+        messages={[{ id: "u-ws", role: "user", content: "看看根目录" }, step]}
+        approvals={[{ ...pendingCard, status: "approved", submittedDecision: "once" }]}
+        draft=""
+        isStreaming
+        chatError={null}
+        onDraftChange={vi.fn()}
+        onSend={vi.fn()}
+        onStop={vi.fn()}
+        onOpenSettings={vi.fn()}
+      />,
+    );
+
+    expect(screen.getByLabelText("输入消息")).toHaveAttribute(
+      "placeholder",
+      "输入消息，Enter 发送，Shift+Enter 换行",
+    );
+    expect(screen.getByRole("button", { name: "停止生成" })).toHaveClass("bg-ink");
   });
 });
