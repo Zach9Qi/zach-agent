@@ -1,4 +1,4 @@
-// 与 src-tauri/src/dto/provider.rs（serde camelCase）及 ADR-0013 / ADR-0014 对齐的 Provider 与运行时状态 IPC DTO。
+// 与 src-tauri/src/dto/provider.rs（serde camelCase）及 ADR-0013 / ADR-0014 / ADR-0021 对齐的 Provider 与运行时状态 IPC DTO。
 
 import type { Platform } from "./ipc-common";
 
@@ -6,6 +6,27 @@ export type ProtocolKind =
   | "anthropic_messages"
   | "openai_chat_completions"
   | "openai_responses";
+
+export type ProviderPresetId =
+  | "anthropic"
+  | "openai"
+  | "deepseek"
+  | "openrouter"
+  | "moonshot"
+  | "zhipu"
+  | "dashscope"
+  | "custom";
+
+export type BuiltInProviderPresetId = Exclude<ProviderPresetId, "custom">;
+
+export interface ProviderPresetDto {
+  id: BuiltInProviderPresetId;
+  name: string;
+  protocol: ProtocolKind;
+  baseUrl: string;
+  supportsModelListing: boolean;
+  defaultModels: string[];
+}
 
 export type ReasoningEffort =
   | "none"
@@ -18,32 +39,26 @@ export type ReasoningEffort =
 
 export type AuthMode = "api_key" | "bearer";
 
-export interface AnthropicProfileOptionsDto {
-  authMode: AuthMode;
-  maxOutputTokens?: number | null;
-}
-
-export type OpenAiSystemRole = "developer" | "system";
-
-export type OpenAiMaxTokensParam = "max_completion_tokens" | "max_tokens";
-
-export interface OpenAiChatProfileOptionsDto {
-  systemRole: OpenAiSystemRole;
-  maxTokensParam: OpenAiMaxTokensParam;
-  includeUsage: boolean;
+export interface CustomConnectionDto {
+  protocol: ProtocolKind;
+  baseUrl: string;
+  authMode?: AuthMode;
+  includeUsage?: boolean;
 }
 
 export interface ProviderProfileDto {
   id: string;
   name: string;
+  preset: ProviderPresetId;
   protocol: ProtocolKind;
   baseUrl: string;
-  anthropic?: AnthropicProfileOptionsDto;
-  openaiChat?: OpenAiChatProfileOptionsDto;
+  custom?: CustomConnectionDto;
+  maxOutputTokens: number | null;
   syncedModels: string[];
   customModels: string[];
   reasoningEfforts: Record<string, ReasoningEffort>;
   supportedReasoningEfforts: ReasoningEffort[];
+  supportsModelListing: boolean;
   apiKeyConfigured: boolean;
 }
 
@@ -53,15 +68,15 @@ export interface RuntimeStatusDto {
   activeModel: string | null;
   maxSteps: number | null;
   profiles: ProviderProfileDto[];
+  providerPresets: ProviderPresetDto[];
 }
 
 export interface SaveProviderProfileInput {
   id: string;
   name: string;
-  protocol: ProtocolKind;
-  baseUrl: string;
-  anthropic?: AnthropicProfileOptionsDto;
-  openaiChat?: OpenAiChatProfileOptionsDto;
+  preset: ProviderPresetId;
+  custom?: CustomConnectionDto;
+  maxOutputTokens?: number | null;
   syncedModels: string[];
   customModels: string[];
   apiKey?: string | null;
@@ -91,9 +106,8 @@ export interface SetMaxStepsInput {
 
 export interface SyncProviderModelsInput {
   profileId?: string | null;
-  protocol: ProtocolKind;
-  baseUrl: string;
-  anthropic?: AnthropicProfileOptionsDto;
+  preset: ProviderPresetId;
+  custom?: CustomConnectionDto;
   apiKey?: string | null;
 }
 

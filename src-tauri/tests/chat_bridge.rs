@@ -21,13 +21,15 @@ use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::net::{TcpListener, TcpStream};
 use tokio::sync::Notify;
 use zach_agent_lib::{
-    AnthropicProfileOptionsDto, AuthModeDto, CancelRunInput, ChatMessageRoleDto, ChatRuntime,
-    ChatStreamEnvelope, ChatStreamEvent, DATABASE_FILENAME, DEFAULT_MODEL, DEFAULT_PROFILE_ID,
+    AuthModeDto, CancelRunInput, ChatMessageRoleDto, ChatRuntime, ChatStreamEnvelope,
+    ChatStreamEvent, CustomConnectionDto, DATABASE_FILENAME, DEFAULT_MODEL, DEFAULT_PROFILE_ID,
     DEFAULT_PROFILE_NAME, InMemoryStorage, IpcErrorCode, KeychainCredentialStore, KeychainDriver,
-    PlatformDto, ProtocolKindDto, ProviderStoreConfig, RenameSessionInput, RunFinishedOutcomeDto,
-    SaveProviderProfileInput, SendMessageInput, SessionIdInput, ToolCallStatusDto,
-    ToolResultContentDto, TraceStepStatusDto, profile_credential_key,
+    PlatformDto, ProtocolKindDto, ProviderPresetIdDto, ProviderStoreConfig, RenameSessionInput,
+    RunFinishedOutcomeDto, SaveProviderProfileInput, SendMessageInput, SessionIdInput,
+    ToolCallStatusDto, ToolResultContentDto, TraceStepStatusDto, profile_credential_key,
 };
+
+const TEST_CUSTOM_PROFILE_ID: &str = "anthropic-mock";
 
 fn anthropic_profile_input(
     model: &str,
@@ -37,15 +39,16 @@ fn anthropic_profile_input(
     clear_api_key: bool,
 ) -> SaveProviderProfileInput {
     SaveProviderProfileInput {
-        id: DEFAULT_PROFILE_ID.to_owned(),
+        id: TEST_CUSTOM_PROFILE_ID.to_owned(),
         name: DEFAULT_PROFILE_NAME.to_owned(),
-        protocol: ProtocolKindDto::AnthropicMessages,
-        base_url: base_url.into(),
-        anthropic: Some(AnthropicProfileOptionsDto {
-            auth_mode,
-            max_output_tokens: None,
+        preset: ProviderPresetIdDto::Custom,
+        custom: Some(CustomConnectionDto {
+            protocol: ProtocolKindDto::AnthropicMessages,
+            base_url: base_url.into(),
+            auth_mode: Some(auth_mode),
+            include_usage: None,
         }),
-        openai_chat: None,
+        max_output_tokens: None,
         synced_models: Vec::new(),
         custom_models: vec![model.to_owned()],
         api_key,
@@ -454,19 +457,17 @@ async fn first_run_status_returns_platform_defaults_and_unconfigured_key() {
     assert_eq!(status.profiles.len(), 1);
     let default_profile = &status.profiles[0];
     assert_eq!(default_profile.id, DEFAULT_PROFILE_ID);
+    assert_eq!(default_profile.preset, ProviderPresetIdDto::Anthropic);
     assert_eq!(default_profile.protocol, ProtocolKindDto::AnthropicMessages);
     assert_eq!(
         default_profile.base_url,
         provider_anthropic::DEFAULT_BASE_URL
     );
-    assert_eq!(
-        default_profile.anthropic,
-        Some(AnthropicProfileOptionsDto {
-            auth_mode: AuthModeDto::ApiKey,
-            max_output_tokens: None,
-        })
-    );
+    assert!(default_profile.custom.is_none());
+    assert_eq!(default_profile.max_output_tokens, None);
+    assert!(default_profile.supports_model_listing);
     assert!(!default_profile.api_key_configured);
+    assert_eq!(status.provider_presets.len(), 7);
 
     let json_text = serde_json::to_string(&status).unwrap();
     assert!(!json_text.contains("apiKey\""));
@@ -490,20 +491,28 @@ async fn save_provider_profile_persists_atomically_without_secrets_and_supports_
     assert!(debug_text.contains("[REDACTED]"));
 
     let saved = runtime.save_provider_profile(input).await.unwrap();
-    assert_eq!(saved.active_profile_id.as_deref(), Some(DEFAULT_PROFILE_ID));
-    assert_eq!(saved.active_model.as_deref(), Some("claude-opus-4-1"));
     assert_eq!(
-        saved.profiles[0].base_url,
-        "https://gateway.example.com/anthropic"
+        saved.active_profile_id.as_deref(),
+        Some(TEST_CUSTOM_PROFILE_ID)
     );
+    assert_eq!(saved.active_model.as_deref(), Some("claude-opus-4-1"));
+    let saved_mock = saved
+        .profiles
+        .iter()
+        .find(|p| p.id == TEST_CUSTOM_PROFILE_ID)
+        .expect("应包含已保存的自定义配置");
+    assert_eq!(saved_mock.preset, ProviderPresetIdDto::Custom);
+    assert_eq!(saved_mock.base_url, "https://gateway.example.com/anthropic");
     assert_eq!(
-        saved.profiles[0].anthropic,
-        Some(AnthropicProfileOptionsDto {
-            auth_mode: AuthModeDto::Bearer,
-            max_output_tokens: None,
+        saved_mock.custom,
+        Some(CustomConnectionDto {
+            protocol: ProtocolKindDto::AnthropicMessages,
+            base_url: "https://gateway.example.com/anthropic".into(),
+            auth_mode: Some(AuthModeDto::Bearer),
+            include_usage: None,
         })
     );
-    assert!(saved.profiles[0].api_key_configured);
+    assert!(saved_mock.api_key_configured);
 
     // 验证磁盘文件存在、无密钥明文、不含 maxSteps、父目录无残留临时文件
     let disk_text = std::fs::read_to_string(tmp.providers_path()).expect("应写入 providers.json");
@@ -533,14 +542,21 @@ async fn save_provider_profile_persists_atomically_without_secrets_and_supports_
         reloaded_status.active_model.as_deref(),
         Some("claude-opus-4-1")
     );
+    let reloaded_mock = reloaded_status
+        .profiles
+        .iter()
+        .find(|p| p.id == TEST_CUSTOM_PROFILE_ID)
+        .unwrap();
     assert_eq!(
-        reloaded_status.profiles[0].anthropic,
-        Some(AnthropicProfileOptionsDto {
-            auth_mode: AuthModeDto::Bearer,
-            max_output_tokens: None,
+        reloaded_mock.custom,
+        Some(CustomConnectionDto {
+            protocol: ProtocolKindDto::AnthropicMessages,
+            base_url: "https://gateway.example.com/anthropic".into(),
+            auth_mode: Some(AuthModeDto::Bearer),
+            include_usage: None,
         })
     );
-    assert!(reloaded_status.profiles[0].api_key_configured);
+    assert!(reloaded_mock.api_key_configured);
 
     // 仅改 model 且省略 apiKey 时保留既有密钥
     let updated = runtime
@@ -554,8 +570,15 @@ async fn save_provider_profile_persists_atomically_without_secrets_and_supports_
         .await
         .unwrap();
     assert_eq!(updated.active_model.as_deref(), Some("claude-sonnet-4-5"));
-    assert!(updated.profiles[0].api_key_configured);
-    let cred_key = profile_credential_key(DEFAULT_PROFILE_ID);
+    assert!(
+        updated
+            .profiles
+            .iter()
+            .find(|p| p.id == TEST_CUSTOM_PROFILE_ID)
+            .unwrap()
+            .api_key_configured
+    );
+    let cred_key = profile_credential_key(TEST_CUSTOM_PROFILE_ID);
     assert_eq!(
         driver
             .get_password("zach-agent-bridge-test", &cred_key)
@@ -574,7 +597,14 @@ async fn save_provider_profile_persists_atomically_without_secrets_and_supports_
         ))
         .await
         .unwrap();
-    assert!(!cleared.profiles[0].api_key_configured);
+    assert!(
+        !cleared
+            .profiles
+            .iter()
+            .find(|p| p.id == TEST_CUSTOM_PROFILE_ID)
+            .unwrap()
+            .api_key_configured
+    );
     assert!(matches!(
         driver.get_password("zach-agent-bridge-test", &cred_key),
         Err(keyring::Error::NoEntry)
@@ -712,7 +742,7 @@ async fn save_provider_profile_rejects_invalid_inputs_without_side_effects() {
         driver
             .get_password(
                 "zach-agent-bridge-test",
-                &profile_credential_key(DEFAULT_PROFILE_ID)
+                &profile_credential_key(TEST_CUSTOM_PROFILE_ID)
             )
             .unwrap(),
         "sk-ant-baseline-1"
@@ -935,7 +965,7 @@ async fn send_message_streams_ordered_events_isolates_thinking_opaque_and_allows
         "第 2 轮必须回传 redacted_thinking 块：{assistant_blocks:?}"
     );
 
-    // 切换为 Bearer 模式后应发送 Authorization: Bearer 头而非 x-api-key
+    // 切换为 Bearer 模式指向新本地端口时须显式传新 apiKey，应发送 Authorization: Bearer 头而非 x-api-key
     let (bearer_url, bearer_recorded) =
         spawn_mock_server(vec![MockResponse::Sse(sse_text_turn("bearer ok"))]).await;
     runtime
@@ -943,7 +973,7 @@ async fn send_message_streams_ordered_events_isolates_thinking_opaque_and_allows
             DEFAULT_MODEL,
             bearer_url,
             AuthModeDto::Bearer,
-            None,
+            Some(SecretString::new("sk-ant-valid-key-001")),
             false,
         ))
         .await
@@ -1828,13 +1858,9 @@ async fn corrupt_providers_json_falls_back_to_defaults_and_subsequent_save_recov
         status.profiles[0].base_url,
         provider_anthropic::DEFAULT_BASE_URL
     );
-    assert_eq!(
-        status.profiles[0].anthropic,
-        Some(AnthropicProfileOptionsDto {
-            auth_mode: AuthModeDto::ApiKey,
-            max_output_tokens: None,
-        })
-    );
+    assert_eq!(status.profiles[0].preset, ProviderPresetIdDto::Anthropic);
+    assert!(status.profiles[0].custom.is_none());
+    assert_eq!(status.profiles[0].max_output_tokens, None);
 
     // 2. 旧单配置格式或语法合法但语义非法（file:// URL、凭据内嵌、悬空 activeProfileId）均回退默认值
     for invalid_json in [

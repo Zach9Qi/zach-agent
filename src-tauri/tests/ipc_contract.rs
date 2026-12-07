@@ -23,22 +23,22 @@ use tauri::webview::InvokeRequest;
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::net::TcpListener;
 use zach_agent_lib::{
-    AnthropicProfileOptionsDto, ApprovalDecisionDto, ApprovalRiskLevelDto, AuthModeDto,
-    BuiltinToolDefaultsDto, BuiltinToolPolicyActionDto, CancelRunAck, CancelRunInput,
-    ChatMessageDto, ChatMessageRoleDto, ChatRuntime, ChatStreamEnvelope, ChatStreamEvent,
-    CustomPolicyRuleDto, DEFAULT_DENIED_PATH_PATTERNS, DEFAULT_MODEL, DEFAULT_PROFILE_ID,
-    DEFAULT_PROFILE_NAME, DeleteProviderProfileInput, DeleteSessionAck, IpcError, IpcErrorCode,
-    KeychainCredentialStore, KeychainDriver, LiveModelProgressTracker, OpenAiChatProfileOptionsDto,
-    OpenAiMaxTokensParamDto, OpenAiSystemRoleDto, PartialUsageDto, PlatformDto,
-    PolicyEffectKindDto, ProtocolKindDto, ProviderProfileDto, ReasoningEffortDto,
-    RenameSessionInput, ResolveApprovalAck, ResolveApprovalInput, RunFinishedOutcomeDto,
-    RuntimeStatusDto, SaveProviderProfileInput, SaveSecurityPolicyInput, SecurityPolicyDto,
-    SendMessageInput, SessionDetailDto, SessionIdInput, SessionSummaryDto, SetActiveModelInput,
-    SetMaxStepsInput, SetModelReasoningEffortInput, SetSessionWorkspaceInput, StartRunAck,
-    StopReasonDto, SyncProviderModelsInput, SyncProviderModelsResult, TokenUsageDto,
+    ApprovalDecisionDto, ApprovalRiskLevelDto, AuthModeDto, BuiltinToolDefaultsDto,
+    BuiltinToolPolicyActionDto, CancelRunAck, CancelRunInput, ChatMessageDto, ChatMessageRoleDto,
+    ChatRuntime, ChatStreamEnvelope, ChatStreamEvent, CustomConnectionDto, CustomPolicyRuleDto,
+    DEFAULT_DENIED_PATH_PATTERNS, DEFAULT_MODEL, DEFAULT_PROFILE_ID, DEFAULT_PROFILE_NAME,
+    DeleteProviderProfileInput, DeleteSessionAck, IpcError, IpcErrorCode, KeychainCredentialStore,
+    KeychainDriver, LiveModelProgressTracker, PartialUsageDto, PlatformDto, PolicyEffectKindDto,
+    ProtocolKindDto, ProviderPresetDto, ProviderPresetIdDto, ProviderProfileDto,
+    ReasoningEffortDto, RenameSessionInput, ResolveApprovalAck, ResolveApprovalInput,
+    RunFinishedOutcomeDto, RuntimeStatusDto, SaveProviderProfileInput, SaveSecurityPolicyInput,
+    SecurityPolicyDto, SendMessageInput, SessionDetailDto, SessionIdInput, SessionSummaryDto,
+    SetActiveModelInput, SetMaxStepsInput, SetModelReasoningEffortInput, SetSessionWorkspaceInput,
+    StartRunAck, StopReasonDto, SyncProviderModelsInput, SyncProviderModelsResult, TokenUsageDto,
     ToolCallStatusDto, ToolOutputChannelDto, ToolOutputDto, ToolOutputLineRedactor,
     ToolResultContentDto, TraceStepDto, TraceStepStatusDto, WorkspaceBoundaryDto,
-    configure_builder, project_agent_event, project_session_detail, to_ipc_error,
+    configure_builder, list_provider_preset_dtos, project_agent_event, project_session_detail,
+    to_ipc_error,
 };
 
 #[derive(Default)]
@@ -156,13 +156,11 @@ fn runtime_status_dto_serializes_with_exact_camel_case_keys_and_no_secret_fields
         profiles: vec![ProviderProfileDto {
             id: DEFAULT_PROFILE_ID.to_owned(),
             name: DEFAULT_PROFILE_NAME.to_owned(),
+            preset: ProviderPresetIdDto::Anthropic,
             protocol: ProtocolKindDto::AnthropicMessages,
             base_url: provider_anthropic::DEFAULT_BASE_URL.to_owned(),
-            anthropic: Some(AnthropicProfileOptionsDto {
-                auth_mode: AuthModeDto::ApiKey,
-                max_output_tokens: None,
-            }),
-            openai_chat: None,
+            custom: None,
+            max_output_tokens: None,
             synced_models: Vec::new(),
             custom_models: vec![DEFAULT_MODEL.to_owned()],
             reasoning_efforts: BTreeMap::new(),
@@ -173,8 +171,10 @@ fn runtime_status_dto_serializes_with_exact_camel_case_keys_and_no_secret_fields
                 ReasoningEffortDto::XHigh,
                 ReasoningEffortDto::Max,
             ],
+            supports_model_listing: true,
             api_key_configured: false,
         }],
+        provider_presets: list_provider_preset_dtos(),
         max_steps: None,
     };
     let val = serde_json::to_value(&dto).unwrap();
@@ -185,7 +185,8 @@ fn runtime_status_dto_serializes_with_exact_camel_case_keys_and_no_secret_fields
             "activeProfileId",
             "maxSteps",
             "platform",
-            "profiles"
+            "profiles",
+            "providerPresets",
         ]
     );
     assert_eq!(val["activeProfileId"], DEFAULT_PROFILE_ID);
@@ -199,27 +200,44 @@ fn runtime_status_dto_serializes_with_exact_camel_case_keys_and_no_secret_fields
     assert_eq!(
         sorted_keys(profile_val),
         [
-            "anthropic",
             "apiKeyConfigured",
             "baseUrl",
             "customModels",
             "id",
+            "maxOutputTokens",
             "name",
+            "preset",
             "protocol",
             "reasoningEfforts",
             "supportedReasoningEfforts",
+            "supportsModelListing",
             "syncedModels",
         ]
     );
+    assert_eq!(profile_val["preset"], "anthropic");
     assert_eq!(profile_val["protocol"], "anthropic_messages");
-    assert_eq!(profile_val["anthropic"]["authMode"], "api_key");
-    assert_eq!(profile_val["anthropic"]["maxOutputTokens"], Value::Null);
+    assert_eq!(profile_val["maxOutputTokens"], Value::Null);
+    assert_eq!(profile_val["supportsModelListing"], true);
     assert_eq!(profile_val["reasoningEfforts"], json!({}));
     assert_eq!(
         profile_val["supportedReasoningEfforts"],
         json!(["low", "medium", "high", "xhigh", "max"])
     );
     assert_eq!(profile_val["apiKeyConfigured"], false);
+
+    let presets = val["providerPresets"].as_array().expect("应为预设数组");
+    assert_eq!(presets.len(), 7);
+    assert_eq!(
+        sorted_keys(&presets[0]),
+        [
+            "baseUrl",
+            "defaultModels",
+            "id",
+            "name",
+            "protocol",
+            "supportsModelListing",
+        ]
+    );
 
     let bearer_val = serde_json::to_value(AuthModeDto::Bearer).unwrap();
     assert_eq!(bearer_val, "bearer");
@@ -237,9 +255,13 @@ fn save_provider_profile_and_sync_inputs_enforce_camel_case_deny_unknown_fields_
     let parsed: SaveProviderProfileInput = serde_json::from_value(json!({
         "id": "ant-relay",
         "name": "Anthropic 中转",
-        "protocol": "anthropic_messages",
-        "baseUrl": "https://api.anthropic.com",
-        "anthropic": { "authMode": "bearer" },
+        "preset": "custom",
+        "custom": {
+            "protocol": "anthropic_messages",
+            "baseUrl": "https://relay.example.com",
+            "authMode": "bearer"
+        },
+        "maxOutputTokens": 4096,
         "syncedModels": ["claude-sonnet-4-5"],
         "customModels": ["claude-opus-4-1"],
         "apiKey": "sk-ant-secret-debug-check-999",
@@ -249,15 +271,17 @@ fn save_provider_profile_and_sync_inputs_enforce_camel_case_deny_unknown_fields_
     }))
     .expect("合法 SaveProviderProfileInput 应反序列化成功");
     assert_eq!(parsed.id, "ant-relay");
-    assert_eq!(parsed.protocol, ProtocolKindDto::AnthropicMessages);
-    assert_eq!(parsed.base_url, "https://api.anthropic.com");
+    assert_eq!(parsed.preset, ProviderPresetIdDto::Custom);
     assert_eq!(
-        parsed.anthropic,
-        Some(AnthropicProfileOptionsDto {
-            auth_mode: AuthModeDto::Bearer,
-            max_output_tokens: None,
+        parsed.custom,
+        Some(CustomConnectionDto {
+            protocol: ProtocolKindDto::AnthropicMessages,
+            base_url: "https://relay.example.com".into(),
+            auth_mode: Some(AuthModeDto::Bearer),
+            include_usage: None,
         })
     );
+    assert_eq!(parsed.max_output_tokens, Some(4096));
     assert!(!parsed.clear_api_key);
     assert_eq!(
         parsed.api_key.as_ref().map(SecretString::expose),
@@ -278,50 +302,114 @@ fn save_provider_profile_and_sync_inputs_enforce_camel_case_deny_unknown_fields_
     let omitted: SaveProviderProfileInput = serde_json::from_value(json!({
         "id": "p1",
         "name": "P1",
-        "protocol": "openai_responses",
-        "baseUrl": "https://api.openai.com"
+        "preset": "openai"
     }))
     .unwrap();
     assert!(omitted.api_key.is_none());
     assert!(!omitted.clear_api_key);
+    assert!(omitted.custom.is_none());
 
     let null_key: SaveProviderProfileInput = serde_json::from_value(json!({
         "id": "p1",
         "name": "P1",
-        "protocol": "anthropic_messages",
-        "baseUrl": "https://api.anthropic.com",
+        "preset": "anthropic",
         "apiKey": null
     }))
     .unwrap();
     assert!(null_key.api_key.is_none());
 
-    // 未知字段必须被 deny_unknown_fields 拒绝
-    assert!(
-        serde_json::from_value::<SaveProviderProfileInput>(json!({
+    // 已删除旧字段与未知字段必须被 deny_unknown_fields 拒绝
+    for rejected_save in [
+        json!({ "id": "p1", "name": "P1", "preset": "anthropic", "extraField": true }),
+        json!({ "id": "p1", "name": "P1", "preset": "anthropic", "protocol": "anthropic_messages" }),
+        json!({ "id": "p1", "name": "P1", "preset": "anthropic", "baseUrl": "https://api.anthropic.com" }),
+        json!({ "id": "p1", "name": "P1", "preset": "anthropic", "anthropic": { "authMode": "api_key" } }),
+        json!({ "id": "p1", "name": "P1", "preset": "deepseek", "openaiChat": { "includeUsage": true } }),
+        json!({ "id": "p1", "name": "P1", "preset": "deepseek", "systemRole": "system" }),
+        json!({ "id": "p1", "name": "P1", "preset": "deepseek", "maxTokensParam": "max_tokens" }),
+        json!({
             "id": "p1",
             "name": "P1",
-            "protocol": "anthropic_messages",
-            "baseUrl": "https://api.anthropic.com",
-            "extraField": true
-        }))
-        .is_err(),
-        "SaveProviderProfileInput 未知字段必须被拒绝"
-    );
+            "preset": "custom",
+            "custom": {
+                "protocol": "openai_chat_completions",
+                "baseUrl": "https://relay.example.com",
+                "systemRole": "system"
+            }
+        }),
+        json!({
+            "id": "p1",
+            "name": "P1",
+            "preset": "custom",
+            "custom": {
+                "protocol": "openai_chat_completions",
+                "baseUrl": "https://relay.example.com",
+                "maxTokensParam": "max_tokens"
+            }
+        }),
+    ] {
+        assert!(
+            serde_json::from_value::<SaveProviderProfileInput>(rejected_save.clone()).is_err(),
+            "SaveProviderProfileInput 必须拒绝已删除/未知字段：{rejected_save}"
+        );
+    }
 
     let sync_input: SyncProviderModelsInput = serde_json::from_value(json!({
-        "protocol": "openai_chat_completions",
-        "baseUrl": "https://api.openai.com",
+        "preset": "custom",
+        "custom": {
+            "protocol": "openai_chat_completions",
+            "baseUrl": "https://relay.example.com"
+        },
         "apiKey": "sk-sync-secret-check-888"
     }))
     .unwrap();
     let sync_debug = format!("{sync_input:?}");
     assert!(!sync_debug.contains("sk-sync-secret-check-888"));
     assert!(sync_debug.contains("[REDACTED]"));
+
+    for rejected_sync in [
+        json!({ "preset": "anthropic", "unknown": 1 }),
+        json!({ "preset": "anthropic", "protocol": "anthropic_messages" }),
+        json!({ "preset": "anthropic", "baseUrl": "https://api.anthropic.com" }),
+        json!({ "preset": "anthropic", "anthropic": { "authMode": "api_key" } }),
+        json!({ "preset": "deepseek", "openaiChat": { "includeUsage": true } }),
+        json!({ "preset": "deepseek", "systemRole": "system" }),
+        json!({ "preset": "deepseek", "maxTokensParam": "max_tokens" }),
+    ] {
+        assert!(
+            serde_json::from_value::<SyncProviderModelsInput>(rejected_sync.clone()).is_err(),
+            "SyncProviderModelsInput 必须拒绝已删除/未知字段：{rejected_sync}"
+        );
+    }
+
+    // ProviderPresetDto 与 ProviderProfileDto 同样拒绝未知与已删除字段
     assert!(
-        serde_json::from_value::<SyncProviderModelsInput>(json!({
-            "protocol": "openai_chat_completions",
-            "baseUrl": "https://api.openai.com",
-            "unknown": 1
+        serde_json::from_value::<ProviderPresetDto>(json!({
+            "id": "anthropic",
+            "name": "Anthropic",
+            "protocol": "anthropic_messages",
+            "baseUrl": "https://api.anthropic.com",
+            "supportsModelListing": true,
+            "defaultModels": [],
+            "extra": 1
+        }))
+        .is_err()
+    );
+    assert!(
+        serde_json::from_value::<ProviderProfileDto>(json!({
+            "id": "ant-main",
+            "name": "Anthropic",
+            "preset": "anthropic",
+            "protocol": "anthropic_messages",
+            "baseUrl": "https://api.anthropic.com",
+            "anthropic": { "authMode": "api_key" },
+            "maxOutputTokens": null,
+            "syncedModels": [],
+            "customModels": [],
+            "reasoningEfforts": {},
+            "supportedReasoningEfforts": ["high"],
+            "supportsModelListing": true,
+            "apiKeyConfigured": false
         }))
         .is_err()
     );
@@ -865,7 +953,7 @@ fn acl_allows_all_nine_commands_from_main_local_origin() {
         assert_eq!(status_json["activeModel"], DEFAULT_MODEL);
         assert_eq!(status_json["profiles"][0]["apiKeyConfigured"], false);
 
-        // 3. save_provider_profile (使用 { input } 键名)
+        // 3. save_provider_profile (新建自定义配置指向本地 mock 并激活，使用 { input } 键名)
         let save_res = tauri::test::get_ipc_response(
             &main_window,
             make_invoke(
@@ -873,11 +961,14 @@ fn acl_allows_all_nine_commands_from_main_local_origin() {
                 local_origin(),
                 json!({
                     "input": {
-                        "id": DEFAULT_PROFILE_ID,
+                        "id": "acl-mock",
                         "name": DEFAULT_PROFILE_NAME,
-                        "protocol": "anthropic_messages",
-                        "baseUrl": base_url,
-                        "anthropic": { "authMode": "api_key" },
+                        "preset": "custom",
+                        "custom": {
+                            "protocol": "anthropic_messages",
+                            "baseUrl": base_url,
+                            "authMode": "api_key"
+                        },
                         "syncedModels": [],
                         "customModels": ["claude-sonnet-4-5"],
                         "apiKey": "sk-ant-acl-test-123456",
@@ -891,7 +982,13 @@ fn acl_allows_all_nine_commands_from_main_local_origin() {
         let saved_json: Value = save_res
             .deserialize()
             .expect("反序列化 save_provider_profile 返回失败");
-        assert_eq!(saved_json["profiles"][0]["apiKeyConfigured"], true);
+        let saved_mock = saved_json["profiles"]
+            .as_array()
+            .expect("profiles 应为数组")
+            .iter()
+            .find(|p| p["id"] == "acl-mock")
+            .expect("应包含新建的 acl-mock 配置");
+        assert_eq!(saved_mock["apiKeyConfigured"], true);
 
         // 3b. set_active_model (使用 { input } 键名)
         let active_res = tauri::test::get_ipc_response(
@@ -901,7 +998,7 @@ fn acl_allows_all_nine_commands_from_main_local_origin() {
                 local_origin(),
                 json!({
                     "input": {
-                        "profileId": DEFAULT_PROFILE_ID,
+                        "profileId": "acl-mock",
                         "model": "claude-sonnet-4-5"
                     }
                 }),
@@ -921,7 +1018,7 @@ fn acl_allows_all_nine_commands_from_main_local_origin() {
                 local_origin(),
                 json!({
                     "input": {
-                        "profileId": DEFAULT_PROFILE_ID,
+                        "profileId": "acl-mock",
                         "model": "claude-sonnet-4-5",
                         "effort": "high"
                     }
@@ -933,7 +1030,11 @@ fn acl_allows_all_nine_commands_from_main_local_origin() {
             .deserialize()
             .expect("反序列化 set_model_reasoning_effort 返回失败");
         assert_eq!(
-            effort_dto.profiles[0]
+            effort_dto
+                .profiles
+                .iter()
+                .find(|p| p.id == "acl-mock")
+                .expect("应包含 acl-mock")
                 .reasoning_efforts
                 .get("claude-sonnet-4-5"),
             Some(&ReasoningEffortDto::High)
@@ -975,8 +1076,7 @@ fn acl_allows_all_nine_commands_from_main_local_origin() {
                 local_origin(),
                 json!({
                     "input": {
-                        "protocol": "anthropic_messages",
-                        "baseUrl": "https://api.anthropic.com",
+                        "preset": "anthropic",
                         "apiKey": ""
                     }
                 }),
@@ -1215,8 +1315,7 @@ fn acl_rejects_non_main_window_remote_origin_and_undeclared_event_listen() {
                     "input": {
                         "id": "ant-1",
                         "name": "Anthropic",
-                        "protocol": "anthropic_messages",
-                        "baseUrl": "https://api.anthropic.com"
+                        "preset": "anthropic"
                     }
                 }),
             ),
@@ -1237,8 +1336,7 @@ fn acl_rejects_non_main_window_remote_origin_and_undeclared_event_listen() {
                 "sync_provider_models",
                 json!({
                     "input": {
-                        "protocol": "anthropic_messages",
-                        "baseUrl": "https://api.anthropic.com"
+                        "preset": "anthropic"
                     }
                 }),
             ),
@@ -3376,17 +3474,16 @@ fn multi_profile_and_security_policy_dtos_align_with_golden_fixture() {
         active_profile_id: Some("ant-main".into()),
         active_model: Some("claude-sonnet-4-5".into()),
         max_steps: Some(32),
+        provider_presets: list_provider_preset_dtos(),
         profiles: vec![
             ProviderProfileDto {
                 id: "ant-main".into(),
                 name: "Anthropic 主账号".into(),
+                preset: ProviderPresetIdDto::Anthropic,
                 protocol: ProtocolKindDto::AnthropicMessages,
                 base_url: "https://api.anthropic.com".into(),
-                anthropic: Some(AnthropicProfileOptionsDto {
-                    auth_mode: AuthModeDto::ApiKey,
-                    max_output_tokens: Some(8192),
-                }),
-                openai_chat: None,
+                custom: None,
+                max_output_tokens: Some(8192),
                 synced_models: vec!["claude-sonnet-4-5".into()],
                 custom_models: vec!["claude-opus-4-1".into()],
                 reasoning_efforts: BTreeMap::from([(
@@ -3400,19 +3497,22 @@ fn multi_profile_and_security_policy_dtos_align_with_golden_fixture() {
                     ReasoningEffortDto::XHigh,
                     ReasoningEffortDto::Max,
                 ],
+                supports_model_listing: true,
                 api_key_configured: true,
             },
             ProviderProfileDto {
                 id: "chat-relay".into(),
                 name: "OpenAI Chat 网关".into(),
+                preset: ProviderPresetIdDto::Custom,
                 protocol: ProtocolKindDto::OpenAiChatCompletions,
                 base_url: "https://relay.example.com".into(),
-                anthropic: None,
-                openai_chat: Some(OpenAiChatProfileOptionsDto {
-                    system_role: OpenAiSystemRoleDto::System,
-                    max_tokens_param: OpenAiMaxTokensParamDto::MaxTokens,
-                    include_usage: true,
+                custom: Some(CustomConnectionDto {
+                    protocol: ProtocolKindDto::OpenAiChatCompletions,
+                    base_url: "https://relay.example.com".into(),
+                    auth_mode: None,
+                    include_usage: Some(true),
                 }),
+                max_output_tokens: None,
                 synced_models: vec!["deepseek-chat".into()],
                 custom_models: Vec::new(),
                 reasoning_efforts: BTreeMap::new(),
@@ -3425,15 +3525,17 @@ fn multi_profile_and_security_policy_dtos_align_with_golden_fixture() {
                     ReasoningEffortDto::XHigh,
                     ReasoningEffortDto::Max,
                 ],
+                supports_model_listing: true,
                 api_key_configured: false,
             },
             ProviderProfileDto {
                 id: "resp-official".into(),
                 name: "OpenAI Responses".into(),
+                preset: ProviderPresetIdDto::Openai,
                 protocol: ProtocolKindDto::OpenAiResponses,
                 base_url: "https://api.openai.com".into(),
-                anthropic: None,
-                openai_chat: None,
+                custom: None,
+                max_output_tokens: None,
                 synced_models: vec!["gpt-5".into()],
                 custom_models: vec!["o4-mini".into()],
                 reasoning_efforts: BTreeMap::from([("gpt-5".into(), ReasoningEffortDto::XHigh)]),
@@ -3446,10 +3548,16 @@ fn multi_profile_and_security_policy_dtos_align_with_golden_fixture() {
                     ReasoningEffortDto::XHigh,
                     ReasoningEffortDto::Max,
                 ],
+                supports_model_listing: true,
                 api_key_configured: true,
             },
         ],
     };
+    assert_eq!(
+        serde_json::to_value(list_provider_preset_dtos()).unwrap(),
+        golden["runtimeStatus"]["providerPresets"],
+        "宿主静态预设注册表必须与黄金夹具 providerPresets 逐字段相等"
+    );
     assert_eq!(
         serde_json::to_value(&status).unwrap(),
         golden["runtimeStatus"]
@@ -3459,13 +3567,16 @@ fn multi_profile_and_security_policy_dtos_align_with_golden_fixture() {
         serde_json::from_value(golden["saveProviderProfileInput"].clone())
             .expect("黄金 SaveProviderProfileInput 应反序列化成功");
     assert_eq!(save_profile.id, "ant-relay");
-    assert_eq!(save_profile.protocol, ProtocolKindDto::AnthropicMessages);
+    assert_eq!(save_profile.preset, ProviderPresetIdDto::Custom);
     assert_eq!(save_profile.activate, Some(true));
+    assert_eq!(save_profile.max_output_tokens, None);
     assert_eq!(
-        save_profile.anthropic,
-        Some(AnthropicProfileOptionsDto {
-            auth_mode: AuthModeDto::Bearer,
-            max_output_tokens: None,
+        save_profile.custom,
+        Some(CustomConnectionDto {
+            protocol: ProtocolKindDto::AnthropicMessages,
+            base_url: "https://relay.anthropic.example.com".into(),
+            auth_mode: Some(AuthModeDto::Bearer),
+            include_usage: None,
         })
     );
 
@@ -3511,6 +3622,8 @@ fn multi_profile_and_security_policy_dtos_align_with_golden_fixture() {
     let sync_input: SyncProviderModelsInput =
         serde_json::from_value(golden["syncProviderModelsInput"].clone()).unwrap();
     assert_eq!(sync_input.profile_id.as_deref(), Some("ant-main"));
+    assert_eq!(sync_input.preset, ProviderPresetIdDto::Anthropic);
+    assert!(sync_input.custom.is_none());
 
     let sync_result = SyncProviderModelsResult {
         models: vec!["claude-sonnet-4-5".into(), "claude-opus-4-1".into()],

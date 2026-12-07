@@ -1,7 +1,8 @@
-//! 非敏感多配置服务商连接管理与原子落盘（`providers.json`，契约见 ADR-0021 第 1 节与 ADR-0013 第 2 节）。
+//! 非敏感多配置服务商连接管理与原子落盘（`providers.json`，契约见 ADR-0021 第 1～6 节与 ADR-0013 第 2 节）。
 //!
 //! 约束：
 //! - 本模块结构体与落盘 JSON 严禁包含任何 API 密钥或凭据字段，也不再包含通用运行偏好（`maxSteps` 已拆入 `settings.json`）；
+//! - 预设配置的协议与根地址不落盘，运行期一律经 `provider_presets::resolve_connection_spec` 解析；
 //! - 首个正式版本前不做旧配置文件格式迁移或兼容层：解析或一致性校验失败直接回退默认配置；
 //! - 写入时复用意图明确的同目录原子写原语 `config_store::write_json_atomic`。
 
@@ -11,15 +12,16 @@ use std::path::Path;
 
 use agent_core::{ProtocolKind, ReasoningEffort};
 use provider_anthropic::AnthropicConfig;
-use provider_openai_chat::OpenAiChatConfig;
+use provider_openai_chat::{OpenAiChatConfig, SystemRole};
 use provider_openai_responses::OpenAiResponsesConfig;
 use serde::{Deserialize, Serialize};
 
 use crate::config_store::{PROVIDERS_CONFIG_FILENAME, write_json_atomic};
 use crate::dto::{
-    AnthropicProfileOptionsDto, IpcError, OpenAiChatProfileOptionsDto, ProtocolKindDto,
+    AuthModeDto, CustomConnectionDto, IpcError, ProtocolKindDto, ProviderPresetIdDto,
     ProviderProfileDto, ReasoningEffortDto,
 };
+use crate::provider_presets::{PROVIDER_PRESETS, ResolvedConnection, resolve_connection_spec};
 
 /// 默认连接配置 ID（ADR-0021 第 1 节：改名以阻断继承旧 `provider-profile:anthropic-default` 钥匙串条目）。
 pub const DEFAULT_PROFILE_ID: &str = "anthropic";
@@ -45,24 +47,79 @@ pub const MIN_MAX_OUTPUT_TOKENS: u32 = 1;
 /// Anthropic 单次输出上限允许最大值（ADR-0014 决策 8）。
 pub const MAX_MAX_OUTPUT_TOKENS: u32 = 1_000_000;
 
+/// OpenAI 官方 API 主机名（仅自定义 OpenAI Chat 主机名小写全等该值时推断 `developer` 角色，ADR-0021 第 3 节）。
+const OPENAI_OFFICIAL_HOST: &str = "api.openai.com";
+
 /// 返回指定 Profile 在系统钥匙串中使用的隔离账户名（`provider-profile:<id>`）。
 #[must_use]
 pub fn profile_credential_key(profile_id: &str) -> String {
     format!("provider-profile:{profile_id}")
 }
 
-/// 落盘至 `providers.json` 的单条非敏感连接配置。
+/// 归一化后的 URL 源三元组（`scheme` 与 `host` 小写，`port` 按协议补齐默认端口 80 / 443，ADR-0021 第 6 节）。
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct NormalizedOrigin {
+    pub scheme: String,
+    pub host: String,
+    pub port: u16,
+}
+
+/// 落盘至 `providers.json` 的自定义连接配置（当且仅当 `preset == "custom"` 时存在，ADR-0021 第 4 节）。
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct CustomConnectionConfig {
+    pub protocol: ProtocolKindDto,
+    pub base_url: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub auth_mode: Option<AuthModeDto>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub include_usage: Option<bool>,
+}
+
+impl From<CustomConnectionDto> for CustomConnectionConfig {
+    fn from(value: CustomConnectionDto) -> Self {
+        Self {
+            protocol: value.protocol,
+            base_url: value.base_url,
+            auth_mode: value.auth_mode,
+            include_usage: value.include_usage,
+        }
+    }
+}
+
+impl From<&CustomConnectionDto> for CustomConnectionConfig {
+    fn from(value: &CustomConnectionDto) -> Self {
+        Self {
+            protocol: value.protocol,
+            base_url: value.base_url.clone(),
+            auth_mode: value.auth_mode,
+            include_usage: value.include_usage,
+        }
+    }
+}
+
+impl From<&CustomConnectionConfig> for CustomConnectionDto {
+    fn from(value: &CustomConnectionConfig) -> Self {
+        Self {
+            protocol: value.protocol,
+            base_url: value.base_url.clone(),
+            auth_mode: value.auth_mode,
+            include_usage: value.include_usage,
+        }
+    }
+}
+
+/// 落盘至 `providers.json` 的单条非敏感连接配置（ADR-0021 第 4 节）。
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct ProviderProfileConfig {
     pub id: String,
     pub name: String,
-    pub protocol: ProtocolKindDto,
-    pub base_url: String,
+    pub preset: ProviderPresetIdDto,
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub anthropic: Option<AnthropicProfileOptionsDto>,
+    pub custom: Option<CustomConnectionConfig>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub openai_chat: Option<OpenAiChatProfileOptionsDto>,
+    pub max_output_tokens: Option<u32>,
     #[serde(default)]
     pub synced_models: Vec<String>,
     #[serde(default)]
@@ -94,10 +151,22 @@ impl ProviderProfileConfig {
             || self.custom_models.iter().any(|m| m == model)
     }
 
-    /// 转换为前端展示 DTO（附加钥匙串配置状态与按协议派生的可选档位，不含密钥明文）。
+    /// 按预设注册表或自定义连接解析统一的运行期连接参数（ADR-0021 第 4 节）。
+    pub fn resolve(&self) -> Result<ResolvedConnection, IpcError> {
+        resolve_connection_spec(self.preset, self.custom.as_ref()).map(|(resolved, _)| resolved)
+    }
+
+    /// 转换为前端展示 DTO（附加只读解析字段、钥匙串配置状态与按协议派生的可选档位，不含密钥明文）。
     #[must_use]
     pub fn to_dto(&self, api_key_configured: bool) -> ProviderProfileDto {
-        let supported_reasoning_efforts = ProtocolKind::from(self.protocol)
+        let resolved = match self.resolve() {
+            Ok(resolved) => resolved,
+            Err(_) => {
+                debug_assert!(false, "已校验的 ProviderProfileConfig 不应解析失败");
+                PROVIDER_PRESETS[0].to_resolved_connection()
+            }
+        };
+        let supported_reasoning_efforts = ProtocolKind::from(resolved.protocol)
             .supported_reasoning_efforts()
             .iter()
             .copied()
@@ -106,14 +175,16 @@ impl ProviderProfileConfig {
         ProviderProfileDto {
             id: self.id.clone(),
             name: self.name.clone(),
-            protocol: self.protocol,
-            base_url: self.base_url.clone(),
-            anthropic: self.anthropic,
-            openai_chat: self.openai_chat,
+            preset: self.preset,
+            protocol: resolved.protocol,
+            base_url: resolved.base_url,
+            custom: self.custom.as_ref().map(CustomConnectionDto::from),
+            max_output_tokens: self.max_output_tokens,
             synced_models: self.synced_models.clone(),
             custom_models: self.custom_models.clone(),
             reasoning_efforts: self.reasoning_efforts.clone(),
             supported_reasoning_efforts,
+            supports_model_listing: resolved.supports_model_listing,
             api_key_configured,
         }
     }
@@ -121,33 +192,33 @@ impl ProviderProfileConfig {
     /// 构造 Anthropic Messages 适配器配置。
     #[must_use]
     pub fn to_anthropic_config(&self) -> Option<AnthropicConfig> {
-        if self.protocol != ProtocolKindDto::AnthropicMessages {
+        let resolved = self.resolve().ok()?;
+        if resolved.protocol != ProtocolKindDto::AnthropicMessages {
             return None;
         }
-        let options = self.anthropic.unwrap_or_default();
         Some(AnthropicConfig {
             provider_id: self.id.clone(),
-            base_url: self.base_url.clone(),
+            base_url: resolved.base_url,
             credential_key: self.credential_key(),
-            auth_mode: options.auth_mode.into(),
+            auth_mode: resolved.auth_mode,
             ..AnthropicConfig::default()
         })
     }
 
-    /// 构造 OpenAI Chat Completions 适配器配置。
+    /// 构造 OpenAI Chat Completions 适配器配置（宿主不再设置 `max_tokens_param`，取协议 crate 默认值）。
     #[must_use]
     pub fn to_openai_chat_config(&self) -> Option<OpenAiChatConfig> {
-        if self.protocol != ProtocolKindDto::OpenAiChatCompletions {
+        let resolved = self.resolve().ok()?;
+        if resolved.protocol != ProtocolKindDto::OpenAiChatCompletions {
             return None;
         }
-        let options = self.openai_chat.unwrap_or_default();
         Some(OpenAiChatConfig {
             provider_id: self.id.clone(),
-            base_url: self.base_url.clone(),
+            base_url: resolved.base_url,
+            api_path_prefix: resolved.api_path_prefix,
             credential_key: self.credential_key(),
-            system_role: options.system_role.into(),
-            max_tokens_param: options.max_tokens_param.into(),
-            include_usage: options.include_usage,
+            system_role: resolved.system_role,
+            include_usage: resolved.include_usage,
             ..OpenAiChatConfig::default()
         })
     }
@@ -155,12 +226,13 @@ impl ProviderProfileConfig {
     /// 构造 OpenAI Responses 适配器配置（固定无状态 `store: None`，保障跨配置切换历史兼容）。
     #[must_use]
     pub fn to_openai_responses_config(&self) -> Option<OpenAiResponsesConfig> {
-        if self.protocol != ProtocolKindDto::OpenAiResponses {
+        let resolved = self.resolve().ok()?;
+        if resolved.protocol != ProtocolKindDto::OpenAiResponses {
             return None;
         }
         Some(OpenAiResponsesConfig {
             provider_id: self.id.clone(),
-            base_url: self.base_url.clone(),
+            base_url: resolved.base_url,
             credential_key: self.credential_key(),
             store: None,
             previous_response_id: None,
@@ -183,10 +255,9 @@ impl Default for ProviderStoreConfig {
         let default_profile = ProviderProfileConfig {
             id: DEFAULT_PROFILE_ID.to_owned(),
             name: DEFAULT_PROFILE_NAME.to_owned(),
-            protocol: ProtocolKindDto::AnthropicMessages,
-            base_url: provider_anthropic::DEFAULT_BASE_URL.to_owned(),
-            anthropic: Some(AnthropicProfileOptionsDto::default()),
-            openai_chat: None,
+            preset: ProviderPresetIdDto::Anthropic,
+            custom: None,
+            max_output_tokens: None,
             synced_models: Vec::new(),
             custom_models: vec![DEFAULT_MODEL.to_owned()],
             reasoning_efforts: BTreeMap::new(),
@@ -212,6 +283,38 @@ impl ProviderStoreConfig {
         let id = self.active_profile_id.as_deref()?;
         self.find_profile(id)
     }
+}
+
+/// 按自定义 OpenAI Chat 的 `baseUrl` 主机名推断系统提示词角色（ADR-0021 第 3 节）。
+///
+/// 仅当解析出的主机名小写全等 `api.openai.com` 时返回 `SystemRole::Developer`，其余一律返回 `SystemRole::System`。
+#[must_use]
+pub fn infer_openai_chat_system_role(base_url: &str) -> SystemRole {
+    let Ok(parsed) = tauri::Url::parse(base_url.trim()) else {
+        return SystemRole::System;
+    };
+    match parsed.host_str() {
+        Some(host) if host.eq_ignore_ascii_case(OPENAI_OFFICIAL_HOST) => SystemRole::Developer,
+        _ => SystemRole::System,
+    }
+}
+
+/// 提取 `baseUrl` 的归一化源三元组（`scheme` 与 `host` 小写，`port` 缺省时 `http` 取 80、`https` 取 443）。
+pub fn extract_normalized_origin(base_url: &str) -> Result<NormalizedOrigin, IpcError> {
+    let normalized = validate_base_url(base_url)?;
+    let parsed = tauri::Url::parse(&normalized)
+        .map_err(|_| IpcError::invalid_input("Base URL 格式不合法"))?;
+    let Some(host) = parsed.host_str().filter(|h| !h.trim().is_empty()) else {
+        return Err(IpcError::invalid_input("Base URL 必须包含有效主机名"));
+    };
+    let Some(port) = parsed.port_or_known_default() else {
+        return Err(IpcError::invalid_input("Base URL 缺少有效端口"));
+    };
+    Ok(NormalizedOrigin {
+        scheme: parsed.scheme().to_ascii_lowercase(),
+        host: host.to_ascii_lowercase(),
+        port,
+    })
 }
 
 /// 校验 Profile ID：`1..=64` 字节且仅允许 ASCII 字母、数字、`-`、`_`。
@@ -290,6 +393,24 @@ pub fn validate_max_output_tokens(raw: Option<u32>) -> Result<Option<u32>, IpcEr
     }
 }
 
+/// 按解析后的协议校验 `maxOutputTokens`：仅 `anthropic_messages` 可非空，其余协议必须为空（ADR-0021 第 3、4 节）。
+pub fn validate_max_output_tokens_for_protocol(
+    protocol: ProtocolKindDto,
+    raw: Option<u32>,
+) -> Result<Option<u32>, IpcError> {
+    match protocol {
+        ProtocolKindDto::AnthropicMessages => validate_max_output_tokens(raw),
+        ProtocolKindDto::OpenAiChatCompletions | ProtocolKindDto::OpenAiResponses => {
+            if raw.is_some() {
+                return Err(IpcError::invalid_input(
+                    "仅 anthropic_messages 协议允许设置最大输出 Token",
+                ));
+            }
+            Ok(None)
+        }
+    }
+}
+
 /// 校验推理强度档位是否属于指定协议的可选档位（单一真相源：`ProtocolKind::supported_reasoning_efforts`）。
 pub fn validate_reasoning_effort_for_protocol(
     protocol: ProtocolKindDto,
@@ -326,46 +447,40 @@ pub fn converge_profile_reasoning_efforts(
         .collect()
 }
 
-/// 校验协议专属选项互斥关系与取值范围，并为当前协议补全默认选项。
-pub fn validate_protocol_options(
-    protocol: ProtocolKindDto,
-    anthropic: Option<AnthropicProfileOptionsDto>,
-    openai_chat: Option<OpenAiChatProfileOptionsDto>,
-) -> Result<
-    (
-        Option<AnthropicProfileOptionsDto>,
-        Option<OpenAiChatProfileOptionsDto>,
-    ),
-    IpcError,
-> {
-    match protocol {
+/// 校验自定义连接配置的 `baseUrl` 与协议专属选项互斥关系（ADR-0021 第 4 节）。
+pub fn validate_custom_connection(
+    raw: &CustomConnectionConfig,
+) -> Result<CustomConnectionConfig, IpcError> {
+    let base_url = validate_base_url(&raw.base_url)?;
+    match raw.protocol {
         ProtocolKindDto::AnthropicMessages => {
-            if openai_chat.is_some() {
+            if raw.include_usage.is_some() {
                 return Err(IpcError::invalid_input(
-                    "anthropic_messages 协议不能传入 openaiChat 专属选项",
+                    "anthropic_messages 自定义连接不能传入 includeUsage",
                 ));
             }
-            let mut opts = anthropic.unwrap_or_default();
-            opts.max_output_tokens = validate_max_output_tokens(opts.max_output_tokens)?;
-            Ok((Some(opts), None))
         }
         ProtocolKindDto::OpenAiChatCompletions => {
-            if anthropic.is_some() {
+            if raw.auth_mode.is_some() {
                 return Err(IpcError::invalid_input(
-                    "openai_chat_completions 协议不能传入 anthropic 专属选项",
+                    "openai_chat_completions 自定义连接不能传入 authMode",
                 ));
             }
-            Ok((None, Some(openai_chat.unwrap_or_default())))
         }
         ProtocolKindDto::OpenAiResponses => {
-            if anthropic.is_some() || openai_chat.is_some() {
+            if raw.auth_mode.is_some() || raw.include_usage.is_some() {
                 return Err(IpcError::invalid_input(
-                    "openai_responses 协议不能传入 anthropic 或 openaiChat 专属选项",
+                    "openai_responses 自定义连接不能传入 authMode 或 includeUsage",
                 ));
             }
-            Ok((None, None))
         }
     }
+    Ok(CustomConnectionConfig {
+        protocol: raw.protocol,
+        base_url,
+        auth_mode: raw.auth_mode,
+        include_usage: raw.include_usage,
+    })
 }
 
 /// 校验并归一化 `baseUrl`：仅允许 `http://` 或 `https://`，须含有效 host，严禁内嵌凭据段与查询/片段。
@@ -432,13 +547,13 @@ pub fn validate_provider_profile(
 ) -> Result<ProviderProfileConfig, IpcError> {
     let id = validate_profile_id(&profile.id)?;
     let name = validate_profile_name(&profile.name)?;
-    let base_url = validate_base_url(&profile.base_url)?;
-    let (anthropic, openai_chat) =
-        validate_protocol_options(profile.protocol, profile.anthropic, profile.openai_chat)?;
+    let (resolved, custom) = resolve_connection_spec(profile.preset, profile.custom.as_ref())?;
+    let max_output_tokens =
+        validate_max_output_tokens_for_protocol(resolved.protocol, profile.max_output_tokens)?;
     let synced_models = validate_model_list(&profile.synced_models)?;
     let custom_models = validate_model_list(&profile.custom_models)?;
     let reasoning_efforts = converge_profile_reasoning_efforts(
-        profile.protocol,
+        resolved.protocol,
         &synced_models,
         &custom_models,
         &profile.reasoning_efforts,
@@ -446,10 +561,9 @@ pub fn validate_provider_profile(
     Ok(ProviderProfileConfig {
         id,
         name,
-        protocol: profile.protocol,
-        base_url,
-        anthropic,
-        openai_chat,
+        preset: profile.preset,
+        custom,
+        max_output_tokens,
         synced_models,
         custom_models,
         reasoning_efforts,
@@ -511,22 +625,27 @@ pub fn validate_provider_store_config(
     })
 }
 
-/// 在磁盘加载路径清理越界的可选上限字段（重置为 `None`），防止仅因取值越界触发整文件回退（ADR-0014 决策 6）。
+/// 在磁盘加载路径清理 Anthropic 配置越界的 `maxOutputTokens`（重置为 `None`），防止仅因取值越界触发整文件回退（ADR-0014 决策 6）。
+///
+/// 非 Anthropic 协议带非空 `maxOutputTokens` 属于结构违约，不在此清理，交由后续校验触发整文件回退默认（ADR-0021 第 4 节）。
 fn sanitize_loaded_store_bounds(store: &mut ProviderStoreConfig) {
     for profile in &mut store.profiles {
-        if let Some(ref mut anthropic) = profile.anthropic
-            && let Some(limit) = anthropic.max_output_tokens
+        let is_anthropic = profile
+            .resolve()
+            .is_ok_and(|resolved| resolved.protocol == ProtocolKindDto::AnthropicMessages);
+        if is_anthropic
+            && let Some(limit) = profile.max_output_tokens
             && !(MIN_MAX_OUTPUT_TOKENS..=MAX_MAX_OUTPUT_TOKENS).contains(&limit)
         {
-            anthropic.max_output_tokens = None;
+            profile.max_output_tokens = None;
         }
     }
 }
 
-/// 从磁盘加载 `providers.json`；文件不存在、损坏、含未知字段（含旧 `maxSteps`）或不符合核心跨字段不变量时回退默认配置。
+/// 从磁盘加载 `providers.json`；文件不存在、损坏、含旧形状/未知字段或不符合核心跨字段不变量时回退默认配置。
 ///
-/// 无效的 `reasoningEfforts` 条目在内存中丢弃，越界的 `maxOutputTokens` 重置为 `None`，
-/// 不触发整文件回退（ADR-0014 决策 6）。
+/// 无效的 `reasoningEfforts` 条目在内存中丢弃，Anthropic 越界的 `maxOutputTokens` 重置为 `None`，
+/// 不触发整文件回退（ADR-0014 决策 6、ADR-0021 第 4 节）。
 #[must_use]
 pub fn load_provider_store_or_default(path: &Path) -> ProviderStoreConfig {
     let Ok(text) = fs::read_to_string(path) else {
@@ -552,8 +671,11 @@ pub fn save_provider_store_atomic(
 
 #[cfg(test)]
 mod tests {
+    use provider_anthropic::AuthMode;
+    use provider_openai_chat::MaxTokensParam;
+
     use super::*;
-    use crate::dto::{AuthModeDto, IpcErrorCode, OpenAiMaxTokensParamDto, OpenAiSystemRoleDto};
+    use crate::dto::IpcErrorCode;
 
     #[test]
     fn base_url_validation_accepts_http_https_and_strips_trailing_slash() {
@@ -598,7 +720,59 @@ mod tests {
     }
 
     #[test]
-    fn validates_profile_id_name_models_and_mutually_exclusive_protocol_options() {
+    fn infers_openai_chat_system_role_by_exact_lowercase_hostname() {
+        assert_eq!(
+            infer_openai_chat_system_role("https://api.openai.com"),
+            SystemRole::Developer
+        );
+        assert_eq!(
+            infer_openai_chat_system_role("HTTPS://API.OPENAI.COM:443/proxy"),
+            SystemRole::Developer
+        );
+        for other in [
+            "https://api.openai.com.evil.example",
+            "https://api.openai.com.",
+            "https://sub.api.openai.com",
+            "http://127.0.0.1:8080",
+            "https://relay.example.com",
+            "not a url",
+        ] {
+            assert_eq!(
+                infer_openai_chat_system_role(other),
+                SystemRole::System,
+                "主机 `{other}` 应推断为 system"
+            );
+        }
+    }
+
+    #[test]
+    fn extracts_and_compares_normalized_origins() {
+        let https_default = extract_normalized_origin("https://gw.example").unwrap();
+        let https_explicit = extract_normalized_origin("HTTPS://GW.EXAMPLE:443/proxy/v2").unwrap();
+        assert_eq!(
+            https_default,
+            NormalizedOrigin {
+                scheme: "https".into(),
+                host: "gw.example".into(),
+                port: 443,
+            }
+        );
+        assert_eq!(https_default, https_explicit);
+
+        let http_default = extract_normalized_origin("http://gw.example").unwrap();
+        let http_explicit = extract_normalized_origin("HTTP://GW.EXAMPLE:80/v1").unwrap();
+        assert_eq!(http_default, http_explicit);
+        assert_ne!(https_default, http_default);
+
+        let https_alt_port = extract_normalized_origin("https://gw.example:8443").unwrap();
+        assert_ne!(https_default, https_alt_port);
+
+        let other_host = extract_normalized_origin("https://other.example").unwrap();
+        assert_ne!(https_default, other_host);
+    }
+
+    #[test]
+    fn validates_profile_id_name_models_preset_custom_exclusivity_and_max_output_tokens() {
         assert_eq!(validate_profile_id("ant_prod-1").unwrap(), "ant_prod-1");
         for bad_id in ["", "has space", "bad:colon", "a/b", &"x".repeat(65)] {
             assert_eq!(
@@ -616,7 +790,7 @@ mod tests {
         }
 
         assert_eq!(
-            validate_model_list(&["  gpt-5  ".into(), "gpt-5".into(), "o4-mini".into(),]).unwrap(),
+            validate_model_list(&["  gpt-5  ".into(), "gpt-5".into(), "o4-mini".into()]).unwrap(),
             vec!["gpt-5".to_owned(), "o4-mini".to_owned()]
         );
         assert_eq!(
@@ -626,46 +800,213 @@ mod tests {
             IpcErrorCode::InvalidInput
         );
 
-        // 互斥协议选项校验与默认值补全
-        let (ant, chat) =
-            validate_protocol_options(ProtocolKindDto::AnthropicMessages, None, None).unwrap();
-        assert_eq!(ant, Some(AnthropicProfileOptionsDto::default()));
-        assert_eq!(chat, None);
+        // preset != custom 却带 custom -> 拒绝
+        let preset_with_custom = ProviderProfileConfig {
+            id: "ds-1".into(),
+            name: "DeepSeek".into(),
+            preset: ProviderPresetIdDto::Deepseek,
+            custom: Some(CustomConnectionConfig {
+                protocol: ProtocolKindDto::OpenAiChatCompletions,
+                base_url: "https://relay.example.com".into(),
+                auth_mode: None,
+                include_usage: None,
+            }),
+            max_output_tokens: None,
+            synced_models: vec![],
+            custom_models: vec!["deepseek-chat".into()],
+            reasoning_efforts: BTreeMap::new(),
+        };
+        assert_eq!(
+            validate_provider_profile(&preset_with_custom)
+                .unwrap_err()
+                .code,
+            IpcErrorCode::InvalidInput
+        );
 
+        // preset == custom 却缺 custom -> 拒绝
+        let custom_without_spec = ProviderProfileConfig {
+            id: "custom-1".into(),
+            name: "自定义".into(),
+            preset: ProviderPresetIdDto::Custom,
+            custom: None,
+            max_output_tokens: None,
+            synced_models: vec![],
+            custom_models: vec![],
+            reasoning_efforts: BTreeMap::new(),
+        };
         assert_eq!(
-            validate_protocol_options(
-                ProtocolKindDto::AnthropicMessages,
-                None,
-                Some(OpenAiChatProfileOptionsDto::default()),
-            )
-            .unwrap_err()
-            .code,
+            validate_provider_profile(&custom_without_spec)
+                .unwrap_err()
+                .code,
             IpcErrorCode::InvalidInput
         );
+
+        // custom 字段与 protocol 不匹配 -> 全部拒绝
+        for bad_custom in [
+            CustomConnectionConfig {
+                protocol: ProtocolKindDto::OpenAiResponses,
+                base_url: "https://relay.example.com".into(),
+                auth_mode: Some(AuthModeDto::Bearer),
+                include_usage: None,
+            },
+            CustomConnectionConfig {
+                protocol: ProtocolKindDto::OpenAiResponses,
+                base_url: "https://relay.example.com".into(),
+                auth_mode: None,
+                include_usage: Some(false),
+            },
+            CustomConnectionConfig {
+                protocol: ProtocolKindDto::AnthropicMessages,
+                base_url: "https://relay.example.com".into(),
+                auth_mode: None,
+                include_usage: Some(true),
+            },
+            CustomConnectionConfig {
+                protocol: ProtocolKindDto::OpenAiChatCompletions,
+                base_url: "https://relay.example.com".into(),
+                auth_mode: Some(AuthModeDto::ApiKey),
+                include_usage: None,
+            },
+        ] {
+            assert_eq!(
+                validate_custom_connection(&bad_custom).unwrap_err().code,
+                IpcErrorCode::InvalidInput
+            );
+        }
+
+        // maxOutputTokens 仅允许 anthropic_messages 且在 1..=1_000_000 内
         assert_eq!(
-            validate_protocol_options(
+            validate_max_output_tokens_for_protocol(ProtocolKindDto::AnthropicMessages, Some(8192))
+                .unwrap(),
+            Some(8192)
+        );
+        assert_eq!(
+            validate_max_output_tokens_for_protocol(
                 ProtocolKindDto::OpenAiChatCompletions,
-                Some(AnthropicProfileOptionsDto::default()),
-                None,
+                Some(1024)
             )
             .unwrap_err()
             .code,
             IpcErrorCode::InvalidInput
         );
         assert_eq!(
-            validate_protocol_options(
-                ProtocolKindDto::OpenAiResponses,
-                Some(AnthropicProfileOptionsDto::default()),
-                None,
-            )
-            .unwrap_err()
-            .code,
+            validate_max_output_tokens_for_protocol(ProtocolKindDto::OpenAiResponses, Some(1024))
+                .unwrap_err()
+                .code,
             IpcErrorCode::InvalidInput
         );
     }
 
     #[test]
-    fn default_provider_store_uses_anthropic_profile_id() {
+    fn builds_provider_configs_from_resolved_preset_and_custom_connections() {
+        let deepseek = ProviderProfileConfig {
+            id: "ds-1".into(),
+            name: "DeepSeek".into(),
+            preset: ProviderPresetIdDto::Deepseek,
+            custom: None,
+            max_output_tokens: None,
+            synced_models: vec!["deepseek-chat".into()],
+            custom_models: vec![],
+            reasoning_efforts: BTreeMap::new(),
+        };
+        let ds_cfg = deepseek
+            .to_openai_chat_config()
+            .expect("应构造 OpenAI Chat 配置");
+        assert_eq!(ds_cfg.base_url, "https://api.deepseek.com");
+        assert_eq!(ds_cfg.api_path_prefix, "");
+        assert_eq!(ds_cfg.system_role, SystemRole::System);
+        assert!(ds_cfg.include_usage);
+        assert_eq!(ds_cfg.max_tokens_param, MaxTokensParam::default());
+
+        let zhipu = ProviderProfileConfig {
+            id: "zp-1".into(),
+            name: "智谱".into(),
+            preset: ProviderPresetIdDto::Zhipu,
+            custom: None,
+            max_output_tokens: None,
+            synced_models: vec![],
+            custom_models: vec!["glm-5.4".into()],
+            reasoning_efforts: BTreeMap::new(),
+        };
+        let zp_cfg = zhipu.to_openai_chat_config().expect("应构造智谱配置");
+        assert_eq!(zp_cfg.base_url, "https://open.bigmodel.cn/api/paas");
+        assert_eq!(zp_cfg.api_path_prefix, "/v4");
+        assert_eq!(zp_cfg.system_role, SystemRole::System);
+        assert!(!zp_cfg.include_usage);
+
+        let openai_preset = ProviderProfileConfig {
+            id: "oa-1".into(),
+            name: "OpenAI".into(),
+            preset: ProviderPresetIdDto::Openai,
+            custom: None,
+            max_output_tokens: None,
+            synced_models: vec!["gpt-5".into()],
+            custom_models: vec![],
+            reasoning_efforts: BTreeMap::new(),
+        };
+        let oa_cfg = openai_preset
+            .to_openai_responses_config()
+            .expect("应构造 Responses 配置");
+        assert_eq!(oa_cfg.base_url, "https://api.openai.com");
+        assert_eq!(oa_cfg.store, None);
+
+        let custom_openai = ProviderProfileConfig {
+            id: "custom-oa".into(),
+            name: "OpenAI Chat 官方".into(),
+            preset: ProviderPresetIdDto::Custom,
+            custom: Some(CustomConnectionConfig {
+                protocol: ProtocolKindDto::OpenAiChatCompletions,
+                base_url: "https://api.openai.com".into(),
+                auth_mode: None,
+                include_usage: Some(false),
+            }),
+            max_output_tokens: None,
+            synced_models: vec!["gpt-4o".into()],
+            custom_models: vec![],
+            reasoning_efforts: BTreeMap::new(),
+        };
+        let custom_oa_cfg = custom_openai.to_openai_chat_config().unwrap();
+        assert_eq!(custom_oa_cfg.api_path_prefix, "/v1");
+        assert_eq!(custom_oa_cfg.system_role, SystemRole::Developer);
+        assert!(!custom_oa_cfg.include_usage);
+
+        let custom_ant_default = ProviderProfileConfig {
+            id: "custom-ant-1".into(),
+            name: "自定义 Anthropic 默认".into(),
+            preset: ProviderPresetIdDto::Custom,
+            custom: Some(CustomConnectionConfig {
+                protocol: ProtocolKindDto::AnthropicMessages,
+                base_url: "https://relay.example.com".into(),
+                auth_mode: None,
+                include_usage: None,
+            }),
+            max_output_tokens: None,
+            synced_models: vec![],
+            custom_models: vec![],
+            reasoning_efforts: BTreeMap::new(),
+        };
+        assert_eq!(
+            custom_ant_default.to_anthropic_config().unwrap().auth_mode,
+            AuthMode::ApiKey
+        );
+
+        let custom_ant_bearer = ProviderProfileConfig {
+            custom: Some(CustomConnectionConfig {
+                protocol: ProtocolKindDto::AnthropicMessages,
+                base_url: "https://relay.example.com".into(),
+                auth_mode: Some(AuthModeDto::Bearer),
+                include_usage: None,
+            }),
+            ..custom_ant_default
+        };
+        assert_eq!(
+            custom_ant_bearer.to_anthropic_config().unwrap().auth_mode,
+            AuthMode::Bearer
+        );
+    }
+
+    #[test]
+    fn default_provider_store_uses_anthropic_preset_profile() {
         assert_eq!(DEFAULT_PROFILE_ID, "anthropic");
         let default_store = ProviderStoreConfig::default();
         assert_eq!(
@@ -674,33 +1015,54 @@ mod tests {
         );
         assert_eq!(default_store.active_model.as_deref(), Some(DEFAULT_MODEL));
         assert_eq!(default_store.profiles.len(), 1);
-        assert_eq!(default_store.profiles[0].id, "anthropic");
+        let profile = &default_store.profiles[0];
+        assert_eq!(profile.id, "anthropic");
+        assert_eq!(profile.name, "Anthropic");
+        assert_eq!(profile.preset, ProviderPresetIdDto::Anthropic);
+        assert!(profile.custom.is_none());
+        assert_eq!(profile.custom_models, vec![DEFAULT_MODEL]);
     }
 
     #[test]
-    fn enforces_store_cross_field_invariants_and_falls_back_on_legacy_max_steps_or_corrupt_json() {
+    fn enforces_store_cross_field_invariants_and_falls_back_on_t057_shape_or_corrupt_json() {
         let dir =
             std::env::temp_dir().join(format!("zach-agent-config-unit-{}", std::process::id()));
         let path = dir.join("deep").join("providers.json");
         let _ = fs::remove_dir_all(&dir);
 
-        // 旧单配置 JSON、语法损坏 JSON、含未知字段 maxSteps 的 JSON 均回退默认配置（不做兼容迁移）。
         fs::create_dir_all(path.parent().unwrap()).unwrap();
         for invalid_raw in [
+            // 旧单配置
             r#"{"provider":"anthropic","model":"claude-sonnet-4-5","baseUrl":"https://api.anthropic.com","authMode":"api_key"}"#,
+            // 语法损坏
             "{ not valid json",
+            // T-057 形状（顶层含 protocol / baseUrl，缺 preset）
             r#"{
-              "activeProfileId": "p1",
+              "activeProfileId": "anthropic",
               "activeModel": "claude-sonnet-4-5",
-              "maxSteps": 25,
               "profiles": [
                 {
-                  "id": "p1",
-                  "name": "含旧 maxSteps 键",
+                  "id": "anthropic",
+                  "name": "Anthropic",
                   "protocol": "anthropic_messages",
                   "baseUrl": "https://api.anthropic.com",
                   "anthropic": { "authMode": "api_key" },
                   "syncedModels": ["claude-sonnet-4-5"],
+                  "customModels": []
+                }
+              ]
+            }"#,
+            // 非 Anthropic 协议带非空 maxOutputTokens -> 整文件回退默认
+            r#"{
+              "activeProfileId": "ds-1",
+              "activeModel": "deepseek-chat",
+              "profiles": [
+                {
+                  "id": "ds-1",
+                  "name": "DeepSeek",
+                  "preset": "deepseek",
+                  "maxOutputTokens": 4096,
+                  "syncedModels": ["deepseek-chat"],
                   "customModels": []
                 }
               ]
@@ -710,7 +1072,7 @@ mod tests {
             assert_eq!(
                 load_provider_store_or_default(&path),
                 ProviderStoreConfig::default(),
-                "非法或含未知字段的 providers.json 必须整文件回退默认"
+                "非法或 T-057 旧形状的 providers.json 必须整文件回退默认"
             );
         }
 
@@ -735,7 +1097,7 @@ mod tests {
             IpcErrorCode::InvalidInput
         );
 
-        // 多配置原子落盘与重读；落盘 JSON 不含 maxSteps 且同目录无残留临时文件。
+        // 多配置原子落盘与重读：写入与读出相等，且预设配置落盘 JSON 不含 protocol / baseUrl 键。
         let multi = ProviderStoreConfig {
             active_profile_id: Some("chat-relay".into()),
             active_model: Some("deepseek-chat".into()),
@@ -743,13 +1105,9 @@ mod tests {
                 ProviderProfileConfig {
                     id: "ant-main".into(),
                     name: "Anthropic 主账号".into(),
-                    protocol: ProtocolKindDto::AnthropicMessages,
-                    base_url: "https://api.anthropic.com".into(),
-                    anthropic: Some(AnthropicProfileOptionsDto {
-                        auth_mode: AuthModeDto::ApiKey,
-                        max_output_tokens: Some(8192),
-                    }),
-                    openai_chat: None,
+                    preset: ProviderPresetIdDto::Anthropic,
+                    custom: None,
+                    max_output_tokens: Some(8192),
                     synced_models: vec!["claude-sonnet-4-5".into()],
                     custom_models: vec!["claude-opus-4-1".into()],
                     reasoning_efforts: BTreeMap::from([(
@@ -760,14 +1118,14 @@ mod tests {
                 ProviderProfileConfig {
                     id: "chat-relay".into(),
                     name: "DeepSeek 中转".into(),
-                    protocol: ProtocolKindDto::OpenAiChatCompletions,
-                    base_url: "https://relay.example.com".into(),
-                    anthropic: None,
-                    openai_chat: Some(OpenAiChatProfileOptionsDto {
-                        system_role: OpenAiSystemRoleDto::System,
-                        max_tokens_param: OpenAiMaxTokensParamDto::MaxTokens,
-                        include_usage: false,
+                    preset: ProviderPresetIdDto::Custom,
+                    custom: Some(CustomConnectionConfig {
+                        protocol: ProtocolKindDto::OpenAiChatCompletions,
+                        base_url: "https://relay.example.com".into(),
+                        auth_mode: None,
+                        include_usage: Some(false),
                     }),
+                    max_output_tokens: None,
                     synced_models: vec!["deepseek-chat".into()],
                     custom_models: Vec::new(),
                     reasoning_efforts: BTreeMap::from([(
@@ -780,10 +1138,13 @@ mod tests {
         save_provider_store_atomic(&path, &multi).unwrap();
         let disk_val: serde_json::Value =
             serde_json::from_str(&fs::read_to_string(&path).unwrap()).unwrap();
+        assert!(disk_val.get("maxSteps").is_none());
+        let preset_obj = disk_val["profiles"][0].as_object().unwrap();
         assert!(
-            disk_val.get("maxSteps").is_none(),
-            "providers.json 不得包含 maxSteps 键"
+            !preset_obj.contains_key("protocol") && !preset_obj.contains_key("baseUrl"),
+            "预设配置落盘 JSON 不得包含 protocol 或 baseUrl 键：{preset_obj:?}"
         );
+        assert!(!preset_obj.contains_key("custom"));
         assert_eq!(load_provider_store_or_default(&path), multi);
 
         let names: Vec<String> = fs::read_dir(path.parent().unwrap())
@@ -795,43 +1156,13 @@ mod tests {
     }
 
     #[test]
-    fn loads_missing_new_fields_and_sanitizes_invalid_efforts_and_out_of_range_limits_without_fallback()
-     {
+    fn sanitizes_invalid_efforts_and_out_of_range_anthropic_max_output_tokens_without_fallback() {
         let dir =
             std::env::temp_dir().join(format!("zach-agent-config-sanitize-{}", std::process::id()));
         let path = dir.join("providers.json");
         let _ = fs::remove_dir_all(&dir);
         fs::create_dir_all(&dir).unwrap();
 
-        // 1. 缺少 reasoningEfforts / maxOutputTokens 的多配置 JSON 正常读入为空表与 null。
-        fs::write(
-            &path,
-            r#"{
-              "activeProfileId": "p1",
-              "activeModel": "claude-sonnet-4-5",
-              "profiles": [
-                {
-                  "id": "p1",
-                  "name": "旧多配置",
-                  "protocol": "anthropic_messages",
-                  "baseUrl": "https://api.anthropic.com",
-                  "anthropic": { "authMode": "api_key" },
-                  "syncedModels": ["claude-sonnet-4-5"],
-                  "customModels": []
-                }
-              ]
-            }"#,
-        )
-        .unwrap();
-        let loaded_old = load_provider_store_or_default(&path);
-        assert_eq!(loaded_old.active_profile_id.as_deref(), Some("p1"));
-        assert!(loaded_old.profiles[0].reasoning_efforts.is_empty());
-        assert_eq!(
-            loaded_old.profiles[0].anthropic.unwrap().max_output_tokens,
-            None
-        );
-
-        // 2. 含不可用模型、协议不支持档位及越界 maxOutputTokens(0)：仅丢弃/重置非法项，不整文件回退。
         fs::write(
             &path,
             r#"{
@@ -841,9 +1172,8 @@ mod tests {
                 {
                   "id": "p1",
                   "name": "Anthropic 保留",
-                  "protocol": "anthropic_messages",
-                  "baseUrl": "https://api.anthropic.com",
-                  "anthropic": { "authMode": "bearer", "maxOutputTokens": 0 },
+                  "preset": "anthropic",
+                  "maxOutputTokens": 0,
                   "syncedModels": ["claude-sonnet-4-5"],
                   "customModels": ["claude-opus-4-7"],
                   "reasoningEfforts": {
@@ -855,8 +1185,7 @@ mod tests {
                 {
                   "id": "p2",
                   "name": "OpenAI 保留",
-                  "protocol": "openai_responses",
-                  "baseUrl": "https://api.openai.com",
+                  "preset": "openai",
                   "syncedModels": ["gpt-5"],
                   "customModels": [],
                   "reasoningEfforts": {
@@ -868,28 +1197,21 @@ mod tests {
             }"#,
         )
         .unwrap();
-        let loaded_sanitized = load_provider_store_or_default(&path);
-        assert_eq!(loaded_sanitized.active_profile_id.as_deref(), Some("p2"));
-        assert_eq!(loaded_sanitized.active_model.as_deref(), Some("gpt-5"));
-        assert_eq!(loaded_sanitized.profiles.len(), 2);
-        assert_eq!(loaded_sanitized.profiles[0].name, "Anthropic 保留");
+        let loaded = load_provider_store_or_default(&path);
+        assert_eq!(loaded.active_profile_id.as_deref(), Some("p2"));
+        assert_eq!(loaded.active_model.as_deref(), Some("gpt-5"));
+        assert_eq!(loaded.profiles.len(), 2);
+        assert_eq!(loaded.profiles[0].name, "Anthropic 保留");
+        assert_eq!(loaded.profiles[0].max_output_tokens, None);
         assert_eq!(
-            loaded_sanitized.profiles[0].anthropic,
-            Some(AnthropicProfileOptionsDto {
-                auth_mode: AuthModeDto::Bearer,
-                max_output_tokens: None,
-            })
-        );
-        assert_eq!(
-            loaded_sanitized.profiles[0].reasoning_efforts,
+            loaded.profiles[0].reasoning_efforts,
             BTreeMap::from([("claude-opus-4-7".into(), ReasoningEffortDto::XHigh)])
         );
         assert_eq!(
-            loaded_sanitized.profiles[1].reasoning_efforts,
+            loaded.profiles[1].reasoning_efforts,
             BTreeMap::from([("gpt-5".into(), ReasoningEffortDto::Off)])
         );
 
-        // 3. 写入校验函数对 maxOutputTokens 边界与越界值的精确判定。
         assert_eq!(validate_max_output_tokens(None).unwrap(), None);
         assert_eq!(validate_max_output_tokens(Some(1)).unwrap(), Some(1));
         assert_eq!(validate_max_output_tokens(Some(8192)).unwrap(), Some(8192));

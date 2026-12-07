@@ -1,5 +1,6 @@
 import type { Page } from "@playwright/test";
 
+import GOLDEN from "../src/test/fixtures/session-ipc-golden.json" with { type: "json" };
 import type { AppInfo } from "../src/types/app-info";
 import type {
   CancelRunInput,
@@ -19,6 +20,7 @@ import type { SaveSecurityPolicyInput, SecurityPolicyDto } from "../src/types/ip
 import type {
   DeleteProviderProfileInput,
   ProtocolKind,
+  ProviderPresetDto,
   ProviderProfileDto,
   ReasoningEffort,
   RuntimeStatusDto,
@@ -28,6 +30,8 @@ import type {
   SetModelReasoningEffortInput,
   SyncProviderModelsInput,
 } from "../src/types/ipc-provider";
+
+const GOLDEN_PROVIDER_PRESETS = GOLDEN.runtimeStatus.providerPresets as ProviderPresetDto[];
 
 export type CommandOutcome<T> =
   | { ok: true; value: T }
@@ -119,7 +123,8 @@ interface TauriMockWindow extends Window {
 // 在页面加载前注入 Tauri 2 内部 IPC 桥接替身（含 window.isTauri、Channel 回调表、18 项应用命令与 dialog:open 替身），
 // 让 @tauri-apps/api/core 与 @tauri-apps/plugin-dialog 走真实调用链，无需在产品源码里加入测试分支。
 export async function installTauriMock(page: Page, handlers: TauriMockHandlers = {}): Promise<void> {
-  await page.addInitScript((config: TauriMockHandlers) => {
+  await page.addInitScript(
+    ({ config, goldenPresets }: { config: TauriMockHandlers; goldenPresets: ProviderPresetDto[] }) => {
     const win = window as TauriMockWindow;
     const calls: string[] = [];
     const detailedCalls: RecordedInvokeCall[] = [];
@@ -137,16 +142,30 @@ export async function installTauriMock(page: Page, handlers: TauriMockHandlers =
         : ["none", "minimal", "low", "medium", "high", "xhigh", "max"];
     }
 
+    const providerPresets: ProviderPresetDto[] = (
+      config.runtimeStatus?.providerPresets ?? goldenPresets
+    ).map((preset) => ({
+      ...preset,
+      defaultModels: [...preset.defaultModels],
+    }));
+    const defaultAnthropicPreset =
+      providerPresets.find((preset) => preset.id === "anthropic") ?? providerPresets[0];
+    if (!defaultAnthropicPreset) {
+      throw new Error("黄金夹具缺少默认服务商预设");
+    }
+
     const defaultProfile: ProviderProfileDto = {
       id: "anthropic-default",
       name: "Anthropic 默认",
-      protocol: "anthropic_messages",
-      baseUrl: "https://api.anthropic.com",
-      anthropic: { authMode: "api_key", maxOutputTokens: null },
+      preset: defaultAnthropicPreset.id,
+      protocol: defaultAnthropicPreset.protocol,
+      baseUrl: defaultAnthropicPreset.baseUrl,
+      maxOutputTokens: null,
       syncedModels: ["claude-sonnet-4-5"],
       customModels: [],
       reasoningEfforts: {},
-      supportedReasoningEfforts: supportedEffortsForProtocol("anthropic_messages"),
+      supportedReasoningEfforts: supportedEffortsForProtocol(defaultAnthropicPreset.protocol),
+      supportsModelListing: defaultAnthropicPreset.supportsModelListing,
       apiKeyConfigured: config.apiKeyConfigured ?? false,
     };
 
@@ -164,9 +183,11 @@ export async function installTauriMock(page: Page, handlers: TauriMockHandlers =
         config.runtimeStatus && "maxSteps" in config.runtimeStatus
           ? (config.runtimeStatus.maxSteps ?? null)
           : null,
+      providerPresets,
       profiles: config.runtimeStatus?.profiles
         ? config.runtimeStatus.profiles.map((p) => ({
             ...p,
+            ...(p.custom ? { custom: { ...p.custom } } : {}),
             syncedModels: [...p.syncedModels],
             customModels: [...p.customModels],
             reasoningEfforts: { ...(p.reasoningEfforts ?? {}) },
@@ -211,8 +232,13 @@ export async function installTauriMock(page: Page, handlers: TauriMockHandlers =
     function cloneStatus(): RuntimeStatusDto {
       return {
         ...status,
+        providerPresets: status.providerPresets.map((preset) => ({
+          ...preset,
+          defaultModels: [...preset.defaultModels],
+        })),
         profiles: status.profiles.map((p) => ({
           ...p,
+          ...(p.custom ? { custom: { ...p.custom } } : {}),
           syncedModels: [...p.syncedModels],
           customModels: [...p.customModels],
           reasoningEfforts: { ...p.reasoningEfforts },
@@ -629,8 +655,43 @@ export async function installTauriMock(page: Page, handlers: TauriMockHandlers =
                 retryable: false,
               });
             }
-            const urlErr = validateBaseUrl(input.baseUrl);
-            if (urlErr) return Promise.reject(urlErr);
+
+            let resolvedProtocol: ProtocolKind;
+            let resolvedBaseUrl: string;
+            let resolvedSupportsListing: boolean;
+            if (input.preset === "custom") {
+              if (!input.custom) {
+                return Promise.reject({
+                  code: "INVALID_INPUT",
+                  message: "preset 为 custom 时必须提供 custom 连接配置",
+                  retryable: false,
+                });
+              }
+              const urlErr = validateBaseUrl(input.custom.baseUrl);
+              if (urlErr) return Promise.reject(urlErr);
+              resolvedProtocol = input.custom.protocol;
+              resolvedBaseUrl = input.custom.baseUrl.trim().replace(/\/+$/, "");
+              resolvedSupportsListing = true;
+            } else {
+              if (input.custom !== undefined) {
+                return Promise.reject({
+                  code: "INVALID_INPUT",
+                  message: "使用内置服务商预设时不能传入 custom 连接配置",
+                  retryable: false,
+                });
+              }
+              const matchedPreset = status.providerPresets.find((p) => p.id === input.preset);
+              if (!matchedPreset) {
+                return Promise.reject({
+                  code: "INVALID_INPUT",
+                  message: `未知的服务商预设：${input.preset}`,
+                  retryable: false,
+                });
+              }
+              resolvedProtocol = matchedPreset.protocol;
+              resolvedBaseUrl = matchedPreset.baseUrl;
+              resolvedSupportsListing = matchedPreset.supportsModelListing;
+            }
 
             const hasApiKey = input.apiKey !== undefined && input.apiKey !== null;
             if (hasApiKey && input.apiKey?.trim() === "") {
@@ -650,8 +711,15 @@ export async function installTauriMock(page: Page, handlers: TauriMockHandlers =
 
             const existingIdx = status.profiles.findIndex((p) => p.id === input.id.trim());
             const existingProfile = existingIdx >= 0 ? status.profiles[existingIdx] : undefined;
+            if (existingProfile && existingProfile.preset !== input.preset) {
+              return Promise.reject({
+                code: "INVALID_INPUT",
+                message: "已有连接配置不允许变更服务商预设，请新建连接配置",
+                retryable: false,
+              });
+            }
             const prevConfigured = existingProfile?.apiKeyConfigured ?? false;
-            const supported = supportedEffortsForProtocol(input.protocol);
+            const supported = supportedEffortsForProtocol(resolvedProtocol);
             const availableSet = new Set([...input.syncedModels, ...input.customModels]);
             const nextEfforts: Record<string, ReasoningEffort> = {};
             if (existingProfile) {
@@ -664,26 +732,19 @@ export async function installTauriMock(page: Page, handlers: TauriMockHandlers =
             const nextProfile: ProviderProfileDto = {
               id: input.id.trim(),
               name: input.name.trim(),
-              protocol: input.protocol,
-              baseUrl: input.baseUrl.trim(),
-              ...(input.protocol === "anthropic_messages"
-                ? {
-                    anthropic: input.anthropic ?? { authMode: "api_key", maxOutputTokens: null },
-                  }
+              preset: input.preset,
+              protocol: resolvedProtocol,
+              baseUrl: resolvedBaseUrl,
+              ...(input.preset === "custom" && input.custom
+                ? { custom: { ...input.custom, baseUrl: resolvedBaseUrl } }
                 : {}),
-              ...(input.protocol === "openai_chat_completions"
-                ? {
-                    openaiChat: input.openaiChat ?? {
-                      systemRole: "developer",
-                      maxTokensParam: "max_completion_tokens",
-                      includeUsage: true,
-                    },
-                  }
-                : {}),
+              maxOutputTokens:
+                resolvedProtocol === "anthropic_messages" ? (input.maxOutputTokens ?? null) : null,
               syncedModels: [...input.syncedModels],
               customModels: [...input.customModels],
               reasoningEfforts: nextEfforts,
               supportedReasoningEfforts: supported,
+              supportsModelListing: resolvedSupportsListing,
               apiKeyConfigured: input.clearApiKey
                 ? false
                 : hasApiKey
@@ -876,8 +937,49 @@ export async function installTauriMock(page: Page, handlers: TauriMockHandlers =
                 retryable: false,
               });
             }
-            const urlErr = validateBaseUrl(input.baseUrl);
-            if (urlErr) return Promise.reject(urlErr);
+            let resolvedProtocol: ProtocolKind;
+            let resolvedBaseUrl: string;
+            let resolvedSupportsListing: boolean;
+            if (input.preset === "custom") {
+              if (!input.custom) {
+                return Promise.reject({
+                  code: "INVALID_INPUT",
+                  message: "preset 为 custom 时必须提供 custom 连接配置",
+                  retryable: false,
+                });
+              }
+              const urlErr = validateBaseUrl(input.custom.baseUrl);
+              if (urlErr) return Promise.reject(urlErr);
+              resolvedProtocol = input.custom.protocol;
+              resolvedBaseUrl = input.custom.baseUrl.trim().replace(/\/+$/, "");
+              resolvedSupportsListing = true;
+            } else {
+              if (input.custom !== undefined) {
+                return Promise.reject({
+                  code: "INVALID_INPUT",
+                  message: "使用内置服务商预设时不能传入 custom 连接配置",
+                  retryable: false,
+                });
+              }
+              const matchedPreset = status.providerPresets.find((p) => p.id === input.preset);
+              if (!matchedPreset) {
+                return Promise.reject({
+                  code: "INVALID_INPUT",
+                  message: `未知的服务商预设：${input.preset}`,
+                  retryable: false,
+                });
+              }
+              resolvedProtocol = matchedPreset.protocol;
+              resolvedBaseUrl = matchedPreset.baseUrl;
+              resolvedSupportsListing = matchedPreset.supportsModelListing;
+            }
+            if (!resolvedSupportsListing) {
+              return Promise.reject({
+                code: "INVALID_INPUT",
+                message: "当前服务商预设不支持自动拉取模型列表",
+                retryable: false,
+              });
+            }
             const hasKey = input.apiKey !== undefined && input.apiKey !== null;
             if (hasKey) {
               if (input.apiKey?.trim() === "") {
@@ -896,10 +998,14 @@ export async function installTauriMock(page: Page, handlers: TauriMockHandlers =
                   retryable: false,
                 });
               }
-              if (saved.protocol !== input.protocol || saved.baseUrl !== input.baseUrl.trim()) {
+              if (
+                saved.preset !== input.preset ||
+                saved.protocol !== resolvedProtocol ||
+                saved.baseUrl !== resolvedBaseUrl
+              ) {
                 return Promise.reject({
                   code: "INVALID_INPUT",
-                  message: "修改协议或 Base URL 后同步模型必须提供新的 API 密钥",
+                  message: "修改连接配置后同步模型必须提供新的 API 密钥",
                   retryable: false,
                 });
               }
@@ -1222,7 +1328,9 @@ export async function installTauriMock(page: Page, handlers: TauriMockHandlers =
         currentWebview: { label: "main", windowLabel: "main" },
       },
     };
-  }, handlers);
+  },
+    { config: handlers, goldenPresets: GOLDEN_PROVIDER_PRESETS },
+  );
 }
 
 export async function readInvokedCommands(page: Page): Promise<string[]> {

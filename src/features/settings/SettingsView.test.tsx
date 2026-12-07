@@ -4,6 +4,7 @@ import { describe, expect, it, vi } from "vitest";
 
 import type { SaveSecurityPolicyInput, SecurityPolicyDto } from "@/types/ipc-policy";
 import type {
+  ProviderPresetDto,
   ReasoningEffort,
   RuntimeStatusDto,
   SaveProviderProfileInput,
@@ -23,50 +24,82 @@ const OPENAI_EFFORTS: ReasoningEffort[] = [
   "max",
 ];
 
+const TEST_PROVIDER_PRESETS: ProviderPresetDto[] = [
+  {
+    id: "anthropic",
+    name: "Anthropic",
+    protocol: "anthropic_messages",
+    baseUrl: "https://api.anthropic.com",
+    defaultModels: ["claude-sonnet-4-5"],
+    supportsModelListing: true,
+  },
+  {
+    id: "openai",
+    name: "OpenAI",
+    protocol: "openai_responses",
+    baseUrl: "https://api.openai.com",
+    defaultModels: ["gpt-5.2"],
+    supportsModelListing: true,
+  },
+];
+
 const baseStatus: RuntimeStatusDto = {
   platform: "windows",
   activeProfileId: "ant-main",
   activeModel: "claude-sonnet-4-5",
   maxSteps: null,
+  providerPresets: TEST_PROVIDER_PRESETS,
   profiles: [
     {
       id: "ant-main",
       name: "Anthropic 官方",
+      preset: "anthropic",
       protocol: "anthropic_messages",
       baseUrl: "https://api.anthropic.com",
-      anthropic: { authMode: "api_key", maxOutputTokens: null },
+      maxOutputTokens: null,
       syncedModels: ["claude-sonnet-4-5", "claude-3-7-sonnet"],
       customModels: ["claude-custom-preview"],
       reasoningEfforts: {},
       supportedReasoningEfforts: ANTHROPIC_EFFORTS,
+      supportsModelListing: true,
       apiKeyConfigured: true,
     },
     {
       id: "ant-relay",
       name: "Anthropic 公司中转",
+      preset: "custom",
       protocol: "anthropic_messages",
       baseUrl: "https://relay.example.com",
-      anthropic: { authMode: "bearer", maxOutputTokens: 8192 },
+      custom: {
+        protocol: "anthropic_messages",
+        baseUrl: "https://relay.example.com",
+        authMode: "bearer",
+      },
+      maxOutputTokens: 8192,
       syncedModels: ["claude-sonnet-4-5"],
       customModels: [],
       reasoningEfforts: {},
       supportedReasoningEfforts: ANTHROPIC_EFFORTS,
+      supportsModelListing: true,
       apiKeyConfigured: false,
     },
     {
       id: "chat-gateway",
       name: "OpenAI Chat 网关",
+      preset: "custom",
       protocol: "openai_chat_completions",
       baseUrl: "https://chat-gw.example.com",
-      openaiChat: {
-        systemRole: "system",
-        maxTokensParam: "max_tokens",
+      custom: {
+        protocol: "openai_chat_completions",
+        baseUrl: "https://chat-gw.example.com",
         includeUsage: true,
       },
+      maxOutputTokens: null,
       syncedModels: ["deepseek-chat"],
       customModels: [],
       reasoningEfforts: {},
       supportedReasoningEfforts: OPENAI_EFFORTS,
+      supportsModelListing: true,
       apiKeyConfigured: true,
     },
   ],
@@ -284,15 +317,19 @@ describe("SettingsView 独立多 Tab、搜索、多协议连接配置与持久�
 
     renderSettings({ initialTab: "providers", onSaveProfile, onDeleteProfile, aboutSlot: null });
 
-    // 打开首个配置（Anthropic 官方）的编辑对话框。
+    // 打开首个配置（Anthropic 官方预设）的编辑对话框：预设的协议类型与 Base URL 置灰显示解析值。
     await user.click(screen.getByRole("button", { name: "编辑 Anthropic 官方" }));
     let editorDialog = screen.getByRole("dialog", { name: "编辑连接配置：Anthropic 官方" });
     expect(editorDialog).toHaveAttribute("aria-modal", "true");
+    expect(within(editorDialog).getByRole("combobox", { name: "协议类型" })).toBeDisabled();
+    expect(within(editorDialog).getByLabelText("Base URL")).toBeDisabled();
 
     await user.click(within(editorDialog).getByRole("button", { name: "保存配置" }));
     expect(submitted).toHaveLength(1);
     expect("apiKey" in (submitted[0] ?? {})).toBe(false);
     expect(submitted[0]?.id).toBe("ant-main");
+    expect(submitted[0]?.preset).toBe("anthropic");
+    expect(submitted[0]?.custom).toBeUndefined();
     expect(screen.queryByRole("dialog")).toBeNull();
     expect(screen.getByRole("status")).toHaveTextContent("连接配置已保存");
 
@@ -314,14 +351,19 @@ describe("SettingsView 独立多 Tab、搜索、多协议连接配置与持久�
     await user.click(within(editorDialog).getByRole("button", { name: "清除密钥" }));
     expect(submitted[2]).toMatchObject({
       id: "ant-main",
+      preset: "anthropic",
       clearApiKey: true,
     });
     expect("apiKey" in (submitted[2] ?? {})).toBe(false);
     expect(within(editorDialog).getByRole("status")).toHaveTextContent(
       "已清除该配置在系统钥匙串中的密钥",
     );
+    await user.click(within(editorDialog).getByRole("button", { name: "取消" }));
+    expect(screen.queryByRole("dialog")).toBeNull();
 
-    // 报错时弹窗保持打开、展示 role=alert 且不破坏既有钥匙串状态文本。
+    // 在已配密钥的自定义配置上提交非法 Base URL：报错时弹窗保持打开、展示 role=alert 且不破坏既有钥匙串状态文本。
+    await user.click(screen.getByRole("button", { name: "编辑 OpenAI Chat 网关" }));
+    editorDialog = screen.getByRole("dialog", { name: "编辑连接配置：OpenAI Chat 网关" });
     onSaveProfile.mockRejectedValueOnce({
       code: "INVALID_INPUT",
       message: "baseUrl 仅允许 http:// 或 https:// 协议",
@@ -386,14 +428,15 @@ describe("SettingsView 独立多 Tab、搜索、多协议连接配置与持久�
     await user.type(within(dialog).getByLabelText("配置名称"), "OpenAI Chat 备用");
     await pickCustomSelectOption(user, "协议类型", "OpenAI Chat Completions");
 
-    // 切到 OpenAI Chat 后出现协议专属自定义 Select 选项。
-    expect(within(dialog).getByRole("combobox", { name: "系统提示词角色" })).toBeVisible();
-    expect(within(dialog).getByRole("combobox", { name: "输出上限字段" })).toBeVisible();
+    // 切到 OpenAI Chat 后仅保留“流式用量统计”，已删除“系统提示词角色”与“输出上限字段”。
+    expect(within(dialog).queryByRole("combobox", { name: "系统提示词角色" })).toBeNull();
+    expect(within(dialog).queryByRole("combobox", { name: "输出上限字段" })).toBeNull();
     expect(within(dialog).getByRole("combobox", { name: "流式用量统计" })).toBeVisible();
 
-    // 切到 OpenAI Responses 后展示无状态提示。
+    // 切到 OpenAI Responses 后展示无状态提示，先填入 Base URL 再同步模型。
     await pickCustomSelectOption(user, "协议类型", "OpenAI Responses");
     expect(within(dialog).getByText("无状态")).toBeVisible();
+    await user.type(within(dialog).getByLabelText("Base URL"), "https://gateway.example.com");
 
     // 先手动添加一个自定义模型，再执行 /v1/models 同步，确认自定义模型不被覆盖。
     await user.type(within(dialog).getByLabelText("手动添加模型"), "my-custom-o4");
@@ -402,9 +445,12 @@ describe("SettingsView 独立多 Tab、搜索、多协议连接配置与持久�
     await user.click(within(dialog).getByRole("button", { name: "同步模型" }));
 
     expect(syncedInputs).toHaveLength(1);
-    expect(syncedInputs[0]).toMatchObject({
-      protocol: "openai_responses",
-      baseUrl: "https://api.openai.com",
+    expect(syncedInputs[0]).toEqual({
+      preset: "custom",
+      custom: {
+        protocol: "openai_responses",
+        baseUrl: "https://gateway.example.com",
+      },
       apiKey: "sk-openai-temp-key",
     });
 
@@ -427,7 +473,11 @@ describe("SettingsView 独立多 Tab、搜索、多协议连接配置与持久�
     expect(savedInputs).toHaveLength(1);
     expect(savedInputs[0]).toMatchObject({
       name: "OpenAI Chat 备用",
-      protocol: "openai_responses",
+      preset: "custom",
+      custom: {
+        protocol: "openai_responses",
+        baseUrl: "https://gateway.example.com",
+      },
       syncedModels: ["gpt-5"],
       customModels: ["my-custom-o4"],
     });
@@ -926,7 +976,13 @@ describe("SettingsView 独立多 Tab、搜索、多协议连接配置与持久�
     await user.clear(maxTokensInput);
     await user.click(within(dialog).getByRole("button", { name: "保存配置" }));
     expect(submitted).toHaveLength(1);
-    expect(submitted[0]?.anthropic).toEqual({ authMode: "bearer", maxOutputTokens: null });
+    expect(submitted[0]?.preset).toBe("custom");
+    expect(submitted[0]?.custom).toEqual({
+      protocol: "anthropic_messages",
+      baseUrl: "https://relay.example.com",
+      authMode: "bearer",
+    });
+    expect(submitted[0]?.maxOutputTokens).toBeNull();
 
     // 再次打开填写 16384 提交。
     await user.click(screen.getByRole("button", { name: "编辑 Anthropic 官方" }));
@@ -934,7 +990,9 @@ describe("SettingsView 独立多 Tab、搜索、多协议连接配置与持久�
     await user.type(within(dialog).getByLabelText("最大输出 Token"), "16384");
     await user.click(within(dialog).getByRole("button", { name: "保存配置" }));
     expect(submitted).toHaveLength(2);
-    expect(submitted[1]?.anthropic).toEqual({ authMode: "api_key", maxOutputTokens: 16384 });
+    expect(submitted[1]?.preset).toBe("anthropic");
+    expect(submitted[1]?.custom).toBeUndefined();
+    expect(submitted[1]?.maxOutputTokens).toBe(16384);
   });
 
   it("连接配置弹窗支持点选首选模型，且同步模型、清除密钥、快速启用与保存安全策略失败时均内联报错并保留草稿可重试", async () => {

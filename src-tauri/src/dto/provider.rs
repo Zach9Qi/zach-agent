@@ -1,11 +1,10 @@
-//! 多 Provider 连接配置、推理强度、运行时状态与模型同步 DTO（ADR-0013 / ADR-0014）。
+//! 多 Provider 连接配置、服务商预设、推理强度、运行时状态与模型同步 DTO（ADR-0013 / ADR-0014 / ADR-0021）。
 
 use std::collections::BTreeMap;
 use std::fmt;
 
 use agent_core::{ProtocolKind, ReasoningEffort, SecretString};
 use provider_anthropic::AuthMode;
-use provider_openai_chat::{MaxTokensParam, SystemRole};
 use serde::{Deserialize, Serialize};
 
 use super::common::PlatformDto;
@@ -42,6 +41,33 @@ impl From<ProtocolKindDto> for ProtocolKind {
     }
 }
 
+/// 服务商预设标识 DTO（7 个官方预设 + `custom` 自定义连接形态，ADR-0021 第 2、4 节）。
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum ProviderPresetIdDto {
+    #[default]
+    Anthropic,
+    Openai,
+    Deepseek,
+    Openrouter,
+    Moonshot,
+    Zhipu,
+    Dashscope,
+    Custom,
+}
+
+/// 面向前端只读下发的官方服务商预设元数据 DTO（不含 `custom`，ADR-0021 第 2、5 节）。
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct ProviderPresetDto {
+    pub id: ProviderPresetIdDto,
+    pub name: String,
+    pub protocol: ProtocolKindDto,
+    pub base_url: String,
+    pub supports_model_listing: bool,
+    pub default_models: Vec<String>,
+}
+
 /// 上游认证头模式 DTO（与 `provider_anthropic::AuthMode` 一一对应）。
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
@@ -67,6 +93,18 @@ impl From<AuthMode> for AuthModeDto {
             AuthMode::Bearer => Self::Bearer,
         }
     }
+}
+
+/// `preset == "custom"` 时的自定义连接配置 DTO（ADR-0021 第 4、5 节）。
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct CustomConnectionDto {
+    pub protocol: ProtocolKindDto,
+    pub base_url: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub auth_mode: Option<AuthModeDto>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub include_usage: Option<bool>,
 }
 
 /// 推理强度七值并集 DTO（与 `agent_core::ReasoningEffort` 逐项互转，ADR-0014 决策 1）。
@@ -112,129 +150,44 @@ impl From<ReasoningEffortDto> for ReasoningEffort {
     }
 }
 
-/// Anthropic Messages 协议专属连接选项。
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
-#[serde(rename_all = "camelCase", deny_unknown_fields)]
-pub struct AnthropicProfileOptionsDto {
-    #[serde(default)]
-    pub auth_mode: AuthModeDto,
-    #[serde(default)]
-    pub max_output_tokens: Option<u32>,
-}
-
-/// OpenAI Chat Completions 顶层系统消息角色 DTO。
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
-#[serde(rename_all = "snake_case")]
-pub enum OpenAiSystemRoleDto {
-    #[default]
-    Developer,
-    System,
-}
-
-impl From<OpenAiSystemRoleDto> for SystemRole {
-    fn from(value: OpenAiSystemRoleDto) -> Self {
-        match value {
-            OpenAiSystemRoleDto::Developer => Self::Developer,
-            OpenAiSystemRoleDto::System => Self::System,
-        }
-    }
-}
-
-impl From<SystemRole> for OpenAiSystemRoleDto {
-    fn from(value: SystemRole) -> Self {
-        match value {
-            SystemRole::Developer => Self::Developer,
-            SystemRole::System => Self::System,
-        }
-    }
-}
-
-/// OpenAI Chat Completions 最大输出 Token 字段名 DTO。
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
-#[serde(rename_all = "snake_case")]
-pub enum OpenAiMaxTokensParamDto {
-    #[default]
-    MaxCompletionTokens,
-    MaxTokens,
-}
-
-impl From<OpenAiMaxTokensParamDto> for MaxTokensParam {
-    fn from(value: OpenAiMaxTokensParamDto) -> Self {
-        match value {
-            OpenAiMaxTokensParamDto::MaxCompletionTokens => Self::MaxCompletionTokens,
-            OpenAiMaxTokensParamDto::MaxTokens => Self::MaxTokens,
-        }
-    }
-}
-
-impl From<MaxTokensParam> for OpenAiMaxTokensParamDto {
-    fn from(value: MaxTokensParam) -> Self {
-        match value {
-            MaxTokensParam::MaxCompletionTokens => Self::MaxCompletionTokens,
-            MaxTokensParam::MaxTokens => Self::MaxTokens,
-        }
-    }
-}
-
-fn default_include_usage() -> bool {
-    true
-}
-
-/// OpenAI Chat Completions 协议专属兼容选项。
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "camelCase", deny_unknown_fields)]
-pub struct OpenAiChatProfileOptionsDto {
-    #[serde(default)]
-    pub system_role: OpenAiSystemRoleDto,
-    #[serde(default)]
-    pub max_tokens_param: OpenAiMaxTokensParamDto,
-    #[serde(default = "default_include_usage")]
-    pub include_usage: bool,
-}
-
-impl Default for OpenAiChatProfileOptionsDto {
-    fn default() -> Self {
-        Self {
-            system_role: OpenAiSystemRoleDto::Developer,
-            max_tokens_param: OpenAiMaxTokensParamDto::MaxCompletionTokens,
-            include_usage: true,
-        }
-    }
-}
-
-/// 面向前端展示的单条非敏感连接配置 DTO，绝不含明文密钥。
+/// 面向前端展示的单条非敏感连接配置 DTO，绝不含明文密钥（ADR-0021 第 5 节）。
+///
+/// `protocol`、`base_url`、`supports_model_listing` 为解析后的只读值。
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "camelCase")]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct ProviderProfileDto {
     pub id: String,
     pub name: String,
+    pub preset: ProviderPresetIdDto,
     pub protocol: ProtocolKindDto,
     pub base_url: String,
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub anthropic: Option<AnthropicProfileOptionsDto>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub openai_chat: Option<OpenAiChatProfileOptionsDto>,
+    pub custom: Option<CustomConnectionDto>,
+    #[serde(default)]
+    pub max_output_tokens: Option<u32>,
     pub synced_models: Vec<String>,
     pub custom_models: Vec<String>,
     #[serde(default)]
     pub reasoning_efforts: BTreeMap<String, ReasoningEffortDto>,
     pub supported_reasoning_efforts: Vec<ReasoningEffortDto>,
+    pub supports_model_listing: bool,
     pub api_key_configured: bool,
 }
 
-/// 运行时非敏感状态摘要（多 Profile 破坏性升级，ADR-0013 / ADR-0014），绝不含任何密钥明文。
+/// 运行时非敏感状态摘要（ADR-0013 / ADR-0014 / ADR-0021），绝不含任何密钥明文。
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "camelCase")]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct RuntimeStatusDto {
     pub platform: PlatformDto,
     pub active_profile_id: Option<String>,
     pub active_model: Option<String>,
     pub profiles: Vec<ProviderProfileDto>,
+    pub provider_presets: Vec<ProviderPresetDto>,
     #[serde(default)]
     pub max_steps: Option<u32>,
 }
 
-/// 新增或更新单条连接配置与可选钥匙串凭据的入参。
+/// 新增或更新单条连接配置与可选钥匙串凭据的入参（ADR-0021 第 5 节）。
 ///
 /// `api_key` 直接反序列化为 `SecretString` 并在析构时清零；手写 `Debug` 强制输出 `[REDACTED]`。
 #[derive(Clone, Deserialize)]
@@ -242,12 +195,11 @@ pub struct RuntimeStatusDto {
 pub struct SaveProviderProfileInput {
     pub id: String,
     pub name: String,
-    pub protocol: ProtocolKindDto,
-    pub base_url: String,
+    pub preset: ProviderPresetIdDto,
     #[serde(default)]
-    pub anthropic: Option<AnthropicProfileOptionsDto>,
+    pub custom: Option<CustomConnectionDto>,
     #[serde(default)]
-    pub openai_chat: Option<OpenAiChatProfileOptionsDto>,
+    pub max_output_tokens: Option<u32>,
     #[serde(default)]
     pub synced_models: Vec<String>,
     #[serde(default)]
@@ -267,10 +219,9 @@ impl fmt::Debug for SaveProviderProfileInput {
         f.debug_struct("SaveProviderProfileInput")
             .field("id", &self.id)
             .field("name", &self.name)
-            .field("protocol", &self.protocol)
-            .field("base_url", &self.base_url)
-            .field("anthropic", &self.anthropic)
-            .field("openai_chat", &self.openai_chat)
+            .field("preset", &self.preset)
+            .field("custom", &self.custom)
+            .field("max_output_tokens", &self.max_output_tokens)
             .field("synced_models", &self.synced_models)
             .field("custom_models", &self.custom_models)
             .field("api_key", &self.api_key.as_ref().map(|_| "[REDACTED]"))
@@ -314,7 +265,7 @@ pub struct SetMaxStepsInput {
     pub max_steps: Option<u32>,
 }
 
-/// 从上游 `/v1/models` 同步可用模型列表的入参。
+/// 从上游列模型端点同步可用模型列表的入参（ADR-0021 第 5、6 节）。
 ///
 /// `api_key` 仅在本次调用期间存于内存临时存储，绝不写钥匙串或磁盘；手写 `Debug` 强制输出 `[REDACTED]`。
 #[derive(Clone, Deserialize)]
@@ -322,10 +273,9 @@ pub struct SetMaxStepsInput {
 pub struct SyncProviderModelsInput {
     #[serde(default)]
     pub profile_id: Option<String>,
-    pub protocol: ProtocolKindDto,
-    pub base_url: String,
+    pub preset: ProviderPresetIdDto,
     #[serde(default)]
-    pub anthropic: Option<AnthropicProfileOptionsDto>,
+    pub custom: Option<CustomConnectionDto>,
     #[serde(default)]
     pub api_key: Option<SecretString>,
 }
@@ -334,9 +284,8 @@ impl fmt::Debug for SyncProviderModelsInput {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         f.debug_struct("SyncProviderModelsInput")
             .field("profile_id", &self.profile_id)
-            .field("protocol", &self.protocol)
-            .field("base_url", &self.base_url)
-            .field("anthropic", &self.anthropic)
+            .field("preset", &self.preset)
+            .field("custom", &self.custom)
             .field("api_key", &self.api_key.as_ref().map(|_| "[REDACTED]"))
             .finish()
     }

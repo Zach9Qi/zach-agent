@@ -1513,3 +1513,74 @@ async fn post_200_sse_error_and_transport_error_redact_unprefixed_custom_secret(
 
     server.await.expect("mock server 失败");
 }
+
+#[tokio::test]
+async fn stream_applies_api_path_prefix_and_omits_max_tokens_when_unset() {
+    let listener = TcpListener::bind("127.0.0.1:0").await.expect("绑定失败");
+    let addr = listener.local_addr().expect("地址失败");
+    let recorded = Arc::new(Mutex::new(Vec::<RecordedRequest>::new()));
+    let recorded_srv = Arc::clone(&recorded);
+
+    let cases = [
+        ("", "POST /chat/completions HTTP/1.1"),
+        ("/v1", "POST /v1/chat/completions HTTP/1.1"),
+        ("/v4", "POST /v4/chat/completions HTTP/1.1"),
+    ];
+
+    let server = tokio::spawn(async move {
+        let sse = minimal_ok_sse();
+        for _ in 0..cases.len() {
+            let (mut socket, _) = listener.accept().await.expect("accept 失败");
+            let req = read_http_request(&mut socket).await;
+            recorded_srv.lock().await.push(req);
+            let resp = format!(
+                "HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}",
+                sse.len(),
+                sse
+            );
+            socket.write_all(resp.as_bytes()).await.expect("写响应失败");
+            let _ = socket.shutdown().await;
+        }
+    });
+
+    for (prefix, _) in cases {
+        let provider = OpenAiChatProvider::with_client(
+            OpenAiChatConfig {
+                base_url: format!("http://{addr}"),
+                api_path_prefix: prefix.to_owned(),
+                ..OpenAiChatConfig::default()
+            },
+            MemoryCredentials::with_key("openai", "sk-prefix-test"),
+            no_proxy_client(),
+        );
+        let mut req = sample_request();
+        req.max_tokens = None;
+        let mut stream = provider
+            .stream(req, CancelSource::new().token())
+            .await
+            .expect("带自定义前缀建连应成功");
+        let mut acc = ResponseAccumulator::new();
+        while let Some(item) = next_event(&mut stream).await {
+            acc.push(&item.expect("事件不应报错")).expect("推入失败");
+        }
+        let resp = acc.finish().expect("收敛失败");
+        assert_eq!(resp.stop_reason, StopReason::EndTurn);
+    }
+
+    server.await.expect("mock server 失败");
+
+    let reqs = recorded.lock().await;
+    assert_eq!(reqs.len(), cases.len());
+    for ((_, expected_line), req) in cases.iter().zip(reqs.iter()) {
+        assert_eq!(req.request_line, *expected_line);
+        let body: Value = serde_json::from_str(&req.body).expect("请求体应为 JSON");
+        assert!(
+            body.get("max_tokens").is_none(),
+            "未设置 max_tokens 时请求体不得含 max_tokens"
+        );
+        assert!(
+            body.get("max_completion_tokens").is_none(),
+            "未设置 max_tokens 时请求体不得含 max_completion_tokens"
+        );
+    }
+}

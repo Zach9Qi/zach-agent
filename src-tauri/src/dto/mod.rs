@@ -17,11 +17,10 @@ pub use policy::{
     SaveSecurityPolicyInput, SecurityPolicyDto, WorkspaceBoundaryDto,
 };
 pub use provider::{
-    AnthropicProfileOptionsDto, AuthModeDto, DeleteProviderProfileInput,
-    OpenAiChatProfileOptionsDto, OpenAiMaxTokensParamDto, OpenAiSystemRoleDto, ProtocolKindDto,
-    ProviderProfileDto, ReasoningEffortDto, RuntimeStatusDto, SaveProviderProfileInput,
-    SetActiveModelInput, SetMaxStepsInput, SetModelReasoningEffortInput, SyncProviderModelsInput,
-    SyncProviderModelsResult,
+    AuthModeDto, CustomConnectionDto, DeleteProviderProfileInput, ProtocolKindDto,
+    ProviderPresetDto, ProviderPresetIdDto, ProviderProfileDto, ReasoningEffortDto,
+    RuntimeStatusDto, SaveProviderProfileInput, SetActiveModelInput, SetMaxStepsInput,
+    SetModelReasoningEffortInput, SyncProviderModelsInput, SyncProviderModelsResult,
 };
 pub use session::{
     CancelRunAck, CancelRunInput, ChatMessageDto, ChatMessageRoleDto, DeleteSessionAck,

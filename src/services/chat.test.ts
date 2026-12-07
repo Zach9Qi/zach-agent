@@ -128,9 +128,8 @@ describe("chat IPC 服务", () => {
     const saveProfileInput: SaveProviderProfileInput = {
       id: "ant-main",
       name: "Anthropic 官方",
-      protocol: "anthropic_messages",
-      baseUrl: "https://api.anthropic.com",
-      anthropic: { authMode: "api_key" },
+      preset: "anthropic",
+      maxOutputTokens: null,
       syncedModels: ["claude-sonnet-4-5"],
       customModels: [],
       apiKey: "sk-ant-test-key",
@@ -139,9 +138,7 @@ describe("chat IPC 服务", () => {
     };
     const syncInput: SyncProviderModelsInput = {
       profileId: "ant-main",
-      protocol: "anthropic_messages",
-      baseUrl: "https://api.anthropic.com",
-      anthropic: { authMode: "api_key" },
+      preset: "anthropic",
     };
     const savePolicyInput: SaveSecurityPolicyInput = {
       builtinDefaults: {
@@ -189,17 +186,20 @@ describe("chat IPC 服务", () => {
       activeProfileId: "ant-main",
       activeModel: "claude-sonnet-4-5",
       maxSteps: null,
+      providerPresets: [],
       profiles: [
         {
           id: "ant-main",
           name: "Anthropic 官方",
+          preset: "anthropic",
           protocol: "anthropic_messages",
           baseUrl: "https://api.anthropic.com",
-          anthropic: { authMode: "api_key", maxOutputTokens: null },
+          maxOutputTokens: null,
           syncedModels: ["claude-sonnet-4-5"],
           customModels: [],
           reasoningEfforts: {},
           supportedReasoningEfforts: ["low", "medium", "high", "xhigh", "max"],
+          supportsModelListing: true,
           apiKeyConfigured: false,
         },
       ],

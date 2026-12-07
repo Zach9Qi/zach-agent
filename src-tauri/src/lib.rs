@@ -8,6 +8,7 @@ mod keychain;
 mod navigation;
 mod policy_config;
 mod provider_config;
+mod provider_presets;
 mod runtime;
 mod session_projection;
 mod settings_config;
@@ -35,20 +36,20 @@ pub use config_store::{
     ConfigPaths, POLICY_CONFIG_FILENAME, PROVIDERS_CONFIG_FILENAME, SETTINGS_CONFIG_FILENAME,
 };
 pub use dto::{
-    AnthropicProfileOptionsDto, ApprovalDecisionDto, ApprovalRiskLevelDto, AuthModeDto,
-    BuiltinToolDefaultsDto, BuiltinToolPolicyActionDto, CancelRunAck, CancelRunInput,
-    ChatMessageDto, ChatMessageRoleDto, ChatStreamEnvelope, ChatStreamEvent, CustomPolicyRuleDto,
+    ApprovalDecisionDto, ApprovalRiskLevelDto, AuthModeDto, BuiltinToolDefaultsDto,
+    BuiltinToolPolicyActionDto, CancelRunAck, CancelRunInput, ChatMessageDto, ChatMessageRoleDto,
+    ChatStreamEnvelope, ChatStreamEvent, CustomConnectionDto, CustomPolicyRuleDto,
     DeleteProviderProfileInput, DeleteSessionAck, ImageSourceDto, IpcError, IpcErrorCode,
-    OpenAiChatProfileOptionsDto, OpenAiMaxTokensParamDto, OpenAiSystemRoleDto, PartialUsageDto,
-    PlatformDto, PolicyEffectKindDto, ProtocolKindDto, ProviderProfileDto, ReasoningEffortDto,
-    RenameSessionInput, ResolveApprovalAck, ResolveApprovalInput, RunFinishedOutcomeDto,
-    RuntimeStatusDto, SaveProviderProfileInput, SaveSecurityPolicyInput, SecurityPolicyDto,
-    SendMessageInput, SessionDetailDto, SessionIdInput, SessionSummaryDto, SetActiveModelInput,
-    SetMaxStepsInput, SetModelReasoningEffortInput, SetSessionWorkspaceInput, StartRunAck,
-    StopReasonDto, SyncProviderModelsInput, SyncProviderModelsResult, TokenUsageDto,
-    ToolCallStatusDto, ToolOutputChannelDto, ToolOutputDto, ToolResultContentDto, TraceStepDto,
-    TraceStepStatusDto, TraceToolCallDto, WorkspaceBoundaryDto, project_agent_event,
-    redact_sensitive_text, to_ipc_error,
+    PartialUsageDto, PlatformDto, PolicyEffectKindDto, ProtocolKindDto, ProviderPresetDto,
+    ProviderPresetIdDto, ProviderProfileDto, ReasoningEffortDto, RenameSessionInput,
+    ResolveApprovalAck, ResolveApprovalInput, RunFinishedOutcomeDto, RuntimeStatusDto,
+    SaveProviderProfileInput, SaveSecurityPolicyInput, SecurityPolicyDto, SendMessageInput,
+    SessionDetailDto, SessionIdInput, SessionSummaryDto, SetActiveModelInput, SetMaxStepsInput,
+    SetModelReasoningEffortInput, SetSessionWorkspaceInput, StartRunAck, StopReasonDto,
+    SyncProviderModelsInput, SyncProviderModelsResult, TokenUsageDto, ToolCallStatusDto,
+    ToolOutputChannelDto, ToolOutputDto, ToolResultContentDto, TraceStepDto, TraceStepStatusDto,
+    TraceToolCallDto, WorkspaceBoundaryDto, project_agent_event, redact_sensitive_text,
+    to_ipc_error,
 };
 pub use keychain::{
     DEFAULT_SERVICE_NAME, KeychainCredentialStore, KeychainDriver, OsKeychainDriver,
@@ -60,13 +61,19 @@ pub use policy_config::{
     validate_persistent_policy_config,
 };
 pub use provider_config::{
-    DEFAULT_MODEL, DEFAULT_PROFILE_ID, DEFAULT_PROFILE_NAME, MAX_MAX_OUTPUT_TOKENS,
-    MAX_MODEL_ID_CHARS, MIN_MAX_OUTPUT_TOKENS, ProviderProfileConfig, ProviderStoreConfig,
-    converge_profile_reasoning_efforts, load_provider_store_or_default, profile_credential_key,
-    save_provider_store_atomic, validate_base_url, validate_max_output_tokens, validate_model,
-    validate_model_list, validate_profile_id, validate_profile_name, validate_protocol_options,
-    validate_provider_profile, validate_provider_store_config,
-    validate_reasoning_effort_for_protocol,
+    CustomConnectionConfig, DEFAULT_MODEL, DEFAULT_PROFILE_ID, DEFAULT_PROFILE_NAME,
+    MAX_MAX_OUTPUT_TOKENS, MAX_MODEL_ID_CHARS, MIN_MAX_OUTPUT_TOKENS, NormalizedOrigin,
+    ProviderProfileConfig, ProviderStoreConfig, converge_profile_reasoning_efforts,
+    extract_normalized_origin, infer_openai_chat_system_role, load_provider_store_or_default,
+    profile_credential_key, save_provider_store_atomic, validate_base_url,
+    validate_custom_connection, validate_max_output_tokens,
+    validate_max_output_tokens_for_protocol, validate_model, validate_model_list,
+    validate_profile_id, validate_profile_name, validate_provider_profile,
+    validate_provider_store_config, validate_reasoning_effort_for_protocol,
+};
+pub use provider_presets::{
+    PROVIDER_PRESETS, ProviderPresetSpec, ResolvedConnection, find_provider_preset,
+    list_provider_preset_dtos, resolve_connection_spec,
 };
 pub use runtime::{
     ChatRuntime, DATABASE_FILENAME, DeleteSlotGuard, InMemoryStorage, LiveModelProgressTracker,
