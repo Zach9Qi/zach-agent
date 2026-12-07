@@ -1,4 +1,4 @@
-import { render, screen, within } from "@testing-library/react";
+import { act, render, screen, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { describe, expect, it, vi } from "vitest";
 
@@ -2053,12 +2053,16 @@ describe("SettingsView 独立多 Tab、搜索、多协议连接配置与持久�
     expect(within(antCard).queryByText("连接失败")).toBeNull();
     expect(within(antCard).queryByText("测试中")).toBeNull();
 
-    pendingProbes[2]?.resolve({ model: "claude-sonnet-4-5", latencyMs: 888 });
-    await vi.waitFor(() => {
-      expect(within(antCard).queryByText("已连通 · 888ms")).toBeNull();
+    await act(async () => {
+      pendingProbes[2]?.resolve({ model: "claude-sonnet-4-5", latencyMs: 888 });
+      await Promise.resolve();
     });
+    expect(within(antCard).queryByText("已连通 · 888ms")).toBeNull();
+    expect(
+      within(antCard).getByRole("button", { name: "测试模型 claude-sonnet-4-5 连通性" }),
+    ).toBeVisible();
 
-    // 3. 再次触发探测挂起期间编辑并保存该服务商 -> 迟到探测响应不得回写。
+    // 3. 再次触发探测挂起期间编辑并保存该服务商 -> 冲刷微任务后迟到探测响应不得回写。
     await user.click(within(antCard).getByRole("button", { name: "测试模型 claude-sonnet-4-5 连通性" }));
     expect(pendingProbes).toHaveLength(4);
     await user.click(within(antCard).getByRole("button", { name: "编辑 Anthropic 官方" }));
@@ -2066,10 +2070,14 @@ describe("SettingsView 独立多 Tab、搜索、多协议连接配置与持久�
     await user.click(within(editDialog).getByRole("button", { name: "保存配置" }));
     expect(screen.queryByRole("dialog")).toBeNull();
 
-    pendingProbes[3]?.resolve({ model: "claude-sonnet-4-5", latencyMs: 999 });
-    await vi.waitFor(() => {
-      expect(within(antCard).queryByText("已连通 · 999ms")).toBeNull();
+    await act(async () => {
+      pendingProbes[3]?.resolve({ model: "claude-sonnet-4-5", latencyMs: 999 });
+      await Promise.resolve();
     });
+    expect(within(antCard).queryByText("已连通 · 999ms")).toBeNull();
+    expect(
+      within(antCard).getByRole("button", { name: "测试模型 claude-sonnet-4-5 连通性" }),
+    ).toBeVisible();
 
     // 4. 弹窗保存前模型连通测试：覆盖成功、失败告警、A->B->A 改密钥不复活且丢弃迟到响应。
     await user.click(screen.getByRole("button", { name: "添加服务商" }));
@@ -2106,15 +2114,20 @@ describe("SettingsView 独立多 Tab、搜索、多协议连接配置与持久�
     expect(keyInput).toHaveValue("sk-zhipu-draft-1");
     expect(within(newDialog).queryByText("已连通 · 215ms")).toBeNull();
 
-    // 在途请求期间执行 A->B->A 改回原密钥：迟到响应必须被单调纪元丢弃。
+    // 在途请求期间执行 A->B->A 改回原密钥：冲刷微任务与 React 提交后，迟到响应必须被单调纪元丢弃。
     await user.click(within(newDialog).getByRole("button", { name: "测试模型 glm-5.4 连通性" }));
     expect(pendingProbes).toHaveLength(7);
     await user.type(keyInput, "x{Backspace}");
     expect(within(newDialog).queryByText("测试中")).toBeNull();
-    pendingProbes[6]?.resolve({ model: "glm-5.4", latencyMs: 777 });
-    await vi.waitFor(() => {
-      expect(within(newDialog).queryByText("已连通 · 777ms")).toBeNull();
+    await act(async () => {
+      pendingProbes[6]?.resolve({ model: "glm-5.4", latencyMs: 777 });
+      await Promise.resolve();
     });
+    expect(within(newDialog).getByText("glm-5.4")).toBeVisible();
+    expect(within(newDialog).queryByText("已连通 · 777ms")).toBeNull();
+    expect(
+      within(newDialog).getByRole("button", { name: "测试模型 glm-5.4 连通性" }),
+    ).toBeVisible();
 
     // 5. 切自定义服务商验证 authMode / baseUrl / protocol / preset 变更均清空弹窗探测结果。
     await pickCustomSelectOption(user, "服务商", "自定义");
@@ -2144,13 +2157,20 @@ describe("SettingsView 独立多 Tab、搜索、多协议连接配置与持久�
     await pickCustomSelectOption(user, "接口类型", "OpenAI Responses");
     expect(within(newDialog).queryByText("已连通 · 113ms")).toBeNull();
 
-    // 5d. 改 preset 清空在途探测态。
+    // 5d. 改 preset 后重新补充同名模型并冲刷微任务：原预设在途迟到响应不得污染当前模型行。
     await user.click(within(newDialog).getByRole("button", { name: "测试模型 custom-probe-model 连通性" }));
     const presetSwitchProbe = pendingProbes.at(-1);
     await pickCustomSelectOption(user, "服务商", "智谱");
-    presetSwitchProbe?.resolve({ model: "custom-probe-model", latencyMs: 114 });
-    await vi.waitFor(() => {
-      expect(within(newDialog).queryByText("已连通 · 114ms")).toBeNull();
+    await user.type(within(newDialog).getByLabelText("手动添加模型"), "custom-probe-model");
+    await user.click(within(newDialog).getByRole("button", { name: "添加" }));
+    await act(async () => {
+      presetSwitchProbe?.resolve({ model: "custom-probe-model", latencyMs: 114 });
+      await Promise.resolve();
     });
+    expect(within(newDialog).getByText("custom-probe-model")).toBeVisible();
+    expect(within(newDialog).queryByText("已连通 · 114ms")).toBeNull();
+    expect(
+      within(newDialog).getByRole("button", { name: "测试模型 custom-probe-model 连通性" }),
+    ).toBeVisible();
   });
 });
