@@ -53,7 +53,18 @@ for (const scheme of ["light", "dark"] as const) {
               protocol: "anthropic_messages",
               baseUrl: "https://api.anthropic.com",
               maxOutputTokens: null,
-              syncedModels: ["claude-sonnet-4-5", "claude-3-7-sonnet"],
+              syncedModels: [
+                "claude-sonnet-4-5",
+                "claude-3-7-sonnet",
+                "claude-opus-4-1",
+                "claude-haiku-3-5",
+                "claude-3-5-sonnet-20241022",
+                "claude-3-5-haiku-20241022",
+                "claude-3-opus-20240229",
+                "claude-3-sonnet-20240229",
+                "claude-3-haiku-20240307",
+                "claude-sonnet-4-0",
+              ],
               customModels: ["claude-custom-lab"],
               reasoningEfforts: {},
               supportedReasoningEfforts: ["low", "medium", "high", "xhigh", "max"],
@@ -115,21 +126,30 @@ for (const scheme of ["light", "dark"] as const) {
           ],
         },
         syncModelsResponse: ["claude-sonnet-4-5", "claude-opus-4-1", "claude-haiku-3-5"],
+        testModelResponses: [
+          { latencyMs: 186 },
+          {
+            code: "PROVIDER_ERROR",
+            message: "上游模型返回 404 模型不存在",
+            retryable: false,
+          },
+          { latencyMs: 142 },
+        ],
       });
 
       await page.goto("/");
 
-      // 1. 输入舱左下角 ModelSwitcher 浮层按 Profile 分组、内联设置按模型推理强度并切换全局激活模型。
+      // 1. 输入舱左下角 ModelSwitcher 浮层按服务商分组（含单色厂商图标）、内联设置推理强度并切换全局激活模型。
       const switcherTrigger = page.getByRole("button", { name: "模型配置：claude-sonnet-4-5" });
       await expect(switcherTrigger).toBeVisible();
       await switcherTrigger.click();
 
       const switcherDialog = page.getByRole("dialog", { name: "切换模型" });
       await expect(switcherDialog).toBeVisible();
-      await expect(switcherDialog).toContainText("Anthropic 官方 · Anthropic");
+      await expect(switcherDialog).toContainText("Anthropic 官方");
       await expect(switcherDialog).toContainText("Anthropic 企业中转 · Anthropic");
       await expect(switcherDialog).toContainText("OpenAI Chat 网关 · OpenAI Chat");
-      await expect(switcherDialog).toContainText("OpenAI Responses · OpenAI Responses");
+      await expect(switcherDialog).toContainText("OpenAI Responses");
       await expect(switcherDialog.getByText("未配密钥")).toBeVisible();
 
       // 1b. 展开 Anthropic 模型行推理强度单选组，选择“高”后浮层保持打开、不切激活模型且触发按钮更新。
@@ -153,7 +173,7 @@ for (const scheme of ["light", "dark"] as const) {
         page.getByRole("button", { name: "模型配置：claude-sonnet-4-5 · 高" }),
       ).toBeVisible();
       await settle(page);
-      await page.screenshot({ path: testInfo.outputPath(`t030-model-switcher-effort-${scheme}.png`) });
+      await page.screenshot({ path: testInfo.outputPath(`t063-model-switcher-${scheme}.png`) });
 
       await switcherDialog.getByRole("button", { name: "deepseek-chat", exact: true }).click();
       await expect(switcherDialog).toBeHidden();
@@ -161,16 +181,40 @@ for (const scheme of ["light", "dark"] as const) {
         page.getByRole("button", { name: "模型配置：deepseek-chat" }),
       ).toBeVisible();
 
-      // 2. 通过浮层底部直达独立设置全页“模型与连接”Tab，聊天侧栏隐藏。
+      // 2. 通过浮层底部直达独立设置全页“模型广场”Tab，校验多模型独立滚动窗、搜索筛选与实际连通测试（成功/失败）。
       await page.getByRole("button", { name: "模型配置：deepseek-chat" }).click();
-      await page.getByRole("button", { name: "管理连接与模型..." }).click();
+      await page.getByRole("button", { name: "前往模型广场..." }).click();
       await expect(page.getByRole("navigation", { name: "侧栏" })).toHaveCount(0);
       await expect(page.getByRole("navigation", { name: "设置导航" })).toBeVisible();
-      await expect(page.getByRole("heading", { level: 1, name: "模型与连接" })).toBeVisible();
+      await expect(page.getByRole("heading", { level: 1, name: "模型广场" })).toBeVisible();
+
+      // 展开 Anthropic 官方卡片（11 个模型）：校验独立滚动窗与实际连通测试（成功耗时 + 失败行下告警）及模型搜索。
+      const antCard = page.getByRole("article", { name: "Anthropic 官方" });
+      await antCard.getByRole("button", { name: "展开 Anthropic 官方 模型列表" }).click();
+      const antModelList = antCard.getByRole("list", { name: "Anthropic 官方 模型列表" });
+      const scrollMetrics = await antModelList.evaluate((el) => ({
+        clientHeight: el.clientHeight,
+        scrollHeight: el.scrollHeight,
+      }));
+      expect(scrollMetrics.clientHeight).toBeLessThanOrEqual(262);
+      expect(scrollMetrics.scrollHeight).toBeGreaterThan(scrollMetrics.clientHeight);
+
+      await antCard.getByRole("button", { name: "测试模型 claude-sonnet-4-5 连通性" }).click();
+      await expect(antCard.getByText("已连通 · 186ms")).toBeVisible();
+      await antCard.getByRole("button", { name: "测试模型 claude-3-7-sonnet 连通性" }).click();
+      await expect(antCard.getByText("连接失败")).toBeVisible();
+      await expect(antCard.getByRole("alert")).toContainText("上游模型返回 404 模型不存在");
       await settle(page);
       await page.screenshot({
-        path: testInfo.outputPath(`t028-settings-providers-${scheme}.png`),
+        path: testInfo.outputPath(`t063-model-plaza-${scheme}.png`),
       });
+
+      const antSearch = antCard.getByRole("searchbox", { name: "搜索 Anthropic 官方 模型" });
+      await antSearch.fill("custom-lab");
+      await expect(antCard.getByText("1 / 11")).toBeVisible();
+      await expect(antModelList.getByText("claude-custom-lab")).toBeVisible();
+      await expect(antModelList.getByText("claude-sonnet-4-5")).toHaveCount(0);
+      await antSearch.fill("");
 
       // 2b. 切到“通用”Tab 验证外观微型预览选择卡与单轮步数上限（不限开启时收起数值输入，关闭后保存 1..=1000，全页零原生 <select>）。
       await expect(page.locator("select")).toHaveCount(0);
@@ -211,10 +255,10 @@ for (const scheme of ["light", "dark"] as const) {
       await expect(unlimitedSwitch).toHaveAttribute("aria-checked", "true");
       await expect(page.getByLabel("单轮步数上限")).toHaveCount(0);
 
-      // 3. 切回“模型与连接”Tab 打开第一个配置编辑弹窗：先展开默认折叠的“高级”再验证最大输出 Token、同步模型保留自定义模型、关键字筛选与保存自动关闭。
-      await page.getByRole("tab", { name: "模型与连接" }).click();
+      // 3. 切回“模型广场”Tab 打开第一个服务商编辑弹窗：验证保存前连通测试、高级折叠、最大输出 Token、同步保留自定义模型、筛选与保存关闭。
+      await page.getByRole("tab", { name: "模型广场" }).click();
       await page.getByRole("button", { name: "编辑 Anthropic 官方" }).click();
-      const profileDialog = page.getByRole("dialog", { name: "编辑连接配置：Anthropic 官方" });
+      const profileDialog = page.getByRole("dialog", { name: "编辑服务商：Anthropic 官方" });
       await expect(profileDialog).toBeVisible();
       const advancedBtn = profileDialog.getByRole("button", { name: /高级选项/ });
       await expect(advancedBtn).toHaveAttribute("aria-expanded", "false");
@@ -226,6 +270,8 @@ for (const scheme of ["light", "dark"] as const) {
       const modelList = profileDialog.getByRole("list", { name: "模型列表" });
       await expect(modelList.getByText("claude-opus-4-1")).toBeVisible();
       await expect(modelList.getByText("claude-custom-lab")).toBeVisible();
+      await profileDialog.getByRole("button", { name: "测试模型 claude-opus-4-1 连通性" }).click();
+      await expect(profileDialog.getByText("已连通 · 142ms")).toBeVisible();
 
       const filterInput = profileDialog.getByLabel("筛选可用模型");
       await filterInput.fill("opus");
@@ -234,16 +280,16 @@ for (const scheme of ["light", "dark"] as const) {
       await filterInput.fill("");
       await settle(page);
       await page.screenshot({
-        path: testInfo.outputPath(`t029-settings-profile-dialog-${scheme}.png`),
+        path: testInfo.outputPath(`t063-model-plaza-dialog-${scheme}.png`),
       });
 
       await profileDialog.getByRole("button", { name: "保存配置" }).click();
       await expect(profileDialog).toHaveCount(0);
-      await expect(page.getByText("连接配置已保存")).toBeVisible();
+      await expect(page.getByText("配置已保存")).toBeVisible();
 
-      // 3b. 删除连接配置弹出二次确认框（默认焦点落“取消”），先取消核验不删除，再确认删除。
-      await page.getByRole("button", { name: "删除连接配置 Anthropic 企业中转" }).click();
-      const deleteDialog = page.getByRole("dialog", { name: "删除连接配置" });
+      // 3b. 删除服务商弹出二次确认框（默认焦点落“取消”），先取消核验不删除，再确认删除。
+      await page.getByRole("button", { name: "删除 Anthropic 企业中转" }).click();
+      const deleteDialog = page.getByRole("dialog", { name: "删除服务商" });
       await expect(deleteDialog).toBeVisible();
       await expect(deleteDialog.getByRole("button", { name: "取消" })).toBeFocused();
       await settle(page);
@@ -254,10 +300,10 @@ for (const scheme of ["light", "dark"] as const) {
       await expect(deleteDialog).toHaveCount(0);
       await expect(page.getByText("Anthropic 企业中转")).toBeVisible();
 
-      await page.getByRole("button", { name: "删除连接配置 Anthropic 企业中转" }).click();
-      await page.getByRole("dialog", { name: "删除连接配置" }).getByRole("button", { name: "确认删除" }).click();
-      await expect(page.getByRole("dialog", { name: "删除连接配置" })).toHaveCount(0);
-      await expect(page.getByText("已删除连接配置并清理系统钥匙串密钥")).toBeVisible();
+      await page.getByRole("button", { name: "删除 Anthropic 企业中转" }).click();
+      await page.getByRole("dialog", { name: "删除服务商" }).getByRole("button", { name: "确认删除" }).click();
+      await expect(page.getByRole("dialog", { name: "删除服务商" })).toHaveCount(0);
+      await expect(page.getByText("已删除服务商并清除密钥")).toBeVisible();
 
       // 4. 切到“安全与权限”Tab：验证折叠高危基线、五工具分段器即时保存、弹窗新增规则与紧凑禁用路径 Tag 流（无底部常驻保存按钮）。
       await page.getByRole("tab", { name: "安全与权限" }).click();
@@ -385,9 +431,9 @@ for (const scheme of ["light", "dark"] as const) {
       await composer.fill("");
 
       await page.getByRole("button", { name: "设置", exact: true }).click();
-      await page.getByRole("tab", { name: "模型与连接" }).click();
+      await page.getByRole("tab", { name: "模型广场" }).click();
       await page.getByRole("button", { name: "编辑 Anthropic 官方" }).click();
-      const compactDialog = page.getByRole("dialog", { name: "编辑连接配置：Anthropic 官方" });
+      const compactDialog = page.getByRole("dialog", { name: "编辑服务商：Anthropic 官方" });
       await expect(compactDialog).toBeVisible();
       const saveBtnBox = await compactDialog.getByRole("button", { name: "保存配置" }).boundingBox();
       expect(saveBtnBox).not.toBeNull();
@@ -421,6 +467,7 @@ for (const scheme of ["light", "dark"] as const) {
       expect(commands).toContain("set_model_reasoning_effort");
       expect(commands).toContain("set_max_steps");
       expect(commands).toContain("sync_provider_models");
+      expect(commands).toContain("test_provider_model");
       expect(commands).toContain("save_provider_profile");
       expect(commands).toContain("delete_provider_profile");
       expect(commands).toContain("save_security_policy");
@@ -475,30 +522,29 @@ for (const scheme of ["light", "dark"] as const) {
 
       await page.goto("/");
       await page.getByRole("button", { name: "设置", exact: true }).click();
-      await page.getByRole("tab", { name: "模型与连接" }).click();
-      await expect(page.getByRole("heading", { level: 1, name: "模型与连接" })).toBeVisible();
+      await page.getByRole("tab", { name: "模型广场" }).click();
+      await expect(page.getByRole("heading", { level: 1, name: "模型广场" })).toBeVisible();
 
-      // 1. 新建 DeepSeek 预设：选服务商、确认名称、填 API 密钥保存并自动同步成功。
-      await page.getByRole("button", { name: "新增配置" }).click();
-      let dialog = page.getByRole("dialog", { name: "新增连接配置" });
+      // 1. 通过“快速添加”点击 DeepSeek 预设：自动预选服务商与名称、填 API 密钥保存并自动同步成功。
+      await page.getByRole("button", { name: "DeepSeek" }).click();
+      let dialog = page.getByRole("dialog", { name: "添加服务商" });
       await expect(dialog).toBeVisible();
-      await selectCustomOption(page, "服务商", "DeepSeek");
       await expect(dialog.getByLabel("配置名称")).toHaveValue("DeepSeek");
       await expect(dialog.getByLabel("Base URL")).toHaveCount(0);
       await expect(dialog.getByRole("button", { name: /高级选项/ })).toHaveCount(0);
       await dialog.getByLabel("API 密钥").fill("sk-ds-e2e-token");
       await dialog.getByRole("button", { name: "保存配置" }).click();
       await expect(dialog).toHaveCount(0);
-      await expect(page.getByRole("status")).toHaveText("连接配置已保存，已同步 2 个模型");
-      await expect(page.getByText("DeepSeek", { exact: true })).toBeVisible();
+      await expect(page.getByRole("status")).toHaveText("配置已保存，已同步 2 个模型");
+      await expect(page.getByRole("article", { name: "DeepSeek" })).toBeVisible();
       await settle(page);
       await page.screenshot({
         path: testInfo.outputPath(`t060-deepseek-preset-synced-${scheme}.png`),
       });
 
-      // 2. 新建自定义 OpenAI Chat 并展开「高级」查看「流式用量统计」。
-      await page.getByRole("button", { name: "新增配置" }).click();
-      dialog = page.getByRole("dialog", { name: "新增连接配置" });
+      // 2. 新建自定义 OpenAI Chat 并展开「高级」查看「流式用量统计」Switch。
+      await page.getByRole("button", { name: "添加服务商" }).click();
+      dialog = page.getByRole("dialog", { name: "添加服务商" });
       await selectCustomOption(page, "服务商", "自定义");
       await expect(dialog.getByLabel("配置名称")).toHaveValue("");
       await dialog.getByLabel("配置名称").fill("自建 OpenAI Chat");
@@ -508,7 +554,7 @@ for (const scheme of ["light", "dark"] as const) {
       await expect(advancedBtn).toHaveAttribute("aria-expanded", "false");
       await advancedBtn.click();
       await expect(advancedBtn).toHaveAttribute("aria-expanded", "true");
-      await expect(dialog.getByRole("combobox", { name: "流式用量统计" })).toBeVisible();
+      await expect(dialog.getByRole("switch", { name: "流式用量统计" })).toBeVisible();
       await settle(page);
       await page.screenshot({
         path: testInfo.outputPath(`t060-custom-openai-chat-advanced-${scheme}.png`),
@@ -517,14 +563,13 @@ for (const scheme of ["light", "dark"] as const) {
       await expect(dialog).toHaveCount(0);
 
       // 3. 新建智谱预设：预置常用模型、不显示同步按钮且无「高级」。
-      await page.getByRole("button", { name: "新增配置" }).click();
-      dialog = page.getByRole("dialog", { name: "新增连接配置" });
-      await selectCustomOption(page, "服务商", "智谱");
+      await page.getByRole("button", { name: "智谱" }).click();
+      dialog = page.getByRole("dialog", { name: "添加服务商" });
       await expect(dialog.getByLabel("配置名称")).toHaveValue("智谱");
       await expect(dialog.getByRole("button", { name: /高级选项/ })).toHaveCount(0);
       await expect(dialog.getByRole("button", { name: "同步模型" })).toHaveCount(0);
       await expect(
-        dialog.getByText("该服务商未提供模型列表接口，已预置常用模型，可手动添加"),
+        dialog.getByText("该服务商未提供模型列表接口，已预置常用模型，可手动补充"),
       ).toBeVisible();
       await expect(dialog.getByRole("list", { name: "模型列表" })).toContainText("glm-5.4");
       await settle(page);
@@ -534,10 +579,9 @@ for (const scheme of ["light", "dark"] as const) {
       await dialog.getByRole("button", { name: "取消" }).click();
       await expect(dialog).toHaveCount(0);
 
-      // 4. 新建 OpenAI 预设保存后自动同步失败：展示 role=alert 原因提示，且配置已保存在列表中。
-      await page.getByRole("button", { name: "新增配置" }).click();
-      dialog = page.getByRole("dialog", { name: "新增连接配置" });
-      await selectCustomOption(page, "服务商", "OpenAI");
+      // 4. 新建 OpenAI 预设保存后自动同步失败：展示 role=alert 原因提示，且服务商已保存在列表中。
+      await page.getByRole("button", { name: "OpenAI" }).click();
+      dialog = page.getByRole("dialog", { name: "添加服务商" });
       await expect(dialog.getByLabel("配置名称")).toHaveValue("OpenAI");
       await dialog.getByLabel("API 密钥").fill("sk-openai-bad-key");
       await dialog.getByRole("button", { name: "保存配置" }).click();
@@ -545,9 +589,9 @@ for (const scheme of ["light", "dark"] as const) {
       const syncAlert = page.getByRole("alert");
       await expect(syncAlert).toBeVisible();
       await expect(syncAlert).toContainText(
-        "连接配置已保存，但模型同步失败：上游模型接口返回 401 未授权。可编辑该配置重试同步或手动添加模型",
+        "配置已保存，但模型同步失败：上游模型接口返回 401 未授权。可稍后重试同步或手动添加模型",
       );
-      await expect(page.getByText("OpenAI", { exact: true })).toBeVisible();
+      await expect(page.getByRole("article", { name: "OpenAI" })).toBeVisible();
       await settle(page);
       await page.screenshot({
         path: testInfo.outputPath(`t060-auto-sync-failed-${scheme}.png`),

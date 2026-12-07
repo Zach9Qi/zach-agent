@@ -555,11 +555,15 @@ describe("ChatWorkspace 键盘交互、流式状态与安全渲染", () => {
     });
 
     const trigger = screen.getByRole("button", { name: "模型配置：claude-sonnet-4-5" });
+    expect(trigger.querySelector('svg[data-provider-icon="anthropic"]')).not.toBeNull();
     await userEvent.click(trigger);
 
     const dialog = screen.getByRole("dialog", { name: "切换模型" });
-    expect(dialog).toHaveTextContent("Anthropic 官方 · Anthropic");
+    expect(dialog).toHaveTextContent("Anthropic 官方");
+    expect(dialog).not.toHaveTextContent("Anthropic 官方 · Anthropic");
+    expect(dialog.querySelector('svg[data-provider-icon="anthropic"]')).not.toBeNull();
     expect(dialog).toHaveTextContent("OpenAI Chat 网关 · OpenAI Chat");
+    expect(dialog.querySelector('svg[data-provider-icon="custom"]')).not.toBeNull();
     expect(within(dialog).getByText("未配密钥")).toBeInTheDocument();
 
     // 流式生成期间打开浮层按 Escape 仅关闭浮层，不误触 onStop。
@@ -573,9 +577,9 @@ describe("ChatWorkspace 键盘交互、流式状态与安全渲染", () => {
     expect(onSelectActiveModel).toHaveBeenCalledWith("chat-relay", "deepseek-chat");
     expect(screen.queryByRole("dialog", { name: "切换模型" })).toBeNull();
 
-    // 点击底部入口直达设置页“模型与连接”Tab。
+    // 点击底部入口直达设置页“模型广场”Tab。
     await userEvent.click(trigger);
-    await userEvent.click(screen.getByRole("button", { name: "管理连接与模型..." }));
+    await userEvent.click(screen.getByRole("button", { name: "前往模型广场..." }));
     expect(onOpenSettings).toHaveBeenCalledWith("providers");
 
     // 浏览器预览模式提示仅桌面端可用。

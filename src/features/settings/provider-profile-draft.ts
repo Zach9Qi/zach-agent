@@ -10,6 +10,7 @@ import type {
   RuntimeStatusDto,
   SaveProviderProfileInput,
   SyncProviderModelsInput,
+  TestProviderModelInput,
 } from "@/types/ipc-provider";
 
 export const PROTOCOL_OPTIONS: readonly SelectOption<ProtocolKind>[] = [
@@ -262,23 +263,29 @@ export function createNewDraft(
   presets: readonly ProviderPresetDto[],
   existingIds: readonly string[],
   existingNames: readonly string[],
+  preferredPreset?: ProviderPresetId,
 ): ProfileDraft {
-  const firstPreset = presets[0];
-  if (firstPreset) {
-    const defaultName = generatePresetDefaultName(firstPreset.name, existingNames);
-    const defaultModels = [...firstPreset.defaultModels];
+  const targetPreset =
+    preferredPreset === "custom"
+      ? undefined
+      : preferredPreset
+        ? (presets.find((item) => item.id === preferredPreset) ?? presets[0])
+        : presets[0];
+  if (targetPreset) {
+    const defaultName = generatePresetDefaultName(targetPreset.name, existingNames);
+    const defaultModels = [...targetPreset.defaultModels];
     return {
       isNew: true,
-      id: generateProfileId(firstPreset.id, existingIds),
+      id: generateProfileId(targetPreset.id, existingIds),
       name: defaultName,
       autoFilledName: defaultName,
-      preset: firstPreset.id,
-      protocol: firstPreset.protocol,
-      baseUrl: firstPreset.baseUrl,
+      preset: targetPreset.id,
+      protocol: targetPreset.protocol,
+      baseUrl: targetPreset.baseUrl,
       authMode: "api_key",
       maxOutputTokensInput: "",
       includeUsage: true,
-      supportsModelListing: firstPreset.supportsModelListing,
+      supportsModelListing: targetPreset.supportsModelListing,
       syncedModels: [],
       customModels: defaultModels,
       preferredModel: defaultModels[0] ?? null,
@@ -441,6 +448,40 @@ export function buildSyncModelsPayload(current: ProfileDraft): SyncProviderModel
     ...(current.preset === "custom" ? { custom: buildCustomConnectionPayload(current) } : {}),
     ...(current.apiKeyInput !== "" ? { apiKey: current.apiKeyInput } : {}),
   };
+}
+
+export function buildTestModelPayloadFromDraft(
+  current: ProfileDraft,
+  model: string,
+): TestProviderModelInput {
+  return {
+    ...(!current.isNew ? { profileId: current.id } : {}),
+    preset: current.preset,
+    ...(current.preset === "custom" ? { custom: buildCustomConnectionPayload(current) } : {}),
+    ...(current.apiKeyInput !== "" ? { apiKey: current.apiKeyInput } : {}),
+    model: model.trim(),
+  };
+}
+
+export function buildTestModelPayloadFromProfile(
+  profile: ProviderProfileDto,
+  model: string,
+): TestProviderModelInput {
+  return {
+    profileId: profile.id,
+    preset: profile.preset,
+    ...(profile.preset === "custom" && profile.custom ? { custom: profile.custom } : {}),
+    model: model.trim(),
+  };
+}
+
+export function formatCustomHost(baseUrl: string): string {
+  try {
+    const parsed = new URL(baseUrl);
+    return parsed.host || baseUrl;
+  } catch {
+    return baseUrl;
+  }
 }
 
 export function buildSaveProfilePayload(

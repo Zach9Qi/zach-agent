@@ -197,18 +197,18 @@ test.describe("桌面双栏工作台端到端冒烟路径", () => {
     await expect(page.getByText("0.2.0", { exact: true })).toBeVisible();
     await expect(page.getByRole("button", { name: "复制信息" })).toBeVisible();
 
-    // 切到“模型与连接”Tab，打开默认连接配置弹窗并保存新 API Key：保存成功后弹窗自动关闭，重开密码框清空且占位切为“已配置，留空保持不变”，localStorage 零密钥。
-    await page.getByRole("tab", { name: "模型与连接" }).click();
-    await expect(page.getByRole("heading", { level: 1, name: "模型与连接" })).toBeVisible();
+    // 切到“模型广场”Tab，打开默认服务商弹窗并保存新 API Key：保存成功后弹窗自动关闭，重开密码框清空且占位切为“已配置，留空保持不变”，localStorage 零密钥。
+    await page.getByRole("tab", { name: "模型广场" }).click();
+    await expect(page.getByRole("heading", { level: 1, name: "模型广场" })).toBeVisible();
     await page.getByRole("button", { name: "编辑 Anthropic 默认" }).click();
-    let editDialog = page.getByRole("dialog", { name: "编辑连接配置：Anthropic 默认" });
+    let editDialog = page.getByRole("dialog", { name: "编辑服务商：Anthropic 默认" });
     await expect(editDialog).toBeVisible();
     await editDialog.getByLabel("API 密钥").fill("sk-ant-e2e-secret-token");
     await editDialog.getByRole("button", { name: "保存配置" }).click();
     await expect(editDialog).toHaveCount(0);
 
     await page.getByRole("button", { name: "编辑 Anthropic 默认" }).click();
-    editDialog = page.getByRole("dialog", { name: "编辑连接配置：Anthropic 默认" });
+    editDialog = page.getByRole("dialog", { name: "编辑服务商：Anthropic 默认" });
     await expect(editDialog.getByLabel("API 密钥")).toHaveValue("");
     await expect(editDialog.getByLabel("API 密钥")).toHaveAttribute(
       "placeholder",
@@ -235,9 +235,9 @@ test.describe("桌面双栏工作台端到端冒烟路径", () => {
     await editDialog.getByRole("button", { name: "关闭对话框" }).click();
     await expect(editDialog).toHaveCount(0);
 
-    // 在新建自定义配置中提交非法 URL：先切换服务商为“自定义”，报错时弹窗保持打开并内联展示 role=alert。
-    await page.getByRole("button", { name: "新增配置" }).click();
-    const customDialog = page.getByRole("dialog", { name: "新增连接配置" });
+    // 在新建自定义服务商中提交非法 URL：先切换服务商为“自定义”，报错时弹窗保持打开并内联展示 role=alert。
+    await page.getByRole("button", { name: "添加服务商" }).click();
+    const customDialog = page.getByRole("dialog", { name: "添加服务商" });
     await selectCustomOption(page, "服务商", "自定义");
     await customDialog.getByLabel("配置名称").fill("自定义非法地址测试");
     await customDialog.getByLabel("Base URL").fill("file:///etc/passwd");
@@ -560,8 +560,8 @@ test.describe("桌面双栏工作台端到端冒烟路径", () => {
     await expect(page.getByRole("heading", { level: 1, name: "通用" })).toBeVisible();
     await expect(page.getByRole("alert")).toHaveCount(0);
 
-    await page.getByRole("tab", { name: "模型与连接" }).click();
-    await expect(page.getByRole("button", { name: "新增配置" })).toBeDisabled();
+    await page.getByRole("tab", { name: "模型广场" }).click();
+    await expect(page.getByRole("button", { name: "添加服务商" })).toBeDisabled();
     await expect(page.getByRole("alert")).toHaveCount(0);
 
     await page.getByRole("tab", { name: "安全与权限" }).click();

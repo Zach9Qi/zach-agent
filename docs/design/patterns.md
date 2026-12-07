@@ -111,6 +111,7 @@ Agent 执行推理、中间正文输出、文件读写与命令执行时，按�
   - **多选项下拉（自定义 Select 原语）**：全站禁止使用浏览器原生 `<select>`，统一复用 `src/lib/ui/select.tsx` 的受控 `Select`（`role="combobox"` + Portal `role="listbox"`、`shadow-popover`、键盘导航与 `bg-fill-selected` 选中态）。
   - **即时保存优先**：设置项变更（外观、工具权限、规则、禁止访问路径等）优先采用自动即时保存（带并发串行化与失败回滚报错），去掉底部常驻大按钮的心智负担。
   - **短模式集合**：禁用路径等短等宽模式列表采用流式 Tag 胶囊组（`flex flex-wrap gap-1.5`），替代占满整宽的沉重竖表。
+- **模型广场（T-063）**：每个服务商为独立发丝描边卡片（`rounded-md border border-hairline bg-surface-subtle`，严禁卡片套卡片），头部展示单色厂商图标、名称与精简摘要（仅缺密钥时显示琥珀 `未配密钥`，仅自定义网关展示主机地址），当前激活服务商默认展开；展开区使用 `bg-surface-canvas` 承接内置模型搜索栏、正常高度独立滚动视口（`max-h-[260px] overflow-y-auto`）与逐模型实际连通测试（`测试中` 呼吸点 / `已连通 · Nms` / `连接失败` + 行下紧凑报错）。
 - **模态对话框原语（Dialog）**：设置中的多字段复合表单及不可逆危险删除确认统一复用 `src/lib/ui/dialog.tsx`（`bg-surface-scrim` 遮罩、`bg-surface-canvas`、`rounded-lg`、`shadow-popover`、固定顶底栏与可滚动主体、`Tab` 焦点陷阱与关闭回焦）；层级 `z-40` 低于 `Select`（`z-50`）并在冒泡阶段响应 `Escape`；高危删除确认默认焦点落在安全的「取消」按钮，主危险动作使用 `Button variant="destructive"`。
 - **分组与行原语**：每个分组为标题行（标题 `text-ui font-medium text-fg-secondary` 居左，可选 `action` 操作插槽居右，不把“新增/恢复”伪装成独立数据行）+ 分组列表容器（`bg-surface-subtle border border-hairline rounded-md`，内部行间以 `1px border-hairline` 分隔，首行上方与末行下方不画横线）。
 - 原语为 `src/lib/ui/settings-group.tsx` 的 `SettingsGroup` / `SettingsRow`，不收 `className`；`SettingsRow` 支持可选左侧 `icon` 线性图标，控件经 `control` 渲染函数拿到属性并直接展开：表单控件（默认 `kind="field"`）由 label 关联；按钮行用 `kind="action"`，保留自身文字作名称，行标签与说明一起进 `aria-describedby`。标签与说明带 `break-words`，防插件传入的长串盖住控件。
@@ -118,6 +119,6 @@ Agent 执行推理、中间正文输出、文件读写与命令执行时，按�
 
 ## 8. 图标与空白/错误态
 
-- **图标规范**：全站仅使用 `lucide-react`，默认 `strokeWidth={1.6}`；导航/按钮 `16px`，时间轴与元信息 `14px`，微分组内联图标 `12px`，空状态唯一主图标 `24px text-fg-tertiary`。
+- **图标规范**：常规交互图标统一使用 `lucide-react`，默认 `strokeWidth={1.6}`；导航/按钮 `16px`，时间轴与元信息 `14px`，微分组内联图标 `12px`，空状态唯一主图标 `24px text-fg-tertiary`。内置 AI 服务商品牌标识统一收口在 `src/lib/ui/provider-icon.tsx`，严格采用 `currentColor` 单色几何矢量（零硬编码品牌彩、零 `design-waiver`），保持中性灰阶质感。
 - **空状态**：居中 1 个 `24px` 线性图标 + 1 句事实标题（`text-heading`）+ 仅在需要下一步引导时配 1 句精简事实说明（`text-ui text-fg-secondary`）与最多 1 个主动作按钮（常规可直接使用的新对话空态不堆砌多余说明），不放营销口号、插画或彩色渐变卡片。
 - **错误提示**：内联显示在触发位置附近（`bg-danger-soft text-danger rounded-sm px-3 py-2 text-ui`），写明具体错误原因与可执行的下一步操作。

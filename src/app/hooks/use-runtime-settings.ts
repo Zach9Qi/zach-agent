@@ -13,6 +13,7 @@ import {
   setMaxSteps,
   setModelReasoningEffort,
   syncProviderModels,
+  testProviderModel,
 } from "@/services/chat";
 import type { IpcError, Platform } from "@/types/ipc-common";
 import type { SaveSecurityPolicyInput, SecurityPolicyDto } from "@/types/ipc-policy";
@@ -22,6 +23,8 @@ import type {
   SaveProviderProfileInput,
   SyncProviderModelsInput,
   SyncProviderModelsResult,
+  TestProviderModelInput,
+  TestProviderModelResult,
 } from "@/types/ipc-provider";
 
 import { detectFallbackPlatform } from "./session-helpers";
@@ -153,6 +156,10 @@ export function useRuntimeSettings({ isDesktop, onApiKeyReady }: UseRuntimeSetti
     return syncProviderModels(input);
   }
 
+  async function handleTestModel(input: TestProviderModelInput): Promise<TestProviderModelResult> {
+    return testProviderModel(input);
+  }
+
   async function handleSaveSecurityPolicy(input: SaveSecurityPolicyInput): Promise<void> {
     const updated = await saveSecurityPolicy(input);
     setSecurityPolicy(updated);
@@ -180,6 +187,7 @@ export function useRuntimeSettings({ isDesktop, onApiKeyReady }: UseRuntimeSetti
     handleSetMaxSteps,
     handleSyncModels,
     handleRefreshModels,
+    handleTestModel,
     handleSaveSecurityPolicy,
   };
 }

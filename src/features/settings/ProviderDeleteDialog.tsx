@@ -52,7 +52,7 @@ export function ProviderDeleteDialog({
     <Dialog
       open
       size="sm"
-      title="删除连接配置"
+      title="删除服务商"
       closeDisabled={deleting}
       initialFocusRef={cancelDeleteRef}
       onClose={handleClose}
@@ -87,12 +87,11 @@ export function ProviderDeleteDialog({
     >
       <div className="space-y-2 text-ui text-fg">
         <p className="break-words">
-          确定删除连接配置「{target.name}」吗？此操作将同时清除该配置保存在系统钥匙串中的 API
-          密钥，且无法撤销。
+          确定删除「{target.name}」吗？此操作将同时清除已保存的 API 密钥，且无法撤销。
         </p>
         {isActiveProfile && (
           <p className="text-meta text-fg-secondary">
-            该配置当前处于激活状态，删除后将自动切换至其余可用配置或清空激活模型。
+            当前正在使用此服务商，删除后将自动切换至其他可用服务商或清空当前模型。
           </p>
         )}
       </div>

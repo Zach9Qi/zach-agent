@@ -218,6 +218,9 @@ function renderSettings(overrides?: Partial<React.ComponentProps<typeof Settings
     );
   const onSelectActiveModel =
     overrides?.onSelectActiveModel ?? vi.fn().mockResolvedValue(undefined);
+  const onTestModel =
+    overrides?.onTestModel ??
+    vi.fn(async (input) => ({ model: input.model, latencyMs: 128 }));
   const onSetMaxSteps = overrides?.onSetMaxSteps ?? vi.fn().mockResolvedValue(undefined);
   const onSaveSecurityPolicy =
     overrides?.onSaveSecurityPolicy ?? vi.fn().mockResolvedValue(undefined);
@@ -246,6 +249,7 @@ function renderSettings(overrides?: Partial<React.ComponentProps<typeof Settings
       onSyncModels={onSyncModels}
       onRefreshModels={onRefreshModels}
       onSelectActiveModel={onSelectActiveModel}
+      onTestModel={onTestModel}
       onSetMaxSteps={onSetMaxSteps}
       onSaveSecurityPolicy={onSaveSecurityPolicy}
       aboutSlot={overrides && "aboutSlot" in overrides ? overrides.aboutSlot : <p>版本槽位内容</p>}
@@ -260,6 +264,7 @@ function renderSettings(overrides?: Partial<React.ComponentProps<typeof Settings
     onSyncModels,
     onRefreshModels,
     onSelectActiveModel,
+    onTestModel,
     onSetMaxSteps,
     onSaveSecurityPolicy,
     onBack,
@@ -273,7 +278,7 @@ describe("SettingsView 独立多 Tab、搜索、多协议连接配置与持久�
 
     const nav = screen.getByRole("navigation", { name: "设置导航" });
     expect(within(nav).getByRole("tab", { name: "通用" })).toHaveAttribute("aria-selected", "true");
-    expect(within(nav).getByRole("tab", { name: "模型与连接" })).toBeInTheDocument();
+    expect(within(nav).getByRole("tab", { name: "模型广场" })).toBeInTheDocument();
     expect(within(nav).getByRole("tab", { name: "安全与权限" })).toBeInTheDocument();
     expect(within(nav).getByRole("tab", { name: "关于" })).toBeInTheDocument();
 
@@ -292,16 +297,16 @@ describe("SettingsView 独立多 Tab、搜索、多协议连接配置与持久�
     expect(screen.getByRole("heading", { level: 1, name: "关于" })).toBeInTheDocument();
     expect(screen.getByText("版本槽位内容")).toBeVisible();
 
-    // 切到“模型与连接”Tab，校验同协议多配置与启用操作。
-    await user.click(within(nav).getByRole("tab", { name: "模型与连接" }));
-    expect(screen.getByRole("heading", { level: 1, name: "模型与连接" })).toBeInTheDocument();
+    // 切到“模型广场”Tab，校验同协议多服务商卡片、展开模型并点选切换当前模型。
+    await user.click(within(nav).getByRole("tab", { name: "模型广场" }));
+    expect(screen.getByRole("heading", { level: 1, name: "模型广场" })).toBeInTheDocument();
     expect(screen.getByText("Anthropic 官方")).toBeVisible();
     expect(screen.getByText("Anthropic 公司中转")).toBeVisible();
     expect(screen.getByText("OpenAI Chat 网关")).toBeVisible();
 
-    const activateButtons = screen.getAllByRole("button", { name: "启用" });
-    expect(activateButtons.length).toBeGreaterThanOrEqual(2);
-    await user.click(activateButtons[0] as HTMLElement);
+    await user.click(screen.getByRole("button", { name: "展开 Anthropic 公司中转 模型列表" }));
+    const relayCard = screen.getByRole("article", { name: "Anthropic 公司中转" });
+    await user.click(within(relayCard).getByRole("button", { name: "claude-sonnet-4-5" }));
     expect(onSelectActiveModel).toHaveBeenCalledWith("ant-relay", "claude-sonnet-4-5");
 
     // 点击左栏返回图标按钮触发 onBack。
@@ -339,10 +344,10 @@ describe("SettingsView 独立多 Tab、搜索、多协议连接配置与持久�
     expect(screen.getByText("OpenAI Chat 网关")).toBeVisible();
     expect(screen.queryByRole("radiogroup", { name: "主题外观" })).not.toBeInTheDocument();
 
-    // 点击“查看全部”退出搜索并跳入“模型与连接”分类。
-    await user.click(screen.getByRole("button", { name: "进入模型与连接分类" }));
+    // 点击“查看全部”退出搜索并跳入“模型广场”分类。
+    await user.click(screen.getByRole("button", { name: "进入模型广场分类" }));
     expect(searchInput).toHaveValue("");
-    expect(screen.getByRole("heading", { level: 1, name: "模型与连接" })).toBeInTheDocument();
+    expect(screen.getByRole("heading", { level: 1, name: "模型广场" })).toBeInTheDocument();
 
     // 切到“通用”修改未保存的步数草稿，切换 Tab 后返回仍保留未保存草稿。
     await user.click(screen.getByRole("tab", { name: "通用" }));
@@ -402,7 +407,7 @@ describe("SettingsView 独立多 Tab、搜索、多协议连接配置与持久�
 
     // 打开首个配置（Anthropic 官方预设）的编辑对话框：服务商显示只读文字，不渲染接口类型、Base URL、独立钥匙串状态与会话状态模式行。
     await user.click(screen.getByRole("button", { name: "编辑 Anthropic 官方" }));
-    let editorDialog = screen.getByRole("dialog", { name: "编辑连接配置：Anthropic 官方" });
+    let editorDialog = screen.getByRole("dialog", { name: "编辑服务商：Anthropic 官方" });
     expect(editorDialog).toHaveAttribute("aria-modal", "true");
     expect(within(editorDialog).getByText("Anthropic")).toBeVisible();
     expect(within(editorDialog).queryByRole("combobox", { name: "服务商" })).toBeNull();
@@ -424,11 +429,11 @@ describe("SettingsView 独立多 Tab、搜索、多协议连接配置与持久�
     expect(submitted[0]?.custom).toBeUndefined();
     expect(onRefreshModels).not.toHaveBeenCalled();
     expect(screen.queryByRole("dialog")).toBeNull();
-    expect(screen.getByRole("status")).toHaveTextContent("连接配置已保存");
+    expect(screen.getByRole("status")).toHaveTextContent("配置已保存");
 
     // 重新打开编辑弹窗，传入新密钥保存后弹窗自动关闭并按需调用一次 refresh_provider_models。
     await user.click(screen.getByRole("button", { name: "编辑 Anthropic 官方" }));
-    editorDialog = screen.getByRole("dialog", { name: "编辑连接配置：Anthropic 官方" });
+    editorDialog = screen.getByRole("dialog", { name: "编辑服务商：Anthropic 官方" });
     await user.type(within(editorDialog).getByLabelText("API 密钥"), "sk-ant-new-secret-999");
     await user.click(within(editorDialog).getByRole("button", { name: "保存配置" }));
 
@@ -436,10 +441,10 @@ describe("SettingsView 独立多 Tab、搜索、多协议连接配置与持久�
     expect(onRefreshModels).toHaveBeenCalledTimes(1);
     expect(onRefreshModels).toHaveBeenCalledWith("ant-main");
     expect(screen.queryByRole("dialog")).toBeNull();
-    expect(await screen.findByRole("status")).toHaveTextContent("连接配置已保存，已同步 2 个模型");
+    expect(await screen.findByRole("status")).toHaveTextContent("配置已保存，已同步 2 个模型");
 
     await user.click(screen.getByRole("button", { name: "编辑 Anthropic 官方" }));
-    editorDialog = screen.getByRole("dialog", { name: "编辑连接配置：Anthropic 官方" });
+    editorDialog = screen.getByRole("dialog", { name: "编辑服务商：Anthropic 官方" });
     expect((within(editorDialog).getByLabelText("API 密钥") as HTMLInputElement).value).toBe("");
 
     // 点击行内“清除”按钮仅传 clearApiKey 而不传 apiKey，弹窗保持打开，占位切为“输入 API 密钥”且“清除”按钮消失。
@@ -450,9 +455,7 @@ describe("SettingsView 独立多 Tab、搜索、多协议连接配置与持久�
       clearApiKey: true,
     });
     expect("apiKey" in (submitted[2] ?? {})).toBe(false);
-    expect(within(editorDialog).getByRole("status")).toHaveTextContent(
-      "已清除该配置在系统钥匙串中的密钥",
-    );
+    expect(within(editorDialog).getByRole("status")).toHaveTextContent("已清除密钥");
     expect(within(editorDialog).getByLabelText("API 密钥")).toHaveAttribute(
       "placeholder",
       "输入 API 密钥",
@@ -463,7 +466,7 @@ describe("SettingsView 独立多 Tab、搜索、多协议连接配置与持久�
 
     // 在已配密钥的自定义配置上提交非法 Base URL：报错时弹窗保持打开、展示 role=alert 且保留既有占位与清除按钮。
     await user.click(screen.getByRole("button", { name: "编辑 OpenAI Chat 网关" }));
-    editorDialog = screen.getByRole("dialog", { name: "编辑连接配置：OpenAI Chat 网关" });
+    editorDialog = screen.getByRole("dialog", { name: "编辑服务商：OpenAI Chat 网关" });
     expect(within(editorDialog).getByText("自定义")).toBeVisible();
     onSaveProfile.mockRejectedValueOnce({
       code: "INVALID_INPUT",
@@ -488,9 +491,9 @@ describe("SettingsView 独立多 Tab、搜索、多协议连接配置与持久�
     expect(screen.queryByRole("dialog")).toBeNull();
 
     // 删除第二个配置先弹二次确认对话框，默认焦点落在“取消”，取消不调用 onDeleteProfile。
-    await user.click(screen.getByRole("button", { name: "删除连接配置 Anthropic 公司中转" }));
+    await user.click(screen.getByRole("button", { name: "删除 Anthropic 公司中转" }));
     expect(onDeleteProfile).not.toHaveBeenCalled();
-    let confirmDialog = screen.getByRole("dialog", { name: "删除连接配置" });
+    let confirmDialog = screen.getByRole("dialog", { name: "删除服务商" });
     expect(confirmDialog).toHaveTextContent("Anthropic 公司中转");
     expect(within(confirmDialog).getByRole("button", { name: "取消" })).toHaveFocus();
     await user.click(within(confirmDialog).getByRole("button", { name: "取消" }));
@@ -503,15 +506,15 @@ describe("SettingsView 独立多 Tab、搜索、多协议连接配置与持久�
       message: "钥匙串清理失败",
       retryable: true,
     });
-    await user.click(screen.getByRole("button", { name: "删除连接配置 Anthropic 公司中转" }));
-    confirmDialog = screen.getByRole("dialog", { name: "删除连接配置" });
+    await user.click(screen.getByRole("button", { name: "删除 Anthropic 公司中转" }));
+    confirmDialog = screen.getByRole("dialog", { name: "删除服务商" });
     await user.click(within(confirmDialog).getByRole("button", { name: "确认删除" }));
     expect(await within(confirmDialog).findByRole("alert")).toHaveTextContent("钥匙串清理失败");
 
     await user.click(within(confirmDialog).getByRole("button", { name: "确认删除" }));
     expect(onDeleteProfile).toHaveBeenCalledWith("ant-relay");
     expect(screen.queryByRole("dialog")).toBeNull();
-    expect(screen.getByRole("status")).toHaveTextContent("已删除连接配置并清理系统钥匙串密钥");
+    expect(screen.getByRole("status")).toHaveTextContent("已删除服务商并清除密钥");
   });
 
   it("支持在弹窗内新建自定义三协议配置、按类型显隐高级区、同步模型保留自定义模型、手动增删与关键字筛选", async () => {
@@ -529,8 +532,8 @@ describe("SettingsView 独立多 Tab、搜索、多协议连接配置与持久�
 
     renderSettings({ initialTab: "providers", onSyncModels, onSaveProfile, aboutSlot: null });
 
-    await user.click(screen.getByRole("button", { name: "新增配置" }));
-    const dialog = screen.getByRole("dialog", { name: "新增连接配置" });
+    await user.click(screen.getByRole("button", { name: "添加服务商" }));
+    const dialog = screen.getByRole("dialog", { name: "添加服务商" });
     await pickCustomSelectOption(user, "服务商", "自定义");
     expect(within(dialog).getByLabelText("配置名称")).toHaveValue("");
     expect(within(dialog).getByLabelText("Base URL")).toHaveAttribute(
@@ -540,15 +543,15 @@ describe("SettingsView 独立多 Tab、搜索、多协议连接配置与持久�
     await user.type(within(dialog).getByLabelText("配置名称"), "OpenAI Chat 备用");
     await pickCustomSelectOption(user, "接口类型", "OpenAI Chat Completions");
 
-    // 自定义 OpenAI Chat 的高级区默认折叠，展开后仅含“流式用量统计”，无“系统提示词角色”与“输出上限字段”。
+    // 自定义 OpenAI Chat 的高级区默认折叠，展开后仅含“流式用量统计”开关，无“系统提示词角色”与“输出上限字段”。
     const advancedToggle = within(dialog).getByRole("button", { name: /高级选项/ });
     expect(advancedToggle).toHaveAttribute("aria-expanded", "false");
-    expect(within(dialog).queryByRole("combobox", { name: "流式用量统计" })).toBeNull();
+    expect(within(dialog).queryByRole("switch", { name: "流式用量统计" })).toBeNull();
     await user.click(advancedToggle);
     expect(advancedToggle).toHaveAttribute("aria-expanded", "true");
     expect(within(dialog).queryByRole("combobox", { name: "系统提示词角色" })).toBeNull();
     expect(within(dialog).queryByRole("combobox", { name: "输出上限字段" })).toBeNull();
-    expect(within(dialog).getByRole("combobox", { name: "流式用量统计" })).toBeVisible();
+    expect(within(dialog).getByRole("switch", { name: "流式用量统计" })).toBeVisible();
 
     // 切到 OpenAI Responses 后不渲染高级区且不出现已删“会话状态模式 / 无状态”，先填入 Base URL 再同步模型。
     await pickCustomSelectOption(user, "接口类型", "OpenAI Responses");
@@ -1057,32 +1060,32 @@ describe("SettingsView 独立多 Tab、搜索、多协议连接配置与持久�
 
     renderSettings({ initialTab: "providers", onSaveProfile, onDeleteProfile, aboutSlot: null });
 
-    // 1. 保存连接配置进行中：按钮切为“保存中...”，关闭按钮禁用，Escape 与点击遮罩均不关闭。
+    // 1. 保存服务商进行中：按钮切为“保存中...”，关闭按钮禁用，Escape 与点击遮罩均不关闭。
     await user.click(screen.getByRole("button", { name: "编辑 Anthropic 官方" }));
-    const editDialog = screen.getByRole("dialog", { name: "编辑连接配置：Anthropic 官方" });
+    const editDialog = screen.getByRole("dialog", { name: "编辑服务商：Anthropic 官方" });
     await user.click(within(editDialog).getByRole("button", { name: "保存配置" }));
 
     expect(within(editDialog).getByRole("button", { name: "保存中..." })).toBeDisabled();
     expect(within(editDialog).getByRole("button", { name: "关闭对话框" })).toBeDisabled();
     await user.keyboard("{Escape}");
     await user.click(editDialog.parentElement as HTMLElement);
-    expect(screen.getByRole("dialog", { name: "编辑连接配置：Anthropic 官方" })).toBeInTheDocument();
+    expect(screen.getByRole("dialog", { name: "编辑服务商：Anthropic 官方" })).toBeInTheDocument();
 
     resolveSave(baseStatus);
     await vi.waitFor(() => {
       expect(screen.queryByRole("dialog")).toBeNull();
     });
 
-    // 2. 删除连接配置进行中：按钮切为“删除中...”，关闭按钮禁用，Escape 与点击遮罩均不关闭。
-    await user.click(screen.getByRole("button", { name: "删除连接配置 Anthropic 公司中转" }));
-    const deleteDialog = screen.getByRole("dialog", { name: "删除连接配置" });
+    // 2. 删除服务商进行中：按钮切为“删除中...”，关闭按钮禁用，Escape 与点击遮罩均不关闭。
+    await user.click(screen.getByRole("button", { name: "删除 Anthropic 公司中转" }));
+    const deleteDialog = screen.getByRole("dialog", { name: "删除服务商" });
     await user.click(within(deleteDialog).getByRole("button", { name: "确认删除" }));
 
     expect(within(deleteDialog).getByRole("button", { name: "删除中..." })).toBeDisabled();
     expect(within(deleteDialog).getByRole("button", { name: "关闭对话框" })).toBeDisabled();
     await user.keyboard("{Escape}");
     await user.click(deleteDialog.parentElement as HTMLElement);
-    expect(screen.getByRole("dialog", { name: "删除连接配置" })).toBeInTheDocument();
+    expect(screen.getByRole("dialog", { name: "删除服务商" })).toBeInTheDocument();
 
     resolveDelete();
     await vi.waitFor(() => {
@@ -1104,8 +1107,8 @@ describe("SettingsView 独立多 Tab、搜索、多协议连接配置与持久�
       aboutSlot: null,
     });
 
-    expect(screen.getByText("正在读取连接配置与系统钥匙串状态")).toBeVisible();
-    expect(screen.getByRole("button", { name: "新增配置" })).toBeDisabled();
+    expect(screen.getByText("正在读取服务商配置")).toBeVisible();
+    expect(screen.getByRole("button", { name: "添加服务商" })).toBeDisabled();
 
     await user.click(screen.getByRole("tab", { name: "安全与权限" }));
     expect(screen.getByText("正在读取权限配置")).toBeVisible();
@@ -1142,11 +1145,11 @@ describe("SettingsView 独立多 Tab、搜索、多协议连接配置与持久�
     expect(screen.getByRole("alert")).toHaveTextContent("无法读取安全策略：policy.json 权限不足");
     expect(screen.getByRole("button", { name: "添加规则" })).toBeDisabled();
 
-    await user.click(screen.getByRole("tab", { name: "模型与连接" }));
+    await user.click(screen.getByRole("tab", { name: "模型广场" }));
     expect(screen.getByRole("alert")).toHaveTextContent(
-      "无法读取运行时配置：connection.json 权限不足",
+      "无法读取服务商配置：connection.json 权限不足",
     );
-    expect(screen.getByRole("button", { name: "新增配置" })).toBeDisabled();
+    expect(screen.getByRole("button", { name: "添加服务商" })).toBeDisabled();
 
     // 浏览器预览态不报红框 alert，仅展示平静状态提示并禁用持久化按钮。
     rerender(
@@ -1170,8 +1173,9 @@ describe("SettingsView 独立多 Tab、搜索、多协议连接配置与持久�
     );
 
     expect(screen.queryByRole("alert")).toBeNull();
-    expect(screen.getByText(/浏览器预览模式未连接系统钥匙串/)).toBeVisible();
-    expect(screen.getByRole("button", { name: "新增配置" })).toBeDisabled();
+    const providersPanel = screen.getByRole("tabpanel", { name: "模型广场" });
+    expect(within(providersPanel).getByText("桌面应用中可用")).toBeVisible();
+    expect(screen.getByRole("button", { name: "添加服务商" })).toBeDisabled();
 
     await user.click(screen.getByRole("tab", { name: "安全与权限" }));
     expect(screen.queryByRole("alert")).toBeNull();
@@ -1359,7 +1363,7 @@ describe("SettingsView 独立多 Tab、搜索、多协议连接配置与持久�
 
     // 编辑已设 8192 的自定义 Anthropic 配置：高级默认折叠，展开后可见认证模式与最大输出 Token。
     await user.click(screen.getByRole("button", { name: "编辑 Anthropic 公司中转" }));
-    let dialog = screen.getByRole("dialog", { name: "编辑连接配置：Anthropic 公司中转" });
+    let dialog = screen.getByRole("dialog", { name: "编辑服务商：Anthropic 公司中转" });
     let advancedToggle = within(dialog).getByRole("button", { name: /高级选项/ });
     expect(advancedToggle).toHaveAttribute("aria-expanded", "false");
     expect(within(dialog).queryByLabelText("最大输出 Token")).toBeNull();
@@ -1405,7 +1409,7 @@ describe("SettingsView 独立多 Tab、搜索、多协议连接配置与持久�
 
     // 再次打开预设 Anthropic：高级默认折叠，展开后只含最大输出 Token，不含认证模式；填写 16384 提交。
     await user.click(screen.getByRole("button", { name: "编辑 Anthropic 官方" }));
-    dialog = screen.getByRole("dialog", { name: "编辑连接配置：Anthropic 官方" });
+    dialog = screen.getByRole("dialog", { name: "编辑服务商：Anthropic 官方" });
     advancedToggle = within(dialog).getByRole("button", { name: /高级选项/ });
     expect(advancedToggle).toHaveAttribute("aria-expanded", "false");
     await user.click(advancedToggle);
@@ -1440,7 +1444,7 @@ describe("SettingsView 独立多 Tab、搜索、多协议连接配置与持久�
 
     // 1. 在弹窗模型列表点选自定义模型切换 preferredModel 并提交，验证 payload 携带所选首选模型。
     await user.click(screen.getByRole("button", { name: "编辑 Anthropic 官方" }));
-    let dialog = screen.getByRole("dialog", { name: "编辑连接配置：Anthropic 官方" });
+    let dialog = screen.getByRole("dialog", { name: "编辑服务商：Anthropic 官方" });
     await user.click(within(dialog).getByRole("button", { name: /^claude-custom-preview/ }));
     await user.click(within(dialog).getByRole("button", { name: "保存配置" }));
     expect(submittedProfiles).toHaveLength(1);
@@ -1449,7 +1453,7 @@ describe("SettingsView 独立多 Tab、搜索、多协议连接配置与持久�
 
     // 2. 弹窗内同步模型拒绝与清除密钥拒绝均在弹窗底栏展示 role=alert 且不关闭弹窗。
     await user.click(screen.getByRole("button", { name: "编辑 Anthropic 官方" }));
-    dialog = screen.getByRole("dialog", { name: "编辑连接配置：Anthropic 官方" });
+    dialog = screen.getByRole("dialog", { name: "编辑服务商：Anthropic 官方" });
     onSyncModels.mockRejectedValueOnce({
       code: "PROVIDER_ERROR",
       message: "上游 /v1/models 返回 502",
@@ -1457,7 +1461,7 @@ describe("SettingsView 独立多 Tab、搜索、多协议连接配置与持久�
     });
     await user.click(within(dialog).getByRole("button", { name: "同步模型" }));
     expect(await within(dialog).findByRole("alert")).toHaveTextContent("上游 /v1/models 返回 502");
-    expect(screen.getByRole("dialog", { name: "编辑连接配置：Anthropic 官方" })).toBeInTheDocument();
+    expect(screen.getByRole("dialog", { name: "编辑服务商：Anthropic 官方" })).toBeInTheDocument();
 
     onSaveProfile.mockRejectedValueOnce({
       code: "CREDENTIAL_ERROR",
@@ -1466,17 +1470,18 @@ describe("SettingsView 独立多 Tab、搜索、多协议连接配置与持久�
     });
     await user.click(within(dialog).getByRole("button", { name: "清除" }));
     expect(await within(dialog).findByRole("alert")).toHaveTextContent("钥匙串拒绝清除密钥");
-    expect(screen.getByRole("dialog", { name: "编辑连接配置：Anthropic 官方" })).toBeInTheDocument();
+    expect(screen.getByRole("dialog", { name: "编辑服务商：Anthropic 官方" })).toBeInTheDocument();
     await user.click(within(dialog).getByRole("button", { name: "取消" }));
 
-    // 3. 列表“启用”快速切换激活模型失败时展示页面级 role=alert。
+    // 3. 卡片模型行快速切换激活模型失败时展示页面级 role=alert。
     onSelectActiveModel.mockRejectedValueOnce({
       code: "STORAGE_ERROR",
       message: "写入激活模型失败",
       retryable: false,
     });
-    const activateButtons = screen.getAllByRole("button", { name: "启用" });
-    await user.click(activateButtons[0] as HTMLElement);
+    await user.click(screen.getByRole("button", { name: "展开 Anthropic 公司中转 模型列表" }));
+    const relayCard = screen.getByRole("article", { name: "Anthropic 公司中转" });
+    await user.click(within(relayCard).getByRole("button", { name: "claude-sonnet-4-5" }));
     expect(await screen.findByRole("alert")).toHaveTextContent("写入激活模型失败");
 
     // 4. 安全策略即时保存失败时展示内联 role=alert 并回滚乐观态，再次切换成功即保存。
@@ -1509,8 +1514,8 @@ describe("SettingsView 独立多 Tab、搜索、多协议连接配置与持久�
     renderSettings({ initialTab: "providers", onSaveProfile, aboutSlot: null });
 
     // 1. 新建弹窗首行“服务商”列出 7 个预设 + 末项“自定义”，默认选第一项且预填名称。
-    await user.click(screen.getByRole("button", { name: "新增配置" }));
-    let dialog = screen.getByRole("dialog", { name: "新增连接配置" });
+    await user.click(screen.getByRole("button", { name: "添加服务商" }));
+    let dialog = screen.getByRole("dialog", { name: "添加服务商" });
     const presetTrigger = within(dialog).getByRole("combobox", { name: "服务商" });
     expect(presetTrigger).toHaveTextContent("Anthropic");
     expect(within(dialog).getByLabelText("配置名称")).toHaveValue("Anthropic");
@@ -1549,14 +1554,14 @@ describe("SettingsView 独立多 Tab、搜索、多协议连接配置与持久�
     expect(within(dialog).queryByRole("button", { name: /高级选项/ })).toBeNull();
     expect(within(dialog).queryByRole("button", { name: "同步模型" })).toBeNull();
     expect(
-      within(dialog).getByText("该服务商未提供模型列表接口，已预置常用模型，可手动添加"),
+      within(dialog).getByText("该服务商未提供模型列表接口，已预置常用模型，可手动补充"),
     ).toBeVisible();
     expect(within(dialog).getByRole("list", { name: "模型列表" })).toHaveTextContent("glm-5.4");
     await user.click(within(dialog).getByRole("button", { name: "取消" }));
 
     // 4. 编辑已存密钥自定义配置改主机未填新密钥 -> 内联提示并拦截提交，填入新密钥后放行。
     await user.click(screen.getByRole("button", { name: "编辑 OpenAI Chat 网关" }));
-    dialog = screen.getByRole("dialog", { name: "编辑连接配置：OpenAI Chat 网关" });
+    dialog = screen.getByRole("dialog", { name: "编辑服务商：OpenAI Chat 网关" });
     const urlInput = within(dialog).getByLabelText("Base URL");
     await user.clear(urlInput);
     await user.type(urlInput, "https://other-gateway.example.com");
@@ -1579,7 +1584,7 @@ describe("SettingsView 独立多 Tab、搜索、多协议连接配置与持久�
 
     // 5. 编辑未存密钥自定义配置改主机未填新密钥 -> 允许保存且自动带 clearApiKey: true。
     await user.click(screen.getByRole("button", { name: "编辑 Anthropic 公司中转" }));
-    dialog = screen.getByRole("dialog", { name: "编辑连接配置：Anthropic 公司中转" });
+    dialog = screen.getByRole("dialog", { name: "编辑服务商：Anthropic 公司中转" });
     const relayUrlInput = within(dialog).getByLabelText("Base URL");
     await user.clear(relayUrlInput);
     await user.type(relayUrlInput, "https://relay-v2.example.com");
@@ -1611,14 +1616,14 @@ describe("SettingsView 独立多 Tab、搜索、多协议连接配置与持久�
     });
 
     // 1. 新建 DeepSeek 预设并填密钥保存 -> 显示“正在同步模型…”并触发一次刷新，成功后显示同步条数。
-    await user.click(screen.getByRole("button", { name: "新增配置" }));
-    let dialog = screen.getByRole("dialog", { name: "新增连接配置" });
+    await user.click(screen.getByRole("button", { name: "添加服务商" }));
+    let dialog = screen.getByRole("dialog", { name: "添加服务商" });
     await pickCustomSelectOption(user, "服务商", "DeepSeek");
     await user.type(within(dialog).getByLabelText("API 密钥"), "sk-deepseek-1");
     await user.click(within(dialog).getByRole("button", { name: "保存配置" }));
 
     expect(screen.queryByRole("dialog")).toBeNull();
-    expect(screen.getByRole("status")).toHaveTextContent("连接配置已保存，正在同步模型…");
+    expect(screen.getByRole("status")).toHaveTextContent("配置已保存，正在同步模型…");
     expect(onRefreshModels).toHaveBeenCalledTimes(1);
     expect(onRefreshModels).toHaveBeenCalledWith("deepseek-1");
 
@@ -1631,34 +1636,34 @@ describe("SettingsView 独立多 Tab、搜索、多协议连接配置与持久�
       apiKey: "sk-deepseek-1",
     });
     resolveFirstRefresh({ status: "updated", runtimeStatus: refreshedStatus });
-    expect(await screen.findByRole("status")).toHaveTextContent("连接配置已保存，已同步 2 个模型");
+    expect(await screen.findByRole("status")).toHaveTextContent("配置已保存，已同步 2 个模型");
 
-    // 2. 新建 DeepSeek 预设不填密钥 -> 不调用刷新，仅显示“连接配置已保存”。
-    await user.click(screen.getByRole("button", { name: "新增配置" }));
-    dialog = screen.getByRole("dialog", { name: "新增连接配置" });
+    // 2. 新建 DeepSeek 预设不填密钥 -> 不调用刷新，仅显示“配置已保存”。
+    await user.click(screen.getByRole("button", { name: "添加服务商" }));
+    dialog = screen.getByRole("dialog", { name: "添加服务商" });
     await pickCustomSelectOption(user, "服务商", "DeepSeek");
     await user.click(within(dialog).getByRole("button", { name: "保存配置" }));
     expect(onRefreshModels).toHaveBeenCalledTimes(1);
-    expect(screen.getByRole("status")).toHaveTextContent("连接配置已保存");
+    expect(screen.getByRole("status")).toHaveTextContent("配置已保存");
 
-    // 3. 新建智谱预设填密钥（supportsModelListing: false）-> 不调用刷新，仅显示“连接配置已保存”。
-    await user.click(screen.getByRole("button", { name: "新增配置" }));
-    dialog = screen.getByRole("dialog", { name: "新增连接配置" });
+    // 3. 新建智谱预设填密钥（supportsModelListing: false）-> 不调用刷新，仅显示“配置已保存”。
+    await user.click(screen.getByRole("button", { name: "添加服务商" }));
+    dialog = screen.getByRole("dialog", { name: "添加服务商" });
     await pickCustomSelectOption(user, "服务商", "智谱");
     await user.type(within(dialog).getByLabelText("API 密钥"), "sk-zhipu-1");
     await user.click(within(dialog).getByRole("button", { name: "保存配置" }));
     expect(onRefreshModels).toHaveBeenCalledTimes(1);
-    expect(screen.getByRole("status")).toHaveTextContent("连接配置已保存");
+    expect(screen.getByRole("status")).toHaveTextContent("配置已保存");
 
     // 4. 编辑已有配置只改名 -> 不调用刷新。
     await user.click(screen.getByRole("button", { name: "编辑 Anthropic 官方" }));
-    dialog = screen.getByRole("dialog", { name: "编辑连接配置：Anthropic 官方" });
+    dialog = screen.getByRole("dialog", { name: "编辑服务商：Anthropic 官方" });
     const nameInput = within(dialog).getByLabelText("配置名称");
     await user.clear(nameInput);
     await user.type(nameInput, "Anthropic 改名");
     await user.click(within(dialog).getByRole("button", { name: "保存配置" }));
     expect(onRefreshModels).toHaveBeenCalledTimes(1);
-    expect(screen.getByRole("status")).toHaveTextContent("连接配置已保存");
+    expect(screen.getByRole("status")).toHaveTextContent("配置已保存");
 
     // 5. 刷新失败 -> 展示 role=alert 且配置仍在列表中。
     onRefreshModels.mockResolvedValueOnce({
@@ -1666,23 +1671,23 @@ describe("SettingsView 独立多 Tab、搜索、多协议连接配置与持久�
       error: { code: "PROVIDER_ERROR", message: "HTTP 401 未授权", retryable: false },
     });
     await user.click(screen.getByRole("button", { name: "编辑 Anthropic 官方" }));
-    dialog = screen.getByRole("dialog", { name: "编辑连接配置：Anthropic 官方" });
+    dialog = screen.getByRole("dialog", { name: "编辑服务商：Anthropic 官方" });
     await user.type(within(dialog).getByLabelText("API 密钥"), "sk-ant-bad");
     await user.click(within(dialog).getByRole("button", { name: "保存配置" }));
     expect(onRefreshModels).toHaveBeenCalledTimes(2);
     expect(await screen.findByRole("alert")).toHaveTextContent(
-      "连接配置已保存，但模型同步失败：HTTP 401 未授权。可编辑该配置重试同步或手动添加模型",
+      "配置已保存，但模型同步失败：HTTP 401 未授权。可稍后重试同步或手动添加模型",
     );
     expect(screen.getByText("Anthropic 官方")).toBeVisible();
 
     // 6. 过期刷新返回 { status: "stale" } 时不覆盖页面反馈。
     onRefreshModels.mockResolvedValueOnce({ status: "stale" });
     await user.click(screen.getByRole("button", { name: "编辑 Anthropic 官方" }));
-    dialog = screen.getByRole("dialog", { name: "编辑连接配置：Anthropic 官方" });
+    dialog = screen.getByRole("dialog", { name: "编辑服务商：Anthropic 官方" });
     await user.type(within(dialog).getByLabelText("API 密钥"), "sk-ant-stale-check");
     await user.click(within(dialog).getByRole("button", { name: "保存配置" }));
     expect(screen.queryByRole("alert")).toBeNull();
-    expect(screen.getByRole("status")).toHaveTextContent("连接配置已保存，正在同步模型…");
+    expect(screen.getByRole("status")).toHaveTextContent("配置已保存，正在同步模型…");
   });
 
   it("编辑已存密钥自定义配置改主机后先点击行内清除再保存：清除仅传原地址快照，随后直接保存提交新地址与 clearApiKey", async () => {
@@ -1696,7 +1701,7 @@ describe("SettingsView 独立多 Tab、搜索、多协议连接配置与持久�
     renderSettings({ initialTab: "providers", onSaveProfile, aboutSlot: null });
 
     await user.click(screen.getByRole("button", { name: "编辑 OpenAI Chat 网关" }));
-    const dialog = screen.getByRole("dialog", { name: "编辑连接配置：OpenAI Chat 网关" });
+    const dialog = screen.getByRole("dialog", { name: "编辑服务商：OpenAI Chat 网关" });
     const urlInput = within(dialog).getByLabelText("Base URL");
     await user.clear(urlInput);
     await user.type(urlInput, "https://migrated-gateway.example.com");
@@ -1744,7 +1749,7 @@ describe("SettingsView 独立多 Tab、搜索、多协议连接配置与持久�
     expect(screen.queryByRole("dialog")).toBeNull();
   });
 
-  it("高级折叠区内认证模式与流式用量统计 Select 交互切换后正确写入保存载荷", async () => {
+  it("高级折叠区内认证模式 Select 与流式用量统计 Switch 交互切换后正确写入保存载荷", async () => {
     const user = userEvent.setup();
     const submitted: SaveProviderProfileInput[] = [];
     const onSaveProfile = vi.fn(async (input: SaveProviderProfileInput) => {
@@ -1755,8 +1760,8 @@ describe("SettingsView 独立多 Tab、搜索、多协议连接配置与持久�
     renderSettings({ initialTab: "providers", onSaveProfile, aboutSlot: null });
 
     // 1. 自定义 Anthropic 展开高级并切换认证模式为 Bearer Token 后保存。
-    await user.click(screen.getByRole("button", { name: "新增配置" }));
-    let dialog = screen.getByRole("dialog", { name: "新增连接配置" });
+    await user.click(screen.getByRole("button", { name: "添加服务商" }));
+    let dialog = screen.getByRole("dialog", { name: "添加服务商" });
     await pickCustomSelectOption(user, "服务商", "自定义");
     await user.type(within(dialog).getByLabelText("配置名称"), "自定义 Anthropic Bearer");
     await user.type(within(dialog).getByLabelText("Base URL"), "https://ant-custom.example.com");
@@ -1772,17 +1777,18 @@ describe("SettingsView 独立多 Tab、搜索、多协议连接配置与持久�
     });
     expect(screen.queryByRole("dialog")).toBeNull();
 
-    // 2. 自定义 OpenAI Chat 展开高级并将流式用量统计从默认“开启”切换为“关闭”后保存。
-    await user.click(screen.getByRole("button", { name: "新增配置" }));
-    dialog = screen.getByRole("dialog", { name: "新增连接配置" });
+    // 2. 自定义 OpenAI Chat 展开高级并将流式用量统计开关从默认开启切为关闭后保存。
+    await user.click(screen.getByRole("button", { name: "添加服务商" }));
+    dialog = screen.getByRole("dialog", { name: "添加服务商" });
     await pickCustomSelectOption(user, "服务商", "自定义");
     await user.type(within(dialog).getByLabelText("配置名称"), "自定义 Chat 关用量");
     await pickCustomSelectOption(user, "接口类型", "OpenAI Chat Completions");
     await user.type(within(dialog).getByLabelText("Base URL"), "https://chat-custom.example.com");
     await user.click(within(dialog).getByRole("button", { name: /高级选项/ }));
-    expect(within(dialog).getByRole("combobox", { name: "流式用量统计" })).toHaveTextContent("开启");
-    await pickCustomSelectOption(user, "流式用量统计", "关闭");
-    expect(within(dialog).getByRole("combobox", { name: "流式用量统计" })).toHaveTextContent("关闭");
+    const usageSwitch = within(dialog).getByRole("switch", { name: "流式用量统计" });
+    expect(usageSwitch).toHaveAttribute("aria-checked", "true");
+    await user.click(usageSwitch);
+    expect(usageSwitch).toHaveAttribute("aria-checked", "false");
     await user.click(within(dialog).getByRole("button", { name: "保存配置" }));
 
     expect(submitted).toHaveLength(2);
@@ -1793,12 +1799,15 @@ describe("SettingsView 独立多 Tab、搜索、多协议连接配置与持久�
     });
     expect(screen.queryByRole("dialog")).toBeNull();
 
-    // 3. 编辑自定义 OpenAI Chat 将流式用量统计切到关闭再切回开启保存：不传 includeUsage。
+    // 3. 编辑自定义 OpenAI Chat 将流式用量统计开关切关再切开保存：不传 includeUsage。
     await user.click(screen.getByRole("button", { name: "编辑 OpenAI Chat 网关" }));
-    dialog = screen.getByRole("dialog", { name: "编辑连接配置：OpenAI Chat 网关" });
+    dialog = screen.getByRole("dialog", { name: "编辑服务商：OpenAI Chat 网关" });
     await user.click(within(dialog).getByRole("button", { name: /高级选项/ }));
-    await pickCustomSelectOption(user, "流式用量统计", "关闭");
-    await pickCustomSelectOption(user, "流式用量统计", "开启");
+    const editUsageSwitch = within(dialog).getByRole("switch", { name: "流式用量统计" });
+    await user.click(editUsageSwitch);
+    expect(editUsageSwitch).toHaveAttribute("aria-checked", "false");
+    await user.click(editUsageSwitch);
+    expect(editUsageSwitch).toHaveAttribute("aria-checked", "true");
     await user.click(within(dialog).getByRole("button", { name: "保存配置" }));
 
     expect(submitted).toHaveLength(3);
@@ -1807,5 +1816,195 @@ describe("SettingsView 独立多 Tab、搜索、多协议连接配置与持久�
       baseUrl: "https://chat-gw.example.com",
     });
     expect("includeUsage" in (submitted[2]?.custom ?? {})).toBe(false);
+  });
+
+  it("模型广场支持厂商图标、多模型搜索与正常视口滚动窗、卡片行内刷新以及空态/底部快速接入网格", async () => {
+    const user = userEvent.setup();
+    const manyModels = Array.from({ length: 18 }, (_, i) => `openrouter-model-${i + 1}`);
+    const multiModelStatus: RuntimeStatusDto = {
+      ...baseStatus,
+      activeProfileId: "or-main",
+      activeModel: "openrouter-model-2",
+      profiles: [
+        {
+          id: "or-main",
+          name: "OpenRouter 聚合",
+          preset: "openrouter",
+          protocol: "openai_chat_completions",
+          baseUrl: "https://openrouter.ai/api",
+          maxOutputTokens: null,
+          syncedModels: manyModels,
+          customModels: ["my-custom-lora"],
+          reasoningEfforts: {},
+          supportedReasoningEfforts: OPENAI_EFFORTS,
+          supportsModelListing: true,
+          apiKeyConfigured: true,
+        },
+        ...(baseStatus.profiles[2] ? [baseStatus.profiles[2]] : []),
+      ],
+    };
+
+    const onRefreshModels = vi.fn(
+      async (profileId: string): Promise<RefreshProviderModelsOutcome> => ({
+        status: "updated",
+        runtimeStatus: {
+          ...multiModelStatus,
+          profiles: multiModelStatus.profiles.map((p) =>
+            p.id === profileId ? { ...p, syncedModels: ["refreshed-model-1"] } : p,
+          ),
+        },
+      }),
+    );
+
+    const { unmount } = renderSettings({
+      initialTab: "providers",
+      runtimeStatus: multiModelStatus,
+      onRefreshModels,
+      aboutSlot: null,
+    });
+
+    // 1. 激活服务商默认展开、展示厂商图标与 260px 独立滚动视口，模型搜索支持即时过滤/计数/空结果清空。
+    const orCard = screen.getByRole("article", { name: "OpenRouter 聚合" });
+    expect(orCard.querySelector('svg[data-provider-icon="openrouter"]')).not.toBeNull();
+    const modelList = within(orCard).getByRole("list", { name: "OpenRouter 聚合 模型列表" });
+    expect(modelList).toHaveClass("max-h-[260px]", "overflow-y-auto");
+    expect(within(orCard).getByText("19 个模型")).toBeVisible();
+
+    const modelSearch = within(orCard).getByRole("searchbox", { name: "搜索 OpenRouter 聚合 模型" });
+    await user.type(modelSearch, "model-18");
+    expect(within(orCard).getByText("1 / 19")).toBeVisible();
+    expect(within(modelList).getByText("openrouter-model-18")).toBeVisible();
+    expect(within(modelList).queryByText("openrouter-model-1")).toBeNull();
+
+    await user.clear(modelSearch);
+    await user.type(modelSearch, "no-such-model");
+    expect(within(orCard).getByText("未找到匹配“no-such-model”的模型")).toBeVisible();
+    await user.click(within(orCard).getByRole("button", { name: "清空筛选" }));
+    expect(modelSearch).toHaveValue("");
+    expect(within(orCard).getByText("19 个模型")).toBeVisible();
+
+    // 2. 卡片头部行内刷新触发 onRefreshModels 并反馈同步条数；拒绝时展示页面级 alert。
+    await user.click(within(orCard).getByRole("button", { name: "刷新 OpenRouter 聚合 模型列表" }));
+    expect(onRefreshModels).toHaveBeenCalledWith("or-main");
+    expect(await screen.findByRole("status")).toHaveTextContent("「OpenRouter 聚合」已同步 1 个模型");
+
+    onRefreshModels.mockResolvedValueOnce({
+      status: "error",
+      error: { code: "PROVIDER_ERROR", message: "拉取超时", retryable: true },
+    });
+    await user.click(within(orCard).getByRole("button", { name: "刷新 OpenRouter 聚合 模型列表" }));
+    expect(await screen.findByRole("alert")).toHaveTextContent("拉取超时");
+
+    // 3. 底部“快速添加”列出尚未接入的厂商预设，点击“DeepSeek”直接预选打开添加弹窗。
+    const deepseekQuickBtn = screen.getByRole("button", { name: "DeepSeek" });
+    expect(deepseekQuickBtn.querySelector('svg[data-provider-icon="deepseek"]')).not.toBeNull();
+    await user.click(deepseekQuickBtn);
+    const dsDialog = screen.getByRole("dialog", { name: "添加服务商" });
+    expect(within(dsDialog).getByRole("combobox", { name: "服务商" })).toHaveTextContent("DeepSeek");
+    expect(within(dsDialog).getByLabelText("配置名称")).toHaveValue("DeepSeek");
+    await user.click(within(dsDialog).getByRole("button", { name: "取消" }));
+    unmount();
+
+    // 4. 空态（0 个已配置服务商）直接展示全部厂商快速接入网格，点击智谱即打开预选智谱弹窗。
+    renderSettings({
+      initialTab: "providers",
+      runtimeStatus: {
+        ...baseStatus,
+        activeProfileId: null,
+        activeModel: null,
+        profiles: [],
+      },
+      aboutSlot: null,
+    });
+    const zhipuTile = screen.getByRole("button", { name: "智谱" });
+    expect(zhipuTile.querySelector('svg[data-provider-icon="zhipu"]')).not.toBeNull();
+    await user.click(zhipuTile);
+    const zpDialog = screen.getByRole("dialog", { name: "添加服务商" });
+    expect(within(zpDialog).getByRole("combobox", { name: "服务商" })).toHaveTextContent("智谱");
+    expect(within(zpDialog).getByRole("list", { name: "模型列表" })).toHaveTextContent("glm-5.4");
+  });
+
+  it("模型实际连通测试：卡片并发探测/成功延迟/失败告警/编辑或删除失效防乱序，以及弹窗保存前探测与改参失效", async () => {
+    const user = userEvent.setup();
+    const pendingProbes: Array<{
+      input: { profileId?: string | null; preset: string; model: string; apiKey?: string | null };
+      resolve: (res: { model: string; latencyMs: number }) => void;
+      reject: (err: unknown) => void;
+    }> = [];
+    const onTestModel = vi.fn(
+      (input: { profileId?: string | null; preset: string; model: string; apiKey?: string | null }) =>
+        new Promise<{ model: string; latencyMs: number }>((resolve, reject) => {
+          pendingProbes.push({ input, resolve, reject });
+        }),
+    );
+
+    renderSettings({
+      initialTab: "providers",
+      onTestModel,
+      aboutSlot: null,
+    });
+
+    // 1. 卡片内并发测试两个模型：一个成功显示“已连通 · 184ms”，一个失败显示“连接失败”与行下告警。
+    const antCard = screen.getByRole("article", { name: "Anthropic 官方" });
+    await user.click(within(antCard).getByRole("button", { name: "测试模型 claude-sonnet-4-5 连通性" }));
+    await user.click(within(antCard).getByRole("button", { name: "测试模型 claude-custom-preview 连通性" }));
+    expect(pendingProbes).toHaveLength(2);
+    expect(within(antCard).getAllByText("测试中")).toHaveLength(2);
+
+    pendingProbes[0]?.resolve({ model: "claude-sonnet-4-5", latencyMs: 184 });
+    expect(await within(antCard).findByText("已连通 · 184ms")).toBeVisible();
+
+    pendingProbes[1]?.reject({
+      code: "PROVIDER_ERROR",
+      message: "模型 claude-custom-preview 不存在（404）",
+      retryable: false,
+    });
+    expect(await within(antCard).findByText("连接失败")).toBeVisible();
+    expect(within(antCard).getByRole("alert")).toHaveTextContent("模型 claude-custom-preview 不存在（404）");
+
+    // 2. 再次触发探测挂起期间编辑并保存该服务商 -> 旧结果立即清空，迟到探测响应不得回写。
+    await user.click(
+      within(antCard).getByRole("button", { name: /重新测试模型 claude-sonnet-4-5 连通性/ }),
+    );
+    expect(pendingProbes).toHaveLength(3);
+    await user.click(within(antCard).getByRole("button", { name: "编辑 Anthropic 官方" }));
+    const editDialog = screen.getByRole("dialog", { name: "编辑服务商：Anthropic 官方" });
+    await user.click(within(editDialog).getByRole("button", { name: "保存配置" }));
+    expect(screen.queryByRole("dialog")).toBeNull();
+    expect(within(antCard).queryByText("已连通 · 184ms")).toBeNull();
+    expect(within(antCard).queryByText("连接失败")).toBeNull();
+
+    pendingProbes[2]?.resolve({ model: "claude-sonnet-4-5", latencyMs: 999 });
+    await vi.waitFor(() => {
+      expect(within(antCard).queryByText("已连通 · 999ms")).toBeNull();
+    });
+
+    // 3. 弹窗保存前模型连通测试：携带草稿输入密钥，改密钥后立即清除旧测试态并丢弃迟到响应。
+    await user.click(screen.getByRole("button", { name: "添加服务商" }));
+    const newDialog = screen.getByRole("dialog", { name: "添加服务商" });
+    await pickCustomSelectOption(user, "服务商", "智谱");
+    await user.type(within(newDialog).getByLabelText("API 密钥"), "sk-zhipu-draft-1");
+    await user.click(within(newDialog).getByRole("button", { name: "测试模型 glm-5.4 连通性" }));
+    expect(pendingProbes).toHaveLength(4);
+    expect(pendingProbes[3]?.input).toEqual({
+      preset: "zhipu",
+      apiKey: "sk-zhipu-draft-1",
+      model: "glm-5.4",
+    });
+
+    pendingProbes[3]?.resolve({ model: "glm-5.4", latencyMs: 215 });
+    expect(await within(newDialog).findByText("已连通 · 215ms")).toBeVisible();
+
+    // 再次发起探测并在挂起期间修改 API 密钥 -> 旧态清空，迟到响应丢弃。
+    await user.click(
+      within(newDialog).getByRole("button", { name: /重新测试模型 glm-5.4 连通性/ }),
+    );
+    expect(pendingProbes).toHaveLength(5);
+    await user.type(within(newDialog).getByLabelText("API 密钥"), "-rotated");
+    expect(within(newDialog).queryByText("测试中")).toBeNull();
+    pendingProbes[4]?.resolve({ model: "glm-5.4", latencyMs: 777 });
+    await vi.waitFor(() => {
+      expect(within(newDialog).queryByText("已连通 · 777ms")).toBeNull();
+    });
   });
 });
