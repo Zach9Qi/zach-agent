@@ -1,4 +1,4 @@
-import { describe, expect, it } from "vitest";
+import { describe, expect, it, vi } from "vitest";
 
 import type { SessionSummaryDto, TraceStepDto } from "@/types/ipc-chat";
 import type { ChatMessage } from "@/types/ui-chat";
@@ -8,6 +8,7 @@ import {
   computeRecentWorkspaces,
   deriveSessionTitle,
   deriveTitleFromContent,
+  detectFallbackPlatform,
   mergeDetailWithTerminal,
   mergeInitialSessionsList,
   omitRecordKey,
@@ -184,5 +185,18 @@ describe("session-helpers 纯函数", () => {
       ],
     );
     expect(recent).toEqual(["/repo/new", "/repo/shared", "/repo/old"]);
+  });
+
+  it("detectFallbackPlatform 根据 navigator.userAgent 区分 macOS 与非 macOS 平台", () => {
+    const uaSpy = vi.spyOn(window.navigator, "userAgent", "get");
+    try {
+      uaSpy.mockReturnValue("Mozilla/5.0 (Macintosh; Intel Mac OS X 14_5)");
+      expect(detectFallbackPlatform()).toBe("macos");
+
+      uaSpy.mockReturnValue("Mozilla/5.0 (Windows NT 10.0; Win64; x64)");
+      expect(detectFallbackPlatform()).toBe("windows");
+    } finally {
+      uaSpy.mockRestore();
+    }
   });
 });

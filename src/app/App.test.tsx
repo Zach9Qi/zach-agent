@@ -94,6 +94,13 @@ interface DesktopTestHarness {
   syncModelsResult?: string[] | undefined;
   failNextSend?: { code: string; message: string; retryable: boolean } | undefined;
   failNextSave?: { code: string; message: string; retryable: boolean } | undefined;
+  failRuntimeStatus?: IpcError | undefined;
+  failSecurityPolicy?: IpcError | undefined;
+  failNextListSessions?: IpcError | undefined;
+  failNextDetail?: IpcError | undefined;
+  failNextDelete?: IpcError | undefined;
+  failNextWorkspace?: IpcError | undefined;
+  failNextDialogOpen?: IpcError | undefined;
   deferNextSend?: boolean | undefined;
   resolveDeferredSend?: (() => void) | undefined;
   deferDetailFor?: Set<string> | undefined;
@@ -150,6 +157,10 @@ function setupDesktopMock(options?: {
   initialSessions?: SessionSummaryDto[];
   initialMessages?: Record<string, ChatMessageDto[]>;
   deferInitialList?: boolean;
+  failRuntimeStatus?: IpcError;
+  failSecurityPolicy?: IpcError;
+  failNextListSessions?: IpcError;
+  failNextDetail?: IpcError;
 }): DesktopTestHarness {
   let status: RuntimeStatusDto =
     options?.initialStatus ??
@@ -242,6 +253,10 @@ function setupDesktopMock(options?: {
     dialogPaths,
     resolveApprovalQueue,
     deferredDetails,
+    failRuntimeStatus: options?.failRuntimeStatus,
+    failSecurityPolicy: options?.failSecurityPolicy,
+    failNextListSessions: options?.failNextListSessions,
+    failNextDetail: options?.failNextDetail,
     setStatus(next) {
       status = next;
     },
@@ -289,8 +304,14 @@ function setupDesktopMock(options?: {
           shellVersion: "0.2.0",
         });
       case "get_runtime_status":
+        if (harness.failRuntimeStatus) {
+          return Promise.reject(harness.failRuntimeStatus);
+        }
         return Promise.resolve(cloneStatus());
       case "get_security_policy":
+        if (harness.failSecurityPolicy) {
+          return Promise.reject(harness.failSecurityPolicy);
+        }
         return Promise.resolve({
           ...policy,
           builtinDefaults: { ...policy.builtinDefaults },
@@ -317,6 +338,11 @@ function setupDesktopMock(options?: {
         });
       }
       case "list_sessions": {
+        if (harness.failNextListSessions) {
+          const err = harness.failNextListSessions;
+          harness.failNextListSessions = undefined;
+          return Promise.reject(err);
+        }
         if (deferFirstList) {
           deferFirstList = false;
           return new Promise<SessionSummaryDto[]>((resolve) => {
@@ -329,6 +355,11 @@ function setupDesktopMock(options?: {
         return Promise.resolve(sortedSessions());
       }
       case "get_session_detail": {
+        if (harness.failNextDetail) {
+          const err = harness.failNextDetail;
+          harness.failNextDetail = undefined;
+          return Promise.reject(err);
+        }
         const input = args.input as SessionIdInput;
         const found = sessionMap.get(input.sessionId);
         if (!found) {
@@ -392,10 +423,20 @@ function setupDesktopMock(options?: {
         return Promise.resolve(updated);
       }
       case "plugin:dialog|open":
+        if (harness.failNextDialogOpen) {
+          const err = harness.failNextDialogOpen;
+          harness.failNextDialogOpen = undefined;
+          return Promise.reject(err);
+        }
         return Promise.resolve(dialogPaths.length > 0 ? (dialogPaths.shift() ?? null) : null);
       case "set_session_workspace": {
         const input = args.input as SetSessionWorkspaceInput;
         workspaceInputs.push(input);
+        if (harness.failNextWorkspace) {
+          const err = harness.failNextWorkspace;
+          harness.failNextWorkspace = undefined;
+          return Promise.reject(err);
+        }
         const found = sessionMap.get(input.sessionId);
         if (!found) {
           return Promise.reject({
@@ -428,6 +469,11 @@ function setupDesktopMock(options?: {
       case "delete_session": {
         const input = args.input as SessionIdInput;
         deleteInputs.push(input);
+        if (harness.failNextDelete) {
+          const err = harness.failNextDelete;
+          harness.failNextDelete = undefined;
+          return Promise.reject(err);
+        }
         if (activeRunSessions.has(input.sessionId)) {
           return Promise.reject({
             code: "RUN_ALREADY_ACTIVE",
@@ -2826,6 +2872,252 @@ describe("App 桌面工作台：跨平台窗口、设置、流式对话与多会
     } finally {
       nowSpy.mockRestore();
     }
+  });
+
+  it("设置页保存有效 API 密钥后经 onApiKeyReady 自动清除空白新会话与已有会话的 MISSING_API_KEY 报错且不误清其他错误", async () => {
+    const user = userEvent.setup();
+    const harness = setupDesktopMock({
+      apiKeyConfigured: false,
+      initialSessions: [
+        { id: "s-1", title: "缺密钥会话", createdAtMs: 2000, updatedAtMs: 2000, isActive: false },
+        { id: "s-2", title: "工作区报错会话", createdAtMs: 1000, updatedAtMs: 1000, isActive: false },
+      ],
+      initialMessages: {
+        "s-1": [{ id: "m-1", role: "user", content: "旧提问一" }],
+        "s-2": [{ id: "m-2", role: "user", content: "旧提问二" }],
+      },
+    });
+    render(<App />);
+
+    await screen.findByText("旧提问一");
+
+    // 1. 已有会话 s-1 触发 MISSING_API_KEY。
+    harness.failNextSend = {
+      code: "MISSING_API_KEY",
+      message: "请先在设置中配置密钥",
+      retryable: false,
+    };
+    await user.type(screen.getByLabelText("输入消息"), "s1 尝试发送");
+    await user.click(screen.getByRole("button", { name: "发送" }));
+    expect(await screen.findByRole("alert")).toHaveTextContent("尚未配置 API 密钥");
+
+    // 2. 已有会话 s-2 触发 INVALID_WORKSPACE（不应被后续保存密钥误清）。
+    await user.click(screen.getByRole("button", { name: "工作区报错会话" }));
+    await screen.findByText("旧提问二");
+    harness.failNextSend = {
+      code: "INVALID_WORKSPACE",
+      message: "绑定目录已删除",
+      retryable: false,
+    };
+    await user.type(screen.getByLabelText("输入消息"), "s2 尝试发送");
+    await user.click(screen.getByRole("button", { name: "发送" }));
+    expect(await screen.findByRole("alert")).toHaveTextContent("工作区路径不可用");
+
+    // 3. 新建空白会话触发 newSessionError = MISSING_API_KEY。
+    await user.click(screen.getByRole("button", { name: "新建会话" }));
+    harness.failNextSend = {
+      code: "MISSING_API_KEY",
+      message: "新会话未配置密钥",
+      retryable: false,
+    };
+    await user.type(screen.getByLabelText("输入消息"), "新会话尝试发送");
+    await user.click(screen.getByRole("button", { name: "发送" }));
+    expect(await screen.findByRole("alert")).toHaveTextContent("尚未配置 API 密钥");
+
+    // 4. 前往设置页走完整 saveProviderProfile 链路保存新密钥后返回对话。
+    await user.click(screen.getByRole("button", { name: "设置" }));
+    await user.click(screen.getByRole("tab", { name: "模型与连接" }));
+    await user.click(screen.getByRole("button", { name: "编辑 Anthropic 默认" }));
+    const dialog = screen.getByRole("dialog", { name: "编辑连接配置：Anthropic 默认" });
+    await user.type(within(dialog).getByLabelText("API 密钥"), "sk-ant-valid-123");
+    await user.click(within(dialog).getByRole("button", { name: "保存配置" }));
+    expect(await screen.findByText("连接配置已保存")).toBeVisible();
+
+    await user.click(screen.getByRole("button", { name: "返回对话" }));
+    expect(screen.queryByRole("alert")).toBeNull();
+
+    // s-1 的 MISSING_API_KEY 已被清除。
+    await user.click(screen.getByRole("button", { name: "缺密钥会话" }));
+    await screen.findByText("旧提问一");
+    expect(screen.queryByRole("alert")).toBeNull();
+
+    // s-2 的 INVALID_WORKSPACE 必须完整保留。
+    await user.click(screen.getByRole("button", { name: "工作区报错会话" }));
+    await screen.findByText("旧提问二");
+    expect(screen.getByRole("alert")).toHaveTextContent("工作区路径不可用：绑定目录已删除");
+  });
+
+  it("桌面冷启动 get_runtime_status 与 get_security_policy 拒绝时，macOS 回退预留 72px 安全距且设置页退出 loading 展示读取失败 alert", async () => {
+    const user = userEvent.setup();
+    const uaSpy = vi.spyOn(window.navigator, "userAgent", "get");
+    uaSpy.mockReturnValue("Mozilla/5.0 (Macintosh; Intel Mac OS X 14_5)");
+    try {
+      setupDesktopMock({
+        failRuntimeStatus: {
+          code: "STORAGE_ERROR",
+          message: "connection.json 损坏",
+          retryable: false,
+        },
+        failSecurityPolicy: {
+          code: "STORAGE_ERROR",
+          message: "policy.json 损坏",
+          retryable: false,
+        },
+      });
+      render(<App />);
+
+      // 等冷启动失败生效，左栏顶部拖拽区因回退 macos 平台应用 pl-[72px]。
+      await waitFor(() => {
+        const nav = screen.getByRole("navigation", { name: "侧栏" });
+        const dragBar = nav.querySelector("[data-tauri-drag-region]");
+        expect(dragBar).toHaveClass("pl-[72px]");
+      });
+
+      await user.click(screen.getByRole("button", { name: "设置" }));
+      await user.click(screen.getByRole("tab", { name: "模型与连接" }));
+      expect(screen.queryByText("正在读取连接配置与系统钥匙串状态")).toBeNull();
+      expect(await screen.findByRole("alert")).toHaveTextContent(
+        "无法读取运行时配置：connection.json 损坏",
+      );
+
+      await user.click(screen.getByRole("tab", { name: "安全与权限" }));
+      expect(screen.queryByText("正在读取持久化安全策略")).toBeNull();
+      expect(await screen.findByRole("alert")).toHaveTextContent(
+        "无法读取安全策略：policy.json 损坏",
+      );
+    } finally {
+      uaSpy.mockRestore();
+    }
+  });
+
+  it("已有会话存在 INVALID_WORKSPACE 时重选工作区写盘失败，同步更新 workspaceError 与对话区错误并收口目录选择异常", async () => {
+    const user = userEvent.setup();
+    const harness = setupDesktopMock({
+      initialSessions: [
+        {
+          id: "s-ws",
+          title: "工作区会话",
+          workspaceRoot: "/old/missing",
+          createdAtMs: 1000,
+          updatedAtMs: 1000,
+          isActive: false,
+        },
+      ],
+      initialMessages: {
+        "s-ws": [{ id: "m-ws", role: "user", content: "检查工程" }],
+      },
+    });
+    render(<App />);
+    await screen.findByText("检查工程");
+
+    // 1. 先在已有会话触发 INVALID_WORKSPACE。
+    harness.failNextSend = {
+      code: "INVALID_WORKSPACE",
+      message: "原路径不存在",
+      retryable: false,
+    };
+    await user.type(screen.getByLabelText("输入消息"), "读取 README");
+    await user.click(screen.getByRole("button", { name: "发送" }));
+    expect(await screen.findByRole("alert")).toHaveTextContent("工作区路径不可用：原路径不存在");
+
+    // 2. 通过目录选择器重选工作区，但 set_session_workspace 拒绝：workspaceError 与对话区 alert 均须刷新为新错误。
+    harness.dialogPaths.push("/bad/new-dir");
+    harness.failNextWorkspace = {
+      code: "INVALID_WORKSPACE",
+      message: "新路径不可访问",
+      retryable: false,
+    };
+    await user.click(screen.getByRole("button", { name: "当前工作区：/old/missing" }));
+    const wsDialog1 = screen.getByRole("dialog", { name: "会话工作区" });
+    await user.click(within(wsDialog1).getByRole("button", { name: "打开文件夹..." }));
+
+    await waitFor(() => {
+      expect(harness.workspaceInputs).toContainEqual({
+        sessionId: "s-ws",
+        workspaceRoot: "/bad/new-dir",
+      });
+      const alerts = screen.getAllByRole("alert").map((el) => el.textContent ?? "");
+      expect(alerts.some((t) => t.includes("工作区路径不可用：新路径不可访问"))).toBe(true);
+      expect(alerts.some((t) => t.includes("原路径不存在"))).toBe(false);
+    });
+
+    // 3. plugin:dialog|open 本身抛错时，workspaceError 准确展示异常提示。
+    harness.failNextDialogOpen = {
+      code: "INTERNAL_ERROR",
+      message: "系统目录对话框不可用",
+      retryable: true,
+    };
+    const wsDialog2 =
+      screen.queryByRole("dialog", { name: "会话工作区" }) ??
+      (await (async () => {
+        await user.click(screen.getByRole("button", { name: "当前工作区：/old/missing" }));
+        return screen.getByRole("dialog", { name: "会话工作区" });
+      })());
+    await user.click(within(wsDialog2).getByRole("button", { name: "打开文件夹..." }));
+    await waitFor(() => {
+      const alerts = screen.getAllByRole("alert").map((el) => el.textContent ?? "");
+      expect(alerts.some((t) => t.includes("系统目录对话框不可用"))).toBe(true);
+    });
+  });
+
+  it("list_sessions、get_session_detail（冷启动与切换）与 delete_session 拒绝时退出 loading 并在侧栏展示报错", async () => {
+    const user = userEvent.setup();
+
+    // 1. 冷启动 list_sessions 拒绝：侧栏退出加载态并展示 alert。
+    setupDesktopMock({
+      failNextListSessions: {
+        code: "STORAGE_ERROR",
+        message: "会话索引表不可读",
+        retryable: false,
+      },
+    });
+    const firstRender = render(<App />);
+    const nav1 = screen.getByRole("navigation", { name: "侧栏" });
+    expect(await within(nav1).findByRole("alert")).toHaveTextContent("会话索引表不可读");
+    firstRender.unmount();
+
+    // 2. 冷启动 list_sessions 成功但首个 get_session_detail 拒绝：退出 loading 并展示侧栏 alert。
+    const harness2 = setupDesktopMock({
+      initialSessions: [
+        { id: "s-1", title: "会话一", createdAtMs: 2000, updatedAtMs: 2000, isActive: false },
+        { id: "s-2", title: "会话二", createdAtMs: 1000, updatedAtMs: 1000, isActive: false },
+      ],
+      initialMessages: {
+        "s-1": [{ id: "m-1", role: "user", content: "消息一" }],
+        "s-2": [{ id: "m-2", role: "user", content: "消息二" }],
+      },
+      failNextDetail: {
+        code: "STORAGE_ERROR",
+        message: "冷启动读取会话详情失败",
+        retryable: false,
+      },
+    });
+    render(<App />);
+    const nav2 = screen.getByRole("navigation", { name: "侧栏" });
+    expect(await within(nav2).findByRole("alert")).toHaveTextContent("冷启动读取会话详情失败");
+    expect(screen.queryByText("正在加载会话...")).toBeNull();
+
+    // 3. 点击切换到会话二但 get_session_detail 拒绝：退出会话 loading 并展示侧栏 alert。
+    harness2.failNextDetail = {
+      code: "STORAGE_ERROR",
+      message: "切换读取会话详情失败",
+      retryable: false,
+    };
+    await user.click(within(nav2).getByRole("button", { name: "会话二" }));
+    expect(await within(nav2).findByRole("alert")).toHaveTextContent("切换读取会话详情失败");
+    expect(screen.queryByText("正在加载会话...")).toBeNull();
+
+    // 4. 删除会话二但 delete_session 拒绝：会话保留在侧栏并展示侧栏 alert。
+    harness2.failNextDelete = {
+      code: "STORAGE_ERROR",
+      message: "删除会话写入失败",
+      retryable: false,
+    };
+    await user.click(within(nav2).getByRole("button", { name: "删除会话：会话二" }));
+    await user.click(within(nav2).getByRole("button", { name: "确认删除" }));
+    expect(await within(nav2).findByRole("alert")).toHaveTextContent("删除会话写入失败");
+    await user.click(within(nav2).getByRole("button", { name: "取消删除" }));
+    expect(within(nav2).getByRole("button", { name: "会话二" })).toBeInTheDocument();
   });
 });
 
