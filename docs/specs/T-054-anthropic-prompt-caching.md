@@ -1,5 +1,5 @@
 ---
-status: doing
+status: done
 updated: 2026-12-07
 task: T-054
 ---
@@ -20,7 +20,7 @@ Anthropic 官方协议的多步对话能真正命中提示缓存：每步读到�
 - 不做：
   - OpenAI Chat / Responses 协议改动（官方自动缓存，无需标记）；`prompt_cache_key` 留待后续。
   - 1 小时 TTL、可配置开关、价格系数与节省估算。
-  - 前端命中率展示（见 T-055）。
+  - 前端命中率展示（后续任务另立）。
   - 改动 IR、`ModelRequest`、IPC、SQLite Schema。
 
 ## 行为规格
