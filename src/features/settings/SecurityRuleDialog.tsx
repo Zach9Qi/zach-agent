@@ -2,8 +2,10 @@ import { useState, type FormEvent } from "react";
 
 import { Button } from "@/lib/ui/button";
 import { Dialog } from "@/lib/ui/dialog";
+import { SegmentedControl } from "@/lib/ui/segmented-control";
 import { Select } from "@/lib/ui/select";
 import { SettingsGroup, SettingsRow } from "@/lib/ui/settings-group";
+import { normalizeIpcError } from "@/services/chat";
 import type { CustomPolicyRuleDto } from "@/types/ipc-policy";
 
 import {
@@ -22,7 +24,7 @@ export interface SecurityRuleDialogProps {
   initialDraft: RuleDraft;
   saving: boolean;
   onClose: () => void;
-  onApply: (rule: CustomPolicyRuleDto) => void;
+  onApply: (rule: CustomPolicyRuleDto) => Promise<void>;
 }
 
 export function SecurityRuleDialog({
@@ -32,21 +34,33 @@ export function SecurityRuleDialog({
   onApply,
 }: SecurityRuleDialogProps) {
   const [draft, setDraft] = useState<RuleDraft>(initialDraft);
+  const [submitting, setSubmitting] = useState(false);
   const [ruleError, setRuleError] = useState<string | null>(null);
 
+  const busy = saving || submitting;
+
   function handleClose() {
-    if (saving) return;
+    if (busy) return;
     onClose();
   }
 
-  function handleSubmit(event: FormEvent<HTMLFormElement>) {
+  async function handleSubmit(event: FormEvent<HTMLFormElement>) {
     event.preventDefault();
+    if (busy) return;
     const validation = validateAndBuildCustomRule(draft);
     if (!validation.ok) {
       setRuleError(validation.message);
       return;
     }
-    onApply(validation.rule);
+    setSubmitting(true);
+    setRuleError(null);
+    try {
+      await onApply(validation.rule);
+    } catch (error) {
+      setRuleError(normalizeIpcError(error).message);
+    } finally {
+      setSubmitting(false);
+    }
   }
 
   const ruleToolOptions = getRuleToolOptions(draft.effect);
@@ -56,11 +70,10 @@ export function SecurityRuleDialog({
     <Dialog
       open
       size="md"
-      title={draft.editingIndex === null ? "新增自定义规则" : `编辑规则：${draft.id}`}
-      description="规则会先加入当前待保存列表，关闭后点击页面底部的「保存安全策略」统一生效"
-      closeDisabled={saving}
+      title={draft.editingIndex === null ? "添加自定义规则" : `编辑规则：${draft.id}`}
+      closeDisabled={busy}
       onClose={handleClose}
-      onSubmit={handleSubmit}
+      onSubmit={(event) => void handleSubmit(event)}
       footer={
         <div className="space-y-2.5">
           {ruleError && (
@@ -69,26 +82,25 @@ export function SecurityRuleDialog({
             </div>
           )}
           <div className="flex items-center justify-end gap-2">
-            <Button variant="outline" className="h-8 px-3" disabled={saving} onClick={handleClose}>
+            <Button variant="outline" className="h-8 px-3" disabled={busy} onClick={handleClose}>
               取消
             </Button>
-            <Button type="submit" variant="ink" className="h-8 px-4" disabled={saving}>
-              应用规则
+            <Button type="submit" variant="ink" className="h-8 px-4" disabled={busy}>
+              {busy ? "保存中..." : "保存规则"}
             </Button>
           </div>
         </div>
       }
     >
-      <SettingsGroup title="规则参数">
+      <SettingsGroup title="规则设置">
         <SettingsRow
-          label="规则 ID"
-          description="仅允许 ASCII 字母、数字、下划线、冒号与连字符，禁 default-/baseline- 前缀"
+          label="规则名称"
           control={(ids) => (
             <input
               {...ids}
               type="text"
               value={draft.id}
-              disabled={saving}
+              disabled={busy}
               onChange={(event) => {
                 const value = event.target.value;
                 setDraft((prev) => ({ ...prev, id: value }));
@@ -101,14 +113,15 @@ export function SecurityRuleDialog({
         />
 
         <SettingsRow
+          kind="action"
           label="策略动作"
-          description="优先级：拒绝 > 询问 > 允许"
-          control={(ids) => (
-            <Select
-              {...ids}
+          control={() => (
+            <SegmentedControl
+              aria-label="策略动作"
+              size="sm"
               value={draft.effect}
               options={POLICY_EFFECT_OPTIONS}
-              disabled={saving}
+              disabled={busy}
               onValueChange={(nextEffect) => {
                 setDraft((prev) => applyRuleEffectChange(prev, nextEffect));
                 setRuleError(null);
@@ -119,14 +132,15 @@ export function SecurityRuleDialog({
 
         {draft.effect === "ask" && (
           <SettingsRow
+            kind="action"
             label="风险级别"
-            description="高风险审批卡在流内不显示“始终允许”按钮"
-            control={(ids) => (
-              <Select
-                {...ids}
+            control={() => (
+              <SegmentedControl
+                aria-label="风险级别"
+                size="sm"
                 value={draft.riskLevel}
                 options={RISK_LEVEL_OPTIONS}
-                disabled={saving}
+                disabled={busy}
                 onValueChange={(value) => {
                   setDraft((prev) => ({ ...prev, riskLevel: value }));
                 }}
@@ -137,17 +151,12 @@ export function SecurityRuleDialog({
 
         <SettingsRow
           label="目标工具"
-          description={
-            draft.effect === "allow"
-              ? "允许规则必须精确指定单个受控内置工具"
-              : "留空表示匹配全部受控工具（支持按路径跨工具拦截）"
-          }
           control={(ids) => (
             <Select
               {...ids}
               value={draft.toolName}
               options={ruleToolOptions}
-              disabled={saving}
+              disabled={busy}
               onValueChange={(nextTool) => {
                 setDraft((prev) => applyRuleToolChange(prev, nextTool));
                 setRuleError(null);
@@ -157,14 +166,15 @@ export function SecurityRuleDialog({
         />
 
         <SettingsRow
-          label="工作区边界"
-          description="限定规则仅在工作区内、工作区外或任意位置生效"
-          control={(ids) => (
-            <Select
-              {...ids}
+          kind="action"
+          label="作用范围"
+          control={() => (
+            <SegmentedControl
+              aria-label="作用范围"
+              size="sm"
               value={draft.workspaceBoundary}
               options={ruleBoundaryOptions}
-              disabled={saving}
+              disabled={busy}
               onValueChange={(value) => {
                 setDraft((prev) => ({ ...prev, workspaceBoundary: value }));
               }}
@@ -173,20 +183,19 @@ export function SecurityRuleDialog({
         />
 
         <SettingsRow
-          label="路径模式（可选）"
-          description="支持通配符与空格（如 My Docs/**、**/*.secret）"
+          label="路径模式"
           control={(ids) => (
             <input
               {...ids}
               type="text"
               value={draft.pathPattern}
-              disabled={saving}
+              disabled={busy}
               onChange={(event) => {
                 const value = event.target.value;
                 setDraft((prev) => ({ ...prev, pathPattern: value }));
                 setRuleError(null);
               }}
-              placeholder="例如：docs/**"
+              placeholder="可选，如 docs/**"
               className={RULE_FIELD_CLASS}
             />
           )}
@@ -194,20 +203,19 @@ export function SecurityRuleDialog({
 
         {draft.toolName === "terminal_exec" && (
           <SettingsRow
-            label="命令模式（可选）"
-            description="仅限 terminal_exec，支持空格与通配（如 git status*）"
+            label="命令模式"
             control={(ids) => (
               <input
                 {...ids}
                 type="text"
                 value={draft.commandPattern}
-                disabled={saving}
+                disabled={busy}
                 onChange={(event) => {
                   const value = event.target.value;
                   setDraft((prev) => ({ ...prev, commandPattern: value }));
                   setRuleError(null);
                 }}
-                placeholder="例如：git status*"
+                placeholder="可选，如 git status*"
                 className={RULE_FIELD_CLASS}
               />
             )}
@@ -215,14 +223,13 @@ export function SecurityRuleDialog({
         )}
 
         <SettingsRow
-          label="规则说明"
-          description="触发审批或拒绝时展示给用户的具体原因"
+          label="原因说明"
           control={(ids) => (
             <input
               {...ids}
               type="text"
               value={draft.reason}
-              disabled={saving}
+              disabled={busy}
               onChange={(event) => {
                 const value = event.target.value;
                 setDraft((prev) => ({ ...prev, reason: value }));

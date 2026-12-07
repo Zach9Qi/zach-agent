@@ -34,7 +34,7 @@ async function selectCustomOption(page: Page, label: string, optionLabel: string
 test.describe("桌面双栏工作台端到端冒烟路径", () => {
   test.use({ colorScheme: "light" });
 
-  test("Windows 桌面端渲染通顶双栏、禁用占位、窗口三键与语义 Token 样式", async ({ page }) => {
+  test("Windows 桌面端渲染通顶双栏、未实现占位已隐藏、窗口三键与语义 Token 样式", async ({ page }) => {
     const errors = trackPageErrors(page);
     await installTauriMock(page, {
       platform: "windows",
@@ -62,12 +62,11 @@ test.describe("桌面双栏工作台端到端冒烟路径", () => {
     await minBtn.click();
     await maxBtn.click();
 
-    // 左栏底部三项占位显式禁用，点击后不切换视图。
+    // 左栏底部仅保留已实现的“设置”入口，未实现占位项不再渲染。
     for (const label of ["知识库", "插件", "用量与审计"]) {
-      const btn = sidebar.getByRole("button", { name: new RegExp(label) });
-      await expect(btn).toBeVisible();
-      await expect(btn).toBeDisabled();
+      await expect(sidebar.getByRole("button", { name: new RegExp(label) })).toHaveCount(0);
     }
+    await expect(sidebar.getByRole("button", { name: "设置", exact: true })).toBeVisible();
 
     // 未配置 API Key 时空状态引导前往设置。
     await expect(page.getByRole("heading", { level: 1, name: "尚未配置 API 密钥" })).toBeVisible();
@@ -174,26 +173,29 @@ test.describe("桌面双栏工作台端到端冒烟路径", () => {
     await expect(page.getByRole("navigation", { name: "设置导航" })).toBeVisible();
     await expect(page.getByRole("heading", { level: 1, name: "通用" })).toBeVisible();
 
-    // 切换深色外观，验证自定义 Select 与 html[data-theme] 及画布底色实时换肤。
-    await selectCustomOption(page, "主题外观", "深色");
+    // 切换深色外观，验证微型预览选择卡与 html[data-theme] 及画布底色实时换肤。
+    const themeGroup = page.getByRole("radiogroup", { name: "主题外观" });
+    await themeGroup.getByRole("radio", { name: "深色" }).click();
     await expect(page.locator("html")).toHaveAttribute("data-theme", "dark");
     const darkBg = await page
       .locator("#root > div")
       .evaluate((el) => window.getComputedStyle(el).backgroundColor);
     expect(darkBg).toBe("rgb(28, 28, 30)");
 
-    await selectCustomOption(page, "主题外观", "浅色");
+    await themeGroup.getByRole("radio", { name: "浅色" }).click();
     await expect(page.locator("html")).toHaveAttribute("data-theme", "light");
     const lightBg = await page
       .locator("#root > div")
       .evaluate((el) => window.getComputedStyle(el).backgroundColor);
     expect(lightBg).toBe("rgb(255, 255, 255)");
 
-    // 切到“关于”Tab 检查桌面内核与壳层版本诊断。
+    // 切到“关于”Tab 检查品牌卡片、版本徽章与运行环境诊断。
     await page.getByRole("tab", { name: "关于" }).click();
     await expect(page.getByRole("heading", { level: 1, name: "关于" })).toBeVisible();
+    await expect(page.getByText("v0.2.0")).toBeVisible();
     await expect(page.getByText("agent-core 0.1.0")).toBeVisible();
-    await expect(page.getByText("桌面壳 0.2.0")).toBeVisible();
+    await expect(page.getByText("0.2.0", { exact: true })).toBeVisible();
+    await expect(page.getByRole("button", { name: "复制信息" })).toBeVisible();
 
     // 切到“模型与连接”Tab，打开默认连接配置弹窗并保存新 API Key：保存成功后弹窗自动关闭，重开密码框清空且占位切为“已配置，留空保持不变”，localStorage 零密钥。
     await page.getByRole("tab", { name: "模型与连接" }).click();
@@ -511,7 +513,10 @@ test.describe("桌面双栏工作台端到端冒烟路径", () => {
 
     // 切换至深色外观核验左栏暗色 Token 与报错色（无浅红底）。
     await sidebar.getByRole("button", { name: "设置", exact: true }).click();
-    await selectCustomOption(page, "主题外观", "深色");
+    await page
+      .getByRole("radiogroup", { name: "主题外观" })
+      .getByRole("radio", { name: "深色" })
+      .click();
     await expect(page.locator("html")).toHaveAttribute("data-theme", "dark");
 
     await page.getByRole("button", { name: "返回对话" }).click();
@@ -547,7 +552,7 @@ test.describe("桌面双栏工作台端到端冒烟路径", () => {
     await expect(page.getByRole("button", { name: "关闭" })).toHaveCount(0);
 
     await expect(page.getByRole("heading", { level: 1, name: "当前为浏览器预览模式" })).toBeVisible();
-    await expect(page.getByRole("status")).toContainText("未检测到桌面端 Tauri 运行时");
+    await expect(page.getByRole("status")).toContainText("对话与本地工具仅在桌面应用中可用");
     await expect(page.getByRole("button", { name: "发送" })).toBeDisabled();
 
     // 切入独立设置页各 Tab 验证无运行时降级与关于区平静提示（无红框报错且无未捕获异常）。
@@ -560,11 +565,15 @@ test.describe("桌面双栏工作台端到端冒烟路径", () => {
     await expect(page.getByRole("alert")).toHaveCount(0);
 
     await page.getByRole("tab", { name: "安全与权限" }).click();
-    await expect(page.getByRole("button", { name: "保存安全策略" })).toBeDisabled();
+    await expect(page.getByRole("button", { name: "保存安全策略" })).toHaveCount(0);
+    await expect(page.getByRole("button", { name: "添加规则" })).toBeDisabled();
+    await expect(
+      page.getByRole("radiogroup", { name: "读取文件" }).getByRole("radio", { name: "允许" }),
+    ).toBeDisabled();
     await expect(page.getByRole("alert")).toHaveCount(0);
 
     await page.getByRole("tab", { name: "关于" }).click();
-    await expect(page.getByText("浏览器预览模式未连接桌面端内核与壳层运行时")).toBeVisible();
+    await expect(page.getByText("浏览器预览模式未连接桌面端运行时")).toBeVisible();
     await expect(page.getByRole("alert")).toHaveCount(0);
 
     expect(errors.pageErrors).toEqual([]);

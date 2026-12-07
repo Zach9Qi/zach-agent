@@ -849,21 +849,20 @@ describe("App 入口与浏览器降级态", () => {
     expect(screen.getByRole("navigation", { name: "侧栏" })).toBeInTheDocument();
     expect(screen.getByRole("banner")).toBeInTheDocument();
     expect(screen.getByRole("heading", { level: 1, name: "当前为浏览器预览模式" })).toBeInTheDocument();
-    expect(screen.getByRole("status")).toHaveTextContent("未检测到桌面端 Tauri 运行时");
+    expect(screen.getByRole("status")).toHaveTextContent("对话与本地工具仅在桌面应用中可用");
     expect(screen.queryByRole("button", { name: "最小化" })).not.toBeInTheDocument();
     expect(screen.queryByRole("button", { name: "最大化" })).not.toBeInTheDocument();
     expect(screen.queryByRole("button", { name: "关闭" })).not.toBeInTheDocument();
     expect(document.querySelector("[data-design-specimen]")).toBeNull();
   });
 
-  it("底部禁用占位入口不可点击且不切换视图", async () => {
+  it("底部不渲染未开放占位入口且设置入口可用", async () => {
     render(<App />);
 
     for (const label of ["知识库", "插件", "用量与审计"]) {
-      const btn = screen.getByRole("button", { name: new RegExp(label) });
-      expect(btn).toBeDisabled();
-      await userEvent.click(btn);
+      expect(screen.queryByRole("button", { name: new RegExp(label) })).not.toBeInTheDocument();
     }
+    expect(screen.getByRole("button", { name: "设置" })).toBeEnabled();
     expect(screen.getByRole("heading", { level: 1, name: "当前为浏览器预览模式" })).toBeInTheDocument();
   });
 
@@ -921,8 +920,8 @@ describe("App 桌面工作台：跨平台窗口、设置、流式对话与多会
     expect(await screen.findByText("agent-core 0.1.0")).toBeVisible();
 
     await userEvent.click(screen.getByRole("tab", { name: "通用" }));
-    await userEvent.click(screen.getByRole("combobox", { name: "主题外观" }));
-    await userEvent.click(within(screen.getByRole("listbox")).getByRole("option", { name: "深色" }));
+    const themeGroup = screen.getByRole("radiogroup", { name: "主题外观" });
+    await userEvent.click(within(themeGroup).getByRole("radio", { name: "深色" }));
     expect(document.documentElement.dataset.theme).toBe("dark");
     expect(window.localStorage.getItem(THEME_STORAGE_KEY)).toBe("dark");
 
@@ -2173,13 +2172,10 @@ describe("App 桌面工作台：跨平台窗口、设置、流式对话与多会
       customModels: ["claude-custom-fast"],
     });
 
-    // 通过设置搜索跨 Tab 定位并修改 file_write 默认工具权限，再保存持久化安全策略。
+    // 通过设置搜索跨 Tab 定位并修改写入文件默认工具权限（即时自动保存，无需再点保存按钮）。
     await userEvent.type(screen.getByRole("searchbox", { name: "搜索设置" }), "file_write");
-    await userEvent.click(screen.getByRole("combobox", { name: "写入文件（file_write）" }));
-    await userEvent.click(
-      within(screen.getByRole("listbox")).getByRole("option", { name: "每次询问" }),
-    );
-    await userEvent.click(screen.getByRole("button", { name: "保存安全策略" }));
+    const writeGroup = screen.getByRole("radiogroup", { name: "写入文件" });
+    await userEvent.click(within(writeGroup).getByRole("radio", { name: "询问" }));
     await waitFor(() => {
       expect(harness.savePolicyInputs).toHaveLength(1);
     });
@@ -2274,7 +2270,7 @@ describe("App 桌面工作台：跨平台窗口、设置、流式对话与多会
     await userEvent.click(screen.getByRole("button", { name: "设置" }));
     const unlimitedSwitch = await screen.findByRole("switch", { name: "不限" });
     await userEvent.click(unlimitedSwitch);
-    await userEvent.type(screen.getByLabelText("单轮最大步数"), "40");
+    await userEvent.type(screen.getByLabelText("单轮步数上限"), "40");
     await userEvent.click(screen.getByRole("button", { name: "保存" }));
     await waitFor(() => {
       expect(harness.setMaxStepsInputs).toEqual([{ maxSteps: 40 }]);

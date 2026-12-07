@@ -1,4 +1,4 @@
-import { BookOpen, ChartColumn, PanelLeft, Puzzle, Settings, SquarePen } from "lucide-react";
+import { PanelLeft, Settings, SquarePen } from "lucide-react";
 
 import { cn } from "@/lib/cn";
 import { Button } from "@/lib/ui/button";
@@ -81,32 +81,10 @@ export function Sidebar({
       />
       <div className="border-t border-hairline p-2">
         <ListRow
-          icon={<BookOpen {...ICON} />}
-          label="知识库"
-          hint="后续版本"
-          title="后续版本开放"
-          disabled
-        />
-        <ListRow
-          icon={<Puzzle {...ICON} />}
-          label="插件"
-          hint="后续版本"
-          title="后续版本开放"
-          disabled
-        />
-        <ListRow
-          icon={<ChartColumn {...ICON} />}
-          label="用量与审计"
-          hint="后续版本"
-          title="后续版本开放"
-          disabled
-        />
-        <ListRow
           icon={<Settings {...ICON} />}
           label="设置"
           selected={view === "settings"}
           onClick={onOpenSettings}
-          className="mt-1"
         />
       </div>
     </nav>

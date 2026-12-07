@@ -127,7 +127,7 @@ export function SettingsSidebar({
               }
             }}
             placeholder="搜索设置"
-            className="h-8 w-full rounded-sm border border-border-strong bg-surface-canvas pr-7 pl-8 text-ui text-fg placeholder:text-fg-tertiary focus-visible:ring-2 focus-visible:ring-accent focus-visible:outline-none"
+            className="h-8 w-full rounded-sm border border-hairline bg-surface-canvas pr-7 pl-8 text-ui text-fg placeholder:text-fg-tertiary transition-colors duration-140 ease-apple hover:border-border-strong focus-visible:ring-2 focus-visible:ring-accent focus-visible:outline-none"
           />
           {searchQuery !== "" && (
             <Button

@@ -30,15 +30,13 @@ function hasAnyMatch(match: SettingsSearchMatch): boolean {
 }
 
 describe("settings-index 搜索语料与静态设置项一致性守卫", () => {
-  it("全部设置分类名称、描述与空搜索态示例提示词均能命中至少一个分类", () => {
+  it("全部设置分类名称与空搜索态示例提示词均能命中至少一个分类，且无冗余分类副标题字段", () => {
+    expect(SETTINGS_TABS.map((tab) => tab.id)).toEqual(["general", "providers", "security", "about"]);
     for (const tab of SETTINGS_TABS) {
+      expect("description" in tab).toBe(false);
       expect(hasAnyMatch(evaluateSettingsSearch(tab.label, [], null)), `分类标题：${tab.label}`).toBe(
         true,
       );
-      expect(
-        hasAnyMatch(evaluateSettingsSearch(tab.description, [], null)),
-        `分类描述：${tab.description}`,
-      ).toBe(true);
     }
 
     for (const keyword of SEARCH_EXAMPLE_KEYWORDS) {
@@ -47,6 +45,18 @@ describe("settings-index 搜索语料与静态设置项一致性守卫", () => {
         `空搜索态示例词：${keyword}`,
       ).toBe(true);
     }
+
+    // 空白查询保持全量可见（所有分类为 true），不相关词不得误命中任何分类。
+    const emptyMatch = evaluateSettingsSearch("   ", [], null);
+    expect(
+      emptyMatch.general &&
+        emptyMatch.providers &&
+        emptyMatch.securityBuiltin &&
+        emptyMatch.securityCustomRules &&
+        emptyMatch.securityDeniedPaths &&
+        emptyMatch.about,
+    ).toBe(true);
+    expect(hasAnyMatch(evaluateSettingsSearch("不存在的设置词xyz", [], null))).toBe(false);
   });
 
   it("全量静态分组标题、设置项标签与中文连写短语均准确路由到所属分类", () => {
@@ -58,6 +68,7 @@ describe("settings-index 搜索语料与静态设置项一致性守卫", () => {
       { query: "主题外观", check: (m) => m.general && m.generalAppearance },
       { query: "跟随系统", check: (m) => m.general && m.generalAppearance },
       { query: "步数", check: (m) => m.general && m.generalExecution && !m.generalAppearance },
+      { query: "单轮步数上限", check: (m) => m.general && m.generalExecution },
       { query: "单轮最大步数", check: (m) => m.general && m.generalExecution },
       { query: "执行", check: (m) => m.general && m.generalExecution },
       { query: "不限", check: (m) => m.general && m.generalExecution },
@@ -72,20 +83,26 @@ describe("settings-index 搜索语料与静态设置项一致性守卫", () => {
       { query: "系统钥匙串", check: (m) => m.providers },
       { query: "同步可用模型", check: (m) => m.providers },
       { query: "安全与权限", check: (m) => m.securityBuiltin && m.securityCustomRules && m.securityDeniedPaths },
+      { query: "工具权限", check: (m) => m.securityBuiltin },
       { query: "默认工具权限", check: (m) => m.securityBuiltin },
       { query: "读取文件", check: (m) => m.securityBuiltin },
       { query: "列举目录", check: (m) => m.securityBuiltin },
       { query: "写入文件", check: (m) => m.securityBuiltin },
       { query: "编辑文件", check: (m) => m.securityBuiltin },
+      { query: "终端命令", check: (m) => m.securityBuiltin },
       { query: "受控终端", check: (m) => m.securityBuiltin },
+      { query: "高危终端命令拦截", check: (m) => m.securityBuiltin },
       { query: "高危命令拒绝基线", check: (m) => m.securityBuiltin },
-      { query: "强制开启", check: (m) => m.securityBuiltin },
+      { query: "始终开启", check: (m) => m.securityBuiltin },
+      { query: "自定义规则", check: (m) => m.securityCustomRules },
       { query: "自定义审批规则", check: (m) => m.securityCustomRules },
-      { query: "新增自定义规则", check: (m) => m.securityCustomRules },
+      { query: "添加规则", check: (m) => m.securityCustomRules },
+      { query: "禁止访问的路径", check: (m) => m.securityDeniedPaths },
       { query: "敏感路径禁用模式", check: (m) => m.securityDeniedPaths },
       { query: "禁用路径", check: (m) => m.securityDeniedPaths },
-      { query: "新增禁用路径", check: (m) => m.securityDeniedPaths },
+      { query: "新增禁止访问路径", check: (m) => m.securityDeniedPaths },
       { query: "关于", check: (m) => m.about },
+      { query: "运行环境", check: (m) => m.about },
       { query: "版本信息", check: (m) => m.about },
     ];
 
@@ -122,7 +139,6 @@ describe("settings-index 搜索语料与静态设置项一致性守卫", () => {
 
     const corpus = [
       providersTab?.label ?? "",
-      providersTab?.description ?? "",
       ...sourceEntries.map(([, content]) => content),
     ].join("\n");
 

@@ -131,4 +131,22 @@ describe("SettingsRow", () => {
     // 按钮行没有可关联的表单控件，标签不能渲染成带悬空 for 的 label。
     expect(screen.getByText("本地索引").closest("label")).toBeNull();
   });
+
+  it("支持分组标题右侧 action 插槽与行左侧 icon 插槽且保持两列结构", () => {
+    render(
+      <SettingsGroup title="权限" action={<button type="button">添加</button>}>
+        <SettingsRow
+          label="读取文件"
+          icon={<svg data-testid="row-icon" aria-hidden />}
+          control={(ids) => <input type="checkbox" {...ids} />}
+        />
+      </SettingsGroup>,
+    );
+
+    const group = screen.getByRole("group", { name: "权限" });
+    expect(group).toContainElement(screen.getByRole("button", { name: "添加" }));
+    expect(screen.getByTestId("row-icon")).toBeInTheDocument();
+    const row = screen.getByLabelText("读取文件").closest("[data-settings-row]");
+    expect(row?.children).toHaveLength(2);
+  });
 });

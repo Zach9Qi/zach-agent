@@ -277,10 +277,15 @@ describe("SettingsView 独立多 Tab、搜索、多协议连接配置与持久�
     expect(within(nav).getByRole("tab", { name: "安全与权限" })).toBeInTheDocument();
     expect(within(nav).getByRole("tab", { name: "关于" })).toBeInTheDocument();
 
-    // 默认落在“通用”Tab，通过自定义 Select 切换外观。
+    // 默认落在“通用”Tab，通过微型窗口视觉预览卡切换外观。
     expect(screen.getByRole("heading", { level: 1, name: "通用" })).toBeInTheDocument();
-    await pickCustomSelectOption(user, "主题外观", "深色");
+    const themeGroup = screen.getByRole("radiogroup", { name: "主题外观" });
+    const darkRadio = within(themeGroup).getByRole("radio", { name: "深色" });
+    await user.click(darkRadio);
     expect(onThemeChange).toHaveBeenCalledWith("dark");
+    darkRadio.focus();
+    await user.keyboard("{ArrowLeft}");
+    expect(onThemeChange).toHaveBeenLastCalledWith("light");
 
     // 切到“关于”Tab 验证 slot 内容可见。
     await user.click(within(nav).getByRole("tab", { name: "关于" }));
@@ -313,42 +318,40 @@ describe("SettingsView 独立多 Tab、搜索、多协议连接配置与持久�
     // 搜索“深色”跨分类直达通用外观并可直接在搜索结果里修改主题。
     await user.type(searchInput, "深色");
     expect(screen.getByRole("heading", { level: 1, name: "搜索结果" })).toBeInTheDocument();
-    expect(screen.getByRole("combobox", { name: "主题外观" })).toBeVisible();
-    await pickCustomSelectOption(user, "主题外观", "浅色");
+    const searchedThemeGroup = screen.getByRole("radiogroup", { name: "主题外观" });
+    expect(searchedThemeGroup).toBeVisible();
+    await user.click(within(searchedThemeGroup).getByRole("radio", { name: "浅色" }));
     expect(onThemeChange).toHaveBeenCalledWith("light");
 
-    // 搜索空态提示词“禁用路径”与“强制开启”均须精准命中对应真实分组，不得误空。
+    // 搜索空态提示词“禁用路径”与“高危终端命令拦截”均须精准命中对应真实分组，不得误空。
     await user.clear(searchInput);
     await user.type(searchInput, "禁用路径");
-    expect(screen.getByText("敏感路径禁用模式")).toBeVisible();
-    expect(screen.getByLabelText("新增禁用路径")).toBeVisible();
+    expect(screen.getByText("禁止访问的路径")).toBeVisible();
+    expect(screen.getByLabelText("新增禁止访问路径")).toBeVisible();
 
     await user.clear(searchInput);
-    await user.type(searchInput, "强制开启");
-    expect(screen.getByText("高危命令拒绝基线")).toBeVisible();
+    await user.type(searchInput, "始终开启");
+    expect(screen.getByText("高危终端命令拦截")).toBeVisible();
 
     // 搜索模型名“deepseek”命中 OpenAI Chat 网关配置，不暴露不匹配分类。
     await user.clear(searchInput);
     await user.type(searchInput, "deepseek");
     expect(screen.getByText("OpenAI Chat 网关")).toBeVisible();
-    expect(screen.queryByRole("combobox", { name: "主题外观" })).not.toBeInTheDocument();
+    expect(screen.queryByRole("radiogroup", { name: "主题外观" })).not.toBeInTheDocument();
 
     // 点击“查看全部”退出搜索并跳入“模型与连接”分类。
     await user.click(screen.getByRole("button", { name: "进入模型与连接分类" }));
     expect(searchInput).toHaveValue("");
     expect(screen.getByRole("heading", { level: 1, name: "模型与连接" })).toBeInTheDocument();
 
-    // 在安全与权限修改一项默认权限不保存，切换 Tab 后返回仍保留未保存草稿。
-    await user.click(screen.getByRole("tab", { name: "安全与权限" }));
-    await pickCustomSelectOption(user, "写入文件（file_write）", "允许（工作区内）");
-    expect(screen.getByRole("combobox", { name: "写入文件（file_write）" })).toHaveTextContent(
-      "允许（工作区内）",
-    );
+    // 切到“通用”修改未保存的步数草稿，切换 Tab 后返回仍保留未保存草稿。
     await user.click(screen.getByRole("tab", { name: "通用" }));
+    await user.click(screen.getByRole("switch", { name: "不限" }));
+    await user.type(screen.getByLabelText("单轮步数上限"), "35");
     await user.click(screen.getByRole("tab", { name: "安全与权限" }));
-    expect(screen.getByRole("combobox", { name: "写入文件（file_write）" })).toHaveTextContent(
-      "允许（工作区内）",
-    );
+    await user.click(screen.getByRole("tab", { name: "通用" }));
+    expect(screen.getByLabelText("单轮步数上限")).toHaveValue("35");
+    await user.click(screen.getByRole("tab", { name: "安全与权限" }));
 
     // 搜索不存在关键词展示空态与清除搜索按钮。
     await user.type(searchInput, "不存在的设置项xyz");
@@ -600,62 +603,120 @@ describe("SettingsView 独立多 Tab、搜索、多协议连接配置与持久�
     expect(screen.queryByRole("dialog")).toBeNull();
   });
 
-  it("安全策略分组支持五工具默认权限、只读高危基线、弹窗内自定义规则约束（含 Esc 优先关 Select）与原位禁用路径增删重置", async () => {
+  it("安全与权限支持五工具分段器即时保存、折叠高危基线、弹窗内自定义规则约束（含 Esc 优先关 Select）与紧凑禁用路径 Tag 流", async () => {
     const user = userEvent.setup();
+    let currentPolicy: SecurityPolicyDto = { ...basePolicy };
     const savedPolicies: SaveSecurityPolicyInput[] = [];
+    const rerenderHolder: { current: (next: SecurityPolicyDto) => void } = {
+      current: () => undefined,
+    };
     const onSaveSecurityPolicy = vi.fn(async (input: SaveSecurityPolicyInput) => {
       savedPolicies.push(input);
+      currentPolicy = { ...currentPolicy, ...input };
+      rerenderHolder.current(currentPolicy);
     });
 
-    renderSettings({ initialTab: "security", onSaveSecurityPolicy, aboutSlot: null });
+    const rendered = renderSettings({
+      initialTab: "security",
+      securityPolicy: currentPolicy,
+      onSaveSecurityPolicy,
+      aboutSlot: null,
+    });
+    rerenderHolder.current = (next) => {
+      rendered.rerender(
+        <SettingsView
+          theme="system"
+          onThemeChange={vi.fn()}
+          isDesktop
+          platform="windows"
+          initialTab="security"
+          runtimeStatus={baseStatus}
+          securityPolicy={next}
+          onSaveProfile={vi.fn().mockResolvedValue(baseStatus)}
+          onDeleteProfile={vi.fn().mockResolvedValue(undefined)}
+          onSyncModels={vi.fn().mockResolvedValue({ models: [] })}
+          onSelectActiveModel={vi.fn().mockResolvedValue(undefined)}
+          onSaveSecurityPolicy={onSaveSecurityPolicy}
+          aboutSlot={null}
+        />,
+      );
+    };
 
-    // 高危命令拒绝基线固定只读“强制开启”。
-    expect(screen.getByText("高危命令拒绝基线")).toBeVisible();
-    expect(screen.getByText("强制开启")).toBeVisible();
+    // 页面无底部常驻“保存安全策略”按钮。
+    expect(screen.queryByRole("button", { name: "保存安全策略" })).toBeNull();
 
-    // 修改内置工具默认权限。
-    await pickCustomSelectOption(user, "写入文件（file_write）", "每次询问");
-    await pickCustomSelectOption(user, "编辑文件（file_edit）", "一律拒绝");
+    // 高危终端命令拦截默认收折为单行，点击展开可见拦截范围。
+    const baselineToggle = screen.getByRole("button", { name: /高危终端命令拦截/ });
+    expect(baselineToggle).toHaveAttribute("aria-expanded", "false");
+    await user.click(baselineToggle);
+    expect(baselineToggle).toHaveAttribute("aria-expanded", "true");
+    expect(screen.getByText(/自动拦截根目录递归删除/)).toBeVisible();
+
+    // 切换内置工具权限分段器立即触发自动保存。
+    await user.click(
+      within(screen.getByRole("radiogroup", { name: "写入文件" })).getByRole("radio", {
+        name: "询问",
+      }),
+    );
+    await user.click(
+      within(screen.getByRole("radiogroup", { name: "编辑文件" })).getByRole("radio", {
+        name: "拒绝",
+      }),
+    );
+    await vi.waitFor(() => {
+      expect(savedPolicies).toHaveLength(2);
+    });
+    expect(savedPolicies[1]?.builtinDefaults).toEqual({
+      fileRead: "allow",
+      fileList: "allow",
+      fileWrite: "ask",
+      fileEdit: "deny",
+      terminalExec: "allow",
+    });
 
     // 新增自定义规则：打开模态对话框，测 allow 约束与 Esc 优先关闭 Select 不关对话框。
-    await user.click(screen.getByRole("button", { name: "新增规则" }));
-    const ruleDialog = screen.getByRole("dialog", { name: "新增自定义规则" });
+    await user.click(screen.getByRole("button", { name: "添加规则" }));
+    const ruleDialog = screen.getByRole("dialog", { name: "添加自定义规则" });
 
-    // 留空“规则说明”直接提交应在弹窗底栏展示 role=alert 校验报错且不关闭弹窗。
-    await user.click(within(ruleDialog).getByRole("button", { name: "应用规则" }));
+    // 留空“原因说明”直接提交应在弹窗底栏展示 role=alert 校验报错且不关闭弹窗。
+    await user.click(within(ruleDialog).getByRole("button", { name: "保存规则" }));
     const ruleValidationAlert = within(ruleDialog).getByRole("alert");
     expect(ruleValidationAlert).toHaveTextContent("规则说明不能为空");
-    expect(screen.getByRole("dialog", { name: "新增自定义规则" })).toBeInTheDocument();
+    expect(screen.getByRole("dialog", { name: "添加自定义规则" })).toBeInTheDocument();
 
-    await pickCustomSelectOption(user, "策略动作", "允许（allow）");
-
-    await user.click(within(ruleDialog).getByRole("combobox", { name: "目标工具" }));
-    expect(within(screen.getByRole("listbox")).queryByRole("option", { name: "全部工具" })).toBeNull();
     await user.click(
-      within(screen.getByRole("listbox")).getByRole("option", { name: "terminal_exec（受控终端）" }),
+      within(within(ruleDialog).getByRole("radiogroup", { name: "策略动作" })).getByRole("radio", {
+        name: "允许",
+      }),
     );
 
-    await user.click(within(ruleDialog).getByRole("combobox", { name: "工作区边界" }));
-    expect(
-      within(screen.getByRole("listbox")).queryByRole("option", { name: "仅工作区外" }),
-    ).toBeNull();
+    // 验证 Esc 优先关闭目标工具下拉而不是关闭规则对话框。
+    await user.click(within(ruleDialog).getByRole("combobox", { name: "目标工具" }));
+    expect(within(screen.getByRole("listbox")).queryByRole("option", { name: "全部工具" })).toBeNull();
     await user.keyboard("{Escape}");
     expect(screen.queryByRole("listbox")).toBeNull();
-    expect(screen.getByRole("dialog", { name: "新增自定义规则" })).toBeInTheDocument();
+    expect(screen.getByRole("dialog", { name: "添加自定义规则" })).toBeInTheDocument();
 
-    expect(within(ruleDialog).getByLabelText("命令模式（可选）")).toBeVisible();
-    await user.type(within(ruleDialog).getByLabelText("命令模式（可选）"), "cargo test*");
-    // 在规则说明输入框按 Enter 应触发规则对话框“应用规则”并关闭弹窗，绝不误触主页面保存安全策略。
-    await user.type(within(ruleDialog).getByLabelText("规则说明"), "允许运行本地测试{enter}");
-    expect(screen.queryByRole("dialog")).toBeNull();
-    expect(savedPolicies).toHaveLength(0);
+    await user.click(within(ruleDialog).getByRole("combobox", { name: "目标工具" }));
+    await user.click(within(screen.getByRole("listbox")).getByRole("option", { name: "终端命令" }));
+
+    // 允许规则的作用范围分段器不包含“工作区外”。
+    const boundaryGroup = within(ruleDialog).getByRole("radiogroup", { name: "作用范围" });
+    expect(within(boundaryGroup).queryByRole("radio", { name: "工作区外" })).toBeNull();
+
+    expect(within(ruleDialog).getByLabelText("命令模式")).toBeVisible();
+    await user.type(within(ruleDialog).getByLabelText("命令模式"), "cargo test*");
+    await user.type(within(ruleDialog).getByLabelText("原因说明"), "允许运行本地测试{enter}");
+    await vi.waitFor(() => {
+      expect(screen.queryByRole("dialog")).toBeNull();
+    });
     expect(screen.getByText(/允许运行本地测试/)).toBeInTheDocument();
 
-    // 禁用路径保持原位行内输入：新增一条、移除一条、再点击“恢复默认”回到 9 条。
-    const deniedInput = screen.getByLabelText("新增禁用路径");
+    // 禁止访问的路径紧凑 Tag 流：新增一条、移除一条、再点击“恢复默认”回到 9 条，每步自动保存。
+    const deniedInput = screen.getByLabelText("新增禁止访问路径");
     await user.type(deniedInput, "**/*.secret");
     await user.click(screen.getByRole("button", { name: "添加" }));
-    const deniedList = screen.getByRole("list", { name: "禁用路径列表" });
+    const deniedList = screen.getByRole("list", { name: "禁止访问路径列表" });
     expect(within(deniedList).getByText("**/*.secret")).toBeInTheDocument();
 
     await user.click(screen.getByRole("button", { name: "移除禁用路径 **/*.pem" }));
@@ -664,29 +725,17 @@ describe("SettingsView 独立多 Tab、搜索、多协议连接配置与持久�
     await user.click(screen.getByRole("button", { name: "恢复默认" }));
     expect(within(deniedList).getAllByRole("listitem")).toHaveLength(9);
 
-    // 提交保存安全策略，且负载绝不包含 enableHighRiskCommandBaseline。
-    await user.click(screen.getByRole("button", { name: "保存安全策略" }));
-    expect(savedPolicies).toHaveLength(1);
-    expect(savedPolicies[0]?.builtinDefaults).toEqual({
-      fileRead: "allow",
-      fileList: "allow",
-      fileWrite: "ask",
-      fileEdit: "deny",
-      terminalExec: "allow",
-    });
-    expect(savedPolicies[0]?.customRules).toHaveLength(2);
-    expect(savedPolicies[0]?.deniedPathPatterns).toHaveLength(9);
-    expect("enableHighRiskCommandBaseline" in (savedPolicies[0] ?? {})).toBe(false);
-    expect(screen.getByRole("status")).toHaveTextContent("安全策略已持久化保存");
+    const latestSaved = savedPolicies.at(-1);
+    expect(latestSaved?.customRules).toHaveLength(2);
+    expect(latestSaved?.deniedPathPatterns).toHaveLength(9);
+    expect("enableHighRiskCommandBaseline" in (latestSaved ?? {})).toBe(false);
+    expect(screen.getByRole("status")).toHaveTextContent("已保存");
   });
 
-  it("自定义规则弹窗支持取消丢弃草稿、删除靠前规则后编辑后续规则且不覆写错位", async () => {
+  it("自定义规则弹窗支持取消丢弃草稿、删除靠前规则后编辑后续规则且不覆写错位，且快速连点按最新快照串行落盘", async () => {
     const user = userEvent.setup();
     const savedPolicies: SaveSecurityPolicyInput[] = [];
-    const onSaveSecurityPolicy = vi.fn(async (input: SaveSecurityPolicyInput) => {
-      savedPolicies.push(input);
-    });
-    const threeRulesPolicy: SecurityPolicyDto = {
+    let currentPolicy: SecurityPolicyDto = {
       ...basePolicy,
       customRules: [
         {
@@ -717,38 +766,276 @@ describe("SettingsView 独立多 Tab、搜索、多协议连接配置与持久�
       ],
     };
 
-    renderSettings({
+    const holdFirst: { resolve: (() => void) | null } = { resolve: null };
+    let holdNextCall = false;
+    const rerenderHolder: { current: (next: SecurityPolicyDto) => void } = {
+      current: () => undefined,
+    };
+    const onSaveSecurityPolicy = vi.fn(async (input: SaveSecurityPolicyInput) => {
+      savedPolicies.push(input);
+      if (holdNextCall) {
+        holdNextCall = false;
+        await new Promise<void>((resolve) => {
+          holdFirst.resolve = resolve;
+        });
+      }
+      currentPolicy = { ...currentPolicy, ...input };
+      rerenderHolder.current(currentPolicy);
+    });
+
+    const rendered = renderSettings({
       initialTab: "security",
-      securityPolicy: threeRulesPolicy,
+      securityPolicy: currentPolicy,
       onSaveSecurityPolicy,
       aboutSlot: null,
     });
+    rerenderHolder.current = (next) => {
+      rendered.rerender(
+        <SettingsView
+          theme="system"
+          onThemeChange={vi.fn()}
+          isDesktop
+          platform="windows"
+          initialTab="security"
+          runtimeStatus={baseStatus}
+          securityPolicy={next}
+          onSaveProfile={vi.fn().mockResolvedValue(baseStatus)}
+          onDeleteProfile={vi.fn().mockResolvedValue(undefined)}
+          onSyncModels={vi.fn().mockResolvedValue({ models: [] })}
+          onSelectActiveModel={vi.fn().mockResolvedValue(undefined)}
+          onSaveSecurityPolicy={onSaveSecurityPolicy}
+          aboutSlot={null}
+        />,
+      );
+    };
 
-    // 先打开编辑 rule-1 修改说明后取消，原规则说明保持不变。
+    // 先打开编辑 rule-1 修改说明后取消，原规则说明保持不变且不触发保存。
     await user.click(screen.getByRole("button", { name: "编辑规则 rule-1" }));
     const canceledDialog = screen.getByRole("dialog", { name: "编辑规则：rule-1" });
-    await user.clear(within(canceledDialog).getByLabelText("规则说明"));
-    await user.type(within(canceledDialog).getByLabelText("规则说明"), "未保存的草稿");
+    await user.clear(within(canceledDialog).getByLabelText("原因说明"));
+    await user.type(within(canceledDialog).getByLabelText("原因说明"), "未保存的草稿");
     await user.click(within(canceledDialog).getByRole("button", { name: "取消" }));
     expect(screen.queryByRole("dialog")).toBeNull();
     expect(screen.getByText(/修改文档前确认/)).toBeInTheDocument();
+    expect(savedPolicies).toHaveLength(0);
 
-    // 删除第 1 条规则（rule-0）后再编辑 rule-1 并应用保存，顺序与内容无错位。
+    // 删除第 1 条规则（rule-0）后再编辑 rule-1 并保存，顺序与内容无错位。
     await user.click(screen.getByRole("button", { name: "删除规则 rule-0" }));
+    await vi.waitFor(() => {
+      expect(savedPolicies).toHaveLength(1);
+    });
     await user.click(screen.getByRole("button", { name: "编辑规则 rule-1" }));
     const editDialog = screen.getByRole("dialog", { name: "编辑规则：rule-1" });
-    const reasonInput = within(editDialog).getByLabelText("规则说明");
+    const reasonInput = within(editDialog).getByLabelText("原因说明");
     await user.clear(reasonInput);
     await user.type(reasonInput, "修改文档前必须二次确认");
-    await user.click(within(editDialog).getByRole("button", { name: "应用规则" }));
-    expect(screen.queryByRole("dialog")).toBeNull();
-
-    await user.click(screen.getByRole("button", { name: "保存安全策略" }));
-    expect(savedPolicies).toHaveLength(1);
-    expect(savedPolicies[0]?.customRules.map((r) => [r.id, r.reason])).toEqual([
+    await user.click(within(editDialog).getByRole("button", { name: "保存规则" }));
+    await vi.waitFor(() => {
+      expect(screen.queryByRole("dialog")).toBeNull();
+    });
+    expect(savedPolicies.at(-1)?.customRules.map((r) => [r.id, r.reason])).toEqual([
       ["rule-1", "修改文档前必须二次确认"],
       ["rule-2", "允许 git status"],
     ]);
+
+    // 快速连续切换两项工具权限：第 1 次请求挂起期间不并发重入，放行后自动补发最新合并快照。
+    const countBeforeBurst = savedPolicies.length;
+    holdNextCall = true;
+    await user.click(
+      within(screen.getByRole("radiogroup", { name: "写入文件" })).getByRole("radio", {
+        name: "询问",
+      }),
+    );
+    await user.click(
+      within(screen.getByRole("radiogroup", { name: "编辑文件" })).getByRole("radio", {
+        name: "拒绝",
+      }),
+    );
+    expect(savedPolicies).toHaveLength(countBeforeBurst + 1);
+    holdFirst.resolve?.();
+    await vi.waitFor(() => {
+      expect(savedPolicies).toHaveLength(countBeforeBurst + 2);
+    });
+    expect(savedPolicies.at(-1)?.builtinDefaults).toMatchObject({
+      fileWrite: "ask",
+      fileEdit: "deny",
+    });
+  });
+
+  it("安全策略删除规则在途禁用编辑防错位、弹窗保存失败留窗报错可重试、连点部分失败回滚至最近持久化快照且搜索态可见保存状态", async () => {
+    const user = userEvent.setup();
+    let currentPolicy: SecurityPolicyDto = {
+      ...basePolicy,
+      customRules: [
+        {
+          id: "rule-0",
+          effect: "deny",
+          toolName: "file_write",
+          workspaceBoundary: "outside_workspace",
+          reason: "禁止越界写入",
+        },
+        {
+          id: "rule-1",
+          effect: "ask",
+          riskLevel: "medium",
+          toolName: "file_edit",
+          workspaceBoundary: "inside_workspace",
+          reason: "编辑前确认",
+        },
+      ],
+    };
+
+    const rerenderHolder: { current: (next: SecurityPolicyDto) => void } = {
+      current: () => undefined,
+    };
+    const pendingGate: {
+      mode: "resolve" | "reject-next" | "hold-reject" | "hold-resolve";
+      release: (() => void) | null;
+      rejectNext: boolean;
+    } = { mode: "resolve", release: null, rejectNext: false };
+
+    const savedPayloads: SaveSecurityPolicyInput[] = [];
+    const onSaveSecurityPolicy = vi.fn(async (input: SaveSecurityPolicyInput) => {
+      savedPayloads.push(input);
+      if (pendingGate.mode === "hold-reject") {
+        pendingGate.mode = "resolve";
+        await new Promise<void>((resolve) => {
+          pendingGate.release = resolve;
+        });
+        throw { code: "INTERNAL_ERROR", message: "删除规则写入失败", retryable: true };
+      }
+      if (pendingGate.mode === "hold-resolve") {
+        pendingGate.mode = "resolve";
+        await new Promise<void>((resolve) => {
+          pendingGate.release = resolve;
+        });
+        currentPolicy = { ...currentPolicy, ...input };
+        rerenderHolder.current(currentPolicy);
+        return;
+      }
+      if (pendingGate.rejectNext) {
+        pendingGate.rejectNext = false;
+        throw { code: "INTERNAL_ERROR", message: "持久化落盘失败", retryable: true };
+      }
+      currentPolicy = { ...currentPolicy, ...input };
+      rerenderHolder.current(currentPolicy);
+    });
+
+    const rendered = renderSettings({
+      initialTab: "security",
+      securityPolicy: currentPolicy,
+      onSaveSecurityPolicy,
+      aboutSlot: null,
+    });
+    rerenderHolder.current = (next) => {
+      rendered.rerender(
+        <SettingsView
+          theme="system"
+          onThemeChange={vi.fn()}
+          isDesktop
+          platform="windows"
+          initialTab="security"
+          runtimeStatus={baseStatus}
+          securityPolicy={next}
+          onSaveProfile={vi.fn().mockResolvedValue(baseStatus)}
+          onDeleteProfile={vi.fn().mockResolvedValue(undefined)}
+          onSyncModels={vi.fn().mockResolvedValue({ models: [] })}
+          onSelectActiveModel={vi.fn().mockResolvedValue(undefined)}
+          onSaveSecurityPolicy={onSaveSecurityPolicy}
+          aboutSlot={null}
+        />,
+      );
+    };
+
+    // 1) 删除 rule-0 在途期间禁用所有规则的添加/编辑/删除按钮，杜绝回滚后索引错位覆盖；失败后完整回滚 [rule-0, rule-1]。
+    pendingGate.mode = "hold-reject";
+    await user.click(screen.getByRole("button", { name: "删除规则 rule-0" }));
+    expect(screen.getByRole("button", { name: "添加规则" })).toBeDisabled();
+    expect(screen.getByRole("button", { name: "编辑规则 rule-1" })).toBeDisabled();
+    expect(screen.getByRole("button", { name: "删除规则 rule-1" })).toBeDisabled();
+
+    pendingGate.release?.();
+    await vi.waitFor(() => {
+      expect(screen.getByRole("alert")).toHaveTextContent("删除规则写入失败");
+    });
+    expect(screen.getByText("rule-0")).toBeInTheDocument();
+    expect(screen.getByText("rule-1")).toBeInTheDocument();
+    expect(screen.getByRole("button", { name: "编辑规则 rule-1" })).toBeEnabled();
+
+    // 2) 回滚后编辑 rule-1：首次提交失败保持弹窗打开并展示弹窗内 alert，重试成功后仅更新 rule-1 不覆盖 rule-0。
+    await user.click(screen.getByRole("button", { name: "编辑规则 rule-1" }));
+    const editDialog = screen.getByRole("dialog", { name: "编辑规则：rule-1" });
+    const reasonInput = within(editDialog).getByLabelText("原因说明");
+    await user.clear(reasonInput);
+    await user.type(reasonInput, "更新后的确认理由");
+
+    pendingGate.rejectNext = true;
+    await user.click(within(editDialog).getByRole("button", { name: "保存规则" }));
+    await vi.waitFor(() => {
+      expect(within(editDialog).getByRole("alert")).toHaveTextContent("持久化落盘失败");
+    });
+    expect(screen.getByRole("dialog", { name: "编辑规则：rule-1" })).toBeInTheDocument();
+
+    await user.click(within(editDialog).getByRole("button", { name: "保存规则" }));
+    await vi.waitFor(() => {
+      expect(screen.queryByRole("dialog")).toBeNull();
+    });
+    expect(currentPolicy.customRules.map((r) => [r.id, r.reason])).toEqual([
+      ["rule-0", "禁止越界写入"],
+      ["rule-1", "更新后的确认理由"],
+    ]);
+
+    // 3) 连续连点两项工具权限：第 1 次成功、第 2 次失败 -> 回滚至第 1 次已持久化快照（fileWrite=ask, fileEdit=allow）。
+    pendingGate.mode = "hold-resolve";
+    pendingGate.rejectNext = true;
+    await user.click(
+      within(screen.getByRole("radiogroup", { name: "写入文件" })).getByRole("radio", {
+        name: "询问",
+      }),
+    );
+    await user.click(
+      within(screen.getByRole("radiogroup", { name: "编辑文件" })).getByRole("radio", {
+        name: "拒绝",
+      }),
+    );
+    pendingGate.release?.();
+    await vi.waitFor(() => {
+      expect(screen.getByRole("alert")).toHaveTextContent("持久化落盘失败");
+    });
+    expect(
+      within(screen.getByRole("radiogroup", { name: "写入文件" })).getByRole("radio", {
+        name: "询问",
+      }),
+    ).toHaveAttribute("aria-checked", "true");
+    expect(
+      within(screen.getByRole("radiogroup", { name: "编辑文件" })).getByRole("radio", {
+        name: "允许",
+      }),
+    ).toHaveAttribute("aria-checked", "true");
+
+    // 4) 禁用路径新增失败回滚；切入搜索仅命中“禁止访问的路径”时新增成功仍能展示“已保存”状态。
+    pendingGate.rejectNext = true;
+    const pathInput = screen.getByLabelText("新增禁止访问路径");
+    await user.type(pathInput, "**/*.bad");
+    await user.click(screen.getByRole("button", { name: "添加" }));
+    await vi.waitFor(() => {
+      expect(screen.getByRole("alert")).toHaveTextContent("持久化落盘失败");
+    });
+    expect(screen.getByRole("list", { name: "禁止访问路径列表" })).not.toHaveTextContent(
+      "**/*.bad",
+    );
+
+    await user.type(screen.getByRole("searchbox", { name: "搜索设置" }), "禁止访问的路径");
+    expect(screen.queryByRole("radiogroup", { name: "读取文件" })).toBeNull();
+    await user.type(screen.getByLabelText("新增禁止访问路径"), "**/*.ok");
+    await user.click(screen.getByRole("button", { name: "添加" }));
+    await vi.waitFor(() => {
+      expect(
+        screen.getAllByRole("status").some((node) => node.textContent === "已保存"),
+      ).toBe(true);
+    });
+    expect(screen.getByRole("list", { name: "禁止访问路径列表" })).toHaveTextContent("**/*.ok");
+    expect(savedPayloads.at(-1)?.deniedPathPatterns).toContain("**/*.ok");
   });
 
   it("保存配置与删除配置异步进行中禁用弹窗关闭按钮、屏蔽 Escape 与遮罩点击，完成后关闭", async () => {
@@ -821,8 +1108,8 @@ describe("SettingsView 独立多 Tab、搜索、多协议连接配置与持久�
     expect(screen.getByRole("button", { name: "新增配置" })).toBeDisabled();
 
     await user.click(screen.getByRole("tab", { name: "安全与权限" }));
-    expect(screen.getByText("正在读取持久化安全策略")).toBeVisible();
-    expect(screen.getByRole("button", { name: "保存安全策略" })).toBeDisabled();
+    expect(screen.getByText("正在读取权限配置")).toBeVisible();
+    expect(screen.getByRole("button", { name: "添加规则" })).toBeDisabled();
 
     rerender(
       <SettingsView
@@ -853,7 +1140,7 @@ describe("SettingsView 独立多 Tab、搜索、多协议连接配置与持久�
     );
 
     expect(screen.getByRole("alert")).toHaveTextContent("无法读取安全策略：policy.json 权限不足");
-    expect(screen.getByRole("button", { name: "保存安全策略" })).toBeDisabled();
+    expect(screen.getByRole("button", { name: "添加规则" })).toBeDisabled();
 
     await user.click(screen.getByRole("tab", { name: "模型与连接" }));
     expect(screen.getByRole("alert")).toHaveTextContent(
@@ -888,8 +1175,9 @@ describe("SettingsView 独立多 Tab、搜索、多协议连接配置与持久�
 
     await user.click(screen.getByRole("tab", { name: "安全与权限" }));
     expect(screen.queryByRole("alert")).toBeNull();
-    expect(screen.getByText(/浏览器预览模式下不可读取或保存本地安全策略/)).toBeVisible();
-    expect(screen.getByRole("button", { name: "保存安全策略" })).toBeDisabled();
+    const securityPanel = screen.getByRole("tabpanel", { name: "安全与权限" });
+    expect(within(securityPanel).getByText("桌面应用中可用")).toBeVisible();
+    expect(screen.getByRole("button", { name: "添加规则" })).toBeDisabled();
   });
 
   it("macOS 平台为设置导航顶部拖拽区预留 72px 交通灯安全距，Windows 保持紧凑内边距", () => {
@@ -923,7 +1211,7 @@ describe("SettingsView 独立多 Tab、搜索、多协议连接配置与持久�
     expect(winDragBar).not.toHaveClass("pl-[72px]");
   });
 
-  it("通用 Tab 单轮最大步数支持不限开关、整数校验、持久化保存与搜索命中", async () => {
+  it("通用 Tab 单轮步数上限支持不限开关收放、整数校验、持久化保存与搜索命中", async () => {
     const user = userEvent.setup();
     const onSetMaxSteps = vi.fn().mockResolvedValue(undefined);
     renderSettings({
@@ -932,17 +1220,17 @@ describe("SettingsView 独立多 Tab、搜索、多协议连接配置与持久�
       aboutSlot: null,
     });
 
-    // 默认 maxSteps === null：开关开启且数值输入与保存按钮禁用。
+    // 默认 maxSteps === null：开关开启且收起数值输入与保存按钮。
     const unlimitedSwitch = screen.getByRole("switch", { name: "不限" });
-    const stepsInput = screen.getByLabelText("单轮最大步数");
-    const saveButton = screen.getByRole("button", { name: "保存" });
     expect(unlimitedSwitch).toHaveAttribute("aria-checked", "true");
-    expect(stepsInput).toBeDisabled();
-    expect(saveButton).toBeDisabled();
+    expect(screen.queryByLabelText("单轮步数上限")).toBeNull();
+    expect(screen.queryByRole("button", { name: "保存" })).toBeNull();
 
-    // 关闭“不限”开关后启用输入，但尚未提交不触发命令。
+    // 关闭“不限”开关后展开输入框，尚未提交不触发命令。
     await user.click(unlimitedSwitch);
     expect(unlimitedSwitch).toHaveAttribute("aria-checked", "false");
+    const stepsInput = screen.getByLabelText("单轮步数上限");
+    const saveButton = screen.getByRole("button", { name: "保存" });
     expect(stepsInput).toBeEnabled();
     expect(onSetMaxSteps).not.toHaveBeenCalled();
 
@@ -951,7 +1239,7 @@ describe("SettingsView 独立多 Tab、搜索、多协议连接配置与持久�
       await user.clear(stepsInput);
       await user.type(stepsInput, invalid);
       await user.click(saveButton);
-      expect(screen.getByRole("alert")).toHaveTextContent("单轮最大步数须为 1 到 1000 之间的整数");
+      expect(screen.getByRole("alert")).toHaveTextContent("步数上限须为 1 到 1000 之间的整数");
       expect(onSetMaxSteps).not.toHaveBeenCalled();
     }
 
@@ -960,34 +1248,35 @@ describe("SettingsView 独立多 Tab、搜索、多协议连接配置与持久�
     await user.type(stepsInput, "25");
     await user.click(saveButton);
     expect(onSetMaxSteps).toHaveBeenCalledWith(25);
-    expect(screen.getByRole("status")).toHaveTextContent("单轮最大步数已保存为 25 步");
+    expect(screen.getByRole("status")).toHaveTextContent("已保存为 25 步");
 
-    // 重新打开“不限”开关立即调用 set_max_steps(null) 并禁用数值输入。
+    // 重新打开“不限”开关立即调用 set_max_steps(null) 并收起输入框。
     await user.click(unlimitedSwitch);
     expect(onSetMaxSteps).toHaveBeenLastCalledWith(null);
     expect(unlimitedSwitch).toHaveAttribute("aria-checked", "true");
-    expect(stepsInput).toBeDisabled();
+    expect(screen.queryByLabelText("单轮步数上限")).toBeNull();
 
-    // 搜索“步数”精准命中“单轮最大步数”行并隐藏无关外观组。
+    // 搜索“步数”精准命中“单轮步数上限”行并隐藏无关外观组。
     const searchInput = screen.getByRole("searchbox", { name: "搜索设置" });
     await user.type(searchInput, "步数");
-    expect(screen.getByLabelText("单轮最大步数")).toBeVisible();
-    expect(screen.queryByRole("combobox", { name: "主题外观" })).not.toBeInTheDocument();
+    expect(screen.getByRole("switch", { name: "不限" })).toBeVisible();
+    expect(screen.queryByRole("radiogroup", { name: "主题外观" })).not.toBeInTheDocument();
 
     // 在搜索“外观”隐藏执行分组再清空搜索后，未保存的开关与输入草稿须完整保留。
     await user.clear(searchInput);
     await user.click(unlimitedSwitch);
-    await user.clear(stepsInput);
-    await user.type(stepsInput, "45");
+    const draftStepsInput = screen.getByLabelText("单轮步数上限");
+    await user.clear(draftStepsInput);
+    await user.type(draftStepsInput, "45");
     await user.type(searchInput, "外观");
-    expect(screen.getByRole("combobox", { name: "主题外观" })).toBeVisible();
+    expect(screen.getByRole("radiogroup", { name: "主题外观" })).toBeVisible();
     expect(screen.queryByRole("switch", { name: "不限" })).not.toBeInTheDocument();
     await user.clear(searchInput);
     expect(screen.getByRole("switch", { name: "不限" })).toHaveAttribute("aria-checked", "false");
-    expect(screen.getByLabelText("单轮最大步数")).toHaveValue("45");
+    expect(screen.getByLabelText("单轮步数上限")).toHaveValue("45");
   });
 
-  it("通用 Tab 单轮最大步数支持非空初值回显、外部状态刷新同步与 onSetMaxSteps 失败回滚", async () => {
+  it("通用 Tab 单轮步数上限支持非空初值回显、外部状态刷新同步与 onSetMaxSteps 失败回滚", async () => {
     const user = userEvent.setup();
     const onSetMaxSteps = vi.fn().mockResolvedValue(undefined);
     const initialStatus: RuntimeStatusDto = { ...baseStatus, maxSteps: 40 };
@@ -1000,7 +1289,7 @@ describe("SettingsView 独立多 Tab、搜索、多协议连接配置与持久�
     });
 
     const unlimitedSwitch = screen.getByRole("switch", { name: "不限" });
-    const stepsInput = screen.getByLabelText("单轮最大步数");
+    const stepsInput = screen.getByLabelText("单轮步数上限");
     const saveButton = screen.getByRole("button", { name: "保存" });
     expect(unlimitedSwitch).toHaveAttribute("aria-checked", "false");
     expect(stepsInput).toBeEnabled();
@@ -1016,7 +1305,7 @@ describe("SettingsView 独立多 Tab、搜索、多协议连接配置与持久�
     expect(onSetMaxSteps).toHaveBeenCalledWith(null);
     expect(await screen.findByRole("alert")).toHaveTextContent("写入 connection.json 失败");
     expect(unlimitedSwitch).toHaveAttribute("aria-checked", "false");
-    expect(stepsInput).toBeEnabled();
+    expect(screen.getByLabelText("单轮步数上限")).toBeEnabled();
     expect(screen.queryByText(/已设为不限/)).toBeNull();
 
     // 2. 保存新数值但后端拒绝时，展示 role=alert 且不显示已保存 status。
@@ -1025,12 +1314,14 @@ describe("SettingsView 独立多 Tab、搜索、多协议连接配置与持久�
       message: "步数保存失败",
       retryable: false,
     });
-    await user.clear(stepsInput);
-    await user.type(stepsInput, "60");
-    await user.click(saveButton);
+    const currentInput = screen.getByLabelText("单轮步数上限");
+    await user.clear(currentInput);
+    await user.type(currentInput, "60");
+    await user.click(screen.getByRole("button", { name: "保存" }));
     expect(onSetMaxSteps).toHaveBeenLastCalledWith(60);
     expect(await screen.findByRole("alert")).toHaveTextContent("步数保存失败");
-    expect(screen.queryByText(/单轮最大步数已保存/)).toBeNull();
+    expect(screen.queryByText(/已保存为/)).toBeNull();
+    void saveButton;
 
     // 3. 外部 runtimeStatus.maxSteps 变更时，输入框与不限开关同步刷新。
     const updatedStatus: RuntimeStatusDto = { ...baseStatus, maxSteps: 120 };
@@ -1053,7 +1344,7 @@ describe("SettingsView 独立多 Tab、搜索、多协议连接配置与持久�
       />,
     );
     expect(screen.getByRole("switch", { name: "不限" })).toHaveAttribute("aria-checked", "false");
-    expect(screen.getByLabelText("单轮最大步数")).toHaveValue("120");
+    expect(screen.getByLabelText("单轮步数上限")).toHaveValue("120");
   });
 
   it("Anthropic 连接配置高级折叠与最大输出 Token：默认折叠、非法值自动展开拒绝、留空为 null、合法值回显并提交", async () => {
@@ -1188,22 +1479,23 @@ describe("SettingsView 独立多 Tab、搜索、多协议连接配置与持久�
     await user.click(activateButtons[0] as HTMLElement);
     expect(await screen.findByRole("alert")).toHaveTextContent("写入激活模型失败");
 
-    // 4. 安全策略保存失败时展示内联 role=alert 并保留未保存草稿，重试成功后保存持久化。
+    // 4. 安全策略即时保存失败时展示内联 role=alert 并回滚乐观态，再次切换成功即保存。
     await user.click(screen.getByRole("tab", { name: "安全与权限" }));
-    await pickCustomSelectOption(user, "写入文件（file_write）", "允许（工作区内）");
     onSaveSecurityPolicy.mockRejectedValueOnce({
       code: "STORAGE_ERROR",
       message: "policy.json 写入失败",
       retryable: false,
     });
-    await user.click(screen.getByRole("button", { name: "保存安全策略" }));
+    const writeGroup = screen.getByRole("radiogroup", { name: "写入文件" });
+    await user.click(within(writeGroup).getByRole("radio", { name: "询问" }));
     expect(await screen.findByRole("alert")).toHaveTextContent("policy.json 写入失败");
-    expect(screen.getByRole("combobox", { name: "写入文件（file_write）" })).toHaveTextContent(
-      "允许（工作区内）",
+    expect(within(writeGroup).getByRole("radio", { name: "允许" })).toHaveAttribute(
+      "aria-checked",
+      "true",
     );
 
-    await user.click(screen.getByRole("button", { name: "保存安全策略" }));
-    expect(await screen.findByRole("status")).toHaveTextContent("安全策略已持久化保存");
+    await user.click(within(writeGroup).getByRole("radio", { name: "询问" }));
+    expect(await screen.findByRole("status")).toHaveTextContent("已保存");
   });
 
   it("服务商预设主表单布局、不支持列模型提示、编辑自定义改主机校验与无密钥自动清除", async () => {

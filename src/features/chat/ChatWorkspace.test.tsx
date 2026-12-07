@@ -658,7 +658,7 @@ describe("ChatWorkspace 键盘交互、流式状态与安全渲染", () => {
       />,
     );
     expect(screen.getByRole("heading", { level: 1, name: "尚未选择可用模型" })).toBeInTheDocument();
-    expect(screen.getByText(/当前连接配置「企业内部网关」尚未添加或同步模型/)).toBeInTheDocument();
+    expect(screen.getByText(/请为「企业内部网关」同步或添加可用模型/)).toBeInTheDocument();
 
     rerender(
       <ChatWorkspace
@@ -706,6 +706,27 @@ describe("ChatWorkspace 键盘交互、流式状态与安全渲染", () => {
     expect(screen.getByRole("heading", { level: 1, name: "尚未配置 API 密钥" })).toBeInTheDocument();
     expect(screen.getByText(/企业内部网关/)).toBeInTheDocument();
     expect(screen.queryByText(/Anthropic/)).toBeNull();
+
+    // 就绪空态仅保留标题，不渲染多余副标题，且输入框占位简洁。
+    rerender(
+      <ChatWorkspace
+        isDesktop
+        runtimeStatus={readyStatus}
+        runtimeLoading={false}
+        runtimeError={null}
+        messages={[]}
+        draft=""
+        isStreaming={false}
+        chatError={null}
+        onDraftChange={vi.fn()}
+        onSend={vi.fn()}
+        onStop={vi.fn()}
+        onOpenSettings={vi.fn()}
+      />,
+    );
+    expect(screen.getByRole("heading", { level: 1, name: "开始新对话" })).toBeInTheDocument();
+    expect(screen.queryByText(/在下方输入问题开始对话/)).toBeNull();
+    expect(screen.getByLabelText("输入消息")).toHaveAttribute("placeholder", "输入消息…");
   });
 
   it("ModelSwitcher 行内单选组按 supportedReasoningEfforts 渲染、真实指针点选保活浮层与失败回退、Esc 不触发停止生成", async () => {
@@ -1402,10 +1423,7 @@ describe("ChatWorkspace 键盘交互、流式状态与安全渲染", () => {
       />,
     );
 
-    expect(screen.getByLabelText("输入消息")).toHaveAttribute(
-      "placeholder",
-      "输入消息，Enter 发送，Shift+Enter 换行",
-    );
+    expect(screen.getByLabelText("输入消息")).toHaveAttribute("placeholder", "输入消息…");
     expect(screen.getByRole("button", { name: "停止生成" })).toHaveClass("bg-ink");
     // 审批通过后卡片从工具行下方退场，不残留大框占位。
     expect(document.querySelector('[data-approval-card="tu-list"]')).toBeNull();

@@ -374,3 +374,36 @@ describe("T-042 macOS 风格滚动条", () => {
     expect(css).not.toMatch(/scrollbar-(?:width|color)\s*:/);
   });
 });
+
+describe("T-062 局部主题预览作用域", () => {
+  const css = stripComments(CSS);
+  const blocks = parseBlocks(CSS);
+
+  it("亮/暗局部预览作用域的每一项变量值均与全局亮/暗主题块逐项一致", () => {
+    const lightPreviewBody = blockBody(css, '[data-theme-preview="light"]');
+    const darkPreviewBody = blockBody(css, '[data-theme-preview="dark"]');
+    expect(lightPreviewBody).not.toBeNull();
+    expect(darkPreviewBody).not.toBeNull();
+
+    const lightPreview = customProperties(lightPreviewBody ?? "");
+    const darkPreview = customProperties(darkPreviewBody ?? "");
+    expect(lightPreview.size).toBeGreaterThanOrEqual(8);
+    expect([...lightPreview.keys()].sort()).toEqual([...darkPreview.keys()].sort());
+
+    for (const [key, value] of lightPreview) {
+      expect(value, `light preview ${key}`).toBe(blocks.light.get(key));
+    }
+    for (const [key, value] of darkPreview) {
+      expect(value, `dark preview ${key}`).toBe(blocks.darkAttr.get(key));
+    }
+
+    // 局部作用域须把所有覆写变量重绑到 Tailwind --color-*，否则 descendant 会继续继承 :root 求值后的全局颜色。
+    const previewRebindBody = blockBody(css, "[data-theme-preview]");
+    expect(previewRebindBody).not.toBeNull();
+    const previewRebinds = customProperties(previewRebindBody ?? "");
+    for (const key of lightPreview.keys()) {
+      const tokenName = key.slice(2);
+      expect(previewRebinds.get(`--color-${tokenName}`)).toBe(`var(${key})`);
+    }
+  });
+});

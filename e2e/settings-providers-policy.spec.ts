@@ -172,35 +172,44 @@ for (const scheme of ["light", "dark"] as const) {
         path: testInfo.outputPath(`t028-settings-providers-${scheme}.png`),
       });
 
-      // 2b. 切到“通用”Tab 验证单轮最大步数（不限开关 + 1..=1000 保存 + 亮暗截图）并展开自定义 Select（全页零原生 <select>）。
+      // 2b. 切到“通用”Tab 验证外观微型预览选择卡与单轮步数上限（不限开启时收起数值输入，关闭后保存 1..=1000，全页零原生 <select>）。
       await expect(page.locator("select")).toHaveCount(0);
       await page.getByRole("tab", { name: "通用" }).click();
       await expect(page.getByRole("heading", { level: 1, name: "通用" })).toBeVisible();
+      const themeGroup = page.getByRole("radiogroup", { name: "主题外观" });
+      await expect(themeGroup.getByRole("radio", { name: "浅色" })).toBeVisible();
+      await expect(themeGroup.getByRole("radio", { name: "深色" })).toBeVisible();
+      await expect(themeGroup.getByRole("radio", { name: "跟随系统" })).toBeVisible();
+      // 校验局部主题预览缩略图在亮/暗宿主主题下都真实渲染出对应的亮/暗画布底色。
+      const previewBgs = await themeGroup.evaluate((el) => {
+        const lightSurface = el.querySelector('[data-theme-preview="light"]');
+        const darkSurface = el.querySelector('[data-theme-preview="dark"]');
+        return {
+          light: lightSurface ? window.getComputedStyle(lightSurface).backgroundColor : null,
+          dark: darkSurface ? window.getComputedStyle(darkSurface).backgroundColor : null,
+        };
+      });
+      expect(previewBgs).toEqual({
+        light: "rgb(255, 255, 255)",
+        dark: "rgb(28, 28, 30)",
+      });
+
       const unlimitedSwitch = page.getByRole("switch", { name: "不限" });
-      const stepsInput = page.getByLabel("单轮最大步数");
       await expect(unlimitedSwitch).toHaveAttribute("aria-checked", "true");
-      await expect(stepsInput).toBeDisabled();
+      await expect(page.getByLabel("单轮步数上限")).toHaveCount(0);
       await unlimitedSwitch.click();
+      const stepsInput = page.getByLabel("单轮步数上限");
       await expect(stepsInput).toBeEnabled();
       await stepsInput.fill("30");
       await page.getByRole("button", { name: "保存", exact: true }).click();
-      await expect(page.getByText("单轮最大步数已保存为 30 步")).toBeVisible();
+      await expect(page.getByText("已保存为 30 步")).toBeVisible();
       await settle(page);
       await page.screenshot({
-        path: testInfo.outputPath(`t030-settings-general-steps-${scheme}.png`),
+        path: testInfo.outputPath(`t062-settings-general-${scheme}.png`),
       });
       await unlimitedSwitch.click();
       await expect(unlimitedSwitch).toHaveAttribute("aria-checked", "true");
-      await expect(stepsInput).toBeDisabled();
-
-      await page.getByRole("combobox", { name: "主题外观" }).click();
-      await expect(page.getByRole("listbox")).toBeVisible();
-      await settle(page);
-      await page.screenshot({
-        path: testInfo.outputPath(`t028-custom-select-${scheme}.png`),
-      });
-      await page.keyboard.press("Escape");
-      await expect(page.getByRole("listbox")).toHaveCount(0);
+      await expect(page.getByLabel("单轮步数上限")).toHaveCount(0);
 
       // 3. 切回“模型与连接”Tab 打开第一个配置编辑弹窗：先展开默认折叠的“高级”再验证最大输出 Token、同步模型保留自定义模型、关键字筛选与保存自动关闭。
       await page.getByRole("tab", { name: "模型与连接" }).click();
@@ -250,58 +259,77 @@ for (const scheme of ["light", "dark"] as const) {
       await expect(page.getByRole("dialog", { name: "删除连接配置" })).toHaveCount(0);
       await expect(page.getByText("已删除连接配置并清理系统钥匙串密钥")).toBeVisible();
 
-      // 4. 切到“安全与权限”Tab：验证高危基线，使用自定义 Select 修改默认权限、弹窗新增规则、原位新增禁用路径并保存。
+      // 4. 切到“安全与权限”Tab：验证折叠高危基线、五工具分段器即时保存、弹窗新增规则与紧凑禁用路径 Tag 流（无底部常驻保存按钮）。
       await page.getByRole("tab", { name: "安全与权限" }).click();
       await expect(page.getByRole("heading", { level: 1, name: "安全与权限" })).toBeVisible();
-      await expect(page.getByText("高危命令拒绝基线", { exact: true })).toBeVisible();
-      await expect(page.getByText("强制开启", { exact: true })).toBeVisible();
+      await expect(page.getByRole("button", { name: "保存安全策略" })).toHaveCount(0);
+      const baselineToggle = page.getByRole("button", { name: /高危终端命令拦截/ });
+      await expect(baselineToggle).toHaveAttribute("aria-expanded", "false");
+      await expect(baselineToggle).toContainText("始终开启");
+      await baselineToggle.click();
+      await expect(baselineToggle).toHaveAttribute("aria-expanded", "true");
 
-      await selectCustomOption(page, "写入文件（file_write）", "每次询问");
-      await selectCustomOption(page, "编辑文件（file_edit）", "一律拒绝");
-      await page.getByRole("button", { name: "新增规则" }).click();
-      const ruleDialog = page.getByRole("dialog", { name: "新增自定义规则" });
+      await page
+        .getByRole("radiogroup", { name: "写入文件" })
+        .getByRole("radio", { name: "询问" })
+        .click();
+      await expect(page.getByRole("status").filter({ hasText: "已保存" })).toBeVisible();
+      await page
+        .getByRole("radiogroup", { name: "编辑文件" })
+        .getByRole("radio", { name: "拒绝" })
+        .click();
+
+      await page.getByRole("button", { name: "添加规则" }).click();
+      const ruleDialog = page.getByRole("dialog", { name: "添加自定义规则" });
       await expect(ruleDialog).toBeVisible();
-      await selectCustomOption(page, "策略动作", "允许（allow）");
-      await selectCustomOption(page, "目标工具", "terminal_exec（受控终端）");
+      await ruleDialog
+        .getByRole("radiogroup", { name: "策略动作" })
+        .getByRole("radio", { name: "允许" })
+        .click();
       // 弹窗内展开 Select 后按 Escape 应只关 Select，不关闭规则对话框。
-      await ruleDialog.getByRole("combobox", { name: "工作区边界" }).click();
+      await ruleDialog.getByRole("combobox", { name: "目标工具" }).click();
       await expect(page.getByRole("listbox")).toBeVisible();
       await page.keyboard.press("Escape");
       await expect(page.getByRole("listbox")).toHaveCount(0);
       await expect(ruleDialog).toBeVisible();
+      await selectCustomOption(page, "目标工具", "终端命令");
 
-      await ruleDialog.getByLabel("命令模式（可选）").fill("git status*");
-      await ruleDialog.getByLabel("规则说明").fill("允许只读 git status");
+      await ruleDialog.getByLabel("命令模式").fill("git status*");
+      await ruleDialog.getByLabel("原因说明").fill("允许只读 git status");
       await settle(page);
       await page.screenshot({
-        path: testInfo.outputPath(`t029-settings-rule-dialog-${scheme}.png`),
+        path: testInfo.outputPath(`t062-settings-rule-dialog-${scheme}.png`),
       });
 
-      await ruleDialog.getByRole("button", { name: "应用规则" }).click();
+      await ruleDialog.getByRole("button", { name: "保存规则" }).click();
       await expect(ruleDialog).toHaveCount(0);
-      await page.getByLabel("新增禁用路径").fill("**/*.secret");
+      await page.getByLabel("新增禁止访问路径").fill("**/*.secret");
       await page.getByRole("button", { name: "添加", exact: true }).click();
-      await expect(page.getByRole("list", { name: "禁用路径列表" })).toContainText("**/*.secret");
-
-      await page.getByRole("button", { name: "保存安全策略" }).click();
-      await expect(page.getByText(/安全策略已持久化保存/)).toBeVisible();
-
-      // 5. 跨分类实时搜索设置项 + 空结果态验证。
-      const searchBox = page.getByRole("searchbox", { name: "搜索设置" });
-      await searchBox.fill("terminal_exec");
-      await expect(page.getByRole("banner")).toContainText("搜索结果");
-      await expect(page.getByRole("heading", { level: 1, name: "搜索结果" })).toBeVisible();
-      await expect(page.getByRole("combobox", { name: "受控终端（terminal_exec）" })).toBeVisible();
+      await expect(page.getByRole("list", { name: "禁止访问路径列表" })).toContainText(
+        "**/*.secret",
+      );
+      await expect(page.getByRole("status").filter({ hasText: "已保存" })).toBeVisible();
       await settle(page);
       await page.screenshot({
-        path: testInfo.outputPath(`t028-settings-search-${scheme}.png`),
+        path: testInfo.outputPath(`t062-settings-security-${scheme}.png`),
+      });
+
+      // 5. 跨分类实时搜索设置项 + 空结果态验证（顶栏不重复显示页面大标题）。
+      const searchBox = page.getByRole("searchbox", { name: "搜索设置" });
+      await searchBox.fill("terminal_exec");
+      await expect(page.getByRole("banner")).not.toContainText("搜索结果");
+      await expect(page.getByRole("heading", { level: 1, name: "搜索结果" })).toBeVisible();
+      await expect(page.getByRole("radiogroup", { name: "终端命令" })).toBeVisible();
+      await settle(page);
+      await page.screenshot({
+        path: testInfo.outputPath(`t062-settings-search-${scheme}.png`),
       });
 
       await searchBox.fill("不存在的设置项xyz");
       await expect(page.getByRole("heading", { level: 2, name: "未找到匹配的设置项" })).toBeVisible();
       await settle(page);
       await page.screenshot({
-        path: testInfo.outputPath(`t028-settings-search-empty-${scheme}.png`),
+        path: testInfo.outputPath(`t062-settings-search-empty-${scheme}.png`),
       });
       await page.getByRole("button", { name: "清除搜索" }).click();
       await expect(searchBox).toHaveValue("");
@@ -310,9 +338,10 @@ for (const scheme of ["light", "dark"] as const) {
       // 6. 切到“关于”Tab 并截图核验后返回对话，验证首页输入框自适应撑高在 140px 上限封顶滚动态与清空回缩。
       await page.getByRole("tab", { name: "关于" }).click();
       await expect(page.getByRole("heading", { level: 1, name: "关于" })).toBeVisible();
+      await expect(page.getByRole("button", { name: "复制信息" })).toBeVisible();
       await settle(page);
       await page.screenshot({
-        path: testInfo.outputPath(`t028-settings-about-${scheme}.png`),
+        path: testInfo.outputPath(`t062-settings-about-${scheme}.png`),
       });
       await page.getByRole("button", { name: "返回对话" }).click();
       await expect(page.getByRole("navigation", { name: "侧栏" })).toBeVisible();
@@ -397,11 +426,30 @@ for (const scheme of ["light", "dark"] as const) {
       expect(commands).toContain("save_security_policy");
 
       const calls = await readInvokedCalls(page);
-      const savePolicyCall = calls.find((c) => c.cmd === "save_security_policy");
-      expect(savePolicyCall).toBeDefined();
-      const policyPayload = (savePolicyCall?.args as { input?: Record<string, unknown> })?.input;
-      expect(policyPayload).toBeDefined();
-      expect("enableHighRiskCommandBaseline" in (policyPayload ?? {})).toBe(false);
+      const savePolicyCalls = calls.filter((c) => c.cmd === "save_security_policy");
+      expect(savePolicyCalls.length).toBeGreaterThanOrEqual(4);
+      for (const call of savePolicyCalls) {
+        const payload = (call.args as { input?: Record<string, unknown> })?.input;
+        expect(payload).toBeDefined();
+        expect("enableHighRiskCommandBaseline" in (payload ?? {})).toBe(false);
+      }
+      const lastPolicyPayload = (
+        savePolicyCalls.at(-1)?.args as {
+          input?: {
+            builtinDefaults?: { fileWrite?: string; fileEdit?: string };
+            customRules?: Array<{ commandPattern?: string }>;
+            deniedPathPatterns?: string[];
+          };
+        }
+      )?.input;
+      expect(lastPolicyPayload?.builtinDefaults).toMatchObject({
+        fileWrite: "ask",
+        fileEdit: "deny",
+      });
+      expect(lastPolicyPayload?.customRules?.some((r) => r.commandPattern === "git status*")).toBe(
+        true,
+      );
+      expect(lastPolicyPayload?.deniedPathPatterns).toContain("**/*.secret");
 
       expect(errors.pageErrors).toEqual([]);
       expect(errors.consoleErrors).toEqual([]);
