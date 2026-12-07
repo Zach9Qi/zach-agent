@@ -568,3 +568,206 @@ describe("T-049 拆分目标体量核验（单文件有效行数 ≤ 650）", ()
     expect(findOversizedFiles(entries, T049_MAX_FILE_LINES)).toEqual([]);
   });
 });
+
+// ---- T-050 定向体量与单组件状态/Ref 核验（对标 mechanical-guards.md G-04 / G-06）----
+
+const T050_MAX_FILE_LINES = 650;
+const T050_MAX_COMPONENT_STATES = 8;
+const T050_MAX_COMPONENT_REFS = 8;
+
+const T050_TARGET_FILES = [
+  "src/app/App.tsx",
+  "src/app/hooks/session-helpers.ts",
+  "src/app/hooks/use-runtime-settings.ts",
+  "src/app/hooks/use-session-approvals.ts",
+  "src/app/hooks/use-session-workspace.ts",
+  "src/app/hooks/use-chat-sessions.ts",
+  "src/app/hooks/use-chat-stream-runner.ts",
+  "src/features/settings/provider-profile-draft.ts",
+  "src/features/settings/ProviderModelsGroup.tsx",
+  "src/features/settings/ProviderProfileDialog.tsx",
+  "src/features/settings/ProviderDeleteDialog.tsx",
+  "src/features/settings/ProviderProfilesSection.tsx",
+  "src/features/settings/security-policy-draft.ts",
+  "src/features/settings/SecurityDeniedPathsGroup.tsx",
+  "src/features/settings/SecurityRuleDialog.tsx",
+  "src/features/settings/SecurityPolicySection.tsx",
+  "src/features/settings/ExecutionStepsGroup.tsx",
+  "src/features/settings/SettingsSidebar.tsx",
+  "src/features/settings/SettingsView.tsx",
+] as const;
+
+const T050_TARGET_TSX_FILES = T050_TARGET_FILES.filter((file) => file.endsWith(".tsx"));
+
+function unwrapComponentFunction(expr: ts.Expression): ts.FunctionLikeDeclarationBase | null {
+  if (ts.isArrowFunction(expr) || ts.isFunctionExpression(expr)) {
+    return expr;
+  }
+  if (ts.isCallExpression(expr) && expr.arguments.length > 0) {
+    const firstArg = expr.arguments[0];
+    if (firstArg && (ts.isArrowFunction(firstArg) || ts.isFunctionExpression(firstArg))) {
+      return firstArg;
+    }
+  }
+  return null;
+}
+
+function getCalledHookName(expr: ts.LeftHandSideExpression): "useState" | "useRef" | null {
+  if (ts.isIdentifier(expr)) {
+    if (expr.text === "useState" || expr.text === "useRef") return expr.text;
+    return null;
+  }
+  if (
+    ts.isPropertyAccessExpression(expr) &&
+    ts.isIdentifier(expr.expression) &&
+    expr.expression.text === "React" &&
+    (expr.name.text === "useState" || expr.name.text === "useRef")
+  ) {
+    return expr.name.text;
+  }
+  return null;
+}
+
+function countDirectHookCalls(fn: ts.FunctionLikeDeclarationBase): {
+  states: number;
+  refs: number;
+} {
+  let states = 0;
+  let refs = 0;
+  if (!fn.body) return { states, refs };
+
+  function visit(node: ts.Node): void {
+    if (
+      ts.isFunctionDeclaration(node) ||
+      ts.isFunctionExpression(node) ||
+      ts.isArrowFunction(node) ||
+      ts.isMethodDeclaration(node)
+    ) {
+      return;
+    }
+    if (ts.isCallExpression(node)) {
+      const hookName = getCalledHookName(node.expression);
+      if (hookName === "useState") states += 1;
+      if (hookName === "useRef") refs += 1;
+    }
+    ts.forEachChild(node, visit);
+  }
+
+  ts.forEachChild(fn.body, visit);
+  return { states, refs };
+}
+
+function findOvercomplexComponents(
+  entries: ReadonlyMap<string, string>,
+  maxStates: number,
+  maxRefs: number,
+): string[] {
+  const violations: string[] = [];
+  for (const [file, content] of entries) {
+    const sf = ts.createSourceFile(file, content, ts.ScriptTarget.Latest, true, ts.ScriptKind.TSX);
+    const components: Array<{ name: string; fn: ts.FunctionLikeDeclarationBase }> = [];
+
+    sf.forEachChild((node) => {
+      if (ts.isFunctionDeclaration(node) && node.name && /^[A-Z]/.test(node.name.text)) {
+        components.push({ name: node.name.text, fn: node });
+        return;
+      }
+      if (ts.isVariableStatement(node)) {
+        for (const decl of node.declarationList.declarations) {
+          if (ts.isIdentifier(decl.name) && /^[A-Z]/.test(decl.name.text) && decl.initializer) {
+            const fn = unwrapComponentFunction(decl.initializer);
+            if (fn) components.push({ name: decl.name.text, fn });
+          }
+        }
+      }
+    });
+
+    for (const { name, fn } of components) {
+      const { states, refs } = countDirectHookCalls(fn);
+      if (states > maxStates) {
+        violations.push(`${file}#${name}: ${states} 个 useState（上限 ${maxStates}）`);
+      }
+      if (refs > maxRefs) {
+        violations.push(`${file}#${name}: ${refs} 个 useRef（上限 ${maxRefs}）`);
+      }
+    }
+  }
+  return violations;
+}
+
+describe("T-050 拆分目标体量与单组件状态核验（文件 ≤ 650 行，组件 useState/useRef ≤ 8）", () => {
+  it("负向样例：单组件超过 8 个 useState 或 8 个 useRef 会被拦住", () => {
+    const tooManyStates = [
+      'import { useState } from "react";',
+      "export function BloatedState() {",
+      ...Array.from({ length: 9 }, (_, i) => `  const [s${i}] = useState(${i});`),
+      "  return <div>{s0}</div>;",
+      "}",
+    ].join("\n");
+    const tooManyRefs = [
+      'import { useRef } from "react";',
+      "export const BloatedRef = () => {",
+      ...Array.from({ length: 9 }, (_, i) => `  const r${i} = useRef(${i});`),
+      "  return <div data-r={Boolean(r0)} />;",
+      "};",
+    ].join("\n");
+    const fake = new Map<string, string>([
+      ["src/app/BloatedState.tsx", tooManyStates],
+      ["src/app/BloatedRef.tsx", tooManyRefs],
+    ]);
+    const violations = findOvercomplexComponents(
+      fake,
+      T050_MAX_COMPONENT_STATES,
+      T050_MAX_COMPONENT_REFS,
+    );
+    expect(violations).toEqual([
+      "src/app/BloatedState.tsx#BloatedState: 9 个 useState（上限 8）",
+      "src/app/BloatedRef.tsx#BloatedRef: 9 个 useRef（上限 8）",
+    ]);
+  });
+
+  it("正向样例：同文件多个独立组件各自 ≤ 8 且注释/字符串中出现 useState 不误报", () => {
+    const okSource = [
+      'import { useRef, useState } from "react";',
+      "// useState() useRef() 注释不计入",
+      "export function CompA() {",
+      ...Array.from({ length: 8 }, (_, i) => `  const [a${i}] = useState(${i});`),
+      ...Array.from({ length: 8 }, (_, i) => `  const ra${i} = useRef(${i});`),
+      '  const text = "useState(0) useRef(0)";',
+      "  return <div>{a0}{text}{String(Boolean(ra0))}</div>;",
+      "}",
+      "export function CompB() {",
+      ...Array.from({ length: 8 }, (_, i) => `  const [b${i}] = useState(${i});`),
+      "  return <div>{b0}</div>;",
+      "}",
+    ].join("\n");
+    const fake = new Map<string, string>([["src/app/Ok.tsx", okSource]]);
+    expect(
+      findOvercomplexComponents(fake, T050_MAX_COMPONENT_STATES, T050_MAX_COMPONENT_REFS),
+    ).toEqual([]);
+  });
+
+  it("真仓断言：T-050 目标拆分的全部生产文件均存在、有效行数 ≤ 650，且目标 TSX 组件 useState/useRef ≤ 8", () => {
+    const allFiles = readProductionSrcFiles();
+    const entries = new Map<string, string>();
+    for (const rel of T050_TARGET_FILES) {
+      const content = allFiles.get(rel);
+      expect(content, `${rel} 必须存在`).toBeDefined();
+      if (content !== undefined) {
+        entries.set(rel, content);
+      }
+    }
+    expect(findOversizedFiles(entries, T050_MAX_FILE_LINES)).toEqual([]);
+
+    const tsxEntries = new Map<string, string>();
+    for (const rel of T050_TARGET_TSX_FILES) {
+      const content = entries.get(rel);
+      if (content !== undefined) {
+        tsxEntries.set(rel, content);
+      }
+    }
+    expect(
+      findOvercomplexComponents(tsxEntries, T050_MAX_COMPONENT_STATES, T050_MAX_COMPONENT_REFS),
+    ).toEqual([]);
+  });
+});

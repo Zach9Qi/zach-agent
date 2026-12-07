@@ -676,7 +676,8 @@ describe("createPythonResolver、createRunHook 与辅助函数", () => {
     expect(await subPi.fire("tool_call", { toolName: "bash", input: { command: "cat .env" } })).toMatchObject({
       block: true,
     });
-  });
+    // Windows 并行跑全量 vitest 时 4 次真实 Python 子进程启动易超默认 5s 超时，显式放宽本用例时限。
+  }, 15_000);
 });
 
 /**

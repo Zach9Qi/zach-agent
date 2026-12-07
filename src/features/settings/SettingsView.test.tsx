@@ -936,4 +936,82 @@ describe("SettingsView 独立多 Tab、搜索、多协议连接配置与持久�
     expect(submitted).toHaveLength(2);
     expect(submitted[1]?.anthropic).toEqual({ authMode: "api_key", maxOutputTokens: 16384 });
   });
+
+  it("连接配置弹窗支持点选首选模型，且同步模型、清除密钥、快速启用与保存安全策略失败时均内联报错并保留草稿可重试", async () => {
+    const user = userEvent.setup();
+    const submittedProfiles: SaveProviderProfileInput[] = [];
+    const onSaveProfile = vi.fn(async (input: SaveProviderProfileInput) => {
+      submittedProfiles.push(input);
+    });
+    const onSyncModels = vi.fn().mockResolvedValue({ models: ["claude-sonnet-4-5"] });
+    const onSelectActiveModel = vi.fn().mockResolvedValue(undefined);
+    const onSaveSecurityPolicy = vi.fn().mockResolvedValue(undefined);
+
+    renderSettings({
+      initialTab: "providers",
+      onSaveProfile,
+      onSyncModels,
+      onSelectActiveModel,
+      onSaveSecurityPolicy,
+      aboutSlot: null,
+    });
+
+    // 1. 在弹窗模型列表点选自定义模型切换 preferredModel 并提交，验证 payload 携带所选首选模型。
+    await user.click(screen.getByRole("button", { name: "编辑 Anthropic 官方" }));
+    let dialog = screen.getByRole("dialog", { name: "编辑连接配置：Anthropic 官方" });
+    await user.click(within(dialog).getByRole("button", { name: /^claude-custom-preview/ }));
+    await user.click(within(dialog).getByRole("button", { name: "保存配置" }));
+    expect(submittedProfiles).toHaveLength(1);
+    expect(submittedProfiles[0]?.preferredModel).toBe("claude-custom-preview");
+    expect(screen.queryByRole("dialog")).toBeNull();
+
+    // 2. 弹窗内同步模型拒绝与清除密钥拒绝均在弹窗底栏展示 role=alert 且不关闭弹窗。
+    await user.click(screen.getByRole("button", { name: "编辑 Anthropic 官方" }));
+    dialog = screen.getByRole("dialog", { name: "编辑连接配置：Anthropic 官方" });
+    onSyncModels.mockRejectedValueOnce({
+      code: "PROVIDER_ERROR",
+      message: "上游 /v1/models 返回 502",
+      retryable: true,
+    });
+    await user.click(within(dialog).getByRole("button", { name: "同步模型" }));
+    expect(await within(dialog).findByRole("alert")).toHaveTextContent("上游 /v1/models 返回 502");
+    expect(screen.getByRole("dialog", { name: "编辑连接配置：Anthropic 官方" })).toBeInTheDocument();
+
+    onSaveProfile.mockRejectedValueOnce({
+      code: "CREDENTIAL_ERROR",
+      message: "钥匙串拒绝清除密钥",
+      retryable: false,
+    });
+    await user.click(within(dialog).getByRole("button", { name: "清除密钥" }));
+    expect(await within(dialog).findByRole("alert")).toHaveTextContent("钥匙串拒绝清除密钥");
+    expect(screen.getByRole("dialog", { name: "编辑连接配置：Anthropic 官方" })).toBeInTheDocument();
+    await user.click(within(dialog).getByRole("button", { name: "取消" }));
+
+    // 3. 列表“启用”快速切换激活模型失败时展示页面级 role=alert。
+    onSelectActiveModel.mockRejectedValueOnce({
+      code: "STORAGE_ERROR",
+      message: "写入激活模型失败",
+      retryable: false,
+    });
+    const activateButtons = screen.getAllByRole("button", { name: "启用" });
+    await user.click(activateButtons[0] as HTMLElement);
+    expect(await screen.findByRole("alert")).toHaveTextContent("写入激活模型失败");
+
+    // 4. 安全策略保存失败时展示内联 role=alert 并保留未保存草稿，重试成功后保存持久化。
+    await user.click(screen.getByRole("tab", { name: "安全与权限" }));
+    await pickCustomSelectOption(user, "写入文件（file_write）", "允许（工作区内）");
+    onSaveSecurityPolicy.mockRejectedValueOnce({
+      code: "STORAGE_ERROR",
+      message: "policy.json 写入失败",
+      retryable: false,
+    });
+    await user.click(screen.getByRole("button", { name: "保存安全策略" }));
+    expect(await screen.findByRole("alert")).toHaveTextContent("policy.json 写入失败");
+    expect(screen.getByRole("combobox", { name: "写入文件（file_write）" })).toHaveTextContent(
+      "允许（工作区内）",
+    );
+
+    await user.click(screen.getByRole("button", { name: "保存安全策略" }));
+    expect(await screen.findByRole("status")).toHaveTextContent("安全策略已持久化保存");
+  });
 });
