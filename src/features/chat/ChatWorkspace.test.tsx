@@ -1382,5 +1382,111 @@ describe("ChatWorkspace 键盘交互、流式状态与安全渲染", () => {
       "输入消息，Enter 发送，Shift+Enter 换行",
     );
     expect(screen.getByRole("button", { name: "停止生成" })).toHaveClass("bg-ink");
+    // 审批通过后卡片从工具行下方退场，不残留大框占位。
+    expect(document.querySelector('[data-approval-card="tu-list"]')).toBeNull();
+    expect(screen.queryByText("已允许本次")).toBeNull();
+
+    // 无步骤时的同轮兜底卡获批退场后，流式阶段提示恢复展示且无空卡片残留。
+    const streamingNoSteps: ChatMessage = {
+      id: "a-empty-steps",
+      role: "assistant",
+      content: "",
+      status: "streaming",
+      runId: "run-fallback",
+      steps: [],
+    };
+    rerender(
+      <ChatWorkspace
+        isDesktop
+        runtimeStatus={readyStatus}
+        runtimeLoading={false}
+        runtimeError={null}
+        workspaceRoot="C:\\work\\zach-agent"
+        messages={[{ id: "u-fb", role: "user", content: "检查环境" }, streamingNoSteps]}
+        approvals={[
+          {
+            ...pendingCard,
+            runId: "run-fallback",
+            toolUseId: "tu-fb-approved",
+            status: "approved",
+            submittedDecision: "once",
+          },
+        ]}
+        draft=""
+        isStreaming
+        chatError={null}
+        onDraftChange={vi.fn()}
+        onSend={vi.fn()}
+        onStop={vi.fn()}
+        onOpenSettings={vi.fn()}
+      />,
+    );
+    expect(document.querySelector('[data-approval-card="tu-fb-approved"]')).toBeNull();
+    expect(screen.getByRole("status")).toHaveTextContent("等待模型响应");
+
+    // 空消息会话仅含孤立 approved 卡时：不误判 hasConversation，维持“开始新对话”空态且不显示回到底部按钮。
+    rerender(
+      <ChatWorkspace
+        isDesktop
+        runtimeStatus={readyStatus}
+        runtimeLoading={false}
+        runtimeError={null}
+        workspaceRoot="C:\\work\\zach-agent"
+        messages={[]}
+        approvals={[
+          {
+            ...pendingCard,
+            runId: "run-orphan",
+            toolUseId: "tu-orphan-approved",
+            status: "approved",
+            submittedDecision: "once",
+          },
+        ]}
+        showScrollToBottom
+        draft=""
+        isStreaming={false}
+        chatError={null}
+        onDraftChange={vi.fn()}
+        onSend={vi.fn()}
+        onStop={vi.fn()}
+        onOpenSettings={vi.fn()}
+      />,
+    );
+    expect(screen.getByRole("heading", { level: 1, name: "开始新对话" })).toBeInTheDocument();
+    expect(document.querySelector("[data-approval-card]")).toBeNull();
+    expect(screen.queryByRole("button", { name: "回到底部" })).toBeNull();
+
+    // 空消息会话含孤立 denied 卡时：以单行轻量状态行呈现且不保留大卡片框。
+    rerender(
+      <ChatWorkspace
+        isDesktop
+        runtimeStatus={readyStatus}
+        runtimeLoading={false}
+        runtimeError={null}
+        workspaceRoot="C:\\work\\zach-agent"
+        messages={[]}
+        approvals={[
+          {
+            ...pendingCard,
+            runId: "run-orphan",
+            toolUseId: "tu-orphan-denied",
+            status: "denied",
+            resolvedReason: "用户拒绝",
+          },
+        ]}
+        draft=""
+        isStreaming={false}
+        chatError={null}
+        onDraftChange={vi.fn()}
+        onSend={vi.fn()}
+        onStop={vi.fn()}
+        onOpenSettings={vi.fn()}
+      />,
+    );
+    const orphanDenied = document.querySelector('[data-approval-card="tu-orphan-denied"]') as HTMLElement;
+    expect(orphanDenied).not.toBeNull();
+    expect(orphanDenied).toHaveAttribute("role", "status");
+    expect(orphanDenied).not.toHaveClass("border-border-strong");
+    expect(orphanDenied).toHaveTextContent("已拒绝：用户拒绝");
   });
 });

@@ -894,8 +894,9 @@ for (const scheme of ["light", "dark"] as const) {
         fullPage: true,
       });
 
-      // 点击“仅本次允许”后解除锁定恢复“正在运行 ...”，恢复先前手动收折态，再手动展开观察第 3 步流式。
+      // 点击“仅本次允许”后审批卡退场并解除锁定恢复“正在运行 ...”，恢复先前手动收折态，再手动展开观察第 3 步流式。
       await approvalCard.getByRole("button", { name: "仅本次允许" }).click();
+      await expect(approvalCard).toHaveCount(0);
       const runningCapsule = transcript.getByRole("button", { name: /正在运行 cargo test -p agent-core/ });
       await expect(runningCapsule).toHaveAttribute("aria-expanded", "false");
       await runningCapsule.click();
@@ -1387,8 +1388,10 @@ for (const scheme of ["light", "dark"] as const) {
         fullPage: true,
       });
 
-      // 批准第 2 步审批：tauri-mock 按待决 stepIndex=1 回传 approval_resolved，步 1 秒表从暂停值连续续跑（绝不掉回 0.0s），且终端行自动展开。
-      await step1.locator('[data-approval-card="tu-step1-exec"]').getByRole("button", { name: "仅本次允许" }).click();
+      // 批准第 2 步审批：tauri-mock 按待决 stepIndex=1 回传 approval_resolved，审批卡退场，步 1 秒表从暂停值连续续跑（绝不掉回 0.0s），且终端行自动展开。
+      const step1Card = step1.locator('[data-approval-card="tu-step1-exec"]');
+      await step1Card.getByRole("button", { name: "仅本次允许" }).click();
+      await expect(step1Card).toHaveCount(0);
       await expect(status).toContainText("正在运行 cargo test -p agent-core");
       await expect(step1ExecRow).toHaveAttribute("aria-expanded", "true");
       const resumedStepDuration = await step1.locator("[data-step-duration]").textContent();

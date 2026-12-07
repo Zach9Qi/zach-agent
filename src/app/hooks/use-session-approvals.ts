@@ -59,11 +59,22 @@ export function useSessionApprovals(isDesktop: boolean) {
     setApprovalsBySession((prev) => {
       const existing = prev[envelope.sessionId];
       if (!existing) return prev;
+      // 审批通过即直接退场并清理内存条目，消除与 SQLite 历史加载的分叉并避免长会话累积（T-053）；
+      // 拒绝态保留至切离重拉，用于工具行回退说明、无工具行兜底状态行与过程流免重复展开。
+      if (envelope.approved) {
+        const remaining = existing.filter(
+          (card) => !(card.runId === envelope.runId && card.toolUseId === envelope.toolUseId),
+        );
+        if (remaining.length === existing.length) return prev;
+        return remaining.length === 0
+          ? omitRecordKey(prev, envelope.sessionId)
+          : { ...prev, [envelope.sessionId]: remaining };
+      }
       const updated = existing.map((card) =>
         card.runId === envelope.runId && card.toolUseId === envelope.toolUseId
           ? {
               ...clearApprovalError(card),
-              status: envelope.approved ? ("approved" as const) : ("denied" as const),
+              status: "denied" as const,
               ...(envelope.reason ? { resolvedReason: envelope.reason } : {}),
             }
           : card,

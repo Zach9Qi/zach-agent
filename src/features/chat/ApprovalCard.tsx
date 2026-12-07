@@ -1,4 +1,6 @@
 import {
+  CircleSlash,
+  CircleX,
   FilePen,
   FileText,
   FolderOpen,
@@ -226,20 +228,17 @@ function renderApprovalDetail(detail: ApprovalDetailModel, high: boolean): React
 }
 
 function resolvedStatusText(item: ApprovalCardItem): string {
-  if (item.status === "approved") {
-    return item.submittedDecision === "always" ? "已在本会话始终允许" : "已允许本次";
-  }
   if (item.status === "denied") {
     return item.resolvedReason ? `已拒绝：${item.resolvedReason}` : "已拒绝";
   }
   return "已中止";
 }
 
-// 正式流内审批卡（patterns.md 第 5 节、T-051）：
-// - 无左侧彩色竖条、无扩散阴影；默认焦点落“拒绝”；
+// 正式流内审批卡（patterns.md 第 5 节、T-051、T-053）：
+// - 仅 pending / submitting 渲染完整确认卡：无左侧彩色竖条、无扩散阴影，默认焦点落“拒绝”；
 // - 常规审批采用中性工具图标与静谧灰阶，不贴“普通风险”标签，过滤引擎默认回退话术；
 // - riskLevel === "high" 启用琥珀警告图标与“高风险”标签、隐藏“本会话始终允许”并切 bg-warning-soft 完整展示；
-// - 收到 approval_resolved 或 run_finished（cancelled/failed）后即时收敛为不可交互态。
+// - 批准（approved）直接退场（null）；无工具行承接的拒绝/中止收敛为无框单行轻量状态行。
 export function ApprovalCard({
   item,
   workspaceRoot,
@@ -255,7 +254,6 @@ export function ApprovalCard({
   const trimmedReason = item.reason.trim();
   const showReason =
     trimmedReason.length > 0 && (high || !DEFAULT_FALLBACK_REASON_RE.test(trimmedReason));
-  const detail = buildApprovalDetail(item.toolName, item.arguments, workspaceRoot);
 
   useEffect(() => {
     if (autoFocus && item.status === "pending") {
@@ -267,6 +265,38 @@ export function ApprovalCard({
       focusedOnceRef.current = false;
     }
   }, [autoFocus, item.status]);
+
+  if (item.status === "approved") {
+    return null;
+  }
+
+  if (!interactive) {
+    const denied = item.status === "denied";
+    const StatusIcon = denied ? CircleX : CircleSlash;
+    return (
+      <div
+        role="status"
+        data-approval-card={item.toolUseId}
+        data-approval-status={item.status}
+        data-approval-risk={item.riskLevel}
+        className="flex min-h-7 items-start gap-2 py-1 text-ui text-fg-secondary"
+      >
+        <StatusIcon
+          size={14}
+          strokeWidth={1.6}
+          aria-hidden
+          className={cn("mt-0.5 shrink-0", denied ? "text-danger" : "text-fg-secondary")}
+        />
+        <span className="min-w-0 flex-1 break-words">
+          <span className={denied ? "text-fg" : "text-fg-secondary"}>{approvalTitle(item.toolName)}</span>
+          {" · "}
+          <span className={denied ? "text-danger" : "text-fg-secondary"}>{resolvedStatusText(item)}</span>
+        </span>
+      </div>
+    );
+  }
+
+  const detail = buildApprovalDetail(item.toolName, item.arguments, workspaceRoot);
 
   return (
     <div
@@ -302,43 +332,37 @@ export function ApprovalCard({
         </div>
       )}
 
-      {interactive ? (
-        <div className="mt-3 flex flex-wrap items-center justify-between gap-2">
-          {!high && (
-            <Button
-              className="-ml-2.5 h-7 px-2.5"
-              title="仅在当前会话与工作区内生效，关闭或切换会话后失效"
-              disabled={submitting}
-              onClick={() => onResolve(item, "always")}
-            >
-              本会话始终允许
-            </Button>
-          )}
-          <div className="ml-auto flex items-center gap-2">
-            <Button
-              ref={denyRef}
-              variant="outline"
-              className="h-7 px-3"
-              disabled={submitting}
-              onClick={() => onResolve(item, "deny")}
-            >
-              拒绝
-            </Button>
-            <Button
-              variant="ink"
-              className="h-7 px-3"
-              disabled={submitting}
-              onClick={() => onResolve(item, "once")}
-            >
-              仅本次允许
-            </Button>
-          </div>
+      <div className="mt-3 flex flex-wrap items-center justify-between gap-2">
+        {!high && (
+          <Button
+            className="-ml-2.5 h-7 px-2.5"
+            title="仅在当前会话与工作区内生效，关闭或切换会话后失效"
+            disabled={submitting}
+            onClick={() => onResolve(item, "always")}
+          >
+            本会话始终允许
+          </Button>
+        )}
+        <div className="ml-auto flex items-center gap-2">
+          <Button
+            ref={denyRef}
+            variant="outline"
+            className="h-7 px-3"
+            disabled={submitting}
+            onClick={() => onResolve(item, "deny")}
+          >
+            拒绝
+          </Button>
+          <Button
+            variant="ink"
+            className="h-7 px-3"
+            disabled={submitting}
+            onClick={() => onResolve(item, "once")}
+          >
+            仅本次允许
+          </Button>
         </div>
-      ) : (
-        <p role="status" className="mt-2.5 text-right text-meta text-fg-secondary">
-          {resolvedStatusText(item)}
-        </p>
-      )}
+      </div>
     </div>
   );
 }

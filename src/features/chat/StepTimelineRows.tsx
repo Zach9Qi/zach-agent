@@ -247,7 +247,16 @@ export function ToolRow({
   const isError = call.status === "error";
   const cancelled = call.status === "cancelled";
   const presentation = presentTool(call);
+  const pendingApprovals = approvals.filter(isPendingApproval);
+  const deniedCard = approvals.find((card) => card.status === "denied");
+  const abortedCard = approvals.find((card) => card.status === "aborted");
+  const deniedNote = deniedCard
+    ? deniedCard.resolvedReason
+      ? `已拒绝：${deniedCard.resolvedReason}`
+      : "已拒绝"
+    : undefined;
   // 用户主动停止不是故障：cancelled 工具中性显示，说明固定为中止文案；出参（可能带 isError 的真实输出）只在展开区审计。
+  // 归属工具行的拒绝/中止卡不保留大卡片（T-053）：无出参或竞态未收口时分别由本行红字拒绝/中性中止说明承接。
   const note = cancelled
     ? { text: ABORTED_TOOL_TEXT, tone: "neutral" as const }
     : isError
@@ -255,21 +264,30 @@ export function ToolRow({
           text:
             presentation.errorNote ||
             firstLine(call.output ? formatToolOutput(call.output) : "") ||
+            deniedNote ||
             step.error ||
             "执行失败",
           tone: "danger" as const,
         }
-      : undefined;
+      : deniedNote
+        ? { text: deniedNote, tone: "danger" as const }
+        : abortedCard
+          ? { text: ABORTED_TOOL_TEXT, tone: "neutral" as const }
+          : undefined;
   const { icon, action, target } = presentation;
-  const toolRunning = call.status === "running";
-  const hasPendingAttachedApproval = approvals.some(isPendingApproval);
+  const hasPendingAttachedApproval = pendingApprovals.length > 0;
+  // 附着审批已收敛为拒绝或中止（如 { resolved: false } 竞态或 max_steps_exceeded）时，工具不再处于运行/等待审批态。
+  const approvalHalted =
+    !hasPendingAttachedApproval && (deniedCard !== undefined || abortedCard !== undefined);
+  const toolRunning = call.status === "running" && !approvalHalted;
   const toolAwaitingApproval =
     toolRunning && (hasPendingAttachedApproval || call.pausedAtMs !== undefined);
   const liveMs = toolRunning ? computeLiveElapsedMs(call, nowMs) : undefined;
+  // 仅未决审批卡挂载在工具行正下方；已批准、已拒绝、已中止均退场由工具行自身状态承接（T-053）。
   const afterDetail =
-    approvals.length > 0 ? (
+    pendingApprovals.length > 0 ? (
       <div className="px-2">
-        {approvals.map((card) => {
+        {pendingApprovals.map((card) => {
           const key = approvalCardKey(card);
           return (
             <ApprovalCard
@@ -292,7 +310,7 @@ export function ToolRow({
     stepVisible &&
     call.toolName === "terminal_exec" &&
     !toolAwaitingApproval &&
-    (call.status === "running" || hasLiveOutputToPreserve);
+    (toolRunning || hasLiveOutputToPreserve);
   // 已中止终端仅在当屏保留实时输出时自动展开；切离重载剥离 liveOutput 后自动恢复收起，避免空“已中止”详情块卡在展开态。
   const releaseAutoWhenInactive = autoCollapseWhenInactive || call.status === "cancelled";
   return (
@@ -301,7 +319,7 @@ export function ToolRow({
       icon={icon}
       action={action}
       target={target}
-      danger={isError}
+      danger={isError || (deniedCard !== undefined && !cancelled)}
       // 审批挂起时工具尚未获批执行，抑制并暂收未手动操作的自动展开；获批恢复运行后再自动展开一次（T-051）。
       autoExpand={autoExpandOverride !== undefined ? stepVisible && !toolAwaitingApproval && autoExpandOverride : defaultAutoExpand}
       autoCollapseWhenInactive={releaseAutoWhenInactive}

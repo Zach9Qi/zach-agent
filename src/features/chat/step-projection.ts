@@ -117,6 +117,11 @@ export function isPendingApproval(card: ApprovalCardItem): boolean {
   return card.status === "pending" || card.status === "submitting";
 }
 
+/** 兜底槽位（无匹配工具行）是否需展示该审批项：批准后直接退场，仅未决或拒绝/中止留痕（T-053）。 */
+export function isVisibleFallbackApproval(card: ApprovalCardItem): boolean {
+  return card.status !== "approved";
+}
+
 export interface StepApprovalAssignment {
   byStepId: Map<string, ApprovalCardItem[]>;
   unmatched: ApprovalCardItem[];

@@ -5,7 +5,11 @@
 import { diffLines } from "@/lib/line-diff";
 import type { ApprovalCardItem, TimelineStep, TimelineToolCall } from "@/types/ui-chat";
 
-import { isPendingApproval, partitionStepApprovals } from "./step-projection";
+import {
+  isPendingApproval,
+  isVisibleFallbackApproval,
+  partitionStepApprovals,
+} from "./step-projection";
 
 /** 超长任务按需折叠参数：末尾保留 6 块直接可见，前序至少满 4 块才折叠避免无意义套壳。 */
 export const RECENT_VISIBLE_BLOCKS = 6;
@@ -84,10 +88,17 @@ function isExplorationToolCall(
   call: TimelineToolCall,
   attachedApprovals: readonly ApprovalCardItem[],
 ): boolean {
-  // 仅已知只读内置工具可归入探索簇；报错、中止或存在审批卡的调用必须独立露出。
+  // 仅已知只读内置工具可归入探索簇；报错、中止或存在未决/被拒/已中止审批的调用必须独立露出，
+  // 审批通过后卡片退场，恢复正常探索簇合并（T-053）。
   if (!EXPLORATION_TOOLS.has(call.toolName)) return false;
   if (call.status === "error" || call.status === "cancelled") return false;
-  if (attachedApprovals.length > 0) return false;
+  if (
+    attachedApprovals.some(
+      (card) => isPendingApproval(card) || card.status === "denied" || card.status === "aborted",
+    )
+  ) {
+    return false;
+  }
   return true;
 }
 
@@ -211,13 +222,14 @@ export function buildProcessBlocks({
       }
     }
 
-    if (trailing.length > 0) {
+    const visibleTrailing = trailing.filter(isVisibleFallbackApproval);
+    if (visibleTrailing.length > 0) {
       pendingExploration = flushExplorationGroup(blocks, pendingExploration);
       blocks.push({
         kind: "trailing_approvals",
         key: `${step.id}:approvals`,
         step,
-        approvals: trailing,
+        approvals: visibleTrailing,
       });
     }
 

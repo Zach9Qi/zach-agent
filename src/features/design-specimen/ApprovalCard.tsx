@@ -1,16 +1,10 @@
-import { Terminal, TriangleAlert } from "lucide-react";
+import { CircleX, Terminal, TriangleAlert } from "lucide-react";
 import { useEffect, useId, useRef, useState } from "react";
 
 import { cn } from "@/lib/cn";
 import { Button } from "@/lib/ui/button";
 
 type Decision = "always" | "deny" | "once";
-
-const DECISION_TEXT: Record<Decision, string> = {
-  always: "已在本会话始终允许",
-  deny: "已拒绝",
-  once: "已允许本次",
-};
 
 export interface ApprovalCardProps {
   risk: "normal" | "high";
@@ -21,8 +15,8 @@ export interface ApprovalCardProps {
   autoFocus?: boolean;
 }
 
-// 流内审批卡（patterns.md 第 5 节、T-051）：常规审批中性静谧、无“普通风险”标签，
-// 高风险显琥珀告警并隐藏“本会话始终允许”；默认焦点落在“拒绝”，误按回车不会放行。
+// 流内审批卡（patterns.md 第 5 节、T-051、T-053）：常规审批中性静谧、无“普通风险”标签，
+// 高风险显琥珀告警并隐藏“本会话始终允许”；默认焦点落在“拒绝”，允许后直接退场，拒绝收敛为单行轻量状态。
 export function ApprovalCard({ risk, title, detail, autoFocus = true }: ApprovalCardProps) {
   const [decision, setDecision] = useState<Decision | null>(null);
   const denyRef = useRef<HTMLButtonElement>(null);
@@ -32,8 +26,25 @@ export function ApprovalCard({ risk, title, detail, autoFocus = true }: Approval
   const HeaderIcon = high ? TriangleAlert : Terminal;
 
   useEffect(() => {
-    if (autoFocus) denyRef.current?.focus({ preventScroll: true });
-  }, [autoFocus]);
+    if (autoFocus && decision === null) denyRef.current?.focus({ preventScroll: true });
+  }, [autoFocus, decision]);
+
+  if (decision === "once" || decision === "always") {
+    return null;
+  }
+
+  if (decision === "deny") {
+    return (
+      <div role="status" className="my-2 flex min-h-7 items-start gap-2 py-1 text-ui text-fg-secondary">
+        <CircleX size={14} strokeWidth={1.6} aria-hidden className="mt-0.5 shrink-0 text-danger" />
+        <span className="min-w-0 flex-1 break-words">
+          <span className="text-fg">{title}</span>
+          {" · "}
+          <span className="text-danger">已拒绝</span>
+        </span>
+      </div>
+    );
+  }
 
   return (
     <div
@@ -62,31 +73,25 @@ export function ApprovalCard({ risk, title, detail, autoFocus = true }: Approval
       >
         <code>{detail}</code>
       </pre>
-      {decision ? (
-        <p role="status" className="mt-2.5 text-right text-meta text-fg-secondary">
-          {DECISION_TEXT[decision]}
-        </p>
-      ) : (
-        <div className="mt-3 flex flex-wrap items-center justify-between gap-2">
-          {!high && (
-            <Button
-              className="-ml-2.5 h-7 px-2.5"
-              title="仅在当前会话与工作区内生效，关闭或切换会话后失效"
-              onClick={() => setDecision("always")}
-            >
-              本会话始终允许
-            </Button>
-          )}
-          <div className="ml-auto flex items-center gap-2">
-            <Button ref={denyRef} variant="outline" className="h-7 px-3" onClick={() => setDecision("deny")}>
-              拒绝
-            </Button>
-            <Button variant="ink" className="h-7 px-3" onClick={() => setDecision("once")}>
-              仅本次允许
-            </Button>
-          </div>
+      <div className="mt-3 flex flex-wrap items-center justify-between gap-2">
+        {!high && (
+          <Button
+            className="-ml-2.5 h-7 px-2.5"
+            title="仅在当前会话与工作区内生效，关闭或切换会话后失效"
+            onClick={() => setDecision("always")}
+          >
+            本会话始终允许
+          </Button>
+        )}
+        <div className="ml-auto flex items-center gap-2">
+          <Button ref={denyRef} variant="outline" className="h-7 px-3" onClick={() => setDecision("deny")}>
+            拒绝
+          </Button>
+          <Button variant="ink" className="h-7 px-3" onClick={() => setDecision("once")}>
+            仅本次允许
+          </Button>
         </div>
-      )}
+      </div>
     </div>
   );
 }

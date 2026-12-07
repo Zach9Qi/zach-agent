@@ -442,4 +442,123 @@ describe("process-projection（过程叙事流纯函数投影）", () => {
     expect(safeSplit.folded).toHaveLength(0);
     expect(safeSplit.visible).toHaveLength(blocksWithEarlyPending.length);
   });
+
+  it("T-053 已批准只读工具恢复并入探索簇，未决或被拒审批仍独立露出；已批准兜底卡不产出空 trailing_approvals", () => {
+    const approvedList: ApprovalCardItem = {
+      sessionId: "s1",
+      runId: "r-ap",
+      stepIndex: 0,
+      toolUseId: "tu-list",
+      toolName: "file_list",
+      arguments: { path: "." },
+      reason: "默认策略",
+      riskLevel: "medium",
+      status: "approved",
+      submittedDecision: "once",
+    };
+    const approvedTrailing: ApprovalCardItem = {
+      sessionId: "s1",
+      runId: "r-ap",
+      stepIndex: 0,
+      toolUseId: "tu-orphan-approved",
+      toolName: "file_read",
+      arguments: { path: "README.md" },
+      reason: "默认策略",
+      riskLevel: "medium",
+      status: "approved",
+      submittedDecision: "once",
+    };
+    const deniedRead: ApprovalCardItem = {
+      sessionId: "s1",
+      runId: "r-ap",
+      stepIndex: 1,
+      toolUseId: "tu-denied",
+      toolName: "file_read",
+      arguments: { path: "/etc/hosts" },
+      reason: "越界读取",
+      riskLevel: "high",
+      status: "denied",
+      resolvedReason: "用户拒绝",
+    };
+    const abortedRead: ApprovalCardItem = {
+      sessionId: "s1",
+      runId: "r-ap",
+      stepIndex: 1,
+      toolUseId: "tu-aborted-running",
+      toolName: "file_read",
+      arguments: { path: "notes.md" },
+      reason: "读取需审批",
+      riskLevel: "medium",
+      status: "aborted",
+    };
+    const steps: TimelineStep[] = [
+      {
+        id: "r-ap:step:0",
+        stepIndex: 0,
+        toolCalls: [
+          {
+            toolUseId: "tu-list",
+            toolName: "file_list",
+            arguments: { path: "." },
+            durationMs: 20,
+            status: "completed",
+          },
+        ],
+        status: "completed",
+      },
+      {
+        id: "r-ap:step:1",
+        stepIndex: 1,
+        toolCalls: [
+          {
+            toolUseId: "tu-read",
+            toolName: "file_read",
+            arguments: { path: "Cargo.toml" },
+            durationMs: 4,
+            status: "completed",
+          },
+          {
+            toolUseId: "tu-denied",
+            toolName: "file_read",
+            arguments: { path: "/etc/hosts" },
+            status: "running",
+          },
+          {
+            toolUseId: "tu-aborted-running",
+            toolName: "file_read",
+            arguments: { path: "notes.md" },
+            startedAtMs: 1000,
+            pausedAtMs: 1200,
+            status: "running",
+          },
+        ],
+        status: "running",
+      },
+    ];
+
+    const blocks = buildProcessBlocks({
+      steps,
+      isRunning: true,
+      approvalsByStepId: new Map([
+        ["r-ap:step:0", [approvedList, approvedTrailing]],
+        ["r-ap:step:1", [deniedRead, abortedRead]],
+      ]),
+    });
+
+    // 已批准的 file_list 与相邻 file_read 合并为同一探索簇，approvedTrailing 不打断探索簇也不产生空块，
+    // 被拒绝与审批已中止（即便 call.status 仍为 running）的只读调用均独立露出，不丢失中止上下文。
+    expect(blocks.map((b) => b.kind)).toEqual(["exploration", "action", "action"]);
+    if (blocks[0]?.kind === "exploration") {
+      expect(blocks[0].items.map((item) => item.call.toolUseId)).toEqual(["tu-list", "tu-read"]);
+      expect(formatExplorationSummary(blocks[0])).toBe("已查阅 1 个文件、1 个目录");
+    }
+    if (blocks[1]?.kind === "action") {
+      expect(blocks[1].call.toolUseId).toBe("tu-denied");
+      expect(blocks[1].approvals).toHaveLength(1);
+    }
+    if (blocks[2]?.kind === "action") {
+      expect(blocks[2].call.toolUseId).toBe("tu-aborted-running");
+      expect(blocks[2].approvals).toHaveLength(1);
+    }
+  });
 });
