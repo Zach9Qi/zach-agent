@@ -9,7 +9,7 @@ async function settle(page: Page): Promise<void> {
       document
         .getAnimations()
         .filter((animation) => animation instanceof CSSTransition)
-        .map((animation) => animation.finished),
+        .map((animation) => animation.finished.catch(() => undefined)),
     ),
   );
 }
@@ -404,3 +404,228 @@ for (const scheme of ["light", "dark"] as const) {
     });
   });
 }
+
+test("tauri-mock 支持 refresh_provider_models 成功写回、收敛、前置校验与失败路径", async ({
+  page,
+}) => {
+  await installTauriMock(page, {
+    platform: "windows",
+    runtimeStatus: {
+      platform: "windows",
+      activeProfileId: "ds-1",
+      activeModel: "deepseek-old",
+      maxSteps: null,
+      profiles: [
+        {
+          id: "ds-1",
+          name: "DeepSeek",
+          preset: "deepseek",
+          protocol: "openai_chat_completions",
+          baseUrl: "https://api.deepseek.com",
+          maxOutputTokens: null,
+          syncedModels: ["deepseek-old"],
+          customModels: ["manual-keep"],
+          reasoningEfforts: {
+            "deepseek-old": "high",
+            "manual-keep": "low",
+          },
+          supportedReasoningEfforts: ["none", "minimal", "low", "medium", "high", "xhigh", "max"],
+          supportsModelListing: true,
+          apiKeyConfigured: true,
+        },
+        {
+          id: "ds-nokey",
+          name: "DeepSeek 无密钥",
+          preset: "deepseek",
+          protocol: "openai_chat_completions",
+          baseUrl: "https://api.deepseek.com",
+          maxOutputTokens: null,
+          syncedModels: [],
+          customModels: [],
+          reasoningEfforts: {},
+          supportedReasoningEfforts: ["none", "minimal", "low", "medium", "high", "xhigh", "max"],
+          supportsModelListing: true,
+          apiKeyConfigured: false,
+        },
+        {
+          id: "zhipu-1",
+          name: "智谱",
+          preset: "zhipu",
+          protocol: "openai_chat_completions",
+          baseUrl: "https://open.bigmodel.cn/api/paas",
+          maxOutputTokens: null,
+          syncedModels: [],
+          customModels: ["glm-5.4"],
+          reasoningEfforts: {},
+          supportedReasoningEfforts: ["none", "minimal", "low", "medium", "high", "xhigh", "max"],
+          supportsModelListing: false,
+          apiKeyConfigured: true,
+        },
+        {
+          id: "custom-race",
+          name: "自定义竞态连接",
+          preset: "custom",
+          protocol: "openai_chat_completions",
+          baseUrl: "https://relay-a.example.com",
+          custom: {
+            protocol: "openai_chat_completions",
+            baseUrl: "https://relay-a.example.com",
+            includeUsage: true,
+          },
+          maxOutputTokens: null,
+          syncedModels: ["m-old"],
+          customModels: [],
+          reasoningEfforts: {},
+          supportedReasoningEfforts: ["none", "minimal", "low", "medium", "high", "xhigh", "max"],
+          supportsModelListing: true,
+          apiKeyConfigured: true,
+        },
+      ],
+    },
+    refreshModelsResponses: [
+      ["deepseek-v4-pro", "deepseek-flash"],
+      { code: "PROVIDER_ERROR", message: "上游模型列表超时", retryable: true },
+      { models: ["stale-after-url-change"], delayMs: 40 },
+      { models: ["stale-after-delete"], delayMs: 40 },
+    ],
+  });
+
+  await page.goto("/");
+
+  const result = await page.evaluate(async () => {
+    const internals = (
+      window as unknown as {
+        __TAURI_INTERNALS__: {
+          invoke: (cmd: string, args?: Record<string, unknown>) => Promise<unknown>;
+        };
+      }
+    ).__TAURI_INTERNALS__;
+
+    const invokeCatch = async (cmd: string, args?: Record<string, unknown>) => {
+      try {
+        return { ok: true as const, value: await internals.invoke(cmd, args) };
+      } catch (error) {
+        return { ok: false as const, error };
+      }
+    };
+
+    const unsupportedErr = await invokeCatch("refresh_provider_models", {
+      input: { profileId: "zhipu-1" },
+    });
+    const missingKeyErr = await invokeCatch("refresh_provider_models", {
+      input: { profileId: "ds-nokey" },
+    });
+    const success = await invokeCatch("refresh_provider_models", {
+      input: { profileId: "ds-1" },
+    });
+    const providerErr = await invokeCatch("refresh_provider_models", {
+      input: { profileId: "ds-1" },
+    });
+    const afterFailureStatus = await internals.invoke("get_runtime_status");
+
+    // delayMs 挂起期间修改自定义配置 baseUrl -> 返回并发变更冲突且不覆盖 syncedModels。
+    const pendingUrlConflict = invokeCatch("refresh_provider_models", {
+      input: { profileId: "custom-race" },
+    });
+    await internals.invoke("save_provider_profile", {
+      input: {
+        id: "custom-race",
+        name: "自定义竞态连接",
+        preset: "custom",
+        custom: {
+          protocol: "openai_chat_completions",
+          baseUrl: "https://relay-a.example.com/v2",
+          includeUsage: true,
+        },
+        syncedModels: ["m-old"],
+        customModels: [],
+      },
+    });
+    const urlConflictErr = await pendingUrlConflict;
+    const afterUrlConflictStatus = await internals.invoke("get_runtime_status");
+
+    // delayMs 挂起期间删除配置 -> 返回并发变更冲突且已删配置不会回写。
+    const pendingDeleteConflict = invokeCatch("refresh_provider_models", {
+      input: { profileId: "custom-race" },
+    });
+    await internals.invoke("delete_provider_profile", {
+      input: { profileId: "custom-race" },
+    });
+    const deleteConflictErr = await pendingDeleteConflict;
+    const afterDeleteConflictStatus = await internals.invoke("get_runtime_status");
+
+    return {
+      unsupportedErr,
+      missingKeyErr,
+      success,
+      providerErr,
+      afterFailureStatus,
+      urlConflictErr,
+      afterUrlConflictStatus,
+      deleteConflictErr,
+      afterDeleteConflictStatus,
+    };
+  });
+
+  expect(result.unsupportedErr).toEqual({
+    ok: false,
+    error: expect.objectContaining({ code: "INVALID_INPUT" }),
+  });
+  expect(result.missingKeyErr).toEqual({
+    ok: false,
+    error: expect.objectContaining({ code: "MISSING_API_KEY" }),
+  });
+  expect(result.success.ok).toBe(true);
+  if (result.success.ok) {
+    const status = result.success.value as {
+      activeModel: string | null;
+      profiles: Array<{
+        id: string;
+        syncedModels: string[];
+        customModels: string[];
+        reasoningEfforts: Record<string, string>;
+      }>;
+    };
+    expect(status.activeModel).toBe("deepseek-v4-pro");
+    const ds = status.profiles.find((p) => p.id === "ds-1");
+    expect(ds?.syncedModels).toEqual(["deepseek-v4-pro", "deepseek-flash"]);
+    expect(ds?.customModels).toEqual(["manual-keep"]);
+    expect(ds?.reasoningEfforts).toEqual({ "manual-keep": "low" });
+  }
+  expect(result.providerErr).toEqual({
+    ok: false,
+    error: { code: "PROVIDER_ERROR", message: "上游模型列表超时", retryable: true },
+  });
+  expect(result.afterFailureStatus).toEqual(result.success.ok ? result.success.value : null);
+
+  expect(result.urlConflictErr).toEqual({
+    ok: false,
+    error: {
+      code: "INVALID_INPUT",
+      message: "连接配置在同步期间已变更，请重试",
+      retryable: false,
+    },
+  });
+  const afterUrlProfiles = (
+    result.afterUrlConflictStatus as {
+      profiles: Array<{ id: string; baseUrl: string; syncedModels: string[] }>;
+    }
+  ).profiles;
+  expect(afterUrlProfiles.find((p) => p.id === "custom-race")).toMatchObject({
+    baseUrl: "https://relay-a.example.com/v2",
+    syncedModels: ["m-old"],
+  });
+
+  expect(result.deleteConflictErr).toEqual({
+    ok: false,
+    error: {
+      code: "INVALID_INPUT",
+      message: "连接配置在同步期间已变更，请重试",
+      retryable: false,
+    },
+  });
+  const afterDeleteProfiles = (
+    result.afterDeleteConflictStatus as { profiles: Array<{ id: string }> }
+  ).profiles;
+  expect(afterDeleteProfiles.some((p) => p.id === "custom-race")).toBe(false);
+});

@@ -9,15 +9,18 @@ use provider_openai_chat::OpenAiChatProvider;
 use provider_openai_responses::OpenAiResponsesProvider;
 
 use crate::dto::{
-    IpcError, ProtocolKindDto, ProviderPresetIdDto, SyncProviderModelsInput,
-    SyncProviderModelsResult, to_ipc_error,
+    IpcError, ProtocolKindDto, ProviderPresetIdDto, RefreshProviderModelsInput, RuntimeStatusDto,
+    SyncProviderModelsInput, SyncProviderModelsResult, to_ipc_error,
 };
-use crate::provider_config::{CustomConnectionConfig, validate_profile_id};
+use crate::provider_config::{
+    CustomConnectionConfig, converge_profile_reasoning_efforts, validate_model_list,
+    validate_profile_id, validate_provider_store_config,
+};
 use crate::provider_presets::{ResolvedConnection, resolve_connection_spec};
 
 use super::ChatRuntime;
 
-/// 仅在单次 `sync_provider_models` 调用期存活的内存只读凭据存储，绝不写入钥匙串或磁盘。
+/// 仅在单次模型列表同步调用期存活的内存只读凭据存储，绝不写入钥匙串或磁盘。
 struct SingleSecretCredentialStore {
     expected_key: String,
     secret: SecretString,
@@ -218,5 +221,105 @@ impl ChatRuntime {
             .fetch_models_for_connection(&resolved, credentials, credential_key)
             .await?;
         Ok(SyncProviderModelsResult { models })
+    }
+
+    /// 按已落盘连接配置拉取上游模型列表并原子写回 `syncedModels`（ADR-0021 第 5、6 节）。
+    ///
+    /// - 仅接收 `profileId`，前置校验与网络拉取均不持有 `providers_write_lock`；
+    /// - 写回阶段持写锁重读快照，若配置已删除或四元组 `(preset, protocol, base_url, api_path_prefix)`
+    ///   已变更则拒绝写回并返回 `INVALID_INPUT`；
+    /// - 仅替换 `syncedModels`（保留 `customModels`），按 ADR-0014 收敛 `reasoningEfforts` 与激活模型后原子落盘。
+    pub async fn refresh_provider_models(
+        &self,
+        input: RefreshProviderModelsInput,
+    ) -> Result<RuntimeStatusDto, IpcError> {
+        const CONFLICT_MESSAGE: &str = "连接配置在同步期间已变更，请重试";
+
+        let profile_id = validate_profile_id(&input.profile_id)?;
+        let (resolved, credential_key, profile_name) = {
+            let snapshot = self.providers_snapshot();
+            let Some(saved) = snapshot.find_profile(&profile_id) else {
+                return Err(IpcError::invalid_input(format!(
+                    "连接配置 `{profile_id}` 不存在"
+                )));
+            };
+            let resolved = saved.resolve()?;
+            if !resolved.supports_model_listing {
+                return Err(IpcError::invalid_input(
+                    "当前服务商预设不支持自动拉取模型列表，请使用内置默认模型或手动添加",
+                ));
+            }
+            (resolved, saved.credential_key(), saved.name.clone())
+        };
+
+        let secret_result = self.credentials.get_secret(&credential_key).await;
+
+        // 钥匙串读回后发请求前经 providers_write_lock 屏障复检完整连接参数：
+        // 若并发 save_provider_profile 已先写入新密钥（set_secret）但尚未落盘并刷新内存快照，
+        // 此处等待写锁释放后即可看到新配置，拦截把新主机密钥发往旧地址的跨源 TOCTOU 竞态；
+        // 同时在返回 MISSING_API_KEY 前捕获并发删除或 authMode 等连接参数变更，锁随即释放，不阻塞网络请求。
+        {
+            let _sync_barrier = self.providers_write_lock.lock().await;
+            let unchanged = self
+                .providers_snapshot()
+                .find_profile(&profile_id)
+                .and_then(|current| current.resolve().ok())
+                .is_some_and(|current| current == resolved);
+            if !unchanged {
+                return Err(IpcError::invalid_input(CONFLICT_MESSAGE));
+            }
+        }
+
+        let secret = match secret_result {
+            Ok(Some(secret)) if !secret.expose().trim().is_empty() => secret,
+            Ok(Some(_) | None) => {
+                return Err(IpcError::missing_api_key(format!(
+                    "连接配置 `{profile_name}` 尚未配置 API 密钥"
+                )));
+            }
+            Err(err) => return Err(to_ipc_error(&err)),
+        };
+
+        // 用单次已读密钥快照隔离后续网络请求与重试，不持有 providers_write_lock。
+        let credentials: Arc<dyn CredentialStore> = Arc::new(SingleSecretCredentialStore::new(
+            credential_key.clone(),
+            secret,
+        ));
+        let raw_models = self
+            .fetch_models_for_connection(&resolved, credentials, credential_key)
+            .await?;
+        let synced_models = validate_model_list(&raw_models)?;
+
+        let write_guard = self.providers_write_lock.lock().await;
+        let mut next_store = self.providers_snapshot();
+        let Some(profile) = next_store.profiles.iter_mut().find(|p| p.id == profile_id) else {
+            return Err(IpcError::invalid_input(CONFLICT_MESSAGE));
+        };
+        let current_resolved = profile.resolve()?;
+        if current_resolved.identity_tuple() != resolved.identity_tuple() {
+            return Err(IpcError::invalid_input(CONFLICT_MESSAGE));
+        }
+
+        profile.synced_models = synced_models;
+        profile.reasoning_efforts = converge_profile_reasoning_efforts(
+            current_resolved.protocol,
+            &profile.synced_models,
+            &profile.custom_models,
+            &profile.reasoning_efforts,
+        );
+
+        if next_store.active_profile_id.as_deref() == Some(profile_id.as_str()) {
+            let keep_current = next_store
+                .active_model
+                .as_deref()
+                .is_some_and(|model| profile.contains_model(model));
+            if !keep_current {
+                next_store.active_model = profile.first_available_model().map(str::to_owned);
+            }
+        }
+
+        let validated_store = validate_provider_store_config(&next_store)?;
+        self.persist_provider_store(&write_guard, validated_store)
+            .await
     }
 }

@@ -30,15 +30,15 @@ use zach_agent_lib::{
     DeleteProviderProfileInput, DeleteSessionAck, IpcError, IpcErrorCode, KeychainCredentialStore,
     KeychainDriver, LiveModelProgressTracker, PartialUsageDto, PlatformDto, PolicyEffectKindDto,
     ProtocolKindDto, ProviderPresetDto, ProviderPresetIdDto, ProviderProfileDto,
-    ReasoningEffortDto, RenameSessionInput, ResolveApprovalAck, ResolveApprovalInput,
-    RunFinishedOutcomeDto, RuntimeStatusDto, SaveProviderProfileInput, SaveSecurityPolicyInput,
-    SecurityPolicyDto, SendMessageInput, SessionDetailDto, SessionIdInput, SessionSummaryDto,
-    SetActiveModelInput, SetMaxStepsInput, SetModelReasoningEffortInput, SetSessionWorkspaceInput,
-    StartRunAck, StopReasonDto, SyncProviderModelsInput, SyncProviderModelsResult, TokenUsageDto,
-    ToolCallStatusDto, ToolOutputChannelDto, ToolOutputDto, ToolOutputLineRedactor,
-    ToolResultContentDto, TraceStepDto, TraceStepStatusDto, WorkspaceBoundaryDto,
-    configure_builder, list_provider_preset_dtos, project_agent_event, project_session_detail,
-    to_ipc_error,
+    ReasoningEffortDto, RefreshProviderModelsInput, RenameSessionInput, ResolveApprovalAck,
+    ResolveApprovalInput, RunFinishedOutcomeDto, RuntimeStatusDto, SaveProviderProfileInput,
+    SaveSecurityPolicyInput, SecurityPolicyDto, SendMessageInput, SessionDetailDto, SessionIdInput,
+    SessionSummaryDto, SetActiveModelInput, SetMaxStepsInput, SetModelReasoningEffortInput,
+    SetSessionWorkspaceInput, StartRunAck, StopReasonDto, SyncProviderModelsInput,
+    SyncProviderModelsResult, TokenUsageDto, ToolCallStatusDto, ToolOutputChannelDto,
+    ToolOutputDto, ToolOutputLineRedactor, ToolResultContentDto, TraceStepDto, TraceStepStatusDto,
+    WorkspaceBoundaryDto, configure_builder, list_provider_preset_dtos, project_agent_event,
+    project_session_detail, to_ipc_error,
 };
 
 #[derive(Default)]
@@ -1087,6 +1087,24 @@ fn acl_allows_all_nine_commands_from_main_local_origin() {
             serde_json::from_str(&sync_err.to_string()).expect("应返回结构化 IpcError");
         assert_eq!(sync_val["code"], "INVALID_INPUT");
 
+        // 3d2. refresh_provider_models (不存在 profileId 返回业务 INVALID_INPUT 证明 ACL 放行与入参绑定)
+        let refresh_err = tauri::test::get_ipc_response(
+            &main_window,
+            make_invoke(
+                "refresh_provider_models",
+                local_origin(),
+                json!({
+                    "input": {
+                        "profileId": "non-existent-profile"
+                    }
+                }),
+            ),
+        )
+        .expect_err("不存在 profileId 刷新模型应返回业务错误");
+        let refresh_val: Value =
+            serde_json::from_str(&refresh_err.to_string()).expect("应返回结构化 IpcError");
+        assert_eq!(refresh_val["code"], "INVALID_INPUT");
+
         // 3e. get_security_policy & save_security_policy
         let policy_res = tauri::test::get_ipc_response(
             &main_window,
@@ -1337,6 +1355,14 @@ fn acl_rejects_non_main_window_remote_origin_and_undeclared_event_listen() {
                 json!({
                     "input": {
                         "preset": "anthropic"
+                    }
+                }),
+            ),
+            (
+                "refresh_provider_models",
+                json!({
+                    "input": {
+                        "profileId": "ant-1"
                     }
                 }),
             ),
@@ -3632,6 +3658,25 @@ fn multi_profile_and_security_policy_dtos_align_with_golden_fixture() {
         serde_json::to_value(&sync_result).unwrap(),
         golden["syncProviderModelsResult"]
     );
+
+    let refresh_input: RefreshProviderModelsInput =
+        serde_json::from_value(golden["refreshProviderModelsInput"].clone())
+            .expect("黄金 RefreshProviderModelsInput 应反序列化成功");
+    assert_eq!(refresh_input.profile_id, "ant-main");
+    let refresh_serialized = serde_json::to_value(&refresh_input).unwrap();
+    assert_eq!(sorted_keys(&refresh_serialized), ["profileId"]);
+    assert_eq!(refresh_serialized, golden["refreshProviderModelsInput"]);
+    for rejected_refresh in [
+        json!({ "profile_id": "ant-main" }),
+        json!({ "profileId": "ant-main", "extra": true }),
+        json!({ "profileId": "ant-main", "apiKey": "sk-forbidden" }),
+        json!({}),
+    ] {
+        assert!(
+            serde_json::from_value::<RefreshProviderModelsInput>(rejected_refresh.clone()).is_err(),
+            "RefreshProviderModelsInput 必须拒绝蛇形字段、未知字段或缺失必填字段：{rejected_refresh}"
+        );
+    }
 
     let security_policy = SecurityPolicyDto {
         builtin_defaults: BuiltinToolDefaultsDto::default(),

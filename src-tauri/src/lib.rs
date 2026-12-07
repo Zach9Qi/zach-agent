@@ -28,9 +28,10 @@ pub use approval::{
 };
 pub use commands::{
     AppInfo, app_info, cancel_run, delete_provider_profile, delete_session, get_runtime_status,
-    get_security_policy, get_session_detail, list_sessions, rename_session, resolve_approval,
-    save_provider_profile, save_security_policy, send_message, set_active_model, set_max_steps,
-    set_model_reasoning_effort, set_session_workspace, sync_provider_models,
+    get_security_policy, get_session_detail, list_sessions, refresh_provider_models,
+    rename_session, resolve_approval, save_provider_profile, save_security_policy, send_message,
+    set_active_model, set_max_steps, set_model_reasoning_effort, set_session_workspace,
+    sync_provider_models,
 };
 pub use config_store::{
     ConfigPaths, POLICY_CONFIG_FILENAME, PROVIDERS_CONFIG_FILENAME, SETTINGS_CONFIG_FILENAME,
@@ -41,15 +42,15 @@ pub use dto::{
     ChatStreamEnvelope, ChatStreamEvent, CustomConnectionDto, CustomPolicyRuleDto,
     DeleteProviderProfileInput, DeleteSessionAck, ImageSourceDto, IpcError, IpcErrorCode,
     PartialUsageDto, PlatformDto, PolicyEffectKindDto, ProtocolKindDto, ProviderPresetDto,
-    ProviderPresetIdDto, ProviderProfileDto, ReasoningEffortDto, RenameSessionInput,
-    ResolveApprovalAck, ResolveApprovalInput, RunFinishedOutcomeDto, RuntimeStatusDto,
-    SaveProviderProfileInput, SaveSecurityPolicyInput, SecurityPolicyDto, SendMessageInput,
-    SessionDetailDto, SessionIdInput, SessionSummaryDto, SetActiveModelInput, SetMaxStepsInput,
-    SetModelReasoningEffortInput, SetSessionWorkspaceInput, StartRunAck, StopReasonDto,
-    SyncProviderModelsInput, SyncProviderModelsResult, TokenUsageDto, ToolCallStatusDto,
-    ToolOutputChannelDto, ToolOutputDto, ToolResultContentDto, TraceStepDto, TraceStepStatusDto,
-    TraceToolCallDto, WorkspaceBoundaryDto, project_agent_event, redact_sensitive_text,
-    to_ipc_error,
+    ProviderPresetIdDto, ProviderProfileDto, ReasoningEffortDto, RefreshProviderModelsInput,
+    RenameSessionInput, ResolveApprovalAck, ResolveApprovalInput, RunFinishedOutcomeDto,
+    RuntimeStatusDto, SaveProviderProfileInput, SaveSecurityPolicyInput, SecurityPolicyDto,
+    SendMessageInput, SessionDetailDto, SessionIdInput, SessionSummaryDto, SetActiveModelInput,
+    SetMaxStepsInput, SetModelReasoningEffortInput, SetSessionWorkspaceInput, StartRunAck,
+    StopReasonDto, SyncProviderModelsInput, SyncProviderModelsResult, TokenUsageDto,
+    ToolCallStatusDto, ToolOutputChannelDto, ToolOutputDto, ToolResultContentDto, TraceStepDto,
+    TraceStepStatusDto, TraceToolCallDto, WorkspaceBoundaryDto, project_agent_event,
+    redact_sensitive_text, to_ipc_error,
 };
 pub use keychain::{
     DEFAULT_SERVICE_NAME, KeychainCredentialStore, KeychainDriver, OsKeychainDriver,
@@ -146,6 +147,7 @@ pub fn configure_builder<R: tauri::Runtime>(
             commands::set_model_reasoning_effort,
             commands::set_max_steps,
             commands::sync_provider_models,
+            commands::refresh_provider_models,
             commands::get_security_policy,
             commands::save_security_policy,
             commands::send_message,
