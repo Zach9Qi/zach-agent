@@ -1,7 +1,7 @@
 {
   "$schema": "../gen/schemas/desktop-schema.json",
   "identifier": "default",
-  "description": "主窗口最小权限：自绘标题栏所需的窗口控制（含拖拽区双击最大化）、原生目录选择对话框打开权限、仅限 http/https 的系统浏览器外链打开权限，以及对话运行时的 19 项应用命令。",
+  "description": "主窗口最小权限：自绘标题栏所需的窗口控制（含拖拽区双击最大化）、原生目录选择对话框打开权限、仅限 http/https 的系统浏览器外链打开权限，以及对话运行时的 20 项应用命令。",
   "windows": ["main"],
   "permissions": [
     "core:window:allow-start-dragging",
@@ -23,6 +23,7 @@
     "allow-set-max-steps",
     "allow-sync-provider-models",
     "allow-refresh-provider-models",
+    "allow-test-provider-model",
     "allow-get-security-policy",
     "allow-save-security-policy",
     "allow-send-message",

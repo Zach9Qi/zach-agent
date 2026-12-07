@@ -12,6 +12,7 @@ import type {
   RuntimeStatusDto,
   SaveProviderProfileInput,
   SyncProviderModelsInput,
+  TestProviderModelInput,
 } from "@/types/ipc-provider";
 
 import {
@@ -36,6 +37,7 @@ import {
   setModelReasoningEffort,
   setSessionWorkspace,
   syncProviderModels,
+  testProviderModel,
 } from "./chat";
 
 interface ChannelMessagePacket {
@@ -196,9 +198,19 @@ describe("chat IPC 服务", () => {
         currentWebview: { label: "main", windowLabel: "main" },
       },
     };
+    const testModelInput: TestProviderModelInput = {
+      profileId: "ant-main",
+      preset: "anthropic",
+      model: "claude-sonnet-4-5",
+    };
     await expect(refreshProviderModels(refreshInput)).rejects.toEqual({
       code: "INTERNAL_ERROR",
       message: "当前为浏览器预览模式，刷新远端模型列表仅在桌面应用中可用",
+      retryable: false,
+    });
+    await expect(testProviderModel(testModelInput)).rejects.toEqual({
+      code: "INTERNAL_ERROR",
+      message: "当前为浏览器预览模式，测试模型连通性仅在桌面应用中可用",
       retryable: false,
     });
     expect(previewInvokeSpy).not.toHaveBeenCalled();
@@ -261,7 +273,13 @@ describe("chat IPC 服务", () => {
         message: "上游模型列表超时",
         retryable: true,
       })
-      .mockRejectedValueOnce(new Error("IPC 通道断开"));
+      .mockRejectedValueOnce(new Error("IPC 通道断开"))
+      .mockResolvedValueOnce({ model: "claude-sonnet-4-5", latencyMs: 215 })
+      .mockRejectedValueOnce({
+        code: "PROVIDER_ERROR",
+        message: "上游拒绝请求",
+        retryable: false,
+      });
 
     await expect(getRuntimeStatus()).resolves.toEqual(status);
     expect(mock.invoke).toHaveBeenNthCalledWith(1, "get_runtime_status", {}, undefined);
@@ -356,6 +374,23 @@ describe("chat IPC 服务", () => {
     await expect(refreshProviderModels(refreshInput)).rejects.toEqual({
       code: "INTERNAL_ERROR",
       message: "IPC 通道断开",
+      retryable: false,
+    });
+
+    await expect(testProviderModel(testModelInput)).resolves.toEqual({
+      model: "claude-sonnet-4-5",
+      latencyMs: 215,
+    });
+    expect(mock.invoke).toHaveBeenNthCalledWith(
+      14,
+      "test_provider_model",
+      { input: testModelInput },
+      undefined,
+    );
+
+    await expect(testProviderModel(testModelInput)).rejects.toEqual({
+      code: "PROVIDER_ERROR",
+      message: "上游拒绝请求",
       retryable: false,
     });
   });

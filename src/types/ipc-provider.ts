@@ -118,3 +118,16 @@ export interface SyncProviderModelsResult {
 export interface RefreshProviderModelsInput {
   profileId: string;
 }
+
+export interface TestProviderModelInput {
+  profileId?: string | null;
+  preset: ProviderPresetId;
+  custom?: CustomConnectionDto;
+  apiKey?: string | null;
+  model: string;
+}
+
+export interface TestProviderModelResult {
+  model: string;
+  latencyMs: number;
+}

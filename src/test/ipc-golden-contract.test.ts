@@ -20,6 +20,7 @@ import {
   setModelReasoningEffort,
   setSessionWorkspace,
   syncProviderModels,
+  testProviderModel,
 } from "@/services/chat";
 import type {
   ChatStreamEnvelope,
@@ -45,6 +46,8 @@ import type {
   SetModelReasoningEffortInput,
   SyncProviderModelsInput,
   SyncProviderModelsResult,
+  TestProviderModelInput,
+  TestProviderModelResult,
 } from "@/types/ipc-provider";
 import type { TimelineStep } from "@/types/ui-chat";
 
@@ -380,9 +383,10 @@ describe("双端黄金 DTO 契约对齐（共享 src/test/fixtures/session-ipc-g
     const setMaxStepsClearSample: SetMaxStepsInput = GOLDEN.setMaxStepsClearInput;
     const syncInputSample = GOLDEN.syncProviderModelsInput as SyncProviderModelsInput;
     const refreshInputSample: RefreshProviderModelsInput = GOLDEN.refreshProviderModelsInput;
+    const testModelInputSample = GOLDEN.testProviderModelInput as TestProviderModelInput;
     const savePolicySample = GOLDEN.saveSecurityPolicyInput as SaveSecurityPolicyInput;
 
-    // 浏览器预览态（无 Tauri 运行时）：9 个新配置/推理/步数/刷新/策略命令全部结构化拒登且不触碰 IPC。
+    // 浏览器预览态（无 Tauri 运行时）：10 个新配置/推理/步数/刷新/探测/策略命令全部结构化拒登且不触碰 IPC。
     await expect(saveProviderProfile(saveProfileSample)).rejects.toMatchObject({
       code: "INTERNAL_ERROR",
     });
@@ -402,6 +406,9 @@ describe("双端黄金 DTO 契约对齐（共享 src/test/fixtures/session-ipc-g
       code: "INTERNAL_ERROR",
     });
     await expect(refreshProviderModels(refreshInputSample)).rejects.toMatchObject({
+      code: "INTERNAL_ERROR",
+    });
+    await expect(testProviderModel(testModelInputSample)).rejects.toMatchObject({
       code: "INTERNAL_ERROR",
     });
     await expect(getSecurityPolicy()).rejects.toMatchObject({ code: "INTERNAL_ERROR" });
@@ -439,6 +446,9 @@ describe("双端黄金 DTO 契约对齐（共享 src/test/fixtures/session-ipc-g
         case "refresh_provider_models":
           expect(args).toEqual({ input: GOLDEN.refreshProviderModelsInput });
           return GOLDEN.runtimeStatus;
+        case "test_provider_model":
+          expect(args).toEqual({ input: GOLDEN.testProviderModelInput });
+          return GOLDEN.testProviderModelResult;
         case "get_security_policy":
           return GOLDEN.securityPolicy;
         case "save_security_policy":
@@ -515,6 +525,9 @@ describe("双端黄金 DTO 契约对齐（共享 src/test/fixtures/session-ipc-g
     expect(synced).toEqual(GOLDEN.syncProviderModelsResult);
 
     expect(await refreshProviderModels(refreshInputSample)).toEqual(GOLDEN.runtimeStatus);
+
+    const tested: TestProviderModelResult = await testProviderModel(testModelInputSample);
+    expect(tested).toEqual(GOLDEN.testProviderModelResult);
 
     const policy: SecurityPolicyDto = await getSecurityPolicy();
     expect(policy).toEqual(GOLDEN.securityPolicy);

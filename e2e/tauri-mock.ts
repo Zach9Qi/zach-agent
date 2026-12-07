@@ -30,6 +30,8 @@ import type {
   SetMaxStepsInput,
   SetModelReasoningEffortInput,
   SyncProviderModelsInput,
+  TestProviderModelInput,
+  TestProviderModelResult,
 } from "../src/types/ipc-provider";
 
 const GOLDEN_PROVIDER_PRESETS = GOLDEN.runtimeStatus.providerPresets as ProviderPresetDto[];
@@ -67,6 +69,10 @@ export type MockRefreshModelsOutcome =
   | IpcError
   | { models?: string[]; error?: IpcError; delayMs?: number };
 
+export type MockTestModelOutcome =
+  | { latencyMs?: number; error?: IpcError; delayMs?: number }
+  | IpcError;
+
 export interface TauriMockHandlers {
   app_info?: CommandOutcome<AppInfo>;
   platform?: Platform;
@@ -76,6 +82,8 @@ export interface TauriMockHandlers {
   syncModelsResponse?: string[] | IpcError;
   refreshModelsResponse?: string[] | IpcError;
   refreshModelsResponses?: MockRefreshModelsOutcome[];
+  testModelResponse?: MockTestModelOutcome;
+  testModelResponses?: MockTestModelOutcome[];
   initialSessions?: SessionSummaryDto[];
   initialMessages?: Record<string, ChatMessageDto[]>;
   sendPlans?: MockSendPlan[];
@@ -276,6 +284,7 @@ export async function installTauriMock(page: Page, handlers: TauriMockHandlers =
     const refreshModelsQueue: MockRefreshModelsOutcome[] = [
       ...(config.refreshModelsResponses ?? []),
     ];
+    const testModelQueue: MockTestModelOutcome[] = [...(config.testModelResponses ?? [])];
     const dialogPaths: Array<string | null> = [...(config.dialogPaths ?? [])];
     const invalidWorkspaces = new Set<string>(config.invalidWorkspaces ?? []);
     const resolveApprovalOutcomes: MockResolveApprovalOutcome[] = [
@@ -1163,6 +1172,122 @@ export async function installTauriMock(page: Page, handlers: TauriMockHandlers =
               });
             }
             return finishRefresh();
+          }
+
+          case "test_provider_model": {
+            const input = args.input as TestProviderModelInput | undefined;
+            const model = typeof input?.model === "string" ? input.model.trim() : "";
+            if (!input || !model) {
+              return Promise.reject({
+                code: "INVALID_INPUT",
+                message: "模型名不能为空",
+                retryable: false,
+              });
+            }
+            let resolvedProtocol: ProtocolKind;
+            let resolvedBaseUrl: string;
+            if (input.preset === "custom") {
+              if (!input.custom) {
+                return Promise.reject({
+                  code: "INVALID_INPUT",
+                  message: "preset 为 custom 时必须提供 custom 连接配置",
+                  retryable: false,
+                });
+              }
+              const urlErr = validateBaseUrl(input.custom.baseUrl);
+              if (urlErr) return Promise.reject(urlErr);
+              resolvedProtocol = input.custom.protocol;
+              resolvedBaseUrl = input.custom.baseUrl.trim().replace(/\/+$/, "");
+            } else {
+              if (input.custom !== undefined) {
+                return Promise.reject({
+                  code: "INVALID_INPUT",
+                  message: "使用内置服务商预设时不能传入 custom 连接配置",
+                  retryable: false,
+                });
+              }
+              const matchedPreset = status.providerPresets.find((p) => p.id === input.preset);
+              if (!matchedPreset) {
+                return Promise.reject({
+                  code: "INVALID_INPUT",
+                  message: `未知的服务商预设：${input.preset}`,
+                  retryable: false,
+                });
+              }
+              resolvedProtocol = matchedPreset.protocol;
+              resolvedBaseUrl = matchedPreset.baseUrl;
+            }
+            const hasKey = input.apiKey !== undefined && input.apiKey !== null;
+            if (hasKey) {
+              if (!input.apiKey?.trim()) {
+                return Promise.reject({
+                  code: "INVALID_INPUT",
+                  message: "API Key 不能为空或纯空白",
+                  retryable: false,
+                });
+              }
+            } else {
+              const saved = input.profileId
+                ? status.profiles.find((p) => p.id === input.profileId)
+                : undefined;
+              if (!saved) {
+                return Promise.reject({
+                  code: "INVALID_INPUT",
+                  message: "连接配置不存在",
+                  retryable: false,
+                });
+              }
+              if (
+                saved.preset !== input.preset ||
+                saved.protocol !== resolvedProtocol ||
+                saved.baseUrl !== resolvedBaseUrl
+              ) {
+                return Promise.reject({
+                  code: "INVALID_INPUT",
+                  message:
+                    "修改服务商预设、协议或 Base URL 后须重新输入 API Key 或先保存配置，不允许跨地址复用已存密钥",
+                  retryable: false,
+                });
+              }
+              if (!saved.apiKeyConfigured) {
+                return Promise.reject({
+                  code: "MISSING_API_KEY",
+                  message: `连接配置 \`${saved.name}\` 尚未配置 API 密钥`,
+                  retryable: false,
+                });
+              }
+            }
+
+            const nextOutcome: MockTestModelOutcome =
+              testModelQueue.shift() ?? config.testModelResponse ?? { latencyMs: 186 };
+            let testError: IpcError | undefined;
+            let latencyMs = 186;
+            let delayMs = 0;
+            if ("code" in nextOutcome && "message" in nextOutcome && "retryable" in nextOutcome) {
+              testError = nextOutcome;
+            } else {
+              testError = nextOutcome.error;
+              if (nextOutcome.latencyMs !== undefined) {
+                latencyMs = nextOutcome.latencyMs;
+              }
+              delayMs = nextOutcome.delayMs ?? 0;
+            }
+
+            const finishTest = (): Promise<TestProviderModelResult> => {
+              if (testError) {
+                return Promise.reject(testError);
+              }
+              return Promise.resolve({ model, latencyMs });
+            };
+
+            if (delayMs > 0) {
+              return new Promise<TestProviderModelResult>((resolve, reject) => {
+                window.setTimeout(() => {
+                  finishTest().then(resolve, reject);
+                }, delayMs);
+              });
+            }
+            return finishTest();
           }
 
           case "set_session_workspace": {

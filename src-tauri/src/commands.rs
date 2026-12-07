@@ -10,7 +10,8 @@ use crate::dto::{
     ResolveApprovalInput, RuntimeStatusDto, SaveProviderProfileInput, SaveSecurityPolicyInput,
     SecurityPolicyDto, SendMessageInput, SessionDetailDto, SessionIdInput, SessionSummaryDto,
     SetActiveModelInput, SetMaxStepsInput, SetModelReasoningEffortInput, SetSessionWorkspaceInput,
-    StartRunAck, SyncProviderModelsInput, SyncProviderModelsResult,
+    StartRunAck, SyncProviderModelsInput, SyncProviderModelsResult, TestProviderModelInput,
+    TestProviderModelResult,
 };
 use crate::runtime::ChatRuntime;
 
@@ -104,6 +105,15 @@ pub async fn refresh_provider_models(
     input: RefreshProviderModelsInput,
 ) -> Result<RuntimeStatusDto, IpcError> {
     state.refresh_provider_models(input).await
+}
+
+/// 向目标连接配置的指定模型发起最小流式连通探测，返回实测首响延迟或脱敏错误（T-061）。
+#[tauri::command]
+pub async fn test_provider_model(
+    state: State<'_, ChatRuntime>,
+    input: TestProviderModelInput,
+) -> Result<TestProviderModelResult, IpcError> {
+    state.test_provider_model(input).await
 }
 
 /// 读取当前持久化安全策略配置快照（含默认禁用路径基线与强制开启的高危基线状态）。

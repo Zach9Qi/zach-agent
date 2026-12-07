@@ -12,6 +12,7 @@ fn main() {
             "set_max_steps",
             "sync_provider_models",
             "refresh_provider_models",
+            "test_provider_model",
             "get_security_policy",
             "save_security_policy",
             "send_message",
