@@ -4964,8 +4964,151 @@ async fn test_provider_model_probes_three_protocols_enforces_key_boundaries_and_
         providers_before
     );
 
-    // 3. 安全与前置校验边界：空模型、跨源复用已存密钥、空临时密钥、缺密钥、不支持列模型的预设（智谱）仍允许探测到达缺密钥检查。
-    let empty_model_err = runtime
+    // 3. 安全与前置校验边界：空模型、跨源复用已存密钥、纯空白密钥、非空控制字符密钥、
+    // 无 apiKey 缺 profileId、不存在 profileId、内置预设误带 custom、custom 缺 custom 均零凭据访问与零 HTTP 请求；
+    // 不支持列模型的预设（智谱）仍允许探测到达缺密钥检查；钥匙串故障返回 CREDENTIAL_ERROR。
+    let get_calls_before_invalid = driver.get_calls.load(Ordering::SeqCst);
+    let ant_reqs_before_invalid = ant_reqs.lock().unwrap().len();
+    for (label, bad_input) in [
+        (
+            "空白模型名",
+            TestProviderModelInput {
+                profile_id: Some("ant-custom".into()),
+                preset: ProviderPresetIdDto::Custom,
+                custom: Some(CustomConnectionDto {
+                    protocol: ProtocolKindDto::AnthropicMessages,
+                    base_url: ant_url.clone(),
+                    auth_mode: None,
+                    include_usage: None,
+                }),
+                api_key: None,
+                model: "   ".into(),
+            },
+        ),
+        (
+            "跨源复用已存密钥",
+            TestProviderModelInput {
+                profile_id: Some("ant-custom".into()),
+                preset: ProviderPresetIdDto::Custom,
+                custom: Some(CustomConnectionDto {
+                    protocol: ProtocolKindDto::AnthropicMessages,
+                    base_url: chat_url.clone(),
+                    auth_mode: None,
+                    include_usage: None,
+                }),
+                api_key: None,
+                model: "claude-sonnet-4-5".into(),
+            },
+        ),
+        (
+            "纯空白临时密钥",
+            TestProviderModelInput {
+                profile_id: None,
+                preset: ProviderPresetIdDto::Custom,
+                custom: Some(CustomConnectionDto {
+                    protocol: ProtocolKindDto::AnthropicMessages,
+                    base_url: ant_url.clone(),
+                    auth_mode: None,
+                    include_usage: None,
+                }),
+                api_key: Some(SecretString::new("   ")),
+                model: "claude-sonnet-4-5".into(),
+            },
+        ),
+        (
+            "非空含控制字符密钥",
+            TestProviderModelInput {
+                profile_id: None,
+                preset: ProviderPresetIdDto::Custom,
+                custom: Some(CustomConnectionDto {
+                    protocol: ProtocolKindDto::AnthropicMessages,
+                    base_url: ant_url.clone(),
+                    auth_mode: None,
+                    include_usage: None,
+                }),
+                api_key: Some(SecretString::new("sk-probe\nctrl")),
+                model: "claude-sonnet-4-5".into(),
+            },
+        ),
+        (
+            "未传 apiKey 且缺少 profileId",
+            TestProviderModelInput {
+                profile_id: None,
+                preset: ProviderPresetIdDto::Anthropic,
+                custom: None,
+                api_key: None,
+                model: "claude-sonnet-4-5".into(),
+            },
+        ),
+        (
+            "不存在的 profileId",
+            TestProviderModelInput {
+                profile_id: Some("missing-profile-id".into()),
+                preset: ProviderPresetIdDto::Anthropic,
+                custom: None,
+                api_key: None,
+                model: "claude-sonnet-4-5".into(),
+            },
+        ),
+        (
+            "内置预设误带 custom",
+            TestProviderModelInput {
+                profile_id: None,
+                preset: ProviderPresetIdDto::Anthropic,
+                custom: Some(CustomConnectionDto {
+                    protocol: ProtocolKindDto::AnthropicMessages,
+                    base_url: ant_url.clone(),
+                    auth_mode: None,
+                    include_usage: None,
+                }),
+                api_key: Some(SecretString::new("sk-ant-preset-bad")),
+                model: "claude-sonnet-4-5".into(),
+            },
+        ),
+        (
+            "custom 预设缺少 custom 配置",
+            TestProviderModelInput {
+                profile_id: None,
+                preset: ProviderPresetIdDto::Custom,
+                custom: None,
+                api_key: Some(SecretString::new("sk-ant-custom-missing")),
+                model: "claude-sonnet-4-5".into(),
+            },
+        ),
+    ] {
+        let err = runtime
+            .test_provider_model(bad_input)
+            .await
+            .expect_err(&format!("前置非法用例「{label}」必须被拒"));
+        assert_eq!(
+            err.code,
+            IpcErrorCode::InvalidInput,
+            "前置非法用例「{label}」必须返回 INVALID_INPUT"
+        );
+    }
+    assert_eq!(
+        driver.get_calls.load(Ordering::SeqCst),
+        get_calls_before_invalid,
+        "前置非法用例不得触发任何钥匙串读取"
+    );
+    assert_eq!(
+        ant_reqs.lock().unwrap().len(),
+        ant_reqs_before_invalid,
+        "前置非法用例不得触发任何上游 HTTP 请求"
+    );
+
+    // 钥匙串读取故障（FaultDriver）：复用已落盘 providers.json 构造带故障钥匙串驱动的运行时，断言返回 CREDENTIAL_ERROR。
+    let fault_creds = Arc::new(KeychainCredentialStore::with_driver(
+        "zach-agent-test-probe-fault",
+        Arc::new(FaultDriver),
+    ));
+    let fault_runtime = ChatRuntime::with_components(
+        tmp.config_dir(),
+        fault_creds as Arc<dyn CredentialStore>,
+        no_proxy_client(),
+    )
+    .unwrap();
+    let cred_err = fault_runtime
         .test_provider_model(TestProviderModelInput {
             profile_id: Some("ant-custom".into()),
             preset: ProviderPresetIdDto::Custom,
@@ -4976,40 +5119,11 @@ async fn test_provider_model_probes_three_protocols_enforces_key_boundaries_and_
                 include_usage: None,
             }),
             api_key: None,
-            model: "   ".into(),
-        })
-        .await
-        .expect_err("空白模型名应被拒");
-    assert_eq!(empty_model_err.code, IpcErrorCode::InvalidInput);
-
-    let hijack_err = runtime
-        .test_provider_model(TestProviderModelInput {
-            profile_id: Some("ant-custom".into()),
-            preset: ProviderPresetIdDto::Custom,
-            custom: Some(CustomConnectionDto {
-                protocol: ProtocolKindDto::AnthropicMessages,
-                base_url: chat_url.clone(),
-                auth_mode: None,
-                include_usage: None,
-            }),
-            api_key: None,
             model: "claude-sonnet-4-5".into(),
         })
         .await
-        .expect_err("跨源复用已存密钥必须被拒");
-    assert_eq!(hijack_err.code, IpcErrorCode::InvalidInput);
-
-    let blank_key_err = runtime
-        .test_provider_model(TestProviderModelInput {
-            profile_id: None,
-            preset: ProviderPresetIdDto::Anthropic,
-            custom: None,
-            api_key: Some(SecretString::new("  \n  ")),
-            model: "claude-sonnet-4-5".into(),
-        })
-        .await
-        .expect_err("空白或含控制字符的临时密钥应被拒");
-    assert_eq!(blank_key_err.code, IpcErrorCode::InvalidInput);
+        .expect_err("钥匙串读失败应返回 CREDENTIAL_ERROR");
+    assert_eq!(cred_err.code, IpcErrorCode::CredentialError);
 
     // 不支持列模型的预设（智谱）不被 supports_model_listing 拒绝：无密钥时应进入钥匙串检查并返回 MISSING_API_KEY。
     runtime
@@ -5040,7 +5154,7 @@ async fn test_provider_model_probes_three_protocols_enforces_key_boundaries_and_
         .expect_err("智谱预设缺密钥应报 MISSING_API_KEY 而非拒绝列模型");
     assert_eq!(zhipu_missing.code, IpcErrorCode::MissingApiKey);
 
-    // 4. 上游 HTTP 401 报错脱敏不泄密钥 + 空流返回 PROVIDER_ERROR。
+    // 4. 上游 HTTP 401 报错脱敏不泄密钥 + HTTP 200 SSE 流内错误携带无前缀密钥精确脱敏 + 空流返回 PROVIDER_ERROR。
     let err_secret = "sk-ant-leak-check-1234567890abcdef";
     let err_body = format!("{{\"error\":{{\"message\":\"invalid key {err_secret}\"}}}}");
     let raw_401 = format!(
@@ -5048,12 +5162,26 @@ async fn test_provider_model_probes_three_protocols_enforces_key_boundaries_and_
         err_body.len(),
         err_body
     );
+    let plain_gw_secret = "gw-plain-probe-secret-999";
+    let sse_err_body = format!(
+        "event: error\ndata: {{\"type\":\"error\",\"error\":{{\"type\":\"authentication_error\",\"message\":\"upstream rejected {plain_gw_secret}\"}}}}\n\n"
+    );
+    let raw_sse_err = format!(
+        "HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}",
+        sse_err_body.len(),
+        sse_err_body
+    );
     let raw_empty_sse =
         "HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\nContent-Length: 0\r\nConnection: close\r\n\r\n"
             .to_owned();
     let (err_url, _) = spawn_raw_http_server(vec![
         RawMockReply {
             raw_response: raw_401,
+            arrived: None,
+            gate: None,
+        },
+        RawMockReply {
+            raw_response: raw_sse_err,
             arrived: None,
             gate: None,
         },
@@ -5085,6 +5213,33 @@ async fn test_provider_model_probes_three_protocols_enforces_key_boundaries_and_
         !auth_fail.message.contains(err_secret),
         "错误信息绝不得泄露密钥原文：{}",
         auth_fail.message
+    );
+
+    let sse_fail = runtime
+        .test_provider_model(TestProviderModelInput {
+            profile_id: None,
+            preset: ProviderPresetIdDto::Custom,
+            custom: Some(CustomConnectionDto {
+                protocol: ProtocolKindDto::AnthropicMessages,
+                base_url: err_url.clone(),
+                auth_mode: Some(AuthModeDto::ApiKey),
+                include_usage: None,
+            }),
+            api_key: Some(SecretString::new(plain_gw_secret)),
+            model: "claude-sonnet-4-5".into(),
+        })
+        .await
+        .expect_err("HTTP 200 SSE 错误帧应返回 PROVIDER_ERROR");
+    assert_eq!(sse_fail.code, IpcErrorCode::ProviderError);
+    assert!(
+        !sse_fail.message.contains(plain_gw_secret),
+        "SSE 流内错误绝不得泄露无固定前缀的自定义网关密钥原文：{}",
+        sse_fail.message
+    );
+    assert!(
+        sse_fail.message.contains("[REDACTED]"),
+        "SSE 流内错误应将活跃密钥替换为 [REDACTED]：{}",
+        sse_fail.message
     );
 
     let empty_err = runtime
@@ -5174,8 +5329,11 @@ async fn test_provider_model_sync_barrier_blocks_keychain_toctou() {
         gate: None,
     }])
     .await;
-    let (new_url, _) = spawn_http_server(vec![]).await;
+    let (new_url, new_reqs) = spawn_http_server(vec![]).await;
 
+    // 场景 1（核心写锁屏障 TOCTOU）：save_provider_profile 已写新密钥 sk-new-secret
+    // 但尚持有 providers_write_lock 未落盘更新快照期间，并发 test_provider_model 读出新密钥后
+    // 必须阻塞在写锁屏障处，绝不得在写锁释放前穿透向 old_url 发出请求。
     runtime
         .save_provider_profile(SaveProviderProfileInput {
             id: "probe-toctou".into(),
@@ -5198,14 +5356,44 @@ async fn test_provider_model_sync_barrier_blocks_keychain_toctou() {
         .await
         .unwrap();
 
-    let get_entered = Arc::new(Notify::new());
-    let get_release = Arc::new(Notify::new());
-    creds.arm_get_block(
-        &profile_credential_key("probe-toctou"),
-        true,
-        Arc::clone(&get_entered),
-        Arc::clone(&get_release),
+    let race_key = profile_credential_key("probe-toctou");
+    let set_written = Arc::new(Notify::new());
+    let set_release = Arc::new(Notify::new());
+    let get_done = Arc::new(Notify::new());
+    creds.arm_set_block_after_write(
+        &race_key,
+        Arc::clone(&set_written),
+        Arc::clone(&set_release),
     );
+    creds.arm_get_done(&race_key, Arc::clone(&get_done));
+
+    let rt_save = Arc::clone(&runtime);
+    let new_url_save = new_url.clone();
+    let save_task = tokio::spawn(async move {
+        rt_save
+            .save_provider_profile(SaveProviderProfileInput {
+                id: "probe-toctou".into(),
+                name: "探针并发测试".into(),
+                preset: ProviderPresetIdDto::Custom,
+                custom: Some(CustomConnectionDto {
+                    protocol: ProtocolKindDto::OpenAiChatCompletions,
+                    base_url: new_url_save,
+                    auth_mode: None,
+                    include_usage: Some(true),
+                }),
+                max_output_tokens: None,
+                synced_models: vec!["deepseek-chat".into()],
+                custom_models: vec![],
+                api_key: Some(SecretString::new("sk-new-secret")),
+                clear_api_key: false,
+                activate: Some(false),
+                preferred_model: None,
+            })
+            .await
+    });
+    tokio::time::timeout(Duration::from_secs(2), set_written.notified())
+        .await
+        .expect("save_provider_profile 应已把新密钥写入凭据存储并挂起于写锁内");
 
     let rt_probe = Arc::clone(&runtime);
     let old_url_task = old_url.clone();
@@ -5225,43 +5413,170 @@ async fn test_provider_model_sync_barrier_blocks_keychain_toctou() {
             })
             .await
     });
-
-    tokio::time::timeout(Duration::from_secs(2), get_entered.notified())
+    tokio::time::timeout(Duration::from_secs(2), get_done.notified())
         .await
-        .expect("test_provider_model 应进入 get_secret 挂起点");
+        .expect("test_provider_model 应已读出新密钥并进入写锁屏障");
 
-    // 读密钥期间并发把配置切到新主机并写入新密钥，写锁屏障必须在发请求前拦截。
+    tokio::time::sleep(Duration::from_millis(30)).await;
+    assert!(
+        !probe_task.is_finished(),
+        "写锁释放前 test_provider_model 必须在同步屏障等待，不得提前发请求"
+    );
+    assert!(
+        old_reqs.lock().unwrap().is_empty(),
+        "绝不得把新主机密钥 sk-new-secret 发往旧地址 old_url"
+    );
+
+    set_release.notify_waiters();
+    save_task
+        .await
+        .unwrap()
+        .expect("改源并换密钥保存应成功完成");
+    let err = probe_task
+        .await
+        .unwrap()
+        .expect_err("并发改源后的探测必须在发请求前被写锁屏障拦下");
+    assert_eq!(err.code, IpcErrorCode::InvalidInput);
+    assert_eq!(err.message, "连接配置在测试期间已变更，请重试");
+    assert!(old_reqs.lock().unwrap().is_empty());
+    assert!(new_reqs.lock().unwrap().is_empty());
+
+    // 场景 2：get_secret 挂起期间并发删除配置（读前与读后两条路径），均须在发请求前报 INVALID_INPUT 且零 HTTP 请求。
+    for (idx, read_before_wait) in [false, true].into_iter().enumerate() {
+        let pid = format!("probe-del-{idx}");
+        runtime
+            .save_provider_profile(custom_chat_profile_input(
+                &pid,
+                "探针读密钥期删除",
+                old_url.clone(),
+                &["deepseek-chat"],
+                &[],
+                Some("sk-probe-del-key"),
+            ))
+            .await
+            .unwrap();
+        let get_del_entered = Arc::new(Notify::new());
+        let get_del_release = Arc::new(Notify::new());
+        creds.arm_get_block(
+            &profile_credential_key(&pid),
+            read_before_wait,
+            Arc::clone(&get_del_entered),
+            Arc::clone(&get_del_release),
+        );
+        let rt_del = Arc::clone(&runtime);
+        let pid_task = pid.clone();
+        let old_url_del = old_url.clone();
+        let del_task = tokio::spawn(async move {
+            rt_del
+                .test_provider_model(TestProviderModelInput {
+                    profile_id: Some(pid_task),
+                    preset: ProviderPresetIdDto::Custom,
+                    custom: Some(CustomConnectionDto {
+                        protocol: ProtocolKindDto::OpenAiChatCompletions,
+                        base_url: old_url_del,
+                        auth_mode: None,
+                        include_usage: None,
+                    }),
+                    api_key: None,
+                    model: "deepseek-chat".into(),
+                })
+                .await
+        });
+        tokio::time::timeout(Duration::from_secs(2), get_del_entered.notified())
+            .await
+            .expect("test_provider_model 应进入 get_secret 挂起点");
+        runtime
+            .delete_provider_profile(DeleteProviderProfileInput { profile_id: pid })
+            .await
+            .unwrap();
+        get_del_release.notify_waiters();
+        let del_err = del_task
+            .await
+            .unwrap()
+            .expect_err("读密钥期间配置被删必须在发请求前被拒");
+        assert_eq!(del_err.code, IpcErrorCode::InvalidInput);
+        assert_eq!(del_err.message, "连接配置在测试期间已变更，请重试");
+        assert!(old_reqs.lock().unwrap().is_empty());
+    }
+
+    // 场景 3：get_secret 挂起期间同源修改 Anthropic authMode，必须被完整 ResolvedConnection 比对拦下且零 HTTP 请求。
     runtime
         .save_provider_profile(SaveProviderProfileInput {
-            id: "probe-toctou".into(),
-            name: "探针并发测试".into(),
+            id: "probe-auth-mut".into(),
+            name: "探针同源改认证模式".into(),
             preset: ProviderPresetIdDto::Custom,
             custom: Some(CustomConnectionDto {
-                protocol: ProtocolKindDto::OpenAiChatCompletions,
-                base_url: new_url,
-                auth_mode: None,
-                include_usage: Some(true),
+                protocol: ProtocolKindDto::AnthropicMessages,
+                base_url: old_url.clone(),
+                auth_mode: Some(AuthModeDto::ApiKey),
+                include_usage: None,
             }),
             max_output_tokens: None,
-            synced_models: vec!["deepseek-chat".into()],
+            synced_models: vec!["claude-sonnet-4-5".into()],
             custom_models: vec![],
-            api_key: Some(SecretString::new("sk-new-secret")),
+            api_key: Some(SecretString::new("sk-ant-probe-auth")),
             clear_api_key: false,
             activate: Some(false),
             preferred_model: None,
         })
         .await
         .unwrap();
-
-    get_release.notify_waiters();
-    let err = probe_task
+    let get_auth_entered = Arc::new(Notify::new());
+    let get_auth_release = Arc::new(Notify::new());
+    creds.arm_get_block(
+        &profile_credential_key("probe-auth-mut"),
+        true,
+        Arc::clone(&get_auth_entered),
+        Arc::clone(&get_auth_release),
+    );
+    let rt_auth = Arc::clone(&runtime);
+    let old_url_auth = old_url.clone();
+    let auth_task = tokio::spawn(async move {
+        rt_auth
+            .test_provider_model(TestProviderModelInput {
+                profile_id: Some("probe-auth-mut".into()),
+                preset: ProviderPresetIdDto::Custom,
+                custom: Some(CustomConnectionDto {
+                    protocol: ProtocolKindDto::AnthropicMessages,
+                    base_url: old_url_auth,
+                    auth_mode: None,
+                    include_usage: None,
+                }),
+                api_key: None,
+                model: "claude-sonnet-4-5".into(),
+            })
+            .await
+    });
+    tokio::time::timeout(Duration::from_secs(2), get_auth_entered.notified())
+        .await
+        .expect("Anthropic 探测应进入 get_secret 挂起点");
+    runtime
+        .save_provider_profile(SaveProviderProfileInput {
+            id: "probe-auth-mut".into(),
+            name: "探针同源改认证模式".into(),
+            preset: ProviderPresetIdDto::Custom,
+            custom: Some(CustomConnectionDto {
+                protocol: ProtocolKindDto::AnthropicMessages,
+                base_url: old_url,
+                auth_mode: Some(AuthModeDto::Bearer),
+                include_usage: None,
+            }),
+            max_output_tokens: None,
+            synced_models: vec!["claude-sonnet-4-5".into()],
+            custom_models: vec![],
+            api_key: None,
+            clear_api_key: false,
+            activate: Some(false),
+            preferred_model: None,
+        })
+        .await
+        .unwrap();
+    get_auth_release.notify_waiters();
+    let auth_err = auth_task
         .await
         .unwrap()
-        .expect_err("读密钥期间改源必须在发请求前被写锁屏障拦下");
-    assert_eq!(err.code, IpcErrorCode::InvalidInput);
-    assert_eq!(err.message, "连接配置在测试期间已变更，请重试");
-    assert!(
-        old_reqs.lock().unwrap().is_empty(),
-        "被屏障拦下后不得向旧地址发出任何请求"
-    );
+        .expect_err("读密钥期间修改 authMode 必须在发请求前被拒");
+    assert_eq!(auth_err.code, IpcErrorCode::InvalidInput);
+    assert_eq!(auth_err.message, "连接配置在测试期间已变更，请重试");
+    assert!(old_reqs.lock().unwrap().is_empty());
 }

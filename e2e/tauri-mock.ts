@@ -1184,8 +1184,42 @@ export async function installTauriMock(page: Page, handlers: TauriMockHandlers =
                 retryable: false,
               });
             }
-            if (typeof input.apiKey === "string") {
-              if (!input.apiKey.trim()) {
+            let resolvedProtocol: ProtocolKind;
+            let resolvedBaseUrl: string;
+            if (input.preset === "custom") {
+              if (!input.custom) {
+                return Promise.reject({
+                  code: "INVALID_INPUT",
+                  message: "preset 为 custom 时必须提供 custom 连接配置",
+                  retryable: false,
+                });
+              }
+              const urlErr = validateBaseUrl(input.custom.baseUrl);
+              if (urlErr) return Promise.reject(urlErr);
+              resolvedProtocol = input.custom.protocol;
+              resolvedBaseUrl = input.custom.baseUrl.trim().replace(/\/+$/, "");
+            } else {
+              if (input.custom !== undefined) {
+                return Promise.reject({
+                  code: "INVALID_INPUT",
+                  message: "使用内置服务商预设时不能传入 custom 连接配置",
+                  retryable: false,
+                });
+              }
+              const matchedPreset = status.providerPresets.find((p) => p.id === input.preset);
+              if (!matchedPreset) {
+                return Promise.reject({
+                  code: "INVALID_INPUT",
+                  message: `未知的服务商预设：${input.preset}`,
+                  retryable: false,
+                });
+              }
+              resolvedProtocol = matchedPreset.protocol;
+              resolvedBaseUrl = matchedPreset.baseUrl;
+            }
+            const hasKey = input.apiKey !== undefined && input.apiKey !== null;
+            if (hasKey) {
+              if (!input.apiKey?.trim()) {
                 return Promise.reject({
                   code: "INVALID_INPUT",
                   message: "API Key 不能为空或纯空白",
@@ -1200,6 +1234,18 @@ export async function installTauriMock(page: Page, handlers: TauriMockHandlers =
                 return Promise.reject({
                   code: "INVALID_INPUT",
                   message: "连接配置不存在",
+                  retryable: false,
+                });
+              }
+              if (
+                saved.preset !== input.preset ||
+                saved.protocol !== resolvedProtocol ||
+                saved.baseUrl !== resolvedBaseUrl
+              ) {
+                return Promise.reject({
+                  code: "INVALID_INPUT",
+                  message:
+                    "修改服务商预设、协议或 Base URL 后须重新输入 API Key 或先保存配置，不允许跨地址复用已存密钥",
                   retryable: false,
                 });
               }
