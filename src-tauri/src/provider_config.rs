@@ -11,9 +11,7 @@ use std::fs;
 use std::path::Path;
 
 use agent_core::{ProtocolKind, ReasoningEffort};
-use provider_anthropic::AnthropicConfig;
-use provider_openai_chat::{OpenAiChatConfig, SystemRole};
-use provider_openai_responses::OpenAiResponsesConfig;
+use provider_openai_chat::SystemRole;
 use serde::{Deserialize, Serialize};
 
 use crate::config_store::{PROVIDERS_CONFIG_FILENAME, write_json_atomic};
@@ -187,57 +185,6 @@ impl ProviderProfileConfig {
             supports_model_listing: resolved.supports_model_listing,
             api_key_configured,
         }
-    }
-
-    /// 构造 Anthropic Messages 适配器配置。
-    #[must_use]
-    pub fn to_anthropic_config(&self) -> Option<AnthropicConfig> {
-        let resolved = self.resolve().ok()?;
-        if resolved.protocol != ProtocolKindDto::AnthropicMessages {
-            return None;
-        }
-        Some(AnthropicConfig {
-            provider_id: self.id.clone(),
-            base_url: resolved.base_url,
-            credential_key: self.credential_key(),
-            auth_mode: resolved.auth_mode,
-            ..AnthropicConfig::default()
-        })
-    }
-
-    /// 构造 OpenAI Chat Completions 适配器配置（宿主不再设置 `max_tokens_param`，取协议 crate 默认值）。
-    #[must_use]
-    pub fn to_openai_chat_config(&self) -> Option<OpenAiChatConfig> {
-        let resolved = self.resolve().ok()?;
-        if resolved.protocol != ProtocolKindDto::OpenAiChatCompletions {
-            return None;
-        }
-        Some(OpenAiChatConfig {
-            provider_id: self.id.clone(),
-            base_url: resolved.base_url,
-            api_path_prefix: resolved.api_path_prefix,
-            credential_key: self.credential_key(),
-            system_role: resolved.system_role,
-            include_usage: resolved.include_usage,
-            ..OpenAiChatConfig::default()
-        })
-    }
-
-    /// 构造 OpenAI Responses 适配器配置（固定无状态 `store: None`，保障跨配置切换历史兼容）。
-    #[must_use]
-    pub fn to_openai_responses_config(&self) -> Option<OpenAiResponsesConfig> {
-        let resolved = self.resolve().ok()?;
-        if resolved.protocol != ProtocolKindDto::OpenAiResponses {
-            return None;
-        }
-        Some(OpenAiResponsesConfig {
-            provider_id: self.id.clone(),
-            base_url: resolved.base_url,
-            credential_key: self.credential_key(),
-            store: None,
-            previous_response_id: None,
-            ..OpenAiResponsesConfig::default()
-        })
     }
 }
 
@@ -909,14 +856,27 @@ mod tests {
             custom_models: vec![],
             reasoning_efforts: BTreeMap::new(),
         };
-        let ds_cfg = deepseek
-            .to_openai_chat_config()
+        let ds_resolved = deepseek.resolve().expect("应解析 DeepSeek 连接");
+        let ds_cfg = ds_resolved
+            .to_openai_chat_config(Some(&deepseek.id), deepseek.credential_key())
             .expect("应构造 OpenAI Chat 配置");
+        assert_eq!(ds_cfg.provider_id, "ds-1");
+        assert_eq!(ds_cfg.credential_key, deepseek.credential_key());
         assert_eq!(ds_cfg.base_url, "https://api.deepseek.com");
         assert_eq!(ds_cfg.api_path_prefix, "");
         assert_eq!(ds_cfg.system_role, SystemRole::System);
         assert!(ds_cfg.include_usage);
         assert_eq!(ds_cfg.max_tokens_param, MaxTokensParam::default());
+        assert!(
+            ds_resolved
+                .to_anthropic_config(Some(&deepseek.id), deepseek.credential_key())
+                .is_none()
+        );
+        assert!(
+            ds_resolved
+                .to_openai_responses_config(Some(&deepseek.id), deepseek.credential_key())
+                .is_none()
+        );
 
         let zhipu = ProviderProfileConfig {
             id: "zp-1".into(),
@@ -928,7 +888,11 @@ mod tests {
             custom_models: vec!["glm-5.4".into()],
             reasoning_efforts: BTreeMap::new(),
         };
-        let zp_cfg = zhipu.to_openai_chat_config().expect("应构造智谱配置");
+        let zp_cfg = zhipu
+            .resolve()
+            .unwrap()
+            .to_openai_chat_config(Some(&zhipu.id), zhipu.credential_key())
+            .expect("应构造智谱配置");
         assert_eq!(zp_cfg.base_url, "https://open.bigmodel.cn/api/paas");
         assert_eq!(zp_cfg.api_path_prefix, "/v4");
         assert_eq!(zp_cfg.system_role, SystemRole::System);
@@ -945,8 +909,11 @@ mod tests {
             reasoning_efforts: BTreeMap::new(),
         };
         let oa_cfg = openai_preset
-            .to_openai_responses_config()
+            .resolve()
+            .unwrap()
+            .to_openai_responses_config(Some(&openai_preset.id), openai_preset.credential_key())
             .expect("应构造 Responses 配置");
+        assert_eq!(oa_cfg.provider_id, "oa-1");
         assert_eq!(oa_cfg.base_url, "https://api.openai.com");
         assert_eq!(oa_cfg.store, None);
 
@@ -965,7 +932,11 @@ mod tests {
             custom_models: vec![],
             reasoning_efforts: BTreeMap::new(),
         };
-        let custom_oa_cfg = custom_openai.to_openai_chat_config().unwrap();
+        let custom_oa_cfg = custom_openai
+            .resolve()
+            .unwrap()
+            .to_openai_chat_config(Some(&custom_openai.id), custom_openai.credential_key())
+            .unwrap();
         assert_eq!(custom_oa_cfg.api_path_prefix, "/v1");
         assert_eq!(custom_oa_cfg.system_role, SystemRole::Developer);
         assert!(!custom_oa_cfg.include_usage);
@@ -986,7 +957,15 @@ mod tests {
             reasoning_efforts: BTreeMap::new(),
         };
         assert_eq!(
-            custom_ant_default.to_anthropic_config().unwrap().auth_mode,
+            custom_ant_default
+                .resolve()
+                .unwrap()
+                .to_anthropic_config(
+                    Some(&custom_ant_default.id),
+                    custom_ant_default.credential_key(),
+                )
+                .unwrap()
+                .auth_mode,
             AuthMode::ApiKey
         );
 
@@ -1000,7 +979,15 @@ mod tests {
             ..custom_ant_default
         };
         assert_eq!(
-            custom_ant_bearer.to_anthropic_config().unwrap().auth_mode,
+            custom_ant_bearer
+                .resolve()
+                .unwrap()
+                .to_anthropic_config(
+                    Some(&custom_ant_bearer.id),
+                    custom_ant_bearer.credential_key(),
+                )
+                .unwrap()
+                .auth_mode,
             AuthMode::Bearer
         );
     }

@@ -11,10 +11,12 @@ use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 use agent_core::{
-    BoxFuture, CancelToken, RiskLevel, SecretString, Tool, ToolCallContext, ToolDefinition,
-    ToolHookDecision, ToolOutput, ToolResultContent,
+    BoxFuture, CancelToken, Context, ContextInput, CoreError, PreparedContext, RiskLevel,
+    SecretString, Tool, ToolCallContext, ToolDefinition, ToolHookDecision, ToolOutput,
+    ToolResultContent,
 };
 use approval_policy::ApprovalPolicyEngine;
+use context_budget::ContextBudgetPlugin;
 use serde_json::{Value, json};
 use tauri::ipc::{Channel, InvokeResponseBody};
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
@@ -2886,6 +2888,22 @@ async fn legacy_keychain_blocking_prevents_default_and_recreated_profile_inherit
     );
 }
 
+struct SystemPromptContext {
+    inner: ContextBudgetPlugin,
+    system: String,
+}
+
+impl Context for SystemPromptContext {
+    fn prepare(&self, input: ContextInput) -> BoxFuture<'_, Result<PreparedContext, CoreError>> {
+        let system = self.system.clone();
+        Box::pin(async move {
+            let mut prepared = self.inner.prepare(input).await?;
+            prepared.system = Some(system);
+            Ok(prepared)
+        })
+    }
+}
+
 #[tokio::test]
 async fn preset_custom_security_boundaries_and_openai_chat_compat_inference() {
     let service = "zach-agent-t058-boundary";
@@ -2899,7 +2917,11 @@ async fn preset_custom_security_boundaries_and_openai_chat_compat_inference() {
         )),
         no_proxy_client(),
     )
-    .unwrap();
+    .unwrap()
+    .with_context(Arc::new(SystemPromptContext {
+        inner: ContextBudgetPlugin::default(),
+        system: "本地兼容网关系统提示".into(),
+    }));
 
     // 1. 预设带 custom 在 save_provider_profile 与 sync_provider_models 均被拒，零钥匙串/磁盘副作用。
     driver.get_calls.store(0, Ordering::SeqCst);
@@ -3280,7 +3302,111 @@ async fn preset_custom_security_boundaries_and_openai_chat_compat_inference() {
     let evs = wait_finished(&cap).await;
     assert_eq!(collect_text(&evs), "ok-no-usage");
     let local_body: Value = serde_json::from_str(&local_chat_reqs.lock().unwrap()[0].body).unwrap();
+    assert_eq!(
+        local_body["messages"][0]["role"], "system",
+        "127.0.0.1 自定义 OpenAI Chat 必须经生产路径推断为 system 角色：{local_body}"
+    );
+    assert_eq!(
+        local_body["messages"][0]["content"], "本地兼容网关系统提示",
+        "系统提示词正文应原样透传：{local_body}"
+    );
     assert!(local_body.get("stream_options").is_none());
     assert!(local_body.get("max_tokens").is_none());
     assert!(local_body.get("max_completion_tokens").is_none());
+
+    // 10. 自定义 Anthropic Bearer 配置调用 sync_provider_models 省略 custom.authMode 与 apiKey 时，必须沿用已存 Bearer 认证；显式传入 ApiKey 时按显式值覆盖。
+    let (bearer_sync_url, bearer_sync_reqs) = spawn_http_server(vec![
+        MockReply {
+            content_type: "application/json",
+            body: json!({ "data": [{ "id": "claude-bearer-1" }] }).to_string(),
+            gate: None,
+        },
+        MockReply {
+            content_type: "application/json",
+            body: json!({ "data": [{ "id": "claude-apikey-2" }] }).to_string(),
+            gate: None,
+        },
+    ])
+    .await;
+    runtime
+        .save_provider_profile(SaveProviderProfileInput {
+            id: "custom-ant-bearer".into(),
+            name: "自定义 Anthropic Bearer".into(),
+            preset: ProviderPresetIdDto::Custom,
+            custom: Some(CustomConnectionDto {
+                protocol: ProtocolKindDto::AnthropicMessages,
+                base_url: bearer_sync_url.clone(),
+                auth_mode: Some(AuthModeDto::Bearer),
+                include_usage: None,
+            }),
+            max_output_tokens: None,
+            synced_models: vec![],
+            custom_models: vec!["claude-sonnet-4-5".into()],
+            api_key: Some(SecretString::new("sk-ant-bearer-sync-01")),
+            clear_api_key: false,
+            activate: Some(false),
+            preferred_model: None,
+        })
+        .await
+        .expect("保存自定义 Anthropic Bearer 配置应成功");
+
+    let inherited_sync = runtime
+        .sync_provider_models(SyncProviderModelsInput {
+            profile_id: Some("custom-ant-bearer".into()),
+            preset: ProviderPresetIdDto::Custom,
+            custom: Some(CustomConnectionDto {
+                protocol: ProtocolKindDto::AnthropicMessages,
+                base_url: bearer_sync_url.clone(),
+                auth_mode: None,
+                include_usage: None,
+            }),
+            api_key: None,
+        })
+        .await
+        .expect("省略 custom.authMode 同步自定义 Anthropic Bearer 配置应成功");
+    assert_eq!(inherited_sync.models, vec!["claude-bearer-1"]);
+
+    let override_sync = runtime
+        .sync_provider_models(SyncProviderModelsInput {
+            profile_id: Some("custom-ant-bearer".into()),
+            preset: ProviderPresetIdDto::Custom,
+            custom: Some(CustomConnectionDto {
+                protocol: ProtocolKindDto::AnthropicMessages,
+                base_url: bearer_sync_url,
+                auth_mode: Some(AuthModeDto::ApiKey),
+                include_usage: None,
+            }),
+            api_key: None,
+        })
+        .await
+        .expect("显式指定 custom.authMode=api_key 同步应成功");
+    assert_eq!(override_sync.models, vec!["claude-apikey-2"]);
+
+    let sync_reqs = bearer_sync_reqs.lock().unwrap();
+    assert_eq!(sync_reqs.len(), 2);
+    assert_eq!(
+        sync_reqs[0]
+            .headers
+            .get("authorization")
+            .map(String::as_str),
+        Some("Bearer sk-ant-bearer-sync-01"),
+        "省略 authMode 时必须沿用已存 Bearer 认证：{:?}",
+        sync_reqs[0].headers
+    );
+    assert!(
+        !sync_reqs[0].headers.contains_key("x-api-key"),
+        "沿用 Bearer 认证时不得发送 x-api-key：{:?}",
+        sync_reqs[0].headers
+    );
+    assert_eq!(
+        sync_reqs[1].headers.get("x-api-key").map(String::as_str),
+        Some("sk-ant-bearer-sync-01"),
+        "显式传入 api_key 认证模式时应发送 x-api-key：{:?}",
+        sync_reqs[1].headers
+    );
+    assert!(
+        !sync_reqs[1].headers.contains_key("authorization"),
+        "显式传入 api_key 认证模式时不得发送 Authorization：{:?}",
+        sync_reqs[1].headers
+    );
 }

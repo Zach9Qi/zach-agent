@@ -4,9 +4,9 @@ use std::fmt;
 use std::sync::Arc;
 
 use agent_core::{BoxFuture, CancelSource, CoreError, CredentialStore, SecretString};
-use provider_anthropic::{AnthropicConfig, AnthropicProvider};
-use provider_openai_chat::{OpenAiChatConfig, OpenAiChatProvider};
-use provider_openai_responses::{OpenAiResponsesConfig, OpenAiResponsesProvider};
+use provider_anthropic::AnthropicProvider;
+use provider_openai_chat::OpenAiChatProvider;
+use provider_openai_responses::OpenAiResponsesProvider;
 
 use crate::dto::{
     IpcError, ProtocolKindDto, ProviderPresetIdDto, SyncProviderModelsInput,
@@ -83,44 +83,37 @@ impl ChatRuntime {
         let cancel = CancelSource::new();
         match resolved.protocol {
             ProtocolKindDto::AnthropicMessages => {
-                let provider = AnthropicProvider::with_client(
-                    AnthropicConfig {
-                        base_url: resolved.base_url.clone(),
-                        credential_key,
-                        auth_mode: resolved.auth_mode,
-                        ..AnthropicConfig::default()
-                    },
-                    credentials,
-                    self.http_client.clone(),
-                );
+                let config = resolved
+                    .to_anthropic_config(None, credential_key)
+                    .ok_or_else(|| IpcError::internal_error("解析协议与 Anthropic 适配器不匹配"))?;
+                let provider =
+                    AnthropicProvider::with_client(config, credentials, self.http_client.clone());
                 provider
                     .list_models(cancel.token())
                     .await
                     .map_err(|err| to_ipc_error(&err))
             }
             ProtocolKindDto::OpenAiChatCompletions => {
-                let provider = OpenAiChatProvider::with_client(
-                    OpenAiChatConfig {
-                        base_url: resolved.base_url.clone(),
-                        api_path_prefix: resolved.api_path_prefix.clone(),
-                        credential_key,
-                        ..OpenAiChatConfig::default()
-                    },
-                    credentials,
-                    self.http_client.clone(),
-                );
+                let config = resolved
+                    .to_openai_chat_config(None, credential_key)
+                    .ok_or_else(|| {
+                        IpcError::internal_error("解析协议与 OpenAI Chat 适配器不匹配")
+                    })?;
+                let provider =
+                    OpenAiChatProvider::with_client(config, credentials, self.http_client.clone());
                 provider
                     .list_models(cancel.token())
                     .await
                     .map_err(|err| to_ipc_error(&err))
             }
             ProtocolKindDto::OpenAiResponses => {
+                let config = resolved
+                    .to_openai_responses_config(None, credential_key)
+                    .ok_or_else(|| {
+                        IpcError::internal_error("解析协议与 OpenAI Responses 适配器不匹配")
+                    })?;
                 let provider = OpenAiResponsesProvider::with_client(
-                    OpenAiResponsesConfig {
-                        base_url: resolved.base_url.clone(),
-                        credential_key,
-                        ..OpenAiResponsesConfig::default()
-                    },
+                    config,
                     credentials,
                     self.http_client.clone(),
                 );

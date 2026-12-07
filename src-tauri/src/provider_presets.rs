@@ -4,8 +4,9 @@
 //! - 全部官方预设端点、路径前缀、兼容开关与默认模型均只在本模块维护，经 `RuntimeStatusDto.providerPresets` 下发给前端；
 //! - 适配器构建、`send_message` 运行前快照与 `sync_provider_models` 一律只读本模块产出的 [`ResolvedConnection`]。
 
-use provider_anthropic::AuthMode;
-use provider_openai_chat::{DEFAULT_API_PATH_PREFIX, SystemRole};
+use provider_anthropic::{AnthropicConfig, AuthMode};
+use provider_openai_chat::{DEFAULT_API_PATH_PREFIX, OpenAiChatConfig, SystemRole};
+use provider_openai_responses::OpenAiResponsesConfig;
 
 use crate::dto::{AuthModeDto, IpcError, ProtocolKindDto, ProviderPresetDto, ProviderPresetIdDto};
 use crate::provider_config::{
@@ -172,6 +173,75 @@ impl ResolvedConnection {
             self.base_url.as_str(),
             self.api_path_prefix.as_str(),
         )
+    }
+
+    /// 构造 Anthropic Messages 适配器配置（全仓唯一构造口）。
+    #[must_use]
+    pub fn to_anthropic_config(
+        &self,
+        provider_id: Option<&str>,
+        credential_key: String,
+    ) -> Option<AnthropicConfig> {
+        if self.protocol != ProtocolKindDto::AnthropicMessages {
+            return None;
+        }
+        let mut config = AnthropicConfig {
+            base_url: self.base_url.clone(),
+            credential_key,
+            auth_mode: self.auth_mode,
+            ..AnthropicConfig::default()
+        };
+        if let Some(id) = provider_id {
+            config.provider_id = id.to_owned();
+        }
+        Some(config)
+    }
+
+    /// 构造 OpenAI Chat Completions 适配器配置（全仓唯一构造口；宿主不再设置 `max_tokens_param`）。
+    #[must_use]
+    pub fn to_openai_chat_config(
+        &self,
+        provider_id: Option<&str>,
+        credential_key: String,
+    ) -> Option<OpenAiChatConfig> {
+        if self.protocol != ProtocolKindDto::OpenAiChatCompletions {
+            return None;
+        }
+        let mut config = OpenAiChatConfig {
+            base_url: self.base_url.clone(),
+            api_path_prefix: self.api_path_prefix.clone(),
+            credential_key,
+            system_role: self.system_role,
+            include_usage: self.include_usage,
+            ..OpenAiChatConfig::default()
+        };
+        if let Some(id) = provider_id {
+            config.provider_id = id.to_owned();
+        }
+        Some(config)
+    }
+
+    /// 构造 OpenAI Responses 适配器配置（全仓唯一构造口；固定无状态 `store: None`）。
+    #[must_use]
+    pub fn to_openai_responses_config(
+        &self,
+        provider_id: Option<&str>,
+        credential_key: String,
+    ) -> Option<OpenAiResponsesConfig> {
+        if self.protocol != ProtocolKindDto::OpenAiResponses {
+            return None;
+        }
+        let mut config = OpenAiResponsesConfig {
+            base_url: self.base_url.clone(),
+            credential_key,
+            store: None,
+            previous_response_id: None,
+            ..OpenAiResponsesConfig::default()
+        };
+        if let Some(id) = provider_id {
+            config.provider_id = id.to_owned();
+        }
+        Some(config)
     }
 }
 

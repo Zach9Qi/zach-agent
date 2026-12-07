@@ -4,9 +4,9 @@ use std::collections::BTreeMap;
 use std::sync::Arc;
 
 use agent_core::{CredentialStore, ModelProvider, SecretString};
-use provider_anthropic::{AnthropicConfig, AnthropicProvider};
-use provider_openai_chat::{OpenAiChatConfig, OpenAiChatProvider};
-use provider_openai_responses::{OpenAiResponsesConfig, OpenAiResponsesProvider};
+use provider_anthropic::AnthropicProvider;
+use provider_openai_chat::OpenAiChatProvider;
+use provider_openai_responses::OpenAiResponsesProvider;
 
 use crate::dto::{
     DeleteProviderProfileInput, IpcError, PlatformDto, ProtocolKindDto, ProviderPresetIdDto,
@@ -130,44 +130,42 @@ impl ChatRuntime {
         credential_key: String,
         resolved: &ResolvedConnection,
         credentials: Arc<dyn CredentialStore>,
-    ) -> Arc<dyn ModelProvider> {
+    ) -> Result<Arc<dyn ModelProvider>, IpcError> {
         match resolved.protocol {
-            ProtocolKindDto::AnthropicMessages => Arc::new(AnthropicProvider::with_client(
-                AnthropicConfig {
-                    provider_id: profile_id.to_owned(),
-                    base_url: resolved.base_url.clone(),
-                    credential_key,
-                    auth_mode: resolved.auth_mode,
-                    ..AnthropicConfig::default()
-                },
-                credentials,
-                self.http_client.clone(),
-            )),
-            ProtocolKindDto::OpenAiChatCompletions => Arc::new(OpenAiChatProvider::with_client(
-                OpenAiChatConfig {
-                    provider_id: profile_id.to_owned(),
-                    base_url: resolved.base_url.clone(),
-                    api_path_prefix: resolved.api_path_prefix.clone(),
-                    credential_key,
-                    system_role: resolved.system_role,
-                    include_usage: resolved.include_usage,
-                    ..OpenAiChatConfig::default()
-                },
-                credentials,
-                self.http_client.clone(),
-            )),
-            ProtocolKindDto::OpenAiResponses => Arc::new(OpenAiResponsesProvider::with_client(
-                OpenAiResponsesConfig {
-                    provider_id: profile_id.to_owned(),
-                    base_url: resolved.base_url.clone(),
-                    credential_key,
-                    store: None,
-                    previous_response_id: None,
-                    ..OpenAiResponsesConfig::default()
-                },
-                credentials,
-                self.http_client.clone(),
-            )),
+            ProtocolKindDto::AnthropicMessages => {
+                let config = resolved
+                    .to_anthropic_config(Some(profile_id), credential_key)
+                    .ok_or_else(|| IpcError::internal_error("解析协议与 Anthropic 适配器不匹配"))?;
+                Ok(Arc::new(AnthropicProvider::with_client(
+                    config,
+                    credentials,
+                    self.http_client.clone(),
+                )))
+            }
+            ProtocolKindDto::OpenAiChatCompletions => {
+                let config = resolved
+                    .to_openai_chat_config(Some(profile_id), credential_key)
+                    .ok_or_else(|| {
+                        IpcError::internal_error("解析协议与 OpenAI Chat 适配器不匹配")
+                    })?;
+                Ok(Arc::new(OpenAiChatProvider::with_client(
+                    config,
+                    credentials,
+                    self.http_client.clone(),
+                )))
+            }
+            ProtocolKindDto::OpenAiResponses => {
+                let config = resolved
+                    .to_openai_responses_config(Some(profile_id), credential_key)
+                    .ok_or_else(|| {
+                        IpcError::internal_error("解析协议与 OpenAI Responses 适配器不匹配")
+                    })?;
+                Ok(Arc::new(OpenAiResponsesProvider::with_client(
+                    config,
+                    credentials,
+                    self.http_client.clone(),
+                )))
+            }
         }
     }
 

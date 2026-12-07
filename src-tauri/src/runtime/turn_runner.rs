@@ -99,7 +99,7 @@ impl ChatRuntime {
             prep.active_profile.credential_key(),
             &prep.active_connection,
             Arc::clone(&self.credentials),
-        );
+        )?;
         let agent_runtime = AgentRuntime::new(provider)
             .with_storage(Arc::clone(&self.storage))
             .with_context(Arc::clone(&self.context))
