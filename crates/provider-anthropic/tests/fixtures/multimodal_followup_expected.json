@@ -2,7 +2,18 @@
   "model": "claude-sonnet-4-5-20250929",
   "max_tokens": 32000,
   "stream": true,
-  "system": "你是桌面开发助手",
+  "cache_control": {
+    "type": "ephemeral"
+  },
+  "system": [
+    {
+      "type": "text",
+      "text": "你是桌面开发助手",
+      "cache_control": {
+        "type": "ephemeral"
+      }
+    }
+  ],
   "messages": [
     {
       "role": "user",
