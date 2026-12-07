@@ -1614,4 +1614,57 @@ describe("T-040 实时计时纯函数、真实 Token 聚合与 5 阶段流式文
       ),
     ).toBe("正在生成");
   });
+
+  it("T-052 applyStepEvent 记录思考瞬态起止耗时，stripLiveOutput 与 closeRunningSteps 完整剥离", () => {
+    let steps = applyStepEvent([], "run-think", { type: "step_started", stepIndex: 0 }, 1000);
+    steps = applyStepEvent(
+      steps,
+      "run-think",
+      { type: "thinking_delta", stepIndex: 0, blockIndex: 0, delta: "先分析" },
+      1200,
+    );
+    expect(steps[0]?.thinkingStartedAtMs).toBe(1200);
+    expect(steps[0]?.thinkingDurationMs).toBeUndefined();
+
+    // 后续思考增量不覆写起点。
+    steps = applyStepEvent(
+      steps,
+      "run-think",
+      { type: "thinking_delta", stepIndex: 0, blockIndex: 0, delta: "再定位" },
+      1900,
+    );
+    expect(steps[0]?.thinkingStartedAtMs).toBe(1200);
+
+    // 收到正文增量时冻结思考耗时（2500 - 1200 = 1300ms），step_finished 保留 thinkingDurationMs 供同轮过程流展示。
+    steps = applyStepEvent(
+      steps,
+      "run-think",
+      { type: "text_delta", stepIndex: 0, blockIndex: 1, delta: "开始执行" },
+      2500,
+    );
+    expect(steps[0]?.thinkingDurationMs).toBe(1300);
+
+    steps = applyStepEvent(
+      steps,
+      "run-think",
+      {
+        type: "step_finished",
+        stepIndex: 0,
+        durationMs: 1800,
+        usage: { inputTokens: 100, outputTokens: 40 },
+      },
+      2800,
+    );
+    expect(steps[0]?.thinkingDurationMs).toBe(1300);
+    expect("thinkingStartedAtMs" in (steps[0] ?? {})).toBe(false);
+
+    // stripLiveOutput 与 closeRunningSteps 必须彻底清理思考瞬态计时字段。
+    const stripped = stripLiveOutput(steps);
+    expect("thinkingStartedAtMs" in (stripped[0] ?? {})).toBe(false);
+    expect("thinkingDurationMs" in (stripped[0] ?? {})).toBe(false);
+
+    const closed = closeRunningSteps(steps, "completed");
+    expect("thinkingStartedAtMs" in (closed[0] ?? {})).toBe(false);
+    expect("thinkingDurationMs" in (closed[0] ?? {})).toBe(false);
+  });
 });

@@ -224,17 +224,15 @@ for (const scheme of ["light", "dark"] as const) {
       expect(rail).toEqual({ borderLeft: "1px", borderTop: "0px", shadow: "none" });
       await expect(list.locator("[data-timeline-step]")).toHaveCount(2);
 
-      // 多步完成态点开外层后各步默认折叠；点开第 1 步与第 2 步检查双行步头模型名、首字/速率/上下行微分组、中间正文、工具与加密推理，且末步不重复渲染正文。
+      // T-052：多步完成态点开外层后全部步骤默认展开（免逐个点开）；检查双行步头模型名、首字/速率/上下行微分组、中间正文、工具与加密推理，且末步不重复渲染正文。
       const step1Btn = list.getByRole("button", {
         name: /^第 1 步 claude-sonnet-4-5 1\.5s 首字 420ms 200 tok\/s ↑\s*900 ↓\s*200$/,
       });
       const step2Btn = list.getByRole("button", {
         name: /^第 2 步 claude-sonnet-4-5 1\.7s 首字 300ms 100 tok\/s ↑\s*200 ↓\s*100$/,
       });
-      await expect(step1Btn).toHaveAttribute("aria-expanded", "false");
-      await expect(step2Btn).toHaveAttribute("aria-expanded", "false");
-      await step1Btn.click();
-      await step2Btn.click();
+      await expect(step1Btn).toHaveAttribute("aria-expanded", "true");
+      await expect(step2Btn).toHaveAttribute("aria-expanded", "true");
       await expect(list.locator("[data-timeline-row]")).toHaveCount(4);
       await expect(list.getByText("先读取 README 并检查当前环境变量。")).toBeVisible();
       await expect(transcript.getByText("配置正常，入口在 README。")).toHaveCount(1);
@@ -441,7 +439,8 @@ for (const scheme of ["light", "dark"] as const) {
       await transcript.getByRole("button", { name: /^已完成 2 步/ }).click();
       const list = transcript.getByRole("list", { name: "执行步骤" });
       await expect(list).toBeVisible();
-      await list.getByRole("button", { name: /^第 1 步/ }).click();
+      // T-052：终态点开外层即全步展开，第 1 步内工具行立即可见。
+      await expect(list.getByRole("button", { name: /^第 1 步/ })).toHaveAttribute("aria-expanded", "true");
 
       const editRow = list.getByRole("button", { name: /^编辑 src\/lib\.rs/ });
       await expect(editRow.locator(".lucide-file-pen")).toHaveClass(/text-fg-secondary/);
@@ -544,53 +543,8 @@ for (const scheme of ["light", "dark"] as const) {
                   text: "warning: unused_test_helper\n",
                 },
               },
-              {
-                delayMs: 350,
-                event: {
-                  type: "tool_call_finished",
-                  stepIndex: 0,
-                  toolUseId: "tu-stream-ok",
-                  toolName: "terminal_exec",
-                  output: {
-                    content: [
-                      {
-                        type: "text",
-                        text: "exit_code: 0\nstdout:\ntest result: ok. 12 passed; 0 failed\n",
-                      },
-                    ],
-                    isError: false,
-                  },
-                  durationMs: 950,
-                },
-              },
-              {
-                delayMs: 20,
-                event: {
-                  type: "step_finished",
-                  stepIndex: 0,
-                  durationMs: 980,
-                  usage: { inputTokens: 120, outputTokens: 30 },
-                  stopReason: { kind: "tool_use" },
-                  model: "claude-sonnet-4-5",
-                },
-              },
-              {
-                delayMs: 10,
-                event: {
-                  type: "step_started",
-                  stepIndex: 1,
-                },
-              },
-              {
-                delayMs: 20,
-                event: {
-                  type: "text_delta",
-                  stepIndex: 1,
-                  blockIndex: 0,
-                  delta: "全部 12 项测试通过。",
-                },
-              },
             ],
+            holdOpen: true,
           },
         ],
       });
@@ -603,7 +557,7 @@ for (const scheme of ["light", "dark"] as const) {
       const transcript = page.getByLabel("对话记录");
       const capsule = transcript.getByRole("button", { name: /正在运行 cargo test -p agent-core/ });
       await expect(capsule).toBeVisible();
-      // T-036：流式期间时间轴与当前步默认展开，运行中的 terminal_exec 无需点击胶囊即自动展开详情。
+      // T-036：流式期间时间轴默认展开，运行中的 terminal_exec 无需点击胶囊即自动展开详情。
       await expect(capsule).toHaveAttribute("aria-expanded", "true");
 
       const execRow = transcript.getByRole("button", { name: /^运行 cargo test -p agent-core/ });
@@ -611,22 +565,87 @@ for (const scheme of ["light", "dark"] as const) {
       const execDetail = page.getByRole("region", { name: "运行 cargo test -p agent-core 的详情" });
       await expect(execDetail).toBeVisible();
 
-      // 断言第一个增量文本在 tool_call_finished 到达之前就已可见（仍在运行态，尚未出现“退出码 0”）。
+      // 断言三个按 200ms 间隔下发的增量文本在 tool_call_finished 到达之前就已可见（仍在运行态，尚未出现“退出码 0”）。
       await expect(execDetail.locator("[data-live-output]")).toContainText("Compiling agent-core v0.1.0");
+      await expect(execDetail.locator("[data-live-output]")).toContainText("running 12 tests");
+      await expect(execDetail.locator("[data-live-output]")).toContainText("warning: unused_test_helper");
       await expect(execDetail).not.toContainText("退出码 0");
       await expect(execRow.locator(".animate-breathe")).toHaveCount(1);
 
-      // 等待运行结束：外层自动收折，末步纯正文铺底；展开汇总条与第 1 步后，终端行仍保持展开且已切换 T-032 最终视图。
+      // 显式推送 tool_call_finished、收尾步与 run_finished，避免高并发 worker 下 350ms 竞态。
+      await emitMockEvent(page, "run-stream-ok", {
+        sessionId: "sess-stream-ok",
+        runId: "run-stream-ok",
+        seq: 20,
+        type: "tool_call_finished",
+        stepIndex: 0,
+        toolUseId: "tu-stream-ok",
+        toolName: "terminal_exec",
+        output: {
+          content: [
+            {
+              type: "text",
+              text: "exit_code: 0\nstdout:\ntest result: ok. 12 passed; 0 failed\n",
+            },
+          ],
+          isError: false,
+        },
+        durationMs: 950,
+      });
+      await emitMockEvent(page, "run-stream-ok", {
+        sessionId: "sess-stream-ok",
+        runId: "run-stream-ok",
+        seq: 21,
+        type: "step_finished",
+        stepIndex: 0,
+        durationMs: 980,
+        usage: { inputTokens: 120, outputTokens: 30 },
+        stopReason: { kind: "tool_use" },
+        model: "claude-sonnet-4-5",
+      });
+      await emitMockEvent(page, "run-stream-ok", {
+        sessionId: "sess-stream-ok",
+        runId: "run-stream-ok",
+        seq: 22,
+        type: "step_started",
+        stepIndex: 1,
+      });
+      await emitMockEvent(page, "run-stream-ok", {
+        sessionId: "sess-stream-ok",
+        runId: "run-stream-ok",
+        seq: 23,
+        type: "text_delta",
+        stepIndex: 1,
+        blockIndex: 0,
+        delta: "全部 12 项测试通过。",
+      });
+      await emitMockEvent(page, "run-stream-ok", {
+        sessionId: "sess-stream-ok",
+        runId: "run-stream-ok",
+        seq: 24,
+        type: "step_finished",
+        stepIndex: 1,
+        durationMs: 120,
+        usage: { inputTokens: 40, outputTokens: 15 },
+        stopReason: { kind: "end_turn" },
+        model: "claude-sonnet-4-5",
+      });
+      await finishMockRun(page, "run-stream-ok", "completed");
+
+      // 等待运行结束：外层自动收折并切回终态按步回溯视图，末步纯正文铺底；点开汇总条即全步展开，单条工具详情按需点开并切换 T-032 最终视图。
       const doneCapsule = transcript.getByRole("button", { name: /^已完成 2 步/ });
       await expect(doneCapsule).toHaveAttribute("aria-expanded", "false");
       await expect(transcript.getByText("全部 12 项测试通过。")).toBeVisible();
       await expect(transcript.getByText("全部 12 项测试通过。")).toHaveCount(1);
       await doneCapsule.click();
-      await transcript.getByRole("button", { name: /^第 1 步/ }).click();
-      await expect(execRow).toHaveAttribute("aria-expanded", "true");
-      await expect(execDetail.locator("[data-live-output]")).toHaveCount(0);
-      await expect(execDetail).toContainText("退出码 0");
-      await expect(execDetail).toContainText("test result: ok. 12 passed; 0 failed");
+      await expect(transcript.getByRole("button", { name: /^第 1 步/ })).toHaveAttribute("aria-expanded", "true");
+      const finalExecRow = transcript.getByRole("button", { name: /^运行 cargo test -p agent-core/ });
+      await expect(finalExecRow).toHaveAttribute("aria-expanded", "false");
+      await finalExecRow.click();
+      const finalExecDetail = page.getByRole("region", { name: "运行 cargo test -p agent-core 的详情" });
+      await expect(finalExecDetail.locator("[data-live-output]")).toHaveCount(0);
+      await expect(finalExecDetail).toContainText("退出码 0");
+      await expect(finalExecDetail).toContainText("test result: ok. 12 passed; 0 failed");
       expect(pageErrors).toEqual([]);
     });
 
@@ -854,12 +873,11 @@ for (const scheme of ["light", "dark"] as const) {
         riskLevel: "medium",
       });
 
-      const step1Box = transcript.locator('[data-timeline-step="run-t036:step:1"]');
-      const approvalCard = step1Box.locator('[data-approval-card="tu-exec-test"]');
+      const approvalCard = transcript.locator('[data-step-timeline] [data-approval-card="tu-exec-test"]');
       await expect(approvalCard).toBeVisible();
       await expect(approvalCard.getByRole("button", { name: "拒绝" })).toBeFocused();
       // 审批挂起期间 terminal_exec 不保留空的“执行中”自动展开块。
-      await expect(step1Box.getByRole("button", { name: /^运行 cargo test -p agent-core/ })).toHaveAttribute(
+      await expect(transcript.getByRole("button", { name: /^运行 cargo test -p agent-core/ })).toHaveAttribute(
         "aria-expanded",
         "false",
       );
@@ -952,8 +970,9 @@ for (const scheme of ["light", "dark"] as const) {
           return { border: style.borderTopWidth, shadow: style.boxShadow };
         });
       expect(stepFrame).toEqual({ border: "0px", shadow: "none" });
-      await transcript.getByRole("button", { name: /^第 1 步/ }).click();
-      await transcript.getByRole("button", { name: /^第 3 步/ }).click();
+      // T-052：终态按步回溯视图外层展开时全部步骤已默认展开，无需再逐个点开。
+      await expect(transcript.getByRole("button", { name: /^第 1 步/ })).toHaveAttribute("aria-expanded", "true");
+      await expect(transcript.getByRole("button", { name: /^第 3 步/ })).toHaveAttribute("aria-expanded", "true");
       await settle(page);
       await page.screenshot({
         path: testInfo.outputPath(`t036-completed-expanded-${scheme}.png`),
@@ -1106,7 +1125,8 @@ for (const scheme of ["light", "dark"] as const) {
         btnShadow: "none",
       });
 
-      await step1Btn.click();
+      // T-052：终态全步默认展开，直接点开第 1 步推理详情。
+      await expect(step1Btn).toHaveAttribute("aria-expanded", "true");
       await step1.getByRole("button", { name: /推理 先核对模型快照/ }).click();
       const detail = step1.getByRole("region", { name: "推理与 Token 详情" });
       await expect(detail.locator('dl[data-usage-section="identity"]')).toContainText(longModel);
@@ -1120,11 +1140,13 @@ for (const scheme of ["light", "dark"] as const) {
       await expect(detail.locator('dl[data-usage-section="tokens"]')).toContainText("120");
       await expect(detail.locator('dl[data-usage-section="tokens"]')).toContainText("45");
 
-      // 发起实时流：step_started 即时显示初始模型，model_finished 在审批挂起前即刻刷新快照模型、首字、速率与上下行 Token。
+      // 发起实时流：切入按步视图验证 step_started 即时显示初始模型，model_finished 在审批挂起前即刻刷新快照模型、首字、速率与上下行 Token。
       const composer = page.getByLabel("输入消息");
       await composer.fill("运行一次需要审批的检查");
       await composer.press("Enter");
 
+      const liveTimeline = transcript.locator('[data-step-timeline][data-timeline-view="process"]');
+      await liveTimeline.getByRole("button", { name: "切换为按步查看" }).click();
       const liveStep = transcript.locator('[data-timeline-step="run-t038-live:step:0"]');
       await expect(liveStep.locator("[data-step-model]")).toHaveText("claude-sonnet-4-5");
       await expect(liveStep.locator(":scope > button .animate-breathe")).toHaveCount(1);
@@ -1206,7 +1228,9 @@ for (const scheme of ["light", "dark"] as const) {
       await composer.press("Enter");
 
       const transcript = page.getByLabel("对话记录");
-      const status = transcript.locator('[data-step-timeline] > [role="status"]');
+      const status = transcript.locator('[data-step-timeline] > [data-timeline-header] > [role="status"]');
+      // 流中切入按步视图验证全链路步级实时秒表、等待首字与多步审批暂停/恢复。
+      await transcript.getByRole("button", { name: "切换为按步查看" }).click();
       const step0 = transcript.locator('[data-timeline-step="run-t040-live:step:0"]');
 
       // 1. 等待首字期间：顶部显示“等待模型响应”+ 跳动总耗时，步头次行显示跳动中的“等待首字 X.Xs”。
@@ -1491,8 +1515,8 @@ for (const scheme of ["light", "dark"] as const) {
       const step0 = list.locator('[data-timeline-step="run-vp:step:0"]');
       const step1 = list.locator('[data-timeline-step="run-vp:step:1"]');
       const step2 = list.locator('[data-timeline-step="run-vp:step:2"]');
-      // 展开第 1 步及其推理 <dl> 详情，方便三档视口截图一并核验双行步头与详情网格。
-      await step0.locator(":scope > button").click();
+      // T-052：终态点开外层已默认展开全部步骤，直接点开第 1 步推理 <dl> 详情核验三档视口排版。
+      await expect(step0.locator(":scope > button")).toHaveAttribute("aria-expanded", "true");
       await step0.getByRole("button", { name: /推理 先汇总超长模型名/ }).click();
       await expect(step0.locator('dl[data-usage-section="tokens"]')).toBeVisible();
       await expect(step1.locator("[data-step-metrics]")).toBeVisible();
@@ -1590,24 +1614,36 @@ for (const scheme of ["light", "dark"] as const) {
         toolName: "file_read",
         arguments: { path: longPath },
       });
-      const liveStatus = transcript.locator('[data-step-timeline] > [role="status"]');
+      const liveStatus = transcript.locator(
+        '[data-step-timeline] > [data-timeline-header] > [role="status"]',
+      );
       await expect(liveStatus).toContainText(longPath);
       await expect(liveStatus.locator("[data-summary-duration]")).toBeVisible();
       const narrowLiveLayout = await page.evaluate(() => {
-        const statusBtn = document.querySelector('[data-step-timeline] > [role="status"] > button');
+        const statusBtn = document.querySelector(
+          '[data-step-timeline] > [data-timeline-header] > [role="status"] > button',
+        );
+        const toggleBtn = document.querySelector(
+          '[data-step-timeline][data-timeline-view="process"] [data-timeline-view-toggle]',
+        );
         const mainEl = document.querySelector("main");
-        if (!statusBtn || !mainEl) return null;
+        if (!statusBtn || !toggleBtn || !mainEl) return null;
         const btnRect = statusBtn.getBoundingClientRect();
+        const toggleRect = toggleBtn.getBoundingClientRect();
         const mainRect = mainEl.getBoundingClientRect();
         return {
           pageHorizontalOverflow: document.documentElement.scrollWidth > window.innerWidth + 1,
           buttonFitsInsideMain: btnRect.right <= mainRect.right + 1,
+          toggleFitsInsideMain: toggleRect.right <= mainRect.right + 1,
+          nonOverlapping: btnRect.right <= toggleRect.left + 1,
           buttonSelfOverflow: statusBtn.scrollWidth > statusBtn.clientWidth + 1,
         };
       });
       expect(narrowLiveLayout).toEqual({
         pageHorizontalOverflow: false,
         buttonFitsInsideMain: true,
+        toggleFitsInsideMain: true,
+        nonOverlapping: true,
         buttonSelfOverflow: false,
       });
       await liveStatus.scrollIntoViewIfNeeded();
@@ -1617,6 +1653,145 @@ for (const scheme of ["light", "dark"] as const) {
         fullPage: true,
       });
       await finishMockRun(page, "run-vp-narrow-live", "completed");
+      expect(pageErrors).toEqual([]);
+    });
+
+    test("T-052 双模式展示：运行态过程叙事流、跨步探索收缩、超长前序折叠、克制视图切换与终态全步展开", async ({
+      page,
+    }, testInfo) => {
+      const pageErrors: string[] = [];
+      page.on("pageerror", (error) => pageErrors.push(error.message));
+      await installTauriMock(page, {
+        platform: "windows",
+        apiKeyConfigured: true,
+        sendPlans: [
+          {
+            kind: "stream",
+            sessionId: "sess-t052",
+            runId: "run-t052",
+            chunks: [],
+            holdOpen: true,
+          },
+        ],
+      });
+      await page.setViewportSize({ width: 920, height: 800 });
+      await page.goto("/");
+
+      const composer = page.getByLabel("输入消息");
+      await composer.fill("修复时间轴展开体验并运行测试");
+      await composer.press("Enter");
+      const transcript = page.getByLabel("对话记录");
+
+      // Step 0：思考 -> 中间正文 -> file_list + file_read；Step 1：短思考 + file_read（跨步合并进探索簇）。
+      const base = { sessionId: "sess-t052", runId: "run-t052" };
+      await emitMockEvent(page, "run-t052", { ...base, seq: 10, type: "step_started", stepIndex: 0, model: "claude-sonnet-4-5" });
+      await emitMockEvent(page, "run-t052", { ...base, seq: 11, type: "thinking_delta", stepIndex: 0, blockIndex: 0, delta: "先确认时间轴模块分布" });
+      await emitMockEvent(page, "run-t052", { ...base, seq: 12, type: "text_delta", stepIndex: 0, blockIndex: 1, delta: "我先检查时间轴与步骤折叠逻辑，定位问题所在。" });
+      await emitMockEvent(page, "run-t052", { ...base, seq: 13, type: "tool_call_started", stepIndex: 0, toolUseId: "tu-list", toolName: "file_list", arguments: { path: "src/features/chat" } });
+      await emitMockEvent(page, "run-t052", { ...base, seq: 14, type: "tool_call_finished", stepIndex: 0, toolUseId: "tu-list", toolName: "file_list", output: { content: [{ type: "text", text: "StepTimeline.tsx\nStepGroup.tsx" }], isError: false }, durationMs: 8 });
+      await emitMockEvent(page, "run-t052", { ...base, seq: 15, type: "tool_call_started", stepIndex: 0, toolUseId: "tu-r1", toolName: "file_read", arguments: { path: "src/features/chat/StepTimeline.tsx" } });
+      await emitMockEvent(page, "run-t052", { ...base, seq: 16, type: "tool_call_finished", stepIndex: 0, toolUseId: "tu-r1", toolName: "file_read", output: { content: [{ type: "text", text: "1| export function StepTimeline()" }], isError: false }, durationMs: 14 });
+      await emitMockEvent(page, "run-t052", { ...base, seq: 17, type: "step_finished", stepIndex: 0, durationMs: 900, firstTokenMs: 280, modelDurationMs: 820, usage: { inputTokens: 1200, outputTokens: 160 }, stopReason: { kind: "tool_use" }, model: "claude-sonnet-4-5" });
+
+      await emitMockEvent(page, "run-t052", { ...base, seq: 18, type: "step_started", stepIndex: 1, model: "claude-sonnet-4-5" });
+      await emitMockEvent(page, "run-t052", { ...base, seq: 19, type: "thinking_delta", stepIndex: 1, blockIndex: 0, delta: "核对 StepGroup 默认展开条件" });
+      await emitMockEvent(page, "run-t052", { ...base, seq: 20, type: "tool_call_started", stepIndex: 1, toolUseId: "tu-r2", toolName: "file_read", arguments: { path: "src/features/chat/StepGroup.tsx" } });
+      await emitMockEvent(page, "run-t052", { ...base, seq: 21, type: "tool_call_finished", stepIndex: 1, toolUseId: "tu-r2", toolName: "file_read", output: { content: [{ type: "text", text: "1| export function StepGroup()" }], isError: false }, durationMs: 12 });
+      await emitMockEvent(page, "run-t052", { ...base, seq: 22, type: "step_finished", stepIndex: 1, durationMs: 700, firstTokenMs: 240, modelDurationMs: 650, usage: { inputTokens: 1600, outputTokens: 120 }, stopReason: { kind: "tool_use" }, model: "claude-sonnet-4-5" });
+
+      // Step 2：叙述正文 + file_edit（+1 -2 统计）+ 失败的 terminal_exec（保持展开）；Step 3：再次编辑并运行中的 terminal_exec。
+      await emitMockEvent(page, "run-t052", { ...base, seq: 23, type: "step_started", stepIndex: 2, model: "claude-sonnet-4-5" });
+      await emitMockEvent(page, "run-t052", { ...base, seq: 24, type: "text_delta", stepIndex: 2, blockIndex: 0, delta: "定位到 `computeStepAutoOpen` 折叠了多步完成态，现在修改并验证测试。" });
+      await emitMockEvent(page, "run-t052", {
+        ...base,
+        seq: 25,
+        type: "tool_call_started",
+        stepIndex: 2,
+        toolUseId: "tu-edit-1",
+        toolName: "file_edit",
+        arguments: {
+          path: "src/features/chat/StepGroup.tsx",
+          old_string: "if (totalSteps === 1) return true;\nreturn step.status === 'failed';",
+          new_string: "return true;",
+        },
+      });
+      await emitMockEvent(page, "run-t052", { ...base, seq: 26, type: "tool_call_finished", stepIndex: 2, toolUseId: "tu-edit-1", toolName: "file_edit", output: { content: [{ type: "text", text: "已替换 1 处" }], isError: false }, durationMs: 6 });
+      await emitMockEvent(page, "run-t052", { ...base, seq: 27, type: "tool_call_started", stepIndex: 2, toolUseId: "tu-test-1", toolName: "terminal_exec", arguments: { command: "bun run test -- StepTimeline" } });
+      await emitMockEvent(page, "run-t052", { ...base, seq: 28, type: "tool_call_finished", stepIndex: 2, toolUseId: "tu-test-1", toolName: "terminal_exec", output: { content: [{ type: "text", text: "exit_code: 1\nstderr:\nFAIL StepTimeline > old assertion\n" }], isError: true }, durationMs: 840 });
+      await emitMockEvent(page, "run-t052", { ...base, seq: 29, type: "step_finished", stepIndex: 2, durationMs: 1200, firstTokenMs: 310, modelDurationMs: 350, usage: { inputTokens: 2100, outputTokens: 210 }, stopReason: { kind: "tool_use" }, model: "claude-sonnet-4-5" });
+
+      await emitMockEvent(page, "run-t052", { ...base, seq: 30, type: "step_started", stepIndex: 3, model: "claude-sonnet-4-5" });
+      await emitMockEvent(page, "run-t052", { ...base, seq: 31, type: "text_delta", stepIndex: 3, blockIndex: 0, delta: "同步更新 1 条旧测试断言后再验证。" });
+      await emitMockEvent(page, "run-t052", { ...base, seq: 32, type: "tool_call_started", stepIndex: 3, toolUseId: "tu-test-2", toolName: "terminal_exec", arguments: { command: "bun run test" } });
+      await emitMockEvent(page, "run-t052", { ...base, seq: 33, type: "tool_output_delta", stepIndex: 3, toolUseId: "tu-test-2", channel: "stdout", text: "✓ StepTimeline (43 tests)\n✓ process-projection (6 tests)\n" });
+
+      // 断言运行态默认过程叙事流：无“第 K 步”步头，跨步探索自动收成单行，编辑附 +1 -2，失败与运行中终端均清晰可见。
+      const timeline = transcript.locator("[data-step-timeline]");
+      await expect(timeline).toHaveAttribute("data-timeline-view", "process");
+      await expect(timeline.locator("[data-timeline-step]")).toHaveCount(0);
+      await expect(timeline.getByRole("button", { name: /^已查阅 2 个文件、1 个目录/ })).toHaveAttribute(
+        "aria-expanded",
+        "false",
+      );
+      await expect(
+        timeline.getByRole("button", { name: /^编辑 src\/features\/chat\/StepGroup\.tsx/ }).locator("[data-tool-stats]"),
+      ).toHaveText("+1 -2");
+      await expect(timeline.getByRole("button", { name: /^运行 bun run test -- StepTimeline/ })).toHaveAttribute(
+        "aria-expanded",
+        "true",
+      );
+      await expect(timeline.getByRole("button", { name: /^运行 bun run test\b/ }).last()).toHaveAttribute(
+        "aria-expanded",
+        "true",
+      );
+      // 校验右上“按步”切换按钮极简克制：零边框、零阴影。
+      const toggleBtn = timeline.locator("[data-timeline-view-toggle]");
+      await expect(toggleBtn).toBeVisible();
+      const toggleStyle = await toggleBtn.evaluate((el) => {
+        const s = window.getComputedStyle(el);
+        return { border: s.borderTopWidth, shadow: s.boxShadow };
+      });
+      expect(toggleStyle).toEqual({ border: "0px", shadow: "none" });
+      await settle(page);
+      await assertChatLayoutInvariants(page);
+      await page.screenshot({ path: testInfo.outputPath(`t052-live-process-${scheme}.png`), fullPage: true });
+
+      // 追加若干步触发超长前序按需折叠（>= 10 语义块），截图验证“更早过程”收折与展开。
+      await emitMockEvent(page, "run-t052", { ...base, seq: 34, type: "tool_call_finished", stepIndex: 3, toolUseId: "tu-test-2", toolName: "terminal_exec", output: { content: [{ type: "text", text: "exit_code: 0\nstdout:\nall passed\n" }], isError: false }, durationMs: 600 });
+      await emitMockEvent(page, "run-t052", { ...base, seq: 35, type: "step_finished", stepIndex: 3, durationMs: 900, usage: { inputTokens: 2400, outputTokens: 180 }, stopReason: { kind: "tool_use" }, model: "claude-sonnet-4-5" });
+      for (let s = 4; s <= 7; s += 1) {
+        await emitMockEvent(page, "run-t052", { ...base, seq: 30 + s * 3, type: "step_started", stepIndex: s, model: "claude-sonnet-4-5" });
+        await emitMockEvent(page, "run-t052", { ...base, seq: 31 + s * 3, type: "text_delta", stepIndex: s, blockIndex: 0, delta: `追加核查阶段 ${s - 3} 完成。` });
+        if (s < 7) {
+          await emitMockEvent(page, "run-t052", { ...base, seq: 32 + s * 3, type: "step_finished", stepIndex: s, durationMs: 200, usage: { inputTokens: 500, outputTokens: 50 }, stopReason: { kind: "tool_use" }, model: "claude-sonnet-4-5" });
+        }
+      }
+      const olderBtn = timeline.getByRole("button", { name: /^更早过程/ });
+      await expect(olderBtn).toBeVisible();
+      await expect(olderBtn).toHaveAttribute("aria-expanded", "false");
+      await settle(page);
+      await page.screenshot({ path: testInfo.outputPath(`t052-long-run-folded-${scheme}.png`), fullPage: true });
+
+      // 结束大循环：自动收折为单行完成汇总条（隐藏切换按钮），末步纯正文铺底；点开汇总条自动切入按步回溯视图且全部步骤展开。
+      await emitMockEvent(page, "run-t052", { ...base, seq: 80, type: "step_finished", stepIndex: 7, durationMs: 260, usage: { inputTokens: 600, outputTokens: 90 }, stopReason: { kind: "end_turn" }, model: "claude-sonnet-4-5" });
+      await finishMockRun(page, "run-t052", "completed");
+
+      const doneCapsule = transcript.getByRole("button", { name: /^已完成 8 步/ });
+      await expect(doneCapsule).toHaveAttribute("aria-expanded", "false");
+      await expect(timeline.locator("[data-timeline-view-toggle]")).toHaveCount(0);
+      await expect(transcript.getByText("追加核查阶段 4 完成。")).toHaveCount(1);
+
+      await doneCapsule.click();
+      await expect(timeline).toHaveAttribute("data-timeline-view", "steps");
+      await expect(timeline.locator("[data-timeline-step]")).toHaveCount(8);
+      for (let i = 1; i <= 8; i += 1) {
+        await expect(timeline.getByRole("button", { name: new RegExp(`^第 ${i} 步`) })).toHaveAttribute(
+          "aria-expanded",
+          "true",
+        );
+      }
+      await settle(page);
+      await page.screenshot({ path: testInfo.outputPath(`t052-completed-all-open-${scheme}.png`), fullPage: true });
       expect(pageErrors).toEqual([]);
     });
   });

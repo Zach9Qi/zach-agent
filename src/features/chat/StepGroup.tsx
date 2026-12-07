@@ -25,6 +25,7 @@ import {
   buildStepRows,
   isPendingApproval,
   isStepWaitingForFirstToken,
+  partitionStepApprovals,
 } from "./step-projection";
 import {
   BreathingDot,
@@ -44,26 +45,16 @@ function computeStepAutoOpen(
   turnStatus: ChatMessageStatus,
   step: TimelineStep,
   isLastStep: boolean,
-  totalSteps: number,
 ): boolean {
-  // 流中每步完成即收起，不等整轮结束；运行步与失败/中止步保持展开（T-041）。
-  // 末步完成后暂不收起，留到 run_finished 按终态规则处理，避免异常收口时先收后展的抖动。
-  if (turnStatus === "streaming") return step.status !== "completed" || isLastStep;
-  if (turnStatus === "completed") {
-    if (totalSteps === 1) return true;
-    return step.status === "failed";
-  }
-  return (
-    isLastStep ||
-    step.status !== "completed" ||
-    step.toolCalls.some((call) => call.status === "error" || call.status === "cancelled")
-  );
+  // 终态回溯视图：展开外层后全部步骤默认展开，方便一次回溯每步结果；单步仍可手动收起（T-052）。
+  if (turnStatus !== "streaming") return true;
+  // 流中用户手动切入按步视图时保持 T-041 逐步收起策略：已有后继的已完成步收起，运行/失败/末步展开。
+  return step.status !== "completed" || isLastStep;
 }
 
 export interface StepGroupProps {
   step: TimelineStep;
   displayIndex: number;
-  totalSteps: number;
   isLastStep: boolean;
   turnStatus: ChatMessageStatus;
   nowMs: number;
@@ -78,7 +69,6 @@ export interface StepGroupProps {
 export function StepGroup({
   step,
   displayIndex,
-  totalSteps,
   isLastStep,
   turnStatus,
   nowMs,
@@ -89,7 +79,7 @@ export function StepGroup({
   latestPendingApprovalKey,
   onResolveApproval,
 }: StepGroupProps) {
-  const stepAutoOpen = computeStepAutoOpen(turnStatus, step, isLastStep, totalSteps);
+  const stepAutoOpen = computeStepAutoOpen(turnStatus, step, isLastStep);
   const stepLockedOpen = approvals.some(isPendingApproval);
   const [manualOpen, setManualOpen] = useState<boolean | null>(null);
   const effectiveOpen = stepLockedOpen || (manualOpen ?? stepAutoOpen);
@@ -132,22 +122,10 @@ export function StepGroup({
   const abnormalRow = rows.find((row) => row.kind === "abnormal");
   const visibleStepText = !hideText && step.text ? step.text : null;
 
-  const approvalsByToolUseId = new Map<string, ApprovalCardItem[]>();
-  const matchedApprovalKeys = new Set<string>();
-  for (const card of approvals) {
-    const list = approvalsByToolUseId.get(card.toolUseId);
-    if (list) {
-      list.push(card);
-    } else {
-      approvalsByToolUseId.set(card.toolUseId, [card]);
-    }
-  }
-  for (const row of toolRows) {
-    for (const card of approvalsByToolUseId.get(row.call.toolUseId) ?? []) {
-      matchedApprovalKeys.add(approvalCardKey(card));
-    }
-  }
-  const trailingApprovals = approvals.filter((card) => !matchedApprovalKeys.has(approvalCardKey(card)));
+  const { byToolUseId: approvalsByToolUseId, trailing: trailingApprovals } = partitionStepApprovals(
+    step.toolCalls,
+    approvals,
+  );
   const stepVisible = outerOpen && effectiveOpen;
 
   return (

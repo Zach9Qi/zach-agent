@@ -1381,10 +1381,9 @@ describe("App 桌面工作台：跨平台窗口、设置、流式对话与多会
     const list = screen.getByRole("list", { name: "执行步骤" });
     const step1Header = within(list).getByRole("button", { name: "第 1 步 claude-sonnet-4-5 1.5s ↑100 ↓20" });
     const step2Header = within(list).getByRole("button", { name: "第 2 步 800ms ↑150 ↓30" });
-    expect(step1Header).toHaveAttribute("aria-expanded", "false");
-    expect(step2Header).toHaveAttribute("aria-expanded", "false");
-    await userEvent.click(step1Header);
-    await userEvent.click(step2Header);
+    // T-052：终态按步回溯视图点开外层后全部步骤默认展开，无需逐个点开。
+    expect(step1Header).toHaveAttribute("aria-expanded", "true");
+    expect(step2Header).toHaveAttribute("aria-expanded", "true");
     expect(
       Array.from(list.querySelectorAll<HTMLElement>("[data-timeline-row]")).map(
         (item) => item.dataset.timelineRow,
@@ -2136,8 +2135,11 @@ describe("App 桌面工作台：跨平台窗口、设置、流式对话与多会
       usage: { inputTokens: 10, outputTokens: 2 },
     });
 
+    // 取消后由过程流切入终态按步回溯视图，带实时输出的被中止终端保持展开以便继续阅读输出。
     await waitFor(() => {
-      expect(detail).toHaveTextContent("batch-line-49");
+      expect(screen.getByRole("region", { name: "运行 cargo check 的详情" })).toHaveTextContent(
+        "batch-line-49",
+      );
     });
     expect(screen.getByRole("button", { name: /^已停止 1 步/ })).toHaveAttribute("aria-expanded", "true");
 
@@ -2200,11 +2202,15 @@ describe("App 桌面工作台：跨平台窗口、设置、流式对话与多会
     harness.emit("run-1", { ...base, seq: 6, type: "step_started", stepIndex: 1 });
     harness.emit("run-1", { ...base, seq: 7, type: "text_delta", stepIndex: 1, blockIndex: 0, delta: "最终整理答复" });
 
-    // 流中两步文本均在各自步骤内分段渲染（blockIndex 0 与 1 独立成段），底部尚未抽离收尾正文。
+    // T-052：流中默认过程叙事流直接左对齐分段呈现跨块与跨步文本；切至按步视图可核对精确归步。
+    expect(screen.getByText("第一段说明")).toBeVisible();
+    expect(screen.getByText("第二段说明")).toBeVisible();
+    expect(screen.getByText("最终整理答复")).toBeVisible();
+    await userEvent.click(screen.getByRole("button", { name: "切换为按步查看" }));
     const step0El = document.querySelector('[data-timeline-step="run-1:step:0"]') as HTMLElement;
     const step1El = document.querySelector('[data-timeline-step="run-1:step:1"]') as HTMLElement;
-    expect(within(step0El).getByText("第一段说明")).toBeVisible();
-    expect(within(step0El).getByText("第二段说明")).toBeVisible();
+    expect(within(step0El).getByText("第一段说明")).toBeInTheDocument();
+    expect(within(step0El).getByText("第二段说明")).toBeInTheDocument();
     expect(within(step1El).getByText("最终整理答复")).toBeVisible();
 
     harness.emit("run-1", {
@@ -2528,7 +2534,8 @@ describe("App 桌面工作台：跨平台窗口、设置、流式对话与多会
     harness.emit("run-1", { ...base, seq: 0, type: "step_started", stepIndex: 0 });
     harness.emit("run-1", { ...base, seq: 1, type: "thinking_delta", stepIndex: 0, blockIndex: 0, delta: "检查文件" });
 
-    // 先在后台会话手动收折外层时间轴与第 1 步，再切去前台会话并聚焦输入框。
+    // 先在后台会话切到按步视图并手动收折第 1 步与外层时间轴，再切去前台会话并聚焦输入框。
+    await userEvent.click(screen.getByRole("button", { name: "切换为按步查看" }));
     await userEvent.click(screen.getByRole("button", { name: /^第 1 步/ }));
     const outerBeforeSwitch = within(screen.getByRole("status")).getByRole("button", { name: /正在思考/ });
     await userEvent.click(outerBeforeSwitch);
@@ -2564,16 +2571,17 @@ describe("App 桌面工作台：跨平台窗口、设置、流式对话与多会
     expect(composer).toHaveFocus();
     expect(document.querySelector('[data-approval-card="tu-cross"]')).toBeNull();
 
-    // 切回后台会话：尽管先前手动收折过外层与第 1 步，待审批卡仍穿透折叠并自动聚焦“拒绝”，仅汇总条显示唯一中性“等待审批”。
+    // 切回后台会话：待审批卡穿透折叠并自动聚焦“拒绝”，仅汇总条显示唯一中性“等待审批”；切至按步视图可验步骤锁定态。
     await userEvent.click(screen.getByRole("button", { name: /^后台待审批任务/ }));
-    const step0 = document.querySelector('[data-timeline-step="run-1:step:0"]') as HTMLElement;
-    expect(step0).not.toBeNull();
-    const card = step0.querySelector('[data-approval-card="tu-cross"]') as HTMLElement;
+    const card = document.querySelector('[data-approval-card="tu-cross"]') as HTMLElement;
     expect(card).not.toBeNull();
     expect(within(card).getByRole("button", { name: "拒绝" })).toHaveFocus();
     const outerBtn = within(screen.getByRole("status")).getByRole("button", { name: /^等待审批/ });
     expect(outerBtn).toHaveAttribute("aria-expanded", "true");
     expect(outerBtn).toHaveAttribute("aria-disabled", "true");
+    await userEvent.click(screen.getByRole("button", { name: "切换为按步查看" }));
+    const step0 = document.querySelector('[data-timeline-step="run-1:step:0"]') as HTMLElement;
+    expect(step0.querySelector('[data-approval-card="tu-cross"]')).not.toBeNull();
     const stepBtn = screen.getByRole("button", { name: /^第 1 步(?: \d+\.\ds)?$/ });
     expect(stepBtn).toHaveAttribute("aria-expanded", "true");
     expect(stepBtn).toHaveAttribute("aria-disabled", "true");
@@ -2602,7 +2610,8 @@ describe("App 桌面工作台：跨平台窗口、设置、流式对话与多会
       model: "router-auto",
     });
 
-    // step_started 到达后，ModelRow 立即呈现初始请求模型名（无需等 step_finished）。
+    // 切至按步视图核查 step_started 即时显示初始模型与 model_finished 实时刷新上游快照模型与用量。
+    await userEvent.click(await screen.findByRole("button", { name: "切换为按步查看" }));
     expect(await screen.findByRole("button", { name: /模型响应 router-auto/ })).toBeInTheDocument();
 
     // model_finished 到达（尚未收到 step_finished），界面立即刷新为上游快照模型名与用量。
@@ -2769,6 +2778,7 @@ describe("App 桌面工作台：跨平台窗口、设置、流式对话与多会
       const base = { sessionId: "sess-1", runId: "run-1" };
       nowSpy.mockReturnValue(1000);
       harness.emit("run-1", { ...base, seq: 0, type: "step_started", stepIndex: 0, model: "router-auto" });
+      await userEvent.click(await screen.findByRole("button", { name: "切换为按步查看" }));
       expect(
         await screen.findByRole("button", { name: /^第 1 步 router-auto \d+\.\ds 等待首字 \d+\.\ds$/ }),
       ).toBeVisible();

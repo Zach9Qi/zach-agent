@@ -36,8 +36,12 @@ interface ExpandableRowProps {
   danger?: boolean;
   // 时间轴与所属步骤均已展开且该行为运行中终端时自动展开一次；用户手动收起后不再抢夺，结束后不自动收起（T-034 Q1）。
   autoExpand?: boolean;
+  // 过程叙事流中允许自动展开项在离场后恢复收起（仅回收 "auto" 态，绝不覆写用户手动 "open"/"closed"；T-052）。
+  autoCollapseWhenInactive?: boolean;
   // 审批挂起期间抑制自动展开，若尚未被用户手动操作则从 "auto" 退回 "idle"（T-051）。
   suppressAutoExpand?: boolean;
+  // 可选次级统计（如 file_edit 的中性灰 `+12 -4`），排在耗时之前。
+  statsText?: string | null | undefined;
   metric: ReactNode;
   // 行下方的说明文字：报错原因用 text-danger，用户主动中止用中性灰。
   note?: { text: string; tone: "danger" | "neutral" } | undefined;
@@ -55,7 +59,9 @@ function ExpandableRow({
   target,
   danger = false,
   autoExpand = false,
+  autoCollapseWhenInactive = false,
   suppressAutoExpand = false,
+  statsText,
   metric,
   note,
   detailLabel,
@@ -66,14 +72,15 @@ function ExpandableRow({
   const [mode, setMode] = useState<ExpandMode>(() =>
     autoExpand && !suppressAutoExpand ? "auto" : "idle",
   );
-  if (suppressAutoExpand && mode === "auto") {
+  const shouldReleaseAuto = suppressAutoExpand || (autoCollapseWhenInactive && !autoExpand);
+  if (shouldReleaseAuto && mode === "auto") {
     setMode("idle");
   } else if (autoExpand && !suppressAutoExpand && mode === "idle") {
     setMode("auto");
   }
   const open =
     mode === "open" ||
-    (mode === "auto" && !suppressAutoExpand) ||
+    (mode === "auto" && !shouldReleaseAuto) ||
     (mode === "idle" && autoExpand && !suppressAutoExpand);
   const detailId = useId();
   return (
@@ -97,6 +104,15 @@ function ExpandableRow({
           {target && " "}
           {target && <span className="text-fg-secondary">{target}</span>}
         </span>
+        {statsText && " "}
+        {statsText && (
+          <span
+            data-tool-stats
+            className="shrink-0 font-mono text-meta text-fg-secondary tabular-nums"
+          >
+            {statsText}
+          </span>
+        )}
         {metric}
       </button>
       {note && (
@@ -212,6 +228,9 @@ export function ToolRow({
   approvals,
   latestPendingApprovalKey,
   onResolveApproval,
+  autoExpandOverride,
+  autoCollapseWhenInactive = false,
+  statsText,
 }: {
   step: TimelineStep;
   call: TimelineToolCall;
@@ -221,6 +240,9 @@ export function ToolRow({
   approvals: readonly ApprovalCardItem[];
   latestPendingApprovalKey: string | null;
   onResolveApproval: (item: ApprovalCardItem, decision: ApprovalDecision) => void;
+  autoExpandOverride?: boolean | undefined;
+  autoCollapseWhenInactive?: boolean | undefined;
+  statsText?: string | null | undefined;
 }) {
   const isError = call.status === "error";
   const cancelled = call.status === "cancelled";
@@ -261,6 +283,18 @@ export function ToolRow({
         })}
       </div>
     ) : undefined;
+  const hasLiveOutputToPreserve =
+    call.status === "cancelled" &&
+    call.output === undefined &&
+    call.liveOutput !== undefined &&
+    call.liveOutput.text.length > 0;
+  const defaultAutoExpand =
+    stepVisible &&
+    call.toolName === "terminal_exec" &&
+    !toolAwaitingApproval &&
+    (call.status === "running" || hasLiveOutputToPreserve);
+  // 已中止终端仅在当屏保留实时输出时自动展开；切离重载剥离 liveOutput 后自动恢复收起，避免空“已中止”详情块卡在展开态。
+  const releaseAutoWhenInactive = autoCollapseWhenInactive || call.status === "cancelled";
   return (
     <ExpandableRow
       label="tool"
@@ -269,13 +303,10 @@ export function ToolRow({
       target={target}
       danger={isError}
       // 审批挂起时工具尚未获批执行，抑制并暂收未手动操作的自动展开；获批恢复运行后再自动展开一次（T-051）。
-      autoExpand={
-        stepVisible &&
-        call.toolName === "terminal_exec" &&
-        call.status === "running" &&
-        !toolAwaitingApproval
-      }
+      autoExpand={autoExpandOverride !== undefined ? stepVisible && !toolAwaitingApproval && autoExpandOverride : defaultAutoExpand}
+      autoCollapseWhenInactive={releaseAutoWhenInactive}
       suppressAutoExpand={toolAwaitingApproval}
+      statsText={statsText}
       metric={
         <Metric
           running={toolRunning}

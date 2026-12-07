@@ -49,13 +49,30 @@ function mergePartialUsage(
   return Object.keys(next).length > 0 ? next : undefined;
 }
 
-function clearStepTransientTiming(step: TimelineStep): TimelineStep {
+function clearStepTransientTiming(
+  step: TimelineStep,
+  options?: { keepThinkingDuration?: boolean },
+): TimelineStep {
   const next: TimelineStep = { ...step };
   delete next.liveUsage;
   delete next.startedAtMs;
   delete next.pausedAtMs;
   delete next.excludedWaitMs;
+  delete next.thinkingStartedAtMs;
+  if (!options?.keepThinkingDuration) {
+    delete next.thinkingDurationMs;
+  }
   return next;
+}
+
+function settleThinkingDuration(step: TimelineStep, nowMs: number): TimelineStep {
+  if (step.thinkingStartedAtMs === undefined || step.thinkingDurationMs !== undefined) {
+    return step;
+  }
+  return {
+    ...step,
+    thinkingDurationMs: Math.max(0, nowMs - step.thinkingStartedAtMs),
+  };
 }
 
 function clearToolTransientTiming(call: TimelineToolCall): TimelineToolCall {
@@ -187,12 +204,13 @@ export function applyStepEvent(
       }));
     case "text_delta":
       return upsertStep(steps, runId, event.stepIndex, nowMs, (step) => {
+        const settled = settleThinkingDuration(step, nowMs);
         const nextBlocks: Record<number, string> = {
-          ...(step.textBlocks ?? {}),
-          [event.blockIndex]: (step.textBlocks?.[event.blockIndex] ?? "") + event.delta,
+          ...(settled.textBlocks ?? {}),
+          [event.blockIndex]: (settled.textBlocks?.[event.blockIndex] ?? "") + event.delta,
         };
         const nextText = joinTextBlocks(nextBlocks);
-        const nextStep: TimelineStep = { ...step, textBlocks: nextBlocks };
+        const nextStep: TimelineStep = { ...settled, textBlocks: nextBlocks };
         if (nextText !== undefined) {
           nextStep.text = nextText;
         } else {
@@ -203,11 +221,13 @@ export function applyStepEvent(
     case "thinking_delta":
       return upsertStep(steps, runId, event.stepIndex, nowMs, (step) => ({
         ...step,
+        thinkingStartedAtMs: step.thinkingStartedAtMs ?? nowMs,
         thinkingText: (step.thinkingText ?? "") + event.delta,
       }));
     case "redacted_thinking":
       return upsertStep(steps, runId, event.stepIndex, nowMs, (step) => ({
         ...step,
+        thinkingStartedAtMs: step.thinkingStartedAtMs ?? nowMs,
         hasRedactedThinking: true,
       }));
     case "model_progress":
@@ -229,8 +249,9 @@ export function applyStepEvent(
       });
     case "model_finished":
       return upsertStep(steps, runId, event.stepIndex, nowMs, (step) => {
+        const settled = settleThinkingDuration(step, nowMs);
         const next: TimelineStep = {
-          ...step,
+          ...settled,
           ...(event.model && event.model.trim() !== "" ? { model: event.model } : {}),
           ...(event.firstTokenMs !== undefined ? { firstTokenMs: event.firstTokenMs } : {}),
           modelDurationMs: event.modelDurationMs,
@@ -242,7 +263,7 @@ export function applyStepEvent(
       });
     case "tool_call_started":
       return upsertStep(steps, runId, event.stepIndex, nowMs, (step) =>
-        updateToolCall(step, event.toolUseId, (call) => ({
+        updateToolCall(settleThinkingDuration(step, nowMs), event.toolUseId, (call) => ({
           ...call,
           toolUseId: event.toolUseId,
           toolName: event.toolName,
@@ -283,7 +304,9 @@ export function applyStepEvent(
       return applyApprovalResolved(steps, runId, event.stepIndex, event.toolUseId, nowMs);
     case "step_finished":
       return upsertStep(steps, runId, event.stepIndex, nowMs, (step) => {
-        const cleaned = clearStepTransientTiming(step);
+        const settled = settleThinkingDuration(step, nowMs);
+        // step_finished 保留 thinkingDurationMs 供同轮运行中过程叙事流展示已完成思考耗时，收口与剥离时统一清理。
+        const cleaned = clearStepTransientTiming(settled, { keepThinkingDuration: true });
         return {
           ...cleaned,
           durationMs: event.durationMs,
