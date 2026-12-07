@@ -1277,13 +1277,20 @@ describe("StepTimeline", () => {
     await userEvent.click(screen.getByRole("button", { name: "已完成 1 步 1.9s ↑1.2k ↓100" }));
 
     const headerBtn = screen.getByRole("button", {
-      name: `第 1 步 ${longModel} 1.9s 首字 420ms 100 tok/s ↑1.2k ↓100`,
+      name: `第 1 步 ${longModel} 1.9s 首字 420ms 100 tok/s ↑1.2k ↓100 缓存 65%`,
     });
     const modelNode = headerBtn.querySelector("[data-step-model]") as HTMLElement;
     const durationNode = headerBtn.querySelector("[data-step-duration]") as HTMLElement;
     const metricsNode = headerBtn.querySelector("[data-step-metrics]") as HTMLElement;
     const timingGroup = metricsNode.querySelector('[data-metric-group="timing"]') as HTMLElement;
     const tokenGroup = metricsNode.querySelector('[data-metric-group="tokens"]') as HTMLElement;
+    // T-055：Token 组之后的缓存命中微分组，title 给出精确读写与上行。
+    const cacheGroup = metricsNode.querySelector('[data-metric-group="cache"]') as HTMLElement;
+    expect(cacheGroup).toHaveTextContent("缓存 65%");
+    expect(cacheGroup).toHaveClass("bg-surface-subtle", "rounded-xs");
+    expect(cacheGroup.className).not.toMatch(/shadow|border/);
+    expect(cacheGroup).toHaveAttribute("title", "缓存命中 65%：缓存读 800 / 上行 1,240 · 缓存写 120");
+    expect(tokenGroup.compareDocumentPosition(cacheGroup) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
     expect(modelNode).not.toBeNull();
     expect(modelNode).toHaveTextContent(longModel);
     expect(modelNode).toHaveAttribute("title", longModel);
@@ -1316,7 +1323,39 @@ describe("StepTimeline", () => {
     expect(tokensDl).toHaveTextContent("下行100");
     expect(tokensDl).toHaveTextContent("缓存读800");
     expect(tokensDl).toHaveTextContent("缓存写120");
+    expect(tokensDl).toHaveTextContent("缓存命中65%");
     expect(tokensDl).toHaveTextContent("推理45");
+  });
+
+  it("T-055 协议未上报缓存读时步头无缓存微分组、详情无缓存命中，真实 0 命中显示 0%", async () => {
+    const base = {
+      model: "gpt-5",
+      durationMs: 900,
+      firstTokenMs: 200,
+      modelDurationMs: 800,
+      stopReason: { kind: "end_turn" as const },
+      thinkingText: "核对用量",
+      toolCalls: [],
+      status: "completed" as const,
+    };
+    const steps: TimelineStep[] = [
+      { ...base, id: "r-cache:step:0", stepIndex: 0, usage: { inputTokens: 1200, outputTokens: 50 } },
+      {
+        ...base,
+        id: "r-cache:step:1",
+        stepIndex: 1,
+        usage: { inputTokens: 1200, outputTokens: 50, cacheReadTokens: 0 },
+      },
+    ];
+    render(<StepTimeline status="completed" steps={steps} summary="已完成 2 步" />);
+    await userEvent.click(screen.getByRole("button", { name: /^已完成 2 步/ }));
+
+    const step0 = document.querySelector('[data-timeline-step="r-cache:step:0"]') as HTMLElement;
+    const step1 = document.querySelector('[data-timeline-step="r-cache:step:1"]') as HTMLElement;
+    expect(step0.querySelector('[data-metric-group="tokens"]')).not.toBeNull();
+    expect(step0.querySelector('[data-metric-group="cache"]')).toBeNull();
+    expect(step0).not.toHaveTextContent("缓存命中");
+    expect(step1.querySelector('[data-metric-group="cache"]')).toHaveTextContent("缓存 0%");
   });
 
   it("T-038/T-040 ModelRow 展开模型步详情完整呈现停止原因与 <dl> 网格，空白 model 回退未知且极简步省略次行", async () => {
@@ -1353,7 +1392,7 @@ describe("StepTimeline", () => {
 
     // 第 1 步（有模型）：T-052 终态全步默认展开，直接点开“模型响应”核验三段 <dl> 细分。
     const step1Header = screen.getByRole("button", {
-      name: "第 1 步 claude-sonnet-4-5-20250929 1.4s 首字 360ms 100 tok/s ↑1.2k ↓100",
+      name: "第 1 步 claude-sonnet-4-5-20250929 1.4s 首字 360ms 100 tok/s ↑1.2k ↓100 缓存 48%",
     });
     expect(step1Header).toHaveAttribute("aria-expanded", "true");
     const step1Item = step1Header.closest("[data-timeline-step]") as HTMLElement;
@@ -1373,6 +1412,7 @@ describe("StepTimeline", () => {
     expect(tokens1).toHaveTextContent("下行100");
     expect(tokens1).toHaveTextContent("缓存读600");
     expect(tokens1).toHaveTextContent("缓存写80");
+    expect(tokens1).toHaveTextContent("缓存命中48%");
     expect(tokens1).toHaveTextContent("推理20");
 
     // 第 2 步（纯空白 model + 极简步无 TTFT/速率/Token）：默认展开且步头不渲染模型与次行；模型步详情回退“模型 未知”。
@@ -1447,6 +1487,8 @@ describe("StepTimeline", () => {
       expect(summaryTokenGroup.querySelector('[data-token-direction="output"]')).toBeNull();
       expect(stepTokenGroup).toHaveTextContent("↑1.5k");
       expect(stepTokenGroup.querySelector('[data-token-direction="output"]')).toBeNull();
+      // T-055：流首 liveUsage 已含缓存读，步头立即给出命中率。
+      expect(document.querySelector('[data-metric-group="cache"]')).toHaveTextContent("缓存 67%");
 
       // 3. 首个内容块到达并收到 firstTokenMs=320：次行即刻锁定“首字 320ms”，整步耗时继续跳动。
       steps = applyStepEvent(

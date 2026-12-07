@@ -72,6 +72,11 @@ updated: 2026-12-07
 - 外层展开时于顶部汇总行右侧提供克制的 `按步` / `过程` 视图切换入口，切换记忆按生命周期隔离，大循环结束自动落回按步回溯视图；外层收折时隐藏该入口，审批挂起期间允许切入按步视图核查指标且不抢夺审批卡默认焦点。
 - 前端视图层 `TimelineStep` 增加 `thinkingStartedAtMs` / `thinkingDurationMs` 纯瞬态字段（经 `stripLiveOutput` / `closeRunningSteps` 剥离），供过程叙事流展示思考耗时，零 Rust/IPC/Schema 改动。
 
+### 6. 单步与单会话缓存命中率（[T-055](../../specs/T-055-cache-hit-rate-ui.md) 补充）
+
+- 命中率 = 缓存读 / 总上行（IR `input_tokens` 已含缓存读写），仅统计真实上报 `cacheReadTokens` 且上行 > 0 的步骤；未上报不进分母、不显示 `0%`，延续第 2 节“只展示真实上报 Token”口径。
+- 单步取 `usage ?? liveUsage`（Anthropic `message_start` 流首即可显示），步头次行在 Token 组后渲染 `cache` 微分组，`UsageDetail` Token 段追加 `缓存命中`；会话级只累加权威 `step.usage`（按 Token 加权），经 `TitleBar` 新增的 `trailing` 插槽展示，零 Rust/IPC/Schema 改动。
+
 ## 备选方案与放弃原因
 
 - **修改 `crates/agent-core/` 新增内部实时进度事件**：会扩大会涉及的 SPI 与工作区范围；宿主末位 `Hook::before_model` + 复用 `is_first_token_event` 判据已能得到一致首字计时，并保持微内核零外部依赖与零改动。

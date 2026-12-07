@@ -25,6 +25,7 @@ import type {
   SessionSummaryDto,
   SetSessionWorkspaceInput,
   StartRunAck,
+  TokenUsageDto,
 } from "@/types/ipc-chat";
 import type { IpcError, Platform } from "@/types/ipc-common";
 import type { SaveSecurityPolicyInput, SecurityPolicyDto } from "@/types/ipc-policy";
@@ -1211,6 +1212,92 @@ describe("App 桌面工作台：跨平台窗口、设置、流式对话与多会
     });
     expect(screen.queryByRole("button", { name: "最终架构定稿" })).not.toBeInTheDocument();
     expect(harness.deleteInputs).toEqual([{ sessionId: "s-earlier" }]);
+  });
+
+  it("T-055 标题栏展示当前会话按 Token 加权的缓存命中率，切到无缓存上报的会话后隐藏", async () => {
+    const now = Date.now();
+    const cachedStep = (id: string, stepIndex: number, usage: TokenUsageDto) => ({
+      id,
+      stepIndex,
+      model: "claude-sonnet-4-5",
+      durationMs: 900,
+      usage,
+      toolCalls: [],
+      status: "completed" as const,
+    });
+    setupDesktopMock({
+      platform: "windows",
+      apiKeyConfigured: true,
+      initialSessions: [
+        { id: "s-cache", title: "缓存会话", createdAtMs: now - 10, updatedAtMs: now, isActive: false },
+        { id: "s-plain", title: "无缓存会话", createdAtMs: now - 20, updatedAtMs: now - 20, isActive: false },
+      ],
+      initialMessages: {
+        "s-cache": [
+          { id: "c-u1", role: "user", content: "第一轮" },
+          {
+            id: "c-a1",
+            role: "assistant",
+            content: "第一轮完成",
+            status: "completed",
+            steps: [
+              cachedStep("run-c1:step:0", 0, {
+                inputTokens: 900,
+                outputTokens: 200,
+                cacheReadTokens: 420,
+                cacheCreationTokens: 80,
+              }),
+              cachedStep("run-c1:step:1", 1, { inputTokens: 200, outputTokens: 100 }),
+            ],
+          },
+          { id: "c-u2", role: "user", content: "第二轮" },
+          {
+            id: "c-a2",
+            role: "assistant",
+            content: "第二轮完成",
+            status: "completed",
+            steps: [cachedStep("run-c2:step:0", 0, { inputTokens: 1500, outputTokens: 30, cacheReadTokens: 1000 })],
+          },
+        ],
+        "s-plain": [
+          { id: "p-u1", role: "user", content: "无缓存" },
+          {
+            id: "p-a1",
+            role: "assistant",
+            content: "无缓存回复",
+            status: "completed",
+            steps: [cachedStep("run-p1:step:0", 0, { inputTokens: 300, outputTokens: 20 })],
+          },
+        ],
+      },
+    });
+
+    render(<App />);
+    const banner = screen.getByRole("banner");
+    await waitFor(() => {
+      expect(banner).toHaveTextContent("缓存会话");
+      expect(banner.querySelector("[data-session-cache]")).not.toBeNull();
+    });
+    const indicator = banner.querySelector("[data-session-cache]") as HTMLElement;
+    expect(indicator).toHaveTextContent("缓存命中 59%");
+    expect(indicator).toHaveAttribute("data-tauri-drag-region");
+    // Tauri 拖拽属性不向子元素传递：指示器内每个元素都须挂载，按住百分比也能拖动窗口。
+    const indicatorChildren = indicator.querySelectorAll("*");
+    expect(indicatorChildren.length).toBeGreaterThan(0);
+    for (const child of indicatorChildren) {
+      expect(child).toHaveAttribute("data-tauri-drag-region");
+    }
+    expect(indicator).toHaveAttribute(
+      "title",
+      "本会话缓存命中 59%：缓存读 1,420 / 上行 2,400 · 缓存写 80（统计 2 步）",
+    );
+
+    await userEvent.click(screen.getByRole("button", { name: "无缓存会话" }));
+    await waitFor(() => {
+      expect(screen.getByRole("banner")).toHaveTextContent("无缓存会话");
+      expect(document.querySelector('[data-timeline-step="run-p1:step:0"]')).not.toBeNull();
+    });
+    expect(screen.getByRole("banner").querySelector("[data-session-cache]")).toBeNull();
   });
 
   it("冷启动 list_sessions 返回前用户已主动点击新建会话，返回后不得劫持画布", async () => {
@@ -2812,7 +2899,7 @@ describe("App 桌面工作台：跨平台窗口、设置、流式对话与多会
       });
       expect(
         await screen.findByRole("button", {
-          name: /^第 1 步 claude-sonnet-4-5-20250929 \d+\.\ds 首字 320ms ↑1.5k$/,
+          name: /^第 1 步 claude-sonnet-4-5-20250929 \d+\.\ds 首字 320ms ↑1.5k 缓存 67%$/,
         }),
       ).toBeVisible();
       expect(document.querySelector('[data-token-direction="output"]')).toBeNull();

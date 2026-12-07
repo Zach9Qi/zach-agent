@@ -226,13 +226,25 @@ for (const scheme of ["light", "dark"] as const) {
 
       // T-052：多步完成态点开外层后全部步骤默认展开（免逐个点开）；检查双行步头模型名、首字/速率/上下行微分组、中间正文、工具与加密推理，且末步不重复渲染正文。
       const step1Btn = list.getByRole("button", {
-        name: /^第 1 步 claude-sonnet-4-5 1\.5s 首字 420ms 200 tok\/s ↑\s*900 ↓\s*200$/,
+        name: /^第 1 步 claude-sonnet-4-5 1\.5s 首字 420ms 200 tok\/s ↑\s*900 ↓\s*200 缓存 47%$/,
       });
       const step2Btn = list.getByRole("button", {
         name: /^第 2 步 claude-sonnet-4-5 1\.7s 首字 300ms 100 tok\/s ↑\s*200 ↓\s*100$/,
       });
       await expect(step1Btn).toHaveAttribute("aria-expanded", "true");
       await expect(step2Btn).toHaveAttribute("aria-expanded", "true");
+      // T-055：第 1 步上报缓存读（420/900）显示命中率，第 2 步未上报不显示；标题栏会话命中率只计上报步骤。
+      await expect(step1Btn.locator('[data-metric-group="cache"]')).toHaveAttribute(
+        "title",
+        "缓存命中 47%：缓存读 420 / 上行 900 · 缓存写 80",
+      );
+      await expect(step2Btn.locator('[data-metric-group="cache"]')).toHaveCount(0);
+      const sessionCache = page.getByRole("banner").locator("[data-session-cache]");
+      await expect(sessionCache).toHaveText("缓存命中 47%");
+      await expect(sessionCache).toHaveAttribute(
+        "title",
+        "本会话缓存命中 47%：缓存读 420 / 上行 900 · 缓存写 80（统计 1 步）",
+      );
       await expect(list.locator("[data-timeline-row]")).toHaveCount(4);
       await expect(list.getByText("先读取 README 并检查当前环境变量。")).toBeVisible();
       await expect(transcript.getByText("配置正常，入口在 README。")).toHaveCount(1);
@@ -259,6 +271,7 @@ for (const scheme of ["light", "dark"] as const) {
       await expect(reasoningDetail.locator('dl[data-usage-section="tokens"]')).toContainText("420");
       await expect(reasoningDetail.locator('dl[data-usage-section="tokens"]')).toContainText("80");
       await expect(reasoningDetail.locator('dl[data-usage-section="tokens"]')).toContainText("60");
+      await expect(reasoningDetail.locator('dl[data-usage-section="tokens"]')).toContainText("缓存命中47%");
 
       await settle(page);
       await page.screenshot({ path: testInfo.outputPath(`t019-timeline-${scheme}.png`), fullPage: true });
@@ -1085,7 +1098,7 @@ for (const scheme of ["light", "dark"] as const) {
       await expect(step1Model).toHaveText(longModel);
       await expect(step1Model).toHaveAttribute("title", longModel);
       await expect(step1Duration).toHaveText("2.1s");
-      await expect(step1Metrics).toHaveText("首字 380ms 200 tok/s ↑1.2k ↓200");
+      await expect(step1Metrics).toHaveText("首字 380ms 200 tok/s ↑1.2k ↓200 缓存 52%");
 
       const step2 = list.locator('[data-timeline-step="run-m:step:1"]');
       await expect(step2.locator("[data-step-model]")).toHaveText("claude-sonnet-4-5-20250929");

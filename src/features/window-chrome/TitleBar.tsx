@@ -20,6 +20,8 @@ export interface TitleBarProps {
   sidebarCollapsed?: boolean;
   onExpandSidebar?: () => void;
   leadingAction?: ReactNode;
+  /** 标题之后、窗口三键之前的只读状态插槽（如会话缓存命中率，T-055）。 */
+  trailing?: ReactNode;
 }
 
 // 右栏顶部 .surface-glass 粘性导航条（patterns.md 第 1 节与 ADR-0010 第 5 节）。
@@ -31,6 +33,7 @@ export function TitleBar({
   sidebarCollapsed = false,
   onExpandSidebar,
   leadingAction,
+  trailing,
 }: TitleBarProps) {
   const showWindowControls = isDesktop && (platform === "windows" || platform === "linux");
   // macOS 原生 Overlay 交通灯嵌在窗口左上角：左栏收折后右栏顶栏须预留 72px 安全距再放“展开侧栏”按钮。
@@ -54,6 +57,7 @@ export function TitleBar({
       <span data-tauri-drag-region className="min-w-0 flex-1 truncate text-ui font-medium text-fg">
         {title}
       </span>
+      {trailing}
       {showWindowControls && (
         <div className="flex h-full shrink-0">
           <Button

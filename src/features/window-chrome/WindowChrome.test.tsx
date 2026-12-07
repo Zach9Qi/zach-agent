@@ -38,6 +38,23 @@ function makeSession(overrides: Partial<SessionSummaryDto> & { id: string; title
 }
 
 describe("TitleBar 跨平台顶栏", () => {
+  it("T-055 trailing 插槽渲染在标题之后、窗口三键之前", () => {
+    render(
+      <TitleBar
+        title="会话"
+        platform="windows"
+        isDesktop
+        trailing={<span data-testid="trailing-slot">缓存命中 47%</span>}
+      />,
+    );
+    const banner = screen.getByRole("banner");
+    const title = within(banner).getByText("会话");
+    const slot = within(banner).getByTestId("trailing-slot");
+    const minBtn = within(banner).getByRole("button", { name: "最小化" });
+    expect(title.compareDocumentPosition(slot) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
+    expect(slot.compareDocumentPosition(minBtn) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
+  });
+
   it("Windows 桌面端渲染最小化、最大化、关闭三键并挂接拖拽区", async () => {
     const invoke = vi.fn().mockResolvedValue(undefined);
     const win = window as TauriTestWindow;

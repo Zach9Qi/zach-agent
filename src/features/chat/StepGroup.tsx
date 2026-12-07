@@ -10,6 +10,7 @@ import type { ApprovalDecision } from "@/types/ipc-common";
 import type { ApprovalCardItem, ChatMessageStatus, TimelineStep } from "@/types/ui-chat";
 
 import { ApprovalCard } from "./ApprovalCard";
+import { stepCacheStats } from "./cache-stats";
 import { MarkdownContent } from "./MarkdownContent";
 import {
   aggregateStepTokens,
@@ -30,6 +31,7 @@ import {
 } from "./step-projection";
 import {
   BreathingDot,
+  CacheMicroGroup,
   HairlineDivider,
   MICRO_GROUP_CLASS,
   TokenMicroGroup,
@@ -115,7 +117,8 @@ export function StepGroup({
   const hasTokenGroup =
     stepTokens !== undefined &&
     (stepTokens.inputTokens !== undefined || stepTokens.outputTokens !== undefined);
-  const hasSecondaryRow = hasTimingGroup || hasTokenGroup;
+  const cacheStats = stepCacheStats(step);
+  const hasSecondaryRow = hasTimingGroup || hasTokenGroup || cacheStats !== undefined;
 
   const rows = buildStepRows(step, { hideText });
   const leadRow = rows.find((row) => row.kind === "reasoning" || row.kind === "model");
@@ -229,6 +232,8 @@ export function StepGroup({
               {hasTokenGroup && stepTokens && (
                 <TokenMicroGroup tokens={stepTokens} dataAttr="step" live={turnStatus === "streaming"} />
               )}
+              {(hasTimingGroup || hasTokenGroup) && cacheStats && " "}
+              {cacheStats && <CacheMicroGroup stats={cacheStats} />}
             </span>
           </>
         )}
