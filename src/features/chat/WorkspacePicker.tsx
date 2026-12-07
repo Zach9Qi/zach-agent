@@ -195,9 +195,6 @@ export function WorkspacePicker({
                       <div className={`text-ui ${workspaceRoot === null ? "font-medium" : ""}`}>
                         不使用工作区
                       </div>
-                      <div className="truncate text-meta text-fg-secondary">
-                        仅纯对话，不启用本地文件与终端工具
-                      </div>
                     </div>
                     {workspaceRoot === null && (
                       <Check

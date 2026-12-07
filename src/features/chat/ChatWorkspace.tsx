@@ -136,8 +136,8 @@ function ChatEmptyState({
       <div className="flex flex-1 flex-col items-center justify-center px-6 py-12 text-center">
         <Monitor size={24} strokeWidth={1.6} aria-hidden className="text-fg-tertiary" />
         <h1 className="mt-3 text-heading text-fg">当前为浏览器预览模式</h1>
-        <p role="status" className="mt-1.5 max-w-[420px] text-ui text-balance text-fg-secondary">
-          未检测到桌面端 Tauri 运行时，模型对话、本地工作区与系统钥匙串仅在桌面应用中可用。你仍可查看设置与切换亮暗外观。
+        <p role="status" className="mt-1.5 max-w-[380px] text-ui text-balance text-fg-secondary">
+          对话与本地工具仅在桌面应用中可用
         </p>
         <Button variant="outline" className="mt-4 h-8 px-3.5" onClick={() => onOpenSettings("general")}>
           打开设置
@@ -192,8 +192,8 @@ function ChatEmptyState({
       <div className="flex flex-1 flex-col items-center justify-center px-6 py-12 text-center">
         <SlidersHorizontal size={24} strokeWidth={1.6} aria-hidden className="text-fg-tertiary" />
         <h1 className="mt-3 text-heading text-fg">尚未配置模型连接</h1>
-        <p className="mt-1.5 max-w-[420px] text-ui text-balance text-fg-secondary">
-          前往设置新增 Anthropic、OpenAI Chat 或 OpenAI Responses 连接配置并保存密钥后，即可发起对话。
+        <p className="mt-1.5 max-w-[360px] text-ui text-balance text-fg-secondary">
+          添加一个模型服务商即可开始对话
         </p>
         <Button variant="outline" className="mt-4 h-8 px-3.5" onClick={() => onOpenSettings("providers")}>
           前往设置
@@ -207,8 +207,8 @@ function ChatEmptyState({
       <div className="flex flex-1 flex-col items-center justify-center px-6 py-12 text-center">
         <SlidersHorizontal size={24} strokeWidth={1.6} aria-hidden className="text-fg-tertiary" />
         <h1 className="mt-3 text-heading text-fg">尚未选择可用模型</h1>
-        <p className="mt-1.5 max-w-[420px] text-ui text-balance text-fg-secondary">
-          当前连接配置「{activeProfile.name}」尚未添加或同步模型，请前往设置同步模型或手动添加。
+        <p className="mt-1.5 max-w-[360px] text-ui text-balance text-fg-secondary">
+          请为「{activeProfile.name}」同步或添加可用模型
         </p>
         <Button variant="outline" className="mt-4 h-8 px-3.5" onClick={() => onOpenSettings("providers")}>
           前往设置
@@ -222,8 +222,8 @@ function ChatEmptyState({
       <div className="flex flex-1 flex-col items-center justify-center px-6 py-12 text-center">
         <KeyRound size={24} strokeWidth={1.6} aria-hidden className="text-fg-tertiary" />
         <h1 className="mt-3 text-heading text-fg">尚未配置 API 密钥</h1>
-        <p className="mt-1.5 max-w-[420px] text-ui text-balance text-fg-secondary">
-          前往设置为「{activeProfile.name}」配置密钥并存入系统钥匙串后，即可发起多轮流式对话。
+        <p className="mt-1.5 max-w-[360px] text-ui text-balance text-fg-secondary">
+          为「{activeProfile.name}」配置 API 密钥后即可对话
         </p>
         <Button variant="outline" className="mt-4 h-8 px-3.5" onClick={() => onOpenSettings("providers")}>
           前往设置
@@ -236,10 +236,6 @@ function ChatEmptyState({
     <div className="flex flex-1 flex-col items-center justify-center px-6 py-12 text-center">
       <MessageSquare size={24} strokeWidth={1.6} aria-hidden className="text-fg-tertiary" />
       <h1 className="mt-3 text-heading text-fg">开始新对话</h1>
-      <p className="mt-1.5 max-w-[420px] text-ui text-balance text-fg-secondary">
-        当前模型为 {runtimeStatus?.activeModel ?? "claude-sonnet-4-5"}
-        {activeProfile ? `（${activeProfile.name}）` : ""}，在下方输入问题开始对话。
-      </p>
     </div>
   );
 }
@@ -530,10 +526,10 @@ export function ChatWorkspace({
               onKeyDown={handleKeyDown}
               placeholder={
                 !isDesktop
-                  ? "桌面端运行时连接后可发送消息"
+                  ? "桌面应用中可发送消息"
                   : hasPendingApproval
                     ? "请先处理上方审批请求"
-                    : "输入消息，Enter 发送，Shift+Enter 换行"
+                    : "输入消息…"
               }
               className="block max-h-[min(140px,22vh)] min-h-11 w-full resize-none overflow-y-auto bg-transparent text-body text-fg outline-none placeholder:text-fg-tertiary"
             />

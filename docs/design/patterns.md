@@ -26,7 +26,7 @@ updated: 2026-12-07
   - 每条会话高 `34px`、`rounded-sm`、单行 `truncate`、`text-ui`。
   - 选中态仅用 `bg-fill-selected text-fg font-medium`，**不加左侧彩色竖条、不加阴影、不染蓝底**。
   - 删除/重命名按钮仅在行悬停或焦点内淡入。
-- **底部固定入口**：上方一条 `1px border-hairline`，固定排列 `知识库`、`插件`、`用量与审计` 与独立的 `设置`，每项为 `16px` 线性图标 + `text-ui` 文字，行为与会话项保持一致。
+- **底部固定入口**：上方一条 `1px border-hairline`，仅呈现当前已开放的入口（现阶段为独立的 `设置`，后续功能实际交付时再追加对应入口，不放灰置的“后续版本”占位项），每项为 `16px` 线性图标 + `text-ui` 文字，行为与会话项保持一致。
 - 左栏内不使用 `bg-surface-subtle`：亮色下它与 sidebar 对比仅 1.03:1，等于不可见。
 
 ## 3. 主画布对话流
@@ -99,19 +99,25 @@ Agent 执行推理、中间正文输出、文件读写与命令执行时，按�
 - 上方快速回底悬浮按钮（T-043）：当存在对话记录且主画布确认不在底部时，在粘性输入舱容器正上方居中悬浮（`absolute inset-x-0 bottom-full mb-1`，外层 `pointer-events-none`，不占文档流高度），复用 `bg-surface-raised shadow-composer rounded-full`，位于输入舱工具弹层（`z-20`）下方以免遮挡选择面板。
 - 停靠层与正文遮挡（T-044）：输入舱是悬浮层，正文会从它下方 `16px` 底缝与阅读列两侧露出半截行。停靠层（`sticky bottom-0 z-10 w-full`）整宽铺满，内部再收 `max-w-[680px] px-6` 的阅读列；停靠层里 `absolute inset-x-0 -top-8 bottom-0` 铺一层 `.composer-fade`（`pointer-events-none`、`aria-hidden`）盖成画布实色并向上渐隐，正文退到输入舱之后而不是被切出半行。遮挡层必须排在阅读列之前并让阅读列 `relative`，否则会盖住输入舱本身。
 
-## 7. 独立设置页、自定义 Select 与插件声明式面板
+## 7. 独立设置页、现代控件与文案减负原则
 
+- **非必要零说明原则（T-062）**：全应用控件本身已一目了然的位置（主题、名称、路径、权限动作、默认空态、通用输入框快捷键等）严禁堆砌 `description` 解释小字或复述型页眉副标题；输入格式校验与边界约束后置到提交失败时的内联报错；界面不直出后端内部标识（如 `file_read`、`terminal_exec`）或架构词（如“三层拦截”“持久化”）。
 - **独立全页设置结构**：进入设置时隐藏聊天会话侧栏，采用类 macOS System Settings 的通顶双栏全页布局：
-  - 左栏（设置导航，`w-[232px]`，`bg-surface-sidebar border-r border-hairline`）：顶部 `44px` 拖拽区放极简返回图标按钮与“设置”标题（macOS 预留 `72px` 安全距）；下方放使用 `bg-surface-canvas` 底色的搜索框（左栏禁 `bg-surface-subtle`）以及垂直分类 Tab 列表（`通用`、`模型与连接`、`安全与权限`、`关于`，沿用中性 `bg-fill-selected` 选中态，配 `16px` 线性图标）。
-  - 右栏（内容区，`bg-surface-canvas`）：顶部保留 `.surface-glass` 粘性顶栏与 Windows/Linux 窗口控制条，主体居中 `max-w-[640px] mx-auto px-6 py-8`；输入搜索词时跨分类即时筛选并展示可交互的匹配设置区块，无匹配时展示克制空态。
-- **自定义 Select 原语**：全站禁止使用浏览器原生 `<select>`，统一复用 `src/lib/ui/select.tsx` 的受控 `Select`（`role="combobox"` + Portal `role="listbox"`、`shadow-popover`、键盘导航与 `bg-fill-selected` 选中态），确保跨平台一致视觉。
-- **模态对话框原语（Dialog）**：设置中的多字段复合表单（新增/编辑模型连接配置、新增/编辑自定义审批规则）及不可逆危险删除确认统一复用 `src/lib/ui/dialog.tsx`（`bg-surface-scrim` 遮罩、`bg-surface-canvas`、`rounded-lg`、`shadow-popover`、固定顶底栏与可滚动主体、`Tab` 焦点陷阱与关闭回焦）；层级 `z-40` 低于 `Select`（`z-50`）并在冒泡阶段响应 `Escape`，确保下拉优先于对话框关闭；高危删除确认默认焦点落在安全的「取消」按钮，主危险动作使用 `Button variant="destructive"`。单字段轻量追加项（手动添加模型、新增禁用路径）保持原位行内输入，不弹窗打断。
-- **分组与行原语**：每个分组为标题（`text-ui font-medium text-fg-secondary`）+ 分组列表容器（`bg-surface-subtle rounded-md`，内部行间以 `1px border-hairline` 分隔，首行上方与末行下方不画线）。T-007 亮/暗对比后定为填充底：描边容器内再放带描边的控件，会读成框套框。
-- 原语为 `src/lib/ui/settings-group.tsx` 的 `SettingsGroup` / `SettingsRow`，不收 `className`；控件经 `control` 渲染函数拿到属性并直接展开：表单控件（默认 `kind="field"`）由 label 关联；按钮行用 `kind="action"`，保留自身文字作名称，行标签与说明一起进 `aria-describedby`。标签与说明带 `break-words`，防插件传入的长串盖住控件。
-- 每行标签与简短说明居左，控件（Switch、Select、输入框、图标/按钮）居右对齐，列表行操作适量用通用线性图标减少文字冗余。用户 TS 插件的声明式 Schema 严格复用同一分组行组件，禁止注入自定义样式。
+  - 左栏（设置导航，`w-[232px]`，`bg-surface-sidebar border-r border-hairline`）：顶部 `44px` 拖拽区放极简返回图标按钮与“设置”标题（macOS 预留 `72px` 安全距）；下方放轻轮廓 `bg-surface-canvas border-hairline` 搜索框（左栏禁 `bg-surface-subtle`）以及垂直分类 Tab 列表（沿用中性 `bg-fill-selected` 选中态，配 `16px` 线性图标）。
+  - 右栏（内容区，`bg-surface-canvas`）：顶部保留 `.surface-glass` 粘性顶栏与 Windows/Linux 窗口控制条（不与正文大标题重复书写当前分类名），主体居中 `max-w-[680px] mx-auto px-6 py-8`；输入搜索词时跨分类即时筛选并展示可交互的匹配设置区块，无匹配时展示克制空态。
+- **现代控件选型**：
+  - **2–3 项小集合互斥切换**：统一复用 `src/lib/ui/segmented-control.tsx` 的 `SegmentedControl`（`role="radiogroup"` + `role="radio"`、键盘左右/Home/End 导航、发丝轮廓凹槽 + 中性选中滑块），替代呆板的 2–3 项下拉框（如默认工具权限、自定义规则动作/风险/范围）。
+  - **主题外观**：使用 3 枚等宽微型桌面窗口预览卡（`浅色` / `深色` / `跟随系统`），通过 `src/styles.css` 局部作用域 `[data-theme-preview="light"|"dark"]` 精确复用全局 Token 渲染，零硬编码色值。
+  - **多选项下拉（自定义 Select 原语）**：全站禁止使用浏览器原生 `<select>`，统一复用 `src/lib/ui/select.tsx` 的受控 `Select`（`role="combobox"` + Portal `role="listbox"`、`shadow-popover`、键盘导航与 `bg-fill-selected` 选中态）。
+  - **即时保存优先**：设置项变更（外观、工具权限、规则、禁止访问路径等）优先采用自动即时保存（带并发串行化与失败回滚报错），去掉底部常驻大按钮的心智负担。
+  - **短模式集合**：禁用路径等短等宽模式列表采用流式 Tag 胶囊组（`flex flex-wrap gap-1.5`），替代占满整宽的沉重竖表。
+- **模态对话框原语（Dialog）**：设置中的多字段复合表单及不可逆危险删除确认统一复用 `src/lib/ui/dialog.tsx`（`bg-surface-scrim` 遮罩、`bg-surface-canvas`、`rounded-lg`、`shadow-popover`、固定顶底栏与可滚动主体、`Tab` 焦点陷阱与关闭回焦）；层级 `z-40` 低于 `Select`（`z-50`）并在冒泡阶段响应 `Escape`；高危删除确认默认焦点落在安全的「取消」按钮，主危险动作使用 `Button variant="destructive"`。
+- **分组与行原语**：每个分组为标题行（标题 `text-ui font-medium text-fg-secondary` 居左，可选 `action` 操作插槽居右，不把“新增/恢复”伪装成独立数据行）+ 分组列表容器（`bg-surface-subtle border border-hairline rounded-md`，内部行间以 `1px border-hairline` 分隔，首行上方与末行下方不画横线）。
+- 原语为 `src/lib/ui/settings-group.tsx` 的 `SettingsGroup` / `SettingsRow`，不收 `className`；`SettingsRow` 支持可选左侧 `icon` 线性图标，控件经 `control` 渲染函数拿到属性并直接展开：表单控件（默认 `kind="field"`）由 label 关联；按钮行用 `kind="action"`，保留自身文字作名称，行标签与说明一起进 `aria-describedby`。标签与说明带 `break-words`，防插件传入的长串盖住控件。
+- 每行标签（及确有必要时的精简说明）居左，控件（Switch、SegmentedControl、Select、输入框、图标/按钮）居右对齐。用户 TS 插件的声明式 Schema 严格复用同一分组行组件，禁止注入自定义样式。
 
 ## 8. 图标与空白/错误态
 
 - **图标规范**：全站仅使用 `lucide-react`，默认 `strokeWidth={1.6}`；导航/按钮 `16px`，时间轴与元信息 `14px`，微分组内联图标 `12px`，空状态唯一主图标 `24px text-fg-tertiary`。
-- **空状态**：居中 1 个 `24px` 线性图标 + 1 句事实标题（`text-heading`）+ 1 句精简说明（`text-ui text-fg-secondary`）+ 最多 1 个主动作按钮，不放营销口号、插画或彩色渐变卡片。
+- **空状态**：居中 1 个 `24px` 线性图标 + 1 句事实标题（`text-heading`）+ 仅在需要下一步引导时配 1 句精简事实说明（`text-ui text-fg-secondary`）与最多 1 个主动作按钮（常规可直接使用的新对话空态不堆砌多余说明），不放营销口号、插画或彩色渐变卡片。
 - **错误提示**：内联显示在触发位置附近（`bg-danger-soft text-danger rounded-sm px-3 py-2 text-ui`），写明具体错误原因与可执行的下一步操作。

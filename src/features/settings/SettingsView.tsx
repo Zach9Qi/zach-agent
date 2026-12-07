@@ -3,8 +3,7 @@ import { useId, useMemo, useState, type ReactNode } from "react";
 
 import type { ThemePreference } from "@/lib/theme";
 import { Button } from "@/lib/ui/button";
-import { Select, type SelectOption } from "@/lib/ui/select";
-import { SettingsGroup, SettingsRow } from "@/lib/ui/settings-group";
+import { SettingsGroup } from "@/lib/ui/settings-group";
 import type { IpcError, Platform } from "@/types/ipc-common";
 import type { SaveSecurityPolicyInput, SecurityPolicyDto } from "@/types/ipc-policy";
 import type {
@@ -26,6 +25,7 @@ import {
   type SettingsTabId,
 } from "./settings-index";
 import { SettingsSidebar, SettingsTabIcon } from "./SettingsSidebar";
+import { ThemePicker } from "./ThemePicker";
 
 export type { SettingsTabId };
 
@@ -38,7 +38,7 @@ export interface SettingsViewProps {
   initialTab?: SettingsTabId;
   onTabChange?: (tab: SettingsTabId) => void;
   onBack?: () => void;
-  // 由 src/app/ 经 slot 注入 TitleBar，遵守 features 之间互不依赖的分层约束；支持按当前标题（含搜索态）动态渲染。
+  // 由 src/app/ 经 slot 注入 TitleBar，遵守 features 之间互不依赖的分层约束。
   renderTopBar?: (title: string) => ReactNode;
   runtimeStatus: RuntimeStatusDto | null;
   runtimeLoading?: boolean;
@@ -61,12 +61,6 @@ const NOOP_ASYNC_VOID = async () => undefined;
 const NOOP_REFRESH_MODELS = async (): Promise<RefreshProviderModelsOutcome> => ({
   status: "stale",
 });
-
-const THEME_OPTIONS: readonly SelectOption<ThemePreference>[] = [
-  { value: "system", label: "跟随系统" },
-  { value: "light", label: "浅色" },
-  { value: "dark", label: "深色" },
-];
 
 interface SearchCategoryHeaderProps {
   tabId: SettingsTabId;
@@ -95,8 +89,8 @@ function SearchCategoryHeader({ tabId, label, onJump }: SearchCategoryHeaderProp
   );
 }
 
-// 独立全页设置视图（patterns.md 第 7 节）：
-// 左侧设置专属导航（返回图标 + 搜索框 + 4 个分类 Tab），右侧保留窗口顶栏与 640px 单列分组内容；
+// 独立全页设置视图（patterns.md 第 7 节、T-062）：
+// 右栏顶栏不再重复分类标题，正文保留单一清晰的大标题与 680px 单列分组内容；
 // 4 个分类区块常驻挂载以保留切 Tab 与搜索过程中的未保存草稿。
 export function SettingsView({
   theme,
@@ -181,26 +175,23 @@ export function SettingsView({
       />
 
       <div className="relative flex min-w-0 flex-1 flex-col overflow-y-auto bg-surface-canvas">
-        {renderTopBar?.(isSearching ? "搜索结果" : (currentTabMeta?.label ?? "设置"))}
+        {/* 右栏顶栏保持简洁，仅承接窗口拖拽与系统三键，不与正文大标题重复显示分类名。 */}
+        {renderTopBar?.("")}
         <main className="flex flex-1 flex-col">
           <section
             aria-label="设置"
-            className="mx-auto flex w-full max-w-[640px] flex-1 flex-col gap-6 px-6 py-8"
+            className="mx-auto flex w-full max-w-[680px] flex-1 flex-col gap-6 px-6 pt-3 pb-10"
           >
             <header>
               <h1 className="text-title text-fg">
                 {isSearching ? "搜索结果" : (currentTabMeta?.label ?? "设置")}
               </h1>
-              {isSearching ? (
+              {isSearching && (
                 <p role="status" className="mt-1 text-ui text-fg-secondary">
                   {matchedCategoryCount > 0
-                    ? `在 ${matchedCategoryCount} 个分类中找到与“${trimmedQuery}”相关的设置`
+                    ? `找到 ${matchedCategoryCount} 组与“${trimmedQuery}”相关的设置`
                     : `未找到与“${trimmedQuery}”相关的设置`}
                 </p>
-              ) : (
-                currentTabMeta && (
-                  <p className="mt-1 text-ui text-fg-secondary">{currentTabMeta.description}</p>
-                )
               )}
             </header>
 
@@ -211,7 +202,7 @@ export function SettingsView({
                 <p className="mt-1.5 max-w-[380px] text-ui text-fg-secondary">
                   可尝试搜索
                   {SEARCH_EXAMPLE_KEYWORDS.map((word) => `“${word}”`).join("、")}
-                  等关键词。
+                  等关键词
                 </p>
                 <Button
                   variant="outline"
@@ -228,7 +219,7 @@ export function SettingsView({
               role="tabpanel"
               aria-labelledby={`${baseId}-tab-general`}
               hidden={!showGeneral}
-              className="space-y-4"
+              className="space-y-5"
             >
               {isSearching && (
                 <SearchCategoryHeader tabId="general" label="通用" onJump={selectTab} />
@@ -236,18 +227,7 @@ export function SettingsView({
               {/* 外观与执行分组常驻挂载并用 hidden 切换显隐，确保搜索过滤与切 Tab 期间不丢失未保存步数草稿。 */}
               <div hidden={!showGeneralAppearance}>
                 <SettingsGroup title="外观">
-                  <SettingsRow
-                    label="主题外观"
-                    description="跟随系统时自动匹配操作系统深浅模式，仅将此项保存在本地"
-                    control={(ids) => (
-                      <Select
-                        {...ids}
-                        value={theme}
-                        options={THEME_OPTIONS}
-                        onValueChange={onThemeChange}
-                      />
-                    )}
-                  />
+                  <ThemePicker value={theme} onChange={onThemeChange} />
                 </SettingsGroup>
               </div>
               <div hidden={!showGeneralExecution}>
@@ -311,9 +291,7 @@ export function SettingsView({
               {isSearching && (
                 <SearchCategoryHeader tabId="about" label="关于" onJump={selectTab} />
               )}
-              <SettingsGroup title="关于">
-                <div className="px-4 py-3">{aboutSlot}</div>
-              </SettingsGroup>
+              {aboutSlot}
             </div>
           </section>
         </main>

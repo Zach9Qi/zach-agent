@@ -85,7 +85,7 @@ describe("security-policy-draft 纯函数", () => {
       }),
     ).toEqual({
       ok: false,
-      message: "填写命令模式时目标工具必须选择 terminal_exec",
+      message: "填写命令模式时目标工具必须选择终端命令",
     });
     expect(
       validateAndBuildCustomRule({
@@ -97,7 +97,7 @@ describe("security-policy-draft 纯函数", () => {
       }),
     ).toEqual({
       ok: false,
-      message: "允许规则必须精确指定 5 个内置受控工具之一",
+      message: "允许规则必须指定具体工具",
     });
 
     const okAsk = validateAndBuildCustomRule({
@@ -156,7 +156,7 @@ describe("security-policy-draft 纯函数", () => {
       pathPattern: "docs/**",
     });
     expect(summarizeRule(rule)).toBe(
-      "询问（中风险） · 工具：file_edit · 仅工作区内 · 路径：docs/** — 修改文档前确认",
+      "询问（中风险） · 编辑文件 · 工作区内 · 路径：docs/** — 修改文档前确认",
     );
   });
 });

@@ -7,14 +7,13 @@ export type { SettingsTabId };
 export interface SettingsTabMeta {
   id: SettingsTabId;
   label: string;
-  description: string;
 }
 
 export const SETTINGS_TABS: readonly SettingsTabMeta[] = [
-  { id: "general", label: "通用", description: "外观主题与基础偏好" },
-  { id: "providers", label: "模型与连接", description: "多协议连接配置、密钥与可用模型" },
-  { id: "security", label: "安全与权限", description: "默认工具权限、自定义审批规则与禁用路径" },
-  { id: "about", label: "关于", description: "应用版本与桌面运行环境" },
+  { id: "general", label: "通用" },
+  { id: "providers", label: "模型与连接" },
+  { id: "security", label: "安全与权限" },
+  { id: "about", label: "关于" },
 ];
 
 // 空搜索态提示词单一真相源：UI 提示文案与结构测试共同引用，防止示例词搜不到自身。
@@ -52,6 +51,7 @@ export const GENERAL_APPEARANCE_KEYWORDS = [
 export const GENERAL_EXECUTION_KEYWORDS = [
   "通用",
   "执行",
+  "单轮步数上限",
   "单轮最大步数",
   "最大步数",
   "执行步数",
@@ -71,7 +71,6 @@ export const GENERAL_EXECUTION_KEYWORDS = [
 // 静态界面控件与标签关键词：每项由 settings-index.test.ts 守卫核对真实存在于设置域非测试源码中。
 export const PROVIDERS_UI_KEYWORDS = [
   "模型与连接",
-  "多协议连接配置、密钥与可用模型",
   "模型与连接配置",
   "新增连接配置",
   "新增配置",
@@ -119,9 +118,11 @@ export const PROVIDERS_SECTION_KEYWORDS = [
 ].join(" ");
 
 export const SECURITY_BASELINE_KEYWORDS = [
+  "高危终端命令拦截",
   "高危命令拒绝基线",
+  "始终开启",
   "强制开启",
-  "内置拦截根目录递归删除",
+  "根目录递归删除",
   "磁盘格式化",
   "远程脚本管道执行",
   "提权",
@@ -132,17 +133,18 @@ export const SECURITY_BASELINE_KEYWORDS = [
 
 export const SECURITY_BUILTIN_KEYWORDS = [
   "安全与权限",
-  "默认工具权限、自定义审批规则与禁用路径",
+  "工具权限",
   "默认工具权限",
-  "读取文件（file_read）",
-  "列举目录（file_list）",
-  "写入文件（file_write）",
-  "编辑文件（file_edit）",
-  "受控终端（terminal_exec）",
-  "工作区内默认策略",
-  "越界路径",
+  "读取文件",
+  "列举目录",
+  "写入文件",
+  "编辑文件",
+  "终端命令",
+  "受控终端",
   "允许",
+  "询问",
   "每次询问",
+  "拒绝",
   "一律拒绝",
   SECURITY_BASELINE_KEYWORDS,
   "security",
@@ -161,20 +163,24 @@ export const SECURITY_BUILTIN_KEYWORDS = [
 
 export const SECURITY_CUSTOM_RULES_KEYWORDS = [
   "安全与权限",
-  "默认工具权限、自定义审批规则与禁用路径",
+  "自定义规则",
   "自定义审批规则",
+  "添加规则",
   "新增自定义规则",
   "新增规则",
+  "规则名称",
   "规则 ID",
   "策略动作",
   "风险级别",
   "目标工具",
+  "作用范围",
   "工作区边界",
   "路径模式",
   "命令模式",
+  "原因说明",
   "规则说明",
-  "仅工作区内",
-  "仅工作区外",
+  "工作区内",
+  "工作区外",
   "任意位置",
   "允许",
   "询问",
@@ -193,17 +199,14 @@ export const SECURITY_CUSTOM_RULES_KEYWORDS = [
 
 export const SECURITY_DENIED_PATHS_KEYWORDS = [
   "安全与权限",
-  "默认工具权限、自定义审批规则与禁用路径",
+  "禁止访问的路径",
   "敏感路径禁用模式",
+  "新增禁止访问路径",
   "新增禁用路径",
-  "当前禁用模式",
   "禁用路径",
   "敏感路径",
   "禁用模式",
   "黑名单",
-  "文件沙箱",
-  "受控终端",
-  "策略引擎",
   "恢复默认",
   "security",
   "policy",
@@ -218,13 +221,13 @@ export const SECURITY_DENIED_PATHS_KEYWORDS = [
 
 export const ABOUT_SECTION_KEYWORDS = [
   "关于",
-  "应用版本与桌面运行环境",
+  "运行环境",
   "版本信息",
   "桌面壳",
   "内核",
+  "运行平台",
   "平台",
-  "诊断",
-  "桌面运行时",
+  "复制信息",
   "about",
   "version",
   "platform",

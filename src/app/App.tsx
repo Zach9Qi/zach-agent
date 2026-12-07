@@ -173,7 +173,9 @@ function WorkbenchShell() {
           onSelectActiveModel={runtime.handleSelectActiveModel}
           onSetMaxSteps={runtime.handleSetMaxSteps}
           onSaveSecurityPolicy={runtime.handleSaveSecurityPolicy}
-          aboutSlot={<AppInfoPanel runtimeAvailable={isDesktop} />}
+          aboutSlot={
+            <AppInfoPanel runtimeAvailable={isDesktop} platform={runtime.effectivePlatform} />
+          }
         />
       </div>
     );

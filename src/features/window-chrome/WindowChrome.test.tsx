@@ -163,7 +163,7 @@ describe("groupSessionsByDate 本地日期分组", () => {
 });
 
 describe("Sidebar 与 SessionList 左栏交互与对比度防退化", () => {
-  it("macOS 顶部预留 72px 交通灯安全距，底部三项禁用入口不可点击且设置可用", async () => {
+  it("macOS 顶部预留 72px 交通灯安全距，底部不渲染未开放占位且设置可用", async () => {
     const onCollapse = vi.fn();
     const onNewSession = vi.fn();
     const onSelectSession = vi.fn();
@@ -192,17 +192,18 @@ describe("Sidebar 与 SessionList 左栏交互与对比度防退化", () => {
     expect(dragBar).not.toBeNull();
     expect(dragBar).toHaveClass("pl-[72px]");
 
+    // T-062：未开放模块不显示灰置的“后续版本”占位项，底栏仅保留可用的“设置”入口。
     for (const label of ["知识库", "插件", "用量与审计"]) {
-      const disabledRow = screen.getByRole("button", { name: new RegExp(label) });
-      expect(disabledRow).toBeDisabled();
-      expect(disabledRow).toHaveClass("disabled:pointer-events-none", "disabled:text-fg-tertiary");
-      expect(disabledRow).toHaveAttribute("title", "后续版本开放");
+      expect(screen.queryByRole("button", { name: new RegExp(label) })).not.toBeInTheDocument();
     }
+    expect(screen.queryByText("后续版本")).not.toBeInTheDocument();
 
     await userEvent.click(screen.getByRole("button", { name: "新建会话" }));
     expect(onNewSession).toHaveBeenCalledOnce();
 
-    await userEvent.click(screen.getByRole("button", { name: "设置" }));
+    const settingsBtn = screen.getByRole("button", { name: "设置" });
+    expect(settingsBtn).toBeEnabled();
+    await userEvent.click(settingsBtn);
     expect(onOpenSettings).toHaveBeenCalledOnce();
 
     await userEvent.click(screen.getByRole("button", { name: "收起侧栏" }));

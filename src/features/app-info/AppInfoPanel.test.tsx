@@ -1,5 +1,6 @@
 import { render, screen } from "@testing-library/react";
-import { describe, expect, it } from "vitest";
+import userEvent from "@testing-library/user-event";
+import { describe, expect, it, vi } from "vitest";
 
 import type { AppInfo } from "@/types/app-info";
 
@@ -25,21 +26,34 @@ describe("AppInfoPanel", () => {
     expect(alert).toHaveTextContent("command app_info not allowed");
   });
 
-  it("加载中显示状态，成功后分别展示内核与壳层版本", async () => {
+  it("加载中显示状态，成功后展示品牌头、运行环境键值与复制诊断信息按钮", async () => {
+    const user = userEvent.setup();
+    const writeText = vi.fn(async () => undefined);
+    Object.defineProperty(navigator, "clipboard", {
+      configurable: true,
+      value: { writeText },
+    });
+
     let resolve: (info: AppInfo) => void = () => undefined;
     const pending = new Promise<AppInfo>((r) => {
       resolve = r;
     });
-    render(<AppInfoPanel load={() => pending} />);
+    render(<AppInfoPanel load={() => pending} platform="windows" />);
 
     expect(screen.getByRole("status")).toHaveTextContent("正在读取版本信息");
 
     resolve(sample);
 
     expect(await screen.findByText("agent-core 0.1.0")).toBeInTheDocument();
-    expect(screen.getByText("桌面壳 0.2.0")).toBeInTheDocument();
+    expect(screen.getByText("v0.2.0")).toBeInTheDocument();
+    expect(screen.getByText("0.2.0")).toBeInTheDocument();
+    expect(screen.getByText("Windows")).toBeInTheDocument();
     expect(screen.queryByRole("alert")).not.toBeInTheDocument();
     expect(screen.queryByRole("status")).not.toBeInTheDocument();
+
+    await user.click(screen.getByRole("button", { name: "复制信息" }));
+    expect(writeText).toHaveBeenCalledWith("zach-agent v0.2.0\nagent-core 0.1.0\n平台 Windows");
+    expect(screen.getByRole("button", { name: "已复制" })).toBeInTheDocument();
   });
 
   it("浏览器预览模式（runtimeAvailable=false）跳过 IPC 并展示平静降级状态", () => {
@@ -55,7 +69,7 @@ describe("AppInfoPanel", () => {
     );
 
     expect(called).toBe(false);
-    expect(screen.getByRole("status")).toHaveTextContent("浏览器预览模式未连接桌面端内核与壳层运行时");
+    expect(screen.getByRole("status")).toHaveTextContent("浏览器预览模式未连接桌面端运行时");
     expect(screen.queryByRole("alert")).not.toBeInTheDocument();
   });
 });

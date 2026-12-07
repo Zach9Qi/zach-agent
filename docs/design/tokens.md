@@ -28,6 +28,7 @@ updated: 2026-12-06
 - `:root`：亮色值，同时承担默认状态与 `data-theme="light"` 强制亮色。
 - `@media (prefers-color-scheme: dark) { :root:not([data-theme="light"]) { … } }`：跟随系统暗色，强制亮色时不生效。
 - `:root[data-theme="dark"]`：强制暗色。暗色值因此出现两份（媒体查询块与属性块），`src/test/design-tokens.test.ts` 断言两份完全相同、且与亮色键集合一致。
+- `[data-theme-preview="light"]` / `[data-theme-preview="dark"]`：局部主题预览作用域（仅用于设置页外观缩略图），只复写预览所需的表面/线条/前景变量，由 `src/test/design-tokens.test.ts` 断言与全局亮/暗块逐项一致。
 - `color-scheme`：`:root` 为 `light dark`，`[data-theme="light"]` 为 `light`，`[data-theme="dark"]` 为 `dark`，让原生滚动条与表单控件跟随。
 - 用途：“设置 → 外观（跟随系统 / 浅色 / 深色）”与开发态视觉样板切换。
 
