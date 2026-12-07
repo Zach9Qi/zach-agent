@@ -297,3 +297,10 @@ impl fmt::Debug for SyncProviderModelsInput {
 pub struct SyncProviderModelsResult {
     pub models: Vec<String>,
 }
+
+/// 按已落盘连接配置刷新上游模型列表并原子写回 `syncedModels` 的入参（ADR-0021 第 5、6 节）。
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct RefreshProviderModelsInput {
+    pub profile_id: String,
+}

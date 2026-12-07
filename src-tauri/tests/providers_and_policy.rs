@@ -27,10 +27,10 @@ use zach_agent_lib::{
     ChatRuntime, ChatStreamEnvelope, ChatStreamEvent, CustomConnectionDto, CustomPolicyRuleDto,
     DEFAULT_PROFILE_ID, DeleteProviderProfileInput, IpcErrorCode, KeychainCredentialStore,
     KeychainDriver, PersistentPolicyConfig, PolicyEffectKindDto, ProtocolKindDto,
-    ProviderPresetIdDto, ReasoningEffortDto, RunFinishedOutcomeDto, SafeCommandPrefix,
-    SaveProviderProfileInput, SaveSecurityPolicyInput, SendMessageInput, SessionAlwaysGrant,
-    SessionApprovalHook, SessionApprovalStore, SetActiveModelInput, SetMaxStepsInput,
-    SetModelReasoningEffortInput, SyncProviderModelsInput, WorkspaceBoundaryDto,
+    ProviderPresetIdDto, ReasoningEffortDto, RefreshProviderModelsInput, RunFinishedOutcomeDto,
+    SafeCommandPrefix, SaveProviderProfileInput, SaveSecurityPolicyInput, SendMessageInput,
+    SessionAlwaysGrant, SessionApprovalHook, SessionApprovalStore, SetActiveModelInput,
+    SetMaxStepsInput, SetModelReasoningEffortInput, SyncProviderModelsInput, WorkspaceBoundaryDto,
     build_policy_config_from_settings, build_workspace_tools_and_engine_with_policy,
     profile_credential_key, validate_custom_policy_rule,
 };
@@ -3408,5 +3408,869 @@ async fn preset_custom_security_boundaries_and_openai_chat_compat_inference() {
         !sync_reqs[1].headers.contains_key("authorization"),
         "显式传入 api_key 认证模式时不得发送 Authorization：{:?}",
         sync_reqs[1].headers
+    );
+}
+
+struct RawMockReply {
+    raw_response: String,
+    arrived: Option<Arc<Notify>>,
+    gate: Option<Arc<Notify>>,
+}
+
+async fn spawn_raw_http_server(
+    replies: Vec<RawMockReply>,
+) -> (String, Arc<Mutex<Vec<RecordedHttp>>>) {
+    let listener = TcpListener::bind("127.0.0.1:0")
+        .await
+        .expect("绑定本地测试端口失败");
+    let base_url = format!(
+        "http://{}",
+        listener.local_addr().expect("读取本地测试端口地址失败")
+    );
+    let recorded = Arc::new(Mutex::new(Vec::new()));
+    let recorded_srv = Arc::clone(&recorded);
+    let queue = Arc::new(tokio::sync::Mutex::new(VecDeque::from(replies)));
+
+    tokio::spawn(async move {
+        loop {
+            let next = { queue.lock().await.pop_front() };
+            let Some(reply) = next else { break };
+            let Ok((mut socket, _)) = listener.accept().await else {
+                break;
+            };
+            let rec = Arc::clone(&recorded_srv);
+            tokio::spawn(async move {
+                let req = read_http(&mut socket).await;
+                rec.lock().expect("锁中毒").push(req);
+                if let Some(arrived) = reply.arrived {
+                    arrived.notify_waiters();
+                }
+                if let Some(gate) = reply.gate {
+                    gate.notified().await;
+                }
+                let _ = socket.write_all(reply.raw_response.as_bytes()).await;
+            });
+        }
+    });
+
+    (base_url, recorded)
+}
+
+fn json_ok_http_response(body: &str) -> String {
+    format!(
+        "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}",
+        body.len(),
+        body
+    )
+}
+
+#[tokio::test]
+async fn refresh_provider_models_writes_back_converges_and_validates_preconditions() {
+    let service = "zach-agent-t059-writeback";
+    let tmp = TempDir::new("t059-writeback");
+    let driver = Arc::new(MemoryDriver::default());
+    let runtime = ChatRuntime::with_components(
+        tmp.config_dir(),
+        Arc::new(KeychainCredentialStore::with_driver(
+            service,
+            Arc::clone(&driver) as Arc<dyn KeychainDriver>,
+        )),
+        no_proxy_client(),
+    )
+    .unwrap();
+
+    // 1. 预设支持性、格式非法与不存在配置的零钥匙串/零网络前置校验。
+    runtime
+        .save_provider_profile(SaveProviderProfileInput {
+            id: "zhipu-1".into(),
+            name: "智谱".into(),
+            preset: ProviderPresetIdDto::Zhipu,
+            custom: None,
+            max_output_tokens: None,
+            synced_models: vec![],
+            custom_models: vec!["glm-5.4".into()],
+            api_key: Some(SecretString::new("sk-zhipu-unused")),
+            clear_api_key: false,
+            activate: Some(false),
+            preferred_model: None,
+        })
+        .await
+        .unwrap();
+    runtime
+        .save_provider_profile(SaveProviderProfileInput {
+            id: "dashscope-1".into(),
+            name: "通义".into(),
+            preset: ProviderPresetIdDto::Dashscope,
+            custom: None,
+            max_output_tokens: None,
+            synced_models: vec![],
+            custom_models: vec!["qwen4-max".into()],
+            api_key: Some(SecretString::new("sk-dashscope-unused")),
+            clear_api_key: false,
+            activate: Some(false),
+            preferred_model: None,
+        })
+        .await
+        .unwrap();
+    runtime
+        .save_provider_profile(SaveProviderProfileInput {
+            id: "deepseek-nokey".into(),
+            name: "DeepSeek 无密钥".into(),
+            preset: ProviderPresetIdDto::Deepseek,
+            custom: None,
+            max_output_tokens: None,
+            synced_models: vec![],
+            custom_models: vec![],
+            api_key: None,
+            clear_api_key: false,
+            activate: Some(false),
+            preferred_model: None,
+        })
+        .await
+        .unwrap();
+
+    driver.get_calls.store(0, Ordering::SeqCst);
+    for invalid_id in [
+        "",
+        "bad id",
+        "bad/id",
+        "not-found",
+        "zhipu-1",
+        "dashscope-1",
+    ] {
+        let err = runtime
+            .refresh_provider_models(RefreshProviderModelsInput {
+                profile_id: invalid_id.into(),
+            })
+            .await
+            .expect_err(&format!("`{invalid_id}` 必须返回 INVALID_INPUT"));
+        assert_eq!(err.code, IpcErrorCode::InvalidInput);
+    }
+    assert_eq!(
+        driver.get_calls.load(Ordering::SeqCst),
+        0,
+        "格式非法、不存在或不支持列模型的配置不得访问钥匙串"
+    );
+
+    // 2. 支持列模型（如 deepseek）但无密钥 / 纯空白密钥 -> MISSING_API_KEY 且不发请求。
+    let missing_err = runtime
+        .refresh_provider_models(RefreshProviderModelsInput {
+            profile_id: "deepseek-nokey".into(),
+        })
+        .await
+        .expect_err("无密钥应返回 MISSING_API_KEY");
+    assert_eq!(missing_err.code, IpcErrorCode::MissingApiKey);
+
+    driver
+        .set_password(service, &profile_credential_key("deepseek-nokey"), "   \t ")
+        .unwrap();
+    let blank_err = runtime
+        .refresh_provider_models(RefreshProviderModelsInput {
+            profile_id: "deepseek-nokey".into(),
+        })
+        .await
+        .expect_err("纯空白密钥应返回 MISSING_API_KEY");
+    assert_eq!(blank_err.code, IpcErrorCode::MissingApiKey);
+
+    // 3. 钥匙串故障 -> CREDENTIAL_ERROR 且不发请求。
+    let (unused_url, unused_reqs) = spawn_raw_http_server(vec![RawMockReply {
+        raw_response: json_ok_http_response(&json!({ "data": [{ "id": "m-unused" }] }).to_string()),
+        arrived: None,
+        gate: None,
+    }])
+    .await;
+    let fault_tmp = TempDir::new("t059-cred-fault");
+    fs::create_dir_all(fault_tmp.config_dir()).unwrap();
+    fs::write(
+        fault_tmp.providers_path(),
+        serde_json::to_string_pretty(&json!({
+            "activeProfileId": "fault-prof",
+            "activeModel": "m-old",
+            "profiles": [{
+                "id": "fault-prof",
+                "name": "故障钥匙串配置",
+                "preset": "custom",
+                "custom": {
+                    "protocol": "openai_chat_completions",
+                    "baseUrl": unused_url
+                },
+                "syncedModels": ["m-old"],
+                "customModels": []
+            }]
+        }))
+        .unwrap(),
+    )
+    .unwrap();
+    let fault_runtime = ChatRuntime::with_components(
+        fault_tmp.config_dir(),
+        Arc::new(KeychainCredentialStore::with_driver(
+            "zach-agent-t059-fault",
+            Arc::new(FaultDriver),
+        )),
+        no_proxy_client(),
+    )
+    .unwrap();
+    let fault_err = fault_runtime
+        .refresh_provider_models(RefreshProviderModelsInput {
+            profile_id: "fault-prof".into(),
+        })
+        .await
+        .expect_err("钥匙串读故障应返回 CREDENTIAL_ERROR");
+    assert_eq!(fault_err.code, IpcErrorCode::CredentialError);
+    assert!(
+        unused_reqs.lock().unwrap().is_empty(),
+        "钥匙串故障时不得发起上游 HTTP 请求"
+    );
+
+    // 4. 成功写回、保留 customModels、收敛 reasoningEfforts 与 activeModel 三种情形。
+    let (mock_url, mock_reqs) = spawn_raw_http_server(vec![
+        // 第 1 次刷新：激活且 activeModel == None -> 设为首个可用模型
+        RawMockReply {
+            raw_response: json_ok_http_response(
+                &json!({ "data": [{ "id": "deepseek-v4-pro" }, { "id": "deepseek-flash" }] })
+                    .to_string(),
+            ),
+            arrived: None,
+            gate: None,
+        },
+        // 第 2 次刷新：activeModel 仍在可用集合内（deepseek-flash）-> 保持不变；移除旧模型的 reasoningEfforts，保留 customModels 中的
+        RawMockReply {
+            raw_response: json_ok_http_response(
+                &json!({ "data": [{ "id": "deepseek-v5" }, { "id": "deepseek-flash" }] })
+                    .to_string(),
+            ),
+            arrived: None,
+            gate: None,
+        },
+        // 第 3 次刷新：activeModel 已不在可用集合内，新列表非空 -> 改为首个可用模型（deepseek-v6）
+        RawMockReply {
+            raw_response: json_ok_http_response(
+                &json!({ "data": [{ "id": "deepseek-v6" }] }).to_string(),
+            ),
+            arrived: None,
+            gate: None,
+        },
+        // 第 4 次刷新（无 customModels 的配置）：上游返回空列表 -> activeModel 收敛为 None
+        RawMockReply {
+            raw_response: json_ok_http_response(&json!({ "data": [] }).to_string()),
+            arrived: None,
+            gate: None,
+        },
+    ])
+    .await;
+
+    // 4a. 初始激活配置无模型（activeModel == None），但有 customModels? 先测试无模型空集合再添 customModels。
+    let initial_empty = runtime
+        .save_provider_profile(SaveProviderProfileInput {
+            id: "refresh-main".into(),
+            name: "刷新主配置".into(),
+            preset: ProviderPresetIdDto::Custom,
+            custom: Some(CustomConnectionDto {
+                protocol: ProtocolKindDto::OpenAiChatCompletions,
+                base_url: mock_url.clone(),
+                auth_mode: None,
+                include_usage: Some(true),
+            }),
+            max_output_tokens: None,
+            synced_models: vec![],
+            custom_models: vec![],
+            api_key: Some(SecretString::new("sk-refresh-key-1")),
+            clear_api_key: false,
+            activate: Some(true),
+            preferred_model: None,
+        })
+        .await
+        .unwrap();
+    assert_eq!(
+        initial_empty.active_profile_id.as_deref(),
+        Some("refresh-main")
+    );
+    assert_eq!(initial_empty.active_model, None);
+
+    // 第 1 次刷新：activeModel 由 None 变为首个模型 deepseek-v4-pro，且已原子落盘 providers.json。
+    let r1 = runtime
+        .refresh_provider_models(RefreshProviderModelsInput {
+            profile_id: "refresh-main".into(),
+        })
+        .await
+        .expect("第 1 次刷新应成功");
+    assert_eq!(r1.active_profile_id.as_deref(), Some("refresh-main"));
+    assert_eq!(r1.active_model.as_deref(), Some("deepseek-v4-pro"));
+    let p1 = r1.profiles.iter().find(|p| p.id == "refresh-main").unwrap();
+    assert_eq!(p1.synced_models, vec!["deepseek-v4-pro", "deepseek-flash"]);
+    assert!(p1.custom_models.is_empty());
+
+    let disk_after_r1: Value =
+        serde_json::from_str(&fs::read_to_string(tmp.providers_path()).unwrap()).unwrap();
+    assert_eq!(disk_after_r1["activeModel"], "deepseek-v4-pro");
+    let disk_p1 = disk_after_r1["profiles"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|p| p["id"] == "refresh-main")
+        .unwrap();
+    assert_eq!(
+        disk_p1["syncedModels"],
+        json!(["deepseek-v4-pro", "deepseek-flash"])
+    );
+
+    // 添加 customModels（含手动模型 manual-keep）并为三个模型设置 reasoningEfforts，且把 activeModel 切到 deepseek-flash。
+    runtime
+        .save_provider_profile(SaveProviderProfileInput {
+            id: "refresh-main".into(),
+            name: "刷新主配置".into(),
+            preset: ProviderPresetIdDto::Custom,
+            custom: Some(CustomConnectionDto {
+                protocol: ProtocolKindDto::OpenAiChatCompletions,
+                base_url: mock_url.clone(),
+                auth_mode: None,
+                include_usage: Some(true),
+            }),
+            max_output_tokens: None,
+            synced_models: vec!["deepseek-v4-pro".into(), "deepseek-flash".into()],
+            custom_models: vec!["manual-keep".into()],
+            api_key: None,
+            clear_api_key: false,
+            activate: Some(true),
+            preferred_model: Some("deepseek-flash".into()),
+        })
+        .await
+        .unwrap();
+    for (model, effort) in [
+        ("deepseek-v4-pro", ReasoningEffortDto::High),
+        ("deepseek-flash", ReasoningEffortDto::Low),
+        ("manual-keep", ReasoningEffortDto::XHigh),
+    ] {
+        runtime
+            .set_model_reasoning_effort(SetModelReasoningEffortInput {
+                profile_id: "refresh-main".into(),
+                model: model.into(),
+                effort: Some(effort),
+            })
+            .await
+            .unwrap();
+    }
+
+    // 第 2 次刷新：deepseek-v4-pro 消失，deepseek-v5 新增；activeModel 仍为 deepseek-flash（保持不变）；
+    // customModels（manual-keep）原样保留；reasoningEfforts 移除了 deepseek-v4-pro，保留了 deepseek-flash 与 manual-keep。
+    let r2 = runtime
+        .refresh_provider_models(RefreshProviderModelsInput {
+            profile_id: "refresh-main".into(),
+        })
+        .await
+        .expect("第 2 次刷新应成功");
+    assert_eq!(r2.active_model.as_deref(), Some("deepseek-flash"));
+    let p2 = r2.profiles.iter().find(|p| p.id == "refresh-main").unwrap();
+    assert_eq!(p2.synced_models, vec!["deepseek-v5", "deepseek-flash"]);
+    assert_eq!(p2.custom_models, vec!["manual-keep"]);
+    assert_eq!(
+        p2.reasoning_efforts,
+        BTreeMap::from([
+            ("deepseek-flash".to_owned(), ReasoningEffortDto::Low),
+            ("manual-keep".to_owned(), ReasoningEffortDto::XHigh),
+        ])
+    );
+
+    // 第 3 次刷新：deepseek-flash 不再返回，activeModel 顺延为首个可用模型 deepseek-v6；
+    // deepseek-flash 的 reasoningEffort 被移除，manual-keep 仍在 customModels 中故保留。
+    let r3 = runtime
+        .refresh_provider_models(RefreshProviderModelsInput {
+            profile_id: "refresh-main".into(),
+        })
+        .await
+        .expect("第 3 次刷新应成功");
+    assert_eq!(r3.active_model.as_deref(), Some("deepseek-v6"));
+    let p3 = r3.profiles.iter().find(|p| p.id == "refresh-main").unwrap();
+    assert_eq!(p3.synced_models, vec!["deepseek-v6"]);
+    assert_eq!(p3.custom_models, vec!["manual-keep"]);
+    assert_eq!(
+        p3.reasoning_efforts,
+        BTreeMap::from([("manual-keep".to_owned(), ReasoningEffortDto::XHigh)])
+    );
+
+    // 第 4 次刷新：清空 customModels 后上游返回空数组 -> activeModel 变为 None。
+    runtime
+        .save_provider_profile(SaveProviderProfileInput {
+            id: "refresh-main".into(),
+            name: "刷新主配置".into(),
+            preset: ProviderPresetIdDto::Custom,
+            custom: Some(CustomConnectionDto {
+                protocol: ProtocolKindDto::OpenAiChatCompletions,
+                base_url: mock_url,
+                auth_mode: None,
+                include_usage: Some(true),
+            }),
+            max_output_tokens: None,
+            synced_models: vec!["deepseek-v6".into()],
+            custom_models: vec![],
+            api_key: None,
+            clear_api_key: false,
+            activate: Some(true),
+            preferred_model: Some("deepseek-v6".into()),
+        })
+        .await
+        .unwrap();
+    let r4 = runtime
+        .refresh_provider_models(RefreshProviderModelsInput {
+            profile_id: "refresh-main".into(),
+        })
+        .await
+        .expect("第 4 次刷新返回空列表应成功收敛");
+    assert_eq!(r4.active_profile_id.as_deref(), Some("refresh-main"));
+    assert_eq!(r4.active_model, None);
+    let p4 = r4.profiles.iter().find(|p| p.id == "refresh-main").unwrap();
+    assert!(p4.synced_models.is_empty());
+
+    let reqs = mock_reqs.lock().unwrap();
+    assert_eq!(reqs.len(), 4);
+    assert_eq!(reqs[0].request_line, "GET /v1/models HTTP/1.1");
+    assert_eq!(
+        reqs[0].headers.get("authorization").map(String::as_str),
+        Some("Bearer sk-refresh-key-1")
+    );
+}
+
+#[tokio::test]
+async fn refresh_provider_models_concurrency_lock_freedom_conflict_and_error_redaction() {
+    let service = "zach-agent-t059-concurrency";
+    let tmp = TempDir::new("t059-concurrency");
+    let driver = Arc::new(MemoryDriver::default());
+    let runtime = Arc::new(
+        ChatRuntime::with_components(
+            tmp.config_dir(),
+            Arc::new(KeychainCredentialStore::with_driver(
+                service,
+                Arc::clone(&driver) as Arc<dyn KeychainDriver>,
+            )),
+            no_proxy_client(),
+        )
+        .unwrap(),
+    );
+
+    let arrived_nonblock = Arc::new(Notify::new());
+    let gate_nonblock = Arc::new(Notify::new());
+    let arrived_delete = Arc::new(Notify::new());
+    let gate_delete = Arc::new(Notify::new());
+    let arrived_change_url = Arc::new(Notify::new());
+    let gate_change_url = Arc::new(Notify::new());
+    let arrived_change_proto = Arc::new(Notify::new());
+    let gate_change_proto = Arc::new(Notify::new());
+
+    let (mock_url, _) = spawn_raw_http_server(vec![
+        // 1. 阻塞请求：用于验证挂起期间不阻塞 set_active_model
+        RawMockReply {
+            raw_response: json_ok_http_response(
+                &json!({ "data": [{ "id": "bg-fresh-model" }] }).to_string(),
+            ),
+            arrived: Some(Arc::clone(&arrived_nonblock)),
+            gate: Some(Arc::clone(&gate_nonblock)),
+        },
+        // 2. 阻塞请求：挂起期间配置被删除
+        RawMockReply {
+            raw_response: json_ok_http_response(
+                &json!({ "data": [{ "id": "stale-after-delete" }] }).to_string(),
+            ),
+            arrived: Some(Arc::clone(&arrived_delete)),
+            gate: Some(Arc::clone(&gate_delete)),
+        },
+        // 3. 阻塞请求：挂起期间 baseUrl 被修改
+        RawMockReply {
+            raw_response: json_ok_http_response(
+                &json!({ "data": [{ "id": "stale-after-url" }] }).to_string(),
+            ),
+            arrived: Some(Arc::clone(&arrived_change_url)),
+            gate: Some(Arc::clone(&gate_change_url)),
+        },
+        // 4. 阻塞请求：挂起期间 protocol 被修改
+        RawMockReply {
+            raw_response: json_ok_http_response(
+                &json!({ "data": [{ "id": "stale-after-proto" }] }).to_string(),
+            ),
+            arrived: Some(Arc::clone(&arrived_change_proto)),
+            gate: Some(Arc::clone(&gate_change_proto)),
+        },
+        // 5. 上游 401 返回含明文密钥的错误体 -> PROVIDER_ERROR 且脱敏、不写盘
+        RawMockReply {
+            raw_response: {
+                let err_body = json!({
+                    "error": {
+                        "code": "invalid_api_key",
+                        "message": "bad key sk-secret-leak-t059-9999999999999"
+                    }
+                })
+                .to_string();
+                format!(
+                    "HTTP/1.1 401 Unauthorized\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}",
+                    err_body.len(),
+                    err_body
+                )
+            },
+            arrived: None,
+            gate: None,
+        },
+        // 6. 上游响应超限（Content-Length > 2 MiB） -> PROVIDER_ERROR 且不写盘
+        RawMockReply {
+            raw_response: concat!(
+                "HTTP/1.1 200 OK\r\n",
+                "Content-Type: application/json\r\n",
+                "Content-Length: 3000000\r\n",
+                "Connection: close\r\n\r\n"
+            )
+            .to_owned(),
+            arrived: None,
+            gate: None,
+        },
+    ])
+    .await;
+
+    // 预置两个配置：p-bg（待刷新）与 p-other（供 set_active_model 并发切换）。
+    runtime
+        .save_provider_profile(SaveProviderProfileInput {
+            id: "p-bg".into(),
+            name: "后台刷新配置".into(),
+            preset: ProviderPresetIdDto::Custom,
+            custom: Some(CustomConnectionDto {
+                protocol: ProtocolKindDto::OpenAiChatCompletions,
+                base_url: mock_url.clone(),
+                auth_mode: None,
+                include_usage: Some(true),
+            }),
+            max_output_tokens: None,
+            synced_models: vec!["old-bg-model".into()],
+            custom_models: vec!["keep-bg-custom".into()],
+            api_key: Some(SecretString::new("sk-secret-leak-t059-9999999999999")),
+            clear_api_key: false,
+            activate: Some(true),
+            preferred_model: Some("old-bg-model".into()),
+        })
+        .await
+        .unwrap();
+    runtime
+        .save_provider_profile(SaveProviderProfileInput {
+            id: "p-other".into(),
+            name: "另一个配置".into(),
+            preset: ProviderPresetIdDto::Anthropic,
+            custom: None,
+            max_output_tokens: None,
+            synced_models: vec!["claude-sonnet-4-5".into()],
+            custom_models: vec![],
+            api_key: None,
+            clear_api_key: false,
+            activate: Some(false),
+            preferred_model: None,
+        })
+        .await
+        .unwrap();
+
+    // 1. 网络挂起期间并发调用 set_active_model 不被阻塞并立即完成；
+    //    随后刷新完成写回 p-bg 的 syncedModels，但保留已切走的激活配置 p-other。
+    let rt_clone = Arc::clone(&runtime);
+    let refresh_task = tokio::spawn(async move {
+        rt_clone
+            .refresh_provider_models(RefreshProviderModelsInput {
+                profile_id: "p-bg".into(),
+            })
+            .await
+    });
+    tokio::time::timeout(Duration::from_secs(2), arrived_nonblock.notified())
+        .await
+        .expect("刷新请求应迅速抵达本地 mock 服务器");
+
+    let switched = tokio::time::timeout(
+        Duration::from_secs(2),
+        runtime.set_active_model(SetActiveModelInput {
+            profile_id: "p-other".into(),
+            model: "claude-sonnet-4-5".into(),
+        }),
+    )
+    .await
+    .expect("refresh_provider_models 网络挂起期间不得阻塞 set_active_model")
+    .expect("set_active_model 应成功");
+    assert_eq!(switched.active_profile_id.as_deref(), Some("p-other"));
+    assert_eq!(switched.active_model.as_deref(), Some("claude-sonnet-4-5"));
+
+    gate_nonblock.notify_waiters();
+    let refreshed = refresh_task
+        .await
+        .expect("刷新后台任务不应 panic")
+        .expect("刷新应成功写回");
+    assert_eq!(refreshed.active_profile_id.as_deref(), Some("p-other"));
+    assert_eq!(refreshed.active_model.as_deref(), Some("claude-sonnet-4-5"));
+    let p_bg = refreshed.profiles.iter().find(|p| p.id == "p-bg").unwrap();
+    assert_eq!(p_bg.synced_models, vec!["bg-fresh-model"]);
+    assert_eq!(p_bg.custom_models, vec!["keep-bg-custom"]);
+
+    // 2. 挂起期间删除目标配置 -> 返回 INVALID_INPUT（固定文案）且 providers.json 不被回写。
+    runtime
+        .save_provider_profile(SaveProviderProfileInput {
+            id: "p-del".into(),
+            name: "待删配置".into(),
+            preset: ProviderPresetIdDto::Custom,
+            custom: Some(CustomConnectionDto {
+                protocol: ProtocolKindDto::OpenAiChatCompletions,
+                base_url: mock_url.clone(),
+                auth_mode: None,
+                include_usage: Some(true),
+            }),
+            max_output_tokens: None,
+            synced_models: vec!["m-del".into()],
+            custom_models: vec![],
+            api_key: Some(SecretString::new("sk-del-key")),
+            clear_api_key: false,
+            activate: Some(false),
+            preferred_model: None,
+        })
+        .await
+        .unwrap();
+
+    let rt_del = Arc::clone(&runtime);
+    let del_refresh_task = tokio::spawn(async move {
+        rt_del
+            .refresh_provider_models(RefreshProviderModelsInput {
+                profile_id: "p-del".into(),
+            })
+            .await
+    });
+    tokio::time::timeout(Duration::from_secs(2), arrived_delete.notified())
+        .await
+        .expect("删除冲突测试请求应抵达 mock");
+    runtime
+        .delete_provider_profile(DeleteProviderProfileInput {
+            profile_id: "p-del".into(),
+        })
+        .await
+        .unwrap();
+    let disk_after_delete = fs::read_to_string(tmp.providers_path()).unwrap();
+    gate_delete.notify_waiters();
+    let del_err = del_refresh_task
+        .await
+        .unwrap()
+        .expect_err("同步期间配置被删除必须拒绝写回");
+    assert_eq!(del_err.code, IpcErrorCode::InvalidInput);
+    assert_eq!(del_err.message, "连接配置在同步期间已变更，请重试");
+    assert_eq!(
+        fs::read_to_string(tmp.providers_path()).unwrap(),
+        disk_after_delete
+    );
+
+    // 3. 挂起期间修改 baseUrl（同源改路径） -> 返回 INVALID_INPUT 且 providers.json 不变。
+    let rt_url = Arc::clone(&runtime);
+    let url_refresh_task = tokio::spawn(async move {
+        rt_url
+            .refresh_provider_models(RefreshProviderModelsInput {
+                profile_id: "p-bg".into(),
+            })
+            .await
+    });
+    tokio::time::timeout(Duration::from_secs(2), arrived_change_url.notified())
+        .await
+        .expect("改路径冲突测试请求应抵达 mock");
+    runtime
+        .save_provider_profile(SaveProviderProfileInput {
+            id: "p-bg".into(),
+            name: "后台刷新配置".into(),
+            preset: ProviderPresetIdDto::Custom,
+            custom: Some(CustomConnectionDto {
+                protocol: ProtocolKindDto::OpenAiChatCompletions,
+                base_url: format!("{mock_url}/changed-path"),
+                auth_mode: None,
+                include_usage: Some(true),
+            }),
+            max_output_tokens: None,
+            synced_models: vec!["bg-fresh-model".into()],
+            custom_models: vec!["keep-bg-custom".into()],
+            api_key: None,
+            clear_api_key: false,
+            activate: Some(false),
+            preferred_model: None,
+        })
+        .await
+        .unwrap();
+    let disk_after_url_change = fs::read_to_string(tmp.providers_path()).unwrap();
+    gate_change_url.notify_waiters();
+    let url_err = url_refresh_task
+        .await
+        .unwrap()
+        .expect_err("同步期间 baseUrl 变更必须拒绝写回");
+    assert_eq!(url_err.code, IpcErrorCode::InvalidInput);
+    assert_eq!(url_err.message, "连接配置在同步期间已变更，请重试");
+    assert_eq!(
+        fs::read_to_string(tmp.providers_path()).unwrap(),
+        disk_after_url_change
+    );
+
+    // 4. 挂起期间修改 protocol（同源改协议） -> 返回 INVALID_INPUT 且 providers.json 不变。
+    let rt_proto = Arc::clone(&runtime);
+    let proto_refresh_task = tokio::spawn(async move {
+        rt_proto
+            .refresh_provider_models(RefreshProviderModelsInput {
+                profile_id: "p-bg".into(),
+            })
+            .await
+    });
+    tokio::time::timeout(Duration::from_secs(2), arrived_change_proto.notified())
+        .await
+        .expect("改协议冲突测试请求应抵达 mock");
+    runtime
+        .save_provider_profile(SaveProviderProfileInput {
+            id: "p-bg".into(),
+            name: "后台刷新配置".into(),
+            preset: ProviderPresetIdDto::Custom,
+            custom: Some(CustomConnectionDto {
+                protocol: ProtocolKindDto::OpenAiResponses,
+                base_url: format!("{mock_url}/changed-path"),
+                auth_mode: None,
+                include_usage: None,
+            }),
+            max_output_tokens: None,
+            synced_models: vec!["bg-fresh-model".into()],
+            custom_models: vec!["keep-bg-custom".into()],
+            api_key: None,
+            clear_api_key: false,
+            activate: Some(false),
+            preferred_model: None,
+        })
+        .await
+        .unwrap();
+    let disk_after_proto_change = fs::read_to_string(tmp.providers_path()).unwrap();
+    gate_change_proto.notify_waiters();
+    let proto_err = proto_refresh_task
+        .await
+        .unwrap()
+        .expect_err("同步期间 protocol 变更必须拒绝写回");
+    assert_eq!(proto_err.code, IpcErrorCode::InvalidInput);
+    assert_eq!(proto_err.message, "连接配置在同步期间已变更，请重试");
+    assert_eq!(
+        fs::read_to_string(tmp.providers_path()).unwrap(),
+        disk_after_proto_change
+    );
+
+    // 5. 上游 401 错误返回经 to_ipc_error 脱敏的 PROVIDER_ERROR，providers.json 不变。
+    let err_401 = runtime
+        .refresh_provider_models(RefreshProviderModelsInput {
+            profile_id: "p-bg".into(),
+        })
+        .await
+        .expect_err("上游 401 必须返回 PROVIDER_ERROR");
+    assert_eq!(err_401.code, IpcErrorCode::ProviderError);
+    assert!(
+        !err_401
+            .message
+            .contains("sk-secret-leak-t059-9999999999999"),
+        "上游错误消息不得泄露明文密钥：{}",
+        err_401.message
+    );
+    assert!(
+        err_401.message.contains("[REDACTED]"),
+        "上游错误消息中的密钥应被替换为 [REDACTED]：{}",
+        err_401.message
+    );
+    assert_eq!(
+        fs::read_to_string(tmp.providers_path()).unwrap(),
+        disk_after_proto_change
+    );
+
+    // 6. 上游响应体超限 -> PROVIDER_ERROR，providers.json 不变。
+    let err_oversize = runtime
+        .refresh_provider_models(RefreshProviderModelsInput {
+            profile_id: "p-bg".into(),
+        })
+        .await
+        .expect_err("上游响应体超限必须返回 PROVIDER_ERROR");
+    assert_eq!(err_oversize.code, IpcErrorCode::ProviderError);
+    assert_eq!(
+        fs::read_to_string(tmp.providers_path()).unwrap(),
+        disk_after_proto_change
+    );
+
+    // 7. 同步期间仅修改非四元组字段（如 name 与 customModels）：四元组未变，写回成功并保留挂起期间的新字段；
+    //    同时覆盖 Anthropic Bearer 认证路径的 refresh_provider_models。
+    let arrived_non_tuple = Arc::new(Notify::new());
+    let gate_non_tuple = Arc::new(Notify::new());
+    let (ant_url, ant_reqs) = spawn_raw_http_server(vec![RawMockReply {
+        raw_response: json_ok_http_response(
+            &json!({ "data": [{ "id": "claude-v5" }], "has_more": false }).to_string(),
+        ),
+        arrived: Some(Arc::clone(&arrived_non_tuple)),
+        gate: Some(Arc::clone(&gate_non_tuple)),
+    }])
+    .await;
+
+    runtime
+        .save_provider_profile(SaveProviderProfileInput {
+            id: "ant-refresh".into(),
+            name: "原名".into(),
+            preset: ProviderPresetIdDto::Custom,
+            custom: Some(CustomConnectionDto {
+                protocol: ProtocolKindDto::AnthropicMessages,
+                base_url: ant_url.clone(),
+                auth_mode: Some(AuthModeDto::Bearer),
+                include_usage: None,
+            }),
+            max_output_tokens: Some(4096),
+            synced_models: vec!["claude-old".into()],
+            custom_models: vec![],
+            api_key: Some(SecretString::new("sk-ant-bearer-refresh-1")),
+            clear_api_key: false,
+            activate: Some(false),
+            preferred_model: None,
+        })
+        .await
+        .unwrap();
+
+    let rt_non_tuple = Arc::clone(&runtime);
+    let ant_task = tokio::spawn(async move {
+        rt_non_tuple
+            .refresh_provider_models(RefreshProviderModelsInput {
+                profile_id: "ant-refresh".into(),
+            })
+            .await
+    });
+    tokio::time::timeout(Duration::from_secs(2), arrived_non_tuple.notified())
+        .await
+        .expect("Anthropic 刷新请求应迅速抵达 mock");
+
+    runtime
+        .save_provider_profile(SaveProviderProfileInput {
+            id: "ant-refresh".into(),
+            name: "同步期间改名".into(),
+            preset: ProviderPresetIdDto::Custom,
+            custom: Some(CustomConnectionDto {
+                protocol: ProtocolKindDto::AnthropicMessages,
+                base_url: ant_url,
+                auth_mode: Some(AuthModeDto::Bearer),
+                include_usage: None,
+            }),
+            max_output_tokens: Some(8192),
+            synced_models: vec!["claude-old".into()],
+            custom_models: vec!["claude-manual-added".into()],
+            api_key: None,
+            clear_api_key: false,
+            activate: Some(false),
+            preferred_model: None,
+        })
+        .await
+        .unwrap();
+
+    gate_non_tuple.notify_waiters();
+    let merged = ant_task
+        .await
+        .unwrap()
+        .expect("仅修改非四元组字段时刷新写回应成功并保留新字段");
+    let ant_prof = merged
+        .profiles
+        .iter()
+        .find(|p| p.id == "ant-refresh")
+        .unwrap();
+    assert_eq!(ant_prof.name, "同步期间改名");
+    assert_eq!(ant_prof.max_output_tokens, Some(8192));
+    assert_eq!(ant_prof.synced_models, vec!["claude-v5"]);
+    assert_eq!(ant_prof.custom_models, vec!["claude-manual-added"]);
+    assert_eq!(
+        ant_reqs.lock().unwrap()[0]
+            .headers
+            .get("authorization")
+            .map(String::as_str),
+        Some("Bearer sk-ant-bearer-refresh-1")
     );
 }

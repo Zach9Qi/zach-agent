@@ -611,6 +611,9 @@
   "syncProviderModelsResult": {
     "models": ["claude-sonnet-4-5", "claude-opus-4-1"]
   },
+  "refreshProviderModelsInput": {
+    "profileId": "ant-main"
+  },
   "securityPolicy": {
     "builtinDefaults": {
       "fileRead": "allow",

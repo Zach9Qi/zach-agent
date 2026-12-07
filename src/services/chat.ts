@@ -20,6 +20,7 @@ import type { IpcError, IpcErrorCode } from "@/types/ipc-common";
 import type { SaveSecurityPolicyInput, SecurityPolicyDto } from "@/types/ipc-policy";
 import type {
   DeleteProviderProfileInput,
+  RefreshProviderModelsInput,
   RuntimeStatusDto,
   SaveProviderProfileInput,
   SetActiveModelInput,
@@ -161,6 +162,19 @@ export async function syncProviderModels(
   }
   try {
     return await invoke<SyncProviderModelsResult>("sync_provider_models", { input });
+  } catch (error) {
+    throw normalizeIpcError(error);
+  }
+}
+
+export async function refreshProviderModels(
+  input: RefreshProviderModelsInput,
+): Promise<RuntimeStatusDto> {
+  if (!isTauriDesktop()) {
+    throw previewRuntimeUnavailableError("刷新远端模型列表");
+  }
+  try {
+    return await invoke<RuntimeStatusDto>("refresh_provider_models", { input });
   } catch (error) {
     throw normalizeIpcError(error);
   }

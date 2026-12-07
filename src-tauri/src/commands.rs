@@ -6,11 +6,11 @@ use tauri::{AppHandle, Manager, Runtime, State};
 
 use crate::dto::{
     CancelRunAck, CancelRunInput, ChatStreamEnvelope, DeleteProviderProfileInput, DeleteSessionAck,
-    IpcError, RenameSessionInput, ResolveApprovalAck, ResolveApprovalInput, RuntimeStatusDto,
-    SaveProviderProfileInput, SaveSecurityPolicyInput, SecurityPolicyDto, SendMessageInput,
-    SessionDetailDto, SessionIdInput, SessionSummaryDto, SetActiveModelInput, SetMaxStepsInput,
-    SetModelReasoningEffortInput, SetSessionWorkspaceInput, StartRunAck, SyncProviderModelsInput,
-    SyncProviderModelsResult,
+    IpcError, RefreshProviderModelsInput, RenameSessionInput, ResolveApprovalAck,
+    ResolveApprovalInput, RuntimeStatusDto, SaveProviderProfileInput, SaveSecurityPolicyInput,
+    SecurityPolicyDto, SendMessageInput, SessionDetailDto, SessionIdInput, SessionSummaryDto,
+    SetActiveModelInput, SetMaxStepsInput, SetModelReasoningEffortInput, SetSessionWorkspaceInput,
+    StartRunAck, SyncProviderModelsInput, SyncProviderModelsResult,
 };
 use crate::runtime::ChatRuntime;
 
@@ -95,6 +95,15 @@ pub async fn sync_provider_models(
     input: SyncProviderModelsInput,
 ) -> Result<SyncProviderModelsResult, IpcError> {
     state.sync_provider_models(input).await
+}
+
+/// 按已落盘连接配置刷新上游可用模型列表并原子写回 `syncedModels`（ADR-0021 第 5 节）。
+#[tauri::command]
+pub async fn refresh_provider_models(
+    state: State<'_, ChatRuntime>,
+    input: RefreshProviderModelsInput,
+) -> Result<RuntimeStatusDto, IpcError> {
+    state.refresh_provider_models(input).await
 }
 
 /// 读取当前持久化安全策略配置快照（含默认禁用路径基线与强制开启的高危基线状态）。

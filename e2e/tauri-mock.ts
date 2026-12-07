@@ -23,6 +23,7 @@ import type {
   ProviderPresetDto,
   ProviderProfileDto,
   ReasoningEffort,
+  RefreshProviderModelsInput,
   RuntimeStatusDto,
   SaveProviderProfileInput,
   SetActiveModelInput,
@@ -61,6 +62,11 @@ export interface MockResolveApprovalOutcome {
   reason?: string;
 }
 
+export type MockRefreshModelsOutcome =
+  | string[]
+  | IpcError
+  | { models?: string[]; error?: IpcError; delayMs?: number };
+
 export interface TauriMockHandlers {
   app_info?: CommandOutcome<AppInfo>;
   platform?: Platform;
@@ -68,6 +74,8 @@ export interface TauriMockHandlers {
   runtimeStatus?: Partial<RuntimeStatusDto>;
   securityPolicy?: Partial<SecurityPolicyDto>;
   syncModelsResponse?: string[] | IpcError;
+  refreshModelsResponse?: string[] | IpcError;
+  refreshModelsResponses?: MockRefreshModelsOutcome[];
   initialSessions?: SessionSummaryDto[];
   initialMessages?: Record<string, ChatMessageDto[]>;
   sendPlans?: MockSendPlan[];
@@ -120,7 +128,7 @@ interface TauriMockWindow extends Window {
   __ZACH_E2E_CONTROL__?: TauriMockControl;
 }
 
-// 在页面加载前注入 Tauri 2 内部 IPC 桥接替身（含 window.isTauri、Channel 回调表、18 项应用命令与 dialog:open 替身），
+// 在页面加载前注入 Tauri 2 内部 IPC 桥接替身（含 window.isTauri、Channel 回调表、19 项应用命令与 dialog:open 替身），
 // 让 @tauri-apps/api/core 与 @tauri-apps/plugin-dialog 走真实调用链，无需在产品源码里加入测试分支。
 export async function installTauriMock(page: Page, handlers: TauriMockHandlers = {}): Promise<void> {
   await page.addInitScript(
@@ -265,6 +273,9 @@ export async function installTauriMock(page: Page, handlers: TauriMockHandlers =
     }
 
     const sendPlans: MockSendPlan[] = [...(config.sendPlans ?? [])];
+    const refreshModelsQueue: MockRefreshModelsOutcome[] = [
+      ...(config.refreshModelsResponses ?? []),
+    ];
     const dialogPaths: Array<string | null> = [...(config.dialogPaths ?? [])];
     const invalidWorkspaces = new Set<string>(config.invalidWorkspaces ?? []);
     const resolveApprovalOutcomes: MockResolveApprovalOutcome[] = [
@@ -1025,6 +1036,133 @@ export async function installTauriMock(page: Page, handlers: TauriMockHandlers =
                 ? [...config.syncModelsResponse]
                 : ["claude-sonnet-4-5", "claude-opus-4-1"],
             });
+          }
+
+          case "refresh_provider_models": {
+            const input = args.input as RefreshProviderModelsInput | undefined;
+            if (!input || typeof input.profileId !== "string" || !input.profileId.trim()) {
+              return Promise.reject({
+                code: "INVALID_INPUT",
+                message: "profileId 不能为空",
+                retryable: false,
+              });
+            }
+            const saved = status.profiles.find((p) => p.id === input.profileId);
+            if (!saved) {
+              return Promise.reject({
+                code: "INVALID_INPUT",
+                message: `连接配置 \`${input.profileId}\` 不存在`,
+                retryable: false,
+              });
+            }
+            if (!saved.supportsModelListing) {
+              return Promise.reject({
+                code: "INVALID_INPUT",
+                message: "当前服务商预设不支持自动拉取模型列表",
+                retryable: false,
+              });
+            }
+            if (!saved.apiKeyConfigured) {
+              return Promise.reject({
+                code: "MISSING_API_KEY",
+                message: `连接配置 \`${saved.name}\` 尚未配置 API 密钥`,
+                retryable: false,
+              });
+            }
+
+            const snapshotPreset = saved.preset;
+            const snapshotProtocol = saved.protocol;
+            const snapshotBaseUrl = saved.baseUrl;
+            const nextOutcome: MockRefreshModelsOutcome =
+              refreshModelsQueue.shift() ??
+              config.refreshModelsResponse ??
+              ["claude-sonnet-4-5", "claude-opus-4-1"];
+
+            let refreshError: IpcError | undefined;
+            let refreshModels: string[] = ["claude-sonnet-4-5", "claude-opus-4-1"];
+            let delayMs = 0;
+            if (Array.isArray(nextOutcome)) {
+              refreshModels = [...nextOutcome];
+            } else if (
+              "code" in nextOutcome &&
+              "message" in nextOutcome &&
+              "retryable" in nextOutcome
+            ) {
+              refreshError = nextOutcome;
+            } else {
+              refreshError = nextOutcome.error;
+              if (nextOutcome.models !== undefined) {
+                refreshModels = [...nextOutcome.models];
+              }
+              delayMs = nextOutcome.delayMs ?? 0;
+            }
+
+            const finishRefresh = (): Promise<RuntimeStatusDto> => {
+              if (refreshError) {
+                return Promise.reject(refreshError);
+              }
+              const currentIdx = status.profiles.findIndex((p) => p.id === input.profileId);
+              const current = currentIdx >= 0 ? status.profiles[currentIdx] : undefined;
+              if (
+                !current ||
+                current.preset !== snapshotPreset ||
+                current.protocol !== snapshotProtocol ||
+                current.baseUrl !== snapshotBaseUrl
+              ) {
+                return Promise.reject({
+                  code: "INVALID_INPUT",
+                  message: "连接配置在同步期间已变更，请重试",
+                  retryable: false,
+                });
+              }
+
+              const dedupedSynced: string[] = [];
+              const seen = new Set<string>();
+              for (const rawModel of refreshModels) {
+                const normalized = rawModel.trim();
+                if (normalized && !seen.has(normalized)) {
+                  seen.add(normalized);
+                  dedupedSynced.push(normalized);
+                }
+              }
+              const available = [...dedupedSynced, ...current.customModels];
+              const availableSet = new Set(available);
+              const nextEfforts: Record<string, ReasoningEffort> = {};
+              for (const [model, effort] of Object.entries(current.reasoningEfforts)) {
+                if (availableSet.has(model) && current.supportedReasoningEfforts.includes(effort)) {
+                  nextEfforts[model] = effort;
+                }
+              }
+              const updatedProfile: ProviderProfileDto = {
+                ...current,
+                syncedModels: dedupedSynced,
+                reasoningEfforts: nextEfforts,
+              };
+              const nextProfiles = [...status.profiles];
+              nextProfiles[currentIdx] = updatedProfile;
+
+              let nextActiveModel = status.activeModel;
+              if (status.activeProfileId === current.id) {
+                if (!nextActiveModel || !availableSet.has(nextActiveModel)) {
+                  nextActiveModel = available[0] ?? null;
+                }
+              }
+              status = {
+                ...status,
+                profiles: nextProfiles,
+                activeModel: nextActiveModel,
+              };
+              return Promise.resolve(cloneStatus());
+            };
+
+            if (delayMs > 0) {
+              return new Promise<RuntimeStatusDto>((resolve, reject) => {
+                window.setTimeout(() => {
+                  finishRefresh().then(resolve, reject);
+                }, delayMs);
+              });
+            }
+            return finishRefresh();
           }
 
           case "set_session_workspace": {

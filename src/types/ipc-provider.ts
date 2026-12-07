@@ -114,3 +114,7 @@ export interface SyncProviderModelsInput {
 export interface SyncProviderModelsResult {
   models: string[];
 }
+
+export interface RefreshProviderModelsInput {
+  profileId: string;
+}

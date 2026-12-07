@@ -19,8 +19,9 @@ pub use policy::{
 pub use provider::{
     AuthModeDto, CustomConnectionDto, DeleteProviderProfileInput, ProtocolKindDto,
     ProviderPresetDto, ProviderPresetIdDto, ProviderProfileDto, ReasoningEffortDto,
-    RuntimeStatusDto, SaveProviderProfileInput, SetActiveModelInput, SetMaxStepsInput,
-    SetModelReasoningEffortInput, SyncProviderModelsInput, SyncProviderModelsResult,
+    RefreshProviderModelsInput, RuntimeStatusDto, SaveProviderProfileInput, SetActiveModelInput,
+    SetMaxStepsInput, SetModelReasoningEffortInput, SyncProviderModelsInput,
+    SyncProviderModelsResult,
 };
 pub use session::{
     CancelRunAck, CancelRunInput, ChatMessageDto, ChatMessageRoleDto, DeleteSessionAck,

@@ -11,6 +11,7 @@ fn main() {
             "set_model_reasoning_effort",
             "set_max_steps",
             "sync_provider_models",
+            "refresh_provider_models",
             "get_security_policy",
             "save_security_policy",
             "send_message",

@@ -8,6 +8,7 @@ import type {
 } from "@/types/ipc-chat";
 import type { SaveSecurityPolicyInput, SecurityPolicyDto } from "@/types/ipc-policy";
 import type {
+  RefreshProviderModelsInput,
   RuntimeStatusDto,
   SaveProviderProfileInput,
   SyncProviderModelsInput,
@@ -24,6 +25,7 @@ import {
   listSessions,
   normalizeIpcError,
   pickWorkspaceDirectory,
+  refreshProviderModels,
   renameSession,
   resolveApproval,
   saveProviderProfile,
@@ -140,6 +142,9 @@ describe("chat IPC 服务", () => {
       profileId: "ant-main",
       preset: "anthropic",
     };
+    const refreshInput: RefreshProviderModelsInput = {
+      profileId: "ant-main",
+    };
     const savePolicyInput: SaveSecurityPolicyInput = {
       builtinDefaults: {
         fileRead: "allow",
@@ -173,6 +178,9 @@ describe("chat IPC 服务", () => {
       code: "INTERNAL_ERROR",
     });
     await expect(syncProviderModels(syncInput)).rejects.toMatchObject({
+      code: "INTERNAL_ERROR",
+    });
+    await expect(refreshProviderModels(refreshInput)).rejects.toMatchObject({
       code: "INTERNAL_ERROR",
     });
     await expect(getSecurityPolicy()).rejects.toMatchObject({ code: "INTERNAL_ERROR" });
@@ -226,7 +234,13 @@ describe("chat IPC 服务", () => {
       .mockResolvedValueOnce(policy)
       .mockResolvedValueOnce({ accepted: true })
       .mockResolvedValueOnce(configuredStatus)
-      .mockResolvedValueOnce(configuredStatus);
+      .mockResolvedValueOnce(configuredStatus)
+      .mockResolvedValueOnce(configuredStatus)
+      .mockRejectedValueOnce({
+        code: "PROVIDER_ERROR",
+        message: "上游模型列表超时",
+        retryable: true,
+      });
 
     await expect(getRuntimeStatus()).resolves.toEqual(status);
     expect(mock.invoke).toHaveBeenNthCalledWith(1, "get_runtime_status", {}, undefined);
@@ -303,6 +317,20 @@ describe("chat IPC 服务", () => {
       { input: setMaxStepsInput },
       undefined,
     );
+
+    await expect(refreshProviderModels(refreshInput)).resolves.toEqual(configuredStatus);
+    expect(mock.invoke).toHaveBeenNthCalledWith(
+      11,
+      "refresh_provider_models",
+      { input: refreshInput },
+      undefined,
+    );
+
+    await expect(refreshProviderModels(refreshInput)).rejects.toEqual({
+      code: "PROVIDER_ERROR",
+      message: "上游模型列表超时",
+      retryable: true,
+    });
   });
 
   it("sendMessage 使用 { input, onEvent }、隔离过期 runId、并在 run_finished 后重置 onmessage 为空操作", async () => {
