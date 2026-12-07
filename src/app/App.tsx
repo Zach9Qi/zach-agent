@@ -2,6 +2,7 @@ import { lazy, Suspense, useEffect, useRef, useState } from "react";
 
 import { AppInfoPanel } from "@/features/app-info/AppInfoPanel";
 import { ChatWorkspace } from "@/features/chat/ChatWorkspace";
+import { SessionCacheIndicator } from "@/features/chat/SessionCacheIndicator";
 import { SettingsView } from "@/features/settings/SettingsView";
 import { Sidebar } from "@/features/window-chrome/Sidebar";
 import { TitleBar } from "@/features/window-chrome/TitleBar";
@@ -207,6 +208,7 @@ function WorkbenchShell() {
           isDesktop={isDesktop}
           sidebarCollapsed={sidebarCollapsed}
           onExpandSidebar={() => setSidebarCollapsed(false)}
+          trailing={<SessionCacheIndicator messages={chatSessions.currentMessages} />}
         />
         <main ref={chatContentRef} className="flex flex-1 flex-col">
           <ChatWorkspace

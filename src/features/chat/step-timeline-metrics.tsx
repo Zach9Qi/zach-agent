@@ -5,6 +5,7 @@ import { ArrowDown, ArrowUp } from "lucide-react";
 import { cn } from "@/lib/cn";
 import type { TimelineStep } from "@/types/ui-chat";
 
+import { formatCacheHitRate, formatCacheHitTitle, stepCacheStats, type CacheHitStats } from "./cache-stats";
 import {
   computeTokensPerSecond,
   formatCompactTokenCount,
@@ -82,6 +83,17 @@ export function TokenMicroGroup({
           <span className="font-medium text-fg">{formatCompactTokenCount(smoothedOutput)}</span>
         </span>
       )}
+    </span>
+  );
+}
+
+/** 单步缓存命中微分组（T-055）：弱灰标签 + 整数百分比，悬浮 title 给出精确缓存读写与上行。 */
+export function CacheMicroGroup({ stats }: { stats: CacheHitStats }) {
+  return (
+    <span data-metric-group="cache" title={formatCacheHitTitle(stats)} className={MICRO_GROUP_CLASS}>
+      <span className="text-fg-secondary">缓存</span>
+      {" "}
+      <span className="font-medium text-fg">{formatCacheHitRate(stats)}</span>
     </span>
   );
 }
@@ -250,6 +262,10 @@ export function UsageDetail({
       label: "缓存写",
       value: formatTokenCount(effectiveUsage.cacheCreationTokens),
     });
+  }
+  const cacheStats = stepCacheStats(step);
+  if (cacheStats) {
+    tokenFields.push({ key: "cacheHitRate", label: "缓存命中", value: formatCacheHitRate(cacheStats) });
   }
   if (effectiveUsage?.reasoningTokens !== undefined) {
     tokenFields.push({

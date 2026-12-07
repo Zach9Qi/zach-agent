@@ -1,0 +1,20 @@
+// 标题栏会话级缓存命中率指示（T-055）：只读文本，挂拖拽区不阻断窗口拖动；无可统计步骤时不渲染。
+
+import type { ChatMessage } from "@/types/ui-chat";
+
+import { formatCacheHitRate, formatCacheHitTitle, sessionCacheStats } from "./cache-stats";
+
+export function SessionCacheIndicator({ messages }: { messages: readonly Pick<ChatMessage, "steps">[] }) {
+  const stats = sessionCacheStats(messages);
+  if (!stats) return null;
+  return (
+    <span
+      data-session-cache
+      data-tauri-drag-region
+      title={formatCacheHitTitle(stats, { scope: "session" })}
+      className="shrink-0 text-meta text-fg-secondary tabular-nums"
+    >
+      缓存命中 <span className="font-medium text-fg">{formatCacheHitRate(stats)}</span>
+    </span>
+  );
+}
