@@ -95,7 +95,6 @@ export function SecurityPolicySection({
   const [baselineOpen, setBaselineOpen] = useState(false);
   const [saving, setSaving] = useState(false);
   const [saveError, setSaveError] = useState<IpcError | null>(null);
-  const [feedback, setFeedback] = useState<string | null>(null);
 
   const baselineDetailId = useId();
   const mountedRef = useRef(true);
@@ -141,7 +140,6 @@ export function SecurityPolicySection({
     latestDraftRef.current = nextInput;
     setOptimisticPolicy(nextInput);
     setSaveError(null);
-    setFeedback(null);
     pendingNextRef.current = nextInput;
 
     if (flushingRef.current) return;
@@ -163,7 +161,6 @@ export function SecurityPolicySection({
               latestDraftRef.current = null;
               setOptimisticPolicy(null);
               setSaveError(null);
-              setFeedback("已保存");
             }
           } catch (error) {
             if (!mountedRef.current) return;
@@ -172,7 +169,6 @@ export function SecurityPolicySection({
               setOptimisticPolicy(null);
               setRuleDraftTarget((prev) => (prev && prev.editingIndex !== null ? null : prev));
               setSaveError(normalizeIpcError(error));
-              setFeedback(null);
             }
           }
         }
@@ -217,7 +213,6 @@ export function SecurityPolicySection({
 
     setSaving(true);
     setSaveError(null);
-    setFeedback(null);
     try {
       await onSavePolicyRef.current(payload);
       if (!mountedRef.current) return;
@@ -227,7 +222,6 @@ export function SecurityPolicySection({
       latestDraftRef.current = null;
       setOptimisticPolicy(null);
       setRuleDraftTarget(null);
-      setFeedback("已保存");
     } catch (error) {
       throw normalizeIpcError(error);
     } finally {
@@ -317,24 +311,10 @@ export function SecurityPolicySection({
     matchSettingsQuery(searchQuery, SECURITY_DENIED_PATHS_KEYWORDS) ||
     deniedPatterns.some((pattern) => matchSettingsQuery(searchQuery, pattern));
 
-  const statusText = saving ? "保存中…" : feedback;
-  const statusOnBuiltin = builtinGroupHit;
-  const statusOnCustomRules = !builtinGroupHit && customRulesGroupHit;
-  const statusOnDeniedPaths = !builtinGroupHit && !customRulesGroupHit && deniedPathsGroupHit;
-
   return (
     <div className="space-y-6">
       {builtinGroupHit && (
-        <SettingsGroup
-          title="工具权限"
-          action={
-            statusOnBuiltin && statusText ? (
-              <span role="status" className="text-meta text-fg-secondary">
-                {statusText}
-              </span>
-            ) : undefined
-          }
-        >
+        <SettingsGroup title="工具权限">
           {!isDesktop && (
             <div className="px-4 py-3 text-ui text-fg-secondary" role="status">
               桌面应用中可用
@@ -409,23 +389,16 @@ export function SecurityPolicySection({
         <SettingsGroup
           title="自定义规则"
           action={
-            <div className="flex items-center gap-2">
-              {statusOnCustomRules && statusText && (
-                <span role="status" className="text-meta text-fg-secondary">
-                  {statusText}
-                </span>
-              )}
-              <Button
-                variant="plain"
-                size="sm"
-                className="px-2"
-                disabled={!policyReady || saving}
-                onClick={() => setRuleDraftTarget(createNewRuleDraft(customRules))}
-              >
-                <Plus size={13} strokeWidth={1.6} aria-hidden />
-                <span>添加规则</span>
-              </Button>
-            </div>
+            <Button
+              variant="plain"
+              size="sm"
+              className="px-2"
+              disabled={!policyReady || saving}
+              onClick={() => setRuleDraftTarget(createNewRuleDraft(customRules))}
+            >
+              <Plus size={13} strokeWidth={1.6} aria-hidden />
+              <span>添加规则</span>
+            </Button>
           }
         >
           {customRules.length === 0 ? (
@@ -497,7 +470,6 @@ export function SecurityPolicySection({
           patterns={deniedPatterns}
           defaultPatterns={defaultDeniedPatterns}
           disabled={!policyReady}
-          statusText={statusOnDeniedPaths ? statusText : null}
           onAddPattern={handleAddDeniedPattern}
           onRemovePattern={handleRemoveDeniedPattern}
           onResetPatterns={handleResetDeniedPatterns}

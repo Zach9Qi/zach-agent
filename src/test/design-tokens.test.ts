@@ -408,3 +408,15 @@ describe("T-062 局部主题预览作用域", () => {
     }
   });
 });
+
+describe("物理控件凹凸质感工具类", () => {
+  const css = stripComments(CSS);
+  const blocks = parseBlocks(CSS);
+
+  it("亮/暗主题均定义控件凹槽与滑块立体深度变量，并由语义 @utility 绑定", () => {
+    expect(blocks.light.has("--control-track-depth")).toBe(true);
+    expect(blocks.light.has("--control-thumb-depth")).toBe(true);
+    expect(blockBody(css, "@utility control-track-inset")).toContain("var(--control-track-depth)");
+    expect(blockBody(css, "@utility control-thumb-raised")).toContain("var(--control-thumb-depth)");
+  });
+});

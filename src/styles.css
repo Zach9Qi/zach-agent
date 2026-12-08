@@ -116,6 +116,8 @@
   --control-track: #EBEBEF;
   --control-active: #FFFFFF;
   --control-knob: #FFFFFF;
+  --control-track-depth: inset 0 1px 1.5px rgb(0 0 0 / 0.06);
+  --control-thumb-depth: 0 1px 2px rgb(0 0 0 / 0.12), 0 0.5px 1px rgb(0 0 0 / 0.08);
   --fg: #1D1D1F;
   --fg-secondary: #66666B;
   --fg-tertiary: #86868B;
@@ -157,6 +159,8 @@
     --control-track: #161618;
     --control-active: #303035;
     --control-knob: #F5F5F7;
+    --control-track-depth: inset 0 1px 2px rgb(0 0 0 / 0.42);
+    --control-thumb-depth: 0 1px 2px rgb(0 0 0 / 0.45), inset 0 0.5px 0 rgb(255 255 255 / 0.10);
     --fg: #F5F5F7;
     --fg-secondary: #98989D;
     --fg-tertiary: #6E6E73;
@@ -194,6 +198,8 @@
   --control-track: #161618;
   --control-active: #303035;
   --control-knob: #F5F5F7;
+  --control-track-depth: inset 0 1px 2px rgb(0 0 0 / 0.42);
+  --control-thumb-depth: 0 1px 2px rgb(0 0 0 / 0.45), inset 0 0.5px 0 rgb(255 255 255 / 0.10);
   --fg: #F5F5F7;
   --fg-secondary: #98989D;
   --fg-tertiary: #6E6E73;
@@ -273,6 +279,28 @@
     var(--surface-canvas) calc(100% - 40px),
     transparent
   );
+}
+
+/* 物理控件凹凸质感（SegmentedControl / Switch 专用，不归入悬浮阴影档位）。
+   走 --tw-shadow 管道，避免与 focus-visible:ring-accent 互相覆盖。 */
+@utility control-track-inset {
+  --tw-shadow: var(--control-track-depth);
+  box-shadow:
+    var(--tw-inset-shadow),
+    var(--tw-inset-ring-shadow),
+    var(--tw-ring-offset-shadow),
+    var(--tw-ring-shadow),
+    var(--tw-shadow);
+}
+
+@utility control-thumb-raised {
+  --tw-shadow: var(--control-thumb-depth);
+  box-shadow:
+    var(--tw-inset-shadow),
+    var(--tw-inset-ring-shadow),
+    var(--tw-ring-offset-shadow),
+    var(--tw-ring-shadow),
+    var(--tw-shadow);
 }
 
 /* 不放进 @layer：未分层规则优先于 Tailwind 工具类层，animate-breathe 才能被停掉。 */

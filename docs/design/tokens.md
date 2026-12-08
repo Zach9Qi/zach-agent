@@ -62,6 +62,8 @@ T-006 样板页与 T-065 双模式校准：亮色悬停取 `0.035`（原 0.045 �
 | `--control-track` | `bg-control-track` | `#EBEBEF` | `#161618` | `SegmentedControl` 凹槽与 `Switch` 关闭态轨道 |
 | `--control-active` | `bg-control-active` | `#FFFFFF` | `#303035` | `SegmentedControl` 抬升选中滑块 |
 | `--control-knob` | `bg-control-knob` | `#FFFFFF` | `#F5F5F7` | `Switch` 物理滑块圆点（亮暗均保持洁净亮白，不复用文字对比向的 `on-accent`） |
+| `--control-track-depth` | `.control-track-inset` | `inset 0 1px 1.5px rgb(0 0 0 / 0.06)` | `inset 0 1px 2px rgb(0 0 0 / 0.42)` | 物理控件凹槽微内凹深度（仅 `SegmentedControl` 与关闭态 `Switch` 轨道） |
+| `--control-thumb-depth` | `.control-thumb-raised` | `0 1px 2px rgb(0 0 0 / 0.12), 0 0.5px 1px rgb(0 0 0 / 0.08)` | `0 1px 2px rgb(0 0 0 / 0.45), inset 0 0.5px 0 rgb(255 255 255 / 0.10)` | 物理控件滑块轻微抬升立体感（仅 `SegmentedControl` 选中滑块与 `Switch` 圆点，不归入悬浮阴影档位） |
 
 ### 文本与墨色主动作（Foreground & Ink）
 

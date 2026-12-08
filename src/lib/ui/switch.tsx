@@ -46,13 +46,15 @@ export function Switch({
       <span
         aria-hidden
         className={cn(
-          "inline-flex h-5.5 w-10 shrink-0 items-center rounded-full border p-0.5 transition-colors duration-140 ease-apple",
-          checked ? "border-accent bg-accent" : "border-hairline bg-control-track",
+          "inline-flex h-5.5 w-10 shrink-0 items-center rounded-full border p-0.5 transition duration-140 ease-apple",
+          checked
+            ? "border-accent bg-accent"
+            : "border-hairline bg-control-track control-track-inset",
         )}
       >
         <span
           className={cn(
-            "size-4 rounded-full border border-hairline bg-control-knob transition-transform duration-140 ease-apple",
+            "size-4 rounded-full border border-hairline bg-control-knob control-thumb-raised transition-transform duration-140 ease-apple",
             checked ? "translate-x-4.5" : "translate-x-0",
           )}
         />

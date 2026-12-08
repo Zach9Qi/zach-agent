@@ -42,15 +42,16 @@ describe("Switch 二元开关原语", () => {
 
     const track = toggle.firstElementChild as HTMLElement;
     const knob = track.firstElementChild as HTMLElement;
-    expect(track).toHaveClass("bg-control-track");
-    expect(knob).toHaveClass("bg-control-knob", "translate-x-0");
+    expect(track).toHaveClass("bg-control-track", "control-track-inset");
+    expect(knob).toHaveClass("bg-control-knob", "control-thumb-raised", "translate-x-0");
     expect(knob).not.toHaveClass("bg-on-accent");
 
     await user.click(toggle);
     expect(onSpy).toHaveBeenCalledWith(true);
     expect(toggle).toHaveAttribute("aria-checked", "true");
     expect(track).toHaveClass("bg-accent");
-    expect(knob).toHaveClass("bg-control-knob", "translate-x-4.5");
+    expect(track).not.toHaveClass("control-track-inset");
+    expect(knob).toHaveClass("bg-control-knob", "control-thumb-raised", "translate-x-4.5");
     expect(knob).not.toHaveClass("bg-on-accent");
   });
 

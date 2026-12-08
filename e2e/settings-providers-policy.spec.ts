@@ -321,7 +321,13 @@ for (const scheme of ["light", "dark"] as const) {
         .getByRole("radiogroup", { name: "写入文件" })
         .getByRole("radio", { name: "询问" })
         .click();
-      await expect(page.getByRole("status").filter({ hasText: "已保存" })).toBeVisible();
+      await expect
+        .poll(
+          async () =>
+            (await readInvokedCalls(page)).filter((c) => c.cmd === "save_security_policy").length,
+        )
+        .toBeGreaterThanOrEqual(1);
+      await expect(page.getByText("已保存", { exact: true })).toHaveCount(0);
       await page
         .getByRole("radiogroup", { name: "编辑文件" })
         .getByRole("radio", { name: "拒绝" })
@@ -356,7 +362,13 @@ for (const scheme of ["light", "dark"] as const) {
       await expect(page.getByRole("list", { name: "禁止访问路径列表" })).toContainText(
         "**/*.secret",
       );
-      await expect(page.getByRole("status").filter({ hasText: "已保存" })).toBeVisible();
+      await expect
+        .poll(
+          async () =>
+            (await readInvokedCalls(page)).filter((c) => c.cmd === "save_security_policy").length,
+        )
+        .toBeGreaterThanOrEqual(4);
+      await expect(page.getByText("已保存", { exact: true })).toHaveCount(0);
       await settle(page);
       // 工具权限行 SegmentedControl 均为 32px 标准高。
       const securityMetrics = await assertSettingsControlWidths(page.getByRole("main"), {
