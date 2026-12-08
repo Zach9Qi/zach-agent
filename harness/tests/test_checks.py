@@ -197,6 +197,43 @@ class ArchTest(IsolatedGitTestCase):
         inner_inner_attr = "fn prod() {}\n" * 651 + "mod inner {\n    #![cfg(test)]\n    fn t() {}\n}\n"
         self.assertGreaterEqual(checks.rust_prod_lines(inner_inner_attr), 651)
 
+        # 函数参数、结构体字段与枚举变体上的 #[cfg(test)] 不得括号下溢或跨出外层界符吞掉后续生产代码
+        param_with_comma = (
+            "pub fn run(\n    a: i32,\n    #[cfg(test)] hook: Option<fn()>,\n) {\n"
+            + "    let _x = 1;\n" * 651
+            + "}\n"
+        )
+        self.assertGreaterEqual(checks.rust_prod_lines(param_with_comma), 651)
+
+        param_without_comma = (
+            "pub fn run(a: i32, #[cfg(test)] hook: Option<fn()>) {\n"
+            + "    let _x = 1;\n" * 651
+            + "}\n"
+        )
+        self.assertGreaterEqual(checks.rust_prod_lines(param_without_comma), 651)
+
+        struct_field_last = (
+            "pub struct S {\n    pub a: i32,\n    #[cfg(test)]\n    pub flag: bool\n}\n"
+            + "pub fn big() {\n"
+            + "    let _x = 1;\n" * 651
+            + "}\n"
+        )
+        self.assertGreaterEqual(checks.rust_prod_lines(struct_field_last), 651)
+
+        struct_field_mid = (
+            "pub struct Big {\n    #[cfg(test)]\n    pub map: std::collections::HashMap<String, Vec<i32>>,\n"
+            + "    pub f: i32,\n" * 651
+            + "}\n"
+        )
+        self.assertGreaterEqual(checks.rust_prod_lines(struct_field_mid), 651)
+
+        enum_variant = (
+            "pub enum E {\n    #[cfg(test)]\n    Mock { x: i32 },\n"
+            + "    Real,\n" * 651
+            + "}\n"
+        )
+        self.assertGreaterEqual(checks.rust_prod_lines(enum_variant), 651)
+
     def test_check_arch_enforces_limit_and_baseline_ratchet(self):
         with tempfile.TemporaryDirectory() as tmp:
             repo = Path(tmp)
@@ -268,6 +305,44 @@ class ArchTest(IsolatedGitTestCase):
                 errs_bad, _ = checks.check_arch(POLICY)
                 self.assertTrue(any("missing.rs" in e for e in errs_bad), errs_bad)
                 self.assertTrue(any("ok.rs" in e for e in errs_bad), errs_bad)
+
+                # allow_too_many_lines 棘轮：禁止未登记文件新增 allow、禁止文件级 #![allow]、允许注释与 #[cfg(test)] 内出现
+                baseline_file.write_text(
+                    json.dumps({
+                        "max_prod_lines": {},
+                        "allow_too_many_lines": {"crates/demo/src/legacy.rs": 1},
+                    }),
+                    encoding="utf-8",
+                )
+                legacy.write_text(
+                    "#[allow(clippy::too_many_lines)]\nfn old() {}\n"
+                    "// #[allow(clippy::too_many_lines)]\n"
+                    "#[cfg(test)]\nmod tests { #[allow(clippy::too_many_lines)] fn t() {} }\n",
+                    encoding="utf-8",
+                )
+                self.assertEqual(checks.check_arch(POLICY), ([], []))
+
+                # 未登记文件新增 #[allow(clippy::too_many_lines)] 或 #[cfg_attr(..., allow(clippy::pedantic))] 必须报错
+                ok_rs = repo / "crates" / "demo" / "src" / "ok.rs"
+                ok_rs.write_text("#[allow(clippy::too_many_lines)]\nfn sneak() {}\n", encoding="utf-8")
+                errs_allow, _ = checks.check_arch(POLICY)
+                self.assertTrue(any("ok.rs" in e and "too_many_lines" in e for e in errs_allow), errs_allow)
+
+                ok_rs.write_text("#[cfg_attr(not(test), allow(clippy::pedantic))]\nfn sneak() {}\n", encoding="utf-8")
+                errs_ped, _ = checks.check_arch(POLICY)
+                self.assertTrue(any("ok.rs" in e and "too_many_lines" in e for e in errs_ped), errs_ped)
+
+                # 文件级 #![allow(clippy::too_many_lines)] 即使在基线中也一律禁止
+                ok_rs.write_text("fn ok() {}\n", encoding="utf-8")
+                legacy.write_text("#![allow(clippy::too_many_lines)]\nfn old() {}\n", encoding="utf-8")
+                errs_inner, _ = checks.check_arch(POLICY)
+                self.assertTrue(any("legacy.rs" in e and "#![allow" in e for e in errs_inner), errs_inner)
+
+                # 存量清零后通过并提醒移除基线
+                legacy.write_text("fn refactored() {}\n", encoding="utf-8")
+                errs_clear, warns_clear = checks.check_arch(POLICY)
+                self.assertEqual(errs_clear, [])
+                self.assertTrue(any("legacy.rs" in w and "移除" in w for w in warns_clear), warns_clear)
 
     def test_repo_arch_and_clippy_too_many_lines_config_pass(self):
         clippy_cfg = read("clippy.toml")

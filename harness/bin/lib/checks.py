@@ -291,8 +291,83 @@ def _skip_balanced_brackets(s: str, start: int) -> int | None:
     return None
 
 
-def rust_prod_lines(src: str) -> int:
-    """统计 Rust 文件的生产行数：仅屏蔽紧随 `#[cfg(test)]` 的单个语法项，不截断后续生产代码。"""
+_RUST_ITEM_KEYWORDS = frozenset({
+    "mod", "fn", "struct", "enum", "trait", "impl", "type",
+    "const", "static", "use", "union", "extern", "async",
+    "unsafe", "default", "macro_rules",
+})
+_ALLOW_TOO_MANY_LINES_RE = re.compile(
+    r"(?:^|[,(])(?:allow|expect)\([^)]*(?:\btoo_many_lines\b|clippy::pedantic\b|\bwarnings\b)"
+)
+
+
+def _starts_rust_item(stripped: str, pos: int) -> bool:
+    """判断 #[cfg(test)] 后的节点是否为顶层/模块/impl 级语法项（而非函数参数、结构体字段、枚举变体或分支）。"""
+    n = len(stripped)
+    while pos < n and stripped[pos].isspace():
+        pos += 1
+    if stripped.startswith("pub", pos) and (
+        pos + 3 == n or not (stripped[pos + 3].isalnum() or stripped[pos + 3] == "_")
+    ):
+        nxt = pos + 3
+        while nxt < n and stripped[nxt].isspace():
+            nxt += 1
+        if nxt < n and stripped[nxt] == "(":
+            depth = 0
+            while nxt < n:
+                if stripped[nxt] == "(":
+                    depth += 1
+                elif stripped[nxt] == ")":
+                    depth -= 1
+                    if depth == 0:
+                        nxt += 1
+                        break
+                nxt += 1
+            while nxt < n and stripped[nxt].isspace():
+                nxt += 1
+        pos = nxt
+    end = pos
+    while end < n and (stripped[end].isalnum() or stripped[end] == "_"):
+        end += 1
+    kw = stripped[pos:end]
+    if kw not in _RUST_ITEM_KEYWORDS:
+        return False
+    after = end
+    while after < n and stripped[after].isspace():
+        after += 1
+    return after >= n or stripped[after] != ":"
+
+
+def _scan_too_many_lines_allows(masked_prod: str) -> tuple[int, int]:
+    """返回 (外层属性豁免数, 文件/模块级 #![...] 豁免数)。输入须已剥离注释、字符串与 #[cfg(test)]。"""
+    outer = 0
+    inner = 0
+    n = len(masked_prod)
+    i = 0
+    while i + 1 < n:
+        if masked_prod[i] == "#":
+            is_inner = i + 2 < n and masked_prod[i + 1] == "!" and masked_prod[i + 2] == "["
+            is_outer = masked_prod[i + 1] == "["
+            if is_inner or is_outer:
+                bstart = i + 2 if is_inner else i + 1
+                end = _skip_balanced_brackets(masked_prod, bstart)
+                if end is None:
+                    break
+                compact = "".join(masked_prod[bstart + 1:end - 1].split())
+                hits = len(_ALLOW_TOO_MANY_LINES_RE.findall(compact))
+                if hits:
+                    if is_inner:
+                        inner += hits
+                    else:
+                        outer += hits
+                i = end
+                continue
+        i += 1
+    return outer, inner
+
+
+def rust_prod_code(src: str) -> tuple[int, str]:
+    """返回 Rust 源码的 (生产行数, 剥离注释/字符串并屏蔽 #[cfg(test)] 后的生产源码)。"""
     norm = src.replace("\r\n", "\n").replace("\r", "\n")
     stripped = _strip_rust_code(norm)
     chars = list(stripped)
@@ -314,7 +389,7 @@ def rust_prod_lines(src: str) -> int:
             if end is None:
                 break
             if brace_depth == 0 and "".join(stripped[i + 3:end - 1].split()) == "cfg(test)":
-                return 0
+                return 0, ""
             i = end
             continue
         if chars[i] == "#" and chars[i + 1] == "[":
@@ -333,27 +408,52 @@ def rust_prod_lines(src: str) -> int:
                             pos = nxt
                             continue
                     break
-                paren = bracket = brace = 0
+                is_item = _starts_rust_item(stripped, pos)
+                paren = bracket = brace = angle = 0
                 seen_brace = False
                 while pos < n:
                     c = chars[pos]
                     if c == "(":
                         paren += 1
                     elif c == ")":
-                        paren -= 1
+                        if not seen_brace and paren == 0 and bracket == 0:
+                            break
+                        if paren > 0:
+                            paren -= 1
                     elif c == "[":
                         bracket += 1
                     elif c == "]":
-                        bracket -= 1
+                        if not seen_brace and paren == 0 and bracket == 0:
+                            break
+                        if bracket > 0:
+                            bracket -= 1
                     elif c == "{" and ((paren == 0 and bracket == 0) or seen_brace):
                         brace += 1
                         seen_brace = True
-                    elif c == "}" and seen_brace:
-                        brace -= 1
-                        pos += 1
-                        if brace <= 0:
+                    elif c == "}":
+                        if seen_brace:
+                            brace -= 1
+                            pos += 1
+                            if brace <= 0:
+                                break
+                            continue
+                        if paren == 0 and bracket == 0:
                             break
-                        continue
+                    elif not is_item and not seen_brace and paren == 0 and bracket == 0:
+                        if c == "<":
+                            angle += 1
+                        elif c == ">":
+                            prev = chars[pos - 1] if pos > 0 else ""
+                            if prev == "=":
+                                angle = 0
+                            elif prev != "-" and angle > 0:
+                                angle -= 1
+                        elif c == "," and angle == 0:
+                            pos += 1
+                            break
+                        elif c == ";" and angle == 0:
+                            pos += 1
+                            break
                     elif c == ";" and not seen_brace and paren == 0 and bracket == 0:
                         pos += 1
                         break
@@ -368,21 +468,27 @@ def rust_prod_lines(src: str) -> int:
             continue
         i += 1
 
+    masked = "".join(chars)
     raw_lines = _split_lf(norm)
-    masked_lines = _split_lf("".join(chars))
+    masked_lines = _split_lf(masked)
     offset = 0
     cfg_lines = 0
-    for idx, line in enumerate(masked_lines):
+    for line in masked_lines:
         ls = offset
         le = offset + len(line) + 1
         offset = le
         if not line.strip() and any(s < le and e > ls for s, e in spans):
             cfg_lines += 1
-    return max(0, len(raw_lines) - cfg_lines)
+    return max(0, len(raw_lines) - cfg_lines), masked
+
+
+def rust_prod_lines(src: str) -> int:
+    """统计 Rust 文件的生产行数：仅屏蔽紧随 `#[cfg(test)]` 的单个语法节点，不截断后续生产代码。"""
+    return rust_prod_code(src)[0]
 
 
 def check_arch(policy: dict) -> tuple[list[str], list[str]]:
-    """G-04 生产文件行数棘轮检查：新文件硬上限 650 行，存量超标文件按基线只减不增。"""
+    """G-04/G-05 架构棘轮检查：新文件硬上限 650 行，存量超标文件与 too_many_lines 豁免只减不增。"""
     cfg = policy.get("arch") or {}
     if not cfg:
         return [], []
@@ -394,6 +500,7 @@ def check_arch(policy: dict) -> tuple[list[str], list[str]]:
     errors: list[str] = []
     warns: list[str] = []
     baseline: dict[str, int] = {}
+    allow_baseline: dict[str, int] = {}
     if baseline_rel:
         bpath = core.ROOT / baseline_rel
         if bpath.exists():
@@ -402,13 +509,24 @@ def check_arch(policy: dict) -> tuple[list[str], list[str]]:
                 return [f"{baseline_rel}: 格式错误，须包含 max_prod_lines 对象。"], []
             for p, v in raw["max_prod_lines"].items():
                 if not isinstance(v, int) or isinstance(v, bool):
-                    errors.append(f"{baseline_rel}: {p} 的上限必须是整数。")
+                    errors.append(f"{baseline_rel}: max_prod_lines[{p}] 必须是整数。")
                 elif v <= max_lines:
                     errors.append(f"{baseline_rel}: {p} 基线上限 {v} 不大于默认上限 {max_lines}，无需登记请移除。")
                 else:
                     baseline[p] = v
+            raw_allows = raw.get("allow_too_many_lines", {})
+            if not isinstance(raw_allows, dict):
+                return [f"{baseline_rel}: allow_too_many_lines 必须是对象。"], []
+            for p, v in raw_allows.items():
+                if not isinstance(v, int) or isinstance(v, bool):
+                    errors.append(f"{baseline_rel}: allow_too_many_lines[{p}] 必须是整数。")
+                elif v <= 0:
+                    errors.append(f"{baseline_rel}: {p} 的 allow_too_many_lines 基线 {v} ≤ 0，无需登记请移除。")
+                else:
+                    allow_baseline[p] = v
 
     seen: set[str] = set()
+    seen_rs: set[str] = set()
     for p in core.all_files():
         if not core.match_any(p, globs) or core.match_any(p, exclude):
             continue
@@ -420,7 +538,31 @@ def check_arch(policy: dict) -> tuple[list[str], list[str]]:
             text = f.read_text(encoding="utf-8")
         except (OSError, UnicodeDecodeError):
             continue
-        lines = rust_prod_lines(text) if p.endswith(".rs") else len(_split_lf(text.replace("\r\n", "\n").replace("\r", "\n")))
+        if p.endswith(".rs"):
+            seen_rs.add(p)
+            lines, masked_prod = rust_prod_code(text)
+            outer_allows, inner_allows = _scan_too_many_lines_allows(masked_prod)
+            if inner_allows > 0:
+                errors.append(
+                    f"{p}: 禁止使用文件/模块级 `#![allow(...)]` 绕过 clippy::too_many_lines 门禁。"
+                )
+            allow_limit = allow_baseline.get(p, 0)
+            if outer_allows > allow_limit:
+                errors.append(
+                    f"{p}: 生产代码存在 {outer_allows} 处 clippy::too_many_lines 豁免"
+                    f"（基线上限 {allow_limit}）。请拆小函数，禁止新增 allow 绕过门禁。"
+                )
+            elif p in allow_baseline and outer_allows == 0:
+                warns.append(
+                    f"{p}: clippy::too_many_lines 豁免已清零，请从 {baseline_rel} 的 allow_too_many_lines 移除该条目。"
+                )
+            elif p in allow_baseline and outer_allows < allow_limit:
+                warns.append(
+                    f"{p}: clippy::too_many_lines 豁免已降至 {outer_allows} 处（低于基线 {allow_limit}），"
+                    f"建议同步收紧 {baseline_rel}。"
+                )
+        else:
+            lines = len(_split_lf(text.replace("\r\n", "\n").replace("\r", "\n")))
         if p in baseline:
             limit = baseline[p]
             if lines > limit:
@@ -436,7 +578,10 @@ def check_arch(policy: dict) -> tuple[list[str], list[str]]:
 
     for p in sorted(baseline):
         if p not in seen:
-            errors.append(f"{baseline_rel}: {p} 已不存在或不在扫描范围内，请删除失效基线条目。")
+            errors.append(f"{baseline_rel}: max_prod_lines 中 {p} 已不存在或不在扫描范围内，请删除失效基线条目。")
+    for p in sorted(allow_baseline):
+        if p not in seen_rs:
+            errors.append(f"{baseline_rel}: allow_too_many_lines 中 {p} 已不存在或不在扫描范围内，请删除失效基线条目。")
 
     return errors, warns
 

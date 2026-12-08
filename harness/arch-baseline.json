@@ -9,5 +9,10 @@
     "crates/workspace-sandbox/src/path.rs": 883,
     "src-tauri/src/approval.rs": 788,
     "src/features/settings/ProviderProfileDialog.tsx": 680
+  },
+  "allow_too_many_lines": {
+    "crates/command-guard/src/lexer.rs": 1,
+    "crates/command-guard/src/unwrap.rs": 1,
+    "crates/provider-openai-responses/src/sse/mod.rs": 1
   }
 }
