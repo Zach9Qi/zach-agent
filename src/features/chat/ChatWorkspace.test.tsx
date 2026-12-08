@@ -1051,12 +1051,31 @@ describe("ChatWorkspace 键盘交互、流式状态与安全渲染", () => {
       "true",
     );
 
-    // 3. 切到置顶“收藏”与下方“最近使用”标签，验证展示收藏模型与最近使用顺序并附服务商名。
+    // 3. 切到置顶“收藏”与下方“最近使用”标签，验证展示收藏模型、筛选期取消最后一个收藏自动清空局部搜索且不显示 0/0。
     await user.click(within(nav).getByRole("button", { name: /^收藏/ }));
     expect(within(dialog).getByRole("button", { name: /claude-opus-4-1.*Anthropic 官方/ })).toBeVisible();
-    expect(within(dialog).getByRole("searchbox", { name: "搜索当前列表模型" })).toHaveValue("");
+    const favLocalSearch = within(dialog).getByRole("searchbox", { name: "搜索当前列表模型" });
+    expect(favLocalSearch).toHaveValue("");
+    await user.type(favLocalSearch, "opus");
+    expect(within(dialog).getByText("1/1")).toBeVisible();
+    await user.click(within(dialog).getByRole("button", { name: "取消收藏 claude-opus-4-1" }));
+    expect(within(dialog).getByText("暂无收藏模型")).toBeVisible();
+    expect(favLocalSearch).toBeDisabled();
+    expect(favLocalSearch).toHaveValue("");
+    expect(within(dialog).queryByText("0/0")).toBeNull();
+    // 经全局搜索重新收藏另一模型并清空全局搜索后，收藏标签不被残留筛选词过滤。
+    await user.click(globalSearch);
+    await user.type(globalSearch, "deepseek");
+    await user.click(within(dialog).getByRole("button", { name: "收藏 deepseek-chat" }));
+    await user.clear(globalSearch);
+    expect(within(dialog).getByRole("button", { name: /deepseek-chat.*OpenAI Chat 网关/ })).toBeVisible();
 
-    await user.click(within(nav).getByRole("button", { name: /^最近使用/ }));
+    await user.click(
+      within(within(dialog).getByRole("navigation", { name: "模型分类与服务商" })).getByRole(
+        "button",
+        { name: /^最近使用/ },
+      ),
+    );
     const recentButtons = within(dialog)
       .getAllByRole("button")
       .filter((btn) => /deepseek-chat|claude-sonnet-4-5/.test(btn.textContent ?? ""));

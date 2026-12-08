@@ -311,10 +311,16 @@ export function ModelSwitcher({
     if (!isDesktop || busy || !onSetModelFavorite) return;
     const rowKey = modelRefKey(profile.id, model);
     const nextFavorite = !resolveDisplayedFavorite(rowKey);
+    const clearsFavoritesTab =
+      !nextFavorite && effectiveTab === FAVORITES_TAB && favoriteEntries.length <= 1;
     setPendingFavorite({ rowKey, favorite: nextFavorite });
     setError(null);
     try {
       await onSetModelFavorite(profile.id, model, nextFavorite);
+      if (clearsFavoritesTab) {
+        setLocalQuery("");
+        setExpandedRowKey(null);
+      }
     } catch (err) {
       setError(normalizeIpcError(err));
     } finally {
@@ -470,7 +476,7 @@ export function ModelSwitcher({
                     <div className="flex shrink-0 items-center gap-2 border-b border-hairline px-2.5 py-2">
                       <SearchField
                         inputRef={localSearchRef}
-                        value={localQuery}
+                        value={rightPaneData.totalCount === 0 ? "" : localQuery}
                         onValueChange={handleLocalSearchChange}
                         aria-label="搜索当前列表模型"
                         clearLabel="清空当前列表搜索"
@@ -483,7 +489,7 @@ export function ModelSwitcher({
                       {selectedProvider && !selectedProvider.apiKeyConfigured && (
                         <span className="shrink-0 text-meta text-warning">未配密钥</span>
                       )}
-                      {isLocalSearching && (
+                      {isLocalSearching && rightPaneData.totalCount > 0 && (
                         <span className="shrink-0 text-meta text-fg-secondary tabular-nums">
                           {rightPaneData.entries.length}/{rightPaneData.totalCount}
                         </span>

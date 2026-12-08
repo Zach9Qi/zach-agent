@@ -1247,4 +1247,123 @@ mod tests {
 
         let _ = fs::remove_dir_all(&dir);
     }
+
+    #[test]
+    fn sanitizes_and_converges_dirty_favorite_and_recent_model_refs_without_fallback() {
+        let dir = std::env::temp_dir().join(format!(
+            "zach-agent-config-dirty-refs-{}",
+            std::process::id()
+        ));
+        let path = dir.join("providers.json");
+        let _ = fs::remove_dir_all(&dir);
+        fs::create_dir_all(&dir).unwrap();
+
+        let models: Vec<String> = (1..=25).map(|i| format!("m-{i:02}")).collect();
+        let profile = ProviderProfileConfig {
+            id: "p1".into(),
+            name: "测试服务商".into(),
+            preset: ProviderPresetIdDto::Openai,
+            custom: None,
+            max_output_tokens: None,
+            synced_models: models.clone(),
+            custom_models: vec!["custom-1".into()],
+            reasoning_efforts: BTreeMap::new(),
+        };
+
+        // 1. 直接验证 converge_model_refs 的悬空剪除、保序去重与上限截断分支。
+        let mut raw_refs = vec![
+            ModelRefConfig {
+                profile_id: "ghost-profile".into(),
+                model: "m-01".into(),
+            },
+            ModelRefConfig {
+                profile_id: "p1".into(),
+                model: "m-01".into(),
+            },
+            ModelRefConfig {
+                profile_id: "p1".into(),
+                model: "m-01".into(),
+            },
+            ModelRefConfig {
+                profile_id: "p1".into(),
+                model: "removed-model".into(),
+            },
+        ];
+        for model in &models[1..] {
+            raw_refs.push(ModelRefConfig {
+                profile_id: "p1".into(),
+                model: model.clone(),
+            });
+        }
+        let converged_unlimited =
+            converge_model_refs(std::slice::from_ref(&profile), &raw_refs, None);
+        assert_eq!(converged_unlimited.len(), 25);
+        assert_eq!(converged_unlimited[0].model, "m-01");
+        assert_eq!(converged_unlimited[1].model, "m-02");
+
+        let converged_capped = converge_model_refs(&[profile], &raw_refs, Some(MAX_RECENT_MODELS));
+        assert_eq!(converged_capped.len(), MAX_RECENT_MODELS);
+        assert_eq!(converged_capped[0].model, "m-01");
+        assert_eq!(converged_capped[MAX_RECENT_MODELS - 1].model, "m-20");
+
+        // 2. 磁盘 providers.json 含悬空/重复/超限 favoriteModels 与 recentModels 时加载期自动收敛且不触发整文件回退。
+        let mut recent_json: Vec<serde_json::Value> = vec![
+            serde_json::json!({ "profileId": "deleted-prof", "model": "m-01" }),
+            serde_json::json!({ "profileId": "p1", "model": "custom-1" }),
+            serde_json::json!({ "profileId": "p1", "model": "custom-1" }),
+            serde_json::json!({ "profileId": "p1", "model": "ghost-model" }),
+        ];
+        for model in &models {
+            recent_json.push(serde_json::json!({ "profileId": "p1", "model": model }));
+        }
+        fs::write(
+            &path,
+            serde_json::to_string_pretty(&serde_json::json!({
+                "activeProfileId": "p1",
+                "activeModel": "m-01",
+                "favoriteModels": [
+                    { "profileId": "deleted-prof", "model": "m-01" },
+                    { "profileId": "p1", "model": "custom-1" },
+                    { "profileId": "p1", "model": "custom-1" },
+                    { "profileId": "p1", "model": "ghost-model" },
+                    { "profileId": "p1", "model": "m-02" }
+                ],
+                "recentModels": recent_json,
+                "profiles": [
+                    {
+                        "id": "p1",
+                        "name": "测试服务商",
+                        "preset": "openai",
+                        "syncedModels": models,
+                        "customModels": ["custom-1"]
+                    }
+                ]
+            }))
+            .unwrap(),
+        )
+        .unwrap();
+
+        let loaded = load_provider_store_or_default(&path);
+        assert_eq!(loaded.profiles.len(), 1);
+        assert_eq!(loaded.active_profile_id.as_deref(), Some("p1"));
+        assert_eq!(
+            loaded.favorite_models,
+            vec![
+                ModelRefConfig {
+                    profile_id: "p1".into(),
+                    model: "custom-1".into(),
+                },
+                ModelRefConfig {
+                    profile_id: "p1".into(),
+                    model: "m-02".into(),
+                },
+            ]
+        );
+        assert_eq!(loaded.recent_models.len(), MAX_RECENT_MODELS);
+        assert_eq!(loaded.recent_models[0].model, "custom-1");
+        assert_eq!(loaded.recent_models[1].model, "m-01");
+        assert_eq!(loaded.recent_models[MAX_RECENT_MODELS - 1].model, "m-19");
+
+        let _ = fs::remove_dir_all(&dir);
+    }
 }

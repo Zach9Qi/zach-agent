@@ -3709,9 +3709,33 @@ async fn refresh_provider_models_writes_back_converges_and_validates_preconditio
             .await
             .unwrap();
     }
+    for model in ["deepseek-v4-pro", "manual-keep"] {
+        runtime
+            .set_model_favorite(SetModelFavoriteInput {
+                profile_id: "refresh-main".into(),
+                model: model.into(),
+                favorite: true,
+            })
+            .await
+            .unwrap();
+    }
+    runtime
+        .set_active_model(SetActiveModelInput {
+            profile_id: "refresh-main".into(),
+            model: "deepseek-v4-pro".into(),
+        })
+        .await
+        .unwrap();
+    runtime
+        .set_active_model(SetActiveModelInput {
+            profile_id: "refresh-main".into(),
+            model: "deepseek-flash".into(),
+        })
+        .await
+        .unwrap();
 
     // 第 2 次刷新：deepseek-v4-pro 消失，deepseek-v5 新增；activeModel 仍为 deepseek-flash（保持不变）；
-    // customModels（manual-keep）原样保留；reasoningEfforts 移除了 deepseek-v4-pro，保留了 deepseek-flash 与 manual-keep。
+    // customModels（manual-keep）原样保留；reasoningEfforts、favoriteModels 与 recentModels 同步剪除 deepseek-v4-pro。
     let r2 = runtime
         .refresh_provider_models(RefreshProviderModelsInput {
             profile_id: "refresh-main".into(),
@@ -3719,6 +3743,26 @@ async fn refresh_provider_models_writes_back_converges_and_validates_preconditio
         .await
         .expect("第 2 次刷新应成功");
     assert_eq!(r2.active_model.as_deref(), Some("deepseek-flash"));
+    assert_eq!(
+        r2.favorite_models,
+        vec![ModelRefDto {
+            profile_id: "refresh-main".into(),
+            model: "manual-keep".into(),
+        }]
+    );
+    assert_eq!(
+        r2.recent_models,
+        vec![
+            ModelRefDto {
+                profile_id: "refresh-main".into(),
+                model: "deepseek-flash".into(),
+            },
+            ModelRefDto {
+                profile_id: "zhipu-1".into(),
+                model: "glm-5.4".into(),
+            },
+        ]
+    );
     let p2 = r2.profiles.iter().find(|p| p.id == "refresh-main").unwrap();
     assert_eq!(p2.synced_models, vec!["deepseek-v5", "deepseek-flash"]);
     assert_eq!(p2.custom_models, vec!["manual-keep"]);
