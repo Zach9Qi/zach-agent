@@ -10,7 +10,9 @@ from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[2]
 sys.path.insert(0, str(ROOT / "harness" / "bin"))
+sys.path.insert(0, str(ROOT / "harness" / "hooks"))
 
+import hook  # noqa: E402
 from lib import core, guard  # noqa: E402
 
 HOOK = ROOT / "harness" / "hooks" / "hook.py"
@@ -153,15 +155,23 @@ class HookIOTest(unittest.TestCase):
         self.assertEqual((r.returncode, r.stdout, r.stderr), (0, "", ""))
 
     def test_claude_read_secret_denied(self):
-        r = run_hook("claude", {"tool_name": "Read", "tool_input": {"file_path": str(ROOT / ".env")}})
-        self.assertEqual(json.loads(r.stdout)["hookSpecificOutput"]["permissionDecision"], "deny")
+        out = hook.decide("claude", {"tool_name": "Read", "tool_input": {"file_path": str(ROOT / ".env")}}, POLICY)
+        self.assertEqual(out["hookSpecificOutput"]["permissionDecision"], "deny")
 
     def test_claude_write_to_harness_not_blocked(self):
         for tool in ("Edit", "Write"):
-            r = run_hook("claude", {"tool_name": tool, "tool_input": {"file_path": str(ROOT / "AGENTS.md")}})
-            self.assertEqual((r.returncode, r.stdout), (0, ""), tool)
+            out = hook.decide("claude", {"tool_name": tool, "tool_input": {"file_path": str(ROOT / "AGENTS.md")}}, POLICY)
+            self.assertIsNone(out, tool)
 
     def test_agy_shapes(self):
+        # 子进程仅做 deny / allow 两条端到端 I/O 协议冒烟，其余路径在进程内验证避免重复拉起 Python。
+        for call, expected in (
+            ({"name": "run_command", "args": {"CommandLine": "git reset --hard"}}, "deny"),
+            ({"name": "run_command", "args": {"CommandLine": "bun run test"}}, "allow"),
+        ):
+            r = run_hook("agy", {"toolCall": call})
+            self.assertEqual((r.returncode, json.loads(r.stdout)["decision"]), (0, expected), call)
+
         cases = [
             ({"name": "run_command", "args": {"CommandLine": "git reset --hard"}}, "deny"),
             ({"name": "run_command", "args": {"CommandLine": "bun run test"}}, "allow"),
@@ -176,8 +186,8 @@ class HookIOTest(unittest.TestCase):
             ({"name": "write_to_file", "args": {"TargetFile": str(ROOT / "harness" / "policy.json")}}, "allow"),
         ]
         for call, expected in cases:
-            r = run_hook("agy", {"toolCall": call})
-            self.assertEqual(json.loads(r.stdout)["decision"], expected, call)
+            out = hook.decide("agy", {"toolCall": call}, POLICY)
+            self.assertEqual(out["decision"], expected, call)
 
     def test_hook_configs_register_expected_events(self):
         expected_events = {"SessionStart", "PreToolUse", "Stop"}
@@ -232,7 +242,7 @@ class NoStateTest(unittest.TestCase):
         run_hook("claude", {"tool_name": "Bash", "tool_input": {"command": "git push --force"}})
         run_hook("agy", {"toolCall": {"name": "run_command", "args": {"CommandLine": "ls"}}})
         run_hook("pi", {"toolName": "bash", "input": {"command": "git status"}})
-        env = {**os.environ, "PYTHONDONTWRITEBYTECODE": "1"}
+        env = {**os.environ, "PYTHONDONTWRITEBYTECODE": "1", "HX_NO_GH": "1"}
         for cli in ("claude", "agy", "pi"):
             for ev in ("session_start", "stop"):
                 p = {"stop_hook_active": True} if (cli == "claude" and ev == "stop") else {"continuationActive": True}

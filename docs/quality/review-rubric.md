@@ -22,7 +22,7 @@ reviewer 子代理和人类抽查都用这份标准。reviewer 的输出结构�
 | 级别 | 定义 | 例子 |
 |---|---|---|
 | blocker | 错误结果、数据丢失、安全问题、验收项不满足 | 未校验的路径传给文件 API；为迁就 bug 删核心断言 |
-| major | 特定条件下出错、契约偏差，或 `high` 风险/核心状态机缺少测试约束 | 超时分支吞掉错误；安全/凭据边界只测了 happy path |
+| major | 特定条件下出错、契约偏差、门禁/守卫规则可复现绕过、spec 明文要求分支删行静默失效，或 `high` 风险/核心状态机缺少测试约束 | 超时分支吞掉错误；`design-guard` 新规则可被未覆盖写法绕过；安全/凭据边界只测了 happy path |
 | minor | 确实的小缺陷，或一般业务/展示分支缺少单测（不阻塞合并） | 错误提示文案与 spec 不一致；普通展示分支缺单测 |
 
 有 blocker 或 major 就必须 request_changes。是否进入复审按 [操作手册](../runbooks/README.md) 风险分级执行：`high` 与放宽类 `harness` 有任何 blocker/major 均须复审（最多 2 轮，第 2 轮未过交人类）；`medium` 与非放宽 `harness` 仅在出现 `blocker` 时复审（最多 2 轮，第 2 轮仍有 `blocker` 交人类），0 `blocker` 仅余 `major` 时停审并由作者修复、在 PR 描述逐条附“finding → 修复提交 → 验证方式”后合并。

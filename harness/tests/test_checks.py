@@ -347,9 +347,10 @@ class ArchTest(IsolatedGitTestCase):
     def test_repo_arch_and_clippy_too_many_lines_config_pass(self):
         clippy_cfg = read("clippy.toml")
         self.assertIn("too-many-lines-threshold = 150", clippy_cfg)
-        errors, warns = checks.check_arch(POLICY)
+        errors, _warns = checks.check_arch(POLICY)
+        # 存量文件行数下降时 check_arch 仅输出软提醒（退出 0），不阻断非 harness PR；
+        # 真仓自测只断言零硬错误，避免某业务 PR 瘦身代码却让后续不相关的 harness PR 失败。
         self.assertEqual(errors, [], errors)
-        self.assertEqual(warns, [], warns)
         buf = io.StringIO()
         with contextlib.redirect_stdout(buf):
             rc = hx.main(["check", "arch"])

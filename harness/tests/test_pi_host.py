@@ -4,6 +4,7 @@ from __future__ import annotations
 import io
 import json
 import os
+import shutil
 import subprocess
 import sys
 import tempfile
@@ -19,9 +20,8 @@ sys.path.insert(0, str(ROOT / "harness" / "hooks"))
 import ci_scope  # noqa: E402
 import hook  # noqa: E402
 import hx  # noqa: E402
-from git_env import IsolatedGitTestCase  # noqa: E402
 from lib import core, handoff  # noqa: E402
-from test_handoff import POLICY, git_run, init_temp_repo, run_hook, touch_later  # noqa: E402
+from test_handoff import POLICY, RepoTestCase, _template_repo, git_run, run_hook, touch_later  # noqa: E402
 
 EXTENSION = ROOT / ".pi" / "extensions" / "hx" / "index.ts"
 SHA = "eba11f38cd4a594b6c1c3ddf880ba3707420427d"
@@ -154,16 +154,7 @@ class PiGuardTest(unittest.TestCase):
                 self.assertEqual(pi_denied, agy_denied)
 
 
-class PiLifecycleTest(IsolatedGitTestCase):
-    def setUp(self) -> None:
-        super().setUp()
-        tmp = tempfile.TemporaryDirectory()
-        self.addCleanup(tmp.cleanup)
-        self.repo = init_temp_repo(tmp.name)
-        for p in (mock.patch.object(core, "ROOT", self.repo), mock.patch.object(handoff, "pr_label", lambda _b: "")):
-            p.start()
-            self.addCleanup(p.stop)
-
+class PiLifecycleTest(RepoTestCase):
     def test_session_start_returns_brief_for_main_and_empty_for_subagent(self):
         out = hook.on_session_start("pi", {"cwd": str(self.repo)}, POLICY)
         self.assertIn("[会话启动简报]", out["brief"])
@@ -225,7 +216,8 @@ class PiLifecycleTest(IsolatedGitTestCase):
         self.assertIn("分支：task/T-099-pi", handoff.build_brief(POLICY))
 
         with tempfile.TemporaryDirectory() as other:
-            other_repo = init_temp_repo(other)
+            other_repo = Path(other) / "other"
+            shutil.copytree(_template_repo(), other_repo)
             with mock.patch.object(core, "ROOT", self.repo):
                 hook.bind_session_root("pi", {"cwd": str(other_repo)})
                 self.assertEqual(Path(core.ROOT).resolve(), self.repo.resolve())
