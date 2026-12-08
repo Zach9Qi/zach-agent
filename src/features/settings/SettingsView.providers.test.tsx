@@ -368,7 +368,7 @@ describe("SettingsView 服务商连接配置弹窗与高级参数", () => {
     expect(submitted[1]?.maxOutputTokens).toBe(16384);
   });
 
-  it("连接配置弹窗支持点选首选模型，且同步模型、清除密钥、快速启用与保存安全策略失败时均内联报错并保留草稿可重试", async () => {
+  it("连接配置弹窗支持点选首选模型，且同步模型、清除密钥与保存安全策略失败时均内联报错并保留草稿可重试", async () => {
     const user = userEvent.setup();
     const submittedProfiles: SaveProviderProfileInput[] = [];
     const onSaveProfile = vi.fn(async (input: SaveProviderProfileInput) => {
@@ -376,14 +376,12 @@ describe("SettingsView 服务商连接配置弹窗与高级参数", () => {
       return buildSavedStatus(baseStatus, input);
     });
     const onSyncModels = vi.fn().mockResolvedValue({ models: ["claude-sonnet-4-5"] });
-    const onSelectActiveModel = vi.fn().mockResolvedValue(undefined);
     const onSaveSecurityPolicy = vi.fn().mockResolvedValue(undefined);
 
     renderSettings({
       initialTab: "providers",
       onSaveProfile,
       onSyncModels,
-      onSelectActiveModel,
       onSaveSecurityPolicy,
       aboutSlot: null,
     });
@@ -419,18 +417,7 @@ describe("SettingsView 服务商连接配置弹窗与高级参数", () => {
     expect(screen.getByRole("dialog", { name: "编辑服务商：Anthropic 官方" })).toBeInTheDocument();
     await user.click(within(dialog).getByRole("button", { name: "取消" }));
 
-    // 3. 卡片模型行快速切换激活模型失败时展示页面级 role=alert。
-    onSelectActiveModel.mockRejectedValueOnce({
-      code: "STORAGE_ERROR",
-      message: "写入激活模型失败",
-      retryable: false,
-    });
-    await user.click(screen.getByRole("button", { name: "展开 Anthropic 公司中转 模型列表" }));
-    const relayCard = screen.getByRole("article", { name: "Anthropic 公司中转" });
-    await user.click(within(relayCard).getByRole("button", { name: "claude-sonnet-4-5" }));
-    expect(await screen.findByRole("alert")).toHaveTextContent("写入激活模型失败");
-
-    // 4. 安全策略即时保存失败时展示内联 role=alert 并回滚乐观态，再次切换成功即保存。
+    // 3. 安全策略即时保存失败时展示内联 role=alert 并回滚乐观态，再次切换成功即保存。
     await user.click(screen.getByRole("tab", { name: "安全与权限" }));
     onSaveSecurityPolicy.mockRejectedValueOnce({
       code: "STORAGE_ERROR",
@@ -514,20 +501,23 @@ describe("SettingsView 服务商连接配置弹窗与高级参数", () => {
     expect(within(dialog).getByRole("list", { name: "模型列表" })).toHaveTextContent("glm-5.4");
     await user.click(within(dialog).getByRole("button", { name: "取消" }));
 
-    // 4. 编辑已存密钥自定义配置改主机未填新密钥 -> 内联提示并拦截提交，填入新密钥后放行。
+    // 4. 编辑已存密钥自定义配置改主机未填新密钥 -> 仅在提交失败时于底栏单处展示 role=alert，不与字段说明重复显示，填入新密钥后放行。
     await user.click(screen.getByRole("button", { name: "编辑 OpenAI Chat 网关" }));
     dialog = screen.getByRole("dialog", { name: "编辑服务商：OpenAI Chat 网关" });
     const urlInput = within(dialog).getByLabelText("Base URL");
     await user.clear(urlInput);
     await pasteInto(user, urlInput, "https://other-gateway.example.com");
     expect(
-      within(dialog).getByText("修改服务地址的主机后须重新填写或清除 API 密钥"),
-    ).toBeVisible();
+      within(dialog).queryByText("修改服务地址的主机后须重新填写或清除 API 密钥"),
+    ).toBeNull();
 
     await user.click(within(dialog).getByRole("button", { name: "保存配置" }));
     expect(within(dialog).getByRole("alert")).toHaveTextContent(
       "修改服务地址的主机后须重新填写或清除 API 密钥",
     );
+    expect(
+      within(dialog).getAllByText("修改服务地址的主机后须重新填写或清除 API 密钥"),
+    ).toHaveLength(1);
     expect(submitted).toHaveLength(0);
 
     await pasteInto(user, within(dialog).getByLabelText("API 密钥"), "sk-new-host-key");

@@ -1,6 +1,7 @@
 // 步骤时间轴视图投影、流式阶段推导、纯正文收尾判定与流内审批归位（ADR-0017 / ADR-0019）。
 // 单向依赖 step-reducer 与 tool-presenters，零反向引用。
 
+import type { IpcError } from "@/types/ipc-common";
 import type { ApprovalCardItem, ChatMessage, TimelineStep, TimelineToolCall } from "@/types/ui-chat";
 
 import { CANONICAL_STEP_ID_RE, liveStepId } from "./step-reducer";
@@ -223,4 +224,42 @@ export function buildStepRows(
 /** 将多个步骤依次展开为子行列表（保留供双端黄金契约测试使用）。 */
 export function buildTimelineRows(steps: readonly TimelineStep[]): TimelineRow[] {
   return steps.flatMap((step) => buildStepRows(step, { hideText: true }));
+}
+
+/**
+ * 判断当前会话的 chatError 是否已由最新失败回合的步骤时间轴（异常行或报错工具行）直接承接：
+ * 需要输入舱快捷修复按钮（缺密钥、钥匙串、工作区失效）的错误保留输入舱横幅，
+ * 其余已由时间轴直接展示的失败原因不再在输入舱上方重复弹出。
+ */
+export function hasTimelineCarryingChatError(
+  messages: readonly ChatMessage[],
+  chatError: IpcError | null,
+): boolean {
+  if (!chatError) return false;
+  if (
+    chatError.code === "MISSING_API_KEY" ||
+    chatError.code === "CREDENTIAL_ERROR" ||
+    chatError.code === "INVALID_WORKSPACE"
+  ) {
+    return false;
+  }
+  const last = messages.at(-1);
+  if (!last || last.role !== "assistant" || last.status !== "failed") return false;
+  const steps = last.steps ?? [];
+  if (steps.length === 0) return false;
+  return steps.some((step) => {
+    if (step.status !== "failed") return false;
+    const errorTools = step.toolCalls.filter((call) => call.status === "error");
+    if (errorTools.length === 0) {
+      return step.error === chatError.message;
+    }
+    if (step.error !== chatError.message) return false;
+    return errorTools.some(
+      (call) =>
+        !call.output ||
+        call.output.content.some(
+          (block) => block.type === "text" && block.text.includes(chatError.message),
+        ),
+    );
+  });
 }

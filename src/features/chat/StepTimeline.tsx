@@ -56,6 +56,7 @@ export interface StepTimelineProps {
   workspaceRoot?: string | null | undefined;
   approvalsByStepId?: ReadonlyMap<string, readonly ApprovalCardItem[]>;
   latestPendingApprovalKey?: string | null;
+  alertError?: string | undefined;
   onResolveApproval?: (item: ApprovalCardItem, decision: ApprovalDecision) => void;
 }
 
@@ -70,6 +71,7 @@ export function StepTimeline({
   workspaceRoot,
   approvalsByStepId,
   latestPendingApprovalKey = null,
+  alertError,
   onResolveApproval = NOOP_APPROVAL,
 }: StepTimelineProps) {
   const effectiveStatus = status ?? inferTimelineStatus(steps, running);
@@ -249,6 +251,7 @@ export function StepTimeline({
             workspaceRoot={workspaceRoot}
             approvalsByStepId={approvalsByStepId}
             latestPendingApprovalKey={latestPendingApprovalKey}
+            alertError={alertError}
             onResolveApproval={onResolveApproval}
           />
         ) : (
@@ -266,6 +269,7 @@ export function StepTimeline({
                 workspaceRoot={workspaceRoot}
                 approvals={approvalsByStepId?.get(step.id) ?? []}
                 latestPendingApprovalKey={latestPendingApprovalKey}
+                alertError={alertError}
                 onResolveApproval={onResolveApproval}
               />
             ))}

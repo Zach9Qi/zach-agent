@@ -52,7 +52,6 @@ export interface SettingsViewProps {
   onDeleteProfile: (profileId: string) => Promise<void>;
   onSyncModels: (input: SyncProviderModelsInput) => Promise<SyncProviderModelsResult>;
   onRefreshModels?: (profileId: string) => Promise<RefreshProviderModelsOutcome>;
-  onSelectActiveModel: (profileId: string, model: string) => Promise<void>;
   onTestModel?: (input: TestProviderModelInput) => Promise<TestProviderModelResult>;
   onSetMaxSteps?: (maxSteps: number | null) => Promise<void>;
   onSaveSecurityPolicy: (input: SaveSecurityPolicyInput) => Promise<void>;
@@ -116,7 +115,6 @@ export function SettingsView({
   onDeleteProfile,
   onSyncModels,
   onRefreshModels = NOOP_REFRESH_MODELS,
-  onSelectActiveModel,
   onTestModel,
   onSetMaxSteps = NOOP_ASYNC_VOID,
   onSaveSecurityPolicy,
@@ -265,7 +263,6 @@ export function SettingsView({
                 onDeleteProfile={onDeleteProfile}
                 onSyncModels={onSyncModels}
                 onRefreshModels={onRefreshModels}
-                onSelectActiveModel={onSelectActiveModel}
                 {...(onTestModel ? { onTestModel } : {})}
               />
             </div>

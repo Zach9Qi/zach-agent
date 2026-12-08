@@ -45,7 +45,6 @@ describe("SettingsView 安全与权限：分段器即时保存、规则弹窗与
           onSaveProfile={vi.fn().mockResolvedValue(baseStatus)}
           onDeleteProfile={vi.fn().mockResolvedValue(undefined)}
           onSyncModels={vi.fn().mockResolvedValue({ models: [] })}
-          onSelectActiveModel={vi.fn().mockResolvedValue(undefined)}
           onSaveSecurityPolicy={onSaveSecurityPolicy}
           aboutSlot={null}
         />,
@@ -213,7 +212,6 @@ describe("SettingsView 安全与权限：分段器即时保存、规则弹窗与
           onSaveProfile={vi.fn().mockResolvedValue(baseStatus)}
           onDeleteProfile={vi.fn().mockResolvedValue(undefined)}
           onSyncModels={vi.fn().mockResolvedValue({ models: [] })}
-          onSelectActiveModel={vi.fn().mockResolvedValue(undefined)}
           onSaveSecurityPolicy={onSaveSecurityPolicy}
           aboutSlot={null}
         />,
@@ -351,7 +349,6 @@ describe("SettingsView 安全与权限：分段器即时保存、规则弹窗与
           onSaveProfile={vi.fn().mockResolvedValue(baseStatus)}
           onDeleteProfile={vi.fn().mockResolvedValue(undefined)}
           onSyncModels={vi.fn().mockResolvedValue({ models: [] })}
-          onSelectActiveModel={vi.fn().mockResolvedValue(undefined)}
           onSaveSecurityPolicy={onSaveSecurityPolicy}
           aboutSlot={null}
         />,

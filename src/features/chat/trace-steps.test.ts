@@ -32,6 +32,7 @@ import {
   formatTokensPerSecond,
   formatToolOutput,
   formatTurnRateTitle,
+  hasTimelineCarryingChatError,
   isStepWaitingForFirstToken,
   joinStepTexts,
   LIVE_OUTPUT_MAX_CODE_UNITS,
@@ -1790,5 +1791,118 @@ describe("T-040 实时计时纯函数、真实 Token 聚合与 5 阶段流式文
     expect(redactedThink[0]?.thinkingStartedAtMs).toBe(4150);
     expect("thinkingStartedAtMs" in (stripLiveOutput(redactedThink)[0] ?? {})).toBe(false);
     expect("thinkingStartedAtMs" in (closeRunningSteps(redactedThink, "cancelled")[0] ?? {})).toBe(false);
+  });
+
+  it("hasTimelineCarryingChatError 仅在最新失败步已展示同一错误且无需输入舱快捷修复按钮时收口", () => {
+    const providerErr = { code: "PROVIDER_ERROR" as const, message: "上游返回 503", retryable: true };
+    const missingKeyErr = { code: "MISSING_API_KEY" as const, message: "尚未配置密钥", retryable: false };
+
+    // 无步骤或无错误不收口。
+    expect(hasTimelineCarryingChatError([], providerErr)).toBe(false);
+    expect(
+      hasTimelineCarryingChatError(
+        [{ id: "a1", role: "assistant", content: "", status: "failed" }],
+        providerErr,
+      ),
+    ).toBe(false);
+
+    // 异常行已承接相同错误 -> 收口输入舱重复横幅。
+    expect(
+      hasTimelineCarryingChatError(
+        [
+          {
+            id: "a2",
+            role: "assistant",
+            content: "",
+            status: "failed",
+            steps: [
+              { id: "r:step:0", stepIndex: 0, toolCalls: [], status: "failed", error: "上游返回 503" },
+            ],
+          },
+        ],
+        providerErr,
+      ),
+    ).toBe(true);
+
+    // 需要“前往设置”等修复按钮的错误仍保留输入舱横幅。
+    expect(
+      hasTimelineCarryingChatError(
+        [
+          {
+            id: "a3",
+            role: "assistant",
+            content: "",
+            status: "failed",
+            steps: [
+              { id: "r:step:0", stepIndex: 0, toolCalls: [], status: "failed", error: "尚未配置密钥" },
+            ],
+          },
+        ],
+        missingKeyErr,
+      ),
+    ).toBe(false);
+
+    // 运行中工具被失败收口带入同文错误 -> 收口输入舱重复横幅；工具出参为不同错误时不误吞。
+    expect(
+      hasTimelineCarryingChatError(
+        [
+          {
+            id: "a4",
+            role: "assistant",
+            content: "",
+            status: "failed",
+            steps: [
+              {
+                id: "r:step:0",
+                stepIndex: 0,
+                status: "failed",
+                error: "磁盘只读",
+                toolCalls: [
+                  {
+                    toolUseId: "tu-1",
+                    toolName: "file_write",
+                    arguments: {},
+                    status: "error",
+                    output: { content: [{ type: "text", text: "磁盘只读" }], isError: true },
+                  },
+                ],
+              },
+            ],
+          },
+        ],
+        { code: "INTERNAL_ERROR", message: "磁盘只读", retryable: false },
+      ),
+    ).toBe(true);
+
+    expect(
+      hasTimelineCarryingChatError(
+        [
+          {
+            id: "a5",
+            role: "assistant",
+            content: "",
+            status: "failed",
+            steps: [
+              {
+                id: "r:step:0",
+                stepIndex: 0,
+                status: "failed",
+                error: "Trace 写入失败",
+                toolCalls: [
+                  {
+                    toolUseId: "tu-2",
+                    toolName: "file_write",
+                    arguments: {},
+                    status: "error",
+                    output: { content: [{ type: "text", text: "磁盘只读" }], isError: true },
+                  },
+                ],
+              },
+            ],
+          },
+        ],
+        { code: "STORAGE_ERROR", message: "Trace 写入失败", retryable: false },
+      ),
+    ).toBe(false);
   });
 });

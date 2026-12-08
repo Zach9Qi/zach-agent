@@ -202,8 +202,6 @@ export function renderSettings(overrides?: Partial<React.ComponentProps<typeof S
         },
       }),
     );
-  const onSelectActiveModel =
-    overrides?.onSelectActiveModel ?? vi.fn().mockResolvedValue(undefined);
   const onTestModel =
     overrides?.onTestModel ??
     vi.fn(async (input) => ({ model: input.model, latencyMs: 128 }));
@@ -234,7 +232,6 @@ export function renderSettings(overrides?: Partial<React.ComponentProps<typeof S
       onDeleteProfile={onDeleteProfile}
       onSyncModels={onSyncModels}
       onRefreshModels={onRefreshModels}
-      onSelectActiveModel={onSelectActiveModel}
       onTestModel={onTestModel}
       onSetMaxSteps={onSetMaxSteps}
       onSaveSecurityPolicy={onSaveSecurityPolicy}
@@ -249,7 +246,6 @@ export function renderSettings(overrides?: Partial<React.ComponentProps<typeof S
     onDeleteProfile,
     onSyncModels,
     onRefreshModels,
-    onSelectActiveModel,
     onTestModel,
     onSetMaxSteps,
     onSaveSecurityPolicy,

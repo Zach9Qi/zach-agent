@@ -87,6 +87,8 @@ export const PROVIDERS_UI_KEYWORDS = [
   "同步模型",
   "手动添加模型",
   "搜索模型",
+  "模型测试",
+  "批量测试",
   "连通性",
 ] as const;
 

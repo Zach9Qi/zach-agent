@@ -8,7 +8,11 @@ import { SearchField } from "@/lib/ui/search-field";
 import { SettingsGroup, SettingsRow } from "@/lib/ui/settings-group";
 import { FieldCluster, TextField } from "@/lib/ui/text-field";
 
-import { ModelProbeButton, type ModelProbeState } from "./model-probe-state";
+import {
+  ModelProbeButton,
+  ModelProbeErrorRow,
+  type ModelProbeState,
+} from "./model-probe-state";
 import { combineModels, type ProfileDraft } from "./provider-profile-draft";
 
 export interface ProviderModelsGroupProps {
@@ -204,12 +208,7 @@ export function ProviderModelsGroup({
                     </div>
                   </div>
                   {probe?.status === "error" && (
-                    <div
-                      role="alert"
-                      className="px-3 pb-2 pl-8 text-meta text-danger break-words"
-                    >
-                      {probe.message}
-                    </div>
+                    <ModelProbeErrorRow message={probe.message} indentClass="pl-8" />
                   )}
                 </li>
               );

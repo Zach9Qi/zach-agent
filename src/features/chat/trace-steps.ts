@@ -36,6 +36,7 @@ export {
   buildStepRows,
   buildTimelineRows,
   describeRunningAction,
+  hasTimelineCarryingChatError,
   isPendingApproval,
   isStepWaitingForFirstToken,
   resolveStreamingPhase,

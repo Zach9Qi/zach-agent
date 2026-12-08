@@ -502,7 +502,7 @@ describe("App 桌面工作台：独立设置页、服务商同步与模型连通
     expect(screen.queryByRole("button", { name: "编辑 Anthropic 默认" })).toBeNull();
   });
 
-  it("App 端到端串联模型广场卡片实际连通测试（成功展示耗时与失败展示行下告警）", async () => {
+  it("App 端到端串联独立模型测试区的批量/单模型连通测试与单处报错", async () => {
     const user = userEvent.setup();
     const harness = setupDesktopMock({ platform: "windows", apiKeyConfigured: true });
     harness.testModelLatencyMs = 186;
@@ -512,9 +512,12 @@ describe("App 桌面工作台：独立设置页、服务商同步与模型连通
     await user.click(screen.getByRole("button", { name: "设置" }));
     await user.click(screen.getByRole("tab", { name: "模型广场" }));
 
-    // 当前激活服务商默认展开，点击模型测试按钮直连 test_provider_model。
-    await user.click(screen.getByRole("button", { name: "测试模型 claude-sonnet-4-5 连通性" }));
-    expect(await screen.findByText("已连通 · 186ms")).toBeVisible();
+    // 服务商卡片不再展开；在独立「模型测试」区勾选并批量测试。
+    expect(screen.queryByRole("button", { name: /展开 .* 模型列表/ })).toBeNull();
+    const testRegion = screen.getByRole("region", { name: "模型测试" });
+    await user.click(within(testRegion).getByRole("checkbox", { name: "选择模型 claude-sonnet-4-5" }));
+    await user.click(within(testRegion).getByRole("button", { name: "批量测试 (1)" }));
+    expect(await within(testRegion).findByText("已连通 · 186ms")).toBeVisible();
     expect(harness.testModelInputs).toEqual([
       {
         profileId: "anthropic-default",
@@ -523,16 +526,17 @@ describe("App 桌面工作台：独立设置页、服务商同步与模型连通
       },
     ]);
 
-    // 复测失败展示“连接失败”及紧凑行下告警。
+    // 复测失败仅在行下 role=alert 单处显示，不重复显示“连接失败”。
     harness.failNextTestModel = {
       code: "PROVIDER_ERROR",
       message: "上游模型返回 401 未授权",
       retryable: false,
     };
     await user.click(
-      screen.getByRole("button", { name: /重新测试模型 claude-sonnet-4-5 连通性/ }),
+      within(testRegion).getByRole("button", { name: /重新测试模型 claude-sonnet-4-5 连通性/ }),
     );
-    expect(await screen.findByText("连接失败")).toBeVisible();
-    expect(screen.getByRole("alert")).toHaveTextContent("上游模型返回 401 未授权");
+    expect(await within(testRegion).findByRole("alert")).toHaveTextContent("上游模型返回 401 未授权");
+    expect(within(testRegion).queryByText("连接失败")).toBeNull();
+    expect(screen.getAllByText(/上游模型返回 401 未授权/)).toHaveLength(1);
   });
 });

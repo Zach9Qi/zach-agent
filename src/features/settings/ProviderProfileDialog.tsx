@@ -485,9 +485,6 @@ export function ProviderProfileDialog({
 
           <SettingsRow
             label="API 密钥"
-            {...(needsKeyUpdateForOriginChange
-              ? { description: ORIGIN_CHANGE_KEY_REQUIRED_MESSAGE }
-              : {})}
             control={(ids) =>
               !draft.isNew && effectiveKeyConfigured ? (
                 <FieldCluster>

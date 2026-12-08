@@ -16,9 +16,8 @@ import type {
   TestProviderModelResult,
 } from "@/types/ipc-provider";
 
-import type { ModelProbeState } from "./model-probe-state";
+import { ModelTestSection } from "./ModelTestSection";
 import {
-  buildTestModelPayloadFromProfile,
   createDraftFromProfile,
   createNewDraft,
   type ProfileDraft,
@@ -33,6 +32,7 @@ import {
   PROVIDERS_SECTION_KEYWORDS,
   tokenizeQuery,
 } from "./settings-index";
+import { useModelProbes } from "./use-model-probes";
 
 export interface ProviderProfilesSectionProps {
   isDesktop: boolean;
@@ -44,7 +44,6 @@ export interface ProviderProfilesSectionProps {
   onDeleteProfile: (profileId: string) => Promise<void>;
   onSyncModels: (input: SyncProviderModelsInput) => Promise<SyncProviderModelsResult>;
   onRefreshModels: (profileId: string) => Promise<RefreshProviderModelsOutcome>;
-  onSelectActiveModel: (profileId: string, model: string) => Promise<void>;
   onTestModel?: (input: TestProviderModelInput) => Promise<TestProviderModelResult>;
 }
 
@@ -58,21 +57,15 @@ export function ProviderProfilesSection({
   onDeleteProfile,
   onSyncModels,
   onRefreshModels,
-  onSelectActiveModel,
   onTestModel,
 }: ProviderProfilesSectionProps) {
   const [editorInitialDraft, setEditorInitialDraft] = useState<ProfileDraft | null>(null);
   const [deleteTarget, setDeleteTarget] = useState<ProviderProfileDto | null>(null);
-  const [expandedOverrides, setExpandedOverrides] = useState<Record<string, boolean>>({});
-  const [switchingKey, setSwitchingKey] = useState<string | null>(null);
   const [refreshingIds, setRefreshingIds] = useState<Record<string, boolean>>({});
-  const [probeMap, setProbeMap] = useState<Record<string, ModelProbeState>>({});
   const [pageError, setPageError] = useState<IpcError | null>(null);
   const [pageFeedback, setPageFeedback] = useState<string | null>(null);
 
   const mountedRef = useRef(true);
-  const probeSeqRef = useRef<Map<string, number>>(new Map());
-  const profileEpochRef = useRef<Map<string, number>>(new Map());
 
   useEffect(() => {
     mountedRef.current = true;
@@ -86,31 +79,25 @@ export function ProviderProfilesSection({
   const providerPresets = runtimeStatus?.providerPresets ?? [];
   const activeProfileId = runtimeStatus?.activeProfileId ?? null;
   const activeModel = runtimeStatus?.activeModel ?? null;
-  const listBusy = switchingKey !== null;
-  const interactionLocked = listBusy || editorInitialDraft !== null || deleteTarget !== null;
+  const interactionLocked = editorInitialDraft !== null || deleteTarget !== null;
+
+  const {
+    probeMap,
+    batchRunning,
+    invalidateProfileProbes,
+    testSingleModel,
+    testBatchModels,
+    stopBatchTest,
+    clearProbeResults,
+  } = useModelProbes({
+    configReady,
+    ...(onTestModel ? { onTestModel } : {}),
+  });
 
   const liveEditingProfile =
     editorInitialDraft && !editorInitialDraft.isNew
       ? (profiles.find((p) => p.id === editorInitialDraft.id) ?? null)
       : null;
-
-  function invalidateProfileProbes(profileId: string) {
-    const nextEpoch = (profileEpochRef.current.get(profileId) ?? 0) + 1;
-    profileEpochRef.current.set(profileId, nextEpoch);
-    const prefix = `${profileId}::`;
-    setProbeMap((prev) => {
-      let changed = false;
-      const next: Record<string, ModelProbeState> = {};
-      for (const [key, value] of Object.entries(prev)) {
-        if (key.startsWith(prefix)) {
-          changed = true;
-        } else {
-          next[key] = value;
-        }
-      }
-      return changed ? next : prev;
-    });
-  }
 
   function openNewEditor(preferredPreset?: ProviderPresetId) {
     if (!configReady || interactionLocked) return;
@@ -144,7 +131,6 @@ export function ProviderProfilesSection({
     setEditorInitialDraft(null);
     setPageError(null);
     invalidateProfileProbes(result.profileId);
-    setExpandedOverrides((prev) => ({ ...prev, [result.profileId]: true }));
 
     if (!result.shouldRefresh) {
       setPageFeedback("配置已保存");
@@ -215,75 +201,6 @@ export function ProviderProfilesSection({
     }
   }
 
-  async function handleSelectModel(profile: ProviderProfileDto, modelId: string) {
-    if (!configReady || interactionLocked) return;
-    if (profile.id === activeProfileId && modelId === activeModel) return;
-
-    const key = `${profile.id}:${modelId}`;
-    setSwitchingKey(key);
-    setPageError(null);
-    setPageFeedback(null);
-    try {
-      await onSelectActiveModel(profile.id, modelId);
-      if (!mountedRef.current) return;
-      setPageFeedback(`已切换为「${profile.name} · ${modelId}」`);
-    } catch (error) {
-      if (!mountedRef.current) return;
-      setPageError(normalizeIpcError(error));
-    } finally {
-      if (mountedRef.current) {
-        setSwitchingKey(null);
-      }
-    }
-  }
-
-  async function handleTestProfileModel(profile: ProviderProfileDto, modelId: string) {
-    if (!configReady || !onTestModel) return;
-    const key = `${profile.id}::${modelId}`;
-    const seq = (probeSeqRef.current.get(key) ?? 0) + 1;
-    probeSeqRef.current.set(key, seq);
-    const epoch = profileEpochRef.current.get(profile.id) ?? 0;
-
-    setProbeMap((prev) => ({ ...prev, [key]: { status: "testing" } }));
-    try {
-      const result = await onTestModel(buildTestModelPayloadFromProfile(profile, modelId));
-      if (
-        !mountedRef.current ||
-        probeSeqRef.current.get(key) !== seq ||
-        (profileEpochRef.current.get(profile.id) ?? 0) !== epoch
-      ) {
-        return;
-      }
-      setProbeMap((prev) => ({
-        ...prev,
-        [key]: { status: "ok", latencyMs: result.latencyMs },
-      }));
-    } catch (error) {
-      if (
-        !mountedRef.current ||
-        probeSeqRef.current.get(key) !== seq ||
-        (profileEpochRef.current.get(profile.id) ?? 0) !== epoch
-      ) {
-        return;
-      }
-      setProbeMap((prev) => ({
-        ...prev,
-        [key]: { status: "error", message: normalizeIpcError(error).message },
-      }));
-    }
-  }
-
-  function extractProfileProbes(profileId: string): Record<string, ModelProbeState> {
-    const prefix = `${profileId}::`;
-    const result: Record<string, ModelProbeState> = {};
-    for (const [key, value] of Object.entries(probeMap)) {
-      if (key.startsWith(prefix)) {
-        result[key.slice(prefix.length)] = value;
-      }
-    }
-    return result;
-  }
-
   const listStatusNote = !isDesktop
     ? "桌面应用中可用"
     : runtimeError && runtimeStatus === null
@@ -307,6 +224,11 @@ export function ProviderProfilesSection({
     { id: "custom", name: "自定义" },
   ];
 
+  const sectionAlertMessage =
+    isDesktop && runtimeError && runtimeStatus === null
+      ? `无法读取服务商配置：${runtimeError.message}`
+      : (pageError?.message ?? null);
+
   return (
     <div className="space-y-6">
       <div className="space-y-2.5">
@@ -324,7 +246,7 @@ export function ProviderProfilesSection({
               variant="outline"
               size="sm"
               className="shrink-0"
-              disabled={!configReady || listBusy}
+              disabled={!configReady}
               onClick={() => openNewEditor()}
             >
               <Plus size={13} strokeWidth={1.6} aria-hidden />
@@ -351,7 +273,7 @@ export function ProviderProfilesSection({
               <button
                 key={item.id}
                 type="button"
-                disabled={!configReady || listBusy}
+                disabled={!configReady}
                 onClick={() => openNewEditor(item.id)}
                 className="flex min-w-0 items-center gap-3 rounded-md border border-hairline bg-surface-subtle px-3.5 py-2.5 text-left transition-colors duration-140 ease-apple hover:border-border-strong hover:bg-fill-hover focus-visible:ring-2 focus-visible:ring-accent focus-visible:outline-none disabled:pointer-events-none disabled:opacity-50"
               >
@@ -363,42 +285,42 @@ export function ProviderProfilesSection({
         )}
 
         {visibleProfiles.length > 0 && (
-          <div className="space-y-3">
-            {visibleProfiles.map((profile) => {
-              const isCurrent = profile.id === activeProfileId;
-              const defaultExpanded =
-                isCurrent || profiles.length === 1 || (isSearching && !matchesSectionOverview);
-              const expanded = expandedOverrides[profile.id] ?? defaultExpanded;
-
-              return (
-                <ProviderPlazaCard
-                  key={profile.id}
-                  profile={profile}
-                  isCurrent={isCurrent}
-                  activeModel={activeModel}
-                  expanded={expanded}
-                  configReady={configReady}
-                  listBusy={listBusy}
-                  refreshing={Boolean(refreshingIds[profile.id])}
-                  probeStates={extractProfileProbes(profile.id)}
-                  canTestModel={Boolean(onTestModel)}
-                  onToggleExpand={() =>
-                    setExpandedOverrides((prev) => ({
-                      ...prev,
-                      [profile.id]: !expanded,
-                    }))
-                  }
-                  onRefresh={() => void handleRefreshProfileModels(profile)}
-                  onEdit={() => openEditEditor(profile)}
-                  onDelete={() => openDeleteDialog(profile)}
-                  onSelectModel={(modelId) => void handleSelectModel(profile, modelId)}
-                  onTestModel={(modelId) => void handleTestProfileModel(profile, modelId)}
-                />
-              );
-            })}
+          <div className="space-y-2.5">
+            {visibleProfiles.map((profile) => (
+              <ProviderPlazaCard
+                key={profile.id}
+                profile={profile}
+                isCurrent={profile.id === activeProfileId}
+                activeModel={activeModel}
+                configReady={configReady}
+                refreshing={Boolean(refreshingIds[profile.id])}
+                onRefresh={() => void handleRefreshProfileModels(profile)}
+                onEdit={() => openEditEditor(profile)}
+                onDelete={() => openDeleteDialog(profile)}
+              />
+            ))}
           </div>
         )}
       </div>
+
+      {sectionAlertMessage && (
+        <div role="alert" className="rounded-sm bg-danger-soft px-3 py-2 text-ui text-danger">
+          {sectionAlertMessage}
+        </div>
+      )}
+
+      {configReady && visibleProfiles.length > 0 && onTestModel && (
+        <ModelTestSection
+          profiles={visibleProfiles}
+          configReady={configReady}
+          probeStates={probeMap}
+          batchRunning={batchRunning}
+          onTestSingle={(profile, modelId) => void testSingleModel(profile, modelId)}
+          onTestBatch={(targets) => void testBatchModels(targets)}
+          onStopBatch={stopBatchTest}
+          onClearResults={clearProbeResults}
+        />
+      )}
 
       {configReady && profiles.length > 0 && matchesSectionOverview && quickAddPresets.length > 0 && (
         <div className="space-y-2.5">
@@ -408,7 +330,7 @@ export function ProviderProfilesSection({
               <button
                 key={item.id}
                 type="button"
-                disabled={!configReady || listBusy}
+                disabled={!configReady}
                 onClick={() => openNewEditor(item.id)}
                 className="flex h-10 min-w-0 items-center gap-2.5 rounded-sm border border-hairline bg-surface-subtle px-3 text-left text-fg transition-colors duration-140 ease-apple hover:border-border-strong hover:bg-fill-hover focus-visible:ring-2 focus-visible:ring-accent focus-visible:outline-none disabled:pointer-events-none disabled:opacity-50"
               >
@@ -417,18 +339,6 @@ export function ProviderProfilesSection({
               </button>
             ))}
           </div>
-        </div>
-      )}
-
-      {isDesktop && runtimeError && runtimeStatus === null && (
-        <div role="alert" className="rounded-sm bg-danger-soft px-3 py-2 text-ui text-danger">
-          无法读取服务商配置：{runtimeError.message}
-        </div>
-      )}
-
-      {pageError && (
-        <div role="alert" className="rounded-sm bg-danger-soft px-3 py-2 text-ui text-danger">
-          {pageError.message}
         </div>
       )}
 

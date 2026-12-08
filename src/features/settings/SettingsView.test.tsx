@@ -13,9 +13,9 @@ import {
 } from "./tests/settings-harness.test.helper";
 
 describe("SettingsView 导航、搜索、通用步数上限与状态提示", () => {
-  it("独立导航含返回图标与 4 个分类 Tab，支持自定义 Select 切换外观、多配置列表启用与关于 slot", async () => {
+  it("独立导航含返回图标与 4 个分类 Tab，支持外观切换、多配置展示与关于 slot", async () => {
     const user = userEvent.setup();
-    const { onThemeChange, onSelectActiveModel, onBack } = renderSettings();
+    const { onThemeChange, onBack } = renderSettings();
 
     const nav = screen.getByRole("navigation", { name: "设置导航" });
     expect(within(nav).getByRole("tab", { name: "通用" })).toHaveAttribute("aria-selected", "true");
@@ -38,17 +38,14 @@ describe("SettingsView 导航、搜索、通用步数上限与状态提示", () 
     expect(screen.getByRole("heading", { level: 1, name: "关于" })).toBeInTheDocument();
     expect(screen.getByText("版本槽位内容")).toBeVisible();
 
-    // 切到“模型广场”Tab，校验同协议多服务商卡片、展开模型并点选切换当前模型。
+    // 切到“模型广场”Tab，校验同协议多服务商卡片（不再内联展开）与独立模型测试区。
     await user.click(within(nav).getByRole("tab", { name: "模型广场" }));
     expect(screen.getByRole("heading", { level: 1, name: "模型广场" })).toBeInTheDocument();
-    expect(screen.getByText("Anthropic 官方")).toBeVisible();
-    expect(screen.getByText("Anthropic 公司中转")).toBeVisible();
-    expect(screen.getByText("OpenAI Chat 网关")).toBeVisible();
-
-    await user.click(screen.getByRole("button", { name: "展开 Anthropic 公司中转 模型列表" }));
-    const relayCard = screen.getByRole("article", { name: "Anthropic 公司中转" });
-    await user.click(within(relayCard).getByRole("button", { name: "claude-sonnet-4-5" }));
-    expect(onSelectActiveModel).toHaveBeenCalledWith("ant-relay", "claude-sonnet-4-5");
+    expect(screen.getByRole("article", { name: "Anthropic 官方" })).toBeVisible();
+    expect(screen.getByRole("article", { name: "Anthropic 公司中转" })).toBeVisible();
+    expect(screen.getByRole("article", { name: "OpenAI Chat 网关" })).toBeVisible();
+    expect(screen.queryByRole("button", { name: /展开 .* 模型列表/ })).toBeNull();
+    expect(screen.getByRole("region", { name: "模型测试" })).toBeVisible();
 
     // 点击左栏返回图标按钮触发 onBack。
     await user.click(within(nav).getByRole("button", { name: "返回对话" }));
@@ -82,7 +79,7 @@ describe("SettingsView 导航、搜索、通用步数上限与状态提示", () 
     // 搜索模型名“deepseek”命中 OpenAI Chat 网关配置，不暴露不匹配分类。
     await user.clear(searchInput);
     await pasteInto(user, searchInput, "deepseek");
-    expect(screen.getByText("OpenAI Chat 网关")).toBeVisible();
+    expect(screen.getByRole("article", { name: "OpenAI Chat 网关" })).toBeVisible();
     expect(screen.queryByRole("radiogroup", { name: "主题外观" })).not.toBeInTheDocument();
 
     // 点击“查看全部”退出搜索并跳入“模型广场”分类。
@@ -159,7 +156,6 @@ describe("SettingsView 导航、搜索、通用步数上限与状态提示", () 
         onSaveProfile={vi.fn().mockResolvedValue(baseStatus)}
         onDeleteProfile={vi.fn().mockResolvedValue(undefined)}
         onSyncModels={vi.fn().mockResolvedValue({ models: [] })}
-        onSelectActiveModel={vi.fn().mockResolvedValue(undefined)}
         onSaveSecurityPolicy={vi.fn().mockResolvedValue(undefined)}
         aboutSlot={null}
       />,
@@ -189,7 +185,6 @@ describe("SettingsView 导航、搜索、通用步数上限与状态提示", () 
         onSaveProfile={vi.fn().mockResolvedValue(baseStatus)}
         onDeleteProfile={vi.fn().mockResolvedValue(undefined)}
         onSyncModels={vi.fn().mockResolvedValue({ models: [] })}
-        onSelectActiveModel={vi.fn().mockResolvedValue(undefined)}
         onSaveSecurityPolicy={vi.fn().mockResolvedValue(undefined)}
         aboutSlot={null}
       />,
@@ -226,7 +221,6 @@ describe("SettingsView 导航、搜索、通用步数上限与状态提示", () 
         onSaveProfile={vi.fn().mockResolvedValue(baseStatus)}
         onDeleteProfile={vi.fn().mockResolvedValue(undefined)}
         onSyncModels={vi.fn().mockResolvedValue({ models: [] })}
-        onSelectActiveModel={vi.fn().mockResolvedValue(undefined)}
         onSaveSecurityPolicy={vi.fn().mockResolvedValue(undefined)}
         aboutSlot={null}
       />,
@@ -364,7 +358,6 @@ describe("SettingsView 导航、搜索、通用步数上限与状态提示", () 
         onSaveProfile={vi.fn().mockResolvedValue(updatedStatus)}
         onDeleteProfile={vi.fn().mockResolvedValue(undefined)}
         onSyncModels={vi.fn().mockResolvedValue({ models: [] })}
-        onSelectActiveModel={vi.fn().mockResolvedValue(undefined)}
         onSetMaxSteps={onSetMaxSteps}
         onSaveSecurityPolicy={vi.fn().mockResolvedValue(undefined)}
         aboutSlot={null}
