@@ -554,6 +554,19 @@ for (const scheme of ["light", "dark"] as const) {
       }
       await saveAcceptanceScreenshot(page, testInfo, `t066-provider-logos-${scheme}.png`);
 
+      // 强制主题与系统配色相反时，logo 变体跟随强制主题（审查 T-066 首轮：覆盖 :root[data-theme] 分支）。
+      const forced = scheme === "light" ? "dark" : "light";
+      await page.evaluate((theme) => {
+        document.documentElement.dataset.theme = theme;
+      }, forced);
+      const openAiLogo = quickAdd.locator('svg[data-provider-icon="openai"]');
+      await expect(openAiLogo.filter({ visible: true })).toHaveCount(1);
+      await expect(quickAdd.locator(`svg[data-provider-icon="openai"][data-logo-variant="${forced}"]`)).toBeVisible();
+      await page.evaluate(() => {
+        delete document.documentElement.dataset.theme;
+      });
+      await expect(quickAdd.locator(`svg[data-provider-icon="openai"][data-logo-variant="${scheme}"]`)).toBeVisible();
+
       // 1. 通过“快速添加”点击 DeepSeek 预设：自动预选服务商与名称、填 API 密钥保存并自动同步成功。
       await page.getByRole("button", { name: "DeepSeek" }).click();
       let dialog = page.getByRole("dialog", { name: "添加服务商" });

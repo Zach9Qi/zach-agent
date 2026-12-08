@@ -422,6 +422,10 @@ describe("design-guard：~icons 俗套图标与品牌彩色收口", () => {
     'export { default as Bot } from "~icons/lucide/bot";',
     'export * from "~icons/mdi/rocket";',
     'export const load = () => import("~icons/ph/sparkle");',
+    // 审查 T-066 首轮：unplugin-icons 还接受 /~icons/、virtual/icons/ 前缀与任意扩展名。
+    'import R from "~icons/mdi/robot.svg";',
+    'import S from "/~icons/ph/sparkle";',
+    'import B from "virtual/icons/lucide/bot";',
   ])("%s 在厂商图标原语里同样被拦截", async (code) => {
     const errors = await guard(`${code}\n`, BRAND_ICON_FILE);
     expect(errors, code).toHaveLength(1);
@@ -440,6 +444,9 @@ describe("design-guard：~icons 俗套图标与品牌彩色收口", () => {
     'import Chat from "virtual:icons/lucide/message-square";',
     'export { default as Logo } from "~icons/logos/anthropic-icon";',
     'export const load = () => import("~icons/logos/deepseek-icon");',
+    'import L from "virtual/icons/logos/openai-icon";',
+    'import L from "/~icons/logos/openai-icon.jsx";',
+    'import L from "~icons/logos";',
   ])("%s 在厂商图标原语之外被拦截", async (code) => {
     await expectBlocked(`${code}\n`, "src/lib/ui/provider-icon.tsx");
   });

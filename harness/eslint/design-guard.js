@@ -89,8 +89,12 @@ const allowedStyleKey = (/** @type {string} */ key) => STYLE_KEYS.has(key) || /^
 const AI_ICON = /^(Lucide)?(Sparkles?|Stars|Wand2?|WandSparkles|Bot|BrainCircuit|Rocket|Flame)(Icon)?$/;
 const AI_ICON_KEBAB = /^(?:sparkles?|stars|wand(?:-?2)?|wand-sparkles|bot|brain-circuit|rocket|flame)$/;
 const LUCIDE_DEEP = /^lucide-react\/(?:dist\/esm\/)?icons\/([a-z0-9-]+?)(?:\.m?js)?$/;
-// unplugin-icons 的虚拟模块 ~icons/<集合>/<图标>（等价写法 virtual:icons/...），可带 .jsx 后缀或 ?raw 查询。
-const ICONIFY_PATH = /^(?:~icons|virtual:icons)\/([a-z0-9-]+)\/([a-z0-9-]+?)(?:\.[cm]?[jt]sx?)?(?:\?.*)?$/;
+// unplugin-icons 的虚拟模块 ~icons/<集合>/<图标>，与它的解析器同口径：前缀 ~icons/、/~icons/、virtual:icons/、
+// virtual/icons/ 都认，图标名剥掉 ?查询 与任意扩展名后再比对。只看前缀就判定“引入了 Iconify 图标”，
+// 图标名解析不出来也照样受品牌收口约束。
+const ICONIFY_PREFIX = /^(?:\/?~icons|virtual[:/]icons)\//;
+const iconifyName = (/** @type {string} */ path) =>
+  (path.replace(ICONIFY_PREFIX, "").split("?")[0] ?? "").split("/")[1]?.replace(/\.\w+$/, "") ?? "";
 // Iconify 各集合的风格后缀（ph:sparkle-fill、ri:robot-2-line、material-symbols:auto-awesome-outline-rounded），
 // 剥掉后再比对俗套名单；只比整名不按分段，bot-message-square 这类中性图标不误报。
 const ICONIFY_STYLE_SUFFIX =
@@ -390,9 +394,8 @@ const rule = {
       if (typeof sourceNode.value !== "string") return;
       const deep = LUCIDE_DEEP.exec(sourceNode.value);
       if (deep && AI_ICON_KEBAB.test(deep[1] ?? "")) report(sourceNode, "icon", { name: sourceNode.value });
-      const iconify = ICONIFY_PATH.exec(sourceNode.value);
-      if (!iconify) return;
-      if (AI_ICON_ICONIFY.test((iconify[2] ?? "").replace(ICONIFY_STYLE_SUFFIX, ""))) {
+      if (!ICONIFY_PREFIX.test(sourceNode.value)) return;
+      if (AI_ICON_ICONIFY.test(iconifyName(sourceNode.value).replace(ICONIFY_STYLE_SUFFIX, ""))) {
         report(sourceNode, "icon", { name: sourceNode.value });
       } else if (!brandIconFile) {
         report(sourceNode, "brandIcon", { name: sourceNode.value });
