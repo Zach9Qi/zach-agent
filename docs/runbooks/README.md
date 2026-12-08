@@ -26,7 +26,7 @@ updated: 2026-12-08
 | `reviewer` | Opus（`effort: high`） | pro | 继承主模型（`thinking: high`） | 门禁全绿后按风险分级静态审查 |
 
 - **并行、体量与上下文控制**：同工作区写代码单线程，不让两个代理同时改同一组文件。Claude 侧需低成本子代理实现时直接传 `model: sonnet`。互不相交的任务需并行时用原生 `git worktree` 或 Claude `EnterWorktree`（Windows 若 `target/debug/zach-agent.exe` 被 `tauri dev` 占用，`hx gate` 自动复用 `%TEMP%\zach-agent-alt-target`）。单个任务目标控制生产代码 ≤ 800 行、总 diff ≤ 1,500 行；高风险规划单批建议 ≤ 3 份 spec 或 1 个高风险域。高风险文档 PR 合并后若继续做实现，或单会话准备连续推进第 2 个以上 PR，先 `/compact` 或新开会话，避免上下文冲破 500k；Windows PowerShell 5.1 发 PR 正文统一用 `--body-file` 或单引号 here-string（`@'...'@`），避免双引号破坏反引号与转义。
-- **审查按风险分级**：先跑 `python harness/bin/hx.py gate`（按域过滤，静态检查并行、重型套件串行防多核争抢）全绿再调 `reviewer`，提供 spec 路径或任务边界、验收项、风险等级与 diff 范围，不给作者自述（高风险纯文档批次可附带只读 `explorer` 产出的纯事实符号表作为检索起点）；`reviewer` 不构建、不跑测试；带 `gate_gap` 的 finding 须补机械检查或记入 `harness-backlog.md`。除 `high` 风险契约批次外不再单开文档 PR，`medium` 任务的 spec 与实现放在同一 PR 同步审查；人类直接指派的 `low` 改动免 spec、免审。本地 `.githooks/pre-push` 仅防直推 `main`，不再重复跑完整 `hx gate`；CI 在 PR 与 `push main` 均按变更域过滤（`frontend` / `e2e` / `rust` / `harness`），`workflow_dispatch` 可随时触发全量。
+- **审查按风险分级**：先跑 `python harness/bin/hx.py gate`（按域过滤，静态检查并行、重型套件串行防多核争抢）全绿再调 `reviewer`，提供 spec 路径或任务边界、验收项、风险等级与 diff 范围，不给作者自述（高风险纯文档批次可附带只读 `explorer` 产出的纯事实符号表作为检索起点）；`reviewer` 不构建、不跑测试；带 `gate_gap` 的 finding 须补机械检查或记入 `harness-backlog.md`。除 `high` 风险契约批次外不再单开文档 PR，`medium` 任务的 spec 与实现放在同一 PR 同步审查；人类直接指派的 `low` 改动免 spec、免审。本地 `.githooks/pre-push` 仅防直推 `main`，不再重复跑完整 `hx gate`；PR CI 按变更域过滤（`frontend` / `e2e` / `rust` / `harness`），每日定时 `schedule` 与手动 `workflow_dispatch` 触发全量（含 `E2E_ALL_SCHEMES=1` 全双模式），不再在 `push main` 合并后重复重跑。
 
 | 风险 | 典型改动 | 审查与合并规则 |
 |---|---|---|
@@ -35,7 +35,7 @@ updated: 2026-12-08
 | `high` | 安全（审批、沙箱、脱敏、凭据）、IPC、持久化 Schema、跨模块 SPI/ADR | 有 `blocker`/`major` 均须复审，最多 2 轮（首审 + 复审 1 轮，第 2 轮未过交人类）；`approve`（仅余 `minor`）即停；需要时可跨模型 |
 | `harness` | `harness/`、钩子、CI、流程与权限配置 | 放宽类改动（门禁/守卫/测试豁免/审查与合并授权）按 `high` 审查（最多 2 轮）并交人类合并；其余非放宽改动按 `medium` 审查（首轮 1 次，仅 `blocker` 复审至最多 2 轮，0 `blocker` 仅余 `major` 附修复证据后合并） |
 
-- **UI 视觉验收**：常规亮/暗截图由 `E2E_SCREENSHOTS=1 bun run test:e2e` 按需产出（日常 CI 与普通运行跳过无自动对比的 50 张落盘截图，保留全部行为/几何断言与失败自动截图）并核对 [anti-patterns.md](../design/anti-patterns.md) 第 2 节；复杂交互或桌面壳层由主会话用内置浏览器验收。
+- **UI 视觉验收**：常规亮/暗截图由 `E2E_SCREENSHOTS=1 bun run test:e2e` 按需产出（日常 PR CI 跳过 50 张无自动对比的落盘截图，且纯功能/状态机 E2E 仅跑 `light` 单模式，视觉/主题/像素/多视口用例保持亮/暗双模式；`E2E_SCREENSHOTS=1`、`E2E_ALL_SCHEMES=1` 与每日定时/手动全量 CI 均恢复全套亮/暗双模式）并核对 [anti-patterns.md](../design/anti-patterns.md) 第 2 节；复杂交互或桌面壳层由主会话用内置浏览器验收。
 
 ## 3. 发布与回滚
 代理负责准备发布 PR，人类负责打 tag 与发布；代理不打 tag、不运行 `gh release`、不 publish。

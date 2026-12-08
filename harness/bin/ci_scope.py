@@ -30,13 +30,15 @@ FRONTEND_PREFIXES = ("src/", "public/")
 # 仅影响前端单测/构建，不驱动 Playwright 浏览器运行态。
 FRONTEND_UNIT_ONLY_FILES = frozenset({"vitest.config.ts"})
 FRONTEND_UNIT_ONLY_GLOBS = ("vitest.config.*",)
-# 仅影响 Playwright E2E，不需要重跑 Vitest 全量单测（e2e/tauri-mock.ts 除外，其受 provider-source-scan 单测扫描）。
+# 仅影响 Playwright E2E，不需要重跑 Vitest 全量单测（e2e/tauri-mock.ts 与 e2e/screenshot*.ts 除外，前者受单测扫描、后者由 Vitest 守卫校验）。
 E2E_ONLY_PREFIXES = ("e2e/",)
 E2E_ONLY_FILES = frozenset({"tsconfig.e2e.json"})
 E2E_ONLY_GLOBS = ("playwright.config.*",)
 
 BOTH_FE_E2E_FILES = frozenset({
     "e2e/tauri-mock.ts",
+    "e2e/screenshot.ts",
+    "e2e/screenshot.test.ts",
     "index.html",
     "package.json",
     "bun.lock",

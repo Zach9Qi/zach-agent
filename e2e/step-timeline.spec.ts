@@ -4,7 +4,7 @@ import type { Page } from "@playwright/test";
 import type { ChatMessageDto } from "../src/types/ipc-chat";
 import { assertChatLayoutInvariants } from "./layout-invariants";
 import { emitMockEvent, finishMockRun, installTauriMock } from "./tauri-mock";
-import { saveAcceptanceScreenshot } from "./screenshot";
+import { DUAL_SCHEMES, saveAcceptanceScreenshot, shouldRunFunctionalScheme } from "./screenshot";
 
 // T-019/T-036 历史步骤与实时按步聚合时间轴的端到端路径；亮/暗两种外观各跑一遍并留存截图供视觉核验。
 const HISTORY: ChatMessageDto[] = [
@@ -169,7 +169,7 @@ const BUILTIN_HISTORY: ChatMessageDto[] = [
   },
 ];
 
-for (const scheme of ["light", "dark"] as const) {
+for (const scheme of DUAL_SCHEMES) {
   test.describe(`步骤时间轴（${scheme}）`, () => {
     test.use({ colorScheme: scheme });
 
@@ -292,6 +292,7 @@ for (const scheme of ["light", "dark"] as const) {
       expect(pageErrors).toEqual([]);
     });
 
+    if (shouldRunFunctionalScheme(scheme)) {
     test("实时工具步骤：运行态呼吸点胶囊，停止后统一收口为中止状态", async ({ page }, testInfo) => {
       await installTauriMock(page, {
         platform: "windows",
@@ -437,6 +438,7 @@ for (const scheme of ["light", "dark"] as const) {
       await saveAcceptanceScreenshot(page, testInfo, `t026-error-stop-${scheme}.png`);
       expect(pageErrors).toEqual([]);
     });
+    }
 
     test("内置工具：file_edit 灰阶差异与 terminal_exec 非 0 退出码", async ({ page }, testInfo) => {
       const pageErrors: string[] = [];
@@ -513,6 +515,7 @@ for (const scheme of ["light", "dark"] as const) {
       expect(pageErrors).toEqual([]);
     });
 
+    if (shouldRunFunctionalScheme(scheme)) {
     test("终端实时输出：按 200 ms 间隔下发 3 个增量，首个增量早于 tool_call_finished 可见，结束后切换最终视图", async ({
       page,
     }) => {
@@ -1432,6 +1435,7 @@ for (const scheme of ["light", "dark"] as const) {
       );
       expect(pageErrors).toEqual([]);
     });
+    }
 
     test("T-040 三档视口（680×800 / 920×800 / 1280×800）双行步头对齐、大数字换行、极简步紧缩与 <dl> 详情网格", async ({
       page,

@@ -39,6 +39,8 @@ class ClassifyPathsTest(unittest.TestCase):
             "src/app/App.tsx",
             "src/styles.css",
             "e2e/tauri-mock.ts",
+            "e2e/screenshot.ts",
+            "e2e/screenshot.test.ts",
             "public/logo.svg",
             "index.html",
             "package.json",
