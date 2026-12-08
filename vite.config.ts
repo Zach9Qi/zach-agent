@@ -43,7 +43,7 @@ export default defineConfig({
     // 组件测试不导入它们，不受影响。
     css: { include: [/src[\\/]styles\.css/, /tailwindcss[\\/]theme\.css/] },
     // 常规 UI / 单测用 vmThreads（保持文件级 VM 隔离的同时按 worker 复用 jsdom，消除 50+ 次 jsdom 冷启动）；
-    // 需要真实 Node 上下文（ESLint lintFiles 与 pi 真实子进程）的守卫测试单独走 forks + node。
+    // 需要真实 Node 上下文（ESLint lintFiles、E2E 清单/AST 守卫与 pi 真实子进程）的守卫测试单独走 forks + node。
     projects: [
       {
         extends: true,
@@ -61,7 +61,12 @@ export default defineConfig({
           name: "node-guards",
           pool: "forks",
           environment: "node",
-          include: ["src/test/design-guard.test.ts", "src/test/layering.test.ts", ".pi/**/*.test.ts"],
+          include: [
+            "src/test/design-guard.test.ts",
+            "src/test/layering.test.ts",
+            ".pi/**/*.test.ts",
+            "e2e/screenshot.test.ts",
+          ],
         },
       },
     ],

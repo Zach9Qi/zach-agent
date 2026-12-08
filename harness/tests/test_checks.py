@@ -822,6 +822,26 @@ class GateTest(IsolatedGitTestCase):
             with self.assertRaises(SystemExit), contextlib.redirect_stderr(io.StringIO()):
                 hx.main([cmd])
 
+    def test_ci_workflow_nightly_e2e_scheme_and_scope_contract(self):
+        text = read(".github/workflows/ci.yml")
+        on_end = text.index("\nconcurrency:")
+        on_block = text[:on_end]
+        self.assertIn("\n  pull_request:", on_block)
+        self.assertIn("\n  schedule:", on_block)
+        self.assertIn("cron:", on_block)
+        self.assertIn("\n  workflow_dispatch:", on_block)
+        self.assertNotIn("\n  push:", on_block)
+        # 已移除 push 触发器，steps.scope 不得残留不可达的 push/event.before 分支
+        self.assertNotIn("github.event.before", text)
+        self.assertNotIn('github.event_name }}" = "push"', text)
+        # 外层括号决定优先级：缺括号时 schedule 下求值为 "true" 而非 "1"，会使暗色兜底静默失效
+        self.assertIn(
+            "E2E_ALL_SCHEMES: ${{ (github.event_name == 'schedule' || github.event_name == 'workflow_dispatch') && '1' || '' }}",
+            text,
+        )
+        # 只改 e2e/*.spec.ts（frontend=false）的 PR 也必须在 e2e 步骤执行分流与条件跳过守卫
+        self.assertIn("bunx vitest run e2e/screenshot.test.ts", text)
+
 
 if __name__ == "__main__":
     unittest.main()

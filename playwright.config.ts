@@ -10,6 +10,8 @@ const baseURL = `http://127.0.0.1:${e2ePort}`;
 
 export default defineConfig({
   testDir: "./e2e",
+  // 只发现 *.spec.ts 端到端用例，避免误加载同目录给 Vitest 跑的 *.test.ts 单测/守卫。
+  testMatch: /.*\.spec\.ts/,
   outputDir: "test-results",
   fullyParallel: true,
   forbidOnly: Boolean(process.env.CI),
