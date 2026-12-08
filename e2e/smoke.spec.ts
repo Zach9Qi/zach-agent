@@ -106,7 +106,19 @@ test.describe("桌面双栏工作台端到端冒烟路径", () => {
 
     // 未配置 API Key 时空状态引导前往设置。
     await expect(page.getByRole("heading", { level: 1, name: "尚未配置 API 密钥" })).toBeVisible();
-    await expect(page.getByRole("button", { name: "前往设置" })).toBeVisible();
+    const goSettingsBtn = page.getByRole("button", { name: "前往设置" });
+    await expect(goSettingsBtn).toBeVisible();
+
+    // 校验可点击按钮与列表项具备手型指针，禁用态与非交互标题栏保持默认指针。
+    await expect(goSettingsBtn).toHaveCSS("cursor", "pointer");
+    await expect(sidebar.getByRole("button", { name: "新建会话" })).toHaveCSS("cursor", "pointer");
+    await expect(sidebar.getByRole("button", { name: "设置", exact: true })).toHaveCSS(
+      "cursor",
+      "pointer",
+    );
+    await expect(minBtn).toHaveCSS("cursor", "pointer");
+    await expect(page.getByRole("button", { name: "发送" })).not.toHaveCSS("cursor", "pointer");
+    await expect(banner).not.toHaveCSS("cursor", "pointer");
 
     // 校验语义 Token 已真实挂载且通顶双栏几何正确。
     const shellMetrics = await page.locator("#root > div").evaluate((el) => {
@@ -209,9 +221,13 @@ test.describe("桌面双栏工作台端到端冒烟路径", () => {
     await expect(page.getByRole("navigation", { name: "设置导航" })).toBeVisible();
     await expect(page.getByRole("heading", { level: 1, name: "通用" })).toBeVisible();
 
-    // 切换深色外观，验证微型预览选择卡与 html[data-theme] 及画布底色实时换肤。
+    // 切换深色外观，验证微型预览选择卡与 html[data-theme] 及画布底色实时换肤，同时核验设置页控件指针。
     const themeGroup = page.getByRole("radiogroup", { name: "主题外观" });
-    await themeGroup.getByRole("radio", { name: "深色" }).click();
+    const darkThemeRadio = themeGroup.getByRole("radio", { name: "深色" });
+    await expect(darkThemeRadio).toHaveCSS("cursor", "pointer");
+    await expect(page.getByRole("switch", { name: "不限" })).toHaveCSS("cursor", "pointer");
+    await expect(page.getByRole("tab", { name: "关于" })).toHaveCSS("cursor", "pointer");
+    await darkThemeRadio.click();
     await expect(page.locator("html")).toHaveAttribute("data-theme", "dark");
     const darkBg = await page
       .locator("#root > div")
@@ -274,6 +290,10 @@ test.describe("桌面双栏工作台端到端冒烟路径", () => {
     // 在新建自定义服务商中提交非法 URL：先切换服务商为“自定义”，报错时弹窗保持打开并内联展示 role=alert。
     await page.getByRole("button", { name: "添加服务商" }).click();
     const customDialog = page.getByRole("dialog", { name: "添加服务商" });
+    await expect(customDialog.getByRole("combobox", { name: "服务商" })).toHaveCSS(
+      "cursor",
+      "pointer",
+    );
     await selectCustomOption(page, "服务商", "自定义");
     await customDialog.getByLabel("配置名称").fill("自定义非法地址测试");
     await customDialog.getByLabel("Base URL").fill("file:///etc/passwd");
@@ -603,9 +623,12 @@ test.describe("桌面双栏工作台端到端冒烟路径", () => {
     await page.getByRole("tab", { name: "安全与权限" }).click();
     await expect(page.getByRole("button", { name: "保存安全策略" })).toHaveCount(0);
     await expect(page.getByRole("button", { name: "添加规则" })).toBeDisabled();
-    await expect(
-      page.getByRole("radiogroup", { name: "读取文件" }).getByRole("radio", { name: "允许" }),
-    ).toBeDisabled();
+    const disabledSegmentedRadio = page
+      .getByRole("radiogroup", { name: "读取文件" })
+      .getByRole("radio", { name: "允许" });
+    await expect(disabledSegmentedRadio).toBeDisabled();
+    await expect(disabledSegmentedRadio).not.toHaveCSS("cursor", "pointer");
+    await expect(page.getByRole("button", { name: "添加规则" })).not.toHaveCSS("cursor", "pointer");
     await expect(page.getByRole("alert")).toHaveCount(0);
 
     await page.getByRole("tab", { name: "关于" }).click();

@@ -313,14 +313,16 @@ for (const scheme of ["light", "dark"] as const) {
       await expect(page.getByRole("button", { name: "保存安全策略" })).toHaveCount(0);
       const baselineToggle = page.getByRole("button", { name: /高危终端命令拦截/ });
       await expect(baselineToggle).toHaveAttribute("aria-expanded", "false");
+      await expect(baselineToggle).toHaveCSS("cursor", "pointer");
       await expect(baselineToggle).toContainText("始终开启");
       await baselineToggle.click();
       await expect(baselineToggle).toHaveAttribute("aria-expanded", "true");
 
-      await page
+      const writeAskRadio = page
         .getByRole("radiogroup", { name: "写入文件" })
-        .getByRole("radio", { name: "询问" })
-        .click();
+        .getByRole("radio", { name: "询问" });
+      await expect(writeAskRadio).toHaveCSS("cursor", "pointer");
+      await writeAskRadio.click();
       await expect
         .poll(
           async () =>

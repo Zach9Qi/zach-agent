@@ -180,3 +180,7 @@ T-006 样板页与 T-065 双模式校准：亮色悬停取 `0.035`（原 0.045 �
 - `animate-breathe`（`--animate-breathe: breathe 2.4s ease-in-out infinite`，关键帧只改 `opacity`：`1 → 0.35 → 1`）：全站唯一循环动画，用于运行态 `6px` 指示点（时间轴与侧栏活跃会话）以及运行中的快速回底按钮图标。
 - `motion` 弹簧参数基线：`{ type: "spring", stiffness: 420, damping: 36 }`（零过冲），引入 `motion` 前不生效。
 - `@media (prefers-reduced-motion: reduce)`：过渡压缩至 `0.01ms`，`animate-breathe` 改为 `animation: none`（静态圆点）。
+
+### 交互指针（Cursor）
+- `src/styles.css` 在 `@layer base` 中为可用态 `<button>`、常见交互 ARIA 角色（`button` / `option` / `menuitem` / `tab` / `switch` / `radio` / `combobox`）、`<summary>` 及按钮/勾选类 `<input>` 统一设置 `cursor: pointer`，覆盖 Tailwind v4 preflight 的默认箭头。
+- 禁用态（`:disabled`、`aria-disabled="true"`）与非交互区域保持默认箭头；因声明位于 `@layer base`，局部组件仍可直接用 `cursor-default` 等工具类覆盖。
