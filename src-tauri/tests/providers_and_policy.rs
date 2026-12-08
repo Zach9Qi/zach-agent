@@ -25,13 +25,13 @@ use tokio::sync::Notify;
 use zach_agent_lib::{
     ApprovalRiskLevelDto, AuthModeDto, BuiltinToolDefaultsDto, BuiltinToolPolicyActionDto,
     ChatRuntime, ChatStreamEnvelope, ChatStreamEvent, CustomConnectionDto, CustomPolicyRuleDto,
-    DEFAULT_PROFILE_ID, DeleteProviderProfileInput, IpcErrorCode, KeychainCredentialStore,
-    KeychainDriver, PersistentPolicyConfig, PolicyEffectKindDto, ProtocolKindDto,
-    ProviderPresetIdDto, ReasoningEffortDto, RefreshProviderModelsInput, RunFinishedOutcomeDto,
-    SafeCommandPrefix, SaveProviderProfileInput, SaveSecurityPolicyInput, SendMessageInput,
-    SessionAlwaysGrant, SessionApprovalHook, SessionApprovalStore, SetActiveModelInput,
-    SetMaxStepsInput, SetModelReasoningEffortInput, SyncProviderModelsInput,
-    TestProviderModelInput, WorkspaceBoundaryDto, build_policy_config_from_settings,
+    DeleteProviderProfileInput, IpcErrorCode, KeychainCredentialStore, KeychainDriver,
+    PersistentPolicyConfig, PolicyEffectKindDto, ProtocolKindDto, ProviderPresetIdDto,
+    ReasoningEffortDto, RefreshProviderModelsInput, RunFinishedOutcomeDto, SafeCommandPrefix,
+    SaveProviderProfileInput, SaveSecurityPolicyInput, SendMessageInput, SessionAlwaysGrant,
+    SessionApprovalHook, SessionApprovalStore, SetActiveModelInput, SetMaxStepsInput,
+    SetModelReasoningEffortInput, SyncProviderModelsInput, TestProviderModelInput,
+    WorkspaceBoundaryDto, build_policy_config_from_settings,
     build_workspace_tools_and_engine_with_policy, profile_credential_key,
     validate_custom_policy_rule,
 };
@@ -765,13 +765,10 @@ async fn multi_profile_three_protocol_routing_mid_run_isolation_and_state_machin
         ),
         Err(keyring::Error::NoEntry)
     ));
-    assert_eq!(
-        after_del.active_profile_id.as_deref(),
-        Some(DEFAULT_PROFILE_ID)
-    );
+    assert_eq!(after_del.active_profile_id.as_deref(), Some("ant-1"));
 
     // 删除全部剩余 Profile 后 activeProfileId 与 activeModel 均为 None，send_message 报 INVALID_INPUT。
-    for pid in [DEFAULT_PROFILE_ID, "ant-1", "ant-2", "chat-gw"] {
+    for pid in ["ant-1", "ant-2", "chat-gw"] {
         runtime
             .delete_provider_profile(DeleteProviderProfileInput {
                 profile_id: pid.into(),
@@ -863,7 +860,7 @@ async fn sync_provider_models_enforces_ephemeral_key_and_prevents_url_hijack() {
     assert_eq!(
         runtime
             .sync_provider_models(SyncProviderModelsInput {
-                profile_id: Some(DEFAULT_PROFILE_ID.into()),
+                profile_id: Some("anthropic".into()),
                 preset: ProviderPresetIdDto::Anthropic,
                 custom: None,
                 api_key: Some(SecretString::new("   ")),
@@ -2197,7 +2194,7 @@ async fn send_message_snapshots_effort_and_max_steps_runs_past_16_steps_and_surf
 
 #[tokio::test]
 async fn config_split_ignores_legacy_connection_and_isolates_providers_settings_and_policy() {
-    // 1. 空目录启动：默认单条 Anthropic（id == "anthropic"）、maxSteps == null，且三个文件都不被创建。
+    // 1. 空目录启动：默认无任何服务商配置（activeProfileId/activeModel 均为 None，profiles 为空）、maxSteps == null，且三个文件都不被创建。
     let empty_tmp = TempDir::new("t057-empty");
     let empty_runtime = ChatRuntime::with_components(
         empty_tmp.config_dir(),
@@ -2209,9 +2206,10 @@ async fn config_split_ignores_legacy_connection_and_isolates_providers_settings_
     )
     .expect("空目录构造 ChatRuntime 失败");
     let empty_status = empty_runtime.get_runtime_status().await;
-    assert_eq!(empty_status.active_profile_id.as_deref(), Some("anthropic"));
-    assert_eq!(empty_status.profiles.len(), 1);
-    assert_eq!(empty_status.profiles[0].id, "anthropic");
+    assert_eq!(empty_status.active_profile_id, None);
+    assert_eq!(empty_status.active_model, None);
+    assert!(empty_status.profiles.is_empty());
+    assert_eq!(empty_status.provider_presets.len(), 7);
     assert_eq!(empty_status.max_steps, None);
     assert!(!empty_tmp.providers_path().exists());
     assert!(!empty_tmp.settings_path().exists());
@@ -2261,12 +2259,9 @@ async fn config_split_ignores_legacy_connection_and_isolates_providers_settings_
     )
     .unwrap();
     let legacy_status = legacy_runtime.get_runtime_status().await;
-    assert_eq!(
-        legacy_status.active_profile_id.as_deref(),
-        Some("anthropic")
-    );
-    assert_eq!(legacy_status.profiles.len(), 1);
-    assert_eq!(legacy_status.profiles[0].id, "anthropic");
+    assert_eq!(legacy_status.active_profile_id, None);
+    assert_eq!(legacy_status.active_model, None);
+    assert!(legacy_status.profiles.is_empty());
     assert_eq!(legacy_status.max_steps, None);
     assert!(legacy_tmp.legacy_connection_path().exists());
     assert_eq!(
@@ -2560,10 +2555,11 @@ async fn config_split_ignores_legacy_connection_and_isolates_providers_settings_
         .unwrap();
         let st = rt.get_runtime_status().await;
         assert_eq!(
-            st.active_profile_id.as_deref(),
-            Some("anthropic"),
-            "损坏或含 maxSteps 的 providers.json 应整文件回退默认"
+            st.active_profile_id, None,
+            "损坏或含 maxSteps 的 providers.json 应整文件回退空默认"
         );
+        assert_eq!(st.active_model, None);
+        assert!(st.profiles.is_empty());
         assert_eq!(
             st.max_steps,
             Some(25),
@@ -2648,7 +2644,7 @@ async fn config_split_ignores_legacy_connection_and_isolates_providers_settings_
 async fn legacy_keychain_blocking_prevents_default_and_recreated_profile_inheritance() {
     let service = "zach-agent-t057-keychain";
 
-    // 1. 预置旧 connection.json 与旧钥匙串 provider-profile:anthropic-default，启动后默认 ID 为 anthropic 且 apiKeyConfigured == false。
+    // 1. 预置旧 connection.json 与旧钥匙串 provider-profile:anthropic-default / provider-profile:anthropic，启动后默认完全为空且绝不读取旧钥匙串。
     let tmp = TempDir::new("t057-keychain");
     fs::create_dir_all(tmp.config_dir()).unwrap();
     fs::write(
@@ -2668,6 +2664,13 @@ async fn legacy_keychain_blocking_prevents_default_and_recreated_profile_inherit
     driver
         .set_password(
             service,
+            &profile_credential_key("anthropic"),
+            "sk-legacy-anthropic-orphan",
+        )
+        .unwrap();
+    driver
+        .set_password(
+            service,
             &profile_credential_key("anthropic-1"),
             "sk-legacy-orphan-1",
         )
@@ -2679,6 +2682,7 @@ async fn legacy_keychain_blocking_prevents_default_and_recreated_profile_inherit
             "sk-legacy-orphan-2",
         )
         .unwrap();
+    driver.get_calls.store(0, Ordering::SeqCst);
     driver.set_calls.store(0, Ordering::SeqCst);
     driver.delete_calls.store(0, Ordering::SeqCst);
 
@@ -2693,15 +2697,26 @@ async fn legacy_keychain_blocking_prevents_default_and_recreated_profile_inherit
     .unwrap();
 
     let initial = runtime.get_runtime_status().await;
-    assert_eq!(initial.profiles.len(), 1);
-    assert_eq!(initial.profiles[0].id, "anthropic");
-    assert!(!initial.profiles[0].api_key_configured);
+    assert_eq!(initial.active_profile_id, None);
+    assert_eq!(initial.active_model, None);
+    assert!(initial.profiles.is_empty());
+    assert_eq!(
+        driver.get_calls.load(Ordering::SeqCst),
+        0,
+        "空默认状态下绝不应读取任何旧钥匙串条目"
+    );
     // 不主动清理旧孤儿条目。
     assert_eq!(
         driver
             .get_password(service, &profile_credential_key("anthropic-default"))
             .unwrap(),
         "sk-legacy-default-relay"
+    );
+    assert_eq!(
+        driver
+            .get_password(service, &profile_credential_key("anthropic"))
+            .unwrap(),
+        "sk-legacy-anthropic-orphan"
     );
 
     // 2a. 新建配置但输入校验失败时（如非法 baseUrl），绝不得先删钥匙串条目或落盘。

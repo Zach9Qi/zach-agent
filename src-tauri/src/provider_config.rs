@@ -3,7 +3,7 @@
 //! 约束：
 //! - 本模块结构体与落盘 JSON 严禁包含任何 API 密钥或凭据字段，也不再包含通用运行偏好（`maxSteps` 已拆入 `settings.json`）；
 //! - 预设配置的协议与根地址不落盘，运行期一律经 `provider_presets::resolve_connection_spec` 解析；
-//! - 首个正式版本前不做旧配置文件格式迁移或兼容层：解析或一致性校验失败直接回退默认配置；
+//! - 首个正式版本前不做旧配置文件格式迁移或兼容层：文件不存在、解析或一致性校验失败直接回退空默认配置；
 //! - 写入时复用意图明确的同目录原子写原语 `config_store::write_json_atomic`。
 
 use std::collections::{BTreeMap, HashSet};
@@ -20,15 +20,6 @@ use crate::dto::{
     ProviderProfileDto, ReasoningEffortDto,
 };
 use crate::provider_presets::{PROVIDER_PRESETS, ResolvedConnection, resolve_connection_spec};
-
-/// 默认连接配置 ID（ADR-0021 第 1 节：改名以阻断继承旧 `provider-profile:anthropic-default` 钥匙串条目）。
-pub const DEFAULT_PROFILE_ID: &str = "anthropic";
-
-/// 默认连接配置名称。
-pub const DEFAULT_PROFILE_NAME: &str = "Anthropic";
-
-/// 默认模型名称。
-pub const DEFAULT_MODEL: &str = "claude-sonnet-4-5";
 
 /// 模型标识最大字符数（复用 `provider-common` 唯一真相源，与三协议 `list_models` 归一化口径完全一致）。
 pub use provider_common::MAX_MODEL_ID_CHARS;
@@ -189,32 +180,14 @@ impl ProviderProfileConfig {
 }
 
 /// 落盘至 `providers.json` 的多配置服务商存储根结构。
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+///
+/// 未配置服务商或 `providers.json` 不存在/损坏回退时默认为空，不预置任何默认服务商或模型。
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct ProviderStoreConfig {
     pub active_profile_id: Option<String>,
     pub active_model: Option<String>,
     pub profiles: Vec<ProviderProfileConfig>,
-}
-
-impl Default for ProviderStoreConfig {
-    fn default() -> Self {
-        let default_profile = ProviderProfileConfig {
-            id: DEFAULT_PROFILE_ID.to_owned(),
-            name: DEFAULT_PROFILE_NAME.to_owned(),
-            preset: ProviderPresetIdDto::Anthropic,
-            custom: None,
-            max_output_tokens: None,
-            synced_models: Vec::new(),
-            custom_models: vec![DEFAULT_MODEL.to_owned()],
-            reasoning_efforts: BTreeMap::new(),
-        };
-        Self {
-            active_profile_id: Some(DEFAULT_PROFILE_ID.to_owned()),
-            active_model: Some(DEFAULT_MODEL.to_owned()),
-            profiles: vec![default_profile],
-        }
-    }
 }
 
 impl ProviderStoreConfig {
@@ -993,21 +966,16 @@ mod tests {
     }
 
     #[test]
-    fn default_provider_store_uses_anthropic_preset_profile() {
-        assert_eq!(DEFAULT_PROFILE_ID, "anthropic");
+    fn default_provider_store_is_empty() {
         let default_store = ProviderStoreConfig::default();
+        assert_eq!(default_store.active_profile_id, None);
+        assert_eq!(default_store.active_model, None);
+        assert!(default_store.profiles.is_empty());
+        assert_eq!(default_store.active_profile(), None);
         assert_eq!(
-            default_store.active_profile_id.as_deref(),
-            Some("anthropic")
+            validate_provider_store_config(&default_store).unwrap(),
+            default_store
         );
-        assert_eq!(default_store.active_model.as_deref(), Some(DEFAULT_MODEL));
-        assert_eq!(default_store.profiles.len(), 1);
-        let profile = &default_store.profiles[0];
-        assert_eq!(profile.id, "anthropic");
-        assert_eq!(profile.name, "Anthropic");
-        assert_eq!(profile.preset, ProviderPresetIdDto::Anthropic);
-        assert!(profile.custom.is_none());
-        assert_eq!(profile.custom_models, vec![DEFAULT_MODEL]);
     }
 
     #[test]
@@ -1016,6 +984,11 @@ mod tests {
             std::env::temp_dir().join(format!("zach-agent-config-unit-{}", std::process::id()));
         let path = dir.join("deep").join("providers.json");
         let _ = fs::remove_dir_all(&dir);
+
+        // 文件不存在时返回空默认配置，不预置任何服务商或模型。
+        let missing_loaded = load_provider_store_or_default(&path);
+        assert_eq!(missing_loaded, ProviderStoreConfig::default());
+        assert!(missing_loaded.profiles.is_empty());
 
         fs::create_dir_all(path.parent().unwrap()).unwrap();
         for invalid_raw in [
@@ -1056,26 +1029,57 @@ mod tests {
             }"#,
         ] {
             fs::write(&path, invalid_raw).unwrap();
+            let fallback = load_provider_store_or_default(&path);
             assert_eq!(
-                load_provider_store_or_default(&path),
+                fallback,
                 ProviderStoreConfig::default(),
-                "非法或 T-057 旧形状的 providers.json 必须整文件回退默认"
+                "非法或 T-057 旧形状的 providers.json 必须整文件回退空默认"
             );
+            assert!(fallback.profiles.is_empty());
+            assert_eq!(fallback.active_profile_id, None);
+            assert_eq!(fallback.active_model, None);
         }
 
         // 跨字段不变量：悬空 activeProfileId、activeProfileId=None 但 activeModel!=None、模型不属于该配置均应拒登。
-        let bad_store = ProviderStoreConfig {
+        let sample_profile = ProviderProfileConfig {
+            id: "ant-sample".into(),
+            name: "Anthropic".into(),
+            preset: ProviderPresetIdDto::Anthropic,
+            custom: None,
+            max_output_tokens: None,
+            synced_models: Vec::new(),
+            custom_models: vec!["claude-sonnet-4-5".into()],
+            reasoning_efforts: BTreeMap::new(),
+        };
+
+        let model_without_profile = ProviderStoreConfig {
             active_profile_id: None,
-            ..Default::default()
+            active_model: Some("claude-sonnet-4-5".into()),
+            profiles: vec![sample_profile.clone()],
         };
         assert_eq!(
-            validate_provider_store_config(&bad_store).unwrap_err().code,
+            validate_provider_store_config(&model_without_profile)
+                .unwrap_err()
+                .code,
+            IpcErrorCode::InvalidInput
+        );
+
+        let dangling_profile = ProviderStoreConfig {
+            active_profile_id: Some("missing-profile".into()),
+            active_model: None,
+            profiles: vec![sample_profile.clone()],
+        };
+        assert_eq!(
+            validate_provider_store_config(&dangling_profile)
+                .unwrap_err()
+                .code,
             IpcErrorCode::InvalidInput
         );
 
         let ghost_model = ProviderStoreConfig {
+            active_profile_id: Some("ant-sample".into()),
             active_model: Some("nonexistent-model".into()),
-            ..Default::default()
+            profiles: vec![sample_profile],
         };
         assert_eq!(
             validate_provider_store_config(&ghost_model)

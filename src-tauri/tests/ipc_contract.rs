@@ -26,20 +26,19 @@ use zach_agent_lib::{
     ApprovalDecisionDto, ApprovalRiskLevelDto, AuthModeDto, BuiltinToolDefaultsDto,
     BuiltinToolPolicyActionDto, CancelRunAck, CancelRunInput, ChatMessageDto, ChatMessageRoleDto,
     ChatRuntime, ChatStreamEnvelope, ChatStreamEvent, CustomConnectionDto, CustomPolicyRuleDto,
-    DEFAULT_DENIED_PATH_PATTERNS, DEFAULT_MODEL, DEFAULT_PROFILE_ID, DEFAULT_PROFILE_NAME,
-    DeleteProviderProfileInput, DeleteSessionAck, IpcError, IpcErrorCode, KeychainCredentialStore,
-    KeychainDriver, LiveModelProgressTracker, PartialUsageDto, PlatformDto, PolicyEffectKindDto,
-    ProtocolKindDto, ProviderPresetDto, ProviderPresetIdDto, ProviderProfileDto,
-    ReasoningEffortDto, RefreshProviderModelsInput, RenameSessionInput, ResolveApprovalAck,
-    ResolveApprovalInput, RunFinishedOutcomeDto, RuntimeStatusDto, SaveProviderProfileInput,
-    SaveSecurityPolicyInput, SecurityPolicyDto, SendMessageInput, SessionDetailDto, SessionIdInput,
-    SessionSummaryDto, SetActiveModelInput, SetMaxStepsInput, SetModelReasoningEffortInput,
-    SetSessionWorkspaceInput, StartRunAck, StopReasonDto, SyncProviderModelsInput,
-    SyncProviderModelsResult, TestProviderModelInput, TestProviderModelResult, TokenUsageDto,
-    ToolCallStatusDto, ToolOutputChannelDto, ToolOutputDto, ToolOutputLineRedactor,
-    ToolResultContentDto, TraceStepDto, TraceStepStatusDto, WorkspaceBoundaryDto,
-    configure_builder, list_provider_preset_dtos, project_agent_event, project_session_detail,
-    to_ipc_error,
+    DEFAULT_DENIED_PATH_PATTERNS, DeleteProviderProfileInput, DeleteSessionAck, IpcError,
+    IpcErrorCode, KeychainCredentialStore, KeychainDriver, LiveModelProgressTracker,
+    PartialUsageDto, PlatformDto, PolicyEffectKindDto, ProtocolKindDto, ProviderPresetDto,
+    ProviderPresetIdDto, ProviderProfileDto, ReasoningEffortDto, RefreshProviderModelsInput,
+    RenameSessionInput, ResolveApprovalAck, ResolveApprovalInput, RunFinishedOutcomeDto,
+    RuntimeStatusDto, SaveProviderProfileInput, SaveSecurityPolicyInput, SecurityPolicyDto,
+    SendMessageInput, SessionDetailDto, SessionIdInput, SessionSummaryDto, SetActiveModelInput,
+    SetMaxStepsInput, SetModelReasoningEffortInput, SetSessionWorkspaceInput, StartRunAck,
+    StopReasonDto, SyncProviderModelsInput, SyncProviderModelsResult, TestProviderModelInput,
+    TestProviderModelResult, TokenUsageDto, ToolCallStatusDto, ToolOutputChannelDto, ToolOutputDto,
+    ToolOutputLineRedactor, ToolResultContentDto, TraceStepDto, TraceStepStatusDto,
+    WorkspaceBoundaryDto, configure_builder, list_provider_preset_dtos, project_agent_event,
+    project_session_detail, to_ipc_error,
 };
 
 #[derive(Default)]
@@ -152,18 +151,18 @@ fn no_proxy_client() -> reqwest::Client {
 fn runtime_status_dto_serializes_with_exact_camel_case_keys_and_no_secret_fields() {
     let dto = RuntimeStatusDto {
         platform: PlatformDto::current(),
-        active_profile_id: Some(DEFAULT_PROFILE_ID.to_owned()),
-        active_model: Some(DEFAULT_MODEL.to_owned()),
+        active_profile_id: Some("anthropic".to_owned()),
+        active_model: Some("claude-sonnet-4-5".to_owned()),
         profiles: vec![ProviderProfileDto {
-            id: DEFAULT_PROFILE_ID.to_owned(),
-            name: DEFAULT_PROFILE_NAME.to_owned(),
+            id: "anthropic".to_owned(),
+            name: "Anthropic".to_owned(),
             preset: ProviderPresetIdDto::Anthropic,
             protocol: ProtocolKindDto::AnthropicMessages,
             base_url: provider_anthropic::DEFAULT_BASE_URL.to_owned(),
             custom: None,
             max_output_tokens: None,
             synced_models: Vec::new(),
-            custom_models: vec![DEFAULT_MODEL.to_owned()],
+            custom_models: vec!["claude-sonnet-4-5".to_owned()],
             reasoning_efforts: BTreeMap::new(),
             supported_reasoning_efforts: vec![
                 ReasoningEffortDto::Low,
@@ -190,7 +189,7 @@ fn runtime_status_dto_serializes_with_exact_camel_case_keys_and_no_secret_fields
             "providerPresets",
         ]
     );
-    assert_eq!(val["activeProfileId"], DEFAULT_PROFILE_ID);
+    assert_eq!(val["activeProfileId"], "anthropic");
     assert_eq!(val["activeModel"], "claude-sonnet-4-5");
     assert_eq!(val["maxSteps"], Value::Null);
     assert!(matches!(
@@ -950,9 +949,16 @@ fn acl_allows_all_nine_commands_from_main_local_origin() {
         let status_json: Value = status_res
             .deserialize()
             .expect("反序列化 RuntimeStatusDto 失败");
-        assert_eq!(status_json["activeProfileId"], DEFAULT_PROFILE_ID);
-        assert_eq!(status_json["activeModel"], DEFAULT_MODEL);
-        assert_eq!(status_json["profiles"][0]["apiKeyConfigured"], false);
+        assert_eq!(status_json["activeProfileId"], Value::Null);
+        assert_eq!(status_json["activeModel"], Value::Null);
+        assert_eq!(status_json["profiles"], json!([]));
+        assert_eq!(
+            status_json["providerPresets"]
+                .as_array()
+                .expect("providerPresets 应为数组")
+                .len(),
+            7
+        );
 
         // 3. save_provider_profile (新建自定义配置指向本地 mock 并激活，使用 { input } 键名)
         let save_res = tauri::test::get_ipc_response(
@@ -963,7 +969,7 @@ fn acl_allows_all_nine_commands_from_main_local_origin() {
                 json!({
                     "input": {
                         "id": "acl-mock",
-                        "name": DEFAULT_PROFILE_NAME,
+                        "name": "Anthropic",
                         "preset": "custom",
                         "custom": {
                             "protocol": "anthropic_messages",

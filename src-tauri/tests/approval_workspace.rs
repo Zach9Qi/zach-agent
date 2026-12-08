@@ -23,12 +23,14 @@ use tokio::sync::Notify;
 use zach_agent_lib::{
     ApprovalDecisionDto, ApprovalRiskLevelDto, AuthModeDto, BuiltinToolDefaultsDto,
     BuiltinToolPolicyActionDto, CancelRunInput, ChatRuntime, ChatStreamEnvelope, ChatStreamEvent,
-    CustomConnectionDto, DATABASE_FILENAME, DEFAULT_DENIED_PATH_PATTERNS, DEFAULT_MODEL,
-    DEFAULT_PROFILE_NAME, InMemoryStorage, IpcErrorCode, KeychainCredentialStore, KeychainDriver,
-    ProtocolKindDto, ProviderPresetIdDto, ResolveApprovalInput, RunFinishedOutcomeDto,
-    SaveProviderProfileInput, SaveSecurityPolicyInput, SendMessageInput, SessionIdInput,
-    SetSessionWorkspaceInput,
+    CustomConnectionDto, DATABASE_FILENAME, DEFAULT_DENIED_PATH_PATTERNS, InMemoryStorage,
+    IpcErrorCode, KeychainCredentialStore, KeychainDriver, ProtocolKindDto, ProviderPresetIdDto,
+    ResolveApprovalInput, RunFinishedOutcomeDto, SaveProviderProfileInput, SaveSecurityPolicyInput,
+    SendMessageInput, SessionIdInput, SetSessionWorkspaceInput,
 };
+
+const TEST_PROFILE_NAME: &str = "Anthropic";
+const TEST_MODEL: &str = "claude-sonnet-4-5";
 
 #[derive(Default)]
 struct MemoryDriver {
@@ -340,7 +342,7 @@ async fn make_configured_runtime(
     let rt = Arc::new(rt);
     rt.save_provider_profile(SaveProviderProfileInput {
         id: "mock-anthropic".into(),
-        name: DEFAULT_PROFILE_NAME.into(),
+        name: TEST_PROFILE_NAME.into(),
         preset: ProviderPresetIdDto::Custom,
         custom: Some(CustomConnectionDto {
             protocol: ProtocolKindDto::AnthropicMessages,
@@ -350,11 +352,11 @@ async fn make_configured_runtime(
         }),
         max_output_tokens: None,
         synced_models: Vec::new(),
-        custom_models: vec![DEFAULT_MODEL.into()],
+        custom_models: vec![TEST_MODEL.into()],
         api_key: Some(SecretString::new("sk-ant-t023-test-key-0001")),
         clear_api_key: false,
         activate: Some(true),
-        preferred_model: Some(DEFAULT_MODEL.into()),
+        preferred_model: Some(TEST_MODEL.into()),
     })
     .await
     .expect("保存测试连接配置失败");
@@ -644,7 +646,7 @@ async fn updating_workspace_slot_blocks_concurrent_send_delete_and_workspace_cha
         .create_session(SessionRecord {
             id: "sess-ws-lock".into(),
             title: "工作区互斥测试".into(),
-            model: Some(DEFAULT_MODEL.into()),
+            model: Some(TEST_MODEL.into()),
             workspace_root: None,
             created_at_ms: 100,
             updated_at_ms: 100,
@@ -794,7 +796,7 @@ async fn concurrent_sessions_colliding_tool_use_id_stale_run_id_and_always_deny_
     runtime
         .save_provider_profile(SaveProviderProfileInput {
             id: "mock-anthropic".into(),
-            name: DEFAULT_PROFILE_NAME.into(),
+            name: TEST_PROFILE_NAME.into(),
             preset: ProviderPresetIdDto::Custom,
             custom: Some(CustomConnectionDto {
                 protocol: ProtocolKindDto::AnthropicMessages,
@@ -804,11 +806,11 @@ async fn concurrent_sessions_colliding_tool_use_id_stale_run_id_and_always_deny_
             }),
             max_output_tokens: None,
             synced_models: Vec::new(),
-            custom_models: vec![DEFAULT_MODEL.into()],
+            custom_models: vec![TEST_MODEL.into()],
             api_key: Some(SecretString::new("sk-ant-t023-test-key-0002")),
             clear_api_key: false,
             activate: Some(true),
-            preferred_model: Some(DEFAULT_MODEL.into()),
+            preferred_model: Some(TEST_MODEL.into()),
         })
         .await
         .expect("创建测试会话失败");
@@ -1705,7 +1707,7 @@ async fn workspace_bound_runtime_applies_extra_tool_metadata_and_session_always_
     runtime
         .save_provider_profile(SaveProviderProfileInput {
             id: "mock-anthropic-t047".into(),
-            name: DEFAULT_PROFILE_NAME.into(),
+            name: TEST_PROFILE_NAME.into(),
             preset: ProviderPresetIdDto::Custom,
             custom: Some(CustomConnectionDto {
                 protocol: ProtocolKindDto::AnthropicMessages,
@@ -1715,11 +1717,11 @@ async fn workspace_bound_runtime_applies_extra_tool_metadata_and_session_always_
             }),
             max_output_tokens: None,
             synced_models: Vec::new(),
-            custom_models: vec![DEFAULT_MODEL.into()],
+            custom_models: vec![TEST_MODEL.into()],
             api_key: Some(SecretString::new("sk-ant-t047-test-key-0001")),
             clear_api_key: false,
             activate: Some(true),
-            preferred_model: Some(DEFAULT_MODEL.into()),
+            preferred_model: Some(TEST_MODEL.into()),
         })
         .await
         .expect("保存连接配置失败");

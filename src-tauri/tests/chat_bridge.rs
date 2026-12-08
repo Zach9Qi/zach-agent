@@ -22,14 +22,16 @@ use tokio::net::{TcpListener, TcpStream};
 use tokio::sync::Notify;
 use zach_agent_lib::{
     AuthModeDto, CancelRunInput, ChatMessageRoleDto, ChatRuntime, ChatStreamEnvelope,
-    ChatStreamEvent, CustomConnectionDto, DATABASE_FILENAME, DEFAULT_MODEL, DEFAULT_PROFILE_ID,
-    DEFAULT_PROFILE_NAME, InMemoryStorage, IpcErrorCode, KeychainCredentialStore, KeychainDriver,
-    PlatformDto, ProtocolKindDto, ProviderPresetIdDto, ProviderStoreConfig, RenameSessionInput,
-    RunFinishedOutcomeDto, SaveProviderProfileInput, SendMessageInput, SessionIdInput,
-    ToolCallStatusDto, ToolResultContentDto, TraceStepStatusDto, profile_credential_key,
+    ChatStreamEvent, CustomConnectionDto, DATABASE_FILENAME, InMemoryStorage, IpcErrorCode,
+    KeychainCredentialStore, KeychainDriver, PlatformDto, ProtocolKindDto, ProviderPresetIdDto,
+    ProviderStoreConfig, RenameSessionInput, RunFinishedOutcomeDto, SaveProviderProfileInput,
+    SendMessageInput, SessionIdInput, ToolCallStatusDto, ToolResultContentDto, TraceStepStatusDto,
+    profile_credential_key,
 };
 
 const TEST_CUSTOM_PROFILE_ID: &str = "anthropic-mock";
+const TEST_PROFILE_NAME: &str = "Anthropic";
+const TEST_MODEL: &str = "claude-sonnet-4-5";
 
 fn anthropic_profile_input(
     model: &str,
@@ -40,7 +42,7 @@ fn anthropic_profile_input(
 ) -> SaveProviderProfileInput {
     SaveProviderProfileInput {
         id: TEST_CUSTOM_PROFILE_ID.to_owned(),
-        name: DEFAULT_PROFILE_NAME.to_owned(),
+        name: TEST_PROFILE_NAME.to_owned(),
         preset: ProviderPresetIdDto::Custom,
         custom: Some(CustomConnectionDto {
             protocol: ProtocolKindDto::AnthropicMessages,
@@ -445,29 +447,38 @@ async fn wait_finish(captured: &CapturedStream) {
 #[tokio::test]
 async fn first_run_status_returns_platform_defaults_and_unconfigured_key() {
     let tmp = TempDir::new("first-run");
-    let (runtime, _) = make_runtime(&tmp);
+    let (runtime, driver) = make_runtime(&tmp);
 
     let status = runtime.get_runtime_status().await;
     assert_eq!(status.platform, PlatformDto::current());
-    assert_eq!(
-        status.active_profile_id.as_deref(),
-        Some(DEFAULT_PROFILE_ID)
-    );
-    assert_eq!(status.active_model.as_deref(), Some(DEFAULT_MODEL));
-    assert_eq!(status.profiles.len(), 1);
-    let default_profile = &status.profiles[0];
-    assert_eq!(default_profile.id, DEFAULT_PROFILE_ID);
-    assert_eq!(default_profile.preset, ProviderPresetIdDto::Anthropic);
-    assert_eq!(default_profile.protocol, ProtocolKindDto::AnthropicMessages);
-    assert_eq!(
-        default_profile.base_url,
-        provider_anthropic::DEFAULT_BASE_URL
-    );
-    assert!(default_profile.custom.is_none());
-    assert_eq!(default_profile.max_output_tokens, None);
-    assert!(default_profile.supports_model_listing);
-    assert!(!default_profile.api_key_configured);
+    assert_eq!(status.active_profile_id, None);
+    assert_eq!(status.active_model, None);
+    assert!(status.profiles.is_empty());
+    assert_eq!(status.max_steps, None);
     assert_eq!(status.provider_presets.len(), 7);
+    assert_eq!(
+        status.provider_presets[0].id,
+        ProviderPresetIdDto::Anthropic
+    );
+    assert_eq!(driver.calls.load(Ordering::SeqCst), 0);
+    assert!(!tmp.providers_path().exists());
+
+    let (ch, cap) = capture_channel(Arc::clone(&runtime));
+    let err = runtime
+        .send_message(
+            SendMessageInput {
+                session_id: None,
+                content: "未配置任何服务商时发送".into(),
+                workspace_root: None,
+            },
+            ch,
+        )
+        .await
+        .expect_err("未配置服务商时发送应同步拒绝");
+    assert_eq!(err.code, IpcErrorCode::InvalidInput);
+    assert!(cap.envelopes.lock().unwrap().is_empty());
+    assert!(runtime.storage().list_sessions().await.unwrap().is_empty());
+    assert_eq!(driver.calls.load(Ordering::SeqCst), 0);
 
     let json_text = serde_json::to_string(&status).unwrap();
     assert!(!json_text.contains("apiKey\""));
@@ -769,7 +780,7 @@ async fn send_message_streams_ordered_events_isolates_thinking_opaque_and_allows
 
     runtime
         .save_provider_profile(anthropic_profile_input(
-            DEFAULT_MODEL,
+            TEST_MODEL,
             base_url,
             AuthModeDto::ApiKey,
             Some(SecretString::new("sk-ant-valid-key-001")),
@@ -970,7 +981,7 @@ async fn send_message_streams_ordered_events_isolates_thinking_opaque_and_allows
         spawn_mock_server(vec![MockResponse::Sse(sse_text_turn("bearer ok"))]).await;
     runtime
         .save_provider_profile(anthropic_profile_input(
-            DEFAULT_MODEL,
+            TEST_MODEL,
             bearer_url,
             AuthModeDto::Bearer,
             Some(SecretString::new("sk-ant-valid-key-001")),
@@ -1025,7 +1036,17 @@ async fn send_message_synchronously_rejects_precheck_failures_and_reentry() {
     assert!(cap.envelopes.lock().unwrap().is_empty());
     assert!(runtime.storage().list_sessions().await.unwrap().is_empty());
 
-    // 2. 缺失密钥返回 MISSING_API_KEY，不建空会话、不发 run_finished
+    // 2. 已保存服务商但缺失密钥返回 MISSING_API_KEY，不建空会话、不发 run_finished
+    runtime
+        .save_provider_profile(anthropic_profile_input(
+            TEST_MODEL,
+            "https://api.anthropic.com",
+            AuthModeDto::ApiKey,
+            None,
+            false,
+        ))
+        .await
+        .unwrap();
     let (ch, cap) = capture_channel(Arc::clone(&runtime));
     let err = runtime
         .send_message(
@@ -1044,21 +1065,31 @@ async fn send_message_synchronously_rejects_precheck_failures_and_reentry() {
 
     // 2b. 钥匙串内仅存纯空白字符串时同步返回 MISSING_API_KEY 且状态视作未配置
     let blank_driver = Arc::new(MemoryDriver::default());
-    blank_driver
-        .set_password(
-            "zach-agent-blank",
-            &profile_credential_key(DEFAULT_PROFILE_ID),
-            "   \t\n ",
-        )
-        .unwrap();
     let blank_creds = Arc::new(KeychainCredentialStore::with_driver(
         "zach-agent-blank",
-        blank_driver,
+        Arc::clone(&blank_driver) as Arc<dyn KeychainDriver>,
     ));
     let blank_runtime = Arc::new(
         ChatRuntime::with_components(tmp.path.join("blank-cfg"), blank_creds, no_proxy_client())
             .unwrap(),
     );
+    blank_runtime
+        .save_provider_profile(anthropic_profile_input(
+            TEST_MODEL,
+            "https://api.anthropic.com",
+            AuthModeDto::ApiKey,
+            None,
+            false,
+        ))
+        .await
+        .unwrap();
+    blank_driver
+        .set_password(
+            "zach-agent-blank",
+            &profile_credential_key(TEST_CUSTOM_PROFILE_ID),
+            "   \t\n ",
+        )
+        .unwrap();
     assert!(!blank_runtime.get_runtime_status().await.profiles[0].api_key_configured);
     let (ch_blank, cap_blank) = capture_channel(Arc::clone(&blank_runtime));
     let err_blank = blank_runtime
@@ -1084,13 +1115,31 @@ async fn send_message_synchronously_rejects_precheck_failures_and_reentry() {
     );
 
     // 3. 钥匙串故障返回 CREDENTIAL_ERROR，不建空会话、不发 run_finished
+    let fault_cfg_dir = tmp.path.join("fault-cfg");
+    std::fs::create_dir_all(&fault_cfg_dir).unwrap();
+    std::fs::write(
+        fault_cfg_dir.join("providers.json"),
+        json!({
+            "activeProfileId": TEST_CUSTOM_PROFILE_ID,
+            "activeModel": TEST_MODEL,
+            "profiles": [{
+                "id": TEST_CUSTOM_PROFILE_ID,
+                "name": TEST_PROFILE_NAME,
+                "preset": "anthropic",
+                "syncedModels": [],
+                "customModels": [TEST_MODEL],
+                "reasoningEfforts": {}
+            }]
+        })
+        .to_string(),
+    )
+    .unwrap();
     let fault_creds = Arc::new(KeychainCredentialStore::with_driver(
         "zach-agent-fault",
         Arc::new(FaultDriver),
     ));
     let fault_runtime = Arc::new(
-        ChatRuntime::with_components(tmp.path.join("fault-cfg"), fault_creds, no_proxy_client())
-            .unwrap(),
+        ChatRuntime::with_components(fault_cfg_dir, fault_creds, no_proxy_client()).unwrap(),
     );
     let (ch, cap) = capture_channel(Arc::clone(&fault_runtime));
     let err = fault_runtime
@@ -1146,7 +1195,7 @@ async fn send_message_synchronously_rejects_precheck_failures_and_reentry() {
     .await;
     runtime
         .save_provider_profile(anthropic_profile_input(
-            DEFAULT_MODEL,
+            TEST_MODEL,
             base_url,
             AuthModeDto::ApiKey,
             Some(SecretString::new("sk-ant-valid-reentry")),
@@ -1289,7 +1338,7 @@ async fn cancel_run_is_idempotent_and_converges_to_single_cancelled_terminal() {
 
     runtime
         .save_provider_profile(anthropic_profile_input(
-            DEFAULT_MODEL,
+            TEST_MODEL,
             base_url,
             AuthModeDto::ApiKey,
             Some(SecretString::new("sk-ant-cancel-test")),
@@ -1441,7 +1490,7 @@ async fn provider_401_and_midstream_drop_emit_single_redacted_failed_terminal() 
 
     runtime
         .save_provider_profile(anthropic_profile_input(
-            DEFAULT_MODEL,
+            TEST_MODEL,
             base_url,
             AuthModeDto::ApiKey,
             Some(SecretString::new("sk-ant-leaked-401-99999")),
@@ -1553,7 +1602,7 @@ async fn max_steps_exceeded_unlocks_before_single_terminal_event() {
 
     runtime
         .save_provider_profile(anthropic_profile_input(
-            DEFAULT_MODEL,
+            TEST_MODEL,
             base_url,
             AuthModeDto::ApiKey,
             Some(SecretString::new("sk-ant-max-steps")),
@@ -1693,7 +1742,7 @@ async fn background_panic_and_abort_unlock_before_single_fallback_failed_termina
         spawn_mock_server(vec![MockResponse::Sse(sse_text_turn("恢复成功"))]).await;
     runtime_p
         .save_provider_profile(anthropic_profile_input(
-            DEFAULT_MODEL,
+            TEST_MODEL,
             base_url_p,
             AuthModeDto::ApiKey,
             Some(SecretString::new("sk-ant-panic-test")),
@@ -1774,7 +1823,7 @@ async fn background_panic_and_abort_unlock_before_single_fallback_failed_termina
     .await;
     runtime_a
         .save_provider_profile(anthropic_profile_input(
-            DEFAULT_MODEL,
+            TEST_MODEL,
             base_url_a,
             AuthModeDto::ApiKey,
             Some(SecretString::new("sk-ant-abort-test")),
@@ -1845,24 +1894,18 @@ async fn corrupt_providers_json_falls_back_to_defaults_and_subsequent_save_recov
     let providers_path = tmp.providers_path();
     std::fs::create_dir_all(providers_path.parent().unwrap()).unwrap();
 
-    // 1. 语法损坏 JSON 回退默认值
+    // 1. 语法损坏 JSON 回退空默认配置（不预置默认服务商与模型）
     std::fs::write(&providers_path, "{ not valid json").unwrap();
-    let (runtime, _) = make_runtime(&tmp);
+    let (runtime, driver) = make_runtime(&tmp);
     let status = runtime.get_runtime_status().await;
-    assert_eq!(
-        status.active_profile_id.as_deref(),
-        Some(DEFAULT_PROFILE_ID)
-    );
-    assert_eq!(status.active_model.as_deref(), Some(DEFAULT_MODEL));
-    assert_eq!(
-        status.profiles[0].base_url,
-        provider_anthropic::DEFAULT_BASE_URL
-    );
-    assert_eq!(status.profiles[0].preset, ProviderPresetIdDto::Anthropic);
-    assert!(status.profiles[0].custom.is_none());
-    assert_eq!(status.profiles[0].max_output_tokens, None);
+    assert_eq!(status.active_profile_id, None);
+    assert_eq!(status.active_model, None);
+    assert!(status.profiles.is_empty());
+    assert_eq!(status.max_steps, None);
+    assert_eq!(status.provider_presets.len(), 7);
+    assert_eq!(driver.calls.load(Ordering::SeqCst), 0);
 
-    // 2. 旧单配置格式或语法合法但语义非法（file:// URL、凭据内嵌、悬空 activeProfileId）均回退默认值
+    // 2. 旧单配置格式或语法合法但语义非法（file:// URL、凭据内嵌、悬空 activeProfileId）均回退空默认
     for invalid_json in [
         json!({
             "provider": "anthropic",
@@ -1890,22 +1933,17 @@ async fn corrupt_providers_json_falls_back_to_defaults_and_subsequent_save_recov
         }),
     ] {
         std::fs::write(&providers_path, invalid_json.to_string()).unwrap();
-        let (reloaded, _) = make_runtime(&tmp);
+        let (reloaded, reloaded_driver) = make_runtime(&tmp);
         let reloaded_status = reloaded.get_runtime_status().await;
-        assert_eq!(
-            reloaded_status.active_profile_id.as_deref(),
-            Some(DEFAULT_PROFILE_ID)
-        );
-        assert_eq!(reloaded_status.active_model.as_deref(), Some(DEFAULT_MODEL));
-        assert_eq!(
-            reloaded_status.profiles[0].base_url,
-            provider_anthropic::DEFAULT_BASE_URL
-        );
+        assert_eq!(reloaded_status.active_profile_id, None);
+        assert_eq!(reloaded_status.active_model, None);
+        assert!(reloaded_status.profiles.is_empty());
+        assert_eq!(reloaded_driver.calls.load(Ordering::SeqCst), 0);
     }
 
     runtime
         .save_provider_profile(anthropic_profile_input(
-            "claude-sonnet-4-5",
+            TEST_MODEL,
             "https://api.anthropic.com",
             AuthModeDto::ApiKey,
             None,
@@ -1915,7 +1953,12 @@ async fn corrupt_providers_json_falls_back_to_defaults_and_subsequent_save_recov
         .unwrap();
     let recovered: ProviderStoreConfig =
         serde_json::from_str(&std::fs::read_to_string(&providers_path).unwrap()).unwrap();
-    assert_eq!(recovered.active_model.as_deref(), Some(DEFAULT_MODEL));
+    assert_eq!(
+        recovered.active_profile_id.as_deref(),
+        Some(TEST_CUSTOM_PROFILE_ID)
+    );
+    assert_eq!(recovered.active_model.as_deref(), Some(TEST_MODEL));
+    assert_eq!(recovered.profiles.len(), 1);
 }
 
 fn make_sqlite_runtime(tmp: &TempDir) -> (Arc<ChatRuntime>, Arc<MemoryDriver>) {
@@ -1955,7 +1998,7 @@ async fn sqlite_persistence_recovers_after_restart_and_enforces_rename_and_delet
         let (runtime, _) = make_sqlite_runtime(&tmp);
         runtime
             .save_provider_profile(anthropic_profile_input(
-                DEFAULT_MODEL,
+                TEST_MODEL,
                 base_url.clone(),
                 AuthModeDto::ApiKey,
                 Some(SecretString::new("sk-ant-sqlite-restart-123")),
@@ -2042,7 +2085,7 @@ async fn sqlite_persistence_recovers_after_restart_and_enforces_rename_and_delet
     let (restarted, _) = make_sqlite_runtime(&tmp);
     restarted
         .save_provider_profile(anthropic_profile_input(
-            DEFAULT_MODEL,
+            TEST_MODEL,
             base_url,
             AuthModeDto::ApiKey,
             Some(SecretString::new("sk-ant-sqlite-restart-123")),
@@ -2282,7 +2325,7 @@ async fn toctou_delete_and_send_message_race_is_mutually_exclusive_and_never_lea
     let (runtime_a, _) = make_runtime(&tmp_a);
     runtime_a
         .save_provider_profile(anthropic_profile_input(
-            DEFAULT_MODEL,
+            TEST_MODEL,
             base_url_a,
             AuthModeDto::ApiKey,
             Some(SecretString::new("sk-ant-toctou-a")),
@@ -2339,7 +2382,7 @@ async fn toctou_delete_and_send_message_race_is_mutually_exclusive_and_never_lea
         .create_session(SessionRecord {
             id: "sess-del-gate".into(),
             title: "删除互斥测试".into(),
-            model: Some(DEFAULT_MODEL.into()),
+            model: Some(TEST_MODEL.into()),
             workspace_root: None,
             created_at_ms: 100,
             updated_at_ms: 100,
@@ -2359,7 +2402,7 @@ async fn toctou_delete_and_send_message_race_is_mutually_exclusive_and_never_lea
     );
     runtime_b
         .save_provider_profile(anthropic_profile_input(
-            DEFAULT_MODEL,
+            TEST_MODEL,
             "http://127.0.0.1:9",
             AuthModeDto::ApiKey,
             Some(SecretString::new("sk-ant-toctou-b")),
@@ -2431,13 +2474,31 @@ async fn toctou_delete_and_send_message_race_is_mutually_exclusive_and_never_lea
         .create_session(SessionRecord {
             id: "sess-race-window".into(),
             title: "窗口期被删会话".into(),
-            model: Some(DEFAULT_MODEL.into()),
+            model: Some(TEST_MODEL.into()),
             workspace_root: None,
             created_at_ms: 100,
             updated_at_ms: 100,
         })
         .await
         .unwrap();
+    std::fs::create_dir_all(tmp_c.config_dir()).unwrap();
+    std::fs::write(
+        tmp_c.providers_path(),
+        json!({
+            "activeProfileId": TEST_CUSTOM_PROFILE_ID,
+            "activeModel": TEST_MODEL,
+            "profiles": [{
+                "id": TEST_CUSTOM_PROFILE_ID,
+                "name": TEST_PROFILE_NAME,
+                "preset": "anthropic",
+                "syncedModels": [],
+                "customModels": [TEST_MODEL],
+                "reasoningEfforts": {}
+            }]
+        })
+        .to_string(),
+    )
+    .unwrap();
     let runtime_c = Arc::new(
         ChatRuntime::with_components(
             tmp_c.config_dir(),
@@ -2634,7 +2695,7 @@ async fn configure_mock(runtime: &ChatRuntime, responses: Vec<MockResponse>) {
     let (base_url, _recorded) = spawn_mock_server(responses).await;
     runtime
         .save_provider_profile(anthropic_profile_input(
-            DEFAULT_MODEL,
+            TEST_MODEL,
             base_url,
             AuthModeDto::ApiKey,
             Some(SecretString::new("sk-ant-valid-key-019")),
