@@ -732,7 +732,8 @@ describe("SettingsView 独立多 Tab、搜索、多协议连接配置与持久�
     expect(latestSaved?.customRules).toHaveLength(2);
     expect(latestSaved?.deniedPathPatterns).toHaveLength(9);
     expect("enableHighRiskCommandBaseline" in (latestSaved ?? {})).toBe(false);
-    expect(screen.getByRole("status")).toHaveTextContent("已保存");
+    expect(screen.queryByText("已保存")).toBeNull();
+    expect(screen.queryByText("保存中…")).toBeNull();
   });
 
   it("自定义规则弹窗支持取消丢弃草稿、删除靠前规则后编辑后续规则且不覆写错位，且快速连点按最新快照串行落盘", async () => {
@@ -865,7 +866,7 @@ describe("SettingsView 独立多 Tab、搜索、多协议连接配置与持久�
     });
   });
 
-  it("安全策略删除规则在途禁用编辑防错位、弹窗保存失败留窗报错可重试、连点部分失败回滚至最近持久化快照且搜索态可见保存状态", async () => {
+  it("安全策略删除规则在途禁用编辑防错位、弹窗保存失败留窗报错可重试、连点部分失败回滚至最近持久化快照且不展示多余已保存小字", async () => {
     const user = userEvent.setup();
     let currentPolicy: SecurityPolicyDto = {
       ...basePolicy,
@@ -1016,7 +1017,7 @@ describe("SettingsView 独立多 Tab、搜索、多协议连接配置与持久�
       }),
     ).toHaveAttribute("aria-checked", "true");
 
-    // 4) 禁用路径新增失败回滚；切入搜索仅命中“禁止访问的路径”时新增成功仍能展示“已保存”状态。
+    // 4) 禁用路径新增失败回滚；切入搜索仅命中“禁止访问的路径”时新增成功即时落盘且不展示多余“已保存”小字。
     pendingGate.rejectNext = true;
     const pathInput = screen.getByLabelText("新增禁止访问路径");
     await user.type(pathInput, "**/*.bad");
@@ -1033,12 +1034,11 @@ describe("SettingsView 独立多 Tab、搜索、多协议连接配置与持久�
     await user.type(screen.getByLabelText("新增禁止访问路径"), "**/*.ok");
     await user.click(screen.getByRole("button", { name: "添加" }));
     await vi.waitFor(() => {
-      expect(
-        screen.getAllByRole("status").some((node) => node.textContent === "已保存"),
-      ).toBe(true);
+      expect(savedPayloads.at(-1)?.deniedPathPatterns).toContain("**/*.ok");
     });
     expect(screen.getByRole("list", { name: "禁止访问路径列表" })).toHaveTextContent("**/*.ok");
-    expect(savedPayloads.at(-1)?.deniedPathPatterns).toContain("**/*.ok");
+    expect(screen.queryByRole("alert")).toBeNull();
+    expect(screen.queryByText("已保存")).toBeNull();
   });
 
   it("保存配置与删除配置异步进行中禁用弹窗关闭按钮、屏蔽 Escape 与遮罩点击，完成后关闭", async () => {
@@ -1500,7 +1500,16 @@ describe("SettingsView 独立多 Tab、搜索、多协议连接配置与持久�
     );
 
     await user.click(within(writeGroup).getByRole("radio", { name: "询问" }));
-    expect(await screen.findByRole("status")).toHaveTextContent("已保存");
+    await vi.waitFor(() => {
+      expect(onSaveSecurityPolicy).toHaveBeenCalledTimes(2);
+    });
+    expect(onSaveSecurityPolicy).toHaveBeenLastCalledWith(
+      expect.objectContaining({
+        builtinDefaults: expect.objectContaining({ fileWrite: "ask" }),
+      }),
+    );
+    expect(screen.queryByRole("alert")).toBeNull();
+    expect(screen.queryByText("已保存")).toBeNull();
   });
 
   it("服务商预设主表单布局、不支持列模型提示、编辑自定义改主机校验与无密钥自动清除", async () => {

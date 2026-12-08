@@ -46,14 +46,15 @@ describe("SegmentedControl", () => {
 
     const group = screen.getByRole("radiogroup", { name: "读取文件权限" });
     expect(group).toBeInTheDocument();
-    expect(group).toHaveClass("h-8", "bg-control-track");
+    expect(group).toHaveClass("h-8", "bg-control-track", "control-track-inset");
 
     const allowRadio = screen.getByRole("radio", { name: "允许" });
     const askRadio = screen.getByRole("radio", { name: "询问" });
     const denyRadio = screen.getByRole("radio", { name: "拒绝" });
 
-    expect(allowRadio).toHaveClass("bg-control-active", "font-medium", "text-fg");
+    expect(allowRadio).toHaveClass("bg-control-active", "control-thumb-raised", "font-medium", "text-fg");
     expect(askRadio).toHaveClass("text-fg-secondary");
+    expect(askRadio).not.toHaveClass("control-thumb-raised");
 
     expect(allowRadio).toHaveAttribute("aria-checked", "true");
     expect(allowRadio).toHaveAttribute("tabindex", "0");

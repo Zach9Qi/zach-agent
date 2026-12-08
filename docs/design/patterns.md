@@ -106,8 +106,8 @@ Agent 执行推理、中间正文输出、文件读写与命令执行时，按�
   - 左栏（设置导航，`w-[248px]` 与聊天主侧栏等宽防切页跳动，`bg-surface-sidebar border-r border-hairline`）：顶部 `44px` 拖拽区放极简返回图标按钮（`Button size="icon-md"`）与“设置”标题（macOS 预留 `72px` 安全距）；下方放统一 `SearchField` 搜索框（左栏禁 `bg-surface-subtle`）以及垂直分类 Tab 列表（沿用中性 `bg-fill-selected` 选中态，配 `16px` 线性图标）。
   - 右栏（内容区，`bg-surface-canvas`）：顶部保留 `.surface-glass` 粘性顶栏与 Windows/Linux 窗口控制条（不与正文大标题重复书写当前分类名），主体居中 `max-w-[600px] mx-auto px-6 pt-4 pb-12`（较聊天阅读列收敛 80px，缩窄标签与右侧控件的视觉跨度），区块间距统一 `space-y-6`；输入搜索词时跨分类即时筛选并展示可交互的匹配设置区块，无匹配时展示克制空态。
 - **现代控件选型**：
-  - **2–3 项小集合互斥切换**：统一复用 `src/lib/ui/segmented-control.tsx` 的 `SegmentedControl`（`role="radiogroup"` + `role="radio"`、键盘左右/Home/End 导航、`bg-control-track` 微深凹槽 + `bg-control-active` 抬升选中滑块），替代呆板的 2–3 项下拉框（如默认工具权限、自定义规则动作/风险/范围）；默认 `md` 档高 `32px`（`h-8`，`text-ui`），与 `TextField`、`Select`、`Button size="md"` 同高同字号。
-  - **二元开关（Switch 原语）**：统一复用 `src/lib/ui/switch.tsx` 的 `Switch`（不收 `className`，`h-5.5 w-10` 轨道，关闭态 `bg-control-track`、开启态 `bg-accent`，圆点始终使用洁净亮白 `bg-control-knob`），替代各处手写 `role="switch"`。
+  - **2–3 项小集合互斥切换**：统一复用 `src/lib/ui/segmented-control.tsx` 的 `SegmentedControl`（`role="radiogroup"` + `role="radio"`、键盘左右/Home/End 导航、`bg-control-track control-track-inset` 微内凹槽 + `bg-control-active control-thumb-raised` 轻微立体抬升滑块），替代呆板的 2–3 项下拉框（如默认工具权限、自定义规则动作/风险/范围）；默认 `md` 档高 `32px`（`h-8`，`text-ui`），与 `TextField`、`Select`、`Button size="md"` 同高同字号。
+  - **二元开关（Switch 原语）**：统一复用 `src/lib/ui/switch.tsx` 的 `Switch`（不收 `className`，`h-5.5 w-10` 轨道，关闭态 `bg-control-track control-track-inset`、开启态 `bg-accent`，圆点始终使用洁净亮白 `bg-control-knob control-thumb-raised`），替代各处手写 `role="switch"`。
   - **搜索输入（SearchField 原语）**：统一复用 `src/lib/ui/search-field.tsx` 的 `SearchField`（`size="md"` `h-8 text-ui` 用于侧栏设置搜索，`size="sm"` `h-7 text-meta` 用于卡片与弹窗内模型筛选，内置图标、Escape 清空与清空按钮）。
   - **主题外观**：使用 3 枚等宽微型桌面窗口预览卡（`浅色` / `深色` / `跟随系统`），通过 `src/styles.css` 局部作用域 `[data-theme-preview="light"|"dark"]` 精确复用全局 Token 渲染，零硬编码色值。
   - **多选项下拉（自定义 Select 原语）**：全站禁止使用浏览器原生 `<select>`，统一复用 `src/lib/ui/select.tsx` 的受控 `Select`（`role="combobox"` + Portal `role="listbox"`、`shadow-popover`、键盘导航与 `bg-fill-selected` 选中态）。
@@ -118,7 +118,7 @@ Agent 执行推理、中间正文输出、文件读写与命令执行时，按�
     - `compact`（`w-24`）：仅限与开关或按钮同排的短数字（如单轮步数上限）。
     - Switch、`SegmentedControl`（默认 32px 高）、纯文字值保持自身宽度。
     - 机械防线：`design-guard` 拦截控件槽内的原生文本输入与全站原生 `<select>`；E2E `assertSettingsControlWidths`（`e2e/layout-invariants.ts`）断言同一作用域内 field 档控件均为 240px、行内 `field` 控件与 `SegmentedControl` 同高 32px 且右缘对齐、行内文本输入与下拉框都挂了宽度档位。
-  - **即时保存优先**：设置项变更（外观、工具权限、规则、禁止访问路径等）优先采用自动即时保存（带并发串行化与失败回滚报错），去掉底部常驻大按钮的心智负担。
+  - **即时保存优先**：设置项变更（外观、工具权限、规则、禁止访问路径等）优先采用自动即时保存（带并发串行化与失败回滚报错），去掉底部常驻大按钮的心智负担，且不在分组标题右侧常驻多余的“已保存”小字，仅在失败时内联报错并回滚。
   - **短模式集合**：禁用路径等短等宽模式列表采用流式 Tag 胶囊组（`flex flex-wrap gap-1.5`，单项 `bg-surface-raised border-hairline rounded-xs`），替代占满整宽的沉重竖表。
 - **模型广场（T-063）**：每个服务商为独立发丝描边卡片（`rounded-md border border-hairline bg-surface-subtle`，严禁卡片套卡片），头部展示单色厂商图标、名称与精简摘要（仅缺密钥时显示琥珀 `未配密钥`，仅自定义网关展示主机地址），当前激活服务商默认展开；展开区使用 `bg-surface-canvas` 承接内置模型搜索栏、正常高度独立滚动视口（`max-h-[260px] overflow-y-auto`）与逐模型实际连通测试（`测试中` 呼吸点 / `已连通 · Nms` / `连接失败` + 行下紧凑报错）。
 - **模态对话框原语（Dialog）**：设置中的多字段复合表单及不可逆危险删除确认统一复用 `src/lib/ui/dialog.tsx`（`bg-surface-scrim` 遮罩、`bg-surface-raised` 抬升面板、`rounded-lg`、`shadow-popover`、固定顶底栏与可滚动主体、`Tab` 焦点陷阱与关闭回焦）；层级 `z-40` 低于 `Select`（`z-50`）并在冒泡阶段响应 `Escape`；高危删除确认默认焦点落在安全的「取消」按钮，主危险动作使用 `Button variant="destructive"`。
