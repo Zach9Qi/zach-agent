@@ -536,9 +536,10 @@ for (const scheme of ["light", "dark"] as const) {
       await page.getByRole("tab", { name: "模型广场" }).click();
       await expect(page.getByRole("heading", { level: 1, name: "模型广场" })).toBeVisible();
 
-      // T-066：每个厂商标识只显示一个 logo；近黑标识（Anthropic、OpenAI）按主题显示亮色版或反白版。
-      // 已配置的 Anthropic 不进快速添加网格，图标在它的配置卡上。
+      // T-066：每个厂商标识渲染单一内联 24x24 官方 logo；单色标识（OpenAI、OpenRouter、Moonshot）通过 currentColor
+      // 自动跟随主题前景色，Anthropic 使用 Claude 官方橙色。已配置的 Anthropic 不进快速添加网格，图标在它的配置卡上。
       const quickAdd = page.getByRole("heading", { level: 2, name: "快速添加" }).locator("xpath=following-sibling::div[1]");
+      const expectedFg = scheme === "light" ? "rgb(29, 29, 31)" : "rgb(245, 245, 247)";
       const logoScopes = [
         ["anthropic", page.getByRole("article", { name: "Anthropic 默认" })],
         ...(["openai", "deepseek", "openrouter", "moonshot", "zhipu", "dashscope", "custom"] as const).map(
@@ -546,26 +547,30 @@ for (const scheme of ["light", "dark"] as const) {
         ),
       ] as const;
       for (const [preset, scope] of logoScopes) {
-        await expect(scope.locator(`svg[data-provider-icon="${preset}"]`).filter({ visible: true })).toHaveCount(1);
-        if (preset !== "anthropic" && preset !== "openai") continue;
-        const hidden = scheme === "light" ? "dark" : "light";
-        await expect(scope.locator(`svg[data-provider-icon="${preset}"][data-logo-variant="${scheme}"]`)).toBeVisible();
-        await expect(scope.locator(`svg[data-provider-icon="${preset}"][data-logo-variant="${hidden}"]`)).toBeHidden();
+        const icon = scope.locator(`svg[data-provider-icon="${preset}"]`);
+        await expect(icon).toHaveCount(1);
+        await expect(icon).toBeVisible();
+        if (preset === "openai" || preset === "openrouter" || preset === "moonshot") {
+          await expect(icon).toHaveCSS("color", expectedFg);
+        }
       }
+      await expect(
+        page.getByRole("article", { name: "Anthropic 默认" }).locator('svg[data-provider-icon="anthropic"] path').first(),
+      ).toHaveAttribute("fill", /#d97757/i);
       await saveAcceptanceScreenshot(page, testInfo, `t066-provider-logos-${scheme}.png`);
 
-      // 强制主题与系统配色相反时，logo 变体跟随强制主题（审查 T-066 首轮：覆盖 :root[data-theme] 分支）。
+      // 强制主题与系统配色相反时，单色品牌标识的 currentColor 立即跟随强制主题切换。
       const forced = scheme === "light" ? "dark" : "light";
+      const forcedFg = forced === "light" ? "rgb(29, 29, 31)" : "rgb(245, 245, 247)";
       await page.evaluate((theme) => {
         document.documentElement.dataset.theme = theme;
       }, forced);
       const openAiLogo = quickAdd.locator('svg[data-provider-icon="openai"]');
-      await expect(openAiLogo.filter({ visible: true })).toHaveCount(1);
-      await expect(quickAdd.locator(`svg[data-provider-icon="openai"][data-logo-variant="${forced}"]`)).toBeVisible();
+      await expect(openAiLogo).toHaveCSS("color", forcedFg);
       await page.evaluate(() => {
         delete document.documentElement.dataset.theme;
       });
-      await expect(quickAdd.locator(`svg[data-provider-icon="openai"][data-logo-variant="${scheme}"]`)).toBeVisible();
+      await expect(openAiLogo).toHaveCSS("color", expectedFg);
 
       // 1. 通过“快速添加”点击 DeepSeek 预设：自动预选服务商与名称、填 API 密钥保存并自动同步成功。
       await page.getByRole("button", { name: "DeepSeek" }).click();

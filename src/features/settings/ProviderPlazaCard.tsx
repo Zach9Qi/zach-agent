@@ -86,7 +86,7 @@ export function ProviderPlazaCard({
             <div className="flex flex-wrap items-center gap-1.5">
               <span className="truncate text-ui font-medium text-fg">{profile.name}</span>
               {isCurrent && (
-                <span className="rounded-xs bg-fill-selected px-1.5 py-0.5 text-meta font-medium text-fg">
+                <span className="rounded-xs bg-fill-selected px-1.5 py-0.5 text-meta leading-none font-medium text-fg">
                   使用中
                 </span>
               )}

@@ -29,9 +29,8 @@
   },
   "devDependencies": {
     "@eslint/js": "^10.0.1",
-    "@iconify-json/logos": "^1.2.21",
-    "@iconify-json/thesvg-color": "^1.2.35",
     "@playwright/test": "^1.65.1",
+    "@proj-airi/lobe-icons": "^1.0.19",
     "@svgr/core": "^8.1.0",
     "@svgr/plugin-jsx": "^8.1.0",
     "@tailwindcss/vite": "^4.3.5",

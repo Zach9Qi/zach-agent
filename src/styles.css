@@ -384,25 +384,3 @@ body {
   font-family: var(--font-sans);
   -webkit-font-smoothing: antialiased;
 }
-
-/*
- * 厂商 logo 亮/暗变体切换（docs/design/patterns.md 第 8 节）。近黑品牌标识（Anthropic、OpenAI）
- * 在暗色下换成官方反白变体，判定条件与上方主题块一致：强制暗色，或跟随系统且系统为暗色。
- * 只切 display，不涉及任何色值。
- */
-:root[data-theme="light"] [data-logo-variant="dark"],
-:root[data-theme="dark"] [data-logo-variant="light"] {
-  display: none;
-}
-
-@media (prefers-color-scheme: light) {
-  :root:not([data-theme="dark"]) [data-logo-variant="dark"] {
-    display: none;
-  }
-}
-
-@media (prefers-color-scheme: dark) {
-  :root:not([data-theme="light"]) [data-logo-variant="light"] {
-    display: none;
-  }
-}

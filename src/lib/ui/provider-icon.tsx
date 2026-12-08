@@ -1,14 +1,12 @@
 import { Server } from "lucide-react";
 import type { ComponentType, SVGProps } from "react";
-import AnthropicLogo from "~icons/logos/anthropic-icon";
-import DeepSeekLogo from "~icons/logos/deepseek-icon";
-import KimiLogo from "~icons/logos/kimi-icon-clean";
-import OpenAiLogo from "~icons/logos/openai-icon";
-import OpenRouterLogo from "~icons/logos/openrouter-icon";
-import QwenLogo from "~icons/logos/qwen-icon";
-import AnthropicLogoDark from "~icons/thesvg-color/anthropic-dark";
-import OpenAiLogoDark from "~icons/thesvg-color/openai-legacy-dark";
-import ZhipuLogo from "~icons/thesvg-color/zhipu";
+import ClaudeLogo from "~icons/lobe-icons/claude-color";
+import DeepSeekLogo from "~icons/lobe-icons/deepseek-color";
+import MoonshotLogo from "~icons/lobe-icons/moonshot";
+import OpenAiLogo from "~icons/lobe-icons/openai";
+import OpenRouterLogo from "~icons/lobe-icons/openrouter";
+import QwenLogo from "~icons/lobe-icons/qwen-color";
+import ChatGlmLogo from "~icons/lobe-icons/chatglm-color";
 
 import { cn } from "@/lib/cn";
 import type { ProviderPresetId } from "@/types/ipc-provider";
@@ -22,22 +20,17 @@ export interface ProviderIconProps {
 type BrandPreset = Exclude<ProviderPresetId, "custom">;
 type LogoComponent = ComponentType<SVGProps<SVGSVGElement>>;
 
-interface BrandLogo {
-  light: LogoComponent;
-  // 近黑标识在暗色画布上看不清，提供官方反白变体，由 src/styles.css 的 [data-logo-variant] 按主题切换。
-  dark?: LogoComponent;
-}
-
-// 厂商官方彩色 logo，构建期由 unplugin-icons 从本地 @iconify-json/* 内联，运行时不联网。
-// Kimi 用 kimi-icon-clean：logos:kimi-icon 带噪点纹理，单个组件超过 600KB。
-const BRAND_LOGOS: Record<BrandPreset, BrandLogo> = {
-  anthropic: { light: AnthropicLogo, dark: AnthropicLogoDark },
-  openai: { light: OpenAiLogo, dark: OpenAiLogoDark },
-  deepseek: { light: DeepSeekLogo },
-  openrouter: { light: OpenRouterLogo },
-  moonshot: { light: KimiLogo },
-  zhipu: { light: ZhipuLogo },
-  dashscope: { light: QwenLogo },
+// 主流 AI 厂商官方 logo，构建期由 unplugin-icons 从本地 @proj-airi/lobe-icons 内联，运行时不联网。
+// 全部图标已归一化至 24x24 正方视口：彩色标识自带品牌色，单色标识（OpenAI、OpenRouter、Moonshot）
+// 使用 currentColor，随容器前景色自动适配亮/暗主题，无需双份 SVG。
+const BRAND_LOGOS: Record<BrandPreset, LogoComponent> = {
+  anthropic: ClaudeLogo,
+  openai: OpenAiLogo,
+  deepseek: DeepSeekLogo,
+  openrouter: OpenRouterLogo,
+  moonshot: MoonshotLogo,
+  zhipu: ChatGlmLogo,
+  dashscope: QwenLogo,
 };
 
 // 品牌彩色只用于厂商标识（docs/design/patterns.md 第 8 节）；自定义网关没有品牌，沿用 lucide 中性线性图标。
@@ -54,21 +47,15 @@ export function ProviderIcon({ preset, size = 16, className }: ProviderIconProps
     );
   }
 
-  const { light: Light, dark: Dark } = BRAND_LOGOS[preset];
-  const common = {
-    width: size,
-    height: size,
-    "aria-hidden": true,
-    "data-provider-icon": preset,
-    className: cn("shrink-0", className),
-  } as const;
-
-  if (!Dark) return <Light {...common} />;
+  const Logo = BRAND_LOGOS[preset];
   return (
-    <>
-      <Light {...common} data-logo-variant="light" />
-      <Dark {...common} data-logo-variant="dark" />
-    </>
+    <Logo
+      width={size}
+      height={size}
+      aria-hidden="true"
+      data-provider-icon={preset}
+      className={cn("shrink-0", className)}
+    />
   );
 }
 
@@ -83,12 +70,12 @@ export function ProviderIconTile({ preset, size = "md", className }: ProviderIco
     <span
       aria-hidden="true"
       className={cn(
-        "flex shrink-0 items-center justify-center rounded-sm border border-hairline bg-surface-canvas text-fg",
-        size === "sm" ? "size-7" : "size-8",
+        "flex shrink-0 items-center justify-center rounded-sm border border-hairline bg-surface-raised text-fg",
+        size === "sm" ? "size-7" : "size-9",
         className,
       )}
     >
-      <ProviderIcon preset={preset} size={size === "sm" ? 15 : 17} />
+      <ProviderIcon preset={preset} size={size === "sm" ? 16 : 20} />
     </span>
   );
 }

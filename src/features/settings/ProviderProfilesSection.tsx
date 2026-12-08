@@ -2,7 +2,7 @@ import { Plus } from "lucide-react";
 import { useEffect, useRef, useState } from "react";
 
 import { Button } from "@/lib/ui/button";
-import { ProviderIconTile } from "@/lib/ui/provider-icon";
+import { ProviderIcon, ProviderIconTile } from "@/lib/ui/provider-icon";
 import { normalizeIpcError } from "@/services/chat";
 import type { IpcError } from "@/types/ipc-common";
 import type {
@@ -345,7 +345,7 @@ export function ProviderProfilesSection({
         {configReady && profiles.length === 0 && (
           <div
             aria-label="快速接入服务商"
-            className="grid grid-cols-2 gap-2.5 sm:grid-cols-4"
+            className="grid grid-cols-1 gap-2.5 sm:grid-cols-2"
           >
             {quickAddPresets.map((item) => (
               <button
@@ -353,10 +353,10 @@ export function ProviderProfilesSection({
                 type="button"
                 disabled={!configReady || listBusy}
                 onClick={() => openNewEditor(item.id)}
-                className="flex flex-col items-center gap-2 rounded-md border border-hairline bg-surface-subtle px-3 py-3.5 text-center transition-colors duration-140 ease-apple hover:border-border-strong hover:bg-fill-hover focus-visible:ring-2 focus-visible:ring-accent focus-visible:outline-none disabled:pointer-events-none disabled:opacity-50"
+                className="flex min-w-0 items-center gap-3 rounded-md border border-hairline bg-surface-subtle px-3.5 py-2.5 text-left transition-colors duration-140 ease-apple hover:border-border-strong hover:bg-fill-hover focus-visible:ring-2 focus-visible:ring-accent focus-visible:outline-none disabled:pointer-events-none disabled:opacity-50"
               >
                 <ProviderIconTile preset={item.id} />
-                <span className="max-w-full truncate text-ui text-fg">{item.name}</span>
+                <span className="truncate text-ui font-medium text-fg">{item.name}</span>
               </button>
             ))}
           </div>
@@ -410,10 +410,10 @@ export function ProviderProfilesSection({
                 type="button"
                 disabled={!configReady || listBusy}
                 onClick={() => openNewEditor(item.id)}
-                className="flex min-w-0 items-center gap-2.5 rounded-md border border-hairline bg-surface-subtle px-2.5 py-2 text-left transition-colors duration-140 ease-apple hover:border-border-strong hover:bg-fill-hover focus-visible:ring-2 focus-visible:ring-accent focus-visible:outline-none disabled:pointer-events-none disabled:opacity-50"
+                className="flex h-10 min-w-0 items-center gap-2.5 rounded-sm border border-hairline bg-surface-subtle px-3 text-left text-fg transition-colors duration-140 ease-apple hover:border-border-strong hover:bg-fill-hover focus-visible:ring-2 focus-visible:ring-accent focus-visible:outline-none disabled:pointer-events-none disabled:opacity-50"
               >
-                <ProviderIconTile preset={item.id} size="sm" />
-                <span className="truncate text-ui text-fg">{item.name}</span>
+                <ProviderIcon preset={item.id} size={18} />
+                <span className="truncate text-ui font-medium text-fg">{item.name}</span>
               </button>
             ))}
           </div>
