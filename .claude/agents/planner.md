@@ -23,12 +23,12 @@ model: opus
 ## 拆分规则
 - 一个任务 = 一个可独立合并的 PR，目标体量控制在生产代码 ≤ 800 行、含测试总 diff ≤ 1,500 行、变更文件 ≤ 25；超过就按纵切拆成多个任务（不要把后端多协议、存储与整页 UI 打包进单一 PR）。
 - 批量规划控制单批规模：只对 `high` 风险契约批次单独开文档 PR（单次不超过 3 份 spec 或 1 个高风险域），`medium` 任务的 spec 与实现放在同一 PR；若上游已提供 `explorer` 产出的 SPI/分层速查摘要，直接基于摘要按需核对具体行号，避免通读无关测试夹具与全库源码。
-- 每个任务至少一个验收项带可执行的 check 命令。验收项写行为，不写实现。
+- 每个任务至少一个验收项带可执行的 check 命令。验收项写行为，不写实现，并遵循 `docs/quality/testing-strategy.md` 的单一归属层与风险分级：核心逻辑/契约落到最便宜的一层测试，不为同一规则叠写多层验收，也不为纯样式/静态文案要求单测。
 - risk：`low` = 人类直接局部指令、默认配置/默认行为调整、纯 UI 微调、文案、普通文档、只补测试、局部重构（生产改动 ≤ 150 行且不触及高风险域与新增 `design-waiver`）；`medium` = 单模块功能、新 provider 适配、UI 功能页；`high` = 安全（审批、沙箱、脱敏、凭据）、IPC、持久化 Schema、跨模块 SPI/ADR、自动更新、发布。
 - spec 涉及产品取舍（做不做、怎么取舍体验）而 vision 里没有答案时，写进 spec 的“待澄清”，spec frontmatter 标 `status: blocked`，向人类说明需要决定什么。
 - 首个正式版本发布前，spec 与 ADR 不设计数据迁移、兼容层或版本协商；改 Schema 或契约直接写新形状，验收项不含“旧数据可读”。
 - 技术选型自己决定，写 ADR 记录理由与放弃的方案；人类只看结论。
-- UI 任务：spec 引用 docs/design/（tokens.md 的语义类、anti-patterns.md 的禁止模式），不在 spec 里另写色值或字号；验收项必须含亮/暗双模式截图核验（默认由 `e2e/*.spec.ts` 产出亮/暗 PNG 并逐图核对 docs/design/anti-patterns.md 第 2 节；复杂交互或桌面壳层另用内置浏览器验收）。
+- UI 任务：spec 引用 docs/design/（tokens.md 的语义类、anti-patterns.md 的禁止模式），不在 spec 里另写色值或字号；验收项按 `docs/quality/testing-strategy.md` 选择方式——常规 UI 变更用 `design-guard` + 主会话内置浏览器（或复用既有 `E2E_SCREENSHOTS=1` 截图）核对亮/暗双模式与 `anti-patterns.md` 第 2 节；仅新增关键页面、复杂布局/滚动物理或高风险主题回归才要求扩充 `e2e/*.spec.ts`，不把每个 UI 任务都变成新 E2E 用例。
 
 ## 不要做
 - 不写产品代码，不改测试。

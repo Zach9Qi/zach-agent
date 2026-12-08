@@ -1,6 +1,6 @@
 ---
 status: active
-updated: 2026-12-05
+updated: 2026-12-08
 ---
 
 # 文档索引
@@ -14,7 +14,7 @@ docs/ 是项目的系统记录：没写进这里的决定等于没做过。入�
 | [architecture/](architecture/overview.md) | 架构总览与 [ADR](architecture/adr/README.md) | planner、实现者 |
 | [specs/](specs/README.md) | 每个任务的规格与验收项 | planner |
 | [exec-plans/](exec-plans/README.md) | 跨任务计划、技术债、harness 改进清单 | planner、代理 |
-| [quality/](quality/review-rubric.md) | [审查标准](quality/review-rubric.md)、[写作规范](quality/anti-slop.md)、[质量评分](quality/scorecard.md)、[程序化约束](quality/mechanical-guards.md) | reviewer、代理 |
+| [quality/](quality/review-rubric.md) | [测试策略](quality/testing-strategy.md)、[审查标准](quality/review-rubric.md)、[写作规范](quality/anti-slop.md)、[质量评分](quality/scorecard.md)、[程序化约束](quality/mechanical-guards.md) | reviewer、代理 |
 | [runbooks/](runbooks/README.md) | 操作手册（人类指南、子代理与审查、发布） | 人类 + 代理 |
 | [archive/](archive/2026-11-harness-research.md) | 历史调研与归档文档 | 历史参考 |
 

@@ -41,12 +41,12 @@ updated: 2026-12-08
    - 任务状态只写在各 spec 的 frontmatter `status`；[docs/specs/README.md](../../specs/README.md) 去掉“状态”列，删除 `hx sync-specs` 与任务表一致性检查，消除并行 PR 表格冲突。
    - 删除单批 3 份 spec 上限、UI spec 截图措辞与 `max_active_exec_plans` 机械检查；保留文档预算、链接、孤立文档、slop、测试完整性、提交信息（不要求 Task trailer）与 `pr-size` 软提示。
    - 删除锁定文档原文与钩子脚本命令字符串的测试，改为只测行为与配置。
-9. **独立静态审查按风险分级与降噪**（第 5 批 + 2026-12-08 v3.1 校准）：门禁全绿后由 `reviewer`（Claude `effort: high`、Antigravity `pro`、pi `thinking: high`）静态审查语义、安全与契约，不跑构建与测试，可由机器拦住的缺陷填 `gate_gap`；“删行推演无测试”仅对 `high` 风险或核心状态机/安全边界报 `major`，一般业务/展示分支缺单测降为 `minor`（不触发 `request_changes`）。轮次按三档收敛（详见 [操作手册](../../runbooks/README.md)）：
+9. **独立静态审查按风险分级与降噪**（第 5 批 + 2026-12-08 v3.1/v3.2 校准）：门禁全绿后由 `reviewer`（Claude `effort: high`、Antigravity `pro`、pi `thinking: high`）静态审查语义、安全与契约，不跑构建与测试，可由机器拦住的缺陷填 `gate_gap`；测试投入与审查约束力遵循 [测试策略](../../quality/testing-strategy.md) 的单一归属层与风险分级，“删行推演无测试”仅对 `high` 风险、核心状态机/安全边界及 spec 核心行为/契约分支报 `major`，纯样式/文案与下层已覆盖路径不报缺测，一般业务分支缺单测降为 `minor`（不触发 `request_changes`）。轮次按三档收敛（详见 [操作手册](../../runbooks/README.md)）：
    - `low`（人类直接局部指令、默认配置/行为调整、纯 UI 微调、文案、普通文档、只补测试、局部重构；生产改动 ≤ 150 行且不触及高风险域与新增 `design-waiver`）：免 spec、免调 `reviewer`（新增 `design-waiver` 按 `medium` 审）；
    - `medium` 与非放宽 `harness`：spec 与实现同 PR 送审；`reviewer` 首轮 1 次，仅出现 `blocker` 时复审（最多 2 轮，第 2 轮仍有 `blocker` 交人类决定）；0 `blocker` 仅余 `major` 时直接停审，由作者修复并在 PR 描述逐条附“finding → 修复提交 → 验证方式”后合并；
    - `high`（安全/审批/沙箱/脱敏/凭据、IPC、持久化 Schema、跨模块 SPI/ADR）与放宽类 `harness`：有 `blocker`/`major` 均须复审，最多 2 轮（首审 + 复审 1 轮，第 2 轮未过交人类）；`approve`（仅余 `minor`）即停；放宽类 `harness` 交人类合并。
 10. **子代理精简与 worktree 去包装**（第 4 批）：
-    - 子代理角色从 6 个精简为 3 个（唯一真相源 `harness/agents/roles.json` + prompt）：`planner`（Opus / pro / pi `thinking: high`）、`explorer`（Claude 用内置 `Explore` 不生成自定义文件，Antigravity 用 `flash`，pi `thinking: low`）、`reviewer`（Opus `effort: high` / pro / pi `thinking: high`）；pi 侧适配 `pi-subagents` 不写死 `model`，默认继承主会话或由个人 `settings.json` 覆写。删除 `gardener`、`evaluator`、`implementer`（Claude 侧并行实现传 `model: sonnet`；UI 亮/暗截图默认由 `e2e/*.spec.ts` 产出，复杂交互由主会话用内置浏览器验收）。`hx sync-agents` 自动检测并清理 `.claude/agents/`、`.agents/agents/`、`.pi/agents/` 中已删除角色的遗留生成文件。
+    - 子代理角色从 6 个精简为 3 个（唯一真相源 `harness/agents/roles.json` + prompt）：`planner`（Opus / pro / pi `thinking: high`）、`explorer`（Claude 用内置 `Explore` 不生成自定义文件，Antigravity 用 `flash`，pi `thinking: low`）、`reviewer`（Opus `effort: high` / pro / pi `thinking: high`）；pi 侧适配 `pi-subagents` 不写死 `model`，默认继承主会话或由个人 `settings.json` 覆写。删除 `gardener`、`evaluator`、`implementer`（Claude 侧并行实现传 `model: sonnet`；常规 UI 验收由 `design-guard` + 主会话内置浏览器或既有 `E2E_SCREENSHOTS=1` 截图完成，仅关键页面/布局回归扩充 `e2e/*.spec.ts`）。`hx sync-agents` 自动检测并清理 `.claude/agents/`、`.agents/agents/`、`.pi/agents/` 中已删除角色的遗留生成文件。
     - 删除 `hx worktree` 包装（`harness/bin/lib/worktree.py` 及 `test_worktree.py`），改用原生 `git worktree` 与 Claude `EnterWorktree`。
 11. **防止再次变重**：里程碑中途冻结 harness（只修阻塞性 bug），其余改进记入 [harness-backlog.md](../../exec-plans/harness-backlog.md) 且必须写清“替换/删除什么”，里程碑结束统一处理并复核规则命中率；行为用测试锁、流程用文档写，不再用测试锁文档措辞。
 
@@ -61,7 +61,7 @@ updated: 2026-12-08
 - 坏：“已提交但下一步只在脑子里”的情况不再强制写交接；应对：简报自带本分支提交与 PR 号，多步计划写在 spec 或执行计划，WIP 提交写清下一步。
 - 坏（守卫）：Antigravity 与 pi 侧没有原生 deny，钩子正则是唯一本地拦截，少见写法可能漏过；远端分支保护仍拒绝强推与直推 main。PowerShell 无保护 `;` 串联退回文字约定，由 pre-commit 兜底。
 - 坏（门禁与角色）：单批 spec 数量、UI 截图措辞、跨文档同步措辞与 `worktree` 路径约定不再机械拦截；复杂 UI 交互改为由主会话直接用内置浏览器验收。
-- 坏（审查与门禁放宽）：`pre-push` 不再重复跑全量门禁，推送未手跑 `hx gate` 的分支要等 CI 报错；`low` 扩容、取消 `medium` 二轮有状态复审、断言净减少降级为软提醒、日常 PR E2E 纯功能用例收敛为单模式及取消 `push main` 合并后重跑，会在一定程度上提高漏检概率。应对：双平台 PR CI、分支保护与 40 位 SHA 合并锁强制全量门禁，每日定时 `schedule` 与 `workflow_dispatch` 兜底全量 4 域及 `E2E_ALL_SCHEMES=1` 全双模式，`high` 风险审查与删测试文件/禁跳过测试红线保持不变，人类定期抽查已合并 PR。
+- 坏（审查与门禁放宽）：`pre-push` 不再重复跑全量门禁，推送未手跑 `hx gate` 的分支要等 CI 报错；`low` 扩容、取消 `medium` 二轮有状态复审、断言净减少降级为软提醒、测试收敛到单一归属层（常规 UI 不再强制新增 E2E 或样式单测）、日常 PR E2E 纯功能用例收敛为单模式及取消 `push main` 合并后重跑，会在一定程度上提高漏检概率。应对：双平台 PR CI、分支保护与 40 位 SHA 合并锁强制全量门禁，每日定时 `schedule` 与 `workflow_dispatch` 兜底全量 4 域及 `E2E_ALL_SCHEMES=1` 全双模式，`high` 风险审查与删测试文件/禁跳过测试红线保持不变，人类定期抽查已合并 PR。
 
 ## 如何机械地守住这个决策
 - `harness/tests/test_checks.py`（`AgentsTest`、`GitEnvTest`、`GateTest`、`DocsTest`、`TestIntegrityTest`）：锁定 3 个子代理角色、`explorer` 仅生成 Antigravity 与 pi 侧、`hx sync-agents` 三目录孤儿生成文件检测与清理、`.githooks/pre-commit` 与 `pre-push` 行为（`pre-push` 仅拦直推 `main` 不重复跑 `hx gate`）、`hx gate` 静态检查并行与重型套件串行分派、纯 `e2e/` 跳过 Vitest、断言净减少软提醒与禁跳过/删文件硬报错、子进程与 `_cargo_env` 清除 git 钩子环境变量、预算上限。

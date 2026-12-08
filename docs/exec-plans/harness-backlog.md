@@ -9,7 +9,7 @@ updated: 2026-12-08
 
 每条写清：现象（附 PR、CI 运行或命令输出里的证据）、建议的机械化方案，以及**替换/删除什么**（写不出来默认只记录不实施）。同一问题出现两次以上才值得改 harness。
 
-已修复条目归档于 [completed/harness-changelog.md](completed/harness-changelog.md)（下一可用编号：`H-046`）。
+已修复条目归档于 [completed/harness-changelog.md](completed/harness-changelog.md)（下一可用编号：`H-047`）。
 
 | 编号 | 现象 | 证据 | 建议 | 替换/删除 | 状态 |
 |---|---|---|---|---|---|
@@ -21,3 +21,4 @@ updated: 2026-12-08
 | H-043 | 带 `data-tauri-drag-region` 的非交互容器内，子元素漏挂该属性时按住子元素无法拖动窗口，单测与门禁均不报 | 2026-12-07 T-055 审查 R1 minor `gate_gap`（`SessionCacheIndicator` 百分比子 span 漏挂，作者修复并补断言） | 结构测试或 `design-guard` 规则：挂 `data-tauri-drag-region` 的非交互元素，其非交互后代也须挂载 | 无（首次出现，先只记录） | todo |
 | H-044 | 跨凭据存储与配置写锁的异步读写交织缺少自动化检查，无锁复检容易在“先写钥匙串、后落盘更新内存”的窗口期漏过跨源密钥泄露 TOCTOU 竞态 | 2026-12-07 T-059 审查 R1 blocker `gate_gap`（`refresh_provider_models` 读钥匙串后无锁复检与 `save_provider_profile` 先 `set_secret` 再落盘更新内存叠加） | 在 `harness/agents/reviewer.md` 与 `docs/quality/review-rubric.md` 必查清单补充“跨多存储（凭据+配置）异步交织顺序与写锁屏障”审查项，并在里程碑收尾评估是否补并发门控测试模板 | 无（首次出现，先只记录，里程碑结束统一评估） | todo |
 | H-045 | 前端 UI 重设计后，被替换控件遗留的导出常量/辅助函数若仅剩单测引用或零生产引用，当前 ESLint 与 `hx gate` 不会拦截 | 2026-12-08 T-063 审查 R1 minor `gate_gap`（`provider-profile-draft.ts` 遗留死导出 `INCLUDE_USAGE_OPTIONS` 与 `formatProfileSummary`） | 里程碑收尾评估在 ESLint 或 `hx` 静态检查中为 `src/features/` 增补未在生产源码引用的死导出检查（如 `knip` 或定向脚本） | 无（首次出现，先只记录，里程碑结束统一评估） | todo |
+| H-046 | `e2e/screenshot.test.ts`（第 344、359、381、383–399、454 行）以零余量硬编码下限锁死 E2E 总用例（>= 55）、light 用例（>= 23）、日常缩减数（>= 14）、9 条暗色视觉锚点与测试文件总数（>= 60），与 [testing-strategy.md](../quality/testing-strategy.md) 精简冗余测试冲突 | 2026-12-08 规则更新 PR 首轮审查 major finding：删除任意 1 条双模式 E2E 或 2 个样板页测试文件即触发 `e2e/screenshot.test.ts` 报错阻塞门禁 | 将固定数量下限改为相对不变量（如 `allDarkKeys === allLightKeys`、`defaultDarkKeys.length > 0`、`files.length > 0`），仅保留真实视觉/几何锚点检查 | 替换 `e2e/screenshot.test.ts:344,359,381,454` 的 4 处固定数量下限断言 | todo |

@@ -1,6 +1,6 @@
 ---
 status: active
-updated: 2026-12-06
+updated: 2026-12-08
 ---
 
 # 可程序化架构与代码质量约束清单（Harness 接入指南）
@@ -50,7 +50,7 @@ updated: 2026-12-06
    - 在 `harness/bin/lib/checks.py` 新增 `check_arch(policy)`（落地 `G-04` 文件行数棘轮与 `G-09` CSS 渐变检查），暴露 `hx check arch` 并接入 `hx gate --fast`。
    - 新增 `harness/eslint/arch-guard.js` 并配 `src/test/arch-guard.test.ts` 正反用例，落地 `G-03`、`G-06`、`G-10`。
    - 新增根目录 `clippy.toml` 并在 `hx.py` 生产目标 clippy 步骤落地 `G-05`、`G-12`。
-3. **里程碑复盘校准**：每个里程碑结束收缩 `arch-baseline.json` 棘轮基线；连续两个里程碑零命中的规则评估精简。
+3. **里程碑复盘校准**：每个里程碑结束收缩 `arch-baseline.json` 棘轮基线；连续两个里程碑零命中的规则评估精简。新增结构守卫须遵循 [测试策略](testing-strategy.md)——优先复用 Cargo 元数据、Clippy、ESLint 或单份共享入口，禁止跨 crate 复制词法器与元测试，也不以文本扫描锁死内部私有函数名。
 
 ## 六、边界：不适合程序化、保留给 `reviewer` 的审查项
 
