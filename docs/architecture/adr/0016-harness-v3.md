@@ -31,12 +31,11 @@ updated: 2026-12-08
 6. **守卫原生权限优先**（第 2 批）：
    - Claude 先由 `.claude/settings.json` 的 `deny` 拦截：密钥读取（Read 规则同时作用于 Grep/Glob）、`git push --force*`/`git push *--force*`、`git reset --hard*`、`*--no-verify*`、`git commit -n*`、`gh pr merge *--admin*`。
    - 三种 CLI（Claude / Antigravity / pi）共用的钩子兜底只留 6 条单行正则（`policy.json`）：`no-verify`、`force-push`、`push-main`、`reset-hard`、`rm-root`、`secrets-shell`，每条不超过 200 字符；工具名表在 `hook.py` 的 `HOST_TOOLS` 按宿主隔离，pi 覆盖 `bash`/`powershell` 与 `read`/`grep`/`find`/`ls`（含 `grep.glob` 与 `find.pattern`）。
-   - 合并锁改为 [guard.py](../../../harness/bin/lib/guard.py) 里约 10 行的可读判定：`gh pr merge` 所在语句必须带 40 位十六进制的 `--match-head-commit`，且不得带 `--admin`；`gh` 与 `pr`、`pr` 与 `merge` 之间只认选项。
-   - 删除 `unsafe-ps-chain` 与配套的 PowerShell 引号剥离；搜索 glob 的密钥判定改为按路径段 fnmatch + 同形中性对照（含字面前缀含点截断），`guard.py` 降到 116 行。
+   - 合并锁与 `git commit -n`/`core.hooksPath` 绕过判定均收口在 [guard.py](../../../harness/bin/lib/guard.py)（`merge_lock_violation` 要求 40 位字面 SHA 且禁 `--admin`；`no_verify_violation` 对成对引号中性化后再判同语句绕过，避免提交信息字面量误拦，`policy.json` 仅留 `--no-verify|\bHUSKY=0\b`）；搜索 glob 的密钥判定按路径段 fnmatch + 同形中性对照（含字面前缀含点截断）。
 7. **本地门禁单源化、并行化与 CI 精准分域**（第 3 批 + 2026-12-08 v3.1 校准）：
    - [hx.py](../../../harness/bin/hx.py) 的 `hx gate` 是唯一的本地门禁实现，复用 [ci_scope.py](../../../harness/bin/ci_scope.py) 的四域分类（`frontend` / `e2e` / `rust` / `harness`）；秒级静态检查（`fe-lint` / `fe-typecheck` / `rs-fmt`）并行执行，重型多核套件（`fe-test` / `rs-clippy` / `rs-test` / `harness-test`）串行执行以避免 Windows 下 CPU 争抢导致 Vitest 超时；子工具进程统一清除 git 钩子注入的仓库定位环境变量，Windows 下 `target/debug/zach-agent.exe` 被锁时自动复用 `%TEMP%\zach-agent-alt-target`。
    - `.githooks/pre-commit` 只做 `exec "$PY" harness/bin/hx.py gate --staged --fast`；`.githooks/pre-push` 只保留禁直推 `main`，不再重复跑完整 `hx gate`（避免与审查前手跑 `hx gate` 及推送后双平台 CI 叠跑三遍）。
-   - `ci_scope.py` 将纯 `e2e/`（不含被单测扫描的 `e2e/tauri-mock.ts`）与 `src/**/*.test.*` 互相解耦，并对 `push main` 事件按 `before..HEAD` 同样做域过滤（无效/缺失 `before` SHA 与 `workflow_dispatch` 保守回退全量）。
+   - `ci_scope.py` 将纯 `e2e/`（不含被单测扫描的 `e2e/tauri-mock.ts`）与 `src/**/*.test.*` 互相解耦，跨栈黄金夹具 `src/test/fixtures/` 同步触发 `frontend`/`e2e`/`rust` 三域（配 Rust `include_str!`/`include_bytes!` 结构守卫），并对 `push main` 事件按 `before..HEAD` 同样做域过滤（无效/缺失 `before` SHA 与 `workflow_dispatch` 保守回退全量）。
    - `hx check tests` 保留禁用跳过测试与擅删测试文件的硬报错，将“断言净减少”降级为软提醒，避免需求变更或测试精简时强迫凑断言。
 8. **任务状态单一真相源与删除措辞测试**（第 3 批）：
    - 任务状态只写在各 spec 的 frontmatter `status`；[docs/specs/README.md](../../specs/README.md) 去掉“状态”列，删除 `hx sync-specs` 与任务表一致性检查，消除并行 PR 表格冲突。

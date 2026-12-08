@@ -38,7 +38,6 @@ class ClassifyPathsTest(unittest.TestCase):
         for path in (
             "src/app/App.tsx",
             "src/styles.css",
-            "src/test/fixtures/session-ipc-golden.json",
             "e2e/tauri-mock.ts",
             "public/logo.svg",
             "index.html",
@@ -91,11 +90,13 @@ class ClassifyPathsTest(unittest.TestCase):
             {"frontend": False, "e2e": False, "rust": True, "harness": True},
         )
 
-    def test_tauri_conf_enables_both_frontend_and_rust(self):
-        self.assertEqual(
-            ci_scope.classify_paths(["src-tauri/tauri.conf.json"]),
-            {"frontend": True, "e2e": True, "rust": True, "harness": False},
-        )
+    def test_tauri_conf_and_shared_fixtures_enable_frontend_e2e_and_rust(self):
+        for path in ("src-tauri/tauri.conf.json", "src/test/fixtures/session-ipc-golden.json"):
+            self.assertEqual(
+                ci_scope.classify_paths([path]),
+                {"frontend": True, "e2e": True, "rust": True, "harness": False},
+                path,
+            )
 
     def test_harness_paths_enable_only_harness(self):
         for path in (
@@ -196,6 +197,30 @@ class ClassifyPathsTest(unittest.TestCase):
             self.assertTrue(
                 ci_scope.classify_paths([path])["harness"],
                 f"harness/tests 直接读取的 {path} 未触发 harness=True，请将其加入 ci_scope.py",
+            )
+
+    def test_all_repo_files_included_by_rust_trigger_rust_scope(self):
+        """结构守卫：凡被 Rust 源码/测试经 include_str!/include_bytes! 编译期读取的仓库文件，变更时必须触发 rust=True。"""
+        import re
+
+        include_re = re.compile(r'\binclude_(?:str|bytes)!\(\s*"([^"]+)"\s*\)')
+        included_paths: set[str] = set()
+        for base in (ROOT / "crates", ROOT / "src-tauri"):
+            for rs_file in base.rglob("*.rs"):
+                text = rs_file.read_text(encoding="utf-8", errors="replace")
+                for m in include_re.finditer(text):
+                    target = (rs_file.parent / m.group(1)).resolve()
+                    try:
+                        included_paths.add(target.relative_to(ROOT).as_posix())
+                    except ValueError:
+                        continue
+
+        # 确认扫描器捕获到跨栈黄金契约夹具，防止正则失效导致空转通过
+        self.assertIn("src/test/fixtures/session-ipc-golden.json", included_paths)
+        for path in sorted(included_paths):
+            self.assertTrue(
+                ci_scope.classify_paths([path])["rust"],
+                f"Rust 编译期读取的 {path} 未触发 rust=True，请将其加入 ci_scope.py",
             )
 
 

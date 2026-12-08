@@ -58,8 +58,9 @@ RUST_FILES = frozenset({
     "rust-toolchain.toml",
 })
 
-# 同时影响壳层构建与前端窗口/端口集成的配置。
+# 同时影响壳层构建、前端与 E2E 的配置及跨端共享黄金契约夹具。
 BOTH_FE_RS_FILES = frozenset({"src-tauri/tauri.conf.json"})
+BOTH_FE_RS_PREFIXES = ("src/test/fixtures/",)
 # 本地 ESLint 插件、.pi/extensions/ TS 扩展与 node tsconfig 同时受前端单测与 harness 约束（不触发 E2E）。
 BOTH_FE_HARNESS_PREFIXES = ("harness/eslint/", ".pi/extensions/")
 BOTH_FE_HARNESS_FILES = frozenset({"tsconfig.node.json"})
@@ -98,7 +99,7 @@ def classify_paths(paths: list[str]) -> dict[str, bool]:
     for p in cleaned:
         if p in FORCE_FULL_FILES or p.startswith(FORCE_FULL_PREFIXES):
             return dict(FULL_SCOPE)
-        if p in BOTH_FE_RS_FILES:
+        if p in BOTH_FE_RS_FILES or p.startswith(BOTH_FE_RS_PREFIXES):
             scope["frontend"] = True
             scope["e2e"] = True
             scope["rust"] = True

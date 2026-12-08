@@ -4,7 +4,7 @@
   "secrets": [".env", ".env.*", "secrets/", "*.pem", "*.key", "*.p12", "*.pfx"],
 
   "command_rules": [
-    {"id": "no-verify", "pattern": "--no-verify|\\bHUSKY=0\\b|\\bgit\\b[^\\n;&|]*(?:--unset(?:-all)?\\s+core\\.hooksPath\\b|core\\.hooksPath(?:\\s*=|[ \\t]+(?![|;&])\\S)|\\bcommit\\b(?:[^\\n;&|\"']|\"[^\"\\n]*\"|'[^'\\n]*')*\\s-(?:(?![umcCFtS])[a-zA-Z])*n)", "message": "禁止绕过 git 钩子。门禁失败就修复问题本身。"},
+    {"id": "no-verify", "pattern": "--no-verify|\\bHUSKY=0\\b", "message": "禁止绕过 git 钩子。门禁失败就修复问题本身。"},
     {"id": "force-push", "pattern": "git\\s+push\\b[^\\n;&|]*(\\s--force(-with-lease)?\\b|\\s-f\\b|\\s\\+\\S)", "message": "禁止强推。"},
     {"id": "push-main", "pattern": "git\\s+push\\b[^\\n;&|]*[\\s:/](main|master)\\b", "message": "禁止直接推送 main，所有改动走 PR。"},
     {"id": "reset-hard", "pattern": "git\\s+reset\\s+--hard\\b", "message": "禁止 git reset --hard。逐个文件处理，或用 git stash 暂存。"},

@@ -4,7 +4,7 @@
   hx check slop|tests|docs|pr-size  机械检查（pre-commit / CI 调用）
   hx check commit-msg --file F      检查单条提交信息（commit-msg 钩子调用）
   hx check commits [--range R]      检查分支上的全部提交信息（CI 调用）
-  hx gate [--base REF]              唯一的本地门禁：按变更域跑检查（pre-push 调用，也可手跑）
+  hx gate [--base REF]              唯一的本地门禁：按变更域跑检查（代理手跑，静态检查并行、重型套件串行）
   hx gate --staged --fast           按暂存域只跑 lint/typecheck/rs-fmt 与秒级检查（pre-commit 调用）
   hx sync-agents [--check]          从 harness/agents/ 生成 .claude/agents、.agents/agents 与 .pi/agents
   hx setup                          设置 core.hooksPath=.githooks 并同步子代理
