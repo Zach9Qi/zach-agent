@@ -30,13 +30,18 @@ use super::registry::{RunApprovalContext, RunTerminalGuard, SlotAcquireGuard, St
 use super::session_ops::derive_session_title;
 use super::{ChatRuntime, now_unix_ms};
 
-struct ValidatedRunPrep {
-    existing_session_id: Option<String>,
-    new_session_workspace: Option<String>,
+struct TurnModelSnapshot {
     active_profile: ProviderProfileConfig,
     active_connection: ResolvedConnection,
     active_model: String,
-    snapshot_max_steps: Option<NonZeroU32>,
+    reasoning_effort: Option<ReasoningEffort>,
+    max_steps: Option<NonZeroU32>,
+}
+
+struct ValidatedRunPrep {
+    existing_session_id: Option<String>,
+    new_session_workspace: Option<String>,
+    model: TurnModelSnapshot,
 }
 
 type WorkspaceBundle = (Vec<Arc<dyn Tool>>, Arc<ApprovalPolicyEngine>);
@@ -81,7 +86,7 @@ impl ChatRuntime {
                 &session_id,
                 is_new_session,
                 &input.content,
-                &prep.active_model,
+                &prep.model.active_model,
                 prep.new_session_workspace,
                 &policy_snapshot,
             )
@@ -95,9 +100,9 @@ impl ChatRuntime {
         );
 
         let provider = self.build_provider_for_connection(
-            &prep.active_profile.id,
-            prep.active_profile.credential_key(),
-            &prep.active_connection,
+            &prep.model.active_profile.id,
+            prep.model.active_profile.credential_key(),
+            &prep.model.active_connection,
             Arc::clone(&self.credentials),
         )?;
         let agent_runtime = AgentRuntime::new(provider)
@@ -107,15 +112,12 @@ impl ChatRuntime {
             .with_hooks(assembled.hooks)
             .with_approval_handler(approval_broker);
 
-        let turn_request = build_turn_request(
-            &session_id,
-            &run_id,
-            &prep.active_profile,
-            &prep.active_connection,
-            prep.active_model,
-            prep.snapshot_max_steps,
-            input.content,
-        );
+        let used_profile_id = prep.model.active_profile.id.clone();
+        let used_model = prep.model.active_model.clone();
+        let turn_request = build_turn_request(&session_id, &run_id, prep.model, input.content);
+
+        // 仅在实际发起会话轮次并通过全部前置校验与工具/适配器装配后记录最近使用模型。
+        self.record_used_model(&used_profile_id, &used_model).await;
 
         let emitter = Arc::new(StreamEmitter::new(
             session_id.clone(),
@@ -247,14 +249,20 @@ impl ChatRuntime {
         }
 
         let active_connection = active_profile.resolve()?;
-        let snapshot_max_steps = settings_snapshot.max_steps.and_then(NonZeroU32::new);
+        let reasoning_effort = settings_snapshot
+            .reasoning_effort
+            .map(ReasoningEffort::from);
+        let max_steps = settings_snapshot.max_steps.and_then(NonZeroU32::new);
         Ok(ValidatedRunPrep {
             existing_session_id,
             new_session_workspace,
-            active_profile,
-            active_connection,
-            active_model,
-            snapshot_max_steps,
+            model: TurnModelSnapshot {
+                active_profile,
+                active_connection,
+                active_model,
+                reasoning_effort,
+                max_steps,
+            },
         })
     }
 
@@ -366,35 +374,31 @@ impl ChatRuntime {
 fn build_turn_request(
     session_id: &str,
     run_id: &str,
-    active_profile: &ProviderProfileConfig,
-    active_connection: &ResolvedConnection,
-    active_model: String,
-    snapshot_max_steps: Option<NonZeroU32>,
+    snapshot: TurnModelSnapshot,
     content: String,
 ) -> TurnRequest {
-    let reasoning_effort: Option<ReasoningEffort> = active_profile
-        .reasoning_efforts
-        .get(&active_model)
-        .copied()
-        .map(ReasoningEffort::from);
-
-    let max_context_tokens =
-        resolve_model_context_window(active_connection.protocol.into(), &active_model);
+    let max_context_tokens = resolve_model_context_window(
+        snapshot.active_connection.protocol.into(),
+        &snapshot.active_model,
+    );
     let mut turn_request = TurnRequest::new(
         session_id.to_owned(),
-        active_model,
+        snapshot.active_model,
         vec![Message {
             role: Role::User,
             content: vec![ContentBlock::Text { text: content }],
         }],
     );
     turn_request.max_context_tokens = Some(max_context_tokens);
-    turn_request.reasoning = reasoning_effort.map(|effort| ReasoningConfig { effort });
-    turn_request.max_steps = snapshot_max_steps;
-    if active_connection.protocol == ProtocolKindDto::AnthropicMessages {
-        let desired = active_profile
+    turn_request.reasoning = snapshot
+        .reasoning_effort
+        .map(|effort| ReasoningConfig { effort });
+    turn_request.max_steps = snapshot.max_steps;
+    if snapshot.active_connection.protocol == ProtocolKindDto::AnthropicMessages {
+        let desired = snapshot
+            .active_profile
             .max_output_tokens
-            .unwrap_or_else(|| provider_anthropic::default_max_tokens(reasoning_effort));
+            .unwrap_or_else(|| provider_anthropic::default_max_tokens(snapshot.reasoning_effort));
         let budget_cfg = ContextBudgetConfig {
             output_reserve_tokens: u64::from(desired),
             ..ContextBudgetConfig::default()

@@ -68,8 +68,6 @@ for (const scheme of ["light", "dark"] as const) {
                 "claude-sonnet-4-0",
               ],
               customModels: ["claude-custom-lab"],
-              reasoningEfforts: {},
-              supportedReasoningEfforts: ["low", "medium", "high", "xhigh", "max"],
               supportsModelListing: true,
               apiKeyConfigured: true,
             },
@@ -87,8 +85,6 @@ for (const scheme of ["light", "dark"] as const) {
               maxOutputTokens: 8192,
               syncedModels: ["claude-sonnet-4-5"],
               customModels: [],
-              reasoningEfforts: {},
-              supportedReasoningEfforts: ["low", "medium", "high", "xhigh", "max"],
               supportsModelListing: true,
               apiKeyConfigured: false,
             },
@@ -106,8 +102,6 @@ for (const scheme of ["light", "dark"] as const) {
               maxOutputTokens: null,
               syncedModels: ["deepseek-chat", "qwen-max"],
               customModels: [],
-              reasoningEfforts: {},
-              supportedReasoningEfforts: ["none", "minimal", "low", "medium", "high", "xhigh", "max"],
               supportsModelListing: true,
               apiKeyConfigured: true,
             },
@@ -120,8 +114,6 @@ for (const scheme of ["light", "dark"] as const) {
               maxOutputTokens: null,
               syncedModels: ["gpt-5"],
               customModels: ["o4-mini"],
-              reasoningEfforts: {},
-              supportedReasoningEfforts: ["none", "minimal", "low", "medium", "high", "xhigh", "max"],
               supportsModelListing: true,
               apiKeyConfigured: true,
             },
@@ -182,15 +174,14 @@ for (const scheme of ["light", "dark"] as const) {
         .evaluate((el) => window.getComputedStyle(el).fontFamily.toLowerCase());
       expect(modelFontFamily).not.toMatch(/mono|consolas|menlo|cascadia/);
 
-      // 1b. 收藏模型并在内联推理强度单选组选“高”后校验高度保持零抖动且触发按钮更新。
+      // 1b. 收藏模型、开启全局「思考」开关并选“高”，校验无逐模型思考按钮、高度零抖动且触发按钮更新。
+      await expect(switcherDialog.getByRole("button", { name: /设置 .* 推理强度/ })).toHaveCount(0);
       await switcherDialog.getByRole("button", { name: "收藏 claude-sonnet-4-5" }).click();
-      await switcherDialog
-        .getByRole("button", { name: "设置 claude-sonnet-4-5 推理强度：默认" })
-        .first()
-        .click();
-      const effortGroup = switcherDialog.getByRole("radiogroup", {
-        name: "claude-sonnet-4-5 推理强度",
-      });
+      const thinkingSwitch = switcherDialog.getByRole("switch", { name: "思考" });
+      await expect(thinkingSwitch).toHaveAttribute("aria-checked", "false");
+      await expect(switcherDialog.getByRole("radiogroup", { name: "思考强度" })).toHaveCount(0);
+      await thinkingSwitch.click();
+      const effortGroup = switcherDialog.getByRole("radiogroup", { name: "思考强度" });
       await expect(effortGroup).toBeVisible();
       await expect(effortGroup.getByRole("radio", { name: "关闭", exact: true })).toHaveCount(0);
       await expect(effortGroup.getByRole("radio", { name: "最低", exact: true })).toHaveCount(0);
@@ -208,7 +199,7 @@ for (const scheme of ["light", "dark"] as const) {
       await settle(page);
       await saveAcceptanceScreenshot(page, testInfo, `t063-model-switcher-${scheme}.png`);
 
-      // 1c. 验证左侧服务商独立搜索、右侧局部模型搜索、置顶收藏标签与全局搜索均保持固定高度零抖动。
+      // 1c. 验证左侧服务商独立搜索、右侧局部模型搜索、置顶收藏标签（单行紧凑行高）与全局搜索均保持固定高度零抖动。
       const providerSearch = switcherDialog.getByRole("searchbox", { name: "搜索服务商" });
       await providerSearch.fill("OpenAI");
       await expect(switcherNav.getByRole("button", { name: /OpenAI Chat 网关/ })).toBeVisible();
@@ -231,9 +222,12 @@ for (const scheme of ["light", "dark"] as const) {
       await localSearch.fill("");
 
       await favTabBtn.click();
-      await expect(
-        switcherDialog.getByRole("button", { name: /claude-sonnet-4-5.*Anthropic 官方/ }),
-      ).toBeVisible();
+      const favRowBtn = switcherDialog.getByRole("button", {
+        name: /claude-sonnet-4-5.*Anthropic 官方/,
+      });
+      await expect(favRowBtn).toBeVisible();
+      const favRowBox = await favRowBtn.boundingBox();
+      expect(favRowBox?.height ?? 99).toBeLessThanOrEqual(32);
       const afterFavTabBox = await switcherDialog.boundingBox();
       expect(Math.abs((afterFavTabBox?.height ?? 0) - (initialBox?.height ?? 0))).toBeLessThanOrEqual(1);
 
@@ -246,20 +240,38 @@ for (const scheme of ["light", "dark"] as const) {
       await expect(switcherDialog.getByText("全局搜索结果")).toBeVisible();
       await switcherDialog.getByRole("button", { name: "deepseek-chat", exact: true }).click();
       await expect(switcherDialog).toBeHidden();
+      // 跨协议切换模型后全局思考档位保持“高”，且仅选择模型不会写入“最近使用”。
       await expect(
-        page.getByRole("button", { name: "模型配置：deepseek-chat" }),
+        page.getByRole("button", { name: "模型配置：deepseek-chat · 高" }),
       ).toBeVisible();
 
-      // 1d. 重开浮层核验“最近使用”标签已自动记录刚切换的 deepseek-chat。
-      await page.getByRole("button", { name: "模型配置：deepseek-chat" }).click();
+      await page.getByRole("button", { name: "模型配置：deepseek-chat · 高" }).click();
+      const switcherBeforeSend = page.getByRole("dialog", { name: "切换模型" });
+      await expect(
+        switcherBeforeSend
+          .getByRole("navigation", { name: "模型分类与服务商" })
+          .getByRole("button", { name: /^最近使用.*0个/ }),
+      ).toBeVisible();
+      await page.keyboard.press("Escape");
+
+      // 1d. 实际发送一条消息后，重开浮层核验“最近使用”已记录 deepseek-chat，且单行紧凑渲染。
+      const chatInput = page.getByLabel("输入消息");
+      await chatInput.fill("测试最近使用模型记录");
+      await chatInput.press("Enter");
+      await expect(page.getByText("已收到：测试最近使用模型记录")).toBeVisible();
+
+      await page.getByRole("button", { name: "模型配置：deepseek-chat · 高" }).click();
       const reopenedSwitcher = page.getByRole("dialog", { name: "切换模型" });
       await reopenedSwitcher
         .getByRole("navigation", { name: "模型分类与服务商" })
-        .getByRole("button", { name: /^最近使用/ })
+        .getByRole("button", { name: /^最近使用.*1个/ })
         .click();
-      await expect(
-        reopenedSwitcher.getByRole("button", { name: /deepseek-chat.*OpenAI Chat 网关/ }),
-      ).toBeVisible();
+      const recentRowBtn = reopenedSwitcher.getByRole("button", {
+        name: /deepseek-chat.*OpenAI Chat 网关/,
+      });
+      await expect(recentRowBtn).toBeVisible();
+      const recentRowBox = await recentRowBtn.boundingBox();
+      expect(recentRowBox?.height ?? 99).toBeLessThanOrEqual(32);
       await page.getByRole("button", { name: "前往模型广场..." }).click();
       await expect(page.getByRole("navigation", { name: "侧栏" })).toHaveCount(0);
       const settingsNav = page.getByRole("navigation", { name: "设置导航" });
@@ -546,7 +558,7 @@ for (const scheme of ["light", "dark"] as const) {
       expect(commands).toContain("get_runtime_status");
       expect(commands).toContain("get_security_policy");
       expect(commands).toContain("set_active_model");
-      expect(commands).toContain("set_model_reasoning_effort");
+      expect(commands).toContain("set_reasoning_effort");
       expect(commands).toContain("set_model_favorite");
       expect(commands).toContain("set_max_steps");
       expect(commands).toContain("sync_provider_models");
@@ -729,6 +741,7 @@ test("tauri-mock 支持 refresh_provider_models 成功写回、收敛、前置�
       platform: "windows",
       activeProfileId: "ds-1",
       activeModel: "deepseek-old",
+      reasoningEffort: "high",
       maxSteps: null,
       profiles: [
         {
@@ -740,11 +753,6 @@ test("tauri-mock 支持 refresh_provider_models 成功写回、收敛、前置�
           maxOutputTokens: null,
           syncedModels: ["deepseek-old"],
           customModels: ["manual-keep"],
-          reasoningEfforts: {
-            "deepseek-old": "high",
-            "manual-keep": "low",
-          },
-          supportedReasoningEfforts: ["none", "minimal", "low", "medium", "high", "xhigh", "max"],
           supportsModelListing: true,
           apiKeyConfigured: true,
         },
@@ -757,8 +765,6 @@ test("tauri-mock 支持 refresh_provider_models 成功写回、收敛、前置�
           maxOutputTokens: null,
           syncedModels: [],
           customModels: [],
-          reasoningEfforts: {},
-          supportedReasoningEfforts: ["none", "minimal", "low", "medium", "high", "xhigh", "max"],
           supportsModelListing: true,
           apiKeyConfigured: false,
         },
@@ -771,8 +777,6 @@ test("tauri-mock 支持 refresh_provider_models 成功写回、收敛、前置�
           maxOutputTokens: null,
           syncedModels: [],
           customModels: ["glm-5.4"],
-          reasoningEfforts: {},
-          supportedReasoningEfforts: ["none", "minimal", "low", "medium", "high", "xhigh", "max"],
           supportsModelListing: false,
           apiKeyConfigured: true,
         },
@@ -790,8 +794,6 @@ test("tauri-mock 支持 refresh_provider_models 成功写回、收敛、前置�
           maxOutputTokens: null,
           syncedModels: ["m-old"],
           customModels: [],
-          reasoningEfforts: {},
-          supportedReasoningEfforts: ["none", "minimal", "low", "medium", "high", "xhigh", "max"],
           supportsModelListing: true,
           apiKeyConfigured: true,
         },
@@ -894,18 +896,18 @@ test("tauri-mock 支持 refresh_provider_models 成功写回、收敛、前置�
   if (result.success.ok) {
     const status = result.success.value as {
       activeModel: string | null;
+      reasoningEffort: string | null;
       profiles: Array<{
         id: string;
         syncedModels: string[];
         customModels: string[];
-        reasoningEfforts: Record<string, string>;
       }>;
     };
     expect(status.activeModel).toBe("deepseek-v4-pro");
+    expect(status.reasoningEffort).toBe("high");
     const ds = status.profiles.find((p) => p.id === "ds-1");
     expect(ds?.syncedModels).toEqual(["deepseek-v4-pro", "deepseek-flash"]);
     expect(ds?.customModels).toEqual(["manual-keep"]);
-    expect(ds?.reasoningEfforts).toEqual({ "manual-keep": "low" });
   }
   expect(result.providerErr).toEqual({
     ok: false,

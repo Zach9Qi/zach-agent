@@ -211,17 +211,16 @@ describe("App 桌面工作台：独立设置页、服务商同步与模型连通
 
     await screen.findByRole("heading", { level: 1, name: "开始新对话" });
 
-    // 输入舱 ModelSwitcher 展开默认模型行并设置推理强度为“极高”，验证调用 set_model_reasoning_effort 与触发按钮更新。
+    // 输入舱 ModelSwitcher 打开全局「思考」开关并选择“极高”，验证调用 set_reasoning_effort 与触发按钮更新。
     await userEvent.click(screen.getByRole("button", { name: "模型配置：claude-sonnet-4-5" }));
     const switcher = screen.getByRole("dialog", { name: "切换模型" });
-    await userEvent.click(
-      within(switcher).getByRole("button", { name: "设置 claude-sonnet-4-5 推理强度：默认" }),
-    );
+    await userEvent.click(within(switcher).getByRole("switch", { name: "思考" }));
+    await waitFor(() => {
+      expect(harness.setEffortInputs).toEqual([{ effort: "medium" }]);
+    });
     await userEvent.click(within(switcher).getByRole("radio", { name: "极高" }));
     await waitFor(() => {
-      expect(harness.setEffortInputs).toEqual([
-        { profileId: "anthropic-default", model: "claude-sonnet-4-5", effort: "xhigh" },
-      ]);
+      expect(harness.setEffortInputs).toEqual([{ effort: "medium" }, { effort: "xhigh" }]);
     });
     expect(
       screen.getByRole("button", { name: "模型配置：claude-sonnet-4-5 · 极高" }),
@@ -232,6 +231,19 @@ describe("App 桌面工作台：独立设置页、服务商同步与模型连通
         { profileId: "anthropic-default", model: "claude-sonnet-4-5", favorite: true },
       ]);
     });
+
+    // 关闭模型面板并实际发送消息：后端记录最近使用且前端同步刷新最近使用标签。
+    await userEvent.keyboard("{Escape}");
+    await pasteInto(screen.getByLabelText("输入消息"), "验证最近使用记录");
+    await userEvent.click(screen.getByRole("button", { name: "发送" }));
+    await userEvent.click(screen.getByRole("button", { name: "模型配置：claude-sonnet-4-5 · 极高" }));
+    const switcherAfterSend = screen.getByRole("dialog", { name: "切换模型" });
+    await waitFor(() => {
+      expect(
+        within(switcherAfterSend).getByRole("button", { name: /最近使用.*1个/ }),
+      ).toBeInTheDocument();
+    });
+    await userEvent.keyboard("{Escape}");
 
     // 进入设置页“通用”关闭“不限”开关并保存 40 步，验证调用 set_max_steps。
     await userEvent.click(screen.getByRole("button", { name: "设置" }));

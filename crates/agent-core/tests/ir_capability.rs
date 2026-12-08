@@ -286,6 +286,29 @@ fn ir_roundtrip_covers_all_protocol_matrix_capabilities() {
         );
     }
     assert_eq!(
+        agent_core::UNIVERSAL_REASONING_EFFORTS,
+        &[
+            ReasoningEffort::Low,
+            ReasoningEffort::Medium,
+            ReasoningEffort::High,
+            ReasoningEffort::XHigh,
+            ReasoningEffort::Max,
+        ]
+    );
+    for protocol in [
+        ProtocolKind::AnthropicMessages,
+        ProtocolKind::OpenAiChatCompletions,
+        ProtocolKind::OpenAiResponses,
+    ] {
+        let supported = protocol.supported_reasoning_efforts();
+        for effort in agent_core::UNIVERSAL_REASONING_EFFORTS {
+            assert!(
+                supported.contains(effort),
+                "全局通用档位 `{effort:?}` 必须受协议 `{protocol:?}` 支持"
+            );
+        }
+    }
+    assert_eq!(
         ProtocolKind::AnthropicMessages.supported_reasoning_efforts(),
         &[
             ReasoningEffort::Low,

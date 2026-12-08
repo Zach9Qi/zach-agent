@@ -25,7 +25,7 @@ use zach_agent_lib::{
     AuthModeDto, ChatRuntime, ChatStreamEnvelope, ChatStreamEvent, CustomConnectionDto,
     KeychainCredentialStore, ProtocolKindDto, ProviderPresetIdDto, ReasoningEffortDto,
     RunFinishedOutcomeDto, SaveProviderProfileInput, SendMessageInput, SessionIdInput,
-    SetModelReasoningEffortInput,
+    SetReasoningEffortInput,
 };
 
 use super::common::{MemoryDriver, TempDir, no_proxy_client};
@@ -375,9 +375,7 @@ async fn anthropic_max_tokens_aligns_context_input_and_wire_body_across_effort_a
         .expect("保存 Anthropic 配置失败");
 
     runtime
-        .set_model_reasoning_effort(SetModelReasoningEffortInput {
-            profile_id: "ant-200k".into(),
-            model: "claude-sonnet-4-5".into(),
+        .set_reasoning_effort(SetReasoningEffortInput {
             effort: Some(ReasoningEffortDto::High),
         })
         .await
@@ -399,9 +397,7 @@ async fn anthropic_max_tokens_aligns_context_input_and_wire_body_across_effort_a
 
     // 2. 切到 xhigh -> 受 200k * 25% - 1024 = 48_976 封顶，output_config.effort 仍为 xhigh。
     runtime
-        .set_model_reasoning_effort(SetModelReasoningEffortInput {
-            profile_id: "ant-200k".into(),
-            model: "claude-sonnet-4-5".into(),
+        .set_reasoning_effort(SetReasoningEffortInput {
             effort: Some(ReasoningEffortDto::XHigh),
         })
         .await

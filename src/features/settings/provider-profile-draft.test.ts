@@ -44,8 +44,6 @@ const samplePresetProfile: ProviderProfileDto = {
   maxOutputTokens: 8192,
   syncedModels: ["claude-sonnet-4-5", "claude-haiku-3-5"],
   customModels: ["claude-haiku-3-5", "claude-custom"],
-  reasoningEfforts: {},
-  supportedReasoningEfforts: ["low", "medium", "high"],
   supportsModelListing: true,
   apiKeyConfigured: true,
 };
@@ -64,8 +62,6 @@ const sampleCustomChatProfile: ProviderProfileDto = {
   maxOutputTokens: null,
   syncedModels: ["deepseek-chat"],
   customModels: [],
-  reasoningEfforts: {},
-  supportedReasoningEfforts: ["none", "low", "medium", "high"],
   supportsModelListing: true,
   apiKeyConfigured: true,
 };
@@ -409,8 +405,6 @@ describe("provider-profile-draft 纯函数", () => {
       maxOutputTokens: null,
       syncedModels: [],
       customModels: [],
-      reasoningEfforts: {},
-      supportedReasoningEfforts: ["low", "high"],
       supportsModelListing: true,
       apiKeyConfigured: true,
     };

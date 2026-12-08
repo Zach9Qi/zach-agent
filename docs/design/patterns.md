@@ -40,7 +40,7 @@ updated: 2026-12-08
   - Markdown 标题、列表、表格、引用块遵循纸面排版：代码块使用 `bg-surface-subtle border border-hairline rounded-md font-mono text-code`，右上角放安静的复制图标按钮。
   - 辅助操作（复制、重试）放在消息末尾左侧，低对比 `text-fg-secondary`，默认轻淡、悬停清晰。
 - **贴底跟随与快速回底按钮**（T-042、T-043，`useStickToBottom`）：打开或切换会话直接落到最新一轮；停在底部（距底 ≤ `32px`）时，流式正文、步骤展开与审批卡出现都自动滚到新底部。用户向上翻看历史（`scrollTop` 减小且离底超过阈值）即解除跟随，滚轮向上先暂停并在 `150ms` 内确认主画布确实上移；自己滚回底部或点击回底按钮恢复跟随，发送新消息强制回到底部。当存在对话记录且确认不在底部时，输入舱正上方居中悬浮一枚 `32×32px` 圆形按钮（不占文档流高度，外层 `bg-surface-raised shadow-composer rounded-full`，内层 `Button variant="plain"`，`16px` 线性图标）：静止态为 `ArrowDown`，运行中切换为带 `animate-breathe` 的 `ChevronsDown`，点击立即落底并恢复跟随。
-- **滚动条**（T-042）：全站统一 macOS 风格细滚动条，无轨道、无箭头，圆角滑块只在指针悬停滚动区域时显出（静止可见 `5px`，悬停滑块 `7px` 且加深），颜色取 `--scrollbar-thumb` / `--scrollbar-thumb-hover`。
+- **滚动条**（T-042）：全站统一 macOS 风格细滚动条，无轨道、无箭头，圆角滑块在指针悬停滚动区域或滚动期间显出（停滚且离开后自动隐藏；静止可见 `5px`，悬停滑块 `7px` 且加深），颜色取 `--scrollbar-thumb` / `--scrollbar-thumb-hover`。
 
 ## 4. 汇总条与双模式时间轴（运行态过程叙事流 / 终态按步回溯）
 

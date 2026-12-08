@@ -6,18 +6,17 @@
 //! - 首个正式版本前不做旧配置文件格式迁移或兼容层：文件不存在、解析或一致性校验失败直接回退空默认配置；
 //! - 写入时复用意图明确的同目录原子写原语 `config_store::write_json_atomic`。
 
-use std::collections::{BTreeMap, HashSet};
+use std::collections::HashSet;
 use std::fs;
 use std::path::Path;
 
-use agent_core::{ProtocolKind, ReasoningEffort};
 use provider_openai_chat::SystemRole;
 use serde::{Deserialize, Serialize};
 
 use crate::config_store::{PROVIDERS_CONFIG_FILENAME, write_json_atomic};
 use crate::dto::{
     AuthModeDto, CustomConnectionDto, IpcError, ProtocolKindDto, ProviderPresetIdDto,
-    ProviderProfileDto, ReasoningEffortDto,
+    ProviderProfileDto,
 };
 pub use crate::model_refs::{
     MAX_RECENT_MODELS, ModelRefConfig, converge_model_refs, record_recent_model,
@@ -116,8 +115,6 @@ pub struct ProviderProfileConfig {
     pub synced_models: Vec<String>,
     #[serde(default)]
     pub custom_models: Vec<String>,
-    #[serde(default)]
-    pub reasoning_efforts: BTreeMap<String, ReasoningEffortDto>,
 }
 
 impl ProviderProfileConfig {
@@ -148,7 +145,7 @@ impl ProviderProfileConfig {
         resolve_connection_spec(self.preset, self.custom.as_ref()).map(|(resolved, _)| resolved)
     }
 
-    /// 转换为前端展示 DTO（附加只读解析字段、钥匙串配置状态与按协议派生的可选档位，不含密钥明文）。
+    /// 转换为前端展示 DTO（附加只读解析字段与钥匙串配置状态，不含密钥明文）。
     #[must_use]
     pub fn to_dto(&self, api_key_configured: bool) -> ProviderProfileDto {
         let resolved = match self.resolve() {
@@ -158,12 +155,6 @@ impl ProviderProfileConfig {
                 PROVIDER_PRESETS[0].to_resolved_connection()
             }
         };
-        let supported_reasoning_efforts = ProtocolKind::from(resolved.protocol)
-            .supported_reasoning_efforts()
-            .iter()
-            .copied()
-            .map(ReasoningEffortDto::from)
-            .collect();
         ProviderProfileDto {
             id: self.id.clone(),
             name: self.name.clone(),
@@ -174,8 +165,6 @@ impl ProviderProfileConfig {
             max_output_tokens: self.max_output_tokens,
             synced_models: self.synced_models.clone(),
             custom_models: self.custom_models.clone(),
-            reasoning_efforts: self.reasoning_efforts.clone(),
-            supported_reasoning_efforts,
             supports_model_listing: resolved.supports_model_listing,
             api_key_configured,
         }
@@ -338,42 +327,6 @@ pub fn validate_max_output_tokens_for_protocol(
     }
 }
 
-/// 校验推理强度档位是否属于指定协议的可选档位（单一真相源：`ProtocolKind::supported_reasoning_efforts`）。
-pub fn validate_reasoning_effort_for_protocol(
-    protocol: ProtocolKindDto,
-    effort: ReasoningEffortDto,
-) -> Result<ReasoningEffortDto, IpcError> {
-    let supported = ProtocolKind::from(protocol).supported_reasoning_efforts();
-    if !supported.contains(&ReasoningEffort::from(effort)) {
-        return Err(IpcError::invalid_input(format!(
-            "当前协议不支持推理强度档位 `{effort:?}`"
-        )));
-    }
-    Ok(effort)
-}
-
-/// 收敛单条 Profile 的按模型推理强度表：仅保留属于 `synced_models ∪ custom_models` 且受当前协议支持的条目。
-///
-/// 保存与加载共用同一收敛逻辑（ADR-0014 决策 6）。
-#[must_use]
-pub fn converge_profile_reasoning_efforts(
-    protocol: ProtocolKindDto,
-    synced_models: &[String],
-    custom_models: &[String],
-    raw: &BTreeMap<String, ReasoningEffortDto>,
-) -> BTreeMap<String, ReasoningEffortDto> {
-    let supported = ProtocolKind::from(protocol).supported_reasoning_efforts();
-    raw.iter()
-        .filter(|(model, effort)| {
-            let model_available = synced_models.iter().any(|m| m == *model)
-                || custom_models.iter().any(|m| m == *model);
-            let effort_supported = supported.contains(&ReasoningEffort::from(**effort));
-            model_available && effort_supported
-        })
-        .map(|(model, effort)| (model.clone(), *effort))
-        .collect()
-}
-
 /// 校验自定义连接配置的 `baseUrl` 与协议专属选项互斥关系（ADR-0021 第 4 节）。
 pub fn validate_custom_connection(
     raw: &CustomConnectionConfig,
@@ -468,7 +421,7 @@ pub fn validate_base_url(raw: &str) -> Result<String, IpcError> {
     Ok(trimmed.trim_end_matches('/').to_owned())
 }
 
-/// 校验并归一化单条 `ProviderProfileConfig`；无效推理强度条目按 ADR-0014 决策 6 原地收敛丢弃，不报错。
+/// 校验并归一化单条 `ProviderProfileConfig`。
 pub fn validate_provider_profile(
     profile: &ProviderProfileConfig,
 ) -> Result<ProviderProfileConfig, IpcError> {
@@ -479,12 +432,6 @@ pub fn validate_provider_profile(
         validate_max_output_tokens_for_protocol(resolved.protocol, profile.max_output_tokens)?;
     let synced_models = validate_model_list(&profile.synced_models)?;
     let custom_models = validate_model_list(&profile.custom_models)?;
-    let reasoning_efforts = converge_profile_reasoning_efforts(
-        resolved.protocol,
-        &synced_models,
-        &custom_models,
-        &profile.reasoning_efforts,
-    );
     Ok(ProviderProfileConfig {
         id,
         name,
@@ -493,7 +440,6 @@ pub fn validate_provider_profile(
         max_output_tokens,
         synced_models,
         custom_models,
-        reasoning_efforts,
     })
 }
 
@@ -577,8 +523,8 @@ fn sanitize_loaded_store_bounds(store: &mut ProviderStoreConfig) {
 
 /// 从磁盘加载 `providers.json`；文件不存在、损坏、含旧形状/未知字段或不符合核心跨字段不变量时回退默认配置。
 ///
-/// 无效的 `reasoningEfforts` 条目在内存中丢弃，Anthropic 越界的 `maxOutputTokens` 重置为 `None`，
-/// 不触发整文件回退（ADR-0014 决策 6、ADR-0021 第 4 节）。
+/// Anthropic 越界的 `maxOutputTokens` 在内存中重置为 `None`，
+/// 不触发整文件回退（ADR-0021 第 4 节）。
 #[must_use]
 pub fn load_provider_store_or_default(path: &Path) -> ProviderStoreConfig {
     let Ok(text) = fs::read_to_string(path) else {
@@ -747,7 +693,6 @@ mod tests {
             max_output_tokens: None,
             synced_models: vec![],
             custom_models: vec!["deepseek-chat".into()],
-            reasoning_efforts: BTreeMap::new(),
         };
         assert_eq!(
             validate_provider_profile(&preset_with_custom)
@@ -765,7 +710,6 @@ mod tests {
             max_output_tokens: None,
             synced_models: vec![],
             custom_models: vec![],
-            reasoning_efforts: BTreeMap::new(),
         };
         assert_eq!(
             validate_provider_profile(&custom_without_spec)
@@ -840,7 +784,6 @@ mod tests {
             max_output_tokens: None,
             synced_models: vec!["deepseek-chat".into()],
             custom_models: vec![],
-            reasoning_efforts: BTreeMap::new(),
         };
         let ds_resolved = deepseek.resolve().expect("应解析 DeepSeek 连接");
         let ds_cfg = ds_resolved
@@ -872,7 +815,6 @@ mod tests {
             max_output_tokens: None,
             synced_models: vec![],
             custom_models: vec!["glm-5.4".into()],
-            reasoning_efforts: BTreeMap::new(),
         };
         let zp_cfg = zhipu
             .resolve()
@@ -892,7 +834,6 @@ mod tests {
             max_output_tokens: None,
             synced_models: vec!["gpt-5".into()],
             custom_models: vec![],
-            reasoning_efforts: BTreeMap::new(),
         };
         let oa_cfg = openai_preset
             .resolve()
@@ -916,7 +857,6 @@ mod tests {
             max_output_tokens: None,
             synced_models: vec!["gpt-4o".into()],
             custom_models: vec![],
-            reasoning_efforts: BTreeMap::new(),
         };
         let custom_oa_cfg = custom_openai
             .resolve()
@@ -940,7 +880,6 @@ mod tests {
             max_output_tokens: None,
             synced_models: vec![],
             custom_models: vec![],
-            reasoning_efforts: BTreeMap::new(),
         };
         assert_eq!(
             custom_ant_default
@@ -1062,7 +1001,6 @@ mod tests {
             max_output_tokens: None,
             synced_models: Vec::new(),
             custom_models: vec!["claude-sonnet-4-5".into()],
-            reasoning_efforts: BTreeMap::new(),
         };
 
         let model_without_profile = ProviderStoreConfig {
@@ -1125,10 +1063,6 @@ mod tests {
                     max_output_tokens: Some(8192),
                     synced_models: vec!["claude-sonnet-4-5".into()],
                     custom_models: vec!["claude-opus-4-1".into()],
-                    reasoning_efforts: BTreeMap::from([(
-                        "claude-sonnet-4-5".into(),
-                        ReasoningEffortDto::High,
-                    )]),
                 },
                 ProviderProfileConfig {
                     id: "chat-relay".into(),
@@ -1143,10 +1077,6 @@ mod tests {
                     max_output_tokens: None,
                     synced_models: vec!["deepseek-chat".into()],
                     custom_models: Vec::new(),
-                    reasoning_efforts: BTreeMap::from([(
-                        "deepseek-chat".into(),
-                        ReasoningEffortDto::Off,
-                    )]),
                 },
             ],
         };
@@ -1171,7 +1101,7 @@ mod tests {
     }
 
     #[test]
-    fn sanitizes_invalid_efforts_and_out_of_range_anthropic_max_output_tokens_without_fallback() {
+    fn sanitizes_out_of_range_anthropic_max_output_tokens_without_fallback() {
         let dir =
             std::env::temp_dir().join(format!("zach-agent-config-sanitize-{}", std::process::id()));
         let path = dir.join("providers.json");
@@ -1190,23 +1120,14 @@ mod tests {
                   "preset": "anthropic",
                   "maxOutputTokens": 0,
                   "syncedModels": ["claude-sonnet-4-5"],
-                  "customModels": ["claude-opus-4-7"],
-                  "reasoningEfforts": {
-                    "claude-sonnet-4-5": "none",
-                    "claude-opus-4-7": "xhigh",
-                    "deleted-model": "high"
-                  }
+                  "customModels": ["claude-opus-4-7"]
                 },
                 {
                   "id": "p2",
                   "name": "OpenAI 保留",
                   "preset": "openai",
                   "syncedModels": ["gpt-5"],
-                  "customModels": [],
-                  "reasoningEfforts": {
-                    "gpt-5": "none",
-                    "ghost": "max"
-                  }
+                  "customModels": []
                 }
               ]
             }"#,
@@ -1218,14 +1139,6 @@ mod tests {
         assert_eq!(loaded.profiles.len(), 2);
         assert_eq!(loaded.profiles[0].name, "Anthropic 保留");
         assert_eq!(loaded.profiles[0].max_output_tokens, None);
-        assert_eq!(
-            loaded.profiles[0].reasoning_efforts,
-            BTreeMap::from([("claude-opus-4-7".into(), ReasoningEffortDto::XHigh)])
-        );
-        assert_eq!(
-            loaded.profiles[1].reasoning_efforts,
-            BTreeMap::from([("gpt-5".into(), ReasoningEffortDto::Off)])
-        );
 
         assert_eq!(validate_max_output_tokens(None).unwrap(), None);
         assert_eq!(validate_max_output_tokens(Some(1)).unwrap(), Some(1));
@@ -1267,7 +1180,6 @@ mod tests {
             max_output_tokens: None,
             synced_models: models.clone(),
             custom_models: vec!["custom-1".into()],
-            reasoning_efforts: BTreeMap::new(),
         };
 
         // 1. 直接验证 converge_model_refs 的悬空剪除、保序去重与上限截断分支。
@@ -1303,8 +1215,9 @@ mod tests {
 
         let converged_capped = converge_model_refs(&[profile], &raw_refs, Some(MAX_RECENT_MODELS));
         assert_eq!(converged_capped.len(), MAX_RECENT_MODELS);
+        assert_eq!(MAX_RECENT_MODELS, 10);
         assert_eq!(converged_capped[0].model, "m-01");
-        assert_eq!(converged_capped[MAX_RECENT_MODELS - 1].model, "m-20");
+        assert_eq!(converged_capped[MAX_RECENT_MODELS - 1].model, "m-10");
 
         // 2. 磁盘 providers.json 含悬空/重复/超限 favoriteModels 与 recentModels 时加载期自动收敛且不触发整文件回退。
         let mut recent_json: Vec<serde_json::Value> = vec![
@@ -1362,7 +1275,7 @@ mod tests {
         assert_eq!(loaded.recent_models.len(), MAX_RECENT_MODELS);
         assert_eq!(loaded.recent_models[0].model, "custom-1");
         assert_eq!(loaded.recent_models[1].model, "m-01");
-        assert_eq!(loaded.recent_models[MAX_RECENT_MODELS - 1].model, "m-19");
+        assert_eq!(loaded.recent_models[MAX_RECENT_MODELS - 1].model, "m-09");
 
         let _ = fs::remove_dir_all(&dir);
     }

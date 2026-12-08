@@ -30,6 +30,41 @@ describe("App 入口与浏览器降级态", () => {
     expect(document.querySelector("[data-design-specimen]")).toBeNull();
   });
 
+  it("挂载后为全局滚动容器绑定滚动条活跃状态，空闲超时及卸载后清理属性与监听", () => {
+    vi.useFakeTimers();
+    try {
+      const { unmount } = render(<App />);
+      const scroller = screen.getByRole("main").parentElement;
+      expect(scroller).toBeInstanceOf(HTMLElement);
+      if (!(scroller instanceof HTMLElement)) {
+        throw new Error("未找到主滚动容器");
+      }
+
+      // 1. 触发 scroll 事件后立即打标 data-scrolling="true"，超过空闲时间后清除。
+      scroller.dispatchEvent(new Event("scroll"));
+      expect(scroller.getAttribute("data-scrolling")).toBe("true");
+      vi.advanceTimersByTime(800);
+      expect(scroller.hasAttribute("data-scrolling")).toBe(false);
+
+      // 2. 再次滚动后卸载 App：立即移除属性并解绑捕获监听，后续孤立元素滚动不再打标。
+      scroller.dispatchEvent(new Event("scroll"));
+      expect(scroller.getAttribute("data-scrolling")).toBe("true");
+      unmount();
+      expect(scroller.hasAttribute("data-scrolling")).toBe(false);
+
+      const detached = document.createElement("div");
+      document.body.appendChild(detached);
+      try {
+        detached.dispatchEvent(new Event("scroll"));
+        expect(detached.hasAttribute("data-scrolling")).toBe(false);
+      } finally {
+        detached.remove();
+      }
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
   it("底部不渲染未开放占位入口且设置入口可用", async () => {
     render(<App />);
 

@@ -8,21 +8,14 @@ import type { ApprovalCardItem, ChatMessage } from "@/types/ui-chat";
 
 import { ChatWorkspace } from "./ChatWorkspace";
 
-const ANTHROPIC_EFFORTS: ReasoningEffort[] = ["low", "medium", "high", "xhigh", "max"];
-const OPENAI_EFFORTS: ReasoningEffort[] = [
-  "none",
-  "minimal",
-  "low",
-  "medium",
-  "high",
-  "xhigh",
-  "max",
-];
+const UNIVERSAL_EFFORTS: ReasoningEffort[] = ["low", "medium", "high", "xhigh", "max"];
 
 const readyStatus: RuntimeStatusDto = {
   platform: "windows",
   activeProfileId: "ant-main",
   activeModel: "claude-sonnet-4-5",
+  reasoningEffort: null,
+  supportedReasoningEfforts: UNIVERSAL_EFFORTS,
   maxSteps: null,
   providerPresets: [],
   favoriteModels: [],
@@ -37,8 +30,6 @@ const readyStatus: RuntimeStatusDto = {
       maxOutputTokens: null,
       syncedModels: ["claude-sonnet-4-5"],
       customModels: ["claude-opus-4-1"],
-      reasoningEfforts: {},
-      supportedReasoningEfforts: ANTHROPIC_EFFORTS,
       supportsModelListing: true,
       apiKeyConfigured: true,
     },
@@ -56,8 +47,6 @@ const readyStatus: RuntimeStatusDto = {
       maxOutputTokens: null,
       syncedModels: ["deepseek-chat"],
       customModels: [],
-      reasoningEfforts: {},
-      supportedReasoningEfforts: OPENAI_EFFORTS,
       supportsModelListing: true,
       apiKeyConfigured: false,
     },
@@ -79,11 +68,7 @@ function renderWorkspace(overrides?: {
   onStop?: () => void;
   onOpenSettings?: (tab?: "general" | "providers" | "security" | "about") => void;
   onSelectActiveModel?: (profileId: string, model: string) => Promise<void>;
-  onSetModelReasoningEffort?: (
-    profileId: string,
-    model: string,
-    effort: ReasoningEffort | null,
-  ) => Promise<void>;
+  onSetReasoningEffort?: (effort: ReasoningEffort | null) => Promise<void>;
   onSetModelFavorite?: (profileId: string, model: string, favorite: boolean) => Promise<void>;
   onPickWorkspace?: () => Promise<boolean>;
   onSelectWorkspace?: (path: string) => Promise<boolean>;
@@ -115,8 +100,8 @@ function renderWorkspace(overrides?: {
       {...(overrides?.onSelectActiveModel
         ? { onSelectActiveModel: overrides.onSelectActiveModel }
         : {})}
-      {...(overrides?.onSetModelReasoningEffort
-        ? { onSetModelReasoningEffort: overrides.onSetModelReasoningEffort }
+      {...(overrides?.onSetReasoningEffort
+        ? { onSetReasoningEffort: overrides.onSetReasoningEffort }
         : {})}
       {...(overrides?.onSetModelFavorite
         ? { onSetModelFavorite: overrides.onSetModelFavorite }
@@ -635,6 +620,8 @@ describe("ChatWorkspace 键盘交互、流式状态与安全渲染", () => {
         platform: "windows",
         activeProfileId: null,
         activeModel: null,
+        reasoningEffort: null,
+        supportedReasoningEfforts: UNIVERSAL_EFFORTS,
         maxSteps: null,
         providerPresets: [],
         favoriteModels: [],
@@ -651,6 +638,8 @@ describe("ChatWorkspace 键盘交互、流式状态与安全渲染", () => {
           platform: "windows",
           activeProfileId: "chat-relay",
           activeModel: null,
+          reasoningEffort: null,
+          supportedReasoningEfforts: UNIVERSAL_EFFORTS,
           maxSteps: null,
           providerPresets: [],
           favoriteModels: [],
@@ -670,8 +659,6 @@ describe("ChatWorkspace 键盘交互、流式状态与安全渲染", () => {
               maxOutputTokens: null,
               syncedModels: [],
               customModels: [],
-              reasoningEfforts: {},
-              supportedReasoningEfforts: OPENAI_EFFORTS,
               supportsModelListing: true,
               apiKeyConfigured: true,
             },
@@ -699,6 +686,8 @@ describe("ChatWorkspace 键盘交互、流式状态与安全渲染", () => {
           platform: "windows",
           activeProfileId: "chat-relay",
           activeModel: "deepseek-chat",
+          reasoningEffort: null,
+          supportedReasoningEfforts: UNIVERSAL_EFFORTS,
           maxSteps: null,
           providerPresets: [],
           favoriteModels: [],
@@ -718,8 +707,6 @@ describe("ChatWorkspace 键盘交互、流式状态与安全渲染", () => {
               maxOutputTokens: null,
               syncedModels: ["deepseek-chat"],
               customModels: [],
-              reasoningEfforts: {},
-              supportedReasoningEfforts: OPENAI_EFFORTS,
               supportsModelListing: true,
               apiKeyConfigured: false,
             },
@@ -763,7 +750,7 @@ describe("ChatWorkspace 键盘交互、流式状态与安全渲染", () => {
     expect(screen.getByLabelText("输入消息")).toHaveAttribute("placeholder", "输入消息…");
   });
 
-  it("ModelSwitcher 行内单选组按 supportedReasoningEfforts 渲染、真实指针点选保活浮层与失败回退、Esc 不触发停止生成", async () => {
+  it("ModelSwitcher 全局思考开关与跨协议通用档位保活浮层、记忆上次档位、失败回退且 Esc 不触发停止生成", async () => {
     const user = userEvent.setup();
     let currentStatus: RuntimeStatusDto = structuredClone(readyStatus);
     const onSelectActiveModel = vi.fn().mockResolvedValue(undefined);
@@ -773,49 +760,38 @@ describe("ChatWorkspace 键盘交互、流式状态与安全渲染", () => {
     const rerenderHolder: { current: ((ui: React.ReactElement) => void) | null } = {
       current: null,
     };
-    const onSetModelReasoningEffort = vi.fn(
-      async (profileId: string, model: string, effort: ReasoningEffort | null) => {
-        if (failNext) {
-          failNext = false;
-          throw {
-            code: "INVALID_INPUT",
-            message: "写入推理强度失败",
-            retryable: false,
-          };
-        }
-        currentStatus = {
-          ...currentStatus,
-          profiles: currentStatus.profiles.map((profile) => {
-            if (profile.id !== profileId) return profile;
-            const nextEfforts: Record<string, ReasoningEffort> =
-              effort === null
-                ? Object.fromEntries(
-                    Object.entries(profile.reasoningEfforts).filter(([key]) => key !== model),
-                  )
-                : { ...profile.reasoningEfforts, [model]: effort };
-            return { ...profile, reasoningEfforts: nextEfforts };
-          }),
+    const onSetReasoningEffort = vi.fn(async (effort: ReasoningEffort | null) => {
+      if (failNext) {
+        failNext = false;
+        throw {
+          code: "INVALID_INPUT",
+          message: "写入推理强度失败",
+          retryable: false,
         };
-        rerenderHolder.current?.(
-          <ChatWorkspace
-            isDesktop
-            runtimeStatus={currentStatus}
-            runtimeLoading={false}
-            runtimeError={null}
-            messages={[]}
-            draft=""
-            isStreaming
-            chatError={null}
-            onDraftChange={vi.fn()}
-            onSend={vi.fn()}
-            onStop={onStop}
-            onOpenSettings={vi.fn()}
-            onSelectActiveModel={onSelectActiveModel}
-            onSetModelReasoningEffort={onSetModelReasoningEffort}
-          />,
-        );
-      },
-    );
+      }
+      currentStatus = {
+        ...currentStatus,
+        reasoningEffort: effort,
+      };
+      rerenderHolder.current?.(
+        <ChatWorkspace
+          isDesktop
+          runtimeStatus={currentStatus}
+          runtimeLoading={false}
+          runtimeError={null}
+          messages={[]}
+          draft=""
+          isStreaming
+          chatError={null}
+          onDraftChange={vi.fn()}
+          onSend={vi.fn()}
+          onStop={onStop}
+          onOpenSettings={vi.fn()}
+          onSelectActiveModel={onSelectActiveModel}
+          onSetReasoningEffort={onSetReasoningEffort}
+        />,
+      );
+    });
 
     const rendered = render(
       <ChatWorkspace
@@ -832,107 +808,141 @@ describe("ChatWorkspace 键盘交互、流式状态与安全渲染", () => {
         onStop={onStop}
         onOpenSettings={vi.fn()}
         onSelectActiveModel={onSelectActiveModel}
-        onSetModelReasoningEffort={onSetModelReasoningEffort}
+        onSetReasoningEffort={onSetReasoningEffort}
       />,
     );
     rerenderHolder.current = rendered.rerender;
 
-    // 打开浮层并展开 Anthropic 模型行：只出现“默认”+ Anthropic 五档，不出现“关闭”“最低”。
+    // 默认思考开关关闭：无逐模型推理强度按钮，也不显示档位分段控件。
     await user.click(screen.getByRole("button", { name: "模型配置：claude-sonnet-4-5" }));
     const dialog = screen.getByRole("dialog", { name: "切换模型" });
-    await user.click(
-      within(dialog).getByRole("button", { name: "设置 claude-sonnet-4-5 推理强度：默认" }),
-    );
-    const antGroup = within(dialog).getByRole("radiogroup", {
-      name: "claude-sonnet-4-5 推理强度",
-    });
-    expect(
-      within(antGroup)
-        .getAllByRole("radio")
-        .map((node) => node.textContent),
-    ).toEqual(["默认", "低", "中", "高", "极高", "最高"]);
-    expect(within(antGroup).queryByRole("radio", { name: "关闭" })).toBeNull();
-    expect(within(antGroup).queryByRole("radio", { name: "最低" })).toBeNull();
+    expect(within(dialog).queryByRole("button", { name: /设置 .* 推理强度/ })).toBeNull();
+    const thinkingSwitch = within(dialog).getByRole("switch", { name: "思考" });
+    expect(thinkingSwitch).toHaveAttribute("aria-checked", "false");
+    expect(within(dialog).queryByRole("radiogroup", { name: "思考强度" })).toBeNull();
 
-    // 真实指针点击“高”：调用 set_model_reasoning_effort、不切换激活模型、浮层保持打开且触发按钮更新。
-    await user.click(within(antGroup).getByRole("radio", { name: "高" }));
-    expect(onSetModelReasoningEffort).toHaveBeenCalledWith("ant-main", "claude-sonnet-4-5", "high");
+    // 打开全局思考开关：默认切至“中”，展开跨协议 5 档（低/中/高/极高/最高），浮层保持打开且不切换激活模型。
+    await user.click(thinkingSwitch);
+    expect(onSetReasoningEffort).toHaveBeenCalledWith("medium");
     expect(onSelectActiveModel).not.toHaveBeenCalled();
     expect(screen.getByRole("dialog", { name: "切换模型" })).toBeInTheDocument();
+    const effortGroup = within(dialog).getByRole("radiogroup", { name: "思考强度" });
     expect(
-      within(antGroup).getByRole("radio", { name: "高" }),
-    ).toHaveAttribute("aria-checked", "true");
+      within(effortGroup)
+        .getAllByRole("radio")
+        .map((node) => node.textContent),
+    ).toEqual(["低", "中", "高", "极高", "最高"]);
+    expect(within(effortGroup).getByRole("radio", { name: "中" })).toHaveAttribute(
+      "aria-checked",
+      "true",
+    );
+    expect(screen.getByRole("button", { name: "模型配置：claude-sonnet-4-5 · 中" })).toBeVisible();
+
+    // 切换为“高”并验证失败回退与就地告警。
+    await user.click(within(effortGroup).getByRole("radio", { name: "高" }));
+    expect(onSetReasoningEffort).toHaveBeenLastCalledWith("high");
+    expect(within(effortGroup).getByRole("radio", { name: "高" })).toHaveAttribute(
+      "aria-checked",
+      "true",
+    );
     expect(screen.getByRole("button", { name: "模型配置：claude-sonnet-4-5 · 高" })).toBeVisible();
 
-    // 失败时回退选中态并就地提示错误，浮层保持打开。
     failNext = true;
-    await user.click(within(antGroup).getByRole("radio", { name: "极高" }));
+    await user.click(within(effortGroup).getByRole("radio", { name: "极高" }));
     expect(await within(dialog).findByRole("alert")).toHaveTextContent("写入推理强度失败");
-    expect(
-      within(antGroup).getByRole("radio", { name: "高" }),
-    ).toHaveAttribute("aria-checked", "true");
-    expect(
-      within(antGroup).getByRole("radio", { name: "极高" }),
-    ).toHaveAttribute("aria-checked", "false");
+    expect(within(effortGroup).getByRole("radio", { name: "高" })).toHaveAttribute(
+      "aria-checked",
+      "true",
+    );
+    expect(within(effortGroup).getByRole("radio", { name: "极高" })).toHaveAttribute(
+      "aria-checked",
+      "false",
+    );
 
-    // 切到左侧 OpenAI Chat 网关并展开其模型行：出现完整七档 + “默认”；点选“关闭”不切换激活模型。
-    await user.click(
-      within(within(dialog).getByRole("navigation", { name: "模型分类与服务商" })).getByRole(
-        "button",
-        { name: /OpenAI Chat 网关/ },
-      ),
-    );
-    await user.click(
-      within(dialog).getByRole("button", { name: "设置 deepseek-chat 推理强度：默认" }),
-    );
-    const openaiGroup = within(dialog).getByRole("radiogroup", { name: "deepseek-chat 推理强度" });
-    expect(
-      within(openaiGroup)
-        .getAllByRole("radio")
-        .map((node) => node.textContent),
-    ).toEqual(["默认", "关闭", "最低", "低", "中", "高", "极高", "最高"]);
-    await user.click(within(openaiGroup).getByRole("radio", { name: "关闭" }));
-    expect(onSetModelReasoningEffort).toHaveBeenLastCalledWith(
-      "chat-relay",
-      "deepseek-chat",
-      "none",
-    );
-    expect(onSelectActiveModel).not.toHaveBeenCalled();
-    expect(screen.getByRole("dialog", { name: "切换模型" })).toBeInTheDocument();
-    expect(
-      within(dialog).getByRole("button", { name: "设置 deepseek-chat 推理强度：关闭" }),
-    ).toBeInTheDocument();
-    expect(screen.getByRole("button", { name: "模型配置：claude-sonnet-4-5 · 高" })).toBeVisible();
-
-    // 切回 Anthropic 官方，重新展开已设“高”的 claude-sonnet-4-5 并点选“默认”重置为 null。
-    await user.click(
-      within(within(dialog).getByRole("navigation", { name: "模型分类与服务商" })).getByRole(
-        "button",
-        { name: /Anthropic 官方/ },
-      ),
-    );
-    await user.click(
-      within(dialog).getByRole("button", { name: "设置 claude-sonnet-4-5 推理强度：高" }),
-    );
-    const resetGroup = within(dialog).getByRole("radiogroup", {
-      name: "claude-sonnet-4-5 推理强度",
-    });
-    await user.click(within(resetGroup).getByRole("radio", { name: "默认" }));
-    expect(onSetModelReasoningEffort).toHaveBeenLastCalledWith(
-      "ant-main",
-      "claude-sonnet-4-5",
-      null,
-    );
-    expect(screen.getByRole("dialog", { name: "切换模型" })).toBeInTheDocument();
-    expect(
-      within(dialog).getByRole("button", { name: "设置 claude-sonnet-4-5 推理强度：默认" }),
-    ).toBeInTheDocument();
+    // 关闭开关清空为 null 并隐藏档位；再重新打开自动恢复上次选中的“高”。
+    await user.click(thinkingSwitch);
+    expect(onSetReasoningEffort).toHaveBeenLastCalledWith(null);
+    expect(within(dialog).queryByRole("radiogroup", { name: "思考强度" })).toBeNull();
     expect(screen.getByRole("button", { name: "模型配置：claude-sonnet-4-5" })).toBeVisible();
 
-    // 档位单选组展开状态下按 Escape 关闭整个浮层且不误触停止生成。
+    await user.click(thinkingSwitch);
+    expect(onSetReasoningEffort).toHaveBeenLastCalledWith("high");
+    expect(
+      within(within(dialog).getByRole("radiogroup", { name: "思考强度" })).getByRole("radio", {
+        name: "高",
+      }),
+    ).toHaveAttribute("aria-checked", "true");
+
+    // 按 Escape 关闭整个浮层且不误触停止生成。
     await user.keyboard("{Escape}");
     expect(screen.queryByRole("dialog", { name: "切换模型" })).toBeNull();
     expect(onStop).not.toHaveBeenCalled();
+  });
+
+  it("冷启动已持久化思考档位时关闭开关再重新开启仍恢复原档位", async () => {
+    const user = userEvent.setup();
+    let currentStatus: RuntimeStatusDto = {
+      ...structuredClone(readyStatus),
+      reasoningEffort: "xhigh",
+    };
+    const rerenderHolder: { current: ((ui: React.ReactElement) => void) | null } = {
+      current: null,
+    };
+    const onSetReasoningEffort = vi.fn(async (effort: ReasoningEffort | null) => {
+      currentStatus = {
+        ...currentStatus,
+        reasoningEffort: effort,
+      };
+      rerenderHolder.current?.(
+        <ChatWorkspace
+          isDesktop
+          runtimeStatus={currentStatus}
+          runtimeLoading={false}
+          runtimeError={null}
+          messages={[]}
+          draft=""
+          isStreaming={false}
+          chatError={null}
+          onDraftChange={vi.fn()}
+          onSend={vi.fn()}
+          onStop={vi.fn()}
+          onOpenSettings={vi.fn()}
+          onSelectActiveModel={vi.fn().mockResolvedValue(undefined)}
+          onSetReasoningEffort={onSetReasoningEffort}
+        />,
+      );
+    });
+
+    const rendered = render(
+      <ChatWorkspace
+        isDesktop
+        runtimeStatus={currentStatus}
+        runtimeLoading={false}
+        runtimeError={null}
+        messages={[]}
+        draft=""
+        isStreaming={false}
+        chatError={null}
+        onDraftChange={vi.fn()}
+        onSend={vi.fn()}
+        onStop={vi.fn()}
+        onOpenSettings={vi.fn()}
+        onSelectActiveModel={vi.fn().mockResolvedValue(undefined)}
+        onSetReasoningEffort={onSetReasoningEffort}
+      />,
+    );
+    rerenderHolder.current = rendered.rerender;
+
+    await user.click(screen.getByRole("button", { name: "模型配置：claude-sonnet-4-5 · 极高" }));
+    const dialog = screen.getByRole("dialog", { name: "切换模型" });
+    const thinkingSwitch = within(dialog).getByRole("switch", { name: "思考" });
+    expect(thinkingSwitch).toHaveAttribute("aria-checked", "true");
+
+    // 未点选过任何具体档位：先关为 null，再开启应恢复冷启动持久化档位 "xhigh" 而非默认 "medium"。
+    await user.click(thinkingSwitch);
+    expect(onSetReasoningEffort).toHaveBeenLastCalledWith(null);
+    await user.click(thinkingSwitch);
+    expect(onSetReasoningEffort).toHaveBeenLastCalledWith("xhigh");
   });
 
   it("ModelSwitcher 支持全局搜索、左右栏独立搜索、收藏与最近使用置顶标签及 Escape 分层清空", async () => {

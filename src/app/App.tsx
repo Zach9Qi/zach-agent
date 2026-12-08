@@ -13,6 +13,7 @@ import {
   saveThemePreference,
   type ThemePreference,
 } from "@/lib/theme";
+import { attachScrollbarActivity } from "@/lib/ui/scrollbar-activity";
 import { useStickToBottom } from "@/lib/ui/use-stick-to-bottom";
 import { isTauriDesktop } from "@/services/window";
 import type { SettingsTabId, WorkbenchView } from "@/types/ui-navigation";
@@ -98,6 +99,7 @@ function WorkbenchShell() {
     getPendingNewWorkspace: workspace.getPendingNewWorkspace,
     resetPendingWorkspace: workspace.resetPendingWorkspace,
     pinChatToBottom,
+    onRunStarted: runtime.refreshRuntimeStatus,
     sessionsActions: {
       setSessions: chatSessions.setSessions,
       setTranscripts: chatSessions.setTranscripts,
@@ -248,7 +250,7 @@ function WorkbenchShell() {
             onStop={runner.handleStop}
             onOpenSettings={openSettings}
             onSelectActiveModel={runtime.handleSelectActiveModel}
-            onSetModelReasoningEffort={runtime.handleSetModelReasoningEffort}
+            onSetReasoningEffort={runtime.handleSetReasoningEffort}
             onSetModelFavorite={runtime.handleSetModelFavorite}
             onPickWorkspace={workspace.handlePickWorkspace}
             onSelectWorkspace={workspace.handleSelectWorkspace}
@@ -265,6 +267,8 @@ function WorkbenchShell() {
 }
 
 export function App() {
+  useEffect(() => attachScrollbarActivity(), []);
+
   if (DesignSpecimen && specimenRequested()) {
     return (
       <Suspense fallback={null}>

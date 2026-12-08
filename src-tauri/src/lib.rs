@@ -31,7 +31,7 @@ pub use commands::{
     AppInfo, app_info, cancel_run, delete_provider_profile, delete_session, get_runtime_status,
     get_security_policy, get_session_detail, list_sessions, refresh_provider_models,
     rename_session, resolve_approval, save_provider_profile, save_security_policy, send_message,
-    set_active_model, set_max_steps, set_model_favorite, set_model_reasoning_effort,
+    set_active_model, set_max_steps, set_model_favorite, set_reasoning_effort,
     set_session_workspace, sync_provider_models, test_provider_model,
 };
 pub use config_store::{
@@ -47,7 +47,7 @@ pub use dto::{
     RefreshProviderModelsInput, RenameSessionInput, ResolveApprovalAck, ResolveApprovalInput,
     RunFinishedOutcomeDto, RuntimeStatusDto, SaveProviderProfileInput, SaveSecurityPolicyInput,
     SecurityPolicyDto, SendMessageInput, SessionDetailDto, SessionIdInput, SessionSummaryDto,
-    SetActiveModelInput, SetMaxStepsInput, SetModelFavoriteInput, SetModelReasoningEffortInput,
+    SetActiveModelInput, SetMaxStepsInput, SetModelFavoriteInput, SetReasoningEffortInput,
     SetSessionWorkspaceInput, StartRunAck, StopReasonDto, SyncProviderModelsInput,
     SyncProviderModelsResult, TestProviderModelInput, TestProviderModelResult, TokenUsageDto,
     ToolCallStatusDto, ToolOutputChannelDto, ToolOutputDto, ToolResultContentDto, TraceStepDto,
@@ -66,13 +66,12 @@ pub use policy_config::{
 pub use provider_config::{
     CustomConnectionConfig, MAX_MAX_OUTPUT_TOKENS, MAX_MODEL_ID_CHARS, MAX_RECENT_MODELS,
     MIN_MAX_OUTPUT_TOKENS, ModelRefConfig, NormalizedOrigin, ProviderProfileConfig,
-    ProviderStoreConfig, converge_model_refs, converge_profile_reasoning_efforts,
-    extract_normalized_origin, infer_openai_chat_system_role, load_provider_store_or_default,
-    profile_credential_key, record_recent_model, save_provider_store_atomic, validate_base_url,
-    validate_custom_connection, validate_max_output_tokens,
-    validate_max_output_tokens_for_protocol, validate_model, validate_model_list,
-    validate_profile_id, validate_profile_name, validate_provider_profile,
-    validate_provider_store_config, validate_reasoning_effort_for_protocol,
+    ProviderStoreConfig, converge_model_refs, extract_normalized_origin,
+    infer_openai_chat_system_role, load_provider_store_or_default, profile_credential_key,
+    record_recent_model, save_provider_store_atomic, validate_base_url, validate_custom_connection,
+    validate_max_output_tokens, validate_max_output_tokens_for_protocol, validate_model,
+    validate_model_list, validate_profile_id, validate_profile_name, validate_provider_profile,
+    validate_provider_store_config,
 };
 pub use provider_presets::{
     PROVIDER_PRESETS, ProviderPresetSpec, ResolvedConnection, find_provider_preset,
@@ -86,6 +85,7 @@ pub use session_projection::project_session_detail;
 pub use settings_config::{
     AppSettingsConfig, MAX_MAX_STEPS, MIN_MAX_STEPS, load_settings_config_or_default,
     save_settings_config_atomic, validate_app_settings_config, validate_max_steps,
+    validate_universal_reasoning_effort,
 };
 pub use stream_redact::{MAX_STREAM_LINE_BYTES, OVERLONG_LINE_PLACEHOLDER, ToolOutputLineRedactor};
 pub use workspace::validate_and_canonicalize_workspace_root;
@@ -146,7 +146,7 @@ pub fn configure_builder<R: tauri::Runtime>(
             commands::save_provider_profile,
             commands::delete_provider_profile,
             commands::set_active_model,
-            commands::set_model_reasoning_effort,
+            commands::set_reasoning_effort,
             commands::set_model_favorite,
             commands::set_max_steps,
             commands::sync_provider_models,

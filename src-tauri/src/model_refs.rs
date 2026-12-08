@@ -7,8 +7,8 @@ use serde::{Deserialize, Serialize};
 use crate::dto::ModelRefDto;
 use crate::provider_config::ProviderProfileConfig;
 
-/// 最近使用模型保留上限（按最近使用倒序去重）。
-pub const MAX_RECENT_MODELS: usize = 20;
+/// 最近使用模型保留上限（按实际对话最近使用倒序去重，超出按 LRU 淘汰最久未使用条目）。
+pub const MAX_RECENT_MODELS: usize = 10;
 
 /// 落盘至 `providers.json` 的服务商-模型引用条目（用于收藏与最近使用模型）。
 #[derive(Debug, Clone, PartialEq, Eq, Hash, Serialize, Deserialize)]

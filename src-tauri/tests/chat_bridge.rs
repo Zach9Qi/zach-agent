@@ -1038,8 +1038,7 @@ async fn send_message_synchronously_rejects_precheck_failures_and_reentry() {
                 "name": TEST_PROFILE_NAME,
                 "preset": "anthropic",
                 "syncedModels": [],
-                "customModels": [TEST_MODEL],
-                "reasoningEfforts": {}
+                "customModels": [TEST_MODEL]
             }]
         })
         .to_string(),
@@ -2403,8 +2402,7 @@ async fn toctou_delete_and_send_message_race_is_mutually_exclusive_and_never_lea
                 "name": TEST_PROFILE_NAME,
                 "preset": "anthropic",
                 "syncedModels": [],
-                "customModels": [TEST_MODEL],
-                "reasoningEfforts": {}
+                "customModels": [TEST_MODEL]
             }]
         })
         .to_string(),

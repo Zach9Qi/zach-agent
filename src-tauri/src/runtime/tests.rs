@@ -20,7 +20,7 @@ use crate::dto::{
     ChatStreamEvent, CustomConnectionDto, DeleteProviderProfileInput, IpcErrorCode,
     ProtocolKindDto, ProviderPresetIdDto, ReasoningEffortDto, ResolveApprovalInput,
     RunFinishedOutcomeDto, SaveProviderProfileInput, SendMessageInput, SetActiveModelInput,
-    SetMaxStepsInput, SetModelReasoningEffortInput, TokenUsageDto,
+    SetMaxStepsInput, SetReasoningEffortInput, TokenUsageDto,
 };
 use crate::policy_config::PersistentPolicyConfig;
 use crate::workspace::validate_and_canonicalize_workspace_root;
@@ -854,24 +854,14 @@ async fn persist_connection_store_keeps_five_config_ops_and_keychain_atomicity_c
         .expect("切换模型失败");
     assert_eq!(st.active_model.as_deref(), Some("gpt-5-mini"));
 
-    // 3) set_model_reasoning_effort
+    // 3) set_reasoning_effort（全局通用思考档位，只写 settings.json）
     let st = runtime
-        .set_model_reasoning_effort(SetModelReasoningEffortInput {
-            profile_id: "p1".into(),
-            model: "gpt-5-mini".into(),
+        .set_reasoning_effort(SetReasoningEffortInput {
             effort: Some(ReasoningEffortDto::High),
         })
         .await
         .expect("设置推理强度失败");
-    let p1 = st
-        .profiles
-        .iter()
-        .find(|p| p.id == "p1")
-        .expect("应包含刚保存的 p1 配置");
-    assert_eq!(
-        p1.reasoning_efforts.get("gpt-5-mini"),
-        Some(&ReasoningEffortDto::High)
-    );
+    assert_eq!(st.reasoning_effort, Some(ReasoningEffortDto::High));
 
     // 4) set_max_steps
     let st = runtime

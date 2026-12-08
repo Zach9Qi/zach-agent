@@ -35,7 +35,7 @@ import {
   setActiveModel,
   setMaxSteps,
   setModelFavorite,
-  setModelReasoningEffort,
+  setReasoningEffort,
   setSessionWorkspace,
   syncProviderModels,
   testProviderModel,
@@ -171,9 +171,7 @@ describe("chat IPC 服务", () => {
       setActiveModel({ profileId: "ant-main", model: "claude-sonnet-4-5" }),
     ).rejects.toMatchObject({ code: "INTERNAL_ERROR" });
     await expect(
-      setModelReasoningEffort({
-        profileId: "ant-main",
-        model: "claude-sonnet-4-5",
+      setReasoningEffort({
         effort: "high",
       }),
     ).rejects.toMatchObject({ code: "INTERNAL_ERROR" });
@@ -233,6 +231,8 @@ describe("chat IPC 服务", () => {
       platform: "windows",
       activeProfileId: "ant-main",
       activeModel: "claude-sonnet-4-5",
+      reasoningEffort: null,
+      supportedReasoningEfforts: ["low", "medium", "high", "xhigh", "max"],
       maxSteps: null,
       providerPresets: [],
       favoriteModels: [],
@@ -247,8 +247,6 @@ describe("chat IPC 服务", () => {
           maxOutputTokens: null,
           syncedModels: ["claude-sonnet-4-5"],
           customModels: [],
-          reasoningEfforts: {},
-          supportedReasoningEfforts: ["low", "medium", "high", "xhigh", "max"],
           supportsModelListing: true,
           apiKeyConfigured: false,
         },
@@ -347,14 +345,12 @@ describe("chat IPC 服务", () => {
     expect(mock.invoke).toHaveBeenNthCalledWith(8, "cancel_run", { input: cancelInput }, undefined);
 
     const setEffortInput = {
-      profileId: "ant-main",
-      model: "claude-sonnet-4-5",
       effort: "xhigh" as const,
     };
-    await expect(setModelReasoningEffort(setEffortInput)).resolves.toEqual(configuredStatus);
+    await expect(setReasoningEffort(setEffortInput)).resolves.toEqual(configuredStatus);
     expect(mock.invoke).toHaveBeenNthCalledWith(
       9,
-      "set_model_reasoning_effort",
+      "set_reasoning_effort",
       { input: setEffortInput },
       undefined,
     );

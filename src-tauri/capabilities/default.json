@@ -20,7 +20,7 @@
     "allow-save-provider-profile",
     "allow-delete-provider-profile",
     "allow-set-active-model",
-    "allow-set-model-reasoning-effort",
+    "allow-set-reasoning-effort",
     "allow-set-model-favorite",
     "allow-set-max-steps",
     "allow-sync-provider-models",

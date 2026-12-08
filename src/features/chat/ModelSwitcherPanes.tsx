@@ -5,7 +5,7 @@ import { cn } from "@/lib/cn";
 import { Button } from "@/lib/ui/button";
 import { ProviderIcon } from "@/lib/ui/provider-icon";
 import { SearchField } from "@/lib/ui/search-field";
-import type { ProviderProfileDto, ReasoningEffort } from "@/types/ipc-provider";
+import type { ProviderProfileDto } from "@/types/ipc-provider";
 
 import {
   FAVORITES_TAB,
@@ -40,7 +40,7 @@ export function ModelSwitcherSidebar({
   return (
     <nav
       aria-label="模型分类与服务商"
-      className="flex w-[200px] shrink-0 flex-col border-r border-hairline bg-surface-subtle"
+      className="flex w-[168px] shrink-0 flex-col border-r border-hairline bg-surface-subtle"
     >
       <div className="shrink-0 space-y-0.5 border-b border-hairline p-1.5">
         <button
@@ -48,13 +48,13 @@ export function ModelSwitcherSidebar({
           aria-pressed={effectiveTab === FAVORITES_TAB}
           onClick={() => onSelectTab(FAVORITES_TAB)}
           className={cn(
-            "flex h-7 w-full items-center justify-between gap-2 rounded-sm px-2 text-left text-ui transition-colors duration-140 ease-apple focus-visible:ring-2 focus-visible:ring-accent focus-visible:outline-none",
+            "flex h-7 w-full items-center justify-between gap-1.5 rounded-sm px-2 text-left text-ui transition-colors duration-140 ease-apple focus-visible:ring-2 focus-visible:ring-accent focus-visible:outline-none",
             effectiveTab === FAVORITES_TAB
               ? "bg-fill-selected font-medium text-fg"
               : "text-fg-secondary hover:bg-fill-hover hover:text-fg",
           )}
         >
-          <span className="flex min-w-0 items-center gap-2">
+          <span className="flex min-w-0 items-center gap-1.5">
             <Star
               size={14}
               strokeWidth={1.6}
@@ -73,13 +73,13 @@ export function ModelSwitcherSidebar({
           aria-pressed={effectiveTab === RECENT_TAB}
           onClick={() => onSelectTab(RECENT_TAB)}
           className={cn(
-            "flex h-7 w-full items-center justify-between gap-2 rounded-sm px-2 text-left text-ui transition-colors duration-140 ease-apple focus-visible:ring-2 focus-visible:ring-accent focus-visible:outline-none",
+            "flex h-7 w-full items-center justify-between gap-1.5 rounded-sm px-2 text-left text-ui transition-colors duration-140 ease-apple focus-visible:ring-2 focus-visible:ring-accent focus-visible:outline-none",
             effectiveTab === RECENT_TAB
               ? "bg-fill-selected font-medium text-fg"
               : "text-fg-secondary hover:bg-fill-hover hover:text-fg",
           )}
         >
-          <span className="flex min-w-0 items-center gap-2">
+          <span className="flex min-w-0 items-center gap-1.5">
             <Clock size={14} strokeWidth={1.6} aria-hidden className="shrink-0" />
             <span className="truncate">最近使用</span>
           </span>
@@ -125,13 +125,13 @@ export function ModelSwitcherSidebar({
                   title={profile.name}
                   onClick={() => onSelectTab(profile.id)}
                   className={cn(
-                    "group/prov flex h-7 w-full items-center justify-between gap-2 rounded-sm px-2 text-left transition-colors duration-140 ease-apple focus-visible:ring-2 focus-visible:ring-accent focus-visible:outline-none",
+                    "group/prov flex h-7 w-full items-center justify-between gap-1.5 rounded-sm px-2 text-left transition-colors duration-140 ease-apple focus-visible:ring-2 focus-visible:ring-accent focus-visible:outline-none",
                     isSelected
                       ? "bg-fill-selected text-fg"
                       : "text-fg-secondary hover:bg-fill-hover hover:text-fg",
                   )}
                 >
-                  <span className="flex min-w-0 flex-1 items-center gap-2">
+                  <span className="flex min-w-0 flex-1 items-center gap-1.5">
                     <ProviderIcon preset={profile.preset} size={14} className="shrink-0" />
                     <span
                       className={cn(
@@ -159,55 +159,35 @@ export function ModelSwitcherSidebar({
 }
 
 export interface ModelSwitcherGlobalResultsProps {
-  dialogId: string;
   trimmedQuery: string;
   groups: readonly FilteredProviderGroup[];
   totalMatches: number;
   activeProfileId: string | null;
   activeModel: string | null;
-  expandedRowKey: string | null;
   busy: boolean;
-  canEditEffort: boolean;
   canToggleFavorite: boolean;
   resolveDisplayedFavorite: (rowKey: string) => boolean;
-  resolveDisplayedEffort: (
-    profile: ProviderProfileDto,
-    model: string,
-    rowKey: string,
-  ) => ReasoningEffort | null;
   onClearSearch: () => void;
   onPick: (profileId: string, model: string) => void;
   onToggleFavorite: (profile: ProviderProfileDto, model: string) => void;
-  onToggleEffortPanel: (rowKey: string) => void;
-  onSelectEffort: (
-    profile: ProviderProfileDto,
-    model: string,
-    effort: ReasoningEffort | null,
-  ) => void;
 }
 
 export function ModelSwitcherGlobalResults({
-  dialogId,
   trimmedQuery,
   groups,
   totalMatches,
   activeProfileId,
   activeModel,
-  expandedRowKey,
   busy,
-  canEditEffort,
   canToggleFavorite,
   resolveDisplayedFavorite,
-  resolveDisplayedEffort,
   onClearSearch,
   onPick,
   onToggleFavorite,
-  onToggleEffortPanel,
-  onSelectEffort,
 }: ModelSwitcherGlobalResultsProps) {
   return (
     <div className="flex min-h-0 flex-1 flex-col">
-      <div className="flex shrink-0 items-center justify-between gap-2 border-b border-hairline bg-surface-subtle px-3 py-1.5">
+      <div className="flex shrink-0 items-center justify-between gap-2 border-b border-hairline bg-surface-subtle px-2.5 py-1.5">
         <span className="text-meta font-medium text-fg-secondary">全局搜索结果</span>
         <span className="text-meta text-fg-secondary tabular-nums">
           {totalMatches} 个模型 · {groups.length} 个服务商
@@ -224,12 +204,12 @@ export function ModelSwitcherGlobalResults({
           </Button>
         </div>
       ) : (
-        <div className="min-h-0 flex-1 space-y-3 overflow-y-auto px-2 py-2">
+        <div className="min-h-0 flex-1 space-y-2.5 overflow-y-auto px-2 py-1.5">
           {groups.map(({ profile, allModels, visibleModels }) => (
-            <section key={profile.id} className="space-y-1">
-              <div className="flex items-center justify-between gap-2 px-2">
+            <section key={profile.id} className="space-y-0.5">
+              <div className="flex items-center justify-between gap-2 px-1.5 py-0.5">
                 <span className="flex min-w-0 items-center gap-1.5">
-                  <ProviderIcon preset={profile.preset} size={14} />
+                  <ProviderIcon preset={profile.preset} size={13} />
                   <span className="truncate text-meta font-semibold text-fg">{profile.name}</span>
                   {!profile.apiKeyConfigured && (
                     <span className="shrink-0 text-meta text-warning">未配密钥</span>
@@ -241,10 +221,10 @@ export function ModelSwitcherGlobalResults({
               </div>
 
               {visibleModels.length === 0 ? (
-                <p className="px-7 py-1 text-meta text-fg-secondary">暂无可用模型</p>
+                <p className="px-6 py-1 text-meta text-fg-secondary">暂无可用模型</p>
               ) : (
                 <ul className="space-y-0.5">
-                  {visibleModels.map((model, index) => {
+                  {visibleModels.map((model) => {
                     const rowKey = modelRefKey(profile.id, model);
                     return (
                       <ModelSwitcherRow
@@ -253,16 +233,10 @@ export function ModelSwitcherGlobalResults({
                         model={model}
                         selected={profile.id === activeProfileId && model === activeModel}
                         isFavorite={resolveDisplayedFavorite(rowKey)}
-                        displayedEffort={resolveDisplayedEffort(profile, model, rowKey)}
-                        isEffortExpanded={expandedRowKey === rowKey}
                         busy={busy}
-                        canEditEffort={canEditEffort}
                         canToggleFavorite={canToggleFavorite}
-                        effortGroupId={`${dialogId}-global-${profile.id}-${index}`}
                         onPick={() => onPick(profile.id, model)}
                         onToggleFavorite={() => onToggleFavorite(profile, model)}
-                        onToggleEffortPanel={() => onToggleEffortPanel(rowKey)}
-                        onSelectEffort={(effort) => onSelectEffort(profile, model, effort)}
                       />
                     );
                   })}

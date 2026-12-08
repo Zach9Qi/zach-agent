@@ -53,11 +53,7 @@ export interface ChatWorkspaceProps {
   onStop: () => void;
   onOpenSettings: (tab?: SettingsTabId) => void;
   onSelectActiveModel?: (profileId: string, model: string) => Promise<void>;
-  onSetModelReasoningEffort?: (
-    profileId: string,
-    model: string,
-    effort: ReasoningEffort | null,
-  ) => Promise<void>;
+  onSetReasoningEffort?: (effort: ReasoningEffort | null) => Promise<void>;
   onSetModelFavorite?: (profileId: string, model: string, favorite: boolean) => Promise<void>;
   onPickWorkspace?: () => Promise<boolean>;
   onSelectWorkspace?: (path: string) => Promise<boolean>;
@@ -267,7 +263,7 @@ export function ChatWorkspace({
   onStop,
   onOpenSettings,
   onSelectActiveModel = NOOP_ASYNC_VOID,
-  onSetModelReasoningEffort = NOOP_ASYNC_VOID,
+  onSetReasoningEffort = NOOP_ASYNC_VOID,
   onSetModelFavorite = NOOP_ASYNC_VOID,
   onPickWorkspace = NOOP_ASYNC_FALSE,
   onSelectWorkspace = NOOP_ASYNC_FALSE,
@@ -541,7 +537,7 @@ export function ChatWorkspace({
                 runtimeStatus={runtimeStatus}
                 runtimeLoading={runtimeLoading}
                 onSelectModel={onSelectActiveModel}
-                onSetModelReasoningEffort={onSetModelReasoningEffort}
+                onSetReasoningEffort={onSetReasoningEffort}
                 onSetModelFavorite={onSetModelFavorite}
                 onOpenSettings={() => onOpenSettings("providers")}
               />
