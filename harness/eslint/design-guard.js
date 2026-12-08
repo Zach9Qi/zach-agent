@@ -1,5 +1,5 @@
 // design-guard：拦截 docs/design/anti-patterns.md 第 1 节的视觉禁止模式（ADR-0006 第二层）。
-// 扫描全部字符串与模板字面量里的类名 token、JSX 的 fill/stroke/style 属性、lucide-react 导入与界面文案。
+// 扫描全部字符串与模板字面量里的类名 token、JSX 的 fill/stroke/style 属性、lucide-react 与 ~icons 导入和界面文案。
 // 匹配都锚定在 Tailwind 的真实取值上（色族、尺寸档、语义色名），普通文案里的 "to-do"、DOM 事件名 "blur"
 // 不会误报。发现误报时收窄这里的匹配并在 src/test/design-guard.test.ts 补反例，不靠 design-waiver 绕过。
 import { readFileSync } from "node:fs";
@@ -89,6 +89,16 @@ const allowedStyleKey = (/** @type {string} */ key) => STYLE_KEYS.has(key) || /^
 const AI_ICON = /^(Lucide)?(Sparkles?|Stars|Wand2?|WandSparkles|Bot|BrainCircuit|Rocket|Flame)(Icon)?$/;
 const AI_ICON_KEBAB = /^(?:sparkles?|stars|wand(?:-?2)?|wand-sparkles|bot|brain-circuit|rocket|flame)$/;
 const LUCIDE_DEEP = /^lucide-react\/(?:dist\/esm\/)?icons\/([a-z0-9-]+?)(?:\.m?js)?$/;
+// unplugin-icons 的虚拟模块 ~icons/<集合>/<图标>（等价写法 virtual:icons/...），可带 .jsx 后缀或 ?raw 查询。
+const ICONIFY_PATH = /^(?:~icons|virtual:icons)\/([a-z0-9-]+)\/([a-z0-9-]+?)(?:\.[cm]?[jt]sx?)?(?:\?.*)?$/;
+// Iconify 各集合的风格后缀（ph:sparkle-fill、ri:robot-2-line、material-symbols:auto-awesome-outline-rounded），
+// 剥掉后再比对俗套名单；只比整名不按分段，bot-message-square 这类中性图标不误报。
+const ICONIFY_STYLE_SUFFIX =
+  /(?:-(?:outline|outlined|rounded|round|sharp|fill|filled|solid|bold|duotone|light|thin|regular|line|twotone|alt|\d+))+$/;
+const AI_ICON_ICONIFY =
+  /^(?:sparkles?|stars|wand|wand-sparkles|magic-wand|wand-magic(?:-sparkles)?|bot|robot|brain-circuit|rocket|flame|auto-awesome)$/;
+// 品牌彩色只用于厂商标识（docs/design/patterns.md 第 8 节）：~icons 只能在厂商图标原语里引入，常规图标用 lucide-react。
+const BRAND_ICON_FILE = /(?:^|\/)src\/lib\/ui\/provider-icon\.tsx$/;
 // lucide 图标的 color 会落到 stroke 上；stopColor/floodColor/lightingColor 是 SVG 渐变与滤镜的色值属性。
 const PAINT_ATTRS = new Set(["fill", "stroke", "color", "stopColor", "floodColor", "lightingColor"]);
 const PAINT_OK = /^(?:currentcolor|none|transparent|inherit|context-fill|context-stroke|url\(.*\)|var\(--.*\))$/i;
@@ -233,6 +243,7 @@ const rule = {
       animation: `动画类 "{{token}}"：改用 duration-140 / duration-180 过渡，运行态指示点只用 animate-breathe，见 ${DOC}“循环与夸张动画”`,
       focusOpacity: `焦点指示 "{{token}}" 带透明度：改用实色 ring-accent / outline-accent（对比度 ≥ 3:1），见 ${DOC}“带透明度的焦点指示”`,
       paint: `{{attr}}="{{value}}" 是硬编码色值：改用 {{attr}}="currentColor" 配语义文字色（如 fill="currentColor" + text-fg-secondary），见 ${DOC}“硬编码色值属性”`,
+      brandIcon: `"{{name}}" 在厂商图标原语之外引入 Iconify 图标：品牌彩色只用于厂商标识，统一收口在 src/lib/ui/provider-icon.tsx，常规交互图标用 lucide-react，见 ${DOC}“非厂商位置的 Iconify 图标”`,
       icon: `"{{name}}" 是 AI 俗套图标：改用中性语义图标（Terminal、FileText、Search、SlidersHorizontal、Plus），见 ${DOC}“AI 俗套图标”`,
       style: `style {{detail}}：style 只允许字面量对象，键限 width/height/min*/max*、inset/top/right/bottom/left、transform/translate、flexBasis、gridTemplateColumns/gridTemplateRows 与 --* CSS 变量，视觉样式改用语义类，见 ${DOC}“内联视觉样式”`,
       tokenOverride: `"{{token}}" 改写了语义 Token 变量（src/styles.css 已声明或 Tailwind 内部 --tw-*），不能在局部覆盖：要改值就改 src/styles.css 与 docs/design/tokens.md，布局用的新变量另起名字，见 ${DOC}“内联视觉样式”`,
@@ -373,10 +384,19 @@ const rule = {
       return null;
     }
 
+    const brandIconFile = BRAND_ICON_FILE.test(context.filename.replaceAll("\\", "/"));
+
     function checkImportSource(/** @type {ValueNode} */ sourceNode) {
       if (typeof sourceNode.value !== "string") return;
       const deep = LUCIDE_DEEP.exec(sourceNode.value);
       if (deep && AI_ICON_KEBAB.test(deep[1] ?? "")) report(sourceNode, "icon", { name: sourceNode.value });
+      const iconify = ICONIFY_PATH.exec(sourceNode.value);
+      if (!iconify) return;
+      if (AI_ICON_ICONIFY.test((iconify[2] ?? "").replace(ICONIFY_STYLE_SUFFIX, ""))) {
+        report(sourceNode, "icon", { name: sourceNode.value });
+      } else if (!brandIconFile) {
+        report(sourceNode, "brandIcon", { name: sourceNode.value });
+      }
     }
 
     function checkLucideNames(/** @type {ValueNode | null | undefined} */ sourceNode, /** @type {AstNode[]} */ names) {

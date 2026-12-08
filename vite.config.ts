@@ -2,6 +2,7 @@ import { fileURLToPath } from "node:url";
 
 import tailwindcss from "@tailwindcss/vite";
 import react from "@vitejs/plugin-react";
+import Icons from "unplugin-icons/vite";
 import { defineConfig } from "vitest/config";
 
 // Tauri CLI 通过 TAURI_DEV_HOST 告知移动端调试地址。桌面开发时固定监听 127.0.0.1：
@@ -9,7 +10,9 @@ import { defineConfig } from "vitest/config";
 const devHost = process.env.TAURI_DEV_HOST ?? "127.0.0.1";
 
 export default defineConfig({
-  plugins: [react(), tailwindcss()],
+  // 厂商彩色 logo 在构建期从本地 @iconify-json/* 按需内联成 React 组件（~icons/<集合>/<图标>），
+  // 运行时不联网；常规交互图标仍走 lucide-react。
+  plugins: [react(), tailwindcss(), Icons({ compiler: "jsx", jsx: "react", scale: 1 })],
   resolve: {
     alias: { "@": fileURLToPath(new URL("./src", import.meta.url)) },
   },

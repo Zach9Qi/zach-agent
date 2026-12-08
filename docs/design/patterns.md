@@ -128,6 +128,8 @@ Agent 执行推理、中间正文输出、文件读写与命令执行时，按�
 
 ## 8. 图标与空白/错误态
 
-- **图标规范**：常规交互图标统一使用 `lucide-react`，默认 `strokeWidth={1.6}`；导航/按钮 `16px`，时间轴与元信息 `14px`，微分组内联图标 `12px`，空状态唯一主图标 `24px text-fg-tertiary`。内置 AI 服务商品牌标识统一收口在 `src/lib/ui/provider-icon.tsx`，严格采用 `currentColor` 单色几何矢量（零硬编码品牌彩、零 `design-waiver`），保持中性灰阶质感。
+- **图标规范**：常规交互图标统一使用 `lucide-react`，默认 `strokeWidth={1.6}`；导航/按钮 `16px`，时间轴与元信息 `14px`，微分组内联图标 `12px`，空状态唯一主图标 `24px text-fg-tertiary`。内置 AI 服务商品牌标识统一收口在 `src/lib/ui/provider-icon.tsx`。
+- **品牌彩色只用于厂商标识**：内置服务商使用官方彩色 logo，由 `unplugin-icons` 在构建期从本地 `@iconify-json/logos`、`@iconify-json/thesvg-color` 按需内联为 React 组件（`~icons/<集合>/<图标>`），运行时不联网，不用 `@iconify/react`。对应关系：Anthropic `logos:anthropic-icon`、OpenAI `logos:openai-icon`、DeepSeek `logos:deepseek-icon`、OpenRouter `logos:openrouter-icon`、Moonshot `logos:kimi-icon-clean`、DashScope `logos:qwen-icon`、智谱 `thesvg-color:zhipu`；自定义网关没有品牌，用 lucide `Server`。品牌色只出现在 logo 图形内部，不外溢为按钮、徽章、背景或文字色，其余界面保持中性灰阶。`~icons` 只允许在 `provider-icon.tsx` 引入，由 `design-guard` 拦截其他位置（见 [anti-patterns.md](anti-patterns.md) 第 1 节）。
+- **暗色可读性**：近黑标识（Anthropic、OpenAI）同时渲染官方亮色版与反白版（`thesvg-color:anthropic-dark`、`thesvg-color:openai-legacy-dark`），以 `data-logo-variant="light|dark"` 标记，由 `src/styles.css` 按与主题块相同的条件只切 `display`。其余 logo 自带品牌色，亮暗画布上都可辨认，不加底板。
 - **空状态**：居中 1 个 `24px` 线性图标 + 1 句事实标题（`text-heading`）+ 仅在需要下一步引导时配 1 句精简事实说明（`text-ui text-fg-secondary`）与最多 1 个主动作按钮（常规可直接使用的新对话空态不堆砌多余说明），不放营销口号、插画或彩色渐变卡片。
 - **错误提示**：内联显示在触发位置附近（`bg-danger-soft text-danger rounded-sm px-3 py-2 text-ui`），写明具体错误原因与可执行的下一步操作。

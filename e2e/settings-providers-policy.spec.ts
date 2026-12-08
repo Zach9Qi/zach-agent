@@ -536,6 +536,24 @@ for (const scheme of ["light", "dark"] as const) {
       await page.getByRole("tab", { name: "模型广场" }).click();
       await expect(page.getByRole("heading", { level: 1, name: "模型广场" })).toBeVisible();
 
+      // T-066：每个厂商标识只显示一个 logo；近黑标识（Anthropic、OpenAI）按主题显示亮色版或反白版。
+      // 已配置的 Anthropic 不进快速添加网格，图标在它的配置卡上。
+      const quickAdd = page.getByRole("heading", { level: 2, name: "快速添加" }).locator("xpath=following-sibling::div[1]");
+      const logoScopes = [
+        ["anthropic", page.getByRole("article", { name: "Anthropic 默认" })],
+        ...(["openai", "deepseek", "openrouter", "moonshot", "zhipu", "dashscope", "custom"] as const).map(
+          (preset) => [preset, quickAdd] as const,
+        ),
+      ] as const;
+      for (const [preset, scope] of logoScopes) {
+        await expect(scope.locator(`svg[data-provider-icon="${preset}"]`).filter({ visible: true })).toHaveCount(1);
+        if (preset !== "anthropic" && preset !== "openai") continue;
+        const hidden = scheme === "light" ? "dark" : "light";
+        await expect(scope.locator(`svg[data-provider-icon="${preset}"][data-logo-variant="${scheme}"]`)).toBeVisible();
+        await expect(scope.locator(`svg[data-provider-icon="${preset}"][data-logo-variant="${hidden}"]`)).toBeHidden();
+      }
+      await saveAcceptanceScreenshot(page, testInfo, `t066-provider-logos-${scheme}.png`);
+
       // 1. 通过“快速添加”点击 DeepSeek 预设：自动预选服务商与名称、填 API 密钥保存并自动同步成功。
       await page.getByRole("button", { name: "DeepSeek" }).click();
       let dialog = page.getByRole("dialog", { name: "添加服务商" });

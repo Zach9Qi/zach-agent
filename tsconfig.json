@@ -16,7 +16,7 @@
     "verbatimModuleSyntax": true,
     "skipLibCheck": true,
     "noEmit": true,
-    "types": ["vite/client", "@testing-library/jest-dom/vitest"],
+    "types": ["vite/client", "@testing-library/jest-dom/vitest", "unplugin-icons/types/react"],
     "paths": { "@/*": ["./src/*"] }
   },
   "include": ["src"]

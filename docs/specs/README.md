@@ -44,6 +44,7 @@ updated: 2026-12-08
 | T-063 | [模型广场重设计：人性化表达、厂商图标、模型搜索滚动窗与实际连通测试](T-063-model-plaza-and-connectivity-test.md) | medium | T-061, T-062 |
 | T-064 | [设置行控件宽度阶梯、TextField 原语与宽度门禁](T-064-control-width-ladder.md) | medium | T-063 |
 | T-065 | [亮/暗双模式视觉色阶、控件质感与设置页比例校准](T-065-ui-surface-and-control-polish.md) | medium | T-064 |
+| T-066 | [厂商图标换用构建期内联的官方彩色 logo](T-066-iconify-provider-icons.md) | medium | T-063 |
 
 ## 已归档索引
 - [M1（含工程骨架与设计系统，T-001～T-034，共 33 项）](archive-M1.md)

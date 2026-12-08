@@ -400,6 +400,72 @@ describe("design-guard：AI 俗套图标", () => {
   });
 });
 
+// unplugin-icons 的 ~icons/<集合>/<图标> 虚拟模块：俗套图标在任何文件都拦，厂商图标原语里也不例外。
+const BRAND_ICON_FILE = "src/lib/ui/provider-icon.tsx";
+
+describe("design-guard：~icons 俗套图标与品牌彩色收口", () => {
+  it.each([
+    'import Sparkles from "~icons/lucide/sparkles";',
+    'import S from "~icons/ph/sparkle-fill";',
+    'import S from "~icons/heroicons/sparkles-solid";',
+    'import R from "~icons/mdi/robot";',
+    'import R from "~icons/ri/robot-2-line";',
+    'import B from "~icons/tabler/bot";',
+    'import W from "~icons/lucide/wand-2";',
+    'import W from "~icons/fa6-solid/wand-magic-sparkles";',
+    'import W from "~icons/mdi/magic-wand";',
+    'import B from "~icons/lucide/brain-circuit";',
+    'import R from "~icons/tabler/rocket.jsx";',
+    'import F from "~icons/mdi/flame?raw";',
+    'import A from "~icons/material-symbols/auto-awesome-outline-rounded";',
+    'import S from "virtual:icons/lucide/stars";',
+    'export { default as Bot } from "~icons/lucide/bot";',
+    'export * from "~icons/mdi/rocket";',
+    'export const load = () => import("~icons/ph/sparkle");',
+  ])("%s 在厂商图标原语里同样被拦截", async (code) => {
+    const errors = await guard(`${code}\n`, BRAND_ICON_FILE);
+    expect(errors, code).toHaveLength(1);
+    expect(errors[0]?.message).toContain("Terminal");
+    expect(errors[0]?.message).toContain(DOC);
+  });
+
+  it("俗套图标在普通文件只报俗套图标一条", async () => {
+    await expectBlocked('import R from "~icons/mdi/robot";\n', "Terminal");
+  });
+
+  it.each([
+    'import OpenAi from "~icons/logos/openai-icon";',
+    'import Zhipu from "~icons/thesvg-color/zhipu";',
+    'import Home from "~icons/mdi/home";',
+    'import Chat from "virtual:icons/lucide/message-square";',
+    'export { default as Logo } from "~icons/logos/anthropic-icon";',
+    'export const load = () => import("~icons/logos/deepseek-icon");',
+  ])("%s 在厂商图标原语之外被拦截", async (code) => {
+    await expectBlocked(`${code}\n`, "src/lib/ui/provider-icon.tsx");
+  });
+
+  it("名字近似但不在原语路径上的文件不放行", async () => {
+    const errors = await guard('import Q from "~icons/logos/qwen-icon";\nexport const q = Q;\n', "src/lib/ui/provider-icon-extra.tsx");
+    expect(errors).toHaveLength(1);
+  });
+
+  it("厂商图标原语里的品牌 logo 与中性 Iconify 图标放行", async () => {
+    const code = [
+      'import AnthropicLogo from "~icons/logos/anthropic-icon";',
+      'import OpenAiLogo from "~icons/logos/openai-icon";',
+      'import KimiLogo from "~icons/logos/kimi-icon-clean";',
+      'import OpenAiLogoDark from "~icons/thesvg-color/openai-legacy-dark";',
+      'import ZhipuLogo from "~icons/thesvg-color/zhipu";',
+      'import BotMessage from "~icons/lucide/bot-message-square";',
+      'import Bottom from "~icons/mdi/arrow-collapse-bottom";',
+      'import Star from "~icons/mdi/star-four-points";',
+      "export const all = [AnthropicLogo, OpenAiLogo, KimiLogo, OpenAiLogoDark, ZhipuLogo, BotMessage, Bottom, Star];",
+      "",
+    ].join("\n");
+    expect(await guard(code, BRAND_ICON_FILE)).toEqual([]);
+  });
+});
+
 describe("design-guard：Emoji", () => {
   it.each([
     "export const C = () => <button>\u{1F680} 发送</button>;\n",
