@@ -9,7 +9,7 @@ updated: 2026-12-08
 
 任务状态只写在各 spec 的 frontmatter `status` 中（`todo / doing / blocked / done`）。验收通过准备提 PR 时，在同一 PR 内把对应 spec 的 frontmatter `status` 改为 `done`；卡住时改成 `blocked` 并在 spec 的“待澄清”写明原因。按表中顺序取第一个 frontmatter 为 `todo` 且依赖已完成的任务。
 
-里程碑收尾时只将已完成条目归档至 `archive-M*.md` 子索引，不移动原 `T-xxx-*.md` 文件，以保持 ADR 与跨文档链接稳定（下一可用编号：`T-065`）。
+里程碑收尾时只将已完成条目归档至 `archive-M*.md` 子索引，不移动原 `T-xxx-*.md` 文件，以保持 ADR 与跨文档链接稳定（下一可用编号：`T-066`）。
 
 | 任务 | 规格 | 风险 | 依赖 |
 |---|---|---|---|
@@ -43,6 +43,7 @@ updated: 2026-12-08
 | T-062 | [全站文案减负、现代设置原语与通用/安全/关于页重设计](T-062-ui-declutter-and-settings-redesign.md) | medium | - |
 | T-063 | [模型广场重设计：人性化表达、厂商图标、模型搜索滚动窗与实际连通测试](T-063-model-plaza-and-connectivity-test.md) | medium | T-061, T-062 |
 | T-064 | [设置行控件宽度阶梯、TextField 原语与宽度门禁](T-064-control-width-ladder.md) | medium | T-063 |
+| T-065 | [亮/暗双模式视觉色阶、控件质感与设置页比例校准](T-065-ui-surface-and-control-polish.md) | medium | T-064 |
 
 ## 已归档索引
 - [M1（含工程骨架与设计系统，T-001～T-034，共 33 项）](archive-M1.md)

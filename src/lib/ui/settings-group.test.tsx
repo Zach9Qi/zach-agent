@@ -35,7 +35,7 @@ describe("SettingsGroup", () => {
     renderAppearance();
 
     const group = screen.getByRole("group", { name: "外观" });
-    expect(within(group).getByText("外观")).toHaveClass("text-ui", "font-medium", "text-fg-secondary");
+    expect(within(group).getByText("外观")).toHaveClass("text-meta", "font-medium", "text-fg-secondary");
   });
 
   it("行间用 hairline 分隔，首行上方与末行下方没有分隔线", () => {

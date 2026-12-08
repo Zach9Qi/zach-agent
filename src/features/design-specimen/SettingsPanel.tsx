@@ -28,7 +28,7 @@ export function SettingsPanel() {
   const [retention, setRetention] = useState("30d");
 
   return (
-    <section aria-label="设置面板" className="mx-auto max-w-[640px] space-y-6 px-6 py-8">
+    <section aria-label="设置面板" className="mx-auto max-w-[600px] space-y-6 px-6 py-8">
       <SettingsGroup title="通用">
         <SettingsRow
           label="外观"
@@ -36,7 +36,6 @@ export function SettingsPanel() {
           control={(ids) => (
             <Select
               {...ids}
-              size="sm"
               value={theme}
               options={THEME_OPTIONS}
               onValueChange={setTheme}
@@ -48,7 +47,6 @@ export function SettingsPanel() {
           control={(ids) => (
             <Select
               {...ids}
-              size="sm"
               value={lang}
               options={LANG_OPTIONS}
               onValueChange={setLang}
@@ -63,7 +61,6 @@ export function SettingsPanel() {
           control={(ids) => (
             <Select
               {...ids}
-              size="sm"
               value={retention}
               options={RETENTION_OPTIONS}
               onValueChange={setRetention}
@@ -75,7 +72,7 @@ export function SettingsPanel() {
           label="本地知识库索引"
           description="删除后下次检索时重建，约需数分钟"
           control={(ids) => (
-            <Button variant="outline" className="h-7 px-3" {...ids}>
+            <Button variant="outline" size="md" {...ids}>
               清除索引
             </Button>
           )}

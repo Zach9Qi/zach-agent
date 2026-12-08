@@ -1,16 +1,9 @@
-import {
-  ArrowLeft,
-  Blocks,
-  Info,
-  Search,
-  Shield,
-  SlidersHorizontal,
-  X,
-} from "lucide-react";
+import { ArrowLeft, Blocks, Info, Shield, SlidersHorizontal } from "lucide-react";
 import { useRef, type KeyboardEvent } from "react";
 
 import { cn } from "@/lib/cn";
 import { Button } from "@/lib/ui/button";
+import { SearchField } from "@/lib/ui/search-field";
 import type { Platform } from "@/types/ipc-common";
 
 import { SETTINGS_TABS, type SettingsTabId } from "./settings-index";
@@ -80,7 +73,7 @@ export function SettingsSidebar({
   return (
     <nav
       aria-label="设置导航"
-      className="flex h-full w-[232px] shrink-0 flex-col border-r border-hairline bg-surface-sidebar select-none"
+      className="flex h-full w-[248px] shrink-0 flex-col border-r border-hairline bg-surface-sidebar select-none"
     >
       <div
         data-tauri-drag-region
@@ -92,9 +85,10 @@ export function SettingsSidebar({
       >
         {onBack && (
           <Button
+            size="icon-md"
             aria-label="返回对话"
             title="返回对话"
-            className="size-7 shrink-0"
+            className="shrink-0"
             onClick={onBack}
           >
             <ArrowLeft size={16} strokeWidth={1.6} aria-hidden />
@@ -106,40 +100,15 @@ export function SettingsSidebar({
       </div>
 
       <div className="px-2.5 pt-1 pb-2.5">
-        <div className="relative flex items-center">
-          <Search
-            size={14}
-            strokeWidth={1.6}
-            aria-hidden
-            className="pointer-events-none absolute left-2.5 text-fg-secondary"
-          />
-          <input
-            type="text"
-            role="searchbox"
-            aria-label="搜索设置"
-            value={searchQuery}
-            onChange={(event) => onSearchQueryChange(event.target.value)}
-            onKeyDown={(event) => {
-              if (event.key === "Escape" && searchQuery !== "") {
-                event.preventDefault();
-                event.stopPropagation();
-                onSearchQueryChange("");
-              }
-            }}
-            placeholder="搜索设置"
-            className="h-8 w-full rounded-sm border border-hairline bg-surface-canvas pr-7 pl-8 text-ui text-fg placeholder:text-fg-tertiary transition-colors duration-140 ease-apple hover:border-border-strong focus-visible:ring-2 focus-visible:ring-accent focus-visible:outline-none"
-          />
-          {searchQuery !== "" && (
-            <Button
-              aria-label="清空搜索词"
-              title="清空搜索词"
-              className="absolute right-1 size-6 rounded-xs"
-              onClick={() => onSearchQueryChange("")}
-            >
-              <X size={13} strokeWidth={1.6} aria-hidden />
-            </Button>
-          )}
-        </div>
+        <SearchField
+          value={searchQuery}
+          onValueChange={onSearchQueryChange}
+          aria-label="搜索设置"
+          clearLabel="清空搜索词"
+          placeholder="搜索设置"
+          size="md"
+          surface="canvas"
+        />
       </div>
 
       <div

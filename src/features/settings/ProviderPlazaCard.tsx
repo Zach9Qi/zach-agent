@@ -1,9 +1,10 @@
-import { Check, ChevronDown, Pencil, RefreshCw, Search, Trash2, X } from "lucide-react";
+import { Check, ChevronDown, Pencil, RefreshCw, Trash2 } from "lucide-react";
 import { useId, useState } from "react";
 
 import { cn } from "@/lib/cn";
 import { Button } from "@/lib/ui/button";
 import { ProviderIconTile } from "@/lib/ui/provider-icon";
+import { SearchField } from "@/lib/ui/search-field";
 import type { ProviderProfileDto } from "@/types/ipc-provider";
 
 import { ModelProbeButton, type ModelProbeState } from "./model-probe-state";
@@ -101,9 +102,10 @@ export function ProviderPlazaCard({
           {profile.supportsModelListing && (
             <Button
               variant="plain"
+              size="icon-md"
               aria-label={`刷新 ${profile.name} 模型列表`}
               title={refreshing ? "正在刷新模型…" : "刷新模型列表"}
-              className="size-7 text-fg-secondary hover:text-fg"
+              className="text-fg-secondary hover:text-fg"
               disabled={!configReady || listBusy || refreshing}
               onClick={onRefresh}
             >
@@ -117,9 +119,10 @@ export function ProviderPlazaCard({
           )}
           <Button
             variant="plain"
+            size="icon-md"
             aria-label={`编辑 ${profile.name}`}
             title="编辑配置"
-            className="size-7 text-fg-secondary hover:text-fg"
+            className="text-fg-secondary hover:text-fg"
             disabled={!configReady || listBusy}
             onClick={onEdit}
           >
@@ -127,9 +130,10 @@ export function ProviderPlazaCard({
           </Button>
           <Button
             variant="plain"
+            size="icon-md"
             aria-label={`删除 ${profile.name}`}
             title="删除服务商"
-            className="size-7 text-fg-secondary hover:text-danger"
+            className="text-fg-secondary hover:text-danger"
             disabled={!configReady || listBusy}
             onClick={onDelete}
           >
@@ -137,10 +141,11 @@ export function ProviderPlazaCard({
           </Button>
           <Button
             variant="plain"
+            size="icon-md"
             aria-label={expanded ? `收起 ${profile.name} 模型列表` : `展开 ${profile.name} 模型列表`}
             aria-expanded={expanded}
             aria-controls={panelId}
-            className="size-7 text-fg-secondary hover:text-fg"
+            className="text-fg-secondary hover:text-fg"
             onClick={onToggleExpand}
           >
             <ChevronDown
@@ -167,7 +172,7 @@ export function ProviderPlazaCard({
               {profile.supportsModelListing && profile.apiKeyConfigured ? (
                 <Button
                   variant="outline"
-                  className="h-7 gap-1 px-2.5 text-meta"
+                  size="sm"
                   disabled={!configReady || listBusy || refreshing}
                   onClick={onRefresh}
                 >
@@ -177,7 +182,7 @@ export function ProviderPlazaCard({
               ) : (
                 <Button
                   variant="outline"
-                  className="h-7 px-2.5 text-meta"
+                  size="sm"
                   disabled={!configReady || listBusy}
                   onClick={onEdit}
                 >
@@ -188,40 +193,15 @@ export function ProviderPlazaCard({
           ) : (
             <>
               <div className="flex items-center justify-between gap-2.5 border-b border-hairline px-3 py-2">
-                <div className="relative flex min-w-0 flex-1 items-center">
-                  <Search
-                    size={13}
-                    strokeWidth={1.6}
-                    aria-hidden
-                    className="pointer-events-none absolute left-2.5 text-fg-secondary"
-                  />
-                  <input
-                    type="text"
-                    role="searchbox"
-                    aria-label={`搜索 ${profile.name} 模型`}
-                    value={modelQuery}
-                    onChange={(event) => setModelQuery(event.target.value)}
-                    onKeyDown={(event) => {
-                      if (event.key === "Escape" && modelQuery !== "") {
-                        event.preventDefault();
-                        event.stopPropagation();
-                        setModelQuery("");
-                      }
-                    }}
-                    placeholder="搜索模型…"
-                    className="h-7 w-full rounded-sm border border-hairline bg-surface-subtle pr-7 pl-7 text-meta text-fg placeholder:text-fg-tertiary transition-colors duration-140 ease-apple hover:border-border-strong focus-visible:ring-2 focus-visible:ring-accent focus-visible:outline-none"
-                  />
-                  {modelQuery !== "" && (
-                    <Button
-                      variant="plain"
-                      aria-label={`清空 ${profile.name} 模型搜索`}
-                      className="absolute right-1 size-5 rounded-xs"
-                      onClick={() => setModelQuery("")}
-                    >
-                      <X size={12} strokeWidth={1.6} aria-hidden />
-                    </Button>
-                  )}
-                </div>
+                <SearchField
+                  value={modelQuery}
+                  onValueChange={setModelQuery}
+                  aria-label={`搜索 ${profile.name} 模型`}
+                  clearLabel={`清空 ${profile.name} 模型搜索`}
+                  placeholder="搜索模型…"
+                  size="sm"
+                  surface="subtle"
+                />
                 <span className="shrink-0 text-meta text-fg-secondary tabular-nums">
                   {trimmedQuery
                     ? `${filteredModels.length} / ${models.length}`
@@ -232,11 +212,7 @@ export function ProviderPlazaCard({
               {filteredModels.length === 0 ? (
                 <div className="flex items-center justify-center gap-2 px-4 py-4 text-meta text-fg-secondary">
                   <span>未找到匹配“{trimmedQuery}”的模型</span>
-                  <Button
-                    variant="plain"
-                    className="h-6 px-2 text-meta"
-                    onClick={() => setModelQuery("")}
-                  >
+                  <Button variant="plain" size="xs" onClick={() => setModelQuery("")}>
                     清空筛选
                   </Button>
                 </div>

@@ -308,11 +308,11 @@ export function ProviderProfilesSection({
   ];
 
   return (
-    <div className="space-y-5">
+    <div className="space-y-6">
       <div className="space-y-2.5">
         <div className="flex items-center justify-between gap-3 px-1">
           <div className="flex min-w-0 items-center gap-2">
-            <h2 className="text-ui font-medium text-fg-secondary">已添加服务商</h2>
+            <h2 className="text-meta font-medium text-fg-secondary">已添加服务商</h2>
             {pageFeedback && (
               <span role="status" className="truncate text-meta text-fg-secondary">
                 {pageFeedback}
@@ -322,11 +322,12 @@ export function ProviderProfilesSection({
           {matchesSectionOverview && (
             <Button
               variant="outline"
-              className="h-8 shrink-0 gap-1.5 px-3"
+              size="sm"
+              className="shrink-0"
               disabled={!configReady || listBusy}
               onClick={() => openNewEditor()}
             >
-              <Plus size={14} strokeWidth={1.6} aria-hidden />
+              <Plus size={13} strokeWidth={1.6} aria-hidden />
               <span>添加服务商</span>
             </Button>
           )}
@@ -401,7 +402,7 @@ export function ProviderProfilesSection({
 
       {configReady && profiles.length > 0 && matchesSectionOverview && quickAddPresets.length > 0 && (
         <div className="space-y-2.5">
-          <h2 className="px-1 text-ui font-medium text-fg-secondary">快速添加</h2>
+          <h2 className="px-1 text-meta font-medium text-fg-secondary">快速添加</h2>
           <div className="grid grid-cols-2 gap-2 sm:grid-cols-3">
             {quickAddPresets.map((item) => (
               <button

@@ -98,8 +98,10 @@ export function SegmentedControl<T extends string = string>({
       aria-labelledby={ariaLabelledBy}
       aria-describedby={ariaDescribedBy}
       aria-disabled={disabled || undefined}
+      data-control-size={size}
       className={cn(
-        "inline-flex items-center rounded-sm border border-hairline bg-surface-canvas p-0.5 select-none",
+        "inline-flex items-center rounded-sm border border-hairline bg-control-track p-0.5 select-none",
+        size === "sm" ? "h-7" : "h-8",
         disabled && "opacity-50",
         className,
       )}
@@ -125,13 +127,13 @@ export function SegmentedControl<T extends string = string>({
             }}
             onKeyDown={(event) => handleKeyDown(event, index)}
             className={cn(
-              "inline-flex items-center justify-center gap-1 rounded-xs transition-colors duration-140 ease-apple",
+              "inline-flex h-full items-center justify-center gap-1 rounded-xs border transition-colors duration-140 ease-apple",
               "focus-visible:ring-2 focus-visible:ring-accent focus-visible:outline-none",
               "disabled:pointer-events-none disabled:opacity-50",
-              size === "sm" ? "h-6 px-2.5 text-meta" : "h-7 px-3 text-ui",
+              size === "sm" ? "px-2.5 text-meta" : "px-3 text-ui",
               selected
-                ? "bg-fill-selected font-medium text-fg"
-                : "text-fg-secondary hover:bg-fill-hover hover:text-fg",
+                ? "border-hairline bg-control-active font-medium text-fg"
+                : "border-transparent text-fg-secondary hover:text-fg",
             )}
           >
             {opt.icon}

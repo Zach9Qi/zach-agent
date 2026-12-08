@@ -60,7 +60,7 @@ export function Sidebar({
           platform === "macos" ? "pl-[72px]" : "pl-2",
         )}
       >
-        <Button aria-label="收起侧栏" className="ml-auto size-7" onClick={onCollapse}>
+        <Button size="icon-md" aria-label="收起侧栏" className="ml-auto" onClick={onCollapse}>
           <PanelLeft {...ICON} />
         </Button>
       </div>

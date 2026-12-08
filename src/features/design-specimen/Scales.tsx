@@ -13,6 +13,9 @@ const SWATCHES: { token: string; box: string; sample?: string }[] = [
   { token: "fill-hover", box: "bg-fill-hover" },
   { token: "fill-active", box: "bg-fill-active" },
   { token: "fill-selected", box: "bg-fill-selected" },
+  { token: "control-track", box: "bg-control-track" },
+  { token: "control-active", box: "bg-control-active" },
+  { token: "control-knob", box: "bg-control-knob" },
   { token: "fg", box: "text-fg", sample: "Aa 文字" },
   { token: "fg-secondary", box: "text-fg-secondary", sample: "Aa 文字" },
   { token: "fg-tertiary", box: "text-fg-tertiary", sample: "Aa 文字" },
@@ -44,7 +47,7 @@ const RADII = [
   { name: "rounded-xs · 6px", className: "rounded-xs" },
   { name: "rounded-sm · 8px", className: "rounded-sm" },
   { name: "rounded-md · 12px", className: "rounded-md" },
-  { name: "rounded-lg · 18px", className: "rounded-lg" },
+  { name: "rounded-lg · 16px", className: "rounded-lg" },
 ];
 
 const SHADOWS = [

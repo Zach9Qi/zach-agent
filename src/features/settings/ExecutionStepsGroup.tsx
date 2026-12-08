@@ -1,9 +1,9 @@
 import { Gauge } from "lucide-react";
 import { useState } from "react";
 
-import { cn } from "@/lib/cn";
 import { Button } from "@/lib/ui/button";
 import { SettingsGroup, SettingsRow } from "@/lib/ui/settings-group";
+import { Switch } from "@/lib/ui/switch";
 import { TextField } from "@/lib/ui/text-field";
 import { normalizeIpcError } from "@/services/chat";
 import type { IpcError } from "@/types/ipc-common";
@@ -140,35 +140,13 @@ export function ExecutionStepsGroup({
           icon={<Gauge size={16} strokeWidth={1.6} aria-hidden />}
           control={(ids) => (
             <div className="flex items-center gap-2">
-              <button
+              <Switch
                 {...(unlimited ? ids : {})}
-                type="button"
-                role="switch"
-                aria-checked={unlimited}
+                label="不限"
+                checked={unlimited}
                 disabled={!configReady || saving}
-                onClick={() => void handleToggleUnlimited()}
-                className="inline-flex h-8 items-center gap-2 rounded-sm px-1 text-ui text-fg transition-colors duration-140 ease-apple focus-visible:ring-2 focus-visible:ring-accent focus-visible:outline-none disabled:pointer-events-none disabled:opacity-50"
-              >
-                <span className="text-ui text-fg-secondary">不限</span>
-                <span
-                  aria-hidden
-                  className={cn(
-                    "inline-flex h-5 w-9 shrink-0 items-center rounded-full border p-0.5 transition-colors duration-140 ease-apple",
-                    unlimited
-                      ? "border-accent bg-accent"
-                      : "border-border-strong bg-fill-selected",
-                  )}
-                >
-                  <span
-                    className={cn(
-                      "size-3.5 rounded-full transition-transform duration-140 ease-apple",
-                      unlimited
-                        ? "translate-x-4 bg-on-accent"
-                        : "translate-x-0 bg-fg-secondary",
-                    )}
-                  />
-                </span>
-              </button>
+                onCheckedChange={() => void handleToggleUnlimited()}
+              />
               {!unlimited && (
                 <>
                   <TextField
@@ -192,7 +170,7 @@ export function ExecutionStepsGroup({
                   />
                   <Button
                     variant="outline"
-                    className="h-8 px-3"
+                    size="md"
                     disabled={!configReady || saving}
                     onClick={() => void handleSaveSteps()}
                   >

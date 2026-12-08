@@ -1,12 +1,12 @@
 import { ChevronRight } from "lucide-react";
 import { useEffect, useId, useRef, useState, type FormEvent } from "react";
 
-import { cn } from "@/lib/cn";
 import { Button } from "@/lib/ui/button";
 import { Dialog } from "@/lib/ui/dialog";
 import { ProviderIcon } from "@/lib/ui/provider-icon";
 import { Select, type SelectOption } from "@/lib/ui/select";
 import { SettingsGroup, SettingsRow } from "@/lib/ui/settings-group";
+import { Switch } from "@/lib/ui/switch";
 import { FieldCluster, TextField } from "@/lib/ui/text-field";
 import { normalizeIpcError } from "@/services/chat";
 import type { IpcError } from "@/types/ipc-common";
@@ -363,7 +363,7 @@ export function ProviderProfileDialog({
             <div className="flex shrink-0 items-center gap-2">
               <Button
                 variant="outline"
-                className="h-8 px-3"
+                size="md"
                 disabled={editorBusy}
                 onClick={handleClose}
               >
@@ -372,7 +372,8 @@ export function ProviderProfileDialog({
               <Button
                 type="submit"
                 variant="ink"
-                className="h-8 px-4"
+                size="md"
+                className="px-4"
                 disabled={!configReady || editorBusy}
               >
                 {saving ? "保存中..." : "保存配置"}
@@ -382,7 +383,7 @@ export function ProviderProfileDialog({
         </div>
       }
     >
-      <div className="space-y-4">
+      <div className="space-y-5">
         <SettingsGroup title="连接与凭据">
           {draft.isNew ? (
             <SettingsRow
@@ -508,7 +509,8 @@ export function ProviderProfileDialog({
                   />
                   <Button
                     variant="outline"
-                    className="h-8 shrink-0 px-2.5"
+                    size="md"
+                    className="shrink-0 px-2.5"
                     disabled={!configReady || editorBusy}
                     onClick={() => void handleClearApiKey()}
                   >
@@ -631,37 +633,15 @@ export function ProviderProfileDialog({
                   <SettingsRow
                     label="流式用量统计"
                     control={(ids) => (
-                      <button
+                      <Switch
                         {...ids}
-                        type="button"
-                        role="switch"
-                        aria-checked={draft.includeUsage}
+                        checked={draft.includeUsage}
                         disabled={!configReady || editorBusy}
-                        onClick={() => {
-                          setDraft((prev) => ({ ...prev, includeUsage: !prev.includeUsage }));
+                        onCheckedChange={(next) => {
+                          setDraft((prev) => ({ ...prev, includeUsage: next }));
                           setDialogFeedback(null);
                         }}
-                        className="inline-flex h-8 items-center gap-2 rounded-sm px-1 text-ui text-fg transition-colors duration-140 ease-apple focus-visible:ring-2 focus-visible:ring-accent focus-visible:outline-none disabled:pointer-events-none disabled:opacity-50"
-                      >
-                        <span
-                          aria-hidden
-                          className={cn(
-                            "inline-flex h-5 w-9 shrink-0 items-center rounded-full border p-0.5 transition-colors duration-140 ease-apple",
-                            draft.includeUsage
-                              ? "border-accent bg-accent"
-                              : "border-border-strong bg-fill-selected",
-                          )}
-                        >
-                          <span
-                            className={cn(
-                              "size-3.5 rounded-full transition-transform duration-140 ease-apple",
-                              draft.includeUsage
-                                ? "translate-x-4 bg-on-accent"
-                                : "translate-x-0 bg-fg-secondary",
-                            )}
-                          />
-                        </span>
-                      </button>
+                      />
                     )}
                   />
                 )}

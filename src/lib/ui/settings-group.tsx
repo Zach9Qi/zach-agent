@@ -16,7 +16,7 @@ export function SettingsGroup({ title, action, children }: SettingsGroupProps) {
     <div role="group" aria-labelledby={titleId}>
       <div className="mb-2 flex items-center justify-between gap-2 px-1">
         {/* 不用 h2/h3：分组可能嵌在不同层级的页面里，标题层级由外层决定，这里只提供可访问名称。 */}
-        <div id={titleId} className="text-ui font-medium text-fg-secondary">
+        <div id={titleId} className="text-meta font-medium text-fg-secondary">
           {title}
         </div>
         {action && <div className="shrink-0">{action}</div>}

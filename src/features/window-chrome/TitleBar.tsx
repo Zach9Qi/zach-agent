@@ -49,7 +49,7 @@ export function TitleBar({
       )}
     >
       {sidebarCollapsed && onExpandSidebar && (
-        <Button aria-label="展开侧栏" className="size-7 shrink-0" onClick={onExpandSidebar}>
+        <Button size="icon-md" aria-label="展开侧栏" className="shrink-0" onClick={onExpandSidebar}>
           <PanelLeft size={16} strokeWidth={1.6} aria-hidden />
         </Button>
       )}

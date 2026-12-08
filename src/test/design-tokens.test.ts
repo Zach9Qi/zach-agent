@@ -171,6 +171,7 @@ function contrast(a: Rgba, b: Rgba): number {
 const SURFACES = ["surface-canvas", "surface-sidebar", "surface-subtle", "surface-raised"];
 const PAIRS: { fg: string[]; bg: string[][]; min: number }[] = [
   { fg: ["fg", "fg-secondary", "accent", "danger"], bg: SURFACES.map((s) => [s]), min: 4.5 },
+  { fg: ["fg", "fg-secondary"], bg: [["control-track"], ["control-active"]], min: 4.5 },
   {
     fg: ["fg-secondary"],
     bg: [
