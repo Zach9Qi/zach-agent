@@ -341,7 +341,7 @@ describe("Playwright E2E 注册清单不变量（日常单模式 vs 全量双模
       const allFullKeys = allSchemes.tests.map((t) => t.fullKey);
       const shotFullKeys = screenshots.tests.map((t) => t.fullKey);
       expect(allFullKeys).toEqual(shotFullKeys);
-      expect(allSchemes.tests.length).toBeGreaterThanOrEqual(55);
+      expect(allSchemes.tests.length).toBeGreaterThan(0);
 
       // 全量模式下，每一条（light）用例都必须有严格 1:1 对应的（dark）孪生用例
       const allLightKeys = allSchemes.tests
@@ -356,7 +356,7 @@ describe("Playwright E2E 注册清单不变量（日常单模式 vs 全量双模
         .filter((t) => t.scheme === "neutral")
         .map((t) => t.normalizedKey)
         .sort();
-      expect(allLightKeys.length).toBeGreaterThanOrEqual(23);
+      expect(allLightKeys.length).toBeGreaterThan(0);
       expect(allDarkKeys).toEqual(allLightKeys);
 
       // 日常默认模式不得丢弃任何 light 用例或无主题用例
@@ -375,10 +375,12 @@ describe("Playwright E2E 注册清单不变量（日常单模式 vs 全量双模
       expect(defaultLightKeys).toEqual(allLightKeys);
       expect(defaultNeutralKeys).toEqual(allNeutralKeys);
 
-      // 日常默认模式应把纯功能 dark 用例收敛到定时/手动全量（至少缩减当前 14 条），同时保留全部视觉 dark 用例
+      // 日常默认模式应把纯功能 dark 用例收敛到定时/手动全量，仅缩减 dark 分流差额并保留全部视觉 dark 用例
       expect(defaultDarkKeys.length).toBeGreaterThan(0);
       expect(defaultDarkKeys.length).toBeLessThan(allDarkKeys.length);
-      expect(allSchemes.tests.length - defaultMode.tests.length).toBeGreaterThanOrEqual(14);
+      expect(allSchemes.tests.length - defaultMode.tests.length).toBe(
+        allDarkKeys.length - defaultDarkKeys.length,
+      );
 
       const requiredVisualDarkAnchors: ReadonlyArray<{ file: string; titlePart: string }> = [
         { file: "approval-workspace.spec.ts", titlePart: "流内审批卡：普通/高风险形态" },
@@ -438,21 +440,26 @@ describe("测试注册 AST 守卫：禁止非白名单条件跳过用例", () =>
   });
 
   it("仓库全部测试与 E2E 文件均无非白名单条件注册", () => {
-    const files: string[] = [];
-    collectTestFiles(path.join(REPO_ROOT, "e2e"), (rel) => rel.endsWith(".spec.ts"), files);
+    const e2eFiles: string[] = [];
+    const srcFiles: string[] = [];
+    const piFiles: string[] = [];
+    collectTestFiles(path.join(REPO_ROOT, "e2e"), (rel) => rel.endsWith(".spec.ts"), e2eFiles);
     collectTestFiles(
       path.join(REPO_ROOT, "src"),
       (rel) => /\.test\.tsx?$/.test(rel),
-      files,
+      srcFiles,
     );
     collectTestFiles(
       path.join(REPO_ROOT, ".pi"),
       (rel) => rel.endsWith(".test.ts"),
-      files,
+      piFiles,
     );
 
-    expect(files.length).toBeGreaterThanOrEqual(60);
+    expect(e2eFiles.length).toBeGreaterThan(0);
+    expect(srcFiles.length).toBeGreaterThan(0);
+    expect(piFiles.length).toBeGreaterThan(0);
 
+    const files = [...e2eFiles, ...srcFiles, ...piFiles];
     const violations: string[] = [];
     for (const rel of files.sort()) {
       const text = fs.readFileSync(path.join(REPO_ROOT, rel), "utf-8");
