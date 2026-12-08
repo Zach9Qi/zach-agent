@@ -7,6 +7,7 @@ import {
   installTauriMock,
   readInvokedCalls,
 } from "./tauri-mock";
+import { saveAcceptanceScreenshot } from "./screenshot";
 
 // 被取消的过渡也算落定：贴底跟随（T-042）滚动时悬停变色过渡可能中途取消，finished 以 AbortError 拒绝。
 async function settle(page: Page): Promise<void> {
@@ -75,7 +76,7 @@ for (const scheme of ["light", "dark"] as const) {
       await expect(popover.getByRole("textbox")).toHaveCount(0);
       await expect(popover.getByRole("button", { name: "打开文件夹..." })).toBeVisible();
       await settle(page);
-      await page.screenshot({ path: testInfo.outputPath(`t028-workspace-popover-${scheme}.png`) });
+      await saveAcceptanceScreenshot(page, testInfo, `t028-workspace-popover-${scheme}.png`);
 
       await page.keyboard.press("Escape");
       await expect(popover).toBeHidden();
@@ -92,7 +93,7 @@ for (const scheme of ["light", "dark"] as const) {
       await expect(reselectBtn).toBeVisible();
       await expect(clearBtn).toBeVisible();
       await settle(page);
-      await page.screenshot({ path: testInfo.outputPath(`t023-invalid-workspace-${scheme}.png`) });
+      await saveAcceptanceScreenshot(page, testInfo, `t023-invalid-workspace-${scheme}.png`);
 
       // 点击“重选工作区”走 plugin:dialog|open -> set_session_workspace 并自动清除错误条。
       await reselectBtn.click();
@@ -146,7 +147,7 @@ for (const scheme of ["light", "dark"] as const) {
       await expect(popover).toContainText("当前为浏览器预览模式，选择或绑定本地工作区仅在桌面应用中可用");
       await expect(popover.getByRole("button", { name: "打开文件夹..." })).toHaveCount(0);
       await settle(page);
-      await page.screenshot({ path: testInfo.outputPath(`t023-preview-workspace-${scheme}.png`) });
+      await saveAcceptanceScreenshot(page, testInfo, `t023-preview-workspace-${scheme}.png`);
       expect(pageErrors).toEqual([]);
     });
 
@@ -228,7 +229,7 @@ for (const scheme of ["light", "dark"] as const) {
       await expect(composer).toHaveAttribute("placeholder", "请先处理上方审批请求");
       await expect(page.getByRole("button", { name: "停止生成" })).not.toHaveClass(/bg-ink/);
       await settle(page);
-      await page.screenshot({ path: testInfo.outputPath(`t051-approval-file-list-${scheme}.png`) });
+      await saveAcceptanceScreenshot(page, testInfo, `t051-approval-file-list-${scheme}.png`);
 
       await listCard.getByRole("button", { name: "仅本次允许" }).click();
       // T-053：批准通过后审批卡直接退场，工具行正常完成并与后续只读工具合并进探索簇，零大卡片残留。
@@ -307,7 +308,7 @@ for (const scheme of ["light", "dark"] as const) {
         boxShadow: "none",
       });
       await settle(page);
-      await page.screenshot({ path: testInfo.outputPath(`t023-approval-normal-${scheme}.png`) });
+      await saveAcceptanceScreenshot(page, testInfo, `t023-approval-normal-${scheme}.png`);
 
       await normalCard.getByRole("button", { name: "仅本次允许" }).click();
       await expect(normalCard).toHaveCount(0);
@@ -338,7 +339,7 @@ for (const scheme of ["light", "dark"] as const) {
       await expect(highCard.getByRole("button", { name: "本会话始终允许" })).toHaveCount(0);
       await expect(highCard.getByRole("button", { name: "拒绝" })).toBeFocused();
       await settle(page);
-      await page.screenshot({ path: testInfo.outputPath(`t023-approval-high-${scheme}.png`) });
+      await saveAcceptanceScreenshot(page, testInfo, `t023-approval-high-${scheme}.png`);
 
       await highCard.getByRole("button", { name: "拒绝" }).click();
       await expect(highCard).toHaveAttribute("data-approval-status", "denied");
@@ -413,7 +414,7 @@ for (const scheme of ["light", "dark"] as const) {
       await expect(editCard.locator('[data-diff-line="del"]')).toContainText("请求列举目录");
       await expect(editCard.locator('[data-diff-line="add"]')).toContainText("请求列出目录");
       await settle(page);
-      await page.screenshot({ path: testInfo.outputPath(`t051-approval-file-edit-${scheme}.png`) });
+      await saveAcceptanceScreenshot(page, testInfo, `t051-approval-file-edit-${scheme}.png`);
       await editCard.getByRole("button", { name: "仅本次允许" }).click();
       await expect(editCard).toHaveCount(0);
 
@@ -445,9 +446,7 @@ for (const scheme of ["light", "dark"] as const) {
       await expect(stoppedLabel).toBeVisible();
       await stoppedLabel.scrollIntoViewIfNeeded();
       await settle(page);
-      await page.screenshot({
-        path: testInfo.outputPath(`t023-approval-converged-${scheme}.png`),
-      });
+      await saveAcceptanceScreenshot(page, testInfo, `t023-approval-converged-${scheme}.png`);
 
       const calls = await readInvokedCalls(page);
       expect(

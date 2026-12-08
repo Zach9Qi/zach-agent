@@ -1,6 +1,7 @@
 import { expect, test } from "@playwright/test";
 
 import { installTauriMock, readInvokedCalls } from "./tauri-mock";
+import { saveAcceptanceScreenshot } from "./screenshot";
 
 // T-031 A5/A7：经 tauri-mock 流式下发 Markdown 助手消息，核对元素、复制反馈与外链打开路径，亮/暗各留一张截图。
 const MARKDOWN_REPLY = [
@@ -126,7 +127,7 @@ for (const scheme of ["light", "dark"] as const) {
       const link = assistant.getByRole("link", { name: "迁移文档" });
       await expect(link).toHaveAttribute("href", "https://example.com/migrate");
 
-      await page.screenshot({ path: testInfo.outputPath(`t031-markdown-${scheme}.png`) });
+      await saveAcceptanceScreenshot(page, testInfo, `t031-markdown-${scheme}.png`);
 
       await block.getByRole("button", { name: "复制代码" }).click();
       await expect(block.getByRole("button", { name: "已复制" })).toBeVisible();

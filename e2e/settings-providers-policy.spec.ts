@@ -2,6 +2,7 @@ import { expect, test } from "@playwright/test";
 import type { Page } from "@playwright/test";
 
 import { installTauriMock, readInvokedCalls, readInvokedCommands } from "./tauri-mock";
+import { saveAcceptanceScreenshot } from "./screenshot";
 
 async function settle(page: Page): Promise<void> {
   await page.evaluate(() =>
@@ -173,7 +174,7 @@ for (const scheme of ["light", "dark"] as const) {
         page.getByRole("button", { name: "模型配置：claude-sonnet-4-5 · 高" }),
       ).toBeVisible();
       await settle(page);
-      await page.screenshot({ path: testInfo.outputPath(`t063-model-switcher-${scheme}.png`) });
+      await saveAcceptanceScreenshot(page, testInfo, `t063-model-switcher-${scheme}.png`);
 
       await switcherDialog.getByRole("button", { name: "deepseek-chat", exact: true }).click();
       await expect(switcherDialog).toBeHidden();
@@ -205,9 +206,7 @@ for (const scheme of ["light", "dark"] as const) {
       await expect(antCard.getByText("连接失败")).toBeVisible();
       await expect(antCard.getByRole("alert")).toContainText("上游模型返回 404 模型不存在");
       await settle(page);
-      await page.screenshot({
-        path: testInfo.outputPath(`t063-model-plaza-${scheme}.png`),
-      });
+      await saveAcceptanceScreenshot(page, testInfo, `t063-model-plaza-${scheme}.png`);
 
       const antSearch = antCard.getByRole("searchbox", { name: "搜索 Anthropic 官方 模型" });
       await antSearch.fill("custom-lab");
@@ -248,9 +247,7 @@ for (const scheme of ["light", "dark"] as const) {
       await page.getByRole("button", { name: "保存", exact: true }).click();
       await expect(page.getByText("已保存为 30 步")).toBeVisible();
       await settle(page);
-      await page.screenshot({
-        path: testInfo.outputPath(`t062-settings-general-${scheme}.png`),
-      });
+      await saveAcceptanceScreenshot(page, testInfo, `t062-settings-general-${scheme}.png`);
       await unlimitedSwitch.click();
       await expect(unlimitedSwitch).toHaveAttribute("aria-checked", "true");
       await expect(page.getByLabel("单轮步数上限")).toHaveCount(0);
@@ -279,9 +276,7 @@ for (const scheme of ["light", "dark"] as const) {
       await expect(modelList.getByText("claude-custom-lab")).toHaveCount(0);
       await filterInput.fill("");
       await settle(page);
-      await page.screenshot({
-        path: testInfo.outputPath(`t063-model-plaza-dialog-${scheme}.png`),
-      });
+      await saveAcceptanceScreenshot(page, testInfo, `t063-model-plaza-dialog-${scheme}.png`);
 
       await profileDialog.getByRole("button", { name: "保存配置" }).click();
       await expect(profileDialog).toHaveCount(0);
@@ -293,9 +288,7 @@ for (const scheme of ["light", "dark"] as const) {
       await expect(deleteDialog).toBeVisible();
       await expect(deleteDialog.getByRole("button", { name: "取消" })).toBeFocused();
       await settle(page);
-      await page.screenshot({
-        path: testInfo.outputPath(`t029-settings-delete-confirm-${scheme}.png`),
-      });
+      await saveAcceptanceScreenshot(page, testInfo, `t029-settings-delete-confirm-${scheme}.png`);
       await deleteDialog.getByRole("button", { name: "取消" }).click();
       await expect(deleteDialog).toHaveCount(0);
       await expect(page.getByText("Anthropic 企业中转")).toBeVisible();
@@ -343,9 +336,7 @@ for (const scheme of ["light", "dark"] as const) {
       await ruleDialog.getByLabel("命令模式").fill("git status*");
       await ruleDialog.getByLabel("原因说明").fill("允许只读 git status");
       await settle(page);
-      await page.screenshot({
-        path: testInfo.outputPath(`t062-settings-rule-dialog-${scheme}.png`),
-      });
+      await saveAcceptanceScreenshot(page, testInfo, `t062-settings-rule-dialog-${scheme}.png`);
 
       await ruleDialog.getByRole("button", { name: "保存规则" }).click();
       await expect(ruleDialog).toHaveCount(0);
@@ -356,9 +347,7 @@ for (const scheme of ["light", "dark"] as const) {
       );
       await expect(page.getByRole("status").filter({ hasText: "已保存" })).toBeVisible();
       await settle(page);
-      await page.screenshot({
-        path: testInfo.outputPath(`t062-settings-security-${scheme}.png`),
-      });
+      await saveAcceptanceScreenshot(page, testInfo, `t062-settings-security-${scheme}.png`);
 
       // 5. 跨分类实时搜索设置项 + 空结果态验证（顶栏不重复显示页面大标题）。
       const searchBox = page.getByRole("searchbox", { name: "搜索设置" });
@@ -367,16 +356,12 @@ for (const scheme of ["light", "dark"] as const) {
       await expect(page.getByRole("heading", { level: 1, name: "搜索结果" })).toBeVisible();
       await expect(page.getByRole("radiogroup", { name: "终端命令" })).toBeVisible();
       await settle(page);
-      await page.screenshot({
-        path: testInfo.outputPath(`t062-settings-search-${scheme}.png`),
-      });
+      await saveAcceptanceScreenshot(page, testInfo, `t062-settings-search-${scheme}.png`);
 
       await searchBox.fill("不存在的设置项xyz");
       await expect(page.getByRole("heading", { level: 2, name: "未找到匹配的设置项" })).toBeVisible();
       await settle(page);
-      await page.screenshot({
-        path: testInfo.outputPath(`t062-settings-search-empty-${scheme}.png`),
-      });
+      await saveAcceptanceScreenshot(page, testInfo, `t062-settings-search-empty-${scheme}.png`);
       await page.getByRole("button", { name: "清除搜索" }).click();
       await expect(searchBox).toHaveValue("");
       await expect(page.getByRole("heading", { level: 1, name: "安全与权限" })).toBeVisible();
@@ -386,9 +371,7 @@ for (const scheme of ["light", "dark"] as const) {
       await expect(page.getByRole("heading", { level: 1, name: "关于" })).toBeVisible();
       await expect(page.getByRole("button", { name: "复制信息" })).toBeVisible();
       await settle(page);
-      await page.screenshot({
-        path: testInfo.outputPath(`t062-settings-about-${scheme}.png`),
-      });
+      await saveAcceptanceScreenshot(page, testInfo, `t062-settings-about-${scheme}.png`);
       await page.getByRole("button", { name: "返回对话" }).click();
       await expect(page.getByRole("navigation", { name: "侧栏" })).toBeVisible();
 
@@ -409,9 +392,7 @@ for (const scheme of ["light", "dark"] as const) {
       expect(overflowMetrics.clientHeight).toBeLessThanOrEqual(141);
       expect(overflowMetrics.scrollHeight).toBeGreaterThan(overflowMetrics.clientHeight);
       await settle(page);
-      await page.screenshot({
-        path: testInfo.outputPath(`t029-composer-scroll-${scheme}.png`),
-      });
+      await saveAcceptanceScreenshot(page, testInfo, `t029-composer-scroll-${scheme}.png`);
 
       await composer.fill("");
       const resetMetrics = await composer.evaluate((el) => ({
@@ -453,9 +434,7 @@ for (const scheme of ["light", "dark"] as const) {
         expect(dialogScrollable.scrollHeight).toBeGreaterThan(dialogScrollable.clientHeight);
       }
       await settle(page);
-      await page.screenshot({
-        path: testInfo.outputPath(`t029-min-window-dialog-${scheme}.png`),
-      });
+      await saveAcceptanceScreenshot(page, testInfo, `t029-min-window-dialog-${scheme}.png`);
       await compactDialog.getByRole("button", { name: "取消" }).click();
       await expect(compactDialog).toHaveCount(0);
 
@@ -538,9 +517,7 @@ for (const scheme of ["light", "dark"] as const) {
       await expect(page.getByRole("status")).toHaveText("配置已保存，已同步 2 个模型");
       await expect(page.getByRole("article", { name: "DeepSeek" })).toBeVisible();
       await settle(page);
-      await page.screenshot({
-        path: testInfo.outputPath(`t060-deepseek-preset-synced-${scheme}.png`),
-      });
+      await saveAcceptanceScreenshot(page, testInfo, `t060-deepseek-preset-synced-${scheme}.png`);
 
       // 2. 新建自定义 OpenAI Chat 并展开「高级」查看「流式用量统计」Switch。
       await page.getByRole("button", { name: "添加服务商" }).click();
@@ -556,9 +533,7 @@ for (const scheme of ["light", "dark"] as const) {
       await expect(advancedBtn).toHaveAttribute("aria-expanded", "true");
       await expect(dialog.getByRole("switch", { name: "流式用量统计" })).toBeVisible();
       await settle(page);
-      await page.screenshot({
-        path: testInfo.outputPath(`t060-custom-openai-chat-advanced-${scheme}.png`),
-      });
+      await saveAcceptanceScreenshot(page, testInfo, `t060-custom-openai-chat-advanced-${scheme}.png`);
       await dialog.getByRole("button", { name: "取消" }).click();
       await expect(dialog).toHaveCount(0);
 
@@ -573,9 +548,7 @@ for (const scheme of ["light", "dark"] as const) {
       ).toBeVisible();
       await expect(dialog.getByRole("list", { name: "模型列表" })).toContainText("glm-5.4");
       await settle(page);
-      await page.screenshot({
-        path: testInfo.outputPath(`t060-zhipu-preset-no-listing-${scheme}.png`),
-      });
+      await saveAcceptanceScreenshot(page, testInfo, `t060-zhipu-preset-no-listing-${scheme}.png`);
       await dialog.getByRole("button", { name: "取消" }).click();
       await expect(dialog).toHaveCount(0);
 
@@ -593,9 +566,7 @@ for (const scheme of ["light", "dark"] as const) {
       );
       await expect(page.getByRole("article", { name: "OpenAI" })).toBeVisible();
       await settle(page);
-      await page.screenshot({
-        path: testInfo.outputPath(`t060-auto-sync-failed-${scheme}.png`),
-      });
+      await saveAcceptanceScreenshot(page, testInfo, `t060-auto-sync-failed-${scheme}.png`);
 
       const commands = await readInvokedCommands(page);
       expect(commands.filter((cmd) => cmd === "refresh_provider_models")).toHaveLength(2);
