@@ -134,16 +134,18 @@ export function WorkspacePicker({
           (isDesktop ? "未绑定工作区（仅纯对话）" : "浏览器预览模式下工作区不可用")
         }
         disabled={disabled || saving}
-        className="h-7 max-w-[200px] gap-1.5 px-2"
+        className={`h-7 max-w-[200px] gap-1.5 rounded-sm border border-hairline bg-surface-subtle px-2 hover:border-border-strong hover:bg-fill-hover ${
+          workspaceRoot ? "text-fg" : "text-fg-secondary"
+        }`}
         onClick={handleToggle}
       >
         {workspaceRoot ? (
-          <FolderOpen size={14} strokeWidth={1.6} aria-hidden className="shrink-0" />
+          <FolderOpen size={14} strokeWidth={1.7} aria-hidden className="shrink-0 text-accent" />
         ) : (
           <Folder size={14} strokeWidth={1.6} aria-hidden className="shrink-0" />
         )}
         <span className="truncate">{triggerLabel}</span>
-        <ChevronDown size={14} strokeWidth={1.6} aria-hidden className="shrink-0" />
+        <ChevronDown size={14} strokeWidth={1.6} aria-hidden className="shrink-0 text-fg-secondary" />
       </Button>
 
       {effectiveOpen && (

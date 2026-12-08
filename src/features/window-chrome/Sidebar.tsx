@@ -1,4 +1,4 @@
-import { PanelLeft, Settings, SquarePen } from "lucide-react";
+import { PanelLeft, Settings, SquarePen, Terminal } from "lucide-react";
 
 import { cn } from "@/lib/cn";
 import { Button } from "@/lib/ui/button";
@@ -50,22 +50,40 @@ export function Sidebar({
   return (
     <nav
       aria-label="侧栏"
-      className="flex h-full w-[248px] shrink-0 flex-col border-r border-hairline bg-surface-sidebar select-none"
+      className="flex h-full w-[248px] shrink-0 flex-col bg-surface-sidebar select-none"
     >
       <div
         data-tauri-drag-region
         className={cn(
-          "flex h-11 shrink-0 items-center pr-2",
+          "flex h-11 shrink-0 items-center gap-2 pr-2",
           // macOS 原生 Overlay 交通灯占据左栏左上角，预留 72px 安全距。
-          platform === "macos" ? "pl-[72px]" : "pl-2",
+          platform === "macos" ? "pl-[72px]" : "pl-3",
         )}
       >
-        <Button size="icon-md" aria-label="收起侧栏" className="ml-auto" onClick={onCollapse}>
+        <span
+          className="pointer-events-none inline-flex min-w-0 flex-1 items-center gap-2"
+        >
+          <span
+            aria-hidden
+            className="inline-flex size-5 shrink-0 items-center justify-center rounded-xs bg-ink text-on-ink btn-primary-depth"
+          >
+            <Terminal size={12} strokeWidth={2} />
+          </span>
+          <span className="truncate text-ui font-semibold text-fg">
+            zach-agent
+          </span>
+        </span>
+        <Button size="icon-md" aria-label="收起侧栏" className="shrink-0" onClick={onCollapse}>
           <PanelLeft {...ICON} />
         </Button>
       </div>
-      <div className="px-2 pb-2">
-        <ListRow icon={<SquarePen {...ICON} />} label="新建会话" onClick={onNewSession} />
+      <div className="px-2.5 pb-2">
+        <ListRow
+          icon={<SquarePen size={15} strokeWidth={1.7} aria-hidden className="shrink-0 text-accent" />}
+          label="新建会话"
+          className="bg-surface-raised font-medium text-fg shadow-card hover:bg-fill-hover"
+          onClick={onNewSession}
+        />
       </div>
       <SessionList
         sessions={sessions}

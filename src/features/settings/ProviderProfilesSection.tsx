@@ -275,7 +275,7 @@ export function ProviderProfilesSection({
                 type="button"
                 disabled={!configReady}
                 onClick={() => openNewEditor(item.id)}
-                className="flex min-w-0 items-center gap-3 rounded-md border border-hairline bg-surface-subtle px-3.5 py-2.5 text-left transition-colors duration-140 ease-apple hover:border-border-strong hover:bg-fill-hover focus-visible:ring-2 focus-visible:ring-accent focus-visible:outline-none disabled:pointer-events-none disabled:opacity-50"
+                className="flex min-w-0 items-center gap-3 rounded-md bg-surface-raised px-3.5 py-2.5 text-left shadow-card transition-colors duration-140 ease-apple hover:bg-fill-hover focus-visible:ring-2 focus-visible:ring-accent focus-visible:outline-none disabled:pointer-events-none disabled:opacity-50"
               >
                 <ProviderIconTile preset={item.id} />
                 <span className="truncate text-ui font-medium text-fg">{item.name}</span>
@@ -285,7 +285,7 @@ export function ProviderProfilesSection({
         )}
 
         {visibleProfiles.length > 0 && (
-          <div className="space-y-2.5">
+          <div className="grid grid-cols-1 gap-3 md:grid-cols-2">
             {visibleProfiles.map((profile) => (
               <ProviderPlazaCard
                 key={profile.id}
@@ -332,7 +332,7 @@ export function ProviderProfilesSection({
                 type="button"
                 disabled={!configReady}
                 onClick={() => openNewEditor(item.id)}
-                className="flex h-10 min-w-0 items-center gap-2.5 rounded-sm border border-hairline bg-surface-subtle px-3 text-left text-fg transition-colors duration-140 ease-apple hover:border-border-strong hover:bg-fill-hover focus-visible:ring-2 focus-visible:ring-accent focus-visible:outline-none disabled:pointer-events-none disabled:opacity-50"
+                className="flex h-10 min-w-0 items-center gap-2.5 rounded-sm bg-surface-raised px-3 text-left text-fg shadow-card transition-colors duration-140 ease-apple hover:bg-fill-hover focus-visible:ring-2 focus-visible:ring-accent focus-visible:outline-none disabled:pointer-events-none disabled:opacity-50"
               >
                 <ProviderIcon preset={item.id} size={18} />
                 <span className="truncate text-ui font-medium text-fg">{item.name}</span>

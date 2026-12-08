@@ -304,11 +304,9 @@ for (const scheme of DUAL_SCHEMES) {
           boxShadow: style.boxShadow,
         };
       });
-      expect(normalStyles).toEqual({
-        borderLeftWidth: "1px",
-        borderTopWidth: "1px",
-        boxShadow: "none",
-      });
+      expect(normalStyles.borderLeftWidth).toBe("1px");
+      expect(normalStyles.borderTopWidth).toBe("1px");
+      expect(normalStyles.boxShadow).not.toBe("none");
       await settle(page);
       await saveAcceptanceScreenshot(page, testInfo, `t023-approval-normal-${scheme}.png`);
 

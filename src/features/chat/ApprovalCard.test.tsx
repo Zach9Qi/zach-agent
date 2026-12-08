@@ -35,7 +35,7 @@ describe("ApprovalCard 流内审批卡行为、焦点与高低风险约束", () 
     const card = screen.getByRole("group", { name: "请求执行终端命令" });
     expect(within(card).queryByText("普通风险")).toBeNull();
     expect(card.querySelector(".text-warning")).toBeNull();
-    expect(card.querySelector("svg.lucide-terminal")).toHaveClass("text-fg-secondary");
+    expect(card.querySelector("svg.lucide-terminal")).toHaveClass("text-accent");
     expect(within(card).getByText("终端命令需人工确认")).toBeInTheDocument();
 
     const detail = card.querySelector("pre");
@@ -82,7 +82,7 @@ describe("ApprovalCard 流内审批卡行为、焦点与高低风险约束", () 
     expect(within(card).queryByText(/未命中任何放行规则/)).toBeNull();
     expect(card.querySelector("pre")).toHaveTextContent("C:\\work\\zach-agent");
     expect(card.querySelector(".text-warning")).toBeNull();
-    expect(card.querySelector("svg.lucide-folder-open")).toHaveClass("text-fg-secondary");
+    expect(card.querySelector("svg.lucide-folder-open")).toHaveClass("text-accent");
 
     // 无 workspaceRoot 时对 "." 回退为可读描述而非孤立的点。
     rerender(
@@ -118,7 +118,7 @@ describe("ApprovalCard 流内审批卡行为、焦点与高低风险约束", () 
       />,
     );
     const writeCard = screen.getByRole("group", { name: "请求写入文件" });
-    expect(writeCard.querySelector("svg.lucide-file-pen")).toHaveClass("text-fg-secondary");
+    expect(writeCard.querySelector("svg.lucide-file-pen")).toHaveClass("text-accent");
     expect(writeCard).toHaveTextContent("src/app.ts");
     expect(writeCard.querySelector("pre")).toHaveTextContent("const a = 1;");
     expect(writeCard.querySelector("pre")).toHaveTextContent("const b = 2;");
@@ -140,7 +140,7 @@ describe("ApprovalCard 流内审批卡行为、焦点与高低风险约束", () 
       />,
     );
     const editCard = screen.getByRole("group", { name: "请求编辑文件" });
-    expect(editCard.querySelector("svg.lucide-file-pen")).toHaveClass("text-fg-secondary");
+    expect(editCard.querySelector("svg.lucide-file-pen")).toHaveClass("text-accent");
     expect(editCard).toHaveTextContent("src/app.ts");
     expect(editCard).toHaveTextContent("全部替换");
     expect(editCard.querySelector('[data-diff-line="del"]')).toHaveTextContent("- const a = 1;");
@@ -159,7 +159,7 @@ describe("ApprovalCard 流内审批卡行为、焦点与高低风险约束", () 
       />,
     );
     const readCard = screen.getByRole("group", { name: "请求读取文件" });
-    expect(readCard.querySelector("svg.lucide-file-text")).toHaveClass("text-fg-secondary");
+    expect(readCard.querySelector("svg.lucide-file-text")).toHaveClass("text-accent");
     expect(readCard.querySelector("pre")).toHaveTextContent("README.md · 第 10–29 行");
 
     rerender(
@@ -174,7 +174,7 @@ describe("ApprovalCard 流内审批卡行为、焦点与高低风险约束", () 
       />,
     );
     const genericCard = screen.getByRole("group", { name: "请求执行工具 custom_plugin_tool" });
-    expect(genericCard.querySelector("svg.lucide-wrench")).toHaveClass("text-fg-secondary");
+    expect(genericCard.querySelector("svg.lucide-wrench")).toHaveClass("text-accent");
     expect(genericCard.querySelector("pre")).toHaveTextContent('"target": "demo"');
   });
 

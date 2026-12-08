@@ -10,16 +10,17 @@ import { SETTINGS_TABS, type SettingsTabId } from "./settings-index";
 
 const NAV_ICON = { size: 16, strokeWidth: 1.6, "aria-hidden": true } as const;
 
-export function SettingsTabIcon({ tabId }: { tabId: SettingsTabId }) {
+export function SettingsTabIcon({ tabId, active = false }: { tabId: SettingsTabId; active?: boolean }) {
+  const iconProps = active ? { ...NAV_ICON, className: "shrink-0 text-accent" } : NAV_ICON;
   switch (tabId) {
     case "general":
-      return <SlidersHorizontal {...NAV_ICON} />;
+      return <SlidersHorizontal {...iconProps} />;
     case "providers":
-      return <Blocks {...NAV_ICON} />;
+      return <Blocks {...iconProps} />;
     case "security":
-      return <Shield {...NAV_ICON} />;
+      return <Shield {...iconProps} />;
     case "about":
-      return <Info {...NAV_ICON} />;
+      return <Info {...iconProps} />;
   }
 }
 
@@ -73,7 +74,7 @@ export function SettingsSidebar({
   return (
     <nav
       aria-label="设置导航"
-      className="flex h-full w-[248px] shrink-0 flex-col border-r border-hairline bg-surface-sidebar select-none"
+      className="flex h-full w-[248px] shrink-0 flex-col bg-surface-sidebar select-none"
     >
       <div
         data-tauri-drag-region
@@ -137,11 +138,11 @@ export function SettingsSidebar({
                 "flex h-[34px] w-full min-w-0 items-center gap-2 rounded-sm px-2.5 text-left text-ui transition-colors duration-140 ease-apple",
                 "focus-visible:ring-2 focus-visible:ring-accent focus-visible:outline-none",
                 selected
-                  ? "bg-fill-selected font-medium text-fg"
+                  ? "bg-surface-raised font-medium text-fg shadow-card"
                   : "text-fg-secondary hover:bg-fill-hover hover:text-fg",
               )}
             >
-              <SettingsTabIcon tabId={tab.id} />
+              <SettingsTabIcon tabId={tab.id} active={selected} />
               <span className="min-w-0 flex-1 truncate">{tab.label}</span>
             </button>
           );

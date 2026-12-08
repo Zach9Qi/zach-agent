@@ -12,7 +12,7 @@ export function SessionCacheIndicator({ messages }: { messages: readonly Pick<Ch
       data-session-cache
       data-tauri-drag-region
       title={formatCacheHitTitle(stats, { scope: "session" })}
-      className="shrink-0 text-meta text-fg-secondary tabular-nums"
+      className="mr-1.5 shrink-0 rounded-xs border border-hairline bg-surface-subtle px-2 py-0.5 text-meta text-fg-secondary tabular-nums"
     >
       {/* Tauri 拖拽属性只对 mousedown 直接目标生效，子元素须同样挂载才不阻断拖动 */}
       缓存命中{" "}

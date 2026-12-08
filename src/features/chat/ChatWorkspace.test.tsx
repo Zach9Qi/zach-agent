@@ -64,6 +64,7 @@ function renderWorkspace(overrides?: {
   recentWorkspaces?: readonly string[];
   workspaceError?: IpcError | null;
   approvals?: readonly ApprovalCardItem[];
+  onDraftChange?: (value: string) => void;
   onSend?: () => void;
   onStop?: () => void;
   onOpenSettings?: (tab?: "general" | "providers" | "security" | "about") => void;
@@ -93,7 +94,7 @@ function renderWorkspace(overrides?: {
       {...(overrides?.recentWorkspaces ? { recentWorkspaces: overrides.recentWorkspaces } : {})}
       workspaceError={overrides?.workspaceError ?? null}
       approvals={overrides?.approvals ?? []}
-      onDraftChange={vi.fn()}
+      onDraftChange={overrides?.onDraftChange ?? vi.fn()}
       onSend={overrides?.onSend ?? vi.fn()}
       onStop={overrides?.onStop ?? vi.fn()}
       onOpenSettings={overrides?.onOpenSettings ?? vi.fn()}
@@ -1489,7 +1490,7 @@ describe("ChatWorkspace 键盘交互、流式状态与安全渲染", () => {
 
     const dock = document.querySelector("[data-composer-dock]");
     expect(dock).not.toBeNull();
-    // 停靠层不设 max-w：底缝要整宽铺满，正文在 680px 阅读列两侧也不漏。
+    // 停靠层不设 max-w：底缝要整宽铺满，正文在 840px 阅读列两侧也不漏。
     expect(dock).toHaveClass("sticky", "bottom-0", "w-full");
     expect(dock?.className).not.toContain("max-w-");
 
@@ -1500,7 +1501,7 @@ describe("ChatWorkspace 键盘交互、流式状态与安全渲染", () => {
 
     // 阅读列收在停靠层内部，输入舱仍居中且左右留白由内层负责。
     const column = screen.getByLabelText("输入消息").closest("form")?.parentElement;
-    expect(column).toHaveClass("relative", "mx-auto", "w-full", "max-w-[680px]");
+    expect(column).toHaveClass("relative", "mx-auto", "w-full", "max-w-[840px]");
     expect(dock?.contains(column ?? null)).toBe(true);
 
     // 遮挡层必须整宽（inset-x-0）且排在阅读列之前：不整宽漏侧缝，排在后面则用不透明画布色盖住输入舱本身。
@@ -1511,6 +1512,25 @@ describe("ChatWorkspace 键盘交互、流式状态与安全渲染", () => {
 
     // 对话流尾部 pb-8 与遮挡层的 -top-8 必须相等：落底静止时末行正好落在渐隐区之外。
     expect(screen.getByLabelText("对话记录")).toHaveClass("pb-8");
+  });
+
+  it("就绪新会话空态采用居中启动台：展示当前模型、工作区与起手任务，点击起手卡片填入草稿并聚焦输入舱", async () => {
+    const onDraftChange = vi.fn();
+    renderWorkspace({
+      messages: [],
+      workspaceRoot: "C:\\work\\zach-agent",
+      onDraftChange,
+    });
+
+    expect(screen.getByRole("heading", { level: 1, name: "开始新对话" })).toBeInTheDocument();
+    expect(screen.getByText("zach-agent", { selector: "p span" })).toBeInTheDocument();
+    const starterBtn = screen.getByRole("button", { name: /审阅当前改动/ });
+    await userEvent.click(starterBtn);
+
+    expect(onDraftChange).toHaveBeenCalledWith(
+      "请查看当前工作区的最新改动，指出潜在边界问题或回归风险。",
+    );
+    expect(screen.getByLabelText("输入消息")).toHaveFocus();
   });
 
   it("T-043 静止态离开底部时展示单向下箭头，点击触发 onScrollToBottom", async () => {

@@ -28,7 +28,7 @@ export function SettingsPanel() {
   const [retention, setRetention] = useState("30d");
 
   return (
-    <section aria-label="设置面板" className="mx-auto max-w-[600px] space-y-6 px-6 py-8">
+    <section aria-label="设置面板" className="mx-auto max-w-[760px] space-y-6 px-6 py-8">
       <SettingsGroup title="通用">
         <SettingsRow
           label="外观"

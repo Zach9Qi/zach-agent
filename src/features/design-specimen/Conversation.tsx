@@ -10,7 +10,7 @@ import { StepTimeline } from "./StepTimeline";
 function UserMessage({ children }: { children: ReactNode }) {
   return (
     <div className="flex justify-end">
-      <p className="max-w-[78%] rounded-lg bg-surface-subtle px-4 py-2.5 text-body text-fg">{children}</p>
+      <p className="max-w-[78%] rounded-lg border border-accent-border bg-accent-tint px-4 py-2.5 text-body text-fg">{children}</p>
     </div>
   );
 }
@@ -34,7 +34,7 @@ const CODE = `fn load_plugin(path: &Path) -> Result<Plugin> {
 // 段落刻意放一长段中文和一长段英文，用来实测 680px 阅读列的行长。
 export function Conversation() {
   return (
-    <div className="mx-auto flex w-full max-w-[680px] flex-col gap-7 px-6 pt-6 pb-8">
+    <div className="mx-auto flex w-full max-w-[840px] flex-col gap-7 px-6 pt-6 pb-8">
       <UserMessage>agent-core 的插件加载在 Windows 上偶发失败，帮我查一下原因并修复。</UserMessage>
 
       <article className="space-y-3 text-body text-fg">

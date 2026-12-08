@@ -349,14 +349,29 @@ export function ModelSwitcher({
         aria-expanded={open}
         aria-controls={open ? dialogId : undefined}
         aria-haspopup="dialog"
-        className="-ml-1.5 h-7 gap-1.5 px-2 tabular-nums"
+        className="h-7 gap-1.5 rounded-sm border border-hairline bg-surface-subtle px-2 text-fg tabular-nums hover:border-border-strong hover:bg-fill-hover"
         onClick={() => (open ? closePopover() : openPopover())}
       >
         {activeProfile && (
-          <ProviderIcon preset={activeProfile.preset} size={14} className="text-fg-secondary" />
+          <ProviderIcon preset={activeProfile.preset} size={14} className="shrink-0 text-fg-secondary" />
         )}
-        <span className="max-w-[240px] truncate">{triggerLabel}</span>
-        <ChevronDown size={14} strokeWidth={1.6} aria-hidden />
+        <span className="max-w-[200px] truncate">
+          {!isDesktop
+            ? "模型（预览）"
+            : runtimeLoading && !runtimeStatus
+              ? "读取模型..."
+              : activeModel
+                ? activeModel
+                : activeProfile
+                  ? `${activeProfile.name}（无模型）`
+                  : "未配置模型"}
+        </span>
+        {isDesktop && activeModel && displayedEffort && (
+          <span className="shrink-0 rounded-xs bg-accent-soft px-1 text-meta font-medium text-accent">
+            {REASONING_EFFORT_LABELS[displayedEffort]}
+          </span>
+        )}
+        <ChevronDown size={14} strokeWidth={1.6} aria-hidden className="shrink-0 text-fg-secondary" />
       </Button>
 
       {open && (

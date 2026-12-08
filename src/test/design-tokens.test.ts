@@ -170,8 +170,15 @@ function contrast(a: Rgba, b: Rgba): number {
 // 与 docs/design/tokens.md 2.1 节逐行对应。bg 是自下而上的叠层，第一个必须是不透明表面。
 const SURFACES = ["surface-canvas", "surface-sidebar", "surface-subtle", "surface-raised"];
 const PAIRS: { fg: string[]; bg: string[][]; min: number }[] = [
-  { fg: ["fg", "fg-secondary", "accent", "danger"], bg: SURFACES.map((s) => [s]), min: 4.5 },
-  { fg: ["fg", "fg-secondary"], bg: [["control-track"], ["control-active"]], min: 4.5 },
+  { fg: ["fg", "fg-secondary", "accent", "danger", "success"], bg: SURFACES.map((s) => [s]), min: 4.5 },
+  { fg: ["fg", "fg-secondary"], bg: [["control-track"], ["control-active"], ["accent-tint"]], min: 4.5 },
+  {
+    fg: ["accent"],
+    bg: [["surface-canvas", "accent-soft"], ["surface-raised", "accent-soft"], ["accent-tint"]],
+    min: 4.5,
+  },
+  { fg: ["success"], bg: [["surface-subtle", "success-soft"]], min: 4.5 },
+  { fg: ["danger"], bg: [["surface-subtle", "danger-soft"]], min: 4.5 },
   {
     fg: ["fg-secondary"],
     bg: [
@@ -310,12 +317,12 @@ describe("T-006 填充层可分辨度", () => {
     expect([...fillStepIssues(blocks.light, "亮色"), ...fillStepIssues(blocks.darkAttr, "暗色")]).toEqual([]);
   });
 
-  it("亮色悬停改回校准前的 0.045 会被发现", () => {
+  it("亮色悬停向选中靠拢到 0.055 时会被发现", () => {
     const light = new Map(blocks.light);
-    light.set("--fill-hover", "rgb(0 0 0 / 0.045)");
-    expect(fillStepIssues(light, "亮色")).toEqual([
-      "亮色 surface-sidebar+fill-hover 与 surface-sidebar+fill-selected 只差 4.9/255",
-    ]);
+    light.set("--fill-hover", "rgb(15 23 42 / 0.055)");
+    const issues = fillStepIssues(light, "亮色");
+    expect(issues).toHaveLength(1);
+    expect(issues[0]).toMatch(/^亮色 surface-sidebar\+fill-hover 与 surface-sidebar\+fill-selected 只差 \d+\.\d\/255$/);
   });
 });
 
@@ -414,15 +421,19 @@ describe("T-062 局部主题预览作用域", () => {
   });
 });
 
-describe("物理控件凹凸质感工具类", () => {
+describe("物理控件凹凸质感与主动作/呼吸点深度工具类", () => {
   const css = stripComments(CSS);
   const blocks = parseBlocks(CSS);
 
-  it("亮/暗主题均定义控件凹槽与滑块立体深度变量，并由语义 @utility 绑定", () => {
+  it("亮/暗主题均定义控件凹槽、滑块深度、主动作高光与呼吸点光晕变量，并由语义 @utility 绑定", () => {
     expect(blocks.light.has("--control-track-depth")).toBe(true);
     expect(blocks.light.has("--control-thumb-depth")).toBe(true);
+    expect(blocks.light.has("--btn-primary-highlight")).toBe(true);
+    expect(blocks.light.has("--dot-accent-ring")).toBe(true);
     expect(blockBody(css, "@utility control-track-inset")).toContain("var(--control-track-depth)");
     expect(blockBody(css, "@utility control-thumb-raised")).toContain("var(--control-thumb-depth)");
+    expect(blockBody(css, "@utility btn-primary-depth")).toContain("var(--btn-primary-highlight)");
+    expect(blockBody(css, "@utility dot-accent-halo")).toContain("var(--dot-accent-ring)");
   });
 });
 

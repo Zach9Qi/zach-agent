@@ -1,3 +1,4 @@
+import { FolderOpen } from "lucide-react";
 import { lazy, Suspense, useEffect, useRef, useState } from "react";
 
 import { AppInfoPanel } from "@/features/app-info/AppInfoPanel";
@@ -7,6 +8,7 @@ import { SettingsView } from "@/features/settings/SettingsView";
 import { Sidebar } from "@/features/window-chrome/Sidebar";
 import { TitleBar } from "@/features/window-chrome/TitleBar";
 import { useWindowMaximized } from "@/features/window-chrome/use-window-maximized";
+import { cn } from "@/lib/cn";
 import {
   applyThemePreference,
   readThemePreference,
@@ -38,6 +40,13 @@ const DesignSpecimen = import.meta.env.DEV
 
 function specimenRequested(): boolean {
   return new URLSearchParams(window.location.search).get("specimen") === "1";
+}
+
+function workspaceBasename(path: string): string {
+  const normalized = path.replace(/[\\/]+$/, "");
+  if (normalized.length === 0) return path;
+  const parts = normalized.split(/[\\/]/);
+  return parts[parts.length - 1] || path;
 }
 
 function WorkbenchShell() {
@@ -154,12 +163,13 @@ function WorkbenchShell() {
 
   if (view === "settings") {
     return (
-      <div className="h-screen overflow-hidden bg-surface-canvas text-fg">
+      <div className="h-screen overflow-hidden bg-surface-sidebar text-fg">
         <SettingsView
           theme={theme}
           onThemeChange={handleThemeChange}
           isDesktop={isDesktop}
           platform={runtime.effectivePlatform}
+          isMaximized={windowMaximized.isMaximized}
           activeTab={settingsTab}
           onTabChange={setSettingsTab}
           onBack={() => setView("chat")}
@@ -193,8 +203,19 @@ function WorkbenchShell() {
     );
   }
 
+  const workspaceBadge = workspace.currentWorkspaceRoot ? (
+    <span
+      data-titlebar-workspace
+      title={workspace.currentWorkspaceRoot}
+      className="pointer-events-none hidden max-w-[180px] shrink-0 items-center gap-1 rounded-xs bg-accent-soft px-1.5 py-0.5 font-mono text-meta text-accent sm:inline-flex"
+    >
+      <FolderOpen size={11} strokeWidth={1.8} aria-hidden className="shrink-0" />
+      <span className="truncate">{workspaceBasename(workspace.currentWorkspaceRoot)}</span>
+    </span>
+  ) : undefined;
+
   return (
-    <div className="flex h-screen overflow-hidden bg-surface-canvas text-fg">
+    <div className="flex h-screen overflow-hidden bg-surface-sidebar text-fg">
       {!sidebarCollapsed && (
         <Sidebar
           platform={runtime.effectivePlatform}
@@ -214,52 +235,70 @@ function WorkbenchShell() {
         />
       )}
       <div
-        ref={chatScrollRef}
-        className="relative flex min-w-0 flex-1 flex-col overflow-y-auto bg-surface-canvas"
+        className={cn(
+          "flex min-w-0 flex-1 flex-col",
+          windowMaximized.isMaximized ? "p-0" : sidebarCollapsed ? "p-1.5" : "py-1.5 pr-1.5 pl-0",
+        )}
       >
-        <TitleBar
-          title={chatSessions.sessionTitle}
-          platform={runtime.effectivePlatform}
-          isDesktop={isDesktop}
-          isMaximized={windowMaximized.isMaximized}
-          onToggleMaximize={windowMaximized.toggleMaximize}
-          sidebarCollapsed={sidebarCollapsed}
-          onExpandSidebar={() => setSidebarCollapsed(false)}
-          trailing={<SessionCacheIndicator messages={chatSessions.currentMessages} />}
-        />
-        <main ref={chatContentRef} className="flex flex-1 flex-col">
-          <ChatWorkspace
-            sessionKey={sessionKey}
-            isDesktop={isDesktop}
-            runtimeStatus={runtime.runtimeStatus}
-            runtimeLoading={runtime.runtimeLoading}
-            runtimeError={runtime.runtimeError}
-            sessionLoading={chatSessions.isCurrentSessionLoading}
-            messages={chatSessions.currentMessages}
-            draft={chatSessions.currentDraft}
-            isStreaming={runner.currentIsStreaming}
-            chatError={chatSessions.currentChatError}
-            workspaceRoot={workspace.currentWorkspaceRoot}
-            recentWorkspaces={workspace.recentWorkspaces}
-            workspaceSaving={workspace.workspaceSaving}
-            workspaceError={workspace.workspaceError}
-            approvals={approvals.getSessionApprovals(chatSessions.activeSessionId)}
-            onDraftChange={chatSessions.handleDraftChange}
-            onSend={runner.handleSend}
-            onStop={runner.handleStop}
-            onOpenSettings={openSettings}
-            onSelectActiveModel={runtime.handleSelectActiveModel}
-            onSetReasoningEffort={runtime.handleSetReasoningEffort}
-            onSetModelFavorite={runtime.handleSetModelFavorite}
-            onPickWorkspace={workspace.handlePickWorkspace}
-            onSelectWorkspace={workspace.handleSelectWorkspace}
-            onClearWorkspace={workspace.handleClearWorkspace}
-            onClearWorkspaceError={workspace.clearWorkspaceError}
-            onResolveApproval={approvals.handleResolveApproval}
-            showScrollToBottom={!isChatAtBottom}
-            onScrollToBottom={pinChatToBottom}
-          />
-        </main>
+        <div
+          data-canvas-sheet
+          className={cn(
+            "flex min-h-0 min-w-0 flex-1 flex-col overflow-hidden bg-surface-canvas",
+            windowMaximized.isMaximized
+              ? cn("rounded-none", !sidebarCollapsed && "border-l border-hairline")
+              : "rounded-md shadow-sheet",
+          )}
+        >
+          <div
+            ref={chatScrollRef}
+            className="relative flex min-h-0 min-w-0 flex-1 flex-col overflow-y-auto bg-surface-canvas"
+          >
+            <TitleBar
+              title={chatSessions.sessionTitle}
+              platform={runtime.effectivePlatform}
+              isDesktop={isDesktop}
+              isMaximized={windowMaximized.isMaximized}
+              onToggleMaximize={windowMaximized.toggleMaximize}
+              sidebarCollapsed={sidebarCollapsed}
+              onExpandSidebar={() => setSidebarCollapsed(false)}
+              badge={workspaceBadge}
+              trailing={<SessionCacheIndicator messages={chatSessions.currentMessages} />}
+            />
+            <main ref={chatContentRef} className="flex flex-1 flex-col">
+              <ChatWorkspace
+                sessionKey={sessionKey}
+                isDesktop={isDesktop}
+                runtimeStatus={runtime.runtimeStatus}
+                runtimeLoading={runtime.runtimeLoading}
+                runtimeError={runtime.runtimeError}
+                sessionLoading={chatSessions.isCurrentSessionLoading}
+                messages={chatSessions.currentMessages}
+                draft={chatSessions.currentDraft}
+                isStreaming={runner.currentIsStreaming}
+                chatError={chatSessions.currentChatError}
+                workspaceRoot={workspace.currentWorkspaceRoot}
+                recentWorkspaces={workspace.recentWorkspaces}
+                workspaceSaving={workspace.workspaceSaving}
+                workspaceError={workspace.workspaceError}
+                approvals={approvals.getSessionApprovals(chatSessions.activeSessionId)}
+                onDraftChange={chatSessions.handleDraftChange}
+                onSend={runner.handleSend}
+                onStop={runner.handleStop}
+                onOpenSettings={openSettings}
+                onSelectActiveModel={runtime.handleSelectActiveModel}
+                onSetReasoningEffort={runtime.handleSetReasoningEffort}
+                onSetModelFavorite={runtime.handleSetModelFavorite}
+                onPickWorkspace={workspace.handlePickWorkspace}
+                onSelectWorkspace={workspace.handleSelectWorkspace}
+                onClearWorkspace={workspace.handleClearWorkspace}
+                onClearWorkspaceError={workspace.clearWorkspaceError}
+                onResolveApproval={approvals.handleResolveApproval}
+                showScrollToBottom={!isChatAtBottom}
+                onScrollToBottom={pinChatToBottom}
+              />
+            </main>
+          </div>
+        </div>
       </div>
     </div>
   );

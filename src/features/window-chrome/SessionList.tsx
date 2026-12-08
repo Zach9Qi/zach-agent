@@ -255,7 +255,7 @@ export function SessionList({
                       className={cn(
                         "group relative flex h-[34px] w-full min-w-0 items-center rounded-sm transition-colors duration-140 ease-apple",
                         isSelected
-                          ? "bg-fill-selected font-medium text-fg"
+                          ? "bg-surface-raised font-medium text-fg shadow-card"
                           : "text-fg-secondary hover:bg-fill-hover hover:text-fg",
                       )}
                     >
@@ -276,7 +276,7 @@ export function SessionList({
                         {isRunning && (
                           <span
                             aria-label="正在生成"
-                            className="size-1.5 shrink-0 rounded-full bg-fg-secondary animate-breathe"
+                            className="size-1.5 shrink-0 rounded-full bg-accent dot-accent-halo animate-breathe"
                           />
                         )}
                       </button>

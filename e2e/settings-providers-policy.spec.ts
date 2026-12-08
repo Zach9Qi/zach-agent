@@ -332,8 +332,8 @@ for (const scheme of ["light", "dark"] as const) {
         };
       });
       expect(previewBgs).toEqual({
-        light: "rgb(255, 255, 255)",
-        dark: "rgb(28, 28, 30)",
+        light: "rgb(250, 251, 253)",
+        dark: "rgb(22, 25, 32)",
       });
 
       const unlimitedSwitch = page.getByRole("switch", { name: "不限" });
@@ -634,7 +634,7 @@ for (const scheme of ["light", "dark"] as const) {
       // T-066：每个厂商标识渲染单一内联 24x24 官方 logo；单色标识（OpenAI、OpenRouter、Moonshot）通过 currentColor
       // 自动跟随主题前景色，Anthropic 使用 Claude 官方橙色。已配置的 Anthropic 不进快速添加网格，图标在它的配置卡上。
       const quickAdd = page.getByRole("heading", { level: 2, name: "快速添加" }).locator("xpath=following-sibling::div[1]");
-      const expectedFg = scheme === "light" ? "rgb(29, 29, 31)" : "rgb(245, 245, 247)";
+      const expectedFg = scheme === "light" ? "rgb(24, 26, 31)" : "rgb(241, 243, 247)";
       const logoScopes = [
         ["anthropic", page.getByRole("article", { name: "Anthropic 默认" })],
         ...(["openai", "deepseek", "openrouter", "moonshot", "zhipu", "dashscope", "custom"] as const).map(
@@ -656,7 +656,7 @@ for (const scheme of ["light", "dark"] as const) {
 
       // 强制主题与系统配色相反时，单色品牌标识的 currentColor 立即跟随强制主题切换。
       const forced = scheme === "light" ? "dark" : "light";
-      const forcedFg = forced === "light" ? "rgb(29, 29, 31)" : "rgb(245, 245, 247)";
+      const forcedFg = forced === "light" ? "rgb(24, 26, 31)" : "rgb(241, 243, 247)";
       await page.evaluate((theme) => {
         document.documentElement.dataset.theme = theme;
       }, forced);

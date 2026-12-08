@@ -88,11 +88,11 @@ describe("ProviderIcon 厂商标识原语", () => {
     expect(svg?.outerHTML ?? "").not.toMatch(HARDCODED_COLOR);
   });
 
-  it("ProviderIconTile 渲染抬升语义表面容器并支持 sm/md 尺寸", () => {
+  it("ProviderIconTile 渲染内凹语义表面容器并支持 sm/md 尺寸", () => {
     const { container, rerender } = render(<ProviderIconTile preset="openai" />);
     const tile = container.firstElementChild;
     expect(tile).toHaveAttribute("aria-hidden", "true");
-    expect(tile).toHaveClass("size-9", "bg-surface-raised", "border-hairline");
+    expect(tile).toHaveClass("size-9", "bg-surface-subtle", "border-hairline");
     expect(tile?.querySelector('svg[data-provider-icon="openai"]')).toHaveAttribute("width", "20");
 
     rerender(<ProviderIconTile preset="dashscope" size="sm" />);

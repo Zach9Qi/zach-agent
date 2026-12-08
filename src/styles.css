@@ -41,7 +41,11 @@
   --color-border-strong: var(--border-strong);
   --color-accent: var(--accent);
   --color-accent-soft: var(--accent-soft);
+  --color-accent-tint: var(--accent-tint);
+  --color-accent-border: var(--accent-border);
   --color-on-accent: var(--on-accent);
+  --color-success: var(--success);
+  --color-success-soft: var(--success-soft);
   --color-warning: var(--warning);
   --color-warning-soft: var(--warning-soft);
   --color-danger: var(--danger);
@@ -83,6 +87,8 @@
   --radius-md: 12px;
   --radius-lg: 16px;
 
+  --shadow-sheet: var(--elevation-sheet);
+  --shadow-card: var(--elevation-card);
   --shadow-composer: var(--elevation-composer);
   --shadow-popover: var(--elevation-popover);
 
@@ -101,43 +107,51 @@
   }
 }
 
-/* 亮色：默认状态，同时承担 data-theme="light" 强制亮色。 */
+/* 亮色：默认状态，同时承担 data-theme="light" 强制亮色。温润冷石板三阶表面 + 青瓷松石克制点缀。 */
 :root {
   color-scheme: light dark;
-  --surface-canvas: #FFFFFF;
-  --surface-sidebar: #F5F5F7;
-  --surface-subtle: #F7F7F8;
+  --surface-canvas: #FAFBFD;
+  --surface-sidebar: #EEF1F5;
+  --surface-subtle: #F2F4F8;
   --surface-raised: #FFFFFF;
-  --surface-glass: rgb(255 255 255 / 0.84);
-  --surface-scrim: rgb(0 0 0 / 0.24);
-  --fill-hover: rgb(0 0 0 / 0.035);
-  --fill-active: rgb(0 0 0 / 0.08);
-  --fill-selected: rgb(0 0 0 / 0.065);
-  --control-track: #EBEBEF;
+  --surface-glass: rgb(250 251 253 / 0.86);
+  --surface-scrim: rgb(15 23 42 / 0.24);
+  --fill-hover: rgb(15 23 42 / 0.04);
+  --fill-active: rgb(15 23 42 / 0.10);
+  --fill-selected: rgb(15 23 42 / 0.075);
+  --control-track: #E6EAF0;
   --control-active: #FFFFFF;
   --control-knob: #FFFFFF;
-  --control-track-depth: inset 0 1px 1.5px rgb(0 0 0 / 0.06);
-  --control-thumb-depth: 0 1px 2px rgb(0 0 0 / 0.12), 0 0.5px 1px rgb(0 0 0 / 0.08);
-  --fg: #1D1D1F;
-  --fg-secondary: #66666B;
-  --fg-tertiary: #86868B;
-  --ink: #1D1D1F;
-  --ink-hover: #323236;
+  --control-track-depth: inset 0 1px 1.5px rgb(15 23 42 / 0.07);
+  --control-thumb-depth: 0 1px 2px rgb(15 23 42 / 0.12), 0 0.5px 1px rgb(15 23 42 / 0.08);
+  --btn-primary-highlight: inset 0 1px 0 rgb(255 255 255 / 0.22), 0 1px 2px rgb(15 23 42 / 0.14);
+  --dot-accent-ring: 0 0 0 3px rgb(15 118 110 / 0.20);
+  --fg: #181A1F;
+  --fg-secondary: #565E6C;
+  --fg-tertiary: #848C9B;
+  --ink: #0F766E;
+  --ink-hover: #115E59;
   --on-ink: #FFFFFF;
-  --hairline: rgb(0 0 0 / 0.065);
-  --border-strong: rgb(0 0 0 / 0.12);
-  --scrollbar-thumb: rgb(0 0 0 / 0.24);
-  --scrollbar-thumb-hover: rgb(0 0 0 / 0.42);
-  --accent: #0066CC;
-  --accent-soft: rgb(0 102 204 / 0.12);
+  --hairline: rgb(15 23 42 / 0.075);
+  --border-strong: rgb(15 23 42 / 0.13);
+  --scrollbar-thumb: rgb(15 23 42 / 0.22);
+  --scrollbar-thumb-hover: rgb(15 23 42 / 0.40);
+  --accent: #0F766E;
+  --accent-soft: rgb(15 118 110 / 0.10);
+  --accent-tint: #EDF7F5;
+  --accent-border: rgb(15 118 110 / 0.18);
   --on-accent: #FFFFFF;
+  --success: #136F32;
+  --success-soft: rgb(19 111 50 / 0.09);
   --warning: #9A4B00;
   --warning-soft: rgb(180 95 0 / 0.08);
-  --danger: #D70015;
-  --danger-soft: rgb(215 0 21 / 0.08);
+  --danger: #C4121F;
+  --danger-soft: rgb(196 18 31 / 0.08);
   --on-danger: #FFFFFF;
-  --elevation-composer: 0 2px 10px rgb(0 0 0 / 0.05), 0 0 0 1px rgb(0 0 0 / 0.06);
-  --elevation-popover: 0 8px 28px rgb(0 0 0 / 0.10), 0 0 0 1px rgb(0 0 0 / 0.07);
+  --elevation-sheet: 0 1px 3px rgb(15 23 42 / 0.05), 0 0 0 1px rgb(15 23 42 / 0.07);
+  --elevation-card: 0 2px 6px -1px rgb(15 23 42 / 0.06), 0 1px 2px rgb(15 23 42 / 0.04), 0 0 0 1px rgb(15 23 42 / 0.08);
+  --elevation-composer: 0 8px 24px -6px rgb(15 23 42 / 0.09), 0 2px 6px -1px rgb(15 23 42 / 0.05), 0 0 0 1px rgb(15 23 42 / 0.09);
+  --elevation-popover: 0 10px 30px -4px rgb(15 23 42 / 0.12), 0 0 0 1px rgb(15 23 42 / 0.08);
 }
 
 :root[data-theme="light"] {
@@ -147,79 +161,95 @@
 /* 暗色出现两份：跟随系统（强制亮色时不生效）与强制暗色。两份必须逐项相同，由测试断言。 */
 @media (prefers-color-scheme: dark) {
   :root:not([data-theme="light"]) {
-    --surface-canvas: #1C1C1E;
-    --surface-sidebar: #141416;
-    --surface-subtle: #232326;
-    --surface-raised: #2A2A2D;
-    --surface-glass: rgb(28 28 30 / 0.82);
-    --surface-scrim: rgb(0 0 0 / 0.52);
-    --fill-hover: rgb(255 255 255 / 0.07);
-    --fill-active: rgb(255 255 255 / 0.12);
-    --fill-selected: rgb(255 255 255 / 0.10);
-    --control-track: #161618;
-    --control-active: #303035;
-    --control-knob: #F5F5F7;
-    --control-track-depth: inset 0 1px 2px rgb(0 0 0 / 0.42);
+    --surface-canvas: #161920;
+    --surface-sidebar: #101216;
+    --surface-subtle: #1D212B;
+    --surface-raised: #232834;
+    --surface-glass: rgb(22 25 32 / 0.84);
+    --surface-scrim: rgb(0 0 0 / 0.56);
+    --fill-hover: rgb(255 255 255 / 0.055);
+    --fill-active: rgb(255 255 255 / 0.13);
+    --fill-selected: rgb(255 255 255 / 0.095);
+    --control-track: #13161C;
+    --control-active: #2A303E;
+    --control-knob: #F1F3F7;
+    --control-track-depth: inset 0 1px 2px rgb(0 0 0 / 0.44);
     --control-thumb-depth: 0 1px 2px rgb(0 0 0 / 0.45), inset 0 0.5px 0 rgb(255 255 255 / 0.10);
-    --fg: #F5F5F7;
-    --fg-secondary: #98989D;
-    --fg-tertiary: #6E6E73;
-    --ink: #F5F5F7;
-    --ink-hover: #E5E5EA;
-    --on-ink: #141416;
+    --btn-primary-highlight: inset 0 1px 0 rgb(255 255 255 / 0.24), 0 1px 2px rgb(0 0 0 / 0.35);
+    --dot-accent-ring: 0 0 0 3px rgb(45 212 191 / 0.24);
+    --fg: #F1F3F7;
+    --fg-secondary: #9CA4B4;
+    --fg-tertiary: #677082;
+    --ink: #22B8A6;
+    --ink-hover: #2CCBB8;
+    --on-ink: #051B19;
     --hairline: rgb(255 255 255 / 0.075);
     --border-strong: rgb(255 255 255 / 0.13);
     --scrollbar-thumb: rgb(255 255 255 / 0.24);
-    --scrollbar-thumb-hover: rgb(255 255 255 / 0.40);
-    --accent: #409CFF;
-    --accent-soft: rgb(64 156 255 / 0.18);
-    --on-accent: #0A1929;
-    --warning: #FFB340;
-    --warning-soft: rgb(255 179 64 / 0.12);
+    --scrollbar-thumb-hover: rgb(255 255 255 / 0.42);
+    --accent: #2DD4BF;
+    --accent-soft: rgb(45 212 191 / 0.14);
+    --accent-tint: #142729;
+    --accent-border: rgb(45 212 191 / 0.24);
+    --on-accent: #051B19;
+    --success: #4ADE80;
+    --success-soft: rgb(74 222 128 / 0.12);
+    --warning: #FBBF24;
+    --warning-soft: rgb(251 191 36 / 0.12);
     --danger: #FF6961;
     --danger-soft: rgb(255 105 97 / 0.14);
-    --on-danger: #1C1C1E;
-    --elevation-composer: 0 4px 16px rgb(0 0 0 / 0.32), 0 0 0 1px rgb(255 255 255 / 0.10);
-    --elevation-popover: 0 12px 32px rgb(0 0 0 / 0.48), 0 0 0 1px rgb(255 255 255 / 0.12);
+    --on-danger: #161920;
+    --elevation-sheet: 0 2px 8px rgb(0 0 0 / 0.40), 0 0 0 1px rgb(255 255 255 / 0.075);
+    --elevation-card: 0 4px 12px rgb(0 0 0 / 0.32), 0 0 0 1px rgb(255 255 255 / 0.09), inset 0 1px 0 rgb(255 255 255 / 0.05);
+    --elevation-composer: 0 12px 30px -6px rgb(0 0 0 / 0.55), 0 0 0 1px rgb(255 255 255 / 0.11), inset 0 1px 0 rgb(255 255 255 / 0.07);
+    --elevation-popover: 0 14px 36px rgb(0 0 0 / 0.56), 0 0 0 1px rgb(255 255 255 / 0.12);
   }
 }
 
 :root[data-theme="dark"] {
   color-scheme: dark;
-  --surface-canvas: #1C1C1E;
-  --surface-sidebar: #141416;
-  --surface-subtle: #232326;
-  --surface-raised: #2A2A2D;
-  --surface-glass: rgb(28 28 30 / 0.82);
-  --surface-scrim: rgb(0 0 0 / 0.52);
-  --fill-hover: rgb(255 255 255 / 0.07);
-  --fill-active: rgb(255 255 255 / 0.12);
-  --fill-selected: rgb(255 255 255 / 0.10);
-  --control-track: #161618;
-  --control-active: #303035;
-  --control-knob: #F5F5F7;
-  --control-track-depth: inset 0 1px 2px rgb(0 0 0 / 0.42);
+  --surface-canvas: #161920;
+  --surface-sidebar: #101216;
+  --surface-subtle: #1D212B;
+  --surface-raised: #232834;
+  --surface-glass: rgb(22 25 32 / 0.84);
+  --surface-scrim: rgb(0 0 0 / 0.56);
+  --fill-hover: rgb(255 255 255 / 0.055);
+  --fill-active: rgb(255 255 255 / 0.13);
+  --fill-selected: rgb(255 255 255 / 0.095);
+  --control-track: #13161C;
+  --control-active: #2A303E;
+  --control-knob: #F1F3F7;
+  --control-track-depth: inset 0 1px 2px rgb(0 0 0 / 0.44);
   --control-thumb-depth: 0 1px 2px rgb(0 0 0 / 0.45), inset 0 0.5px 0 rgb(255 255 255 / 0.10);
-  --fg: #F5F5F7;
-  --fg-secondary: #98989D;
-  --fg-tertiary: #6E6E73;
-  --ink: #F5F5F7;
-  --ink-hover: #E5E5EA;
-  --on-ink: #141416;
+  --btn-primary-highlight: inset 0 1px 0 rgb(255 255 255 / 0.24), 0 1px 2px rgb(0 0 0 / 0.35);
+  --dot-accent-ring: 0 0 0 3px rgb(45 212 191 / 0.24);
+  --fg: #F1F3F7;
+  --fg-secondary: #9CA4B4;
+  --fg-tertiary: #677082;
+  --ink: #22B8A6;
+  --ink-hover: #2CCBB8;
+  --on-ink: #051B19;
   --hairline: rgb(255 255 255 / 0.075);
   --border-strong: rgb(255 255 255 / 0.13);
   --scrollbar-thumb: rgb(255 255 255 / 0.24);
-  --scrollbar-thumb-hover: rgb(255 255 255 / 0.40);
-  --accent: #409CFF;
-  --accent-soft: rgb(64 156 255 / 0.18);
-  --on-accent: #0A1929;
-  --warning: #FFB340;
-  --warning-soft: rgb(255 179 64 / 0.12);
+  --scrollbar-thumb-hover: rgb(255 255 255 / 0.42);
+  --accent: #2DD4BF;
+  --accent-soft: rgb(45 212 191 / 0.14);
+  --accent-tint: #142729;
+  --accent-border: rgb(45 212 191 / 0.24);
+  --on-accent: #051B19;
+  --success: #4ADE80;
+  --success-soft: rgb(74 222 128 / 0.12);
+  --warning: #FBBF24;
+  --warning-soft: rgb(251 191 36 / 0.12);
   --danger: #FF6961;
   --danger-soft: rgb(255 105 97 / 0.14);
-  --on-danger: #1C1C1E;
-  --elevation-composer: 0 4px 16px rgb(0 0 0 / 0.32), 0 0 0 1px rgb(255 255 255 / 0.10);
-  --elevation-popover: 0 12px 32px rgb(0 0 0 / 0.48), 0 0 0 1px rgb(255 255 255 / 0.12);
+  --on-danger: #161920;
+  --elevation-sheet: 0 2px 8px rgb(0 0 0 / 0.40), 0 0 0 1px rgb(255 255 255 / 0.075);
+  --elevation-card: 0 4px 12px rgb(0 0 0 / 0.32), 0 0 0 1px rgb(255 255 255 / 0.09), inset 0 1px 0 rgb(255 255 255 / 0.05);
+  --elevation-composer: 0 12px 30px -6px rgb(0 0 0 / 0.55), 0 0 0 1px rgb(255 255 255 / 0.11), inset 0 1px 0 rgb(255 255 255 / 0.07);
+  --elevation-popover: 0 14px 36px rgb(0 0 0 / 0.56), 0 0 0 1px rgb(255 255 255 / 0.12);
 }
 
 /* 局部主题预览作用域（仅用于设置页外观缩略图），变量值由 src/test/design-tokens.test.ts 锁定与全局亮/暗块一致。
@@ -234,32 +264,41 @@
   --color-fg-secondary: var(--fg-secondary);
   --color-fg-tertiary: var(--fg-tertiary);
   --color-ink: var(--ink);
+  --color-accent: var(--accent);
+  --color-accent-tint: var(--accent-tint);
+  --color-accent-border: var(--accent-border);
   --color-hairline: var(--hairline);
 }
 
 [data-theme-preview="light"] {
-  --surface-canvas: #FFFFFF;
-  --surface-sidebar: #F5F5F7;
-  --surface-subtle: #F7F7F8;
+  --surface-canvas: #FAFBFD;
+  --surface-sidebar: #EEF1F5;
+  --surface-subtle: #F2F4F8;
   --surface-raised: #FFFFFF;
-  --fill-selected: rgb(0 0 0 / 0.065);
-  --fg: #1D1D1F;
-  --fg-secondary: #66666B;
-  --fg-tertiary: #86868B;
-  --ink: #1D1D1F;
-  --hairline: rgb(0 0 0 / 0.065);
+  --fill-selected: rgb(15 23 42 / 0.075);
+  --fg: #181A1F;
+  --fg-secondary: #565E6C;
+  --fg-tertiary: #848C9B;
+  --ink: #0F766E;
+  --accent: #0F766E;
+  --accent-tint: #EDF7F5;
+  --accent-border: rgb(15 118 110 / 0.18);
+  --hairline: rgb(15 23 42 / 0.075);
 }
 
 [data-theme-preview="dark"] {
-  --surface-canvas: #1C1C1E;
-  --surface-sidebar: #141416;
-  --surface-subtle: #232326;
-  --surface-raised: #2A2A2D;
-  --fill-selected: rgb(255 255 255 / 0.10);
-  --fg: #F5F5F7;
-  --fg-secondary: #98989D;
-  --fg-tertiary: #6E6E73;
-  --ink: #F5F5F7;
+  --surface-canvas: #161920;
+  --surface-sidebar: #101216;
+  --surface-subtle: #1D212B;
+  --surface-raised: #232834;
+  --fill-selected: rgb(255 255 255 / 0.095);
+  --fg: #F1F3F7;
+  --fg-secondary: #9CA4B4;
+  --fg-tertiary: #677082;
+  --ink: #22B8A6;
+  --accent: #2DD4BF;
+  --accent-tint: #142729;
+  --accent-border: rgb(45 212 191 / 0.24);
   --hairline: rgb(255 255 255 / 0.075);
 }
 
@@ -301,6 +340,22 @@
     var(--tw-ring-offset-shadow),
     var(--tw-ring-shadow),
     var(--tw-shadow);
+}
+
+/* 实心主动作按钮顶边微光学高光，走 --tw-shadow 管道避免覆盖焦点环。 */
+@utility btn-primary-depth {
+  --tw-shadow: var(--btn-primary-highlight);
+  box-shadow:
+    var(--tw-inset-shadow),
+    var(--tw-inset-ring-shadow),
+    var(--tw-ring-offset-shadow),
+    var(--tw-ring-shadow),
+    var(--tw-shadow);
+}
+
+/* 运行态呼吸点的轻松石外晕，仅用于 6px 活跃运行指示点。 */
+@utility dot-accent-halo {
+  box-shadow: var(--dot-accent-ring);
 }
 
 /* 不放进 @layer：未分层规则优先于 Tailwind 工具类层，animate-breathe 才能被停掉。 */

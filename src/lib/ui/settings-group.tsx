@@ -21,8 +21,8 @@ export function SettingsGroup({ title, action, children }: SettingsGroupProps) {
         </div>
         {action && <div className="shrink-0">{action}</div>}
       </div>
-      {/* divide-y 只在相邻行之间画线，首行上方与末行下方不会出现分隔线；外层 1px border-hairline 确立轻盈轮廓。 */}
-      <div className="divide-y divide-hairline rounded-md border border-hairline bg-surface-subtle">
+      {/* divide-y 只在相邻行之间画线，首行上方与末行下方不会出现分隔线；抬升纯白/深卡片配合细腻轮廓确立层次。 */}
+      <div className="divide-y divide-hairline rounded-md bg-surface-raised shadow-card">
         {children}
       </div>
     </div>

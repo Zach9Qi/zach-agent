@@ -18,7 +18,7 @@ const ROW =
   "hover:bg-fill-hover focus-visible:ring-2 focus-visible:ring-accent focus-visible:outline-none";
 
 function BreathingDot() {
-  return <span aria-hidden className="size-1.5 shrink-0 rounded-full bg-fg-secondary animate-breathe" />;
+  return <span aria-hidden className="size-1.5 shrink-0 rounded-full bg-accent dot-accent-halo animate-breathe" />;
 }
 
 function StepRow({ step }: { step: DemoStep }) {
@@ -85,9 +85,9 @@ export function StepTimeline({ summary, steps, running = false }: StepTimelinePr
         aria-expanded={open}
         aria-controls={listId}
         onClick={() => setOpen((v) => !v)}
-        className={cn(ROW, "-mx-2 h-8 w-auto text-ui text-fg-secondary hover:text-fg")}
+        className={cn(ROW, "h-8 w-auto bg-surface-raised px-2.5 text-ui text-fg-secondary shadow-card hover:text-fg")}
       >
-        {running ? <BreathingDot /> : <ListChecks size={14} strokeWidth={1.6} aria-hidden className="shrink-0" />}
+        {running ? <BreathingDot /> : <ListChecks size={14} strokeWidth={1.6} aria-hidden className="shrink-0 text-accent" />}
         <span className="truncate tabular-nums">{summary}</span>
         <ChevronRight
           size={14}

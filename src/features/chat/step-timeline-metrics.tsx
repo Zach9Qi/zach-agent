@@ -28,7 +28,12 @@ export const MICRO_GROUP_CLASS =
   "inline-flex items-center gap-1.5 rounded-xs bg-surface-subtle px-1.5 py-0.5 text-meta tabular-nums";
 
 export function BreathingDot() {
-  return <span aria-hidden className="size-1.5 shrink-0 rounded-full bg-fg-secondary animate-breathe" />;
+  return (
+    <span
+      aria-hidden
+      className="size-1.5 shrink-0 rounded-full bg-accent dot-accent-halo animate-breathe"
+    />
+  );
 }
 
 export function HairlineDivider() {

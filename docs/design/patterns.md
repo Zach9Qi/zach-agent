@@ -1,18 +1,18 @@
 ---
 status: active
-updated: 2026-12-08
+updated: 2026-12-09
 ---
 
 # 核心界面原型与组件模式
 
 本文件定义 `zach-agent` 主工作台、核心 Agent 交互组件与设置视图的布局和细节规范。颜色、字号、圆角、阴影与动效一律使用 [tokens.md](tokens.md) 的语义类（如 `text-ui`、`rounded-sm`、`shadow-composer`），不写任意值括号；布局尺寸（宽、高、间距）可以用 Tailwind 间距类或 `max-w-[680px]` 这类布局括号。图标尺寸写 `lucide-react` 的 `size` 属性。
 
-## 1. 通顶双栏无边框窗口壳
+## 1. 通顶双栏无边框窗口壳与内嵌画布纸张
 
-窗口从 `y = 0` 垂直一分为二，取消横贯全宽的传统标题栏，保持左右两栏独立通顶：
+默认窗口尺寸 `1280 × 800`（最小 `880 × 560`），整体以 `bg-surface-sidebar` 为外框底座，取消横贯全宽的传统标题栏，保持左右两栏独立通顶：
 
-- **左栏（Sidebar）**：默认宽 `248px`（允许收折），实体底色 `bg-surface-sidebar`，右侧用 `1px border-hairline` 与主画布分隔。顶部保留 `44px` 拖拽区（`data-tauri-drag-region`）。
-- **右栏（Main Canvas）**：`flex-1 min-w-0`，底色 `bg-surface-canvas`。顶部 `44px` 粘性导航条使用 `.surface-glass`（内容滚到下方时平滑虚化），承载当前会话标题与右侧操作。
+- **左栏（Sidebar）**：默认宽 `248px`（允许收折），底色 `bg-surface-sidebar`。顶部保留 `44px` 拖拽区（`data-tauri-drag-region`），展示克制品牌徽标与收折侧栏按钮。
+- **右栏（Main Canvas Sheet）**：`flex-1 min-w-0`，底色 `bg-surface-canvas`。常规非最大化窗口下外围保留 `6px` 底座边距（左栏展开时左侧 `0px`，收折时四边 `6px`）并配 `rounded-md shadow-sheet` 形成立体内嵌画布纸张；窗口最大化时自动归零边距与圆角、补齐左栏 `1px border-hairline`，确保 Windows 右上角窗口三键紧贴屏幕边缘。顶部 `44px` 粘性导航条使用 `.surface-glass border-b border-hairline`，承载当前会话标题、已绑定工作区微标签与右侧缓存命中率胶囊。
 - **跨平台窗口控制**：
   - **macOS**：Rust 窗口启用原生 `titleBarStyle: "Overlay"`，原生红黄绿交通灯嵌在左栏左上角；左栏顶部为交通灯预留 `72px` 左侧安全距。
   - **Windows**：保持 `decorations: false`，只在右栏顶部最右侧渲染 3 个极简控件（宽 `44px`、高 `44px`、`rounded-none`、居中 `12×12` 视口 / `10×10` 等宽 Windows 线性图标；最大化时中间按钮自动切为重叠双框“还原”图标并同步 `aria-label="还原"`）；最小化/最大化悬停用 `bg-fill-hover`，关闭悬停用 `bg-danger text-on-danger`。
@@ -20,21 +20,22 @@ updated: 2026-12-08
 
 ## 2. 左栏导航与会话列表
 
-- **顶部区**：收折侧栏图标按钮 + “新建会话”按钮（全宽轻量行或顶部紧凑图标按钮，使用 `bg-fill-hover` 反馈，不做高饱和蓝底大按钮）。
+- **顶部区**：品牌微徽标 + 收折侧栏图标按钮 + 微抬升「新建会话」操作行（`bg-surface-raised shadow-card`，图标点缀 `text-accent`，不做高饱和整块彩底按钮）。
 - **中间会话列表**：
   - 按时间分组（今天 / 昨天 / 更早），分组标题用 `text-meta text-fg-secondary`。
   - 每条会话高 `34px`、`rounded-sm`、单行 `truncate`、`text-ui`。
-  - 选中态仅用 `bg-fill-selected text-fg font-medium`，**不加左侧彩色竖条、不加阴影、不染蓝底**。
+  - 选中态采用实体抬升卡面 `bg-surface-raised text-fg font-medium shadow-card`，**不加左侧彩色竖条、不整行染彩底**；运行中会话右端展示 `6px` 青瓷松石呼吸点（`bg-accent dot-accent-halo animate-breathe`）。
   - 删除/重命名按钮仅在行悬停或焦点内淡入。
 - **底部固定入口**：上方一条 `1px border-hairline`，仅呈现当前已开放的入口（现阶段为独立的 `设置`，后续功能实际交付时再追加对应入口，不放灰置的“后续版本”占位项），每项为 `16px` 线性图标 + `text-ui` 文字，行为与会话项保持一致。
 - 左栏内不使用 `bg-surface-subtle`：亮色下它与 sidebar 对比仅 1.03:1，等于不可见。
 
 ## 3. 主画布对话流
 
-- **阅读列约束**：居中 `max-w-[680px] w-full mx-auto px-6`，去掉两侧 `24px` 内边距后正文宽 `632px`。T-006 样板页在原 `740px`（正文 `692px`）下实测 `text-body`（14px）每行约 49 个汉字、英文 108 字符，均超出舒适行长，因此收窄。代码块受影响很小：rustfmt 默认 100 列在 13px 等宽下约 780px，原宽度下同样需要横向滚动。轮次之间留白 `28px`，段落间距 `12px`。
+- **工作列约束**：居中 `max-w-[840px] w-full mx-auto px-6`，扣除左右 `24px` 内边距后内宽 `792px`，在常规 `1280px` 窗口下保持约 84% 空间利用率，确保代码块、Diff、终端输出、步骤时间轴微分组与流内审批卡舒展清晰。轮次之间留白 `28px`，段落间距 `12px`。
 - **用户消息**：
   - 右对齐，最大宽度 `78%`。
-  - 容器使用 `bg-surface-subtle text-fg text-body rounded-lg px-4 py-2.5`，**零边框、零阴影、零蓝底**。
+  - 容器使用 `border border-accent-border bg-accent-tint text-fg text-body rounded-lg px-4 py-2.5`，以极轻同色系微染面清晰区分用户与助手，零大阴影。
+- **就绪新会话居中启动台**：桌面端模型与密钥均已就绪且当前无消息时，不把输入舱沉底留出大面积空白，而是采用黄金分割略偏下居中构图（上方留足空间确保 `ModelSwitcher` 向上弹层零裁切）：居中青瓷松石轻标志 + `开始新对话` 标题 + 当前模型/工作区就绪锚点 + 悬浮输入舱 + 3 项简洁工程起手卡片（点击仅填入草稿并聚焦输入框，不自动发送，零营销套话）。非就绪态（预览、未配服务商/密钥、加载中）维持居中引导与底部输入舱停靠。
 - **助手消息**：
   - **零气泡、零边框、零机器人头像**，直接左对齐铺在 `bg-surface-canvas` 上，正文 `text-body`。
   - Markdown 标题、列表、表格、引用块遵循纸面排版：代码块使用 `bg-surface-subtle border border-hairline rounded-md font-mono text-code`，右上角放安静的复制图标按钮。
@@ -47,12 +48,12 @@ updated: 2026-12-08
 Agent 执行推理、中间正文输出、文件读写与命令执行时，按生命周期区分**运行态过程叙事流**与**终态按步回溯视图**（`T-052`）：
 
 - **运行态默认视图：过程叙事流（默认展开）**：
-  - 顶部保留单行汇总状态条（`min-h-8 py-1 flex-wrap`，允许窄屏自然折行）：`6px` 呼吸点（`rounded-full bg-fg-secondary animate-breathe`）、按阶段切换的当前状态（`等待审批` → 正在执行的工具动作如 `正在运行 cargo test` → `等待模型响应` → `正在思考` → `正在生成`）、实时跳动总耗时微分组与实时累计真实上下行 Token 微分组（严禁离线估算或 `~` 前缀）。
+  - 顶部保留单行抬升汇总状态条（`min-h-8 py-1 px-2.5 flex-wrap bg-surface-raised shadow-card`，允许窄屏自然折行）：`6px` 青瓷松石呼吸点（`rounded-full bg-accent dot-accent-halo animate-breathe`）、按阶段切换的当前状态（`等待审批` → 正在执行的工具动作如 `正在运行 cargo test` → `等待模型响应` → `正在思考` → `正在生成`）、实时跳动总耗时微分组与实时累计真实上下行 Token 微分组（严禁离线估算或 `~` 前缀）。
   - **去掉“第 K 步”步头与单步指标带**，将跨步过程拍平为按时间推进的连续语义流，并在语义边界自动收缩已完成细节（均尊重用户手动展开/收起）：
     1. **叙述正文**：中间说明文本与末段流式正文直接以 `text-body text-fg` 左对齐铺在阅读列（无气泡、无边框、无缩进），充当阶段分隔且在大循环结束切入落底正文时不跳动；
     2. **思考过程**：进行中自动展开限高（`max-h-24`）自动贴底的实时预览（加密思考仅呈单行占位），思考结束（开始输出正文或调工具）自动收折为单行 `已思考 …`，点击可看全文；
     3. **只读探索簇**：连续的 `file_read` / `file_list`（无报错、无中止、无未决、被拒或已中止审批卡）自动跨步合并并吸收其间无正文已完成思考；活跃时展开明细，离场后收折为单行语义摘要（如 `已查阅 3 个文件、1 个目录`）；仅 1 项只读工具且无吸收思考时直接渲染单行工具不套组；报错、中止或带未决/被拒/已中止审批卡的只读调用必须独立露出，审批获批放行后恢复正常合并；
-    4. **变更与终端里程碑**：`file_edit` / `file_write` / `terminal_exec` 与未知工具各自保留独立语义行；`file_edit` 附中性灰 `+N -M` 行变更统计；`terminal_exec` 运行中（非审批挂起）自动展开实时输出，退出码 0 且推进到后续块后自动收起详情仅留单行，报错时自动保持展开；
+    4. **变更与终端里程碑**：`file_edit` / `file_write` / `terminal_exec` 与未知工具各自保留独立语义行；`file_edit` 附克制语义色 `+N`（`text-success`）与 `-M`（`text-danger`）行变更统计，展开 Diff 增删行同步采用 `bg-success-soft text-success` / `bg-danger-soft text-danger`；`terminal_exec` 运行中（非审批挂起）自动展开实时输出，退出码 0 且推进到后续块后自动收起详情仅留单行，报错时自动保持展开；
     5. **超长任务按需折叠**：保留末尾至少 `6` 个语义块（且绝不折叠含运行中状态或未决审批卡的块）；当可折叠前序已完结块数 `>= 4` 时，在顶部收折为单行轻量 `更早过程 · …` 按钮，点击原位展开且后续推进不强行收回。
   - 审批挂起规则延续 `T-051`：存在 `pending`/`submitting` 审批卡时，全部计时暂停并仅在顶部汇总条保留唯一 `等待审批` 与呼吸点；正下方已挂载未决审批卡的工具行右侧不重复显示 `等待审批` 与呼吸点（已运行 ≥ 100ms 保留静态冻结秒表，刚起步拦截留白）；琥珀色严格限定于高风险 `ApprovalCard` 内部；锁定展开期间外层折叠按钮置 `aria-disabled="true"`、取消悬停反馈并隐去折叠箭头。禁止旋转、弹跳、彩虹环与边框扫光。
 - **克制视图切换入口**：仅在外层时间轴展开时，于顶部汇总行右侧提供无框无底色的轻量切换按钮（`12px` 线性图标 `ListTree` / `AlignLeft` + `按步` / `过程`，`text-meta text-fg-secondary hover:bg-fill-hover hover:text-fg`）；外层收折时完全隐藏，不增加收折态视觉密度；审批挂起时仍可切入按步视图核查模型与指标且不抢占审批卡默认焦点。手动切换仅在当前生命周期阶段（运行态或终态）生效，大循环结束时自然落回终态按步回溯视图。
@@ -76,7 +77,7 @@ Agent 执行推理、中间正文输出、文件读写与命令执行时，按�
 
 高风险命令或工作区外路径触发停驻确认时，卡片在对话流中以嵌入式 macOS 系统确认样式呈现：
 
-- **容器**：`bg-surface-raised border border-border-strong rounded-md px-3.5 py-3`。**不加左侧彩色竖条、不加扩散阴影**：圆角卡片上的异色左边框在转角处会出现斜接色块，且“彩色左竖条”本身是常见的模板化特征。琥珀只在高风险卡的警告图标、风险标签与详情底色上显色，常规审批保持静谧中性灰阶。
+- **容器**：`overflow-hidden rounded-md border border-border-strong bg-surface-raised shadow-card`。**不加左侧彩色竖条**：圆角卡片上的异色左边框在转角处会出现斜接色块，且“彩色左竖条”本身是常见的模板化特征。顶部采用分栏淡染抬头带（常规审批 `bg-accent-tint` 配 `text-accent` 图标，高风险审批 `bg-warning-soft` 配 `text-warning` 警告图标与标签），主体区保持清晰留白与层次。
 - **结构**：
   1. 顶部一行：
      - **常规审批**：`16px` 对应工具的中性线性图标（`text-fg-secondary`）+ 权限标题（`text-heading text-fg`，动词与工具行一致，如“请求列出目录”“请求执行终端命令”），不贴“普通风险”标签；
@@ -91,11 +92,11 @@ Agent 执行推理、中间正文输出、文件读写与命令执行时，按�
 ## 6. 底部悬浮输入舱（Floating Composer）
 
 - 停靠层与底距：停靠层 `sticky bottom-0 z-10 w-full` 贴着画布底边，输入舱再收进
-  `mx-auto w-full max-w-[680px] px-6 pt-2 pb-4` 的阅读列，距窗口底部 `16px` **只由阅读列 `pb-4` 提供**；
+  `mx-auto w-full max-w-[840px] px-6 pt-2 pb-4` 的工作列，距画布底部 `16px` **只由工作列 `pb-4` 提供**；
   不要在停靠层再写 `bottom-4`（会叠成 32px，并让投影与按钮定位跟着漂）。
-- 容器：`bg-surface-raised rounded-lg shadow-composer px-3.5 pt-3 pb-2.5`。聚焦时用实色 1px 焦点环 `focus-within:ring-1 focus-within:ring-accent`（对比度 ≥ 3:1），不做外发光，不用 `ring-accent/35` 这类透明度修饰：文本框本身无边框，这个环是唯一的焦点指示。
+- 容器：`bg-surface-raised rounded-lg shadow-composer px-4 pt-3 pb-2.5`。聚焦时用实色 1px 焦点环 `focus-within:ring-1 focus-within:ring-accent`（对比度 ≥ 3:1），不做外发光，不用 `ring-accent/35` 这类透明度修饰：文本框本身无边框，这个环是唯一的焦点指示。
 - 输入区：无边框自适应多行文本框（`text-body`，占位符 `text-fg-tertiary`，必须带 `aria-label`），默认 1–2 行（`min-h-11`），经 `useAutoResizeTextarea` 跨平台按 `scrollHeight` 扩展至 `min(140px, 22vh)`（默认窗口约 6 行、最小 `560px` 窗口约 5 行）后内部滚动，清空后自动回缩。
-- 底部工具行：左侧仅放模型选择轻量触发器（`text-ui text-fg-secondary`）与工作区纯选择器（不支持手填路径，可选“不使用工作区”、历史工作区或调用系统目录选择器）；右侧单一 `32×32px` 实心墨色按钮（`rounded-full` 或 `rounded-sm`，`bg-ink text-on-ink hover:bg-ink-hover`），空输入时禁用降透明度，生成中切为墨色方形停止图标。当存在未决审批卡阻塞当前回合时，输入区占位符切为审批等待提示，停止按钮临时退为描边态（`variant="outline"`），把当前视野内唯一的实心墨色主动作权重留给审批卡的 `仅本次允许`。
+- 底部工具行：顶部以 `border-t border-hairline` 分隔；左侧放模型选择轻实体胶囊（`border-hairline bg-surface-subtle`，开启思考时展示 `bg-accent-soft text-accent` 强度微标）与工作区纯选择器胶囊（已绑定时文件夹图标显 `text-accent`）；右侧单一 `32×32px` 青瓷松石实心主按钮（`rounded-full`，`bg-ink text-on-ink btn-primary-depth hover:bg-ink-hover`），空输入时禁用降透明度，生成中切为停止图标。当存在未决审批卡阻塞当前回合时，输入区占位符切为审批等待提示，停止按钮临时退为描边态（`variant="outline"`），把当前视野内唯一的实心主动作权重留给审批卡的 `仅本次允许`。
 - 上方快速回底悬浮按钮（T-043）：当存在对话记录且主画布确认不在底部时，在粘性输入舱容器正上方居中悬浮（`absolute inset-x-0 bottom-full mb-1`，外层 `pointer-events-none`，不占文档流高度），复用 `bg-surface-raised shadow-composer rounded-full`，位于输入舱工具弹层（`z-20`）下方以免遮挡选择面板。
 - 停靠层与正文遮挡（T-044）：输入舱是悬浮层，正文会从它下方 `16px` 底缝与阅读列两侧露出半截行。停靠层（`sticky bottom-0 z-10 w-full`）整宽铺满，内部再收 `max-w-[680px] px-6` 的阅读列；停靠层里 `absolute inset-x-0 -top-8 bottom-0` 铺一层 `.composer-fade`（`pointer-events-none`、`aria-hidden`）盖成画布实色并向上渐隐，正文退到输入舱之后而不是被切出半行。遮挡层必须排在阅读列之前并让阅读列 `relative`，否则会盖住输入舱本身。
 
@@ -103,8 +104,8 @@ Agent 执行推理、中间正文输出、文件读写与命令执行时，按�
 
 - **非必要零说明原则（T-062）**：全应用控件本身已一目了然的位置（主题、名称、路径、权限动作、默认空态、通用输入框快捷键等）严禁堆砌 `description` 解释小字或复述型页眉副标题；输入格式校验与边界约束后置到提交失败时的内联报错；界面不直出后端内部标识（如 `file_read`、`terminal_exec`）或架构词（如“三层拦截”“持久化”）。
 - **独立全页设置结构**：进入设置时隐藏聊天会话侧栏，采用类 macOS System Settings 的通顶双栏全页布局：
-  - 左栏（设置导航，`w-[248px]` 与聊天主侧栏等宽防切页跳动，`bg-surface-sidebar border-r border-hairline`）：顶部 `44px` 拖拽区放极简返回图标按钮（`Button size="icon-md"`）与“设置”标题（macOS 预留 `72px` 安全距）；下方放统一 `SearchField` 搜索框（左栏禁 `bg-surface-subtle`）以及垂直分类 Tab 列表（沿用中性 `bg-fill-selected` 选中态，配 `16px` 线性图标）。
-  - 右栏（内容区，`bg-surface-canvas`）：顶部保留 `.surface-glass` 粘性顶栏与 Windows/Linux 窗口控制条（不与正文大标题重复书写当前分类名），主体居中 `max-w-[600px] mx-auto px-6 pt-4 pb-12`（较聊天阅读列收敛 80px，缩窄标签与右侧控件的视觉跨度），区块间距统一 `space-y-6`；输入搜索词时跨分类即时筛选并展示可交互的匹配设置区块，无匹配时展示克制空态。
+  - 左栏（设置导航，`w-[248px]` 与聊天主侧栏等宽防切页跳动，`bg-surface-sidebar`）：顶部 `44px` 拖拽区放极简返回图标按钮（`Button size="icon-md"`）与“设置”标题（macOS 预留 `72px` 安全距）；下方放统一 `SearchField` 搜索框（左栏禁 `bg-surface-subtle`）以及垂直分类 Tab 列表（选中态使用 `bg-surface-raised shadow-card` 实体抬升卡配 `text-accent` 图标）。
+  - 右栏（内容区，`bg-surface-canvas` 内嵌微圆角画布 Sheet）：顶部保留 `.surface-glass border-b border-hairline` 粘性顶栏与 Windows/Linux 窗口控制条（不与正文大标题重复书写当前分类名），主体居中 `max-w-[760px] mx-auto px-6 pt-5 pb-12`，区块间距统一 `space-y-6`；输入搜索词时跨分类即时筛选并展示可交互的匹配设置区块，无匹配时展示克制空态。
 - **现代控件选型**：
   - **2–3 项小集合互斥切换**：统一复用 `src/lib/ui/segmented-control.tsx` 的 `SegmentedControl`（`role="radiogroup"` + `role="radio"`、键盘左右/Home/End 导航、`bg-control-track control-track-inset` 微内凹槽 + `bg-control-active control-thumb-raised` 轻微立体抬升滑块），替代呆板的 2–3 项下拉框（如默认工具权限、自定义规则动作/风险/范围）；默认 `md` 档高 `32px`（`h-8`，`text-ui`），与 `TextField`、`Select`、`Button size="md"` 同高同字号。
   - **二元开关（Switch 原语）**：统一复用 `src/lib/ui/switch.tsx` 的 `Switch`（不收 `className`，`h-5.5 w-10` 轨道，关闭态 `bg-control-track control-track-inset`、开启态 `bg-accent`，圆点始终使用洁净亮白 `bg-control-knob control-thumb-raised`），替代各处手写 `role="switch"`。
@@ -120,9 +121,9 @@ Agent 执行推理、中间正文输出、文件读写与命令执行时，按�
     - 机械防线：`design-guard` 拦截控件槽内的原生文本输入与全站原生 `<select>`；E2E `assertSettingsControlWidths`（`e2e/layout-invariants.ts`）断言同一作用域内 field 档控件均为 240px、行内 `field` 控件与 `SegmentedControl` 同高 32px 且右缘对齐、行内文本输入与下拉框都挂了宽度档位。
   - **即时保存优先**：设置项变更（外观、工具权限、规则、禁止访问路径等）优先采用自动即时保存（带并发串行化与失败回滚报错），去掉底部常驻大按钮的心智负担，且不在分组标题右侧常驻多余的“已保存”小字，仅在失败时内联报错并回滚。
   - **短模式集合**：禁用路径等短等宽模式列表采用流式 Tag 胶囊组（`flex flex-wrap gap-1.5`，单项 `bg-surface-raised border-hairline rounded-xs`），替代占满整宽的沉重竖表。
-- **模型广场（T-063）**：每个服务商为紧凑单层发丝描边卡片（`rounded-md border border-hairline bg-surface-subtle`，严禁卡片套卡片、不再在卡片内展开模型列表），头部展示抬升图标托盘（`ProviderIconTile`，`bg-surface-raised` 配 `20px` 厂商 logo）、名称与精简摘要（仅缺密钥时显示琥珀 `未配密钥`，仅自定义网关展示主机地址）及行内刷新/编辑/删除按钮；下方设独立的「模型测试」区块（统一发丝描边容器 + 顶部服务商筛选、搜索栏与全选控制 + `max-h-[300px] overflow-y-auto` 的 `bg-surface-canvas` 模型列表），支持勾选单个或多个模型以有限并发批量测试（含排队、停止、重试失败与清空结果）及单模型即测，失败时右侧仅留中性 `重试` 按钮，错误原因仅在行下单处展示；底部「快速添加」采用紧凑单行水平按钮直接承载 `18px` 图标与 `text-ui font-medium` 名称，空态采用双列水平卡避免长预设名截断。
+- **模型广场（T-063）**：已添加服务商在 `760px` 设置列内采用 `grid-cols-1 md:grid-cols-2` 紧凑双列网格，每个服务商为单层抬升卡片（`rounded-md bg-surface-raised shadow-card`，严禁卡片套卡片、不在卡片内展开模型列表），头部展示内凹图标托盘（`ProviderIconTile`，`bg-surface-subtle border-hairline` 配 `20px` 厂商 logo）、名称与精简摘要（「使用中」徽章采用 `bg-accent-soft text-accent`，缺密钥显示琥珀 `未配密钥`，自定义网关展示主机地址）及行内刷新/编辑/删除按钮；下方设独立的「模型测试」区块（抬升卡片容器 + `bg-surface-subtle` 顶部筛选搜索区 + `max-h-[300px] overflow-y-auto` 的 `bg-surface-raised` 模型列表），支持多选并发测试与单模型即测，连通通过态采用 `text-success`，失败时右侧仅留中性 `重试` 按钮，错误原因仅在行下单处展示；底部「快速添加」采用紧凑单行抬升按钮直接承载 `18px` 图标与 `text-ui font-medium` 名称，空态采用双列水平卡避免长预设名截断。
 - **模态对话框原语（Dialog）**：设置中的多字段复合表单及不可逆危险删除确认统一复用 `src/lib/ui/dialog.tsx`（`bg-surface-scrim` 遮罩、`bg-surface-raised` 抬升面板、`rounded-lg`、`shadow-popover`、固定顶底栏与可滚动主体、`Tab` 焦点陷阱与关闭回焦）；层级 `z-40` 低于 `Select`（`z-50`）并在冒泡阶段响应 `Escape`；高危删除确认默认焦点落在安全的「取消」按钮，主危险动作使用 `Button variant="destructive"`。
-- **分组与行原语**：每个分组为标题行（标题 `text-meta font-medium text-fg-secondary` 居左，与 `13px` 行标签拉开明确层级；可选 `action` 操作插槽居右，不把“新增/恢复”伪装成独立数据行）+ 分组列表容器（`bg-surface-subtle border border-hairline rounded-md`，内部行间以 `1px border-hairline` 分隔，首行上方与末行下方不画横线）。
+- **分组与行原语**：每个分组为标题行（标题 `text-meta font-medium text-fg-secondary` 居左，与 `13px` 行标签拉开明确层级；可选 `action` 操作插槽居右，不把“新增/恢复”伪装成独立数据行）+ 分组列表容器（`bg-surface-raised shadow-card rounded-md`，内部行间以 `1px border-hairline` 分隔，首行上方与末行下方不画横线）。
 - 原语为 `src/lib/ui/settings-group.tsx` 的 `SettingsGroup` / `SettingsRow`，不收 `className`；`SettingsRow` 支持可选左侧 `icon` 线性图标，控件经 `control` 渲染函数拿到属性并直接展开：表单控件（默认 `kind="field"`）由 label 关联；按钮行用 `kind="action"`，保留自身文字作名称，行标签与说明一起进 `aria-describedby`。标签与说明带 `break-words`，防插件传入的长串盖住控件。
 - 每行标签（及确有必要时的精简说明）居左，控件（Switch、SegmentedControl、Select、输入框、图标/按钮）居右对齐。用户 TS 插件的声明式 Schema 严格复用同一分组行组件，禁止注入自定义样式。
 

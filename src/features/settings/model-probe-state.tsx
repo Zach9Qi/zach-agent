@@ -58,7 +58,7 @@ export function ModelProbeButton({
         aria-label={buildProbeLabel("正在测试", modelId, contextLabel, "")}
         className="inline-flex h-7 shrink-0 items-center gap-1.5 px-2 text-meta text-fg-secondary"
       >
-        <span className="size-1.5 rounded-full bg-fg-secondary animate-breathe" aria-hidden />
+        <span className="size-1.5 rounded-full bg-accent dot-accent-halo animate-breathe" aria-hidden />
         <span>测试中</span>
       </span>
     );
@@ -70,11 +70,11 @@ export function ModelProbeButton({
         variant="plain"
         aria-label={`${buildProbeLabel("重新测试", modelId, contextLabel)}（上次耗时 ${probe.latencyMs}ms）`}
         title="点击重新测试连通性"
-        className="h-7 shrink-0 gap-1 px-2 text-meta text-fg"
+        className="h-7 shrink-0 gap-1 px-2 text-meta text-success hover:text-success"
         disabled={disabled}
         onClick={onTest}
       >
-        <Check size={13} strokeWidth={1.7} aria-hidden />
+        <Check size={13} strokeWidth={1.8} aria-hidden />
         <span className="tabular-nums">已连通 · {probe.latencyMs}ms</span>
       </Button>
     );

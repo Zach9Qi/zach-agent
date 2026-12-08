@@ -42,7 +42,7 @@ export function ProviderPlazaCard({
     <article
       aria-label={profile.name}
       data-provider-card={profile.id}
-      className="rounded-md border border-hairline bg-surface-subtle"
+      className="rounded-md bg-surface-raised shadow-card"
     >
       <div className="flex items-center gap-3 py-3 pr-2.5 pl-3.5">
         <ProviderIconTile preset={profile.preset} />
@@ -50,7 +50,7 @@ export function ProviderPlazaCard({
           <div className="flex flex-wrap items-center gap-1.5">
             <span className="truncate text-ui font-semibold text-fg">{profile.name}</span>
             {isCurrent && (
-              <span className="rounded-xs bg-fill-selected px-1.5 py-0.5 text-meta leading-none font-medium text-fg">
+              <span className="rounded-xs bg-accent-soft px-1.5 py-0.5 text-meta leading-none font-medium text-accent">
                 使用中
               </span>
             )}

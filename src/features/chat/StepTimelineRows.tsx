@@ -1,7 +1,7 @@
 // 步骤时间轴内的四类子行（推理、模型响应、工具调用、异常/中止）与可展开详情壳。
 
 import { CircleSlash, CircleX, Lightbulb, MessageSquareText, type LucideIcon } from "lucide-react";
-import { useId, useState, type ReactNode } from "react";
+import { Fragment, useId, useState, type ReactNode } from "react";
 
 import { cn } from "@/lib/cn";
 import { Collapse } from "@/lib/ui/collapse";
@@ -55,6 +55,23 @@ interface ExpandableRowProps {
   constrainDetailHeight?: boolean;
   afterDetail?: ReactNode;
   children: ReactNode;
+}
+
+function renderDiffStats(statsText: string): ReactNode {
+  const parts = statsText.split(" ");
+  return parts.map((part, index) => {
+    const toneClass = part.startsWith("+")
+      ? "text-success"
+      : part.startsWith("-")
+        ? "text-danger"
+        : "text-fg-secondary";
+    return (
+      <Fragment key={`${part}-${index}`}>
+        {index > 0 && " "}
+        <span className={toneClass}>{part}</span>
+      </Fragment>
+    );
+  });
 }
 
 function ExpandableRow({
@@ -113,9 +130,9 @@ function ExpandableRow({
         {statsText && (
           <span
             data-tool-stats
-            className="shrink-0 font-mono text-meta text-fg-secondary tabular-nums"
+            className="shrink-0 font-mono text-meta font-medium tabular-nums"
           >
-            {statsText}
+            {renderDiffStats(statsText)}
           </span>
         )}
         {metric}

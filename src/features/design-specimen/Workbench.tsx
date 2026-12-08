@@ -52,29 +52,31 @@ export function Workbench() {
   const title = SESSION_GROUPS.flatMap((g) => g.sessions).find((s) => s.id === current)?.title ?? "";
 
   return (
-    <div className="flex h-[calc(100vh-44px)] min-h-[600px] border-y border-hairline">
+    <div className="flex h-[calc(100vh-44px)] min-h-[600px] border-y border-hairline bg-surface-sidebar">
       {!collapsed && <Sidebar current={current} onSelect={setCurrent} onCollapse={() => setCollapsed(true)} />}
-      <div className="relative min-w-0 flex-1 overflow-y-auto bg-surface-canvas">
-        <header className="surface-glass sticky top-0 z-10 flex h-11 items-center gap-2 px-3">
-          {collapsed && (
-            <Button aria-label="展开侧栏" className="size-7" onClick={() => setCollapsed(false)}>
-              <PanelLeft {...ICON} />
+      <div className={collapsed ? "flex min-w-0 flex-1 flex-col p-1.5" : "flex min-w-0 flex-1 flex-col py-1.5 pr-1.5 pl-0"}>
+        <div className="relative min-h-0 min-w-0 flex-1 overflow-y-auto rounded-md bg-surface-canvas shadow-sheet">
+          <header className="surface-glass sticky top-0 z-10 flex h-11 items-center gap-2 border-b border-hairline px-3">
+            {collapsed && (
+              <Button aria-label="展开侧栏" className="size-7" onClick={() => setCollapsed(false)}>
+                <PanelLeft {...ICON} />
+              </Button>
+            )}
+            <h2 className="min-w-0 flex-1 truncate text-ui font-medium text-fg">{title}</h2>
+            <Button aria-label="更多操作" className="size-7">
+              <Ellipsis {...ICON} />
             </Button>
-          )}
-          <h2 className="min-w-0 flex-1 truncate text-ui font-medium text-fg">{title}</h2>
-          <Button aria-label="更多操作" className="size-7">
-            <Ellipsis {...ICON} />
-          </Button>
-        </header>
-        <Conversation />
-        {/* T-044：停靠层整宽 + composer-fade 遮挡，与 patterns.md 第 6 节一致。 */}
-        <div className="sticky bottom-0 z-10 w-full">
-          <div
-            aria-hidden
-            className="composer-fade pointer-events-none absolute inset-x-0 -top-8 bottom-0"
-          />
-          <div className="relative mx-auto w-full max-w-[680px] px-6 pt-2 pb-4">
-            <Composer />
+          </header>
+          <Conversation />
+          {/* T-044：停靠层整宽 + composer-fade 遮挡，与 patterns.md 第 6 节一致。 */}
+          <div className="sticky bottom-0 z-10 w-full">
+            <div
+              aria-hidden
+              className="composer-fade pointer-events-none absolute inset-x-0 -top-8 bottom-0"
+            />
+            <div className="relative mx-auto w-full max-w-[840px] px-6 pt-2 pb-4">
+              <Composer />
+            </div>
           </div>
         </div>
       </div>

@@ -54,7 +54,7 @@ function approvalTitle(toolName: string): string {
 }
 
 function ApprovalHeaderIcon({ toolName, high }: { toolName: string; high: boolean }) {
-  const className = cn("shrink-0", high ? "text-warning" : "text-fg-secondary");
+  const className = cn("shrink-0", high ? "text-warning" : "text-accent");
   if (high) return <TriangleAlert size={16} strokeWidth={1.6} aria-hidden className={className} />;
   switch (toolName) {
     case "terminal_exec":
@@ -179,7 +179,7 @@ function renderApprovalDetail(detail: ApprovalDetailModel, high: boolean): React
       <pre
         data-approval-detail
         className={cn(
-          "mt-2.5 max-h-40 overflow-y-auto rounded-sm font-mono text-code break-all whitespace-pre-wrap text-fg",
+          "max-h-40 overflow-y-auto rounded-sm font-mono text-code break-all whitespace-pre-wrap text-fg",
           detail.compact ? "px-3 py-2" : "px-3 py-2.5",
           surfaceClass,
         )}
@@ -192,7 +192,7 @@ function renderApprovalDetail(detail: ApprovalDetailModel, high: boolean): React
     return (
       <div
         data-approval-detail
-        className={cn("mt-2.5 overflow-hidden rounded-sm font-mono text-code text-fg", surfaceClass)}
+        className={cn("overflow-hidden rounded-sm font-mono text-code text-fg", surfaceClass)}
       >
         <div className="px-3 py-2 text-meta font-medium break-all text-fg">{detail.path}</div>
         <pre className="max-h-40 overflow-y-auto border-t border-hairline px-3 py-2.5 break-all whitespace-pre-wrap text-fg">
@@ -205,7 +205,7 @@ function renderApprovalDetail(detail: ApprovalDetailModel, high: boolean): React
   return (
     <div
       data-approval-detail
-      className={cn("mt-2.5 overflow-hidden rounded-sm font-mono text-code text-fg", surfaceClass)}
+      className={cn("overflow-hidden rounded-sm font-mono text-code text-fg", surfaceClass)}
     >
       <div className="px-3 py-2 text-meta font-medium break-all text-fg">
         {detail.replaceAll ? `${detail.path} · 全部替换` : detail.path}
@@ -305,9 +305,14 @@ export function ApprovalCard({
       data-approval-status={item.status}
       data-approval-risk={item.riskLevel}
       aria-labelledby={titleId}
-      className="my-2 rounded-md border border-border-strong bg-surface-raised px-3.5 py-3"
+      className="my-2 overflow-hidden rounded-md border border-border-strong bg-surface-raised shadow-card"
     >
-      <div className="flex items-center gap-2">
+      <div
+        className={cn(
+          "flex items-center gap-2 border-b border-hairline px-3.5 py-2.5",
+          high ? "bg-warning-soft" : "bg-accent-tint",
+        )}
+      >
         <ApprovalHeaderIcon toolName={item.toolName} high={high} />
         <h3 id={titleId} className="min-w-0 flex-1 text-heading text-fg">
           {approvalTitle(item.toolName)}
@@ -315,52 +320,54 @@ export function ApprovalCard({
         {high && <span className="shrink-0 text-meta font-medium text-warning">高风险</span>}
       </div>
 
-      {showReason && (
-        <p className="mt-1.5 break-words text-meta text-fg-secondary">
-          {renderReasonInlineCode(trimmedReason)}
-        </p>
-      )}
-
-      {renderApprovalDetail(detail, high)}
-
-      {item.error && (
-        <div
-          role="alert"
-          className="mt-2 rounded-sm bg-danger-soft px-3 py-2 break-words text-ui text-danger"
-        >
-          {item.error.message}
-        </div>
-      )}
-
-      <div className="mt-3 flex flex-wrap items-center justify-between gap-2">
-        {!high && (
-          <Button
-            className="-ml-2.5 h-7 px-2.5"
-            title="仅在当前会话与工作区内生效，关闭或切换会话后失效"
-            disabled={submitting}
-            onClick={() => onResolve(item, "always")}
-          >
-            本会话始终允许
-          </Button>
+      <div className="px-3.5 py-3">
+        {showReason && (
+          <p className="mb-2 break-words text-meta text-fg-secondary">
+            {renderReasonInlineCode(trimmedReason)}
+          </p>
         )}
-        <div className="ml-auto flex items-center gap-2">
-          <Button
-            ref={denyRef}
-            variant="outline"
-            className="h-7 px-3"
-            disabled={submitting}
-            onClick={() => onResolve(item, "deny")}
+
+        {renderApprovalDetail(detail, high)}
+
+        {item.error && (
+          <div
+            role="alert"
+            className="mt-2 rounded-sm bg-danger-soft px-3 py-2 break-words text-ui text-danger"
           >
-            拒绝
-          </Button>
-          <Button
-            variant="ink"
-            className="h-7 px-3"
-            disabled={submitting}
-            onClick={() => onResolve(item, "once")}
-          >
-            仅本次允许
-          </Button>
+            {item.error.message}
+          </div>
+        )}
+
+        <div className="mt-3 flex flex-wrap items-center justify-between gap-2">
+          {!high && (
+            <Button
+              className="-ml-2.5 h-7 px-2.5"
+              title="仅在当前会话与工作区内生效，关闭或切换会话后失效"
+              disabled={submitting}
+              onClick={() => onResolve(item, "always")}
+            >
+              本会话始终允许
+            </Button>
+          )}
+          <div className="ml-auto flex items-center gap-2">
+            <Button
+              ref={denyRef}
+              variant="outline"
+              className="h-7 px-3"
+              disabled={submitting}
+              onClick={() => onResolve(item, "deny")}
+            >
+              拒绝
+            </Button>
+            <Button
+              variant="ink"
+              className="h-7 px-3"
+              disabled={submitting}
+              onClick={() => onResolve(item, "once")}
+            >
+              仅本次允许
+            </Button>
+          </div>
         </div>
       </div>
     </div>
