@@ -7,6 +7,7 @@ import type {
 
 export const FAVORITES_TAB = "__favorites__";
 export const RECENT_TAB = "__recent__";
+export const MAX_RECENT_MODELS = 10;
 
 export const REASONING_EFFORT_LABELS: Record<ReasoningEffort, string> = {
   none: "关闭",
@@ -17,10 +18,6 @@ export const REASONING_EFFORT_LABELS: Record<ReasoningEffort, string> = {
   xhigh: "极高",
   max: "最高",
 };
-
-export function formatEffortLabel(effort: ReasoningEffort | null | undefined): string {
-  return effort ? REASONING_EFFORT_LABELS[effort] : "默认";
-}
 
 export const PROTOCOL_SHORT: Record<ProtocolKind, string> = {
   anthropic_messages: "Anthropic",

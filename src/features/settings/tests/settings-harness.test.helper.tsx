@@ -14,16 +14,7 @@ import type {
 import type { RefreshProviderModelsOutcome } from "../provider-profile-draft";
 import { SettingsView } from "../SettingsView";
 
-export const ANTHROPIC_EFFORTS: ReasoningEffort[] = ["low", "medium", "high", "xhigh", "max"];
-export const OPENAI_EFFORTS: ReasoningEffort[] = [
-  "none",
-  "minimal",
-  "low",
-  "medium",
-  "high",
-  "xhigh",
-  "max",
-];
+export const UNIVERSAL_EFFORTS: ReasoningEffort[] = ["low", "medium", "high", "xhigh", "max"];
 
 export const TEST_PROVIDER_PRESETS: ProviderPresetDto[] = [
   { id: "anthropic", name: "Anthropic", protocol: "anthropic_messages", baseUrl: "https://api.anthropic.com", supportsModelListing: true, defaultModels: [] },
@@ -39,6 +30,8 @@ export const baseStatus: RuntimeStatusDto = {
   platform: "windows",
   activeProfileId: "ant-main",
   activeModel: "claude-sonnet-4-5",
+  reasoningEffort: null,
+  supportedReasoningEfforts: UNIVERSAL_EFFORTS,
   maxSteps: null,
   providerPresets: TEST_PROVIDER_PRESETS,
   favoriteModels: [],
@@ -53,8 +46,6 @@ export const baseStatus: RuntimeStatusDto = {
       maxOutputTokens: null,
       syncedModels: ["claude-sonnet-4-5", "claude-3-7-sonnet"],
       customModels: ["claude-custom-preview"],
-      reasoningEfforts: {},
-      supportedReasoningEfforts: ANTHROPIC_EFFORTS,
       supportsModelListing: true,
       apiKeyConfigured: true,
     },
@@ -72,8 +63,6 @@ export const baseStatus: RuntimeStatusDto = {
       maxOutputTokens: 8192,
       syncedModels: ["claude-sonnet-4-5"],
       customModels: [],
-      reasoningEfforts: {},
-      supportedReasoningEfforts: ANTHROPIC_EFFORTS,
       supportsModelListing: true,
       apiKeyConfigured: false,
     },
@@ -91,8 +80,6 @@ export const baseStatus: RuntimeStatusDto = {
       maxOutputTokens: null,
       syncedModels: ["deepseek-chat"],
       customModels: [],
-      reasoningEfforts: {},
-      supportedReasoningEfforts: OPENAI_EFFORTS,
       supportsModelListing: true,
       apiKeyConfigured: true,
     },
@@ -175,8 +162,6 @@ export function buildSavedStatus(
     maxOutputTokens: protocol === "anthropic_messages" ? (input.maxOutputTokens ?? null) : null,
     syncedModels: [...input.syncedModels],
     customModels: [...input.customModels],
-    reasoningEfforts: existing?.reasoningEfforts ?? {},
-    supportedReasoningEfforts: protocol === "anthropic_messages" ? ANTHROPIC_EFFORTS : OPENAI_EFFORTS,
     supportsModelListing,
     apiKeyConfigured,
   };

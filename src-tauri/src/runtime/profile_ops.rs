@@ -1,35 +1,34 @@
 //! 多 Provider 连接配置维护、通用运行偏好与持久化安全策略写盘操作。
 
-use std::collections::BTreeMap;
 use std::sync::Arc;
 
-use agent_core::{CredentialStore, ModelProvider, SecretString};
+use agent_core::{CredentialStore, ModelProvider, SecretString, UNIVERSAL_REASONING_EFFORTS};
 use provider_anthropic::AnthropicProvider;
 use provider_openai_chat::OpenAiChatProvider;
 use provider_openai_responses::OpenAiResponsesProvider;
 
 use crate::dto::{
     DeleteProviderProfileInput, IpcError, ModelRefDto, PlatformDto, ProtocolKindDto,
-    ProviderPresetIdDto, RuntimeStatusDto, SaveProviderProfileInput, SaveSecurityPolicyInput,
-    SecurityPolicyDto, SetActiveModelInput, SetMaxStepsInput, SetModelFavoriteInput,
-    SetModelReasoningEffortInput, to_ipc_error,
+    ProviderPresetIdDto, ReasoningEffortDto, RuntimeStatusDto, SaveProviderProfileInput,
+    SaveSecurityPolicyInput, SecurityPolicyDto, SetActiveModelInput, SetMaxStepsInput,
+    SetModelFavoriteInput, SetReasoningEffortInput, to_ipc_error,
 };
 use crate::policy_config::{
     PersistentPolicyConfig, save_policy_config_atomic, validate_persistent_policy_config,
 };
 use crate::provider_config::{
     CustomConnectionConfig, ModelRefConfig, ProviderProfileConfig, ProviderStoreConfig,
-    converge_profile_reasoning_efforts, extract_normalized_origin, profile_credential_key,
-    record_recent_model, save_provider_store_atomic, validate_max_output_tokens_for_protocol,
-    validate_model, validate_model_list, validate_profile_id, validate_profile_name,
-    validate_provider_store_config, validate_reasoning_effort_for_protocol,
+    extract_normalized_origin, profile_credential_key, record_recent_model,
+    save_provider_store_atomic, validate_max_output_tokens_for_protocol, validate_model,
+    validate_model_list, validate_profile_id, validate_profile_name,
+    validate_provider_store_config,
 };
 use crate::provider_presets::{
     ResolvedConnection, list_provider_preset_dtos, resolve_connection_spec,
 };
 use crate::settings_config::{
     AppSettingsConfig, save_settings_config_atomic, validate_app_settings_config,
-    validate_max_steps,
+    validate_max_steps, validate_universal_reasoning_effort,
 };
 
 use super::ChatRuntime;
@@ -90,6 +89,12 @@ impl ChatRuntime {
             platform: PlatformDto::current(),
             active_profile_id: providers.active_profile_id.clone(),
             active_model: providers.active_model.clone(),
+            reasoning_effort: settings.reasoning_effort,
+            supported_reasoning_efforts: UNIVERSAL_REASONING_EFFORTS
+                .iter()
+                .copied()
+                .map(ReasoningEffortDto::from)
+                .collect(),
             profiles,
             provider_presets: list_provider_preset_dtos(),
             favorite_models: providers
@@ -203,7 +208,7 @@ impl ChatRuntime {
         let synced_models = validate_model_list(&input.synced_models)?;
         let custom_models = validate_model_list(&input.custom_models)?;
 
-        let mut next_profile = ProviderProfileConfig {
+        let next_profile = ProviderProfileConfig {
             id: id.clone(),
             name,
             preset: input.preset,
@@ -211,7 +216,6 @@ impl ChatRuntime {
             max_output_tokens,
             synced_models,
             custom_models,
-            reasoning_efforts: BTreeMap::new(),
         };
 
         let preferred_model = match input.preferred_model {
@@ -250,10 +254,6 @@ impl ChatRuntime {
         let write_guard = self.providers_write_lock.lock().await;
 
         let mut next_store = self.providers_snapshot();
-        let prev_active = (
-            next_store.active_profile_id.clone(),
-            next_store.active_model.clone(),
-        );
         let editing_same_active = next_store.active_profile_id.as_deref() == Some(id.as_str());
         let should_recompute_active = input.activate == Some(true)
             || next_store.active_profile_id.is_none()
@@ -267,12 +267,6 @@ impl ChatRuntime {
                     secret_to_save.is_some(),
                     input.clear_api_key,
                 )?;
-                next_profile.reasoning_efforts = converge_profile_reasoning_efforts(
-                    resolved.protocol,
-                    &next_profile.synced_models,
-                    &next_profile.custom_models,
-                    &existing.reasoning_efforts,
-                );
                 *existing = next_profile.clone();
                 false
             } else {
@@ -295,12 +289,7 @@ impl ChatRuntime {
                 })
                 .or_else(|| next_profile.first_available_model().map(str::to_owned));
             next_store.active_profile_id = Some(id.clone());
-            next_store.active_model = resolved_model.clone();
-            if let Some(active_model) = resolved_model
-                && prev_active != (Some(id.clone()), Some(active_model.clone()))
-            {
-                record_recent_model(&mut next_store.recent_models, id.clone(), active_model);
-            }
+            next_store.active_model = resolved_model;
         }
 
         let validated_store = validate_provider_store_config(&next_store)?;
@@ -389,13 +378,43 @@ impl ChatRuntime {
             )));
         }
 
-        next_store.active_profile_id = Some(profile_id.clone());
-        next_store.active_model = Some(model.clone());
-        record_recent_model(&mut next_store.recent_models, profile_id, model);
+        next_store.active_profile_id = Some(profile_id);
+        next_store.active_model = Some(model);
         let validated_store = validate_provider_store_config(&next_store)?;
 
         self.persist_provider_store(&write_guard, validated_store)
             .await
+    }
+
+    /// 在实际发起会话轮次后，将 `(profile_id, model)` 置顶记入 `recent_models`（上限 10 个，按最久未用淘汰）。
+    ///
+    /// 若该模型已位于队首则跳过写盘；若并发修改已移除该配置或模型则直接忽略，避免写入悬空引用。
+    pub(super) async fn record_used_model(&self, profile_id: &str, model: &str) {
+        let write_guard = self.providers_write_lock.lock().await;
+        let mut next_store = self.providers_snapshot();
+        let still_valid = next_store
+            .find_profile(profile_id)
+            .is_some_and(|p| p.contains_model(model));
+        if !still_valid {
+            return;
+        }
+        if next_store
+            .recent_models
+            .first()
+            .is_some_and(|head| head.profile_id == profile_id && head.model == model)
+        {
+            return;
+        }
+        record_recent_model(
+            &mut next_store.recent_models,
+            profile_id.to_owned(),
+            model.to_owned(),
+        );
+        if let Ok(validated_store) = validate_provider_store_config(&next_store) {
+            let _ = self
+                .persist_provider_store(&write_guard, validated_store)
+                .await;
+        }
     }
 
     /// 收藏或取消收藏指定连接配置下的可用模型（原子写 `providers.json`）。
@@ -440,45 +459,35 @@ impl ChatRuntime {
             .await
     }
 
-    /// 设置或清除指定连接配置下某个模型的推理强度（ADR-0014 决策 6、9）。
-    ///
-    /// `effort: None` 删除该模型条目（回落“模型默认”）；Profile 不存在、模型不在可用列表
-    /// 或档位不受该协议支持时返回 `INVALID_INPUT` 且不改盘。
-    pub async fn set_model_reasoning_effort(
+    /// 设置或关闭全局思考推理强度（只写 `settings.json`，`None` 关闭思考开关，非空取跨协议通用档位）。
+    pub async fn set_reasoning_effort(
         &self,
-        input: SetModelReasoningEffortInput,
+        input: SetReasoningEffortInput,
     ) -> Result<RuntimeStatusDto, IpcError> {
-        let profile_id = validate_profile_id(&input.profile_id)?;
-        let model = validate_model(&input.model)?;
-        let write_guard = self.providers_write_lock.lock().await;
+        let effort = validate_universal_reasoning_effort(input.effort)?;
+        let write_guard = self.settings_write_lock.lock().await;
 
-        let mut next_store = self.providers_snapshot();
-        let Some(profile) = next_store.profiles.iter_mut().find(|p| p.id == profile_id) else {
-            return Err(IpcError::invalid_input(format!(
-                "连接配置 `{profile_id}` 不存在"
-            )));
-        };
-        if !profile.contains_model(&model) {
-            return Err(IpcError::invalid_input(format!(
-                "模型 `{model}` 不属于连接配置 `{profile_id}` 的可用模型列表"
-            )));
-        }
-        let resolved = profile.resolve()?;
+        let mut next_settings = self.settings_snapshot();
+        next_settings.reasoning_effort = effort;
+        let validated = validate_app_settings_config(&next_settings)?;
 
-        match input.effort {
-            Some(effort) => {
-                let validated_effort =
-                    validate_reasoning_effort_for_protocol(resolved.protocol, effort)?;
-                profile.reasoning_efforts.insert(model, validated_effort);
-            }
-            None => {
-                profile.reasoning_efforts.remove(&model);
-            }
-        }
-
-        let validated_store = validate_provider_store_config(&next_store)?;
-        self.persist_provider_store(&write_guard, validated_store)
+        let path = self.settings_path.clone();
+        let for_disk = validated.clone();
+        tauri::async_runtime::spawn_blocking(move || save_settings_config_atomic(&path, &for_disk))
             .await
+            .map_err(|_| IpcError::internal_error("保存运行偏好配置后台任务异常终止"))??;
+
+        {
+            let mut guard = self
+                .settings
+                .write()
+                .unwrap_or_else(|poisoned| poisoned.into_inner());
+            *guard = validated.clone();
+        }
+        drop(write_guard);
+
+        let providers = self.providers_snapshot();
+        Ok(self.build_runtime_status_dto(&providers, &validated).await)
     }
 
     /// 设置或清除全局单轮最大执行步数（只写 `settings.json`，`None` 不设上限，非空须在 `1..=1000`，ADR-0021 第 1 节）。

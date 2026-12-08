@@ -30,7 +30,7 @@ import type {
   SetActiveModelInput,
   SetMaxStepsInput,
   SetModelFavoriteInput,
-  SetModelReasoningEffortInput,
+  SetReasoningEffortInput,
   SyncProviderModelsInput,
   TestProviderModelInput,
   TestProviderModelResult,
@@ -154,11 +154,7 @@ export async function installTauriMock(page: Page, handlers: TauriMockHandlers =
       value: { coreName: "agent-core", coreVersion: "0.1.0", shellVersion: "0.2.0" },
     };
 
-    function supportedEffortsForProtocol(protocol: ProtocolKind): ReasoningEffort[] {
-      return protocol === "anthropic_messages"
-        ? ["low", "medium", "high", "xhigh", "max"]
-        : ["none", "minimal", "low", "medium", "high", "xhigh", "max"];
-    }
+    const UNIVERSAL_EFFORTS: ReasoningEffort[] = ["low", "medium", "high", "xhigh", "max"];
 
     const providerPresets: ProviderPresetDto[] = (
       config.runtimeStatus?.providerPresets ?? goldenPresets
@@ -184,8 +180,6 @@ export async function installTauriMock(page: Page, handlers: TauriMockHandlers =
               maxOutputTokens: null,
               syncedModels: ["claude-sonnet-4-5"],
               customModels: [],
-              reasoningEfforts: {},
-              supportedReasoningEfforts: supportedEffortsForProtocol(defaultAnthropicPreset.protocol),
               supportsModelListing: defaultAnthropicPreset.supportsModelListing,
               apiKeyConfigured: config.apiKeyConfigured,
             },
@@ -197,10 +191,6 @@ export async function installTauriMock(page: Page, handlers: TauriMockHandlers =
           ...(p.custom ? { custom: { ...p.custom } } : {}),
           syncedModels: [...p.syncedModels],
           customModels: [...p.customModels],
-          reasoningEfforts: { ...(p.reasoningEfforts ?? {}) },
-          supportedReasoningEfforts: p.supportedReasoningEfforts
-            ? [...p.supportedReasoningEfforts]
-            : supportedEffortsForProtocol(p.protocol),
         }))
       : fallbackProfiles;
     const defaultActiveProfile = initialProfiles[0] ?? null;
@@ -217,6 +207,13 @@ export async function installTauriMock(page: Page, handlers: TauriMockHandlers =
         config.runtimeStatus && "activeModel" in config.runtimeStatus
           ? (config.runtimeStatus.activeModel ?? null)
           : defaultActiveModel,
+      reasoningEffort:
+        config.runtimeStatus && "reasoningEffort" in config.runtimeStatus
+          ? (config.runtimeStatus.reasoningEffort ?? null)
+          : null,
+      supportedReasoningEfforts: config.runtimeStatus?.supportedReasoningEfforts
+        ? [...config.runtimeStatus.supportedReasoningEfforts]
+        : [...UNIVERSAL_EFFORTS],
       maxSteps:
         config.runtimeStatus && "maxSteps" in config.runtimeStatus
           ? (config.runtimeStatus.maxSteps ?? null)
@@ -288,12 +285,13 @@ export async function installTauriMock(page: Page, handlers: TauriMockHandlers =
       return [
         { profileId, model },
         ...refs.filter((item) => !(item.profileId === profileId && item.model === model)),
-      ].slice(0, 20);
+      ].slice(0, 10);
     }
 
     function cloneStatus(): RuntimeStatusDto {
       return {
         ...status,
+        supportedReasoningEfforts: [...status.supportedReasoningEfforts],
         providerPresets: status.providerPresets.map((preset) => ({
           ...preset,
           defaultModels: [...preset.defaultModels],
@@ -305,8 +303,6 @@ export async function installTauriMock(page: Page, handlers: TauriMockHandlers =
           ...(p.custom ? { custom: { ...p.custom } } : {}),
           syncedModels: [...p.syncedModels],
           customModels: [...p.customModels],
-          reasoningEfforts: { ...p.reasoningEfforts },
-          supportedReasoningEfforts: [...p.supportedReasoningEfforts],
         })),
       };
     }
@@ -795,16 +791,6 @@ export async function installTauriMock(page: Page, handlers: TauriMockHandlers =
               });
             }
             const prevConfigured = existingProfile?.apiKeyConfigured ?? false;
-            const supported = supportedEffortsForProtocol(resolvedProtocol);
-            const availableSet = new Set([...input.syncedModels, ...input.customModels]);
-            const nextEfforts: Record<string, ReasoningEffort> = {};
-            if (existingProfile) {
-              for (const [model, effort] of Object.entries(existingProfile.reasoningEfforts)) {
-                if (availableSet.has(model) && supported.includes(effort)) {
-                  nextEfforts[model] = effort;
-                }
-              }
-            }
             const nextProfile: ProviderProfileDto = {
               id: input.id.trim(),
               name: input.name.trim(),
@@ -818,8 +804,6 @@ export async function installTauriMock(page: Page, handlers: TauriMockHandlers =
                 resolvedProtocol === "anthropic_messages" ? (input.maxOutputTokens ?? null) : null,
               syncedModels: [...input.syncedModels],
               customModels: [...input.customModels],
-              reasoningEfforts: nextEfforts,
-              supportedReasoningEfforts: supported,
               supportsModelListing: resolvedSupportsListing,
               apiKeyConfigured: input.clearApiKey
                 ? false
@@ -848,22 +832,13 @@ export async function installTauriMock(page: Page, handlers: TauriMockHandlers =
                     ? nextActiveModel
                     : (available[0] ?? null);
             }
-            const activeChanged =
-              nextActiveProfileId !== status.activeProfileId ||
-              nextActiveModel !== status.activeModel;
             status = {
               ...status,
               profiles: nextProfiles,
               activeProfileId: nextActiveProfileId,
               activeModel: nextActiveModel,
               favoriteModels: convergeModelRefs(nextProfiles, status.favoriteModels),
-              recentModels: convergeModelRefs(
-                nextProfiles,
-                activeChanged && nextActiveProfileId && nextActiveModel
-                  ? recordRecentModel(status.recentModels, nextActiveProfileId, nextActiveModel)
-                  : status.recentModels,
-                20,
-              ),
+              recentModels: convergeModelRefs(nextProfiles, status.recentModels, 10),
             };
             return Promise.resolve(cloneStatus());
           }
@@ -901,7 +876,7 @@ export async function installTauriMock(page: Page, handlers: TauriMockHandlers =
               activeProfileId: nextActiveProfileId,
               activeModel: nextActiveModel,
               favoriteModels: convergeModelRefs(nextProfiles, status.favoriteModels),
-              recentModels: convergeModelRefs(nextProfiles, status.recentModels, 20),
+              recentModels: convergeModelRefs(nextProfiles, status.recentModels, 10),
             };
             return Promise.resolve(cloneStatus());
           }
@@ -936,7 +911,6 @@ export async function installTauriMock(page: Page, handlers: TauriMockHandlers =
               ...status,
               activeProfileId: profile.id,
               activeModel: nextModel,
-              recentModels: recordRecentModel(status.recentModels, profile.id, nextModel),
             };
             return Promise.resolve(cloneStatus());
           }
@@ -983,54 +957,25 @@ export async function installTauriMock(page: Page, handlers: TauriMockHandlers =
             return Promise.resolve(cloneStatus());
           }
 
-          case "set_model_reasoning_effort": {
-            const input = args.input as SetModelReasoningEffortInput | undefined;
-            if (!input || !input.profileId.trim() || !input.model.trim()) {
+          case "set_reasoning_effort": {
+            const input = args.input as SetReasoningEffortInput | undefined;
+            if (!input) {
               return Promise.reject({
                 code: "INVALID_INPUT",
-                message: "profileId 与 model 不能为空",
+                message: "缺少 input 参数",
                 retryable: false,
               });
             }
-            const profile = status.profiles.find((p) => p.id === input.profileId);
-            if (!profile) {
+            if (input.effort !== null && !status.supportedReasoningEfforts.includes(input.effort)) {
               return Promise.reject({
                 code: "INVALID_INPUT",
-                message: `连接配置 \`${input.profileId}\` 不存在`,
-                retryable: false,
-              });
-            }
-            const available = [...profile.syncedModels, ...profile.customModels];
-            const model = input.model.trim();
-            if (!available.includes(model)) {
-              return Promise.reject({
-                code: "INVALID_INPUT",
-                message: `模型 \`${model}\` 不在配置可用列表中`,
-                retryable: false,
-              });
-            }
-            if (
-              input.effort !== null &&
-              !profile.supportedReasoningEfforts.includes(input.effort)
-            ) {
-              return Promise.reject({
-                code: "INVALID_INPUT",
-                message: `协议不支持推理强度 \`${input.effort}\``,
+                message: `全局思考强度不支持 \`${input.effort}\``,
                 retryable: false,
               });
             }
             status = {
               ...status,
-              profiles: status.profiles.map((p) => {
-                if (p.id !== profile.id) return p;
-                const next: Record<string, ReasoningEffort> =
-                  input.effort === null
-                    ? Object.fromEntries(
-                        Object.entries(p.reasoningEfforts).filter(([key]) => key !== model),
-                      )
-                    : { ...p.reasoningEfforts, [model]: input.effort };
-                return { ...p, reasoningEfforts: next };
-              }),
+              reasoningEffort: input.effort,
             };
             return Promise.resolve(cloneStatus());
           }
@@ -1249,16 +1194,9 @@ export async function installTauriMock(page: Page, handlers: TauriMockHandlers =
               }
               const available = [...dedupedSynced, ...current.customModels];
               const availableSet = new Set(available);
-              const nextEfforts: Record<string, ReasoningEffort> = {};
-              for (const [model, effort] of Object.entries(current.reasoningEfforts)) {
-                if (availableSet.has(model) && current.supportedReasoningEfforts.includes(effort)) {
-                  nextEfforts[model] = effort;
-                }
-              }
               const updatedProfile: ProviderProfileDto = {
                 ...current,
                 syncedModels: dedupedSynced,
-                reasoningEfforts: nextEfforts,
               };
               const nextProfiles = [...status.profiles];
               nextProfiles[currentIdx] = updatedProfile;
@@ -1274,7 +1212,7 @@ export async function installTauriMock(page: Page, handlers: TauriMockHandlers =
                 profiles: nextProfiles,
                 activeModel: nextActiveModel,
                 favoriteModels: convergeModelRefs(nextProfiles, status.favoriteModels),
-                recentModels: convergeModelRefs(nextProfiles, status.recentModels, 20),
+                recentModels: convergeModelRefs(nextProfiles, status.recentModels, 10),
               };
               return Promise.resolve(cloneStatus());
             };
@@ -1594,6 +1532,10 @@ export async function installTauriMock(page: Page, handlers: TauriMockHandlers =
               timers: [],
             };
             runs.set(runId, run);
+            status = {
+              ...status,
+              recentModels: recordRecentModel(status.recentModels, activeProfile.id, status.activeModel),
+            };
 
             let elapsed = 0;
             const startTimer = window.setTimeout(() => {

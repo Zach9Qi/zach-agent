@@ -1,11 +1,11 @@
 ---
 status: accepted
-updated: 2026-12-03
+updated: 2026-12-08
 ---
 
 # ADR-0014 按模型推理强度与默认不设上限的执行步数契约
 
-> 部分取代（[ADR-0021](0021-config-file-split-and-provider-presets.md)）：决策 7 的 `maxSteps` 改存 `app_config_dir/settings.json`（`set_max_steps` 只写该文件，`RuntimeStatusDto.maxSteps` 形状不变）；决策 8 的 `maxOutputTokens` 上提为 `providers.json` 中 Profile 顶层字段。下文「`connection.json`」指拆分前的文件；推理强度档位、取值范围与加载期归 `null` 规则不变。
+> 部分取代（[ADR-0021](0021-config-file-split-and-provider-presets.md) 与 2026-12-08 全局思考修订）：决策 7 的 `maxSteps` 与决策 6 的推理强度均改存 `app_config_dir/settings.json`（`AppSettingsConfig { maxSteps, reasoningEffort }`）；推理强度由按模型 `providers.json` 表与 `set_model_reasoning_effort` 改为全局单一档位与 `set_reasoning_effort`，可选档位收口为三协议通用五档（`UNIVERSAL_REASONING_EFFORTS`：`low` / `medium` / `high` / `xhigh` / `max`，由 `RuntimeStatusDto.reasoningEffort` 与 `RuntimeStatusDto.supportedReasoningEfforts` 下发，`null` 表示关闭思考不发送推理参数），前端由 `ModelSwitcher` 全局“思考”开关与五档分段控件统一控制；决策 8 的 `maxOutputTokens` 上提为 `providers.json` 中 Profile 顶层字段。下文保留原始背景与编码器/上下文预算决策细节。
 
 ## 背景
 

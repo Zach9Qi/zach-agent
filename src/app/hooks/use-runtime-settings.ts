@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState } from "react";
+import { useCallback, useEffect, useRef, useState } from "react";
 
 import type { RefreshProviderModelsOutcome } from "@/features/settings/provider-profile-draft";
 import {
@@ -12,7 +12,7 @@ import {
   setActiveModel,
   setMaxSteps,
   setModelFavorite,
-  setModelReasoningEffort,
+  setReasoningEffort,
   syncProviderModels,
   testProviderModel,
 } from "@/services/chat";
@@ -45,19 +45,30 @@ export function useRuntimeSettings({ isDesktop, onApiKeyReady }: UseRuntimeSetti
   const [securityPolicyError, setSecurityPolicyError] = useState<IpcError | null>(null);
   // 按 profileId 维护常驻单调递增序号表：每次发起刷新、保存或删除均递增，拦截先发后到的过期刷新回写。
   const profileEpochRef = useRef<Map<string, number>>(new Map());
+  // 每次主动变更或拉取递增，确保发送消息后的后台刷新不会用过期快照覆盖更新后的配置。
+  const statusSeqRef = useRef(0);
+  const mountedRef = useRef(true);
+
+  useEffect(() => {
+    mountedRef.current = true;
+    return () => {
+      mountedRef.current = false;
+    };
+  }, []);
 
   useEffect(() => {
     if (!isDesktop) return;
     let active = true;
+    const initSeq = statusSeqRef.current;
     getRuntimeStatus().then(
       (status) => {
-        if (!active) return;
+        if (!active || statusSeqRef.current !== initSeq) return;
         setRuntimeStatus(status);
         setRuntimeError(null);
         setRuntimeLoading(false);
       },
       (error: unknown) => {
-        if (!active) return;
+        if (!active || statusSeqRef.current !== initSeq) return;
         setRuntimeError(normalizeIpcError(error));
         setRuntimeLoading(false);
       },
@@ -81,6 +92,7 @@ export function useRuntimeSettings({ isDesktop, onApiKeyReady }: UseRuntimeSetti
   }, [isDesktop]);
 
   function applyUpdatedRuntimeStatus(updated: RuntimeStatusDto) {
+    statusSeqRef.current += 1;
     setRuntimeStatus(updated);
     setRuntimeError(null);
     const activeProfile = updated.activeProfileId
@@ -90,6 +102,21 @@ export function useRuntimeSettings({ isDesktop, onApiKeyReady }: UseRuntimeSetti
       onApiKeyReady();
     }
   }
+
+  const refreshRuntimeStatus = useCallback(() => {
+    if (!isDesktop) return;
+    const seq = ++statusSeqRef.current;
+    getRuntimeStatus().then(
+      (status) => {
+        if (!mountedRef.current || statusSeqRef.current !== seq) return;
+        setRuntimeStatus(status);
+        setRuntimeError(null);
+      },
+      () => {
+        // 后台同步失败不打断当前对话流，保持既有状态快照。
+      },
+    );
+  }, [isDesktop]);
 
   function bumpProfileEpoch(profileId: string): number {
     const next = (profileEpochRef.current.get(profileId) ?? 0) + 1;
@@ -137,12 +164,8 @@ export function useRuntimeSettings({ isDesktop, onApiKeyReady }: UseRuntimeSetti
     applyUpdatedRuntimeStatus(updated);
   }
 
-  async function handleSetModelReasoningEffort(
-    profileId: string,
-    model: string,
-    effort: ReasoningEffort | null,
-  ): Promise<void> {
-    const updated = await setModelReasoningEffort({ profileId, model, effort });
+  async function handleSetReasoningEffort(effort: ReasoningEffort | null): Promise<void> {
+    const updated = await setReasoningEffort({ effort });
     applyUpdatedRuntimeStatus(updated);
   }
 
@@ -190,10 +213,11 @@ export function useRuntimeSettings({ isDesktop, onApiKeyReady }: UseRuntimeSetti
     securityPolicyLoading,
     securityPolicyError,
     effectivePlatform,
+    refreshRuntimeStatus,
     handleSaveProfile,
     handleDeleteProfile,
     handleSelectActiveModel,
-    handleSetModelReasoningEffort,
+    handleSetReasoningEffort,
     handleSetModelFavorite,
     handleSetMaxSteps,
     handleSyncModels,

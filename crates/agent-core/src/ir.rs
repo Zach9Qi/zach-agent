@@ -12,18 +12,21 @@ pub enum ProtocolKind {
     OpenAiResponses,
 }
 
+/// 三大协议共同支持的全局通用推理强度档位（单一真相源，跨协议切换自动适配）。
+pub const UNIVERSAL_REASONING_EFFORTS: &[ReasoningEffort] = &[
+    ReasoningEffort::Low,
+    ReasoningEffort::Medium,
+    ReasoningEffort::High,
+    ReasoningEffort::XHigh,
+    ReasoningEffort::Max,
+];
+
 impl ProtocolKind {
     /// 返回该协议除“默认”外可选的推理强度档位（单一真相源，ADR-0014 决策 2）。
     #[must_use]
     pub const fn supported_reasoning_efforts(self) -> &'static [ReasoningEffort] {
         match self {
-            Self::AnthropicMessages => &[
-                ReasoningEffort::Low,
-                ReasoningEffort::Medium,
-                ReasoningEffort::High,
-                ReasoningEffort::XHigh,
-                ReasoningEffort::Max,
-            ],
+            Self::AnthropicMessages => UNIVERSAL_REASONING_EFFORTS,
             Self::OpenAiChatCompletions | Self::OpenAiResponses => &[
                 ReasoningEffort::Off,
                 ReasoningEffort::Minimal,

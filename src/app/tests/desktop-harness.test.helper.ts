@@ -30,7 +30,7 @@ import type {
   SetActiveModelInput,
   SetMaxStepsInput,
   SetModelFavoriteInput,
-  SetModelReasoningEffortInput,
+  SetReasoningEffortInput,
   SyncProviderModelsInput,
   TestProviderModelInput,
 } from "@/types/ipc-provider";
@@ -78,7 +78,7 @@ export interface DesktopTestHarness {
   saveProfileInputs: SaveProviderProfileInput[];
   deleteProfileInputs: DeleteProviderProfileInput[];
   setActiveModelInputs: SetActiveModelInput[];
-  setEffortInputs: SetModelReasoningEffortInput[];
+  setEffortInputs: SetReasoningEffortInput[];
   setFavoriteInputs: SetModelFavoriteInput[];
   setMaxStepsInputs: SetMaxStepsInput[];
   syncModelsInputs: SyncProviderModelsInput[];
@@ -126,11 +126,7 @@ export const DEFAULT_DENIED_PATTERNS = [
   "**/.git/credentials",
 ];
 
-export function supportedEffortsForProtocol(protocol: ProtocolKind): ReasoningEffort[] {
-  return protocol === "anthropic_messages"
-    ? ["low", "medium", "high", "xhigh", "max"]
-    : ["none", "minimal", "low", "medium", "high", "xhigh", "max"];
-}
+export const UNIVERSAL_EFFORTS: ReasoningEffort[] = ["low", "medium", "high", "xhigh", "max"];
 
 export const TEST_PROVIDER_PRESETS: ProviderPresetDto[] = [
   { id: "anthropic", name: "Anthropic", protocol: "anthropic_messages", baseUrl: "https://api.anthropic.com", supportsModelListing: true, defaultModels: [] },
@@ -152,6 +148,8 @@ export function makeDefaultStatus(platform: Platform, apiKeyConfigured: boolean)
     platform,
     activeProfileId: "anthropic-default",
     activeModel: "claude-sonnet-4-5",
+    reasoningEffort: null,
+    supportedReasoningEfforts: [...UNIVERSAL_EFFORTS],
     maxSteps: null,
     providerPresets: presets,
     favoriteModels: [],
@@ -166,8 +164,6 @@ export function makeDefaultStatus(platform: Platform, apiKeyConfigured: boolean)
         maxOutputTokens: null,
         syncedModels: ["claude-sonnet-4-5"],
         customModels: [],
-        reasoningEfforts: {},
-        supportedReasoningEfforts: supportedEffortsForProtocol("anthropic_messages"),
         supportsModelListing: anthropicPreset?.supportsModelListing ?? true,
         apiKeyConfigured,
       },
@@ -223,7 +219,7 @@ export function setupDesktopMock(options?: {
   const saveProfileInputs: SaveProviderProfileInput[] = [];
   const deleteProfileInputs: DeleteProviderProfileInput[] = [];
   const setActiveModelInputs: SetActiveModelInput[] = [];
-  const setEffortInputs: SetModelReasoningEffortInput[] = [];
+  const setEffortInputs: SetReasoningEffortInput[] = [];
   const setFavoriteInputs: SetModelFavoriteInput[] = [];
   const setMaxStepsInputs: SetMaxStepsInput[] = [];
   const syncModelsInputs: SyncProviderModelsInput[] = [];
@@ -271,12 +267,13 @@ export function setupDesktopMock(options?: {
     return [
       { profileId, model },
       ...refs.filter((item) => !(item.profileId === profileId && item.model === model)),
-    ].slice(0, 20);
+    ].slice(0, 10);
   }
 
   function cloneStatus(): RuntimeStatusDto {
     return {
       ...status,
+      supportedReasoningEfforts: [...status.supportedReasoningEfforts],
       providerPresets: status.providerPresets.map((preset) => ({
         ...preset,
         defaultModels: [...preset.defaultModels],
@@ -288,8 +285,6 @@ export function setupDesktopMock(options?: {
         ...(p.custom ? { custom: { ...p.custom } } : {}),
         syncedModels: [...p.syncedModels],
         customModels: [...p.customModels],
-        reasoningEfforts: { ...p.reasoningEfforts },
-        supportedReasoningEfforts: [...p.supportedReasoningEfforts],
       })),
     };
   }
@@ -575,16 +570,6 @@ export function setupDesktopMock(options?: {
             : (matchedPreset?.baseUrl ?? "");
         const resolvedSupportsListing =
           input.preset === "custom" ? true : (matchedPreset?.supportsModelListing ?? true);
-        const supported = supportedEffortsForProtocol(resolvedProtocol);
-        const availableSet = new Set([...input.syncedModels, ...input.customModels]);
-        const nextEfforts: Record<string, ReasoningEffort> = {};
-        if (existingProfile) {
-          for (const [model, effort] of Object.entries(existingProfile.reasoningEfforts)) {
-            if (availableSet.has(model) && supported.includes(effort)) {
-              nextEfforts[model] = effort;
-            }
-          }
-        }
         const nextProfile: ProviderProfileDto = {
           id: input.id,
           name: input.name,
@@ -596,8 +581,6 @@ export function setupDesktopMock(options?: {
             resolvedProtocol === "anthropic_messages" ? (input.maxOutputTokens ?? null) : null,
           syncedModels: [...input.syncedModels],
           customModels: [...input.customModels],
-          reasoningEfforts: nextEfforts,
-          supportedReasoningEfforts: supported,
           supportsModelListing: resolvedSupportsListing,
           apiKeyConfigured: input.clearApiKey
             ? false
@@ -631,15 +614,7 @@ export function setupDesktopMock(options?: {
           activeProfileId: nextActiveProfileId,
           activeModel: nextActiveModel,
           favoriteModels: convergeRefs(nextProfiles, status.favoriteModels),
-          recentModels: convergeRefs(
-            nextProfiles,
-            nextActiveProfileId &&
-              nextActiveModel &&
-              (nextActiveProfileId !== status.activeProfileId || nextActiveModel !== status.activeModel)
-              ? recordRecent(status.recentModels, nextActiveProfileId, nextActiveModel)
-              : status.recentModels,
-            20,
-          ),
+          recentModels: convergeRefs(nextProfiles, status.recentModels, 10),
         };
         return Promise.resolve(cloneStatus());
       }
@@ -662,7 +637,7 @@ export function setupDesktopMock(options?: {
           activeProfileId: nextActiveProfileId,
           activeModel: nextActiveModel,
           favoriteModels: convergeRefs(nextProfiles, status.favoriteModels),
-          recentModels: convergeRefs(nextProfiles, status.recentModels, 20),
+          recentModels: convergeRefs(nextProfiles, status.recentModels, 10),
         };
         return Promise.resolve(cloneStatus());
       }
@@ -673,7 +648,6 @@ export function setupDesktopMock(options?: {
           ...status,
           activeProfileId: input.profileId,
           activeModel: input.model,
-          recentModels: recordRecent(status.recentModels, input.profileId, input.model),
         };
         return Promise.resolve(cloneStatus());
       }
@@ -695,21 +669,12 @@ export function setupDesktopMock(options?: {
         };
         return Promise.resolve(cloneStatus());
       }
-      case "set_model_reasoning_effort": {
-        const input = args.input as SetModelReasoningEffortInput;
+      case "set_reasoning_effort": {
+        const input = args.input as SetReasoningEffortInput;
         setEffortInputs.push(input);
         status = {
           ...status,
-          profiles: status.profiles.map((p) => {
-            if (p.id !== input.profileId) return p;
-            const next: Record<string, ReasoningEffort> =
-              input.effort === null
-                ? Object.fromEntries(
-                    Object.entries(p.reasoningEfforts).filter(([key]) => key !== input.model),
-                  )
-                : { ...p.reasoningEfforts, [input.model]: input.effort };
-            return { ...p, reasoningEfforts: next };
-          }),
+          reasoningEffort: input.effort,
         };
         return Promise.resolve(cloneStatus());
       }
@@ -756,7 +721,7 @@ export function setupDesktopMock(options?: {
             profiles: nextProfiles,
             activeModel: nextActiveModel,
             favoriteModels: convergeRefs(nextProfiles, status.favoriteModels),
-            recentModels: convergeRefs(nextProfiles, status.recentModels, 20),
+            recentModels: convergeRefs(nextProfiles, status.recentModels, 10),
           };
           status = nextStatus;
           return cloneStatus();
@@ -851,6 +816,10 @@ export function setupDesktopMock(options?: {
 
         activeRunSessions.add(sessionId);
         runAssistantBuffer.set(runId, { sessionId, text: "" });
+        status = {
+          ...status,
+          recentModels: recordRecent(status.recentModels, activeProfile.id, status.activeModel),
+        };
 
         const ch = args.onEvent as { toJSON: () => string };
         channels.set(runId, ch.toJSON());

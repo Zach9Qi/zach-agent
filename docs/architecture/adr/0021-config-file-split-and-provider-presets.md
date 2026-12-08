@@ -23,10 +23,10 @@ updated: 2026-12-08
 ### 1. 配置文件拆分：`providers.json` 与 `settings.json`
 
 - `app_config_dir` 下的配置文件改为三份，各自独立读写：
-  - `providers.json`：`activeProfileId`、`activeModel`、`profiles`（含各 Profile 的 `reasoningEfforts` 与 `maxOutputTokens`）。根结构 `ConnectionStoreConfig` 更名为 `ProviderStoreConfig`，去掉 `maxSteps`。
-  - `settings.json`：通用运行偏好，根结构 `AppSettingsConfig { maxSteps?: number | null }`（`camelCase`、`deny_unknown_fields`，字段 `#[serde(default)]`），作为以后通用设置的归宿。
+  - `providers.json`：`activeProfileId`、`activeModel`、`favoriteModels`、`recentModels`（上限 10 条、仅实际发消息时记录并按最久未用淘汰）、`profiles`（含各 Profile 的 `maxOutputTokens`，2026-12-08 修订：移除按模型 `reasoningEfforts`）。根结构 `ConnectionStoreConfig` 更名为 `ProviderStoreConfig`，去掉 `maxSteps`。
+  - `settings.json`：通用运行偏好，根结构 `AppSettingsConfig { maxSteps?: number | null, reasoningEffort?: ReasoningEffortDto | null }`（`camelCase`、`deny_unknown_fields`，字段 `#[serde(default)]`），作为以后通用设置的归宿（2026-12-08 修订：新增全局 `reasoningEffort`，仅接受三协议通用五档 `low`/`medium`/`high`/`xhigh`/`max`，加载期非通用值归 `null` 不影响 `maxSteps`）。
   - `policy.json`：形状与语义不变。
-- 三个文件都沿用现有原子写（同目录唯一临时文件 + `sync_all` + 关闭句柄 + `rename`）与「不存在、解析失败或一致性校验失败时回退默认」语义。`settings.json` 加载时把越界 `maxSteps` 归 `null`，默认 `{ maxSteps: null }`。
+- 三个文件都沿用现有原子写（同目录唯一临时文件 + `sync_all` + 关闭句柄 + `rename`）与「不存在、解析失败或一致性校验失败时回退默认」语义。`settings.json` 加载时把越界 `maxSteps` 与非通用 `reasoningEffort` 分别归 `null`，默认 `{ maxSteps: null, reasoningEffort: null }`。
 - 不迁移、不读取旧 `connection.json`：启动时忽略它，也不主动删除。
 - 模块落点（`src-tauri/src/`）：新增 `config_store.rs`（`PROVIDERS_CONFIG_FILENAME`、`SETTINGS_CONFIG_FILENAME`、从 `policy_config.rs` 移入的 `POLICY_CONFIG_FILENAME`，`ConfigPaths { providers, settings, policy }` 与 `ConfigPaths::in_dir`，从 `config.rs` 移入的 `write_json_atomic`）；`config.rs` 更名为 `provider_config.rs`；新增 `settings_config.rs`（`AppSettingsConfig`、`validate_max_steps`、加载与原子保存）；`policy_config.rs` 删除 `derive_policy_path_from_config`。
 - 运行时与测试注入：`ChatRuntime::new(config_dir)` 与 `with_components(config_dir, credentials, http_client)` 改收 `app_config_dir` 目录；`with_policy_path` 保留；`with_max_steps` 改写内存 `AppSettingsConfig`。字段 `config_*` 更名为 `providers_*`，新增 `settings_path` / `settings` / `settings_write_lock`；`lib.rs` 的 `.setup` 改传 `app_config_dir()?`。
@@ -80,7 +80,7 @@ ProviderProfileConfig {            // camelCase, deny_unknown_fields
   preset: "anthropic" | "openai" | "deepseek" | "openrouter" | "moonshot" | "zhipu" | "dashscope" | "custom",
   custom?: CustomConnectionConfig, // 当且仅当 preset == "custom" 时存在
   maxOutputTokens?: number | null, // 仅解析后协议为 anthropic_messages 时可非空
-  syncedModels, customModels, reasoningEfforts
+  syncedModels, customModels
 }
 CustomConnectionConfig {           // camelCase, deny_unknown_fields
   protocol, baseUrl,
@@ -96,15 +96,15 @@ CustomConnectionConfig {           // camelCase, deny_unknown_fields
 
 ### 5. IPC 与 DTO（19 项命令）
 
-- `RuntimeStatusDto` 新增 `providerPresets: ProviderPresetDto[]`（第 2 节表序），`maxSteps` 来源见第 1 节。`ProviderPresetDto = { id, name, protocol, baseUrl, supportsModelListing, defaultModels }`。
-- `ProviderProfileDto = { id, name, preset, protocol, baseUrl, custom?, maxOutputTokens, syncedModels, customModels, reasoningEfforts, supportedReasoningEfforts, supportsModelListing, apiKeyConfigured }`；`protocol`、`baseUrl`、`supportsModelListing` 是解析后的只读值。
+- `RuntimeStatusDto` 新增 `providerPresets: ProviderPresetDto[]`（第 2 节表序），`maxSteps` 与全局 `reasoningEffort` 来源见第 1 节，`supportedReasoningEfforts` 下发三协议通用五档（`low`/`medium`/`high`/`xhigh`/`max`），`set_model_reasoning_effort` 替换为 `set_reasoning_effort`（权限 `allow-set-reasoning-effort`）。`ProviderPresetDto = { id, name, protocol, baseUrl, supportsModelListing, defaultModels }`。
+- `ProviderProfileDto = { id, name, preset, protocol, baseUrl, custom?, maxOutputTokens, syncedModels, customModels, supportsModelListing, apiKeyConfigured }`；`protocol`、`baseUrl`、`supportsModelListing` 是解析后的只读值。
 - `SaveProviderProfileInput = { id, name, preset, custom?, maxOutputTokens?, syncedModels, customModels, apiKey?, clearApiKey?, activate?, preferredModel? }`。
 - `SyncProviderModelsInput = { profileId?, preset, custom?, apiKey? }`，返回 `{ models }`。`supportsModelListing == false` 的预设直接报 `INVALID_INPUT`，不发请求。
 - 新增命令 `refresh_provider_models`（权限 `allow-refresh-provider-models`），入参 `{ profileId }`，返回 `RuntimeStatusDto`：
   1. 校验 `profileId` 存在且 `supportsModelListing == true`（否则 `INVALID_INPUT`）；钥匙串为 `Ok(None)` 或纯空白报 `MISSING_API_KEY`，`Err(_)` 报 `CREDENTIAL_ERROR`。
   2. **不持有** `providers_write_lock` 发起 `list_models`（整体超时 30 s），只用已落盘配置的 `ResolvedConnection` 与钥匙串密钥。
   3. 结果返回后加锁重读快照：Profile 已删除，或 `(preset, protocol, base_url, api_path_prefix)` 与第 1 步不一致时报 `INVALID_INPUT`（「连接配置在同步期间已变更，请重试」）且不写盘。
-  4. 只替换该 Profile 的 `syncedModels`，按 ADR-0014 收敛 `reasoningEfforts`；若它是激活配置且 `activeModel` 为空或不在可用集合内，改为首个可用模型（可能为 `null`）；原子写 `providers.json` 并返回状态。
+  4. 只替换该 Profile 的 `syncedModels`；若它是激活配置且 `activeModel` 为空或不在可用集合内，改为首个可用模型（可能为 `null`）；原子写 `providers.json` 并返回状态。
 - 保存后自动同步由前端编排，只在新建配置、新填或更换密钥、自定义配置修改 Base URL 或接口类型时触发；失败只提示，不回滚保存。不并入 `save_provider_profile`：保存会被最长 30 s 的网络请求拖住，且失败语义会和保存失败混在一起。
 - `capabilities/default.json` 由 18 项 `allow-*` 增至 19 项。
 

@@ -4,7 +4,6 @@
 //! 双端黄金 DTO 契约、`SessionDetailDto` 安全投影零残留、`ChatStreamEnvelope` 事件标签与 `IpcErrorCode` 枚举、
 //! 二次脱敏规则，以及 `tauri::test::mock_builder` + `generate_context!()` 下的最小授权边界。
 
-use std::collections::BTreeMap;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 
@@ -32,7 +31,7 @@ use zach_agent_lib::{
     ResolveApprovalAck, ResolveApprovalInput, RunFinishedOutcomeDto, RuntimeStatusDto,
     SaveProviderProfileInput, SaveSecurityPolicyInput, SecurityPolicyDto, SendMessageInput,
     SessionDetailDto, SessionIdInput, SessionSummaryDto, SetActiveModelInput, SetMaxStepsInput,
-    SetModelFavoriteInput, SetModelReasoningEffortInput, SetSessionWorkspaceInput, StartRunAck,
+    SetModelFavoriteInput, SetReasoningEffortInput, SetSessionWorkspaceInput, StartRunAck,
     StopReasonDto, SyncProviderModelsInput, SyncProviderModelsResult, TestProviderModelInput,
     TestProviderModelResult, TokenUsageDto, ToolCallStatusDto, ToolOutputChannelDto, ToolOutputDto,
     ToolOutputLineRedactor, ToolResultContentDto, TraceStepDto, TraceStepStatusDto,
@@ -98,6 +97,14 @@ fn runtime_status_dto_serializes_with_exact_camel_case_keys_and_no_secret_fields
         platform: PlatformDto::current(),
         active_profile_id: Some("anthropic".to_owned()),
         active_model: Some("claude-sonnet-4-5".to_owned()),
+        reasoning_effort: None,
+        supported_reasoning_efforts: vec![
+            ReasoningEffortDto::Low,
+            ReasoningEffortDto::Medium,
+            ReasoningEffortDto::High,
+            ReasoningEffortDto::XHigh,
+            ReasoningEffortDto::Max,
+        ],
         profiles: vec![ProviderProfileDto {
             id: "anthropic".to_owned(),
             name: "Anthropic".to_owned(),
@@ -108,14 +115,6 @@ fn runtime_status_dto_serializes_with_exact_camel_case_keys_and_no_secret_fields
             max_output_tokens: None,
             synced_models: Vec::new(),
             custom_models: vec!["claude-sonnet-4-5".to_owned()],
-            reasoning_efforts: BTreeMap::new(),
-            supported_reasoning_efforts: vec![
-                ReasoningEffortDto::Low,
-                ReasoningEffortDto::Medium,
-                ReasoningEffortDto::High,
-                ReasoningEffortDto::XHigh,
-                ReasoningEffortDto::Max,
-            ],
             supports_model_listing: true,
             api_key_configured: false,
         }],
@@ -135,11 +134,18 @@ fn runtime_status_dto_serializes_with_exact_camel_case_keys_and_no_secret_fields
             "platform",
             "profiles",
             "providerPresets",
+            "reasoningEffort",
             "recentModels",
+            "supportedReasoningEfforts",
         ]
     );
     assert_eq!(val["activeProfileId"], "anthropic");
     assert_eq!(val["activeModel"], "claude-sonnet-4-5");
+    assert_eq!(val["reasoningEffort"], Value::Null);
+    assert_eq!(
+        val["supportedReasoningEfforts"],
+        json!(["low", "medium", "high", "xhigh", "max"])
+    );
     assert_eq!(val["maxSteps"], Value::Null);
     assert!(matches!(
         val["platform"].as_str(),
@@ -157,8 +163,6 @@ fn runtime_status_dto_serializes_with_exact_camel_case_keys_and_no_secret_fields
             "name",
             "preset",
             "protocol",
-            "reasoningEfforts",
-            "supportedReasoningEfforts",
             "supportsModelListing",
             "syncedModels",
         ]
@@ -167,11 +171,6 @@ fn runtime_status_dto_serializes_with_exact_camel_case_keys_and_no_secret_fields
     assert_eq!(profile_val["protocol"], "anthropic_messages");
     assert_eq!(profile_val["maxOutputTokens"], Value::Null);
     assert_eq!(profile_val["supportsModelListing"], true);
-    assert_eq!(profile_val["reasoningEfforts"], json!({}));
-    assert_eq!(
-        profile_val["supportedReasoningEfforts"],
-        json!(["low", "medium", "high", "xhigh", "max"])
-    );
     assert_eq!(profile_val["apiKeyConfigured"], false);
 
     let presets = val["providerPresets"].as_array().expect("应为预设数组");
@@ -355,8 +354,6 @@ fn save_provider_profile_and_sync_inputs_enforce_camel_case_deny_unknown_fields_
             "maxOutputTokens": null,
             "syncedModels": [],
             "customModels": [],
-            "reasoningEfforts": {},
-            "supportedReasoningEfforts": ["high"],
             "supportsModelListing": true,
             "apiKeyConfigured": false
         }))
@@ -966,35 +963,24 @@ fn acl_allows_all_nine_commands_from_main_local_origin() {
             .expect("反序列化 set_active_model 返回失败");
         assert_eq!(active_dto.active_model.as_deref(), Some("claude-sonnet-4-5"));
 
-        // 3b2. set_model_reasoning_effort 与 set_max_steps（T-030 新增 2 项命令）
+        // 3b2. set_reasoning_effort 与 set_max_steps
         let effort_res = tauri::test::get_ipc_response(
             &main_window,
             make_invoke(
-                "set_model_reasoning_effort",
+                "set_reasoning_effort",
                 local_origin(),
                 json!({
                     "input": {
-                        "profileId": "acl-mock",
-                        "model": "claude-sonnet-4-5",
                         "effort": "high"
                     }
                 }),
             ),
         )
-        .expect("main 本地源调用 set_model_reasoning_effort 应通过 ACL");
+        .expect("main 本地源调用 set_reasoning_effort 应通过 ACL");
         let effort_dto: RuntimeStatusDto = effort_res
             .deserialize()
-            .expect("反序列化 set_model_reasoning_effort 返回失败");
-        assert_eq!(
-            effort_dto
-                .profiles
-                .iter()
-                .find(|p| p.id == "acl-mock")
-                .expect("应包含 acl-mock")
-                .reasoning_efforts
-                .get("claude-sonnet-4-5"),
-            Some(&ReasoningEffortDto::High)
-        );
+            .expect("反序列化 set_reasoning_effort 返回失败");
+        assert_eq!(effort_dto.reasoning_effort, Some(ReasoningEffortDto::High));
 
         let fav_res = tauri::test::get_ipc_response(
             &main_window,
@@ -1021,12 +1007,9 @@ fn acl_allows_all_nine_commands_from_main_local_origin() {
                 model: "claude-sonnet-4-5".into(),
             }]
         );
-        assert_eq!(
-            fav_dto.recent_models,
-            vec![ModelRefDto {
-                profile_id: "acl-mock".into(),
-                model: "claude-sonnet-4-5".into(),
-            }]
+        assert!(
+            fav_dto.recent_models.is_empty(),
+            "仅切换选中模型不得写入最近使用记录"
         );
 
         let steps_res = tauri::test::get_ipc_response(
@@ -1369,8 +1352,8 @@ fn acl_rejects_non_main_window_remote_origin_and_undeclared_event_listen() {
                 json!({ "input": { "profileId": "ant-1", "model": "claude-sonnet-4-5" } }),
             ),
             (
-                "set_model_reasoning_effort",
-                json!({ "input": { "profileId": "ant-1", "model": "claude-sonnet-4-5", "effort": "high" } }),
+                "set_reasoning_effort",
+                json!({ "input": { "effort": "high" } }),
             ),
             (
                 "set_model_favorite",
@@ -3570,6 +3553,14 @@ fn multi_profile_and_security_policy_dtos_align_with_golden_fixture() {
         platform: PlatformDto::Windows,
         active_profile_id: Some("ant-main".into()),
         active_model: Some("claude-sonnet-4-5".into()),
+        reasoning_effort: Some(ReasoningEffortDto::High),
+        supported_reasoning_efforts: vec![
+            ReasoningEffortDto::Low,
+            ReasoningEffortDto::Medium,
+            ReasoningEffortDto::High,
+            ReasoningEffortDto::XHigh,
+            ReasoningEffortDto::Max,
+        ],
         favorite_models: vec![ModelRefDto {
             profile_id: "ant-main".into(),
             model: "claude-sonnet-4-5".into(),
@@ -3597,17 +3588,6 @@ fn multi_profile_and_security_policy_dtos_align_with_golden_fixture() {
                 max_output_tokens: Some(8192),
                 synced_models: vec!["claude-sonnet-4-5".into()],
                 custom_models: vec!["claude-opus-4-1".into()],
-                reasoning_efforts: BTreeMap::from([(
-                    "claude-sonnet-4-5".into(),
-                    ReasoningEffortDto::High,
-                )]),
-                supported_reasoning_efforts: vec![
-                    ReasoningEffortDto::Low,
-                    ReasoningEffortDto::Medium,
-                    ReasoningEffortDto::High,
-                    ReasoningEffortDto::XHigh,
-                    ReasoningEffortDto::Max,
-                ],
                 supports_model_listing: true,
                 api_key_configured: true,
             },
@@ -3626,16 +3606,6 @@ fn multi_profile_and_security_policy_dtos_align_with_golden_fixture() {
                 max_output_tokens: None,
                 synced_models: vec!["deepseek-chat".into()],
                 custom_models: Vec::new(),
-                reasoning_efforts: BTreeMap::new(),
-                supported_reasoning_efforts: vec![
-                    ReasoningEffortDto::Off,
-                    ReasoningEffortDto::Minimal,
-                    ReasoningEffortDto::Low,
-                    ReasoningEffortDto::Medium,
-                    ReasoningEffortDto::High,
-                    ReasoningEffortDto::XHigh,
-                    ReasoningEffortDto::Max,
-                ],
                 supports_model_listing: true,
                 api_key_configured: false,
             },
@@ -3649,16 +3619,6 @@ fn multi_profile_and_security_policy_dtos_align_with_golden_fixture() {
                 max_output_tokens: None,
                 synced_models: vec!["gpt-5".into()],
                 custom_models: vec!["o4-mini".into()],
-                reasoning_efforts: BTreeMap::from([("gpt-5".into(), ReasoningEffortDto::XHigh)]),
-                supported_reasoning_efforts: vec![
-                    ReasoningEffortDto::Off,
-                    ReasoningEffortDto::Minimal,
-                    ReasoningEffortDto::Low,
-                    ReasoningEffortDto::Medium,
-                    ReasoningEffortDto::High,
-                    ReasoningEffortDto::XHigh,
-                    ReasoningEffortDto::Max,
-                ],
                 supports_model_listing: true,
                 api_key_configured: true,
             },
@@ -3700,23 +3660,19 @@ fn multi_profile_and_security_policy_dtos_align_with_golden_fixture() {
     assert_eq!(set_active.profile_id, "resp-official");
     assert_eq!(set_active.model, "gpt-5");
 
-    let set_effort: SetModelReasoningEffortInput =
-        serde_json::from_value(golden["setModelReasoningEffortInput"].clone()).unwrap();
-    assert_eq!(set_effort.profile_id, "ant-main");
-    assert_eq!(set_effort.model, "claude-sonnet-4-5");
+    let set_effort: SetReasoningEffortInput =
+        serde_json::from_value(golden["setReasoningEffortInput"].clone()).unwrap();
     assert_eq!(set_effort.effort, Some(ReasoningEffortDto::XHigh));
-    let clear_effort: SetModelReasoningEffortInput =
-        serde_json::from_value(golden["setModelReasoningEffortClearInput"].clone()).unwrap();
+    let clear_effort: SetReasoningEffortInput =
+        serde_json::from_value(golden["setReasoningEffortClearInput"].clone()).unwrap();
     assert_eq!(clear_effort.effort, None);
     assert!(
-        serde_json::from_value::<SetModelReasoningEffortInput>(json!({
-            "profileId": "ant-main",
-            "model": "claude-sonnet-4-5",
+        serde_json::from_value::<SetReasoningEffortInput>(json!({
             "effort": "high",
             "unknown": 1
         }))
         .is_err(),
-        "SetModelReasoningEffortInput 必须拒绝未知字段"
+        "SetReasoningEffortInput 必须拒绝未知字段"
     );
 
     let set_fav: SetModelFavoriteInput =

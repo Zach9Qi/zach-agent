@@ -353,10 +353,15 @@ describe("T-044 输入舱遮挡渐变", () => {
 describe("T-042 macOS 风格滚动条", () => {
   const css = stripComments(CSS);
 
-  it("滑块与悬停滑块都取滚动条语义变量，轨道透明且隐藏箭头", () => {
-    expect(blockBody(css, ":hover::-webkit-scrollbar-thumb")).toMatch(
-      /background-color:\s*var\(--scrollbar-thumb\);/,
+  it("滑块经自定义属性响应内容区悬停与滚动活跃态，悬停滑块加深，轨道透明且隐藏箭头", () => {
+    expect(blockBody(css, "*")).toMatch(/--scrollbar-thumb-color:\s*transparent;/);
+    expect(css).toMatch(
+      /:is\([^)]+\):hover,\s*\[data-scrolling="true"\]\s*\{[^}]*--scrollbar-thumb-color:\s*var\(--scrollbar-thumb\);/,
     );
+    expect(blockBody(css, "::-webkit-scrollbar-thumb")).toMatch(
+      /background-color:\s*var\(--scrollbar-thumb-color\);/,
+    );
+    expect(css).not.toContain(":hover::-webkit-scrollbar-thumb");
     expect(css).toMatch(
       /::-webkit-scrollbar-thumb:hover,\s*::-webkit-scrollbar-thumb:active\s*\{[^}]*background-color:\s*var\(--scrollbar-thumb-hover\);/,
     );

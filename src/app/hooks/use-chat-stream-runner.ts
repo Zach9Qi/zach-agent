@@ -67,6 +67,7 @@ export interface UseChatStreamRunnerOptions {
   getPendingNewWorkspace: () => string | null;
   resetPendingWorkspace: () => void;
   pinChatToBottom: () => void;
+  onRunStarted?: () => void;
   sessionsActions: StreamRunnerSessionActions;
   approvalsActions: StreamRunnerApprovalActions;
 }
@@ -254,6 +255,7 @@ interface RunAckContext {
   assistantMessageId: string;
   activeModel: string | null | undefined;
   resetPendingWorkspace: () => void;
+  onRunStarted?: () => void;
   sessionsActions: StreamRunnerSessionActions;
   syncActiveRunsState: () => void;
   syncPendingNewState: () => void;
@@ -347,6 +349,8 @@ function applyRunAck(ack: StartRunAck, ctx: RunAckContext) {
       sessionsActions.setSessionError(ack.sessionId, normalizeIpcError(error));
     });
   }
+
+  ctx.onRunStarted?.();
 }
 
 export function useChatStreamRunner({
@@ -363,6 +367,7 @@ export function useChatStreamRunner({
   getPendingNewWorkspace,
   resetPendingWorkspace,
   pinChatToBottom,
+  onRunStarted,
   sessionsActions,
   approvalsActions,
 }: UseChatStreamRunnerOptions) {
@@ -544,6 +549,7 @@ export function useChatStreamRunner({
       assistantMessageId,
       activeModel,
       resetPendingWorkspace,
+      ...(onRunStarted ? { onRunStarted } : {}),
       sessionsActions,
       syncActiveRunsState,
       syncPendingNewState,

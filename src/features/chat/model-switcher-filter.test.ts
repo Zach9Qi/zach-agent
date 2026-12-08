@@ -22,8 +22,6 @@ function makeProfile(
     maxOutputTokens: null,
     syncedModels: [],
     customModels: [],
-    reasoningEfforts: {},
-    supportedReasoningEfforts: ["low", "medium", "high"],
     supportsModelListing: true,
     apiKeyConfigured: true,
     ...overrides,

@@ -8,7 +8,7 @@ fn main() {
             "save_provider_profile",
             "delete_provider_profile",
             "set_active_model",
-            "set_model_reasoning_effort",
+            "set_reasoning_effort",
             "set_model_favorite",
             "set_max_steps",
             "sync_provider_models",

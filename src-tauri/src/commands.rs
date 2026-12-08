@@ -9,7 +9,7 @@ use crate::dto::{
     IpcError, RefreshProviderModelsInput, RenameSessionInput, ResolveApprovalAck,
     ResolveApprovalInput, RuntimeStatusDto, SaveProviderProfileInput, SaveSecurityPolicyInput,
     SecurityPolicyDto, SendMessageInput, SessionDetailDto, SessionIdInput, SessionSummaryDto,
-    SetActiveModelInput, SetMaxStepsInput, SetModelFavoriteInput, SetModelReasoningEffortInput,
+    SetActiveModelInput, SetMaxStepsInput, SetModelFavoriteInput, SetReasoningEffortInput,
     SetSessionWorkspaceInput, StartRunAck, SyncProviderModelsInput, SyncProviderModelsResult,
     TestProviderModelInput, TestProviderModelResult,
 };
@@ -71,13 +71,13 @@ pub async fn set_active_model(
     state.set_active_model(input).await
 }
 
-/// 设置或清除指定连接配置下某个模型的推理强度（`effort: null` 恢复模型默认）。
+/// 设置或关闭全局思考推理强度（`effort: null` 关闭思考开关，非空为跨协议通用档位）。
 #[tauri::command]
-pub async fn set_model_reasoning_effort(
+pub async fn set_reasoning_effort(
     state: State<'_, ChatRuntime>,
-    input: SetModelReasoningEffortInput,
+    input: SetReasoningEffortInput,
 ) -> Result<RuntimeStatusDto, IpcError> {
-    state.set_model_reasoning_effort(input).await
+    state.set_reasoning_effort(input).await
 }
 
 /// 收藏或取消收藏指定连接配置下的可用模型。

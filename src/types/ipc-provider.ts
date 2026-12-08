@@ -56,8 +56,6 @@ export interface ProviderProfileDto {
   maxOutputTokens: number | null;
   syncedModels: string[];
   customModels: string[];
-  reasoningEfforts: Record<string, ReasoningEffort>;
-  supportedReasoningEfforts: ReasoningEffort[];
   supportsModelListing: boolean;
   apiKeyConfigured: boolean;
 }
@@ -71,6 +69,8 @@ export interface RuntimeStatusDto {
   platform: Platform;
   activeProfileId: string | null;
   activeModel: string | null;
+  reasoningEffort: ReasoningEffort | null;
+  supportedReasoningEfforts: ReasoningEffort[];
   maxSteps: number | null;
   profiles: ProviderProfileDto[];
   providerPresets: ProviderPresetDto[];
@@ -101,9 +101,7 @@ export interface SetActiveModelInput {
   model: string;
 }
 
-export interface SetModelReasoningEffortInput {
-  profileId: string;
-  model: string;
+export interface SetReasoningEffortInput {
   effort: ReasoningEffort | null;
 }
 

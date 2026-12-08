@@ -20,7 +20,7 @@ pub use provider::{
     AuthModeDto, CustomConnectionDto, DeleteProviderProfileInput, ModelRefDto, ProtocolKindDto,
     ProviderPresetDto, ProviderPresetIdDto, ProviderProfileDto, ReasoningEffortDto,
     RefreshProviderModelsInput, RuntimeStatusDto, SaveProviderProfileInput, SetActiveModelInput,
-    SetMaxStepsInput, SetModelFavoriteInput, SetModelReasoningEffortInput, SyncProviderModelsInput,
+    SetMaxStepsInput, SetModelFavoriteInput, SetReasoningEffortInput, SyncProviderModelsInput,
     SyncProviderModelsResult, TestProviderModelInput, TestProviderModelResult,
 };
 pub use session::{

@@ -452,6 +452,8 @@
     "platform": "windows",
     "activeProfileId": "ant-main",
     "activeModel": "claude-sonnet-4-5",
+    "reasoningEffort": "high",
+    "supportedReasoningEfforts": ["low", "medium", "high", "xhigh", "max"],
     "favoriteModels": [
       {
         "profileId": "ant-main",
@@ -537,10 +539,6 @@
         "maxOutputTokens": 8192,
         "syncedModels": ["claude-sonnet-4-5"],
         "customModels": ["claude-opus-4-1"],
-        "reasoningEfforts": {
-          "claude-sonnet-4-5": "high"
-        },
-        "supportedReasoningEfforts": ["low", "medium", "high", "xhigh", "max"],
         "supportsModelListing": true,
         "apiKeyConfigured": true
       },
@@ -558,8 +556,6 @@
         "maxOutputTokens": null,
         "syncedModels": ["deepseek-chat"],
         "customModels": [],
-        "reasoningEfforts": {},
-        "supportedReasoningEfforts": ["none", "minimal", "low", "medium", "high", "xhigh", "max"],
         "supportsModelListing": true,
         "apiKeyConfigured": false
       },
@@ -572,10 +568,6 @@
         "maxOutputTokens": null,
         "syncedModels": ["gpt-5"],
         "customModels": ["o4-mini"],
-        "reasoningEfforts": {
-          "gpt-5": "xhigh"
-        },
-        "supportedReasoningEfforts": ["none", "minimal", "low", "medium", "high", "xhigh", "max"],
         "supportsModelListing": true,
         "apiKeyConfigured": true
       }
@@ -604,14 +596,10 @@
     "profileId": "resp-official",
     "model": "gpt-5"
   },
-  "setModelReasoningEffortInput": {
-    "profileId": "ant-main",
-    "model": "claude-sonnet-4-5",
+  "setReasoningEffortInput": {
     "effort": "xhigh"
   },
-  "setModelReasoningEffortClearInput": {
-    "profileId": "ant-main",
-    "model": "claude-sonnet-4-5",
+  "setReasoningEffortClearInput": {
     "effort": null
   },
   "setModelFavoriteInput": {

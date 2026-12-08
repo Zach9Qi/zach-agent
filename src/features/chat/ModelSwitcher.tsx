@@ -1,10 +1,12 @@
 import { Blocks, ChevronDown, Clock, Star, X } from "lucide-react";
-import { useId, useMemo, useRef, useState } from "react";
+import { useEffect, useId, useMemo, useRef, useState } from "react";
 
 import { cn } from "@/lib/cn";
 import { Button } from "@/lib/ui/button";
 import { ProviderIcon } from "@/lib/ui/provider-icon";
 import { SearchField } from "@/lib/ui/search-field";
+import { SegmentedControl, type SegmentedOption } from "@/lib/ui/segmented-control";
+import { Switch } from "@/lib/ui/switch";
 import { useDismissibleLayer } from "@/lib/ui/use-dismissible-layer";
 import { normalizeIpcError } from "@/services/chat";
 import type { IpcError } from "@/types/ipc-common";
@@ -20,6 +22,7 @@ import {
   filterProfileModels,
   filterProviderProfiles,
   filterResolvedModelEntries,
+  MAX_RECENT_MODELS,
   modelRefKey,
   profileAvailableModels,
   REASONING_EFFORT_LABELS,
@@ -36,24 +39,22 @@ export interface ModelSwitcherProps {
   runtimeStatus: RuntimeStatusDto | null;
   runtimeLoading?: boolean;
   onSelectModel: (profileId: string, model: string) => Promise<void>;
-  onSetModelReasoningEffort?: (
-    profileId: string,
-    model: string,
-    effort: ReasoningEffort | null,
-  ) => Promise<void>;
+  onSetReasoningEffort?: (effort: ReasoningEffort | null) => Promise<void>;
   onSetModelFavorite?: (profileId: string, model: string, favorite: boolean) => Promise<void>;
   onOpenSettings: () => void;
 }
 
+const DEFAULT_THINKING_EFFORT: ReasoningEffort = "medium";
+
 // 输入舱左下角固定高度左右分栏模型选择器（ADR-0013 第 5 节、ADR-0014 决策 10）。
-// 顶部保留跨服务商全局搜索，下方固定高度左右分栏：左侧置顶收藏与最近使用标签及服务商独立筛选，
-// 右侧展示当前视图模型列表与局部模型搜索；所有搜索与切换均保持浮层定高零抖动。
+// 顶部保留跨服务商全局搜索，下方紧凑左右分栏：左侧置顶收藏与最近使用（实际发消息记录，上限 10 个 LRU），
+// 右侧单行紧凑模型列表；底部统一提供全局「思考」开关与跨协议通用强度档位，保持浮层定高零抖动。
 export function ModelSwitcher({
   isDesktop,
   runtimeStatus,
   runtimeLoading = false,
   onSelectModel,
-  onSetModelReasoningEffort,
+  onSetReasoningEffort,
   onSetModelFavorite,
   onOpenSettings,
 }: ModelSwitcherProps) {
@@ -63,11 +64,9 @@ export function ModelSwitcher({
   const [providerQuery, setProviderQuery] = useState("");
   const [localQuery, setLocalQuery] = useState("");
   const [selectedTab, setSelectedTab] = useState<string | null>(null);
-  const [expandedRowKey, setExpandedRowKey] = useState<string | null>(null);
-  const [pendingEffort, setPendingEffort] = useState<{
-    rowKey: string;
-    effort: ReasoningEffort | null;
-  } | null>(null);
+  const [pendingEffort, setPendingEffort] = useState<{ effort: ReasoningEffort | null } | null>(
+    null,
+  );
   const [pendingFavorite, setPendingFavorite] = useState<{
     rowKey: string;
     favorite: boolean;
@@ -79,6 +78,7 @@ export function ModelSwitcher({
   const globalSearchRef = useRef<HTMLInputElement>(null);
   const providerSearchRef = useRef<HTMLInputElement>(null);
   const localSearchRef = useRef<HTMLInputElement>(null);
+  const lastSelectedEffortRef = useRef<ReasoningEffort>(DEFAULT_THINKING_EFFORT);
   const dialogId = useId();
   const titleId = useId();
 
@@ -88,13 +88,34 @@ export function ModelSwitcher({
   const activeProfile = activeProfileId
     ? (profiles.find((p) => p.id === activeProfileId) ?? null)
     : null;
+  const persistedEffort = runtimeStatus?.reasoningEffort ?? null;
+  const supportedEfforts = useMemo(
+    () => runtimeStatus?.supportedReasoningEfforts ?? [],
+    [runtimeStatus?.supportedReasoningEfforts],
+  );
+
+  useEffect(() => {
+    if (persistedEffort !== null) {
+      lastSelectedEffortRef.current = persistedEffort;
+    }
+  }, [persistedEffort]);
+
+  const effortOptions = useMemo<SegmentedOption<ReasoningEffort>[]>(
+    () =>
+      supportedEfforts.map((effort) => ({
+        value: effort,
+        label: REASONING_EFFORT_LABELS[effort],
+      })),
+    [supportedEfforts],
+  );
 
   const favoriteEntries = useMemo(
     () => resolveModelEntries(profiles, runtimeStatus?.favoriteModels ?? []),
     [profiles, runtimeStatus?.favoriteModels],
   );
   const recentEntries = useMemo(
-    () => resolveModelEntries(profiles, runtimeStatus?.recentModels ?? []),
+    () =>
+      resolveModelEntries(profiles, runtimeStatus?.recentModels ?? []).slice(0, MAX_RECENT_MODELS),
     [profiles, runtimeStatus?.recentModels],
   );
   const favoriteKeySet = useMemo(
@@ -172,21 +193,10 @@ export function ModelSwitcher({
     };
   })();
 
-  function handleGlobalSearchChange(next: string) {
-    setGlobalQuery(next);
-    setExpandedRowKey(null);
-  }
-
-  function handleLocalSearchChange(next: string) {
-    setLocalQuery(next);
-    setExpandedRowKey(null);
-  }
-
   function handleSelectTab(nextTab: string) {
     if (nextTab !== effectiveTab) {
       setSelectedTab(nextTab);
       setLocalQuery("");
-      setExpandedRowKey(null);
       setError(null);
     }
   }
@@ -199,7 +209,6 @@ export function ModelSwitcher({
 
   function closePopover(restoreFocus = false) {
     setOpen(false);
-    setExpandedRowKey(null);
     setGlobalQuery("");
     setProviderQuery("");
     setLocalQuery("");
@@ -216,7 +225,7 @@ export function ModelSwitcher({
       if (reason === "escape") {
         const activeEl = document.activeElement;
         if (activeEl === globalSearchRef.current && globalQuery !== "") {
-          handleGlobalSearchChange("");
+          setGlobalQuery("");
           return;
         }
         if (activeEl === providerSearchRef.current && providerQuery !== "") {
@@ -224,7 +233,7 @@ export function ModelSwitcher({
           return;
         }
         if (activeEl === localSearchRef.current && localQuery !== "") {
-          handleLocalSearchChange("");
+          setLocalQuery("");
           return;
         }
       }
@@ -232,22 +241,18 @@ export function ModelSwitcher({
     },
   });
 
-  const activeRowKey =
-    activeProfile && activeModel ? modelRefKey(activeProfile.id, activeModel) : null;
-  const activeEffort: ReasoningEffort | null =
-    activeRowKey && pendingEffort?.rowKey === activeRowKey
-      ? pendingEffort.effort
-      : activeProfile && activeModel
-        ? (activeProfile.reasoningEfforts[activeModel] ?? null)
-        : null;
+  const displayedEffort: ReasoningEffort | null = pendingEffort
+    ? pendingEffort.effort
+    : persistedEffort;
+  const thinkingEnabled = displayedEffort !== null;
 
   const triggerLabel = !isDesktop
     ? "模型（预览）"
     : runtimeLoading && !runtimeStatus
       ? "读取模型..."
       : activeModel
-        ? activeEffort
-          ? `${activeModel} · ${REASONING_EFFORT_LABELS[activeEffort]}`
+        ? displayedEffort
+          ? `${activeModel} · ${REASONING_EFFORT_LABELS[displayedEffort]}`
           : activeModel
         : activeProfile
           ? `${activeProfile.name}（无模型）`
@@ -258,15 +263,6 @@ export function ModelSwitcher({
   function resolveDisplayedFavorite(rowKey: string): boolean {
     if (pendingFavorite?.rowKey === rowKey) return pendingFavorite.favorite;
     return favoriteKeySet.has(rowKey);
-  }
-
-  function resolveDisplayedEffort(
-    profile: ProviderProfileDto,
-    model: string,
-    rowKey: string,
-  ): ReasoningEffort | null {
-    if (pendingEffort?.rowKey === rowKey) return pendingEffort.effort;
-    return profile.reasoningEfforts[model] ?? null;
   }
 
   async function handlePick(profileId: string, model: string) {
@@ -287,24 +283,35 @@ export function ModelSwitcher({
     }
   }
 
-  async function handleSelectEffort(
-    profile: ProviderProfileDto,
-    model: string,
-    effort: ReasoningEffort | null,
-  ) {
-    if (!isDesktop || busy || !onSetModelReasoningEffort) return;
-    const current = profile.reasoningEfforts[model] ?? null;
-    if (current === effort) return;
-    const rowKey = modelRefKey(profile.id, model);
-    setPendingEffort({ rowKey, effort });
+  async function applyGlobalEffort(effort: ReasoningEffort | null) {
+    if (!isDesktop || busy || !onSetReasoningEffort) return;
+    if (persistedEffort === effort) return;
+    setPendingEffort({ effort });
     setError(null);
     try {
-      await onSetModelReasoningEffort(profile.id, model, effort);
+      await onSetReasoningEffort(effort);
+      if (effort !== null) {
+        lastSelectedEffortRef.current = effort;
+      }
     } catch (err) {
       setError(normalizeIpcError(err));
     } finally {
       setPendingEffort(null);
     }
+  }
+
+  function handleToggleThinking(checked: boolean) {
+    if (!checked) {
+      void applyGlobalEffort(null);
+      return;
+    }
+    const candidate = lastSelectedEffortRef.current;
+    const nextEffort = supportedEfforts.includes(candidate)
+      ? candidate
+      : (supportedEfforts.find((item) => item === DEFAULT_THINKING_EFFORT) ??
+        supportedEfforts[0] ??
+        DEFAULT_THINKING_EFFORT);
+    void applyGlobalEffort(nextEffort);
   }
 
   async function handleToggleFavorite(profile: ProviderProfileDto, model: string) {
@@ -319,18 +326,12 @@ export function ModelSwitcher({
       await onSetModelFavorite(profile.id, model, nextFavorite);
       if (clearsFavoritesTab) {
         setLocalQuery("");
-        setExpandedRowKey(null);
       }
     } catch (err) {
       setError(normalizeIpcError(err));
     } finally {
       setPendingFavorite(null);
     }
-  }
-
-  function handleToggleEffortPanel(rowKey: string) {
-    setError(null);
-    setExpandedRowKey((prev) => (prev === rowKey ? null : rowKey));
   }
 
   function handleManageClick() {
@@ -367,8 +368,8 @@ export function ModelSwitcher({
           className={cn(
             "absolute bottom-full left-0 z-20 mb-2 rounded-md bg-surface-raised shadow-popover",
             showSplitWorkbench
-              ? "flex h-[min(432px,calc(100vh-172px))] w-[572px] max-w-[calc(100vw-3rem)] flex-col overflow-hidden"
-              : "w-[344px] max-w-[calc(100vw-3rem)] p-2",
+              ? "flex h-[min(416px,calc(100vh-172px))] w-[496px] max-w-[calc(100vw-3rem)] flex-col overflow-hidden"
+              : "w-[320px] max-w-[calc(100vw-3rem)] p-2",
           )}
         >
           {!showSplitWorkbench ? (
@@ -400,7 +401,7 @@ export function ModelSwitcher({
               <div className="mt-1.5 border-t border-hairline pt-1.5">
                 <Button
                   variant="plain"
-                  className="h-8 w-full justify-start gap-2 px-2 text-fg-secondary"
+                  className="h-7 w-full justify-start gap-2 px-2 text-fg-secondary"
                   onClick={handleManageClick}
                 >
                   <Blocks size={14} strokeWidth={1.6} aria-hidden />
@@ -410,8 +411,8 @@ export function ModelSwitcher({
             </>
           ) : (
             <>
-              <div className="shrink-0 border-b border-hairline px-3 pt-2.5 pb-2.5">
-                <div className="flex items-center justify-between gap-2 pb-2">
+              <div className="shrink-0 border-b border-hairline px-2.5 pt-2 pb-2">
+                <div className="flex items-center justify-between gap-2 pb-1.5">
                   <h2 id={titleId} className="text-ui font-semibold text-fg">
                     切换模型
                   </h2>
@@ -426,7 +427,7 @@ export function ModelSwitcher({
                 <SearchField
                   inputRef={globalSearchRef}
                   value={globalQuery}
-                  onValueChange={handleGlobalSearchChange}
+                  onValueChange={setGlobalQuery}
                   aria-label="全局搜索所有模型"
                   clearLabel="清空全局模型搜索"
                   placeholder="全局搜索所有模型或服务商…"
@@ -439,25 +440,17 @@ export function ModelSwitcher({
 
               {isGlobalSearching ? (
                 <ModelSwitcherGlobalResults
-                  dialogId={dialogId}
                   trimmedQuery={trimmedGlobalQuery}
                   groups={globalGroups}
                   totalMatches={totalGlobalMatches}
                   activeProfileId={activeProfileId}
                   activeModel={activeModel}
-                  expandedRowKey={expandedRowKey}
                   busy={busy}
-                  canEditEffort={Boolean(onSetModelReasoningEffort)}
                   canToggleFavorite={Boolean(onSetModelFavorite)}
                   resolveDisplayedFavorite={resolveDisplayedFavorite}
-                  resolveDisplayedEffort={resolveDisplayedEffort}
-                  onClearSearch={() => handleGlobalSearchChange("")}
+                  onClearSearch={() => setGlobalQuery("")}
                   onPick={(pid, model) => void handlePick(pid, model)}
                   onToggleFavorite={(prof, model) => void handleToggleFavorite(prof, model)}
-                  onToggleEffortPanel={handleToggleEffortPanel}
-                  onSelectEffort={(prof, model, effort) =>
-                    void handleSelectEffort(prof, model, effort)
-                  }
                 />
               ) : (
                 <div className="flex min-h-0 flex-1 overflow-hidden">
@@ -473,11 +466,11 @@ export function ModelSwitcher({
                   />
 
                   <div className="flex min-w-0 flex-1 flex-col bg-surface-raised">
-                    <div className="flex shrink-0 items-center gap-2 border-b border-hairline px-2.5 py-2">
+                    <div className="flex shrink-0 items-center gap-2 border-b border-hairline px-2 py-1.5">
                       <SearchField
                         inputRef={localSearchRef}
                         value={rightPaneData.totalCount === 0 ? "" : localQuery}
-                        onValueChange={handleLocalSearchChange}
+                        onValueChange={setLocalQuery}
                         aria-label="搜索当前列表模型"
                         clearLabel="清空当前列表搜索"
                         placeholder={rightPaneData.placeholder}
@@ -522,7 +515,7 @@ export function ModelSwitcher({
                               />
                               <p className="text-ui text-fg-secondary">暂无最近使用记录</p>
                               <p className="text-meta text-fg-secondary">
-                                切换模型后将按使用顺序记录在此
+                                发送消息后将按最近使用顺序记录在此
                               </p>
                             </>
                           ) : (
@@ -534,17 +527,13 @@ export function ModelSwitcher({
                           <span className="max-w-full text-meta text-fg-secondary break-all">
                             未找到匹配“{trimmedLocalQuery}”的模型
                           </span>
-                          <Button
-                            variant="plain"
-                            size="xs"
-                            onClick={() => handleLocalSearchChange("")}
-                          >
+                          <Button variant="plain" size="xs" onClick={() => setLocalQuery("")}>
                             清空筛选
                           </Button>
                         </div>
                       ) : (
                         <ul className="space-y-0.5">
-                          {rightPaneData.entries.map((entry, index) => (
+                          {rightPaneData.entries.map((entry) => (
                             <ModelSwitcherRow
                               key={entry.key}
                               profile={entry.profile}
@@ -554,23 +543,11 @@ export function ModelSwitcher({
                               }
                               isFavorite={resolveDisplayedFavorite(entry.key)}
                               showProviderMeta={rightPaneData.showProviderMeta}
-                              displayedEffort={resolveDisplayedEffort(
-                                entry.profile,
-                                entry.model,
-                                entry.key,
-                              )}
-                              isEffortExpanded={expandedRowKey === entry.key}
                               busy={busy}
-                              canEditEffort={Boolean(onSetModelReasoningEffort)}
                               canToggleFavorite={Boolean(onSetModelFavorite)}
-                              effortGroupId={`${dialogId}-local-${effectiveTab}-${index}`}
                               onPick={() => void handlePick(entry.profile.id, entry.model)}
                               onToggleFavorite={() =>
                                 void handleToggleFavorite(entry.profile, entry.model)
-                              }
-                              onToggleEffortPanel={() => handleToggleEffortPanel(entry.key)}
-                              onSelectEffort={(effort) =>
-                                void handleSelectEffort(entry.profile, entry.model, effort)
                               }
                             />
                           ))}
@@ -581,19 +558,38 @@ export function ModelSwitcher({
                 </div>
               )}
 
+              <div className="flex h-10 shrink-0 items-center justify-between gap-2 border-t border-hairline bg-surface-raised px-2.5">
+                <Switch
+                  label="思考"
+                  checked={thinkingEnabled}
+                  disabled={busy || !onSetReasoningEffort}
+                  onCheckedChange={handleToggleThinking}
+                />
+                {thinkingEnabled && displayedEffort !== null && effortOptions.length > 0 && (
+                  <SegmentedControl
+                    size="sm"
+                    aria-label="思考强度"
+                    value={displayedEffort}
+                    options={effortOptions}
+                    disabled={busy || !onSetReasoningEffort}
+                    onValueChange={(effort) => void applyGlobalEffort(effort)}
+                  />
+                )}
+              </div>
+
               {error && (
                 <div
                   role="alert"
-                  className="shrink-0 border-t border-hairline bg-danger-soft px-3 py-1.5 text-meta text-danger"
+                  className="shrink-0 border-t border-hairline bg-danger-soft px-2.5 py-1.5 text-meta text-danger"
                 >
                   {error.message}
                 </div>
               )}
 
-              <div className="shrink-0 border-t border-hairline px-2 py-1.5">
+              <div className="shrink-0 border-t border-hairline px-2 py-1">
                 <Button
                   variant="plain"
-                  className="h-8 w-full justify-start gap-2 px-2 text-fg-secondary"
+                  className="h-7 w-full justify-start gap-2 px-2 text-fg-secondary"
                   onClick={handleManageClick}
                 >
                   <Blocks size={14} strokeWidth={1.6} aria-hidden />

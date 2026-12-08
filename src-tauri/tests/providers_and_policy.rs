@@ -3,7 +3,7 @@
 //! 2. `sync_provider_models` 临时密钥即用即丢、跨变更 URL 拒复用已存密钥、空密钥/缺密钥错误码与 `customModels` 保留；
 //! 3. `policy.json` 持久化五工具默认动作、自定义规则、禁用路径双层拦截、保存清会话内存缓存与防跨工具 `Allow` 绕过属性矩阵。
 
-use std::collections::{BTreeMap, HashMap, VecDeque};
+use std::collections::{HashMap, VecDeque};
 use std::fs;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
@@ -29,7 +29,7 @@ use zach_agent_lib::{
     ProviderPresetIdDto, ReasoningEffortDto, RefreshProviderModelsInput, RunFinishedOutcomeDto,
     SafeCommandPrefix, SaveProviderProfileInput, SaveSecurityPolicyInput, SendMessageInput,
     SessionAlwaysGrant, SessionApprovalHook, SessionApprovalStore, SetActiveModelInput,
-    SetMaxStepsInput, SetModelFavoriteInput, SetModelReasoningEffortInput, SyncProviderModelsInput,
+    SetMaxStepsInput, SetModelFavoriteInput, SetReasoningEffortInput, SyncProviderModelsInput,
     TestProviderModelInput, WorkspaceBoundaryDto, build_policy_config_from_settings,
     build_workspace_tools_and_engine_with_policy, load_provider_store_or_default,
     profile_credential_key, validate_custom_policy_rule,
@@ -1355,7 +1355,7 @@ async fn reasoning_effort_persistence_convergence_and_validation_rules() {
         let p1 = st.profiles.iter().find(|p| p.id == "p1").unwrap();
         assert_eq!(p1.max_output_tokens, good_limit);
         assert_eq!(
-            p1.supported_reasoning_efforts,
+            st.supported_reasoning_efforts,
             vec![
                 ReasoningEffortDto::Low,
                 ReasoningEffortDto::Medium,
@@ -1366,82 +1366,44 @@ async fn reasoning_effort_persistence_convergence_and_validation_rules() {
         );
     }
 
-    // 2. 按模型独立设置档位，写入 providers.json 且同步返回 RuntimeStatusDto；null 删除条目。
+    // 2. 全局思考推理强度只写入 settings.json（不碰 providers.json），null 关闭思考开关。
+    let providers_before_effort = fs::read_to_string(tmp.providers_path()).unwrap();
+    assert!(
+        !tmp.settings_path().exists(),
+        "未设置全局推理强度或步数前不得创建 settings.json"
+    );
     let st = runtime
-        .set_model_reasoning_effort(SetModelReasoningEffortInput {
-            profile_id: "p1".into(),
-            model: "m1".into(),
+        .set_reasoning_effort(SetReasoningEffortInput {
             effort: Some(ReasoningEffortDto::XHigh),
         })
         .await
-        .expect("设置 m1=xhigh 应成功");
+        .expect("设置全局 xhigh 应成功");
+    assert_eq!(st.reasoning_effort, Some(ReasoningEffortDto::XHigh));
     assert_eq!(
-        st.profiles
-            .iter()
-            .find(|p| p.id == "p1")
-            .unwrap()
-            .reasoning_efforts,
-        BTreeMap::from([("m1".into(), ReasoningEffortDto::XHigh)])
+        fs::read_to_string(tmp.providers_path()).unwrap(),
+        providers_before_effort,
+        "set_reasoning_effort 不得改写 providers.json"
     );
 
-    let st = runtime
-        .set_model_reasoning_effort(SetModelReasoningEffortInput {
-            profile_id: "p1".into(),
-            model: "m2".into(),
-            effort: Some(ReasoningEffortDto::Low),
-        })
-        .await
-        .expect("设置 m2=low 应成功");
-    assert_eq!(
-        st.profiles
-            .iter()
-            .find(|p| p.id == "p1")
-            .unwrap()
-            .reasoning_efforts,
-        BTreeMap::from([
-            ("m1".into(), ReasoningEffortDto::XHigh),
-            ("m2".into(), ReasoningEffortDto::Low),
-        ])
-    );
+    let settings_before_invalid = fs::read_to_string(tmp.settings_path()).unwrap();
 
-    let before_invalid = fs::read_to_string(tmp.providers_path()).unwrap();
-
-    // 3. 非法 set_model_reasoning_effort（不存在 Profile、非可用模型、Anthropic 传 none/minimal）返回 INVALID_INPUT 且文件不变。
-    for bad_input in [
-        SetModelReasoningEffortInput {
-            profile_id: "missing".into(),
-            model: "m1".into(),
-            effort: Some(ReasoningEffortDto::High),
-        },
-        SetModelReasoningEffortInput {
-            profile_id: "p1".into(),
-            model: "unknown-model".into(),
-            effort: Some(ReasoningEffortDto::High),
-        },
-        SetModelReasoningEffortInput {
-            profile_id: "p1".into(),
-            model: "m1".into(),
-            effort: Some(ReasoningEffortDto::Off),
-        },
-        SetModelReasoningEffortInput {
-            profile_id: "p1".into(),
-            model: "m1".into(),
-            effort: Some(ReasoningEffortDto::Minimal),
-        },
-    ] {
+    // 3. 非跨协议通用档位（none / minimal）必须返回 INVALID_INPUT 且 settings.json 不变。
+    for bad_effort in [ReasoningEffortDto::Off, ReasoningEffortDto::Minimal] {
         let err = runtime
-            .set_model_reasoning_effort(bad_input)
+            .set_reasoning_effort(SetReasoningEffortInput {
+                effort: Some(bad_effort),
+            })
             .await
-            .expect_err("非法推理强度设置必须返回 INVALID_INPUT");
+            .expect_err("非通用推理强度设置必须返回 INVALID_INPUT");
         assert_eq!(err.code, IpcErrorCode::InvalidInput);
     }
     assert_eq!(
-        fs::read_to_string(tmp.providers_path()).unwrap(),
-        before_invalid,
-        "失败的 set_model_reasoning_effort 不得改写 providers.json"
+        fs::read_to_string(tmp.settings_path()).unwrap(),
+        settings_before_invalid,
+        "失败的 set_reasoning_effort 不得改写 settings.json"
     );
 
-    // 4. 改名保存 Profile 保留既有 reasoningEfforts 不变。
+    // 4. 改名、同步模型或切换跨协议配置均不重置全局思考档位。
     let renamed = runtime
         .save_provider_profile(SaveProviderProfileInput {
             id: "p1".into(),
@@ -1463,20 +1425,9 @@ async fn reasoning_effort_persistence_convergence_and_validation_rules() {
         })
         .await
         .expect("仅改名保存应成功");
-    assert_eq!(
-        renamed
-            .profiles
-            .iter()
-            .find(|p| p.id == "p1")
-            .unwrap()
-            .reasoning_efforts,
-        BTreeMap::from([
-            ("m1".into(), ReasoningEffortDto::XHigh),
-            ("m2".into(), ReasoningEffortDto::Low),
-        ])
-    );
+    assert_eq!(renamed.reasoning_effort, Some(ReasoningEffortDto::XHigh));
 
-    // 5. sync_provider_models 只返回列表不写盘；用新列表保存后移除的模型条目被收敛删除。
+    // 5. sync_provider_models 只返回列表不写盘。
     let disk_before_sync = fs::read_to_string(tmp.providers_path()).unwrap();
     let synced = runtime
         .sync_provider_models(SyncProviderModelsInput {
@@ -1499,58 +1450,8 @@ async fn reasoning_effort_persistence_convergence_and_validation_rules() {
         "只调用 sync_provider_models 不得写盘"
     );
 
-    let after_drop_m1 = runtime
-        .save_provider_profile(SaveProviderProfileInput {
-            id: "p1".into(),
-            name: "Anthropic 改名".into(),
-            preset: ProviderPresetIdDto::Custom,
-            custom: Some(CustomConnectionDto {
-                protocol: ProtocolKindDto::AnthropicMessages,
-                base_url: sync_url.clone(),
-                auth_mode: Some(AuthModeDto::ApiKey),
-                include_usage: None,
-            }),
-            max_output_tokens: Some(8192),
-            synced_models: synced.models,
-            custom_models: Vec::new(),
-            api_key: None,
-            clear_api_key: false,
-            activate: Some(true),
-            preferred_model: Some("m2".into()),
-        })
-        .await
-        .expect("移除 m1 后保存应成功");
-    assert_eq!(
-        after_drop_m1
-            .profiles
-            .iter()
-            .find(|p| p.id == "p1")
-            .unwrap()
-            .reasoning_efforts,
-        BTreeMap::from([("m2".into(), ReasoningEffortDto::Low)])
-    );
-
-    // 6. 传 effort: null 删除条目。
-    let cleared = runtime
-        .set_model_reasoning_effort(SetModelReasoningEffortInput {
-            profile_id: "p1".into(),
-            model: "m2".into(),
-            effort: None,
-        })
-        .await
-        .expect("清除 m2 档位应成功");
-    assert!(
-        cleared
-            .profiles
-            .iter()
-            .find(|p| p.id == "p1")
-            .unwrap()
-            .reasoning_efforts
-            .is_empty()
-    );
-
-    // 7. OpenAI Chat 自定义 Profile 设 m1=none、m2=high，同源改协议为 anthropic_messages 后保存：m1(none) 被删、m2(high) 保留。
-    runtime
+    // 6. 新增 OpenAI Chat 配置并切换协议后全局思考档位依然保持。
+    let switched = runtime
         .save_provider_profile(SaveProviderProfileInput {
             id: "p-switch".into(),
             name: "协议切换测试".into(),
@@ -1566,65 +1467,23 @@ async fn reasoning_effort_persistence_convergence_and_validation_rules() {
             custom_models: Vec::new(),
             api_key: Some(SecretString::new("sk-switch-1")),
             clear_api_key: false,
-            activate: Some(false),
-            preferred_model: None,
+            activate: Some(true),
+            preferred_model: Some("m1".into()),
         })
         .await
         .expect("保存 OpenAI Chat Profile 应成功");
-    runtime
-        .set_model_reasoning_effort(SetModelReasoningEffortInput {
-            profile_id: "p-switch".into(),
-            model: "m1".into(),
-            effort: Some(ReasoningEffortDto::Off),
-        })
-        .await
-        .expect("OpenAI Chat 支持 none");
-    runtime
-        .set_model_reasoning_effort(SetModelReasoningEffortInput {
-            profile_id: "p-switch".into(),
-            model: "m2".into(),
-            effort: Some(ReasoningEffortDto::High),
-        })
-        .await
-        .expect("OpenAI Chat 支持 high");
+    assert_eq!(switched.reasoning_effort, Some(ReasoningEffortDto::XHigh));
 
-    let converted = runtime
-        .save_provider_profile(SaveProviderProfileInput {
-            id: "p-switch".into(),
-            name: "协议切换测试".into(),
-            preset: ProviderPresetIdDto::Custom,
-            custom: Some(CustomConnectionDto {
-                protocol: ProtocolKindDto::AnthropicMessages,
-                base_url: "https://chat.example.com/anthropic".into(),
-                auth_mode: Some(AuthModeDto::ApiKey),
-                include_usage: None,
-            }),
-            max_output_tokens: None,
-            synced_models: vec!["m1".into(), "m2".into()],
-            custom_models: Vec::new(),
-            api_key: None,
-            clear_api_key: false,
-            activate: Some(false),
-            preferred_model: None,
-        })
+    // 7. 传 effort: null 关闭全局思考开关。
+    let cleared = runtime
+        .set_reasoning_effort(SetReasoningEffortInput { effort: None })
         .await
-        .expect("同源改协议保存必须收敛并成功");
-    assert_eq!(
-        converted
-            .profiles
-            .iter()
-            .find(|p| p.id == "p-switch")
-            .unwrap()
-            .reasoning_efforts,
-        BTreeMap::from([("m2".into(), ReasoningEffortDto::High)])
-    );
+        .expect("关闭全局思考应成功");
+    assert_eq!(cleared.reasoning_effort, None);
 
     // 8. set_max_steps 边界与越界检查（0 / 1001 返回 INVALID_INPUT 且两份文件均不变；1 / 1000 / null 只写 settings.json）。
     let providers_before_steps = fs::read_to_string(tmp.providers_path()).unwrap();
-    assert!(
-        !tmp.settings_path().exists(),
-        "未调用 set_max_steps 前不得创建 settings.json"
-    );
+    let settings_before_bad_steps = fs::read_to_string(tmp.settings_path()).unwrap();
     for bad_steps in [0u32, 1001] {
         let err = runtime
             .set_max_steps(SetMaxStepsInput {
@@ -1634,9 +1493,10 @@ async fn reasoning_effort_persistence_convergence_and_validation_rules() {
             .expect_err("越界 maxSteps 必须返回 INVALID_INPUT");
         assert_eq!(err.code, IpcErrorCode::InvalidInput);
     }
-    assert!(
-        !tmp.settings_path().exists(),
-        "非法 set_max_steps 不得创建 settings.json"
+    assert_eq!(
+        fs::read_to_string(tmp.settings_path()).unwrap(),
+        settings_before_bad_steps,
+        "非法 set_max_steps 不得改写 settings.json"
     );
     assert_eq!(
         fs::read_to_string(tmp.providers_path()).unwrap(),
@@ -1653,7 +1513,10 @@ async fn reasoning_effort_persistence_convergence_and_validation_rules() {
         assert_eq!(st.max_steps, good_steps);
         let settings_json: Value =
             serde_json::from_str(&fs::read_to_string(tmp.settings_path()).unwrap()).unwrap();
-        assert_eq!(settings_json, json!({ "maxSteps": good_steps }));
+        assert_eq!(
+            settings_json,
+            json!({ "maxSteps": good_steps, "reasoningEffort": null })
+        );
     }
     let settings_after_valid = fs::read_to_string(tmp.settings_path()).unwrap();
     let err = runtime
@@ -1768,18 +1631,8 @@ async fn send_message_snapshots_effort_and_max_steps_runs_past_16_steps_and_surf
         .await
         .unwrap();
     runtime
-        .set_model_reasoning_effort(SetModelReasoningEffortInput {
-            profile_id: "ant-snap".into(),
-            model: "m1".into(),
+        .set_reasoning_effort(SetReasoningEffortInput {
             effort: Some(ReasoningEffortDto::High),
-        })
-        .await
-        .unwrap();
-    runtime
-        .set_model_reasoning_effort(SetModelReasoningEffortInput {
-            profile_id: "ant-snap".into(),
-            model: "m2".into(),
-            effort: Some(ReasoningEffortDto::Low),
         })
         .await
         .unwrap();
@@ -1810,9 +1663,7 @@ async fn send_message_snapshots_effort_and_max_steps_runs_past_16_steps_and_surf
     }
     assert_eq!(snap_reqs.lock().unwrap().len(), 1);
     runtime
-        .set_model_reasoning_effort(SetModelReasoningEffortInput {
-            profile_id: "ant-snap".into(),
-            model: "m1".into(),
+        .set_reasoning_effort(SetReasoningEffortInput {
             effort: Some(ReasoningEffortDto::Max),
         })
         .await
@@ -1918,6 +1769,12 @@ async fn send_message_snapshots_effort_and_max_steps_runs_past_16_steps_and_surf
         .await
         .unwrap();
     runtime
+        .set_reasoning_effort(SetReasoningEffortInput {
+            effort: Some(ReasoningEffortDto::Low),
+        })
+        .await
+        .unwrap();
+    runtime
         .set_max_steps(SetMaxStepsInput { max_steps: None })
         .await
         .unwrap();
@@ -1943,13 +1800,9 @@ async fn send_message_snapshots_effort_and_max_steps_runs_past_16_steps_and_surf
         }
     )));
 
-    // 清除 m2 档位（模型默认）并验证不设步数上限完整执行 19 步（超过旧 16 步限制）。
+    // 关闭全局思考开关并验证不设步数上限完整执行 19 步（超过旧 16 步限制）。
     runtime
-        .set_model_reasoning_effort(SetModelReasoningEffortInput {
-            profile_id: "ant-snap".into(),
-            model: "m2".into(),
-            effort: None,
-        })
+        .set_reasoning_effort(SetReasoningEffortInput { effort: None })
         .await
         .unwrap();
     let (ch4, ev4) = capture_channel();
@@ -2037,9 +1890,7 @@ async fn send_message_snapshots_effort_and_max_steps_runs_past_16_steps_and_surf
         .await
         .unwrap();
     runtime
-        .set_model_reasoning_effort(SetModelReasoningEffortInput {
-            profile_id: "ant-snap".into(),
-            model: "m2".into(),
+        .set_reasoning_effort(SetReasoningEffortInput {
             effort: Some(ReasoningEffortDto::XHigh),
         })
         .await
@@ -2172,7 +2023,7 @@ async fn config_split_ignores_legacy_connection_and_isolates_providers_settings_
         legacy_mtime_before
     );
 
-    // 3. set_max_steps 只写 settings.json（{ "maxSteps": 40 }），不创建 providers.json 且无临时文件残留；重启后生效。
+    // 3. set_max_steps 只写 settings.json（{ "maxSteps": 40, "reasoningEffort": null }），不创建 providers.json 且无临时文件残留；重启后生效。
     let after_steps = legacy_runtime
         .set_max_steps(SetMaxStepsInput {
             max_steps: Some(40),
@@ -2183,7 +2034,10 @@ async fn config_split_ignores_legacy_connection_and_isolates_providers_settings_
     assert!(!legacy_tmp.providers_path().exists());
     let settings_val: Value =
         serde_json::from_str(&fs::read_to_string(legacy_tmp.settings_path()).unwrap()).unwrap();
-    assert_eq!(settings_val, json!({ "maxSteps": 40 }));
+    assert_eq!(
+        settings_val,
+        json!({ "maxSteps": 40, "reasoningEffort": null })
+    );
     let mut legacy_dir_names: Vec<String> = fs::read_dir(legacy_tmp.config_dir())
         .unwrap()
         .map(|e| e.unwrap().file_name().to_string_lossy().into_owned())
@@ -3695,20 +3549,6 @@ async fn refresh_provider_models_writes_back_converges_and_validates_preconditio
     with_custom.activate = Some(true);
     with_custom.preferred_model = Some("deepseek-flash".into());
     runtime.save_provider_profile(with_custom).await.unwrap();
-    for (model, effort) in [
-        ("deepseek-v4-pro", ReasoningEffortDto::High),
-        ("deepseek-flash", ReasoningEffortDto::Low),
-        ("manual-keep", ReasoningEffortDto::XHigh),
-    ] {
-        runtime
-            .set_model_reasoning_effort(SetModelReasoningEffortInput {
-                profile_id: "refresh-main".into(),
-                model: model.into(),
-                effort: Some(effort),
-            })
-            .await
-            .unwrap();
-    }
     for model in ["deepseek-v4-pro", "manual-keep"] {
         runtime
             .set_model_favorite(SetModelFavoriteInput {
@@ -3722,20 +3562,13 @@ async fn refresh_provider_models_writes_back_converges_and_validates_preconditio
     runtime
         .set_active_model(SetActiveModelInput {
             profile_id: "refresh-main".into(),
-            model: "deepseek-v4-pro".into(),
-        })
-        .await
-        .unwrap();
-    runtime
-        .set_active_model(SetActiveModelInput {
-            profile_id: "refresh-main".into(),
             model: "deepseek-flash".into(),
         })
         .await
         .unwrap();
 
     // 第 2 次刷新：deepseek-v4-pro 消失，deepseek-v5 新增；activeModel 仍为 deepseek-flash（保持不变）；
-    // customModels（manual-keep）原样保留；reasoningEfforts、favoriteModels 与 recentModels 同步剪除 deepseek-v4-pro。
+    // customModels（manual-keep）原样保留；favoriteModels 同步剪除 deepseek-v4-pro；未发消息前 recentModels 为空。
     let r2 = runtime
         .refresh_provider_models(RefreshProviderModelsInput {
             profile_id: "refresh-main".into(),
@@ -3750,32 +3583,16 @@ async fn refresh_provider_models_writes_back_converges_and_validates_preconditio
             model: "manual-keep".into(),
         }]
     );
-    assert_eq!(
-        r2.recent_models,
-        vec![
-            ModelRefDto {
-                profile_id: "refresh-main".into(),
-                model: "deepseek-flash".into(),
-            },
-            ModelRefDto {
-                profile_id: "zhipu-1".into(),
-                model: "glm-5.4".into(),
-            },
-        ]
+    assert!(
+        r2.recent_models.is_empty(),
+        "仅切换模型未发消息时 recentModels 必须为空"
     );
     let p2 = r2.profiles.iter().find(|p| p.id == "refresh-main").unwrap();
     assert_eq!(p2.synced_models, vec!["deepseek-v5", "deepseek-flash"]);
     assert_eq!(p2.custom_models, vec!["manual-keep"]);
-    assert_eq!(
-        p2.reasoning_efforts,
-        BTreeMap::from([
-            ("deepseek-flash".to_owned(), ReasoningEffortDto::Low),
-            ("manual-keep".to_owned(), ReasoningEffortDto::XHigh),
-        ])
-    );
 
     // 第 3 次刷新：activeModel 位于 customModels（manual-keep），上游返回不含它的列表，
-    // 仍须保持 activeModel == manual-keep，且同步移除已消失的 deepseek-flash 推理强度。
+    // 仍须保持 activeModel == manual-keep。
     runtime
         .set_active_model(SetActiveModelInput {
             profile_id: "refresh-main".into(),
@@ -3800,13 +3617,8 @@ async fn refresh_provider_models_writes_back_converges_and_validates_preconditio
         .unwrap();
     assert_eq!(p3_custom.synced_models, vec!["deepseek-v5b"]);
     assert_eq!(p3_custom.custom_models, vec!["manual-keep"]);
-    assert_eq!(
-        p3_custom.reasoning_efforts,
-        BTreeMap::from([("manual-keep".to_owned(), ReasoningEffortDto::XHigh)])
-    );
 
-    // 第 4 次刷新：切到 deepseek-v5b 后它不再返回，activeModel 顺延为首个可用模型 deepseek-v6；
-    // manual-keep 仍在 customModels 中故其推理强度继续保留。
+    // 第 4 次刷新：切到 deepseek-v5b 后它不再返回，activeModel 顺延为首个可用模型 deepseek-v6。
     runtime
         .set_active_model(SetActiveModelInput {
             profile_id: "refresh-main".into(),
@@ -3831,10 +3643,6 @@ async fn refresh_provider_models_writes_back_converges_and_validates_preconditio
         .unwrap();
     assert_eq!(p4_synced.synced_models, vec!["deepseek-v6"]);
     assert_eq!(p4_synced.custom_models, vec!["manual-keep"]);
-    assert_eq!(
-        p4_synced.reasoning_efforts,
-        BTreeMap::from([("manual-keep".to_owned(), ReasoningEffortDto::XHigh)])
-    );
 
     // 第 5 次刷新：activeModel 为 deepseek-v6，上游返回空列表但仍保留 customModels: ["manual-keep"]，
     // activeModel 必须回退至 customModels 首项 manual-keep 而非 None。
@@ -3855,10 +3663,6 @@ async fn refresh_provider_models_writes_back_converges_and_validates_preconditio
         .unwrap();
     assert!(p5_custom.synced_models.is_empty());
     assert_eq!(p5_custom.custom_models, vec!["manual-keep"]);
-    assert_eq!(
-        p5_custom.reasoning_efforts,
-        BTreeMap::from([("manual-keep".to_owned(), ReasoningEffortDto::XHigh)])
-    );
 
     // 第 6 次刷新：清空 customModels 后上游返回空数组 -> activeModel 变为 None。
     let mut clear_custom = custom_chat_profile_input(
@@ -5573,9 +5377,24 @@ async fn favorite_and_recent_models_persist_dedup_cap_and_converge_across_mutati
     assert!(legacy_loaded.favorite_models.is_empty());
     assert!(legacy_loaded.recent_models.is_empty());
 
-    // 2. 通过运行时保存多组配置并验证收藏、幂等追加/取消、非法输入拒绝不写盘与最近使用顺序/上限收敛。
-    let models_many: Vec<String> = (1..=25).map(|i| format!("model-{i:02}")).collect();
+    // 2. 通过运行时保存多组配置并验证收藏、幂等追加/取消、非法输入拒绝不写盘；
+    //    仅切换选中模型绝不记入最近使用，只有实际发起会话轮次（send_message）才记录并按上限 10 个 LRU 淘汰。
+    let models_many: Vec<String> = (1..=12).map(|i| format!("model-{i:02}")).collect();
     let model_refs: Vec<&str> = models_many.iter().map(String::as_str).collect();
+    let mut sse_replies: Vec<MockReply> = (0..13)
+        .map(|i| MockReply {
+            content_type: "text/event-stream",
+            body: openai_chat_sse_text(&format!("ok-{i}")),
+            gate: None,
+        })
+        .collect();
+    sse_replies.push(MockReply {
+        content_type: "text/event-stream",
+        body: anthropic_sse_text("ant-ok"),
+        gate: None,
+    });
+    let (mock_url, _) = spawn_http_server(sse_replies).await;
+
     let saved_ant = runtime
         .save_provider_profile(preset_profile_input(
             "ant-1",
@@ -5587,24 +5406,31 @@ async fn favorite_and_recent_models_persist_dedup_cap_and_converge_across_mutati
         ))
         .await
         .unwrap();
-    assert_eq!(
-        saved_ant.recent_models,
-        vec![ModelRefDto {
-            profile_id: "ant-1".into(),
-            model: "claude-sonnet-4-5".into(),
-        }]
+    assert!(
+        saved_ant.recent_models.is_empty(),
+        "仅保存并激活配置不得写入最近使用"
     );
 
-    let mut oa_input = preset_profile_input(
-        "oa-1",
-        "OpenAI 官方",
-        ProviderPresetIdDto::Openai,
-        &model_refs,
-        &[],
-        None,
-    );
+    let mut oa_input =
+        custom_chat_profile_input("oa-1", "OpenAI 网关", mock_url, &model_refs, &[], None);
     oa_input.activate = Some(false);
     runtime.save_provider_profile(oa_input).await.unwrap();
+
+    // 未配置密钥时 send_message 前置校验失败，也不得写入最近使用。
+    let (ch_fail, _) = capture_channel();
+    let missing_err = runtime
+        .spawn_message_run(
+            SendMessageInput {
+                session_id: None,
+                content: "缺密钥发送".into(),
+                workspace_root: None,
+            },
+            ch_fail,
+        )
+        .await
+        .expect_err("缺密钥应拒登");
+    assert_eq!(missing_err.code, IpcErrorCode::MissingApiKey);
+    assert!(runtime.get_runtime_status().await.recent_models.is_empty());
 
     let f1 = runtime
         .set_model_favorite(SetModelFavoriteInput {
@@ -5670,38 +5496,100 @@ async fn favorite_and_recent_models_persist_dedup_cap_and_converge_across_mutati
         disk_before_err
     );
 
-    let mut latest_status = f2_dup;
+    // 仅调用 set_active_model 切来切去不得产生最近使用记录。
+    let switched_only = runtime
+        .set_active_model(SetActiveModelInput {
+            profile_id: "oa-1".into(),
+            model: "model-01".into(),
+        })
+        .await
+        .unwrap();
+    assert!(
+        switched_only.recent_models.is_empty(),
+        "仅选择模型未发起对话不得计入最近使用"
+    );
+
+    // 为 oa-1 配置密钥，随后依次实际用 12 个模型发送消息：上限 10 个，最久未用的 model-01 / model-02 被 LRU 淘汰。
+    let mut oa_with_key = custom_chat_profile_input(
+        "oa-1",
+        "OpenAI 网关",
+        runtime
+            .get_runtime_status()
+            .await
+            .profiles
+            .into_iter()
+            .find(|p| p.id == "oa-1")
+            .unwrap()
+            .base_url,
+        &model_refs,
+        &[],
+        Some("sk-recent-key"),
+    );
+    oa_with_key.activate = Some(true);
+    runtime.save_provider_profile(oa_with_key).await.unwrap();
+
     for model in &models_many {
-        latest_status = runtime
+        runtime
             .set_active_model(SetActiveModelInput {
                 profile_id: "oa-1".into(),
                 model: model.clone(),
             })
             .await
             .unwrap();
+        let (ch, _) = capture_channel();
+        let (_ack, handle) = runtime
+            .spawn_message_run(
+                SendMessageInput {
+                    session_id: None,
+                    content: format!("使用 {model}"),
+                    workspace_root: None,
+                },
+                ch,
+            )
+            .await
+            .unwrap();
+        handle.await.unwrap();
     }
+    let latest_status = runtime.get_runtime_status().await;
+    assert_eq!(MAX_RECENT_MODELS, 10);
     assert_eq!(latest_status.recent_models.len(), MAX_RECENT_MODELS);
-    assert_eq!(latest_status.recent_models[0].model, "model-25");
+    assert_eq!(latest_status.recent_models[0].model, "model-12");
     assert_eq!(
         latest_status.recent_models[MAX_RECENT_MODELS - 1].model,
-        "model-06"
+        "model-03"
     );
 
-    let promoted = runtime
+    // 再次实际使用已存在的 model-05：去重置顶到队首，不重复、总数仍为 10。
+    runtime
         .set_active_model(SetActiveModelInput {
             profile_id: "oa-1".into(),
-            model: "model-10".into(),
+            model: "model-05".into(),
         })
         .await
         .unwrap();
+    let (ch_promote, _) = capture_channel();
+    let (_ack, h_promote) = runtime
+        .spawn_message_run(
+            SendMessageInput {
+                session_id: None,
+                content: "再次使用 model-05".into(),
+                workspace_root: None,
+            },
+            ch_promote,
+        )
+        .await
+        .unwrap();
+    h_promote.await.unwrap();
+
+    let promoted = runtime.get_runtime_status().await;
     assert_eq!(promoted.recent_models.len(), MAX_RECENT_MODELS);
-    assert_eq!(promoted.recent_models[0].model, "model-10");
-    assert_eq!(promoted.recent_models[1].model, "model-25");
+    assert_eq!(promoted.recent_models[0].model, "model-05");
+    assert_eq!(promoted.recent_models[1].model, "model-12");
     assert_eq!(
         promoted
             .recent_models
             .iter()
-            .filter(|item| item.model == "model-10")
+            .filter(|item| item.model == "model-05")
             .count(),
         1
     );

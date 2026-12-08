@@ -26,7 +26,7 @@ import type {
   SetActiveModelInput,
   SetMaxStepsInput,
   SetModelFavoriteInput,
-  SetModelReasoningEffortInput,
+  SetReasoningEffortInput,
   SyncProviderModelsInput,
   SyncProviderModelsResult,
   TestProviderModelInput,
@@ -133,14 +133,14 @@ export async function setActiveModel(input: SetActiveModelInput): Promise<Runtim
   }
 }
 
-export async function setModelReasoningEffort(
-  input: SetModelReasoningEffortInput,
+export async function setReasoningEffort(
+  input: SetReasoningEffortInput,
 ): Promise<RuntimeStatusDto> {
   if (!isTauriDesktop()) {
-    throw previewRuntimeUnavailableError("设置模型推理强度");
+    throw previewRuntimeUnavailableError("设置全局思考强度");
   }
   try {
-    return await invoke<RuntimeStatusDto>("set_model_reasoning_effort", { input });
+    return await invoke<RuntimeStatusDto>("set_reasoning_effort", { input });
   } catch (error) {
     throw normalizeIpcError(error);
   }

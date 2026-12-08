@@ -13,8 +13,8 @@ use crate::dto::{
     SyncProviderModelsInput, SyncProviderModelsResult, to_ipc_error,
 };
 use crate::provider_config::{
-    CustomConnectionConfig, converge_profile_reasoning_efforts, validate_model_list,
-    validate_profile_id, validate_provider_store_config,
+    CustomConnectionConfig, validate_model_list, validate_profile_id,
+    validate_provider_store_config,
 };
 use crate::provider_presets::{ResolvedConnection, resolve_connection_spec};
 
@@ -228,7 +228,7 @@ impl ChatRuntime {
     /// - 仅接收 `profileId`，前置校验与网络拉取均不持有 `providers_write_lock`；
     /// - 写回阶段持写锁重读快照，若配置已删除或四元组 `(preset, protocol, base_url, api_path_prefix)`
     ///   已变更则拒绝写回并返回 `INVALID_INPUT`；
-    /// - 仅替换 `syncedModels`（保留 `customModels`），按 ADR-0014 收敛 `reasoningEfforts` 与激活模型后原子落盘。
+    /// - 仅替换 `syncedModels`（保留 `customModels`），按最新可用模型收敛激活模型后原子落盘。
     pub async fn refresh_provider_models(
         &self,
         input: RefreshProviderModelsInput,
@@ -301,12 +301,6 @@ impl ChatRuntime {
         }
 
         profile.synced_models = synced_models;
-        profile.reasoning_efforts = converge_profile_reasoning_efforts(
-            current_resolved.protocol,
-            &profile.synced_models,
-            &profile.custom_models,
-            &profile.reasoning_efforts,
-        );
 
         if next_store.active_profile_id.as_deref() == Some(profile_id.as_str()) {
             let keep_current = next_store

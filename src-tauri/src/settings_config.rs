@@ -1,16 +1,17 @@
 //! 通用运行偏好配置管理与原子落盘（`settings.json`，契约见 ADR-0021 第 1 节）。
 //!
 //! 约束：
-//! - 缺失、损坏、含未知字段或非对象 JSON 时回退默认 `{ maxSteps: null }`；
-//! - 加载路径中越界的 `maxSteps` 重置为 `None`，不报错也不触发整个配置不可用。
+//! - 缺失、损坏、含未知字段或非对象 JSON 时回退默认 `{ maxSteps: null, reasoningEffort: null }`；
+//! - 加载路径中越界的 `maxSteps` 或非跨协议通用档位的 `reasoningEffort` 重置为 `None`，不报错也不触发整个配置不可用。
 
 use std::fs;
 use std::path::Path;
 
+use agent_core::{ReasoningEffort, UNIVERSAL_REASONING_EFFORTS};
 use serde::{Deserialize, Serialize};
 
 use crate::config_store::{SETTINGS_CONFIG_FILENAME, write_json_atomic};
-use crate::dto::IpcError;
+use crate::dto::{IpcError, ReasoningEffortDto};
 
 /// 单轮最大执行步数允许最小值（ADR-0014 决策 7）。
 pub const MIN_MAX_STEPS: u32 = 1;
@@ -24,6 +25,8 @@ pub const MAX_MAX_STEPS: u32 = 1_000;
 pub struct AppSettingsConfig {
     #[serde(default)]
     pub max_steps: Option<u32>,
+    #[serde(default)]
+    pub reasoning_effort: Option<ReasoningEffortDto>,
 }
 
 /// 校验全局单轮最大执行步数：`None` 表示不设上限，非空时必须在 `1..=1000` 内（ADR-0014 决策 7）。
@@ -37,20 +40,44 @@ pub fn validate_max_steps(raw: Option<u32>) -> Result<Option<u32>, IpcError> {
     }
 }
 
+/// 校验全局思考推理强度：`None` 表示关闭思考开关，非空时须属于跨协议通用档位（`UNIVERSAL_REASONING_EFFORTS`）。
+pub fn validate_universal_reasoning_effort(
+    raw: Option<ReasoningEffortDto>,
+) -> Result<Option<ReasoningEffortDto>, IpcError> {
+    match raw {
+        None => Ok(None),
+        Some(effort) if UNIVERSAL_REASONING_EFFORTS.contains(&ReasoningEffort::from(effort)) => {
+            Ok(Some(effort))
+        }
+        Some(effort) => Err(IpcError::invalid_input(format!(
+            "全局思考强度仅支持跨协议通用档位（low/medium/high/xhigh/max），不支持 `{effort:?}`"
+        ))),
+    }
+}
+
 /// 校验完整 `AppSettingsConfig` 并返回归一化副本。
 pub fn validate_app_settings_config(
     config: &AppSettingsConfig,
 ) -> Result<AppSettingsConfig, IpcError> {
     let max_steps = validate_max_steps(config.max_steps)?;
-    Ok(AppSettingsConfig { max_steps })
+    let reasoning_effort = validate_universal_reasoning_effort(config.reasoning_effort)?;
+    Ok(AppSettingsConfig {
+        max_steps,
+        reasoning_effort,
+    })
 }
 
-/// 在磁盘加载路径清理越界的可选上限字段（重置为 `None`），防止仅因取值越界触发整文件回退。
+/// 在磁盘加载路径清理越界或非通用档位的可选字段（重置为 `None`），防止仅因取值不合法触发整文件回退。
 fn sanitize_loaded_settings_bounds(settings: &mut AppSettingsConfig) {
     if let Some(steps) = settings.max_steps
         && !(MIN_MAX_STEPS..=MAX_MAX_STEPS).contains(&steps)
     {
         settings.max_steps = None;
+    }
+    if let Some(effort) = settings.reasoning_effort
+        && !UNIVERSAL_REASONING_EFFORTS.contains(&ReasoningEffort::from(effort))
+    {
+        settings.reasoning_effort = None;
     }
 }
 
@@ -97,7 +124,10 @@ mod tests {
 
         assert_eq!(
             AppSettingsConfig::default(),
-            AppSettingsConfig { max_steps: None }
+            AppSettingsConfig {
+                max_steps: None,
+                reasoning_effort: None,
+            }
         );
         assert_eq!(
             load_settings_config_or_default(&path),
@@ -132,9 +162,34 @@ mod tests {
                 &path,
                 &AppSettingsConfig {
                     max_steps: Some(bad),
+                    reasoning_effort: None,
                 },
             )
             .expect_err("越界 maxSteps 保存必须返回 INVALID_INPUT");
+            assert_eq!(err.code, IpcErrorCode::InvalidInput);
+        }
+        assert_eq!(validate_universal_reasoning_effort(None).unwrap(), None);
+        for valid in [
+            ReasoningEffortDto::Low,
+            ReasoningEffortDto::Medium,
+            ReasoningEffortDto::High,
+            ReasoningEffortDto::XHigh,
+            ReasoningEffortDto::Max,
+        ] {
+            assert_eq!(
+                validate_universal_reasoning_effort(Some(valid)).unwrap(),
+                Some(valid)
+            );
+        }
+        for unsupported in [ReasoningEffortDto::Off, ReasoningEffortDto::Minimal] {
+            let err = save_settings_config_atomic(
+                &path,
+                &AppSettingsConfig {
+                    max_steps: None,
+                    reasoning_effort: Some(unsupported),
+                },
+            )
+            .expect_err("非通用推理强度保存必须返回 INVALID_INPUT");
             assert_eq!(err.code, IpcErrorCode::InvalidInput);
         }
         assert!(!path.exists(), "校验失败不得创建 settings.json");
@@ -148,26 +203,46 @@ mod tests {
         let _ = fs::remove_dir_all(&dir);
         fs::create_dir_all(&dir).unwrap();
 
-        fs::write(&path, r#"{"maxSteps": 25}"#).unwrap();
+        fs::write(&path, r#"{"maxSteps": 25, "reasoningEffort": "high"}"#).unwrap();
         assert_eq!(
             load_settings_config_or_default(&path),
             AppSettingsConfig {
-                max_steps: Some(25)
+                max_steps: Some(25),
+                reasoning_effort: Some(ReasoningEffortDto::High),
             }
         );
 
         fs::write(&path, "{}").unwrap();
         assert_eq!(
             load_settings_config_or_default(&path),
-            AppSettingsConfig { max_steps: None }
+            AppSettingsConfig {
+                max_steps: None,
+                reasoning_effort: None,
+            }
         );
 
-        // 越界值加载时归 null，不报错。
+        // 越界步数与非通用档位加载时分别归 null，不报错且保留其余有效字段。
         for out_of_range in [r#"{"maxSteps": 0}"#, r#"{"maxSteps": 5000}"#] {
             fs::write(&path, out_of_range).unwrap();
             assert_eq!(
                 load_settings_config_or_default(&path),
-                AppSettingsConfig { max_steps: None }
+                AppSettingsConfig {
+                    max_steps: None,
+                    reasoning_effort: None,
+                }
+            );
+        }
+        for non_universal in [
+            r#"{"maxSteps": 12, "reasoningEffort": "none"}"#,
+            r#"{"maxSteps": 12, "reasoningEffort": "minimal"}"#,
+        ] {
+            fs::write(&path, non_universal).unwrap();
+            assert_eq!(
+                load_settings_config_or_default(&path),
+                AppSettingsConfig {
+                    max_steps: Some(12),
+                    reasoning_effort: None,
+                }
             );
         }
 
@@ -182,11 +257,15 @@ mod tests {
             "null",
             r#"{"maxSteps": -1}"#,
             r#"{"maxSteps": "25"}"#,
+            r#"{"reasoningEffort": "invalid_tier"}"#,
         ] {
             fs::write(&path, bad_raw).unwrap();
             assert_eq!(
                 load_settings_config_or_default(&path),
-                AppSettingsConfig { max_steps: None },
+                AppSettingsConfig {
+                    max_steps: None,
+                    reasoning_effort: None,
+                },
                 "非法内容应回退默认：{bad_raw}"
             );
         }
@@ -203,20 +282,37 @@ mod tests {
 
         let cfg = AppSettingsConfig {
             max_steps: Some(40),
+            reasoning_effort: Some(ReasoningEffortDto::XHigh),
         };
         save_settings_config_atomic(&path, &cfg).unwrap();
 
         let disk_json: Value = serde_json::from_str(&fs::read_to_string(&path).unwrap()).unwrap();
-        assert_eq!(disk_json, json!({ "maxSteps": 40 }));
+        assert_eq!(
+            disk_json,
+            json!({ "maxSteps": 40, "reasoningEffort": "xhigh" })
+        );
         assert_eq!(load_settings_config_or_default(&path), cfg);
 
-        save_settings_config_atomic(&path, &AppSettingsConfig { max_steps: None }).unwrap();
+        save_settings_config_atomic(
+            &path,
+            &AppSettingsConfig {
+                max_steps: None,
+                reasoning_effort: None,
+            },
+        )
+        .unwrap();
         let cleared_json: Value =
             serde_json::from_str(&fs::read_to_string(&path).unwrap()).unwrap();
-        assert_eq!(cleared_json, json!({ "maxSteps": null }));
+        assert_eq!(
+            cleared_json,
+            json!({ "maxSteps": null, "reasoningEffort": null })
+        );
         assert_eq!(
             load_settings_config_or_default(&path),
-            AppSettingsConfig { max_steps: None }
+            AppSettingsConfig {
+                max_steps: None,
+                reasoning_effort: None,
+            }
         );
 
         let names: Vec<String> = fs::read_dir(path.parent().unwrap())

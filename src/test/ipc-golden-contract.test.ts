@@ -18,7 +18,7 @@ import {
   setActiveModel,
   setMaxSteps,
   setModelFavorite,
-  setModelReasoningEffort,
+  setReasoningEffort,
   setSessionWorkspace,
   syncProviderModels,
   testProviderModel,
@@ -45,7 +45,7 @@ import type {
   SetActiveModelInput,
   SetMaxStepsInput,
   SetModelFavoriteInput,
-  SetModelReasoningEffortInput,
+  SetReasoningEffortInput,
   SyncProviderModelsInput,
   SyncProviderModelsResult,
   TestProviderModelInput,
@@ -378,9 +378,8 @@ describe("双端黄金 DTO 契约对齐（共享 src/test/fixtures/session-ipc-g
     const saveProfileSample = GOLDEN.saveProviderProfileInput as SaveProviderProfileInput;
     const deleteProfileSample: DeleteProviderProfileInput = GOLDEN.deleteProviderProfileInput;
     const setActiveSample: SetActiveModelInput = GOLDEN.setActiveModelInput;
-    const setEffortSample = GOLDEN.setModelReasoningEffortInput as SetModelReasoningEffortInput;
-    const setEffortClearSample =
-      GOLDEN.setModelReasoningEffortClearInput as SetModelReasoningEffortInput;
+    const setEffortSample = GOLDEN.setReasoningEffortInput as SetReasoningEffortInput;
+    const setEffortClearSample = GOLDEN.setReasoningEffortClearInput as SetReasoningEffortInput;
     const setFavSample: SetModelFavoriteInput = GOLDEN.setModelFavoriteInput;
     const setFavRemoveSample: SetModelFavoriteInput = GOLDEN.setModelFavoriteRemoveInput;
     const setMaxStepsSample: SetMaxStepsInput = GOLDEN.setMaxStepsInput;
@@ -400,7 +399,7 @@ describe("双端黄金 DTO 契约对齐（共享 src/test/fixtures/session-ipc-g
     await expect(setActiveModel(setActiveSample)).rejects.toMatchObject({
       code: "INTERNAL_ERROR",
     });
-    await expect(setModelReasoningEffort(setEffortSample)).rejects.toMatchObject({
+    await expect(setReasoningEffort(setEffortSample)).rejects.toMatchObject({
       code: "INTERNAL_ERROR",
     });
     await expect(setModelFavorite(setFavSample)).rejects.toMatchObject({
@@ -436,10 +435,10 @@ describe("双端黄金 DTO 契约对齐（共享 src/test/fixtures/session-ipc-g
         case "set_active_model":
           expect(args).toEqual({ input: GOLDEN.setActiveModelInput });
           return GOLDEN.runtimeStatus;
-        case "set_model_reasoning_effort":
+        case "set_reasoning_effort":
           expect(
-            args?.input === GOLDEN.setModelReasoningEffortInput ||
-              args?.input === GOLDEN.setModelReasoningEffortClearInput,
+            args?.input === GOLDEN.setReasoningEffortInput ||
+              args?.input === GOLDEN.setReasoningEffortClearInput,
           ).toBe(true);
           return GOLDEN.runtimeStatus;
         case "set_model_favorite":
@@ -504,23 +503,8 @@ describe("双端黄金 DTO 契约对齐（共享 src/test/fixtures/session-ipc-g
       "openai_chat_completions",
       "openai_responses",
     ]);
-    expect(status.profiles[0]?.supportedReasoningEfforts).toEqual([
-      "low",
-      "medium",
-      "high",
-      "xhigh",
-      "max",
-    ]);
-    expect(status.profiles[1]?.supportedReasoningEfforts).toEqual([
-      "none",
-      "minimal",
-      "low",
-      "medium",
-      "high",
-      "xhigh",
-      "max",
-    ]);
-    expect(status.profiles[0]?.reasoningEfforts).toEqual({ "claude-sonnet-4-5": "high" });
+    expect(status.reasoningEffort).toBe("high");
+    expect(status.supportedReasoningEfforts).toEqual(["low", "medium", "high", "xhigh", "max"]);
     expect(status.profiles[0]?.maxOutputTokens).toBe(8192);
     expect(status.profiles[0]?.custom).toBeUndefined();
     expect(status.profiles[0]?.supportsModelListing).toBe(true);
@@ -534,8 +518,8 @@ describe("双端黄金 DTO 契约对齐（共享 src/test/fixtures/session-ipc-g
     expect(await saveProviderProfile(saveProfileSample)).toEqual(GOLDEN.runtimeStatus);
     expect(await deleteProviderProfile(deleteProfileSample)).toEqual(GOLDEN.runtimeStatus);
     expect(await setActiveModel(setActiveSample)).toEqual(GOLDEN.runtimeStatus);
-    expect(await setModelReasoningEffort(setEffortSample)).toEqual(GOLDEN.runtimeStatus);
-    expect(await setModelReasoningEffort(setEffortClearSample)).toEqual(GOLDEN.runtimeStatus);
+    expect(await setReasoningEffort(setEffortSample)).toEqual(GOLDEN.runtimeStatus);
+    expect(await setReasoningEffort(setEffortClearSample)).toEqual(GOLDEN.runtimeStatus);
     expect(await setModelFavorite(setFavSample)).toEqual(GOLDEN.runtimeStatus);
     expect(await setModelFavorite(setFavRemoveSample)).toEqual(GOLDEN.runtimeStatus);
     expect(await setMaxSteps(setMaxStepsSample)).toEqual(GOLDEN.runtimeStatus);

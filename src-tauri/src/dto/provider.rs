@@ -1,6 +1,5 @@
 //! 多 Provider 连接配置、服务商预设、推理强度、运行时状态与模型同步 DTO（ADR-0013 / ADR-0014 / ADR-0021）。
 
-use std::collections::BTreeMap;
 use std::fmt;
 
 use agent_core::{ProtocolKind, ReasoningEffort, SecretString};
@@ -167,9 +166,6 @@ pub struct ProviderProfileDto {
     pub max_output_tokens: Option<u32>,
     pub synced_models: Vec<String>,
     pub custom_models: Vec<String>,
-    #[serde(default)]
-    pub reasoning_efforts: BTreeMap<String, ReasoningEffortDto>,
-    pub supported_reasoning_efforts: Vec<ReasoningEffortDto>,
     pub supports_model_listing: bool,
     pub api_key_configured: bool,
 }
@@ -189,6 +185,9 @@ pub struct RuntimeStatusDto {
     pub platform: PlatformDto,
     pub active_profile_id: Option<String>,
     pub active_model: Option<String>,
+    #[serde(default)]
+    pub reasoning_effort: Option<ReasoningEffortDto>,
+    pub supported_reasoning_efforts: Vec<ReasoningEffortDto>,
     pub profiles: Vec<ProviderProfileDto>,
     pub provider_presets: Vec<ProviderPresetDto>,
     #[serde(default)]
@@ -259,12 +258,10 @@ pub struct SetActiveModelInput {
     pub model: String,
 }
 
-/// 设置或清除指定连接配置下某个模型的推理强度入参（ADR-0014 决策 9）。
+/// 设置或关闭全局思考推理强度的入参（`effort: None` 表示关闭思考开关，非空取跨协议通用档位）。
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
-pub struct SetModelReasoningEffortInput {
-    pub profile_id: String,
-    pub model: String,
+pub struct SetReasoningEffortInput {
     #[serde(default)]
     pub effort: Option<ReasoningEffortDto>,
 }
