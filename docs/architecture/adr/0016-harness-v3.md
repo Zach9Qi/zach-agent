@@ -35,7 +35,7 @@ updated: 2026-12-08
 7. **本地门禁单源化、并行化与 CI 精准分域**（第 3 批 + 2026-12-08 v3.1 校准）：
    - [hx.py](../../../harness/bin/hx.py) 的 `hx gate` 是唯一的本地门禁实现，复用 [ci_scope.py](../../../harness/bin/ci_scope.py) 的四域分类（`frontend` / `e2e` / `rust` / `harness`）；秒级静态检查（`fe-lint` / `fe-typecheck` / `rs-fmt`）并行执行，重型多核套件（`fe-test` / `rs-clippy` / `rs-test` / `harness-test`）串行执行以避免 Windows 下 CPU 争抢导致 Vitest 超时；子工具进程统一清除 git 钩子注入的仓库定位环境变量，Windows 下 `target/debug/zach-agent.exe` 被锁时自动复用 `%TEMP%\zach-agent-alt-target`。
    - `.githooks/pre-commit` 只做 `exec "$PY" harness/bin/hx.py gate --staged --fast`；`.githooks/pre-push` 只保留禁直推 `main`，不再重复跑完整 `hx gate`（避免与审查前手跑 `hx gate` 及推送后双平台 CI 叠跑三遍）。
-   - `ci_scope.py` 将纯 `e2e/`（不含被单测扫描的 `e2e/tauri-mock.ts`）与 `src/**/*.test.*` 互相解耦，跨栈黄金夹具 `src/test/fixtures/` 同步触发 `frontend`/`e2e`/`rust` 三域（配 Rust `include_str!`/`include_bytes!` 结构守卫），并对 `push main` 事件按 `before..HEAD` 同样做域过滤（无效/缺失 `before` SHA 与 `workflow_dispatch` 保守回退全量）。
+   - `ci_scope.py` 将纯 `e2e/`（不含被单测扫描的 `e2e/tauri-mock.ts`）与 `src/**/*.test.*` 互相解耦，跨栈黄金夹具 `src/test/fixtures/` 同步触发 `frontend`/`e2e`/`rust` 三域（配 Rust `include_str!`/`include_bytes!` 结构守卫）；CI 由 `pull_request` 按变更域过滤、`schedule`（每日全量）与 `workflow_dispatch`（手动全量，均带 `E2E_ALL_SCHEMES=1`）兜底，不再在已通过分支保护和 SHA 锁定的合并后经 `push main` 重复跑一遍。E2E 区分“双模式视觉/主题/像素用例”与“日常单模式功能用例”（`E2E_SCREENSHOTS=1` 或 `E2E_ALL_SCHEMES=1` 时恢复全套双模式）。
    - `hx check tests` 保留禁用跳过测试与擅删测试文件的硬报错，将“断言净减少”降级为软提醒，避免需求变更或测试精简时强迫凑断言。
 8. **任务状态单一真相源与删除措辞测试**（第 3 批）：
    - 任务状态只写在各 spec 的 frontmatter `status`；[docs/specs/README.md](../../specs/README.md) 去掉“状态”列，删除 `hx sync-specs` 与任务表一致性检查，消除并行 PR 表格冲突。
@@ -61,7 +61,7 @@ updated: 2026-12-08
 - 坏：“已提交但下一步只在脑子里”的情况不再强制写交接；应对：简报自带本分支提交与 PR 号，多步计划写在 spec 或执行计划，WIP 提交写清下一步。
 - 坏（守卫）：Antigravity 与 pi 侧没有原生 deny，钩子正则是唯一本地拦截，少见写法可能漏过；远端分支保护仍拒绝强推与直推 main。PowerShell 无保护 `;` 串联退回文字约定，由 pre-commit 兜底。
 - 坏（门禁与角色）：单批 spec 数量、UI 截图措辞、跨文档同步措辞与 `worktree` 路径约定不再机械拦截；复杂 UI 交互改为由主会话直接用内置浏览器验收。
-- 坏（审查与门禁放宽）：`pre-push` 不再重复跑全量门禁，推送未手跑 `hx gate` 的分支要等 CI 报错；`low` 扩容、取消 `medium` 二轮有状态复审、以及断言净减少降级为软提醒，会在一定程度上提高漏检概率。应对：双平台 PR CI 与分支保护仍强制全量门禁，`high` 风险审查与删测试文件/禁跳过测试红线保持不变，人类定期抽查已合并 PR。
+- 坏（审查与门禁放宽）：`pre-push` 不再重复跑全量门禁，推送未手跑 `hx gate` 的分支要等 CI 报错；`low` 扩容、取消 `medium` 二轮有状态复审、断言净减少降级为软提醒、日常 PR E2E 纯功能用例收敛为单模式及取消 `push main` 合并后重跑，会在一定程度上提高漏检概率。应对：双平台 PR CI、分支保护与 40 位 SHA 合并锁强制全量门禁，每日定时 `schedule` 与 `workflow_dispatch` 兜底全量 4 域及 `E2E_ALL_SCHEMES=1` 全双模式，`high` 风险审查与删测试文件/禁跳过测试红线保持不变，人类定期抽查已合并 PR。
 
 ## 如何机械地守住这个决策
 - `harness/tests/test_checks.py`（`AgentsTest`、`GitEnvTest`、`GateTest`、`DocsTest`、`TestIntegrityTest`）：锁定 3 个子代理角色、`explorer` 仅生成 Antigravity 与 pi 侧、`hx sync-agents` 三目录孤儿生成文件检测与清理、`.githooks/pre-commit` 与 `pre-push` 行为（`pre-push` 仅拦直推 `main` 不重复跑 `hx gate`）、`hx gate` 静态检查并行与重型套件串行分派、纯 `e2e/` 跳过 Vitest、断言净减少软提醒与禁跳过/删文件硬报错、子进程与 `_cargo_env` 清除 git 钩子环境变量、预算上限。

@@ -2,8 +2,9 @@ name: ci
 
 on:
   pull_request:
-  push:
-    branches: [main]
+  # 每日 04:00（UTC+8）全量巡检（含 E2E 全双模式）；PR 合并前已强制双平台全绿并锁定 HEAD SHA，不再在 push main 重复跑一遍
+  schedule:
+    - cron: "0 20 * * *"
   workflow_dispatch:
 
 concurrency:
@@ -110,6 +111,7 @@ jobs:
         env:
           DEBIAN_FRONTEND: noninteractive
           NEEDRESTART_MODE: l
+          E2E_ALL_SCHEMES: ${{ (github.event_name == 'schedule' || github.event_name == 'workflow_dispatch') && '1' || '' }}
         run: |
           if grep -q '"test:e2e"' package.json; then
             if [ "$RUNNER_OS" = "Linux" ]; then

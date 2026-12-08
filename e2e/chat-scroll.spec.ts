@@ -4,7 +4,7 @@ import type { Locator, Page } from "@playwright/test";
 import type { ChatMessageDto } from "../src/types/ipc-chat";
 import { measureChatLayout } from "./layout-invariants";
 import { emitMockEvent, finishMockRun, installTauriMock } from "./tauri-mock";
-import { saveAcceptanceScreenshot } from "./screenshot";
+import { DUAL_SCHEMES, saveAcceptanceScreenshot, shouldRunFunctionalScheme } from "./screenshot";
 
 // T-042 主画布贴底跟随与 macOS 风格细滚动条：jsdom 不做布局，这里在真实 Chromium 里核对几何量。
 const PARAGRAPH = "这是一段用于撑高对话流的历史回复，包含足够多的文字以便在默认窗口中折行显示。".repeat(3);
@@ -117,10 +117,11 @@ async function emitParagraphs(page: Page, count: number): Promise<void> {
   }
 }
 
-for (const scheme of ["light", "dark"] as const) {
+for (const scheme of DUAL_SCHEMES) {
   test.describe(`对话贴底跟随与细滚动条（${scheme}）`, () => {
     test.use({ colorScheme: scheme });
 
+    if (shouldRunFunctionalScheme(scheme)) {
     test("打开长会话落到底部，流式跟随，上翻解除，回到底部恢复", async ({ page }, testInfo) => {
       const now = Date.now();
       await installTauriMock(page, {
@@ -474,6 +475,7 @@ for (const scheme of ["light", "dark"] as const) {
       await expect(idleBtn.locator("svg.lucide-chevrons-down")).toHaveCount(0);
       await expect(idleBtn.locator(".animate-breathe")).toHaveCount(0);
     });
+    }
     test("T-044 滚动中的正文不从输入舱下方底缝露出半截字", async ({ page }, testInfo) => {
       const now = Date.now();
       await installTauriMock(page, {

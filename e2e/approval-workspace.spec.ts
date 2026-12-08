@@ -7,7 +7,7 @@ import {
   installTauriMock,
   readInvokedCalls,
 } from "./tauri-mock";
-import { saveAcceptanceScreenshot } from "./screenshot";
+import { DUAL_SCHEMES, saveAcceptanceScreenshot, shouldRunFunctionalScheme } from "./screenshot";
 
 // 被取消的过渡也算落定：贴底跟随（T-042）滚动时悬停变色过渡可能中途取消，finished 以 AbortError 拒绝。
 async function settle(page: Page): Promise<void> {
@@ -21,10 +21,11 @@ async function settle(page: Page): Promise<void> {
   );
 }
 
-for (const scheme of ["light", "dark"] as const) {
+for (const scheme of DUAL_SCHEMES) {
   test.describe(`流内审批卡与会话工作区（${scheme}）`, () => {
     test.use({ colorScheme: scheme });
 
+    if (shouldRunFunctionalScheme(scheme)) {
     test("工作区触发器、弹层绑定/解绑与 INVALID_WORKSPACE 就地恢复", async ({ page }, testInfo) => {
       const pageErrors: string[] = [];
       page.on("pageerror", (error) => pageErrors.push(error.message));
@@ -150,6 +151,7 @@ for (const scheme of ["light", "dark"] as const) {
       await saveAcceptanceScreenshot(page, testInfo, `t023-preview-workspace-${scheme}.png`);
       expect(pageErrors).toEqual([]);
     });
+    }
 
     test("流内审批卡：普通/高风险形态、默认焦点落拒绝、审批收敛与停止中止", async ({ page }, testInfo) => {
       const pageErrors: string[] = [];
@@ -497,6 +499,7 @@ for (const scheme of ["light", "dark"] as const) {
       expect(pageErrors).toEqual([]);
     });
 
+    if (shouldRunFunctionalScheme(scheme)) {
     test("多会话并行：后台审批卡不抢当前焦点，切回后保持待审批并可提交始终允许", async ({ page }) => {
       const pageErrors: string[] = [];
       page.on("pageerror", (error) => pageErrors.push(error.message));
@@ -589,5 +592,6 @@ for (const scheme of ["light", "dark"] as const) {
       await finishMockRun(page, "run-bg-1", "completed");
       expect(pageErrors).toEqual([]);
     });
+    }
   });
 }
