@@ -59,8 +59,8 @@ describe("App 入口与浏览器降级态", () => {
 });
 
 describe("App 桌面工作台：窗口外观、冷启动与会话管理", () => {
-  it("Windows 渲染三键，macOS 隐藏三键并在左栏与收折顶栏预留安全距", async () => {
-    setupDesktopMock({ platform: "macos", apiKeyConfigured: true });
+  it("Windows 渲染三键，macOS 隐藏三键并在左栏与收折顶栏预留安全距且不触发窗口最大化查询", async () => {
+    const harness = setupDesktopMock({ platform: "macos", apiKeyConfigured: true });
     render(<App />);
 
     await screen.findByRole("heading", { level: 1, name: "开始新对话" });
@@ -73,6 +73,13 @@ describe("App 桌面工作台：窗口外观、冷启动与会话管理", () => 
     expect(screen.queryByRole("navigation", { name: "侧栏" })).not.toBeInTheDocument();
     expect(screen.getByRole("banner")).toHaveClass("pl-[72px]");
     expect(screen.getByRole("button", { name: "展开侧栏" })).toBeInTheDocument();
+
+    act(() => {
+      window.dispatchEvent(new Event("resize"));
+    });
+    expect(
+      harness.invoke.mock.calls.filter(([cmd]) => cmd.startsWith("plugin:window|")),
+    ).toEqual([]);
   });
 
   it("冷启动自动加载 sessions[0]，并支持快速切换防乱序（loadSeq）、行内重命名同步顶栏与安全删除", async () => {

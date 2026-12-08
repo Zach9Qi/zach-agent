@@ -171,7 +171,92 @@ describe("TitleBar 跨平台顶栏", () => {
     expect(await screen.findByRole("button", { name: "还原" })).toBeInTheDocument();
   });
 
-  it("macOS 隐藏三键，左栏收折后在展开按钮前追加 72px 安全距", async () => {
+  it("组件卸载时注销 resize 监听并丢弃在途与待补发查询", async () => {
+    const resolvers: Array<(value: boolean) => void> = [];
+    const invoke = vi.fn().mockImplementation((cmd: string) => {
+      if (cmd === "plugin:window|is_maximized") {
+        return new Promise<boolean>((resolve) => {
+          resolvers.push(resolve);
+        });
+      }
+      return Promise.resolve(undefined);
+    });
+    const win = window as TauriTestWindow;
+    win.isTauri = true;
+    win.__TAURI_INTERNALS__ = {
+      invoke,
+      metadata: {
+        currentWindow: { label: "main" },
+        currentWebview: { label: "main", windowLabel: "main" },
+      },
+    };
+
+    const { unmount } = render(<TitleBar title="新对话" platform="windows" isDesktop />);
+    expect(resolvers).toHaveLength(1);
+
+    // 在途查询未完成时先记入一次 pending resize，随后立即卸载组件。
+    act(() => {
+      window.dispatchEvent(new Event("resize"));
+    });
+    unmount();
+
+    // 卸载后再完成旧 Promise 并继续派发 resize，不应补发尾随查询或再次触发 IPC。
+    await act(async () => {
+      resolvers[0]?.(true);
+      await Promise.resolve();
+      window.dispatchEvent(new Event("resize"));
+      await Promise.resolve();
+    });
+    expect(invoke.mock.calls.filter(([cmd]) => cmd === "plugin:window|is_maximized")).toHaveLength(1);
+  });
+
+  it("受控模式下复用外部 isMaximized/onToggleMaximize 且不发起重复窗口查询", async () => {
+    const invoke = vi.fn().mockResolvedValue(false);
+    const onToggleMaximize = vi.fn();
+    const win = window as TauriTestWindow;
+    win.isTauri = true;
+    win.__TAURI_INTERNALS__ = {
+      invoke,
+      metadata: {
+        currentWindow: { label: "main" },
+        currentWebview: { label: "main", windowLabel: "main" },
+      },
+    };
+
+    render(
+      <TitleBar
+        title="设置"
+        platform="windows"
+        isDesktop
+        isMaximized
+        onToggleMaximize={onToggleMaximize}
+      />,
+    );
+
+    const restoreBtn = screen.getByRole("button", { name: "还原" });
+    expect(restoreBtn.querySelectorAll("svg rect")).toHaveLength(1);
+    expect(restoreBtn.querySelectorAll("svg path")).toHaveLength(1);
+
+    act(() => {
+      window.dispatchEvent(new Event("resize"));
+    });
+    await userEvent.click(restoreBtn);
+
+    expect(onToggleMaximize).toHaveBeenCalledOnce();
+    expect(invoke).not.toHaveBeenCalled();
+  });
+
+  it("macOS 隐藏三键、不触发窗口控制 IPC，左栏收折后在展开按钮前追加 72px 安全距", async () => {
+    const invoke = vi.fn().mockResolvedValue(false);
+    const win = window as TauriTestWindow;
+    win.isTauri = true;
+    win.__TAURI_INTERNALS__ = {
+      invoke,
+      metadata: {
+        currentWindow: { label: "main" },
+        currentWebview: { label: "main", windowLabel: "main" },
+      },
+    };
     const onExpand = vi.fn();
     render(
       <TitleBar
@@ -189,6 +274,11 @@ describe("TitleBar 跨平台顶栏", () => {
     expect(screen.queryByRole("button", { name: "最小化" })).not.toBeInTheDocument();
     expect(screen.queryByRole("button", { name: "最大化" })).not.toBeInTheDocument();
     expect(screen.queryByRole("button", { name: "关闭" })).not.toBeInTheDocument();
+
+    act(() => {
+      window.dispatchEvent(new Event("resize"));
+    });
+    expect(invoke).not.toHaveBeenCalled();
 
     const expandButton = screen.getByRole("button", { name: "展开侧栏" });
     await userEvent.click(expandButton);

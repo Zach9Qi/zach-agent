@@ -237,6 +237,7 @@ export function setupDesktopMock(options?: {
   let sessionSeq = 0;
   let msgSeq = 0;
   let deferFirstList = Boolean(options?.deferInitialList);
+  let windowMaximized = false;
 
   function sortedSessions(): SessionSummaryDto[] {
     return [...sessionMap.values()]
@@ -810,6 +811,12 @@ export function setupDesktopMock(options?: {
         cancelInputs.push(input);
         return Promise.resolve({ accepted: true });
       }
+      case "plugin:window|is_maximized":
+        return Promise.resolve(windowMaximized);
+      case "plugin:window|toggle_maximize":
+      case "plugin:window|internal_toggle_maximize":
+        windowMaximized = !windowMaximized;
+        return Promise.resolve(undefined);
       default:
         return Promise.resolve(undefined);
     }
