@@ -3,6 +3,7 @@ import { useState } from "react";
 
 import { Button } from "@/lib/ui/button";
 import { SettingsGroup, SettingsRow } from "@/lib/ui/settings-group";
+import { FieldCluster, TextField } from "@/lib/ui/text-field";
 
 import { ModelProbeButton, type ModelProbeState } from "./model-probe-state";
 import { combineModels, type ProfileDraft } from "./provider-profile-draft";
@@ -82,10 +83,11 @@ export function ProviderModelsGroup({
       <SettingsRow
         label="手动添加模型"
         control={(ids) => (
-          <div className="flex items-center gap-1.5">
-            <input
+          <FieldCluster>
+            <TextField
               {...ids}
-              type="text"
+              width="fill"
+              mono
               value={manualModelInput}
               disabled={!configReady || editorBusy}
               onChange={(event) => setManualModelInput(event.target.value)}
@@ -96,17 +98,16 @@ export function ProviderModelsGroup({
                 }
               }}
               placeholder="输入模型 ID"
-              className="h-8 w-44 rounded-sm border border-border-strong bg-surface-canvas px-2.5 font-mono text-meta text-fg placeholder:text-fg-tertiary focus-visible:ring-2 focus-visible:ring-accent focus-visible:outline-none disabled:pointer-events-none disabled:opacity-50"
             />
             <Button
               variant="outline"
-              className="h-8 px-3"
+              className="h-8 shrink-0 px-3"
               disabled={!configReady || editorBusy || manualModelInput.trim() === ""}
               onClick={handleAddManual}
             >
               添加
             </Button>
-          </div>
+          </FieldCluster>
         )}
       />
 

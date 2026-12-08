@@ -1,5 +1,5 @@
 import { expect } from "@playwright/test";
-import type { Page } from "@playwright/test";
+import type { Locator, Page } from "@playwright/test";
 
 export interface ChatLayoutMetrics {
   gapBelowComposer: number;
@@ -34,5 +34,59 @@ export async function assertChatLayoutInvariants(
   expect(metrics.gapBelowComposer).toBeGreaterThanOrEqual(0);
   expect(metrics.gapBelowComposer).toBeLessThanOrEqual(maxGap);
   expect(metrics.horizontalOverflow).toBeLessThanOrEqual(1);
+  return metrics;
+}
+
+// 与 harness/eslint/design-guard.js 的 NON_TEXT_INPUT_TYPES 保持同一份清单。
+const NON_TEXT_INPUT_TYPES = ["checkbox", "radio", "range", "hidden", "submit", "reset", "button", "image"];
+
+export interface SettingsControlMetrics {
+  fieldWidths: number[];
+  fieldRights: number[];
+  untiered: string[];
+}
+
+// 设置行控件宽度阶梯（docs/design/patterns.md 第 7 节“行内控件宽度”）：同一作用域内所有 field 档控件
+// （TextField、Select、FieldCluster）等宽且右缘对齐；行内的文本输入与下拉框都必须挂宽度档位，
+// 防止 Select 按选项文字缩窄、各处手写 w-44 / w-56 这类参差静默回归。
+export async function measureSettingsControls(scope: Locator): Promise<SettingsControlMetrics> {
+  return scope.evaluate((root, nonTextTypes) => {
+    const inputSelector = `[data-settings-row] input${nonTextTypes.map((t) => `:not([type="${t}"])`).join("")}`;
+    const visible = (el: Element) => {
+      const rect = el.getBoundingClientRect();
+      return rect.width > 0 && rect.height > 0;
+    };
+    const fields = [...root.querySelectorAll('[data-settings-row] [data-control-width="field"]')].filter(visible);
+    const untiered = [
+      ...root.querySelectorAll(
+        `[data-settings-row] [role="combobox"], ${inputSelector}, [data-settings-row] textarea`,
+      ),
+    ]
+      .filter(visible)
+      .filter((el) => !el.hasAttribute("data-control-width"))
+      .map((el) => el.outerHTML.slice(0, 120));
+    return {
+      fieldWidths: fields.map((el) => el.getBoundingClientRect().width),
+      fieldRights: fields.map((el) => el.getBoundingClientRect().right),
+      untiered,
+    };
+  }, NON_TEXT_INPUT_TYPES);
+}
+
+export async function assertSettingsControlWidths(
+  scope: Locator,
+  options?: { minFields?: number; fieldWidthPx?: number },
+): Promise<SettingsControlMetrics> {
+  const expectedWidth = options?.fieldWidthPx ?? 240;
+  const metrics = await measureSettingsControls(scope);
+  expect(metrics.untiered).toEqual([]);
+  expect(metrics.fieldWidths.length).toBeGreaterThanOrEqual(options?.minFields ?? 1);
+  for (const width of metrics.fieldWidths) {
+    expect(Math.abs(width - expectedWidth)).toBeLessThanOrEqual(1);
+  }
+  const rights = metrics.fieldRights;
+  if (rights.length > 0) {
+    expect(Math.max(...rights) - Math.min(...rights)).toBeLessThanOrEqual(1);
+  }
   return metrics;
 }

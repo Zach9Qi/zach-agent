@@ -444,6 +444,43 @@ describe("design-guard：text-fg-tertiary 对比度边界（T-024 gate_gap）", 
   });
 });
 
+describe("design-guard：原生表单控件（行内控件宽度）", () => {
+  const ROW_PRELUDE = [
+    "declare function SettingsRow(p: { label: string; control: (ids: { id?: string }) => unknown }): null;",
+    "declare function TextField(p: { id?: string; width?: string }): null;",
+    "declare function Panel(p: { control: () => unknown }): null;",
+  ].join("\n");
+
+  it.each([
+    'export const C = () => <SettingsRow label="名称" control={(ids) => <input {...ids} />} />;',
+    'export const C = () => <SettingsRow label="名称" control={(ids) => <input {...ids} type="password" />} />;',
+    'export const C = ({ t }: { t: string }) => <SettingsRow label="名称" control={(ids) => <input {...ids} type={t} />} />;',
+    'export const C = () => <SettingsRow label="说明" control={(ids) => <textarea {...ids} />} />;',
+    'export const C = () => <SettingsRow label="日期" control={(ids) => <input {...ids} type="date" />} />;',
+    'export const C = () => <SettingsRow label="时间" control={(ids) => <input {...ids} type="time" />} />;',
+    'export const C = () => <SettingsRow label="模型" control={(ids) => (<div className="flex gap-1.5"><input {...ids} className="w-44" /></div>)} />;',
+  ])("SettingsRow 控件槽里的原生文本输入被拦截：%s", async (code) => {
+    await expectBlocked(`${ROW_PRELUDE}\n${code}\n`, "TextField");
+  });
+
+  it("原生 select 在任何位置都被拦截", async () => {
+    await expectBlocked('export const C = () => <select aria-label="主题" />;\n', "src/lib/ui/select.tsx");
+  });
+
+  it("TextField、非文本 input、控件槽外的原生输入与其他组件的 control 属性放行", async () => {
+    const code = [
+      ROW_PRELUDE,
+      'export const A = () => <SettingsRow label="名称" control={(ids) => <TextField {...ids} />} />;',
+      'export const B = () => <SettingsRow label="开关" control={(ids) => <input {...ids} type="checkbox" />} />;',
+      'export const F = () => <SettingsRow label="音量" control={(ids) => <input {...ids} type="range" />} />;',
+      'export const D = () => <input type="text" role="searchbox" aria-label="搜索" />;',
+      'export const E = () => <Panel control={() => <input aria-label="其他" />} />;',
+      "",
+    ].join("\n");
+    expect(await guard(code)).toEqual([]);
+  });
+});
+
 describe("design-guard：合法写法不被误伤", () => {
   it("布局括号、语义类、动画与实色焦点环", async () => {
     const classes = [

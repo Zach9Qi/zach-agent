@@ -1,6 +1,7 @@
 import { expect, test } from "@playwright/test";
 import type { Page } from "@playwright/test";
 
+import { assertSettingsControlWidths } from "./layout-invariants";
 import { installTauriMock, readInvokedCalls, readInvokedCommands } from "./tauri-mock";
 import { saveAcceptanceScreenshot } from "./screenshot";
 
@@ -247,6 +248,8 @@ for (const scheme of ["light", "dark"] as const) {
       await page.getByRole("button", { name: "保存", exact: true }).click();
       await expect(page.getByText("已保存为 30 步")).toBeVisible();
       await settle(page);
+      // 通用页只有 compact 档步数输入，不要求 field 档数量，但行内输入框必须挂宽度档位。
+      await assertSettingsControlWidths(page.getByRole("main"), { minFields: 0 });
       await saveAcceptanceScreenshot(page, testInfo, `t062-settings-general-${scheme}.png`);
       await unlimitedSwitch.click();
       await expect(unlimitedSwitch).toHaveAttribute("aria-checked", "true");
@@ -276,6 +279,8 @@ for (const scheme of ["light", "dark"] as const) {
       await expect(modelList.getByText("claude-custom-lab")).toHaveCount(0);
       await filterInput.fill("");
       await settle(page);
+      // 名称、密钥、手动添加模型、最大输出 Token 同宽且右缘对齐。
+      await assertSettingsControlWidths(profileDialog, { minFields: 4 });
       await saveAcceptanceScreenshot(page, testInfo, `t063-model-plaza-dialog-${scheme}.png`);
 
       await profileDialog.getByRole("button", { name: "保存配置" }).click();
@@ -336,6 +341,8 @@ for (const scheme of ["light", "dark"] as const) {
       await ruleDialog.getByLabel("命令模式").fill("git status*");
       await ruleDialog.getByLabel("原因说明").fill("允许只读 git status");
       await settle(page);
+      // 规则名称、目标工具 Select、路径/命令模式、原因说明同宽且右缘对齐。
+      await assertSettingsControlWidths(ruleDialog, { minFields: 5 });
       await saveAcceptanceScreenshot(page, testInfo, `t062-settings-rule-dialog-${scheme}.png`);
 
       await ruleDialog.getByRole("button", { name: "保存规则" }).click();
@@ -533,6 +540,8 @@ for (const scheme of ["light", "dark"] as const) {
       await expect(advancedBtn).toHaveAttribute("aria-expanded", "true");
       await expect(dialog.getByRole("switch", { name: "流式用量统计" })).toBeVisible();
       await settle(page);
+      // 服务商 / 接口类型 Select 不再按选项文字缩窄，与名称、Base URL、密钥、手动添加模型同宽。
+      await assertSettingsControlWidths(dialog, { minFields: 6 });
       await saveAcceptanceScreenshot(page, testInfo, `t060-custom-openai-chat-advanced-${scheme}.png`);
       await dialog.getByRole("button", { name: "取消" }).click();
       await expect(dialog).toHaveCount(0);

@@ -33,12 +33,6 @@ export const PROTOCOL_SHORT_LABELS: Record<ProtocolKind, string> = {
 export const ORIGIN_CHANGE_KEY_REQUIRED_MESSAGE =
   "修改服务地址的主机后须重新填写或清除 API 密钥";
 
-export const PROVIDER_FIELD_CLASS =
-  "h-8 w-60 max-w-full rounded-sm border border-border-strong bg-surface-canvas px-2.5 text-ui text-fg placeholder:text-fg-tertiary focus-visible:ring-2 focus-visible:ring-accent focus-visible:outline-none disabled:pointer-events-none disabled:opacity-50";
-
-export const PROVIDER_INLINE_FIELD_CLASS =
-  "h-8 min-w-0 flex-1 rounded-sm border border-border-strong bg-surface-canvas px-2.5 text-ui text-fg placeholder:text-fg-tertiary focus-visible:ring-2 focus-visible:ring-accent focus-visible:outline-none disabled:pointer-events-none disabled:opacity-50";
-
 export type RefreshProviderModelsOutcome =
   | { status: "updated"; runtimeStatus: RuntimeStatusDto }
   | { status: "stale" }

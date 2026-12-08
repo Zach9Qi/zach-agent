@@ -109,6 +109,12 @@ Agent 执行推理、中间正文输出、文件读写与命令执行时，按�
   - **2–3 项小集合互斥切换**：统一复用 `src/lib/ui/segmented-control.tsx` 的 `SegmentedControl`（`role="radiogroup"` + `role="radio"`、键盘左右/Home/End 导航、发丝轮廓凹槽 + 中性选中滑块），替代呆板的 2–3 项下拉框（如默认工具权限、自定义规则动作/风险/范围）。
   - **主题外观**：使用 3 枚等宽微型桌面窗口预览卡（`浅色` / `深色` / `跟随系统`），通过 `src/styles.css` 局部作用域 `[data-theme-preview="light"|"dark"]` 精确复用全局 Token 渲染，零硬编码色值。
   - **多选项下拉（自定义 Select 原语）**：全站禁止使用浏览器原生 `<select>`，统一复用 `src/lib/ui/select.tsx` 的受控 `Select`（`role="combobox"` + Portal `role="listbox"`、`shadow-popover`、键盘导航与 `bg-fill-selected` 选中态）。
+  - **单行文本输入（TextField 原语）**：设置行与对话框表单的文本输入统一复用 `src/lib/ui/text-field.tsx` 的 `TextField`（`h-8 rounded-sm border-border-strong bg-surface-canvas`，等宽标识加 `mono`），输入框 + 按钮的组合包进 `FieldCluster`；`SettingsRow` 控件槽里禁止原生 `<input>` / `<textarea>`。带图标与清空按钮的搜索框是独立形态，不在此列。
+  - **行内控件宽度**：设置行右侧控件按 `src/lib/ui/control-width.ts` 的三档取宽，`TextField` / `Select` 不收 `className`，调用点不得手写宽度：
+    - `field`（`w-60 max-w-full`，240px）：文本输入、`Select` 与“输入框 + 按钮”组合（`FieldCluster` 整体 240px，内部输入框用 `fill`）的统一宽度，同组控件等宽、右缘对齐，`Select` 不按选中文字缩窄。
+    - `compact`（`w-24`）：仅限与开关或按钮同排的短数字（如单轮步数上限）。
+    - Switch、`SegmentedControl`、纯文字值保持自身宽度。
+    - 机械防线：`design-guard` 拦截控件槽内的原生文本输入与全站原生 `<select>`；E2E `assertSettingsControlWidths`（`e2e/layout-invariants.ts`）断言同一作用域内 field 档控件均为 240px 且右缘对齐、行内文本输入与下拉框都挂了宽度档位。
   - **即时保存优先**：设置项变更（外观、工具权限、规则、禁止访问路径等）优先采用自动即时保存（带并发串行化与失败回滚报错），去掉底部常驻大按钮的心智负担。
   - **短模式集合**：禁用路径等短等宽模式列表采用流式 Tag 胶囊组（`flex flex-wrap gap-1.5`），替代占满整宽的沉重竖表。
 - **模型广场（T-063）**：每个服务商为独立发丝描边卡片（`rounded-md border border-hairline bg-surface-subtle`，严禁卡片套卡片），头部展示单色厂商图标、名称与精简摘要（仅缺密钥时显示琥珀 `未配密钥`，仅自定义网关展示主机地址），当前激活服务商默认展开；展开区使用 `bg-surface-canvas` 承接内置模型搜索栏、正常高度独立滚动视口（`max-h-[260px] overflow-y-auto`）与逐模型实际连通测试（`测试中` 呼吸点 / `已连通 · Nms` / `连接失败` + 行下紧凑报错）。

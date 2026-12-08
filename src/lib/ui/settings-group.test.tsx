@@ -1,26 +1,30 @@
 import { render, screen, within } from "@testing-library/react";
 import { describe, expect, it } from "vitest";
 
+import { Select } from "./select";
 import { SettingsGroup, SettingsRow } from "./settings-group";
+
+const noop = () => {};
 
 function renderAppearance() {
   return render(
     <SettingsGroup title="外观">
       <SettingsRow label="主题" description="跟随系统时随 macOS 外观切换" control={(ids) => (
-        <select {...ids}>
-          <option>跟随系统</option>
-          <option>浅色</option>
-        </select>
+        <Select
+          {...ids}
+          value="system"
+          options={[
+            { value: "system", label: "跟随系统" },
+            { value: "light", label: "浅色" },
+          ]}
+          onValueChange={noop}
+        />
       )} />
       <SettingsRow label="字号" control={(ids) => (
-        <select {...ids}>
-          <option>13</option>
-        </select>
+        <Select {...ids} value="13" options={[{ value: "13", label: "13" }]} onValueChange={noop} />
       )} />
       <SettingsRow label="侧栏宽度" control={(ids) => (
-        <select {...ids}>
-          <option>248</option>
-        </select>
+        <Select {...ids} value="248" options={[{ value: "248", label: "248" }]} onValueChange={noop} />
       )} />
     </SettingsGroup>,
   );
