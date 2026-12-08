@@ -7,6 +7,7 @@ import { Dialog } from "@/lib/ui/dialog";
 import { ProviderIcon } from "@/lib/ui/provider-icon";
 import { Select, type SelectOption } from "@/lib/ui/select";
 import { SettingsGroup, SettingsRow } from "@/lib/ui/settings-group";
+import { FieldCluster, TextField } from "@/lib/ui/text-field";
 import { normalizeIpcError } from "@/services/chat";
 import type { IpcError } from "@/types/ipc-common";
 import type {
@@ -38,8 +39,6 @@ import {
   parseMaxOutputTokensInput,
   PROTOCOL_OPTIONS,
   PROTOCOL_SHORT_LABELS,
-  PROVIDER_FIELD_CLASS,
-  PROVIDER_INLINE_FIELD_CLASS,
   removeModelFromDraft,
   shouldAutoRefreshAfterSave,
   type ProfileDraft,
@@ -426,7 +425,7 @@ export function ProviderProfileDialog({
           <SettingsRow
             label="配置名称"
             control={(ids) => (
-              <input
+              <TextField
                 {...ids}
                 type="text"
                 value={draft.name}
@@ -437,7 +436,6 @@ export function ProviderProfileDialog({
                   setDialogFeedback(null);
                 }}
                 placeholder="例如：Anthropic 官方"
-                className={PROVIDER_FIELD_CLASS}
               />
             )}
           />
@@ -465,7 +463,7 @@ export function ProviderProfileDialog({
               <SettingsRow
                 label="Base URL"
                 control={(ids) => (
-                  <input
+                  <TextField
                     {...ids}
                     type="text"
                     value={draft.baseUrl}
@@ -478,7 +476,6 @@ export function ProviderProfileDialog({
                       setDialogFeedback(null);
                     }}
                     placeholder="https://api.example.com"
-                    className={PROVIDER_FIELD_CLASS}
                   />
                 )}
               />
@@ -492,8 +489,8 @@ export function ProviderProfileDialog({
               : {})}
             control={(ids) =>
               !draft.isNew && effectiveKeyConfigured ? (
-                <div className="flex w-60 max-w-full items-center gap-1.5">
-                  <input
+                <FieldCluster>
+                  <TextField
                     {...ids}
                     type="password"
                     autoComplete="off"
@@ -507,7 +504,7 @@ export function ProviderProfileDialog({
                       setDialogFeedback(null);
                     }}
                     placeholder="已配置，留空保持不变"
-                    className={PROVIDER_INLINE_FIELD_CLASS}
+                    width="fill"
                   />
                   <Button
                     variant="outline"
@@ -517,9 +514,9 @@ export function ProviderProfileDialog({
                   >
                     {clearingKey ? "清除中..." : "清除"}
                   </Button>
-                </div>
+                </FieldCluster>
               ) : (
-                <input
+                <TextField
                   {...ids}
                   type="password"
                   autoComplete="off"
@@ -533,7 +530,6 @@ export function ProviderProfileDialog({
                     setDialogFeedback(null);
                   }}
                   placeholder="输入 API 密钥"
-                  className={PROVIDER_FIELD_CLASS}
                 />
               )
             }
@@ -613,7 +609,7 @@ export function ProviderProfileDialog({
                   <SettingsRow
                     label="最大输出 Token"
                     control={(ids) => (
-                      <input
+                      <TextField
                         {...ids}
                         type="text"
                         inputMode="numeric"
@@ -626,7 +622,6 @@ export function ProviderProfileDialog({
                           setDialogFeedback(null);
                         }}
                         placeholder="1–1000000，留空默认"
-                        className={PROVIDER_FIELD_CLASS}
                       />
                     )}
                   />

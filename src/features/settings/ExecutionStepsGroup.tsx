@@ -4,6 +4,7 @@ import { useState } from "react";
 import { cn } from "@/lib/cn";
 import { Button } from "@/lib/ui/button";
 import { SettingsGroup, SettingsRow } from "@/lib/ui/settings-group";
+import { TextField } from "@/lib/ui/text-field";
 import { normalizeIpcError } from "@/services/chat";
 import type { IpcError } from "@/types/ipc-common";
 import type { RuntimeStatusDto } from "@/types/ipc-provider";
@@ -170,9 +171,9 @@ export function ExecutionStepsGroup({
               </button>
               {!unlimited && (
                 <>
-                  <input
+                  <TextField
                     {...ids}
-                    type="text"
+                    width="compact"
                     inputMode="numeric"
                     value={stepsInput}
                     disabled={!configReady || saving}
@@ -188,7 +189,6 @@ export function ExecutionStepsGroup({
                       }
                     }}
                     placeholder="1–1000"
-                    className="h-8 w-24 rounded-sm border border-border-strong bg-surface-canvas px-2.5 text-ui text-fg tabular-nums placeholder:text-fg-tertiary focus-visible:ring-2 focus-visible:ring-accent focus-visible:outline-none disabled:pointer-events-none disabled:opacity-50"
                   />
                   <Button
                     variant="outline"

@@ -12,6 +12,7 @@ import { createPortal } from "react-dom";
 
 import { cn } from "@/lib/cn";
 
+import { CONTROL_WIDTH_CLASS } from "./control-width";
 import { useDismissibleLayer } from "./use-dismissible-layer";
 
 export interface SelectOption<T extends string = string> {
@@ -31,7 +32,8 @@ export interface SelectProps<T extends string = string> {
   disabled?: boolean;
   placeholder?: string;
   size?: "sm" | "md";
-  className?: string;
+  // 不收 className：宽度固定取 field 档（docs/design/patterns.md 第 7 节“行内控件宽度”），
+  // 否则触发器按选中文字撑开，与同组输入框参差。
 }
 
 interface MenuPlacement {
@@ -134,7 +136,6 @@ export function Select<T extends string = string>({
   disabled = false,
   placeholder = "请选择",
   size = "md",
-  className,
 }: SelectProps<T>) {
   const [open, setOpen] = useState(false);
   const [highlightedIndex, setHighlightedIndex] = useState(-1);
@@ -343,6 +344,7 @@ export function Select<T extends string = string>({
         aria-expanded={effectiveOpen}
         aria-controls={effectiveOpen ? listboxId : undefined}
         aria-activedescendant={activeDescendantId}
+        data-control-width="field"
         disabled={disabled}
         onClick={() => {
           if (effectiveOpen) {
@@ -358,7 +360,7 @@ export function Select<T extends string = string>({
           "disabled:pointer-events-none disabled:opacity-50",
           size === "sm" ? "h-7 px-2" : "h-8 px-2.5",
           selectedOption ? "text-fg" : "text-fg-secondary",
-          className,
+          CONTROL_WIDTH_CLASS.field,
         )}
       >
         <span className="min-w-0 flex-1 truncate">

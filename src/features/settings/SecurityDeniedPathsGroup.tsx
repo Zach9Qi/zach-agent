@@ -3,6 +3,7 @@ import { useState } from "react";
 
 import { Button } from "@/lib/ui/button";
 import { SettingsGroup } from "@/lib/ui/settings-group";
+import { TextField } from "@/lib/ui/text-field";
 
 export interface SecurityDeniedPathsGroupProps {
   patterns: readonly string[];
@@ -56,8 +57,9 @@ export function SecurityDeniedPathsGroup({
     >
       <div className="space-y-3 p-3.5">
         <div className="flex items-center gap-2">
-          <input
-            type="text"
+          <TextField
+            width="fill"
+            mono
             aria-label="新增禁止访问路径"
             value={newDeniedPattern}
             disabled={disabled}
@@ -69,7 +71,6 @@ export function SecurityDeniedPathsGroup({
               }
             }}
             placeholder="输入 glob 路径模式，如 **/*.secret"
-            className="h-8 min-w-0 flex-1 rounded-sm border border-border-strong bg-surface-canvas px-2.5 font-mono text-meta text-fg placeholder:text-fg-tertiary focus-visible:ring-2 focus-visible:ring-accent focus-visible:outline-none disabled:pointer-events-none disabled:opacity-50"
           />
           <Button
             variant="outline"

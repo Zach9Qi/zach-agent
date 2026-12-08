@@ -5,6 +5,7 @@ import { Dialog } from "@/lib/ui/dialog";
 import { SegmentedControl } from "@/lib/ui/segmented-control";
 import { Select } from "@/lib/ui/select";
 import { SettingsGroup, SettingsRow } from "@/lib/ui/settings-group";
+import { TextField } from "@/lib/ui/text-field";
 import { normalizeIpcError } from "@/services/chat";
 import type { CustomPolicyRuleDto } from "@/types/ipc-policy";
 
@@ -15,7 +16,6 @@ import {
   getRuleToolOptions,
   POLICY_EFFECT_OPTIONS,
   RISK_LEVEL_OPTIONS,
-  RULE_FIELD_CLASS,
   validateAndBuildCustomRule,
   type RuleDraft,
 } from "./security-policy-draft";
@@ -96,7 +96,7 @@ export function SecurityRuleDialog({
         <SettingsRow
           label="规则名称"
           control={(ids) => (
-            <input
+            <TextField
               {...ids}
               type="text"
               value={draft.id}
@@ -107,7 +107,6 @@ export function SecurityRuleDialog({
                 setRuleError(null);
               }}
               placeholder="例如：rule-git-status"
-              className={RULE_FIELD_CLASS}
             />
           )}
         />
@@ -185,7 +184,7 @@ export function SecurityRuleDialog({
         <SettingsRow
           label="路径模式"
           control={(ids) => (
-            <input
+            <TextField
               {...ids}
               type="text"
               value={draft.pathPattern}
@@ -196,7 +195,6 @@ export function SecurityRuleDialog({
                 setRuleError(null);
               }}
               placeholder="可选，如 docs/**"
-              className={RULE_FIELD_CLASS}
             />
           )}
         />
@@ -205,7 +203,7 @@ export function SecurityRuleDialog({
           <SettingsRow
             label="命令模式"
             control={(ids) => (
-              <input
+              <TextField
                 {...ids}
                 type="text"
                 value={draft.commandPattern}
@@ -216,7 +214,6 @@ export function SecurityRuleDialog({
                   setRuleError(null);
                 }}
                 placeholder="可选，如 git status*"
-                className={RULE_FIELD_CLASS}
               />
             )}
           />
@@ -225,7 +222,7 @@ export function SecurityRuleDialog({
         <SettingsRow
           label="原因说明"
           control={(ids) => (
-            <input
+            <TextField
               {...ids}
               type="text"
               value={draft.reason}
@@ -236,7 +233,6 @@ export function SecurityRuleDialog({
                 setRuleError(null);
               }}
               placeholder="例如：修改文档前需人工确认"
-              className={RULE_FIELD_CLASS}
             />
           )}
         />

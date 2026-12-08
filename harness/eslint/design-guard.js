@@ -7,6 +7,10 @@ import { createRequire } from "node:module";
 
 const DOC = "docs/design/anti-patterns.md 第 1 节";
 
+// 设置行控件槽里会被当成文本框渲染的 input 类型；缺省 type 与动态 type 也按文本框处理，
+// checkbox / radio / range 等非文本控件放行。
+const TEXT_INPUT_TYPES = new Set(["text", "password", "search", "email", "url", "tel", "number"]);
+
 // 色族名从当前 Tailwind 版本的默认主题读取，升级后新增色族自动进入黑名单。
 const THEME_CSS = readFileSync(createRequire(import.meta.url).resolve("tailwindcss/theme.css"), "utf8");
 const FAMILIES = [...new Set([...THEME_CSS.matchAll(/--color-([a-z]+)-50\s*:/g)].map((m) => m[1] ?? ""))];
@@ -232,6 +236,8 @@ const rule = {
       tokenOverride: `"{{token}}" 改写了语义 Token 变量（src/styles.css 已声明或 Tailwind 内部 --tw-*），不能在局部覆盖：要改值就改 src/styles.css 与 docs/design/tokens.md，布局用的新变量另起名字，见 ${DOC}“内联视觉样式”`,
       emoji: `界面文案或代码里有 emoji：统一用 lucide-react 线性图标，见 ${DOC}“界面文案与代码 Emoji”`,
       fgTertiary: `正式可见文本不能直接使用 "{{token}}"（暗色模式对比度低于 WCAG AA 4.5:1）：仅允许带 placeholder:/disabled: 变体、禁用态条件分支或 aria-hidden 装饰图标，其余改用 text-fg-secondary，见 docs/design/tokens.md 第 2.2 节与 ${DOC}`,
+      nativeSelect: `原生 <select>：统一用 src/lib/ui/select.tsx 的 Select（宽度固定为 field 档），见 ${DOC}“原生表单控件”`,
+      nativeField: `SettingsRow 控件槽里的原生 <{{tag}}>：改用 src/lib/ui/text-field.tsx 的 TextField（输入框 + 按钮用 FieldCluster），宽度只取 field / compact / fill 档，见 ${DOC}“原生表单控件”与 docs/design/patterns.md 第 7 节“行内控件宽度”`,
       waiverReason: `design-waiver 必须写明原因，如 // design-waiver: 展示原始色卡；无原因不豁免，见 ${DOC}“豁免规则”`,
     },
   },
@@ -409,6 +415,30 @@ const rule = {
       if (name !== null && AI_ICON.test(name)) report(member, "icon", { name });
     }
 
+    /** @typedef {{ type: string, name?: { type?: string, name?: string }, value: ValueNode | null }} JsxAttr */
+
+    /** 原生 input 是否按文本框渲染：缺省 type、文本类 type 或无法静态判断的动态 type。 */
+    function isTextLikeInput(/** @type {JsxAttr[]} */ attributes) {
+      const typeAttr = attributes.find((attr) => attr.type === "JSXAttribute" && attr.name?.name === "type");
+      if (!typeAttr) return true;
+      const value = staticString(typeAttr.value);
+      return value === null || TEXT_INPUT_TYPES.has(value.trim().toLowerCase());
+    }
+
+    /** 元素是否渲染在 <SettingsRow control={...}> 的渲染函数里（取最近一层 control 属性）。 */
+    function insideSettingsRowControl(/** @type {TreeNode} */ node) {
+      for (let parent = node.parent; parent; parent = parent.parent) {
+        if (parent.type !== "JSXAttribute") continue;
+        const attr = /** @type {{ name?: { name?: string }, parent?: { name?: { type?: string, name?: string } } }} */ (
+          /** @type {unknown} */ (parent)
+        );
+        if (attr.name?.name !== "control") continue;
+        const owner = attr.parent?.name;
+        return owner?.type === "JSXIdentifier" && owner.name === "SettingsRow";
+      }
+      return false;
+    }
+
     /** @param {ValueNode | null} value */
     function checkStyle(value) {
       if (!value) return;
@@ -497,6 +527,17 @@ const rule = {
         );
         // 只看开标签，<L.Sparkles></L.Sparkles> 不会重复报。
         if (element.name.type === "JSXMemberExpression") checkIconMember(element.name);
+        if (element.name.type === "JSXIdentifier") {
+          const tag = element.name.name;
+          if (tag === "select") {
+            report(element.name, "nativeSelect");
+          } else if (
+            (tag === "textarea" || (tag === "input" && isTextLikeInput(element.attributes))) &&
+            insideSettingsRowControl(/** @type {TreeNode} */ (/** @type {unknown} */ (node)))
+          ) {
+            report(element.name, "nativeField", { tag });
+          }
+        }
         if (element.name.type !== "JSXIdentifier" || element.name.name !== "DynamicIcon") return;
         for (const attr of element.attributes) {
           if (attr.type !== "JSXAttribute" || attr.name?.name !== "name" || !attr.value) continue;

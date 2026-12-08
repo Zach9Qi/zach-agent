@@ -81,9 +81,6 @@ export const RISK_LABELS: Record<ApprovalRiskLevel, string> = {
   high: "高风险",
 };
 
-export const RULE_FIELD_CLASS =
-  "h-8 w-56 max-w-full rounded-sm border border-border-strong bg-surface-canvas px-2.5 text-ui text-fg placeholder:text-fg-tertiary focus-visible:ring-2 focus-visible:ring-accent focus-visible:outline-none disabled:pointer-events-none disabled:opacity-50";
-
 export interface RuleDraft {
   editingIndex: number | null;
   id: string;

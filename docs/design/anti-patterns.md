@@ -24,6 +24,7 @@ updated: 2026-12-06
 | AI 俗套图标 | 从 `lucide-react` 导入 `Sparkle`、`Sparkles`、`Stars`、`Wand`、`Wand2`、`WandSparkles`、`Bot`、`BrainCircuit`、`Rocket`、`Flame`，含别名 `SparklesIcon`、`LucideSparkles`，深路径 `lucide-react/icons/sparkles`，命名空间导入后的 `L.Sparkles` / `icons.Bot`，以及 `<DynamicIcon name="sparkles" />` | 中性语义图标（`Terminal`、`FileText`、`Search`、`SlidersHorizontal`、`Plus`） |
 | 内联视觉样式 | `style={{ color: … }}`、`style={{ background: … }}`、`style={{ fontFamily: … }}`、`style={styles}` | `style` 只允许字面量对象，键限白名单：`width`/`height`/`min*`/`max*`、`inset`/`top`/`right`/`bottom`/`left`、`transform`/`translate`、`flexBasis`、`gridTemplateColumns`/`gridTemplateRows` 与 `--*` CSS 变量；其余键与非字面量对象一律拦截。`--*` 只能是新变量，不得改写 `src/styles.css` 已声明的 Token 或 Tailwind 内部 `--tw-*`（`style` 与 `[--accent:…]` 一样） |
 | 界面文案与代码 Emoji | 按钮或提示中写图标 Emoji | 统一用 `lucide-react` 线性图标 |
+| 原生表单控件 | 任意位置的原生 `<select>`；`<SettingsRow control={(ids) => <input {...ids} className="w-44" />} />` 这类控件槽里的原生文本 `<input>`（缺省、文本类或动态 `type`）与 `<textarea>` | `Select`、`TextField`（输入框 + 按钮用 `FieldCluster`），宽度只取 [patterns.md](patterns.md) 第 7 节“行内控件宽度”的档位；checkbox / radio 等非文本 input 放行 |
 
 布局类任意值（`max-w-[680px]`、`w-[248px]`、`grid-cols-[1fr_auto]`）不在拦截范围内。
 
