@@ -60,6 +60,18 @@ async function distanceToBottom(scroller: Locator): Promise<number> {
   return scroller.evaluate((el) => el.scrollHeight - el.scrollTop - el.clientHeight);
 }
 
+async function readThumbColor(locator: Locator): Promise<string> {
+  return locator.evaluate((el) =>
+    window.getComputedStyle(el).getPropertyValue("--scrollbar-thumb-color").trim(),
+  );
+}
+
+async function readRootThumbToken(page: Page): Promise<string> {
+  return page.evaluate(() =>
+    window.getComputedStyle(document.documentElement).getPropertyValue("--scrollbar-thumb").trim(),
+  );
+}
+
 // 等滚轮平滑滚动动画停下：连续两次相隔 150ms 读到同一 scrollTop。
 async function waitForScrollIdle(scroller: Locator): Promise<number> {
   let previous = -1;
@@ -156,13 +168,36 @@ for (const scheme of DUAL_SCHEMES) {
       const scroller = chatScroller(page);
       await expect.poll(() => distanceToBottom(scroller)).toBeLessThanOrEqual(2);
 
-      // 无头 Chromium 默认隐藏滚动条（--hide-scrollbars），轨道宽度无法在此测量，
-      // 滚动条规则由 src/test/design-tokens.test.ts 的 T-042 结构测试锁住。
+      // 无头 Chromium 默认隐藏滚动条（--hide-scrollbars），轨道宽度无法在此测量；
+      // 这里直接核验真实 Chromium 中 CSS 变量悬停驱动、兄弟容器隔离与滚轮活跃态（data-scrolling）显隐。
+      const expectedThumbColor = await readRootThumbToken(page);
+      expect(expectedThumbColor).not.toBe("");
+      expect(expectedThumbColor).not.toBe("transparent");
 
-      // 先上翻再发送：发送强制回到底部并恢复跟随。
-      await scroller.hover();
+      const sidebarNav = page.getByRole("navigation", { name: "侧栏" });
+      const sidebarListScroller = sidebarNav.locator("ul").locator("../..");
+      const scrollerBox = await scroller.boundingBox();
+      expect(scrollerBox).not.toBeNull();
+      if (!scrollerBox) {
+        throw new Error("未找到主滚动容器几何边界");
+      }
+
+      // 指针悬停主画布内容区中央（远离右侧滚动条边缘）：主容器显示细滚动条，未悬停的侧栏列表保持透明。
+      await page.mouse.move(
+        scrollerBox.x + Math.round(scrollerBox.width * 0.4),
+        scrollerBox.y + Math.round(scrollerBox.height * 0.4),
+      );
+      await expect.poll(() => readThumbColor(scroller)).toBe(expectedThumbColor);
+      expect(await readThumbColor(sidebarListScroller)).toBe("transparent");
+
+      // 先上翻并立即把指针移出主画布至侧栏左上角：滚轮滚动触发 data-scrolling="true" 保持可见，停滚超时后自动隐藏。
       await page.mouse.wheel(0, -800);
+      await page.mouse.move(20, 20);
       await expect.poll(() => distanceToBottom(scroller)).toBeGreaterThan(300);
+      await expect(scroller).toHaveAttribute("data-scrolling", "true");
+      expect(await readThumbColor(scroller)).toBe(expectedThumbColor);
+      await expect(scroller).not.toHaveAttribute("data-scrolling", { timeout: 2500 });
+      await expect.poll(() => readThumbColor(scroller)).toBe("transparent");
 
       const composer = page.getByLabel("输入消息");
       await composer.fill("继续展开说明");
@@ -290,6 +325,21 @@ for (const scheme of DUAL_SCHEMES) {
       await expect.poll(() => distanceToBottom(scroller)).toBeLessThanOrEqual(2);
       const innerBefore = await liveOutput.evaluate((el) => el.scrollTop);
       expect(innerBefore).toBeGreaterThan(400);
+
+      // 等实时输出自动滚底后的活跃窗口（data-scrolling）自然结束，再将指针悬停到外层主滚动容器内容区（远离内层终端输出框）：
+      // 外层显色而未悬停的内层 <pre> 必须保持透明，验证父级悬停不会经 CSS 变量继承泄漏到嵌套滚动容器。
+      await expect(liveOutput).not.toHaveAttribute("data-scrolling", { timeout: 2500 });
+      const expectedThumbColor = await readRootThumbToken(page);
+      const outerBox = await scroller.boundingBox();
+      const innerBox = await liveOutput.boundingBox();
+      expect(outerBox).not.toBeNull();
+      expect(innerBox).not.toBeNull();
+      if (outerBox && innerBox) {
+        const hoverY = Math.max(outerBox.y + 24, Math.min(outerBox.y + 80, innerBox.y - 24));
+        await page.mouse.move(outerBox.x + 120, hoverY);
+        await expect.poll(() => readThumbColor(scroller)).toBe(expectedThumbColor);
+        expect(await readThumbColor(liveOutput)).toBe("transparent");
+      }
 
       await liveOutput.hover();
       await page.mouse.wheel(0, -150);

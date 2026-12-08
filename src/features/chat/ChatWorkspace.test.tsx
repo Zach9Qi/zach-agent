@@ -879,6 +879,72 @@ describe("ChatWorkspace 键盘交互、流式状态与安全渲染", () => {
     expect(onStop).not.toHaveBeenCalled();
   });
 
+  it("冷启动已持久化思考档位时关闭开关再重新开启仍恢复原档位", async () => {
+    const user = userEvent.setup();
+    let currentStatus: RuntimeStatusDto = {
+      ...structuredClone(readyStatus),
+      reasoningEffort: "xhigh",
+    };
+    const rerenderHolder: { current: ((ui: React.ReactElement) => void) | null } = {
+      current: null,
+    };
+    const onSetReasoningEffort = vi.fn(async (effort: ReasoningEffort | null) => {
+      currentStatus = {
+        ...currentStatus,
+        reasoningEffort: effort,
+      };
+      rerenderHolder.current?.(
+        <ChatWorkspace
+          isDesktop
+          runtimeStatus={currentStatus}
+          runtimeLoading={false}
+          runtimeError={null}
+          messages={[]}
+          draft=""
+          isStreaming={false}
+          chatError={null}
+          onDraftChange={vi.fn()}
+          onSend={vi.fn()}
+          onStop={vi.fn()}
+          onOpenSettings={vi.fn()}
+          onSelectActiveModel={vi.fn().mockResolvedValue(undefined)}
+          onSetReasoningEffort={onSetReasoningEffort}
+        />,
+      );
+    });
+
+    const rendered = render(
+      <ChatWorkspace
+        isDesktop
+        runtimeStatus={currentStatus}
+        runtimeLoading={false}
+        runtimeError={null}
+        messages={[]}
+        draft=""
+        isStreaming={false}
+        chatError={null}
+        onDraftChange={vi.fn()}
+        onSend={vi.fn()}
+        onStop={vi.fn()}
+        onOpenSettings={vi.fn()}
+        onSelectActiveModel={vi.fn().mockResolvedValue(undefined)}
+        onSetReasoningEffort={onSetReasoningEffort}
+      />,
+    );
+    rerenderHolder.current = rendered.rerender;
+
+    await user.click(screen.getByRole("button", { name: "模型配置：claude-sonnet-4-5 · 极高" }));
+    const dialog = screen.getByRole("dialog", { name: "切换模型" });
+    const thinkingSwitch = within(dialog).getByRole("switch", { name: "思考" });
+    expect(thinkingSwitch).toHaveAttribute("aria-checked", "true");
+
+    // 未点选过任何具体档位：先关为 null，再开启应恢复冷启动持久化档位 "xhigh" 而非默认 "medium"。
+    await user.click(thinkingSwitch);
+    expect(onSetReasoningEffort).toHaveBeenLastCalledWith(null);
+    await user.click(thinkingSwitch);
+    expect(onSetReasoningEffort).toHaveBeenLastCalledWith("xhigh");
+  });
+
   it("ModelSwitcher 支持全局搜索、左右栏独立搜索、收藏与最近使用置顶标签及 Escape 分层清空", async () => {
     const user = userEvent.setup();
     let currentStatus: RuntimeStatusDto = {
