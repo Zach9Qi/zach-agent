@@ -1,6 +1,6 @@
 ---
 status: active
-updated: 2026-12-06
+updated: 2026-12-08
 ---
 
 # 执行计划：M1 日常主力使用的极简多模型桌面助手
@@ -46,4 +46,5 @@ updated: 2026-12-06
 
 ## 进展
 - 2026-12-01～2026-12-05：完成 `T-008`～`T-034` 全部 6 批任务并归档至 [M1 归档索引](../../specs/archive-M1.md)，[ADR-0007](../../architecture/adr/0007-protocol-agnostic-ir-and-plugin-spi.md)～[ADR-0015](../../architecture/adr/0015-streaming-tool-output-channel.md) 全部转为 `accepted`。
-- 2026-12-06：完成 `T-035`～`T-043`（PR #71～#82），[ADR-0017](../../architecture/adr/0017-step-aggregated-turn-timeline.md)～[ADR-0019](../../architecture/adr/0019-live-model-progress-and-structured-step-metrics-ui.md) 全部转为 `accepted`；待完成 Windows/macOS 双平台手动冒烟后将本计划移入 `docs/exec-plans/completed/`。
+- 2026-12-06：完成 `T-035`～`T-043`（PR #71～#82），[ADR-0017](../../architecture/adr/0017-step-aggregated-turn-timeline.md)～[ADR-0019](../../architecture/adr/0019-live-model-progress-and-structured-step-metrics-ui.md) 全部转为 `accepted`。
+- 2026-12-06～2026-12-08：完成 M1.5 架构边界重组（[M1.5-architecture-refactor.md](../completed/M1.5-architecture-refactor.md)）、输入舱遮罩/双模式时间轴/提示缓存/服务商预设与模型广场重设计（`T-044`～`T-066` 全部 `done` 并随 `T-035`～`T-043` 归档至 [archive-M1.5.md](../../specs/archive-M1.5.md)）及测试分层策略收口；仅待完成 Windows/macOS 双平台手动冒烟后将本计划移入 `docs/exec-plans/completed/`。
