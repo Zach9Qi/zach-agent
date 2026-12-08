@@ -1,6 +1,6 @@
 ---
 status: proposed
-updated: 2026-12-07
+updated: 2026-12-08
 ---
 
 # ADR-0021 配置文件拆分、服务商预设注册表、兼容选项收敛与保存后模型同步契约（部分取代 0013、0014）
@@ -32,7 +32,7 @@ updated: 2026-12-07
 - 运行时与测试注入：`ChatRuntime::new(config_dir)` 与 `with_components(config_dir, credentials, http_client)` 改收 `app_config_dir` 目录；`with_policy_path` 保留；`with_max_steps` 改写内存 `AppSettingsConfig`。字段 `config_*` 更名为 `providers_*`，新增 `settings_path` / `settings` / `settings_write_lock`；`lib.rs` 的 `.setup` 改传 `app_config_dir()?`。
 - 读写来源：`RuntimeStatusDto.maxSteps` 形状不变，值改读 `settings` 快照；`set_max_steps` 只持 `settings_write_lock` 写 `settings.json`；服务商命令只写 `providers.json`。`send_message` 前置阶段各读一次两份快照。
 - **旧钥匙串条目（随拆分同时生效）**：忽略旧文件后，旧 `provider-profile:<id>` 条目成为孤儿，但可能被同名新配置继承并发往不匹配的地址。因此与拆分同批落地两条规则：
-  - 默认配置 ID 从 `anthropic-default` 改为 `anthropic`，默认配置不再读取旧 `provider-profile:anthropic-default`（该条目可能属于指向中转地址的配置）。
+  - 默认 `providers.json` 为空（`activeProfileId: null`、`activeModel: null`、`profiles: []`，2026-12-08 修订：不预置默认服务商与默认模型），首次启动不读取任何旧钥匙串条目。
   - **新建即清**：`save_provider_profile` 创建当前列表中不存在的 `id` 且未传 `apiKey` 时，先对 `provider-profile:<id>` 执行幂等 `delete_secret`（`NoEntry` 视为成功）再落盘；删除失败报 `CREDENTIAL_ERROR` 且不改盘。前端生成的新 ID（如 `anthropic-1`）可能与旧 ID 重名，此规则防止静默继承旧密钥。
 
 理由：配置与会话数据分离。会话库 `app_data_dir/zach-agent.sqlite` 在首个正式版本前随 Schema 变更删库重建，配置不应跟着丢；Tauri 惯例是用户配置放 `app_config_dir`、应用数据放 `app_data_dir`；存储插件（`crates/storage-sqlite`）只管会话与 Trace，不应感知服务商。`connection.json` 是单连接时代的名字，按领域拆开后改服务商不会与改步数争同一把写锁，以后新增通用设置也有明确去处。
@@ -92,7 +92,7 @@ CustomConnectionConfig {           // camelCase, deny_unknown_fields
 - 删除 Profile 顶层的 `protocol`、`baseUrl`、`anthropic`、`openaiChat`。预设配置的协议与地址不落盘，每次由注册表解析。
 - 宿主内部新增 `ResolvedConnection { preset, protocol, base_url, api_path_prefix, auth_mode, system_role, include_usage, supports_model_listing }`，由 `ProviderProfileConfig::resolve()` 产出；适配器构建、`send_message` 快照与 `sync_provider_models` 一律只读它。
 - 校验：`preset != custom` 却带 `custom`、`preset == custom` 却缺 `custom`、`custom` 内出现与 `protocol` 不匹配的字段、非 Anthropic 协议的 `maxOutputTokens` 非空，保存时报 `INVALID_INPUT`，加载时整文件回退默认。
-- 默认 `providers.json`：单条 `{ id: "anthropic", name: "Anthropic", preset: "anthropic", customModels: ["claude-sonnet-4-5"] }`，激活该配置与模型。
+- 默认 `providers.json`：空配置 `{ activeProfileId: null, activeModel: null, profiles: [] }`（2026-12-08 修订，不预置默认服务商或模型）。
 
 ### 5. IPC 与 DTO（19 项命令）
 
@@ -115,7 +115,7 @@ CustomConnectionConfig {           // camelCase, deny_unknown_fields
 - `save_provider_profile` 对已存在 `id` 增加两条校验（人类 2026-12-07 选定后端拦截），均在触碰钥匙串与磁盘之前执行：
   - `preset` 与已存值不同，报 `INVALID_INPUT`（改服务商须新建配置）。
   - 自定义配置新 `baseUrl` 的源（scheme、host、port 三元组：scheme 与 host 小写，port 缺省时按 scheme 取 80 / 443）与已存值不同，且既未传 `apiKey` 也未传 `clearApiKey: true`，报 `INVALID_INPUT`，防止已存密钥被带到新主机。同源仅改路径或接口类型不受此限。
-- 第 1 节的默认 ID 改名与新建即清规则同属本边界。临时 `apiKey` 仍只放进单次调用的 `SingleSecretCredentialStore`，不写钥匙串、不落盘。
+- 第 1 节的空默认配置与新建即清规则同属本边界。临时 `apiKey` 仍只放进单次调用的 `SingleSecretCredentialStore`，不写钥匙串、不落盘。
 
 ## 备选方案与放弃原因
 
@@ -135,7 +135,7 @@ CustomConnectionConfig {           // camelCase, deny_unknown_fields
 ## 后果（好的和坏的）
 
 - **好**：新建预设配置只需选服务商、确认名称、填密钥；加一家服务商是一行注册表加一条单测；DeepSeek 等拒收 `developer` 的服务商不再因默认值报错；服务商配置损坏不再连带重置步数上限，会话库删库重建不影响配置。
-- **坏（旧配置，用户需重建）**：升级后不再读取 `connection.json`，服务商只剩单条 Anthropic 预设默认配置，单轮最大步数回到「不设上限」。用户须重建全部连接配置并重新设置步数上限。旧 `connection.json` 不被读取也不被删除，可手动删除。
+- **坏（旧配置，用户需重建）**：升级后不再读取 `connection.json`，服务商默认为空，单轮最大步数回到「不设上限」。用户须重建全部连接配置并重新设置步数上限。旧 `connection.json` 不被读取也不被删除，可手动删除。
 - **坏（钥匙串）**：账户名规则 `provider-profile:<id>` 与服务名不变。旧条目不会被自动删除，成为孤儿，可在系统钥匙串管理器手动清理；应用只会在新建同名配置时触碰它们，且会先删除。
 - **坏（契约）**：`RuntimeStatusDto`、`ProviderProfileDto`、`SaveProviderProfileInput`、`SyncProviderModelsInput` 破坏性变更，须同步改 Rust DTO、`src/types/ipc-provider.ts`、黄金夹具、`e2e/tauri-mock.ts` 与相关测试；命令数 18 → 19；`with_components` 入参由文件路径改为目录，25 处测试调用随之修改。
 - **坏（能力边界）**：自定义 OpenAI Chat 路径前缀固定 `/v1`；智谱、通义默认模型会过时；无国际站预设；OpenAI Chat 仍不能设置最大输出 Token；改自定义配置主机必须重填密钥。
@@ -143,7 +143,7 @@ CustomConnectionConfig {           // camelCase, deny_unknown_fields
 ## 如何机械地守住这个决策
 
 - `settings_config.rs` 与 `provider_config.rs` 单测：原子写后同目录只剩目标文件；损坏或旧形状回退默认；越界 `maxSteps` 归 `null`；主机名推断（含 `api.openai.com.evil.example`）。
-- `src-tauri/tests/providers_and_policy.rs`：旧 `connection.json` 被忽略且原样保留；存在旧持久化文件加同名钥匙串条目时，默认配置与新建配置的 `apiKeyConfigured` 都为 `false`；新建即清失败时 `CREDENTIAL_ERROR` 且不写盘；`set_max_steps` 只改 `settings.json`；预设变更与改主机不带密钥被拒；`refresh_provider_models` 写回、同步期间配置变更被拒、`customModels` 不被覆盖。
+- `src-tauri/tests/providers_and_policy.rs`：旧 `connection.json` 被忽略且原样保留；存在旧持久化文件加同名钥匙串条目时，首次启动默认 `profiles` 为空且零钥匙串读取，新建同名不带密钥配置先删旧条目且 `apiKeyConfigured` 为 `false`；新建即清失败时 `CREDENTIAL_ERROR` 且不写盘；`set_max_steps` 只改 `settings.json`；预设变更与改主机不带密钥被拒；`refresh_provider_models` 写回、同步期间配置变更被拒、`customModels` 不被覆盖。
 - `provider_presets.rs` 单测：`id` 唯一且顺序固定；`base_url` 通过 `validate_base_url` 且归一化不变；`default_models` 通过 `validate_model`；`supports_model_listing == false` 当且仅当 `default_models` 非空；非 OpenAI Chat 前缀恒为 `/v1`。
 - `crates/provider-openai-chat` 的 mock 测试锁定前缀为空串、`/v1`、`/v4` 时的实际请求路径。
 - `src-tauri/tests/ipc_contract.rs`：`ProviderPresetDto` 与黄金夹具 `providerPresets` 逐字段相等；含 `maxTokensParam` / `systemRole` 的入参被拒；19 项命令 ACL 正负向。

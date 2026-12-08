@@ -34,6 +34,42 @@ async function selectCustomOption(page: Page, label: string, optionLabel: string
 test.describe("桌面双栏工作台端到端冒烟路径", () => {
   test.use({ colorScheme: "light" });
 
+  test("首次启动未配置任何服务商时默认完全为空，可经前往设置进入模型广场快速接入", async ({
+    page,
+  }) => {
+    const errors = trackPageErrors(page);
+    await installTauriMock(page, { platform: "windows" });
+
+    await page.goto("/");
+
+    await expect(page.getByRole("heading", { level: 1, name: "尚未配置模型连接" })).toBeVisible();
+    await expect(page.getByText("添加一个模型服务商即可开始对话")).toBeVisible();
+    const switcher = page.getByRole("button", { name: "模型配置：未配置模型" });
+    await expect(switcher).toBeVisible();
+
+    await switcher.click();
+    const switcherDialog = page.getByRole("dialog", { name: "切换模型" });
+    await expect(switcherDialog.getByText("尚未添加服务商，请前往模型广场配置。")).toBeVisible();
+    await switcherDialog.getByRole("button", { name: "关闭模型切换面板" }).click();
+
+    await page.getByRole("button", { name: "前往设置" }).click();
+    await expect(page.getByRole("heading", { level: 1, name: "模型广场" })).toBeVisible();
+    await expect(page.locator("[data-provider-card]")).toHaveCount(0);
+
+    const quickGrid = page.getByLabel("快速接入服务商");
+    await expect(quickGrid).toBeVisible();
+    await quickGrid.getByRole("button", { name: "DeepSeek" }).click();
+
+    const addDialog = page.getByRole("dialog", { name: "添加服务商" });
+    await expect(addDialog).toBeVisible();
+    await expect(addDialog.getByLabel("配置名称")).toHaveValue("DeepSeek");
+    await expect(addDialog.getByLabel("API 密钥")).toHaveValue("");
+    await addDialog.getByRole("button", { name: "关闭对话框" }).click();
+
+    expect(errors.pageErrors).toEqual([]);
+    expect(errors.consoleErrors).toEqual([]);
+  });
+
   test("Windows 桌面端渲染通顶双栏、未实现占位已隐藏、窗口三键与语义 Token 样式", async ({ page }) => {
     const errors = trackPageErrors(page);
     await installTauriMock(page, {

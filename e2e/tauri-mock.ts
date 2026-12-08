@@ -170,48 +170,57 @@ export async function installTauriMock(page: Page, handlers: TauriMockHandlers =
       throw new Error("黄金夹具缺少默认服务商预设");
     }
 
-    const defaultProfile: ProviderProfileDto = {
-      id: "anthropic-default",
-      name: "Anthropic 默认",
-      preset: defaultAnthropicPreset.id,
-      protocol: defaultAnthropicPreset.protocol,
-      baseUrl: defaultAnthropicPreset.baseUrl,
-      maxOutputTokens: null,
-      syncedModels: ["claude-sonnet-4-5"],
-      customModels: [],
-      reasoningEfforts: {},
-      supportedReasoningEfforts: supportedEffortsForProtocol(defaultAnthropicPreset.protocol),
-      supportsModelListing: defaultAnthropicPreset.supportsModelListing,
-      apiKeyConfigured: config.apiKeyConfigured ?? false,
-    };
+    const fallbackProfiles: ProviderProfileDto[] =
+      config.apiKeyConfigured !== undefined
+        ? [
+            {
+              id: "anthropic-default",
+              name: "Anthropic 默认",
+              preset: defaultAnthropicPreset.id,
+              protocol: defaultAnthropicPreset.protocol,
+              baseUrl: defaultAnthropicPreset.baseUrl,
+              maxOutputTokens: null,
+              syncedModels: ["claude-sonnet-4-5"],
+              customModels: [],
+              reasoningEfforts: {},
+              supportedReasoningEfforts: supportedEffortsForProtocol(defaultAnthropicPreset.protocol),
+              supportsModelListing: defaultAnthropicPreset.supportsModelListing,
+              apiKeyConfigured: config.apiKeyConfigured,
+            },
+          ]
+        : [];
+    const initialProfiles: ProviderProfileDto[] = config.runtimeStatus?.profiles
+      ? config.runtimeStatus.profiles.map((p) => ({
+          ...p,
+          ...(p.custom ? { custom: { ...p.custom } } : {}),
+          syncedModels: [...p.syncedModels],
+          customModels: [...p.customModels],
+          reasoningEfforts: { ...(p.reasoningEfforts ?? {}) },
+          supportedReasoningEfforts: p.supportedReasoningEfforts
+            ? [...p.supportedReasoningEfforts]
+            : supportedEffortsForProtocol(p.protocol),
+        }))
+      : fallbackProfiles;
+    const defaultActiveProfile = initialProfiles[0] ?? null;
+    const defaultActiveModel =
+      defaultActiveProfile?.syncedModels[0] ?? defaultActiveProfile?.customModels[0] ?? null;
 
     let status: RuntimeStatusDto = {
       platform: config.platform ?? config.runtimeStatus?.platform ?? "windows",
       activeProfileId:
         config.runtimeStatus && "activeProfileId" in config.runtimeStatus
           ? (config.runtimeStatus.activeProfileId ?? null)
-          : defaultProfile.id,
+          : (defaultActiveProfile?.id ?? null),
       activeModel:
         config.runtimeStatus && "activeModel" in config.runtimeStatus
           ? (config.runtimeStatus.activeModel ?? null)
-          : "claude-sonnet-4-5",
+          : defaultActiveModel,
       maxSteps:
         config.runtimeStatus && "maxSteps" in config.runtimeStatus
           ? (config.runtimeStatus.maxSteps ?? null)
           : null,
       providerPresets,
-      profiles: config.runtimeStatus?.profiles
-        ? config.runtimeStatus.profiles.map((p) => ({
-            ...p,
-            ...(p.custom ? { custom: { ...p.custom } } : {}),
-            syncedModels: [...p.syncedModels],
-            customModels: [...p.customModels],
-            reasoningEfforts: { ...(p.reasoningEfforts ?? {}) },
-            supportedReasoningEfforts: p.supportedReasoningEfforts
-              ? [...p.supportedReasoningEfforts]
-              : supportedEffortsForProtocol(p.protocol),
-          }))
-        : [defaultProfile],
+      profiles: initialProfiles,
     };
 
     const defaultDeniedPaths = [
