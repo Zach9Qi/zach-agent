@@ -105,6 +105,8 @@ fn at_command_group_position(current: &str) -> bool {
     !after_pipe.is_empty() && after_pipe.split_whitespace().all(|tok| tok == "!")
 }
 
+// 存量词法拆分状态机（> 150 行），待后续拆小函数；不要对新函数加 allow。
+#[allow(clippy::too_many_lines)]
 pub(crate) fn split_statements_and_extract_subs(raw: &str) -> StatementSplitResult {
     let chars: Vec<char> = raw.chars().collect();
     let len = chars.len();

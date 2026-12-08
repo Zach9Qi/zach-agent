@@ -4,10 +4,9 @@
 //! 双端黄金 DTO 契约、`SessionDetailDto` 安全投影零残留、`ChatStreamEnvelope` 事件标签与 `IpcErrorCode` 枚举、
 //! 二次脱敏规则，以及 `tauri::test::mock_builder` + `generate_context!()` 下的最小授权边界。
 
-use std::collections::{BTreeMap, HashMap};
-use std::path::PathBuf;
-use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
-use std::sync::{Arc, Mutex};
+use std::collections::BTreeMap;
+use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
 
 use agent_core::{
     AgentEvent, ApprovalRequest, BoxFuture, ContentBlock, CoreError, Hook, ImageSource, Message,
@@ -27,78 +26,24 @@ use zach_agent_lib::{
     BuiltinToolPolicyActionDto, CancelRunAck, CancelRunInput, ChatMessageDto, ChatMessageRoleDto,
     ChatRuntime, ChatStreamEnvelope, ChatStreamEvent, CustomConnectionDto, CustomPolicyRuleDto,
     DEFAULT_DENIED_PATH_PATTERNS, DeleteProviderProfileInput, DeleteSessionAck, IpcError,
-    IpcErrorCode, KeychainCredentialStore, KeychainDriver, LiveModelProgressTracker,
-    PartialUsageDto, PlatformDto, PolicyEffectKindDto, ProtocolKindDto, ProviderPresetDto,
-    ProviderPresetIdDto, ProviderProfileDto, ReasoningEffortDto, RefreshProviderModelsInput,
-    RenameSessionInput, ResolveApprovalAck, ResolveApprovalInput, RunFinishedOutcomeDto,
-    RuntimeStatusDto, SaveProviderProfileInput, SaveSecurityPolicyInput, SecurityPolicyDto,
-    SendMessageInput, SessionDetailDto, SessionIdInput, SessionSummaryDto, SetActiveModelInput,
-    SetMaxStepsInput, SetModelReasoningEffortInput, SetSessionWorkspaceInput, StartRunAck,
-    StopReasonDto, SyncProviderModelsInput, SyncProviderModelsResult, TestProviderModelInput,
+    IpcErrorCode, KeychainCredentialStore, LiveModelProgressTracker, PartialUsageDto, PlatformDto,
+    PolicyEffectKindDto, ProtocolKindDto, ProviderPresetDto, ProviderPresetIdDto,
+    ProviderProfileDto, ReasoningEffortDto, RefreshProviderModelsInput, RenameSessionInput,
+    ResolveApprovalAck, ResolveApprovalInput, RunFinishedOutcomeDto, RuntimeStatusDto,
+    SaveProviderProfileInput, SaveSecurityPolicyInput, SecurityPolicyDto, SendMessageInput,
+    SessionDetailDto, SessionIdInput, SessionSummaryDto, SetActiveModelInput, SetMaxStepsInput,
+    SetModelReasoningEffortInput, SetSessionWorkspaceInput, StartRunAck, StopReasonDto,
+    SyncProviderModelsInput, SyncProviderModelsResult, TestProviderModelInput,
     TestProviderModelResult, TokenUsageDto, ToolCallStatusDto, ToolOutputChannelDto, ToolOutputDto,
     ToolOutputLineRedactor, ToolResultContentDto, TraceStepDto, TraceStepStatusDto,
     WorkspaceBoundaryDto, configure_builder, list_provider_preset_dtos, project_agent_event,
     project_session_detail, to_ipc_error,
 };
 
-#[derive(Default)]
-struct MemoryDriver {
-    entries: Mutex<HashMap<(String, String), String>>,
-}
+use super::common::{MemoryDriver, TempDir};
 
-impl KeychainDriver for MemoryDriver {
-    fn get_password(&self, service: &str, user: &str) -> keyring::Result<String> {
-        self.entries
-            .lock()
-            .expect("测试驱动锁中毒")
-            .get(&(service.to_owned(), user.to_owned()))
-            .cloned()
-            .ok_or(keyring::Error::NoEntry)
-    }
-
-    fn set_password(&self, service: &str, user: &str, password: &str) -> keyring::Result<()> {
-        self.entries
-            .lock()
-            .expect("测试驱动锁中毒")
-            .insert((service.to_owned(), user.to_owned()), password.to_owned());
-        Ok(())
-    }
-
-    fn delete_credential(&self, service: &str, user: &str) -> keyring::Result<()> {
-        self.entries
-            .lock()
-            .expect("测试驱动锁中毒")
-            .remove(&(service.to_owned(), user.to_owned()))
-            .map(|_| ())
-            .ok_or(keyring::Error::NoEntry)
-    }
-}
-
-struct TempConfigDir {
-    dir: PathBuf,
-}
-
-impl TempConfigDir {
-    fn new(tag: &str) -> Self {
-        static COUNTER: AtomicU64 = AtomicU64::new(0);
-        let seq = COUNTER.fetch_add(1, Ordering::Relaxed);
-        let dir = std::env::temp_dir().join(format!(
-            "zach-agent-ipc-contract-{tag}-{}-{seq}",
-            std::process::id()
-        ));
-        std::fs::create_dir_all(&dir).expect("创建临时测试目录失败");
-        Self { dir }
-    }
-
-    fn config_dir(&self) -> PathBuf {
-        self.dir.clone()
-    }
-}
-
-impl Drop for TempConfigDir {
-    fn drop(&mut self) {
-        let _ = std::fs::remove_dir_all(&self.dir);
-    }
+fn temp_config_dir(tag: &str) -> TempDir {
+    TempDir::created("ipc-contract", tag, None)
 }
 
 fn local_origin() -> tauri::Url {
@@ -906,7 +851,7 @@ fn acl_allows_all_nine_commands_from_main_local_origin() {
         (addr, handle)
     });
 
-    let tmp = TempConfigDir::new("acl-allow");
+    let tmp = temp_config_dir("acl-allow");
     let driver = Arc::new(MemoryDriver::default());
     let creds = Arc::new(KeychainCredentialStore::with_driver(
         "zach-agent-acl-test",
@@ -1323,7 +1268,7 @@ fn acl_allows_all_nine_commands_from_main_local_origin() {
 
 #[test]
 fn acl_rejects_non_main_window_remote_origin_and_undeclared_event_listen() {
-    let tmp = TempConfigDir::new("acl-deny");
+    let tmp = temp_config_dir("acl-deny");
     let driver = Arc::new(MemoryDriver::default());
     let creds = Arc::new(KeychainCredentialStore::with_driver(
         "zach-agent-acl-deny",

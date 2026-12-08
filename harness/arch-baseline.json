@@ -1,0 +1,13 @@
+{
+  "max_prod_lines": {
+    "crates/approval-policy/src/engine.rs": 706,
+    "crates/command-guard/src/baseline.rs": 978,
+    "crates/command-guard/src/lexer.rs": 769,
+    "crates/provider-openai-responses/src/sse/state.rs": 848,
+    "crates/security-redact/src/text.rs": 1634,
+    "crates/storage-sqlite/src/lib.rs": 949,
+    "crates/workspace-sandbox/src/path.rs": 883,
+    "src-tauri/src/approval.rs": 788,
+    "src/features/settings/ProviderProfileDialog.tsx": 680
+  }
+}

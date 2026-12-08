@@ -5,7 +5,6 @@
 
 use std::collections::{BTreeMap, HashMap, VecDeque};
 use std::fs;
-use std::path::PathBuf;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
@@ -36,113 +35,10 @@ use zach_agent_lib::{
     validate_custom_policy_rule,
 };
 
-#[derive(Default)]
-struct MemoryDriver {
-    entries: Mutex<HashMap<(String, String), String>>,
-    get_calls: AtomicU64,
-    set_calls: AtomicU64,
-    delete_calls: AtomicU64,
-}
+use super::common::{FaultDriver, MemoryDriver, TempDir, no_proxy_client};
 
-impl KeychainDriver for MemoryDriver {
-    fn get_password(&self, service: &str, user: &str) -> keyring::Result<String> {
-        self.get_calls.fetch_add(1, Ordering::SeqCst);
-        self.entries
-            .lock()
-            .expect("锁中毒")
-            .get(&(service.to_owned(), user.to_owned()))
-            .cloned()
-            .ok_or(keyring::Error::NoEntry)
-    }
-
-    fn set_password(&self, service: &str, user: &str, password: &str) -> keyring::Result<()> {
-        self.set_calls.fetch_add(1, Ordering::SeqCst);
-        self.entries
-            .lock()
-            .expect("锁中毒")
-            .insert((service.to_owned(), user.to_owned()), password.to_owned());
-        Ok(())
-    }
-
-    fn delete_credential(&self, service: &str, user: &str) -> keyring::Result<()> {
-        self.delete_calls.fetch_add(1, Ordering::SeqCst);
-        self.entries
-            .lock()
-            .expect("锁中毒")
-            .remove(&(service.to_owned(), user.to_owned()))
-            .map(|_| ())
-            .ok_or(keyring::Error::NoEntry)
-    }
-}
-
-struct FaultDriver;
-
-impl KeychainDriver for FaultDriver {
-    fn get_password(&self, _service: &str, _user: &str) -> keyring::Result<String> {
-        Err(keyring::Error::PlatformFailure("simulated fault".into()))
-    }
-
-    fn set_password(&self, _service: &str, _user: &str, _password: &str) -> keyring::Result<()> {
-        Err(keyring::Error::PlatformFailure("simulated fault".into()))
-    }
-
-    fn delete_credential(&self, _service: &str, _user: &str) -> keyring::Result<()> {
-        Err(keyring::Error::PlatformFailure("simulated fault".into()))
-    }
-}
-
-struct TempDir {
-    path: PathBuf,
-}
-
-impl TempDir {
-    fn new(tag: &str) -> Self {
-        static SEQ: AtomicU64 = AtomicU64::new(0);
-        let id = SEQ.fetch_add(1, Ordering::Relaxed);
-        let path =
-            std::env::temp_dir().join(format!("zach-agent-t024-{tag}-{}-{id}", std::process::id()));
-        fs::create_dir_all(&path).expect("创建临时目录失败");
-        Self { path }
-    }
-
-    fn config_dir(&self) -> PathBuf {
-        self.path.join("cfg")
-    }
-
-    fn providers_path(&self) -> PathBuf {
-        self.config_dir().join("providers.json")
-    }
-
-    fn settings_path(&self) -> PathBuf {
-        self.config_dir().join("settings.json")
-    }
-
-    fn policy_path(&self) -> PathBuf {
-        self.config_dir().join("policy.json")
-    }
-
-    fn legacy_connection_path(&self) -> PathBuf {
-        self.config_dir().join("connection.json")
-    }
-
-    fn workspace(&self, name: &str) -> PathBuf {
-        let p = self.path.join(name);
-        fs::create_dir_all(&p).expect("创建工作区目录失败");
-        p
-    }
-}
-
-impl Drop for TempDir {
-    fn drop(&mut self) {
-        let _ = fs::remove_dir_all(&self.path);
-    }
-}
-
-fn no_proxy_client() -> reqwest::Client {
-    reqwest::Client::builder()
-        .no_proxy()
-        .build()
-        .expect("构造 reqwest::Client 失败")
+fn temp_dir(tag: &str) -> TempDir {
+    TempDir::created("t024", tag, Some("cfg"))
 }
 
 #[derive(Debug, Clone)]
@@ -371,7 +267,7 @@ fn collect_text(events: &[ChatStreamEnvelope]) -> String {
 
 #[tokio::test]
 async fn multi_profile_three_protocol_routing_mid_run_isolation_and_state_machine() {
-    let tmp = TempDir::new("three-protocols");
+    let tmp = temp_dir("three-protocols");
     let driver = Arc::new(MemoryDriver::default());
     let creds = Arc::new(KeychainCredentialStore::with_driver(
         "zach-agent-t024-multi",
@@ -800,7 +696,7 @@ async fn multi_profile_three_protocol_routing_mid_run_isolation_and_state_machin
 
 #[tokio::test]
 async fn sync_provider_models_enforces_ephemeral_key_and_prevents_url_hijack() {
-    let tmp = TempDir::new("sync-security");
+    let tmp = temp_dir("sync-security");
     let driver = Arc::new(MemoryDriver::default());
     let creds = Arc::new(KeychainCredentialStore::with_driver(
         "zach-agent-t024-sync",
@@ -1008,7 +904,7 @@ async fn sync_provider_models_enforces_ephemeral_key_and_prevents_url_hijack() {
 #[tokio::test]
 async fn persistent_policy_enforces_five_tool_defaults_custom_denied_paths_and_clears_session_cache()
  {
-    let tmp = TempDir::new("policy-persist");
+    let tmp = temp_dir("policy-persist");
     let ws = tmp.workspace("repo");
     let outside_dir = tmp.workspace("outside");
     fs::write(ws.join("a.txt"), "hello").unwrap();
@@ -1264,7 +1160,7 @@ fn property_matrix_blocks_cross_tool_allow_bypasses_for_file_write_and_terminal_
     // 在 file_write / file_edit / terminal_exec 默认 ask 的配置下：
     // 1. 向 file_write / file_edit 注入多余 `"command": "git status"`（即便同时配置了 terminal_exec Allow 与内存 GitStatus 授权）不得放行；
     // 2. 向默认 ask 的 terminal_exec 传入命中工作区内 pathPattern 的 `cwd`（即便配置了 file_read/file_list Allow）不得放行。
-    let tmp = TempDir::new("anti-bypass-matrix");
+    let tmp = temp_dir("anti-bypass-matrix");
     let ws = tmp.workspace("ws");
     fs::create_dir_all(ws.join("docs")).unwrap();
     fs::write(ws.join("docs/guide.md"), "doc").unwrap();
@@ -1386,7 +1282,7 @@ fn property_matrix_blocks_cross_tool_allow_bypasses_for_file_write_and_terminal_
 
 #[tokio::test]
 async fn reasoning_effort_persistence_convergence_and_validation_rules() {
-    let tmp = TempDir::new("t030-persistence");
+    let tmp = temp_dir("t030-persistence");
     let driver = Arc::new(MemoryDriver::default());
     let creds = Arc::new(KeychainCredentialStore::with_driver(
         "zach-agent-t030-persist",
@@ -1817,7 +1713,7 @@ fn anthropic_sse_tool_use(tool_use_id: &str) -> String {
 
 #[tokio::test]
 async fn send_message_snapshots_effort_and_max_steps_runs_past_16_steps_and_surfaces_400() {
-    let tmp = TempDir::new("t030-runtime");
+    let tmp = temp_dir("t030-runtime");
     let driver = Arc::new(MemoryDriver::default());
     let creds = Arc::new(KeychainCredentialStore::with_driver(
         "zach-agent-t030-rt",
@@ -2195,7 +2091,7 @@ async fn send_message_snapshots_effort_and_max_steps_runs_past_16_steps_and_surf
 #[tokio::test]
 async fn config_split_ignores_legacy_connection_and_isolates_providers_settings_and_policy() {
     // 1. 空目录启动：默认无任何服务商配置（activeProfileId/activeModel 均为 None，profiles 为空）、maxSteps == null，且三个文件都不被创建。
-    let empty_tmp = TempDir::new("t057-empty");
+    let empty_tmp = temp_dir("t057-empty");
     let empty_runtime = ChatRuntime::with_components(
         empty_tmp.config_dir(),
         Arc::new(KeychainCredentialStore::with_driver(
@@ -2216,7 +2112,7 @@ async fn config_split_ignores_legacy_connection_and_isolates_providers_settings_
     assert!(!empty_tmp.policy_path().exists());
 
     // 2. 只有旧 connection.json：忽略它且内容与修改时间保持不变。
-    let legacy_tmp = TempDir::new("t057-legacy");
+    let legacy_tmp = temp_dir("t057-legacy");
     fs::create_dir_all(legacy_tmp.config_dir()).unwrap();
     let legacy_content = json!({
         "activeProfileId": "relay-old",
@@ -2345,7 +2241,7 @@ async fn config_split_ignores_legacy_connection_and_isolates_providers_settings_
         "save_provider_profile 不得触碰已有 settings.json 修改时间"
     );
 
-    let providers_only_tmp = TempDir::new("t057-providers-only");
+    let providers_only_tmp = temp_dir("t057-providers-only");
     let providers_only_rt = ChatRuntime::with_components(
         providers_only_tmp.config_dir(),
         Arc::new(KeychainCredentialStore::with_driver(
@@ -2387,7 +2283,7 @@ async fn config_split_ignores_legacy_connection_and_isolates_providers_settings_
     assert_eq!(only_dir_names, vec!["providers.json"]);
 
     // 5. with_components(dir, ..) 映射三份路径，with_policy_path(p) 只替换策略路径。
-    let paths_tmp = TempDir::new("t057-paths");
+    let paths_tmp = temp_dir("t057-paths");
     fs::create_dir_all(paths_tmp.config_dir()).unwrap();
     fs::write(paths_tmp.settings_path(), r#"{ "maxSteps": 25 }"#).unwrap();
     fs::write(
@@ -2470,7 +2366,7 @@ async fn config_split_ignores_legacy_connection_and_isolates_providers_settings_
     );
 
     // 6. 单文件损坏隔离：settings.json 越界/损坏/未知字段/非对象不影响 providers.json；providers.json 损坏或含 maxSteps 不影响 settings.json。
-    let isolate_tmp = TempDir::new("t057-isolate");
+    let isolate_tmp = temp_dir("t057-isolate");
     let iso_driver = Arc::new(MemoryDriver::default());
     let iso_rt = ChatRuntime::with_components(
         isolate_tmp.config_dir(),
@@ -2569,7 +2465,7 @@ async fn config_split_ignores_legacy_connection_and_isolates_providers_settings_
     fs::write(isolate_tmp.providers_path(), valid_providers_raw).unwrap();
 
     // 7. 并发写 set_max_steps 与 save_provider_profile：两者均成功，各自落盘最终值且无临时文件残留。
-    let conc_tmp = TempDir::new("t057-concurrent");
+    let conc_tmp = temp_dir("t057-concurrent");
     let conc_driver = Arc::new(MemoryDriver::default());
     let conc_rt = Arc::new(
         ChatRuntime::with_components(
@@ -2645,7 +2541,7 @@ async fn legacy_keychain_blocking_prevents_default_and_recreated_profile_inherit
     let service = "zach-agent-t057-keychain";
 
     // 1. 预置旧 connection.json 与旧钥匙串 provider-profile:anthropic-default / provider-profile:anthropic，启动后默认完全为空且绝不读取旧钥匙串。
-    let tmp = TempDir::new("t057-keychain");
+    let tmp = temp_dir("t057-keychain");
     fs::create_dir_all(tmp.config_dir()).unwrap();
     fs::write(
         tmp.legacy_connection_path(),
@@ -2880,12 +2776,12 @@ async fn legacy_keychain_blocking_prevents_default_and_recreated_profile_inherit
     );
 
     // 5. 新建不传 apiKey 但钥匙串删除失败（FaultDriver）：返回 CREDENTIAL_ERROR，且 providers.json 不存在、内存未新增。
-    let fault_tmp = TempDir::new("t057-keychain-fault");
+    let fault_tmp = temp_dir("t057-keychain-fault");
     let fault_runtime = ChatRuntime::with_components(
         fault_tmp.config_dir(),
         Arc::new(KeychainCredentialStore::with_driver(
             "zach-agent-t057-fault",
-            Arc::new(FaultDriver),
+            Arc::new(FaultDriver::platform_failure()),
         )),
         no_proxy_client(),
     )
@@ -2941,7 +2837,7 @@ impl Context for SystemPromptContext {
 #[tokio::test]
 async fn preset_custom_security_boundaries_and_openai_chat_compat_inference() {
     let service = "zach-agent-t058-boundary";
-    let tmp = TempDir::new("t058-boundary");
+    let tmp = temp_dir("t058-boundary");
     let driver = Arc::new(MemoryDriver::default());
     let runtime = ChatRuntime::with_components(
         tmp.config_dir(),
@@ -3552,7 +3448,7 @@ fn custom_chat_profile_input(
 #[tokio::test]
 async fn refresh_provider_models_writes_back_converges_and_validates_preconditions() {
     let service = "zach-agent-t059-writeback";
-    let tmp = TempDir::new("t059-writeback");
+    let tmp = temp_dir("t059-writeback");
     let driver = Arc::new(MemoryDriver::default());
     let runtime = ChatRuntime::with_components(
         tmp.config_dir(),
@@ -3649,7 +3545,7 @@ async fn refresh_provider_models_writes_back_converges_and_validates_preconditio
         gate: None,
     }])
     .await;
-    let fault_tmp = TempDir::new("t059-cred-fault");
+    let fault_tmp = temp_dir("t059-cred-fault");
     fs::create_dir_all(fault_tmp.config_dir()).unwrap();
     fs::write(
         fault_tmp.providers_path(),
@@ -3675,7 +3571,7 @@ async fn refresh_provider_models_writes_back_converges_and_validates_preconditio
         fault_tmp.config_dir(),
         Arc::new(KeychainCredentialStore::with_driver(
             "zach-agent-t059-fault",
-            Arc::new(FaultDriver),
+            Arc::new(FaultDriver::platform_failure()),
         )),
         no_proxy_client(),
     )
@@ -3959,7 +3855,7 @@ async fn refresh_provider_models_writes_back_converges_and_validates_preconditio
 #[tokio::test]
 async fn refresh_provider_models_concurrency_lock_freedom_conflict_and_error_redaction() {
     let service = "zach-agent-t059-concurrency";
-    let tmp = TempDir::new("t059-concurrency");
+    let tmp = temp_dir("t059-concurrency");
     let driver = Arc::new(MemoryDriver::default());
     let runtime = Arc::new(
         ChatRuntime::with_components(
@@ -4518,7 +4414,7 @@ impl CredentialStore for GatedCredentialStore {
 
 #[tokio::test]
 async fn refresh_provider_models_sync_barrier_blocks_keychain_toctou_and_mid_read_mutations() {
-    let tmp = TempDir::new("t059-toctou");
+    let tmp = temp_dir("t059-toctou");
     let creds = Arc::new(GatedCredentialStore::default());
     let runtime = Arc::new(
         ChatRuntime::with_components(
@@ -4750,7 +4646,7 @@ async fn refresh_provider_models_sync_barrier_blocks_keychain_toctou_and_mid_rea
 
 #[tokio::test]
 async fn test_provider_model_probes_three_protocols_enforces_key_boundaries_and_timeout() {
-    let tmp = TempDir::new("t061-probe-core");
+    let tmp = temp_dir("t061-probe-core");
     let driver = Arc::new(MemoryDriver::default());
     let creds = Arc::new(KeychainCredentialStore::with_driver(
         "zach-agent-test-probe",
@@ -5115,7 +5011,7 @@ async fn test_provider_model_probes_three_protocols_enforces_key_boundaries_and_
     // 钥匙串读取故障（FaultDriver）：复用已落盘 providers.json 构造带故障钥匙串驱动的运行时，断言返回 CREDENTIAL_ERROR。
     let fault_creds = Arc::new(KeychainCredentialStore::with_driver(
         "zach-agent-test-probe-fault",
-        Arc::new(FaultDriver),
+        Arc::new(FaultDriver::platform_failure()),
     ));
     let fault_runtime = ChatRuntime::with_components(
         tmp.config_dir(),
@@ -5327,7 +5223,7 @@ async fn test_provider_model_probes_three_protocols_enforces_key_boundaries_and_
 
 #[tokio::test]
 async fn test_provider_model_sync_barrier_blocks_keychain_toctou() {
-    let tmp = TempDir::new("t061-probe-toctou");
+    let tmp = temp_dir("t061-probe-toctou");
     let creds = Arc::new(GatedCredentialStore::default());
     let runtime = Arc::new(
         ChatRuntime::with_components(

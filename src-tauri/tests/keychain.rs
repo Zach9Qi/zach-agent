@@ -3,8 +3,7 @@
 //! 业务路径全部通过注入的内存/故障驱动覆盖，不依赖 D-Bus 守护进程，也不写宿主机钥匙串；
 //! 真实 `OsKeychainDriver` 借 keyring 自带的 mock 凭据后端验证接线与错误映射。
 
-use std::collections::HashMap;
-use std::sync::atomic::{AtomicUsize, Ordering};
+use std::sync::atomic::Ordering;
 use std::sync::{Arc, Mutex, Once, mpsc};
 use std::time::Duration;
 
@@ -13,77 +12,10 @@ use zach_agent_lib::{
     DEFAULT_SERVICE_NAME, KeychainCredentialStore, KeychainDriver, OsKeychainDriver,
 };
 
+use super::common::{FaultDriver, MemoryDriver};
+
 /// 测试里故意让底层错误回显的“明文”，用于断言脱敏。
 const LEAKY_SECRET: &str = "sk-ant-LEAK-0123456789abcdef";
-
-#[derive(Default)]
-struct MemoryDriver {
-    entries: Mutex<HashMap<(String, String), String>>,
-    calls: AtomicUsize,
-}
-
-impl KeychainDriver for MemoryDriver {
-    fn get_password(&self, service: &str, user: &str) -> keyring::Result<String> {
-        self.calls.fetch_add(1, Ordering::SeqCst);
-        self.entries
-            .lock()
-            .expect("测试驱动锁中毒")
-            .get(&(service.to_owned(), user.to_owned()))
-            .cloned()
-            .ok_or(keyring::Error::NoEntry)
-    }
-
-    fn set_password(&self, service: &str, user: &str, password: &str) -> keyring::Result<()> {
-        self.calls.fetch_add(1, Ordering::SeqCst);
-        self.entries
-            .lock()
-            .expect("测试驱动锁中毒")
-            .insert((service.to_owned(), user.to_owned()), password.to_owned());
-        Ok(())
-    }
-
-    fn delete_credential(&self, service: &str, user: &str) -> keyring::Result<()> {
-        self.calls.fetch_add(1, Ordering::SeqCst);
-        self.entries
-            .lock()
-            .expect("测试驱动锁中毒")
-            .remove(&(service.to_owned(), user.to_owned()))
-            .map(|_| ())
-            .ok_or(keyring::Error::NoEntry)
-    }
-}
-
-/// 每次调用都返回由工厂构造的错误，模拟后端故障。
-struct FaultDriver {
-    make: fn() -> keyring::Error,
-    calls: AtomicUsize,
-}
-
-impl FaultDriver {
-    fn new(make: fn() -> keyring::Error) -> Self {
-        Self {
-            make,
-            calls: AtomicUsize::new(0),
-        }
-    }
-}
-
-impl KeychainDriver for FaultDriver {
-    fn get_password(&self, _: &str, _: &str) -> keyring::Result<String> {
-        self.calls.fetch_add(1, Ordering::SeqCst);
-        Err((self.make)())
-    }
-
-    fn set_password(&self, _: &str, _: &str, _: &str) -> keyring::Result<()> {
-        self.calls.fetch_add(1, Ordering::SeqCst);
-        Err((self.make)())
-    }
-
-    fn delete_credential(&self, _: &str, _: &str) -> keyring::Result<()> {
-        self.calls.fetch_add(1, Ordering::SeqCst);
-        Err((self.make)())
-    }
-}
 
 fn memory_store() -> (KeychainCredentialStore, Arc<MemoryDriver>) {
     let driver = Arc::new(MemoryDriver::default());

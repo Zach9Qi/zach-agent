@@ -984,9 +984,6 @@ fn approval_runtime_scope_has_no_hardcoded_builtin_tools_or_command_key_bandaid(
     );
 }
 
-const MAX_TAURI_SPLIT_FILE_LINES: usize = 650;
-const MAX_TAURI_SPLIT_FN_LINES: usize = 150;
-
 fn strip_rust_comments_and_strings(src: &str) -> String {
     let bytes = src.as_bytes();
     let len = bytes.len();
@@ -1138,12 +1135,11 @@ fn skip_balanced_brackets(bytes: &[u8], start: usize) -> Option<usize> {
 }
 
 /// 仅屏蔽紧随 `#[cfg(test)]` 的单个语法项（`use ...;`、`mod tests;`、`mod tests { ... }`、`fn ... { ... }`），
-/// 保留同文件后续生产代码不被截断，并返回逐行是否归属 `#[cfg(test)]` 的标记。
-fn mask_cfg_test_items(stripped: &str) -> (String, Vec<bool>) {
+/// 保留同文件后续生产代码不被截断。
+fn mask_cfg_test_items(stripped: &str) -> String {
     let mut bytes = stripped.as_bytes().to_vec();
     let len = bytes.len();
     let mut i = 0usize;
-    let mut masked_spans: Vec<(usize, usize)> = Vec::new();
 
     while i + 1 < len {
         if bytes[i] == b'#' && bytes[i + 1] == b'[' {
@@ -1203,7 +1199,6 @@ fn mask_cfg_test_items(stripped: &str) -> (String, Vec<bool>) {
                         *b = b' ';
                     }
                 }
-                masked_spans.push((item_start, pos));
                 i = pos;
                 continue;
             }
@@ -1213,24 +1208,7 @@ fn mask_cfg_test_items(stripped: &str) -> (String, Vec<bool>) {
         i += 1;
     }
 
-    let masked = String::from_utf8(bytes).expect("ASCII 剥离源码应为合法 UTF-8");
-    let masked_lines: Vec<&str> = masked.lines().collect();
-    let mut cfg_test_line_flags = vec![false; masked_lines.len()];
-    let mut line_starts = Vec::with_capacity(masked_lines.len());
-    let mut offset = 0usize;
-    for seg in masked.split_inclusive('\n') {
-        line_starts.push((offset, offset + seg.len()));
-        offset += seg.len();
-    }
-    for (ln, (ls, le)) in line_starts.iter().enumerate() {
-        if ln < cfg_test_line_flags.len()
-            && masked_lines[ln].trim().is_empty()
-            && masked_spans.iter().any(|(s, e)| *s < *le && *e > *ls)
-        {
-            cfg_test_line_flags[ln] = true;
-        }
-    }
-    (masked, cfg_test_line_flags)
+    String::from_utf8(bytes).expect("ASCII 剥离源码应为合法 UTF-8")
 }
 
 fn strip_leading_attrs(mut s: &str) -> &str {
@@ -1287,164 +1265,6 @@ fn fn_name_on_line(trimmed: &str) -> Option<&str> {
         .find(|c: char| !(c.is_ascii_alphanumeric() || c == '_'))
         .unwrap_or(after_fn.len());
     (end > 0).then_some(&after_fn[..end])
-}
-
-fn check_size_budget(label: &str, src: &str) -> Vec<String> {
-    let stripped = strip_rust_comments_and_strings(src);
-    let (masked, cfg_test_flags) = mask_cfg_test_items(&stripped);
-    let raw_lines: Vec<&str> = src.lines().collect();
-    let code_lines: Vec<&str> = masked.lines().collect();
-    let cfg_test_lines = cfg_test_flags.iter().filter(|&&flag| flag).count();
-    let prod_lines = raw_lines.len().saturating_sub(cfg_test_lines);
-    let mut violations = Vec::new();
-    if prod_lines > MAX_TAURI_SPLIT_FILE_LINES {
-        violations.push(format!(
-            "{label}: 生产有效行数 {prod_lines} 超出上限 {MAX_TAURI_SPLIT_FILE_LINES}"
-        ));
-    }
-
-    let mut i = 0usize;
-    while i < code_lines.len() {
-        let trimmed = code_lines[i].trim_start();
-        if let Some(name) = fn_name_on_line(trimmed) {
-            let start = i;
-            let mut paren = 0isize;
-            let mut bracket = 0isize;
-            let mut brace = 0isize;
-            let mut started = false;
-            let mut aborted_decl = false;
-            let mut j = i;
-            while j < code_lines.len() {
-                for ch in code_lines[j].chars() {
-                    if !started {
-                        match ch {
-                            '(' => paren += 1,
-                            ')' => paren -= 1,
-                            '[' => bracket += 1,
-                            ']' => bracket -= 1,
-                            '{' if paren == 0 && bracket == 0 => {
-                                brace = 1;
-                                started = true;
-                            }
-                            ';' if paren == 0 && bracket == 0 => {
-                                aborted_decl = true;
-                                break;
-                            }
-                            _ => {}
-                        }
-                    } else if ch == '{' {
-                        brace += 1;
-                    } else if ch == '}' {
-                        brace -= 1;
-                        if brace <= 0 {
-                            break;
-                        }
-                    }
-                }
-                if aborted_decl || (started && brace <= 0) {
-                    break;
-                }
-                j += 1;
-            }
-            if started {
-                let len = j - start + 1;
-                if len > MAX_TAURI_SPLIT_FN_LINES {
-                    violations.push(format!(
-                        "{label}:{} fn {name} 共 {len} 行，超出上限 {MAX_TAURI_SPLIT_FN_LINES}",
-                        start + 1
-                    ));
-                }
-                i = j + 1;
-                continue;
-            }
-        }
-        i += 1;
-    }
-    violations
-}
-
-#[test]
-fn runtime_and_dto_split_size_budget() {
-    // 负向样例自检（ADR-0003）：覆盖超限文件、前置 #[cfg(test)] 项后超限生产代码、签名数组分号、同行属性与转义单引号。
-    let big_file = format!(
-        "#[cfg(test)]\nmod tests;\n{}",
-        "fn ok() {}\n".repeat(MAX_TAURI_SPLIT_FILE_LINES + 1)
-    );
-    assert!(
-        !check_size_budget("synthetic_big_file.rs", &big_file).is_empty(),
-        "负向样例：前置 #[cfg(test)] 声明后超 650 行生产文件必须被拦住"
-    );
-    let after_cfg_test_fn = format!(
-        "#[cfg(test)]\nuse std::sync::Weak;\npub async fn oversized_after_cfg() {{\n{}}}\n",
-        "    let _x = 1;\n".repeat(MAX_TAURI_SPLIT_FN_LINES)
-    );
-    assert!(
-        !check_size_budget("synthetic_after_cfg_test.rs", &after_cfg_test_fn).is_empty(),
-        "负向样例：#[cfg(test)] use 之后的超 150 行生产函数必须被拦住"
-    );
-    let array_sig_fn = format!(
-        "pub fn oversized_array_sig(buf: [u8; 32]) -> [u8; 16] {{\n{}    [0; 16]\n}}\n",
-        "    let _x = buf[0];\n".repeat(MAX_TAURI_SPLIT_FN_LINES)
-    );
-    assert!(
-        !check_size_budget("synthetic_array_sig.rs", &array_sig_fn).is_empty(),
-        "负向样例：签名含 [u8; 32] 分号的超 150 行函数必须被拦住"
-    );
-    let inline_attr_fn = format!(
-        "#[inline] pub fn oversized_inline() {{\n{}}}\n",
-        "    let _x = 1;\n".repeat(MAX_TAURI_SPLIT_FN_LINES)
-    );
-    assert!(
-        !check_size_budget("synthetic_inline_attr.rs", &inline_attr_fn).is_empty(),
-        "负向样例：同行 #[inline] 属性修饰的超 150 行函数必须被拦住"
-    );
-    let escaped_quote_fn = format!(
-        "fn oversized_escaped_quote() {{\n    let _chars = ['\\'','\"'];\n{}}}\n",
-        "    let _x = 1;\n".repeat(MAX_TAURI_SPLIT_FN_LINES)
-    );
-    assert!(
-        !check_size_budget("synthetic_escaped_quote.rs", &escaped_quote_fn).is_empty(),
-        "负向样例：含紧凑转义单引号 ['\\'','\"'] 的超 150 行函数必须被拦住"
-    );
-    let cfg_test_inline_mod = format!(
-        "fn small_prod() {{}}\n#[cfg(test)]\nmod tests {{\n    fn huge_test() {{\n{}    }}\n}}\n",
-        "        let _x = 1;\n".repeat(MAX_TAURI_SPLIT_FN_LINES + 50)
-    );
-    assert!(
-        check_size_budget("synthetic_cfg_test_only.rs", &cfg_test_inline_mod).is_empty(),
-        "正向样例：#[cfg(test)] 块内超长测试函数不应误报"
-    );
-
-    let mut violations = Vec::new();
-    for subdir in ["runtime", "dto"] {
-        let dir = src_dir().join(subdir);
-        assert!(
-            dir.is_dir(),
-            "T-048 应将 src-tauri/src/{subdir}.rs 拆分为 src-tauri/src/{subdir}/ 子模块目录"
-        );
-        let files = rust_files(&dir);
-        assert!(
-            !files.is_empty(),
-            "src-tauri/src/{subdir}/ 下应存在拆分子模块"
-        );
-        for file in &files {
-            if file.file_name().and_then(|s| s.to_str()) == Some("tests.rs") {
-                continue;
-            }
-            let src = std::fs::read_to_string(file).expect("读取源码失败");
-            let label = file
-                .strip_prefix(src_dir())
-                .unwrap_or(file)
-                .display()
-                .to_string();
-            violations.extend(check_size_budget(&label, &src));
-        }
-    }
-    assert!(
-        violations.is_empty(),
-        "src-tauri runtime/dto 体量核验失败:\n{}",
-        violations.join("\n")
-    );
 }
 
 fn is_ident_byte(b: u8) -> bool {
@@ -1508,7 +1328,7 @@ fn check_adapter_config_builder_guard(sources: &[(&str, &str)]) -> (Vec<String>,
         .map(|(label, src)| {
             let normalized = label.replace('\\', "/");
             let stripped = strip_rust_comments_and_strings(src);
-            let (masked, _) = mask_cfg_test_items(&stripped);
+            let masked = mask_cfg_test_items(&stripped);
             (normalized, masked)
         })
         .collect();

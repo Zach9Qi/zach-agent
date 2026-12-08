@@ -90,6 +90,8 @@ impl SseDecoder {
         self.dispatch_json_value(event_name.as_deref(), value, active_secret, out);
     }
 
+    // 存量 SSE 事件分派表（> 150 行），待后续按事件族拆小函数；不要对新函数加 allow。
+    #[allow(clippy::too_many_lines)]
     fn dispatch_json_value(
         &mut self,
         event_name: Option<&str>,
