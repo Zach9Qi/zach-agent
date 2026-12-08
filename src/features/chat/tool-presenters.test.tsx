@@ -271,7 +271,7 @@ describe("presentTool 展开区（详情）", () => {
     expect(detail).not.toHaveTextContent("另有");
   });
 
-  it("file_edit 按行差异：- 删除行 text-fg-secondary、+ 新增行 text-fg、上下文两空格，之后显示出参", () => {
+  it("file_edit 按行差异：- 删除行 text-danger/bg-danger-soft、+ 新增行 text-success/bg-success-soft、上下文两空格，之后显示出参", () => {
     renderDetail(
       call(
         "file_edit",
@@ -282,10 +282,9 @@ describe("presentTool 展开区（详情）", () => {
     const lines = Array.from(document.querySelectorAll("[data-diff-line]"));
     expect(lines.map((line) => line.textContent)).toEqual(["  fn a() {", "-   old();", "+   new();", "  }"]);
     expect(lines.map((line) => (line as HTMLElement).dataset.diffLine)).toEqual(["same", "del", "add", "same"]);
-    expect(lines[1]).toHaveClass("text-fg-secondary");
-    expect(lines[2]).toHaveClass("text-fg");
-    // 不新增增删色 Token，也不刷彩色底（tokens.md、anti-patterns 第 2 节）。
-    expect(lines.map((line) => line.className).join(" ")).not.toMatch(/bg-|danger|success|green|red/);
+    expect(lines[0]).toHaveClass("text-fg-secondary");
+    expect(lines[1]).toHaveClass("text-danger", "bg-danger-soft");
+    expect(lines[2]).toHaveClass("text-success", "bg-success-soft");
     const detail = screen.getByRole("region", { name: "详情" });
     expect(detail.textContent?.indexOf("已在 a.rs 中替换 1 处匹配")).toBeGreaterThan(
       detail.textContent?.indexOf("new();") ?? Infinity,

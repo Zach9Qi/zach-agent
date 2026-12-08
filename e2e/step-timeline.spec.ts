@@ -489,9 +489,24 @@ for (const scheme of DUAL_SCHEMES) {
       });
       expect(frame).toEqual({ border: "0px", shadow: "none" });
       const lineBackgrounds = await diffLines.evaluateAll((els) =>
-        els.map((el) => window.getComputedStyle(el).backgroundColor),
+        els.map((el) => ({
+          kind: (el as HTMLElement).dataset.diffLine,
+          bg: window.getComputedStyle(el).backgroundColor,
+        })),
       );
-      expect(new Set(lineBackgrounds)).toEqual(new Set(["rgba(0, 0, 0, 0)"]));
+      for (const item of lineBackgrounds) {
+        if (item.kind === "same") {
+          expect(item.bg).toBe("rgba(0, 0, 0, 0)");
+        } else if (item.kind === "del") {
+          expect(item.bg).toBe(
+            scheme === "light" ? "rgba(196, 18, 31, 0.08)" : "rgba(255, 105, 97, 0.14)",
+          );
+        } else if (item.kind === "add") {
+          expect(item.bg).toBe(
+            scheme === "light" ? "rgba(19, 111, 50, 0.09)" : "rgba(74, 222, 128, 0.12)",
+          );
+        }
+      }
       await settle(page);
       await saveAcceptanceScreenshot(page, testInfo, `t032-edit-diff-${scheme}.png`, { fullPage: true });
 

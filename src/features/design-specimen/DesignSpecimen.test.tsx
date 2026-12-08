@@ -129,7 +129,7 @@ describe("DesignSpecimen 实景元素", () => {
     expect(dock).toHaveClass("sticky", "bottom-0", "z-10", "w-full");
     expect(dock?.className).not.toContain("max-w-");
 
-    expect(column).toHaveClass("relative", "mx-auto", "w-full", "max-w-[680px]", "pt-2", "pb-4");
+    expect(column).toHaveClass("relative", "mx-auto", "w-full", "max-w-[840px]", "pt-2", "pb-4");
 
     const veil = dock?.querySelector(".composer-fade");
     expect(veil).not.toBeNull();
@@ -142,11 +142,11 @@ describe("DesignSpecimen 实景元素", () => {
 });
 
 describe("DesignSpecimen 设置面板演示", () => {
-  it("600px 单列内至少两个命名分组，行内控件含按钮与自定义 select", () => {
+  it("760px 宽幅单列内至少两个命名分组，行内控件含按钮与自定义 select", () => {
     render(<DesignSpecimen />);
 
     const panel = screen.getByRole("region", { name: "设置面板" });
-    expect(panel).toHaveClass("max-w-[600px]", "mx-auto");
+    expect(panel).toHaveClass("max-w-[760px]", "mx-auto");
     const groups = within(panel).getAllByRole("group");
     expect(groups.length).toBeGreaterThanOrEqual(2);
     expect(within(panel).getAllByRole("combobox").length).toBeGreaterThan(0);

@@ -1,13 +1,4 @@
-import {
-  ArrowDown,
-  ArrowUp,
-  ChevronsDown,
-  KeyRound,
-  MessageSquare,
-  Monitor,
-  SlidersHorizontal,
-  Square,
-} from "lucide-react";
+import { ArrowDown, ArrowUp, ChevronsDown, Square } from "lucide-react";
 import { Fragment, useRef, type FormEvent, type KeyboardEvent, type ReactNode } from "react";
 
 import { Button } from "@/lib/ui/button";
@@ -18,6 +9,7 @@ import type { ApprovalCardItem, ChatMessage } from "@/types/ui-chat";
 import type { SettingsTabId } from "@/types/ui-navigation";
 
 import { ApprovalCard } from "./ApprovalCard";
+import { ChatEmptyState, ChatReadyStartStage } from "./ChatEmptyState";
 import { MarkdownContent } from "./MarkdownContent";
 import { ModelSwitcher } from "./ModelSwitcher";
 import { formatStepStatusLabel } from "./step-format";
@@ -110,132 +102,6 @@ function summaryLabelForTurn(message: ChatMessage, hasPendingApproval: boolean):
     return resolveStreamingPhase(message, hasPendingApproval);
   }
   return formatStepStatusLabel(steps, message.status);
-}
-
-interface EmptyStateProps {
-  isDesktop: boolean;
-  runtimeStatus: RuntimeStatusDto | null;
-  runtimeLoading: boolean;
-  runtimeError: IpcError | null;
-  sessionLoading: boolean;
-  onOpenSettings: (tab?: SettingsTabId) => void;
-}
-
-function ChatEmptyState({
-  isDesktop,
-  runtimeStatus,
-  runtimeLoading,
-  runtimeError,
-  sessionLoading,
-  onOpenSettings,
-}: EmptyStateProps) {
-  if (!isDesktop) {
-    return (
-      <div className="flex flex-1 flex-col items-center justify-center px-6 py-12 text-center">
-        <Monitor size={24} strokeWidth={1.6} aria-hidden className="text-fg-tertiary" />
-        <h1 className="mt-3 text-heading text-fg">当前为浏览器预览模式</h1>
-        <p role="status" className="mt-1.5 max-w-[380px] text-ui text-balance text-fg-secondary">
-          对话与本地工具仅在桌面应用中可用
-        </p>
-        <Button variant="outline" className="mt-4 h-8 px-3.5" onClick={() => onOpenSettings("general")}>
-          打开设置
-        </Button>
-      </div>
-    );
-  }
-
-  if (runtimeLoading && !runtimeStatus) {
-    return (
-      <div className="flex flex-1 flex-col items-center justify-center px-6 py-12 text-center">
-        <MessageSquare size={24} strokeWidth={1.6} aria-hidden className="text-fg-tertiary" />
-        <h1 className="mt-3 text-heading text-fg">正在连接桌面运行时</h1>
-        <p role="status" className="mt-1.5 text-ui text-fg-secondary">
-          正在读取模型配置与钥匙串状态
-        </p>
-      </div>
-    );
-  }
-
-  if (sessionLoading) {
-    return (
-      <div className="flex flex-1 flex-col items-center justify-center px-6 py-12 text-center">
-        <MessageSquare size={24} strokeWidth={1.6} aria-hidden className="text-fg-tertiary" />
-        <h1 className="mt-3 text-heading text-fg">正在加载会话</h1>
-        <p role="status" className="mt-1.5 text-ui text-fg-secondary">
-          正在从本地数据库读取历史消息
-        </p>
-      </div>
-    );
-  }
-
-  if (runtimeError && !runtimeStatus) {
-    return (
-      <div className="flex flex-1 flex-col items-center justify-center px-6 py-12 text-center">
-        <MessageSquare size={24} strokeWidth={1.6} aria-hidden className="text-fg-tertiary" />
-        <h1 className="mt-3 text-heading text-fg">无法读取运行时状态</h1>
-        <div role="alert" className="mt-3 max-w-[440px] rounded-sm bg-danger-soft px-3 py-2 text-ui text-danger">
-          {runtimeError.message}
-        </div>
-      </div>
-    );
-  }
-
-  const activeProfile =
-    runtimeStatus && runtimeStatus.activeProfileId
-      ? (runtimeStatus.profiles.find((p) => p.id === runtimeStatus.activeProfileId) ?? null)
-      : null;
-
-  if (runtimeStatus && (!activeProfile || runtimeStatus.profiles.length === 0)) {
-    return (
-      <div className="flex flex-1 flex-col items-center justify-center px-6 py-12 text-center">
-        <SlidersHorizontal size={24} strokeWidth={1.6} aria-hidden className="text-fg-tertiary" />
-        <h1 className="mt-3 text-heading text-fg">尚未配置模型连接</h1>
-        <p className="mt-1.5 max-w-[360px] text-ui text-balance text-fg-secondary">
-          添加一个模型服务商即可开始对话
-        </p>
-        <Button variant="outline" className="mt-4 h-8 px-3.5" onClick={() => onOpenSettings("providers")}>
-          前往设置
-        </Button>
-      </div>
-    );
-  }
-
-  if (runtimeStatus && activeProfile && !runtimeStatus.activeModel) {
-    return (
-      <div className="flex flex-1 flex-col items-center justify-center px-6 py-12 text-center">
-        <SlidersHorizontal size={24} strokeWidth={1.6} aria-hidden className="text-fg-tertiary" />
-        <h1 className="mt-3 text-heading text-fg">尚未选择可用模型</h1>
-        <p className="mt-1.5 max-w-[360px] text-ui text-balance text-fg-secondary">
-          请为「{activeProfile.name}」同步或添加可用模型
-        </p>
-        <Button variant="outline" className="mt-4 h-8 px-3.5" onClick={() => onOpenSettings("providers")}>
-          前往设置
-        </Button>
-      </div>
-    );
-  }
-
-  if (runtimeStatus && activeProfile && !activeProfile.apiKeyConfigured) {
-    return (
-      <div className="flex flex-1 flex-col items-center justify-center px-6 py-12 text-center">
-        <KeyRound size={24} strokeWidth={1.6} aria-hidden className="text-fg-tertiary" />
-        <h1 className="mt-3 text-heading text-fg">尚未配置 API 密钥</h1>
-        <p className="mt-1.5 max-w-[360px] text-ui text-balance text-fg-secondary">
-          为「{activeProfile.name}」配置 API 密钥后即可对话
-        </p>
-        <Button variant="outline" className="mt-4 h-8 px-3.5" onClick={() => onOpenSettings("providers")}>
-          前往设置
-        </Button>
-      </div>
-    );
-  }
-
-  return (
-    <div className="flex flex-1 flex-col items-center justify-center px-6 py-12 text-center">
-      <MessageSquare size={24} strokeWidth={1.6} aria-hidden className="text-fg-tertiary" />
-      <h1 className="mt-3 text-heading text-fg">开始新对话</h1>
-    </div>
-  );
 }
 
 const NOOP_ASYNC_FALSE = async () => false;
@@ -332,7 +198,7 @@ export function ChatWorkspace({
     if (message.role === "user") {
       return (
         <div key={message.id} data-message-role="user" className="flex justify-end">
-          <div className="max-w-[78%] space-y-3 rounded-lg bg-surface-subtle px-4 py-2.5 text-body text-fg">
+          <div className="max-w-[78%] space-y-3 rounded-lg border border-accent-border bg-accent-tint px-4 py-2.5 text-body text-fg">
             {renderParagraphs(message.content)}
           </div>
         </div>
@@ -396,7 +262,7 @@ export function ChatWorkspace({
           turnFallbackApprovals.length === 0 && (
             <p role="status" className="flex items-center gap-2 text-ui text-fg-secondary">
               <span
-                className="size-1.5 rounded-full bg-fg-secondary animate-breathe"
+                className="size-1.5 rounded-full bg-accent dot-accent-halo animate-breathe"
                 aria-hidden
               />
               <span>{resolveStreamingPhase(message, hasTurnPendingApproval)}</span>
@@ -424,6 +290,140 @@ export function ChatWorkspace({
   const hasConversation = messages.length > 0 || orphanApprovals.length > 0;
   const scrollToBottomLabel = isStreaming ? "回到底部（正在生成）" : "回到底部";
 
+  const activeProfile =
+    runtimeStatus && runtimeStatus.activeProfileId
+      ? (runtimeStatus.profiles.find((p) => p.id === runtimeStatus.activeProfileId) ?? null)
+      : null;
+  const isReadyEmpty =
+    !hasConversation &&
+    isDesktop &&
+    !sessionLoading &&
+    !(runtimeLoading && !runtimeStatus) &&
+    !(runtimeError && !runtimeStatus) &&
+    Boolean(activeProfile && runtimeStatus?.activeModel && activeProfile.apiKeyConfigured);
+
+  function handleStarterPick(prompt: string) {
+    onDraftChange(prompt);
+    textareaRef.current?.focus();
+  }
+
+  const composerErrorAlert = showComposerError && (
+    <div
+      role="alert"
+      className="mb-2 flex items-center justify-between gap-3 rounded-sm bg-danger-soft px-3 py-2 text-ui text-danger"
+    >
+      <span className="min-w-0 flex-1 break-words">{formatErrorHint(chatError)}</span>
+      {(chatError.code === "MISSING_API_KEY" || chatError.code === "CREDENTIAL_ERROR") && (
+        <Button
+          variant="outline"
+          className="h-7 shrink-0 px-2.5"
+          onClick={() => onOpenSettings("providers")}
+        >
+          前往设置
+        </Button>
+      )}
+      {chatError.code === "INVALID_WORKSPACE" && (
+        <div className="flex shrink-0 items-center gap-1.5">
+          <Button
+            variant="outline"
+            className="h-7 px-2.5"
+            disabled={!isDesktop || isStreaming || workspaceSaving}
+            onClick={() => void onPickWorkspace()}
+          >
+            重选工作区
+          </Button>
+          <Button
+            className="h-7 px-2.5"
+            disabled={!isDesktop || isStreaming || workspaceSaving}
+            onClick={() => void onClearWorkspace()}
+          >
+            解除绑定
+          </Button>
+        </div>
+      )}
+    </div>
+  );
+
+  const composerForm = (
+    <form
+      onSubmit={handleSubmit}
+      className="rounded-lg bg-surface-raised px-4 pt-3 pb-2.5 shadow-composer focus-within:ring-1 focus-within:ring-accent"
+    >
+      <textarea
+        ref={textareaRef}
+        aria-label="输入消息"
+        rows={1}
+        value={draft}
+        onChange={(event) => onDraftChange(event.target.value)}
+        onKeyDown={handleKeyDown}
+        placeholder={
+          !isDesktop
+            ? "桌面应用中可发送消息"
+            : hasPendingApproval
+              ? "请先处理上方审批请求"
+              : "输入消息…"
+        }
+        className="block max-h-[min(140px,22vh)] min-h-11 w-full resize-none overflow-y-auto bg-transparent text-body text-fg outline-none placeholder:text-fg-tertiary"
+      />
+      <div className="mt-2 flex items-center gap-1.5 border-t border-hairline pt-2">
+        <ModelSwitcher
+          isDesktop={isDesktop}
+          runtimeStatus={runtimeStatus}
+          runtimeLoading={runtimeLoading}
+          onSelectModel={onSelectActiveModel}
+          onSetReasoningEffort={onSetReasoningEffort}
+          onSetModelFavorite={onSetModelFavorite}
+          onOpenSettings={() => onOpenSettings("providers")}
+        />
+        <WorkspacePicker
+          key={sessionKey}
+          isDesktop={isDesktop}
+          workspaceRoot={workspaceRoot}
+          recentWorkspaces={recentWorkspaces}
+          disabled={isStreaming || sessionLoading}
+          saving={workspaceSaving}
+          error={workspaceError}
+          onPickDirectory={onPickWorkspace}
+          onSelectWorkspace={onSelectWorkspace}
+          onClearWorkspace={onClearWorkspace}
+          onClearError={onClearWorkspaceError}
+        />
+        {isStreaming ? (
+          <Button
+            variant={hasPendingApproval ? "outline" : "ink"}
+            aria-label="停止生成"
+            className="ml-auto size-8 rounded-full"
+            onClick={onStop}
+          >
+            <Square size={12} strokeWidth={1.6} aria-hidden className="fill-current" />
+          </Button>
+        ) : (
+          <Button
+            type="submit"
+            variant="ink"
+            aria-label="发送"
+            disabled={!canSend}
+            className="ml-auto size-8 rounded-full"
+          >
+            <ArrowUp size={16} strokeWidth={1.8} aria-hidden />
+          </Button>
+        )}
+      </div>
+    </form>
+  );
+
+  if (isReadyEmpty) {
+    return (
+      <ChatReadyStartStage
+        activeModel={runtimeStatus?.activeModel}
+        workspaceRoot={workspaceRoot}
+        errorAlert={composerErrorAlert}
+        composer={composerForm}
+        onPickStarter={handleStarterPick}
+      />
+    );
+  }
+
   return (
     <div className="flex flex-1 flex-col">
       {!hasConversation ? (
@@ -438,7 +438,7 @@ export function ChatWorkspace({
       ) : (
         <div
           aria-label="对话记录"
-          className="mx-auto flex w-full max-w-[680px] flex-1 flex-col gap-7 px-6 pt-6 pb-8"
+          className="mx-auto flex w-full max-w-[840px] flex-1 flex-col gap-7 px-6 pt-6 pb-8"
         >
           {renderedMessages}
           {orphanApprovals.map((card) => {
@@ -466,7 +466,7 @@ export function ChatWorkspace({
           aria-hidden
           className="composer-fade pointer-events-none absolute inset-x-0 -top-8 bottom-0"
         />
-        <div className="relative mx-auto w-full max-w-[680px] px-6 pt-2 pb-4">
+        <div className="relative mx-auto w-full max-w-[840px] px-6 pt-2 pb-4">
           {showScrollToBottom && hasConversation && (
             <div className="pointer-events-none absolute inset-x-0 bottom-full mb-1 flex justify-center">
               <span className="pointer-events-auto inline-flex rounded-full bg-surface-raised shadow-composer">
@@ -478,7 +478,7 @@ export function ChatWorkspace({
                   onClick={onScrollToBottom}
                 >
                   {isStreaming ? (
-                    <ChevronsDown size={16} strokeWidth={1.6} aria-hidden className="animate-breathe" />
+                    <ChevronsDown size={16} strokeWidth={1.6} aria-hidden className="text-accent animate-breathe" />
                   ) : (
                     <ArrowDown size={16} strokeWidth={1.6} aria-hidden />
                   )}
@@ -486,108 +486,8 @@ export function ChatWorkspace({
               </span>
             </div>
           )}
-          {showComposerError && (
-            <div
-              role="alert"
-              className="mb-2 flex items-center justify-between gap-3 rounded-sm bg-danger-soft px-3 py-2 text-ui text-danger"
-            >
-              <span className="min-w-0 flex-1 break-words">{formatErrorHint(chatError)}</span>
-              {(chatError.code === "MISSING_API_KEY" || chatError.code === "CREDENTIAL_ERROR") && (
-                <Button
-                  variant="outline"
-                  className="h-7 shrink-0 px-2.5"
-                  onClick={() => onOpenSettings("providers")}
-                >
-                  前往设置
-                </Button>
-              )}
-              {chatError.code === "INVALID_WORKSPACE" && (
-                <div className="flex shrink-0 items-center gap-1.5">
-                  <Button
-                    variant="outline"
-                    className="h-7 px-2.5"
-                    disabled={!isDesktop || isStreaming || workspaceSaving}
-                    onClick={() => void onPickWorkspace()}
-                  >
-                    重选工作区
-                  </Button>
-                  <Button
-                    className="h-7 px-2.5"
-                    disabled={!isDesktop || isStreaming || workspaceSaving}
-                    onClick={() => void onClearWorkspace()}
-                  >
-                    解除绑定
-                  </Button>
-                </div>
-              )}
-            </div>
-          )}
-
-          <form
-            onSubmit={handleSubmit}
-            className="rounded-lg bg-surface-raised px-3.5 pt-3 pb-2.5 shadow-composer focus-within:ring-1 focus-within:ring-accent"
-          >
-            <textarea
-              ref={textareaRef}
-              aria-label="输入消息"
-              rows={1}
-              value={draft}
-              onChange={(event) => onDraftChange(event.target.value)}
-              onKeyDown={handleKeyDown}
-              placeholder={
-                !isDesktop
-                  ? "桌面应用中可发送消息"
-                  : hasPendingApproval
-                    ? "请先处理上方审批请求"
-                    : "输入消息…"
-              }
-              className="block max-h-[min(140px,22vh)] min-h-11 w-full resize-none overflow-y-auto bg-transparent text-body text-fg outline-none placeholder:text-fg-tertiary"
-            />
-            <div className="mt-1.5 flex items-center gap-1">
-              <ModelSwitcher
-                isDesktop={isDesktop}
-                runtimeStatus={runtimeStatus}
-                runtimeLoading={runtimeLoading}
-                onSelectModel={onSelectActiveModel}
-                onSetReasoningEffort={onSetReasoningEffort}
-                onSetModelFavorite={onSetModelFavorite}
-                onOpenSettings={() => onOpenSettings("providers")}
-              />
-              <WorkspacePicker
-                key={sessionKey}
-                isDesktop={isDesktop}
-                workspaceRoot={workspaceRoot}
-                recentWorkspaces={recentWorkspaces}
-                disabled={isStreaming || sessionLoading}
-                saving={workspaceSaving}
-                error={workspaceError}
-                onPickDirectory={onPickWorkspace}
-                onSelectWorkspace={onSelectWorkspace}
-                onClearWorkspace={onClearWorkspace}
-                onClearError={onClearWorkspaceError}
-              />
-              {isStreaming ? (
-                <Button
-                  variant={hasPendingApproval ? "outline" : "ink"}
-                  aria-label="停止生成"
-                  className="ml-auto size-8 rounded-full"
-                  onClick={onStop}
-                >
-                  <Square size={12} strokeWidth={1.6} aria-hidden className="fill-current" />
-                </Button>
-              ) : (
-                <Button
-                  type="submit"
-                  variant="ink"
-                  aria-label="发送"
-                  disabled={!canSend}
-                  className="ml-auto size-8 rounded-full"
-                >
-                  <ArrowUp size={16} strokeWidth={1.6} aria-hidden />
-                </Button>
-              )}
-            </div>
-          </form>
+          {composerErrorAlert}
+          {composerForm}
         </div>
       </div>
     </div>

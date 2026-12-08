@@ -53,11 +53,11 @@ export function GenericDetail({
 
 const DIFF_PREFIX: Record<DiffLine["kind"], string> = { same: "  ", del: "- ", add: "+ " };
 
-// 不新增增删色 Token、不刷彩色底：只靠前缀与 fg / fg-secondary 灰阶区分（T-032 待澄清 Q1）。
+// 增删行采用克制语义信号色（翡翠绿 / 宝石红），上下文保持中性次级灰，统一 px-1 保持列首像素对齐。
 const DIFF_TONE: Record<DiffLine["kind"], string | undefined> = {
-  same: undefined,
-  del: "text-fg-secondary",
-  add: "text-fg",
+  same: "px-1 text-fg-secondary",
+  del: "rounded-xs bg-danger-soft px-1 text-danger",
+  add: "rounded-xs bg-success-soft px-1 text-success",
 };
 
 export function DiffBlock({

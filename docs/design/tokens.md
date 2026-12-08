@@ -1,6 +1,6 @@
 ---
 status: active
-updated: 2026-12-08
+updated: 2026-12-09
 ---
 
 # 语义 Token 规范
@@ -14,7 +14,7 @@ updated: 2026-12-08
 | 命名空间 | 清空后保留的语义值 | 被清空的默认类示例 |
 |---|---|---|
 | `--color-*` | 第 2 节全部颜色 | `bg-blue-500`、`text-white`、`border-zinc-200` |
-| `--shadow-*`、`--inset-shadow-*`、`--drop-shadow-*`、`--text-shadow-*` | 仅 `--shadow-composer`、`--shadow-popover` | `shadow-lg`、`drop-shadow-xl`、`inset-shadow-sm`、`text-shadow-md` |
+| `--shadow-*`、`--inset-shadow-*`、`--drop-shadow-*`、`--text-shadow-*` | 仅 `--shadow-sheet`、`--shadow-card`、`--shadow-composer`、`--shadow-popover` | `shadow-lg`、`drop-shadow-xl`、`inset-shadow-sm`、`text-shadow-md` |
 | `--radius-*` | `xs` / `sm` / `md` / `lg` 四档 | `rounded-xl`、`rounded-2xl`、`rounded-3xl` |
 | `--text-*` | 第 3 节六档字号 | `text-xs`、`text-sm`、`text-2xl` |
 | `--blur-*` | 无（磨砂只走 `.surface-glass`） | `blur-md`、`backdrop-blur-xl` |
@@ -38,50 +38,52 @@ updated: 2026-12-08
 
 | CSS 变量 | Tailwind 语义类 | 亮色值 | 暗色值 | 用途 |
 |---|---|---|---|---|
-| `--surface-canvas` | `bg-surface-canvas` | `#FFFFFF` | `#1C1C1E` | 右栏主画布、设置内容区 |
-| `--surface-sidebar` | `bg-surface-sidebar` | `#F5F5F7` | `#141416` | 左栏通顶实体背景 |
-| `--surface-subtle` | `bg-surface-subtle` | `#F7F7F8` | `#232326` | 用户消息轻灰块、代码块底、设置分组与只读区块（只放在 canvas / raised 上，亮色下与 sidebar 对比微弱，放进左栏会消失） |
-| `--surface-raised` | `bg-surface-raised` | `#FFFFFF` | `#2A2A2D` | 悬浮输入舱、流内审批卡、弹层、居中对话框与描边按钮实底 |
-| `--surface-glass` | `bg-surface-glass` | `rgb(255 255 255 / 0.84)` | `rgb(28 28 30 / 0.82)` | 仅限粘性顶栏与弹层微磨砂（配 `.surface-glass`；输入舱遮挡过渡走 `.composer-fade`） |
-| `--surface-scrim` | `bg-surface-scrim` | `rgb(0 0 0 / 0.24)` | `rgb(0 0 0 / 0.52)` | 仅限居中模态对话框遮罩层，不承载文字 |
+| `--surface-canvas` | `bg-surface-canvas` | `#FAFBFD` | `#161920` | 右栏内嵌主画布、设置内容区（柔和纸白 / 深岩灰，与纯白抬升卡片拉开清晰层级） |
+| `--surface-sidebar` | `bg-surface-sidebar` | `#EEF1F5` | `#101216` | 应用外框底座与左栏通顶实体背景（温润冷石板 / 深石墨） |
+| `--surface-subtle` | `bg-surface-subtle` | `#F2F4F8` | `#1D212B` | 代码块底、工具详情、指标微分组与内凹输入胶囊（只放在 canvas / raised 上，亮色下与 sidebar 对比微弱，不直接铺在左栏） |
+| `--surface-raised` | `bg-surface-raised` | `#FFFFFF` | `#232834` | 悬浮输入舱、流内审批卡、侧栏选中/新建卡片、设置分组、服务商卡、弹层与居中对话框 |
+| `--surface-glass` | `bg-surface-glass` | `rgb(250 251 253 / 0.86)` | `rgb(22 25 32 / 0.84)` | 仅限粘性顶栏与弹层微磨砂（配 `.surface-glass`；输入舱遮挡过渡走 `.composer-fade`） |
+| `--surface-scrim` | `bg-surface-scrim` | `rgb(15 23 42 / 0.24)` | `rgb(0 0 0 / 0.56)` | 仅限居中模态对话框遮罩层，不承载文字 |
 
 ### 交互填充层（Fill）
 
 | CSS 变量 | Tailwind 语义类 | 亮色值 | 暗色值 | 用途 |
 |---|---|---|---|---|
-| `--fill-hover` | `bg-fill-hover` | `rgb(0 0 0 / 0.035)` | `rgb(255 255 255 / 0.07)` | 按钮、列表项与图标悬停底 |
-| `--fill-active` | `bg-fill-active` | `rgb(0 0 0 / 0.08)` | `rgb(255 255 255 / 0.12)` | 按钮按压态 |
-| `--fill-selected` | `bg-fill-selected` | `rgb(0 0 0 / 0.065)` | `rgb(255 255 255 / 0.10)` | 左栏当前会话与导航选中态（中性不染蓝） |
+| `--fill-hover` | `bg-fill-hover` | `rgb(15 23 42 / 0.04)` | `rgb(255 255 255 / 0.055)` | 按钮、列表项与图标悬停底 |
+| `--fill-active` | `bg-fill-active` | `rgb(15 23 42 / 0.10)` | `rgb(255 255 255 / 0.13)` | 按钮按压态 |
+| `--fill-selected` | `bg-fill-selected` | `rgb(15 23 42 / 0.075)` | `rgb(255 255 255 / 0.095)` | 下拉菜单与紧凑列表项选中底（左栏主导航与会话选中改用 `bg-surface-raised shadow-card` 实体抬升卡） |
 
-T-006 样板页与 T-065 双模式校准：亮色悬停取 `0.035`（原 0.045 合成到 sidebar 后与选中每通道只差 4.9/255，降到 0.035 后与选中差 7.3/255，同时白画布悬停保持 8.9/255 可辨）。选中不往深调：`fg-secondary` 落在 sidebar + `fill-selected` 上必须 ≥ 4.5，0.065 时约 4.53，已贴近下限。暗色悬停与选中差约 7.05/255，维持原值。`src/test/design-tokens.test.ts` 断言上述各组合在亮暗两套下都不低于 7/255。
+`src/test/design-tokens.test.ts` 断言各表面悬停与选中组合在亮暗两套下最大通道差都不低于 7/255，且 `fg-secondary` 在 `sidebar + fill-selected` 上满足 WCAG AA ≥ 4.5:1。
 
 ### 控件表面层（Control）
 
 | CSS 变量 | Tailwind 语义类 | 亮色值 | 暗色值 | 用途 |
 |---|---|---|---|---|
-| `--control-track` | `bg-control-track` | `#EBEBEF` | `#161618` | `SegmentedControl` 凹槽与 `Switch` 关闭态轨道 |
-| `--control-active` | `bg-control-active` | `#FFFFFF` | `#303035` | `SegmentedControl` 抬升选中滑块 |
-| `--control-knob` | `bg-control-knob` | `#FFFFFF` | `#F5F5F7` | `Switch` 物理滑块圆点（亮暗均保持洁净亮白，不复用文字对比向的 `on-accent`） |
-| `--control-track-depth` | `.control-track-inset` | `inset 0 1px 1.5px rgb(0 0 0 / 0.06)` | `inset 0 1px 2px rgb(0 0 0 / 0.42)` | 物理控件凹槽微内凹深度（仅 `SegmentedControl` 与关闭态 `Switch` 轨道） |
-| `--control-thumb-depth` | `.control-thumb-raised` | `0 1px 2px rgb(0 0 0 / 0.12), 0 0.5px 1px rgb(0 0 0 / 0.08)` | `0 1px 2px rgb(0 0 0 / 0.45), inset 0 0.5px 0 rgb(255 255 255 / 0.10)` | 物理控件滑块轻微抬升立体感（仅 `SegmentedControl` 选中滑块与 `Switch` 圆点，不归入悬浮阴影档位） |
+| `--control-track` | `bg-control-track` | `#E6EAF0` | `#13161C` | `SegmentedControl` 凹槽与 `Switch` 关闭态轨道 |
+| `--control-active` | `bg-control-active` | `#FFFFFF` | `#2A303E` | `SegmentedControl` 抬升选中滑块 |
+| `--control-knob` | `bg-control-knob` | `#FFFFFF` | `#F1F3F7` | `Switch` 物理滑块圆点（亮暗均保持洁净亮白） |
+| `--control-track-depth` | `.control-track-inset` | `inset 0 1px 1.5px rgb(15 23 42 / 0.07)` | `inset 0 1px 2px rgb(0 0 0 / 0.44)` | 物理控件凹槽微内凹深度（仅 `SegmentedControl` 与关闭态 `Switch` 轨道） |
+| `--control-thumb-depth` | `.control-thumb-raised` | `0 1px 2px rgb(15 23 42 / 0.12), 0 0.5px 1px rgb(15 23 42 / 0.08)` | `0 1px 2px rgb(0 0 0 / 0.45), inset 0 0.5px 0 rgb(255 255 255 / 0.10)` | 物理控件滑块轻微抬升立体感 |
+| `--btn-primary-highlight` | `.btn-primary-depth` | `inset 0 1px 0 rgb(255 255 255 / 0.22), 0 1px 2px rgb(15 23 42 / 0.14)` | `inset 0 1px 0 rgb(255 255 255 / 0.24), 0 1px 2px rgb(0 0 0 / 0.35)` | 实心主动作按钮顶边微光学高光 |
+| `--dot-accent-ring` | `.dot-accent-halo` | `0 0 0 3px rgb(15 118 110 / 0.20)` | `0 0 0 3px rgb(45 212 191 / 0.24)` | 运行态 6px 青瓷松石呼吸点外晕 |
 
-### 文本与墨色主动作（Foreground & Ink）
+### 文本与青瓷松石主动作（Foreground & Primary Ink）
 
 | CSS 变量 | Tailwind 语义类 | 亮色值 | 暗色值 | 用途 |
 |---|---|---|---|---|
-| `--fg` | `text-fg` | `#1D1D1F` | `#F5F5F7` | 主正文、标题、主图标 |
-| `--fg-secondary` | `text-fg-secondary` | `#66666B` | `#98989D` | 侧栏导航、次级说明、摘要条 |
-| `--fg-tertiary` | `text-fg-tertiary` | `#86868B` | `#6E6E73` | 仅限占位符、禁用态与弱辅助图标，低于 AA，见 2.2 |
-| `--ink` | `bg-ink` | `#1D1D1F` | `#F5F5F7` | 主动作实心按钮底色（发送、确认、保存） |
-| `--ink-hover` | `bg-ink-hover` | `#323236` | `#E5E5EA` | 主动作按钮悬停底色 |
-| `--on-ink` | `text-on-ink` | `#FFFFFF` | `#141416` | 主动作实心按钮上的前景文字与图标 |
+| `--fg` | `text-fg` | `#181A1F` | `#F1F3F7` | 主正文、标题、主图标 |
+| `--fg-secondary` | `text-fg-secondary` | `#565E6C` | `#9CA4B4` | 侧栏导航、次级说明、摘要条 |
+| `--fg-tertiary` | `text-fg-tertiary` | `#848C9B` | `#677082` | 仅限占位符、禁用态与弱辅助图标，低于 AA，见 2.2 |
+| `--ink` | `bg-ink` | `#0F766E` | `#22B8A6` | 唯一主动作实心按钮底色（发送、确认、保存，青瓷松石） |
+| `--ink-hover` | `bg-ink-hover` | `#115E59` | `#2CCBB8` | 主动作按钮悬停底色 |
+| `--on-ink` | `text-on-ink` | `#FFFFFF` | `#051B19` | 主动作实心按钮上的前景文字与图标 |
 
 ### 边框与发丝线（Border）
 
 | CSS 变量 | Tailwind 语义类 | 亮色值 | 暗色值 | 用途 |
 |---|---|---|---|---|
-| `--hairline` | `border-hairline` | `rgb(0 0 0 / 0.065)` | `rgb(255 255 255 / 0.075)` | 双栏分隔线、时间轴 1px 竖向导轨、弱分隔 |
-| `--border-strong` | `border-border-strong` | `rgb(0 0 0 / 0.12)` | `rgb(255 255 255 / 0.13)` | 输入框轮廓、描边按钮、流内审批卡外框，低于 3:1，见 2.2 |
+| `--hairline` | `border-hairline` | `rgb(15 23 42 / 0.075)` | `rgb(255 255 255 / 0.075)` | 顶栏底线、时间轴 1px 竖向导轨、卡片内部分隔 |
+| `--border-strong` | `border-border-strong` | `rgb(15 23 42 / 0.13)` | `rgb(255 255 255 / 0.13)` | 输入框轮廓、描边按钮、流内审批卡外框，低于 3:1，见 2.2 |
 
 ### 滚动条（Scrollbar）
 
@@ -89,23 +91,25 @@ T-006 样板页与 T-065 双模式校准：亮色悬停取 `0.035`（原 0.045 �
 
 | CSS 变量 | Tailwind 语义类 | 亮色值 | 暗色值 | 用途 |
 |---|---|---|---|---|
-| `--scrollbar-thumb` | - | `rgb(0 0 0 / 0.24)` | `rgb(255 255 255 / 0.24)` | 悬停滚动区域或滚动期间显出的滑块，纯装饰，不计对比度 |
-| `--scrollbar-thumb-hover` | - | `rgb(0 0 0 / 0.42)` | `rgb(255 255 255 / 0.40)` | 指针悬停或拖动滑块时加深 |
+| `--scrollbar-thumb` | - | `rgb(15 23 42 / 0.22)` | `rgb(255 255 255 / 0.24)` | 悬停滚动区域或滚动期间显出的滑块，纯装饰，不计对比度 |
+| `--scrollbar-thumb-hover` | - | `rgb(15 23 42 / 0.40)` | `rgb(255 255 255 / 0.42)` | 指针悬停或拖动滑块时加深 |
 
-### 信号语义色（Signal，严格节制使用）
+### 点缀与信号语义色（Accent & Signal，严格节制使用）
 
 | CSS 变量 | Tailwind 语义类 | 亮色值 | 暗色值 | 用途 |
 |---|---|---|---|---|
-| `--accent` | `text-accent` / `ring-accent` | `#0066CC` | `#409CFF` | 仅焦点环、开关激活、链接与文本选区 |
-| `--accent-soft` | `bg-accent-soft` | `rgb(0 102 204 / 0.12)` | `rgb(64 156 255 / 0.18)` | 文本选区底色、少量高亮引用 |
-| `--on-accent` | `text-on-accent` | `#FFFFFF` | `#0A1929` | 实心强调控件前景色 |
-| `--warning` | `text-warning` | `#9A4B00` | `#FFB340` | 审批卡警告图标与风险级别标签 |
-| `--warning-soft` | `bg-warning-soft` | `rgb(180 95 0 / 0.08)` | `rgb(255 179 64 / 0.12)` | 高危命令详情块浅底 |
-| `--danger` | `text-danger` / `bg-danger` | `#D70015` | `#FF6961` | Apple HIG 可访问红：危险动作、报错、关闭按钮悬停 |
-| `--danger-soft` | `bg-danger-soft` | `rgb(215 0 21 / 0.08)` | `rgb(255 105 97 / 0.14)` | 错误提示浅底 |
-| `--on-danger` | `text-on-danger` | `#FFFFFF` | `#1C1C1E` | 实心危险按钮前景文字 |
-
-亮色 accent 取苹果官网链接色 `#0066CC`，而非 `#0071E3`：后者在 sidebar 上只有 4.31:1、subtle 上 4.20:1，链接放进左栏或设置分组即不达标。
+| `--accent` | `text-accent` / `ring-accent` / `bg-accent` | `#0F766E` | `#2DD4BF` | 青瓷松石：焦点环、开关激活、运行态呼吸点、激活上下文锚点与链接 |
+| `--accent-soft` | `bg-accent-soft` | `rgb(15 118 110 / 0.10)` | `rgb(45 212 191 / 0.14)` | 顶栏工作区徽标、思考强度标签、「使用中」徽章与文本选区 |
+| `--accent-tint` | `bg-accent-tint` | `#EDF7F5` | `#142729` | 用户消息轻染面、常规审批卡顶栏、新会话空态徽标底与勾选行浅底 |
+| `--accent-border` | `border-accent-border` | `rgb(15 118 110 / 0.18)` | `rgb(45 212 191 / 0.24)` | 仅配 `--accent-tint` 使用的极细轮廓 |
+| `--on-accent` | `text-on-accent` | `#FFFFFF` | `#051B19` | 实心强调控件前景色 |
+| `--success` | `text-success` | `#136F32` | `#4ADE80` | 翡翠信号绿：仅限 `file_edit` 增行统计/Diff 增行与模型连通通过态 |
+| `--success-soft` | `bg-success-soft` | `rgb(19 111 50 / 0.09)` | `rgb(74 222 128 / 0.12)` | 仅限 Diff 增行浅底 |
+| `--warning` | `text-warning` | `#9A4B00` | `#FBBF24` | 高风险审批卡警告图标与风险级别标签 |
+| `--warning-soft` | `bg-warning-soft` | `rgb(180 95 0 / 0.08)` | `rgb(251 191 36 / 0.12)` | 高危审批顶栏与命令详情块浅底 |
+| `--danger` | `text-danger` / `bg-danger` | `#C4121F` | `#FF6961` | 宝石红：危险动作、报错、Diff 删行、关闭按钮悬停 |
+| `--danger-soft` | `bg-danger-soft` | `rgb(196 18 31 / 0.08)` | `rgb(255 105 97 / 0.14)` | 错误提示与 Diff 删行浅底 |
+| `--on-danger` | `text-on-danger` | `#FFFFFF` | `#161920` | 实心危险按钮前景文字 |
 
 ### 2.1 对比度配对矩阵（`src/test/design-tokens.test.ts` 逐项断言）
 
@@ -113,8 +117,11 @@ T-006 样板页与 T-065 双模式校准：亮色悬停取 `0.035`（原 0.045 �
 
 | 前景 | 底 | 下限 |
 |---|---|---|
-| `fg`、`fg-secondary`、`accent`、`danger` | canvas、sidebar、subtle、raised | 4.5 |
-| `fg`、`fg-secondary` | `control-track`、`control-active` | 4.5 |
+| `fg`、`fg-secondary`、`accent`、`danger`、`success` | canvas、sidebar、subtle、raised | 4.5 |
+| `fg`、`fg-secondary` | `control-track`、`control-active`、`accent-tint` | 4.5 |
+| `accent` | canvas + `accent-soft`、raised + `accent-soft`、`accent-tint` | 4.5 |
+| `success` | subtle + `success-soft` | 4.5 |
+| `danger` | subtle + `danger-soft` | 4.5 |
 | `fg-secondary` | sidebar + `fill-hover`、sidebar + `fill-selected` | 4.5 |
 | `warning` | canvas、subtle、raised、raised + `warning-soft` | 4.5 |
 | `danger`、`fg-secondary` | canvas + `danger-soft` | 4.5 |
@@ -159,13 +166,19 @@ T-006 样板页与 T-065 双模式校准：亮色悬停取 `0.035`（原 0.045 �
 
 注意：这四个类名与 Tailwind 默认同名档位数值不同（默认 `rounded-md` 为 6px、`rounded-lg` 为 8px），迁移现有组件时按用途重选，不能原样保留。任意圆角括号（`rounded-[14px]`）由门禁拦截。
 
-### 阴影（全站上限 2 档，静态容器零阴影）
-- `shadow-composer`（仅悬浮输入舱及其正上方的快速回底圆形悬浮按钮）：
-  - 亮：`0 2px 10px rgb(0 0 0 / 0.05), 0 0 0 1px rgb(0 0 0 / 0.06)`
-  - 暗：`0 4px 16px rgb(0 0 0 / 0.32), 0 0 0 1px rgb(255 255 255 / 0.10)`
-- `shadow-popover`（仅浮层菜单与对话框）：
-  - 亮：`0 8px 28px rgb(0 0 0 / 0.10), 0 0 0 1px rgb(0 0 0 / 0.07)`
-  - 暗：`0 12px 32px rgb(0 0 0 / 0.48), 0 0 0 1px rgb(255 255 255 / 0.12)`
+### 阴影（4 档语义纵深，禁止散装阴影与发光）
+- `shadow-sheet`（右侧内嵌微圆角画布纸张，最大化时自动移除）：
+  - 亮：`0 1px 3px rgb(15 23 42 / 0.05), 0 0 0 1px rgb(15 23 42 / 0.07)`
+  - 暗：`0 2px 8px rgb(0 0 0 / 0.40), 0 0 0 1px rgb(255 255 255 / 0.075)`
+- `shadow-card`（抬升工作卡片：流内审批卡、服务商卡、设置分组、模型测试区、侧栏选中/新建卡、时间轴汇总条与起手卡）：
+  - 亮：`0 2px 6px -1px rgb(15 23 42 / 0.06), 0 1px 2px rgb(15 23 42 / 0.04), 0 0 0 1px rgb(15 23 42 / 0.08)`
+  - 暗：`0 4px 12px rgb(0 0 0 / 0.32), 0 0 0 1px rgb(255 255 255 / 0.09), inset 0 1px 0 rgb(255 255 255 / 0.05)`
+- `shadow-composer`（悬浮输入舱及其正上方的快速回底圆形悬浮按钮）：
+  - 亮：`0 8px 24px -6px rgb(15 23 42 / 0.09), 0 2px 6px -1px rgb(15 23 42 / 0.05), 0 0 0 1px rgb(15 23 42 / 0.09)`
+  - 暗：`0 12px 30px -6px rgb(0 0 0 / 0.55), 0 0 0 1px rgb(255 255 255 / 0.11), inset 0 1px 0 rgb(255 255 255 / 0.07)`
+- `shadow-popover`（浮层菜单与居中对话框）：
+  - 亮：`0 10px 30px -4px rgb(15 23 42 / 0.12), 0 0 0 1px rgb(15 23 42 / 0.08)`
+  - 暗：`0 14px 36px rgb(0 0 0 / 0.56), 0 0 0 1px rgb(255 255 255 / 0.12)`
 
 ### 磨砂工具类（唯一入口）
 - `.surface-glass`：`background-color: var(--surface-glass); backdrop-filter: blur(12px); -webkit-backdrop-filter: blur(12px);`。`--blur-*` 已清空，`backdrop-blur-*` 不生成 CSS；`backdrop-blur-[…]` 由门禁拦截。

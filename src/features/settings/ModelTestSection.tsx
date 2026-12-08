@@ -214,14 +214,14 @@ export function ModelTestSection({
         )}
       </div>
 
-      <div className="overflow-hidden rounded-md border border-hairline bg-surface-subtle">
+      <div className="overflow-hidden rounded-md bg-surface-raised shadow-card">
         {entries.length === 0 ? (
           <div className="px-4 py-4 text-center text-meta text-fg-secondary">
             暂无可测试模型，请先为服务商同步或添加模型
           </div>
         ) : (
           <>
-            <div className="space-y-2 border-b border-hairline px-3 py-2.5">
+            <div className="space-y-2 border-b border-hairline bg-surface-subtle px-3 py-2.5">
               {showProviderTabs && (
                 <div
                   role="group"
@@ -236,7 +236,7 @@ export function ModelTestSection({
                       "inline-flex h-7 shrink-0 items-center gap-1.5 rounded-sm px-2 text-meta transition-colors duration-140 ease-apple",
                       "focus-visible:ring-2 focus-visible:ring-accent focus-visible:outline-none",
                       effectiveProviderFilter === ALL_PROVIDERS_FILTER
-                        ? "bg-fill-selected font-medium text-fg"
+                        ? "bg-surface-raised font-medium text-fg shadow-card"
                         : "text-fg-secondary hover:bg-fill-hover hover:text-fg",
                     )}
                   >
@@ -256,7 +256,7 @@ export function ModelTestSection({
                           "inline-flex h-7 max-w-[180px] shrink-0 items-center gap-1.5 rounded-sm px-2 text-meta transition-colors duration-140 ease-apple",
                           "focus-visible:ring-2 focus-visible:ring-accent focus-visible:outline-none",
                           active
-                            ? "bg-fill-selected font-medium text-fg"
+                            ? "bg-surface-raised font-medium text-fg shadow-card"
                             : "text-fg-secondary hover:bg-fill-hover hover:text-fg",
                         )}
                       >
@@ -341,7 +341,7 @@ export function ModelTestSection({
             </div>
 
             {filteredEntries.length === 0 ? (
-              <div className="flex flex-wrap items-center justify-center gap-x-2 gap-y-1 bg-surface-canvas px-4 py-5 text-center text-meta text-fg-secondary">
+              <div className="flex flex-wrap items-center justify-center gap-x-2 gap-y-1 bg-surface-raised px-4 py-5 text-center text-meta text-fg-secondary">
                 <span className="min-w-0 break-all">
                   {trimmedQuery ? `未找到匹配“${trimmedQuery}”的模型` : "当前服务商暂无可用模型"}
                 </span>
@@ -359,14 +359,14 @@ export function ModelTestSection({
             ) : (
               <ul
                 aria-label="待测模型列表"
-                className="max-h-[300px] divide-y divide-hairline overflow-y-auto bg-surface-canvas"
+                className="max-h-[300px] divide-y divide-hairline overflow-y-auto bg-surface-raised"
               >
                 {filteredEntries.map((entry) => {
                   const isSelected = selectedKeys.has(entry.key);
                   const probe = probeStates[entry.key];
                   const rowDisabled = !configReady || batchRunning;
                   return (
-                    <li key={entry.key} className={isSelected ? "bg-fill-selected" : undefined}>
+                    <li key={entry.key} className={isSelected ? "bg-accent-tint" : undefined}>
                       <div
                         className={cn(
                           "flex items-center justify-between gap-2 pr-2 transition-colors duration-140 ease-apple",

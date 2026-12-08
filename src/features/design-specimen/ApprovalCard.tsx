@@ -50,46 +50,53 @@ export function ApprovalCard({ risk, title, detail, autoFocus = true }: Approval
     <div
       role="group"
       aria-labelledby={titleId}
-      className="my-3 rounded-md border border-border-strong bg-surface-raised px-3.5 py-3"
+      className="my-3 overflow-hidden rounded-md border border-border-strong bg-surface-raised shadow-card"
     >
-      <div className="flex items-center gap-2">
+      <div
+        className={cn(
+          "flex items-center gap-2 border-b border-hairline px-3.5 py-2.5",
+          high ? "bg-warning-soft" : "bg-accent-tint",
+        )}
+      >
         <HeaderIcon
           size={16}
           strokeWidth={1.6}
           aria-hidden
-          className={cn("shrink-0", high ? "text-warning" : "text-fg-secondary")}
+          className={cn("shrink-0", high ? "text-warning" : "text-accent")}
         />
         <h3 id={titleId} className="min-w-0 flex-1 text-heading text-fg">
           {title}
         </h3>
         {high && <span className="shrink-0 text-meta font-medium text-warning">高风险</span>}
       </div>
-      <pre
-        className={cn(
-          "mt-2.5 max-h-40 overflow-y-auto rounded-sm font-mono text-code break-all whitespace-pre-wrap text-fg",
-          compact ? "px-3 py-2" : "px-3 py-2.5",
-          high ? "bg-warning-soft" : "bg-surface-subtle",
-        )}
-      >
-        <code>{detail}</code>
-      </pre>
-      <div className="mt-3 flex flex-wrap items-center justify-between gap-2">
-        {!high && (
-          <Button
-            className="-ml-2.5 h-7 px-2.5"
-            title="仅在当前会话与工作区内生效，关闭或切换会话后失效"
-            onClick={() => setDecision("always")}
-          >
-            本会话始终允许
-          </Button>
-        )}
-        <div className="ml-auto flex items-center gap-2">
-          <Button ref={denyRef} variant="outline" className="h-7 px-3" onClick={() => setDecision("deny")}>
-            拒绝
-          </Button>
-          <Button variant="ink" className="h-7 px-3" onClick={() => setDecision("once")}>
-            仅本次允许
-          </Button>
+      <div className="px-3.5 py-3">
+        <pre
+          className={cn(
+            "max-h-40 overflow-y-auto rounded-sm font-mono text-code break-all whitespace-pre-wrap text-fg",
+            compact ? "px-3 py-2" : "px-3 py-2.5",
+            high ? "bg-warning-soft" : "bg-surface-subtle",
+          )}
+        >
+          <code>{detail}</code>
+        </pre>
+        <div className="mt-3 flex flex-wrap items-center justify-between gap-2">
+          {!high && (
+            <Button
+              className="-ml-2.5 h-7 px-2.5"
+              title="仅在当前会话与工作区内生效，关闭或切换会话后失效"
+              onClick={() => setDecision("always")}
+            >
+              本会话始终允许
+            </Button>
+          )}
+          <div className="ml-auto flex items-center gap-2">
+            <Button ref={denyRef} variant="outline" className="h-7 px-3" onClick={() => setDecision("deny")}>
+              拒绝
+            </Button>
+            <Button variant="ink" className="h-7 px-3" onClick={() => setDecision("once")}>
+              仅本次允许
+            </Button>
+          </div>
         </div>
       </div>
     </div>

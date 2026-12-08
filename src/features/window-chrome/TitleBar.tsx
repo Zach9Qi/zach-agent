@@ -94,6 +94,8 @@ export interface TitleBarProps {
   sidebarCollapsed?: boolean;
   onExpandSidebar?: () => void;
   leadingAction?: ReactNode;
+  /** 标题紧邻的轻量上下文徽标（如已绑定的工作区目录名）。 */
+  badge?: ReactNode;
   /** 标题之后、窗口三键之前的只读状态插槽（如会话缓存命中率，T-055）。 */
   trailing?: ReactNode;
 }
@@ -109,6 +111,7 @@ export function TitleBar({
   sidebarCollapsed = false,
   onExpandSidebar,
   leadingAction,
+  badge,
   trailing,
 }: TitleBarProps) {
   const showWindowControls = isDesktop && (platform === "windows" || platform === "linux");
@@ -124,7 +127,7 @@ export function TitleBar({
     <header
       data-tauri-drag-region
       className={cn(
-        "surface-glass sticky top-0 z-10 flex h-11 shrink-0 items-center gap-2 select-none",
+        "surface-glass sticky top-0 z-10 flex h-11 shrink-0 items-center gap-2 border-b border-hairline select-none",
         macosCollapsedInset ? "pl-[72px]" : sidebarCollapsed ? "pl-3" : "pl-4",
         showWindowControls ? "pr-0" : "pr-3",
       )}
@@ -135,9 +138,12 @@ export function TitleBar({
         </Button>
       )}
       {leadingAction}
-      <span data-tauri-drag-region className="min-w-0 flex-1 truncate text-ui font-medium text-fg">
-        {title}
-      </span>
+      <div data-tauri-drag-region className="flex min-w-0 flex-1 items-center gap-2">
+        <span data-tauri-drag-region className="min-w-0 truncate text-ui font-medium text-fg">
+          {title}
+        </span>
+        {badge}
+      </div>
       {trailing}
       {showWindowControls && (
         <div className="flex h-full shrink-0">

@@ -1,6 +1,6 @@
 ---
 status: active
-updated: 2026-12-08
+updated: 2026-12-09
 ---
 
 # 视觉去 AI 味黑名单与反模式
@@ -17,7 +17,7 @@ updated: 2026-12-08
 | 视觉任意值括号 | `bg-[#f5f5f7]`、`text-[rgb(0,0,0)]`、`rounded-[14px]`、`text-[13px]`、`shadow-[0_0_20px_…]`、`backdrop-blur-[8px]`、`animate-[spin_1s]` | 语义 Token 类；缺档时先在 `src/styles.css` 与 tokens.md 增补 |
 | 硬编码色值属性 | `fill="#0071e3"`、`stroke="rgb(0 0 0)"`、图标 `color="#0071e3"`、`stopColor="#fff"` | `fill="currentColor"` 配语义文字色 |
 | 装饰性背景渐变 | `bg-gradient-to-r`、`bg-linear-to-br`、`bg-radial`、`bg-conic`、`from-indigo-500` | 实体中性表面 `bg-surface-canvas` / `bg-surface-sidebar` / `bg-surface-subtle`；正文退到输入舱之后只用 `.composer-fade` |
-| 超标阴影与发光阴影 | `shadow-md`、`shadow-2xl`、`drop-shadow-lg`、`inset-shadow-sm`、`text-shadow-md` | 仅悬浮输入舱及其上方回到底部悬浮按钮用 `shadow-composer`，弹层用 `shadow-popover`，其余零阴影 |
+| 超标阴影与发光阴影 | `shadow-md`、`shadow-2xl`、`drop-shadow-lg`、`inset-shadow-sm`、`text-shadow-md` | 仅允许 4 档语义阴影：内嵌画布用 `shadow-sheet`，抬升工作卡片与侧栏选中/新建卡用 `shadow-card`，悬浮输入舱及回底按钮用 `shadow-composer`，弹层与对话框用 `shadow-popover`，其余零阴影 |
 | 裸毛玻璃模糊类 | `backdrop-blur-sm`、`backdrop-blur-2xl`、`blur-md` | 仅允许在指定浮层使用统一语义类 `.surface-glass` |
 | 循环与夸张动画 | `animate-bounce`、`animate-ping`、`animate-pulse`、`animate-spin` | `duration-140` / `duration-180` 过渡；运行态指示点与运行中回到底部图标只用 `animate-breathe` |
 | 带透明度的焦点指示 | `ring-accent/35`、`focus-visible:outline-accent/50` | 实色 `ring-accent` / `outline-accent`（≥ 3:1） |
@@ -27,7 +27,7 @@ updated: 2026-12-08
 | 界面文案与代码 Emoji | 按钮或提示中写图标 Emoji | 统一用 `lucide-react` 线性图标 |
 | 原生表单控件 | 任意位置的原生 `<select>`；`<SettingsRow control={(ids) => <input {...ids} className="w-44" />} />` 这类控件槽里的原生文本 `<input>`（缺省、文本类或动态 `type`）与 `<textarea>` | `Select`、`TextField`（输入框 + 按钮用 `FieldCluster`），宽度只取 [patterns.md](patterns.md) 第 7 节“行内控件宽度”的档位；checkbox / radio 等非文本 input 放行 |
 
-布局类任意值（`max-w-[680px]`、`w-[248px]`、`grid-cols-[1fr_auto]`）不在拦截范围内。
+布局类任意值（`max-w-[840px]`、`w-[248px]`、`grid-cols-[1fr_auto]`）不在拦截范围内。
 
 ### 豁免规则（`design-waiver`）
 极少数无法用语义类表达的合法场景（例如展示色卡本身的开发态样板或动态数据图表），可在违规行尾或上一行加显式注释并写清原因：

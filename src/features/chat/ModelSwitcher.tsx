@@ -1,5 +1,5 @@
 import { Blocks, ChevronDown, Clock, Star, X } from "lucide-react";
-import { useEffect, useId, useMemo, useRef, useState } from "react";
+import { useEffect, useId, useLayoutEffect, useMemo, useRef, useState } from "react";
 
 import { cn } from "@/lib/cn";
 import { Button } from "@/lib/ui/button";
@@ -33,6 +33,7 @@ import {
 } from "./model-switcher-filter";
 import { ModelSwitcherGlobalResults, ModelSwitcherSidebar } from "./ModelSwitcherPanes";
 import { ModelSwitcherRow } from "./ModelSwitcherRow";
+import { computeAvailablePopoverHeightAbove } from "./popover-bounds";
 
 export interface ModelSwitcherProps {
   isDesktop: boolean;
@@ -45,6 +46,8 @@ export interface ModelSwitcherProps {
 }
 
 const DEFAULT_THINKING_EFFORT: ReasoningEffort = "medium";
+const MAX_SPLIT_POPOVER_HEIGHT = 416;
+const MIN_SPLIT_POPOVER_HEIGHT = 160;
 
 // 输入舱左下角固定高度左右分栏模型选择器（ADR-0013 第 5 节、ADR-0014 决策 10）。
 // 顶部保留跨服务商全局搜索，下方紧凑左右分栏：左侧置顶收藏与最近使用（实际发消息记录，上限 10 个 LRU），
@@ -75,6 +78,7 @@ export function ModelSwitcher({
 
   const containerRef = useRef<HTMLDivElement>(null);
   const triggerRef = useRef<HTMLButtonElement>(null);
+  const dialogRef = useRef<HTMLDivElement>(null);
   const globalSearchRef = useRef<HTMLInputElement>(null);
   const providerSearchRef = useRef<HTMLInputElement>(null);
   const localSearchRef = useRef<HTMLInputElement>(null);
@@ -341,6 +345,29 @@ export function ModelSwitcher({
 
   const showSplitWorkbench = isDesktop && profiles.length > 0;
 
+  useLayoutEffect(() => {
+    const dialog = dialogRef.current;
+    if (!open || !dialog) return;
+    if (!showSplitWorkbench) {
+      dialog.style.height = "";
+      return;
+    }
+    const update = () => {
+      const height = computeAvailablePopoverHeightAbove(
+        triggerRef.current,
+        MIN_SPLIT_POPOVER_HEIGHT,
+        MAX_SPLIT_POPOVER_HEIGHT,
+      );
+      dialog.style.height = height !== null ? `${height}px` : "";
+    };
+    update();
+    window.addEventListener("resize", update);
+    return () => {
+      window.removeEventListener("resize", update);
+      dialog.style.height = "";
+    };
+  }, [open, showSplitWorkbench]);
+
   return (
     <div ref={containerRef} className="relative">
       <Button
@@ -349,18 +376,34 @@ export function ModelSwitcher({
         aria-expanded={open}
         aria-controls={open ? dialogId : undefined}
         aria-haspopup="dialog"
-        className="-ml-1.5 h-7 gap-1.5 px-2 tabular-nums"
+        className="h-7 gap-1.5 rounded-sm border border-hairline bg-surface-subtle px-2 text-fg tabular-nums hover:border-border-strong hover:bg-fill-hover"
         onClick={() => (open ? closePopover() : openPopover())}
       >
         {activeProfile && (
-          <ProviderIcon preset={activeProfile.preset} size={14} className="text-fg-secondary" />
+          <ProviderIcon preset={activeProfile.preset} size={14} className="shrink-0 text-fg-secondary" />
         )}
-        <span className="max-w-[240px] truncate">{triggerLabel}</span>
-        <ChevronDown size={14} strokeWidth={1.6} aria-hidden />
+        <span className="max-w-[200px] truncate">
+          {!isDesktop
+            ? "模型（预览）"
+            : runtimeLoading && !runtimeStatus
+              ? "读取模型..."
+              : activeModel
+                ? activeModel
+                : activeProfile
+                  ? `${activeProfile.name}（无模型）`
+                  : "未配置模型"}
+        </span>
+        {isDesktop && activeModel && displayedEffort && (
+          <span className="shrink-0 rounded-xs bg-accent-soft px-1 text-meta font-medium text-accent">
+            {REASONING_EFFORT_LABELS[displayedEffort]}
+          </span>
+        )}
+        <ChevronDown size={14} strokeWidth={1.6} aria-hidden className="shrink-0 text-fg-secondary" />
       </Button>
 
       {open && (
         <div
+          ref={dialogRef}
           id={dialogId}
           role="dialog"
           aria-labelledby={titleId}

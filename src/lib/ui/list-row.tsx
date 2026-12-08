@@ -11,8 +11,7 @@ export interface ListRowProps extends Omit<ComponentProps<"button">, "children">
   selected?: boolean;
 }
 
-// 左栏会话项与底部入口共用一种行。选中态只靠中性填充和字重区分：
-// 彩色左竖条、阴影、蓝底都是 docs/design/anti-patterns.md 第 2 节列出的模板化特征。
+// 左栏会话项与底部入口共用一种行。选中态采用实体抬升卡面与字重区分，严禁彩色左竖条与重底色。
 export function ListRow({ label, icon, hint, selected = false, className, type, ...props }: ListRowProps) {
   return (
     <button
@@ -23,7 +22,9 @@ export function ListRow({ label, icon, hint, selected = false, className, type, 
         "transition-colors duration-140 ease-apple",
         "focus-visible:ring-2 focus-visible:ring-accent focus-visible:outline-none",
         "disabled:pointer-events-none disabled:text-fg-tertiary",
-        selected ? "bg-fill-selected font-medium text-fg" : "text-fg-secondary hover:bg-fill-hover hover:text-fg",
+        selected
+          ? "bg-surface-raised font-medium text-fg shadow-card"
+          : "text-fg-secondary hover:bg-fill-hover hover:text-fg",
         className,
       )}
       {...props}

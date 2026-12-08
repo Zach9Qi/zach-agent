@@ -3,6 +3,8 @@
 // 亮/暗两套变量一一配对、docs/design/tokens.md 2.1 节的对比度矩阵全部达标。
 // 只看页面“看起来对”证明不了这些，改错一个暗色值或漏掉一个 initial 时界面照样能渲染。
 // ?raw 由 Vite 返回源文件原文，不经 Tailwind 编译；src 的 tsconfig 不含 node 类型，所以不用 node:fs。
+import ANTI_PATTERNS_DOC from "../../docs/design/anti-patterns.md?raw";
+import DESIGN_README_DOC from "../../docs/design/README.md?raw";
 import STYLES_SOURCE from "../styles.css?raw";
 import { describe, expect, it } from "vitest";
 
@@ -170,8 +172,15 @@ function contrast(a: Rgba, b: Rgba): number {
 // 与 docs/design/tokens.md 2.1 节逐行对应。bg 是自下而上的叠层，第一个必须是不透明表面。
 const SURFACES = ["surface-canvas", "surface-sidebar", "surface-subtle", "surface-raised"];
 const PAIRS: { fg: string[]; bg: string[][]; min: number }[] = [
-  { fg: ["fg", "fg-secondary", "accent", "danger"], bg: SURFACES.map((s) => [s]), min: 4.5 },
-  { fg: ["fg", "fg-secondary"], bg: [["control-track"], ["control-active"]], min: 4.5 },
+  { fg: ["fg", "fg-secondary", "accent", "danger", "success"], bg: SURFACES.map((s) => [s]), min: 4.5 },
+  { fg: ["fg", "fg-secondary"], bg: [["control-track"], ["control-active"], ["accent-tint"]], min: 4.5 },
+  {
+    fg: ["accent"],
+    bg: [["surface-canvas", "accent-soft"], ["surface-raised", "accent-soft"], ["accent-tint"]],
+    min: 4.5,
+  },
+  { fg: ["success"], bg: [["surface-subtle", "success-soft"]], min: 4.5 },
+  { fg: ["danger"], bg: [["surface-subtle", "danger-soft"]], min: 4.5 },
   {
     fg: ["fg-secondary"],
     bg: [
@@ -310,12 +319,12 @@ describe("T-006 填充层可分辨度", () => {
     expect([...fillStepIssues(blocks.light, "亮色"), ...fillStepIssues(blocks.darkAttr, "暗色")]).toEqual([]);
   });
 
-  it("亮色悬停改回校准前的 0.045 会被发现", () => {
+  it("亮色悬停向选中靠拢到 0.055 时会被发现", () => {
     const light = new Map(blocks.light);
-    light.set("--fill-hover", "rgb(0 0 0 / 0.045)");
-    expect(fillStepIssues(light, "亮色")).toEqual([
-      "亮色 surface-sidebar+fill-hover 与 surface-sidebar+fill-selected 只差 4.9/255",
-    ]);
+    light.set("--fill-hover", "rgb(15 23 42 / 0.055)");
+    const issues = fillStepIssues(light, "亮色");
+    expect(issues).toHaveLength(1);
+    expect(issues[0]).toMatch(/^亮色 surface-sidebar\+fill-hover 与 surface-sidebar\+fill-selected 只差 \d+\.\d\/255$/);
   });
 });
 
@@ -414,15 +423,19 @@ describe("T-062 局部主题预览作用域", () => {
   });
 });
 
-describe("物理控件凹凸质感工具类", () => {
+describe("物理控件凹凸质感与主动作/呼吸点深度工具类", () => {
   const css = stripComments(CSS);
   const blocks = parseBlocks(CSS);
 
-  it("亮/暗主题均定义控件凹槽与滑块立体深度变量，并由语义 @utility 绑定", () => {
+  it("亮/暗主题均定义控件凹槽、滑块深度、主动作高光与呼吸点光晕变量，并由语义 @utility 绑定", () => {
     expect(blocks.light.has("--control-track-depth")).toBe(true);
     expect(blocks.light.has("--control-thumb-depth")).toBe(true);
+    expect(blocks.light.has("--btn-primary-highlight")).toBe(true);
+    expect(blocks.light.has("--dot-accent-ring")).toBe(true);
     expect(blockBody(css, "@utility control-track-inset")).toContain("var(--control-track-depth)");
     expect(blockBody(css, "@utility control-thumb-raised")).toContain("var(--control-thumb-depth)");
+    expect(blockBody(css, "@utility btn-primary-depth")).toContain("var(--btn-primary-highlight)");
+    expect(blockBody(css, "@utility dot-accent-halo")).toContain("var(--dot-accent-ring)");
   });
 });
 
@@ -435,5 +448,29 @@ describe("全局可交互控件手型指针", () => {
     expect(baseLayer).toContain('button:not(:disabled):not([aria-disabled="true"])');
     expect(baseLayer).toContain('[role="button"]:not(:disabled):not([aria-disabled="true"])');
     expect(baseLayer).toMatch(/cursor\s*:\s*pointer\s*;/);
+  });
+});
+
+describe("设计文档与 styles.css 阴影档位一致性", () => {
+  const { theme } = parseBlocks(CSS);
+  const shadowClasses = [...theme.matchAll(/--shadow-([a-z][a-z-]*)\s*:\s*var\(/g)].map(
+    (m) => `shadow-${m[1]}`,
+  );
+
+  it("docs/design/anti-patterns.md 第 1 节阴影白名单覆盖 styles.css 全部语义阴影类", () => {
+    expect(shadowClasses.length).toBeGreaterThanOrEqual(2);
+    const shadowRow = ANTI_PATTERNS_DOC.split(/\r?\n/).find((line) => line.includes("超标阴影与发光阴影"));
+    expect(shadowRow).toBeDefined();
+    for (const cls of shadowClasses) {
+      expect(shadowRow, `anti-patterns.md 阴影白名单缺少 ${cls}`).toContain(`\`${cls}\``);
+    }
+  });
+
+  it("docs/design/README.md 中声明的阴影档位数量与 styles.css 一致", () => {
+    const matches = [...DESIGN_README_DOC.matchAll(/(\d+)\s*档(?:语义立体)?阴影/g)];
+    expect(matches.length).toBeGreaterThanOrEqual(2);
+    for (const match of matches) {
+      expect(Number(match[1]), `README.md 阴影档位数字过期：${match[0]}`).toBe(shadowClasses.length);
+    }
   });
 });

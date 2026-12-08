@@ -18,7 +18,7 @@ export function Composer() {
         setText("");
         setGenerating(true);
       }}
-      className="rounded-lg bg-surface-raised px-3.5 pt-3 pb-2.5 shadow-composer focus-within:ring-1 focus-within:ring-accent"
+      className="rounded-lg bg-surface-raised px-4 pt-3 pb-2.5 shadow-composer focus-within:ring-1 focus-within:ring-accent"
     >
       <textarea
         ref={textareaRef}
@@ -29,13 +29,16 @@ export function Composer() {
         placeholder="描述任务，或用 @ 引用文件"
         className="block max-h-[min(140px,22vh)] min-h-11 w-full resize-none overflow-y-auto bg-transparent text-body text-fg outline-none placeholder:text-fg-tertiary"
       />
-      <div className="mt-1.5 flex items-center gap-1">
-        <Button className="-ml-1.5 h-7 gap-1 px-2">
+      <div className="mt-2 flex items-center gap-1.5 border-t border-hairline pt-2">
+        <Button className="h-7 gap-1.5 rounded-sm border border-hairline bg-surface-subtle px-2 text-fg hover:border-border-strong hover:bg-fill-hover">
           默认模型
-          <ChevronDown size={14} strokeWidth={1.6} aria-hidden />
+          <ChevronDown size={14} strokeWidth={1.6} aria-hidden className="text-fg-secondary" />
         </Button>
-        <Button aria-label="挂载工作区文件" className="size-7">
-          <Paperclip size={16} strokeWidth={1.6} aria-hidden />
+        <Button
+          aria-label="挂载工作区文件"
+          className="size-7 rounded-sm border border-hairline bg-surface-subtle hover:border-border-strong hover:bg-fill-hover"
+        >
+          <Paperclip size={15} strokeWidth={1.6} aria-hidden />
         </Button>
         {generating ? (
           <Button
@@ -48,7 +51,7 @@ export function Composer() {
           </Button>
         ) : (
           <Button type="submit" variant="ink" aria-label="发送" disabled={text.trim() === ""} className="ml-auto size-8 rounded-full">
-            <ArrowUp size={16} strokeWidth={1.6} aria-hidden />
+            <ArrowUp size={16} strokeWidth={1.8} aria-hidden />
           </Button>
         )}
       </div>

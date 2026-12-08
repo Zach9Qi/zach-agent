@@ -96,11 +96,33 @@ test.describe("桌面双栏工作台端到端冒烟路径", () => {
     await expect(closeBtn).toBeVisible();
 
     await minBtn.click();
+    const sheet = page.locator("[data-canvas-sheet]");
+    const unmaxSheet = await sheet.evaluate((el) => ({
+      radius: window.getComputedStyle(el).borderTopLeftRadius,
+      top: el.getBoundingClientRect().top,
+    }));
+    expect(unmaxSheet.radius).toBe("12px");
+    expect(unmaxSheet.top).toBeGreaterThanOrEqual(5);
+
     await maxBtn.click();
     const restoreBtn = page.getByRole("button", { name: "还原" });
     await expect(restoreBtn).toBeVisible();
+    // 最大化时内嵌画布自动贴齐窗口四边与去圆角，确保 Windows 右上角关闭按钮紧贴屏幕热区。
+    const maxSheet = await sheet.evaluate((el) => ({
+      radius: window.getComputedStyle(el).borderTopLeftRadius,
+      top: el.getBoundingClientRect().top,
+    }));
+    expect(maxSheet.radius).toBe("0px");
+    expect(maxSheet.top).toBeLessThanOrEqual(1);
+
     await restoreBtn.click();
     await expect(page.getByRole("button", { name: "最大化" })).toBeVisible();
+    const restoredSheet = await sheet.evaluate((el) => ({
+      radius: window.getComputedStyle(el).borderTopLeftRadius,
+      top: el.getBoundingClientRect().top,
+    }));
+    expect(restoredSheet.radius).toBe("12px");
+    expect(restoredSheet.top).toBeGreaterThanOrEqual(5);
 
     // 左栏底部仅保留已实现的“设置”入口，未实现占位项不再渲染。
     for (const label of ["知识库", "插件", "用量与审计"]) {
@@ -138,12 +160,16 @@ test.describe("桌面双栏工作台端到端冒烟路径", () => {
     });
     expect(shellMetrics.display).toBe("flex");
     expect(shellMetrics.flexDirection).toBe("row");
-    expect(shellMetrics.backgroundColor).toBe("rgb(255, 255, 255)");
-    expect(shellMetrics.color).toBe("rgb(29, 29, 31)");
+    expect(shellMetrics.backgroundColor).toBe("rgb(238, 241, 245)");
+    expect(shellMetrics.color).toBe("rgb(24, 26, 31)");
     expect(Math.abs(shellMetrics.height - shellMetrics.viewportHeight)).toBeLessThanOrEqual(1);
 
     const sidebarBg = await sidebar.evaluate((el) => window.getComputedStyle(el).backgroundColor);
-    expect(sidebarBg).toBe("rgb(245, 245, 247)");
+    expect(sidebarBg).toBe("rgb(238, 241, 245)");
+    const canvasBg = await page
+      .locator("[data-canvas-sheet]")
+      .evaluate((el) => window.getComputedStyle(el).backgroundColor);
+    expect(canvasBg).toBe("rgb(250, 251, 253)");
 
     const sidebarBox = await sidebar.boundingBox();
     const bannerBox = await banner.boundingBox();
@@ -153,7 +179,8 @@ test.describe("桌面双栏工作台端到端冒烟路径", () => {
     expect(mainBox).not.toBeNull();
     if (sidebarBox && bannerBox && mainBox) {
       expect(sidebarBox.y).toBeLessThanOrEqual(1);
-      expect(bannerBox.y).toBeLessThanOrEqual(1);
+      // 常规非最大化窗口右栏画布采用 6px 内嵌立体纸张布局，顶栏位于内嵌边距内。
+      expect(bannerBox.y).toBeLessThanOrEqual(8);
       expect(bannerBox.x).toBeGreaterThanOrEqual(sidebarBox.width - 1);
       expect(mainBox.y).toBeGreaterThanOrEqual(bannerBox.y + bannerBox.height - 1);
     }
@@ -234,16 +261,16 @@ test.describe("桌面双栏工作台端到端冒烟路径", () => {
     await darkThemeRadio.click();
     await expect(page.locator("html")).toHaveAttribute("data-theme", "dark");
     const darkBg = await page
-      .locator("#root > div")
+      .locator("[data-canvas-sheet]")
       .evaluate((el) => window.getComputedStyle(el).backgroundColor);
-    expect(darkBg).toBe("rgb(28, 28, 30)");
+    expect(darkBg).toBe("rgb(22, 25, 32)");
 
     await themeGroup.getByRole("radio", { name: "浅色" }).click();
     await expect(page.locator("html")).toHaveAttribute("data-theme", "light");
     const lightBg = await page
-      .locator("#root > div")
+      .locator("[data-canvas-sheet]")
       .evaluate((el) => window.getComputedStyle(el).backgroundColor);
-    expect(lightBg).toBe("rgb(255, 255, 255)");
+    expect(lightBg).toBe("rgb(250, 251, 253)");
 
     // 切到“关于”Tab 检查品牌卡片、版本徽章与运行环境诊断。
     await page.getByRole("tab", { name: "关于" }).click();
@@ -581,7 +608,7 @@ test.describe("桌面双栏工作台端到端冒烟路径", () => {
 
     await page.getByRole("button", { name: "返回对话" }).click();
     const darkSidebarBg = await sidebar.evaluate((el) => window.getComputedStyle(el).backgroundColor);
-    expect(darkSidebarBg).toBe("rgb(20, 20, 22)");
+    expect(darkSidebarBg).toBe("rgb(16, 18, 22)");
     await yesterdayRow.hover();
     await yesterdayRow.getByRole("button", { name: "重命名会话：ADR-0011 契约定稿" }).click();
     const darkRenameInput = sidebar.getByLabel("编辑会话标题");

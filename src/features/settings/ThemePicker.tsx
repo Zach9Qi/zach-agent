@@ -34,13 +34,13 @@ function MiniDesktopSurface({ preview }: { preview: "light" | "dark" }) {
   return (
     <div data-theme-preview={preview} className="flex h-full w-full bg-surface-canvas">
       <div className="flex w-[30%] shrink-0 flex-col gap-1.5 border-r border-hairline bg-surface-sidebar p-2">
-        <span className="h-1.5 w-8 rounded-full bg-fill-selected" />
+        <span className="h-1.5 w-8 rounded-full bg-surface-raised" />
         <span className="h-1.5 w-10 rounded-full bg-fill-selected" />
         <span className="h-1.5 w-6 rounded-full bg-hairline" />
       </div>
       <div className="flex flex-1 flex-col justify-between p-2">
         <div className="space-y-1.5">
-          <div className="ml-auto h-2 w-10 rounded-xs bg-surface-subtle" />
+          <div className="ml-auto h-2 w-10 rounded-xs border border-accent-border bg-accent-tint" />
           <div className="space-y-1">
             <span className="block h-1.5 w-14 rounded-full bg-fill-selected" />
             <span className="block h-1.5 w-10 rounded-full bg-hairline" />

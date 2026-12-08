@@ -1,6 +1,7 @@
 import { ChevronRight, Search } from "lucide-react";
 import { useId, useMemo, useState, type ReactNode } from "react";
 
+import { cn } from "@/lib/cn";
 import type { ThemePreference } from "@/lib/theme";
 import { Button } from "@/lib/ui/button";
 import { SettingsGroup } from "@/lib/ui/settings-group";
@@ -36,6 +37,7 @@ export interface SettingsViewProps {
   onThemeChange: (theme: ThemePreference) => void;
   isDesktop: boolean;
   platform?: Platform | null;
+  isMaximized?: boolean;
   activeTab?: SettingsTabId;
   initialTab?: SettingsTabId;
   onTabChange?: (tab: SettingsTabId) => void;
@@ -100,6 +102,7 @@ export function SettingsView({
   onThemeChange,
   isDesktop,
   platform = null,
+  isMaximized = false,
   activeTab: controlledTab,
   initialTab = "general",
   onTabChange,
@@ -165,7 +168,7 @@ export function SettingsView({
   }
 
   return (
-    <div className="flex h-full min-h-0 w-full overflow-hidden bg-surface-canvas text-fg">
+    <div className="flex h-full min-h-0 w-full overflow-hidden bg-surface-sidebar text-fg">
       <SettingsSidebar
         baseId={baseId}
         platform={platform}
@@ -177,14 +180,27 @@ export function SettingsView({
         {...(onBack ? { onBack } : {})}
       />
 
-      <div className="relative flex min-w-0 flex-1 flex-col overflow-y-auto bg-surface-canvas">
-        {/* 右栏顶栏保持简洁，仅承接窗口拖拽与系统三键，不与正文大标题重复显示分类名。 */}
-        {renderTopBar?.("")}
-        <main className="flex flex-1 flex-col">
-          <section
-            aria-label="设置"
-            className="mx-auto flex w-full max-w-[600px] flex-1 flex-col gap-6 px-6 pt-4 pb-12"
-          >
+      <div
+        className={cn(
+          "flex min-w-0 flex-1 flex-col",
+          isMaximized ? "p-0" : "py-1.5 pr-1.5 pl-0",
+        )}
+      >
+        <div
+          data-canvas-sheet
+          className={cn(
+            "flex min-h-0 min-w-0 flex-1 flex-col overflow-hidden bg-surface-canvas",
+            isMaximized ? "rounded-none border-l border-hairline" : "rounded-md shadow-sheet",
+          )}
+        >
+          <div className="relative flex min-h-0 min-w-0 flex-1 flex-col overflow-y-auto bg-surface-canvas">
+            {/* 右栏顶栏保持简洁，仅承接窗口拖拽与系统三键，不与正文大标题重复显示分类名。 */}
+            {renderTopBar?.("")}
+            <main className="flex flex-1 flex-col">
+              <section
+                aria-label="设置"
+                className="mx-auto flex w-full max-w-[760px] flex-1 flex-col gap-6 px-6 pt-5 pb-12"
+              >
             <header>
               <h1 className="text-title text-fg">
                 {isSearching ? "搜索结果" : (currentTabMeta?.label ?? "设置")}
@@ -297,8 +313,10 @@ export function SettingsView({
               )}
               {aboutSlot}
             </div>
-          </section>
-        </main>
+            </section>
+            </main>
+          </div>
+        </div>
       </div>
     </div>
   );

@@ -1,9 +1,12 @@
 import { Check, ChevronDown, Folder, FolderOpen, X } from "lucide-react";
-import { useId, useMemo, useRef, useState } from "react";
+import { useId, useLayoutEffect, useMemo, useRef, useState } from "react";
 
 import { Button } from "@/lib/ui/button";
 import { useDismissibleLayer } from "@/lib/ui/use-dismissible-layer";
+import { workspaceBasename } from "@/lib/workspace-path";
 import type { IpcError } from "@/types/ipc-common";
+
+import { computeAvailablePopoverHeightAbove } from "./popover-bounds";
 
 export interface WorkspacePickerProps {
   isDesktop: boolean;
@@ -18,12 +21,8 @@ export interface WorkspacePickerProps {
   onClearError: () => void;
 }
 
-function workspaceBasename(path: string): string {
-  const normalized = path.replace(/[\\/]+$/, "");
-  if (normalized.length === 0) return path;
-  const parts = normalized.split(/[\\/]/);
-  return parts[parts.length - 1] || path;
-}
+const MAX_WORKSPACE_POPOVER_HEIGHT = 360;
+const MIN_WORKSPACE_POPOVER_HEIGHT = 180;
 
 // 输入舱底部工作区纯选择器与 shadow-popover 弹层（ADR-0012 第 3、5 节）：
 // 仅支持选择“不使用工作区”、历史已选工作区或通过系统原生对话框打开文件夹，不提供手动输入路径。
@@ -41,6 +40,8 @@ export function WorkspacePicker({
 }: WorkspacePickerProps) {
   const [open, setOpen] = useState(false);
   const containerRef = useRef<HTMLDivElement>(null);
+  const triggerRef = useRef<HTMLButtonElement>(null);
+  const dialogRef = useRef<HTMLDivElement>(null);
   const dialogId = useId();
   const titleId = useId();
 
@@ -49,6 +50,25 @@ export function WorkspacePicker({
     setOpen(false);
   }
   const effectiveOpen = open && !disabled;
+
+  useLayoutEffect(() => {
+    const dialog = dialogRef.current;
+    if (!effectiveOpen || !dialog) return;
+    const update = () => {
+      const maxHeight = computeAvailablePopoverHeightAbove(
+        triggerRef.current,
+        MIN_WORKSPACE_POPOVER_HEIGHT,
+        MAX_WORKSPACE_POPOVER_HEIGHT,
+      );
+      dialog.style.maxHeight = maxHeight !== null ? `${maxHeight}px` : "";
+    };
+    update();
+    window.addEventListener("resize", update);
+    return () => {
+      window.removeEventListener("resize", update);
+      dialog.style.maxHeight = "";
+    };
+  }, [effectiveOpen]);
 
   const selectableWorkspaces = useMemo(() => {
     const seen = new Set<string>();
@@ -125,6 +145,7 @@ export function WorkspacePicker({
   return (
     <div ref={containerRef} className="relative">
       <Button
+        ref={triggerRef}
         aria-label={workspaceRoot ? `当前工作区：${workspaceRoot}` : "绑定会话工作区"}
         aria-expanded={effectiveOpen}
         aria-controls={effectiveOpen ? dialogId : undefined}
@@ -134,26 +155,29 @@ export function WorkspacePicker({
           (isDesktop ? "未绑定工作区（仅纯对话）" : "浏览器预览模式下工作区不可用")
         }
         disabled={disabled || saving}
-        className="h-7 max-w-[200px] gap-1.5 px-2"
+        className={`h-7 max-w-[200px] gap-1.5 rounded-sm border border-hairline bg-surface-subtle px-2 hover:border-border-strong hover:bg-fill-hover ${
+          workspaceRoot ? "text-fg" : "text-fg-secondary"
+        }`}
         onClick={handleToggle}
       >
         {workspaceRoot ? (
-          <FolderOpen size={14} strokeWidth={1.6} aria-hidden className="shrink-0" />
+          <FolderOpen size={14} strokeWidth={1.7} aria-hidden className="shrink-0 text-accent" />
         ) : (
           <Folder size={14} strokeWidth={1.6} aria-hidden className="shrink-0" />
         )}
         <span className="truncate">{triggerLabel}</span>
-        <ChevronDown size={14} strokeWidth={1.6} aria-hidden className="shrink-0" />
+        <ChevronDown size={14} strokeWidth={1.6} aria-hidden className="shrink-0 text-fg-secondary" />
       </Button>
 
       {effectiveOpen && (
         <div
+          ref={dialogRef}
           id={dialogId}
           role="dialog"
           aria-labelledby={titleId}
-          className="absolute bottom-full left-0 z-20 mb-2 w-[320px] max-w-[calc(100vw-3rem)] rounded-md bg-surface-raised p-2 shadow-popover"
+          className="absolute bottom-full left-0 z-20 mb-2 flex w-[320px] max-w-[calc(100vw-3rem)] flex-col overflow-hidden rounded-md bg-surface-raised p-2 shadow-popover"
         >
-          <div className="flex items-center justify-between gap-2 px-1.5 pb-1.5">
+          <div className="flex shrink-0 items-center justify-between gap-2 px-1.5 pb-1.5">
             <h2 id={titleId} className="text-ui font-medium text-fg">
               会话工作区
             </h2>
@@ -178,7 +202,7 @@ export function WorkspacePicker({
             <>
               <ul
                 aria-label="工作区选项"
-                className="max-h-[240px] space-y-0.5 overflow-y-auto px-0.5 py-0.5"
+                className="min-h-0 flex-1 space-y-0.5 overflow-y-auto px-0.5 py-0.5"
               >
                 <li>
                   <button

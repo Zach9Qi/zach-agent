@@ -70,7 +70,7 @@ export function ProviderIconTile({ preset, size = "md", className }: ProviderIco
     <span
       aria-hidden="true"
       className={cn(
-        "flex shrink-0 items-center justify-center rounded-sm border border-hairline bg-surface-raised text-fg",
+        "flex shrink-0 items-center justify-center rounded-sm border border-hairline bg-surface-subtle text-fg",
         size === "sm" ? "size-7" : "size-9",
         className,
       )}

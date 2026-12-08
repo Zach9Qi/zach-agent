@@ -3,10 +3,10 @@ import type { ComponentProps } from "react";
 
 import { cn } from "@/lib/cn";
 
-// 墨色实心按钮全局只给唯一主动作（发送、仅本次允许、保存），同一视图里不并排出现两个。
-// outline 使用 bg-surface-raised 实底，避免放在浅灰设置分组内透出底色显得像禁用态。
+// 青瓷松石实心主按钮全局只给唯一主动作（发送、仅本次允许、保存），同一视图里不并排出现两个。
+// outline 使用 bg-surface-raised 实底，确保在浅底与卡片上保持明确可点击感。
 const variants = {
-  ink: "bg-ink text-on-ink hover:bg-ink-hover",
+  ink: "bg-ink text-on-ink btn-primary-depth hover:bg-ink-hover",
   outline: "border border-border-strong bg-surface-raised text-fg hover:bg-fill-hover",
   plain: "bg-transparent text-fg-secondary hover:bg-fill-hover hover:text-fg",
   danger: "bg-transparent text-fg-secondary hover:bg-danger hover:text-on-danger",

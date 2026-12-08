@@ -100,11 +100,12 @@ async function composerBottomBand(page: Page): Promise<{ band: Buffer; height: n
     if (!scroller || !form) throw new Error("缺少主画布滚动容器或输入舱表单");
     const formRect = form.getBoundingClientRect();
     const scrollerRect = scroller.getBoundingClientRect();
-    // 取样带取整宽（含 680px 阅读列两侧的缝）与输入舱底边到画布底边的整条 16px，不留 1-2px 盲区。
+    // 取样带覆盖完整 840px 工作列与两侧留白缝隙，仅避开内嵌画布 rounded-md（12px）左右圆角弧线合成抗锯齿。
+    const cornerInset = 12;
     return {
-      x: Math.round(scrollerRect.left),
+      x: Math.round(scrollerRect.left) + cornerInset,
       y: Math.round(formRect.bottom),
-      width: Math.round(scroller.clientWidth),
+      width: Math.round(scroller.clientWidth) - cornerInset * 2,
       height: Math.round(scrollerRect.bottom) - Math.round(formRect.bottom),
     };
   });

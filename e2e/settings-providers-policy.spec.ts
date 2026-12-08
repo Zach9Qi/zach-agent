@@ -279,10 +279,19 @@ for (const scheme of ["light", "dark"] as const) {
       await assertSidebarWidth(settingsNav, 248);
       await expect(page.getByRole("heading", { level: 1, name: "模型广场" })).toBeVisible();
 
-      // 服务商卡片紧凑单层无展开按钮；独立「模型测试」区支持按服务商筛选、搜索、多选批量测试与单处报错。
+      // 服务商卡片紧凑单层无展开按钮，在 760px 宽幅设置列下横向双列排布；独立「模型测试」区支持按服务商筛选、搜索、多选批量测试与单处报错。
       const antCard = page.getByRole("article", { name: "Anthropic 官方" });
+      const relayCard = page.getByRole("article", { name: "Anthropic 企业中转" });
       await expect(antCard).toBeVisible();
+      await expect(relayCard).toBeVisible();
       await expect(antCard.getByRole("button", { name: /展开|收起/ })).toHaveCount(0);
+      const antCardBox = await antCard.boundingBox();
+      const relayCardBox = await relayCard.boundingBox();
+      expect(antCardBox && relayCardBox).toBeTruthy();
+      if (antCardBox && relayCardBox) {
+        expect(relayCardBox.x).toBeGreaterThan(antCardBox.x + 100);
+        expect(Math.abs(relayCardBox.y - antCardBox.y)).toBeLessThanOrEqual(2);
+      }
 
       const testRegion = page.getByRole("region", { name: "模型测试" });
       await expect(testRegion).toBeVisible();
@@ -332,8 +341,8 @@ for (const scheme of ["light", "dark"] as const) {
         };
       });
       expect(previewBgs).toEqual({
-        light: "rgb(255, 255, 255)",
-        dark: "rgb(28, 28, 30)",
+        light: "rgb(250, 251, 253)",
+        dark: "rgb(22, 25, 32)",
       });
 
       const unlimitedSwitch = page.getByRole("switch", { name: "不限" });
@@ -524,7 +533,7 @@ for (const scheme of ["light", "dark"] as const) {
       }));
       expect(resetMetrics.clientHeight).toBeLessThanOrEqual(48);
 
-      // 7. 切至 880x560 最小窗口尺寸：核验输入舱按 22vh 自动收敛至 <=125px 且弹窗主体独立滚动、底栏按钮始终在视口内。
+      // 7. 切至 880x560 最小窗口尺寸：核验输入舱按 22vh 自动收敛至 <=125px、就绪居中启动台向上弹层零裁切，且弹窗主体独立滚动、底栏按钮始终在视口内。
       await page.setViewportSize({ width: 880, height: 560 });
       await composer.fill(multiLines);
       const minWindowComposer = await composer.evaluate((el) => ({
@@ -534,6 +543,38 @@ for (const scheme of ["light", "dark"] as const) {
       expect(minWindowComposer.clientHeight).toBeLessThanOrEqual(125);
       expect(minWindowComposer.scrollHeight).toBeGreaterThan(minWindowComposer.clientHeight);
       await composer.fill("");
+
+      // 新建空白会话进入居中启动台，校验 880x560 最小窗口高度下 ModelSwitcher 与 WorkspacePicker 向上弹层顶部不越过顶栏/画布顶边。
+      await page.getByRole("button", { name: "新建会话" }).click();
+      await expect(page.getByRole("heading", { level: 1, name: "开始新对话" })).toBeVisible();
+      const minBannerBox = await page.getByRole("banner").boundingBox();
+      const minSheetBox = await page.locator("[data-canvas-sheet]").boundingBox();
+      expect(minBannerBox && minSheetBox).toBeTruthy();
+
+      await page.getByRole("button", { name: /模型配置/ }).click();
+      const minModelDialog = page.getByRole("dialog", { name: "切换模型" });
+      await expect(minModelDialog).toBeVisible();
+      const minModelBox = await minModelDialog.boundingBox();
+      expect(minModelBox).not.toBeNull();
+      if (minModelBox && minBannerBox && minSheetBox) {
+        expect(minModelBox.y).toBeGreaterThanOrEqual(minSheetBox.y);
+        expect(minModelBox.y).toBeGreaterThanOrEqual(minBannerBox.y + minBannerBox.height - 1);
+      }
+      await expect(minModelDialog.getByRole("searchbox", { name: "全局搜索所有模型" })).toBeVisible();
+      await page.keyboard.press("Escape");
+      await expect(minModelDialog).toBeHidden();
+
+      await page.getByRole("button", { name: "绑定会话工作区" }).click();
+      const minWsDialog = page.getByRole("dialog", { name: "会话工作区" });
+      await expect(minWsDialog).toBeVisible();
+      const minWsBox = await minWsDialog.boundingBox();
+      expect(minWsBox).not.toBeNull();
+      if (minWsBox && minBannerBox && minSheetBox) {
+        expect(minWsBox.y).toBeGreaterThanOrEqual(minSheetBox.y);
+        expect(minWsBox.y).toBeGreaterThanOrEqual(minBannerBox.y + minBannerBox.height - 1);
+      }
+      await page.keyboard.press("Escape");
+      await expect(minWsDialog).toBeHidden();
 
       await page.getByRole("button", { name: "设置", exact: true }).click();
       await page.getByRole("tab", { name: "模型广场" }).click();
@@ -634,7 +675,7 @@ for (const scheme of ["light", "dark"] as const) {
       // T-066：每个厂商标识渲染单一内联 24x24 官方 logo；单色标识（OpenAI、OpenRouter、Moonshot）通过 currentColor
       // 自动跟随主题前景色，Anthropic 使用 Claude 官方橙色。已配置的 Anthropic 不进快速添加网格，图标在它的配置卡上。
       const quickAdd = page.getByRole("heading", { level: 2, name: "快速添加" }).locator("xpath=following-sibling::div[1]");
-      const expectedFg = scheme === "light" ? "rgb(29, 29, 31)" : "rgb(245, 245, 247)";
+      const expectedFg = scheme === "light" ? "rgb(24, 26, 31)" : "rgb(241, 243, 247)";
       const logoScopes = [
         ["anthropic", page.getByRole("article", { name: "Anthropic 默认" })],
         ...(["openai", "deepseek", "openrouter", "moonshot", "zhipu", "dashscope", "custom"] as const).map(
@@ -656,7 +697,7 @@ for (const scheme of ["light", "dark"] as const) {
 
       // 强制主题与系统配色相反时，单色品牌标识的 currentColor 立即跟随强制主题切换。
       const forced = scheme === "light" ? "dark" : "light";
-      const forcedFg = forced === "light" ? "rgb(29, 29, 31)" : "rgb(245, 245, 247)";
+      const forcedFg = forced === "light" ? "rgb(24, 26, 31)" : "rgb(241, 243, 247)";
       await page.evaluate((theme) => {
         document.documentElement.dataset.theme = theme;
       }, forced);

@@ -62,7 +62,8 @@ describe("StepTimeline", () => {
       "text-fg-secondary",
     );
     expect(capsule).toHaveAttribute("aria-expanded", "false");
-    expect(capsule.className).not.toMatch(/success|green|shadow|border/);
+    expect(capsule).toHaveClass("bg-surface-raised", "shadow-card");
+    expect(capsule.className).not.toMatch(/success|green|border/);
     expect(screen.getByText("已完成 1 步")).toHaveClass("tabular-nums");
     const durationGroup = capsule.querySelector('[data-metric-group="duration"]') as HTMLElement;
     const tokenGroup = capsule.querySelector('[data-metric-group="tokens"]') as HTMLElement;
@@ -70,7 +71,10 @@ describe("StepTimeline", () => {
     expect(durationGroup).toHaveTextContent("1.5s");
     expect(tokenGroup).toHaveClass("bg-surface-subtle", "rounded-xs", "tabular-nums");
     expect(tokenGroup).toHaveTextContent("↑100 ↓20");
-    expect(capsule.querySelector(".lucide-list-checks")).not.toBeNull();
+    const listChecks = capsule.querySelector(".lucide-list-checks");
+    expect(listChecks).not.toBeNull();
+    expect(listChecks).toHaveClass("text-fg-secondary");
+    expect(listChecks).not.toHaveClass("text-accent");
     expect(capsule.querySelector(".animate-breathe")).toBeNull();
     expect(screen.queryByRole("status")).not.toBeInTheDocument();
 
@@ -93,7 +97,7 @@ describe("StepTimeline", () => {
     expect(screen.getByRole("status")).toHaveTextContent("正在执行 read_file README.md");
     const capsule = screen.getByRole("button", { name: /正在执行/ });
     expect(capsule).toHaveAttribute("aria-expanded", "true");
-    expect(capsule.querySelector(".animate-breathe")).toHaveClass("size-1.5", "rounded-full", "bg-fg-secondary");
+    expect(capsule.querySelector(".animate-breathe")).toHaveClass("size-1.5", "rounded-full", "bg-accent");
     expect(capsule.querySelector(".lucide-list-checks")).toBeNull();
     // T-052：运行态默认过程叙事流，不显示“第 1 步”步头；点击右上轻量“按步”按钮可切入按步视图。
     expect(document.querySelector("[data-step-timeline]")).toHaveAttribute("data-timeline-view", "process");
@@ -2499,10 +2503,12 @@ describe("StepTimeline", () => {
       expect(within(detailList).getByRole("button", { name: /^已思考 再看 StepGroup/ })).toBeVisible();
       expect(within(detailList).getByRole("button", { name: /^读取 src\/features\/chat\/StepGroup\.tsx/ })).toBeVisible();
 
-      // 编辑里程碑保留中性灰 +1 -2 统计。
+      // 编辑里程碑保留 +1 -2 语义增删着色统计。
       const editBtn = screen.getByRole("button", { name: /^编辑 src\/features\/chat\/StepGroup\.tsx/ });
-      expect(editBtn.querySelector("[data-tool-stats]")).toHaveTextContent("+1 -2");
-      expect(editBtn.querySelector("[data-tool-stats]")).toHaveClass("text-fg-secondary");
+      const statsEl = editBtn.querySelector("[data-tool-stats]");
+      expect(statsEl).toHaveTextContent("+1 -2");
+      expect(statsEl?.querySelector(".text-success")).toHaveTextContent("+1");
+      expect(statsEl?.querySelector(".text-danger")).toHaveTextContent("-2");
     });
 
     it("过程叙事流中 terminal_exec 运行中展开、成功离场后自动收起、失败保持展开，且始终尊重用户手动切换", async () => {

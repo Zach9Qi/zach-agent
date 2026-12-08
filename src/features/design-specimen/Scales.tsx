@@ -24,9 +24,12 @@ const SWATCHES: { token: string; box: string; sample?: string }[] = [
   { token: "on-ink", box: "bg-ink text-on-ink", sample: "Aa 文字" },
   { token: "hairline", box: "border-2 border-hairline" },
   { token: "border-strong", box: "border-2 border-border-strong" },
-  { token: "accent", box: "text-accent", sample: "Aa 链接" },
+  { token: "accent", box: "text-accent", sample: "Aa 强调" },
   { token: "accent-soft", box: "bg-accent-soft" },
+  { token: "accent-tint", box: "border border-accent-border bg-accent-tint" },
   { token: "on-accent", box: "bg-accent text-on-accent", sample: "Aa 文字" },
+  { token: "success", box: "text-success", sample: "Aa 连通" },
+  { token: "success-soft", box: "bg-success-soft" },
   { token: "warning", box: "text-warning", sample: "Aa 高风险" },
   { token: "warning-soft", box: "bg-warning-soft" },
   { token: "danger", box: "text-danger", sample: "Aa 报错" },
@@ -51,6 +54,8 @@ const RADII = [
 ];
 
 const SHADOWS = [
+  { name: "shadow-sheet", className: "shadow-sheet" },
+  { name: "shadow-card", className: "shadow-card" },
   { name: "shadow-composer", className: "shadow-composer" },
   { name: "shadow-popover", className: "shadow-popover" },
 ];
@@ -64,7 +69,7 @@ function Section({ title, children }: { title: string; children: ReactNode }) {
   );
 }
 
-// 底部标尺分区：全部语义色、六档字号、4 档圆角与 2 档阴影，亮/暗切换时逐项对照。
+// 底部标尺分区：全部语义色、六档字号、4 档圆角与 4 档阴影，亮/暗切换时逐项对照。
 export function Scales() {
   return (
     <div className="mx-auto max-w-[960px] px-6 pb-16">
