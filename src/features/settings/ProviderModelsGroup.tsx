@@ -1,6 +1,7 @@
 import { Check, RefreshCw, X } from "lucide-react";
 import { useState } from "react";
 
+import { cn } from "@/lib/cn";
 import { Button } from "@/lib/ui/button";
 import { SearchField } from "@/lib/ui/search-field";
 import { SettingsGroup, SettingsRow } from "@/lib/ui/settings-group";
@@ -153,14 +154,22 @@ export function ProviderModelsGroup({
               const isPreferred = draft.preferredModel === entry.id;
               const probe = probeStates[entry.id];
               return (
-                <li key={entry.id}>
-                  <div className="flex items-center justify-between gap-1.5 px-2 py-1.5 text-ui">
+                <li key={entry.id} className={isPreferred ? "bg-fill-selected" : undefined}>
+                  <div
+                    className={cn(
+                      "relative isolate flex items-center justify-between gap-1.5 pr-1.5 text-ui transition-colors duration-140 ease-apple",
+                      !isPreferred && "hover:bg-fill-hover",
+                    )}
+                  >
                     <button
                       type="button"
                       onClick={() => onSelectPreferredModel(entry.id)}
-                      className={`flex min-w-0 flex-1 items-center gap-2 rounded-xs px-1.5 py-0.5 text-left transition-colors duration-140 ease-apple hover:bg-fill-hover focus-visible:ring-2 focus-visible:ring-accent focus-visible:outline-none ${
-                        isPreferred ? "font-medium text-fg" : "text-fg-secondary"
-                      }`}
+                      className={cn(
+                        "flex min-w-0 flex-1 items-center gap-2 py-2 pr-1.5 pl-3 text-left transition-colors duration-140 ease-apple focus-visible:outline-none",
+                        "after:absolute after:inset-0",
+                        "focus-visible:after:ring-2 focus-visible:after:ring-inset focus-visible:after:ring-accent",
+                        isPreferred ? "font-medium text-fg" : "text-fg-secondary",
+                      )}
                     >
                       <span className="flex size-3.5 shrink-0 items-center justify-center">
                         {isPreferred && <Check size={14} strokeWidth={1.6} aria-hidden />}
@@ -171,7 +180,7 @@ export function ProviderModelsGroup({
                       )}
                     </button>
 
-                    <div className="flex shrink-0 items-center gap-0.5">
+                    <div className="relative z-10 flex shrink-0 items-center gap-0.5">
                       {onTestModel && (
                         <ModelProbeButton
                           modelId={entry.id}

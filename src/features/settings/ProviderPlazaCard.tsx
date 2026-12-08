@@ -68,17 +68,24 @@ export function ProviderPlazaCard({
     <article
       aria-label={profile.name}
       data-provider-card={profile.id}
-      className="rounded-md border border-hairline bg-surface-subtle"
+      className="overflow-hidden rounded-md border border-hairline bg-surface-subtle"
     >
-      <div className="flex items-center gap-2 pr-2.5">
+      <div
+        className={cn(
+          "relative isolate flex items-center gap-2 py-3 pr-2.5 pl-3.5 transition-colors duration-140 ease-apple hover:bg-fill-hover",
+          expanded ? "rounded-t-md" : "rounded-md",
+        )}
+      >
         <button
           type="button"
           aria-expanded={expanded}
           aria-controls={panelId}
           onClick={onToggleExpand}
           className={cn(
-            "flex min-w-0 flex-1 items-center gap-3 px-3.5 py-3 text-left transition-colors duration-140 ease-apple hover:bg-fill-hover focus-visible:ring-2 focus-visible:ring-accent focus-visible:outline-none",
-            expanded ? "rounded-tl-md" : "rounded-l-md",
+            "flex min-w-0 flex-1 items-center gap-3 text-left focus-visible:outline-none",
+            "after:absolute after:inset-0",
+            expanded ? "after:rounded-t-md" : "after:rounded-md",
+            "focus-visible:after:ring-2 focus-visible:after:ring-inset focus-visible:after:ring-accent",
           )}
         >
           <ProviderIconTile preset={profile.preset} />
@@ -98,7 +105,7 @@ export function ProviderPlazaCard({
           </div>
         </button>
 
-        <div className="flex shrink-0 items-center gap-0.5">
+        <div className="relative z-10 flex shrink-0 items-center gap-0.5">
           {profile.supportsModelListing && (
             <Button
               variant="plain"
@@ -210,9 +217,14 @@ export function ProviderPlazaCard({
               </div>
 
               {filteredModels.length === 0 ? (
-                <div className="flex items-center justify-center gap-2 px-4 py-4 text-meta text-fg-secondary">
-                  <span>未找到匹配“{trimmedQuery}”的模型</span>
-                  <Button variant="plain" size="xs" onClick={() => setModelQuery("")}>
+                <div className="flex flex-wrap items-center justify-center gap-x-2 gap-y-1 px-4 py-4 text-center text-meta text-fg-secondary">
+                  <span className="min-w-0 break-all">未找到匹配“{trimmedQuery}”的模型</span>
+                  <Button
+                    variant="plain"
+                    size="xs"
+                    className="shrink-0"
+                    onClick={() => setModelQuery("")}
+                  >
                     清空筛选
                   </Button>
                 </div>
@@ -224,18 +236,24 @@ export function ProviderPlazaCard({
                   {filteredModels.map((entry) => {
                     const isSelected = isCurrent && activeModel === entry.id;
                     const probe = probeStates[entry.id];
+                    const rowDisabled = !configReady || listBusy;
                     return (
-                      <li key={entry.id}>
-                        <div className="flex items-center justify-between gap-2 px-2 py-1.5">
+                      <li key={entry.id} className={isSelected ? "bg-fill-selected" : undefined}>
+                        <div
+                          className={cn(
+                            "relative isolate flex items-center justify-between gap-2 pr-2 transition-colors duration-140 ease-apple",
+                            !isSelected && !rowDisabled && "hover:bg-fill-hover",
+                          )}
+                        >
                           <button
                             type="button"
-                            disabled={!configReady || listBusy}
+                            disabled={rowDisabled}
                             onClick={() => onSelectModel(entry.id)}
                             className={cn(
-                              "flex min-w-0 flex-1 items-center gap-2 rounded-xs px-2 py-1 text-left transition-colors duration-140 ease-apple focus-visible:ring-2 focus-visible:ring-accent focus-visible:outline-none disabled:opacity-50",
-                              isSelected
-                                ? "bg-fill-selected font-medium text-fg"
-                                : "text-fg hover:bg-fill-hover",
+                              "flex min-w-0 flex-1 items-center gap-2 py-2 pr-2 pl-3.5 text-left transition-colors duration-140 ease-apple focus-visible:outline-none disabled:opacity-50",
+                              "after:absolute after:inset-0",
+                              "focus-visible:after:ring-2 focus-visible:after:ring-inset focus-visible:after:ring-accent",
+                              isSelected ? "font-medium text-fg" : "text-fg",
                             )}
                           >
                             <span className="flex size-3.5 shrink-0 items-center justify-center">
@@ -247,12 +265,14 @@ export function ProviderPlazaCard({
                             )}
                           </button>
 
-                          <ModelProbeButton
-                            modelId={entry.id}
-                            probe={probe}
-                            disabled={!configReady || !canTestModel}
-                            onTest={() => onTestModel(entry.id)}
-                          />
+                          <div className="relative z-10 flex shrink-0 items-center">
+                            <ModelProbeButton
+                              modelId={entry.id}
+                              probe={probe}
+                              disabled={!configReady || !canTestModel}
+                              onTest={() => onTestModel(entry.id)}
+                            />
+                          </div>
                         </div>
 
                         {probe?.status === "error" && (

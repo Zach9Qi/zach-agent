@@ -10,7 +10,7 @@ function ControlledSearch({
   initial = "",
   size = "md",
   surface = "canvas",
-  preventEnterSubmit = false,
+  preventEnterSubmit,
   onFormSubmit,
 }: {
   initial?: string;
@@ -35,7 +35,7 @@ function ControlledSearch({
         placeholder="搜索设置"
         size={size}
         surface={surface}
-        preventEnterSubmit={preventEnterSubmit}
+        {...(preventEnterSubmit !== undefined ? { preventEnterSubmit } : {})}
       />
     </form>
   );
@@ -63,14 +63,13 @@ describe("SearchField 搜索输入原语", () => {
     expect(box).toHaveValue("");
   });
 
-  it("紧凑档位与防表单回车提交正常工作", async () => {
+  it("紧凑档位与默认阻止表单回车提交正常工作", async () => {
     const user = userEvent.setup();
     const onSubmit = vi.fn();
     render(
       <ControlledSearch
         size="sm"
         surface="subtle"
-        preventEnterSubmit
         onFormSubmit={onSubmit}
       />,
     );

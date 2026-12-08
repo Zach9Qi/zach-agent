@@ -15,8 +15,9 @@ export interface SearchFieldProps {
   size?: "sm" | "md";
   // surface 控制输入框底色：canvas 用于侧栏与浅灰卡片内；subtle 用于纯白展开列表内。
   surface?: "canvas" | "subtle";
-  // 在表单弹窗内使用搜索框时阻止回车触发表单提交。
+  // 默认阻止回车触发表单隐式提交（实时搜索过滤框不应误提交外层表单，如聊天输入舱或配置弹窗）。
   preventEnterSubmit?: boolean;
+  autoFocus?: boolean;
 }
 
 // 统一带图标与清空按钮的搜索输入原语（docs/design/patterns.md 第 7 节）。
@@ -29,7 +30,8 @@ export function SearchField({
   disabled = false,
   size = "md",
   surface = "canvas",
-  preventEnterSubmit = false,
+  preventEnterSubmit = true,
+  autoFocus = false,
 }: SearchFieldProps) {
   const inputRef = useRef<HTMLInputElement>(null);
   const compact = size === "sm";
@@ -49,6 +51,7 @@ export function SearchField({
         aria-label={ariaLabel}
         value={value}
         disabled={disabled}
+        autoFocus={autoFocus}
         onChange={(event) => onValueChange(event.target.value)}
         onKeyDown={(event) => {
           if (preventEnterSubmit && event.key === "Enter") {
