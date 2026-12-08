@@ -548,6 +548,10 @@ describe("App 桌面工作台：流式对话、步骤时间轴与进度投影", 
     );
     expect(abnormal).toHaveTextContent("执行失败");
     expect(within(abnormal as HTMLElement).getByText("上游返回 503")).toHaveClass("text-danger");
+    // 错误已由时间轴异常行唯一承接，不再在输入舱上方重复渲染红框或“本次回复未完成”。
+    expect(screen.getAllByText(/上游返回 503/)).toHaveLength(1);
+    expect(screen.getAllByRole("alert")).toHaveLength(1);
+    expect(screen.queryByText("本次回复未完成")).toBeNull();
   });
 
   it("新会话 send_message 未决期间点击新建会话，新空白页可立即发送独立消息且按 Escape 不误取消旧请求", async () => {
@@ -939,6 +943,7 @@ describe("App 桌面工作台：流式对话、步骤时间轴与进度投影", 
     const fallbackTimeline = document.querySelector("[data-step-timeline]") as HTMLElement;
     expect(within(fallbackTimeline).getByText("执行失败")).toBeVisible();
     expect(within(fallbackTimeline).getByText("Trace 写入失败")).toBeVisible();
+    expect(screen.getAllByText(/Trace 写入失败/)).toHaveLength(1);
 
     // 场景一b：后台工具执行中被取消且未落 Trace（磁盘产出无出参 fallback_step），切回后工具恢复 cancelled 显示“已中止”。
     await userEvent.click(screen.getByRole("button", { name: "新建会话" }));

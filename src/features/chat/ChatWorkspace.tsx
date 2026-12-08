@@ -24,6 +24,7 @@ import { formatStepStatusLabel } from "./step-format";
 import {
   approvalCardKey,
   assignApprovalsToSteps,
+  hasTimelineCarryingChatError,
   isPendingApproval,
   isVisibleFallbackApproval,
   resolveStreamingPhase,
@@ -324,7 +325,10 @@ export function ChatWorkspace({
     }
   }
 
-  const renderedMessages = messages.map((message) => {
+  const timelineCarriesChatError = hasTimelineCarryingChatError(messages, chatError, approvals);
+  const showComposerError = chatError !== null && !timelineCarriesChatError;
+
+  const renderedMessages = messages.map((message, messageIndex) => {
     if (message.role === "user") {
       return (
         <div key={message.id} data-message-role="user" className="flex justify-end">
@@ -348,6 +352,10 @@ export function ChatWorkspace({
     const hasTurnPendingApproval = turnApprovals.some(isPendingApproval);
     const { closingStepId, closingText } = resolveTurnPresentation(message);
 
+    const isLatestTurn = messageIndex === messages.length - 1;
+    const timelineAlertError =
+      isLatestTurn && timelineCarriesChatError && chatError ? chatError.message : undefined;
+
     return (
       <article
         key={message.id}
@@ -366,6 +374,7 @@ export function ChatWorkspace({
             workspaceRoot={workspaceRoot}
             approvalsByStepId={stepApprovals}
             latestPendingApprovalKey={latestPendingKey}
+            alertError={timelineAlertError}
             onResolveApproval={onResolveApproval}
           />
         )}
@@ -399,9 +408,12 @@ export function ChatWorkspace({
         {message.status === "max_steps_exceeded" && (
           <p className="text-meta text-fg-secondary">已达到单轮最大步数上限</p>
         )}
-        {message.status === "failed" && closingText === null && message.content.length === 0 && (
-          <p className="text-meta text-fg-secondary">本次回复未完成</p>
-        )}
+        {message.status === "failed" &&
+          steps.length === 0 &&
+          closingText === null &&
+          message.content.length === 0 && (
+            <p className="text-meta text-fg-secondary">本次回复未完成</p>
+          )}
       </article>
     );
   });
@@ -474,7 +486,7 @@ export function ChatWorkspace({
               </span>
             </div>
           )}
-          {chatError && (
+          {showComposerError && (
             <div
               role="alert"
               className="mb-2 flex items-center justify-between gap-3 rounded-sm bg-danger-soft px-3 py-2 text-ui text-danger"

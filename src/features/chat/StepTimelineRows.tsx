@@ -9,8 +9,13 @@ import type { ApprovalDecision } from "@/types/ipc-common";
 import type { ApprovalCardItem, TimelineStep, TimelineToolCall } from "@/types/ui-chat";
 
 import { ApprovalCard } from "./ApprovalCard";
-import { ABORTED_TOOL_TEXT, computeLiveElapsedMs, formatToolOutput } from "./step-format";
-import { approvalCardKey, isPendingApproval } from "./step-projection";
+import { ABORTED_TOOL_TEXT, computeLiveElapsedMs } from "./step-format";
+import {
+  approvalCardKey,
+  formatDeniedApprovalNote,
+  isPendingApproval,
+  resolveToolErrorDisplay,
+} from "./step-projection";
 import { Metric, ROW_BUTTON_CLASS, UsageDetail } from "./step-timeline-metrics";
 import { presentTool } from "./tool-presenters";
 
@@ -44,7 +49,7 @@ interface ExpandableRowProps {
   statsText?: string | null | undefined;
   metric: ReactNode;
   // 行下方的说明文字：报错原因用 text-danger，用户主动中止用中性灰。
-  note?: { text: string; tone: "danger" | "neutral" } | undefined;
+  note?: { text: string; tone: "danger" | "neutral"; isAlert?: boolean } | undefined;
   detailLabel: string;
   // 工具出参详情整体限高可滚动；推理/模型步仅对长文本正文限高，避免底部 <dl> 指标网格在窄屏被裁切。
   constrainDetailHeight?: boolean;
@@ -117,9 +122,12 @@ function ExpandableRow({
       </button>
       {note && (
         <p
+          role={note.isAlert ? "alert" : undefined}
           className={cn(
-            "truncate pb-1 pl-7.5 text-meta",
-            note.tone === "danger" ? "text-danger" : "text-fg-secondary",
+            "pb-1 pl-7.5 text-meta",
+            note.tone === "danger"
+              ? "whitespace-pre-wrap break-words text-danger"
+              : "truncate text-fg-secondary",
           )}
         >
           {note.text}
@@ -227,6 +235,7 @@ export function ToolRow({
   workspaceRoot,
   approvals,
   latestPendingApprovalKey,
+  alertError,
   onResolveApproval,
   autoExpandOverride,
   autoCollapseWhenInactive = false,
@@ -239,6 +248,7 @@ export function ToolRow({
   workspaceRoot?: string | null | undefined;
   approvals: readonly ApprovalCardItem[];
   latestPendingApprovalKey: string | null;
+  alertError?: string | undefined;
   onResolveApproval: (item: ApprovalCardItem, decision: ApprovalDecision) => void;
   autoExpandOverride?: boolean | undefined;
   autoCollapseWhenInactive?: boolean | undefined;
@@ -250,25 +260,20 @@ export function ToolRow({
   const pendingApprovals = approvals.filter(isPendingApproval);
   const deniedCard = approvals.find((card) => card.status === "denied");
   const abortedCard = approvals.find((card) => card.status === "aborted");
-  const deniedNote = deniedCard
-    ? deniedCard.resolvedReason
-      ? `已拒绝：${deniedCard.resolvedReason}`
-      : "已拒绝"
-    : undefined;
+  const deniedNote = formatDeniedApprovalNote(deniedCard);
   // 用户主动停止不是故障：cancelled 工具中性显示，说明固定为中止文案；出参（可能带 isError 的真实输出）只在展开区审计。
-  // 归属工具行的拒绝/中止卡不保留大卡片（T-053）：无出参或竞态未收口时分别由本行红字拒绝/中性中止说明承接。
+  // 归属工具行的拒绝/中止卡不保留大卡片（T-053）：错误文案经 resolveToolErrorDisplay 与 hasTimelineCarryingChatError 共享同一判定。
   const note = cancelled
     ? { text: ABORTED_TOOL_TEXT, tone: "neutral" as const }
     : isError
-      ? {
-          text:
-            presentation.errorNote ||
-            firstLine(call.output ? formatToolOutput(call.output) : "") ||
-            deniedNote ||
-            step.error ||
-            "执行失败",
-          tone: "danger" as const,
-        }
+      ? (() => {
+          const resolved = resolveToolErrorDisplay(call, step.error, deniedNote, alertError);
+          return {
+            text: resolved.text,
+            tone: "danger" as const,
+            isAlert: resolved.isAlert,
+          };
+        })()
       : deniedNote
         ? { text: deniedNote, tone: "danger" as const }
         : abortedCard
@@ -343,7 +348,13 @@ export function ToolRow({
   );
 }
 
-export function AbnormalRow({ step }: { step: TimelineStep }) {
+export function AbnormalRow({
+  step,
+  alertError,
+}: {
+  step: TimelineStep;
+  alertError?: string | undefined;
+}) {
   const failed = step.status === "failed";
   const Icon = failed ? CircleX : CircleSlash;
   return (
@@ -357,7 +368,14 @@ export function AbnormalRow({ step }: { step: TimelineStep }) {
         />
         <span className="min-w-0 flex-1 truncate text-fg">{failed ? "执行失败" : "已中止"}</span>
       </div>
-      {failed && step.error && <p className="truncate pb-1 pl-7.5 text-meta text-danger">{step.error}</p>}
+      {failed && step.error && (
+        <p
+          role={alertError !== undefined && step.error === alertError ? "alert" : undefined}
+          className="pb-1 pl-7.5 text-meta whitespace-pre-wrap break-words text-danger"
+        >
+          {step.error}
+        </p>
+      )}
     </li>
   );
 }

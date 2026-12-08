@@ -32,6 +32,7 @@ import {
   formatTokensPerSecond,
   formatToolOutput,
   formatTurnRateTitle,
+  hasTimelineCarryingChatError,
   isStepWaitingForFirstToken,
   joinStepTexts,
   LIVE_OUTPUT_MAX_CODE_UNITS,
@@ -1790,5 +1791,274 @@ describe("T-040 实时计时纯函数、真实 Token 聚合与 5 阶段流式文
     expect(redactedThink[0]?.thinkingStartedAtMs).toBe(4150);
     expect("thinkingStartedAtMs" in (stripLiveOutput(redactedThink)[0] ?? {})).toBe(false);
     expect("thinkingStartedAtMs" in (closeRunningSteps(redactedThink, "cancelled")[0] ?? {})).toBe(false);
+  });
+
+  it("hasTimelineCarryingChatError 仅在最新失败步已展示同一错误且无需输入舱快捷修复按钮时收口", () => {
+    const providerErr = { code: "PROVIDER_ERROR" as const, message: "上游返回 503", retryable: true };
+    const missingKeyErr = { code: "MISSING_API_KEY" as const, message: "尚未配置密钥", retryable: false };
+
+    // 无步骤或无错误不收口。
+    expect(hasTimelineCarryingChatError([], providerErr)).toBe(false);
+    expect(
+      hasTimelineCarryingChatError(
+        [{ id: "a1", role: "assistant", content: "", status: "failed" }],
+        providerErr,
+      ),
+    ).toBe(false);
+
+    // 异常行已承接相同错误 -> 收口输入舱重复横幅。
+    expect(
+      hasTimelineCarryingChatError(
+        [
+          {
+            id: "a2",
+            role: "assistant",
+            content: "",
+            status: "failed",
+            steps: [
+              { id: "r:step:0", stepIndex: 0, toolCalls: [], status: "failed", error: "上游返回 503" },
+            ],
+          },
+        ],
+        providerErr,
+      ),
+    ).toBe(true);
+
+    // 需要“前往设置”等修复按钮的错误仍保留输入舱横幅。
+    expect(
+      hasTimelineCarryingChatError(
+        [
+          {
+            id: "a3",
+            role: "assistant",
+            content: "",
+            status: "failed",
+            steps: [
+              { id: "r:step:0", stepIndex: 0, toolCalls: [], status: "failed", error: "尚未配置密钥" },
+            ],
+          },
+        ],
+        missingKeyErr,
+      ),
+    ).toBe(false);
+
+    // 运行中工具被失败收口带入同文错误 -> 收口输入舱重复横幅；工具出参为不同错误时不误吞。
+    expect(
+      hasTimelineCarryingChatError(
+        [
+          {
+            id: "a4",
+            role: "assistant",
+            content: "",
+            status: "failed",
+            steps: [
+              {
+                id: "r:step:0",
+                stepIndex: 0,
+                status: "failed",
+                error: "磁盘只读",
+                toolCalls: [
+                  {
+                    toolUseId: "tu-1",
+                    toolName: "file_write",
+                    arguments: {},
+                    status: "error",
+                    output: { content: [{ type: "text", text: "磁盘只读" }], isError: true },
+                  },
+                ],
+              },
+            ],
+          },
+        ],
+        { code: "INTERNAL_ERROR", message: "磁盘只读", retryable: false },
+      ),
+    ).toBe(true);
+
+    expect(
+      hasTimelineCarryingChatError(
+        [
+          {
+            id: "a5",
+            role: "assistant",
+            content: "",
+            status: "failed",
+            steps: [
+              {
+                id: "r:step:0",
+                stepIndex: 0,
+                status: "failed",
+                error: "Trace 写入失败",
+                toolCalls: [
+                  {
+                    toolUseId: "tu-2",
+                    toolName: "file_write",
+                    arguments: {},
+                    status: "error",
+                    output: { content: [{ type: "text", text: "磁盘只读" }], isError: true },
+                  },
+                ],
+              },
+            ],
+          },
+        ],
+        { code: "STORAGE_ERROR", message: "Trace 写入失败", retryable: false },
+      ),
+    ).toBe(false);
+
+    // terminal_exec 规范出参只渲染“退出码 1”，即使 stderr 含相同串也不得抑制输入舱横幅。
+    expect(
+      hasTimelineCarryingChatError(
+        [
+          {
+            id: "a6",
+            role: "assistant",
+            content: "",
+            status: "failed",
+            steps: [
+              {
+                id: "r:step:0",
+                stepIndex: 0,
+                status: "failed",
+                error: "上游返回 503",
+                toolCalls: [
+                  {
+                    toolUseId: "tu-term",
+                    toolName: "terminal_exec",
+                    arguments: { command: "curl x" },
+                    status: "error",
+                    output: {
+                      content: [{ type: "text", text: "exit_code: 1\nstderr:\n上游返回 503" }],
+                      isError: true,
+                    },
+                  },
+                ],
+              },
+            ],
+          },
+        ],
+        providerErr,
+      ),
+    ).toBe(false);
+
+    // 工具多行出参仅在次行包含错误串时（工具行只显示首行），不得抑制输入舱横幅。
+    expect(
+      hasTimelineCarryingChatError(
+        [
+          {
+            id: "a7",
+            role: "assistant",
+            content: "",
+            status: "failed",
+            steps: [
+              {
+                id: "r:step:0",
+                stepIndex: 0,
+                status: "failed",
+                error: "上游返回 503",
+                toolCalls: [
+                  {
+                    toolUseId: "tu-multi",
+                    toolName: "file_read",
+                    arguments: { path: "a.txt" },
+                    status: "error",
+                    output: {
+                      content: [{ type: "text", text: "第一行工具说明\n上游返回 503" }],
+                      isError: true,
+                    },
+                  },
+                ],
+              },
+            ],
+          },
+        ],
+        providerErr,
+      ),
+    ).toBe(false);
+
+    // 无出参报错工具附带 denied 审批卡时优先显示拒绝原因，不得吞掉步级错误。
+    expect(
+      hasTimelineCarryingChatError(
+        [
+          {
+            id: "a8",
+            role: "assistant",
+            content: "",
+            status: "failed",
+            runId: "run-denied",
+            steps: [
+              {
+                id: "run-denied:step:0",
+                stepIndex: 0,
+                status: "failed",
+                error: "上游返回 503",
+                toolCalls: [
+                  {
+                    toolUseId: "tu-denied",
+                    toolName: "file_write",
+                    arguments: { path: "a.txt" },
+                    status: "error",
+                  },
+                ],
+              },
+            ],
+          },
+        ],
+        providerErr,
+        [
+          {
+            sessionId: "sess-1",
+            runId: "run-denied",
+            stepIndex: 0,
+            toolUseId: "tu-denied",
+            toolName: "file_write",
+            arguments: { path: "a.txt" },
+            reason: "路径受限",
+            riskLevel: "medium",
+            status: "denied",
+            resolvedReason: "用户拒绝",
+          },
+        ],
+      ),
+    ).toBe(false);
+
+    // 多行 chatError 完整写入工具出参时：ToolRow 完整承接不截断并抑制输入舱横幅。
+    const multiLineErr = {
+      code: "PROVIDER_ERROR" as const,
+      message: "第一行错误\n第二行详细原因",
+      retryable: false,
+    };
+    expect(
+      hasTimelineCarryingChatError(
+        [
+          {
+            id: "a9",
+            role: "assistant",
+            content: "",
+            status: "failed",
+            steps: [
+              {
+                id: "r:step:0",
+                stepIndex: 0,
+                status: "failed",
+                error: multiLineErr.message,
+                toolCalls: [
+                  {
+                    toolUseId: "tu-full-multi",
+                    toolName: "file_write",
+                    arguments: { path: "a.txt" },
+                    status: "error",
+                    output: {
+                      content: [{ type: "text", text: multiLineErr.message }],
+                      isError: true,
+                    },
+                  },
+                ],
+              },
+            ],
+          },
+        ],
+        multiLineErr,
+      ),
+    ).toBe(true);
   });
 });

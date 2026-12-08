@@ -245,6 +245,7 @@ function ProcessSegmentList({
   workspaceRoot,
   approvalsByStepId,
   latestPendingApprovalKey,
+  alertError,
   onResolveApproval,
 }: {
   blocks: readonly ProcessBlock[];
@@ -253,6 +254,7 @@ function ProcessSegmentList({
   workspaceRoot?: string | null | undefined;
   approvalsByStepId?: ReadonlyMap<string, readonly ApprovalCardItem[]> | undefined;
   latestPendingApprovalKey: string | null;
+  alertError?: string | undefined;
   onResolveApproval: (item: ApprovalCardItem, decision: ApprovalDecision) => void;
 }) {
   const segments = segmentBlocks(blocks);
@@ -328,6 +330,7 @@ function ProcessSegmentList({
                       workspaceRoot={workspaceRoot}
                       approvals={block.approvals}
                       latestPendingApprovalKey={latestPendingApprovalKey}
+                      alertError={alertError}
                       onResolveApproval={onResolveApproval}
                       autoExpandOverride={terminalAutoExpand}
                       autoCollapseWhenInactive={isTerminal}
@@ -353,7 +356,7 @@ function ProcessSegmentList({
                     </li>
                   );
                 case "abnormal":
-                  return <AbnormalRow key={block.key} step={block.step} />;
+                  return <AbnormalRow key={block.key} step={block.step} alertError={alertError} />;
               }
             })}
           </ul>
@@ -372,6 +375,7 @@ export interface ProcessStreamProps {
   workspaceRoot?: string | null | undefined;
   approvalsByStepId?: ReadonlyMap<string, readonly ApprovalCardItem[]> | undefined;
   latestPendingApprovalKey: string | null;
+  alertError?: string | undefined;
   onResolveApproval: (item: ApprovalCardItem, decision: ApprovalDecision) => void;
 }
 
@@ -384,6 +388,7 @@ export function ProcessStream({
   workspaceRoot,
   approvalsByStepId,
   latestPendingApprovalKey,
+  alertError,
   onResolveApproval,
 }: ProcessStreamProps) {
   const [olderOpen, setOlderOpen] = useState(false);
@@ -447,6 +452,7 @@ export function ProcessStream({
                 workspaceRoot={workspaceRoot}
                 approvalsByStepId={approvalsByStepId}
                 latestPendingApprovalKey={latestPendingApprovalKey}
+                alertError={alertError}
                 onResolveApproval={onResolveApproval}
               />
             </div>
@@ -460,6 +466,7 @@ export function ProcessStream({
         workspaceRoot={workspaceRoot}
         approvalsByStepId={approvalsByStepId}
         latestPendingApprovalKey={latestPendingApprovalKey}
+        alertError={alertError}
         onResolveApproval={onResolveApproval}
       />
     </div>

@@ -65,6 +65,7 @@ export interface StepGroupProps {
   workspaceRoot?: string | null | undefined;
   approvals: readonly ApprovalCardItem[];
   latestPendingApprovalKey: string | null;
+  alertError?: string | undefined;
   onResolveApproval: (item: ApprovalCardItem, decision: ApprovalDecision) => void;
 }
 
@@ -79,6 +80,7 @@ export function StepGroup({
   workspaceRoot,
   approvals,
   latestPendingApprovalKey,
+  alertError,
   onResolveApproval,
 }: StepGroupProps) {
   const stepAutoOpen = computeStepAutoOpen(turnStatus, step, isLastStep);
@@ -267,6 +269,7 @@ export function StepGroup({
                   workspaceRoot={workspaceRoot}
                   approvals={approvalsByToolUseId.get(row.call.toolUseId) ?? []}
                   latestPendingApprovalKey={latestPendingApprovalKey}
+                  alertError={alertError}
                   onResolveApproval={onResolveApproval}
                 />
               ))}
@@ -292,7 +295,7 @@ export function StepGroup({
 
           {abnormalRow && (
             <ul aria-label={`${label}状态`} className="space-y-0.5">
-              <AbnormalRow key={abnormalRow.key} step={abnormalRow.step} />
+              <AbnormalRow key={abnormalRow.key} step={abnormalRow.step} alertError={alertError} />
             </ul>
           )}
         </div>

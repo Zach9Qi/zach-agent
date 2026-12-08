@@ -279,31 +279,40 @@ for (const scheme of ["light", "dark"] as const) {
       await assertSidebarWidth(settingsNav, 248);
       await expect(page.getByRole("heading", { level: 1, name: "模型广场" })).toBeVisible();
 
-      // 展开 Anthropic 官方卡片（11 个模型）：校验独立滚动窗与实际连通测试（成功耗时 + 失败行下告警）及模型搜索。
+      // 服务商卡片紧凑单层无展开按钮；独立「模型测试」区支持按服务商筛选、搜索、多选批量测试与单处报错。
       const antCard = page.getByRole("article", { name: "Anthropic 官方" });
-      await antCard.getByRole("button", { name: "展开 Anthropic 官方 模型列表" }).click();
-      const antModelList = antCard.getByRole("list", { name: "Anthropic 官方 模型列表" });
-      const scrollMetrics = await antModelList.evaluate((el) => ({
+      await expect(antCard).toBeVisible();
+      await expect(antCard.getByRole("button", { name: /展开|收起/ })).toHaveCount(0);
+
+      const testRegion = page.getByRole("region", { name: "模型测试" });
+      await expect(testRegion).toBeVisible();
+      const testModelList = testRegion.getByRole("list", { name: "待测模型列表" });
+      const scrollMetrics = await testModelList.evaluate((el) => ({
         clientHeight: el.clientHeight,
         scrollHeight: el.scrollHeight,
       }));
-      expect(scrollMetrics.clientHeight).toBeLessThanOrEqual(262);
+      expect(scrollMetrics.clientHeight).toBeLessThanOrEqual(302);
       expect(scrollMetrics.scrollHeight).toBeGreaterThan(scrollMetrics.clientHeight);
 
-      await antCard.getByRole("button", { name: "测试模型 claude-sonnet-4-5 连通性" }).click();
-      await expect(antCard.getByText("已连通 · 186ms")).toBeVisible();
-      await antCard.getByRole("button", { name: "测试模型 claude-3-7-sonnet 连通性" }).click();
-      await expect(antCard.getByText("连接失败")).toBeVisible();
-      await expect(antCard.getByRole("alert")).toContainText("上游模型返回 404 模型不存在");
+      // 切换到 Anthropic 官方筛选，勾选两个模型批量测试（1 连通 + 1 失败），验证单处报错且无重复“连接失败”。
+      const filterGroup = testRegion.getByRole("group", { name: "按服务商筛选待测模型" });
+      await filterGroup.getByRole("button", { name: /Anthropic 官方/ }).click();
+      await testRegion.getByRole("checkbox", { name: "选择 Anthropic 官方 的 claude-sonnet-4-5" }).click();
+      await testRegion.getByRole("checkbox", { name: "选择 Anthropic 官方 的 claude-3-7-sonnet" }).click();
+      await testRegion.getByRole("button", { name: "批量测试 (2)" }).click();
+      await expect(testRegion.getByText("已连通 · 186ms")).toBeVisible();
+      await expect(testRegion.getByRole("alert")).toHaveCount(1);
+      await expect(testRegion.getByRole("alert")).toContainText("上游模型返回 404 模型不存在");
+      await expect(testRegion.getByText("连接失败")).toHaveCount(0);
       await settle(page);
       await saveAcceptanceScreenshot(page, testInfo, `t063-model-plaza-${scheme}.png`);
 
-      const antSearch = antCard.getByRole("searchbox", { name: "搜索 Anthropic 官方 模型" });
-      await antSearch.fill("custom-lab");
-      await expect(antCard.getByText("1 / 11")).toBeVisible();
-      await expect(antModelList.getByText("claude-custom-lab")).toBeVisible();
-      await expect(antModelList.getByText("claude-sonnet-4-5")).toHaveCount(0);
-      await antSearch.fill("");
+      const testSearch = testRegion.getByRole("searchbox", { name: "搜索待测模型" });
+      await testSearch.fill("custom-lab");
+      await expect(testRegion.getByText("1 / 16")).toBeVisible();
+      await expect(testModelList.getByText("claude-custom-lab")).toBeVisible();
+      await expect(testModelList.getByText("claude-sonnet-4-5")).toHaveCount(0);
+      await testSearch.fill("");
 
       // 2b. 切到“通用”Tab 验证外观微型预览选择卡与单轮步数上限（不限开启时收起数值输入，关闭后保存 1..=1000，全页零原生 <select>）。
       await expect(page.locator("select")).toHaveCount(0);
@@ -385,7 +394,7 @@ for (const scheme of ["light", "dark"] as const) {
       await saveAcceptanceScreenshot(page, testInfo, `t029-settings-delete-confirm-${scheme}.png`);
       await deleteDialog.getByRole("button", { name: "取消" }).click();
       await expect(deleteDialog).toHaveCount(0);
-      await expect(page.getByText("Anthropic 企业中转")).toBeVisible();
+      await expect(page.getByRole("article", { name: "Anthropic 企业中转" })).toBeVisible();
 
       await page.getByRole("button", { name: "删除 Anthropic 企业中转" }).click();
       await page.getByRole("dialog", { name: "删除服务商" }).getByRole("button", { name: "确认删除" }).click();
