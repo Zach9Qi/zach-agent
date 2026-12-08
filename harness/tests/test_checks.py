@@ -67,16 +67,26 @@ class SlopTest(unittest.TestCase):
 class TestIntegrityTest(unittest.TestCase):
     def test_weakening_detected(self):
         skipped = {"status": "M", "added": ["it." + SKIP + "'x', () => {})"], "removed": []}
-        self.assertTrue(checks.test_issues("src/a.test.ts", skipped, POLICY))
+        errs, warns = checks.test_issues("src/a.test.ts", skipped, POLICY)
+        self.assertTrue(errs)
+        self.assertEqual(warns, [])
+
+        # 断言净减少降级为软提醒，不阻断需求变更导致的测试精简
         weaker = {"status": "M", "added": [], "removed": ["expect(a).toBe(1)"]}
-        self.assertTrue(checks.test_issues("src/a.test.ts", weaker, POLICY))
-        self.assertTrue(checks.test_issues("tests/x.rs", {"status": "D", "added": [], "removed": []}, POLICY))
+        errs, warns = checks.test_issues("src/a.test.ts", weaker, POLICY)
+        self.assertEqual(errs, [])
+        self.assertTrue(warns)
+
+        # 删除整个测试文件与新增 #[ignore] 仍为硬错误
+        errs_del, _ = checks.test_issues("tests/x.rs", {"status": "D", "added": [], "removed": []}, POLICY)
+        self.assertTrue(errs_del)
         ignore = {"status": "M", "added": ["#[" + "ignore]"], "removed": []}
-        self.assertTrue(checks.test_issues("src-tauri/src/lib.rs", ignore, POLICY))
+        errs_ign, _ = checks.test_issues("src-tauri/src/lib.rs", ignore, POLICY)
+        self.assertTrue(errs_ign)
 
     def test_strengthening_passes(self):
         stronger = {"status": "M", "added": ["expect(a).toBe(1)", "expect(b).toBe(2)"], "removed": ["expect(a).toBe(1)"]}
-        self.assertEqual(checks.test_issues("src/a.test.ts", stronger, POLICY), [])
+        self.assertEqual(checks.test_issues("src/a.test.ts", stronger, POLICY), ([], []))
 
     def test_waivers_live_outside_state_dir(self):
         self.assertEqual(POLICY["tests"]["waivers"], "harness/test-waivers.json")
@@ -84,7 +94,17 @@ class TestIntegrityTest(unittest.TestCase):
         self.assertIsInstance(waivers, dict)
         deleted = {"status": "D", "added": [], "removed": []}
         for path in waivers:
-            self.assertEqual(checks.test_issues(path, deleted, POLICY), [], path)
+            self.assertEqual(checks.test_issues(path, deleted, POLICY), ([], []), path)
+
+    def test_hx_check_tests_exits_zero_with_warning_on_net_assertion_drop(self):
+        weaker = {"src/a.test.ts": {"status": "M", "added": [], "removed": ["expect(a).toBe(1)"]}}
+        with mock.patch.object(core, "changes", return_value=weaker):
+            buf = io.StringIO()
+            with contextlib.redirect_stdout(buf):
+                rc = hx.main(["check", "tests"])
+        self.assertEqual(rc, 0, buf.getvalue())
+        self.assertIn("提醒：", buf.getvalue())
+        self.assertIn("断言净减少", buf.getvalue())
 
 
 class DocsTest(IsolatedGitTestCase):
@@ -284,7 +304,7 @@ class GateTest(IsolatedGitTestCase):
         branch = {"crates/agent-core/src/lib.rs": {"status": "M", "added": [], "removed": []}}
         rc, calls, checked, out = self._run_gate(["gate", "--staged", "--fast"], branch, ["src/App.tsx"])
         self.assertEqual(rc, 0, out)
-        self.assertEqual([c[0][1:] for c in calls], [["run", "lint"], ["run", "typecheck"]])
+        self.assertEqual(sorted(c[0][1:] for c in calls), [["run", "lint"], ["run", "typecheck"]])
         self.assertEqual(checked, ["slop", "tests", "docs"])
 
         rc, calls, _, out = self._run_gate(["gate", "--staged", "--fast"], branch, ["crates/agent-core/src/lib.rs"])
@@ -295,11 +315,67 @@ class GateTest(IsolatedGitTestCase):
         self.assertEqual(checked, ["slop", "tests", "docs"])
         self.assertIn("暂存区变更域：harness", out)
 
-        # 空暂存区保守回退全量静态检查（不含单测、clippy 与 harness 自测）
+        # 空暂存区保守回退全量静态检查（不含单测、clippy 与 harness 自测）；静态检查并发执行
         rc, calls, checked, out = self._run_gate(["gate", "--staged", "--fast"], {}, [])
         self.assertEqual(rc, 0, out)
-        self.assertEqual([c[0][1:] for c in calls], [["run", "lint"], ["run", "typecheck"], ["fmt", "--all", "--", "--check"]])
+        fe_cmds = sorted(c[0][1:] for c in calls if Path(c[0][0]).stem.lower() == "bun")
+        rs_cmds = [c[0][1:] for c in calls if Path(c[0][0]).stem.lower() == "cargo"]
+        self.assertEqual(fe_cmds, [["run", "lint"], ["run", "typecheck"]])
+        self.assertEqual(rs_cmds, [["fmt", "--all", "--", "--check"]])
         self.assertEqual(checked, ["slop", "tests", "docs"])
+
+    def test_e2e_only_branch_runs_lint_and_typecheck_without_vitest(self):
+        e2e_only = {"e2e/smoke.spec.ts": {"status": "M", "added": [], "removed": []}}
+        rc, calls, checked, out = self._run_gate(["gate"], e2e_only, [])
+        self.assertEqual(rc, 0, out)
+        self.assertEqual(sorted(c[0][1:] for c in calls), [["run", "lint"], ["run", "typecheck"]])
+        self.assertEqual(checked, ["slop", "tests", "docs", "pr-size"])
+        self.assertIn("e2e", out)
+
+    def test_hx_gate_runs_fast_static_checks_in_parallel_and_heavy_suites_serially(self):
+        import threading
+
+        barrier = threading.Barrier(3, timeout=2.0)
+        fast_seen: set[str] = set()
+        heavy_active = 0
+        heavy_max_concurrency = 0
+        heavy_order: list[str] = []
+        lock = threading.Lock()
+
+        def fake_run(cmd, **kwargs):
+            nonlocal heavy_active, heavy_max_concurrency
+            key = " ".join(cmd[1:3])
+            if key in ("run lint", "run typecheck", "fmt --all"):
+                with lock:
+                    fast_seen.add(key)
+                barrier.wait()  # 3 项静态检查必须并行进入
+            else:
+                with lock:
+                    heavy_active += 1
+                    heavy_max_concurrency = max(heavy_max_concurrency, heavy_active)
+                    heavy_order.append(key)
+                try:
+                    return subprocess.CompletedProcess(cmd, 0, "", "")
+                finally:
+                    with lock:
+                        heavy_active -= 1
+            return subprocess.CompletedProcess(cmd, 0, "", "")
+
+        fe_rs = {
+            "src/App.tsx": {"status": "M", "added": [], "removed": []},
+            "crates/agent-core/src/lib.rs": {"status": "M", "added": [], "removed": []},
+        }
+        with mock.patch.object(core, "changes", return_value=fe_rs), \
+                mock.patch.object(hx, "_cargo_env", return_value=({"PATH": ""}, None)), \
+                mock.patch.object(hx.subprocess, "run", side_effect=fake_run), \
+                mock.patch.object(hx, "cmd_check", return_value=0):
+            buf = io.StringIO()
+            with contextlib.redirect_stdout(buf):
+                rc = hx.main(["gate"])
+        self.assertEqual(rc, 0, buf.getvalue())
+        self.assertEqual(fast_seen, {"run lint", "run typecheck", "fmt --all"})
+        self.assertEqual(heavy_max_concurrency, 1)
+        self.assertEqual(heavy_order, ["run test", "clippy --workspace", "test --workspace"])
 
     def test_staged_fast_returns_nonzero_when_lint_fails(self):
         def fail_lint(cmd, **kwargs):
@@ -388,14 +464,13 @@ class GateTest(IsolatedGitTestCase):
                 self.assertNotEqual(r_blk.returncode, 0, protected)
                 self.assertFalse(called.exists(), protected)
 
-            # 3) pre-push 在 HX_HUMAN=1 推 main 或普通分支推送时，委托到 hx gate
+            # 3) pre-push 仅做禁推 main 守卫：HX_HUMAN=1 推 main 或普通分支推送直接放行，不再重复跑完整 hx gate
             for env_extra, ref in (({"HX_HUMAN": "1"}, "refs/heads/main"), ({}, "refs/heads/task/T-001")):
                 line = f"0000000 1111111 {ref} 0000000\n"
                 r_ok = subprocess.run([sh, str(ROOT / ".githooks" / "pre-push")], cwd=work,
                                       env={**base_env, **env_extra}, input=line, capture_output=True, text=True, encoding="utf-8")
                 self.assertEqual(r_ok.returncode, 0, r_ok.stdout + r_ok.stderr)
-                self.assertEqual(json.loads(called.read_text(encoding="utf-8")), ["gate"])
-                called.unlink()
+                self.assertFalse(called.exists(), f"{ref} 不应再在 pre-push 重复调用 hx gate")
 
     def test_child_tools_do_not_inherit_git_hook_location_env(self):
         hook_env = {"GIT_DIR": "/outer/.git", "GIT_INDEX_FILE": "/outer/.git/index", "GIT_WORK_TREE": "/outer"}
@@ -491,7 +566,7 @@ class GateTest(IsolatedGitTestCase):
         self.assertEqual(seen_hx_bases, ["HEAD~1", "HEAD~1", "HEAD~1", "HEAD~1"])
         fe_cmds = [c for c, _ in recorded if Path(c[0]).stem.lower() == "bun"]
         rs_entries = [(c, e) for c, e in recorded if Path(c[0]).stem.lower() == "cargo"]
-        self.assertEqual([c[1:] for c in fe_cmds], [["run", "lint"], ["run", "typecheck"], ["run", "test"]])
+        self.assertEqual(sorted(c[1:] for c in fe_cmds), [["run", "lint"], ["run", "test"], ["run", "typecheck"]])
         self.assertEqual(len(rs_entries), 3)
         for _, env in rs_entries:
             self.assertEqual(env, alt_env)

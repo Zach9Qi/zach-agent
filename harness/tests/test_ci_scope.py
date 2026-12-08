@@ -17,7 +17,7 @@ import ci_scope  # noqa: E402
 from git_env import IsolatedGitTestCase  # noqa: E402
 
 
-FULL = {"frontend": True, "rust": True, "harness": True}
+FULL = {"frontend": True, "e2e": True, "rust": True, "harness": True}
 
 
 class ClassifyPathsTest(unittest.TestCase):
@@ -30,29 +30,42 @@ class ClassifyPathsTest(unittest.TestCase):
         ):
             self.assertEqual(
                 ci_scope.classify_paths(paths),
-                {"frontend": False, "rust": False, "harness": False},
+                {"frontend": False, "e2e": False, "rust": False, "harness": False},
                 paths,
             )
 
-    def test_frontend_paths_enable_only_frontend(self):
+    def test_frontend_paths_enable_frontend_and_e2e_only_when_runtime_affected(self):
         for path in (
             "src/app/App.tsx",
             "src/styles.css",
-            "e2e/smoke.spec.ts",
+            "src/test/fixtures/session-ipc-golden.json",
+            "e2e/tauri-mock.ts",
             "public/logo.svg",
             "index.html",
             "package.json",
             "bun.lock",
             "bunfig.toml",
             "tsconfig.json",
-            "tsconfig.e2e.json",
-            "vitest.config.ts",
             "eslint.config.js",
-            "playwright.config.ts",
         ):
             self.assertEqual(
                 ci_scope.classify_paths([path]),
-                {"frontend": True, "rust": False, "harness": False},
+                {"frontend": True, "e2e": True, "rust": False, "harness": False},
+                path,
+            )
+        # 前端单测与 vitest 配置不影响 Playwright E2E
+        for path in ("src/app/App.test.tsx", "src/features/chat/trace-steps.test.ts", "vitest.config.ts"):
+            self.assertEqual(
+                ci_scope.classify_paths([path]),
+                {"frontend": True, "e2e": False, "rust": False, "harness": False},
+                path,
+            )
+
+    def test_e2e_spec_and_playwright_config_skip_vitest_unit_suite(self):
+        for path in ("e2e/smoke.spec.ts", "e2e/layout-invariants.ts", "playwright.config.ts", "tsconfig.e2e.json"):
+            self.assertEqual(
+                ci_scope.classify_paths([path]),
+                {"frontend": False, "e2e": True, "rust": False, "harness": False},
                 path,
             )
 
@@ -68,20 +81,20 @@ class ClassifyPathsTest(unittest.TestCase):
         ):
             self.assertEqual(
                 ci_scope.classify_paths([path]),
-                {"frontend": False, "rust": True, "harness": False},
+                {"frontend": False, "e2e": False, "rust": True, "harness": False},
                 path,
             )
 
     def test_root_cargo_toml_enables_both_rust_and_harness(self):
         self.assertEqual(
             ci_scope.classify_paths(["Cargo.toml"]),
-            {"frontend": False, "rust": True, "harness": True},
+            {"frontend": False, "e2e": False, "rust": True, "harness": True},
         )
 
     def test_tauri_conf_enables_both_frontend_and_rust(self):
         self.assertEqual(
             ci_scope.classify_paths(["src-tauri/tauri.conf.json"]),
-            {"frontend": True, "rust": True, "harness": False},
+            {"frontend": True, "e2e": True, "rust": True, "harness": False},
         )
 
     def test_harness_paths_enable_only_harness(self):
@@ -101,7 +114,7 @@ class ClassifyPathsTest(unittest.TestCase):
         ):
             self.assertEqual(
                 ci_scope.classify_paths([path]),
-                {"frontend": False, "rust": False, "harness": True},
+                {"frontend": False, "e2e": False, "rust": False, "harness": True},
                 path,
             )
 
@@ -116,7 +129,7 @@ class ClassifyPathsTest(unittest.TestCase):
     def test_mixed_domains_combine_flags(self):
         self.assertEqual(
             ci_scope.classify_paths(["src/app/App.tsx", "crates/agent-core/src/lib.rs", "docs/a.md"]),
-            {"frontend": True, "rust": True, "harness": False},
+            {"frontend": True, "e2e": True, "rust": True, "harness": False},
         )
 
     def test_harness_eslint_and_pi_extensions_enable_both_frontend_and_harness(self):
@@ -124,14 +137,18 @@ class ClassifyPathsTest(unittest.TestCase):
             "harness/eslint/design-guard.js",
             ".pi/extensions/hx/index.ts",
             ".pi/extensions/hx/index.test.ts",
-            "vite.config.ts",
             "tsconfig.node.json",
         ):
             self.assertEqual(
                 ci_scope.classify_paths([path]),
-                {"frontend": True, "rust": False, "harness": True},
+                {"frontend": True, "e2e": False, "rust": False, "harness": True},
                 path,
             )
+        # vite.config.ts 同时驱动 E2E 的 Vite 服务，须触发 e2e
+        self.assertEqual(
+            ci_scope.classify_paths(["vite.config.ts"]),
+            {"frontend": True, "e2e": True, "rust": False, "harness": True},
+        )
 
     def test_all_repo_files_read_by_harness_tests_trigger_harness_scope(self):
         """结构守卫：凡被 harness/tests 直接读取断言的仓库静态文件，变更时必须触发 harness=True。"""
@@ -183,9 +200,37 @@ class ClassifyPathsTest(unittest.TestCase):
 
 
 class CliTest(IsolatedGitTestCase):
-    def test_non_pr_event_always_forces_full(self):
-        for ev in ("push", "workflow_dispatch", "schedule"):
+    def test_manual_and_scheduled_events_always_force_full(self):
+        for ev in ("workflow_dispatch", "schedule"):
             self.assertEqual(ci_scope.resolve_scope(event=ev, paths=["docs/a.md"]), FULL, ev)
+
+    def test_push_event_scopes_by_before_sha_and_falls_back_when_invalid(self):
+        import subprocess
+        from unittest import mock
+        from lib import core
+
+        with tempfile.TemporaryDirectory() as tmp:
+            repo = Path(tmp)
+            for args in (("init", "-b", "main"), ("config", "user.name", "Test"), ("config", "user.email", "t@e.com")):
+                subprocess.run(["git", *args], cwd=repo, check=True, capture_output=True)
+            (repo / "README.md").write_text("init\n", encoding="utf-8")
+            subprocess.run(["git", "add", "."], cwd=repo, check=True, capture_output=True)
+            subprocess.run(["git", "commit", "-m", "chore: 初始化"], cwd=repo, check=True, capture_output=True)
+            before = subprocess.check_output(["git", "rev-parse", "HEAD"], cwd=repo, text=True).strip()
+
+            (repo / "docs").mkdir()
+            (repo / "docs" / "note.md").write_text("hi\n", encoding="utf-8")
+            subprocess.run(["git", "add", "."], cwd=repo, check=True, capture_output=True)
+            subprocess.run(["git", "commit", "-m", "docs: 仅文档提交"], cwd=repo, check=True, capture_output=True)
+
+            with mock.patch.object(core, "ROOT", repo):
+                self.assertEqual(
+                    ci_scope.resolve_scope(event="push", base=before),
+                    {"frontend": False, "e2e": False, "rust": False, "harness": False},
+                )
+                # 缺失、全零或无效 before SHA 一律保守回退全量
+                for bad in (None, "", "0" * 40, "deadbeef" * 5):
+                    self.assertEqual(ci_scope.resolve_scope(event="push", base=bad), FULL, bad)
 
     def test_github_output_writes_key_values(self):
         with tempfile.TemporaryDirectory() as tmp:
@@ -199,7 +244,7 @@ class CliTest(IsolatedGitTestCase):
                 ])
             self.assertEqual(code, 0)
             lines = out_file.read_text(encoding="utf-8").splitlines()
-            self.assertEqual(lines, ["frontend=false", "rust=false", "harness=false"])
+            self.assertEqual(lines, ["frontend=false", "e2e=false", "rust=false", "harness=false"])
 
     def test_pull_request_scope_reads_git_diff_and_keeps_both_paths_on_rename(self):
         import subprocess
@@ -228,7 +273,7 @@ class CliTest(IsolatedGitTestCase):
                 self.assertEqual(sorted(ci_scope.changed_paths("main")), ["crates/demo/src/lib.rs", "docs/a.md"])
                 self.assertEqual(
                     ci_scope.resolve_scope(event="pull_request", base="main"),
-                    {"frontend": False, "rust": True, "harness": False},
+                    {"frontend": False, "e2e": False, "rust": True, "harness": False},
                 )
 
 

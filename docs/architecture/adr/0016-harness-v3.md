@@ -1,6 +1,6 @@
 ---
 status: accepted
-updated: 2026-12-06
+updated: 2026-12-08
 ---
 
 # ADR-0016 harness v3：轻量化设计总纲
@@ -33,19 +33,19 @@ updated: 2026-12-06
    - 三种 CLI（Claude / Antigravity / pi）共用的钩子兜底只留 6 条单行正则（`policy.json`）：`no-verify`、`force-push`、`push-main`、`reset-hard`、`rm-root`、`secrets-shell`，每条不超过 200 字符；工具名表在 `hook.py` 的 `HOST_TOOLS` 按宿主隔离，pi 覆盖 `bash`/`powershell` 与 `read`/`grep`/`find`/`ls`（含 `grep.glob` 与 `find.pattern`）。
    - 合并锁改为 [guard.py](../../../harness/bin/lib/guard.py) 里约 10 行的可读判定：`gh pr merge` 所在语句必须带 40 位十六进制的 `--match-head-commit`，且不得带 `--admin`；`gh` 与 `pr`、`pr` 与 `merge` 之间只认选项。
    - 删除 `unsafe-ps-chain` 与配套的 PowerShell 引号剥离；搜索 glob 的密钥判定改为按路径段 fnmatch + 同形中性对照（含字面前缀含点截断），`guard.py` 降到 116 行。
-7. **本地门禁单源化**（第 3 批）：
-   - [hx.py](../../../harness/bin/hx.py) 的 `hx gate` 成为唯一的本地门禁实现，复用 [ci_scope.py](../../../harness/bin/ci_scope.py) 的 `classify_paths`；子工具进程统一清除 git 钩子注入的仓库定位环境变量（`GIT_DIR`、`GIT_INDEX_FILE` 等），Windows 下 `target/debug/zach-agent.exe` 被锁时自动复用 `%TEMP%\zach-agent-alt-target`。
-   - `.githooks/pre-commit` 只做 `exec "$PY" harness/bin/hx.py gate --staged --fast`（按暂存域跑 `fe-lint`/`fe-typecheck`/`rs-fmt`，每次都跑 `slop`/`tests`/`docs`；空暂存回退全量静态检查，`--no-renames` 防止跨目录重命名漏域）。
-   - `.githooks/pre-push` 保留禁推 main，随后 `exec "$PY" harness/bin/hx.py gate`（按相对基线变更域跑全量单测、clippy、harness 自测、子代理同步及 `slop`/`tests`/`docs`/`pr-size`）。CI 保持双平台按域跳过。
+7. **本地门禁单源化、并行化与 CI 精准分域**（第 3 批 + 2026-12-08 v3.1 校准）：
+   - [hx.py](../../../harness/bin/hx.py) 的 `hx gate` 是唯一的本地门禁实现，复用 [ci_scope.py](../../../harness/bin/ci_scope.py) 的四域分类（`frontend` / `e2e` / `rust` / `harness`）；秒级静态检查（`fe-lint` / `fe-typecheck` / `rs-fmt`）并行执行，重型多核套件（`fe-test` / `rs-clippy` / `rs-test` / `harness-test`）串行执行以避免 Windows 下 CPU 争抢导致 Vitest 超时；子工具进程统一清除 git 钩子注入的仓库定位环境变量，Windows 下 `target/debug/zach-agent.exe` 被锁时自动复用 `%TEMP%\zach-agent-alt-target`。
+   - `.githooks/pre-commit` 只做 `exec "$PY" harness/bin/hx.py gate --staged --fast`；`.githooks/pre-push` 只保留禁直推 `main`，不再重复跑完整 `hx gate`（避免与审查前手跑 `hx gate` 及推送后双平台 CI 叠跑三遍）。
+   - `ci_scope.py` 将纯 `e2e/`（不含被单测扫描的 `e2e/tauri-mock.ts`）与 `src/**/*.test.*` 互相解耦，并对 `push main` 事件按 `before..HEAD` 同样做域过滤（无效/缺失 `before` SHA 与 `workflow_dispatch` 保守回退全量）。
+   - `hx check tests` 保留禁用跳过测试与擅删测试文件的硬报错，将“断言净减少”降级为软提醒，避免需求变更或测试精简时强迫凑断言。
 8. **任务状态单一真相源与删除措辞测试**（第 3 批）：
    - 任务状态只写在各 spec 的 frontmatter `status`；[docs/specs/README.md](../../specs/README.md) 去掉“状态”列，删除 `hx sync-specs` 与任务表一致性检查，消除并行 PR 表格冲突。
    - 删除单批 3 份 spec 上限、UI spec 截图措辞与 `max_active_exec_plans` 机械检查；保留文档预算、链接、孤立文档、slop、测试完整性、提交信息（不要求 Task trailer）与 `pr-size` 软提示。
    - 删除锁定文档原文与钩子脚本命令字符串的测试，改为只测行为与配置。
-9. **独立静态审查按风险分级**（继承自 ADR-0004，第 5 批分级）：门禁全绿后由 `reviewer`（Claude `effort: high`、Antigravity `pro`）静态推演语义、测试约束力与失败场景，不跑构建与测试，可由机器拦住的缺陷填 `gate_gap`；无论风险等级，有 `blocker` 或 `major` 一律输出 `request_changes`。轮次按风险分级（详见 [操作手册](../../runbooks/README.md)）：
-   - `low`（纯 UI 微调、文案、普通文档、只补测试、局部重构）：门禁 + CI，不调 `reviewer`（新增 `design-waiver` 按 `medium` 审）；
-   - `medium`（单模块功能、新 provider 适配、UI 功能页）：不再单开文档 PR（spec 与实现同 PR 送审）；`reviewer` 首轮 1 次，出现 `blocker` 时复审（总计最多 3 轮，第 3 轮仍有 `blocker` 交人类决定）；首轮 0 `blocker` 仅余 `major` 时，若修复仅补测试/文档或局部展示微调则停止复审，若修复改写了有状态生产逻辑（交互 hook、计时器、事件状态机、异步控制流，或修复提交改动生产代码 > 30 行）须补 1 轮增量复审（复审 0 `blocker` 即停审，不再为 `major` 开第 3 轮）；停审后剩余 `major` 由作者修复并在 PR 描述逐条附“finding → 修复提交 → 约束测试名”后合并；
-   - `high`（安全/审批/沙箱/脱敏/凭据、IPC、持久化 Schema、跨模块 SPI/ADR）：保持现行规则，有 `blocker`/`major` 均须复审，最多 3 轮，approve（仅余 `minor`）即停，需要时跨模型；
-   - `harness`：放宽类改动按 `high` 审查（最多 3 轮）并交人类合并；其余非放宽改动按 `medium` 审查（同上：出现 `blocker` 复审至最多 3 轮；首轮 0 `blocker` 仅余 `major` 且修复改写有状态生产逻辑或生产改动 > 30 行时补 1 轮增量复审，复审 0 `blocker` 即停审；其余直接停审并逐条附证据后合并）。
+9. **独立静态审查按风险分级与降噪**（第 5 批 + 2026-12-08 v3.1 校准）：门禁全绿后由 `reviewer`（Claude `effort: high`、Antigravity `pro`、pi `thinking: high`）静态审查语义、安全与契约，不跑构建与测试，可由机器拦住的缺陷填 `gate_gap`；“删行推演无测试”仅对 `high` 风险或核心状态机/安全边界报 `major`，一般业务/展示分支缺单测降为 `minor`（不触发 `request_changes`）。轮次按三档收敛（详见 [操作手册](../../runbooks/README.md)）：
+   - `low`（人类直接局部指令、默认配置/行为调整、纯 UI 微调、文案、普通文档、只补测试、局部重构；生产改动 ≤ 150 行且不触及高风险域与新增 `design-waiver`）：免 spec、免调 `reviewer`（新增 `design-waiver` 按 `medium` 审）；
+   - `medium` 与非放宽 `harness`：spec 与实现同 PR 送审；`reviewer` 首轮 1 次，仅出现 `blocker` 时复审（最多 2 轮，第 2 轮仍有 `blocker` 交人类决定）；0 `blocker` 仅余 `major` 时直接停审，由作者修复并在 PR 描述逐条附“finding → 修复提交 → 验证方式”后合并；
+   - `high`（安全/审批/沙箱/脱敏/凭据、IPC、持久化 Schema、跨模块 SPI/ADR）与放宽类 `harness`：有 `blocker`/`major` 均须复审，最多 2 轮（首审 + 复审 1 轮，第 2 轮未过交人类）；`approve`（仅余 `minor`）即停；放宽类 `harness` 交人类合并。
 10. **子代理精简与 worktree 去包装**（第 4 批）：
     - 子代理角色从 6 个精简为 3 个（唯一真相源 `harness/agents/roles.json` + prompt）：`planner`（Opus / pro / pi `thinking: high`）、`explorer`（Claude 用内置 `Explore` 不生成自定义文件，Antigravity 用 `flash`，pi `thinking: low`）、`reviewer`（Opus `effort: high` / pro / pi `thinking: high`）；pi 侧适配 `pi-subagents` 不写死 `model`，默认继承主会话或由个人 `settings.json` 覆写。删除 `gardener`、`evaluator`、`implementer`（Claude 侧并行实现传 `model: sonnet`；UI 亮/暗截图默认由 `e2e/*.spec.ts` 产出，复杂交互由主会话用内置浏览器验收）。`hx sync-agents` 自动检测并清理 `.claude/agents/`、`.agents/agents/`、`.pi/agents/` 中已删除角色的遗留生成文件。
     - 删除 `hx worktree` 包装（`harness/bin/lib/worktree.py` 及 `test_worktree.py`），改用原生 `git worktree` 与 Claude `EnterWorktree`。
@@ -62,10 +62,10 @@ updated: 2026-12-06
 - 坏：“已提交但下一步只在脑子里”的情况不再强制写交接；应对：简报自带本分支提交与 PR 号，多步计划写在 spec 或执行计划，WIP 提交写清下一步。
 - 坏（守卫）：Antigravity 与 pi 侧没有原生 deny，钩子正则是唯一本地拦截，少见写法可能漏过；远端分支保护仍拒绝强推与直推 main。PowerShell 无保护 `;` 串联退回文字约定，由 pre-commit 兜底。
 - 坏（门禁与角色）：单批 spec 数量、UI 截图措辞、跨文档同步措辞与 `worktree` 路径约定不再机械拦截；复杂 UI 交互改为由主会话直接用内置浏览器验收。
-- 坏（审查分级）：`medium` 任务仅余 `major` 且未改写有状态生产逻辑时不复审，仍存在修复不到位漏网的风险；应对：作者必须在 PR 描述逐条附修复提交与约束测试名，CI 必须全绿；涉及有状态生产逻辑或较大修复（> 30 行）已收紧为强制补 1 轮增量复审，`high` 风险规则不变。
+- 坏（审查与门禁放宽）：`pre-push` 不再重复跑全量门禁，推送未手跑 `hx gate` 的分支要等 CI 报错；`low` 扩容、取消 `medium` 二轮有状态复审、以及断言净减少降级为软提醒，会在一定程度上提高漏检概率。应对：双平台 PR CI 与分支保护仍强制全量门禁，`high` 风险审查与删测试文件/禁跳过测试红线保持不变，人类定期抽查已合并 PR。
 
 ## 如何机械地守住这个决策
-- `harness/tests/test_checks.py`（`AgentsTest`、`GitEnvTest`、`GateTest`、`DocsTest`）：锁定 3 个子代理角色、`explorer` 仅生成 Antigravity 与 pi 侧、`hx sync-agents` 三目录孤儿生成文件检测与清理、`.githooks/pre-commit` 与 `pre-push` 行为、`hx gate` 按域分派与失败传播、子进程与 `_cargo_env` 清除 git 钩子环境变量、`isolated_git_env` 隔离、已移除命令（含 `sync-specs`、`worktree`）拒绝执行、`AGENTS.md`/`CLAUDE.md` 与交接预算上限。
-- `harness/tests/test_ci_scope.py`：路径分类（含 `.pi/extensions/` 双域与 `.pi/agents/` harness 域）、跨目录被测文件结构守卫、CI 事件输出与 `changed_paths` 跨目录重命名。
+- `harness/tests/test_checks.py`（`AgentsTest`、`GitEnvTest`、`GateTest`、`DocsTest`、`TestIntegrityTest`）：锁定 3 个子代理角色、`explorer` 仅生成 Antigravity 与 pi 侧、`hx sync-agents` 三目录孤儿生成文件检测与清理、`.githooks/pre-commit` 与 `pre-push` 行为（`pre-push` 仅拦直推 `main` 不重复跑 `hx gate`）、`hx gate` 静态检查并行与重型套件串行分派、纯 `e2e/` 跳过 Vitest、断言净减少软提醒与禁跳过/删文件硬报错、子进程与 `_cargo_env` 清除 git 钩子环境变量、预算上限。
+- `harness/tests/test_ci_scope.py`：四域路径分类（`frontend` / `e2e` / `rust` / `harness`，含 `.pi/extensions/` 双域、`e2e/tauri-mock.ts` 双域、`src/**/*.test.*` 跳过 E2E）、跨目录被测文件结构守卫、PR 与 `push main` 事件按变更范围过滤及无效 `before` SHA 保守回退全量。
 - `harness/tests/test_guard.py`、`test_cli_parity.py` 与 `test_pi_host.py` + `.pi/extensions/hx/index.test.ts`：6 条单行命令规则（每条 ≤ 200 字符）、Claude 原生 deny 对齐、`;` 串联放行、合并锁正反用例、三 CLI 守卫与搜索 glob 判定一致、pi 扩展异步事件状态机与 `HOST_TOOLS["pi"]` 机械对齐、零状态写入。
 - `harness/tests/test_handoff.py`：简报内容、Stop 各状态（含仅删除文件时旧交接仍拦）、子代理豁免、防死循环与同仓库 worktree 绑定。
