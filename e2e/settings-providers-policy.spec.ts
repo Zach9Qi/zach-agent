@@ -248,6 +248,8 @@ for (const scheme of ["light", "dark"] as const) {
       await page.getByRole("button", { name: "保存", exact: true }).click();
       await expect(page.getByText("已保存为 30 步")).toBeVisible();
       await settle(page);
+      // 通用页只有 compact 档步数输入，不要求 field 档数量，但行内输入框必须挂宽度档位。
+      await assertSettingsControlWidths(page.getByRole("main"), { minFields: 0 });
       await saveAcceptanceScreenshot(page, testInfo, `t062-settings-general-${scheme}.png`);
       await unlimitedSwitch.click();
       await expect(unlimitedSwitch).toHaveAttribute("aria-checked", "true");

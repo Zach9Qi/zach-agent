@@ -37,6 +37,9 @@ export async function assertChatLayoutInvariants(
   return metrics;
 }
 
+// 与 harness/eslint/design-guard.js 的 NON_TEXT_INPUT_TYPES 保持同一份清单。
+const NON_TEXT_INPUT_TYPES = ["checkbox", "radio", "range", "hidden", "submit", "reset", "button", "image"];
+
 export interface SettingsControlMetrics {
   fieldWidths: number[];
   fieldRights: number[];
@@ -47,7 +50,8 @@ export interface SettingsControlMetrics {
 // （TextField、Select、FieldCluster）等宽且右缘对齐；行内的文本输入与下拉框都必须挂宽度档位，
 // 防止 Select 按选项文字缩窄、各处手写 w-44 / w-56 这类参差静默回归。
 export async function measureSettingsControls(scope: Locator): Promise<SettingsControlMetrics> {
-  return scope.evaluate((root) => {
+  return scope.evaluate((root, nonTextTypes) => {
+    const inputSelector = `[data-settings-row] input${nonTextTypes.map((t) => `:not([type="${t}"])`).join("")}`;
     const visible = (el: Element) => {
       const rect = el.getBoundingClientRect();
       return rect.width > 0 && rect.height > 0;
@@ -55,7 +59,7 @@ export async function measureSettingsControls(scope: Locator): Promise<SettingsC
     const fields = [...root.querySelectorAll('[data-settings-row] [data-control-width="field"]')].filter(visible);
     const untiered = [
       ...root.querySelectorAll(
-        '[data-settings-row] [role="combobox"], [data-settings-row] input:not([type="checkbox"]):not([type="radio"]):not([type="range"]), [data-settings-row] textarea',
+        `[data-settings-row] [role="combobox"], ${inputSelector}, [data-settings-row] textarea`,
       ),
     ]
       .filter(visible)
@@ -66,7 +70,7 @@ export async function measureSettingsControls(scope: Locator): Promise<SettingsC
       fieldRights: fields.map((el) => el.getBoundingClientRect().right),
       untiered,
     };
-  });
+  }, NON_TEXT_INPUT_TYPES);
 }
 
 export async function assertSettingsControlWidths(
@@ -81,6 +85,8 @@ export async function assertSettingsControlWidths(
     expect(Math.abs(width - expectedWidth)).toBeLessThanOrEqual(1);
   }
   const rights = metrics.fieldRights;
-  expect(Math.max(...rights) - Math.min(...rights)).toBeLessThanOrEqual(1);
+  if (rights.length > 0) {
+    expect(Math.max(...rights) - Math.min(...rights)).toBeLessThanOrEqual(1);
+  }
   return metrics;
 }

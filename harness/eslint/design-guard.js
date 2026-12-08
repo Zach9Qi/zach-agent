@@ -7,9 +7,11 @@ import { createRequire } from "node:module";
 
 const DOC = "docs/design/anti-patterns.md 第 1 节";
 
-// 设置行控件槽里会被当成文本框渲染的 input 类型；缺省 type 与动态 type 也按文本框处理，
-// checkbox / radio / range 等非文本控件放行。
-const TEXT_INPUT_TYPES = new Set(["text", "password", "search", "email", "url", "tel", "number"]);
+// 设置行控件槽里放行的非文本 input 类型，其余（含缺省、动态 type 与 date / time / color 等）一律视为
+// 需要宽度档位的输入框。与 e2e/layout-invariants.ts 的 NON_TEXT_INPUT_TYPES 保持同一份清单。
+// 已知盲区：control 传入预先定义的函数引用、SettingsRow 换别名或走成员表达式时识别不到，
+// 由 E2E assertSettingsControlWidths 在各设置页兜底。
+const NON_TEXT_INPUT_TYPES = new Set(["checkbox", "radio", "range", "hidden", "submit", "reset", "button", "image"]);
 
 // 色族名从当前 Tailwind 版本的默认主题读取，升级后新增色族自动进入黑名单。
 const THEME_CSS = readFileSync(createRequire(import.meta.url).resolve("tailwindcss/theme.css"), "utf8");
@@ -417,12 +419,12 @@ const rule = {
 
     /** @typedef {{ type: string, name?: { type?: string, name?: string }, value: ValueNode | null }} JsxAttr */
 
-    /** 原生 input 是否按文本框渲染：缺省 type、文本类 type 或无法静态判断的动态 type。 */
+    /** 原生 input 是否需要宽度档位：缺省 type、非放行清单里的 type 或无法静态判断的动态 type。 */
     function isTextLikeInput(/** @type {JsxAttr[]} */ attributes) {
       const typeAttr = attributes.find((attr) => attr.type === "JSXAttribute" && attr.name?.name === "type");
       if (!typeAttr) return true;
       const value = staticString(typeAttr.value);
-      return value === null || TEXT_INPUT_TYPES.has(value.trim().toLowerCase());
+      return value === null || !NON_TEXT_INPUT_TYPES.has(value.trim().toLowerCase());
     }
 
     /** 元素是否渲染在 <SettingsRow control={...}> 的渲染函数里（取最近一层 control 属性）。 */
