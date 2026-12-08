@@ -6,7 +6,7 @@
 // 代码与注释里不能直接写 emoji（hx check slop），样例中的 emoji 一律用 \u{...} 转义。
 import THEME_SOURCE from "tailwindcss/theme.css?raw";
 import STYLES_SOURCE from "../styles.css?raw";
-import { ESLint } from "eslint";
+import { ESLint, type Linter } from "eslint";
 import { beforeAll, describe, expect, it } from "vitest";
 
 const RULE = "design/design-guard";
@@ -20,10 +20,39 @@ const FAMILIES = [...new Set([...String(THEME_SOURCE).matchAll(/--color-([a-z]+)
 // 同样独立于规则实现，从 Token 真相源读取全部已声明的变量名；新增 Token 自动进入“不得局部覆盖”的用例。
 const TOKEN_VARS = [...new Set([...String(STYLES_SOURCE).matchAll(/(--[a-z][\w-]*)\s*:/g)].map((m) => m[1] ?? ""))];
 
+let realEslint: ESLint;
 let eslint: ESLint;
 
-beforeAll(() => {
-  eslint = new ESLint();
+beforeAll(async () => {
+  realEslint = new ESLint();
+  // 从真实 eslint.config.js 提取已装配的 parser、design 插件与规则配置，
+  // 跳过 boundaries / typescript-eslint 全量解析开销，同时保留对真实配置的强断言。
+  const resolved = (await realEslint.calculateConfigForFile(SAMPLE_FILE)) as {
+    languageOptions?: Linter.LanguageOptions;
+    plugins?: Record<string, ESLint.Plugin>;
+    rules?: Linter.RulesRecord;
+  };
+  const designPlugin = resolved.plugins?.design;
+  const resolvedRule = resolved.rules?.[RULE];
+  const resolvedLanguageOptions = resolved.languageOptions;
+  if (!designPlugin || !resolvedRule || !resolvedLanguageOptions) {
+    throw new Error(`真实 eslint.config.js 未在 ${SAMPLE_FILE} 正确注册并启用 ${RULE}`);
+  }
+  eslint = new ESLint({
+    overrideConfigFile: true,
+    overrideConfig: [
+      {
+        files: ["src/**/*.{ts,tsx}"],
+        languageOptions: resolvedLanguageOptions,
+        plugins: { design: designPlugin },
+        rules: { [RULE]: resolvedRule },
+      },
+      {
+        files: ["src/test/design-guard.test.ts"],
+        rules: { [RULE]: "off" },
+      },
+    ],
+  });
 });
 
 async function guard(code: string, filePath = SAMPLE_FILE) {
@@ -486,11 +515,23 @@ describe("design-guard：合法写法不被误伤", () => {
     expect(await guard(code)).toEqual([]);
   });
 
-  // 全量扫描 src/ 随任务迭代增长，在 2 vCPU CI 与并行 Vitest worker 竞争下易超默认 5s，显式给足 30s 超时。
+  it("真实 eslint.config.js 在 src/**/*.tsx 开启 design-guard 且仅对本测试文件关闭", async () => {
+    const sampleCfg = (await realEslint.calculateConfigForFile(SAMPLE_FILE)) as { rules?: Record<string, unknown> };
+    const selfCfg = (await realEslint.calculateConfigForFile("src/test/design-guard.test.ts")) as {
+      rules?: Record<string, unknown>;
+    };
+    expect(sampleCfg.rules?.[RULE]).toEqual([2]);
+    expect(selfCfg.rules?.[RULE]).toEqual([0]);
+    const [realResult] = await realEslint.lintText(withClass("bg-red-500"), { filePath: SAMPLE_FILE });
+    expect(realResult?.messages.filter((m) => m.ruleId === RULE)).toHaveLength(1);
+  });
+
+  // 全量扫描 src/，确保真仓零 design-guard 报错与零豁免。
   it(
     "当前 src 全部源码零 design-guard 报错、零豁免",
     async () => {
-      const results = await eslint.lintFiles(["src"]);
+      const results = await eslint.lintFiles(["src/**/*.{ts,tsx}"]);
+      expect(results.length).toBeGreaterThan(5);
       const errors = results.flatMap((r) => r.messages.filter((m) => m.ruleId === RULE).map((m) => `${r.filePath}: ${m.message}`));
       expect(errors).toEqual([]);
       // LintResult.source 只在有报错时才带原文，豁免要直接扫源码；本文件的豁免样例不算。

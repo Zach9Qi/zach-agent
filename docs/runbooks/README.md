@@ -35,7 +35,7 @@ updated: 2026-12-08
 | `high` | 安全（审批、沙箱、脱敏、凭据）、IPC、持久化 Schema、跨模块 SPI/ADR | 有 `blocker`/`major` 均须复审，最多 2 轮（首审 + 复审 1 轮，第 2 轮未过交人类）；`approve`（仅余 `minor`）即停；需要时可跨模型 |
 | `harness` | `harness/`、钩子、CI、流程与权限配置 | 放宽类改动（门禁/守卫/测试豁免/审查与合并授权）按 `high` 审查（最多 2 轮）并交人类合并；其余非放宽改动按 `medium` 审查（首轮 1 次，仅 `blocker` 复审至最多 2 轮，0 `blocker` 仅余 `major` 附修复证据后合并） |
 
-- **UI 视觉验收**：常规亮/暗截图默认由 `e2e/*.spec.ts` 产出并核对 [anti-patterns.md](../design/anti-patterns.md) 第 2 节；复杂交互或桌面壳层由主会话用内置浏览器验收。
+- **UI 视觉验收**：常规亮/暗截图由 `E2E_SCREENSHOTS=1 bun run test:e2e` 按需产出（日常 CI 与普通运行跳过无自动对比的 50 张落盘截图，保留全部行为/几何断言与失败自动截图）并核对 [anti-patterns.md](../design/anti-patterns.md) 第 2 节；复杂交互或桌面壳层由主会话用内置浏览器验收。
 
 ## 3. 发布与回滚
 代理负责准备发布 PR，人类负责打 tag 与发布；代理不打 tag、不运行 `gh release`、不 publish。

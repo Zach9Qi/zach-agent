@@ -4,6 +4,7 @@ import type { Locator, Page } from "@playwright/test";
 import type { ChatMessageDto } from "../src/types/ipc-chat";
 import { measureChatLayout } from "./layout-invariants";
 import { emitMockEvent, finishMockRun, installTauriMock } from "./tauri-mock";
+import { saveAcceptanceScreenshot } from "./screenshot";
 
 // T-042 主画布贴底跟随与 macOS 风格细滚动条：jsdom 不做布局，这里在真实 Chromium 里核对几何量。
 const PARAGRAPH = "这是一段用于撑高对话流的历史回复，包含足够多的文字以便在默认窗口中折行显示。".repeat(3);
@@ -173,7 +174,7 @@ for (const scheme of ["light", "dark"] as const) {
 
       await page.mouse.move(400, 300);
       await scroller.hover();
-      await page.screenshot({ path: testInfo.outputPath(`t042-follow-hover-${scheme}.png`) });
+      await saveAcceptanceScreenshot(page, testInfo, `t042-follow-hover-${scheme}.png`);
 
       // 上翻后继续增长：视图停在原处，不被拉回。
       await page.mouse.wheel(0, -600);
@@ -224,7 +225,7 @@ for (const scheme of ["light", "dark"] as const) {
       expect(layout.gapBelowComposer).toBeGreaterThanOrEqual(0);
       expect(layout.gapBelowComposer).toBeLessThanOrEqual(20);
       expect(layout.horizontalOverflow).toBeLessThanOrEqual(1);
-      await page.screenshot({ path: testInfo.outputPath(`t042-collapsed-steps-bottom-${scheme}.png`) });
+      await saveAcceptanceScreenshot(page, testInfo, `t042-collapsed-steps-bottom-${scheme}.png`);
     });
 
     test("指针在实时终端输出区内上滚只滚动内层，主画布保持贴底并继续跟随", async ({ page }) => {
@@ -409,7 +410,7 @@ for (const scheme of ["light", "dark"] as const) {
       await expect(page.getByRole("dialog", { name: "切换模型" })).toBeHidden();
 
       await page.mouse.move(10, 10);
-      await page.screenshot({ path: testInfo.outputPath(`t043-scroll-btn-idle-${scheme}.png`) });
+      await saveAcceptanceScreenshot(page, testInfo, `t043-scroll-btn-idle-${scheme}.png`);
 
       // 点击静止态按钮直接落底并隐藏。
       await idleBtn.click();
@@ -450,7 +451,7 @@ for (const scheme of ["light", "dark"] as const) {
       await page.emulateMedia({ reducedMotion: "no-preference" });
 
       await page.mouse.move(10, 10);
-      await page.screenshot({ path: testInfo.outputPath(`t043-scroll-btn-running-${scheme}.png`) });
+      await saveAcceptanceScreenshot(page, testInfo, `t043-scroll-btn-running-${scheme}.png`);
 
       // 点击运行态按钮落底、隐藏并恢复贴底跟随。
       await runningBtn.click();
@@ -507,7 +508,7 @@ for (const scheme of ["light", "dark"] as const) {
       await afterTwoFrames(page);
 
       const { band: scrolledBand } = await composerBottomBand(page);
-      await page.screenshot({ path: testInfo.outputPath(`t044-composer-band-${scheme}.png`) });
+      await saveAcceptanceScreenshot(page, testInfo, `t044-composer-band-${scheme}.png`);
       expect(scrolledBand.equals(blankBand)).toBe(true);
 
       // 像素带只证明底缝不露字，遮挡形状另用几何量钉住：整宽覆盖、底部实色向上渐隐、渐隐区伸到输入舱上方。

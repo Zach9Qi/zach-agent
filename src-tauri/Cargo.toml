@@ -6,6 +6,12 @@ edition.workspace = true
 rust-version.workspace = true
 license.workspace = true
 publish = false
+# 收口 tests/*.rs 为单个 integration 二进制，避免 Windows 上 10 次重复全量链接。
+autotests = false
+
+[[test]]
+name = "integration"
+path = "tests/integration.rs"
 
 [lib]
 # 带 _lib 后缀，避免 Windows 上 lib 与 bin 同名导致产物冲突。

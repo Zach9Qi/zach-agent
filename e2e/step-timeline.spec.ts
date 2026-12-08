@@ -4,6 +4,7 @@ import type { Page } from "@playwright/test";
 import type { ChatMessageDto } from "../src/types/ipc-chat";
 import { assertChatLayoutInvariants } from "./layout-invariants";
 import { emitMockEvent, finishMockRun, installTauriMock } from "./tauri-mock";
+import { saveAcceptanceScreenshot } from "./screenshot";
 
 // T-019/T-036 历史步骤与实时按步聚合时间轴的端到端路径；亮/暗两种外观各跑一遍并留存截图供视觉核验。
 const HISTORY: ChatMessageDto[] = [
@@ -218,7 +219,7 @@ for (const scheme of ["light", "dark"] as const) {
       await expect(transcript.getByText("上游拒绝 [REDACTED]")).toBeVisible();
       await settle(page);
       await assertChatLayoutInvariants(page);
-      await page.screenshot({ path: testInfo.outputPath(`t019-capsule-${scheme}.png`) });
+      await saveAcceptanceScreenshot(page, testInfo, `t019-capsule-${scheme}.png`);
 
       await capsule.click();
       const list = transcript.getByRole("list", { name: "执行步骤" }).first();
@@ -284,7 +285,7 @@ for (const scheme of ["light", "dark"] as const) {
       await expect(reasoningDetail.locator('dl[data-usage-section="tokens"]')).toContainText("缓存命中47%");
 
       await settle(page);
-      await page.screenshot({ path: testInfo.outputPath(`t019-timeline-${scheme}.png`), fullPage: true });
+      await saveAcceptanceScreenshot(page, testInfo, `t019-timeline-${scheme}.png`, { fullPage: true });
 
       const html = await page.content();
       expect(html).not.toMatch(/opaque|signature|sk-ant-|ghp_/);
@@ -339,7 +340,7 @@ for (const scheme of ["light", "dark"] as const) {
       await expect(capsule).toHaveAttribute("aria-expanded", "true");
       await expect(capsule.locator(".animate-breathe")).toHaveCount(1);
       await settle(page);
-      await page.screenshot({ path: testInfo.outputPath(`t019-running-${scheme}.png`) });
+      await saveAcceptanceScreenshot(page, testInfo, `t019-running-${scheme}.png`);
 
       await page.getByRole("button", { name: "停止生成" }).click();
       await expect(transcript.getByText("已停止生成")).toBeVisible();
@@ -356,7 +357,7 @@ for (const scheme of ["light", "dark"] as const) {
       await expect(transcript.locator("p", { hasText: "已中止" })).toBeVisible();
       await expect(transcript.locator("[data-step-timeline] .text-danger")).toHaveCount(0);
       await settle(page);
-      await page.screenshot({ path: testInfo.outputPath(`t019-cancelled-${scheme}.png`) });
+      await saveAcceptanceScreenshot(page, testInfo, `t019-cancelled-${scheme}.png`);
 
       // T-026：被打断的工具收口为 cancelled，未收到出参，展开区以“已中止”占位而非“无输出”。
       await toolRow.click();
@@ -366,7 +367,7 @@ for (const scheme of ["light", "dark"] as const) {
       await expect(io).not.toContainText("无输出");
       await expect(transcript.locator("[data-step-timeline] .text-danger")).toHaveCount(0);
       await settle(page);
-      await page.screenshot({ path: testInfo.outputPath(`t026-running-stop-${scheme}.png`) });
+      await saveAcceptanceScreenshot(page, testInfo, `t026-running-stop-${scheme}.png`);
     });
 
     test("工具报错结束后停止：报错工具行保持 danger，另补中性“已中止”行", async ({ page }, testInfo) => {
@@ -433,7 +434,7 @@ for (const scheme of ["light", "dark"] as const) {
       await expect(abortedItem.locator(".text-danger")).toHaveCount(0);
       await expect(abortedItem.locator(".lucide-circle-slash")).toHaveClass(/text-fg-secondary/);
       await settle(page);
-      await page.screenshot({ path: testInfo.outputPath(`t026-error-stop-${scheme}.png`) });
+      await saveAcceptanceScreenshot(page, testInfo, `t026-error-stop-${scheme}.png`);
       expect(pageErrors).toEqual([]);
     });
 
@@ -490,7 +491,7 @@ for (const scheme of ["light", "dark"] as const) {
       );
       expect(new Set(lineBackgrounds)).toEqual(new Set(["rgba(0, 0, 0, 0)"]));
       await settle(page);
-      await page.screenshot({ path: testInfo.outputPath(`t032-edit-diff-${scheme}.png`), fullPage: true });
+      await saveAcceptanceScreenshot(page, testInfo, `t032-edit-diff-${scheme}.png`, { fullPage: true });
 
       await editRow.click();
       const execItem = list.locator('[data-timeline-row="tool"]', { hasText: "运行 cargo test" });
@@ -508,7 +509,7 @@ for (const scheme of ["light", "dark"] as const) {
       await expect(execDetail.getByText("stderr", { exact: true })).toBeVisible();
       await expect(execDetail).toContainText("error: test failed, to rerun pass `--lib`");
       await settle(page);
-      await page.screenshot({ path: testInfo.outputPath(`t032-terminal-error-${scheme}.png`), fullPage: true });
+      await saveAcceptanceScreenshot(page, testInfo, `t032-terminal-error-${scheme}.png`, { fullPage: true });
       expect(pageErrors).toEqual([]);
     });
 
@@ -767,7 +768,7 @@ for (const scheme of ["light", "dark"] as const) {
       expect(liveMetrics.scrollTop).toBeGreaterThan(0);
 
       await settle(page);
-      await page.screenshot({ path: testInfo.outputPath(`t034-terminal-live-${scheme}.png`) });
+      await saveAcceptanceScreenshot(page, testInfo, `t034-terminal-live-${scheme}.png`);
 
       // 中途点停止：呼吸点消失，仍可见已收到的实时文本，且工具行与说明保持中性灰。
       await page.getByRole("button", { name: "停止生成" }).click();
@@ -912,10 +913,7 @@ for (const scheme of ["light", "dark"] as const) {
       await expect(pausedCapsule).toHaveAttribute("aria-expanded", "true");
       await expect(approvalCard).toBeVisible();
       await settle(page);
-      await page.screenshot({
-        path: testInfo.outputPath(`t036-approval-penetrate-${scheme}.png`),
-        fullPage: true,
-      });
+      await saveAcceptanceScreenshot(page, testInfo, `t036-approval-penetrate-${scheme}.png`, { fullPage: true });
 
       // 点击“仅本次允许”后审批卡退场并解除锁定恢复“正在运行 ...”，恢复先前手动收折态，再手动展开观察第 3 步流式。
       await approvalCard.getByRole("button", { name: "仅本次允许" }).click();
@@ -964,10 +962,7 @@ for (const scheme of ["light", "dark"] as const) {
         delta: "核验完成，配置与 42 项测试均通过。",
       });
       await settle(page);
-      await page.screenshot({
-        path: testInfo.outputPath(`t036-live-steps-${scheme}.png`),
-        fullPage: true,
-      });
+      await saveAcceptanceScreenshot(page, testInfo, `t036-live-steps-${scheme}.png`, { fullPage: true });
 
       await emitMockEvent(page, "run-t036", {
         sessionId: "sess-t036",
@@ -998,10 +993,7 @@ for (const scheme of ["light", "dark"] as const) {
       await expect(transcript.getByRole("button", { name: /^第 1 步/ })).toHaveAttribute("aria-expanded", "true");
       await expect(transcript.getByRole("button", { name: /^第 3 步/ })).toHaveAttribute("aria-expanded", "true");
       await settle(page);
-      await page.screenshot({
-        path: testInfo.outputPath(`t036-completed-expanded-${scheme}.png`),
-        fullPage: true,
-      });
+      await saveAcceptanceScreenshot(page, testInfo, `t036-completed-expanded-${scheme}.png`, { fullPage: true });
       expect(pageErrors).toEqual([]);
     });
 
@@ -1221,10 +1213,7 @@ for (const scheme of ["light", "dark"] as const) {
       await expect(liveStep.locator('[data-approval-card="tu-t038-exec"]')).toBeVisible();
 
       await settle(page);
-      await page.screenshot({
-        path: testInfo.outputPath(`t038-metrics-${scheme}.png`),
-        fullPage: true,
-      });
+      await saveAcceptanceScreenshot(page, testInfo, `t038-metrics-${scheme}.png`, { fullPage: true });
       expect(pageErrors).toEqual([]);
     });
 
@@ -1295,10 +1284,7 @@ for (const scheme of ["light", "dark"] as const) {
       await expect(step0.locator('[data-token-scope="step"]')).toHaveText("↑1.5k");
       await expect(step0.locator('[data-token-direction="output"]')).toHaveCount(0);
       await settle(page);
-      await page.screenshot({
-        path: testInfo.outputPath(`t040-live-progress-${scheme}.png`),
-        fullPage: true,
-      });
+      await saveAcceptanceScreenshot(page, testInfo, `t040-live-progress-${scheme}.png`, { fullPage: true });
 
       // 3. 首字到达锁定精确 ms，完成第 1 步并进入第 2 步（stepIndex=1）触发工具与审批挂起。
       await emitMockEvent(page, "run-t040-live", {
@@ -1411,10 +1397,7 @@ for (const scheme of ["light", "dark"] as const) {
       await page.waitForTimeout(500);
       await expect(status.locator("[data-summary-duration]")).toHaveText(pausedSummaryDuration);
       await settle(page);
-      await page.screenshot({
-        path: testInfo.outputPath(`t040-approval-paused-${scheme}.png`),
-        fullPage: true,
-      });
+      await saveAcceptanceScreenshot(page, testInfo, `t040-approval-paused-${scheme}.png`, { fullPage: true });
 
       // 批准第 2 步审批：tauri-mock 按待决 stepIndex=1 回传 approval_resolved，审批卡退场，步 1 秒表从暂停值连续续跑（绝不掉回 0.0s），且终端行自动展开。
       const step1Card = step1.locator('[data-approval-card="tu-step1-exec"]');
@@ -1654,10 +1637,7 @@ for (const scheme of ["light", "dark"] as const) {
         expect(metrics?.tokensSectionUnclipped).toBe(true);
         expect(metrics?.allMicroGroupsBorderless).toBe(true);
 
-        await page.screenshot({
-          path: testInfo.outputPath(`t040-layout-${vp.width}-${scheme}.png`),
-          fullPage: true,
-        });
+        await saveAcceptanceScreenshot(page, testInfo, `t040-layout-${vp.width}-${scheme}.png`, { fullPage: true });
       }
 
       // 680×800 窄屏流式长无空格路径工具运行态：汇总条文案必须安全折行且不撑破容器或引起页面横向溢出。
@@ -1711,10 +1691,7 @@ for (const scheme of ["light", "dark"] as const) {
       });
       await liveStatus.scrollIntoViewIfNeeded();
       await settle(page);
-      await page.screenshot({
-        path: testInfo.outputPath(`t040-narrow-streaming-${scheme}.png`),
-        fullPage: true,
-      });
+      await saveAcceptanceScreenshot(page, testInfo, `t040-narrow-streaming-${scheme}.png`, { fullPage: true });
       await finishMockRun(page, "run-vp-narrow-live", "completed");
       expect(pageErrors).toEqual([]);
     });
@@ -1817,7 +1794,7 @@ for (const scheme of ["light", "dark"] as const) {
       expect(toggleStyle).toEqual({ border: "0px", shadow: "none" });
       await settle(page);
       await assertChatLayoutInvariants(page);
-      await page.screenshot({ path: testInfo.outputPath(`t052-live-process-${scheme}.png`), fullPage: true });
+      await saveAcceptanceScreenshot(page, testInfo, `t052-live-process-${scheme}.png`, { fullPage: true });
 
       // 追加若干步触发超长前序按需折叠（>= 10 语义块），截图验证“更早过程”收折与展开。
       await emitMockEvent(page, "run-t052", { ...base, seq: 34, type: "tool_call_finished", stepIndex: 3, toolUseId: "tu-test-2", toolName: "terminal_exec", output: { content: [{ type: "text", text: "exit_code: 0\nstdout:\nall passed\n" }], isError: false }, durationMs: 600 });
@@ -1833,7 +1810,7 @@ for (const scheme of ["light", "dark"] as const) {
       await expect(olderBtn).toBeVisible();
       await expect(olderBtn).toHaveAttribute("aria-expanded", "false");
       await settle(page);
-      await page.screenshot({ path: testInfo.outputPath(`t052-long-run-folded-${scheme}.png`), fullPage: true });
+      await saveAcceptanceScreenshot(page, testInfo, `t052-long-run-folded-${scheme}.png`, { fullPage: true });
 
       // 结束大循环：自动收折为单行完成汇总条（隐藏切换按钮），末步纯正文铺底；点开汇总条自动切入按步回溯视图且全部步骤展开。
       await emitMockEvent(page, "run-t052", { ...base, seq: 80, type: "step_finished", stepIndex: 7, durationMs: 260, usage: { inputTokens: 600, outputTokens: 90 }, stopReason: { kind: "end_turn" }, model: "claude-sonnet-4-5" });
@@ -1854,7 +1831,7 @@ for (const scheme of ["light", "dark"] as const) {
         );
       }
       await settle(page);
-      await page.screenshot({ path: testInfo.outputPath(`t052-completed-all-open-${scheme}.png`), fullPage: true });
+      await saveAcceptanceScreenshot(page, testInfo, `t052-completed-all-open-${scheme}.png`, { fullPage: true });
       expect(pageErrors).toEqual([]);
     });
   });
