@@ -8,7 +8,7 @@
     "crates/storage-sqlite/src/lib.rs": 949,
     "crates/workspace-sandbox/src/path.rs": 883,
     "src-tauri/src/approval.rs": 788,
-    "src/features/settings/ProviderProfileDialog.tsx": 675
+    "src/features/settings/ProviderProfileDialog.tsx": 655
   },
   "allow_too_many_lines": {
     "crates/command-guard/src/lexer.rs": 1,
