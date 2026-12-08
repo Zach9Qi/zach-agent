@@ -307,6 +307,7 @@ export async function installTauriMock(page: Page, handlers: TauriMockHandlers =
     let runCounter = 0;
     let sessionCounter = 0;
     let messageCounter = 0;
+    let windowMaximized = false;
 
     function isSessionRunning(sessionId: string): boolean {
       for (const run of runs.values()) {
@@ -508,6 +509,13 @@ export async function installTauriMock(page: Page, handlers: TauriMockHandlers =
         }
         detailedCalls.push({ cmd, args: safeArgs });
 
+        if (cmd === "plugin:window|is_maximized") {
+          return Promise.resolve(windowMaximized);
+        }
+        if (cmd === "plugin:window|toggle_maximize" || cmd === "plugin:window|internal_toggle_maximize") {
+          windowMaximized = !windowMaximized;
+          return Promise.resolve(undefined);
+        }
         if (cmd.startsWith("plugin:window|")) {
           return Promise.resolve(undefined);
         }

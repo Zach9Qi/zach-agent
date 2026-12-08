@@ -176,6 +176,35 @@ describe("App 桌面工作台：独立设置页、服务商同步与模型连通
     expect(screen.queryByRole("button", { name: "关闭" })).not.toBeInTheDocument();
   });
 
+  it("Windows 桌面端在聊天页与设置页之间往返切换时顶栏最大化/还原状态保持同步且不重复查询", async () => {
+    const harness = setupDesktopMock({ platform: "windows", apiKeyConfigured: true });
+    render(<App />);
+
+    await screen.findByRole("heading", { level: 1, name: "开始新对话" });
+    await userEvent.click(screen.getByRole("button", { name: "最大化" }));
+    expect(await screen.findByRole("button", { name: "还原" })).toBeInTheDocument();
+
+    const queryCountBeforeSettings = harness.invoke.mock.calls.filter(
+      ([cmd]) => cmd === "plugin:window|is_maximized",
+    ).length;
+
+    // 切入设置页：直接继承顶层受控最大化态，不触发子 TitleBar 二次查询。
+    await userEvent.click(screen.getByRole("button", { name: "设置" }));
+    await screen.findByRole("navigation", { name: "设置导航" });
+    const settingsRestoreBtn = screen.getByRole("button", { name: "还原" });
+    expect(
+      harness.invoke.mock.calls.filter(([cmd]) => cmd === "plugin:window|is_maximized").length,
+    ).toBe(queryCountBeforeSettings);
+
+    // 在设置页点击“还原”并返回聊天页，顶栏应同步回落为“最大化”。
+    await userEvent.click(settingsRestoreBtn);
+    expect(await screen.findByRole("button", { name: "最大化" })).toBeInTheDocument();
+
+    await userEvent.click(screen.getByRole("button", { name: "返回对话" }));
+    await screen.findByRole("heading", { level: 1, name: "开始新对话" });
+    expect(screen.getByRole("button", { name: "最大化" })).toBeInTheDocument();
+  });
+
   it("App 端到端串联 ModelSwitcher 推理强度写入与设置页单轮最大步数保存", async () => {
     const harness = setupDesktopMock({ platform: "windows", apiKeyConfigured: true });
     render(<App />);

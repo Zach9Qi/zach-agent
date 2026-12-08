@@ -15,7 +15,7 @@ updated: 2026-12-08
 - **右栏（Main Canvas）**：`flex-1 min-w-0`，底色 `bg-surface-canvas`。顶部 `44px` 粘性导航条使用 `.surface-glass`（内容滚到下方时平滑虚化），承载当前会话标题与右侧操作。
 - **跨平台窗口控制**：
   - **macOS**：Rust 窗口启用原生 `titleBarStyle: "Overlay"`，原生红黄绿交通灯嵌在左栏左上角；左栏顶部为交通灯预留 `72px` 左侧安全距。
-  - **Windows**：保持 `decorations: false`，只在右栏顶部最右侧渲染 3 个极简控件（宽 `44px`、高 `44px`、`rounded-none`、居中 14px 线性图标）；最小化/最大化悬停用 `bg-fill-hover`，关闭悬停用 `bg-danger text-on-danger`。
+  - **Windows**：保持 `decorations: false`，只在右栏顶部最右侧渲染 3 个极简控件（宽 `44px`、高 `44px`、`rounded-none`、居中 `12×12` 视口 / `10×10` 等宽 Windows 线性图标；最大化时中间按钮自动切为重叠双框“还原”图标并同步 `aria-label="还原"`）；最小化/最大化悬停用 `bg-fill-hover`，关闭悬停用 `bg-danger text-on-danger`。
   - **浏览器预览 / 非 Tauri 环境**：自动隐藏窗口控制按钮，避免出现失效按钮。
 
 ## 2. 左栏导航与会话列表

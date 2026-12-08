@@ -34,6 +34,7 @@ const EXPECTED_WINDOW_PERMISSIONS: &[&str] = &[
     "core:window:allow-minimize",
     "core:window:allow-toggle-maximize",
     "core:window:allow-internal-toggle-maximize",
+    "core:window:allow-is-maximized",
     "core:window:allow-close",
 ];
 

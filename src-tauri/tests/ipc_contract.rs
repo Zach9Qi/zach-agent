@@ -1252,6 +1252,21 @@ fn acl_allows_all_nine_commands_from_main_local_origin() {
             .expect("反序列化 ResolveApprovalAck 失败");
         assert!(!resolve_ack.resolved);
 
+        // main 本地源调用 plugin:window|is_maximized 应通过 ACL，供自绘标题栏同步最大化/还原图标。
+        let is_max_res = tauri::test::get_ipc_response(
+            &main_window,
+            make_invoke(
+                "plugin:window|is_maximized",
+                local_origin(),
+                json!({ "label": "main" }),
+            ),
+        )
+        .expect("main 本地源调用 plugin:window|is_maximized 应通过 ACL");
+        let is_max: bool = is_max_res
+            .deserialize()
+            .expect("反序列化 is_maximized 返回值失败");
+        assert!(!is_max);
+
         verified_cb.store(true, Ordering::SeqCst);
         main_window.close().expect("关闭测试 main 窗口失败");
     });
@@ -1473,6 +1488,40 @@ fn acl_rejects_non_main_window_remote_origin_and_undeclared_event_listen() {
                 || secondary_open_text.contains("ACL")
                 || secondary_open_text.contains("permission"),
             "非 main 窗口调用 plugin:dialog|open 拒绝信息应来自 ACL，实际：{secondary_open_text}"
+        );
+
+        let secondary_is_max_err = tauri::test::get_ipc_response(
+            &secondary_window,
+            make_invoke(
+                "plugin:window|is_maximized",
+                local_origin(),
+                json!({ "label": "secondary" }),
+            ),
+        )
+        .expect_err("非 main 窗口调用 plugin:window|is_maximized 必须被 ACL 拒绝");
+        let secondary_is_max_text = secondary_is_max_err.to_string();
+        assert!(
+            secondary_is_max_text.contains("not allowed")
+                || secondary_is_max_text.contains("ACL")
+                || secondary_is_max_text.contains("permission"),
+            "非 main 窗口调用 plugin:window|is_maximized 拒绝信息应来自 ACL，实际：{secondary_is_max_text}"
+        );
+
+        let remote_is_max_err = tauri::test::get_ipc_response(
+            &main_window,
+            make_invoke(
+                "plugin:window|is_maximized",
+                remote_origin(),
+                json!({ "label": "main" }),
+            ),
+        )
+        .expect_err("远端 Origin 调用 plugin:window|is_maximized 必须被 ACL 拒绝");
+        let remote_is_max_text = remote_is_max_err.to_string();
+        assert!(
+            remote_is_max_text.contains("not allowed")
+                || remote_is_max_text.contains("ACL")
+                || remote_is_max_text.contains("permission"),
+            "远端 Origin 调用 plugin:window|is_maximized 拒绝信息应来自 ACL，实际：{remote_is_max_text}"
         );
 
         verified_cb.store(true, Ordering::SeqCst);
