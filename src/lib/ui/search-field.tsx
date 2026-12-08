@@ -1,4 +1,5 @@
 import { Search, X } from "lucide-react";
+import { useRef } from "react";
 
 import { cn } from "@/lib/cn";
 
@@ -30,6 +31,7 @@ export function SearchField({
   surface = "canvas",
   preventEnterSubmit = false,
 }: SearchFieldProps) {
+  const inputRef = useRef<HTMLInputElement>(null);
   const compact = size === "sm";
 
   return (
@@ -41,6 +43,7 @@ export function SearchField({
         className="pointer-events-none absolute left-2.5 text-fg-secondary"
       />
       <input
+        ref={inputRef}
         type="text"
         role="searchbox"
         aria-label={ariaLabel}
@@ -72,7 +75,10 @@ export function SearchField({
           aria-label={clearLabel}
           title={clearLabel}
           className="absolute right-1"
-          onClick={() => onValueChange("")}
+          onClick={() => {
+            onValueChange("");
+            inputRef.current?.focus();
+          }}
         >
           <X size={12} strokeWidth={1.6} aria-hidden />
         </Button>

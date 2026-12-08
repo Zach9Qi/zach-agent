@@ -1,8 +1,9 @@
-import { render, screen } from "@testing-library/react";
+import { render, screen, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { useState } from "react";
 import { describe, expect, it, vi } from "vitest";
 
+import { Dialog } from "./dialog";
 import { SearchField } from "./search-field";
 
 function ControlledSearch({
@@ -54,6 +55,7 @@ describe("SearchField 搜索输入原语", () => {
     const clearBtn = screen.getByRole("button", { name: "清空搜索词" });
     await user.click(clearBtn);
     expect(box).toHaveValue("");
+    expect(box).toHaveFocus();
     expect(screen.queryByRole("button", { name: "清空搜索词" })).toBeNull();
 
     await user.type(box, "权限");
@@ -78,5 +80,40 @@ describe("SearchField 搜索输入原语", () => {
 
     await user.type(box, "claude{Enter}");
     expect(onSubmit).not.toHaveBeenCalled();
+  });
+
+  it("嵌在 Dialog 内时按 Escape 先清空搜索词而不关闭外层对话框，空态再按 Escape 才关闭", async () => {
+    const user = userEvent.setup();
+
+    function DialogWithSearch() {
+      const [open, setOpen] = useState(true);
+      const [query, setQuery] = useState("");
+      return (
+        <Dialog open={open} title="编辑服务商" onClose={() => setOpen(false)}>
+          <SearchField
+            value={query}
+            onValueChange={setQuery}
+            aria-label="筛选可用模型"
+            clearLabel="清空模型筛选"
+            placeholder="搜索模型…"
+            size="sm"
+          />
+        </Dialog>
+      );
+    }
+
+    render(<DialogWithSearch />);
+    const dialog = screen.getByRole("dialog", { name: "编辑服务商" });
+    const box = within(dialog).getByRole("searchbox", { name: "筛选可用模型" });
+
+    await user.type(box, "opus");
+    expect(box).toHaveValue("opus");
+
+    await user.keyboard("{Escape}");
+    expect(box).toHaveValue("");
+    expect(screen.getByRole("dialog", { name: "编辑服务商" })).toBeInTheDocument();
+
+    await user.keyboard("{Escape}");
+    expect(screen.queryByRole("dialog", { name: "编辑服务商" })).toBeNull();
   });
 });
