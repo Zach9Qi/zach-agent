@@ -496,99 +496,17 @@ describe("前端静态运行时循环依赖守卫（G-02）", () => {
   });
 });
 
-// ---- T-049 定向体量核验（对标 mechanical-guards.md G-04：生产文件 ≤ 650 行）----
+// ---- T-050 单组件状态/Ref 核验（对标 mechanical-guards.md G-06；生产文件 650 行上限由 hx check arch 统一守卫）----
 
-const T049_MAX_FILE_LINES = 650;
-const T049_TARGET_FILES = [
-  "src/types/ipc-common.ts",
-  "src/types/ipc-provider.ts",
-  "src/types/ipc-policy.ts",
-  "src/types/ipc-chat.ts",
-  "src/types/ui-chat.ts",
-  "src/types/ui-navigation.ts",
-  "src/features/chat/step-format.ts",
-  "src/features/chat/step-reducer.ts",
-  "src/features/chat/step-projection.ts",
-  "src/features/chat/trace-steps.ts",
-  "src/features/chat/tool-presenters.tsx",
-  "src/features/chat/step-timeline-metrics.tsx",
-  "src/features/chat/StepTimelineRows.tsx",
-  "src/features/chat/StepGroup.tsx",
-  "src/features/chat/StepTimeline.tsx",
-  "src/features/chat/ModelSwitcher.tsx",
-  "src/features/chat/WorkspacePicker.tsx",
-  "src/lib/ui/use-dismissible-layer.ts",
-  "src/lib/ui/select.tsx",
-] as const;
-
-function countEffectiveLines(sourceText: string): number {
-  return sourceText
-    .split(/\r?\n/)
-    .filter((line) => {
-      const trimmed = line.trim();
-      return trimmed.length > 0 && !trimmed.startsWith("//");
-    }).length;
-}
-
-function findOversizedFiles(
-  entries: ReadonlyMap<string, string>,
-  maxLines: number,
-): string[] {
-  const violations: string[] = [];
-  for (const [file, content] of entries) {
-    const lines = countEffectiveLines(content);
-    if (lines > maxLines) {
-      violations.push(`${file}: ${lines} 有效行（上限 ${maxLines}）`);
-    }
-  }
-  return violations;
-}
-
-describe("T-049 拆分目标体量核验（单文件有效行数 ≤ 650）", () => {
-  it("负向样例：超过 650 有效行的源码会被拦住", () => {
-    const fake = new Map<string, string>([
-      ["src/features/chat/Huge.tsx", Array.from({ length: 651 }, (_, i) => `const x${i} = ${i};`).join("\n")],
-      ["src/features/chat/Ok.tsx", "export const ok = 1;\n"],
-    ]);
-    const violations = findOversizedFiles(fake, T049_MAX_FILE_LINES);
-    expect(violations).toHaveLength(1);
-    expect(violations[0]).toContain("src/features/chat/Huge.tsx: 651 有效行");
-  });
-
-  it("真仓断言：T-049 目标拆分的全部生产文件均存在且有效行数 ≤ 650", () => {
-    const allFiles = readProductionSrcFiles();
-    const entries = new Map<string, string>();
-    for (const rel of T049_TARGET_FILES) {
-      const content = allFiles.get(rel);
-      expect(content, `${rel} 必须存在`).toBeDefined();
-      if (content !== undefined) {
-        entries.set(rel, content);
-      }
-    }
-    expect(findOversizedFiles(entries, T049_MAX_FILE_LINES)).toEqual([]);
-  });
-});
-
-// ---- T-050 定向体量与单组件状态/Ref 核验（对标 mechanical-guards.md G-04 / G-06）----
-
-const T050_MAX_FILE_LINES = 650;
 const T050_MAX_COMPONENT_STATES = 8;
 const T050_MAX_COMPONENT_REFS = 8;
 
-const T050_TARGET_FILES = [
+const T050_TARGET_TSX_FILES = [
   "src/app/App.tsx",
-  "src/app/hooks/session-helpers.ts",
-  "src/app/hooks/use-runtime-settings.ts",
-  "src/app/hooks/use-session-approvals.ts",
-  "src/app/hooks/use-session-workspace.ts",
-  "src/app/hooks/use-chat-sessions.ts",
-  "src/app/hooks/use-chat-stream-runner.ts",
-  "src/features/settings/provider-profile-draft.ts",
   "src/features/settings/ProviderModelsGroup.tsx",
   "src/features/settings/ProviderProfileDialog.tsx",
   "src/features/settings/ProviderDeleteDialog.tsx",
   "src/features/settings/ProviderProfilesSection.tsx",
-  "src/features/settings/security-policy-draft.ts",
   "src/features/settings/SecurityDeniedPathsGroup.tsx",
   "src/features/settings/SecurityRuleDialog.tsx",
   "src/features/settings/SecurityPolicySection.tsx",
@@ -596,8 +514,6 @@ const T050_TARGET_FILES = [
   "src/features/settings/SettingsSidebar.tsx",
   "src/features/settings/SettingsView.tsx",
 ] as const;
-
-const T050_TARGET_TSX_FILES = T050_TARGET_FILES.filter((file) => file.endsWith(".tsx"));
 
 function unwrapComponentFunction(expr: ts.Expression): ts.FunctionLikeDeclarationBase | null {
   if (ts.isArrowFunction(expr) || ts.isFunctionExpression(expr)) {
@@ -695,7 +611,7 @@ function findOvercomplexComponents(
   return violations;
 }
 
-describe("T-050 拆分目标体量与单组件状态核验（文件 ≤ 650 行，组件 useState/useRef ≤ 8）", () => {
+describe("T-050 单组件状态核验（组件 useState/useRef ≤ 8）", () => {
   it("负向样例：单组件超过 8 个 useState 或 8 个 useRef 会被拦住", () => {
     const tooManyStates = [
       'import { useState } from "react";',
@@ -747,21 +663,12 @@ describe("T-050 拆分目标体量与单组件状态核验（文件 ≤ 650 行�
     ).toEqual([]);
   });
 
-  it("真仓断言：T-050 目标拆分的全部生产文件均存在、有效行数 ≤ 650，且目标 TSX 组件 useState/useRef ≤ 8", () => {
+  it("真仓断言：T-050 目标拆分的全部 TSX 组件存在且 useState/useRef ≤ 8", () => {
     const allFiles = readProductionSrcFiles();
-    const entries = new Map<string, string>();
-    for (const rel of T050_TARGET_FILES) {
-      const content = allFiles.get(rel);
-      expect(content, `${rel} 必须存在`).toBeDefined();
-      if (content !== undefined) {
-        entries.set(rel, content);
-      }
-    }
-    expect(findOversizedFiles(entries, T050_MAX_FILE_LINES)).toEqual([]);
-
     const tsxEntries = new Map<string, string>();
     for (const rel of T050_TARGET_TSX_FILES) {
-      const content = entries.get(rel);
+      const content = allFiles.get(rel);
+      expect(content, `${rel} 必须存在`).toBeDefined();
       if (content !== undefined) {
         tsxEntries.set(rel, content);
       }

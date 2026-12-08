@@ -1,0 +1,283 @@
+import { render, screen, within } from "@testing-library/react";
+import type userEvent from "@testing-library/user-event";
+import { vi } from "vitest";
+
+import type { SecurityPolicyDto } from "@/types/ipc-policy";
+import type {
+  ProviderPresetDto,
+  ProviderProfileDto,
+  ReasoningEffort,
+  RuntimeStatusDto,
+  SaveProviderProfileInput,
+} from "@/types/ipc-provider";
+
+import type { RefreshProviderModelsOutcome } from "../provider-profile-draft";
+import { SettingsView } from "../SettingsView";
+
+export const ANTHROPIC_EFFORTS: ReasoningEffort[] = ["low", "medium", "high", "xhigh", "max"];
+export const OPENAI_EFFORTS: ReasoningEffort[] = [
+  "none",
+  "minimal",
+  "low",
+  "medium",
+  "high",
+  "xhigh",
+  "max",
+];
+
+export const TEST_PROVIDER_PRESETS: ProviderPresetDto[] = [
+  { id: "anthropic", name: "Anthropic", protocol: "anthropic_messages", baseUrl: "https://api.anthropic.com", supportsModelListing: true, defaultModels: [] },
+  { id: "openai", name: "OpenAI", protocol: "openai_responses", baseUrl: "https://api.openai.com", supportsModelListing: true, defaultModels: [] },
+  { id: "deepseek", name: "DeepSeek", protocol: "openai_chat_completions", baseUrl: "https://api.deepseek.com", supportsModelListing: true, defaultModels: [] },
+  { id: "openrouter", name: "OpenRouter", protocol: "openai_chat_completions", baseUrl: "https://openrouter.ai/api", supportsModelListing: true, defaultModels: [] },
+  { id: "moonshot", name: "Moonshot（Kimi）", protocol: "openai_chat_completions", baseUrl: "https://api.moonshot.cn", supportsModelListing: true, defaultModels: [] },
+  { id: "zhipu", name: "智谱", protocol: "openai_chat_completions", baseUrl: "https://open.bigmodel.cn/api/paas", supportsModelListing: false, defaultModels: ["glm-5.4"] },
+  { id: "dashscope", name: "通义（DashScope）", protocol: "openai_chat_completions", baseUrl: "https://dashscope.aliyuncs.com/compatible-mode", supportsModelListing: false, defaultModels: ["qwen4-max", "qwen3.7-plus", "qwen3.8-flash"] },
+];
+
+export const baseStatus: RuntimeStatusDto = {
+  platform: "windows",
+  activeProfileId: "ant-main",
+  activeModel: "claude-sonnet-4-5",
+  maxSteps: null,
+  providerPresets: TEST_PROVIDER_PRESETS,
+  profiles: [
+    {
+      id: "ant-main",
+      name: "Anthropic 官方",
+      preset: "anthropic",
+      protocol: "anthropic_messages",
+      baseUrl: "https://api.anthropic.com",
+      maxOutputTokens: null,
+      syncedModels: ["claude-sonnet-4-5", "claude-3-7-sonnet"],
+      customModels: ["claude-custom-preview"],
+      reasoningEfforts: {},
+      supportedReasoningEfforts: ANTHROPIC_EFFORTS,
+      supportsModelListing: true,
+      apiKeyConfigured: true,
+    },
+    {
+      id: "ant-relay",
+      name: "Anthropic 公司中转",
+      preset: "custom",
+      protocol: "anthropic_messages",
+      baseUrl: "https://relay.example.com",
+      custom: {
+        protocol: "anthropic_messages",
+        baseUrl: "https://relay.example.com",
+        authMode: "bearer",
+      },
+      maxOutputTokens: 8192,
+      syncedModels: ["claude-sonnet-4-5"],
+      customModels: [],
+      reasoningEfforts: {},
+      supportedReasoningEfforts: ANTHROPIC_EFFORTS,
+      supportsModelListing: true,
+      apiKeyConfigured: false,
+    },
+    {
+      id: "chat-gateway",
+      name: "OpenAI Chat 网关",
+      preset: "custom",
+      protocol: "openai_chat_completions",
+      baseUrl: "https://chat-gw.example.com",
+      custom: {
+        protocol: "openai_chat_completions",
+        baseUrl: "https://chat-gw.example.com",
+        includeUsage: true,
+      },
+      maxOutputTokens: null,
+      syncedModels: ["deepseek-chat"],
+      customModels: [],
+      reasoningEfforts: {},
+      supportedReasoningEfforts: OPENAI_EFFORTS,
+      supportsModelListing: true,
+      apiKeyConfigured: true,
+    },
+  ],
+};
+
+export const basePolicy: SecurityPolicyDto = {
+  builtinDefaults: {
+    fileRead: "allow",
+    fileList: "allow",
+    fileWrite: "allow",
+    fileEdit: "allow",
+    terminalExec: "allow",
+  },
+  customRules: [
+    {
+      id: "rule-git-status",
+      effect: "allow",
+      toolName: "terminal_exec",
+      workspaceBoundary: "any",
+      commandPattern: "git status*",
+      reason: "允许只读 git status",
+    },
+  ],
+  deniedPathPatterns: ["**/.env", "**/.env.*", "**/*.pem"],
+  defaultDeniedPathPatterns: [
+    "**/.env",
+    "**/.env.*",
+    "**/secrets/**",
+    "secrets/**",
+    "**/*.pem",
+    "**/*.key",
+    "**/*.p12",
+    "**/*.pfx",
+    "**/.git/credentials",
+  ],
+  enableHighRiskCommandBaseline: true,
+};
+
+export async function pickCustomSelectOption(
+  user: ReturnType<typeof userEvent.setup>,
+  label: string,
+  optionLabel: string,
+) {
+  const trigger = screen.getByRole("combobox", { name: label });
+  await user.click(trigger);
+  const listbox = screen.getByRole("listbox");
+  await user.click(within(listbox).getByRole("option", { name: optionLabel }));
+}
+
+export function buildSavedStatus(
+  status: RuntimeStatusDto,
+  input: SaveProviderProfileInput,
+): RuntimeStatusDto {
+  const existing = status.profiles.find((p) => p.id === input.id);
+  const presetMeta =
+    input.preset === "custom"
+      ? undefined
+      : status.providerPresets.find((p) => p.id === input.preset);
+  const protocol =
+    input.preset === "custom"
+      ? (input.custom?.protocol ?? "anthropic_messages")
+      : (presetMeta?.protocol ?? "anthropic_messages");
+  const baseUrl =
+    input.preset === "custom" ? (input.custom?.baseUrl ?? "") : (presetMeta?.baseUrl ?? "");
+  const supportsModelListing =
+    input.preset === "custom" ? true : (presetMeta?.supportsModelListing ?? true);
+  const apiKeyConfigured = input.clearApiKey
+    ? false
+    : typeof input.apiKey === "string" && input.apiKey.trim() !== ""
+      ? true
+      : (existing?.apiKeyConfigured ?? false);
+  const nextProfile: ProviderProfileDto = {
+    id: input.id,
+    name: input.name,
+    preset: input.preset,
+    protocol,
+    baseUrl,
+    ...(input.preset === "custom" && input.custom ? { custom: { ...input.custom } } : {}),
+    maxOutputTokens: protocol === "anthropic_messages" ? (input.maxOutputTokens ?? null) : null,
+    syncedModels: [...input.syncedModels],
+    customModels: [...input.customModels],
+    reasoningEfforts: existing?.reasoningEfforts ?? {},
+    supportedReasoningEfforts: protocol === "anthropic_messages" ? ANTHROPIC_EFFORTS : OPENAI_EFFORTS,
+    supportsModelListing,
+    apiKeyConfigured,
+  };
+  const nextProfiles = existing
+    ? status.profiles.map((p) => (p.id === input.id ? nextProfile : p))
+    : [...status.profiles, nextProfile];
+  return {
+    ...status,
+    profiles: nextProfiles,
+  };
+}
+
+export function renderSettings(overrides?: Partial<React.ComponentProps<typeof SettingsView>>) {
+  const initialStatus =
+    overrides && "runtimeStatus" in overrides ? (overrides.runtimeStatus ?? null) : baseStatus;
+  const onThemeChange = overrides?.onThemeChange ?? vi.fn();
+  const onSaveProfile =
+    overrides?.onSaveProfile ??
+    vi.fn(async (input: SaveProviderProfileInput) =>
+      buildSavedStatus(initialStatus ?? baseStatus, input),
+    );
+  const onDeleteProfile = overrides?.onDeleteProfile ?? vi.fn().mockResolvedValue(undefined);
+  const onSyncModels =
+    overrides?.onSyncModels ??
+    vi.fn().mockResolvedValue({ models: ["claude-sonnet-4-5", "claude-opus-4-1"] });
+  const onRefreshModels =
+    overrides?.onRefreshModels ??
+    vi.fn(
+      async (profileId: string): Promise<RefreshProviderModelsOutcome> => ({
+        status: "updated",
+        runtimeStatus: {
+          ...(initialStatus ?? baseStatus),
+          profiles: (initialStatus ?? baseStatus).profiles.map((p) =>
+            p.id === profileId
+              ? { ...p, syncedModels: ["claude-sonnet-4-5", "claude-opus-4-1"] }
+              : p,
+          ),
+        },
+      }),
+    );
+  const onSelectActiveModel =
+    overrides?.onSelectActiveModel ?? vi.fn().mockResolvedValue(undefined);
+  const onTestModel =
+    overrides?.onTestModel ??
+    vi.fn(async (input) => ({ model: input.model, latencyMs: 128 }));
+  const onSetMaxSteps = overrides?.onSetMaxSteps ?? vi.fn().mockResolvedValue(undefined);
+  const onSaveSecurityPolicy =
+    overrides?.onSaveSecurityPolicy ?? vi.fn().mockResolvedValue(undefined);
+  const onBack = overrides?.onBack ?? vi.fn();
+
+  const result = render(
+    <SettingsView
+      theme={overrides?.theme ?? "system"}
+      onThemeChange={onThemeChange}
+      isDesktop={overrides?.isDesktop ?? true}
+      platform={overrides?.platform ?? "windows"}
+      {...(overrides?.activeTab !== undefined ? { activeTab: overrides.activeTab } : {})}
+      {...(overrides?.initialTab !== undefined ? { initialTab: overrides.initialTab } : {})}
+      {...(overrides?.onTabChange !== undefined ? { onTabChange: overrides.onTabChange } : {})}
+      onBack={onBack}
+      runtimeStatus={initialStatus}
+      runtimeLoading={overrides?.runtimeLoading ?? false}
+      runtimeError={overrides?.runtimeError ?? null}
+      securityPolicy={
+        overrides && "securityPolicy" in overrides ? (overrides.securityPolicy ?? null) : basePolicy
+      }
+      securityPolicyLoading={overrides?.securityPolicyLoading ?? false}
+      securityPolicyError={overrides?.securityPolicyError ?? null}
+      onSaveProfile={onSaveProfile}
+      onDeleteProfile={onDeleteProfile}
+      onSyncModels={onSyncModels}
+      onRefreshModels={onRefreshModels}
+      onSelectActiveModel={onSelectActiveModel}
+      onTestModel={onTestModel}
+      onSetMaxSteps={onSetMaxSteps}
+      onSaveSecurityPolicy={onSaveSecurityPolicy}
+      aboutSlot={overrides && "aboutSlot" in overrides ? overrides.aboutSlot : <p>版本槽位内容</p>}
+    />,
+  );
+
+  return {
+    ...result,
+    onThemeChange,
+    onSaveProfile,
+    onDeleteProfile,
+    onSyncModels,
+    onRefreshModels,
+    onSelectActiveModel,
+    onTestModel,
+    onSetMaxSteps,
+    onSaveSecurityPolicy,
+    onBack,
+  };
+}
+
+/** 用单次 click + paste 替代逐字符 user.type，保留真实交互与禁用态校验同时避免长串引发数十次重渲染。 */
+export async function pasteInto(
+  user: ReturnType<typeof userEvent.setup>,
+  element: Element,
+  value: string,
+) {
+  await user.click(element);
+  if (value) {
+    await user.paste(value);
+  }
+}
