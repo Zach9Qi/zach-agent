@@ -89,7 +89,7 @@ export function ThemePicker({ value, onChange }: ThemePickerProps) {
     <div
       role="radiogroup"
       aria-label="主题外观"
-      className="grid grid-cols-3 gap-3 p-3.5"
+      className="grid grid-cols-3 gap-4 p-4"
     >
       {THEME_ITEMS.map((item, index) => {
         const selected = item.value === value;
@@ -109,7 +109,7 @@ export function ThemePicker({ value, onChange }: ThemePickerProps) {
               }
             }}
             onKeyDown={(event) => handleKeyDown(event, index)}
-            className="group flex flex-col items-center gap-2 rounded-sm p-1 text-center transition-colors duration-140 ease-apple focus-visible:ring-2 focus-visible:ring-accent focus-visible:outline-none"
+            className="group flex flex-col items-center gap-2 rounded-sm text-center transition-colors duration-140 ease-apple focus-visible:ring-2 focus-visible:ring-accent focus-visible:outline-none"
           >
             <span
               aria-hidden

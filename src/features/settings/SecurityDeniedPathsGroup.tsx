@@ -45,7 +45,8 @@ export function SecurityDeniedPathsGroup({
           )}
           <Button
             variant="plain"
-            className="h-7 gap-1 px-2 text-meta"
+            size="sm"
+            className="px-2"
             disabled={disabled || defaultPatterns.length === 0}
             onClick={onResetPatterns}
           >
@@ -55,7 +56,7 @@ export function SecurityDeniedPathsGroup({
         </div>
       }
     >
-      <div className="space-y-3 p-3.5">
+      <div className="space-y-3 p-4">
         <div className="flex items-center gap-2">
           <TextField
             width="fill"
@@ -74,7 +75,8 @@ export function SecurityDeniedPathsGroup({
           />
           <Button
             variant="outline"
-            className="h-8 shrink-0 gap-1 px-3"
+            size="md"
+            className="shrink-0"
             disabled={disabled || newDeniedPattern.trim() === ""}
             onClick={handleAdd}
           >
@@ -90,14 +92,15 @@ export function SecurityDeniedPathsGroup({
             {patterns.map((pattern) => (
               <li
                 key={pattern}
-                className="inline-flex max-w-full items-center gap-1 rounded-xs border border-hairline bg-surface-canvas py-1 pr-1 pl-2"
+                className="inline-flex max-w-full items-center gap-1 rounded-xs border border-hairline bg-surface-raised py-1 pr-1 pl-2"
               >
                 <span className="truncate font-mono text-meta text-fg">{pattern}</span>
                 <Button
                   variant="plain"
+                  size="icon-xs"
                   aria-label={`移除禁用路径 ${pattern}`}
                   title="移除"
-                  className="size-5 shrink-0 rounded-xs text-fg-secondary hover:text-danger"
+                  className="shrink-0 text-fg-secondary hover:text-danger"
                   disabled={disabled}
                   onClick={() => onRemovePattern(pattern)}
                 >

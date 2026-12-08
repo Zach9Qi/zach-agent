@@ -142,11 +142,11 @@ describe("DesignSpecimen 实景元素", () => {
 });
 
 describe("DesignSpecimen 设置面板演示", () => {
-  it("640px 单列内至少两个命名分组，行内控件含按钮与原生 select", () => {
+  it("600px 单列内至少两个命名分组，行内控件含按钮与自定义 select", () => {
     render(<DesignSpecimen />);
 
     const panel = screen.getByRole("region", { name: "设置面板" });
-    expect(panel).toHaveClass("max-w-[640px]", "mx-auto");
+    expect(panel).toHaveClass("max-w-[600px]", "mx-auto");
     const groups = within(panel).getAllByRole("group");
     expect(groups.length).toBeGreaterThanOrEqual(2);
     expect(within(panel).getAllByRole("combobox").length).toBeGreaterThan(0);

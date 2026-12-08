@@ -356,7 +356,7 @@ export function Select<T extends string = string>({
         onKeyDown={handleTriggerKeyDown}
         className={cn(
           "inline-flex items-center justify-between gap-2 rounded-sm border border-border-strong bg-surface-canvas text-left text-ui transition-colors duration-140 ease-apple select-none",
-          "hover:bg-fill-hover focus-visible:ring-2 focus-visible:ring-accent focus-visible:outline-none",
+          "hover:bg-fill-hover focus-visible:border-accent focus-visible:ring-1 focus-visible:ring-accent focus-visible:outline-none",
           "disabled:pointer-events-none disabled:opacity-50",
           size === "sm" ? "h-7 px-2" : "h-8 px-2.5",
           selectedOption ? "text-fg" : "text-fg-secondary",

@@ -1,7 +1,8 @@
-import { Check, RefreshCw, Search, X } from "lucide-react";
+import { Check, RefreshCw, X } from "lucide-react";
 import { useState } from "react";
 
 import { Button } from "@/lib/ui/button";
+import { SearchField } from "@/lib/ui/search-field";
 import { SettingsGroup, SettingsRow } from "@/lib/ui/settings-group";
 import { FieldCluster, TextField } from "@/lib/ui/text-field";
 
@@ -59,7 +60,8 @@ export function ProviderModelsGroup({
         draft.supportsModelListing ? (
           <Button
             variant="plain"
-            className="h-7 gap-1 px-2 text-meta"
+            size="sm"
+            className="px-2"
             disabled={!configReady || editorBusy || draft.baseUrl.trim() === ""}
             onClick={onSyncModels}
           >
@@ -101,7 +103,8 @@ export function ProviderModelsGroup({
             />
             <Button
               variant="outline"
-              className="h-8 shrink-0 px-3"
+              size="md"
+              className="shrink-0"
               disabled={!configReady || editorBusy || manualModelInput.trim() === ""}
               onClick={handleAddManual}
             >
@@ -111,45 +114,19 @@ export function ProviderModelsGroup({
         )}
       />
 
-      <div className="space-y-2.5 px-4 py-3">
+      <div className="space-y-2.5 p-4">
         <div className="flex items-center justify-between gap-2">
-          <div className="relative flex min-w-0 flex-1 items-center">
-            <Search
-              size={13}
-              strokeWidth={1.6}
-              aria-hidden
-              className="pointer-events-none absolute left-2.5 text-fg-secondary"
-            />
-            <input
-              type="text"
-              role="searchbox"
-              aria-label="筛选可用模型"
-              value={modelFilter}
-              disabled={combinedDraftModels.length === 0}
-              onChange={(event) => setModelFilter(event.target.value)}
-              onKeyDown={(event) => {
-                if (event.key === "Enter") {
-                  event.preventDefault();
-                } else if (event.key === "Escape" && modelFilter !== "") {
-                  event.preventDefault();
-                  event.stopPropagation();
-                  setModelFilter("");
-                }
-              }}
-              placeholder="搜索模型…"
-              className="h-7 w-full rounded-sm border border-hairline bg-surface-canvas pr-7 pl-7 text-meta text-fg placeholder:text-fg-tertiary transition-colors duration-140 ease-apple hover:border-border-strong focus-visible:ring-2 focus-visible:ring-accent focus-visible:outline-none disabled:pointer-events-none disabled:opacity-50"
-            />
-            {modelFilter !== "" && (
-              <Button
-                variant="plain"
-                aria-label="清空模型筛选"
-                className="absolute right-1 size-5 rounded-xs"
-                onClick={() => setModelFilter("")}
-              >
-                <X size={12} strokeWidth={1.6} aria-hidden />
-              </Button>
-            )}
-          </div>
+          <SearchField
+            value={modelFilter}
+            onValueChange={setModelFilter}
+            aria-label="筛选可用模型"
+            clearLabel="清空模型筛选"
+            placeholder="搜索模型…"
+            disabled={combinedDraftModels.length === 0}
+            size="sm"
+            surface="canvas"
+            preventEnterSubmit
+          />
           <span className="shrink-0 text-meta text-fg-secondary tabular-nums">
             {trimmedFilter
               ? `${filteredDraftModels.length} / ${combinedDraftModels.length}`
@@ -205,9 +182,10 @@ export function ProviderModelsGroup({
                       )}
                       <Button
                         variant="plain"
+                        size="icon-sm"
                         aria-label={`移除模型 ${entry.id}`}
                         title="移除模型"
-                        className="size-6 rounded-xs text-fg-secondary hover:text-danger"
+                        className="text-fg-secondary hover:text-danger"
                         disabled={editorBusy}
                         onClick={() => onRemoveModel(entry.id)}
                       >

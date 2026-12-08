@@ -1,6 +1,6 @@
 ---
 status: active
-updated: 2026-12-06
+updated: 2026-12-08
 ---
 
 # 语义 Token 规范
@@ -40,8 +40,8 @@ updated: 2026-12-06
 |---|---|---|---|---|
 | `--surface-canvas` | `bg-surface-canvas` | `#FFFFFF` | `#1C1C1E` | 右栏主画布、设置内容区 |
 | `--surface-sidebar` | `bg-surface-sidebar` | `#F5F5F7` | `#141416` | 左栏通顶实体背景 |
-| `--surface-subtle` | `bg-surface-subtle` | `#F2F2F5` | `#262629` | 用户消息轻灰块、代码块底、只读区块（只放在 canvas / raised 上，亮色下与 sidebar 对比仅 1.03:1，放进左栏会消失） |
-| `--surface-raised` | `bg-surface-raised` | `#FFFFFF` | `#2C2C2E` | 悬浮输入舱、流内审批卡、弹层与弹窗 |
+| `--surface-subtle` | `bg-surface-subtle` | `#F7F7F8` | `#232326` | 用户消息轻灰块、代码块底、设置分组与只读区块（只放在 canvas / raised 上，亮色下与 sidebar 对比微弱，放进左栏会消失） |
+| `--surface-raised` | `bg-surface-raised` | `#FFFFFF` | `#2A2A2D` | 悬浮输入舱、流内审批卡、弹层、居中对话框与描边按钮实底 |
 | `--surface-glass` | `bg-surface-glass` | `rgb(255 255 255 / 0.84)` | `rgb(28 28 30 / 0.82)` | 仅限粘性顶栏与弹层微磨砂（配 `.surface-glass`；输入舱遮挡过渡走 `.composer-fade`） |
 | `--surface-scrim` | `bg-surface-scrim` | `rgb(0 0 0 / 0.24)` | `rgb(0 0 0 / 0.52)` | 仅限居中模态对话框遮罩层，不承载文字 |
 
@@ -49,11 +49,19 @@ updated: 2026-12-06
 
 | CSS 变量 | Tailwind 语义类 | 亮色值 | 暗色值 | 用途 |
 |---|---|---|---|---|
-| `--fill-hover` | `bg-fill-hover` | `rgb(0 0 0 / 0.03)` | `rgb(255 255 255 / 0.07)` | 按钮、列表项与图标悬停底 |
+| `--fill-hover` | `bg-fill-hover` | `rgb(0 0 0 / 0.035)` | `rgb(255 255 255 / 0.07)` | 按钮、列表项与图标悬停底 |
 | `--fill-active` | `bg-fill-active` | `rgb(0 0 0 / 0.08)` | `rgb(255 255 255 / 0.12)` | 按钮按压态 |
 | `--fill-selected` | `bg-fill-selected` | `rgb(0 0 0 / 0.065)` | `rgb(255 255 255 / 0.10)` | 左栏当前会话与导航选中态（中性不染蓝） |
 
-T-006 样板页在左栏实景下校准：亮色悬停原为 0.045，合成到 sidebar 后与选中每通道只差 4.9/255，并排时几乎只能靠选中行的字重区分，因此降到 0.03（差 8.6/255）。选中不往深调：`fg-secondary` 落在 sidebar + `fill-selected` 上必须 ≥ 4.5，0.065 时约 4.53，已贴近下限。暗色悬停与选中差约 7.05/255，样板页并排可分辨，维持原值。代价是亮色 canvas / raised 上的悬停底从 11.5/255 降到 7.7/255：画布上的按钮悬停同时把文字从 `fg-secondary` 切到 `fg`，底色只是辅助反馈。`src/test/design-tokens.test.ts` 断言上述各组合在亮暗两套下都不低于 7/255。
+T-006 样板页与 T-065 双模式校准：亮色悬停取 `0.035`（原 0.045 合成到 sidebar 后与选中每通道只差 4.9/255，降到 0.035 后与选中差 7.3/255，同时白画布悬停保持 8.9/255 可辨）。选中不往深调：`fg-secondary` 落在 sidebar + `fill-selected` 上必须 ≥ 4.5，0.065 时约 4.53，已贴近下限。暗色悬停与选中差约 7.05/255，维持原值。`src/test/design-tokens.test.ts` 断言上述各组合在亮暗两套下都不低于 7/255。
+
+### 控件表面层（Control）
+
+| CSS 变量 | Tailwind 语义类 | 亮色值 | 暗色值 | 用途 |
+|---|---|---|---|---|
+| `--control-track` | `bg-control-track` | `#EBEBEF` | `#161618` | `SegmentedControl` 凹槽与 `Switch` 关闭态轨道 |
+| `--control-active` | `bg-control-active` | `#FFFFFF` | `#303035` | `SegmentedControl` 抬升选中滑块 |
+| `--control-knob` | `bg-control-knob` | `#FFFFFF` | `#F5F5F7` | `Switch` 物理滑块圆点（亮暗均保持洁净亮白，不复用文字对比向的 `on-accent`） |
 
 ### 文本与墨色主动作（Foreground & Ink）
 
@@ -70,8 +78,8 @@ T-006 样板页在左栏实景下校准：亮色悬停原为 0.045，合成到 s
 
 | CSS 变量 | Tailwind 语义类 | 亮色值 | 暗色值 | 用途 |
 |---|---|---|---|---|
-| `--hairline` | `border-hairline` | `rgb(0 0 0 / 0.07)` | `rgb(255 255 255 / 0.09)` | 双栏分隔线、时间轴 1px 竖向导轨、弱分隔 |
-| `--border-strong` | `border-border-strong` | `rgb(0 0 0 / 0.13)` | `rgb(255 255 255 / 0.16)` | 输入框轮廓、描边按钮、流内审批卡外框，低于 3:1，见 2.2 |
+| `--hairline` | `border-hairline` | `rgb(0 0 0 / 0.065)` | `rgb(255 255 255 / 0.075)` | 双栏分隔线、时间轴 1px 竖向导轨、弱分隔 |
+| `--border-strong` | `border-border-strong` | `rgb(0 0 0 / 0.12)` | `rgb(255 255 255 / 0.13)` | 输入框轮廓、描边按钮、流内审批卡外框，低于 3:1，见 2.2 |
 
 ### 滚动条（Scrollbar）
 
@@ -104,6 +112,7 @@ T-006 样板页在左栏实景下校准：亮色悬停原为 0.045，合成到 s
 | 前景 | 底 | 下限 |
 |---|---|---|
 | `fg`、`fg-secondary`、`accent`、`danger` | canvas、sidebar、subtle、raised | 4.5 |
+| `fg`、`fg-secondary` | `control-track`、`control-active` | 4.5 |
 | `fg-secondary` | sidebar + `fill-hover`、sidebar + `fill-selected` | 4.5 |
 | `warning` | canvas、subtle、raised、raised + `warning-soft` | 4.5 |
 | `danger`、`fg-secondary` | canvas + `danger-soft` | 4.5 |
@@ -144,7 +153,7 @@ T-006 样板页在左栏实景下校准：亮色悬停原为 0.045，合成到 s
 - `rounded-xs`（`--radius-xs: 6px`）：小图标按钮、内联代码、微标签
 - `rounded-sm`（`--radius-sm: 8px`）：普通按钮、侧栏列表项、表单输入框
 - `rounded-md`（`--radius-md: 12px`）：流内审批卡、代码块、弹层菜单
-- `rounded-lg`（`--radius-lg: 18px`）：底部悬浮输入舱、居中对话框、用户消息块
+- `rounded-lg`（`--radius-lg: 16px`）：底部悬浮输入舱、居中对话框、用户消息块
 
 注意：这四个类名与 Tailwind 默认同名档位数值不同（默认 `rounded-md` 为 6px、`rounded-lg` 为 8px），迁移现有组件时按用途重选，不能原样保留。任意圆角括号（`rounded-[14px]`）由门禁拦截。
 

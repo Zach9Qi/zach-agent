@@ -20,7 +20,7 @@ export function TextField({ width = "field", mono = false, type = "text", ...pro
       type={type}
       data-control-width={width}
       className={cn(
-        "h-8 rounded-sm border border-border-strong bg-surface-canvas px-2.5 text-fg placeholder:text-fg-tertiary focus-visible:ring-2 focus-visible:ring-accent focus-visible:outline-none disabled:pointer-events-none disabled:opacity-50",
+        "h-8 rounded-sm border border-border-strong bg-surface-canvas px-2.5 text-fg placeholder:text-fg-tertiary transition-colors duration-140 ease-apple focus-visible:border-accent focus-visible:ring-1 focus-visible:ring-accent focus-visible:outline-none disabled:pointer-events-none disabled:opacity-50",
         CONTROL_WIDTH_CLASS[width],
         mono ? "font-mono text-meta" : "text-ui",
         props.inputMode === "numeric" && "tabular-nums",

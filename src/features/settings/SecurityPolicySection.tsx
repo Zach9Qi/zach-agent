@@ -323,7 +323,7 @@ export function SecurityPolicySection({
   const statusOnDeniedPaths = !builtinGroupHit && !customRulesGroupHit && deniedPathsGroupHit;
 
   return (
-    <div className="space-y-5">
+    <div className="space-y-6">
       {builtinGroupHit && (
         <SettingsGroup
           title="工具权限"
@@ -355,7 +355,6 @@ export function SecurityPolicySection({
               control={() => (
                 <SegmentedControl
                   aria-label={row.label}
-                  size="sm"
                   value={builtinDefaults[row.key]}
                   options={BUILTIN_POLICY_OPTIONS}
                   disabled={!policyReady}
@@ -418,7 +417,8 @@ export function SecurityPolicySection({
               )}
               <Button
                 variant="plain"
-                className="h-7 gap-1 px-2 text-meta"
+                size="sm"
+                className="px-2"
                 disabled={!policyReady || saving}
                 onClick={() => setRuleDraftTarget(createNewRuleDraft(customRules))}
               >
@@ -465,9 +465,9 @@ export function SecurityPolicySection({
                   <div className="flex shrink-0 items-center gap-1">
                     <Button
                       variant="plain"
+                      size="icon-md"
                       aria-label={`编辑规则 ${rule.id}`}
                       title="编辑规则"
-                      className="size-7"
                       disabled={!policyReady || saving}
                       onClick={() => setRuleDraftTarget(createDraftFromRule(rule, index))}
                     >
@@ -475,9 +475,10 @@ export function SecurityPolicySection({
                     </Button>
                     <Button
                       variant="plain"
+                      size="icon-md"
                       aria-label={`删除规则 ${rule.id}`}
                       title="删除规则"
-                      className="size-7 text-fg-secondary hover:text-danger"
+                      className="text-fg-secondary hover:text-danger"
                       disabled={!policyReady || saving}
                       onClick={() => handleDeleteRule(index)}
                     >

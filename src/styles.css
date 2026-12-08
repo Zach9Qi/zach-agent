@@ -28,6 +28,9 @@
   --color-fill-hover: var(--fill-hover);
   --color-fill-active: var(--fill-active);
   --color-fill-selected: var(--fill-selected);
+  --color-control-track: var(--control-track);
+  --color-control-active: var(--control-active);
+  --color-control-knob: var(--control-knob);
   --color-fg: var(--fg);
   --color-fg-secondary: var(--fg-secondary);
   --color-fg-tertiary: var(--fg-tertiary);
@@ -78,7 +81,7 @@
   --radius-xs: 6px;
   --radius-sm: 8px;
   --radius-md: 12px;
-  --radius-lg: 18px;
+  --radius-lg: 16px;
 
   --shadow-composer: var(--elevation-composer);
   --shadow-popover: var(--elevation-popover);
@@ -103,21 +106,24 @@
   color-scheme: light dark;
   --surface-canvas: #FFFFFF;
   --surface-sidebar: #F5F5F7;
-  --surface-subtle: #F2F2F5;
+  --surface-subtle: #F7F7F8;
   --surface-raised: #FFFFFF;
   --surface-glass: rgb(255 255 255 / 0.84);
   --surface-scrim: rgb(0 0 0 / 0.24);
-  --fill-hover: rgb(0 0 0 / 0.03);
+  --fill-hover: rgb(0 0 0 / 0.035);
   --fill-active: rgb(0 0 0 / 0.08);
   --fill-selected: rgb(0 0 0 / 0.065);
+  --control-track: #EBEBEF;
+  --control-active: #FFFFFF;
+  --control-knob: #FFFFFF;
   --fg: #1D1D1F;
   --fg-secondary: #66666B;
   --fg-tertiary: #86868B;
   --ink: #1D1D1F;
   --ink-hover: #323236;
   --on-ink: #FFFFFF;
-  --hairline: rgb(0 0 0 / 0.07);
-  --border-strong: rgb(0 0 0 / 0.13);
+  --hairline: rgb(0 0 0 / 0.065);
+  --border-strong: rgb(0 0 0 / 0.12);
   --scrollbar-thumb: rgb(0 0 0 / 0.24);
   --scrollbar-thumb-hover: rgb(0 0 0 / 0.42);
   --accent: #0066CC;
@@ -141,21 +147,24 @@
   :root:not([data-theme="light"]) {
     --surface-canvas: #1C1C1E;
     --surface-sidebar: #141416;
-    --surface-subtle: #262629;
-    --surface-raised: #2C2C2E;
+    --surface-subtle: #232326;
+    --surface-raised: #2A2A2D;
     --surface-glass: rgb(28 28 30 / 0.82);
     --surface-scrim: rgb(0 0 0 / 0.52);
     --fill-hover: rgb(255 255 255 / 0.07);
     --fill-active: rgb(255 255 255 / 0.12);
     --fill-selected: rgb(255 255 255 / 0.10);
+    --control-track: #161618;
+    --control-active: #303035;
+    --control-knob: #F5F5F7;
     --fg: #F5F5F7;
     --fg-secondary: #98989D;
     --fg-tertiary: #6E6E73;
     --ink: #F5F5F7;
     --ink-hover: #E5E5EA;
     --on-ink: #141416;
-    --hairline: rgb(255 255 255 / 0.09);
-    --border-strong: rgb(255 255 255 / 0.16);
+    --hairline: rgb(255 255 255 / 0.075);
+    --border-strong: rgb(255 255 255 / 0.13);
     --scrollbar-thumb: rgb(255 255 255 / 0.24);
     --scrollbar-thumb-hover: rgb(255 255 255 / 0.40);
     --accent: #409CFF;
@@ -175,21 +184,24 @@
   color-scheme: dark;
   --surface-canvas: #1C1C1E;
   --surface-sidebar: #141416;
-  --surface-subtle: #262629;
-  --surface-raised: #2C2C2E;
+  --surface-subtle: #232326;
+  --surface-raised: #2A2A2D;
   --surface-glass: rgb(28 28 30 / 0.82);
   --surface-scrim: rgb(0 0 0 / 0.52);
   --fill-hover: rgb(255 255 255 / 0.07);
   --fill-active: rgb(255 255 255 / 0.12);
   --fill-selected: rgb(255 255 255 / 0.10);
+  --control-track: #161618;
+  --control-active: #303035;
+  --control-knob: #F5F5F7;
   --fg: #F5F5F7;
   --fg-secondary: #98989D;
   --fg-tertiary: #6E6E73;
   --ink: #F5F5F7;
   --ink-hover: #E5E5EA;
   --on-ink: #141416;
-  --hairline: rgb(255 255 255 / 0.09);
-  --border-strong: rgb(255 255 255 / 0.16);
+  --hairline: rgb(255 255 255 / 0.075);
+  --border-strong: rgb(255 255 255 / 0.13);
   --scrollbar-thumb: rgb(255 255 255 / 0.24);
   --scrollbar-thumb-hover: rgb(255 255 255 / 0.40);
   --accent: #409CFF;
@@ -222,27 +234,27 @@
 [data-theme-preview="light"] {
   --surface-canvas: #FFFFFF;
   --surface-sidebar: #F5F5F7;
-  --surface-subtle: #F2F2F5;
+  --surface-subtle: #F7F7F8;
   --surface-raised: #FFFFFF;
   --fill-selected: rgb(0 0 0 / 0.065);
   --fg: #1D1D1F;
   --fg-secondary: #66666B;
   --fg-tertiary: #86868B;
   --ink: #1D1D1F;
-  --hairline: rgb(0 0 0 / 0.07);
+  --hairline: rgb(0 0 0 / 0.065);
 }
 
 [data-theme-preview="dark"] {
   --surface-canvas: #1C1C1E;
   --surface-sidebar: #141416;
-  --surface-subtle: #262629;
-  --surface-raised: #2C2C2E;
+  --surface-subtle: #232326;
+  --surface-raised: #2A2A2D;
   --fill-selected: rgb(255 255 255 / 0.10);
   --fg: #F5F5F7;
   --fg-secondary: #98989D;
   --fg-tertiary: #6E6E73;
   --ink: #F5F5F7;
-  --hairline: rgb(255 255 255 / 0.09);
+  --hairline: rgb(255 255 255 / 0.075);
 }
 
 /* 磨砂的唯一入口：--blur-* 已清空，backdrop-blur-* 不生成 CSS。 */

@@ -1,7 +1,7 @@
 import { expect, test } from "@playwright/test";
 import type { Page } from "@playwright/test";
 
-import { assertSettingsControlWidths } from "./layout-invariants";
+import { assertSettingsControlWidths, assertSidebarWidth } from "./layout-invariants";
 import { installTauriMock, readInvokedCalls, readInvokedCommands } from "./tauri-mock";
 import { saveAcceptanceScreenshot } from "./screenshot";
 
@@ -140,6 +140,8 @@ for (const scheme of ["light", "dark"] as const) {
       });
 
       await page.goto("/");
+      // 主侧栏宽度固定 248px，切入设置后设置导航侧栏保持等宽零跳动。
+      await assertSidebarWidth(page.getByRole("navigation", { name: "侧栏" }), 248);
 
       // 1. 输入舱左下角 ModelSwitcher 浮层按服务商分组（含单色厂商图标）、内联设置推理强度并切换全局激活模型。
       const switcherTrigger = page.getByRole("button", { name: "模型配置：claude-sonnet-4-5" });
@@ -187,7 +189,9 @@ for (const scheme of ["light", "dark"] as const) {
       await page.getByRole("button", { name: "模型配置：deepseek-chat" }).click();
       await page.getByRole("button", { name: "前往模型广场..." }).click();
       await expect(page.getByRole("navigation", { name: "侧栏" })).toHaveCount(0);
-      await expect(page.getByRole("navigation", { name: "设置导航" })).toBeVisible();
+      const settingsNav = page.getByRole("navigation", { name: "设置导航" });
+      await expect(settingsNav).toBeVisible();
+      await assertSidebarWidth(settingsNav, 248);
       await expect(page.getByRole("heading", { level: 1, name: "模型广场" })).toBeVisible();
 
       // 展开 Anthropic 官方卡片（11 个模型）：校验独立滚动窗与实际连通测试（成功耗时 + 失败行下告警）及模型搜索。
@@ -354,6 +358,11 @@ for (const scheme of ["light", "dark"] as const) {
       );
       await expect(page.getByRole("status").filter({ hasText: "已保存" })).toBeVisible();
       await settle(page);
+      // 工具权限行 SegmentedControl 均为 32px 标准高。
+      const securityMetrics = await assertSettingsControlWidths(page.getByRole("main"), {
+        minFields: 0,
+      });
+      expect(securityMetrics.segmentedHeights.length).toBeGreaterThanOrEqual(5);
       await saveAcceptanceScreenshot(page, testInfo, `t062-settings-security-${scheme}.png`);
 
       // 5. 跨分类实时搜索设置项 + 空结果态验证（顶栏不重复显示页面大标题）。
@@ -507,6 +516,8 @@ for (const scheme of ["light", "dark"] as const) {
       });
 
       await page.goto("/");
+      // 主侧栏宽度固定 248px，切入设置后设置导航侧栏保持等宽零跳动。
+      await assertSidebarWidth(page.getByRole("navigation", { name: "侧栏" }), 248);
       await page.getByRole("button", { name: "设置", exact: true }).click();
       await page.getByRole("tab", { name: "模型广场" }).click();
       await expect(page.getByRole("heading", { level: 1, name: "模型广场" })).toBeVisible();

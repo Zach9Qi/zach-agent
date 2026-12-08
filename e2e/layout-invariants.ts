@@ -42,13 +42,15 @@ const NON_TEXT_INPUT_TYPES = ["checkbox", "radio", "range", "hidden", "submit", 
 
 export interface SettingsControlMetrics {
   fieldWidths: number[];
+  fieldHeights: number[];
   fieldRights: number[];
+  segmentedHeights: number[];
   untiered: string[];
 }
 
-// 设置行控件宽度阶梯（docs/design/patterns.md 第 7 节“行内控件宽度”）：同一作用域内所有 field 档控件
-// （TextField、Select、FieldCluster）等宽且右缘对齐；行内的文本输入与下拉框都必须挂宽度档位，
-// 防止 Select 按选项文字缩窄、各处手写 w-44 / w-56 这类参差静默回归。
+// 设置行控件宽度与高度阶梯（docs/design/patterns.md 第 7 节“行内控件宽度与高度”）：
+// 同一作用域内所有 field 档控件（TextField、Select、FieldCluster）等宽（240px）、同高（32px）且右缘对齐；
+// 行内默认 md 档 SegmentedControl 同样保持 32px 高度，防止高矮参差与按选项文字缩窄静默回归。
 export async function measureSettingsControls(scope: Locator): Promise<SettingsControlMetrics> {
   return scope.evaluate((root, nonTextTypes) => {
     const inputSelector = `[data-settings-row] input${nonTextTypes.map((t) => `:not([type="${t}"])`).join("")}`;
@@ -57,6 +59,9 @@ export async function measureSettingsControls(scope: Locator): Promise<SettingsC
       return rect.width > 0 && rect.height > 0;
     };
     const fields = [...root.querySelectorAll('[data-settings-row] [data-control-width="field"]')].filter(visible);
+    const segmented = [
+      ...root.querySelectorAll('[data-settings-row] [role="radiogroup"][data-control-size="md"]'),
+    ].filter(visible);
     const untiered = [
       ...root.querySelectorAll(
         `[data-settings-row] [role="combobox"], ${inputSelector}, [data-settings-row] textarea`,
@@ -67,7 +72,9 @@ export async function measureSettingsControls(scope: Locator): Promise<SettingsC
       .map((el) => el.outerHTML.slice(0, 120));
     return {
       fieldWidths: fields.map((el) => el.getBoundingClientRect().width),
+      fieldHeights: fields.map((el) => el.getBoundingClientRect().height),
       fieldRights: fields.map((el) => el.getBoundingClientRect().right),
+      segmentedHeights: segmented.map((el) => el.getBoundingClientRect().height),
       untiered,
     };
   }, NON_TEXT_INPUT_TYPES);
@@ -75,18 +82,30 @@ export async function measureSettingsControls(scope: Locator): Promise<SettingsC
 
 export async function assertSettingsControlWidths(
   scope: Locator,
-  options?: { minFields?: number; fieldWidthPx?: number },
+  options?: { minFields?: number; fieldWidthPx?: number; controlHeightPx?: number },
 ): Promise<SettingsControlMetrics> {
   const expectedWidth = options?.fieldWidthPx ?? 240;
+  const expectedHeight = options?.controlHeightPx ?? 32;
   const metrics = await measureSettingsControls(scope);
   expect(metrics.untiered).toEqual([]);
   expect(metrics.fieldWidths.length).toBeGreaterThanOrEqual(options?.minFields ?? 1);
   for (const width of metrics.fieldWidths) {
     expect(Math.abs(width - expectedWidth)).toBeLessThanOrEqual(1);
   }
+  for (const height of [...metrics.fieldHeights, ...metrics.segmentedHeights]) {
+    expect(Math.abs(height - expectedHeight)).toBeLessThanOrEqual(1);
+  }
   const rights = metrics.fieldRights;
   if (rights.length > 0) {
     expect(Math.max(...rights) - Math.min(...rights)).toBeLessThanOrEqual(1);
   }
   return metrics;
+}
+
+export async function assertSidebarWidth(nav: Locator, expectedWidthPx = 248): Promise<number> {
+  const box = await nav.boundingBox();
+  expect(box).not.toBeNull();
+  const width = box?.width ?? 0;
+  expect(Math.abs(width - expectedWidthPx)).toBeLessThanOrEqual(1);
+  return width;
 }

@@ -67,7 +67,7 @@ export function ProviderDeleteDialog({
             <Button
               ref={cancelDeleteRef}
               variant="outline"
-              className="h-8 px-3"
+              size="md"
               disabled={deleting}
               onClick={handleClose}
             >
@@ -75,7 +75,8 @@ export function ProviderDeleteDialog({
             </Button>
             <Button
               variant="destructive"
-              className="h-8 px-3.5"
+              size="md"
+              className="px-3.5"
               disabled={deleting}
               onClick={() => void handleConfirmDelete()}
             >

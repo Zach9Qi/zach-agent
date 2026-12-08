@@ -80,9 +80,10 @@ function SearchCategoryHeader({ tabId, label, onJump }: SearchCategoryHeaderProp
       </span>
       <Button
         variant="plain"
+        size="xs"
         aria-label={`进入${label}分类`}
         title={`进入${label}`}
-        className="h-6 gap-0.5 px-1.5 text-meta"
+        className="gap-0.5 px-1.5"
         onClick={() => onJump(tabId)}
       >
         <span>查看全部</span>
@@ -184,7 +185,7 @@ export function SettingsView({
         <main className="flex flex-1 flex-col">
           <section
             aria-label="设置"
-            className="mx-auto flex w-full max-w-[680px] flex-1 flex-col gap-6 px-6 pt-3 pb-10"
+            className="mx-auto flex w-full max-w-[600px] flex-1 flex-col gap-6 px-6 pt-4 pb-12"
           >
             <header>
               <h1 className="text-title text-fg">
@@ -210,7 +211,8 @@ export function SettingsView({
                 </p>
                 <Button
                   variant="outline"
-                  className="mt-4 h-8 px-3.5"
+                  size="md"
+                  className="mt-4"
                   onClick={() => setSearchQuery("")}
                 >
                   清除搜索
@@ -223,7 +225,7 @@ export function SettingsView({
               role="tabpanel"
               aria-labelledby={`${baseId}-tab-general`}
               hidden={!showGeneral}
-              className="space-y-5"
+              className="space-y-6"
             >
               {isSearching && (
                 <SearchCategoryHeader tabId="general" label="通用" onJump={selectTab} />

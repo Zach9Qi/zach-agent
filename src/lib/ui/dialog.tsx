@@ -194,7 +194,7 @@ export function Dialog({
         aria-describedby={description ? descriptionId : undefined}
         tabIndex={-1}
         className={cn(
-          "flex max-h-[min(680px,calc(100vh-32px))] w-full flex-col overflow-hidden rounded-lg bg-surface-canvas text-fg shadow-popover outline-none",
+          "flex max-h-[min(680px,calc(100vh-32px))] w-full flex-col overflow-hidden rounded-lg bg-surface-raised text-fg shadow-popover outline-none",
           SIZE_CLASSES[size],
         )}
       >
@@ -211,10 +211,11 @@ export function Dialog({
           </div>
           <Button
             variant="plain"
+            size="icon-md"
             aria-label="关闭对话框"
             title="关闭"
             disabled={closeDisabled}
-            className="size-7 shrink-0"
+            className="shrink-0"
             onClick={() => {
               if (!closeDisabled) {
                 onClose();

@@ -107,8 +107,8 @@ export function AppInfoPanel({
   }
 
   return (
-    <div className="space-y-4">
-      <div className="flex items-center justify-between gap-4 rounded-md border border-hairline bg-surface-subtle px-5 py-4">
+    <div className="space-y-6">
+      <div className="flex items-center justify-between gap-4 rounded-md border border-hairline bg-surface-subtle p-4">
         <div className="flex min-w-0 items-center gap-3.5">
           <BrandMark />
           <div className="min-w-0">
@@ -125,7 +125,8 @@ export function AppInfoPanel({
         {runtimeAvailable && state.kind === "ready" && (
           <Button
             variant="outline"
-            className="h-8 shrink-0 gap-1.5 px-3"
+            size="md"
+            className="shrink-0"
             onClick={() => void handleCopy(state.info)}
           >
             {copied ? (
@@ -167,7 +168,7 @@ export function AppInfoPanel({
             label="内核"
             icon={<Cpu size={16} strokeWidth={1.6} aria-hidden />}
             control={() => (
-              <span className="font-mono text-meta text-fg tabular-nums">
+              <span className="font-mono text-meta text-fg-secondary tabular-nums">
                 {`${state.info.coreName} ${state.info.coreVersion}`}
               </span>
             )}
@@ -177,7 +178,7 @@ export function AppInfoPanel({
             label="桌面壳"
             icon={<Layers size={16} strokeWidth={1.6} aria-hidden />}
             control={() => (
-              <span className="font-mono text-meta text-fg tabular-nums">
+              <span className="font-mono text-meta text-fg-secondary tabular-nums">
                 {state.info.shellVersion}
               </span>
             )}

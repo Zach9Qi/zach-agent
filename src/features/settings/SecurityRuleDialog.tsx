@@ -82,10 +82,10 @@ export function SecurityRuleDialog({
             </div>
           )}
           <div className="flex items-center justify-end gap-2">
-            <Button variant="outline" className="h-8 px-3" disabled={busy} onClick={handleClose}>
+            <Button variant="outline" size="md" disabled={busy} onClick={handleClose}>
               取消
             </Button>
-            <Button type="submit" variant="ink" className="h-8 px-4" disabled={busy}>
+            <Button type="submit" variant="ink" size="md" className="px-4" disabled={busy}>
               {busy ? "保存中..." : "保存规则"}
             </Button>
           </div>
@@ -117,7 +117,6 @@ export function SecurityRuleDialog({
           control={() => (
             <SegmentedControl
               aria-label="策略动作"
-              size="sm"
               value={draft.effect}
               options={POLICY_EFFECT_OPTIONS}
               disabled={busy}
@@ -136,7 +135,6 @@ export function SecurityRuleDialog({
             control={() => (
               <SegmentedControl
                 aria-label="风险级别"
-                size="sm"
                 value={draft.riskLevel}
                 options={RISK_LEVEL_OPTIONS}
                 disabled={busy}
@@ -170,7 +168,6 @@ export function SecurityRuleDialog({
           control={() => (
             <SegmentedControl
               aria-label="作用范围"
-              size="sm"
               value={draft.workspaceBoundary}
               options={ruleBoundaryOptions}
               disabled={busy}

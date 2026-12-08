@@ -40,11 +40,27 @@ describe("Button 变体", () => {
     expect(button).not.toHaveClass("bg-transparent");
   });
 
-  it("outline 用 border-strong 描边、主文字色，不填底色", () => {
+  it("outline 用 border-strong 描边、主文字色与 surface-raised 实底，避免在浅灰分组内显成禁用态", () => {
     render(<Button variant="outline">拒绝</Button>);
 
     const button = screen.getByRole("button", { name: "拒绝" });
-    expect(button).toHaveClass("border", "border-border-strong", "text-fg", "bg-transparent");
+    expect(button).toHaveClass("border", "border-border-strong", "text-fg", "bg-surface-raised");
+  });
+
+  it("size 档位输出统一高度与圆角，图标按钮统一 rounded-xs", () => {
+    render(
+      <>
+        <Button size="sm">同步</Button>
+        <Button size="md">保存</Button>
+        <Button size="icon-md" aria-label="关闭">
+          ×
+        </Button>
+      </>,
+    );
+
+    expect(screen.getByRole("button", { name: "同步" })).toHaveClass("h-7", "text-meta", "rounded-sm");
+    expect(screen.getByRole("button", { name: "保存" })).toHaveClass("h-8", "text-ui", "rounded-sm");
+    expect(screen.getByRole("button", { name: "关闭" })).toHaveClass("size-7", "rounded-xs");
   });
 
   it("plain 与 danger 保持原有的透明底与次级文字色", () => {

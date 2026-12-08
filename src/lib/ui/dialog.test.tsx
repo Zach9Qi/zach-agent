@@ -88,6 +88,7 @@ describe("Dialog 模态对话框原语", () => {
     expect(container.querySelector('[role="dialog"]')).toBeNull();
     expect(dialog.parentElement?.parentElement).toBe(document.body);
     expect(dialog).toHaveAttribute("aria-modal", "true");
+    expect(dialog).toHaveClass("bg-surface-raised", "rounded-lg", "shadow-popover");
     expect(dialog).toHaveAccessibleDescription("这是一段对话框说明");
     expect(within(dialog).getByRole("button", { name: "取消" })).toHaveFocus();
 
