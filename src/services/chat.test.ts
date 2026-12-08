@@ -34,6 +34,7 @@ import {
   sendMessage,
   setActiveModel,
   setMaxSteps,
+  setModelFavorite,
   setModelReasoningEffort,
   setSessionWorkspace,
   syncProviderModels,
@@ -213,6 +214,13 @@ describe("chat IPC 服务", () => {
       message: "当前为浏览器预览模式，测试模型连通性仅在桌面应用中可用",
       retryable: false,
     });
+    await expect(
+      setModelFavorite({ profileId: "ant-main", model: "claude-sonnet-4-5", favorite: true }),
+    ).rejects.toEqual({
+      code: "INTERNAL_ERROR",
+      message: "当前为浏览器预览模式，收藏或取消收藏模型仅在桌面应用中可用",
+      retryable: false,
+    });
     expect(previewInvokeSpy).not.toHaveBeenCalled();
     delete (window as TauriTestWindow).__TAURI_INTERNALS__;
     await expect(getSecurityPolicy()).rejects.toMatchObject({ code: "INTERNAL_ERROR" });
@@ -227,6 +235,8 @@ describe("chat IPC 服务", () => {
       activeModel: "claude-sonnet-4-5",
       maxSteps: null,
       providerPresets: [],
+      favoriteModels: [],
+      recentModels: [],
       profiles: [
         {
           id: "ant-main",
@@ -279,7 +289,8 @@ describe("chat IPC 服务", () => {
         code: "PROVIDER_ERROR",
         message: "上游拒绝请求",
         retryable: false,
-      });
+      })
+      .mockResolvedValueOnce(configuredStatus);
 
     await expect(getRuntimeStatus()).resolves.toEqual(status);
     expect(mock.invoke).toHaveBeenNthCalledWith(1, "get_runtime_status", {}, undefined);
@@ -393,6 +404,19 @@ describe("chat IPC 服务", () => {
       message: "上游拒绝请求",
       retryable: false,
     });
+
+    const setFavInput = {
+      profileId: "ant-main",
+      model: "claude-sonnet-4-5",
+      favorite: true,
+    };
+    await expect(setModelFavorite(setFavInput)).resolves.toEqual(configuredStatus);
+    expect(mock.invoke).toHaveBeenNthCalledWith(
+      16,
+      "set_model_favorite",
+      { input: setFavInput },
+      undefined,
+    );
   });
 
   it("sendMessage 使用 { input, onEvent }、隔离过期 runId、并在 run_finished 后重置 onmessage 为空操作", async () => {

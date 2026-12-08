@@ -25,14 +25,14 @@ use zach_agent_lib::{
     ApprovalRiskLevelDto, AuthModeDto, BuiltinToolDefaultsDto, BuiltinToolPolicyActionDto,
     ChatRuntime, ChatStreamEnvelope, ChatStreamEvent, CustomConnectionDto, CustomPolicyRuleDto,
     DeleteProviderProfileInput, IpcErrorCode, KeychainCredentialStore, KeychainDriver,
-    PersistentPolicyConfig, PolicyEffectKindDto, ProtocolKindDto, ProviderPresetIdDto,
-    ReasoningEffortDto, RefreshProviderModelsInput, RunFinishedOutcomeDto, SafeCommandPrefix,
-    SaveProviderProfileInput, SaveSecurityPolicyInput, SendMessageInput, SessionAlwaysGrant,
-    SessionApprovalHook, SessionApprovalStore, SetActiveModelInput, SetMaxStepsInput,
-    SetModelReasoningEffortInput, SyncProviderModelsInput, TestProviderModelInput,
-    WorkspaceBoundaryDto, build_policy_config_from_settings,
-    build_workspace_tools_and_engine_with_policy, profile_credential_key,
-    validate_custom_policy_rule,
+    MAX_RECENT_MODELS, ModelRefDto, PersistentPolicyConfig, PolicyEffectKindDto, ProtocolKindDto,
+    ProviderPresetIdDto, ReasoningEffortDto, RefreshProviderModelsInput, RunFinishedOutcomeDto,
+    SafeCommandPrefix, SaveProviderProfileInput, SaveSecurityPolicyInput, SendMessageInput,
+    SessionAlwaysGrant, SessionApprovalHook, SessionApprovalStore, SetActiveModelInput,
+    SetMaxStepsInput, SetModelFavoriteInput, SetModelReasoningEffortInput, SyncProviderModelsInput,
+    TestProviderModelInput, WorkspaceBoundaryDto, build_policy_config_from_settings,
+    build_workspace_tools_and_engine_with_policy, load_provider_store_or_default,
+    profile_credential_key, validate_custom_policy_rule,
 };
 
 use super::common::{FaultDriver, MemoryDriver, TempDir, no_proxy_client};
@@ -3709,9 +3709,33 @@ async fn refresh_provider_models_writes_back_converges_and_validates_preconditio
             .await
             .unwrap();
     }
+    for model in ["deepseek-v4-pro", "manual-keep"] {
+        runtime
+            .set_model_favorite(SetModelFavoriteInput {
+                profile_id: "refresh-main".into(),
+                model: model.into(),
+                favorite: true,
+            })
+            .await
+            .unwrap();
+    }
+    runtime
+        .set_active_model(SetActiveModelInput {
+            profile_id: "refresh-main".into(),
+            model: "deepseek-v4-pro".into(),
+        })
+        .await
+        .unwrap();
+    runtime
+        .set_active_model(SetActiveModelInput {
+            profile_id: "refresh-main".into(),
+            model: "deepseek-flash".into(),
+        })
+        .await
+        .unwrap();
 
     // 第 2 次刷新：deepseek-v4-pro 消失，deepseek-v5 新增；activeModel 仍为 deepseek-flash（保持不变）；
-    // customModels（manual-keep）原样保留；reasoningEfforts 移除了 deepseek-v4-pro，保留了 deepseek-flash 与 manual-keep。
+    // customModels（manual-keep）原样保留；reasoningEfforts、favoriteModels 与 recentModels 同步剪除 deepseek-v4-pro。
     let r2 = runtime
         .refresh_provider_models(RefreshProviderModelsInput {
             profile_id: "refresh-main".into(),
@@ -3719,6 +3743,26 @@ async fn refresh_provider_models_writes_back_converges_and_validates_preconditio
         .await
         .expect("第 2 次刷新应成功");
     assert_eq!(r2.active_model.as_deref(), Some("deepseek-flash"));
+    assert_eq!(
+        r2.favorite_models,
+        vec![ModelRefDto {
+            profile_id: "refresh-main".into(),
+            model: "manual-keep".into(),
+        }]
+    );
+    assert_eq!(
+        r2.recent_models,
+        vec![
+            ModelRefDto {
+                profile_id: "refresh-main".into(),
+                model: "deepseek-flash".into(),
+            },
+            ModelRefDto {
+                profile_id: "zhipu-1".into(),
+                model: "glm-5.4".into(),
+            },
+        ]
+    );
     let p2 = r2.profiles.iter().find(|p| p.id == "refresh-main").unwrap();
     assert_eq!(p2.synced_models, vec!["deepseek-v5", "deepseek-flash"]);
     assert_eq!(p2.custom_models, vec!["manual-keep"]);
@@ -5490,4 +5534,235 @@ async fn test_provider_model_sync_barrier_blocks_keychain_toctou() {
     assert_eq!(auth_err.code, IpcErrorCode::InvalidInput);
     assert_eq!(auth_err.message, "连接配置在测试期间已变更，请重试");
     assert!(old_reqs.lock().unwrap().is_empty());
+}
+
+#[tokio::test]
+async fn favorite_and_recent_models_persist_dedup_cap_and_converge_across_mutations() {
+    let tmp = temp_dir("model-favorites-recent");
+    let driver = Arc::new(MemoryDriver::default());
+    let runtime = ChatRuntime::with_components(
+        tmp.config_dir(),
+        Arc::new(KeychainCredentialStore::with_driver(
+            "zach-agent-favorites-recent",
+            Arc::clone(&driver) as Arc<dyn KeychainDriver>,
+        )),
+        no_proxy_client(),
+    )
+    .unwrap();
+
+    // 1. 兼容加载不含 favoriteModels / recentModels 键的既有 providers.json，不丢失已存服务商。
+    fs::create_dir_all(tmp.config_dir()).unwrap();
+    fs::write(
+        tmp.providers_path(),
+        serde_json::to_string_pretty(&json!({
+            "activeProfileId": "ant-1",
+            "activeModel": "claude-sonnet-4-5",
+            "profiles": [{
+                "id": "ant-1",
+                "name": "Anthropic 官方",
+                "preset": "anthropic",
+                "syncedModels": ["claude-sonnet-4-5", "claude-opus-4-1"],
+                "customModels": []
+            }]
+        }))
+        .unwrap(),
+    )
+    .unwrap();
+    let legacy_loaded = load_provider_store_or_default(&tmp.providers_path());
+    assert_eq!(legacy_loaded.profiles.len(), 1);
+    assert!(legacy_loaded.favorite_models.is_empty());
+    assert!(legacy_loaded.recent_models.is_empty());
+
+    // 2. 通过运行时保存多组配置并验证收藏、幂等追加/取消、非法输入拒绝不写盘与最近使用顺序/上限收敛。
+    let models_many: Vec<String> = (1..=25).map(|i| format!("model-{i:02}")).collect();
+    let model_refs: Vec<&str> = models_many.iter().map(String::as_str).collect();
+    let saved_ant = runtime
+        .save_provider_profile(preset_profile_input(
+            "ant-1",
+            "Anthropic 官方",
+            ProviderPresetIdDto::Anthropic,
+            &["claude-sonnet-4-5", "claude-opus-4-1"],
+            &[],
+            None,
+        ))
+        .await
+        .unwrap();
+    assert_eq!(
+        saved_ant.recent_models,
+        vec![ModelRefDto {
+            profile_id: "ant-1".into(),
+            model: "claude-sonnet-4-5".into(),
+        }]
+    );
+
+    let mut oa_input = preset_profile_input(
+        "oa-1",
+        "OpenAI 官方",
+        ProviderPresetIdDto::Openai,
+        &model_refs,
+        &[],
+        None,
+    );
+    oa_input.activate = Some(false);
+    runtime.save_provider_profile(oa_input).await.unwrap();
+
+    let f1 = runtime
+        .set_model_favorite(SetModelFavoriteInput {
+            profile_id: "ant-1".into(),
+            model: "claude-opus-4-1".into(),
+            favorite: true,
+        })
+        .await
+        .unwrap();
+    let f2 = runtime
+        .set_model_favorite(SetModelFavoriteInput {
+            profile_id: "oa-1".into(),
+            model: "model-03".into(),
+            favorite: true,
+        })
+        .await
+        .unwrap();
+    let f2_dup = runtime
+        .set_model_favorite(SetModelFavoriteInput {
+            profile_id: "ant-1".into(),
+            model: "claude-opus-4-1".into(),
+            favorite: true,
+        })
+        .await
+        .unwrap();
+    assert_eq!(f1.favorite_models.len(), 1);
+    assert_eq!(
+        f2.favorite_models,
+        vec![
+            ModelRefDto {
+                profile_id: "ant-1".into(),
+                model: "claude-opus-4-1".into(),
+            },
+            ModelRefDto {
+                profile_id: "oa-1".into(),
+                model: "model-03".into(),
+            },
+        ]
+    );
+    assert_eq!(f2_dup.favorite_models, f2.favorite_models);
+
+    let disk_before_err = fs::read_to_string(tmp.providers_path()).unwrap();
+    for bad in [
+        SetModelFavoriteInput {
+            profile_id: "missing-prof".into(),
+            model: "claude-opus-4-1".into(),
+            favorite: true,
+        },
+        SetModelFavoriteInput {
+            profile_id: "ant-1".into(),
+            model: "ghost-model".into(),
+            favorite: true,
+        },
+    ] {
+        let err = runtime
+            .set_model_favorite(bad)
+            .await
+            .expect_err("非法收藏入参必须返回 INVALID_INPUT");
+        assert_eq!(err.code, IpcErrorCode::InvalidInput);
+    }
+    assert_eq!(
+        fs::read_to_string(tmp.providers_path()).unwrap(),
+        disk_before_err
+    );
+
+    let mut latest_status = f2_dup;
+    for model in &models_many {
+        latest_status = runtime
+            .set_active_model(SetActiveModelInput {
+                profile_id: "oa-1".into(),
+                model: model.clone(),
+            })
+            .await
+            .unwrap();
+    }
+    assert_eq!(latest_status.recent_models.len(), MAX_RECENT_MODELS);
+    assert_eq!(latest_status.recent_models[0].model, "model-25");
+    assert_eq!(
+        latest_status.recent_models[MAX_RECENT_MODELS - 1].model,
+        "model-06"
+    );
+
+    let promoted = runtime
+        .set_active_model(SetActiveModelInput {
+            profile_id: "oa-1".into(),
+            model: "model-10".into(),
+        })
+        .await
+        .unwrap();
+    assert_eq!(promoted.recent_models.len(), MAX_RECENT_MODELS);
+    assert_eq!(promoted.recent_models[0].model, "model-10");
+    assert_eq!(promoted.recent_models[1].model, "model-25");
+    assert_eq!(
+        promoted
+            .recent_models
+            .iter()
+            .filter(|item| item.model == "model-10")
+            .count(),
+        1
+    );
+
+    let unfav = runtime
+        .set_model_favorite(SetModelFavoriteInput {
+            profile_id: "oa-1".into(),
+            model: "model-03".into(),
+            favorite: false,
+        })
+        .await
+        .unwrap();
+    assert_eq!(
+        unfav.favorite_models,
+        vec![ModelRefDto {
+            profile_id: "ant-1".into(),
+            model: "claude-opus-4-1".into(),
+        }]
+    );
+
+    let after_edit = runtime
+        .save_provider_profile(preset_profile_input(
+            "ant-1",
+            "Anthropic 官方",
+            ProviderPresetIdDto::Anthropic,
+            &["claude-sonnet-4-5"],
+            &[],
+            None,
+        ))
+        .await
+        .unwrap();
+    assert!(
+        after_edit.favorite_models.is_empty(),
+        "移除模型后对应收藏应自动收敛清理"
+    );
+
+    let after_delete = runtime
+        .delete_provider_profile(DeleteProviderProfileInput {
+            profile_id: "oa-1".into(),
+        })
+        .await
+        .unwrap();
+    assert!(
+        after_delete
+            .recent_models
+            .iter()
+            .all(|item| item.profile_id != "oa-1"),
+        "删除服务商后对应最近使用记录应自动清理"
+    );
+
+    let reloaded = ChatRuntime::with_components(
+        tmp.config_dir(),
+        Arc::new(KeychainCredentialStore::with_driver(
+            "zach-agent-favorites-recent",
+            Arc::clone(&driver) as Arc<dyn KeychainDriver>,
+        )),
+        no_proxy_client(),
+    )
+    .unwrap()
+    .get_runtime_status()
+    .await;
+    assert_eq!(reloaded.favorite_models, after_delete.favorite_models);
+    assert_eq!(reloaded.recent_models, after_delete.recent_models);
 }

@@ -25,6 +25,8 @@ const readyStatus: RuntimeStatusDto = {
   activeModel: "claude-sonnet-4-5",
   maxSteps: null,
   providerPresets: [],
+  favoriteModels: [],
+  recentModels: [],
   profiles: [
     {
       id: "ant-main",
@@ -82,6 +84,7 @@ function renderWorkspace(overrides?: {
     model: string,
     effort: ReasoningEffort | null,
   ) => Promise<void>;
+  onSetModelFavorite?: (profileId: string, model: string, favorite: boolean) => Promise<void>;
   onPickWorkspace?: () => Promise<boolean>;
   onSelectWorkspace?: (path: string) => Promise<boolean>;
   onClearWorkspace?: () => Promise<boolean>;
@@ -114,6 +117,9 @@ function renderWorkspace(overrides?: {
         : {})}
       {...(overrides?.onSetModelReasoningEffort
         ? { onSetModelReasoningEffort: overrides.onSetModelReasoningEffort }
+        : {})}
+      {...(overrides?.onSetModelFavorite
+        ? { onSetModelFavorite: overrides.onSetModelFavorite }
         : {})}
       {...(overrides?.onPickWorkspace ? { onPickWorkspace: overrides.onPickWorkspace } : {})}
       {...(overrides?.onSelectWorkspace
@@ -542,7 +548,7 @@ describe("ChatWorkspace 键盘交互、流式状态与安全渲染", () => {
     expect(denyButtons[1]).toHaveFocus();
   });
 
-  it("ModelSwitcher 浮层按 Profile 分组切换模型、捕获阶段 Escape 不误伤停止生成、支持直达设置与预览提示", async () => {
+  it("ModelSwitcher 左右分栏切换服务商与模型、捕获阶段 Escape 不误伤停止生成、支持直达设置与预览提示", async () => {
     const onSelectActiveModel = vi.fn().mockResolvedValue(undefined);
     const onOpenSettings = vi.fn();
     const onStop = vi.fn();
@@ -559,26 +565,38 @@ describe("ChatWorkspace 键盘交互、流式状态与安全渲染", () => {
     await userEvent.click(trigger);
 
     const dialog = screen.getByRole("dialog", { name: "切换模型" });
-    expect(dialog).toHaveTextContent("Anthropic 官方");
-    expect(dialog).not.toHaveTextContent("Anthropic 官方 · Anthropic");
-    expect(dialog.querySelector('svg[data-provider-icon="anthropic"]')).not.toBeNull();
-    expect(dialog).toHaveTextContent("OpenAI Chat 网关 · OpenAI Chat");
-    expect(dialog.querySelector('svg[data-provider-icon="custom"]')).not.toBeNull();
-    expect(within(dialog).getByText("未配密钥")).toBeInTheDocument();
+    const nav = within(dialog).getByRole("navigation", { name: "模型分类与服务商" });
+    expect(nav).toHaveTextContent("Anthropic 官方");
+    expect(nav.querySelector('svg[data-provider-icon="anthropic"]')).not.toBeNull();
+    expect(nav).toHaveTextContent("OpenAI Chat 网关");
+    // 左侧服务商列表仅展示图标、名称与计数，不展示多余协议标签。
+    expect(nav).not.toHaveTextContent("OpenAI Chat 网关 · OpenAI Chat");
+    expect(nav.querySelector('svg[data-provider-icon="custom"]')).not.toBeNull();
+
+    // 置顶顺序：收藏在最上方，最近使用紧邻收藏下方。
+    const favTab = within(nav).getByRole("button", { name: /^收藏/ });
+    const recentTab = within(nav).getByRole("button", { name: /^最近使用/ });
+    expect(favTab.compareDocumentPosition(recentTab) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
 
     // 流式生成期间打开浮层按 Escape 仅关闭浮层，不误触 onStop。
     fireEvent.keyDown(window, { key: "Escape" });
     expect(screen.queryByRole("dialog", { name: "切换模型" })).toBeNull();
     expect(onStop).not.toHaveBeenCalled();
 
-    // 重新打开：默认仅激活服务商展开，展开非激活服务商并跨 Profile 选择模型。
+    // 重新打开：默认选中当前激活服务商，切到左侧另一个服务商并查看右侧未配密钥提示与模型。
     await userEvent.click(trigger);
     const reopenedDialog = screen.getByRole("dialog", { name: "切换模型" });
-    const relayToggle = within(reopenedDialog).getByRole("button", { name: /OpenAI Chat 网关/ });
-    expect(relayToggle).toHaveAttribute("aria-expanded", "false");
+    const reopenedNav = within(reopenedDialog).getByRole("navigation", {
+      name: "模型分类与服务商",
+    });
+    const antTab = within(reopenedNav).getByRole("button", { name: /Anthropic 官方/ });
+    const relayTab = within(reopenedNav).getByRole("button", { name: /OpenAI Chat 网关/ });
+    expect(antTab).toHaveAttribute("aria-pressed", "true");
+    expect(relayTab).toHaveAttribute("aria-pressed", "false");
     expect(within(reopenedDialog).queryByRole("button", { name: "deepseek-chat" })).toBeNull();
-    await userEvent.click(relayToggle);
-    expect(relayToggle).toHaveAttribute("aria-expanded", "true");
+    await userEvent.click(relayTab);
+    expect(relayTab).toHaveAttribute("aria-pressed", "true");
+    expect(within(reopenedDialog).getByText("未配密钥")).toBeInTheDocument();
     await userEvent.click(within(reopenedDialog).getByRole("button", { name: "deepseek-chat" }));
     expect(onSelectActiveModel).toHaveBeenCalledWith("chat-relay", "deepseek-chat");
     expect(screen.queryByRole("dialog", { name: "切换模型" })).toBeNull();
@@ -619,6 +637,8 @@ describe("ChatWorkspace 键盘交互、流式状态与安全渲染", () => {
         activeModel: null,
         maxSteps: null,
         providerPresets: [],
+        favoriteModels: [],
+        recentModels: [],
         profiles: [],
       },
     });
@@ -633,6 +653,8 @@ describe("ChatWorkspace 键盘交互、流式状态与安全渲染", () => {
           activeModel: null,
           maxSteps: null,
           providerPresets: [],
+          favoriteModels: [],
+          recentModels: [],
           profiles: [
             {
               id: "chat-relay",
@@ -679,6 +701,8 @@ describe("ChatWorkspace 键盘交互、流式状态与安全渲染", () => {
           activeModel: "deepseek-chat",
           maxSteps: null,
           providerPresets: [],
+          favoriteModels: [],
+          recentModels: [],
           profiles: [
             {
               id: "chat-relay",
@@ -851,8 +875,13 @@ describe("ChatWorkspace 键盘交互、流式状态与安全渲染", () => {
       within(antGroup).getByRole("radio", { name: "极高" }),
     ).toHaveAttribute("aria-checked", "false");
 
-    // 展开非激活 OpenAI Chat 服务商及其模型行：出现完整七档 + “默认”；点选“关闭”不切换激活模型。
-    await user.click(within(dialog).getByRole("button", { name: /OpenAI Chat 网关/ }));
+    // 切到左侧 OpenAI Chat 网关并展开其模型行：出现完整七档 + “默认”；点选“关闭”不切换激活模型。
+    await user.click(
+      within(within(dialog).getByRole("navigation", { name: "模型分类与服务商" })).getByRole(
+        "button",
+        { name: /OpenAI Chat 网关/ },
+      ),
+    );
     await user.click(
       within(dialog).getByRole("button", { name: "设置 deepseek-chat 推理强度：默认" }),
     );
@@ -875,7 +904,13 @@ describe("ChatWorkspace 键盘交互、流式状态与安全渲染", () => {
     ).toBeInTheDocument();
     expect(screen.getByRole("button", { name: "模型配置：claude-sonnet-4-5 · 高" })).toBeVisible();
 
-    // 重新展开已设“高”的 claude-sonnet-4-5 并点选“默认”重置为 null：触发按钮去掉档位后缀且浮层保持打开。
+    // 切回 Anthropic 官方，重新展开已设“高”的 claude-sonnet-4-5 并点选“默认”重置为 null。
+    await user.click(
+      within(within(dialog).getByRole("navigation", { name: "模型分类与服务商" })).getByRole(
+        "button",
+        { name: /Anthropic 官方/ },
+      ),
+    );
     await user.click(
       within(dialog).getByRole("button", { name: "设置 claude-sonnet-4-5 推理强度：高" }),
     );
@@ -900,63 +935,170 @@ describe("ChatWorkspace 键盘交互、流式状态与安全渲染", () => {
     expect(onStop).not.toHaveBeenCalled();
   });
 
-  it("ModelSwitcher 支持服务商展开/收起、关键词搜索自动展开、空态清空与 Escape 先清搜索再关浮层", async () => {
+  it("ModelSwitcher 支持全局搜索、左右栏独立搜索、收藏与最近使用置顶标签及 Escape 分层清空", async () => {
     const user = userEvent.setup();
+    let currentStatus: RuntimeStatusDto = {
+      ...structuredClone(readyStatus),
+      recentModels: [
+        { profileId: "chat-relay", model: "deepseek-chat" },
+        { profileId: "ant-main", model: "claude-sonnet-4-5" },
+      ],
+    };
     const onSelectActiveModel = vi.fn().mockResolvedValue(undefined);
     const onStop = vi.fn();
+    let failNextFavorite = false;
 
-    renderWorkspace({
-      isStreaming: true,
-      onSelectActiveModel,
-      onStop,
-    });
+    const rerenderHolder: { current: ((ui: React.ReactElement) => void) | null } = {
+      current: null,
+    };
+    const onSetModelFavorite = vi.fn(
+      async (profileId: string, model: string, favorite: boolean) => {
+        if (failNextFavorite) {
+          failNextFavorite = false;
+          throw {
+            code: "INVALID_INPUT",
+            message: "写入收藏状态失败",
+            retryable: false,
+          };
+        }
+        currentStatus = {
+          ...currentStatus,
+          favoriteModels: favorite
+            ? [...currentStatus.favoriteModels, { profileId, model }]
+            : currentStatus.favoriteModels.filter(
+                (item) => !(item.profileId === profileId && item.model === model),
+              ),
+        };
+        rerenderHolder.current?.(
+          <ChatWorkspace
+            isDesktop
+            runtimeStatus={currentStatus}
+            runtimeLoading={false}
+            runtimeError={null}
+            messages={[]}
+            draft=""
+            isStreaming
+            chatError={null}
+            onDraftChange={vi.fn()}
+            onSend={vi.fn()}
+            onStop={onStop}
+            onOpenSettings={vi.fn()}
+            onSelectActiveModel={onSelectActiveModel}
+            onSetModelFavorite={onSetModelFavorite}
+          />,
+        );
+      },
+    );
+
+    const rendered = render(
+      <ChatWorkspace
+        isDesktop
+        runtimeStatus={currentStatus}
+        runtimeLoading={false}
+        runtimeError={null}
+        messages={[]}
+        draft=""
+        isStreaming
+        chatError={null}
+        onDraftChange={vi.fn()}
+        onSend={vi.fn()}
+        onStop={onStop}
+        onOpenSettings={vi.fn()}
+        onSelectActiveModel={onSelectActiveModel}
+        onSetModelFavorite={onSetModelFavorite}
+      />,
+    );
+    rerenderHolder.current = rendered.rerender;
 
     const trigger = screen.getByRole("button", { name: "模型配置：claude-sonnet-4-5" });
     await user.click(trigger);
 
     const dialog = screen.getByRole("dialog", { name: "切换模型" });
-    const searchInput = within(dialog).getByRole("searchbox", { name: "搜索模型" });
-    expect(searchInput).toHaveFocus();
+    const globalSearch = within(dialog).getByRole("searchbox", { name: "全局搜索所有模型" });
+    const providerSearch = within(dialog).getByRole("searchbox", { name: "搜索服务商" });
+    const localSearch = within(dialog).getByRole("searchbox", { name: "搜索当前列表模型" });
+    expect(globalSearch).toHaveFocus();
 
-    // 默认仅激活服务商展开，其他服务商收起；支持手动折起激活服务商。
-    const antToggle = within(dialog).getByRole("button", { name: /Anthropic 官方/ });
-    const relayToggle = within(dialog).getByRole("button", { name: /OpenAI Chat 网关/ });
-    expect(antToggle).toHaveAttribute("aria-expanded", "true");
-    expect(relayToggle).toHaveAttribute("aria-expanded", "false");
-    expect(within(dialog).getByRole("button", { name: "claude-sonnet-4-5" })).toBeVisible();
-    expect(within(dialog).queryByRole("button", { name: "deepseek-chat" })).toBeNull();
+    // 1. 左侧独立筛选服务商：不影响置顶“收藏”与“最近使用”，右侧仍可独立筛选当前服务商内部模型。
+    await user.type(providerSearch, "网关");
+    const nav = within(dialog).getByRole("navigation", { name: "模型分类与服务商" });
+    expect(within(nav).getByRole("button", { name: /^收藏/ })).toBeVisible();
+    expect(within(nav).getByRole("button", { name: /^最近使用/ })).toBeVisible();
+    expect(within(nav).getByRole("button", { name: /OpenAI Chat 网关/ })).toBeVisible();
+    expect(within(nav).queryByRole("button", { name: /Anthropic 官方/ })).toBeNull();
+    // 左侧搜索框有词按 Escape 先清空左侧搜索词，不关浮层不误触 onStop。
+    await user.keyboard("{Escape}");
+    expect(providerSearch).toHaveValue("");
+    expect(within(nav).getByRole("button", { name: /Anthropic 官方/ })).toBeVisible();
 
-    await user.click(antToggle);
-    expect(antToggle).toHaveAttribute("aria-expanded", "false");
+    // 2. 右侧独立筛选当前服务商内部模型，并支持点星标收藏 + 失败回滚提示。
+    await user.click(localSearch);
+    await user.type(localSearch, "opus");
+    expect(within(dialog).getByRole("button", { name: "claude-opus-4-1" })).toBeVisible();
     expect(within(dialog).queryByRole("button", { name: "claude-sonnet-4-5" })).toBeNull();
-
-    // 输入关键词自动展开命中的服务商并过滤无关分组；搜不到时展示空态并可一键清空恢复原折叠状态。
-    await user.click(searchInput);
-    await user.type(searchInput, "deepseek");
-    expect(within(dialog).queryByRole("button", { name: /Anthropic 官方/ })).toBeNull();
-    expect(within(dialog).getByRole("button", { name: /OpenAI Chat 网关/ })).toHaveAttribute(
-      "aria-expanded",
+    await user.click(within(dialog).getByRole("button", { name: "收藏 claude-opus-4-1" }));
+    expect(onSetModelFavorite).toHaveBeenCalledWith("ant-main", "claude-opus-4-1", true);
+    expect(within(dialog).getByRole("button", { name: "取消收藏 claude-opus-4-1" })).toHaveAttribute(
+      "aria-pressed",
       "true",
     );
-    expect(within(dialog).getByRole("button", { name: "deepseek-chat" })).toBeVisible();
 
-    await user.clear(searchInput);
-    await user.type(searchInput, "no-such-model");
-    expect(within(dialog).getByText("未找到匹配“no-such-model”的模型")).toBeVisible();
-    await user.click(within(dialog).getByRole("button", { name: "清空筛选" }));
-    expect(searchInput).toHaveValue("");
-    // 恢复此前手动折起的状态。
-    expect(within(dialog).getByRole("button", { name: /Anthropic 官方/ })).toHaveAttribute(
-      "aria-expanded",
-      "false",
+    failNextFavorite = true;
+    await user.click(within(dialog).getByRole("button", { name: "取消收藏 claude-opus-4-1" }));
+    expect(await within(dialog).findByRole("alert")).toHaveTextContent("写入收藏状态失败");
+    expect(within(dialog).getByRole("button", { name: "取消收藏 claude-opus-4-1" })).toHaveAttribute(
+      "aria-pressed",
+      "true",
     );
 
-    // 搜索框有词时按 Escape 先清空搜索词、保持浮层打开且不触发 onStop；空词再按 Escape 关闭浮层并回焦触发按钮。
-    await user.click(searchInput);
-    await user.type(searchInput, "opus");
-    expect(within(dialog).getByRole("button", { name: "claude-opus-4-1" })).toBeVisible();
+    // 3. 切到置顶“收藏”与下方“最近使用”标签，验证展示收藏模型、筛选期取消最后一个收藏自动清空局部搜索且不显示 0/0。
+    await user.click(within(nav).getByRole("button", { name: /^收藏/ }));
+    expect(within(dialog).getByRole("button", { name: /claude-opus-4-1.*Anthropic 官方/ })).toBeVisible();
+    const favLocalSearch = within(dialog).getByRole("searchbox", { name: "搜索当前列表模型" });
+    expect(favLocalSearch).toHaveValue("");
+    await user.type(favLocalSearch, "opus");
+    expect(within(dialog).getByText("1/1")).toBeVisible();
+    await user.click(within(dialog).getByRole("button", { name: "取消收藏 claude-opus-4-1" }));
+    expect(within(dialog).getByText("暂无收藏模型")).toBeVisible();
+    expect(favLocalSearch).toBeDisabled();
+    expect(favLocalSearch).toHaveValue("");
+    expect(within(dialog).queryByText("0/0")).toBeNull();
+    // 经全局搜索重新收藏另一模型并清空全局搜索后，收藏标签不被残留筛选词过滤。
+    await user.click(globalSearch);
+    await user.type(globalSearch, "deepseek");
+    await user.click(within(dialog).getByRole("button", { name: "收藏 deepseek-chat" }));
+    await user.clear(globalSearch);
+    expect(within(dialog).getByRole("button", { name: /deepseek-chat.*OpenAI Chat 网关/ })).toBeVisible();
+
+    await user.click(
+      within(within(dialog).getByRole("navigation", { name: "模型分类与服务商" })).getByRole(
+        "button",
+        { name: /^最近使用/ },
+      ),
+    );
+    const recentButtons = within(dialog)
+      .getAllByRole("button")
+      .filter((btn) => /deepseek-chat|claude-sonnet-4-5/.test(btn.textContent ?? ""));
+    expect(recentButtons[0]).toHaveTextContent("deepseek-chat");
+    expect(recentButtons[0]).toHaveTextContent("OpenAI Chat 网关");
+
+    // 4. 顶部全局搜索跨服务商匹配所有模型，无结果时可一键清空，Escape 先清搜索再关浮层并回焦。
+    await user.click(globalSearch);
+    await user.type(globalSearch, "deepseek");
+    expect(within(dialog).getByText("全局搜索结果")).toBeVisible();
+    expect(within(dialog).getByRole("button", { name: "deepseek-chat" })).toBeVisible();
+
+    await user.clear(globalSearch);
+    await user.type(globalSearch, "no-such-model");
+    expect(within(dialog).getByText("未找到匹配“no-such-model”的模型")).toBeVisible();
+    await user.click(within(dialog).getByRole("button", { name: "清空筛选" }));
+    expect(globalSearch).toHaveValue("");
+    expect(within(dialog).getByRole("navigation", { name: "模型分类与服务商" })).toBeVisible();
+
+    await user.click(globalSearch);
+    await user.type(globalSearch, "opus");
     await user.keyboard("{Escape}");
-    expect(searchInput).toHaveValue("");
+    expect(globalSearch).toHaveValue("");
     expect(screen.getByRole("dialog", { name: "切换模型" })).toBeInTheDocument();
     expect(onStop).not.toHaveBeenCalled();
 
@@ -978,8 +1120,8 @@ describe("ChatWorkspace 键盘交互、流式状态与安全渲染", () => {
 
     await user.click(screen.getByRole("button", { name: "模型配置：claude-sonnet-4-5" }));
     const dialog = screen.getByRole("dialog", { name: "切换模型" });
-    const searchInput = within(dialog).getByRole("searchbox", { name: "搜索模型" });
-    await user.type(searchInput, "deepseek{Enter}");
+    const globalSearch = within(dialog).getByRole("searchbox", { name: "全局搜索所有模型" });
+    await user.type(globalSearch, "deepseek{Enter}");
 
     expect(onSend).not.toHaveBeenCalled();
     expect(screen.getByRole("dialog", { name: "切换模型" })).toBeInTheDocument();

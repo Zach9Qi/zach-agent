@@ -143,26 +143,47 @@ for (const scheme of ["light", "dark"] as const) {
       // 主侧栏宽度固定 248px，切入设置后设置导航侧栏保持等宽零跳动。
       await assertSidebarWidth(page.getByRole("navigation", { name: "侧栏" }), 248);
 
-      // 1. 输入舱左下角 ModelSwitcher 浮层按服务商分组（含单色厂商图标）、内联设置推理强度并切换全局激活模型。
+      // 1. 输入舱左下角 ModelSwitcher 固定高度左右分栏浮层：顶部全局搜索、左侧置顶收藏/最近使用与服务商搜索、右侧局部模型搜索。
       const switcherTrigger = page.getByRole("button", { name: "模型配置：claude-sonnet-4-5" });
       await expect(switcherTrigger).toBeVisible();
       await switcherTrigger.click();
 
       const switcherDialog = page.getByRole("dialog", { name: "切换模型" });
       await expect(switcherDialog).toBeVisible();
-      await expect(switcherDialog).toContainText("Anthropic 官方");
-      await expect(switcherDialog).toContainText("Anthropic 企业中转 · Anthropic");
-      await expect(switcherDialog).toContainText("OpenAI Chat 网关 · OpenAI Chat");
-      await expect(switcherDialog).toContainText("OpenAI Responses");
+      const switcherNav = switcherDialog.getByRole("navigation", { name: "模型分类与服务商" });
+      await expect(switcherNav).toContainText("Anthropic 官方");
+      await expect(switcherNav).toContainText("Anthropic 企业中转");
+      await expect(switcherNav).toContainText("OpenAI Chat 网关");
+      await expect(switcherNav).toContainText("OpenAI Responses");
+      await expect(switcherNav).not.toContainText("OpenAI Chat 网关 · OpenAI Chat");
+      await expect(
+        switcherNav.getByRole("button", { name: /Anthropic 官方/ }),
+      ).toHaveAttribute("aria-pressed", "true");
+      await expect(
+        switcherNav.getByRole("button", { name: /OpenAI Chat 网关/ }),
+      ).toHaveAttribute("aria-pressed", "false");
+      // 切换到未配密钥的服务商核验右侧头部展示未配密钥，再切回 Anthropic 官方继续测试。
+      await switcherNav.getByRole("button", { name: /Anthropic 企业中转/ }).click();
       await expect(switcherDialog.getByText("未配密钥")).toBeVisible();
-      await expect(
-        switcherDialog.getByRole("button", { name: /Anthropic 官方/ }),
-      ).toHaveAttribute("aria-expanded", "true");
-      await expect(
-        switcherDialog.getByRole("button", { name: /OpenAI Chat 网关/ }),
-      ).toHaveAttribute("aria-expanded", "false");
+      await switcherNav.getByRole("button", { name: /Anthropic 官方/ }).click();
 
-      // 1b. 展开 Anthropic 模型行推理强度单选组，选择“高”后浮层保持打开、不切激活模型且触发按钮更新。
+      // 校验置顶顺序（收藏位于最近使用上方）与初始外框高度基线。
+      const favTabBtn = switcherNav.getByRole("button", { name: /^收藏/ });
+      const recentTabBtn = switcherNav.getByRole("button", { name: /^最近使用/ });
+      const favTabBox = await favTabBtn.boundingBox();
+      const recentTabBox = await recentTabBtn.boundingBox();
+      expect(favTabBox && recentTabBox && favTabBox.y < recentTabBox.y).toBe(true);
+      const initialBox = await switcherDialog.boundingBox();
+      expect(initialBox).not.toBeNull();
+
+      // 校验模型名称采用无衬线字体（不再是等宽字体）以与整体桌面风格和谐统一。
+      const modelFontFamily = await switcherDialog
+        .getByRole("button", { name: "claude-sonnet-4-5", exact: true })
+        .evaluate((el) => window.getComputedStyle(el).fontFamily.toLowerCase());
+      expect(modelFontFamily).not.toMatch(/mono|consolas|menlo|cascadia/);
+
+      // 1b. 收藏模型并在内联推理强度单选组选“高”后校验高度保持零抖动且触发按钮更新。
+      await switcherDialog.getByRole("button", { name: "收藏 claude-sonnet-4-5" }).click();
       await switcherDialog
         .getByRole("button", { name: "设置 claude-sonnet-4-5 推理强度：默认" })
         .first()
@@ -182,23 +203,63 @@ for (const scheme of ["light", "dark"] as const) {
       await expect(
         page.getByRole("button", { name: "模型配置：claude-sonnet-4-5 · 高" }),
       ).toBeVisible();
+      const afterEffortBox = await switcherDialog.boundingBox();
+      expect(Math.abs((afterEffortBox?.height ?? 0) - (initialBox?.height ?? 0))).toBeLessThanOrEqual(1);
       await settle(page);
       await saveAcceptanceScreenshot(page, testInfo, `t063-model-switcher-${scheme}.png`);
 
-      // 1c. 支持通过搜索自动展开匹配服务商并切换模型。
-      const switcherSearch = switcherDialog.getByRole("searchbox", { name: "搜索模型" });
-      await switcherSearch.fill("deepseek");
+      // 1c. 验证左侧服务商独立搜索、右侧局部模型搜索、置顶收藏标签与全局搜索均保持固定高度零抖动。
+      const providerSearch = switcherDialog.getByRole("searchbox", { name: "搜索服务商" });
+      await providerSearch.fill("OpenAI");
+      await expect(switcherNav.getByRole("button", { name: /OpenAI Chat 网关/ })).toBeVisible();
+      await expect(switcherNav.getByRole("button", { name: /Anthropic 官方/ })).toHaveCount(0);
+      const afterProviderFilterBox = await switcherDialog.boundingBox();
+      expect(
+        Math.abs((afterProviderFilterBox?.height ?? 0) - (initialBox?.height ?? 0)),
+      ).toBeLessThanOrEqual(1);
+      await providerSearch.fill("");
+
+      const localSearch = switcherDialog.getByRole("searchbox", { name: "搜索当前列表模型" });
+      await localSearch.fill("custom-lab");
       await expect(
-        switcherDialog.getByRole("button", { name: /OpenAI Chat 网关/ }),
-      ).toHaveAttribute("aria-expanded", "true");
+        switcherDialog.getByRole("button", { name: "claude-custom-lab", exact: true }),
+      ).toBeVisible();
+      const afterLocalFilterBox = await switcherDialog.boundingBox();
+      expect(
+        Math.abs((afterLocalFilterBox?.height ?? 0) - (initialBox?.height ?? 0)),
+      ).toBeLessThanOrEqual(1);
+      await localSearch.fill("");
+
+      await favTabBtn.click();
+      await expect(
+        switcherDialog.getByRole("button", { name: /claude-sonnet-4-5.*Anthropic 官方/ }),
+      ).toBeVisible();
+      const afterFavTabBox = await switcherDialog.boundingBox();
+      expect(Math.abs((afterFavTabBox?.height ?? 0) - (initialBox?.height ?? 0))).toBeLessThanOrEqual(1);
+
+      const globalSearch = switcherDialog.getByRole("searchbox", { name: "全局搜索所有模型" });
+      await globalSearch.fill("no-such-model");
+      const emptyGlobalBox = await switcherDialog.boundingBox();
+      expect(Math.abs((emptyGlobalBox?.height ?? 0) - (initialBox?.height ?? 0))).toBeLessThanOrEqual(1);
+
+      await globalSearch.fill("deepseek");
+      await expect(switcherDialog.getByText("全局搜索结果")).toBeVisible();
       await switcherDialog.getByRole("button", { name: "deepseek-chat", exact: true }).click();
       await expect(switcherDialog).toBeHidden();
       await expect(
         page.getByRole("button", { name: "模型配置：deepseek-chat" }),
       ).toBeVisible();
 
-      // 2. 通过浮层底部直达独立设置全页“模型广场”Tab，校验多模型独立滚动窗、搜索筛选与实际连通测试（成功/失败）。
+      // 1d. 重开浮层核验“最近使用”标签已自动记录刚切换的 deepseek-chat。
       await page.getByRole("button", { name: "模型配置：deepseek-chat" }).click();
+      const reopenedSwitcher = page.getByRole("dialog", { name: "切换模型" });
+      await reopenedSwitcher
+        .getByRole("navigation", { name: "模型分类与服务商" })
+        .getByRole("button", { name: /^最近使用/ })
+        .click();
+      await expect(
+        reopenedSwitcher.getByRole("button", { name: /deepseek-chat.*OpenAI Chat 网关/ }),
+      ).toBeVisible();
       await page.getByRole("button", { name: "前往模型广场..." }).click();
       await expect(page.getByRole("navigation", { name: "侧栏" })).toHaveCount(0);
       const settingsNav = page.getByRole("navigation", { name: "设置导航" });
@@ -486,6 +547,7 @@ for (const scheme of ["light", "dark"] as const) {
       expect(commands).toContain("get_security_policy");
       expect(commands).toContain("set_active_model");
       expect(commands).toContain("set_model_reasoning_effort");
+      expect(commands).toContain("set_model_favorite");
       expect(commands).toContain("set_max_steps");
       expect(commands).toContain("sync_provider_models");
       expect(commands).toContain("test_provider_model");

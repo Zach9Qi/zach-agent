@@ -3,6 +3,7 @@ import { useId, useState } from "react";
 
 import { cn } from "@/lib/cn";
 import { Button } from "@/lib/ui/button";
+import { ModelName } from "@/lib/ui/model-name";
 import { ProviderIconTile } from "@/lib/ui/provider-icon";
 import { SearchField } from "@/lib/ui/search-field";
 import type { ProviderProfileDto } from "@/types/ipc-provider";
@@ -91,7 +92,7 @@ export function ProviderPlazaCard({
           <ProviderIconTile preset={profile.preset} />
           <div className="min-w-0 flex-1">
             <div className="flex flex-wrap items-center gap-1.5">
-              <span className="truncate text-ui font-medium text-fg">{profile.name}</span>
+              <span className="truncate text-ui font-semibold text-fg">{profile.name}</span>
               {isCurrent && (
                 <span className="rounded-xs bg-fill-selected px-1.5 py-0.5 text-meta leading-none font-medium text-fg">
                   使用中
@@ -101,7 +102,9 @@ export function ProviderPlazaCard({
                 <span className="text-meta text-warning">未配密钥</span>
               )}
             </div>
-            <p className="mt-0.5 truncate text-meta text-fg-secondary">{metaParts.join(" · ")}</p>
+            <p className="mt-0.5 truncate text-meta text-fg-secondary tabular-nums">
+              {metaParts.join(" · ")}
+            </p>
           </div>
         </button>
 
@@ -257,9 +260,9 @@ export function ProviderPlazaCard({
                             )}
                           >
                             <span className="flex size-3.5 shrink-0 items-center justify-center">
-                              {isSelected && <Check size={14} strokeWidth={1.7} aria-hidden />}
+                              {isSelected && <Check size={14} strokeWidth={1.8} aria-hidden />}
                             </span>
-                            <span className="truncate font-mono text-meta">{entry.id}</span>
+                            <ModelName model={entry.id} selected={isSelected} />
                             {!entry.synced && entry.custom && (
                               <span className="shrink-0 text-meta text-fg-secondary">自定义</span>
                             )}

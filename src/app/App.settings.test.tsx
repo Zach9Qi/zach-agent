@@ -226,6 +226,12 @@ describe("App 桌面工作台：独立设置页、服务商同步与模型连通
     expect(
       screen.getByRole("button", { name: "模型配置：claude-sonnet-4-5 · 极高" }),
     ).toBeInTheDocument();
+    await userEvent.click(within(switcher).getByRole("button", { name: "收藏 claude-sonnet-4-5" }));
+    await waitFor(() => {
+      expect(harness.setFavoriteInputs).toEqual([
+        { profileId: "anthropic-default", model: "claude-sonnet-4-5", favorite: true },
+      ]);
+    });
 
     // 进入设置页“通用”关闭“不限”开关并保存 40 步，验证调用 set_max_steps。
     await userEvent.click(screen.getByRole("button", { name: "设置" }));

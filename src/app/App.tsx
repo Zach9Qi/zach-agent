@@ -249,6 +249,7 @@ function WorkbenchShell() {
             onOpenSettings={openSettings}
             onSelectActiveModel={runtime.handleSelectActiveModel}
             onSetModelReasoningEffort={runtime.handleSetModelReasoningEffort}
+            onSetModelFavorite={runtime.handleSetModelFavorite}
             onPickWorkspace={workspace.handlePickWorkspace}
             onSelectWorkspace={workspace.handleSelectWorkspace}
             onClearWorkspace={workspace.handleClearWorkspace}

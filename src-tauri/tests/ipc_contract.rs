@@ -26,14 +26,14 @@ use zach_agent_lib::{
     BuiltinToolPolicyActionDto, CancelRunAck, CancelRunInput, ChatMessageDto, ChatMessageRoleDto,
     ChatRuntime, ChatStreamEnvelope, ChatStreamEvent, CustomConnectionDto, CustomPolicyRuleDto,
     DEFAULT_DENIED_PATH_PATTERNS, DeleteProviderProfileInput, DeleteSessionAck, IpcError,
-    IpcErrorCode, KeychainCredentialStore, LiveModelProgressTracker, PartialUsageDto, PlatformDto,
-    PolicyEffectKindDto, ProtocolKindDto, ProviderPresetDto, ProviderPresetIdDto,
+    IpcErrorCode, KeychainCredentialStore, LiveModelProgressTracker, ModelRefDto, PartialUsageDto,
+    PlatformDto, PolicyEffectKindDto, ProtocolKindDto, ProviderPresetDto, ProviderPresetIdDto,
     ProviderProfileDto, ReasoningEffortDto, RefreshProviderModelsInput, RenameSessionInput,
     ResolveApprovalAck, ResolveApprovalInput, RunFinishedOutcomeDto, RuntimeStatusDto,
     SaveProviderProfileInput, SaveSecurityPolicyInput, SecurityPolicyDto, SendMessageInput,
     SessionDetailDto, SessionIdInput, SessionSummaryDto, SetActiveModelInput, SetMaxStepsInput,
-    SetModelReasoningEffortInput, SetSessionWorkspaceInput, StartRunAck, StopReasonDto,
-    SyncProviderModelsInput, SyncProviderModelsResult, TestProviderModelInput,
+    SetModelFavoriteInput, SetModelReasoningEffortInput, SetSessionWorkspaceInput, StartRunAck,
+    StopReasonDto, SyncProviderModelsInput, SyncProviderModelsResult, TestProviderModelInput,
     TestProviderModelResult, TokenUsageDto, ToolCallStatusDto, ToolOutputChannelDto, ToolOutputDto,
     ToolOutputLineRedactor, ToolResultContentDto, TraceStepDto, TraceStepStatusDto,
     WorkspaceBoundaryDto, configure_builder, list_provider_preset_dtos, project_agent_event,
@@ -120,6 +120,8 @@ fn runtime_status_dto_serializes_with_exact_camel_case_keys_and_no_secret_fields
             api_key_configured: false,
         }],
         provider_presets: list_provider_preset_dtos(),
+        favorite_models: Vec::new(),
+        recent_models: Vec::new(),
         max_steps: None,
     };
     let val = serde_json::to_value(&dto).unwrap();
@@ -128,10 +130,12 @@ fn runtime_status_dto_serializes_with_exact_camel_case_keys_and_no_secret_fields
         [
             "activeModel",
             "activeProfileId",
+            "favoriteModels",
             "maxSteps",
             "platform",
             "profiles",
             "providerPresets",
+            "recentModels",
         ]
     );
     assert_eq!(val["activeProfileId"], "anthropic");
@@ -992,6 +996,39 @@ fn acl_allows_all_nine_commands_from_main_local_origin() {
             Some(&ReasoningEffortDto::High)
         );
 
+        let fav_res = tauri::test::get_ipc_response(
+            &main_window,
+            make_invoke(
+                "set_model_favorite",
+                local_origin(),
+                json!({
+                    "input": {
+                        "profileId": "acl-mock",
+                        "model": "claude-sonnet-4-5",
+                        "favorite": true
+                    }
+                }),
+            ),
+        )
+        .expect("main 本地源调用 set_model_favorite 应通过 ACL");
+        let fav_dto: RuntimeStatusDto = fav_res
+            .deserialize()
+            .expect("反序列化 set_model_favorite 返回失败");
+        assert_eq!(
+            fav_dto.favorite_models,
+            vec![ModelRefDto {
+                profile_id: "acl-mock".into(),
+                model: "claude-sonnet-4-5".into(),
+            }]
+        );
+        assert_eq!(
+            fav_dto.recent_models,
+            vec![ModelRefDto {
+                profile_id: "acl-mock".into(),
+                model: "claude-sonnet-4-5".into(),
+            }]
+        );
+
         let steps_res = tauri::test::get_ipc_response(
             &main_window,
             make_invoke(
@@ -1334,6 +1371,10 @@ fn acl_rejects_non_main_window_remote_origin_and_undeclared_event_listen() {
             (
                 "set_model_reasoning_effort",
                 json!({ "input": { "profileId": "ant-1", "model": "claude-sonnet-4-5", "effort": "high" } }),
+            ),
+            (
+                "set_model_favorite",
+                json!({ "input": { "profileId": "ant-1", "model": "claude-sonnet-4-5", "favorite": true } }),
             ),
             ("set_max_steps", json!({ "input": { "maxSteps": 16 } })),
             (
@@ -3529,6 +3570,20 @@ fn multi_profile_and_security_policy_dtos_align_with_golden_fixture() {
         platform: PlatformDto::Windows,
         active_profile_id: Some("ant-main".into()),
         active_model: Some("claude-sonnet-4-5".into()),
+        favorite_models: vec![ModelRefDto {
+            profile_id: "ant-main".into(),
+            model: "claude-sonnet-4-5".into(),
+        }],
+        recent_models: vec![
+            ModelRefDto {
+                profile_id: "ant-main".into(),
+                model: "claude-sonnet-4-5".into(),
+            },
+            ModelRefDto {
+                profile_id: "resp-official".into(),
+                model: "gpt-5".into(),
+            },
+        ],
         max_steps: Some(32),
         provider_presets: list_provider_preset_dtos(),
         profiles: vec![
@@ -3662,6 +3717,25 @@ fn multi_profile_and_security_policy_dtos_align_with_golden_fixture() {
         }))
         .is_err(),
         "SetModelReasoningEffortInput 必须拒绝未知字段"
+    );
+
+    let set_fav: SetModelFavoriteInput =
+        serde_json::from_value(golden["setModelFavoriteInput"].clone()).unwrap();
+    assert_eq!(set_fav.profile_id, "ant-main");
+    assert_eq!(set_fav.model, "claude-opus-4-1");
+    assert!(set_fav.favorite);
+    let remove_fav: SetModelFavoriteInput =
+        serde_json::from_value(golden["setModelFavoriteRemoveInput"].clone()).unwrap();
+    assert!(!remove_fav.favorite);
+    assert!(
+        serde_json::from_value::<SetModelFavoriteInput>(json!({
+            "profileId": "ant-main",
+            "model": "claude-opus-4-1",
+            "favorite": true,
+            "extra": 1
+        }))
+        .is_err(),
+        "SetModelFavoriteInput 必须拒绝未知字段"
     );
 
     let set_steps: SetMaxStepsInput =

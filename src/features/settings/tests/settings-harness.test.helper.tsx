@@ -41,6 +41,8 @@ export const baseStatus: RuntimeStatusDto = {
   activeModel: "claude-sonnet-4-5",
   maxSteps: null,
   providerPresets: TEST_PROVIDER_PRESETS,
+  favoriteModels: [],
+  recentModels: [],
   profiles: [
     {
       id: "ant-main",
