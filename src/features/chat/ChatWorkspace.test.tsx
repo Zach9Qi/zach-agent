@@ -966,6 +966,26 @@ describe("ChatWorkspace 键盘交互、流式状态与安全渲染", () => {
     expect(onStop).not.toHaveBeenCalled();
   });
 
+  it("非空草稿且空闲时在 ModelSwitcher 搜索框按 Enter 不误触发消息发送", async () => {
+    const user = userEvent.setup();
+    const onSend = vi.fn();
+
+    renderWorkspace({
+      draft: "帮我检查这段代码",
+      isStreaming: false,
+      onSend,
+    });
+
+    await user.click(screen.getByRole("button", { name: "模型配置：claude-sonnet-4-5" }));
+    const dialog = screen.getByRole("dialog", { name: "切换模型" });
+    const searchInput = within(dialog).getByRole("searchbox", { name: "搜索模型" });
+    await user.type(searchInput, "deepseek{Enter}");
+
+    expect(onSend).not.toHaveBeenCalled();
+    expect(screen.getByRole("dialog", { name: "切换模型" })).toBeInTheDocument();
+    expect(within(dialog).getByRole("button", { name: "deepseek-chat" })).toBeVisible();
+  });
+
   it("首页悬浮输入舱文本框收紧最大高度至 min(140px,22vh) 并具备内部滚动与自适应高度类名", () => {
     renderWorkspace({ draft: "测试多行输入" });
 

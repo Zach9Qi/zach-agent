@@ -268,14 +268,20 @@ export function ModelSwitcher({
                   placeholder="搜索模型或服务商…"
                   size="sm"
                   surface="subtle"
+                  preventEnterSubmit
                   autoFocus
                 />
               </div>
 
               {filteredGroups.length === 0 ? (
-                <div className="flex items-center justify-center gap-2 px-3 py-5 text-meta text-fg-secondary">
-                  <span>未找到匹配“{trimmedQuery}”的模型</span>
-                  <Button variant="plain" size="xs" onClick={() => handleSearchChange("")}>
+                <div className="flex flex-wrap items-center justify-center gap-x-2 gap-y-1 px-3 py-5 text-center text-meta text-fg-secondary">
+                  <span className="min-w-0 break-all">未找到匹配“{trimmedQuery}”的模型</span>
+                  <Button
+                    variant="plain"
+                    size="xs"
+                    className="shrink-0"
+                    onClick={() => handleSearchChange("")}
+                  >
                     清空筛选
                   </Button>
                 </div>

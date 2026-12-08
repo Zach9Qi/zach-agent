@@ -217,9 +217,14 @@ export function ProviderPlazaCard({
               </div>
 
               {filteredModels.length === 0 ? (
-                <div className="flex items-center justify-center gap-2 px-4 py-4 text-meta text-fg-secondary">
-                  <span>未找到匹配“{trimmedQuery}”的模型</span>
-                  <Button variant="plain" size="xs" onClick={() => setModelQuery("")}>
+                <div className="flex flex-wrap items-center justify-center gap-x-2 gap-y-1 px-4 py-4 text-center text-meta text-fg-secondary">
+                  <span className="min-w-0 break-all">未找到匹配“{trimmedQuery}”的模型</span>
+                  <Button
+                    variant="plain"
+                    size="xs"
+                    className="shrink-0"
+                    onClick={() => setModelQuery("")}
+                  >
                     清空筛选
                   </Button>
                 </div>
