@@ -159,6 +159,10 @@ jobs:
         if: steps.scope.outputs.rust == 'true'
         run: cargo clippy --workspace --all-targets -- -D warnings
 
+      - name: rs-clippy-prod
+        if: steps.scope.outputs.rust == 'true'
+        run: cargo clippy --workspace --lib --bins -- -D clippy::too_many_lines
+
       - name: rs-test
         if: steps.scope.outputs.rust == 'true'
         run: cargo test --workspace
@@ -176,6 +180,9 @@ jobs:
 
       - name: docs
         run: python harness/bin/hx.py check docs
+
+      - name: arch
+        run: python harness/bin/hx.py check arch
 
       - name: pr-size（软提示）
         run: python harness/bin/hx.py check pr-size

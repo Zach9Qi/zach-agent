@@ -53,5 +53,12 @@
     "banned_pattern": "\\b(it|test|describe)\\.(skip|only|todo|fixme)\\(|\\bx(it|describe|test)\\(|#\\[ignore\\]|@unittest\\.skip|pytest\\.mark\\.skip",
     "assert_pattern": "\\bexpect\\(|\\bassert|\\.should\\b|assert_eq!|assert_ne!|assert!|\\.toBe|\\.toEqual|\\.toThrow",
     "waivers": "harness/test-waivers.json"
+  },
+
+  "arch": {
+    "max_prod_lines": 650,
+    "baseline": "harness/arch-baseline.json",
+    "globs": ["src/*.ts", "src/*.tsx", "crates/*/src/*.rs", "src-tauri/src/*.rs"],
+    "exclude": ["src/test/", "tests/", "*.test.ts", "*.test.tsx", "*.spec.ts", "*.spec.tsx", "*/tests.rs"]
   }
 }

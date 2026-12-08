@@ -229,6 +229,8 @@ pub(crate) fn normalize_posix_dash_flag(arg: &str) -> Option<String> {
 
 /// 剥离前导环境变量赋值与常见命令包装器（`env`/`command`/`nohup`/`time`/`nice`/`timeout`/`stdbuf`/`exec`/`xargs`），
 /// 正确消费其带值选项，并收集 `env -S` 携带的额外内联脚本。
+// 存量包装器解包循环（> 150 行），待后续拆小函数；不要对新函数加 allow。
+#[allow(clippy::too_many_lines)]
 pub(crate) fn extract_effective_command(tokens: &[String]) -> EffectiveCommand<'_> {
     let mut idx = 0usize;
     let mut extra_scripts = Vec::new();

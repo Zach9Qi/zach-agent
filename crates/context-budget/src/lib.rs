@@ -123,9 +123,6 @@ mod manifest_tests {
         }
     }
 
-    const MAX_PROD_FILE_LINES: usize = 650;
-    const MAX_PROD_FN_LINES: usize = 150;
-
     fn strip_comments_and_strings(src: &str) -> String {
         let bytes = src.as_bytes();
         let len = bytes.len();
@@ -280,11 +277,10 @@ mod manifest_tests {
     }
 
     /// 仅屏蔽紧随 `#[cfg(test)]` 的单个语法项，不截断文件后续生产代码。
-    fn mask_cfg_test_items(stripped: &str) -> (String, Vec<bool>) {
+    fn mask_cfg_test_items(stripped: &str) -> String {
         let mut bytes = stripped.as_bytes().to_vec();
         let len = bytes.len();
         let mut i = 0usize;
-        let mut masked_spans: Vec<(usize, usize)> = Vec::new();
 
         while i + 1 < len {
             if bytes[i] == b'#' && bytes[i + 1] == b'[' {
@@ -344,7 +340,6 @@ mod manifest_tests {
                             *b = b' ';
                         }
                     }
-                    masked_spans.push((item_start, pos));
                     i = pos;
                     continue;
                 }
@@ -354,154 +349,7 @@ mod manifest_tests {
             i += 1;
         }
 
-        let masked = String::from_utf8(bytes).expect("ASCII 剥离源码应为合法 UTF-8");
-        let masked_lines: Vec<&str> = masked.lines().collect();
-        let mut cfg_test_line_flags = vec![false; masked_lines.len()];
-        let mut line_starts = Vec::with_capacity(masked_lines.len());
-        let mut offset = 0usize;
-        for seg in masked.split_inclusive('\n') {
-            line_starts.push((offset, offset + seg.len()));
-            offset += seg.len();
-        }
-        for (ln, (ls, le)) in line_starts.iter().enumerate() {
-            if ln < cfg_test_line_flags.len()
-                && masked_lines[ln].trim().is_empty()
-                && masked_spans.iter().any(|(s, e)| *s < *le && *e > *ls)
-            {
-                cfg_test_line_flags[ln] = true;
-            }
-        }
-        (masked, cfg_test_line_flags)
-    }
-
-    fn strip_leading_attrs(mut s: &str) -> &str {
-        loop {
-            let trimmed = s.trim_start();
-            let Some(after_hash) = trimmed.strip_prefix("#[") else {
-                return trimmed;
-            };
-            let mut depth = 1usize;
-            let mut end = None;
-            for (idx, ch) in after_hash.char_indices() {
-                if ch == '[' {
-                    depth += 1;
-                } else if ch == ']' {
-                    depth -= 1;
-                    if depth == 0 {
-                        end = Some(idx + 1);
-                        break;
-                    }
-                }
-            }
-            let Some(end_idx) = end else {
-                return trimmed;
-            };
-            s = &after_hash[end_idx..];
-        }
-    }
-
-    fn fn_name_on_line(trimmed: &str) -> Option<&str> {
-        let mut rest = strip_leading_attrs(trimmed);
-        if let Some(after_pub) = rest.strip_prefix("pub") {
-            let after_pub = after_pub.trim_start();
-            if let Some(after_paren) = after_pub.strip_prefix('(') {
-                let (_, tail) = after_paren.split_once(')')?;
-                rest = tail.trim_start();
-            } else if rest.starts_with("pub ") || rest.starts_with("pub\t") {
-                rest = after_pub;
-            }
-        }
-        loop {
-            let mut advanced = false;
-            for kw in ["default ", "const ", "async ", "unsafe ", "extern "] {
-                if let Some(tail) = rest.strip_prefix(kw) {
-                    rest = tail.trim_start();
-                    advanced = true;
-                }
-            }
-            if !advanced {
-                break;
-            }
-        }
-        let after_fn = rest.strip_prefix("fn ")?.trim_start();
-        let end = after_fn
-            .find(|c: char| !(c.is_ascii_alphanumeric() || c == '_'))
-            .unwrap_or(after_fn.len());
-        (end > 0).then_some(&after_fn[..end])
-    }
-
-    fn check_source_size_budget(label: &str, src: &str) -> Vec<String> {
-        let stripped = strip_comments_and_strings(src);
-        let (masked, cfg_test_flags) = mask_cfg_test_items(&stripped);
-        let raw_lines: Vec<&str> = src.lines().collect();
-        let code_lines: Vec<&str> = masked.lines().collect();
-        let cfg_test_lines = cfg_test_flags.iter().filter(|&&flag| flag).count();
-        let prod_lines = raw_lines.len().saturating_sub(cfg_test_lines);
-        let mut violations = Vec::new();
-        if prod_lines > MAX_PROD_FILE_LINES {
-            violations.push(format!(
-                "{label}: 生产有效行数 {prod_lines} 超出上限 {MAX_PROD_FILE_LINES}"
-            ));
-        }
-
-        let mut i = 0usize;
-        while i < code_lines.len() {
-            let trimmed = code_lines[i].trim_start();
-            if let Some(name) = fn_name_on_line(trimmed) {
-                let start = i;
-                let mut paren = 0isize;
-                let mut bracket = 0isize;
-                let mut brace = 0isize;
-                let mut started = false;
-                let mut aborted_decl = false;
-                let mut j = i;
-                while j < code_lines.len() {
-                    for ch in code_lines[j].chars() {
-                        if !started {
-                            match ch {
-                                '(' => paren += 1,
-                                ')' => paren -= 1,
-                                '[' => bracket += 1,
-                                ']' => bracket -= 1,
-                                '{' if paren == 0 && bracket == 0 => {
-                                    brace = 1;
-                                    started = true;
-                                }
-                                ';' if paren == 0 && bracket == 0 => {
-                                    aborted_decl = true;
-                                    break;
-                                }
-                                _ => {}
-                            }
-                        } else if ch == '{' {
-                            brace += 1;
-                        } else if ch == '}' {
-                            brace -= 1;
-                            if brace <= 0 {
-                                break;
-                            }
-                        }
-                    }
-                    if aborted_decl || (started && brace <= 0) {
-                        break;
-                    }
-                    j += 1;
-                }
-                if started {
-                    let len = j - start + 1;
-                    if len > MAX_PROD_FN_LINES {
-                        violations.push(format!(
-                            "{label}:{} fn {name} 共 {len} 行，超出上限 {MAX_PROD_FN_LINES}",
-                            start + 1
-                        ));
-                    }
-                    i = j + 1;
-                    continue;
-                }
-            }
-            i += 1;
-        }
-        violations
+        String::from_utf8(bytes).expect("ASCII 剥离源码应为合法 UTF-8")
     }
 
     fn collect_rust_files(dir: &Path, out: &mut Vec<std::path::PathBuf>) {
@@ -522,7 +370,7 @@ mod manifest_tests {
 
     fn check_prune_dedup(label: &str, src: &str) -> Vec<String> {
         let stripped = strip_comments_and_strings(src);
-        let (code, _) = mask_cfg_test_items(&stripped);
+        let code = mask_cfg_test_items(&stripped);
         let mut violations = Vec::new();
         for forbidden in [
             "fn compute_fixed_tokens",
@@ -540,56 +388,8 @@ mod manifest_tests {
     }
 
     #[test]
-    fn prune_and_estimate_size_budget() {
-        // 负向样例自检：覆盖前置 #[cfg(test)] 声明后超限文件/函数、签名数组分号、同行属性、转义单引号与重复估算公式（ADR-0003）。
-        let big_file = format!(
-            "#[cfg(test)]\nmod tests;\n{}",
-            "fn ok() {}\n".repeat(MAX_PROD_FILE_LINES + 1)
-        );
-        assert!(
-            !check_source_size_budget("synthetic_big_file.rs", &big_file).is_empty(),
-            "负向样例：前置 #[cfg(test)] 声明后超 650 行文件必须被拦下"
-        );
-        let big_fn_after_cfg = format!(
-            "#[cfg(test)]\nmod tests;\npub(crate) fn oversized_after_cfg() {{\n{}}}\n",
-            "    let _x = 1;\n".repeat(MAX_PROD_FN_LINES)
-        );
-        assert!(
-            !check_source_size_budget("synthetic_big_fn.rs", &big_fn_after_cfg).is_empty(),
-            "负向样例：#[cfg(test)] mod tests; 之后的超 150 行生产函数必须被拦下"
-        );
-        let array_sig_fn = format!(
-            "fn oversized_array_sig(buf: [u8; 32]) -> [u8; 16] {{\n{}    [0; 16]\n}}\n",
-            "    let _x = buf[0];\n".repeat(MAX_PROD_FN_LINES)
-        );
-        assert!(
-            !check_source_size_budget("synthetic_array_sig.rs", &array_sig_fn).is_empty(),
-            "负向样例：签名含 [u8; 32] 分号的超 150 行函数必须被拦下"
-        );
-        let inline_attr_fn = format!(
-            "#[inline] pub fn oversized_inline() {{\n{}}}\n",
-            "    let _x = 1;\n".repeat(MAX_PROD_FN_LINES)
-        );
-        assert!(
-            !check_source_size_budget("synthetic_inline_attr.rs", &inline_attr_fn).is_empty(),
-            "负向样例：同行 #[inline] 属性修饰的超 150 行函数必须被拦下"
-        );
-        let escaped_quote_fn = format!(
-            "fn oversized_escaped_quote() {{\n    let _chars = ['\\'','\"'];\n{}}}\n",
-            "    let _x = 1;\n".repeat(MAX_PROD_FN_LINES)
-        );
-        assert!(
-            !check_source_size_budget("synthetic_escaped_quote.rs", &escaped_quote_fn).is_empty(),
-            "负向样例：含紧凑转义单引号 ['\\'','\"'] 的超 150 行函数必须被拦下"
-        );
-        let cfg_test_inline_mod = format!(
-            "fn small_prod() {{}}\n#[cfg(test)]\nmod tests {{\n    fn huge_test() {{\n{}    }}\n}}\n",
-            "        let _x = 1;\n".repeat(MAX_PROD_FN_LINES + 50)
-        );
-        assert!(
-            check_source_size_budget("synthetic_cfg_test_only.rs", &cfg_test_inline_mod).is_empty(),
-            "正向样例：#[cfg(test)] 块内超长测试函数不应误报"
-        );
+    fn prune_does_not_duplicate_estimate_logic() {
+        // 负向/正向样例自检（ADR-0003）；文件与函数行数预算已统一收口至 H-041（hx check arch + clippy::too_many_lines）。
         assert!(
             !check_prune_dedup(
                 "synthetic_dup.rs",
@@ -614,7 +414,7 @@ mod manifest_tests {
             "T-048 应将 prune.rs 拆分为 src/prune/ 子模块目录"
         );
 
-        let mut targets = vec![src_dir.join("estimate.rs")];
+        let mut targets = Vec::new();
         collect_rust_files(&prune_dir, &mut targets);
 
         let mut violations = Vec::new();
@@ -628,15 +428,11 @@ mod manifest_tests {
                 .unwrap_or(path)
                 .display()
                 .to_string();
-            violations.extend(check_source_size_budget(&rel, &src));
-
-            if path.starts_with(&prune_dir) {
-                violations.extend(check_prune_dedup(&rel, &src));
-            }
+            violations.extend(check_prune_dedup(&rel, &src));
         }
         assert!(
             violations.is_empty(),
-            "context-budget 体量与去重核验失败:\n{}",
+            "context-budget prune 去重核验失败:\n{}",
             violations.join("\n")
         );
     }

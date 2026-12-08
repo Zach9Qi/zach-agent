@@ -66,8 +66,8 @@ BOTH_FE_HARNESS_PREFIXES = ("harness/eslint/", ".pi/extensions/")
 BOTH_FE_HARNESS_FILES = frozenset({"tsconfig.node.json"})
 # vite.config.ts 同时被 harness 测试读取并驱动前端与 E2E 的 Vite 服务。
 BOTH_FE_E2E_HARNESS_FILES = frozenset({"vite.config.ts"})
-# 根 Cargo.toml 同时受 Rust 构建与 harness 自测（workspace 通配成员守卫）约束。
-BOTH_RS_HARNESS_FILES = frozenset({"Cargo.toml"})
+# 根 Cargo.toml 与 clippy.toml 同时受 Rust 构建与 harness 自测约束。
+BOTH_RS_HARNESS_FILES = frozenset({"Cargo.toml", "clippy.toml"})
 
 HARNESS_PREFIXES = ("harness/", ".githooks/", ".claude/", ".agents/", ".pi/", ".github/")
 HARNESS_FILES = frozenset({"AGENTS.md", "CLAUDE.md", ".gitignore"})

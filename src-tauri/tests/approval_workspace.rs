@@ -1,9 +1,8 @@
 //! T-023 集成测试：按会话工作区绑定、TOCTOU 独占槽位、内置工具与审批策略闭环、
 //! 多会话/过期 `runId` 防碰撞、并发 `"always"`/`"deny"` 互斥及安全前缀词法复检。
 
-use std::collections::{HashMap, VecDeque};
+use std::collections::VecDeque;
 use std::fs;
-use std::path::PathBuf;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Barrier, Mutex};
 use std::time::Duration;
@@ -23,88 +22,19 @@ use tokio::sync::Notify;
 use zach_agent_lib::{
     ApprovalDecisionDto, ApprovalRiskLevelDto, AuthModeDto, BuiltinToolDefaultsDto,
     BuiltinToolPolicyActionDto, CancelRunInput, ChatRuntime, ChatStreamEnvelope, ChatStreamEvent,
-    CustomConnectionDto, DATABASE_FILENAME, DEFAULT_DENIED_PATH_PATTERNS, InMemoryStorage,
-    IpcErrorCode, KeychainCredentialStore, KeychainDriver, ProtocolKindDto, ProviderPresetIdDto,
-    ResolveApprovalInput, RunFinishedOutcomeDto, SaveProviderProfileInput, SaveSecurityPolicyInput,
-    SendMessageInput, SessionIdInput, SetSessionWorkspaceInput,
+    CustomConnectionDto, DEFAULT_DENIED_PATH_PATTERNS, InMemoryStorage, IpcErrorCode,
+    KeychainCredentialStore, ProtocolKindDto, ProviderPresetIdDto, ResolveApprovalInput,
+    RunFinishedOutcomeDto, SaveProviderProfileInput, SaveSecurityPolicyInput, SendMessageInput,
+    SessionIdInput, SetSessionWorkspaceInput,
 };
+
+use super::common::{MemoryDriver, TempDir, no_proxy_client};
 
 const TEST_PROFILE_NAME: &str = "Anthropic";
 const TEST_MODEL: &str = "claude-sonnet-4-5";
 
-#[derive(Default)]
-struct MemoryDriver {
-    entries: Mutex<HashMap<(String, String), String>>,
-}
-
-impl KeychainDriver for MemoryDriver {
-    fn get_password(&self, service: &str, user: &str) -> keyring::Result<String> {
-        self.entries
-            .lock()
-            .expect("测试驱动锁中毒")
-            .get(&(service.to_owned(), user.to_owned()))
-            .cloned()
-            .ok_or(keyring::Error::NoEntry)
-    }
-
-    fn set_password(&self, service: &str, user: &str, password: &str) -> keyring::Result<()> {
-        self.entries
-            .lock()
-            .expect("测试驱动锁中毒")
-            .insert((service.to_owned(), user.to_owned()), password.to_owned());
-        Ok(())
-    }
-
-    fn delete_credential(&self, service: &str, user: &str) -> keyring::Result<()> {
-        self.entries
-            .lock()
-            .expect("测试驱动锁中毒")
-            .remove(&(service.to_owned(), user.to_owned()))
-            .map(|_| ())
-            .ok_or(keyring::Error::NoEntry)
-    }
-}
-
-struct TempDir {
-    path: PathBuf,
-}
-
-impl TempDir {
-    fn new(tag: &str) -> Self {
-        static SEQ: AtomicU64 = AtomicU64::new(0);
-        let id = SEQ.fetch_add(1, Ordering::Relaxed);
-        let path =
-            std::env::temp_dir().join(format!("zach-agent-t023-{tag}-{}-{id}", std::process::id()));
-        fs::create_dir_all(&path).expect("创建临时目录失败");
-        Self { path }
-    }
-
-    fn config_dir(&self) -> PathBuf {
-        self.path.join("cfg")
-    }
-
-    fn db_path(&self) -> PathBuf {
-        self.path.join("data").join(DATABASE_FILENAME)
-    }
-
-    fn subdir(&self, name: &str) -> PathBuf {
-        let p = self.path.join(name);
-        fs::create_dir_all(&p).expect("创建测试子目录失败");
-        p
-    }
-}
-
-impl Drop for TempDir {
-    fn drop(&mut self) {
-        let _ = fs::remove_dir_all(&self.path);
-    }
-}
-
-fn no_proxy_client() -> reqwest::Client {
-    reqwest::Client::builder()
-        .no_proxy()
-        .build()
-        .expect("构造 reqwest::Client 失败")
+fn temp_dir(tag: &str) -> TempDir {
+    TempDir::created("t023", tag, Some("cfg"))
 }
 
 async fn read_http_request(socket: &mut TcpStream) -> Value {
@@ -467,7 +397,7 @@ impl Storage for GatedWorkspaceStorage {
 
 #[tokio::test]
 async fn unbound_session_has_no_builtin_tools_and_deleted_workspace_returns_invalid_workspace() {
-    let tmp = TempDir::new("unbound-and-deleted");
+    let tmp = temp_dir("unbound-and-deleted");
     let (base_url, recorded) = spawn_sse_server(vec![
         sse_tool_use_turn("call_ghost", "file_read", json!({ "path": "README.md" })),
         sse_text_turn("无法读取未注册工具"),
@@ -632,7 +562,7 @@ async fn unbound_session_has_no_builtin_tools_and_deleted_workspace_returns_inva
 
 #[tokio::test]
 async fn updating_workspace_slot_blocks_concurrent_send_delete_and_workspace_change() {
-    let tmp = TempDir::new("toctou-ws");
+    let tmp = temp_dir("toctou-ws");
     let ws1 = tmp.subdir("ws1");
     let ws2 = tmp.subdir("ws2");
     let entered = Arc::new(Notify::new());
@@ -723,7 +653,7 @@ async fn updating_workspace_slot_blocks_concurrent_send_delete_and_workspace_cha
 
 #[tokio::test]
 async fn concurrent_sessions_colliding_tool_use_id_stale_run_id_and_always_deny_race() {
-    let tmp = TempDir::new("concurrency");
+    let tmp = temp_dir("concurrency");
     let ws1 = tmp.subdir("s1_ws");
     let ws2 = tmp.subdir("s2_ws");
 
@@ -972,7 +902,7 @@ async fn concurrent_sessions_colliding_tool_use_id_stale_run_id_and_always_deny_
 
 #[tokio::test]
 async fn file_policy_always_scope_outside_high_risk_and_denied_patterns_enforced_end_to_end() {
-    let tmp = TempDir::new("file-policy");
+    let tmp = temp_dir("file-policy");
     let ws1 = tmp.subdir("ws1");
     let ws2 = tmp.subdir("ws2");
     let outside_file = tmp.path.join("outside.txt");
@@ -1230,7 +1160,7 @@ async fn file_policy_always_scope_outside_high_risk_and_denied_patterns_enforced
 
 #[tokio::test]
 async fn terminal_safe_prefix_recheck_cat_exact_match_high_risk_deny_and_explicit_ask_guard() {
-    let tmp = TempDir::new("terminal-policy");
+    let tmp = temp_dir("terminal-policy");
     let ws = tmp.subdir("ws");
     let outside = tmp.subdir("outside");
     fs::write(ws.join("README.md"), "hello").expect("写入 README 失败");
@@ -1651,7 +1581,7 @@ impl Tool for UndeclaredRuntimeTool {
 
 #[tokio::test]
 async fn workspace_bound_runtime_applies_extra_tool_metadata_and_session_always_end_to_end() {
-    let tmp = TempDir::new("extra-tool-metadata-e2e");
+    let tmp = temp_dir("extra-tool-metadata-e2e");
     let ws = tmp.subdir("ws");
     fs::write(ws.join("ok.txt"), "hello").expect("写入测试文件失败");
 

@@ -4,8 +4,7 @@
 //! 零外网请求、不读写宿主机真实钥匙串与用户配置目录。
 
 use std::collections::{HashMap, VecDeque};
-use std::path::PathBuf;
-use std::sync::atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering};
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
@@ -22,10 +21,10 @@ use tokio::net::{TcpListener, TcpStream};
 use tokio::sync::Notify;
 use zach_agent_lib::{
     AuthModeDto, CancelRunInput, ChatMessageRoleDto, ChatRuntime, ChatStreamEnvelope,
-    ChatStreamEvent, CustomConnectionDto, DATABASE_FILENAME, InMemoryStorage, IpcErrorCode,
-    KeychainCredentialStore, KeychainDriver, PlatformDto, ProtocolKindDto, ProviderPresetIdDto,
-    ProviderStoreConfig, RenameSessionInput, RunFinishedOutcomeDto, SaveProviderProfileInput,
-    SendMessageInput, SessionIdInput, ToolCallStatusDto, ToolResultContentDto, TraceStepStatusDto,
+    ChatStreamEvent, CustomConnectionDto, InMemoryStorage, IpcErrorCode, KeychainCredentialStore,
+    KeychainDriver, PlatformDto, ProtocolKindDto, ProviderPresetIdDto, ProviderStoreConfig,
+    RenameSessionInput, RunFinishedOutcomeDto, SaveProviderProfileInput, SendMessageInput,
+    SessionIdInput, ToolCallStatusDto, ToolResultContentDto, TraceStepStatusDto,
     profile_credential_key,
 };
 
@@ -60,98 +59,10 @@ fn anthropic_profile_input(
     }
 }
 
-#[derive(Default)]
-struct MemoryDriver {
-    entries: Mutex<HashMap<(String, String), String>>,
-    calls: AtomicUsize,
-}
+use super::common::{FaultDriver, MemoryDriver, TempDir, no_proxy_client};
 
-impl KeychainDriver for MemoryDriver {
-    fn get_password(&self, service: &str, user: &str) -> keyring::Result<String> {
-        self.calls.fetch_add(1, Ordering::SeqCst);
-        self.entries
-            .lock()
-            .expect("测试驱动锁中毒")
-            .get(&(service.to_owned(), user.to_owned()))
-            .cloned()
-            .ok_or(keyring::Error::NoEntry)
-    }
-
-    fn set_password(&self, service: &str, user: &str, password: &str) -> keyring::Result<()> {
-        self.calls.fetch_add(1, Ordering::SeqCst);
-        self.entries
-            .lock()
-            .expect("测试驱动锁中毒")
-            .insert((service.to_owned(), user.to_owned()), password.to_owned());
-        Ok(())
-    }
-
-    fn delete_credential(&self, service: &str, user: &str) -> keyring::Result<()> {
-        self.calls.fetch_add(1, Ordering::SeqCst);
-        self.entries
-            .lock()
-            .expect("测试驱动锁中毒")
-            .remove(&(service.to_owned(), user.to_owned()))
-            .map(|_| ())
-            .ok_or(keyring::Error::NoEntry)
-    }
-}
-
-struct FaultDriver;
-
-impl KeychainDriver for FaultDriver {
-    fn get_password(&self, _: &str, _: &str) -> keyring::Result<String> {
-        Err(keyring::Error::NoStorageAccess("locked keychain".into()))
-    }
-
-    fn set_password(&self, _: &str, _: &str, _: &str) -> keyring::Result<()> {
-        Err(keyring::Error::NoStorageAccess("locked keychain".into()))
-    }
-
-    fn delete_credential(&self, _: &str, _: &str) -> keyring::Result<()> {
-        Err(keyring::Error::NoStorageAccess("locked keychain".into()))
-    }
-}
-
-struct TempDir {
-    path: PathBuf,
-}
-
-impl TempDir {
-    fn new(tag: &str) -> Self {
-        static SEQ: AtomicU64 = AtomicU64::new(0);
-        let id = SEQ.fetch_add(1, Ordering::Relaxed);
-        let path = std::env::temp_dir().join(format!(
-            "zach-agent-bridge-{tag}-{}-{id}",
-            std::process::id()
-        ));
-        Self { path }
-    }
-
-    fn config_dir(&self) -> PathBuf {
-        self.path.join("nested")
-    }
-
-    fn providers_path(&self) -> PathBuf {
-        self.config_dir().join("providers.json")
-    }
-
-    fn db_path(&self) -> PathBuf {
-        self.path.join("data").join(DATABASE_FILENAME)
-    }
-}
-
-impl Drop for TempDir {
-    fn drop(&mut self) {
-        let _ = std::fs::remove_dir_all(&self.path);
-    }
-}
-
-fn no_proxy_client() -> reqwest::Client {
-    reqwest::Client::builder()
-        .no_proxy()
-        .build()
-        .expect("构造测试 reqwest::Client 失败")
+fn temp_dir(tag: &str) -> TempDir {
+    TempDir::uncreated("bridge", tag, Some("nested"))
 }
 
 fn make_runtime(tmp: &TempDir) -> (Arc<ChatRuntime>, Arc<MemoryDriver>) {
@@ -446,7 +357,7 @@ async fn wait_finish(captured: &CapturedStream) {
 
 #[tokio::test]
 async fn first_run_status_returns_platform_defaults_and_unconfigured_key() {
-    let tmp = TempDir::new("first-run");
+    let tmp = temp_dir("first-run");
     let (runtime, driver) = make_runtime(&tmp);
 
     let status = runtime.get_runtime_status().await;
@@ -487,7 +398,7 @@ async fn first_run_status_returns_platform_defaults_and_unconfigured_key() {
 
 #[tokio::test]
 async fn save_provider_profile_persists_atomically_without_secrets_and_supports_retain_and_clear() {
-    let tmp = TempDir::new("config-persist");
+    let tmp = temp_dir("config-persist");
     let (runtime, driver) = make_runtime(&tmp);
 
     let input = anthropic_profile_input(
@@ -624,7 +535,7 @@ async fn save_provider_profile_persists_atomically_without_secrets_and_supports_
 
 #[tokio::test]
 async fn save_provider_profile_rejects_invalid_inputs_without_side_effects() {
-    let tmp = TempDir::new("config-invalid");
+    let tmp = temp_dir("config-invalid");
     let (runtime, driver) = make_runtime(&tmp);
 
     // 先写入一组有效基线
@@ -763,7 +674,7 @@ async fn save_provider_profile_rejects_invalid_inputs_without_side_effects() {
 #[tokio::test]
 async fn send_message_streams_ordered_events_isolates_thinking_opaque_and_allows_immediate_continuation()
  {
-    let tmp = TempDir::new("multi-turn");
+    let tmp = temp_dir("multi-turn");
     let (runtime, _) = make_runtime(&tmp);
 
     let (base_url, recorded) = spawn_mock_server(vec![
@@ -1016,7 +927,7 @@ async fn send_message_streams_ordered_events_isolates_thinking_opaque_and_allows
 
 #[tokio::test]
 async fn send_message_synchronously_rejects_precheck_failures_and_reentry() {
-    let tmp = TempDir::new("sync-reject");
+    let tmp = temp_dir("sync-reject");
     let (runtime, _) = make_runtime(&tmp);
 
     // 1. 空消息被同步拒绝且无 Channel 事件、不建会话
@@ -1136,7 +1047,7 @@ async fn send_message_synchronously_rejects_precheck_failures_and_reentry() {
     .unwrap();
     let fault_creds = Arc::new(KeychainCredentialStore::with_driver(
         "zach-agent-fault",
-        Arc::new(FaultDriver),
+        Arc::new(FaultDriver::locked()),
     ));
     let fault_runtime = Arc::new(
         ChatRuntime::with_components(fault_cfg_dir, fault_creds, no_proxy_client()).unwrap(),
@@ -1272,7 +1183,7 @@ async fn send_message_synchronously_rejects_precheck_failures_and_reentry() {
 
 #[tokio::test]
 async fn cancel_run_is_idempotent_and_converges_to_single_cancelled_terminal() {
-    let tmp = TempDir::new("cancel-run");
+    let tmp = temp_dir("cancel-run");
     let (runtime, _) = make_runtime(&tmp);
 
     // 空白 sessionId 与空白 runId 必须同步报 INVALID_INPUT
@@ -1459,7 +1370,7 @@ async fn cancel_run_is_idempotent_and_converges_to_single_cancelled_terminal() {
 
 #[tokio::test]
 async fn provider_401_and_midstream_drop_emit_single_redacted_failed_terminal() {
-    let tmp = TempDir::new("provider-errors");
+    let tmp = temp_dir("provider-errors");
     let (runtime, _) = make_runtime(&tmp);
 
     let (base_url, _) = spawn_mock_server(vec![
@@ -1582,7 +1493,7 @@ async fn provider_401_and_midstream_drop_emit_single_redacted_failed_terminal() 
 
 #[tokio::test]
 async fn max_steps_exceeded_unlocks_before_single_terminal_event() {
-    let tmp = TempDir::new("max-steps");
+    let tmp = temp_dir("max-steps");
     let driver = Arc::new(MemoryDriver::default());
     let creds = Arc::new(KeychainCredentialStore::with_driver(
         "zach-agent-max-steps",
@@ -1723,7 +1634,7 @@ impl Storage for PanickingLoadStorage {
 #[tokio::test]
 async fn background_panic_and_abort_unlock_before_single_fallback_failed_terminal() {
     // 场景 A：后台任务 panic
-    let tmp_panic = TempDir::new("panic-guard");
+    let tmp_panic = temp_dir("panic-guard");
     let driver_p = Arc::new(MemoryDriver::default());
     let creds_p = Arc::new(KeychainCredentialStore::with_driver(
         "zach-agent-panic",
@@ -1803,7 +1714,7 @@ async fn background_panic_and_abort_unlock_before_single_fallback_failed_termina
     wait_finish(&cap_recover).await;
 
     // 场景 B：后台任务 abort
-    let tmp_abort = TempDir::new("abort-guard");
+    let tmp_abort = temp_dir("abort-guard");
     let (runtime_a, _) = make_runtime(&tmp_abort);
     let entered = Arc::new(Notify::new());
     let release = Arc::new(Notify::new());
@@ -1890,7 +1801,7 @@ async fn background_panic_and_abort_unlock_before_single_fallback_failed_termina
 
 #[tokio::test]
 async fn corrupt_providers_json_falls_back_to_defaults_and_subsequent_save_recovers() {
-    let tmp = TempDir::new("corrupt-config");
+    let tmp = temp_dir("corrupt-config");
     let providers_path = tmp.providers_path();
     std::fs::create_dir_all(providers_path.parent().unwrap()).unwrap();
 
@@ -1978,7 +1889,7 @@ fn make_sqlite_runtime(tmp: &TempDir) -> (Arc<ChatRuntime>, Arc<MemoryDriver>) {
 
 #[tokio::test]
 async fn sqlite_persistence_recovers_after_restart_and_enforces_rename_and_delete_rules() {
-    let tmp = TempDir::new("sqlite-restart");
+    let tmp = temp_dir("sqlite-restart");
     assert!(!tmp.db_path().parent().unwrap().exists());
 
     let (base_url, recorded) = spawn_mock_server(vec![
@@ -2296,7 +2207,7 @@ impl CredentialStore for GatedCredentialStore {
 #[tokio::test]
 async fn toctou_delete_and_send_message_race_is_mutually_exclusive_and_never_leaks_slots() {
     // 场景 A：活跃运行期间拒绝 delete_session（RUN_ALREADY_ACTIVE），运行结束后放行。
-    let tmp_a = TempDir::new("toctou-running");
+    let tmp_a = temp_dir("toctou-running");
     let entered_sse = Arc::new(Notify::new());
     let release_sse = Arc::new(Notify::new());
     let (base_url_a, _) = spawn_mock_server(vec![MockResponse::GatedSse {
@@ -2370,7 +2281,7 @@ async fn toctou_delete_and_send_message_race_is_mutually_exclusive_and_never_lea
     );
 
     // 场景 B：delete_session 持 Deleting 槽位期间，并发 send_message 与重复 delete_session 均报 RUN_ALREADY_ACTIVE。
-    let tmp_b = TempDir::new("toctou-deleting");
+    let tmp_b = temp_dir("toctou-deleting");
     let del_entered = Arc::new(Notify::new());
     let del_release = Arc::new(Notify::new());
     let gated_storage = Arc::new(GatedDeleteStorage {
@@ -2460,7 +2371,7 @@ async fn toctou_delete_and_send_message_race_is_mutually_exclusive_and_never_lea
 
     // 场景 C：预检 get_session 通过后、try_acquire 前被并发 delete_session 删掉，
     // 拿锁后的二次 get_session 必须立即释放 Running 槽位并返回 INVALID_INPUT。
-    let tmp_c = TempDir::new("toctou-window");
+    let tmp_c = temp_dir("toctou-window");
     let cred_entered = Arc::new(Notify::new());
     let cred_release = Arc::new(Notify::new());
     let gated_creds = Arc::new(GatedCredentialStore {
@@ -2733,7 +2644,7 @@ fn assert_no_tool_secrets(raw: &str) {
 
 #[tokio::test]
 async fn mock_tool_run_streams_redacted_tool_events_and_projects_persisted_steps() {
-    let tmp = TempDir::new("trace-full-chain");
+    let tmp = temp_dir("trace-full-chain");
     let runtime = make_sqlite_runtime_with_tool(
         &tmp,
         ScriptedTool {
@@ -2875,7 +2786,7 @@ async fn mock_tool_run_streams_redacted_tool_events_and_projects_persisted_steps
 
 #[tokio::test]
 async fn mock_tool_run_projects_per_step_intermediate_and_final_text_from_sqlite() {
-    let tmp = TempDir::new("trace-step-text");
+    let tmp = temp_dir("trace-step-text");
     let runtime = make_sqlite_runtime_with_tool(
         &tmp,
         ScriptedTool {
@@ -2971,7 +2882,7 @@ async fn mock_tool_run_projects_per_step_intermediate_and_final_text_from_sqlite
 #[tokio::test]
 async fn tool_cancel_and_tool_failure_close_steps_without_extra_step_finished() {
     // 场景 A：工具执行中取消 -> 不补发 step_finished，Trace 为 Cancelled，详情步骤标记取消。
-    let tmp = TempDir::new("trace-cancel");
+    let tmp = temp_dir("trace-cancel");
     let entered = Arc::new(Notify::new());
     let runtime = make_sqlite_runtime_with_tool(
         &tmp,
@@ -3052,7 +2963,7 @@ async fn tool_cancel_and_tool_failure_close_steps_without_extra_step_finished() 
     assert_no_tool_secrets(&serde_json::to_string(&detail).unwrap());
 
     // 场景 B：工具宿主错误 -> run_finished(failed)，Trace 为 Failed 且 error 已脱敏。
-    let tmp_b = TempDir::new("trace-tool-error");
+    let tmp_b = temp_dir("trace-tool-error");
     let runtime_b = make_sqlite_runtime_with_tool(
         &tmp_b,
         ScriptedTool {
@@ -3128,7 +3039,7 @@ async fn streaming_tool_emits_redacted_line_deltas_with_contiguous_seq_and_handl
     use zach_agent_lib::ToolOutputChannelDto;
 
     // 场景 A：完整执行路径——跨分片密钥与裸 PEM 脱敏、双通道保序、残行不补发、seq 连续、落盘 Trace 亦脱敏裸 PEM。
-    let tmp = TempDir::new("stream-delta-ok");
+    let tmp = temp_dir("stream-delta-ok");
     let final_output = ToolOutput {
         content: vec![ToolResultContent::Text(
             concat!(
@@ -3273,7 +3184,7 @@ async fn streaming_tool_emits_redacted_line_deltas_with_contiguous_seq_and_handl
     assert!(!trace_raw.contains("MIIE_BRIDGE_PEM_BODY_SECRET"));
 
     // 场景 B：取消路径——无 tool_call_finished，增量位于 tool_call_started 与 run_finished(cancelled) 之间且残行清空。
-    let tmp_c = TempDir::new("stream-delta-cancel");
+    let tmp_c = temp_dir("stream-delta-cancel");
     let entered = Arc::new(Notify::new());
     let runtime_c = make_sqlite_runtime_with_tool(
         &tmp_c,
@@ -3369,7 +3280,7 @@ async fn streaming_tool_emits_redacted_line_deltas_with_contiguous_seq_and_handl
 
 #[tokio::test]
 async fn live_model_progress_emits_start_input_tokens_and_first_token_before_deltas_and_tool_use() {
-    let tmp = TempDir::new("live-model-progress");
+    let tmp = temp_dir("live-model-progress");
     let runtime = make_sqlite_runtime_with_tool(
         &tmp,
         ScriptedTool {
@@ -3569,7 +3480,7 @@ async fn live_model_progress_hook_excludes_context_prepare_duration_matching_mod
         }
     }
 
-    let tmp = TempDir::new("live-progress-hook-prepare");
+    let tmp = temp_dir("live-progress-hook-prepare");
     let driver = Arc::new(MemoryDriver::default());
     let creds = Arc::new(KeychainCredentialStore::with_driver(
         "zach-agent-bridge-test",

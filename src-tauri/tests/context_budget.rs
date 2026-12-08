@@ -2,9 +2,7 @@
 //! 注入 `TurnRequest.max_context_tokens`、三协议适配器真实 HTTP 编码往返合法性，以及
 //! 裁剪后发往模型请求已缩减而 `SqliteStorage` 与 `get_session_detail` 完整保留全量历史与 `ReasoningOpaque`。
 
-use std::collections::{HashMap, HashSet, VecDeque};
-use std::path::PathBuf;
-use std::sync::atomic::{AtomicU64, Ordering};
+use std::collections::{HashSet, VecDeque};
 use std::sync::{Arc, Mutex};
 
 use agent_core::{
@@ -25,79 +23,15 @@ use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::net::{TcpListener, TcpStream};
 use zach_agent_lib::{
     AuthModeDto, ChatRuntime, ChatStreamEnvelope, ChatStreamEvent, CustomConnectionDto,
-    DATABASE_FILENAME, KeychainCredentialStore, KeychainDriver, ProtocolKindDto,
-    ProviderPresetIdDto, ReasoningEffortDto, RunFinishedOutcomeDto, SaveProviderProfileInput,
-    SendMessageInput, SessionIdInput, SetModelReasoningEffortInput,
+    KeychainCredentialStore, ProtocolKindDto, ProviderPresetIdDto, ReasoningEffortDto,
+    RunFinishedOutcomeDto, SaveProviderProfileInput, SendMessageInput, SessionIdInput,
+    SetModelReasoningEffortInput,
 };
 
-#[derive(Default)]
-struct MemoryDriver {
-    entries: Mutex<HashMap<(String, String), String>>,
-}
+use super::common::{MemoryDriver, TempDir, no_proxy_client};
 
-impl KeychainDriver for MemoryDriver {
-    fn get_password(&self, service: &str, user: &str) -> keyring::Result<String> {
-        self.entries
-            .lock()
-            .expect("测试驱动锁中毒")
-            .get(&(service.to_owned(), user.to_owned()))
-            .cloned()
-            .ok_or(keyring::Error::NoEntry)
-    }
-
-    fn set_password(&self, service: &str, user: &str, password: &str) -> keyring::Result<()> {
-        self.entries
-            .lock()
-            .expect("测试驱动锁中毒")
-            .insert((service.to_owned(), user.to_owned()), password.to_owned());
-        Ok(())
-    }
-
-    fn delete_credential(&self, service: &str, user: &str) -> keyring::Result<()> {
-        self.entries
-            .lock()
-            .expect("测试驱动锁中毒")
-            .remove(&(service.to_owned(), user.to_owned()))
-            .map(|_| ())
-            .ok_or(keyring::Error::NoEntry)
-    }
-}
-
-struct TempDir {
-    path: PathBuf,
-}
-
-impl TempDir {
-    fn new(tag: &str) -> Self {
-        static SEQ: AtomicU64 = AtomicU64::new(0);
-        let id = SEQ.fetch_add(1, Ordering::Relaxed);
-        let path = std::env::temp_dir().join(format!(
-            "zach-agent-ctx-budget-{tag}-{}-{id}",
-            std::process::id()
-        ));
-        Self { path }
-    }
-
-    fn config_dir(&self) -> PathBuf {
-        self.path.join("config")
-    }
-
-    fn db_path(&self) -> PathBuf {
-        self.path.join("data").join(DATABASE_FILENAME)
-    }
-}
-
-impl Drop for TempDir {
-    fn drop(&mut self) {
-        let _ = std::fs::remove_dir_all(&self.path);
-    }
-}
-
-fn no_proxy_client() -> reqwest::Client {
-    reqwest::Client::builder()
-        .no_proxy()
-        .build()
-        .expect("构造测试 reqwest::Client 失败")
+fn temp_dir(tag: &str) -> TempDir {
+    TempDir::uncreated("ctx-budget", tag, Some("config"))
 }
 
 #[derive(Debug, Clone)]
@@ -282,7 +216,7 @@ async fn drain_stream_to_end(mut stream: agent_core::ModelStream) {
 
 #[tokio::test]
 async fn chat_runtime_resolves_and_injects_model_window_across_three_protocols() {
-    let tmp = TempDir::new("window-inject");
+    let tmp = temp_dir("window-inject");
     let (base_url, _recorded) = spawn_sse_mock_server(vec![
         anthropic_text_sse("a-ok"),
         openai_chat_text_sse("gpt-4", "c-ok"),
@@ -399,7 +333,7 @@ async fn chat_runtime_resolves_and_injects_model_window_across_three_protocols()
 
 #[tokio::test]
 async fn anthropic_max_tokens_aligns_context_input_and_wire_body_across_effort_and_override() {
-    let tmp = TempDir::new("anthropic-max-tokens-invariant");
+    let tmp = temp_dir("anthropic-max-tokens-invariant");
     let (base_url, recorded) = spawn_sse_mock_server(vec![
         anthropic_text_sse("high-ok"),
         anthropic_text_sse("xhigh-ok"),
@@ -869,7 +803,7 @@ async fn pruned_parallel_tool_history_encodes_cleanly_across_all_three_providers
 
 #[tokio::test]
 async fn chat_runtime_with_sqlite_trims_outbound_request_but_retains_full_history_and_opaque() {
-    let tmp = TempDir::new("sqlite-retain");
+    let tmp = temp_dir("sqlite-retain");
     let (base_url, recorded) =
         spawn_sse_mock_server(vec![openai_chat_text_sse("gpt-4", "最新一轮回答")]).await;
 

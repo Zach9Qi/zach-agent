@@ -84,11 +84,13 @@ class ClassifyPathsTest(unittest.TestCase):
                 path,
             )
 
-    def test_root_cargo_toml_enables_both_rust_and_harness(self):
-        self.assertEqual(
-            ci_scope.classify_paths(["Cargo.toml"]),
-            {"frontend": False, "e2e": False, "rust": True, "harness": True},
-        )
+    def test_root_cargo_toml_and_clippy_toml_enable_both_rust_and_harness(self):
+        for path in ("Cargo.toml", "clippy.toml"):
+            self.assertEqual(
+                ci_scope.classify_paths([path]),
+                {"frontend": False, "e2e": False, "rust": True, "harness": True},
+                path,
+            )
 
     def test_tauri_conf_and_shared_fixtures_enable_frontend_e2e_and_rust(self):
         for path in ("src-tauri/tauri.conf.json", "src/test/fixtures/session-ipc-golden.json"):

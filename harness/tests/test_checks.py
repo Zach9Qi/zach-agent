@@ -159,6 +159,204 @@ class DocsTest(IsolatedGitTestCase):
         self.assertEqual(warns_small, [])
 
 
+class ArchTest(IsolatedGitTestCase):
+    def test_rust_prod_lines_masks_cfg_test_items_without_dropping_following_prod_code(self):
+        # 前置单项 #[cfg(test)] 不得截断后续生产代码（H-041 原假阴性根因）
+        src_mod_decl = "#[cfg(test)]\nmod tests;\n" + "fn prod() {}\n" * 651
+        self.assertEqual(checks.rust_prod_lines(src_mod_decl), 651)
+
+        src_use_decl = "#[cfg(test)]\nuse std::sync::Weak;\nfn a() {}\nfn b() {}\n"
+        self.assertEqual(checks.rust_prod_lines(src_use_decl), 2)
+
+        # 内联 #[cfg(test)] mod tests { ... } 含注释、原始串、转义串、字符字面量、数组分号均正确屏蔽
+        src_inline = (
+            "pub fn keep() {\n"
+            "    let s = \"#[cfg(test)] mod fake;\";\n"
+            "    let c = '\\'';\n"
+            "    let q = '\"';\n"
+            "    let f = \"a\fb\u2028c\";\n"
+            "    let _ = (s, c, q, f);\n"
+            "}\n"
+            "/* #[cfg(test)] /* nested */ */\n"
+            "#[cfg(test)]\n"
+            "#[allow(dead_code)]\n"
+            "mod tests {\n"
+            "    fn helper() -> [u8; 4] {\n"
+            "        let raw = r#\" } not closing \"#;\n"
+            "        let esc = \"\\\"}\";\n"
+            "        let _ = (raw, esc);\n"
+            "        [0; 4]\n"
+            "    }\n"
+            "}\n"
+            "pub fn tail_prod() {}\n"
+        )
+        self.assertEqual(checks.rust_prod_lines(src_inline.replace("\n", "\r\n")), 9)
+
+        # 文件级 #![cfg(test)] 整个文件不计生产行数；但模块内的 #![cfg(test)] 不得清空外层生产代码
+        self.assertEqual(checks.rust_prod_lines("#![cfg(test)]\nfn only_test() {}\n"), 0)
+        inner_inner_attr = "fn prod() {}\n" * 651 + "mod inner {\n    #![cfg(test)]\n    fn t() {}\n}\n"
+        self.assertGreaterEqual(checks.rust_prod_lines(inner_inner_attr), 651)
+
+        # 函数参数、结构体字段与枚举变体上的 #[cfg(test)] 不得括号下溢或跨出外层界符吞掉后续生产代码
+        param_with_comma = (
+            "pub fn run(\n    a: i32,\n    #[cfg(test)] hook: Option<fn()>,\n) {\n"
+            + "    let _x = 1;\n" * 651
+            + "}\n"
+        )
+        self.assertGreaterEqual(checks.rust_prod_lines(param_with_comma), 651)
+
+        param_without_comma = (
+            "pub fn run(a: i32, #[cfg(test)] hook: Option<fn()>) {\n"
+            + "    let _x = 1;\n" * 651
+            + "}\n"
+        )
+        self.assertGreaterEqual(checks.rust_prod_lines(param_without_comma), 651)
+
+        struct_field_last = (
+            "pub struct S {\n    pub a: i32,\n    #[cfg(test)]\n    pub flag: bool\n}\n"
+            + "pub fn big() {\n"
+            + "    let _x = 1;\n" * 651
+            + "}\n"
+        )
+        self.assertGreaterEqual(checks.rust_prod_lines(struct_field_last), 651)
+
+        struct_field_mid = (
+            "pub struct Big {\n    #[cfg(test)]\n    pub map: std::collections::HashMap<String, Vec<i32>>,\n"
+            + "    pub f: i32,\n" * 651
+            + "}\n"
+        )
+        self.assertGreaterEqual(checks.rust_prod_lines(struct_field_mid), 651)
+
+        enum_variant = (
+            "pub enum E {\n    #[cfg(test)]\n    Mock { x: i32 },\n"
+            + "    Real,\n" * 651
+            + "}\n"
+        )
+        self.assertGreaterEqual(checks.rust_prod_lines(enum_variant), 651)
+
+    def test_check_arch_enforces_limit_and_baseline_ratchet(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            repo = Path(tmp)
+            for args in (("init", "-b", "main"), ("config", "user.name", "T"), ("config", "user.email", "t@e.com")):
+                subprocess.run(["git", *args], cwd=repo, check=True, capture_output=True)
+            (repo / "crates" / "demo" / "src" / "prune").mkdir(parents=True)
+            (repo / "crates" / "demo" / "tests").mkdir(parents=True)
+            (repo / "src" / "test").mkdir(parents=True)
+            (repo / "harness").mkdir(parents=True)
+
+            # 正常生产文件与应被排除的测试文件（800 行测试不报错）
+            (repo / "crates" / "demo" / "src" / "ok.rs").write_text("fn ok() {}\n" * 10, encoding="utf-8")
+            (repo / "crates" / "demo" / "src" / "prune" / "tests.rs").write_text("fn t() {}\n" * 800, encoding="utf-8")
+            (repo / "crates" / "demo" / "tests" / "layering.rs").write_text("fn t() {}\n" * 800, encoding="utf-8")
+            (repo / "src" / "ok.tsx").write_text("export const x = 1;\n" * 10, encoding="utf-8")
+            (repo / "src" / "ok.test.tsx").write_text("const t = 1;\n" * 800, encoding="utf-8")
+            (repo / "src" / "test" / "helper.ts").write_text("export const h = 1;\n" * 800, encoding="utf-8")
+
+            # 存量棘轮文件（恰好等于基线 700 行）
+            legacy = repo / "crates" / "demo" / "src" / "legacy.rs"
+            legacy.write_text("fn l() {}\n" * 700, encoding="utf-8")
+            baseline_file = repo / "harness" / "arch-baseline.json"
+            baseline_file.write_text(
+                json.dumps({"max_prod_lines": {"crates/demo/src/legacy.rs": 700}}),
+                encoding="utf-8",
+            )
+
+            with mock.patch.object(core, "ROOT", repo):
+                self.assertEqual(checks.check_arch(POLICY), ([], []))
+
+                # 新文件超 650 行（含前置 #[cfg(test)] mod tests;）必须报错
+                big_rs = repo / "crates" / "demo" / "src" / "big.rs"
+                big_rs.write_text("#[cfg(test)]\nmod tests;\n" + "fn x() {}\n" * 651, encoding="utf-8")
+                big_ts = repo / "src" / "big.tsx"
+                big_ts.write_text("export const n = 1;\n" * 651, encoding="utf-8")
+                errs, _ = checks.check_arch(POLICY)
+                self.assertTrue(any("crates/demo/src/big.rs" in e for e in errs), errs)
+                self.assertTrue(any("src/big.tsx" in e for e in errs), errs)
+                big_rs.unlink()
+                big_ts.unlink()
+
+                # 棘轮反弹（701 > 700）必须报错
+                legacy.write_text("fn l() {}\n" * 701, encoding="utf-8")
+                errs_rebound, _ = checks.check_arch(POLICY)
+                self.assertTrue(any("legacy.rs" in e and "701" in e for e in errs_rebound), errs_rebound)
+
+                # 棘轮下降到 680（> 650 但 < 700）通过并提示收紧基线
+                legacy.write_text("fn l() {}\n" * 680, encoding="utf-8")
+                errs_shrink, warns_shrink = checks.check_arch(POLICY)
+                self.assertEqual(errs_shrink, [])
+                self.assertTrue(any("legacy.rs" in w and "收紧" in w for w in warns_shrink), warns_shrink)
+
+                # 降到 <= 650 时通过并提示移除基线条目
+                legacy.write_text("fn l() {}\n" * 600, encoding="utf-8")
+                errs_done, warns_done = checks.check_arch(POLICY)
+                self.assertEqual(errs_done, [])
+                self.assertTrue(any("legacy.rs" in w and "移除" in w for w in warns_done), warns_done)
+
+                # 失效基线（指向不存在文件）与冗余基线（上限 <= 650）均报错
+                baseline_file.write_text(
+                    json.dumps({
+                        "max_prod_lines": {
+                            "crates/demo/src/missing.rs": 700,
+                            "crates/demo/src/ok.rs": 650,
+                        }
+                    }),
+                    encoding="utf-8",
+                )
+                errs_bad, _ = checks.check_arch(POLICY)
+                self.assertTrue(any("missing.rs" in e for e in errs_bad), errs_bad)
+                self.assertTrue(any("ok.rs" in e for e in errs_bad), errs_bad)
+
+                # allow_too_many_lines 棘轮：禁止未登记文件新增 allow、禁止文件级 #![allow]、允许注释与 #[cfg(test)] 内出现
+                baseline_file.write_text(
+                    json.dumps({
+                        "max_prod_lines": {},
+                        "allow_too_many_lines": {"crates/demo/src/legacy.rs": 1},
+                    }),
+                    encoding="utf-8",
+                )
+                legacy.write_text(
+                    "#[allow(clippy::too_many_lines)]\nfn old() {}\n"
+                    "// #[allow(clippy::too_many_lines)]\n"
+                    "#[cfg(test)]\nmod tests { #[allow(clippy::too_many_lines)] fn t() {} }\n",
+                    encoding="utf-8",
+                )
+                self.assertEqual(checks.check_arch(POLICY), ([], []))
+
+                # 未登记文件新增 #[allow(clippy::too_many_lines)] 或 #[cfg_attr(..., allow(clippy::pedantic))] 必须报错
+                ok_rs = repo / "crates" / "demo" / "src" / "ok.rs"
+                ok_rs.write_text("#[allow(clippy::too_many_lines)]\nfn sneak() {}\n", encoding="utf-8")
+                errs_allow, _ = checks.check_arch(POLICY)
+                self.assertTrue(any("ok.rs" in e and "too_many_lines" in e for e in errs_allow), errs_allow)
+
+                ok_rs.write_text("#[cfg_attr(not(test), allow(clippy::pedantic))]\nfn sneak() {}\n", encoding="utf-8")
+                errs_ped, _ = checks.check_arch(POLICY)
+                self.assertTrue(any("ok.rs" in e and "too_many_lines" in e for e in errs_ped), errs_ped)
+
+                # 文件级 #![allow(clippy::too_many_lines)] 即使在基线中也一律禁止
+                ok_rs.write_text("fn ok() {}\n", encoding="utf-8")
+                legacy.write_text("#![allow(clippy::too_many_lines)]\nfn old() {}\n", encoding="utf-8")
+                errs_inner, _ = checks.check_arch(POLICY)
+                self.assertTrue(any("legacy.rs" in e and "#![allow" in e for e in errs_inner), errs_inner)
+
+                # 存量清零后通过并提醒移除基线
+                legacy.write_text("fn refactored() {}\n", encoding="utf-8")
+                errs_clear, warns_clear = checks.check_arch(POLICY)
+                self.assertEqual(errs_clear, [])
+                self.assertTrue(any("legacy.rs" in w and "移除" in w for w in warns_clear), warns_clear)
+
+    def test_repo_arch_and_clippy_too_many_lines_config_pass(self):
+        clippy_cfg = read("clippy.toml")
+        self.assertIn("too-many-lines-threshold = 150", clippy_cfg)
+        errors, warns = checks.check_arch(POLICY)
+        self.assertEqual(errors, [], errors)
+        self.assertEqual(warns, [], warns)
+        buf = io.StringIO()
+        with contextlib.redirect_stdout(buf):
+            rc = hx.main(["check", "arch"])
+        self.assertEqual(rc, 0, buf.getvalue())
+        self.assertIn("check arch：通过", buf.getvalue())
+
+
 class AgentsTest(unittest.TestCase):
     def test_generated_agents_in_sync(self):
         expected = hx.render_agents()
@@ -305,14 +503,14 @@ class GateTest(IsolatedGitTestCase):
         rc, calls, checked, out = self._run_gate(["gate", "--staged", "--fast"], branch, ["src/App.tsx"])
         self.assertEqual(rc, 0, out)
         self.assertEqual(sorted(c[0][1:] for c in calls), [["run", "lint"], ["run", "typecheck"]])
-        self.assertEqual(checked, ["slop", "tests", "docs"])
+        self.assertEqual(checked, ["slop", "tests", "docs", "arch"])
 
         rc, calls, _, out = self._run_gate(["gate", "--staged", "--fast"], branch, ["crates/agent-core/src/lib.rs"])
         self.assertEqual([c[0][1:] for c in calls], [["fmt", "--all", "--", "--check"]])
 
         rc, calls, checked, out = self._run_gate(["gate", "--staged", "--fast"], {}, ["docs/a.md", "harness/policy.json"])
         self.assertEqual(calls, [], "只改文档与 harness 时 pre-commit 不跑前端、Rust 与 harness 自测")
-        self.assertEqual(checked, ["slop", "tests", "docs"])
+        self.assertEqual(checked, ["slop", "tests", "docs", "arch"])
         self.assertIn("暂存区变更域：harness", out)
 
         # 空暂存区保守回退全量静态检查（不含单测、clippy 与 harness 自测）；静态检查并发执行
@@ -322,14 +520,14 @@ class GateTest(IsolatedGitTestCase):
         rs_cmds = [c[0][1:] for c in calls if Path(c[0][0]).stem.lower() == "cargo"]
         self.assertEqual(fe_cmds, [["run", "lint"], ["run", "typecheck"]])
         self.assertEqual(rs_cmds, [["fmt", "--all", "--", "--check"]])
-        self.assertEqual(checked, ["slop", "tests", "docs"])
+        self.assertEqual(checked, ["slop", "tests", "docs", "arch"])
 
     def test_e2e_only_branch_runs_lint_and_typecheck_without_vitest(self):
         e2e_only = {"e2e/smoke.spec.ts": {"status": "M", "added": [], "removed": []}}
         rc, calls, checked, out = self._run_gate(["gate"], e2e_only, [])
         self.assertEqual(rc, 0, out)
         self.assertEqual(sorted(c[0][1:] for c in calls), [["run", "lint"], ["run", "typecheck"]])
-        self.assertEqual(checked, ["slop", "tests", "docs", "pr-size"])
+        self.assertEqual(checked, ["slop", "tests", "docs", "arch", "pr-size"])
         self.assertIn("e2e", out)
 
     def test_hx_gate_runs_fast_static_checks_in_parallel_and_heavy_suites_serially(self):
@@ -350,10 +548,11 @@ class GateTest(IsolatedGitTestCase):
                     fast_seen.add(key)
                 barrier.wait()  # 3 项静态检查必须并行进入
             else:
+                heavy_key = " ".join(cmd[1:4]) if cmd[1] == "clippy" else key
                 with lock:
                     heavy_active += 1
                     heavy_max_concurrency = max(heavy_max_concurrency, heavy_active)
-                    heavy_order.append(key)
+                    heavy_order.append(heavy_key)
                 try:
                     return subprocess.CompletedProcess(cmd, 0, "", "")
                 finally:
@@ -375,7 +574,10 @@ class GateTest(IsolatedGitTestCase):
         self.assertEqual(rc, 0, buf.getvalue())
         self.assertEqual(fast_seen, {"run lint", "run typecheck", "fmt --all"})
         self.assertEqual(heavy_max_concurrency, 1)
-        self.assertEqual(heavy_order, ["run test", "clippy --workspace", "test --workspace"])
+        self.assertEqual(
+            heavy_order,
+            ["run test", "clippy --workspace --all-targets", "clippy --workspace --lib", "test --workspace"],
+        )
 
     def test_staged_fast_returns_nonzero_when_lint_fails(self):
         def fail_lint(cmd, **kwargs):
@@ -532,7 +734,7 @@ class GateTest(IsolatedGitTestCase):
         self.assertFalse(any(c[0] in ("bun", "cargo") for c in calls), calls)
         m_sync.assert_called_once_with(True)
         checked = [call.args[0].what for call in m_chk.call_args_list]
-        self.assertEqual(checked, ["slop", "tests", "docs", "pr-size"])
+        self.assertEqual(checked, ["slop", "tests", "docs", "arch", "pr-size"])
 
     def test_hx_gate_dispatches_frontend_rust_cargo_env_base_and_failure_exit(self):
         recorded: list[tuple[list[str], dict | None]] = []
@@ -563,11 +765,11 @@ class GateTest(IsolatedGitTestCase):
             self.assertIsNone(hx.os.environ.get("HX_BASE"))
 
         self.assertEqual(rc, 0, buf.getvalue())
-        self.assertEqual(seen_hx_bases, ["HEAD~1", "HEAD~1", "HEAD~1", "HEAD~1"])
+        self.assertEqual(seen_hx_bases, ["HEAD~1", "HEAD~1", "HEAD~1", "HEAD~1", "HEAD~1"])
         fe_cmds = [c for c, _ in recorded if Path(c[0]).stem.lower() == "bun"]
         rs_entries = [(c, e) for c, e in recorded if Path(c[0]).stem.lower() == "cargo"]
         self.assertEqual(sorted(c[1:] for c in fe_cmds), [["run", "lint"], ["run", "test"], ["run", "typecheck"]])
-        self.assertEqual(len(rs_entries), 3)
+        self.assertEqual(len(rs_entries), 4)
         for _, env in rs_entries:
             self.assertEqual(env, alt_env)
 

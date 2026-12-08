@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """hx：仓库自带的小工具集，给 git 钩子、CI 和代理用。不维护仓库内状态文件。
 
-  hx check slop|tests|docs|pr-size  机械检查（pre-commit / CI 调用）
+  hx check slop|tests|docs|arch|pr-size  机械检查（pre-commit / CI 调用）
   hx check commit-msg --file F      检查单条提交信息（commit-msg 钩子调用）
   hx check commits [--range R]      检查分支上的全部提交信息（CI 调用）
   hx gate [--base REF]              唯一的本地门禁：按变更域跑检查（代理手跑，静态检查并行、重型套件串行）
@@ -110,6 +110,10 @@ def cmd_check(args) -> int:
         errors, warns = checks.check_tests(policy)
         for w in warns:
             print(f"提醒：{w}")
+    elif args.what == "arch":
+        errors, warns = checks.check_arch(policy)
+        for w in warns:
+            print(f"提醒：{w}")
     elif args.what == "pr-size":
         warns = checks.check_pr_size(policy)
         for w in warns:
@@ -200,6 +204,7 @@ _FRONTEND_STEPS = (
 _RUST_STEPS = (
     ("rs-fmt", ["cargo", "fmt", "--all", "--", "--check"], True),
     ("rs-clippy", ["cargo", "clippy", "--workspace", "--all-targets", "--", "-D", "warnings"], False),
+    ("rs-clippy-prod", ["cargo", "clippy", "--workspace", "--lib", "--bins", "--", "-D", "clippy::too_many_lines"], False),
     ("rs-test", ["cargo", "test", "--workspace"], False),
 )
 
@@ -259,7 +264,7 @@ def cmd_gate(args) -> int:
     if args.base:
         os.environ["HX_BASE"] = args.base
     try:
-        for what in ("slop", "tests", "docs") if args.fast else ("slop", "tests", "docs", "pr-size"):
+        for what in ("slop", "tests", "docs", "arch") if args.fast else ("slop", "tests", "docs", "arch", "pr-size"):
             if cmd_check(argparse.Namespace(what=what, all=False, file=None, range=None)) != 0:
                 failed.append(what)
     finally:
@@ -290,7 +295,7 @@ def main(argv: list[str] | None = None) -> int:
     p = argparse.ArgumentParser(prog="hx", description="zach-agent 仓库工具")
     sub = p.add_subparsers(dest="cmd", required=True)
     c = sub.add_parser("check")
-    c.add_argument("what", choices=["docs", "slop", "tests", "pr-size", "commit-msg", "commits"])
+    c.add_argument("what", choices=["docs", "slop", "tests", "arch", "pr-size", "commit-msg", "commits"])
     c.add_argument("--all", action="store_true")
     c.add_argument("--file")
     c.add_argument("--range")
