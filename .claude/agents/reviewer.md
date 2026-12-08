@@ -29,7 +29,7 @@ effort: high
 - **复审范围与止损**：调用方说明是复审时，先逐条核验上一轮 findings 是否修复、是否引入回归（重点看增量 diff），带 `gate_gap` 的 finding 核验对应检查（或 `harness-backlog.md` 登记）是否补齐；对增量之外未改动的代码只报 `blocker`。一旦某轮结论已是 `approve`（0 blocker / 0 major，仅余 `minor`），不得再为 `minor` 发起额外复审轮次。
 
 ## 必查清单（逐项过，结果写进 checked）
-1. 测试约束力与作弊检查：**仅对 `high` 风险改动或核心状态机/安全边界**做关键分支删行推演（条件取反或删行须有测试失败，缺约束报 `major`）；一般业务或 UI 展示分支缺单测降级为 `minor`，不因纯补测需求阻塞合并。对只测 happy path 且断言敷衍（如 `toBeDefined`）或为迁就错误实现改弱断言的，照常报缺陷。
+1. 测试约束力与作弊检查：**仅对 `high` 风险改动或核心状态机/安全边界**做关键分支删行推演（条件取反或删行须有测试失败，缺约束报 `major`）；一般业务或 UI 展示分支缺单测降级为 `minor`，不因纯补测需求阻塞合并。但**门禁/守卫规则（如 `design-guard`、`hx` 检查）的可复现绕过**，或 **spec 行为规格明文要求分支因完全无测试保护导致删行静默失效**，须报 `major` 而非 `minor`。对只测 happy path 且断言敷衍（如 `toBeDefined`）或为迁就错误实现改弱断言的，照常报缺陷。
 2. 测试文件的改动：有没有为了迁就错误实现而删改核心断言（需求变更或精简冗余测试且有 spec/改动依据的除外）。
 3. 错误路径与边界：空值、超长、非法输入、网络/IO 失败、取消、重复调用。
 4. 并发与异步：竞态、未 await、事件监听泄漏、Rust 侧锁与阻塞主线程。
@@ -47,7 +47,7 @@ effort: high
 
 ## 严重度
 - blocker：会导致错误结果、数据丢失、安全问题，或验收项不满足。
-- major：特定条件下会出错、契约/验收偏差，或 `high` 风险/核心状态机关键行为没有测试约束。
+- major：特定条件下会出错、契约/验收偏差、门禁/守卫规则存在可复现绕过、spec 明文要求分支缺测致删行静默失效，或 `high` 风险/核心状态机关键行为没有测试约束。
 - minor：确实的小缺陷（不是风格），或一般业务/展示分支缺少单测（不阻塞合并）。
 
 ## 校准示例
@@ -56,7 +56,7 @@ effort: high
 带门禁缺口的 finding：`src/services/chat.ts:15`，blocker，“前端监听事件 `chat:chunk`，Rust 侧发出的是 `chat_chunk`，流式消息永远收不到。场景：发送任意消息，界面停在空回复。”`gate_gap`：“事件名改由 Rust 与 TS 共享的常量生成，加结构测试比对两端事件名集合。”
 
 ## 输出
-按 harness/templates/review-schema.json 提交单个合法 JSON 对象（只投递一次，禁止重复输出两遍：子代理模式下若已通过 `send_message` 将 JSON 发给父代理，最终回复只写一句简短完成确认，不要把 JSON 再贴一遍；若未调用 `send_message` 或在独立 CLI 下运行，直接仅输出该 JSON 对象，不要任何其他文字）：
+按 harness/templates/review-schema.json 提交单个合法 JSON 对象（所有自然语言字段 `summary`、`findings`、`acceptance.evidence`、`checked` 一律使用中文；只投递一次，禁止重复输出两遍：子代理模式下若已通过 `send_message` 将 JSON 发给父代理，最终回复只写一句简短完成确认，不要把 JSON 再贴一遍；若未调用 `send_message` 或在独立 CLI 下运行，直接仅输出该 JSON 对象，不要任何其他文字）：
 - 有 blocker 或 major 就必须 request_changes。
 - approve 时所有可静态核验的验收项都要 met，evidence 写测试名和 `文件:行号`；“看起来没问题”不算证据。纯运行态/视觉截图类验收项标 unverifiable，但须核验仓库已具备对应 E2E/截图测试约束（缺测试约束则按 major 报）。
 - 零 finding 的 approve，checked 至少列 3 条推演过的破坏方式：改哪里 → 哪个测试会失败，或为什么不会出错。

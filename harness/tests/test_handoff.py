@@ -1,6 +1,7 @@
 """git 即交接自测：启动简报、Stop 只拦未提交的已跟踪改动、子代理与防死循环、双 CLI 钩子 I/O。"""
 from __future__ import annotations
 
+import atexit
 import json
 import os
 import shutil
@@ -17,7 +18,7 @@ sys.path.insert(0, str(ROOT / "harness" / "bin"))
 sys.path.insert(0, str(ROOT / "harness" / "hooks"))
 
 import hook  # noqa: E402
-from git_env import IsolatedGitTestCase  # noqa: E402
+from git_env import IsolatedGitTestCase, isolated_git_env  # noqa: E402
 from lib import core, handoff  # noqa: E402
 
 HOOK = ROOT / "harness" / "hooks" / "hook.py"
@@ -59,12 +60,36 @@ def touch_later(path: Path, seconds: float) -> None:
     os.utime(path, (time.time() + seconds, time.time() + seconds))
 
 
+_TEMPLATE_TMP: tempfile.TemporaryDirectory[str] | None = None
+_TEMPLATE_REPO: Path | None = None
+
+
+def _cleanup_template_repo() -> None:
+    global _TEMPLATE_TMP, _TEMPLATE_REPO
+    if _TEMPLATE_TMP is not None:
+        _TEMPLATE_TMP.cleanup()
+        _TEMPLATE_TMP = None
+        _TEMPLATE_REPO = None
+
+
+def _template_repo() -> Path:
+    """跨测试模块只初始化一次模板 git 仓库，各用例通过 copytree 隔离复本，避免重复拉起 git 进程。"""
+    global _TEMPLATE_TMP, _TEMPLATE_REPO
+    if _TEMPLATE_REPO is None or not _TEMPLATE_REPO.is_dir():
+        _TEMPLATE_TMP = tempfile.TemporaryDirectory()
+        atexit.register(_cleanup_template_repo)
+        with isolated_git_env():
+            _TEMPLATE_REPO = init_temp_repo(_TEMPLATE_TMP.name)
+    return _TEMPLATE_REPO
+
+
 class RepoTestCase(IsolatedGitTestCase):
     def setUp(self) -> None:
         super().setUp()
         tmp = tempfile.TemporaryDirectory()
         self.addCleanup(tmp.cleanup)
-        self.repo = init_temp_repo(tmp.name)
+        self.repo = Path(tmp.name) / "repo"
+        shutil.copytree(_template_repo(), self.repo)
         for p in (mock.patch.object(core, "ROOT", self.repo), mock.patch.object(handoff, "pr_label", lambda _b: "")):
             p.start()
             self.addCleanup(p.stop)

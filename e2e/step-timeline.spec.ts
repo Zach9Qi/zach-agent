@@ -1353,17 +1353,24 @@ for (const scheme of ["light", "dark"] as const) {
       });
 
       const step1 = transcript.locator('[data-timeline-step="run-t040-live:step:1"]');
-      // 等待第 2 步实时计时走过 0.3s 后再进入审批挂起，便于验证暂停与恢复不掉回 0.0s。
+      const step1ExecRow = step1.getByRole("button", { name: /^运行 cargo test -p agent-core/ });
+      // 等待第 2 步实时计时走过 0.3s 且待审工具自身计时走过 0.2s（高于 T-051 的 100ms 留白阈值）后再进入审批挂起，
+      // 避免慢速 CI 上整步已超 0.3s 但工具刚启动 < 100ms 就挂起导致静态秒表按设计留白。
       await expect
         .poll(
           async () => {
-            const text = (await step1.locator("[data-step-duration]").textContent()) ?? "";
-            const match = /(\d+\.\d)s/.exec(text);
-            return match ? Number(match[1]) : 0;
+            const stepText = (await step1.locator("[data-step-duration]").textContent()) ?? "";
+            const stepMatch = /(\d+\.\d)s/.exec(stepText);
+            const toolMetric = step1ExecRow.locator("[data-row-metric]");
+            const toolText = (await toolMetric.count()) > 0 ? ((await toolMetric.textContent()) ?? "") : "";
+            const toolMatch = /(\d+\.\d)s/.exec(toolText);
+            const stepSec = stepMatch ? Number(stepMatch[1]) : 0;
+            const toolSec = toolMatch ? Number(toolMatch[1]) : 0;
+            return stepSec >= 0.3 && toolSec >= 0.2;
           },
           { timeout: 3000 },
         )
-        .toBeGreaterThanOrEqual(0.3);
+        .toBe(true);
 
       await emitMockEvent(page, "run-t040-live", {
         sessionId: "sess-t040-live",
@@ -1383,7 +1390,6 @@ for (const scheme of ["light", "dark"] as const) {
       await expect(status).toContainText("等待审批");
       await expect(step1.locator("[data-step-duration]")).toHaveText(/^\d+\.\ds$/);
       await expect(step1.locator(".animate-breathe")).toHaveCount(0);
-      const step1ExecRow = step1.getByRole("button", { name: /^运行 cargo test -p agent-core/ });
       await expect(step1ExecRow).toHaveAttribute("aria-expanded", "false");
       const step1ToolMetrics = step1.locator('[data-timeline-row="tool"] [data-row-metric]');
       await expect(step1ToolMetrics.nth(0)).toHaveText("120ms");
