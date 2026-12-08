@@ -325,7 +325,7 @@ export function ChatWorkspace({
     }
   }
 
-  const timelineCarriesChatError = hasTimelineCarryingChatError(messages, chatError);
+  const timelineCarriesChatError = hasTimelineCarryingChatError(messages, chatError, approvals);
   const showComposerError = chatError !== null && !timelineCarriesChatError;
 
   const renderedMessages = messages.map((message, messageIndex) => {

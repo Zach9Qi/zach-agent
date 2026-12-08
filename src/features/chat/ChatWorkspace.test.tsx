@@ -1781,4 +1781,157 @@ describe("ChatWorkspace 键盘交互、流式状态与安全渲染", () => {
     expect(orphanDenied).not.toHaveClass("border-border-strong");
     expect(orphanDenied).toHaveTextContent("已拒绝：用户拒绝");
   });
+
+  it("含报错工具的失败步：多行工具同文错误完整不截断单处展示，terminal_exec 退出码与拒绝审批不吞掉步级错误", () => {
+    const multiLineMessage = "第一行错误原因\n第二行完整细节";
+    const { rerender } = renderWorkspace({
+      messages: [
+        { id: "u-err-1", role: "user", content: "写文件" },
+        {
+          id: "a-err-1",
+          role: "assistant",
+          content: "",
+          status: "failed",
+          runId: "run-err-1",
+          steps: [
+            {
+              id: "run-err-1:step:0",
+              stepIndex: 0,
+              status: "failed",
+              error: multiLineMessage,
+              toolCalls: [
+                {
+                  toolUseId: "tu-multi-err",
+                  toolName: "file_write",
+                  arguments: { path: "out.txt" },
+                  status: "error",
+                  output: {
+                    content: [{ type: "text", text: multiLineMessage }],
+                    isError: true,
+                  },
+                },
+              ],
+            },
+          ],
+        },
+      ],
+      chatError: { code: "PROVIDER_ERROR", message: multiLineMessage, retryable: false },
+    });
+
+    // 多行失败原因在工具行完整呈现（含第 2 行，不被 firstLine 截断）且输入舱不重复弹红框。
+    const singleAlert = screen.getByRole("alert");
+    expect(singleAlert).toHaveTextContent("第一行错误原因");
+    expect(singleAlert).toHaveTextContent("第二行完整细节");
+    expect(screen.getAllByRole("alert")).toHaveLength(1);
+    expect(screen.queryByText(/模型服务请求失败/)).toBeNull();
+
+    // terminal_exec 规范出参仅渲染“退出码 1”时，输入舱保留单处步级错误横幅，绝不吞掉“上游返回 503”。
+    rerender(
+      <ChatWorkspace
+        isDesktop
+        runtimeStatus={readyStatus}
+        runtimeLoading={false}
+        runtimeError={null}
+        messages={[
+          { id: "u-err-2", role: "user", content: "跑命令" },
+          {
+            id: "a-err-2",
+            role: "assistant",
+            content: "",
+            status: "failed",
+            runId: "run-err-2",
+            steps: [
+              {
+                id: "run-err-2:step:0",
+                stepIndex: 0,
+                status: "failed",
+                error: "上游返回 503",
+                toolCalls: [
+                  {
+                    toolUseId: "tu-term-err",
+                    toolName: "terminal_exec",
+                    arguments: { command: "curl api" },
+                    status: "error",
+                    output: {
+                      content: [{ type: "text", text: "exit_code: 1\nstderr:\n上游返回 503" }],
+                      isError: true,
+                    },
+                  },
+                ],
+              },
+            ],
+          },
+        ]}
+        draft=""
+        isStreaming={false}
+        chatError={{ code: "PROVIDER_ERROR", message: "上游返回 503", retryable: true }}
+        onDraftChange={vi.fn()}
+        onSend={vi.fn()}
+        onStop={vi.fn()}
+        onOpenSettings={vi.fn()}
+      />,
+    );
+    expect(screen.getByText("退出码 1", { selector: "li > p" })).toBeVisible();
+    const termAlert = screen.getByRole("alert");
+    expect(termAlert).toHaveTextContent("模型服务请求失败（可重试）：上游返回 503");
+
+    // 无出参报错工具带 denied 审批卡时，工具行显示“已拒绝：用户拒绝”，输入舱保留单处“上游返回 503”。
+    rerender(
+      <ChatWorkspace
+        isDesktop
+        runtimeStatus={readyStatus}
+        runtimeLoading={false}
+        runtimeError={null}
+        messages={[
+          { id: "u-err-3", role: "user", content: "修改文件" },
+          {
+            id: "a-err-3",
+            role: "assistant",
+            content: "",
+            status: "failed",
+            runId: "run-err-3",
+            steps: [
+              {
+                id: "run-err-3:step:0",
+                stepIndex: 0,
+                status: "failed",
+                error: "上游返回 503",
+                toolCalls: [
+                  {
+                    toolUseId: "tu-denied-err",
+                    toolName: "file_write",
+                    arguments: { path: "a.txt" },
+                    status: "error",
+                  },
+                ],
+              },
+            ],
+          },
+        ]}
+        approvals={[
+          {
+            sessionId: "sess-1",
+            runId: "run-err-3",
+            stepIndex: 0,
+            toolUseId: "tu-denied-err",
+            toolName: "file_write",
+            arguments: { path: "a.txt" },
+            reason: "写入工作区外",
+            riskLevel: "medium",
+            status: "denied",
+            resolvedReason: "用户拒绝",
+          },
+        ]}
+        draft=""
+        isStreaming={false}
+        chatError={{ code: "PROVIDER_ERROR", message: "上游返回 503", retryable: true }}
+        onDraftChange={vi.fn()}
+        onSend={vi.fn()}
+        onStop={vi.fn()}
+        onOpenSettings={vi.fn()}
+      />,
+    );
+    expect(screen.getByText("已拒绝：用户拒绝")).toBeVisible();
+    expect(screen.getByRole("alert")).toHaveTextContent("模型服务请求失败（可重试）：上游返回 503");
+  });
 });

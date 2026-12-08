@@ -9,8 +9,13 @@ import type { ApprovalDecision } from "@/types/ipc-common";
 import type { ApprovalCardItem, TimelineStep, TimelineToolCall } from "@/types/ui-chat";
 
 import { ApprovalCard } from "./ApprovalCard";
-import { ABORTED_TOOL_TEXT, computeLiveElapsedMs, formatToolOutput } from "./step-format";
-import { approvalCardKey, isPendingApproval } from "./step-projection";
+import { ABORTED_TOOL_TEXT, computeLiveElapsedMs } from "./step-format";
+import {
+  approvalCardKey,
+  formatDeniedApprovalNote,
+  isPendingApproval,
+  resolveToolErrorDisplay,
+} from "./step-projection";
 import { Metric, ROW_BUTTON_CLASS, UsageDetail } from "./step-timeline-metrics";
 import { presentTool } from "./tool-presenters";
 
@@ -120,7 +125,9 @@ function ExpandableRow({
           role={note.isAlert ? "alert" : undefined}
           className={cn(
             "pb-1 pl-7.5 text-meta",
-            note.tone === "danger" ? "break-words text-danger" : "truncate text-fg-secondary",
+            note.tone === "danger"
+              ? "whitespace-pre-wrap break-words text-danger"
+              : "truncate text-fg-secondary",
           )}
         >
           {note.text}
@@ -253,31 +260,18 @@ export function ToolRow({
   const pendingApprovals = approvals.filter(isPendingApproval);
   const deniedCard = approvals.find((card) => card.status === "denied");
   const abortedCard = approvals.find((card) => card.status === "aborted");
-  const deniedNote = deniedCard
-    ? deniedCard.resolvedReason
-      ? `已拒绝：${deniedCard.resolvedReason}`
-      : "已拒绝"
-    : undefined;
+  const deniedNote = formatDeniedApprovalNote(deniedCard);
   // 用户主动停止不是故障：cancelled 工具中性显示，说明固定为中止文案；出参（可能带 isError 的真实输出）只在展开区审计。
-  // 归属工具行的拒绝/中止卡不保留大卡片（T-053）：无出参或竞态未收口时分别由本行红字拒绝/中性中止说明承接。
+  // 归属工具行的拒绝/中止卡不保留大卡片（T-053）：错误文案经 resolveToolErrorDisplay 与 hasTimelineCarryingChatError 共享同一判定。
   const note = cancelled
     ? { text: ABORTED_TOOL_TEXT, tone: "neutral" as const }
     : isError
       ? (() => {
-          const text =
-            presentation.errorNote ||
-            firstLine(call.output ? formatToolOutput(call.output) : "") ||
-            deniedNote ||
-            step.error ||
-            "执行失败";
-          const isAlert =
-            alertError !== undefined &&
-            step.error === alertError &&
-            (text.includes(alertError) || text.includes(firstLine(alertError)));
+          const resolved = resolveToolErrorDisplay(call, step.error, deniedNote, alertError);
           return {
-            text,
+            text: resolved.text,
             tone: "danger" as const,
-            isAlert,
+            isAlert: resolved.isAlert,
           };
         })()
       : deniedNote
@@ -377,7 +371,7 @@ export function AbnormalRow({
       {failed && step.error && (
         <p
           role={alertError !== undefined && step.error === alertError ? "alert" : undefined}
-          className="pb-1 pl-7.5 text-meta break-words text-danger"
+          className="pb-1 pl-7.5 text-meta whitespace-pre-wrap break-words text-danger"
         >
           {step.error}
         </p>

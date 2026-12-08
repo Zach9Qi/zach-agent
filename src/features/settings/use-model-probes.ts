@@ -173,6 +173,21 @@ export function useModelProbes({ configReady, onTestModel }: UseModelProbesOptio
       let cursor = 0;
       const workerCount = Math.min(BATCH_PROBE_CONCURRENCY, tasks.length);
 
+      const finishBatchTask = (key: string, seq: number) => {
+        if (activeBatchTasksRef.current.get(key) === seq) {
+          activeBatchTasksRef.current.delete(key);
+        }
+        // 多服务商并发批量中若某失效服务商请求仍在挂起，其余有效任务全部收口后即刻释放 batchRunning，避免界面长期卡在“停止测试”。
+        if (
+          mountedRef.current &&
+          batchRunIdRef.current === batchId &&
+          activeBatchTasksRef.current.size === 0
+        ) {
+          batchRunIdRef.current += 1;
+          setBatchRunning(false);
+        }
+      };
+
       const runWorker = async () => {
         while (mountedRef.current && batchRunIdRef.current === batchId) {
           const task = tasks[cursor];
@@ -183,9 +198,7 @@ export function useModelProbes({ configReady, onTestModel }: UseModelProbesOptio
             probeSeqRef.current.get(entry.key) !== seq ||
             (profileEpochRef.current.get(entry.profile.id) ?? 0) !== epoch
           ) {
-            if (activeBatchTasksRef.current.get(entry.key) === seq) {
-              activeBatchTasksRef.current.delete(entry.key);
-            }
+            finishBatchTask(entry.key, seq);
             continue;
           }
 
@@ -194,9 +207,7 @@ export function useModelProbes({ configReady, onTestModel }: UseModelProbesOptio
             const result = await onTestModel(
               buildTestModelPayloadFromProfile(entry.profile, entry.model),
             );
-            if (activeBatchTasksRef.current.get(entry.key) === seq) {
-              activeBatchTasksRef.current.delete(entry.key);
-            }
+            finishBatchTask(entry.key, seq);
             if (
               !mountedRef.current ||
               probeSeqRef.current.get(entry.key) !== seq ||
@@ -209,9 +220,7 @@ export function useModelProbes({ configReady, onTestModel }: UseModelProbesOptio
               [entry.key]: { status: "ok", latencyMs: result.latencyMs },
             }));
           } catch (error) {
-            if (activeBatchTasksRef.current.get(entry.key) === seq) {
-              activeBatchTasksRef.current.delete(entry.key);
-            }
+            finishBatchTask(entry.key, seq);
             if (
               !mountedRef.current ||
               probeSeqRef.current.get(entry.key) !== seq ||

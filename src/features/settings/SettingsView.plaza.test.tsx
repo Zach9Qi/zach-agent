@@ -390,6 +390,68 @@ describe("SettingsView 模型广场、按需同步与独立模型测试区", () 
     expect(within(testRegion).getByRole("button", { name: "批量测试" })).toBeDisabled();
   });
 
+  it("多服务商并发批量测试期间单方失效且请求挂起时，剩余服务商完成后立即释放批量运行态", async () => {
+    const user = userEvent.setup();
+    const pendingProbes: Array<{
+      profileId?: string | null;
+      model: string;
+      resolve: (res: { model: string; latencyMs: number }) => void;
+    }> = [];
+    const onTestModel = vi.fn(
+      (input: { profileId?: string | null; model: string }) =>
+        new Promise<{ model: string; latencyMs: number }>((resolve) => {
+          pendingProbes.push({
+            ...(input.profileId !== undefined ? { profileId: input.profileId } : {}),
+            model: input.model,
+            resolve,
+          });
+        }),
+    );
+
+    renderSettings({
+      initialTab: "providers",
+      onTestModel,
+      aboutSlot: null,
+    });
+
+    const testRegion = screen.getByRole("region", { name: "模型测试" });
+    await user.click(
+      within(testRegion).getByRole("checkbox", { name: "选择 Anthropic 官方 的 claude-sonnet-4-5" }),
+    );
+    await user.click(
+      within(testRegion).getByRole("checkbox", { name: "选择 OpenAI Chat 网关 的 deepseek-chat" }),
+    );
+    await user.click(within(testRegion).getByRole("button", { name: "批量测试 (2)" }));
+
+    expect(pendingProbes).toHaveLength(2);
+    expect(within(testRegion).getByRole("button", { name: "停止测试" })).toBeVisible();
+
+    // 在途期间清除 Anthropic 官方 密钥使其失效（其探测请求保持挂起未返回），因另一服务商仍在跑，batchRunning 保持 true。
+    await user.click(screen.getByRole("button", { name: "编辑 Anthropic 官方" }));
+    const editDialog = screen.getByRole("dialog", { name: "编辑服务商：Anthropic 官方" });
+    await user.click(within(editDialog).getByRole("button", { name: "清除" }));
+    await user.click(within(editDialog).getByRole("button", { name: "取消" }));
+    expect(within(testRegion).getByRole("button", { name: "停止测试" })).toBeVisible();
+
+    // 另一服务商完成后，即使失效服务商请求仍在挂起，也必须立刻退出 batchRunning 并恢复“批量测试”按钮。
+    const chatGatewayProbe = pendingProbes.find((p) => p.profileId === "chat-gateway");
+    const antProbe = pendingProbes.find((p) => p.profileId === "ant-main");
+    await act(async () => {
+      chatGatewayProbe?.resolve({ model: "deepseek-chat", latencyMs: 132 });
+      await Promise.resolve();
+    });
+    expect(await within(testRegion).findByText("已连通 · 132ms")).toBeVisible();
+    expect(within(testRegion).queryByRole("button", { name: "停止测试" })).toBeNull();
+    expect(within(testRegion).getByRole("button", { name: "批量测试 (2)" })).toBeEnabled();
+
+    // 失效方迟到响应仍被丢弃。
+    await act(async () => {
+      antProbe?.resolve({ model: "claude-sonnet-4-5", latencyMs: 999 });
+      await Promise.resolve();
+    });
+    expect(within(testRegion).queryByText("已连通 · 999ms")).toBeNull();
+  });
+
   it("模型实际连通测试：测试区清除密钥/保存防乱序失效，弹窗保存前单处告警与全连接参数变更失效", async () => {
     const user = userEvent.setup();
     const pendingProbes: Array<{

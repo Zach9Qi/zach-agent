@@ -4,7 +4,9 @@
 import type { IpcError } from "@/types/ipc-common";
 import type { ApprovalCardItem, ChatMessage, TimelineStep, TimelineToolCall } from "@/types/ui-chat";
 
+import { formatToolOutput } from "./step-format";
 import { CANONICAL_STEP_ID_RE, liveStepId } from "./step-reducer";
+import { parseTerminalOutput, terminalStatusLabel } from "./terminal-output";
 import { presentTool } from "./tool-presenters";
 
 /** 判定运行中步骤是否处于“等待首字”阶段且具备可计时的 `startedAtMs`（ADR-0019 第 2 节）。 */
@@ -226,14 +228,85 @@ export function buildTimelineRows(steps: readonly TimelineStep[]): TimelineRow[]
   return steps.flatMap((step) => buildStepRows(step, { hideText: true }));
 }
 
+function firstNonEmptyLine(text: string): string {
+  return text.trim().split(/\r?\n/)[0] ?? "";
+}
+
+export function formatDeniedApprovalNote(
+  deniedCard: ApprovalCardItem | undefined,
+): string | undefined {
+  if (!deniedCard) return undefined;
+  return deniedCard.resolvedReason ? `已拒绝：${deniedCard.resolvedReason}` : "已拒绝";
+}
+
 /**
- * 判断当前会话的 chatError 是否已由最新失败回合的步骤时间轴（异常行或报错工具行）直接承接：
+ * 统一解析报错工具行下方展示的错误文案及其是否完整承接本轮 `alertError`：
+ * `ToolRow` 渲染与 `hasTimelineCarryingChatError` 判定共用此单一真相源，确保绝不出现
+ * “输入舱横幅被抑制但工具行只显示退出码/首行/拒绝原因而吞掉或截断真实错误”的分歧。
+ */
+export function resolveToolErrorDisplay(
+  call: TimelineToolCall,
+  stepError: string | undefined,
+  deniedNote: string | undefined,
+  alertError: string | undefined,
+): { text: string; isAlert: boolean } {
+  const rawOutput = call.output ? formatToolOutput(call.output).trim() : "";
+  const terminalParsed =
+    call.toolName === "terminal_exec" && rawOutput !== ""
+      ? parseTerminalOutput(rawOutput)
+      : null;
+  const terminalErrorNote = terminalParsed ? terminalStatusLabel(terminalParsed.status) : undefined;
+  const normalizedAlert = alertError?.trim();
+  const stepMatchesAlert =
+    normalizedAlert !== undefined &&
+    normalizedAlert !== "" &&
+    stepError?.trim() === normalizedAlert;
+
+  // 1. terminal_exec 规范出参优先展示状态摘要（如“退出码 1”），仅当摘要本身即完整错误时才算承接。
+  if (terminalErrorNote) {
+    return {
+      text: terminalErrorNote,
+      isAlert: stepMatchesAlert && terminalErrorNote === normalizedAlert,
+    };
+  }
+
+  // 2. 存在非空出参：仅当整段出参恰好等于本轮 alertError（如 closeRunningSteps 写入的失败原因）时
+  //    完整展示不截断并接管 role="alert"；其余常规工具出参保持首行摘要且不吞掉步级错误。
+  if (rawOutput !== "") {
+    if (stepMatchesAlert && rawOutput === normalizedAlert) {
+      return { text: rawOutput, isAlert: true };
+    }
+    return { text: firstNonEmptyLine(rawOutput), isAlert: false };
+  }
+
+  // 3. 无出参且附带拒绝审批说明：优先展示拒绝说明，不吞掉不同内容的 alertError。
+  if (deniedNote) {
+    return {
+      text: deniedNote,
+      isAlert: stepMatchesAlert && deniedNote.trim() === normalizedAlert,
+    };
+  }
+
+  // 4. 无出参且无拒绝说明：回退至完整 step.error（不截断）。
+  if (stepError && stepError.trim() !== "") {
+    return {
+      text: stepError,
+      isAlert: stepMatchesAlert,
+    };
+  }
+
+  return { text: "执行失败", isAlert: false };
+}
+
+/**
+ * 判断当前会话的 chatError 是否已由最新失败回合的步骤时间轴（异常行或报错工具行）完整承接：
  * 需要输入舱快捷修复按钮（缺密钥、钥匙串、工作区失效）的错误保留输入舱横幅，
- * 其余已由时间轴直接展示的失败原因不再在输入舱上方重复弹出。
+ * 其余仅在时间轴实际完整展示同一失败原因时收口输入舱横幅，避免一错两显或吞错。
  */
 export function hasTimelineCarryingChatError(
   messages: readonly ChatMessage[],
   chatError: IpcError | null,
+  approvals: readonly ApprovalCardItem[] = [],
 ): boolean {
   if (!chatError) return false;
   if (
@@ -247,19 +320,28 @@ export function hasTimelineCarryingChatError(
   if (!last || last.role !== "assistant" || last.status !== "failed") return false;
   const steps = last.steps ?? [];
   if (steps.length === 0) return false;
+
+  const turnApprovals = last.runId
+    ? approvals.filter((item) => item.runId === last.runId)
+    : [];
+  const { byStepId } = assignApprovalsToSteps(steps, turnApprovals);
+
   return steps.some((step) => {
     if (step.status !== "failed") return false;
     const errorTools = step.toolCalls.filter((call) => call.status === "error");
     if (errorTools.length === 0) {
       return step.error === chatError.message;
     }
-    if (step.error !== chatError.message) return false;
-    return errorTools.some(
-      (call) =>
-        !call.output ||
-        call.output.content.some(
-          (block) => block.type === "text" && block.text.includes(chatError.message),
-        ),
+    const { byToolUseId } = partitionStepApprovals(
+      step.toolCalls,
+      byStepId.get(step.id) ?? [],
     );
+    return errorTools.some((call) => {
+      const deniedCard = (byToolUseId.get(call.toolUseId) ?? []).find(
+        (card) => card.status === "denied",
+      );
+      const deniedNote = formatDeniedApprovalNote(deniedCard);
+      return resolveToolErrorDisplay(call, step.error, deniedNote, chatError.message).isAlert;
+    });
   });
 }

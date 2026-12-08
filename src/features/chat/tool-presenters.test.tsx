@@ -4,7 +4,8 @@ import { describe, expect, it } from "vitest";
 
 import type { ToolCallStatus, TraceToolCallDto } from "@/types/ipc-chat";
 
-import { parseTerminalOutput, presentTool } from "./tool-presenters";
+import { parseTerminalOutput } from "./terminal-output";
+import { presentTool } from "./tool-presenters";
 
 function call(
   toolName: string,
