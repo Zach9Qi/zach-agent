@@ -33,6 +33,9 @@ export default defineConfig({
     setupFiles: ["./src/test/setup.ts"],
     include: ["src/**/*.test.{ts,tsx}", ".pi/**/*.test.ts"],
     restoreMocks: true,
+    // Windows 多核机默认拉满 fork worker 会叠加 46 次 jsdom 初始化，导致大型 userEvent 用例 5s 抖动超时。
+    maxWorkers: 4,
+    testTimeout: 15_000,
     // vitest 默认把 CSS 导入替换成空串，连 ?raw 也拿不到原文；只放行 Token 真相源（供
     // src/test/design-tokens.test.ts 解析）和 Tailwind 默认主题（供 src/test/design-guard.test.ts 读取色族名）。
     // 组件测试不导入它们，不受影响。

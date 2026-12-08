@@ -25,6 +25,23 @@ MERGE_LOCK_MESSAGE = ("[merge-lock] 代理自行合并须锁定已通过 CI 与�
                       "--match-head-commit <40 位完整字面 SHA>（取 reviewer approve 时的 HEAD，不用 $(...) 现取），"
                       "写在一行里；禁止 --admin 绕过分支保护。")
 
+# 成对引号中性化为 ""（支持 bash \"、PowerShell `" / "" 与单引号 ''，分支首字符互不相交防回溯），
+# 用于 git 语句级绕过钩子判定，避免提交信息或脚本文案里的 "commit -n" / "core.hooksPath foo" 误拦。
+_QUOTED = re.compile(r'"(?:\\[^\n]|`[^\n]|""|[^"\\`\n])*"|\'(?:\'\'|[^\'\n])*\'')
+_GIT_NO_VERIFY = re.compile(
+    r"\b(?i:git(?:\.exe)?)\b[^\n;&|]*(?:"
+    r"--unset(?:-all)?\s+(?i:core\.hooksPath)\b"
+    r"|\b(?i:core\.hooksPath)(?:\s*=|[ \t]+(?![|;&])\S)"
+    r"|\bcommit\b[^\n;&|]*\s-(?:(?![umcCFtS])[a-zA-Z])*n"
+    r")"
+)
+NO_VERIFY_MESSAGE = "[no-verify] 禁止绕过 git 钩子。门禁失败就修复问题本身。"
+
+
+def no_verify_violation(command: str) -> bool:
+    neutralized = _QUOTED.sub('""', command)
+    return bool(_GIT_NO_VERIFY.search(neutralized))
+
 
 def merge_lock_violation(command: str) -> bool:
     for m in _MERGE.finditer(command):
@@ -111,6 +128,8 @@ def evaluate(*, command: str | None = None, read_path: str | None = None,
         for rule in policy["command_rules"]:
             if re.search(rule["pattern"], command):
                 return "deny", f"[{rule['id']}] {rule['message']}"
+        if no_verify_violation(command):
+            return "deny", NO_VERIFY_MESSAGE
         if merge_lock_violation(command):
             return "deny", MERGE_LOCK_MESSAGE
     return "allow", ""

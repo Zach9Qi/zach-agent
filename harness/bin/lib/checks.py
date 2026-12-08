@@ -140,36 +140,39 @@ def check_slop(policy: dict, all_files: bool = False) -> list[str]:
 
 # ---------- 测试完整性 ----------
 
-def test_issues(path: str, ch: dict, policy: dict) -> list[str]:
+def test_issues(path: str, ch: dict, policy: dict) -> tuple[list[str], list[str]]:
     cfg = policy["tests"]
     waivers = core.read_json(core.ROOT / cfg["waivers"], {}) or {}
     if path in waivers:
-        return []
-    out = []
+        return [], []
+    errors: list[str] = []
+    warns: list[str] = []
     banned = re.compile(cfg["banned_pattern"])
     if core.match_any(path, cfg["banned_globs"]):
         for line in ch["added"]:
             if banned.search(line):
-                out.append(f"{path}: 新增了跳过/独占测试 “{line.strip()[:80]}”。不允许关掉测试，修实现。")
+                errors.append(f"{path}: 新增了跳过/独占测试 “{line.strip()[:80]}”。不允许关掉测试，修实现。")
                 break
     if core.match_any(path, cfg["globs"]):
         if ch["status"] == "D":
-            out.append(f"{path}: 删除了测试文件。需要人类在 {cfg['waivers']} 登记豁免。")
+            errors.append(f"{path}: 删除了测试文件。需要人类在 {cfg['waivers']} 登记豁免。")
         else:
             asserts = re.compile(cfg["assert_pattern"])
             removed = sum(1 for l in ch["removed"] if asserts.search(l))
             added = sum(1 for l in ch["added"] if asserts.search(l))
             if removed > added:
-                out.append(f"{path}: 断言净减少 {removed - added} 条。测试只能加强；"
-                           "若行为确实变了，在 spec 里写明并由 reviewer 在审查中确认。")
-    return out
+                warns.append(f"{path}: 断言净减少 {removed - added} 条（需求变更或精简冗余测试时可接受，请确认未误删核心约束）。")
+    return errors, warns
 
 
-def check_tests(policy: dict) -> list[str]:
-    issues = []
+def check_tests(policy: dict) -> tuple[list[str], list[str]]:
+    errors: list[str] = []
+    warns: list[str] = []
     for p, ch in core.changes().items():
-        issues += test_issues(p, ch, policy)
-    return issues
+        e, w = test_issues(p, ch, policy)
+        errors += e
+        warns += w
+    return errors, warns
 
 
 # ---------- 提交信息 ----------

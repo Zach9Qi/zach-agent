@@ -4,7 +4,7 @@
   hx check slop|tests|docs|pr-size  机械检查（pre-commit / CI 调用）
   hx check commit-msg --file F      检查单条提交信息（commit-msg 钩子调用）
   hx check commits [--range R]      检查分支上的全部提交信息（CI 调用）
-  hx gate [--base REF]              唯一的本地门禁：按变更域跑检查（pre-push 调用，也可手跑）
+  hx gate [--base REF]              唯一的本地门禁：按变更域跑检查（代理手跑，静态检查并行、重型套件串行）
   hx gate --staged --fast           按暂存域只跑 lint/typecheck/rs-fmt 与秒级检查（pre-commit 调用）
   hx sync-agents [--check]          从 harness/agents/ 生成 .claude/agents、.agents/agents 与 .pi/agents
   hx setup                          设置 core.hooksPath=.githooks 并同步子代理
@@ -12,11 +12,13 @@
 from __future__ import annotations
 
 import argparse
+from concurrent.futures import ThreadPoolExecutor
 import os
 import shutil
 import subprocess
 import sys
 import tempfile
+import threading
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
@@ -105,7 +107,9 @@ def cmd_check(args) -> int:
     elif args.what == "slop":
         errors = checks.check_slop(policy, all_files=args.all)
     elif args.what == "tests":
-        errors = checks.check_tests(policy)
+        errors, warns = checks.check_tests(policy)
+        for w in warns:
+            print(f"提醒：{w}")
     elif args.what == "pr-size":
         warns = checks.check_pr_size(policy)
         for w in warns:
@@ -160,6 +164,9 @@ def _cargo_env(*, is_windows: bool | None = None) -> tuple[dict[str, str], Path 
         return env, None
 
 
+_PRINT_LOCK = threading.Lock()
+
+
 def _run_gate_cmd(name: str, cmd: list[str], *, env: dict[str, str] | None = None) -> bool:
     exe = shutil.which(cmd[0]) or cmd[0]
     res = subprocess.run(
@@ -168,12 +175,14 @@ def _run_gate_cmd(name: str, cmd: list[str], *, env: dict[str, str] | None = Non
         env=_tool_env() if env is None else env,
     )
     if res.returncode == 0:
-        print(f"[gate] PASS {name}", flush=True)
+        with _PRINT_LOCK:
+            print(f"[gate] PASS {name}", flush=True)
         return True
-    print(f"[gate] FAIL {name} (exit {res.returncode})", flush=True)
     combined = ((res.stdout or "") + "\n" + (res.stderr or "")).strip().splitlines()
-    for line in combined[-30:]:
-        print("  " + line, flush=True)
+    with _PRINT_LOCK:
+        print(f"[gate] FAIL {name} (exit {res.returncode})", flush=True)
+        for line in combined[-30:]:
+            print("  " + line, flush=True)
     return False
 
 
@@ -182,7 +191,7 @@ def _staged_paths() -> list[str]:
     return [line for line in r.stdout.splitlines() if line.strip()] if r.returncode == 0 else []
 
 
-# (名称, 命令, 是否属于 --fast)；--fast 只留秒级到十秒级的静态检查，测试与 clippy 留给 pre-push / CI
+# (名称, 命令, 是否属于 --fast)；--fast 只留秒级到十秒级的静态检查，测试与 clippy 留给手跑 hx gate / CI
 _FRONTEND_STEPS = (
     ("fe-lint", ["bun", "run", "lint"], True),
     ("fe-typecheck", ["bun", "run", "typecheck"], True),
@@ -199,26 +208,53 @@ def cmd_gate(args) -> int:
     # 暂存模式只看暂存区路径；默认看相对基线的全部改动（含工作区与未跟踪文件）。空列表按全量处理
     paths = _staged_paths() if args.staged else sorted(core.changes(args.base).keys())
     scope = ci_scope.classify_paths(paths)
-    active = [k for k in ("frontend", "rust", "harness") if scope[k]]
+    active = [k for k in ("frontend", "e2e", "rust", "harness") if scope[k]]
     mode = "暂存区" if args.staged else "分支"
     print(f"[gate] {mode}变更域：" + (", ".join(active) if active else "docs-only"), flush=True)
-    failed: list[str] = []
-    if scope["frontend"]:
+
+    # 阶段 1：秒级静态检查（fe-lint / fe-typecheck / rs-fmt）互不争抢多核，按项并行执行以加速 pre-commit 与门禁
+    # 阶段 2：重型套件（fe-test / rs-clippy / rs-test / harness-test）各自吃满多核，串行执行避免 Windows 下 Vitest 5s 超时抖动
+    fast_jobs: list[tuple[str, list[str], dict[str, str] | None]] = []
+    heavy_jobs: list[tuple[str, list[str], dict[str, str] | None]] = []
+
+    if scope["frontend"] or scope["e2e"]:
+        # 只改 e2e/（不含 e2e/tauri-mock.ts）时只跑 lint 与 typecheck，跳过全量 Vitest 单测
+        run_vitest = scope["frontend"] and not args.fast
         for name, cmd, fast in _FRONTEND_STEPS:
-            if (fast or not args.fast) and not _run_gate_cmd(name, cmd):
-                failed.append(name)
+            if fast:
+                fast_jobs.append((name, cmd, None))
+            elif run_vitest:
+                heavy_jobs.append((name, cmd, None))
     if scope["rust"]:
         cargo_env, alt_target = _cargo_env()
         if alt_target is not None:
             print(f"[gate] 检测到 target/debug/zach-agent.exe 被占用，自动复用共享构建目录：{alt_target}", flush=True)
         for name, cmd, fast in _RUST_STEPS:
-            if (fast or not args.fast) and not _run_gate_cmd(name, cmd, env=cargo_env):
-                failed.append(name)
+            if fast:
+                fast_jobs.append((name, cmd, cargo_env))
+            elif not args.fast:
+                heavy_jobs.append((name, cmd, cargo_env))
     if scope["harness"] and not args.fast:
-        if not _run_gate_cmd("harness-test", [sys.executable, "-m", "unittest", "discover", "-s", "harness/tests", "-q"]):
-            failed.append("harness-test")
-        if cmd_sync_agents(True) != 0:
-            failed.append("sync-agents")
+        heavy_jobs.append(("harness-test", [sys.executable, "-m", "unittest", "discover", "-s", "harness/tests", "-q"], None))
+
+    failed: list[str] = []
+    if len(fast_jobs) > 1:
+        with ThreadPoolExecutor(max_workers=len(fast_jobs)) as pool:
+            futures = [(name, pool.submit(_run_gate_cmd, name, cmd, env=env)) for name, cmd, env in fast_jobs]
+            for name, fut in futures:
+                if not fut.result():
+                    failed.append(name)
+    elif fast_jobs:
+        name, cmd, env = fast_jobs[0]
+        if not _run_gate_cmd(name, cmd, env=env):
+            failed.append(name)
+
+    for name, cmd, env in heavy_jobs:
+        if not _run_gate_cmd(name, cmd, env=env):
+            failed.append(name)
+
+    if scope["harness"] and not args.fast and cmd_sync_agents(True) != 0:
+        failed.append("sync-agents")
     prev_base = os.environ.get("HX_BASE")
     if args.base:
         os.environ["HX_BASE"] = args.base

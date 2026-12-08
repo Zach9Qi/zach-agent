@@ -1,6 +1,6 @@
 ---
 status: active
-updated: 2026-12-04
+updated: 2026-12-08
 ---
 
 # harness 改进归档记录
@@ -33,3 +33,4 @@ H-001～H-013（ADR-0004 瘦身前的状态机与审查包时代）见 [harness-
 | H-033 | `reviewer.md` 同时要求“approve 时每项都 met”与“运行项标 unverifiable”，条款自相矛盾 | T-013/018/019/021/023/024/026/030 审查均带着 `unverifiable` 给出 `approve` | 明确 `approve` 时“所有可静态核验项必须 met，纯运行/视觉截图项标 unverifiable 但须有对应 E2E/截图测试约束” | 已修复（2026-12-04）：更新 `reviewer.md` 并在 `AgentsTest` 锁定 |
 | H-034 | `evaluator.md`/`planner.md` 要求优先手动开内置浏览器截图，实际 T-023～T-034 均已改用更稳定的 `e2e/*.spec.ts` 产图 + 看图核验 | 11 个 UI 任务全部产出亮/暗 PNG，T-023～T-034 全部经 E2E 产出 | 更新 `evaluator.md` 与 `planner.md` 将 E2E 亮/暗截图扶正为默认方式，内置浏览器留给交互探索 | 已修复（2026-12-04）：更新 `evaluator.md` 与 `planner.md` |
 | H-035 | `planner.md` 单 PR ≤ 400 行上限脱离实际，新建独立 Rust crate 也难完全先写可编译测试 | M1 全部业务 PR 为 1,335～12,355 行；16 个实现任务仅 4 个严格 TEST_FIRST | 拆单目标校准为“生产代码 ≤ 800 行、含测试总 diff ≤ 1,500 行、≤ 25 文件”；TDD 区分既有模块与新建 crate 骨架 | 已修复（2026-12-04）：更新 `planner.md` 与 `AGENTS.md` |
+| H-038 | `no-verify` 规则的提交短选项分支扫到第一个引号即停导致 `-m "x" -n`、`git -C . commit -n` 漏拦，且 `-uno`/`-mnote` 及引号/非 `git` 脚本里的 `core.hooksPath`/`commit -n` 字面量被误拦 | 2026-12-05 轻量化 PR 2 审查 R2 minor；2026-12-08 只读分析脚本与 R1 审查复核 | `policy.json` 保留 `--no-verify\|\bHUSKY=0\b`，将语句级引号中性化后的 `git commit -n` 与 `core.hooksPath` 写入/`--unset` 判定迁入 `guard.py`，短选项簇排除前置带值选项 `u/m/c/C/F/t/S` | 已修复（2026-12-08）：更新 `harness/policy.json`、`harness/bin/lib/guard.py` 并补全 `test_guard.py` 正反用例 |

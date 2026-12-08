@@ -11,7 +11,8 @@ sys.path.insert(0, str(Path(__file__).resolve().parent))
 
 from lib import core  # noqa: E402
 
-FULL_SCOPE = {"frontend": True, "rust": True, "harness": True}
+FULL_SCOPE = {"frontend": True, "e2e": True, "rust": True, "harness": True}
+_ZERO_SHA = "0" * 40
 
 # 改动这些文件必须全量跑，避免 CI 逻辑或自身分类出错时漏检。
 FORCE_FULL_PREFIXES = (".github/workflows/",)
@@ -25,19 +26,26 @@ DOCS_ONLY_FILES = frozenset({
 })
 DOCS_ONLY_GLOBS = ("LICENSE*",)
 
-FRONTEND_PREFIXES = ("src/", "e2e/", "public/")
-FRONTEND_FILES = frozenset({
+FRONTEND_PREFIXES = ("src/", "public/")
+# 仅影响前端单测/构建，不驱动 Playwright 浏览器运行态。
+FRONTEND_UNIT_ONLY_FILES = frozenset({"vitest.config.ts"})
+FRONTEND_UNIT_ONLY_GLOBS = ("vitest.config.*",)
+# 仅影响 Playwright E2E，不需要重跑 Vitest 全量单测（e2e/tauri-mock.ts 除外，其受 provider-source-scan 单测扫描）。
+E2E_ONLY_PREFIXES = ("e2e/",)
+E2E_ONLY_FILES = frozenset({"tsconfig.e2e.json"})
+E2E_ONLY_GLOBS = ("playwright.config.*",)
+
+BOTH_FE_E2E_FILES = frozenset({
+    "e2e/tauri-mock.ts",
     "index.html",
     "package.json",
     "bun.lock",
     "bunfig.toml",
 })
-FRONTEND_GLOBS = (
+BOTH_FE_E2E_GLOBS = (
     "tsconfig*.json",
     "vite.config.*",
-    "vitest.config.*",
     "eslint.config.*",
-    "playwright.config.*",
     "postcss.config.*",
     "tailwind.config.*",
 )
@@ -50,11 +58,14 @@ RUST_FILES = frozenset({
     "rust-toolchain.toml",
 })
 
-# 同时影响壳层构建与前端窗口/端口集成的配置。
+# 同时影响壳层构建、前端与 E2E 的配置及跨端共享黄金契约夹具。
 BOTH_FE_RS_FILES = frozenset({"src-tauri/tauri.conf.json"})
-# 本地 ESLint 插件、.pi/extensions/ TS 扩展与纳入 .pi/ 的前端配置同时受前端工具链与 harness 约束。
+BOTH_FE_RS_PREFIXES = ("src/test/fixtures/",)
+# 本地 ESLint 插件、.pi/extensions/ TS 扩展与 node tsconfig 同时受前端单测与 harness 约束（不触发 E2E）。
 BOTH_FE_HARNESS_PREFIXES = ("harness/eslint/", ".pi/extensions/")
-BOTH_FE_HARNESS_FILES = frozenset({"vite.config.ts", "tsconfig.node.json"})
+BOTH_FE_HARNESS_FILES = frozenset({"tsconfig.node.json"})
+# vite.config.ts 同时被 harness 测试读取并驱动前端与 E2E 的 Vite 服务。
+BOTH_FE_E2E_HARNESS_FILES = frozenset({"vite.config.ts"})
 # 根 Cargo.toml 同时受 Rust 构建与 harness 自测（workspace 通配成员守卫）约束。
 BOTH_RS_HARNESS_FILES = frozenset({"Cargo.toml"})
 
@@ -73,19 +84,30 @@ def _matches_any_glob(path: str, globs: tuple[str, ...]) -> bool:
     return any(fnmatch.fnmatch(path, pat) for pat in globs)
 
 
+def _is_frontend_unit_test(path: str) -> bool:
+    """src/ 下的 *.test.* 单测文件不被 Playwright E2E 引用，改动时跳过 E2E。"""
+    return path.startswith("src/") and ".test." in path.rsplit("/", 1)[-1]
+
+
 def classify_paths(paths: list[str]) -> dict[str, bool]:
     """根据变更文件路径列表决定启用哪些域检查；空列表或含未知路径一律全量。"""
     cleaned = [_normalize(p) for p in paths if p and p.strip()]
     if not cleaned:
         return dict(FULL_SCOPE)
 
-    scope = {"frontend": False, "rust": False, "harness": False}
+    scope = {"frontend": False, "e2e": False, "rust": False, "harness": False}
     for p in cleaned:
         if p in FORCE_FULL_FILES or p.startswith(FORCE_FULL_PREFIXES):
             return dict(FULL_SCOPE)
-        if p in BOTH_FE_RS_FILES:
+        if p in BOTH_FE_RS_FILES or p.startswith(BOTH_FE_RS_PREFIXES):
             scope["frontend"] = True
+            scope["e2e"] = True
             scope["rust"] = True
+            continue
+        if p in BOTH_FE_E2E_HARNESS_FILES:
+            scope["frontend"] = True
+            scope["e2e"] = True
+            scope["harness"] = True
             continue
         if p in BOTH_FE_HARNESS_FILES or p.startswith(BOTH_FE_HARNESS_PREFIXES):
             scope["frontend"] = True
@@ -95,9 +117,20 @@ def classify_paths(paths: list[str]) -> dict[str, bool]:
             scope["rust"] = True
             scope["harness"] = True
             continue
-        matched = False
-        if p in FRONTEND_FILES or p.startswith(FRONTEND_PREFIXES) or _matches_any_glob(p, FRONTEND_GLOBS):
+        if p in BOTH_FE_E2E_FILES:
             scope["frontend"] = True
+            scope["e2e"] = True
+            continue
+        if p in E2E_ONLY_FILES or p.startswith(E2E_ONLY_PREFIXES) or _matches_any_glob(p, E2E_ONLY_GLOBS):
+            scope["e2e"] = True
+            continue
+        if p in FRONTEND_UNIT_ONLY_FILES or _matches_any_glob(p, FRONTEND_UNIT_ONLY_GLOBS) or _is_frontend_unit_test(p):
+            scope["frontend"] = True
+            continue
+        matched = False
+        if p.startswith(FRONTEND_PREFIXES) or _matches_any_glob(p, BOTH_FE_E2E_GLOBS):
+            scope["frontend"] = True
+            scope["e2e"] = True
             matched = True
         if p in RUST_FILES or p.startswith(RUST_PREFIXES):
             scope["rust"] = True
@@ -112,9 +145,15 @@ def classify_paths(paths: list[str]) -> dict[str, bool]:
     return scope
 
 
+def _is_valid_commit(ref: str | None) -> bool:
+    if not ref or ref == _ZERO_SHA or ref == core.EMPTY_TREE:
+        return False
+    return core.git("cat-file", "-e", f"{ref}^{{commit}}").returncode == 0
+
+
 def changed_paths(base: str | None = None) -> list[str]:
     ref = base or core.base_ref()
-    if not ref or ref == core.EMPTY_TREE:
+    if not _is_valid_commit(ref):
         return []
     res = core.git("diff", "--name-only", "--no-renames", f"{ref}..HEAD")
     if res.returncode != 0:
@@ -123,10 +162,16 @@ def changed_paths(base: str | None = None) -> list[str]:
 
 
 def resolve_scope(event: str, base: str | None = None, paths: list[str] | None = None) -> dict[str, bool]:
-    if event != "pull_request":
-        return dict(FULL_SCOPE)
-    files = changed_paths(base) if paths is None else paths
-    return classify_paths(files)
+    if event == "pull_request":
+        files = changed_paths(base) if paths is None else paths
+        return classify_paths(files)
+    if event == "push":
+        if paths is not None:
+            return classify_paths(paths)
+        if not _is_valid_commit(base):
+            return dict(FULL_SCOPE)
+        return classify_paths(changed_paths(base))
+    return dict(FULL_SCOPE)
 
 
 def main(argv: list[str] | None = None) -> int:
@@ -139,7 +184,7 @@ def main(argv: list[str] | None = None) -> int:
     args = parser.parse_args(argv)
 
     scope = resolve_scope(event=args.event, base=args.base, paths=args.paths)
-    lines = [f"{k}={'true' if scope[k] else 'false'}" for k in ("frontend", "rust", "harness")]
+    lines = [f"{k}={'true' if scope[k] else 'false'}" for k in ("frontend", "e2e", "rust", "harness")]
     if args.github_output:
         with Path(args.github_output).open("a", encoding="utf-8", newline="\n") as fh:
             fh.write("\n".join(lines) + "\n")
