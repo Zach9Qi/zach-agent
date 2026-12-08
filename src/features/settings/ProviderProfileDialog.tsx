@@ -388,7 +388,7 @@ export function ProviderProfileDialog({
           {draft.isNew ? (
             <SettingsRow
               label="服务商"
-              icon={<ProviderIcon preset={draft.preset} size={16} />}
+              icon={<ProviderIcon preset={draft.preset} size={16} className="text-fg" />}
               control={(ids) => (
                 <Select
                   {...ids}
@@ -416,7 +416,7 @@ export function ProviderProfileDialog({
             <SettingsRow
               kind="action"
               label="服务商"
-              icon={<ProviderIcon preset={draft.preset} size={16} />}
+              icon={<ProviderIcon preset={draft.preset} size={16} className="text-fg" />}
               control={() => (
                 <span className="text-ui text-fg-secondary">{providerDisplayName}</span>
               )}

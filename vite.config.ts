@@ -1,8 +1,10 @@
 import os from "node:os";
 import { fileURLToPath } from "node:url";
 
+import { transform as transformSvgr } from "@svgr/core";
 import tailwindcss from "@tailwindcss/vite";
 import react from "@vitejs/plugin-react";
+import { ExternalPackageIconLoader } from "unplugin-icons/loaders";
 import Icons from "unplugin-icons/vite";
 import { defineConfig } from "vitest/config";
 
@@ -10,10 +12,45 @@ import { defineConfig } from "vitest/config";
 // 监听 localhost 时 Vite 可能只绑定 IPv6 的 ::1，tauri dev 按 IPv4 探测会一直等待。
 const devHost = process.env.TAURI_DEV_HOST ?? "127.0.0.1";
 
+// 把含 <defs> 内部 id（如 linearGradient）的图标改写为按实例 React.useId() 作用域化，
+// 防止同页挂载多份同厂商图标且首个位于 hidden 容器时 url(#id) 解析到隐藏节点导致图标变空白。
+async function compileReactIcon(svg: string): Promise<string> {
+  const jsx = await transformSvgr(svg, {
+    plugins: ["@svgr/plugin-jsx"],
+    ref: true,
+    titleProp: true,
+  });
+  const ids = [...new Set([...jsx.matchAll(/\bid="([^"]+)"/g)].map((m) => m[1] ?? ""))].filter(
+    (id) => id !== "" && jsx.includes(`url(#${id})`),
+  );
+  if (ids.length === 0) return jsx;
+
+  let scoped = jsx
+    .replace("}, ref) => <svg", "}, ref) => {\n  const __uid = React.useId();\n  return <svg")
+    .replace("</svg>;", "</svg>;\n};");
+  for (const id of ids) {
+    const escaped = id.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+    scoped = scoped
+      .replace(new RegExp(`\\bid="${escaped}"`, "g"), `id={\`\${__uid}-${id}\`}`)
+      .replace(new RegExp(`"url\\(#${escaped}\\)"`, "g"), `{\`url(#\${__uid}-${id})\`}`);
+  }
+  return scoped;
+}
+
 export default defineConfig({
-  // 厂商彩色 logo 在构建期从本地 @iconify-json/* 按需内联成 React 组件（~icons/<集合>/<图标>），
+  // 厂商官方 logo 在构建期从本地 @proj-airi/lobe-icons（@lobehub/icons 的 Iconify JSON 集）按需内联，
   // 运行时不联网；常规交互图标仍走 lucide-react。
-  plugins: [react(), tailwindcss(), Icons({ compiler: "jsx", jsx: "react", scale: 1 })],
+  plugins: [
+    react(),
+    tailwindcss(),
+    Icons({
+      compiler: { compiler: compileReactIcon, extension: "jsx" },
+      scale: 1,
+      customCollections: {
+        ...ExternalPackageIconLoader("@proj-airi/lobe-icons"),
+      },
+    }),
+  ],
   resolve: {
     alias: { "@": fileURLToPath(new URL("./src", import.meta.url)) },
   },

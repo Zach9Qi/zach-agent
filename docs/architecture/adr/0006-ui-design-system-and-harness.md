@@ -18,7 +18,7 @@ M0 工程基建已收尾，M1 即将进入前端双栏窗口壳、对话流、�
    - 90%+ 纯中性灰阶；主动作按钮使用高对比中性墨色（亮 `#1D1D1F` / 暗 `#F5F5F7`），蓝色强调（亮 `#0066CC` / 暗 `#409CFF`）仅用于焦点环、开关激活、链接与文本选区；成功态保持中性灰，仅审批（琥珀）与危险/报错（Apple HIG 可访问红）显色。
    - 窗口采用从 `y = 0` 垂直分栏的左栏通顶结构：macOS 启用原生 `titleBarStyle: "Overlay"` 红黄绿交通灯，Windows 在右栏右上自绘极简控件；左栏使用纯实体静谧灰阶（亮 `#F5F5F7` / 暗 `#141416`），微磨砂（`.surface-glass`，`blur(12px)`）仅限应用内“内容滚过”浮层。
    - 主题切换：`:root` 为亮色；`@media (prefers-color-scheme: dark)` 内的 `:root:not([data-theme="light"])` 与 `:root[data-theme="dark"]` 为暗色。
-   - 图标：常规交互图标统一用 `lucide-react` 线性图标。品牌彩色只用于厂商标识：内置 AI 服务商使用官方彩色 logo，由 `unplugin-icons` 在构建期从本地 `@iconify-json/*` 内联（运行时不联网），只能在 `src/lib/ui/provider-icon.tsx` 引入，近黑 logo 在暗色下换官方反白变体（[T-066](../../specs/T-066-iconify-provider-icons.md)，规范见 [patterns.md](../../design/patterns.md) 第 8 节）。
+   - 图标：常规交互图标统一用 `lucide-react` 线性图标。品牌彩色只用于厂商标识：内置 AI 服务商使用主流官方 logo，由 `unplugin-icons` 在构建期从本地 `@proj-airi/lobe-icons`（Iconify JSON 集）内联（运行时不联网），只能在 `src/lib/ui/provider-icon.tsx` 引入，单色标识以 `currentColor` 自动适配亮/暗主题（[T-066](../../specs/T-066-iconify-provider-icons.md)，规范见 [patterns.md](../../design/patterns.md) 第 8 节）。
    - 对比度按 [tokens.md](../../design/tokens.md) 2.1 节的配对矩阵逐项满足 WCAG AA；低于 AA 的 `fg-tertiary`、`border-strong`、`hairline` 在 2.2 节登记为有意取舍并附使用约束。
 2. **三层防 AI 味 UI Harness**（遵循 [ADR-0004](0004-harness-slimming.md) 原生低误报门禁原则）：
    - **第一层（编译期清空）**：在 `src/styles.css` 的 Tailwind v4 `@theme` 中把 `--color-*`、`--shadow-*`、`--inset-shadow-*`、`--drop-shadow-*`、`--text-shadow-*`、`--radius-*`、`--text-*`、`--blur-*`、`--ease-*`、`--animate-*` 声明为 `initial`，只填入语义值。默认调色盘、阴影、圆角、字号、模糊与动画类因此不生成 CSS。
