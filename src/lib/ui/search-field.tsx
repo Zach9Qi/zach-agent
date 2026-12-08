@@ -17,6 +17,7 @@ export interface SearchFieldProps {
   surface?: "canvas" | "subtle";
   // 在表单弹窗内使用搜索框时阻止回车触发表单提交。
   preventEnterSubmit?: boolean;
+  autoFocus?: boolean;
 }
 
 // 统一带图标与清空按钮的搜索输入原语（docs/design/patterns.md 第 7 节）。
@@ -30,6 +31,7 @@ export function SearchField({
   size = "md",
   surface = "canvas",
   preventEnterSubmit = false,
+  autoFocus = false,
 }: SearchFieldProps) {
   const inputRef = useRef<HTMLInputElement>(null);
   const compact = size === "sm";
@@ -49,6 +51,7 @@ export function SearchField({
         aria-label={ariaLabel}
         value={value}
         disabled={disabled}
+        autoFocus={autoFocus}
         onChange={(event) => onValueChange(event.target.value)}
         onKeyDown={(event) => {
           if (preventEnterSubmit && event.key === "Enter") {

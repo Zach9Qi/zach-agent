@@ -155,6 +155,12 @@ for (const scheme of ["light", "dark"] as const) {
       await expect(switcherDialog).toContainText("OpenAI Chat 网关 · OpenAI Chat");
       await expect(switcherDialog).toContainText("OpenAI Responses");
       await expect(switcherDialog.getByText("未配密钥")).toBeVisible();
+      await expect(
+        switcherDialog.getByRole("button", { name: /Anthropic 官方/ }),
+      ).toHaveAttribute("aria-expanded", "true");
+      await expect(
+        switcherDialog.getByRole("button", { name: /OpenAI Chat 网关/ }),
+      ).toHaveAttribute("aria-expanded", "false");
 
       // 1b. 展开 Anthropic 模型行推理强度单选组，选择“高”后浮层保持打开、不切激活模型且触发按钮更新。
       await switcherDialog
@@ -179,6 +185,12 @@ for (const scheme of ["light", "dark"] as const) {
       await settle(page);
       await saveAcceptanceScreenshot(page, testInfo, `t063-model-switcher-${scheme}.png`);
 
+      // 1c. 支持通过搜索自动展开匹配服务商并切换模型。
+      const switcherSearch = switcherDialog.getByRole("searchbox", { name: "搜索模型" });
+      await switcherSearch.fill("deepseek");
+      await expect(
+        switcherDialog.getByRole("button", { name: /OpenAI Chat 网关/ }),
+      ).toHaveAttribute("aria-expanded", "true");
       await switcherDialog.getByRole("button", { name: "deepseek-chat", exact: true }).click();
       await expect(switcherDialog).toBeHidden();
       await expect(
