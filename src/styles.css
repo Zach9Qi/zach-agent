@@ -354,6 +354,25 @@
   background-color: var(--scrollbar-thumb-hover);
 }
 
+/*
+ * Tailwind v4 preflight 将 button 默认光标改为 default；全站可用态可交互控件统一使用手型指针，
+ * 禁用态（:disabled / aria-disabled="true"）保持默认箭头；放在 @layer base 以便组件用 cursor-* 工具类覆盖。
+ */
+@layer base {
+  button:not(:disabled):not([aria-disabled="true"]),
+  [role="button"]:not(:disabled):not([aria-disabled="true"]),
+  [role="option"]:not(:disabled):not([aria-disabled="true"]),
+  [role="menuitem"]:not(:disabled):not([aria-disabled="true"]),
+  [role="tab"]:not(:disabled):not([aria-disabled="true"]),
+  [role="switch"]:not(:disabled):not([aria-disabled="true"]),
+  [role="radio"]:not(:disabled):not([aria-disabled="true"]),
+  [role="combobox"]:not(:disabled):not([aria-disabled="true"]),
+  summary,
+  input:where([type="button"], [type="submit"], [type="reset"], [type="checkbox"], [type="radio"]):not(:disabled):not([aria-disabled="true"]) {
+    cursor: pointer;
+  }
+}
+
 html,
 body,
 #root {

@@ -420,3 +420,15 @@ describe("物理控件凹凸质感工具类", () => {
     expect(blockBody(css, "@utility control-thumb-raised")).toContain("var(--control-thumb-depth)");
   });
 });
+
+describe("全局可交互控件手型指针", () => {
+  const css = stripComments(CSS);
+
+  it("在 @layer base 中为可用态按钮与常见交互角色设置 cursor: pointer，排除禁用态且允许工具类覆盖", () => {
+    const baseLayer = blockBody(css, "@layer base");
+    expect(baseLayer).not.toBeNull();
+    expect(baseLayer).toContain('button:not(:disabled):not([aria-disabled="true"])');
+    expect(baseLayer).toContain('[role="button"]:not(:disabled):not([aria-disabled="true"])');
+    expect(baseLayer).toMatch(/cursor\s*:\s*pointer\s*;/);
+  });
+});

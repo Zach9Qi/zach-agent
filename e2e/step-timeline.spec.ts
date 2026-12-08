@@ -909,6 +909,7 @@ for (const scheme of ["light", "dark"] as const) {
       const pausedCapsule = transcript.getByRole("button", { name: /^等待审批/ });
       await expect(pausedCapsule).toHaveAttribute("aria-expanded", "true");
       await expect(pausedCapsule).toHaveAttribute("aria-disabled", "true");
+      await expect(pausedCapsule).toHaveCSS("cursor", "default");
       await pausedCapsule.click({ force: true });
       await expect(pausedCapsule).toHaveAttribute("aria-expanded", "true");
       await expect(approvalCard).toBeVisible();
@@ -920,6 +921,7 @@ for (const scheme of ["light", "dark"] as const) {
       await expect(approvalCard).toHaveCount(0);
       const runningCapsule = transcript.getByRole("button", { name: /正在运行 cargo test -p agent-core/ });
       await expect(runningCapsule).toHaveAttribute("aria-expanded", "false");
+      await expect(runningCapsule).toHaveCSS("cursor", "pointer");
       await runningCapsule.click();
       await expect(runningCapsule).toHaveAttribute("aria-expanded", "true");
 
