@@ -1,6 +1,6 @@
 ---
 status: active
-updated: 2026-12-05
+updated: 2026-12-08
 ---
 
 # 执行计划
@@ -13,4 +13,6 @@ updated: 2026-12-05
 
 当前进行中的计划：
 - [M1 日常主力使用的极简多模型桌面助手](active/M1-desktop-assistant.md)
-- [M1.5 全仓架构边界重组与去债重构](active/M1.5-architecture-refactor.md)
+
+已完成的计划：
+- [M1.5 全仓架构边界重组与去债重构](completed/M1.5-architecture-refactor.md)
