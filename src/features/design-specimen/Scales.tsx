@@ -69,7 +69,7 @@ function Section({ title, children }: { title: string; children: ReactNode }) {
   );
 }
 
-// 底部标尺分区：全部语义色、六档字号、4 档圆角与 2 档阴影，亮/暗切换时逐项对照。
+// 底部标尺分区：全部语义色、六档字号、4 档圆角与 4 档阴影，亮/暗切换时逐项对照。
 export function Scales() {
   return (
     <div className="mx-auto max-w-[960px] px-6 pb-16">

@@ -178,8 +178,7 @@ export function StepTimeline({
                   aria-hidden
                   className={cn(
                     "shrink-0",
-                    effectiveStatus === "completed" && "text-accent",
-                    effectiveStatus === "failed" && "text-danger",
+                    effectiveStatus === "failed" ? "text-danger" : "text-fg-secondary",
                   )}
                 />
               )}

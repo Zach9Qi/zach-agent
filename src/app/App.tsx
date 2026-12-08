@@ -17,6 +17,7 @@ import {
 } from "@/lib/theme";
 import { attachScrollbarActivity } from "@/lib/ui/scrollbar-activity";
 import { useStickToBottom } from "@/lib/ui/use-stick-to-bottom";
+import { workspaceBasename } from "@/lib/workspace-path";
 import { isTauriDesktop } from "@/services/window";
 import type { SettingsTabId, WorkbenchView } from "@/types/ui-navigation";
 
@@ -40,13 +41,6 @@ const DesignSpecimen = import.meta.env.DEV
 
 function specimenRequested(): boolean {
   return new URLSearchParams(window.location.search).get("specimen") === "1";
-}
-
-function workspaceBasename(path: string): string {
-  const normalized = path.replace(/[\\/]+$/, "");
-  if (normalized.length === 0) return path;
-  const parts = normalized.split(/[\\/]/);
-  return parts[parts.length - 1] || path;
 }
 
 function WorkbenchShell() {

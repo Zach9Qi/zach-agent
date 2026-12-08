@@ -2,6 +2,7 @@ import { KeyRound, MessageSquare, Monitor, SlidersHorizontal, Terminal } from "l
 import type { ReactNode } from "react";
 
 import { Button } from "@/lib/ui/button";
+import { workspaceBasename } from "@/lib/workspace-path";
 import type { IpcError } from "@/types/ipc-common";
 import type { RuntimeStatusDto } from "@/types/ipc-provider";
 import type { SettingsTabId } from "@/types/ui-navigation";
@@ -40,13 +41,6 @@ const STARTER_PROMPTS: ReadonlyArray<{ title: string; subtitle: string; prompt: 
     prompt: "请阅读工作区核心目录结构，帮我梳理主要模块职责与调用链路。",
   },
 ];
-
-function workspaceBasename(path: string): string {
-  const normalized = path.replace(/[\\/]+$/, "");
-  if (normalized.length === 0) return path;
-  const parts = normalized.split(/[\\/]/);
-  return parts[parts.length - 1] || path;
-}
 
 /** 非就绪态（浏览器预览、加载中、未配置服务商/模型/密钥或运行错误）的居中引导视图。 */
 export function ChatEmptyState({

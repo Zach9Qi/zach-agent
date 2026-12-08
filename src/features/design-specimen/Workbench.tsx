@@ -1,4 +1,4 @@
-import { BookOpen, ChartColumn, Ellipsis, PanelLeft, Puzzle, Settings, SquarePen } from "lucide-react";
+import { BookOpen, ChartColumn, Ellipsis, PanelLeft, Puzzle, Settings, SquarePen, Terminal } from "lucide-react";
 import { useState } from "react";
 
 import { Button } from "@/lib/ui/button";
@@ -12,14 +12,27 @@ const ICON = { size: 16, strokeWidth: 1.6, "aria-hidden": true } as const;
 
 function Sidebar({ current, onSelect, onCollapse }: { current: string; onSelect: (id: string) => void; onCollapse: () => void }) {
   return (
-    <nav aria-label="侧栏" className="flex w-[248px] shrink-0 flex-col border-r border-hairline bg-surface-sidebar">
-      <div data-tauri-drag-region className="flex h-11 shrink-0 items-center justify-end px-2">
-        <Button aria-label="收起侧栏" className="size-7" onClick={onCollapse}>
+    <nav aria-label="侧栏" className="flex w-[248px] shrink-0 flex-col bg-surface-sidebar">
+      <div data-tauri-drag-region className="flex h-11 shrink-0 items-center gap-2 pr-2 pl-3">
+        <span className="pointer-events-none inline-flex min-w-0 flex-1 items-center gap-2">
+          <span
+            aria-hidden
+            className="inline-flex size-5 shrink-0 items-center justify-center rounded-xs border border-accent-border bg-accent-tint text-accent"
+          >
+            <Terminal size={12} strokeWidth={1.9} />
+          </span>
+          <span className="truncate text-ui font-semibold text-fg">zach-agent</span>
+        </span>
+        <Button aria-label="收起侧栏" className="size-7 shrink-0" onClick={onCollapse}>
           <PanelLeft {...ICON} />
         </Button>
       </div>
-      <div className="px-2">
-        <ListRow icon={<SquarePen {...ICON} />} label="新建会话" />
+      <div className="px-2.5 pb-2">
+        <ListRow
+          icon={<SquarePen size={15} strokeWidth={1.7} aria-hidden className="shrink-0 text-fg-secondary" />}
+          label="新建会话"
+          className="bg-surface-raised font-medium text-fg shadow-card hover:bg-fill-hover"
+        />
       </div>
       <div className="min-h-0 flex-1 overflow-y-auto px-2 pb-2">
         {SESSION_GROUPS.map((group) => (

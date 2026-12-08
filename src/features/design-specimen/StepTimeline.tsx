@@ -87,7 +87,7 @@ export function StepTimeline({ summary, steps, running = false }: StepTimelinePr
         onClick={() => setOpen((v) => !v)}
         className={cn(ROW, "h-8 w-auto bg-surface-raised px-2.5 text-ui text-fg-secondary shadow-card hover:text-fg")}
       >
-        {running ? <BreathingDot /> : <ListChecks size={14} strokeWidth={1.6} aria-hidden className="shrink-0 text-accent" />}
+        {running ? <BreathingDot /> : <ListChecks size={14} strokeWidth={1.6} aria-hidden className="shrink-0 text-fg-secondary" />}
         <span className="truncate tabular-nums">{summary}</span>
         <ChevronRight
           size={14}

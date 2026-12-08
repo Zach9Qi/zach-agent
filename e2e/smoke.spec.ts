@@ -96,11 +96,33 @@ test.describe("桌面双栏工作台端到端冒烟路径", () => {
     await expect(closeBtn).toBeVisible();
 
     await minBtn.click();
+    const sheet = page.locator("[data-canvas-sheet]");
+    const unmaxSheet = await sheet.evaluate((el) => ({
+      radius: window.getComputedStyle(el).borderTopLeftRadius,
+      top: el.getBoundingClientRect().top,
+    }));
+    expect(unmaxSheet.radius).toBe("12px");
+    expect(unmaxSheet.top).toBeGreaterThanOrEqual(5);
+
     await maxBtn.click();
     const restoreBtn = page.getByRole("button", { name: "还原" });
     await expect(restoreBtn).toBeVisible();
+    // 最大化时内嵌画布自动贴齐窗口四边与去圆角，确保 Windows 右上角关闭按钮紧贴屏幕热区。
+    const maxSheet = await sheet.evaluate((el) => ({
+      radius: window.getComputedStyle(el).borderTopLeftRadius,
+      top: el.getBoundingClientRect().top,
+    }));
+    expect(maxSheet.radius).toBe("0px");
+    expect(maxSheet.top).toBeLessThanOrEqual(1);
+
     await restoreBtn.click();
     await expect(page.getByRole("button", { name: "最大化" })).toBeVisible();
+    const restoredSheet = await sheet.evaluate((el) => ({
+      radius: window.getComputedStyle(el).borderTopLeftRadius,
+      top: el.getBoundingClientRect().top,
+    }));
+    expect(restoredSheet.radius).toBe("12px");
+    expect(restoredSheet.top).toBeGreaterThanOrEqual(5);
 
     // 左栏底部仅保留已实现的“设置”入口，未实现占位项不再渲染。
     for (const label of ["知识库", "插件", "用量与审计"]) {

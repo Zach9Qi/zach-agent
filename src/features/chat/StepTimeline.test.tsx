@@ -71,7 +71,10 @@ describe("StepTimeline", () => {
     expect(durationGroup).toHaveTextContent("1.5s");
     expect(tokenGroup).toHaveClass("bg-surface-subtle", "rounded-xs", "tabular-nums");
     expect(tokenGroup).toHaveTextContent("↑100 ↓20");
-    expect(capsule.querySelector(".lucide-list-checks")).not.toBeNull();
+    const listChecks = capsule.querySelector(".lucide-list-checks");
+    expect(listChecks).not.toBeNull();
+    expect(listChecks).toHaveClass("text-fg-secondary");
+    expect(listChecks).not.toHaveClass("text-accent");
     expect(capsule.querySelector(".animate-breathe")).toBeNull();
     expect(screen.queryByRole("status")).not.toBeInTheDocument();
 

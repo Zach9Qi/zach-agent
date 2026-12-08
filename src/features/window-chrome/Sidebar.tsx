@@ -65,9 +65,9 @@ export function Sidebar({
         >
           <span
             aria-hidden
-            className="inline-flex size-5 shrink-0 items-center justify-center rounded-xs bg-ink text-on-ink btn-primary-depth"
+            className="inline-flex size-5 shrink-0 items-center justify-center rounded-xs border border-accent-border bg-accent-tint text-accent"
           >
-            <Terminal size={12} strokeWidth={2} />
+            <Terminal size={12} strokeWidth={1.9} />
           </span>
           <span className="truncate text-ui font-semibold text-fg">
             zach-agent
@@ -79,7 +79,7 @@ export function Sidebar({
       </div>
       <div className="px-2.5 pb-2">
         <ListRow
-          icon={<SquarePen size={15} strokeWidth={1.7} aria-hidden className="shrink-0 text-accent" />}
+          icon={<SquarePen size={15} strokeWidth={1.7} aria-hidden className="shrink-0 text-fg-secondary" />}
           label="新建会话"
           className="bg-surface-raised font-medium text-fg shadow-card hover:bg-fill-hover"
           onClick={onNewSession}
