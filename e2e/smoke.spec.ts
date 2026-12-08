@@ -97,6 +97,10 @@ test.describe("桌面双栏工作台端到端冒烟路径", () => {
 
     await minBtn.click();
     await maxBtn.click();
+    const restoreBtn = page.getByRole("button", { name: "还原" });
+    await expect(restoreBtn).toBeVisible();
+    await restoreBtn.click();
+    await expect(page.getByRole("button", { name: "最大化" })).toBeVisible();
 
     // 左栏底部仅保留已实现的“设置”入口，未实现占位项不再渲染。
     for (const label of ["知识库", "插件", "用量与审计"]) {

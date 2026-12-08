@@ -1,4 +1,4 @@
-import { render, screen, within } from "@testing-library/react";
+import { act, render, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { afterEach, describe, expect, it, vi } from "vitest";
 
@@ -55,8 +55,18 @@ describe("TitleBar 跨平台顶栏", () => {
     expect(slot.compareDocumentPosition(minBtn) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
   });
 
-  it("Windows 桌面端渲染最小化、最大化、关闭三键并挂接拖拽区", async () => {
-    const invoke = vi.fn().mockResolvedValue(undefined);
+  it("Windows 桌面端渲染最小化、最大化/还原、关闭三键并同步最大化状态", async () => {
+    let maximized = false;
+    const invoke = vi.fn().mockImplementation((cmd: string) => {
+      if (cmd === "plugin:window|toggle_maximize") {
+        maximized = !maximized;
+        return Promise.resolve(undefined);
+      }
+      if (cmd === "plugin:window|is_maximized") {
+        return Promise.resolve(maximized);
+      }
+      return Promise.resolve(undefined);
+    });
     const win = window as TauriTestWindow;
     win.isTauri = true;
     win.__TAURI_INTERNALS__ = {
@@ -80,19 +90,85 @@ describe("TitleBar 跨平台顶栏", () => {
     expect(minBtn).toHaveClass("rounded-none", "hover:bg-fill-hover");
     expect(closeBtn).toHaveClass("rounded-none", "hover:bg-danger", "hover:text-on-danger");
     expect(minBtn).not.toHaveAttribute("data-tauri-drag-region");
-    expect(minBtn.querySelector("svg")).not.toBeNull();
-    expect(maxBtn.querySelector("svg")).not.toBeNull();
-    expect(closeBtn.querySelector("svg")).not.toBeNull();
+    // 三个窗口控制图标共享同一 12×12 视口，确保视觉尺寸协调。
+    for (const btn of [minBtn, maxBtn, closeBtn]) {
+      const svg = btn.querySelector("svg");
+      expect(svg).not.toBeNull();
+      expect(svg).toHaveAttribute("viewBox", "0 0 12 12");
+    }
+    // 未最大化时为单框 Maximize 图标（仅 1 个 rect，无后置重叠 path）。
+    expect(maxBtn.querySelectorAll("svg rect")).toHaveLength(1);
+    expect(maxBtn.querySelectorAll("svg path")).toHaveLength(0);
 
     await userEvent.click(minBtn);
     await userEvent.click(maxBtn);
+
+    // 点击最大化后切换为“还原”与重叠双框图标（前置 rect + 右上探出 path）。
+    const restoreBtn = await screen.findByRole("button", { name: "还原" });
+    expect(restoreBtn.querySelectorAll("svg rect")).toHaveLength(1);
+    expect(restoreBtn.querySelectorAll("svg path")).toHaveLength(1);
+
+    // 模拟外部窗口缩放（如双击标题栏或 Windows 贴边还原）触发 resize，状态自动回落为“最大化”。
+    maximized = false;
+    act(() => {
+      window.dispatchEvent(new Event("resize"));
+    });
+    expect(await screen.findByRole("button", { name: "最大化" })).toBeInTheDocument();
+
     await userEvent.click(closeBtn);
 
-    expect(invoke.mock.calls.map(([cmd]) => cmd)).toEqual([
+    const actionCommands = invoke.mock.calls
+      .map(([cmd]) => cmd)
+      .filter((cmd) => cmd !== "plugin:window|is_maximized");
+    expect(actionCommands).toEqual([
       "plugin:window|minimize",
       "plugin:window|toggle_maximize",
       "plugin:window|close",
     ]);
+  });
+
+  it("窗口在途查询合并：连续 resize 只保留最终状态且不并发乱序", async () => {
+    const resolvers: Array<(value: boolean) => void> = [];
+    const invoke = vi.fn().mockImplementation((cmd: string) => {
+      if (cmd === "plugin:window|is_maximized") {
+        return new Promise<boolean>((resolve) => {
+          resolvers.push(resolve);
+        });
+      }
+      return Promise.resolve(undefined);
+    });
+    const win = window as TauriTestWindow;
+    win.isTauri = true;
+    win.__TAURI_INTERNALS__ = {
+      invoke,
+      metadata: {
+        currentWindow: { label: "main" },
+        currentWebview: { label: "main", windowLabel: "main" },
+      },
+    };
+
+    render(<TitleBar title="新对话" platform="windows" isDesktop />);
+    expect(resolvers).toHaveLength(1);
+
+    // 首次查询尚在途中时连续触发多次 resize，应合并为 1 次尾随复查而非发出多条并发 IPC。
+    act(() => {
+      window.dispatchEvent(new Event("resize"));
+      window.dispatchEvent(new Event("resize"));
+      window.dispatchEvent(new Event("resize"));
+    });
+    expect(resolvers).toHaveLength(1);
+
+    // 首次查询落定后自动补发 1 次尾随查询并采用最新结果。
+    act(() => {
+      resolvers[0]?.(false);
+    });
+    await waitFor(() => {
+      expect(resolvers).toHaveLength(2);
+    });
+    act(() => {
+      resolvers[1]?.(true);
+    });
+    expect(await screen.findByRole("button", { name: "还原" })).toBeInTheDocument();
   });
 
   it("macOS 隐藏三键，左栏收折后在展开按钮前追加 72px 安全距", async () => {

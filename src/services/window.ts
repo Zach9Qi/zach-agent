@@ -12,7 +12,7 @@ export function isTauriDesktop(): boolean {
   return isTauri() && Boolean(win.__TAURI_INTERNALS__);
 }
 
-// 窗口无系统标题栏，最小化/最大化/关闭由自绘顶栏调用；对应权限见 src-tauri/capabilities/default.json。
+// 窗口无系统标题栏，最小化/最大化/还原/关闭由自绘顶栏调用；对应权限见 src-tauri/capabilities/default.json。
 export function minimizeWindow(): Promise<void> {
   if (!isTauriDesktop()) return Promise.resolve();
   return getCurrentWindow().minimize();
@@ -21,6 +21,11 @@ export function minimizeWindow(): Promise<void> {
 export function toggleMaximizeWindow(): Promise<void> {
   if (!isTauriDesktop()) return Promise.resolve();
   return getCurrentWindow().toggleMaximize();
+}
+
+export function isWindowMaximized(): Promise<boolean> {
+  if (!isTauriDesktop()) return Promise.resolve(false);
+  return getCurrentWindow().isMaximized().then(Boolean);
 }
 
 export function closeWindow(): Promise<void> {

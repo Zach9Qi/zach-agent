@@ -1,6 +1,12 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
 
-import { closeWindow, isTauriDesktop, minimizeWindow, toggleMaximizeWindow } from "./window";
+import {
+  closeWindow,
+  isTauriDesktop,
+  isWindowMaximized,
+  minimizeWindow,
+  toggleMaximizeWindow,
+} from "./window";
 
 interface TauriTestWindow extends Window {
   isTauri?: boolean;
@@ -48,11 +54,15 @@ describe("window 服务与桌面运行时判定", () => {
   it("非 Tauri 运行时调用窗口动作安全返回而不抛出异常", async () => {
     await expect(minimizeWindow()).resolves.toBeUndefined();
     await expect(toggleMaximizeWindow()).resolves.toBeUndefined();
+    await expect(isWindowMaximized()).resolves.toBe(false);
     await expect(closeWindow()).resolves.toBeUndefined();
   });
 
-  it("Tauri 运行时通过 IPC 派发窗口最小化、最大化与关闭命令", async () => {
-    const invoke = vi.fn().mockResolvedValue(undefined);
+  it("Tauri 运行时通过 IPC 派发窗口最小化、最大化、状态查询与关闭命令", async () => {
+    const invoke = vi.fn().mockImplementation((cmd: string) => {
+      if (cmd === "plugin:window|is_maximized") return Promise.resolve(true);
+      return Promise.resolve(undefined);
+    });
     const win = window as TauriTestWindow;
     win.isTauri = true;
     win.__TAURI_INTERNALS__ = {
@@ -65,11 +75,13 @@ describe("window 服务与桌面运行时判定", () => {
 
     await minimizeWindow();
     await toggleMaximizeWindow();
+    await expect(isWindowMaximized()).resolves.toBe(true);
     await closeWindow();
 
     expect(invoke.mock.calls.map(([cmd]) => cmd)).toEqual([
       "plugin:window|minimize",
       "plugin:window|toggle_maximize",
+      "plugin:window|is_maximized",
       "plugin:window|close",
     ]);
   });

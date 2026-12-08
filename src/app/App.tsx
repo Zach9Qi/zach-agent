@@ -6,6 +6,7 @@ import { SessionCacheIndicator } from "@/features/chat/SessionCacheIndicator";
 import { SettingsView } from "@/features/settings/SettingsView";
 import { Sidebar } from "@/features/window-chrome/Sidebar";
 import { TitleBar } from "@/features/window-chrome/TitleBar";
+import { useWindowMaximized } from "@/features/window-chrome/use-window-maximized";
 import {
   applyThemePreference,
   readThemePreference,
@@ -70,6 +71,9 @@ function WorkbenchShell() {
     isDesktop,
     onApiKeyReady: chatSessions.clearMissingApiKeyErrors,
   });
+  const windowMaximized = useWindowMaximized(
+    isDesktop && (runtime.effectivePlatform === "windows" || runtime.effectivePlatform === "linux"),
+  );
 
   // 对话流贴底跟随：切换会话或进入新的空白会话时重新贴底。
   const sessionKey = chatSessions.activeSessionId ?? `new:${chatSessions.newSessionViewId}`;
@@ -158,7 +162,13 @@ function WorkbenchShell() {
           onTabChange={setSettingsTab}
           onBack={() => setView("chat")}
           renderTopBar={(title) => (
-            <TitleBar title={title} platform={runtime.effectivePlatform} isDesktop={isDesktop} />
+            <TitleBar
+              title={title}
+              platform={runtime.effectivePlatform}
+              isDesktop={isDesktop}
+              isMaximized={windowMaximized.isMaximized}
+              onToggleMaximize={windowMaximized.toggleMaximize}
+            />
           )}
           runtimeStatus={runtime.runtimeStatus}
           runtimeLoading={runtime.runtimeLoading}
@@ -210,6 +220,8 @@ function WorkbenchShell() {
           title={chatSessions.sessionTitle}
           platform={runtime.effectivePlatform}
           isDesktop={isDesktop}
+          isMaximized={windowMaximized.isMaximized}
+          onToggleMaximize={windowMaximized.toggleMaximize}
           sidebarCollapsed={sidebarCollapsed}
           onExpandSidebar={() => setSidebarCollapsed(false)}
           trailing={<SessionCacheIndicator messages={chatSessions.currentMessages} />}

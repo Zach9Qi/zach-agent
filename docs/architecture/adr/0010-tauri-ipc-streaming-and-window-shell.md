@@ -54,7 +54,7 @@ updated: 2026-12-03
 
 ### 4. Capability 最小授权
 
-`src-tauri/capabilities/` 目录内**仅允许存在 `default.json`**，绑定 `"windows": ["main"]`，仅显式列出 5 项窗口控制权限（`core:window:allow-{start-dragging,minimize,toggle-maximize,internal-toggle-maximize,close}`）与最小应用命令权限（本批 5 项后续分别由 [ADR-0011](0011-sqlite-persistence-and-trace-timeline-contract.md) 扩至 9 项、由 [ADR-0012](0012-builtin-tools-session-workspace-and-in-stream-approval.md) 扩至 11 项及 `"dialog:allow-open"`），严禁 `core:default`、`core:event:*`、`"dialog:default"` 或任意通配权限。
+`src-tauri/capabilities/` 目录内**仅允许存在 `default.json`**，绑定 `"windows": ["main"]`，仅显式列出 6 项窗口控制权限（`core:window:allow-{start-dragging,minimize,toggle-maximize,internal-toggle-maximize,is-maximized,close}`）与最小应用命令权限（本批 5 项后续分别由 [ADR-0011](0011-sqlite-persistence-and-trace-timeline-contract.md) 扩至 9 项、由 [ADR-0012](0012-builtin-tools-session-workspace-and-in-stream-approval.md) 扩至 11 项及 `"dialog:allow-open"`），严禁 `core:default`、`core:event:*`、`"dialog:default"` 或任意通配权限。
 
 ### 5. 跨平台无边框窗口（macOS `Overlay` vs Windows 自绘）与运行时检测
 

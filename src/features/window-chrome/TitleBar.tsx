@@ -1,10 +1,12 @@
-import { Minus, PanelLeft, Square, X } from "lucide-react";
+import { PanelLeft } from "lucide-react";
 import type { ReactNode } from "react";
 
 import { cn } from "@/lib/cn";
 import { Button } from "@/lib/ui/button";
-import { closeWindow, minimizeWindow, toggleMaximizeWindow } from "@/services/window";
+import { closeWindow, minimizeWindow } from "@/services/window";
 import type { Platform } from "@/types/ipc-common";
+
+import { useWindowMaximized } from "./use-window-maximized";
 
 // 窗口控制失败（例如权限被收紧）不应让界面崩溃，只是按钮无效。
 function ignoreFailure(action: () => Promise<void>) {
@@ -13,10 +15,82 @@ function ignoreFailure(action: () => Promise<void>) {
   };
 }
 
+// Windows 11 原生标题栏三键使用统一 12×12 视口与 10×10 视觉外框（所有水平/垂直线落在 .5 像素中心），
+// 避免 lucide-react 中 Square(18/24) 与 Minus(14/24)、X(12/24) 比例悬殊，并在最大化态切换为标准重叠双框还原图标。
+function WindowMinimizeIcon() {
+  return (
+    <svg
+      width={12}
+      height={12}
+      viewBox="0 0 12 12"
+      fill="none"
+      stroke="currentColor"
+      strokeWidth={1.1}
+      strokeLinecap="round"
+      aria-hidden
+    >
+      <line x1="1.5" y1="6.5" x2="10.5" y2="6.5" />
+    </svg>
+  );
+}
+
+function WindowMaximizeIcon() {
+  return (
+    <svg
+      width={12}
+      height={12}
+      viewBox="0 0 12 12"
+      fill="none"
+      stroke="currentColor"
+      strokeWidth={1.1}
+      aria-hidden
+    >
+      <rect x="1.5" y="1.5" width="9" height="9" rx="1.5" />
+    </svg>
+  );
+}
+
+function WindowRestoreIcon() {
+  return (
+    <svg
+      width={12}
+      height={12}
+      viewBox="0 0 12 12"
+      fill="none"
+      stroke="currentColor"
+      strokeWidth={1.1}
+      aria-hidden
+    >
+      <rect x="1.5" y="3.5" width="7" height="7" rx="1.25" />
+      <path d="M3.5 3.5V2.75A1.25 1.25 0 0 1 4.75 1.5H9.25A1.25 1.25 0 0 1 10.5 2.75V7.25A1.25 1.25 0 0 1 9.25 8.5H8.5" />
+    </svg>
+  );
+}
+
+function WindowCloseIcon() {
+  return (
+    <svg
+      width={12}
+      height={12}
+      viewBox="0 0 12 12"
+      fill="none"
+      stroke="currentColor"
+      strokeWidth={1.1}
+      strokeLinecap="round"
+      aria-hidden
+    >
+      <path d="M1.5 1.5L10.5 10.5M10.5 1.5L1.5 10.5" />
+    </svg>
+  );
+}
+
 export interface TitleBarProps {
   title?: string;
   platform?: Platform | null;
   isDesktop?: boolean;
+  /** 可选受控最大化态（由顶层常驻壳传入，避免切页重挂时图标闪烁）；未传时由组件自身同步窗口状态。 */
+  isMaximized?: boolean;
+  onToggleMaximize?: () => void;
   sidebarCollapsed?: boolean;
   onExpandSidebar?: () => void;
   leadingAction?: ReactNode;
@@ -30,12 +104,19 @@ export function TitleBar({
   title = "zach-agent",
   platform = null,
   isDesktop = false,
+  isMaximized: controlledMaximized,
+  onToggleMaximize,
   sidebarCollapsed = false,
   onExpandSidebar,
   leadingAction,
   trailing,
 }: TitleBarProps) {
   const showWindowControls = isDesktop && (platform === "windows" || platform === "linux");
+  const internalWindowState = useWindowMaximized(
+    showWindowControls && controlledMaximized === undefined,
+  );
+  const isMaximized = controlledMaximized ?? internalWindowState.isMaximized;
+  const handleToggleMaximize = onToggleMaximize ?? internalWindowState.toggleMaximize;
   // macOS 原生 Overlay 交通灯嵌在窗口左上角：左栏收折后右栏顶栏须预留 72px 安全距再放“展开侧栏”按钮。
   const macosCollapsedInset = sidebarCollapsed && platform === "macos";
 
@@ -65,14 +146,14 @@ export function TitleBar({
             className="h-11 w-11 rounded-none"
             onClick={ignoreFailure(minimizeWindow)}
           >
-            <Minus size={14} strokeWidth={1.6} aria-hidden />
+            <WindowMinimizeIcon />
           </Button>
           <Button
-            aria-label="最大化"
+            aria-label={isMaximized ? "还原" : "最大化"}
             className="h-11 w-11 rounded-none"
-            onClick={ignoreFailure(toggleMaximizeWindow)}
+            onClick={handleToggleMaximize}
           >
-            <Square size={14} strokeWidth={1.6} aria-hidden />
+            {isMaximized ? <WindowRestoreIcon /> : <WindowMaximizeIcon />}
           </Button>
           <Button
             aria-label="关闭"
@@ -80,7 +161,7 @@ export function TitleBar({
             className="h-11 w-11 rounded-none"
             onClick={ignoreFailure(closeWindow)}
           >
-            <X size={14} strokeWidth={1.6} aria-hidden />
+            <WindowCloseIcon />
           </Button>
         </div>
       )}
