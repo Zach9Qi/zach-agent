@@ -19,6 +19,9 @@ use crate::dto::{
     AuthModeDto, CustomConnectionDto, IpcError, ProtocolKindDto, ProviderPresetIdDto,
     ProviderProfileDto, ReasoningEffortDto,
 };
+pub use crate::model_refs::{
+    MAX_RECENT_MODELS, ModelRefConfig, converge_model_refs, record_recent_model,
+};
 use crate::provider_presets::{PROVIDER_PRESETS, ResolvedConnection, resolve_connection_spec};
 
 /// 模型标识最大字符数（复用 `provider-common` 唯一真相源，与三协议 `list_models` 归一化口径完全一致）。
@@ -187,6 +190,10 @@ impl ProviderProfileConfig {
 pub struct ProviderStoreConfig {
     pub active_profile_id: Option<String>,
     pub active_model: Option<String>,
+    #[serde(default)]
+    pub favorite_models: Vec<ModelRefConfig>,
+    #[serde(default)]
+    pub recent_models: Vec<ModelRefConfig>,
     pub profiles: Vec<ProviderProfileConfig>,
 }
 
@@ -538,9 +545,15 @@ pub fn validate_provider_store_config(
         }
     };
 
+    let favorite_models = converge_model_refs(&profiles, &config.favorite_models, None);
+    let recent_models =
+        converge_model_refs(&profiles, &config.recent_models, Some(MAX_RECENT_MODELS));
+
     Ok(ProviderStoreConfig {
         active_profile_id,
         active_model,
+        favorite_models,
+        recent_models,
         profiles,
     })
 }
@@ -1056,6 +1069,7 @@ mod tests {
             active_profile_id: None,
             active_model: Some("claude-sonnet-4-5".into()),
             profiles: vec![sample_profile.clone()],
+            ..Default::default()
         };
         assert_eq!(
             validate_provider_store_config(&model_without_profile)
@@ -1068,6 +1082,7 @@ mod tests {
             active_profile_id: Some("missing-profile".into()),
             active_model: None,
             profiles: vec![sample_profile.clone()],
+            ..Default::default()
         };
         assert_eq!(
             validate_provider_store_config(&dangling_profile)
@@ -1080,6 +1095,7 @@ mod tests {
             active_profile_id: Some("ant-sample".into()),
             active_model: Some("nonexistent-model".into()),
             profiles: vec![sample_profile],
+            ..Default::default()
         };
         assert_eq!(
             validate_provider_store_config(&ghost_model)
@@ -1092,6 +1108,14 @@ mod tests {
         let multi = ProviderStoreConfig {
             active_profile_id: Some("chat-relay".into()),
             active_model: Some("deepseek-chat".into()),
+            favorite_models: vec![ModelRefConfig {
+                profile_id: "ant-main".into(),
+                model: "claude-opus-4-1".into(),
+            }],
+            recent_models: vec![ModelRefConfig {
+                profile_id: "chat-relay".into(),
+                model: "deepseek-chat".into(),
+            }],
             profiles: vec![
                 ProviderProfileConfig {
                     id: "ant-main".into(),

@@ -452,6 +452,22 @@
     "platform": "windows",
     "activeProfileId": "ant-main",
     "activeModel": "claude-sonnet-4-5",
+    "favoriteModels": [
+      {
+        "profileId": "ant-main",
+        "model": "claude-sonnet-4-5"
+      }
+    ],
+    "recentModels": [
+      {
+        "profileId": "ant-main",
+        "model": "claude-sonnet-4-5"
+      },
+      {
+        "profileId": "resp-official",
+        "model": "gpt-5"
+      }
+    ],
     "maxSteps": 32,
     "providerPresets": [
       {
@@ -597,6 +613,16 @@
     "profileId": "ant-main",
     "model": "claude-sonnet-4-5",
     "effort": null
+  },
+  "setModelFavoriteInput": {
+    "profileId": "ant-main",
+    "model": "claude-opus-4-1",
+    "favorite": true
+  },
+  "setModelFavoriteRemoveInput": {
+    "profileId": "ant-main",
+    "model": "claude-opus-4-1",
+    "favorite": false
   },
   "setMaxStepsInput": {
     "maxSteps": 32

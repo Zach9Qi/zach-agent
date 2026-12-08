@@ -25,6 +25,7 @@ import type {
   SaveProviderProfileInput,
   SetActiveModelInput,
   SetMaxStepsInput,
+  SetModelFavoriteInput,
   SetModelReasoningEffortInput,
   SyncProviderModelsInput,
   SyncProviderModelsResult,
@@ -140,6 +141,17 @@ export async function setModelReasoningEffort(
   }
   try {
     return await invoke<RuntimeStatusDto>("set_model_reasoning_effort", { input });
+  } catch (error) {
+    throw normalizeIpcError(error);
+  }
+}
+
+export async function setModelFavorite(input: SetModelFavoriteInput): Promise<RuntimeStatusDto> {
+  if (!isTauriDesktop()) {
+    throw previewRuntimeUnavailableError("收藏或取消收藏模型");
+  }
+  try {
+    return await invoke<RuntimeStatusDto>("set_model_favorite", { input });
   } catch (error) {
     throw normalizeIpcError(error);
   }

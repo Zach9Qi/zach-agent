@@ -3,6 +3,7 @@ import { useState } from "react";
 
 import { cn } from "@/lib/cn";
 import { Button } from "@/lib/ui/button";
+import { ModelName } from "@/lib/ui/model-name";
 import { SearchField } from "@/lib/ui/search-field";
 import { SettingsGroup, SettingsRow } from "@/lib/ui/settings-group";
 import { FieldCluster, TextField } from "@/lib/ui/text-field";
@@ -168,13 +169,13 @@ export function ProviderModelsGroup({
                         "flex min-w-0 flex-1 items-center gap-2 py-2 pr-1.5 pl-3 text-left transition-colors duration-140 ease-apple focus-visible:outline-none",
                         "after:absolute after:inset-0",
                         "focus-visible:after:ring-2 focus-visible:after:ring-inset focus-visible:after:ring-accent",
-                        isPreferred ? "font-medium text-fg" : "text-fg-secondary",
+                        isPreferred ? "font-medium text-fg" : "text-fg",
                       )}
                     >
                       <span className="flex size-3.5 shrink-0 items-center justify-center">
-                        {isPreferred && <Check size={14} strokeWidth={1.6} aria-hidden />}
+                        {isPreferred && <Check size={14} strokeWidth={1.8} aria-hidden />}
                       </span>
-                      <span className="truncate font-mono text-meta">{entry.id}</span>
+                      <ModelName model={entry.id} selected={isPreferred} />
                       {!entry.synced && entry.custom && (
                         <span className="shrink-0 text-meta text-fg-secondary">自定义</span>
                       )}

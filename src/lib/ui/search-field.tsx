@@ -1,5 +1,5 @@
 import { Search, X } from "lucide-react";
-import { useRef } from "react";
+import { useRef, type RefObject } from "react";
 
 import { cn } from "@/lib/cn";
 
@@ -18,6 +18,7 @@ export interface SearchFieldProps {
   // 默认阻止回车触发表单隐式提交（实时搜索过滤框不应误提交外层表单，如聊天输入舱或配置弹窗）。
   preventEnterSubmit?: boolean;
   autoFocus?: boolean;
+  inputRef?: RefObject<HTMLInputElement | null>;
 }
 
 // 统一带图标与清空按钮的搜索输入原语（docs/design/patterns.md 第 7 节）。
@@ -32,8 +33,10 @@ export function SearchField({
   surface = "canvas",
   preventEnterSubmit = true,
   autoFocus = false,
+  inputRef: externalInputRef,
 }: SearchFieldProps) {
-  const inputRef = useRef<HTMLInputElement>(null);
+  const internalInputRef = useRef<HTMLInputElement>(null);
+  const inputRef = externalInputRef ?? internalInputRef;
   const compact = size === "sm";
 
   return (

@@ -5,6 +5,7 @@ mod commands;
 mod config_store;
 mod dto;
 mod keychain;
+mod model_refs;
 mod navigation;
 mod policy_config;
 mod provider_config;
@@ -30,8 +31,8 @@ pub use commands::{
     AppInfo, app_info, cancel_run, delete_provider_profile, delete_session, get_runtime_status,
     get_security_policy, get_session_detail, list_sessions, refresh_provider_models,
     rename_session, resolve_approval, save_provider_profile, save_security_policy, send_message,
-    set_active_model, set_max_steps, set_model_reasoning_effort, set_session_workspace,
-    sync_provider_models, test_provider_model,
+    set_active_model, set_max_steps, set_model_favorite, set_model_reasoning_effort,
+    set_session_workspace, sync_provider_models, test_provider_model,
 };
 pub use config_store::{
     ConfigPaths, POLICY_CONFIG_FILENAME, PROVIDERS_CONFIG_FILENAME, SETTINGS_CONFIG_FILENAME,
@@ -41,16 +42,17 @@ pub use dto::{
     BuiltinToolPolicyActionDto, CancelRunAck, CancelRunInput, ChatMessageDto, ChatMessageRoleDto,
     ChatStreamEnvelope, ChatStreamEvent, CustomConnectionDto, CustomPolicyRuleDto,
     DeleteProviderProfileInput, DeleteSessionAck, ImageSourceDto, IpcError, IpcErrorCode,
-    PartialUsageDto, PlatformDto, PolicyEffectKindDto, ProtocolKindDto, ProviderPresetDto,
-    ProviderPresetIdDto, ProviderProfileDto, ReasoningEffortDto, RefreshProviderModelsInput,
-    RenameSessionInput, ResolveApprovalAck, ResolveApprovalInput, RunFinishedOutcomeDto,
-    RuntimeStatusDto, SaveProviderProfileInput, SaveSecurityPolicyInput, SecurityPolicyDto,
-    SendMessageInput, SessionDetailDto, SessionIdInput, SessionSummaryDto, SetActiveModelInput,
-    SetMaxStepsInput, SetModelReasoningEffortInput, SetSessionWorkspaceInput, StartRunAck,
-    StopReasonDto, SyncProviderModelsInput, SyncProviderModelsResult, TestProviderModelInput,
-    TestProviderModelResult, TokenUsageDto, ToolCallStatusDto, ToolOutputChannelDto, ToolOutputDto,
-    ToolResultContentDto, TraceStepDto, TraceStepStatusDto, TraceToolCallDto, WorkspaceBoundaryDto,
-    project_agent_event, redact_sensitive_text, to_ipc_error,
+    ModelRefDto, PartialUsageDto, PlatformDto, PolicyEffectKindDto, ProtocolKindDto,
+    ProviderPresetDto, ProviderPresetIdDto, ProviderProfileDto, ReasoningEffortDto,
+    RefreshProviderModelsInput, RenameSessionInput, ResolveApprovalAck, ResolveApprovalInput,
+    RunFinishedOutcomeDto, RuntimeStatusDto, SaveProviderProfileInput, SaveSecurityPolicyInput,
+    SecurityPolicyDto, SendMessageInput, SessionDetailDto, SessionIdInput, SessionSummaryDto,
+    SetActiveModelInput, SetMaxStepsInput, SetModelFavoriteInput, SetModelReasoningEffortInput,
+    SetSessionWorkspaceInput, StartRunAck, StopReasonDto, SyncProviderModelsInput,
+    SyncProviderModelsResult, TestProviderModelInput, TestProviderModelResult, TokenUsageDto,
+    ToolCallStatusDto, ToolOutputChannelDto, ToolOutputDto, ToolResultContentDto, TraceStepDto,
+    TraceStepStatusDto, TraceToolCallDto, WorkspaceBoundaryDto, project_agent_event,
+    redact_sensitive_text, to_ipc_error,
 };
 pub use keychain::{
     DEFAULT_SERVICE_NAME, KeychainCredentialStore, KeychainDriver, OsKeychainDriver,
@@ -62,11 +64,12 @@ pub use policy_config::{
     validate_persistent_policy_config,
 };
 pub use provider_config::{
-    CustomConnectionConfig, MAX_MAX_OUTPUT_TOKENS, MAX_MODEL_ID_CHARS, MIN_MAX_OUTPUT_TOKENS,
-    NormalizedOrigin, ProviderProfileConfig, ProviderStoreConfig,
-    converge_profile_reasoning_efforts, extract_normalized_origin, infer_openai_chat_system_role,
-    load_provider_store_or_default, profile_credential_key, save_provider_store_atomic,
-    validate_base_url, validate_custom_connection, validate_max_output_tokens,
+    CustomConnectionConfig, MAX_MAX_OUTPUT_TOKENS, MAX_MODEL_ID_CHARS, MAX_RECENT_MODELS,
+    MIN_MAX_OUTPUT_TOKENS, ModelRefConfig, NormalizedOrigin, ProviderProfileConfig,
+    ProviderStoreConfig, converge_model_refs, converge_profile_reasoning_efforts,
+    extract_normalized_origin, infer_openai_chat_system_role, load_provider_store_or_default,
+    profile_credential_key, record_recent_model, save_provider_store_atomic, validate_base_url,
+    validate_custom_connection, validate_max_output_tokens,
     validate_max_output_tokens_for_protocol, validate_model, validate_model_list,
     validate_profile_id, validate_profile_name, validate_provider_profile,
     validate_provider_store_config, validate_reasoning_effort_for_protocol,
@@ -144,6 +147,7 @@ pub fn configure_builder<R: tauri::Runtime>(
             commands::delete_provider_profile,
             commands::set_active_model,
             commands::set_model_reasoning_effort,
+            commands::set_model_favorite,
             commands::set_max_steps,
             commands::sync_provider_models,
             commands::refresh_provider_models,

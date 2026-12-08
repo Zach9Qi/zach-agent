@@ -19,6 +19,7 @@ import type { IpcError, Platform } from "@/types/ipc-common";
 import type { SaveSecurityPolicyInput, SecurityPolicyDto } from "@/types/ipc-policy";
 import type {
   DeleteProviderProfileInput,
+  ModelRefDto,
   ProtocolKind,
   ProviderPresetDto,
   ProviderProfileDto,
@@ -28,6 +29,7 @@ import type {
   SaveProviderProfileInput,
   SetActiveModelInput,
   SetMaxStepsInput,
+  SetModelFavoriteInput,
   SetModelReasoningEffortInput,
   SyncProviderModelsInput,
   TestProviderModelInput,
@@ -77,6 +79,7 @@ export interface DesktopTestHarness {
   deleteProfileInputs: DeleteProviderProfileInput[];
   setActiveModelInputs: SetActiveModelInput[];
   setEffortInputs: SetModelReasoningEffortInput[];
+  setFavoriteInputs: SetModelFavoriteInput[];
   setMaxStepsInputs: SetMaxStepsInput[];
   syncModelsInputs: SyncProviderModelsInput[];
   refreshModelsInputs: RefreshProviderModelsInput[];
@@ -151,6 +154,8 @@ export function makeDefaultStatus(platform: Platform, apiKeyConfigured: boolean)
     activeModel: "claude-sonnet-4-5",
     maxSteps: null,
     providerPresets: presets,
+    favoriteModels: [],
+    recentModels: [],
     profiles: [
       {
         id: "anthropic-default",
@@ -219,6 +224,7 @@ export function setupDesktopMock(options?: {
   const deleteProfileInputs: DeleteProviderProfileInput[] = [];
   const setActiveModelInputs: SetActiveModelInput[] = [];
   const setEffortInputs: SetModelReasoningEffortInput[] = [];
+  const setFavoriteInputs: SetModelFavoriteInput[] = [];
   const setMaxStepsInputs: SetMaxStepsInput[] = [];
   const syncModelsInputs: SyncProviderModelsInput[] = [];
   const refreshModelsInputs: RefreshProviderModelsInput[] = [];
@@ -245,6 +251,29 @@ export function setupDesktopMock(options?: {
       .sort((a, b) => b.updatedAtMs - a.updatedAtMs || b.createdAtMs - a.createdAtMs || a.id.localeCompare(b.id));
   }
 
+  function convergeRefs(profiles: readonly ProviderProfileDto[], refs: readonly ModelRefDto[], limit?: number): ModelRefDto[] {
+    const out: ModelRefDto[] = [];
+    const seen = new Set<string>();
+    for (const ref of refs) {
+      if (limit !== undefined && out.length >= limit) break;
+      const profile = profiles.find((p) => p.id === ref.profileId);
+      const valid = Boolean(profile && (profile.syncedModels.includes(ref.model) || profile.customModels.includes(ref.model)));
+      const key = `${ref.profileId}:${ref.model}`;
+      if (valid && !seen.has(key)) {
+        seen.add(key);
+        out.push({ ...ref });
+      }
+    }
+    return out;
+  }
+
+  function recordRecent(refs: readonly ModelRefDto[], profileId: string, model: string): ModelRefDto[] {
+    return [
+      { profileId, model },
+      ...refs.filter((item) => !(item.profileId === profileId && item.model === model)),
+    ].slice(0, 20);
+  }
+
   function cloneStatus(): RuntimeStatusDto {
     return {
       ...status,
@@ -252,6 +281,8 @@ export function setupDesktopMock(options?: {
         ...preset,
         defaultModels: [...preset.defaultModels],
       })),
+      favoriteModels: status.favoriteModels.map((item) => ({ ...item })),
+      recentModels: status.recentModels.map((item) => ({ ...item })),
       profiles: status.profiles.map((p) => ({
         ...p,
         ...(p.custom ? { custom: { ...p.custom } } : {}),
@@ -273,6 +304,7 @@ export function setupDesktopMock(options?: {
     deleteProfileInputs,
     setActiveModelInputs,
     setEffortInputs,
+    setFavoriteInputs,
     setMaxStepsInputs,
     syncModelsInputs,
     refreshModelsInputs,
@@ -598,6 +630,16 @@ export function setupDesktopMock(options?: {
           profiles: nextProfiles,
           activeProfileId: nextActiveProfileId,
           activeModel: nextActiveModel,
+          favoriteModels: convergeRefs(nextProfiles, status.favoriteModels),
+          recentModels: convergeRefs(
+            nextProfiles,
+            nextActiveProfileId &&
+              nextActiveModel &&
+              (nextActiveProfileId !== status.activeProfileId || nextActiveModel !== status.activeModel)
+              ? recordRecent(status.recentModels, nextActiveProfileId, nextActiveModel)
+              : status.recentModels,
+            20,
+          ),
         };
         return Promise.resolve(cloneStatus());
       }
@@ -619,6 +661,8 @@ export function setupDesktopMock(options?: {
           profiles: nextProfiles,
           activeProfileId: nextActiveProfileId,
           activeModel: nextActiveModel,
+          favoriteModels: convergeRefs(nextProfiles, status.favoriteModels),
+          recentModels: convergeRefs(nextProfiles, status.recentModels, 20),
         };
         return Promise.resolve(cloneStatus());
       }
@@ -629,6 +673,25 @@ export function setupDesktopMock(options?: {
           ...status,
           activeProfileId: input.profileId,
           activeModel: input.model,
+          recentModels: recordRecent(status.recentModels, input.profileId, input.model),
+        };
+        return Promise.resolve(cloneStatus());
+      }
+      case "set_model_favorite": {
+        const input = args.input as SetModelFavoriteInput;
+        setFavoriteInputs.push(input);
+        const nextFavorites = input.favorite
+          ? status.favoriteModels.some(
+              (item) => item.profileId === input.profileId && item.model === input.model,
+            )
+            ? status.favoriteModels
+            : [...status.favoriteModels, { profileId: input.profileId, model: input.model }]
+          : status.favoriteModels.filter(
+              (item) => !(item.profileId === input.profileId && item.model === input.model),
+            );
+        status = {
+          ...status,
+          favoriteModels: convergeRefs(status.profiles, nextFavorites),
         };
         return Promise.resolve(cloneStatus());
       }
@@ -692,6 +755,8 @@ export function setupDesktopMock(options?: {
             ...cloneStatus(),
             profiles: nextProfiles,
             activeModel: nextActiveModel,
+            favoriteModels: convergeRefs(nextProfiles, status.favoriteModels),
+            recentModels: convergeRefs(nextProfiles, status.recentModels, 20),
           };
           status = nextStatus;
           return cloneStatus();

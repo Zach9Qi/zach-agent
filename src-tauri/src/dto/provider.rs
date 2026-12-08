@@ -174,6 +174,14 @@ pub struct ProviderProfileDto {
     pub api_key_configured: bool,
 }
 
+/// 跨服务商指向具体模型的轻量引用 DTO（收藏与最近使用模型列表，均不含密钥）。
+#[derive(Debug, Clone, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct ModelRefDto {
+    pub profile_id: String,
+    pub model: String,
+}
+
 /// 运行时非敏感状态摘要（ADR-0013 / ADR-0014 / ADR-0021），绝不含任何密钥明文。
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
@@ -183,6 +191,10 @@ pub struct RuntimeStatusDto {
     pub active_model: Option<String>,
     pub profiles: Vec<ProviderProfileDto>,
     pub provider_presets: Vec<ProviderPresetDto>,
+    #[serde(default)]
+    pub favorite_models: Vec<ModelRefDto>,
+    #[serde(default)]
+    pub recent_models: Vec<ModelRefDto>,
     #[serde(default)]
     pub max_steps: Option<u32>,
 }
@@ -255,6 +267,15 @@ pub struct SetModelReasoningEffortInput {
     pub model: String,
     #[serde(default)]
     pub effort: Option<ReasoningEffortDto>,
+}
+
+/// 收藏或取消收藏指定连接配置下某个模型的入参。
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct SetModelFavoriteInput {
+    pub profile_id: String,
+    pub model: String,
+    pub favorite: bool,
 }
 
 /// 设置或清除全局单轮最大执行步数的入参（ADR-0014 决策 9）。

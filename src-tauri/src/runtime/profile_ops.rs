@@ -9,18 +9,19 @@ use provider_openai_chat::OpenAiChatProvider;
 use provider_openai_responses::OpenAiResponsesProvider;
 
 use crate::dto::{
-    DeleteProviderProfileInput, IpcError, PlatformDto, ProtocolKindDto, ProviderPresetIdDto,
-    RuntimeStatusDto, SaveProviderProfileInput, SaveSecurityPolicyInput, SecurityPolicyDto,
-    SetActiveModelInput, SetMaxStepsInput, SetModelReasoningEffortInput, to_ipc_error,
+    DeleteProviderProfileInput, IpcError, ModelRefDto, PlatformDto, ProtocolKindDto,
+    ProviderPresetIdDto, RuntimeStatusDto, SaveProviderProfileInput, SaveSecurityPolicyInput,
+    SecurityPolicyDto, SetActiveModelInput, SetMaxStepsInput, SetModelFavoriteInput,
+    SetModelReasoningEffortInput, to_ipc_error,
 };
 use crate::policy_config::{
     PersistentPolicyConfig, save_policy_config_atomic, validate_persistent_policy_config,
 };
 use crate::provider_config::{
-    CustomConnectionConfig, ProviderProfileConfig, ProviderStoreConfig,
+    CustomConnectionConfig, ModelRefConfig, ProviderProfileConfig, ProviderStoreConfig,
     converge_profile_reasoning_efforts, extract_normalized_origin, profile_credential_key,
-    save_provider_store_atomic, validate_max_output_tokens_for_protocol, validate_model,
-    validate_model_list, validate_profile_id, validate_profile_name,
+    record_recent_model, save_provider_store_atomic, validate_max_output_tokens_for_protocol,
+    validate_model, validate_model_list, validate_profile_id, validate_profile_name,
     validate_provider_store_config, validate_reasoning_effort_for_protocol,
 };
 use crate::provider_presets::{
@@ -91,6 +92,16 @@ impl ChatRuntime {
             active_model: providers.active_model.clone(),
             profiles,
             provider_presets: list_provider_preset_dtos(),
+            favorite_models: providers
+                .favorite_models
+                .iter()
+                .map(ModelRefDto::from)
+                .collect(),
+            recent_models: providers
+                .recent_models
+                .iter()
+                .map(ModelRefDto::from)
+                .collect(),
             max_steps: settings.max_steps,
         }
     }
@@ -239,6 +250,10 @@ impl ChatRuntime {
         let write_guard = self.providers_write_lock.lock().await;
 
         let mut next_store = self.providers_snapshot();
+        let prev_active = (
+            next_store.active_profile_id.clone(),
+            next_store.active_model.clone(),
+        );
         let editing_same_active = next_store.active_profile_id.as_deref() == Some(id.as_str());
         let should_recompute_active = input.activate == Some(true)
             || next_store.active_profile_id.is_none()
@@ -280,7 +295,12 @@ impl ChatRuntime {
                 })
                 .or_else(|| next_profile.first_available_model().map(str::to_owned));
             next_store.active_profile_id = Some(id.clone());
-            next_store.active_model = resolved_model;
+            next_store.active_model = resolved_model.clone();
+            if let Some(active_model) = resolved_model
+                && prev_active != (Some(id.clone()), Some(active_model.clone()))
+            {
+                record_recent_model(&mut next_store.recent_models, id.clone(), active_model);
+            }
         }
 
         let validated_store = validate_provider_store_config(&next_store)?;
@@ -369,10 +389,53 @@ impl ChatRuntime {
             )));
         }
 
-        next_store.active_profile_id = Some(profile_id);
-        next_store.active_model = Some(model);
+        next_store.active_profile_id = Some(profile_id.clone());
+        next_store.active_model = Some(model.clone());
+        record_recent_model(&mut next_store.recent_models, profile_id, model);
         let validated_store = validate_provider_store_config(&next_store)?;
 
+        self.persist_provider_store(&write_guard, validated_store)
+            .await
+    }
+
+    /// 收藏或取消收藏指定连接配置下的可用模型（原子写 `providers.json`）。
+    pub async fn set_model_favorite(
+        &self,
+        input: SetModelFavoriteInput,
+    ) -> Result<RuntimeStatusDto, IpcError> {
+        let profile_id = validate_profile_id(&input.profile_id)?;
+        let model = validate_model(&input.model)?;
+        let write_guard = self.providers_write_lock.lock().await;
+
+        let mut next_store = self.providers_snapshot();
+        let Some(profile) = next_store.find_profile(&profile_id) else {
+            return Err(IpcError::invalid_input(format!(
+                "连接配置 `{profile_id}` 不存在"
+            )));
+        };
+        if !profile.contains_model(&model) {
+            return Err(IpcError::invalid_input(format!(
+                "模型 `{model}` 不属于连接配置 `{profile_id}` 的可用模型列表"
+            )));
+        }
+
+        if input.favorite {
+            let exists = next_store
+                .favorite_models
+                .iter()
+                .any(|item| item.profile_id == profile_id && item.model == model);
+            if !exists {
+                next_store
+                    .favorite_models
+                    .push(ModelRefConfig { profile_id, model });
+            }
+        } else {
+            next_store
+                .favorite_models
+                .retain(|item| !(item.profile_id == profile_id && item.model == model));
+        }
+
+        let validated_store = validate_provider_store_config(&next_store)?;
         self.persist_provider_store(&write_guard, validated_store)
             .await
     }

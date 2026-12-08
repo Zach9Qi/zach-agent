@@ -62,6 +62,11 @@ export interface ProviderProfileDto {
   apiKeyConfigured: boolean;
 }
 
+export interface ModelRefDto {
+  profileId: string;
+  model: string;
+}
+
 export interface RuntimeStatusDto {
   platform: Platform;
   activeProfileId: string | null;
@@ -69,6 +74,8 @@ export interface RuntimeStatusDto {
   maxSteps: number | null;
   profiles: ProviderProfileDto[];
   providerPresets: ProviderPresetDto[];
+  favoriteModels: ModelRefDto[];
+  recentModels: ModelRefDto[];
 }
 
 export interface SaveProviderProfileInput {
@@ -98,6 +105,12 @@ export interface SetModelReasoningEffortInput {
   profileId: string;
   model: string;
   effort: ReasoningEffort | null;
+}
+
+export interface SetModelFavoriteInput {
+  profileId: string;
+  model: string;
+  favorite: boolean;
 }
 
 export interface SetMaxStepsInput {

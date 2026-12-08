@@ -11,6 +11,7 @@ import {
   saveSecurityPolicy,
   setActiveModel,
   setMaxSteps,
+  setModelFavorite,
   setModelReasoningEffort,
   syncProviderModels,
   testProviderModel,
@@ -145,6 +146,15 @@ export function useRuntimeSettings({ isDesktop, onApiKeyReady }: UseRuntimeSetti
     applyUpdatedRuntimeStatus(updated);
   }
 
+  async function handleSetModelFavorite(
+    profileId: string,
+    model: string,
+    favorite: boolean,
+  ): Promise<void> {
+    const updated = await setModelFavorite({ profileId, model, favorite });
+    applyUpdatedRuntimeStatus(updated);
+  }
+
   async function handleSetMaxSteps(maxSteps: number | null): Promise<void> {
     const updated = await setMaxSteps({ maxSteps });
     applyUpdatedRuntimeStatus(updated);
@@ -184,6 +194,7 @@ export function useRuntimeSettings({ isDesktop, onApiKeyReady }: UseRuntimeSetti
     handleDeleteProfile,
     handleSelectActiveModel,
     handleSetModelReasoningEffort,
+    handleSetModelFavorite,
     handleSetMaxSteps,
     handleSyncModels,
     handleRefreshModels,

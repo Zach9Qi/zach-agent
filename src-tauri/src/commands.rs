@@ -9,9 +9,9 @@ use crate::dto::{
     IpcError, RefreshProviderModelsInput, RenameSessionInput, ResolveApprovalAck,
     ResolveApprovalInput, RuntimeStatusDto, SaveProviderProfileInput, SaveSecurityPolicyInput,
     SecurityPolicyDto, SendMessageInput, SessionDetailDto, SessionIdInput, SessionSummaryDto,
-    SetActiveModelInput, SetMaxStepsInput, SetModelReasoningEffortInput, SetSessionWorkspaceInput,
-    StartRunAck, SyncProviderModelsInput, SyncProviderModelsResult, TestProviderModelInput,
-    TestProviderModelResult,
+    SetActiveModelInput, SetMaxStepsInput, SetModelFavoriteInput, SetModelReasoningEffortInput,
+    SetSessionWorkspaceInput, StartRunAck, SyncProviderModelsInput, SyncProviderModelsResult,
+    TestProviderModelInput, TestProviderModelResult,
 };
 use crate::runtime::ChatRuntime;
 
@@ -78,6 +78,15 @@ pub async fn set_model_reasoning_effort(
     input: SetModelReasoningEffortInput,
 ) -> Result<RuntimeStatusDto, IpcError> {
     state.set_model_reasoning_effort(input).await
+}
+
+/// 收藏或取消收藏指定连接配置下的可用模型。
+#[tauri::command]
+pub async fn set_model_favorite(
+    state: State<'_, ChatRuntime>,
+    input: SetModelFavoriteInput,
+) -> Result<RuntimeStatusDto, IpcError> {
+    state.set_model_favorite(input).await
 }
 
 /// 设置或清除全局单轮最大执行步数（原子落盘 `settings.json`，`maxSteps: null` 不设上限，非空范围 `1..=1000`）。

@@ -19,6 +19,7 @@ import type { IpcError, Platform } from "../src/types/ipc-common";
 import type { SaveSecurityPolicyInput, SecurityPolicyDto } from "../src/types/ipc-policy";
 import type {
   DeleteProviderProfileInput,
+  ModelRefDto,
   ProtocolKind,
   ProviderPresetDto,
   ProviderProfileDto,
@@ -28,6 +29,7 @@ import type {
   SaveProviderProfileInput,
   SetActiveModelInput,
   SetMaxStepsInput,
+  SetModelFavoriteInput,
   SetModelReasoningEffortInput,
   SyncProviderModelsInput,
   TestProviderModelInput,
@@ -220,6 +222,8 @@ export async function installTauriMock(page: Page, handlers: TauriMockHandlers =
           ? (config.runtimeStatus.maxSteps ?? null)
           : null,
       providerPresets,
+      favoriteModels: (config.runtimeStatus?.favoriteModels ?? []).map((item) => ({ ...item })),
+      recentModels: (config.runtimeStatus?.recentModels ?? []).map((item) => ({ ...item })),
       profiles: initialProfiles,
     };
 
@@ -254,6 +258,39 @@ export async function installTauriMock(page: Page, handlers: TauriMockHandlers =
       enableHighRiskCommandBaseline: true,
     };
 
+    function convergeModelRefs(
+      profiles: readonly ProviderProfileDto[],
+      refs: readonly ModelRefDto[],
+      limit?: number,
+    ): ModelRefDto[] {
+      const out: ModelRefDto[] = [];
+      const seen = new Set<string>();
+      for (const item of refs) {
+        if (limit !== undefined && out.length >= limit) break;
+        const prof = profiles.find((p) => p.id === item.profileId);
+        const valid = Boolean(
+          prof && (prof.syncedModels.includes(item.model) || prof.customModels.includes(item.model)),
+        );
+        const key = `${item.profileId}:${item.model}`;
+        if (valid && !seen.has(key)) {
+          seen.add(key);
+          out.push({ ...item });
+        }
+      }
+      return out;
+    }
+
+    function recordRecentModel(
+      refs: readonly ModelRefDto[],
+      profileId: string,
+      model: string,
+    ): ModelRefDto[] {
+      return [
+        { profileId, model },
+        ...refs.filter((item) => !(item.profileId === profileId && item.model === model)),
+      ].slice(0, 20);
+    }
+
     function cloneStatus(): RuntimeStatusDto {
       return {
         ...status,
@@ -261,6 +298,8 @@ export async function installTauriMock(page: Page, handlers: TauriMockHandlers =
           ...preset,
           defaultModels: [...preset.defaultModels],
         })),
+        favoriteModels: status.favoriteModels.map((item) => ({ ...item })),
+        recentModels: status.recentModels.map((item) => ({ ...item })),
         profiles: status.profiles.map((p) => ({
           ...p,
           ...(p.custom ? { custom: { ...p.custom } } : {}),
@@ -809,11 +848,22 @@ export async function installTauriMock(page: Page, handlers: TauriMockHandlers =
                     ? nextActiveModel
                     : (available[0] ?? null);
             }
+            const activeChanged =
+              nextActiveProfileId !== status.activeProfileId ||
+              nextActiveModel !== status.activeModel;
             status = {
               ...status,
               profiles: nextProfiles,
               activeProfileId: nextActiveProfileId,
               activeModel: nextActiveModel,
+              favoriteModels: convergeModelRefs(nextProfiles, status.favoriteModels),
+              recentModels: convergeModelRefs(
+                nextProfiles,
+                activeChanged && nextActiveProfileId && nextActiveModel
+                  ? recordRecentModel(status.recentModels, nextActiveProfileId, nextActiveModel)
+                  : status.recentModels,
+                20,
+              ),
             };
             return Promise.resolve(cloneStatus());
           }
@@ -850,6 +900,8 @@ export async function installTauriMock(page: Page, handlers: TauriMockHandlers =
               profiles: nextProfiles,
               activeProfileId: nextActiveProfileId,
               activeModel: nextActiveModel,
+              favoriteModels: convergeModelRefs(nextProfiles, status.favoriteModels),
+              recentModels: convergeModelRefs(nextProfiles, status.recentModels, 20),
             };
             return Promise.resolve(cloneStatus());
           }
@@ -879,10 +931,54 @@ export async function installTauriMock(page: Page, handlers: TauriMockHandlers =
                 retryable: false,
               });
             }
+            const nextModel = input.model.trim();
             status = {
               ...status,
               activeProfileId: profile.id,
-              activeModel: input.model.trim(),
+              activeModel: nextModel,
+              recentModels: recordRecentModel(status.recentModels, profile.id, nextModel),
+            };
+            return Promise.resolve(cloneStatus());
+          }
+
+          case "set_model_favorite": {
+            const input = args.input as SetModelFavoriteInput | undefined;
+            if (!input || !input.profileId.trim() || !input.model.trim()) {
+              return Promise.reject({
+                code: "INVALID_INPUT",
+                message: "profileId 与 model 不能为空",
+                retryable: false,
+              });
+            }
+            const profile = status.profiles.find((p) => p.id === input.profileId);
+            if (!profile) {
+              return Promise.reject({
+                code: "INVALID_INPUT",
+                message: `连接配置 \`${input.profileId}\` 不存在`,
+                retryable: false,
+              });
+            }
+            const model = input.model.trim();
+            const available = [...profile.syncedModels, ...profile.customModels];
+            if (!available.includes(model)) {
+              return Promise.reject({
+                code: "INVALID_INPUT",
+                message: `模型 \`${model}\` 不在配置可用列表中`,
+                retryable: false,
+              });
+            }
+            const nextFavorites = input.favorite
+              ? status.favoriteModels.some(
+                  (item) => item.profileId === profile.id && item.model === model,
+                )
+                ? status.favoriteModels
+                : [...status.favoriteModels, { profileId: profile.id, model }]
+              : status.favoriteModels.filter(
+                  (item) => !(item.profileId === profile.id && item.model === model),
+                );
+            status = {
+              ...status,
+              favoriteModels: convergeModelRefs(status.profiles, nextFavorites),
             };
             return Promise.resolve(cloneStatus());
           }
@@ -1177,6 +1273,8 @@ export async function installTauriMock(page: Page, handlers: TauriMockHandlers =
                 ...status,
                 profiles: nextProfiles,
                 activeModel: nextActiveModel,
+                favoriteModels: convergeModelRefs(nextProfiles, status.favoriteModels),
+                recentModels: convergeModelRefs(nextProfiles, status.recentModels, 20),
               };
               return Promise.resolve(cloneStatus());
             };
