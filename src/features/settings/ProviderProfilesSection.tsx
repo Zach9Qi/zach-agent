@@ -309,19 +309,6 @@ export function ProviderProfilesSection({
         </div>
       )}
 
-      {configReady && visibleProfiles.length > 0 && onTestModel && (
-        <ModelTestSection
-          profiles={visibleProfiles}
-          configReady={configReady}
-          probeStates={probeMap}
-          batchRunning={batchRunning}
-          onTestSingle={(profile, modelId) => void testSingleModel(profile, modelId)}
-          onTestBatch={(targets) => void testBatchModels(targets)}
-          onStopBatch={stopBatchTest}
-          onClearResults={clearProbeResults}
-        />
-      )}
-
       {configReady && profiles.length > 0 && matchesSectionOverview && quickAddPresets.length > 0 && (
         <div className="space-y-2.5">
           <h2 className="px-1 text-meta font-medium text-fg-secondary">快速添加</h2>
@@ -340,6 +327,19 @@ export function ProviderProfilesSection({
             ))}
           </div>
         </div>
+      )}
+
+      {configReady && visibleProfiles.length > 0 && onTestModel && (
+        <ModelTestSection
+          profiles={visibleProfiles}
+          configReady={configReady}
+          probeStates={probeMap}
+          batchRunning={batchRunning}
+          onTestSingle={(profile, modelId) => void testSingleModel(profile, modelId)}
+          onTestBatch={(targets) => void testBatchModels(targets)}
+          onStopBatch={stopBatchTest}
+          onClearResults={clearProbeResults}
+        />
       )}
 
       {editorInitialDraft && (

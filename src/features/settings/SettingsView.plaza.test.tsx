@@ -198,7 +198,11 @@ describe("SettingsView 模型广场、按需同步与独立模型测试区", () 
     await user.click(within(orCard).getByRole("button", { name: "刷新 OpenRouter 聚合 模型列表" }));
     expect(await screen.findByRole("alert")).toHaveTextContent("拉取超时");
 
-    // 4. 底部“快速添加”列出尚未接入的厂商预设，点击“DeepSeek”直接预选打开添加弹窗。
+    // 4. “快速添加”位于“模型测试”上方并列出尚未接入的厂商预设，点击“DeepSeek”直接预选打开添加弹窗。
+    const quickAddHeading = screen.getByRole("heading", { level: 2, name: "快速添加" });
+    expect(
+      quickAddHeading.compareDocumentPosition(testRegion) & Node.DOCUMENT_POSITION_FOLLOWING,
+    ).toBe(Node.DOCUMENT_POSITION_FOLLOWING);
     const deepseekQuickBtn = screen.getByRole("button", { name: "DeepSeek" });
     expect(deepseekQuickBtn.querySelector('svg[data-provider-icon="deepseek"]')).not.toBeNull();
     await user.click(deepseekQuickBtn);
@@ -472,8 +476,11 @@ describe("SettingsView 模型广场、按需同步与独立模型测试区", () 
       aboutSlot: null,
     });
 
-    // 1. 测试区内跨模型并发单测：一个成功显示“已连通 · 184ms”，一个失败仅在行下 role=alert 单处显示。
+    // 1. 测试区内跨模型并发单测：跨服务商同名模型在「全部」视图同行标注各自服务商区分，一个成功显示“已连通 · 184ms”，一个失败仅在行下 role=alert 单处显示。
     const testRegion = screen.getByRole("region", { name: "模型测试" });
+    const dupTags = testRegion.querySelectorAll('[data-duplicate-model="true"]');
+    expect(dupTags).toHaveLength(2);
+    expect([...dupTags].map((el) => el.textContent)).toEqual(["Anthropic 官方", "Anthropic 公司中转"]);
     await user.click(
       within(testRegion).getByRole("button", {
         name: "测试 Anthropic 官方 模型 claude-sonnet-4-5 连通性",
@@ -623,5 +630,71 @@ describe("SettingsView 模型广场、按需同步与独立模型测试区", () 
       await Promise.resolve();
     });
     expect(within(newDialog).queryByText("已连通 · 114ms")).toBeNull();
+  });
+
+  it("多个同名服务商在模型测试区的筛选标签、同行徽标与主机名搜索均正确区分", async () => {
+    const user = userEvent.setup();
+    const relayBase = baseStatus.profiles[1];
+    expect(relayBase).toBeDefined();
+    if (!relayBase) return;
+
+    const dupProviderStatus: RuntimeStatusDto = {
+      ...baseStatus,
+      activeProfileId: "gw-a",
+      activeModel: "claude-sonnet-4-5",
+      profiles: [
+        {
+          ...relayBase,
+          id: "gw-a",
+          name: "自用网关",
+          baseUrl: "https://a.example.com",
+          syncedModels: ["claude-sonnet-4-5"],
+          apiKeyConfigured: true,
+        },
+        {
+          ...relayBase,
+          id: "gw-b",
+          name: "自用网关",
+          baseUrl: "https://b.example.com",
+          syncedModels: ["claude-sonnet-4-5"],
+          apiKeyConfigured: true,
+        },
+      ],
+    };
+
+    renderSettings({
+      initialTab: "providers",
+      runtimeStatus: dupProviderStatus,
+      aboutSlot: null,
+    });
+
+    const testRegion = screen.getByRole("region", { name: "模型测试" });
+    const filterGroup = within(testRegion).getByRole("group", { name: "按服务商筛选待测模型" });
+    expect(
+      within(filterGroup).getByRole("button", { name: /自用网关 · a\.example\.com/ }),
+    ).toBeVisible();
+    expect(
+      within(filterGroup).getByRole("button", { name: /自用网关 · b\.example\.com/ }),
+    ).toBeVisible();
+
+    const dupTags = testRegion.querySelectorAll('[data-duplicate-model="true"]');
+    expect([...dupTags].map((el) => el.textContent)).toEqual([
+      "自用网关 · a.example.com",
+      "自用网关 · b.example.com",
+    ]);
+
+    const search = within(testRegion).getByRole("searchbox", { name: "搜索待测模型" });
+    await pasteInto(user, search, "a.example.com");
+    expect(within(testRegion).getByText("1 / 2")).toBeVisible();
+    expect(
+      within(testRegion).getByRole("checkbox", {
+        name: "选择 自用网关 · a.example.com 的 claude-sonnet-4-5",
+      }),
+    ).toBeVisible();
+    expect(
+      within(testRegion).queryByRole("checkbox", {
+        name: "选择 自用网关 · b.example.com 的 claude-sonnet-4-5",
+      }),
+    ).toBeNull();
   });
 });

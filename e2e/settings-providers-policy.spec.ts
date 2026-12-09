@@ -1,7 +1,11 @@
 import { expect, test } from "@playwright/test";
 import type { Page } from "@playwright/test";
 
-import { assertSettingsControlWidths, assertSidebarWidth } from "./layout-invariants";
+import {
+  assertChatLayoutInvariants,
+  assertSettingsControlWidths,
+  assertSidebarWidth,
+} from "./layout-invariants";
 import { installTauriMock, readInvokedCalls, readInvokedCommands } from "./tauri-mock";
 import { saveAcceptanceScreenshot } from "./screenshot";
 
@@ -293,8 +297,24 @@ for (const scheme of ["light", "dark"] as const) {
         expect(Math.abs(relayCardBox.y - antCardBox.y)).toBeLessThanOrEqual(2);
       }
 
+      const quickAddHeading = page.getByRole("heading", { level: 2, name: "快速添加" });
       const testRegion = page.getByRole("region", { name: "模型测试" });
+      await expect(quickAddHeading).toBeVisible();
       await expect(testRegion).toBeVisible();
+      // 模型测试区位于快速添加下方（页面最底部）。
+      const quickAddBox = await quickAddHeading.boundingBox();
+      const testRegionBox = await testRegion.boundingBox();
+      expect(quickAddBox && testRegionBox && testRegionBox.y > quickAddBox.y).toBe(true);
+
+      // 全部视图下跨服务商同名模型在同一行以服务商微标签清晰区分。
+      const dupProviderTags = testRegion.locator('[data-duplicate-model="true"]');
+      await expect(dupProviderTags).toHaveCount(2);
+      await expect(dupProviderTags.nth(0)).toHaveText("Anthropic 官方");
+      await expect(dupProviderTags.nth(1)).toHaveText("Anthropic 企业中转");
+      await testRegion.scrollIntoViewIfNeeded();
+      await settle(page);
+      await saveAcceptanceScreenshot(page, testInfo, `t063-model-plaza-all-${scheme}.png`);
+
       const testModelList = testRegion.getByRole("list", { name: "待测模型列表" });
       const scrollMetrics = await testModelList.evaluate((el) => ({
         clientHeight: el.clientHeight,
@@ -533,7 +553,7 @@ for (const scheme of ["light", "dark"] as const) {
       }));
       expect(resetMetrics.clientHeight).toBeLessThanOrEqual(48);
 
-      // 7. 切至 880x560 最小窗口尺寸：核验输入舱按 22vh 自动收敛至 <=125px、就绪居中启动台向上弹层零裁切，且弹窗主体独立滚动、底栏按钮始终在视口内。
+      // 7. 切至 880x560 最小窗口尺寸：核验输入舱按 22vh 自动收敛至 <=125px、新会话空态底部输入舱向上弹层零裁切，且弹窗主体独立滚动、底栏按钮始终在视口内。
       await page.setViewportSize({ width: 880, height: 560 });
       await composer.fill(multiLines);
       const minWindowComposer = await composer.evaluate((el) => ({
@@ -544,9 +564,16 @@ for (const scheme of ["light", "dark"] as const) {
       expect(minWindowComposer.scrollHeight).toBeGreaterThan(minWindowComposer.clientHeight);
       await composer.fill("");
 
-      // 新建空白会话进入居中启动台，校验 880x560 最小窗口高度下 ModelSwitcher 与 WorkspacePicker 向上弹层顶部不越过顶栏/画布顶边。
+      // 新建空白会话进入就绪空态：无起手卡片与模型副标题、输入舱固定在底部，且 880x560 最小窗口高度下向上弹层顶部不越过顶栏/画布顶边。
       await page.getByRole("button", { name: "新建会话" }).click();
-      await expect(page.getByRole("heading", { level: 1, name: "开始新对话" })).toBeVisible();
+      const emptyHeading = page.getByRole("heading", { level: 1, name: "开始新对话" });
+      await expect(emptyHeading).toBeVisible();
+      await expect(emptyHeading.locator("xpath=..//p")).toHaveCount(0);
+      await expect(page.getByRole("button", { name: /审阅当前改动/ })).toHaveCount(0);
+      await expect(page.locator("[data-composer-dock]")).toBeVisible();
+      await assertChatLayoutInvariants(page);
+      await settle(page);
+      await saveAcceptanceScreenshot(page, testInfo, `t063-chat-empty-${scheme}.png`);
       const minBannerBox = await page.getByRole("banner").boundingBox();
       const minSheetBox = await page.locator("[data-canvas-sheet]").boundingBox();
       expect(minBannerBox && minSheetBox).toBeTruthy();

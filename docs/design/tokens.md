@@ -100,7 +100,7 @@ updated: 2026-12-09
 |---|---|---|---|---|
 | `--accent` | `text-accent` / `ring-accent` / `bg-accent` | `#0F766E` | `#2DD4BF` | 青瓷松石：焦点环、开关激活、运行态呼吸点、激活上下文锚点与链接 |
 | `--accent-soft` | `bg-accent-soft` | `rgb(15 118 110 / 0.10)` | `rgb(45 212 191 / 0.14)` | 顶栏工作区徽标、思考强度标签、「使用中」徽章与文本选区 |
-| `--accent-tint` | `bg-accent-tint` | `#EDF7F5` | `#142729` | 用户消息轻染面、常规审批卡顶栏、新会话空态徽标底与勾选行浅底 |
+| `--accent-tint` | `bg-accent-tint` | `#EDF7F5` | `#142729` | 用户消息轻染面、常规审批卡顶栏与新会话空态徽标底 |
 | `--accent-border` | `border-accent-border` | `rgb(15 118 110 / 0.18)` | `rgb(45 212 191 / 0.24)` | 仅配 `--accent-tint` 使用的极细轮廓 |
 | `--on-accent` | `text-on-accent` | `#FFFFFF` | `#051B19` | 实心强调控件前景色 |
 | `--success` | `text-success` | `#136F32` | `#4ADE80` | 翡翠信号绿：仅限 `file_edit` 增行统计/Diff 增行与模型连通通过态 |
@@ -123,6 +123,7 @@ updated: 2026-12-09
 | `success` | subtle + `success-soft` | 4.5 |
 | `danger` | subtle + `danger-soft` | 4.5 |
 | `fg-secondary` | sidebar + `fill-hover`、sidebar + `fill-selected` | 4.5 |
+| `fg`、`fg-secondary`、`danger`、`success` | canvas + `fill-selected` | 4.5 |
 | `warning` | canvas、subtle、raised、raised + `warning-soft` | 4.5 |
 | `danger`、`fg-secondary` | canvas + `danger-soft` | 4.5 |
 | `on-ink` | `ink`、`ink-hover` | 4.5 |
@@ -170,7 +171,7 @@ updated: 2026-12-09
 - `shadow-sheet`（右侧内嵌微圆角画布纸张，最大化时自动移除）：
   - 亮：`0 1px 3px rgb(15 23 42 / 0.05), 0 0 0 1px rgb(15 23 42 / 0.07)`
   - 暗：`0 2px 8px rgb(0 0 0 / 0.40), 0 0 0 1px rgb(255 255 255 / 0.075)`
-- `shadow-card`（抬升工作卡片：流内审批卡、服务商卡、设置分组、模型测试区、侧栏选中/新建卡、时间轴汇总条与起手卡）：
+- `shadow-card`（抬升工作卡片：流内审批卡、服务商卡、设置分组、模型测试区、侧栏选中/新建卡与时间轴汇总条）：
   - 亮：`0 2px 6px -1px rgb(15 23 42 / 0.06), 0 1px 2px rgb(15 23 42 / 0.04), 0 0 0 1px rgb(15 23 42 / 0.08)`
   - 暗：`0 4px 12px rgb(0 0 0 / 0.32), 0 0 0 1px rgb(255 255 255 / 0.09), inset 0 1px 0 rgb(255 255 255 / 0.05)`
 - `shadow-composer`（悬浮输入舱及其正上方的快速回底圆形悬浮按钮）：

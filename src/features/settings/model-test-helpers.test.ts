@@ -9,8 +9,10 @@ import {
   buildBatchTargets,
   buildTestableModelEntries,
   filterTestableModelEntries,
+  findDuplicateModelNames,
   makeModelProbeKey,
   pruneSelectedKeys,
+  resolveProviderDisplayLabels,
   resolveSelectionSummary,
   summarizeProbeStates,
   toggleSelectAllFiltered,
@@ -140,5 +142,41 @@ describe("model-test-helpers 纯逻辑（列表构建、筛选、多选、裁剪
     expect(summary.inFlight).toBe(2);
     expect(summary.completed).toBe(2);
     expect(summary.failedEntries.map((e) => e.key)).toEqual(["ant-main::claude-opus-4-6"]);
+  });
+
+  it("识别跨服务商同名模型，并对同名服务商按主机名或配置 ID 自动区分展示名", () => {
+    const entries = buildTestableModelEntries(SAMPLE_PROFILES);
+    expect([...findDuplicateModelNames(entries)]).toEqual(["claude-sonnet-4-5"]);
+
+    const uniqueLabels = resolveProviderDisplayLabels(SAMPLE_PROFILES);
+    expect(uniqueLabels.get("ant-main")).toBe("Anthropic 官方");
+    expect(uniqueLabels.get("relay-1")).toBe("自用网关");
+
+    const baseRelay = SAMPLE_PROFILES[1];
+    expect(baseRelay).toBeDefined();
+    if (!baseRelay) return;
+
+    const sameNameDifferentHosts: ProviderProfileDto[] = [
+      { ...baseRelay, id: "gw-a", name: "自用网关", baseUrl: "https://a.example.com" },
+      { ...baseRelay, id: "gw-b", name: "自用网关", baseUrl: "https://b.example.com" },
+    ];
+    const hostLabels = resolveProviderDisplayLabels(sameNameDifferentHosts);
+    expect(hostLabels.get("gw-a")).toBe("自用网关 · a.example.com");
+    expect(hostLabels.get("gw-b")).toBe("自用网关 · b.example.com");
+    // 同名服务商展示主机名后，按主机名搜索可精准命中对应条目。
+    const hostEntries = buildTestableModelEntries(sameNameDifferentHosts);
+    expect(
+      filterTestableModelEntries(hostEntries, ALL_PROVIDERS_FILTER, "a.example.com").map(
+        (e) => e.key,
+      ),
+    ).toEqual(["gw-a::claude-sonnet-4-5", "gw-a::deepseek-chat"]);
+
+    const sameNameSameHost: ProviderProfileDto[] = [
+      { ...baseRelay, id: "gw-a", name: "自用网关", baseUrl: "https://same.example.com" },
+      { ...baseRelay, id: "gw-b", name: "自用网关", baseUrl: "https://same.example.com" },
+    ];
+    const idLabels = resolveProviderDisplayLabels(sameNameSameHost);
+    expect(idLabels.get("gw-a")).toBe("自用网关 · gw-a");
+    expect(idLabels.get("gw-b")).toBe("自用网关 · gw-b");
   });
 });

@@ -1,7 +1,7 @@
 const POPOVER_GAP_PX = 8;
 const POPOVER_TOP_MARGIN_PX = 8;
 
-/** 计算触发按钮上方在当前画布（顶栏下方）内的可用高度，避免居中启动台或小窗口下向上弹层被顶边裁切。 */
+/** 计算触发按钮上方在当前画布（顶栏下方）内的可用高度，避免小窗口下向上弹层被顶边裁切。 */
 export function computeAvailablePopoverHeightAbove(
   trigger: HTMLElement | null,
   minHeight: number,
