@@ -1,4 +1,4 @@
-//! 跨平台宿主 Shell 构造、进程树清理策略与 RAII `ProcessTreeGuard`。
+//! 按 `ShellKind` 构造 shell 启动命令（ADR-0022 第 3 节）、进程树清理策略与 RAII `ProcessTreeGuard`。
 
 use std::ffi::OsString;
 use std::future::Future;
@@ -8,7 +8,14 @@ use std::pin::Pin;
 use std::process::{ExitStatus, Stdio};
 use std::time::Duration;
 
+use base64::Engine as _;
+use base64::engine::general_purpose::STANDARD as BASE64_STANDARD;
 use tokio::process::{Child, Command};
+
+use crate::shell::{ResolvedShell, ShellKind};
+
+/// 单条命令允许的最大 UTF-16 码元数（编码后命令行低于 `CreateProcess` 的 32,767 上限）。
+pub const MAX_COMMAND_UTF16_UNITS: usize = 8_192;
 
 #[cfg(windows)]
 const CREATE_NO_WINDOW: u32 = 0x0800_0000;
@@ -209,39 +216,97 @@ impl<K: TreeKiller> Drop for ProcessTreeGuard<K> {
     }
 }
 
-/// 构造跨平台宿主 Shell 命令（Unix `/bin/sh -c`；Windows `cmd.exe /D /S /C "<cmd>"`）。
+/// PowerShell 前导段：关闭进度记录（避免 `#< CLIXML` 写进 stderr），输出编码设为无 BOM UTF-8；
+/// 无控制台时 `[Console]::OutputEncoding` 赋值会抛错，放进 `try` 后清空 `$Error` 避免污染收尾段判定。
+const POWERSHELL_PRELUDE: &str = "$ProgressPreference = 'SilentlyContinue'\n\
+$OutputEncoding = [System.Text.UTF8Encoding]::new($false)\n\
+try { [Console]::OutputEncoding = $OutputEncoding } catch {}\n\
+$Error.Clear()";
+
+/// PowerShell 收尾段：另起一行，先保存 `$?`、最近错误记录与 `$LASTEXITCODE`（避免判断语句改写 `$?` 或污染 `$Error`）：
+/// - `$?` 为真时退出 0；
+/// - Windows PowerShell 5.1 在原生命令使用 `2>&1` 写 stderr 时会把输出包成 `NativeCommandError`/`NativeCommandErrorMessage`
+///   并置 `$? = $false`，此时应按原生退出码 `$LASTEXITCODE` 收口（为 0 则退出 0，非 0 则原样透传）；
+/// - 末尾存在非原生错误记录（如 `cmd /c exit 7; Get-Item does-not-exist`）时一律退出 1，不误用前一条原生命令遗留的 `$LASTEXITCODE`；
+/// - 其余失败场景有非零原生退出码则原样透传，否则退出 1。
+const POWERSHELL_EPILOGUE: &str = "$zachAgentOk = $?\n\
+$zachAgentErr = if ($Error.Count -gt 0) { $Error[0] } else { $null }\n\
+$zachAgentCode = Get-Variable -Name LASTEXITCODE -ValueOnly -ErrorAction Ignore\n\
+if ($zachAgentOk) { exit 0 }\n\
+if ($zachAgentErr -is [System.Management.Automation.ErrorRecord] -and $zachAgentErr.FullyQualifiedErrorId -in 'NativeCommandError','NativeCommandErrorMessage','NativeCommandExitException') { if ($zachAgentCode -is [int]) { exit $zachAgentCode }; exit 1 }\n\
+if ($zachAgentErr -ne $null) { exit 1 }\n\
+if ($zachAgentCode -is [int] -and $zachAgentCode -ne 0) { exit $zachAgentCode }\n\
+exit 1";
+
+/// 拼出 `-EncodedCommand` 解码前的完整脚本：前导段、用户命令原文（独立成行）、收尾段。
+#[must_use]
+fn powershell_script(command: &str) -> String {
+    format!("{POWERSHELL_PRELUDE}\n{command}\n{POWERSHELL_EPILOGUE}")
+}
+
+/// 按 shell 种类返回启动参数（不含可执行文件本身）：
+/// PowerShell `-NoLogo -NoProfile -NonInteractive -ExecutionPolicy RemoteSigned -OutputFormat Text -EncodedCommand <base64>`，
+/// `/bin/sh` 为 `-c <command>`。
+#[must_use]
+pub(crate) fn shell_launch_args(kind: ShellKind, command: &str) -> Vec<String> {
+    match kind {
+        ShellKind::Pwsh | ShellKind::WindowsPowerShell => {
+            let utf16le: Vec<u8> = powershell_script(command)
+                .encode_utf16()
+                .flat_map(u16::to_le_bytes)
+                .collect();
+            [
+                "-NoLogo",
+                "-NoProfile",
+                "-NonInteractive",
+                "-ExecutionPolicy",
+                "RemoteSigned",
+                "-OutputFormat",
+                "Text",
+                "-EncodedCommand",
+            ]
+            .into_iter()
+            .map(str::to_owned)
+            .chain(std::iter::once(BASE64_STANDARD.encode(utf16le)))
+            .collect()
+        }
+        ShellKind::Sh => vec!["-c".to_owned(), command.to_owned()],
+    }
+}
+
+/// 校验命令长度不超过 [`MAX_COMMAND_UTF16_UNITS`]，超限返回中文原因（不拉起进程）。
+pub(crate) fn check_command_length(command: &str) -> Result<(), String> {
+    let units = command.encode_utf16().count();
+    if units > MAX_COMMAND_UTF16_UNITS {
+        return Err(format!(
+            "命令过长：{units} 个 UTF-16 码元，超过上限 {MAX_COMMAND_UTF16_UNITS}，请拆分命令或改写为脚本文件后执行"
+        ));
+    }
+    Ok(())
+}
+
+/// 按本轮 shell 快照构造启动命令（以绝对路径拉起，不经 `PATH` 查找）。
 #[must_use]
 pub(crate) fn build_shell_command(
+    shell: &ResolvedShell,
     command: &str,
     cwd: &Path,
     sanitized_env: Vec<(OsString, OsString)>,
 ) -> Command {
-    #[cfg(windows)]
-    let mut std_cmd = {
-        use std::os::windows::process::CommandExt;
+    let mut std_cmd = std::process::Command::new(&shell.path);
+    std_cmd.args(shell_launch_args(shell.kind, command));
 
-        let mut cmd = std::process::Command::new("cmd.exe");
-        cmd.args(["/D", "/S", "/C"])
-            .raw_arg(format!("\"{command}\""))
-            .creation_flags(CREATE_NO_WINDOW | CREATE_NEW_PROCESS_GROUP);
-        cmd
-    };
+    #[cfg(windows)]
+    {
+        use std::os::windows::process::CommandExt;
+        std_cmd.creation_flags(CREATE_NO_WINDOW | CREATE_NEW_PROCESS_GROUP);
+    }
 
     #[cfg(unix)]
-    let mut std_cmd = {
+    {
         use std::os::unix::process::CommandExt;
-
-        let mut cmd = std::process::Command::new("/bin/sh");
-        cmd.args(["-c", command]).process_group(0);
-        cmd
-    };
-
-    #[cfg(not(any(unix, windows)))]
-    let mut std_cmd = {
-        let mut cmd = std::process::Command::new("/bin/sh");
-        cmd.args(["-c", command]);
-        cmd
-    };
+        std_cmd.process_group(0);
+    }
 
     std_cmd
         .current_dir(cwd)
@@ -279,7 +344,14 @@ pub(crate) fn format_exit_status(status: ExitStatus) -> (String, bool) {
 mod tests {
     use std::sync::{Arc, Mutex};
 
-    use super::{ProcessTreeGuard, TreeKiller};
+    use base64::Engine as _;
+    use base64::engine::general_purpose::STANDARD as BASE64_STANDARD;
+
+    use super::{
+        MAX_COMMAND_UTF16_UNITS, ProcessTreeGuard, TreeKiller, check_command_length,
+        shell_launch_args,
+    };
+    use crate::shell::ShellKind;
 
     #[derive(Debug, Clone, PartialEq, Eq)]
     enum MockKillEvent {
@@ -364,10 +436,9 @@ mod tests {
         #[cfg(windows)]
         {
             use std::os::windows::process::CommandExt;
-            let mut std_cmd = std::process::Command::new("cmd.exe");
+            let mut std_cmd = std::process::Command::new("ping.exe");
             std_cmd
-                .args(["/D", "/S", "/C"])
-                .raw_arg("\"exit /b 0\"")
+                .args(["-n", "1", "127.0.0.1"])
                 .creation_flags(0x0800_0000)
                 .stdin(std::process::Stdio::null())
                 .stdout(std::process::Stdio::null())
@@ -468,6 +539,69 @@ mod tests {
                 pid,
                 alive_before_kill: true,
             }]
+        );
+    }
+
+    fn decode_script(args: &[String]) -> String {
+        let encoded = args.last().expect("参数序列不能为空");
+        let bytes = BASE64_STANDARD.decode(encoded).expect("Base64 解码失败");
+        let (chunks, remainder) = bytes.as_chunks::<2>();
+        assert!(remainder.is_empty(), "UTF-16LE 字节数必须为偶数");
+        let units: Vec<u16> = chunks
+            .iter()
+            .map(|&pair| u16::from_le_bytes(pair))
+            .collect();
+        String::from_utf16(&units).expect("UTF-16LE 解码失败")
+    }
+
+    #[test]
+    fn powershell_launch_args_are_fixed_and_carry_user_command_verbatim_on_its_own_line() {
+        let command = "Write-Output \"双引号\" 'single' `tick $env:PATH # 中文注释";
+        for kind in [ShellKind::Pwsh, ShellKind::WindowsPowerShell] {
+            let args = shell_launch_args(kind, command);
+            assert_eq!(
+                &args[..8],
+                [
+                    "-NoLogo",
+                    "-NoProfile",
+                    "-NonInteractive",
+                    "-ExecutionPolicy",
+                    "RemoteSigned",
+                    "-OutputFormat",
+                    "Text",
+                    "-EncodedCommand",
+                ]
+            );
+            assert_eq!(args.len(), 9);
+            let script = decode_script(&args);
+            let lines: Vec<&str> = script.lines().collect();
+            let user_line = lines
+                .iter()
+                .position(|line| *line == command)
+                .expect("用户命令原文必须独立成行");
+            assert!(user_line > 0, "用户命令之前必须有前导段");
+            assert!(
+                lines[user_line + 1].starts_with("$zachAgentOk = $?"),
+                "收尾段必须另起一行，先保存 `$?`"
+            );
+            assert!(script.contains("$ProgressPreference = 'SilentlyContinue'"));
+        }
+        assert_eq!(
+            shell_launch_args(ShellKind::Sh, "echo 'hi'"),
+            vec!["-c".to_owned(), "echo 'hi'".to_owned()]
+        );
+    }
+
+    #[test]
+    fn command_length_limit_counts_utf16_units() {
+        assert!(check_command_length(&"a".repeat(MAX_COMMAND_UTF16_UNITS)).is_ok());
+        let err = check_command_length(&"a".repeat(MAX_COMMAND_UTF16_UNITS + 1))
+            .expect_err("超长命令必须被拒绝");
+        assert!(err.contains("命令过长"));
+        // 中文字符各占 1 个 UTF-16 码元，补充平面字符占 2 个。
+        assert!(check_command_length(&"中".repeat(MAX_COMMAND_UTF16_UNITS)).is_ok());
+        assert!(
+            check_command_length(&"\u{1F600}".repeat(MAX_COMMAND_UTF16_UNITS / 2 + 1)).is_err()
         );
     }
 }

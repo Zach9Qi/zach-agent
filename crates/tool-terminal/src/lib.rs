@@ -3,16 +3,18 @@
 //!
 //! 严格实现 [ADR-0012](../../docs/architecture/adr/0012-builtin-tools-session-workspace-and-in-stream-approval.md)
 //! 第 2 节与第 4 节契约：
-//! - 跨平台宿主 Shell（Unix `/bin/sh -c`、Windows `cmd.exe /D /S /C "<cmd>"` 零 `unsafe` 原样引号传参）；
+//! - 按每轮 shell 快照执行（ADR-0022）：Windows PowerShell 7 / 5.1 经 `-EncodedCommand` 原样传递命令，Unix `/bin/sh -c`；
 //! - 子进程 `Stdio::null()` 封闭标准输入、敏感环境变量过滤与非交互变量注入；
 //! - 并发有界输出采集（单流 128 KiB 排空，合并 UTF-8 安全截断至 64 KiB）；
 //! - 显式 RAII `ProcessTreeGuard` 兼容 `AgentRuntime` `race_cancel` 立即 Drop，正常路径 `disarm()` 防 PID 复用误杀；
 //! - 执行期复用 `command-guard` 的 `CommandAnalyzer` 与 `workspace-sandbox` 的 `WorkspacePathValidator` 纵深防御。
 
+mod clixml;
 pub mod config;
 mod env;
 mod output;
 mod process;
+pub mod shell;
 
 use std::io;
 use std::path::Path;
@@ -33,13 +35,20 @@ pub use config::{
     TerminalConfig, TerminalConfigError,
 };
 pub use output::{MAX_OUTPUT_BYTES, MAX_STREAM_CAPTURE_BYTES};
+pub use process::MAX_COMMAND_UTF16_UNITS;
+pub use shell::{
+    ResolvedShell, ShellKind, ShellProbe, probe_pwsh, probe_windows_powershell, resolve_auto_shell,
+    resolve_auto_shell_with,
+};
 
 use crate::config::resolve_and_validate_cwd;
 use crate::env::build_sanitized_env;
 use crate::output::{
     CapturedStream, POST_EXIT_STREAM_GRACE, StreamCollector, format_and_truncate_output,
 };
-use crate::process::{ProcessTreeGuard, build_shell_command, format_exit_status};
+use crate::process::{
+    ProcessTreeGuard, build_shell_command, check_command_length, format_exit_status,
+};
 
 /// 暴露给模型与策略引擎的终端工具标准名称。
 pub const TERMINAL_TOOL_NAME: &str = "terminal_exec";
@@ -118,6 +127,7 @@ impl TerminalTool {
         if command.contains('\0') {
             return Err("命令参数 `command` 包含非法空字符 (\\0)".to_owned());
         }
+        check_command_length(command)?;
 
         let analysis = self.command_analyzer.analyze(command);
         if !analysis.high_risk_matches.is_empty() {
@@ -171,19 +181,23 @@ impl TerminalTool {
             None => build_sanitized_env(std::env::vars_os()),
         };
 
-        let mut cmd = build_shell_command(&parsed.command, &cwd, sanitized_env);
+        let mut cmd = build_shell_command(&self.config.shell, &parsed.command, &cwd, sanitized_env);
         let mut child = cmd.spawn().map_err(|err| CoreError::Tool {
             tool_name: TERMINAL_TOOL_NAME.to_owned(),
             message: format!("启动终端子进程失败: {err}"),
         })?;
 
         // 读协程边读边推（ADR-0015 第 4 节）：推送不阻塞读取，子进程不会因消费方慢而写阻塞。
+        // Windows PowerShell 5.1 以 `-EncodedCommand` 启动时把错误写成 CLIXML，stderr 先还原为纯文本。
+        let decode_stderr_clixml =
+            self.config.shell.kind.syntax() == command_guard::ShellSyntax::PowerShell;
         let stdout_task = child.stdout.take().map(|stream| {
             StreamCollector::spawn(
                 stream,
                 MAX_STREAM_CAPTURE_BYTES,
                 progress.clone(),
                 ToolOutputChannel::Stdout,
+                false,
             )
         });
         let stderr_task = child.stderr.take().map(|stream| {
@@ -192,6 +206,7 @@ impl TerminalTool {
                 MAX_STREAM_CAPTURE_BYTES,
                 progress,
                 ToolOutputChannel::Stderr,
+                decode_stderr_clixml,
             )
         });
 
@@ -259,16 +274,23 @@ impl TerminalTool {
 
 impl Tool for TerminalTool {
     fn definition(&self) -> ToolDefinition {
+        let kind = self.config.shell.kind;
         ToolDefinition {
             name: TERMINAL_TOOL_NAME.to_owned(),
-            description: "在受控工作区内执行单次非交互式终端命令，支持可选工作目录与超时控制。"
-                .to_owned(),
+            description: format!(
+                "在受控工作区内执行单次非交互式终端命令，支持可选工作目录与超时控制。当前 shell：{}。{}",
+                kind.display_name(),
+                kind.syntax_hint()
+            ),
             input_schema: json!({
                 "type": "object",
                 "properties": {
                     "command": {
                         "type": "string",
-                        "description": "要执行的非交互式命令行"
+                        "description": format!(
+                            "要执行的非交互式命令行，按 {} 语法书写",
+                            kind.display_name()
+                        )
                     },
                     "cwd": {
                         "type": "string",
@@ -384,8 +406,10 @@ mod tests {
     use tempfile::TempDir;
 
     use super::{
-        TERMINAL_TOOL_NAME, TerminalConfig, TerminalTool, parse_arguments, terminal_tool_metadata,
+        ResolvedShell, ShellKind, TERMINAL_TOOL_NAME, TerminalConfig, TerminalTool,
+        parse_arguments, terminal_tool_metadata,
     };
+    use crate::shell::test_shell;
 
     fn make_call(arguments: Value) -> ToolCallContext {
         ToolCallContext {
@@ -425,7 +449,8 @@ mod tests {
     #[test]
     fn tool_definition_and_policy_metadata_match_adr_0012() {
         let temp = TempDir::new().expect("创建临时目录失败");
-        let tool = TerminalTool::new(TerminalConfig::new(temp.path())).expect("初始化工具失败");
+        let tool = TerminalTool::new(TerminalConfig::new(temp.path(), test_shell()))
+            .expect("初始化工具失败");
         let def = tool.definition();
         assert_eq!(def.name, "terminal_exec");
         assert_eq!(def.strict, None);
@@ -446,8 +471,42 @@ mod tests {
     }
 
     #[test]
+    fn tool_description_names_current_shell_and_syntax_family() {
+        let temp = TempDir::new().expect("创建临时目录失败");
+        for (kind, name, family) in [
+            (ShellKind::Pwsh, "PowerShell 7", "PowerShell 语法"),
+            (
+                ShellKind::WindowsPowerShell,
+                "Windows PowerShell 5.1",
+                "PowerShell 语法",
+            ),
+            (ShellKind::Sh, "/bin/sh", "POSIX sh 语法"),
+        ] {
+            let shell = ResolvedShell::new(kind, "shell-path-unused");
+            let tool =
+                TerminalTool::new(TerminalConfig::new(temp.path(), shell)).expect("初始化工具失败");
+            let def = tool.definition();
+            assert!(def.description.contains(name), "{}", def.description);
+            assert!(def.description.contains(family), "{}", def.description);
+            let command_desc = def.input_schema["properties"]["command"]["description"]
+                .as_str()
+                .unwrap_or_default();
+            assert!(command_desc.contains(name), "{command_desc}");
+        }
+        let ps51 = TerminalTool::new(TerminalConfig::new(
+            temp.path(),
+            ResolvedShell::new(ShellKind::WindowsPowerShell, "unused"),
+        ))
+        .expect("初始化工具失败");
+        assert!(
+            ps51.definition().description.contains("不支持 `&&`/`||`"),
+            "Windows PowerShell 5.1 的描述必须说明不支持 `&&`/`||`"
+        );
+    }
+
+    #[test]
     fn argument_parsing_validates_types_and_clamps_timeouts() {
-        let cfg = TerminalConfig::new(".");
+        let cfg = TerminalConfig::new(".", test_shell());
         assert!(parse_arguments(&json!("not-object"), &cfg).is_err());
         assert!(parse_arguments(&json!({}), &cfg).is_err());
         assert!(parse_arguments(&json!({ "command": 123 }), &cfg).is_err());
@@ -482,7 +541,8 @@ mod tests {
     #[tokio::test]
     async fn execute_rejects_empty_nul_separator_only_and_high_risk_commands_in_depth() {
         let temp = TempDir::new().expect("创建临时目录失败");
-        let tool = TerminalTool::new(TerminalConfig::new(temp.path())).expect("初始化工具失败");
+        let tool = TerminalTool::new(TerminalConfig::new(temp.path(), test_shell()))
+            .expect("初始化工具失败");
         let cancel = CancelSource::new();
 
         for bad_cmd in [
@@ -517,7 +577,8 @@ mod tests {
     #[tokio::test]
     async fn execute_returns_cancelled_immediately_when_token_already_cancelled() {
         let temp = TempDir::new().expect("创建临时目录失败");
-        let tool = TerminalTool::new(TerminalConfig::new(temp.path())).expect("初始化工具失败");
+        let tool = TerminalTool::new(TerminalConfig::new(temp.path(), test_shell()))
+            .expect("初始化工具失败");
         let cancel = CancelSource::new();
         cancel.cancel();
 

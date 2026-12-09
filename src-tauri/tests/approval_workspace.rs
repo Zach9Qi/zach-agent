@@ -12,20 +12,21 @@ use agent_core::{
     Storage, StoredMessage, Tool, ToolCallContext, ToolDefinition, ToolOutput, ToolPolicyMetadata,
     ToolProgress, ToolResultContent, TraceEntry,
 };
-use approval_policy::{PolicyEffect, PolicyRule, RuleMatcher, WorkspaceBoundary};
+use approval_policy::{PolicyEffect, PolicyRule, RuleMatcher, ShellSyntax, WorkspaceBoundary};
 use serde_json::{Value, json};
 use storage_sqlite::SqliteStorage;
 use tauri::ipc::{Channel, InvokeResponseBody};
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::net::{TcpListener, TcpStream};
 use tokio::sync::Notify;
+use tool_terminal::{ResolvedShell, ShellKind};
 use zach_agent_lib::{
     ApprovalDecisionDto, ApprovalRiskLevelDto, AuthModeDto, BuiltinToolDefaultsDto,
     BuiltinToolPolicyActionDto, CancelRunInput, ChatRuntime, ChatStreamEnvelope, ChatStreamEvent,
     CustomConnectionDto, DEFAULT_DENIED_PATH_PATTERNS, InMemoryStorage, IpcErrorCode,
     KeychainCredentialStore, ProtocolKindDto, ProviderPresetIdDto, ResolveApprovalInput,
     RunFinishedOutcomeDto, SaveProviderProfileInput, SaveSecurityPolicyInput, SendMessageInput,
-    SessionIdInput, SetSessionWorkspaceInput,
+    SessionIdInput, SetSessionWorkspaceInput, build_workspace_tools_and_engine,
 };
 
 use super::common::{MemoryDriver, TempDir, no_proxy_client};
@@ -1753,4 +1754,50 @@ async fn workspace_bound_runtime_applies_extra_tool_metadata_and_session_always_
         1,
         "undec_hr 绝不得被执行，仅 undec_safe 经 Once 后执行 1 次"
     );
+}
+
+/// T-067 A10：宿主装配随本轮 shell 快照变化——无可用 shell 不装配 `terminal_exec`，
+/// 有快照时工具描述与策略命令语法取同一 `ShellKind`。
+#[test]
+fn workspace_assembly_follows_turn_shell_snapshot() {
+    let tmp = temp_dir("shell-assembly");
+    let ws_dir = tmp.workspace("ws");
+    let ws = fs::canonicalize(&ws_dir).expect("规范化工作区失败");
+    let ws_str = workspace_sandbox::strip_display_path(&ws)
+        .to_string_lossy()
+        .into_owned();
+    let terminal_of = |tools: &[Arc<dyn Tool>]| {
+        tools
+            .iter()
+            .find(|tool| tool.definition().name == "terminal_exec")
+            .map(|tool| tool.definition().description)
+    };
+
+    let (tools, engine) =
+        build_workspace_tools_and_engine(&ws_str, &[], None).expect("无 shell 装配失败");
+    assert_eq!(
+        terminal_of(&tools),
+        None,
+        "无可用 shell 时不得装配 terminal_exec"
+    );
+    assert_eq!(engine.config().command_syntax, ShellSyntax::PowerShell);
+
+    for (shell, name, syntax) in [
+        (
+            ResolvedShell::new(ShellKind::Pwsh, r"C:\Program Files\PowerShell\7\pwsh.exe"),
+            "PowerShell 7",
+            ShellSyntax::PowerShell,
+        ),
+        (
+            ResolvedShell::new(ShellKind::Sh, "/bin/sh"),
+            "/bin/sh",
+            ShellSyntax::Posix,
+        ),
+    ] {
+        let (tools, engine) =
+            build_workspace_tools_and_engine(&ws_str, &[], Some(&shell)).expect("装配失败");
+        let description = terminal_of(&tools).expect("有 shell 快照时必须装配 terminal_exec");
+        assert!(description.contains(name), "{description}");
+        assert_eq!(engine.config().command_syntax, syntax, "{:?}", shell.kind);
+    }
 }

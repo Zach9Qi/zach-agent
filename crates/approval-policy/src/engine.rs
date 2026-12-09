@@ -9,13 +9,16 @@ use command_guard::{CommandAnalysis, CommandAnalyzer};
 use serde_json::Value;
 use workspace_sandbox::{
     PathCheckOutcome, PathViolation, WorkspacePathValidator, apply_denied_path_patterns,
-    find_denied_path_pattern, matches_inside_path_pattern, matches_outside_path_pattern,
-    wildcard_match,
+    find_denied_path_pattern,
 };
 
 use crate::model::{
     DEFAULT_COMMAND_ARG_KEYS, DEFAULT_PATH_ARG_KEYS, PathArgCheck, PolicyConfig, PolicyEffect,
-    PolicyError, PolicyEvaluation, PolicyRule, WorkspaceBoundary,
+    PolicyError, PolicyEvaluation, WorkspaceBoundary,
+};
+use crate::rule_eval::{
+    are_allow_command_rules_disabled, command_pattern_matches, push_unique_id,
+    resolve_final_decision, rule_matches_non_command,
 };
 
 #[derive(Default)]
@@ -435,6 +438,8 @@ impl ApprovalPolicyEngine {
         }
 
         let mut all_commands_allowed = true;
+        let allow_command_rules_disabled =
+            are_allow_command_rules_disabled(self.config.command_syntax, &analysis.raw_command);
 
         for cmd in &analysis.simple_commands {
             let mut cmd_allowed = false;
@@ -444,21 +449,15 @@ impl ApprovalPolicyEngine {
                 if !rule_matches_non_command(rule, call, path_checks, observed_boundary) {
                     continue;
                 }
-                if let Some(cmd_pat) = &rule.matcher.command_pattern {
-                    // 安全限制规则（Deny/Ask）采用 ASCII 大小写不敏感，并同步匹配剥离路径前缀、引号、
-                    // 环境变量赋值与包装器后的归一化命令行，防止 `/usr/bin/git`、`"git"`、`env git` 绕过；
-                    // 放行规则（Allow）保持对原始命令文本的精确大小写匹配，避免无意扩大白名单。
-                    let matched = if matches!(rule.effect, PolicyEffect::Allow) {
-                        wildcard_match(cmd_pat, &cmd.raw, false)
-                    } else {
-                        wildcard_match(cmd_pat, &cmd.raw, true)
-                            || cmd
-                                .normalized_command_line()
-                                .is_some_and(|norm| wildcard_match(cmd_pat, &norm, true))
-                    };
-                    if !matched {
-                        continue;
-                    }
+                if let Some(cmd_pat) = &rule.matcher.command_pattern
+                    && !command_pattern_matches(
+                        cmd_pat,
+                        rule.effect,
+                        cmd,
+                        allow_command_rules_disabled,
+                    )
+                {
+                    continue;
                 }
 
                 cmd_matched_any = true;
@@ -583,125 +582,6 @@ fn summarize_path_checks(
     } else {
         Some(WorkspaceBoundary::InsideWorkspace)
     }
-}
-
-fn rule_matches_non_command(
-    rule: &PolicyRule,
-    call: &ToolCallContext,
-    path_checks: &[PathArgCheck],
-    observed_boundary: Option<WorkspaceBoundary>,
-) -> bool {
-    if let Some(tool_pat) = &rule.matcher.tool_name
-        && !wildcard_match(tool_pat, &call.tool_name, false)
-    {
-        return false;
-    }
-
-    match rule.matcher.workspace_boundary {
-        WorkspaceBoundary::Any => {}
-        WorkspaceBoundary::InsideWorkspace => {
-            if observed_boundary != Some(WorkspaceBoundary::InsideWorkspace) {
-                return false;
-            }
-        }
-        WorkspaceBoundary::OutsideWorkspace => {
-            if observed_boundary != Some(WorkspaceBoundary::OutsideWorkspace) {
-                return false;
-            }
-        }
-    }
-
-    if let Some(path_pat) = &rule.matcher.path_pattern {
-        if path_checks.is_empty() {
-            return false;
-        }
-        let check_matches = |check: &PathArgCheck| match &check.outcome {
-            PathCheckOutcome::InsideWorkspace {
-                resolved_path,
-                relative_path,
-                ..
-            } => matches_inside_path_pattern(
-                path_pat,
-                relative_path,
-                &resolved_path.to_string_lossy(),
-            ),
-            PathCheckOutcome::Violation(v) => match v {
-                PathViolation::OutsideWorkspace { resolved }
-                | PathViolation::DeniedByPattern { resolved, .. } => {
-                    matches_outside_path_pattern(path_pat, resolved)
-                }
-                _ => false,
-            },
-        };
-
-        // 放行规则要求所有路径参数均满足路径模式（防多路径工具局部绕过）；
-        // 限制规则（Deny/Ask）只要任意一条路径参数命中即生效。
-        if matches!(rule.effect, PolicyEffect::Allow) {
-            if !path_checks.iter().all(check_matches) {
-                return false;
-            }
-        } else if !path_checks.iter().any(check_matches) {
-            return false;
-        }
-    }
-
-    true
-}
-
-fn push_unique_id(ids: &mut Vec<String>, id: &str) {
-    if !ids.iter().any(|existing| existing == id) {
-        ids.push(id.to_owned());
-    }
-}
-
-fn resolve_final_decision(
-    tool_name: &str,
-    deny_reasons: &[String],
-    ask_candidates: &[(RiskLevel, String)],
-    all_allowed: bool,
-    fallback_risk: RiskLevel,
-) -> ToolHookDecision {
-    if !deny_reasons.is_empty() {
-        return ToolHookDecision::Deny {
-            reason: join_unique_reasons(deny_reasons),
-        };
-    }
-
-    if !ask_candidates.is_empty() {
-        let max_risk = ask_candidates
-            .iter()
-            .map(|(risk, _)| *risk)
-            .max()
-            .unwrap_or(fallback_risk);
-        let reasons: Vec<String> = ask_candidates
-            .iter()
-            .map(|(_, reason)| reason.clone())
-            .collect();
-        return ToolHookDecision::RequireApproval {
-            reason: join_unique_reasons(&reasons),
-            risk_level: max_risk,
-        };
-    }
-
-    if all_allowed {
-        return ToolHookDecision::Allow;
-    }
-
-    ToolHookDecision::RequireApproval {
-        reason: format!("工具 `{tool_name}` 未命中任何放行规则，按默认策略需人工审批"),
-        risk_level: fallback_risk,
-    }
-}
-
-fn join_unique_reasons(reasons: &[String]) -> String {
-    let mut unique: Vec<&str> = Vec::new();
-    for r in reasons {
-        let trimmed = r.trim();
-        if !trimmed.is_empty() && !unique.contains(&trimmed) {
-            unique.push(trimmed);
-        }
-    }
-    unique.join("；")
 }
 
 #[cfg(test)]
@@ -1513,6 +1393,89 @@ mod tests {
                 .simple_commands
                 .len(),
             2
+        );
+    }
+
+    fn allow_command_rule(id: &str, pattern: &str) -> PolicyRule {
+        PolicyRule {
+            id: id.into(),
+            effect: PolicyEffect::Allow,
+            matcher: RuleMatcher {
+                tool_name: Some("terminal_exec".into()),
+                workspace_boundary: WorkspaceBoundary::Any,
+                path_pattern: None,
+                command_pattern: Some(pattern.into()),
+            },
+            reason: format!("放行 {pattern}"),
+        }
+    }
+
+    fn engine_with_allow_command_rules(
+        temp: &TempDir,
+        syntax: command_guard::ShellSyntax,
+    ) -> ApprovalPolicyEngine {
+        let config = PolicyConfig::new(temp.path())
+            .with_command_tool(CommandToolSpec::new("terminal_exec", "command"))
+            .with_rules([
+                allow_command_rule("allow-git-status", "git status*"),
+                allow_command_rule("allow-git-diff", "git diff*"),
+                allow_command_rule("allow-git-log", "git log*"),
+                allow_command_rule("allow-bun-test", "bun test*"),
+                allow_command_rule("allow-cargo-test", "cargo test*"),
+            ])
+            .with_command_syntax(syntax);
+        ApprovalPolicyEngine::new(config).expect("初始化失败")
+    }
+
+    #[test]
+    fn powershell_syntax_disables_allow_command_rules_for_conservatively_unsafe_commands() {
+        use command_guard::ShellSyntax;
+
+        let temp = TempDir::new().expect("创建临时目录失败");
+        let ps_engine = engine_with_allow_command_rules(&temp, ShellSyntax::PowerShell);
+        let decide = |engine: &ApprovalPolicyEngine, cmd: &str| -> ToolHookDecision {
+            engine.evaluate_decision(&make_call("terminal_exec", json!({ "command": cmd })))
+        };
+
+        assert_eq!(
+            decide(&ps_engine, "git status --short"),
+            ToolHookDecision::Allow
+        );
+        for bypass in [
+            r"git status \; Remove-Item -Recurse src",
+            r#"git status "x\" ; Remove-Item -Recurse src ; #""#,
+            "git status @(Remove-Item -Recurse src)",
+            "git status (Remove-Item -Recurse src)",
+            r#"git diff '--src-prefix=a "b --output=.env'"#,
+            r"git diff 'a b\' ' --output=.env'",
+            "git diff --output.env",
+            r#"git log '--grep=a "b --output=.env'"#,
+            r"bun test -r.\evil.js",
+            "cargo test --manifest-path../evil/Cargo.toml",
+        ] {
+            assert!(
+                matches!(
+                    decide(&ps_engine, bypass),
+                    ToolHookDecision::RequireApproval { .. }
+                ),
+                "PowerShell 语法下 `{bypass}` 必须回落 Ask，实际: {:?}",
+                decide(&ps_engine, bypass)
+            );
+        }
+
+        // POSIX 语法下行为不变：`\;` 是转义，整条仍是一条 `git status` 命令并被放行。
+        let posix_engine = engine_with_allow_command_rules(&temp, ShellSyntax::Posix);
+        assert_eq!(
+            decide(&posix_engine, "git status --short"),
+            ToolHookDecision::Allow
+        );
+        assert_eq!(
+            decide(&posix_engine, r"git status \; Remove-Item -Recurse src"),
+            ToolHookDecision::Allow
+        );
+        assert_eq!(
+            decide(&posix_engine, "git diff --output.env"),
+            ToolHookDecision::Allow
         );
     }
 }

@@ -9,6 +9,7 @@ use std::sync::{Arc, Mutex};
 use agent_core::{ApprovalBroker, CancelSource};
 use approval_policy::ApprovalPolicyEngine;
 use tauri::ipc::Channel;
+use tool_terminal::ShellKind;
 
 use crate::dto::{
     ChatStreamEnvelope, ChatStreamEvent, IpcError, IpcErrorCode, RunFinishedOutcomeDto,
@@ -19,6 +20,8 @@ use crate::dto::{
 pub(super) struct RunApprovalContext {
     pub(super) canonical_workspace_root: String,
     pub(super) base_engine: Arc<ApprovalPolicyEngine>,
+    /// 本轮 shell 快照的种类（ADR-0022 第 5 节），“始终允许”升级时写入命令规则键。
+    pub(super) shell_kind: Option<ShellKind>,
 }
 
 /// 活跃 `Running` 槽位暴露给审批解析流的只读句柄快照。

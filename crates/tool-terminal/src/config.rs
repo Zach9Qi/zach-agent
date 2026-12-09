@@ -11,6 +11,8 @@ use workspace_sandbox::{
     apply_denied_path_patterns, find_denied_path_pattern, strip_display_path,
 };
 
+use crate::shell::ResolvedShell;
+
 /// 终端工具初始化或配置错误。
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum TerminalConfigError {
@@ -74,6 +76,8 @@ pub enum OutsidePolicy {
 pub struct TerminalConfig {
     /// 主工作区根目录（初始化 `TerminalTool` 时自动规范化并验证为已存在目录）。
     pub workspace_root: PathBuf,
+    /// 本轮执行命令的 shell 快照（由宿主每轮解析一次后显式传入，见 ADR-0022 第 5 节）。
+    pub shell: ResolvedShell,
     /// 额外授权目录列表（初始化 `TerminalTool` 时一并规范化）。
     pub extra_allowed_roots: Vec<PathBuf>,
     /// 禁用路径通配模式列表（如 `**/.env`、`secrets/**`）。
@@ -94,11 +98,12 @@ pub struct TerminalConfig {
 }
 
 impl TerminalConfig {
-    /// 以工作区根目录创建默认安全配置。
+    /// 以工作区根目录与本轮 shell 快照创建默认安全配置（不提供不带 shell 的构造路径）。
     #[must_use]
-    pub fn new(workspace_root: impl Into<PathBuf>) -> Self {
+    pub fn new(workspace_root: impl Into<PathBuf>, shell: ResolvedShell) -> Self {
         Self {
             workspace_root: workspace_root.into(),
+            shell,
             extra_allowed_roots: Vec::new(),
             denied_path_patterns: Vec::new(),
             outside_workspace: OutsidePolicy::Deny,
@@ -290,7 +295,7 @@ pub(crate) fn resolve_and_validate_cwd(
         ));
     }
 
-    // Windows cmd.exe 不支持 `\\?\` 逐字前缀作为当前目录，须剥离为常规盘符路径并复核边界。
+    // 子进程当前目录统一使用常规盘符路径：剥离 `\\?\` 逐字前缀（部分程序不接受该前缀作为当前目录）并复核边界。
     let display_canon = strip_display_path(&canonical);
     let display_str = display_canon.to_string_lossy();
     let rechecked = check_outcome_against_policy(validator.validate(&display_str), config)?;
@@ -308,10 +313,11 @@ mod tests {
         DEFAULT_MAX_TIMEOUT_MS, DEFAULT_MIN_TIMEOUT_MS, DEFAULT_TIMEOUT_MS, OutsidePolicy,
         TerminalConfig, resolve_and_validate_cwd,
     };
+    use crate::shell::test_shell;
 
     #[test]
     fn timeout_clamping_respects_default_and_custom_bounds() {
-        let cfg = TerminalConfig::new(".");
+        let cfg = TerminalConfig::new(".", test_shell());
         assert_eq!(cfg.default_timeout_ms, DEFAULT_TIMEOUT_MS);
         assert_eq!(cfg.min_timeout_ms, DEFAULT_MIN_TIMEOUT_MS);
         assert_eq!(cfg.max_timeout_ms, DEFAULT_MAX_TIMEOUT_MS);
@@ -322,7 +328,7 @@ mod tests {
         assert_eq!(cfg.clamp_timeout_ms(Some(15_000)), 15_000);
         assert_eq!(cfg.clamp_timeout_ms(Some(500_000)), 120_000);
 
-        let custom = TerminalConfig::new(".").with_timeout_bounds(100, 250, 800);
+        let custom = TerminalConfig::new(".", test_shell()).with_timeout_bounds(100, 250, 800);
         assert_eq!(custom.clamp_timeout_ms(None), 250);
         assert_eq!(custom.clamp_timeout_ms(Some(50)), 100);
         assert_eq!(custom.clamp_timeout_ms(Some(5_000)), 800);
@@ -331,25 +337,25 @@ mod tests {
     #[test]
     fn invalid_timeout_bounds_are_rejected() {
         assert!(
-            TerminalConfig::new(".")
+            TerminalConfig::new(".", test_shell())
                 .with_timeout_bounds(0, 100, 200)
                 .validate_timeouts()
                 .is_err()
         );
         assert!(
-            TerminalConfig::new(".")
+            TerminalConfig::new(".", test_shell())
                 .with_timeout_bounds(500, 300, 200)
                 .validate_timeouts()
                 .is_err()
         );
         assert!(
-            TerminalConfig::new(".")
+            TerminalConfig::new(".", test_shell())
                 .with_timeout_bounds(100, 50, 500)
                 .validate_timeouts()
                 .is_err()
         );
         assert!(
-            TerminalConfig::new(".")
+            TerminalConfig::new(".", test_shell())
                 .with_timeout_bounds(100, 600, 500)
                 .validate_timeouts()
                 .is_err()
@@ -372,7 +378,7 @@ mod tests {
         fs::write(workspace.join("plain.txt"), "hi").expect("写入样例文件失败");
 
         let validator = WorkspacePathValidator::new(&workspace, Vec::new()).expect("初始化校验器");
-        let cfg = TerminalConfig::new(&workspace)
+        let cfg = TerminalConfig::new(&workspace, test_shell())
             .with_denied_path_pattern("secrets/**")
             .with_denied_path_pattern("**/secrets/**")
             .with_denied_path_pattern("**/.env")
@@ -438,7 +444,8 @@ mod tests {
         fs::create_dir_all(&denied_root).expect("创建 secrets 目录失败");
         let validator = WorkspacePathValidator::new(&denied_root, Vec::new()).expect("初始化失败");
         let root_pattern = validator.workspace_root().to_string_lossy().into_owned();
-        let cfg = TerminalConfig::new(&denied_root).with_denied_path_pattern(&root_pattern);
+        let cfg =
+            TerminalConfig::new(&denied_root, test_shell()).with_denied_path_pattern(&root_pattern);
 
         let err = resolve_and_validate_cwd(&validator, &cfg, None)
             .expect_err("缺省 cwd 命中 workspace_root 禁用模式必须被拒绝");

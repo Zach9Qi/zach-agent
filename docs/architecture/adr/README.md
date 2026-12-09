@@ -30,4 +30,4 @@ updated: 2026-12-09
 | [0019](0019-live-model-progress-and-structured-step-metrics-ui.md) | 实时模型进度流事件与全链路动态计时、结构化步指标 UI 契约（演进 0010、0015、0017、0018） | accepted |
 | [0020](0020-architecture-boundaries-and-primitives-extraction.md) | 全仓架构边界重组、公共原语下沉与模块化拆分契约 | accepted |
 | [0021](0021-config-file-split-and-provider-presets.md) | 配置文件拆分、服务商预设注册表、兼容选项收敛与保存后模型同步契约（部分取代 0013、0014） | proposed |
-| [0022](0022-terminal-shell-selection-and-syntax-scoped-approval.md) | 受控终端 shell 可选择、移除 cmd.exe 与按 shell 语法授权契约（部分取代 0012） | proposed |
+| [0022](0022-terminal-shell-selection-and-syntax-scoped-approval.md) | 受控终端 shell 可选择、移除 cmd.exe 与按 shell 语法授权契约（部分取代 0012） | accepted |

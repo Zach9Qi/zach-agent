@@ -317,7 +317,7 @@ pub(crate) fn split_statements_and_extract_subs(raw: &str) -> StatementSplitResu
                     i += 1;
                 }
             } else {
-                // 未加引号的独立 `&`（后台执行或 cmd.exe 命令连接符）：必须切分语句！
+                // 未加引号的独立 `&`（POSIX 后台执行或 cmd 命令连接符）：必须切分语句！
                 flush_non_empty(&mut statements, &mut current);
                 i += 1;
             }

@@ -1,5 +1,9 @@
 //! ADR-0009 内置 7 类高危命令拦截基线规则引擎（原始级、管道级与单命令级）。
 
+use crate::powershell_baseline::{
+    check_powershell_single_command, expand_powershell_env_target, normalize_dash_flag,
+    recurse_switch_value, split_escaped_whitespace,
+};
 use crate::unwrap::{
     extract_effective_command, normalize_posix_dash_flag, unescape_posix_shell_chars,
 };
@@ -277,7 +281,7 @@ pub(crate) fn check_pipeline_baseline(
     }
 }
 
-fn contains_downloader_word(lower_text: &str) -> bool {
+pub(crate) fn contains_downloader_word(lower_text: &str) -> bool {
     if lower_text.contains("downloadstring")
         || lower_text.contains("downloadfile")
         || lower_text.contains("net.webclient")
@@ -329,22 +333,25 @@ pub(crate) fn check_single_command_baseline(cmd: &SimpleCommand, matches: &mut V
     };
     let args = effective.args;
 
+    if check_powershell_single_command(prog.as_str(), &cmd.raw, args, matches) {
+        return;
+    }
+
     match prog.as_str() {
         // 1. 破坏性递归删除
-        "rm" => check_rm_command(&cmd.raw, args, matches),
+        "rm" => check_rm_command(&cmd.raw, &split_escaped_whitespace(args), matches),
         "del" | "erase" => check_windows_recursive_delete_command(
             &cmd.raw,
-            args,
+            &split_escaped_whitespace(args),
             "禁止使用 `del /s` 递归删除根盘符、家目录或跨工作区目录",
             matches,
         ),
         "rd" | "rmdir" => check_windows_recursive_delete_command(
             &cmd.raw,
-            args,
+            &split_escaped_whitespace(args),
             "禁止使用 `rd /s` 递归删除根盘符、家目录或上级目录",
             matches,
         ),
-        "remove-item" | "ri" => check_powershell_remove_item(&cmd.raw, args, matches),
 
         // 2. 磁盘格式化、分区或裸设备写入
         p if p == "mkfs"
@@ -447,15 +454,6 @@ pub(crate) fn check_single_command_baseline(cmd: &SimpleCommand, matches: &mut V
         "chown" => check_chown_command(&cmd.raw, args, matches),
         "icacls" | "takeown" => check_windows_perm_command(&cmd.raw, args, matches),
 
-        // 5. 编码混淆脚本执行
-        "powershell" | "pwsh" if has_powershell_encoded_command_flag(args) => {
-            matches.push(HighRiskMatch {
-                category: HighRiskCategory::EncodedScriptExecution,
-                snippet: cmd.raw.clone(),
-                reason: "禁止使用 PowerShell `-EncodedCommand` 执行编码混淆脚本".to_owned(),
-            });
-        }
-
         _ => {}
     }
 }
@@ -467,7 +465,7 @@ fn check_rm_command(raw: &str, args: &[String], matches: &mut Vec<HighRiskMatch>
     let mut targets: Vec<&str> = Vec::new();
 
     for arg in args {
-        if !positional_only && let Some(clean) = normalize_posix_dash_flag(arg) {
+        if !positional_only && let Some(clean) = normalize_dash_flag(arg) {
             if clean == "--" {
                 positional_only = true;
                 continue;
@@ -543,9 +541,8 @@ fn check_windows_recursive_delete_command(
             if switches.contains(&"s") {
                 recursive = true;
             }
-        } else if let Some(flag) = normalize_posix_dash_flag(arg) {
-            let flag_lower = flag.to_ascii_lowercase();
-            if flag_lower == "-recurse" || flag_lower == "-r" {
+        } else if let Some(flag) = normalize_dash_flag(arg) {
+            if recurse_switch_value(&flag) == Some(true) {
                 recursive = true;
             }
         } else {
@@ -557,28 +554,6 @@ fn check_windows_recursive_delete_command(
             category: HighRiskCategory::DestructiveDelete,
             snippet: raw.to_owned(),
             reason: reason.to_owned(),
-        });
-    }
-}
-
-fn check_powershell_remove_item(raw: &str, args: &[String], matches: &mut Vec<HighRiskMatch>) {
-    let mut recursive = false;
-    let mut targets: Vec<&str> = Vec::new();
-    for arg in args {
-        if let Some(flag) = normalize_posix_dash_flag(arg) {
-            let flag_lower = flag.to_ascii_lowercase();
-            if flag_lower == "-recurse" || flag_lower == "-r" {
-                recursive = true;
-            }
-        } else {
-            targets.push(arg.as_str());
-        }
-    }
-    if recursive && targets.iter().any(|t| is_dangerous_delete_target(t)) {
-        matches.push(HighRiskMatch {
-            category: HighRiskCategory::DestructiveDelete,
-            snippet: raw.to_owned(),
-            reason: "禁止使用 `Remove-Item -Recurse` 递归删除根盘符、家目录或上级目录".to_owned(),
         });
     }
 }
@@ -612,7 +587,14 @@ fn strip_trailing_wildcard<'a>(stack: &'a [&'a str]) -> &'a [&'a str] {
 }
 
 fn strip_home_prefix(unified: &str) -> Option<&str> {
-    for prefix in ["~", "$home", "${home}", "%userprofile%", "$env:userprofile"] {
+    for prefix in [
+        "~",
+        "$home",
+        "${home}",
+        "%userprofile%",
+        "$env:userprofile",
+        "${env:userprofile}",
+    ] {
         if unified == prefix {
             return Some("");
         }
@@ -660,12 +642,15 @@ fn is_protected_system_root_path(unified: &str) -> bool {
     false
 }
 
-fn is_dangerous_delete_target(target: &str) -> bool {
+pub(crate) fn is_dangerous_delete_target(target: &str) -> bool {
     let trimmed = target.trim();
     if trimmed.is_empty() {
         return false;
     }
-    let unified = trimmed.to_ascii_lowercase().replace('\\', "/");
+    let mut unified = trimmed.to_ascii_lowercase().replace('\\', "/");
+    if let Some(expanded) = expand_powershell_env_target(&unified) {
+        unified = expanded;
+    }
 
     // 1. 家目录及其相对折叠（如 `~`、`~/*`、`~/..`、`~/a/../..`、`$HOME`）
     if let Some(rest) = strip_home_prefix(&unified) {
@@ -692,7 +677,8 @@ fn is_system_root_target(target: &str) -> bool {
         return false;
     }
     let unified = trimmed.to_ascii_lowercase().replace('\\', "/");
-    is_protected_system_root_path(&unified)
+    let expanded = expand_powershell_env_target(&unified);
+    is_protected_system_root_path(expanded.as_deref().unwrap_or(&unified))
 }
 
 fn is_windows_disk_format_args(args: &[String]) -> bool {
@@ -952,27 +938,4 @@ fn check_windows_perm_command(raw: &str, args: &[String], matches: &mut Vec<High
             reason: "禁止对系统根目录递归修改 ACL 或所有权".to_owned(),
         });
     }
-}
-
-/// 检查 PowerShell 编码执行参数（`-EncodedCommand`、`-EncodedCommand:...` 及其最短唯一前缀缩写
-/// `-e`/`-ec`/`-en`/`-enc`...），精确排除 `-ExecutionPolicy` 等合法参数。
-fn has_powershell_encoded_command_flag(args: &[String]) -> bool {
-    for arg in args {
-        let normalized = normalize_posix_dash_flag(arg);
-        let effective = normalized.as_deref().unwrap_or(arg.as_str());
-        let Some(rest) = effective
-            .strip_prefix('-')
-            .or_else(|| effective.strip_prefix('/'))
-        else {
-            continue;
-        };
-        let opt_name = rest.split(':').next().unwrap_or(rest).to_ascii_lowercase();
-        if opt_name == "e"
-            || opt_name == "ec"
-            || (opt_name.len() >= 2 && "encodedcommand".starts_with(opt_name.as_str()))
-        {
-            return true;
-        }
-    }
-    false
 }

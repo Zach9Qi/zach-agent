@@ -10,11 +10,11 @@
 
 pub mod engine;
 pub mod model;
+mod rule_eval;
 
 pub use command_guard::{
     CommandAnalysis, CommandAnalyzer, CommandParseIssue, CommandStatement, HighRiskCategory,
-    HighRiskMatch, SafeCommandPrefix, SimpleCommand, classify_safe_command_prefix,
-    classify_safe_command_prefix_for, has_unquoted_redirection_or_wildcard,
+    HighRiskMatch, SafeCommandPrefix, ShellSyntax, SimpleCommand, classify_safe_command_prefix_for,
     has_unquoted_redirection_or_wildcard_for,
 };
 pub use engine::ApprovalPolicyEngine;

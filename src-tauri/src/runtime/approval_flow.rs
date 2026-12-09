@@ -98,7 +98,8 @@ impl ChatRuntime {
                     arguments: pending.arguments.clone(),
                 };
                 let eval = ctx.base_engine.evaluate(&call);
-                let grant = validate_always_upgrade(&ctx.base_engine, &call, &eval)?;
+                let grant =
+                    validate_always_upgrade(&ctx.base_engine, &call, &eval, ctx.shell_kind)?;
 
                 let rollback = self.session_approvals.insert_grant(
                     &input.session_id,

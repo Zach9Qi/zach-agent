@@ -149,12 +149,17 @@ fn make_workspace_approval_context(dir: &TempTestDir) -> (String, RunApprovalCon
         },
         ..PersistentPolicyConfig::default()
     };
-    let (_tools, engine) =
-        build_workspace_tools_and_engine_with_policy(&canonical, &ask_write_policy, &[])
-            .expect("构造工作区策略引擎失败");
+    let (_tools, engine) = build_workspace_tools_and_engine_with_policy(
+        &canonical,
+        &ask_write_policy,
+        &[],
+        Some(&crate::test_support::test_shell()),
+    )
+    .expect("构造工作区策略引擎失败");
     let ctx = RunApprovalContext {
         canonical_workspace_root: canonical.clone(),
         base_engine: engine,
+        shell_kind: Some(crate::test_support::test_shell().kind),
     };
     (canonical, ctx)
 }
@@ -717,6 +722,7 @@ async fn resolve_approval_rechecks_slot_after_locking_on_release_and_context_att
             canonical,
             Arc::clone(&base_engine_for_probe),
             Arc::clone(runtime.session_approvals()),
+            Some(crate::test_support::test_shell().kind),
         );
         let probe_call = ToolCallContext {
             session_id: "s-recheck-ctx".into(),
