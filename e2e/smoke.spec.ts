@@ -95,34 +95,46 @@ test.describe("桌面双栏工作台端到端冒烟路径", () => {
     await expect(maxBtn).toBeVisible();
     await expect(closeBtn).toBeVisible();
 
-    await minBtn.click();
+    // 画布在最大化前后都贴齐窗口上、右边缘且无圆角，关闭键恒在窗口右上角热区；
+    // 顶栏位于滚动区之外，滚动区（及其滚动条）从顶栏下沿开始。
     const sheet = page.locator("[data-canvas-sheet]");
-    const unmaxSheet = await sheet.evaluate((el) => ({
-      radius: window.getComputedStyle(el).borderTopLeftRadius,
-      top: el.getBoundingClientRect().top,
-    }));
-    expect(unmaxSheet.radius).toBe("12px");
-    expect(unmaxSheet.top).toBeGreaterThanOrEqual(5);
+    async function expectFlushChrome() {
+      const metrics = await sheet.evaluate((el) => {
+        const close = document.querySelector('button[aria-label="关闭"]');
+        const header = el.querySelector("header");
+        const scroll = el.querySelector("[data-canvas-scroll]");
+        const rect = el.getBoundingClientRect();
+        return {
+          radius: window.getComputedStyle(el).borderTopRightRadius,
+          sheetTop: rect.top,
+          sheetRightGap: window.innerWidth - rect.right,
+          closeTop: close?.getBoundingClientRect().top ?? -1,
+          closeRightGap: close ? window.innerWidth - close.getBoundingClientRect().right : -1,
+          headerBottom: header?.getBoundingClientRect().bottom ?? -1,
+          scrollTop: scroll?.getBoundingClientRect().top ?? -1,
+          headerInScroll: Boolean(header?.closest("[data-canvas-scroll]")),
+        };
+      });
+      expect(metrics.radius).toBe("0px");
+      expect(metrics.sheetTop).toBeLessThanOrEqual(0.5);
+      expect(metrics.sheetRightGap).toBeLessThanOrEqual(0.5);
+      expect(metrics.closeTop).toBeLessThanOrEqual(0.5);
+      expect(metrics.closeRightGap).toBeLessThanOrEqual(0.5);
+      expect(metrics.headerInScroll).toBe(false);
+      expect(metrics.scrollTop).toBeGreaterThanOrEqual(metrics.headerBottom - 0.5);
+    }
+
+    await minBtn.click();
+    await expectFlushChrome();
 
     await maxBtn.click();
     const restoreBtn = page.getByRole("button", { name: "还原" });
     await expect(restoreBtn).toBeVisible();
-    // 最大化时内嵌画布自动贴齐窗口四边与去圆角，确保 Windows 右上角关闭按钮紧贴屏幕热区。
-    const maxSheet = await sheet.evaluate((el) => ({
-      radius: window.getComputedStyle(el).borderTopLeftRadius,
-      top: el.getBoundingClientRect().top,
-    }));
-    expect(maxSheet.radius).toBe("0px");
-    expect(maxSheet.top).toBeLessThanOrEqual(1);
+    await expectFlushChrome();
 
     await restoreBtn.click();
     await expect(page.getByRole("button", { name: "最大化" })).toBeVisible();
-    const restoredSheet = await sheet.evaluate((el) => ({
-      radius: window.getComputedStyle(el).borderTopLeftRadius,
-      top: el.getBoundingClientRect().top,
-    }));
-    expect(restoredSheet.radius).toBe("12px");
-    expect(restoredSheet.top).toBeGreaterThanOrEqual(5);
+    await expectFlushChrome();
 
     // 左栏底部仅保留已实现的“设置”入口，未实现占位项不再渲染。
     for (const label of ["知识库", "插件", "用量与审计"]) {
@@ -179,8 +191,8 @@ test.describe("桌面双栏工作台端到端冒烟路径", () => {
     expect(mainBox).not.toBeNull();
     if (sidebarBox && bannerBox && mainBox) {
       expect(sidebarBox.y).toBeLessThanOrEqual(1);
-      // 常规非最大化窗口右栏画布采用 6px 内嵌立体纸张布局，顶栏位于内嵌边距内。
-      expect(bannerBox.y).toBeLessThanOrEqual(8);
+      // 右栏画布贴齐窗口顶边，顶栏从窗口最上沿开始。
+      expect(bannerBox.y).toBeLessThanOrEqual(1);
       expect(bannerBox.x).toBeGreaterThanOrEqual(sidebarBox.width - 1);
       expect(mainBox.y).toBeGreaterThanOrEqual(bannerBox.y + bannerBox.height - 1);
     }
