@@ -7,7 +7,7 @@ import {
   normalizeIpcError,
   renameSession,
 } from "@/services/chat";
-import type { SessionSummaryDto } from "@/types/ipc-chat";
+import type { RewindSessionResultDto, SessionSummaryDto } from "@/types/ipc-chat";
 import type { IpcError } from "@/types/ipc-common";
 
 import {
@@ -375,6 +375,50 @@ export function useChatSessions({
     setSidebarError(null);
   }, []);
 
+  const applyRewindResult = useCallback(
+    (result: RewindSessionResultDto) => {
+      const coord = coordRef.current;
+      const runs = runsRef.current;
+      const sessionId = result.detail.session.id;
+
+      coord.userActed = true;
+      // 令在途 get_session_detail 与 list_sessions 失效，避免旧快照回灌已截断的消息或会话摘要。
+      coord.loadSeq += 1;
+      coord.listSeq += 1;
+      coord.loadedSessionIds.add(sessionId);
+      // 清理本会话进程内终态缓存，防止切离再切回后旧失败/取消快照覆盖回退结果（ADR-0023 第 5 节）。
+      runs.lastTerminal.delete(sessionId);
+      clearSessionApprovals(sessionId);
+
+      setLoadingSessionId((prev) => (prev === sessionId ? null : prev));
+      setSidebarError(null);
+      setTranscripts((prev) => ({
+        ...prev,
+        [sessionId]: {
+          messages: result.detail.messages,
+          error: null,
+        },
+      }));
+      setDrafts((prev) => ({
+        ...prev,
+        [sessionId]: result.restoredPrompt,
+      }));
+
+      // 回退第 1 条用户消息时保留当前 sessions 条目与 workspaceRoot 绑定。
+      const updatedSummary: SessionSummaryDto = {
+        ...result.detail.session,
+        isActive: result.detail.isActive || runs.activeRuns.has(sessionId),
+      };
+      setSessions((prev) => {
+        const next = prev.some((item) => item.id === sessionId)
+          ? prev.map((item) => (item.id === sessionId ? updatedSummary : item))
+          : [updatedSummary, ...prev];
+        return sortSessionsByRecency(next);
+      });
+    },
+    [clearSessionApprovals, coordRef, runsRef],
+  );
+
   const currentTranscript = activeSessionId ? transcripts[activeSessionId] : undefined;
   const currentMessages = currentTranscript?.messages ?? [];
   const currentChatError = activeSessionId ? (currentTranscript?.error ?? null) : newSessionError;
@@ -418,5 +462,6 @@ export function useChatSessions({
     deleteSessionById,
     handleDraftChange,
     clearSidebarError,
+    applyRewindResult,
   };
 }
