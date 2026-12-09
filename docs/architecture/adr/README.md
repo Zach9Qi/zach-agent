@@ -1,6 +1,6 @@
 ---
 status: active
-updated: 2026-12-07
+updated: 2026-12-09
 ---
 
 # 架构决策记录（ADR）
@@ -20,7 +20,7 @@ updated: 2026-12-07
 | [0009](0009-approval-policy-and-workspace-boundary.md) | 审批策略引擎规则模型与工作区路径边界安全契约 | accepted |
 | [0010](0010-tauri-ipc-streaming-and-window-shell.md) | Tauri IPC 事件流、运行生命周期、密钥边界与跨平台窗口契约 | accepted |
 | [0011](0011-sqlite-persistence-and-trace-timeline-contract.md) | 会话持久化、Trace 全链路与步骤时间轴契约 | accepted |
-| [0012](0012-builtin-tools-session-workspace-and-in-stream-approval.md) | 内置工具沙箱、按会话工作区与流内审批闭环契约 | accepted |
+| [0012](0012-builtin-tools-session-workspace-and-in-stream-approval.md) | 内置工具沙箱、按会话工作区与流内审批闭环契约 | accepted（第 2 节宿主 Shell 与第 4 节按平台词法复检部分被 0022 取代） |
 | [0013](0013-multi-profile-providers-and-persistent-policy.md) | 多配置三协议连接、模型同步与持久化安全策略契约 | accepted（第 1 节 OpenAI Chat 端点拼接与第 2～4 节配置文件、Profile 形状、命令数部分被 0021 取代） |
 | [0014](0014-reasoning-effort-and-unbounded-steps.md) | 按模型推理强度与默认不设上限的执行步数契约 | accepted（决策 7、8 的存放位置部分被 0021 取代） |
 | [0015](0015-streaming-tool-output-channel.md) | 工具执行期增量输出通道契约（演进 0007、0011、0012） | accepted |
@@ -30,3 +30,4 @@ updated: 2026-12-07
 | [0019](0019-live-model-progress-and-structured-step-metrics-ui.md) | 实时模型进度流事件与全链路动态计时、结构化步指标 UI 契约（演进 0010、0015、0017、0018） | accepted |
 | [0020](0020-architecture-boundaries-and-primitives-extraction.md) | 全仓架构边界重组、公共原语下沉与模块化拆分契约 | accepted |
 | [0021](0021-config-file-split-and-provider-presets.md) | 配置文件拆分、服务商预设注册表、兼容选项收敛与保存后模型同步契约（部分取代 0013、0014） | proposed |
+| [0022](0022-terminal-shell-selection-and-syntax-scoped-approval.md) | 受控终端 shell 可选择、移除 cmd.exe 与按 shell 语法授权契约（部分取代 0012） | proposed |
