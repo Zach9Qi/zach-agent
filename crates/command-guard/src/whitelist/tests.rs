@@ -152,7 +152,8 @@ fn powershell_conservative_check_grants_positives_and_rejects_bypasses() {
         );
         assert!(!grants_prefix(cmd, ps), "B{} `{cmd}` 不得授予前缀", idx + 1);
     }
-    // 保守判定额外拒绝的写法：引号闭合后紧跟字符、空引号对、单横线记号含引号。
+    // 保守判定额外拒绝的写法：引号闭合后紧跟字符、空引号对、单横线记号含引号、引号内 `-` 记号含点、
+    // 以 `-` 开头且以 `:` 结尾（或紧接引号）的参数记号。
     for cmd in [
         "git diff '--src-prefix=x'--output=.env",
         "git log 'a''b'",
@@ -160,6 +161,11 @@ fn powershell_conservative_check_grants_positives_and_rejects_bypasses() {
         "git log ''",
         "bun test -r'evil'",
         "git log a'b'c",
+        "git log '-r.evil'",
+        "git log -n: 5",
+        "bun test -r: evil",
+        "git diff --output: .env",
+        "git diff --output:'a b'",
     ] {
         assert!(
             has_unquoted_redirection_or_wildcard_for(cmd, ps),
@@ -184,16 +190,31 @@ fn powershell_conservative_check_grants_positives_and_rejects_bypasses() {
     ));
 }
 
-/// 按 PowerShell 规则把 `-` 开头的参数记号在第一个 `.` 处切开（实测 5.1 与 7.7.0 对单横线成立）。
-fn split_parameter_tokens_at_dot(tokens: &[String]) -> Vec<String> {
-    let mut out = Vec::new();
-    for token in tokens {
+/// 模拟 PowerShell 参数记号绑定与拆分：
+/// 1. 以 `-` 开头且以 `:` 结尾的参数记号（`UsedColon`）吞并下一个记号；
+/// 2. 以 `-` 开头的记号在第一个 `.` 处切开（实测 5.1 与 7.7.0 对单横线成立）。
+fn apply_powershell_parameter_rules(tokens: &[String]) -> Vec<String> {
+    let mut merged = Vec::with_capacity(tokens.len());
+    let mut i = 0;
+    while i < tokens.len() {
+        let token = &tokens[i];
+        if token.starts_with('-') && token.ends_with(':') && i + 1 < tokens.len() {
+            merged.push(format!("{token}{}", tokens[i + 1]));
+            i += 2;
+        } else {
+            merged.push(token.clone());
+            i += 1;
+        }
+    }
+
+    let mut out = Vec::with_capacity(merged.len());
+    for token in merged {
         match token.find('.') {
             Some(pos) if token.starts_with('-') => {
                 out.push(token[..pos].to_owned());
                 out.push(token[pos..].to_owned());
             }
-            _ => out.push(token.clone()),
+            _ => out.push(token),
         }
     }
     out
@@ -278,7 +299,9 @@ fn assert_native_argv_matches_posix_tokens(raw: &str) {
         "判为安全的 `{raw}` 必须能被 POSIX 词法器无歧义地拆成 1 条简单命令"
     );
     let posix_tokens = &analysis.simple_commands[0].tokens;
-    let native = msvcrt_split(&legacy_join(&split_parameter_tokens_at_dot(posix_tokens)));
+    let native = msvcrt_split(&legacy_join(&apply_powershell_parameter_rules(
+        posix_tokens,
+    )));
     assert_eq!(
         &native, posix_tokens,
         "判为安全的 `{raw}` 经参数记号拆分、legacy 拼接与 MSVCRT 切分后必须与 POSIX token 逐项相等"
@@ -287,7 +310,7 @@ fn assert_native_argv_matches_posix_tokens(raw: &str) {
 
 #[test]
 fn powershell_safe_inputs_survive_parameter_split_legacy_quoting_and_msvcrt_split() {
-    const ALPHABET: [char; 8] = ['a', '-', '=', '.', ' ', '\'', '"', '\\'];
+    const ALPHABET: [char; 9] = ['a', '-', '=', '.', ':', ' ', '\'', '"', '\\'];
     let ps = ShellSyntax::PowerShell;
     for (cmd, _) in POWERSHELL_POSITIVES {
         assert_native_argv_matches_posix_tokens(cmd);
@@ -310,7 +333,7 @@ fn powershell_safe_inputs_survive_parameter_split_legacy_quoting_and_msvcrt_spli
             suffix.push('-');
         }
         for _ in 0..len {
-            let idx = usize::try_from(next() % 8).unwrap_or(0);
+            let idx = usize::try_from(next() % 9).unwrap_or(0);
             suffix.push(ALPHABET[idx]);
         }
         let raw = format!("git log {suffix}");

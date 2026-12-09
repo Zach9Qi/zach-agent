@@ -126,6 +126,7 @@ const fn is_printable_ascii(ch: char) -> bool {
 /// - 引号未闭合、空引号对（`''`/`""`，PowerShell 5.1 向原生程序传参时丢弃空参数）、闭合引号后紧跟非空白字符
 ///   （PowerShell 的 `''`/`""` 转义与以引号开头的参数在闭合处断开）一律判不安全；
 /// - 以 `-` 开头的记号（含 `--`，以及以引号开头且内容以 `-` 开头的记号）不得含 `.`；
+///   以 `-` 开头的裸记号末尾或引号前不得出现 `:`（防 PowerShell `ParameterToken` 带冒号吞并下一参数）；
 ///   单横线开头的记号不得含引号（防止参数名与值在引号处被拆开）。
 fn is_powershell_conservative_safe(raw: &str) -> bool {
     let chars: Vec<char> = raw.chars().collect();
@@ -193,6 +194,14 @@ fn is_powershell_conservative_safe(raw: &str) -> bool {
                 i += 1;
             }
             '.' if in_dash_token => return false,
+            // PowerShell 把以 `:` 结尾的 `-` 参数记号视为带冒号参数并吞并后续词元（如 `-n: 5` 拼成 `-n:5`）。
+            ':' if in_dash_token
+                && chars
+                    .get(i + 1)
+                    .is_none_or(|&next| matches!(next, ' ' | '\t' | '\'' | '"')) =>
+            {
+                return false;
+            }
             c if is_powershell_bare_char(c) => i += 1,
             _ => return false,
         }

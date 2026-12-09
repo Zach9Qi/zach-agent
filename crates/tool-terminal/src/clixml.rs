@@ -15,6 +15,8 @@ enum Mode {
     AfterMarker,
     /// 位于 CLIXML 文档内。
     Xml,
+    /// 已消费 `</Objs>`，吞掉其后紧跟的单个可选 `\r\n` / `\n` 后恢复透传。
+    AfterEnd { seen_cr: bool },
 }
 
 /// 流式 CLIXML 过滤器：`push` 返回可立即输出的字节，`finish` 返回剩余内容。
@@ -54,6 +56,14 @@ impl ClixmlFilter {
                         self.drain_xml(&mut out);
                     }
                 }
+                Mode::AfterEnd { seen_cr } => match byte {
+                    b'\r' if !seen_cr => self.mode = Mode::AfterEnd { seen_cr: true },
+                    b'\n' => self.mode = Mode::Pass { line_start: true },
+                    _ => {
+                        self.mode = Mode::Pass { line_start: true };
+                        self.push_pass(byte, true, &mut out);
+                    }
+                },
             }
         }
         out
@@ -100,20 +110,21 @@ impl ClixmlFilter {
             let tag = self.pending[..=tag_end].to_vec();
             if tag.starts_with(b"</Objs") {
                 self.pending.drain(..=tag_end);
-                self.skip_leading_newline();
                 let rest = std::mem::take(&mut self.pending);
-                self.mode = Mode::Pass { line_start: true };
+                self.mode = Mode::AfterEnd { seen_cr: false };
                 out.extend(self.push(&rest));
                 return;
             }
             if tag.starts_with(b"<S ") || tag.starts_with(b"<S>") {
+                if tag.ends_with(b"/>") {
+                    self.pending.drain(..=tag_end);
+                    continue;
+                }
                 let Some(close) = find(&self.pending, b"</S>") else {
                     return;
                 };
-                if !tag.ends_with(b"/>") {
-                    let inner = String::from_utf8_lossy(&self.pending[tag_end + 1..close]);
-                    out.extend_from_slice(decode_clixml_text(&inner).as_bytes());
-                }
+                let inner = String::from_utf8_lossy(&self.pending[tag_end + 1..close]);
+                out.extend_from_slice(decode_clixml_text(&inner).as_bytes());
                 self.pending.drain(..close + b"</S>".len());
                 continue;
             }
@@ -130,15 +141,6 @@ impl ClixmlFilter {
             }
             // `<Objs ...>` 与其余标签直接丢弃。
             self.pending.drain(..=tag_end);
-        }
-    }
-
-    fn skip_leading_newline(&mut self) {
-        if self.pending.first() == Some(&b'\r') {
-            self.pending.remove(0);
-        }
-        if self.pending.first() == Some(&b'\n') {
-            self.pending.remove(0);
         }
     }
 }
@@ -247,6 +249,24 @@ mod tests {
         // 不在行首的标记不触发解析。
         let inline = "x #< CLIXML\n";
         assert_eq!(run_in_chunks(inline.as_bytes(), 3), inline);
+    }
+
+    #[test]
+    fn self_closing_string_tags_do_not_swallow_following_nodes_or_stall_xml_mode() {
+        let with_next = "#< CLIXML\r\n<Objs><S S=\"Error\" /><S S=\"Error\">boom</S></Objs>";
+        let trailing_plain = "#< CLIXML\r\n<Objs><S S=\"Error\" /></Objs>\nplain\n";
+        for chunk in [1, 2, 3, 7, 64] {
+            assert_eq!(
+                run_in_chunks(with_next.as_bytes(), chunk),
+                "boom",
+                "chunk = {chunk}"
+            );
+            assert_eq!(
+                run_in_chunks(trailing_plain.as_bytes(), chunk),
+                "plain\n",
+                "chunk = {chunk}"
+            );
+        }
     }
 
     #[test]

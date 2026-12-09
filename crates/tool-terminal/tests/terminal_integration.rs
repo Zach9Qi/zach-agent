@@ -1575,6 +1575,11 @@ async fn powershell_exit_codes_utf8_output_and_parameter_split_for_each_detected
             ("Get-Item does-not-exist", 1),
             ("exit 3", 3),
             ("Write-Output ok", 0),
+            (r#"cmd /c "echo warn 1>&2""#, 0),
+            (r#"cmd /c "echo warn1 1>&2 & echo warn2 1>&2" 2>&1"#, 0),
+            (r#"cmd /c "echo fail 1>&2 & exit 7" 2>&1"#, 7),
+            ("cmd /c exit 7; Get-Item does-not-exist", 1),
+            ("cmd /c exit 0; Get-Item does-not-exist", 1),
         ] {
             let (is_error, text) = run_in_shell(&tool, command).await;
             assert!(
@@ -1587,6 +1592,14 @@ async fn powershell_exit_codes_utf8_output_and_parameter_split_for_each_detected
                 "{kind:?} `{command}` 输出不得含 CLIXML：{text}"
             );
         }
+
+        let (is_error, text) =
+            run_in_shell(&tool, r#"cmd /c "echo warn1 1>&2 & echo warn2 1>&2" 2>&1"#).await;
+        assert!(!is_error, "{kind:?} 2>&1 退出 0 不应判失败：{text}");
+        assert!(
+            text.contains("warn1") && text.contains("warn2"),
+            "{kind:?} 2>&1 重定向的原生 stderr 内容应保留：{text}"
+        );
 
         let (is_error, text) = run_in_shell(&tool, "Write-Output '中文输出'").await;
         assert!(!is_error, "{kind:?}：{text}");

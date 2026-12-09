@@ -217,15 +217,24 @@ impl<K: TreeKiller> Drop for ProcessTreeGuard<K> {
 }
 
 /// PowerShell 前导段：关闭进度记录（避免 `#< CLIXML` 写进 stderr），输出编码设为无 BOM UTF-8；
-/// 无控制台时 `[Console]::OutputEncoding` 赋值会抛错，放进 `try` 不影响执行。
+/// 无控制台时 `[Console]::OutputEncoding` 赋值会抛错，放进 `try` 后清空 `$Error` 避免污染收尾段判定。
 const POWERSHELL_PRELUDE: &str = "$ProgressPreference = 'SilentlyContinue'\n\
 $OutputEncoding = [System.Text.UTF8Encoding]::new($false)\n\
-try { [Console]::OutputEncoding = $OutputEncoding } catch {}";
+try { [Console]::OutputEncoding = $OutputEncoding } catch {}\n\
+$Error.Clear()";
 
-/// PowerShell 收尾段：另起一行，先把 `$?` 与 `$LASTEXITCODE` 存进局部变量再判断（判断语句本身会改写 `$?`），
-/// 失败且有非零原生退出码时原样透传，失败但无原生退出码时退出 1，成功退出 0。
-const POWERSHELL_EPILOGUE: &str = "$zachAgentOk = $?; $zachAgentCode = $LASTEXITCODE\n\
+/// PowerShell 收尾段：另起一行，先保存 `$?`、最近错误记录与 `$LASTEXITCODE`（避免判断语句改写 `$?` 或污染 `$Error`）：
+/// - `$?` 为真时退出 0；
+/// - Windows PowerShell 5.1 在原生命令使用 `2>&1` 写 stderr 时会把输出包成 `NativeCommandError`/`NativeCommandErrorMessage`
+///   并置 `$? = $false`，此时应按原生退出码 `$LASTEXITCODE` 收口（为 0 则退出 0，非 0 则原样透传）；
+/// - 末尾存在非原生错误记录（如 `cmd /c exit 7; Get-Item does-not-exist`）时一律退出 1，不误用前一条原生命令遗留的 `$LASTEXITCODE`；
+/// - 其余失败场景有非零原生退出码则原样透传，否则退出 1。
+const POWERSHELL_EPILOGUE: &str = "$zachAgentOk = $?\n\
+$zachAgentErr = if ($Error.Count -gt 0) { $Error[0] } else { $null }\n\
+$zachAgentCode = Get-Variable -Name LASTEXITCODE -ValueOnly -ErrorAction Ignore\n\
 if ($zachAgentOk) { exit 0 }\n\
+if ($zachAgentErr -is [System.Management.Automation.ErrorRecord] -and $zachAgentErr.FullyQualifiedErrorId -in 'NativeCommandError','NativeCommandErrorMessage','NativeCommandExitException') { if ($zachAgentCode -is [int]) { exit $zachAgentCode }; exit 1 }\n\
+if ($zachAgentErr -ne $null) { exit 1 }\n\
 if ($zachAgentCode -is [int] -and $zachAgentCode -ne 0) { exit $zachAgentCode }\n\
 exit 1";
 

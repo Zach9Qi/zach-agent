@@ -52,7 +52,7 @@ updated: 2026-12-09
 | `Zsh` | `<path> -f -c <command>` | 直接作为 argv |
 
 - PowerShell 用 `-EncodedCommand` 而不用 `-Command <字符串>`：避免 pwsh（.NET 参数解析）与 powershell.exe 对内嵌双引号的解析差异，命令中的中文与引号原样到达。前导段设置 `$ProgressPreference = 'SilentlyContinue'`（避免进度记录以 `#< CLIXML` 写进 stderr）并在 `try` 中把 `[Console]::OutputEncoding` 与 `$OutputEncoding` 设为无 BOM UTF-8。
-- PowerShell `-Command` / `-EncodedCommand` 的进程退出码只有 0/1，原生程序的非零退出码会被折成 1。收尾段读取最后一条语句的 `$?` 与 `$LASTEXITCODE`：失败且 `$LASTEXITCODE` 为非零整数时 `exit $LASTEXITCODE`，失败但无原生退出码时 `exit 1`，成功 `exit 0`；收尾段另起一行，用户命令末尾的注释不会吞掉它。用户命令中的 `exit N` 照常生效。
+- PowerShell `-Command` / `-EncodedCommand` 的进程退出码只有 0/1，原生程序的非零退出码会被折成 1。前导段在设置编码后清空 `$Error`；收尾段另起一行，先保存 `$?`、最近错误记录与 `$LASTEXITCODE`：`$?` 为真时 `exit 0`；Windows PowerShell 5.1 在原生命令使用 `2>&1` 写 stderr 时会把输出包成 `NativeCommandError`/`NativeCommandErrorMessage` 并置 `$? = $false`，此时按 `$LASTEXITCODE` 收口（为 0 则 `exit 0`，非 0 则原样透传）；末尾存在非原生错误记录（如原生失败后紧接失败的 cmdlet）时 `exit 1`，避免沿用前一条原生命令遗留的 `$LASTEXITCODE`；其余失败场景有非零原生退出码则原样透传，否则 `exit 1`。用户命令末尾的注释不会吞掉收尾段，用户命令中的 `exit N` 照常生效。
 - Git Bash 不把用户命令放进命令行：MSYS2 运行时按自己的规则（非 MSVCRT）切分 Windows 命令行并对未加引号参数做通配展开，固定脚本只需一次性验证，用户命令经环境变量原样传递。子进程 `PATH` 前置 `<root>\usr\bin` 与 `<root>\mingw64\bin`，保证 `ls`、`grep`、`git` 可用。
 - 启动参数带 `-ExecutionPolicy RemoteSigned`（人类已确认，2026-12-09）：只作用于本进程，不覆盖组策略；本地 `.ps1` 可运行，下载来的未签名脚本仍被拦。Windows 客户端上 5.1 的默认策略是 Restricted，不传时 `.\build.ps1` 一类命令会直接失败。完整参数序列为 `-NoLogo -NoProfile -NonInteractive -ExecutionPolicy RemoteSigned -OutputFormat Text -EncodedCommand <base64>`。
 - 命令长度上限统一为 8,192 个 UTF-16 码元（编码后命令行低于 Windows `CreateProcess` 的 32,767 上限；原 `cmd.exe` 上限为 8,191），超限返回 `is_error` 与中文原因，不拉起进程。
@@ -65,7 +65,7 @@ updated: 2026-12-09
 - `command-guard` 新增 `ShellSyntax { Posix, PowerShell }`。`has_unquoted_redirection_or_wildcard_for` 与 `classify_safe_command_prefix_for` 的 `is_windows: bool` 参数改为 `ShellSyntax`；删除 `cmd.exe` 分支（`^`、`%`、单引号非定界等规则）及隐含平台的 `has_unquoted_redirection_or_wildcard` / `classify_safe_command_prefix` 包装函数。POSIX 分支保持现有规则。
 - PowerShell 分支采用保守白名单：整条原始命令只有在下列条件全部成立时才可能授予安全前缀，否则只能按整条命令精确字面授权。
   - 引号外只允许 ASCII 字母数字、空格、制表符与 `- _ . / : = + ~`；`\` 只允许出现在字母数字、`_`、`.`、`-` 之前（Windows 相对路径）。其余字符一律判不安全，包括 `` ` `` `$` `@` `#` `%` `!` `^` `,` `;` `|` `&` `<` `>` `(` `)` `{` `}` `[` `]` `*` `?`、换行与任何非 ASCII 字符（PowerShell 把 `–` `—` `―` 当作 `-`，把 `‘ ’ ‚ ‛ “ ” „` 当作引号）。
-  - 以 `-` 开头的记号（含 `--`，以及以引号开头且引号内容以 `-` 开头的记号）不得含 `.`，引号内的 `.` 同样计入；单横线开头的记号不得含引号，防止参数名与值在引号处被拆开。
+  - 以 `-` 开头的记号（含 `--`，以及以引号开头且引号内容以 `-` 开头的记号）不得含 `.`，引号内的 `.` 同样计入；以 `-` 开头的裸记号末尾或紧接引号处不得出现 `:`（防止 PowerShell 把带冒号的参数记号与下一参数合并，如 `-n: 5` 拼成 `-n:5`）；单横线开头的记号不得含引号，防止参数名与值在引号处被拆开。
   - 单引号内只允许除 `'` `"` `\` 以外的可打印 ASCII；双引号内只允许除 `"` `` ` `` `$` `\` 以外的可打印 ASCII；引号未闭合判不安全。
   - 空引号对（`''`、`""`）判不安全：PS 5.1 向原生程序传参时丢弃空参数，POSIX 词法器却保留一个空 token。
   - 闭合引号后必须紧跟空白或命令结尾：PowerShell 把 `'a''b'`、`"a""b"` 当作转义引号，以引号开头的参数在闭合处断开（`'x'--output=.env` 是两个参数），POSIX 词法器却把它们拼成一个 token。
