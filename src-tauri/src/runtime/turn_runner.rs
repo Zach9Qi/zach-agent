@@ -10,6 +10,7 @@ use agent_core::{
 use approval_policy::ApprovalPolicyEngine;
 use context_budget::{ContextBudgetConfig, effective_output_tokens, resolve_model_context_window};
 use tauri::ipc::Channel;
+use tool_terminal::{ResolvedShell, ShellKind, resolve_auto_shell};
 
 use crate::approval::{
     SessionApprovalHook, build_workspace_tools_and_engine_with_policy_and_tools,
@@ -46,6 +47,15 @@ struct ValidatedRunPrep {
 
 type WorkspaceBundle = (Vec<Arc<dyn Tool>>, Arc<ApprovalPolicyEngine>);
 
+enum RunSessionTarget<'a> {
+    New {
+        content: &'a str,
+        active_model: &'a str,
+        workspace: Option<String>,
+    },
+    Existing,
+}
+
 struct AssembledRunHooks {
     tools: Vec<Arc<dyn Tool>>,
     hooks: Vec<Arc<dyn Hook>>,
@@ -80,15 +90,25 @@ impl ChatRuntime {
         let (cancel_source, approval_broker) = self.runs.try_acquire(&session_id, &run_id)?;
         let mut acquire_guard = SlotAcquireGuard::new(&self.runs, &session_id, &run_id);
         let policy_snapshot = self.policy_snapshot();
+        // 每轮开始解析一次 shell（ADR-0022 第 5 节）：同一快照注入终端工具、策略语法、审批钩子与审批上下文，
+        // 运行中外部条件变化（如安装了 pwsh）只影响下一轮。
+        let shell_snapshot = resolve_auto_shell();
 
+        let session_target = if is_new_session {
+            RunSessionTarget::New {
+                content: &input.content,
+                active_model: &prep.model.active_model,
+                workspace: prep.new_session_workspace,
+            }
+        } else {
+            RunSessionTarget::Existing
+        };
         let (resolved_workspace, bound_bundle) = self
             .resolve_run_workspace_and_session(
                 &session_id,
-                is_new_session,
-                &input.content,
-                &prep.model.active_model,
-                prep.new_session_workspace,
+                session_target,
                 &policy_snapshot,
+                shell_snapshot.as_ref(),
             )
             .await?;
 
@@ -97,6 +117,7 @@ impl ChatRuntime {
             &run_id,
             resolved_workspace.as_deref(),
             bound_bundle,
+            shell_snapshot.as_ref().map(|shell| shell.kind),
         );
 
         let provider = self.build_provider_for_connection(
@@ -269,60 +290,67 @@ impl ChatRuntime {
     async fn resolve_run_workspace_and_session(
         &self,
         session_id: &str,
-        is_new_session: bool,
-        content: &str,
-        active_model: &str,
-        new_session_workspace: Option<String>,
+        target: RunSessionTarget<'_>,
         policy_snapshot: &PersistentPolicyConfig,
+        shell_snapshot: Option<&ResolvedShell>,
     ) -> Result<(Option<String>, Option<WorkspaceBundle>), IpcError> {
-        if is_new_session {
-            let bundle = match &new_session_workspace {
-                Some(ws) => Some(build_workspace_tools_and_engine_with_policy_and_tools(
-                    ws,
-                    policy_snapshot,
-                    &self.extra_policy_rules,
-                    &self.tools,
-                )?),
-                None => None,
-            };
-            let now = now_unix_ms();
-            let record = SessionRecord {
-                id: session_id.to_owned(),
-                title: derive_session_title(content),
-                model: Some(active_model.to_owned()),
-                workspace_root: new_session_workspace.clone(),
-                created_at_ms: now,
-                updated_at_ms: now,
-            };
-            self.storage
-                .create_session(record)
-                .await
-                .map_err(|err| to_ipc_error(&err))?;
-            Ok((new_session_workspace, bundle))
-        } else {
-            // 抢占 Running 槽位后二次读库确认会话存在及最终 workspace_root，消除与 delete/set_workspace 的 TOCTOU。
-            let Some(session) = self
-                .storage
-                .get_session(session_id)
-                .await
-                .map_err(|err| to_ipc_error(&err))?
-            else {
-                return Err(IpcError::invalid_input(format!(
-                    "会话 `{session_id}` 不存在"
-                )));
-            };
-            match session.workspace_root {
-                Some(stored_ws) => {
-                    let canonical = validate_and_canonicalize_workspace_root(&stored_ws)?;
-                    let bundle = build_workspace_tools_and_engine_with_policy_and_tools(
-                        &canonical,
+        match target {
+            RunSessionTarget::New {
+                content,
+                active_model,
+                workspace: new_session_workspace,
+            } => {
+                let bundle = match &new_session_workspace {
+                    Some(ws) => Some(build_workspace_tools_and_engine_with_policy_and_tools(
+                        ws,
                         policy_snapshot,
                         &self.extra_policy_rules,
                         &self.tools,
-                    )?;
-                    Ok((Some(canonical), Some(bundle)))
+                        shell_snapshot,
+                    )?),
+                    None => None,
+                };
+                let now = now_unix_ms();
+                let record = SessionRecord {
+                    id: session_id.to_owned(),
+                    title: derive_session_title(content),
+                    model: Some(active_model.to_owned()),
+                    workspace_root: new_session_workspace.clone(),
+                    created_at_ms: now,
+                    updated_at_ms: now,
+                };
+                self.storage
+                    .create_session(record)
+                    .await
+                    .map_err(|err| to_ipc_error(&err))?;
+                Ok((new_session_workspace, bundle))
+            }
+            RunSessionTarget::Existing => {
+                // 抢占 Running 槽位后二次读库确认会话存在及最终 workspace_root，消除与 delete/set_workspace 的 TOCTOU。
+                let Some(session) = self
+                    .storage
+                    .get_session(session_id)
+                    .await
+                    .map_err(|err| to_ipc_error(&err))?
+                else {
+                    return Err(IpcError::invalid_input(format!(
+                        "会话 `{session_id}` 不存在"
+                    )));
+                };
+                match session.workspace_root {
+                    Some(stored_ws) => {
+                        let canonical = validate_and_canonicalize_workspace_root(&stored_ws)?;
+                        let bundle = build_workspace_tools_and_engine_with_policy_and_tools(
+                            &canonical,
+                            policy_snapshot,
+                            &self.extra_policy_rules,
+                            &self.tools,
+                            shell_snapshot,
+                        )?;
+                        Ok((Some(canonical), Some(bundle)))
+                    }
+                    None => Ok((None, None)),
                 }
-                None => Ok((None, None)),
             }
         }
     }
@@ -333,6 +361,7 @@ impl ChatRuntime {
         run_id: &str,
         resolved_workspace: Option<&str>,
         bound_bundle: Option<WorkspaceBundle>,
+        shell_kind: Option<ShellKind>,
     ) -> AssembledRunHooks {
         let mut run_tools: Vec<Arc<dyn Tool>> = Vec::new();
         let mut run_hooks: Vec<Arc<dyn Hook>> = Vec::new();
@@ -345,6 +374,7 @@ impl ChatRuntime {
                 canonical_ws.to_owned(),
                 Arc::clone(&base_engine),
                 Arc::clone(&self.session_approvals),
+                shell_kind,
             ));
             run_hooks.push(approval_hook);
             self.runs.set_running_approval_context(
@@ -353,6 +383,7 @@ impl ChatRuntime {
                 RunApprovalContext {
                     canonical_workspace_root: canonical_ws.to_owned(),
                     base_engine,
+                    shell_kind,
                 },
             );
         } else {

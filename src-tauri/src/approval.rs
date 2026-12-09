@@ -6,46 +6,33 @@
 //! 3. `SessionApprovalHook::before_tool` 与 `validate_always_upgrade` 共用同一份前置安全资格校验，
 //!    全部由 `ToolPolicyMetadata` 与 `SessionAlwaysScope` 驱动，禁止在运行期按内置工具名硬编码分支；
 //! 4. 未显式声明策略元数据（`declared == false`）的工具 fail-closed 禁止升级为会话“始终允许”；
-//! 5. 命令工具安全前缀白名单在每次调用期均复用 `command-guard` 重新执行跨平台词法复检，其余命令仅作精确字面匹配。
+//! 5. 命令工具安全前缀白名单在每次调用期均复用 `command-guard` 按本轮 shell 语法重新复检，其余命令仅作精确字面匹配；
+//! 6. 命令规则键含授予时的 `ShellKind`（ADR-0022 第 5 节），本轮 shell 与授予时不同则不命中。
+
+mod assembly;
 
 use std::collections::{HashMap, HashSet};
 use std::sync::{Arc, Mutex};
 
 use agent_core::{
-    BoxFuture, CoreError, Hook, RiskLevel, SessionAlwaysScope, Tool, ToolCallContext,
-    ToolHookDecision, ToolPolicyMetadata,
+    BoxFuture, CoreError, Hook, RiskLevel, SessionAlwaysScope, ToolCallContext, ToolHookDecision,
+    ToolPolicyMetadata,
 };
 use approval_policy::{
     ApprovalPolicyEngine, CommandAnalysis, PathCheckOutcome, PolicyConfig, PolicyEffect,
-    PolicyError, PolicyEvaluation, PolicyRule, RuleMatcher, WorkspaceBoundary,
+    PolicyEvaluation, PolicyRule, RuleMatcher, WorkspaceBoundary,
+};
+pub use assembly::{
+    DEFAULT_DENIED_PATH_PATTERNS, build_default_policy_config, build_policy_config_from_settings,
+    build_workspace_tools_and_engine, build_workspace_tools_and_engine_with_policy,
+    build_workspace_tools_and_engine_with_policy_and_tools,
 };
 pub use command_guard::{
-    SafeCommandPrefix, classify_safe_command_prefix, classify_safe_command_prefix_for,
-    has_unquoted_redirection_or_wildcard, has_unquoted_redirection_or_wildcard_for,
+    SafeCommandPrefix, classify_safe_command_prefix_for, has_unquoted_redirection_or_wildcard_for,
 };
-use tool_fs::{
-    FsSandboxConfig, OutsidePolicy as FsOutsidePolicy, builtin_fs_tool_metadata, builtin_fs_tools,
-};
-use tool_terminal::{
-    OutsidePolicy as TerminalOutsidePolicy, TerminalConfig, TerminalConfigError, TerminalTool,
-    terminal_tool_metadata,
-};
+use tool_terminal::ShellKind;
 
 use crate::dto::{BuiltinToolDefaultsDto, BuiltinToolPolicyActionDto, IpcError};
-use crate::policy_config::PersistentPolicyConfig;
-
-/// ADR-0012 第 4 节冻结的默认禁用路径基线（工作区内与越界双层阻断）。
-pub const DEFAULT_DENIED_PATH_PATTERNS: [&str; 9] = [
-    "**/.env",
-    "**/.env.*",
-    "**/secrets/**",
-    "secrets/**",
-    "**/*.pem",
-    "**/*.key",
-    "**/*.p12",
-    "**/*.pfx",
-    "**/.git/credentials",
-];
 
 /// 唯一允许读取冻结 IPC `BuiltinToolDefaultsDto` 并将 5 个内置工具默认开关映射为基线规则的装配函数。
 fn append_builtin_tool_default_rules(config: &mut PolicyConfig, defaults: &BuiltinToolDefaultsDto) {
@@ -120,154 +107,6 @@ fn append_builtin_tool_default_rules(config: &mut PolicyConfig, defaults: &Built
             });
         }
     }
-}
-
-fn apply_policy_settings_rules(
-    mut config: PolicyConfig,
-    policy: &PersistentPolicyConfig,
-    extra_rules: &[PolicyRule],
-) -> PolicyConfig {
-    config.enable_high_risk_command_baseline = true;
-    for pattern in &policy.denied_path_patterns {
-        config = config.with_denied_path_pattern(pattern.clone());
-    }
-    append_builtin_tool_default_rules(&mut config, &policy.builtin_defaults);
-    for rule in &policy.custom_rules {
-        config = config.with_rule(rule.to_policy_rule());
-    }
-    config = config.with_rules(extra_rules.iter().cloned());
-    config
-}
-
-/// 构造绑定工作区的默认不可变策略配置（允许注入测试用附加基线规则）。
-#[must_use]
-pub fn build_default_policy_config(
-    canonical_workspace_root: &str,
-    extra_rules: &[PolicyRule],
-) -> PolicyConfig {
-    build_policy_config_from_settings(
-        canonical_workspace_root,
-        &PersistentPolicyConfig::default(),
-        extra_rules,
-    )
-}
-
-/// 按持久化安全策略快照构造不可变 `PolicyConfig`（契约见 ADR-0013 第 3 节与 ADR-0020 第 3 节）。
-///
-/// 安全约束：
-/// - 保持 `inspect_default_path_keys = true` 与 `inspect_default_command_keys = true`（对未声明工具 fail-closed 兜底）；
-/// - 全部内置工具以 `ToolPolicyMetadata`（`declared = true`）注册，自然关闭默认猜键而不误伤外部未声明工具；
-/// - 强制保持 `enable_high_risk_command_baseline = true`；
-/// - 内置工具默认设为 `ask` 时刻意不生成任何 `PolicyRule`，以保留流内“始终允许”会话放行机制。
-#[must_use]
-pub fn build_policy_config_from_settings(
-    canonical_workspace_root: &str,
-    policy: &PersistentPolicyConfig,
-    extra_rules: &[PolicyRule],
-) -> PolicyConfig {
-    let mut config = PolicyConfig::new(canonical_workspace_root);
-    for (name, meta) in builtin_fs_tool_metadata() {
-        config = config.with_tool_metadata(name, meta);
-    }
-    let (term_name, term_meta) = terminal_tool_metadata();
-    config = config.with_tool_metadata(term_name, term_meta);
-    apply_policy_settings_rules(config, policy, extra_rules)
-}
-
-/// 基于已装配的工具实例列表构造不可变 `PolicyConfig`，直接从每个工具的 `Tool::policy_metadata()` 注册策略规格。
-#[must_use]
-pub fn build_policy_config_for_tools(
-    canonical_workspace_root: &str,
-    policy: &PersistentPolicyConfig,
-    extra_rules: &[PolicyRule],
-    tools: &[Arc<dyn Tool>],
-) -> PolicyConfig {
-    let mut config = PolicyConfig::new(canonical_workspace_root);
-    for tool in tools {
-        config = config.with_tool(tool.as_ref());
-    }
-    apply_policy_settings_rules(config, policy, extra_rules)
-}
-
-/// 按工作区装配好的内置工具列表与审批策略引擎。
-pub type WorkspaceToolsAndEngine = (Vec<Arc<dyn Tool>>, Arc<ApprovalPolicyEngine>);
-
-/// 按规范化工作区根目录与默认安全策略装配内置工具与策略引擎。
-pub fn build_workspace_tools_and_engine(
-    canonical_workspace_root: &str,
-    extra_rules: &[PolicyRule],
-) -> Result<WorkspaceToolsAndEngine, IpcError> {
-    build_workspace_tools_and_engine_with_policy(
-        canonical_workspace_root,
-        &PersistentPolicyConfig::default(),
-        extra_rules,
-    )
-}
-
-/// 按规范化工作区根目录与持久化安全策略快照装配内置文件沙箱工具、受控终端工具与不可变策略引擎。
-///
-/// 内置工具启用 `OutsidePolicy::AllowViaApprovalGate`，由宿主 `SessionApprovalHook` + `ApprovalBroker`
-/// 统一把关越界高风险审批，同时持久化 `denied_path_patterns` 同步注入 `FsSandboxConfig`/`TerminalConfig`/`PolicyConfig`。
-pub fn build_workspace_tools_and_engine_with_policy(
-    canonical_workspace_root: &str,
-    policy: &PersistentPolicyConfig,
-    extra_rules: &[PolicyRule],
-) -> Result<WorkspaceToolsAndEngine, IpcError> {
-    build_workspace_tools_and_engine_with_policy_and_tools(
-        canonical_workspace_root,
-        policy,
-        extra_rules,
-        &[],
-    )
-}
-
-/// 按规范化工作区根目录、持久化安全策略快照与附加工具装配完整工具列表与策略引擎（所有工具均经 `Tool::policy_metadata()` 注册）。
-pub fn build_workspace_tools_and_engine_with_policy_and_tools(
-    canonical_workspace_root: &str,
-    policy: &PersistentPolicyConfig,
-    extra_rules: &[PolicyRule],
-    extra_tools: &[Arc<dyn Tool>],
-) -> Result<WorkspaceToolsAndEngine, IpcError> {
-    let map_policy_err = |err: PolicyError| match err {
-        PolicyError::InvalidWorkspaceRoot { reason, .. } => {
-            IpcError::invalid_workspace(format!("工作区目录不可用: {reason}"))
-        }
-        PolicyError::InvalidConfig { message } => {
-            IpcError::internal_error(format!("审批策略配置无效: {message}"))
-        }
-    };
-    let map_terminal_err = |err: TerminalConfigError| match err {
-        TerminalConfigError::InvalidWorkspaceRoot { reason, .. } => {
-            IpcError::invalid_workspace(format!("工作区目录不可用: {reason}"))
-        }
-        TerminalConfigError::InvalidConfig { message } => {
-            IpcError::internal_error(format!("受控终端配置无效: {message}"))
-        }
-    };
-
-    let fs_config = FsSandboxConfig::new(canonical_workspace_root)
-        .with_denied_path_patterns(policy.denied_path_patterns.iter().cloned())
-        .with_outside_workspace(FsOutsidePolicy::AllowViaApprovalGate);
-    let mut tools = builtin_fs_tools(fs_config).map_err(|err| map_policy_err(err.into()))?;
-
-    let terminal_config = TerminalConfig::new(canonical_workspace_root)
-        .with_denied_path_patterns(policy.denied_path_patterns.iter().cloned())
-        .with_outside_workspace(TerminalOutsidePolicy::AllowViaApprovalGate);
-    let terminal_tool = TerminalTool::new(terminal_config).map_err(map_terminal_err)?;
-    tools.push(Arc::new(terminal_tool));
-
-    for extra in extra_tools {
-        let extra_name = extra.definition().name;
-        if !tools.iter().any(|t| t.definition().name == extra_name) {
-            tools.push(Arc::clone(extra));
-        }
-    }
-
-    let policy_config =
-        build_policy_config_for_tools(canonical_workspace_root, policy, extra_rules, &tools);
-    let engine = ApprovalPolicyEngine::new(policy_config).map_err(map_policy_err)?;
-
-    Ok((tools, Arc::new(engine)))
 }
 
 /// 核验本次评估是否命中了基线 `PolicyConfig.rules` 中的任意显式 `Ask` 或 `Deny` 规则。
@@ -347,20 +186,24 @@ pub enum SessionAlwaysGrant {
     WorkspacePathTool(String),
     /// 纯工具/无路径无命令工具按工具名授权（`SessionAlwaysScope::ToolName`）。
     ToolName(String),
-    /// 命令受控工具按 `(tool_name, 安全前缀)` 或 `(tool_name, 精确命令字面量)` 授权（`SessionAlwaysScope::CommandPrefix`）。
+    /// 命令受控工具按 `(tool_name, shell, 安全前缀)` 或 `(tool_name, shell, 精确命令字面量)` 授权
+    /// （`SessionAlwaysScope::CommandPrefix`），`shell` 为授予时本轮快照的 `ShellKind`。
     CommandTool {
         tool_name: String,
+        shell: ShellKind,
         prefixes: Vec<SafeCommandPrefix>,
         exact_commands: Vec<String>,
     },
 }
 
 /// Rust 硬防线：在 `resolve_approval` 处理 `decision == "always"` 时对照基线策略与工具元数据重评，
-/// 拒绝任何未声明工具、高风险、基线 `Deny`、显式 `Ask`、越界路径或命令解析异常调用。
+/// 拒绝任何未声明工具、高风险、基线 `Deny`、显式 `Ask`、越界路径或命令解析异常调用；
+/// 命令工具按本轮 shell 快照 `shell` 的语法判定能否授予安全前缀，并把 `ShellKind` 记入授权条目。
 pub fn validate_always_upgrade(
     base_engine: &ApprovalPolicyEngine,
     call: &ToolCallContext,
     eval: &PolicyEvaluation,
+    shell: Option<ShellKind>,
 ) -> Result<SessionAlwaysGrant, IpcError> {
     if matches!(eval.decision, ToolHookDecision::Deny { .. }) {
         return Err(IpcError::invalid_input(
@@ -402,7 +245,12 @@ pub fn validate_always_upgrade(
             let Some(analysis) = &eval.command_analysis else {
                 return Err(IpcError::invalid_input("命令工具缺少可授权的命令解析结果"));
             };
-            validate_command_always_grant_for(&call.tool_name, analysis, cfg!(windows))
+            let Some(shell) = shell else {
+                return Err(IpcError::invalid_input(
+                    "本轮没有可用的终端 shell，命令工具禁止设为始终允许",
+                ));
+            };
+            validate_command_always_grant_for(&call.tool_name, analysis, shell)
         }
         SessionAlwaysScope::WorkspacePath => Ok(SessionAlwaysGrant::WorkspacePathTool(
             call.tool_name.clone(),
@@ -417,20 +265,21 @@ pub fn validate_always_upgrade(
 fn validate_command_always_grant_for(
     tool_name: &str,
     analysis: &CommandAnalysis,
-    is_windows: bool,
+    shell: ShellKind,
 ) -> Result<SessionAlwaysGrant, IpcError> {
+    let syntax = shell.syntax();
     let trimmed_raw = analysis.raw_command.trim();
     if trimmed_raw.is_empty() || analysis.simple_commands.is_empty() {
         return Err(IpcError::invalid_input("命令不包含可授权的有效子命令"));
     }
-    // 只有整条原始命令本身通过平台词法检查（无外层命令组重定向、无通配符、无引号/转义分歧）
+    // 只有整条原始命令本身通过本轮 shell 语法检查（无外层命令组重定向、无通配符、无引号/转义分歧）
     // 且所有拆分出的简单命令均命中受控安全前缀白名单时，才授予安全前缀；
     // 其余情形一律按整条原始命令精确字面授权，严禁剥离外层命令组后把内部子命令提升为前缀或独立精确规则。
-    if !has_unquoted_redirection_or_wildcard_for(&analysis.raw_command, is_windows) {
+    if !has_unquoted_redirection_or_wildcard_for(&analysis.raw_command, syntax) {
         let mut prefixes = Vec::new();
         let mut all_safe = true;
         for cmd in &analysis.simple_commands {
-            if let Some(prefix) = classify_safe_command_prefix_for(cmd, is_windows) {
+            if let Some(prefix) = classify_safe_command_prefix_for(cmd, syntax) {
                 if !prefixes.contains(&prefix) {
                     prefixes.push(prefix);
                 }
@@ -442,6 +291,7 @@ fn validate_command_always_grant_for(
         if all_safe && !prefixes.is_empty() {
             return Ok(SessionAlwaysGrant::CommandTool {
                 tool_name: tool_name.to_owned(),
+                shell,
                 prefixes,
                 exact_commands: Vec::new(),
             });
@@ -450,6 +300,7 @@ fn validate_command_always_grant_for(
 
     Ok(SessionAlwaysGrant::CommandTool {
         tool_name: tool_name.to_owned(),
+        shell,
         prefixes: Vec::new(),
         exact_commands: vec![trimmed_raw.to_owned()],
     })
@@ -459,8 +310,8 @@ fn validate_command_always_grant_for(
 struct WorkspaceApprovals {
     allowed_workspace_path_tools: HashSet<String>,
     allowed_named_tools: HashSet<String>,
-    allowed_command_prefixes: HashSet<(String, SafeCommandPrefix)>,
-    exact_commands: HashSet<(String, String)>,
+    allowed_command_prefixes: HashSet<(String, ShellKind, SafeCommandPrefix)>,
+    exact_commands: HashSet<(String, ShellKind, String)>,
 }
 
 impl WorkspaceApprovals {
@@ -479,8 +330,8 @@ pub struct AlwaysGrantRollback {
     canonical_workspace_root: String,
     inserted_workspace_path_tool: Option<String>,
     inserted_named_tool: Option<String>,
-    inserted_prefixes: Vec<(String, SafeCommandPrefix)>,
-    inserted_exact_commands: Vec<(String, String)>,
+    inserted_prefixes: Vec<(String, ShellKind, SafeCommandPrefix)>,
+    inserted_exact_commands: Vec<(String, ShellKind, String)>,
 }
 
 /// 进程内按 `(session_id, canonical_workspace_root)` 隔离的“始终允许”内存存储。
@@ -529,17 +380,18 @@ impl SessionApprovalStore {
             }
             SessionAlwaysGrant::CommandTool {
                 tool_name,
+                shell,
                 prefixes,
                 exact_commands,
             } => {
                 for prefix in prefixes {
-                    let key = (tool_name.clone(), prefix);
+                    let key = (tool_name.clone(), shell, prefix);
                     if entry.allowed_command_prefixes.insert(key.clone()) {
                         inserted_prefixes.push(key);
                     }
                 }
                 for cmd in exact_commands {
-                    let key = (tool_name.clone(), cmd);
+                    let key = (tool_name.clone(), shell, cmd);
                     if entry.exact_commands.insert(key.clone()) {
                         inserted_exact_commands.push(key);
                     }
@@ -614,8 +466,8 @@ impl SessionApprovalStore {
         guard.keys().any(|(sid, _)| sid == session_id)
     }
 
-    /// 对通过前置安全资格校验的调用执行内存规则匹配（按当前宿主平台词法复检）；
-    /// 命令工具同时复检整条 `analysis.raw_command` 与全部 `simple_commands`。
+    /// 对通过前置安全资格校验的调用执行内存规则匹配：命令工具要求本轮 `shell` 与授予时相同
+    /// （被动切换时规则只是不命中、不被删除），并按本轮 shell 语法复检整条 `analysis.raw_command` 与全部 `simple_commands`。
     #[must_use]
     pub fn matches(
         &self,
@@ -624,27 +476,7 @@ impl SessionApprovalStore {
         metadata: &ToolPolicyMetadata,
         call: &ToolCallContext,
         eval: &PolicyEvaluation,
-    ) -> bool {
-        self.matches_for_platform(
-            session_id,
-            canonical_workspace_root,
-            metadata,
-            call,
-            eval,
-            cfg!(windows),
-        )
-    }
-
-    /// 按显式目标平台标志与 `ToolPolicyMetadata` 执行内存规则匹配（便于跨平台 CI 直接覆盖 Windows `cmd.exe` 与 POSIX 词法分支）。
-    #[must_use]
-    pub fn matches_for_platform(
-        &self,
-        session_id: &str,
-        canonical_workspace_root: &str,
-        metadata: &ToolPolicyMetadata,
-        call: &ToolCallContext,
-        eval: &PolicyEvaluation,
-        is_windows: bool,
+        shell: Option<ShellKind>,
     ) -> bool {
         if !metadata.declared {
             return false;
@@ -672,6 +504,10 @@ impl SessionApprovalStore {
                 if metadata.command_args.is_empty() {
                     return false;
                 }
+                let Some(shell) = shell else {
+                    return false;
+                };
+                let syntax = shell.syntax();
                 let Some(analysis) = &eval.command_analysis else {
                     return false;
                 };
@@ -683,22 +519,25 @@ impl SessionApprovalStore {
                     return false;
                 }
                 // 1. 精确字面匹配仅比对整条原始命令且绑定具体工具名，防止外层命令组重定向与跨工具泄漏。
-                if entry
-                    .exact_commands
-                    .contains(&(call.tool_name.clone(), trimmed_raw.to_owned()))
-                {
+                if entry.exact_commands.contains(&(
+                    call.tool_name.clone(),
+                    shell,
+                    trimmed_raw.to_owned(),
+                )) {
                     return true;
                 }
-                // 2. 安全前缀匹配必须先确保整条原始命令本身通过平台词法复检（拦截外层命令组重定向与 Windows/POSIX 引号分歧），
-                //    再确认每一条 simple_command 均属于该工具已授权的安全前缀。
-                if has_unquoted_redirection_or_wildcard_for(&analysis.raw_command, is_windows) {
+                // 2. 安全前缀匹配必须先确保整条原始命令本身通过本轮 shell 语法复检（拦截外层命令组重定向与 PowerShell/POSIX 引号分歧），
+                //    再确认每一条 simple_command 均属于该工具在同一 shell 下已授权的安全前缀。
+                if has_unquoted_redirection_or_wildcard_for(&analysis.raw_command, syntax) {
                     return false;
                 }
                 analysis.simple_commands.iter().all(|cmd| {
-                    classify_safe_command_prefix_for(cmd, is_windows).is_some_and(|prefix| {
-                        entry
-                            .allowed_command_prefixes
-                            .contains(&(call.tool_name.clone(), prefix))
+                    classify_safe_command_prefix_for(cmd, syntax).is_some_and(|prefix| {
+                        entry.allowed_command_prefixes.contains(&(
+                            call.tool_name.clone(),
+                            shell,
+                            prefix,
+                        ))
                     })
                 })
             }
@@ -717,13 +556,15 @@ impl SessionApprovalStore {
     }
 }
 
-/// 挂接至 `AgentRuntime::with_hooks` 的会话审批钩子：不可变基线引擎 + 元数据驱动的内存“始终允许”复检。
+/// 挂接至 `AgentRuntime::with_hooks` 的会话审批钩子：不可变基线引擎 + 元数据驱动的内存“始终允许”复检，
+/// `shell` 为本轮 shell 快照的种类（无可用 shell 时为 `None`，命令规则一律不命中）。
 #[derive(Debug, Clone)]
 pub struct SessionApprovalHook {
     session_id: String,
     canonical_workspace_root: String,
     base_engine: Arc<ApprovalPolicyEngine>,
     store: Arc<SessionApprovalStore>,
+    shell: Option<ShellKind>,
 }
 
 impl SessionApprovalHook {
@@ -733,12 +574,14 @@ impl SessionApprovalHook {
         canonical_workspace_root: String,
         base_engine: Arc<ApprovalPolicyEngine>,
         store: Arc<SessionApprovalStore>,
+        shell: Option<ShellKind>,
     ) -> Self {
         Self {
             session_id,
             canonical_workspace_root,
             base_engine,
             store,
+            shell,
         }
     }
 
@@ -765,6 +608,7 @@ impl SessionApprovalHook {
                         &metadata,
                         call,
                         &eval,
+                        self.shell,
                     )
                 {
                     ToolHookDecision::Allow
@@ -800,7 +644,7 @@ mod tests {
     };
     use approval_policy::{
         ApprovalPolicyEngine, CommandAnalyzer, PolicyConfig, PolicyEffect, PolicyRule, RuleMatcher,
-        WorkspaceBoundary,
+        ShellSyntax, WorkspaceBoundary,
     };
     use serde_json::{Value, json};
     use tool_fs::{TOOL_FILE_EDIT, TOOL_FILE_LIST, TOOL_FILE_READ, TOOL_FILE_WRITE};
@@ -809,13 +653,20 @@ mod tests {
     use crate::dto::{BuiltinToolDefaultsDto, BuiltinToolPolicyActionDto};
     use crate::policy_config::PersistentPolicyConfig;
 
+    use tool_terminal::ShellKind;
+
+    use super::assembly::build_policy_config_for_tools;
     use super::{
         SafeCommandPrefix, SessionAlwaysGrant, SessionApprovalHook, SessionApprovalStore,
-        build_default_policy_config, build_policy_config_for_tools,
-        build_policy_config_from_settings, build_workspace_tools_and_engine_with_policy_and_tools,
-        classify_safe_command_prefix, has_unquoted_redirection_or_wildcard,
-        is_eligible_for_session_always, validate_always_upgrade,
+        build_default_policy_config, build_policy_config_from_settings,
+        build_workspace_tools_and_engine_with_policy_and_tools, classify_safe_command_prefix_for,
+        has_unquoted_redirection_or_wildcard_for, is_eligible_for_session_always,
+        validate_always_upgrade,
     };
+    use crate::test_support::test_shell;
+
+    /// 默认按 POSIX `/bin/sh` 快照授予与匹配；PowerShell 相关用例显式传 `ShellKind`。
+    const SH: Option<ShellKind> = Some(ShellKind::Sh);
 
     fn temp_workspace(tag: &str) -> PathBuf {
         static SEQ: AtomicU64 = AtomicU64::new(0);
@@ -846,7 +697,7 @@ mod tests {
             1,
             "单命令用例应拆出 1 条简单命令：{cmd_str}"
         );
-        classify_safe_command_prefix(&analysis.simple_commands[0])
+        classify_safe_command_prefix_for(&analysis.simple_commands[0], ShellSyntax::Posix)
     }
 
     #[test]
@@ -949,10 +800,18 @@ mod tests {
             );
         }
 
-        assert!(has_unquoted_redirection_or_wildcard("git status > .env"));
-        assert!(has_unquoted_redirection_or_wildcard("git diff /*"));
-        assert!(!has_unquoted_redirection_or_wildcard(
-            "git log --grep=\"hello world\""
+        let posix = ShellSyntax::Posix;
+        assert!(has_unquoted_redirection_or_wildcard_for(
+            "git status > .env",
+            posix
+        ));
+        assert!(has_unquoted_redirection_or_wildcard_for(
+            "git diff /*",
+            posix
+        ));
+        assert!(!has_unquoted_redirection_or_wildcard_for(
+            "git log --grep=\"hello world\"",
+            posix
         ));
     }
 
@@ -982,6 +841,7 @@ mod tests {
             ws_str,
             SessionAlwaysGrant::CommandTool {
                 tool_name: TOOL_TERMINAL_EXEC.to_owned(),
+                shell: ShellKind::Sh,
                 prefixes: vec![SafeCommandPrefix::GitStatus],
                 exact_commands: vec!["git status".to_owned()],
             },
@@ -991,6 +851,7 @@ mod tests {
             ws_str.to_owned(),
             Arc::clone(&engine),
             Arc::clone(&store),
+            SH,
         );
         let call = make_call("s1", TOOL_TERMINAL_EXEC, json!({ "command": "git status" }));
         assert!(matches!(
@@ -1002,7 +863,7 @@ mod tests {
         ));
         let eval = engine.evaluate(&call);
         assert!(
-            validate_always_upgrade(&engine, &call, &eval).is_err(),
+            validate_always_upgrade(&engine, &call, &eval, SH).is_err(),
             "命中显式 Ask 的调用必须拒绝升级为 always"
         );
 
@@ -1018,6 +879,7 @@ mod tests {
             ws,
             SessionAlwaysGrant::CommandTool {
                 tool_name: TOOL_TERMINAL_EXEC.to_owned(),
+                shell: ShellKind::Sh,
                 prefixes: vec![SafeCommandPrefix::GitStatus],
                 exact_commands: vec![],
             },
@@ -1027,6 +889,7 @@ mod tests {
             ws,
             SessionAlwaysGrant::CommandTool {
                 tool_name: TOOL_TERMINAL_EXEC.to_owned(),
+                shell: ShellKind::Sh,
                 prefixes: vec![SafeCommandPrefix::GitStatus, SafeCommandPrefix::CargoTest],
                 exact_commands: vec!["cat README.md".to_owned()],
             },
@@ -1037,27 +900,24 @@ mod tests {
         let entry = guard
             .get(&("s1".to_owned(), ws.to_owned()))
             .expect("既有条目必须保留");
-        assert!(
-            entry
-                .allowed_command_prefixes
-                .contains(&(TOOL_TERMINAL_EXEC.to_owned(), SafeCommandPrefix::GitStatus))
-        );
-        assert!(
-            !entry
-                .allowed_command_prefixes
-                .contains(&(TOOL_TERMINAL_EXEC.to_owned(), SafeCommandPrefix::CargoTest))
-        );
-        assert!(
-            !entry
-                .exact_commands
-                .contains(&(TOOL_TERMINAL_EXEC.to_owned(), "cat README.md".to_owned()))
-        );
+        assert!(entry.allowed_command_prefixes.contains(&(
+            TOOL_TERMINAL_EXEC.to_owned(),
+            ShellKind::Sh,
+            SafeCommandPrefix::GitStatus
+        )));
+        assert!(!entry.allowed_command_prefixes.contains(&(
+            TOOL_TERMINAL_EXEC.to_owned(),
+            ShellKind::Sh,
+            SafeCommandPrefix::CargoTest
+        )));
+        assert!(!entry.exact_commands.contains(&(
+            TOOL_TERMINAL_EXEC.to_owned(),
+            ShellKind::Sh,
+            "cat README.md".to_owned()
+        )));
     }
 
-    #[test]
-    fn outer_command_group_and_windows_cmd_quoting_differentials_cannot_bypass_session_always() {
-        let ws = temp_workspace("bypass-guards");
-        let ws_str = ws.to_str().expect("UTF-8");
+    fn ask_terminal_engine(ws_str: &str, syntax: ShellSyntax) -> Arc<ApprovalPolicyEngine> {
         let ask_terminal_policy = PersistentPolicyConfig {
             builtin_defaults: BuiltinToolDefaultsDto {
                 terminal_exec: BuiltinToolPolicyActionDto::Ask,
@@ -1065,101 +925,242 @@ mod tests {
             },
             ..PersistentPolicyConfig::default()
         };
-        let engine = Arc::new(
-            ApprovalPolicyEngine::new(build_policy_config_from_settings(
-                ws_str,
-                &ask_terminal_policy,
-                &[],
-            ))
+        Arc::new(
+            ApprovalPolicyEngine::new(
+                build_policy_config_from_settings(ws_str, &ask_terminal_policy, &[])
+                    .with_command_syntax(syntax),
+            )
             .expect("初始化策略引擎失败"),
-        );
-        let term_meta = engine.tool_metadata(TOOL_TERMINAL_EXEC);
-        let store = Arc::new(SessionApprovalStore::new());
-        let _rb = store.insert_grant(
-            "s1",
-            ws_str,
-            SessionAlwaysGrant::CommandTool {
-                tool_name: TOOL_TERMINAL_EXEC.to_owned(),
-                prefixes: vec![SafeCommandPrefix::GitStatus, SafeCommandPrefix::GitDiff],
-                exact_commands: vec!["cat README.md".to_owned()],
-            },
-        );
+        )
+    }
 
-        // 1. 外层命令组剥离 + 尾部重定向：双平台一律拦截（不得命中安全前缀或精确规则）。
-        for group_bypass in [
-            "(git status) > .env",
-            "{ git status; } > .env",
-            "{ git diff; } > .env",
-            "(cat README.md) > .env",
-            "(git status)",
-            "git status | (cat README.md) > .env",
-            r#"git status \" > .env \""#,
-            r"git status \' > .env \'",
-        ] {
-            let call = make_call("s1", TOOL_TERMINAL_EXEC, json!({ "command": group_bypass }));
-            let eval = engine.evaluate(&call);
-            assert!(
-                !store.matches_for_platform("s1", ws_str, &term_meta, &call, &eval, true),
-                "Windows 必须拦截外层命令组/转义绕过 `{group_bypass}`"
+    /// ADR-0022 第 4 节 / T-067 A1 绕过串 B1～B24 中针对已授权前缀的写法。
+    const POWERSHELL_PREFIX_BYPASSES: [&str; 20] = [
+        r"git status \; Remove-Item -Recurse src",
+        r#"git status "x\" ; Remove-Item -Recurse src ; #""#,
+        "git status \"x\u{201c} ; Remove-Item -Recurse src ; \u{201d}\"",
+        "git status 'x\u{2018} ; Remove-Item -Recurse src ; \u{2019}'",
+        "git status @(Remove-Item -Recurse src)",
+        "git status $(Remove-Item -Recurse src)",
+        "git status \"$(Remove-Item -Recurse src)\"",
+        "git log --format=`\"%H`\"",
+        "git status && Remove-Item -Recurse src",
+        "git status --% ; Remove-Item -Recurse src",
+        "git status # ; Remove-Item -Recurse src",
+        "git log --grep=$env:USERNAME",
+        "git status @args",
+        "git status\nRemove-Item -Recurse src",
+        r#"git diff '--src-prefix=a "b --output=.env'"#,
+        r"git diff 'a b\' ' --output=.env'",
+        r#"git log '--grep=a "b --output=.env'"#,
+        r"bun test -r.\evil.js",
+        "cargo test --manifest-path../evil/Cargo.toml",
+        "git diff --output.env",
+    ];
+
+    #[test]
+    fn outer_command_group_and_powershell_quoting_differentials_cannot_bypass_session_always() {
+        let ws = temp_workspace("bypass-guards");
+        let ws_str = ws.to_str().expect("UTF-8");
+        let store = Arc::new(SessionApprovalStore::new());
+        for shell in [ShellKind::Sh, ShellKind::Pwsh] {
+            let _rb = store.insert_grant(
+                "s1",
+                ws_str,
+                SessionAlwaysGrant::CommandTool {
+                    tool_name: TOOL_TERMINAL_EXEC.to_owned(),
+                    shell,
+                    prefixes: vec![
+                        SafeCommandPrefix::GitStatus,
+                        SafeCommandPrefix::GitDiff,
+                        SafeCommandPrefix::GitLog,
+                        SafeCommandPrefix::BunTest,
+                        SafeCommandPrefix::CargoTest,
+                    ],
+                    exact_commands: vec!["cat README.md".to_owned()],
+                },
             );
-            assert!(
-                !store.matches_for_platform("s1", ws_str, &term_meta, &call, &eval, false),
-                "POSIX 必须拦截外层命令组/转义绕过 `{group_bypass}`"
-            );
-            // 即使人为对 `(git status) > .env` 调用 always 升级，也绝不得拆出 GitStatus 前缀。
-            if let Ok(SessionAlwaysGrant::CommandTool {
-                prefixes,
-                exact_commands,
-                ..
-            }) = validate_always_upgrade(&engine, &call, &eval)
-            {
+        }
+
+        for shell in [ShellKind::Sh, ShellKind::Pwsh] {
+            let engine = ask_terminal_engine(ws_str, shell.syntax());
+            let term_meta = engine.tool_metadata(TOOL_TERMINAL_EXEC);
+
+            // 1. 外层命令组剥离 + 尾部重定向：任何 shell 一律拦截（不得命中安全前缀或精确规则）。
+            for group_bypass in [
+                "(git status) > .env",
+                "{ git status; } > .env",
+                "{ git diff; } > .env",
+                "(cat README.md) > .env",
+                "(git status)",
+                "git status | (cat README.md) > .env",
+                r#"git status \" > .env \""#,
+                r"git status \' > .env \'",
+            ] {
+                let call = make_call("s1", TOOL_TERMINAL_EXEC, json!({ "command": group_bypass }));
+                let eval = engine.evaluate(&call);
                 assert!(
-                    prefixes.is_empty(),
-                    "`{group_bypass}` 绝不得提升出任何安全前缀：{prefixes:?}"
+                    !store.matches("s1", ws_str, &term_meta, &call, &eval, Some(shell)),
+                    "{shell:?} 必须拦截外层命令组/转义绕过 `{group_bypass}`"
                 );
-                assert_eq!(exact_commands, vec![group_bypass.trim().to_owned()]);
+                if let Ok(SessionAlwaysGrant::CommandTool {
+                    prefixes,
+                    exact_commands,
+                    ..
+                }) = validate_always_upgrade(&engine, &call, &eval, Some(shell))
+                {
+                    assert!(
+                        prefixes.is_empty(),
+                        "`{group_bypass}` 绝不得提升出任何安全前缀：{prefixes:?}"
+                    );
+                    assert_eq!(exact_commands, vec![group_bypass.trim().to_owned()]);
+                }
+            }
+
+            // 2. 合法无害命令在对应 shell 下正常命中。
+            let safe_cmds: &[&str] = match shell {
+                ShellKind::Sh => &[
+                    "git status --short",
+                    "git status \"src/hello world.txt\"",
+                    "git status && git diff src/lib.rs",
+                    "cat README.md",
+                ],
+                _ => &[
+                    "git status --short",
+                    "git status \"src/hello world.txt\"",
+                    "git status 'x & whoami'",
+                    r"git diff src\lib.rs",
+                    "cat README.md",
+                ],
+            };
+            for safe_cmd in safe_cmds {
+                let call = make_call("s1", TOOL_TERMINAL_EXEC, json!({ "command": safe_cmd }));
+                let eval = engine.evaluate(&call);
+                assert!(
+                    store.matches("s1", ws_str, &term_meta, &call, &eval, Some(shell)),
+                    "{shell:?} 合法命令 `{safe_cmd}` 应命中始终允许"
+                );
             }
         }
 
-        // 2. Windows cmd.exe 引号与转义分歧：is_windows=true 下全部拦截（Linux/macOS CI 同样执行）。
-        for win_bypass in [
-            "git status 'x & whoami'",
-            "git status 'x | whoami'",
-            "git status 'x > .env'",
-            r#"git status "a\" > .env ""#,
-            r#"git status "a\" & whoami ""#,
-            r#"git status "a\\\" > .env ""#,
-            r"git status \& whoami",
-            r"git status \| whoami",
-            "git status ^& whoami",
-            "git status ^> .env",
-        ] {
-            let call = make_call("s1", TOOL_TERMINAL_EXEC, json!({ "command": win_bypass }));
-            let eval = engine.evaluate(&call);
+        // 3. PowerShell 语法下，已存 GitStatus/GitDiff/GitLog/BunTest/CargoTest 前缀对绕过串一律不命中。
+        let ps_engine = ask_terminal_engine(ws_str, ShellSyntax::PowerShell);
+        let term_meta = ps_engine.tool_metadata(TOOL_TERMINAL_EXEC);
+        for bypass in POWERSHELL_PREFIX_BYPASSES {
+            let call = make_call("s1", TOOL_TERMINAL_EXEC, json!({ "command": bypass }));
+            let eval = ps_engine.evaluate(&call);
             assert!(
-                !store.matches_for_platform("s1", ws_str, &term_meta, &call, &eval, true),
-                "Windows cmd.exe 模式必须拦截引号/转义绕过 `{win_bypass}`"
+                !store.matches(
+                    "s1",
+                    ws_str,
+                    &term_meta,
+                    &call,
+                    &eval,
+                    Some(ShellKind::Pwsh)
+                ),
+                "PowerShell 绕过串 `{bypass}` 不得命中已存安全前缀"
             );
         }
 
-        // 3. 合法无害命令在双平台仍正常命中。
-        for safe_cmd in [
-            "git status --short",
-            "git status \"src/hello world.txt\"",
-            "git status && git diff src/lib.rs",
-            "cat README.md",
+        let _ = fs::remove_dir_all(&ws);
+    }
+
+    #[test]
+    fn powershell_always_upgrade_grants_only_exact_literal_for_quoting_bypasses() {
+        let ws = temp_workspace("ps-upgrade");
+        let ws_str = ws.to_str().expect("UTF-8");
+        let engine = ask_terminal_engine(ws_str, ShellSyntax::PowerShell);
+        for bypass in [
+            r#"git status "x\" ; Remove-Item -Recurse src ; #""#,
+            r#"git diff '--src-prefix=a "b --output=.env'"#,
         ] {
-            let call = make_call("s1", TOOL_TERMINAL_EXEC, json!({ "command": safe_cmd }));
+            let call = make_call("s1", TOOL_TERMINAL_EXEC, json!({ "command": bypass }));
             let eval = engine.evaluate(&call);
-            assert!(
-                store.matches_for_platform("s1", ws_str, &term_meta, &call, &eval, true),
-                "Windows 合法命令 `{safe_cmd}` 应命中始终允许"
-            );
-            assert!(
-                store.matches_for_platform("s1", ws_str, &term_meta, &call, &eval, false),
-                "POSIX 合法命令 `{safe_cmd}` 应命中始终允许"
+            let grant = validate_always_upgrade(&engine, &call, &eval, Some(ShellKind::Pwsh))
+                .expect("中风险命令应允许精确字面授权");
+            assert_eq!(
+                grant,
+                SessionAlwaysGrant::CommandTool {
+                    tool_name: TOOL_TERMINAL_EXEC.to_owned(),
+                    shell: ShellKind::Pwsh,
+                    prefixes: Vec::new(),
+                    exact_commands: vec![bypass.to_owned()],
+                },
+                "`{bypass}` 在 PowerShell 语法下只能得到精确字面授权"
             );
         }
+        // 无可用 shell 时命令工具不可升级。
+        let call = make_call("s1", TOOL_TERMINAL_EXEC, json!({ "command": "git status" }));
+        let eval = engine.evaluate(&call);
+        assert!(validate_always_upgrade(&engine, &call, &eval, None).is_err());
+
+        let _ = fs::remove_dir_all(&ws);
+    }
+
+    #[test]
+    fn session_command_rules_bind_shell_kind_across_passive_shell_switches() {
+        let ws = temp_workspace("shell-binding");
+        let ws_str = ws.to_str().expect("UTF-8");
+        let engine = ask_terminal_engine(ws_str, ShellSyntax::PowerShell);
+        let store = Arc::new(SessionApprovalStore::new());
+
+        let git_status = make_call("s1", TOOL_TERMINAL_EXEC, json!({ "command": "git status" }));
+        let npm_build = make_call(
+            "s1",
+            TOOL_TERMINAL_EXEC,
+            json!({ "command": "npm run build" }),
+        );
+        for call in [&git_status, &npm_build] {
+            let eval = engine.evaluate(call);
+            let grant = validate_always_upgrade(&engine, call, &eval, Some(ShellKind::Pwsh))
+                .expect("Pwsh 轮次应允许升级始终允许");
+            let _rb = store.insert_grant("s1", ws_str, grant);
+        }
+
+        let hook_for = |shell: ShellKind| {
+            SessionApprovalHook::new(
+                "s1".to_owned(),
+                ws_str.to_owned(),
+                Arc::clone(&engine),
+                Arc::clone(&store),
+                Some(shell),
+            )
+        };
+
+        // 授予轮次（Pwsh）命中：安全前缀与精确字面规则。
+        for call in [&git_status, &npm_build] {
+            assert_eq!(
+                hook_for(ShellKind::Pwsh).evaluate_decision(call),
+                ToolHookDecision::Allow
+            );
+        }
+        // pwsh 被卸载、下一轮自动回落 Windows PowerShell 5.1：两条规则都不命中，规则不被删除。
+        for call in [&git_status, &npm_build] {
+            assert!(matches!(
+                hook_for(ShellKind::WindowsPowerShell).evaluate_decision(call),
+                ToolHookDecision::RequireApproval { .. }
+            ));
+        }
+        assert!(store.has_any_for_session("s1"), "被动切换不得删除会话规则");
+        // 重新安装 pwsh、下一轮解析回 Pwsh：两条规则重新命中。
+        for call in [&git_status, &npm_build] {
+            assert_eq!(
+                hook_for(ShellKind::Pwsh).evaluate_decision(call),
+                ToolHookDecision::Allow
+            );
+        }
+        // 本轮无可用 shell：命令规则一律不命中。
+        let no_shell_hook = SessionApprovalHook::new(
+            "s1".to_owned(),
+            ws_str.to_owned(),
+            Arc::clone(&engine),
+            Arc::clone(&store),
+            None,
+        );
+        assert!(matches!(
+            no_shell_hook.evaluate_decision(&git_status),
+            ToolHookDecision::RequireApproval { .. }
+        ));
 
         let _ = fs::remove_dir_all(&ws);
     }
@@ -1279,6 +1280,7 @@ mod tests {
             ws_str.to_owned(),
             Arc::clone(&engine),
             Arc::clone(&store),
+            SH,
         );
 
         // 1. 未声明外部工具 fail-closed：回退默认路径/命令检查，且即使工作区内安全调用也不可升级为 always
@@ -1294,7 +1296,7 @@ mod tests {
             &undeclared_safe,
             &undeclared_eval
         ));
-        assert!(validate_always_upgrade(&engine, &undeclared_safe, &undeclared_eval).is_err());
+        assert!(validate_always_upgrade(&engine, &undeclared_safe, &undeclared_eval, SH).is_err());
 
         // 2. 自定义 declared 路径工具（键名 `file`）携带无关 `"command"` 字段不误触命令规则，且支持 WorkspacePath 始终允许
         let custom_file_call = make_call(
@@ -1304,7 +1306,7 @@ mod tests {
         );
         let custom_file_eval = engine.evaluate(&custom_file_call);
         assert!(custom_file_eval.command_analysis.is_none());
-        let file_grant = validate_always_upgrade(&engine, &custom_file_call, &custom_file_eval)
+        let file_grant = validate_always_upgrade(&engine, &custom_file_call, &custom_file_eval, SH)
             .expect("工作区内自定义路径工具应允许升级 always");
         assert_eq!(
             file_grant,
@@ -1326,7 +1328,7 @@ mod tests {
                 ..
             }
         ));
-        let calc_grant = validate_always_upgrade(&engine, &calc_call, &calc_eval)
+        let calc_grant = validate_always_upgrade(&engine, &calc_call, &calc_eval, SH)
             .expect("纯工具应支持按 ToolName 升级始终允许");
         assert_eq!(
             calc_grant,
@@ -1338,12 +1340,13 @@ mod tests {
         // 4. 两个 CommandPrefix 自定义工具授权彼此严格隔离，不发生跨工具泄漏
         let shell_a_call = make_call("s1", "custom_shell_a", json!({ "cmd_line": "git status" }));
         let shell_a_eval = engine.evaluate(&shell_a_call);
-        let shell_a_grant = validate_always_upgrade(&engine, &shell_a_call, &shell_a_eval)
+        let shell_a_grant = validate_always_upgrade(&engine, &shell_a_call, &shell_a_eval, SH)
             .expect("自定义命令工具应支持 CommandPrefix 升级");
         assert_eq!(
             shell_a_grant,
             SessionAlwaysGrant::CommandTool {
                 tool_name: "custom_shell_a".to_owned(),
+                shell: ShellKind::Sh,
                 prefixes: vec![SafeCommandPrefix::GitStatus],
                 exact_commands: Vec::new(),
             }
@@ -1437,6 +1440,7 @@ mod tests {
             &PersistentPolicyConfig::default(),
             &[],
             &[Arc::clone(&declared_path), Arc::clone(&pure_tool)],
+            ShellSyntax::Posix,
         );
         assert!(
             direct_cfg
@@ -1458,6 +1462,7 @@ mod tests {
             &PersistentPolicyConfig::default(),
             &[],
             &extra_tools,
+            Some(&test_shell()),
         )
         .expect("装配工作区工具与外部工具失败");
         assert_eq!(tools.len(), 8);
@@ -1487,7 +1492,7 @@ mod tests {
         ));
         let undeclared_safe = make_call("s1", "undeclared_extra", json!({ "path": "README.md" }));
         let undeclared_eval = engine.evaluate(&undeclared_safe);
-        assert!(validate_always_upgrade(&engine, &undeclared_safe, &undeclared_eval).is_err());
+        assert!(validate_always_upgrade(&engine, &undeclared_safe, &undeclared_eval, SH).is_err());
 
         // declared 自定义路径工具：携带无关 command 不触发命令规则，支持 WorkspacePath 始终允许
         let store = Arc::new(SessionApprovalStore::new());
@@ -1496,6 +1501,7 @@ mod tests {
             ws_str.to_owned(),
             Arc::clone(&engine),
             Arc::clone(&store),
+            SH,
         );
         let custom_path_call = make_call(
             "s1",
@@ -1504,7 +1510,7 @@ mod tests {
         );
         let custom_path_eval = engine.evaluate(&custom_path_call);
         assert!(custom_path_eval.command_analysis.is_none());
-        let grant_path = validate_always_upgrade(&engine, &custom_path_call, &custom_path_eval)
+        let grant_path = validate_always_upgrade(&engine, &custom_path_call, &custom_path_eval, SH)
             .expect("custom_path_extra 应支持 WorkspacePath 升级");
         assert_eq!(
             grant_path,
@@ -1525,7 +1531,7 @@ mod tests {
         let pure_eval = engine.evaluate(&pure_call);
         assert!(pure_eval.path_checks.is_empty());
         assert!(pure_eval.command_analysis.is_none());
-        let grant_pure = validate_always_upgrade(&engine, &pure_call, &pure_eval)
+        let grant_pure = validate_always_upgrade(&engine, &pure_call, &pure_eval, SH)
             .expect("pure_calc_extra 应支持 ToolName 升级");
         assert_eq!(
             grant_pure,

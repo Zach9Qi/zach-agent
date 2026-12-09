@@ -14,6 +14,8 @@ mod runtime;
 mod session_projection;
 mod settings_config;
 mod stream_redact;
+#[cfg(test)]
+mod test_support;
 mod workspace;
 
 use std::sync::Arc;
@@ -25,7 +27,6 @@ pub use approval::{
     DEFAULT_DENIED_PATH_PATTERNS, SafeCommandPrefix, SessionAlwaysGrant, SessionApprovalHook,
     SessionApprovalStore, build_default_policy_config, build_policy_config_from_settings,
     build_workspace_tools_and_engine, build_workspace_tools_and_engine_with_policy,
-    classify_safe_command_prefix, has_unquoted_redirection_or_wildcard,
 };
 pub use commands::{
     AppInfo, app_info, cancel_run, delete_provider_profile, delete_session, get_runtime_status,

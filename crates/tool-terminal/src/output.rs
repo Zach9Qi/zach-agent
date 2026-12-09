@@ -9,6 +9,8 @@ use tokio::io::{AsyncRead, AsyncReadExt};
 use tokio::sync::oneshot;
 use tokio::task::JoinHandle;
 
+use crate::clixml::ClixmlFilter;
+
 /// 单流（`stdout` 或 `stderr`）内存捕获上限（128 KiB），同时是单流累计增量推送上限（ADR-0015 第 4 节）。
 pub const MAX_STREAM_CAPTURE_BYTES: usize = 128 * 1024;
 /// 合并格式化后的最终输出上限（64 KiB）。
@@ -144,12 +146,14 @@ pub(crate) struct CapturedStream {
 
 /// 并发有界读取异步流：最多缓存 `max_bytes` 字节，超限后持续排空管道直至 EOF 并累计丢弃字节数；
 /// 当 `stop` 信号触发（如子进程已退出但未关闭管道宽限到期）时立即跳出循环并保留已采集数据。
-/// 读到的字节先写入捕获缓冲再交给 `encoder`；读协程不等待消费方，推送不阻塞读取。
+/// 读到的字节先经可选的 CLIXML 过滤（PowerShell stderr），再写入捕获缓冲并交给 `encoder`；
+/// 读协程不等待消费方，推送不阻塞读取。
 pub(crate) async fn read_stream_bounded_with_stop<R>(
     mut reader: R,
     max_bytes: usize,
     mut stop: oneshot::Receiver<()>,
     encoder: &mut DeltaEncoder,
+    mut clixml: Option<ClixmlFilter>,
 ) -> io::Result<CapturedStream>
 where
     R: AsyncRead + Unpin,
@@ -157,6 +161,13 @@ where
     let mut captured = Vec::new();
     let mut discarded_bytes: usize = 0;
     let mut chunk = [0u8; STREAM_CHUNK_BYTES];
+    let mut accept = |data: &[u8], encoder: &mut DeltaEncoder| {
+        let remaining = max_bytes.saturating_sub(captured.len());
+        let take = remaining.min(data.len());
+        captured.extend_from_slice(&data[..take]);
+        discarded_bytes = discarded_bytes.saturating_add(data.len() - take);
+        encoder.push(data, Instant::now());
+    };
 
     let read_err = loop {
         let deadline = encoder.deadline();
@@ -175,20 +186,16 @@ where
         };
         match read_res {
             Ok(0) => break None,
-            Ok(n) => {
-                let remaining = max_bytes.saturating_sub(captured.len());
-                if remaining > 0 {
-                    let take = remaining.min(n);
-                    captured.extend_from_slice(&chunk[..take]);
-                    discarded_bytes = discarded_bytes.saturating_add(n - take);
-                } else {
-                    discarded_bytes = discarded_bytes.saturating_add(n);
-                }
-                encoder.push(&chunk[..n], Instant::now());
-            }
+            Ok(n) => match clixml.as_mut() {
+                Some(filter) => accept(&filter.push(&chunk[..n]), encoder),
+                None => accept(&chunk[..n], encoder),
+            },
             Err(err) => break Some(err),
         }
     };
+    if let Some(filter) = clixml.as_mut() {
+        accept(&filter.finish(), encoder);
+    }
     encoder.finish();
 
     if let Some(err) = read_err
@@ -215,13 +222,15 @@ pub(crate) struct StreamCollector {
 }
 
 impl StreamCollector {
-    /// 启动后台有界流采集任务，执行期增量经 `progress` 以 `channel` 推送。
+    /// 启动后台有界流采集任务，执行期增量经 `progress` 以 `channel` 推送；
+    /// `decode_clixml` 为真时先把 PowerShell 写进该流的 CLIXML 还原为纯文本。
     #[must_use]
     pub(crate) fn spawn<R>(
         reader: R,
         max_bytes: usize,
         progress: ToolProgress,
         channel: ToolOutputChannel,
+        decode_clixml: bool,
     ) -> Self
     where
         R: AsyncRead + Unpin + Send + 'static,
@@ -230,7 +239,8 @@ impl StreamCollector {
         let gate: DeltaGate = Arc::new(Mutex::new(Some(progress)));
         let mut encoder = DeltaEncoder::with_gate(Arc::clone(&gate), channel);
         let handle = tokio::spawn(async move {
-            read_stream_bounded_with_stop(reader, max_bytes, stop_rx, &mut encoder).await
+            let clixml = decode_clixml.then(ClixmlFilter::default);
+            read_stream_bounded_with_stop(reader, max_bytes, stop_rx, &mut encoder, clixml).await
         });
         Self {
             stop_tx: Some(stop_tx),
@@ -539,9 +549,10 @@ mod tests {
         let payload = vec![b'X'; 40_000];
         let (_tx, rx) = oneshot::channel();
         let (mut encoder, recorded) = recording_encoder(ToolOutputChannel::Stdout);
-        let captured = read_stream_bounded_with_stop(payload.as_slice(), 1024, rx, &mut encoder)
-            .await
-            .expect("读取内存切片不应失败");
+        let captured =
+            read_stream_bounded_with_stop(payload.as_slice(), 1024, rx, &mut encoder, None)
+                .await
+                .expect("读取内存切片不应失败");
         assert_eq!(captured.bytes.len(), 1024);
         assert_eq!(captured.discarded_bytes, 40_000 - 1024);
         let total: usize = texts(&recorded).iter().map(String::len).sum();
@@ -559,6 +570,7 @@ mod tests {
             MAX_STREAM_CAPTURE_BYTES,
             ToolProgress::noop(),
             ToolOutputChannel::Stdout,
+            false,
         );
 
         writer

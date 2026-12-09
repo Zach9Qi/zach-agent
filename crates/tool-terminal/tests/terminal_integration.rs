@@ -1,5 +1,5 @@
-//! `tool-terminal` 集成测试：真实跨平台子进程执行、环境隔离、非交互 EOF、海量输出截断、
-//! 超时/取消/`race_cancel` 孙进程树清理、纵深防御与 `AgentRuntime` 审批闭环集成。
+//! `tool-terminal` 集成测试：真实子进程执行（Windows 走 PowerShell，Unix 走 `/bin/sh`）、环境隔离、非交互 EOF、
+//! 海量输出截断、超时/取消/`race_cancel` 孙进程树清理、纵深防御与 `AgentRuntime` 审批闭环集成。
 
 use std::collections::VecDeque;
 use std::ffi::OsString;
@@ -23,9 +23,23 @@ use serde_json::{Value, json};
 use tempfile::TempDir;
 use tokio::sync::Notify;
 use tool_terminal::{
-    MAX_OUTPUT_BYTES, MAX_STREAM_CAPTURE_BYTES, OutsidePolicy, TERMINAL_TOOL_NAME, TerminalConfig,
-    TerminalTool,
+    MAX_OUTPUT_BYTES, MAX_STREAM_CAPTURE_BYTES, OutsidePolicy, ResolvedShell, ShellKind,
+    TERMINAL_TOOL_NAME, TerminalConfig, TerminalTool,
 };
+
+/// 共享 shell 夹具：Windows 取 Windows PowerShell 5.1 固定路径（PowerShell 5.1 与 7 都能运行本文件的命令），
+/// Unix 取 `/bin/sh`。
+fn test_shell() -> ResolvedShell {
+    if cfg!(windows) {
+        let root = std::env::var("SystemRoot").unwrap_or_else(|_| r"C:\Windows".to_owned());
+        ResolvedShell::new(
+            ShellKind::WindowsPowerShell,
+            format!(r"{root}\System32\WindowsPowerShell\v1.0\powershell.exe"),
+        )
+    } else {
+        ResolvedShell::new(ShellKind::Sh, "/bin/sh")
+    }
+}
 
 fn make_call(arguments: Value) -> ToolCallContext {
     ToolCallContext {
@@ -220,7 +234,7 @@ fn grandchild_spawn_command(pid_file_name: &str) -> String {
     #[cfg(windows)]
     {
         format!(
-            "powershell -NoProfile -Command \"$p = Start-Process -FilePath 'ping.exe' -ArgumentList '-n','30','127.0.0.1' -WindowStyle Hidden -PassThru; [System.IO.File]::WriteAllText('{tmp_name}', ($PID.ToString() + [Environment]::NewLine + $p.Id.ToString())); [System.IO.File]::Move('{tmp_name}', '{pid_file_name}'); Wait-Process -Id $p.Id\""
+            "$p = Start-Process -FilePath 'ping.exe' -ArgumentList '-n','30','127.0.0.1' -WindowStyle Hidden -PassThru; [System.IO.File]::WriteAllText('{tmp_name}', ($PID.ToString() + [Environment]::NewLine + $p.Id.ToString())); [System.IO.File]::Move('{tmp_name}', '{pid_file_name}'); Wait-Process -Id $p.Id"
         )
     }
     #[cfg(unix)]
@@ -311,12 +325,13 @@ async fn executes_stdout_stderr_quotes_pipes_short_circuit_relative_cwd_and_nonz
     fs::create_dir_all(&sub).expect("创建子目录失败");
     fs::write(sub.join("marker.txt"), "present").expect("写入标记文件失败");
 
-    let tool = TerminalTool::new(TerminalConfig::new(temp.path())).expect("初始化工具失败");
+    let tool =
+        TerminalTool::new(TerminalConfig::new(temp.path(), test_shell())).expect("初始化工具失败");
     let cancel = CancelSource::new();
 
     // 1. stdout + stderr
     let stdout_stderr_cmd = if cfg!(windows) {
-        "echo out-line && echo err-line 1>&2"
+        "Write-Output out-line; [Console]::Error.WriteLine('err-line')"
     } else {
         "echo out-line && echo err-line >&2"
     };
@@ -334,10 +349,15 @@ async fn executes_stdout_stderr_quotes_pipes_short_circuit_relative_cwd_and_nonz
     assert!(text.contains("out-line"), "{text}");
     assert!(text.contains("err-line"), "{text}");
 
-    // 2. 内嵌双引号 + &&
+    // 2. 内嵌双引号 + 语句串联（Windows PowerShell 5.1 不支持 `&&`，用 `;`）
+    let quoted_cmd = if cfg!(windows) {
+        r#"echo "a b"; echo "c d"; echo ok"#
+    } else {
+        r#"echo "a b" && echo "c d" && echo ok"#
+    };
     let out = tool
         .execute(
-            make_call(json!({ "command": r#"echo "a b" && echo "c d" && echo ok"# })),
+            make_call(json!({ "command": quoted_cmd })),
             cancel.token(),
             agent_core::ToolProgress::noop(),
         )
@@ -351,7 +371,7 @@ async fn executes_stdout_stderr_quotes_pipes_short_circuit_relative_cwd_and_nonz
 
     // 3. 管道 |
     let pipe_cmd = if cfg!(windows) {
-        "echo hello-pipe | findstr hello-pipe"
+        "Write-Output hello-pipe | Select-String hello-pipe"
     } else {
         "echo hello-pipe | grep hello-pipe"
     };
@@ -366,9 +386,9 @@ async fn executes_stdout_stderr_quotes_pipes_short_circuit_relative_cwd_and_nonz
     assert!(!out.is_error, "{out:?}");
     assert!(output_text(&out).contains("hello-pipe"));
 
-    // 4. 短路 ||
+    // 4. 失败后恢复（POSIX `||`；PowerShell 5.1 用 `$?` 判断）
     let or_cmd = if cfg!(windows) {
-        "cmd /c exit 1 || echo recovered-ok"
+        "Get-Item does-not-exist -ErrorAction SilentlyContinue; if (-not $?) { Write-Output recovered-ok }"
     } else {
         "false || echo recovered-ok"
     };
@@ -385,7 +405,7 @@ async fn executes_stdout_stderr_quotes_pipes_short_circuit_relative_cwd_and_nonz
 
     // 5. 相对 cwd
     let cwd_cmd = if cfg!(windows) {
-        "cd && dir /b"
+        "(Get-Location).Path; Get-ChildItem -Name"
     } else {
         "pwd && ls"
     };
@@ -404,7 +424,7 @@ async fn executes_stdout_stderr_quotes_pipes_short_circuit_relative_cwd_and_nonz
 
     // 6. 非 0 退出码保留输出并置 is_error = true
     let fail_cmd = if cfg!(windows) {
-        "echo failing-msg && exit /b 7"
+        "Write-Output failing-msg; exit 7"
     } else {
         "echo failing-msg && exit 7"
     };
@@ -442,11 +462,17 @@ async fn isolates_sensitive_env_vars_and_injects_non_interactive_vars_in_real_su
     simulated_env.push(("CI".into(), "false".into()));
     simulated_env.push(("TERM".into(), "xterm-256color".into()));
 
-    let tool = TerminalTool::new(TerminalConfig::new(temp.path()).with_base_env(simulated_env))
-        .expect("初始化工具失败");
+    let tool = TerminalTool::new(
+        TerminalConfig::new(temp.path(), test_shell()).with_base_env(simulated_env),
+    )
+    .expect("初始化工具失败");
     let cancel = CancelSource::new();
 
-    let dump_cmd = if cfg!(windows) { "set" } else { "env" };
+    let dump_cmd = if cfg!(windows) {
+        "Get-ChildItem env: | ForEach-Object { $_.Name + '=' + $_.Value }"
+    } else {
+        "env"
+    };
     let out = tool
         .execute(
             make_call(json!({ "command": dump_cmd })),
@@ -492,10 +518,11 @@ async fn isolates_sensitive_env_vars_and_injects_non_interactive_vars_in_real_su
 #[tokio::test]
 async fn stdin_null_causes_stdin_reading_command_to_exit_immediately_on_eof() {
     let temp = TempDir::new().expect("创建临时目录失败");
-    let tool = TerminalTool::new(TerminalConfig::new(temp.path())).expect("初始化工具失败");
+    let tool =
+        TerminalTool::new(TerminalConfig::new(temp.path(), test_shell())).expect("初始化工具失败");
     let cancel = CancelSource::new();
 
-    let eof_cmd = if cfg!(windows) { "sort" } else { "cat" };
+    let eof_cmd = if cfg!(windows) { "sort.exe" } else { "cat" };
     let out = tokio::time::timeout(
         Duration::from_secs(5),
         tool.execute(
@@ -515,11 +542,12 @@ async fn stdin_null_causes_stdin_reading_command_to_exit_immediately_on_eof() {
 #[tokio::test]
 async fn massive_output_above_1mib_is_truncated_within_64kib_without_deadlock() {
     let temp = TempDir::new().expect("创建临时目录失败");
-    let tool = TerminalTool::new(TerminalConfig::new(temp.path())).expect("初始化工具失败");
+    let tool =
+        TerminalTool::new(TerminalConfig::new(temp.path(), test_shell())).expect("初始化工具失败");
     let cancel = CancelSource::new();
 
     let flood_cmd = if cfg!(windows) {
-        "powershell -NoProfile -Command \"$s = 'A' * 65536; 1..20 | ForEach-Object { [Console]::Out.Write($s) }; 1..4 | ForEach-Object { [Console]::Error.Write($s) }\""
+        "$s = 'A' * 65536; 1..20 | ForEach-Object { [Console]::Out.Write($s) }; 1..4 | ForEach-Object { [Console]::Error.Write($s) }"
     } else {
         "awk 'BEGIN { s = \"AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA\"; s = s s s s s s s s s s s s s s s s; for (i = 0; i < 1200; i++) print s; for (i = 0; i < 250; i++) print s > \"/dev/stderr\" }'"
     };
@@ -568,7 +596,8 @@ async fn timeout_kills_child_and_grandchild_process_tree() {
 
     // Windows 下 PowerShell 冷启动与写 PID 文件耗时较长保留 5s 裕量，Unix 下 sh 启动毫秒级用 1.5s 缩短测试等待。
     let timeout_ms: u64 = if cfg!(windows) { 5_000 } else { 1_500 };
-    let cfg = TerminalConfig::new(temp.path()).with_timeout_bounds(100, timeout_ms, 10_000);
+    let cfg =
+        TerminalConfig::new(temp.path(), test_shell()).with_timeout_bounds(100, timeout_ms, 10_000);
     let tool = TerminalTool::new(cfg).expect("初始化工具失败");
     let cancel = CancelSource::new();
 
@@ -598,8 +627,9 @@ async fn direct_cancel_token_kills_child_and_grandchild_process_tree() {
     let pid_file = temp.path().join("cancel_grandchild.pid");
     let cmd = grandchild_spawn_command("cancel_grandchild.pid");
 
-    let tool =
-        Arc::new(TerminalTool::new(TerminalConfig::new(temp.path())).expect("初始化工具失败"));
+    let tool = Arc::new(
+        TerminalTool::new(TerminalConfig::new(temp.path(), test_shell())).expect("初始化工具失败"),
+    );
     let cancel = CancelSource::new();
     let token = cancel.token();
 
@@ -642,8 +672,9 @@ async fn agent_runtime_race_cancel_drops_execute_future_and_kills_grandchild_tre
         TERMINAL_TOOL_NAME,
         &json!({ "command": cmd }),
     )]);
-    let tool =
-        Arc::new(TerminalTool::new(TerminalConfig::new(temp.path())).expect("初始化工具失败"));
+    let tool = Arc::new(
+        TerminalTool::new(TerminalConfig::new(temp.path(), test_shell())).expect("初始化工具失败"),
+    );
     let runtime = Arc::new(AgentRuntime::new(provider).with_tools(vec![tool]));
 
     let cancel = CancelSource::new();
@@ -690,7 +721,7 @@ async fn defense_in_depth_rejects_bad_commands_and_illegal_cwds_without_spawning
     fs::create_dir_all(&secrets).expect("创建 secrets 目录失败");
     fs::create_dir_all(&outside).expect("创建 outside 目录失败");
 
-    let cfg = TerminalConfig::new(&workspace)
+    let cfg = TerminalConfig::new(&workspace, test_shell())
         .with_denied_path_pattern("secrets/**")
         .with_denied_path_pattern("**/secrets/**")
         .with_outside_workspace(OutsidePolicy::Deny);
@@ -754,8 +785,10 @@ async fn agent_runtime_with_policy_engine_and_broker_denies_high_risk_and_gates_
     let temp = TempDir::new().expect("创建临时目录失败");
     let workspace = temp.path();
 
-    let terminal_tool =
-        Arc::new(TerminalTool::new(TerminalConfig::new(workspace)).expect("终端工具初始化失败"));
+    let terminal_tool = Arc::new(
+        TerminalTool::new(TerminalConfig::new(workspace, test_shell()))
+            .expect("终端工具初始化失败"),
+    );
     let policy_cfg = PolicyConfig::new(workspace)
         .with_tool(terminal_tool.as_ref())
         .with_denied_path_pattern("**/.env")
@@ -810,7 +843,11 @@ async fn agent_runtime_with_policy_engine_and_broker_denies_high_risk_and_gates_
             tool_use_turn(
                 "call_approve_1",
                 TERMINAL_TOOL_NAME,
-                &json!({ "command": "echo approved-payload > approved_ok.txt && echo ran-ok" }),
+                &json!({ "command": if cfg!(windows) {
+                    "Set-Content -Path approved_ok.txt -Value approved-payload; Write-Output ran-ok"
+                } else {
+                    "echo approved-payload > approved_ok.txt && echo ran-ok"
+                } }),
             ),
             final_text_turn("命令已批准并执行完成"),
         ]);
@@ -941,7 +978,7 @@ async fn allow_via_approval_gate_permits_safe_outside_cwd_and_blocks_denied_outs
     fs::create_dir_all(&outside_secrets).expect("创建 outside/secrets 目录失败");
     fs::write(outside.join("outside_marker.txt"), "allowed-outside").expect("写入标记文件失败");
 
-    let cfg = TerminalConfig::new(&workspace)
+    let cfg = TerminalConfig::new(&workspace, test_shell())
         .with_outside_workspace(OutsidePolicy::AllowViaApprovalGate)
         .with_denied_path_pattern("secrets/**")
         .with_denied_path_pattern("**/secrets/**")
@@ -952,7 +989,7 @@ async fn allow_via_approval_gate_permits_safe_outside_cwd_and_blocks_denied_outs
 
     // 1. 合法区外目录在 AllowViaApprovalGate 下放行并真正在目标目录执行
     let list_cmd = if cfg!(windows) {
-        "cd && dir /b"
+        "(Get-Location).Path; Get-ChildItem -Name"
     } else {
         "pwd && ls"
     };
@@ -1008,8 +1045,9 @@ async fn unix_sigterm_immune_grandchild_is_terminated_by_sigkill_on_cancel() {
     let ready_flag = temp.path().join("sigterm_ready.flag");
     let cmd = "sh -c '(trap \"\" TERM; touch \"sigterm_ready.flag\"; exec sleep 30) & gpid=$!; printf \"%s\\n%s\\n\" \"$$\" \"$gpid\" > \"sigterm_immune.pid.tmp\" && mv \"sigterm_immune.pid.tmp\" \"sigterm_immune.pid\"; wait'";
 
-    let tool =
-        Arc::new(TerminalTool::new(TerminalConfig::new(temp.path())).expect("初始化工具失败"));
+    let tool = Arc::new(
+        TerminalTool::new(TerminalConfig::new(temp.path(), test_shell())).expect("初始化工具失败"),
+    );
     let cancel = CancelSource::new();
     let token = cancel.token();
 
@@ -1054,12 +1092,13 @@ async fn unix_sigterm_immune_grandchild_is_terminated_by_sigkill_on_cancel() {
 #[tokio::test]
 async fn streams_first_chunk_before_process_exit() {
     let temp = TempDir::new().expect("创建临时目录失败");
-    let tool = TerminalTool::new(TerminalConfig::new(temp.path())).expect("初始化工具失败");
+    let tool =
+        TerminalTool::new(TerminalConfig::new(temp.path(), test_shell())).expect("初始化工具失败");
     let cancel = CancelSource::new();
 
     // 先输出 first，休眠约 1.5–2.0 秒后再输出 second；验证 50 ms 定时推送不会滞留到下一次读或进程退出。
     let cmd = if cfg!(windows) {
-        "echo first && ping -n 3 127.0.0.1 >nul && echo second"
+        "[Console]::Out.WriteLine('first'); ping -n 3 127.0.0.1 > $null; [Console]::Out.WriteLine('second')"
     } else {
         "sh -c 'printf \"first\\n\"; sleep 1.5; printf \"second\\n\"'"
     };
@@ -1124,10 +1163,11 @@ async fn stream_deltas_never_split_utf8() {
     );
     fs::write(temp.path().join("utf8_payload.txt"), &expected).expect("写入 UTF-8 夹具失败");
 
-    let tool = TerminalTool::new(TerminalConfig::new(temp.path())).expect("初始化工具失败");
+    let tool =
+        TerminalTool::new(TerminalConfig::new(temp.path(), test_shell())).expect("初始化工具失败");
     let cancel = CancelSource::new();
     let cmd = if cfg!(windows) {
-        "type utf8_payload.txt"
+        "[Console]::Out.Write([System.IO.File]::ReadAllText('utf8_payload.txt'))"
     } else {
         "cat utf8_payload.txt"
     };
@@ -1170,10 +1210,11 @@ async fn stream_deltas_stop_at_capture_cap_and_final_output_unchanged() {
     let payload = "A".repeat(1024 * 1024);
     fs::write(temp.path().join("one_mib.txt"), &payload).expect("写入 1 MiB 夹具失败");
 
-    let tool = TerminalTool::new(TerminalConfig::new(temp.path())).expect("初始化工具失败");
+    let tool =
+        TerminalTool::new(TerminalConfig::new(temp.path(), test_shell())).expect("初始化工具失败");
     let cancel = CancelSource::new();
     let cmd = if cfg!(windows) {
-        "type one_mib.txt"
+        "[Console]::Out.Write([System.IO.File]::ReadAllText('one_mib.txt'))"
     } else {
         "cat one_mib.txt"
     };
@@ -1241,13 +1282,14 @@ async fn cancel_during_streaming_kills_tree_and_stops_deltas() {
     let temp = TempDir::new().expect("创建临时目录失败");
     let pid_file = temp.path().join("cancel_stream.pid");
     let cmd = if cfg!(windows) {
-        "powershell -NoProfile -Command \"$p = Start-Process -FilePath 'ping.exe' -ArgumentList '-n','30','127.0.0.1' -WindowStyle Hidden -PassThru; [System.IO.File]::WriteAllText('cancel_stream.pid.tmp', ($PID.ToString() + [Environment]::NewLine + $p.Id.ToString())); [System.IO.File]::Move('cancel_stream.pid.tmp', 'cancel_stream.pid'); for ($i = 0; $i -lt 200; $i++) { [Console]::Out.WriteLine('stream-ready-' + $i); [Console]::Out.Flush(); Start-Sleep -Milliseconds 100 }\""
+        "$p = Start-Process -FilePath 'ping.exe' -ArgumentList '-n','30','127.0.0.1' -WindowStyle Hidden -PassThru; [System.IO.File]::WriteAllText('cancel_stream.pid.tmp', ($PID.ToString() + [Environment]::NewLine + $p.Id.ToString())); [System.IO.File]::Move('cancel_stream.pid.tmp', 'cancel_stream.pid'); for ($i = 0; $i -lt 200; $i++) { [Console]::Out.WriteLine('stream-ready-' + $i); [Console]::Out.Flush(); Start-Sleep -Milliseconds 100 }"
     } else {
         "sh -c 'sleep 30 & gpid=$!; printf \"%s\\n%s\\n\" \"$$\" \"$gpid\" > \"cancel_stream.pid.tmp\" && mv \"cancel_stream.pid.tmp\" \"cancel_stream.pid\"; i=0; while [ $i -lt 200 ]; do printf \"stream-ready-%d\\n\" \"$i\"; i=$((i + 1)); sleep 0.1; done'"
     };
 
-    let tool =
-        Arc::new(TerminalTool::new(TerminalConfig::new(temp.path())).expect("初始化工具失败"));
+    let tool = Arc::new(
+        TerminalTool::new(TerminalConfig::new(temp.path(), test_shell())).expect("初始化工具失败"),
+    );
     let cancel = CancelSource::new();
     let token = cancel.token();
 
@@ -1314,12 +1356,12 @@ async fn cancel_during_streaming_kills_tree_and_stops_deltas() {
 #[tokio::test]
 async fn timeout_streams_partial_output_then_reports_timeout() {
     let temp = TempDir::new().expect("创建临时目录失败");
-    let cfg = TerminalConfig::new(temp.path()).with_timeout_bounds(100, 1_000, 5_000);
+    let cfg = TerminalConfig::new(temp.path(), test_shell()).with_timeout_bounds(100, 1_000, 5_000);
     let tool = TerminalTool::new(cfg).expect("初始化工具失败");
     let cancel = CancelSource::new();
 
     let cmd = if cfg!(windows) {
-        "echo before-timeout && ping -n 6 127.0.0.1 >nul"
+        "[Console]::Out.WriteLine('before-timeout'); ping -n 6 127.0.0.1 > $null"
     } else {
         "sh -c 'printf \"before-timeout\\n\"; sleep 5'"
     };
@@ -1371,12 +1413,13 @@ async fn timeout_streams_partial_output_then_reports_timeout() {
 #[tokio::test]
 async fn streams_stderr_channel_before_process_exit() {
     let temp = TempDir::new().expect("创建临时目录失败");
-    let tool = TerminalTool::new(TerminalConfig::new(temp.path())).expect("初始化工具失败");
+    let tool =
+        TerminalTool::new(TerminalConfig::new(temp.path(), test_shell())).expect("初始化工具失败");
     let cancel = CancelSource::new();
 
     // 同时向 stdout 与 stderr 分两段输出，验证 stderr 通道独立推送且早于进程退出到达。
     let cmd = if cfg!(windows) {
-        "(echo out-1 && echo err-1 1>&2) && ping -n 3 127.0.0.1 >nul && (echo out-2 && echo err-2 1>&2)"
+        "[Console]::Out.WriteLine('out-1'); [Console]::Error.WriteLine('err-1'); ping -n 3 127.0.0.1 > $null; [Console]::Out.WriteLine('out-2'); [Console]::Error.WriteLine('err-2')"
     } else {
         "sh -c 'printf \"out-1\\n\"; printf \"err-1\\n\" >&2; sleep 1.5; printf \"out-2\\n\"; printf \"err-2\\n\" >&2'"
     };
@@ -1457,14 +1500,14 @@ async fn defense_in_depth_rejects_omitted_cwd_when_workspace_root_is_denied() {
     .into_owned();
 
     let tool = TerminalTool::new(
-        TerminalConfig::new(&denied_root)
+        TerminalConfig::new(&denied_root, test_shell())
             .with_denied_path_pattern(&canonical_root)
             .with_outside_workspace(OutsidePolicy::AllowViaApprovalGate),
     )
     .expect("初始化 TerminalTool 失败");
 
     let cmd = if cfg!(windows) {
-        format!("echo spawned > \"{}\"", marker.display())
+        format!("Set-Content -Path '{}' -Value spawned", marker.display())
     } else {
         format!("echo spawned > '{}'", marker.display())
     };
@@ -1489,4 +1532,108 @@ async fn defense_in_depth_rejects_omitted_cwd_when_workspace_root_is_denied() {
         !marker.exists(),
         "命中禁用模式时绝不能拉起子进程创建标记文件"
     );
+}
+
+// --- ADR-0022 PowerShell 执行契约（Windows 专属，A7） ---
+
+/// 待测的 PowerShell：始终包含 Windows PowerShell 5.1，探测到 pwsh 时追加 PowerShell 7。
+#[cfg(windows)]
+fn powershell_shells_under_test() -> Vec<ResolvedShell> {
+    let mut shells = vec![test_shell()];
+    if let Some(auto) = tool_terminal::resolve_auto_shell()
+        && auto.kind == ShellKind::Pwsh
+    {
+        shells.push(auto);
+    }
+    shells
+}
+
+#[cfg(windows)]
+async fn run_in_shell(tool: &TerminalTool, command: &str) -> (bool, String) {
+    let out = tool
+        .execute(
+            make_call(json!({ "command": command })),
+            CancelSource::new().token(),
+            ToolProgress::noop(),
+        )
+        .await
+        .expect("命令执行不应抛出宿主错误");
+    (out.is_error, output_text(&out))
+}
+
+#[cfg(windows)]
+#[tokio::test]
+async fn powershell_exit_codes_utf8_output_and_parameter_split_for_each_detected_shell() {
+    for shell in powershell_shells_under_test() {
+        let kind = shell.kind;
+        let temp = TempDir::new().expect("创建临时目录失败");
+        let tool =
+            TerminalTool::new(TerminalConfig::new(temp.path(), shell)).expect("初始化工具失败");
+
+        for (command, code) in [
+            ("cmd /c exit 7", 7),
+            ("Get-Item does-not-exist", 1),
+            ("exit 3", 3),
+            ("Write-Output ok", 0),
+        ] {
+            let (is_error, text) = run_in_shell(&tool, command).await;
+            assert!(
+                text.contains(&format!("exit_code: {code}")),
+                "{kind:?} 执行 `{command}` 应得到 exit_code {code}：{text}"
+            );
+            assert_eq!(is_error, code != 0, "{kind:?} `{command}`：{text}");
+            assert!(
+                !text.contains("#< CLIXML"),
+                "{kind:?} `{command}` 输出不得含 CLIXML：{text}"
+            );
+        }
+
+        let (is_error, text) = run_in_shell(&tool, "Write-Output '中文输出'").await;
+        assert!(!is_error, "{kind:?}：{text}");
+        assert!(
+            text.contains("中文输出"),
+            "{kind:?} 中文输出应按 UTF-8 解码：{text}"
+        );
+        assert!(!text.contains("#< CLIXML"), "{kind:?}：{text}");
+
+        // 锁定 B22 判据依据的拆分行为：单横线参数记号在第一个 `.` 处被切开后传给原生程序。
+        let (_, text) = run_in_shell(&tool, r"cmd /c echo -r.\x.js").await;
+        assert!(
+            text.contains(r"-r .\x.js"),
+            "{kind:?} 应把 `-r.\\x.js` 拆成 `-r` 与 `.\\x.js` 传给原生程序：{text}"
+        );
+    }
+}
+
+#[cfg(windows)]
+#[tokio::test]
+async fn powershell_timeout_kills_process_tree_for_each_detected_shell() {
+    for shell in powershell_shells_under_test() {
+        let kind = shell.kind;
+        let temp = TempDir::new().expect("创建临时目录失败");
+        let pid_file = temp.path().join("ps_timeout.pid");
+        let cmd = grandchild_spawn_command("ps_timeout.pid");
+        let timeout_ms: u64 = 5_000;
+        let tool = TerminalTool::new(
+            TerminalConfig::new(temp.path(), shell).with_timeout_bounds(100, timeout_ms, 10_000),
+        )
+        .expect("初始化工具失败");
+
+        let out = tokio::time::timeout(
+            Duration::from_secs(15),
+            tool.execute(
+                make_call(json!({ "command": cmd, "timeout_ms": timeout_ms })),
+                CancelSource::new().token(),
+                ToolProgress::noop(),
+            ),
+        )
+        .await
+        .expect("超时命令应在设定时限内返回")
+        .expect("超时应返回 ToolOutput");
+        assert!(out.is_error, "{kind:?} 超时必须返回 is_error = true");
+        assert!(output_text(&out).contains("超时"), "{kind:?}");
+
+        let pids = wait_for_recorded_pids(&pid_file, Duration::from_secs(4)).await;
+        assert_all_pids_exited(&pids, Duration::from_secs(5)).await;
+    }
 }

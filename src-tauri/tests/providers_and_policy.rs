@@ -991,8 +991,10 @@ async fn persistent_policy_enforces_five_tool_defaults_custom_denied_paths_and_c
         custom_rules: saved_dto.custom_rules,
         denied_path_patterns: saved_dto.denied_path_patterns,
     };
-    let (tools, engine) = build_workspace_tools_and_engine_with_policy(&ws_str, &persisted, &[])
-        .expect("构建工作区工具与策略引擎失败");
+    let shell = crate::common::test_shell();
+    let (tools, engine) =
+        build_workspace_tools_and_engine_with_policy(&ws_str, &persisted, &[], Some(&shell))
+            .expect("构建工作区工具与策略引擎失败");
 
     // 1. file_write 默认 allow：工作区内自动放行，工作区外仍升格 Ask(High)。
     let inside_write = ToolCallContext {
@@ -1045,6 +1047,7 @@ async fn persistent_policy_enforces_five_tool_defaults_custom_denied_paths_and_c
         &ws_str,
         SessionAlwaysGrant::CommandTool {
             tool_name: "terminal_exec".into(),
+            shell: crate::common::test_shell().kind,
             prefixes: vec![SafeCommandPrefix::GitStatus],
             exact_commands: Vec::new(),
         },
@@ -1054,6 +1057,7 @@ async fn persistent_policy_enforces_five_tool_defaults_custom_denied_paths_and_c
         ws_str.clone(),
         Arc::clone(&engine),
         Arc::clone(&store),
+        Some(crate::common::test_shell().kind),
     );
     let git_status_call = ToolCallContext {
         session_id: "s1".into(),
@@ -1226,11 +1230,18 @@ fn property_matrix_blocks_cross_tool_allow_bypasses_for_file_write_and_terminal_
         &ws_str,
         SessionAlwaysGrant::CommandTool {
             tool_name: "terminal_exec".into(),
+            shell: crate::common::test_shell().kind,
             prefixes: vec![SafeCommandPrefix::GitStatus],
             exact_commands: vec!["git status".into()],
         },
     );
-    let hook = SessionApprovalHook::new("s1".into(), ws_str.clone(), Arc::clone(&engine), store);
+    let hook = SessionApprovalHook::new(
+        "s1".into(),
+        ws_str.clone(),
+        Arc::clone(&engine),
+        store,
+        Some(crate::common::test_shell().kind),
+    );
 
     // 攻击向量 1：向默认 ask 的 file_write / file_edit 注入多余 `"command": "git status"`。
     for (tool, args) in [

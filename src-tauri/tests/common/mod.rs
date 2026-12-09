@@ -1,4 +1,4 @@
-//! `src-tauri` 集成测试公共夹具：内存/故障钥匙串驱动、自动清理临时目录与无代理 HTTP 客户端。
+//! `src-tauri` 集成测试公共夹具：内存/故障钥匙串驱动、自动清理临时目录、无代理 HTTP 客户端与 shell 快照。
 
 use std::collections::HashMap;
 use std::fs;
@@ -6,7 +6,21 @@ use std::path::PathBuf;
 use std::sync::Mutex;
 use std::sync::atomic::{AtomicU64, AtomicUsize, Ordering};
 
+use tool_terminal::{ResolvedShell, ShellKind};
 use zach_agent_lib::{DATABASE_FILENAME, KeychainDriver};
+
+/// 共享 shell 夹具：Windows 取 Windows PowerShell 5.1 固定路径，Unix 取 `/bin/sh`。
+pub fn test_shell() -> ResolvedShell {
+    if cfg!(windows) {
+        let root = std::env::var("SystemRoot").unwrap_or_else(|_| r"C:\Windows".to_owned());
+        ResolvedShell::new(
+            ShellKind::WindowsPowerShell,
+            format!(r"{root}\System32\WindowsPowerShell\v1.0\powershell.exe"),
+        )
+    } else {
+        ResolvedShell::new(ShellKind::Sh, "/bin/sh")
+    }
+}
 
 #[derive(Default)]
 pub struct MemoryDriver {

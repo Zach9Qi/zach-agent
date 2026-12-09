@@ -5,7 +5,7 @@ use std::fmt;
 use std::path::PathBuf;
 
 use agent_core::{CoreError, RiskLevel, Tool, ToolHookDecision, ToolPolicyMetadata};
-use command_guard::CommandAnalysis;
+use command_guard::{CommandAnalysis, ShellSyntax};
 use serde::{Deserialize, Serialize};
 use workspace_sandbox::{PathCheckOutcome, SandboxError};
 
@@ -192,6 +192,36 @@ const fn default_fallback_risk_level() -> RiskLevel {
     RiskLevel::Medium
 }
 
+const fn default_command_syntax() -> ShellSyntax {
+    ShellSyntax::Posix
+}
+
+/// `ShellSyntax` 的 serde 适配（`command-guard` 零依赖，不派生 serde），序列化为 `posix` / `powerShell`。
+mod command_syntax_serde {
+    use command_guard::ShellSyntax;
+    use serde::{Deserialize, Deserializer, Serializer};
+
+    pub(super) fn serialize<S: Serializer>(
+        value: &ShellSyntax,
+        serializer: S,
+    ) -> Result<S::Ok, S::Error> {
+        serializer.serialize_str(match value {
+            ShellSyntax::Posix => "posix",
+            ShellSyntax::PowerShell => "powerShell",
+        })
+    }
+
+    pub(super) fn deserialize<'de, D: Deserializer<'de>>(
+        deserializer: D,
+    ) -> Result<ShellSyntax, D::Error> {
+        match String::deserialize(deserializer)?.as_str() {
+            "posix" => Ok(ShellSyntax::Posix),
+            "powerShell" => Ok(ShellSyntax::PowerShell),
+            other => Err(serde::de::Error::custom(format!("未知命令语法 `{other}`"))),
+        }
+    }
+}
+
 /// 审批策略引擎完整配置。
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct PolicyConfig {
@@ -216,6 +246,10 @@ pub struct PolicyConfig {
     pub enable_high_risk_command_baseline: bool,
     #[serde(default = "default_fallback_risk_level")]
     pub default_fallback_risk_level: RiskLevel,
+    /// 真正执行命令的 shell 语法（ADR-0022 第 4 节）：为 `PowerShell` 且整条原始命令不满足保守判定时，
+    /// 带 `command_pattern` 的 `Allow` 规则视为未命中；`Deny` / `Ask` 照常匹配。
+    #[serde(default = "default_command_syntax", with = "command_syntax_serde")]
+    pub command_syntax: ShellSyntax,
 }
 
 impl PolicyConfig {
@@ -234,7 +268,15 @@ impl PolicyConfig {
             inspect_default_command_keys: true,
             enable_high_risk_command_baseline: true,
             default_fallback_risk_level: RiskLevel::Medium,
+            command_syntax: ShellSyntax::Posix,
         }
+    }
+
+    /// 设置真正执行命令的 shell 语法（宿主按每轮 shell 快照注入）。
+    #[must_use]
+    pub const fn with_command_syntax(mut self, syntax: ShellSyntax) -> Self {
+        self.command_syntax = syntax;
+        self
     }
 
     #[must_use]

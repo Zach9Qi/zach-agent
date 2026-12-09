@@ -1,4 +1,4 @@
-//! 跨平台重定向/通配符/引号分歧词法复检与 ADR-0012 第 4 节受控安全前缀白名单。
+//! 按 shell 语法（ADR-0022 第 4 节）的重定向/通配符/引号分歧词法复检与 ADR-0012 第 4 节受控安全前缀白名单。
 
 use crate::SimpleCommand;
 
@@ -17,46 +17,30 @@ pub enum SafeCommandPrefix {
     BunRunTypecheck,
 }
 
-fn is_windows_shell_meta(ch: char) -> bool {
-    matches!(
-        ch,
-        '&' | '|'
-            | ';'
-            | '"'
-            | '\''
-            | '>'
-            | '<'
-            | '('
-            | ')'
-            | '{'
-            | '}'
-            | '*'
-            | '?'
-            | '['
-            | ']'
-            | '$'
-            | '`'
-            | '^'
-            | '%'
-            | '!'
-    )
+/// 真正执行命令的 shell 语法族（ADR-0022 第 4 节），决定引号/转义分歧复检规则。
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum ShellSyntax {
+    /// POSIX sh 语法（`/bin/sh`、bash、zsh、Git Bash）。
+    Posix,
+    /// PowerShell 语法（PowerShell 7 与 Windows PowerShell 5.1）。
+    PowerShell,
 }
 
-/// 按目标平台词法检查原始命令或简单命令是否包含未加引号的重定向、通配符、命令组、命令替换
-/// 或与 `CommandAnalyzer`（POSIX 语义）存在分歧的引号/转义语法。
+/// 按真正执行命令的 shell 语法检查原始命令或简单命令是否包含未加引号的重定向、通配符、命令组、
+/// 命令替换或与 `CommandAnalyzer`（POSIX 语义）存在分歧的引号/转义语法；返回 `true` 表示不安全。
 ///
-/// 安全取舍：
-/// - 引号外遇到 `>`、`<`、`*`、`?`、`[`、`]`、`(`、`)`、`{`、`}`、`` ` ``、`\n`、`\r` 或 `$(`
-///   一律判不安全，不因前导 `\` 放行；
-/// - 引号外遇到 `\"` 或 `\'` 在双平台一律判不安全，避免 POSIX 与词法器在转义引号处失步；
-/// - 双引号内遇到 `` ` ``、`$(`、`\n`、`\r` 一律判不安全；
-/// - 当 `is_windows` 为真（`cmd.exe /D /S /C` 执行语义）时：
-///   - `cmd.exe` 不识别单引号 `'` 为定界符，引号外遇到 `'` 直接判不安全（拦截 `git status 'x & whoami'`）；
-///   - `cmd.exe` 将 `^` 视为转义符，引号外遇到 `^` 直接判不安全；
-///   - `cmd.exe` 不将 `\` 视为转义符，引号外遇到 `\` 后跟 Shell 元字符（如 `\&`/`\|`/`\;`/`\"`）直接判不安全；
-///   - 双引号内不跳过 `\`，遇到 `\"` 直接判不安全（拦截 `git status "a\" > .env "` 与 `"a\" & whoami "`）。
+/// - `Posix`：引号外遇到 `>`、`<`、`*`、`?`、`[`、`]`、`(`、`)`、`{`、`}`、`` ` ``、`\n`、`\r`、`$(`、
+///   `\"`、`\'` 或末尾悬空 `\` 一律判不安全；双引号内遇到 `` ` ``、`$(`、换行判不安全。
+/// - `PowerShell`：按 ADR-0022 第 4 节的保守白名单判定（`is_powershell_conservative_safe`）。
 #[must_use]
-pub fn has_unquoted_redirection_or_wildcard_for(raw: &str, is_windows: bool) -> bool {
+pub fn has_unquoted_redirection_or_wildcard_for(raw: &str, syntax: ShellSyntax) -> bool {
+    match syntax {
+        ShellSyntax::Posix => has_posix_unsafe_syntax(raw),
+        ShellSyntax::PowerShell => !is_powershell_conservative_safe(raw),
+    }
+}
+
+fn has_posix_unsafe_syntax(raw: &str) -> bool {
     let chars: Vec<char> = raw.chars().collect();
     let mut i = 0;
     let mut in_single = false;
@@ -77,12 +61,7 @@ pub fn has_unquoted_redirection_or_wildcard_for(raw: &str, is_windows: bool) -> 
             if matches!(ch, '\n' | '\r') {
                 return true;
             }
-            if is_windows {
-                // cmd.exe 不识别 \" 转义，反斜杠紧邻双引号会与 POSIX CommandAnalyzer 产生闭合分歧。
-                if ch == '\\' && chars.get(i + 1) == Some(&'"') {
-                    return true;
-                }
-            } else if ch == '\\' && matches!(chars.get(i + 1), Some('\\' | '"')) {
+            if ch == '\\' && matches!(chars.get(i + 1), Some('\\' | '"')) {
                 i += 2;
                 continue;
             }
@@ -100,25 +79,16 @@ pub fn has_unquoted_redirection_or_wildcard_for(raw: &str, is_windows: bool) -> 
 
         // --- 引号外 ---
         if ch == '\\' {
-            if let Some(&next) = chars.get(i + 1) {
-                if matches!(next, '"' | '\'') || (is_windows && is_windows_shell_meta(next)) {
-                    return true;
-                }
-            } else {
-                return true;
+            match chars.get(i + 1) {
+                Some('"' | '\'') | None => return true,
+                Some(_) => {}
             }
             i += 1;
             continue;
         }
         match ch {
-            '\'' => {
-                if is_windows {
-                    return true;
-                }
-                in_single = true;
-            }
+            '\'' => in_single = true,
             '"' => in_double = true,
-            '^' if is_windows => return true,
             '>' | '<' | '*' | '?' | '[' | ']' | '(' | ')' | '{' | '}' | '`' | '\n' | '\r' => {
                 return true;
             }
@@ -131,10 +101,104 @@ pub fn has_unquoted_redirection_or_wildcard_for(raw: &str, is_windows: bool) -> 
     in_single || in_double
 }
 
-/// 按当前宿主平台词法检查命令是否包含不安全的重定向、通配符、命令组或引号/转义语法。
-#[must_use]
-pub fn has_unquoted_redirection_or_wildcard(raw: &str) -> bool {
-    has_unquoted_redirection_or_wildcard_for(raw, cfg!(windows))
+const fn is_powershell_bare_char(ch: char) -> bool {
+    ch.is_ascii_alphanumeric()
+        || matches!(
+            ch,
+            ' ' | '\t' | '-' | '_' | '.' | '/' | ':' | '=' | '+' | '~'
+        )
+}
+
+const fn is_powershell_backslash_successor(ch: char) -> bool {
+    ch.is_ascii_alphanumeric() || matches!(ch, '_' | '.' | '-')
+}
+
+const fn is_printable_ascii(ch: char) -> bool {
+    matches!(ch, ' '..='~')
+}
+
+/// PowerShell 语法下的保守白名单判定（ADR-0022 第 4 节），返回 `true` 表示整条命令可参与安全前缀授权
+/// 与持久化 `Allow` 命令规则匹配。规则同时防三层分歧：PowerShell 与 POSIX 词法器的分歧、
+/// PowerShell 把 `-` 开头的参数记号在第一个 `.` 处切开、PowerShell 向原生程序传参时的 legacy 重新加引号。
+///
+/// - 引号外只允许 ASCII 字母数字、空格、制表符与 `- _ . / : = + ~`；`\` 只能出现在字母数字、`_`、`.`、`-` 之前；
+/// - 单引号内只允许除 `'` `"` `\` 以外的可打印 ASCII，双引号内只允许除 `"` `` ` `` `$` `\` 以外的可打印 ASCII；
+/// - 引号未闭合、空引号对（`''`/`""`，PowerShell 5.1 向原生程序传参时丢弃空参数）、闭合引号后紧跟非空白字符
+///   （PowerShell 的 `''`/`""` 转义与以引号开头的参数在闭合处断开）一律判不安全；
+/// - 以 `-` 开头的记号（含 `--`，以及以引号开头且内容以 `-` 开头的记号）不得含 `.`；
+///   单横线开头的记号不得含引号（防止参数名与值在引号处被拆开）。
+fn is_powershell_conservative_safe(raw: &str) -> bool {
+    let chars: Vec<char> = raw.chars().collect();
+    let mut i = 0;
+    // 当前记号的首字符（引号外起始），用于参数记号规则。
+    let mut token_start: Option<char> = None;
+    let mut token_is_single_dash = false;
+
+    while i < chars.len() {
+        let ch = chars[i];
+        if ch == ' ' || ch == '\t' {
+            token_start = None;
+            token_is_single_dash = false;
+            i += 1;
+            continue;
+        }
+        if token_start.is_none() {
+            token_start = Some(ch);
+            token_is_single_dash = ch == '-' && chars.get(i + 1) != Some(&'-');
+        }
+        let in_dash_token = token_start == Some('-');
+
+        match ch {
+            '\'' | '"' => {
+                if token_is_single_dash {
+                    return false;
+                }
+                let quote = ch;
+                let Some(close_rel) = chars[i + 1..].iter().position(|&c| c == quote) else {
+                    return false;
+                };
+                let close = i + 1 + close_rel;
+                if close == i + 1 {
+                    return false;
+                }
+                let inner_ok = chars[i + 1..close].iter().all(|&c| {
+                    is_printable_ascii(c)
+                        && c != '"'
+                        && c != '\\'
+                        && !(quote == '"' && matches!(c, '`' | '$'))
+                });
+                if !inner_ok {
+                    return false;
+                }
+                // 以引号开头、内容以 `-` 开头的记号在词法器眼里同样是参数记号，带点一律拒绝。
+                let quoted_dash_token = token_start == Some(quote) && chars[i + 1] == '-';
+                if (in_dash_token || quoted_dash_token) && chars[i + 1..close].contains(&'.') {
+                    return false;
+                }
+                if chars
+                    .get(close + 1)
+                    .is_some_and(|&next| next != ' ' && next != '\t')
+                {
+                    return false;
+                }
+                i = close + 1;
+            }
+            '\\' => {
+                if !chars
+                    .get(i + 1)
+                    .is_some_and(|&next| is_powershell_backslash_successor(next))
+                {
+                    return false;
+                }
+                i += 1;
+            }
+            '.' if in_dash_token => return false,
+            c if is_powershell_bare_char(c) => i += 1,
+            _ => return false,
+        }
+    }
+
+    true
 }
 
 fn starts_with_bare_program(raw: &str, prog: &str) -> bool {
@@ -164,14 +228,14 @@ fn has_forbidden_bun_arg(args: &[String]) -> bool {
     })
 }
 
-/// 按指定平台词法规则将单条简单命令分类到 ADR-0012 第 4 节受控安全前缀白名单；
-/// 任何未加引号重定向/通配符/命令组、跨平台引号分歧、禁用参数、包装器/环境变量前缀或白名单外命令均返回 `None`。
+/// 按真正执行命令的 shell 语法将单条简单命令分类到 ADR-0012 第 4 节受控安全前缀白名单；
+/// 任何未加引号重定向/通配符/命令组、shell 与词法器的引号分歧、禁用参数、包装器/环境变量前缀或白名单外命令均返回 `None`。
 #[must_use]
 pub fn classify_safe_command_prefix_for(
     cmd: &SimpleCommand,
-    is_windows: bool,
+    syntax: ShellSyntax,
 ) -> Option<SafeCommandPrefix> {
-    if has_unquoted_redirection_or_wildcard_for(&cmd.raw, is_windows) {
+    if has_unquoted_redirection_or_wildcard_for(&cmd.raw, syntax) {
         return None;
     }
     let first = cmd.tokens.first()?.as_str();
@@ -263,121 +327,5 @@ pub fn classify_safe_command_prefix_for(
     }
 }
 
-/// 按当前宿主平台将单条简单命令分类到受控安全前缀白名单。
-#[must_use]
-pub fn classify_safe_command_prefix(cmd: &SimpleCommand) -> Option<SafeCommandPrefix> {
-    classify_safe_command_prefix_for(cmd, cfg!(windows))
-}
-
 #[cfg(test)]
-mod tests {
-    use crate::CommandAnalyzer;
-
-    use super::{
-        SafeCommandPrefix, classify_safe_command_prefix, classify_safe_command_prefix_for,
-        has_unquoted_redirection_or_wildcard, has_unquoted_redirection_or_wildcard_for,
-    };
-
-    fn classify_single(cmd_str: &str) -> Option<SafeCommandPrefix> {
-        let analyzer = CommandAnalyzer::new(true);
-        let analysis = analyzer.analyze(cmd_str);
-        assert_eq!(
-            analysis.simple_commands.len(),
-            1,
-            "单命令用例应拆出 1 条简单命令：{cmd_str}"
-        );
-        classify_safe_command_prefix(&analysis.simple_commands[0])
-    }
-
-    #[test]
-    fn safe_prefix_classifier_covers_whitelist_and_rejects_bypass_vectors() {
-        assert_eq!(
-            classify_single("git status"),
-            Some(SafeCommandPrefix::GitStatus)
-        );
-        assert_eq!(
-            classify_single("git status --short"),
-            Some(SafeCommandPrefix::GitStatus)
-        );
-        assert_eq!(
-            classify_single("git diff src/lib.rs"),
-            Some(SafeCommandPrefix::GitDiff)
-        );
-        assert_eq!(
-            classify_single("git log -n 5 --oneline"),
-            Some(SafeCommandPrefix::GitLog)
-        );
-        assert_eq!(
-            classify_single("cargo check --workspace"),
-            Some(SafeCommandPrefix::CargoCheck)
-        );
-        assert_eq!(
-            classify_single("cargo test -p agent-core"),
-            Some(SafeCommandPrefix::CargoTest)
-        );
-        assert_eq!(
-            classify_single("cargo clippy --workspace --all-targets -- -D warnings"),
-            Some(SafeCommandPrefix::CargoClippy)
-        );
-        assert_eq!(
-            classify_single("cargo fmt --check"),
-            Some(SafeCommandPrefix::CargoFmtCheck)
-        );
-        assert_eq!(
-            classify_single("cargo fmt --all -- --check"),
-            Some(SafeCommandPrefix::CargoFmtCheck)
-        );
-        assert_eq!(
-            classify_single("bun test src/test/design-tokens.test.ts"),
-            Some(SafeCommandPrefix::BunTest)
-        );
-        assert_eq!(
-            classify_single("bun run lint"),
-            Some(SafeCommandPrefix::BunRunLint)
-        );
-        assert_eq!(
-            classify_single("bun run typecheck"),
-            Some(SafeCommandPrefix::BunRunTypecheck)
-        );
-
-        for rejected in [
-            "git status > .env",
-            "git status >> .env",
-            "git status 2>.env",
-            "git diff /*",
-            "git diff --no-index /etc/passwd /dev/null",
-            "git diff --ext-diff",
-            "git diff --output=.env",
-            "git -c core.pager=evil status",
-            "env git status",
-            "cargo test --manifest-path=../evil/Cargo.toml",
-            "cargo check --config build.rustc-wrapper=evil",
-            "cargo fmt",
-            "bun run build",
-            "bun test --preload evil.js",
-            "cat README.md",
-        ] {
-            assert_eq!(
-                classify_single(rejected),
-                None,
-                "命令 `{rejected}` 不得落入安全前缀白名单"
-            );
-        }
-
-        // 跨平台词法差异覆盖（在 Unix 与 Windows CI 均生效）
-        let analyzer = CommandAnalyzer::new(true);
-        let win_single_quote = analyzer.analyze("git status 'x & whoami'");
-        assert_eq!(
-            classify_safe_command_prefix_for(&win_single_quote.simple_commands[0], true),
-            None
-        );
-        assert!(has_unquoted_redirection_or_wildcard_for(
-            r#"git status "a\" > .env ""#,
-            true
-        ));
-        assert!(has_unquoted_redirection_or_wildcard("git status > .env"));
-        assert!(!has_unquoted_redirection_or_wildcard(
-            "git log --grep=\"hello world\""
-        ));
-    }
-}
+mod tests;
