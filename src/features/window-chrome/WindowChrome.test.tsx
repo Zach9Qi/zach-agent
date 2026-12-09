@@ -81,7 +81,6 @@ describe("TitleBar 跨平台顶栏", () => {
 
     const banner = screen.getByRole("banner");
     expect(banner).toHaveAttribute("data-tauri-drag-region");
-    expect(banner).toHaveClass("surface-glass");
 
     const minBtn = screen.getByRole("button", { name: "最小化" });
     const maxBtn = screen.getByRole("button", { name: "最大化" });

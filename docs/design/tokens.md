@@ -38,11 +38,11 @@ updated: 2026-12-09
 
 | CSS 变量 | Tailwind 语义类 | 亮色值 | 暗色值 | 用途 |
 |---|---|---|---|---|
-| `--surface-canvas` | `bg-surface-canvas` | `#FAFBFD` | `#161920` | 右栏内嵌主画布、设置内容区（柔和纸白 / 深岩灰，与纯白抬升卡片拉开清晰层级） |
+| `--surface-canvas` | `bg-surface-canvas` | `#FAFBFD` | `#161920` | 右栏贴边主画布、设置内容区（柔和纸白 / 深岩灰，与纯白抬升卡片拉开清晰层级） |
 | `--surface-sidebar` | `bg-surface-sidebar` | `#EEF1F5` | `#101216` | 应用外框底座与左栏通顶实体背景（温润冷石板 / 深石墨） |
 | `--surface-subtle` | `bg-surface-subtle` | `#F2F4F8` | `#1D212B` | 代码块底、工具详情、指标微分组与内凹输入胶囊（只放在 canvas / raised 上，亮色下与 sidebar 对比微弱，不直接铺在左栏） |
 | `--surface-raised` | `bg-surface-raised` | `#FFFFFF` | `#232834` | 悬浮输入舱、流内审批卡、侧栏选中/新建卡片、设置分组、服务商卡、弹层与居中对话框 |
-| `--surface-glass` | `bg-surface-glass` | `rgb(250 251 253 / 0.86)` | `rgb(22 25 32 / 0.84)` | 仅限粘性顶栏与弹层微磨砂（配 `.surface-glass`；输入舱遮挡过渡走 `.composer-fade`） |
+| `--surface-glass` | `bg-surface-glass` | `rgb(250 251 253 / 0.86)` | `rgb(22 25 32 / 0.84)` | 仅限应用内“内容滚过”的浮层微磨砂（配 `.surface-glass`；输入舱遮挡过渡走 `.composer-fade`） |
 | `--surface-scrim` | `bg-surface-scrim` | `rgb(15 23 42 / 0.24)` | `rgb(0 0 0 / 0.56)` | 仅限居中模态对话框遮罩层，不承载文字 |
 
 ### 交互填充层（Fill）
@@ -168,7 +168,7 @@ updated: 2026-12-09
 注意：这四个类名与 Tailwind 默认同名档位数值不同（默认 `rounded-md` 为 6px、`rounded-lg` 为 8px），迁移现有组件时按用途重选，不能原样保留。任意圆角括号（`rounded-[14px]`）由门禁拦截。
 
 ### 阴影（4 档语义纵深，禁止散装阴影与发光）
-- `shadow-sheet`（右侧内嵌微圆角画布纸张，最大化时自动移除）：
+- `shadow-sheet`（右侧贴边画布，只在与左栏相接的左缘可见，充当发丝分隔与轻微纵深）：
   - 亮：`0 1px 3px rgb(15 23 42 / 0.05), 0 0 0 1px rgb(15 23 42 / 0.07)`
   - 暗：`0 2px 8px rgb(0 0 0 / 0.40), 0 0 0 1px rgb(255 255 255 / 0.075)`
 - `shadow-card`（抬升工作卡片：流内审批卡、服务商卡、设置分组、模型测试区、侧栏选中/新建卡与时间轴汇总条）：
