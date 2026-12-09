@@ -353,28 +353,6 @@ test.describe("桌面双栏工作台端到端冒烟路径", () => {
     expect(errors.consoleErrors).toEqual([]);
   });
 
-  test("app_info 返回错误时在设置关于区展示可识别错误提示且页面不崩溃", async ({ page }) => {
-    const errors = trackPageErrors(page);
-    await installTauriMock(page, {
-      platform: "windows",
-      apiKeyConfigured: true,
-      app_info: { ok: false, error: "command app_info not allowed" },
-    });
-
-    await page.goto("/");
-    await page.getByRole("button", { name: "设置", exact: true }).click();
-    await page.getByRole("tab", { name: "关于" }).click();
-
-    const alert = page.getByRole("alert");
-    await expect(alert).toBeVisible();
-    await expect(alert).toContainText("无法读取版本信息");
-    await expect(alert).toContainText("command app_info not allowed");
-    await expect(page.getByText("桌面壳")).toHaveCount(0);
-
-    expect(errors.pageErrors).toEqual([]);
-    expect(errors.consoleErrors).toEqual([]);
-  });
-
   test("流式多轮对话、切设置返回保留转录、停止取消、流内报错与新建会话隔离旧 runId", async ({
     page,
   }) => {

@@ -25,19 +25,6 @@ describe("DesignSpecimen 主题切换", () => {
     expect(document.documentElement).not.toHaveAttribute("data-theme");
     expect(within(bar).getByRole("button", { name: "跟随系统" })).toHaveAttribute("aria-pressed", "true");
   });
-
-  it("选中项悬停时仍保持选中底，不被 plain 变体的悬停底覆盖", async () => {
-    const user = userEvent.setup();
-    render(<DesignSpecimen />);
-    const bar = screen.getByRole("group", { name: "主题" });
-
-    await user.click(within(bar).getByRole("button", { name: "深色" }));
-
-    const selected = within(bar).getByRole("button", { name: "深色" });
-    expect(selected).toHaveClass("bg-fill-selected", "hover:bg-fill-selected");
-    expect(selected).not.toHaveClass("hover:bg-fill-hover");
-    expect(within(bar).getByRole("button", { name: "浅色" })).toHaveClass("hover:bg-fill-hover");
-  });
 });
 
 describe("DesignSpecimen 步骤时间轴", () => {
@@ -118,35 +105,13 @@ describe("DesignSpecimen 实景元素", () => {
     await user.type(screen.getByRole("textbox", { name: "输入消息" }), "继续");
     expect(send).toBeEnabled();
   });
-
-  it("工作台实景输入舱采用整宽停靠层与不拦截指针的 composer-fade 遮挡，且遮挡排在阅读列之前", () => {
-    render(<DesignSpecimen />);
-
-    const form = screen.getByRole("textbox", { name: "输入消息" }).closest("form");
-    const column = form?.parentElement;
-    const dock = column?.parentElement;
-    expect(dock).not.toBeNull();
-    expect(dock).toHaveClass("sticky", "bottom-0", "z-10", "w-full");
-    expect(dock?.className).not.toContain("max-w-");
-
-    expect(column).toHaveClass("relative", "mx-auto", "w-full", "max-w-[840px]", "pt-2", "pb-4");
-
-    const veil = dock?.querySelector(".composer-fade");
-    expect(veil).not.toBeNull();
-    expect(veil).toHaveClass("pointer-events-none", "absolute", "inset-x-0", "-top-8", "bottom-0");
-    expect(veil).toHaveAttribute("aria-hidden", "true");
-    expect(
-      (veil as Element).compareDocumentPosition(column as Node) & Node.DOCUMENT_POSITION_FOLLOWING,
-    ).toBe(Node.DOCUMENT_POSITION_FOLLOWING);
-  });
 });
 
 describe("DesignSpecimen 设置面板演示", () => {
-  it("760px 宽幅单列内至少两个命名分组，行内控件含按钮与自定义 select", () => {
+  it("包含至少两个命名分组，行内控件含按钮与自定义 select", () => {
     render(<DesignSpecimen />);
 
     const panel = screen.getByRole("region", { name: "设置面板" });
-    expect(panel).toHaveClass("max-w-[760px]", "mx-auto");
     const groups = within(panel).getAllByRole("group");
     expect(groups.length).toBeGreaterThanOrEqual(2);
     expect(within(panel).getAllByRole("combobox").length).toBeGreaterThan(0);

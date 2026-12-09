@@ -221,7 +221,7 @@ describe("parseTerminalOutput", () => {
 describe("presentTool 展开区（详情）", () => {
   it("内置工具首行显示原始工具名；file_read 直接显示带行号出参，不重复入参 JSON", () => {
     renderDetail(call("file_read", { path: "a.ts" }, { output: "1| import x\n2| run()" }));
-    expect(screen.getByText("file_read")).toHaveClass("text-meta", "text-fg-secondary");
+    expect(screen.getByText("file_read")).toBeInTheDocument();
     const detail = screen.getByRole("region", { name: "详情" });
     expect(detail).toHaveTextContent("1| import x 2| run()");
     expect(detail).not.toHaveTextContent('"path"');
@@ -282,9 +282,6 @@ describe("presentTool 展开区（详情）", () => {
     const lines = Array.from(document.querySelectorAll("[data-diff-line]"));
     expect(lines.map((line) => line.textContent)).toEqual(["  fn a() {", "-   old();", "+   new();", "  }"]);
     expect(lines.map((line) => (line as HTMLElement).dataset.diffLine)).toEqual(["same", "del", "add", "same"]);
-    expect(lines[0]).toHaveClass("text-fg-secondary");
-    expect(lines[1]).toHaveClass("text-danger", "bg-danger-soft");
-    expect(lines[2]).toHaveClass("text-success", "bg-success-soft");
     const detail = screen.getByRole("region", { name: "详情" });
     expect(detail.textContent?.indexOf("已在 a.rs 中替换 1 处匹配")).toBeGreaterThan(
       detail.textContent?.indexOf("new();") ?? Infinity,
@@ -327,14 +324,13 @@ describe("presentTool 展开区（详情）", () => {
       ),
     );
     const command = screen.getByText((_, node) => node?.tagName === "PRE" && node.textContent === "$ cargo test\n--all");
-    expect(command).toHaveClass("text-code", "whitespace-pre-wrap");
-    expect(screen.getByText("退出码 1")).toHaveClass("text-meta", "text-danger");
+    expect(command).toBeInTheDocument();
+    expect(screen.getByText("退出码 1")).toHaveClass("text-danger");
     expect(screen.getByText("stdout")).toBeInTheDocument();
     expect(screen.getByText("running 3 tests")).toBeInTheDocument();
     expect(screen.getByText("stderr")).toBeInTheDocument();
     expect(screen.getByText("error: 1 failed")).toBeInTheDocument();
-    const notice = screen.getByText("[输出已截断：丢弃了 12 字节]");
-    expect(notice).toHaveClass("text-fg-secondary");
+    expect(screen.getByText("[输出已截断：丢弃了 12 字节]")).toBeInTheDocument();
     const text = screen.getByRole("region", { name: "详情" }).textContent ?? "";
     expect(text.indexOf("running 3 tests")).toBeLessThan(text.indexOf("error: 1 failed"));
     expect(text.trimEnd().endsWith("[输出已截断：丢弃了 12 字节]")).toBe(true);

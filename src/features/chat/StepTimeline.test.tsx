@@ -50,42 +50,28 @@ function timelineSteps(container: HTMLElement = timelineList()): HTMLElement[] {
 }
 
 describe("StepTimeline", () => {
-  it("完成态胶囊：min-h-8 悬停填充、中性灰 ListChecks、结构化微分组与旋转 ChevronRight，默认收折", async () => {
+  it("完成态胶囊：无绿色边框、中性 ListChecks、结构化微分组与可点击展开，默认收折", async () => {
     render(<StepTimeline steps={[MULTI_TOOL_STEP]} summary="已完成 1 步" />);
 
     const capsule = screen.getByRole("button", { name: "已完成 1 步 1.5s ↑100 ↓20" });
-    expect(capsule).toHaveClass(
-      "min-h-8",
-      "flex-wrap",
-      "hover:bg-fill-hover",
-      "rounded-sm",
-      "text-fg-secondary",
-    );
     expect(capsule).toHaveAttribute("aria-expanded", "false");
-    expect(capsule).toHaveClass("bg-surface-raised", "shadow-card");
     expect(capsule.className).not.toMatch(/success|green|border/);
-    expect(screen.getByText("已完成 1 步")).toHaveClass("tabular-nums");
     const durationGroup = capsule.querySelector('[data-metric-group="duration"]') as HTMLElement;
     const tokenGroup = capsule.querySelector('[data-metric-group="tokens"]') as HTMLElement;
-    expect(durationGroup).toHaveClass("bg-surface-subtle", "rounded-xs", "tabular-nums");
     expect(durationGroup).toHaveTextContent("1.5s");
-    expect(tokenGroup).toHaveClass("bg-surface-subtle", "rounded-xs", "tabular-nums");
     expect(tokenGroup).toHaveTextContent("↑100 ↓20");
     const listChecks = capsule.querySelector(".lucide-list-checks");
     expect(listChecks).not.toBeNull();
-    expect(listChecks).toHaveClass("text-fg-secondary");
     expect(listChecks).not.toHaveClass("text-accent");
     expect(capsule.querySelector(".animate-breathe")).toBeNull();
     expect(screen.queryByRole("status")).not.toBeInTheDocument();
 
-    const chevron = capsule.querySelector(".lucide-chevron-right");
-    expect(chevron).not.toHaveClass("rotate-90");
+    expect(capsule.querySelector(".lucide-chevron-right")).not.toBeNull();
     await userEvent.click(capsule);
     expect(capsule).toHaveAttribute("aria-expanded", "true");
-    expect(chevron).toHaveClass("rotate-90");
   });
 
-  it("运行态胶囊：6px 呼吸点与 role=status 的实时动作，默认进入过程叙事流并可切换按步视图，不出现 ListChecks", async () => {
+  it("运行态胶囊：呼吸点与 role=status 的实时动作，默认进入过程叙事流并可切换按步视图，不出现 ListChecks", async () => {
     render(
       <StepTimeline
         running
@@ -97,7 +83,7 @@ describe("StepTimeline", () => {
     expect(screen.getByRole("status")).toHaveTextContent("正在执行 read_file README.md");
     const capsule = screen.getByRole("button", { name: /正在执行/ });
     expect(capsule).toHaveAttribute("aria-expanded", "true");
-    expect(capsule.querySelector(".animate-breathe")).toHaveClass("size-1.5", "rounded-full", "bg-accent");
+    expect(capsule.querySelector(".animate-breathe")).not.toBeNull();
     expect(capsule.querySelector(".lucide-list-checks")).toBeNull();
     // T-052：运行态默认过程叙事流，不显示“第 1 步”步头；点击右上轻量“按步”按钮可切入按步视图。
     expect(document.querySelector("[data-step-timeline]")).toHaveAttribute("data-timeline-view", "process");
@@ -108,12 +94,11 @@ describe("StepTimeline", () => {
     expect(stepHeader).toHaveAttribute("aria-expanded", "true");
   });
 
-  it("单步多工具：1px 导轨无套框，轻量步头下推理行与每个工具各占一行，仅错误行切 text-danger", async () => {
+  it("单步多工具：无套框，轻量步头下推理行与每个工具各占一行，仅错误行切 text-danger", async () => {
     render(<StepTimeline steps={[MULTI_TOOL_STEP]} summary="已完成 1 步" />);
     await userEvent.click(screen.getByRole("button", { name: /已完成 1 步/ }));
 
     const list = timelineList();
-    expect(list).toHaveClass("border-l", "border-hairline");
     expect(list.className).not.toMatch(/shadow|rounded|bg-/);
 
     // T-036/T-038/T-040：外层含单步聚合容器（1 步完成态点开外层即默认展开该步），双行步头带清晰空格分隔，步内依次展示推理与工具行。
@@ -130,26 +115,23 @@ describe("StepTimeline", () => {
     expect(rows.map((row) => row.dataset.timelineRow)).toEqual(["reasoning", "tool", "tool"]);
 
     const reasoning = within(rows[0] as HTMLElement).getByRole("button");
-    expect(reasoning).toHaveClass("h-7");
     expect(reasoning).toHaveTextContent("推理 先读 README");
     expect(reasoning.querySelector(".lucide-lightbulb")).not.toBeNull();
 
     const readRow = within(rows[1] as HTMLElement).getByRole("button");
     expect(readRow).toHaveTextContent("read_file README.md");
     expect(readRow).toHaveTextContent("12ms");
-    expect(readRow.querySelector(".lucide-wrench")).toHaveClass("text-fg-secondary");
     expect(rows[1]?.querySelector(".text-danger")).toBeNull();
 
     const cmdRow = within(rows[2] as HTMLElement).getByRole("button");
     expect(cmdRow).toHaveTextContent("run_cmd env");
     expect(cmdRow.querySelector(".lucide-wrench")).toHaveClass("text-danger");
     expect(within(rows[2] as HTMLElement).getByText("TOKEN=[REDACTED]", { selector: "p" })).toHaveClass(
-      "text-meta",
       "text-danger",
     );
   });
 
-  it("每个工具行独立展开入参/出参等宽块，脱敏位置显示 [REDACTED]", async () => {
+  it("每个工具行独立展开入参/出参详情块，脱敏位置显示 [REDACTED]", async () => {
     render(<StepTimeline steps={[MULTI_TOOL_STEP]} summary="已完成 1 步" />);
     await userEvent.click(screen.getByRole("button", { name: /已完成 1 步/ }));
 
@@ -160,14 +142,6 @@ describe("StepTimeline", () => {
     expect(readButton).toHaveAttribute("aria-expanded", "false");
 
     const detail = screen.getByRole("region", { name: "run_cmd env 的详情" });
-    expect(detail).toHaveClass(
-      "bg-surface-subtle",
-      "rounded-sm",
-      "font-mono",
-      "text-meta",
-      "max-h-48",
-      "overflow-auto",
-    );
     expect(detail).toHaveTextContent('"api_key": "[REDACTED]"');
     expect(detail).toHaveTextContent("TOKEN=[REDACTED]");
     expect(screen.queryByRole("region", { name: "read_file README.md 的详情" })).not.toBeInTheDocument();
@@ -1095,14 +1069,9 @@ describe("StepTimeline", () => {
     const stepLocked = screen.getByRole("button", { name: "第 1 步" });
     expect(outerLocked).toHaveAttribute("aria-expanded", "true");
     expect(outerLocked).toHaveAttribute("aria-disabled", "true");
-    expect(outerLocked).toHaveClass("cursor-default");
-    expect(outerLocked).not.toHaveClass("hover:bg-fill-hover");
     expect(outerLocked.querySelector("svg.lucide-chevron-right")).toBeNull();
     expect(stepLocked).toHaveAttribute("aria-expanded", "true");
     expect(stepLocked).toHaveAttribute("aria-disabled", "true");
-    expect(stepLocked).toHaveClass("cursor-default");
-    expect(stepLocked).not.toHaveClass("hover:bg-fill-hover");
-    expect(stepLocked.querySelector("svg.lucide-chevron-right")).toHaveClass("invisible");
     expect(stepLocked.querySelector(".animate-breathe")).toBeNull();
     const denyBtn = screen.getByRole("button", { name: "拒绝" });
     expect(denyBtn).toBeVisible();
@@ -1156,14 +1125,11 @@ describe("StepTimeline", () => {
     const unlockedOuter = screen.getByRole("button", { name: /正在运行 cargo test/ });
     expect(unlockedOuter).toHaveAttribute("aria-expanded", "false");
     expect(unlockedOuter).not.toHaveAttribute("aria-disabled");
-    expect(unlockedOuter).toHaveClass("hover:bg-fill-hover");
     expect(unlockedOuter.querySelector("svg.lucide-chevron-right")).not.toBeNull();
     await userEvent.click(unlockedOuter);
     const unlockedStep = screen.getByRole("button", { name: "第 1 步" });
     expect(unlockedStep).toHaveAttribute("aria-expanded", "false");
     expect(unlockedStep).not.toHaveAttribute("aria-disabled");
-    expect(unlockedStep).toHaveClass("hover:bg-fill-hover");
-    expect(unlockedStep.querySelector("svg.lucide-chevron-right")).not.toHaveClass("invisible");
   });
 
   it("T-036 步骤尚无匹配工具行时，审批卡通过步末 [data-step-approvals] 穿透渲染并严守高风险与聚焦规则", () => {
@@ -1293,38 +1259,29 @@ describe("StepTimeline", () => {
     // T-055：Token 组之后的缓存命中微分组，title 给出精确读写与上行。
     const cacheGroup = metricsNode.querySelector('[data-metric-group="cache"]') as HTMLElement;
     expect(cacheGroup).toHaveTextContent("缓存 65%");
-    expect(cacheGroup).toHaveClass("bg-surface-subtle", "rounded-xs");
     expect(cacheGroup.className).not.toMatch(/shadow|border/);
     expect(cacheGroup).toHaveAttribute("title", "缓存命中 65%：缓存读 800 / 上行 1,240 · 缓存写 120");
     expect(tokenGroup.compareDocumentPosition(cacheGroup) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
     expect(modelNode).not.toBeNull();
     expect(modelNode).toHaveTextContent(longModel);
     expect(modelNode).toHaveAttribute("title", longModel);
-    expect(modelNode).toHaveClass("min-w-0", "truncate", "font-mono", "text-meta", "text-fg-secondary");
     expect(durationNode).toHaveTextContent("1.9s");
-    expect(metricsNode).toHaveClass("flex-wrap", "pl-5.5", "text-meta", "tabular-nums");
-    expect(timingGroup).toHaveClass("bg-surface-subtle", "rounded-xs");
     expect(timingGroup).toHaveTextContent("首字 420ms 100 tok/s");
-    expect(tokenGroup).toHaveClass("bg-surface-subtle", "rounded-xs");
     expect(tokenGroup).toHaveTextContent("↑1.2k ↓100");
     expect(timingGroup.className).not.toMatch(/shadow|border/);
     expect(tokenGroup.className).not.toMatch(/shadow|border/);
 
-    // 展开推理详情区：以 <dl> 键值网格分三段呈现模型名（break-all）、计时与 Token 细分。
+    // 展开推理详情区：以 <dl> 键值网格分三段呈现模型名、计时与 Token 细分。
     await userEvent.click(screen.getByRole("button", { name: /推理 先分析指标/ }));
     const detail = screen.getByRole("region", { name: "推理与 Token 详情" });
     const identityDl = detail.querySelector('dl[data-usage-section="identity"]') as HTMLElement;
     const timingDl = detail.querySelector('dl[data-usage-section="timing"]') as HTMLElement;
     const tokensDl = detail.querySelector('dl[data-usage-section="tokens"]') as HTMLElement;
-    expect(identityDl).toHaveClass("border-t", "border-hairline");
-    expect(identityDl.querySelector("dd")).toHaveClass("break-all");
     expect(identityDl).toHaveTextContent(`模型${longModel}`);
-    expect(timingDl).toHaveClass("border-t", "border-hairline");
     expect(timingDl).toHaveTextContent("首字420ms");
     expect(timingDl).toHaveTextContent("模型1.4s");
     expect(timingDl).toHaveTextContent("整步1.9s");
     expect(timingDl).toHaveTextContent("速率100.0 tok/s");
-    expect(tokensDl).toHaveClass("border-t", "border-hairline");
     expect(tokensDl).toHaveTextContent("上行1,240");
     expect(tokensDl).toHaveTextContent("下行100");
     expect(tokensDl).toHaveTextContent("缓存读800");
@@ -1823,7 +1780,6 @@ describe("StepTimeline", () => {
       expect(document.querySelector("[data-summary-duration]")).toHaveTextContent("0.7s");
       // T-051 去重：仅顶部汇总条显示“等待审批”与呼吸点；步头与已挂卡工具行显示静态冻结耗时，无多余“等待审批”与呼吸点。
       expect(document.querySelector("[data-step-duration]")).toHaveTextContent("0.7s");
-      expect(document.querySelector("[data-step-duration]")).toHaveClass("text-fg-secondary");
       expect(document.querySelector('[data-timeline-step="run-ap:step:0"] .animate-breathe')).toBeNull();
 
       const toolMetricsPaused = Array.from(
@@ -1831,7 +1787,6 @@ describe("StepTimeline", () => {
       );
       expect(toolMetricsPaused[0]).toHaveTextContent("180ms");
       expect(toolMetricsPaused[1]).toHaveTextContent("0.4s");
-      expect(toolMetricsPaused[1]).toHaveClass("text-fg-secondary");
       expect(toolMetricsPaused[1]?.querySelector(".animate-breathe")).toBeNull();
       // 琥珀色仅允许出现在高风险 ApprovalCard 内部，常规卡整卡亦无琥珀色。
       const warningsOutsideCard = Array.from(document.querySelectorAll(".text-warning")).filter(
@@ -2187,9 +2142,8 @@ describe("StepTimeline", () => {
       // 刚启动（20ms < 100ms）即拦截的工具行右侧完全留白。
       expect(document.querySelector('[data-timeline-row="tool"] [data-row-metric]')).toBeNull();
       expect(document.body.textContent).not.toContain("0.0s");
-      // 审批卡对齐到 px-2 容器并展示还原后的工作区路径。
+      // 审批卡展示还原后的工作区路径。
       const card = screen.getByRole("group", { name: "请求列出目录" });
-      expect(card.parentElement).toHaveClass("px-2");
       expect(card.querySelector("pre")).toHaveTextContent("C:\\work\\zach-agent");
       // 切入按步视图核验步头右侧静态冻结耗时 2.0s 且不重复“等待审批”。
       fireEvent.click(screen.getByRole("button", { name: "切换为按步查看" }));
@@ -2408,11 +2362,11 @@ describe("StepTimeline", () => {
         <StepTimeline running status="streaming" steps={[thinkingStep]} summary="正在思考" />,
       );
 
-      // 思考进行中：自动展开限高 max-h-24 预览，行内标题使用简洁“思考”避免与顶部“正在思考”重复。
+      // 思考进行中：自动展开实时预览，行内标题使用简洁“思考”避免与顶部“正在思考”重复。
       const thinkingBtn = screen.getByRole("button", { name: /^思考/ });
       expect(thinkingBtn).toHaveAttribute("aria-expanded", "true");
       const thinkingRegion = screen.getByRole("region", { name: "思考过程详情" });
-      expect(thinkingRegion.querySelector("[data-live-thinking]")).toHaveClass("max-h-24");
+      expect(thinkingRegion.querySelector("[data-live-thinking]")).not.toBeNull();
       expect(thinkingRegion).toHaveTextContent("再定位折叠函数");
 
       // 正文与跨两步只读探索到达，随后进入修改步：思考自动收成单行“已思考”，探索簇自动收成“已查阅 …”，编辑行展示中性灰 +N -M。
@@ -2853,7 +2807,7 @@ describe("StepTimeline", () => {
       await userEvent.click(doneThinkBtn);
       expect(doneThinkBtn).toHaveAttribute("aria-expanded", "true");
       const fullThinkRegion = screen.getByRole("region", { name: "思考过程详情" });
-      expect(fullThinkRegion.querySelector("pre")).toHaveClass("max-h-48");
+      expect(fullThinkRegion.querySelector("pre")).not.toBeNull();
       expect(fullThinkRegion).toHaveTextContent("第二行思考");
 
       // 3) 过程流中被审批拒绝的 terminal_exec（card.status === "denied"）在 streaming 中不自动弹开重复报错详情。

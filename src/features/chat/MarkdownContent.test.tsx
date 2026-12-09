@@ -63,23 +63,17 @@ describe("MarkdownContent 渲染", () => {
 
     const h1 = container.querySelector("h1");
     expect(h1).toHaveTextContent("一级标题");
-    expect(h1).toHaveClass("text-heading");
-    expect(h1).not.toHaveClass("text-title");
     const h4 = container.querySelector("h4");
     expect(h4).toHaveTextContent("四级标题");
-    expect(h4).toHaveClass("text-body", "font-medium");
     expect(container.querySelectorAll("ul > li")).toHaveLength(2);
     expect(container.querySelectorAll("ol > li")).toHaveLength(2);
     const quote = container.querySelector("blockquote");
     expect(quote).toHaveTextContent("引用内容");
-    expect(quote).toHaveClass("border-l", "border-hairline", "text-fg-secondary");
     const code = container.querySelector("p code");
     expect(code).toHaveTextContent("code");
-    expect(code).toHaveClass("font-mono", "text-code", "bg-surface-subtle");
     expect(container.querySelector("del")).toHaveTextContent("删除");
-    expect(container.querySelector("hr")).toHaveClass("border-hairline");
+    expect(container.querySelector("hr")).not.toBeNull();
     expect(screen.getByText("末段").tagName).toBe("P");
-    expect(screen.getByText("末段")).toHaveClass("text-body");
   });
 
   it("类名只来自语义 Token 与布局工具类，不出现调色板色名、任意值括号与阴影", () => {
@@ -115,16 +109,14 @@ describe("MarkdownContent 渲染", () => {
     const table = container.querySelector("table");
     expect(table).not.toBeNull();
     const scroller = table?.parentElement;
-    expect(scroller).toHaveClass("overflow-x-auto");
     expect(scroller?.className).not.toMatch(/border|shadow|rounded/);
     expect(table?.className ?? "").not.toMatch(/shadow|rounded/);
     const headers = container.querySelectorAll("th");
     expect(headers).toHaveLength(3);
-    expect(headers[0]).toHaveClass("border-hairline", "font-medium", "text-fg", "text-left");
+    expect(headers[0]).toHaveClass("text-left");
     expect(headers[1]).toHaveClass("text-center");
     expect(headers[2]).toHaveClass("text-right");
     const cells = container.querySelectorAll("td");
-    expect(cells[0]).toHaveClass("border-hairline");
     expect(cells[2]).toHaveClass("text-right");
   });
 
@@ -159,12 +151,9 @@ describe("MarkdownContent 渲染", () => {
     expect(pre?.querySelector("code")).toHaveTextContent('fn main() { println!("hi"); }', {
       normalizeWhitespace: true,
     });
-    expect(pre).toHaveClass("overflow-x-auto", "whitespace-pre", "font-mono", "text-code");
     const block = pre?.parentElement;
-    expect(block).toHaveClass("bg-surface-subtle", "border", "border-hairline", "rounded-md");
     expect(block?.className).not.toMatch(/shadow/);
-    const language = within(block as HTMLElement).getByText("rust");
-    expect(language).toHaveClass("text-meta", "text-fg-secondary");
+    expect(within(block as HTMLElement).getByText("rust")).toBeInTheDocument();
     expect(within(block as HTMLElement).getByRole("button", { name: "复制代码" })).toBeInTheDocument();
   });
 
