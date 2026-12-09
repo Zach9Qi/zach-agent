@@ -9,7 +9,6 @@ const SWATCHES: { token: string; box: string; sample?: string }[] = [
   { token: "surface-sidebar", box: "bg-surface-sidebar" },
   { token: "surface-subtle", box: "bg-surface-subtle" },
   { token: "surface-raised", box: "bg-surface-raised" },
-  { token: "surface-glass", box: "bg-surface-glass" },
   { token: "fill-hover", box: "bg-fill-hover" },
   { token: "fill-active", box: "bg-fill-active" },
   { token: "fill-selected", box: "bg-fill-selected" },

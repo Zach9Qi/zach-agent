@@ -5,6 +5,7 @@
 import { ESLint } from "eslint";
 import ts from "typescript";
 import { beforeAll, describe, expect, it } from "vitest";
+import STYLES_SOURCE from "../styles.css?raw";
 
 const LAYER_RULE = "boundaries/dependencies";
 const UNKNOWN_FILE_RULE = "boundaries/no-unknown-files";
@@ -285,6 +286,7 @@ const PRODUCTION_SRC_SOURCES = import.meta.glob<string>(
   [
     "/src/**/*.{ts,tsx,mts,cts,js,jsx,mjs,cjs}",
     "!/src/test/**",
+    "!/src/**/tests/**",
     "!/src/**/*.test.*",
     "!/src/**/*.spec.*",
   ],
@@ -676,5 +678,109 @@ describe("T-050 单组件状态核验（组件 useState/useRef ≤ 8）", () => 
     expect(
       findOvercomplexComponents(tsxEntries, T050_MAX_COMPONENT_STATES, T050_MAX_COMPONENT_REFS),
     ).toEqual([]);
+  });
+});
+
+// ---- 死样式守卫（H-045）：src/styles.css 声明的 @utility 须在 src/ 生产源码字符串字面量中至少引用一次 ----
+
+function isProductionSrcPath(path: string): boolean {
+  const norm = path.replaceAll("\\", "/").replace(/^\//, "");
+  if (!norm.startsWith("src/")) return false;
+  if (norm.startsWith("src/test/") || norm.includes("/tests/")) return false;
+  const base = norm.slice(norm.lastIndexOf("/") + 1);
+  return !base.includes(".test.") && !base.includes(".spec.");
+}
+
+function collectStringLiteralsFromTsAst(filePath: string, sourceText: string): string[] {
+  const kind =
+    filePath.endsWith(".tsx") || filePath.endsWith(".jsx") ? ts.ScriptKind.TSX : ts.ScriptKind.TS;
+  const sf = ts.createSourceFile(filePath, sourceText, ts.ScriptTarget.Latest, true, kind);
+  const literals: string[] = [];
+  function visit(node: ts.Node): void {
+    if (
+      ts.isStringLiteral(node) ||
+      ts.isNoSubstitutionTemplateLiteral(node) ||
+      ts.isTemplateHead(node) ||
+      ts.isTemplateMiddle(node) ||
+      ts.isTemplateTail(node)
+    ) {
+      literals.push(node.text);
+    }
+    ts.forEachChild(node, visit);
+  }
+  visit(sf);
+  return literals;
+}
+
+function utilityUsedInTokens(utilityName: string, tokens: readonly string[]): boolean {
+  const functional = utilityName.endsWith("-*");
+  const prefix = functional ? utilityName.slice(0, -1) : utilityName;
+  for (const raw of tokens) {
+    // 剥离 Tailwind 变体（如 hover:composer-fade、md:focus-visible:!composer-fade）与感叹号重要标记。
+    const segs = raw.replace(/^!|!$/g, "").split(":");
+    const base = (segs[segs.length - 1] ?? "").replace(/^[!-]/, "");
+    if (functional) {
+      if (base.startsWith(prefix) && base.length > prefix.length) return true;
+    } else if (base === utilityName) {
+      return true;
+    }
+  }
+  return false;
+}
+
+function findUnusedCssUtilities(cssSrc: string, files: ReadonlyMap<string, string>): string[] {
+  const strippedCss = cssSrc.replace(/\/\*[\s\S]*?\*\//g, "");
+  const utilities = [
+    ...new Set([...strippedCss.matchAll(/@utility\s+([A-Za-z0-9_-]+(?:-\*)?)\s*\{/g)].map((m) => m[1] ?? "")),
+  ].filter(Boolean);
+  if (utilities.length === 0) return [];
+
+  const allTokens: string[] = [];
+  for (const [file, content] of files) {
+    if (!isProductionSrcPath(file)) continue;
+    for (const lit of collectStringLiteralsFromTsAst(file, content)) {
+      for (const tok of lit.split(/\s+/)) {
+        if (tok) allTokens.push(tok);
+      }
+    }
+  }
+  return utilities.filter((name) => !utilityUsedInTokens(name, allTokens)).sort();
+}
+
+describe("src/styles.css 零死 @utility 守卫", () => {
+  it("负向与边界样例：免疫正则字面量、模板插值注释、JSX 撇号、变量名碰撞、测试目录，并支持功能性 @utility", () => {
+    const css = [
+      "@utility used-util { color: red; }",
+      "@utility dead-util { color: blue; }",
+      "@utility card { display: block; }",
+      "@utility tab-* { tab-size: 4; }",
+      "@utility unused-fn-* { opacity: 1; }",
+      "/* @utility commented-out { color: green; } */",
+    ].join("\n");
+
+    const files = new Map<string, string>([
+      [
+        "src/lib/ui/select.tsx",
+        [
+          'export const clean = (s: string) => s.replace(/["\\\\]/g, "\\\\$&");',
+          "// dead-util 紧跟含双引号的正则后仍应被剥离",
+          'export const r2 = /[/*]/;',
+          'export const C = ({ card }: { card: boolean }) => {',
+          '  const cls = `${card ? "hover:used-util tab-4" : /* dead-util */ ""} ${card ? "a`b" : ""}`;',
+          "  // dead-util 紧跟含反引号字符串的模板后仍应被剥离",
+          "  return <p className={cls}>User's guide{/* dead-util */}</p>;",
+          "};",
+        ].join("\n"),
+      ],
+      // 测试目录与测试文件中的引用不计入生产使用
+      ["src/app/tests/fixture.ts", 'export const f = "dead-util card unused-fn-1";\n'],
+      ["src/app/App.test.tsx", 'export const t = "dead-util card";\n'],
+    ]);
+
+    expect(findUnusedCssUtilities(css, files)).toEqual(["card", "dead-util", "unused-fn-*"]);
+  });
+
+  it("真仓断言：src/styles.css 声明的全部 @utility 均在 src/ 生产源码中使用", () => {
+    expect(findUnusedCssUtilities(STYLES_SOURCE, readProductionSrcFiles())).toEqual([]);
   });
 });

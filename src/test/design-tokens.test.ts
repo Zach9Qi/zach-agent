@@ -5,6 +5,7 @@
 // ?raw 由 Vite 返回源文件原文，不经 Tailwind 编译；src 的 tsconfig 不含 node 类型，所以不用 node:fs。
 import ANTI_PATTERNS_DOC from "../../docs/design/anti-patterns.md?raw";
 import DESIGN_README_DOC from "../../docs/design/README.md?raw";
+import SCALES_SOURCE from "../features/design-specimen/Scales.tsx?raw";
 import STYLES_SOURCE from "../styles.css?raw";
 import { describe, expect, it } from "vitest";
 
@@ -477,5 +478,40 @@ describe("设计文档与 styles.css 阴影档位一致性", () => {
     for (const match of matches) {
       expect(Number(match[1]), `README.md 阴影档位数字过期：${match[0]}`).toBe(shadowClasses.length);
     }
+  });
+});
+
+function missingSwatchTokens(scalesSrc: string, cssSrc: string): string[] {
+  const { theme } = parseBlocks(cssSrc);
+  const declaredColors = new Set(
+    [...theme.matchAll(/--color-([a-z][a-z0-9-]*)\s*:/g)].map((m) => m[1] ?? ""),
+  );
+  const blockMatch = /const\s+SWATCHES\b[\s\S]*?=\s*\[([\s\S]*?)\];/.exec(scalesSrc);
+  if (!blockMatch?.[1]) throw new Error("Scales.tsx 中未找到 SWATCHES 定义");
+  const missing: string[] = [];
+  for (const boxMatch of blockMatch[1].matchAll(/\bbox\s*:\s*"([^"]+)"/g)) {
+    for (const token of (boxMatch[1] ?? "").split(/\s+/)) {
+      const m = /^(?:bg|text|border)-([a-z][a-z0-9-]*)$/.exec(token);
+      const name = m?.[1];
+      if (!name || /^\d+$/.test(name)) continue;
+      if (!declaredColors.has(name)) {
+        missing.push(token);
+      }
+    }
+  }
+  return missing;
+}
+
+describe("Scales.tsx 色卡与 styles.css @theme 同步", () => {
+  it("Scales.tsx SWATCHES 中所有语义色类均已在 styles.css @theme 声明", () => {
+    expect(missingSwatchTokens(SCALES_SOURCE, CSS)).toEqual([]);
+  });
+
+  it("负向样例：SWATCHES 残留已删除语义色（如 bg-surface-glass）会被拦截", () => {
+    const stale = SCALES_SOURCE.replace(
+      '{ token: "surface-raised", box: "bg-surface-raised" },',
+      '{ token: "surface-raised", box: "bg-surface-raised" },\n  { token: "surface-glass", box: "bg-surface-glass" },',
+    );
+    expect(missingSwatchTokens(stale, CSS)).toEqual(["bg-surface-glass"]);
   });
 });
