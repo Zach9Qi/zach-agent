@@ -58,7 +58,6 @@ export interface RewindAvailabilityInput {
   isDesktop: boolean;
   isStreaming: boolean;
   sessionLoading?: boolean;
-  rewindBusy?: boolean;
 }
 
 /** 返回不可回退时的简短提示；返回 `null` 表示允许发起回退。 */
@@ -69,7 +68,6 @@ export function getRewindDisabledReason(
   if (!options.isDesktop) return "桌面应用中可回退";
   if (options.isStreaming) return "生成中无法回退";
   if (options.sessionLoading) return "会话加载中";
-  if (options.rewindBusy) return "正在准备回退";
   if (!isCommittedUserMessage(message)) return "消息尚未落盘";
   return null;
 }

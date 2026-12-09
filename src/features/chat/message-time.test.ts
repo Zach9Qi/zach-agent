@@ -63,13 +63,6 @@ describe("message-time 工具", () => {
       }),
     ).toBe("会话加载中");
     expect(
-      getRewindDisabledReason(committed, {
-        isDesktop: true,
-        isStreaming: false,
-        rewindBusy: true,
-      }),
-    ).toBe("正在准备回退");
-    expect(
       getRewindDisabledReason(optimistic, { isDesktop: true, isStreaming: false }),
     ).toBe("消息尚未落盘");
     expect(

@@ -239,7 +239,6 @@ export function ChatWorkspace({
         isDesktop,
         isStreaming,
         sessionLoading,
-        rewindBusy,
       });
       return (
         <div key={message.id} data-message-role="user" className="group flex flex-col items-end">
@@ -249,6 +248,7 @@ export function ChatWorkspace({
           <UserMessageFooter
             message={message}
             rewindDisabledReason={rewindDisabledReason}
+            rewindBusy={rewindBusy}
             onRewind={onRequestRewind}
           />
         </div>

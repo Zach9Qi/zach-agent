@@ -2161,7 +2161,8 @@ describe("ChatWorkspace 键盘交互、流式状态与安全渲染", () => {
     );
     expect(screen.getByRole("button", { name: "回退到此消息" })).toBeDisabled();
 
-    // 回退准备中/繁忙态禁用。
+    // 回退准备中/繁忙态标记 aria-busy 并拦截重入点击（不置 DOM disabled 以避免弹窗前失焦）。
+    onRequestRewind.mockClear();
     rerender(
       <ChatWorkspace
         isDesktop={true}
@@ -2180,6 +2181,9 @@ describe("ChatWorkspace 键盘交互、流式状态与安全渲染", () => {
         onRequestRewind={onRequestRewind}
       />,
     );
-    expect(screen.getByRole("button", { name: "回退到此消息" })).toBeDisabled();
+    const busyRewindBtn = screen.getByRole("button", { name: "回退到此消息" });
+    expect(busyRewindBtn).toHaveAttribute("aria-busy", "true");
+    await user.click(busyRewindBtn);
+    expect(onRequestRewind).not.toHaveBeenCalled();
   });
 });

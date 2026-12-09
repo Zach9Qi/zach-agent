@@ -789,8 +789,14 @@ describe("App 桌面工作台：窗口外观、冷启动与会话管理", () => 
     expect(screen.queryByRole("dialog")).toBeNull();
     expect(within(main).getByText("第二轮提问")).toBeVisible();
 
-    // 3. 再次点击回退打开弹窗：默认焦点在「取消」，点击取消回焦原按钮且不调用 rewind_session。
+    // 3. 异步延迟返回 preview_rewind 后打开弹窗：默认焦点在「取消」，点击取消仍准确回焦原按钮且不调用 rewind_session。
+    harness.deferNextPreviewRewind = true;
     await user.click(secondTurnRewindBtn);
+    expect(secondTurnRewindBtn).toHaveFocus();
+    await act(async () => {
+      harness.resolveDeferredPreviewRewind?.();
+      await Promise.resolve();
+    });
     const dialog1 = await screen.findByRole("dialog", { name: "回退到此消息" });
     expect(within(dialog1).getByRole("button", { name: "取消" })).toHaveFocus();
     expect(within(dialog1).getByText("src/index.ts")).toBeVisible();

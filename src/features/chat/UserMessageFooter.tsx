@@ -11,6 +11,7 @@ const COPY_FEEDBACK_MS = 1500;
 export interface UserMessageFooterProps {
   message: ChatMessage;
   rewindDisabledReason: string | null;
+  rewindBusy?: boolean;
   onRewind: (message: ChatMessage) => void;
 }
 
@@ -22,6 +23,7 @@ export interface UserMessageFooterProps {
 export function UserMessageFooter({
   message,
   rewindDisabledReason,
+  rewindBusy = false,
   onRewind,
 }: UserMessageFooterProps) {
   const [copied, setCopied] = useState(false);
@@ -74,9 +76,13 @@ export function UserMessageFooter({
           variant="plain"
           size="icon-sm"
           aria-label="回退到此消息"
-          title={rewindDisabledReason ?? "回退到此消息"}
+          aria-busy={rewindBusy || undefined}
+          title={rewindDisabledReason ?? (rewindBusy ? "正在准备回退" : "回退到此消息")}
           disabled={rewindDisabled}
-          onClick={() => onRewind(message)}
+          onClick={() => {
+            if (rewindBusy) return;
+            onRewind(message);
+          }}
         >
           <RotateCcw size={14} strokeWidth={1.6} aria-hidden />
         </Button>
