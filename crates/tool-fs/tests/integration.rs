@@ -2,3 +2,4 @@
 
 mod fs_sandbox;
 mod runtime_integration;
+mod snapshot_restore;

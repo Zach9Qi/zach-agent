@@ -353,6 +353,13 @@ pub enum AgentEvent {
     RunStarted {
         session_id: String,
     },
+    /// 本轮用户消息落盘成功后的权威锚点（位于 `RunStarted` 之后、`StepStarted` 之前；ADR-0023 第 1 节）。
+    UserMessagePersisted {
+        session_id: String,
+        message_id: String,
+        turn_seq: u64,
+        created_at_ms: i64,
+    },
     StepStarted {
         session_id: String,
         step_index: u32,
@@ -433,6 +440,9 @@ pub enum AgentEvent {
         session_id: String,
         outcome: RunOutcome,
         usage: TokenUsage,
+        /// 本轮终态权威毫秒时间戳，优先取末次已落盘轨迹时间，与历史投影同源（ADR-0023 第 1 节）。
+        #[serde(default)]
+        finished_at_ms: i64,
     },
 }
 
@@ -544,5 +554,50 @@ pub struct TraceEntry {
     pub usage: TokenUsage,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub tool_calls: Vec<TraceToolRecord>,
+    pub created_at_ms: i64,
+}
+
+/// 内置文件工具变更前的文件原状快照（ADR-0023 第 2 节）。
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(tag = "kind", content = "value", rename_all = "snake_case")]
+pub enum FileSnapshotPreState {
+    /// 写入前文件不存在（回退时删除新建文件）。
+    Absent,
+    /// 写入前文件原始二进制字节（无损保真，支持非 UTF-8 与任意换行符）。
+    Bytes(Vec<u8>),
+    /// 覆写前目标文件超过快照上限（2 MiB），仅登记告警标记、回退时跳过不改盘。
+    Oversized { byte_len: u64 },
+}
+
+/// 单次内置文件工具写盘成功后上报的变更前快照载荷（ADR-0023 第 2 节）。
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct CapturedFileChange {
+    pub workspace_root: String,
+    pub canonical_path: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub relative_path: Option<String>,
+    pub inside_workspace: bool,
+    pub path_key: String,
+    pub pre_state: FileSnapshotPreState,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub created_parents: Vec<String>,
+}
+
+/// 持久化于存储层的单条文件变更前快照记录（同会话同轮同 `path_key` 唯一，ADR-0023 第 2 节）。
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct FileSnapshotRecord {
+    pub id: String,
+    pub session_id: String,
+    pub turn_seq: u64,
+    pub run_id: String,
+    pub workspace_root: String,
+    pub canonical_path: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub relative_path: Option<String>,
+    pub inside_workspace: bool,
+    pub path_key: String,
+    pub pre_state: FileSnapshotPreState,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub created_parents: Vec<String>,
     pub created_at_ms: i64,
 }

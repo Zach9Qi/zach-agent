@@ -13,8 +13,8 @@ use serde_json::json;
 use workspace_sandbox::SandboxError;
 
 use crate::sandbox::{
-    FsSandbox, FsSandboxConfig, err_text, is_symlink_or_reparse_link, ok_text, parse_object,
-    required_string, run_blocking_cancellable,
+    FsSandbox, FsSandboxConfig, capture_file_pre_state, err_text, is_symlink_or_reparse_link,
+    ok_text, parse_object, required_string, run_blocking_cancellable,
 };
 use crate::{MAX_WRITE_BYTES, TOOL_FILE_WRITE};
 
@@ -156,9 +156,10 @@ fn execute_write_sync(
         }
     }
 
-    if let Err(reason) = sandbox.create_missing_parents_safely(&target) {
-        return Ok(err_text(reason));
-    }
+    let created_parents = match sandbox.create_missing_parents_safely(&target) {
+        Ok(parents) => parents,
+        Err(reason) => return Ok(err_text(reason)),
+    };
 
     if cancel.is_cancelled() {
         return Err(CoreError::Cancelled);
@@ -168,6 +169,16 @@ fn execute_write_sync(
     let final_path = match sandbox.verify_before_write(&target) {
         Ok(p) => p,
         Err(reason) => return Ok(err_text(reason)),
+    };
+
+    // 仅在装配快照记录器时于截断写盘前捕获原状（上限 2 MiB，超限记 Oversized）
+    let pre_state = if sandbox.has_snapshot_recorder() {
+        match capture_file_pre_state(&final_path, MAX_WRITE_BYTES, cancel)? {
+            Ok(state) => Some(state),
+            Err(reason) => return Ok(err_text(reason)),
+        }
+    } else {
+        None
     };
 
     let mut file = match OpenOptions::new()
@@ -193,6 +204,11 @@ fn execute_write_sync(
             "写入文件 `{}` 失败: {err}",
             target.path.display()
         )));
+    }
+    drop(file);
+
+    if let Some(state) = pre_state {
+        sandbox.record_snapshot(&target, state, created_parents)?;
     }
 
     Ok(ok_text(format!(

@@ -5,8 +5,10 @@
 //! 统一装配入口 [`builtin_fs_tools`]。
 
 mod edit;
+mod helpers;
 mod list;
 mod read;
+mod restore;
 mod sandbox;
 mod write;
 
@@ -18,7 +20,12 @@ pub use workspace_sandbox::SandboxError;
 pub use crate::edit::FileEditTool;
 pub use crate::list::FileListTool;
 pub use crate::read::FileReadTool;
-pub use crate::sandbox::{FsSandboxConfig, OutsidePolicy};
+pub use crate::restore::{
+    RestoreConfig, RestoreExecutionSummary, RestoreFilePlan, execute_restore, preflight_restore,
+};
+pub use crate::sandbox::{
+    FsSandboxConfig, OutsidePolicy, snapshot_path_key, workspace_roots_equivalent,
+};
 pub use crate::write::FileWriteTool;
 
 use crate::sandbox::FsSandbox;

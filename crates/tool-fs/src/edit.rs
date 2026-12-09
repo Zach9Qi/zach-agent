@@ -7,8 +7,8 @@ use std::path::Path;
 use std::sync::Arc;
 
 use agent_core::{
-    BoxFuture, CancelToken, CoreError, PathArgAccess, PathArgSpec, SessionAlwaysScope, Tool,
-    ToolCallContext, ToolDefinition, ToolOutput, ToolPolicyMetadata,
+    BoxFuture, CancelToken, CoreError, FileSnapshotPreState, PathArgAccess, PathArgSpec,
+    SessionAlwaysScope, Tool, ToolCallContext, ToolDefinition, ToolOutput, ToolPolicyMetadata,
 };
 use serde_json::json;
 use workspace_sandbox::SandboxError;
@@ -267,6 +267,15 @@ fn execute_edit_sync(
             "写回文件 `{}` 失败: {err}",
             target.path.display()
         )));
+    }
+    drop(out_file);
+
+    if sandbox.has_snapshot_recorder() {
+        sandbox.record_snapshot(
+            &target,
+            FileSnapshotPreState::Bytes(original.into_bytes()),
+            Vec::new(),
+        )?;
     }
 
     Ok(ok_text(format!(

@@ -20,20 +20,21 @@ pub use approval::ApprovalBroker;
 pub use cancel::{CancelFuture, CancelSource, CancelToken};
 pub use error::CoreError;
 pub use ir::{
-    AgentEvent, ApprovalDecision, ApprovalRequest, ContentBlock, ImageSource, Message,
-    ModelRequest, ModelResponse, ModelStreamEvent, PartialUsage, ProtocolKind, ReasoningConfig,
-    ReasoningEffort, ReasoningOpaque, RiskLevel, Role, RunOutcome, RunResult, SessionRecord,
-    StopReason, StoredMessage, StreamBlockDelta, StreamBlockKind, TokenUsage, ToolDefinition,
-    ToolOutput, ToolOutputChannel, ToolOutputDelta, ToolResultContent, TraceEntry, TraceStepStatus,
+    AgentEvent, ApprovalDecision, ApprovalRequest, CapturedFileChange, ContentBlock,
+    FileSnapshotPreState, FileSnapshotRecord, ImageSource, Message, ModelRequest, ModelResponse,
+    ModelStreamEvent, PartialUsage, ProtocolKind, ReasoningConfig, ReasoningEffort,
+    ReasoningOpaque, RiskLevel, Role, RunOutcome, RunResult, SessionRecord, StopReason,
+    StoredMessage, StreamBlockDelta, StreamBlockKind, TokenUsage, ToolDefinition, ToolOutput,
+    ToolOutputChannel, ToolOutputDelta, ToolResultContent, TraceEntry, TraceStepStatus,
     TraceToolRecord, TraceToolStatus, UNIVERSAL_REASONING_EFFORTS,
 };
 pub use runtime::{AgentRuntime, NoopStorage, PassThroughContext, TurnRequest};
 pub use secret::SecretString;
 pub use spi::{
     ApprovalHandler, BoxFuture, BoxStream, CommandArgSpec, Context, ContextInput, CredentialStore,
-    Hook, ModelProvider, ModelStream, PathArgAccess, PathArgSpec, PreparedContext,
-    SessionAlwaysScope, Storage, Tool, ToolCallContext, ToolHookDecision, ToolPolicyMetadata,
-    ToolProgress,
+    FileSnapshotRecorder, Hook, ModelProvider, ModelStream, PathArgAccess, PathArgSpec,
+    PreparedContext, SessionAlwaysScope, Storage, Tool, ToolCallContext, ToolHookDecision,
+    ToolPolicyMetadata, ToolProgress,
 };
 
 /// 内核自身的元信息，桌面壳和未来的 CLI 用它向用户展示内核版本。

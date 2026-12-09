@@ -1,22 +1,23 @@
 //! 文件沙箱执行期纵深防御、路径边界复核、TOCTOU 二次核对与公共参数/异步取消辅助。
 
+use std::fmt;
 use std::fs;
 use std::io::ErrorKind;
-#[cfg(windows)]
-use std::os::windows::fs::MetadataExt;
 use std::path::{Path, PathBuf};
+use std::sync::Arc;
 
-use agent_core::{CancelToken, CoreError, ToolOutput, ToolResultContent};
-use serde_json::{Map, Value};
+use agent_core::{CapturedFileChange, CoreError, FileSnapshotPreState, FileSnapshotRecorder};
 pub(crate) use workspace_sandbox::strip_display_path;
-#[cfg(windows)]
-use workspace_sandbox::strip_windows_verbatim_drive_prefix;
 use workspace_sandbox::{
     PathCheckOutcome, PathViolation, SandboxError, WorkspacePathValidator, find_denied_path_pattern,
 };
 
-#[cfg(windows)]
-const FILE_ATTRIBUTE_REPARSE_POINT: u32 = 0x0000_0400;
+pub(crate) use crate::helpers::{
+    capture_file_pre_state, err_text, is_symlink_or_reparse_link, ok_text, optional_bool,
+    optional_positive_usize, parse_object, paths_equivalent, required_string,
+    run_blocking_cancellable,
+};
+pub use crate::helpers::{snapshot_path_key, workspace_roots_equivalent};
 
 /// 路径越出工作区边界时的工具层处理策略。
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
@@ -31,13 +32,44 @@ pub enum OutsidePolicy {
 }
 
 /// 文件沙箱工具集统一配置。
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Clone)]
 pub struct FsSandboxConfig {
     pub workspace_root: PathBuf,
     pub extra_allowed_roots: Vec<PathBuf>,
     pub denied_path_patterns: Vec<String>,
     pub outside_workspace: OutsidePolicy,
+    /// 可选文件变更前快照记录器（`file_write` / `file_edit` 写盘成功后同步上报；ADR-0023 第 2 节）。
+    pub snapshot_recorder: Option<Arc<dyn FileSnapshotRecorder>>,
 }
+
+impl fmt::Debug for FsSandboxConfig {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("FsSandboxConfig")
+            .field("workspace_root", &self.workspace_root)
+            .field("extra_allowed_roots", &self.extra_allowed_roots)
+            .field("denied_path_patterns", &self.denied_path_patterns)
+            .field("outside_workspace", &self.outside_workspace)
+            .field("has_snapshot_recorder", &self.snapshot_recorder.is_some())
+            .finish()
+    }
+}
+
+impl PartialEq for FsSandboxConfig {
+    fn eq(&self, other: &Self) -> bool {
+        let recorders_eq = match (&self.snapshot_recorder, &other.snapshot_recorder) {
+            (None, None) => true,
+            (Some(a), Some(b)) => Arc::ptr_eq(a, b),
+            _ => false,
+        };
+        self.workspace_root == other.workspace_root
+            && self.extra_allowed_roots == other.extra_allowed_roots
+            && self.denied_path_patterns == other.denied_path_patterns
+            && self.outside_workspace == other.outside_workspace
+            && recorders_eq
+    }
+}
+
+impl Eq for FsSandboxConfig {}
 
 impl FsSandboxConfig {
     /// 以指定工作区根目录创建默认安全配置（`outside_workspace = OutsidePolicy::Deny`）。
@@ -48,6 +80,7 @@ impl FsSandboxConfig {
             extra_allowed_roots: Vec::new(),
             denied_path_patterns: Vec::new(),
             outside_workspace: OutsidePolicy::Deny,
+            snapshot_recorder: None,
         }
     }
 
@@ -89,6 +122,13 @@ impl FsSandboxConfig {
         self.outside_workspace = policy;
         self
     }
+
+    /// 注入文件变更前快照记录器（仅 `file_write` / `file_edit` 写盘成功后同步触发）。
+    #[must_use]
+    pub fn with_snapshot_recorder(mut self, recorder: Arc<dyn FileSnapshotRecorder>) -> Self {
+        self.snapshot_recorder = Some(recorder);
+        self
+    }
 }
 
 /// 经 `FsSandbox::resolve_path` 验证通过后的目标路径快照。
@@ -103,11 +143,24 @@ pub(crate) struct ResolvedTarget {
 }
 
 /// 内部共享文件沙箱上下文，封装已规范化的 `WorkspacePathValidator` 与策略配置。
-#[derive(Debug, Clone)]
+#[derive(Clone)]
 pub(crate) struct FsSandbox {
     validator: WorkspacePathValidator,
+    workspace_root_display: String,
     denied_path_patterns: Vec<String>,
     outside_workspace: OutsidePolicy,
+    snapshot_recorder: Option<Arc<dyn FileSnapshotRecorder>>,
+}
+
+impl fmt::Debug for FsSandbox {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("FsSandbox")
+            .field("workspace_root", &self.workspace_root_display)
+            .field("denied_path_patterns", &self.denied_path_patterns)
+            .field("outside_workspace", &self.outside_workspace)
+            .field("has_snapshot_recorder", &self.snapshot_recorder.is_some())
+            .finish()
+    }
 }
 
 impl FsSandbox {
@@ -115,11 +168,47 @@ impl FsSandbox {
     pub(crate) fn new(config: FsSandboxConfig) -> Result<Self, SandboxError> {
         let validator =
             WorkspacePathValidator::new(&config.workspace_root, config.extra_allowed_roots)?;
+        let workspace_root_display = strip_display_path(validator.workspace_root())
+            .to_string_lossy()
+            .into_owned();
         Ok(Self {
             validator,
+            workspace_root_display,
             denied_path_patterns: config.denied_path_patterns,
             outside_workspace: config.outside_workspace,
+            snapshot_recorder: config.snapshot_recorder,
         })
+    }
+
+    pub(crate) fn has_snapshot_recorder(&self) -> bool {
+        self.snapshot_recorder.is_some()
+    }
+
+    pub(crate) fn record_snapshot(
+        &self,
+        target: &ResolvedTarget,
+        pre_state: FileSnapshotPreState,
+        created_parents: Vec<String>,
+    ) -> Result<(), CoreError> {
+        let Some(ref recorder) = self.snapshot_recorder else {
+            return Ok(());
+        };
+        let display_path = strip_display_path(&target.path);
+        let canonical_path = display_path.to_string_lossy().into_owned();
+        let path_key = snapshot_path_key(&display_path);
+        recorder.record_file_change(CapturedFileChange {
+            workspace_root: self.workspace_root_display.clone(),
+            canonical_path,
+            relative_path: target.relative_path.clone(),
+            inside_workspace: target.inside_workspace,
+            path_key,
+            pre_state,
+            created_parents,
+        })
+    }
+
+    pub(crate) fn validator(&self) -> &WorkspacePathValidator {
+        &self.validator
     }
 
     /// 按 ADR-0012 第 1 节纵深防御契约校验并解析单个原始路径字符串。
@@ -321,16 +410,17 @@ impl FsSandbox {
         Ok(final_path)
     }
 
-    /// 按逐级核验方式创建缺失父目录，防止 `create_dir_all` 在 TOCTOU 窗口穿透已被替换的软链接祖先。
+    /// 按逐级核验方式创建缺失父目录，防止 `create_dir_all` 在 TOCTOU 窗口穿透已被替换的软链接祖先；
+    /// 返回本次实际新建的父目录规范路径列表（由浅到深，并发已存在的目录不计入）。
     pub(crate) fn create_missing_parents_safely(
         &self,
         target: &ResolvedTarget,
-    ) -> Result<(), String> {
+    ) -> Result<Vec<String>, String> {
         let Some(parent) = target.path.parent() else {
             return Err(format!("目标路径缺少合法父目录: {}", target.path.display()));
         };
         if parent.as_os_str().is_empty() {
-            return Ok(());
+            return Ok(Vec::new());
         }
 
         let mut missing_rev: Vec<std::ffi::OsString> = Vec::new();
@@ -388,10 +478,13 @@ impl FsSandbox {
             }
         }
 
+        let mut created_parents = Vec::with_capacity(missing_rev.len());
         for seg in missing_rev.into_iter().rev() {
             probe.push(&seg);
             match fs::create_dir(&probe) {
-                Ok(()) => {}
+                Ok(()) => {
+                    created_parents.push(strip_display_path(&probe).to_string_lossy().into_owned());
+                }
                 Err(err) if err.kind() == ErrorKind::AlreadyExists => {
                     let meta = fs::symlink_metadata(&probe).map_err(|e| {
                         format!("核验并发创建的目录 `{}` 失败: {e}", probe.display())
@@ -412,7 +505,7 @@ impl FsSandbox {
             }
         }
 
-        Ok(())
+        Ok(created_parents)
     }
 
     fn reverify_canonical_against_target(
@@ -473,217 +566,5 @@ impl FsSandbox {
             }
             Ok(())
         }
-    }
-}
-
-/// 判断给定路径条目是否为符号链接或 Windows Directory Junction（重解析点重定向）。
-///
-/// Rust 1.97 在 Windows 上对 `mklink /J` 目录联接（`IO_REPARSE_TAG_MOUNT_POINT`）
-/// 已使 `symlink_metadata().file_type().is_symlink()` 返回 `true`、`is_dir()` 返回 `false`；
-/// 此处仍额外对带 `FILE_ATTRIBUTE_REPARSE_POINT`（`0x0400`）的条目用 `fs::read_link`
-/// 与规范路径偏移检查做纵深兜底，覆盖非符号链接类重解析点重定向，同时避免误伤普通云盘占位目录。
-pub(crate) fn is_symlink_or_reparse_link(path: &Path, meta: &fs::Metadata) -> bool {
-    if meta.file_type().is_symlink() {
-        return true;
-    }
-
-    #[cfg(windows)]
-    {
-        if (meta.file_attributes() & FILE_ATTRIBUTE_REPARSE_POINT) != 0 {
-            if fs::read_link(path).is_ok() {
-                return true;
-            }
-            if meta.file_type().is_dir() {
-                let Ok(canon) = fs::canonicalize(path) else {
-                    return true;
-                };
-                if let (Some(parent), Some(name)) = (path.parent(), path.file_name()) {
-                    if let Ok(canon_parent) = fs::canonicalize(parent) {
-                        if !paths_equivalent(&canon, &canon_parent.join(name)) {
-                            return true;
-                        }
-                    } else {
-                        return true;
-                    }
-                }
-            }
-        }
-    }
-
-    let _ = path;
-    false
-}
-
-/// 比较两个路径在当前平台上是否指向同一逻辑位置（剥离 Windows `\\?\` 并按盘符/分量 ASCII 大小写不敏感比较）。
-pub(crate) fn paths_equivalent(a: &Path, b: &Path) -> bool {
-    #[cfg(windows)]
-    {
-        let a_raw = a.to_string_lossy();
-        let b_raw = b.to_string_lossy();
-        let a_clean = strip_windows_verbatim_drive_prefix(&a_raw).replace('/', "\\");
-        let b_clean = strip_windows_verbatim_drive_prefix(&b_raw).replace('/', "\\");
-        a_clean.eq_ignore_ascii_case(&b_clean)
-    }
-    #[cfg(not(windows))]
-    {
-        a == b
-    }
-}
-
-/// 构造成功的纯文本 `ToolOutput`。
-pub(crate) fn ok_text(text: String) -> ToolOutput {
-    ToolOutput {
-        content: vec![ToolResultContent::Text(text)],
-        is_error: false,
-    }
-}
-
-/// 构造可恢复业务错误 `ToolOutput { is_error: true }`。
-pub(crate) fn err_text(message: impl Into<String>) -> ToolOutput {
-    ToolOutput {
-        content: vec![ToolResultContent::Text(message.into())],
-        is_error: true,
-    }
-}
-
-/// 校验工具入参顶层为 JSON 对象。
-pub(crate) fn parse_object(args: &Value) -> Result<&Map<String, Value>, String> {
-    args.as_object()
-        .ok_or_else(|| "工具入参必须是 JSON 对象".to_owned())
-}
-
-/// 提取必填字符串参数。
-pub(crate) fn required_string<'a>(
-    obj: &'a Map<String, Value>,
-    key: &str,
-) -> Result<&'a str, String> {
-    let Some(val) = obj.get(key) else {
-        return Err(format!("缺少必需参数 `{key}`"));
-    };
-    val.as_str()
-        .ok_or_else(|| format!("参数 `{key}` 必须为字符串"))
-}
-
-/// 提取可选正整数参数（`>= 1`，缺省或 `null` 时取 `default`）。
-pub(crate) fn optional_positive_usize(
-    obj: &Map<String, Value>,
-    key: &str,
-    default: usize,
-) -> Result<usize, String> {
-    let Some(val) = obj.get(key) else {
-        return Ok(default);
-    };
-    if val.is_null() {
-        return Ok(default);
-    }
-    let Some(n) = val.as_u64() else {
-        return Err(format!("参数 `{key}` 必须为大于等于 1 的整数"));
-    };
-    if n < 1 {
-        return Err(format!("参数 `{key}` 必须大于等于 1，实际为 {n}"));
-    }
-    Ok(usize::try_from(n).unwrap_or(usize::MAX))
-}
-
-/// 提取可选布尔参数（缺省或 `null` 时取 `default`）。
-pub(crate) fn optional_bool(
-    obj: &Map<String, Value>,
-    key: &str,
-    default: bool,
-) -> Result<bool, String> {
-    let Some(val) = obj.get(key) else {
-        return Ok(default);
-    };
-    if val.is_null() {
-        return Ok(default);
-    }
-    val.as_bool()
-        .ok_or_else(|| format!("参数 `{key}` 必须为布尔值"))
-}
-
-/// 在存在 Tokio 运行时时卸载阻塞文件 I/O 至 `spawn_blocking` 并与 `CancelToken` 竞态；
-/// 若调用方处于无 Tokio 运行时的同步/自定义执行器环境中则直接协作执行，避免 panic。
-pub(crate) async fn run_blocking_cancellable<F>(
-    cancel: CancelToken,
-    work: F,
-) -> Result<ToolOutput, CoreError>
-where
-    F: FnOnce(CancelToken) -> Result<ToolOutput, CoreError> + Send + 'static,
-{
-    if cancel.is_cancelled() {
-        return Err(CoreError::Cancelled);
-    }
-
-    match tokio::runtime::Handle::try_current() {
-        Ok(handle) => {
-            let worker_cancel = cancel.clone();
-            let mut join = handle.spawn_blocking(move || work(worker_cancel));
-            tokio::select! {
-                biased;
-                () = cancel.cancelled() => Err(CoreError::Cancelled),
-                res = &mut join => match res {
-                    Ok(result) => result,
-                    Err(join_err) => Err(CoreError::Internal {
-                        message: format!("文件沙箱后台任务异常中止: {join_err}"),
-                    }),
-                },
-            }
-        }
-        Err(_) => work(cancel),
-    }
-}
-
-#[cfg(test)]
-mod tests {
-    use std::sync::Arc;
-    use std::sync::atomic::{AtomicBool, Ordering};
-    use std::time::Duration;
-
-    use agent_core::{CancelSource, CoreError};
-    use tokio::sync::Notify;
-
-    use super::{ok_text, run_blocking_cancellable};
-
-    #[tokio::test]
-    async fn run_blocking_cancellable_aborts_in_flight_worker_immediately_on_cancel() {
-        let cancel_source = CancelSource::new();
-        let started = Arc::new(Notify::new());
-        let worker_saw_cancel = Arc::new(AtomicBool::new(false));
-
-        let started_worker = Arc::clone(&started);
-        let saw_worker = Arc::clone(&worker_saw_cancel);
-        let token = cancel_source.token();
-
-        let task = tokio::spawn(async move {
-            run_blocking_cancellable(token, move |cancel| {
-                started_worker.notify_one();
-                for _ in 0..500 {
-                    if cancel.is_cancelled() {
-                        saw_worker.store(true, Ordering::SeqCst);
-                        return Err(CoreError::Cancelled);
-                    }
-                    std::thread::sleep(Duration::from_millis(2));
-                }
-                Ok(ok_text("finished".to_owned()))
-            })
-            .await
-        });
-
-        started.notified().await;
-        cancel_source.cancel();
-
-        let outcome = task.await.expect("任务不应 panic");
-        assert_eq!(outcome, Err(CoreError::Cancelled));
-
-        for _ in 0..100 {
-            if worker_saw_cancel.load(Ordering::SeqCst) {
-                break;
-            }
-            tokio::time::sleep(Duration::from_millis(2)).await;
-        }
-        assert!(
-            worker_saw_cancel.load(Ordering::SeqCst),
-            "后台阻塞线程也必须感知到 CancelToken 并协作退出"
-        );
     }
 }

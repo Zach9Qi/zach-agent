@@ -116,17 +116,25 @@ impl AgentRuntime {
                     break;
                 }
                 SingleToolOutcome::Failed(err) => {
-                    self.persist_partial_on_error(
-                        &state.session_id,
-                        &mut state.next_seq,
-                        &assistant_message,
-                        tool_uses,
-                        &mut tool_result_blocks,
-                        &err,
-                    )
-                    .await;
-                    self.record_aborted_step(&state.scope, step, Some(&err))
-                        .await;
+                    if let Some(ts) = self
+                        .persist_partial_on_error(
+                            &state.session_id,
+                            &mut state.next_seq,
+                            &assistant_message,
+                            tool_uses,
+                            &mut tool_result_blocks,
+                            &err,
+                        )
+                        .await
+                    {
+                        state.last_assistant_msg_persisted_at_ms = Some(ts);
+                    }
+                    if let Some(ts) = self
+                        .record_aborted_step(&state.scope, step, Some(&err))
+                        .await
+                    {
+                        state.record_trace_persisted(ts);
+                    }
                     return StepFlow::finish(
                         state.finish_failed(&self.hooks, event_sink, err).await,
                     );
@@ -400,17 +408,21 @@ impl AgentRuntime {
             .await
         {
             Ok(()) => {
+                state.record_assistant_persisted(&batch);
                 state.history.push(assistant_message.clone());
                 state.history.push(tool_message.clone());
                 state.turn_messages.push(assistant_message);
                 state.turn_messages.push(tool_message);
                 // 配对消息已落盘才写 Cancelled Trace；尽力单次写入，不改变取消终态。
-                self.record_aborted_step(&state.scope, step, None).await;
+                if let Some(ts) = self.record_aborted_step(&state.scope, step, None).await {
+                    state.record_trace_persisted(ts);
+                }
             }
             // 存储自身返回取消时消息未落盘，跳过 Trace 以免产生孤儿记录。
             Err(CoreError::Cancelled) => {}
             Err(err) => return state.finish_failed(&self.hooks, event_sink, err).await,
         }
+        let finished_at_ms = state.resolved_finished_at_ms();
         finish_cancelled(
             &self.hooks,
             event_sink,
@@ -418,6 +430,7 @@ impl AgentRuntime {
             std::mem::take(&mut state.turn_messages),
             state.steps_completed,
             state.total_usage,
+            finished_at_ms,
         )
         .await
     }
@@ -444,8 +457,11 @@ impl AgentRuntime {
             .append_messages(&state.session_id, &batch)
             .await
         {
-            Ok(()) => {}
+            Ok(()) => {
+                state.record_assistant_persisted(&batch);
+            }
             Err(CoreError::Cancelled) => {
+                let finished_at_ms = state.resolved_finished_at_ms();
                 return StepFlow::finish(
                     finish_cancelled(
                         &self.hooks,
@@ -454,6 +470,7 @@ impl AgentRuntime {
                         std::mem::take(&mut state.turn_messages),
                         state.steps_completed,
                         state.total_usage,
+                        finished_at_ms,
                     )
                     .await,
                 );
@@ -469,8 +486,12 @@ impl AgentRuntime {
         state.steps_completed = state.steps_completed.saturating_add(1);
 
         let step_finished = match self.commit_step_trace(&state.scope, step).await {
-            Ok(event) => event,
+            Ok((event, trace_ts)) => {
+                state.record_trace_persisted(trace_ts);
+                event
+            }
             Err(CoreError::Cancelled) => {
+                let finished_at_ms = state.resolved_finished_at_ms();
                 return StepFlow::finish(
                     finish_cancelled(
                         &self.hooks,
@@ -479,6 +500,7 @@ impl AgentRuntime {
                         std::mem::take(&mut state.turn_messages),
                         state.steps_completed,
                         state.total_usage,
+                        finished_at_ms,
                     )
                     .await,
                 );
@@ -493,6 +515,7 @@ impl AgentRuntime {
 
     /// 当某步前序工具已成功执行、但后续工具遇到非取消宿主错误时，尽力将配对完整的
     /// `[Assistant(ToolUse×N), Tool(ToolResult×N)]` 原子写入存储，避免丢失已执行记录或留下孤立 `ToolUse`。
+    /// 写入成功时返回助手消息的 `created_at_ms` 供 `TurnState` 兜底计时。
     async fn persist_partial_on_error(
         &self,
         session_id: &str,
@@ -501,9 +524,9 @@ impl AgentRuntime {
         tool_uses: &[ToolUseSpec],
         tool_result_blocks: &mut Vec<ContentBlock>,
         err: &CoreError,
-    ) {
+    ) -> Option<i64> {
         if tool_result_blocks.is_empty() {
-            return;
+            return None;
         }
         for remaining in &tool_uses[tool_result_blocks.len()..] {
             tool_result_blocks.push(ContentBlock::ToolResult {
@@ -518,7 +541,11 @@ impl AgentRuntime {
         };
         let step_pair = [assistant_message.clone(), tool_message];
         let batch = make_stored_batch(session_id, next_seq, &step_pair);
+        let assistant_ts = batch.first().map(|item| item.created_at_ms);
         // 原始业务错误优先级更高，此处尽力保存配对历史，不覆盖原始错误返回。
-        let _ = self.storage.append_messages(session_id, &batch).await;
+        match self.storage.append_messages(session_id, &batch).await {
+            Ok(()) => assistant_ts,
+            Err(_) => None,
+        }
     }
 }

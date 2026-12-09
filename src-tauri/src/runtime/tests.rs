@@ -469,6 +469,32 @@ impl Storage for InterceptCreateStorage {
     ) -> BoxFuture<'a, Result<bool, CoreError>> {
         Box::pin(async { Ok(false) })
     }
+
+    fn append_file_snapshots<'a>(
+        &'a self,
+        _session_id: &'a str,
+        _snapshots: &'a [agent_core::FileSnapshotRecord],
+    ) -> BoxFuture<'a, Result<(), CoreError>> {
+        Box::pin(async { Ok(()) })
+    }
+
+    fn load_file_snapshots_from<'a>(
+        &'a self,
+        _session_id: &'a str,
+        _from_turn_seq: u64,
+    ) -> BoxFuture<'a, Result<Vec<agent_core::FileSnapshotRecord>, CoreError>> {
+        Box::pin(async { Ok(Vec::new()) })
+    }
+
+    fn rewind_session_to<'a>(
+        &'a self,
+        session_id: &'a str,
+        _from_seq: u64,
+        _from_turn_seq: u64,
+    ) -> BoxFuture<'a, Result<SessionRecord, CoreError>> {
+        let msg = format!("会话 `{session_id}` 不存在");
+        Box::pin(async move { Err(CoreError::InvalidInput { message: msg }) })
+    }
 }
 
 impl super::RunRegistry {

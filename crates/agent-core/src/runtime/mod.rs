@@ -5,6 +5,7 @@
 
 mod defaults;
 mod futures;
+mod state;
 mod step;
 mod tool_approval;
 mod tool_dispatch;
@@ -197,8 +198,12 @@ impl AgentRuntime {
                 // 否则回合最后一条 Trace 停在上一步的 Completed，重启后的历史投影会把取消误判为完成。
                 // 不带模型名：本步从未请求模型，投影据此把它当回合边界标记而非一个步骤（ADR-0011 第 6 节）。
                 let boundary = StepTrace::boundary(step_index);
-                self.record_aborted_step(&state.scope, &boundary, None)
-                    .await;
+                if let Some(ts) = self
+                    .record_aborted_step(&state.scope, &boundary, None)
+                    .await
+                {
+                    state.record_trace_persisted(ts);
+                }
                 return state.finish_cancelled(&self.hooks, &mut event_sink).await;
             }
 
@@ -215,7 +220,7 @@ impl AgentRuntime {
             let mut step = StepTrace::new(step_index, request.model.clone());
 
             let model_request = match self
-                .prepare_model_request(&request, &state, &mut step, &cancel, &mut event_sink)
+                .prepare_model_request(&request, &mut state, &mut step, &cancel, &mut event_sink)
                 .await
             {
                 StepFlow::Continue(model_request) => model_request,

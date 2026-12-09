@@ -230,6 +230,56 @@ impl Storage for MemoryStorage {
             .remove(session_id);
         Box::pin(std::future::ready(Ok(existed)))
     }
+
+    fn append_file_snapshots<'a>(
+        &'a self,
+        _session_id: &'a str,
+        _snapshots: &'a [agent_core::FileSnapshotRecord],
+    ) -> BoxFuture<'a, Result<(), CoreError>> {
+        Box::pin(std::future::ready(Ok(())))
+    }
+
+    fn load_file_snapshots_from<'a>(
+        &'a self,
+        _session_id: &'a str,
+        _from_turn_seq: u64,
+    ) -> BoxFuture<'a, Result<Vec<agent_core::FileSnapshotRecord>, CoreError>> {
+        Box::pin(std::future::ready(Ok(Vec::new())))
+    }
+
+    fn rewind_session_to<'a>(
+        &'a self,
+        session_id: &'a str,
+        from_seq: u64,
+        from_turn_seq: u64,
+    ) -> BoxFuture<'a, Result<SessionRecord, CoreError>> {
+        let mut sessions = self.sessions.lock().expect("sessions 锁中毒");
+        let result = match sessions.get_mut(session_id) {
+            Some(record) => {
+                if let Some(msgs) = self
+                    .messages
+                    .lock()
+                    .expect("messages 锁中毒")
+                    .get_mut(session_id)
+                {
+                    msgs.retain(|m| m.seq < from_seq);
+                }
+                if let Some(traces) = self
+                    .traces
+                    .lock()
+                    .expect("traces 锁中毒")
+                    .get_mut(session_id)
+                {
+                    traces.retain(|t| t.turn_seq < from_turn_seq);
+                }
+                Ok(record.clone())
+            }
+            None => Err(CoreError::InvalidInput {
+                message: format!("会话 `{session_id}` 不存在"),
+            }),
+        };
+        Box::pin(std::future::ready(result))
+    }
 }
 
 struct EchoChunkTool;

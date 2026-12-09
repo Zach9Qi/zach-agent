@@ -1,5 +1,5 @@
 ---
-status: todo
+status: done
 updated: 2026-12-09
 task: T-070
 ---
