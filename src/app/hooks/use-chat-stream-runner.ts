@@ -22,6 +22,7 @@ import type { ChatMessage } from "@/types/ui-chat";
 import type { WorkbenchView } from "@/types/ui-navigation";
 
 import {
+  commitUserMessageInTranscript,
   deriveTitleFromContent,
   NEW_SESSION_DRAFT_KEY,
   sortSessionsByRecency,
@@ -129,6 +130,21 @@ function processStreamEnvelope(envelope: ChatStreamEnvelope, ctx: StreamEventCon
   };
 
   switch (envelope.type) {
+    case "user_message_committed": {
+      const previousId = ctx.runState.userMessage.id;
+      ctx.runState.userMessage = {
+        ...ctx.runState.userMessage,
+        id: envelope.messageId,
+        createdAtMs: envelope.createdAtMs,
+      };
+      setTranscripts((prev) =>
+        commitUserMessageInTranscript(prev, envelope.sessionId, previousId, {
+          messageId: envelope.messageId,
+          createdAtMs: envelope.createdAtMs,
+        }),
+      );
+      break;
+    }
     case "thinking_delta": {
       const steps = ctx.runState.steps;
       updateAssistantMessage(
@@ -191,6 +207,7 @@ function processStreamEnvelope(envelope: ChatStreamEnvelope, ctx: StreamEventCon
           expectedUserCount: ctx.runState.expectedUserCount,
           content: ctx.runState.streamedText,
           runId: envelope.runId,
+          finishedAtMs: envelope.finishedAtMs,
           ...(terminalError ? { error: terminalError } : {}),
           // 切回会话后应显示历史投影（不含实时文本），回退快照剥离 liveOutput。
           steps: stripLiveOutput(closedSteps),
@@ -203,6 +220,7 @@ function processStreamEnvelope(envelope: ChatStreamEnvelope, ctx: StreamEventCon
         ctx.assistantMessageId,
         (item) => ({
           ...item,
+          createdAtMs: envelope.finishedAtMs,
           status: envelope.outcome,
           isThinking: false,
           usage: envelope.usage,

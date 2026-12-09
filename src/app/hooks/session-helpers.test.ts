@@ -5,6 +5,7 @@ import type { ChatMessage } from "@/types/ui-chat";
 
 import {
   clearMissingApiKeyError,
+  commitUserMessageInTranscript,
   computeRecentWorkspaces,
   deriveSessionTitle,
   deriveTitleFromContent,
@@ -100,17 +101,29 @@ describe("session-helpers 纯函数", () => {
       outcome: "failed",
       error: { code: "PROVIDER_ERROR", message: "网络中断", retryable: true },
       assistantMessageId: "msg-a2",
-      userMessage: { id: "msg-u2", role: "user", content: "第二问" },
+      userMessage: {
+        id: "s-1:msg:2",
+        role: "user",
+        content: "第二问",
+        createdAtMs: 1_733_100_020_000,
+      },
       expectedUserCount: 2,
       content: "半截回复",
       runId: "run-2",
+      finishedAtMs: 1_733_100_025_000,
       steps: [step1],
     };
 
-    // 1. 用户消息尚未落盘时补齐本轮提问与终态助手占位，不修改上一轮。
+    // 1. 用户消息尚未落盘时补齐本轮提问与终态助手占位，保留真实 userMessage 与 finishedAtMs，不修改上一轮。
     const beforeUserPersisted: ChatMessage[] = [
-      { id: "m1", role: "user", content: "第一问" },
-      { id: "m2", role: "assistant", content: "第一答", status: "completed" },
+      { id: "m1", role: "user", content: "第一问", createdAtMs: 1_733_100_010_000 },
+      {
+        id: "m2",
+        role: "assistant",
+        content: "第一答",
+        createdAtMs: 1_733_100_015_000,
+        status: "completed",
+      },
     ];
     const merged1 = mergeDetailWithTerminal(beforeUserPersisted, terminal);
     expect(merged1).toHaveLength(4);
@@ -120,20 +133,24 @@ describe("session-helpers 纯函数", () => {
       id: "msg-a2",
       status: "failed",
       content: "半截回复",
+      createdAtMs: 1_733_100_025_000,
       usage: { inputTokens: 10, outputTokens: 5 },
       runId: "run-2",
     });
 
-    // 2. 用户消息已落盘但无助手正文时追加终态助手占位。
+    // 2. 用户消息已落盘但无助手正文时追加终态助手占位并携带 finishedAtMs。
     const userOnlyPersisted: ChatMessage[] = [
       ...beforeUserPersisted,
-      { id: "m3", role: "user", content: "第二问" },
+      { id: "s-1:msg:2", role: "user", content: "第二问", createdAtMs: 1_733_100_020_000 },
     ];
     const merged2 = mergeDetailWithTerminal(userOnlyPersisted, terminal);
     expect(merged2).toHaveLength(4);
-    expect(merged2[3]?.status).toBe("failed");
+    expect(merged2[3]).toMatchObject({
+      status: "failed",
+      createdAtMs: 1_733_100_025_000,
+    });
 
-    // 3. 助手消息已落盘时就地合并 steps、更新终态并重算 usage。
+    // 3. 助手消息已落盘时就地合并 steps、更新终态、重算 usage，并保留落盘时间（缺省时回落 finishedAtMs）。
     const assistantPersisted: ChatMessage[] = [
       ...userOnlyPersisted,
       { id: "m4", role: "assistant", content: "旧正文", status: "completed", steps: [] },
@@ -143,8 +160,61 @@ describe("session-helpers 纯函数", () => {
     expect(merged3[3]).toMatchObject({
       status: "failed",
       content: "半截回复",
+      createdAtMs: 1_733_100_025_000,
       usage: { inputTokens: 10, outputTokens: 5 },
     });
+
+    const assistantWithDiskTs: ChatMessage[] = [
+      ...userOnlyPersisted,
+      {
+        id: "m4",
+        role: "assistant",
+        content: "旧正文",
+        createdAtMs: 1_733_100_024_000,
+        status: "completed",
+        steps: [],
+      },
+    ];
+    expect(mergeDetailWithTerminal(assistantWithDiskTs, terminal)[3]?.createdAtMs).toBe(
+      1_733_100_024_000,
+    );
+  });
+
+  it("commitUserMessageInTranscript 原位替换乐观用户消息临时 ID 并写入权威 createdAtMs，未命中时返回原引用", () => {
+    const prev: Record<string, SessionTranscriptState> = {
+      s1: {
+        error: null,
+        messages: [
+          { id: "msg-1", role: "user", content: "你好" },
+          { id: "msg-2", role: "assistant", content: "", status: "streaming", runId: "r1" },
+        ],
+      },
+    };
+    const committed = commitUserMessageInTranscript(prev, "s1", "msg-1", {
+      messageId: "s1:msg:0",
+      createdAtMs: 1_733_100_010_000,
+    });
+    expect(committed.s1?.messages[0]).toEqual({
+      id: "s1:msg:0",
+      role: "user",
+      content: "你好",
+      createdAtMs: 1_733_100_010_000,
+    });
+    expect(committed.s1?.messages[1]?.id).toBe("msg-2");
+
+    // 重复或未知消息 ID 不改变引用
+    expect(
+      commitUserMessageInTranscript(committed, "s1", "msg-1", {
+        messageId: "s1:msg:0",
+        createdAtMs: 1_733_100_010_000,
+      }),
+    ).toBe(committed);
+    expect(
+      commitUserMessageInTranscript(prev, "missing", "msg-1", {
+        messageId: "s1:msg:0",
+        createdAtMs: 1_733_100_010_000,
+      }),
+    ).toBe(prev);
   });
 
   it("clearMissingApiKeyError 仅清理 MISSING_API_KEY 且无变化时返回原引用", () => {

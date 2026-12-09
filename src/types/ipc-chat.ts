@@ -146,6 +146,7 @@ export interface ChatMessageDto {
   id: string;
   role: "user" | "assistant";
   content: string;
+  createdAtMs: number;
   status?: RunFinishedOutcome;
   // T-019 向后兼容扩展：无 Trace 的旧会话省略 usage，steps 为空时省略。
   usage?: TokenUsageDto;
@@ -158,10 +159,51 @@ export interface SessionDetailDto {
   isActive: boolean;
 }
 
+export interface RewindSessionInput {
+  sessionId: string;
+  messageId: string;
+}
+
+export type RewindFileAction = "restore" | "delete" | "unrestorable";
+
+export interface RewindAffectedFileDto {
+  displayPath: string;
+  canonicalPath: string;
+  workspaceRoot: string;
+  insideWorkspace: boolean;
+  action: RewindFileAction;
+  unrestorableByteLen?: number;
+}
+
+export interface RewindPreviewDto {
+  sessionId: string;
+  messageId: string;
+  targetContent: string;
+  removedUserTurns: number;
+  subsequentUserTurns: number;
+  affectedFiles: RewindAffectedFileDto[];
+  hasTerminalExec: boolean;
+  blockedReason?: string;
+}
+
+export interface RewindSessionResultDto {
+  detail: SessionDetailDto;
+  restoredPrompt: string;
+  restoredFileCount: number;
+  deletedFileCount: number;
+  skippedUnrestorableCount: number;
+}
+
 export type ToolOutputChannel = "stdout" | "stderr";
 
 export type ChatStreamEvent =
   | { type: "run_started" }
+  | {
+      type: "user_message_committed";
+      messageId: string;
+      turnSeq: number;
+      createdAtMs: number;
+    }
   | { type: "step_started"; stepIndex: number; model?: string }
   | { type: "text_delta"; stepIndex: number; blockIndex: number; delta: string }
   | { type: "thinking_delta"; stepIndex: number; blockIndex: number; delta: string }
@@ -234,6 +276,7 @@ export type ChatStreamEvent =
       type: "run_finished";
       outcome: RunFinishedOutcome;
       usage: TokenUsageDto;
+      finishedAtMs: number;
       error?: IpcError;
     };
 

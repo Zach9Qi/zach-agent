@@ -257,8 +257,8 @@ describe("App 桌面工作台：独立设置页、服务商同步与模型连通
         { id: "s-2", title: "工作区报错会话", createdAtMs: 1000, updatedAtMs: 1000, isActive: false },
       ],
       initialMessages: {
-        "s-1": [{ id: "m-1", role: "user", content: "旧提问一" }],
-        "s-2": [{ id: "m-2", role: "user", content: "旧提问二" }],
+        "s-1": [{ id: "m-1", role: "user", content: "旧提问一", createdAtMs: 2000 }],
+        "s-2": [{ id: "m-2", role: "user", content: "旧提问二", createdAtMs: 1000 }],
       },
     });
     render(<App />);

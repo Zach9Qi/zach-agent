@@ -97,6 +97,12 @@ impl From<ToolOutputChannel> for ToolOutputChannelDto {
 )]
 pub enum ChatStreamEvent {
     RunStarted,
+    /// 本轮用户消息已成功持久化，下发权威 `messageId`、轮次锚点 `turnSeq` 与落盘毫秒时间戳（ADR-0023 第 1 节）。
+    UserMessageCommitted {
+        message_id: String,
+        turn_seq: u64,
+        created_at_ms: i64,
+    },
     StepStarted {
         step_index: u32,
         #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -196,6 +202,7 @@ pub enum ChatStreamEvent {
     RunFinished {
         outcome: RunFinishedOutcomeDto,
         usage: TokenUsageDto,
+        finished_at_ms: i64,
         #[serde(default, skip_serializing_if = "Option::is_none")]
         error: Option<IpcError>,
     },
@@ -280,8 +287,16 @@ fn project_model_stream_event(
 pub fn project_agent_event(event: &AgentEvent) -> Option<ChatStreamEvent> {
     match event {
         AgentEvent::RunStarted { .. } => Some(ChatStreamEvent::RunStarted),
-        // TODO(T-071): 在 T-071 投影为 `ChatStreamEvent::UserMessageCommitted`。
-        AgentEvent::UserMessagePersisted { .. } => None,
+        AgentEvent::UserMessagePersisted {
+            message_id,
+            turn_seq,
+            created_at_ms,
+            ..
+        } => Some(ChatStreamEvent::UserMessageCommitted {
+            message_id: message_id.clone(),
+            turn_seq: *turn_seq,
+            created_at_ms: *created_at_ms,
+        }),
         AgentEvent::StepStarted {
             step_index, model, ..
         } => Some(ChatStreamEvent::StepStarted {

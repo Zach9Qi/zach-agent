@@ -9,6 +9,9 @@ import type {
   ChatStreamEvent,
   RenameSessionInput,
   ResolveApprovalInput,
+  RewindPreviewDto,
+  RewindSessionInput,
+  RewindSessionResultDto,
   RunFinishedOutcome,
   SendMessageInput,
   SessionIdInput,
@@ -98,6 +101,8 @@ export interface TauriMockHandlers {
   dialogPaths?: Array<string | null>;
   invalidWorkspaces?: string[];
   resolveApprovalOutcomes?: MockResolveApprovalOutcome[];
+  rewindPreviews?: Record<string, Partial<RewindPreviewDto>>;
+  rewindError?: IpcError;
 }
 
 export interface RecordedInvokeCall {
@@ -144,7 +149,7 @@ interface TauriMockWindow extends Window {
   __ZACH_E2E_CONTROL__?: TauriMockControl;
 }
 
-// 在页面加载前注入 Tauri 2 内部 IPC 桥接替身（含 window.isTauri、Channel 回调表、23 项应用命令与 dialog:open 替身），
+// 在页面加载前注入 Tauri 2 内部 IPC 桥接替身（含 window.isTauri、Channel 回调表、25 项应用命令与 dialog:open 替身），
 // 让 @tauri-apps/api/core 与 @tauri-apps/plugin-dialog 走真实调用链，无需在产品源码里加入测试分支。
 export async function installTauriMock(page: Page, handlers: TauriMockHandlers = {}): Promise<void> {
   await page.addInitScript(
@@ -496,12 +501,14 @@ export async function installTauriMock(page: Page, handlers: TauriMockHandlers =
         window.clearTimeout(timer);
       }
       run.timers.length = 0;
+      const finishedAtMs = Date.now();
       if (run.assistantText.length > 0 && sessions.has(run.sessionId)) {
         const list = sessionMessages.get(run.sessionId) ?? [];
         list.push({
           id: `mock-asst-${++messageCounter}`,
           role: "assistant",
           content: run.assistantText,
+          createdAtMs: finishedAtMs,
           status: outcome,
         });
         sessionMessages.set(run.sessionId, list);
@@ -509,7 +516,7 @@ export async function installTauriMock(page: Page, handlers: TauriMockHandlers =
         if (existing) {
           sessions.set(run.sessionId, {
             ...existing,
-            updatedAtMs: Math.max(existing.updatedAtMs, Date.now()),
+            updatedAtMs: Math.max(existing.updatedAtMs, finishedAtMs),
           });
         }
       }
@@ -520,6 +527,7 @@ export async function installTauriMock(page: Page, handlers: TauriMockHandlers =
         type: "run_finished",
         outcome,
         usage: { inputTokens: 16, outputTokens: 24 },
+        finishedAtMs,
         ...(error ? { error } : {}),
       });
       pushPacket(run.channelId, { end: true });
@@ -1641,10 +1649,13 @@ export async function installTauriMock(page: Page, handlers: TauriMockHandlers =
               }
             }
             const history = sessionMessages.get(sessionId) ?? [];
+            const committedUserId = `mock-user-${++messageCounter}`;
+            const turnSeq = history.length;
             history.push({
-              id: `mock-user-${++messageCounter}`,
+              id: committedUserId,
               role: "user",
               content: input.content,
+              createdAtMs: now,
             });
             sessionMessages.set(sessionId, history);
 
@@ -1674,6 +1685,15 @@ export async function installTauriMock(page: Page, handlers: TauriMockHandlers =
                 runId,
                 seq: run.seq++,
                 type: "run_started",
+              });
+              sendEnvelope(run, {
+                sessionId,
+                runId,
+                seq: run.seq++,
+                type: "user_message_committed",
+                messageId: committedUserId,
+                turnSeq,
+                createdAtMs: now,
               });
               sendEnvelope(run, {
                 sessionId,
@@ -1766,6 +1786,121 @@ export async function installTauriMock(page: Page, handlers: TauriMockHandlers =
               }
             }
             return Promise.resolve({ accepted: false });
+          }
+
+          case "preview_rewind": {
+            const input = args.input as RewindSessionInput | undefined;
+            if (!input || !input.sessionId.trim() || !input.messageId.trim()) {
+              return Promise.reject({
+                code: "INVALID_INPUT",
+                message: "sessionId 与 messageId 不能为空",
+                retryable: false,
+              });
+            }
+            if (isSessionRunning(input.sessionId)) {
+              return Promise.reject({
+                code: "RUN_ALREADY_ACTIVE",
+                message: "会话正在生成中，无法预览回退",
+                retryable: false,
+              });
+            }
+            if (!sessions.has(input.sessionId)) {
+              return Promise.reject({
+                code: "INVALID_INPUT",
+                message: `会话 \`${input.sessionId}\` 不存在`,
+                retryable: false,
+              });
+            }
+            const list = sessionMessages.get(input.sessionId) ?? [];
+            const targetIdx = list.findIndex((m) => m.id === input.messageId);
+            const target = targetIdx >= 0 ? list[targetIdx] : undefined;
+            if (!target || target.role !== "user") {
+              return Promise.reject({
+                code: "INVALID_INPUT",
+                message: "目标消息不存在或不是用户消息",
+                retryable: false,
+              });
+            }
+            const removedUserTurns = list
+              .slice(targetIdx)
+              .filter((m) => m.role === "user").length;
+            const override = config.rewindPreviews?.[input.messageId];
+            const preview: RewindPreviewDto = {
+              sessionId: input.sessionId,
+              messageId: input.messageId,
+              targetContent: target.content,
+              removedUserTurns,
+              subsequentUserTurns: Math.max(0, removedUserTurns - 1),
+              affectedFiles: [],
+              hasTerminalExec: false,
+              ...override,
+            };
+            return Promise.resolve(preview);
+          }
+
+          case "rewind_session": {
+            const input = args.input as RewindSessionInput | undefined;
+            if (!input || !input.sessionId.trim() || !input.messageId.trim()) {
+              return Promise.reject({
+                code: "INVALID_INPUT",
+                message: "sessionId 与 messageId 不能为空",
+                retryable: false,
+              });
+            }
+            if (isSessionRunning(input.sessionId)) {
+              return Promise.reject({
+                code: "RUN_ALREADY_ACTIVE",
+                message: "会话正在生成中，无法执行回退",
+                retryable: false,
+              });
+            }
+            if (config.rewindError) {
+              return Promise.reject(config.rewindError);
+            }
+            const session = sessions.get(input.sessionId);
+            if (!session) {
+              return Promise.reject({
+                code: "INVALID_INPUT",
+                message: `会话 \`${input.sessionId}\` 不存在`,
+                retryable: false,
+              });
+            }
+            const list = sessionMessages.get(input.sessionId) ?? [];
+            const targetIdx = list.findIndex((m) => m.id === input.messageId);
+            const target = targetIdx >= 0 ? list[targetIdx] : undefined;
+            if (!target || target.role !== "user") {
+              return Promise.reject({
+                code: "INVALID_INPUT",
+                message: "目标消息不存在或不是用户消息",
+                retryable: false,
+              });
+            }
+            const remaining = list.slice(0, targetIdx);
+            sessionMessages.set(input.sessionId, remaining);
+            const lastTs =
+              remaining.length > 0
+                ? (remaining[remaining.length - 1]?.createdAtMs ?? session.createdAtMs)
+                : session.createdAtMs;
+            const updatedSession: SessionSummaryDto = {
+              ...session,
+              updatedAtMs: Math.max(session.createdAtMs, lastTs),
+              isActive: false,
+            };
+            sessions.set(input.sessionId, updatedSession);
+            const override = config.rewindPreviews?.[input.messageId];
+            const files = override?.affectedFiles ?? [];
+            const result: RewindSessionResultDto = {
+              detail: {
+                session: updatedSession,
+                messages: [...remaining],
+                isActive: false,
+              },
+              restoredPrompt: target.content,
+              restoredFileCount: files.filter((f) => f.action === "restore").length,
+              deletedFileCount: files.filter((f) => f.action === "delete").length,
+              skippedUnrestorableCount: files.filter((f) => f.action === "unrestorable").length,
+            };
+            return Promise.resolve(result);
           }
 
           default:

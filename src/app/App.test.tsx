@@ -178,16 +178,34 @@ describe("App 桌面工作台：窗口外观、冷启动与会话管理", () => 
       ],
       initialMessages: {
         "s-today": [
-          { id: "m1", role: "user", content: "今天进度如何" },
-          { id: "m2", role: "assistant", content: "已完成存储层接入", status: "completed" },
+          { id: "m1", role: "user", content: "今天进度如何", createdAtMs: now - 900 },
+          {
+            id: "m2",
+            role: "assistant",
+            content: "已完成存储层接入",
+            createdAtMs: now,
+            status: "completed",
+          },
         ],
         "s-yesterday": [
-          { id: "m3", role: "user", content: "昨天的方案详情" },
-          { id: "m4", role: "assistant", content: "这是昨天的完整回复", status: "completed" },
+          { id: "m3", role: "user", content: "昨天的方案详情", createdAtMs: yesterday - 100 },
+          {
+            id: "m4",
+            role: "assistant",
+            content: "这是昨天的完整回复",
+            createdAtMs: yesterday,
+            status: "completed",
+          },
         ],
         "s-earlier": [
-          { id: "m5", role: "user", content: "更早的评审记录" },
-          { id: "m6", role: "assistant", content: "这是更早的最终结论", status: "completed" },
+          { id: "m5", role: "user", content: "更早的评审记录", createdAtMs: earlier - 100 },
+          {
+            id: "m6",
+            role: "assistant",
+            content: "这是更早的最终结论",
+            createdAtMs: earlier,
+            status: "completed",
+          },
         ],
       },
     });
@@ -265,11 +283,12 @@ describe("App 桌面工作台：窗口外观、冷启动与会话管理", () => 
       ],
       initialMessages: {
         "s-cache": [
-          { id: "c-u1", role: "user", content: "第一轮" },
+          { id: "c-u1", role: "user", content: "第一轮", createdAtMs: now - 10 },
           {
             id: "c-a1",
             role: "assistant",
             content: "第一轮完成",
+            createdAtMs: now - 5,
             status: "completed",
             steps: [
               cachedStep("run-c1:step:0", 0, {
@@ -281,21 +300,23 @@ describe("App 桌面工作台：窗口外观、冷启动与会话管理", () => 
               cachedStep("run-c1:step:1", 1, { inputTokens: 200, outputTokens: 100 }),
             ],
           },
-          { id: "c-u2", role: "user", content: "第二轮" },
+          { id: "c-u2", role: "user", content: "第二轮", createdAtMs: now - 3 },
           {
             id: "c-a2",
             role: "assistant",
             content: "第二轮完成",
+            createdAtMs: now,
             status: "completed",
             steps: [cachedStep("run-c2:step:0", 0, { inputTokens: 1500, outputTokens: 30, cacheReadTokens: 1000 })],
           },
         ],
         "s-plain": [
-          { id: "p-u1", role: "user", content: "无缓存" },
+          { id: "p-u1", role: "user", content: "无缓存", createdAtMs: now - 25 },
           {
             id: "p-a1",
             role: "assistant",
             content: "无缓存回复",
+            createdAtMs: now - 20,
             status: "completed",
             steps: [cachedStep("run-p1:step:0", 0, { inputTokens: 300, outputTokens: 20 })],
           },
@@ -362,8 +383,14 @@ describe("App 桌面工作台：窗口外观、冷启动与会话管理", () => 
       ],
       initialMessages: {
         "s-existing": [
-          { id: "m1", role: "user", content: "历史消息" },
-          { id: "m2", role: "assistant", content: "历史回复", status: "completed" },
+          { id: "m1", role: "user", content: "历史消息", createdAtMs: now - 900 },
+          {
+            id: "m2",
+            role: "assistant",
+            content: "历史回复",
+            createdAtMs: now,
+            status: "completed",
+          },
         ],
       },
     });
@@ -400,8 +427,14 @@ describe("App 桌面工作台：窗口外观、冷启动与会话管理", () => 
       ],
       initialMessages: {
         "s-hist-1": [
-          { id: "mh-1", role: "user", content: "旧问题" },
-          { id: "mh-2", role: "assistant", content: "旧回答", status: "completed" },
+          { id: "mh-1", role: "user", content: "旧问题", createdAtMs: now - 5100 },
+          {
+            id: "mh-2",
+            role: "assistant",
+            content: "旧回答",
+            createdAtMs: now - 5000,
+            status: "completed",
+          },
         ],
       },
     });
@@ -432,6 +465,7 @@ describe("App 桌面工作台：窗口外观、冷启动与会话管理", () => 
       type: "run_finished",
       outcome: "completed",
       usage: { inputTokens: 1, outputTokens: 1 },
+      finishedAtMs: now,
     });
     await waitFor(() => {
       expect(screen.getByRole("button", { name: "删除会话：冷启动抢先提问" })).not.toBeDisabled();
@@ -468,12 +502,24 @@ describe("App 桌面工作台：窗口外观、冷启动与会话管理", () => 
       ],
       initialMessages: {
         "s-1": [
-          { id: "m1", role: "user", content: "第一轮旧问" },
-          { id: "m2", role: "assistant", content: "第一轮旧答", status: "completed" },
+          { id: "m1", role: "user", content: "第一轮旧问", createdAtMs: now - 2000 },
+          {
+            id: "m2",
+            role: "assistant",
+            content: "第一轮旧答",
+            createdAtMs: now - 1000,
+            status: "completed",
+          },
         ],
         "s-2": [
-          { id: "m3", role: "user", content: "会话二提问" },
-          { id: "m4", role: "assistant", content: "会话二回复", status: "completed" },
+          { id: "m3", role: "user", content: "会话二提问", createdAtMs: now - 4000 },
+          {
+            id: "m4",
+            role: "assistant",
+            content: "会话二回复",
+            createdAtMs: now - 3000,
+            status: "completed",
+          },
         ],
       },
     });
@@ -510,6 +556,7 @@ describe("App 桌面工作台：窗口外观、冷启动与会话管理", () => 
       type: "run_finished",
       outcome: "completed",
       usage: { inputTokens: 6, outputTokens: 6 },
+      finishedAtMs: now,
     });
     expect(screen.getByText("第二轮新答")).toBeInTheDocument();
 
@@ -589,8 +636,8 @@ describe("App 桌面工作台：窗口外观、冷启动与会话管理", () => 
         { id: "s-2", title: "会话二", createdAtMs: 1000, updatedAtMs: 1000, isActive: false },
       ],
       initialMessages: {
-        "s-1": [{ id: "m-1", role: "user", content: "消息一" }],
-        "s-2": [{ id: "m-2", role: "user", content: "消息二" }],
+        "s-1": [{ id: "m-1", role: "user", content: "消息一", createdAtMs: 2000 }],
+        "s-2": [{ id: "m-2", role: "user", content: "消息二", createdAtMs: 1000 }],
       },
       failNextDetail: {
         code: "STORAGE_ERROR",

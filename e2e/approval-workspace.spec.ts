@@ -58,8 +58,14 @@ for (const scheme of DUAL_SCHEMES) {
         ],
         initialMessages: {
           "sess-ws": [
-            { id: "m-1", role: "user", content: "先检查当前目录结构" },
-            { id: "m-2", role: "assistant", content: "已记录当前工作区绑定。", status: "completed" },
+            { id: "m-1", role: "user", content: "先检查当前目录结构", createdAtMs: now - 2000 },
+            {
+              id: "m-2",
+              role: "assistant",
+              content: "已记录当前工作区绑定。",
+              createdAtMs: now - 1000,
+              status: "completed",
+            },
           ],
         },
       });

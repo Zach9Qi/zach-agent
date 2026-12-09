@@ -12,11 +12,17 @@ const PARAGRAPH = "这是一段用于撑高对话流的历史回复，包含足�
 function longHistory(turns: number): ChatMessageDto[] {
   const messages: ChatMessageDto[] = [];
   for (let i = 0; i < turns; i += 1) {
-    messages.push({ id: `m-u${i}`, role: "user", content: `第 ${i + 1} 个问题` });
+    messages.push({
+      id: `m-u${i}`,
+      role: "user",
+      content: `第 ${i + 1} 个问题`,
+      createdAtMs: 1_733_100_000_000 + i * 2_000,
+    });
     messages.push({
       id: `m-a${i}`,
       role: "assistant",
       content: `第 ${i + 1} 轮回答。\n\n${PARAGRAPH}\n\n${PARAGRAPH}`,
+      createdAtMs: 1_733_100_001_000 + i * 2_000,
       status: "completed",
     });
   }
@@ -40,11 +46,12 @@ ${PARAGRAPH}`,
   }));
   return [
     ...longHistory(3),
-    { id: "m-uc", role: "user", content: "分步骤检查项目" },
+    { id: "m-uc", role: "user", content: "分步骤检查项目", createdAtMs: 1_733_100_010_000 },
     {
       id: "m-ac",
       role: "assistant",
       content: "检查完成。",
+      createdAtMs: 1_733_100_020_000,
       status: "completed",
       usage: { inputTokens: 12_000, outputTokens: 3_000 },
       steps,

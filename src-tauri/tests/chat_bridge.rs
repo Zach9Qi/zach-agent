@@ -23,9 +23,10 @@ use zach_agent_lib::{
     AuthModeDto, CancelRunInput, ChatMessageRoleDto, ChatRuntime, ChatStreamEnvelope,
     ChatStreamEvent, CustomConnectionDto, InMemoryStorage, IpcErrorCode, KeychainCredentialStore,
     KeychainDriver, PlatformDto, ProtocolKindDto, ProviderPresetIdDto, ProviderStoreConfig,
-    RenameSessionInput, RunFinishedOutcomeDto, SaveProviderProfileInput, SendMessageInput,
-    SessionIdInput, ToolCallStatusDto, ToolResultContentDto, TraceStepStatusDto,
-    profile_credential_key,
+    RenameSessionInput, RewindFileActionDto, RewindSessionInput, RunFinishedOutcomeDto,
+    SaveProviderProfileInput, SaveSecurityPolicyInput, SendMessageInput, SessionAlwaysGrant,
+    SessionIdInput, SetSessionWorkspaceInput, ToolCallStatusDto, ToolResultContentDto,
+    TraceStepStatusDto, profile_credential_key,
 };
 
 const TEST_CUSTOM_PROFILE_ID: &str = "anthropic-mock";
@@ -728,13 +729,47 @@ async fn send_message_streams_ordered_events_isolates_thinking_opaque_and_allows
             .all(|e| e.session_id == ack1.session_id && e.run_id == ack1.run_id)
     );
     assert!(matches!(envs1[0].event, ChatStreamEvent::RunStarted));
+    let (committed_msg_id, committed_created_at) = match &envs1[1].event {
+        ChatStreamEvent::UserMessageCommitted {
+            message_id,
+            turn_seq,
+            created_at_ms,
+        } => {
+            assert_eq!(*turn_seq, 0);
+            assert!(*created_at_ms > 0);
+            (message_id.clone(), *created_at_ms)
+        }
+        other => panic!("第 2 条流事件应为 UserMessageCommitted，实际：{other:?}"),
+    };
     assert!(matches!(
-        &envs1[1].event,
+        &envs1[2].event,
         ChatStreamEvent::StepStarted {
             step_index: 0,
             model: Some(model),
         } if !model.is_empty()
     ));
+    let detail_after_turn1 = runtime
+        .get_session_detail(SessionIdInput {
+            session_id: ack1.session_id.clone(),
+        })
+        .await
+        .expect("读取首轮会话详情失败");
+    assert_eq!(detail_after_turn1.messages[0].id, committed_msg_id);
+    assert_eq!(
+        detail_after_turn1.messages[0].created_at_ms,
+        committed_created_at
+    );
+    let live_finished_at = envs1
+        .iter()
+        .find_map(|e| match e.event {
+            ChatStreamEvent::RunFinished { finished_at_ms, .. } => Some(finished_at_ms),
+            _ => None,
+        })
+        .expect("应发出 RunFinished");
+    assert_eq!(
+        detail_after_turn1.messages[1].created_at_ms, live_finished_at,
+        "实时 RunFinished.finished_at_ms 必须与历史投影助手时间毫秒级一致"
+    );
     assert!(envs1.iter().any(|e| matches!(
         &e.event,
         ChatStreamEvent::ModelFinished {
@@ -3680,4 +3715,596 @@ async fn live_model_progress_hook_excludes_context_prepare_duration_matching_mod
             "{label} ModelProgress 与 ModelFinished 首字判定漂移"
         );
     }
+}
+
+fn anthropic_tool_use_sse(tool_use_id: &str, tool_name: &str, input: &Value) -> String {
+    let input_json = serde_json::to_string(input).expect("序列化工具入参失败");
+    let escaped_partial = serde_json::to_string(&input_json).expect("序列化局部 JSON 失败");
+    format!(
+        concat!(
+            "event: message_start\n",
+            "data: {{\"type\":\"message_start\",\"message\":{{\"id\":\"msg_tu\",\"model\":\"claude-sonnet-4-5\",\"usage\":{{\"input_tokens\":20,\"output_tokens\":0}}}}}}\n\n",
+            "event: content_block_start\n",
+            "data: {{\"type\":\"content_block_start\",\"index\":0,\"content_block\":{{\"type\":\"tool_use\",\"id\":\"{}\",\"name\":\"{}\",\"input\":{{}}}}}}\n\n",
+            "event: content_block_delta\n",
+            "data: {{\"type\":\"content_block_delta\",\"index\":0,\"delta\":{{\"type\":\"input_json_delta\",\"partial_json\":{}}}}}\n\n",
+            "event: content_block_stop\n",
+            "data: {{\"type\":\"content_block_stop\",\"index\":0}}\n\n",
+            "event: message_delta\n",
+            "data: {{\"type\":\"message_delta\",\"delta\":{{\"stop_reason\":\"tool_use\"}},\"usage\":{{\"output_tokens\":10}}}}\n\n",
+            "event: message_stop\n",
+            "data: {{\"type\":\"message_stop\"}}\n\n",
+        ),
+        tool_use_id, tool_name, escaped_partial
+    )
+}
+
+fn anthropic_text_sse(text: &str) -> String {
+    let escaped = serde_json::to_string(text).expect("序列化回复文本失败");
+    format!(
+        concat!(
+            "event: message_start\n",
+            "data: {{\"type\":\"message_start\",\"message\":{{\"id\":\"msg_txt\",\"model\":\"claude-sonnet-4-5\",\"usage\":{{\"input_tokens\":15,\"output_tokens\":0}}}}}}\n\n",
+            "event: content_block_start\n",
+            "data: {{\"type\":\"content_block_start\",\"index\":0,\"content_block\":{{\"type\":\"text\",\"text\":\"\"}}}}\n\n",
+            "event: content_block_delta\n",
+            "data: {{\"type\":\"content_block_delta\",\"index\":0,\"delta\":{{\"type\":\"text_delta\",\"text\":{}}}}}\n\n",
+            "event: content_block_stop\n",
+            "data: {{\"type\":\"content_block_stop\",\"index\":0}}\n\n",
+            "event: message_delta\n",
+            "data: {{\"type\":\"message_delta\",\"delta\":{{\"stop_reason\":\"end_turn\"}},\"usage\":{{\"output_tokens\":8}}}}\n\n",
+            "event: message_stop\n",
+            "data: {{\"type\":\"message_stop\"}}\n\n",
+        ),
+        escaped
+    )
+}
+
+struct ThreeTurnRewindFixture {
+    runtime: Arc<ChatRuntime>,
+    policy_in: SaveSecurityPolicyInput,
+    ws1: std::path::PathBuf,
+    ws2: std::path::PathBuf,
+    ws1_notes: std::path::PathBuf,
+    ws1_big: std::path::PathBuf,
+    ws2_file: std::path::PathBuf,
+    sid: String,
+    canonical_ws2: String,
+}
+
+async fn setup_three_turn_cross_workspace_session(tmp: &TempDir) -> ThreeTurnRewindFixture {
+    let db_path = tmp.path.join("rewind-e2e.sqlite");
+    let ws1 = tmp.path.join("ws1");
+    let ws2 = tmp.path.join("ws2");
+    std::fs::create_dir_all(&ws1).expect("创建 ws1 失败");
+    std::fs::create_dir_all(&ws2).expect("创建 ws2 失败");
+
+    // 初始磁盘状态：ws1 有常规文件 notes.txt 与 > 2 MiB 超限文件 big.bin；ws2 有 w2_file.txt。
+    let ws1_notes = ws1.join("notes.txt");
+    let ws1_big = ws1.join("big.bin");
+    let ws2_file = ws2.join("w2_file.txt");
+    std::fs::write(&ws1_notes, "orig-v1").expect("写 ws1_notes 失败");
+    std::fs::write(&ws1_big, vec![b'B'; 2 * 1024 * 1024 + 128]).expect("写 ws1_big 失败");
+    std::fs::write(&ws2_file, "w2-orig").expect("写 ws2_file 失败");
+
+    let storage = Arc::new(SqliteStorage::open(&db_path).expect("打开 SQLite v5 失败"));
+    let driver = Arc::new(MemoryDriver::default());
+    let creds = Arc::new(KeychainCredentialStore::with_driver(
+        "zach-agent-rewind-e2e",
+        driver,
+    ));
+    let runtime = Arc::new(
+        ChatRuntime::with_components(tmp.config_dir(), creds, no_proxy_client())
+            .expect("构造测试 ChatRuntime 失败")
+            .with_storage(storage),
+    );
+    // 放开默认工作区内写/改/终端，让 3 轮自动化执行不阻塞人工审批。
+    let mut policy_in = SaveSecurityPolicyInput {
+        builtin_defaults: runtime.get_security_policy().builtin_defaults,
+        custom_rules: Vec::new(),
+        denied_path_patterns: runtime.get_security_policy().denied_path_patterns,
+    };
+    policy_in.builtin_defaults.file_write = zach_agent_lib::BuiltinToolPolicyActionDto::Allow;
+    policy_in.builtin_defaults.file_edit = zach_agent_lib::BuiltinToolPolicyActionDto::Allow;
+    policy_in.builtin_defaults.terminal_exec = zach_agent_lib::BuiltinToolPolicyActionDto::Allow;
+    runtime
+        .save_security_policy(policy_in.clone())
+        .await
+        .expect("保存测试安全策略失败");
+
+    configure_mock(
+        &runtime,
+        vec![
+            MockResponse::Sse(anthropic_tool_use_sse(
+                "t1_edit",
+                "file_edit",
+                &json!({ "path": "notes.txt", "old_string": "orig-v1", "new_string": "turn1-v2" }),
+            )),
+            MockResponse::Sse(anthropic_tool_use_sse(
+                "t1_write",
+                "file_write",
+                &json!({ "path": "nested/sub/created.txt", "content": "created-in-t1" }),
+            )),
+            MockResponse::Sse(anthropic_tool_use_sse(
+                "t1_term",
+                "terminal_exec",
+                &json!({ "command": "echo turn1-ok" }),
+            )),
+            MockResponse::Sse(anthropic_text_sse("第 1 轮完成")),
+            MockResponse::Sse(anthropic_tool_use_sse(
+                "t2_edit",
+                "file_edit",
+                &json!({ "path": "notes.txt", "old_string": "turn1-v2", "new_string": "turn2-v3" }),
+            )),
+            MockResponse::Sse(anthropic_tool_use_sse(
+                "t2_big",
+                "file_write",
+                &json!({ "path": "big.bin", "content": "overwritten-small" }),
+            )),
+            MockResponse::Sse(anthropic_text_sse("第 2 轮完成")),
+            MockResponse::Sse(anthropic_tool_use_sse(
+                "t3_write",
+                "file_write",
+                &json!({ "path": "w2_dir/added.txt", "content": "added-in-ws2" }),
+            )),
+            MockResponse::Sse(anthropic_tool_use_sse(
+                "t3_edit",
+                "file_edit",
+                &json!({ "path": "w2_file.txt", "old_string": "w2-orig", "new_string": "w2-mod" }),
+            )),
+            MockResponse::Sse(anthropic_text_sse("第 3 轮完成")),
+        ],
+    )
+    .await;
+
+    let (ch1, cap1) = capture_channel(Arc::clone(&runtime));
+    let ack1 = runtime
+        .send_message(
+            SendMessageInput {
+                session_id: None,
+                content: "第 1 轮提问".into(),
+                workspace_root: Some(ws1.to_string_lossy().into_owned()),
+            },
+            ch1,
+        )
+        .await
+        .expect("Turn 1 应启动");
+    wait_finish(&cap1).await;
+    let sid = ack1.session_id.clone();
+
+    let (ch2, cap2) = capture_channel(Arc::clone(&runtime));
+    let _ = runtime
+        .send_message(
+            SendMessageInput {
+                session_id: Some(sid.clone()),
+                content: "第 2 轮提问".into(),
+                workspace_root: None,
+            },
+            ch2,
+        )
+        .await
+        .expect("Turn 2 应启动");
+    wait_finish(&cap2).await;
+
+    let ws2_summary = runtime
+        .set_session_workspace(SetSessionWorkspaceInput {
+            session_id: sid.clone(),
+            workspace_root: Some(ws2.to_string_lossy().into_owned()),
+        })
+        .await
+        .expect("切换至 ws2 失败");
+    let canonical_ws2 = ws2_summary.workspace_root.expect("ws2 规范路径应存在");
+
+    let (ch3, cap3) = capture_channel(Arc::clone(&runtime));
+    let _ = runtime
+        .send_message(
+            SendMessageInput {
+                session_id: Some(sid.clone()),
+                content: "第 3 轮提问".into(),
+                workspace_root: None,
+            },
+            ch3,
+        )
+        .await
+        .expect("Turn 3 应启动");
+    wait_finish(&cap3).await;
+
+    ThreeTurnRewindFixture {
+        runtime,
+        policy_in,
+        ws1,
+        ws2,
+        ws1_notes,
+        ws1_big,
+        ws2_file,
+        sid,
+        canonical_ws2,
+    }
+}
+
+#[tokio::test]
+async fn rewind_end_to_end_covers_validation_multi_turn_cross_workspace_blocked_terminal_and_first_turn()
+ {
+    let tmp = temp_dir("rewind-e2e");
+    let ThreeTurnRewindFixture {
+        runtime,
+        policy_in,
+        ws1,
+        ws2,
+        ws1_notes,
+        ws1_big,
+        ws2_file,
+        sid,
+        canonical_ws2,
+    } = setup_three_turn_cross_workspace_session(&tmp).await;
+
+    // 核对磁盘已按 3 轮落盘
+    assert_eq!(std::fs::read_to_string(&ws1_notes).unwrap(), "turn2-v3");
+    assert!(ws1.join("nested/sub/created.txt").exists());
+    assert_eq!(
+        std::fs::read_to_string(&ws1_big).unwrap(),
+        "overwritten-small"
+    );
+    assert!(ws2.join("w2_dir/added.txt").exists());
+    assert_eq!(std::fs::read_to_string(&ws2_file).unwrap(), "w2-mod");
+
+    let detail = runtime
+        .get_session_detail(SessionIdInput {
+            session_id: sid.clone(),
+        })
+        .await
+        .unwrap();
+    let user_msgs: Vec<_> = detail
+        .messages
+        .iter()
+        .filter(|m| m.role == ChatMessageRoleDto::User)
+        .collect();
+    let assistant_msg = detail
+        .messages
+        .iter()
+        .find(|m| m.role == ChatMessageRoleDto::Assistant)
+        .unwrap();
+    assert_eq!(user_msgs.len(), 3);
+    let msg1_id = user_msgs[0].id.clone();
+    let msg2_id = user_msgs[1].id.clone();
+
+    // 1. 输入校验：空白 / 缺失会话 / 缺失消息 / 非用户消息 均返回 INVALID_INPUT
+    for bad in [
+        RewindSessionInput {
+            session_id: "   ".into(),
+            message_id: msg1_id.clone(),
+        },
+        RewindSessionInput {
+            session_id: sid.clone(),
+            message_id: "".into(),
+        },
+        RewindSessionInput {
+            session_id: "missing-session".into(),
+            message_id: msg1_id.clone(),
+        },
+        RewindSessionInput {
+            session_id: sid.clone(),
+            message_id: "missing-msg".into(),
+        },
+        RewindSessionInput {
+            session_id: sid.clone(),
+            message_id: assistant_msg.id.clone(),
+        },
+    ] {
+        assert_eq!(
+            runtime.preview_rewind(bad.clone()).await.unwrap_err().code,
+            IpcErrorCode::InvalidInput
+        );
+        assert_eq!(
+            runtime.rewind_session(bad).await.unwrap_err().code,
+            IpcErrorCode::InvalidInput
+        );
+    }
+
+    // 2. 精确按 seq >= target_seq 检测 terminal_exec：Turn 2 不得误报 Turn 1 的 terminal_exec
+    let preview_t2 = runtime
+        .preview_rewind(RewindSessionInput {
+            session_id: sid.clone(),
+            message_id: msg2_id.clone(),
+        })
+        .await
+        .expect("预览 Turn 2 应成功");
+    assert_eq!(preview_t2.removed_user_turns, 2);
+    assert_eq!(preview_t2.subsequent_user_turns, 1);
+    assert!(
+        !preview_t2.has_terminal_exec,
+        "Turn 2 及之后未运行 terminal_exec，不得误报 Turn 1 的终端调用"
+    );
+    assert_eq!(preview_t2.blocked_reason, None);
+
+    // 3. 预览跨工作区回退至 Turn 1：合并跨轮快照（notes.txt 保留最早 orig-v1）、含 terminal_exec、无跨工作区死锁
+    let preview_t1 = runtime
+        .preview_rewind(RewindSessionInput {
+            session_id: sid.clone(),
+            message_id: msg1_id.clone(),
+        })
+        .await
+        .expect("跨工作区预览 Turn 1 应成功");
+    assert_eq!(preview_t1.removed_user_turns, 3);
+    assert_eq!(preview_t1.subsequent_user_turns, 2);
+    assert_eq!(preview_t1.target_content, "第 1 轮提问");
+    assert!(preview_t1.has_terminal_exec);
+    assert_eq!(preview_t1.blocked_reason, None);
+    assert_eq!(preview_t1.affected_files.len(), 5);
+    assert!(
+        preview_t1
+            .affected_files
+            .iter()
+            .any(|f| { f.display_path == "notes.txt" && f.action == RewindFileActionDto::Restore })
+    );
+    assert!(preview_t1.affected_files.iter().any(|f| {
+        f.display_path == "nested/sub/created.txt" && f.action == RewindFileActionDto::Delete
+    }));
+    assert!(preview_t1.affected_files.iter().any(|f| {
+        f.display_path == "big.bin"
+            && f.action == RewindFileActionDto::Unrestorable
+            && f.unrestorable_byte_len == Some((2 * 1024 * 1024 + 128) as u64)
+    }));
+    assert!(preview_t1.affected_files.iter().any(|f| {
+        f.display_path == "w2_dir/added.txt" && f.action == RewindFileActionDto::Delete
+    }));
+    assert!(
+        preview_t1.affected_files.iter().any(|f| {
+            f.display_path == "w2_file.txt" && f.action == RewindFileActionDto::Restore
+        })
+    );
+
+    // 4. Phase 1 阻断与先盘后库防截断：将 w2_file.txt 加入禁用规则后，预览返回 blockedReason，执行直接报错且零改盘零删库
+    let mut blocked_policy = policy_in.clone();
+    blocked_policy
+        .denied_path_patterns
+        .push("**/w2_file.txt".into());
+    runtime
+        .save_security_policy(blocked_policy)
+        .await
+        .expect("写入临时禁用策略失败");
+    let blocked_preview = runtime
+        .preview_rewind(RewindSessionInput {
+            session_id: sid.clone(),
+            message_id: msg1_id.clone(),
+        })
+        .await
+        .expect("命中阻断规则时预览仍应返回 DTO 与 blockedReason");
+    assert!(
+        blocked_preview.blocked_reason.is_some(),
+        "命中禁用路径规则必须填充 blockedReason"
+    );
+    assert_eq!(blocked_preview.affected_files.len(), 5);
+
+    let _ = runtime
+        .rewind_session(RewindSessionInput {
+            session_id: sid.clone(),
+            message_id: msg1_id.clone(),
+        })
+        .await
+        .expect_err("存在阻断项时 rewind_session 必须拒绝执行");
+    // 零改盘、零删库验证
+    assert_eq!(std::fs::read_to_string(&ws1_notes).unwrap(), "turn2-v3");
+    assert!(ws1.join("nested/sub/created.txt").exists());
+    assert_eq!(std::fs::read_to_string(&ws2_file).unwrap(), "w2-mod");
+    assert_eq!(
+        runtime
+            .get_session_detail(SessionIdInput {
+                session_id: sid.clone()
+            })
+            .await
+            .unwrap()
+            .messages
+            .len(),
+        6,
+        "Phase 1 阻断时数据库必须零截断"
+    );
+
+    // 恢复策略并写入一条会话级审批授权以验证回退清理
+    runtime
+        .save_security_policy(policy_in)
+        .await
+        .expect("恢复测试策略失败");
+    let _ = runtime.session_approvals().insert_grant(
+        &sid,
+        &canonical_ws2,
+        SessionAlwaysGrant::WorkspacePathTool("file_write".into()),
+    );
+    assert!(runtime.session_approvals().has_any_for_session(&sid));
+
+    // 5. 执行回退至第 1 条用户消息：还原两个工作区文件、清理新建空父目录、跳过超限文件、保留 sessions 与 workspace_root、清空审批授权
+    let rewound = runtime
+        .rewind_session(RewindSessionInput {
+            session_id: sid.clone(),
+            message_id: msg1_id,
+        })
+        .await
+        .expect("回退至首条用户消息应成功");
+    assert_eq!(rewound.restored_prompt, "第 1 轮提问");
+    assert_eq!(rewound.restored_file_count, 2);
+    assert_eq!(rewound.deleted_file_count, 2);
+    assert_eq!(rewound.skipped_unrestorable_count, 1);
+    assert!(rewound.detail.messages.is_empty());
+    assert_eq!(rewound.detail.session.id, sid);
+    assert_eq!(
+        rewound.detail.session.workspace_root.as_deref(),
+        Some(canonical_ws2.as_str()),
+        "回退首条用户消息必须保留会话记录与当前工作区绑定"
+    );
+    assert!(
+        !runtime.session_approvals().has_any_for_session(&sid),
+        "回退成功后必须清空本会话内存审批授权"
+    );
+
+    // 磁盘最终状态核验
+    assert_eq!(std::fs::read_to_string(&ws1_notes).unwrap(), "orig-v1");
+    assert!(!ws1.join("nested").exists(), "新建空父目录链应被清理");
+    assert_eq!(
+        std::fs::read_to_string(&ws1_big).unwrap(),
+        "overwritten-small",
+        "超限文件不自动覆盖"
+    );
+    assert_eq!(std::fs::read_to_string(&ws2_file).unwrap(), "w2-orig");
+    assert!(!ws2.join("w2_dir").exists(), "ws2 新建空父目录应被清理");
+}
+
+struct FailSnapshotStorage {
+    inner: InMemoryStorage,
+}
+
+impl Storage for FailSnapshotStorage {
+    fn create_session<'a>(
+        &'a self,
+        session: SessionRecord,
+    ) -> BoxFuture<'a, Result<(), CoreError>> {
+        self.inner.create_session(session)
+    }
+    fn get_session<'a>(
+        &'a self,
+        session_id: &'a str,
+    ) -> BoxFuture<'a, Result<Option<SessionRecord>, CoreError>> {
+        self.inner.get_session(session_id)
+    }
+    fn list_sessions<'a>(&'a self) -> BoxFuture<'a, Result<Vec<SessionRecord>, CoreError>> {
+        self.inner.list_sessions()
+    }
+    fn rename_session<'a>(
+        &'a self,
+        session_id: &'a str,
+        title: &'a str,
+    ) -> BoxFuture<'a, Result<Option<SessionRecord>, CoreError>> {
+        self.inner.rename_session(session_id, title)
+    }
+    fn delete_session<'a>(&'a self, session_id: &'a str) -> BoxFuture<'a, Result<bool, CoreError>> {
+        self.inner.delete_session(session_id)
+    }
+    fn update_session_workspace<'a>(
+        &'a self,
+        session_id: &'a str,
+        workspace_root: Option<&'a str>,
+    ) -> BoxFuture<'a, Result<Option<SessionRecord>, CoreError>> {
+        self.inner
+            .update_session_workspace(session_id, workspace_root)
+    }
+    fn load_messages<'a>(
+        &'a self,
+        session_id: &'a str,
+    ) -> BoxFuture<'a, Result<Vec<StoredMessage>, CoreError>> {
+        self.inner.load_messages(session_id)
+    }
+    fn append_messages<'a>(
+        &'a self,
+        session_id: &'a str,
+        messages: &'a [StoredMessage],
+    ) -> BoxFuture<'a, Result<(), CoreError>> {
+        self.inner.append_messages(session_id, messages)
+    }
+    fn append_traces<'a>(
+        &'a self,
+        session_id: &'a str,
+        traces: &'a [TraceEntry],
+    ) -> BoxFuture<'a, Result<(), CoreError>> {
+        self.inner.append_traces(session_id, traces)
+    }
+    fn load_traces<'a>(
+        &'a self,
+        session_id: &'a str,
+    ) -> BoxFuture<'a, Result<Vec<TraceEntry>, CoreError>> {
+        self.inner.load_traces(session_id)
+    }
+    fn append_file_snapshots<'a>(
+        &'a self,
+        _session_id: &'a str,
+        _snapshots: &'a [agent_core::FileSnapshotRecord],
+    ) -> BoxFuture<'a, Result<(), CoreError>> {
+        Box::pin(async {
+            Err(CoreError::Storage {
+                message: "注入快照持久化失败".into(),
+            })
+        })
+    }
+    fn load_file_snapshots_from<'a>(
+        &'a self,
+        session_id: &'a str,
+        from_turn_seq: u64,
+    ) -> BoxFuture<'a, Result<Vec<agent_core::FileSnapshotRecord>, CoreError>> {
+        self.inner
+            .load_file_snapshots_from(session_id, from_turn_seq)
+    }
+    fn rewind_session_to<'a>(
+        &'a self,
+        session_id: &'a str,
+        from_seq: u64,
+        from_turn_seq: u64,
+    ) -> BoxFuture<'a, Result<SessionRecord, CoreError>> {
+        self.inner
+            .rewind_session_to(session_id, from_seq, from_turn_seq)
+    }
+}
+
+#[tokio::test]
+async fn snapshot_flush_failure_surfaces_as_run_failed_instead_of_silent_completed() {
+    let tmp = temp_dir("snap-flush-fail");
+    let ws = tmp.path.join("ws");
+    std::fs::create_dir_all(&ws).unwrap();
+
+    let driver = Arc::new(MemoryDriver::default());
+    let creds = Arc::new(KeychainCredentialStore::with_driver(
+        "zach-agent-snap-fail",
+        driver,
+    ));
+    let runtime = Arc::new(
+        ChatRuntime::with_components(tmp.config_dir(), creds, no_proxy_client())
+            .unwrap()
+            .with_storage(Arc::new(FailSnapshotStorage {
+                inner: InMemoryStorage::new(),
+            })),
+    );
+    let mut policy_in = SaveSecurityPolicyInput {
+        builtin_defaults: runtime.get_security_policy().builtin_defaults,
+        custom_rules: Vec::new(),
+        denied_path_patterns: runtime.get_security_policy().denied_path_patterns,
+    };
+    policy_in.builtin_defaults.file_write = zach_agent_lib::BuiltinToolPolicyActionDto::Allow;
+    runtime.save_security_policy(policy_in).await.unwrap();
+
+    configure_mock(
+        &runtime,
+        vec![
+            MockResponse::Sse(anthropic_tool_use_sse(
+                "tu_w",
+                "file_write",
+                &json!({ "path": "hello.txt", "content": "hi" }),
+            )),
+            MockResponse::Sse(anthropic_text_sse("不会到达")),
+        ],
+    )
+    .await;
+
+    let (ch, cap) = capture_channel(Arc::clone(&runtime));
+    let _ = runtime
+        .send_message(
+            SendMessageInput {
+                session_id: None,
+                content: "写入文件".into(),
+                workspace_root: Some(ws.to_string_lossy().into_owned()),
+            },
+            ch,
+        )
+        .await
+        .expect("启动运行应成功");
+    wait_finish(&cap).await;
+
+    let envs = cap.envelopes.lock().unwrap().clone();
+    let terminal = envs
+        .iter()
+        .find_map(|e| match &e.event {
+            ChatStreamEvent::RunFinished { outcome, error, .. } => Some((*outcome, error.clone())),
+            _ => None,
+        })
+        .expect("应收到 RunFinished");
+    assert_eq!(terminal.0, RunFinishedOutcomeDto::Failed);
+    let err = terminal.1.expect("快照刷盘失败必须透出结构化错误");
+    assert_eq!(err.code, IpcErrorCode::StorageError);
+    assert!(err.message.contains("注入快照持久化失败"));
 }

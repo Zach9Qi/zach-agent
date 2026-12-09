@@ -8,11 +8,12 @@ import { DUAL_SCHEMES, saveAcceptanceScreenshot, shouldRunFunctionalScheme } fro
 
 // T-019/T-036 历史步骤与实时按步聚合时间轴的端到端路径；亮/暗两种外观各跑一遍并留存截图供视觉核验。
 const HISTORY: ChatMessageDto[] = [
-  { id: "m-u1", role: "user", content: "读取配置并总结" },
+  { id: "m-u1", role: "user", content: "读取配置并总结", createdAtMs: 1_733_200_000_000 },
   {
     id: "m-a1",
     role: "assistant",
     content: "先读取 README 并检查当前环境变量。\n\n配置正常，入口在 README。",
+    createdAtMs: 1_733_200_003_200,
     status: "completed",
     usage: { inputTokens: 1100, outputTokens: 300 },
     steps: [
@@ -70,11 +71,12 @@ const HISTORY: ChatMessageDto[] = [
       },
     ],
   },
-  { id: "m-u2", role: "user", content: "再试一次" },
+  { id: "m-u2", role: "user", content: "再试一次", createdAtMs: 1_733_200_010_000 },
   {
     id: "run-h:step:0",
     role: "assistant",
     content: "",
+    createdAtMs: 1_733_200_010_050,
     status: "failed",
     steps: [
       {
@@ -106,11 +108,12 @@ async function settle(page: Page): Promise<void> {
 
 // T-032 内置工具语义化展示：file_edit 入参差异与 terminal_exec 非 0 退出码，出参格式取自 crates/tool-fs 与 tool-terminal。
 const BUILTIN_HISTORY: ChatMessageDto[] = [
-  { id: "m-u1", role: "user", content: "修复失败的测试" },
+  { id: "m-u1", role: "user", content: "修复失败的测试", createdAtMs: 1_733_200_020_000 },
   {
     id: "m-a1",
     role: "assistant",
     content: "先修改 total 求和逻辑再跑测试。\n\n已修改 src/lib.rs，测试仍有 1 个失败。",
+    createdAtMs: 1_733_200_025_000,
     status: "completed",
     usage: { inputTokens: 800, outputTokens: 200 },
     steps: [
@@ -877,11 +880,12 @@ for (const scheme of DUAL_SCHEMES) {
       const longModel = "accounts/fireworks/models/deepseek-v3p1-very-long-snapshot-identifier-20261206";
       const now = Date.now();
       const metricsHistory: ChatMessageDto[] = [
-        { id: "m-u1", role: "user", content: "对比两步模型指标与长模型名截断" },
+        { id: "m-u1", role: "user", content: "对比两步模型指标与长模型名截断", createdAtMs: now - 5_000 },
         {
           id: "m-a1",
           role: "assistant",
           content: "两步均已核对完毕。",
+          createdAtMs: now - 1_000,
           status: "completed",
           usage: { inputTokens: 3040, outputTokens: 220 },
           steps: [
@@ -1312,11 +1316,17 @@ for (const scheme of DUAL_SCHEMES) {
       const longModel = "accounts/fireworks/models/deepseek-v3p1-very-long-snapshot-identifier-20261206";
       const now = Date.now();
       const responsiveHistory: ChatMessageDto[] = [
-        { id: "m-r-u1", role: "user", content: "对比长模型名、超大 Token 与极简步在多视口下的对齐效果" },
+        {
+          id: "m-r-u1",
+          role: "user",
+          content: "对比长模型名、超大 Token 与极简步在多视口下的对齐效果",
+          createdAtMs: now - 6_000,
+        },
         {
           id: "m-r-a1",
           role: "assistant",
           content: "三档视口下双行步头、微分组与 `<dl>` 详情网格核对完毕。",
+          createdAtMs: now - 1_000,
           status: "completed",
           usage: { inputTokens: 129_690, outputTokens: 14_640 },
           steps: [

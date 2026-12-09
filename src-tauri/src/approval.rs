@@ -22,10 +22,12 @@ use approval_policy::{
     ApprovalPolicyEngine, CommandAnalysis, PathCheckOutcome, PolicyConfig, PolicyEffect,
     PolicyEvaluation, PolicyRule, RuleMatcher, WorkspaceBoundary,
 };
+#[cfg(test)]
+use assembly::build_workspace_tools_and_engine_with_policy_and_tools;
 pub use assembly::{
     DEFAULT_DENIED_PATH_PATTERNS, build_default_policy_config, build_policy_config_from_settings,
     build_workspace_tools_and_engine, build_workspace_tools_and_engine_with_policy,
-    build_workspace_tools_and_engine_with_policy_and_tools,
+    build_workspace_tools_and_engine_with_snapshot_recorder,
 };
 pub use command_guard::{
     SafeCommandPrefix, classify_safe_command_prefix_for, has_unquoted_redirection_or_wildcard_for,

@@ -71,6 +71,7 @@ describe("App 桌面工作台：流式对话、步骤时间轴与进度投影", 
       type: "run_finished",
       outcome: "completed",
       usage: { inputTokens: 12, outputTokens: 20 },
+      finishedAtMs: 1_733_100_001_000,
     });
 
     await userEvent.click(screen.getByRole("button", { name: "返回对话" }));
@@ -99,6 +100,7 @@ describe("App 桌面工作台：流式对话、步骤时间轴与进度投影", 
       type: "run_finished",
       outcome: "cancelled",
       usage: { inputTokens: 5, outputTokens: 1 },
+      finishedAtMs: 1_733_100_002_000,
     });
     expect(await screen.findByText("已停止生成")).toBeInTheDocument();
 
@@ -158,6 +160,7 @@ describe("App 桌面工作台：流式对话、步骤时间轴与进度投影", 
       type: "run_finished",
       outcome: "completed",
       usage: { inputTokens: 9, outputTokens: 10 },
+      finishedAtMs: 1_733_100_003_000,
     });
     await waitFor(() => {
       expect(within(bgRow).queryByLabelText("正在生成")).not.toBeInTheDocument();
@@ -195,6 +198,7 @@ describe("App 桌面工作台：流式对话、步骤时间轴与进度投影", 
       type: "run_finished",
       outcome: "failed",
       usage: { inputTokens: 0, outputTokens: 0 },
+      finishedAtMs: 1_733_100_004_000,
       error: { code: "PROVIDER_ERROR", message: "上游返回 503", retryable: true },
     });
 
@@ -269,6 +273,7 @@ describe("App 桌面工作台：流式对话、步骤时间轴与进度投影", 
       type: "run_finished",
       outcome: "max_steps_exceeded",
       usage: { inputTokens: 8, outputTokens: 4 },
+      finishedAtMs: 1_733_100_005_000,
     });
     expect(await screen.findByText("已达到单轮最大步数上限")).toBeInTheDocument();
 
@@ -308,6 +313,7 @@ describe("App 桌面工作台：流式对话、步骤时间轴与进度投影", 
       type: "run_finished",
       outcome: "failed",
       usage: { inputTokens: 0, outputTokens: 0 },
+      finishedAtMs: 1_733_100_004_000,
       error: { code: "PROVIDER_ERROR", message: "上游返回 503", retryable: true },
     });
 
@@ -341,6 +347,7 @@ describe("App 桌面工作台：流式对话、步骤时间轴与进度投影", 
       type: "run_finished",
       outcome: "cancelled",
       usage: { inputTokens: 4, outputTokens: 2 },
+      finishedAtMs: 1_733_100_006_000,
     });
 
     await userEvent.click(within(row).getByRole("button", { name: "后台失败测试" }));
@@ -408,6 +415,7 @@ describe("App 桌面工作台：流式对话、步骤时间轴与进度投影", 
       type: "run_finished",
       outcome: "completed",
       usage: { inputTokens: 250, outputTokens: 50 },
+      finishedAtMs: 1_733_100_007_000,
     });
 
     const capsule = await screen.findByRole("button", { name: "已完成 2 步 2.3s ↑250 ↓50" });
@@ -464,6 +472,7 @@ describe("App 桌面工作台：流式对话、步骤时间轴与进度投影", 
       type: "run_finished",
       outcome: "cancelled",
       usage: { inputTokens: 9, outputTokens: 1 },
+      finishedAtMs: 1_733_100_008_000,
     });
 
     const capsule = await screen.findByRole("button", { name: "已停止 1 步 ↑9 ↓1" });
@@ -505,6 +514,7 @@ describe("App 桌面工作台：流式对话、步骤时间轴与进度投影", 
       type: "run_finished",
       outcome: "failed",
       usage: { inputTokens: 3, outputTokens: 1 },
+      finishedAtMs: 1_733_100_009_000,
       error: { code: "INTERNAL_ERROR", message: "磁盘只读", retryable: false },
     });
 
@@ -536,6 +546,7 @@ describe("App 桌面工作台：流式对话、步骤时间轴与进度投影", 
       type: "run_finished",
       outcome: "failed",
       usage: { inputTokens: 0, outputTokens: 0 },
+      finishedAtMs: 1_733_100_010_000,
       error: { code: "PROVIDER_ERROR", message: "上游返回 503", retryable: true },
     });
 
@@ -611,8 +622,14 @@ describe("App 桌面工作台：流式对话、步骤时间轴与进度投影", 
       initialSessions: [historySession],
       initialMessages: {
         "sess-other": [
-          { id: "h-u1", role: "user", content: "旧消息" },
-          { id: "h-a1", role: "assistant", content: "旧回复", status: "completed" },
+          { id: "h-u1", role: "user", content: "旧消息", createdAtMs: now - 9000 },
+          {
+            id: "h-a1",
+            role: "assistant",
+            content: "旧回复",
+            createdAtMs: now - 8000,
+            status: "completed",
+          },
         ],
       },
     });
@@ -688,6 +705,7 @@ describe("App 桌面工作台：流式对话、步骤时间轴与进度投影", 
       type: "run_finished",
       outcome: "cancelled",
       usage: { inputTokens: 10, outputTokens: 2 },
+      finishedAtMs: now,
     });
 
     // 取消后由过程流切入终态按步回溯视图，带实时输出的被中止终端保持展开以便继续阅读输出。
@@ -784,6 +802,7 @@ describe("App 桌面工作台：流式对话、步骤时间轴与进度投影", 
       type: "run_finished",
       outcome: "completed",
       usage: { inputTokens: 100, outputTokens: 30 },
+      finishedAtMs: 1_733_100_011_000,
     });
 
     const summary = await screen.findByRole("button", { name: "已完成 2 步 500ms ↑100 ↓30" });
@@ -828,6 +847,7 @@ describe("App 桌面工作台：流式对话、步骤时间轴与进度投影", 
       type: "run_finished",
       outcome: "completed",
       usage: { inputTokens: 20, outputTokens: 10 },
+      finishedAtMs: 1_733_100_012_000,
     });
 
     const manualSummary = await screen.findByRole("button", { name: "已完成 1 步 150ms ↑20 ↓10" });
@@ -853,8 +873,14 @@ describe("App 桌面工作台：流式对话、步骤时间轴与进度投影", 
       initialSessions: [otherSession],
       initialMessages: {
         "sess-other": [
-          { id: "o-u1", role: "user", content: "hi" },
-          { id: "o-a1", role: "assistant", content: "hello", status: "completed" },
+          { id: "o-u1", role: "user", content: "hi", createdAtMs: now - 9000 },
+          {
+            id: "o-a1",
+            role: "assistant",
+            content: "hello",
+            createdAtMs: now - 8000,
+            status: "completed",
+          },
         ],
       },
     });
@@ -899,17 +925,19 @@ describe("App 桌面工作台：流式对话、步骤时间轴与进度投影", 
       type: "run_finished",
       outcome: "failed",
       usage: { inputTokens: 10, outputTokens: 5 },
+      finishedAtMs: now,
       error: { code: "STORAGE_ERROR", message: "Trace 写入失败", retryable: false },
     });
 
     // 模拟磁盘 get_session_detail 返回 id 为 ":step" 的 fallback_step（append_messages 含工具结果已落盘，
     // 但 append_traces 失败导致硬编码 status: "completed"，合并必须恢复 failed 步态以展示步骤报错）。
     harness.messagesBySession.set("sess-1", [
-      { id: "u-fb", role: "user", content: "场景一兜底去重" },
+      { id: "u-fb", role: "user", content: "场景一兜底去重", createdAtMs: now - 500 },
       {
         id: "m-fb",
         role: "assistant",
         content: "磁盘正文",
+        createdAtMs: now,
         status: "completed",
         steps: [
           {
@@ -970,13 +998,15 @@ describe("App 桌面工作台：流式对话、步骤时间轴与进度投影", 
       type: "run_finished",
       outcome: "cancelled",
       usage: { inputTokens: 8, outputTokens: 1 },
+      finishedAtMs: now + 100,
     });
     harness.messagesBySession.set("sess-2", [
-      { id: "u-cut-fb", role: "user", content: "场景一b取消兜底" },
+      { id: "u-cut-fb", role: "user", content: "场景一b取消兜底", createdAtMs: now },
       {
         id: "m-cut-fb",
         role: "assistant",
         content: "",
+        createdAtMs: now + 100,
         status: "completed",
         steps: [
           {
@@ -1023,15 +1053,17 @@ describe("App 桌面工作台：流式对话、步骤时间轴与进度投影", 
       type: "run_finished",
       outcome: "failed",
       usage: { inputTokens: 12, outputTokens: 4 },
+      finishedAtMs: now + 200,
       error: { code: "PROVIDER_ERROR", message: "流式连接中断", retryable: true },
     });
 
     harness.messagesBySession.set("sess-3", [
-      { id: "u-cut", role: "user", content: "场景二断流补全" },
+      { id: "u-cut", role: "user", content: "场景二断流补全", createdAtMs: now + 150 },
       {
         id: "run-3:step:0",
         role: "assistant",
         content: "",
+        createdAtMs: now + 200,
         status: "failed",
         steps: [
           {
@@ -1123,8 +1155,14 @@ describe("App 桌面工作台：流式对话、步骤时间轴与进度投影", 
       initialSessions: [otherSession],
       initialMessages: {
         "sess-bg-other": [
-          { id: "o-u1", role: "user", content: "对比会话" },
-          { id: "o-a1", role: "assistant", content: "对比回复", status: "completed" },
+          { id: "o-u1", role: "user", content: "对比会话", createdAtMs: now - 9000 },
+          {
+            id: "o-a1",
+            role: "assistant",
+            content: "对比回复",
+            createdAtMs: now - 8000,
+            status: "completed",
+          },
         ],
       },
     });
@@ -1174,15 +1212,17 @@ describe("App 桌面工作台：流式对话、步骤时间轴与进度投影", 
       type: "run_finished",
       outcome: "cancelled",
       usage: { inputTokens: 300, outputTokens: 130 },
+      finishedAtMs: now + 300,
     });
 
     // 模拟磁盘落盘：步 0 有 Trace（磁盘消息级 usage 仅统计了步 0 的 100/50），步 1 仅消息落盘产出 fallback_step。
     harness.messagesBySession.set("sess-1", [
-      { id: "m-u1", role: "user", content: "两步部分落盘" },
+      { id: "m-u1", role: "user", content: "两步部分落盘", createdAtMs: now + 200 },
       {
         id: "m-a1",
         role: "assistant",
         content: "正在执行第二步",
+        createdAtMs: now + 300,
         status: "cancelled",
         usage: { inputTokens: 100, outputTokens: 50 },
         steps: [
@@ -1338,6 +1378,7 @@ describe("App 桌面工作台：流式对话、步骤时间轴与进度投影", 
         type: "run_finished",
         outcome: "cancelled",
         usage: { inputTokens: 0, outputTokens: 0 },
+        finishedAtMs: 10_000,
       });
       expect(await screen.findByText("已停止生成")).toBeVisible();
       expect(screen.getByRole("button", { name: "已停止 1 步" })).toBeVisible();

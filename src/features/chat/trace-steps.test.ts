@@ -217,7 +217,16 @@ describe("applyStepEvent 实时归并", () => {
       type: "run_finished",
       outcome: "completed",
       usage: { inputTokens: 1, outputTokens: 1 },
+      finishedAtMs: 1_733_100_030_000,
     });
+    expect(
+      applyStepEvent(before, "run-1", {
+        type: "user_message_committed",
+        messageId: "s1:msg:0",
+        turnSeq: 0,
+        createdAtMs: 1_733_100_010_000,
+      }),
+    ).toEqual(before);
     expect(after).toEqual(before);
     applyStepEvent(before, "run-1", { type: "step_started", stepIndex: 1 });
     expect(JSON.stringify(before)).toBe(snapshot);

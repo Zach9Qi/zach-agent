@@ -42,6 +42,7 @@ export interface ChatMessage {
   id: string;
   role: "user" | "assistant";
   content: string;
+  createdAtMs?: number;
   status?: ChatMessageStatus;
   runId?: string;
   isThinking?: boolean;

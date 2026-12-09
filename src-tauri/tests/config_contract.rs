@@ -30,6 +30,8 @@ const EXPECTED_COMMANDS: &[&str] = &[
     "delete_session",
     "set_session_workspace",
     "resolve_approval",
+    "preview_rewind",
+    "rewind_session",
 ];
 
 const EXPECTED_WINDOW_PERMISSIONS: &[&str] = &[

@@ -11,9 +11,11 @@ import {
   isIpcError,
   listSessions,
   pickWorkspaceDirectory,
+  previewRewind,
   refreshProviderModels,
   renameSession,
   resolveApproval,
+  rewindSession,
   saveProviderProfile,
   saveSecurityPolicy,
   setActiveModel,
@@ -31,6 +33,9 @@ import type {
   RenameSessionInput,
   ResolveApprovalAck,
   ResolveApprovalInput,
+  RewindPreviewDto,
+  RewindSessionInput,
+  RewindSessionResultDto,
   SessionDetailDto,
   SessionIdInput,
   SessionSummaryDto,
@@ -602,5 +607,75 @@ describe("双端黄金 DTO 契约对齐（共享 src/test/fixtures/session-ipc-g
 
     expect(await setTerminalShell(setShellSample)).toEqual(GOLDEN.terminalShells);
     expect(await setTerminalShell(clearShellSample)).toEqual(GOLDEN.terminalShells);
+  });
+
+  it("消息时间戳、user_message_committed、run_finished.finishedAtMs 与会话回退 DTO 与 ADR-0023 黄金样本逐字段对齐", async () => {
+    const rewindInput: RewindSessionInput = GOLDEN.rewindSessionInput;
+
+    await expect(previewRewind(rewindInput)).rejects.toMatchObject({ code: "INTERNAL_ERROR" });
+    await expect(rewindSession(rewindInput)).rejects.toMatchObject({ code: "INTERNAL_ERROR" });
+
+    let previewCount = 0;
+    const invoke = vi.fn(async (cmd: string, args?: Record<string, unknown>) => {
+      switch (cmd) {
+        case "preview_rewind":
+          expect(args).toEqual({ input: GOLDEN.rewindSessionInput });
+          previewCount += 1;
+          return previewCount === 1 ? GOLDEN.rewindPreview : GOLDEN.rewindPreviewBlocked;
+        case "rewind_session":
+          expect(args).toEqual({ input: GOLDEN.rewindSessionInput });
+          return GOLDEN.rewindSessionResult;
+        default:
+          throw new Error(`未预期命令: ${cmd}`);
+      }
+    });
+    const win = window as TauriTestWindow;
+    win.isTauri = true;
+    win.__TAURI_INTERNALS__ = {
+      invoke,
+      metadata: {
+        currentWindow: { label: "main" },
+        currentWebview: { label: "main", windowLabel: "main" },
+      },
+    };
+
+    const preview: RewindPreviewDto = await previewRewind(rewindInput);
+    expect(preview).toEqual(GOLDEN.rewindPreview);
+    expect(preview.removedUserTurns).toBe(2);
+    expect(preview.subsequentUserTurns).toBe(1);
+    expect(preview.hasTerminalExec).toBe(true);
+    expect("blockedReason" in preview).toBe(false);
+    expect(preview.affectedFiles.map((f) => [f.displayPath, f.action, f.insideWorkspace])).toEqual([
+      ["src/main.rs", "restore", true],
+      ["notes/new.md", "delete", true],
+      ["/outside/big.bin", "unrestorable", false],
+    ]);
+    expect(preview.affectedFiles[2]?.unrestorableByteLen).toBe(3145728);
+
+    const blocked: RewindPreviewDto = await previewRewind(rewindInput);
+    expect(blocked).toEqual(GOLDEN.rewindPreviewBlocked);
+    expect(blocked.blockedReason).toBe("历史工作区目录不可用");
+
+    const result: RewindSessionResultDto = await rewindSession(rewindInput);
+    expect(result).toEqual(GOLDEN.rewindSessionResult);
+    expect(result.detail.session.workspaceRoot).toBe("/repo/app");
+    expect(result.detail.messages).toEqual([]);
+    expect(result.restoredPrompt).toBe("重做这一步");
+
+    // 锚点流事件与终态时间流事件均满足 ChatStreamEnvelope 契约且不干扰步骤归并。
+    const committedEvent = GOLDEN.userMessageCommittedEvent as unknown as ChatStreamEnvelope;
+    const finishedEvent = GOLDEN.runFinishedEvent as unknown as ChatStreamEnvelope;
+    expect(committedEvent.type).toBe("user_message_committed");
+    expect(finishedEvent.type).toBe("run_finished");
+    if (committedEvent.type === "user_message_committed") {
+      expect(committedEvent.messageId).toBe("s1:msg:0");
+      expect(committedEvent.turnSeq).toBe(0);
+      expect(committedEvent.createdAtMs).toBe(1733100010000);
+    }
+    if (finishedEvent.type === "run_finished") {
+      expect(finishedEvent.finishedAtMs).toBe(1733100030000);
+    }
+    expect(applyStepEvent([], committedEvent.runId, committedEvent)).toEqual([]);
+    expect(applyStepEvent([], finishedEvent.runId, finishedEvent)).toEqual([]);
   });
 });
