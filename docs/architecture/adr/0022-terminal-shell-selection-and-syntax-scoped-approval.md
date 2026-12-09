@@ -45,7 +45,7 @@ updated: 2026-12-09
 
 | `ShellKind` | 启动方式 | 命令文本传递 |
 |---|---|---|
-| `Pwsh` / `WindowsPowerShell` | `<exe> -NoLogo -NoProfile -NonInteractive -OutputFormat Text -EncodedCommand <base64>` | 前导段 + 用户命令 + 收尾段，整体按 UTF-16LE 编码再 Base64 |
+| `Pwsh` / `WindowsPowerShell` | `<exe> -NoLogo -NoProfile -NonInteractive -ExecutionPolicy RemoteSigned -OutputFormat Text -EncodedCommand <base64>` | 前导段 + 用户命令 + 收尾段，整体按 UTF-16LE 编码再 Base64 |
 | `GitBash` | `<root>\bin\bash.exe --noprofile --norc -c <固定脚本>` | 用户命令放进环境变量 `ZACH_AGENT_COMMAND`，固定脚本读出后 `unset` 再 `eval` |
 | `Sh` | `/bin/sh -c <command>` | 直接作为 argv |
 | `Bash` | `<path> --noprofile --norc -c <command>` | 直接作为 argv |
@@ -54,7 +54,7 @@ updated: 2026-12-09
 - PowerShell 用 `-EncodedCommand` 而不用 `-Command <字符串>`：避免 pwsh（.NET 参数解析）与 powershell.exe 对内嵌双引号的解析差异，命令中的中文与引号原样到达。前导段设置 `$ProgressPreference = 'SilentlyContinue'`（避免进度记录以 `#< CLIXML` 写进 stderr）并在 `try` 中把 `[Console]::OutputEncoding` 与 `$OutputEncoding` 设为无 BOM UTF-8。
 - PowerShell `-Command` / `-EncodedCommand` 的进程退出码只有 0/1，原生程序的非零退出码会被折成 1。收尾段读取最后一条语句的 `$?` 与 `$LASTEXITCODE`：失败且 `$LASTEXITCODE` 为非零整数时 `exit $LASTEXITCODE`，失败但无原生退出码时 `exit 1`，成功 `exit 0`；收尾段另起一行，用户命令末尾的注释不会吞掉它。用户命令中的 `exit N` 照常生效。
 - Git Bash 不把用户命令放进命令行：MSYS2 运行时按自己的规则（非 MSVCRT）切分 Windows 命令行并对未加引号参数做通配展开，固定脚本只需一次性验证，用户命令经环境变量原样传递。子进程 `PATH` 前置 `<root>\usr\bin` 与 `<root>\mingw64\bin`，保证 `ls`、`grep`、`git` 可用。
-- 不传 `-ExecutionPolicy`：遵循本机策略，不替用户放宽脚本执行限制；需要时模型可在审批下显式写 `powershell -ExecutionPolicy Bypass -File x.ps1`。
+- 启动参数带 `-ExecutionPolicy RemoteSigned`（人类已确认，2026-12-09）：只作用于本进程，不覆盖组策略；本地 `.ps1` 可运行，下载来的未签名脚本仍被拦。Windows 客户端上 5.1 的默认策略是 Restricted，不传时 `.\build.ps1` 一类命令会直接失败。完整参数序列为 `-NoLogo -NoProfile -NonInteractive -ExecutionPolicy RemoteSigned -OutputFormat Text -EncodedCommand <base64>`。
 - 命令长度上限统一为 8,192 个 UTF-16 码元（编码后命令行低于 Windows `CreateProcess` 的 32,767 上限；原 `cmd.exe` 上限为 8,191），超限返回 `is_error` 与中文原因，不拉起进程。
 - 进程树清理不变：Windows `CREATE_NO_WINDOW | CREATE_NEW_PROCESS_GROUP` + `taskkill /PID <pid> /T /F`，Unix `process_group(0)` + `killpg`，对所有 shell 生效（Git Bash 的子进程同样是 Windows 进程树成员）。
 - 输出解码不变：仍按 UTF-8 有损解码。PowerShell 前导段与 MSYS 默认 UTF-8 覆盖大多数输出；直接按 ANSI 代码页（中文系统 936）写字节的原生程序仍可能出现替换字符，本批不做代码页转码。
@@ -64,15 +64,17 @@ updated: 2026-12-09
 - `command-guard` 新增 `ShellSyntax { Posix, PowerShell }`。`has_unquoted_redirection_or_wildcard_for` 与 `classify_safe_command_prefix_for` 的 `is_windows: bool` 参数改为 `ShellSyntax`；删除 `cmd.exe` 分支（`^`、`%`、单引号非定界等规则）及隐含平台的 `has_unquoted_redirection_or_wildcard` / `classify_safe_command_prefix` 包装函数。POSIX 分支保持现有规则。
 - PowerShell 分支采用保守白名单：整条原始命令只有在下列条件全部成立时才可能授予安全前缀，否则只能按整条命令精确字面授权。
   - 引号外只允许 ASCII 字母数字、空格、制表符与 `- _ . / : = + ~`；`\` 只允许出现在字母数字、`_`、`.`、`-` 之前（Windows 相对路径）。其余字符一律判不安全，包括 `` ` `` `$` `@` `#` `%` `!` `^` `,` `;` `|` `&` `<` `>` `(` `)` `{` `}` `[` `]` `*` `?`、换行与任何非 ASCII 字符（PowerShell 把 `–` `—` `―` 当作 `-`，把 `‘ ’ ‚ ‛ “ ” „` 当作引号）。
-  - 单引号内只允许除 `'` 以外的可打印 ASCII；双引号内只允许除 `"` `` ` `` `$` `\` 以外的可打印 ASCII；引号未闭合判不安全。
+  - 单引号内只允许除 `'` `"` `\` 以外的可打印 ASCII；双引号内只允许除 `"` `` ` `` `$` `\` 以外的可打印 ASCII；引号未闭合判不安全。
+  - 允许集合要同时防两层分歧：一层是 PowerShell 自身与 POSIX 词法器的分歧；另一层是 PowerShell 向原生程序传参时重新加引号。PS 5.1 与 pwsh 7.0～7.2 用 legacy 方式拼命令行，对含空白的参数整体包一层双引号，但不转义内部的 `"` 与结尾的 `\`；pwsh 7.3+ 目标为 `.cmd`/`.bat` 时同样走 legacy。原生程序再按 MSVCRT（或 `cmd.exe`）规则切分，单引号里藏的 `"` 或结尾 `\` 会把 `--output=.env` 拆成独立参数。因此单、双引号内都不允许 `"` 与 `\`。
   - 白名单式判定（只列允许的字符）比黑名单更不容易遗漏 PowerShell 的元字符；代价是含中文参数或 `$env:` 的命令只能精确授权。
 - 同一 PowerShell 判定同时约束持久化策略中带 `commandPattern` 的 `Allow` 规则：`PolicyConfig` 新增 `command_syntax`，语法为 PowerShell 且整条原始命令不满足上述条件时，`Allow` 命令规则视为未命中，回落 `Ask`；`Deny` / `Ask` 规则照常匹配。否则 `git status*` 这类放行规则会被 `git status "x\" ; Remove-Item -Recurse src ; #"` 绕过（POSIX 词法器把它看成一条命令，PowerShell 执行三条）。
 - `CommandAnalyzer` 仍是 POSIX 词法；高危基线与语法无关，补齐 PowerShell 常见写法：`Remove-Item` 及别名（`rm`、`ri`、`del`、`erase`、`rd`、`rmdir`）的 `-Recurse` 前缀缩写与 `-Recurse:$true`、以 `–` `—` `―` 开头的参数、`$env:SystemDrive` / `$env:SystemRoot` / `$env:windir` / `$env:HOMEDRIVE` / `${env:USERPROFILE}` 目标；`Format-Volume`、`Clear-Disk`、`Initialize-Disk`、`Remove-Partition`；`Start-Process`（含 `saps`、`start`）带 `-Verb RunAs`；`[scriptblock]::Create` 与下载器同现。`cmd.exe` 作为可被调用的程序仍然存在，`del /s`、`rd /s` 与 `cmd /c` 内联脚本解包保留。
 
 ### 5. “会话内始终允许”绑定 `ShellKind`，每轮固定一次 shell 快照
 
-- 宿主在每轮开始（与现有 `settings`/`policy` 快照同一时机）解析一次 shell，同一份 `ResolvedShell { kind, path }` 注入 `TerminalConfig`、`PolicyConfig.command_syntax`、`SessionApprovalHook` 与 `RunApprovalContext`。审批与执行因此用同一个 shell；运行中切换设置只影响下一轮，这就是“只影响之后执行的命令”的落点。
-- `SessionApprovalStore` 的命令规则键加入 `ShellKind`：`(tool_name, ShellKind, SafeCommandPrefix)` 与 `(tool_name, ShellKind, raw)`。匹配时要求当前轮 `ShellKind` 与授予时相同。绑定 `ShellKind` 而不只绑定 `ShellSyntax`：pwsh 7 与 5.1 对 `&&` 的解析不同，bash 与 zsh 对未加引号变量的分词不同，精确字面授权在不同实现下语义可能不同。“自动”与显式选择解析到同一 `ShellKind` 时规则继续有效。
+- 生效时机（人类已确认，2026-12-09）：宿主在每轮开始（与现有 `settings`/`policy` 快照同一时机）解析一次 shell，同一份 `ResolvedShell { kind, path }` 注入 `TerminalConfig`、`PolicyConfig.command_syntax`、`SessionApprovalHook` 与 `RunApprovalContext`。审批与执行因此用同一个 shell；运行中切换设置只影响下一轮，这就是“只影响之后执行的命令”的落点。`TerminalConfig::new` 必须显式接收 `ResolvedShell`，`tool-terminal` 不提供默认的自动解析，解析来源只有每轮快照这一处；“无可用 shell”由 `src-tauri` 装配时用 `Option` 表达。
+- 主动切换：`set_terminal_shell` 写盘成功且切换前后 `effective` 的 `ShellKind` 不同时，调用 `SessionApprovalStore::clear_all()` 清空全部会话的“会话内始终允许”规则，做法与保存安全策略时一致。之后即使切回原 shell，旧规则也不再生效，需要重新授权。
+- 被动切换：`SessionApprovalStore` 的命令规则键加入 `ShellKind`，即 `(tool_name, ShellKind, SafeCommandPrefix)` 与 `(tool_name, ShellKind, raw)`，匹配时要求当前轮 `ShellKind` 与授予时相同。这一绑定处理没有经过 `set_terminal_shell` 的变化：安装 pwsh 后自动从 5.1 变为 pwsh，或已选 shell 被卸载后回退自动。被动切换时规则只是不命中、不被删除，探测结果恢复原 kind 后会重新命中。绑定 `ShellKind` 而不只绑定 `ShellSyntax`：pwsh 7 与 5.1 对 `&&` 的解析不同，bash 与 zsh 对未加引号变量的分词不同，精确字面授权在不同实现下语义可能不同。
 
 ### 6. 工具描述注入当前 shell
 
@@ -81,16 +83,16 @@ updated: 2026-12-09
 ### 7. 持久化与 IPC（演进 ADR-0021 第 1 节）
 
 - `settings.json` 的 `AppSettingsConfig` 新增 `terminalShell?: "pwsh" | "windowsPowerShell" | "gitBash" | "bash" | "zsh" | null`（`null` 或缺省为自动）。加载期未知字符串归 `null`，不导致整个文件回退默认；首发前不做旧格式兼容。
-- 新增 2 项命令（总数 19 → 21），沿用 `settings_write_lock` 与原子写：
+- 新增 2 项命令，`src-tauri/tests/config_contract.rs` 的 `EXPECTED_COMMANDS` 追加 `get_terminal_shells`、`set_terminal_shell` 两项，沿用 `settings_write_lock` 与原子写：
   - `get_terminal_shells() -> TerminalShellsDto`
-  - `set_terminal_shell({ shell: TerminalShellPreference | null }) -> TerminalShellsDto`：`shell` 不属于当前平台或当前未探测到时返回 `INVALID_INPUT` 且不写盘；`null` 总是允许。
+  - `set_terminal_shell({ shell: TerminalShellPreference | null }) -> TerminalShellsDto`：`shell` 不属于当前平台或当前未探测到时返回 `INVALID_INPUT` 且不写盘；`null` 总是允许；写盘成功且 `effective` 的 kind 改变时清空会话规则（第 5 节）。
 - `TerminalShellPreference = "pwsh" | "windowsPowerShell" | "gitBash" | "bash" | "zsh"`；`TerminalShellKind` 为前者加 `"sh"`。`TerminalShellsDto { selected: TerminalShellPreference | null, effective: TerminalShellOptionDto | null, selectedUnavailable: boolean, options: TerminalShellOptionDto[] }`，`TerminalShellOptionDto { id: TerminalShellKind, label, syntax: "powerShell" | "posix", available, path: string | null }`。`options` 为本平台全部可选候选（含不可用项，不含自动）；`effective` 是下一轮将使用的 shell（Unix 自动时 `id` 为 `"sh"`），为 `null` 表示无可用 shell。“自动”条目由前端结合 `effective.label` 展示，`options` 里没有它。
 
 ### 8. 不做
 
 - WSL（第二期：`/mnt/d` 路径映射、`WSLENV` 敏感键过滤、跨 VM 进程树清理与沙箱边界需单独设计）。
 - 按会话或按工作区的 shell 设置。
-- PowerShell 专用词法器：本批守卫只做保守判定与基线补齐，见“后果”。
+- PowerShell 专用词法器：本批守卫只做保守判定与基线补齐，见“后果”；待立项。
 - 原生程序 ANSI 代码页输出的转码。
 
 ## 备选方案与放弃原因
@@ -104,12 +106,16 @@ updated: 2026-12-09
 ## 后果（好的和坏的）
 
 - 好：模型知道当前 shell，Windows 上不再用 cmd 语法试错；去掉当前目录劫持面；审批安全结论与真实执行 shell 一致；`Allow` 命令规则在 PowerShell 下不再被引号分歧绕过。
-- 坏：PowerShell 每条命令多 0.2～0.6 秒启动时间；PowerShell 下含 `$`、`;`、中文参数的命令拿不到安全前缀，只能精确授权；切换 shell 后已授予的会话规则全部失效。
-- 残余风险：`CommandAnalyzer` 仍按 POSIX 拆分，PowerShell 特有的写法（`\;`、`"…\"`、智能引号、名字里的反引号转义如 ``Re`move-Item``、`@(...)` / `(...)` 参数子表达式、`ForEach-Object { }` 脚本块）可以让高危基线漏判。这类命令一定不满足 PowerShell 保守判定，因此不会被会话规则或 `Allow` 命令规则自动放行，只会进入人工审批；但若用户配置了不带 `commandPattern` 的 `terminal_exec` 工具级 `Allow`，基线是最后一道防线，此时可被绕过。
+- 坏：PowerShell 每条命令多 0.2～0.6 秒启动时间；PowerShell 下含 `$`、`;`、中文参数的命令拿不到安全前缀，只能精确授权；主动切换 shell 会清空所有会话的“会话内始终允许”规则。
+- 残余风险（人类已确认本阶段保持现状，2026-12-09）：`CommandAnalyzer` 仍按 POSIX 拆分。PowerShell 特有的写法（`\;`、`"…\"`、智能引号、名字里的反引号转义如 ``Re`move-Item``、`@(...)` / `(...)` 参数子表达式、`ForEach-Object { }` 脚本块）会让 POSIX 拆分结果与实际执行的语句不一致，影响有三处：
+  - 默认配置下 `terminal_exec` 本身就是不带 `commandPattern` 的工具级 `Allow`（`src-tauri/src/dto/policy.rs:36` 的 `BuiltinToolDefaultsDto` 默认值，由 `src-tauri/src/approval.rs:93-106` 生成 `default-allow-terminal_exec` 规则），命令不经人工审批直接执行。
+  - 因此 PowerShell 下按 POSIX 拆分的高危基线是唯一防线，上述写法可以让它漏判。
+  - 用户自定义的 `Deny` / `Ask` `commandPattern` 规则同样按 POSIX 拆分后的简单命令匹配，也能被 PowerShell 分隔写法绕过，如 `git status \; git push --force` 绕过 `Deny git push*`，``Re`move-Item -Recurse src`` 绕过 `Ask Remove-Item*`。
+  - 本 ADR 的保守判定只保证会话规则与 `Allow` 命令规则不会放宽上述情形。完整的 PowerShell 词法器作为待立项任务登记在 [执行计划](../../exec-plans/active/terminal-shell-selection.md)。
 
 ## 如何机械地守住这个决策
 
-- `crates/command-guard`：PowerShell 绕过用例矩阵（见 T-067 A2）与 POSIX 既有矩阵并列，删掉任一判定条件都会有用例失败；`is_windows` 形参与平台包装函数删除后，`cfg!(windows)` 不再出现在授权路径（`src-tauri/src/approval.rs`），由 `git grep -n "cfg!(windows)" -- src-tauri/src/approval.rs` 无输出核对。
+- `crates/command-guard`：PowerShell 绕过用例矩阵（见 T-067 A1）与 POSIX 既有矩阵并列，删掉任一判定条件都会有用例失败；另有一条性质测试锁定“传参重新加引号”这一层：对每个判为安全的输入，按 PS 5.1 legacy 规则拼出命令行，再按 MSVCRT 规则切分，结果须与 POSIX 词法的 token 序列逐项相等；`is_windows` 形参与平台包装函数删除后，`cfg!(windows)` 不再出现在授权路径（`src-tauri/src/approval.rs`），由 `git grep -n "cfg!(windows)" -- src-tauri/src/approval.rs` 无输出核对。
 - `crates/approval-policy`：PowerShell 语法下 `Allow` 命令规则对绕过串回落 `Ask` 的单测。
-- `src-tauri`：会话规则在 `ShellKind` 改变后不命中的单测；`tests/config_contract.rs` 命令清单为 21 项。
-- `crates/tool-terminal`：各 `ShellKind` 的启动参数与收尾段由纯函数单测锁定；Windows CI 上对 pwsh 与 5.1 各跑一次退出码、中文输出与进程树清理集成用例。
+- `src-tauri`：被动切换后会话规则不命中、主动切换后规则被清空且切回也不命中的单测；`tests/config_contract.rs` 的 `EXPECTED_COMMANDS` 包含两项新命令。
+- `crates/tool-terminal`：各 `ShellKind` 的启动参数（含 `-ExecutionPolicy RemoteSigned`）与收尾段由纯函数单测锁定；Windows CI 上对 pwsh 与 5.1 各跑一次退出码、中文输出与进程树清理集成用例。

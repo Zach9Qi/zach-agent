@@ -12,7 +12,7 @@ task: T-069
 ## 范围
 - 做：
   - `src/features/settings/TerminalShellGroup.tsx`（新文件）：`SettingsGroup` 内一行 `Select`，选项为“自动（`effective.label`）”加 `options` 全部候选；不可用候选禁用并标注未检测到；选择即调用 `setTerminalShell`，失败时回滚到上一次成功值并在组内显示错误。
-  - 组内说明文字传达两件事：切换从下一轮对话生效；已授予的“会话内始终允许”规则需重新授权。
+  - 组内说明文字传达两件事：切换从下一轮对话生效（人类已确认的按轮快照语义）；切换成功后所有会话已授予的“会话内始终允许”规则立即清空，切回原 shell 也需重新授权（与 T-068 `set_terminal_shell` 在生效 shell 改变时调用 `clear_all()` 一致；选择后生效 shell 不变时不清空，文案不承诺“每次选择都清空”）。
   - 提示：`selectedUnavailable` 为真时显示“已选的 X 未检测到，当前使用 Y”类提示；`effective` 为 `null` 时显示终端工具不可用提示。
   - `src/features/settings/SettingsView.tsx`：在“通用”页“执行”分组后挂载，沿用常驻挂载 + `hidden` 切换；非桌面环境（`isDesktop` 为假）禁用。
   - `src/features/settings/settings-index.ts`：新增终端分组关键词（终端、shell、PowerShell、pwsh、Git Bash、bash、zsh），搜索“终端”同时命中本分组与安全页既有条目。
