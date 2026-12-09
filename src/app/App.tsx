@@ -3,6 +3,7 @@ import { lazy, Suspense, useEffect, useRef, useState } from "react";
 
 import { AppInfoPanel } from "@/features/app-info/AppInfoPanel";
 import { ChatWorkspace } from "@/features/chat/ChatWorkspace";
+import { RewindConfirmDialog } from "@/features/chat/RewindConfirmDialog";
 import { SessionCacheIndicator } from "@/features/chat/SessionCacheIndicator";
 import { SettingsView } from "@/features/settings/SettingsView";
 import { Sidebar } from "@/features/window-chrome/Sidebar";
@@ -30,6 +31,7 @@ import { useChatSessions } from "./hooks/use-chat-sessions";
 import { useChatStreamRunner } from "./hooks/use-chat-stream-runner";
 import { useRuntimeSettings } from "./hooks/use-runtime-settings";
 import { useSessionApprovals } from "./hooks/use-session-approvals";
+import { useSessionRewind } from "./hooks/use-session-rewind";
 import { useSessionWorkspace } from "./hooks/use-session-workspace";
 
 // 生产构建里 import.meta.env.DEV 被替换成 false，整个三元连同动态 import 一起作为死代码删除，
@@ -73,6 +75,14 @@ function WorkbenchShell() {
   const runtime = useRuntimeSettings({
     isDesktop,
     onApiKeyReady: chatSessions.clearMissingApiKeyErrors,
+  });
+  const rewind = useSessionRewind({
+    isDesktop,
+    activeSessionId: chatSessions.activeSessionId,
+    coordRef,
+    runsRef,
+    setSessionError: chatSessions.setSessionError,
+    applyRewindResult: chatSessions.applyRewindResult,
   });
   const windowMaximized = useWindowMaximized(
     isDesktop && (runtime.effectivePlatform === "windows" || runtime.effectivePlatform === "linux"),
@@ -136,18 +146,23 @@ function WorkbenchShell() {
   }
 
   function handleNewSession() {
+    rewind.resetForSessionChange();
     chatSessions.startNewSession();
     workspace.resetPendingWorkspace();
     setView("chat");
   }
 
   function handleSelectSession(sessionId: string) {
+    rewind.resetForSessionChange();
     workspace.clearWorkspaceError();
     setView("chat");
     chatSessions.selectSession(sessionId);
   }
 
   async function handleDeleteSession(sessionId: string): Promise<boolean> {
+    if (chatSessions.activeSessionId === sessionId) {
+      rewind.resetForSessionChange();
+    }
     const result = await chatSessions.deleteSessionById(sessionId);
     if (result.clearedActive) {
       workspace.resetPendingWorkspace();
@@ -282,12 +297,25 @@ function WorkbenchShell() {
               onClearWorkspace={workspace.handleClearWorkspace}
               onClearWorkspaceError={workspace.clearWorkspaceError}
               onResolveApproval={approvals.handleResolveApproval}
+              rewindBusy={rewind.rewindBusy}
+              onRequestRewind={rewind.requestRewind}
+              focusComposerSignal={rewind.focusComposerSignal}
               showScrollToBottom={!isChatAtBottom}
               onScrollToBottom={pinChatToBottom}
             />
           </main>
         </div>
       </div>
+      {rewind.preview && (
+        <RewindConfirmDialog
+          preview={rewind.preview}
+          currentWorkspaceRoot={workspace.currentWorkspaceRoot}
+          submitting={rewind.submitting}
+          submitError={rewind.submitError}
+          onConfirm={rewind.confirmRewind}
+          onClose={rewind.closeDialog}
+        />
+      )}
     </div>
   );
 }

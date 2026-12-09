@@ -8,6 +8,9 @@ import type {
   ChatStreamEnvelope,
   RenameSessionInput,
   ResolveApprovalInput,
+  RewindPreviewDto,
+  RewindSessionInput,
+  RewindSessionResultDto,
   SendMessageInput,
   SessionDetailDto,
   SessionIdInput,
@@ -97,6 +100,11 @@ export interface DesktopTestHarness {
   deleteInputs: SessionIdInput[];
   workspaceInputs: SetSessionWorkspaceInput[];
   resolveApprovalInputs: ResolveApprovalInput[];
+  previewRewindInputs: RewindSessionInput[];
+  rewindSessionInputs: RewindSessionInput[];
+  rewindPreviews?: Record<string, Partial<RewindPreviewDto>> | undefined;
+  failNextPreviewRewind?: IpcError | undefined;
+  failNextRewindSession?: IpcError | undefined;
   dialogPaths: Array<string | null>;
   resolveApprovalQueue: Array<{ resolved?: boolean; error?: IpcError }>;
   syncModelsResult?: string[] | undefined;
@@ -304,6 +312,8 @@ export function setupDesktopMock(options?: {
   const deleteInputs: SessionIdInput[] = [];
   const workspaceInputs: SetSessionWorkspaceInput[] = [];
   const resolveApprovalInputs: ResolveApprovalInput[] = [];
+  const previewRewindInputs: RewindSessionInput[] = [];
+  const rewindSessionInputs: RewindSessionInput[] = [];
   const dialogPaths: Array<string | null> = [];
   const resolveApprovalQueue: Array<{ resolved?: boolean; error?: IpcError }> = [];
   const deferredDetails: DeferredDetailRequest[] = [];
@@ -384,6 +394,8 @@ export function setupDesktopMock(options?: {
     deleteInputs,
     workspaceInputs,
     resolveApprovalInputs,
+    previewRewindInputs,
+    rewindSessionInputs,
     dialogPaths,
     resolveApprovalQueue,
     deferredDetails,
@@ -991,6 +1003,95 @@ export function setupDesktopMock(options?: {
         const input = args.input as CancelRunInput;
         cancelInputs.push(input);
         return Promise.resolve({ accepted: true });
+      }
+      case "preview_rewind": {
+        const input = args.input as RewindSessionInput;
+        previewRewindInputs.push(input);
+        if (harness.failNextPreviewRewind) {
+          const err = harness.failNextPreviewRewind;
+          harness.failNextPreviewRewind = undefined;
+          return Promise.reject(err);
+        }
+        const history = messagesMap.get(input.sessionId) ?? [];
+        const targetIdx = history.findIndex((item) => item.id === input.messageId);
+        const target = targetIdx >= 0 ? history[targetIdx] : undefined;
+        if (!target || target.role !== "user") {
+          return Promise.reject({
+            code: "INVALID_INPUT",
+            message: "目标用户消息不存在",
+            retryable: false,
+          });
+        }
+        const removedUserTurns = history
+          .slice(targetIdx)
+          .filter((item) => item.role === "user").length;
+        const preview: RewindPreviewDto = {
+          sessionId: input.sessionId,
+          messageId: input.messageId,
+          targetContent: target.content,
+          removedUserTurns,
+          subsequentUserTurns: Math.max(0, removedUserTurns - 1),
+          affectedFiles: [],
+          hasTerminalExec: false,
+          ...harness.rewindPreviews?.[input.messageId],
+        };
+        return Promise.resolve(preview);
+      }
+      case "rewind_session": {
+        const input = args.input as RewindSessionInput;
+        rewindSessionInputs.push(input);
+        if (harness.failNextRewindSession) {
+          const err = harness.failNextRewindSession;
+          harness.failNextRewindSession = undefined;
+          return Promise.reject(err);
+        }
+        const session = sessionMap.get(input.sessionId);
+        if (!session) {
+          return Promise.reject({
+            code: "INVALID_INPUT",
+            message: `会话 \`${input.sessionId}\` 不存在`,
+            retryable: false,
+          });
+        }
+        const history = messagesMap.get(input.sessionId) ?? [];
+        const targetIdx = history.findIndex((item) => item.id === input.messageId);
+        const target = targetIdx >= 0 ? history[targetIdx] : undefined;
+        if (!target || target.role !== "user") {
+          return Promise.reject({
+            code: "INVALID_INPUT",
+            message: "目标用户消息不存在",
+            retryable: false,
+          });
+        }
+        const remaining = history.slice(0, targetIdx);
+        messagesMap.set(input.sessionId, remaining);
+        const lastTs =
+          remaining.length > 0
+            ? (remaining[remaining.length - 1]?.createdAtMs ?? session.createdAtMs)
+            : session.createdAtMs;
+        const updatedSession: SessionSummaryDto = {
+          ...session,
+          updatedAtMs: Math.max(session.createdAtMs, lastTs),
+          isActive: false,
+        };
+        sessionMap.set(input.sessionId, updatedSession);
+        const override = harness.rewindPreviews?.[input.messageId];
+        const files = override?.affectedFiles ?? [];
+        const result: RewindSessionResultDto = {
+          detail: {
+            session: updatedSession,
+            messages: remaining.map((m) => ({
+              ...m,
+              ...(m.role === "assistant" && !m.status ? { status: "completed" as const } : {}),
+            })),
+            isActive: false,
+          },
+          restoredPrompt: target.content,
+          restoredFileCount: files.filter((f) => f.action === "restore").length,
+          deletedFileCount: files.filter((f) => f.action === "delete").length,
+          skippedUnrestorableCount: files.filter((f) => f.action === "unrestorable").length,
+        };
+        return Promise.resolve(result);
       }
       case "plugin:window|is_maximized":
         return Promise.resolve(windowMaximized);

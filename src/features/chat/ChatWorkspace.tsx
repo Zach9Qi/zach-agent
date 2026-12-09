@@ -1,5 +1,12 @@
 import { ArrowDown, ArrowUp, ChevronsDown, Square } from "lucide-react";
-import { Fragment, useRef, type FormEvent, type KeyboardEvent, type ReactNode } from "react";
+import {
+  Fragment,
+  useEffect,
+  useRef,
+  type FormEvent,
+  type KeyboardEvent,
+  type ReactNode,
+} from "react";
 
 import { Button } from "@/lib/ui/button";
 import { useAutoResizeTextarea } from "@/lib/ui/use-auto-resize-textarea";
@@ -11,6 +18,12 @@ import type { SettingsTabId } from "@/types/ui-navigation";
 import { ApprovalCard } from "./ApprovalCard";
 import { ChatEmptyState } from "./ChatEmptyState";
 import { MarkdownContent } from "./MarkdownContent";
+import {
+  formatMessageIsoDateTime,
+  formatMessageTimestamp,
+  getRewindDisabledReason,
+  isTerminalAssistantStatus,
+} from "./message-time";
 import { ModelSwitcher } from "./ModelSwitcher";
 import { formatStepStatusLabel } from "./step-format";
 import {
@@ -23,6 +36,7 @@ import {
   resolveTurnPresentation,
 } from "./step-projection";
 import { StepTimeline } from "./StepTimeline";
+import { UserMessageFooter } from "./UserMessageFooter";
 import { WorkspacePicker } from "./WorkspacePicker";
 
 export interface ChatWorkspaceProps {
@@ -53,6 +67,9 @@ export interface ChatWorkspaceProps {
   onClearWorkspace?: () => Promise<boolean>;
   onClearWorkspaceError?: () => void;
   onResolveApproval?: (item: ApprovalCardItem, decision: ApprovalDecision) => void;
+  rewindBusy?: boolean;
+  onRequestRewind?: (message: ChatMessage) => void;
+  focusComposerSignal?: number;
   showScrollToBottom?: boolean;
   onScrollToBottom?: () => void;
 }
@@ -137,11 +154,25 @@ export function ChatWorkspace({
   onClearWorkspace = NOOP_ASYNC_FALSE,
   onClearWorkspaceError = NOOP,
   onResolveApproval = NOOP,
+  rewindBusy = false,
+  onRequestRewind = NOOP,
+  focusComposerSignal = 0,
   showScrollToBottom = false,
   onScrollToBottom = NOOP,
 }: ChatWorkspaceProps) {
   const textareaRef = useRef<HTMLTextAreaElement>(null);
   useAutoResizeTextarea(textareaRef, draft);
+
+  // 回退确认弹窗关闭并提交新消息列表后，由单调递增信号驱动聚焦输入框并将光标移至文末，
+  // 晚于 Dialog 卸载清理阶段执行，避免 previousFocusRef 回焦抢占焦点（ADR-0023 第 5 节）。
+  useEffect(() => {
+    if (focusComposerSignal <= 0) return;
+    const textarea = textareaRef.current;
+    if (!textarea) return;
+    textarea.focus();
+    const length = textarea.value.length;
+    textarea.setSelectionRange(length, length);
+  }, [focusComposerSignal]);
 
   const canSend =
     isDesktop && !isStreaming && !sessionLoading && !workspaceSaving && draft.trim() !== "";
@@ -196,11 +227,22 @@ export function ChatWorkspace({
 
   const renderedMessages = messages.map((message, messageIndex) => {
     if (message.role === "user") {
+      const rewindDisabledReason = getRewindDisabledReason(message, {
+        isDesktop,
+        isStreaming,
+        sessionLoading,
+        rewindBusy,
+      });
       return (
-        <div key={message.id} data-message-role="user" className="flex justify-end">
+        <div key={message.id} data-message-role="user" className="group flex flex-col items-end">
           <div className="max-w-[78%] space-y-3 rounded-lg border border-accent-border bg-accent-tint px-4 py-2.5 text-body text-fg">
             {renderParagraphs(message.content)}
           </div>
+          <UserMessageFooter
+            message={message}
+            rewindDisabledReason={rewindDisabledReason}
+            onRewind={onRequestRewind}
+          />
         </div>
       );
     }
@@ -221,6 +263,11 @@ export function ChatWorkspace({
     const isLatestTurn = messageIndex === messages.length - 1;
     const timelineAlertError =
       isLatestTurn && timelineCarriesChatError && chatError ? chatError.message : undefined;
+    const assistantFormattedTime = isTerminalAssistantStatus(message.status)
+      ? formatMessageTimestamp(message.createdAtMs)
+      : null;
+    const assistantIsoDateTime =
+      assistantFormattedTime !== null ? formatMessageIsoDateTime(message.createdAtMs) : undefined;
 
     return (
       <article
@@ -280,6 +327,16 @@ export function ChatWorkspace({
           message.content.length === 0 && (
             <p className="text-meta text-fg-secondary">本次回复未完成</p>
           )}
+        {assistantFormattedTime !== null && (
+          <div className="flex items-center justify-start">
+            <time
+              dateTime={assistantIsoDateTime}
+              className="select-none text-meta text-fg-secondary tabular-nums"
+            >
+              {assistantFormattedTime}
+            </time>
+          </div>
+        )}
       </article>
     );
   });

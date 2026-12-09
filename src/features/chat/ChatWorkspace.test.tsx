@@ -1,4 +1,4 @@
-import { fireEvent, render, screen, within } from "@testing-library/react";
+import { act, fireEvent, render, screen, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { describe, expect, it, vi } from "vitest";
 
@@ -75,6 +75,9 @@ function renderWorkspace(overrides?: {
   onSelectWorkspace?: (path: string) => Promise<boolean>;
   onClearWorkspace?: () => Promise<boolean>;
   onResolveApproval?: (item: ApprovalCardItem, decision: "once" | "always" | "deny") => void;
+  rewindBusy?: boolean;
+  onRequestRewind?: (message: ChatMessage) => void;
+  focusComposerSignal?: number;
   showScrollToBottom?: boolean;
   onScrollToBottom?: () => void;
 }) {
@@ -113,6 +116,11 @@ function renderWorkspace(overrides?: {
         : {})}
       {...(overrides?.onClearWorkspace ? { onClearWorkspace: overrides.onClearWorkspace } : {})}
       {...(overrides?.onResolveApproval ? { onResolveApproval: overrides.onResolveApproval } : {})}
+      {...(overrides?.rewindBusy !== undefined ? { rewindBusy: overrides.rewindBusy } : {})}
+      {...(overrides?.onRequestRewind ? { onRequestRewind: overrides.onRequestRewind } : {})}
+      {...(overrides?.focusComposerSignal !== undefined
+        ? { focusComposerSignal: overrides.focusComposerSignal }
+        : {})}
       {...(overrides?.showScrollToBottom !== undefined
         ? { showScrollToBottom: overrides.showScrollToBottom }
         : {})}
@@ -1930,5 +1938,248 @@ describe("ChatWorkspace 键盘交互、流式状态与安全渲染", () => {
     );
     expect(screen.getByText("已拒绝：用户拒绝")).toBeVisible();
     expect(screen.getByRole("alert")).toHaveTextContent("模型服务请求失败（可重试）：上游返回 503");
+  });
+
+  it("展示用户发送时间与助手终态底部时间（流式态隐藏、多步 ReAct 仅底部一次）", () => {
+    const userTs = new Date(2026, 11, 9, 9, 8, 7).getTime();
+    const completedTs = new Date(2026, 11, 9, 9, 8, 25).getTime();
+    const cancelledTs = new Date(2026, 11, 9, 9, 9, 10).getTime();
+    const maxStepsTs = new Date(2026, 11, 9, 9, 10, 15).getTime();
+    const failedTs = new Date(2026, 11, 9, 9, 11, 20).getTime();
+    const streamingTs = new Date(2026, 11, 9, 9, 12, 30).getTime();
+
+    const { container } = renderWorkspace({
+      messages: [
+        { id: "s1:msg:0", role: "user", content: "第一轮提问", createdAtMs: userTs },
+        {
+          id: "s1:msg:1",
+          role: "assistant",
+          content: "多步最终结论",
+          createdAtMs: completedTs,
+          status: "completed",
+          steps: [
+            {
+              id: "r1:step:0",
+              stepIndex: 0,
+              status: "completed",
+              text: "先读文件",
+              toolCalls: [
+                {
+                  toolUseId: "tu-1",
+                  toolName: "file_read",
+                  arguments: { path: "README.md" },
+                  status: "completed",
+                },
+              ],
+            },
+            {
+              id: "r1:step:1",
+              stepIndex: 1,
+              status: "completed",
+              text: "多步最终结论",
+              toolCalls: [],
+            },
+          ],
+        },
+        {
+          id: "s1:msg:2",
+          role: "assistant",
+          content: "中断前内容",
+          createdAtMs: cancelledTs,
+          status: "cancelled",
+        },
+        {
+          id: "s1:msg:3",
+          role: "assistant",
+          content: "步数上限内容",
+          createdAtMs: maxStepsTs,
+          status: "max_steps_exceeded",
+        },
+        {
+          id: "s1:msg:4",
+          role: "assistant",
+          content: "",
+          createdAtMs: failedTs,
+          status: "failed",
+        },
+        {
+          id: "s1:msg:5",
+          role: "assistant",
+          content: "正在流式输出",
+          createdAtMs: streamingTs,
+          status: "streaming",
+        },
+        { id: "msg-99", role: "user", content: "尚未落盘消息" },
+      ],
+    });
+
+    const userBlocks = container.querySelectorAll('[data-message-role="user"]');
+    expect(within(userBlocks[0] as HTMLElement).getByText("2026-12-09 09:08:07")).toBeVisible();
+    expect(userBlocks[1]?.querySelector("time")).toBeNull();
+
+    const assistantBlocks = container.querySelectorAll('[data-message-role="assistant"]');
+    // 多步 ReAct 仅在最底部渲染一次时间。
+    expect(assistantBlocks[0]?.querySelectorAll("time")).toHaveLength(1);
+    expect(within(assistantBlocks[0] as HTMLElement).getByText("2026-12-09 09:08:25")).toBeVisible();
+    expect(within(assistantBlocks[1] as HTMLElement).getByText("2026-12-09 09:09:10")).toBeVisible();
+    expect(within(assistantBlocks[2] as HTMLElement).getByText("2026-12-09 09:10:15")).toBeVisible();
+    expect(within(assistantBlocks[3] as HTMLElement).getByText("2026-12-09 09:11:20")).toBeVisible();
+    // streaming 状态不显示时间。
+    expect(assistantBlocks[4]?.querySelector("time")).toBeNull();
+    expect(screen.queryByText("2026-12-09 09:12:30")).toBeNull();
+  });
+
+  it("用户消息复制按钮复制原文并 1.5s 恢复，生成中可用且剪贴板拒绝时静默不打断", async () => {
+    vi.useFakeTimers();
+    try {
+      const writeText = vi.fn().mockResolvedValueOnce(undefined).mockRejectedValueOnce(new Error("denied"));
+      Object.defineProperty(navigator, "clipboard", {
+        configurable: true,
+        value: { writeText },
+      });
+
+      const rawContent = "保留 *原样* 符号\n第二行 `code`";
+      renderWorkspace({
+        isStreaming: true,
+        messages: [
+          {
+            id: "s1:msg:0",
+            role: "user",
+            content: rawContent,
+            createdAtMs: new Date(2026, 11, 9, 10, 0, 0).getTime(),
+          },
+        ],
+      });
+
+      const copyBtn = screen.getByRole("button", { name: "复制消息" });
+      expect(copyBtn).toBeEnabled();
+
+      await act(async () => {
+        fireEvent.click(copyBtn);
+        await Promise.resolve();
+      });
+      expect(writeText).toHaveBeenCalledWith(rawContent);
+      expect(screen.getByRole("button", { name: "已复制消息" })).toBeInTheDocument();
+
+      await act(async () => {
+        await vi.advanceTimersByTimeAsync(1500);
+      });
+      expect(screen.getByRole("button", { name: "复制消息" })).toBeInTheDocument();
+
+      // 第二次剪贴板失败时静默保持未复制图标，不抛错。
+      await act(async () => {
+        fireEvent.click(screen.getByRole("button", { name: "复制消息" }));
+        await Promise.resolve();
+      });
+      expect(writeText).toHaveBeenCalledTimes(2);
+      expect(screen.queryByRole("button", { name: "已复制消息" })).toBeNull();
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it("用户消息回退按钮覆盖流式、非桌面、未落盘与繁忙禁用态，就绪态触发回退回调", async () => {
+    const user = userEvent.setup();
+    const onRequestRewind = vi.fn();
+    const committedMsg: ChatMessage = {
+      id: "s1:msg:0",
+      role: "user",
+      content: "已落盘提问",
+      createdAtMs: new Date(2026, 11, 9, 10, 0, 0).getTime(),
+    };
+    const optimisticMsg: ChatMessage = {
+      id: "msg-1",
+      role: "user",
+      content: "乐观临时消息",
+    };
+
+    const { rerender } = render(
+      <ChatWorkspace
+        isDesktop={true}
+        runtimeStatus={readyStatus}
+        runtimeLoading={false}
+        runtimeError={null}
+        messages={[committedMsg, optimisticMsg]}
+        draft=""
+        isStreaming={false}
+        chatError={null}
+        onDraftChange={vi.fn()}
+        onSend={vi.fn()}
+        onStop={vi.fn()}
+        onOpenSettings={vi.fn()}
+        onRequestRewind={onRequestRewind}
+      />,
+    );
+
+    const rewindButtons = screen.getAllByRole("button", { name: "回退到此消息" });
+    const firstRewindBtn = rewindButtons[0];
+    const secondRewindBtn = rewindButtons[1];
+    expect(firstRewindBtn).toBeEnabled();
+    expect(secondRewindBtn).toBeDisabled();
+    if (!firstRewindBtn) throw new Error("未找到首条回退按钮");
+
+    await user.click(firstRewindBtn);
+    expect(onRequestRewind).toHaveBeenCalledWith(committedMsg);
+
+    // 生成中禁用。
+    rerender(
+      <ChatWorkspace
+        isDesktop={true}
+        runtimeStatus={readyStatus}
+        runtimeLoading={false}
+        runtimeError={null}
+        messages={[committedMsg]}
+        draft=""
+        isStreaming={true}
+        chatError={null}
+        onDraftChange={vi.fn()}
+        onSend={vi.fn()}
+        onStop={vi.fn()}
+        onOpenSettings={vi.fn()}
+        onRequestRewind={onRequestRewind}
+      />,
+    );
+    expect(screen.getByRole("button", { name: "回退到此消息" })).toBeDisabled();
+
+    // 非桌面预览态禁用。
+    rerender(
+      <ChatWorkspace
+        isDesktop={false}
+        runtimeStatus={readyStatus}
+        runtimeLoading={false}
+        runtimeError={null}
+        messages={[committedMsg]}
+        draft=""
+        isStreaming={false}
+        chatError={null}
+        onDraftChange={vi.fn()}
+        onSend={vi.fn()}
+        onStop={vi.fn()}
+        onOpenSettings={vi.fn()}
+        onRequestRewind={onRequestRewind}
+      />,
+    );
+    expect(screen.getByRole("button", { name: "回退到此消息" })).toBeDisabled();
+
+    // 回退准备中/繁忙态禁用。
+    rerender(
+      <ChatWorkspace
+        isDesktop={true}
+        runtimeStatus={readyStatus}
+        runtimeLoading={false}
+        runtimeError={null}
+        messages={[committedMsg]}
+        draft=""
+        isStreaming={false}
+        chatError={null}
+        rewindBusy={true}
+        onDraftChange={vi.fn()}
+        onSend={vi.fn()}
+        onStop={vi.fn()}
+        onOpenSettings={vi.fn()}
+        onRequestRewind={onRequestRewind}
+      />,
+    );
+    expect(screen.getByRole("button", { name: "回退到此消息" })).toBeDisabled();
   });
 });
