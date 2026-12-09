@@ -13,7 +13,7 @@ import { defineConfig } from "vitest/config";
 const devHost = process.env.TAURI_DEV_HOST ?? "127.0.0.1";
 
 // 把含 <defs> 内部 id（如 linearGradient）的图标改写为按实例 React.useId() 作用域化，
-// 防止同页挂载多份同厂商图标且首个位于 hidden 容器时 url(#id) 解析到隐藏节点导致图标变空白。
+// 防止同页挂载多份同品牌图标且首个位于 hidden 容器时 url(#id) 或 href="#id" 解析到隐藏节点导致图标变空白。
 async function compileReactIcon(svg: string): Promise<string> {
   const jsx = await transformSvgr(svg, {
     plugins: ["@svgr/plugin-jsx"],
@@ -21,7 +21,11 @@ async function compileReactIcon(svg: string): Promise<string> {
     titleProp: true,
   });
   const ids = [...new Set([...jsx.matchAll(/\bid="([^"]+)"/g)].map((m) => m[1] ?? ""))].filter(
-    (id) => id !== "" && jsx.includes(`url(#${id})`),
+    (id) =>
+      id !== "" &&
+      (jsx.includes(`url(#${id})`) ||
+        jsx.includes(`href="#${id}"`) ||
+        jsx.includes(`xlinkHref="#${id}"`)),
   );
   if (ids.length === 0) return jsx;
 
@@ -32,13 +36,18 @@ async function compileReactIcon(svg: string): Promise<string> {
     const escaped = id.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
     scoped = scoped
       .replace(new RegExp(`\\bid="${escaped}"`, "g"), `id={\`\${__uid}-${id}\`}`)
-      .replace(new RegExp(`"url\\(#${escaped}\\)"`, "g"), `{\`url(#\${__uid}-${id})\`}`);
+      .replace(new RegExp(`"url\\(#${escaped}\\)"`, "g"), `{\`url(#\${__uid}-${id})\`}`)
+      .replace(
+        new RegExp(`\\b(xlinkHref|href)="#${escaped}"`, "g"),
+        `$1={\`#\${__uid}-${id}\`}`,
+      );
   }
   return scoped;
 }
 
 export default defineConfig({
-  // 厂商官方 logo 在构建期从本地 @proj-airi/lobe-icons（@lobehub/icons 的 Iconify JSON 集）按需内联，
+  // 厂商与终端 shell 官方 logo 在构建期由 unplugin-icons 从本地 Iconify JSON 集
+  // （@proj-airi/lobe-icons、@iconify-json/{devicon,vscode-icons,logos}）按需内联，
   // 运行时不联网；常规交互图标仍走 lucide-react。
   plugins: [
     react(),

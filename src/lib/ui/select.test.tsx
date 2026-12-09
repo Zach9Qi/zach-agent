@@ -273,6 +273,53 @@ describe("Select 自定义下拉选择原语", () => {
     }
   });
 
+  it("支持选项前置图标并在触发器与弹层渲染，allowReselect 开启时重选当前项也触发回调", async () => {
+    const user = userEvent.setup();
+    const onDefaultChange = vi.fn();
+    const onReselectChange = vi.fn();
+    const iconOptions: readonly SelectOption<"auto" | "pwsh">[] = [
+      { value: "auto", label: "自动", icon: <svg data-testid="icon-auto" aria-hidden="true" /> },
+      { value: "pwsh", label: "PowerShell 7", icon: <svg data-testid="icon-pwsh" aria-hidden="true" /> },
+    ];
+
+    const { rerender } = render(
+      <Select
+        aria-label="终端"
+        value="auto"
+        options={iconOptions}
+        onValueChange={onDefaultChange}
+      />,
+    );
+
+    const trigger = screen.getByRole("combobox", { name: "终端" });
+    expect(within(trigger).getByTestId("icon-auto")).toBeInTheDocument();
+
+    await user.click(trigger);
+    const listbox = screen.getByRole("listbox", { name: "终端" });
+    const autoOpt = within(listbox).getByRole("option", { name: "自动" });
+    const pwshOpt = within(listbox).getByRole("option", { name: "PowerShell 7" });
+    expect(within(autoOpt).getByTestId("icon-auto")).toBeInTheDocument();
+    expect(within(pwshOpt).getByTestId("icon-pwsh")).toBeInTheDocument();
+
+    // 默认 allowReselect=false：点击当前已选项不重复回调。
+    await user.click(autoOpt);
+    expect(onDefaultChange).not.toHaveBeenCalled();
+
+    // allowReselect=true：点击当前显示值仍触发回调。
+    rerender(
+      <Select
+        aria-label="终端"
+        value="auto"
+        allowReselect
+        options={iconOptions}
+        onValueChange={onReselectChange}
+      />,
+    );
+    await user.click(trigger);
+    await user.click(within(screen.getByRole("listbox")).getByRole("option", { name: "自动" }));
+    expect(onReselectChange).toHaveBeenCalledWith("auto");
+  });
+
   it("全站业务与样板组件源码不再使用原生 <select> 元素", () => {
     const entries = Object.entries(PRODUCTION_TSX_SOURCES);
     expect(entries.length).toBeGreaterThan(0);

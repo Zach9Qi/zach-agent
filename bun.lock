@@ -19,6 +19,9 @@
       },
       "devDependencies": {
         "@eslint/js": "^10.0.1",
+        "@iconify-json/devicon": "^1.2.89",
+        "@iconify-json/logos": "^1.2.21",
+        "@iconify-json/vscode-icons": "^1.2.105",
         "@playwright/test": "^1.65.1",
         "@proj-airi/lobe-icons": "^1.0.19",
         "@svgr/core": "^8.1.0",
@@ -125,6 +128,12 @@
     "@humanwhocodes/module-importer": ["@humanwhocodes/module-importer@1.0.1", "https://registry.npmmirror.com/@humanwhocodes/module-importer/-/module-importer-1.0.1.tgz", {}, "sha512-bxveV4V8v5Yb4ncFTT3rPSgZBOpCkjfK0y4oVVVJwIuDVBRMDXrPyXRL988i5ap9m9bnyEEjWfm5WkBmtffLfA=="],
 
     "@humanwhocodes/retry": ["@humanwhocodes/retry@0.4.3", "https://registry.npmmirror.com/@humanwhocodes/retry/-/retry-0.4.3.tgz", {}, "sha512-bV0Tgo9K4hfPCek+aMAn81RppFKv2ySDQeMoSZuvTASywNTnVJCArCZE2FWqpvIatKu7VMRLWlR1EazvVhDyhQ=="],
+
+    "@iconify-json/devicon": ["@iconify-json/devicon@1.2.89", "", { "dependencies": { "@iconify/types": "*" } }, "sha512-KxV7lHS5Rd6yEXNhckz+c1TdeqaMFSFMd4c/9VR0Hx3I/8v8bk3AeZEAElPvIlcjs188B/gszIMEpbzXyELzVQ=="],
+
+    "@iconify-json/logos": ["@iconify-json/logos@1.2.21", "", { "dependencies": { "@iconify/types": "*" } }, "sha512-iGTg0qaVfEvrmz7Cml9zDlv8S5wSOjn9Jg4MoTml9o/GKpMDbeF/tgtbPfR7/0UhzMnBfmmiKeyG6hlR3KpaaA=="],
+
+    "@iconify-json/vscode-icons": ["@iconify-json/vscode-icons@1.2.105", "", { "dependencies": { "@iconify/types": "*" } }, "sha512-NHiHqkRCptAYUNxIw+MoEab9BJciZI+f7opqslEWpHEFCTwALI87haHRzkwDf7j2l+FyKo8aFhkiB4lYQjVd6Q=="],
 
     "@iconify/types": ["@iconify/types@2.0.0", "https://registry.npmmirror.com/@iconify/types/-/types-2.0.0.tgz", {}, "sha512-+wluvCrRhXrhyOmRDJ3q8mux9JkKy5SJ/v8ol2tu4FVjyYvtEzkc/3pK15ET6RKg4b4w4BmTk1+gsCUhf21Ykg=="],
 

@@ -26,10 +26,16 @@ function isTerminalShellPreference(id: TerminalShellKind): id is TerminalShellPr
   return id !== "sh";
 }
 
-export function toTerminalShellSelectValue(
-  selected: TerminalShellPreference | null,
+export function resolveTerminalShellSelectValue(
+  shells: TerminalShellsDto | null,
 ): TerminalShellSelectValue {
-  return selected ?? AUTO_TERMINAL_SHELL_VALUE;
+  if (!shells || shells.selected === null || shells.selectedUnavailable) {
+    return AUTO_TERMINAL_SHELL_VALUE;
+  }
+  const hasAvailableSelected = shells.options.some(
+    (option) => option.id === shells.selected && option.available,
+  );
+  return hasAvailableSelected ? shells.selected : AUTO_TERMINAL_SHELL_VALUE;
 }
 
 export function fromTerminalShellSelectValue(
@@ -48,7 +54,8 @@ function resolveSelectedShellLabel(
   );
 }
 
-// 推导 Select 下拉选项：仅当实际生效项由自动解析得出（未显式选择，或已选项不可用而回退自动）时，
+// 推导 Select 下拉选项：仅展示“自动”与本机实际探测到的可用终端，未检测到的候选直接隐藏，不做禁用项。
+// 仅当实际生效项由自动解析得出（未显式选择，或已选项不可用而回退自动）时，
 // 在“自动”项括号中展示 effective.label，避免显式选择 Git Bash/zsh 后把显式项误标为“自动”的解析目标。
 export function buildTerminalShellSelectOptions(
   shells: TerminalShellsDto | null,
@@ -56,7 +63,7 @@ export function buildTerminalShellSelectOptions(
   const autoLabel =
     shells !== null &&
     shells.effective !== null &&
-    (shells.selected === null || shells.selectedUnavailable)
+    resolveTerminalShellSelectValue(shells) === AUTO_TERMINAL_SHELL_VALUE
       ? `自动（${shells.effective.label}）`
       : "自动";
   const result: SelectOption<TerminalShellSelectValue>[] = [
@@ -65,25 +72,8 @@ export function buildTerminalShellSelectOptions(
   if (!shells) return result;
 
   for (const option of shells.options) {
-    if (!isTerminalShellPreference(option.id)) continue;
-    if (option.available) {
-      result.push({ value: option.id, label: option.label });
-    } else {
-      result.push({
-        value: option.id,
-        label: `${option.label}（未检测到）`,
-        disabled: true,
-      });
-    }
-  }
-
-  // 跨平台迁移 settings.json 时，已存偏好可能不在当前平台候选表中；补一项禁用条目避免触发器显示空白。
-  if (shells.selected !== null && !result.some((item) => item.value === shells.selected)) {
-    result.push({
-      value: shells.selected,
-      label: `${TERMINAL_SHELL_FALLBACK_LABELS[shells.selected]}（未检测到）`,
-      disabled: true,
-    });
+    if (!isTerminalShellPreference(option.id) || !option.available) continue;
+    result.push({ value: option.id, label: option.label });
   }
 
   return result;

@@ -1,8 +1,9 @@
 import { Terminal, TriangleAlert } from "lucide-react";
 import { useEffect, useMemo, useRef, useState } from "react";
 
-import { Select } from "@/lib/ui/select";
+import { Select, type SelectOption } from "@/lib/ui/select";
 import { SettingsGroup, SettingsRow } from "@/lib/ui/settings-group";
+import { TerminalShellIcon } from "@/lib/ui/terminal-shell-icon";
 import { normalizeIpcError } from "@/services/chat";
 import type { IpcError } from "@/types/ipc-common";
 import type { TerminalShellPreference, TerminalShellsDto } from "@/types/ipc-terminal";
@@ -11,7 +12,7 @@ import {
   buildTerminalShellSelectOptions,
   deriveTerminalShellNotice,
   fromTerminalShellSelectValue,
-  toTerminalShellSelectValue,
+  resolveTerminalShellSelectValue,
   type TerminalShellSelectValue,
 } from "./terminal-shell-options";
 
@@ -58,10 +59,20 @@ export function TerminalShellGroup({
 
   const ready = isDesktop && activeShells !== null;
   const saving = pendingValue !== null;
-  const persistedValue = toTerminalShellSelectValue(activeShells?.selected ?? null);
+  const persistedValue = resolveTerminalShellSelectValue(activeShells);
   const displayValue = pendingValue ?? persistedValue;
+  // 已存偏好不可用时，选择器回退展示“自动（effective）”；放开重选以便用户点击“自动”主动清除失效偏好。
+  const allowReselect =
+    (activeShells?.selected ?? null) !== fromTerminalShellSelectValue(persistedValue);
 
-  const options = useMemo(() => buildTerminalShellSelectOptions(activeShells), [activeShells]);
+  const options = useMemo<SelectOption<TerminalShellSelectValue>[]>(
+    () =>
+      buildTerminalShellSelectOptions(activeShells).map((option) => ({
+        ...option,
+        icon: <TerminalShellIcon shell={option.value} size={16} />,
+      })),
+    [activeShells],
+  );
   const notice = useMemo(() => deriveTerminalShellNotice(activeShells), [activeShells]);
 
   async function handleValueChange(nextValue: TerminalShellSelectValue) {
@@ -118,6 +129,7 @@ export function TerminalShellGroup({
               {...ids}
               value={displayValue}
               options={options}
+              allowReselect={allowReselect}
               disabled={!ready || saving}
               onValueChange={(next) => void handleValueChange(next)}
             />
