@@ -226,13 +226,24 @@ export function useRuntimeSettings({ isDesktop, onApiKeyReady }: UseRuntimeSetti
     shell: TerminalShellPreference | null,
   ): Promise<TerminalShellsDto> {
     const seq = ++terminalShellSeqRef.current;
-    const updated = await setTerminalShell({ shell });
-    if (mountedRef.current && terminalShellSeqRef.current === seq) {
-      setTerminalShells(updated);
-      setTerminalShellsError(null);
-      setTerminalShellsLoading(false);
+    try {
+      const updated = await setTerminalShell({ shell });
+      if (mountedRef.current && terminalShellSeqRef.current === seq) {
+        setTerminalShells(updated);
+        setTerminalShellsError(null);
+        setTerminalShellsLoading(false);
+      }
+      return updated;
+    } catch (error) {
+      const normalized = normalizeIpcError(error);
+      if (mountedRef.current && terminalShellSeqRef.current === seq) {
+        setTerminalShellsLoading(false);
+        if (normalized.code === "INVALID_INPUT") {
+          refreshTerminalShells();
+        }
+      }
+      throw normalized;
     }
-    return updated;
   }
 
   async function handleSaveSecurityPolicy(input: SaveSecurityPolicyInput): Promise<void> {
