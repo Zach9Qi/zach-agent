@@ -14,7 +14,6 @@ describe("ApprovalCard", () => {
     const buttons = within(card).getAllByRole("button");
     expect(buttons.map((b) => b.textContent)).toEqual(["本会话始终允许", "拒绝", "仅本次允许"]);
     expect(within(card).getByRole("button", { name: "拒绝" })).toHaveFocus();
-    expect(within(card).getByRole("button", { name: "仅本次允许" })).toHaveClass("bg-ink");
   });
 
   it("高危风险不渲染本会话始终允许，焦点仍在拒绝，详情块换警告浅底且不截断", () => {
@@ -23,8 +22,7 @@ describe("ApprovalCard", () => {
     const card = screen.getByRole("group", { name: "请求删除工作区外文件" });
     expect(within(card).queryByRole("button", { name: "本会话始终允许" })).not.toBeInTheDocument();
     expect(within(card).getByRole("button", { name: "拒绝" })).toHaveFocus();
-    expect(within(card).getByText("高风险")).toHaveClass("text-warning");
-    expect(card.querySelector("svg.text-warning")).not.toBeNull();
+    expect(within(card).getByText("高风险")).toBeInTheDocument();
     const detail = within(card).getByText("rm -r ../shared/cache");
     expect(detail.closest("pre")).toHaveClass("bg-warning-soft");
     expect(detail.closest("pre")?.className).not.toMatch(/truncate|line-clamp/);

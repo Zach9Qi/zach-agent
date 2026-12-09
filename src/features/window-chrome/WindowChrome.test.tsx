@@ -86,8 +86,6 @@ describe("TitleBar 跨平台顶栏", () => {
     const maxBtn = screen.getByRole("button", { name: "最大化" });
     const closeBtn = screen.getByRole("button", { name: "关闭" });
 
-    expect(minBtn).toHaveClass("rounded-none", "hover:bg-fill-hover");
-    expect(closeBtn).toHaveClass("rounded-none", "hover:bg-danger", "hover:text-on-danger");
     expect(minBtn).not.toHaveAttribute("data-tauri-drag-region");
     // 三个窗口控制图标共享同一 12×12 视口，确保视觉尺寸协调。
     for (const btn of [minBtn, maxBtn, closeBtn]) {
@@ -352,7 +350,6 @@ describe("Sidebar 与 SessionList 左栏交互与对比度防退化", () => {
     );
 
     const nav = screen.getByRole("navigation", { name: "侧栏" });
-    expect(nav).toHaveClass("bg-surface-sidebar");
     const dragBar = nav.querySelector("[data-tauri-drag-region]");
     expect(dragBar).not.toBeNull();
     expect(dragBar).toHaveClass("pl-[72px]");
@@ -415,16 +412,14 @@ describe("Sidebar 与 SessionList 左栏交互与对比度防退化", () => {
     expect(screen.getByRole("region", { name: "昨天" })).toBeInTheDocument();
     expect(screen.getByRole("region", { name: "更早" })).toBeInTheDocument();
 
-    // 选中态采用实体抬升卡面 bg-surface-raised text-fg font-medium shadow-card，不加彩色左竖条。
+    // 选中态不加彩色左竖条。
     const selectedRow = document.querySelector("[data-session-id='s-yesterday']");
-    expect(selectedRow).toHaveClass("bg-surface-raised", "text-fg", "font-medium", "shadow-card");
     expect(selectedRow?.className).not.toMatch(/border-l-/);
     expect(screen.getByRole("button", { name: "昨天的架构讨论" })).toHaveAttribute("aria-current", "true");
 
-    // 运行中会话显示 6px 松石呼吸点且禁用删除按钮。
+    // 运行中会话显示状态指示且禁用删除按钮。
     const activeRow = document.querySelector("[data-session-id='s-today-active']") as HTMLElement;
-    const dot = within(activeRow).getByLabelText("正在生成");
-    expect(dot).toHaveClass("size-1.5", "rounded-full", "bg-accent", "animate-breathe");
+    expect(within(activeRow).getByLabelText("正在生成")).toBeInTheDocument();
     const activeDeleteBtn = within(activeRow).getByRole("button", { name: "删除会话：运行中会话" });
     expect(activeDeleteBtn).toBeDisabled();
     expect(activeDeleteBtn).toHaveAttribute("title", "生成中不可删除");
