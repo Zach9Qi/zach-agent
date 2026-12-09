@@ -31,3 +31,4 @@ updated: 2026-12-09
 | [0020](0020-architecture-boundaries-and-primitives-extraction.md) | 全仓架构边界重组、公共原语下沉与模块化拆分契约 | accepted |
 | [0021](0021-config-file-split-and-provider-presets.md) | 配置文件拆分、服务商预设注册表、兼容选项收敛与保存后模型同步契约（部分取代 0013、0014） | proposed |
 | [0022](0022-terminal-shell-selection-and-syntax-scoped-approval.md) | 受控终端 shell 可选择、移除 cmd.exe 与按 shell 语法授权契约（部分取代 0012） | accepted |
+| [0023](0023-message-timestamps-and-session-rewind.md) | 对话消息时间戳、用户消息复制与会话回退（含文件快照还原）契约 | proposed |

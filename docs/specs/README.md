@@ -9,13 +9,16 @@ updated: 2026-12-09
 
 任务状态只写在各 spec 的 frontmatter `status` 中（`todo / doing / blocked / done`）。验收通过准备提 PR 时，在同一 PR 内把对应 spec 的 frontmatter `status` 改为 `done`；卡住时改成 `blocked` 并在 spec 的“待澄清”写明原因。按表中顺序取第一个 frontmatter 为 `todo` 且依赖已完成的任务。
 
-里程碑收尾时只将已完成条目归档至 `archive-M*.md` 子索引，不移动原 `T-xxx-*.md` 文件，以保持 ADR 与跨文档链接稳定（下一可用编号：`T-070`）。
+里程碑收尾时只将已完成条目归档至 `archive-M*.md` 子索引，不移动原 `T-xxx-*.md` 文件，以保持 ADR 与跨文档链接稳定（下一可用编号：`T-073`）。
 
 | 任务 | 规格 | 风险 | 依赖 |
 |---|---|---|---|
 | T-067 | [受控终端移除 cmd.exe、Windows 自动选用 PowerShell 并按 shell 语法授权](T-067-terminal-powershell-and-syntax-scoped-approval.md) | high | - |
 | T-068 | [受控终端 shell 偏好持久化、Git Bash 与 Unix bash/zsh 支持及双端 IPC 契约](T-068-terminal-shell-preference-and-ipc.md) | high | T-067 |
 | T-069 | [设置页受控终端 shell 选择与不可用提示](T-069-terminal-shell-settings-ui.md) | medium | T-068 |
+| T-070 | [内核锚点事件、存储 SPI、SQLite Schema v5 文件快照与安全还原原语](T-070-storage-snapshot-and-fs-restore-base.md) | high | - |
+| T-071 | [会话回退运行时、快照钩子、消息时间戳投影与双端 IPC 契约](T-071-rewind-runtime-timestamps-and-ipc.md) | high | T-070 |
+| T-072 | [前端消息时间戳、用户消息复制与回退确认交互 UI](T-072-message-timestamps-copy-and-rewind-ui.md) | medium | T-071 |
 
 ## 已归档索引
 - [M1（含工程骨架与设计系统，T-001～T-034，共 33 项）](archive-M1.md)
