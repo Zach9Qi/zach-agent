@@ -13,6 +13,7 @@
   ],
 
   "pr_size": {
+    "max_prod_lines": 800,
     "max_code_lines": 2000,
     "max_files": 30
   },

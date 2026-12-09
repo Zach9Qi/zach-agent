@@ -23,7 +23,6 @@
   --color-surface-sidebar: var(--surface-sidebar);
   --color-surface-subtle: var(--surface-subtle);
   --color-surface-raised: var(--surface-raised);
-  --color-surface-glass: var(--surface-glass);
   --color-surface-scrim: var(--surface-scrim);
   --color-fill-hover: var(--fill-hover);
   --color-fill-active: var(--fill-active);
@@ -114,7 +113,6 @@
   --surface-sidebar: #EEF1F5;
   --surface-subtle: #F2F4F8;
   --surface-raised: #FFFFFF;
-  --surface-glass: rgb(250 251 253 / 0.86);
   --surface-scrim: rgb(15 23 42 / 0.24);
   --fill-hover: rgb(15 23 42 / 0.04);
   --fill-active: rgb(15 23 42 / 0.10);
@@ -165,7 +163,6 @@
     --surface-sidebar: #101216;
     --surface-subtle: #1D212B;
     --surface-raised: #232834;
-    --surface-glass: rgb(22 25 32 / 0.84);
     --surface-scrim: rgb(0 0 0 / 0.56);
     --fill-hover: rgb(255 255 255 / 0.055);
     --fill-active: rgb(255 255 255 / 0.13);
@@ -212,7 +209,6 @@
   --surface-sidebar: #101216;
   --surface-subtle: #1D212B;
   --surface-raised: #232834;
-  --surface-glass: rgb(22 25 32 / 0.84);
   --surface-scrim: rgb(0 0 0 / 0.56);
   --fill-hover: rgb(255 255 255 / 0.055);
   --fill-active: rgb(255 255 255 / 0.13);
@@ -300,13 +296,6 @@
   --accent-tint: #142729;
   --accent-border: rgb(45 212 191 / 0.24);
   --hairline: rgb(255 255 255 / 0.075);
-}
-
-/* 磨砂的唯一入口：--blur-* 已清空，backdrop-blur-* 不生成 CSS。 */
-@utility surface-glass {
-  background-color: var(--surface-glass);
-  -webkit-backdrop-filter: blur(12px);
-  backdrop-filter: blur(12px);
 }
 
 /* 正文遮挡的唯一入口：底部悬浮输入舱停靠层专用。底部为画布实色（盖住 16px 底缝），

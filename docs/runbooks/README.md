@@ -1,6 +1,6 @@
 ---
 status: active
-updated: 2026-12-08
+updated: 2026-12-09
 ---
 
 # 操作手册
@@ -25,12 +25,12 @@ updated: 2026-12-08
 | `explorer` | 内置 `Explore`（不生成自定义文件） | flash | 继承主模型（`thinking: low`） | 需读多文件的大范围只读检索，只返结论与 `文件:行号` |
 | `reviewer` | Opus（`effort: high`） | pro | 继承主模型（`thinking: high`） | 门禁全绿后按风险分级静态审查 |
 
-- **并行、体量与上下文控制**：同工作区写代码单线程，不让两个代理同时改同一组文件。Claude 侧需低成本子代理实现时直接传 `model: sonnet`。互不相交的任务需并行时用原生 `git worktree` 或 Claude `EnterWorktree`（Windows 若 `target/debug/zach-agent.exe` 被 `tauri dev` 占用，`hx gate` 自动复用 `%TEMP%\zach-agent-alt-target`）。单个任务目标控制生产代码 ≤ 800 行、总 diff ≤ 1,500 行；高风险规划单批建议 ≤ 3 份 spec 或 1 个高风险域。高风险文档 PR 合并后若继续做实现，或单会话准备连续推进第 2 个以上 PR，先 `/compact` 或新开会话，避免上下文冲破 500k；Windows PowerShell 5.1 发 PR 正文统一用 `--body-file` 或单引号 here-string（`@'...'@`），避免双引号破坏反引号与转义。
-- **审查按风险分级**：先跑 `python harness/bin/hx.py gate`（按域过滤，静态检查并行、重型套件串行防多核争抢）全绿再调 `reviewer`，提供 spec 路径或任务边界、验收项、风险等级与 diff 范围，不给作者自述（高风险纯文档批次可附带只读 `explorer` 产出的纯事实符号表作为检索起点）；`reviewer` 不构建、不跑测试；带 `gate_gap` 的 finding 须补机械检查或记入 `harness-backlog.md`。除 `high` 风险契约批次外不再单开文档 PR，`medium` 任务的 spec 与实现放在同一 PR 同步审查；人类直接指派的 `low` 改动免 spec、免审。本地 `.githooks/pre-push` 仅防直推 `main`，不再重复跑完整 `hx gate`；PR CI 按变更域过滤（`frontend` / `e2e` / `rust` / `harness`），每日定时 `schedule` 与手动 `workflow_dispatch` 触发全量（含 `E2E_ALL_SCHEMES=1` 全双模式），不再在 `push main` 合并后重复重跑。
+- **并行、体量与上下文控制**：同工作区写代码单线程，不让两个代理同时改同一组文件。Claude 侧需低成本子代理实现时直接传 `model: sonnet`。互不相交的任务需并行时用原生 `git worktree` 或 Claude `EnterWorktree`（Windows 若 `target/debug/zach-agent.exe` 被 `tauri dev` 占用，`hx gate` 自动复用 `%TEMP%\zach-agent-alt-target`）。单个任务目标控制生产代码 ≤ 800 行、总 diff ≤ 1,500 行；涉后端/IPC 的逻辑改动与纯 UI 排版调整分 PR 交付；口头新交互或视觉大改先用 3～5 条要点确认语义、显隐条件与边界再改码（大范围重设计推荐先 `/grill-me`）；高风险规划单批建议 ≤ 3 份 spec 或 1 个高风险域。高风险文档 PR 合并后若继续做实现，或单会话准备连续推进第 2 个以上 PR，先 `/compact` 或新开会话，避免上下文冲破 500k；Windows PowerShell 5.1 发 PR 正文统一用 `--body-file` 或单引号 here-string（`@'...'@`），避免双引号破坏反引号与转义。
+- **审查按风险分级**：编码中途只跑定向单测，提交前与修完审查后跑 `python harness/bin/hx.py gate`（按域过滤，静态检查并行、重型套件串行防多核争抢）全绿再调 `reviewer`；改动顶层窗口/滚动壳层（`src/app/App.tsx` 主骨架、`TitleBar.tsx`、`SettingsView.tsx` 外壳、`src/styles.css` 布局规则）推 PR 前须本地跑定向 `e2e/smoke.spec.ts`。调 `reviewer` 提供 spec 路径或任务边界、验收项、风险等级与 diff 范围，不给作者自述（高风险纯文档批次可附带只读 `explorer` 产出的纯事实符号表作为检索起点）；`reviewer` 不构建、不跑测试；带 `gate_gap` 的 finding 须补机械检查或记入 `harness-backlog.md`。除 `high` 风险契约批次外不再单开文档 PR，`medium` 任务的 spec 与实现放在同一 PR 同步审查；人类直接指派的 `low` 改动免 spec、免审。本地 `.githooks/pre-push` 仅防直推 `main`，不再重复跑完整 `hx gate`；PR CI 按变更域过滤（`frontend` / `e2e` / `rust` / `harness`），每日定时 `schedule` 与手动 `workflow_dispatch` 触发全量（含 `E2E_ALL_SCHEMES=1` 全双模式），不再在 `push main` 合并后重复重跑。
 
 | 风险 | 典型改动 | 审查与合并规则 |
 |---|---|---|
-| `low` | 人类直接局部指令、默认配置/默认行为调整、纯 UI 微调、文案、普通文档、只补测试、局部重构（生产改动 ≤ 150 行且不碰高风险域与新增 `design-waiver`） | 门禁 + CI，免 spec、免调 `reviewer`；新增 `design-waiver` 按 `medium` 审 |
+| `low` | 人类直接局部指令、默认配置/默认行为调整、纯 UI 微调、文案、普通文档、只补测试、局部重构（按原始 `git diff --numstat` 生产改动 ≤ 150 行，且不碰高风险域、`docs/architecture/adr/`、顶层窗口/滚动壳层与新增 `design-waiver`） | 门禁 + CI，免 spec、免调 `reviewer`；新增 `design-waiver`、改 ADR 或改顶层布局壳层至少按 `medium` 审 |
 | `medium` | 单模块功能、新 provider 适配、UI 功能页 | `reviewer` 首轮 1 次；仅出现 `blocker` 时复审（总计最多 2 轮，第 2 轮仍有 `blocker` 交人类决定）；首轮 0 `blocker` 仅余 `major` 时直接停审，由作者修复并在 PR 描述逐条附 `finding → 修复提交 → 验证方式`，CI 全绿后合并 |
 | `high` | 安全（审批、沙箱、脱敏、凭据）、IPC、持久化 Schema、跨模块 SPI/ADR | 有 `blocker`/`major` 均须复审，最多 2 轮（首审 + 复审 1 轮，第 2 轮未过交人类）；`approve`（仅余 `minor`）即停；需要时可跨模型 |
 | `harness` | `harness/`、钩子、CI、流程与权限配置 | 放宽类改动（门禁/守卫/测试豁免/审查与合并授权）按 `high` 审查（最多 2 轮）并交人类合并；其余非放宽改动按 `medium` 审查（首轮 1 次，仅 `blocker` 复审至最多 2 轮，0 `blocker` 仅余 `major` 附修复证据后合并） |

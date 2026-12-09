@@ -80,19 +80,39 @@ def check_docs(policy: dict) -> tuple[list[str], list[str]]:
     return errors, warns
 
 
+def _is_test_code(path: str, policy: dict) -> bool:
+    test_globs = (policy.get("tests") or {}).get("globs") or []
+    return (
+        core.match_any(path, test_globs)
+        or path.startswith(("src/test/", "e2e/", "harness/tests/"))
+        or "/tests/" in path
+        or path.endswith("/tests.rs")
+    )
+
+
 def check_pr_size(policy: dict) -> list[str]:
-    """软门禁：统计非文档/非锁文件的代码变更行数与文件数，超限时提醒拆分。"""
+    """软门禁：统计非文档/非锁文件的生产改动行数、总代码行数与文件数，超限时提醒拆分。"""
     cfg = policy.get("pr_size") or {}
+    max_prod_lines = int(cfg.get("max_prod_lines", 800))
     max_lines = int(cfg.get("max_code_lines", 2000))
     max_files = int(cfg.get("max_files", 30))
     code_files = 0
     code_lines = 0
+    prod_lines = 0
     for p, ch in core.changes().items():
         if p.startswith("docs/") or p.endswith((".md", ".lock")) or p.endswith("package-lock.json"):
             continue
         code_files += 1
-        code_lines += len(ch["added"]) + len(ch["removed"])
+        delta = len(ch["added"]) + len(ch["removed"])
+        code_lines += delta
+        if not _is_test_code(p, policy):
+            prod_lines += delta
     warns: list[str] = []
+    if prod_lines > max_prod_lines:
+        warns.append(
+            f"PR 生产代码变更偏大：{prod_lines} 行（建议上限 {max_prod_lines} 行）。"
+            "涉后端/IPC 与纯 UI 改动请分 PR 交付，避免单会话上下文冲破 500k。"
+        )
     if code_lines > max_lines or code_files > max_files:
         warns.append(
             f"PR 代码变更偏大：{code_lines} 行 / {code_files} 个文件（建议上限 {max_lines} 行 / {max_files} 个文件）。"
@@ -487,8 +507,88 @@ def rust_prod_lines(src: str) -> int:
     return rust_prod_code(src)[0]
 
 
+_CSS_COMMENT_RE = re.compile(r"/\*[\s\S]*?\*/")
+_CSS_UTILITY_RE = re.compile(r"@utility\s+([a-z][a-z0-9-]*)\s*\{")
+
+
+def _strip_ts_comments(src: str) -> str:
+    """去除 TS/TSX/JS 源码中的单行与多行注释，保留字符串与模板字面量原文以便检测类名引用。"""
+    n = len(src)
+    out: list[str] = []
+    i = 0
+    while i < n:
+        ch = src[i]
+        if ch in ("'", '"', "`"):
+            quote = ch
+            out.append(ch)
+            i += 1
+            while i < n:
+                c = src[i]
+                out.append(c)
+                if c == "\\" and i + 1 < n:
+                    out.append(src[i + 1])
+                    i += 2
+                    continue
+                i += 1
+                if c == quote:
+                    break
+            continue
+        if i + 1 < n and ch == "/" and src[i + 1] == "/":
+            while i < n and src[i] != "\n":
+                i += 1
+            continue
+        if i + 1 < n and ch == "/" and src[i + 1] == "*":
+            i += 2
+            while i + 1 < n and not (src[i] == "*" and src[i + 1] == "/"):
+                if src[i] == "\n":
+                    out.append("\n")
+                i += 1
+            i = min(n, i + 2)
+            continue
+        out.append(ch)
+        i += 1
+    return "".join(out)
+
+
+def _check_unused_css_utilities(all_repo_files: list[str]) -> list[str]:
+    """检查 src/styles.css 声明的 @utility 是否在 src/ 生产源码中至少被引用一次，防止清理组件后残留死样式。"""
+    styles_path = core.ROOT / "src" / "styles.css"
+    if not styles_path.is_file():
+        return []
+    css_text = _CSS_COMMENT_RE.sub("", styles_path.read_text(encoding="utf-8"))
+    utilities = sorted(set(_CSS_UTILITY_RE.findall(css_text)))
+    if not utilities:
+        return []
+
+    prod_blobs: list[str] = []
+    for p in all_repo_files:
+        if not p.startswith("src/") or p == "src/styles.css":
+            continue
+        if p.startswith("src/test/") or ".test." in p.rsplit("/", 1)[-1] or ".spec." in p.rsplit("/", 1)[-1]:
+            continue
+        if not p.endswith((".ts", ".tsx", ".css")):
+            continue
+        f = core.ROOT / p
+        if not f.is_file():
+            continue
+        try:
+            text = f.read_text(encoding="utf-8")
+        except (OSError, UnicodeDecodeError):
+            continue
+        prod_blobs.append(_CSS_COMMENT_RE.sub("", text) if p.endswith(".css") else _strip_ts_comments(text))
+
+    joined = "\n".join(prod_blobs)
+    errors: list[str] = []
+    for name in utilities:
+        if not re.search(rf"(?<![A-Za-z0-9_-]){re.escape(name)}(?![A-Za-z0-9_-])", joined):
+            errors.append(
+                f"src/styles.css: @utility {name} 未在 src/ 生产源码中使用，请清理死样式（含对应 Token 变量与文档）。"
+            )
+    return errors
+
+
 def check_arch(policy: dict) -> tuple[list[str], list[str]]:
-    """G-04/G-05 架构棘轮检查：新文件硬上限 650 行，存量超标文件与 too_many_lines 豁免只减不增。"""
+    """G-04/G-05 架构棘轮与死样式检查：新文件硬上限 650 行，存量超标文件与 too_many_lines 豁免只减不增，拦截零引用 @utility。"""
     cfg = policy.get("arch") or {}
     if not cfg:
         return [], []
@@ -525,9 +625,10 @@ def check_arch(policy: dict) -> tuple[list[str], list[str]]:
                 else:
                     allow_baseline[p] = v
 
+    all_repo_files = core.all_files()
     seen: set[str] = set()
     seen_rs: set[str] = set()
-    for p in core.all_files():
+    for p in all_repo_files:
         if not core.match_any(p, globs) or core.match_any(p, exclude):
             continue
         f = core.ROOT / p
@@ -583,6 +684,7 @@ def check_arch(policy: dict) -> tuple[list[str], list[str]]:
         if p not in seen_rs:
             errors.append(f"{baseline_rel}: allow_too_many_lines 中 {p} 已不存在或不在扫描范围内，请删除失效基线条目。")
 
+    errors.extend(_check_unused_css_utilities(all_repo_files))
     return errors, warns
 
 

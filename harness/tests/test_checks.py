@@ -158,6 +158,16 @@ class DocsTest(IsolatedGitTestCase):
             warns_small = checks.check_pr_size(POLICY)
         self.assertEqual(warns_small, [])
 
+        # 生产代码超 800 行（即使总代码 < 2000）须独立告警；纯测试 900 行不触发生产行告警
+        prod_heavy = {"src/big.ts": {"status": "A", "added": ["const x = 1;"] * 850, "removed": []}}
+        test_heavy = {"src/big.test.ts": {"status": "A", "added": ["expect(1).toBe(1);"] * 900, "removed": []}}
+        with mock.patch.object(core, "changes", return_value=prod_heavy):
+            warns_prod = checks.check_pr_size(POLICY)
+        self.assertTrue(any("生产代码变更偏大" in w and "850 行" in w for w in warns_prod), warns_prod)
+        with mock.patch.object(core, "changes", return_value=test_heavy):
+            warns_test = checks.check_pr_size(POLICY)
+        self.assertEqual(warns_test, [])
+
 
 class ArchTest(IsolatedGitTestCase):
     def test_rust_prod_lines_masks_cfg_test_items_without_dropping_following_prod_code(self):
@@ -343,6 +353,44 @@ class ArchTest(IsolatedGitTestCase):
                 errs_clear, warns_clear = checks.check_arch(POLICY)
                 self.assertEqual(errs_clear, [])
                 self.assertTrue(any("legacy.rs" in w and "移除" in w for w in warns_clear), warns_clear)
+
+    def test_check_arch_blocks_unused_css_utilities(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            repo = Path(tmp)
+            for args in (("init", "-b", "main"), ("config", "user.name", "T"), ("config", "user.email", "t@e.com")):
+                subprocess.run(["git", *args], cwd=repo, check=True, capture_output=True)
+            (repo / "src" / "test").mkdir(parents=True)
+            (repo / "harness").mkdir(parents=True)
+            (repo / "harness" / "arch-baseline.json").write_text(json.dumps({"max_prod_lines": {}}), encoding="utf-8")
+            (repo / "src" / "styles.css").write_text(
+                "@utility used-util { color: red; }\n"
+                "@utility dead-util { color: blue; }\n"
+                "/* @utility commented-out { color: green; } */\n",
+                encoding="utf-8",
+            )
+            (repo / "src" / "App.tsx").write_text(
+                "// dead-util 仅出现在注释中不算引用\n"
+                "/* dead-util 多行注释也不算 */\n"
+                'export const App = () => <div className="used-util" />;\n',
+                encoding="utf-8",
+            )
+            # 仅测试文件引用 dead-util 仍应被拦截
+            (repo / "src" / "App.test.tsx").write_text('const cls = "dead-util";\n', encoding="utf-8")
+
+            with mock.patch.object(core, "ROOT", repo):
+                errs, _ = checks.check_arch(POLICY)
+            self.assertTrue(any("dead-util" in e for e in errs), errs)
+            self.assertFalse(any("used-util" in e for e in errs), errs)
+            self.assertFalse(any("commented-out" in e for e in errs), errs)
+
+            # 在生产代码中使用 dead-util 后通过
+            (repo / "src" / "App.tsx").write_text(
+                'export const App = () => <div className="used-util dead-util" />;\n',
+                encoding="utf-8",
+            )
+            with mock.patch.object(core, "ROOT", repo):
+                errs_ok, _ = checks.check_arch(POLICY)
+            self.assertEqual(errs_ok, [], errs_ok)
 
     def test_repo_arch_and_clippy_too_many_lines_config_pass(self):
         clippy_cfg = read("clippy.toml")
