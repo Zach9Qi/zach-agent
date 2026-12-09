@@ -68,6 +68,23 @@ export const GENERAL_EXECUTION_KEYWORDS = [
   "unlimited",
 ].join(" ");
 
+export const GENERAL_TERMINAL_KEYWORDS = [
+  "通用",
+  "终端",
+  "受控终端",
+  "终端 shell",
+  "默认 shell",
+  "shell",
+  "powershell",
+  "windows powershell",
+  "pwsh",
+  "git bash",
+  "bash",
+  "zsh",
+  "terminal",
+  "general",
+].join(" ");
+
 // 静态界面控件与标签关键词：每项由 settings-index.test.ts 守卫核对真实存在于设置域非测试源码中。
 export const PROVIDERS_UI_KEYWORDS = [
   "模型广场",
@@ -291,6 +308,7 @@ export interface SettingsSearchMatch {
   general: boolean;
   generalAppearance: boolean;
   generalExecution: boolean;
+  generalTerminal: boolean;
   providers: boolean;
   securityBuiltin: boolean;
   securityCustomRules: boolean;
@@ -308,6 +326,7 @@ export function evaluateSettingsSearch(
       general: true,
       generalAppearance: true,
       generalExecution: true,
+      generalTerminal: true,
       providers: true,
       securityBuiltin: true,
       securityCustomRules: true,
@@ -318,7 +337,8 @@ export function evaluateSettingsSearch(
 
   const generalAppearance = matchSettingsQuery(query, GENERAL_APPEARANCE_KEYWORDS);
   const generalExecution = matchSettingsQuery(query, GENERAL_EXECUTION_KEYWORDS);
-  const general = generalAppearance || generalExecution;
+  const generalTerminal = matchSettingsQuery(query, GENERAL_TERMINAL_KEYWORDS);
+  const general = generalAppearance || generalExecution || generalTerminal;
   const providers =
     matchSettingsQuery(query, PROVIDERS_SECTION_KEYWORDS) ||
     profiles.some((profile) => profileMatchesQuery(profile, query));
@@ -348,6 +368,7 @@ export function evaluateSettingsSearch(
     general,
     generalAppearance,
     generalExecution,
+    generalTerminal,
     providers,
     securityBuiltin,
     securityCustomRules,

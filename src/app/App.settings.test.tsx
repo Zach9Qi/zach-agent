@@ -217,7 +217,8 @@ describe("App 桌面工作台：独立设置页、服务商同步与模型连通
     });
     await user.keyboard("{Escape}");
 
-    // 进入设置页“通用”关闭“不限”开关并保存 40 步，验证调用 set_max_steps。
+    // 进入设置页“通用”关闭“不限”开关并保存 40 步，验证调用 set_max_steps；
+    // 同时验证打开设置页拉取一次 get_terminal_shells，切换 shell 后直接以返回值更新状态不再额外请求。
     await user.click(screen.getByRole("button", { name: "设置" }));
     const unlimitedSwitch = await screen.findByRole("switch", { name: "不限" });
     await user.click(unlimitedSwitch);
@@ -226,6 +227,25 @@ describe("App 桌面工作台：独立设置页、服务商同步与模型连通
     await waitFor(() => {
       expect(harness.setMaxStepsInputs).toEqual([{ maxSteps: 40 }]);
     });
+
+    const shellTrigger = screen.getByRole("combobox", { name: "终端 shell" });
+    await waitFor(() => {
+      expect(shellTrigger).toHaveTextContent("自动（PowerShell 7）");
+    });
+    expect(
+      harness.invoke.mock.calls.filter(([cmd]) => cmd === "get_terminal_shells"),
+    ).toHaveLength(1);
+    await user.click(shellTrigger);
+    await user.click(
+      within(screen.getByRole("listbox")).getByRole("option", { name: "Windows PowerShell 5.1" }),
+    );
+    await waitFor(() => {
+      expect(harness.setTerminalShellInputs).toEqual([{ shell: "windowsPowerShell" }]);
+    });
+    expect(shellTrigger).toHaveTextContent("Windows PowerShell 5.1");
+    expect(
+      harness.invoke.mock.calls.filter(([cmd]) => cmd === "get_terminal_shells"),
+    ).toHaveLength(1);
   });
 
   it("设置页保存有效 API 密钥后经 onApiKeyReady 自动清除空白新会话与已有会话的 MISSING_API_KEY 报错且不误清其他错误", async () => {

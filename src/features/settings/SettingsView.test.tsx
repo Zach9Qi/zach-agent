@@ -3,12 +3,15 @@ import userEvent from "@testing-library/user-event";
 import { describe, expect, it, vi } from "vitest";
 
 import type { RuntimeStatusDto } from "@/types/ipc-provider";
+import type { TerminalShellsDto } from "@/types/ipc-terminal";
 
 import { SettingsView } from "./SettingsView";
 import {
   basePolicy,
   baseStatus,
+  baseTerminalShells,
   pasteInto,
+  pickCustomSelectOption,
   renderSettings,
 } from "./tests/settings-harness.test.helper";
 
@@ -365,5 +368,129 @@ describe("SettingsView 导航、搜索、通用步数上限与状态提示", () 
     );
     expect(screen.getByRole("switch", { name: "不限" })).toHaveAttribute("aria-checked", "false");
     expect(screen.getByLabelText("单轮步数上限")).toHaveValue("120");
+  });
+
+  it("通用 Tab 受控终端 shell 选择支持保存、不可用项禁用、失败回滚报错与提示展示", async () => {
+    const user = userEvent.setup();
+    const initialShells: TerminalShellsDto = {
+      ...baseTerminalShells,
+      options: baseTerminalShells.options.map((opt) =>
+        opt.id === "gitBash" ? { ...opt, available: false, path: null } : opt,
+      ),
+    };
+    const ps51Option = initialShells.options.find((opt) => opt.id === "windowsPowerShell") ?? null;
+    const onSetTerminalShell = vi
+      .fn()
+      .mockResolvedValueOnce({
+        ...initialShells,
+        selected: "windowsPowerShell",
+        effective: ps51Option,
+        selectedUnavailable: false,
+      })
+      .mockRejectedValueOnce({
+        code: "INVALID_INPUT",
+        message: "当前系统未检测到可用的「PowerShell 7」",
+        retryable: false,
+      });
+
+    renderSettings({
+      initialTab: "general",
+      terminalShells: initialShells,
+      onSetTerminalShell,
+      aboutSlot: null,
+    });
+
+    const trigger = screen.getByRole("combobox", { name: "终端 shell" });
+    expect(trigger).toHaveTextContent("自动（PowerShell 7）");
+
+    // 展开后不可用候选可见但禁用。
+    await user.click(trigger);
+    const listbox = screen.getByRole("listbox");
+    expect(within(listbox).getByRole("option", { name: "Git Bash（未检测到）" })).toHaveAttribute(
+      "aria-disabled",
+      "true",
+    );
+
+    // 选择可用项后调用 onSetTerminalShell 并更新显示值。
+    await user.click(within(listbox).getByRole("option", { name: "Windows PowerShell 5.1" }));
+    expect(onSetTerminalShell).toHaveBeenCalledWith("windowsPowerShell");
+    expect(trigger).toHaveTextContent("Windows PowerShell 5.1");
+
+    // 后端返回 INVALID_INPUT 时回滚到上一次成功值并显示错误原因。
+    await pickCustomSelectOption(user, "终端 shell", "PowerShell 7");
+    expect(onSetTerminalShell).toHaveBeenLastCalledWith("pwsh");
+    expect(await screen.findByRole("alert")).toHaveTextContent(
+      "当前系统未检测到可用的「PowerShell 7」",
+    );
+    expect(trigger).toHaveTextContent("Windows PowerShell 5.1");
+
+    // 搜索“Git Bash”显示终端分组。
+    const searchInput = screen.getByRole("searchbox", { name: "搜索设置" });
+    await pasteInto(user, searchInput, "Git Bash");
+    expect(screen.getByRole("combobox", { name: "终端 shell" })).toBeVisible();
+  });
+
+  it("通用 Tab 受控终端支持回退提示、无可用 shell 提示与非桌面禁用态", () => {
+    const fallbackShells: TerminalShellsDto = {
+      ...baseTerminalShells,
+      selected: "gitBash",
+      selectedUnavailable: true,
+      options: baseTerminalShells.options.map((opt) =>
+        opt.id === "gitBash" ? { ...opt, available: false, path: null } : opt,
+      ),
+    };
+
+    const { rerender } = renderSettings({
+      initialTab: "general",
+      terminalShells: fallbackShells,
+      aboutSlot: null,
+    });
+    expect(screen.getByRole("status")).toHaveTextContent("Git Bash");
+    expect(screen.getByRole("status")).toHaveTextContent("PowerShell 7");
+
+    rerender(
+      <SettingsView
+        theme="system"
+        onThemeChange={vi.fn()}
+        isDesktop
+        initialTab="general"
+        runtimeStatus={baseStatus}
+        securityPolicy={basePolicy}
+        terminalShells={{
+          selected: null,
+          effective: null,
+          selectedUnavailable: false,
+          options: baseTerminalShells.options.map((opt) => ({
+            ...opt,
+            available: false,
+            path: null,
+          })),
+        }}
+        onSaveProfile={vi.fn().mockResolvedValue(baseStatus)}
+        onDeleteProfile={vi.fn().mockResolvedValue(undefined)}
+        onSyncModels={vi.fn().mockResolvedValue({ models: [] })}
+        onSaveSecurityPolicy={vi.fn().mockResolvedValue(undefined)}
+        aboutSlot={null}
+      />,
+    );
+    expect(screen.getByRole("status")).toHaveTextContent("不可用");
+
+    rerender(
+      <SettingsView
+        theme="system"
+        onThemeChange={vi.fn()}
+        isDesktop={false}
+        initialTab="general"
+        runtimeStatus={null}
+        securityPolicy={null}
+        terminalShells={null}
+        onSaveProfile={vi.fn().mockResolvedValue(baseStatus)}
+        onDeleteProfile={vi.fn().mockResolvedValue(undefined)}
+        onSyncModels={vi.fn().mockResolvedValue({ models: [] })}
+        onSaveSecurityPolicy={vi.fn().mockResolvedValue(undefined)}
+        aboutSlot={null}
+      />,
+    );
+    expect(screen.getByRole("combobox", { name: "终端 shell" })).toBeDisabled();
   });
 });

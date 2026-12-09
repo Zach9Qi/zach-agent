@@ -132,6 +132,7 @@ function WorkbenchShell() {
   function openSettings(tab: SettingsTabId = "general") {
     setSettingsTab(tab);
     setView("settings");
+    runtime.refreshTerminalShells();
   }
 
   function handleNewSession() {
@@ -180,12 +181,16 @@ function WorkbenchShell() {
           securityPolicy={runtime.securityPolicy}
           securityPolicyLoading={runtime.securityPolicyLoading}
           securityPolicyError={runtime.securityPolicyError}
+          terminalShells={runtime.terminalShells}
+          terminalShellsLoading={runtime.terminalShellsLoading}
+          terminalShellsError={runtime.terminalShellsError}
           onSaveProfile={runtime.handleSaveProfile}
           onDeleteProfile={runtime.handleDeleteProfile}
           onSyncModels={runtime.handleSyncModels}
           onRefreshModels={runtime.handleRefreshModels}
           onTestModel={runtime.handleTestModel}
           onSetMaxSteps={runtime.handleSetMaxSteps}
+          onSetTerminalShell={runtime.handleSetTerminalShell}
           onSaveSecurityPolicy={runtime.handleSaveSecurityPolicy}
           aboutSlot={
             <AppInfoPanel runtimeAvailable={isDesktop} platform={runtime.effectivePlatform} />

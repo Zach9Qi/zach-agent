@@ -14,6 +14,7 @@ import type {
   TestProviderModelInput,
   TestProviderModelResult,
 } from "@/types/ipc-provider";
+import type { TerminalShellPreference, TerminalShellsDto } from "@/types/ipc-terminal";
 
 import { ExecutionStepsGroup } from "./ExecutionStepsGroup";
 import type { RefreshProviderModelsOutcome } from "./provider-profile-draft";
@@ -27,6 +28,7 @@ import {
   type SettingsTabId,
 } from "./settings-index";
 import { SettingsSidebar, SettingsTabIcon } from "./SettingsSidebar";
+import { TerminalShellGroup } from "./TerminalShellGroup";
 import { ThemePicker } from "./ThemePicker";
 
 export type { SettingsTabId };
@@ -48,12 +50,18 @@ export interface SettingsViewProps {
   securityPolicy: SecurityPolicyDto | null;
   securityPolicyLoading?: boolean;
   securityPolicyError?: IpcError | null;
+  terminalShells?: TerminalShellsDto | null;
+  terminalShellsLoading?: boolean;
+  terminalShellsError?: IpcError | null;
   onSaveProfile: (input: SaveProviderProfileInput) => Promise<RuntimeStatusDto>;
   onDeleteProfile: (profileId: string) => Promise<void>;
   onSyncModels: (input: SyncProviderModelsInput) => Promise<SyncProviderModelsResult>;
   onRefreshModels?: (profileId: string) => Promise<RefreshProviderModelsOutcome>;
   onTestModel?: (input: TestProviderModelInput) => Promise<TestProviderModelResult>;
   onSetMaxSteps?: (maxSteps: number | null) => Promise<void>;
+  onSetTerminalShell?: (
+    shell: TerminalShellPreference | null,
+  ) => Promise<TerminalShellsDto | undefined>;
   onSaveSecurityPolicy: (input: SaveSecurityPolicyInput) => Promise<void>;
   // 由 src/app/ 经 slot 注入 AppInfoPanel，遵守 features 之间互不依赖的分层约束。
   aboutSlot: ReactNode;
@@ -111,12 +119,16 @@ export function SettingsView({
   securityPolicy,
   securityPolicyLoading = false,
   securityPolicyError = null,
+  terminalShells = null,
+  terminalShellsLoading = false,
+  terminalShellsError = null,
   onSaveProfile,
   onDeleteProfile,
   onSyncModels,
   onRefreshModels = NOOP_REFRESH_MODELS,
   onTestModel,
   onSetMaxSteps = NOOP_ASYNC_VOID,
+  onSetTerminalShell = NOOP_ASYNC_VOID,
   onSaveSecurityPolicy,
   aboutSlot,
 }: SettingsViewProps) {
@@ -140,6 +152,9 @@ export function SettingsView({
     : currentTab === "general";
   const showGeneralExecution = isSearching
     ? searchMatch.generalExecution
+    : currentTab === "general";
+  const showGeneralTerminal = isSearching
+    ? searchMatch.generalTerminal
     : currentTab === "general";
   const showProviders = isSearching ? searchMatch.providers : currentTab === "providers";
   const showSecurity = isSearching
@@ -236,7 +251,7 @@ export function SettingsView({
             {isSearching && (
               <SearchCategoryHeader tabId="general" label="通用" onJump={selectTab} />
             )}
-            {/* 外观与执行分组常驻挂载并用 hidden 切换显隐，确保搜索过滤与切 Tab 期间不丢失未保存步数草稿。 */}
+            {/* 通用页各分组常驻挂载并用 hidden 切换显隐，确保搜索过滤与切 Tab 期间不丢失未保存状态。 */}
             <div hidden={!showGeneralAppearance}>
               <SettingsGroup title="外观">
                 <ThemePicker value={theme} onChange={onThemeChange} />
@@ -248,6 +263,15 @@ export function SettingsView({
                 runtimeStatus={runtimeStatus}
                 runtimeLoading={runtimeLoading}
                 onSetMaxSteps={onSetMaxSteps}
+              />
+            </div>
+            <div hidden={!showGeneralTerminal}>
+              <TerminalShellGroup
+                isDesktop={isDesktop}
+                terminalShells={terminalShells}
+                terminalShellsLoading={terminalShellsLoading}
+                terminalShellsError={terminalShellsError}
+                onSetTerminalShell={onSetTerminalShell}
               />
             </div>
           </div>

@@ -34,6 +34,11 @@ import type {
   SyncProviderModelsInput,
   TestProviderModelInput,
 } from "@/types/ipc-provider";
+import type {
+  SetTerminalShellInput,
+  TerminalShellOptionDto,
+  TerminalShellsDto,
+} from "@/types/ipc-terminal";
 
 interface ChannelPacket {
   index: number;
@@ -81,6 +86,7 @@ export interface DesktopTestHarness {
   setEffortInputs: SetReasoningEffortInput[];
   setFavoriteInputs: SetModelFavoriteInput[];
   setMaxStepsInputs: SetMaxStepsInput[];
+  setTerminalShellInputs: SetTerminalShellInput[];
   syncModelsInputs: SyncProviderModelsInput[];
   refreshModelsInputs: RefreshProviderModelsInput[];
   testModelInputs: TestProviderModelInput[];
@@ -102,6 +108,8 @@ export interface DesktopTestHarness {
   failNextSave?: { code: string; message: string; retryable: boolean } | undefined;
   failRuntimeStatus?: IpcError | undefined;
   failSecurityPolicy?: IpcError | undefined;
+  failTerminalShells?: IpcError | undefined;
+  failNextSetTerminalShell?: IpcError | undefined;
   failNextListSessions?: IpcError | undefined;
   failNextDetail?: IpcError | undefined;
   failNextDelete?: IpcError | undefined;
@@ -171,22 +179,87 @@ export function makeDefaultStatus(platform: Platform, apiKeyConfigured: boolean)
   };
 }
 
+export function makeDefaultTerminalShells(platform: Platform): TerminalShellsDto {
+  if (platform === "windows") {
+    const pwsh: TerminalShellOptionDto = {
+      id: "pwsh",
+      label: "PowerShell 7",
+      syntax: "powerShell",
+      available: true,
+      path: "C:\\Program Files\\PowerShell\\7\\pwsh.exe",
+    };
+    return {
+      selected: null,
+      effective: { ...pwsh },
+      selectedUnavailable: false,
+      options: [
+        pwsh,
+        {
+          id: "windowsPowerShell",
+          label: "Windows PowerShell 5.1",
+          syntax: "powerShell",
+          available: true,
+          path: "C:\\Windows\\System32\\WindowsPowerShell\\v1.0\\powershell.exe",
+        },
+        {
+          id: "gitBash",
+          label: "Git Bash",
+          syntax: "posix",
+          available: true,
+          path: "C:\\Program Files\\Git\\bin\\bash.exe",
+        },
+      ],
+    };
+  }
+  return {
+    selected: null,
+    effective: {
+      id: "sh",
+      label: "/bin/sh",
+      syntax: "posix",
+      available: true,
+      path: "/bin/sh",
+    },
+    selectedUnavailable: false,
+    options: [
+      {
+        id: "bash",
+        label: "bash",
+        syntax: "posix",
+        available: true,
+        path: "/bin/bash",
+      },
+      {
+        id: "zsh",
+        label: "zsh",
+        syntax: "posix",
+        available: true,
+        path: "/usr/bin/zsh",
+      },
+    ],
+  };
+}
+
 export function setupDesktopMock(options?: {
   platform?: Platform;
   apiKeyConfigured?: boolean;
   initialStatus?: RuntimeStatusDto;
   initialPolicy?: SecurityPolicyDto;
+  initialTerminalShells?: TerminalShellsDto;
   initialSessions?: SessionSummaryDto[];
   initialMessages?: Record<string, ChatMessageDto[]>;
   deferInitialList?: boolean;
   failRuntimeStatus?: IpcError;
   failSecurityPolicy?: IpcError;
+  failTerminalShells?: IpcError;
   failNextListSessions?: IpcError;
   failNextDetail?: IpcError;
 }): DesktopTestHarness {
   let status: RuntimeStatusDto =
     options?.initialStatus ??
     makeDefaultStatus(options?.platform ?? "windows", options?.apiKeyConfigured ?? true);
+  let terminalShells: TerminalShellsDto =
+    options?.initialTerminalShells ?? makeDefaultTerminalShells(status.platform);
   let policy: SecurityPolicyDto = options?.initialPolicy ?? {
     builtinDefaults: {
       fileRead: "allow",
@@ -222,6 +295,7 @@ export function setupDesktopMock(options?: {
   const setEffortInputs: SetReasoningEffortInput[] = [];
   const setFavoriteInputs: SetModelFavoriteInput[] = [];
   const setMaxStepsInputs: SetMaxStepsInput[] = [];
+  const setTerminalShellInputs: SetTerminalShellInput[] = [];
   const syncModelsInputs: SyncProviderModelsInput[] = [];
   const refreshModelsInputs: RefreshProviderModelsInput[] = [];
   const testModelInputs: TestProviderModelInput[] = [];
@@ -301,6 +375,7 @@ export function setupDesktopMock(options?: {
     setEffortInputs,
     setFavoriteInputs,
     setMaxStepsInputs,
+    setTerminalShellInputs,
     syncModelsInputs,
     refreshModelsInputs,
     testModelInputs,
@@ -315,6 +390,7 @@ export function setupDesktopMock(options?: {
     deferredRefreshes,
     failRuntimeStatus: options?.failRuntimeStatus,
     failSecurityPolicy: options?.failSecurityPolicy,
+    failTerminalShells: options?.failTerminalShells,
     failNextListSessions: options?.failNextListSessions,
     failNextDetail: options?.failNextDetail,
     setStatus(next) {
@@ -686,6 +762,71 @@ export function setupDesktopMock(options?: {
           maxSteps: input.maxSteps,
         };
         return Promise.resolve(cloneStatus());
+      }
+      case "get_terminal_shells": {
+        if (harness.failTerminalShells) {
+          return Promise.reject(harness.failTerminalShells);
+        }
+        return Promise.resolve({
+          selected: terminalShells.selected,
+          effective: terminalShells.effective ? { ...terminalShells.effective } : null,
+          selectedUnavailable: terminalShells.selectedUnavailable,
+          options: terminalShells.options.map((opt) => ({ ...opt })),
+        });
+      }
+      case "set_terminal_shell": {
+        const input = args.input as SetTerminalShellInput;
+        setTerminalShellInputs.push(input);
+        if (harness.failNextSetTerminalShell) {
+          const err = harness.failNextSetTerminalShell;
+          harness.failNextSetTerminalShell = undefined;
+          return Promise.reject(err);
+        }
+        if (input.shell === null) {
+          const autoEffective =
+            status.platform === "windows"
+              ? (terminalShells.options.find((opt) => opt.id === "pwsh" && opt.available) ??
+                terminalShells.options.find(
+                  (opt) => opt.id === "windowsPowerShell" && opt.available,
+                ) ??
+                null)
+              : {
+                  id: "sh" as const,
+                  label: "/bin/sh",
+                  syntax: "posix" as const,
+                  available: true,
+                  path: "/bin/sh",
+                };
+          terminalShells = {
+            ...terminalShells,
+            selected: null,
+            effective: autoEffective ? { ...autoEffective } : null,
+            selectedUnavailable: false,
+          };
+        } else {
+          const matched = terminalShells.options.find(
+            (opt) => opt.id === input.shell && opt.available,
+          );
+          if (!matched) {
+            return Promise.reject({
+              code: "INVALID_INPUT",
+              message: `当前系统未检测到可用的「${input.shell}」`,
+              retryable: false,
+            });
+          }
+          terminalShells = {
+            ...terminalShells,
+            selected: input.shell,
+            effective: { ...matched },
+            selectedUnavailable: false,
+          };
+        }
+        return Promise.resolve({
+          selected: terminalShells.selected,
+          effective: terminalShells.effective ? { ...terminalShells.effective } : null,
+          selectedUnavailable: terminalShells.selectedUnavailable,
+          options: terminalShells.options.map((opt) => ({ ...opt })),
+        });
       }
       case "sync_provider_models": {
         const input = args.input as SyncProviderModelsInput;
