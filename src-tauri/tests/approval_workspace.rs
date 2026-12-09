@@ -399,6 +399,33 @@ impl Storage for GatedWorkspaceStorage {
     fn delete_session<'a>(&'a self, session_id: &'a str) -> BoxFuture<'a, Result<bool, CoreError>> {
         self.inner.delete_session(session_id)
     }
+
+    fn append_file_snapshots<'a>(
+        &'a self,
+        session_id: &'a str,
+        snapshots: &'a [agent_core::FileSnapshotRecord],
+    ) -> BoxFuture<'a, Result<(), CoreError>> {
+        self.inner.append_file_snapshots(session_id, snapshots)
+    }
+
+    fn load_file_snapshots_from<'a>(
+        &'a self,
+        session_id: &'a str,
+        from_turn_seq: u64,
+    ) -> BoxFuture<'a, Result<Vec<agent_core::FileSnapshotRecord>, CoreError>> {
+        self.inner
+            .load_file_snapshots_from(session_id, from_turn_seq)
+    }
+
+    fn rewind_session_to<'a>(
+        &'a self,
+        session_id: &'a str,
+        from_seq: u64,
+        from_turn_seq: u64,
+    ) -> BoxFuture<'a, Result<SessionRecord, CoreError>> {
+        self.inner
+            .rewind_session_to(session_id, from_seq, from_turn_seq)
+    }
 }
 
 #[tokio::test]

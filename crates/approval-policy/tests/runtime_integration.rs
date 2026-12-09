@@ -295,6 +295,7 @@ fn event_labels(events: &[AgentEvent]) -> Vec<&'static str> {
         .iter()
         .map(|ev| match ev {
             AgentEvent::RunStarted { .. } => "RunStarted",
+            AgentEvent::UserMessagePersisted { .. } => "UserMessagePersisted",
             AgentEvent::StepStarted { .. } => "StepStarted",
             AgentEvent::ModelStream { .. } => "ModelStream",
             AgentEvent::ModelCompleted { .. } => "ModelCompleted",
@@ -384,6 +385,7 @@ fn runtime_allows_whitelisted_inside_workspace_read_directly() {
         labels,
         vec![
             "RunStarted",
+            "UserMessagePersisted",
             "StepStarted",
             "ModelCompleted",
             "ToolCallStarted",
@@ -530,6 +532,7 @@ fn runtime_suspends_on_outside_workspace_write_and_resumes_on_approve() {
         labels,
         vec![
             "RunStarted",
+            "UserMessagePersisted",
             "StepStarted",
             "ModelCompleted",
             "ToolCallStarted",
@@ -776,6 +779,7 @@ fn runtime_aborts_immediately_when_cancelled_while_waiting_for_approval() {
         labels,
         vec![
             "RunStarted",
+            "UserMessagePersisted",
             "StepStarted",
             "ModelCompleted",
             "ToolCallStarted",

@@ -402,6 +402,8 @@ struct RecordingStorage {
     traces: Mutex<Vec<TraceEntry>>,
     trace_call_count: AtomicUsize,
     fail_append_traces: AtomicBool,
+    fail_trace_on_call: Mutex<Option<usize>>,
+    delay_before_trace_fail: Mutex<Option<Duration>>,
 }
 
 impl RecordingStorage {
@@ -534,8 +536,19 @@ impl Storage for RecordingStorage {
         entries: &'a [TraceEntry],
     ) -> BoxFuture<'a, Result<(), CoreError>> {
         Box::pin(async move {
-            self.trace_call_count.fetch_add(1, Ordering::SeqCst);
-            if self.fail_append_traces.load(Ordering::SeqCst) {
+            let call_index = self.trace_call_count.fetch_add(1, Ordering::SeqCst);
+            let fail_at = *self
+                .fail_trace_on_call
+                .lock()
+                .expect("storage fail_trace lock");
+            if self.fail_append_traces.load(Ordering::SeqCst) || fail_at == Some(call_index) {
+                if let Some(delay) = *self
+                    .delay_before_trace_fail
+                    .lock()
+                    .expect("storage trace delay lock")
+                {
+                    thread::sleep(delay);
+                }
                 return Err(CoreError::Storage {
                     message: "trace disk full".into(),
                 });
@@ -635,6 +648,51 @@ impl Storage for RecordingStorage {
                 .expect("storage messages lock")
                 .remove(session_id);
             Ok(removed)
+        })
+    }
+
+    fn append_file_snapshots<'a>(
+        &'a self,
+        _session_id: &'a str,
+        _snapshots: &'a [agent_core::FileSnapshotRecord],
+    ) -> BoxFuture<'a, Result<(), CoreError>> {
+        Box::pin(async move { Ok(()) })
+    }
+
+    fn load_file_snapshots_from<'a>(
+        &'a self,
+        _session_id: &'a str,
+        _from_turn_seq: u64,
+    ) -> BoxFuture<'a, Result<Vec<agent_core::FileSnapshotRecord>, CoreError>> {
+        Box::pin(async move { Ok(Vec::new()) })
+    }
+
+    fn rewind_session_to<'a>(
+        &'a self,
+        session_id: &'a str,
+        from_seq: u64,
+        from_turn_seq: u64,
+    ) -> BoxFuture<'a, Result<SessionRecord, CoreError>> {
+        Box::pin(async move {
+            let mut guard = self.sessions.lock().expect("storage sessions lock");
+            let Some(record) = guard.get_mut(session_id) else {
+                return Err(CoreError::InvalidInput {
+                    message: format!("会话 `{session_id}` 不存在"),
+                });
+            };
+            if let Some(msgs) = self
+                .messages
+                .lock()
+                .expect("storage messages lock")
+                .get_mut(session_id)
+            {
+                msgs.retain(|m| m.seq < from_seq);
+            }
+            self.traces
+                .lock()
+                .expect("storage traces lock")
+                .retain(|t| t.session_id != session_id || t.turn_seq < from_turn_seq);
+            Ok(record.clone())
         })
     }
 }
@@ -803,6 +861,9 @@ impl Hook for MutatingHook {
 fn event_kind_label(event: &AgentEvent) -> String {
     match event {
         AgentEvent::RunStarted { .. } => "RunStarted".into(),
+        AgentEvent::UserMessagePersisted { turn_seq, .. } => {
+            format!("UserMessagePersisted({turn_seq})")
+        }
         AgentEvent::StepStarted { step_index, .. } => format!("StepStarted({step_index})"),
         AgentEvent::ModelStream { step_index, .. } => format!("ModelStream({step_index})"),
         AgentEvent::ModelCompleted { step_index, .. } => format!("ModelCompleted({step_index})"),
@@ -1961,6 +2022,7 @@ fn approval_broker_suspends_on_approve_and_deny_and_preserves_strict_event_order
         collapsed,
         vec![
             "RunStarted",
+            "UserMessagePersisted(0)",
             "StepStarted(0)",
             "ModelStream(0)",
             "ModelCompleted(0)",
@@ -6449,5 +6511,333 @@ fn thinking_ttft_ignores_empty_thinking_and_opaque_and_triggers_on_first_non_emp
     assert!(
         md >= ttft + 30,
         "model_duration_ms 须晚于 TTFT 并涵盖后续 ThinkingOpaque 阶段，实际 model={md}ms ttft={ttft}ms"
+    );
+}
+
+#[test]
+fn user_message_persisted_anchor_matches_storage_and_skips_empty_input() {
+    let storage = RecordingStorage::new();
+    let provider =
+        ScriptedProvider::from_steps(vec![text_step("第一轮完成"), text_step("续跑完成")]);
+    let runtime =
+        AgentRuntime::new(provider).with_storage(Arc::clone(&storage) as Arc<dyn Storage>);
+
+    let mut events_turn1 = Vec::new();
+    let res1 = block_on_with_timeout(
+        runtime.run_turn_with_sink(
+            TurnRequest::new("sess_anchor", "mock-model", vec![user_text("你好")]),
+            CancelSource::new().token(),
+            |ev| events_turn1.push(ev.clone()),
+        ),
+        Duration::from_secs(2),
+    )
+    .expect("第一轮应成功");
+    assert_eq!(res1.outcome, RunOutcome::Completed);
+
+    let stored = storage.all_messages("sess_anchor");
+    let stored_user = stored
+        .iter()
+        .find(|m| m.message.role == Role::User)
+        .expect("应落盘用户消息");
+    let persisted = events_turn1
+        .iter()
+        .find_map(|ev| match ev {
+            AgentEvent::UserMessagePersisted {
+                session_id,
+                message_id,
+                turn_seq,
+                created_at_ms,
+            } => Some((
+                session_id.clone(),
+                message_id.clone(),
+                *turn_seq,
+                *created_at_ms,
+            )),
+            _ => None,
+        })
+        .expect("落盘含 Role::User 消息后必须发出 UserMessagePersisted");
+    assert_eq!(
+        persisted,
+        (
+            "sess_anchor".to_owned(),
+            stored_user.id.clone(),
+            stored_user.seq,
+            stored_user.created_at_ms
+        )
+    );
+    let run_started_idx = events_turn1
+        .iter()
+        .position(|ev| matches!(ev, AgentEvent::RunStarted { .. }))
+        .expect("缺 RunStarted");
+    let persisted_idx = events_turn1
+        .iter()
+        .position(|ev| matches!(ev, AgentEvent::UserMessagePersisted { .. }))
+        .expect("缺 UserMessagePersisted");
+    let step_started_idx = events_turn1
+        .iter()
+        .position(|ev| matches!(ev, AgentEvent::StepStarted { .. }))
+        .expect("缺 StepStarted");
+    assert!(run_started_idx < persisted_idx && persisted_idx < step_started_idx);
+
+    let finished_at = events_turn1
+        .iter()
+        .find_map(|ev| match ev {
+            AgentEvent::RunFinished { finished_at_ms, .. } => Some(*finished_at_ms),
+            _ => None,
+        })
+        .expect("缺 RunFinished");
+    let last_trace = storage.traces().last().cloned().expect("应落盘轨迹");
+    assert_eq!(
+        finished_at, last_trace.created_at_ms,
+        "正常完成时 RunFinished.finished_at_ms 须精确等于末条轨迹时间"
+    );
+
+    // 空入参续跑不发出 UserMessagePersisted
+    let mut events_empty = Vec::new();
+    let res2 = block_on_with_timeout(
+        runtime.run_turn_with_sink(
+            TurnRequest::new("sess_anchor", "mock-model", Vec::new()),
+            CancelSource::new().token(),
+            |ev| events_empty.push(ev.clone()),
+        ),
+        Duration::from_secs(2),
+    )
+    .expect("空入参续跑应成功");
+    assert_eq!(res2.outcome, RunOutcome::Completed);
+    assert!(
+        !events_empty
+            .iter()
+            .any(|ev| matches!(ev, AgentEvent::UserMessagePersisted { .. })),
+        "空入参续跑不得发出 UserMessagePersisted"
+    );
+}
+
+#[test]
+fn run_finished_timestamp_prefers_last_trace_over_untraced_assistant_message() {
+    struct SleepBeforeStep1Hook;
+    impl Hook for SleepBeforeStep1Hook {
+        fn before_model<'a>(
+            &'a self,
+            step: u32,
+            _request: &'a mut ModelRequest,
+        ) -> BoxFuture<'a, Result<(), CoreError>> {
+            if step == 1 {
+                thread::sleep(Duration::from_millis(35));
+            }
+            Box::pin(std::future::ready(Ok(())))
+        }
+    }
+
+    let storage = RecordingStorage::new();
+    // 第 0 步轨迹写入成功，第 1 步在助手消息写库后轨迹写入失败
+    *storage.fail_trace_on_call.lock().expect("fail_trace lock") = Some(1);
+
+    let step0 = tool_use_stream(&[("tu_1", "slow_tool", "{}")], PartialUsage::default());
+    let step1 = text_only_stream("收尾文本", PartialUsage::default(), StopReason::EndTurn);
+    let provider = ScriptedProvider::from_event_batches(vec![step0, step1]);
+    let tool = Arc::new(MockTool {
+        name: "slow_tool".into(),
+        behavior: ToolBehavior::Ok(text_output("ok")),
+        call_count: AtomicUsize::new(0),
+        order_log: None,
+    });
+    let runtime = AgentRuntime::new(provider)
+        .with_storage(Arc::clone(&storage) as Arc<dyn Storage>)
+        .with_tools(vec![tool])
+        .with_hooks(vec![Arc::new(SleepBeforeStep1Hook)]);
+
+    let mut events = Vec::new();
+    let err = block_on_with_timeout(
+        runtime.run_turn_with_sink(
+            TurnRequest::new("sess_ts_same_source", "mock-model", vec![user_text("run")]),
+            CancelSource::new().token(),
+            |ev| events.push(ev.clone()),
+        ),
+        Duration::from_secs(3),
+    )
+    .expect_err("第 1 步写轨迹失败应上抛错误");
+    assert!(err.to_string().contains("trace disk full"));
+
+    let traces = storage.traces();
+    assert_eq!(traces.len(), 1, "仅第 0 步轨迹落盘成功");
+    let step0_trace_ts = traces[0].created_at_ms;
+    let stored_msgs = storage.all_messages("sess_ts_same_source");
+    let step1_assistant_ts = stored_msgs
+        .iter()
+        .rev()
+        .find(|m| m.message.role == Role::Assistant)
+        .expect("第 1 步助手消息已落盘")
+        .created_at_ms;
+    assert!(
+        step1_assistant_ts > step0_trace_ts,
+        "第 1 步助手消息时间 ({step1_assistant_ts}) 必须严格晚于第 0 步轨迹 ({step0_trace_ts}) 以防优先级回归侥幸通过"
+    );
+
+    let finished_at = events
+        .iter()
+        .find_map(|ev| match ev {
+            AgentEvent::RunFinished { finished_at_ms, .. } => Some(*finished_at_ms),
+            _ => None,
+        })
+        .expect("失败路径必须发出 RunFinished");
+    assert_eq!(
+        finished_at, step0_trace_ts,
+        "RunFinished.finished_at_ms 必须严格取末次已落盘轨迹时间，与历史投影同源"
+    );
+}
+
+#[test]
+fn run_finished_timestamp_falls_back_to_assistant_message_when_first_trace_write_fails() {
+    let storage = RecordingStorage::new();
+    storage.fail_append_traces.store(true, Ordering::SeqCst);
+    *storage
+        .delay_before_trace_fail
+        .lock()
+        .expect("trace delay lock") = Some(Duration::from_millis(35));
+
+    let provider = ScriptedProvider::from_steps(vec![text_step("仅助手消息落盘")]);
+    let runtime =
+        AgentRuntime::new(provider).with_storage(Arc::clone(&storage) as Arc<dyn Storage>);
+
+    let mut events = Vec::new();
+    let err = block_on_with_timeout(
+        runtime.run_turn_with_sink(
+            TurnRequest::new("sess_first_trace_fail", "mock-model", vec![user_text("hi")]),
+            CancelSource::new().token(),
+            |ev| events.push(ev.clone()),
+        ),
+        Duration::from_secs(3),
+    )
+    .expect_err("首步轨迹写失败应上抛错误");
+    assert!(err.to_string().contains("trace disk full"));
+    assert!(storage.traces().is_empty(), "本轮无任何已落盘轨迹");
+
+    let assistant_ts = storage
+        .all_messages("sess_first_trace_fail")
+        .iter()
+        .rev()
+        .find(|m| m.message.role == Role::Assistant)
+        .expect("首步助手消息应已落盘")
+        .created_at_ms;
+    let now_ms = i64::try_from(
+        std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .expect("系统时钟正常")
+            .as_millis(),
+    )
+    .unwrap_or(i64::MAX);
+    assert!(
+        now_ms > assistant_ts,
+        "墙钟 ({now_ms}) 必须严格晚于助手落盘时间 ({assistant_ts}) 以排除回落 now_unix_ms 侥幸通过"
+    );
+
+    let finished_at = events
+        .iter()
+        .find_map(|ev| match ev {
+            AgentEvent::RunFinished { finished_at_ms, .. } => Some(*finished_at_ms),
+            _ => None,
+        })
+        .expect("失败路径必须发出 RunFinished");
+    assert_eq!(
+        finished_at, assistant_ts,
+        "无已落盘轨迹时 RunFinished.finished_at_ms 必须回落至已落盘助手消息时间"
+    );
+}
+
+#[test]
+fn run_finished_timestamp_tracks_aborted_step_and_step_boundary_cancel_traces() {
+    struct CancelOnStepFinishedHook(CancelSource);
+    impl Hook for CancelOnStepFinishedHook {
+        fn on_event<'a>(&'a self, event: &'a AgentEvent) -> BoxFuture<'a, ()> {
+            if matches!(event, AgentEvent::StepFinished { step_index: 0, .. }) {
+                self.0.cancel();
+            }
+            Box::pin(std::future::ready(()))
+        }
+    }
+
+    // 场景 A：步间取消写出边界 Cancelled 轨迹，finished_at_ms 须精确对齐该边界轨迹
+    let storage_a = RecordingStorage::new();
+    let cancel_a = CancelSource::new();
+    let cancel_hook = Arc::new(CancelOnStepFinishedHook(cancel_a.clone()));
+    let step0 = tool_use_stream(&[("tu_b", "fast_tool", "{}")], PartialUsage::default());
+    let step1 = text_only_stream("不会执行", PartialUsage::default(), StopReason::EndTurn);
+    let provider_a = ScriptedProvider::from_event_batches(vec![step0, step1]);
+    let tool_a = Arc::new(MockTool {
+        name: "fast_tool".into(),
+        behavior: ToolBehavior::SleepThen(Duration::from_millis(15), text_output("done")),
+        call_count: AtomicUsize::new(0),
+        order_log: None,
+    });
+    let runtime_a = AgentRuntime::new(provider_a)
+        .with_storage(Arc::clone(&storage_a) as Arc<dyn Storage>)
+        .with_tools(vec![tool_a])
+        .with_hooks(vec![cancel_hook]);
+
+    let mut events_a = Vec::new();
+    let res_a = block_on_with_timeout(
+        runtime_a.run_turn_with_sink(
+            TurnRequest::new("sess_boundary_ts", "mock-model", vec![user_text("go")]),
+            cancel_a.token(),
+            |ev| events_a.push(ev.clone()),
+        ),
+        Duration::from_secs(3),
+    )
+    .expect("步间取消应返回 Cancelled");
+    assert_eq!(res_a.outcome, RunOutcome::Cancelled);
+
+    let traces_a = storage_a.traces();
+    assert_eq!(
+        traces_a.len(),
+        2,
+        "应包含第 0 步 Completed 与步间边界 Cancelled 轨迹"
+    );
+    assert_eq!(traces_a[1].status, TraceStepStatus::Cancelled);
+    let finished_a = events_a
+        .iter()
+        .find_map(|ev| match ev {
+            AgentEvent::RunFinished { finished_at_ms, .. } => Some(*finished_at_ms),
+            _ => None,
+        })
+        .expect("应发出 RunFinished");
+    assert_eq!(
+        finished_a, traces_a[1].created_at_ms,
+        "步间取消时 RunFinished.finished_at_ms 须精确对齐边界轨迹时间"
+    );
+
+    // 场景 B：模型调用失败写出 Failed 轨迹，finished_at_ms 须精确对齐该中止轨迹
+    let storage_b = RecordingStorage::new();
+    let provider_b = ScriptedProvider::from_event_batches(vec![vec![Err(CoreError::Provider {
+        code: Some("bad_gateway".into()),
+        message: "502 bad gateway".into(),
+        status_code: Some(502),
+        retryable: true,
+    })]]);
+    let runtime_b =
+        AgentRuntime::new(provider_b).with_storage(Arc::clone(&storage_b) as Arc<dyn Storage>);
+    let mut events_b = Vec::new();
+    let _ = block_on_with_timeout(
+        runtime_b.run_turn_with_sink(
+            TurnRequest::new("sess_abort_ts", "mock-model", vec![user_text("hi")]),
+            CancelSource::new().token(),
+            |ev| events_b.push(ev.clone()),
+        ),
+        Duration::from_secs(2),
+    )
+    .expect_err("模型失败应返回 Err");
+
+    let traces_b = storage_b.traces();
+    assert_eq!(traces_b.len(), 1);
+    assert_eq!(traces_b[0].status, TraceStepStatus::Failed);
+    let finished_b = events_b
+        .iter()
+        .find_map(|ev| match ev {
+            AgentEvent::RunFinished { finished_at_ms, .. } => Some(*finished_at_ms),
+            _ => None,
+        })
+        .expect("失败路径应发出 RunFinished");
+    assert_eq!(
+        finished_b, traces_b[0].created_at_ms,
+        "中止步写轨迹成功时 RunFinished.finished_at_ms 须精确对齐该中止轨迹时间"
     );
 }

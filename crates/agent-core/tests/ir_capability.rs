@@ -18,13 +18,14 @@ use std::time::{Duration, Instant};
 
 use agent_core::{
     AgentEvent, ApprovalDecision, ApprovalHandler, ApprovalRequest, BoxFuture, CancelSource,
-    CancelToken, ContentBlock, Context as ContextPlugin, ContextInput, CoreError, CredentialStore,
-    Hook, ImageSource, Message, ModelProvider, ModelRequest, ModelResponse, ModelStream,
-    ModelStreamEvent, PartialUsage, PreparedContext, ProtocolKind, ReasoningConfig,
-    ReasoningEffort, ReasoningOpaque, RiskLevel, Role, RunOutcome, RunResult, SecretString,
-    SessionRecord, StopReason, Storage, StoredMessage, StreamBlockDelta, StreamBlockKind,
-    TokenUsage, Tool, ToolCallContext, ToolDefinition, ToolHookDecision, ToolOutput,
-    ToolResultContent, TraceEntry, TraceStepStatus, TraceToolRecord, TraceToolStatus,
+    CancelToken, CapturedFileChange, ContentBlock, Context as ContextPlugin, ContextInput,
+    CoreError, CredentialStore, FileSnapshotPreState, FileSnapshotRecord, Hook, ImageSource,
+    Message, ModelProvider, ModelRequest, ModelResponse, ModelStream, ModelStreamEvent,
+    PartialUsage, PreparedContext, ProtocolKind, ReasoningConfig, ReasoningEffort, ReasoningOpaque,
+    RiskLevel, Role, RunOutcome, RunResult, SecretString, SessionRecord, StopReason, Storage,
+    StoredMessage, StreamBlockDelta, StreamBlockKind, TokenUsage, Tool, ToolCallContext,
+    ToolDefinition, ToolHookDecision, ToolOutput, ToolResultContent, TraceEntry, TraceStepStatus,
+    TraceToolRecord, TraceToolStatus,
 };
 use futures_core::Stream;
 use serde::Serialize;
@@ -510,6 +511,12 @@ fn ir_roundtrip_covers_all_protocol_matrix_capabilities() {
         AgentEvent::RunStarted {
             session_id: "sess_1".into(),
         },
+        AgentEvent::UserMessagePersisted {
+            session_id: "sess_1".into(),
+            message_id: "sess_1:msg:0".into(),
+            turn_seq: 0,
+            created_at_ms: 1_733_200_000_000,
+        },
         AgentEvent::StepStarted {
             session_id: "sess_1".into(),
             step_index: 0,
@@ -574,9 +581,59 @@ fn ir_roundtrip_covers_all_protocol_matrix_capabilities() {
             session_id: "sess_1".into(),
             outcome: RunOutcome::Completed,
             usage: full_usage,
+            finished_at_ms: 1_733_200_001_234,
         },
     ];
     assert_json_roundtrip(&events);
+
+    let snapshots = vec![
+        CapturedFileChange {
+            workspace_root: "/repo".into(),
+            canonical_path: "/repo/a.txt".into(),
+            relative_path: Some("a.txt".into()),
+            inside_workspace: true,
+            path_key: "/repo/a.txt".into(),
+            pre_state: FileSnapshotPreState::Absent,
+            created_parents: vec!["/repo/sub".into()],
+        },
+        CapturedFileChange {
+            workspace_root: "/repo".into(),
+            canonical_path: "/repo/b.bin".into(),
+            relative_path: Some("b.bin".into()),
+            inside_workspace: true,
+            path_key: "/repo/b.bin".into(),
+            pre_state: FileSnapshotPreState::Bytes(vec![0, 255, b'a']),
+            created_parents: Vec::new(),
+        },
+        CapturedFileChange {
+            workspace_root: "/repo".into(),
+            canonical_path: "/outside/big.dat".into(),
+            relative_path: None,
+            inside_workspace: false,
+            path_key: "/outside/big.dat".into(),
+            pre_state: FileSnapshotPreState::Oversized {
+                byte_len: 3 * 1024 * 1024,
+            },
+            created_parents: Vec::new(),
+        },
+    ];
+    assert_json_roundtrip(&snapshots);
+
+    let snapshot_record = FileSnapshotRecord {
+        id: "snap-1".into(),
+        session_id: "sess_1".into(),
+        turn_seq: 0,
+        run_id: "run-1".into(),
+        workspace_root: "/repo".into(),
+        canonical_path: "/repo/b.bin".into(),
+        relative_path: Some("b.bin".into()),
+        inside_workspace: true,
+        path_key: "/repo/b.bin".into(),
+        pre_state: FileSnapshotPreState::Bytes(vec![1, 2, 3]),
+        created_parents: Vec::new(),
+        created_at_ms: 1_733_200_000_500,
+    };
+    assert_json_roundtrip(&snapshot_record);
 
     let outcomes = vec![
         RunOutcome::Completed,
@@ -1217,6 +1274,45 @@ impl Storage for MemoryStorage {
             self.messages.lock().expect("test lock").remove(session_id);
             self.traces.lock().expect("test lock").remove(session_id);
             Ok(removed)
+        })
+    }
+
+    fn append_file_snapshots<'a>(
+        &'a self,
+        _session_id: &'a str,
+        _snapshots: &'a [FileSnapshotRecord],
+    ) -> BoxFuture<'a, Result<(), CoreError>> {
+        Box::pin(async move { Ok(()) })
+    }
+
+    fn load_file_snapshots_from<'a>(
+        &'a self,
+        _session_id: &'a str,
+        _from_turn_seq: u64,
+    ) -> BoxFuture<'a, Result<Vec<FileSnapshotRecord>, CoreError>> {
+        Box::pin(async move { Ok(Vec::new()) })
+    }
+
+    fn rewind_session_to<'a>(
+        &'a self,
+        session_id: &'a str,
+        from_seq: u64,
+        from_turn_seq: u64,
+    ) -> BoxFuture<'a, Result<SessionRecord, CoreError>> {
+        Box::pin(async move {
+            let mut sessions = self.sessions.lock().expect("test lock");
+            let Some(record) = sessions.get_mut(session_id) else {
+                return Err(CoreError::InvalidInput {
+                    message: format!("会话 `{session_id}` 不存在"),
+                });
+            };
+            if let Some(msgs) = self.messages.lock().expect("test lock").get_mut(session_id) {
+                msgs.retain(|m| m.seq < from_seq);
+            }
+            if let Some(traces) = self.traces.lock().expect("test lock").get_mut(session_id) {
+                traces.retain(|t| t.turn_seq < from_turn_seq);
+            }
+            Ok(record.clone())
         })
     }
 }

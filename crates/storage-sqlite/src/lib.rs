@@ -6,18 +6,25 @@
 
 mod redact;
 mod schema;
+mod snapshots;
 
 use std::fmt;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
 use agent_core::{
-    BoxFuture, CoreError, Message, Role, SessionRecord, StopReason, Storage, StoredMessage,
-    TokenUsage, ToolOutput, TraceEntry, TraceStepStatus, TraceToolRecord,
+    BoxFuture, CoreError, FileSnapshotRecord, Message, SessionRecord, StopReason, Storage,
+    StoredMessage, TokenUsage, ToolOutput, TraceEntry, TraceStepStatus, TraceToolRecord,
 };
 use rusqlite::{Connection, OptionalExtension, TransactionBehavior, params};
 use serde_json::Value;
 use tokio::sync::Mutex;
+
+use crate::snapshots::{
+    append_file_snapshots_sync, i64_to_u32, i64_to_u64, load_file_snapshots_from_sync,
+    map_session_row, opt_u64_to_i64, prepare_snapshots_batch, rewind_session_to_sync, role_to_str,
+    u64_to_i64, validate_non_empty, validate_optional_workspace_root,
+};
 
 pub use crate::schema::CURRENT_SCHEMA_VERSION;
 pub use security_redact::{
@@ -634,6 +641,59 @@ impl Storage for SqliteStorage {
             .await
         })
     }
+
+    fn append_file_snapshots<'a>(
+        &'a self,
+        session_id: &'a str,
+        snapshots: &'a [FileSnapshotRecord],
+    ) -> BoxFuture<'a, Result<(), CoreError>> {
+        Box::pin(async move {
+            validate_non_empty("session_id", session_id)?;
+            if snapshots.is_empty() {
+                return Ok(());
+            }
+            let prepared = prepare_snapshots_batch(session_id, snapshots)?;
+            let sid = session_id.to_owned();
+            self.run_blocking("append_file_snapshots", move |conn| {
+                append_file_snapshots_sync(conn, &sid, &prepared)
+            })
+            .await
+        })
+    }
+
+    fn load_file_snapshots_from<'a>(
+        &'a self,
+        session_id: &'a str,
+        from_turn_seq: u64,
+    ) -> BoxFuture<'a, Result<Vec<FileSnapshotRecord>, CoreError>> {
+        Box::pin(async move {
+            validate_non_empty("session_id", session_id)?;
+            let from_seq_i64 = u64_to_i64("from_turn_seq", from_turn_seq)?;
+            let sid = session_id.to_owned();
+            self.run_blocking("load_file_snapshots_from", move |conn| {
+                load_file_snapshots_from_sync(conn, &sid, from_seq_i64)
+            })
+            .await
+        })
+    }
+
+    fn rewind_session_to<'a>(
+        &'a self,
+        session_id: &'a str,
+        from_seq: u64,
+        from_turn_seq: u64,
+    ) -> BoxFuture<'a, Result<SessionRecord, CoreError>> {
+        Box::pin(async move {
+            validate_non_empty("session_id", session_id)?;
+            let seq_i64 = u64_to_i64("from_seq", from_seq)?;
+            let turn_seq_i64 = u64_to_i64("from_turn_seq", from_turn_seq)?;
+            let sid = session_id.to_owned();
+            self.run_blocking("rewind_session_to", move |conn| {
+                rewind_session_to_sync(conn, &sid, seq_i64, turn_seq_i64)
+            })
+            .await
+        })
+    }
 }
 
 struct PreparedMessageRow {
@@ -689,17 +749,6 @@ struct RawTraceRow {
     error: Option<String>,
     first_token_ms: Option<i64>,
     model_duration_ms: Option<i64>,
-}
-
-fn map_session_row(row: &rusqlite::Row<'_>) -> rusqlite::Result<SessionRecord> {
-    Ok(SessionRecord {
-        id: row.get(0)?,
-        title: row.get(1)?,
-        model: row.get(2)?,
-        workspace_root: row.get(3)?,
-        created_at_ms: row.get(4)?,
-        updated_at_ms: row.get(5)?,
-    })
 }
 
 fn prepare_messages_batch(
@@ -890,61 +939,6 @@ fn decode_trace_row(raw: RawTraceRow) -> Result<TraceEntry, CoreError> {
         tool_calls,
         created_at_ms: raw.created_at_ms,
     })
-}
-
-fn validate_non_empty(field: &str, value: &str) -> Result<(), CoreError> {
-    if value.trim().is_empty() {
-        return Err(CoreError::InvalidInput {
-            message: format!("{field} 不能为空或纯空白"),
-        });
-    }
-    Ok(())
-}
-
-fn validate_optional_workspace_root(workspace_root: Option<&str>) -> Result<(), CoreError> {
-    if let Some(ws) = workspace_root {
-        if ws.trim().is_empty() {
-            return Err(CoreError::InvalidInput {
-                message: "workspace_root 不能为空或纯空白".into(),
-            });
-        }
-        if ws.contains('\0') {
-            return Err(CoreError::InvalidInput {
-                message: "workspace_root 不能包含空字符 (\\0)".into(),
-            });
-        }
-    }
-    Ok(())
-}
-
-fn u64_to_i64(field: &str, value: u64) -> Result<i64, CoreError> {
-    i64::try_from(value).map_err(|_| CoreError::InvalidInput {
-        message: format!("{field} ({value}) 超出 SQLite INTEGER 最大值 i64::MAX"),
-    })
-}
-
-fn opt_u64_to_i64(field: &str, value: Option<u64>) -> Result<Option<i64>, CoreError> {
-    value.map(|v| u64_to_i64(field, v)).transpose()
-}
-
-fn i64_to_u64(field: &str, value: i64) -> Result<u64, CoreError> {
-    u64::try_from(value).map_err(|_| CoreError::Storage {
-        message: format!("数据库字段 {field} 包含非法负值 {value}"),
-    })
-}
-
-fn i64_to_u32(field: &str, value: i64) -> Result<u32, CoreError> {
-    u32::try_from(value).map_err(|_| CoreError::Storage {
-        message: format!("数据库字段 {field} 超出 u32 范围: {value}"),
-    })
-}
-
-fn role_to_str(role: Role) -> &'static str {
-    match role {
-        Role::User => "user",
-        Role::Assistant => "assistant",
-        Role::Tool => "tool",
-    }
 }
 
 #[cfg(test)]

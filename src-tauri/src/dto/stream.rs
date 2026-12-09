@@ -280,6 +280,8 @@ fn project_model_stream_event(
 pub fn project_agent_event(event: &AgentEvent) -> Option<ChatStreamEvent> {
     match event {
         AgentEvent::RunStarted { .. } => Some(ChatStreamEvent::RunStarted),
+        // TODO(T-071): 在 T-071 投影为 `ChatStreamEvent::UserMessageCommitted`。
+        AgentEvent::UserMessagePersisted { .. } => None,
         AgentEvent::StepStarted {
             step_index, model, ..
         } => Some(ChatStreamEvent::StepStarted {

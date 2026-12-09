@@ -204,44 +204,53 @@ pub(super) fn duration_to_ms(duration: Duration) -> u64 {
 
 impl AgentRuntime {
     /// 正常步末：在配对消息落盘成功后写入 `Completed` Trace，并返回携带同一份
-    /// 耗时、用量与停止原因的 `StepFinished` 事件。Trace 写入失败直接上抛，禁止兜底重试。
+    /// 耗时、用量与停止原因的 `StepFinished` 事件与落盘毫秒时间戳。Trace 写入失败直接上抛，禁止兜底重试。
     pub(super) async fn commit_step_trace(
         &self,
         scope: &TraceScope,
         step: &StepTrace,
-    ) -> Result<AgentEvent, CoreError> {
+    ) -> Result<(AgentEvent, i64), CoreError> {
         let entry = step.to_entry(scope, TraceStepStatus::Completed, None);
+        let created_at_ms = entry.created_at_ms;
         self.storage
             .append_traces(&scope.session_id, std::slice::from_ref(&entry))
             .await?;
-        Ok(AgentEvent::StepFinished {
-            session_id: scope.session_id.clone(),
-            step_index: entry.step_index,
-            duration_ms: entry.duration_ms,
-            first_token_ms: entry.first_token_ms,
-            model_duration_ms: entry.model_duration_ms,
-            usage: entry.usage,
-            stop_reason: entry.stop_reason,
-            model: entry.model,
-        })
+        Ok((
+            AgentEvent::StepFinished {
+                session_id: scope.session_id.clone(),
+                step_index: entry.step_index,
+                duration_ms: entry.duration_ms,
+                first_token_ms: entry.first_token_ms,
+                model_duration_ms: entry.model_duration_ms,
+                usage: entry.usage,
+                stop_reason: entry.stop_reason,
+                model: entry.model,
+            },
+            created_at_ms,
+        ))
     }
 
     /// 已入步的取消（`error == None`）或报错路径：构造部分 Trace 并单次尽力写入。
-    /// 原始取消/错误优先，写入失败被忽略，绝不重入写入或覆盖原始 `CoreError`。
+    /// 原始取消/错误优先，写入失败返回 `None`，写入成功返回落盘时间戳供 `TurnState` 记录。
     pub(super) async fn record_aborted_step(
         &self,
         scope: &TraceScope,
         step: &StepTrace,
         error: Option<&CoreError>,
-    ) {
+    ) -> Option<i64> {
         let (status, message) = match error {
             Some(err) => (TraceStepStatus::Failed, Some(err.to_string())),
             None => (TraceStepStatus::Cancelled, None),
         };
         let entry = step.to_entry(scope, status, message);
-        let _ = self
+        let created_at_ms = entry.created_at_ms;
+        match self
             .storage
             .append_traces(&scope.session_id, std::slice::from_ref(&entry))
-            .await;
+            .await
+        {
+            Ok(()) => Some(created_at_ms),
+            Err(_) => None,
+        }
     }
 }

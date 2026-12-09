@@ -1,200 +1,24 @@
 //! 单轮状态初始化、模型请求准备、流式响应消费与终步收口。
 
-use std::sync::Arc;
-
 use crate::accumulator::ResponseAccumulator;
 use crate::cancel::CancelToken;
 use crate::error::CoreError;
 use crate::ir::{
-    AgentEvent, ContentBlock, Message, ModelRequest, ModelResponse, Role, RunOutcome, RunResult,
-    TokenUsage, ToolDefinition, ToolResultContent,
+    AgentEvent, ContentBlock, Message, ModelRequest, ModelResponse, Role, RunResult, TokenUsage,
+    ToolDefinition, ToolResultContent,
 };
-use crate::spi::{ContextInput, Hook};
+use crate::spi::ContextInput;
 
 use super::AgentRuntime;
 use super::TurnRequest;
 use super::defaults::{
-    add_token_usage, last_user_seq, make_stored_batch, resolve_run_id, validate_turn_request,
+    add_token_usage, last_user_seq, last_user_stored, make_stored_batch, now_unix_ms,
+    resolve_run_id, validate_turn_request,
 };
 use super::futures::{NextStreamEvent, race_cancel};
+pub(super) use super::state::{StepFlow, TurnState, emit_event, finish_cancelled, finish_failed};
 use super::tool_dispatch::ToolUseSpec;
 use super::trace::{StepTrace, TraceScope};
-
-/// 单步内部阶段控制流：以 `Box` 包装终态结果，避免异步状态机栈帧膨胀并消除 `clippy::result_large_err`。
-pub(super) enum StepFlow<T> {
-    Continue(T),
-    Finish(Box<Result<RunResult, CoreError>>),
-}
-
-impl<T> StepFlow<T> {
-    pub(super) fn finish(terminal: Result<RunResult, CoreError>) -> Self {
-        Self::Finish(Box::new(terminal))
-    }
-}
-
-/// 单轮循环内跨步骤共享的状态载体，减少各阶段辅助函数的参数膨胀。
-pub(super) struct TurnState {
-    pub(super) session_id: String,
-    pub(super) total_usage: TokenUsage,
-    pub(super) turn_messages: Vec<Message>,
-    pub(super) steps_completed: u32,
-    pub(super) history: Vec<Message>,
-    pub(super) next_seq: u64,
-    pub(super) tool_definitions: Vec<ToolDefinition>,
-    pub(super) scope: TraceScope,
-}
-
-impl TurnState {
-    pub(super) async fn finish_cancelled<F>(
-        self,
-        hooks: &[Arc<dyn Hook>],
-        event_sink: &mut F,
-    ) -> Result<RunResult, CoreError>
-    where
-        F: FnMut(&AgentEvent),
-    {
-        finish_cancelled(
-            hooks,
-            event_sink,
-            self.session_id,
-            self.turn_messages,
-            self.steps_completed,
-            self.total_usage,
-        )
-        .await
-    }
-
-    pub(super) async fn finish_failed<F>(
-        &self,
-        hooks: &[Arc<dyn Hook>],
-        event_sink: &mut F,
-        err: CoreError,
-    ) -> Result<RunResult, CoreError>
-    where
-        F: FnMut(&AgentEvent),
-    {
-        finish_failed(hooks, event_sink, &self.session_id, self.total_usage, err).await
-    }
-
-    pub(super) async fn finish_completed<F>(
-        self,
-        hooks: &[Arc<dyn Hook>],
-        event_sink: &mut F,
-    ) -> Result<RunResult, CoreError>
-    where
-        F: FnMut(&AgentEvent),
-    {
-        emit_event(
-            hooks,
-            event_sink,
-            AgentEvent::RunFinished {
-                session_id: self.session_id.clone(),
-                outcome: RunOutcome::Completed,
-                usage: self.total_usage,
-            },
-        )
-        .await;
-        Ok(RunResult {
-            session_id: self.session_id,
-            outcome: RunOutcome::Completed,
-            messages: self.turn_messages,
-            steps_completed: self.steps_completed,
-            usage: self.total_usage,
-        })
-    }
-
-    pub(super) async fn finish_max_steps<F>(
-        self,
-        hooks: &[Arc<dyn Hook>],
-        event_sink: &mut F,
-    ) -> Result<RunResult, CoreError>
-    where
-        F: FnMut(&AgentEvent),
-    {
-        emit_event(
-            hooks,
-            event_sink,
-            AgentEvent::RunFinished {
-                session_id: self.session_id.clone(),
-                outcome: RunOutcome::MaxStepsExceeded,
-                usage: self.total_usage,
-            },
-        )
-        .await;
-        Ok(RunResult {
-            session_id: self.session_id,
-            outcome: RunOutcome::MaxStepsExceeded,
-            messages: self.turn_messages,
-            steps_completed: self.steps_completed,
-            usage: self.total_usage,
-        })
-    }
-}
-
-pub(super) async fn emit_event<F>(hooks: &[Arc<dyn Hook>], event_sink: &mut F, event: AgentEvent)
-where
-    F: FnMut(&AgentEvent),
-{
-    for hook in hooks {
-        hook.on_event(&event).await;
-    }
-    event_sink(&event);
-}
-
-pub(super) async fn finish_cancelled<F>(
-    hooks: &[Arc<dyn Hook>],
-    event_sink: &mut F,
-    session_id: String,
-    messages: Vec<Message>,
-    steps_completed: u32,
-    usage: TokenUsage,
-) -> Result<RunResult, CoreError>
-where
-    F: FnMut(&AgentEvent),
-{
-    emit_event(
-        hooks,
-        event_sink,
-        AgentEvent::RunFinished {
-            session_id: session_id.clone(),
-            outcome: RunOutcome::Cancelled,
-            usage,
-        },
-    )
-    .await;
-    Ok(RunResult {
-        session_id,
-        outcome: RunOutcome::Cancelled,
-        messages,
-        steps_completed,
-        usage,
-    })
-}
-
-pub(super) async fn finish_failed<F>(
-    hooks: &[Arc<dyn Hook>],
-    event_sink: &mut F,
-    session_id: &str,
-    usage: TokenUsage,
-    err: CoreError,
-) -> Result<RunResult, CoreError>
-where
-    F: FnMut(&AgentEvent),
-{
-    emit_event(
-        hooks,
-        event_sink,
-        AgentEvent::RunFinished {
-            session_id: session_id.to_owned(),
-            outcome: RunOutcome::Failed {
-                error: err.to_string(),
-            },
-            usage,
-        },
-    )
-    .await;
-    Err(err)
-}
 
 impl AgentRuntime {
     /// 启动校验、加载会话历史并将本轮入参原子落盘，构建 `TurnState`。
@@ -220,7 +44,15 @@ impl AgentRuntime {
 
         if let Err(err) = validate_turn_request(request) {
             return StepFlow::finish(
-                finish_failed(&self.hooks, event_sink, &session_id, total_usage, err).await,
+                finish_failed(
+                    &self.hooks,
+                    event_sink,
+                    &session_id,
+                    total_usage,
+                    now_unix_ms(),
+                    err,
+                )
+                .await,
             );
         }
         if cancel.is_cancelled() {
@@ -232,6 +64,7 @@ impl AgentRuntime {
                     Vec::new(),
                     0,
                     total_usage,
+                    now_unix_ms(),
                 )
                 .await,
             );
@@ -248,13 +81,22 @@ impl AgentRuntime {
                         Vec::new(),
                         0,
                         total_usage,
+                        now_unix_ms(),
                     )
                     .await,
                 );
             }
             Err(err) => {
                 return StepFlow::finish(
-                    finish_failed(&self.hooks, event_sink, &session_id, total_usage, err).await,
+                    finish_failed(
+                        &self.hooks,
+                        event_sink,
+                        &session_id,
+                        total_usage,
+                        now_unix_ms(),
+                        err,
+                    )
+                    .await,
                 );
             }
         };
@@ -274,7 +116,22 @@ impl AgentRuntime {
             )
             .await
             {
-                Ok(()) => history.extend(request.messages.iter().cloned()),
+                Ok(()) => {
+                    history.extend(request.messages.iter().cloned());
+                    if let Some(user) = last_user_stored(&initial_batch) {
+                        emit_event(
+                            &self.hooks,
+                            event_sink,
+                            AgentEvent::UserMessagePersisted {
+                                session_id: session_id.clone(),
+                                message_id: user.id.clone(),
+                                turn_seq: user.seq,
+                                created_at_ms: user.created_at_ms,
+                            },
+                        )
+                        .await;
+                    }
+                }
                 Err(CoreError::Cancelled) => {
                     return StepFlow::finish(
                         finish_cancelled(
@@ -284,13 +141,22 @@ impl AgentRuntime {
                             Vec::new(),
                             0,
                             total_usage,
+                            now_unix_ms(),
                         )
                         .await,
                     );
                 }
                 Err(err) => {
                     return StepFlow::finish(
-                        finish_failed(&self.hooks, event_sink, &session_id, total_usage, err).await,
+                        finish_failed(
+                            &self.hooks,
+                            event_sink,
+                            &session_id,
+                            total_usage,
+                            now_unix_ms(),
+                            err,
+                        )
+                        .await,
                     );
                 }
             }
@@ -312,6 +178,8 @@ impl AgentRuntime {
             next_seq,
             tool_definitions,
             scope,
+            last_trace_persisted_at_ms: None,
+            last_assistant_msg_persisted_at_ms: None,
         })
     }
 
@@ -319,7 +187,7 @@ impl AgentRuntime {
     pub(super) async fn prepare_model_request<F>(
         &self,
         request: &TurnRequest,
-        state: &TurnState,
+        state: &mut TurnState,
         step: &mut StepTrace,
         cancel: &CancelToken,
         event_sink: &mut F,
@@ -518,7 +386,9 @@ impl AgentRuntime {
             .append_messages(&state.session_id, &batch)
             .await
         {
-            Ok(()) => {}
+            Ok(()) => {
+                state.record_assistant_persisted(&batch);
+            }
             Err(CoreError::Cancelled) => {
                 return state.finish_cancelled(&self.hooks, event_sink).await;
             }
@@ -529,7 +399,10 @@ impl AgentRuntime {
         state.steps_completed = state.steps_completed.saturating_add(1);
 
         let step_finished = match self.commit_step_trace(&state.scope, step).await {
-            Ok(event) => event,
+            Ok((event, trace_ts)) => {
+                state.record_trace_persisted(trace_ts);
+                event
+            }
             Err(CoreError::Cancelled) => {
                 return state.finish_cancelled(&self.hooks, event_sink).await;
             }
@@ -541,7 +414,7 @@ impl AgentRuntime {
 
     async fn abort_step_and_finish<F>(
         &self,
-        state: &TurnState,
+        state: &mut TurnState,
         step: &StepTrace,
         err: CoreError,
         event_sink: &mut F,
@@ -551,7 +424,9 @@ impl AgentRuntime {
     {
         match err {
             CoreError::Cancelled => {
-                self.record_aborted_step(&state.scope, step, None).await;
+                if let Some(ts) = self.record_aborted_step(&state.scope, step, None).await {
+                    state.record_trace_persisted(ts);
+                }
                 finish_cancelled(
                     &self.hooks,
                     event_sink,
@@ -559,12 +434,17 @@ impl AgentRuntime {
                     state.turn_messages.clone(),
                     state.steps_completed,
                     state.total_usage,
+                    state.resolved_finished_at_ms(),
                 )
                 .await
             }
             err => {
-                self.record_aborted_step(&state.scope, step, Some(&err))
-                    .await;
+                if let Some(ts) = self
+                    .record_aborted_step(&state.scope, step, Some(&err))
+                    .await
+                {
+                    state.record_trace_persisted(ts);
+                }
                 state.finish_failed(&self.hooks, event_sink, err).await
             }
         }

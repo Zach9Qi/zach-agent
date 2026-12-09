@@ -7,7 +7,7 @@ use agent_core::CoreError;
 use rusqlite::{Connection, TransactionBehavior};
 
 /// 当前单文件 SQLite Schema 版本（写入 `PRAGMA user_version`）；改 Schema 时直接改 DDL 并递增。
-pub const CURRENT_SCHEMA_VERSION: u32 = 4;
+pub const CURRENT_SCHEMA_VERSION: u32 = 5;
 
 /// 连接锁等待超时（毫秒），防止 WAL 并发写时瞬时触发 `SQLITE_BUSY`。
 pub(crate) const BUSY_TIMEOUT_MS: u32 = 5000;
@@ -60,6 +60,26 @@ CREATE TABLE traces (
 );
 CREATE INDEX idx_traces_session_turn_step
     ON traces (session_id, turn_seq ASC, step_index ASC, created_at_ms ASC, id ASC);
+
+CREATE TABLE file_snapshots (
+    id TEXT PRIMARY KEY NOT NULL,
+    session_id TEXT NOT NULL REFERENCES sessions(id) ON DELETE CASCADE,
+    turn_seq INTEGER NOT NULL,
+    run_id TEXT NOT NULL,
+    workspace_root TEXT NOT NULL,
+    canonical_path TEXT NOT NULL,
+    relative_path TEXT NULL,
+    inside_workspace INTEGER NOT NULL,
+    path_key TEXT NOT NULL,
+    pre_state_kind TEXT NOT NULL,
+    pre_content_blob BLOB NULL,
+    oversized_byte_len INTEGER NULL,
+    created_parents_json TEXT NOT NULL,
+    created_at_ms INTEGER NOT NULL,
+    UNIQUE (session_id, turn_seq, path_key)
+);
+CREATE INDEX idx_file_snapshots_session_turn
+    ON file_snapshots (session_id, turn_seq ASC, created_at_ms ASC, id ASC);
 "#;
 
 /// 配置连接 PRAGMA，并在 `BEGIN IMMEDIATE` 事务内为空库建表。
@@ -206,7 +226,10 @@ mod tests {
             .expect("映射表名失败")
             .collect::<Result<Vec<_>, _>>()
             .expect("收集表名失败");
-        assert_eq!(tables, vec!["messages", "sessions", "traces"]);
+        assert_eq!(
+            tables,
+            vec!["file_snapshots", "messages", "sessions", "traces"]
+        );
 
         let mut idx_stmt = conn
             .prepare(
@@ -221,6 +244,7 @@ mod tests {
         assert_eq!(
             indexes,
             vec![
+                "idx_file_snapshots_session_turn",
                 "idx_messages_session_seq",
                 "idx_sessions_updated",
                 "idx_traces_session_turn_step",
@@ -267,7 +291,7 @@ mod tests {
 
     #[test]
     fn rejects_non_current_user_version() {
-        for bad_version in [1, 2, 3, 5, 99, -1] {
+        for bad_version in [1, 2, 3, 4, 6, 99, -1] {
             let mut conn = Connection::open_in_memory().expect("打开内存库失败");
             conn.pragma_update(None, "user_version", bad_version)
                 .expect("写入测试 user_version 失败");
@@ -298,6 +322,16 @@ mod tests {
         let mut stmt = conn
             .prepare("SELECT name FROM pragma_table_info('traces') ORDER BY cid ASC")
             .expect("查询 traces 列失败");
+        stmt.query_map([], |r| r.get(0))
+            .expect("映射列名失败")
+            .collect::<Result<Vec<_>, _>>()
+            .expect("收集列名失败")
+    }
+
+    fn file_snapshot_columns(conn: &Connection) -> Vec<String> {
+        let mut stmt = conn
+            .prepare("SELECT name FROM pragma_table_info('file_snapshots') ORDER BY cid ASC")
+            .expect("查询 file_snapshots 列失败");
         stmt.query_map([], |r| r.get(0))
             .expect("映射列名失败")
             .collect::<Result<Vec<_>, _>>()
@@ -389,6 +423,25 @@ mod tests {
                 "error",
                 "first_token_ms",
                 "model_duration_ms",
+            ]
+        );
+        assert_eq!(
+            file_snapshot_columns(&fresh),
+            [
+                "id",
+                "session_id",
+                "turn_seq",
+                "run_id",
+                "workspace_root",
+                "canonical_path",
+                "relative_path",
+                "inside_workspace",
+                "path_key",
+                "pre_state_kind",
+                "pre_content_blob",
+                "oversized_byte_len",
+                "created_parents_json",
+                "created_at_ms",
             ]
         );
         // 新增列由写入方显式给出；漏绑时应触发 NOT NULL 报错，而不是静默写入回填值。

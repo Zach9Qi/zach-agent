@@ -2029,8 +2029,8 @@ async fn file_db_orders_traces_by_turn_across_reopen_and_rejects_unknown_status(
     let version: i32 = raw
         .pragma_query_value(None, "user_version", |row| row.get(0))
         .expect("读 user_version 失败");
-    assert_eq!(version, 4);
-    assert_eq!(CURRENT_SCHEMA_VERSION, 4);
+    assert_eq!(version, 5);
+    assert_eq!(CURRENT_SCHEMA_VERSION, 5);
     let index_names: Vec<String> = raw
         .prepare("SELECT name FROM sqlite_master WHERE type = 'index' AND tbl_name = 'traces' AND name LIKE 'idx_%'")
         .expect("查询索引失败")
@@ -2562,4 +2562,280 @@ async fn persists_first_token_ms_and_model_duration_ms_and_rejects_overflow_or_n
         corrupted2.load_traces("sess-v4").await,
         Err(CoreError::Storage { message }) if message.contains("model_duration_ms")
     ));
+}
+
+#[tokio::test]
+async fn schema_v5_rejects_v4_and_persists_deduped_file_snapshots_and_atomic_rewind() {
+    use agent_core::{FileSnapshotPreState, FileSnapshotRecord};
+
+    // 1. v4 存量库必须被 Schema v5 零侵入拒绝
+    let v4_dir = TempDir::new().expect("创建临时目录失败");
+    let v4_path = v4_dir.path().join("legacy-v4.sqlite");
+    {
+        let raw = Connection::open(&v4_path).expect("建 v4 样例库失败");
+        raw.execute_batch("PRAGMA user_version = 4;")
+            .expect("写 user_version=4 失败");
+    }
+    assert!(matches!(
+        SqliteStorage::open(&v4_path),
+        Err(CoreError::Storage { message }) if message.contains("删除")
+    ));
+
+    // 2. Schema v5 快照写入（Absent / 非 UTF-8 Bytes / Oversized）、同轮同 path_key 去重与跨轮有序读取
+    let dir = TempDir::new().expect("创建临时目录失败");
+    let path = dir.path().join("v5.sqlite");
+    let storage = SqliteStorage::open(&path).expect("创建 v5 库失败");
+    storage
+        .create_session(SessionRecord {
+            id: "sess-v5".into(),
+            title: "回退测试".into(),
+            model: Some("claude-sonnet-4-5".into()),
+            workspace_root: Some("/repo".into()),
+            created_at_ms: 1_000,
+            updated_at_ms: 1_000,
+        })
+        .await
+        .expect("创建会话失败");
+
+    storage
+        .append_messages(
+            "sess-v5",
+            &[
+                StoredMessage {
+                    id: "sess-v5:msg:0".into(),
+                    session_id: "sess-v5".into(),
+                    seq: 0,
+                    message: Message {
+                        role: Role::User,
+                        content: vec![ContentBlock::Text {
+                            text: "第一轮".into(),
+                        }],
+                    },
+                    created_at_ms: 2_000,
+                },
+                StoredMessage {
+                    id: "sess-v5:msg:1".into(),
+                    session_id: "sess-v5".into(),
+                    seq: 1,
+                    message: Message {
+                        role: Role::Assistant,
+                        content: vec![ContentBlock::Text {
+                            text: "回复1".into(),
+                        }],
+                    },
+                    created_at_ms: 2_500,
+                },
+                StoredMessage {
+                    id: "sess-v5:msg:2".into(),
+                    session_id: "sess-v5".into(),
+                    seq: 2,
+                    message: Message {
+                        role: Role::User,
+                        content: vec![ContentBlock::Text {
+                            text: "第二轮".into(),
+                        }],
+                    },
+                    created_at_ms: 3_000,
+                },
+                StoredMessage {
+                    id: "sess-v5:msg:3".into(),
+                    session_id: "sess-v5".into(),
+                    seq: 3,
+                    message: Message {
+                        role: Role::Assistant,
+                        content: vec![ContentBlock::Text {
+                            text: "回复2".into(),
+                        }],
+                    },
+                    created_at_ms: 3_500,
+                },
+            ],
+        )
+        .await
+        .expect("写消息失败");
+
+    let mut tr0 = v2_trace("r1:step:0", "r1", 0, 0, 2_600);
+    tr0.session_id = "sess-v5".into();
+    let mut tr1 = v2_trace("r2:step:0", "r2", 2, 0, 3_600);
+    tr1.session_id = "sess-v5".into();
+    storage
+        .append_traces("sess-v5", &[tr0, tr1])
+        .await
+        .expect("写轨迹失败");
+
+    let snap_t0_first = FileSnapshotRecord {
+        id: "snap-0-a".into(),
+        session_id: "sess-v5".into(),
+        turn_seq: 0,
+        run_id: "r1".into(),
+        workspace_root: "/repo".into(),
+        canonical_path: "/repo/bin.dat".into(),
+        relative_path: Some("bin.dat".into()),
+        inside_workspace: true,
+        path_key: "/repo/bin.dat".into(),
+        pre_state: FileSnapshotPreState::Bytes(vec![0, 0xFF, 0xFE, b'x']),
+        created_parents: Vec::new(),
+        created_at_ms: 2_100,
+    };
+    let snap_t0_dup = FileSnapshotRecord {
+        id: "snap-0-b".into(),
+        pre_state: FileSnapshotPreState::Bytes(b"later overwrite should be ignored".to_vec()),
+        created_at_ms: 2_200,
+        ..snap_t0_first.clone()
+    };
+    let snap_t2_absent = FileSnapshotRecord {
+        id: "snap-2-new".into(),
+        session_id: "sess-v5".into(),
+        turn_seq: 2,
+        run_id: "r2".into(),
+        workspace_root: "/repo".into(),
+        canonical_path: "/repo/sub/new.txt".into(),
+        relative_path: Some("sub/new.txt".into()),
+        inside_workspace: true,
+        path_key: "/repo/sub/new.txt".into(),
+        pre_state: FileSnapshotPreState::Absent,
+        created_parents: vec!["/repo/sub".into()],
+        created_at_ms: 3_100,
+    };
+    let snap_t2_over = FileSnapshotRecord {
+        id: "snap-2-big".into(),
+        session_id: "sess-v5".into(),
+        turn_seq: 2,
+        run_id: "r2".into(),
+        workspace_root: "/repo".into(),
+        canonical_path: "/outside/big.bin".into(),
+        relative_path: None,
+        inside_workspace: false,
+        path_key: "/outside/big.bin".into(),
+        pre_state: FileSnapshotPreState::Oversized {
+            byte_len: 3_000_000,
+        },
+        created_parents: Vec::new(),
+        created_at_ms: 3_200,
+    };
+
+    storage
+        .append_file_snapshots(
+            "sess-v5",
+            &[
+                snap_t0_first.clone(),
+                snap_t0_dup,
+                snap_t2_absent.clone(),
+                snap_t2_over.clone(),
+            ],
+        )
+        .await
+        .expect("写文件快照失败");
+
+    // 缺失会话必须拒绝写入快照，防止 INSERT OR IGNORE 掩盖外键错误
+    let mut ghost = snap_t0_first.clone();
+    ghost.session_id = "missing-sess".into();
+    assert!(matches!(
+        storage
+            .append_file_snapshots("missing-sess", &[ghost])
+            .await,
+        Err(CoreError::Storage { .. })
+    ));
+
+    let all_snaps = storage
+        .load_file_snapshots_from("sess-v5", 0)
+        .await
+        .expect("加载快照失败");
+    assert_eq!(
+        all_snaps,
+        vec![snap_t0_first.clone(), snap_t2_absent, snap_t2_over]
+    );
+
+    // 3. 回退到第 2 轮（from_seq = 2, from_turn_seq = 2）：保留第 1 轮消息/轨迹/快照，updated_at_ms 回退为第 1 轮末条轨迹 2600
+    let after_turn2_rewind = storage
+        .rewind_session_to("sess-v5", 2, 2)
+        .await
+        .expect("回退第 2 轮失败");
+    assert_eq!(after_turn2_rewind.updated_at_ms, 2_600);
+    assert_eq!(after_turn2_rewind.workspace_root.as_deref(), Some("/repo"));
+    assert_eq!(
+        storage
+            .load_messages("sess-v5")
+            .await
+            .expect("读消息")
+            .len(),
+        2
+    );
+    assert_eq!(
+        storage.load_traces("sess-v5").await.expect("读轨迹").len(),
+        1
+    );
+    assert_eq!(
+        storage
+            .load_file_snapshots_from("sess-v5", 0)
+            .await
+            .expect("读快照"),
+        vec![snap_t0_first]
+    );
+
+    // 4. 首轮回退清空三张子表：COALESCE 安全回落 created_at_ms (1000)，保留会话与工作区绑定
+    let after_first_rewind = storage
+        .rewind_session_to("sess-v5", 0, 0)
+        .await
+        .expect("回退首轮失败");
+    assert_eq!(after_first_rewind.updated_at_ms, 1_000);
+    assert_eq!(after_first_rewind.workspace_root.as_deref(), Some("/repo"));
+    assert!(
+        storage
+            .load_messages("sess-v5")
+            .await
+            .expect("读消息")
+            .is_empty()
+    );
+    assert!(
+        storage
+            .load_traces("sess-v5")
+            .await
+            .expect("读轨迹")
+            .is_empty()
+    );
+    assert!(
+        storage
+            .load_file_snapshots_from("sess-v5", 0)
+            .await
+            .expect("读快照")
+            .is_empty()
+    );
+
+    // 5. 缺失会话回退返回 InvalidInput；级联删除清理快照
+    assert!(matches!(
+        storage.rewind_session_to("no-such-session", 0, 0).await,
+        Err(CoreError::InvalidInput { .. })
+    ));
+
+    let cascade_snap = FileSnapshotRecord {
+        id: "snap-cascade".into(),
+        session_id: "sess-v5".into(),
+        turn_seq: 0,
+        run_id: "r-del".into(),
+        workspace_root: "/repo".into(),
+        canonical_path: "/repo/del.txt".into(),
+        relative_path: Some("del.txt".into()),
+        inside_workspace: true,
+        path_key: "/repo/del.txt".into(),
+        pre_state: FileSnapshotPreState::Absent,
+        created_parents: Vec::new(),
+        created_at_ms: 4_000,
+    };
+    storage
+        .append_file_snapshots("sess-v5", &[cascade_snap])
+        .await
+        .expect("写入级联测试快照失败");
+    assert!(storage.delete_session("sess-v5").await.expect("删会话失败"));
+    drop(storage);
+
+    let raw = Connection::open(&path).expect("原生连接打开失败");
+    let remaining_snaps: i64 = raw
+        .query_row(
+            "SELECT COUNT(*) FROM file_snapshots WHERE session_id = 'sess-v5'",
+            [],
+            |row| row.get(0),
+        )
+        .expect("查快照残留失败");
+    assert_eq!(remaining_snaps, 0, "删除会话必须级联清理 file_snapshots");
 }

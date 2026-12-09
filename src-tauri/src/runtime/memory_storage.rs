@@ -3,13 +3,16 @@
 use std::collections::HashMap;
 use std::sync::{Arc, RwLock};
 
-use agent_core::{BoxFuture, CoreError, SessionRecord, Storage, StoredMessage, TraceEntry};
+use agent_core::{
+    BoxFuture, CoreError, FileSnapshotRecord, SessionRecord, Storage, StoredMessage, TraceEntry,
+};
 
 #[derive(Debug, Default)]
 struct InMemoryStoreInner {
     sessions: HashMap<String, SessionRecord>,
     messages: HashMap<String, Vec<StoredMessage>>,
     traces: HashMap<String, Vec<TraceEntry>>,
+    file_snapshots: HashMap<String, Vec<FileSnapshotRecord>>,
 }
 
 /// 进程内权威会话存储：实现 `agent_core::Storage`，完整保存 IR 历史与 `ReasoningOpaque`。
@@ -64,7 +67,8 @@ impl Storage for InMemoryStorage {
             let id = session.id.clone();
             guard.sessions.insert(id.clone(), session);
             guard.messages.entry(id.clone()).or_default();
-            guard.traces.entry(id).or_default();
+            guard.traces.entry(id.clone()).or_default();
+            guard.file_snapshots.entry(id).or_default();
             Ok(())
         })
     }
@@ -251,7 +255,139 @@ impl Storage for InMemoryStorage {
             let removed = guard.sessions.remove(session_id).is_some();
             guard.messages.remove(session_id);
             guard.traces.remove(session_id);
+            guard.file_snapshots.remove(session_id);
             Ok(removed)
+        })
+    }
+
+    fn append_file_snapshots<'a>(
+        &'a self,
+        session_id: &'a str,
+        snapshots: &'a [FileSnapshotRecord],
+    ) -> BoxFuture<'a, Result<(), CoreError>> {
+        Box::pin(async move {
+            validate_non_empty_id("session_id", session_id)?;
+            if snapshots.is_empty() {
+                return Ok(());
+            }
+            for snap in snapshots {
+                validate_non_empty_id("snapshot.id", &snap.id)?;
+                if snap.session_id != session_id {
+                    return Err(CoreError::InvalidInput {
+                        message: format!(
+                            "文件快照 `{}` 的 session_id 与目标会话 `{session_id}` 不一致",
+                            snap.id
+                        ),
+                    });
+                }
+            }
+            let mut guard = self
+                .inner
+                .write()
+                .unwrap_or_else(|poisoned| poisoned.into_inner());
+            if !guard.sessions.contains_key(session_id) {
+                return Err(CoreError::Storage {
+                    message: format!("会话 `{session_id}` 不存在"),
+                });
+            }
+            let list = guard
+                .file_snapshots
+                .entry(session_id.to_owned())
+                .or_default();
+            for snap in snapshots {
+                let duplicate = list.iter().any(|existing| {
+                    existing.turn_seq == snap.turn_seq && existing.path_key == snap.path_key
+                });
+                if !duplicate {
+                    list.push(snap.clone());
+                }
+            }
+            Ok(())
+        })
+    }
+
+    fn load_file_snapshots_from<'a>(
+        &'a self,
+        session_id: &'a str,
+        from_turn_seq: u64,
+    ) -> BoxFuture<'a, Result<Vec<FileSnapshotRecord>, CoreError>> {
+        Box::pin(async move {
+            validate_non_empty_id("session_id", session_id)?;
+            let guard = self
+                .inner
+                .read()
+                .unwrap_or_else(|poisoned| poisoned.into_inner());
+            let mut list: Vec<FileSnapshotRecord> = guard
+                .file_snapshots
+                .get(session_id)
+                .map(|items| {
+                    items
+                        .iter()
+                        .filter(|s| s.turn_seq >= from_turn_seq)
+                        .cloned()
+                        .collect()
+                })
+                .unwrap_or_default();
+            list.sort_by(|a, b| {
+                a.turn_seq
+                    .cmp(&b.turn_seq)
+                    .then_with(|| a.created_at_ms.cmp(&b.created_at_ms))
+                    .then_with(|| a.id.cmp(&b.id))
+            });
+            Ok(list)
+        })
+    }
+
+    fn rewind_session_to<'a>(
+        &'a self,
+        session_id: &'a str,
+        from_seq: u64,
+        from_turn_seq: u64,
+    ) -> BoxFuture<'a, Result<SessionRecord, CoreError>> {
+        Box::pin(async move {
+            validate_non_empty_id("session_id", session_id)?;
+            let mut guard = self
+                .inner
+                .write()
+                .unwrap_or_else(|poisoned| poisoned.into_inner());
+            if !guard.sessions.contains_key(session_id) {
+                return Err(CoreError::InvalidInput {
+                    message: format!("会话 `{session_id}` 不存在"),
+                });
+            }
+            if let Some(msgs) = guard.messages.get_mut(session_id) {
+                msgs.retain(|m| m.seq < from_seq);
+            }
+            if let Some(traces) = guard.traces.get_mut(session_id) {
+                traces.retain(|t| t.turn_seq < from_turn_seq);
+            }
+            if let Some(snaps) = guard.file_snapshots.get_mut(session_id) {
+                snaps.retain(|s| s.turn_seq < from_turn_seq);
+            }
+            let max_msg_ts = guard
+                .messages
+                .get(session_id)
+                .and_then(|msgs| msgs.iter().map(|m| m.created_at_ms).max());
+            let max_trace_ts = guard
+                .traces
+                .get(session_id)
+                .and_then(|traces| traces.iter().map(|t| t.created_at_ms).max());
+            let session =
+                guard
+                    .sessions
+                    .get_mut(session_id)
+                    .ok_or_else(|| CoreError::InvalidInput {
+                        message: format!("会话 `{session_id}` 不存在"),
+                    })?;
+            let mut updated = session.created_at_ms;
+            if let Some(ts) = max_msg_ts {
+                updated = updated.max(ts);
+            }
+            if let Some(ts) = max_trace_ts {
+                updated = updated.max(ts);
+            }
+            session.updated_at_ms = updated;
+            Ok(session.clone())
         })
     }
 }

@@ -5,7 +5,9 @@ use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::{SystemTime, UNIX_EPOCH};
 
 use crate::error::CoreError;
-use crate::ir::{Message, Role, SessionRecord, StoredMessage, TokenUsage, TraceEntry};
+use crate::ir::{
+    FileSnapshotRecord, Message, Role, SessionRecord, StoredMessage, TokenUsage, TraceEntry,
+};
 use crate::spi::{BoxFuture, Context, ContextInput, PreparedContext, Storage};
 
 use super::TurnRequest;
@@ -95,6 +97,32 @@ impl Storage for NoopStorage {
     ) -> BoxFuture<'a, Result<bool, CoreError>> {
         Box::pin(std::future::ready(Ok(false)))
     }
+
+    fn append_file_snapshots<'a>(
+        &'a self,
+        _session_id: &'a str,
+        _snapshots: &'a [FileSnapshotRecord],
+    ) -> BoxFuture<'a, Result<(), CoreError>> {
+        Box::pin(std::future::ready(Ok(())))
+    }
+
+    fn load_file_snapshots_from<'a>(
+        &'a self,
+        _session_id: &'a str,
+        _from_turn_seq: u64,
+    ) -> BoxFuture<'a, Result<Vec<FileSnapshotRecord>, CoreError>> {
+        Box::pin(std::future::ready(Ok(Vec::new())))
+    }
+
+    fn rewind_session_to<'a>(
+        &'a self,
+        session_id: &'a str,
+        _from_seq: u64,
+        _from_turn_seq: u64,
+    ) -> BoxFuture<'a, Result<SessionRecord, CoreError>> {
+        let message = format!("会话 `{session_id}` 不存在");
+        Box::pin(std::future::ready(Err(CoreError::InvalidInput { message })))
+    }
 }
 
 /// 进程级单调计数，保证同一进程内缺省 `run_id` 在空入参重试等场景下不发生 Trace 主键冲突。
@@ -141,12 +169,15 @@ pub(super) fn validate_turn_request(request: &TurnRequest) -> Result<(), CoreErr
     Ok(())
 }
 
-pub(super) fn last_user_seq(messages: &[StoredMessage]) -> Option<u64> {
+pub(super) fn last_user_stored(messages: &[StoredMessage]) -> Option<&StoredMessage> {
     messages
         .iter()
         .rev()
         .find(|stored| stored.message.role == Role::User)
-        .map(|stored| stored.seq)
+}
+
+pub(super) fn last_user_seq(messages: &[StoredMessage]) -> Option<u64> {
+    last_user_stored(messages).map(|stored| stored.seq)
 }
 
 pub(super) fn add_token_usage(lhs: TokenUsage, rhs: TokenUsage) -> TokenUsage {

@@ -17,9 +17,9 @@ use crate::cancel::CancelToken;
 use crate::error::CoreError;
 pub use crate::ir::ToolOutput;
 use crate::ir::{
-    AgentEvent, ApprovalDecision, ApprovalRequest, Message, ModelRequest, ModelStreamEvent,
-    ProtocolKind, RiskLevel, SessionRecord, StoredMessage, ToolDefinition, ToolOutputDelta,
-    TraceEntry,
+    AgentEvent, ApprovalDecision, ApprovalRequest, CapturedFileChange, FileSnapshotRecord, Message,
+    ModelRequest, ModelStreamEvent, ProtocolKind, RiskLevel, SessionRecord, StoredMessage,
+    ToolDefinition, ToolOutputDelta, TraceEntry,
 };
 use crate::secret::SecretString;
 
@@ -408,6 +408,14 @@ pub trait Tool: Send + Sync {
     ) -> BoxFuture<'_, Result<ToolOutput, CoreError>>;
 }
 
+/// 文件变更前快照记录器 SPI（ADR-0023 第 2 节）。
+///
+/// 采用同步方法签名，供 `tool-fs` 在 `spawn_blocking` 写盘 `flush()` 后直接登记至运行期内存队列，
+/// 避免在阻塞线程内嵌套异步运行时；调用失败必须向上传播，严禁静默吞错。
+pub trait FileSnapshotRecorder: Send + Sync {
+    fn record_file_change(&self, change: CapturedFileChange) -> Result<(), CoreError>;
+}
+
 /// 会话与 Trace 存储 SPI。
 pub trait Storage: Send + Sync {
     fn create_session(&self, session: SessionRecord) -> BoxFuture<'_, Result<(), CoreError>>;
@@ -458,6 +466,29 @@ pub trait Storage: Send + Sync {
 
     /// 删除指定会话及其关联消息与 Trace（级联清理），返回是否实际删除。
     fn delete_session<'a>(&'a self, session_id: &'a str) -> BoxFuture<'a, Result<bool, CoreError>>;
+
+    /// 批量追加本轮文件变更前快照；同 `(session_id, turn_seq, path_key)` 仅保留首次记录（ADR-0023 第 2 节）。
+    fn append_file_snapshots<'a>(
+        &'a self,
+        session_id: &'a str,
+        snapshots: &'a [FileSnapshotRecord],
+    ) -> BoxFuture<'a, Result<(), CoreError>>;
+
+    /// 查询指定会话中 `turn_seq >= from_turn_seq` 的全部文件快照（按 `turn_seq ASC, created_at_ms ASC, id ASC` 排序）。
+    fn load_file_snapshots_from<'a>(
+        &'a self,
+        session_id: &'a str,
+        from_turn_seq: u64,
+    ) -> BoxFuture<'a, Result<Vec<FileSnapshotRecord>, CoreError>>;
+
+    /// 单事务截断指定会话自 `from_seq` 起的消息及自 `from_turn_seq` 起的 Trace 与文件快照，
+    /// 重算 `sessions.updated_at_ms` 后返回最新会话记录；会话不存在返回 `CoreError::InvalidInput`。
+    fn rewind_session_to<'a>(
+        &'a self,
+        session_id: &'a str,
+        from_seq: u64,
+        from_turn_seq: u64,
+    ) -> BoxFuture<'a, Result<SessionRecord, CoreError>>;
 }
 
 /// 上下文准备与预算裁剪 SPI。
