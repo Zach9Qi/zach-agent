@@ -196,12 +196,22 @@ impl ShellProbe for HostShellProbe {
     }
 
     fn file_exists(&self, path: &Path) -> bool {
-        // Microsoft Store 版 pwsh 位于 WindowsApps 下，是 App Execution Alias 重解析点，
-        // `metadata` 无法跟随，需退回 `symlink_metadata` 判断其存在且不是目录。
-        std::fs::metadata(path)
-            .map(|meta| meta.is_file())
-            .or_else(|_| std::fs::symlink_metadata(path).map(|meta| !meta.is_dir()))
-            .unwrap_or(false)
+        #[cfg(windows)]
+        {
+            // Microsoft Store 版 pwsh 位于 WindowsApps 下，是 App Execution Alias 重解析点，
+            // `metadata` 无法跟随，仅在 Windows 退回 `symlink_metadata` 判断其存在且不是目录。
+            std::fs::metadata(path)
+                .map(|meta| meta.is_file())
+                .or_else(|_| std::fs::symlink_metadata(path).map(|meta| !meta.is_dir()))
+                .unwrap_or(false)
+        }
+        #[cfg(not(windows))]
+        {
+            // Unix 上严格跟随符号链接，悬空符号链接视为不可用。
+            std::fs::metadata(path)
+                .map(|meta| meta.is_file())
+                .unwrap_or(false)
+        }
     }
 
     fn read_registry_string(

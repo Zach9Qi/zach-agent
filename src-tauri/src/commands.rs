@@ -100,8 +100,10 @@ pub async fn set_max_steps(
 
 /// 读取当前平台受控终端 shell 候选、已选偏好与实际生效结果（每次调用重新探测，不缓存）。
 #[tauri::command]
-pub fn get_terminal_shells(state: State<'_, ChatRuntime>) -> TerminalShellsDto {
-    state.get_terminal_shells()
+pub async fn get_terminal_shells(
+    state: State<'_, ChatRuntime>,
+) -> Result<TerminalShellsDto, IpcError> {
+    state.get_terminal_shells().await
 }
 
 /// 设置或恢复自动受控终端 shell 偏好（原子写 `settings.json`，生效 `ShellKind` 改变时清空全部会话记忆规则）。

@@ -5726,7 +5726,7 @@ async fn terminal_shell_preference_validation_persistence_approval_clearing_and_
         .unwrap();
 
     // 1. 初始自动状态：Windows 依次列出 pwsh、windowsPowerShell、gitBash，effective 为 pwsh。
-    let initial = runtime.get_terminal_shells();
+    let initial = runtime.get_terminal_shells().await.unwrap();
     assert_eq!(initial.selected, None);
     assert!(!initial.selected_unavailable);
     assert_eq!(
@@ -5791,7 +5791,7 @@ async fn terminal_shell_preference_validation_persistence_approval_clearing_and_
         })
         .await
         .expect("选择可用 pwsh 应成功");
-    assert_eq!(explicit_pwsh, runtime.get_terminal_shells());
+    assert_eq!(explicit_pwsh, runtime.get_terminal_shells().await.unwrap());
     assert_eq!(
         explicit_pwsh.selected,
         Some(TerminalShellPreferenceDto::Pwsh)
@@ -5832,7 +5832,7 @@ async fn terminal_shell_preference_validation_persistence_approval_clearing_and_
         })
         .await
         .expect("切换到可用 Git Bash 应成功");
-    assert_eq!(switched, runtime.get_terminal_shells());
+    assert_eq!(switched, runtime.get_terminal_shells().await.unwrap());
     assert_eq!(switched.selected, Some(TerminalShellPreferenceDto::GitBash));
     assert!(!switched.selected_unavailable);
     assert_eq!(
@@ -5889,7 +5889,7 @@ async fn terminal_shell_preference_validation_persistence_approval_clearing_and_
     // 7. 模拟 Git Bash 被卸载：get_terminal_shells 报 selectedUnavailable: true 且回退 pwsh，
     //    settings.json 不被改写；下一轮发消息装配按自动解析（PowerShell 7）。
     probe.set_files(&[MOCK_WIN_PWSH, MOCK_WIN_PS51]);
-    let after_uninstall = runtime.get_terminal_shells();
+    let after_uninstall = runtime.get_terminal_shells().await.unwrap();
     assert_eq!(
         after_uninstall.selected,
         Some(TerminalShellPreferenceDto::GitBash)
@@ -5941,7 +5941,7 @@ async fn terminal_shell_preference_validation_persistence_approval_clearing_and_
         .set_terminal_shell(SetTerminalShellInput { shell: None })
         .await
         .expect("shell: null 恢复自动必须总是允许");
-    assert_eq!(reset_auto, runtime.get_terminal_shells());
+    assert_eq!(reset_auto, runtime.get_terminal_shells().await.unwrap());
     assert_eq!(reset_auto.selected, None);
     assert!(!reset_auto.selected_unavailable);
     assert_eq!(
@@ -5997,7 +5997,7 @@ async fn terminal_shell_preference_validation_persistence_approval_clearing_and_
         ChatRuntime::with_components(unix_tmp.config_dir(), unix_creds, no_proxy_client())
             .unwrap()
             .with_shell_probe(unix_probe);
-    let unix_initial = unix_runtime.get_terminal_shells();
+    let unix_initial = unix_runtime.get_terminal_shells().await.unwrap();
     assert_eq!(unix_initial.selected, None);
     assert!(!unix_initial.selected_unavailable);
     assert_eq!(

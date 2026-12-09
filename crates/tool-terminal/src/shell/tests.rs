@@ -513,6 +513,17 @@ relative/bash
     );
 }
 
+/// Unix 悬空符号链接不得被 `HostShellProbe::file_exists` 误判为可用 shell。
+#[cfg(unix)]
+#[test]
+fn host_probe_rejects_dangling_symlink_on_unix() {
+    let dir = tempfile::TempDir::new().expect("创建临时目录失败");
+    let link = dir.path().join("zsh");
+    std::os::unix::fs::symlink(dir.path().join("missing-target"), &link)
+        .expect("创建悬空符号链接失败");
+    assert!(!HostShellProbe.file_exists(&link));
+}
+
 /// Windows CI 上必须同时探测到 pwsh、powershell.exe 与 Git Bash，防止集成用例在 CI 上静默缺席。
 #[test]
 fn windows_ci_detects_pwsh_windows_powershell_and_git_bash() {

@@ -94,7 +94,9 @@ impl ChatRuntime {
         let policy_snapshot = self.policy_snapshot();
         // 每轮开始按本轮偏好快照解析一次 shell（ADR-0022 第 5 节）：同一快照注入终端工具、策略语法、审批钩子与审批上下文，
         // 运行中切换偏好或外部安装/卸载只影响下一轮。
-        let shell_snapshot = self.resolve_turn_shell_snapshot(prep.terminal_shell);
+        let shell_snapshot = self
+            .resolve_turn_shell_snapshot(prep.terminal_shell)
+            .await?;
 
         let session_target = if is_new_session {
             RunSessionTarget::New {

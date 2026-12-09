@@ -1,5 +1,7 @@
 //! 受控终端 shell 探测查询与偏好保存（ADR-0022 第 1、2、5、7 节）。
 
+use std::sync::Arc;
+
 use tool_terminal::{
     ResolvedShell, ShellKind, ShellPreference, ShellProbe, list_shell_options, resolve_shell,
     resolve_shell_from_options,
@@ -37,11 +39,15 @@ fn build_shells_dto_and_effective_kind(
 }
 
 impl ChatRuntime {
-    /// 重新探测当前平台候选 shell 并结合 `settings.json` 偏好返回当前生效结果（不缓存、不写盘）。
-    #[must_use]
-    pub fn get_terminal_shells(&self) -> TerminalShellsDto {
+    /// 重新探测当前平台候选 shell 并结合 `settings.json` 偏好返回当前生效结果（不缓存、不写盘，放入阻塞线程池执行避免阻塞主线程）。
+    pub async fn get_terminal_shells(&self) -> Result<TerminalShellsDto, IpcError> {
         let selected = self.settings_snapshot().terminal_shell;
-        build_shells_dto_and_effective_kind(selected, self.shell_probe.as_ref()).0
+        let probe = Arc::clone(&self.shell_probe);
+        tauri::async_runtime::spawn_blocking(move || {
+            build_shells_dto_and_effective_kind(selected, probe.as_ref()).0
+        })
+        .await
+        .map_err(|_| IpcError::internal_error("探测受控终端 shell 后台任务异常终止"))
     }
 
     /// 校验并原子保存受控终端 shell 偏好（`settings.json`）：
@@ -55,15 +61,21 @@ impl ChatRuntime {
         let _write_guard = self.settings_write_lock.lock().await;
 
         let mut next_settings = self.settings_snapshot();
-        let probe = self.shell_probe.as_ref();
-        let windows = probe.is_windows();
-        let options_before = list_shell_options(probe);
         let prev_pref = next_settings
             .terminal_shell
             .map_or(ShellPreference::Auto, ShellPreference::from);
-        let prev_effective_kind = resolve_shell_from_options(prev_pref, windows, &options_before)
-            .resolved
-            .map(|r| r.kind);
+        let probe_before = Arc::clone(&self.shell_probe);
+        let (windows, options_before, prev_effective_kind) =
+            tauri::async_runtime::spawn_blocking(move || {
+                let windows = probe_before.is_windows();
+                let options = list_shell_options(probe_before.as_ref());
+                let prev_kind = resolve_shell_from_options(prev_pref, windows, &options)
+                    .resolved
+                    .map(|r| r.kind);
+                (windows, options, prev_kind)
+            })
+            .await
+            .map_err(|_| IpcError::internal_error("探测受控终端 shell 后台任务异常终止"))?;
 
         if let Some(selected_dto) = input.shell {
             let target_pref = ShellPreference::from(selected_dto);
@@ -103,20 +115,29 @@ impl ChatRuntime {
             *guard = validated;
         }
 
-        let (dto, next_effective_kind) =
-            build_shells_dto_and_effective_kind(input.shell, self.shell_probe.as_ref());
+        let probe_after = Arc::clone(&self.shell_probe);
+        let selected_after = input.shell;
+        let (dto, next_effective_kind) = tauri::async_runtime::spawn_blocking(move || {
+            build_shells_dto_and_effective_kind(selected_after, probe_after.as_ref())
+        })
+        .await
+        .map_err(|_| IpcError::internal_error("探测受控终端 shell 后台任务异常终止"))?;
+
         if prev_effective_kind != next_effective_kind {
             self.session_approvals.clear_all();
         }
         Ok(dto)
     }
 
-    /// 供每轮开始时按本轮偏好快照解析一次 shell（不可用时按自动回退，不改写 `settings.json`）。
-    pub(super) fn resolve_turn_shell_snapshot(
+    /// 供每轮开始时按本轮偏好快照解析一次 shell（不可用时按自动回退，不改写 `settings.json`，放入阻塞线程池执行）。
+    pub(super) async fn resolve_turn_shell_snapshot(
         &self,
         preference: Option<TerminalShellPreferenceDto>,
-    ) -> Option<ResolvedShell> {
+    ) -> Result<Option<ResolvedShell>, IpcError> {
         let pref = preference.map_or(ShellPreference::Auto, ShellPreference::from);
-        resolve_shell(pref, self.shell_probe.as_ref()).resolved
+        let probe = Arc::clone(&self.shell_probe);
+        tauri::async_runtime::spawn_blocking(move || resolve_shell(pref, probe.as_ref()).resolved)
+            .await
+            .map_err(|_| IpcError::internal_error("探测受控终端 shell 后台任务异常终止"))
     }
 }
