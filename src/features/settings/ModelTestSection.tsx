@@ -18,7 +18,9 @@ import {
   buildBatchTargets,
   buildTestableModelEntries,
   filterTestableModelEntries,
+  findDuplicateModelNames,
   pruneSelectedKeys,
+  resolveProviderDisplayLabels,
   resolveSelectionSummary,
   summarizeProbeStates,
   toggleSelectAllFiltered,
@@ -76,11 +78,9 @@ function CheckboxIndicator({
         className={cn(
           "pointer-events-none flex size-4 items-center justify-center rounded-xs border transition-colors duration-140 ease-apple",
           "peer-focus-visible:ring-2 peer-focus-visible:ring-accent",
-          checked
+          checked || indeterminate
             ? "border-ink bg-ink text-on-ink"
-            : indeterminate
-              ? "border-ink bg-surface-canvas text-fg"
-              : "border-border-strong bg-surface-canvas",
+            : "border-border-strong bg-surface-canvas",
           disabled && "opacity-50",
         )}
       >
@@ -116,6 +116,8 @@ export function ModelTestSection({
       : ALL_PROVIDERS_FILTER;
 
   const entries = useMemo(() => buildTestableModelEntries(profiles), [profiles]);
+  const providerLabels = useMemo(() => resolveProviderDisplayLabels(profiles), [profiles]);
+  const duplicateModelNames = useMemo(() => findDuplicateModelNames(entries), [entries]);
   const selectedKeys = useMemo(
     () => pruneSelectedKeys(rawSelectedKeys, entries),
     [rawSelectedKeys, entries],
@@ -179,7 +181,7 @@ export function ModelTestSection({
 
   return (
     <section aria-label="模型测试" className="space-y-2.5">
-      <div className="flex items-center justify-between gap-3 px-1">
+      <div className="flex flex-wrap items-center justify-between gap-2 px-1">
         <div className="flex min-w-0 items-center gap-2">
           <h2 className="text-meta font-medium text-fg-secondary">模型测试</h2>
           {summaryText && (
@@ -188,30 +190,41 @@ export function ModelTestSection({
             </span>
           )}
         </div>
-        {batchRunning ? (
-          <Button
-            variant="outline"
-            size="sm"
-            className="shrink-0"
-            onClick={onStopBatch}
-          >
-            <Square size={11} strokeWidth={1.8} aria-hidden />
-            <span>停止测试</span>
-          </Button>
-        ) : (
-          <Button
-            variant="ink"
-            size="sm"
-            className="shrink-0"
-            disabled={!configReady || selectedTargets.length === 0}
-            onClick={() => onTestBatch(selectedTargets)}
-          >
-            <Play size={12} strokeWidth={1.8} aria-hidden />
-            <span>
-              {selectedTargets.length > 0 ? `批量测试 (${selectedTargets.length})` : "批量测试"}
-            </span>
-          </Button>
-        )}
+        <div className="flex shrink-0 items-center gap-1.5">
+          {probeSummary.failedEntries.length > 0 && !batchRunning && (
+            <Button
+              variant="plain"
+              size="sm"
+              disabled={!configReady}
+              onClick={() => onTestBatch(probeSummary.failedEntries)}
+            >
+              重试失败 ({probeSummary.failedEntries.length})
+            </Button>
+          )}
+          {hasAnyResult && !batchRunning && (
+            <Button variant="plain" size="sm" onClick={onClearResults}>
+              清空结果
+            </Button>
+          )}
+          {batchRunning ? (
+            <Button variant="outline" size="sm" onClick={onStopBatch}>
+              <Square size={11} strokeWidth={1.8} aria-hidden />
+              <span>停止测试</span>
+            </Button>
+          ) : (
+            <Button
+              variant="ink"
+              size="sm"
+              disabled={!configReady || selectedTargets.length === 0}
+              onClick={() => onTestBatch(selectedTargets)}
+            >
+              <Play size={12} strokeWidth={1.8} aria-hidden />
+              <span>
+                {selectedTargets.length > 0 ? `批量测试 (${selectedTargets.length})` : "批量测试"}
+              </span>
+            </Button>
+          )}
+        </div>
       </div>
 
       <div className="overflow-hidden rounded-md bg-surface-raised shadow-card">
@@ -221,122 +234,110 @@ export function ModelTestSection({
           </div>
         ) : (
           <>
-            <div className="space-y-2 border-b border-hairline bg-surface-subtle px-3 py-2.5">
-              {showProviderTabs && (
-                <div
-                  role="group"
-                  aria-label="按服务商筛选待测模型"
-                  className="flex flex-wrap items-center gap-1"
+            {showProviderTabs && (
+              <div
+                role="group"
+                aria-label="按服务商筛选待测模型"
+                className="flex flex-wrap items-center gap-1 border-b border-hairline px-3 py-2"
+              >
+                <button
+                  type="button"
+                  aria-pressed={effectiveProviderFilter === ALL_PROVIDERS_FILTER}
+                  onClick={() => setProviderFilter(ALL_PROVIDERS_FILTER)}
+                  className={cn(
+                    "inline-flex h-7 shrink-0 items-center gap-1.5 rounded-sm px-2 text-meta transition-colors duration-140 ease-apple",
+                    "focus-visible:ring-2 focus-visible:ring-accent focus-visible:outline-none",
+                    effectiveProviderFilter === ALL_PROVIDERS_FILTER
+                      ? "bg-fill-selected font-medium text-fg"
+                      : "text-fg-secondary hover:bg-fill-hover hover:text-fg",
+                  )}
                 >
-                  <button
-                    type="button"
-                    aria-pressed={effectiveProviderFilter === ALL_PROVIDERS_FILTER}
-                    onClick={() => setProviderFilter(ALL_PROVIDERS_FILTER)}
-                    className={cn(
-                      "inline-flex h-7 shrink-0 items-center gap-1.5 rounded-sm px-2 text-meta transition-colors duration-140 ease-apple",
-                      "focus-visible:ring-2 focus-visible:ring-accent focus-visible:outline-none",
-                      effectiveProviderFilter === ALL_PROVIDERS_FILTER
-                        ? "bg-surface-raised font-medium text-fg shadow-card"
-                        : "text-fg-secondary hover:bg-fill-hover hover:text-fg",
-                    )}
-                  >
-                    <span>全部</span>
-                    <span className="text-fg-secondary tabular-nums">{entries.length}</span>
-                  </button>
-                  {profiles.map((profile) => {
-                    const count = combineModels(profile.syncedModels, profile.customModels).length;
-                    const active = effectiveProviderFilter === profile.id;
-                    return (
-                      <button
-                        key={profile.id}
-                        type="button"
-                        aria-pressed={active}
-                        onClick={() => setProviderFilter(profile.id)}
-                        className={cn(
-                          "inline-flex h-7 max-w-[180px] shrink-0 items-center gap-1.5 rounded-sm px-2 text-meta transition-colors duration-140 ease-apple",
-                          "focus-visible:ring-2 focus-visible:ring-accent focus-visible:outline-none",
-                          active
-                            ? "bg-surface-raised font-medium text-fg shadow-card"
-                            : "text-fg-secondary hover:bg-fill-hover hover:text-fg",
-                        )}
-                      >
-                        <ProviderIcon preset={profile.preset} size={13} className="shrink-0" />
-                        <span className="min-w-0 truncate">{profile.name}</span>
-                        <span className="shrink-0 text-fg-secondary tabular-nums">{count}</span>
-                      </button>
-                    );
-                  })}
-                </div>
-              )}
+                  <span>全部</span>
+                  <span className="text-fg-secondary tabular-nums">{entries.length}</span>
+                </button>
+                {profiles.map((profile) => {
+                  const count = combineModels(profile.syncedModels, profile.customModels).length;
+                  const active = effectiveProviderFilter === profile.id;
+                  const tabLabel = providerLabels.get(profile.id) ?? profile.name;
+                  return (
+                    <button
+                      key={profile.id}
+                      type="button"
+                      title={tabLabel}
+                      aria-pressed={active}
+                      onClick={() => setProviderFilter(profile.id)}
+                      className={cn(
+                        "inline-flex h-7 max-w-[180px] shrink-0 items-center gap-1.5 rounded-sm px-2 text-meta transition-colors duration-140 ease-apple",
+                        "focus-visible:ring-2 focus-visible:ring-accent focus-visible:outline-none",
+                        active
+                          ? "bg-fill-selected font-medium text-fg"
+                          : "text-fg-secondary hover:bg-fill-hover hover:text-fg",
+                      )}
+                    >
+                      <ProviderIcon preset={profile.preset} size={13} className="shrink-0" />
+                      <span className="min-w-0 truncate">{tabLabel}</span>
+                      <span className="shrink-0 text-fg-secondary tabular-nums">{count}</span>
+                    </button>
+                  );
+                })}
+              </div>
+            )}
 
-              <div className="flex items-center gap-2.5">
-                <SearchField
-                  value={query}
-                  onValueChange={setQuery}
-                  aria-label="搜索待测模型"
-                  clearLabel="清空测试模型搜索"
-                  placeholder={showProviderTabs ? "搜索模型或服务商…" : "搜索模型…"}
-                  size="sm"
-                  surface="canvas"
-                  preventEnterSubmit
-                />
+            <div className="flex flex-wrap items-center justify-between gap-x-3 gap-y-2 border-b border-hairline px-3 py-2">
+              <div className="flex shrink-0 items-center gap-2">
+                <label
+                  className={cn(
+                    "inline-flex items-center gap-2.5 text-meta text-fg select-none",
+                    filteredEntries.length === 0 || batchRunning
+                      ? "opacity-50"
+                      : "cursor-pointer",
+                  )}
+                >
+                  <CheckboxIndicator
+                    checked={selectionSummary.allFilteredSelected}
+                    indeterminate={selectionSummary.someFilteredSelected}
+                    disabled={filteredEntries.length === 0 || batchRunning}
+                    aria-label="全选当前列表模型"
+                    onChange={handleToggleAllFiltered}
+                  />
+                  <span>全选</span>
+                </label>
+                {selectedTargets.length > 0 && (
+                  <>
+                    <span className="text-meta text-fg-secondary tabular-nums">
+                      已选 {selectedTargets.length} 个
+                    </span>
+                    {!batchRunning && (
+                      <Button
+                        variant="plain"
+                        size="xs"
+                        onClick={() => setRawSelectedKeys(new Set())}
+                      >
+                        清空选择
+                      </Button>
+                    )}
+                  </>
+                )}
+              </div>
+
+              <div className="flex min-w-[200px] flex-1 items-center justify-end gap-2">
+                <div className="w-full max-w-[260px]">
+                  <SearchField
+                    value={query}
+                    onValueChange={setQuery}
+                    aria-label="搜索待测模型"
+                    clearLabel="清空测试模型搜索"
+                    placeholder={showProviderTabs ? "搜索模型或服务商…" : "搜索模型…"}
+                    size="sm"
+                    surface="subtle"
+                    preventEnterSubmit
+                  />
+                </div>
                 <span className="shrink-0 text-meta text-fg-secondary tabular-nums">
                   {trimmedQuery || effectiveProviderFilter !== ALL_PROVIDERS_FILTER
                     ? `${filteredEntries.length} / ${entries.length}`
                     : `${entries.length} 个模型`}
                 </span>
-              </div>
-
-              <div className="flex flex-wrap items-center justify-between gap-2 pt-0.5">
-                <div className="flex items-center gap-2.5">
-                  <label
-                    className={cn(
-                      "inline-flex items-center gap-2 text-meta text-fg select-none",
-                      filteredEntries.length === 0 || batchRunning
-                        ? "opacity-50"
-                        : "cursor-pointer",
-                    )}
-                  >
-                    <CheckboxIndicator
-                      checked={selectionSummary.allFilteredSelected}
-                      indeterminate={selectionSummary.someFilteredSelected}
-                      disabled={filteredEntries.length === 0 || batchRunning}
-                      aria-label="全选当前列表模型"
-                      onChange={handleToggleAllFiltered}
-                    />
-                    <span>全选</span>
-                  </label>
-                  <span className="text-meta text-fg-secondary tabular-nums">
-                    已选 {selectedTargets.length} 个
-                  </span>
-                </div>
-
-                <div className="flex items-center gap-1">
-                  {selectedTargets.length > 0 && !batchRunning && (
-                    <Button
-                      variant="plain"
-                      size="xs"
-                      onClick={() => setRawSelectedKeys(new Set())}
-                    >
-                      清空选择
-                    </Button>
-                  )}
-                  {probeSummary.failedEntries.length > 0 && !batchRunning && (
-                    <Button
-                      variant="plain"
-                      size="xs"
-                      disabled={!configReady}
-                      onClick={() => onTestBatch(probeSummary.failedEntries)}
-                    >
-                      重试失败 ({probeSummary.failedEntries.length})
-                    </Button>
-                  )}
-                  {hasAnyResult && !batchRunning && (
-                    <Button variant="plain" size="xs" onClick={onClearResults}>
-                      清空结果
-                    </Button>
-                  )}
-                </div>
               </div>
             </div>
 
@@ -365,8 +366,10 @@ export function ModelTestSection({
                   const isSelected = selectedKeys.has(entry.key);
                   const probe = probeStates[entry.key];
                   const rowDisabled = !configReady || batchRunning;
+                  const providerLabel = providerLabels.get(entry.profile.id) ?? entry.profile.name;
+                  const isDuplicateModel = duplicateModelNames.has(entry.model);
                   return (
-                    <li key={entry.key} className={isSelected ? "bg-accent-tint" : undefined}>
+                    <li key={entry.key} className={isSelected ? "bg-fill-selected" : undefined}>
                       <div
                         className={cn(
                           "flex items-center justify-between gap-2 pr-2 transition-colors duration-140 ease-apple",
@@ -384,35 +387,55 @@ export function ModelTestSection({
                             disabled={rowDisabled}
                             aria-label={
                               showProviderTabs
-                                ? `选择 ${entry.profile.name} 的 ${entry.model}`
+                                ? `选择 ${providerLabel} 的 ${entry.model}`
                                 : `选择模型 ${entry.model}`
                             }
                             onChange={() => handleToggleOne(entry.key)}
                           />
-                          <span className="flex min-w-0 flex-1 items-center gap-1.5">
-                            <ModelName model={entry.model} selected={isSelected} />
+                          <span className="flex min-w-0 flex-1 items-center gap-2">
+                            <span className="flex min-w-0 flex-1 items-center gap-1.5">
+                              <ModelName model={entry.model} selected={isSelected} />
+                              {!entry.synced && entry.custom && (
+                                <span className="shrink-0 text-meta text-fg-secondary">自定义</span>
+                              )}
+                            </span>
                             {showProviderBadge && (
-                              <span className="inline-flex shrink-0 items-center gap-1 text-meta text-fg-secondary">
+                              <span
+                                data-provider-tag={entry.profile.id}
+                                data-duplicate-model={isDuplicateModel ? "true" : undefined}
+                                title={
+                                  entry.profile.apiKeyConfigured
+                                    ? providerLabel
+                                    : `${providerLabel}（未配密钥）`
+                                }
+                                className={cn(
+                                  "inline-flex max-w-[180px] shrink-0 items-center gap-1 rounded-xs border px-1.5 py-0.5 text-meta leading-none",
+                                  isSelected ? "bg-surface-canvas" : "bg-surface-subtle",
+                                  isDuplicateModel
+                                    ? "border-border-strong font-medium text-fg"
+                                    : "border-hairline text-fg-secondary",
+                                )}
+                              >
                                 <ProviderIcon
                                   preset={entry.profile.preset}
                                   size={12}
-                                  className="shrink-0 text-fg-secondary"
+                                  className="shrink-0"
                                 />
-                                <span className="max-w-[112px] truncate">
-                                  {entry.profile.name}
-                                </span>
+                                <span className="truncate">{providerLabel}</span>
                               </span>
-                            )}
-                            {!entry.synced && entry.custom && (
-                              <span className="shrink-0 text-meta text-fg-secondary">自定义</span>
                             )}
                           </span>
                         </label>
 
-                        <div className="flex shrink-0 items-center">
+                        <div
+                          className={cn(
+                            "flex shrink-0 items-center justify-end",
+                            showProviderBadge && "min-w-[116px]",
+                          )}
+                        >
                           <ModelProbeButton
                             modelId={entry.model}
-                            {...(showProviderBadge ? { contextLabel: entry.profile.name } : {})}
+                            {...(showProviderBadge ? { contextLabel: providerLabel } : {})}
                             probe={probe}
                             disabled={!configReady || batchRunning}
                             onTest={() => onTestSingle(entry.profile, entry.model)}
@@ -420,7 +443,9 @@ export function ModelTestSection({
                         </div>
                       </div>
 
-                      {probe?.status === "error" && <ModelProbeErrorRow message={probe.message} />}
+                      {probe?.status === "error" && (
+                        <ModelProbeErrorRow message={probe.message} indentClass="pl-9.5" />
+                      )}
                     </li>
                   );
                 })}

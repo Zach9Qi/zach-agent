@@ -1514,23 +1514,25 @@ describe("ChatWorkspace 键盘交互、流式状态与安全渲染", () => {
     expect(screen.getByLabelText("对话记录")).toHaveClass("pb-8");
   });
 
-  it("就绪新会话空态采用居中启动台：展示当前模型、工作区与起手任务，点击起手卡片填入草稿并聚焦输入舱", async () => {
-    const onDraftChange = vi.fn();
+  it("就绪新会话空态仅保留轻标志与标题，不渲染模型副标题与起手卡片，且输入舱固定停靠在底部", () => {
     renderWorkspace({
       messages: [],
       workspaceRoot: "C:\\work\\zach-agent",
-      onDraftChange,
     });
 
-    expect(screen.getByRole("heading", { level: 1, name: "开始新对话" })).toBeInTheDocument();
-    expect(screen.getByText("zach-agent", { selector: "p span" })).toBeInTheDocument();
-    const starterBtn = screen.getByRole("button", { name: /审阅当前改动/ });
-    await userEvent.click(starterBtn);
+    const heading = screen.getByRole("heading", { level: 1, name: "开始新对话" });
+    expect(heading).toBeInTheDocument();
+    expect(screen.queryByRole("button", { name: /审阅当前改动/ })).toBeNull();
+    expect(screen.queryByRole("button", { name: /定位报错与失败测试/ })).toBeNull();
+    expect(screen.queryByRole("button", { name: /梳理模块调用链/ })).toBeNull();
+    expect(heading.parentElement?.querySelector("p")).toBeNull();
 
-    expect(onDraftChange).toHaveBeenCalledWith(
-      "请查看当前工作区的最新改动，指出潜在边界问题或回归风险。",
-    );
-    expect(screen.getByLabelText("输入消息")).toHaveFocus();
+    const dock = document.querySelector("[data-composer-dock]");
+    expect(dock).not.toBeNull();
+    expect(dock?.contains(screen.getByLabelText("输入消息"))).toBe(true);
+    expect(
+      heading.compareDocumentPosition(dock as Node) & Node.DOCUMENT_POSITION_FOLLOWING,
+    ).toBe(Node.DOCUMENT_POSITION_FOLLOWING);
   });
 
   it("T-043 静止态离开底部时展示单向下箭头，点击触发 onScrollToBottom", async () => {

@@ -9,7 +9,7 @@ import type { ApprovalCardItem, ChatMessage } from "@/types/ui-chat";
 import type { SettingsTabId } from "@/types/ui-navigation";
 
 import { ApprovalCard } from "./ApprovalCard";
-import { ChatEmptyState, ChatReadyStartStage } from "./ChatEmptyState";
+import { ChatEmptyState } from "./ChatEmptyState";
 import { MarkdownContent } from "./MarkdownContent";
 import { ModelSwitcher } from "./ModelSwitcher";
 import { formatStepStatusLabel } from "./step-format";
@@ -290,23 +290,6 @@ export function ChatWorkspace({
   const hasConversation = messages.length > 0 || orphanApprovals.length > 0;
   const scrollToBottomLabel = isStreaming ? "回到底部（正在生成）" : "回到底部";
 
-  const activeProfile =
-    runtimeStatus && runtimeStatus.activeProfileId
-      ? (runtimeStatus.profiles.find((p) => p.id === runtimeStatus.activeProfileId) ?? null)
-      : null;
-  const isReadyEmpty =
-    !hasConversation &&
-    isDesktop &&
-    !sessionLoading &&
-    !(runtimeLoading && !runtimeStatus) &&
-    !(runtimeError && !runtimeStatus) &&
-    Boolean(activeProfile && runtimeStatus?.activeModel && activeProfile.apiKeyConfigured);
-
-  function handleStarterPick(prompt: string) {
-    onDraftChange(prompt);
-    textareaRef.current?.focus();
-  }
-
   const composerErrorAlert = showComposerError && (
     <div
       role="alert"
@@ -411,18 +394,6 @@ export function ChatWorkspace({
       </div>
     </form>
   );
-
-  if (isReadyEmpty) {
-    return (
-      <ChatReadyStartStage
-        activeModel={runtimeStatus?.activeModel}
-        workspaceRoot={workspaceRoot}
-        errorAlert={composerErrorAlert}
-        composer={composerForm}
-        onPickStarter={handleStarterPick}
-      />
-    );
-  }
 
   return (
     <div className="flex flex-1 flex-col">

@@ -1,8 +1,6 @@
 import { KeyRound, MessageSquare, Monitor, SlidersHorizontal, Terminal } from "lucide-react";
-import type { ReactNode } from "react";
 
 import { Button } from "@/lib/ui/button";
-import { workspaceBasename } from "@/lib/workspace-path";
 import type { IpcError } from "@/types/ipc-common";
 import type { RuntimeStatusDto } from "@/types/ipc-provider";
 import type { SettingsTabId } from "@/types/ui-navigation";
@@ -16,33 +14,7 @@ export interface ChatEmptyStateProps {
   onOpenSettings: (tab?: SettingsTabId) => void;
 }
 
-export interface ChatReadyStartStageProps {
-  activeModel: string | null | undefined;
-  workspaceRoot: string | null;
-  errorAlert: ReactNode;
-  composer: ReactNode;
-  onPickStarter: (prompt: string) => void;
-}
-
-const STARTER_PROMPTS: ReadonlyArray<{ title: string; subtitle: string; prompt: string }> = [
-  {
-    title: "审阅当前改动",
-    subtitle: "检查分支 diff 中的边界风险与回归点",
-    prompt: "请查看当前工作区的最新改动，指出潜在边界问题或回归风险。",
-  },
-  {
-    title: "定位报错与失败测试",
-    subtitle: "读取日志并提出最小修复方案",
-    prompt: "请帮我定位当前项目的报错或失败测试，并给出最小可行修复方案。",
-  },
-  {
-    title: "梳理模块调用链",
-    subtitle: "快速阅读关键源码与数据流架构",
-    prompt: "请阅读工作区核心目录结构，帮我梳理主要模块职责与调用链路。",
-  },
-];
-
-/** 非就绪态（浏览器预览、加载中、未配置服务商/模型/密钥或运行错误）的居中引导视图。 */
+/** 空白会话居中视图：非就绪态展示引导，就绪态仅保留轻标志与标题。 */
 export function ChatEmptyState({
   isDesktop,
   runtimeStatus,
@@ -154,64 +126,13 @@ export function ChatEmptyState({
 
   return (
     <div className="flex flex-1 flex-col items-center justify-center px-6 py-12 text-center">
-      <MessageSquare size={24} strokeWidth={1.6} aria-hidden className="text-fg-tertiary" />
-      <h1 className="mt-3 text-heading text-fg">开始新对话</h1>
-    </div>
-  );
-}
-
-/** 就绪新会话居中聚焦启动台：将上下文锚点、悬浮输入舱与简洁工程起手卡片收敛至视觉重心，
- *  上方保留充足空间确保 ModelSwitcher / WorkspacePicker 向上弹层零裁切。 */
-export function ChatReadyStartStage({
-  activeModel,
-  workspaceRoot,
-  errorAlert,
-  composer,
-  onPickStarter,
-}: ChatReadyStartStageProps) {
-  return (
-    <div className="flex flex-1 flex-col px-6">
-      <div aria-hidden className="min-h-6 flex-[2.4]" />
-      <div className="mx-auto w-full max-w-[840px] space-y-5">
-        <div className="flex flex-col items-center text-center">
-          <span
-            aria-hidden
-            className="inline-flex size-10 items-center justify-center rounded-md border border-accent-border bg-accent-tint text-accent shadow-card"
-          >
-            <Terminal size={20} strokeWidth={1.7} />
-          </span>
-          <h1 className="mt-3 text-title text-fg">开始新对话</h1>
-          <p className="mt-1.5 flex flex-wrap items-center justify-center gap-x-2 gap-y-1 text-ui text-fg-secondary">
-            <span>{activeModel}</span>
-            {workspaceRoot && (
-              <>
-                <span aria-hidden>·</span>
-                <span className="font-mono text-accent">{workspaceBasename(workspaceRoot)}</span>
-              </>
-            )}
-          </p>
-        </div>
-
-        <div>
-          {errorAlert}
-          {composer}
-        </div>
-
-        <div className="grid grid-cols-1 gap-2.5 sm:grid-cols-3">
-          {STARTER_PROMPTS.map((item) => (
-            <button
-              key={item.title}
-              type="button"
-              onClick={() => onPickStarter(item.prompt)}
-              className="rounded-md bg-surface-raised px-3.5 py-2.5 text-left shadow-card transition-colors duration-140 ease-apple hover:bg-fill-hover focus-visible:ring-2 focus-visible:ring-accent focus-visible:outline-none"
-            >
-              <div className="truncate text-ui font-medium text-fg">{item.title}</div>
-              <div className="mt-0.5 truncate text-meta text-fg-secondary">{item.subtitle}</div>
-            </button>
-          ))}
-        </div>
-      </div>
-      <div aria-hidden className="min-h-6 flex-1" />
+      <span
+        aria-hidden
+        className="inline-flex size-10 items-center justify-center rounded-md border border-accent-border bg-accent-tint text-accent shadow-card"
+      >
+        <Terminal size={20} strokeWidth={1.7} />
+      </span>
+      <h1 className="mt-3 text-title text-fg">开始新对话</h1>
     </div>
   );
 }

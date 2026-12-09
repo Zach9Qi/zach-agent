@@ -198,7 +198,11 @@ describe("SettingsView 模型广场、按需同步与独立模型测试区", () 
     await user.click(within(orCard).getByRole("button", { name: "刷新 OpenRouter 聚合 模型列表" }));
     expect(await screen.findByRole("alert")).toHaveTextContent("拉取超时");
 
-    // 4. 底部“快速添加”列出尚未接入的厂商预设，点击“DeepSeek”直接预选打开添加弹窗。
+    // 4. “快速添加”位于“模型测试”上方并列出尚未接入的厂商预设，点击“DeepSeek”直接预选打开添加弹窗。
+    const quickAddHeading = screen.getByRole("heading", { level: 2, name: "快速添加" });
+    expect(
+      quickAddHeading.compareDocumentPosition(testRegion) & Node.DOCUMENT_POSITION_FOLLOWING,
+    ).toBe(Node.DOCUMENT_POSITION_FOLLOWING);
     const deepseekQuickBtn = screen.getByRole("button", { name: "DeepSeek" });
     expect(deepseekQuickBtn.querySelector('svg[data-provider-icon="deepseek"]')).not.toBeNull();
     await user.click(deepseekQuickBtn);
@@ -472,8 +476,11 @@ describe("SettingsView 模型广场、按需同步与独立模型测试区", () 
       aboutSlot: null,
     });
 
-    // 1. 测试区内跨模型并发单测：一个成功显示“已连通 · 184ms”，一个失败仅在行下 role=alert 单处显示。
+    // 1. 测试区内跨模型并发单测：跨服务商同名模型在「全部」视图同行标注各自服务商区分，一个成功显示“已连通 · 184ms”，一个失败仅在行下 role=alert 单处显示。
     const testRegion = screen.getByRole("region", { name: "模型测试" });
+    const dupTags = testRegion.querySelectorAll('[data-duplicate-model="true"]');
+    expect(dupTags).toHaveLength(2);
+    expect([...dupTags].map((el) => el.textContent)).toEqual(["Anthropic 官方", "Anthropic 公司中转"]);
     await user.click(
       within(testRegion).getByRole("button", {
         name: "测试 Anthropic 官方 模型 claude-sonnet-4-5 连通性",

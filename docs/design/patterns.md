@@ -35,7 +35,7 @@ updated: 2026-12-09
 - **用户消息**：
   - 右对齐，最大宽度 `78%`。
   - 容器使用 `border border-accent-border bg-accent-tint text-fg text-body rounded-lg px-4 py-2.5`，以极轻同色系微染面清晰区分用户与助手，零大阴影。
-- **就绪新会话居中启动台**：桌面端模型与密钥均已就绪且当前无消息时，不把输入舱沉底留出大面积空白，而是采用黄金分割略偏下居中构图（上方留足空间确保 `ModelSwitcher` 向上弹层零裁切）：居中青瓷松石轻标志 + `开始新对话` 标题 + 当前模型/工作区就绪锚点 + 悬浮输入舱 + 3 项简洁工程起手卡片（点击仅填入草稿并聚焦输入框，不自动发送，零营销套话）。非就绪态（预览、未配服务商/密钥、加载中）维持居中引导与底部输入舱停靠。
+- **新会话空态与底部输入舱**：悬浮输入舱始终固定停靠画布底部（`data-composer-dock`）；桌面端就绪新会话居中仅保留青瓷松石轻标志 + `开始新对话` 标题（无模型名副标题与起手卡片），非就绪态维持居中引导。
 - **助手消息**：
   - **零气泡、零边框、零机器人头像**，直接左对齐铺在 `bg-surface-canvas` 上，正文 `text-body`。
   - Markdown 标题、列表、表格、引用块遵循纸面排版：代码块使用 `bg-surface-subtle border border-hairline rounded-md font-mono text-code`，右上角放安静的复制图标按钮。
@@ -121,7 +121,7 @@ Agent 执行推理、中间正文输出、文件读写与命令执行时，按�
     - 机械防线：`design-guard` 拦截控件槽内的原生文本输入与全站原生 `<select>`；E2E `assertSettingsControlWidths`（`e2e/layout-invariants.ts`）断言同一作用域内 field 档控件均为 240px、行内 `field` 控件与 `SegmentedControl` 同高 32px 且右缘对齐、行内文本输入与下拉框都挂了宽度档位。
   - **即时保存优先**：设置项变更（外观、工具权限、规则、禁止访问路径等）优先采用自动即时保存（带并发串行化与失败回滚报错），去掉底部常驻大按钮的心智负担，且不在分组标题右侧常驻多余的“已保存”小字，仅在失败时内联报错并回滚。
   - **短模式集合**：禁用路径等短等宽模式列表采用流式 Tag 胶囊组（`flex flex-wrap gap-1.5`，单项 `bg-surface-raised border-hairline rounded-xs`），替代占满整宽的沉重竖表。
-- **模型广场（T-063）**：已添加服务商在 `760px` 设置列内采用 `grid-cols-1 md:grid-cols-2` 紧凑双列网格，每个服务商为单层抬升卡片（`rounded-md bg-surface-raised shadow-card`，严禁卡片套卡片、不在卡片内展开模型列表），头部展示内凹图标托盘（`ProviderIconTile`，`bg-surface-subtle border-hairline` 配 `20px` 厂商 logo）、名称与精简摘要（「使用中」徽章采用 `bg-accent-soft text-accent`，缺密钥显示琥珀 `未配密钥`，自定义网关展示主机地址）及行内刷新/编辑/删除按钮；下方设独立的「模型测试」区块（抬升卡片容器 + `bg-surface-subtle` 顶部筛选搜索区 + `max-h-[300px] overflow-y-auto` 的 `bg-surface-raised` 模型列表），支持多选并发测试与单模型即测，连通通过态采用 `text-success`，失败时右侧仅留中性 `重试` 按钮，错误原因仅在行下单处展示；底部「快速添加」采用紧凑单行抬升按钮直接承载 `18px` 图标与 `text-ui font-medium` 名称，空态采用双列水平卡避免长预设名截断。
+- **模型广场（T-063）**：已添加服务商在 `760px` 设置列采用 `grid-cols-1 md:grid-cols-2` 单层抬升卡（`rounded-md bg-surface-raised shadow-card`，禁卡片套卡片与卡内展开模型），展示 `ProviderIconTile`、名称、摘要（「使用中」用 `bg-accent-soft text-accent`，缺密钥显琥珀 `未配密钥`，自定义网关显主机）及刷新/编辑/删除按钮；下方「快速添加」以单行抬升按钮承载 `18px` 图标与名称（空态用双列水平卡）；最底部设独立「模型测试」区（单一 `bg-surface-raised shadow-card` 容器 + 紧凑筛选/全选搜索栏 + `max-h-[300px] overflow-y-auto` 列表，勾选行用中性 `bg-fill-selected`），支持多选并发与单测；「全部」视图同行右对齐服务商微标签（跨服务商同名模型加粗中性边字重区分，同名服务商附主机或 ID），连通显 `text-success`，失败右侧仅留中性 `重试` 并在行下单处报错。
 - **模态对话框原语（Dialog）**：设置中的多字段复合表单及不可逆危险删除确认统一复用 `src/lib/ui/dialog.tsx`（`bg-surface-scrim` 遮罩、`bg-surface-raised` 抬升面板、`rounded-lg`、`shadow-popover`、固定顶底栏与可滚动主体、`Tab` 焦点陷阱与关闭回焦）；层级 `z-40` 低于 `Select`（`z-50`）并在冒泡阶段响应 `Escape`；高危删除确认默认焦点落在安全的「取消」按钮，主危险动作使用 `Button variant="destructive"`。
 - **分组与行原语**：每个分组为标题行（标题 `text-meta font-medium text-fg-secondary` 居左，与 `13px` 行标签拉开明确层级；可选 `action` 操作插槽居右，不把“新增/恢复”伪装成独立数据行）+ 分组列表容器（`bg-surface-raised shadow-card rounded-md`，内部行间以 `1px border-hairline` 分隔，首行上方与末行下方不画横线）。
 - 原语为 `src/lib/ui/settings-group.tsx` 的 `SettingsGroup` / `SettingsRow`，不收 `className`；`SettingsRow` 支持可选左侧 `icon` 线性图标，控件经 `control` 渲染函数拿到属性并直接展开：表单控件（默认 `kind="field"`）由 label 关联；按钮行用 `kind="action"`，保留自身文字作名称，行标签与说明一起进 `aria-describedby`。标签与说明带 `break-words`，防插件传入的长串盖住控件。
