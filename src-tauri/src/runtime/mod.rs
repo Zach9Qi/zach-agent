@@ -13,6 +13,7 @@ mod profile_ops;
 mod progress;
 mod registry;
 mod session_ops;
+mod terminal_ops;
 mod turn_runner;
 
 #[cfg(test)]
@@ -27,6 +28,7 @@ use std::time::{SystemTime, UNIX_EPOCH};
 use agent_core::{Context, CoreError, CredentialStore, Storage, Tool};
 use approval_policy::PolicyRule;
 use context_budget::ContextBudgetPlugin;
+use tool_terminal::{HostShellProbe, ShellProbe};
 
 use crate::approval::SessionApprovalStore;
 use crate::config_store::ConfigPaths;
@@ -62,6 +64,7 @@ pub struct ChatRuntime {
     extra_policy_rules: Vec<PolicyRule>,
     runs: Arc<RunRegistry>,
     session_approvals: Arc<SessionApprovalStore>,
+    shell_probe: Arc<dyn ShellProbe>,
     http_client: reqwest::Client,
     id_counter: AtomicU64,
 }
@@ -123,6 +126,7 @@ impl ChatRuntime {
             extra_policy_rules: Vec::new(),
             runs: Arc::new(RunRegistry::new()),
             session_approvals: Arc::new(SessionApprovalStore::new()),
+            shell_probe: Arc::new(HostShellProbe),
             http_client,
             id_counter: AtomicU64::new(1),
         })
@@ -174,6 +178,13 @@ impl ChatRuntime {
             .write()
             .unwrap_or_else(|poisoned| poisoned.into_inner())
             .max_steps = Some(clamped);
+        self
+    }
+
+    /// 为测试注入自定义终端 shell 探测实现（隔离宿主机平台、注册表与文件探测，支持运行期动态模拟卸载/安装）。
+    #[must_use]
+    pub fn with_shell_probe(mut self, probe: Arc<dyn ShellProbe>) -> Self {
+        self.shell_probe = probe;
         self
     }
 

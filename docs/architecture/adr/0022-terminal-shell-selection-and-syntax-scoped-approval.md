@@ -56,7 +56,7 @@ updated: 2026-12-09
 - Git Bash 不把用户命令放进命令行：MSYS2 运行时按自己的规则（非 MSVCRT）切分 Windows 命令行并对未加引号参数做通配展开，固定脚本只需一次性验证，用户命令经环境变量原样传递。子进程 `PATH` 前置 `<root>\usr\bin` 与 `<root>\mingw64\bin`，保证 `ls`、`grep`、`git` 可用。
 - 启动参数带 `-ExecutionPolicy RemoteSigned`（人类已确认，2026-12-09）：只作用于本进程，不覆盖组策略；本地 `.ps1` 可运行，下载来的未签名脚本仍被拦。Windows 客户端上 5.1 的默认策略是 Restricted，不传时 `.\build.ps1` 一类命令会直接失败。完整参数序列为 `-NoLogo -NoProfile -NonInteractive -ExecutionPolicy RemoteSigned -OutputFormat Text -EncodedCommand <base64>`。
 - 命令长度上限统一为 8,192 个 UTF-16 码元（编码后命令行低于 Windows `CreateProcess` 的 32,767 上限；原 `cmd.exe` 上限为 8,191），超限返回 `is_error` 与中文原因，不拉起进程。
-- 进程树清理不变：Windows `CREATE_NO_WINDOW | CREATE_NEW_PROCESS_GROUP` + `taskkill /PID <pid> /T /F`，Unix `process_group(0)` + `killpg`，对所有 shell 生效（Git Bash 的子进程同样是 Windows 进程树成员）。
+- 进程树清理：Unix 保持 `process_group(0)` + `killpg`；Windows 在 `CREATE_NO_WINDOW | CREATE_NEW_PROCESS_GROUP` 与 `taskkill /PID <pid> /T /F` 之外，为子进程挂载带 `JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE` 的 Job Object（T-068 实测：Git Bash / MSYS2 执行外部命令时 `fork+exec` 会使中间子进程先行退出，导致 `sleep` 等进程 Win32 父 PID 断链而逃逸 `taskkill /T /F`）；终止时先 `taskkill /T /F` 清理存活父子链，再关闭 Job 句柄清扫断链子进程，对 PowerShell 与 Git Bash 均生效。
 - Windows PowerShell 5.1 在“`-EncodedCommand` 启动 + 非交互 + stderr 被重定向”时无视 `-OutputFormat Text`，把错误记录以 `#< CLIXML` 开头的 XML 写进 stderr（T-067 实测；pwsh 7 尊重显式 `-OutputFormat`）。终端工具对 PowerShell 的 stderr 流式套一层 CLIXML 过滤：普通内容原样透传，行首 `#< CLIXML` 之后的文档只输出 `<S>` 文本节点并还原 `_xHHHH_` 与 XML 实体，进度等其余对象丢弃；过滤发生在捕获与增量推送之前，最终结果与执行期增量都是纯文本。
 - 输出解码不变：仍按 UTF-8 有损解码。PowerShell 前导段与 MSYS 默认 UTF-8 覆盖大多数输出；直接按 ANSI 代码页（中文系统 936）写字节的原生程序仍可能出现替换字符，本批不做代码页转码。
 

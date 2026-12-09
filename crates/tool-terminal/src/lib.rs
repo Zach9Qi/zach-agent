@@ -37,8 +37,10 @@ pub use config::{
 pub use output::{MAX_OUTPUT_BYTES, MAX_STREAM_CAPTURE_BYTES};
 pub use process::MAX_COMMAND_UTF16_UNITS;
 pub use shell::{
-    ResolvedShell, ShellKind, ShellProbe, probe_pwsh, probe_windows_powershell, resolve_auto_shell,
-    resolve_auto_shell_with,
+    HostShellProbe, RegistryHive, ResolvedShell, ShellKind, ShellOption, ShellPreference,
+    ShellProbe, ShellResolution, list_host_shell_options, list_shell_options, probe_git_bash,
+    probe_pwsh, probe_unix_shell, probe_windows_powershell, resolve_auto_shell,
+    resolve_auto_shell_with, resolve_host_shell, resolve_shell, resolve_shell_from_options,
 };
 
 use crate::config::resolve_and_validate_cwd;
@@ -480,7 +482,10 @@ mod tests {
                 "Windows PowerShell 5.1",
                 "PowerShell 语法",
             ),
+            (ShellKind::GitBash, "Git Bash", "正斜杠"),
             (ShellKind::Sh, "/bin/sh", "POSIX sh 语法"),
+            (ShellKind::Bash, "bash", "bash（POSIX 兼容）语法"),
+            (ShellKind::Zsh, "zsh", "zsh（POSIX 兼容）语法"),
         ] {
             let shell = ResolvedShell::new(kind, "shell-path-unused");
             let tool =

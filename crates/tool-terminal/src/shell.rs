@@ -1,13 +1,21 @@
-//! 受控终端 shell 的种类、自动解析与 PowerShell 启动参数（ADR-0022 第 1～3 节）。
+//! 受控终端 shell 的种类、偏好解析、候选探测与环境抽象（ADR-0022 第 1～3 节）。
 //!
-//! - 解析只做文件存在检查、不拉起进程；环境与文件系统可注入，Windows 分支可在任意平台单测；
+//! - 解析只做文件与注册表检查、不拉起进程；环境、文件系统、注册表与 `/etc/shells` 均经 [`ShellProbe`] 注入，
+//!   Windows 与 Unix 分支可在任意平台单测；
 //! - `tool-terminal` 不提供默认解析：`TerminalConfig::new` 必须显式接收 [`ResolvedShell`]，
 //!   解析来源只有宿主每轮快照一处。
 
-use std::ffi::{OsStr, OsString};
+mod probe;
+#[cfg(test)]
+mod tests;
+
+use std::ffi::OsString;
 use std::path::{Path, PathBuf};
 
 use command_guard::ShellSyntax;
+
+pub(crate) use probe::{git_bash_root_from_exe, windows_join};
+pub use probe::{probe_git_bash, probe_pwsh, probe_unix_shell, probe_windows_powershell};
 
 /// 实际执行命令的 shell 种类。
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
@@ -16,8 +24,14 @@ pub enum ShellKind {
     Pwsh,
     /// Windows PowerShell 5.1（`powershell.exe`）。
     WindowsPowerShell,
+    /// Windows Git Bash（Git for Windows `bin\bash.exe`）。
+    GitBash,
     /// Unix `/bin/sh`。
     Sh,
+    /// Unix `bash`。
+    Bash,
+    /// Unix `zsh`。
+    Zsh,
 }
 
 impl ShellKind {
@@ -26,7 +40,7 @@ impl ShellKind {
     pub const fn syntax(self) -> ShellSyntax {
         match self {
             Self::Pwsh | Self::WindowsPowerShell => ShellSyntax::PowerShell,
-            Self::Sh => ShellSyntax::Posix,
+            Self::GitBash | Self::Sh | Self::Bash | Self::Zsh => ShellSyntax::Posix,
         }
     }
 
@@ -36,7 +50,10 @@ impl ShellKind {
         match self {
             Self::Pwsh => "PowerShell 7",
             Self::WindowsPowerShell => "Windows PowerShell 5.1",
+            Self::GitBash => "Git Bash",
             Self::Sh => "/bin/sh",
+            Self::Bash => "bash",
+            Self::Zsh => "zsh",
         }
     }
 
@@ -50,7 +67,55 @@ impl ShellKind {
             Self::WindowsPowerShell => {
                 "命令按 PowerShell 语法执行：语句用 `;` 分隔，不支持 `&&`/`||`（用 `if ($?) { ... }` 判断上一条是否成功），环境变量写作 `$env:NAME`。"
             }
+            Self::GitBash => {
+                "命令按 Git Bash（POSIX bash）语法执行：路径请使用正斜杠 `/`，不要用反斜杠转义 Windows 路径。"
+            }
             Self::Sh => "命令按 POSIX sh 语法执行。",
+            Self::Bash => "命令按 bash（POSIX 兼容）语法执行。",
+            Self::Zsh => "命令按 zsh（POSIX 兼容）语法执行。",
+        }
+    }
+}
+
+/// 持久化与运行期解析使用的 shell 偏好（自动 + 5 个可选 id，不含 `sh`）。
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default)]
+pub enum ShellPreference {
+    /// 自动选择（Windows 优先 PowerShell 7 否则 Windows PowerShell 5.1；Unix 固定 `/bin/sh`）。
+    #[default]
+    Auto,
+    /// PowerShell 7（Windows）。
+    Pwsh,
+    /// Windows PowerShell 5.1（Windows）。
+    WindowsPowerShell,
+    /// Git Bash（Windows）。
+    GitBash,
+    /// bash（Unix）。
+    Bash,
+    /// zsh（Unix）。
+    Zsh,
+}
+
+impl ShellPreference {
+    /// 对应具体 [`ShellKind`]；`Auto` 返回 `None`。
+    #[must_use]
+    pub const fn kind(self) -> Option<ShellKind> {
+        match self {
+            Self::Auto => None,
+            Self::Pwsh => Some(ShellKind::Pwsh),
+            Self::WindowsPowerShell => Some(ShellKind::WindowsPowerShell),
+            Self::GitBash => Some(ShellKind::GitBash),
+            Self::Bash => Some(ShellKind::Bash),
+            Self::Zsh => Some(ShellKind::Zsh),
+        }
+    }
+
+    /// 判断该偏好是否属于给定平台（Windows 与 Unix 候选集不相交，`Auto` 跨平台有效）。
+    #[must_use]
+    pub const fn is_for_platform(self, windows: bool) -> bool {
+        match self {
+            Self::Auto => true,
+            Self::Pwsh | Self::WindowsPowerShell | Self::GitBash => windows,
+            Self::Bash | Self::Zsh => !windows,
         }
     }
 }
@@ -72,49 +137,131 @@ impl ResolvedShell {
     }
 }
 
-/// 自动解析的可注入输入：宿主进程环境与文件存在判断。
-pub struct ShellProbe<'a> {
-    /// 是否按 Windows 规则解析（生产取 `cfg!(windows)`）。
-    pub windows: bool,
-    /// `%ProgramFiles%`。
-    pub program_files: Option<OsString>,
-    /// `%SystemRoot%`。
-    pub system_root: Option<OsString>,
-    /// 宿主进程 `PATH`。
-    pub path_var: Option<OsString>,
-    /// 判断路径是否为存在的文件。
-    pub file_exists: &'a dyn Fn(&Path) -> bool,
+/// 单个当前平台候选 shell 的探测结果。
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ShellOption {
+    pub kind: ShellKind,
+    pub available: bool,
+    pub path: Option<PathBuf>,
 }
 
-impl std::fmt::Debug for ShellProbe<'_> {
-    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        f.debug_struct("ShellProbe")
-            .field("windows", &self.windows)
-            .field("program_files", &self.program_files)
-            .field("system_root", &self.system_root)
-            .field("path_var", &self.path_var)
-            .finish_non_exhaustive()
+/// 结合偏好与探测环境解析出的结果：包含实际生效的 shell 与已选偏好是否不可用。
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ShellResolution {
+    pub resolved: Option<ResolvedShell>,
+    pub selected_unavailable: bool,
+}
+
+/// Windows 注册表根键（用于读取 `SOFTWARE\GitForWindows\InstallPath`）。
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum RegistryHive {
+    LocalMachine,
+    CurrentUser,
+}
+
+/// shell 探测的可注入输入抽象（环境变量、文件存在判断、注册表字符串与 Unix `/etc/shells`）。
+pub trait ShellProbe: Send + Sync {
+    /// 是否按 Windows 平台规则探测。
+    fn is_windows(&self) -> bool;
+
+    /// 读取宿主进程环境变量。
+    fn env_var(&self, key: &str) -> Option<OsString>;
+
+    /// 判断给定路径是否为存在的文件。
+    fn file_exists(&self, path: &Path) -> bool;
+
+    /// 读取 Windows 注册表字符串键值；非 Windows 平台恒返回 `None`。
+    fn read_registry_string(
+        &self,
+        hive: RegistryHive,
+        subkey: &str,
+        value_name: &str,
+    ) -> Option<String>;
+
+    /// 读取 Unix `/etc/shells` 文本内容；非 Unix 平台恒返回 `None`。
+    fn read_etc_shells(&self) -> Option<String>;
+}
+
+/// 生产环境探测实现：直接读宿主进程环境、`std::fs`、`windows-registry` 与 `/etc/shells`，不缓存。
+#[derive(Debug, Clone, Copy, Default)]
+pub struct HostShellProbe;
+
+impl ShellProbe for HostShellProbe {
+    fn is_windows(&self) -> bool {
+        cfg!(windows)
     }
+
+    fn env_var(&self, key: &str) -> Option<OsString> {
+        std::env::var_os(key)
+    }
+
+    fn file_exists(&self, path: &Path) -> bool {
+        // Microsoft Store 版 pwsh 位于 WindowsApps 下，是 App Execution Alias 重解析点，
+        // `metadata` 无法跟随，需退回 `symlink_metadata` 判断其存在且不是目录。
+        std::fs::metadata(path)
+            .map(|meta| meta.is_file())
+            .or_else(|_| std::fs::symlink_metadata(path).map(|meta| !meta.is_dir()))
+            .unwrap_or(false)
+    }
+
+    fn read_registry_string(
+        &self,
+        hive: RegistryHive,
+        subkey: &str,
+        value_name: &str,
+    ) -> Option<String> {
+        #[cfg(windows)]
+        {
+            let root = match hive {
+                RegistryHive::LocalMachine => windows_registry::LOCAL_MACHINE,
+                RegistryHive::CurrentUser => windows_registry::CURRENT_USER,
+            };
+            root.open(subkey)
+                .and_then(|key| key.get_string(value_name))
+                .ok()
+        }
+        #[cfg(not(windows))]
+        {
+            let _ = (hive, subkey, value_name);
+            None
+        }
+    }
+
+    fn read_etc_shells(&self) -> Option<String> {
+        #[cfg(unix)]
+        {
+            std::fs::read_to_string("/etc/shells").ok()
+        }
+        #[cfg(not(unix))]
+        {
+            None
+        }
+    }
+}
+
+/// 按宿主进程真实环境与偏好解析 shell；每次调用都重新探测，不缓存。
+#[must_use]
+pub fn resolve_host_shell(preference: ShellPreference) -> ShellResolution {
+    resolve_shell(preference, &HostShellProbe)
 }
 
 /// 按宿主进程真实环境自动解析 shell：Windows 有 pwsh 用 pwsh，否则 Windows PowerShell 5.1，都没有返回 `None`；
 /// Unix 固定 `/bin/sh`。每次调用都重新探测，不缓存。
 #[must_use]
 pub fn resolve_auto_shell() -> Option<ResolvedShell> {
-    let probe = ShellProbe {
-        windows: cfg!(windows),
-        program_files: std::env::var_os("ProgramFiles"),
-        system_root: std::env::var_os("SystemRoot"),
-        path_var: std::env::var_os("PATH"),
-        file_exists: &host_file_exists,
-    };
-    resolve_auto_shell_with(&probe)
+    resolve_auto_shell_with(&HostShellProbe)
 }
 
-/// 按注入的环境与文件系统自动解析 shell（规则同 [`resolve_auto_shell`]）。
+/// 按宿主进程真实环境列举当前平台候选 shell（不含自动与 Unix `sh`）。
 #[must_use]
-pub fn resolve_auto_shell_with(probe: &ShellProbe<'_>) -> Option<ResolvedShell> {
-    if !probe.windows {
+pub fn list_host_shell_options() -> Vec<ShellOption> {
+    list_shell_options(&HostShellProbe)
+}
+
+/// 按注入的探测环境自动解析 shell（规则同 [`resolve_auto_shell`]）。
+#[must_use]
+pub fn resolve_auto_shell_with(probe: &(impl ShellProbe + ?Sized)) -> Option<ResolvedShell> {
+    if !probe.is_windows() {
         return Some(ResolvedShell::new(ShellKind::Sh, "/bin/sh"));
     }
     if let Some(path) = probe_pwsh(probe) {
@@ -124,61 +271,120 @@ pub fn resolve_auto_shell_with(probe: &ShellProbe<'_>) -> Option<ResolvedShell> 
         .map(|path| ResolvedShell::new(ShellKind::WindowsPowerShell, path))
 }
 
-/// 探测 PowerShell 7：依次 `%ProgramFiles%\PowerShell\7\pwsh.exe`、宿主 `PATH` 绝对条目中的 `pwsh.exe`。
+/// 按注入的探测环境与偏好解析 shell：可用即选中；不可用或跨平台 id 回退自动并置 `selected_unavailable = true`。
 #[must_use]
-pub fn probe_pwsh(probe: &ShellProbe<'_>) -> Option<PathBuf> {
-    let standard = probe
-        .program_files
-        .as_deref()
-        .and_then(OsStr::to_str)
-        .filter(|dir| is_windows_absolute(dir))
-        .map(|dir| windows_join(dir, r"PowerShell\7\pwsh.exe"));
-    if let Some(candidate) = standard
-        && (probe.file_exists)(&candidate)
+pub fn resolve_shell(
+    preference: ShellPreference,
+    probe: &(impl ShellProbe + ?Sized),
+) -> ShellResolution {
+    if preference == ShellPreference::Auto {
+        return ShellResolution {
+            resolved: resolve_auto_shell_with(probe),
+            selected_unavailable: false,
+        };
+    }
+
+    if preference.is_for_platform(probe.is_windows())
+        && let Some(kind) = preference.kind()
+        && let Some(path) = probe_kind(kind, probe)
     {
-        return Some(candidate);
+        return ShellResolution {
+            resolved: Some(ResolvedShell::new(kind, path)),
+            selected_unavailable: false,
+        };
     }
-    let path_var = probe.path_var.as_deref()?.to_str()?;
-    path_var
-        .split(';')
-        .map(str::trim)
-        .filter(|entry| is_windows_absolute(entry))
-        .map(|entry| windows_join(entry, "pwsh.exe"))
-        .find(|candidate| (probe.file_exists)(candidate))
+
+    ShellResolution {
+        resolved: resolve_auto_shell_with(probe),
+        selected_unavailable: true,
+    }
 }
 
-/// 探测 Windows PowerShell 5.1：固定 `%SystemRoot%\System32\WindowsPowerShell\v1.0\powershell.exe`。
+/// 按注入的探测环境列举当前平台全部可选候选（Windows：`pwsh`/`windowsPowerShell`/`gitBash`；Unix：`bash`/`zsh`）。
 #[must_use]
-pub fn probe_windows_powershell(probe: &ShellProbe<'_>) -> Option<PathBuf> {
-    let root = probe.system_root.as_deref()?.to_str()?;
-    if !is_windows_absolute(root) {
-        return None;
+pub fn list_shell_options(probe: &(impl ShellProbe + ?Sized)) -> Vec<ShellOption> {
+    let kinds: &[ShellKind] = if probe.is_windows() {
+        &[
+            ShellKind::Pwsh,
+            ShellKind::WindowsPowerShell,
+            ShellKind::GitBash,
+        ]
+    } else {
+        &[ShellKind::Bash, ShellKind::Zsh]
+    };
+
+    kinds
+        .iter()
+        .copied()
+        .map(|kind| {
+            let path = probe_kind(kind, probe);
+            ShellOption {
+                kind,
+                available: path.is_some(),
+                path,
+            }
+        })
+        .collect()
+}
+
+/// 基于单次探测得到的候选列表与偏好推导出 [`ShellResolution`]（保证同一次调用的 `options` 与 `effective` 一致）。
+#[must_use]
+pub fn resolve_shell_from_options(
+    preference: ShellPreference,
+    windows: bool,
+    options: &[ShellOption],
+) -> ShellResolution {
+    let auto_resolved = || -> Option<ResolvedShell> {
+        if !windows {
+            return Some(ResolvedShell::new(ShellKind::Sh, "/bin/sh"));
+        }
+        for kind in [ShellKind::Pwsh, ShellKind::WindowsPowerShell] {
+            if let Some(path) = options
+                .iter()
+                .find(|opt| opt.kind == kind)
+                .and_then(|opt| opt.path.clone())
+            {
+                return Some(ResolvedShell::new(kind, path));
+            }
+        }
+        None
+    };
+
+    if preference == ShellPreference::Auto {
+        return ShellResolution {
+            resolved: auto_resolved(),
+            selected_unavailable: false,
+        };
     }
-    let candidate = windows_join(root, r"System32\WindowsPowerShell\v1.0\powershell.exe");
-    (probe.file_exists)(&candidate).then_some(candidate)
+
+    if preference.is_for_platform(windows)
+        && let Some(kind) = preference.kind()
+        && let Some(path) = options
+            .iter()
+            .find(|opt| opt.kind == kind)
+            .and_then(|opt| opt.path.clone())
+    {
+        return ShellResolution {
+            resolved: Some(ResolvedShell::new(kind, path)),
+            selected_unavailable: false,
+        };
+    }
+
+    ShellResolution {
+        resolved: auto_resolved(),
+        selected_unavailable: true,
+    }
 }
 
-fn host_file_exists(path: &Path) -> bool {
-    // Microsoft Store 版 pwsh 位于 WindowsApps 下，是 App Execution Alias 重解析点，
-    // `metadata` 无法跟随，需退回 `symlink_metadata` 判断其存在且不是目录。
-    std::fs::metadata(path)
-        .map(|meta| meta.is_file())
-        .or_else(|_| std::fs::symlink_metadata(path).map(|meta| !meta.is_dir()))
-        .unwrap_or(false)
-}
-
-/// 词法判断 Windows 绝对路径（`X:\`、`X:/` 或 UNC `\\`），与宿主平台无关，相对条目（如 `.`）一律不接受。
-fn is_windows_absolute(path: &str) -> bool {
-    let bytes = path.as_bytes();
-    (bytes.len() >= 3
-        && bytes[0].is_ascii_alphabetic()
-        && bytes[1] == b':'
-        && matches!(bytes[2], b'\\' | b'/'))
-        || path.starts_with(r"\\")
-}
-
-pub(crate) fn windows_join(dir: &str, tail: &str) -> PathBuf {
-    PathBuf::from(format!("{}\\{tail}", dir.trim_end_matches(['\\', '/'])))
+fn probe_kind(kind: ShellKind, probe: &(impl ShellProbe + ?Sized)) -> Option<PathBuf> {
+    match kind {
+        ShellKind::Pwsh => probe_pwsh(probe),
+        ShellKind::WindowsPowerShell => probe_windows_powershell(probe),
+        ShellKind::GitBash => probe_git_bash(probe),
+        ShellKind::Sh => (!probe.is_windows()).then(|| PathBuf::from("/bin/sh")),
+        ShellKind::Bash => probe_unix_shell("bash", probe),
+        ShellKind::Zsh => probe_unix_shell("zsh", probe),
+    }
 }
 
 /// 单测与集成测试共用的 shell 夹具：Windows 取 Windows PowerShell 5.1 固定路径，Unix 取 `/bin/sh`。
@@ -192,110 +398,5 @@ pub(crate) fn test_shell() -> ResolvedShell {
         )
     } else {
         ResolvedShell::new(ShellKind::Sh, "/bin/sh")
-    }
-}
-
-#[cfg(test)]
-mod tests {
-    use std::collections::HashSet;
-    use std::ffi::OsString;
-    use std::path::{Path, PathBuf};
-
-    use command_guard::ShellSyntax;
-
-    use super::{
-        ResolvedShell, ShellKind, ShellProbe, resolve_auto_shell, resolve_auto_shell_with,
-    };
-
-    fn windows_probe<'a>(path_var: &str, file_exists: &'a dyn Fn(&Path) -> bool) -> ShellProbe<'a> {
-        ShellProbe {
-            windows: true,
-            program_files: Some(OsString::from(r"C:\Program Files")),
-            system_root: Some(OsString::from(r"C:\Windows")),
-            path_var: Some(OsString::from(path_var)),
-            file_exists,
-        }
-    }
-
-    fn fake_fs(files: &[&str]) -> impl Fn(&Path) -> bool {
-        let set: HashSet<PathBuf> = files.iter().map(PathBuf::from).collect();
-        move |path: &Path| set.contains(path)
-    }
-
-    const STANDARD_PWSH: &str = r"C:\Program Files\PowerShell\7\pwsh.exe";
-    const WINDOWS_POWERSHELL: &str = r"C:\Windows\System32\WindowsPowerShell\v1.0\powershell.exe";
-
-    #[test]
-    fn auto_resolution_prefers_standard_pwsh_then_absolute_path_entries_then_windows_powershell() {
-        let all = fake_fs(&[STANDARD_PWSH, r"D:\tools\pwsh.exe", WINDOWS_POWERSHELL]);
-        assert_eq!(
-            resolve_auto_shell_with(&windows_probe(r"D:\tools", &all)),
-            Some(ResolvedShell::new(ShellKind::Pwsh, STANDARD_PWSH))
-        );
-
-        let path_only = fake_fs(&[r"D:\tools\pwsh.exe", WINDOWS_POWERSHELL]);
-        assert_eq!(
-            resolve_auto_shell_with(&windows_probe(r"C:\Windows;D:\tools\", &path_only)),
-            Some(ResolvedShell::new(ShellKind::Pwsh, r"D:\tools\pwsh.exe"))
-        );
-
-        // `PATH` 中的相对条目（如 `.`、`tools`）一律跳过，即使其下存在 pwsh.exe。
-        let relative = fake_fs(&[r".\pwsh.exe", r"tools\pwsh.exe", WINDOWS_POWERSHELL]);
-        assert_eq!(
-            resolve_auto_shell_with(&windows_probe(".;tools", &relative)),
-            Some(ResolvedShell::new(
-                ShellKind::WindowsPowerShell,
-                WINDOWS_POWERSHELL
-            ))
-        );
-
-        let nothing = fake_fs(&[]);
-        assert_eq!(
-            resolve_auto_shell_with(&windows_probe(r"C:\Windows", &nothing)),
-            None
-        );
-
-        let unix = ShellProbe {
-            windows: false,
-            program_files: None,
-            system_root: None,
-            path_var: None,
-            file_exists: &nothing,
-        };
-        assert_eq!(
-            resolve_auto_shell_with(&unix),
-            Some(ResolvedShell::new(ShellKind::Sh, "/bin/sh"))
-        );
-    }
-
-    #[test]
-    fn shell_kinds_map_to_syntax_families() {
-        assert_eq!(ShellKind::Pwsh.syntax(), ShellSyntax::PowerShell);
-        assert_eq!(
-            ShellKind::WindowsPowerShell.syntax(),
-            ShellSyntax::PowerShell
-        );
-        assert_eq!(ShellKind::Sh.syntax(), ShellSyntax::Posix);
-    }
-
-    /// A8：Windows CI 上必须同时探测到 pwsh 与 powershell.exe，防止 pwsh 集成用例在 CI 上静默缺席。
-    #[test]
-    fn windows_ci_detects_both_pwsh_and_windows_powershell() {
-        if !cfg!(windows) || std::env::var_os("CI").is_none() {
-            return;
-        }
-        let resolved = resolve_auto_shell().expect("Windows CI 上必须解析到可用 shell");
-        assert_eq!(resolved.kind, ShellKind::Pwsh, "Windows CI 上应探测到 pwsh");
-        let probe = ShellProbe {
-            windows: true,
-            program_files: std::env::var_os("ProgramFiles"),
-            system_root: std::env::var_os("SystemRoot"),
-            path_var: std::env::var_os("PATH"),
-            file_exists: &|path: &Path| path.is_file(),
-        };
-        assert!(
-            super::probe_windows_powershell(&probe).is_some(),
-            "Windows CI 上应探测到 Windows PowerShell 5.1"
-        );
     }
 }

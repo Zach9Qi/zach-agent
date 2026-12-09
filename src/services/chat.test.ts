@@ -7,6 +7,7 @@ import type {
   StartRunAck,
 } from "@/types/ipc-chat";
 import type { SaveSecurityPolicyInput, SecurityPolicyDto } from "@/types/ipc-policy";
+import type { TerminalShellsDto } from "@/types/ipc-terminal";
 import type {
   RefreshProviderModelsInput,
   RuntimeStatusDto,
@@ -22,6 +23,7 @@ import {
   getRuntimeStatus,
   getSecurityPolicy,
   getSessionDetail,
+  getTerminalShells,
   isIpcError,
   listSessions,
   normalizeIpcError,
@@ -37,6 +39,7 @@ import {
   setModelFavorite,
   setReasoningEffort,
   setSessionWorkspace,
+  setTerminalShell,
   syncProviderModels,
   testProviderModel,
 } from "./chat";
@@ -813,6 +816,89 @@ describe("chat IPC 服务", () => {
     ).rejects.toEqual({
       code: "INVALID_WORKSPACE",
       message: "目录不存在",
+      retryable: false,
+    });
+  });
+
+  it("严格按 ADR-0022 调用 get_terminal_shells 与 set_terminal_shell，并在浏览器预览态零调用", async () => {
+    await expect(getTerminalShells()).rejects.toMatchObject({ code: "INTERNAL_ERROR" });
+    await expect(setTerminalShell({ shell: "gitBash" })).rejects.toMatchObject({
+      code: "INTERNAL_ERROR",
+    });
+
+    const mock = installTauriChannelMock();
+    const shells: TerminalShellsDto = {
+      selected: null,
+      effective: {
+        id: "pwsh",
+        label: "PowerShell 7",
+        syntax: "powerShell",
+        available: true,
+        path: "C:\\Program Files\\PowerShell\\7\\pwsh.exe",
+      },
+      selectedUnavailable: false,
+      options: [
+        {
+          id: "pwsh",
+          label: "PowerShell 7",
+          syntax: "powerShell",
+          available: true,
+          path: "C:\\Program Files\\PowerShell\\7\\pwsh.exe",
+        },
+        {
+          id: "windowsPowerShell",
+          label: "Windows PowerShell 5.1",
+          syntax: "powerShell",
+          available: true,
+          path: "C:\\Windows\\System32\\WindowsPowerShell\\v1.0\\powershell.exe",
+        },
+        {
+          id: "gitBash",
+          label: "Git Bash",
+          syntax: "posix",
+          available: true,
+          path: "C:\\Program Files\\Git\\bin\\bash.exe",
+        },
+      ],
+    };
+    const updatedShells: TerminalShellsDto = {
+      ...shells,
+      selected: "gitBash",
+      effective: shells.options[2] ?? null,
+    };
+
+    mock.invoke
+      .mockResolvedValueOnce(shells)
+      .mockResolvedValueOnce(updatedShells)
+      .mockResolvedValueOnce(shells)
+      .mockRejectedValueOnce({
+        code: "INVALID_INPUT",
+        message: "当前系统未检测到可用的「Git Bash」",
+        retryable: false,
+      });
+
+    await expect(getTerminalShells()).resolves.toEqual(shells);
+    expect(mock.invoke).toHaveBeenNthCalledWith(1, "get_terminal_shells", {}, undefined);
+
+    await expect(setTerminalShell({ shell: "gitBash" })).resolves.toEqual(updatedShells);
+    expect(mock.invoke).toHaveBeenNthCalledWith(
+      2,
+      "set_terminal_shell",
+      { input: { shell: "gitBash" } },
+      undefined,
+    );
+
+    await expect(setTerminalShell({ shell: null })).resolves.toEqual(shells);
+    expect(mock.invoke).toHaveBeenNthCalledWith(
+      3,
+      "set_terminal_shell",
+      { input: { shell: null } },
+      undefined,
+    );
+
+    await expect(setTerminalShell({ shell: "gitBash" })).rejects.toEqual({
+      code: "INVALID_INPUT",
+      message: "当前系统未检测到可用的「Git Bash」",
       retryable: false,
     });
   });

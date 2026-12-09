@@ -12,7 +12,7 @@ use base64::Engine as _;
 use base64::engine::general_purpose::STANDARD as BASE64_STANDARD;
 use tokio::process::{Child, Command};
 
-use crate::shell::{ResolvedShell, ShellKind};
+use crate::shell::{ResolvedShell, ShellKind, git_bash_root_from_exe, windows_join};
 
 /// 单条命令允许的最大 UTF-16 码元数（编码后命令行低于 `CreateProcess` 的 32,767 上限）。
 pub const MAX_COMMAND_UTF16_UNITS: usize = 8_192;
@@ -35,8 +35,37 @@ pub(crate) trait TreeKiller: Send + Sync {
 }
 
 /// 真实操作系统进程树清理器。
-#[derive(Debug, Clone, Copy, Default)]
-pub(crate) struct SystemTreeKiller;
+///
+/// Windows 侧为子进程挂载带 `JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE` 的 Job Object：关闭句柄即可
+/// 原子终止整棵子树（覆盖 MSYS2 / Git Bash `fork+exec` 导致的 Win32 父 PID 断链子进程），并保留
+/// `taskkill /T /F` 兜底覆盖 `spawn` 至 `assign_process` 极短窗口。
+#[derive(Debug, Default)]
+pub(crate) struct SystemTreeKiller {
+    #[cfg(windows)]
+    job: std::sync::Mutex<Option<win32job::Job>>,
+}
+
+#[cfg(windows)]
+fn attach_windows_job(child: &Child) -> Option<win32job::Job> {
+    let handle = child.raw_handle()?;
+    let mut info = win32job::ExtendedLimitInfo::new();
+    info.limit_kill_on_job_close();
+    let job = win32job::Job::create_with_limit_info(&info).ok()?;
+    job.assign_process(handle as isize).ok()?;
+    Some(job)
+}
+
+#[cfg(windows)]
+impl SystemTreeKiller {
+    fn close_job(&self) {
+        drop(
+            self.job
+                .lock()
+                .unwrap_or_else(|poisoned| poisoned.into_inner())
+                .take(),
+        );
+    }
+}
 
 #[cfg(unix)]
 fn send_signal_process_group(pid: u32, signal: nix::sys::signal::Signal) {
@@ -81,7 +110,10 @@ impl TreeKiller for SystemTreeKiller {
     fn kill_tree_sync(&self, pid: u32) {
         #[cfg(windows)]
         {
+            // 先按存活父子链 taskkill /T /F（覆盖 MSIX / ShellExecute 等脱离 Job 的子进程），
+            // 再关闭带 KILL_ON_JOB_CLOSE 的 Job Object 清扫 MSYS2 fork+exec 断链子进程。
             run_taskkill_sync(pid);
+            self.close_job();
         }
         #[cfg(unix)]
         {
@@ -101,9 +133,10 @@ impl TreeKiller for SystemTreeKiller {
         Box::pin(async move {
             #[cfg(windows)]
             {
-                // Windows 严格先 taskkill /T /F 清理整棵进程树，再 start_kill 与 wait 回收父进程，
-                // 防止父进程先退出导致孙进程脱离进程树追踪而逃逸。
+                // Windows 严格先 taskkill /T /F 清理存活父子链（防止先杀父进程导致未入 Job 的子进程脱链），
+                // 再关闭带 KILL_ON_JOB_CLOSE 的 Job Object 清扫 MSYS2 fork+exec 断链子进程，最后回收父进程句柄。
                 run_taskkill_async(pid).await;
+                self.close_job();
                 let _ = child.start_kill();
                 let _ = tokio::time::timeout(Duration::from_secs(2), child.wait()).await;
             }
@@ -143,7 +176,13 @@ impl ProcessTreeGuard<SystemTreeKiller> {
     /// 以默认操作系统清理器接管刚启动的子进程。
     #[must_use]
     pub(crate) fn new(child: Child) -> Self {
-        Self::with_killer(child, SystemTreeKiller)
+        #[cfg(windows)]
+        let killer = SystemTreeKiller {
+            job: std::sync::Mutex::new(attach_windows_job(&child)),
+        };
+        #[cfg(not(windows))]
+        let killer = SystemTreeKiller;
+        Self::with_killer(child, killer)
     }
 }
 
@@ -244,9 +283,19 @@ fn powershell_script(command: &str) -> String {
     format!("{POWERSHELL_PRELUDE}\n{command}\n{POWERSHELL_EPILOGUE}")
 }
 
+/// Git Bash 用于传递原始用户命令的环境变量名（固定脚本读出后立即 `unset` 再 `eval`）。
+pub(crate) const GIT_BASH_COMMAND_ENV: &str = "ZACH_AGENT_COMMAND";
+
+/// Git Bash 固定启动脚本：避免用户命令经过 MSYS2 Windows 命令行切分与通配展开。
+pub(crate) const GIT_BASH_LAUNCH_SCRIPT: &str =
+    r#"__zach_cmd=$ZACH_AGENT_COMMAND; unset ZACH_AGENT_COMMAND; eval -- "$__zach_cmd""#;
+
 /// 按 shell 种类返回启动参数（不含可执行文件本身）：
-/// PowerShell `-NoLogo -NoProfile -NonInteractive -ExecutionPolicy RemoteSigned -OutputFormat Text -EncodedCommand <base64>`，
-/// `/bin/sh` 为 `-c <command>`。
+/// - PowerShell：`-NoLogo -NoProfile -NonInteractive -ExecutionPolicy RemoteSigned -OutputFormat Text -EncodedCommand <base64>`
+/// - Git Bash：`--noprofile --norc -c <固定脚本>`（用户命令走 `ZACH_AGENT_COMMAND` 环境变量）
+/// - `/bin/sh`：`-c <command>`
+/// - `bash`：`--noprofile --norc -c <command>`
+/// - `zsh`：`-f -c <command>`
 #[must_use]
 pub(crate) fn shell_launch_args(kind: ShellKind, command: &str) -> Vec<String> {
     match kind {
@@ -270,8 +319,77 @@ pub(crate) fn shell_launch_args(kind: ShellKind, command: &str) -> Vec<String> {
             .chain(std::iter::once(BASE64_STANDARD.encode(utf16le)))
             .collect()
         }
+        ShellKind::GitBash => vec![
+            "--noprofile".to_owned(),
+            "--norc".to_owned(),
+            "-c".to_owned(),
+            GIT_BASH_LAUNCH_SCRIPT.to_owned(),
+        ],
         ShellKind::Sh => vec!["-c".to_owned(), command.to_owned()],
+        ShellKind::Bash => vec![
+            "--noprofile".to_owned(),
+            "--norc".to_owned(),
+            "-c".to_owned(),
+            command.to_owned(),
+        ],
+        ShellKind::Zsh => vec!["-f".to_owned(), "-c".to_owned(), command.to_owned()],
     }
+}
+
+/// 针对指定 shell 加工已脱敏的环境变量（Git Bash 前置 `<root>\usr\bin`、`<root>\mingw64\bin` 并注入 `ZACH_AGENT_COMMAND`）。
+#[must_use]
+pub(crate) fn prepare_shell_env(
+    shell: &ResolvedShell,
+    command: &str,
+    mut sanitized_env: Vec<(OsString, OsString)>,
+) -> Vec<(OsString, OsString)> {
+    if shell.kind != ShellKind::GitBash {
+        return sanitized_env;
+    }
+
+    // 移除宿主可能遗留的同名键，确保本次命令文本以单一条目准确传递给固定启动脚本。
+    sanitized_env.retain(|(key, _)| {
+        !key.to_string_lossy()
+            .eq_ignore_ascii_case(GIT_BASH_COMMAND_ENV)
+    });
+
+    if let Some(root) = git_bash_root_from_exe(&shell.path) {
+        let mut existing_path: Option<OsString> = None;
+        sanitized_env.retain(|(key, val)| {
+            if key.to_string_lossy().eq_ignore_ascii_case("PATH") {
+                if !val.is_empty() {
+                    match existing_path.as_mut() {
+                        Some(acc) => {
+                            acc.push(";");
+                            acc.push(val);
+                        }
+                        None => existing_path = Some(val.clone()),
+                    }
+                }
+                false
+            } else {
+                true
+            }
+        });
+
+        let mut merged_path = OsString::new();
+        merged_path.push(windows_join(&root, r"usr\bin").into_os_string());
+        merged_path.push(";");
+        merged_path.push(windows_join(&root, r"mingw64\bin").into_os_string());
+        if let Some(old_path) = existing_path
+            && !old_path.is_empty()
+        {
+            merged_path.push(";");
+            merged_path.push(old_path);
+        }
+        sanitized_env.push((OsString::from("PATH"), merged_path));
+    }
+
+    sanitized_env.push((
+        OsString::from(GIT_BASH_COMMAND_ENV),
+        OsString::from(command),
+    ));
+    sanitized_env
 }
 
 /// 校验命令长度不超过 [`MAX_COMMAND_UTF16_UNITS`]，超限返回中文原因（不拉起进程）。
@@ -308,13 +426,14 @@ pub(crate) fn build_shell_command(
         std_cmd.process_group(0);
     }
 
+    let env_for_shell = prepare_shell_env(shell, command, sanitized_env);
     std_cmd
         .current_dir(cwd)
         .stdin(Stdio::null())
         .stdout(Stdio::piped())
         .stderr(Stdio::piped())
         .env_clear()
-        .envs(sanitized_env);
+        .envs(env_for_shell);
 
     let mut cmd = Command::from(std_cmd);
     cmd.kill_on_drop(true);
@@ -348,10 +467,10 @@ mod tests {
     use base64::engine::general_purpose::STANDARD as BASE64_STANDARD;
 
     use super::{
-        MAX_COMMAND_UTF16_UNITS, ProcessTreeGuard, TreeKiller, check_command_length,
-        shell_launch_args,
+        GIT_BASH_COMMAND_ENV, GIT_BASH_LAUNCH_SCRIPT, MAX_COMMAND_UTF16_UNITS, ProcessTreeGuard,
+        TreeKiller, check_command_length, prepare_shell_env, shell_launch_args,
     };
-    use crate::shell::ShellKind;
+    use crate::shell::{ResolvedShell, ShellKind};
 
     #[derive(Debug, Clone, PartialEq, Eq)]
     enum MockKillEvent {
@@ -589,6 +708,76 @@ mod tests {
         assert_eq!(
             shell_launch_args(ShellKind::Sh, "echo 'hi'"),
             vec!["-c".to_owned(), "echo 'hi'".to_owned()]
+        );
+    }
+
+    /// T-068 A3：Git Bash、bash、zsh 启动参数与 Git Bash 环境变量纯函数。
+    #[test]
+    fn git_bash_bash_and_zsh_launch_args_and_env_follow_adr_0022() {
+        let user_cmd = r#"printf '%s|' "a  b" 'c*d' 'e\f' "中文""#;
+        let git_args = shell_launch_args(ShellKind::GitBash, user_cmd);
+        assert_eq!(
+            git_args,
+            vec![
+                "--noprofile".to_owned(),
+                "--norc".to_owned(),
+                "-c".to_owned(),
+                GIT_BASH_LAUNCH_SCRIPT.to_owned(),
+            ]
+        );
+        assert!(
+            git_args
+                .iter()
+                .all(|arg| !arg.contains("中文") && !arg.contains("c*d")),
+            "Git Bash 命令行不得包含用户命令：{git_args:?}"
+        );
+
+        let git_shell = ResolvedShell::new(ShellKind::GitBash, r"D:\Tools\Git\bin\bash.exe");
+        let prepared = prepare_shell_env(
+            &git_shell,
+            user_cmd,
+            vec![
+                ("Path".into(), r"C:\Windows\System32".into()),
+                ("ZACH_AGENT_COMMAND".into(), "stale-host-cmd".into()),
+                ("CI".into(), "true".into()),
+            ],
+        );
+        let cmd_entries: Vec<_> = prepared
+            .iter()
+            .filter(|(k, _)| {
+                k.to_string_lossy()
+                    .eq_ignore_ascii_case(GIT_BASH_COMMAND_ENV)
+            })
+            .collect();
+        assert_eq!(cmd_entries.len(), 1, "必须恰好存在一条 ZACH_AGENT_COMMAND");
+        assert_eq!(cmd_entries[0].1.to_string_lossy(), user_cmd);
+
+        let path_entries: Vec<_> = prepared
+            .iter()
+            .filter(|(k, _)| k.to_string_lossy().eq_ignore_ascii_case("PATH"))
+            .collect();
+        assert_eq!(path_entries.len(), 1, "PATH 合并后只应保留一条");
+        assert_eq!(
+            path_entries[0].1.to_string_lossy(),
+            r"D:\Tools\Git\usr\bin;D:\Tools\Git\mingw64\bin;C:\Windows\System32"
+        );
+
+        assert_eq!(
+            shell_launch_args(ShellKind::Bash, "echo $BASH_VERSION"),
+            vec![
+                "--noprofile".to_owned(),
+                "--norc".to_owned(),
+                "-c".to_owned(),
+                "echo $BASH_VERSION".to_owned(),
+            ]
+        );
+        assert_eq!(
+            shell_launch_args(ShellKind::Zsh, "echo $ZSH_VERSION"),
+            vec![
+                "-f".to_owned(),
+                "-c".to_owned(),
+                "echo $ZSH_VERSION".to_owned(),
+            ]
         );
     }
 

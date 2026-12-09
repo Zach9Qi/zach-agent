@@ -10,8 +10,8 @@ use crate::dto::{
     ResolveApprovalInput, RuntimeStatusDto, SaveProviderProfileInput, SaveSecurityPolicyInput,
     SecurityPolicyDto, SendMessageInput, SessionDetailDto, SessionIdInput, SessionSummaryDto,
     SetActiveModelInput, SetMaxStepsInput, SetModelFavoriteInput, SetReasoningEffortInput,
-    SetSessionWorkspaceInput, StartRunAck, SyncProviderModelsInput, SyncProviderModelsResult,
-    TestProviderModelInput, TestProviderModelResult,
+    SetSessionWorkspaceInput, SetTerminalShellInput, StartRunAck, SyncProviderModelsInput,
+    SyncProviderModelsResult, TerminalShellsDto, TestProviderModelInput, TestProviderModelResult,
 };
 use crate::runtime::ChatRuntime;
 
@@ -96,6 +96,21 @@ pub async fn set_max_steps(
     input: SetMaxStepsInput,
 ) -> Result<RuntimeStatusDto, IpcError> {
     state.set_max_steps(input).await
+}
+
+/// 读取当前平台受控终端 shell 候选、已选偏好与实际生效结果（每次调用重新探测，不缓存）。
+#[tauri::command]
+pub fn get_terminal_shells(state: State<'_, ChatRuntime>) -> TerminalShellsDto {
+    state.get_terminal_shells()
+}
+
+/// 设置或恢复自动受控终端 shell 偏好（原子写 `settings.json`，生效 `ShellKind` 改变时清空全部会话记忆规则）。
+#[tauri::command]
+pub async fn set_terminal_shell(
+    state: State<'_, ChatRuntime>,
+    input: SetTerminalShellInput,
+) -> Result<TerminalShellsDto, IpcError> {
+    state.set_terminal_shell(input).await
 }
 
 /// 通过上游协议 `/v1/models` 同步可用模型列表（可选传入仅本次有效的临时 API 密钥）。

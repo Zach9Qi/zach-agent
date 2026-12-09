@@ -1356,12 +1356,15 @@ async fn cancel_during_streaming_kills_tree_and_stops_deltas() {
 #[tokio::test]
 async fn timeout_streams_partial_output_then_reports_timeout() {
     let temp = TempDir::new().expect("创建临时目录失败");
-    let cfg = TerminalConfig::new(temp.path(), test_shell()).with_timeout_bounds(100, 1_000, 5_000);
+    // Windows 下并发启动多个 PowerShell 进程时冷启动可能接近 1s，保留 2.5s 裕量避免尚未输出即超时。
+    let timeout_ms: u64 = if cfg!(windows) { 2_500 } else { 1_000 };
+    let cfg =
+        TerminalConfig::new(temp.path(), test_shell()).with_timeout_bounds(100, timeout_ms, 5_000);
     let tool = TerminalTool::new(cfg).expect("初始化工具失败");
     let cancel = CancelSource::new();
 
     let cmd = if cfg!(windows) {
-        "[Console]::Out.WriteLine('before-timeout'); ping -n 6 127.0.0.1 > $null"
+        "[Console]::Out.WriteLine('before-timeout'); ping -n 8 127.0.0.1 > $null"
     } else {
         "sh -c 'printf \"before-timeout\\n\"; sleep 5'"
     };
@@ -1378,13 +1381,13 @@ async fn timeout_streams_partial_output_then_reports_timeout() {
     let out = tokio::time::timeout(
         Duration::from_secs(10),
         tool.execute(
-            make_call(json!({ "command": cmd, "timeout_ms": 1_000 })),
+            make_call(json!({ "command": cmd, "timeout_ms": timeout_ms })),
             cancel.token(),
             progress,
         ),
     )
     .await
-    .expect("命令应在 1 秒超时返回")
+    .expect("命令应在设定超时内返回")
     .expect("超时应返回 ToolOutput { is_error: true }");
     let finished_at = Instant::now();
 
@@ -1649,4 +1652,140 @@ async fn powershell_timeout_kills_process_tree_for_each_detected_shell() {
         let pids = wait_for_recorded_pids(&pid_file, Duration::from_secs(4)).await;
         assert_all_pids_exited(&pids, Duration::from_secs(5)).await;
     }
+}
+
+// --- ADR-0022 Git Bash（Windows）与 Unix bash 偏好集成契约（T-068 A4） ---
+
+#[cfg(windows)]
+#[tokio::test]
+async fn git_bash_preserves_literals_multiline_clean_env_tools_exit_code_and_timeout_tree_kill() {
+    let resolution = tool_terminal::resolve_host_shell(tool_terminal::ShellPreference::GitBash);
+    let shell = match resolution.resolved {
+        Some(shell) if !resolution.selected_unavailable && shell.kind == ShellKind::GitBash => {
+            shell
+        }
+        other => {
+            assert!(
+                std::env::var_os("CI").is_none(),
+                "Windows CI 上必须探测到 Git Bash，实际：{other:?}"
+            );
+            return;
+        }
+    };
+
+    let temp = TempDir::new().expect("创建临时目录失败");
+    // 刻意只留 System32 在基础 PATH 中，锁定启动器自动前置 <root>\usr\bin 与 <root>\mingw64\bin。
+    let minimal_env: Vec<(OsString, OsString)> = std::env::vars_os()
+        .filter(|(k, _)| !k.to_string_lossy().eq_ignore_ascii_case("PATH"))
+        .chain(std::iter::once((
+            OsString::from("PATH"),
+            OsString::from(r"C:\Windows\System32"),
+        )))
+        .collect();
+    let tool = TerminalTool::new(
+        TerminalConfig::new(temp.path(), shell.clone()).with_base_env(minimal_env),
+    )
+    .expect("初始化 Git Bash 工具失败");
+
+    // 1. 字面量保真：多空格、通配符、反斜杠与中文原样输出。
+    let (is_error, text) = run_in_shell(&tool, r#"printf '%s|' "a  b" 'c*d' 'e\f' "中文""#).await;
+    assert!(!is_error, "字面量保真命令应成功：{text}");
+    assert!(
+        text.contains(r"a  b|c*d|e\f|中文|"),
+        "Git Bash 必须原样保留多空格、通配符、反斜杠与中文：{text}"
+    );
+
+    // 2. 两行命令均执行。
+    let (is_error, text) = run_in_shell(&tool, "echo one\necho two").await;
+    assert!(!is_error, "两行命令应成功：{text}");
+    assert!(
+        text.contains("one") && text.contains("two"),
+        "两行命令都必须执行：{text}"
+    );
+
+    // 3. ZACH_AGENT_COMMAND 环境变量不泄漏。
+    let (is_error, text) = run_in_shell(
+        &tool,
+        r#"[ -z "${ZACH_AGENT_COMMAND+set}" ] && echo absent"#,
+    )
+    .await;
+    assert!(!is_error, "环境变量检查应成功：{text}");
+    assert!(
+        text.contains("absent"),
+        "ZACH_AGENT_COMMAND 必须在 eval 前 unset 不泄漏：{text}"
+    );
+
+    // 4. ls、grep、sed、git 四个程序全部解析成功（即便宿主 PATH 未包含 Git 目录）。
+    let (is_error, text) = run_in_shell(&tool, "command -v ls grep sed git").await;
+    assert!(!is_error, "ls/grep/sed/git 必须全部解析成功：{text}");
+    assert!(text.contains("exit_code: 0"), "{text}");
+
+    // 5. 退出码透传 exit 7。
+    let (is_error, text) = run_in_shell(&tool, "exit 7").await;
+    assert!(is_error, "exit 7 必须判 is_error = true：{text}");
+    assert!(text.contains("exit_code: 7"), "{text}");
+
+    // 6. 超时整棵进程树终止（通过 MSYS2 /proc/<pid>/winpid 记录真实 Windows PID 校验父子孙全灭）。
+    let pid_file = temp.path().join("gitbash_timeout.pid");
+    let timeout_ms: u64 = 2_500;
+    let timeout_tool = TerminalTool::new(
+        TerminalConfig::new(temp.path(), shell).with_timeout_bounds(100, timeout_ms, 10_000),
+    )
+    .expect("初始化 Git Bash 超时工具失败");
+    let timeout_cmd = "sleep 30 & gpid=$!; printf '%s\\n%s\\n' \"$(cat /proc/$$/winpid)\" \"$(cat /proc/$gpid/winpid)\" > gitbash_timeout.pid.tmp && mv gitbash_timeout.pid.tmp gitbash_timeout.pid; wait";
+    let out = tokio::time::timeout(
+        Duration::from_secs(15),
+        timeout_tool.execute(
+            make_call(json!({ "command": timeout_cmd, "timeout_ms": timeout_ms })),
+            CancelSource::new().token(),
+            ToolProgress::noop(),
+        ),
+    )
+    .await
+    .expect("Git Bash 超时命令应在时限内返回")
+    .expect("超时应返回 ToolOutput");
+    assert!(out.is_error, "Git Bash 超时必须返回 is_error = true");
+    assert!(output_text(&out).contains("超时"));
+
+    let pids = wait_for_recorded_pids(&pid_file, Duration::from_secs(4)).await;
+    assert_all_pids_exited(&pids, Duration::from_secs(5)).await;
+}
+
+#[cfg(unix)]
+#[tokio::test]
+async fn unix_bash_preference_runs_bash_with_non_empty_bash_version() {
+    let resolution = tool_terminal::resolve_host_shell(tool_terminal::ShellPreference::Bash);
+    let shell = match resolution.resolved {
+        Some(shell) if !resolution.selected_unavailable && shell.kind == ShellKind::Bash => shell,
+        other => {
+            assert!(
+                std::env::var_os("CI").is_none(),
+                "Unix CI 上必须通过 /etc/shells 探测到 bash，实际：{other:?}"
+            );
+            return;
+        }
+    };
+
+    let temp = TempDir::new().expect("创建临时目录失败");
+    let tool =
+        TerminalTool::new(TerminalConfig::new(temp.path(), shell)).expect("初始化 bash 工具失败");
+    let out = tool
+        .execute(
+            make_call(json!({ "command": "printf 'BASH_VER=%s\\n' \"$BASH_VERSION\"" })),
+            CancelSource::new().token(),
+            ToolProgress::noop(),
+        )
+        .await
+        .expect("bash 执行不应抛出宿主错误");
+    assert!(!out.is_error, "bash 执行应成功：{out:?}");
+    let text = output_text(&out);
+    assert!(text.contains("exit_code: 0"), "{text}");
+    let ver_line = text
+        .lines()
+        .find_map(|line| line.strip_prefix("BASH_VER="))
+        .expect("输出应包含 BASH_VER= 行");
+    assert!(
+        !ver_line.trim().is_empty(),
+        "bash 偏好下 $BASH_VERSION 必须非空：{text}"
+    );
 }

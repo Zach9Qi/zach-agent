@@ -18,6 +18,11 @@ import type {
 import type { IpcError, Platform } from "../src/types/ipc-common";
 import type { SaveSecurityPolicyInput, SecurityPolicyDto } from "../src/types/ipc-policy";
 import type {
+  SetTerminalShellInput,
+  TerminalShellOptionDto,
+  TerminalShellsDto,
+} from "../src/types/ipc-terminal";
+import type {
   DeleteProviderProfileInput,
   ModelRefDto,
   ProtocolKind,
@@ -80,6 +85,7 @@ export interface TauriMockHandlers {
   platform?: Platform;
   apiKeyConfigured?: boolean;
   runtimeStatus?: Partial<RuntimeStatusDto>;
+  terminalShells?: Partial<TerminalShellsDto>;
   securityPolicy?: Partial<SecurityPolicyDto>;
   syncModelsResponse?: string[] | IpcError;
   refreshModelsResponse?: string[] | IpcError;
@@ -138,7 +144,7 @@ interface TauriMockWindow extends Window {
   __ZACH_E2E_CONTROL__?: TauriMockControl;
 }
 
-// 在页面加载前注入 Tauri 2 内部 IPC 桥接替身（含 window.isTauri、Channel 回调表、19 项应用命令与 dialog:open 替身），
+// 在页面加载前注入 Tauri 2 内部 IPC 桥接替身（含 window.isTauri、Channel 回调表、23 项应用命令与 dialog:open 替身），
 // 让 @tauri-apps/api/core 与 @tauri-apps/plugin-dialog 走真实调用链，无需在产品源码里加入测试分支。
 export async function installTauriMock(page: Page, handlers: TauriMockHandlers = {}): Promise<void> {
   await page.addInitScript(
@@ -254,6 +260,89 @@ export async function installTauriMock(page: Page, handlers: TauriMockHandlers =
       ],
       enableHighRiskCommandBaseline: true,
     };
+
+    const defaultShellOptions: TerminalShellOptionDto[] =
+      status.platform === "windows"
+        ? [
+            {
+              id: "pwsh",
+              label: "PowerShell 7",
+              syntax: "powerShell",
+              available: true,
+              path: "C:\\Program Files\\PowerShell\\7\\pwsh.exe",
+            },
+            {
+              id: "windowsPowerShell",
+              label: "Windows PowerShell 5.1",
+              syntax: "powerShell",
+              available: true,
+              path: "C:\\Windows\\System32\\WindowsPowerShell\\v1.0\\powershell.exe",
+            },
+            {
+              id: "gitBash",
+              label: "Git Bash",
+              syntax: "posix",
+              available: true,
+              path: "C:\\Program Files\\Git\\bin\\bash.exe",
+            },
+          ]
+        : [
+            {
+              id: "bash",
+              label: "bash",
+              syntax: "posix",
+              available: true,
+              path: "/bin/bash",
+            },
+            {
+              id: "zsh",
+              label: "zsh",
+              syntax: "posix",
+              available: true,
+              path: "/usr/bin/zsh",
+            },
+          ];
+
+    function resolveAutoShellOption(options: readonly TerminalShellOptionDto[]): TerminalShellOptionDto | null {
+      if (status.platform !== "windows") {
+        return {
+          id: "sh",
+          label: "/bin/sh",
+          syntax: "posix",
+          available: true,
+          path: "/bin/sh",
+        };
+      }
+      const pwsh = options.find((o) => o.id === "pwsh" && o.available);
+      if (pwsh) return { ...pwsh };
+      const ps51 = options.find((o) => o.id === "windowsPowerShell" && o.available);
+      return ps51 ? { ...ps51 } : null;
+    }
+
+    const initialShellOptions = (config.terminalShells?.options ?? defaultShellOptions).map((o) => ({
+      ...o,
+    }));
+    let terminalShells: TerminalShellsDto = {
+      selected:
+        config.terminalShells && "selected" in config.terminalShells
+          ? (config.terminalShells.selected ?? null)
+          : null,
+      effective:
+        config.terminalShells && "effective" in config.terminalShells
+          ? (config.terminalShells.effective ? { ...config.terminalShells.effective } : null)
+          : resolveAutoShellOption(initialShellOptions),
+      selectedUnavailable: config.terminalShells?.selectedUnavailable ?? false,
+      options: initialShellOptions,
+    };
+
+    function cloneTerminalShells(): TerminalShellsDto {
+      return {
+        selected: terminalShells.selected,
+        effective: terminalShells.effective ? { ...terminalShells.effective } : null,
+        selectedUnavailable: terminalShells.selectedUnavailable,
+        options: terminalShells.options.map((o) => ({ ...o })),
+      };
+    }
 
     function convergeModelRefs(
       profiles: readonly ProviderProfileDto[],
@@ -577,6 +666,46 @@ export async function installTauriMock(page: Page, handlers: TauriMockHandlers =
 
           case "get_runtime_status":
             return Promise.resolve(cloneStatus());
+
+          case "get_terminal_shells":
+            return Promise.resolve(cloneTerminalShells());
+
+          case "set_terminal_shell": {
+            const input = args.input as SetTerminalShellInput | undefined;
+            if (!input || !("shell" in input)) {
+              return Promise.reject({
+                code: "INVALID_INPUT",
+                message: "缺少 shell 参数",
+                retryable: false,
+              });
+            }
+            if (input.shell === null) {
+              terminalShells = {
+                ...terminalShells,
+                selected: null,
+                effective: resolveAutoShellOption(terminalShells.options),
+                selectedUnavailable: false,
+              };
+              return Promise.resolve(cloneTerminalShells());
+            }
+            const matched = terminalShells.options.find(
+              (o) => o.id === input.shell && o.available,
+            );
+            if (!matched) {
+              return Promise.reject({
+                code: "INVALID_INPUT",
+                message: `终端 shell \`${input.shell}\` 不可用或不适用于当前操作系统`,
+                retryable: false,
+              });
+            }
+            terminalShells = {
+              ...terminalShells,
+              selected: input.shell,
+              effective: { ...matched },
+              selectedUnavailable: false,
+            };
+            return Promise.resolve(cloneTerminalShells());
+          }
 
           case "get_security_policy":
             return Promise.resolve(clonePolicy());

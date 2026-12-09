@@ -18,6 +18,7 @@ import type {
 } from "@/types/ipc-chat";
 import type { IpcError, IpcErrorCode } from "@/types/ipc-common";
 import type { SaveSecurityPolicyInput, SecurityPolicyDto } from "@/types/ipc-policy";
+import type { SetTerminalShellInput, TerminalShellsDto } from "@/types/ipc-terminal";
 import type {
   DeleteProviderProfileInput,
   RefreshProviderModelsInput,
@@ -163,6 +164,28 @@ export async function setMaxSteps(input: SetMaxStepsInput): Promise<RuntimeStatu
   }
   try {
     return await invoke<RuntimeStatusDto>("set_max_steps", { input });
+  } catch (error) {
+    throw normalizeIpcError(error);
+  }
+}
+
+export async function getTerminalShells(): Promise<TerminalShellsDto> {
+  if (!isTauriDesktop()) {
+    throw previewRuntimeUnavailableError("读取受控终端 shell 配置");
+  }
+  try {
+    return await invoke<TerminalShellsDto>("get_terminal_shells");
+  } catch (error) {
+    throw normalizeIpcError(error);
+  }
+}
+
+export async function setTerminalShell(input: SetTerminalShellInput): Promise<TerminalShellsDto> {
+  if (!isTauriDesktop()) {
+    throw previewRuntimeUnavailableError("设置受控终端 shell");
+  }
+  try {
+    return await invoke<TerminalShellsDto>("set_terminal_shell", { input });
   } catch (error) {
     throw normalizeIpcError(error);
   }

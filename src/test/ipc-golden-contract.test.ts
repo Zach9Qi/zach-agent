@@ -7,6 +7,7 @@ import {
   getRuntimeStatus,
   getSecurityPolicy,
   getSessionDetail,
+  getTerminalShells,
   isIpcError,
   listSessions,
   pickWorkspaceDirectory,
@@ -20,6 +21,7 @@ import {
   setModelFavorite,
   setReasoningEffort,
   setSessionWorkspace,
+  setTerminalShell,
   syncProviderModels,
   testProviderModel,
 } from "@/services/chat";
@@ -37,6 +39,7 @@ import type {
   TraceToolCallDto,
 } from "@/types/ipc-chat";
 import type { SaveSecurityPolicyInput, SecurityPolicyDto } from "@/types/ipc-policy";
+import type { SetTerminalShellInput, TerminalShellsDto } from "@/types/ipc-terminal";
 import type {
   DeleteProviderProfileInput,
   RefreshProviderModelsInput,
@@ -539,5 +542,65 @@ describe("双端黄金 DTO 契约对齐（共享 src/test/fixtures/session-ipc-g
     expect(policy.defaultDeniedPathPatterns).toHaveLength(9);
     expect("enableHighRiskCommandBaseline" in GOLDEN.saveSecurityPolicyInput).toBe(false);
     expect(await saveSecurityPolicy(savePolicySample)).toEqual(GOLDEN.securityPolicy);
+  });
+
+  it("受控终端 shell 查询与设置 DTO 及预览守卫与 ADR-0022 黄金样本逐字段对齐", async () => {
+    const setShellSample = GOLDEN.setTerminalShellInput as SetTerminalShellInput;
+    const clearShellSample = GOLDEN.setTerminalShellClearInput as SetTerminalShellInput;
+
+    await expect(getTerminalShells()).rejects.toMatchObject({ code: "INTERNAL_ERROR" });
+    await expect(setTerminalShell(setShellSample)).rejects.toMatchObject({
+      code: "INTERNAL_ERROR",
+    });
+
+    let getCount = 0;
+    const invoke = vi.fn(async (cmd: string, args?: Record<string, unknown>) => {
+      switch (cmd) {
+        case "get_terminal_shells":
+          getCount += 1;
+          return getCount === 1 ? GOLDEN.terminalShells : GOLDEN.terminalShellsUnixFallback;
+        case "set_terminal_shell":
+          expect(
+            args?.input === GOLDEN.setTerminalShellInput ||
+              args?.input === GOLDEN.setTerminalShellClearInput,
+          ).toBe(true);
+          return GOLDEN.terminalShells;
+        default:
+          throw new Error(`未预期命令: ${cmd}`);
+      }
+    });
+    const win = window as TauriTestWindow;
+    win.isTauri = true;
+    win.__TAURI_INTERNALS__ = {
+      invoke,
+      metadata: {
+        currentWindow: { label: "main" },
+        currentWebview: { label: "main", windowLabel: "main" },
+      },
+    };
+
+    const winShells: TerminalShellsDto = await getTerminalShells();
+    expect(winShells).toEqual(GOLDEN.terminalShells);
+    expect(winShells.selected).toBe("gitBash");
+    expect(winShells.effective?.id).toBe("gitBash");
+    expect(winShells.selectedUnavailable).toBe(false);
+    expect(winShells.options.map((o) => [o.id, o.syntax, o.available])).toEqual([
+      ["pwsh", "powerShell", true],
+      ["windowsPowerShell", "powerShell", true],
+      ["gitBash", "posix", true],
+    ]);
+
+    const unixShells: TerminalShellsDto = await getTerminalShells();
+    expect(unixShells).toEqual(GOLDEN.terminalShellsUnixFallback);
+    expect(unixShells.selected).toBe("zsh");
+    expect(unixShells.selectedUnavailable).toBe(true);
+    expect(unixShells.effective?.id).toBe("sh");
+    expect(unixShells.options.map((o) => [o.id, o.available, o.path])).toEqual([
+      ["bash", true, "/bin/bash"],
+      ["zsh", false, null],
+    ]);
+
+    expect(await setTerminalShell(setShellSample)).toEqual(GOLDEN.terminalShells);
+    expect(await setTerminalShell(clearShellSample)).toEqual(GOLDEN.terminalShells);
   });
 });

@@ -10,15 +10,16 @@ use agent_core::{
 use approval_policy::ApprovalPolicyEngine;
 use context_budget::{ContextBudgetConfig, effective_output_tokens, resolve_model_context_window};
 use tauri::ipc::Channel;
-use tool_terminal::{ResolvedShell, ShellKind, resolve_auto_shell};
+use tool_terminal::{ResolvedShell, ShellKind};
 
 use crate::approval::{
     SessionApprovalHook, build_workspace_tools_and_engine_with_policy_and_tools,
 };
 use crate::dto::{
     CancelRunAck, CancelRunInput, ChatStreamEnvelope, ChatStreamEvent, IpcError, IpcErrorCode,
-    ProtocolKindDto, RunFinishedOutcomeDto, SendMessageInput, StartRunAck, TokenUsageDto,
-    ToolOutputChannelDto, redact_sensitive_text, to_ipc_error,
+    ProtocolKindDto, RunFinishedOutcomeDto, SendMessageInput, StartRunAck,
+    TerminalShellPreferenceDto, TokenUsageDto, ToolOutputChannelDto, redact_sensitive_text,
+    to_ipc_error,
 };
 use crate::policy_config::PersistentPolicyConfig;
 use crate::provider_config::ProviderProfileConfig;
@@ -42,6 +43,7 @@ struct TurnModelSnapshot {
 struct ValidatedRunPrep {
     existing_session_id: Option<String>,
     new_session_workspace: Option<String>,
+    terminal_shell: Option<TerminalShellPreferenceDto>,
     model: TurnModelSnapshot,
 }
 
@@ -90,9 +92,9 @@ impl ChatRuntime {
         let (cancel_source, approval_broker) = self.runs.try_acquire(&session_id, &run_id)?;
         let mut acquire_guard = SlotAcquireGuard::new(&self.runs, &session_id, &run_id);
         let policy_snapshot = self.policy_snapshot();
-        // 每轮开始解析一次 shell（ADR-0022 第 5 节）：同一快照注入终端工具、策略语法、审批钩子与审批上下文，
-        // 运行中外部条件变化（如安装了 pwsh）只影响下一轮。
-        let shell_snapshot = resolve_auto_shell();
+        // 每轮开始按本轮偏好快照解析一次 shell（ADR-0022 第 5 节）：同一快照注入终端工具、策略语法、审批钩子与审批上下文，
+        // 运行中切换偏好或外部安装/卸载只影响下一轮。
+        let shell_snapshot = self.resolve_turn_shell_snapshot(prep.terminal_shell);
 
         let session_target = if is_new_session {
             RunSessionTarget::New {
@@ -274,9 +276,11 @@ impl ChatRuntime {
             .reasoning_effort
             .map(ReasoningEffort::from);
         let max_steps = settings_snapshot.max_steps.and_then(NonZeroU32::new);
+        let terminal_shell = settings_snapshot.terminal_shell;
         Ok(ValidatedRunPrep {
             existing_session_id,
             new_session_workspace,
+            terminal_shell,
             model: TurnModelSnapshot {
                 active_profile,
                 active_connection,
