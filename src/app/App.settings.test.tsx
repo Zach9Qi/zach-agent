@@ -102,9 +102,9 @@ describe("App 桌面工作台：独立设置页、服务商同步与模型连通
 
     await screen.findByRole("heading", { level: 1, name: "开始新对话" });
 
-    // 从输入舱 ModelSwitcher 底部直达独立设置页“模型广场”Tab。
+    // 从输入舱 ModelSwitcher 顶栏图标入口直达独立设置页“模型广场”Tab。
     await userEvent.click(screen.getByRole("button", { name: "模型配置：claude-sonnet-4-5" }));
-    await userEvent.click(screen.getByRole("button", { name: "前往模型广场..." }));
+    await userEvent.click(screen.getByRole("button", { name: "前往模型广场" }));
     await screen.findByRole("heading", { level: 1, name: "模型广场" });
 
     // 新增同协议第二个 Anthropic 中转配置（自定义），并先加自定义模型再同步。
@@ -436,7 +436,7 @@ describe("App 桌面工作台：独立设置页、服务商同步与模型连通
     expect(within(switcher).queryByText("claude-e-stale-overwrite")).toBeNull();
 
     // ---- 路径 (c)：刷新进行中对同一配置仅改名保存（递增序号不触发新刷新），迟到旧刷新不得把配置名回写 ----
-    await user.click(within(switcher).getByRole("button", { name: "前往模型广场..." }));
+    await user.click(within(switcher).getByRole("button", { name: "前往模型广场" }));
     await screen.findByRole("heading", { level: 1, name: "模型广场" });
     await user.click(screen.getByRole("button", { name: "编辑 Anthropic 默认" }));
     dialog = screen.getByRole("dialog", { name: "编辑服务商：Anthropic 默认" });
@@ -453,13 +453,13 @@ describe("App 桌面工作台：独立设置页、服务商同步与模型连通
     await pasteInto(nameInput, "Anthropic 改名后");
     await user.click(within(dialog).getByRole("button", { name: "保存配置" }));
     expect(harness.deferredRefreshes).toHaveLength(7);
-    expect(screen.getByText("Anthropic 改名后")).toBeVisible();
+    expect(screen.getByRole("article", { name: "Anthropic 改名后" })).toBeVisible();
     expect(screen.getByRole("status")).toHaveTextContent("配置已保存");
 
     await act(async () => {
       refreshG?.resolve(["claude-g-stale"], "Anthropic 默认");
     });
-    expect(screen.getByText("Anthropic 改名后")).toBeVisible();
+    expect(screen.getByRole("article", { name: "Anthropic 改名后" })).toBeVisible();
     expect(screen.getByRole("status")).toHaveTextContent("配置已保存");
   });
 
@@ -515,7 +515,11 @@ describe("App 桌面工作台：独立设置页、服务商同步与模型连通
     // 服务商卡片不再展开；在独立「模型测试」区勾选并批量测试。
     expect(screen.queryByRole("button", { name: /展开 .* 模型列表/ })).toBeNull();
     const testRegion = screen.getByRole("region", { name: "模型测试" });
-    await user.click(within(testRegion).getByRole("checkbox", { name: "选择模型 claude-sonnet-4-5" }));
+    await user.click(
+      within(testRegion).getByRole("checkbox", {
+        name: "选择 Anthropic 默认 的 claude-sonnet-4-5",
+      }),
+    );
     await user.click(within(testRegion).getByRole("button", { name: "批量测试 (1)" }));
     expect(await within(testRegion).findByText("已连通 · 186ms")).toBeVisible();
     expect(harness.testModelInputs).toEqual([
@@ -533,7 +537,9 @@ describe("App 桌面工作台：独立设置页、服务商同步与模型连通
       retryable: false,
     };
     await user.click(
-      within(testRegion).getByRole("button", { name: /重新测试模型 claude-sonnet-4-5 连通性/ }),
+      within(testRegion).getByRole("button", {
+        name: /重新测试 Anthropic 默认 模型 claude-sonnet-4-5 连通性/,
+      }),
     );
     expect(await within(testRegion).findByRole("alert")).toHaveTextContent("上游模型返回 401 未授权");
     expect(within(testRegion).queryByText("连接失败")).toBeNull();

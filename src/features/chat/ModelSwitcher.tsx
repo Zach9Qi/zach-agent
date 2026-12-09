@@ -46,7 +46,7 @@ export interface ModelSwitcherProps {
 }
 
 const DEFAULT_THINKING_EFFORT: ReasoningEffort = "medium";
-const MAX_SPLIT_POPOVER_HEIGHT = 416;
+const MAX_SPLIT_POPOVER_HEIGHT = 380;
 const MIN_SPLIT_POPOVER_HEIGHT = 160;
 
 // 输入舱左下角固定高度左右分栏模型选择器（ADR-0013 第 5 节、ADR-0014 决策 10）。
@@ -411,7 +411,7 @@ export function ModelSwitcher({
           className={cn(
             "absolute bottom-full left-0 z-20 mb-2 rounded-md bg-surface-raised shadow-popover",
             showSplitWorkbench
-              ? "flex h-[min(416px,calc(100vh-172px))] w-[496px] max-w-[calc(100vw-3rem)] flex-col overflow-hidden"
+              ? "flex h-[min(380px,calc(100vh-172px))] w-[496px] max-w-[calc(100vw-3rem)] flex-col overflow-hidden"
               : "w-[320px] max-w-[calc(100vw-3rem)] p-2",
           )}
         >
@@ -448,7 +448,7 @@ export function ModelSwitcher({
                   onClick={handleManageClick}
                 >
                   <Blocks size={14} strokeWidth={1.6} aria-hidden />
-                  <span>前往模型广场...</span>
+                  <span>前往模型广场</span>
                 </Button>
               </div>
             </>
@@ -459,13 +459,23 @@ export function ModelSwitcher({
                   <h2 id={titleId} className="text-ui font-semibold text-fg">
                     切换模型
                   </h2>
-                  <Button
-                    aria-label="关闭模型切换面板"
-                    size="icon-sm"
-                    onClick={() => closePopover(true)}
-                  >
-                    <X size={14} strokeWidth={1.6} aria-hidden />
-                  </Button>
+                  <div className="flex items-center gap-0.5">
+                    <Button
+                      size="icon-sm"
+                      aria-label="前往模型广场"
+                      title="前往模型广场"
+                      onClick={handleManageClick}
+                    >
+                      <Blocks size={14} strokeWidth={1.6} aria-hidden />
+                    </Button>
+                    <Button
+                      aria-label="关闭模型切换面板"
+                      size="icon-sm"
+                      onClick={() => closePopover(true)}
+                    >
+                      <X size={14} strokeWidth={1.6} aria-hidden />
+                    </Button>
+                  </div>
                 </div>
                 <SearchField
                   inputRef={globalSearchRef}
@@ -628,17 +638,6 @@ export function ModelSwitcher({
                   {error.message}
                 </div>
               )}
-
-              <div className="shrink-0 border-t border-hairline px-2 py-1">
-                <Button
-                  variant="plain"
-                  className="h-7 w-full justify-start gap-2 px-2 text-fg-secondary"
-                  onClick={handleManageClick}
-                >
-                  <Blocks size={14} strokeWidth={1.6} aria-hidden />
-                  <span>前往模型广场...</span>
-                </Button>
-              </div>
             </>
           )}
         </div>

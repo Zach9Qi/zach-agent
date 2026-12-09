@@ -171,6 +171,10 @@ describe("SettingsView 模型广场、按需同步与独立模型测试区", () 
     expect(within(testRegion).getByText("1 / 20")).toBeVisible();
     expect(within(testList).getByText("deepseek-chat")).toBeVisible();
     expect(within(testList).queryByText("openrouter-model-1")).toBeNull();
+    // 筛选具体服务商后行内仍常显服务商标识，保持与模型选择器一致。
+    const filteredProviderTags = testRegion.querySelectorAll('[data-provider-tag="chat-gateway"]');
+    expect(filteredProviderTags).toHaveLength(1);
+    expect(filteredProviderTags[0]).toHaveTextContent("OpenAI Chat 网关");
 
     await user.click(within(filterGroup).getByRole("button", { name: /全部/ }));
     const modelSearch = within(testRegion).getByRole("searchbox", { name: "搜索待测模型" });
@@ -332,6 +336,10 @@ describe("SettingsView 模型广场、按需同步与独立模型测试区", () 
     const testRegion = screen.getByRole("region", { name: "模型测试" });
     const batchBtn = within(testRegion).getByRole("button", { name: "批量测试" });
     expect(batchBtn).toBeDisabled();
+    // 单服务商场景每行同样展示独立服务商标识。
+    const singleProviderTags = testRegion.querySelectorAll('[data-provider-tag="ant-batch"]');
+    expect(singleProviderTags).toHaveLength(6);
+    expect(singleProviderTags[0]).toHaveTextContent("批量测试节点");
 
     // 1. 全选 6 个模型发起批量测试：并发池上限 4，前 4 个立即进入测试中、后 2 个进入排队中。
     await user.click(within(testRegion).getByRole("checkbox", { name: "全选当前列表模型" }));
@@ -360,7 +368,9 @@ describe("SettingsView 模型广场、按需同步与独立模型测试区", () 
     expect(alerts[0]).toHaveTextContent("模型 claude-batch-2 不可用（404）");
     expect(within(testRegion).queryByText("连接失败")).toBeNull();
     expect(
-      within(testRegion).getByRole("button", { name: "重试测试模型 claude-batch-2 连通性" }),
+      within(testRegion).getByRole("button", {
+        name: "重试测试 批量测试节点 模型 claude-batch-2 连通性",
+      }),
     ).toBeInTheDocument();
     expect(pendingProbes).toHaveLength(6);
 
