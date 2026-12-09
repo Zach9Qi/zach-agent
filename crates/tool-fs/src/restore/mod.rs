@@ -71,6 +71,14 @@ pub struct RestoreFilePlan {
     pub pre_state: FileSnapshotPreState,
 }
 
+/// 绑定单个工作区配置的还原批次（用于跨工作区回退时保持每条快照各自工作区视角与统一原子回滚）。
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct RestoreBatch {
+    pub config: RestoreConfig,
+    pub plans: Vec<RestoreFilePlan>,
+    pub created_parents: Vec<String>,
+}
+
 /// Phase 2 执行结果统计。
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub struct RestoreExecutionSummary {
@@ -104,24 +112,71 @@ pub fn execute_restore(
     plans: &[RestoreFilePlan],
     created_parents: &[String],
 ) -> Result<RestoreExecutionSummary, String> {
-    execute_restore_with_hook(config, plans, created_parents, |_| {})
+    let batch = RestoreBatch {
+        config: config.clone(),
+        plans: plans.to_vec(),
+        created_parents: created_parents.to_vec(),
+    };
+    execute_restore_batches_with_hook(&[batch], |_| {})
 }
 
+/// 跨多工作区批次的原子还原：
+/// - Phase 1 对每个批次各自构造独立 `FsSandbox` 全量预检（严禁合并根目录重算 `relative_path`）；
+/// - Phase 2 统一预备份所有批次的待改写/待删除文件，再逐批应用，任一步失败即跨批次逆序回滚；
+/// - 全部写/删成功后汇总全部批次允许根目录保护边界并安全清理各批 `created_parents`。
+pub fn execute_restore_batches(
+    batches: &[RestoreBatch],
+) -> Result<RestoreExecutionSummary, String> {
+    execute_restore_batches_with_hook(batches, |_| {})
+}
+
+#[cfg(test)]
 fn execute_restore_with_hook<F>(
     config: &RestoreConfig,
     plans: &[RestoreFilePlan],
     created_parents: &[String],
+    before_apply_step: F,
+) -> Result<RestoreExecutionSummary, String>
+where
+    F: FnMut(usize),
+{
+    let batch = RestoreBatch {
+        config: config.clone(),
+        plans: plans.to_vec(),
+        created_parents: created_parents.to_vec(),
+    };
+    execute_restore_batches_with_hook(&[batch], before_apply_step)
+}
+
+fn execute_restore_batches_with_hook<F>(
+    batches: &[RestoreBatch],
     mut before_apply_step: F,
 ) -> Result<RestoreExecutionSummary, String>
 where
     F: FnMut(usize),
 {
-    let sandbox = build_restore_sandbox(config)?;
-    let validated = validate_all_plans(&sandbox, config, plans)?;
+    let mut sandboxes: Vec<FsSandbox> = Vec::with_capacity(batches.len());
+    for batch in batches {
+        sandboxes.push(build_restore_sandbox(&batch.config)?);
+    }
 
-    // 预备份：全部待改写/待删除且当前存在的文件先读入内存缓冲，任一读取失败立即中止且零磁盘改动。
-    let mut backups: Vec<BackupItem> = Vec::with_capacity(validated.len());
-    for item in &validated {
+    let mut validated_steps: Vec<(usize, ValidatedPlan<'_>)> = Vec::new();
+    let mut summary = RestoreExecutionSummary::default();
+    for (batch_idx, batch) in batches.iter().enumerate() {
+        summary.skipped_unrestorable += batch
+            .plans
+            .iter()
+            .filter(|p| matches!(p.pre_state, FileSnapshotPreState::Oversized { .. }))
+            .count();
+        let validated = validate_all_plans(&sandboxes[batch_idx], &batch.config, &batch.plans)?;
+        for item in validated {
+            validated_steps.push((batch_idx, item));
+        }
+    }
+
+    // 预备份：全部批次中待改写/待删除且当前存在的文件先读入统一内存缓冲，任一读取失败立即中止且零磁盘改动。
+    let mut backups: Vec<BackupItem> = Vec::with_capacity(validated_steps.len());
+    for (_, item) in &validated_steps {
         let previous_bytes = if item.file_currently_exists {
             Some(read_backup_bytes(&item.target.path)?)
         } else {
@@ -134,18 +189,10 @@ where
         });
     }
 
-    let mut summary = RestoreExecutionSummary {
-        skipped_unrestorable: plans
-            .iter()
-            .filter(|p| matches!(p.pre_state, FileSnapshotPreState::Oversized { .. }))
-            .count(),
-        ..RestoreExecutionSummary::default()
-    };
-
     let mut applied_count = 0usize;
-    for (idx, item) in validated.iter().enumerate() {
+    for (idx, (batch_idx, item)) in validated_steps.iter().enumerate() {
         before_apply_step(idx);
-        let step_result = apply_single_plan(&sandbox, item, &mut backups[idx]);
+        let step_result = apply_single_plan(&sandboxes[*batch_idx], item, &mut backups[idx]);
         match step_result {
             Ok(ApplyOutcome::Restored) => {
                 summary.restored_files += 1;
@@ -165,8 +212,22 @@ where
         }
     }
 
-    let allowed_roots = collect_allowed_roots(&sandbox);
-    cleanup_created_parents(created_parents, &allowed_roots);
+    let mut all_allowed_roots: Vec<PathBuf> = Vec::new();
+    for sandbox in &sandboxes {
+        for root in collect_allowed_roots(sandbox) {
+            if !all_allowed_roots
+                .iter()
+                .any(|existing| paths_equivalent(existing, &root))
+            {
+                all_allowed_roots.push(root);
+            }
+        }
+    }
+    let all_created_parents: Vec<String> = batches
+        .iter()
+        .flat_map(|batch| batch.created_parents.iter().cloned())
+        .collect();
+    cleanup_created_parents(&all_created_parents, &all_allowed_roots);
 
     Ok(summary)
 }
@@ -348,7 +409,10 @@ mod tests {
     use tempfile::TempDir;
     use workspace_sandbox::strip_display_path;
 
-    use super::{RestoreConfig, RestoreFilePlan, execute_restore_with_hook, snapshot_path_key};
+    use super::{
+        RestoreBatch, RestoreConfig, RestoreFilePlan, execute_restore_batches_with_hook,
+        execute_restore_with_hook, snapshot_path_key,
+    };
 
     #[test]
     fn phase2_failure_rolls_back_earlier_restores_deletes_and_recreated_parents() {
@@ -449,5 +513,60 @@ mod tests {
 
         assert!(!file1.exists(), "回滚后刚重建的文件必须被清理");
         assert!(!dir_a.exists(), "回滚后刚新建的空父目录链必须被清理");
+    }
+
+    #[test]
+    fn execute_restore_batches_rolls_back_earlier_batch_on_later_batch_failure() {
+        let temp = TempDir::new().expect("创建临时目录失败");
+        let ws1 = temp.path().join("ws1");
+        let ws2 = temp.path().join("ws2");
+        fs::create_dir_all(&ws1).expect("创建 ws1 失败");
+        fs::create_dir_all(&ws2).expect("创建 ws2 失败");
+        let ws1 = fs::canonicalize(&ws1).expect("规范化 ws1 失败");
+        let ws2 = fs::canonicalize(&ws2).expect("规范化 ws2 失败");
+
+        let f1 = ws1.join("a.txt");
+        let f2 = ws2.join("b.txt");
+        fs::write(&f1, "ws1-current").expect("写 f1 失败");
+        fs::write(&f2, "ws2-current").expect("写 f2 失败");
+
+        let batches = vec![
+            RestoreBatch {
+                config: RestoreConfig::new(&ws1),
+                plans: vec![RestoreFilePlan {
+                    canonical_path: strip_display_path(&f1).to_string_lossy().into_owned(),
+                    relative_path: Some("a.txt".into()),
+                    inside_workspace: true,
+                    path_key: snapshot_path_key(&f1),
+                    pre_state: FileSnapshotPreState::Bytes(b"ws1-orig".to_vec()),
+                }],
+                created_parents: Vec::new(),
+            },
+            RestoreBatch {
+                config: RestoreConfig::new(&ws2),
+                plans: vec![RestoreFilePlan {
+                    canonical_path: strip_display_path(&f2).to_string_lossy().into_owned(),
+                    relative_path: Some("b.txt".into()),
+                    inside_workspace: true,
+                    path_key: snapshot_path_key(&f2),
+                    pre_state: FileSnapshotPreState::Bytes(b"ws2-orig".to_vec()),
+                }],
+                created_parents: Vec::new(),
+            },
+        ];
+
+        let err = execute_restore_batches_with_hook(&batches, |step_idx| {
+            if step_idx == 1 {
+                fs::remove_file(&f2).expect("删 f2 失败");
+                fs::create_dir_all(&f2).expect("制造目录冲突失败");
+            }
+        })
+        .expect_err("第 2 批冲突必须失败");
+        assert!(err.contains("目录"), "错误应反映目录冲突: {err}");
+        assert_eq!(
+            fs::read_to_string(&f1).expect("读 f1 失败"),
+            "ws1-current",
+            "第 2 批失败必须跨批次逆序回滚第 1 批已写回文件"
+        );
     }
 }

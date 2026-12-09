@@ -468,7 +468,7 @@ fn build_turn_request(
     turn_request
 }
 
-fn spawn_background_turn(
+pub(super) fn spawn_background_turn(
     agent_runtime: AgentRuntime,
     turn_request: TurnRequest,
     cancel_source: CancelSource,

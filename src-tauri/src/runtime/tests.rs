@@ -1502,3 +1502,177 @@ async fn rewind_ops_handle_missing_workspace_dir_unbound_session_running_slot_an
         "restored-while-unbound"
     );
 }
+
+async fn spawn_static_complete_anthropic_provider() -> Arc<dyn agent_core::ModelProvider> {
+    use tokio::io::{AsyncReadExt, AsyncWriteExt};
+    use tokio::net::TcpListener;
+
+    let listener = TcpListener::bind("127.0.0.1:0")
+        .await
+        .expect("绑定本地 mock TcpListener 失败");
+    let base_url = format!(
+        "http://{}",
+        listener.local_addr().expect("读取本地监听地址失败")
+    );
+    let sse = concat!(
+        "event: message_start\n",
+        "data: {\"type\":\"message_start\",\"message\":{\"id\":\"msg_flush\",\"model\":\"claude-sonnet-4-5\",\"usage\":{\"input_tokens\":10,\"output_tokens\":0}}}\n\n",
+        "event: content_block_start\n",
+        "data: {\"type\":\"content_block_start\",\"index\":0,\"content_block\":{\"type\":\"text\",\"text\":\"\"}}\n\n",
+        "event: content_block_delta\n",
+        "data: {\"type\":\"content_block_delta\",\"index\":0,\"delta\":{\"type\":\"text_delta\",\"text\":\"完成正文\"}}\n\n",
+        "event: content_block_stop\n",
+        "data: {\"type\":\"content_block_stop\",\"index\":0}\n\n",
+        "event: message_delta\n",
+        "data: {\"type\":\"message_delta\",\"delta\":{\"stop_reason\":\"end_turn\"},\"usage\":{\"output_tokens\":5}}\n\n",
+        "event: message_stop\n",
+        "data: {\"type\":\"message_stop\"}\n\n",
+    );
+    tokio::spawn(async move {
+        if let Ok((mut socket, _)) = listener.accept().await {
+            let mut buf = [0u8; 4096];
+            let _ = socket.read(&mut buf).await;
+            let raw = format!(
+                "HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{sse}",
+                sse.len(),
+            );
+            let _ = socket.write_all(raw.as_bytes()).await;
+        }
+    });
+
+    let creds = MapCredentials::with_key("anthropic", "sk-test-flush");
+    let client = reqwest::Client::builder()
+        .no_proxy()
+        .build()
+        .expect("构造测试 reqwest Client 失败");
+    let config = provider_anthropic::AnthropicConfig {
+        base_url,
+        ..provider_anthropic::AnthropicConfig::default()
+    };
+    Arc::new(provider_anthropic::AnthropicProvider::with_client(
+        config, creds, client,
+    ))
+}
+
+#[tokio::test]
+async fn spawn_background_turn_surfaces_end_of_turn_flush_failure_when_core_returns_ok() {
+    use agent_core::{
+        AgentEvent, AgentRuntime, CapturedFileChange, ContentBlock, FileSnapshotPreState,
+        FileSnapshotRecorder, Hook, Message, Role, TurnRequest,
+    };
+
+    let storage = Arc::new(ToggleFailStorage::new());
+    storage
+        .create_session(SessionRecord {
+            id: "s-ok-flush-fail".into(),
+            title: "轮末刷盘失败测试".into(),
+            model: Some("claude-sonnet-4-5".into()),
+            workspace_root: Some("/ws".into()),
+            created_at_ms: 1000,
+            updated_at_ms: 1000,
+        })
+        .await
+        .expect("创建测试会话失败");
+    storage.fail_snapshots.store(true, Ordering::SeqCst);
+
+    let snapshot_hook = Arc::new(super::TurnFileSnapshotHook::new(
+        "s-ok-flush-fail".into(),
+        "run-ok-flush".into(),
+        Arc::clone(&storage) as Arc<dyn Storage>,
+    ));
+    // 模拟已有未刷盘缓冲（例如工具落盘后、after_tool 执行前遇取消导致轮内未刷盘），
+    // 而本次 agent_runtime 返回 Ok(RunResult { outcome: Completed })。
+    snapshot_hook
+        .on_event(&AgentEvent::UserMessagePersisted {
+            session_id: "s-ok-flush-fail".into(),
+            message_id: "s-ok-flush-fail:msg:0".into(),
+            turn_seq: 0,
+            created_at_ms: 1100,
+        })
+        .await;
+    snapshot_hook
+        .record_file_change(CapturedFileChange {
+            workspace_root: "/ws".into(),
+            canonical_path: "/ws/pending.txt".into(),
+            relative_path: Some("pending.txt".into()),
+            inside_workspace: true,
+            path_key: "/ws/pending.txt".into(),
+            pre_state: FileSnapshotPreState::Bytes(b"orig".to_vec()),
+            created_parents: Vec::new(),
+        })
+        .expect("缓冲快照应成功");
+    assert_eq!(snapshot_hook.pending_count(), 1);
+
+    let runs = Arc::new(super::RunRegistry::new());
+    let (cancel_source, _broker) = runs
+        .try_acquire("s-ok-flush-fail", "run-ok-flush")
+        .expect("抢占运行槽位失败");
+    let (ch, events) = collect_channel();
+    let emitter = Arc::new(StreamEmitter::new(
+        "s-ok-flush-fail".into(),
+        "run-ok-flush".into(),
+        ch,
+    ));
+    let guard = RunTerminalGuard::new(
+        Arc::clone(&runs),
+        "s-ok-flush-fail".into(),
+        "run-ok-flush".into(),
+        Arc::clone(&emitter),
+    );
+    let provider = spawn_static_complete_anthropic_provider().await;
+    let agent_runtime =
+        AgentRuntime::new(provider).with_storage(Arc::clone(&storage) as Arc<dyn Storage>);
+    let mut req = TurnRequest::new(
+        "s-ok-flush-fail",
+        "claude-sonnet-4-5",
+        vec![Message {
+            role: Role::User,
+            content: vec![ContentBlock::Text {
+                text: "仅纯文本回复".into(),
+            }],
+        }],
+    );
+    req.run_id = Some("run-ok-flush".into());
+
+    let handle = super::turn_runner::spawn_background_turn(
+        agent_runtime,
+        req,
+        cancel_source,
+        super::LiveModelProgressTracker::new(),
+        Some(Arc::clone(&snapshot_hook)),
+        emitter,
+        guard,
+    );
+    handle.await.expect("后台任务不应 panic");
+
+    assert_eq!(runs.active_slot_count(), 0, "结束时必须释放 Running 槽位");
+    assert_eq!(
+        snapshot_hook.pending_count(),
+        1,
+        "轮末刷盘失败时必须保留未落盘快照缓冲"
+    );
+    let finished = events
+        .lock()
+        .expect("锁中毒")
+        .iter()
+        .find_map(|env| match &env.event {
+            ChatStreamEvent::RunFinished {
+                outcome,
+                usage,
+                error,
+                ..
+            } => Some((*outcome, *usage, error.clone())),
+            _ => None,
+        })
+        .expect("应发出 RunFinished");
+    assert_eq!(
+        finished.0,
+        RunFinishedOutcomeDto::Failed,
+        "内核返回 Ok 但轮末快照强刷失败必须转为 Failed 而非吞错返回 Completed"
+    );
+    assert_eq!(finished.1.input_tokens, 10);
+    assert_eq!(finished.1.output_tokens, 5);
+    let err = finished.2.expect("应携带结构化存储错误");
+    assert_eq!(err.code, IpcErrorCode::StorageError);
+    assert!(err.message.contains("模拟快照表写入失败"));
+}

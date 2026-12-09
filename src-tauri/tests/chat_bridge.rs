@@ -4308,3 +4308,152 @@ async fn snapshot_flush_failure_surfaces_as_run_failed_instead_of_silent_complet
     assert_eq!(err.code, IpcErrorCode::StorageError);
     assert!(err.message.contains("注入快照持久化失败"));
 }
+
+#[tokio::test]
+async fn rewind_nested_parent_to_child_workspace_preserves_original_relative_denied_pattern_scope()
+{
+    let tmp = temp_dir("rewind-nested-ws");
+    let db_path = tmp.path.join("rewind-nested.sqlite");
+    let parent_ws = tmp.path.join("repo");
+    let child_ws = parent_ws.join("sub");
+    let nested_private_file = child_ws.join("private/a.txt");
+    let child_file = child_ws.join("b.txt");
+    std::fs::create_dir_all(nested_private_file.parent().expect("应有父目录"))
+        .expect("创建嵌套目录失败");
+    std::fs::write(&nested_private_file, "parent-orig").expect("写 a.txt 失败");
+    std::fs::write(&child_file, "child-orig").expect("写 b.txt 失败");
+
+    let storage = Arc::new(SqliteStorage::open(&db_path).expect("打开 SQLite v5 失败"));
+    let driver = Arc::new(MemoryDriver::default());
+    let creds = Arc::new(KeychainCredentialStore::with_driver(
+        "zach-agent-nested-ws",
+        driver,
+    ));
+    let runtime = Arc::new(
+        ChatRuntime::with_components(tmp.config_dir(), creds, no_proxy_client())
+            .expect("构造测试 ChatRuntime 失败")
+            .with_storage(storage),
+    );
+    // 根锚定相对禁用模式 `private/**`：对父工作区 repo 下 `sub/private/a.txt` 不命中，
+    // 但若执行期错误地按子工作区 repo/sub 重算相对路径为 `private/a.txt` 则会误命中。
+    let mut policy_in = SaveSecurityPolicyInput {
+        builtin_defaults: runtime.get_security_policy().builtin_defaults,
+        custom_rules: Vec::new(),
+        denied_path_patterns: runtime.get_security_policy().denied_path_patterns,
+    };
+    policy_in.builtin_defaults.file_edit = zach_agent_lib::BuiltinToolPolicyActionDto::Allow;
+    policy_in.denied_path_patterns.push("private/**".into());
+    runtime
+        .save_security_policy(policy_in)
+        .await
+        .expect("保存测试策略失败");
+
+    configure_mock(
+        &runtime,
+        vec![
+            MockResponse::Sse(anthropic_tool_use_sse(
+                "nested_t1",
+                "file_edit",
+                &json!({
+                    "path": "sub/private/a.txt",
+                    "old_string": "parent-orig",
+                    "new_string": "parent-edited"
+                }),
+            )),
+            MockResponse::Sse(anthropic_text_sse("父工作区写入完成")),
+            MockResponse::Sse(anthropic_tool_use_sse(
+                "nested_t2",
+                "file_edit",
+                &json!({
+                    "path": "b.txt",
+                    "old_string": "child-orig",
+                    "new_string": "child-edited"
+                }),
+            )),
+            MockResponse::Sse(anthropic_text_sse("子工作区写入完成")),
+        ],
+    )
+    .await;
+
+    // Turn 1：在父工作区 repo 中编辑 sub/private/a.txt
+    let (ch1, cap1) = capture_channel(Arc::clone(&runtime));
+    let ack1 = runtime
+        .send_message(
+            SendMessageInput {
+                session_id: None,
+                content: "修改父工作区深层文件".into(),
+                workspace_root: Some(parent_ws.to_string_lossy().into_owned()),
+            },
+            ch1,
+        )
+        .await
+        .expect("Turn 1 启动失败");
+    wait_finish(&cap1).await;
+    let sid = ack1.session_id;
+
+    // 切换至子工作区 repo/sub，Turn 2 编辑 b.txt
+    let _ = runtime
+        .set_session_workspace(SetSessionWorkspaceInput {
+            session_id: sid.clone(),
+            workspace_root: Some(child_ws.to_string_lossy().into_owned()),
+        })
+        .await
+        .expect("切换至子工作区失败");
+    let (ch2, cap2) = capture_channel(Arc::clone(&runtime));
+    let _ = runtime
+        .send_message(
+            SendMessageInput {
+                session_id: Some(sid.clone()),
+                content: "修改子工作区文件".into(),
+                workspace_root: None,
+            },
+            ch2,
+        )
+        .await
+        .expect("Turn 2 启动失败");
+    wait_finish(&cap2).await;
+
+    assert_eq!(
+        std::fs::read_to_string(&nested_private_file).expect("读 a.txt 失败"),
+        "parent-edited"
+    );
+    assert_eq!(
+        std::fs::read_to_string(&child_file).expect("读 b.txt 失败"),
+        "child-edited"
+    );
+
+    let detail = runtime
+        .get_session_detail(SessionIdInput {
+            session_id: sid.clone(),
+        })
+        .await
+        .expect("读取详情失败");
+    let msg1_id = detail.messages[0].id.clone();
+
+    let preview = runtime
+        .preview_rewind(RewindSessionInput {
+            session_id: sid.clone(),
+            message_id: msg1_id.clone(),
+        })
+        .await
+        .expect("嵌套工作区预览回退应成功");
+    assert_eq!(preview.blocked_reason, None);
+    assert_eq!(preview.affected_files.len(), 2);
+
+    let rewound = runtime
+        .rewind_session(RewindSessionInput {
+            session_id: sid,
+            message_id: msg1_id,
+        })
+        .await
+        .expect("嵌套工作区执行回退必须与预览同源，不得因合并子工作区误拦父工作区快照");
+    assert_eq!(rewound.restored_file_count, 2);
+    assert_eq!(
+        std::fs::read_to_string(&nested_private_file).expect("读回退后 a.txt 失败"),
+        "parent-orig"
+    );
+    assert_eq!(
+        std::fs::read_to_string(&child_file).expect("读回退后 b.txt 失败"),
+        "child-orig"
+    );
+}

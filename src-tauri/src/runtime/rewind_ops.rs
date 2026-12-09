@@ -3,16 +3,17 @@
 //! 严格通过 `Arc<dyn Storage>` 读写，不直接引用 `storage_sqlite`。
 //! 执行顺序严格先盘后库：
 //! 1. Phase 1：按每条可还原快照各自的规范化 `workspace_root` 分组核验目录存在并全量只读预检；
-//! 2. Phase 2：预检全通过后，合并多工作区根目录（按深度降序）执行单批内存备份、写回/删除与空父目录安全清理；
+//! 2. Phase 2：预检全通过后，按各组独立 `RestoreBatch` 交由 `tool_fs::execute_restore_batches`
+//!    执行单批跨工作区统一内存备份、各自工作区视角写回/删除、失败跨批回滚与空父目录安全清理；
 //! 3. Phase 3：磁盘全部还原成功后调用 `storage.rewind_session_to` 单事务截断并清空本会话审批授权。
 
-use std::collections::{HashMap, HashSet};
+use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 
 use agent_core::{ContentBlock, FileSnapshotPreState, FileSnapshotRecord, Role, StoredMessage};
 use tool_fs::{
-    RestoreConfig, RestoreExecutionSummary, RestoreFilePlan, execute_restore, preflight_restore,
-    snapshot_path_key,
+    RestoreBatch, RestoreConfig, RestoreExecutionSummary, RestoreFilePlan, execute_restore_batches,
+    preflight_restore, snapshot_path_key,
 };
 use tool_terminal::TERMINAL_TOOL_NAME;
 
@@ -421,46 +422,26 @@ async fn execute_groups_restore_blocking(
         return Ok(RestoreExecutionSummary::default());
     }
     tokio::task::spawn_blocking(move || {
-        // 先逐工作区独立做 Phase 1 预检，确保每条区内快照严格受其自身工作区边界约束。
+        // 先逐工作区独立校验目录存在并执行 Phase 1 预检，保持与 preview_rewind 完全同源的相对路径归属。
         let validated = preflight_groups_sync(groups, &denied_patterns)
             .map_err(PreflightBlocker::into_ipc_error)?;
         if validated.is_empty() {
             return Ok(RestoreExecutionSummary::default());
         }
 
-        // 再将全部已验证工作区按路径深度由深到浅去重排序，合并为单批 execute_restore 执行，
-        // 既避免嵌套工作区误匹配浅层根，又保证跨工作区中途失败时的整批内存回滚原子性。
-        let mut unique_roots: Vec<PathBuf> = Vec::new();
-        let mut seen_root_keys: HashSet<String> = HashSet::new();
-        let mut all_plans: Vec<RestoreFilePlan> = Vec::new();
-        let mut all_created_parents: Vec<String> = Vec::new();
+        // 每组保持各自的 RestoreConfig（绝不合并根目录重算 relative_path），
+        // 交由 execute_restore_batches 统一跨批次预备份、应用与失败逆序回滚。
+        let batches: Vec<RestoreBatch> = validated
+            .into_iter()
+            .map(|group| RestoreBatch {
+                config: RestoreConfig::new(group.canonical_workspace_root)
+                    .with_denied_path_patterns(denied_patterns.iter().cloned()),
+                plans: group.plans,
+                created_parents: group.created_parents,
+            })
+            .collect();
 
-        for group in validated {
-            let key = snapshot_path_key(&group.canonical_workspace_root);
-            if seen_root_keys.insert(key) {
-                unique_roots.push(group.canonical_workspace_root);
-            }
-            all_plans.extend(group.plans);
-            all_created_parents.extend(group.created_parents);
-        }
-
-        unique_roots.sort_by(|a, b| {
-            b.components()
-                .count()
-                .cmp(&a.components().count())
-                .then_with(|| snapshot_path_key(a).cmp(&snapshot_path_key(b)))
-        });
-
-        let mut roots_iter = unique_roots.into_iter();
-        let primary_root = roots_iter
-            .next()
-            .ok_or_else(|| IpcError::internal_error("缺少有效的还原工作区根目录"))?;
-        let combined_config = RestoreConfig::new(primary_root)
-            .with_extra_allowed_roots(roots_iter)
-            .with_denied_path_patterns(denied_patterns);
-
-        execute_restore(&combined_config, &all_plans, &all_created_parents)
-            .map_err(IpcError::internal_error)
+        execute_restore_batches(&batches).map_err(IpcError::internal_error)
     })
     .await
     .map_err(|err| IpcError::internal_error(format!("文件回退后台任务异常中止: {err}")))?
