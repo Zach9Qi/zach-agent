@@ -181,7 +181,7 @@ impl ProcessTreeGuard<SystemTreeKiller> {
             job: std::sync::Mutex::new(attach_windows_job(&child)),
         };
         #[cfg(not(windows))]
-        let killer = SystemTreeKiller;
+        let killer = SystemTreeKiller {};
         Self::with_killer(child, killer)
     }
 }
