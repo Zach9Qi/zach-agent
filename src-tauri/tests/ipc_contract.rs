@@ -28,10 +28,11 @@ use zach_agent_lib::{
     IpcErrorCode, KeychainCredentialStore, LiveModelProgressTracker, ModelRefDto, PartialUsageDto,
     PlatformDto, PolicyEffectKindDto, ProtocolKindDto, ProviderPresetDto, ProviderPresetIdDto,
     ProviderProfileDto, ReasoningEffortDto, RefreshProviderModelsInput, RenameSessionInput,
-    ResolveApprovalAck, ResolveApprovalInput, RunFinishedOutcomeDto, RuntimeStatusDto,
-    SaveProviderProfileInput, SaveSecurityPolicyInput, SecurityPolicyDto, SendMessageInput,
-    SessionDetailDto, SessionIdInput, SessionSummaryDto, SetActiveModelInput, SetMaxStepsInput,
-    SetModelFavoriteInput, SetReasoningEffortInput, SetSessionWorkspaceInput,
+    ResolveApprovalAck, ResolveApprovalInput, RewindAffectedFileDto, RewindFileActionDto,
+    RewindPreviewDto, RewindSessionInput, RewindSessionResultDto, RunFinishedOutcomeDto,
+    RuntimeStatusDto, SaveProviderProfileInput, SaveSecurityPolicyInput, SecurityPolicyDto,
+    SendMessageInput, SessionDetailDto, SessionIdInput, SessionSummaryDto, SetActiveModelInput,
+    SetMaxStepsInput, SetModelFavoriteInput, SetReasoningEffortInput, SetSessionWorkspaceInput,
     SetTerminalShellInput, StartRunAck, StopReasonDto, SyncProviderModelsInput,
     SyncProviderModelsResult, TerminalShellKindDto, TerminalShellOptionDto,
     TerminalShellPreferenceDto, TerminalShellSyntaxDto, TerminalShellsDto, TestProviderModelInput,
@@ -542,6 +543,27 @@ fn chat_stream_envelope_serializes_all_variants_with_snake_tags_and_camel_fields
                 session_id: "s1".into(),
                 run_id: "r1".into(),
                 seq: 1,
+                event: ChatStreamEvent::UserMessageCommitted {
+                    message_id: "s1:msg:0".into(),
+                    turn_seq: 0,
+                    created_at_ms: 1_733_100_010_000,
+                },
+            },
+            json!({
+                "sessionId": "s1",
+                "runId": "r1",
+                "seq": 1,
+                "type": "user_message_committed",
+                "messageId": "s1:msg:0",
+                "turnSeq": 0,
+                "createdAtMs": 1_733_100_010_000_i64
+            }),
+        ),
+        (
+            ChatStreamEnvelope {
+                session_id: "s1".into(),
+                run_id: "r1".into(),
+                seq: 1,
                 event: ChatStreamEvent::StepStarted {
                     step_index: 0,
                     model: Some("claude-sonnet-4-5".into()),
@@ -674,6 +696,7 @@ fn chat_stream_envelope_serializes_all_variants_with_snake_tags_and_camel_fields
                         output_tokens: 34,
                         ..TokenUsageDto::default()
                     },
+                    finished_at_ms: 1_733_100_030_000,
                     error: None,
                 },
             },
@@ -686,7 +709,8 @@ fn chat_stream_envelope_serializes_all_variants_with_snake_tags_and_camel_fields
                 "usage": {
                     "inputTokens": 12,
                     "outputTokens": 34
-                }
+                },
+                "finishedAtMs": 1_733_100_030_000_i64
             }),
         ),
         (
@@ -697,6 +721,7 @@ fn chat_stream_envelope_serializes_all_variants_with_snake_tags_and_camel_fields
                 event: ChatStreamEvent::RunFinished {
                     outcome: RunFinishedOutcomeDto::Failed,
                     usage: TokenUsageDto::default(),
+                    finished_at_ms: 1_733_100_040_000,
                     error: Some(IpcError {
                         code: IpcErrorCode::ProviderError,
                         message: "网关拒绝".into(),
@@ -714,6 +739,7 @@ fn chat_stream_envelope_serializes_all_variants_with_snake_tags_and_camel_fields
                     "inputTokens": 0,
                     "outputTokens": 0
                 },
+                "finishedAtMs": 1_733_100_040_000_i64,
                 "error": {
                     "code": "PROVIDER_ERROR",
                     "message": "网关拒绝",
@@ -1297,6 +1323,27 @@ fn acl_allows_all_nine_commands_from_main_local_origin() {
             .expect("反序列化 ResolveApprovalAck 失败");
         assert!(!resolve_ack.resolved);
 
+        // 12. preview_rewind & rewind_session (不存在会话返回业务 INVALID_INPUT 而非 ACL 拒绝)
+        for cmd in ["preview_rewind", "rewind_session"] {
+            let rewind_err = tauri::test::get_ipc_response(
+                &main_window,
+                make_invoke(
+                    cmd,
+                    local_origin(),
+                    json!({
+                        "input": {
+                            "sessionId": "non-existent-acl-session",
+                            "messageId": "non-existent-acl-session:msg:0"
+                        }
+                    }),
+                ),
+            )
+            .expect_err("不存在会话应返回业务错误而非成功");
+            let err_val: Value = serde_json::from_str(&rewind_err.to_string())
+                .expect("业务错误应为结构化 IpcError JSON");
+            assert_eq!(err_val["code"], "INVALID_INPUT");
+        }
+
         // main 本地源调用 plugin:window|is_maximized 应通过 ACL，供自绘标题栏同步最大化/还原图标。
         let is_max_res = tauri::test::get_ipc_response(
             &main_window,
@@ -1460,6 +1507,24 @@ fn acl_rejects_non_main_window_remote_origin_and_undeclared_event_listen() {
                         "runId": "r1",
                         "toolUseId": "tu-1",
                         "decision": "once"
+                    }
+                }),
+            ),
+            (
+                "preview_rewind",
+                json!({
+                    "input": {
+                        "sessionId": "s1",
+                        "messageId": "s1:msg:0"
+                    }
+                }),
+            ),
+            (
+                "rewind_session",
+                json!({
+                    "input": {
+                        "sessionId": "s1",
+                        "messageId": "s1:msg:0"
                     }
                 }),
             ),
@@ -1721,6 +1786,7 @@ fn session_dtos_align_with_shared_golden_fixture_and_deny_unknown_fields() {
             id: "m-user-1".into(),
             role: ChatMessageRoleDto::User,
             content: "请总结本次持久化改造".into(),
+            created_at_ms: 1_733_100_010_000,
             status: None,
             usage: None,
             steps: Vec::new(),
@@ -4033,6 +4099,7 @@ fn chat_stream_events_and_trace_step_dto_omit_none_without_json_null_and_preserv
         ChatStreamEvent::RunFinished {
             outcome: RunFinishedOutcomeDto::Completed,
             usage: TokenUsageDto::default(),
+            finished_at_ms: 1_733_100_030_000,
             error: None,
         },
     ];
@@ -4776,4 +4843,212 @@ fn live_model_progress_first_token_variant_matrix_covers_all_stream_events() {
         });
         assert_eq!(got_ft, expected_ft, "变体 `{name}` 首字判定不符");
     }
+}
+
+#[test]
+fn rewind_dtos_and_timestamp_projection_align_with_shared_golden_fixture() {
+    let golden = golden_fixture();
+
+    // 1. RewindSessionInput 严格 camelCase + deny_unknown_fields
+    let rewind_in: RewindSessionInput =
+        serde_json::from_value(golden["rewindSessionInput"].clone())
+            .expect("黄金 RewindSessionInput 应反序列化成功");
+    assert_eq!(rewind_in.session_id, "sess-golden-1");
+    assert_eq!(rewind_in.message_id, "sess-golden-1:msg:0");
+    for rejected in [
+        json!({ "session_id": "s1", "messageId": "m1" }),
+        json!({ "sessionId": "s1", "message_id": "m1" }),
+        json!({ "sessionId": "s1", "messageId": "m1", "extra": true }),
+    ] {
+        assert!(
+            serde_json::from_value::<RewindSessionInput>(rejected.clone()).is_err(),
+            "RewindSessionInput 必须拒绝非法或未知字段：{rejected}"
+        );
+    }
+
+    // 2. RewindPreviewDto（正常态省略 blockedReason 与非超限条目的 unrestorableByteLen；阻断态保留 blockedReason）
+    let preview = RewindPreviewDto {
+        session_id: "sess-golden-1".into(),
+        message_id: "sess-golden-1:msg:0".into(),
+        target_content: "重做这一步".into(),
+        removed_user_turns: 2,
+        subsequent_user_turns: 1,
+        affected_files: vec![
+            RewindAffectedFileDto {
+                display_path: "src/main.rs".into(),
+                canonical_path: "/repo/app/src/main.rs".into(),
+                workspace_root: "/repo/app".into(),
+                inside_workspace: true,
+                action: RewindFileActionDto::Restore,
+                unrestorable_byte_len: None,
+            },
+            RewindAffectedFileDto {
+                display_path: "notes/new.md".into(),
+                canonical_path: "/repo/app/notes/new.md".into(),
+                workspace_root: "/repo/app".into(),
+                inside_workspace: true,
+                action: RewindFileActionDto::Delete,
+                unrestorable_byte_len: None,
+            },
+            RewindAffectedFileDto {
+                display_path: "/outside/big.bin".into(),
+                canonical_path: "/outside/big.bin".into(),
+                workspace_root: "/repo/app".into(),
+                inside_workspace: false,
+                action: RewindFileActionDto::Unrestorable,
+                unrestorable_byte_len: Some(3_145_728),
+            },
+        ],
+        has_terminal_exec: true,
+        blocked_reason: None,
+    };
+    let preview_val = serde_json::to_value(&preview).unwrap();
+    assert_eq!(preview_val, golden["rewindPreview"]);
+    assert_no_json_null(&preview_val, "rewindPreview");
+
+    let blocked_preview = RewindPreviewDto {
+        session_id: "sess-golden-1".into(),
+        message_id: "sess-golden-1:msg:0".into(),
+        target_content: "重做这一步".into(),
+        removed_user_turns: 1,
+        subsequent_user_turns: 0,
+        affected_files: Vec::new(),
+        has_terminal_exec: false,
+        blocked_reason: Some("历史工作区目录不可用".into()),
+    };
+    assert_eq!(
+        serde_json::to_value(&blocked_preview).unwrap(),
+        golden["rewindPreviewBlocked"]
+    );
+
+    // 3. RewindSessionResultDto
+    let result = RewindSessionResultDto {
+        detail: SessionDetailDto {
+            session: SessionSummaryDto {
+                id: "sess-golden-1".into(),
+                title: "重构存储层契约".into(),
+                model: Some("claude-sonnet-4-5".into()),
+                workspace_root: Some("/repo/app".into()),
+                created_at_ms: 1_733_100_000_000,
+                updated_at_ms: 1_733_100_000_000,
+                is_active: false,
+            },
+            messages: Vec::new(),
+            is_active: false,
+        },
+        restored_prompt: "重做这一步".into(),
+        restored_file_count: 1,
+        deleted_file_count: 1,
+        skipped_unrestorable_count: 1,
+    };
+    assert_eq!(
+        serde_json::to_value(&result).unwrap(),
+        golden["rewindSessionResult"]
+    );
+
+    // 4. UserMessagePersisted -> UserMessageCommitted 与 RunFinished.finishedAtMs 对齐黄金夹具
+    let committed = project_agent_event(&AgentEvent::UserMessagePersisted {
+        session_id: "s1".into(),
+        message_id: "s1:msg:0".into(),
+        turn_seq: 0,
+        created_at_ms: 1_733_100_010_000,
+    })
+    .expect("UserMessagePersisted 必须投影为 UserMessageCommitted");
+    let committed_env = ChatStreamEnvelope {
+        session_id: "s1".into(),
+        run_id: "r1".into(),
+        seq: 1,
+        event: committed,
+    };
+    assert_eq!(
+        serde_json::to_value(&committed_env).unwrap(),
+        golden["userMessageCommittedEvent"]
+    );
+
+    let finished_env = ChatStreamEnvelope {
+        session_id: "s1".into(),
+        run_id: "r1".into(),
+        seq: 11,
+        event: ChatStreamEvent::RunFinished {
+            outcome: RunFinishedOutcomeDto::Completed,
+            usage: TokenUsageDto {
+                input_tokens: 12,
+                output_tokens: 34,
+                ..TokenUsageDto::default()
+            },
+            finished_at_ms: 1_733_100_030_000,
+            error: None,
+        },
+    };
+    assert_eq!(
+        serde_json::to_value(&finished_env).unwrap(),
+        golden["runFinishedEvent"]
+    );
+
+    // 5. 步间取消边界轨迹时间戳必须成为助手回合最终时间（即使该边界标记不投影为可见步骤）
+    let boundary_detail = project_session_detail(
+        plain_session(),
+        &[
+            user_q("s-b:msg:0", 0),
+            StoredMessage {
+                id: "s-b:msg:1".into(),
+                session_id: "s-plain".into(),
+                seq: 1,
+                message: Message {
+                    role: Role::Assistant,
+                    content: vec![ContentBlock::Text {
+                        text: "第 0 步回复".into(),
+                    }],
+                },
+                created_at_ms: 1_733_500_001_000,
+            },
+        ],
+        &[
+            TraceEntry {
+                id: "run-b:step:0".into(),
+                session_id: "s-plain".into(),
+                run_id: "run-b".into(),
+                turn_seq: 0,
+                step_index: 0,
+                status: TraceStepStatus::Completed,
+                error: None,
+                model: Some("claude-sonnet-4-5".into()),
+                duration_ms: 200,
+                first_token_ms: Some(50),
+                model_duration_ms: Some(150),
+                stop_reason: Some(StopReason::ToolUse),
+                usage: TokenUsage::default(),
+                tool_calls: Vec::new(),
+                created_at_ms: 1_733_500_002_000,
+            },
+            TraceEntry {
+                id: "run-b:step:1".into(),
+                session_id: "s-plain".into(),
+                run_id: "run-b".into(),
+                turn_seq: 0,
+                step_index: 1,
+                status: TraceStepStatus::Cancelled,
+                error: None,
+                model: None,
+                duration_ms: 0,
+                first_token_ms: None,
+                model_duration_ms: None,
+                stop_reason: None,
+                usage: TokenUsage::default(),
+                tool_calls: Vec::new(),
+                created_at_ms: 1_733_500_009_000,
+            },
+        ],
+        false,
+    );
+    assert_eq!(boundary_detail.messages.len(), 2);
+    assert_eq!(boundary_detail.messages[1].steps.len(), 1);
+    assert_eq!(
+        boundary_detail.messages[1].status,
+        Some(RunFinishedOutcomeDto::Cancelled)
+    );
+    assert_eq!(
+        boundary_detail.messages[1].created_at_ms, 1_733_500_009_000,
+        "助手回合最终时间必须取含步间取消标记在内的末条 Trace.created_at_ms"
+    );
 }

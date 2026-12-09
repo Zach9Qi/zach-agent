@@ -4,8 +4,9 @@ use std::num::NonZeroU32;
 use std::sync::Arc;
 
 use agent_core::{
-    AgentEvent, AgentRuntime, CancelSource, ContentBlock, Hook, Message, ReasoningConfig,
-    ReasoningEffort, Role, RunOutcome, SessionRecord, TokenUsage, Tool, TurnRequest,
+    AgentEvent, AgentRuntime, CancelSource, ContentBlock, FileSnapshotRecorder, Hook, Message,
+    ReasoningConfig, ReasoningEffort, Role, RunOutcome, SessionRecord, TokenUsage, Tool,
+    TurnRequest,
 };
 use approval_policy::ApprovalPolicyEngine;
 use context_budget::{ContextBudgetConfig, effective_output_tokens, resolve_model_context_window};
@@ -13,7 +14,7 @@ use tauri::ipc::Channel;
 use tool_terminal::{ResolvedShell, ShellKind};
 
 use crate::approval::{
-    SessionApprovalHook, build_workspace_tools_and_engine_with_policy_and_tools,
+    SessionApprovalHook, build_workspace_tools_and_engine_with_snapshot_recorder,
 };
 use crate::dto::{
     CancelRunAck, CancelRunInput, ChatStreamEnvelope, ChatStreamEvent, IpcError, IpcErrorCode,
@@ -30,6 +31,7 @@ use crate::workspace::validate_and_canonicalize_workspace_root;
 use super::progress::LiveModelProgressTracker;
 use super::registry::{RunApprovalContext, RunTerminalGuard, SlotAcquireGuard, StreamEmitter};
 use super::session_ops::derive_session_title;
+use super::snapshot_hook::TurnFileSnapshotHook;
 use super::{ChatRuntime, now_unix_ms};
 
 struct TurnModelSnapshot {
@@ -62,6 +64,7 @@ struct AssembledRunHooks {
     tools: Vec<Arc<dyn Tool>>,
     hooks: Vec<Arc<dyn Hook>>,
     progress_tracker: LiveModelProgressTracker,
+    snapshot_hook: Option<Arc<TurnFileSnapshotHook>>,
 }
 
 impl ChatRuntime {
@@ -107,12 +110,18 @@ impl ChatRuntime {
         } else {
             RunSessionTarget::Existing
         };
+        let snapshot_hook = Arc::new(TurnFileSnapshotHook::new(
+            session_id.clone(),
+            run_id.clone(),
+            Arc::clone(&self.storage),
+        ));
         let (resolved_workspace, bound_bundle) = self
             .resolve_run_workspace_and_session(
                 &session_id,
                 session_target,
                 &policy_snapshot,
                 shell_snapshot.as_ref(),
+                Arc::clone(&snapshot_hook),
             )
             .await?;
 
@@ -122,6 +131,7 @@ impl ChatRuntime {
             resolved_workspace.as_deref(),
             bound_bundle,
             shell_snapshot.as_ref().map(|shell| shell.kind),
+            snapshot_hook,
         );
 
         let provider = self.build_provider_for_connection(
@@ -161,6 +171,7 @@ impl ChatRuntime {
             turn_request,
             cancel_source,
             assembled.progress_tracker,
+            assembled.snapshot_hook,
             emitter,
             guard,
         );
@@ -299,7 +310,9 @@ impl ChatRuntime {
         target: RunSessionTarget<'_>,
         policy_snapshot: &PersistentPolicyConfig,
         shell_snapshot: Option<&ResolvedShell>,
+        snapshot_hook: Arc<TurnFileSnapshotHook>,
     ) -> Result<(Option<String>, Option<WorkspaceBundle>), IpcError> {
+        let recorder: Arc<dyn FileSnapshotRecorder> = snapshot_hook;
         match target {
             RunSessionTarget::New {
                 content,
@@ -307,12 +320,13 @@ impl ChatRuntime {
                 workspace: new_session_workspace,
             } => {
                 let bundle = match &new_session_workspace {
-                    Some(ws) => Some(build_workspace_tools_and_engine_with_policy_and_tools(
+                    Some(ws) => Some(build_workspace_tools_and_engine_with_snapshot_recorder(
                         ws,
                         policy_snapshot,
                         &self.extra_policy_rules,
                         &self.tools,
                         shell_snapshot,
+                        Some(recorder),
                     )?),
                     None => None,
                 };
@@ -346,12 +360,13 @@ impl ChatRuntime {
                 match session.workspace_root {
                     Some(stored_ws) => {
                         let canonical = validate_and_canonicalize_workspace_root(&stored_ws)?;
-                        let bundle = build_workspace_tools_and_engine_with_policy_and_tools(
+                        let bundle = build_workspace_tools_and_engine_with_snapshot_recorder(
                             &canonical,
                             policy_snapshot,
                             &self.extra_policy_rules,
                             &self.tools,
                             shell_snapshot,
+                            Some(recorder),
                         )?;
                         Ok((Some(canonical), Some(bundle)))
                     }
@@ -368,10 +383,11 @@ impl ChatRuntime {
         resolved_workspace: Option<&str>,
         bound_bundle: Option<WorkspaceBundle>,
         shell_kind: Option<ShellKind>,
+        snapshot_hook: Arc<TurnFileSnapshotHook>,
     ) -> AssembledRunHooks {
         let mut run_tools: Vec<Arc<dyn Tool>> = Vec::new();
         let mut run_hooks: Vec<Arc<dyn Hook>> = Vec::new();
-        if let (Some(canonical_ws), Some((all_tools, base_engine))) =
+        let active_snapshot_hook = if let (Some(canonical_ws), Some((all_tools, base_engine))) =
             (resolved_workspace, bound_bundle)
         {
             run_tools.extend(all_tools);
@@ -383,6 +399,7 @@ impl ChatRuntime {
                 shell_kind,
             ));
             run_hooks.push(approval_hook);
+            run_hooks.push(Arc::clone(&snapshot_hook) as Arc<dyn Hook>);
             self.runs.set_running_approval_context(
                 session_id,
                 run_id,
@@ -392,10 +409,12 @@ impl ChatRuntime {
                     shell_kind,
                 },
             );
+            Some(snapshot_hook)
         } else {
             // 未绑定工作区的纯对话会话不装配内置 file_* / terminal_exec 工具，仅保留测试注入的 self.tools。
             run_tools.extend(self.tools.iter().cloned());
-        }
+            None
+        };
 
         let progress_tracker = LiveModelProgressTracker::new();
         // 固定追加在 run_hooks 末位，确保仅在 context.prepare 与前序 before_model 完成后才启表并捕获改模结果。
@@ -404,6 +423,7 @@ impl ChatRuntime {
             tools: run_tools,
             hooks: run_hooks,
             progress_tracker,
+            snapshot_hook: active_snapshot_hook,
         }
     }
 }
@@ -448,11 +468,12 @@ fn build_turn_request(
     turn_request
 }
 
-fn spawn_background_turn(
+pub(super) fn spawn_background_turn(
     agent_runtime: AgentRuntime,
     turn_request: TurnRequest,
     cancel_source: CancelSource,
     progress_tracker: LiveModelProgressTracker,
+    snapshot_hook: Option<Arc<TurnFileSnapshotHook>>,
     emitter: Arc<StreamEmitter>,
     guard: RunTerminalGuard,
 ) -> tauri::async_runtime::JoinHandle<()> {
@@ -461,16 +482,22 @@ fn spawn_background_turn(
         let _keep_cancel_alive = cancel_source;
         let emitter_for_sink = Arc::clone(&emitter);
         let mut captured_usage: Option<TokenUsage> = None;
+        let mut captured_finished_at_ms: Option<i64> = None;
         let mut line_redactor = ToolOutputLineRedactor::new();
 
         let turn_result = agent_runtime
             .run_turn_with_sink(turn_request, cancel_token, |event| {
                 match event {
-                    AgentEvent::RunFinished { usage, .. } => {
-                        // 过滤跳过内核 RunFinished，仅暂存已累计用量供失败路径上报；
-                        // 唯一终态在释放 RunRegistry 锁后统一发出，同时清空未结束的实时输出缓冲。
+                    AgentEvent::RunFinished {
+                        usage,
+                        finished_at_ms,
+                        ..
+                    } => {
+                        // 过滤跳过内核 RunFinished，仅暂存已累计用量与同源终态时间；
+                        // 唯一终态在强制刷盘并释放 RunRegistry 锁后统一发出，同时清空未结束的实时输出缓冲。
                         line_redactor.clear_all();
                         captured_usage = Some(*usage);
+                        captured_finished_at_ms = Some(*finished_at_ms);
                         return;
                     }
                     AgentEvent::ToolOutputDelta {
@@ -503,23 +530,46 @@ fn spawn_background_turn(
             .await;
         line_redactor.clear_all();
 
-        match turn_result {
-            Ok(run_result) => {
+        // 在释放 Running 槽位前强刷本轮剩余文件快照，刷盘失败必须显式透出错误（ADR-0023 第 3 节）。
+        let flush_result = match snapshot_hook {
+            Some(hook) => hook.flush().await,
+            None => Ok(()),
+        };
+        let finished_at_ms = captured_finished_at_ms.unwrap_or_else(now_unix_ms);
+
+        match (turn_result, flush_result) {
+            (Ok(run_result), Ok(())) => {
                 let usage = TokenUsageDto::from(run_result.usage);
                 match run_result.outcome {
                     RunOutcome::Completed => {
-                        guard.finish(RunFinishedOutcomeDto::Completed, usage, None);
+                        guard.finish(
+                            RunFinishedOutcomeDto::Completed,
+                            usage,
+                            finished_at_ms,
+                            None,
+                        );
                     }
                     RunOutcome::Cancelled => {
-                        guard.finish(RunFinishedOutcomeDto::Cancelled, usage, None);
+                        guard.finish(
+                            RunFinishedOutcomeDto::Cancelled,
+                            usage,
+                            finished_at_ms,
+                            None,
+                        );
                     }
                     RunOutcome::MaxStepsExceeded => {
-                        guard.finish(RunFinishedOutcomeDto::MaxStepsExceeded, usage, None);
+                        guard.finish(
+                            RunFinishedOutcomeDto::MaxStepsExceeded,
+                            usage,
+                            finished_at_ms,
+                            None,
+                        );
                     }
                     RunOutcome::Failed { error } => {
                         guard.finish(
                             RunFinishedOutcomeDto::Failed,
                             usage,
+                            finished_at_ms,
                             Some(IpcError {
                                 code: IpcErrorCode::InternalError,
                                 message: redact_sensitive_text(&error),
@@ -529,12 +579,36 @@ fn spawn_background_turn(
                     }
                 }
             }
-            Err(core_err) => {
+            (Ok(run_result), Err(flush_err)) => {
+                let usage = TokenUsageDto::from(run_result.usage);
+                guard.finish(
+                    RunFinishedOutcomeDto::Failed,
+                    usage,
+                    finished_at_ms,
+                    Some(to_ipc_error(&flush_err)),
+                );
+            }
+            (Err(core_err), Ok(())) => {
                 let usage = TokenUsageDto::from(captured_usage.unwrap_or_default());
                 guard.finish(
                     RunFinishedOutcomeDto::Failed,
                     usage,
+                    finished_at_ms,
                     Some(to_ipc_error(&core_err)),
+                );
+            }
+            (Err(core_err), Err(flush_err)) => {
+                let usage = TokenUsageDto::from(captured_usage.unwrap_or_default());
+                let mut ipc_err = to_ipc_error(&core_err);
+                ipc_err.message = redact_sensitive_text(&format!(
+                    "{}（且文件快照落盘失败: {}）",
+                    ipc_err.message, flush_err
+                ));
+                guard.finish(
+                    RunFinishedOutcomeDto::Failed,
+                    usage,
+                    finished_at_ms,
+                    Some(ipc_err),
                 );
             }
         }

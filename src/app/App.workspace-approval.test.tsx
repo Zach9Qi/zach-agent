@@ -93,7 +93,7 @@ describe("App 桌面工作台：工作区绑定与流内审批联动", () => {
         },
       ],
       initialMessages: {
-        "s-two": [{ id: "m-s2", role: "user", content: "对照历史消息" }],
+        "s-two": [{ id: "m-s2", role: "user", content: "对照历史消息", createdAtMs: now - 1500 }],
       },
     });
     render(<App />);
@@ -181,6 +181,7 @@ describe("App 桌面工作台：工作区绑定与流内审批联动", () => {
       type: "run_finished",
       outcome: "completed",
       usage: { inputTokens: 10, outputTokens: 5 },
+      finishedAtMs: now,
     });
     await screen.findByText("第一轮完成");
 
@@ -204,6 +205,7 @@ describe("App 桌面工作台：工作区绑定与流内审批联动", () => {
       type: "run_finished",
       outcome: "completed",
       usage: { inputTokens: 8, outputTokens: 4 },
+      finishedAtMs: now + 1000,
     });
     await screen.findByText("第二轮回复");
 
@@ -274,8 +276,14 @@ describe("App 桌面工作台：工作区绑定与流内审批联动", () => {
       initialSessions: [fgSession],
       initialMessages: {
         "sess-fg": [
-          { id: "fg-u1", role: "user", content: "前台问题" },
-          { id: "fg-a1", role: "assistant", content: "前台回复", status: "completed" },
+          { id: "fg-u1", role: "user", content: "前台问题", createdAtMs: now - 9000 },
+          {
+            id: "fg-a1",
+            role: "assistant",
+            content: "前台回复",
+            createdAtMs: now - 8000,
+            status: "completed",
+          },
         ],
       },
     });
@@ -360,7 +368,7 @@ describe("App 桌面工作台：工作区绑定与流内审批联动", () => {
         },
       ],
       initialMessages: {
-        "s-ws": [{ id: "m-ws", role: "user", content: "检查工程" }],
+        "s-ws": [{ id: "m-ws", role: "user", content: "检查工程", createdAtMs: 1000 }],
       },
     });
     render(<App />);

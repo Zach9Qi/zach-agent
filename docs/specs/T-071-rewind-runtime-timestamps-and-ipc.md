@@ -1,5 +1,5 @@
 ---
-status: todo
+status: done
 updated: 2026-12-09
 task: T-071
 ---
@@ -43,9 +43,9 @@ task: T-071
 
 | 项 | 期望 | check |
 |---|---|---|
-| 命令清单与权限一致性 | `preview_rewind` / `rewind_session` 在 `commands.rs`、`build.rs`、`capabilities/default.json` 与 `EXPECTED_COMMANDS`（25 个）一致且 `layering` 通过 | `cargo test -p zach-agent --test config_contract; cargo test -p zach-agent --test layering` |
-| 回退安全不变量、并发互斥与时间戳投影 | 覆盖单轮/跨轮合并、跨工作区回退无死锁、失效目录返回 `blockedReason` 与执行拦截、非法/非用户 `messageId` 返回 `INVALID_INPUT`、先盘后库防截断、`Rewinding` 互斥、首轮保留工作区、`seq >= target_seq` 精确检测 `terminal_exec`、`turn_seq == None` 拒绝写入 | `cargo test -p zach-agent --lib; cargo test -p zach-agent --test ipc_contract; cargo test -p zach-agent --test chat_bridge` |
-| 双端黄金夹具、服务层与流缓存适配 | `ChatMessageDto.createdAtMs`、`user_message_committed`、`run_finished.finishedAtMs`、回退命令与 `SessionTerminalSnapshot` 缓存对齐全绿 | `bun run typecheck; bun run test -- src/test/ipc-golden-contract.test.ts src/services/chat.test.ts src/app/hooks/session-helpers.test.ts` |
+| 命令清单与权限一致性 | `preview_rewind` / `rewind_session` 在 `commands.rs`、`build.rs`、`capabilities/default.json` 与 `EXPECTED_COMMANDS`（25 个）一致且 `layering` 通过 | `cargo test -p zach-agent --test integration config_contract; cargo test -p zach-agent --test integration layering` |
+| 回退安全不变量、并发互斥与时间戳投影 | 覆盖单轮/跨轮合并、跨工作区回退无死锁、失效目录返回 `blockedReason` 与执行拦截、非法/非用户 `messageId` 返回 `INVALID_INPUT`、先盘后库防截断、`Rewinding` 互斥、首轮保留工作区、`seq >= target_seq` 精确检测 `terminal_exec`、`turn_seq == None` 拒绝写入 | `cargo test -p zach-agent --lib; cargo test -p zach-agent --test integration ipc_contract; cargo test -p zach-agent --test integration chat_bridge` |
+| 双端黄金夹具、服务层与流缓存适配 | `ChatMessageDto.createdAtMs`、`user_message_committed`、`run_finished.finishedAtMs`、回退命令与 `SessionTerminalSnapshot` 缓存对齐全绿 | `bun run typecheck; bun run test -- src/test/ipc-golden-contract.test.ts src/services/chat.test.ts src/app/hooks/session-helpers.test.ts src/app/hooks/use-chat-stream-runner.test.tsx` |
 | PR 门禁 | 静态与相关域门禁全绿 | `python harness/bin/hx.py gate` |
 
 ## 设计要点

@@ -519,16 +519,34 @@ test.describe("桌面双栏工作台端到端冒烟路径", () => {
       ],
       initialMessages: {
         "sess-today": [
-          { id: "m-t1", role: "user", content: "确认单文件落盘路径" },
-          { id: "m-t2", role: "assistant", content: "位于 app_data_dir/zach-agent.sqlite。", status: "completed" },
+          { id: "m-t1", role: "user", content: "确认单文件落盘路径", createdAtMs: now - 1000 },
+          {
+            id: "m-t2",
+            role: "assistant",
+            content: "位于 app_data_dir/zach-agent.sqlite。",
+            createdAtMs: now,
+            status: "completed",
+          },
         ],
         "sess-yesterday": [
-          { id: "m-y1", role: "user", content: "列出新增命令" },
-          { id: "m-y2", role: "assistant", content: "共新增 4 个最小授权会话管理命令。", status: "completed" },
+          { id: "m-y1", role: "user", content: "列出新增命令", createdAtMs: yesterday - 1000 },
+          {
+            id: "m-y2",
+            role: "assistant",
+            content: "共新增 4 个最小授权会话管理命令。",
+            createdAtMs: yesterday,
+            status: "completed",
+          },
         ],
         "sess-earlier": [
-          { id: "m-e1", role: "user", content: "左栏对比度红线" },
-          { id: "m-e2", role: "assistant", content: "左栏内联报错仅使用 text-danger。", status: "completed" },
+          { id: "m-e1", role: "user", content: "左栏对比度红线", createdAtMs: earlier - 1000 },
+          {
+            id: "m-e2",
+            role: "assistant",
+            content: "左栏内联报错仅使用 text-danger。",
+            createdAtMs: earlier,
+            status: "completed",
+          },
         ],
       },
     });

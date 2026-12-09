@@ -7,11 +7,12 @@ use tauri::{AppHandle, Manager, Runtime, State};
 use crate::dto::{
     CancelRunAck, CancelRunInput, ChatStreamEnvelope, DeleteProviderProfileInput, DeleteSessionAck,
     IpcError, RefreshProviderModelsInput, RenameSessionInput, ResolveApprovalAck,
-    ResolveApprovalInput, RuntimeStatusDto, SaveProviderProfileInput, SaveSecurityPolicyInput,
-    SecurityPolicyDto, SendMessageInput, SessionDetailDto, SessionIdInput, SessionSummaryDto,
-    SetActiveModelInput, SetMaxStepsInput, SetModelFavoriteInput, SetReasoningEffortInput,
-    SetSessionWorkspaceInput, SetTerminalShellInput, StartRunAck, SyncProviderModelsInput,
-    SyncProviderModelsResult, TerminalShellsDto, TestProviderModelInput, TestProviderModelResult,
+    ResolveApprovalInput, RewindPreviewDto, RewindSessionInput, RewindSessionResultDto,
+    RuntimeStatusDto, SaveProviderProfileInput, SaveSecurityPolicyInput, SecurityPolicyDto,
+    SendMessageInput, SessionDetailDto, SessionIdInput, SessionSummaryDto, SetActiveModelInput,
+    SetMaxStepsInput, SetModelFavoriteInput, SetReasoningEffortInput, SetSessionWorkspaceInput,
+    SetTerminalShellInput, StartRunAck, SyncProviderModelsInput, SyncProviderModelsResult,
+    TerminalShellsDto, TestProviderModelInput, TestProviderModelResult,
 };
 use crate::runtime::ChatRuntime;
 
@@ -227,4 +228,22 @@ pub fn resolve_approval(
     input: ResolveApprovalInput,
 ) -> Result<ResolveApprovalAck, IpcError> {
     state.resolve_approval(input)
+}
+
+/// 预览回退到指定用户消息的影响清单（受影响文件、后续轮数、是否运行过终端命令及预检阻断原因）；活跃会话返回 `RUN_ALREADY_ACTIVE`。
+#[tauri::command]
+pub async fn preview_rewind(
+    state: State<'_, ChatRuntime>,
+    input: RewindSessionInput,
+) -> Result<RewindPreviewDto, IpcError> {
+    state.preview_rewind(input).await
+}
+
+/// 独占执行三阶段安全会话回退：先全量预检并还原文件，再原子截断消息/轨迹/快照并清空本会话审批授权。
+#[tauri::command]
+pub async fn rewind_session(
+    state: State<'_, ChatRuntime>,
+    input: RewindSessionInput,
+) -> Result<RewindSessionResultDto, IpcError> {
+    state.rewind_session(input).await
 }

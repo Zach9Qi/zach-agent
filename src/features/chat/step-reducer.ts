@@ -321,6 +321,7 @@ export function applyStepEvent(
         };
       });
     case "run_started":
+    case "user_message_committed":
     case "run_finished":
       return [...steps];
   }

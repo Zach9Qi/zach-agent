@@ -12,7 +12,9 @@ mod model_sync;
 mod profile_ops;
 mod progress;
 mod registry;
+mod rewind_ops;
 mod session_ops;
+mod snapshot_hook;
 mod terminal_ops;
 mod turn_runner;
 
@@ -41,7 +43,8 @@ use crate::settings_config::{
 
 pub use memory_storage::InMemoryStorage;
 pub use progress::LiveModelProgressTracker;
-pub use registry::{DeleteSlotGuard, RunRegistry, WorkspaceSlotGuard};
+pub use registry::{DeleteSlotGuard, RewindSlotGuard, RunRegistry, WorkspaceSlotGuard};
+pub use snapshot_hook::TurnFileSnapshotHook;
 
 /// 单文件 SQLite 数据库文件名（存放于 `app_data_dir` 下，与 `app_config_dir` 下的配置文件分离）。
 pub const DATABASE_FILENAME: &str = "zach-agent.sqlite";

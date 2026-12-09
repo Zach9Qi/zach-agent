@@ -82,6 +82,7 @@ pub fn project_session_detail(
                 id: user.id.clone(),
                 role: ChatMessageRoleDto::User,
                 content: parts.join("\n\n"),
+                created_at_ms: user.created_at_ms,
                 status: None,
                 usage: None,
                 steps: Vec::new(),
@@ -180,6 +181,10 @@ fn project_assistant_turn(
         .map(|stored| stored.id.clone())
         .or_else(|| visible.first().map(|trace| trace.id.clone()))
         .or_else(|| steps.first().map(|step| step.id.clone()))?;
+    let created_at_ms = traces
+        .last()
+        .map(|trace| trace.created_at_ms)
+        .or_else(|| assistants.last().map(|stored| stored.created_at_ms))?;
     let status = turn_outcome(traces, in_progress);
     let usage = (!visible.is_empty()).then(|| {
         visible.iter().fold(TokenUsageDto::default(), |acc, trace| {
@@ -191,6 +196,7 @@ fn project_assistant_turn(
         id,
         role: ChatMessageRoleDto::Assistant,
         content: parts.join("\n\n"),
+        created_at_ms,
         status: Some(status),
         usage,
         steps,

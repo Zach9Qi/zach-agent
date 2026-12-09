@@ -410,6 +410,7 @@ export function setupDesktopMock(options?: {
               id: `persisted-a-${++msgSeq}`,
               role: "assistant",
               content: buf.text,
+              createdAtMs: envelope.finishedAtMs,
               status: envelope.outcome,
             });
             messagesMap.set(buf.sessionId, list);
@@ -952,7 +953,12 @@ export function setupDesktopMock(options?: {
           }
         }
         const history = messagesMap.get(sessionId) ?? [];
-        history.push({ id: `persisted-u-${++msgSeq}`, role: "user", content: input.content });
+        history.push({
+          id: `persisted-u-${++msgSeq}`,
+          role: "user",
+          content: input.content,
+          createdAtMs: now,
+        });
         messagesMap.set(sessionId, history);
 
         activeRunSessions.add(sessionId);

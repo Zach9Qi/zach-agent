@@ -153,13 +153,14 @@ impl From<TokenUsage> for TokenUsageDto {
     }
 }
 
-/// 历史会话详情中的单条对话消息 DTO（T-018 冻结基础字段，T-019 向后兼容扩展，契约见 ADR-0011 第 4 节）。
+/// 历史会话详情中的单条对话消息 DTO（T-018 冻结基础字段，T-019/T-071 扩展，契约见 ADR-0011 第 4 节、ADR-0023 第 1 节）。
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct ChatMessageDto {
     pub id: String,
     pub role: ChatMessageRoleDto,
     pub content: String,
+    pub created_at_ms: i64,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub status: Option<RunFinishedOutcomeDto>,
     /// 本回合全部步骤 Token 用量之和；无 Trace 的旧会话省略。
@@ -167,6 +168,62 @@ pub struct ChatMessageDto {
     pub usage: Option<TokenUsageDto>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub steps: Vec<TraceStepDto>,
+}
+
+/// 预览或执行会话回退的入参（`preview_rewind` 与 `rewind_session` 共用，契约见 ADR-0023 第 4 节）。
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct RewindSessionInput {
+    pub session_id: String,
+    pub message_id: String,
+}
+
+/// 单条受影响文件在回退时执行的磁盘动作分类（契约见 ADR-0023 第 4 节）。
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum RewindFileActionDto {
+    Restore,
+    Delete,
+    Unrestorable,
+}
+
+/// 回退预览中单条受影响文件摘要（契约见 ADR-0023 第 4 节）。
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct RewindAffectedFileDto {
+    pub display_path: String,
+    pub canonical_path: String,
+    pub workspace_root: String,
+    pub inside_workspace: bool,
+    pub action: RewindFileActionDto,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub unrestorable_byte_len: Option<u64>,
+}
+
+/// `preview_rewind` 返回的回退影响预检结果（契约见 ADR-0023 第 4 节）。
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct RewindPreviewDto {
+    pub session_id: String,
+    pub message_id: String,
+    pub target_content: String,
+    pub removed_user_turns: usize,
+    pub subsequent_user_turns: usize,
+    pub affected_files: Vec<RewindAffectedFileDto>,
+    pub has_terminal_exec: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub blocked_reason: Option<String>,
+}
+
+/// `rewind_session` 成功执行后的最新会话详情与文件还原统计（契约见 ADR-0023 第 4 节）。
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct RewindSessionResultDto {
+    pub detail: SessionDetailDto,
+    pub restored_prompt: String,
+    pub restored_file_count: usize,
+    pub deleted_file_count: usize,
+    pub skipped_unrestorable_count: usize,
 }
 
 /// `get_session_detail` 返回的会话详情 DTO（契约见 ADR-0011 第 4 节）。

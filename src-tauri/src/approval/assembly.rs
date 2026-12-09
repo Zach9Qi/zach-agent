@@ -2,7 +2,7 @@
 
 use std::sync::Arc;
 
-use agent_core::Tool;
+use agent_core::{FileSnapshotRecorder, Tool};
 use approval_policy::{ApprovalPolicyEngine, PolicyConfig, PolicyError, PolicyRule};
 use command_guard::ShellSyntax;
 use tool_fs::{
@@ -149,6 +149,25 @@ pub fn build_workspace_tools_and_engine_with_policy_and_tools(
     extra_tools: &[Arc<dyn Tool>],
     shell: Option<&ResolvedShell>,
 ) -> Result<WorkspaceToolsAndEngine, IpcError> {
+    build_workspace_tools_and_engine_with_snapshot_recorder(
+        canonical_workspace_root,
+        policy,
+        extra_rules,
+        extra_tools,
+        shell,
+        None,
+    )
+}
+
+/// 同 [`build_workspace_tools_and_engine_with_policy_and_tools`]，并向内置文件工具注入可选的写前快照采集器。
+pub fn build_workspace_tools_and_engine_with_snapshot_recorder(
+    canonical_workspace_root: &str,
+    policy: &PersistentPolicyConfig,
+    extra_rules: &[PolicyRule],
+    extra_tools: &[Arc<dyn Tool>],
+    shell: Option<&ResolvedShell>,
+    snapshot_recorder: Option<Arc<dyn FileSnapshotRecorder>>,
+) -> Result<WorkspaceToolsAndEngine, IpcError> {
     let map_policy_err = |err: PolicyError| match err {
         PolicyError::InvalidWorkspaceRoot { reason, .. } => {
             IpcError::invalid_workspace(format!("工作区目录不可用: {reason}"))
@@ -166,9 +185,12 @@ pub fn build_workspace_tools_and_engine_with_policy_and_tools(
         }
     };
 
-    let fs_config = FsSandboxConfig::new(canonical_workspace_root)
+    let mut fs_config = FsSandboxConfig::new(canonical_workspace_root)
         .with_denied_path_patterns(policy.denied_path_patterns.iter().cloned())
         .with_outside_workspace(FsOutsidePolicy::AllowViaApprovalGate);
+    if let Some(recorder) = snapshot_recorder {
+        fs_config = fs_config.with_snapshot_recorder(recorder);
+    }
     let mut tools = builtin_fs_tools(fs_config).map_err(|err| map_policy_err(err.into()))?;
 
     if let Some(shell) = shell {

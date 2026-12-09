@@ -37,12 +37,14 @@
       {
         "id": "m-user-1",
         "role": "user",
-        "content": "请总结本次持久化改造"
+        "content": "请总结本次持久化改造",
+        "createdAtMs": 1733100010000
       },
       {
         "id": "m-asst-1",
         "role": "assistant",
         "content": "第一段结论\n\n第二段细节",
+        "createdAtMs": 1733100030000,
         "status": "completed"
       }
     ],
@@ -61,12 +63,14 @@
       {
         "id": "m-u1",
         "role": "user",
-        "content": "读取配置并总结"
+        "content": "读取配置并总结",
+        "createdAtMs": 1733200000000
       },
       {
         "id": "m-a1",
         "role": "assistant",
         "content": "先检查 README 与环境。\n\n已完成工具读取。\n\n配置正常",
+        "createdAtMs": 1733200000020,
         "status": "completed",
         "usage": {
           "inputTokens": 250,
@@ -154,12 +158,14 @@
       {
         "id": "m-u2",
         "role": "user",
-        "content": "再试一次"
+        "content": "再试一次",
+        "createdAtMs": 1733200000004
       },
       {
         "id": "run-h:step:0",
         "role": "assistant",
         "content": "",
+        "createdAtMs": 1733200000040,
         "status": "failed",
         "usage": {
           "inputTokens": 0,
@@ -185,12 +191,14 @@
       {
         "id": "m-u3",
         "role": "user",
-        "content": "构建一下"
+        "content": "构建一下",
+        "createdAtMs": 1733200000005
       },
       {
         "id": "m-a3",
         "role": "assistant",
         "content": "",
+        "createdAtMs": 1733200000060,
         "status": "cancelled",
         "usage": {
           "inputTokens": 80,
@@ -773,5 +781,91 @@
   },
   "setTerminalShellClearInput": {
     "shell": null
+  },
+  "rewindSessionInput": {
+    "sessionId": "sess-golden-1",
+    "messageId": "sess-golden-1:msg:0"
+  },
+  "rewindPreview": {
+    "sessionId": "sess-golden-1",
+    "messageId": "sess-golden-1:msg:0",
+    "targetContent": "重做这一步",
+    "removedUserTurns": 2,
+    "subsequentUserTurns": 1,
+    "affectedFiles": [
+      {
+        "displayPath": "src/main.rs",
+        "canonicalPath": "/repo/app/src/main.rs",
+        "workspaceRoot": "/repo/app",
+        "insideWorkspace": true,
+        "action": "restore"
+      },
+      {
+        "displayPath": "notes/new.md",
+        "canonicalPath": "/repo/app/notes/new.md",
+        "workspaceRoot": "/repo/app",
+        "insideWorkspace": true,
+        "action": "delete"
+      },
+      {
+        "displayPath": "/outside/big.bin",
+        "canonicalPath": "/outside/big.bin",
+        "workspaceRoot": "/repo/app",
+        "insideWorkspace": false,
+        "action": "unrestorable",
+        "unrestorableByteLen": 3145728
+      }
+    ],
+    "hasTerminalExec": true
+  },
+  "rewindPreviewBlocked": {
+    "sessionId": "sess-golden-1",
+    "messageId": "sess-golden-1:msg:0",
+    "targetContent": "重做这一步",
+    "removedUserTurns": 1,
+    "subsequentUserTurns": 0,
+    "affectedFiles": [],
+    "hasTerminalExec": false,
+    "blockedReason": "历史工作区目录不可用"
+  },
+  "rewindSessionResult": {
+    "detail": {
+      "session": {
+        "id": "sess-golden-1",
+        "title": "重构存储层契约",
+        "model": "claude-sonnet-4-5",
+        "workspaceRoot": "/repo/app",
+        "createdAtMs": 1733100000000,
+        "updatedAtMs": 1733100000000,
+        "isActive": false
+      },
+      "messages": [],
+      "isActive": false
+    },
+    "restoredPrompt": "重做这一步",
+    "restoredFileCount": 1,
+    "deletedFileCount": 1,
+    "skippedUnrestorableCount": 1
+  },
+  "userMessageCommittedEvent": {
+    "sessionId": "s1",
+    "runId": "r1",
+    "seq": 1,
+    "type": "user_message_committed",
+    "messageId": "s1:msg:0",
+    "turnSeq": 0,
+    "createdAtMs": 1733100010000
+  },
+  "runFinishedEvent": {
+    "sessionId": "s1",
+    "runId": "r1",
+    "seq": 11,
+    "type": "run_finished",
+    "outcome": "completed",
+    "usage": {
+      "inputTokens": 12,
+      "outputTokens": 34
+    },
+    "finishedAtMs": 1733100030000
   }
 }

@@ -43,6 +43,7 @@ export interface SessionTerminalSnapshot {
   expectedUserCount: number;
   content: string;
   runId: string;
+  finishedAtMs: number;
   steps: TraceStepDto[];
 }
 
@@ -150,6 +151,37 @@ export function mergeInitialSessionsList(
   return sortSessionsByRecency([...byId.values()]);
 }
 
+// 收到后端 user_message_committed 后，原位替换转录内乐观用户消息的临时 ID 并写入权威落盘时间戳。
+export function commitUserMessageInTranscript(
+  prev: Record<string, SessionTranscriptState>,
+  sessionId: string,
+  previousMessageId: string,
+  committed: { messageId: string; createdAtMs: number },
+): Record<string, SessionTranscriptState> {
+  const current = prev[sessionId];
+  if (!current) return prev;
+  let changed = false;
+  const messages = current.messages.map((item) => {
+    if (item.role === "user" && item.id === previousMessageId) {
+      changed = true;
+      return {
+        ...item,
+        id: committed.messageId,
+        createdAtMs: committed.createdAtMs,
+      };
+    }
+    return item;
+  });
+  if (!changed) return prev;
+  return {
+    ...prev,
+    [sessionId]: {
+      ...current,
+      messages,
+    },
+  };
+}
+
 export function mergeDetailWithTerminal(
   detailMessages: readonly ChatMessage[],
   terminal: SessionTerminalSnapshot | undefined,
@@ -167,6 +199,7 @@ export function mergeDetailWithTerminal(
       id: terminal.assistantMessageId,
       role: "assistant",
       content: fallbackContent,
+      createdAtMs: terminal.finishedAtMs,
       status: terminal.outcome,
       runId: terminal.runId,
       ...(fallbackUsage !== undefined ? { usage: fallbackUsage } : {}),
@@ -187,6 +220,7 @@ export function mergeDetailWithTerminal(
     merged[merged.length - 1] = {
       ...last,
       content: mergedContent,
+      createdAtMs: last.createdAtMs ?? terminal.finishedAtMs,
       status: terminal.outcome,
       runId: terminal.runId,
       ...(mergedUsage !== undefined ? { usage: mergedUsage } : {}),
@@ -203,6 +237,7 @@ export function mergeDetailWithTerminal(
     id: terminal.assistantMessageId,
     role: "assistant",
     content: fallbackContent,
+    createdAtMs: terminal.finishedAtMs,
     status: terminal.outcome,
     runId: terminal.runId,
     ...(fallbackUsage !== undefined ? { usage: fallbackUsage } : {}),

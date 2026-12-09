@@ -30,11 +30,11 @@ pub use approval::{
 };
 pub use commands::{
     AppInfo, app_info, cancel_run, delete_provider_profile, delete_session, get_runtime_status,
-    get_security_policy, get_session_detail, get_terminal_shells, list_sessions,
-    refresh_provider_models, rename_session, resolve_approval, save_provider_profile,
-    save_security_policy, send_message, set_active_model, set_max_steps, set_model_favorite,
-    set_reasoning_effort, set_session_workspace, set_terminal_shell, sync_provider_models,
-    test_provider_model,
+    get_security_policy, get_session_detail, get_terminal_shells, list_sessions, preview_rewind,
+    refresh_provider_models, rename_session, resolve_approval, rewind_session,
+    save_provider_profile, save_security_policy, send_message, set_active_model, set_max_steps,
+    set_model_favorite, set_reasoning_effort, set_session_workspace, set_terminal_shell,
+    sync_provider_models, test_provider_model,
 };
 pub use config_store::{
     ConfigPaths, POLICY_CONFIG_FILENAME, PROVIDERS_CONFIG_FILENAME, SETTINGS_CONFIG_FILENAME,
@@ -47,11 +47,12 @@ pub use dto::{
     ModelRefDto, PartialUsageDto, PlatformDto, PolicyEffectKindDto, ProtocolKindDto,
     ProviderPresetDto, ProviderPresetIdDto, ProviderProfileDto, ReasoningEffortDto,
     RefreshProviderModelsInput, RenameSessionInput, ResolveApprovalAck, ResolveApprovalInput,
-    RunFinishedOutcomeDto, RuntimeStatusDto, SaveProviderProfileInput, SaveSecurityPolicyInput,
-    SecurityPolicyDto, SendMessageInput, SessionDetailDto, SessionIdInput, SessionSummaryDto,
-    SetActiveModelInput, SetMaxStepsInput, SetModelFavoriteInput, SetReasoningEffortInput,
-    SetSessionWorkspaceInput, SetTerminalShellInput, StartRunAck, StopReasonDto,
-    SyncProviderModelsInput, SyncProviderModelsResult, TerminalShellKindDto,
+    RewindAffectedFileDto, RewindFileActionDto, RewindPreviewDto, RewindSessionInput,
+    RewindSessionResultDto, RunFinishedOutcomeDto, RuntimeStatusDto, SaveProviderProfileInput,
+    SaveSecurityPolicyInput, SecurityPolicyDto, SendMessageInput, SessionDetailDto, SessionIdInput,
+    SessionSummaryDto, SetActiveModelInput, SetMaxStepsInput, SetModelFavoriteInput,
+    SetReasoningEffortInput, SetSessionWorkspaceInput, SetTerminalShellInput, StartRunAck,
+    StopReasonDto, SyncProviderModelsInput, SyncProviderModelsResult, TerminalShellKindDto,
     TerminalShellOptionDto, TerminalShellPreferenceDto, TerminalShellSyntaxDto, TerminalShellsDto,
     TestProviderModelInput, TestProviderModelResult, TokenUsageDto, ToolCallStatusDto,
     ToolOutputChannelDto, ToolOutputDto, ToolResultContentDto, TraceStepDto, TraceStepStatusDto,
@@ -83,7 +84,7 @@ pub use provider_presets::{
 };
 pub use runtime::{
     ChatRuntime, DATABASE_FILENAME, DeleteSlotGuard, InMemoryStorage, LiveModelProgressTracker,
-    RunRegistry, WorkspaceSlotGuard,
+    RewindSlotGuard, RunRegistry, TurnFileSnapshotHook, WorkspaceSlotGuard,
 };
 pub use session_projection::project_session_detail;
 pub use settings_config::{
@@ -168,6 +169,8 @@ pub fn configure_builder<R: tauri::Runtime>(
             commands::delete_session,
             commands::set_session_workspace,
             commands::resolve_approval,
+            commands::preview_rewind,
+            commands::rewind_session,
         ])
 }
 

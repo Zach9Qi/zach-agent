@@ -9,6 +9,9 @@ import type {
   RenameSessionInput,
   ResolveApprovalAck,
   ResolveApprovalInput,
+  RewindPreviewDto,
+  RewindSessionInput,
+  RewindSessionResultDto,
   SendMessageInput,
   SessionDetailDto,
   SessionIdInput,
@@ -383,6 +386,28 @@ export async function resolveApproval(input: ResolveApprovalInput): Promise<Reso
   }
   try {
     return await invoke<ResolveApprovalAck>("resolve_approval", { input });
+  } catch (error) {
+    throw normalizeIpcError(error);
+  }
+}
+
+export async function previewRewind(input: RewindSessionInput): Promise<RewindPreviewDto> {
+  if (!isTauriDesktop()) {
+    throw previewRuntimeUnavailableError("预览会话回退");
+  }
+  try {
+    return await invoke<RewindPreviewDto>("preview_rewind", { input });
+  } catch (error) {
+    throw normalizeIpcError(error);
+  }
+}
+
+export async function rewindSession(input: RewindSessionInput): Promise<RewindSessionResultDto> {
+  if (!isTauriDesktop()) {
+    throw previewRuntimeUnavailableError("回退会话与文件");
+  }
+  try {
+    return await invoke<RewindSessionResultDto>("rewind_session", { input });
   } catch (error) {
     throw normalizeIpcError(error);
   }

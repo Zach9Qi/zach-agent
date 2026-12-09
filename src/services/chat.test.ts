@@ -28,9 +28,11 @@ import {
   listSessions,
   normalizeIpcError,
   pickWorkspaceDirectory,
+  previewRewind,
   refreshProviderModels,
   renameSession,
   resolveApproval,
+  rewindSession,
   saveProviderProfile,
   saveSecurityPolicy,
   sendMessage,
@@ -487,6 +489,7 @@ describe("chat IPC 服务", () => {
       type: "run_finished",
       outcome: "completed",
       usage: { inputTokens: 10, outputTokens: 5 },
+      finishedAtMs: 1_733_100_030_000,
     });
 
     // run_finished 之后 channel.onmessage 必须已替换为空操作，后续残留事件不再触发回调。
@@ -673,8 +676,8 @@ describe("chat IPC 服务", () => {
     const detail: SessionDetailDto = {
       session: summary,
       messages: [
-        { id: "m-1", role: "user", content: "你好" },
-        { id: "m-2", role: "assistant", content: "你好！", status: "completed" },
+        { id: "m-1", role: "user", content: "你好", createdAtMs: 1000 },
+        { id: "m-2", role: "assistant", content: "你好！", createdAtMs: 1500, status: "completed" },
       ],
       isActive: false,
     };
@@ -899,6 +902,61 @@ describe("chat IPC 服务", () => {
     await expect(setTerminalShell({ shell: "gitBash" })).rejects.toEqual({
       code: "INVALID_INPUT",
       message: "当前系统未检测到可用的「Git Bash」",
+      retryable: false,
+    });
+  });
+
+  it("严格按 ADR-0023 键名调用 preview_rewind 与 rewind_session，并在浏览器预览态拦截", async () => {
+    const input = { sessionId: "sess-1", messageId: "sess-1:msg:0" };
+    await expect(previewRewind(input)).rejects.toMatchObject({ code: "INTERNAL_ERROR" });
+    await expect(rewindSession(input)).rejects.toMatchObject({ code: "INTERNAL_ERROR" });
+
+    const mock = installTauriChannelMock();
+    const preview = {
+      sessionId: "sess-1",
+      messageId: "sess-1:msg:0",
+      targetContent: "原问题",
+      removedUserTurns: 1,
+      subsequentUserTurns: 0,
+      affectedFiles: [],
+      hasTerminalExec: false,
+    };
+    const result = {
+      detail: {
+        session: {
+          id: "sess-1",
+          title: "测试",
+          createdAtMs: 1000,
+          updatedAtMs: 1000,
+          isActive: false,
+        },
+        messages: [],
+        isActive: false,
+      },
+      restoredPrompt: "原问题",
+      restoredFileCount: 0,
+      deletedFileCount: 0,
+      skippedUnrestorableCount: 0,
+    };
+
+    mock.invoke
+      .mockResolvedValueOnce(preview)
+      .mockResolvedValueOnce(result)
+      .mockRejectedValueOnce({
+        code: "RUN_ALREADY_ACTIVE",
+        message: "会话正在生成中",
+        retryable: false,
+      });
+
+    await expect(previewRewind(input)).resolves.toEqual(preview);
+    expect(mock.invoke).toHaveBeenNthCalledWith(1, "preview_rewind", { input }, undefined);
+
+    await expect(rewindSession(input)).resolves.toEqual(result);
+    expect(mock.invoke).toHaveBeenNthCalledWith(2, "rewind_session", { input }, undefined);
+
+    await expect(rewindSession(input)).rejects.toEqual({
+      code: "RUN_ALREADY_ACTIVE",
+      message: "会话正在生成中",
       retryable: false,
     });
   });

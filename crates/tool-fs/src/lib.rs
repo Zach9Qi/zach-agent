@@ -21,7 +21,8 @@ pub use crate::edit::FileEditTool;
 pub use crate::list::FileListTool;
 pub use crate::read::FileReadTool;
 pub use crate::restore::{
-    RestoreConfig, RestoreExecutionSummary, RestoreFilePlan, execute_restore, preflight_restore,
+    RestoreBatch, RestoreConfig, RestoreExecutionSummary, RestoreFilePlan, execute_restore,
+    execute_restore_batches, preflight_restore,
 };
 pub use crate::sandbox::{
     FsSandboxConfig, OutsidePolicy, snapshot_path_key, workspace_roots_equivalent,
