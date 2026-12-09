@@ -163,6 +163,13 @@ describe("model-test-helpers 纯逻辑（列表构建、筛选、多选、裁剪
     const hostLabels = resolveProviderDisplayLabels(sameNameDifferentHosts);
     expect(hostLabels.get("gw-a")).toBe("自用网关 · a.example.com");
     expect(hostLabels.get("gw-b")).toBe("自用网关 · b.example.com");
+    // 同名服务商展示主机名后，按主机名搜索可精准命中对应条目。
+    const hostEntries = buildTestableModelEntries(sameNameDifferentHosts);
+    expect(
+      filterTestableModelEntries(hostEntries, ALL_PROVIDERS_FILTER, "a.example.com").map(
+        (e) => e.key,
+      ),
+    ).toEqual(["gw-a::claude-sonnet-4-5", "gw-a::deepseek-chat"]);
 
     const sameNameSameHost: ProviderProfileDto[] = [
       { ...baseRelay, id: "gw-a", name: "自用网关", baseUrl: "https://same.example.com" },

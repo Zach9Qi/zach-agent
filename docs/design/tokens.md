@@ -123,6 +123,7 @@ updated: 2026-12-09
 | `success` | subtle + `success-soft` | 4.5 |
 | `danger` | subtle + `danger-soft` | 4.5 |
 | `fg-secondary` | sidebar + `fill-hover`、sidebar + `fill-selected` | 4.5 |
+| `fg`、`fg-secondary`、`danger`、`success` | canvas + `fill-selected` | 4.5 |
 | `warning` | canvas、subtle、raised、raised + `warning-soft` | 4.5 |
 | `danger`、`fg-secondary` | canvas + `danger-soft` | 4.5 |
 | `on-ink` | `ink`、`ink-hover` | 4.5 |

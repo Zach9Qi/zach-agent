@@ -1,7 +1,11 @@
 import { expect, test } from "@playwright/test";
 import type { Page } from "@playwright/test";
 
-import { assertSettingsControlWidths, assertSidebarWidth } from "./layout-invariants";
+import {
+  assertChatLayoutInvariants,
+  assertSettingsControlWidths,
+  assertSidebarWidth,
+} from "./layout-invariants";
 import { installTauriMock, readInvokedCalls, readInvokedCommands } from "./tauri-mock";
 import { saveAcceptanceScreenshot } from "./screenshot";
 
@@ -562,9 +566,12 @@ for (const scheme of ["light", "dark"] as const) {
 
       // 新建空白会话进入就绪空态：无起手卡片与模型副标题、输入舱固定在底部，且 880x560 最小窗口高度下向上弹层顶部不越过顶栏/画布顶边。
       await page.getByRole("button", { name: "新建会话" }).click();
-      await expect(page.getByRole("heading", { level: 1, name: "开始新对话" })).toBeVisible();
+      const emptyHeading = page.getByRole("heading", { level: 1, name: "开始新对话" });
+      await expect(emptyHeading).toBeVisible();
+      await expect(emptyHeading.locator("xpath=..//p")).toHaveCount(0);
       await expect(page.getByRole("button", { name: /审阅当前改动/ })).toHaveCount(0);
       await expect(page.locator("[data-composer-dock]")).toBeVisible();
+      await assertChatLayoutInvariants(page);
       await settle(page);
       await saveAcceptanceScreenshot(page, testInfo, `t063-chat-empty-${scheme}.png`);
       const minBannerBox = await page.getByRole("banner").boundingBox();

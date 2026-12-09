@@ -190,6 +190,11 @@ const PAIRS: { fg: string[]; bg: string[][]; min: number }[] = [
     min: 4.5,
   },
   {
+    fg: ["fg", "fg-secondary", "danger", "success"],
+    bg: [["surface-canvas", "fill-selected"]],
+    min: 4.5,
+  },
+  {
     fg: ["warning"],
     bg: [["surface-canvas"], ["surface-subtle"], ["surface-raised"], ["surface-raised", "warning-soft"]],
     min: 4.5,

@@ -631,4 +631,70 @@ describe("SettingsView 模型广场、按需同步与独立模型测试区", () 
     });
     expect(within(newDialog).queryByText("已连通 · 114ms")).toBeNull();
   });
+
+  it("多个同名服务商在模型测试区的筛选标签、同行徽标与主机名搜索均正确区分", async () => {
+    const user = userEvent.setup();
+    const relayBase = baseStatus.profiles[1];
+    expect(relayBase).toBeDefined();
+    if (!relayBase) return;
+
+    const dupProviderStatus: RuntimeStatusDto = {
+      ...baseStatus,
+      activeProfileId: "gw-a",
+      activeModel: "claude-sonnet-4-5",
+      profiles: [
+        {
+          ...relayBase,
+          id: "gw-a",
+          name: "自用网关",
+          baseUrl: "https://a.example.com",
+          syncedModels: ["claude-sonnet-4-5"],
+          apiKeyConfigured: true,
+        },
+        {
+          ...relayBase,
+          id: "gw-b",
+          name: "自用网关",
+          baseUrl: "https://b.example.com",
+          syncedModels: ["claude-sonnet-4-5"],
+          apiKeyConfigured: true,
+        },
+      ],
+    };
+
+    renderSettings({
+      initialTab: "providers",
+      runtimeStatus: dupProviderStatus,
+      aboutSlot: null,
+    });
+
+    const testRegion = screen.getByRole("region", { name: "模型测试" });
+    const filterGroup = within(testRegion).getByRole("group", { name: "按服务商筛选待测模型" });
+    expect(
+      within(filterGroup).getByRole("button", { name: /自用网关 · a\.example\.com/ }),
+    ).toBeVisible();
+    expect(
+      within(filterGroup).getByRole("button", { name: /自用网关 · b\.example\.com/ }),
+    ).toBeVisible();
+
+    const dupTags = testRegion.querySelectorAll('[data-duplicate-model="true"]');
+    expect([...dupTags].map((el) => el.textContent)).toEqual([
+      "自用网关 · a.example.com",
+      "自用网关 · b.example.com",
+    ]);
+
+    const search = within(testRegion).getByRole("searchbox", { name: "搜索待测模型" });
+    await pasteInto(user, search, "a.example.com");
+    expect(within(testRegion).getByText("1 / 2")).toBeVisible();
+    expect(
+      within(testRegion).getByRole("checkbox", {
+        name: "选择 自用网关 · a.example.com 的 claude-sonnet-4-5",
+      }),
+    ).toBeVisible();
+    expect(
+      within(testRegion).queryByRole("checkbox", {
+        name: "选择 自用网关 · b.example.com 的 claude-sonnet-4-5",
+      }),
+    ).toBeNull();
+  });
 });

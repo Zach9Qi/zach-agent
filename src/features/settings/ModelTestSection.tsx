@@ -238,7 +238,7 @@ export function ModelTestSection({
               <div
                 role="group"
                 aria-label="按服务商筛选待测模型"
-                className="flex flex-wrap items-center gap-1 border-b border-hairline px-3 py-2"
+                className="flex flex-wrap items-center gap-1 border-b border-hairline bg-surface-subtle px-3 py-2"
               >
                 <button
                   type="button"
@@ -248,7 +248,7 @@ export function ModelTestSection({
                     "inline-flex h-7 shrink-0 items-center gap-1.5 rounded-sm px-2 text-meta transition-colors duration-140 ease-apple",
                     "focus-visible:ring-2 focus-visible:ring-accent focus-visible:outline-none",
                     effectiveProviderFilter === ALL_PROVIDERS_FILTER
-                      ? "bg-fill-selected font-medium text-fg"
+                      ? "bg-control-active font-medium text-fg control-thumb-raised"
                       : "text-fg-secondary hover:bg-fill-hover hover:text-fg",
                   )}
                 >
@@ -270,7 +270,7 @@ export function ModelTestSection({
                         "inline-flex h-7 max-w-[180px] shrink-0 items-center gap-1.5 rounded-sm px-2 text-meta transition-colors duration-140 ease-apple",
                         "focus-visible:ring-2 focus-visible:ring-accent focus-visible:outline-none",
                         active
-                          ? "bg-fill-selected font-medium text-fg"
+                          ? "bg-control-active font-medium text-fg control-thumb-raised"
                           : "text-fg-secondary hover:bg-fill-hover hover:text-fg",
                       )}
                     >
@@ -342,7 +342,7 @@ export function ModelTestSection({
             </div>
 
             {filteredEntries.length === 0 ? (
-              <div className="flex flex-wrap items-center justify-center gap-x-2 gap-y-1 bg-surface-raised px-4 py-5 text-center text-meta text-fg-secondary">
+              <div className="flex flex-wrap items-center justify-center gap-x-2 gap-y-1 bg-surface-canvas px-4 py-5 text-center text-meta text-fg-secondary">
                 <span className="min-w-0 break-all">
                   {trimmedQuery ? `未找到匹配“${trimmedQuery}”的模型` : "当前服务商暂无可用模型"}
                 </span>
@@ -360,7 +360,7 @@ export function ModelTestSection({
             ) : (
               <ul
                 aria-label="待测模型列表"
-                className="max-h-[300px] divide-y divide-hairline overflow-y-auto bg-surface-raised"
+                className="max-h-[300px] divide-y divide-hairline overflow-y-auto bg-surface-canvas"
               >
                 {filteredEntries.map((entry) => {
                   const isSelected = selectedKeys.has(entry.key);
@@ -410,7 +410,7 @@ export function ModelTestSection({
                                 }
                                 className={cn(
                                   "inline-flex max-w-[180px] shrink-0 items-center gap-1 rounded-xs border px-1.5 py-0.5 text-meta leading-none",
-                                  isSelected ? "bg-surface-canvas" : "bg-surface-subtle",
+                                  isSelected ? "bg-surface-raised" : "bg-surface-subtle",
                                   isDuplicateModel
                                     ? "border-border-strong font-medium text-fg"
                                     : "border-hairline text-fg-secondary",

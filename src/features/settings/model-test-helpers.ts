@@ -127,6 +127,7 @@ export function filterTestableModelEntries(
       entry.profile.name,
       entry.profile.id,
       entry.profile.preset,
+      entry.profile.baseUrl ? formatCustomHost(entry.profile.baseUrl) : undefined,
     ),
   );
 }
