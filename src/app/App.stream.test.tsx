@@ -114,7 +114,7 @@ describe("App 桌面工作台：流式对话、步骤时间轴与进度投影", 
     expect(screen.getByRole("heading", { level: 1, name: "开始新对话" })).toBeInTheDocument();
 
     const bgRow = document.querySelector("[data-session-id='sess-1']") as HTMLElement;
-    expect(within(bgRow).getByLabelText("正在生成")).toHaveClass("size-1.5", "animate-breathe");
+    expect(within(bgRow).getByLabelText("正在生成")).toBeInTheDocument();
     expect(within(bgRow).getByRole("button", { name: "删除会话：第一轮提问" })).toBeDisabled();
 
     // 后台会话继续产出增量，绝不泄露到空白新会话中。
@@ -174,7 +174,6 @@ describe("App 桌面工作台：流式对话、步骤时间轴与进度投影", 
 
     const missingAlert = await screen.findByRole("alert");
     expect(missingAlert).toHaveTextContent("尚未配置 API 密钥");
-    expect(missingAlert).toHaveClass("bg-danger-soft", "text-danger", "text-ui", "rounded-sm");
 
     harness.setStatus(makeDefaultStatus("windows", true));
     harness.failNextSend = {

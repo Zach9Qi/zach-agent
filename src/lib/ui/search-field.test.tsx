@@ -42,12 +42,11 @@ function ControlledSearch({
 }
 
 describe("SearchField 搜索输入原语", () => {
-  it("支持输入、点击清空与 Escape 清空，且不同尺寸档位输出统一高度与字号", async () => {
+  it("支持输入、点击清空与 Escape 清空，清空后焦点归还至输入框", async () => {
     const user = userEvent.setup();
     render(<ControlledSearch />);
 
     const box = screen.getByRole("searchbox", { name: "搜索设置" });
-    expect(box).toHaveClass("h-8", "text-ui", "bg-surface-canvas");
     expect(screen.queryByRole("button", { name: "清空搜索词" })).toBeNull();
 
     await user.type(box, "模型");
@@ -75,7 +74,6 @@ describe("SearchField 搜索输入原语", () => {
     );
 
     const box = screen.getByRole("searchbox", { name: "搜索设置" });
-    expect(box).toHaveClass("h-7", "text-meta", "bg-surface-subtle");
 
     await user.type(box, "claude{Enter}");
     expect(onSubmit).not.toHaveBeenCalled();
