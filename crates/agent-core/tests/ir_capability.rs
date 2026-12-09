@@ -4,6 +4,8 @@
 //! 3. 验证 `CancelSource` / `CancelToken` 并发唤醒、幂等、重入安全与槽位无泄漏；
 //! 4. 验证六个 SPI trait 与 `ApprovalHandler` 的对象安全（`Arc<dyn Trait>`）与默认语义。
 
+#![allow(clippy::too_many_lines)]
+
 use std::collections::HashMap;
 use std::fmt;
 use std::future::Future;

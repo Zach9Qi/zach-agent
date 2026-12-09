@@ -357,6 +357,8 @@ class ArchTest(IsolatedGitTestCase):
     def test_repo_arch_and_clippy_too_many_lines_config_pass(self):
         clippy_cfg = read("clippy.toml")
         self.assertIn("too-many-lines-threshold = 150", clippy_cfg)
+        cargo_cfg = read("Cargo.toml")
+        self.assertRegex(cargo_cfg, r'too_many_lines\s*=\s*"(?:warn|deny)"')
         errors, _warns = checks.check_arch(POLICY)
         # 存量文件行数下降时 check_arch 仅输出软提醒（退出 0），不阻断非 harness PR；
         # 真仓自测只断言零硬错误，避免某业务 PR 瘦身代码却让后续不相关的 harness PR 失败。
@@ -533,11 +535,14 @@ class GateTest(IsolatedGitTestCase):
         self.assertEqual(rs_cmds, [["fmt", "--all", "--", "--check"]])
         self.assertEqual(checked, ["slop", "tests", "docs", "arch"])
 
-    def test_e2e_only_branch_runs_lint_and_typecheck_without_vitest(self):
+    def test_e2e_only_branch_runs_lint_typecheck_and_e2e_guards_without_vitest_ui(self):
         e2e_only = {"e2e/smoke.spec.ts": {"status": "M", "added": [], "removed": []}}
         rc, calls, checked, out = self._run_gate(["gate"], e2e_only, [])
         self.assertEqual(rc, 0, out)
-        self.assertEqual(sorted(c[0][1:] for c in calls), [["run", "lint"], ["run", "typecheck"]])
+        self.assertEqual(
+            sorted(c[0][1:] for c in calls),
+            [["run", "lint"], ["run", "test:e2e-guards"], ["run", "typecheck"]],
+        )
         self.assertEqual(checked, ["slop", "tests", "docs", "arch", "pr-size"])
         self.assertIn("e2e", out)
 
@@ -587,7 +592,7 @@ class GateTest(IsolatedGitTestCase):
         self.assertEqual(heavy_max_concurrency, 1)
         self.assertEqual(
             heavy_order,
-            ["run test", "clippy --workspace --all-targets", "clippy --workspace --lib", "test --workspace"],
+            ["run test", "run test:e2e-guards", "clippy --workspace --all-targets", "test --workspace"],
         )
 
     def test_staged_fast_returns_nonzero_when_lint_fails(self):
@@ -694,6 +699,7 @@ class GateTest(IsolatedGitTestCase):
             rc, calls, _, out = self._run_gate(["gate"], changed, [])
         self.assertEqual(rc, 0, out)
         self.assertTrue(any("unittest" in " ".join(c) for c, _ in calls), calls)
+        self.assertTrue(any(c[1:] == ["run", "test:harness"] for c, _ in calls), calls)
         self.assertTrue(any("cargo" in c[0] for c, _ in calls), calls)
         for cmd, env in calls:
             self.assertTrue(env, cmd)
@@ -742,7 +748,8 @@ class GateTest(IsolatedGitTestCase):
                 rc = hx.main(["gate"])
         self.assertEqual(rc, 0, buf.getvalue())
         self.assertTrue(any("unittest" in " ".join(c) for c in calls), calls)
-        self.assertFalse(any(c[0] in ("bun", "cargo") for c in calls), calls)
+        self.assertEqual([c[1:] for c in calls if Path(c[0]).stem.lower() == "bun"], [["run", "test:harness"]])
+        self.assertFalse(any(Path(c[0]).stem.lower() == "cargo" for c in calls), calls)
         m_sync.assert_called_once_with(True)
         checked = [call.args[0].what for call in m_chk.call_args_list]
         self.assertEqual(checked, ["slop", "tests", "docs", "arch", "pr-size"])
@@ -779,8 +786,11 @@ class GateTest(IsolatedGitTestCase):
         self.assertEqual(seen_hx_bases, ["HEAD~1", "HEAD~1", "HEAD~1", "HEAD~1", "HEAD~1"])
         fe_cmds = [c for c, _ in recorded if Path(c[0]).stem.lower() == "bun"]
         rs_entries = [(c, e) for c, e in recorded if Path(c[0]).stem.lower() == "cargo"]
-        self.assertEqual(sorted(c[1:] for c in fe_cmds), [["run", "lint"], ["run", "test"], ["run", "typecheck"]])
-        self.assertEqual(len(rs_entries), 4)
+        self.assertEqual(
+            sorted(c[1:] for c in fe_cmds),
+            [["run", "lint"], ["run", "test"], ["run", "test:e2e-guards"], ["run", "typecheck"]],
+        )
+        self.assertEqual(len(rs_entries), 3)
         for _, env in rs_entries:
             self.assertEqual(env, alt_env)
 
@@ -849,8 +859,11 @@ class GateTest(IsolatedGitTestCase):
             "E2E_ALL_SCHEMES: ${{ (github.event_name == 'schedule' || github.event_name == 'workflow_dispatch') && '1' || '' }}",
             text,
         )
-        # 只改 e2e/*.spec.ts（frontend=false）的 PR 也必须在 e2e 步骤执行分流与条件跳过守卫
-        self.assertIn("bunx vitest run e2e/screenshot.test.ts", text)
+        # e2e job 必须独立执行分流与条件跳过守卫；harness job 必须执行 pi 扩展自测；verify 聚合保留分支保护必需检查名
+        self.assertIn("bun run test:e2e-guards", text)
+        self.assertIn("bun run test:harness", text)
+        self.assertIn("needs: [scope, frontend, e2e, rust, harness]", text)
+        self.assertIn("os: [ubuntu-latest, windows-latest]", text)
 
 
 if __name__ == "__main__":

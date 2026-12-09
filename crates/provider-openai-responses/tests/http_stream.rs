@@ -1,5 +1,7 @@
 //! 本地 mock HTTP server 集成测试（`tokio::net::TcpListener`），不发起任何外网请求。
 
+#![allow(clippy::too_many_lines)]
+
 use std::collections::HashMap;
 use std::future::poll_fn;
 use std::sync::Arc;

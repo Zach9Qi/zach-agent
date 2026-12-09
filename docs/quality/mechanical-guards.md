@@ -1,6 +1,6 @@
 ---
 status: active
-updated: 2026-12-08
+updated: 2026-12-09
 ---
 
 # 可程序化架构与代码质量约束清单（Harness 接入指南）
@@ -22,7 +22,7 @@ updated: 2026-12-08
 | 规则 ID | 拦截问题 | 机械实现方案与推荐阈值 | 载体 |
 |---|---|---|---|
 | `G-04` | 单文件职责过重（如 1400–2400 行上帝模块） | `hx check arch` 扫描 `src/`、`crates/*/src/`、`src-tauri/src/` 生产有效行数（Rust 遇顶层 `#[cfg(test)]` 停止计行，排除测试文件）：新文件硬上限 **650 行**（软告警 500 行），存量超标文件按 `arch-baseline.json` 棘轮只减不增 | `harness/bin/lib/checks.py` + `harness/policy.json` |
-| `G-05` | 单函数过度膨胀（如 988 行 `execute_turn`）与超长参数列表 | 根目录新增 `clippy.toml`：`too-many-lines-threshold = 150`、`too-many-arguments-threshold = 7`、`cognitive-complexity-threshold = 30`；仅对**生产目标**（`cargo clippy --workspace --lib --bins -- -D clippy::too_many_lines -D clippy::cognitive_complexity`）强制执行，避免被 5000+ 行集成测试文件误伤；同步移除既有 `approval-policy/src/engine.rs:333` 的 `#[allow(clippy::too_many_arguments)]` | `clippy.toml` + `harness/bin/hx.py` |
+| `G-05` | 单函数过度膨胀（如 988 行 `execute_turn`）与超长参数列表 | 根目录 `clippy.toml` 声明 `too-many-lines-threshold = 150`，并在根 `Cargo.toml` `[workspace.lints.clippy]` 启用 `too_many_lines = "warn"`，随单遍 `cargo clippy --workspace --all-targets -- -D warnings` 强制执行；生产源码禁止新增 `#[allow(clippy::too_many_lines)]`（由 `hx check arch` + `arch-baseline.json` 棘轮锁死），仅存量长测试模块按测试域放行 | `Cargo.toml` + `clippy.toml` + `harness/bin/hx.py` |
 | `G-06` | React 组件状态与 Props 爆炸（如 `App.tsx` 27 `useState` + 15 `useRef` + 28 props） | 自定义 ESLint 规则扫描 TSX 组件函数体与 `*Props` 接口：单组件 `useState <= 8`、`useRef <= 8`（兼容现有 `Dialog` 7 个 ref）、`Props` 字段 `<= 15`；超限强制下沉至自定义 hook 或分组对象，存量登记至 `arch-baseline.json` | `harness/eslint/arch-guard.js` + `eslint.config.js` |
 
 ## 三、唯一真相源与反复制守卫（防多套实现漂移）

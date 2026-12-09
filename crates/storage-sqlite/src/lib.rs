@@ -948,6 +948,7 @@ fn role_to_str(role: Role) -> &'static str {
 }
 
 #[cfg(test)]
+#[allow(clippy::too_many_lines)]
 mod tests {
     use agent_core::{
         ContentBlock, CoreError, Message, Role, SessionRecord, Storage, StoredMessage, TokenUsage,

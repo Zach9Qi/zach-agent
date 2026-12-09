@@ -329,6 +329,7 @@ impl SseEventDecoder for SseDecoder {
 }
 
 #[cfg(test)]
+#[allow(clippy::too_many_lines)]
 mod tests {
     use std::collections::VecDeque;
 

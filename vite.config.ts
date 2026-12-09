@@ -80,7 +80,8 @@ export default defineConfig({
     // 组件测试不导入它们，不受影响。
     css: { include: [/src[\\/]styles\.css/, /tailwindcss[\\/]theme\.css/] },
     // 常规 UI / 单测用 vmThreads（保持文件级 VM 隔离的同时按 worker 复用 jsdom，消除 50+ 次 jsdom 冷启动）；
-    // 需要真实 Node 上下文（ESLint lintFiles、E2E 清单/AST 守卫与 pi 真实子进程）的守卫测试单独走 forks + node。
+    // 需要真实 Node 上下文的守卫测试按域拆分为 node-guards / e2e-guards / harness-guards，
+    // 避免日常前端单测拉起 Playwright --list 或 Python hook.py 子进程。
     projects: [
       {
         extends: true,
@@ -101,9 +102,25 @@ export default defineConfig({
           include: [
             "src/test/design-guard.test.ts",
             "src/test/layering.test.ts",
-            ".pi/**/*.test.ts",
-            "e2e/screenshot.test.ts",
           ],
+        },
+      },
+      {
+        extends: true,
+        test: {
+          name: "e2e-guards",
+          pool: "forks",
+          environment: "node",
+          include: ["e2e/screenshot.test.ts"],
+        },
+      },
+      {
+        extends: true,
+        test: {
+          name: "harness-guards",
+          pool: "forks",
+          environment: "node",
+          include: [".pi/**/*.test.ts"],
         },
       },
     ],
