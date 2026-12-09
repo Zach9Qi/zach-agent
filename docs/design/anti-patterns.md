@@ -18,7 +18,7 @@ updated: 2026-12-09
 | 硬编码色值属性 | `fill="#0071e3"`、`stroke="rgb(0 0 0)"`、图标 `color="#0071e3"`、`stopColor="#fff"` | `fill="currentColor"` 配语义文字色 |
 | 装饰性背景渐变 | `bg-gradient-to-r`、`bg-linear-to-br`、`bg-radial`、`bg-conic`、`from-indigo-500` | 实体中性表面 `bg-surface-canvas` / `bg-surface-sidebar` / `bg-surface-subtle`；正文退到输入舱之后只用 `.composer-fade` |
 | 超标阴影与发光阴影 | `shadow-md`、`shadow-2xl`、`drop-shadow-lg`、`inset-shadow-sm`、`text-shadow-md` | 仅允许 4 档语义阴影：内嵌画布用 `shadow-sheet`，抬升工作卡片与侧栏选中/新建卡用 `shadow-card`，悬浮输入舱及回底按钮用 `shadow-composer`，弹层与对话框用 `shadow-popover`，其余零阴影 |
-| 裸毛玻璃模糊类 | `backdrop-blur-sm`、`backdrop-blur-2xl`、`blur-md` | 仅允许在指定浮层使用统一语义类 `.surface-glass` |
+| 裸毛玻璃模糊类 | `backdrop-blur-sm`、`backdrop-blur-2xl`、`blur-md` | 全站禁用裸模糊与毛玻璃，改用实体中性表面 `bg-surface-canvas` / `bg-surface-raised` |
 | 循环与夸张动画 | `animate-bounce`、`animate-ping`、`animate-pulse`、`animate-spin` | `duration-140` / `duration-180` 过渡；运行态指示点与运行中回到底部图标只用 `animate-breathe` |
 | 带透明度的焦点指示 | `ring-accent/35`、`focus-visible:outline-accent/50` | 实色 `ring-accent` / `outline-accent`（≥ 3:1） |
 | AI 俗套图标 | 从 `lucide-react` 导入 `Sparkle`、`Sparkles`、`Stars`、`Wand`、`Wand2`、`WandSparkles`、`Bot`、`BrainCircuit`、`Rocket`、`Flame`，含别名 `SparklesIcon`、`LucideSparkles`，深路径 `lucide-react/icons/sparkles`，命名空间导入后的 `L.Sparkles` / `icons.Bot`，以及 `<DynamicIcon name="sparkles" />`；`~icons/<集合>/<图标>` 虚拟模块里的同类图标（`~icons/ph/sparkle-fill`、`~icons/mdi/robot`、`~icons/fa6-solid/wand-magic-sparkles`，剥掉 `-fill`、`-outline`、`-2` 等风格后缀后比对），厂商图标原语里同样拦截 | 中性语义图标（`Terminal`、`FileText`、`Search`、`SlidersHorizontal`、`Plus`） |

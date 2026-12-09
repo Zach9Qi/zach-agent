@@ -80,19 +80,39 @@ def check_docs(policy: dict) -> tuple[list[str], list[str]]:
     return errors, warns
 
 
+def _is_test_code(path: str, policy: dict) -> bool:
+    test_globs = (policy.get("tests") or {}).get("globs") or []
+    return (
+        core.match_any(path, test_globs)
+        or path.startswith(("src/test/", "e2e/", "harness/tests/"))
+        or "/tests/" in path
+        or path.endswith("/tests.rs")
+    )
+
+
 def check_pr_size(policy: dict) -> list[str]:
-    """软门禁：统计非文档/非锁文件的代码变更行数与文件数，超限时提醒拆分。"""
+    """软门禁：统计非文档/非锁文件的生产改动行数、总代码行数与文件数，超限时提醒拆分。"""
     cfg = policy.get("pr_size") or {}
+    max_prod_lines = int(cfg.get("max_prod_lines", 800))
     max_lines = int(cfg.get("max_code_lines", 2000))
     max_files = int(cfg.get("max_files", 30))
     code_files = 0
     code_lines = 0
+    prod_lines = 0
     for p, ch in core.changes().items():
         if p.startswith("docs/") or p.endswith((".md", ".lock")) or p.endswith("package-lock.json"):
             continue
         code_files += 1
-        code_lines += len(ch["added"]) + len(ch["removed"])
+        delta = len(ch["added"]) + len(ch["removed"])
+        code_lines += delta
+        if not _is_test_code(p, policy):
+            prod_lines += delta
     warns: list[str] = []
+    if prod_lines > max_prod_lines:
+        warns.append(
+            f"PR 生产代码变更偏大：{prod_lines} 行（建议上限 {max_prod_lines} 行）。"
+            "涉后端/IPC 与纯 UI 改动请分 PR 交付，避免单会话上下文冲破 500k。"
+        )
     if code_lines > max_lines or code_files > max_files:
         warns.append(
             f"PR 代码变更偏大：{code_lines} 行 / {code_files} 个文件（建议上限 {max_lines} 行 / {max_files} 个文件）。"
@@ -525,9 +545,10 @@ def check_arch(policy: dict) -> tuple[list[str], list[str]]:
                 else:
                     allow_baseline[p] = v
 
+    all_repo_files = core.all_files()
     seen: set[str] = set()
     seen_rs: set[str] = set()
-    for p in core.all_files():
+    for p in all_repo_files:
         if not core.match_any(p, globs) or core.match_any(p, exclude):
             continue
         f = core.ROOT / p

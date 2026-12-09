@@ -243,7 +243,7 @@ const rule = {
       arbitrary: `视觉任意值 "{{token}}"：改用语义 Token 类，缺档时先在 src/styles.css 与 docs/design/tokens.md 增补，见 ${DOC}“视觉任意值括号”`,
       gradient: `渐变类 "{{token}}"：改用实体中性表面 bg-surface-canvas / bg-surface-sidebar / bg-surface-subtle，见 ${DOC}“装饰性背景渐变”`,
       shadow: `阴影类 "{{token}}"：悬浮输入舱用 shadow-composer，弹层用 shadow-popover，其余零阴影，见 ${DOC}“超标阴影与发光阴影”`,
-      blur: `裸模糊类 "{{token}}"：只允许在指定浮层用 .surface-glass，见 ${DOC}“裸毛玻璃模糊类”`,
+      blur: `裸模糊类 "{{token}}"：禁用裸模糊与毛玻璃，改用实体中性表面 bg-surface-canvas / bg-surface-raised，见 ${DOC}“裸毛玻璃模糊类”`,
       animation: `动画类 "{{token}}"：改用 duration-140 / duration-180 过渡，运行态指示点只用 animate-breathe，见 ${DOC}“循环与夸张动画”`,
       focusOpacity: `焦点指示 "{{token}}" 带透明度：改用实色 ring-accent / outline-accent（对比度 ≥ 3:1），见 ${DOC}“带透明度的焦点指示”`,
       paint: `{{attr}}="{{value}}" 是硬编码色值：改用 {{attr}}="currentColor" 配语义文字色（如 fill="currentColor" + text-fg-secondary），见 ${DOC}“硬编码色值属性”`,

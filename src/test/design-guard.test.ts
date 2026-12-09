@@ -180,21 +180,21 @@ describe("design-guard：渐变、阴影、模糊、动画、焦点透明度", (
     ['cn("drop-shadow")', "shadow-composer"],
     ['cn("shadow")', "shadow-composer"],
     ['["hover:shadow"]', "shadow-composer"],
-    ['["p-2 backdrop-blur"]', ".surface-glass"],
+    ['["p-2 backdrop-blur"]', "禁用裸模糊"],
     ['cn("p-2", a && "shadow")', "shadow-composer"],
-    ['cn(a ? "backdrop-blur" : "")', ".surface-glass"],
+    ['cn(a ? "backdrop-blur" : "")', "禁用裸模糊"],
     ['clsx({ "drop-shadow": a })', "shadow-composer"],
     ['cva("p-2", { variants: { raised: { true: "shadow" } } })', "shadow-composer"],
     ['{ raised: "inset-shadow" } as const', "shadow-composer"],
     ['cn(["text-shadow"])', "shadow-composer"],
-    ["cn(`backdrop-blur`)", ".surface-glass"],
+    ["cn(`backdrop-blur`)", "禁用裸模糊"],
     // 审查 T-005 复审：与无连字符的单词类同串、TS 断言与展开里的裸词。
     ['cva("p-2", { variants: { raised: { true: "rounded shadow" } } })', "shadow-composer"],
-    ['cn("border backdrop-blur")', ".surface-glass"],
+    ['cn("border backdrop-blur")', "禁用裸模糊"],
     ['{ card: "rounded drop-shadow" } as const', "shadow-composer"],
     ['cn("flex shadow")', "shadow-composer"],
     ['cn("shadow" as string)', "shadow-composer"],
-    ['cn("backdrop-blur" satisfies string)', ".surface-glass"],
+    ['cn("backdrop-blur" satisfies string)', "禁用裸模糊"],
     ['cn(...["shadow"])', "shadow-composer"],
   ])("类名位置上的裸阴影/模糊词 %s 被拦截", async (expr, hint) => {
     const decls = "declare function cn(...v: unknown[]): string;\ndeclare const clsx: typeof cn;\ndeclare const cva: typeof cn;\ndeclare const a: boolean;\n";
@@ -202,13 +202,13 @@ describe("design-guard：渐变、阴影、模糊、动画、焦点透明度", (
   });
 
   it.each([
-    ['<div className={a ? "backdrop-blur" : undefined} />', ".surface-glass"],
+    ['<div className={a ? "backdrop-blur" : undefined} />', "禁用裸模糊"],
     ['<div className={"shadow"} />', "shadow-composer"],
     ['<div className="shadow" />', "shadow-composer"],
     ['<div panelClassName="drop-shadow" />', "shadow-composer"],
     // 审查 T-005 复审：classNames 一类对象属性里的值同样是类名。
     ['<div classNames={{ root: "shadow" }} />', "shadow-composer"],
-    ['<div classNames={{ panel: "rounded backdrop-blur" }} />', ".surface-glass"],
+    ['<div classNames={{ panel: "rounded backdrop-blur" }} />', "禁用裸模糊"],
   ])("JSX 类名属性里的裸词 %s 被拦截", async (element, hint) => {
     await expectBlocked(`declare const a: boolean;\nexport const C = () => ${element};\n`, hint);
   });
@@ -231,7 +231,7 @@ describe("design-guard：渐变、阴影、模糊、动画、焦点透明度", (
   it.each(["backdrop-blur", "backdrop-blur-sm", "backdrop-blur-lg", "backdrop-blur-2xl", "blur-md"])(
     "裸模糊 %s 被拦截",
     async (token) => {
-      await expectBlocked(withClass(token), ".surface-glass");
+      await expectBlocked(withClass(token), "禁用裸模糊");
     },
   );
 
@@ -559,7 +559,7 @@ describe("design-guard：合法写法不被误伤", () => {
     const classes = [
       "max-w-[740px] w-[248px] grid-cols-[1fr_auto] h-[calc(100vh-40px)] translate-x-[3px] w-1/2",
       "bg-ink text-fg-secondary border-hairline text-on-ink bg-surface-canvas hover:bg-fill-hover",
-      "shadow-composer shadow-popover shadow-none surface-glass composer-fade animate-breathe animate-none",
+      "shadow-composer shadow-popover shadow-none composer-fade animate-breathe animate-none",
       "ring-accent focus-visible:ring-2 focus-visible:ring-accent outline-accent bg-accent/10",
       "rounded-md rounded-none text-ui text-meta duration-140 ease-apple [--gap:4px] [width:12px]",
       "bg-transparent text-current border-current disabled:opacity-50",

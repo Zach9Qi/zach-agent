@@ -17,7 +17,7 @@ updated: 2026-12-09
 | `--shadow-*`、`--inset-shadow-*`、`--drop-shadow-*`、`--text-shadow-*` | 仅 `--shadow-sheet`、`--shadow-card`、`--shadow-composer`、`--shadow-popover` | `shadow-lg`、`drop-shadow-xl`、`inset-shadow-sm`、`text-shadow-md` |
 | `--radius-*` | `xs` / `sm` / `md` / `lg` 四档 | `rounded-xl`、`rounded-2xl`、`rounded-3xl` |
 | `--text-*` | 第 3 节六档字号 | `text-xs`、`text-sm`、`text-2xl` |
-| `--blur-*` | 无（磨砂只走 `.surface-glass`） | `blur-md`、`backdrop-blur-xl` |
+| `--blur-*` | 无（全站禁用裸模糊与毛玻璃） | `blur-md`、`backdrop-blur-xl` |
 | `--ease-*` | `--ease-apple` | `ease-in-out`、`ease-out` |
 | `--animate-*` | 仅 `--animate-breathe` | `animate-spin`、`animate-ping`、`animate-pulse`、`animate-bounce` |
 
@@ -42,7 +42,6 @@ updated: 2026-12-09
 | `--surface-sidebar` | `bg-surface-sidebar` | `#EEF1F5` | `#101216` | 应用外框底座与左栏通顶实体背景（温润冷石板 / 深石墨） |
 | `--surface-subtle` | `bg-surface-subtle` | `#F2F4F8` | `#1D212B` | 代码块底、工具详情、指标微分组与内凹输入胶囊（只放在 canvas / raised 上，亮色下与 sidebar 对比微弱，不直接铺在左栏） |
 | `--surface-raised` | `bg-surface-raised` | `#FFFFFF` | `#232834` | 悬浮输入舱、流内审批卡、侧栏选中/新建卡片、设置分组、服务商卡、弹层与居中对话框 |
-| `--surface-glass` | `bg-surface-glass` | `rgb(250 251 253 / 0.86)` | `rgb(22 25 32 / 0.84)` | 仅限应用内“内容滚过”的浮层微磨砂（配 `.surface-glass`；输入舱遮挡过渡走 `.composer-fade`） |
 | `--surface-scrim` | `bg-surface-scrim` | `rgb(15 23 42 / 0.24)` | `rgb(0 0 0 / 0.56)` | 仅限居中模态对话框遮罩层，不承载文字 |
 
 ### 交互填充层（Fill）
@@ -180,9 +179,6 @@ updated: 2026-12-09
 - `shadow-popover`（浮层菜单与居中对话框）：
   - 亮：`0 10px 30px -4px rgb(15 23 42 / 0.12), 0 0 0 1px rgb(15 23 42 / 0.08)`
   - 暗：`0 14px 36px rgb(0 0 0 / 0.56), 0 0 0 1px rgb(255 255 255 / 0.12)`
-
-### 磨砂工具类（唯一入口）
-- `.surface-glass`：`background-color: var(--surface-glass); backdrop-filter: blur(12px); -webkit-backdrop-filter: blur(12px);`。`--blur-*` 已清空，`backdrop-blur-*` 不生成 CSS；`backdrop-blur-[…]` 由门禁拦截。
 
 ### 遮挡工具类（唯一入口）
 - `.composer-fade`：`background-image: linear-gradient(to top, var(--surface-canvas) calc(100% - 40px), transparent)`。只用于底部悬浮输入舱的停靠层：底部为画布实色（盖住输入舱下方 `16px` 底缝），向上 `40px` 渐隐到透明，让滚动中的正文退到输入舱之后。这是全站唯一允许的渐变，且只能以这个语义类名出现；`bg-linear-*`、`bg-gradient-*`、`from-*`、`via-*`、`to-*` 与任意值渐变仍由门禁拦截。
