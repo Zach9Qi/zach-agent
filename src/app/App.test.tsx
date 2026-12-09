@@ -839,6 +839,100 @@ describe("App 桌面工作台：窗口外观、冷启动与会话管理", () => 
     expect(within(screen.getByRole("banner")).getByText("demo")).toBeVisible();
     expect(composer).toHaveValue("第一轮提问");
     expect(composer).toHaveFocus();
+
+    // 7. 完成回退后进入设置页再返回对话：不应再次抢焦输入框。
+    await user.click(within(nav).getByRole("button", { name: "设置" }));
+    expect(await screen.findByRole("button", { name: "返回对话" })).toBeVisible();
+    await user.click(screen.getByRole("button", { name: "返回对话" }));
+    const remountedComposer = await within(screen.getByRole("main")).findByRole("textbox", {
+      name: "输入消息",
+    });
+    expect(remountedComposer).not.toHaveFocus();
+  });
+
+  it("回退预览竞态防护：在途禁发、切设置作废迟到返回/报错、取消预览不抹除既有缺密钥报错", async () => {
+    const user = userEvent.setup();
+    const t1 = new Date(2026, 11, 9, 11, 0, 0).getTime();
+    const t2 = new Date(2026, 11, 9, 11, 0, 10).getTime();
+
+    const harness = setupDesktopMock({
+      platform: "windows",
+      apiKeyConfigured: false,
+      initialSessions: [
+        {
+          id: "s-race",
+          title: "竞态防护会话",
+          model: "claude-sonnet-4-5",
+          createdAtMs: t1,
+          updatedAtMs: t2,
+          isActive: false,
+        },
+      ],
+      initialMessages: {
+        "s-race": [
+          { id: "s-race:msg:0", role: "user", content: "初始提问", createdAtMs: t1 },
+          {
+            id: "s-race:msg:1",
+            role: "assistant",
+            content: "初始回答",
+            createdAtMs: t2,
+            status: "completed",
+          },
+        ],
+      },
+    });
+
+    render(<App />);
+    const main = screen.getByRole("main");
+    expect(await within(main).findByText("初始回答")).toBeVisible();
+
+    // 1. 先触发 MISSING_API_KEY 报错（保留「前往设置」横幅）。
+    const composer = within(main).getByRole("textbox", { name: "输入消息" });
+    await submitText(composer, "带草稿尝试发送");
+    expect(await within(main).findByRole("alert")).toHaveTextContent("尚未配置 API 密钥");
+
+    // 2. 查看回退预览后点取消：不得抹除原有的 MISSING_API_KEY 横幅。
+    await user.click(within(main).getByRole("button", { name: "回退到此消息" }));
+    const previewDialog = await screen.findByRole("dialog", { name: "回退到此消息" });
+    await user.click(within(previewDialog).getByRole("button", { name: "取消" }));
+    expect(screen.queryByRole("dialog")).toBeNull();
+    expect(within(main).getByRole("alert")).toHaveTextContent("尚未配置 API 密钥");
+
+    // 3. preview_rewind 在途期间：发送按钮禁用，且进入设置后迟到的 resolve 不得在返回后突弹旧弹窗。
+    harness.deferNextPreviewRewind = true;
+    await user.click(within(main).getByRole("button", { name: "回退到此消息" }));
+    expect(within(main).getByRole("button", { name: "发送" })).toBeDisabled();
+
+    const nav = screen.getByRole("navigation", { name: "侧栏" });
+    await user.click(within(nav).getByRole("button", { name: "设置" }));
+    expect(await screen.findByRole("button", { name: "返回对话" })).toBeVisible();
+    await act(async () => {
+      harness.resolveDeferredPreviewRewind?.();
+      await Promise.resolve();
+    });
+    await user.click(screen.getByRole("button", { name: "返回对话" }));
+    expect(await within(screen.getByRole("main")).findByText("初始回答")).toBeVisible();
+    expect(screen.queryByRole("dialog")).toBeNull();
+
+    // 4. preview_rewind 在途时切入设置后迟到的 reject 同样被静默作废，不篡改会话原错误。
+    harness.deferNextPreviewRewind = true;
+    await user.click(
+      within(screen.getByRole("main")).getByRole("button", { name: "回退到此消息" }),
+    );
+    await user.click(within(screen.getByRole("navigation", { name: "侧栏" })).getByRole("button", { name: "设置" }));
+    expect(await screen.findByRole("button", { name: "返回对话" })).toBeVisible();
+    await act(async () => {
+      harness.rejectDeferredPreviewRewind?.({
+        code: "STORAGE_ERROR",
+        message: "迟到的过期预览失败",
+        retryable: false,
+      });
+      await Promise.resolve();
+    });
+    await user.click(screen.getByRole("button", { name: "返回对话" }));
+    const alertAfterReturn = await within(screen.getByRole("main")).findByRole("alert");
+    expect(alertAfterReturn).toHaveTextContent("尚未配置 API 密钥");
+    expect(alertAfterReturn).not.toHaveTextContent("迟到的过期预览失败");
   });
 });
 

@@ -161,12 +161,15 @@ export function ChatWorkspace({
   onScrollToBottom = NOOP,
 }: ChatWorkspaceProps) {
   const textareaRef = useRef<HTMLTextAreaElement>(null);
+  const handledFocusSignalRef = useRef(focusComposerSignal);
   useAutoResizeTextarea(textareaRef, draft);
 
   // 回退确认弹窗关闭并提交新消息列表后，由单调递增信号驱动聚焦输入框并将光标移至文末，
-  // 晚于 Dialog 卸载清理阶段执行，避免 previousFocusRef 回焦抢占焦点（ADR-0023 第 5 节）。
+  // 晚于 Dialog 卸载清理阶段执行，避免 previousFocusRef 回焦抢占焦点（ADR-0023 第 5 节）；
+  // 记录已处理信号值，避免切入设置页再返回重新挂载时无端抢焦。
   useEffect(() => {
-    if (focusComposerSignal <= 0) return;
+    if (focusComposerSignal <= handledFocusSignalRef.current) return;
+    handledFocusSignalRef.current = focusComposerSignal;
     const textarea = textareaRef.current;
     if (!textarea) return;
     textarea.focus();
@@ -175,7 +178,12 @@ export function ChatWorkspace({
   }, [focusComposerSignal]);
 
   const canSend =
-    isDesktop && !isStreaming && !sessionLoading && !workspaceSaving && draft.trim() !== "";
+    isDesktop &&
+    !isStreaming &&
+    !sessionLoading &&
+    !workspaceSaving &&
+    !rewindBusy &&
+    draft.trim() !== "";
 
   const hasPendingApproval = approvals.some(isPendingApproval);
 

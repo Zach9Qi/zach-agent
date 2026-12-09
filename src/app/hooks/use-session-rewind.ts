@@ -45,6 +45,7 @@ export function useSessionRewind({
   const previewSeqRef = useRef(0);
   const inFlightPreviewRef = useRef<PreviewingTarget | null>(null);
   const submittingRef = useRef(false);
+  const previewErrorSessionRef = useRef<string | null>(null);
 
   useEffect(() => {
     mountedRef.current = true;
@@ -109,7 +110,10 @@ export function useSessionRewind({
           ) {
             return;
           }
-          setSessionError(sessionId, null);
+          if (previewErrorSessionRef.current === sessionId) {
+            previewErrorSessionRef.current = null;
+            setSessionError(sessionId, null);
+          }
           setSubmitError(null);
           setPreview(result);
         },
@@ -119,9 +123,16 @@ export function useSessionRewind({
             if (mountedRef.current) setPreviewingTarget(null);
           }
           if (!mountedRef.current) return;
-          if (previewSeqRef.current !== reqSeq || coord.deletedSessionIds.has(sessionId)) {
+          if (
+            previewSeqRef.current !== reqSeq ||
+            coord.activeSessionId !== sessionId ||
+            coord.loadSeq !== startLoadSeq ||
+            coord.deletedSessionIds.has(sessionId) ||
+            runs.activeRuns.has(sessionId)
+          ) {
             return;
           }
+          previewErrorSessionRef.current = sessionId;
           setSessionError(sessionId, normalizeIpcError(error));
         },
       );
@@ -157,6 +168,9 @@ export function useSessionRewind({
         // 同一批状态提交内先替换消息列表（卸载原触发回退按钮）并关闭弹窗，
         // 随后由 ChatWorkspace 的 effect 在 Dialog 卸载清理完成后聚焦输入框。
         applyRewindResult(result);
+        if (previewErrorSessionRef.current === sessionId) {
+          previewErrorSessionRef.current = null;
+        }
         setPreview(null);
         setSubmitError(null);
         if (coord.activeSessionId === sessionId) {

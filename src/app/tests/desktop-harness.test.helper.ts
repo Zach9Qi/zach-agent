@@ -105,6 +105,9 @@ export interface DesktopTestHarness {
   rewindPreviews?: Record<string, Partial<RewindPreviewDto>> | undefined;
   failNextPreviewRewind?: IpcError | undefined;
   failNextRewindSession?: IpcError | undefined;
+  deferNextPreviewRewind?: boolean | undefined;
+  resolveDeferredPreviewRewind?: (() => void) | undefined;
+  rejectDeferredPreviewRewind?: ((error: IpcError) => void) | undefined;
   dialogPaths: Array<string | null>;
   resolveApprovalQueue: Array<{ resolved?: boolean; error?: IpcError }>;
   syncModelsResult?: string[] | undefined;
@@ -1035,6 +1038,21 @@ export function setupDesktopMock(options?: {
           hasTerminalExec: false,
           ...harness.rewindPreviews?.[input.messageId],
         };
+        if (harness.deferNextPreviewRewind) {
+          harness.deferNextPreviewRewind = false;
+          return new Promise<RewindPreviewDto>((resolve, reject) => {
+            harness.resolveDeferredPreviewRewind = () => {
+              harness.resolveDeferredPreviewRewind = undefined;
+              harness.rejectDeferredPreviewRewind = undefined;
+              resolve(preview);
+            };
+            harness.rejectDeferredPreviewRewind = (error) => {
+              harness.resolveDeferredPreviewRewind = undefined;
+              harness.rejectDeferredPreviewRewind = undefined;
+              reject(error);
+            };
+          });
+        }
         return Promise.resolve(preview);
       }
       case "rewind_session": {

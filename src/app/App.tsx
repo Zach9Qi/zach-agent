@@ -140,6 +140,7 @@ function WorkbenchShell() {
   }
 
   function openSettings(tab: SettingsTabId = "general") {
+    rewind.resetForSessionChange();
     setSettingsTab(tab);
     setView("settings");
     runtime.refreshTerminalShells();
