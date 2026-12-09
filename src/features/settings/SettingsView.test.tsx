@@ -370,7 +370,7 @@ describe("SettingsView 导航、搜索、通用步数上限与状态提示", () 
     expect(screen.getByLabelText("单轮步数上限")).toHaveValue("120");
   });
 
-  it("通用 Tab 受控终端 shell 选择支持保存、不可用项禁用、失败回滚报错与提示展示", async () => {
+  it("通用 Tab 受控终端 shell 选择隐藏不可用候选、展示对应图标并支持保存与失败回滚", async () => {
     const user = userEvent.setup();
     const initialShells: TerminalShellsDto = {
       ...baseTerminalShells,
@@ -402,19 +402,26 @@ describe("SettingsView 导航、搜索、通用步数上限与状态提示", () 
 
     const trigger = screen.getByRole("combobox", { name: "终端 shell" });
     expect(trigger).toHaveTextContent("自动（PowerShell 7）");
+    expect(trigger.querySelector('svg[data-terminal-shell-icon="auto"]')).not.toBeNull();
 
-    // 展开后不可用候选可见但禁用。
+    // 展开后未检测到的 Git Bash 直接不显示，可用项带各自终端图标。
     await user.click(trigger);
     const listbox = screen.getByRole("listbox");
-    expect(within(listbox).getByRole("option", { name: "Git Bash（未检测到）" })).toHaveAttribute(
-      "aria-disabled",
-      "true",
-    );
+    expect(within(listbox).queryByRole("option", { name: /Git Bash/ })).toBeNull();
+    const pwshOpt = within(listbox).getByRole("option", { name: "PowerShell 7" });
+    const ps51Opt = within(listbox).getByRole("option", { name: "Windows PowerShell 5.1" });
+    expect(pwshOpt.querySelector('svg[data-terminal-shell-icon="pwsh"]')).not.toBeNull();
+    expect(
+      ps51Opt.querySelector('svg[data-terminal-shell-icon="windowsPowerShell"]'),
+    ).not.toBeNull();
 
-    // 选择可用项后调用 onSetTerminalShell 并更新显示值。
-    await user.click(within(listbox).getByRole("option", { name: "Windows PowerShell 5.1" }));
+    // 选择可用项后调用 onSetTerminalShell，触发器切为对应图标与名称。
+    await user.click(ps51Opt);
     expect(onSetTerminalShell).toHaveBeenCalledWith("windowsPowerShell");
     expect(trigger).toHaveTextContent("Windows PowerShell 5.1");
+    expect(
+      trigger.querySelector('svg[data-terminal-shell-icon="windowsPowerShell"]'),
+    ).not.toBeNull();
 
     // 后端返回 INVALID_INPUT 时回滚到上一次成功值并显示错误原因。
     await pickCustomSelectOption(user, "终端 shell", "PowerShell 7");
@@ -430,7 +437,8 @@ describe("SettingsView 导航、搜索、通用步数上限与状态提示", () 
     expect(screen.getByRole("combobox", { name: "终端 shell" })).toBeVisible();
   });
 
-  it("通用 Tab 受控终端支持回退提示、无可用 shell 提示与非桌面禁用态", () => {
+  it("通用 Tab 受控终端支持失效回退显示、点选自动清除失效偏好、无可用提示与非桌面禁用态", async () => {
+    const user = userEvent.setup();
     const fallbackShells: TerminalShellsDto = {
       ...baseTerminalShells,
       selected: "gitBash",
@@ -439,14 +447,30 @@ describe("SettingsView 导航、搜索、通用步数上限与状态提示", () 
         opt.id === "gitBash" ? { ...opt, available: false, path: null } : opt,
       ),
     };
+    const onSetTerminalShell = vi.fn().mockResolvedValueOnce({
+      ...fallbackShells,
+      selected: null,
+      selectedUnavailable: false,
+    });
 
     const { rerender } = renderSettings({
       initialTab: "general",
       terminalShells: fallbackShells,
+      onSetTerminalShell,
       aboutSlot: null,
     });
+    const trigger = screen.getByRole("combobox", { name: "终端 shell" });
+    expect(trigger).toHaveTextContent("自动（PowerShell 7）");
     expect(screen.getByRole("status")).toHaveTextContent("Git Bash");
     expect(screen.getByRole("status")).toHaveTextContent("PowerShell 7");
+
+    // 失效回退态下点击“自动（PowerShell 7）”应调用 onSetTerminalShell(null) 清除失效偏好并消去提示。
+    await user.click(trigger);
+    const listbox = screen.getByRole("listbox");
+    expect(within(listbox).queryByRole("option", { name: /Git Bash/ })).toBeNull();
+    await user.click(within(listbox).getByRole("option", { name: "自动（PowerShell 7）" }));
+    expect(onSetTerminalShell).toHaveBeenCalledWith(null);
+    expect(screen.queryByRole("status")).toBeNull();
 
     rerender(
       <SettingsView

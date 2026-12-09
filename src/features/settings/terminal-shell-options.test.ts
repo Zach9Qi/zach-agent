@@ -8,7 +8,7 @@ import {
   buildTerminalShellSelectOptions,
   deriveTerminalShellNotice,
   fromTerminalShellSelectValue,
-  toTerminalShellSelectValue,
+  resolveTerminalShellSelectValue,
 } from "./terminal-shell-options";
 
 const PWSH_OPT: TerminalShellOptionDto = {
@@ -60,14 +60,38 @@ const UNIX_ZSH_OPT: TerminalShellOptionDto = {
 };
 
 describe("terminal-shell-options 选项与提示推导", () => {
-  it("选择值与偏好值双向转换", () => {
-    expect(toTerminalShellSelectValue(null)).toBe(AUTO_TERMINAL_SHELL_VALUE);
-    expect(toTerminalShellSelectValue("gitBash")).toBe("gitBash");
+  it("选择值与偏好值双向转换，不可用或不在当前平台候选表的偏好回退为自动", () => {
     expect(fromTerminalShellSelectValue(AUTO_TERMINAL_SHELL_VALUE)).toBeNull();
     expect(fromTerminalShellSelectValue("windowsPowerShell")).toBe("windowsPowerShell");
+
+    expect(resolveTerminalShellSelectValue(null)).toBe(AUTO_TERMINAL_SHELL_VALUE);
+    expect(
+      resolveTerminalShellSelectValue({
+        selected: "windowsPowerShell",
+        effective: PS51_OPT,
+        selectedUnavailable: false,
+        options: [PWSH_OPT, PS51_OPT, GIT_BASH_UNAVAILABLE_OPT],
+      }),
+    ).toBe("windowsPowerShell");
+    expect(
+      resolveTerminalShellSelectValue({
+        selected: "gitBash",
+        effective: PWSH_OPT,
+        selectedUnavailable: true,
+        options: [PWSH_OPT, PS51_OPT, GIT_BASH_UNAVAILABLE_OPT],
+      }),
+    ).toBe(AUTO_TERMINAL_SHELL_VALUE);
+    expect(
+      resolveTerminalShellSelectValue({
+        selected: "pwsh",
+        effective: UNIX_SH_OPT,
+        selectedUnavailable: false,
+        options: [UNIX_BASH_OPT, UNIX_ZSH_OPT],
+      }),
+    ).toBe(AUTO_TERMINAL_SHELL_VALUE);
   });
 
-  it("自动项文本包含当前生效 shell，不可用候选保留展示并禁用", () => {
+  it("自动项文本包含当前生效 shell，未检测到的候选直接隐藏不生成禁用项", () => {
     const shells: TerminalShellsDto = {
       selected: null,
       effective: PWSH_OPT,
@@ -79,7 +103,6 @@ describe("terminal-shell-options 选项与提示推导", () => {
       { value: "auto", label: "自动（PowerShell 7）" },
       { value: "pwsh", label: "PowerShell 7" },
       { value: "windowsPowerShell", label: "Windows PowerShell 5.1" },
-      { value: "gitBash", label: "Git Bash（未检测到）", disabled: true },
     ]);
 
     // 显式选中可用 shell 时，effective 即当前显式项而非自动解析结果，“自动”项不误标显式项名称。
@@ -95,7 +118,7 @@ describe("terminal-shell-options 选项与提示推导", () => {
     });
   });
 
-  it("数据为空或无可用 shell 时自动项仅显示“自动”，跨平台残余偏好补禁用项", () => {
+  it("数据为空、无可用 shell 或跨平台失效偏好时仅保留自动与当前平台可用候选", () => {
     expect(buildTerminalShellSelectOptions(null)).toEqual([{ value: "auto", label: "自动" }]);
 
     const noEffective: TerminalShellsDto = {
@@ -106,7 +129,6 @@ describe("terminal-shell-options 选项与提示推导", () => {
     };
     expect(buildTerminalShellSelectOptions(noEffective)).toEqual([
       { value: "auto", label: "自动" },
-      { value: "pwsh", label: "PowerShell 7（未检测到）", disabled: true },
     ]);
 
     const crossPlatform: TerminalShellsDto = {
@@ -118,8 +140,6 @@ describe("terminal-shell-options 选项与提示推导", () => {
     expect(buildTerminalShellSelectOptions(crossPlatform)).toEqual([
       { value: "auto", label: "自动（/bin/sh）" },
       { value: "bash", label: "bash" },
-      { value: "zsh", label: "zsh（未检测到）", disabled: true },
-      { value: "pwsh", label: "PowerShell 7（未检测到）", disabled: true },
     ]);
   });
 

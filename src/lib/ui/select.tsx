@@ -7,6 +7,7 @@ import {
   useRef,
   useState,
   type KeyboardEvent,
+  type ReactNode,
 } from "react";
 import { createPortal } from "react-dom";
 
@@ -18,6 +19,7 @@ import { useDismissibleLayer } from "./use-dismissible-layer";
 export interface SelectOption<T extends string = string> {
   value: T;
   label: string;
+  icon?: ReactNode;
   disabled?: boolean;
 }
 
@@ -29,6 +31,8 @@ export interface SelectProps<T extends string = string> {
   value: T;
   options: readonly SelectOption<T>[];
   onValueChange: (value: T) => void;
+  /** 允许重新点击当前显示值也触发 onValueChange（如底层已存偏好失效并回退显示“自动”时，点选“自动”可清除失效偏好）。 */
+  allowReselect?: boolean;
   disabled?: boolean;
   placeholder?: string;
   size?: "sm" | "md";
@@ -133,6 +137,7 @@ export function Select<T extends string = string>({
   value,
   options,
   onValueChange,
+  allowReselect = false,
   disabled = false,
   placeholder = "请选择",
   size = "md",
@@ -191,12 +196,12 @@ export function Select<T extends string = string>({
   const selectOption = useCallback(
     (opt: SelectOption<T>) => {
       if (opt.disabled) return;
-      if (opt.value !== value) {
+      if (allowReselect || opt.value !== value) {
         onValueChange(opt.value);
       }
       closeMenu(true);
     },
-    [closeMenu, onValueChange, value],
+    [allowReselect, closeMenu, onValueChange, value],
   );
 
   // 弹层首次绘制后按实际渲染宽度校正水平位置，防止超宽选项溢出右视口。
@@ -363,8 +368,15 @@ export function Select<T extends string = string>({
           CONTROL_WIDTH_CLASS.field,
         )}
       >
-        <span className="min-w-0 flex-1 truncate">
-          {selectedOption ? selectedOption.label : placeholder}
+        <span className="flex min-w-0 flex-1 items-center gap-2">
+          {selectedOption?.icon && (
+            <span aria-hidden className="inline-flex shrink-0 items-center">
+              {selectedOption.icon}
+            </span>
+          )}
+          <span className="min-w-0 flex-1 truncate">
+            {selectedOption ? selectedOption.label : placeholder}
+          </span>
         </span>
         <ChevronsUpDown
           size={14}
@@ -425,7 +437,14 @@ export function Select<T extends string = string>({
                         : "text-fg hover:bg-fill-hover",
                   )}
                 >
-                  <span className="min-w-0 flex-1 truncate">{opt.label}</span>
+                  <span className="flex min-w-0 flex-1 items-center gap-2">
+                    {opt.icon && (
+                      <span aria-hidden className="inline-flex shrink-0 items-center">
+                        {opt.icon}
+                      </span>
+                    )}
+                    <span className="min-w-0 flex-1 truncate">{opt.label}</span>
+                  </span>
                   {isSelected && (
                     <Check size={14} strokeWidth={1.6} aria-hidden className="shrink-0 text-fg" />
                   )}

@@ -400,8 +400,9 @@ describe("design-guard：AI 俗套图标", () => {
   });
 });
 
-// unplugin-icons 的 ~icons/<集合>/<图标> 虚拟模块：俗套图标在任何文件都拦，厂商图标原语里也不例外。
+// unplugin-icons 的 ~icons/<集合>/<图标> 虚拟模块：俗套图标在任何文件都拦，品牌图标原语里也不例外。
 const BRAND_ICON_FILE = "src/lib/ui/provider-icon.tsx";
+const TERMINAL_SHELL_ICON_FILE = "src/lib/ui/terminal-shell-icon.tsx";
 
 describe("design-guard：~icons 俗套图标与品牌彩色收口", () => {
   it.each([
@@ -426,11 +427,13 @@ describe("design-guard：~icons 俗套图标与品牌彩色收口", () => {
     'import R from "~icons/mdi/robot.svg";',
     'import S from "/~icons/ph/sparkle";',
     'import B from "virtual/icons/lucide/bot";',
-  ])("%s 在厂商图标原语里同样被拦截", async (code) => {
-    const errors = await guard(`${code}\n`, BRAND_ICON_FILE);
-    expect(errors, code).toHaveLength(1);
-    expect(errors[0]?.message).toContain("Terminal");
-    expect(errors[0]?.message).toContain(DOC);
+  ])("%s 在品牌图标原语里同样被拦截", async (code) => {
+    for (const file of [BRAND_ICON_FILE, TERMINAL_SHELL_ICON_FILE]) {
+      const errors = await guard(`${code}\n`, file);
+      expect(errors, `${file}: ${code}`).toHaveLength(1);
+      expect(errors[0]?.message).toContain("Terminal");
+      expect(errors[0]?.message).toContain(DOC);
+    }
   });
 
   it("俗套图标在普通文件只报俗套图标一条", async () => {
@@ -440,6 +443,7 @@ describe("design-guard：~icons 俗套图标与品牌彩色收口", () => {
   it.each([
     'import OpenAi from "~icons/logos/openai-icon";',
     'import Zhipu from "~icons/thesvg-color/zhipu";',
+    'import Pwsh from "~icons/devicon/powershell";',
     'import Home from "~icons/mdi/home";',
     'import Chat from "virtual:icons/lucide/message-square";',
     'export { default as Logo } from "~icons/logos/anthropic-icon";',
@@ -447,17 +451,19 @@ describe("design-guard：~icons 俗套图标与品牌彩色收口", () => {
     'import L from "virtual/icons/logos/openai-icon";',
     'import L from "/~icons/logos/openai-icon.jsx";',
     'import L from "~icons/logos";',
-  ])("%s 在厂商图标原语之外被拦截", async (code) => {
+  ])("%s 在品牌图标原语之外被拦截", async (code) => {
     await expectBlocked(`${code}\n`, "src/lib/ui/provider-icon.tsx");
   });
 
   it("名字近似但不在原语路径上的文件不放行", async () => {
-    const errors = await guard('import Q from "~icons/logos/qwen-icon";\nexport const q = Q;\n', "src/lib/ui/provider-icon-extra.tsx");
-    expect(errors).toHaveLength(1);
+    for (const file of ["src/lib/ui/provider-icon-extra.tsx", "src/lib/ui/terminal-shell-icon-extra.tsx"]) {
+      const errors = await guard('import Q from "~icons/logos/qwen-icon";\nexport const q = Q;\n', file);
+      expect(errors).toHaveLength(1);
+    }
   });
 
-  it("厂商图标原语里的品牌 logo 与中性 Iconify 图标放行", async () => {
-    const code = [
+  it("品牌图标原语里的厂商与终端 shell 官方 logo 放行", async () => {
+    const providerCode = [
       'import AnthropicLogo from "~icons/logos/anthropic-icon";',
       'import OpenAiLogo from "~icons/logos/openai-icon";',
       'import KimiLogo from "~icons/logos/kimi-icon-clean";',
@@ -469,7 +475,18 @@ describe("design-guard：~icons 俗套图标与品牌彩色收口", () => {
       "export const all = [AnthropicLogo, OpenAiLogo, KimiLogo, OpenAiLogoDark, ZhipuLogo, BotMessage, Bottom, Star];",
       "",
     ].join("\n");
-    expect(await guard(code, BRAND_ICON_FILE)).toEqual([]);
+    expect(await guard(providerCode, BRAND_ICON_FILE)).toEqual([]);
+
+    const shellCode = [
+      'import PwshLogo from "~icons/devicon/powershell";',
+      'import Ps51Logo from "~icons/vscode-icons/file-type-powershell";',
+      'import GitLogo from "~icons/devicon/git";',
+      'import BashLogo from "~icons/logos/bash-icon";',
+      'import ZshLogo from "~icons/vscode-icons/file-type-zsh";',
+      "export const shells = [PwshLogo, Ps51Logo, GitLogo, BashLogo, ZshLogo];",
+      "",
+    ].join("\n");
+    expect(await guard(shellCode, TERMINAL_SHELL_ICON_FILE)).toEqual([]);
   });
 });
 
