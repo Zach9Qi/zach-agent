@@ -22,4 +22,3 @@ workspace = true
 
 [dev-dependencies]
 tokio = { version = "1.54.1", features = ["rt-multi-thread", "net", "io-util", "macros", "time", "sync"] }
-toml = "1"

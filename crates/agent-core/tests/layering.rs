@@ -4,7 +4,7 @@
 //! 和“源码里写了 `use ...`”这两种情况，这里补上。每条检查都先用故意违规的样例
 //! 证明它拦得住，再对真实代码断言干净，免得检查本身写错时永远是绿的。
 
-mod common;
+use super::common;
 
 use std::collections::{BTreeSet, HashMap};
 use std::path::{Path, PathBuf};

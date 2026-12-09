@@ -560,9 +560,6 @@ dependencies = [
 [[package]]
 name = "command-guard"
 version = "0.1.0"
-dependencies = [
- "toml",
-]
 
 [[package]]
 name = "concurrent-queue"
@@ -3163,7 +3160,6 @@ dependencies = [
  "serde",
  "serde_json",
  "tokio",
- "toml",
 ]
 
 [[package]]
@@ -3636,7 +3632,6 @@ version = "0.1.0"
 dependencies = [
  "serde",
  "serde_json",
- "toml",
 ]
 
 [[package]]
@@ -5620,7 +5615,6 @@ name = "workspace-sandbox"
 version = "0.1.0"
 dependencies = [
  "tempfile",
- "toml",
 ]
 
 [[package]]

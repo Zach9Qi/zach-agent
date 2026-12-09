@@ -13,3 +13,4 @@ mod keychain;
 mod layering;
 mod providers_and_policy;
 mod stream_redact;
+mod workspace_layering;

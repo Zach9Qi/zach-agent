@@ -1,7 +1,7 @@
 //! 守住微内核清单约束：对外报告的元信息来自本 crate 的 Cargo.toml，
 //! 以及 agent-core 的任何依赖表里都不出现桌面壳、异步运行时、HTTP/TLS、数据库或钥匙串库。
 
-mod common;
+use super::common;
 
 use std::path::Path;
 

@@ -566,20 +566,22 @@ async fn timeout_kills_child_and_grandchild_process_tree() {
     let pid_file = temp.path().join("timeout_grandchild.pid");
     let cmd = grandchild_spawn_command("timeout_grandchild.pid");
 
-    let cfg = TerminalConfig::new(temp.path()).with_timeout_bounds(100, 5_000, 10_000);
+    // Windows 下 PowerShell 冷启动与写 PID 文件耗时较长保留 5s 裕量，Unix 下 sh 启动毫秒级用 1.5s 缩短测试等待。
+    let timeout_ms: u64 = if cfg!(windows) { 5_000 } else { 1_500 };
+    let cfg = TerminalConfig::new(temp.path()).with_timeout_bounds(100, timeout_ms, 10_000);
     let tool = TerminalTool::new(cfg).expect("初始化工具失败");
     let cancel = CancelSource::new();
 
     let out = tokio::time::timeout(
         Duration::from_secs(15),
         tool.execute(
-            make_call(json!({ "command": cmd, "timeout_ms": 5_000 })),
+            make_call(json!({ "command": cmd, "timeout_ms": timeout_ms })),
             cancel.token(),
             agent_core::ToolProgress::noop(),
         ),
     )
     .await
-    .expect("超时命令应在 5s 左右返回")
+    .expect("超时命令应在设定时限内返回")
     .expect("超时应返回 ToolOutput { is_error: true }");
 
     assert!(out.is_error, "超时必须返回 is_error = true");
