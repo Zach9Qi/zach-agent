@@ -64,8 +64,9 @@ updated: 2026-12-09
 - `command-guard` 新增 `ShellSyntax { Posix, PowerShell }`。`has_unquoted_redirection_or_wildcard_for` 与 `classify_safe_command_prefix_for` 的 `is_windows: bool` 参数改为 `ShellSyntax`；删除 `cmd.exe` 分支（`^`、`%`、单引号非定界等规则）及隐含平台的 `has_unquoted_redirection_or_wildcard` / `classify_safe_command_prefix` 包装函数。POSIX 分支保持现有规则。
 - PowerShell 分支采用保守白名单：整条原始命令只有在下列条件全部成立时才可能授予安全前缀，否则只能按整条命令精确字面授权。
   - 引号外只允许 ASCII 字母数字、空格、制表符与 `- _ . / : = + ~`；`\` 只允许出现在字母数字、`_`、`.`、`-` 之前（Windows 相对路径）。其余字符一律判不安全，包括 `` ` `` `$` `@` `#` `%` `!` `^` `,` `;` `|` `&` `<` `>` `(` `)` `{` `}` `[` `]` `*` `?`、换行与任何非 ASCII 字符（PowerShell 把 `–` `—` `―` 当作 `-`，把 `‘ ’ ‚ ‛ “ ” „` 当作引号）。
+  - 引号外以 `-` 开头的记号（含 `--`）不得含 `.`；要传带点的值必须整体加引号。
   - 单引号内只允许除 `'` `"` `\` 以外的可打印 ASCII；双引号内只允许除 `"` `` ` `` `$` `\` 以外的可打印 ASCII；引号未闭合判不安全。
-  - 允许集合要同时防两层分歧：一层是 PowerShell 自身与 POSIX 词法器的分歧；另一层是 PowerShell 向原生程序传参时重新加引号。PS 5.1 与 pwsh 7.0～7.2 用 legacy 方式拼命令行，对含空白的参数整体包一层双引号，但不转义内部的 `"` 与结尾的 `\`；pwsh 7.3+ 目标为 `.cmd`/`.bat` 时同样走 legacy。原生程序再按 MSVCRT（或 `cmd.exe`）规则切分，单引号里藏的 `"` 或结尾 `\` 会把 `--output=.env` 拆成独立参数。因此单、双引号内都不允许 `"` 与 `\`。
+  - 允许集合要同时防三层分歧：第一层是 PowerShell 自身与 POSIX 词法器的分歧；第二层是 PowerShell 把 `-` 开头的参数记号在第一个 `.` 处切开（人类 2026-12-09 实测：Windows PowerShell 5.1 与 pwsh 7.7.0 执行 `cmd /c echo -r.\evil.js --output.env --manifest-path../x -X:y`，都输出 `-r .\evil.js --output.env --manifest-path../x -X:y`，即单横线带点被拆，双横线带点与 `-X:y` 未被拆）。拆分后 `bun test -r.\evil.js` 在 POSIX 词法下是一个不等于 `-r` 的记号，原生程序收到的却是 `-r` 与 `.\evil.js`。双横线在实测版本中未被拆，但规则一并禁止，不依赖具体版本行为。第三层是 PowerShell 向原生程序传参时重新加引号。PS 5.1 与 pwsh 7.0～7.2 用 legacy 方式拼命令行，对含空白的参数整体包一层双引号，但不转义内部的 `"` 与结尾的 `\`；pwsh 7.3+ 目标为 `.cmd`/`.bat` 时同样走 legacy。原生程序再按 MSVCRT（或 `cmd.exe`）规则切分，单引号里藏的 `"` 或结尾 `\` 会把 `--output=.env` 拆成独立参数。因此单、双引号内都不允许 `"` 与 `\`。
   - 白名单式判定（只列允许的字符）比黑名单更不容易遗漏 PowerShell 的元字符；代价是含中文参数或 `$env:` 的命令只能精确授权。
 - 同一 PowerShell 判定同时约束持久化策略中带 `commandPattern` 的 `Allow` 规则：`PolicyConfig` 新增 `command_syntax`，语法为 PowerShell 且整条原始命令不满足上述条件时，`Allow` 命令规则视为未命中，回落 `Ask`；`Deny` / `Ask` 规则照常匹配。否则 `git status*` 这类放行规则会被 `git status "x\" ; Remove-Item -Recurse src ; #"` 绕过（POSIX 词法器把它看成一条命令，PowerShell 执行三条）。
 - `CommandAnalyzer` 仍是 POSIX 词法；高危基线与语法无关，补齐 PowerShell 常见写法：`Remove-Item` 及别名（`rm`、`ri`、`del`、`erase`、`rd`、`rmdir`）的 `-Recurse` 前缀缩写与 `-Recurse:$true`、以 `–` `—` `―` 开头的参数、`$env:SystemDrive` / `$env:SystemRoot` / `$env:windir` / `$env:HOMEDRIVE` / `${env:USERPROFILE}` 目标；`Format-Volume`、`Clear-Disk`、`Initialize-Disk`、`Remove-Partition`；`Start-Process`（含 `saps`、`start`）带 `-Verb RunAs`；`[scriptblock]::Create` 与下载器同现。`cmd.exe` 作为可被调用的程序仍然存在，`del /s`、`rd /s` 与 `cmd /c` 内联脚本解包保留。
@@ -115,7 +116,7 @@ updated: 2026-12-09
 
 ## 如何机械地守住这个决策
 
-- `crates/command-guard`：PowerShell 绕过用例矩阵（见 T-067 A1）与 POSIX 既有矩阵并列，删掉任一判定条件都会有用例失败；另有一条性质测试锁定“传参重新加引号”这一层：对每个判为安全的输入，按 PS 5.1 legacy 规则拼出命令行，再按 MSVCRT 规则切分，结果须与 POSIX 词法的 token 序列逐项相等；`is_windows` 形参与平台包装函数删除后，`cfg!(windows)` 不再出现在授权路径（`src-tauri/src/approval.rs`），由 `git grep -n "cfg!(windows)" -- src-tauri/src/approval.rs` 无输出核对。
+- `crates/command-guard`：PowerShell 绕过用例矩阵（见 T-067 A1）与 POSIX 既有矩阵并列，删掉任一判定条件都会有用例失败；另有一条性质测试锁定“参数记号拆分”与“传参重新加引号”两层：对每个判为安全的输入，先把 `-` 开头的记号在第一个 `.` 处切开，再按 PS 5.1 legacy 规则拼出命令行，再按 MSVCRT 规则切分，结果须与 POSIX 词法的 token 序列逐项相等；`is_windows` 形参与平台包装函数删除后，`cfg!(windows)` 不再出现在授权路径（`src-tauri/src/approval.rs`），由 `git grep -n "cfg!(windows)" -- src-tauri/src/approval.rs` 无输出核对。
 - `crates/approval-policy`：PowerShell 语法下 `Allow` 命令规则对绕过串回落 `Ask` 的单测。
 - `src-tauri`：被动切换后会话规则不命中、主动切换后规则被清空且切回也不命中的单测；`tests/config_contract.rs` 的 `EXPECTED_COMMANDS` 包含两项新命令。
 - `crates/tool-terminal`：各 `ShellKind` 的启动参数（含 `-ExecutionPolicy RemoteSigned`）与收尾段由纯函数单测锁定；Windows CI 上对 pwsh 与 5.1 各跑一次退出码、中文输出与进程树清理集成用例。

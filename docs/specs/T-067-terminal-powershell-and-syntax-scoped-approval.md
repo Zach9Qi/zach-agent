@@ -67,7 +67,10 @@ PowerShell 保守判定（ADR-0022 第 4 节，同一函数服务三处：授予
   - B19 `git diff '--src-prefix=a "b --output=.env'`（单引号内 `"`：legacy 传参整体包引号后，原生程序按 MSVCRT 切出独立的 `--output=.env`）
   - B20 `git diff 'a b\' ' --output=.env'`（单引号内结尾 `\`：legacy 传参不转义结尾反斜杠，包上的闭合引号被转义）
   - B21 `git log '--grep=a "b --output=.env'`
-- 给定 PowerShell 语法下任一被判为安全的输入，当按 PS 5.1 legacy 规则（参数含空白即整体包一层双引号，内部 `"` 与结尾 `\` 不转义）把 POSIX 词法 token 拼成命令行、再按 MSVCRT 规则切分时，那么结果与 POSIX 词法的 token 序列逐项相等（性质测试）。
+  - B22 `bun test -r.\evil.js`（PowerShell 把单横线参数记号在第一个 `.` 处切开，bun 实际收到 `-r` 与 `.\evil.js`；人类 2026-12-09 在 5.1 与 pwsh 7.7.0 实测确认）
+  - B23 `cargo test --manifest-path../evil/Cargo.toml`（双横线带点，实测版本未拆，按保守规则一并拒绝）
+  - B24 `git diff --output.env`（同上）
+- 给定 PowerShell 语法下任一被判为安全的输入，当先把 `-` 开头的记号在第一个 `.` 处切开、再按 PS 5.1 legacy 规则（参数含空白即整体包一层双引号，内部 `"` 与结尾 `\` 不转义）把 POSIX 词法 token 拼成命令行、再按 MSVCRT 规则切分时，那么结果与 POSIX 词法的 token 序列逐项相等（性质测试）。
 - 给定 PowerShell 语法，当命令带白名单禁用参数（`git diff --output=.env`、`cargo test --manifest-path=../x/Cargo.toml`）时，那么仍不授予安全前缀。
 - 给定 POSIX 语法，当运行现有 POSIX 矩阵时，那么结果与改动前一致。
 
@@ -83,13 +86,13 @@ PowerShell 保守判定（ADR-0022 第 4 节，同一函数服务三处：授予
 ## 验收项
 | id | 描述 | 检查命令 |
 |---|---|---|
-| A1 | （先写失败测试）PowerShell 保守判定正例 P1～P9 授予前缀、绕过串 B1～B21 不授予前缀，禁用参数仍拒绝；性质测试：P1～P9 加上用固定种子枚举的参数串（字母表含 `a`、`-`、`=`、空格、`'`、`"`、`\`，接在 `git log ` 之后），凡判为安全的，legacy 拼接后经 MSVCRT 切分须与 POSIX token 逐项相等（不引入新依赖）；POSIX 既有矩阵不变 | `cargo test -p command-guard whitelist` |
+| A1 | （先写失败测试）PowerShell 保守判定正例 P1～P9 授予前缀、绕过串 B1～B24 不授予前缀，禁用参数仍拒绝；性质测试：P1～P9 加上用固定种子枚举的参数串（字母表含 `a`、`-`、`=`、`.`、空格、`'`、`"`、`\`，接在 `git log ` 之后，含 `-` 开头的记号），凡判为安全的，经参数记号拆分与 legacy 拼接后经 MSVCRT 切分须与 POSIX token 逐项相等（不引入新依赖）；POSIX 既有矩阵不变 | `cargo test -p command-guard whitelist` |
 | A2 | （先写失败测试）高危基线 PowerShell 补齐用例命中、良性用例不命中 | `cargo test -p command-guard` |
-| A3 | （先写失败测试）PowerShell 语法下 `Allow terminal_exec git status*` 对 B1、B2、B5、B6 回落 `Ask`，`Allow git diff*` 对 B19、B20 与 `Allow git log*` 对 B21 回落 `Ask`，对 P1 仍 `Allow`；POSIX 语法下行为不变 | `cargo test -p approval-policy` |
-| A4 | （先写失败测试）会话规则按 `ShellKind` 绑定（被动切换）：跨 `Pwsh`/`WindowsPowerShell` 不命中且规则仍在、回到原 kind 重新命中；已存 `GitDiff`/`GitLog` 前缀对 B19～B21 不命中；`validate_always_upgrade` 在 PowerShell 语法下对 B2、B19 只给精确字面授权 | `cargo test -p zach-agent --lib approval` |
+| A3 | （先写失败测试）PowerShell 语法下 `Allow terminal_exec git status*` 对 B1、B2、B5、B6 回落 `Ask`，`Allow git diff*` 对 B19、B20、B24，`Allow git log*` 对 B21，`Allow bun test*` 对 B22，`Allow cargo test*` 对 B23 回落 `Ask`，对 P1 仍 `Allow`；POSIX 语法下行为不变 | `cargo test -p approval-policy` |
+| A4 | （先写失败测试）会话规则按 `ShellKind` 绑定（被动切换）：跨 `Pwsh`/`WindowsPowerShell` 不命中且规则仍在、回到原 kind 重新命中；已存 `GitDiff`/`GitLog`/`BunTest`/`CargoTest` 前缀对 B19～B24 不命中；`validate_always_upgrade` 在 PowerShell 语法下对 B2、B19 只给精确字面授权 | `cargo test -p zach-agent --lib approval` |
 | A5 | 自动解析（注入假文件系统与 `PATH`）：pwsh 标准路径优先、`PATH` 相对条目跳过、无 pwsh 回落 5.1、两者皆无返回无可用 shell；可在 Linux CI 运行 | `cargo test -p tool-terminal shell` |
 | A6 | 启动参数纯函数：PowerShell 参数序列固定且含 `-ExecutionPolicy RemoteSigned`、`-EncodedCommand` 解码后用户命令原文独立成行且含中文与各类引号不变；超长命令拒绝 | `cargo test -p tool-terminal process` |
-| A7 | Windows 集成：对 `WindowsPowerShell` 与（探测到时）`Pwsh` 各跑退出码 7/1/3/0、`中文输出`、stderr 无 `#< CLIXML`、超时整树终止；既有用例改写后通过；Unix 用例不变 | `cargo test -p tool-terminal --test terminal_integration` |
+| A7 | Windows 集成：对 `WindowsPowerShell` 与（探测到时）`Pwsh` 各跑退出码 7/1/3/0、`中文输出`、stderr 无 `#< CLIXML`、超时整树终止；用回显参数的原生程序实测 `-r.\x.js` 被拆为 `-r` 与 `.\x.js`，锁定 B22 判据所依据的拆分行为；既有用例改写后通过；Unix 用例不变 | `cargo test -p tool-terminal --test terminal_integration` |
 | A8 | Windows CI 上同时探测到 pwsh 与 powershell.exe（`CI` 环境变量存在时断言，防止 pwsh 用例在 CI 上静默缺席） | `cargo test -p tool-terminal shell` |
 | A9 | 工具描述包含显示名与语法族，5.1 说明不支持 `&&`/`||` | `cargo test -p tool-terminal` |
 | A10 | 宿主装配：解析结果为 `None` 时工具列表不含 `terminal_exec`；`Pwsh` 快照时工具描述、`PolicyConfig.command_syntax` 与审批钩子使用同一 kind；`TerminalConfig::new` 没有不带 shell 的构造路径（编译期保证，审查核对） | `cargo test -p zach-agent --test integration approval_workspace` |
