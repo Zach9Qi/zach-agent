@@ -6,6 +6,7 @@ import { ESLint } from "eslint";
 import ts from "typescript";
 import { beforeAll, describe, expect, it } from "vitest";
 import STYLES_SOURCE from "../styles.css?raw";
+import { findDisallowedConditionalTests } from "./conditional-test-guard";
 
 const LAYER_RULE = "boundaries/dependencies";
 const UNKNOWN_FILE_RULE = "boundaries/no-unknown-files";
@@ -782,5 +783,38 @@ describe("src/styles.css 零死 @utility 守卫", () => {
 
   it("真仓断言：src/styles.css 声明的全部 @utility 均在 src/ 生产源码中使用", () => {
     expect(findUnusedCssUtilities(STYLES_SOURCE, readProductionSrcFiles())).toEqual([]);
+  });
+});
+
+// ---- 前端单测条件注册 AST 守卫（随 node-guards 在 frontend 域必跑，防止仅改 src/**/*.test.* 时绕过） ----
+
+const SRC_UNIT_TEST_SOURCES = import.meta.glob<string>(
+  ["/src/**/*.test.{ts,tsx}"],
+  { query: "?raw", import: "default", eager: true },
+);
+
+describe("前端单测 AST 守卫：禁止条件注册跳过用例", () => {
+  it("负向与正向样例：拦截 if/短路/三元/白名单误用，放行测试体内常规 if", () => {
+    expect(findDisallowedConditionalTests("src/a.test.ts", 'if (false) { it("x", () => {}); }').length).toBe(1);
+    expect(
+      findDisallowedConditionalTests("src/a.test.ts", 'if (shouldRunFunctionalScheme("light")) { it("x", () => {}); }').length,
+    ).toBe(1);
+    expect(findDisallowedConditionalTests("src/a.test.tsx", 'flag && test("x", () => {});').length).toBe(1);
+    expect(
+      findDisallowedConditionalTests(
+        "src/ok.test.ts",
+        'describe("d", () => { it("ok", () => { if (flag) { expect(1).toBe(1); } }); });',
+      ),
+    ).toEqual([]);
+  });
+
+  it("真仓断言：src/ 全部单测文件均无条件注册跳过用例", () => {
+    const entries = Object.entries(SRC_UNIT_TEST_SOURCES);
+    expect(entries.length).toBeGreaterThan(20);
+    const violations: string[] = [];
+    for (const [rawPath, content] of entries.sort(([a], [b]) => a.localeCompare(b))) {
+      violations.push(...findDisallowedConditionalTests(rawPath.replace(/^\//, ""), content));
+    }
+    expect(violations).toEqual([]);
   });
 });

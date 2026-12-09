@@ -556,6 +556,7 @@ fn is_retryable_error_code(code: Option<&str>) -> bool {
 }
 
 #[cfg(test)]
+#[allow(clippy::too_many_lines)]
 mod tests {
     use std::collections::VecDeque;
 

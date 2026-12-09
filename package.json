@@ -10,7 +10,9 @@
     "preview": "vite preview",
     "lint": "eslint . --max-warnings 0",
     "typecheck": "tsc -p tsconfig.json --noEmit && tsc -p tsconfig.node.json --noEmit && tsc -p tsconfig.e2e.json --noEmit",
-    "test": "vitest run",
+    "test": "vitest run --project ui --project node-guards",
+    "test:e2e-guards": "vitest run --project e2e-guards",
+    "test:harness": "vitest run --project harness-guards",
     "test:e2e": "playwright test",
     "tauri": "tauri"
   },
