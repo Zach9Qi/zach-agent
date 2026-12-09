@@ -141,7 +141,6 @@ export function ModelTestSection({
 
   const trimmedQuery = query.trim();
   const showProviderTabs = profiles.length > 1;
-  const showProviderBadge = showProviderTabs && effectiveProviderFilter === ALL_PROVIDERS_FILTER;
   const hasAnyResult = probeSummary.completed > 0 || probeSummary.inFlight > 0;
 
   const summaryText = (() => {
@@ -385,11 +384,7 @@ export function ModelTestSection({
                           <CheckboxIndicator
                             checked={isSelected}
                             disabled={rowDisabled}
-                            aria-label={
-                              showProviderTabs
-                                ? `选择 ${providerLabel} 的 ${entry.model}`
-                                : `选择模型 ${entry.model}`
-                            }
+                            aria-label={`选择 ${providerLabel} 的 ${entry.model}`}
                             onChange={() => handleToggleOne(entry.key)}
                           />
                           <span className="flex min-w-0 flex-1 items-center gap-2">
@@ -399,43 +394,33 @@ export function ModelTestSection({
                                 <span className="shrink-0 text-meta text-fg-secondary">自定义</span>
                               )}
                             </span>
-                            {showProviderBadge && (
-                              <span
-                                data-provider-tag={entry.profile.id}
-                                data-duplicate-model={isDuplicateModel ? "true" : undefined}
-                                title={
-                                  entry.profile.apiKeyConfigured
-                                    ? providerLabel
-                                    : `${providerLabel}（未配密钥）`
-                                }
-                                className={cn(
-                                  "inline-flex max-w-[180px] shrink-0 items-center gap-1 rounded-xs border px-1.5 py-0.5 text-meta leading-none",
-                                  isSelected ? "bg-surface-raised" : "bg-surface-subtle",
-                                  isDuplicateModel
-                                    ? "border-border-strong font-medium text-fg"
-                                    : "border-hairline text-fg-secondary",
-                                )}
-                              >
-                                <ProviderIcon
-                                  preset={entry.profile.preset}
-                                  size={12}
-                                  className="shrink-0"
-                                />
-                                <span className="truncate">{providerLabel}</span>
-                              </span>
-                            )}
+                            <span
+                              data-provider-tag={entry.profile.id}
+                              data-duplicate-model={isDuplicateModel ? "true" : undefined}
+                              title={
+                                entry.profile.apiKeyConfigured
+                                  ? providerLabel
+                                  : `${providerLabel}（未配密钥）`
+                              }
+                              className={cn(
+                                "inline-flex max-w-[180px] shrink-0 items-center gap-1 text-meta",
+                                isDuplicateModel ? "font-medium text-fg" : "text-fg-secondary",
+                              )}
+                            >
+                              <ProviderIcon
+                                preset={entry.profile.preset}
+                                size={12}
+                                className="shrink-0"
+                              />
+                              <span className="truncate">{providerLabel}</span>
+                            </span>
                           </span>
                         </label>
 
-                        <div
-                          className={cn(
-                            "flex shrink-0 items-center justify-end",
-                            showProviderBadge && "min-w-[116px]",
-                          )}
-                        >
+                        <div className="flex min-w-[116px] shrink-0 items-center justify-end">
                           <ModelProbeButton
                             modelId={entry.model}
-                            {...(showProviderBadge ? { contextLabel: providerLabel } : {})}
+                            contextLabel={providerLabel}
                             probe={probe}
                             disabled={!configReady || batchRunning}
                             onTest={() => onTestSingle(entry.profile, entry.model)}

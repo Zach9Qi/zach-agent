@@ -171,6 +171,19 @@ for (const scheme of ["light", "dark"] as const) {
       expect(favTabBox && recentTabBox && favTabBox.y < recentTabBox.y).toBe(true);
       const initialBox = await switcherDialog.boundingBox();
       expect(initialBox).not.toBeNull();
+      // 去掉底部独立「前往模型广场」行（移入标题行右侧轻图标按钮）后，浮层上限收敛至 380px。
+      expect(initialBox?.height ?? 999).toBeLessThanOrEqual(382);
+      const plazaBtnBox = await switcherDialog
+        .getByRole("button", { name: "前往模型广场" })
+        .boundingBox();
+      const closeBtnBox = await switcherDialog
+        .getByRole("button", { name: "关闭模型切换面板" })
+        .boundingBox();
+      expect(plazaBtnBox && closeBtnBox).toBeTruthy();
+      if (plazaBtnBox && closeBtnBox) {
+        expect(Math.abs(plazaBtnBox.y - closeBtnBox.y)).toBeLessThanOrEqual(2);
+        expect(plazaBtnBox.x).toBeLessThan(closeBtnBox.x);
+      }
 
       // 校验模型名称采用无衬线字体（不再是等宽字体）以与整体桌面风格和谐统一。
       const modelFontFamily = await switcherDialog
@@ -276,7 +289,7 @@ for (const scheme of ["light", "dark"] as const) {
       await expect(recentRowBtn).toBeVisible();
       const recentRowBox = await recentRowBtn.boundingBox();
       expect(recentRowBox?.height ?? 99).toBeLessThanOrEqual(32);
-      await page.getByRole("button", { name: "前往模型广场..." }).click();
+      await reopenedSwitcher.getByRole("button", { name: "前往模型广场" }).click();
       await expect(page.getByRole("navigation", { name: "侧栏" })).toHaveCount(0);
       const settingsNav = page.getByRole("navigation", { name: "设置导航" });
       await expect(settingsNav).toBeVisible();
@@ -323,9 +336,10 @@ for (const scheme of ["light", "dark"] as const) {
       expect(scrollMetrics.clientHeight).toBeLessThanOrEqual(302);
       expect(scrollMetrics.scrollHeight).toBeGreaterThan(scrollMetrics.clientHeight);
 
-      // 切换到 Anthropic 官方筛选，勾选两个模型批量测试（1 连通 + 1 失败），验证单处报错且无重复“连接失败”。
+      // 切换到 Anthropic 官方筛选，验证行内仍常显服务商标识，勾选两个模型批量测试（1 连通 + 1 失败），验证单处报错且无重复“连接失败”。
       const filterGroup = testRegion.getByRole("group", { name: "按服务商筛选待测模型" });
       await filterGroup.getByRole("button", { name: /Anthropic 官方/ }).click();
+      await expect(testRegion.locator('[data-provider-tag="ant-main"]').first()).toBeVisible();
       await testRegion.getByRole("checkbox", { name: "选择 Anthropic 官方 的 claude-sonnet-4-5" }).click();
       await testRegion.getByRole("checkbox", { name: "选择 Anthropic 官方 的 claude-3-7-sonnet" }).click();
       await testRegion.getByRole("button", { name: "批量测试 (2)" }).click();

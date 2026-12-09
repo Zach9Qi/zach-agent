@@ -587,9 +587,9 @@ describe("ChatWorkspace 键盘交互、流式状态与安全渲染", () => {
     expect(onSelectActiveModel).toHaveBeenCalledWith("chat-relay", "deepseek-chat");
     expect(screen.queryByRole("dialog", { name: "切换模型" })).toBeNull();
 
-    // 点击底部入口直达设置页“模型广场”Tab。
+    // 点击顶栏轻图标入口直达设置页“模型广场”Tab。
     await userEvent.click(trigger);
-    await userEvent.click(screen.getByRole("button", { name: "前往模型广场..." }));
+    await userEvent.click(screen.getByRole("button", { name: "前往模型广场" }));
     expect(onOpenSettings).toHaveBeenCalledWith("providers");
 
     // 浏览器预览模式提示仅桌面端可用。
