@@ -31,8 +31,10 @@ use zach_agent_lib::{
     ResolveApprovalAck, ResolveApprovalInput, RunFinishedOutcomeDto, RuntimeStatusDto,
     SaveProviderProfileInput, SaveSecurityPolicyInput, SecurityPolicyDto, SendMessageInput,
     SessionDetailDto, SessionIdInput, SessionSummaryDto, SetActiveModelInput, SetMaxStepsInput,
-    SetModelFavoriteInput, SetReasoningEffortInput, SetSessionWorkspaceInput, StartRunAck,
-    StopReasonDto, SyncProviderModelsInput, SyncProviderModelsResult, TestProviderModelInput,
+    SetModelFavoriteInput, SetReasoningEffortInput, SetSessionWorkspaceInput,
+    SetTerminalShellInput, StartRunAck, StopReasonDto, SyncProviderModelsInput,
+    SyncProviderModelsResult, TerminalShellKindDto, TerminalShellOptionDto,
+    TerminalShellPreferenceDto, TerminalShellSyntaxDto, TerminalShellsDto, TestProviderModelInput,
     TestProviderModelResult, TokenUsageDto, ToolCallStatusDto, ToolOutputChannelDto, ToolOutputDto,
     ToolOutputLineRedactor, ToolResultContentDto, TraceStepDto, TraceStepStatusDto,
     WorkspaceBoundaryDto, configure_builder, list_provider_preset_dtos, project_agent_event,
@@ -1097,6 +1099,29 @@ fn acl_allows_all_nine_commands_from_main_local_origin() {
         assert_eq!(probe_val["code"], "INVALID_INPUT");
 
         // 3e. get_security_policy & save_security_policy
+        let shells_res = tauri::test::get_ipc_response(
+            &main_window,
+            make_invoke("get_terminal_shells", local_origin(), json!({})),
+        )
+        .expect("main 本地源调用 get_terminal_shells 应通过 ACL");
+        let _shells_dto: TerminalShellsDto = shells_res
+            .deserialize()
+            .expect("反序列化 TerminalShellsDto 失败");
+
+        let set_shell_res = tauri::test::get_ipc_response(
+            &main_window,
+            make_invoke(
+                "set_terminal_shell",
+                local_origin(),
+                json!({ "input": { "shell": null } }),
+            ),
+        )
+        .expect("main 本地源调用 set_terminal_shell 应通过 ACL");
+        let set_shell_dto: TerminalShellsDto = set_shell_res
+            .deserialize()
+            .expect("反序列化 set_terminal_shell 返回失败");
+        assert_eq!(set_shell_dto.selected, None);
+
         let policy_res = tauri::test::get_ipc_response(
             &main_window,
             make_invoke("get_security_policy", local_origin(), json!({})),
@@ -1360,6 +1385,8 @@ fn acl_rejects_non_main_window_remote_origin_and_undeclared_event_listen() {
                 json!({ "input": { "profileId": "ant-1", "model": "claude-sonnet-4-5", "favorite": true } }),
             ),
             ("set_max_steps", json!({ "input": { "maxSteps": 16 } })),
+            ("get_terminal_shells", json!({})),
+            ("set_terminal_shell", json!({ "input": { "shell": null } })),
             (
                 "sync_provider_models",
                 json!({
@@ -3833,6 +3860,98 @@ fn multi_profile_and_security_policy_dtos_align_with_golden_fixture() {
         save_policy.denied_path_patterns,
         vec!["**/.env", "**/*.secret"]
     );
+
+    // T-068 A7：TerminalShellsDto / SetTerminalShellInput 黄金契约、camelCase 与 deny_unknown_fields。
+    let win_shells = TerminalShellsDto {
+        selected: Some(TerminalShellPreferenceDto::GitBash),
+        effective: Some(TerminalShellOptionDto {
+            id: TerminalShellKindDto::GitBash,
+            label: "Git Bash".into(),
+            syntax: TerminalShellSyntaxDto::Posix,
+            available: true,
+            path: Some(r"C:\Program Files\Git\bin\bash.exe".into()),
+        }),
+        selected_unavailable: false,
+        options: vec![
+            TerminalShellOptionDto {
+                id: TerminalShellKindDto::Pwsh,
+                label: "PowerShell 7".into(),
+                syntax: TerminalShellSyntaxDto::PowerShell,
+                available: true,
+                path: Some(r"C:\Program Files\PowerShell\7\pwsh.exe".into()),
+            },
+            TerminalShellOptionDto {
+                id: TerminalShellKindDto::WindowsPowerShell,
+                label: "Windows PowerShell 5.1".into(),
+                syntax: TerminalShellSyntaxDto::PowerShell,
+                available: true,
+                path: Some(r"C:\Windows\System32\WindowsPowerShell\v1.0\powershell.exe".into()),
+            },
+            TerminalShellOptionDto {
+                id: TerminalShellKindDto::GitBash,
+                label: "Git Bash".into(),
+                syntax: TerminalShellSyntaxDto::Posix,
+                available: true,
+                path: Some(r"C:\Program Files\Git\bin\bash.exe".into()),
+            },
+        ],
+    };
+    let win_shells_val = serde_json::to_value(&win_shells).unwrap();
+    assert_eq!(
+        sorted_keys(&win_shells_val),
+        ["effective", "options", "selected", "selectedUnavailable"]
+    );
+    assert_eq!(win_shells_val, golden["terminalShells"]);
+
+    let unix_fallback = TerminalShellsDto {
+        selected: Some(TerminalShellPreferenceDto::Zsh),
+        effective: Some(TerminalShellOptionDto {
+            id: TerminalShellKindDto::Sh,
+            label: "/bin/sh".into(),
+            syntax: TerminalShellSyntaxDto::Posix,
+            available: true,
+            path: Some("/bin/sh".into()),
+        }),
+        selected_unavailable: true,
+        options: vec![
+            TerminalShellOptionDto {
+                id: TerminalShellKindDto::Bash,
+                label: "bash".into(),
+                syntax: TerminalShellSyntaxDto::Posix,
+                available: true,
+                path: Some("/bin/bash".into()),
+            },
+            TerminalShellOptionDto {
+                id: TerminalShellKindDto::Zsh,
+                label: "zsh".into(),
+                syntax: TerminalShellSyntaxDto::Posix,
+                available: false,
+                path: None,
+            },
+        ],
+    };
+    assert_eq!(
+        serde_json::to_value(&unix_fallback).unwrap(),
+        golden["terminalShellsUnixFallback"]
+    );
+
+    let set_shell: SetTerminalShellInput =
+        serde_json::from_value(golden["setTerminalShellInput"].clone()).unwrap();
+    assert_eq!(set_shell.shell, Some(TerminalShellPreferenceDto::GitBash));
+    let clear_shell: SetTerminalShellInput =
+        serde_json::from_value(golden["setTerminalShellClearInput"].clone()).unwrap();
+    assert_eq!(clear_shell.shell, None);
+    for rejected in [
+        json!({ "shell": "sh" }),
+        json!({ "shell": "cmd" }),
+        json!({ "shell": "gitBash", "extra": true }),
+        json!({ "terminalShell": "gitBash" }),
+    ] {
+        assert!(
+            serde_json::from_value::<SetTerminalShellInput>(rejected.clone()).is_err(),
+            "SetTerminalShellInput 必须拒绝 sh/cmd 或未知字段：{rejected}"
+        );
+    }
 }
 
 fn assert_no_json_null(value: &Value, path: &str) {

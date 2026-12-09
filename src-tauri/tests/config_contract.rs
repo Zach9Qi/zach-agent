@@ -15,6 +15,8 @@ const EXPECTED_COMMANDS: &[&str] = &[
     "set_reasoning_effort",
     "set_model_favorite",
     "set_max_steps",
+    "get_terminal_shells",
+    "set_terminal_shell",
     "sync_provider_models",
     "refresh_provider_models",
     "test_provider_model",

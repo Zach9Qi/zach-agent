@@ -1,8 +1,9 @@
-//! 通用运行偏好配置管理与原子落盘（`settings.json`，契约见 ADR-0021 第 1 节）。
+//! 通用运行偏好配置管理与原子落盘（`settings.json`，契约见 ADR-0021 第 1 节与 ADR-0022 第 7 节）。
 //!
 //! 约束：
-//! - 缺失、损坏、含未知字段或非对象 JSON 时回退默认 `{ maxSteps: null, reasoningEffort: null }`；
-//! - 加载路径中越界的 `maxSteps` 或非跨协议通用档位的 `reasoningEffort` 重置为 `None`，不报错也不触发整个配置不可用。
+//! - 缺失、损坏、含未知字段或非对象 JSON 时回退默认 `{ maxSteps: null, reasoningEffort: null, terminalShell: null }`；
+//! - 加载路径中越界的 `maxSteps`、非跨协议通用档位的 `reasoningEffort` 与未知 `terminalShell` 字符串分别重置为 `None`，
+//!   不报错也不触发整个配置不可用。
 
 use std::fs;
 use std::path::Path;
@@ -11,7 +12,7 @@ use agent_core::{ReasoningEffort, UNIVERSAL_REASONING_EFFORTS};
 use serde::{Deserialize, Serialize};
 
 use crate::config_store::{SETTINGS_CONFIG_FILENAME, write_json_atomic};
-use crate::dto::{IpcError, ReasoningEffortDto};
+use crate::dto::{IpcError, ReasoningEffortDto, TerminalShellPreferenceDto};
 
 /// 单轮最大执行步数允许最小值（ADR-0014 决策 7）。
 pub const MIN_MAX_STEPS: u32 = 1;
@@ -27,6 +28,8 @@ pub struct AppSettingsConfig {
     pub max_steps: Option<u32>,
     #[serde(default)]
     pub reasoning_effort: Option<ReasoningEffortDto>,
+    #[serde(default)]
+    pub terminal_shell: Option<TerminalShellPreferenceDto>,
 }
 
 /// 校验全局单轮最大执行步数：`None` 表示不设上限，非空时必须在 `1..=1000` 内（ADR-0014 决策 7）。
@@ -64,6 +67,7 @@ pub fn validate_app_settings_config(
     Ok(AppSettingsConfig {
         max_steps,
         reasoning_effort,
+        terminal_shell: config.terminal_shell,
     })
 }
 
@@ -81,16 +85,36 @@ fn sanitize_loaded_settings_bounds(settings: &mut AppSettingsConfig) {
     }
 }
 
+/// 仅用于磁盘加载期的宽容反序列化视图：`terminalShell` 按原始字符串读入，未知值归 `None` 且不波及同文件其余字段。
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+struct LoadedAppSettingsConfig {
+    #[serde(default)]
+    max_steps: Option<u32>,
+    #[serde(default)]
+    reasoning_effort: Option<ReasoningEffortDto>,
+    #[serde(default)]
+    terminal_shell: Option<String>,
+}
+
 /// 从磁盘加载 `settings.json`；文件不存在、损坏、含未知字段或非对象时回退默认配置。
 ///
-/// 越界的 `maxSteps` 在加载期重置为 `None` 且不报错。
+/// 越界的 `maxSteps`、非通用 `reasoningEffort` 与未知 `terminalShell` 字符串在加载期分别重置为 `None` 且不报错。
 #[must_use]
 pub fn load_settings_config_or_default(path: &Path) -> AppSettingsConfig {
     let Ok(text) = fs::read_to_string(path) else {
         return AppSettingsConfig::default();
     };
-    let Ok(mut parsed) = serde_json::from_str::<AppSettingsConfig>(&text) else {
+    let Ok(raw) = serde_json::from_str::<LoadedAppSettingsConfig>(&text) else {
         return AppSettingsConfig::default();
+    };
+    let mut parsed = AppSettingsConfig {
+        max_steps: raw.max_steps,
+        reasoning_effort: raw.reasoning_effort,
+        terminal_shell: raw
+            .terminal_shell
+            .as_deref()
+            .and_then(TerminalShellPreferenceDto::from_wire_str),
     };
     sanitize_loaded_settings_bounds(&mut parsed);
     validate_app_settings_config(&parsed).unwrap_or_default()
@@ -127,6 +151,7 @@ mod tests {
             AppSettingsConfig {
                 max_steps: None,
                 reasoning_effort: None,
+                terminal_shell: None,
             }
         );
         assert_eq!(
@@ -163,6 +188,7 @@ mod tests {
                 &AppSettingsConfig {
                     max_steps: Some(bad),
                     reasoning_effort: None,
+                    terminal_shell: None,
                 },
             )
             .expect_err("越界 maxSteps 保存必须返回 INVALID_INPUT");
@@ -187,6 +213,7 @@ mod tests {
                 &AppSettingsConfig {
                     max_steps: None,
                     reasoning_effort: Some(unsupported),
+                    terminal_shell: None,
                 },
             )
             .expect_err("非通用推理强度保存必须返回 INVALID_INPUT");
@@ -203,12 +230,17 @@ mod tests {
         let _ = fs::remove_dir_all(&dir);
         fs::create_dir_all(&dir).unwrap();
 
-        fs::write(&path, r#"{"maxSteps": 25, "reasoningEffort": "high"}"#).unwrap();
+        fs::write(
+            &path,
+            r#"{"maxSteps": 25, "reasoningEffort": "high", "terminalShell": "gitBash"}"#,
+        )
+        .unwrap();
         assert_eq!(
             load_settings_config_or_default(&path),
             AppSettingsConfig {
                 max_steps: Some(25),
                 reasoning_effort: Some(ReasoningEffortDto::High),
+                terminal_shell: Some(TerminalShellPreferenceDto::GitBash),
             }
         );
 
@@ -218,10 +250,11 @@ mod tests {
             AppSettingsConfig {
                 max_steps: None,
                 reasoning_effort: None,
+                terminal_shell: None,
             }
         );
 
-        // 越界步数与非通用档位加载时分别归 null，不报错且保留其余有效字段。
+        // 越界步数、非通用档位与未知 terminalShell 字符串加载时分别归 null，不报错且保留其余有效字段（T-068 A5）。
         for out_of_range in [r#"{"maxSteps": 0}"#, r#"{"maxSteps": 5000}"#] {
             fs::write(&path, out_of_range).unwrap();
             assert_eq!(
@@ -229,6 +262,7 @@ mod tests {
                 AppSettingsConfig {
                     max_steps: None,
                     reasoning_effort: None,
+                    terminal_shell: None,
                 }
             );
         }
@@ -242,7 +276,24 @@ mod tests {
                 AppSettingsConfig {
                     max_steps: Some(12),
                     reasoning_effort: None,
+                    terminal_shell: None,
                 }
+            );
+        }
+        for unknown_shell in [
+            r#"{"maxSteps": 40, "reasoningEffort": "high", "terminalShell": "cmd"}"#,
+            r#"{"maxSteps": 40, "reasoningEffort": "high", "terminalShell": "sh"}"#,
+            r#"{"maxSteps": 40, "reasoningEffort": "high", "terminalShell": "fish"}"#,
+        ] {
+            fs::write(&path, unknown_shell).unwrap();
+            assert_eq!(
+                load_settings_config_or_default(&path),
+                AppSettingsConfig {
+                    max_steps: Some(40),
+                    reasoning_effort: Some(ReasoningEffortDto::High),
+                    terminal_shell: None,
+                },
+                "未知 terminalShell 字符串必须归 null 且保留 maxSteps/reasoningEffort：{unknown_shell}"
             );
         }
 
@@ -258,6 +309,7 @@ mod tests {
             r#"{"maxSteps": -1}"#,
             r#"{"maxSteps": "25"}"#,
             r#"{"reasoningEffort": "invalid_tier"}"#,
+            r#"{"maxSteps": 40, "terminalShell": 123}"#,
         ] {
             fs::write(&path, bad_raw).unwrap();
             assert_eq!(
@@ -265,6 +317,7 @@ mod tests {
                 AppSettingsConfig {
                     max_steps: None,
                     reasoning_effort: None,
+                    terminal_shell: None,
                 },
                 "非法内容应回退默认：{bad_raw}"
             );
@@ -283,13 +336,14 @@ mod tests {
         let cfg = AppSettingsConfig {
             max_steps: Some(40),
             reasoning_effort: Some(ReasoningEffortDto::XHigh),
+            terminal_shell: Some(TerminalShellPreferenceDto::Pwsh),
         };
         save_settings_config_atomic(&path, &cfg).unwrap();
 
         let disk_json: Value = serde_json::from_str(&fs::read_to_string(&path).unwrap()).unwrap();
         assert_eq!(
             disk_json,
-            json!({ "maxSteps": 40, "reasoningEffort": "xhigh" })
+            json!({ "maxSteps": 40, "reasoningEffort": "xhigh", "terminalShell": "pwsh" })
         );
         assert_eq!(load_settings_config_or_default(&path), cfg);
 
@@ -298,6 +352,7 @@ mod tests {
             &AppSettingsConfig {
                 max_steps: None,
                 reasoning_effort: None,
+                terminal_shell: None,
             },
         )
         .unwrap();
@@ -305,13 +360,14 @@ mod tests {
             serde_json::from_str(&fs::read_to_string(&path).unwrap()).unwrap();
         assert_eq!(
             cleared_json,
-            json!({ "maxSteps": null, "reasoningEffort": null })
+            json!({ "maxSteps": null, "reasoningEffort": null, "terminalShell": null })
         );
         assert_eq!(
             load_settings_config_or_default(&path),
             AppSettingsConfig {
                 max_steps: None,
                 reasoning_effort: None,
+                terminal_shell: None,
             }
         );
 

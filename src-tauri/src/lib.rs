@@ -30,10 +30,11 @@ pub use approval::{
 };
 pub use commands::{
     AppInfo, app_info, cancel_run, delete_provider_profile, delete_session, get_runtime_status,
-    get_security_policy, get_session_detail, list_sessions, refresh_provider_models,
-    rename_session, resolve_approval, save_provider_profile, save_security_policy, send_message,
-    set_active_model, set_max_steps, set_model_favorite, set_reasoning_effort,
-    set_session_workspace, sync_provider_models, test_provider_model,
+    get_security_policy, get_session_detail, get_terminal_shells, list_sessions,
+    refresh_provider_models, rename_session, resolve_approval, save_provider_profile,
+    save_security_policy, send_message, set_active_model, set_max_steps, set_model_favorite,
+    set_reasoning_effort, set_session_workspace, set_terminal_shell, sync_provider_models,
+    test_provider_model,
 };
 pub use config_store::{
     ConfigPaths, POLICY_CONFIG_FILENAME, PROVIDERS_CONFIG_FILENAME, SETTINGS_CONFIG_FILENAME,
@@ -49,11 +50,13 @@ pub use dto::{
     RunFinishedOutcomeDto, RuntimeStatusDto, SaveProviderProfileInput, SaveSecurityPolicyInput,
     SecurityPolicyDto, SendMessageInput, SessionDetailDto, SessionIdInput, SessionSummaryDto,
     SetActiveModelInput, SetMaxStepsInput, SetModelFavoriteInput, SetReasoningEffortInput,
-    SetSessionWorkspaceInput, StartRunAck, StopReasonDto, SyncProviderModelsInput,
-    SyncProviderModelsResult, TestProviderModelInput, TestProviderModelResult, TokenUsageDto,
-    ToolCallStatusDto, ToolOutputChannelDto, ToolOutputDto, ToolResultContentDto, TraceStepDto,
-    TraceStepStatusDto, TraceToolCallDto, WorkspaceBoundaryDto, project_agent_event,
-    redact_sensitive_text, to_ipc_error,
+    SetSessionWorkspaceInput, SetTerminalShellInput, StartRunAck, StopReasonDto,
+    SyncProviderModelsInput, SyncProviderModelsResult, TerminalShellKindDto,
+    TerminalShellOptionDto, TerminalShellPreferenceDto, TerminalShellSyntaxDto, TerminalShellsDto,
+    TestProviderModelInput, TestProviderModelResult, TokenUsageDto, ToolCallStatusDto,
+    ToolOutputChannelDto, ToolOutputDto, ToolResultContentDto, TraceStepDto, TraceStepStatusDto,
+    TraceToolCallDto, WorkspaceBoundaryDto, project_agent_event, redact_sensitive_text,
+    to_ipc_error,
 };
 pub use keychain::{
     DEFAULT_SERVICE_NAME, KeychainCredentialStore, KeychainDriver, OsKeychainDriver,
@@ -150,6 +153,8 @@ pub fn configure_builder<R: tauri::Runtime>(
             commands::set_reasoning_effort,
             commands::set_model_favorite,
             commands::set_max_steps,
+            commands::get_terminal_shells,
+            commands::set_terminal_shell,
             commands::sync_provider_models,
             commands::refresh_provider_models,
             commands::test_provider_model,

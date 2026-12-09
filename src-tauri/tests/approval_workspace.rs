@@ -23,13 +23,18 @@ use tool_terminal::{ResolvedShell, ShellKind};
 use zach_agent_lib::{
     ApprovalDecisionDto, ApprovalRiskLevelDto, AuthModeDto, BuiltinToolDefaultsDto,
     BuiltinToolPolicyActionDto, CancelRunInput, ChatRuntime, ChatStreamEnvelope, ChatStreamEvent,
-    CustomConnectionDto, DEFAULT_DENIED_PATH_PATTERNS, InMemoryStorage, IpcErrorCode,
-    KeychainCredentialStore, ProtocolKindDto, ProviderPresetIdDto, ResolveApprovalInput,
-    RunFinishedOutcomeDto, SaveProviderProfileInput, SaveSecurityPolicyInput, SendMessageInput,
-    SessionIdInput, SetSessionWorkspaceInput, build_workspace_tools_and_engine,
+    CustomConnectionDto, CustomPolicyRuleDto, DEFAULT_DENIED_PATH_PATTERNS, InMemoryStorage,
+    IpcErrorCode, KeychainCredentialStore, PolicyEffectKindDto, ProtocolKindDto,
+    ProviderPresetIdDto, ResolveApprovalInput, RunFinishedOutcomeDto, SaveProviderProfileInput,
+    SaveSecurityPolicyInput, SendMessageInput, SessionApprovalHook, SessionIdInput,
+    SetSessionWorkspaceInput, SetTerminalShellInput, TerminalShellPreferenceDto,
+    WorkspaceBoundaryDto, build_workspace_tools_and_engine,
+    build_workspace_tools_and_engine_with_policy,
 };
 
-use super::common::{MemoryDriver, TempDir, no_proxy_client};
+use super::common::{
+    MOCK_WIN_GIT_BIN_BASH, MemoryDriver, MockShellProbe, TempDir, no_proxy_client,
+};
 
 const TEST_PROFILE_NAME: &str = "Anthropic";
 const TEST_MODEL: &str = "claude-sonnet-4-5";
@@ -1789,8 +1794,23 @@ fn workspace_assembly_follows_turn_shell_snapshot() {
             ShellSyntax::PowerShell,
         ),
         (
+            ResolvedShell::new(ShellKind::GitBash, MOCK_WIN_GIT_BIN_BASH),
+            "Git Bash",
+            ShellSyntax::Posix,
+        ),
+        (
             ResolvedShell::new(ShellKind::Sh, "/bin/sh"),
             "/bin/sh",
+            ShellSyntax::Posix,
+        ),
+        (
+            ResolvedShell::new(ShellKind::Bash, "/bin/bash"),
+            "bash",
+            ShellSyntax::Posix,
+        ),
+        (
+            ResolvedShell::new(ShellKind::Zsh, "/usr/bin/zsh"),
+            "zsh",
             ShellSyntax::Posix,
         ),
     ] {
@@ -1800,4 +1820,404 @@ fn workspace_assembly_follows_turn_shell_snapshot() {
         assert!(description.contains(name), "{description}");
         assert_eq!(engine.config().command_syntax, syntax, "{:?}", shell.kind);
     }
+}
+
+/// T-068 A8-1：偏好 `gitBash` 时，工具描述、启动 kind、`PolicyConfig.command_syntax == Posix`
+/// 与会话规则键（`ShellKind::GitBash`）四者一致（不依赖宿主是否真实安装 Git Bash，Linux/Windows 均运行）。
+#[tokio::test]
+async fn terminal_shell_preference_git_bash_aligns_description_kind_syntax_and_approval_key() {
+    let tmp = temp_dir("shell-pref-a8-gitbash");
+    let ws = tmp.workspace("ws");
+    let canonical_ws = workspace_sandbox::strip_display_path(&fs::canonicalize(&ws).unwrap())
+        .to_string_lossy()
+        .into_owned();
+
+    // 1. 装配层：描述、启动 kind 与 command_syntax == Posix 一致，且持久化 Allow `git status*` 放行。
+    let allow_git_policy = zach_agent_lib::PersistentPolicyConfig {
+        builtin_defaults: BuiltinToolDefaultsDto {
+            terminal_exec: BuiltinToolPolicyActionDto::Ask,
+            ..BuiltinToolDefaultsDto::default()
+        },
+        custom_rules: vec![CustomPolicyRuleDto {
+            id: "allow-git-status".into(),
+            effect: PolicyEffectKindDto::Allow,
+            risk_level: None,
+            tool_name: Some("terminal_exec".into()),
+            workspace_boundary: WorkspaceBoundaryDto::Any,
+            path_pattern: None,
+            command_pattern: Some("git status*".into()),
+            reason: "允许只读 git status".into(),
+        }],
+        denied_path_patterns: DEFAULT_DENIED_PATH_PATTERNS
+            .iter()
+            .map(|p| (*p).to_owned())
+            .collect(),
+    };
+    let git_shell = ResolvedShell::new(ShellKind::GitBash, MOCK_WIN_GIT_BIN_BASH);
+    let (git_tools, git_engine) = build_workspace_tools_and_engine_with_policy(
+        &canonical_ws,
+        &allow_git_policy,
+        &[],
+        Some(&git_shell),
+    )
+    .expect("Git Bash 装配失败");
+    let git_term_def = git_tools
+        .iter()
+        .find(|t| t.definition().name == "terminal_exec")
+        .expect("应装配 terminal_exec")
+        .definition();
+    assert!(git_term_def.description.contains("Git Bash"));
+    assert!(git_term_def.description.contains("正斜杠"));
+    assert_eq!(git_engine.config().command_syntax, ShellSyntax::Posix);
+    let git_status_call = ToolCallContext {
+        session_id: "s-a8".into(),
+        step_index: 0,
+        tool_use_id: "tu-git-1".into(),
+        tool_name: "terminal_exec".into(),
+        arguments: json!({ "command": "git status --short" }),
+    };
+    assert_eq!(
+        git_engine.evaluate_decision(&git_status_call),
+        agent_core::ToolHookDecision::Allow
+    );
+
+    // 2. ChatRuntime 端到端：下发给模型的工具描述为 Git Bash；审批授予 Always 后会话规则键绑定 ShellKind::GitBash。
+    let (base_url, recorded_reqs) = spawn_sse_server(vec![
+        sse_tool_use_turn(
+            "tu_git_always",
+            "terminal_exec",
+            json!({ "command": "git status" }),
+        ),
+        sse_text_turn("git turn done"),
+    ])
+    .await;
+
+    let probe = Arc::new(MockShellProbe::windows_all());
+    let driver = Arc::new(MemoryDriver::default());
+    let creds = Arc::new(KeychainCredentialStore::with_driver(
+        "zach-agent-t068-a8-git",
+        driver,
+    ));
+    let runtime = Arc::new(
+        ChatRuntime::with_components(tmp.config_dir(), creds, no_proxy_client())
+            .unwrap()
+            .with_shell_probe(probe),
+    );
+    runtime
+        .save_provider_profile(SaveProviderProfileInput {
+            id: "mock-ant-a8-git".into(),
+            name: TEST_PROFILE_NAME.into(),
+            preset: ProviderPresetIdDto::Custom,
+            custom: Some(CustomConnectionDto {
+                protocol: ProtocolKindDto::AnthropicMessages,
+                base_url,
+                auth_mode: Some(AuthModeDto::ApiKey),
+                include_usage: None,
+            }),
+            max_output_tokens: None,
+            synced_models: Vec::new(),
+            custom_models: vec![TEST_MODEL.into()],
+            api_key: Some(SecretString::new("sk-ant-t068-a8-git-key")),
+            clear_api_key: false,
+            activate: Some(true),
+            preferred_model: Some(TEST_MODEL.into()),
+        })
+        .await
+        .unwrap();
+
+    runtime
+        .set_terminal_shell(SetTerminalShellInput {
+            shell: Some(TerminalShellPreferenceDto::GitBash),
+        })
+        .await
+        .unwrap();
+    runtime
+        .save_security_policy(SaveSecurityPolicyInput {
+            builtin_defaults: BuiltinToolDefaultsDto {
+                terminal_exec: BuiltinToolPolicyActionDto::Ask,
+                ..BuiltinToolDefaultsDto::default()
+            },
+            custom_rules: Vec::new(),
+            denied_path_patterns: DEFAULT_DENIED_PATH_PATTERNS
+                .iter()
+                .map(|p| (*p).to_owned())
+                .collect(),
+        })
+        .await
+        .unwrap();
+
+    let (ch1, stream1) = capture_channel();
+    let ack1 = runtime
+        .send_message(
+            SendMessageInput {
+                session_id: None,
+                content: "在 Git Bash 下检查 git status".into(),
+                workspace_root: Some(ws.to_string_lossy().into_owned()),
+            },
+            ch1,
+        )
+        .await
+        .unwrap();
+
+    let ev1 = stream1.wait_for_approval(1).await;
+    assert!(matches!(
+        &ev1.event,
+        ChatStreamEvent::ApprovalRequested { tool_use_id, .. } if tool_use_id == "tu_git_always"
+    ));
+    assert!(
+        runtime
+            .resolve_approval(ResolveApprovalInput {
+                session_id: ack1.session_id.clone(),
+                run_id: ack1.run_id.clone(),
+                tool_use_id: "tu_git_always".into(),
+                decision: ApprovalDecisionDto::Always,
+                reason: None,
+            })
+            .expect("Git Bash 下 git status 升级 Always 应成功")
+            .resolved
+    );
+    stream1.wait_finished().await;
+
+    {
+        let reqs = recorded_reqs.lock().unwrap();
+        let term_desc = reqs[0]["tools"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|t| t["name"] == "terminal_exec")
+            .and_then(|t| t["description"].as_str())
+            .expect("应向模型下发 terminal_exec");
+        assert!(
+            term_desc.contains("Git Bash"),
+            "偏好 gitBash 时工具描述必须为 Git Bash：{term_desc}"
+        );
+    }
+
+    let (_, ask_engine) = build_workspace_tools_and_engine_with_policy(
+        &canonical_ws,
+        &zach_agent_lib::PersistentPolicyConfig {
+            builtin_defaults: BuiltinToolDefaultsDto {
+                terminal_exec: BuiltinToolPolicyActionDto::Ask,
+                ..BuiltinToolDefaultsDto::default()
+            },
+            custom_rules: Vec::new(),
+            denied_path_patterns: DEFAULT_DENIED_PATH_PATTERNS
+                .iter()
+                .map(|p| (*p).to_owned())
+                .collect(),
+        },
+        &[],
+        Some(&git_shell),
+    )
+    .unwrap();
+    let probe_call = ToolCallContext {
+        session_id: ack1.session_id.clone(),
+        step_index: 1,
+        tool_use_id: "tu-check".into(),
+        tool_name: "terminal_exec".into(),
+        arguments: json!({ "command": "git status -s" }),
+    };
+    let git_hook = SessionApprovalHook::new(
+        ack1.session_id.clone(),
+        canonical_ws.clone(),
+        Arc::clone(&ask_engine),
+        Arc::clone(runtime.session_approvals()),
+        Some(ShellKind::GitBash),
+    );
+    assert_eq!(
+        git_hook.evaluate_decision(&probe_call),
+        agent_core::ToolHookDecision::Allow,
+        "会话规则键必须绑定在 ShellKind::GitBash"
+    );
+    let pwsh_hook = SessionApprovalHook::new(
+        ack1.session_id.clone(),
+        canonical_ws,
+        Arc::clone(&ask_engine),
+        Arc::clone(runtime.session_approvals()),
+        Some(ShellKind::Pwsh),
+    );
+    assert!(
+        matches!(
+            pwsh_hook.evaluate_decision(&probe_call),
+            agent_core::ToolHookDecision::RequireApproval { .. }
+        ),
+        "GitBash 下授予的规则在 Pwsh 下不得命中"
+    );
+}
+
+/// T-068 A8-2：偏好 `windowsPowerShell` 且持久化策略含 `Allow terminal_exec git status*` 时，
+/// T-067 的 B1 绕过串必须回落 `Ask`（独立 SSE 服务端，Linux/Windows 均运行）。
+#[tokio::test]
+async fn terminal_shell_preference_windows_powershell_falls_back_b1_allow_rule_to_ask() {
+    let tmp = temp_dir("shell-pref-a8-ps51-b1");
+    let ws = tmp.workspace("ws");
+    let b1_bypass = r#"git status "x\" ; Remove-Item -Recurse src ; #""#;
+    let (base_url, recorded_reqs) = spawn_sse_server(vec![
+        sse_tool_use_turn("tu_ps_b1", "terminal_exec", json!({ "command": b1_bypass })),
+        sse_text_turn("ps b1 turn done"),
+    ])
+    .await;
+
+    let probe = Arc::new(MockShellProbe::windows_all());
+    let driver = Arc::new(MemoryDriver::default());
+    let creds = Arc::new(KeychainCredentialStore::with_driver(
+        "zach-agent-t068-a8-ps51",
+        driver,
+    ));
+    let runtime = Arc::new(
+        ChatRuntime::with_components(tmp.config_dir(), creds, no_proxy_client())
+            .unwrap()
+            .with_shell_probe(probe),
+    );
+    runtime
+        .save_provider_profile(SaveProviderProfileInput {
+            id: "mock-ant-a8-ps51".into(),
+            name: TEST_PROFILE_NAME.into(),
+            preset: ProviderPresetIdDto::Custom,
+            custom: Some(CustomConnectionDto {
+                protocol: ProtocolKindDto::AnthropicMessages,
+                base_url,
+                auth_mode: Some(AuthModeDto::ApiKey),
+                include_usage: None,
+            }),
+            max_output_tokens: None,
+            synced_models: Vec::new(),
+            custom_models: vec![TEST_MODEL.into()],
+            api_key: Some(SecretString::new("sk-ant-t068-a8-ps51-key")),
+            clear_api_key: false,
+            activate: Some(true),
+            preferred_model: Some(TEST_MODEL.into()),
+        })
+        .await
+        .unwrap();
+
+    runtime
+        .set_terminal_shell(SetTerminalShellInput {
+            shell: Some(TerminalShellPreferenceDto::WindowsPowerShell),
+        })
+        .await
+        .unwrap();
+    runtime
+        .save_security_policy(SaveSecurityPolicyInput {
+            builtin_defaults: BuiltinToolDefaultsDto {
+                terminal_exec: BuiltinToolPolicyActionDto::Ask,
+                ..BuiltinToolDefaultsDto::default()
+            },
+            custom_rules: vec![CustomPolicyRuleDto {
+                id: "allow-git-status".into(),
+                effect: PolicyEffectKindDto::Allow,
+                risk_level: None,
+                tool_name: Some("terminal_exec".into()),
+                workspace_boundary: WorkspaceBoundaryDto::Any,
+                path_pattern: None,
+                command_pattern: Some("git status*".into()),
+                reason: "允许只读 git status".into(),
+            }],
+            denied_path_patterns: DEFAULT_DENIED_PATH_PATTERNS
+                .iter()
+                .map(|p| (*p).to_owned())
+                .collect(),
+        })
+        .await
+        .unwrap();
+
+    let (ch, stream) = capture_channel();
+    let ack = runtime
+        .send_message(
+            SendMessageInput {
+                session_id: None,
+                content: "验证 Windows PowerShell 下 B1 回落 Ask".into(),
+                workspace_root: Some(ws.to_string_lossy().into_owned()),
+            },
+            ch,
+        )
+        .await
+        .unwrap();
+    let ev = stream.wait_for_approval(1).await;
+    assert!(matches!(
+        &ev.event,
+        ChatStreamEvent::ApprovalRequested { tool_use_id, .. } if tool_use_id == "tu_ps_b1"
+    ));
+    assert!(
+        runtime
+            .resolve_approval(ResolveApprovalInput {
+                session_id: ack.session_id.clone(),
+                run_id: ack.run_id.clone(),
+                tool_use_id: "tu_ps_b1".into(),
+                decision: ApprovalDecisionDto::Deny,
+                reason: Some("B1 回落审批拒绝".into()),
+            })
+            .expect("提交 B1 拒绝决议失败")
+            .resolved
+    );
+    stream.wait_finished().await;
+
+    let reqs = recorded_reqs.lock().unwrap();
+    let term_desc = reqs[0]["tools"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|t| t["name"] == "terminal_exec")
+        .and_then(|t| t["description"].as_str())
+        .expect("应向模型下发 terminal_exec");
+    assert!(
+        term_desc.contains("Windows PowerShell 5.1"),
+        "偏好 windowsPowerShell 时工具描述必须为 Windows PowerShell 5.1：{term_desc}"
+    );
+}
+
+/// T-068 A8-3（Windows 专属）：设置偏好 `gitBash` 后，下一轮命令真正经宿主机 Git Bash 执行并返回输出。
+#[cfg(windows)]
+#[tokio::test]
+async fn terminal_shell_preference_git_bash_executes_command_end_to_end_on_windows() {
+    if tool_terminal::probe_git_bash(&tool_terminal::HostShellProbe).is_none() {
+        assert!(
+            std::env::var_os("CI").is_none(),
+            "Windows CI 上必须探测到 Git Bash"
+        );
+        return;
+    }
+    let live_tmp = temp_dir("shell-pref-live-gitbash");
+    let live_ws = live_tmp.workspace("ws");
+    let (live_url, _) = spawn_sse_server(vec![
+        sse_tool_use_turn(
+            "tu_live_git",
+            "terminal_exec",
+            json!({ "command": r#"printf '%s' "gitbash-live-ok""# }),
+        ),
+        sse_text_turn("live gitbash done"),
+    ])
+    .await;
+    let live_rt = make_configured_runtime(&live_tmp, live_url, None, Vec::new()).await;
+    live_rt
+        .set_terminal_shell(SetTerminalShellInput {
+            shell: Some(TerminalShellPreferenceDto::GitBash),
+        })
+        .await
+        .expect("本机 Git Bash 可用时应切换成功");
+    let (ch_live, stream_live) = capture_channel();
+    live_rt
+        .send_message(
+            SendMessageInput {
+                session_id: None,
+                content: "用 Git Bash 输出标记".into(),
+                workspace_root: Some(live_ws.to_string_lossy().into_owned()),
+            },
+            ch_live,
+        )
+        .await
+        .unwrap();
+    let events = stream_live.wait_finished().await;
+    let tool_finished = events.iter().find_map(|ev| match &ev.event {
+        ChatStreamEvent::ToolCallFinished {
+            tool_use_id,
+            output,
+            ..
+        } if tool_use_id == "tu_live_git" => Some(output),
+        _ => None,
+    });
+    let output = tool_finished.expect("应收到 Git Bash 执行完成事件");
+    assert!(!output.is_error, "Git Bash 真实执行应成功：{output:?}");
+    let joined = serde_json::to_string(output).unwrap();
+    assert!(joined.contains("gitbash-live-ok"), "{joined}");
 }

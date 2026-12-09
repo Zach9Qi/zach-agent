@@ -29,13 +29,17 @@ use zach_agent_lib::{
     ProviderPresetIdDto, ReasoningEffortDto, RefreshProviderModelsInput, RunFinishedOutcomeDto,
     SafeCommandPrefix, SaveProviderProfileInput, SaveSecurityPolicyInput, SendMessageInput,
     SessionAlwaysGrant, SessionApprovalHook, SessionApprovalStore, SetActiveModelInput,
-    SetMaxStepsInput, SetModelFavoriteInput, SetReasoningEffortInput, SyncProviderModelsInput,
-    TestProviderModelInput, WorkspaceBoundaryDto, build_policy_config_from_settings,
-    build_workspace_tools_and_engine_with_policy, load_provider_store_or_default,
-    profile_credential_key, validate_custom_policy_rule,
+    SetMaxStepsInput, SetModelFavoriteInput, SetReasoningEffortInput, SetTerminalShellInput,
+    SyncProviderModelsInput, TerminalShellKindDto, TerminalShellPreferenceDto,
+    TerminalShellSyntaxDto, TestProviderModelInput, WorkspaceBoundaryDto,
+    build_policy_config_from_settings, build_workspace_tools_and_engine_with_policy,
+    load_provider_store_or_default, profile_credential_key, validate_custom_policy_rule,
 };
 
-use super::common::{FaultDriver, MemoryDriver, TempDir, no_proxy_client};
+use super::common::{
+    FaultDriver, MOCK_WIN_GIT_BIN_BASH, MOCK_WIN_PS51, MOCK_WIN_PWSH, MemoryDriver, MockShellProbe,
+    TempDir, no_proxy_client,
+};
 
 fn temp_dir(tag: &str) -> TempDir {
     TempDir::created("t024", tag, Some("cfg"))
@@ -1526,7 +1530,7 @@ async fn reasoning_effort_persistence_convergence_and_validation_rules() {
             serde_json::from_str(&fs::read_to_string(tmp.settings_path()).unwrap()).unwrap();
         assert_eq!(
             settings_json,
-            json!({ "maxSteps": good_steps, "reasoningEffort": null })
+            json!({ "maxSteps": good_steps, "reasoningEffort": null, "terminalShell": null })
         );
     }
     let settings_after_valid = fs::read_to_string(tmp.settings_path()).unwrap();
@@ -2034,7 +2038,7 @@ async fn config_split_ignores_legacy_connection_and_isolates_providers_settings_
         legacy_mtime_before
     );
 
-    // 3. set_max_steps 只写 settings.json（{ "maxSteps": 40, "reasoningEffort": null }），不创建 providers.json 且无临时文件残留；重启后生效。
+    // 3. set_max_steps 只写 settings.json（{ "maxSteps": 40, "reasoningEffort": null, "terminalShell": null }），不创建 providers.json 且无临时文件残留；重启后生效。
     let after_steps = legacy_runtime
         .set_max_steps(SetMaxStepsInput {
             max_steps: Some(40),
@@ -2047,7 +2051,7 @@ async fn config_split_ignores_legacy_connection_and_isolates_providers_settings_
         serde_json::from_str(&fs::read_to_string(legacy_tmp.settings_path()).unwrap()).unwrap();
     assert_eq!(
         settings_val,
-        json!({ "maxSteps": 40, "reasoningEffort": null })
+        json!({ "maxSteps": 40, "reasoningEffort": null, "terminalShell": null })
     );
     let mut legacy_dir_names: Vec<String> = fs::read_dir(legacy_tmp.config_dir())
         .unwrap()
@@ -5664,4 +5668,372 @@ async fn favorite_and_recent_models_persist_dedup_cap_and_converge_across_mutati
     .await;
     assert_eq!(reloaded.favorite_models, after_delete.favorite_models);
     assert_eq!(reloaded.recent_models, after_delete.recent_models);
+}
+
+/// T-068 A6：`get_terminal_shells` / `set_terminal_shell` 校验、持久化、保留其他字段、
+/// 生效 kind 变化清空会话规则（切回不恢复、不变不清空）与卸载回退自动（含下一轮装配）。
+#[tokio::test]
+async fn terminal_shell_preference_validation_persistence_approval_clearing_and_fallback() {
+    let tmp = temp_dir("terminal-shell-a6");
+    let ws = tmp.workspace("ws");
+    let canonical_ws = workspace_sandbox::strip_display_path(&fs::canonicalize(&ws).unwrap())
+        .to_string_lossy()
+        .into_owned();
+    let probe = Arc::new(MockShellProbe::windows_all());
+    let driver = Arc::new(MemoryDriver::default());
+    let creds = Arc::new(KeychainCredentialStore::with_driver(
+        "zach-agent-t068-a6",
+        Arc::clone(&driver) as Arc<dyn KeychainDriver>,
+    ));
+
+    let (base_url, recorded_reqs) = spawn_http_server(vec![
+        MockReply {
+            content_type: "text/event-stream",
+            body: anthropic_sse_text("fallback turn ok"),
+            gate: None,
+        },
+        MockReply {
+            content_type: "text/event-stream",
+            body: anthropic_sse_text("auto turn ok"),
+            gate: None,
+        },
+    ])
+    .await;
+
+    let runtime = ChatRuntime::with_components(tmp.config_dir(), creds, no_proxy_client())
+        .unwrap()
+        .with_shell_probe(Arc::clone(&probe) as Arc<dyn tool_terminal::ShellProbe>);
+    runtime
+        .save_provider_profile(SaveProviderProfileInput {
+            id: "ant-shell".into(),
+            name: "Anthropic Shell".into(),
+            preset: ProviderPresetIdDto::Custom,
+            custom: Some(CustomConnectionDto {
+                protocol: ProtocolKindDto::AnthropicMessages,
+                base_url,
+                auth_mode: Some(AuthModeDto::ApiKey),
+                include_usage: None,
+            }),
+            max_output_tokens: None,
+            synced_models: vec!["claude-sonnet-4-5".into()],
+            custom_models: vec![],
+            api_key: Some(SecretString::new("sk-ant-shell-key")),
+            clear_api_key: false,
+            activate: Some(true),
+            preferred_model: Some("claude-sonnet-4-5".into()),
+        })
+        .await
+        .unwrap();
+
+    // 1. 初始自动状态：Windows 依次列出 pwsh、windowsPowerShell、gitBash，effective 为 pwsh。
+    let initial = runtime.get_terminal_shells().await.unwrap();
+    assert_eq!(initial.selected, None);
+    assert!(!initial.selected_unavailable);
+    assert_eq!(
+        initial.options.iter().map(|o| o.id).collect::<Vec<_>>(),
+        vec![
+            TerminalShellKindDto::Pwsh,
+            TerminalShellKindDto::WindowsPowerShell,
+            TerminalShellKindDto::GitBash,
+        ]
+    );
+    assert!(
+        initial
+            .options
+            .iter()
+            .all(|o| o.available && o.path.is_some())
+    );
+    let eff = initial.effective.as_ref().expect("应解析到 pwsh");
+    assert_eq!(eff.id, TerminalShellKindDto::Pwsh);
+    assert_eq!(eff.syntax, TerminalShellSyntaxDto::PowerShell);
+    assert_eq!(eff.path.as_deref(), Some(MOCK_WIN_PWSH));
+
+    // 为两个会话预置 Pwsh 下的 git status 安全前缀规则，供后续验证清空边界。
+    let grant_pwsh = |sess: &str| {
+        let _ = runtime.session_approvals().insert_grant(
+            sess,
+            &canonical_ws,
+            SessionAlwaysGrant::CommandTool {
+                tool_name: "terminal_exec".into(),
+                shell: tool_terminal::ShellKind::Pwsh,
+                prefixes: vec![SafeCommandPrefix::GitStatus],
+                exact_commands: Vec::new(),
+            },
+        );
+    };
+    grant_pwsh("sess-a");
+    grant_pwsh("sess-b");
+    assert!(runtime.session_approvals().has_any_for_session("sess-a"));
+    assert!(runtime.session_approvals().has_any_for_session("sess-b"));
+
+    // 2. 跨平台 id（bash/zsh）返回 INVALID_INPUT，不写 settings.json，不清空规则。
+    for cross in [
+        TerminalShellPreferenceDto::Bash,
+        TerminalShellPreferenceDto::Zsh,
+    ] {
+        let err = runtime
+            .set_terminal_shell(SetTerminalShellInput { shell: Some(cross) })
+            .await
+            .expect_err("Windows 上选 Unix shell 必须返回 INVALID_INPUT");
+        assert_eq!(err.code, IpcErrorCode::InvalidInput);
+    }
+    assert!(
+        !tmp.settings_path().exists(),
+        "非法选择不得写盘 settings.json"
+    );
+    assert!(runtime.session_approvals().has_any_for_session("sess-a"));
+    assert!(runtime.session_approvals().has_any_for_session("sess-b"));
+
+    // 3. 生效 kind 不变（Auto->Pwsh 显式设为 Pwsh）：写盘成功但不清空会话规则。
+    let explicit_pwsh = runtime
+        .set_terminal_shell(SetTerminalShellInput {
+            shell: Some(TerminalShellPreferenceDto::Pwsh),
+        })
+        .await
+        .expect("选择可用 pwsh 应成功");
+    assert_eq!(explicit_pwsh, runtime.get_terminal_shells().await.unwrap());
+    assert_eq!(
+        explicit_pwsh.selected,
+        Some(TerminalShellPreferenceDto::Pwsh)
+    );
+    assert!(
+        runtime.session_approvals().has_any_for_session("sess-a"),
+        "生效 kind 未变（Pwsh -> Pwsh）不得清空会话规则"
+    );
+    assert!(runtime.session_approvals().has_any_for_session("sess-b"));
+
+    // 4. 不可用 id 返回 INVALID_INPUT 且不写盘、不清规则。
+    probe.set_files(&[MOCK_WIN_PWSH, MOCK_WIN_PS51]);
+    let disk_before_unavail = fs::read_to_string(tmp.settings_path()).unwrap();
+    let err_unavail = runtime
+        .set_terminal_shell(SetTerminalShellInput {
+            shell: Some(TerminalShellPreferenceDto::GitBash),
+        })
+        .await
+        .expect_err("未检测到 Git Bash 时必须返回 INVALID_INPUT");
+    assert_eq!(err_unavail.code, IpcErrorCode::InvalidInput);
+    assert_eq!(
+        fs::read_to_string(tmp.settings_path()).unwrap(),
+        disk_before_unavail
+    );
+    assert!(runtime.session_approvals().has_any_for_session("sess-a"));
+
+    // 5. 恢复 Git Bash 可用 -> 切换到 gitBash：写盘成功，生效 kind 变化（Pwsh -> GitBash），全部会话规则被清空；
+    //    随后再切回 pwsh，规则依然为空（不会恢复）。
+    probe.set_files(&[
+        MOCK_WIN_PWSH,
+        MOCK_WIN_PS51,
+        MOCK_WIN_GIT_BIN_BASH,
+        super::common::MOCK_WIN_GIT_USR_BASH,
+    ]);
+    let switched = runtime
+        .set_terminal_shell(SetTerminalShellInput {
+            shell: Some(TerminalShellPreferenceDto::GitBash),
+        })
+        .await
+        .expect("切换到可用 Git Bash 应成功");
+    assert_eq!(switched, runtime.get_terminal_shells().await.unwrap());
+    assert_eq!(switched.selected, Some(TerminalShellPreferenceDto::GitBash));
+    assert!(!switched.selected_unavailable);
+    assert_eq!(
+        switched
+            .effective
+            .as_ref()
+            .map(|e| (e.id, e.syntax, e.path.as_deref())),
+        Some((
+            TerminalShellKindDto::GitBash,
+            TerminalShellSyntaxDto::Posix,
+            Some(MOCK_WIN_GIT_BIN_BASH),
+        ))
+    );
+    assert!(
+        !runtime.session_approvals().has_any_for_session("sess-a"),
+        "生效 kind 改变后必须清空全部会话规则"
+    );
+    assert!(!runtime.session_approvals().has_any_for_session("sess-b"));
+
+    // 切回 pwsh 后旧规则不会复活。
+    runtime
+        .set_terminal_shell(SetTerminalShellInput {
+            shell: Some(TerminalShellPreferenceDto::Pwsh),
+        })
+        .await
+        .unwrap();
+    assert!(!runtime.session_approvals().has_any_for_session("sess-a"));
+
+    // 6. 切回 gitBash，再调用 set_max_steps 与 set_reasoning_effort，验证 settings.json 保留 terminalShell。
+    runtime
+        .set_terminal_shell(SetTerminalShellInput {
+            shell: Some(TerminalShellPreferenceDto::GitBash),
+        })
+        .await
+        .unwrap();
+    runtime
+        .set_max_steps(SetMaxStepsInput {
+            max_steps: Some(40),
+        })
+        .await
+        .unwrap();
+    runtime
+        .set_reasoning_effort(SetReasoningEffortInput {
+            effort: Some(ReasoningEffortDto::High),
+        })
+        .await
+        .unwrap();
+    let disk_json: Value =
+        serde_json::from_str(&fs::read_to_string(tmp.settings_path()).unwrap()).unwrap();
+    assert_eq!(disk_json["terminalShell"], "gitBash");
+    assert_eq!(disk_json["maxSteps"], 40);
+    assert_eq!(disk_json["reasoningEffort"], "high");
+
+    // 7. 模拟 Git Bash 被卸载：get_terminal_shells 报 selectedUnavailable: true 且回退 pwsh，
+    //    settings.json 不被改写；下一轮发消息装配按自动解析（PowerShell 7）。
+    probe.set_files(&[MOCK_WIN_PWSH, MOCK_WIN_PS51]);
+    let after_uninstall = runtime.get_terminal_shells().await.unwrap();
+    assert_eq!(
+        after_uninstall.selected,
+        Some(TerminalShellPreferenceDto::GitBash)
+    );
+    assert!(after_uninstall.selected_unavailable);
+    assert_eq!(
+        after_uninstall.effective.as_ref().map(|e| e.id),
+        Some(TerminalShellKindDto::Pwsh)
+    );
+    let disk_after_read: Value =
+        serde_json::from_str(&fs::read_to_string(tmp.settings_path()).unwrap()).unwrap();
+    assert_eq!(
+        disk_after_read["terminalShell"], "gitBash",
+        "回退不得改写 settings.json"
+    );
+
+    let (ch_fb, _rx_fb) = capture_channel();
+    let (_ack_fb, handle_fb) = runtime
+        .spawn_message_run(
+            SendMessageInput {
+                session_id: None,
+                content: "卸载回退自动测试".into(),
+                workspace_root: Some(ws.to_string_lossy().into_owned()),
+            },
+            ch_fb,
+        )
+        .await
+        .unwrap();
+    handle_fb.await.unwrap();
+    {
+        let reqs = recorded_reqs.lock().unwrap();
+        let req_body: Value = serde_json::from_str(&reqs[0].body).unwrap();
+        let term_desc = req_body["tools"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|t| t["name"] == "terminal_exec")
+            .and_then(|t| t["description"].as_str())
+            .expect("回退自动后仍应装配 terminal_exec");
+        assert!(
+            term_desc.contains("PowerShell 7"),
+            "已选不可用时下一轮必须按自动解析装配 PowerShell 7：{term_desc}"
+        );
+    }
+
+    // 8. 偏好 gitBash（已卸载、回退 Pwsh）改为自动（null）：生效 kind 仍为 Pwsh -> 不清空会话规则，且 null 落盘。
+    grant_pwsh("sess-keep");
+    let reset_auto = runtime
+        .set_terminal_shell(SetTerminalShellInput { shell: None })
+        .await
+        .expect("shell: null 恢复自动必须总是允许");
+    assert_eq!(reset_auto, runtime.get_terminal_shells().await.unwrap());
+    assert_eq!(reset_auto.selected, None);
+    assert!(!reset_auto.selected_unavailable);
+    assert_eq!(
+        reset_auto.effective.as_ref().map(|e| e.id),
+        Some(TerminalShellKindDto::Pwsh)
+    );
+    assert!(
+        runtime.session_approvals().has_any_for_session("sess-keep"),
+        "回退 Pwsh 改为自动（仍为 Pwsh）时生效 kind 未变，不得清空规则"
+    );
+    let disk_auto: Value =
+        serde_json::from_str(&fs::read_to_string(tmp.settings_path()).unwrap()).unwrap();
+    assert_eq!(disk_auto["terminalShell"], Value::Null);
+
+    // 偏好为 null 时下一轮装配与自动一致。
+    let (ch_auto, _rx_auto) = capture_channel();
+    let (_ack_auto, handle_auto) = runtime
+        .spawn_message_run(
+            SendMessageInput {
+                session_id: None,
+                content: "自动偏好测试".into(),
+                workspace_root: Some(ws.to_string_lossy().into_owned()),
+            },
+            ch_auto,
+        )
+        .await
+        .unwrap();
+    handle_auto.await.unwrap();
+    {
+        let reqs = recorded_reqs.lock().unwrap();
+        let req_body: Value = serde_json::from_str(&reqs[1].body).unwrap();
+        let term_desc = req_body["tools"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|t| t["name"] == "terminal_exec")
+            .and_then(|t| t["description"].as_str())
+            .expect("偏好为 null 时应装配 terminal_exec");
+        assert!(term_desc.contains("PowerShell 7"), "{term_desc}");
+    }
+
+    // 9. Unix 平台探测：/etc/shells 含 bash、zsh、fish -> options 仅 bash、zsh；自动为 /bin/sh；拒绝 Windows id。
+    let unix_tmp = temp_dir("terminal-shell-unix-a6");
+    let unix_probe = Arc::new(MockShellProbe::unix_with_etc_shells(
+        "/bin/sh\n/bin/bash\n/usr/bin/zsh\n/usr/bin/fish\n",
+        &["/bin/bash", "/usr/bin/zsh", "/usr/bin/fish"],
+    ));
+    let unix_creds = Arc::new(KeychainCredentialStore::with_driver(
+        "zach-agent-t068-unix-a6",
+        Arc::new(MemoryDriver::default()),
+    ));
+    let unix_runtime =
+        ChatRuntime::with_components(unix_tmp.config_dir(), unix_creds, no_proxy_client())
+            .unwrap()
+            .with_shell_probe(unix_probe);
+    let unix_initial = unix_runtime.get_terminal_shells().await.unwrap();
+    assert_eq!(unix_initial.selected, None);
+    assert!(!unix_initial.selected_unavailable);
+    assert_eq!(
+        unix_initial
+            .options
+            .iter()
+            .map(|o| o.id)
+            .collect::<Vec<_>>(),
+        vec![TerminalShellKindDto::Bash, TerminalShellKindDto::Zsh]
+    );
+    assert_eq!(
+        unix_initial
+            .effective
+            .as_ref()
+            .map(|e| (e.id, e.path.as_deref())),
+        Some((TerminalShellKindDto::Sh, Some("/bin/sh")))
+    );
+    let err_win_on_unix = unix_runtime
+        .set_terminal_shell(SetTerminalShellInput {
+            shell: Some(TerminalShellPreferenceDto::Pwsh),
+        })
+        .await
+        .expect_err("Unix 上选 pwsh 必须返回 INVALID_INPUT");
+    assert_eq!(err_win_on_unix.code, IpcErrorCode::InvalidInput);
+    let unix_bash = unix_runtime
+        .set_terminal_shell(SetTerminalShellInput {
+            shell: Some(TerminalShellPreferenceDto::Bash),
+        })
+        .await
+        .expect("Unix 上选可用 bash 应成功");
+    assert_eq!(unix_bash.selected, Some(TerminalShellPreferenceDto::Bash));
+    assert_eq!(
+        unix_bash
+            .effective
+            .as_ref()
+            .map(|e| (e.id, e.path.as_deref())),
+        Some((TerminalShellKindDto::Bash, Some("/bin/bash")))
+    );
 }

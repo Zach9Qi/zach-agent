@@ -1,13 +1,126 @@
 //! `src-tauri` 集成测试公共夹具：内存/故障钥匙串驱动、自动清理临时目录、无代理 HTTP 客户端与 shell 快照。
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
+use std::ffi::OsString;
 use std::fs;
-use std::path::PathBuf;
-use std::sync::Mutex;
+use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, AtomicUsize, Ordering};
+use std::sync::{Mutex, RwLock};
 
-use tool_terminal::{ResolvedShell, ShellKind};
+use tool_terminal::{RegistryHive, ResolvedShell, ShellKind, ShellProbe};
 use zach_agent_lib::{DATABASE_FILENAME, KeychainDriver};
+
+pub const MOCK_WIN_PWSH: &str = r"C:\Program Files\PowerShell\7\pwsh.exe";
+pub const MOCK_WIN_PS51: &str = r"C:\Windows\System32\WindowsPowerShell\v1.0\powershell.exe";
+pub const MOCK_WIN_GIT_BIN_BASH: &str = r"C:\Program Files\Git\bin\bash.exe";
+pub const MOCK_WIN_GIT_USR_BASH: &str = r"C:\Program Files\Git\usr\bin\bash.exe";
+
+struct MockShellProbeState {
+    windows: bool,
+    env: HashMap<String, OsString>,
+    files: HashSet<PathBuf>,
+    registry: HashMap<(RegistryHive, String, String), String>,
+    etc_shells: Option<String>,
+}
+
+/// 可在测试中途动态变更（模拟安装/卸载）的受控终端 shell 探测替身。
+pub struct MockShellProbe {
+    state: RwLock<MockShellProbeState>,
+}
+
+impl MockShellProbe {
+    pub fn windows_with_files(files: &[&str]) -> Self {
+        let mut env = HashMap::new();
+        env.insert("ProgramFiles".into(), OsString::from(r"C:\Program Files"));
+        env.insert("SystemRoot".into(), OsString::from(r"C:\Windows"));
+        env.insert(
+            "LOCALAPPDATA".into(),
+            OsString::from(r"C:\Users\dev\AppData\Local"),
+        );
+        env.insert("PATH".into(), OsString::from(r"C:\Windows\System32"));
+        Self {
+            state: RwLock::new(MockShellProbeState {
+                windows: true,
+                env,
+                files: files.iter().map(PathBuf::from).collect(),
+                registry: HashMap::new(),
+                etc_shells: None,
+            }),
+        }
+    }
+
+    pub fn windows_all() -> Self {
+        Self::windows_with_files(&[
+            MOCK_WIN_PWSH,
+            MOCK_WIN_PS51,
+            MOCK_WIN_GIT_BIN_BASH,
+            MOCK_WIN_GIT_USR_BASH,
+        ])
+    }
+
+    pub fn unix_with_etc_shells(etc_shells: &str, files: &[&str]) -> Self {
+        Self {
+            state: RwLock::new(MockShellProbeState {
+                windows: false,
+                env: HashMap::new(),
+                files: files.iter().map(PathBuf::from).collect(),
+                registry: HashMap::new(),
+                etc_shells: Some(etc_shells.to_owned()),
+            }),
+        }
+    }
+
+    pub fn set_files(&self, files: &[&str]) {
+        let mut guard = self.state.write().expect("MockShellProbe 锁中毒");
+        guard.files = files.iter().map(PathBuf::from).collect();
+    }
+}
+
+impl ShellProbe for MockShellProbe {
+    fn is_windows(&self) -> bool {
+        self.state.read().expect("MockShellProbe 锁中毒").windows
+    }
+
+    fn env_var(&self, key: &str) -> Option<OsString> {
+        self.state
+            .read()
+            .expect("MockShellProbe 锁中毒")
+            .env
+            .iter()
+            .find(|(k, _)| k.eq_ignore_ascii_case(key))
+            .map(|(_, v)| v.clone())
+    }
+
+    fn file_exists(&self, path: &Path) -> bool {
+        self.state
+            .read()
+            .expect("MockShellProbe 锁中毒")
+            .files
+            .contains(path)
+    }
+
+    fn read_registry_string(
+        &self,
+        hive: RegistryHive,
+        subkey: &str,
+        value_name: &str,
+    ) -> Option<String> {
+        self.state
+            .read()
+            .expect("MockShellProbe 锁中毒")
+            .registry
+            .get(&(hive, subkey.to_owned(), value_name.to_owned()))
+            .cloned()
+    }
+
+    fn read_etc_shells(&self) -> Option<String> {
+        self.state
+            .read()
+            .expect("MockShellProbe 锁中毒")
+            .etc_shells
+            .clone()
+    }
+}
 
 /// 共享 shell 夹具：Windows 取 Windows PowerShell 5.1 固定路径，Unix 取 `/bin/sh`。
 pub fn test_shell() -> ResolvedShell {

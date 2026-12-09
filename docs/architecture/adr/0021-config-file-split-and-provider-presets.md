@@ -1,6 +1,6 @@
 ---
 status: proposed
-updated: 2026-12-08
+updated: 2026-12-09
 ---
 
 # ADR-0021 配置文件拆分、服务商预设注册表、兼容选项收敛与保存后模型同步契约（部分取代 0013、0014）
@@ -24,7 +24,7 @@ updated: 2026-12-08
 
 - `app_config_dir` 下的配置文件改为三份，各自独立读写：
   - `providers.json`：`activeProfileId`、`activeModel`、`favoriteModels`、`recentModels`（上限 10 条、仅实际发消息时记录并按最久未用淘汰）、`profiles`（含各 Profile 的 `maxOutputTokens`，2026-12-08 修订：移除按模型 `reasoningEfforts`）。根结构 `ConnectionStoreConfig` 更名为 `ProviderStoreConfig`，去掉 `maxSteps`。
-  - `settings.json`：通用运行偏好，根结构 `AppSettingsConfig { maxSteps?: number | null, reasoningEffort?: ReasoningEffortDto | null }`（`camelCase`、`deny_unknown_fields`，字段 `#[serde(default)]`），作为以后通用设置的归宿（2026-12-08 修订：新增全局 `reasoningEffort`，仅接受三协议通用五档 `low`/`medium`/`high`/`xhigh`/`max`，加载期非通用值归 `null` 不影响 `maxSteps`）。
+  - `settings.json`：通用运行偏好，根结构 `AppSettingsConfig { maxSteps?: number | null, reasoningEffort?: ReasoningEffortDto | null }`（`camelCase`、`deny_unknown_fields`，字段 `#[serde(default)]`），作为以后通用设置的归宿（2026-12-08 修订：新增全局 `reasoningEffort`，仅接受三协议通用五档 `low`/`medium`/`high`/`xhigh`/`max`，加载期非通用值归 `null` 不影响 `maxSteps`；2026-12-09 演进：`terminalShell` 字段见 [ADR-0022](0022-terminal-shell-selection-and-syntax-scoped-approval.md) 第 7 节）。
   - `policy.json`：形状与语义不变。
 - 三个文件都沿用现有原子写（同目录唯一临时文件 + `sync_all` + 关闭句柄 + `rename`）与「不存在、解析失败或一致性校验失败时回退默认」语义。`settings.json` 加载时把越界 `maxSteps` 与非通用 `reasoningEffort` 分别归 `null`，默认 `{ maxSteps: null, reasoningEffort: null }`。
 - 不迁移、不读取旧 `connection.json`：启动时忽略它，也不主动删除。

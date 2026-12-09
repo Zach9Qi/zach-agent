@@ -6,6 +6,7 @@ mod policy;
 mod provider;
 mod session;
 mod stream;
+mod terminal;
 
 pub use approval::{
     ApprovalDecisionDto, ApprovalRiskLevelDto, ResolveApprovalAck, ResolveApprovalInput,
@@ -34,3 +35,7 @@ pub use stream::{
     ChatStreamEnvelope, ChatStreamEvent, PartialUsageDto, ToolOutputChannelDto, project_agent_event,
 };
 pub(crate) use stream::{project_message_start_usage, project_partial_usage};
+pub use terminal::{
+    SetTerminalShellInput, TerminalShellKindDto, TerminalShellOptionDto,
+    TerminalShellPreferenceDto, TerminalShellSyntaxDto, TerminalShellsDto,
+};
