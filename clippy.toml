@@ -1,4 +1,5 @@
 # 测试里允许 unwrap：断言失败本身就是想要的信号。
 allow-unwrap-in-tests = true
-# 生产函数行数上限（G-05）：由 hx gate / CI 的 rs-clippy-prod（--lib --bins -D clippy::too_many_lines）强制执行。
+# 生产函数行数上限（G-05）：经 Cargo.toml [workspace.lints.clippy] too_many_lines = "warn" 随单遍 rs-clippy（-D warnings）强制执行，
+# 生产源码禁止新增 #[allow(clippy::too_many_lines)]（由 hx check arch 棘轮锁死）。
 too-many-lines-threshold = 150

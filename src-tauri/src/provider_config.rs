@@ -549,6 +549,7 @@ pub fn save_provider_store_atomic(
 }
 
 #[cfg(test)]
+#[allow(clippy::too_many_lines)]
 mod tests {
     use provider_anthropic::AuthMode;
     use provider_openai_chat::MaxTokensParam;

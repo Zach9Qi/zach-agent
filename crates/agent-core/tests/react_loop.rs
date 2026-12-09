@@ -2,6 +2,8 @@
 //! 覆盖 `ResponseAccumulator`、`ApprovalBroker`、`AgentRuntime::run_turn` 的全部正常、边界与异常路径，
 //! 仅使用纯 `std::task::Wake` 异步驱动，不引入 `tokio` 或其他运行时依赖。
 
+#![allow(clippy::too_many_lines)]
+
 use std::collections::{HashMap, VecDeque};
 use std::future::Future;
 use std::num::NonZeroU32;

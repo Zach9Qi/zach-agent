@@ -203,8 +203,9 @@ _FRONTEND_STEPS = (
 )
 _RUST_STEPS = (
     ("rs-fmt", ["cargo", "fmt", "--all", "--", "--check"], True),
+    # 生产函数行数上限（clippy::too_many_lines）已通过根 Cargo.toml [workspace.lints.clippy] 纳入单遍 Clippy，
+    # 消除第二次不同 flags 触发的全仓重复 check；生产源码禁止新增 allow 由 hx check arch 棘轮锁死。
     ("rs-clippy", ["cargo", "clippy", "--workspace", "--all-targets", "--", "-D", "warnings"], False),
-    ("rs-clippy-prod", ["cargo", "clippy", "--workspace", "--lib", "--bins", "--", "-D", "clippy::too_many_lines"], False),
     ("rs-test", ["cargo", "test", "--workspace"], False),
 )
 
@@ -223,13 +224,15 @@ def cmd_gate(args) -> int:
     heavy_jobs: list[tuple[str, list[str], dict[str, str] | None]] = []
 
     if scope["frontend"] or scope["e2e"]:
-        # 只改 e2e/（不含 e2e/tauri-mock.ts）时只跑 lint 与 typecheck，跳过全量 Vitest 单测
+        # 只改 e2e/（不含 e2e/tauri-mock.ts）时只跑 lint、typecheck 与 e2e-guards，跳过全量 Vitest UI 单测
         run_vitest = scope["frontend"] and not args.fast
         for name, cmd, fast in _FRONTEND_STEPS:
             if fast:
                 fast_jobs.append((name, cmd, None))
             elif run_vitest:
                 heavy_jobs.append((name, cmd, None))
+        if scope["e2e"] and not args.fast:
+            heavy_jobs.append(("e2e-guards", ["bun", "run", "test:e2e-guards"], None))
     if scope["rust"]:
         cargo_env, alt_target = _cargo_env()
         if alt_target is not None:
@@ -241,6 +244,7 @@ def cmd_gate(args) -> int:
                 heavy_jobs.append((name, cmd, cargo_env))
     if scope["harness"] and not args.fast:
         heavy_jobs.append(("harness-test", [sys.executable, "-m", "unittest", "discover", "-s", "harness/tests", "-q"], None))
+        heavy_jobs.append(("harness-pi-test", ["bun", "run", "test:harness"], None))
 
     failed: list[str] = []
     if len(fast_jobs) > 1:

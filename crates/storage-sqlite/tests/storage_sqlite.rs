@@ -2,6 +2,8 @@
 //! 覆盖文件重开重启恢复、高版本拒绝与迁移幂等、批量事务原子回滚、并发 WAL 读写、
 //! Trace 脱敏后原生 SQL 直查与 IR/Base64 无损边界，以及挂载 `AgentRuntime::with_storage` 端到端恢复。
 
+#![allow(clippy::too_many_lines)]
+
 use std::collections::VecDeque;
 use std::pin::Pin;
 use std::sync::atomic::{AtomicUsize, Ordering};

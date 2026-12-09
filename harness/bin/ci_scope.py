@@ -40,8 +40,6 @@ BOTH_FE_E2E_FILES = frozenset({
     "e2e/screenshot.ts",
     "e2e/screenshot.test.ts",
     "index.html",
-    "package.json",
-    "bun.lock",
     "bunfig.toml",
 })
 BOTH_FE_E2E_GLOBS = (
@@ -66,8 +64,13 @@ BOTH_FE_RS_PREFIXES = ("src/test/fixtures/",)
 # 本地 ESLint 插件、.pi/extensions/ TS 扩展与 node tsconfig 同时受前端单测与 harness 约束（不触发 E2E）。
 BOTH_FE_HARNESS_PREFIXES = ("harness/eslint/", ".pi/extensions/")
 BOTH_FE_HARNESS_FILES = frozenset({"tsconfig.node.json"})
-# vite.config.ts 同时被 harness 测试读取并驱动前端与 E2E 的 Vite 服务。
-BOTH_FE_E2E_HARNESS_FILES = frozenset({"vite.config.ts"})
+# vite.config.ts、package.json、bun.lock 与三域共享条件测试 AST 守卫同时影响前端、E2E 与 harness 测试。
+BOTH_FE_E2E_HARNESS_FILES = frozenset({
+    "vite.config.ts",
+    "package.json",
+    "bun.lock",
+    "src/test/conditional-test-guard.ts",
+})
 # 根 Cargo.toml 与 clippy.toml 同时受 Rust 构建与 harness 自测约束。
 BOTH_RS_HARNESS_FILES = frozenset({"Cargo.toml", "clippy.toml"})
 

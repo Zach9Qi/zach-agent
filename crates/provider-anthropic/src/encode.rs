@@ -376,6 +376,7 @@ pub(crate) fn encode_request(request: &ModelRequest) -> Result<Value, CoreError>
 }
 
 #[cfg(test)]
+#[allow(clippy::too_many_lines)]
 mod tests {
     use agent_core::{
         ContentBlock, ImageSource, Message, ModelRequest, ProtocolKind, ReasoningConfig,

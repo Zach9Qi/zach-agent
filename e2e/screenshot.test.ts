@@ -6,9 +6,9 @@ import { fileURLToPath } from "node:url";
 import { promisify } from "node:util";
 
 import type { Page, TestInfo } from "@playwright/test";
-import ts from "typescript";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
+import { findDisallowedConditionalTests } from "../src/test/conditional-test-guard";
 import {
   DUAL_SCHEMES,
   saveAcceptanceScreenshot,
@@ -103,128 +103,6 @@ async function listPlaywrightTests(overrides: Record<string, string>): Promise<L
   const tests: ListedTest[] = [];
   collectSuites(report.suites, [], tests);
   return { errors: report.errors ?? [], tests };
-}
-
-function unwrapCalleeRoot(expr: ts.Expression): ts.Identifier | null {
-  let cur: ts.Expression = expr;
-  while (true) {
-    if (ts.isIdentifier(cur)) return cur;
-    if (ts.isPropertyAccessExpression(cur)) {
-      cur = cur.expression;
-      continue;
-    }
-    if (ts.isCallExpression(cur)) {
-      cur = cur.expression;
-      continue;
-    }
-    return null;
-  }
-}
-
-function isDescribeCall(expr: ts.Expression): boolean {
-  if (ts.isIdentifier(expr) && expr.text === "describe") return true;
-  if (ts.isPropertyAccessExpression(expr)) {
-    if (expr.name.text === "describe") {
-      const root = unwrapCalleeRoot(expr.expression);
-      return root !== null && root.text === "test";
-    }
-    return isDescribeCall(expr.expression);
-  }
-  if (ts.isCallExpression(expr)) {
-    return isDescribeCall(expr.expression);
-  }
-  return false;
-}
-
-function isTestRegistrationCall(node: ts.CallExpression): "describe" | "case" | null {
-  const root = unwrapCalleeRoot(node.expression);
-  if (!root) return null;
-  if (root.text !== "test" && root.text !== "it" && root.text !== "describe") {
-    return null;
-  }
-  return isDescribeCall(node.expression) ? "describe" : "case";
-}
-
-function isWhitelistedFunctionalSchemeGuard(relPath: string, condition: ts.Expression): boolean {
-  const normalized = relPath.replace(/\\/g, "/");
-  if (!normalized.startsWith("e2e/") || !normalized.endsWith(".spec.ts")) {
-    return false;
-  }
-  return (
-    ts.isCallExpression(condition) &&
-    ts.isIdentifier(condition.expression) &&
-    condition.expression.text === "shouldRunFunctionalScheme" &&
-    condition.arguments.length === 1
-  );
-}
-
-/**
- * AST 守卫：禁止在测试文件里用非白名单条件（if / 三元 / 短路 / switch）绕过 test/it/describe 注册。
- * 仅允许 e2e/*.spec.ts 中 `if (shouldRunFunctionalScheme(...))` 的 then 分支，且不得附带 else。
- */
-function findDisallowedConditionalTests(relPath: string, sourceText: string): string[] {
-  const scriptKind = relPath.endsWith(".tsx") ? ts.ScriptKind.TSX : ts.ScriptKind.TS;
-  const sf = ts.createSourceFile(relPath, sourceText, ts.ScriptTarget.ESNext, true, scriptKind);
-  const violations: string[] = [];
-
-  function record(node: ts.Node, reason: string): void {
-    const { line } = sf.getLineAndCharacterOfPosition(node.getStart(sf));
-    violations.push(`${relPath}:${line + 1}: ${reason}`);
-  }
-
-  function visit(node: ts.Node, blockedBy: string | null): void {
-    if (ts.isCallExpression(node)) {
-      const kind = isTestRegistrationCall(node);
-      if (kind !== null) {
-        if (blockedBy !== null) {
-          record(node, `禁止在非白名单条件（${blockedBy}）内注册测试`);
-        }
-        if (kind === "case") {
-          // 测试回调体内的运行时 if 属于断言逻辑，不再下钻。
-          return;
-        }
-      }
-    }
-
-    if (ts.isIfStatement(node)) {
-      visit(node.expression, blockedBy);
-      const allowedThen = isWhitelistedFunctionalSchemeGuard(relPath, node.expression);
-      visit(node.thenStatement, allowedThen ? blockedBy : (blockedBy ?? "if"));
-      if (node.elseStatement) {
-        visit(node.elseStatement, blockedBy ?? "else");
-      }
-      return;
-    }
-
-    if (ts.isConditionalExpression(node)) {
-      visit(node.condition, blockedBy);
-      visit(node.whenTrue, blockedBy ?? "三元条件");
-      visit(node.whenFalse, blockedBy ?? "三元条件");
-      return;
-    }
-
-    if (
-      ts.isBinaryExpression(node) &&
-      (node.operatorToken.kind === ts.SyntaxKind.AmpersandAmpersandToken ||
-        node.operatorToken.kind === ts.SyntaxKind.BarBarToken ||
-        node.operatorToken.kind === ts.SyntaxKind.QuestionQuestionToken)
-    ) {
-      visit(node.left, blockedBy);
-      visit(node.right, blockedBy ?? `短路条件 ${node.operatorToken.getText(sf)}`);
-      return;
-    }
-
-    if (ts.isSwitchStatement(node)) {
-      visit(node.expression, blockedBy);
-      visit(node.caseBlock, blockedBy ?? "switch");
-      return;
-    }
-
-    ts.forEachChild(node, (child) => visit(child, blockedBy));
-  }
-
-  visit(sf, null);
-  return violations;
 }
 
 function collectTestFiles(dir: string, predicate: (relPath: string) => boolean, out: string[]): void {
@@ -439,29 +317,13 @@ describe("测试注册 AST 守卫：禁止非白名单条件跳过用例", () =>
     }
   });
 
-  it("仓库全部测试与 E2E 文件均无非白名单条件注册", () => {
+  it("仓库全部 E2E spec 文件均无非白名单条件注册", () => {
     const e2eFiles: string[] = [];
-    const srcFiles: string[] = [];
-    const piFiles: string[] = [];
     collectTestFiles(path.join(REPO_ROOT, "e2e"), (rel) => rel.endsWith(".spec.ts"), e2eFiles);
-    collectTestFiles(
-      path.join(REPO_ROOT, "src"),
-      (rel) => /\.test\.tsx?$/.test(rel),
-      srcFiles,
-    );
-    collectTestFiles(
-      path.join(REPO_ROOT, ".pi"),
-      (rel) => rel.endsWith(".test.ts"),
-      piFiles,
-    );
-
     expect(e2eFiles.length).toBeGreaterThan(0);
-    expect(srcFiles.length).toBeGreaterThan(0);
-    expect(piFiles.length).toBeGreaterThan(0);
 
-    const files = [...e2eFiles, ...srcFiles, ...piFiles];
     const violations: string[] = [];
-    for (const rel of files.sort()) {
+    for (const rel of e2eFiles.sort()) {
       const text = fs.readFileSync(path.join(REPO_ROOT, rel), "utf-8");
       violations.push(...findDisallowedConditionalTests(rel, text));
     }
