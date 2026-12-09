@@ -728,3 +728,34 @@ describe("与 hook.py 的工具名机械对齐", () => {
     expect(parsed.cmdTools).toEqual([...CMD_TOOLS].sort());
   });
 });
+
+describe("pi 扩展单测 AST 守卫：禁止条件注册跳过用例", () => {
+  it("真仓断言：.pi/ 全部单测文件均无条件注册跳过用例", async () => {
+    const { readdirSync } = await import("node:fs");
+    const { findDisallowedConditionalTests } = await import("../../../src/test/conditional-test-guard");
+    expect(findDisallowedConditionalTests(".pi/bad.test.ts", 'if (false) { it("x", () => {}); }').length).toBe(1);
+
+    const repoRoot = resolve(dirname(fileURLToPath(import.meta.url)), "..", "..", "..");
+    const piDir = resolve(repoRoot, ".pi");
+    const piTests: string[] = [];
+    const walk = (dir: string): void => {
+      for (const entry of readdirSync(dir, { withFileTypes: true })) {
+        const abs = resolve(dir, entry.name);
+        if (entry.isDirectory()) {
+          walk(abs);
+        } else if (entry.name.endsWith(".test.ts")) {
+          piTests.push(abs);
+        }
+      }
+    };
+    walk(piDir);
+    expect(piTests.length).toBeGreaterThan(0);
+
+    const violations: string[] = [];
+    for (const abs of piTests.sort()) {
+      const rel = abs.slice(repoRoot.length + 1).replace(/\\/g, "/");
+      violations.push(...findDisallowedConditionalTests(rel, readFileSync(abs, "utf-8")));
+    }
+    expect(violations).toEqual([]);
+  });
+});

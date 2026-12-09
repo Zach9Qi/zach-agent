@@ -9,6 +9,7 @@ import shutil
 import subprocess
 import sys
 import tempfile
+import tomllib
 import unittest
 from pathlib import Path
 from unittest import mock
@@ -355,10 +356,17 @@ class ArchTest(IsolatedGitTestCase):
                 self.assertTrue(any("legacy.rs" in w and "移除" in w for w in warns_clear), warns_clear)
 
     def test_repo_arch_and_clippy_too_many_lines_config_pass(self):
-        clippy_cfg = read("clippy.toml")
-        self.assertIn("too-many-lines-threshold = 150", clippy_cfg)
-        cargo_cfg = read("Cargo.toml")
-        self.assertRegex(cargo_cfg, r'too_many_lines\s*=\s*"(?:warn|deny)"')
+        clippy_cfg = tomllib.loads(read("clippy.toml"))
+        self.assertEqual(clippy_cfg.get("too-many-lines-threshold"), 150)
+        cargo_cfg = tomllib.loads(read("Cargo.toml"))
+        tml = cargo_cfg.get("workspace", {}).get("lints", {}).get("clippy", {}).get("too_many_lines")
+        level = tml.get("level") if isinstance(tml, dict) else tml
+        self.assertIn(level, ("warn", "deny"), f"Cargo.toml [workspace.lints.clippy] 必须启用 too_many_lines，实际：{tml!r}")
+        # 单遍 rs-clippy 必须传 -D warnings 才能把 warn 级 too_many_lines 提升为构建阻断
+        clippy_step = next(cmd for name, cmd, _ in hx._RUST_STEPS if name == "rs-clippy")
+        self.assertIn("-D", clippy_step)
+        self.assertIn("warnings", clippy_step)
+        self.assertIn("cargo clippy --workspace --all-targets -- -D warnings", read(".github/workflows/ci.yml"))
         errors, _warns = checks.check_arch(POLICY)
         # 存量文件行数下降时 check_arch 仅输出软提醒（退出 0），不阻断非 harness PR；
         # 真仓自测只断言零硬错误，避免某业务 PR 瘦身代码却让后续不相关的 harness PR 失败。
@@ -864,6 +872,27 @@ class GateTest(IsolatedGitTestCase):
         self.assertIn("bun run test:harness", text)
         self.assertIn("needs: [scope, frontend, e2e, rust, harness]", text)
         self.assertIn("os: [ubuntu-latest, windows-latest]", text)
+
+    def test_package_json_vitest_scripts_cover_all_vite_config_projects(self):
+        import re
+
+        pkg = core.read_json(ROOT / "package.json")
+        scripts = pkg.get("scripts") or {}
+        vite_cfg = read("vite.config.ts")
+        # 只取 projects 数组内声明的 Vitest project 名
+        proj_block = vite_cfg[vite_cfg.index("projects: ["):]
+        declared_projects = set(re.findall(r'\bname:\s*"([^"]+)"', proj_block))
+        self.assertEqual(declared_projects, {"ui", "node-guards", "e2e-guards", "harness-guards"})
+
+        fe_test = scripts.get("test", "")
+        e2e_guards = scripts.get("test:e2e-guards", "")
+        harness_guards = scripts.get("test:harness", "")
+        self.assertIn("--project ui", fe_test)
+        self.assertIn("--project node-guards", fe_test)
+        self.assertIn("--project e2e-guards", e2e_guards)
+        self.assertIn("--project harness-guards", harness_guards)
+        covered = set(re.findall(r"--project\s+([a-z0-9-]+)", f"{fe_test} {e2e_guards} {harness_guards}"))
+        self.assertEqual(covered, declared_projects, "vite.config.ts 声明的全部 Vitest project 必须被 package.json 脚本完整覆盖")
 
 
 if __name__ == "__main__":

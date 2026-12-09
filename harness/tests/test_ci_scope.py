@@ -43,8 +43,6 @@ class ClassifyPathsTest(unittest.TestCase):
             "e2e/screenshot.test.ts",
             "public/logo.svg",
             "index.html",
-            "package.json",
-            "bun.lock",
             "bunfig.toml",
             "tsconfig.json",
             "eslint.config.js",
@@ -149,11 +147,23 @@ class ClassifyPathsTest(unittest.TestCase):
                 {"frontend": True, "e2e": False, "rust": False, "harness": True},
                 path,
             )
-        # vite.config.ts 同时驱动 E2E 的 Vite 服务，须触发 e2e
-        self.assertEqual(
-            ci_scope.classify_paths(["vite.config.ts"]),
-            {"frontend": True, "e2e": True, "rust": False, "harness": True},
-        )
+        # vite.config.ts、package.json、bun.lock 与三域共享条件测试 AST 守卫同时触发 frontend、e2e 与 harness
+        for path in ("vite.config.ts", "package.json", "bun.lock", "src/test/conditional-test-guard.ts"):
+            self.assertEqual(
+                ci_scope.classify_paths([path]),
+                {"frontend": True, "e2e": True, "rust": False, "harness": True},
+                path,
+            )
+
+    def test_vitest_guard_scanned_test_dirs_trigger_their_owning_domain(self):
+        """结构守卫：各 Vitest 守卫项目扫描的仓库测试目录变更时，必须触发其所属域执行 AST 条件注册守卫。"""
+        self.assertTrue(ci_scope.classify_paths(["src/app/App.test.tsx"])["frontend"])
+        self.assertTrue(ci_scope.classify_paths(["src/features/chat/cache-stats.test.ts"])["frontend"])
+        self.assertTrue(ci_scope.classify_paths(["e2e/smoke.spec.ts"])["e2e"])
+        self.assertTrue(ci_scope.classify_paths([".pi/extensions/hx/index.test.ts"])["harness"])
+        # 三域共享守卫本体变更必须同时触发三域
+        shared = ci_scope.classify_paths(["src/test/conditional-test-guard.ts"])
+        self.assertTrue(shared["frontend"] and shared["e2e"] and shared["harness"], shared)
 
     def test_all_repo_files_read_by_harness_tests_trigger_harness_scope(self):
         """结构守卫：凡被 harness/tests 直接读取断言的仓库静态文件，变更时必须触发 harness=True。"""
