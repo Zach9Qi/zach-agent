@@ -8,7 +8,6 @@ import { SettingsView } from "@/features/settings/SettingsView";
 import { Sidebar } from "@/features/window-chrome/Sidebar";
 import { TitleBar } from "@/features/window-chrome/TitleBar";
 import { useWindowMaximized } from "@/features/window-chrome/use-window-maximized";
-import { cn } from "@/lib/cn";
 import {
   applyThemePreference,
   readThemePreference,
@@ -163,7 +162,6 @@ function WorkbenchShell() {
           onThemeChange={handleThemeChange}
           isDesktop={isDesktop}
           platform={runtime.effectivePlatform}
-          isMaximized={windowMaximized.isMaximized}
           activeTab={settingsTab}
           onTabChange={setSettingsTab}
           onBack={() => setView("chat")}
@@ -228,70 +226,61 @@ function WorkbenchShell() {
           onOpenSettings={() => openSettings("general")}
         />
       )}
+      {/* 画布贴齐窗口上、右、下边缘（patterns.md 第 1 节）：窗口三键始终落在窗口右上角热区；
+          顶栏是画布内独立的固定行，只有其下方的正文区滚动，滚动条不会延伸到顶栏与三键旁。 */}
       <div
-        className={cn(
-          "flex min-w-0 flex-1 flex-col",
-          windowMaximized.isMaximized ? "p-0" : sidebarCollapsed ? "p-1.5" : "py-1.5 pr-1.5 pl-0",
-        )}
+        data-canvas-sheet
+        className="flex min-h-0 min-w-0 flex-1 flex-col overflow-hidden bg-surface-canvas shadow-sheet"
       >
+        <TitleBar
+          title={chatSessions.sessionTitle}
+          platform={runtime.effectivePlatform}
+          isDesktop={isDesktop}
+          isMaximized={windowMaximized.isMaximized}
+          onToggleMaximize={windowMaximized.toggleMaximize}
+          sidebarCollapsed={sidebarCollapsed}
+          onExpandSidebar={() => setSidebarCollapsed(false)}
+          badge={workspaceBadge}
+          trailing={<SessionCacheIndicator messages={chatSessions.currentMessages} />}
+        />
         <div
-          data-canvas-sheet
-          className={cn(
-            "flex min-h-0 min-w-0 flex-1 flex-col overflow-hidden bg-surface-canvas",
-            windowMaximized.isMaximized
-              ? cn("rounded-none", !sidebarCollapsed && "border-l border-hairline")
-              : "rounded-md shadow-sheet",
-          )}
+          ref={chatScrollRef}
+          data-canvas-scroll
+          className="relative flex min-h-0 min-w-0 flex-1 flex-col overflow-y-auto"
         >
-          <div
-            ref={chatScrollRef}
-            className="relative flex min-h-0 min-w-0 flex-1 flex-col overflow-y-auto bg-surface-canvas"
-          >
-            <TitleBar
-              title={chatSessions.sessionTitle}
-              platform={runtime.effectivePlatform}
+          <main ref={chatContentRef} className="flex flex-1 flex-col">
+            <ChatWorkspace
+              sessionKey={sessionKey}
               isDesktop={isDesktop}
-              isMaximized={windowMaximized.isMaximized}
-              onToggleMaximize={windowMaximized.toggleMaximize}
-              sidebarCollapsed={sidebarCollapsed}
-              onExpandSidebar={() => setSidebarCollapsed(false)}
-              badge={workspaceBadge}
-              trailing={<SessionCacheIndicator messages={chatSessions.currentMessages} />}
+              runtimeStatus={runtime.runtimeStatus}
+              runtimeLoading={runtime.runtimeLoading}
+              runtimeError={runtime.runtimeError}
+              sessionLoading={chatSessions.isCurrentSessionLoading}
+              messages={chatSessions.currentMessages}
+              draft={chatSessions.currentDraft}
+              isStreaming={runner.currentIsStreaming}
+              chatError={chatSessions.currentChatError}
+              workspaceRoot={workspace.currentWorkspaceRoot}
+              recentWorkspaces={workspace.recentWorkspaces}
+              workspaceSaving={workspace.workspaceSaving}
+              workspaceError={workspace.workspaceError}
+              approvals={approvals.getSessionApprovals(chatSessions.activeSessionId)}
+              onDraftChange={chatSessions.handleDraftChange}
+              onSend={runner.handleSend}
+              onStop={runner.handleStop}
+              onOpenSettings={openSettings}
+              onSelectActiveModel={runtime.handleSelectActiveModel}
+              onSetReasoningEffort={runtime.handleSetReasoningEffort}
+              onSetModelFavorite={runtime.handleSetModelFavorite}
+              onPickWorkspace={workspace.handlePickWorkspace}
+              onSelectWorkspace={workspace.handleSelectWorkspace}
+              onClearWorkspace={workspace.handleClearWorkspace}
+              onClearWorkspaceError={workspace.clearWorkspaceError}
+              onResolveApproval={approvals.handleResolveApproval}
+              showScrollToBottom={!isChatAtBottom}
+              onScrollToBottom={pinChatToBottom}
             />
-            <main ref={chatContentRef} className="flex flex-1 flex-col">
-              <ChatWorkspace
-                sessionKey={sessionKey}
-                isDesktop={isDesktop}
-                runtimeStatus={runtime.runtimeStatus}
-                runtimeLoading={runtime.runtimeLoading}
-                runtimeError={runtime.runtimeError}
-                sessionLoading={chatSessions.isCurrentSessionLoading}
-                messages={chatSessions.currentMessages}
-                draft={chatSessions.currentDraft}
-                isStreaming={runner.currentIsStreaming}
-                chatError={chatSessions.currentChatError}
-                workspaceRoot={workspace.currentWorkspaceRoot}
-                recentWorkspaces={workspace.recentWorkspaces}
-                workspaceSaving={workspace.workspaceSaving}
-                workspaceError={workspace.workspaceError}
-                approvals={approvals.getSessionApprovals(chatSessions.activeSessionId)}
-                onDraftChange={chatSessions.handleDraftChange}
-                onSend={runner.handleSend}
-                onStop={runner.handleStop}
-                onOpenSettings={openSettings}
-                onSelectActiveModel={runtime.handleSelectActiveModel}
-                onSetReasoningEffort={runtime.handleSetReasoningEffort}
-                onSetModelFavorite={runtime.handleSetModelFavorite}
-                onPickWorkspace={workspace.handlePickWorkspace}
-                onSelectWorkspace={workspace.handleSelectWorkspace}
-                onClearWorkspace={workspace.handleClearWorkspace}
-                onClearWorkspaceError={workspace.clearWorkspaceError}
-                onResolveApproval={approvals.handleResolveApproval}
-                showScrollToBottom={!isChatAtBottom}
-                onScrollToBottom={pinChatToBottom}
-              />
-            </main>
-          </div>
+          </main>
         </div>
       </div>
     </div>

@@ -59,7 +59,7 @@ updated: 2026-12-03
 ### 5. 跨平台无边框窗口（macOS `Overlay` vs Windows 自绘）与运行时检测
 
 - `src-tauri/tauri.conf.json` 保留唯一主窗口配置（`label: "main"`、`decorations: false`），新增 `"create": false`；`src-tauri/src/lib.rs` 的 `.setup` 用 `WebviewWindowBuilder::from_config` 创建窗口，`#[cfg(target_os = "macos")]` 追加 `.decorations(true).title_bar_style(tauri::TitleBarStyle::Overlay).hidden_title(true)`，Windows/Linux 维持 `decorations: false`。
-- Tauri 2 初始化脚本注入 `window.isTauri = true` 与 `window.__TAURI_INTERNALS__`；前端统一以 `isTauri() && Boolean(window.__TAURI_INTERNALS__)` 判定桌面运行时，结合 `get_runtime_status().platform` 切换布局：macOS 隐藏右上三键，且左栏顶部（未收折时）与右栏顶部导航条（左栏收折后）均预留左侧 `72px` 安全距；右栏顶部 `.surface-glass` 导航条空白与标题区同样挂接 `data-tauri-drag-region`，保证左栏收折后仍可拖动与双击最大化。
+- Tauri 2 初始化脚本注入 `window.isTauri = true` 与 `window.__TAURI_INTERNALS__`；前端统一以 `isTauri() && Boolean(window.__TAURI_INTERNALS__)` 判定桌面运行时，结合 `get_runtime_status().platform` 切换布局：macOS 隐藏右上三键，且左栏顶部（未收折时）与右栏顶部导航条（左栏收折后）均预留左侧 `72px` 安全距；右栏顶部固定导航条空白与标题区同样挂接 `data-tauri-drag-region`，保证左栏收折后仍可拖动与双击最大化。
 
 ### 6. 前端分层、最小设置与状态保留
 

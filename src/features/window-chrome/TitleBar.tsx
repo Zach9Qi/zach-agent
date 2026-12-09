@@ -100,7 +100,8 @@ export interface TitleBarProps {
   trailing?: ReactNode;
 }
 
-// 右栏顶部 .surface-glass 粘性导航条（patterns.md 第 1 节与 ADR-0010 第 5 节）。
+// 右栏顶部固定导航条（patterns.md 第 1 节与 ADR-0010 第 5 节）：由外壳放在滚动区之外，正文不会滚到它下面，
+// 因此不需要磨砂层；画布贴齐窗口右上角，Windows/Linux 三键随之紧贴窗口边缘。
 // 空白与标题区挂接 data-tauri-drag-region，确保左栏收折后仍可拖动窗口；按钮本身不挂该属性，避免阻断点击。
 export function TitleBar({
   title = "zach-agent",
@@ -127,7 +128,7 @@ export function TitleBar({
     <header
       data-tauri-drag-region
       className={cn(
-        "surface-glass sticky top-0 z-10 flex h-11 shrink-0 items-center gap-2 border-b border-hairline select-none",
+        "flex h-11 shrink-0 items-center gap-2 border-b border-hairline bg-surface-canvas select-none",
         macosCollapsedInset ? "pl-[72px]" : sidebarCollapsed ? "pl-3" : "pl-4",
         showWindowControls ? "pr-0" : "pr-3",
       )}

@@ -1,7 +1,6 @@
 import { ChevronRight, Search } from "lucide-react";
 import { useId, useMemo, useState, type ReactNode } from "react";
 
-import { cn } from "@/lib/cn";
 import type { ThemePreference } from "@/lib/theme";
 import { Button } from "@/lib/ui/button";
 import { SettingsGroup } from "@/lib/ui/settings-group";
@@ -37,7 +36,6 @@ export interface SettingsViewProps {
   onThemeChange: (theme: ThemePreference) => void;
   isDesktop: boolean;
   platform?: Platform | null;
-  isMaximized?: boolean;
   activeTab?: SettingsTabId;
   initialTab?: SettingsTabId;
   onTabChange?: (tab: SettingsTabId) => void;
@@ -102,7 +100,6 @@ export function SettingsView({
   onThemeChange,
   isDesktop,
   platform = null,
-  isMaximized = false,
   activeTab: controlledTab,
   initialTab = "general",
   onTabChange,
@@ -180,142 +177,136 @@ export function SettingsView({
         {...(onBack ? { onBack } : {})}
       />
 
+      {/* 与对话页同构（patterns.md 第 1 节）：画布贴齐窗口边缘，顶栏固定在滚动区之外。 */}
       <div
-        className={cn(
-          "flex min-w-0 flex-1 flex-col",
-          isMaximized ? "p-0" : "py-1.5 pr-1.5 pl-0",
-        )}
+        data-canvas-sheet
+        className="flex min-h-0 min-w-0 flex-1 flex-col overflow-hidden bg-surface-canvas shadow-sheet"
       >
+        {/* 右栏顶栏保持简洁，仅承接窗口拖拽与系统三键，不与正文大标题重复显示分类名。 */}
+        {renderTopBar?.("")}
         <div
-          data-canvas-sheet
-          className={cn(
-            "flex min-h-0 min-w-0 flex-1 flex-col overflow-hidden bg-surface-canvas",
-            isMaximized ? "rounded-none border-l border-hairline" : "rounded-md shadow-sheet",
-          )}
+          data-canvas-scroll
+          className="relative flex min-h-0 min-w-0 flex-1 flex-col overflow-y-auto"
         >
-          <div className="relative flex min-h-0 min-w-0 flex-1 flex-col overflow-y-auto bg-surface-canvas">
-            {/* 右栏顶栏保持简洁，仅承接窗口拖拽与系统三键，不与正文大标题重复显示分类名。 */}
-            {renderTopBar?.("")}
-            <main className="flex flex-1 flex-col">
-              <section
-                aria-label="设置"
-                className="mx-auto flex w-full max-w-[760px] flex-1 flex-col gap-6 px-6 pt-5 pb-12"
-              >
-            <header>
-              <h1 className="text-title text-fg">
-                {isSearching ? "搜索结果" : (currentTabMeta?.label ?? "设置")}
-              </h1>
-              {isSearching && (
-                <p role="status" className="mt-1 text-ui text-fg-secondary">
-                  {matchedCategoryCount > 0
-                    ? `找到 ${matchedCategoryCount} 组与“${trimmedQuery}”相关的设置`
-                    : `未找到与“${trimmedQuery}”相关的设置`}
-                </p>
-              )}
-            </header>
-
-            {isSearching && matchedCategoryCount === 0 && (
-              <div className="flex flex-1 flex-col items-center justify-center py-12 text-center">
-                <Search size={24} strokeWidth={1.6} aria-hidden className="text-fg-tertiary" />
-                <h2 className="mt-3 text-heading text-fg">未找到匹配的设置项</h2>
-                <p className="mt-1.5 max-w-[380px] text-ui text-fg-secondary">
-                  可尝试搜索
-                  {SEARCH_EXAMPLE_KEYWORDS.map((word) => `“${word}”`).join("、")}
-                  等关键词
-                </p>
-                <Button
-                  variant="outline"
-                  size="md"
-                  className="mt-4"
-                  onClick={() => setSearchQuery("")}
-                >
-                  清除搜索
-                </Button>
-              </div>
+          <main className="flex flex-1 flex-col">
+            <section
+              aria-label="设置"
+              className="mx-auto flex w-full max-w-[760px] flex-1 flex-col gap-6 px-6 pt-5 pb-12"
+            >
+          <header>
+            <h1 className="text-title text-fg">
+              {isSearching ? "搜索结果" : (currentTabMeta?.label ?? "设置")}
+            </h1>
+            {isSearching && (
+              <p role="status" className="mt-1 text-ui text-fg-secondary">
+                {matchedCategoryCount > 0
+                  ? `找到 ${matchedCategoryCount} 组与“${trimmedQuery}”相关的设置`
+                  : `未找到与“${trimmedQuery}”相关的设置`}
+              </p>
             )}
+          </header>
 
-            <div
-              id={`${baseId}-panel-general`}
-              role="tabpanel"
-              aria-labelledby={`${baseId}-tab-general`}
-              hidden={!showGeneral}
-              className="space-y-6"
-            >
-              {isSearching && (
-                <SearchCategoryHeader tabId="general" label="通用" onJump={selectTab} />
-              )}
-              {/* 外观与执行分组常驻挂载并用 hidden 切换显隐，确保搜索过滤与切 Tab 期间不丢失未保存步数草稿。 */}
-              <div hidden={!showGeneralAppearance}>
-                <SettingsGroup title="外观">
-                  <ThemePicker value={theme} onChange={onThemeChange} />
-                </SettingsGroup>
-              </div>
-              <div hidden={!showGeneralExecution}>
-                <ExecutionStepsGroup
-                  isDesktop={isDesktop}
-                  runtimeStatus={runtimeStatus}
-                  runtimeLoading={runtimeLoading}
-                  onSetMaxSteps={onSetMaxSteps}
-                />
-              </div>
+          {isSearching && matchedCategoryCount === 0 && (
+            <div className="flex flex-1 flex-col items-center justify-center py-12 text-center">
+              <Search size={24} strokeWidth={1.6} aria-hidden className="text-fg-tertiary" />
+              <h2 className="mt-3 text-heading text-fg">未找到匹配的设置项</h2>
+              <p className="mt-1.5 max-w-[380px] text-ui text-fg-secondary">
+                可尝试搜索
+                {SEARCH_EXAMPLE_KEYWORDS.map((word) => `“${word}”`).join("、")}
+                等关键词
+              </p>
+              <Button
+                variant="outline"
+                size="md"
+                className="mt-4"
+                onClick={() => setSearchQuery("")}
+              >
+                清除搜索
+              </Button>
             </div>
+          )}
 
-            <div
-              id={`${baseId}-panel-providers`}
-              role="tabpanel"
-              aria-labelledby={`${baseId}-tab-providers`}
-              hidden={!showProviders}
-            >
-              {isSearching && (
-                <SearchCategoryHeader tabId="providers" label="模型广场" onJump={selectTab} />
-              )}
-              <ProviderProfilesSection
+          <div
+            id={`${baseId}-panel-general`}
+            role="tabpanel"
+            aria-labelledby={`${baseId}-tab-general`}
+            hidden={!showGeneral}
+            className="space-y-6"
+          >
+            {isSearching && (
+              <SearchCategoryHeader tabId="general" label="通用" onJump={selectTab} />
+            )}
+            {/* 外观与执行分组常驻挂载并用 hidden 切换显隐，确保搜索过滤与切 Tab 期间不丢失未保存步数草稿。 */}
+            <div hidden={!showGeneralAppearance}>
+              <SettingsGroup title="外观">
+                <ThemePicker value={theme} onChange={onThemeChange} />
+              </SettingsGroup>
+            </div>
+            <div hidden={!showGeneralExecution}>
+              <ExecutionStepsGroup
                 isDesktop={isDesktop}
                 runtimeStatus={runtimeStatus}
                 runtimeLoading={runtimeLoading}
-                runtimeError={runtimeError}
-                searchQuery={isSearching ? searchQuery : ""}
-                onSaveProfile={onSaveProfile}
-                onDeleteProfile={onDeleteProfile}
-                onSyncModels={onSyncModels}
-                onRefreshModels={onRefreshModels}
-                {...(onTestModel ? { onTestModel } : {})}
+                onSetMaxSteps={onSetMaxSteps}
               />
             </div>
-
-            <div
-              id={`${baseId}-panel-security`}
-              role="tabpanel"
-              aria-labelledby={`${baseId}-tab-security`}
-              hidden={!showSecurity}
-            >
-              {isSearching && (
-                <SearchCategoryHeader tabId="security" label="安全与权限" onJump={selectTab} />
-              )}
-              <SecurityPolicySection
-                isDesktop={isDesktop}
-                policy={securityPolicy}
-                policyLoading={securityPolicyLoading}
-                policyError={securityPolicyError}
-                searchQuery={isSearching ? searchQuery : ""}
-                onSavePolicy={onSaveSecurityPolicy}
-              />
-            </div>
-
-            <div
-              id={`${baseId}-panel-about`}
-              role="tabpanel"
-              aria-labelledby={`${baseId}-tab-about`}
-              hidden={!showAbout}
-            >
-              {isSearching && (
-                <SearchCategoryHeader tabId="about" label="关于" onJump={selectTab} />
-              )}
-              {aboutSlot}
-            </div>
-            </section>
-            </main>
           </div>
+
+          <div
+            id={`${baseId}-panel-providers`}
+            role="tabpanel"
+            aria-labelledby={`${baseId}-tab-providers`}
+            hidden={!showProviders}
+          >
+            {isSearching && (
+              <SearchCategoryHeader tabId="providers" label="模型广场" onJump={selectTab} />
+            )}
+            <ProviderProfilesSection
+              isDesktop={isDesktop}
+              runtimeStatus={runtimeStatus}
+              runtimeLoading={runtimeLoading}
+              runtimeError={runtimeError}
+              searchQuery={isSearching ? searchQuery : ""}
+              onSaveProfile={onSaveProfile}
+              onDeleteProfile={onDeleteProfile}
+              onSyncModels={onSyncModels}
+              onRefreshModels={onRefreshModels}
+              {...(onTestModel ? { onTestModel } : {})}
+            />
+          </div>
+
+          <div
+            id={`${baseId}-panel-security`}
+            role="tabpanel"
+            aria-labelledby={`${baseId}-tab-security`}
+            hidden={!showSecurity}
+          >
+            {isSearching && (
+              <SearchCategoryHeader tabId="security" label="安全与权限" onJump={selectTab} />
+            )}
+            <SecurityPolicySection
+              isDesktop={isDesktop}
+              policy={securityPolicy}
+              policyLoading={securityPolicyLoading}
+              policyError={securityPolicyError}
+              searchQuery={isSearching ? searchQuery : ""}
+              onSavePolicy={onSaveSecurityPolicy}
+            />
+          </div>
+
+          <div
+            id={`${baseId}-panel-about`}
+            role="tabpanel"
+            aria-labelledby={`${baseId}-tab-about`}
+            hidden={!showAbout}
+          >
+            {isSearching && (
+              <SearchCategoryHeader tabId="about" label="关于" onJump={selectTab} />
+            )}
+            {aboutSlot}
+          </div>
+          </section>
+          </main>
         </div>
       </div>
     </div>

@@ -7,12 +7,12 @@ updated: 2026-12-09
 
 本文件定义 `zach-agent` 主工作台、核心 Agent 交互组件与设置视图的布局和细节规范。颜色、字号、圆角、阴影与动效一律使用 [tokens.md](tokens.md) 的语义类（如 `text-ui`、`rounded-sm`、`shadow-composer`），不写任意值括号；布局尺寸（宽、高、间距）可以用 Tailwind 间距类或 `max-w-[680px]` 这类布局括号。图标尺寸写 `lucide-react` 的 `size` 属性。
 
-## 1. 通顶双栏无边框窗口壳与内嵌画布纸张
+## 1. 通顶双栏无边框窗口壳与贴边画布
 
 默认窗口尺寸 `1280 × 800`（最小 `880 × 560`），整体以 `bg-surface-sidebar` 为外框底座，取消横贯全宽的传统标题栏，保持左右两栏独立通顶：
 
 - **左栏（Sidebar）**：默认宽 `248px`（允许收折），底色 `bg-surface-sidebar`。顶部保留 `44px` 拖拽区（`data-tauri-drag-region`），展示克制品牌徽标与收折侧栏按钮。
-- **右栏（Main Canvas Sheet）**：`flex-1 min-w-0`，底色 `bg-surface-canvas`。常规非最大化窗口下外围保留 `6px` 底座边距（左栏展开时左侧 `0px`，收折时四边 `6px`）并配 `rounded-md shadow-sheet` 形成立体内嵌画布纸张；窗口最大化时自动归零边距与圆角、补齐左栏 `1px border-hairline`，确保 Windows 右上角窗口三键紧贴屏幕边缘。顶部 `44px` 粘性导航条使用 `.surface-glass border-b border-hairline`，承载当前会话标题、已绑定工作区微标签与右侧缓存命中率胶囊。
+- **右栏（Main Canvas Sheet）**：`flex-1 min-w-0`，底色 `bg-surface-canvas`，上、右、下三边始终贴齐窗口边缘（不留底座边距、无圆角），只靠 `shadow-sheet` 在与左栏相接的左缘形成一道发丝分隔与轻微纵深；最大化与否布局一致，Windows 三键因此恒在窗口右上角热区，关闭键悬停红底也不会被圆角裁切。画布内分两层：顶部 `44px` 固定导航条（`bg-surface-canvas border-b border-hairline`，承载当前会话标题、已绑定工作区微标签、右侧缓存命中率胶囊与窗口三键）位于滚动区之外；其下 `data-canvas-scroll` 才是唯一的纵向滚动区，滚动条只覆盖正文高度，不会延伸到顶栏与三键旁。
 - **跨平台窗口控制**：
   - **macOS**：Rust 窗口启用原生 `titleBarStyle: "Overlay"`，原生红黄绿交通灯嵌在左栏左上角；左栏顶部为交通灯预留 `72px` 左侧安全距。
   - **Windows**：保持 `decorations: false`，只在右栏顶部最右侧渲染 3 个极简控件（宽 `44px`、高 `44px`、`rounded-none`、居中 `12×12` 视口 / `10×10` 等宽 Windows 线性图标；最大化时中间按钮自动切为重叠双框“还原”图标并同步 `aria-label="还原"`）；最小化/最大化悬停用 `bg-fill-hover`，关闭悬停用 `bg-danger text-on-danger`。
@@ -105,7 +105,7 @@ Agent 执行推理、中间正文输出、文件读写与命令执行时，按�
 - **非必要零说明原则（T-062）**：全应用控件本身已一目了然的位置（主题、名称、路径、权限动作、默认空态、通用输入框快捷键等）严禁堆砌 `description` 解释小字或复述型页眉副标题；输入格式校验与边界约束后置到提交失败时的内联报错；界面不直出后端内部标识（如 `file_read`、`terminal_exec`）或架构词（如“三层拦截”“持久化”）。
 - **独立全页设置结构**：进入设置时隐藏聊天会话侧栏，采用类 macOS System Settings 的通顶双栏全页布局：
   - 左栏（设置导航，`w-[248px]` 与聊天主侧栏等宽防切页跳动，`bg-surface-sidebar`）：顶部 `44px` 拖拽区放极简返回图标按钮（`Button size="icon-md"`）与“设置”标题（macOS 预留 `72px` 安全距）；下方放统一 `SearchField` 搜索框（左栏禁 `bg-surface-subtle`）以及垂直分类 Tab 列表（选中态使用 `bg-surface-raised shadow-card` 实体抬升卡配 `text-accent` 图标）。
-  - 右栏（内容区，`bg-surface-canvas` 内嵌微圆角画布 Sheet）：顶部保留 `.surface-glass border-b border-hairline` 粘性顶栏与 Windows/Linux 窗口控制条（不与正文大标题重复书写当前分类名），主体居中 `max-w-[760px] mx-auto px-6 pt-5 pb-12`，区块间距统一 `space-y-6`；输入搜索词时跨分类即时筛选并展示可交互的匹配设置区块，无匹配时展示克制空态。
+  - 右栏（内容区，与对话页同构的贴边画布）：顶部为滚动区之外的固定顶栏（`border-b border-hairline`）与 Windows/Linux 窗口控制条（不与正文大标题重复书写当前分类名），主体居中 `max-w-[760px] mx-auto px-6 pt-5 pb-12`，区块间距统一 `space-y-6`；输入搜索词时跨分类即时筛选并展示可交互的匹配设置区块，无匹配时展示克制空态。
 - **现代控件选型**：
   - **2–3 项小集合互斥切换**：统一复用 `src/lib/ui/segmented-control.tsx` 的 `SegmentedControl`（`role="radiogroup"` + `role="radio"`、键盘左右/Home/End 导航、`bg-control-track control-track-inset` 微内凹槽 + `bg-control-active control-thumb-raised` 轻微立体抬升滑块），替代呆板的 2–3 项下拉框（如默认工具权限、自定义规则动作/风险/范围）；默认 `md` 档高 `32px`（`h-8`，`text-ui`），与 `TextField`、`Select`、`Button size="md"` 同高同字号。
   - **二元开关（Switch 原语）**：统一复用 `src/lib/ui/switch.tsx` 的 `Switch`（不收 `className`，`h-5.5 w-10` 轨道，关闭态 `bg-control-track control-track-inset`、开启态 `bg-accent`，圆点始终使用洁净亮白 `bg-control-knob control-thumb-raised`），替代各处手写 `role="switch"`。

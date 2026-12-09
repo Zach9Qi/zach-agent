@@ -117,6 +117,33 @@ describe("App 桌面工作台：窗口外观、冷启动与会话管理", () => 
     ).toEqual([]);
   });
 
+  it("对话页与设置页的顶栏和窗口三键位于滚动区之外，滚动区只包住正文", async () => {
+    setupDesktopMock({ platform: "windows", apiKeyConfigured: true });
+    render(<App />);
+    await screen.findByRole("heading", { level: 1, name: "开始新对话" });
+
+    function expectChromeOutsideScroll() {
+      // 设置页正文大标题的 <header> 也会被识别为 banner，按拖拽区属性取窗口顶栏。
+      const banner = screen
+        .getAllByRole("banner")
+        .find((node) => node.hasAttribute("data-tauri-drag-region"));
+      expect(banner).toBeDefined();
+      if (!banner) return;
+      const sheet = banner.closest("[data-canvas-sheet]");
+      const scroll = sheet?.querySelector("[data-canvas-scroll]");
+      expect(sheet).not.toBeNull();
+      expect(scroll).not.toBeNull();
+      expect(banner.closest("[data-canvas-scroll]")).toBeNull();
+      expect(screen.getByRole("button", { name: "关闭" }).closest("[data-canvas-scroll]")).toBeNull();
+      expect(scroll?.querySelector("main")).not.toBeNull();
+    }
+
+    expectChromeOutsideScroll();
+    await userEvent.click(screen.getByRole("button", { name: "设置" }));
+    await screen.findByRole("heading", { level: 1, name: "通用" });
+    expectChromeOutsideScroll();
+  });
+
   it("冷启动自动加载 sessions[0]，并支持快速切换防乱序（loadSeq）、行内重命名同步顶栏与安全删除", async () => {
     const now = Date.now();
     const yesterday = now - 24 * 60 * 60 * 1000;
