@@ -5,6 +5,7 @@ import {
   deleteProviderProfile,
   getRuntimeStatus,
   getSecurityPolicy,
+  getTerminalShells,
   normalizeIpcError,
   refreshProviderModels,
   saveProviderProfile,
@@ -13,6 +14,7 @@ import {
   setMaxSteps,
   setModelFavorite,
   setReasoningEffort,
+  setTerminalShell,
   syncProviderModels,
   testProviderModel,
 } from "@/services/chat";
@@ -27,6 +29,7 @@ import type {
   TestProviderModelInput,
   TestProviderModelResult,
 } from "@/types/ipc-provider";
+import type { TerminalShellPreference, TerminalShellsDto } from "@/types/ipc-terminal";
 
 import { detectFallbackPlatform } from "./session-helpers";
 
@@ -43,10 +46,16 @@ export function useRuntimeSettings({ isDesktop, onApiKeyReady }: UseRuntimeSetti
   const [securityPolicy, setSecurityPolicy] = useState<SecurityPolicyDto | null>(null);
   const [securityPolicyLoading, setSecurityPolicyLoading] = useState(isDesktop);
   const [securityPolicyError, setSecurityPolicyError] = useState<IpcError | null>(null);
+
+  const [terminalShells, setTerminalShells] = useState<TerminalShellsDto | null>(null);
+  const [terminalShellsLoading, setTerminalShellsLoading] = useState(false);
+  const [terminalShellsError, setTerminalShellsError] = useState<IpcError | null>(null);
   // 按 profileId 维护常驻单调递增序号表：每次发起刷新、保存或删除均递增，拦截先发后到的过期刷新回写。
   const profileEpochRef = useRef<Map<string, number>>(new Map());
   // 每次主动变更或拉取递增，确保发送消息后的后台刷新不会用过期快照覆盖更新后的配置。
   const statusSeqRef = useRef(0);
+  // 终端 shell 拉取与写入共享单调序号，拦截过期探测回写刚保存的新值。
+  const terminalShellSeqRef = useRef(0);
   const mountedRef = useRef(true);
 
   useEffect(() => {
@@ -193,6 +202,50 @@ export function useRuntimeSettings({ isDesktop, onApiKeyReady }: UseRuntimeSetti
     return testProviderModel(input);
   }
 
+  const refreshTerminalShells = useCallback(() => {
+    if (!isDesktop) return;
+    const seq = ++terminalShellSeqRef.current;
+    setTerminalShellsLoading(true);
+    setTerminalShellsError(null);
+    getTerminalShells().then(
+      (shells) => {
+        if (!mountedRef.current || terminalShellSeqRef.current !== seq) return;
+        setTerminalShells(shells);
+        setTerminalShellsError(null);
+        setTerminalShellsLoading(false);
+      },
+      (error: unknown) => {
+        if (!mountedRef.current || terminalShellSeqRef.current !== seq) return;
+        setTerminalShellsError(normalizeIpcError(error));
+        setTerminalShellsLoading(false);
+      },
+    );
+  }, [isDesktop]);
+
+  async function handleSetTerminalShell(
+    shell: TerminalShellPreference | null,
+  ): Promise<TerminalShellsDto> {
+    const seq = ++terminalShellSeqRef.current;
+    try {
+      const updated = await setTerminalShell({ shell });
+      if (mountedRef.current && terminalShellSeqRef.current === seq) {
+        setTerminalShells(updated);
+        setTerminalShellsError(null);
+        setTerminalShellsLoading(false);
+      }
+      return updated;
+    } catch (error) {
+      const normalized = normalizeIpcError(error);
+      if (mountedRef.current && terminalShellSeqRef.current === seq) {
+        setTerminalShellsLoading(false);
+        if (normalized.code === "INVALID_INPUT") {
+          refreshTerminalShells();
+        }
+      }
+      throw normalized;
+    }
+  }
+
   async function handleSaveSecurityPolicy(input: SaveSecurityPolicyInput): Promise<void> {
     const updated = await saveSecurityPolicy(input);
     setSecurityPolicy(updated);
@@ -212,14 +265,19 @@ export function useRuntimeSettings({ isDesktop, onApiKeyReady }: UseRuntimeSetti
     securityPolicy,
     securityPolicyLoading,
     securityPolicyError,
+    terminalShells,
+    terminalShellsLoading,
+    terminalShellsError,
     effectivePlatform,
     refreshRuntimeStatus,
+    refreshTerminalShells,
     handleSaveProfile,
     handleDeleteProfile,
     handleSelectActiveModel,
     handleSetReasoningEffort,
     handleSetModelFavorite,
     handleSetMaxSteps,
+    handleSetTerminalShell,
     handleSyncModels,
     handleRefreshModels,
     handleTestModel,

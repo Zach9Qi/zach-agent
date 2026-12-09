@@ -10,6 +10,7 @@ import type {
   RuntimeStatusDto,
   SaveProviderProfileInput,
 } from "@/types/ipc-provider";
+import type { TerminalShellPreference, TerminalShellsDto } from "@/types/ipc-terminal";
 
 import type { RefreshProviderModelsOutcome } from "../provider-profile-draft";
 import { SettingsView } from "../SettingsView";
@@ -119,6 +120,41 @@ export const basePolicy: SecurityPolicyDto = {
   enableHighRiskCommandBaseline: true,
 };
 
+export const baseTerminalShells: TerminalShellsDto = {
+  selected: null,
+  effective: {
+    id: "pwsh",
+    label: "PowerShell 7",
+    syntax: "powerShell",
+    available: true,
+    path: "C:\\Program Files\\PowerShell\\7\\pwsh.exe",
+  },
+  selectedUnavailable: false,
+  options: [
+    {
+      id: "pwsh",
+      label: "PowerShell 7",
+      syntax: "powerShell",
+      available: true,
+      path: "C:\\Program Files\\PowerShell\\7\\pwsh.exe",
+    },
+    {
+      id: "windowsPowerShell",
+      label: "Windows PowerShell 5.1",
+      syntax: "powerShell",
+      available: true,
+      path: "C:\\Windows\\System32\\WindowsPowerShell\\v1.0\\powershell.exe",
+    },
+    {
+      id: "gitBash",
+      label: "Git Bash",
+      syntax: "posix",
+      available: true,
+      path: "C:\\Program Files\\Git\\bin\\bash.exe",
+    },
+  ],
+};
+
 export async function pickCustomSelectOption(
   user: ReturnType<typeof userEvent.setup>,
   label: string,
@@ -205,7 +241,28 @@ export function renderSettings(overrides?: Partial<React.ComponentProps<typeof S
   const onTestModel =
     overrides?.onTestModel ??
     vi.fn(async (input) => ({ model: input.model, latencyMs: 128 }));
+  const initialShells =
+    overrides && "terminalShells" in overrides
+      ? (overrides.terminalShells ?? null)
+      : baseTerminalShells;
   const onSetMaxSteps = overrides?.onSetMaxSteps ?? vi.fn().mockResolvedValue(undefined);
+  const onSetTerminalShell =
+    overrides?.onSetTerminalShell ??
+    vi.fn(async (shell: TerminalShellPreference | null): Promise<TerminalShellsDto> => {
+      const source = initialShells ?? baseTerminalShells;
+      const effective =
+        shell === null
+          ? (source.options.find((opt) => opt.id === "pwsh" && opt.available) ??
+            source.options.find((opt) => opt.id === "windowsPowerShell" && opt.available) ??
+            null)
+          : (source.options.find((opt) => opt.id === shell && opt.available) ?? null);
+      return {
+        ...source,
+        selected: shell,
+        effective,
+        selectedUnavailable: false,
+      };
+    });
   const onSaveSecurityPolicy =
     overrides?.onSaveSecurityPolicy ?? vi.fn().mockResolvedValue(undefined);
   const onBack = overrides?.onBack ?? vi.fn();
@@ -228,12 +285,16 @@ export function renderSettings(overrides?: Partial<React.ComponentProps<typeof S
       }
       securityPolicyLoading={overrides?.securityPolicyLoading ?? false}
       securityPolicyError={overrides?.securityPolicyError ?? null}
+      terminalShells={initialShells}
+      terminalShellsLoading={overrides?.terminalShellsLoading ?? false}
+      terminalShellsError={overrides?.terminalShellsError ?? null}
       onSaveProfile={onSaveProfile}
       onDeleteProfile={onDeleteProfile}
       onSyncModels={onSyncModels}
       onRefreshModels={onRefreshModels}
       onTestModel={onTestModel}
       onSetMaxSteps={onSetMaxSteps}
+      onSetTerminalShell={onSetTerminalShell}
       onSaveSecurityPolicy={onSaveSecurityPolicy}
       aboutSlot={overrides && "aboutSlot" in overrides ? overrides.aboutSlot : <p>版本槽位内容</p>}
     />,
@@ -248,6 +309,7 @@ export function renderSettings(overrides?: Partial<React.ComponentProps<typeof S
     onRefreshModels,
     onTestModel,
     onSetMaxSteps,
+    onSetTerminalShell,
     onSaveSecurityPolicy,
     onBack,
   };

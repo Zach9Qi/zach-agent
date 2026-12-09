@@ -51,6 +51,9 @@ describe("settings-index 搜索语料与静态设置项一致性守卫", () => {
     const emptyMatch = evaluateSettingsSearch("   ", [], null);
     expect(
       emptyMatch.general &&
+        emptyMatch.generalAppearance &&
+        emptyMatch.generalExecution &&
+        emptyMatch.generalTerminal &&
         emptyMatch.providers &&
         emptyMatch.securityBuiltin &&
         emptyMatch.securityCustomRules &&
@@ -73,6 +76,16 @@ describe("settings-index 搜索语料与静态设置项一致性守卫", () => {
       { query: "单轮最大步数", check: (m) => m.general && m.generalExecution },
       { query: "执行", check: (m) => m.general && m.generalExecution },
       { query: "不限", check: (m) => m.general && m.generalExecution },
+      {
+        query: "Git Bash",
+        check: (m) => m.general && m.generalTerminal && !m.generalAppearance && !m.generalExecution,
+      },
+      { query: "终端", check: (m) => m.general && m.generalTerminal && m.securityBuiltin },
+      { query: "shell", check: (m) => m.general && m.generalTerminal },
+      { query: "PowerShell", check: (m) => m.general && m.generalTerminal },
+      { query: "pwsh", check: (m) => m.general && m.generalTerminal },
+      { query: "bash", check: (m) => m.general && m.generalTerminal },
+      { query: "zsh", check: (m) => m.general && m.generalTerminal },
       { query: "模型广场", check: (m) => m.providers },
       { query: "已添加服务商", check: (m) => m.providers },
       { query: "添加服务商", check: (m) => m.providers },
