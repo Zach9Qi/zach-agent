@@ -270,6 +270,17 @@ impl Storage for InMemoryStorage {
             if snapshots.is_empty() {
                 return Ok(());
             }
+            for snap in snapshots {
+                validate_non_empty_id("snapshot.id", &snap.id)?;
+                if snap.session_id != session_id {
+                    return Err(CoreError::InvalidInput {
+                        message: format!(
+                            "文件快照 `{}` 的 session_id 与目标会话 `{session_id}` 不一致",
+                            snap.id
+                        ),
+                    });
+                }
+            }
             let mut guard = self
                 .inner
                 .write()
@@ -284,14 +295,6 @@ impl Storage for InMemoryStorage {
                 .entry(session_id.to_owned())
                 .or_default();
             for snap in snapshots {
-                if snap.session_id != session_id {
-                    return Err(CoreError::InvalidInput {
-                        message: format!(
-                            "文件快照 `{}` 的 session_id 与目标会话 `{session_id}` 不一致",
-                            snap.id
-                        ),
-                    });
-                }
                 let duplicate = list.iter().any(|existing| {
                     existing.turn_seq == snap.turn_seq && existing.path_key == snap.path_key
                 });

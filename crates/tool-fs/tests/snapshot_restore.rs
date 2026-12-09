@@ -471,3 +471,114 @@ fn restore_preflight_blocks_denied_patterns_directory_target_and_reparse_links()
         let _ = fs::remove_dir(&outside_dir);
     }
 }
+
+#[tokio::test]
+async fn restore_supports_extra_allowed_roots_and_unnormalized_workspace_config() {
+    let base = TempDir::new().expect("创建临时根目录失败");
+    let workspace = base.path().join("ws");
+    let extra = base.path().join("shared_extra");
+    fs::create_dir_all(&workspace).expect("建工作区失败");
+    fs::create_dir_all(&extra).expect("建额外允许根目录失败");
+
+    let ws_canon = fs::canonicalize(&workspace).expect("规范化 ws 失败");
+    let extra_canon = fs::canonicalize(&extra).expect("规范化 extra 失败");
+    let extra_file = extra_canon.join("notes.txt");
+    fs::write(&extra_file, "original-extra").expect("写 extra 文件失败");
+
+    let recorder = RecordingSnapshots::new();
+    let writer = FileWriteTool::new(
+        FsSandboxConfig::new(&ws_canon)
+            .with_extra_allowed_root(&extra_canon)
+            .with_snapshot_recorder(Arc::clone(&recorder) as Arc<dyn FileSnapshotRecorder>),
+    )
+    .expect("初始化 file_write 失败");
+
+    let out = writer
+        .execute(
+            make_call(
+                TOOL_FILE_WRITE,
+                json!({ "path": extra_file.to_string_lossy(), "content": "changed-extra" }),
+            ),
+            CancelToken::default(),
+            ToolProgress::noop(),
+        )
+        .await
+        .expect("写入 extra 文件失败");
+    assert!(!out.is_error, "extra 根内写入应成功: {out:?}");
+
+    let captured = recorder.take();
+    assert_eq!(captured.len(), 1);
+    assert!(
+        captured[0].inside_workspace,
+        "extra_allowed_roots 内应标记为 inside_workspace"
+    );
+
+    let plan = RestoreFilePlan {
+        canonical_path: captured[0].canonical_path.clone(),
+        relative_path: captured[0].relative_path.clone(),
+        inside_workspace: captured[0].inside_workspace,
+        path_key: captured[0].path_key.clone(),
+        pre_state: captured[0].pre_state.clone(),
+    };
+
+    // 刻意传入未规范工作区路径（含 `.` 分量）并挂载 extra_allowed_roots，验证 Windows 词法校验不误拒
+    let unnormalized_ws = workspace.join(".");
+    let restore_cfg =
+        RestoreConfig::new(&unnormalized_ws).with_extra_allowed_roots([extra_canon.clone()]);
+    preflight_restore(&restore_cfg, std::slice::from_ref(&plan))
+        .expect("extra_allowed_roots 与未规范工作区预检应通过");
+    let summary = execute_restore(&restore_cfg, &[plan], &[]).expect("extra 根内文件还原应成功");
+    assert_eq!(summary.restored_files, 1);
+    assert_eq!(
+        fs::read_to_string(&extra_file).expect("读回 extra 文件失败"),
+        "original-extra"
+    );
+}
+
+#[test]
+fn cleanup_created_parents_skips_directories_behind_ancestor_symlink_or_junction() {
+    let base = TempDir::new().expect("创建临时目录失败");
+    let workspace = base.path().join("ws");
+    let decoy = base.path().join("decoy");
+    let decoy_deep = decoy.join("deep");
+    fs::create_dir_all(&workspace).expect("建工作区失败");
+    fs::create_dir_all(&decoy_deep).expect("建 decoy/deep 空目录失败");
+
+    let ws_canon = fs::canonicalize(&workspace).expect("规范化 ws 失败");
+    let decoy_canon = fs::canonicalize(&decoy).expect("规范化 decoy 失败");
+    let decoy_deep_canon = decoy_canon.join("deep");
+
+    // 构造中间祖先链接：ws/sub -> decoy，并传入 created_parents = ["ws/sub/deep"]
+    let ancestor_link = ws_canon.join("sub");
+    if !create_dir_link_or_junction(&ancestor_link, &decoy_canon) {
+        return;
+    }
+
+    let dummy = ws_canon.join("keep.txt");
+    fs::write(&dummy, "tmp").expect("写 keep.txt 失败");
+    let ok_plan = RestoreFilePlan {
+        canonical_path: workspace_sandbox::strip_display_path(&dummy)
+            .to_string_lossy()
+            .into_owned(),
+        relative_path: Some("keep.txt".into()),
+        inside_workspace: true,
+        path_key: snapshot_path_key(&dummy),
+        pre_state: FileSnapshotPreState::Absent,
+    };
+
+    let trapped_parent = workspace_sandbox::strip_display_path(&ancestor_link.join("deep"))
+        .to_string_lossy()
+        .into_owned();
+    execute_restore(
+        &RestoreConfig::new(&ws_canon),
+        &[ok_plan],
+        &[trapped_parent],
+    )
+    .expect("清理阶段应安全跳过祖先为链接的目录而不报错");
+
+    assert!(
+        decoy_deep_canon.exists(),
+        "cleanup_created_parents 绝不得穿透中间符号链接/目录联接删掉外部 decoy/deep 空目录"
+    );
+    let _ = fs::remove_dir(&ancestor_link);
+}

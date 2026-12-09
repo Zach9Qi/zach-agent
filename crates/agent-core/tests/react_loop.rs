@@ -403,6 +403,7 @@ struct RecordingStorage {
     trace_call_count: AtomicUsize,
     fail_append_traces: AtomicBool,
     fail_trace_on_call: Mutex<Option<usize>>,
+    delay_before_trace_fail: Mutex<Option<Duration>>,
 }
 
 impl RecordingStorage {
@@ -541,6 +542,13 @@ impl Storage for RecordingStorage {
                 .lock()
                 .expect("storage fail_trace lock");
             if self.fail_append_traces.load(Ordering::SeqCst) || fail_at == Some(call_index) {
+                if let Some(delay) = *self
+                    .delay_before_trace_fail
+                    .lock()
+                    .expect("storage trace delay lock")
+                {
+                    thread::sleep(delay);
+                }
                 return Err(CoreError::Storage {
                     message: "trace disk full".into(),
                 });
@@ -6606,6 +6614,20 @@ fn user_message_persisted_anchor_matches_storage_and_skips_empty_input() {
 
 #[test]
 fn run_finished_timestamp_prefers_last_trace_over_untraced_assistant_message() {
+    struct SleepBeforeStep1Hook;
+    impl Hook for SleepBeforeStep1Hook {
+        fn before_model<'a>(
+            &'a self,
+            step: u32,
+            _request: &'a mut ModelRequest,
+        ) -> BoxFuture<'a, Result<(), CoreError>> {
+            if step == 1 {
+                thread::sleep(Duration::from_millis(35));
+            }
+            Box::pin(std::future::ready(Ok(())))
+        }
+    }
+
     let storage = RecordingStorage::new();
     // 第 0 步轨迹写入成功，第 1 步在助手消息写库后轨迹写入失败
     *storage.fail_trace_on_call.lock().expect("fail_trace lock") = Some(1);
@@ -6615,13 +6637,14 @@ fn run_finished_timestamp_prefers_last_trace_over_untraced_assistant_message() {
     let provider = ScriptedProvider::from_event_batches(vec![step0, step1]);
     let tool = Arc::new(MockTool {
         name: "slow_tool".into(),
-        behavior: ToolBehavior::SleepThen(Duration::from_millis(25), text_output("ok")),
+        behavior: ToolBehavior::Ok(text_output("ok")),
         call_count: AtomicUsize::new(0),
         order_log: None,
     });
     let runtime = AgentRuntime::new(provider)
         .with_storage(Arc::clone(&storage) as Arc<dyn Storage>)
-        .with_tools(vec![tool]);
+        .with_tools(vec![tool])
+        .with_hooks(vec![Arc::new(SleepBeforeStep1Hook)]);
 
     let mut events = Vec::new();
     let err = block_on_with_timeout(
@@ -6646,8 +6669,8 @@ fn run_finished_timestamp_prefers_last_trace_over_untraced_assistant_message() {
         .expect("第 1 步助手消息已落盘")
         .created_at_ms;
     assert!(
-        step1_assistant_ts >= step0_trace_ts,
-        "第 1 步助手消息时间不应早于第 0 步轨迹"
+        step1_assistant_ts > step0_trace_ts,
+        "第 1 步助手消息时间 ({step1_assistant_ts}) 必须严格晚于第 0 步轨迹 ({step0_trace_ts}) 以防优先级回归侥幸通过"
     );
 
     let finished_at = events
@@ -6660,6 +6683,64 @@ fn run_finished_timestamp_prefers_last_trace_over_untraced_assistant_message() {
     assert_eq!(
         finished_at, step0_trace_ts,
         "RunFinished.finished_at_ms 必须严格取末次已落盘轨迹时间，与历史投影同源"
+    );
+}
+
+#[test]
+fn run_finished_timestamp_falls_back_to_assistant_message_when_first_trace_write_fails() {
+    let storage = RecordingStorage::new();
+    storage.fail_append_traces.store(true, Ordering::SeqCst);
+    *storage
+        .delay_before_trace_fail
+        .lock()
+        .expect("trace delay lock") = Some(Duration::from_millis(35));
+
+    let provider = ScriptedProvider::from_steps(vec![text_step("仅助手消息落盘")]);
+    let runtime =
+        AgentRuntime::new(provider).with_storage(Arc::clone(&storage) as Arc<dyn Storage>);
+
+    let mut events = Vec::new();
+    let err = block_on_with_timeout(
+        runtime.run_turn_with_sink(
+            TurnRequest::new("sess_first_trace_fail", "mock-model", vec![user_text("hi")]),
+            CancelSource::new().token(),
+            |ev| events.push(ev.clone()),
+        ),
+        Duration::from_secs(3),
+    )
+    .expect_err("首步轨迹写失败应上抛错误");
+    assert!(err.to_string().contains("trace disk full"));
+    assert!(storage.traces().is_empty(), "本轮无任何已落盘轨迹");
+
+    let assistant_ts = storage
+        .all_messages("sess_first_trace_fail")
+        .iter()
+        .rev()
+        .find(|m| m.message.role == Role::Assistant)
+        .expect("首步助手消息应已落盘")
+        .created_at_ms;
+    let now_ms = i64::try_from(
+        std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .expect("系统时钟正常")
+            .as_millis(),
+    )
+    .unwrap_or(i64::MAX);
+    assert!(
+        now_ms > assistant_ts,
+        "墙钟 ({now_ms}) 必须严格晚于助手落盘时间 ({assistant_ts}) 以排除回落 now_unix_ms 侥幸通过"
+    );
+
+    let finished_at = events
+        .iter()
+        .find_map(|ev| match ev {
+            AgentEvent::RunFinished { finished_at_ms, .. } => Some(*finished_at_ms),
+            _ => None,
+        })
+        .expect("失败路径必须发出 RunFinished");
+    assert_eq!(
+        finished_at, assistant_ts,
+        "无已落盘轨迹时 RunFinished.finished_at_ms 必须回落至已落盘助手消息时间"
     );
 }
 
