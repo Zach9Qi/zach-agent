@@ -63,7 +63,7 @@ export function buildTerminalShellSelectOptions(
   const autoLabel =
     shells !== null &&
     shells.effective !== null &&
-    (shells.selected === null || shells.selectedUnavailable)
+    resolveTerminalShellSelectValue(shells) === AUTO_TERMINAL_SHELL_VALUE
       ? `自动（${shells.effective.label}）`
       : "自动";
   const result: SelectOption<TerminalShellSelectValue>[] = [

@@ -141,6 +141,14 @@ describe("terminal-shell-options 选项与提示推导", () => {
       { value: "auto", label: "自动（/bin/sh）" },
       { value: "bash", label: "bash" },
     ]);
+
+    // 防御性边界：即使上游未标 selectedUnavailable，越界偏好回退“自动”时自动项也应一致展示生效 shell。
+    expect(
+      buildTerminalShellSelectOptions({
+        ...crossPlatform,
+        selectedUnavailable: false,
+      })[0],
+    ).toEqual({ value: "auto", label: "自动（/bin/sh）" });
   });
 
   it("按 selectedUnavailable 与 effective 推导回退提示和不可用提示", () => {
