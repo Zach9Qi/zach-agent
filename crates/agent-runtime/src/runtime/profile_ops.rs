@@ -143,7 +143,7 @@ impl ChatRuntime {
         let synced_models = validate_model_list(&input.synced_models)?;
         let custom_models = validate_model_list(&input.custom_models)?;
 
-        let next_profile = ProviderProfileConfig {
+        let mut next_profile = ProviderProfileConfig {
             id: id.clone(),
             name,
             preset: input.preset,
@@ -151,6 +151,7 @@ impl ChatRuntime {
             max_output_tokens,
             synced_models,
             custom_models,
+            model_context_windows: Default::default(),
         };
 
         let preferred_model = match input.preferred_model {
@@ -202,6 +203,7 @@ impl ChatRuntime {
                     secret_to_save.is_some(),
                     input.clear_api_key,
                 )?;
+                next_profile.model_context_windows = existing.model_context_windows.clone();
                 *existing = next_profile.clone();
                 false
             } else {

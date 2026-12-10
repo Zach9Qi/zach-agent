@@ -85,7 +85,13 @@ async fn empty_dir_and_legacy_connection_json_are_ignored_and_settings_isolated(
         serde_json::from_str(&fs::read_to_string(legacy_tmp.settings_path()).unwrap()).unwrap();
     assert_eq!(
         settings_val,
-        json!({ "maxSteps": 40, "reasoningEffort": null, "terminalShell": null })
+        json!({
+            "maxSteps": 40,
+            "reasoningEffort": null,
+            "terminalShell": null,
+            "autoCompactEnabled": true,
+            "autoCompactThresholdPercent": 85
+        })
     );
     let mut legacy_dir_names: Vec<String> = fs::read_dir(legacy_tmp.config_dir())
         .unwrap()

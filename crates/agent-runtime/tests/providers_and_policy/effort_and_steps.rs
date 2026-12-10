@@ -226,7 +226,13 @@ async fn set_max_steps_enforces_bounds_and_isolates_settings_from_providers() {
             serde_json::from_str(&fs::read_to_string(tmp.settings_path()).unwrap()).unwrap();
         assert_eq!(
             settings_json,
-            json!({ "maxSteps": good_steps, "reasoningEffort": null, "terminalShell": null })
+            json!({
+                "maxSteps": good_steps,
+                "reasoningEffort": null,
+                "terminalShell": null,
+                "autoCompactEnabled": true,
+                "autoCompactThresholdPercent": 85
+            })
         );
     }
     let settings_after_valid = fs::read_to_string(tmp.settings_path()).unwrap();

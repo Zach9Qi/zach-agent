@@ -37,7 +37,9 @@ use crate::dto::ChatStreamEnvelope;
 pub use memory_storage::InMemoryStorage;
 pub use model_probe::DEFAULT_MODEL_PROBE_TIMEOUT;
 pub use progress::LiveModelProgressTracker;
-pub use registry::{DeleteSlotGuard, RewindSlotGuard, RunRegistry, WorkspaceSlotGuard};
+pub use registry::{
+    CompactSlotGuard, DeleteSlotGuard, RewindSlotGuard, RunRegistry, WorkspaceSlotGuard,
+};
 pub use security_redact::{MAX_STREAM_LINE_BYTES, OVERLONG_LINE_PLACEHOLDER};
 pub use snapshot_hook::TurnFileSnapshotHook;
 
