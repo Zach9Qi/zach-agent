@@ -1,21 +1,19 @@
 //! 会话独占槽位登记表 `RunRegistry`、RAII 守卫、事件流信封发送器与槽位托管审批锁。
 
+mod emitter;
+
 use std::collections::HashMap;
 #[cfg(test)]
 use std::sync::Weak;
-use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
 
-use agent_core::{ApprovalBroker, CancelSource, ignore_cleanup_err, lock_unpoisoned, now_unix_ms};
+use agent_core::{ApprovalBroker, CancelSource, CancelToken, lock_unpoisoned};
 use approval_policy::ApprovalPolicyEngine;
 use tool_terminal::ShellKind;
 
-use crate::dto::{
-    ChatStreamEnvelope, ChatStreamEvent, IpcError, IpcErrorCode, RunFinishedOutcomeDto,
-    TokenUsageDto,
-};
+use crate::dto::IpcError;
 
-use super::StreamSink;
+pub(super) use emitter::{RunTerminalGuard, StreamEmitter};
 
 #[derive(Debug, Clone)]
 pub(super) struct RunApprovalContext {
@@ -43,9 +41,44 @@ enum SessionSlot {
         /// 锁顺序严格单向：`resolve_lock -> RunRegistry::active`（持有 `active` 期间绝不锁 `resolve_lock`）。
         resolve_lock: Arc<Mutex<()>>,
     },
+    Compacting {
+        cancel: CancelSource,
+        compaction_id: String,
+    },
     Deleting,
     UpdatingWorkspace,
     Rewinding,
+}
+
+/// 会话压缩独占槽位的 RAII 守卫：在预检、摘要调用与落库期间阻断并发运行、删除、切换工作区、
+/// 回退与重入压缩，无论正常返回、错误退出还是取消/panic/Future drop 均自动释放槽位。
+#[derive(Debug)]
+pub struct CompactSlotGuard<'a> {
+    runs: &'a RunRegistry,
+    session_id: String,
+    compaction_id: String,
+    cancel: CancelSource,
+}
+
+impl CompactSlotGuard<'_> {
+    /// 返回与本次压缩槽位绑定的取消观察端。
+    #[must_use]
+    pub fn cancel_token(&self) -> CancelToken {
+        self.cancel.token()
+    }
+
+    /// 返回本次压缩槽位的唯一标识。
+    #[must_use]
+    pub fn compaction_id(&self) -> &str {
+        &self.compaction_id
+    }
+}
+
+impl Drop for CompactSlotGuard<'_> {
+    fn drop(&mut self) {
+        self.runs
+            .release_compacting(&self.session_id, &self.compaction_id);
+    }
 }
 
 /// 删除会话独占槽位的 RAII 守卫：在 `storage.delete_session.await` 期间阻断并发运行与重复删除，
@@ -122,10 +155,30 @@ impl Drop for SlotAcquireGuard<'_> {
     }
 }
 
+fn reject_if_busy(
+    active: &HashMap<String, SessionSlot>,
+    session_id: &str,
+    action: &str,
+) -> Result<(), IpcError> {
+    let Some(slot) = active.get(session_id) else {
+        return Ok(());
+    };
+    let status = match slot {
+        SessionSlot::Running { .. } => "正在生成中",
+        SessionSlot::Compacting { .. } => "正在压缩上下文中",
+        SessionSlot::Deleting => "正在删除中",
+        SessionSlot::UpdatingWorkspace => "正在更新工作区中",
+        SessionSlot::Rewinding => "正在执行回退中",
+    };
+    Err(IpcError::run_already_active(format!(
+        "会话 `{session_id}` {status}，无法{action}"
+    )))
+}
+
 /// 按 `session_id` 互斥的会话槽位登记表（同步锁确保可在 `Drop` 中无阻塞释放）。
 ///
-/// 同一会话同时只能处于 `Running`、`Deleting`、`UpdatingWorkspace` 或 `Rewinding` 之一，
-/// 消除删除、切换工作区、回退与发消息之间的 TOCTOU 竞态，并为每次运行绑定独立 `Arc<ApprovalBroker>` 与审批串行锁。
+/// 同一会话同时只能处于 `Running`、`Compacting`、`Deleting`、`UpdatingWorkspace` 或 `Rewinding` 之一，
+/// 消除压缩、删除、切换工作区、回退与发消息之间的 TOCTOU 竞态，并为每次运行绑定独立 `Arc<ApprovalBroker>` 与审批串行锁。
 #[derive(Debug, Default)]
 pub struct RunRegistry {
     active: Mutex<HashMap<String, SessionSlot>>,
@@ -138,26 +191,14 @@ impl RunRegistry {
     }
 
     /// 抢占指定会话的运行槽位并绑定本次运行专属 `Arc<ApprovalBroker>` 与 `resolve_lock`；
-    /// 若该会话正在运行、正在删除或正在更新工作区，立即返回 `RUN_ALREADY_ACTIVE`。
+    /// 若该会话处于任意活跃态，立即返回 `RUN_ALREADY_ACTIVE`。
     pub fn try_acquire(
         &self,
         session_id: &str,
         run_id: &str,
     ) -> Result<(CancelSource, Arc<ApprovalBroker>), IpcError> {
         let mut guard = lock_unpoisoned(&self.active);
-        if let Some(slot) = guard.get(session_id) {
-            let reason = match slot {
-                SessionSlot::Running { .. } => {
-                    format!("会话 `{session_id}` 已有正在进行的运行")
-                }
-                SessionSlot::Deleting => format!("会话 `{session_id}` 正在删除中"),
-                SessionSlot::UpdatingWorkspace => {
-                    format!("会话 `{session_id}` 正在更新工作区中")
-                }
-                SessionSlot::Rewinding => format!("会话 `{session_id}` 正在执行回退中"),
-            };
-            return Err(IpcError::run_already_active(reason));
-        }
+        reject_if_busy(&guard, session_id, "发起新运行")?;
         let cancel = CancelSource::new();
         let approval_broker = Arc::new(ApprovalBroker::new());
         guard.insert(
@@ -173,22 +214,34 @@ impl RunRegistry {
         Ok((cancel, approval_broker))
     }
 
-    /// 抢占指定会话的删除独占槽位；若该会话正在运行、正在删除或正在更新工作区，立即返回 `RUN_ALREADY_ACTIVE`。
+    /// 抢占指定会话的压缩独占槽位；若该会话处于任意活跃态，立即返回 `RUN_ALREADY_ACTIVE`。
+    pub fn acquire_compacting(
+        &self,
+        session_id: &str,
+        compaction_id: &str,
+    ) -> Result<CompactSlotGuard<'_>, IpcError> {
+        let mut guard = lock_unpoisoned(&self.active);
+        reject_if_busy(&guard, session_id, "压缩上下文")?;
+        let cancel = CancelSource::new();
+        guard.insert(
+            session_id.to_owned(),
+            SessionSlot::Compacting {
+                cancel: cancel.clone(),
+                compaction_id: compaction_id.to_owned(),
+            },
+        );
+        Ok(CompactSlotGuard {
+            runs: self,
+            session_id: session_id.to_owned(),
+            compaction_id: compaction_id.to_owned(),
+            cancel,
+        })
+    }
+
+    /// 抢占指定会话的删除独占槽位；若该会话处于任意活跃态，立即返回 `RUN_ALREADY_ACTIVE`。
     pub fn try_acquire_delete(&self, session_id: &str) -> Result<DeleteSlotGuard<'_>, IpcError> {
         let mut guard = lock_unpoisoned(&self.active);
-        if let Some(slot) = guard.get(session_id) {
-            let reason = match slot {
-                SessionSlot::Running { .. } => {
-                    format!("会话 `{session_id}` 正在生成中，无法删除")
-                }
-                SessionSlot::Deleting => format!("会话 `{session_id}` 正在删除中"),
-                SessionSlot::UpdatingWorkspace => {
-                    format!("会话 `{session_id}` 正在更新工作区中，无法删除")
-                }
-                SessionSlot::Rewinding => format!("会话 `{session_id}` 正在回退中，无法删除"),
-            };
-            return Err(IpcError::run_already_active(reason));
-        }
+        reject_if_busy(&guard, session_id, "删除会话")?;
         guard.insert(session_id.to_owned(), SessionSlot::Deleting);
         Ok(DeleteSlotGuard {
             runs: self,
@@ -196,25 +249,13 @@ impl RunRegistry {
         })
     }
 
-    /// 抢占指定会话的工作区更新独占槽位；若该会话处于运行、删除或更新中，立即返回 `RUN_ALREADY_ACTIVE`。
+    /// 抢占指定会话的工作区更新独占槽位；若该会话处于任意活跃态，立即返回 `RUN_ALREADY_ACTIVE`。
     pub fn try_acquire_workspace_update(
         &self,
         session_id: &str,
     ) -> Result<WorkspaceSlotGuard<'_>, IpcError> {
         let mut guard = lock_unpoisoned(&self.active);
-        if let Some(slot) = guard.get(session_id) {
-            let reason = match slot {
-                SessionSlot::Running { .. } => {
-                    format!("会话 `{session_id}` 正在生成中，无法切换工作区")
-                }
-                SessionSlot::Deleting => format!("会话 `{session_id}` 正在删除中"),
-                SessionSlot::UpdatingWorkspace => {
-                    format!("会话 `{session_id}` 正在更新工作区中")
-                }
-                SessionSlot::Rewinding => format!("会话 `{session_id}` 正在回退中，无法切换工作区"),
-            };
-            return Err(IpcError::run_already_active(reason));
-        }
+        reject_if_busy(&guard, session_id, "切换工作区")?;
         guard.insert(session_id.to_owned(), SessionSlot::UpdatingWorkspace);
         Ok(WorkspaceSlotGuard {
             runs: self,
@@ -222,42 +263,16 @@ impl RunRegistry {
         })
     }
 
-    /// 校验指定会话当前未占用任何活跃槽位（`Running` / `Deleting` / `UpdatingWorkspace` / `Rewinding`）；
-    /// 若存在活跃槽位，立即返回 `RUN_ALREADY_ACTIVE`（供 `preview_rewind` 只读前置检查使用）。
+    /// 校验指定会话当前未占用任何活跃槽位；若存在活跃槽位，立即返回 `RUN_ALREADY_ACTIVE`（供 `preview_rewind` 使用）。
     pub fn ensure_idle(&self, session_id: &str) -> Result<(), IpcError> {
         let guard = lock_unpoisoned(&self.active);
-        if let Some(slot) = guard.get(session_id) {
-            let reason = match slot {
-                SessionSlot::Running { .. } => {
-                    format!("会话 `{session_id}` 正在生成中，无法预览回退")
-                }
-                SessionSlot::Deleting => format!("会话 `{session_id}` 正在删除中，无法预览回退"),
-                SessionSlot::UpdatingWorkspace => {
-                    format!("会话 `{session_id}` 正在更新工作区中，无法预览回退")
-                }
-                SessionSlot::Rewinding => format!("会话 `{session_id}` 正在执行回退中"),
-            };
-            return Err(IpcError::run_already_active(reason));
-        }
-        Ok(())
+        reject_if_busy(&guard, session_id, "预览回退")
     }
 
     /// 抢占指定会话的回退独占槽位；若该会话处于任意活跃态，立即返回 `RUN_ALREADY_ACTIVE`。
     pub fn try_acquire_rewind(&self, session_id: &str) -> Result<RewindSlotGuard<'_>, IpcError> {
         let mut guard = lock_unpoisoned(&self.active);
-        if let Some(slot) = guard.get(session_id) {
-            let reason = match slot {
-                SessionSlot::Running { .. } => {
-                    format!("会话 `{session_id}` 正在生成中，无法执行回退")
-                }
-                SessionSlot::Deleting => format!("会话 `{session_id}` 正在删除中，无法执行回退"),
-                SessionSlot::UpdatingWorkspace => {
-                    format!("会话 `{session_id}` 正在更新工作区中，无法执行回退")
-                }
-                SessionSlot::Rewinding => format!("会话 `{session_id}` 正在执行回退中"),
-            };
-            return Err(IpcError::run_already_active(reason));
-        }
+        reject_if_busy(&guard, session_id, "执行回退")?;
         guard.insert(session_id.to_owned(), SessionSlot::Rewinding);
         Ok(RewindSlotGuard {
             runs: self,
@@ -318,6 +333,17 @@ impl RunRegistry {
         }
     }
 
+    /// 仅当登记的 `Compacting` 槽位 `compaction_id` 匹配时释放会话槽位，防止旧守卫误释放后续新槽位。
+    pub fn release_compacting(&self, session_id: &str, compaction_id: &str) {
+        let mut guard = lock_unpoisoned(&self.active);
+        if matches!(
+            guard.get(session_id),
+            Some(SessionSlot::Compacting { compaction_id: current, .. }) if current == compaction_id
+        ) {
+            guard.remove(session_id);
+        }
+    }
+
     fn release_delete(&self, session_id: &str) {
         let mut guard = lock_unpoisoned(&self.active);
         if matches!(guard.get(session_id), Some(SessionSlot::Deleting)) {
@@ -339,7 +365,7 @@ impl RunRegistry {
         }
     }
 
-    /// 触发目标活跃运行的取消信号（幂等）；未找到、处于删除/更新态或 `run_id` 不匹配时返回 `false`。
+    /// 触发目标活跃运行或压缩任务的取消信号（幂等）；未找到、处于删除/工作区更新/回退态或 ID 不匹配时返回 `false`。
     #[must_use]
     pub fn cancel(&self, session_id: &str, run_id: Option<&str>) -> bool {
         let target = {
@@ -349,6 +375,10 @@ impl RunRegistry {
                     run_id: current,
                     cancel,
                     ..
+                }
+                | SessionSlot::Compacting {
+                    compaction_id: current,
+                    cancel,
                 } => {
                     let id_matches = run_id.is_none_or(|expected| current == expected);
                     id_matches.then(|| cancel.clone())
@@ -371,6 +401,13 @@ impl RunRegistry {
     pub fn is_active(&self, session_id: &str) -> bool {
         let guard = lock_unpoisoned(&self.active);
         matches!(guard.get(session_id), Some(SessionSlot::Running { .. }))
+    }
+
+    /// 查询指定会话当前是否被压缩独占槽位（`Compacting`）占用。
+    #[must_use]
+    pub fn is_compacting(&self, session_id: &str) -> bool {
+        let guard = lock_unpoisoned(&self.active);
+        matches!(guard.get(session_id), Some(SessionSlot::Compacting { .. }))
     }
 
     /// 查询指定会话当前是否被删除独占槽位（`Deleting`）占用。
@@ -423,103 +460,5 @@ impl RunRegistry {
             Some(SessionSlot::Running { run_id, .. }) => Some(run_id.clone()),
             _ => None,
         }
-    }
-}
-
-pub(super) struct StreamEmitter {
-    session_id: String,
-    run_id: String,
-    seq: AtomicU64,
-    sink: Arc<dyn StreamSink>,
-}
-
-impl StreamEmitter {
-    pub(super) fn new(session_id: String, run_id: String, sink: Arc<dyn StreamSink>) -> Self {
-        Self {
-            session_id,
-            run_id,
-            seq: AtomicU64::new(0),
-            sink,
-        }
-    }
-
-    pub(super) fn emit(&self, event: ChatStreamEvent) {
-        let seq = self.seq.fetch_add(1, Ordering::SeqCst);
-        let envelope = ChatStreamEnvelope {
-            session_id: self.session_id.clone(),
-            run_id: self.run_id.clone(),
-            seq,
-            event,
-        };
-        // 接收端关闭或通道失败时静默忽略以免后台任务 panic。
-        ignore_cleanup_err(self.sink.send(envelope));
-    }
-}
-
-/// 后台运行终态 RAII 守卫。
-///
-/// 不变量：
-/// 1. 无论正常完成、取消、`MaxStepsExceeded`、受控失败，还是 panic / abort 意外退出，
-///    必然先调用 `RunRegistry::release` 释放会话槽位（连同审批串行锁），再向 [`StreamSink`] 发送唯一 1 次 `run_finished`。
-/// 2. 一旦正常调用 `finish`，`Drop` 不会重复释放或重复发送终态。
-pub(super) struct RunTerminalGuard {
-    runs: Arc<RunRegistry>,
-    session_id: String,
-    run_id: String,
-    emitter: Arc<StreamEmitter>,
-    finished: bool,
-}
-
-impl RunTerminalGuard {
-    pub(super) fn new(
-        runs: Arc<RunRegistry>,
-        session_id: String,
-        run_id: String,
-        emitter: Arc<StreamEmitter>,
-    ) -> Self {
-        Self {
-            runs,
-            session_id,
-            run_id,
-            emitter,
-            finished: false,
-        }
-    }
-
-    pub(super) fn finish(
-        mut self,
-        outcome: RunFinishedOutcomeDto,
-        usage: TokenUsageDto,
-        finished_at_ms: i64,
-        error: Option<IpcError>,
-    ) {
-        self.finished = true;
-        self.runs.release(&self.session_id, &self.run_id);
-        self.emitter.emit(ChatStreamEvent::RunFinished {
-            outcome,
-            usage,
-            finished_at_ms,
-            error,
-        });
-    }
-}
-
-impl Drop for RunTerminalGuard {
-    fn drop(&mut self) {
-        if self.finished {
-            return;
-        }
-        self.finished = true;
-        self.runs.release(&self.session_id, &self.run_id);
-        self.emitter.emit(ChatStreamEvent::RunFinished {
-            outcome: RunFinishedOutcomeDto::Failed,
-            usage: TokenUsageDto::default(),
-            finished_at_ms: now_unix_ms(),
-            error: Some(IpcError {
-                code: IpcErrorCode::InternalError,
-                message: "后台对话任务异常中止".to_owned(),
-                retryable: false,
-            }),
-        });
     }
 }

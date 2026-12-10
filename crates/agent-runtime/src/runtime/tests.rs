@@ -1327,6 +1327,189 @@ fn rewind_slot_guard_enforces_mutual_exclusion_and_reclaims_on_drop() {
     }
 }
 
+#[test]
+fn compact_slot_guard_enforces_pairwise_mutual_exclusion_and_cancel() {
+    let registry = super::RunRegistry::new();
+    let sid = "s-compact-lock";
+
+    // 1. 持有 Compacting 槽位时阻断 Running / Deleting / UpdatingWorkspace / Rewinding / 重入 Compacting 与 ensure_idle。
+    {
+        let guard = registry
+            .acquire_compacting(sid, "cmp-1")
+            .expect("空闲会话应允许抢占 Compacting 槽位");
+        assert!(registry.is_compacting(sid));
+        assert!(!registry.is_active(sid));
+        assert_eq!(guard.compaction_id(), "cmp-1");
+        let cancel_token = guard.cancel_token();
+        assert!(!cancel_token.is_cancelled());
+
+        assert_eq!(
+            registry.ensure_idle(sid).unwrap_err().code,
+            IpcErrorCode::RunAlreadyActive
+        );
+        assert_eq!(
+            registry.try_acquire(sid, "run-1").unwrap_err().code,
+            IpcErrorCode::RunAlreadyActive
+        );
+        assert_eq!(
+            registry.try_acquire_delete(sid).unwrap_err().code,
+            IpcErrorCode::RunAlreadyActive
+        );
+        assert_eq!(
+            registry.try_acquire_workspace_update(sid).unwrap_err().code,
+            IpcErrorCode::RunAlreadyActive
+        );
+        assert_eq!(
+            registry.try_acquire_rewind(sid).unwrap_err().code,
+            IpcErrorCode::RunAlreadyActive
+        );
+        assert_eq!(
+            registry.acquire_compacting(sid, "cmp-2").unwrap_err().code,
+            IpcErrorCode::RunAlreadyActive
+        );
+
+        // cancel 与 Running 同语义：不匹配 ID 返回 false 且不触发取消，None 或匹配 ID 触发取消并返回 true。
+        assert!(!registry.cancel(sid, Some("wrong-cmp-id")));
+        assert!(!cancel_token.is_cancelled());
+        assert!(registry.cancel(sid, None));
+        assert!(cancel_token.is_cancelled());
+    }
+    assert!(!registry.is_compacting(sid));
+    assert_eq!(registry.active_slot_count(), 0);
+    assert!(!registry.cancel(sid, None));
+
+    // 显式传匹配 compaction_id 同样触发取消。
+    {
+        let guard = registry.acquire_compacting(sid, "cmp-match").unwrap();
+        let token = guard.cancel_token();
+        assert!(registry.cancel(sid, Some("cmp-match")));
+        assert!(token.is_cancelled());
+    }
+
+    // 2. 反向互斥：Running / Deleting / UpdatingWorkspace / Rewinding 均阻断 acquire_compacting。
+    {
+        let (_cancel, _broker) = registry.try_acquire(sid, "run-hold").unwrap();
+        assert_eq!(
+            registry
+                .acquire_compacting(sid, "cmp-vs-run")
+                .unwrap_err()
+                .code,
+            IpcErrorCode::RunAlreadyActive
+        );
+        registry.release(sid, "run-hold");
+    }
+    {
+        let _del = registry.try_acquire_delete(sid).unwrap();
+        assert_eq!(
+            registry
+                .acquire_compacting(sid, "cmp-vs-del")
+                .unwrap_err()
+                .code,
+            IpcErrorCode::RunAlreadyActive
+        );
+    }
+    {
+        let _ws = registry.try_acquire_workspace_update(sid).unwrap();
+        assert_eq!(
+            registry
+                .acquire_compacting(sid, "cmp-vs-ws")
+                .unwrap_err()
+                .code,
+            IpcErrorCode::RunAlreadyActive
+        );
+    }
+    {
+        let _rew = registry.try_acquire_rewind(sid).unwrap();
+        assert_eq!(
+            registry
+                .acquire_compacting(sid, "cmp-vs-rew")
+                .unwrap_err()
+                .code,
+            IpcErrorCode::RunAlreadyActive
+        );
+    }
+    assert_eq!(registry.active_slot_count(), 0);
+}
+
+#[tokio::test]
+async fn compact_slot_guard_reclaims_on_error_panic_future_drop_and_prevents_aba() {
+    let registry = Arc::new(super::RunRegistry::new());
+    let sid = "s-compact-raii";
+
+    // 1. 异步任务错误返回时自动释放槽位。
+    async fn fail_while_compacting(
+        reg: &super::RunRegistry,
+        sid: &str,
+    ) -> Result<(), IpcErrorCode> {
+        let _guard = reg.acquire_compacting(sid, "cmp-err").map_err(|e| e.code)?;
+        assert!(reg.is_compacting(sid));
+        Err(IpcErrorCode::InternalError)
+    }
+    assert_eq!(
+        fail_while_compacting(&registry, sid).await.unwrap_err(),
+        IpcErrorCode::InternalError
+    );
+    assert!(!registry.is_compacting(sid));
+    assert_eq!(registry.active_slot_count(), 0);
+
+    // 2. 后台任务 panic 时自动释放槽位。
+    let reg_panic = Arc::clone(&registry);
+    let panic_handle = tokio::spawn(async move {
+        let _guard = reg_panic
+            .acquire_compacting("s-compact-raii", "cmp-panic")
+            .unwrap();
+        panic!("模拟压缩任务 panic");
+    });
+    assert!(panic_handle.await.unwrap_err().is_panic());
+    assert!(!registry.is_compacting(sid));
+    assert_eq!(registry.active_slot_count(), 0);
+
+    // 3. Future 在挂起期间被取消 drop（tokio::select! / abort）时自动释放槽位。
+    let entered = Arc::new(tokio::sync::Notify::new());
+    let entered_c = Arc::clone(&entered);
+    {
+        let reg_drop = Arc::clone(&registry);
+        let fut = async move {
+            let _guard = reg_drop.acquire_compacting(sid, "cmp-drop").unwrap();
+            entered_c.notify_one();
+            std::future::pending::<()>().await;
+        };
+        tokio::pin!(fut);
+        tokio::select! {
+            () = &mut fut => panic!("预期在挂起处被取消"),
+            () = entered.notified() => {}
+        }
+        assert!(registry.is_compacting(sid));
+    }
+    assert!(!registry.is_compacting(sid));
+    assert_eq!(registry.active_slot_count(), 0);
+
+    // 4. ABA 防护：mismatch compaction_id 的 release_compacting 及旧守卫 drop 绝不误释放新槽位。
+    let guard_old = registry.acquire_compacting(sid, "cmp-old").unwrap();
+    registry.release_compacting(sid, "cmp-wrong");
+    assert!(registry.is_compacting(sid));
+
+    registry.release_compacting(sid, "cmp-old");
+    assert!(!registry.is_compacting(sid));
+
+    let _guard_new = registry.acquire_compacting(sid, "cmp-new").unwrap();
+    drop(guard_old);
+    assert!(
+        registry.is_compacting(sid),
+        "旧 CompactSlotGuard drop 不得误释放新抢占的 Compacting 槽位"
+    );
+    assert_eq!(registry.active_slot_count(), 1);
+    drop(_guard_new);
+    assert_eq!(registry.active_slot_count(), 0);
+
+    // release_compacting 不得释放 Running 等其余类型槽位。
+    let (_cancel, _broker) = registry.try_acquire(sid, "run-keep").unwrap();
+    registry.release_compacting(sid, "run-keep");
+    assert!(registry.is_active(sid));
+    registry.release(sid, "run-keep");
+    assert_eq!(registry.active_slot_count(), 0);
+}
+
 async fn seed_unbound_rewind_edge_session(
     runtime: &ChatRuntime,
     sid: &str,
