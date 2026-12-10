@@ -329,15 +329,19 @@ export function applyStepEvent(
 
 /** 移除实时视图层字段（`liveOutput`/`textBlocks`/`liveUsage` 与瞬态计时字段），还原为纯历史投影结构。 */
 export function stripLiveOutput(steps: readonly TimelineStep[]): TraceStepDto[] {
-  return steps.map((step) => {
+  return steps.map((step): TraceStepDto => {
     const copy: TimelineStep = clearStepTransientTiming(step);
     delete copy.textBlocks;
     return {
       ...copy,
+      status: copy.status === "running" ? "cancelled" : copy.status,
       toolCalls: step.toolCalls.map((call): TraceToolCallDto => {
         const callCopy: TimelineToolCall = clearToolTransientTiming(call);
         delete callCopy.liveOutput;
-        return callCopy;
+        return {
+          ...callCopy,
+          status: callCopy.status === "running" ? "cancelled" : callCopy.status,
+        };
       }),
     };
   });
@@ -405,10 +409,10 @@ export function closeRunningSteps(
  * 3) 既未命中 `id` 也未命中兜底步的未落盘快照尾部步按序追加。
  */
 export function mergeTerminalSteps(
-  diskSteps: readonly TraceStepDto[],
+  diskSteps: readonly TimelineStep[],
   snapshotSteps: readonly TraceStepDto[],
-): TraceStepDto[] {
-  const merged: TraceStepDto[] = diskSteps.map((step) => ({ ...step }));
+): TimelineStep[] {
+  const merged: TimelineStep[] = diskSteps.map((step) => ({ ...step }));
   const matchedDiskIndices = new Set<number>();
 
   for (const snap of snapshotSteps) {
@@ -430,7 +434,7 @@ export function mergeTerminalSteps(
     const disk = merged[diskIndex];
     if (!disk) continue;
     const isDiskFallback = disk.id.endsWith(":step") && !CANONICAL_STEP_ID_RE.test(disk.id);
-    const next: TraceStepDto = { ...disk };
+    const next: TimelineStep = { ...disk };
     if (next.text === undefined && snap.text !== undefined) {
       next.text = snap.text;
     }

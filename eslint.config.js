@@ -9,7 +9,7 @@ import archGuard from "./harness/eslint/arch-guard.js";
 import designGuard from "./harness/eslint/design-guard.js";
 
 // 前端分层的全部元素类型，策略里“任意元素”要显式列出（boundaries 不接受空选择器）。
-const ALL_ELEMENTS = ["types", "lib", "services", "features", "app", "test-support"];
+const ALL_ELEMENTS = ["types", "lib", "shared", "services", "features", "app", "dev-only", "test-support"];
 const ENTRY = { file: { categories: "entry" } };
 const TYPES_IPC = { file: { categories: "types-ipc" } };
 const TYPES_UI = { file: { categories: "types-ui" } };
@@ -89,8 +89,9 @@ export default tseslint.config(
     plugins: { arch: archGuard },
     rules: { "arch/no-global-dom-query": "error" },
   },
-  // 前端分层（docs/architecture/overview.md）：types → lib → services → features → app，
-  // 只允许依赖左边的层；services 是唯一能调用 Tauri IPC 的层；features 之间互不依赖。
+  // 前端分层（docs/architecture/overview.md、ADR-0024 第 3 节）：
+  // types → lib（纯通用原语）→ shared / services → features → app，另设独立 dev-only（src/dev/）；
+  // services 是唯一能调用 Tauri IPC 的层；features 之间互不依赖；dev-only 仅允许 app 动态懒加载。
   // 报错信息直接写修复方法，代理照着改即可。规则由 src/test/layering.test.ts 用违规样例锁住。
   {
     files: [SRC_SCRIPTS],
@@ -102,9 +103,12 @@ export default tseslint.config(
       "boundaries/elements": [
         { type: "types", pattern: "src/types", partialMatch: false },
         { type: "lib", pattern: "src/lib", partialMatch: false },
+        { type: "shared", pattern: "src/shared", partialMatch: false },
         { type: "services", pattern: "src/services", partialMatch: false },
         { type: "features", pattern: "src/features/*", partialMatch: false, capture: ["feature"] },
         { type: "app", pattern: "src/app", partialMatch: false },
+        // 开发态视觉样板等非生产代码独立隔离，避免与生产 feature 混放。
+        { type: "dev-only", pattern: "src/dev", partialMatch: false },
         // 测试基础设施不属于业务分层，单独归类，避免被 no-unknown-files 误报。
         { type: "test-support", pattern: "src/test", partialMatch: false },
       ],
@@ -117,7 +121,7 @@ export default tseslint.config(
     },
     rules: {
       // 不归属任何层的文件（如新建 src/utils/）既不受分层约束也能直接调 Tauri，必须拦住。
-      // 该规则不支持自定义信息；修复方法：按职责移到 types/lib/services/features/app 之一，
+      // 该规则不支持自定义信息；修复方法：按职责移到 types/lib/shared/services/features/app/dev 之一，
       // 确需新增顶层目录时先更新 docs/architecture/overview.md 与本配置。
       "boundaries/no-unknown-files": "error",
       "boundaries/dependencies": [
@@ -128,7 +132,7 @@ export default tseslint.config(
           checkAllOrigins: true,
           checkInternals: true,
           message:
-            "{{ from.element.types.[0] }} 不能依赖 {{ to.element.types.[0] }}：前端分层只允许 types → lib → services → features → app 单向依赖，把代码移到更低的层或通过参数注入",
+            "{{ from.element.types.[0] }} 不能依赖 {{ to.element.types.[0] }}：前端分层只允许 types → lib → shared / services → features → app 单向依赖（dev-only 仅限 app 动态加载），把代码移到更低的层或通过参数注入",
           policies: [
             // 第三方包、Node 内置模块默认放行，Tauri 包在后面的策略里单独收紧（后匹配的策略生效）。
             {
@@ -150,25 +154,47 @@ export default tseslint.config(
             },
             {
               from: { element: { type: "types" } },
-              disallow: { to: { element: { type: ["lib", "services", "features", "app"] } } },
+              disallow: { to: { element: { type: ["lib", "shared", "services", "features", "app", "dev-only"] } } },
               message:
                 "types 是最底层，只能放类型声明，不能 import {{ to.element.types.[0] }}：把运行时逻辑移到 lib 或更高的层，types 里只保留 interface/type",
             },
             {
               from: { element: { type: "lib" } },
-              allow: { to: { element: { type: ["types", "lib"] } } },
+              allow: { to: { element: { type: ["lib"] } } },
+            },
+            {
+              from: { element: { type: "lib" } },
+              disallow: { to: { element: { type: ["types"] } } },
+              message:
+                "lib 只放纯通用工具与无头 UI 原语，不能依赖业务类型（src/types/*）：需要业务 IPC DTO 或视图类型的跨 feature 组件请移入 src/shared",
+            },
+            {
+              from: { element: { type: "lib" } },
+              disallow: { to: TYPES_IPC },
+              message:
+                "lib 只放纯通用工具与无头 UI 原语，不能依赖业务 IPC DTO（src/types/ipc-*.ts）：涉及业务契约的跨 feature 组件或元数据请移入 src/shared",
             },
             {
               from: { element: { type: "lib" } },
               disallow: { to: TYPES_UI },
               message:
-                "lib 只能依赖纯 IPC 类型（src/types/ipc-*.ts），不能 import types-ui（src/types/ui-*.ts）：将前端业务视图类型留在 features/app",
+                "lib 只放纯通用工具与无头 UI 原语，不能依赖前端业务视图类型（src/types/ui-*.ts）：将前端业务视图类型留在 shared/features/app",
             },
             {
               from: { element: { type: "lib" } },
-              disallow: { to: { element: { type: ["services", "features", "app"] } } },
+              disallow: { to: { element: { type: ["shared", "services", "features", "app", "dev-only"] } } },
               message:
-                "lib 只能依赖 types，不能 import {{ to.element.types.[0] }}：lib 放无副作用的工具与基础组件，需要 IPC 或业务状态时由调用方作为参数传入",
+                "lib 只放纯通用工具与无头 UI 原语，不能 import {{ to.element.types.[0] }}：需要 IPC、业务共享或业务状态时请移入 src/shared 或由调用方通过参数注入",
+            },
+            {
+              from: { element: { type: "shared" } },
+              allow: { to: { element: { type: ["types", "lib", "shared"] } } },
+            },
+            {
+              from: { element: { type: "shared" } },
+              disallow: { to: { element: { type: ["services", "features", "app", "dev-only"] } } },
+              message:
+                "shared 只能依赖 types/lib/shared，不能 import {{ to.element.types.[0] }}：shared 只放跨 feature 业务共享组件与纯元数据，不直接依赖 IPC 服务或具体页面",
             },
             {
               from: { element: { type: "services" } },
@@ -182,19 +208,19 @@ export default tseslint.config(
             },
             {
               from: { element: { type: "services" } },
-              disallow: { to: { element: { type: ["features", "app"] } } },
+              disallow: { to: { element: { type: ["shared", "features", "app", "dev-only"] } } },
               message:
-                "services 不能依赖 features 或 app：service 只封装 IPC 与数据访问，UI 状态留在 feature 里，由 feature 调用 service",
+                "services 不能依赖 shared、features、app 或 dev-only：service 只封装 IPC 与数据访问，UI 组件与业务共享视图留在 shared/features 里",
             },
             {
               from: { element: { type: "features" } },
-              allow: { to: { element: { type: ["types", "lib", "services"] } } },
+              allow: { to: { element: { type: ["types", "lib", "shared", "services"] } } },
             },
             {
               from: { element: { type: "features" } },
               disallow: { to: { element: { type: "features" } } },
               message:
-                "features 之间不能互相依赖，把共享逻辑移到 services 或 lib（{{ from.element.captured.feature }} 正在 import {{ to.element.captured.feature }}）",
+                "features 之间不能互相依赖，把共享逻辑移到 shared、services 或 lib（{{ from.element.captured.feature }} 正在 import {{ to.element.captured.feature }}）",
             },
             {
               from: { element: { type: "features" } },
@@ -209,18 +235,38 @@ export default tseslint.config(
             },
             {
               from: { element: { type: "features" } },
-              disallow: { to: { element: { type: "app" } } },
+              disallow: { to: { element: { type: ["app", "dev-only"] } } },
               message:
-                "features 不能依赖 app：组装逻辑留在 app，feature 需要的数据通过 props 或 services 获取",
+                "features 不能依赖 {{ to.element.types.[0] }}：组装逻辑留在 app，开发态样板页仅允许 app 动态加载",
             },
             {
               from: { element: { type: "app" } },
-              allow: { to: { element: { type: ["types", "lib", "services", "features", "app"] } } },
+              allow: {
+                to: {
+                  element: { type: ["types", "lib", "shared", "services", "features", "app", "dev-only"] },
+                },
+              },
+            },
+            {
+              from: { element: { type: "dev-only" } },
+              allow: { to: { element: { type: ["types", "lib", "shared", "dev-only"] } } },
+            },
+            {
+              from: { element: { type: "dev-only" } },
+              disallow: { to: { element: { type: ["services", "features", "app"] } } },
+              message:
+                "dev-only（src/dev/）只能依赖 types/lib/shared 及其自身，不能 import {{ to.element.types.[0] }}：开发样板页应与生产业务页面及 IPC 服务解耦",
+            },
+            {
+              from: [{ element: { type: ["types", "lib", "shared", "services", "features"] } }, ENTRY],
+              disallow: { to: { element: { type: "dev-only" } } },
+              message:
+                "不能依赖 dev-only（src/dev/）：开发态模块仅允许 src/app 经 import.meta.env.DEV ? lazy(...) : null 动态加载",
             },
             { from: ENTRY, allow: { to: { element: { type: "app" } } } },
             {
               from: ENTRY,
-              disallow: { to: { element: { type: ["types", "lib", "services", "features"] } } },
+              disallow: { to: { element: { type: ["types", "lib", "shared", "services", "features", "dev-only"] } } },
               message:
                 "src/main.tsx 只负责挂载 src/app，不能 import {{ to.element.types.[0] }}：把组装逻辑移到 src/app，main.tsx 只 import @/app/*",
             },
@@ -229,7 +275,7 @@ export default tseslint.config(
               allow: { to: { element: { type: ALL_ELEMENTS } } },
             },
             {
-              from: [{ element: { type: ["types", "lib", "features", "app"] } }, ENTRY],
+              from: [{ element: { type: ["types", "lib", "shared", "features", "app", "dev-only"] } }, ENTRY],
               disallow: { to: { module: { origin: "external", source: "@tauri-apps/*" } } },
               message:
                 "只有 services 能调用 Tauri IPC（@tauri-apps/*）：在 src/services 里封装一个函数，再在当前文件里调用这个函数",

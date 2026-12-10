@@ -36,7 +36,7 @@ describe("前端分层：违规必须被拦截并给出修复方法", () => {
       'export { TitleBar } from "@/features/window-chrome/TitleBar";\n',
     );
     expect(errors).toHaveLength(1);
-    expect(errors[0]).toContain("features 之间不能互相依赖，把共享逻辑移到 services 或 lib");
+    expect(errors[0]).toContain("features 之间不能互相依赖，把共享逻辑移到 shared、services 或 lib");
   });
 
   it("features 之间用相对路径互相 import", async () => {
@@ -57,22 +57,117 @@ describe("前端分层：违规必须被拦截并给出修复方法", () => {
     expect(errors[0]).toContain("features 不能依赖 app");
   });
 
-  it("services 反向依赖 features", async () => {
-    const errors = await layerErrors(
+  it("services 反向依赖 shared 或 features", async () => {
+    const featureErrors = await layerErrors(
       "src/services/sample.ts",
       'import { AppInfoPanel } from "@/features/app-info/AppInfoPanel";\nexport const C = AppInfoPanel;\n',
     );
-    expect(errors).toHaveLength(1);
-    expect(errors[0]).toContain("services 不能依赖 features 或 app");
+    expect(featureErrors).toHaveLength(1);
+    expect(featureErrors[0]).toContain("services 不能依赖 shared、features、app 或 dev-only");
+
+    const sharedErrors = await layerErrors(
+      "src/services/sample.ts",
+      'import { ProviderIcon } from "@/shared/provider-icon";\nexport const P = ProviderIcon;\n',
+    );
+    expect(sharedErrors).toHaveLength(1);
+    expect(sharedErrors[0]).toContain("services 不能依赖 shared、features、app 或 dev-only");
   });
 
-  it("lib 反向依赖 services", async () => {
-    const errors = await layerErrors(
+  it("lib 反向依赖 shared、services 或业务 types（ipc-* / ui-*）均被拦截", async () => {
+    const serviceErrors = await layerErrors(
       "src/lib/sample.ts",
       'import { fetchAppInfo } from "@/services/app-info";\nexport const f = fetchAppInfo;\n',
     );
-    expect(errors).toHaveLength(1);
-    expect(errors[0]).toContain("lib 只能依赖 types");
+    expect(serviceErrors).toHaveLength(1);
+    expect(serviceErrors[0]).toContain("lib 只放纯通用工具与无头 UI 原语");
+
+    const sharedErrors = await layerErrors(
+      "src/lib/sample.ts",
+      'import { ProviderIcon } from "@/shared/provider-icon";\nexport const P = ProviderIcon;\n',
+    );
+    expect(sharedErrors).toHaveLength(1);
+    expect(sharedErrors[0]).toContain("lib 只放纯通用工具与无头 UI 原语");
+
+    const ipcErrors = await layerErrors(
+      "src/lib/sample.ts",
+      'import type { ProviderPresetId } from "@/types/ipc-provider";\nexport type P = ProviderPresetId;\n',
+    );
+    expect(ipcErrors).toHaveLength(1);
+    expect(ipcErrors[0]).toContain("src/types/ipc-*.ts");
+  });
+
+  it("shared 反向依赖 services、features、app、dev-only 或 @tauri-apps/* 均被拦截", async () => {
+    const serviceErrors = await layerErrors(
+      "src/shared/sample.ts",
+      'import { fetchAppInfo } from "@/services/app-info";\nexport const f = fetchAppInfo;\n',
+    );
+    expect(serviceErrors).toHaveLength(1);
+    expect(serviceErrors[0]).toContain("shared 只能依赖 types/lib/shared");
+
+    const featureErrors = await layerErrors(
+      "src/shared/sample.ts",
+      'import { AppInfoPanel } from "@/features/app-info/AppInfoPanel";\nexport const C = AppInfoPanel;\n',
+    );
+    expect(featureErrors).toHaveLength(1);
+    expect(featureErrors[0]).toContain("shared 只能依赖 types/lib/shared");
+
+    const appErrors = await layerErrors(
+      "src/shared/sample.ts",
+      'import { App } from "@/app/App";\nexport const A = App;\n',
+    );
+    expect(appErrors).toHaveLength(1);
+    expect(appErrors[0]).toContain("shared 只能依赖 types/lib/shared");
+
+    const devErrors = await layerErrors(
+      "src/shared/sample.ts",
+      'import { DesignSpecimen } from "@/dev/design-specimen/DesignSpecimen";\nexport const D = DesignSpecimen;\n',
+    );
+    expect(devErrors).toHaveLength(1);
+    expect(devErrors[0]).toContain("dev-only");
+
+    const tauriErrors = await layerErrors(
+      "src/shared/sample.ts",
+      'import { invoke } from "@tauri-apps/api/core";\nexport const f = invoke;\n',
+    );
+    expect(tauriErrors).toHaveLength(1);
+    expect(tauriErrors[0]).toContain("只有 services 能调用 Tauri IPC");
+  });
+
+  it("非 app 层依赖 dev-only（src/dev/），或 dev-only 依赖 services/features/app/@tauri-apps/* 均被拦截", async () => {
+    const devImport =
+      'import { DesignSpecimen } from "@/dev/design-specimen/DesignSpecimen";\nexport const D = DesignSpecimen;\n';
+    for (const caller of [
+      "src/types/ipc-sample.ts",
+      "src/lib/sample.ts",
+      "src/shared/sample.ts",
+      "src/services/sample.ts",
+      "src/features/chat/Sample.ts",
+    ]) {
+      const errors = await layerErrors(caller, devImport);
+      expect(errors, caller).toHaveLength(1);
+      expect(errors[0], caller).toContain("dev-only");
+    }
+
+    const devToService = await layerErrors(
+      "src/dev/design-specimen/Sample.ts",
+      'import { fetchAppInfo } from "@/services/app-info";\nexport const f = fetchAppInfo;\n',
+    );
+    expect(devToService).toHaveLength(1);
+    expect(devToService[0]).toContain("dev-only（src/dev/）只能依赖 types/lib/shared 及其自身");
+
+    const devToFeature = await layerErrors(
+      "src/dev/design-specimen/Sample.ts",
+      'import { AppInfoPanel } from "@/features/app-info/AppInfoPanel";\nexport const C = AppInfoPanel;\n',
+    );
+    expect(devToFeature).toHaveLength(1);
+    expect(devToFeature[0]).toContain("dev-only（src/dev/）只能依赖 types/lib/shared 及其自身");
+
+    const devToTauri = await layerErrors(
+      "src/dev/design-specimen/Sample.ts",
+      'import { invoke } from "@tauri-apps/api/core";\nexport const f = invoke;\n',
+    );
+    expect(devToTauri).toHaveLength(1);
+    expect(devToTauri[0]).toContain("只有 services 能调用 Tauri IPC");
   });
 
   it("types 依赖 lib", async () => {
@@ -203,11 +298,48 @@ describe("前端分层：违规必须被拦截并给出修复方法", () => {
       'import type { ChatMessage } from "@/types/ui-chat";\nexport type M = ChatMessage;\n',
     );
     expect(libErrors).toHaveLength(1);
-    expect(libErrors[0]).toContain("只能依赖纯 IPC 类型");
+    expect(libErrors[0]).toContain("src/types/ui-*.ts");
   });
 });
 
 describe("前端分层：合法依赖不被误伤", () => {
+  it("shared 依赖 types/lib/shared、dev-only 依赖 types/lib/shared/dev-only 均放行", async () => {
+    expect(
+      await layerErrors(
+        "src/shared/sample.ts",
+        [
+          'import { cn } from "@/lib/cn";',
+          'import { ProviderIcon } from "@/shared/provider-icon";',
+          'import type { ProviderPresetId } from "@/types/ipc-provider";',
+          'import type { TimelineStep } from "@/types/ui-chat";',
+          "export const parts = [cn, ProviderIcon];",
+          "export type T = [ProviderPresetId, TimelineStep];",
+          "",
+        ].join("\n"),
+      ),
+    ).toEqual([]);
+
+    expect(
+      await layerErrors(
+        "src/dev/design-specimen/Sample.ts",
+        [
+          'import { cn } from "@/lib/cn";',
+          'import { SettingsGroup } from "@/shared/settings-group";',
+          'import { Scales } from "./Scales";',
+          "export const parts = [cn, SettingsGroup, Scales];",
+          "",
+        ].join("\n"),
+      ),
+    ).toEqual([]);
+
+    expect(
+      await layerErrors(
+        "src/app/Sample.ts",
+        'export const load = () => import("@/dev/design-specimen/DesignSpecimen");\n',
+      ),
+    ).toEqual([]);
+  });
+
   it("services 依赖 types-ipc、types-ui 依赖 types-ipc 与同组 types-ui 均放行（G-03）", async () => {
     expect(
       await layerErrors(
@@ -227,15 +359,16 @@ describe("前端分层：合法依赖不被误伤", () => {
       ),
     ).toEqual([]);
   });
-  it("feature 依赖 services、lib、types 与第三方库", async () => {
+  it("feature 依赖 shared、services、lib、types 与第三方库", async () => {
     const messages = await lint(
       "src/features/app-info/Sample.ts",
       [
         'import { useState } from "react";',
-        'import { fetchAppInfo } from "@/services/app-info";',
         'import { cn } from "@/lib/cn";',
-        'import type { AppInfo } from "@/types/app-info";',
-        "export const parts: [typeof useState, typeof fetchAppInfo, typeof cn] = [useState, fetchAppInfo, cn];",
+        'import { fetchAppInfo } from "@/services/app-info";',
+        'import { SettingsGroup } from "@/shared/settings-group";',
+        'import type { AppInfo } from "@/types/ipc-app-info";',
+        "export const parts: [typeof useState, typeof fetchAppInfo, typeof cn, typeof SettingsGroup] = [useState, fetchAppInfo, cn, SettingsGroup];",
         "export type Info = AppInfo;",
         "",
       ].join("\n"),
@@ -490,9 +623,22 @@ describe("前端静态运行时循环依赖守卫（G-02）", () => {
     expect(findRuntimeImportCycles(diamondDag)).toEqual([]);
   });
 
-  it("真仓断言：src/ 全部生产模块零静态运行时循环依赖", () => {
+  it("真仓断言：src/ 全部生产模块零静态运行时循环依赖，且非 App.tsx 生产源码零静态导入 src/dev/", () => {
     const files = readProductionSrcFiles();
     expect(files.size).toBeGreaterThan(20);
     expect(findRuntimeImportCycles(files)).toEqual([]);
+
+    const knownFiles = new Set(files.keys());
+    const illegalStaticDevImports: string[] = [];
+    for (const [file, content] of files) {
+      if (file.startsWith("src/dev/")) continue;
+      for (const spec of collectRuntimeSpecifiers(file, content)) {
+        const resolved = resolveLocalModule(file, spec, knownFiles);
+        if (resolved?.startsWith("src/dev/")) {
+          illegalStaticDevImports.push(`${file} -> ${resolved}`);
+        }
+      }
+    }
+    expect(illegalStaticDevImports, "禁止任何生产源码静态导入 src/dev/").toEqual([]);
   });
 });

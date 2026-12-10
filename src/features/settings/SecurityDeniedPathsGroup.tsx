@@ -2,7 +2,7 @@ import { Plus, RotateCcw, X } from "lucide-react";
 import { useState } from "react";
 
 import { Button } from "@/lib/ui/button";
-import { SettingsGroup } from "@/lib/ui/settings-group";
+import { SettingsGroup } from "@/shared/settings-group";
 import { TextField } from "@/lib/ui/text-field";
 
 export interface SecurityDeniedPathsGroupProps {

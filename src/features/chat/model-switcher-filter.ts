@@ -1,9 +1,6 @@
-import type {
-  ModelRefDto,
-  ProtocolKind,
-  ProviderProfileDto,
-  ReasoningEffort,
-} from "@/types/ipc-provider";
+import { matchesAllTokens, tokenizeQuery } from "@/lib/search-query";
+import { profileAvailableModels, PROTOCOL_SHORT_LABELS } from "@/shared/provider-models";
+import type { ModelRefDto, ProviderProfileDto, ReasoningEffort } from "@/types/ipc-provider";
 
 export const FAVORITES_TAB = "__favorites__";
 export const RECENT_TAB = "__recent__";
@@ -17,12 +14,6 @@ export const REASONING_EFFORT_LABELS: Record<ReasoningEffort, string> = {
   high: "高",
   xhigh: "极高",
   max: "最高",
-};
-
-export const PROTOCOL_SHORT: Record<ProtocolKind, string> = {
-  anthropic_messages: "Anthropic",
-  openai_chat_completions: "OpenAI Chat",
-  openai_responses: "OpenAI Responses",
 };
 
 export interface FilteredProviderGroup {
@@ -41,35 +32,8 @@ export function modelRefKey(profileId: string, model: string): string {
   return `${profileId}:${model}`;
 }
 
-export function profileAvailableModels(profile: ProviderProfileDto): string[] {
-  const seen = new Set<string>();
-  const out: string[] = [];
-  for (const model of [...profile.syncedModels, ...profile.customModels]) {
-    if (!seen.has(model)) {
-      seen.add(model);
-      out.push(model);
-    }
-  }
-  return out;
-}
-
-export function tokenizeModelQuery(query: string): string[] {
-  return query
-    .trim()
-    .toLowerCase()
-    .split(/\s+/)
-    .filter((token) => token.length > 0);
-}
-
-function matchesAllTokens(tokens: readonly string[], ...haystacks: readonly string[]): boolean {
-  if (tokens.length === 0) return true;
-  const corpus = haystacks.join(" ").toLowerCase();
-  const compactCorpus = corpus.replace(/\s+/g, "");
-  return tokens.every((token) => corpus.includes(token) || compactCorpus.includes(token));
-}
-
 function providerHaystacks(profile: ProviderProfileDto): readonly string[] {
-  return [profile.name, profile.preset, PROTOCOL_SHORT[profile.protocol]];
+  return [profile.name, profile.preset, PROTOCOL_SHORT_LABELS[profile.protocol]];
 }
 
 // 首页模型切换浮层的全局搜索：优先匹配模型 ID，若无直接命中则联合服务商名称/预设/协议名匹配（支持多词 AND）。
@@ -77,7 +41,7 @@ export function filterModelSwitcherGroups(
   profiles: readonly ProviderProfileDto[],
   query: string,
 ): FilteredProviderGroup[] {
-  const tokens = tokenizeModelQuery(query);
+  const tokens = tokenizeQuery(query);
   const groups: FilteredProviderGroup[] = [];
 
   for (const profile of profiles) {
@@ -117,14 +81,14 @@ export function filterProviderProfiles(
   profiles: readonly ProviderProfileDto[],
   query: string,
 ): ProviderProfileDto[] {
-  const tokens = tokenizeModelQuery(query);
+  const tokens = tokenizeQuery(query);
   if (tokens.length === 0) return [...profiles];
   return profiles.filter((profile) => matchesAllTokens(tokens, ...providerHaystacks(profile)));
 }
 
 // 右侧单个服务商内部独立筛选模型：按模型 ID 执行多词 AND 匹配。
 export function filterProfileModels(models: readonly string[], query: string): string[] {
-  const tokens = tokenizeModelQuery(query);
+  const tokens = tokenizeQuery(query);
   if (tokens.length === 0) return [...models];
   return models.filter((model) => matchesAllTokens(tokens, model));
 }
@@ -156,7 +120,7 @@ export function filterResolvedModelEntries(
   entries: readonly ResolvedModelEntry[],
   query: string,
 ): ResolvedModelEntry[] {
-  const tokens = tokenizeModelQuery(query);
+  const tokens = tokenizeQuery(query);
   if (tokens.length === 0) return [...entries];
   return entries.filter((entry) =>
     matchesAllTokens(tokens, entry.model, ...providerHaystacks(entry.profile)),

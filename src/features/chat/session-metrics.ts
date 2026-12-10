@@ -1,6 +1,7 @@
 // 会话级汇总指标统计与格式化（T-073）：
 // 仅聚合已结束步骤的权威字段（durationMs、modelDurationMs、usage），绝不读流中 liveUsage 避免数值抖动。
 
+import { pad2 } from "@/lib/format";
 import type { TimelineStep } from "@/types/ui-chat";
 
 import { sessionCacheStats, type CacheHitStats } from "./cache-stats";
@@ -33,10 +34,6 @@ type SessionMetricMessage = {
   steps?: readonly SessionMetricStep[] | undefined;
 };
 
-function pad2(value: number): string {
-  return String(value).padStart(2, "0");
-}
-
 function collectSettledSteps(messages: readonly SessionMetricMessage[]): SessionMetricStep[] {
   const settled: SessionMetricStep[] = [];
   for (const message of messages) {
@@ -62,13 +59,6 @@ function durationFromSettledSteps(
   }
   if (steps === 0) return undefined;
   return { totalMs, steps };
-}
-
-/** 汇总全会话所有已结束步骤的累计执行耗时（自动剔除审批等待与用户离开间隔）；无可统计步骤返回 `undefined`。 */
-export function sessionDurationStats(
-  messages: readonly SessionMetricMessage[],
-): SessionDurationStats | undefined {
-  return durationFromSettledSteps(collectSettledSteps(messages));
 }
 
 /**
@@ -110,13 +100,6 @@ function formatExactSessionDuration(ms: number): string {
 /** 会话累计执行耗时悬浮说明：精确时长与统计步数。 */
 export function formatSessionDurationTitle(stats: SessionDurationStats): string {
   return `本会话累计执行耗时 ${formatExactSessionDuration(stats.totalMs)}（统计 ${stats.steps} 步）`;
-}
-
-/** 汇总全会话已结束步骤的加权平均纯生成速率（与 T-056 回合速率同源公式 `ΣoutputTokens / ΣdecodeMs`）。 */
-export function sessionOutputRateStats(
-  messages: readonly SessionMetricMessage[],
-): TurnOutputRateStats | undefined {
-  return computeTurnOutputRate(collectSettledSteps(messages)) ?? undefined;
 }
 
 /** 会话级 Token 速度悬浮说明：精确平均速率、总下行与纯生成耗时及统计步数。 */

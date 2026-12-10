@@ -1,8 +1,8 @@
 import { Check, Star } from "lucide-react";
 
 import { cn } from "@/lib/cn";
-import { ModelName } from "@/lib/ui/model-name";
-import { ProviderIcon } from "@/lib/ui/provider-icon";
+import { ModelName } from "@/shared/model-name";
+import { ProviderIcon } from "@/shared/provider-icon";
 import type { ProviderProfileDto } from "@/types/ipc-provider";
 
 export interface ModelSwitcherRowProps {

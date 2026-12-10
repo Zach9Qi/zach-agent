@@ -3,14 +3,14 @@ import type { RefObject } from "react";
 
 import { cn } from "@/lib/cn";
 import { Button } from "@/lib/ui/button";
-import { ProviderIcon } from "@/lib/ui/provider-icon";
+import { ProviderIcon } from "@/shared/provider-icon";
+import { profileAvailableModels } from "@/shared/provider-models";
 import { SearchField } from "@/lib/ui/search-field";
 import type { ProviderProfileDto } from "@/types/ipc-provider";
 
 import {
   FAVORITES_TAB,
   modelRefKey,
-  profileAvailableModels,
   RECENT_TAB,
   type FilteredProviderGroup,
 } from "./model-switcher-filter";

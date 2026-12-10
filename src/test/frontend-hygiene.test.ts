@@ -562,11 +562,11 @@ function findUnusedThemeTokens(cssSrc: string, files: ReadonlyMap<string, string
     .filter(([, name, val]) => Boolean(name) && val?.trim() !== "initial" && !/^--text-[a-z-]+--/.test(name ?? ""))
     .map(([, name]) => name ?? "");
 
-  // 排除开发样板页（design-specimen / src/dev），确保业务代码真实消费声明的语义 Token。
+  // 排除开发样板页（src/dev），确保业务代码真实消费声明的语义 Token。
   const prodTokens: string[] = [];
   for (const [file, content] of files) {
     if (!isProductionSrcPath(file)) continue;
-    if (file.startsWith("src/features/design-specimen/") || file.startsWith("src/dev/")) continue;
+    if (file.startsWith("src/dev/")) continue;
     for (const lit of collectStringLiteralsFromTsAst(file, content)) {
       for (const tok of lit.split(/\s+/)) {
         if (tok) prodTokens.push(tok);
@@ -617,7 +617,7 @@ describe("src/styles.css 死 @utility 与死 CSS Token 守卫（H-045）", () =>
         ].join("\n"),
       ],
       // 样板页与测试文件中的引用不计入业务 Token 消费
-      ["src/features/design-specimen/Scales.tsx", 'export const s = "bg-dead-token";\n'],
+      ["src/dev/design-specimen/Scales.tsx", 'export const s = "bg-dead-token";\n'],
       ["src/app/tests/fixture.ts", 'export const f = "dead-util card unused-fn-1 bg-dead-token";\n'],
       ["src/app/App.test.tsx", 'export const t = "dead-util card";\n'],
     ]);

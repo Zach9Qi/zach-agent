@@ -3,7 +3,9 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 
 import CHAT_SERVICE_SOURCE from "@/services/chat.ts?raw";
 
-import { applyStepEvent, buildTimelineRows } from "@/features/chat/trace-steps";
+import { buildStepRows } from "@/features/chat/step-projection";
+import { applyStepEvent } from "@/features/chat/step-reducer";
+import { fetchAppInfo } from "@/services/app-info";
 import {
   deleteProviderProfile,
   deleteSession,
@@ -30,6 +32,7 @@ import {
   syncProviderModels,
   testProviderModel,
 } from "@/services/chat";
+import type { AppInfo } from "@/types/ipc-app-info";
 import type {
   ChatStreamEnvelope,
   DeleteSessionAck,
@@ -194,7 +197,9 @@ describe("双端黄金 DTO 契约对齐（共享 src/test/fixtures/session-ipc-g
     expect("firstTokenMs" in (failedStep ?? {})).toBe(false);
     expect(failedStep?.modelDurationMs).toBe(50);
     expect(failedStep?.error).toContain("[REDACTED]");
-    expect(buildTimelineRows(detail.messages[3]?.steps ?? []).map((row) => row.kind)).toEqual([
+    expect(
+      (detail.messages[3]?.steps ?? []).flatMap((step) => buildStepRows(step, { hideText: true })).map((row) => row.kind),
+    ).toEqual([
       "model",
       "abnormal",
     ]);
@@ -208,7 +213,9 @@ describe("双端黄金 DTO 契约对齐（共享 src/test/fixtures/session-ipc-g
     const cancelledCall: TraceToolCallDto | undefined = cancelledStep?.toolCalls[0];
     expect(cancelledCall).toMatchObject({ toolUseId: "tu-3", status: "cancelled", durationMs: 250 });
     expect(cancelledCall?.output?.isError).toBe(true);
-    expect(buildTimelineRows(detail.messages[5]?.steps ?? []).map((row) => row.kind)).toEqual(["tool"]);
+    expect(
+      (detail.messages[5]?.steps ?? []).flatMap((step) => buildStepRows(step, { hideText: true })).map((row) => row.kind),
+    ).toEqual(["tool"]);
 
     const raw = JSON.stringify(detail);
     expect(raw).not.toMatch(/"role":"tool"|opaque|payload|item_id|signature/);
@@ -381,7 +388,7 @@ describe("双端黄金 DTO 契约对齐（共享 src/test/fixtures/session-ipc-g
     expect(rawApproval).not.toMatch(/sk-ant-|ghp_/);
     // 审批事件不破坏时间轴步骤归并。
     expect(
-      approvalEvents.reduce<TraceStepDto[]>((acc, env) => applyStepEvent(acc, env.runId, env), []),
+      approvalEvents.reduce<TimelineStep[]>((acc, env) => applyStepEvent(acc, env.runId, env), []),
     ).toEqual([]);
   });
 
@@ -681,6 +688,34 @@ describe("双端黄金 DTO 契约对齐（共享 src/test/fixtures/session-ipc-g
     expect(applyStepEvent([], committedEvent.runId, committedEvent)).toEqual([]);
     expect(applyStepEvent([], finishedEvent.runId, finishedEvent)).toEqual([]);
   });
+
+  it("app_info 命令预览守卫与 Rust AppInfo DTO 字段一一对齐（src/types/ipc-app-info.ts）", async () => {
+    await expect(fetchAppInfo()).rejects.toThrow("未检测到桌面端 Tauri 运行时");
+
+    const sample: AppInfo = {
+      coreName: "agent-core",
+      coreVersion: "0.1.0",
+      shellVersion: "0.1.0",
+    };
+    const invoke = vi.fn(async (cmd: string) => {
+      if (cmd !== "app_info") throw new Error(`未预期命令: ${cmd}`);
+      return sample;
+    });
+    const win = window as TauriTestWindow;
+    win.isTauri = true;
+    win.__TAURI_INTERNALS__ = {
+      invoke,
+      metadata: {
+        currentWindow: { label: "main" },
+        currentWebview: { label: "main", windowLabel: "main" },
+      },
+    };
+
+    const info: AppInfo = await fetchAppInfo();
+    expect(info).toEqual(sample);
+    expect(invoke).toHaveBeenCalledTimes(1);
+    expect(invoke.mock.calls[0]?.[0]).toBe("app_info");
+  });
 });
 
 // ---- G-09：Rust DTO 枚举与前端 TS 类型 / 运行时错误码集合双向对齐扫描 ----
@@ -706,6 +741,11 @@ interface RustEnumMapping {
   tagField?: string;
   /** 若前端内联在接口字段上（如 ChatMessageDto.role），填接口字段名。 */
   interfaceField?: string;
+  /** Rust 侧保留但仅由前端视图态产生的变体（ipc-*.ts 严格排除，ui-*.ts 对应联合类型精确承接）。 */
+  frontendOnlyVariants?: {
+    variants: readonly string[];
+    uiTsType: string;
+  };
 }
 
 const DUAL_ENUM_MAPPINGS: readonly RustEnumMapping[] = [
@@ -729,8 +769,16 @@ const DUAL_ENUM_MAPPINGS: readonly RustEnumMapping[] = [
   { rustEnum: "StopReasonDto", tsType: "StopReasonDto", tagField: "kind" },
   { rustEnum: "ImageSourceDto", tsType: "ImageSourceDto", tagField: "type" },
   { rustEnum: "ToolResultContentDto", tsType: "ToolResultContentDto", tagField: "type" },
-  { rustEnum: "ToolCallStatusDto", tsType: "ToolCallStatus" },
-  { rustEnum: "TraceStepStatusDto", tsType: "TraceStepStatus" },
+  {
+    rustEnum: "ToolCallStatusDto",
+    tsType: "ToolCallStatus",
+    frontendOnlyVariants: { variants: ["running"], uiTsType: "TimelineToolCallStatus" },
+  },
+  {
+    rustEnum: "TraceStepStatusDto",
+    tsType: "TraceStepStatus",
+    frontendOnlyVariants: { variants: ["running"], uiTsType: "TimelineStepStatus" },
+  },
   { rustEnum: "ToolOutputChannelDto", tsType: "ToolOutputChannel" },
   { rustEnum: "ChatStreamEvent", tsType: "ChatStreamEvent", tagField: "type" },
 ];
@@ -1016,6 +1064,56 @@ function extractChatServiceIpcErrorCodes(chatServiceSource: string): string[] {
   return [...new Set(codes)].sort();
 }
 
+function extractRustStructCamelFields(
+  rustSources: Record<string, string>,
+  structName: string,
+): string[] {
+  for (const raw of Object.values(rustSources)) {
+    const src = stripRustComments(raw);
+    const re = new RegExp(`\\bpub\\s+struct\\s+${structName}\\s*\\{`);
+    const match = re.exec(src);
+    if (!match || match.index === undefined) continue;
+    const bodyStart = match.index + match[0].length;
+    let depth = 1;
+    let i = bodyStart;
+    while (i < src.length && depth > 0) {
+      if (src[i] === "{") depth += 1;
+      else if (src[i] === "}") depth -= 1;
+      i += 1;
+    }
+    const body = src.slice(bodyStart, i - 1);
+    const fields: string[] = [];
+    for (const m of body.matchAll(/\bpub\s+([a-z_][a-z0-9_]*)\s*:/g)) {
+      const snake = m[1];
+      if (!snake) continue;
+      fields.push(snake.replace(/_([a-z0-9])/g, (_, ch: string) => ch.toUpperCase()));
+    }
+    return [...new Set(fields)].sort();
+  }
+  return [];
+}
+
+function extractTsInterfaceFields(
+  tsSources: Record<string, string>,
+  interfaceName: string,
+): string[] {
+  for (const [file, content] of Object.entries(tsSources)) {
+    const sf = ts.createSourceFile(file, content, ts.ScriptTarget.Latest, true, ts.ScriptKind.TS);
+    const fields: string[] = [];
+    sf.forEachChild((node) => {
+      if (ts.isInterfaceDeclaration(node) && node.name.text === interfaceName) {
+        for (const member of node.members) {
+          if (ts.isPropertySignature(member) && ts.isIdentifier(member.name)) {
+            fields.push(member.name.text);
+          }
+        }
+      }
+    });
+    if (fields.length > 0) return [...new Set(fields)].sort();
+  }
+  return [];
+}
+
 function diffDualEnums(
   rustSources: Record<string, string>,
   tsSources: Record<string, string>,
@@ -1023,7 +1121,11 @@ function diffDualEnums(
   mappings: readonly RustEnumMapping[],
 ): string[] {
   const rustEnums = extractRustDtoEnums(rustSources);
-  const tsIndex = buildTsTypeIndex(tsSources);
+  const ipcTsSources = Object.fromEntries(
+    Object.entries(tsSources).filter(([file]) => /(?:^|\/)ipc-[^/]+\.ts$/.test(file)),
+  );
+  const ipcTsIndex = buildTsTypeIndex(ipcTsSources);
+  const allTsIndex = buildTsTypeIndex(tsSources);
   const issues: string[] = [];
 
   const mappedRust = new Set(mappings.map((m) => m.rustEnum));
@@ -1039,10 +1141,35 @@ function diffDualEnums(
       issues.push(`Rust DTO 缺少枚举 ${mapping.rustEnum}`);
       continue;
     }
-    const tsVariants = tsIndex.resolveVariants(mapping);
-    if (JSON.stringify(rustVariants) !== JSON.stringify(tsVariants)) {
+    const ipcVariants = ipcTsIndex.resolveVariants(mapping);
+    if (mapping.frontendOnlyVariants) {
+      const feOnly = new Set(mapping.frontendOnlyVariants.variants);
+      const missingInRust = [...feOnly].filter((v) => !rustVariants.includes(v));
+      if (missingInRust.length > 0) {
+        issues.push(
+          `${mapping.rustEnum} 已移除前端态变体 ${JSON.stringify(missingInRust)}，请清理 frontendOnlyVariants 配置`,
+        );
+      }
+      const expectedIpcVariants = rustVariants.filter((v) => !feOnly.has(v));
+      if (JSON.stringify(expectedIpcVariants) !== JSON.stringify(ipcVariants)) {
+        issues.push(
+          `${mapping.rustEnum} <-> ipc ${mapping.tsType} 失步：期望=${JSON.stringify(expectedIpcVariants)} vs TS=${JSON.stringify(ipcVariants)}`,
+        );
+      }
+      const uiVariants = allTsIndex.resolveVariants({
+        rustEnum: mapping.rustEnum,
+        tsType: mapping.frontendOnlyVariants.uiTsType,
+      });
+      if (JSON.stringify(rustVariants) !== JSON.stringify(uiVariants)) {
+        issues.push(
+          `${mapping.rustEnum} <-> ui ${mapping.frontendOnlyVariants.uiTsType} 失步：Rust=${JSON.stringify(rustVariants)} vs TS=${JSON.stringify(uiVariants)}`,
+        );
+      }
+      continue;
+    }
+    if (JSON.stringify(rustVariants) !== JSON.stringify(ipcVariants)) {
       issues.push(
-        `${mapping.rustEnum} <-> ${mapping.tsType} 失步：Rust=${JSON.stringify(rustVariants)} vs TS=${JSON.stringify(tsVariants)}`,
+        `${mapping.rustEnum} <-> ${mapping.tsType} 失步：Rust=${JSON.stringify(rustVariants)} vs TS=${JSON.stringify(ipcVariants)}`,
       );
     }
   }
@@ -1059,7 +1186,7 @@ function diffDualEnums(
 }
 
 describe("G-09 双端 DTO 枚举与运行时错误码集合双向扫描", () => {
-  it("负向自检：Rust 增删变体、TS 失步、chat.ts 漏同步或新增未登记枚举均被拦截", () => {
+  it("负向自检：Rust 增删变体、TS 失步、ipc 混入前端态、chat.ts 漏同步或新增未登记枚举均被拦截", () => {
     const sampleRust = {
       "common.rs": [
         '#[serde(rename_all = "SCREAMING_SNAKE_CASE")]',
@@ -1076,31 +1203,54 @@ describe("G-09 双端 DTO 枚举与运行时错误码集合双向扫描", () => 
         '  #[serde(rename = "openai_responses")] OpenAiResponses,',
         "}",
       ].join("\n"),
+      "session.rs": [
+        '#[serde(rename_all = "snake_case")]',
+        "pub enum ToolCallStatusDto { Running, Completed, Error }",
+      ].join("\n"),
     };
     const sampleTs = {
       "ipc-common.ts": 'export type IpcErrorCode = "INVALID_INPUT";\n',
       "ipc-provider.ts":
         'export type AuthMode = "api_key" | "bearer";\nexport type ProtocolKind = "anthropic_messages";\n',
+      "ipc-chat.ts": 'export type ToolCallStatus = "running" | "completed" | "error";\n',
+      "ui-chat.ts": 'export type TimelineToolCallStatus = "completed" | "error";\n',
     };
     const sampleService = 'const IPC_ERROR_CODES = new Set(["INVALID_INPUT"]);\n';
     const subset: RustEnumMapping[] = [
       { rustEnum: "IpcErrorCode", tsType: "IpcErrorCode" },
       { rustEnum: "AuthModeDto", tsType: "AuthMode" },
       { rustEnum: "ProtocolKindDto", tsType: "ProtocolKind" },
+      {
+        rustEnum: "ToolCallStatusDto",
+        tsType: "ToolCallStatus",
+        frontendOnlyVariants: { variants: ["running"], uiTsType: "TimelineToolCallStatus" },
+      },
     ];
     const issues = diffDualEnums(sampleRust, sampleTs, sampleService, subset);
     expect(issues.some((i) => i.includes("UnmappedDto"))).toBe(true);
     expect(issues.some((i) => i.includes("IpcErrorCode <-> IpcErrorCode"))).toBe(true);
     expect(issues.some((i) => i.includes("AuthModeDto"))).toBe(false);
     expect(issues.some((i) => i.includes("ProtocolKindDto <-> ProtocolKind"))).toBe(true);
+    expect(issues.some((i) => i.includes("ToolCallStatusDto <-> ipc ToolCallStatus"))).toBe(true);
+    expect(issues.some((i) => i.includes("ToolCallStatusDto <-> ui TimelineToolCallStatus"))).toBe(
+      true,
+    );
     expect(issues.some((i) => i.includes("IPC_ERROR_CODES"))).toBe(true);
   });
 
-  it("真仓断言：crates/agent-runtime/src/dto 全部 24 个 pub enum 与 src/types 与 src/services/chat.ts 100% 一致", () => {
+  it("真仓断言：crates/agent-runtime/src/dto 全部 24 个 pub enum、AppInfo 与 src/types 与 src/services/chat.ts 100% 一致", () => {
     expect(Object.keys(RUST_DTO_SOURCES).length).toBeGreaterThanOrEqual(7);
-    expect(Object.keys(TS_TYPE_SOURCES).length).toBeGreaterThanOrEqual(5);
+    expect(Object.keys(TS_TYPE_SOURCES).length).toBeGreaterThanOrEqual(6);
+    // G-03：src/types/ 下所有文件均须遵循 ipc-*.ts 或 ui-*.ts 命名，防止绕过类型分层。
+    const unnamedTypes = Object.keys(TS_TYPE_SOURCES).filter(
+      (file) => !/(?:^|\/)(?:ipc|ui)-[^/]+\.ts$/.test(file),
+    );
+    expect(unnamedTypes, "src/types/ 仅允许 ipc-*.ts 与 ui-*.ts 命名").toEqual([]);
     expect(
       diffDualEnums(RUST_DTO_SOURCES, TS_TYPE_SOURCES, CHAT_SERVICE_SOURCE, DUAL_ENUM_MAPPINGS),
     ).toEqual([]);
+    expect(extractTsInterfaceFields(TS_TYPE_SOURCES, "AppInfo")).toEqual(
+      extractRustStructCamelFields(RUST_DTO_SOURCES, "AppInfo"),
+    );
   });
 });

@@ -101,7 +101,6 @@ updated: 2026-12-09
 | `--accent-soft` | `bg-accent-soft` | `rgb(15 118 110 / 0.10)` | `rgb(45 212 191 / 0.14)` | 顶栏工作区徽标、思考强度标签、「使用中」徽章与文本选区 |
 | `--accent-tint` | `bg-accent-tint` | `#EDF7F5` | `#142729` | 用户消息轻染面、常规审批卡顶栏与新会话空态徽标底 |
 | `--accent-border` | `border-accent-border` | `rgb(15 118 110 / 0.18)` | `rgb(45 212 191 / 0.24)` | 仅配 `--accent-tint` 使用的极细轮廓 |
-| `--on-accent` | `text-on-accent` | `#FFFFFF` | `#051B19` | 实心强调控件前景色 |
 | `--success` | `text-success` | `#136F32` | `#4ADE80` | 翡翠信号绿：仅限 `file_edit` 增行统计/Diff 增行与模型连通通过态 |
 | `--success-soft` | `bg-success-soft` | `rgb(19 111 50 / 0.09)` | `rgb(74 222 128 / 0.12)` | 仅限 Diff 增行浅底 |
 | `--warning` | `text-warning` | `#9A4B00` | `#FBBF24` | 高风险审批卡警告图标与风险级别标签 |
@@ -126,7 +125,6 @@ updated: 2026-12-09
 | `warning` | canvas、subtle、raised、raised + `warning-soft` | 4.5 |
 | `danger`、`fg-secondary` | canvas + `danger-soft` | 4.5 |
 | `on-ink` | `ink`、`ink-hover` | 4.5 |
-| `on-accent` | `accent` | 4.5 |
 | `on-danger` | `danger` | 4.5 |
 | `accent`（焦点环、开关等非文字） | canvas、sidebar、subtle、raised | 3.0 |
 

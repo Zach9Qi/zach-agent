@@ -1,5 +1,6 @@
 import type { SegmentedOption } from "@/lib/ui/segmented-control";
 import type { SelectOption } from "@/lib/ui/select";
+import { BUILTIN_TOOLS } from "@/shared/builtin-tools";
 import type { ApprovalRiskLevel } from "@/types/ipc-common";
 import type {
   BuiltinToolDefaultsDto,
@@ -31,29 +32,11 @@ export const BUILTIN_TOOL_ROWS: ReadonlyArray<{
   key: keyof BuiltinToolDefaultsDto;
   toolName: string;
   label: string;
-}> = [
-  { key: "fileRead", toolName: "file_read", label: "读取文件" },
-  { key: "fileList", toolName: "file_list", label: "列举目录" },
-  { key: "fileWrite", toolName: "file_write", label: "写入文件" },
-  { key: "fileEdit", toolName: "file_edit", label: "编辑文件" },
-  { key: "terminalExec", toolName: "terminal_exec", label: "终端命令" },
-];
+}> = BUILTIN_TOOLS;
 
-export const CONTROLLED_TOOL_OPTIONS: ReadonlyArray<SelectOption<string>> = [
-  { value: "file_read", label: "读取文件" },
-  { value: "file_list", label: "列举目录" },
-  { value: "file_write", label: "写入文件" },
-  { value: "file_edit", label: "编辑文件" },
-  { value: "terminal_exec", label: "终端命令" },
-];
-
-const TOOL_LABELS: Record<string, string> = {
-  file_read: "读取文件",
-  file_list: "列举目录",
-  file_write: "写入文件",
-  file_edit: "编辑文件",
-  terminal_exec: "终端命令",
-};
+export const CONTROLLED_TOOL_OPTIONS: ReadonlyArray<SelectOption<string>> = BUILTIN_TOOLS.map(
+  (tool) => ({ value: tool.toolName, label: tool.label }),
+);
 
 export const DEFAULT_BUILTIN_DEFAULTS: BuiltinToolDefaultsDto = {
   fileRead: "allow",
@@ -96,11 +79,6 @@ export interface RuleDraft {
 export type RuleValidationResult =
   | { ok: true; rule: CustomPolicyRuleDto }
   | { ok: false; message: string };
-
-export function formatToolDisplayName(toolName: string | undefined): string {
-  if (!toolName) return "全部工具";
-  return TOOL_LABELS[toolName] ?? toolName;
-}
 
 export function generateRuleId(existing: readonly CustomPolicyRuleDto[]): string {
   const used = new Set(existing.map((r) => r.id));
@@ -227,17 +205,4 @@ export function getRuleBoundaryOptions(
         { value: "outside_workspace", label: "工作区外" },
         { value: "any", label: "任意位置" },
       ];
-}
-
-export function summarizeRule(rule: CustomPolicyRuleDto): string {
-  const parts: string[] = [
-    rule.effect === "ask" && rule.riskLevel
-      ? `${EFFECT_LABELS[rule.effect]}（${RISK_LABELS[rule.riskLevel]}）`
-      : EFFECT_LABELS[rule.effect],
-    formatToolDisplayName(rule.toolName),
-    BOUNDARY_LABELS[rule.workspaceBoundary],
-  ];
-  if (rule.pathPattern) parts.push(`路径：${rule.pathPattern}`);
-  if (rule.commandPattern) parts.push(`命令：${rule.commandPattern}`);
-  return `${parts.join(" · ")} — ${rule.reason}`;
 }

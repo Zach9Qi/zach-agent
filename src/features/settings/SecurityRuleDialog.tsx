@@ -4,7 +4,7 @@ import { Button } from "@/lib/ui/button";
 import { Dialog } from "@/lib/ui/dialog";
 import { SegmentedControl } from "@/lib/ui/segmented-control";
 import { Select } from "@/lib/ui/select";
-import { SettingsGroup, SettingsRow } from "@/lib/ui/settings-group";
+import { SettingsGroup, SettingsRow } from "@/shared/settings-group";
 import { TextField } from "@/lib/ui/text-field";
 import { normalizeIpcError } from "@/services/chat";
 import type { CustomPolicyRuleDto } from "@/types/ipc-policy";

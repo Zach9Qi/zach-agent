@@ -1,6 +1,7 @@
 import { describe, expect, it } from "vitest";
 
-import { splitModelNameParts } from "@/lib/ui/model-name-parts";
+import { splitModelNameParts } from "@/shared/model-name-parts";
+import { profileAvailableModels } from "@/shared/provider-models";
 import type { ProviderProfileDto } from "@/types/ipc-provider";
 
 import {
@@ -8,7 +9,6 @@ import {
   filterProfileModels,
   filterProviderProfiles,
   filterResolvedModelEntries,
-  profileAvailableModels,
   resolveModelEntries,
 } from "./model-switcher-filter";
 

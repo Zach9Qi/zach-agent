@@ -1,3 +1,4 @@
+import { matchesQuery, tokenizeQuery } from "@/lib/search-query";
 import type { SecurityPolicyDto } from "@/types/ipc-policy";
 import type { ProviderProfileDto } from "@/types/ipc-provider";
 import type { SettingsTabId } from "@/types/ui-navigation";
@@ -271,28 +272,8 @@ export const ABOUT_SECTION_KEYWORDS = [
   "agent-core",
 ].join(" ");
 
-export function tokenizeQuery(query: string): string[] {
-  return query
-    .trim()
-    .toLowerCase()
-    .split(/\s+/)
-    .filter((token) => token.length > 0);
-}
-
-// 多词 AND 匹配：所有搜索词均须在拼接文本（或其去空白紧凑串，兼容中文连写）中出现（大小写不敏感）。
-export function matchSettingsQuery(
-  query: string,
-  ...haystacks: ReadonlyArray<string | null | undefined>
-): boolean {
-  const tokens = tokenizeQuery(query);
-  if (tokens.length === 0) return true;
-  const corpus = haystacks.filter((item): item is string => Boolean(item)).join(" ").toLowerCase();
-  const compactCorpus = corpus.replace(/\s+/g, "");
-  return tokens.every((token) => corpus.includes(token) || compactCorpus.includes(token));
-}
-
 export function profileMatchesQuery(profile: ProviderProfileDto, query: string): boolean {
-  return matchSettingsQuery(
+  return matchesQuery(
     query,
     profile.name,
     profile.id,
@@ -335,20 +316,20 @@ export function evaluateSettingsSearch(
     };
   }
 
-  const generalAppearance = matchSettingsQuery(query, GENERAL_APPEARANCE_KEYWORDS);
-  const generalExecution = matchSettingsQuery(query, GENERAL_EXECUTION_KEYWORDS);
-  const generalTerminal = matchSettingsQuery(query, GENERAL_TERMINAL_KEYWORDS);
+  const generalAppearance = matchesQuery(query, GENERAL_APPEARANCE_KEYWORDS);
+  const generalExecution = matchesQuery(query, GENERAL_EXECUTION_KEYWORDS);
+  const generalTerminal = matchesQuery(query, GENERAL_TERMINAL_KEYWORDS);
   const general = generalAppearance || generalExecution || generalTerminal;
   const providers =
-    matchSettingsQuery(query, PROVIDERS_SECTION_KEYWORDS) ||
+    matchesQuery(query, PROVIDERS_SECTION_KEYWORDS) ||
     profiles.some((profile) => profileMatchesQuery(profile, query));
 
-  const securityBuiltin = matchSettingsQuery(query, SECURITY_BUILTIN_KEYWORDS);
+  const securityBuiltin = matchesQuery(query, SECURITY_BUILTIN_KEYWORDS);
   const customRules = policy?.customRules ?? [];
   const securityCustomRules =
-    matchSettingsQuery(query, SECURITY_CUSTOM_RULES_KEYWORDS) ||
+    matchesQuery(query, SECURITY_CUSTOM_RULES_KEYWORDS) ||
     customRules.some((rule) =>
-      matchSettingsQuery(
+      matchesQuery(
         query,
         rule.id,
         rule.effect,
@@ -360,9 +341,9 @@ export function evaluateSettingsSearch(
     );
   const deniedPatterns = policy?.deniedPathPatterns ?? [];
   const securityDeniedPaths =
-    matchSettingsQuery(query, SECURITY_DENIED_PATHS_KEYWORDS) ||
-    deniedPatterns.some((pattern) => matchSettingsQuery(query, pattern));
-  const about = matchSettingsQuery(query, ABOUT_SECTION_KEYWORDS);
+    matchesQuery(query, SECURITY_DENIED_PATHS_KEYWORDS) ||
+    deniedPatterns.some((pattern) => matchesQuery(query, pattern));
+  const about = matchesQuery(query, ABOUT_SECTION_KEYWORDS);
 
   return {
     general,

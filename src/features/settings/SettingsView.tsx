@@ -1,9 +1,10 @@
 import { ChevronRight, Search } from "lucide-react";
 import { useId, useMemo, useState, type ReactNode } from "react";
 
+import { tokenizeQuery } from "@/lib/search-query";
 import type { ThemePreference } from "@/lib/theme";
 import { Button } from "@/lib/ui/button";
-import { SettingsGroup } from "@/lib/ui/settings-group";
+import { SettingsGroup } from "@/shared/settings-group";
 import type { IpcError, Platform } from "@/types/ipc-common";
 import type { SaveSecurityPolicyInput, SecurityPolicyDto } from "@/types/ipc-policy";
 import type {
@@ -24,7 +25,6 @@ import {
   evaluateSettingsSearch,
   SEARCH_EXAMPLE_KEYWORDS,
   SETTINGS_TABS,
-  tokenizeQuery,
   type SettingsTabId,
 } from "./settings-index";
 import { SettingsSidebar, SettingsTabIcon } from "./SettingsSidebar";

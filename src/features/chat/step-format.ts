@@ -1,6 +1,7 @@
 // 步骤与工具调用的纯格式化与指标统计函数（耗时、秒表、Token 缩写与聚合、速率、摘要、工具目标与出入参）。
 // 零同层依赖，供 tool-presenters、step-projection、StepTimeline 与 ChatWorkspace 共同复用，彻底打断循环依赖。
 
+import { asArgRecord } from "@/shared/builtin-tools";
 import type { RunFinishedOutcome, TokenUsageDto, ToolOutputDto } from "@/types/ipc-chat";
 import type { ChatMessageStatus, TimelineStep } from "@/types/ui-chat";
 
@@ -110,23 +111,6 @@ export function formatCompactRate(rate: number): string {
   if (oneDecimal < 100) return oneDecimal.toFixed(1);
   if (Math.round(rate) < 1000) return String(Math.round(rate));
   return formatWithUnit(rate) ?? String(Math.round(rate));
-}
-
-/** 上下行 Token 拆分展示：`↑上行 ↓下行`（如 `↑1,240 ↓340`；ADR-0018 第 4 节）。 */
-export function formatTokenPair(usage: Pick<TokenUsageDto, "inputTokens" | "outputTokens">): string {
-  return `↑${formatTokenCount(usage.inputTokens)} ↓${formatTokenCount(usage.outputTokens)}`;
-}
-
-/** 按已真实上报的方向格式化 Token：仅知上行时输出 `↑1,500`，绝不虚构 `↓0`（ADR-0019 第 2 节）。 */
-export function formatDirectionalTokens(tokens: DirectionalTokens): string {
-  const parts: string[] = [];
-  if (tokens.inputTokens !== undefined) {
-    parts.push(`↑${formatTokenCount(tokens.inputTokens)}`);
-  }
-  if (tokens.outputTokens !== undefined) {
-    parts.push(`↓${formatTokenCount(tokens.outputTokens)}`);
-  }
-  return parts.join(" ");
 }
 
 /** 提取单步已真实上报的上下行用量：优先权威 `usage`，其次流中 `liveUsage`；未上报方向保持 `undefined`。 */
@@ -337,72 +321,12 @@ export function formatStepStatusLabel(
   return `${label} ${steps.length} 步`;
 }
 
-/** 完成态胶囊文案：`已完成 N 步 · X.Xs · ↑上行 ↓下行`；缺耗时、单向用量或未收敛全零终态时省略对应段（ADR-0018/0019）。 */
-export function formatStepSummary(
-  steps: readonly TimelineStep[],
-  status: ChatMessageStatus | undefined,
-  usage?: TokenUsageDto,
-): string {
-  const parts = [formatStepStatusLabel(steps, status)];
-  const timed = steps.filter((step) => step.durationMs !== undefined);
-  if (timed.length > 0) {
-    parts.push(formatDuration(timed.reduce((sum, step) => sum + (step.durationMs ?? 0), 0)));
-  }
-  const effectiveTokens = aggregateTurnTokens(steps, usage, status);
-  if (effectiveTokens !== undefined) {
-    const tokenText = formatDirectionalTokens(effectiveTokens);
-    if (tokenText.length > 0) {
-      parts.push(tokenText);
-    }
-  }
-  return parts.join(" · ");
-}
-
-/**
- * 单步右侧指标串：`首字 420ms · 64.5 tok/s · ↑1,240 ↓340`（缺项省略；
- * 仅知单向真实用量时不虚构 `↓0`；TTFT 与速率均缺失但有整步耗时时回落显示整步耗时）。
- */
-export function formatStepMetrics(step: TimelineStep): string {
-  const parts: string[] = [];
-  const rate = computeTokensPerSecond(step);
-  if (step.firstTokenMs !== undefined) {
-    parts.push(`首字 ${formatDuration(step.firstTokenMs)}`);
-  }
-  if (rate !== null) {
-    parts.push(formatTokensPerSecond(rate));
-  }
-  if (step.firstTokenMs === undefined && rate === null && step.durationMs !== undefined) {
-    parts.push(formatDuration(step.durationMs));
-  }
-  const stepTokens = aggregateStepTokens(step);
-  if (stepTokens !== undefined) {
-    const tokenText = formatDirectionalTokens(stepTokens);
-    if (tokenText.length > 0) {
-      parts.push(tokenText);
-    }
-  }
-  return parts.join(" · ");
-}
-
-/** 单步完整步头摘要：`第 K 步 · 模型名 · 首字 ... · ... tok/s · ↑... ↓...`，缺项省略（ADR-0018 第 4 节）。 */
-export function formatStepHeader(displayIndex: number, step: TimelineStep): string {
-  const parts = [`第 ${displayIndex} 步`];
-  if (step.model && step.model.trim() !== "") {
-    parts.push(step.model);
-  }
-  const metrics = formatStepMetrics(step);
-  if (metrics.length > 0) {
-    parts.push(metrics);
-  }
-  return parts.join(" · ");
-}
-
 const TARGET_KEYS = ["path", "file", "file_path", "cmd", "command", "query", "pattern", "url"];
 
 /** 从（已脱敏的）工具入参中挑一个最能说明目标的字符串字段，供子行“动作 + 目标”展示。 */
 export function describeToolTarget(args: unknown): string {
-  if (typeof args !== "object" || args === null || Array.isArray(args)) return "";
-  const record = args as Record<string, unknown>;
+  const record = asArgRecord(args);
+  if (!record) return "";
   for (const key of TARGET_KEYS) {
     const value = record[key];
     if (typeof value === "string" && value.length > 0) return value;

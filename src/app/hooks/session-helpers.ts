@@ -1,5 +1,7 @@
 import type { FrameBatcher } from "@/features/chat/frame-batcher";
-import { joinStepTexts, mergeTerminalSteps, sumStepUsages } from "@/features/chat/trace-steps";
+import { sumStepUsages } from "@/features/chat/step-format";
+import { joinStepTexts, mergeTerminalSteps } from "@/features/chat/step-reducer";
+import { firstNonEmptyLine } from "@/lib/format";
 import type {
   ChatStreamEnvelope,
   RunFinishedOutcome,
@@ -96,7 +98,7 @@ export function detectFallbackPlatform(): Platform {
 }
 
 export function deriveTitleFromContent(content: string): string {
-  const firstLine = content.trim().split(/\r?\n/)[0]?.trim() ?? "";
+  const firstLine = firstNonEmptyLine(content);
   const clipped = Array.from(firstLine).slice(0, SESSION_TITLE_MAX_CHARS).join("");
   return clipped.length > 0 ? clipped : "新对话";
 }

@@ -13,6 +13,11 @@ import { Fragment, useEffect, useId, useRef, type ReactNode } from "react";
 import { cn } from "@/lib/cn";
 import { diffLines } from "@/lib/line-diff";
 import { Button } from "@/lib/ui/button";
+import {
+  asArgRecord,
+  formatBuiltinApprovalTitle,
+  formatFileReadRange,
+} from "@/shared/builtin-tools";
 import type { ApprovalDecision } from "@/types/ipc-common";
 import type { ApprovalCardItem } from "@/types/ui-chat";
 
@@ -31,28 +36,6 @@ export interface ApprovalCardProps {
 const DEFAULT_FALLBACK_REASON_RE = /^工具\s+`[^`]+`\s+未命中任何放行规则，按默认策略需人工审批$/;
 const INLINE_CODE_RE = /`([^`]+)`/g;
 
-// 与 tool-fs（crates/tool-fs/src/lib.rs）及 tool-presenters.tsx 保持一致的读取行窗口常量。
-const DEFAULT_READ_OFFSET = 1;
-const DEFAULT_READ_LIMIT = 200;
-const MAX_READ_LIMIT = 1000;
-
-function approvalTitle(toolName: string): string {
-  switch (toolName) {
-    case "terminal_exec":
-      return "请求执行终端命令";
-    case "file_write":
-      return "请求写入文件";
-    case "file_edit":
-      return "请求编辑文件";
-    case "file_read":
-      return "请求读取文件";
-    case "file_list":
-      return "请求列出目录";
-    default:
-      return `请求执行工具 ${toolName}`;
-  }
-}
-
 function ApprovalHeaderIcon({ toolName, high }: { toolName: string; high: boolean }) {
   const className = cn("shrink-0", high ? "text-warning" : "text-accent");
   if (high) return <TriangleAlert size={16} strokeWidth={1.6} aria-hidden className={className} />;
@@ -69,11 +52,6 @@ function ApprovalHeaderIcon({ toolName, high }: { toolName: string; high: boolea
     default:
       return <Wrench size={16} strokeWidth={1.6} aria-hidden className={className} />;
   }
-}
-
-function positiveInt(record: Record<string, unknown>, key: string): number | undefined {
-  const value = record[key];
-  return typeof value === "number" && Number.isInteger(value) && value >= 1 ? value : undefined;
 }
 
 function renderReasonInlineCode(reason: string): ReactNode {
@@ -109,8 +87,8 @@ function buildApprovalDetail(
   args: unknown,
   workspaceRoot?: string | null,
 ): ApprovalDetailModel {
-  if (typeof args === "object" && args !== null && !Array.isArray(args)) {
-    const record = args as Record<string, unknown>;
+  const record = asArgRecord(args);
+  if (record) {
     if (toolName === "terminal_exec" && typeof record.command === "string") {
       const text =
         typeof record.cwd === "string" && record.cwd.length > 0
@@ -130,15 +108,9 @@ function buildApprovalDetail(
         return { kind: "text", text: displayPath, compact: !displayPath.includes("\n") };
       }
       if (toolName === "file_read") {
-        const offset = positiveInt(record, "offset");
-        const limit = positiveInt(record, "limit");
-        if (offset !== undefined || limit !== undefined) {
-          const start = offset ?? DEFAULT_READ_OFFSET;
-          const end = start + Math.min(limit ?? DEFAULT_READ_LIMIT, MAX_READ_LIMIT) - 1;
-          const text = `${rawPath} · 第 ${start}–${end} 行`;
-          return { kind: "text", text, compact: !text.includes("\n") };
-        }
-        return { kind: "text", text: rawPath, compact: !rawPath.includes("\n") };
+        const range = formatFileReadRange(record);
+        const text = range ? `${rawPath} · ${range}` : rawPath;
+        return { kind: "text", text, compact: !text.includes("\n") };
       }
       if (toolName === "file_write" && typeof record.content === "string" && record.content.length > 0) {
         return { kind: "write", path: rawPath, content: record.content };
@@ -288,7 +260,9 @@ export function ApprovalCard({
           className={cn("mt-0.5 shrink-0", denied ? "text-danger" : "text-fg-secondary")}
         />
         <span className="min-w-0 flex-1 break-words">
-          <span className={denied ? "text-fg" : "text-fg-secondary"}>{approvalTitle(item.toolName)}</span>
+          <span className={denied ? "text-fg" : "text-fg-secondary"}>
+            {formatBuiltinApprovalTitle(item.toolName)}
+          </span>
           {" · "}
           <span className={denied ? "text-danger" : "text-fg-secondary"}>{resolvedStatusText(item)}</span>
         </span>
@@ -315,7 +289,7 @@ export function ApprovalCard({
       >
         <ApprovalHeaderIcon toolName={item.toolName} high={high} />
         <h3 id={titleId} className="min-w-0 flex-1 text-heading text-fg">
-          {approvalTitle(item.toolName)}
+          {formatBuiltinApprovalTitle(item.toolName)}
         </h3>
         {high && <span className="shrink-0 text-meta font-medium text-warning">高风险</span>}
       </div>

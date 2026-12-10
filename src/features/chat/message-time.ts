@@ -1,10 +1,7 @@
+import { pad2 } from "@/lib/format";
 import type { ChatMessage, ChatMessageStatus } from "@/types/ui-chat";
 
 const OPTIMISTIC_MESSAGE_ID_RE = /^msg-\d+$/;
-
-function pad2(value: number): string {
-  return String(value).padStart(2, "0");
-}
 
 /**
  * 将 Unix 毫秒时间戳按本地时区 24 小时制格式化为 `yyyy-MM-dd HH:mm:ss`（ADR-0023 第 5 节）。

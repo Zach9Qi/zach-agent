@@ -7,42 +7,45 @@ import type { ApprovalCardItem, TimelineStep } from "@/types/ui-chat";
 import {
   aggregateStepTokens,
   aggregateTurnTokens,
-  applyStepEvent,
-  assignApprovalsToSteps,
-  buildStepRows,
-  buildTimelineRows,
-  closeRunningSteps,
   computeLiveElapsedMs,
   computeTokensPerSecond,
   computeTurnLiveElapsedMs,
   computeTurnOutputRate,
-  describeRunningAction,
   describeToolTarget,
   formatCompactRate,
   formatCompactTokenCount,
-  formatDirectionalTokens,
   formatDuration,
   formatLiveSeconds,
-  formatStepHeader,
-  formatStepMetrics,
   formatStepStatusLabel,
-  formatStepSummary,
   formatTokenCount,
-  formatTokenPair,
   formatTokensPerSecond,
   formatToolOutput,
   formatTurnRateTitle,
+  sumStepUsages,
+} from "./step-format";
+import {
+  assignApprovalsToSteps,
+  buildStepRows,
+  describeRunningAction,
   hasTimelineCarryingChatError,
   isStepWaitingForFirstToken,
+  resolveStreamingPhase,
+  resolveTurnPresentation,
+  type TimelineRow,
+} from "./step-projection";
+import {
+  applyStepEvent,
+  closeRunningSteps,
   joinStepTexts,
   LIVE_OUTPUT_MAX_CODE_UNITS,
   liveStepId,
   mergeTerminalSteps,
-  resolveStreamingPhase,
-  resolveTurnPresentation,
   stripLiveOutput,
-  sumStepUsages,
-} from "./trace-steps";
+} from "./step-reducer";
+
+function buildTimelineRows(steps: readonly TimelineStep[]): TimelineRow[] {
+  return steps.flatMap((step) => buildStepRows(step, { hideText: true }));
+}
 
 function reduce(events: ChatStreamEvent[], runId = "run-1"): TimelineStep[] {
   return events.reduce<TimelineStep[]>((steps, event) => applyStepEvent(steps, runId, event), []);
@@ -248,7 +251,7 @@ describe("closeRunningSteps 收口", () => {
 
   it("失败时 running 工具变 error 并写入运行错误，工具行据此显示失败原因而非中止文案", () => {
     const closed = closeRunningSteps(reduce(TOOL_RUN), "failed", "磁盘只读");
-    const step = closed[0] as TraceStepDto;
+    const step = closed[0] as TimelineStep;
     expect(step.status).toBe("failed");
     expect(step.toolCalls[1]?.status).toBe("error");
     expect(step.toolCalls[1]?.output).toEqual({
@@ -261,7 +264,7 @@ describe("closeRunningSteps 收口", () => {
   });
 
   it("取消收口只改 running 工具：已结束的 error 工具保持 error，不再按位置推断中止", () => {
-    const step: TraceStepDto = {
+    const step: TimelineStep = {
       id: "s",
       stepIndex: 0,
       toolCalls: [
@@ -270,7 +273,7 @@ describe("closeRunningSteps 收口", () => {
       ],
       status: "running",
     };
-    const closed = closeRunningSteps([step], "cancelled")[0] as TraceStepDto;
+    const closed = closeRunningSteps([step], "cancelled")[0] as TimelineStep;
     expect(closed.status).toBe("cancelled");
     expect(closed.toolCalls.map((call) => call.status)).toEqual(["error", "error"]);
     expect(closed.toolCalls[1]?.output).toBeUndefined();
@@ -303,7 +306,7 @@ describe("closeRunningSteps 收口", () => {
 
 describe("胶囊文案与格式化", () => {
   it("运行态胶囊对内置工具使用注册表文案，未知工具保持“正在执行 名称 目标”", () => {
-    const running = (toolName: string, args: unknown): TraceStepDto[] => [
+    const running = (toolName: string, args: unknown): TimelineStep[] => [
       { id: "r", stepIndex: 0, toolCalls: [{ toolUseId: "t", toolName, arguments: args, status: "running" }], status: "running" },
     ];
     expect(describeRunningAction(running("terminal_exec", { command: "cargo test\n--all", cwd: "crates" }))).toBe(
@@ -335,20 +338,21 @@ describe("胶囊文案与格式化", () => {
     },
   ];
 
-  it("完成态输出“已完成 N 步 · X.Xs · ↑上行 ↓下行”，优先使用消息级用量", () => {
-    // T-038：原合并总 tokens 升级为固定英文千分位上下行拆分。
-    expect(formatStepSummary(steps, "completed")).toBe("已完成 2 步 · 3.2s · ↑1,050 ↓350");
-    expect(formatStepSummary(steps, "completed", { inputTokens: 1240, outputTokens: 340 })).toBe(
-      "已完成 2 步 · 3.2s · ↑1,240 ↓340",
-    );
-  });
-
-  it("非完成终态使用对应前缀，旧会话兜底步骤缺耗时与用量时省略对应段", () => {
-    expect(formatStepSummary(steps, "cancelled")).toMatch(/^已停止 2 步/);
-    expect(formatStepSummary(steps, "failed")).toMatch(/^未完成 2 步/);
-    expect(formatStepSummary(steps, "max_steps_exceeded")).toMatch(/^已达步数上限 2 步/);
+  it("终态状态前缀与回合 Token 聚合优先使用消息级用量，缺省按步累加", () => {
+    expect(formatStepStatusLabel(steps, "completed")).toBe("已完成 2 步");
+    expect(aggregateTurnTokens(steps, undefined, "completed")).toEqual({
+      inputTokens: 1050,
+      outputTokens: 350,
+    });
+    expect(aggregateTurnTokens(steps, { inputTokens: 1240, outputTokens: 340 }, "completed")).toEqual({
+      inputTokens: 1240,
+      outputTokens: 340,
+    });
+    expect(formatStepStatusLabel(steps, "cancelled")).toBe("已停止 2 步");
+    expect(formatStepStatusLabel(steps, "failed")).toBe("未完成 2 步");
+    expect(formatStepStatusLabel(steps, "max_steps_exceeded")).toBe("已达步数上限 2 步");
     expect(
-      formatStepSummary([{ id: "x:step", stepIndex: 0, toolCalls: [], status: "completed" }], undefined),
+      formatStepStatusLabel([{ id: "x:step", stepIndex: 0, toolCalls: [], status: "completed" }], undefined),
     ).toBe("已完成 1 步");
   });
 
@@ -396,7 +400,6 @@ describe("胶囊文案与格式化", () => {
     expect(formatTokenCount(999)).toBe("999");
     expect(formatTokenCount(1240)).toBe("1,240");
     expect(formatTokenCount(1234567)).toBe("1,234,567");
-    expect(formatTokenPair({ inputTokens: 1240, outputTokens: 340 })).toBe("↑1,240 ↓340");
     expect(
       computeTokensPerSecond({
         firstTokenMs: 420,
@@ -763,80 +766,6 @@ describe("T-036 按步文本归并、步头格式化、收尾步判定、审批�
     expect("textBlocks" in (stripped[0] ?? {})).toBe(false);
     expect(stripped[0]?.text).toBe("第一段\n\n末块");
     expect("text" in (stripped[1] ?? {})).toBe(false);
-  });
-
-  it("formatStepMetrics 与 formatStepHeader 输出模型名、TTFT、tok/s 与 ↑/↓ Token，缺项省略或回落整步耗时", () => {
-    // 完整指标：步头展示模型 + 首字 + tok/s + ↑/↓（不重复拼接整步耗时）。
-    const fullStep: TimelineStep = {
-      id: "r:step:0",
-      stepIndex: 0,
-      model: "claude-sonnet-4-5-20250929",
-      durationMs: 1800,
-      firstTokenMs: 420,
-      modelDurationMs: 1420,
-      usage: { inputTokens: 1240, outputTokens: 100 },
-      toolCalls: [],
-      status: "completed",
-    };
-    expect(formatStepMetrics(fullStep)).toBe("首字 420ms · 100.0 tok/s · ↑1,240 ↓100");
-    expect(formatStepHeader(1, fullStep)).toBe(
-      "第 1 步 · claude-sonnet-4-5-20250929 · 首字 420ms · 100.0 tok/s · ↑1,240 ↓100",
-    );
-
-    // 单侧缺失边界：仅存在 firstTokenMs（0 输出无速率）或仅存在速率（无 TTFT）时均不得回落拼接整步 durationMs。
-    expect(
-      formatStepMetrics({
-        id: "r:step:only-ttft",
-        stepIndex: 0,
-        firstTokenMs: 200,
-        modelDurationMs: 500,
-        durationMs: 1500,
-        usage: { inputTokens: 80, outputTokens: 0 },
-        toolCalls: [],
-        status: "cancelled",
-      }),
-    ).toBe("首字 200ms · ↑80 ↓0");
-    expect(
-      formatStepMetrics({
-        id: "r:step:only-rate",
-        stepIndex: 0,
-        modelDurationMs: 1000,
-        durationMs: 1500,
-        usage: { inputTokens: 80, outputTokens: 50 },
-        toolCalls: [],
-        status: "completed",
-      }),
-    ).toBe("50.0 tok/s · ↑80 ↓50");
-
-    // 缺少 firstTokenMs 与 tok/s 时回落展示 durationMs（兼容无新计时字段或模型阶段前中止）。
-    expect(
-      formatStepHeader(1, {
-        id: "r:step:0",
-        stepIndex: 0,
-        durationMs: 1200,
-        usage: { inputTokens: 600, outputTokens: 240 },
-        toolCalls: [],
-        status: "completed",
-      }),
-    ).toBe("第 1 步 · 1.2s · ↑600 ↓240");
-    expect(
-      formatStepHeader(2, {
-        id: "r2:step:0",
-        stepIndex: 0,
-        model: "   ",
-        durationMs: 420,
-        toolCalls: [],
-        status: "completed",
-      }),
-    ).toBe("第 2 步 · 420ms");
-    expect(
-      formatStepHeader(3, {
-        id: "r2:step:1",
-        stepIndex: 1,
-        toolCalls: [],
-        status: "running",
-      }),
-    ).toBe("第 3 步");
   });
 
   it("resolveTurnPresentation 严格判定纯正文收尾步：流中与异常终态绝不铺底，纯正文收尾与单步问答返回 closingText", () => {
@@ -1446,7 +1375,7 @@ describe("T-040 实时计时纯函数、真实 Token 聚合与 5 阶段流式文
     expect(computeTurnLiveElapsedMs(mixed, 7600)).toBe(1600);
   });
 
-  it("aggregateStepTokens、aggregateTurnTokens 与 formatDirectionalTokens 严禁仅知上行时虚构 ↓0 且忽略未收敛全零终态", () => {
+  it("aggregateStepTokens 与 aggregateTurnTokens 严禁仅知上行时虚构 ↓0 且忽略未收敛全零终态", () => {
     // 1. Anthropic message_start 仅含 inputTokens：绝不虚构 ↓0。
     const anthropicStart: TimelineStep = {
       id: "r:step:0",
@@ -1456,10 +1385,6 @@ describe("T-040 实时计时纯函数、真实 Token 聚合与 5 阶段流式文
       status: "running",
     };
     expect(aggregateStepTokens(anthropicStart)).toEqual({ inputTokens: 1500 });
-    expect(formatDirectionalTokens({ inputTokens: 1500 })).toBe("↑1,500");
-    expect(formatDirectionalTokens({ outputTokens: 80 })).toBe("↓80");
-    expect(formatDirectionalTokens({ inputTokens: 1500, outputTokens: 80 })).toBe("↑1,500 ↓80");
-    expect(formatStepMetrics(anthropicStart)).toBe("↑1,500");
 
     // 2. 流式多步：第 1 步已收敛权威 usage，第 2 步仅知 liveUsage.inputTokens -> 累计两步上行 + 仅第 1 步下行。
     const step0Done: TimelineStep = {
@@ -1485,16 +1410,14 @@ describe("T-040 实时计时纯函数、真实 Token 聚合与 5 阶段流式文
       inputTokens: 1500,
     });
 
-    // 3. 流中途取消/失败：所有步均无权威 usage 且 RunFinished 传回全零 0/0 -> 返回 undefined，formatStepSummary 省略 Token 段。
+    // 3. 流中途取消/失败：所有步均无权威 usage 且 RunFinished 传回全零 0/0 -> 返回 undefined。
     const cancelledNoUsage: TimelineStep[] = [
       { id: "r:step:0", stepIndex: 0, toolCalls: [], status: "cancelled" },
     ];
     expect(
       aggregateTurnTokens(cancelledNoUsage, { inputTokens: 0, outputTokens: 0 }, "cancelled"),
     ).toBeUndefined();
-    expect(
-      formatStepSummary(cancelledNoUsage, "cancelled", { inputTokens: 0, outputTokens: 0 }),
-    ).toBe("已停止 1 步");
+    expect(formatStepStatusLabel(cancelledNoUsage, "cancelled")).toBe("已停止 1 步");
 
     // 4. 终态存在权威 step.usage 或非零 messageUsage 时正常输出。
     expect(

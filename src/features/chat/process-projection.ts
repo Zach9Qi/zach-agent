@@ -3,6 +3,7 @@
 // 零 React/DOM 依赖，保持严格单向 DAG（G-02）。
 
 import { diffLines } from "@/lib/line-diff";
+import { asArgRecord } from "@/shared/builtin-tools";
 import type { ApprovalCardItem, TimelineStep, TimelineToolCall } from "@/types/ui-chat";
 
 import {
@@ -286,8 +287,8 @@ export function formatExplorationSummary(
 
 /** 为 file_edit 入参提取中性灰阶行变更统计（如 `+12 -4`、`+3`、`-2`），无法 diff 或无变更返回 null。 */
 export function formatEditDiffStats(args: unknown): string | null {
-  if (typeof args !== "object" || args === null || Array.isArray(args)) return null;
-  const record = args as Record<string, unknown>;
+  const record = asArgRecord(args);
+  if (!record) return null;
   const oldString = record.old_string;
   const newString = record.new_string;
   if (typeof oldString !== "string" || typeof newString !== "string") return null;

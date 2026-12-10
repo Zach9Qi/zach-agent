@@ -3,8 +3,9 @@ import { useEffect, useMemo, useRef, useState } from "react";
 
 import { cn } from "@/lib/cn";
 import { Button } from "@/lib/ui/button";
-import { ModelName } from "@/lib/ui/model-name";
-import { ProviderIcon } from "@/lib/ui/provider-icon";
+import { ModelName } from "@/shared/model-name";
+import { ProviderIcon } from "@/shared/provider-icon";
+import { combineModels } from "@/shared/provider-models";
 import { SearchField } from "@/lib/ui/search-field";
 import type { ProviderProfileDto } from "@/types/ipc-provider";
 
@@ -26,7 +27,6 @@ import {
   toggleSelectAllFiltered,
   type TestableModelEntry,
 } from "./model-test-helpers";
-import { combineModels } from "./provider-profile-draft";
 
 export interface ModelTestSectionProps {
   profiles: readonly ProviderProfileDto[];

@@ -1,12 +1,10 @@
 import { Check, Copy, RotateCcw } from "lucide-react";
-import { useEffect, useRef, useState } from "react";
 
 import { Button } from "@/lib/ui/button";
+import { useCopyFeedback } from "@/lib/ui/use-copy-feedback";
 import type { ChatMessage } from "@/types/ui-chat";
 
 import { formatMessageIsoDateTime, formatMessageTimestamp } from "./message-time";
-
-const COPY_FEEDBACK_MS = 1500;
 
 export interface UserMessageFooterProps {
   message: ChatMessage;
@@ -26,31 +24,7 @@ export function UserMessageFooter({
   rewindBusy = false,
   onRewind,
 }: UserMessageFooterProps) {
-  const [copied, setCopied] = useState(false);
-  const timerRef = useRef<number | null>(null);
-
-  useEffect(
-    () => () => {
-      if (timerRef.current !== null) window.clearTimeout(timerRef.current);
-    },
-    [],
-  );
-
-  async function handleCopy() {
-    if (typeof navigator === "undefined" || !navigator.clipboard) return;
-    try {
-      await navigator.clipboard.writeText(message.content);
-    } catch {
-      // 剪贴板不可用或权限被拒时静默保持原图标，不打断对话阅读。
-      return;
-    }
-    setCopied(true);
-    if (timerRef.current !== null) window.clearTimeout(timerRef.current);
-    timerRef.current = window.setTimeout(() => {
-      timerRef.current = null;
-      setCopied(false);
-    }, COPY_FEEDBACK_MS);
-  }
+  const { copied, copy } = useCopyFeedback();
 
   const formattedTime = formatMessageTimestamp(message.createdAtMs);
   const isoDateTime = formatMessageIsoDateTime(message.createdAtMs);
@@ -64,7 +38,7 @@ export function UserMessageFooter({
           size="icon-sm"
           aria-label={copied ? "已复制消息" : "复制消息"}
           title={copied ? "已复制" : "复制"}
-          onClick={() => void handleCopy()}
+          onClick={() => void copy(message.content)}
         >
           {copied ? (
             <Check size={14} strokeWidth={1.6} aria-hidden />

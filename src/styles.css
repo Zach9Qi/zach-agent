@@ -42,7 +42,6 @@
   --color-accent-soft: var(--accent-soft);
   --color-accent-tint: var(--accent-tint);
   --color-accent-border: var(--accent-border);
-  --color-on-accent: var(--on-accent);
   --color-success: var(--success);
   --color-success-soft: var(--success-soft);
   --color-warning: var(--warning);
@@ -138,7 +137,6 @@
   --accent-soft: rgb(15 118 110 / 0.10);
   --accent-tint: #EDF7F5;
   --accent-border: rgb(15 118 110 / 0.18);
-  --on-accent: #FFFFFF;
   --success: #136F32;
   --success-soft: rgb(19 111 50 / 0.09);
   --warning: #9A4B00;
@@ -188,7 +186,6 @@
     --accent-soft: rgb(45 212 191 / 0.14);
     --accent-tint: #142729;
     --accent-border: rgb(45 212 191 / 0.24);
-    --on-accent: #051B19;
     --success: #4ADE80;
     --success-soft: rgb(74 222 128 / 0.12);
     --warning: #FBBF24;
@@ -234,7 +231,6 @@
   --accent-soft: rgb(45 212 191 / 0.14);
   --accent-tint: #142729;
   --accent-border: rgb(45 212 191 / 0.24);
-  --on-accent: #051B19;
   --success: #4ADE80;
   --success-soft: rgb(74 222 128 / 0.12);
   --warning: #FBBF24;

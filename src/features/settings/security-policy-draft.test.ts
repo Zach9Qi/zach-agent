@@ -12,7 +12,6 @@ import {
   generateRuleId,
   getRuleBoundaryOptions,
   getRuleToolOptions,
-  summarizeRule,
   validateAndBuildCustomRule,
 } from "./security-policy-draft";
 
@@ -133,7 +132,7 @@ describe("security-policy-draft 纯函数", () => {
     }
   });
 
-  it("选项派生、回填与规则摘要一致", () => {
+  it("选项派生与编辑草稿回填一致", () => {
     expect(getRuleToolOptions("allow").some((o) => o.value === "")).toBe(false);
     expect(getRuleToolOptions("deny").some((o) => o.value === "")).toBe(true);
     expect(getRuleBoundaryOptions("allow").some((o) => o.value === "outside_workspace")).toBe(
@@ -156,8 +155,5 @@ describe("security-policy-draft 纯函数", () => {
       toolName: "file_edit",
       pathPattern: "docs/**",
     });
-    expect(summarizeRule(rule)).toBe(
-      "询问（中风险） · 编辑文件 · 工作区内 · 路径：docs/** — 修改文档前确认",
-    );
   });
 });

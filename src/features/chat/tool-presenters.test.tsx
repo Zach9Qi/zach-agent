@@ -2,7 +2,7 @@ import { render, screen } from "@testing-library/react";
 import { FilePen, FileText, FolderOpen, Terminal, Wrench } from "lucide-react";
 import { describe, expect, it } from "vitest";
 
-import type { ToolCallStatus, TraceToolCallDto } from "@/types/ipc-chat";
+import type { TimelineToolCall, TimelineToolCallStatus } from "@/types/ui-chat";
 
 import { parseTerminalOutput } from "./terminal-output";
 import { presentTool } from "./tool-presenters";
@@ -10,8 +10,8 @@ import { presentTool } from "./tool-presenters";
 function call(
   toolName: string,
   args: unknown,
-  extra: { output?: string; isError?: boolean; status?: ToolCallStatus } = {},
-): TraceToolCallDto {
+  extra: { output?: string; isError?: boolean; status?: TimelineToolCallStatus } = {},
+): TimelineToolCall {
   const status = extra.status ?? (extra.isError ? "error" : "completed");
   return {
     toolUseId: "tu",
@@ -24,12 +24,12 @@ function call(
   };
 }
 
-function inline(toolCall: TraceToolCallDto) {
+function inline(toolCall: TimelineToolCall) {
   const { icon, action, target, runningLabel } = presentTool(toolCall);
   return { icon, action, target, runningLabel };
 }
 
-function renderDetail(toolCall: TraceToolCallDto) {
+function renderDetail(toolCall: TimelineToolCall) {
   return render(<section aria-label="详情">{presentTool(toolCall).detail}</section>);
 }
 

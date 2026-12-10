@@ -14,7 +14,7 @@ import {
   closeRunningSteps,
   joinStepTexts,
   stripLiveOutput,
-} from "@/features/chat/trace-steps";
+} from "@/features/chat/step-reducer";
 import { cancelRun, normalizeIpcError, sendMessage } from "@/services/chat";
 import type { ChatStreamEnvelope, SessionSummaryDto, StartRunAck } from "@/types/ipc-chat";
 import type { IpcError } from "@/types/ipc-common";

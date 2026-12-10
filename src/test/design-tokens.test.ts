@@ -5,7 +5,7 @@
 // ?raw 由 Vite 返回源文件原文，不经 Tailwind 编译；src 的 tsconfig 不含 node 类型，所以不用 node:fs。
 import ANTI_PATTERNS_DOC from "../../docs/design/anti-patterns.md?raw";
 import DESIGN_README_DOC from "../../docs/design/README.md?raw";
-import SCALES_SOURCE from "../features/design-specimen/Scales.tsx?raw";
+import SCALES_SOURCE from "../dev/design-specimen/Scales.tsx?raw";
 import STYLES_SOURCE from "../styles.css?raw";
 import { describe, expect, it } from "vitest";
 
@@ -202,7 +202,6 @@ const PAIRS: { fg: string[]; bg: string[][]; min: number }[] = [
   },
   { fg: ["danger", "fg-secondary"], bg: [["surface-canvas", "danger-soft"]], min: 4.5 },
   { fg: ["on-ink"], bg: [["ink"], ["ink-hover"]], min: 4.5 },
-  { fg: ["on-accent"], bg: [["accent"]], min: 4.5 },
   { fg: ["on-danger"], bg: [["danger"]], min: 4.5 },
   { fg: ["accent"], bg: SURFACES.map((s) => [s]), min: 3 },
 ];
@@ -356,9 +355,9 @@ describe("T-044 输入舱遮挡渐变", () => {
     expect(Object.keys(sources).length).toBeGreaterThan(5);
     const users = Object.keys(sources).filter((path) => sources[path]?.includes("composer-fade"));
     expect(users.sort()).toEqual([
-      "/src/features/chat/ChatWorkspace.tsx",
       // 样板页是 patterns.md 第 6 节的实景对照，必须与生产一致；新增第三处即视为把遮挡层铺开。
-      "/src/features/design-specimen/Workbench.tsx",
+      "/src/dev/design-specimen/Workbench.tsx",
+      "/src/features/chat/ChatWorkspace.tsx",
     ]);
   });
 });

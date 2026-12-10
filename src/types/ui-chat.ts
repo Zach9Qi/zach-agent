@@ -4,10 +4,16 @@ import type {
   PartialTokenUsageDto,
   RunFinishedOutcome,
   TokenUsageDto,
+  ToolCallStatus,
   TraceStepDto,
+  TraceStepStatus,
   TraceToolCallDto,
 } from "./ipc-chat";
 import type { ApprovalDecision, ApprovalRiskLevel, IpcError } from "./ipc-common";
+
+// running 仅由前端实时归并产生，不进入后端历史投影与 IPC 契约（G-03 / ADR-0024 第 3 节）。
+export type TimelineToolCallStatus = "running" | ToolCallStatus;
+export type TimelineStepStatus = "running" | TraceStepStatus;
 
 // 前端实时视图层扩展：不进 IPC 契约与黄金夹具，仅承载运行中与取消刚结束时的尾部 64 KiB 实时输出（ADR-0015 第 6 节）。
 export interface LiveOutput {
@@ -15,7 +21,8 @@ export interface LiveOutput {
   truncated: boolean;
 }
 
-export type TimelineToolCall = TraceToolCallDto & {
+export type TimelineToolCall = Omit<TraceToolCallDto, "status"> & {
+  status: TimelineToolCallStatus;
   liveOutput?: LiveOutput;
   // 运行中工具的瞬态秒表与审批等待挂起状态（仅视图层，经 stripLiveOutput 剥离；ADR-0019 第 1 节）。
   startedAtMs?: number;
@@ -23,7 +30,8 @@ export type TimelineToolCall = TraceToolCallDto & {
   excludedWaitMs?: number;
 };
 
-export type TimelineStep = Omit<TraceStepDto, "toolCalls"> & {
+export type TimelineStep = Omit<TraceStepDto, "toolCalls" | "status"> & {
+  status: TimelineStepStatus;
   toolCalls: TimelineToolCall[];
   // 前端流式按块归并缓存（仅视图层，不进 IPC 契约，经 stripLiveOutput 剥离；ADR-0017 第 2 节）。
   textBlocks?: Record<number, string>;

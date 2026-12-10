@@ -6,6 +6,7 @@ import { FilePen, FileText, FolderOpen, Terminal, Wrench, type LucideIcon } from
 import type { ReactNode } from "react";
 
 import { diffLines } from "@/lib/line-diff";
+import { asArgRecord, formatFileReadRange } from "@/shared/builtin-tools";
 import type { TimelineToolCall } from "@/types/ui-chat";
 
 import {
@@ -39,17 +40,12 @@ export interface ToolPresentation {
 // ---- 入参读取 ----
 
 function argRecord(args: unknown): Record<string, unknown> {
-  return typeof args === "object" && args !== null && !Array.isArray(args) ? (args as Record<string, unknown>) : {};
+  return asArgRecord(args) ?? {};
 }
 
 function stringField(record: Record<string, unknown>, key: string): string | undefined {
   const value = record[key];
   return typeof value === "string" && value.length > 0 ? value : undefined;
-}
-
-function positiveInt(record: Record<string, unknown>, key: string): number | undefined {
-  const value = record[key];
-  return typeof value === "number" && Number.isInteger(value) && value >= 1 ? value : undefined;
 }
 
 // ---- 出参与占位 ----
@@ -80,22 +76,10 @@ function withSubject(verb: string, subject: string | undefined): string {
 
 // ---- 各内置工具 ----
 
-// tool-fs 的默认窗口与单次读取上限（crates/tool-fs/src/lib.rs MAX_READ_LIMIT）。
-const DEFAULT_READ_OFFSET = 1;
-const DEFAULT_READ_LIMIT = 200;
-const MAX_READ_LIMIT = 1000;
-
 function presentFileRead(call: TimelineToolCall): ToolPresentation {
   const args = argRecord(call.arguments);
   const path = stringField(args, "path");
-  const offset = positiveInt(args, "offset");
-  const limit = positiveInt(args, "limit");
-  let range: string | undefined;
-  if (path && (offset !== undefined || limit !== undefined)) {
-    const start = offset ?? DEFAULT_READ_OFFSET;
-    const end = start + Math.min(limit ?? DEFAULT_READ_LIMIT, MAX_READ_LIMIT) - 1;
-    range = `第 ${start}–${end} 行`;
-  }
+  const range = path ? formatFileReadRange(args) : undefined;
   return {
     icon: FileText,
     action: "读取",

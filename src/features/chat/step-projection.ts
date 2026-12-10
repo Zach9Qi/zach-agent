@@ -1,6 +1,7 @@
 // 步骤时间轴视图投影、流式阶段推导、纯正文收尾判定与流内审批归位（ADR-0017 / ADR-0019）。
 // 单向依赖 step-reducer 与 tool-presenters，零反向引用。
 
+import { firstNonEmptyLine } from "@/lib/format";
 import type { IpcError } from "@/types/ipc-common";
 import type { ApprovalCardItem, ChatMessage, TimelineStep, TimelineToolCall } from "@/types/ui-chat";
 
@@ -221,15 +222,6 @@ export function buildStepRows(
     rows.push({ kind: "abnormal", key: `${step.id}:abnormal`, step });
   }
   return rows;
-}
-
-/** 将多个步骤依次展开为子行列表（保留供双端黄金契约测试使用）。 */
-export function buildTimelineRows(steps: readonly TimelineStep[]): TimelineRow[] {
-  return steps.flatMap((step) => buildStepRows(step, { hideText: true }));
-}
-
-function firstNonEmptyLine(text: string): string {
-  return text.trim().split(/\r?\n/)[0] ?? "";
 }
 
 export function formatDeniedApprovalNote(

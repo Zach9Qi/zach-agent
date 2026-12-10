@@ -3,9 +3,10 @@ import { useState } from "react";
 
 import { cn } from "@/lib/cn";
 import { Button } from "@/lib/ui/button";
-import { ModelName } from "@/lib/ui/model-name";
+import { ModelName } from "@/shared/model-name";
+import { combineModels } from "@/shared/provider-models";
 import { SearchField } from "@/lib/ui/search-field";
-import { SettingsGroup, SettingsRow } from "@/lib/ui/settings-group";
+import { SettingsGroup, SettingsRow } from "@/shared/settings-group";
 import { FieldCluster, TextField } from "@/lib/ui/text-field";
 
 import {
@@ -13,7 +14,7 @@ import {
   ModelProbeErrorRow,
   type ModelProbeState,
 } from "./model-probe-state";
-import { combineModels, type ProfileDraft } from "./provider-profile-draft";
+import type { ProfileDraft } from "./provider-profile-draft";
 
 export interface ProviderModelsGroupProps {
   draft: ProfileDraft;
