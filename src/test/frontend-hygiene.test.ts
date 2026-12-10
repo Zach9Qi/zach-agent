@@ -117,7 +117,9 @@ function scanDeadExports(files: ReadonlyMap<string, string>): ExportScanResult {
   }
   const knownFiles = new Set(prodFiles.keys());
   const importedByOther = new Map<string, Set<string>>();
-  const addImport = (target: string, name: string): boolean => {
+  // src/dev/ 不进生产包，不得跨层保活生产源码的死导出；src/dev/ 内部互引仍正常计入以检查样板页自身死导出。
+  const recordImport = (fromFile: string, target: string, name: string): boolean => {
+    if (fromFile.startsWith("src/dev/") && !target.startsWith("src/dev/")) return false;
     let set = importedByOther.get(target);
     if (!set) {
       set = new Set();
@@ -196,14 +198,14 @@ function scanDeadExports(files: ReadonlyMap<string, string>): ExportScanResult {
       if (ts.isImportDeclaration(node) && ts.isStringLiteral(node.moduleSpecifier)) {
         const target = resolveLocalModule(file, node.moduleSpecifier.text, knownFiles);
         if (target && node.importClause) {
-          if (node.importClause.name) addImport(target, "default");
+          if (node.importClause.name) recordImport(file, target, "default");
           const nb = node.importClause.namedBindings;
           if (nb) {
             if (ts.isNamespaceImport(nb)) {
-              addImport(target, "*");
+              recordImport(file, target, "*");
             } else if (ts.isNamedImports(nb)) {
               for (const el of nb.elements) {
-                addImport(target, (el.propertyName ?? el.name).text);
+                recordImport(file, target, (el.propertyName ?? el.name).text);
               }
             }
           }
@@ -220,7 +222,7 @@ function scanDeadExports(files: ReadonlyMap<string, string>): ExportScanResult {
         ts.isStringLiteral(n.arguments[0])
       ) {
         const target = resolveLocalModule(file, n.arguments[0].text, knownFiles);
-        if (target) addImport(target, "*");
+        if (target) recordImport(file, target, "*");
       }
       ts.forEachChild(n, walkDynamicImports);
     };
@@ -244,18 +246,18 @@ function scanDeadExports(files: ReadonlyMap<string, string>): ExportScanResult {
           exp.sourceName &&
           (used.has("*") || used.has(exp.name))
         ) {
-          if (addImport(exp.sourceTarget, exp.sourceName)) changed = true;
+          if (recordImport(file, exp.sourceTarget, exp.sourceName)) changed = true;
         }
       }
       const stars = starReexports.get(file);
       if (stars) {
         for (const target of stars) {
           if (used.has("*")) {
-            if (addImport(target, "*")) changed = true;
+            if (recordImport(file, target, "*")) changed = true;
           } else {
             for (const sym of used) {
               if (!explicitNames.has(sym) && sym !== "default") {
-                if (addImport(target, sym)) changed = true;
+                if (recordImport(file, target, sym)) changed = true;
               }
             }
           }
@@ -356,12 +358,26 @@ describe("前端死导出与退化 barrel 棘轮守卫（H-045）", () => {
         "src/main.tsx",
         'import { View } from "./features/demo/View";\nexport const root = View;\n',
       ],
-      // 测试文件里的引用不计入生产消费
+      // 测试文件与开发样板页里的引用均不计入生产消费
       [
         "src/features/demo/helpers.test.ts",
         'import { deadHelper } from "./helpers";\nexport const t = deadHelper;\n',
       ],
+      [
+        "src/dev/design-specimen/Scales.tsx",
+        'import { DEAD_CONST, deadHelper } from "@/features/demo/helpers";\nexport default function Scales() { return [DEAD_CONST, deadHelper()]; }\n',
+      ],
+      [
+        "src/app/App.tsx",
+        'export const load = () => import("@/dev/design-specimen/Scales");\n',
+      ],
     ]);
+
+    // 让 App.tsx 成为已被 main.tsx 引用的合法入口，避免其自身导出干扰断言
+    fake.set(
+      "src/main.tsx",
+      'import { load } from "./app/App";\nimport { View } from "./features/demo/View";\nexport const root = [View, load];\n',
+    );
 
     const res = scanDeadExports(fake);
     expect(res.deadExports).toEqual([
@@ -481,7 +497,7 @@ function findUnusedCssUtilities(cssSrc: string, files: ReadonlyMap<string, strin
 
   const allTokens: string[] = [];
   for (const [file, content] of files) {
-    if (!isProductionSrcPath(file)) continue;
+    if (!isProductionSrcPath(file) || file.startsWith("src/dev/")) continue;
     for (const lit of collectStringLiteralsFromTsAst(file, content)) {
       for (const tok of lit.split(/\s+/)) {
         if (tok) allTokens.push(tok);
@@ -503,9 +519,9 @@ function findOrphanRootVariables(cssSrc: string, files: ReadonlyMap<string, stri
   const declared = [
     ...new Set([...rootBody.matchAll(/(--[a-z][a-z0-9-]*)\s*:/g)].map((m) => m[1] ?? "")),
   ].filter(Boolean);
-  // 去掉声明区（仅检查 CSS 其余消费区的 var(--x) 与生产源码字符串中的完整 CSS 变量名 --x）
+  // 去掉声明区（仅检查 CSS 其余消费区的 var(--x) 与生产源码字符串中的完整 CSS 变量名 --x，排除 src/dev/）
   const prodLiterals = [...files.entries()]
-    .filter(([file]) => isProductionSrcPath(file))
+    .filter(([file]) => isProductionSrcPath(file) && !file.startsWith("src/dev/"))
     .flatMap(([file, content]) => collectStringLiteralsFromTsAst(file, content))
     .join("\n");
   return declared
@@ -562,11 +578,11 @@ function findUnusedThemeTokens(cssSrc: string, files: ReadonlyMap<string, string
     .filter(([, name, val]) => Boolean(name) && val?.trim() !== "initial" && !/^--text-[a-z-]+--/.test(name ?? ""))
     .map(([, name]) => name ?? "");
 
-  // 排除开发样板页（design-specimen / src/dev），确保业务代码真实消费声明的语义 Token。
+  // 排除开发样板页（src/dev），确保业务代码真实消费声明的语义 Token。
   const prodTokens: string[] = [];
   for (const [file, content] of files) {
     if (!isProductionSrcPath(file)) continue;
-    if (file.startsWith("src/features/design-specimen/") || file.startsWith("src/dev/")) continue;
+    if (file.startsWith("src/dev/")) continue;
     for (const lit of collectStringLiteralsFromTsAst(file, content)) {
       for (const tok of lit.split(/\s+/)) {
         if (tok) prodTokens.push(tok);
@@ -616,8 +632,11 @@ describe("src/styles.css 死 @utility 与死 CSS Token 守卫（H-045）", () =>
           "};",
         ].join("\n"),
       ],
-      // 样板页与测试文件中的引用不计入业务 Token 消费
-      ["src/features/design-specimen/Scales.tsx", 'export const s = "bg-dead-token";\n'],
+      // 样板页与测试文件中的引用均不计入生产 CSS Token / @utility / :root 变量消费
+      [
+        "src/dev/design-specimen/Scales.tsx",
+        'export const s = "bg-dead-token dead-util --orphan-root-var";\n',
+      ],
       ["src/app/tests/fixture.ts", 'export const f = "dead-util card unused-fn-1 bg-dead-token";\n'],
       ["src/app/App.test.tsx", 'export const t = "dead-util card";\n'],
     ]);

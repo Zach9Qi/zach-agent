@@ -1,7 +1,7 @@
 import { render, screen, within } from "@testing-library/react";
 import { describe, expect, it } from "vitest";
 
-import { Select } from "./select";
+import { Select } from "@/lib/ui/select";
 import { SettingsGroup, SettingsRow } from "./settings-group";
 
 const noop = () => {};

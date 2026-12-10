@@ -1,10 +1,11 @@
 import { Pencil, RefreshCw, Trash2 } from "lucide-react";
 
 import { Button } from "@/lib/ui/button";
-import { ProviderIconTile } from "@/lib/ui/provider-icon";
+import { ProviderIconTile } from "@/shared/provider-icon";
+import { combineModels } from "@/shared/provider-models";
 import type { ProviderProfileDto } from "@/types/ipc-provider";
 
-import { combineModels, formatCustomHost } from "./provider-profile-draft";
+import { formatCustomHost } from "./provider-profile-draft";
 
 export interface ProviderPlazaCardProps {
   profile: ProviderProfileDto;

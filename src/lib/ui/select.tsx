@@ -14,6 +14,7 @@ import { createPortal } from "react-dom";
 import { cn } from "@/lib/cn";
 
 import { CONTROL_WIDTH_CLASS } from "./control-width";
+import { findEdgeEnabledIndex, findNextEnabledIndex } from "./option-navigation";
 import { useDismissibleLayer } from "./use-dismissible-layer";
 
 export interface SelectOption<T extends string = string> {
@@ -51,33 +52,6 @@ interface MenuPlacement {
 const VIEWPORT_MARGIN = 8;
 const MENU_GAP = 4;
 const MAX_MENU_HEIGHT = 260;
-
-function findNextEnabledIndex<T extends string>(
-  options: readonly SelectOption<T>[],
-  startIndex: number,
-  direction: 1 | -1,
-): number {
-  const len = options.length;
-  if (len === 0) return -1;
-  for (let step = 1; step <= len; step += 1) {
-    const idx = (startIndex + direction * step + len) % len;
-    if (!options[idx]?.disabled) return idx;
-  }
-  return -1;
-}
-
-function findEdgeEnabledIndex<T extends string>(
-  options: readonly SelectOption<T>[],
-  fromStart: boolean,
-): number {
-  if (fromStart) {
-    return options.findIndex((opt) => !opt.disabled);
-  }
-  for (let i = options.length - 1; i >= 0; i -= 1) {
-    if (!options[i]?.disabled) return i;
-  }
-  return -1;
-}
 
 function computePlacement(triggerRect: DOMRect, menuWidth = 0): MenuPlacement {
   const viewportWidth = window.innerWidth;

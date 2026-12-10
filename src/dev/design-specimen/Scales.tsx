@@ -26,7 +26,6 @@ const SWATCHES: { token: string; box: string; sample?: string }[] = [
   { token: "accent", box: "text-accent", sample: "Aa 强调" },
   { token: "accent-soft", box: "bg-accent-soft" },
   { token: "accent-tint", box: "border border-accent-border bg-accent-tint" },
-  { token: "on-accent", box: "bg-accent text-on-accent", sample: "Aa 文字" },
   { token: "success", box: "text-success", sample: "Aa 连通" },
   { token: "success-soft", box: "bg-success-soft" },
   { token: "warning", box: "text-warning", sample: "Aa 高风险" },

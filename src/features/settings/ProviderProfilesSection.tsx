@@ -1,8 +1,9 @@
 import { Plus } from "lucide-react";
 import { useEffect, useRef, useState } from "react";
 
+import { matchesQuery, tokenizeQuery } from "@/lib/search-query";
 import { Button } from "@/lib/ui/button";
-import { ProviderIcon, ProviderIconTile } from "@/lib/ui/provider-icon";
+import { ProviderIcon, ProviderIconTile } from "@/shared/provider-icon";
 import { normalizeIpcError } from "@/services/chat";
 import type { IpcError } from "@/types/ipc-common";
 import type {
@@ -26,12 +27,7 @@ import {
 import { ProviderDeleteDialog } from "./ProviderDeleteDialog";
 import { ProviderPlazaCard } from "./ProviderPlazaCard";
 import { ProviderProfileDialog, type ProviderProfileSavedEvent } from "./ProviderProfileDialog";
-import {
-  matchSettingsQuery,
-  profileMatchesQuery,
-  PROVIDERS_SECTION_KEYWORDS,
-  tokenizeQuery,
-} from "./settings-index";
+import { profileMatchesQuery, PROVIDERS_SECTION_KEYWORDS } from "./settings-index";
 import { useModelProbes } from "./use-model-probes";
 
 export interface ProviderProfilesSectionProps {
@@ -211,7 +207,7 @@ export function ProviderProfilesSection({
 
   const isSearching = tokenizeQuery(searchQuery).length > 0;
   const matchesSectionOverview =
-    !isSearching || matchSettingsQuery(searchQuery, PROVIDERS_SECTION_KEYWORDS);
+    !isSearching || matchesQuery(searchQuery, PROVIDERS_SECTION_KEYWORDS);
   const visibleProfiles = matchesSectionOverview
     ? profiles
     : profiles.filter((profile) => profileMatchesQuery(profile, searchQuery));

@@ -995,13 +995,13 @@ describe("App 对样板页的引用方式", () => {
   const source: string = APP_SOURCE;
 
   it("不静态 import 样板页模块", () => {
-    expect(source).not.toMatch(/^\s*import\s[^;]*["']@\/features\/design-specimen/m);
+    expect(source).not.toMatch(/^\s*import\s[^;]*["']@\/dev\/design-specimen/m);
   });
 
   it("只在 import.meta.env.DEV 为真的分支里用 lazy 动态 import", () => {
     expect(source).toMatch(
-      /import\.meta\.env\.DEV\s*\?\s*lazy\(\s*\(\)\s*=>\s*import\(\s*["']@\/features\/design-specimen\//,
+      /import\.meta\.env\.DEV\s*\?\s*lazy\(\s*\(\)\s*=>\s*import\(\s*["']@\/dev\/design-specimen\//,
     );
-    expect(source.match(/@\/features\/design-specimen/g)).toHaveLength(1);
+    expect(source.match(/@\/dev\/design-specimen/g)).toHaveLength(1);
   });
 });

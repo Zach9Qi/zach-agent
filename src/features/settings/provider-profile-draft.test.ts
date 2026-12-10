@@ -1,6 +1,7 @@
 // @vitest-environment node
 import { describe, expect, it } from "vitest";
 
+import { combineModels } from "@/shared/provider-models";
 import type { ProviderPresetDto, ProviderProfileDto } from "@/types/ipc-provider";
 
 import {
@@ -12,7 +13,6 @@ import {
   buildSyncModelsPayload,
   buildTestModelPayloadFromDraft,
   buildTestModelPayloadFromProfile,
-  combineModels,
   createDraftFromProfile,
   createNewDraft,
   formatCustomHost,

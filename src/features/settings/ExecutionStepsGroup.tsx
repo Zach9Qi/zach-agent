@@ -1,8 +1,9 @@
 import { Gauge } from "lucide-react";
 import { useState } from "react";
 
+import { parseBoundedIntInput } from "@/lib/format";
 import { Button } from "@/lib/ui/button";
-import { SettingsGroup, SettingsRow } from "@/lib/ui/settings-group";
+import { SettingsGroup, SettingsRow } from "@/shared/settings-group";
 import { Switch } from "@/lib/ui/switch";
 import { TextField } from "@/lib/ui/text-field";
 import { normalizeIpcError } from "@/services/chat";
@@ -22,21 +23,11 @@ export interface ExecutionStepsGroupProps {
 function parseMaxStepsInput(
   raw: string,
 ): { ok: true; value: number } | { ok: false; message: string } {
-  const trimmed = raw.trim();
-  if (!/^\d+$/.test(trimmed)) {
-    return {
-      ok: false,
-      message: `步数上限须为 ${MIN_MAX_STEPS} 到 ${MAX_MAX_STEPS} 之间的整数`,
-    };
-  }
-  const parsed = Number(trimmed);
-  if (!Number.isSafeInteger(parsed) || parsed < MIN_MAX_STEPS || parsed > MAX_MAX_STEPS) {
-    return {
-      ok: false,
-      message: `步数上限须为 ${MIN_MAX_STEPS} 到 ${MAX_MAX_STEPS} 之间的整数`,
-    };
-  }
-  return { ok: true, value: parsed };
+  return parseBoundedIntInput(raw, {
+    min: MIN_MAX_STEPS,
+    max: MAX_MAX_STEPS,
+    fieldLabel: "步数上限",
+  });
 }
 
 export function ExecutionStepsGroup({

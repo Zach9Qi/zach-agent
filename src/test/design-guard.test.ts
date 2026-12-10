@@ -401,8 +401,8 @@ describe("design-guard：AI 俗套图标", () => {
 });
 
 // unplugin-icons 的 ~icons/<集合>/<图标> 虚拟模块：俗套图标在任何文件都拦，品牌图标原语里也不例外。
-const BRAND_ICON_FILE = "src/lib/ui/provider-icon.tsx";
-const TERMINAL_SHELL_ICON_FILE = "src/lib/ui/terminal-shell-icon.tsx";
+const BRAND_ICON_FILE = "src/shared/provider-icon.tsx";
+const TERMINAL_SHELL_ICON_FILE = "src/shared/terminal-shell-icon.tsx";
 
 describe("design-guard：~icons 俗套图标与品牌彩色收口", () => {
   it.each([
@@ -452,11 +452,16 @@ describe("design-guard：~icons 俗套图标与品牌彩色收口", () => {
     'import L from "/~icons/logos/openai-icon.jsx";',
     'import L from "~icons/logos";',
   ])("%s 在品牌图标原语之外被拦截", async (code) => {
-    await expectBlocked(`${code}\n`, "src/lib/ui/provider-icon.tsx");
+    await expectBlocked(`${code}\n`, "src/shared/provider-icon.tsx");
   });
 
-  it("名字近似但不在原语路径上的文件不放行", async () => {
-    for (const file of ["src/lib/ui/provider-icon-extra.tsx", "src/lib/ui/terminal-shell-icon-extra.tsx"]) {
+  it("名字近似或位于旧路径的文件不放行", async () => {
+    for (const file of [
+      "src/shared/provider-icon-extra.tsx",
+      "src/shared/terminal-shell-icon-extra.tsx",
+      "src/lib/ui/provider-icon.tsx",
+      "src/lib/ui/terminal-shell-icon.tsx",
+    ]) {
       const errors = await guard('import Q from "~icons/logos/qwen-icon";\nexport const q = Q;\n', file);
       expect(errors).toHaveLength(1);
     }

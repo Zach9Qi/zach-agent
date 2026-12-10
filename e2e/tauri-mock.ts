@@ -1,7 +1,7 @@
 import type { Page } from "@playwright/test";
 
 import GOLDEN from "../src/test/fixtures/session-ipc-golden.json" with { type: "json" };
-import type { AppInfo } from "../src/types/app-info";
+import type { AppInfo } from "../src/types/ipc-app-info";
 import type {
   CancelRunInput,
   ChatMessageDto,

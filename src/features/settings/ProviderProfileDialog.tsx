@@ -3,9 +3,10 @@ import { useEffect, useId, useRef, useState, type FormEvent } from "react";
 
 import { Button } from "@/lib/ui/button";
 import { Dialog } from "@/lib/ui/dialog";
-import { ProviderIcon } from "@/lib/ui/provider-icon";
+import { ProviderIcon } from "@/shared/provider-icon";
+import { PROTOCOL_SHORT_LABELS } from "@/shared/provider-models";
 import { Select, type SelectOption } from "@/lib/ui/select";
-import { SettingsGroup, SettingsRow } from "@/lib/ui/settings-group";
+import { SettingsGroup, SettingsRow } from "@/shared/settings-group";
 import { Switch } from "@/lib/ui/switch";
 import { FieldCluster, TextField } from "@/lib/ui/text-field";
 import { normalizeIpcError } from "@/services/chat";
@@ -38,7 +39,6 @@ import {
   ORIGIN_CHANGE_KEY_REQUIRED_MESSAGE,
   parseMaxOutputTokensInput,
   PROTOCOL_OPTIONS,
-  PROTOCOL_SHORT_LABELS,
   removeModelFromDraft,
   shouldAutoRefreshAfterSave,
   type ProfileDraft,

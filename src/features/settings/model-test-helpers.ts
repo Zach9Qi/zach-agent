@@ -1,8 +1,9 @@
+import { matchesQuery, tokenizeQuery } from "@/lib/search-query";
+import { combineModels } from "@/shared/provider-models";
 import type { ProviderProfileDto } from "@/types/ipc-provider";
 
 import type { ModelProbeState } from "./model-probe-state";
-import { combineModels, formatCustomHost } from "./provider-profile-draft";
-import { matchSettingsQuery, tokenizeQuery } from "./settings-index";
+import { formatCustomHost } from "./provider-profile-draft";
 
 export const ALL_PROVIDERS_FILTER = "all";
 
@@ -121,7 +122,7 @@ export function filterTestableModelEntries(
     return [...scoped];
   }
   return scoped.filter((entry) =>
-    matchSettingsQuery(
+    matchesQuery(
       query,
       entry.model,
       entry.profile.name,

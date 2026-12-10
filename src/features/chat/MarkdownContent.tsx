@@ -2,8 +2,6 @@ import { Check, Copy, Square, SquareCheck } from "lucide-react";
 import {
   createContext,
   useContext,
-  useEffect,
-  useRef,
   useState,
   type CSSProperties,
   type MouseEvent,
@@ -13,6 +11,7 @@ import Markdown, { type Components, type ExtraProps } from "react-markdown";
 import remarkGfm from "remark-gfm";
 
 import { Button } from "@/lib/ui/button";
+import { useCopyFeedback } from "@/lib/ui/use-copy-feedback";
 import { isExternalHttpUrl, openExternalUrl } from "@/services/opener";
 
 type HastElement = NonNullable<ExtraProps["node"]>;
@@ -65,33 +64,8 @@ function codeLanguage(code: HastElement | undefined): string | null {
   return null;
 }
 
-const COPY_FEEDBACK_MS = 1500;
-
 function CodeBlock({ language, code }: { language: string | null; code: string }) {
-  const [copied, setCopied] = useState(false);
-  const timerRef = useRef<number | null>(null);
-
-  useEffect(
-    () => () => {
-      if (timerRef.current !== null) window.clearTimeout(timerRef.current);
-    },
-    [],
-  );
-
-  async function handleCopy() {
-    try {
-      await navigator.clipboard.writeText(code);
-    } catch {
-      // 剪贴板不可用（非安全上下文或权限被拒）时保持原图标，不打断阅读。
-      return;
-    }
-    setCopied(true);
-    if (timerRef.current !== null) window.clearTimeout(timerRef.current);
-    timerRef.current = window.setTimeout(() => {
-      timerRef.current = null;
-      setCopied(false);
-    }, COPY_FEEDBACK_MS);
-  }
+  const { copied, copy } = useCopyFeedback();
 
   return (
     <div className="min-w-0 rounded-md border border-hairline bg-surface-subtle">
@@ -100,7 +74,7 @@ function CodeBlock({ language, code }: { language: string | null; code: string }
         <Button
           aria-label={copied ? "已复制" : "复制代码"}
           className="size-7 shrink-0 rounded-xs"
-          onClick={() => void handleCopy()}
+          onClick={() => void copy(code)}
         >
           {copied ? (
             <Check size={14} strokeWidth={1.6} aria-hidden />

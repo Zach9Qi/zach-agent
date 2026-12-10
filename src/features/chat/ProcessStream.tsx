@@ -5,6 +5,7 @@ import { ChevronRight, Lightbulb, Search } from "lucide-react";
 import { useEffect, useId, useRef, useState } from "react";
 
 import { cn } from "@/lib/cn";
+import { firstNonEmptyLine } from "@/lib/format";
 import { Collapse } from "@/lib/ui/collapse";
 import type { ApprovalDecision } from "@/types/ipc-common";
 import type { ApprovalCardItem, TimelineStep } from "@/types/ui-chat";
@@ -25,10 +26,6 @@ import { Metric, ROW_BUTTON_CLASS } from "./step-timeline-metrics";
 import { AbnormalRow, ModelRow, ToolRow } from "./StepTimelineRows";
 
 type ExpandMode = "idle" | "auto" | "open" | "closed";
-
-function firstLine(text: string): string {
-  return text.trim().split(/\r?\n/)[0] ?? "";
-}
 
 function ProcessThinkingRow({
   step,
@@ -82,7 +79,7 @@ function ProcessThinkingRow({
       ? "内容已加密"
       : ""
     : step.thinkingText
-      ? firstLine(step.thinkingText)
+      ? firstNonEmptyLine(step.thinkingText)
       : "内容已加密";
 
   return (

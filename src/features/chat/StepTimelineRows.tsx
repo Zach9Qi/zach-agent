@@ -4,6 +4,7 @@ import { CircleSlash, CircleX, Lightbulb, MessageSquareText, type LucideIcon } f
 import { Fragment, useId, useState, type ReactNode } from "react";
 
 import { cn } from "@/lib/cn";
+import { firstNonEmptyLine } from "@/lib/format";
 import { Collapse } from "@/lib/ui/collapse";
 import type { ApprovalDecision } from "@/types/ipc-common";
 import type { ApprovalCardItem, TimelineStep, TimelineToolCall } from "@/types/ui-chat";
@@ -23,10 +24,6 @@ const DETAIL_BLOCK_BASE =
   "mb-1.5 ml-7.5 rounded-sm bg-surface-subtle p-2.5 font-mono text-meta text-fg-secondary";
 
 const DETAIL_BLOCK = `${DETAIL_BLOCK_BASE} max-h-48 overflow-auto`;
-
-function firstLine(text: string): string {
-  return text.trim().split(/\r?\n/)[0] ?? "";
-}
 
 // 4 态有限状态机：区分自动展开（"auto"）与用户手动展开/收起（"open"/"closed"），
 // 使两阶段事件序（tool_call_started -> approval_requested）可暂收未手动操作的自动展开并在获批后恢复，
@@ -175,7 +172,7 @@ export function ReasoningRow({
   const running =
     step.status === "running" && step.toolCalls.length === 0 && step.modelDurationMs === undefined;
   const liveMs = running ? computeLiveElapsedMs(step, nowMs) : undefined;
-  const target = step.thinkingText ? firstLine(step.thinkingText) : "内容已加密";
+  const target = step.thinkingText ? firstNonEmptyLine(step.thinkingText) : "内容已加密";
   const hasPreceding = Boolean(step.thinkingText) || step.hasRedactedThinking === true;
   return (
     <ExpandableRow

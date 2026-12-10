@@ -2,7 +2,7 @@ import { useState } from "react";
 
 import { Button } from "@/lib/ui/button";
 import { Select, type SelectOption } from "@/lib/ui/select";
-import { SettingsGroup, SettingsRow } from "@/lib/ui/settings-group";
+import { SettingsGroup, SettingsRow } from "@/shared/settings-group";
 
 const THEME_OPTIONS: readonly SelectOption[] = [
   { value: "system", label: "跟随系统" },

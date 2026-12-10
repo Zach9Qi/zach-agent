@@ -2,8 +2,8 @@ import { Terminal, TriangleAlert } from "lucide-react";
 import { useEffect, useMemo, useRef, useState } from "react";
 
 import { Select, type SelectOption } from "@/lib/ui/select";
-import { SettingsGroup, SettingsRow } from "@/lib/ui/settings-group";
-import { TerminalShellIcon } from "@/lib/ui/terminal-shell-icon";
+import { SettingsGroup, SettingsRow } from "@/shared/settings-group";
+import { TerminalShellIcon } from "@/shared/terminal-shell-icon";
 import { normalizeIpcError } from "@/services/chat";
 import type { IpcError } from "@/types/ipc-common";
 import type { TerminalShellPreference, TerminalShellsDto } from "@/types/ipc-terminal";

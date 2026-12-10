@@ -8,8 +8,6 @@ import {
   formatSessionDuration,
   formatSessionDurationTitle,
   formatSessionRateTitle,
-  sessionDurationStats,
-  sessionOutputRateStats,
 } from "./session-metrics";
 
 function makeStep(overrides: Partial<TimelineStep> = {}): TimelineStep {
@@ -123,7 +121,7 @@ describe("session-metrics 会话级指标聚合与格式化", () => {
         },
       ]),
     ).toBeNull();
-    expect(sessionDurationStats([{ steps: [makeStep({ durationMs: Number.NaN })] }])).toBeUndefined();
-    expect(sessionOutputRateStats([{ steps: [makeStep({ durationMs: 1_000 })] }])).toBeUndefined();
+    expect(computeSessionMetrics([{ steps: [makeStep({ durationMs: Number.NaN })] }])).toBeNull();
+    expect(computeSessionMetrics([{ steps: [makeStep({ durationMs: 1_000 })] }])?.outputRate).toBeUndefined();
   });
 });

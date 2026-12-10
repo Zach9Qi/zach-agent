@@ -7,7 +7,7 @@ import type { ApprovalCardItem, TimelineStep } from "@/types/ui-chat";
 
 import { StepTimeline } from "./StepTimeline";
 import { ToolRow } from "./StepTimelineRows";
-import { applyStepEvent, closeRunningSteps } from "./trace-steps";
+import { applyStepEvent, closeRunningSteps } from "./step-reducer";
 
 const MULTI_TOOL_STEP: TraceStepDto = {
   id: "run-g:step:0",
@@ -504,9 +504,9 @@ describe("StepTimeline", () => {
       { type: "tool_call_started", stepIndex: 0, toolUseId: "h-1", toolName: "file_edit", arguments: args },
       { type: "tool_call_finished", stepIndex: 0, toolUseId: "h-1", toolName: "file_edit", output, durationMs: 5 },
     ] satisfies ChatStreamEvent[];
-    const liveSteps = live.reduce<TraceStepDto[]>((steps, event) => applyStepEvent(steps, "run-h", event), []);
+    const liveSteps = live.reduce<TimelineStep[]>((steps, event) => applyStepEvent(steps, "run-h", event), []);
 
-    async function renderedText(steps: TraceStepDto[]) {
+    async function renderedText(steps: TimelineStep[]) {
       const { unmount } = render(<StepTimeline steps={steps} summary="已完成 1 步" />);
       await userEvent.click(screen.getByRole("button", { name: /已完成 1 步/ }));
       const row = screen.getByRole("button", { name: /^编辑 src\/lib\.rs/ });

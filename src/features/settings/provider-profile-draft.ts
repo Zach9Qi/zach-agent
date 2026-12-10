@@ -1,4 +1,6 @@
+import { parseBoundedIntInput } from "@/lib/format";
 import type { SelectOption } from "@/lib/ui/select";
+import { combineModels } from "@/shared/provider-models";
 import type { IpcError } from "@/types/ipc-common";
 import type {
   AuthMode,
@@ -23,12 +25,6 @@ export const AUTH_MODE_OPTIONS: readonly SelectOption<AuthMode>[] = [
   { value: "api_key", label: "x-api-key" },
   { value: "bearer", label: "Bearer Token" },
 ];
-
-export const PROTOCOL_SHORT_LABELS: Record<ProtocolKind, string> = {
-  anthropic_messages: "Anthropic",
-  openai_chat_completions: "OpenAI Chat",
-  openai_responses: "OpenAI Responses",
-};
 
 export const ORIGIN_CHANGE_KEY_REQUIRED_MESSAGE =
   "修改服务地址的主机后须重新填写或清除 API 密钥";
@@ -61,12 +57,6 @@ export interface ProfileDraft {
   savedKeyConfigured: boolean;
 }
 
-export interface CombinedModelEntry {
-  id: string;
-  synced: boolean;
-  custom: boolean;
-}
-
 export interface NormalizedOrigin {
   scheme: string;
   host: string;
@@ -86,28 +76,12 @@ const MAX_MAX_OUTPUT_TOKENS = 1_000_000;
 export function parseMaxOutputTokensInput(
   raw: string,
 ): { ok: true; value: number | null } | { ok: false; message: string } {
-  const trimmed = raw.trim();
-  if (trimmed === "") {
-    return { ok: true, value: null };
-  }
-  if (!/^\d+$/.test(trimmed)) {
-    return {
-      ok: false,
-      message: `最大输出 Token 须为 ${MIN_MAX_OUTPUT_TOKENS} 到 ${MAX_MAX_OUTPUT_TOKENS} 之间的整数`,
-    };
-  }
-  const parsed = Number(trimmed);
-  if (
-    !Number.isSafeInteger(parsed) ||
-    parsed < MIN_MAX_OUTPUT_TOKENS ||
-    parsed > MAX_MAX_OUTPUT_TOKENS
-  ) {
-    return {
-      ok: false,
-      message: `最大输出 Token 须为 ${MIN_MAX_OUTPUT_TOKENS} 到 ${MAX_MAX_OUTPUT_TOKENS} 之间的整数`,
-    };
-  }
-  return { ok: true, value: parsed };
+  return parseBoundedIntInput(raw, {
+    min: MIN_MAX_OUTPUT_TOKENS,
+    max: MAX_MAX_OUTPUT_TOKENS,
+    fieldLabel: "最大输出 Token",
+    allowEmpty: true,
+  });
 }
 
 export function generateProfileId(
@@ -144,25 +118,6 @@ export function generatePresetDefaultName(
     if (!used.has(candidate)) return candidate;
   }
   return `${normalizedBase} ${Date.now()}`;
-}
-
-export function combineModels(
-  synced: readonly string[],
-  custom: readonly string[],
-): CombinedModelEntry[] {
-  const map = new Map<string, CombinedModelEntry>();
-  for (const id of synced) {
-    map.set(id, { id, synced: true, custom: false });
-  }
-  for (const id of custom) {
-    const existing = map.get(id);
-    if (existing) {
-      existing.custom = true;
-    } else {
-      map.set(id, { id, synced: false, custom: true });
-    }
-  }
-  return [...map.values()];
 }
 
 export function getAdvancedFieldsVisibility(

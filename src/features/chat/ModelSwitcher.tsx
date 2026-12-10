@@ -2,8 +2,10 @@ import { Blocks, ChevronDown, Clock, Star, X } from "lucide-react";
 import { useEffect, useId, useLayoutEffect, useMemo, useRef, useState } from "react";
 
 import { cn } from "@/lib/cn";
+import { tokenizeQuery } from "@/lib/search-query";
 import { Button } from "@/lib/ui/button";
-import { ProviderIcon } from "@/lib/ui/provider-icon";
+import { ProviderIcon } from "@/shared/provider-icon";
+import { profileAvailableModels } from "@/shared/provider-models";
 import { SearchField } from "@/lib/ui/search-field";
 import { SegmentedControl, type SegmentedOption } from "@/lib/ui/segmented-control";
 import { Switch } from "@/lib/ui/switch";
@@ -24,11 +26,9 @@ import {
   filterResolvedModelEntries,
   MAX_RECENT_MODELS,
   modelRefKey,
-  profileAvailableModels,
   REASONING_EFFORT_LABELS,
   RECENT_TAB,
   resolveModelEntries,
-  tokenizeModelQuery,
   type ResolvedModelEntry,
 } from "./model-switcher-filter";
 import { ModelSwitcherGlobalResults, ModelSwitcherSidebar } from "./ModelSwitcherPanes";
@@ -136,7 +136,7 @@ export function ModelSwitcher({
       : defaultTab;
 
   const trimmedGlobalQuery = globalQuery.trim();
-  const isGlobalSearching = tokenizeModelQuery(globalQuery).length > 0;
+  const isGlobalSearching = tokenizeQuery(globalQuery).length > 0;
   const globalGroups = useMemo(
     () => (isGlobalSearching ? filterModelSwitcherGroups(profiles, globalQuery) : []),
     [isGlobalSearching, profiles, globalQuery],
@@ -156,7 +156,7 @@ export function ModelSwitcher({
       : null;
 
   const trimmedLocalQuery = localQuery.trim();
-  const isLocalSearching = tokenizeModelQuery(localQuery).length > 0;
+  const isLocalSearching = tokenizeQuery(localQuery).length > 0;
 
   const rightPaneData = ((): {
     entries: ResolvedModelEntry[];

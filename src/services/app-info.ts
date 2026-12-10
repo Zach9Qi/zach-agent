@@ -1,7 +1,7 @@
 import { invoke } from "@tauri-apps/api/core";
 
 import { isTauriDesktop } from "@/services/window";
-import type { AppInfo } from "@/types/app-info";
+import type { AppInfo } from "@/types/ipc-app-info";
 
 export function fetchAppInfo(): Promise<AppInfo> {
   if (!isTauriDesktop()) {

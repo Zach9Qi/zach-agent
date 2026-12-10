@@ -36,7 +36,7 @@ import { useSessionWorkspace } from "./hooks/use-session-workspace";
 // 生产构建里 import.meta.env.DEV 被替换成 false，整个三元连同动态 import 一起作为死代码删除，
 // 样板页不会进 dist。静态 import 能否被摇树取决于模块副作用判断，不可靠（T-006 设计要点）。
 const DesignSpecimen = import.meta.env.DEV
-  ? lazy(() => import("@/features/design-specimen/DesignSpecimen").then((m) => ({ default: m.DesignSpecimen })))
+  ? lazy(() => import("@/dev/design-specimen/DesignSpecimen").then((m) => ({ default: m.DesignSpecimen })))
   : null;
 
 function specimenRequested(): boolean {

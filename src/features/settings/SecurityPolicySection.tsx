@@ -13,10 +13,12 @@ import {
 import { useEffect, useId, useRef, useState } from "react";
 
 import { cn } from "@/lib/cn";
+import { matchesQuery, tokenizeQuery } from "@/lib/search-query";
 import { Button } from "@/lib/ui/button";
 import { Collapse } from "@/lib/ui/collapse";
 import { SegmentedControl } from "@/lib/ui/segmented-control";
-import { SettingsGroup, SettingsRow } from "@/lib/ui/settings-group";
+import { formatBuiltinToolLabel } from "@/shared/builtin-tools";
+import { SettingsGroup, SettingsRow } from "@/shared/settings-group";
 import { normalizeIpcError } from "@/services/chat";
 import type { IpcError } from "@/types/ipc-common";
 import type {
@@ -35,19 +37,16 @@ import {
   createNewRuleDraft,
   DEFAULT_BUILTIN_DEFAULTS,
   EFFECT_LABELS,
-  formatToolDisplayName,
   RISK_LABELS,
   type RuleDraft,
 } from "./security-policy-draft";
 import { SecurityDeniedPathsGroup } from "./SecurityDeniedPathsGroup";
 import { SecurityRuleDialog } from "./SecurityRuleDialog";
 import {
-  matchSettingsQuery,
   SECURITY_BASELINE_KEYWORDS,
   SECURITY_BUILTIN_KEYWORDS,
   SECURITY_CUSTOM_RULES_KEYWORDS,
   SECURITY_DENIED_PATHS_KEYWORDS,
-  tokenizeQuery,
 } from "./settings-index";
 
 export interface SecurityPolicySectionProps {
@@ -278,24 +277,24 @@ export function SecurityPolicySection({
   }
 
   const isSearching = tokenizeQuery(searchQuery).length > 0;
-  const builtinGroupHit = !isSearching || matchSettingsQuery(searchQuery, SECURITY_BUILTIN_KEYWORDS);
+  const builtinGroupHit = !isSearching || matchesQuery(searchQuery, SECURITY_BUILTIN_KEYWORDS);
   const matchingBuiltinRows = isSearching
     ? BUILTIN_TOOL_ROWS.filter((row) =>
-        matchSettingsQuery(searchQuery, row.label, row.toolName),
+        matchesQuery(searchQuery, row.label, row.toolName),
       )
     : BUILTIN_TOOL_ROWS;
   const showBaselineRow =
     !isSearching ||
-    matchSettingsQuery(searchQuery, SECURITY_BASELINE_KEYWORDS) ||
+    matchesQuery(searchQuery, SECURITY_BASELINE_KEYWORDS) ||
     matchingBuiltinRows.length === 0;
   const visibleBuiltinRows =
     !isSearching || matchingBuiltinRows.length === 0 ? BUILTIN_TOOL_ROWS : matchingBuiltinRows;
 
   const customRulesGroupHit =
     !isSearching ||
-    matchSettingsQuery(searchQuery, SECURITY_CUSTOM_RULES_KEYWORDS) ||
+    matchesQuery(searchQuery, SECURITY_CUSTOM_RULES_KEYWORDS) ||
     customRules.some((rule) =>
-      matchSettingsQuery(
+      matchesQuery(
         searchQuery,
         rule.id,
         rule.effect,
@@ -308,8 +307,8 @@ export function SecurityPolicySection({
 
   const deniedPathsGroupHit =
     !isSearching ||
-    matchSettingsQuery(searchQuery, SECURITY_DENIED_PATHS_KEYWORDS) ||
-    deniedPatterns.some((pattern) => matchSettingsQuery(searchQuery, pattern));
+    matchesQuery(searchQuery, SECURITY_DENIED_PATHS_KEYWORDS) ||
+    deniedPatterns.some((pattern) => matchesQuery(searchQuery, pattern));
 
   return (
     <div className="space-y-6">
@@ -424,7 +423,7 @@ export function SecurityPolicySection({
                       </span>
                       <span className="text-ui font-medium break-words text-fg">{rule.id}</span>
                       <span className="text-meta text-fg-secondary">
-                        {formatToolDisplayName(rule.toolName)} ·{" "}
+                        {formatBuiltinToolLabel(rule.toolName)} ·{" "}
                         {BOUNDARY_LABELS[rule.workspaceBoundary]}
                       </span>
                     </div>

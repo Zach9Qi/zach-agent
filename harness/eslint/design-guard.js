@@ -104,7 +104,7 @@ const ICONIFY_STYLE_SUFFIX =
 const AI_ICON_ICONIFY =
   /^(?:sparkles?|stars|wand|wand-sparkles|magic-wand|wand-magic(?:-sparkles)?|bot|robot|brain-circuit|rocket|flame|auto-awesome)$/;
 // 品牌彩色只用于厂商与终端 shell 标识（docs/design/patterns.md 第 8 节）：~icons 只能在专用品牌图标原语里引入，常规图标用 lucide-react。
-const BRAND_ICON_FILE = /(?:^|\/)src\/lib\/ui\/(?:provider|terminal-shell)-icon\.tsx$/;
+const BRAND_ICON_FILE = /(?:^|\/)src\/shared\/(?:provider|terminal-shell)-icon\.tsx$/;
 // lucide 图标的 color 会落到 stroke 上；stopColor/floodColor/lightingColor 是 SVG 渐变与滤镜的色值属性。
 const PAINT_ATTRS = new Set(["fill", "stroke", "color", "stopColor", "floodColor", "lightingColor"]);
 const PAINT_OK = /^(?:currentcolor|none|transparent|inherit|context-fill|context-stroke|url\(.*\)|var\(--.*\))$/i;
@@ -249,7 +249,7 @@ const rule = {
       animation: `动画类 "{{token}}"：改用 duration-140 / duration-180 过渡，运行态指示点只用 animate-breathe，见 ${DOC}“循环与夸张动画”`,
       focusOpacity: `焦点指示 "{{token}}" 带透明度：改用实色 ring-accent / outline-accent（对比度 ≥ 3:1），见 ${DOC}“带透明度的焦点指示”`,
       paint: `{{attr}}="{{value}}" 是硬编码色值：改用 {{attr}}="currentColor" 配语义文字色（如 fill="currentColor" + text-fg-secondary），见 ${DOC}“硬编码色值属性”`,
-      brandIcon: `"{{name}}" 在品牌图标原语之外引入 Iconify 图标：品牌彩色只用于厂商与终端 shell 标识，统一收口在 src/lib/ui/provider-icon.tsx 或 src/lib/ui/terminal-shell-icon.tsx，常规交互图标用 lucide-react，见 ${DOC}“非品牌位置的 Iconify 图标”`,
+      brandIcon: `"{{name}}" 在品牌图标原语之外引入 Iconify 图标：品牌彩色只用于厂商与终端 shell 标识，统一收口在 src/shared/provider-icon.tsx 或 src/shared/terminal-shell-icon.tsx，常规交互图标用 lucide-react，见 ${DOC}“非品牌位置的 Iconify 图标”`,
       icon: `"{{name}}" 是 AI 俗套图标：改用中性语义图标（Terminal、FileText、Search、SlidersHorizontal、Plus），见 ${DOC}“AI 俗套图标”`,
       style: `style {{detail}}：style 只允许字面量对象，键限 width/height/min*/max*、inset/top/right/bottom/left、transform/translate、flexBasis、gridTemplateColumns/gridTemplateRows 与 --* CSS 变量，视觉样式改用语义类，见 ${DOC}“内联视觉样式”`,
       tokenOverride: `"{{token}}" 改写了语义 Token 变量（src/styles.css 已声明或 Tailwind 内部 --tw-*），不能在局部覆盖：要改值就改 src/styles.css 与 docs/design/tokens.md，布局用的新变量另起名字，见 ${DOC}“内联视觉样式”`,

@@ -1,10 +1,11 @@
 import { Check, Copy, Cpu, Layers, Monitor } from "lucide-react";
-import { useEffect, useRef, useState } from "react";
+import { useEffect, useState } from "react";
 
 import { Button } from "@/lib/ui/button";
-import { SettingsGroup, SettingsRow } from "@/lib/ui/settings-group";
+import { useCopyFeedback } from "@/lib/ui/use-copy-feedback";
+import { SettingsGroup, SettingsRow } from "@/shared/settings-group";
 import { fetchAppInfo } from "@/services/app-info";
-import type { AppInfo } from "@/types/app-info";
+import type { AppInfo } from "@/types/ipc-app-info";
 import type { Platform } from "@/types/ipc-common";
 
 type LoadState =
@@ -58,16 +59,7 @@ export function AppInfoPanel({
   platform = null,
 }: AppInfoPanelProps) {
   const [state, setState] = useState<LoadState>({ kind: "loading" });
-  const [copied, setCopied] = useState(false);
-  const copyTimerRef = useRef<number | null>(null);
-
-  useEffect(() => {
-    return () => {
-      if (copyTimerRef.current !== null) {
-        window.clearTimeout(copyTimerRef.current);
-      }
-    };
-  }, []);
+  const { copied, copy } = useCopyFeedback(1800);
 
   useEffect(() => {
     if (!runtimeAvailable) return;
@@ -86,24 +78,12 @@ export function AppInfoPanel({
   }, [load, runtimeAvailable]);
 
   async function handleCopy(info: AppInfo) {
-    if (typeof navigator.clipboard?.writeText !== "function") return;
     const lines = [
       `zach-agent v${info.shellVersion}`,
       `${info.coreName} ${info.coreVersion}`,
       ...(platform ? [`平台 ${PLATFORM_LABELS[platform]}`] : []),
     ];
-    try {
-      await navigator.clipboard.writeText(lines.join("\n"));
-      setCopied(true);
-      if (copyTimerRef.current !== null) {
-        window.clearTimeout(copyTimerRef.current);
-      }
-      copyTimerRef.current = window.setTimeout(() => {
-        setCopied(false);
-      }, 1800);
-    } catch {
-      // 剪贴板不可用或被拒绝时保持原按钮状态，不伪报“已复制”。
-    }
+    await copy(lines.join("\n"));
   }
 
   return (

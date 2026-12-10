@@ -2,6 +2,8 @@ import { useRef, type KeyboardEvent, type ReactNode } from "react";
 
 import { cn } from "@/lib/cn";
 
+import { findEdgeEnabledIndex, findNextEnabledIndex } from "./option-navigation";
+
 export interface SegmentedOption<T extends string = string> {
   value: T;
   label: string;
@@ -20,33 +22,6 @@ export interface SegmentedControlProps<T extends string = string> {
   disabled?: boolean;
   size?: "sm" | "md";
   className?: string;
-}
-
-function findNextEnabledIndex<T extends string>(
-  options: readonly SegmentedOption<T>[],
-  startIndex: number,
-  direction: 1 | -1,
-): number {
-  const len = options.length;
-  if (len === 0) return -1;
-  for (let step = 1; step <= len; step += 1) {
-    const idx = (startIndex + direction * step + len) % len;
-    if (!options[idx]?.disabled) return idx;
-  }
-  return -1;
-}
-
-function findEdgeEnabledIndex<T extends string>(
-  options: readonly SegmentedOption<T>[],
-  fromStart: boolean,
-): number {
-  if (fromStart) {
-    return options.findIndex((opt) => !opt.disabled);
-  }
-  for (let i = options.length - 1; i >= 0; i -= 1) {
-    if (!options[i]?.disabled) return i;
-  }
-  return -1;
 }
 
 // 统一分段切换原语（docs/design/patterns.md 第 7 节）：
