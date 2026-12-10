@@ -1,148 +1,24 @@
 //! 本地 mock HTTP server 集成测试（`tokio::net::TcpListener`），不发起任何外网请求。
 
-use std::collections::HashMap;
-use std::future::poll_fn;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::time::{Duration, Instant};
 
 use agent_core::{
     AgentRuntime, BoxFuture, CancelSource, ContentBlock, CoreError, CredentialStore, Message,
-    ModelProvider, ModelRequest, ModelStream, ModelStreamEvent, ProtocolKind, ReasoningConfig,
-    ReasoningEffort, ReasoningOpaque, ResponseAccumulator, Role, RunOutcome, SecretString,
-    StopReason, StreamBlockDelta, Tool, ToolCallContext, ToolDefinition, ToolOutput,
-    ToolResultContent, TurnRequest,
+    ModelProvider, ModelRequest, ModelStreamEvent, ProtocolKind, ReasoningConfig, ReasoningEffort,
+    ReasoningOpaque, ResponseAccumulator, Role, RunOutcome, StopReason, StreamBlockDelta, Tool,
+    ToolCallContext, ToolDefinition, ToolOutput, ToolResultContent, TurnRequest,
+};
+use provider_common::test_support::{
+    MemoryCredentials, RecordedRequest, expect_stream_err, next_event, no_proxy_client,
+    read_http_request,
 };
 use provider_openai_responses::{OpenAiResponsesConfig, OpenAiResponsesProvider};
 use serde_json::{Value, json};
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
-use tokio::net::{TcpListener, TcpStream};
+use tokio::net::TcpListener;
 use tokio::sync::{Mutex, Notify};
-
-struct MemoryCredentials {
-    entries: Mutex<HashMap<String, SecretString>>,
-    reads: AtomicUsize,
-}
-
-impl MemoryCredentials {
-    fn with_key(key: &str, secret: &str) -> Arc<Self> {
-        let mut map = HashMap::new();
-        map.insert(key.to_owned(), SecretString::new(secret));
-        Arc::new(Self {
-            entries: Mutex::new(map),
-            reads: AtomicUsize::new(0),
-        })
-    }
-
-    fn empty() -> Arc<Self> {
-        Arc::new(Self {
-            entries: Mutex::new(HashMap::new()),
-            reads: AtomicUsize::new(0),
-        })
-    }
-
-    fn read_count(&self) -> usize {
-        self.reads.load(Ordering::SeqCst)
-    }
-}
-
-impl CredentialStore for MemoryCredentials {
-    fn get_secret<'a>(
-        &'a self,
-        key: &'a str,
-    ) -> BoxFuture<'a, Result<Option<SecretString>, CoreError>> {
-        Box::pin(async move {
-            self.reads.fetch_add(1, Ordering::SeqCst);
-            let guard = self.entries.lock().await;
-            Ok(guard.get(key).cloned())
-        })
-    }
-
-    fn set_secret<'a>(
-        &'a self,
-        key: &'a str,
-        secret: SecretString,
-    ) -> BoxFuture<'a, Result<(), CoreError>> {
-        Box::pin(async move {
-            let mut guard = self.entries.lock().await;
-            guard.insert(key.to_owned(), secret);
-            Ok(())
-        })
-    }
-
-    fn delete_secret<'a>(&'a self, key: &'a str) -> BoxFuture<'a, Result<(), CoreError>> {
-        Box::pin(async move {
-            let mut guard = self.entries.lock().await;
-            guard.remove(key);
-            Ok(())
-        })
-    }
-}
-
-#[derive(Debug, Clone)]
-struct RecordedRequest {
-    request_line: String,
-    headers: HashMap<String, String>,
-    body: String,
-}
-
-async fn read_http_request(socket: &mut TcpStream) -> RecordedRequest {
-    let mut buf = Vec::new();
-    let mut temp = [0u8; 4096];
-    let header_end = loop {
-        let n = socket.read(&mut temp).await.expect("读取客户端请求失败");
-        assert!(n > 0, "客户端未发完 HTTP 请求头即关闭连接");
-        buf.extend_from_slice(&temp[..n]);
-        if let Some(pos) = buf.windows(4).position(|w| w == b"\r\n\r\n") {
-            break pos + 4;
-        }
-    };
-
-    let head = std::str::from_utf8(&buf[..header_end]).expect("HTTP 请求头非 UTF-8");
-    let mut lines = head.split("\r\n");
-    let request_line = lines.next().expect("缺少请求行").to_owned();
-    let mut headers = HashMap::new();
-    for line in lines {
-        if let Some((name, value)) = line.split_once(':') {
-            headers.insert(name.trim().to_ascii_lowercase(), value.trim().to_owned());
-        }
-    }
-    let content_length: usize = headers
-        .get("content-length")
-        .and_then(|v| v.parse().ok())
-        .unwrap_or(0);
-
-    while buf.len() - header_end < content_length {
-        let n = socket.read(&mut temp).await.expect("读取请求体失败");
-        assert!(n > 0, "客户端未发完 HTTP 请求体即关闭连接");
-        buf.extend_from_slice(&temp[..n]);
-    }
-    let body = String::from_utf8(buf[header_end..header_end + content_length].to_vec())
-        .expect("请求体非 UTF-8");
-    RecordedRequest {
-        request_line,
-        headers,
-        body,
-    }
-}
-
-fn no_proxy_client() -> reqwest::Client {
-    reqwest::Client::builder()
-        .no_proxy()
-        .build()
-        .expect("构造测试用 reqwest::Client 失败")
-}
-
-async fn next_event(stream: &mut ModelStream) -> Option<Result<ModelStreamEvent, CoreError>> {
-    poll_fn(|cx| stream.as_mut().poll_next(cx)).await
-}
-
-fn expect_stream_err(res: Result<ModelStream, CoreError>, msg: &str) -> CoreError {
-    match res {
-        Ok(_) => panic!("{msg}"),
-        Err(err) => err,
-    }
-}
 
 fn sample_request() -> ModelRequest {
     ModelRequest {

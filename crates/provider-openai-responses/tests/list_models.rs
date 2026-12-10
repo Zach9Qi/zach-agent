@@ -1,106 +1,20 @@
 //! OpenAI Responses `/v1/models` 模型同步本地 mock HTTP server 集成测试（ADR-0013 第 1 节）。
 
-use std::collections::HashMap;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::time::{Duration, Instant};
 
-use agent_core::{BoxFuture, CancelSource, CoreError, CredentialStore, SecretString};
+use agent_core::{CancelSource, CoreError, CredentialStore};
+use provider_common::test_support::{
+    MemoryCredentials, RecordedRequest, no_proxy_client, read_http_request,
+};
 use provider_openai_responses::{
     MAX_MODEL_ID_CHARS, OpenAiResponsesConfig, OpenAiResponsesProvider,
 };
 use serde_json::json;
-use tokio::io::{AsyncReadExt, AsyncWriteExt};
-use tokio::net::{TcpListener, TcpStream};
+use tokio::io::AsyncWriteExt;
+use tokio::net::TcpListener;
 use tokio::sync::Mutex;
-
-struct MemoryCredentials {
-    entries: Mutex<HashMap<String, SecretString>>,
-    get_count: AtomicUsize,
-}
-
-impl MemoryCredentials {
-    fn with_key(key: &str, secret: &str) -> Arc<Self> {
-        let mut map = HashMap::new();
-        map.insert(key.to_owned(), SecretString::new(secret));
-        Arc::new(Self {
-            entries: Mutex::new(map),
-            get_count: AtomicUsize::new(0),
-        })
-    }
-}
-
-impl CredentialStore for MemoryCredentials {
-    fn get_secret<'a>(
-        &'a self,
-        key: &'a str,
-    ) -> BoxFuture<'a, Result<Option<SecretString>, CoreError>> {
-        Box::pin(async move {
-            self.get_count.fetch_add(1, Ordering::SeqCst);
-            let guard = self.entries.lock().await;
-            Ok(guard.get(key).cloned())
-        })
-    }
-
-    fn set_secret<'a>(
-        &'a self,
-        key: &'a str,
-        secret: SecretString,
-    ) -> BoxFuture<'a, Result<(), CoreError>> {
-        Box::pin(async move {
-            let mut guard = self.entries.lock().await;
-            guard.insert(key.to_owned(), secret);
-            Ok(())
-        })
-    }
-
-    fn delete_secret<'a>(&'a self, key: &'a str) -> BoxFuture<'a, Result<(), CoreError>> {
-        Box::pin(async move {
-            let mut guard = self.entries.lock().await;
-            guard.remove(key);
-            Ok(())
-        })
-    }
-}
-
-#[derive(Debug, Clone)]
-struct RecordedRequest {
-    request_line: String,
-    headers: HashMap<String, String>,
-}
-
-async fn read_http_request(socket: &mut TcpStream) -> RecordedRequest {
-    let mut buf = Vec::new();
-    let mut temp = [0u8; 4096];
-    let header_end = loop {
-        let n = socket.read(&mut temp).await.expect("读取客户端请求失败");
-        assert!(n > 0, "客户端未发完 HTTP 请求头即关闭连接");
-        buf.extend_from_slice(&temp[..n]);
-        if let Some(pos) = buf.windows(4).position(|w| w == b"\r\n\r\n") {
-            break pos + 4;
-        }
-    };
-    let head = std::str::from_utf8(&buf[..header_end]).expect("请求头非 UTF-8");
-    let mut lines = head.split("\r\n");
-    let request_line = lines.next().expect("缺少请求行").to_owned();
-    let mut headers = HashMap::new();
-    for line in lines {
-        if let Some((name, value)) = line.split_once(':') {
-            headers.insert(name.trim().to_ascii_lowercase(), value.trim().to_owned());
-        }
-    }
-    RecordedRequest {
-        request_line,
-        headers,
-    }
-}
-
-fn no_proxy_client() -> reqwest::Client {
-    reqwest::Client::builder()
-        .no_proxy()
-        .build()
-        .expect("构造测试 HTTP 客户端失败")
-}
 
 #[tokio::test]
 async fn list_models_fetches_and_normalizes_openai_responses_models() {
@@ -323,7 +237,7 @@ async fn list_models_honors_cancel_and_timeout() {
         provider_pre.list_models(cancel_pre.token()).await,
         Err(CoreError::Cancelled)
     ));
-    assert_eq!(creds_pre.get_count.load(Ordering::SeqCst), 0);
+    assert_eq!(creds_pre.read_count(), 0);
 
     let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
     let addr = listener.local_addr().unwrap();

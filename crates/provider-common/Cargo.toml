@@ -7,6 +7,9 @@ rust-version.workspace = true
 license.workspace = true
 publish = false
 
+[features]
+test-support = ["tokio/net", "tokio/io-util"]
+
 [dependencies]
 agent-core = { path = "../agent-core" }
 bytes = "1.12.2"

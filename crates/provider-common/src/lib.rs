@@ -12,6 +12,8 @@ mod encode;
 mod error;
 mod http;
 mod sse;
+#[cfg(feature = "test-support")]
+pub mod test_support;
 mod wire;
 
 use std::time::Duration;
