@@ -238,7 +238,8 @@ class DocsTest(IsolatedGitTestCase):
             self.assertTrue(any("status 改为 done" in w for w in warns_local), warns_local)
             self.assertTrue(any("AgentEvent/Storage" in w for w in warns_local), warns_local)
 
-            # PR CI 场景下（含 detached HEAD 经 GITHUB_HEAD_REF 传入分支名）status != done 必须报硬错
+            # PR CI 场景下先切为真实 detached HEAD（验证 git branch --show-current 为空时依赖 GITHUB_HEAD_REF）
+            subprocess.run(["git", "checkout", "--detach", "HEAD"], cwd=repo, check=True, capture_output=True)
             spec.write_text(
                 "---\nstatus: doing\nupdated: 2026-12-10\n---\n\n# T-074\n\n引用已登记 T-074。\n",
                 encoding="utf-8",
@@ -250,6 +251,7 @@ class DocsTest(IsolatedGitTestCase):
                         {"GITHUB_EVENT_NAME": "pull_request", "GITHUB_HEAD_REF": "task/T-074-demo"},
                         clear=False,
                     ):
+                self.assertEqual(core.git("branch", "--show-current").stdout.strip(), "")
                 errs_pr, _ = checks.check_docs(POLICY)
             self.assertTrue(any("T-074-demo.md" in e and "status 改为 done" in e for e in errs_pr), errs_pr)
 
