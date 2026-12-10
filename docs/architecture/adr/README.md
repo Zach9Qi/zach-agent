@@ -33,3 +33,4 @@ updated: 2026-12-10
 | [0022](0022-terminal-shell-selection-and-syntax-scoped-approval.md) | 受控终端 shell 可选择、移除 cmd.exe 与按 shell 语法授权契约（部分取代 0012） | accepted |
 | [0023](0023-message-timestamps-and-session-rewind.md) | 对话消息时间戳、用户消息复制与会话回退（含文件快照还原）契约 | accepted |
 | [0024](0024-headless-agent-runtime-and-turn-outcomes.md) | 无头运行时抽离、显式回合终态记录与前端共享/开发隔离层契约（演进 0003、0006、0010、0011、0020、0021、0023） | accepted |
+| [0025](0025-context-management-and-compaction.md) | 独立上下文管理、四层管线与检查点滚动压缩契约（演进 0007、0008、0011、0021、0023、0024） | proposed |
