@@ -2139,10 +2139,10 @@ async fn persists_status_and_redacts_trace_error_and_exposes_shared_redaction_he
         other => panic!("文本项类型被改变：{other:?}"),
     }
     assert_eq!(
-        storage_sqlite::redact_text("key sk-ant-api03-ABCDEFGHIJKLMNOP done"),
+        security_redact::redact_text("key sk-ant-api03-ABCDEFGHIJKLMNOP done"),
         "key [REDACTED] done"
     );
-    assert_eq!(storage_sqlite::REDACTED_PLACEHOLDER, "[REDACTED]");
+    assert_eq!(security_redact::REDACTED_PLACEHOLDER, "[REDACTED]");
 }
 
 fn tool_record(id: &str, status: TraceToolStatus, text: &str, is_error: bool) -> TraceToolRecord {

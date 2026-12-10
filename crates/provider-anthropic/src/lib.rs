@@ -12,13 +12,12 @@ use agent_core::{
     BoxFuture, CancelToken, CoreError, CredentialStore, ModelProvider, ModelRequest, ModelStream,
     ProtocolKind, ReasoningEffort, SecretString,
 };
-use bytes::Bytes;
 use provider_common::{
     BoundedGetOptions, DEFAULT_LIST_MODELS_PAGE_TIMEOUT, DEFAULT_LIST_MODELS_TOTAL_TIMEOUT,
-    DEFAULT_MAX_MODELS_BODY_BYTES, RetryConfig, active_secret_from_credential, apply_extra_headers,
+    DEFAULT_MAX_MODELS_BODY_BYTES, ProviderRequestContext, RetryConfig, apply_extra_headers,
     build_default_client, fetch_get_bounded_with_retry, insert_bearer_auth_header,
-    insert_x_api_key_auth_header, load_required_secret, redact_message,
-    send_post_stream_with_retry, spawn_sse_stream, validate_base_url_non_empty,
+    insert_x_api_key_auth_header, open_json_sse_stream, prepare_authenticated_headers,
+    redact_message, validate_base_url_non_empty,
 };
 use reqwest::header::{ACCEPT, CONTENT_TYPE, HeaderMap, HeaderName, HeaderValue};
 use serde::Deserialize;
@@ -167,15 +166,13 @@ impl AnthropicProvider {
         }
         let base = validate_base_url_non_empty(&self.config.base_url, "Anthropic")?;
 
-        let secret = load_required_secret(
+        let (headers, active_secret) = prepare_authenticated_headers(
             self.credentials.as_ref(),
             &self.config.credential_key,
             &cancel,
+            |secret| build_headers(&self.config, secret, "application/json"),
         )
         .await?;
-        let headers = build_headers(&self.config, &secret, "application/json")?;
-        let active_secret = active_secret_from_credential(&secret);
-        drop(secret);
 
         let total_deadline = tokio::time::Instant::now() + total_timeout;
         let mut models = Vec::new();
@@ -259,43 +256,21 @@ impl AnthropicProvider {
         let base = validate_base_url_non_empty(&self.config.base_url, "Anthropic")?;
 
         let encoded = encode_request(&request)?;
-        let body_bytes =
-            Bytes::from(
-                serde_json::to_vec(&encoded).map_err(|err| CoreError::Internal {
-                    message: format!("编码请求 JSON 字节失败: {err}"),
-                })?,
-            );
-
-        let secret = load_required_secret(
-            self.credentials.as_ref(),
-            &self.config.credential_key,
-            &cancel,
-        )
-        .await?;
-        let headers = build_headers(&self.config, &secret, "text/event-stream")?;
-        // 显式保留标准化后的活跃密钥供全链路（含 200 OK 建连后 SSE 流与传输错误）擦除，
-        // 覆盖 AuthMode::ApiKey 的 x-api-key 与 AuthMode::Bearer 的 Authorization。
-        let active_secret = active_secret_from_credential(&secret);
-        drop(secret);
-
         let endpoint = format!("{base}/v1/messages");
-        let response = send_post_stream_with_retry(
-            &self.client,
-            &endpoint,
-            &headers,
-            body_bytes,
-            self.config.retry_config(),
-            &cancel,
-            active_secret.as_ref(),
-        )
-        .await?;
-
-        Ok(Box::pin(spawn_sse_stream(
-            response,
+        open_json_sse_stream(
+            ProviderRequestContext {
+                client: &self.client,
+                credentials: self.credentials.as_ref(),
+                credential_key: &self.config.credential_key,
+                endpoint: &endpoint,
+                retry: self.config.retry_config(),
+            },
+            &encoded,
             cancel,
-            active_secret,
+            |secret| build_headers(&self.config, secret, "text/event-stream"),
             SseDecoder::new(),
-        )))
+        )
+        .await
     }
 }
 

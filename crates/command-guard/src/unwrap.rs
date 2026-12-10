@@ -227,10 +227,70 @@ pub(crate) fn normalize_posix_dash_flag(arg: &str) -> Option<String> {
     normalize_posix_flag_token(arg).filter(|clean| clean.starts_with('-'))
 }
 
+fn skip_env_wrapper(tokens: &[String], idx: &mut usize, extra_scripts: &mut Vec<String>) {
+    *idx += 1;
+    while *idx < tokens.len() {
+        let raw_arg = tokens[*idx].as_str();
+        if is_env_assignment(raw_arg) {
+            *idx += 1;
+            continue;
+        }
+        let Some(flag) = normalize_posix_dash_flag(raw_arg) else {
+            break;
+        };
+        if flag == "-" {
+            break;
+        }
+        if flag == "--" {
+            *idx += 1;
+            break;
+        }
+        if let Some(script) = flag
+            .strip_prefix("--split-string=")
+            .or_else(|| flag.strip_prefix("-S").filter(|s| !s.is_empty()))
+        {
+            extra_scripts.push(script.to_owned());
+            *idx += 1;
+            continue;
+        }
+        if flag == "-S" || flag == "--split-string" {
+            *idx += 1;
+            if *idx < tokens.len() {
+                extra_scripts.push(tokens[*idx].clone());
+                *idx += 1;
+            }
+            continue;
+        }
+        // 消费带值选项：-u/--unset、-C/--chdir、-P
+        if matches!(flag.as_str(), "-u" | "--unset" | "-C" | "--chdir" | "-P") {
+            *idx += 1;
+            if *idx < tokens.len() {
+                *idx += 1;
+            }
+            continue;
+        }
+        *idx += 1;
+    }
+}
+
+fn skip_wrapper_flags(tokens: &[String], idx: &mut usize, value_flags: &[&str]) {
+    *idx += 1;
+    while *idx < tokens.len() {
+        let Some(flag) = normalize_posix_dash_flag(&tokens[*idx]) else {
+            break;
+        };
+        *idx += 1;
+        if flag == "--" {
+            break;
+        }
+        if value_flags.contains(&flag.as_str()) && *idx < tokens.len() {
+            *idx += 1;
+        }
+    }
+}
+
 /// 剥离前导环境变量赋值与常见命令包装器（`env`/`command`/`nohup`/`time`/`nice`/`timeout`/`stdbuf`/`exec`/`xargs`），
 /// 正确消费其带值选项，并收集 `env -S` 携带的额外内联脚本。
-// 存量包装器解包循环（> 150 行），待后续拆小函数；不要对新函数加 allow。
-#[allow(clippy::too_many_lines)]
 pub(crate) fn extract_effective_command(tokens: &[String]) -> EffectiveCommand<'_> {
     let mut idx = 0usize;
     let mut extra_scripts = Vec::new();
@@ -256,141 +316,27 @@ pub(crate) fn extract_effective_command(tokens: &[String]) -> EffectiveCommand<'
         }
         let prog = normalize_program_name(tok);
         match prog.as_str() {
-            "env" => {
-                idx += 1;
-                while idx < tokens.len() {
-                    let raw_arg = tokens[idx].as_str();
-                    if is_env_assignment(raw_arg) {
-                        idx += 1;
-                        continue;
-                    }
-                    let Some(flag) = normalize_posix_dash_flag(raw_arg) else {
-                        break;
-                    };
-                    if flag == "-" {
-                        break;
-                    }
-                    if flag == "--" {
-                        idx += 1;
-                        break;
-                    }
-                    if let Some(script) = flag
-                        .strip_prefix("--split-string=")
-                        .or_else(|| flag.strip_prefix("-S").filter(|s| !s.is_empty()))
-                    {
-                        extra_scripts.push(script.to_owned());
-                        idx += 1;
-                        continue;
-                    }
-                    if flag == "-S" || flag == "--split-string" {
-                        idx += 1;
-                        if idx < tokens.len() {
-                            extra_scripts.push(tokens[idx].clone());
-                            idx += 1;
-                        }
-                        continue;
-                    }
-                    // 消费带值选项：-u/--unset、-C/--chdir、-P
-                    if matches!(flag.as_str(), "-u" | "--unset" | "-C" | "--chdir" | "-P") {
-                        idx += 1;
-                        if idx < tokens.len() {
-                            idx += 1;
-                        }
-                        continue;
-                    }
-                    idx += 1;
-                }
-            }
-            "command" | "builtin" | "nohup" | "time" | "exec" => {
-                idx += 1;
-                while idx < tokens.len() {
-                    let Some(flag) = normalize_posix_dash_flag(&tokens[idx]) else {
-                        break;
-                    };
-                    idx += 1;
-                    if flag == "--" {
-                        break;
-                    }
-                    if prog == "exec" && flag == "-a" && idx < tokens.len() {
-                        idx += 1;
-                    }
-                }
-            }
-            "nice" => {
-                idx += 1;
-                while idx < tokens.len() {
-                    let Some(flag) = normalize_posix_dash_flag(&tokens[idx]) else {
-                        break;
-                    };
-                    idx += 1;
-                    if flag == "--" {
-                        break;
-                    }
-                    if matches!(flag.as_str(), "-n" | "--adjustment") && idx < tokens.len() {
-                        idx += 1;
-                    }
-                }
-            }
+            "env" => skip_env_wrapper(tokens, &mut idx, &mut extra_scripts),
+            "command" | "builtin" | "nohup" | "time" => skip_wrapper_flags(tokens, &mut idx, &[]),
+            "exec" => skip_wrapper_flags(tokens, &mut idx, &["-a"]),
+            "nice" => skip_wrapper_flags(tokens, &mut idx, &["-n", "--adjustment"]),
             "timeout" => {
-                idx += 1;
-                while idx < tokens.len() {
-                    let Some(flag) = normalize_posix_dash_flag(&tokens[idx]) else {
-                        break;
-                    };
-                    idx += 1;
-                    if flag == "--" {
-                        break;
-                    }
-                    if matches!(flag.as_str(), "-s" | "--signal" | "-k" | "--kill-after")
-                        && idx < tokens.len()
-                    {
-                        idx += 1;
-                    }
-                }
+                skip_wrapper_flags(tokens, &mut idx, &["-s", "--signal", "-k", "--kill-after"]);
                 // `timeout` 第一个非选项位置参数为 DURATION（如 `5`、`10s`、`0.5m`）
                 if idx < tokens.len() {
                     idx += 1;
                 }
             }
-            "stdbuf" => {
-                idx += 1;
-                while idx < tokens.len() {
-                    let Some(flag) = normalize_posix_dash_flag(&tokens[idx]) else {
-                        break;
-                    };
-                    idx += 1;
-                    if flag == "--" {
-                        break;
-                    }
-                    if matches!(
-                        flag.as_str(),
-                        "-i" | "-o" | "-e" | "--input" | "--output" | "--error"
-                    ) && idx < tokens.len()
-                    {
-                        idx += 1;
-                    }
-                }
-            }
-            "xargs" => {
-                idx += 1;
-                while idx < tokens.len() {
-                    let Some(flag) = normalize_posix_dash_flag(&tokens[idx]) else {
-                        break;
-                    };
-                    idx += 1;
-                    if flag == "--" {
-                        break;
-                    }
-                    // 常见携带独立参数的 xargs 选项（-n 1 / -I {} / -P 4 / -L 1 / -d '\n'）
-                    if matches!(
-                        flag.as_str(),
-                        "-n" | "-I" | "-L" | "-P" | "-d" | "-E" | "-s" | "-a"
-                    ) && idx < tokens.len()
-                    {
-                        idx += 1;
-                    }
-                }
-            }
+            "stdbuf" => skip_wrapper_flags(
+                tokens,
+                &mut idx,
+                &["-i", "-o", "-e", "--input", "--output", "--error"],
+            ),
+            "xargs" => skip_wrapper_flags(
+                tokens,
+                &mut idx,
+                &["-n", "-I", "-L", "-P", "-d", "-E", "-s", "-a"],
+            ),
             _ => {
                 return EffectiveCommand {
                     program: Some(prog),

@@ -11,8 +11,8 @@ use tempfile::TempDir;
 use tool_fs::{
     FileEditTool, FileWriteTool, FsSandboxConfig, MAX_WRITE_BYTES, OutsidePolicy, RestoreConfig,
     RestoreFilePlan, TOOL_FILE_EDIT, TOOL_FILE_WRITE, execute_restore, preflight_restore,
-    snapshot_path_key,
 };
+use workspace_sandbox::snapshot_path_key;
 
 #[derive(Default)]
 struct RecordingSnapshots {

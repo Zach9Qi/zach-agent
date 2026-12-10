@@ -3,7 +3,6 @@
 mod encode;
 mod sse;
 
-use std::collections::HashSet;
 use std::fmt;
 use std::sync::Arc;
 use std::time::Duration;
@@ -12,16 +11,12 @@ use agent_core::{
     BoxFuture, CancelToken, CoreError, CredentialStore, ModelProvider, ModelRequest, ModelStream,
     ProtocolKind, SecretString,
 };
-use bytes::Bytes;
 use provider_common::{
-    BoundedGetOptions, DEFAULT_LIST_MODELS_PAGE_TIMEOUT, DEFAULT_LIST_MODELS_TOTAL_TIMEOUT,
-    DEFAULT_MAX_MODELS_BODY_BYTES, RetryConfig, active_secret_from_credential, apply_extra_headers,
-    build_default_client, fetch_get_bounded_with_retry, insert_bearer_auth_header,
-    load_required_secret, redact_message, send_post_stream_with_retry, spawn_sse_stream,
-    validate_base_url_non_empty,
+    DEFAULT_LIST_MODELS_PAGE_TIMEOUT, DEFAULT_LIST_MODELS_TOTAL_TIMEOUT, ProviderRequestContext,
+    RetryConfig, build_bearer_headers, build_default_client, fetch_openai_models,
+    open_json_sse_stream, validate_base_url_non_empty,
 };
-use reqwest::header::{ACCEPT, CONTENT_TYPE, HeaderMap, HeaderValue};
-use serde::Deserialize;
+use reqwest::header::HeaderMap;
 
 use crate::encode::encode_request;
 use crate::sse::SseDecoder;
@@ -166,54 +161,21 @@ impl OpenAiChatProvider {
         }
         let base = validate_base_url_non_empty(&self.config.base_url, "OpenAI Chat Completions")?;
         let prefix = normalize_api_path_prefix(&self.config.api_path_prefix)?;
-
-        let secret = load_required_secret(
-            self.credentials.as_ref(),
-            &self.config.credential_key,
-            &cancel,
-        )
-        .await?;
-        let headers = build_headers(&self.config, &secret, "application/json")?;
-        let active_secret = active_secret_from_credential(&secret);
-        drop(secret);
-
         let endpoint = format!("{base}{prefix}/models");
-        let total_deadline = tokio::time::Instant::now() + total_timeout;
-        let body = fetch_get_bounded_with_retry(
-            &self.client,
-            &endpoint,
-            &headers,
-            BoundedGetOptions {
-                max_bytes: DEFAULT_MAX_MODELS_BODY_BYTES,
+        fetch_openai_models(
+            ProviderRequestContext {
+                client: &self.client,
+                credentials: self.credentials.as_ref(),
+                credential_key: &self.config.credential_key,
+                endpoint: &endpoint,
                 retry: self.config.retry_config(),
-                page_timeout,
-                total_deadline,
             },
+            page_timeout,
+            total_timeout,
             &cancel,
-            active_secret.as_ref(),
+            |secret| build_headers(&self.config, secret, "application/json"),
         )
-        .await?;
-
-        let parsed: OpenAiModelsResponse =
-            serde_json::from_slice(&body).map_err(|err| CoreError::Provider {
-                code: Some("invalid_response".into()),
-                message: redact_message(
-                    &format!("解析模型列表响应 JSON 失败: {err}"),
-                    active_secret.as_ref(),
-                ),
-                retryable: false,
-                status_code: None,
-            })?;
-        let mut models = Vec::new();
-        let mut seen = HashSet::new();
-        for item in parsed.data {
-            if let Some(normalized) = normalize_model_id(&item.id)
-                && seen.insert(normalized.clone())
-            {
-                models.push(normalized);
-            }
-        }
-        Ok(models)
+        .await
     }
 
     async fn open_stream(
@@ -229,42 +191,21 @@ impl OpenAiChatProvider {
         let prefix = normalize_api_path_prefix(&self.config.api_path_prefix)?;
 
         let encoded = encode_request(&request, &self.config)?;
-        let body_bytes =
-            Bytes::from(
-                serde_json::to_vec(&encoded).map_err(|err| CoreError::Internal {
-                    message: format!("编码请求 JSON 字节失败: {err}"),
-                })?,
-            );
-
-        let secret = load_required_secret(
-            self.credentials.as_ref(),
-            &self.config.credential_key,
-            &cancel,
-        )
-        .await?;
-        let headers = build_headers(&self.config, &secret, "text/event-stream")?;
-        // 显式保留标准化后的活跃密钥供全链路（含 200 OK 建连后 SSE 流与传输错误）擦除。
-        let active_secret = active_secret_from_credential(&secret);
-        drop(secret);
-
         let endpoint = format!("{base}{prefix}/chat/completions");
-        let response = send_post_stream_with_retry(
-            &self.client,
-            &endpoint,
-            &headers,
-            body_bytes,
-            self.config.retry_config(),
-            &cancel,
-            active_secret.as_ref(),
-        )
-        .await?;
-
-        Ok(Box::pin(spawn_sse_stream(
-            response,
+        open_json_sse_stream(
+            ProviderRequestContext {
+                client: &self.client,
+                credentials: self.credentials.as_ref(),
+                credential_key: &self.config.credential_key,
+                endpoint: &endpoint,
+                retry: self.config.retry_config(),
+            },
+            &encoded,
             cancel,
-            active_secret,
+            |secret| build_headers(&self.config, secret, "text/event-stream"),
             SseDecoder::new(),
-        )))
+        )
+        .await
     }
 }
 
@@ -313,24 +254,12 @@ fn build_headers(
     secret: &SecretString,
     accept_mime: &'static str,
 ) -> Result<HeaderMap, CoreError> {
-    let mut headers = HeaderMap::new();
-    if accept_mime == "text/event-stream" {
-        headers.insert(CONTENT_TYPE, HeaderValue::from_static("application/json"));
-    }
-    headers.insert(ACCEPT, HeaderValue::from_static(accept_mime));
-    apply_extra_headers(&mut headers, &config.extra_headers)?;
-    insert_bearer_auth_header(&mut headers, &config.credential_key, secret)?;
-    Ok(headers)
-}
-
-#[derive(Debug, Deserialize)]
-struct OpenAiModelsResponse {
-    data: Vec<OpenAiModelItem>,
-}
-
-#[derive(Debug, Deserialize)]
-struct OpenAiModelItem {
-    id: String,
+    build_bearer_headers(
+        &config.extra_headers,
+        &config.credential_key,
+        secret,
+        accept_mime,
+    )
 }
 
 #[cfg(test)]

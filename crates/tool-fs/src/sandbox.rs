@@ -7,17 +7,15 @@ use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
 use agent_core::{CapturedFileChange, CoreError, FileSnapshotPreState, FileSnapshotRecorder};
-pub(crate) use workspace_sandbox::strip_display_path;
 use workspace_sandbox::{
     PathCheckOutcome, PathViolation, SandboxError, WorkspacePathValidator, find_denied_path_pattern,
 };
+pub(crate) use workspace_sandbox::{paths_equivalent, snapshot_path_key, strip_display_path};
 
 pub(crate) use crate::helpers::{
     capture_file_pre_state, err_text, is_symlink_or_reparse_link, ok_text, optional_bool,
-    optional_positive_usize, parse_object, paths_equivalent, required_string,
-    run_blocking_cancellable,
+    optional_positive_usize, parse_object, required_string, run_blocking_cancellable,
 };
-pub use crate::helpers::{snapshot_path_key, workspace_roots_equivalent};
 
 /// 路径越出工作区边界时的工具层处理策略。
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]

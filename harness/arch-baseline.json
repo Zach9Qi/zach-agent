@@ -1,36 +1,9 @@
 {
   "max_prod_lines": {
-    "crates/command-guard/src/baseline.rs": 941,
-    "crates/command-guard/src/lexer.rs": 769,
-    "crates/provider-openai-responses/src/sse/state.rs": 848,
-    "crates/security-redact/src/text.rs": 1634,
-    "crates/storage-sqlite/src/lib.rs": 943,
-    "crates/workspace-sandbox/src/path.rs": 883,
     "src/features/settings/ProviderProfileDialog.tsx": 652
   },
-  "allow_too_many_lines": {
-    "crates/command-guard/src/lexer.rs": 1,
-    "crates/command-guard/src/unwrap.rs": 1,
-    "crates/provider-openai-responses/src/sse/mod.rs": 1
-  },
+  "allow_too_many_lines": {},
   "max_inline_test_lines": {
-    "crates/approval-policy/src/engine.rs": 895,
-    "crates/command-guard/src/lib.rs": 575,
-    "crates/context-budget/src/estimate.rs": 257,
-    "crates/context-budget/src/lib.rs": 379,
-    "crates/context-budget/src/window.rs": 266,
-    "crates/provider-anthropic/src/encode.rs": 720,
-    "crates/provider-anthropic/src/sse.rs": 524,
-    "crates/provider-openai-chat/src/encode.rs": 543,
-    "crates/provider-openai-chat/src/sse.rs": 543,
-    "crates/provider-openai-responses/src/encode.rs": 649,
-    "crates/provider-openai-responses/src/sse/mod.rs": 742,
-    "crates/security-redact/src/text.rs": 537,
-    "crates/storage-sqlite/src/lib.rs": 338,
-    "crates/storage-sqlite/src/schema.rs": 280,
-    "crates/tool-fs/src/lib.rs": 987,
-    "crates/tool-terminal/src/output.rs": 273,
-    "crates/tool-terminal/src/process.rs": 340,
     "src-tauri/src/approval.rs": 915,
     "src-tauri/src/provider_config.rs": 733
   },
