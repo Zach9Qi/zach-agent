@@ -239,14 +239,25 @@ fn storage_sqlite_ident_lines(source: &str) -> Vec<usize> {
         .collect()
 }
 
-/// 返回生产源码中出现手写 `let _ =` 的行号（用于配合 `commands.rs` 宏豁免防止手写吞错，G-12）。
+/// 返回生产源码中出现手写 `let _ =` 或 `let _: ... =` 的行号（配合 `commands.rs` 宏豁免防手写吞错，G-12）。
 fn manual_let_underscore_lines(source: &str) -> Vec<usize> {
     let toks = prod_tokens(source);
     let mut lines = Vec::new();
     for i in 0..toks.len().saturating_sub(2) {
-        if toks[i].kind == TokKind::Ident("let".to_owned())
-            && toks[i + 1].kind == TokKind::Ident("_".to_owned())
-            && toks[i + 2].kind == TokKind::Punct('=')
+        if toks[i].kind != TokKind::Ident("let".to_owned()) {
+            continue;
+        }
+        let pat_idx = if toks[i + 1].kind == TokKind::Ident("mut".to_owned()) {
+            i + 2
+        } else {
+            i + 1
+        };
+        if toks
+            .get(pat_idx)
+            .is_some_and(|t| t.kind == TokKind::Ident("_".to_owned()))
+            && toks
+                .get(pat_idx + 1)
+                .is_some_and(|t| matches!(t.kind, TokKind::Punct('=') | TokKind::Punct(':')))
         {
             lines.push(toks[i].line);
         }
@@ -406,13 +417,15 @@ fn commands_module_is_private_in_lib() {
 
 #[test]
 fn commands_module_has_no_manual_let_underscore() {
-    assert_eq!(
-        manual_let_underscore_lines("pub fn bad() { let _ = fallible(); }\n"),
-        vec![1]
-    );
+    let bad = "\
+pub fn a() { let _ = fallible(); }
+pub fn b() { let _: Result<(), ()> = fallible(); }
+pub fn c() { let mut _ = fallible(); }
+";
+    assert_eq!(manual_let_underscore_lines(bad), vec![1, 2, 3]);
     assert!(
         manual_let_underscore_lines(
-            "// let _ = ok();\nconst S: &str = \"let _ = 1\";\n#[cfg(test)]\nmod tests { fn t() { let _ = 1; } }\n"
+            "// let _ = ok();\nconst S: &str = \"let _: () = 1\";\n#[cfg(test)]\nmod tests { fn t() { let _ = 1; } }\n"
         )
         .is_empty()
     );
@@ -421,7 +434,7 @@ fn commands_module_has_no_manual_let_underscore() {
     let hits = manual_let_underscore_lines(&commands);
     assert!(
         hits.is_empty(),
-        "commands.rs 因 Tauri 宏展开豁免 clippy::let_underscore_must_use，但手写生产代码禁止出现 `let _ =`（G-12）：{hits:?}"
+        "commands.rs 因 Tauri 宏展开豁免 clippy::let_underscore_must_use，但手写生产代码禁止出现 `let _ =` / `let _: ... =`（G-12）：{hits:?}"
     );
 }
 

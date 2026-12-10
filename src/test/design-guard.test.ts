@@ -599,17 +599,19 @@ describe("design-guard：data-tauri-drag-region 非交互后代透传（H-043）
     'export const C = () => <header data-tauri-drag-region><div data-tauri-drag-region><span>标题</span></div></header>;',
     'export const C = () => <div data-tauri-drag-region><div className="flex"><span data-tauri-drag-region>标题</span></div></div>;',
     'export const C = () => <div data-tauri-drag-region><svg aria-hidden /></div>;',
-    // 条件 pointer-events-none 不能保证稳定穿透，须拦截
+    // 条件 pointer-events-none（无论内联三元还是经变量抽离）都不能保证稳定穿透，须拦截
     'declare const off: boolean; export const C = () => <div data-tauri-drag-region><span className={off ? "pointer-events-none" : ""}>文本</span></div>;',
+    'declare const off: boolean; const cls = off ? "pointer-events-none" : ""; export const C = () => <div data-tauri-drag-region><span className={cls}>标题</span></div>;',
   ])("drag-region 内漏挂属性的非交互后代被拦截：%s", async (code) => {
     await expectBlocked(`${code}\n`, "data-tauri-drag-region");
   });
 
-  it("后代同步挂 data-tauri-drag-region、pointer-events-none 子树、交互控件及纯交互控件组容器放行", async () => {
+  it("后代同步挂 data-tauri-drag-region、无条件 pointer-events-none 子树、交互控件及纯交互控件组容器放行", async () => {
     const code = [
       "declare function Button(p: { children?: unknown; onClick?: () => void }): null;",
+      'const STATIC_PASS = "pointer-events-none inline-flex";',
       'export const A = () => <header data-tauri-drag-region><div data-tauri-drag-region><span data-tauri-drag-region>标题</span></div></header>;',
-      'export const B = () => <div data-tauri-drag-region><span className="pointer-events-none inline-flex"><span>zach-agent</span><svg aria-hidden /></span><Button>收起</Button></div>;',
+      'export const B = () => <div data-tauri-drag-region><span className="pointer-events-none inline-flex"><span>zach-agent</span><svg aria-hidden /></span><span className={STATIC_PASS}><span>静态透传</span></span><Button>收起</Button></div>;',
       'export const C = () => <header data-tauri-drag-region><button type="button"><span>关闭</span></button><div className="flex"><Button>最小化</Button><Button>关闭</Button></div></header>;',
       'export const D = () => <div data-tauri-drag-region><div role="button" tabIndex={0}><span>操作</span></div></div>;',
       'export const E = () => <div><span>普通非拖动区域</span></div>;',

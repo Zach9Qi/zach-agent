@@ -96,6 +96,8 @@ interface ExportRecord {
   name: string;
   kind: "decl" | "reexport";
   node: ts.Node;
+  sourceTarget?: string;
+  sourceName?: string;
 }
 
 function isIdentifierReference(id: ts.Identifier): boolean {
@@ -115,16 +117,19 @@ function scanDeadExports(files: ReadonlyMap<string, string>): ExportScanResult {
   }
   const knownFiles = new Set(prodFiles.keys());
   const importedByOther = new Map<string, Set<string>>();
-  const addImport = (target: string, name: string) => {
+  const addImport = (target: string, name: string): boolean => {
     let set = importedByOther.get(target);
     if (!set) {
       set = new Set();
       importedByOther.set(target, set);
     }
+    if (set.has(name)) return false;
     set.add(name);
+    return true;
   };
 
   const parsed = new Map<string, { sf: ts.SourceFile; exports: ExportRecord[] }>();
+  const starReexports = new Map<string, string[]>();
 
   for (const [file, content] of prodFiles) {
     const kind =
@@ -170,14 +175,21 @@ function scanDeadExports(files: ReadonlyMap<string, string>): ExportScanResult {
             const exportedName = el.name.text;
             const sourceName = (el.propertyName ?? el.name).text;
             if (target) {
-              exports.push({ name: exportedName, kind: "reexport", node: el });
-              addImport(target, sourceName);
+              exports.push({
+                name: exportedName,
+                kind: "reexport",
+                node: el,
+                sourceTarget: target,
+                sourceName,
+              });
             } else {
               exports.push({ name: exportedName, kind: "decl", node: el });
             }
           }
         } else if (!node.exportClause && target) {
-          addImport(target, "*");
+          const targets = starReexports.get(file) ?? [];
+          targets.push(target);
+          starReexports.set(file, targets);
         }
       }
 
@@ -216,36 +228,91 @@ function scanDeadExports(files: ReadonlyMap<string, string>): ExportScanResult {
     parsed.set(file, { sf, exports });
   }
 
+  // 定点传播：仅当 barrel 自身被外部生产代码消费时，才将对应具名或通配引用传递至源模块，
+  // 防止无人引用的 `export * from "./helpers"` 或死具名重导出掩盖源模块死导出。
+  let changed = true;
+  while (changed) {
+    changed = false;
+    for (const [file, { exports }] of parsed) {
+      const used = importedByOther.get(file);
+      if (!used || used.size === 0) continue;
+      const explicitNames = new Set(exports.map((e) => e.name));
+      for (const exp of exports) {
+        if (
+          exp.kind === "reexport" &&
+          exp.sourceTarget &&
+          exp.sourceName &&
+          (used.has("*") || used.has(exp.name))
+        ) {
+          if (addImport(exp.sourceTarget, exp.sourceName)) changed = true;
+        }
+      }
+      const stars = starReexports.get(file);
+      if (stars) {
+        for (const target of stars) {
+          if (used.has("*")) {
+            if (addImport(target, "*")) changed = true;
+          } else {
+            for (const sym of used) {
+              if (!explicitNames.has(sym) && sym !== "default") {
+                if (addImport(target, sym)) changed = true;
+              }
+            }
+          }
+        }
+      }
+    }
+  }
+
   const deadExports: string[] = [];
   const deadReexportCounts: Record<string, number> = {};
 
   for (const [file, { sf, exports }] of [...parsed.entries()].sort(([a], [b]) => a.localeCompare(b))) {
     if (file === "src/main.tsx") continue;
     const used = importedByOther.get(file) ?? new Set<string>();
-    if (used.has("*")) continue;
+    const explicitNames = new Set(exports.map((e) => e.name));
 
     let deadReexports = 0;
-    for (const exp of exports) {
-      if (used.has(exp.name)) continue;
-      if (exp.kind === "reexport") {
-        deadReexports += 1;
-        continue;
-      }
-      if (exp.name === "default") {
-        deadExports.push(`${file}#default`);
-        continue;
-      }
-      let refsOutsideOwnDecl = 0;
-      const countRefs = (n: ts.Node): void => {
-        if (n === exp.node) return;
-        if (ts.isIdentifier(n) && n.text === exp.name && isIdentifierReference(n)) {
-          refsOutsideOwnDecl += 1;
+    const stars = starReexports.get(file) ?? [];
+    if (stars.length > 0 && !used.has("*")) {
+      const forwardedSyms = [...used].filter((sym) => !explicitNames.has(sym) && sym !== "default");
+      for (const target of stars) {
+        const targetExportNames = new Set(
+          (parsed.get(target)?.exports ?? []).map((e) => e.name),
+        );
+        const targetStars = starReexports.get(target) ?? [];
+        const consumedViaStar =
+          forwardedSyms.length > 0 &&
+          (targetStars.length > 0 || forwardedSyms.some((sym) => targetExportNames.has(sym)));
+        if (!consumedViaStar) {
+          deadReexports += 1;
         }
-        ts.forEachChild(n, countRefs);
-      };
-      countRefs(sf);
-      if (refsOutsideOwnDecl === 0) {
-        deadExports.push(`${file}#${exp.name}`);
+      }
+    }
+
+    if (!used.has("*")) {
+      for (const exp of exports) {
+        if (used.has(exp.name)) continue;
+        if (exp.kind === "reexport") {
+          deadReexports += 1;
+          continue;
+        }
+        if (exp.name === "default") {
+          deadExports.push(`${file}#default`);
+          continue;
+        }
+        let refsOutsideOwnDecl = 0;
+        const countRefs = (n: ts.Node): void => {
+          if (n === exp.node) return;
+          if (ts.isIdentifier(n) && n.text === exp.name && isIdentifierReference(n)) {
+            refsOutsideOwnDecl += 1;
+          }
+          ts.forEachChild(n, countRefs);
+        };
+        countRefs(sf);
+        if (refsOutsideOwnDecl === 0) {
+          deadExports.push(`${file}#${exp.name}`);
+        }
       }
     }
     if (deadReexports > 0) {
@@ -257,7 +324,7 @@ function scanDeadExports(files: ReadonlyMap<string, string>): ExportScanResult {
 }
 
 describe("前端死导出与退化 barrel 棘轮守卫（H-045）", () => {
-  it("负向与正向样例：拦截零生产引用导出与死重导出，放行同文件内部调用且额外供单测导出的辅助函数", () => {
+  it("负向与正向样例：拦截零生产引用导出、死具名重导出与未消费 export *，放行同文件内部调用及实际消费的 export *", () => {
     const fake = new Map<string, string>([
       [
         "src/features/demo/helpers.ts",
@@ -266,15 +333,24 @@ describe("前端死导出与退化 barrel 棘轮守卫（H-045）", () => {
           "export function deadHelper() { return 2; }",
           "export const INTERNAL_LIMIT = 10;",
           "export function activeHelper(n: number) { return Math.min(n, INTERNAL_LIMIT); }",
+          "export function forwardedHelper() { return 3; }",
         ].join("\n"),
       ],
       [
         "src/features/demo/barrel.ts",
         'export { activeHelper, DEAD_CONST } from "./helpers";\n',
       ],
+      // 未被任何生产入口引用的 `export * from` 不得豁免源模块死导出，且自身记入死重导出
+      ["src/features/demo/dead-star-barrel.ts", 'export * from "./helpers";\n'],
+      // 被真实消费具名符号的 `export * from` 只放行被消费的 forwardedHelper，不放行 deadHelper/DEAD_CONST
+      ["src/features/demo/live-star-barrel.ts", 'export * from "./helpers";\n'],
       [
         "src/features/demo/View.tsx",
-        'import { activeHelper } from "./helpers";\nexport function View() { return <div>{activeHelper(5)}</div>; }\n',
+        [
+          'import { activeHelper } from "./helpers";',
+          'import { forwardedHelper } from "./live-star-barrel";',
+          "export function View() { return <div>{activeHelper(5) + forwardedHelper()}</div>; }",
+        ].join("\n"),
       ],
       [
         "src/main.tsx",
@@ -288,11 +364,17 @@ describe("前端死导出与退化 barrel 棘轮守卫（H-045）", () => {
     ]);
 
     const res = scanDeadExports(fake);
-    expect(res.deadExports).toEqual(["src/features/demo/helpers.ts#deadHelper"]);
-    expect(res.deadReexportCounts).toEqual({ "src/features/demo/barrel.ts": 2 });
+    expect(res.deadExports).toEqual([
+      "src/features/demo/helpers.ts#DEAD_CONST",
+      "src/features/demo/helpers.ts#deadHelper",
+    ]);
+    expect(res.deadReexportCounts).toEqual({
+      "src/features/demo/barrel.ts": 2,
+      "src/features/demo/dead-star-barrel.ts": 1,
+    });
   });
 
-  it("真仓断言：零新增死导出且退化 barrel 重导出数不超过 arch-baseline.json 棘轮", () => {
+  it("真仓断言：零新增死导出且退化 barrel 重导出数严格受 arch-baseline.json 棘轮约束", () => {
     const res = scanDeadExports(readProductionSrcFiles());
     const allowedDead = new Set<string>(BASELINE.dead_exports ?? []);
     const unexpectedDead = res.deadExports.filter((item) => !allowedDead.has(item));
@@ -318,6 +400,14 @@ describe("前端死导出与退化 barrel 棘轮守卫（H-045）", () => {
       }
     }
     expect(overReexports, "禁止新增无生产引用的 barrel 重导出（H-045）").toEqual([]);
+
+    const staleReexports = Object.keys(reexportBaseline).filter(
+      (file) => (res.deadReexportCounts[file] ?? 0) === 0,
+    );
+    expect(
+      staleReexports,
+      "harness/arch-baseline.json#dead_reexports 中存在已清零的条目，请同步移除",
+    ).toEqual([]);
   });
 });
 
@@ -401,20 +491,28 @@ function findUnusedCssUtilities(cssSrc: string, files: ReadonlyMap<string, strin
   return utilities.filter((name) => !utilityUsedInTokens(name, allTokens)).sort();
 }
 
+function hasExactCssVarRef(text: string, varName: string): boolean {
+  const escaped = varName.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+  return new RegExp(`(?<![A-Za-z0-9_-])${escaped}(?![A-Za-z0-9_-])`).test(text);
+}
+
 function findOrphanRootVariables(cssSrc: string, files: ReadonlyMap<string, string>): string[] {
   const stripped = stripCssComments(cssSrc);
   const rootBody = extractCssBlockBody(stripped, ":root");
   if (!rootBody) return [];
-  const declared = [...new Set([...rootBody.matchAll(/(--[a-z][a-z0-9-]*)\s*:/g)].map((m) => m[1] ?? ""))].filter(
-    Boolean,
-  );
-  // 去掉声明区（仅检查 CSS 其余消费区的 var(--x) 与生产源码字符串中的 --x）
+  const declared = [
+    ...new Set([...rootBody.matchAll(/(--[a-z][a-z0-9-]*)\s*:/g)].map((m) => m[1] ?? "")),
+  ].filter(Boolean);
+  // 去掉声明区（仅检查 CSS 其余消费区的 var(--x) 与生产源码字符串中的完整 CSS 变量名 --x）
   const prodLiterals = [...files.entries()]
     .filter(([file]) => isProductionSrcPath(file))
     .flatMap(([file, content]) => collectStringLiteralsFromTsAst(file, content))
     .join("\n");
   return declared
-    .filter((varName) => !stripped.includes(`var(${varName})`) && !prodLiterals.includes(varName))
+    .filter(
+      (varName) =>
+        !stripped.includes(`var(${varName})`) && !hasExactCssVarRef(prodLiterals, varName),
+    )
     .sort();
 }
 
@@ -426,7 +524,7 @@ function themeTokenUsedInTokens(tokenVar: string, cssStripped: string, tokens: r
   if (!name) return true;
 
   for (const raw of tokens) {
-    if (raw.includes(tokenVar)) return true;
+    if (hasExactCssVarRef(raw, tokenVar)) return true;
     const segs = raw.replace(/^!|!$/g, "").split(":");
     const utility = (segs[segs.length - 1] ?? "").replace(/^[!-]/, "");
     const base = utility.split("/")[0] ?? "";
@@ -493,6 +591,7 @@ describe("src/styles.css 死 @utility 与死 CSS Token 守卫（H-045）", () =>
       "  --used: #111111;",
       "  --dead-token: #222222;",
       "  --orphan-root-var: #333333;",
+      "  --foo: #444444;",
       "}",
       "@utility used-util { color: red; }",
       "@utility dead-util { color: blue; }",
@@ -509,6 +608,7 @@ describe("src/styles.css 死 @utility 与死 CSS Token 守卫（H-045）", () =>
           'export const clean = (s: string) => s.replace(/["\\\\]/g, "\\\\$&");',
           "// dead-util 紧跟含双引号的正则后仍应被剥离",
           'export const r2 = /[/*]/;',
+          'export const prefixCollision = "--foo-bar";',
           'export const C = ({ card }: { card: boolean }) => {',
           '  const cls = `${card ? "hover:used-util tab-4 bg-used text-ui" : /* dead-util */ ""} ${card ? "a`b" : ""}`;',
           "  // dead-util 紧跟含反引号字符串的模板后仍应被剥离",
@@ -523,7 +623,7 @@ describe("src/styles.css 死 @utility 与死 CSS Token 守卫（H-045）", () =>
     ]);
 
     expect(findUnusedCssUtilities(css, files)).toEqual(["card", "dead-util", "unused-fn-*"]);
-    expect(findOrphanRootVariables(css, files)).toEqual(["--orphan-root-var"]);
+    expect(findOrphanRootVariables(css, files)).toEqual(["--foo", "--orphan-root-var"]);
     expect(findUnusedThemeTokens(css, files)).toEqual(["--color-dead-token"]);
   });
 

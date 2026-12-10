@@ -766,11 +766,17 @@ fn find_let_underscore_must_use_allows(source: &str) -> Vec<usize> {
                 let has_allow_or_expect = body.iter().any(
                     |t| matches!(&t.kind, TokKind::Ident(id) if id == "allow" || id == "expect"),
                 );
-                let targets_lint = body.iter().any(|t| {
-                    matches!(
-                        &t.kind,
-                        TokKind::Ident(id) if id == "let_underscore_must_use"
-                    )
+                let targets_lint = body.iter().enumerate().any(|(idx, t)| match &t.kind {
+                    TokKind::Ident(id) if id == "let_underscore_must_use" || id == "warnings" => {
+                        true
+                    }
+                    TokKind::Ident(id) if id == "restriction" => {
+                        idx >= 3
+                            && body[idx - 1].kind == TokKind::Punct(':')
+                            && body[idx - 2].kind == TokKind::Punct(':')
+                            && body[idx - 3].kind == TokKind::Ident("clippy".to_owned())
+                    }
+                    _ => false,
                 });
                 if has_allow_or_expect && targets_lint {
                     hits.push(toks[i].line);
@@ -836,6 +842,46 @@ fn after_test() {}
     );
 
     assert!(prod_tokens("#![cfg(test)]\nfn test_only_file() {}\n").is_empty());
+
+    // 结构体字段、枚举变体与函数参数上的 #[cfg(test)] 必须在逗号/闭括号准确停住，不得吞掉后续生产违规代码。
+    let field_and_param_cfg = "\
+pub struct State {
+    #[cfg(test)]
+    pub test_map: std::collections::HashMap<String, Vec<i32>>,
+    pub lock: Mutex<()>,
+    #[cfg(test)]
+    pub last_flag: bool
+}
+pub enum Kind {
+    #[cfg(test)]
+    Mock { x: i32 },
+    Real,
+}
+pub fn run(a: i32, #[cfg(test)] hook: Option<fn() -> i32>) {
+    let _g = m.lock().unwrap_or_else(|p| p.into_inner());
+}
+";
+    let prod_after_cfg = prod_tokens(field_and_param_cfg);
+    assert!(
+        !prod_after_cfg
+            .iter()
+            .any(|t| matches!(&t.kind, TokKind::Ident(id) if id == "test_map" || id == "last_flag" || id == "Mock" || id == "hook")),
+        "字段/变体/参数级 #[cfg(test)] 应被剥离"
+    );
+    assert!(
+        prod_after_cfg
+            .iter()
+            .any(|t| t.kind == TokKind::Ident("lock".to_owned()))
+            && prod_after_cfg
+                .iter()
+                .any(|t| t.kind == TokKind::Ident("Real".to_owned())),
+        "同结构体/枚举内的生产字段与变体不得被吞掉"
+    );
+    assert_eq!(
+        find_scattered_poison_recoveries(field_and_param_cfg),
+        vec![(14, "unwrap_or_else(...into_inner)".to_owned())],
+        "字段/参数级 #[cfg(test)] 后的生产违规必须仍被检出"
+    );
 }
 
 #[test]
@@ -891,8 +937,15 @@ let g4: PoisonError<u8>;
 #[allow(clippy::let_underscore_must_use)]
 fn a() {}
 #![expect(clippy::let_underscore_must_use)]
+#[allow(clippy::restriction)]
+fn b() {}
+#[allow(warnings)]
+fn c() {}
 ";
-    assert_eq!(find_let_underscore_must_use_allows(bad_allow), vec![1, 3]);
+    assert_eq!(
+        find_let_underscore_must_use_allows(bad_allow),
+        vec![1, 3, 4, 6]
+    );
     assert!(
         find_let_underscore_must_use_allows(
             "// #[allow(clippy::let_underscore_must_use)]\n#[cfg(test)]\n#[allow(clippy::let_underscore_must_use)]\nfn t() {}\n"

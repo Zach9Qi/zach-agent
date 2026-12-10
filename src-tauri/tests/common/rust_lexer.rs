@@ -267,7 +267,56 @@ fn is_cfg_test_attr(toks: &[Tok], i: usize) -> bool {
             .is_some_and(|t| t.kind == TokKind::Punct(']'))
 }
 
-/// 过滤被 `#[cfg(test)]` 修饰的单个语法项与顶层 `#![cfg(test)]` 文件，保留后续生产代码 token。
+const RUST_ITEM_KEYWORDS: &[&str] = &[
+    "mod",
+    "fn",
+    "struct",
+    "enum",
+    "trait",
+    "impl",
+    "type",
+    "const",
+    "static",
+    "use",
+    "union",
+    "extern",
+    "async",
+    "unsafe",
+    "default",
+    "macro_rules",
+];
+
+/// 判断 `#[cfg(test)]` 后紧跟的节点是否为顶层/模块/impl 级语法项（而非结构体字段、枚举变体或函数参数）。
+fn starts_rust_item(toks: &[Tok], mut pos: usize) -> bool {
+    if toks
+        .get(pos)
+        .is_some_and(|t| t.kind == TokKind::Ident("pub".to_owned()))
+    {
+        pos += 1;
+        if toks.get(pos).is_some_and(|t| t.kind == TokKind::Punct('(')) {
+            pos = matching_close(toks, pos).saturating_add(1);
+        }
+    }
+    let Some(Tok {
+        kind: TokKind::Ident(kw),
+        ..
+    }) = toks.get(pos)
+    else {
+        return false;
+    };
+    if !RUST_ITEM_KEYWORDS.contains(&kw.as_str()) {
+        return false;
+    }
+    // 排除像 `type: String` 这样碰巧与关键字同名的结构体字段或函数参数。
+    !toks
+        .get(pos + 1)
+        .is_some_and(|t| t.kind == TokKind::Punct(':'))
+}
+
+/// 过滤被 `#[cfg(test)]` 修饰的单个语法节点与顶层 `#![cfg(test)]` 文件，保留后续生产代码 token。
+///
+/// 对齐 `harness/bin/lib/arch.py` 的精密边界：区分项级 `#[cfg(test)]` 与结构体字段/枚举变体/函数参数级
+/// `#[cfg(test)]`，在顶层 `,`/`)`/`]`/`}` 处准确停止而不吞掉外层后续生产代码。
 pub fn strip_cfg_test_items(toks: Vec<Tok>) -> Vec<Tok> {
     let mut out = Vec::new();
     let mut brace_depth = 0usize;
@@ -284,16 +333,73 @@ pub fn strip_cfg_test_items(toks: Vec<Tok>) -> Vec<Tok> {
             {
                 i = matching_close(&toks, i + 1).saturating_add(1);
             }
+            let is_item = starts_rust_item(&toks, i);
+            let mut paren = 0usize;
+            let mut bracket = 0usize;
+            let mut angle = 0usize;
             while i < toks.len() {
-                if toks[i].kind == TokKind::Punct(';') {
-                    i += 1;
-                    break;
+                match toks[i].kind {
+                    TokKind::Punct('(') => {
+                        paren += 1;
+                        i += 1;
+                    }
+                    TokKind::Punct(')') => {
+                        if paren == 0 && bracket == 0 {
+                            // 命中外层参数列表闭括号，不消费 `)`，保留给外层结构。
+                            break;
+                        }
+                        paren = paren.saturating_sub(1);
+                        i += 1;
+                    }
+                    TokKind::Punct('[') => {
+                        bracket += 1;
+                        i += 1;
+                    }
+                    TokKind::Punct(']') => {
+                        if paren == 0 && bracket == 0 {
+                            break;
+                        }
+                        bracket = bracket.saturating_sub(1);
+                        i += 1;
+                    }
+                    TokKind::Punct('{') if paren == 0 && bracket == 0 => {
+                        i = matching_close(&toks, i).saturating_add(1);
+                        if !is_item && toks.get(i).is_some_and(|t| t.kind == TokKind::Punct(',')) {
+                            i += 1;
+                        }
+                        break;
+                    }
+                    TokKind::Punct('}') if paren == 0 && bracket == 0 => {
+                        // 命中外层结构体/枚举无尾逗号时的闭花括号，不消费 `}`。
+                        break;
+                    }
+                    TokKind::Punct('<') if !is_item && paren == 0 && bracket == 0 => {
+                        angle += 1;
+                        i += 1;
+                    }
+                    TokKind::Punct('>') if !is_item && paren == 0 && bracket == 0 => {
+                        let prev = i.checked_sub(1).map(|idx| &toks[idx].kind);
+                        if prev == Some(&TokKind::Punct('=')) {
+                            angle = 0;
+                        } else if prev != Some(&TokKind::Punct('-')) {
+                            angle = angle.saturating_sub(1);
+                        }
+                        i += 1;
+                    }
+                    TokKind::Punct(',') if !is_item && paren == 0 && bracket == 0 && angle == 0 => {
+                        i += 1;
+                        break;
+                    }
+                    TokKind::Punct(';')
+                        if paren == 0 && bracket == 0 && (is_item || angle == 0) =>
+                    {
+                        i += 1;
+                        break;
+                    }
+                    _ => {
+                        i += 1;
+                    }
                 }
-                if toks[i].kind == TokKind::Punct('{') {
-                    i = matching_close(&toks, i).saturating_add(1);
-                    break;
-                }
-                i += 1;
             }
             continue;
         }

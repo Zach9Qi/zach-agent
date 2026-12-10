@@ -123,6 +123,15 @@ describe("arch-guard：G-06 组件复杂度棘轮（useState <= 8、useRef <= 8�
     );
     expect(inlineErrs).toHaveLength(1);
     expect(inlineErrs[0]?.message).toContain("InlineComp 内联 Props");
+
+    // 带 = {} 默认值的解构内联 Props（AssignmentPattern）同样受检
+    const optFields16 = Array.from({ length: 16 }, (_, i) => `  f${i}?: number;`).join("\n");
+    const defaultInlineErrs = await lintRule(
+      `export function DefaultInlineComp({ f0 = 0 }: {\n${optFields16}\n} = {}) { return <div>{f0}</div>; }\n`,
+      COMPLEXITY_RULE,
+    );
+    expect(defaultInlineErrs).toHaveLength(1);
+    expect(defaultInlineErrs[0]?.message).toContain("DefaultInlineComp 内联 Props");
   });
 
   it("正向样例：单组件 8 state + 8 ref + 15 props 及多独立组件不误报", async () => {

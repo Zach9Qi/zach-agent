@@ -194,9 +194,10 @@ const componentComplexityRule = {
           data: { name, count: String(refs), limit: String(refLimit) },
         });
       }
-      // 同步拦截未命名内联对象类型 Props（如 `function Foo(p: { a: 1; ... })`），防止通过省去 interface FooProps 绕过 G-06。
+      // 同步拦截未命名内联对象类型 Props（含带 `= {}` 默认值的解构参数），防止通过省去 interface FooProps 绕过 G-06。
       const firstParam = Array.isArray(fnNode.params) ? fnNode.params[0] : null;
-      const paramType = firstParam?.typeAnnotation?.typeAnnotation;
+      const paramTarget = firstParam?.type === "AssignmentPattern" ? firstParam.left : firstParam;
+      const paramType = paramTarget?.typeAnnotation?.typeAnnotation;
       const inlineCount = countTypeLiteralFields(paramType);
       const propsLimit = limitFor(name, "props", maxProps);
       if (inlineCount > propsLimit) {

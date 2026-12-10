@@ -42,6 +42,10 @@
   "dead_exports": [
     "src/features/chat/session-metrics.ts#sessionDurationStats",
     "src/features/chat/session-metrics.ts#sessionOutputRateStats",
+    "src/features/chat/step-format.ts#formatStepHeader",
+    "src/features/chat/step-format.ts#formatStepSummary",
+    "src/features/chat/step-format.ts#formatTokenPair",
+    "src/features/chat/step-projection.ts#buildTimelineRows",
     "src/features/settings/security-policy-draft.ts#summarizeRule"
   ],
   "dead_reexports": {

@@ -308,12 +308,14 @@ function jsxAncestors(/** @type {AnyNode} */ opening) {
  * }} deps
  */
 export function createJsxStructureChecks({ parseClass, report }) {
-  /** 同文件简单静态字符串常量表（如 const SIDEBAR_CLS = "bg-surface-sidebar"），防常量抽离绕过 H-036/H-043。 */
+  /** 同文件简单静态字符串常量表：全分支用于 H-036，无条件静态值用于 H-043，防止条件变量绕过 pointer-events-none 检查。 */
   /** @type {Map<string, string[]>} */
-  const constStrings = new Map();
+  const constAllStrings = new Map();
+  /** @type {Map<string, string[]>} */
+  const constUnconditionalStrings = new Map();
 
   function hasUnconditionalPointerEventsNone(/** @type {AnyNode} */ opening) {
-    return getElementClassTokens(opening, constStrings, true).some((tok) => {
+    return getElementClassTokens(opening, constUnconditionalStrings, true).some((tok) => {
       const parsed = parseClass(tok);
       return parsed.base === "pointer-events-none" && !parsed.hasVariant;
     });
@@ -323,16 +325,23 @@ export function createJsxStructureChecks({ parseClass, report }) {
     VariableDeclarator(/** @type {AnyNode} */ node) {
       if (node.id?.type !== "Identifier" || !node.init) return;
       /** @type {string[]} */
-      const collected = [];
-      collectClassStrings(node.init, constStrings, collected, false);
-      if (collected.length > 0) constStrings.set(node.id.name, collected);
+      const allCollected = [];
+      collectClassStrings(node.init, constAllStrings, allCollected, false);
+      if (allCollected.length > 0) constAllStrings.set(node.id.name, allCollected);
+
+      /** @type {string[]} */
+      const unconditionalCollected = [];
+      collectClassStrings(node.init, constUnconditionalStrings, unconditionalCollected, true);
+      if (unconditionalCollected.length > 0) {
+        constUnconditionalStrings.set(node.id.name, unconditionalCollected);
+      }
     },
 
     JSXOpeningElement(/** @type {AnyNode} */ opening) {
       const { selfEl, ancestors } = jsxAncestors(opening);
 
       // ---- H-036：bg-surface-sidebar 子树内禁止直接使用 bg-danger-soft ----
-      const selfTokens = getElementClassTokens(opening, constStrings, false);
+      const selfTokens = getElementClassTokens(opening, constAllStrings, false);
       const dangerToken = selfTokens.find((tok) => parseClass(tok).base === "bg-danger-soft");
       if (dangerToken) {
         const selfHasSidebar = selfTokens.some((tok) => parseClass(tok).base === "bg-surface-sidebar");
@@ -340,7 +349,7 @@ export function createJsxStructureChecks({ parseClass, report }) {
           report(opening, "sidebarDangerSoft", { token: dangerToken });
         } else {
           for (const anc of ancestors) {
-            const ancTokens = getElementClassTokens(anc.openingElement, constStrings, false);
+            const ancTokens = getElementClassTokens(anc.openingElement, constAllStrings, false);
             if (ancTokens.some((tok) => parseClass(tok).base === "bg-surface-sidebar")) {
               report(opening, "sidebarDangerSoft", { token: dangerToken });
               break;
