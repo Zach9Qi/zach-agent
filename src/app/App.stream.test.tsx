@@ -2,8 +2,8 @@ import { act, render, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { afterEach, describe, expect, it, vi } from "vitest";
 
-import { StepTimeline } from "@/features/chat/StepTimeline";
-import type * as StepTimelineModule from "@/features/chat/StepTimeline";
+import { StepTimeline } from "@/features/chat/timeline/StepTimeline";
+import type * as StepTimelineModule from "@/features/chat/timeline/StepTimeline";
 import type { SessionSummaryDto } from "@/types/ipc-chat";
 
 import { App } from "./App";
@@ -14,7 +14,7 @@ import {
   submitText,
 } from "./tests/desktop-harness.test.helper";
 
-vi.mock("@/features/chat/StepTimeline", async (importOriginal) => {
+vi.mock("@/features/chat/timeline/StepTimeline", async (importOriginal) => {
   const actual = await importOriginal<typeof StepTimelineModule>();
   return {
     ...actual,

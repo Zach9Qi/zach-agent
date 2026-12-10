@@ -11,7 +11,7 @@ import {
   formatTokenCount,
   formatTokensPerSecond,
   type TurnOutputRateStats,
-} from "./step-format";
+} from "../timeline/step-format";
 
 export interface SessionDurationStats {
   totalMs: number;

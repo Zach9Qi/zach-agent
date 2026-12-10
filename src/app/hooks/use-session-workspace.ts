@@ -1,17 +1,17 @@
-import { useCallback, useEffect, useMemo, useRef, useState, type RefObject } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 
 import { normalizeIpcError, pickWorkspaceDirectory, setSessionWorkspace } from "@/services/chat";
 import type { SessionSummaryDto } from "@/types/ipc-chat";
 import type { IpcError } from "@/types/ipc-common";
 
-import { computeRecentWorkspaces, type RunRegistry, type SessionCoord } from "./session-helpers";
+import { computeRecentWorkspaces } from "./session-helpers";
+import type { WorkspaceCoordPort } from "./workbench-coordinator";
 
 export interface UseSessionWorkspaceOptions {
   isDesktop: boolean;
   sessions: readonly SessionSummaryDto[];
   activeSessionId: string | null;
-  coordRef: RefObject<SessionCoord>;
-  runsRef: RefObject<RunRegistry>;
+  coord: WorkspaceCoordPort;
   onWorkspacePersisted: (updated: SessionSummaryDto) => void;
   onWorkspacePersistError: (sessionId: string, error: IpcError) => void;
   onClearNewSessionWorkspaceError: () => void;
@@ -21,8 +21,7 @@ export function useSessionWorkspace({
   isDesktop,
   sessions,
   activeSessionId,
-  coordRef,
-  runsRef,
+  coord,
   onWorkspacePersisted,
   onWorkspacePersistError,
   onClearNewSessionWorkspaceError,
@@ -62,13 +61,11 @@ export function useSessionWorkspace({
 
   async function applyWorkspaceChange(nextPath: string | null): Promise<boolean> {
     if (!isDesktop || workspaceSavingRef.current) return false;
-    const coord = coordRef.current;
-    const runs = runsRef.current;
-    coord.userActed = true;
-    const targetSessionId = coord.activeSessionId;
+    coord.markUserActed();
+    const targetSessionId = coord.getActiveSessionId();
+    if (coord.isCurrentViewRunning()) return false;
 
     if (targetSessionId === null) {
-      if (runs.pendingNewRuns.has(coord.newSessionViewId)) return false;
       pendingNewWorkspaceRef.current = nextPath;
       setPendingNewWorkspace(nextPath);
       if (nextPath !== null) {
@@ -79,7 +76,6 @@ export function useSessionWorkspace({
       return true;
     }
 
-    if (runs.activeRuns.has(targetSessionId)) return false;
     workspaceSavingRef.current = true;
     setWorkspaceSaving(true);
     setWorkspaceError(null);
@@ -97,7 +93,7 @@ export function useSessionWorkspace({
     } catch (error: unknown) {
       if (mountedRef.current) {
         const normalized = normalizeIpcError(error);
-        if (coord.activeSessionId === targetSessionId) {
+        if (coord.isActiveSession(targetSessionId)) {
           setWorkspaceError(normalized);
         }
         onWorkspacePersistError(targetSessionId, normalized);

@@ -4,7 +4,7 @@ import { describe, expect, it, vi } from "vitest";
 
 import type { ApprovalCardItem } from "@/types/ui-chat";
 
-import { ApprovalCard } from "./ApprovalCard";
+import { ApprovalCard } from "./approval/ApprovalCard";
 
 function makeItem(overrides?: Partial<ApprovalCardItem>): ApprovalCardItem {
   return {

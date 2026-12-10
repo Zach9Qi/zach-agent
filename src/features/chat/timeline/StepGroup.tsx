@@ -9,9 +9,9 @@ import { Collapse } from "@/lib/ui/collapse";
 import type { ApprovalDecision } from "@/types/ipc-common";
 import type { ApprovalCardItem, ChatMessageStatus, TimelineStep } from "@/types/ui-chat";
 
-import { ApprovalCard } from "./ApprovalCard";
-import { stepCacheStats } from "./cache-stats";
-import { MarkdownContent } from "./MarkdownContent";
+import { ApprovalCard } from "../approval/ApprovalCard";
+import { MarkdownContent } from "../MarkdownContent";
+import { stepCacheStats } from "../metrics/cache-stats";
 import {
   aggregateStepTokens,
   computeLiveElapsedMs,

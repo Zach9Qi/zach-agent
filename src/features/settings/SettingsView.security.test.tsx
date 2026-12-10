@@ -8,6 +8,7 @@ import { SettingsView } from "./SettingsView";
 import {
   basePolicy,
   baseStatus,
+  buildSettingsProps,
   pasteInto,
   renderSettings,
 } from "./tests/settings-harness.test.helper";
@@ -35,18 +36,15 @@ describe("SettingsView 安全与权限：分段器即时保存、规则弹窗与
     rerenderHolder.current = (next) => {
       rendered.rerender(
         <SettingsView
-          theme="system"
-          onThemeChange={vi.fn()}
-          isDesktop
-          platform="windows"
-          initialTab="security"
-          runtimeStatus={baseStatus}
-          securityPolicy={next}
-          onSaveProfile={vi.fn().mockResolvedValue(baseStatus)}
-          onDeleteProfile={vi.fn().mockResolvedValue(undefined)}
-          onSyncModels={vi.fn().mockResolvedValue({ models: [] })}
-          onSaveSecurityPolicy={onSaveSecurityPolicy}
-          aboutSlot={null}
+          {...buildSettingsProps({
+            isDesktop: true,
+            platform: "windows",
+            initialTab: "security",
+            runtimeStatus: baseStatus,
+            securityPolicy: next,
+            onSaveSecurityPolicy,
+            aboutSlot: null,
+          }).props}
         />,
       );
     };
@@ -202,18 +200,15 @@ describe("SettingsView 安全与权限：分段器即时保存、规则弹窗与
     rerenderHolder.current = (next) => {
       rendered.rerender(
         <SettingsView
-          theme="system"
-          onThemeChange={vi.fn()}
-          isDesktop
-          platform="windows"
-          initialTab="security"
-          runtimeStatus={baseStatus}
-          securityPolicy={next}
-          onSaveProfile={vi.fn().mockResolvedValue(baseStatus)}
-          onDeleteProfile={vi.fn().mockResolvedValue(undefined)}
-          onSyncModels={vi.fn().mockResolvedValue({ models: [] })}
-          onSaveSecurityPolicy={onSaveSecurityPolicy}
-          aboutSlot={null}
+          {...buildSettingsProps({
+            isDesktop: true,
+            platform: "windows",
+            initialTab: "security",
+            runtimeStatus: baseStatus,
+            securityPolicy: next,
+            onSaveSecurityPolicy,
+            aboutSlot: null,
+          }).props}
         />,
       );
     };
@@ -339,18 +334,15 @@ describe("SettingsView 安全与权限：分段器即时保存、规则弹窗与
     rerenderHolder.current = (next) => {
       rendered.rerender(
         <SettingsView
-          theme="system"
-          onThemeChange={vi.fn()}
-          isDesktop
-          platform="windows"
-          initialTab="security"
-          runtimeStatus={baseStatus}
-          securityPolicy={next}
-          onSaveProfile={vi.fn().mockResolvedValue(baseStatus)}
-          onDeleteProfile={vi.fn().mockResolvedValue(undefined)}
-          onSyncModels={vi.fn().mockResolvedValue({ models: [] })}
-          onSaveSecurityPolicy={onSaveSecurityPolicy}
-          aboutSlot={null}
+          {...buildSettingsProps({
+            isDesktop: true,
+            platform: "windows",
+            initialTab: "security",
+            runtimeStatus: baseStatus,
+            securityPolicy: next,
+            onSaveSecurityPolicy,
+            aboutSlot: null,
+          }).props}
         />,
       );
     };

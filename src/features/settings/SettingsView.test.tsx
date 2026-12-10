@@ -10,6 +10,7 @@ import {
   basePolicy,
   baseStatus,
   baseTerminalShells,
+  buildSettingsProps,
   pasteInto,
   pickCustomSelectOption,
   renderSettings,
@@ -139,28 +140,24 @@ describe("SettingsView 导航、搜索、通用步数上限与状态提示", () 
 
     rerender(
       <SettingsView
-        theme="system"
-        onThemeChange={vi.fn()}
-        isDesktop
-        runtimeStatus={null}
-        runtimeLoading={false}
-        runtimeError={{
-          code: "STORAGE_ERROR",
-          message: "connection.json 权限不足",
-          retryable: false,
-        }}
-        securityPolicy={null}
-        securityPolicyLoading={false}
-        securityPolicyError={{
-          code: "STORAGE_ERROR",
-          message: "policy.json 权限不足",
-          retryable: false,
-        }}
-        onSaveProfile={vi.fn().mockResolvedValue(baseStatus)}
-        onDeleteProfile={vi.fn().mockResolvedValue(undefined)}
-        onSyncModels={vi.fn().mockResolvedValue({ models: [] })}
-        onSaveSecurityPolicy={vi.fn().mockResolvedValue(undefined)}
-        aboutSlot={null}
+        {...buildSettingsProps({
+          isDesktop: true,
+          runtimeStatus: null,
+          runtimeLoading: false,
+          runtimeError: {
+            code: "STORAGE_ERROR",
+            message: "connection.json 权限不足",
+            retryable: false,
+          },
+          securityPolicy: null,
+          securityPolicyLoading: false,
+          securityPolicyError: {
+            code: "STORAGE_ERROR",
+            message: "policy.json 权限不足",
+            retryable: false,
+          },
+          aboutSlot: null,
+        }).props}
       />,
     );
 
@@ -176,20 +173,16 @@ describe("SettingsView 导航、搜索、通用步数上限与状态提示", () 
     // 浏览器预览态不报红框 alert，仅展示平静状态提示并禁用持久化按钮。
     rerender(
       <SettingsView
-        theme="system"
-        onThemeChange={vi.fn()}
-        isDesktop={false}
-        runtimeStatus={null}
-        runtimeLoading={false}
-        runtimeError={null}
-        securityPolicy={null}
-        securityPolicyLoading={false}
-        securityPolicyError={null}
-        onSaveProfile={vi.fn().mockResolvedValue(baseStatus)}
-        onDeleteProfile={vi.fn().mockResolvedValue(undefined)}
-        onSyncModels={vi.fn().mockResolvedValue({ models: [] })}
-        onSaveSecurityPolicy={vi.fn().mockResolvedValue(undefined)}
-        aboutSlot={null}
+        {...buildSettingsProps({
+          isDesktop: false,
+          runtimeStatus: null,
+          runtimeLoading: false,
+          runtimeError: null,
+          securityPolicy: null,
+          securityPolicyLoading: false,
+          securityPolicyError: null,
+          aboutSlot: null,
+        }).props}
       />,
     );
 
@@ -215,17 +208,13 @@ describe("SettingsView 导航、搜索、通用步数上限与状态提示", () 
 
     rerender(
       <SettingsView
-        theme="system"
-        onThemeChange={vi.fn()}
-        isDesktop
-        platform="windows"
-        runtimeStatus={baseStatus}
-        securityPolicy={basePolicy}
-        onSaveProfile={vi.fn().mockResolvedValue(baseStatus)}
-        onDeleteProfile={vi.fn().mockResolvedValue(undefined)}
-        onSyncModels={vi.fn().mockResolvedValue({ models: [] })}
-        onSaveSecurityPolicy={vi.fn().mockResolvedValue(undefined)}
-        aboutSlot={null}
+        {...buildSettingsProps({
+          isDesktop: true,
+          platform: "windows",
+          runtimeStatus: baseStatus,
+          securityPolicy: basePolicy,
+          aboutSlot: null,
+        }).props}
       />,
     );
     const winDragBar = screen
@@ -351,19 +340,15 @@ describe("SettingsView 导航、搜索、通用步数上限与状态提示", () 
     const updatedStatus: RuntimeStatusDto = { ...baseStatus, maxSteps: 120 };
     rerender(
       <SettingsView
-        theme="system"
-        onThemeChange={vi.fn()}
-        isDesktop
-        platform="windows"
-        initialTab="general"
-        runtimeStatus={updatedStatus}
-        securityPolicy={basePolicy}
-        onSaveProfile={vi.fn().mockResolvedValue(updatedStatus)}
-        onDeleteProfile={vi.fn().mockResolvedValue(undefined)}
-        onSyncModels={vi.fn().mockResolvedValue({ models: [] })}
-        onSetMaxSteps={onSetMaxSteps}
-        onSaveSecurityPolicy={vi.fn().mockResolvedValue(undefined)}
-        aboutSlot={null}
+        {...buildSettingsProps({
+          isDesktop: true,
+          platform: "windows",
+          initialTab: "general",
+          runtimeStatus: updatedStatus,
+          securityPolicy: basePolicy,
+          onSetMaxSteps,
+          aboutSlot: null,
+        }).props}
       />,
     );
     expect(screen.getByRole("switch", { name: "不限" })).toHaveAttribute("aria-checked", "false");
@@ -474,45 +459,37 @@ describe("SettingsView 导航、搜索、通用步数上限与状态提示", () 
 
     rerender(
       <SettingsView
-        theme="system"
-        onThemeChange={vi.fn()}
-        isDesktop
-        initialTab="general"
-        runtimeStatus={baseStatus}
-        securityPolicy={basePolicy}
-        terminalShells={{
-          selected: null,
-          effective: null,
-          selectedUnavailable: false,
-          options: baseTerminalShells.options.map((opt) => ({
-            ...opt,
-            available: false,
-            path: null,
-          })),
-        }}
-        onSaveProfile={vi.fn().mockResolvedValue(baseStatus)}
-        onDeleteProfile={vi.fn().mockResolvedValue(undefined)}
-        onSyncModels={vi.fn().mockResolvedValue({ models: [] })}
-        onSaveSecurityPolicy={vi.fn().mockResolvedValue(undefined)}
-        aboutSlot={null}
+        {...buildSettingsProps({
+          isDesktop: true,
+          initialTab: "general",
+          runtimeStatus: baseStatus,
+          securityPolicy: basePolicy,
+          terminalShells: {
+            selected: null,
+            effective: null,
+            selectedUnavailable: false,
+            options: baseTerminalShells.options.map((opt) => ({
+              ...opt,
+              available: false,
+              path: null,
+            })),
+          },
+          aboutSlot: null,
+        }).props}
       />,
     );
     expect(screen.getByRole("status")).toHaveTextContent("不可用");
 
     rerender(
       <SettingsView
-        theme="system"
-        onThemeChange={vi.fn()}
-        isDesktop={false}
-        initialTab="general"
-        runtimeStatus={null}
-        securityPolicy={null}
-        terminalShells={null}
-        onSaveProfile={vi.fn().mockResolvedValue(baseStatus)}
-        onDeleteProfile={vi.fn().mockResolvedValue(undefined)}
-        onSyncModels={vi.fn().mockResolvedValue({ models: [] })}
-        onSaveSecurityPolicy={vi.fn().mockResolvedValue(undefined)}
-        aboutSlot={null}
+        {...buildSettingsProps({
+          isDesktop: false,
+          initialTab: "general",
+          runtimeStatus: null,
+          securityPolicy: null,
+          terminalShells: null,
+          aboutSlot: null,
+        }).props}
       />,
     );
     expect(screen.getByRole("combobox", { name: "终端 shell" })).toBeDisabled();

@@ -3,7 +3,7 @@
 
 import type { TimelineStep } from "@/types/ui-chat";
 
-import { formatTokenCount } from "./step-format";
+import { formatTokenCount } from "../timeline/step-format";
 
 export interface CacheHitStats {
   cacheReadTokens: number;
