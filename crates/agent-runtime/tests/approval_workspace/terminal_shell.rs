@@ -18,9 +18,9 @@ use crate::common::http_mock::{
 };
 use crate::common::{MOCK_WIN_GIT_BIN_BASH, MockShellProbe};
 
-use super::support::{
-    make_configured_runtime, make_runtime_with_shell_probe, resolve_approval, temp_dir,
-};
+#[cfg(windows)]
+use super::support::make_configured_runtime;
+use super::support::{make_runtime_with_shell_probe, resolve_approval, temp_dir};
 
 fn default_denied_patterns() -> Vec<String> {
     DEFAULT_DENIED_PATH_PATTERNS
