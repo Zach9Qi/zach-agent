@@ -90,6 +90,36 @@ impl Context for InspectContext {
     }
 }
 
+struct BlockingPrepareContext {
+    inner: ContextManagerPlugin,
+    entered: Arc<Notify>,
+    release: Arc<Notify>,
+}
+
+impl Context for BlockingPrepareContext {
+    fn prepare(
+        &self,
+        input: ContextInput,
+    ) -> BoxFuture<'_, Result<agent_core::PreparedContext, CoreError>> {
+        let entered = Arc::clone(&self.entered);
+        let release = Arc::clone(&self.release);
+        Box::pin(async move {
+            entered.notify_one();
+            release.notified().await;
+            self.inner.prepare(input).await
+        })
+    }
+
+    fn compact<'a>(
+        &'a self,
+        req: agent_core::CompactionRequest,
+        provider: &'a dyn agent_core::ModelProvider,
+        cancel: agent_core::CancelToken,
+    ) -> BoxFuture<'a, Result<Option<CompactionRecord>, CoreError>> {
+        self.inner.compact(req, provider, cancel)
+    }
+}
+
 struct RecordingCompactHook {
     decision: Mutex<Option<CompactionHookDecision>>,
     seen_before_focus: Mutex<Vec<Option<String>>>,
@@ -136,6 +166,36 @@ impl Hook for RecordingCompactHook {
     }
 }
 
+fn custom_profile_input(
+    profile_id: &str,
+    protocol: ProtocolKindDto,
+    base_url: String,
+    models: &[&str],
+    preferred: &str,
+    model_context_windows: BTreeMap<String, u64>,
+) -> SaveProviderProfileInput {
+    SaveProviderProfileInput {
+        id: profile_id.into(),
+        name: format!("Test-{profile_id}"),
+        preset: ProviderPresetIdDto::Custom,
+        custom: Some(CustomConnectionDto {
+            protocol,
+            base_url,
+            auth_mode: (protocol == ProtocolKindDto::AnthropicMessages)
+                .then_some(agent_runtime::AuthModeDto::ApiKey),
+            include_usage: (protocol == ProtocolKindDto::OpenAiChatCompletions).then_some(true),
+        }),
+        max_output_tokens: None,
+        synced_models: Vec::new(),
+        custom_models: models.iter().map(|s| (*s).to_owned()).collect(),
+        api_key: Some(agent_core::SecretString::new("sk-test-compaction-key")),
+        clear_api_key: false,
+        activate: Some(true),
+        preferred_model: Some(preferred.into()),
+        model_context_windows,
+    }
+}
+
 async fn save_custom_profile(
     runtime: &ChatRuntime,
     profile_id: &str,
@@ -146,26 +206,14 @@ async fn save_custom_profile(
     model_context_windows: BTreeMap<String, u64>,
 ) {
     runtime
-        .save_provider_profile(SaveProviderProfileInput {
-            id: profile_id.into(),
-            name: format!("Test-{profile_id}"),
-            preset: ProviderPresetIdDto::Custom,
-            custom: Some(CustomConnectionDto {
-                protocol,
-                base_url,
-                auth_mode: (protocol == ProtocolKindDto::AnthropicMessages)
-                    .then_some(agent_runtime::AuthModeDto::ApiKey),
-                include_usage: (protocol == ProtocolKindDto::OpenAiChatCompletions).then_some(true),
-            }),
-            max_output_tokens: None,
-            synced_models: Vec::new(),
-            custom_models: models.iter().map(|s| (*s).to_owned()).collect(),
-            api_key: Some(agent_core::SecretString::new("sk-test-compaction-key")),
-            clear_api_key: false,
-            activate: Some(true),
-            preferred_model: Some(preferred.into()),
+        .save_provider_profile(custom_profile_input(
+            profile_id,
+            protocol,
+            base_url,
+            models,
+            preferred,
             model_context_windows,
-        })
+        ))
         .await
         .expect("保存测试连接配置失败");
 }
@@ -852,6 +900,217 @@ async fn compact_session_validates_inputs_handles_compacted_skipped_and_hooks() 
 }
 
 #[tokio::test]
+async fn compact_session_rejects_missing_and_blank_api_keys_without_occupying_slot() {
+    let tmp = temp_dir("compact-missing-key");
+    let driver = Arc::new(MemoryDriver::default());
+    let driver_trait: Arc<dyn super::common::MockCredDriver> =
+        Arc::clone(&driver) as Arc<dyn super::common::MockCredDriver>;
+    let creds = Arc::new(TestCredentialStore::with_driver(
+        "zach-t084-cmp-key",
+        driver_trait,
+    ));
+    let runtime = ChatRuntime::with_components(tmp.config_dir(), creds, no_proxy_client())
+        .expect("构造 ChatRuntime 失败");
+    let mut nokey_input = custom_profile_input(
+        "ant-nokey",
+        ProtocolKindDto::AnthropicMessages,
+        "https://api.anthropic.com".into(),
+        &["claude-sonnet-4-5"],
+        "claude-sonnet-4-5",
+        BTreeMap::new(),
+    );
+    nokey_input.api_key = None;
+    nokey_input.clear_api_key = true;
+    runtime
+        .save_provider_profile(nokey_input)
+        .await
+        .expect("保存无密钥测试连接配置失败");
+    let storage = runtime.storage();
+    storage
+        .create_session(SessionRecord {
+            id: "s-nokey".into(),
+            title: "无密钥单轮会话".into(),
+            model: Some("claude-sonnet-4-5".into()),
+            workspace_root: None,
+            created_at_ms: 1_000,
+            updated_at_ms: 1_100,
+        })
+        .await
+        .expect("创建无密钥单轮会话不应失败");
+    storage
+        .append_messages(
+            "s-nokey",
+            &[
+                StoredMessage {
+                    id: "s-nokey:m0".into(),
+                    session_id: "s-nokey".into(),
+                    seq: 0,
+                    message: Message {
+                        role: Role::User,
+                        content: vec![ContentBlock::Text {
+                            text: "你好".into(),
+                        }],
+                    },
+                    created_at_ms: 1_010,
+                },
+                StoredMessage {
+                    id: "s-nokey:m1".into(),
+                    session_id: "s-nokey".into(),
+                    seq: 1,
+                    message: Message {
+                        role: Role::Assistant,
+                        content: vec![ContentBlock::Text {
+                            text: "你好！".into(),
+                        }],
+                    },
+                    created_at_ms: 1_020,
+                },
+            ],
+        )
+        .await
+        .expect("写入单轮测试消息不应失败");
+
+    // 1. 已选模型但无密钥 -> 预检直接失败返回 MISSING_API_KEY（不返回 skipped/compacted）。
+    let err = runtime
+        .compact_session(CompactSessionInput {
+            session_id: "s-nokey".into(),
+            focus: None,
+        })
+        .await
+        .expect_err("缺失 API 密钥必须返回 MissingApiKey");
+    assert_eq!(err.code, IpcErrorCode::MissingApiKey);
+
+    // 2. 凭据存储中写入全空白密钥 -> 同样快速返回 MISSING_API_KEY。
+    save_custom_profile(
+        &runtime,
+        "ant-nokey",
+        ProtocolKindDto::AnthropicMessages,
+        "https://api.anthropic.com".into(),
+        &["claude-sonnet-4-5"],
+        "claude-sonnet-4-5",
+        BTreeMap::new(),
+    )
+    .await;
+    for secret in driver.entries.lock().expect("entries 锁中毒").values_mut() {
+        *secret = "   ".into();
+    }
+    let blank_err = runtime
+        .compact_session(CompactSessionInput {
+            session_id: "s-nokey".into(),
+            focus: None,
+        })
+        .await
+        .expect_err("空白 API 密钥必须返回 MissingApiKey");
+    assert_eq!(blank_err.code, IpcErrorCode::MissingApiKey);
+}
+
+#[tokio::test]
+async fn compact_session_holds_slot_guard_through_detail_projection() {
+    let tmp = temp_dir("compact-projection-guard");
+    let (base_url, _reqs) = spawn_sse_server(vec![anthropic_sse_text(
+        "<summary>投影期间仍须持有槽位锁</summary>",
+    )])
+    .await;
+    let entered = Arc::new(Notify::new());
+    let release = Arc::new(Notify::new());
+    let driver = Arc::new(MemoryDriver::default());
+    let creds = Arc::new(TestCredentialStore::with_driver(
+        "zach-t084-proj-guard",
+        driver,
+    ));
+    let runtime = Arc::new(
+        ChatRuntime::with_components(tmp.config_dir(), creds, no_proxy_client())
+            .expect("构造 ChatRuntime 失败")
+            .with_context(Arc::new(BlockingPrepareContext {
+                inner: ContextManagerPlugin::default(),
+                entered: Arc::clone(&entered),
+                release: Arc::clone(&release),
+            })),
+    );
+    save_custom_profile(
+        &runtime,
+        "ant-proj-guard",
+        ProtocolKindDto::AnthropicMessages,
+        base_url,
+        &["claude-sonnet-4-5"],
+        "claude-sonnet-4-5",
+        BTreeMap::new(),
+    )
+    .await;
+    seed_two_turn_session(&runtime, "s-proj-guard", "claude-sonnet-4-5").await;
+
+    let rt_handle = Arc::clone(&runtime);
+    let compact_task = tokio::spawn(async move {
+        rt_handle
+            .compact_session(CompactSessionInput {
+                session_id: "s-proj-guard".into(),
+                focus: None,
+            })
+            .await
+    });
+    // `run_compaction` 已完成并进入 `load_and_project_session_detail` 阶段。
+    entered.notified().await;
+
+    let del_err = runtime
+        .delete_session(SessionIdInput {
+            session_id: "s-proj-guard".into(),
+        })
+        .await
+        .expect_err("压缩投影阶段 delete_session 必须被 Compacting 槽位拒绝");
+    assert_eq!(del_err.code, IpcErrorCode::RunAlreadyActive);
+
+    let (sink, _cap) = capture_channel(None);
+    let send_err = runtime
+        .send_message(
+            SendMessageInput {
+                session_id: Some("s-proj-guard".into()),
+                content: "投影竞态消息".into(),
+                workspace_root: None,
+            },
+            sink,
+        )
+        .await
+        .expect_err("压缩投影阶段 send_message 必须被 Compacting 槽位拒绝");
+    assert_eq!(send_err.code, IpcErrorCode::RunAlreadyActive);
+
+    let rw_err = runtime
+        .rewind_session(RewindSessionInput {
+            session_id: "s-proj-guard".into(),
+            message_id: "s-proj-guard:msg:0".into(),
+        })
+        .await
+        .expect_err("压缩投影阶段 rewind_session 必须被 Compacting 槽位拒绝");
+    assert_eq!(rw_err.code, IpcErrorCode::RunAlreadyActive);
+
+    let cmp_err = runtime
+        .compact_session(CompactSessionInput {
+            session_id: "s-proj-guard".into(),
+            focus: None,
+        })
+        .await
+        .expect_err("压缩投影阶段重入 compact_session 必须被互斥拒绝");
+    assert_eq!(cmp_err.code, IpcErrorCode::RunAlreadyActive);
+
+    release.notify_one();
+    let result = compact_task
+        .await
+        .expect("compact_session task join 失败")
+        .expect("释放投影阻断后 compact_session 应成功");
+    assert_eq!(result.status, CompactSessionOutcomeDto::Compacted);
+    assert!(!result.detail.is_active);
+    assert_eq!(result.detail.compactions.len(), 1);
+    assert!(result.detail.context_status.is_some());
+
+    let deleted: DeleteSessionAck = runtime
+        .delete_session(SessionIdInput {
+            session_id: "s-proj-guard".into(),
+        })
+        .await
+        .expect("compact_session 完全返回后 delete_session 应成功");
+    assert!(deleted.deleted);
+}
+
+#[tokio::test]
 async fn compact_session_enforces_slot_exclusion_and_returns_cancelled_without_persistence() {
     let tmp = temp_dir("compact-slot-cancel");
     let entered = Arc::new(Notify::new());
@@ -1023,8 +1282,10 @@ async fn rewind_session_and_overflow_recovery_maintain_compaction_and_step_align
 
     let driver = Arc::new(MemoryDriver::default());
     let creds = Arc::new(TestCredentialStore::with_driver("zach-t084-ovf", driver));
+    let hook = Arc::new(RecordingCompactHook::new(CompactionHookDecision::Continue));
     let runtime = ChatRuntime::with_components(tmp.config_dir(), creds, no_proxy_client())
-        .expect("构造 ChatRuntime 失败");
+        .expect("构造 ChatRuntime 失败")
+        .with_hooks(vec![Arc::clone(&hook) as Arc<dyn Hook>]);
     // 关闭步前自动压缩，确保由本轮第 0 步 StopReason::ContextWindowExceeded 触发 Path-2 恢复。
     runtime
         .set_compaction_settings(SetCompactionSettingsInput {
@@ -1086,6 +1347,15 @@ async fn rewind_session_and_overflow_recovery_maintain_compaction_and_step_align
     );
     assert!(!compacted_event.summary_text.contains("sk-ant-secret-99999"));
     assert!(compacted_event.summary_text.contains("[REDACTED]"));
+    assert_eq!(
+        hook.before_calls.load(Ordering::SeqCst),
+        1,
+        "send_message 触发溢流压缩时必须透传 ChatRuntime::with_hooks"
+    );
+    assert_eq!(
+        *hook.after_ids.lock().expect("after_ids 锁中毒"),
+        vec![compacted_event.id.clone()]
+    );
     assert!(events.iter().any(|e| matches!(
         e.event,
         ChatStreamEvent::RunFinished {
@@ -1155,6 +1425,10 @@ async fn rewind_session_and_overflow_recovery_maintain_compaction_and_step_align
     assert!(rw.detail.compactions.is_empty());
     assert!(rw.detail.context_status.is_some());
 
+    assert_compaction_failed_stream_event_redacts_secrets();
+}
+
+fn assert_compaction_failed_stream_event_redacts_secrets() {
     // 验证 ContextCompactionFailed 流事件脱敏（不泄露 Bearer / sk- 密钥）。
     let failed_proj = project_agent_event(&AgentEvent::ContextCompactionFailed {
         session_id: "s".into(),

@@ -135,9 +135,6 @@ impl ChatRuntime {
         )
         .await;
 
-        // 压缩完成后先释放 `Compacting` 槽位再投影最新详情，确保返回给调用方的 `detail.isActive` 为 `false`。
-        drop(slot_guard);
-
         let (status, compaction) = match outcome {
             Ok(CompactionExecutionOutcome::Compacted(record)) => (
                 CompactSessionOutcomeDto::Compacted,
@@ -148,9 +145,12 @@ impl ChatRuntime {
             Err(err) => return Err(to_ipc_error(&err)),
         };
 
+        // 在 `Compacting` 槽位保护下完成最新详情与上下文水位投影，防止 `delete_session` / `send_message` / `rewind_session` 在此期间并发插队。
+        // `SessionExecutionState::is_active` 仅对 `Running` 为真，故投影得到的 `detail.is_active` 仍为 `false`。
         let detail = self
             .load_and_project_session_detail(&input.session_id)
             .await?;
+        drop(slot_guard);
         Ok(CompactSessionResultDto {
             status,
             detail,
