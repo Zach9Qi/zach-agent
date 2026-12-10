@@ -1,6 +1,6 @@
 ---
 status: active
-updated: 2026-11-30
+updated: 2026-12-10
 ---
 
 # 产品愿景
@@ -38,7 +38,7 @@ updated: 2026-11-30
 |---|---|---|
 | M1 | 日常主力使用的极简多模型桌面助手 | 独立 Rust 微内核 crate；SQLite 会话与 Trace 插件；基础上下文预算插件；三大模型协议（`Anthropic Messages`、`OpenAI Responses`、`OpenAI Chat Completions`）与系统钥匙串设置；文件沙箱与受控终端工具及流内审批；苹果风无边框双栏 UI 与原位展开的结构化步骤时间轴 |
 | M2 | 用 TypeScript 插件扩展企业工具与协作 | 基于 Bun 的 `ts-plugin-host` 隔离宿主与 `@zach-agent/plugin-sdk`（Tool / RAG 接口 / Hook + 声明式配置 Schema）；左栏`插件`管理面板；官方网页读取与子 Agent 委托插件 |
-| M3 | 接入本地混合知识库与企业级审计导出 | 官方 SQLite FTS5 + 远端 Embedding 混合 RAG 插件与左栏`知识库`视图；超长会话自动摘要压缩；左栏`用量与审计`明细统计及结构化审计记录导出 |
+| M3 | 接入本地混合知识库与企业级审计导出 | 官方 SQLite FTS5 + 远端 Embedding 混合 RAG 插件与左栏`知识库`视图；超长会话自动摘要压缩（已于 M2 前置通过 [ADR-0025](../architecture/adr/0025-context-management-and-compaction.md) 提前交付）；左栏`用量与审计`明细统计及结构化审计记录导出 |
 
 ## 约束
 - **目标平台**：首发对齐 Windows 与 macOS 双桌面端交互与窗口体验；Linux 保持编译与核心单测通过。

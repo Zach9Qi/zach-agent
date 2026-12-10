@@ -84,11 +84,11 @@ fn skip_quoted_string(chars: &[char], start: usize, line: &mut usize) -> (usize,
 
 fn char_literal_len(chars: &[char], start: usize) -> Option<usize> {
     match (chars.get(start + 1), chars.get(start + 2)) {
-        (Some('\\'), _) => chars[start + 2..]
+        (Some('\\'), Some(escaped)) if *escaped != '\n' => chars[start + 3..]
             .iter()
             .position(|&ch| ch == '\'' || ch == '\n')
-            .and_then(|p| (chars[start + 2 + p] == '\'').then_some(p + 3)),
-        (Some(ch), Some('\'')) if *ch != '\n' => Some(3),
+            .and_then(|p| (chars[start + 3 + p] == '\'').then_some(p + 4)),
+        (Some(ch), Some('\'')) if *ch != '\n' && *ch != '\'' => Some(3),
         _ => None,
     }
 }

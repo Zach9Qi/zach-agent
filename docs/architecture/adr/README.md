@@ -29,7 +29,7 @@ updated: 2026-12-10
 | [0018](0018-step-model-timing-and-directional-tokens.md) | 单步模型名、首字/模型计时、ModelFinished 流事件与上下行 Token 契约（演进 0007、0008、0010、0011、0017） | accepted |
 | [0019](0019-live-model-progress-and-structured-step-metrics-ui.md) | 实时模型进度流事件与全链路动态计时、结构化步指标 UI 契约（演进 0010、0015、0017、0018） | accepted |
 | [0020](0020-architecture-boundaries-and-primitives-extraction.md) | 全仓架构边界重组、公共原语下沉与模块化拆分契约 | accepted |
-| [0021](0021-config-file-split-and-provider-presets.md) | 配置文件拆分、服务商预设注册表、兼容选项收敛与保存后模型同步契约（部分取代 0013、0014） | accepted（模块落点、ChatRuntime 签名与集成测试由 0024 迁入 crates/agent-runtime/；命令数由 T-061、0022、0023 扩至 25 项） |
+| [0021](0021-config-file-split-and-provider-presets.md) | 配置文件拆分、服务商预设注册表、兼容选项收敛与保存后模型同步契约（部分取代 0013、0014） | accepted（模块落点、ChatRuntime 签名与集成测试由 0024 迁入 crates/agent-runtime/；命令数由 T-061、0022、0023、0025 扩至 27 项） |
 | [0022](0022-terminal-shell-selection-and-syntax-scoped-approval.md) | 受控终端 shell 可选择、移除 cmd.exe 与按 shell 语法授权契约（部分取代 0012） | accepted |
 | [0023](0023-message-timestamps-and-session-rewind.md) | 对话消息时间戳、用户消息复制与会话回退（含文件快照还原）契约 | accepted |
 | [0024](0024-headless-agent-runtime-and-turn-outcomes.md) | 无头运行时抽离、显式回合终态记录与前端共享/开发隔离层契约（演进 0003、0006、0010、0011、0020、0021、0023） | accepted |

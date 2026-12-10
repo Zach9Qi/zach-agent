@@ -13,10 +13,10 @@ updated: 2026-12-10
 
 当前进行中的计划：
 - [M1 日常主力使用的极简多模型桌面助手](active/M1-desktop-assistant.md)
-- [受控终端 shell 可选择](active/terminal-shell-selection.md)
-- [对话消息时间戳、用户消息复制与会话回退](active/message-timestamps-and-rewind.md)
 
 已完成的计划：
 - [M1.5 全仓架构边界重组与去债重构](completed/M1.5-architecture-refactor.md)
+- [受控终端 shell 可选择](completed/terminal-shell-selection.md)
+- [对话消息时间戳、用户消息复制与会话回退](completed/message-timestamps-and-rewind.md)
 - [全仓代码结构与 Harness 体系完整治理](completed/arch-and-harness-remediation.md)
 - [独立上下文管理与检查点压缩（M2 前置）](completed/context-management.md)

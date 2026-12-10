@@ -1,6 +1,6 @@
 ---
-status: active
-updated: 2026-12-09
+status: done
+updated: 2026-12-10
 ---
 
 # 执行计划：对话消息时间戳、用户消息复制与会话回退
