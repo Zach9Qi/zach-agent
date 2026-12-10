@@ -2186,4 +2186,119 @@ describe("ChatWorkspace 键盘交互、流式状态与安全渲染", () => {
     await user.click(busyRewindBtn);
     expect(onRequestRewind).not.toHaveBeenCalled();
   });
+
+  it("T-073 输入舱下方按需渲染会话统计信息带（总耗时、速率、缓存命中），无步骤时整行隐藏", () => {
+    const { rerender } = renderWorkspace({
+      messages: [
+        { id: "u-1", role: "user", content: "纯文本问答", createdAtMs: 1_700_000_000_000 },
+        {
+          id: "a-1",
+          role: "assistant",
+          content: "直接回答",
+          createdAtMs: 1_700_000_001_000,
+          status: "completed",
+        },
+      ],
+    });
+    expect(screen.queryByRole("region", { name: "会话统计" })).toBeNull();
+
+    // 仅含耗时的步骤：只渲染耗时，不虚构速率与 0% 缓存命中。
+    rerender(
+      <ChatWorkspace
+        isDesktop={true}
+        runtimeStatus={readyStatus}
+        runtimeLoading={false}
+        runtimeError={null}
+        messages={[
+          { id: "u-1", role: "user", content: "执行一次", createdAtMs: 1_700_000_000_000 },
+          {
+            id: "a-1",
+            role: "assistant",
+            content: "完成",
+            createdAtMs: 1_700_000_002_000,
+            status: "completed",
+            steps: [
+              {
+                id: "r1:step:0",
+                stepIndex: 0,
+                status: "completed",
+                durationMs: 18_400,
+                toolCalls: [],
+              },
+            ],
+          },
+        ]}
+        draft=""
+        isStreaming={false}
+        chatError={null}
+        onDraftChange={vi.fn()}
+        onSend={vi.fn()}
+        onStop={vi.fn()}
+        onOpenSettings={vi.fn()}
+      />,
+    );
+    const partialBar = screen.getByRole("region", { name: "会话统计" });
+    expect(partialBar).toHaveTextContent("耗时 18.4s");
+    expect(partialBar).not.toHaveTextContent("tok/s");
+    expect(partialBar).not.toHaveTextContent("缓存命中");
+
+    // 完整上报耗时、速率与缓存读：三项同时渲染并附精确悬浮说明。
+    rerender(
+      <ChatWorkspace
+        isDesktop={true}
+        runtimeStatus={readyStatus}
+        runtimeLoading={false}
+        runtimeError={null}
+        messages={[
+          { id: "u-1", role: "user", content: "多步分析", createdAtMs: 1_700_000_000_000 },
+          {
+            id: "a-1",
+            role: "assistant",
+            content: "分析完成",
+            createdAtMs: 1_700_000_084_000,
+            status: "completed",
+            steps: [
+              {
+                id: "r1:step:0",
+                stepIndex: 0,
+                status: "completed",
+                durationMs: 84_000,
+                firstTokenMs: 400,
+                modelDurationMs: 2_400,
+                usage: {
+                  inputTokens: 1_000,
+                  outputTokens: 125,
+                  cacheReadTokens: 740,
+                },
+                toolCalls: [],
+              },
+            ],
+          },
+        ]}
+        draft=""
+        isStreaming={false}
+        chatError={null}
+        onDraftChange={vi.fn()}
+        onSend={vi.fn()}
+        onStop={vi.fn()}
+        onOpenSettings={vi.fn()}
+      />,
+    );
+    const fullBar = screen.getByRole("region", { name: "会话统计" });
+    expect(fullBar).toHaveTextContent("耗时 1m 24s");
+    expect(fullBar).toHaveTextContent("62.5 tok/s");
+    expect(fullBar).toHaveTextContent("缓存命中 74%");
+    expect(fullBar.querySelector("[data-session-duration]")).toHaveAttribute(
+      "title",
+      "本会话累计执行耗时 1m 24s（统计 1 步）",
+    );
+    expect(fullBar.querySelector("[data-session-rate]")).toHaveAttribute(
+      "title",
+      "本会话平均速率 62.5 tok/s：下行 125 / 纯生成 2.0s（统计 1 步）",
+    );
+    expect(fullBar.querySelector("[data-session-cache]")).toHaveAttribute(
+      "title",
+      "本会话缓存命中 74%：缓存读 740 / 上行 1,000（统计 1 步）",
+    );
+  });
 });

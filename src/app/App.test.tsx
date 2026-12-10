@@ -263,13 +263,20 @@ describe("App 桌面工作台：窗口外观、冷启动与会话管理", () => 
     expect(harness.deleteInputs).toEqual([{ sessionId: "s-earlier" }]);
   });
 
-  it("T-055 标题栏展示当前会话按 Token 加权的缓存命中率，切到无缓存上报的会话后隐藏", async () => {
+  it("T-055/T-073 输入舱下方展示会话总耗时、加权速率与缓存命中率，顶栏不再渲染缓存胶囊且切会话同步显隐", async () => {
     const now = Date.now();
-    const cachedStep = (id: string, stepIndex: number, usage: TokenUsageDto) => ({
+    const cachedStep = (
+      id: string,
+      stepIndex: number,
+      usage: TokenUsageDto,
+      timing?: { durationMs?: number; firstTokenMs?: number; modelDurationMs?: number },
+    ) => ({
       id,
       stepIndex,
       model: "claude-sonnet-4-5",
-      durationMs: 900,
+      durationMs: timing?.durationMs ?? 900,
+      ...(timing?.firstTokenMs !== undefined ? { firstTokenMs: timing.firstTokenMs } : {}),
+      ...(timing?.modelDurationMs !== undefined ? { modelDurationMs: timing.modelDurationMs } : {}),
       usage,
       toolCalls: [],
       status: "completed" as const,
@@ -280,6 +287,7 @@ describe("App 桌面工作台：窗口外观、冷启动与会话管理", () => 
       initialSessions: [
         { id: "s-cache", title: "缓存会话", createdAtMs: now - 10, updatedAtMs: now, isActive: false },
         { id: "s-plain", title: "无缓存会话", createdAtMs: now - 20, updatedAtMs: now - 20, isActive: false },
+        { id: "s-text", title: "纯文本会话", createdAtMs: now - 30, updatedAtMs: now - 30, isActive: false },
       ],
       initialMessages: {
         "s-cache": [
@@ -291,13 +299,23 @@ describe("App 桌面工作台：窗口外观、冷启动与会话管理", () => 
             createdAtMs: now - 5,
             status: "completed",
             steps: [
-              cachedStep("run-c1:step:0", 0, {
-                inputTokens: 900,
-                outputTokens: 200,
-                cacheReadTokens: 420,
-                cacheCreationTokens: 80,
-              }),
-              cachedStep("run-c1:step:1", 1, { inputTokens: 200, outputTokens: 100 }),
+              cachedStep(
+                "run-c1:step:0",
+                0,
+                {
+                  inputTokens: 900,
+                  outputTokens: 200,
+                  cacheReadTokens: 420,
+                  cacheCreationTokens: 80,
+                },
+                { durationMs: 1_500, firstTokenMs: 400, modelDurationMs: 1_400 },
+              ),
+              cachedStep(
+                "run-c1:step:1",
+                1,
+                { inputTokens: 200, outputTokens: 100 },
+                { durationMs: 1_700, firstTokenMs: 300, modelDurationMs: 1_300 },
+              ),
             ],
           },
           { id: "c-u2", role: "user", content: "第二轮", createdAtMs: now - 3 },
@@ -307,7 +325,14 @@ describe("App 桌面工作台：窗口外观、冷启动与会话管理", () => 
             content: "第二轮完成",
             createdAtMs: now,
             status: "completed",
-            steps: [cachedStep("run-c2:step:0", 0, { inputTokens: 1500, outputTokens: 30, cacheReadTokens: 1000 })],
+            steps: [
+              cachedStep(
+                "run-c2:step:0",
+                0,
+                { inputTokens: 1500, outputTokens: 30, cacheReadTokens: 1000 },
+                { durationMs: 900 },
+              ),
+            ],
           },
         ],
         "s-plain": [
@@ -318,8 +343,12 @@ describe("App 桌面工作台：窗口外观、冷启动与会话管理", () => 
             content: "无缓存回复",
             createdAtMs: now - 20,
             status: "completed",
-            steps: [cachedStep("run-p1:step:0", 0, { inputTokens: 300, outputTokens: 20 })],
+            steps: [cachedStep("run-p1:step:0", 0, { inputTokens: 300, outputTokens: 20 }, { durationMs: 900 })],
           },
+        ],
+        "s-text": [
+          { id: "t-u1", role: "user", content: "纯文本", createdAtMs: now - 35 },
+          { id: "t-a1", role: "assistant", content: "无步骤回复", createdAtMs: now - 30, status: "completed" },
         ],
       },
     });
@@ -328,22 +357,30 @@ describe("App 桌面工作台：窗口外观、冷启动与会话管理", () => 
     const banner = screen.getByRole("banner");
     await waitFor(() => {
       expect(banner).toHaveTextContent("缓存会话");
-      expect(banner.querySelector("[data-session-cache]")).not.toBeNull();
+      expect(screen.getByRole("region", { name: "会话统计" })).toBeVisible();
     });
-    const indicator = banner.querySelector("[data-session-cache]") as HTMLElement;
-    expect(indicator).toHaveTextContent("缓存命中 59%");
-    expect(indicator).toHaveAttribute("data-tauri-drag-region");
-    // Tauri 拖拽属性不向子元素传递：指示器内每个元素都须挂载，按住百分比也能拖动窗口。
-    const indicatorChildren = indicator.querySelectorAll("*");
-    expect(indicatorChildren.length).toBeGreaterThan(0);
-    for (const child of indicatorChildren) {
-      expect(child).toHaveAttribute("data-tauri-drag-region");
-    }
-    expect(indicator).toHaveAttribute(
+    // 顶栏不再承载缓存命中率胶囊。
+    expect(banner.querySelector("[data-session-cache]")).toBeNull();
+
+    const metricsBar = screen.getByRole("region", { name: "会话统计" });
+    expect(metricsBar.closest("[data-composer-dock]")).not.toBeNull();
+    const durationEl = metricsBar.querySelector("[data-session-duration]") as HTMLElement;
+    const rateEl = metricsBar.querySelector("[data-session-rate]") as HTMLElement;
+    const cacheEl = metricsBar.querySelector("[data-session-cache]") as HTMLElement;
+    expect(durationEl).toHaveTextContent("耗时 4.1s");
+    expect(durationEl).toHaveAttribute("title", "本会话累计执行耗时 4.1s（统计 3 步）");
+    expect(rateEl).toHaveTextContent("150 tok/s");
+    expect(rateEl).toHaveAttribute(
+      "title",
+      "本会话平均速率 150.0 tok/s：下行 300 / 纯生成 2.0s（统计 2 步）",
+    );
+    expect(cacheEl).toHaveTextContent("缓存命中 59%");
+    expect(cacheEl).toHaveAttribute(
       "title",
       "本会话缓存命中 59%：缓存读 1,420 / 上行 2,400 · 缓存写 80（统计 2 步）",
     );
-    // T-056：标题栏整会话命中率与各回合汇总条本轮命中率共存且各自独立统计。
+
+    // T-056：整会话统计与各回合汇总条本轮命中率共存且各自独立统计。
     const turnCaches = Array.from(document.querySelectorAll('[data-cache-scope="turn"]'));
     expect(turnCaches).toHaveLength(2);
     expect(turnCaches[0]).toHaveTextContent("缓存 47%");
@@ -357,13 +394,25 @@ describe("App 桌面工作台：窗口外观、冷启动与会话管理", () => 
       "本轮缓存命中 67%：缓存读 1,000 / 上行 1,500（统计 1 步）",
     );
 
+    // 切到仅含耗时的无缓存会话：隐藏缓存命中与速率，保留累计耗时。
     await userEvent.click(screen.getByRole("button", { name: "无缓存会话" }));
     await waitFor(() => {
       expect(screen.getByRole("banner")).toHaveTextContent("无缓存会话");
       expect(document.querySelector('[data-timeline-step="run-p1:step:0"]')).not.toBeNull();
     });
-    expect(screen.getByRole("banner").querySelector("[data-session-cache]")).toBeNull();
+    const plainBar = screen.getByRole("region", { name: "会话统计" });
+    expect(plainBar.querySelector("[data-session-duration]")).toHaveTextContent("耗时 900ms");
+    expect(plainBar.querySelector("[data-session-rate]")).toBeNull();
+    expect(plainBar.querySelector("[data-session-cache]")).toBeNull();
     expect(document.querySelector('[data-cache-scope="turn"]')).toBeNull();
+
+    // 切到无步骤纯文本会话：整条会话统计信息带完全隐藏。
+    await userEvent.click(screen.getByRole("button", { name: "纯文本会话" }));
+    await waitFor(() => {
+      expect(screen.getByRole("banner")).toHaveTextContent("纯文本会话");
+      expect(screen.getByText("无步骤回复")).toBeVisible();
+    });
+    expect(screen.queryByRole("region", { name: "会话统计" })).toBeNull();
   });
 
   it("冷启动 list_sessions 返回前用户已主动点击新建会话，返回后不得劫持画布", async () => {

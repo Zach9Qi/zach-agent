@@ -96,7 +96,7 @@ export interface TitleBarProps {
   leadingAction?: ReactNode;
   /** 标题紧邻的轻量上下文徽标（如已绑定的工作区目录名）。 */
   badge?: ReactNode;
-  /** 标题之后、窗口三键之前的只读状态插槽（如会话缓存命中率，T-055）。 */
+  /** 标题之后、窗口三键之前的可选只读状态插槽。 */
   trailing?: ReactNode;
 }
 

@@ -12,7 +12,7 @@ updated: 2026-12-09
 默认窗口尺寸 `1280 × 800`（最小 `880 × 560`），整体以 `bg-surface-sidebar` 为外框底座，取消横贯全宽的传统标题栏，保持左右两栏独立通顶：
 
 - **左栏（Sidebar）**：默认宽 `248px`（允许收折），底色 `bg-surface-sidebar`。顶部保留 `44px` 拖拽区（`data-tauri-drag-region`），展示克制品牌徽标与收折侧栏按钮。
-- **右栏（Main Canvas Sheet）**：`flex-1 min-w-0`，底色 `bg-surface-canvas`，上、右、下三边始终贴齐窗口边缘（不留底座边距、无圆角），只靠 `shadow-sheet` 在与左栏相接的左缘形成一道发丝分隔与轻微纵深；最大化与否布局一致，Windows 三键因此恒在窗口右上角热区，关闭键悬停红底也不会被圆角裁切。画布内分两层：顶部 `44px` 固定导航条（`bg-surface-canvas border-b border-hairline`，承载当前会话标题、已绑定工作区微标签、右侧缓存命中率胶囊与窗口三键）位于滚动区之外；其下 `data-canvas-scroll` 才是唯一的纵向滚动区，滚动条只覆盖正文高度，不会延伸到顶栏与三键旁。
+- **右栏（Main Canvas Sheet）**：`flex-1 min-w-0`，底色 `bg-surface-canvas`，上、右、下三边始终贴齐窗口边缘（不留底座边距、无圆角），只靠 `shadow-sheet` 在与左栏相接的左缘形成一道发丝分隔与轻微纵深；最大化与否布局一致，Windows 三键因此恒在窗口右上角热区，关闭键悬停红底也不会被圆角裁切。画布内分两层：顶部 `44px` 固定导航条（`bg-surface-canvas border-b border-hairline`，承载当前会话标题、已绑定工作区微标签与窗口三键）位于滚动区之外；其下 `data-canvas-scroll` 才是唯一的纵向滚动区，滚动条只覆盖正文高度，不会延伸到顶栏与三键旁。
 - **跨平台窗口控制**：
   - **macOS**：Rust 窗口启用原生 `titleBarStyle: "Overlay"`，原生红黄绿交通灯嵌在左栏左上角；左栏顶部为交通灯预留 `72px` 左侧安全距。
   - **Windows**：保持 `decorations: false`，只在右栏顶部最右侧渲染 3 个极简控件（宽 `44px`、高 `44px`、`rounded-none`、居中 `12×12` 视口 / `10×10` 等宽 Windows 线性图标；最大化时中间按钮自动切为重叠双框“还原”图标并同步 `aria-label="还原"`）；最小化/最大化悬停用 `bg-fill-hover`，关闭悬停用 `bg-danger text-on-danger`。
@@ -64,7 +64,7 @@ Agent 执行推理、中间正文输出、文件读写与命令执行时，按�
   - **极简微分组（次行与顶部汇总条指标区共享）**：容器采用 `bg-surface-subtle rounded-xs px-1.5 py-0.5 text-meta tabular-nums`，组内相邻子项以 `h-2.5 w-px bg-hairline` 发丝竖线隔开，图标统一 `12px` `strokeWidth={1.6}`：
     - **计时/速率组**：`Clock` + 弱灰标签（`等待首字`/`首字`）+ 深墨数值（`font-medium text-fg`，等待首字期间实时跳动 `等待首字 X.Xs`，首个有效输出到达即刻锁定精确 `首字 Xms`）；有速率时竖线后接 `Gauge` + 深墨数值（百以下一位小数、百级取整、千级起 `1.2k`，`title` 给出精确值）+ 弱灰单位 `tok/s`；
     - **上下行 Token 组**：`ArrowUp` + 深墨上行；仅当收到真实下行时才以竖线隔开并渲染 `ArrowDown` + 深墨下行（流首仅知上行时绝不虚构 `↓0`）。数值四舍五入后小于 `1,000` 原样显示，千级起缩写为 `1.5k` / `12.3k` / `123k` / `1.2M`，悬浮 `title` 给出精确千分位；流中增长按 `400ms` 缓出逐帧过渡（首次出现直显、下降立即跳变、终态立即落定、`prefers-reduced-motion` 下不过渡）。展开详情 `<dl>` 网格始终显示精确值。
-    - **缓存命中组**（[T-055](../specs/T-055-cache-hit-rate-ui.md)、[T-056](../specs/T-056-turn-summary-rate-and-cache.md)）：紧随 Token 组，弱灰标签 `缓存` + 深墨整数百分比（如 `缓存 47%`，非零不足 1% 显示 `<1%`），悬浮 `title` 给出精确缓存读 / 上行（及缓存写；回合级附前缀 `本轮` 与统计步数）；仅当协议真实上报缓存读时渲染，未上报绝不显示 `0%`。回合汇总条仅在终态展示本轮缓存命中率与本轮加权平均纯生成速率（按 `Σ下行 / Σ纯生成耗时` 与总耗时同组、以发丝竖线隔开），运行态保持精简不展示；展开详情 Token 段在 `缓存写` 后追加 `缓存命中`；会话级命中率以只读弱灰文本 `缓存命中 47%` 置于标题栏标题右侧、窗口三键之前，无可统计步骤时不渲染。
+    - **缓存命中组**（[T-055](../specs/T-055-cache-hit-rate-ui.md)、[T-056](../specs/T-056-turn-summary-rate-and-cache.md)）：紧随 Token 组，弱灰标签 `缓存` + 深墨整数百分比（如 `缓存 47%`，非零不足 1% 显示 `<1%`），悬浮 `title` 给出精确缓存读 / 上行（及缓存写；回合级附前缀 `本轮` 与统计步数）；仅当协议真实上报缓存读时渲染，未上报绝不显示 `0%`。回合汇总条仅在终态展示本轮缓存命中率与本轮加权平均纯生成速率（按 `Σ下行 / Σ纯生成耗时` 与总耗时同组、以发丝竖线隔开），运行态保持精简不展示；展开详情 Token 段在 `缓存写` 后追加 `缓存命中`；会话级总耗时、平均速率与缓存命中率统一置于输入舱下方只读信息带（见第 6 节）。
   - **终态默认全步展开**：终态（含多步正常完成与异常终态）展开外层时间轴时，**所有 `第 1 步..第 N 步` 默认全部展开**，方便一次扫视全流程每步结果而无需逐个点击；单步步头仍可手动收起，步内各条推理与工具的原始大段详情保持按需点击展开。若流中用户主动切换至按步视图，保持已有后继的已完成步即时收起、运行/失败/末步展开的紧凑规则。
   - 步内依次呈现：① 推理摘要行（`14px` `Lightbulb`；无推理且无工具/可见正文时为 `模型响应` 行，运行态紧邻呼吸点跳动秒表；两者展开详情区 `UsageDetail` 改为结构化响应式 `<dl>` 键值网格，以 `border-t border-hairline` 分隔模型名（整行 `break-all`）、计时段（首字 / 模型 / 整步 / 速率）与 Token 段（上行 / 下行 / 缓存读 / 缓存写 / 推理））；② 该步中间文本或中断前部分文本（收尾步不重复）；③ 语义化工具调用行（运行态紧邻呼吸点跳动秒表、下方已挂未决审批卡时暂停并去掉重复状态与呼吸点，点击展开 `bg-surface-subtle rounded-sm font-mono text-meta` 详情块，失败时仅该步骤/工具图标与报错行切 `text-danger`）；④ 归属该步的流内审批卡；⑤ 无工具行承接的异常/中止状态行。
 
@@ -86,9 +86,8 @@ Agent 执行推理、中间正文输出、文件读写与命令执行时，按�
 
 ## 6. 底部悬浮输入舱（Floating Composer）
 
-- 停靠层与底距：停靠层 `sticky bottom-0 z-10 w-full` 贴着画布底边，输入舱再收进
-  `mx-auto w-full max-w-[840px] px-6 pt-2 pb-4` 的工作列，距画布底部 `16px` **只由工作列 `pb-4` 提供**；
-  不要在停靠层再写 `bottom-4`（会叠成 32px，并让投影与按钮定位跟着漂）。
+- 停靠层与底距：停靠层 `sticky bottom-0 z-10 w-full` 贴着画布底边，输入舱收进 `mx-auto w-full max-w-[840px] px-6 pt-2` 的工作列（无会话统计时底距 `pb-4`，展示会话统计信息带时底距 `pb-2`）；不要在停靠层再写 `bottom-4`。
+- 会话级指标信息带（[T-073](../specs/T-073-session-metrics-bar-ui.md)）：紧跟输入舱正下方、居中单行无边框无底色只读带（`mt-2 text-meta text-fg-secondary tabular-nums`，数值 `font-medium text-fg`，`12px` 图标与 `1px` `bg-hairline` 发丝竖线分隔），按需展示已结束步骤累计执行耗时、加权纯生成速率与缓存命中率并附精确 `title`；无数据时整行隐藏。
 - 容器：`bg-surface-raised rounded-lg shadow-composer px-4 pt-3 pb-2.5`。聚焦时用实色 1px 焦点环 `focus-within:ring-1 focus-within:ring-accent`（对比度 ≥ 3:1），不做外发光，不用 `ring-accent/35` 这类透明度修饰：文本框本身无边框，这个环是唯一的焦点指示。
 - 输入区：无边框自适应多行文本框（`text-body`，占位符 `text-fg-tertiary`，必须带 `aria-label`），默认 1–2 行（`min-h-11`），经 `useAutoResizeTextarea` 跨平台按 `scrollHeight` 扩展至 `min(140px, 22vh)`（默认窗口约 6 行、最小 `560px` 窗口约 5 行）后内部滚动，清空后自动回缩。
 - 底部工具行：顶部以 `border-t border-hairline` 分隔；左侧放模型选择轻实体胶囊（`border-hairline bg-surface-subtle`，开启思考时展示 `bg-accent-soft text-accent` 强度微标；分栏浮层将「前往模型广场」收敛为标题行右侧紧邻关闭键的轻量 `Blocks` 图标按钮，消除底部双栏并收紧弹层高度）与工作区纯选择器胶囊（已绑定时文件夹图标显 `text-accent`）；右侧单一 `32×32px` 青瓷松石实心主按钮（`rounded-full`，`bg-ink text-on-ink btn-primary-depth hover:bg-ink-hover`），空输入时禁用降透明度，生成中切为停止图标。当存在未决审批卡阻塞当前回合时，输入区占位符切为审批等待提示，停止按钮临时退为描边态（`variant="outline"`），把当前视野内唯一的实心主动作权重留给审批卡的 `仅本次允许`。

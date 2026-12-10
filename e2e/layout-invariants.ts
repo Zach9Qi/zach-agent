@@ -16,10 +16,12 @@ export async function measureChatLayout(page: Page): Promise<ChatLayoutMetrics> 
     if (!scroller || !form) {
       throw new Error("缺少主画布滚动容器或输入舱表单");
     }
+    const metricsBar = main?.querySelector("[data-session-metrics]");
+    const bottomAnchor = metricsBar ?? form;
     const scrollerRect = scroller.getBoundingClientRect();
-    const formRect = form.getBoundingClientRect();
+    const anchorRect = bottomAnchor.getBoundingClientRect();
     return {
-      gapBelowComposer: scrollerRect.bottom - formRect.bottom,
+      gapBelowComposer: scrollerRect.bottom - anchorRect.bottom,
       horizontalOverflow: scroller.scrollWidth - scroller.clientWidth,
     };
   });
