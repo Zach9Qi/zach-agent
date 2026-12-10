@@ -4,6 +4,8 @@ import { readFileSync } from "node:fs";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 
+import { requireImeGuardOnEnterRule } from "./ime-enter-guard.js";
+
 const REPO_ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "../..");
 const BASELINE_PATH = path.join(REPO_ROOT, "harness", "arch-baseline.json");
 
@@ -428,5 +430,6 @@ export default {
   rules: {
     "component-complexity": componentComplexityRule,
     "no-global-dom-query": noGlobalDomQueryRule,
+    "require-ime-guard-on-enter": requireImeGuardOnEnterRule,
   },
 };

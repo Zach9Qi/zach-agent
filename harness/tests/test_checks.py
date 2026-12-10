@@ -65,7 +65,7 @@ class SlopTest(unittest.TestCase):
         self.assertNotIn("tasks.json", rule["message"])
 
 
-class TestIntegrityTest(unittest.TestCase):
+class TestIntegrityTest(IsolatedGitTestCase):
     def test_weakening_detected(self):
         skipped = {"status": "M", "added": ["it." + SKIP + "'x', () => {})"], "removed": []}
         errs, warns = checks.test_issues("src/a.test.ts", skipped, POLICY)
@@ -139,6 +139,146 @@ class TestIntegrityTest(unittest.TestCase):
         self.assertEqual(rc, 0, buf.getvalue())
         self.assertIn("提醒：", buf.getvalue())
         self.assertIn("断言净减少", buf.getvalue())
+
+    def test_h050_crate_test_globs_guard_deletion_and_assertion_drops(self):
+        for path in (
+            "crates/agent-runtime/tests/providers_and_policy/model_refresh.rs",
+            "crates/provider-anthropic/src/tests/encode.rs",
+            "crates/storage-sqlite/src/tests.rs",
+        ):
+            errs_del, _ = checks.test_issues(path, {"status": "D", "added": [], "removed": []}, POLICY)
+            self.assertTrue(errs_del, f"{path} 删除测试文件必须被拦截")
+            errs_drop, warns_drop = checks.test_issues(
+                path,
+                {"status": "M", "added": [], "removed": ["assert_eq!(a, b);"]},
+                POLICY,
+            )
+            self.assertEqual(errs_drop, [])
+            self.assertTrue(warns_drop, f"{path} 断言净减少必须触发提醒")
+        # 生产源码不受删文件/断言净减规则误伤
+        self.assertEqual(
+            checks.test_issues("crates/agent-core/src/lib.rs", {"status": "D", "added": [], "removed": []}, POLICY),
+            ([], []),
+        )
+
+    def test_h051_waiver_must_list_all_deleted_test_names_across_languages(self):
+        rs_src = (
+            "// #[test]\nfn commented_out() {}\n"
+            "#[cfg(test)]\nmod tests {\n"
+            "    #[test]\n    fn unit_alpha() {}\n"
+            "    #[tokio::test(flavor = \"multi_thread\")]\n"
+            "    #[should_panic(expected = \"bracket ] inside\")]\n"
+            "    async fn async_beta() {}\n"
+            "}\n"
+        )
+        self.assertEqual(checks.extract_test_names("crates/demo/tests/foo.rs", rs_src), ["unit_alpha", "async_beta"])
+
+        ts_src = (
+            '// it("ignored comment", () => {});\n'
+            'it("静态用例 A", () => { expect(1).toBe(1); });\n'
+            'test("静态用例 B", () => {});\n'
+            'it.each(["x", "y"])("%s 参数化用例", () => {});\n'
+            'it(`动态 ${name}`, () => {});\n'
+        )
+        self.assertEqual(
+            checks.extract_test_names("src/demo.test.ts", ts_src),
+            ["静态用例 A", "静态用例 B", "%s 参数化用例"],
+        )
+        py_src = "def helper(): pass\ndef test_one(): pass\nasync def test_two(): pass\n"
+        self.assertEqual(checks.extract_test_names("harness/tests/demo.py", py_src), ["test_one", "test_two"])
+
+        # 真实 git 仓库删除测试文件：豁免漏列函数名报错，列齐后通过
+        with tempfile.TemporaryDirectory() as tmp:
+            repo = Path(tmp)
+            for args in (("init", "-b", "main"), ("config", "user.name", "T"), ("config", "user.email", "t@e.com")):
+                subprocess.run(["git", *args], cwd=repo, check=True, capture_output=True)
+            (repo / "crates" / "demo" / "tests").mkdir(parents=True)
+            (repo / "harness").mkdir()
+            rs_test = repo / "crates" / "demo" / "tests" / "legacy.rs"
+            rs_test.write_text("#[test]\nfn fn_keep_a() {}\n#[tokio::test]\nasync fn fn_keep_b() {}\n", encoding="utf-8")
+            (repo / "harness" / "test-waivers.json").write_text("{}\n", encoding="utf-8")
+            subprocess.run(["git", "add", "."], cwd=repo, check=True, capture_output=True)
+            subprocess.run(["git", "commit", "-m", "test: 初始化测试"], cwd=repo, check=True, capture_output=True)
+            subprocess.run(["git", "checkout", "-b", "chore/del-test"], cwd=repo, check=True, capture_output=True)
+            rs_test.unlink()
+
+            waiver_file = repo / "harness" / "test-waivers.json"
+            waiver_file.write_text(
+                json.dumps({"crates/demo/tests/legacy.rs": "迁移测试：仅提到 fn_keep_a，遗漏另一个函数。"}),
+                encoding="utf-8",
+            )
+            with mock.patch.object(core, "ROOT", repo):
+                errs_missing, _ = checks.check_tests(POLICY)
+            self.assertTrue(
+                any("legacy.rs" in e and "未列明全部被删测试" in e and "fn_keep_b" in e for e in errs_missing),
+                errs_missing,
+            )
+
+            waiver_file.write_text(
+                json.dumps({"crates/demo/tests/legacy.rs": "迁移测试：fn_keep_a、fn_keep_b 已完整迁入新集成测试。"}),
+                encoding="utf-8",
+            )
+            with mock.patch.object(core, "ROOT", repo):
+                errs_ok, _ = checks.check_tests(POLICY)
+            self.assertEqual(errs_ok, [], errs_ok)
+
+    def test_h052_aggregates_assertion_deltas_across_split_test_modules(self):
+        # 1. Rust 巨型测试拆为薄入口 + 子模块：1:1 等价搬迁零提醒；漏搬 2 条则发聚焦模块级提醒
+        clean_rs_split = {
+            "crates/agent-runtime/tests/providers_and_policy.rs": {
+                "status": "M", "added": [], "removed": ["assert_eq!(1, 1);"] * 5,
+            },
+            "crates/agent-runtime/tests/providers_and_policy/model_refresh.rs": {
+                "status": "A", "added": ["assert_eq!(1, 1);"] * 3, "removed": [],
+            },
+            "crates/agent-runtime/tests/providers_and_policy/policy.rs": {
+                "status": "A", "added": ["assert_eq!(1, 1);"] * 2, "removed": [],
+            },
+        }
+        with mock.patch.object(core, "changes", return_value=clean_rs_split):
+            errs, warns = checks.check_tests(POLICY)
+        self.assertEqual(errs, [])
+        self.assertEqual(warns, [])
+
+        leaky_rs_split = {
+            **clean_rs_split,
+            "crates/agent-runtime/tests/providers_and_policy/policy.rs": {
+                "status": "A", "added": [], "removed": [],
+            },
+        }
+        with mock.patch.object(core, "changes", return_value=leaky_rs_split):
+            errs, warns = checks.check_tests(POLICY)
+        self.assertEqual(errs, [])
+        self.assertEqual(len(warns), 1, warns)
+        self.assertIn("providers_and_policy（3 个测试文件聚合）", warns[0])
+        self.assertIn("净减少 2 条", warns[0])
+
+        # 2. TS 点号拆分与 E2E 连字符拆分同样聚合；同模块两文件同时净减则逐文件提醒不隐藏
+        ts_clean_split = {
+            "src/features/chat/StepTimeline.test.tsx": {"status": "M", "added": [], "removed": ["expect(a).toBe(1);"] * 4},
+            "src/features/chat/StepTimeline.live.test.tsx": {"status": "A", "added": ["expect(a).toBe(1);"] * 4, "removed": []},
+        }
+        with mock.patch.object(core, "changes", return_value=ts_clean_split):
+            _, warns_ts = checks.check_tests(POLICY)
+        self.assertEqual(warns_ts, [])
+
+        e2e_leaky_split = {
+            "e2e/step-timeline.spec.ts": {"status": "M", "added": [], "removed": ["expect(a).toBe(1);"] * 4},
+            "e2e/step-timeline-live.spec.ts": {"status": "A", "added": ["expect(a).toBe(1);"] * 2, "removed": []},
+        }
+        with mock.patch.object(core, "changes", return_value=e2e_leaky_split):
+            _, warns_e2e = checks.check_tests(POLICY)
+        self.assertEqual(len(warns_e2e), 1, warns_e2e)
+        self.assertIn("e2e/step-timeline.spec（2 个测试文件聚合）", warns_e2e[0])
+        self.assertIn("净减少 2 条", warns_e2e[0])
+
+        both_drop = {
+            "src/features/chat/StepTimeline.test.tsx": {"status": "M", "added": [], "removed": ["expect(a).toBe(1);"]},
+            "src/features/chat/StepTimeline.live.test.tsx": {"status": "M", "added": [], "removed": ["expect(b).toBe(2);"]},
+        }
+        with mock.patch.object(core, "changes", return_value=both_drop):
+            _, warns_both = checks.check_tests(POLICY)
+        self.assertEqual(len(warns_both), 2, warns_both)
 
 
 class DocsTest(IsolatedGitTestCase):
@@ -270,6 +410,39 @@ class DocsTest(IsolatedGitTestCase):
                 errs_ok, warns_ok = checks.check_docs(POLICY)
             self.assertEqual(errs_ok, [])
             self.assertEqual(warns_ok, [])
+
+    def test_h053_frontmatter_status_enum_and_completed_dir_done_check(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            repo = Path(tmp)
+            subprocess.run(["git", "init"], cwd=repo, check=True, capture_output=True)
+            (repo / "docs" / "exec-plans" / "completed").mkdir(parents=True)
+            (repo / "docs" / "specs").mkdir(parents=True)
+            (repo / "docs" / "README.md").write_text(
+                "---\nstatus: active\nupdated: 2026-12-10\n---\n\n"
+                "- [bad](exec-plans/completed/bad-plan.md)\n"
+                "- [active](exec-plans/completed/still-active.md)\n"
+                "- [log](exec-plans/completed/harness-changelog.md)\n"
+                "- [spec](specs/T-001-demo.md)\n",
+                encoding="utf-8",
+            )
+            (repo / "docs" / "exec-plans" / "completed" / "bad-plan.md").write_text(
+                "---\nstatus: completed\nupdated: 2026-12-10\n---\n", encoding="utf-8"
+            )
+            (repo / "docs" / "exec-plans" / "completed" / "still-active.md").write_text(
+                "---\nstatus: active\nupdated: 2026-12-10\n---\n", encoding="utf-8"
+            )
+            (repo / "docs" / "exec-plans" / "completed" / "harness-changelog.md").write_text(
+                "---\nstatus: active\nupdated: 2026-12-10\n---\n", encoding="utf-8"
+            )
+            (repo / "docs" / "specs" / "T-001-demo.md").write_text(
+                "---\nstatus: accepted\nupdated: 2026-12-10\n---\n", encoding="utf-8"
+            )
+            with mock.patch.object(core, "ROOT", repo):
+                errs, _ = checks.check_docs(POLICY)
+            self.assertTrue(any("bad-plan.md" in e and "status='completed' 非法" in e for e in errs), errs)
+            self.assertTrue(any("still-active.md" in e and "必须为 done" in e for e in errs), errs)
+            self.assertTrue(any("T-001-demo.md" in e and "status='accepted' 非法" in e for e in errs), errs)
+            self.assertFalse(any("harness-changelog.md" in e for e in errs), errs)
 
 
 class ArchTest(IsolatedGitTestCase):
@@ -574,6 +747,13 @@ class ArchTest(IsolatedGitTestCase):
         tml = cargo_cfg.get("workspace", {}).get("lints", {}).get("clippy", {}).get("too_many_lines")
         level = tml.get("level") if isinstance(tml, dict) else tml
         self.assertIn(level, ("warn", "deny"), f"Cargo.toml [workspace.lints.clippy] 必须启用 too_many_lines，实际：{tml!r}")
+        unnameable = cargo_cfg.get("workspace", {}).get("lints", {}).get("rust", {}).get("unnameable_types")
+        unnameable_level = unnameable.get("level") if isinstance(unnameable, dict) else unnameable
+        self.assertIn(
+            unnameable_level,
+            ("warn", "deny"),
+            f"Cargo.toml [workspace.lints.rust] 必须启用 unnameable_types（H-055），实际：{unnameable!r}",
+        )
         # 全目标 rs-clippy 必须传 -D warnings；G-12 生产目标 rs-clippy-prod 必须传 -D clippy::let_underscore_must_use
         clippy_step = next(cmd for name, cmd, _ in hx._RUST_STEPS if name == "rs-clippy")
         self.assertIn("-D", clippy_step)

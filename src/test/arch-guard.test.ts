@@ -8,6 +8,7 @@ import BASELINE from "../../harness/arch-baseline.json";
 
 const COMPLEXITY_RULE = "arch/component-complexity";
 const GLOBAL_DOM_RULE = "arch/no-global-dom-query";
+const IME_ENTER_RULE = "arch/require-ime-guard-on-enter";
 const SET_STATE_IN_RENDER_RULE = "react-hooks/set-state-in-render";
 
 const FEATURE_FILE = "src/features/sample/Sample.tsx";
@@ -37,10 +38,11 @@ beforeAll(async () => {
     !resolvedReactHooks ||
     !featureCfg.languageOptions ||
     !featureCfg.rules?.[COMPLEXITY_RULE] ||
+    !featureCfg.rules?.[IME_ENTER_RULE] ||
     !libUiCfg.rules?.[GLOBAL_DOM_RULE] ||
     !featureCfg.rules?.[SET_STATE_IN_RENDER_RULE]
   ) {
-    throw new Error("真实 eslint.config.js 未正确启用 arch-guard（G-06 / G-10）或 react-hooks/set-state-in-render");
+    throw new Error("真实 eslint.config.js 未正确启用 arch-guard（G-06 / G-10 / H-056）或 react-hooks/set-state-in-render");
   }
   archPlugin = resolvedArch;
   resolvedLanguageOptions = featureCfg.languageOptions;
@@ -55,6 +57,7 @@ beforeAll(async () => {
         plugins: { arch: archPlugin, "react-hooks": resolvedReactHooks },
         rules: {
           [COMPLEXITY_RULE]: featureCfg.rules[COMPLEXITY_RULE],
+          [IME_ENTER_RULE]: featureCfg.rules[IME_ENTER_RULE],
           [SET_STATE_IN_RENDER_RULE]: featureCfg.rules[SET_STATE_IN_RENDER_RULE],
         },
       },
@@ -261,8 +264,51 @@ describe("arch-guard：G-10 渲染期 setState 与基础 UI 全局 DOM 越界查
   });
 });
 
+describe("arch-guard：H-056 Enter 提交 IME 合成态守卫", () => {
+  it("负向样例：未校验 !isComposing、布尔取反写错及早返回漏守卫均被拦截", async () => {
+    const badSamples = [
+      'export const f = (e: KeyboardEvent, save: () => void) => { if (e.key === "Enter") { e.preventDefault(); save(); } };',
+      'export const f = (e: KeyboardEvent, send: () => void) => { if ("Enter" === e.key && !e.shiftKey) { send(); } };',
+      'export const f = (e: { key: string; nativeEvent: { isComposing: boolean } }, save: () => void) => { if (e.key === "Enter" && e.nativeEvent.isComposing) { save(); } };',
+      'export const f = (e: KeyboardEvent, save: () => void) => { if (e.key !== "Enter") return; save(); };',
+      'export const f = (e: { key: string; nativeEvent: { isComposing: boolean } }, save: () => void) => { if (e.key !== "Enter") return; save(); if (e.nativeEvent.isComposing) return; };',
+    ];
+    for (const sample of badSamples) {
+      const errs = await lintRule(`${sample}\n`, IME_ENTER_RULE);
+      expect(errs, sample).toHaveLength(1);
+      expect(errs[0]?.message).toContain("H-056");
+    }
+  });
+
+  it("正向样例：inline/前置/早返回 isComposing 守卫、纯 preventDefault 阻止与 ARIA 多键触发均放行", async () => {
+    const okCode = [
+      'export const inlineGuard = (e: { key: string; nativeEvent: { isComposing: boolean } }, save: () => void) => {',
+      '  if (e.key === "Enter" && !e.nativeEvent.isComposing) save();',
+      '};',
+      'export const earlyReturnGuard = (e: { key: string; nativeEvent: { isComposing: boolean } }, save: () => void) => {',
+      '  if (e.nativeEvent.isComposing) return;',
+      '  if (e.key === "Enter") save();',
+      '};',
+      'export const invertedEarlyReturn = (e: { key: string; nativeEvent: { isComposing: boolean } }, save: () => void) => {',
+      '  if (e.key !== "Enter" || e.nativeEvent.isComposing) return;',
+      '  save();',
+      '};',
+      'export const innerGuard = (e: { key: string; nativeEvent: { isComposing: boolean } }, save: () => void) => {',
+      '  if (e.key === "Enter") { if (e.nativeEvent.isComposing) return; save(); }',
+      '};',
+      'export const suppressOnly = (prevent: boolean, e: KeyboardEvent) => {',
+      '  if (prevent && e.key === "Enter") { e.preventDefault(); }',
+      '};',
+      'export const ariaButton = (e: KeyboardEvent, open: () => void) => {',
+      '  if (e.key === "ArrowDown" || e.key === "Enter" || e.key === " ") { e.preventDefault(); open(); }',
+      '};',
+    ].join("\n");
+    expect(await lintRule(`${okCode}\n`, IME_ENTER_RULE)).toEqual([]);
+  });
+});
+
 describe("arch-guard：真实 eslint.config.js 配置与全仓生产源码断言", () => {
-  it("真实配置在 src/ 开启 G-06、在 src/lib/ui/ 开启 G-10 且排除测试文件", async () => {
+  it("真实配置在 src/ 开启 G-06 / H-056、在 src/lib/ui/ 开启 G-10 且排除测试文件", async () => {
     const featCfg = (await realEslint.calculateConfigForFile(FEATURE_FILE)) as {
       rules?: Record<string, unknown>;
     };
@@ -273,19 +319,22 @@ describe("arch-guard：真实 eslint.config.js 配置与全仓生产源码断言
       rules?: Record<string, unknown>;
     };
     expect(featCfg.rules?.[COMPLEXITY_RULE]).toEqual([2]);
+    expect(featCfg.rules?.[IME_ENTER_RULE]).toEqual([2]);
     expect(featCfg.rules?.[GLOBAL_DOM_RULE]).toBeUndefined();
     expect(uiCfg.rules?.[COMPLEXITY_RULE]).toEqual([2]);
+    expect(uiCfg.rules?.[IME_ENTER_RULE]).toEqual([2]);
     expect(uiCfg.rules?.[GLOBAL_DOM_RULE]).toEqual([2]);
     expect(testCfg.rules?.[COMPLEXITY_RULE]).toBeUndefined();
+    expect(testCfg.rules?.[IME_ENTER_RULE]).toBeUndefined();
     expect(testCfg.rules?.[GLOBAL_DOM_RULE]).toBeUndefined();
   });
 
-  it("全仓 src/ 生产源码零 G-06 / G-10 违规，且 arch-baseline.json 仅登记真实超标存量", async () => {
+  it("全仓 src/ 生产源码零 G-06 / G-10 / H-056 违规，且 arch-baseline.json 仅登记真实超标存量", async () => {
     const results = await fastEslint.lintFiles(["src/**/*.{ts,tsx}"]);
     expect(results.length).toBeGreaterThan(20);
     const errors = results.flatMap((r) =>
       r.messages
-        .filter((m) => m.ruleId === COMPLEXITY_RULE || m.ruleId === GLOBAL_DOM_RULE)
+        .filter((m) => m.ruleId === COMPLEXITY_RULE || m.ruleId === GLOBAL_DOM_RULE || m.ruleId === IME_ENTER_RULE)
         .map((m) => `${r.filePath}:${m.line}: [${m.ruleId}] ${m.message}`),
     );
     expect(errors).toEqual([]);

@@ -1,6 +1,6 @@
 ---
-status: active
-updated: 2026-12-02
+status: done
+updated: 2026-12-10
 ---
 
 # harness 改进归档（H-001～H-013）

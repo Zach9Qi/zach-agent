@@ -49,7 +49,7 @@
   },
 
   "tests": {
-    "globs": ["*.test.ts", "*.test.tsx", "*.spec.ts", "*.spec.tsx", "tests/*", "e2e/*", "src-tauri/tests/*", "harness/tests/*"],
+    "globs": ["*.test.ts", "*.test.tsx", "*.spec.ts", "*.spec.tsx", "tests/*", "e2e/*", "src-tauri/tests/*", "crates/*/tests/*", "crates/*/src/tests/*", "*/tests.rs", "harness/tests/*"],
     "banned_globs": ["*.ts", "*.tsx", "*.js", "*.jsx", "*.rs", "*.py"],
     "banned_pattern": "\\b(it|test|describe)\\.(skip|only|todo|fixme)\\(|\\bx(it|describe|test)\\(|#\\[ignore\\]|@unittest\\.skip|pytest\\.mark\\.skip",
     "assert_pattern": "\\bexpect\\(|\\bassert|\\.should\\b|assert_eq!|assert_ne!|assert!|\\.toBe|\\.toEqual|\\.toThrow",

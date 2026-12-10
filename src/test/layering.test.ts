@@ -235,23 +235,41 @@ describe("前端分层：违规必须被拦截并给出修复方法", () => {
     },
   );
 
-  it("入口 main.tsx 越过 app 直接依赖其他层时，报错信息完整", async () => {
+  it("入口 main.tsx 越过 app 直接依赖其他层（含 test-support）或 app 反向依赖 main.tsx 时，报错信息完整（D-002）", async () => {
     const errors = await layerErrors(
       "src/main.tsx",
       [
         'import { fetchAppInfo } from "@/services/app-info";',
         'import { invoke } from "@tauri-apps/api/core";',
-        "export const parts = [fetchAppInfo, invoke];",
+        'import { createTauriMockCore } from "@/test/tauri-mock-core";',
+        "export const parts = [fetchAppInfo, invoke, createTauriMockCore];",
         "",
       ].join("\n"),
     );
-    expect(errors).toHaveLength(2);
+    expect(errors).toHaveLength(3);
     expect(errors[0]).toContain("src/main.tsx 只负责挂载 src/app");
     expect(errors[1]).toContain("只有 services 能调用 Tauri IPC");
+    expect(errors[2]).toContain("src/main.tsx 只负责挂载 src/app，不能 import test-support");
+
+    const appToEntry = await layerErrors(
+      "src/app/Sample.ts",
+      'import "@/main";\nexport const ok = 1;\n',
+    );
+    expect(appToEntry).toHaveLength(1);
+    expect(appToEntry[0]).toContain("app 不能依赖入口文件 src/main.tsx");
+
     // 模板变量取不到值时会留下空主语或双空格，这里一并锁住。
-    for (const message of errors) {
+    for (const message of [...errors, ...appToEntry]) {
       expect(message).not.toMatch(/^\s|\s{2}/);
     }
+  });
+
+  it("eslint.config.js 忽略 .claude 并显式设置 tsconfigRootDir，防并行 worktree 阻塞（H-054）", async () => {
+    expect(await eslint.isPathIgnored(".claude/worktrees/demo/src/app/App.tsx")).toBe(true);
+    const cfg = (await eslint.calculateConfigForFile("src/app/App.tsx")) as {
+      languageOptions?: { parserOptions?: { tsconfigRootDir?: string } };
+    };
+    expect(cfg.languageOptions?.parserOptions?.tsconfigRootDir).toBeTruthy();
   });
 
   it("src 下不属于任何一层的文件被拦截", async () => {
