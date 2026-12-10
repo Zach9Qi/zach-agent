@@ -270,6 +270,10 @@ impl MemoryTestStorage {
     fn compactions(&self) -> Vec<CompactionRecord> {
         lock_unpoisoned(&self.compactions).clone()
     }
+
+    fn outcomes(&self) -> Vec<TurnOutcomeRecord> {
+        lock_unpoisoned(&self.outcomes).clone()
+    }
 }
 
 impl Storage for MemoryTestStorage {
@@ -1124,4 +1128,149 @@ fn last_usage_discipline_updates_on_normal_step_and_resets_on_hard_truncate_or_z
     assert_eq!(traces[1].context_through_seq, Some(3));
     assert!(traces[1].context_hard_truncated);
     assert_eq!(traces[3].context_through_seq, Some(7));
+}
+
+#[test]
+fn path2_overflow_guards_against_repeated_overflow_and_respects_cancel_during_recovery() {
+    // 1. Step 0 Path 2 恢复推进至 step 1 后再次遇到 StopReason::ContextWindowExceeded（与 PreOutputOverflow）必须立即失败，compact 仅调用 1 次。
+    for second_step in [
+        ScriptStep::StopReasonOverflow {
+            partial_text: "二次溢出".into(),
+        },
+        ScriptStep::PreStreamError(overflow_err()),
+    ] {
+        let ctx = MockContext::new(
+            Vec::new(),
+            vec![Ok(Some(sample_record("cmp-once", "s-reovf")))],
+        );
+        let storage = MemoryTestStorage::new(Vec::new());
+        let provider = QueueProvider::new(vec![
+            ScriptStep::StopReasonOverflow {
+                partial_text: "首次溢出".into(),
+            },
+            second_step,
+        ]);
+        let runtime = AgentRuntime::new(provider.clone())
+            .with_storage(storage.clone())
+            .with_context(ctx.clone());
+        let err = block_on_timeout(runtime.run_turn(
+            TurnRequest::new("s-reovf", "claude-sonnet-4-5", vec![user_msg("hi")]),
+            CancelSource::new().token(),
+        ))
+        .expect_err("Path 2 恢复后二次超窗必须直接失败防死循环");
+        assert!(err.is_context_window_exceeded());
+        assert_eq!(provider.call_count(), 2);
+        assert_eq!(
+            ctx.compact_calls.load(Ordering::SeqCst),
+            1,
+            "awaiting_overflow_retry 必须阻止二次调用 compact"
+        );
+        assert_eq!(storage.messages().len(), 1, "仅保留初始 User 消息");
+    }
+
+    // 2. Path 2 进入 OverflowRecovery 压缩期间收到 CancelToken 取消：立即返回 Cancelled 且仅保留 Step 0 Trace。
+    let cancel = CancelSource::new();
+    let ctx = Arc::new(MockContext {
+        prepare_inputs: Mutex::new(Vec::new()),
+        prepare_telemetries: Mutex::new(VecDeque::new()),
+        compact_calls: AtomicUsize::new(0),
+        compact_outcomes: Mutex::new(VecDeque::new()),
+        cancel_inside_compact: Some(cancel.clone()),
+    });
+    let storage = MemoryTestStorage::new(Vec::new());
+    let provider = QueueProvider::new(vec![
+        ScriptStep::StopReasonOverflow {
+            partial_text: "溢出半截".into(),
+        },
+        ScriptStep::Text("不应继续".into(), TokenUsage::default()),
+    ]);
+    let runtime = AgentRuntime::new(provider.clone())
+        .with_storage(storage.clone())
+        .with_context(ctx);
+    let res = block_on_timeout(runtime.run_turn(
+        TurnRequest::new("s-p2-cancel", "claude-sonnet-4-5", vec![user_msg("hi")]),
+        cancel.token(),
+    ))
+    .expect("Path 2 压缩取消应返回 Ok(Cancelled)");
+    assert_eq!(res.outcome, RunOutcome::Cancelled);
+    assert_eq!(provider.call_count(), 1);
+    let traces = storage.traces();
+    assert_eq!(
+        traces.len(),
+        1,
+        "仅保留 Step 0 已提交的 ContextWindowExceeded Trace"
+    );
+    assert_eq!(
+        traces[0].stop_reason,
+        Some(StopReason::ContextWindowExceeded)
+    );
+    assert_eq!(traces[0].context_through_seq, None);
+    let outcomes = storage.outcomes();
+    assert_eq!(outcomes.len(), 1);
+    assert_eq!(outcomes[0].outcome, RunOutcome::Cancelled);
+}
+
+#[test]
+fn circuit_breaker_after_two_auto_failures_also_blocks_overflow_recovery() {
+    for final_step in [
+        ScriptStep::PreStreamError(overflow_err()),
+        ScriptStep::StopReasonOverflow {
+            partial_text: "熔断后超窗".into(),
+        },
+    ] {
+        let ctx = MockContext::new(
+            vec![
+                ContextTelemetry {
+                    compaction_recommended: true,
+                    applied_hard_truncate: true,
+                    ..Default::default()
+                },
+                ContextTelemetry {
+                    compaction_recommended: true,
+                    applied_hard_truncate: true,
+                    ..Default::default()
+                },
+                // 第 3 步先令 Auto 不推荐（测试仅由超窗路径直入 OverflowRecovery 时的熔断判断）
+                ContextTelemetry {
+                    compaction_recommended: false,
+                    applied_hard_truncate: false,
+                    ..Default::default()
+                },
+            ],
+            vec![
+                Err(CoreError::Context {
+                    message: "fail 1".into(),
+                }),
+                Err(CoreError::Context {
+                    message: "fail 2".into(),
+                }),
+            ],
+        );
+        let provider = QueueProvider::new(vec![
+            ScriptStep::ToolCall {
+                id: "t1".into(),
+                name: "stub".into(),
+                usage: TokenUsage::default(),
+            },
+            ScriptStep::ToolCall {
+                id: "t2".into(),
+                name: "stub".into(),
+                usage: TokenUsage::default(),
+            },
+            final_step,
+        ]);
+        let runtime = AgentRuntime::new(provider.clone())
+            .with_tools(vec![Arc::new(StubTool { name: "stub" })])
+            .with_context(ctx.clone());
+        let mut req = TurnRequest::new("s-cb-ovf", "claude-sonnet-4-5", vec![user_msg("hi")]);
+        req.auto_compact_enabled = Some(true);
+        let err = block_on_timeout(runtime.run_turn(req, CancelSource::new().token()))
+            .expect_err("熔断后超窗必须直接失败");
+        assert!(err.is_context_window_exceeded());
+        assert_eq!(
+            ctx.compact_calls.load(Ordering::SeqCst),
+            2,
+            "consecutive_compaction_failures >= 2 必须同步阻止 Path 1 与 Path 2 OverflowRecovery"
+        );
+    }
 }

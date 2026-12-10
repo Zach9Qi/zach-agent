@@ -16,7 +16,10 @@ use agent_core::{
 use futures_core::Stream;
 use serde_json::json;
 
-use crate::{ContextManagerPlugin, MICRO_PRUNE_NOTICE_MARKER, estimate_request_tokens};
+use crate::{
+    ContextManagerPlugin, MICRO_PRUNE_NOTICE_MARKER, estimate_message_tokens,
+    estimate_request_tokens,
+};
 
 fn block_on<F: Future>(future: F) -> F::Output {
     let waker = Waker::noop();
@@ -282,7 +285,10 @@ fn layer0_waterline_populates_breakdown_exact_plus_delta_and_threshold_clamping(
     );
     assert_eq!(exact.telemetry.auto_compact_threshold_tokens, 165_648);
     assert!(exact.telemetry.compaction_recommended);
-    assert!(exact.telemetry.used_tokens > 165_640);
+    assert_eq!(
+        exact.telemetry.used_tokens,
+        165_600 + 40 + estimate_message_tokens(&history[4].message)
+    );
     assert_eq!(
         exact.telemetry.system_tokens
             + exact.telemetry.tools_tokens
@@ -634,4 +640,147 @@ fn layer2_compact_respects_cancel_and_pretruncates_giant_transcript() {
     assert_eq!(rec.summary_text, "compact summary");
     let sent = &ok_provider.requests()[0];
     assert!(estimate_request_tokens(sent.system.as_deref(), &sent.tools, &sent.messages) <= 1_500);
+}
+
+#[test]
+fn layer0_exact_plus_delta_exceeding_input_budget_tightens_and_triggers_layer3() {
+    let plugin = ContextManagerPlugin::default();
+    let old_turn_u = stored(0, user_text(&"old ".repeat(200)));
+    let old_turn_a = stored(1, asst_text(&"ans ".repeat(200)));
+    let kept_u = stored(2, user_text("keep tail turn"));
+    let history = vec![old_turn_u, old_turn_a, kept_u.clone()];
+
+    // 离线总估算 ~ 430 <= input_budget (900 @ window=1200)，但 ExactPlusDelta 为 950 + 50 + delta(10) = 1010 > 900。
+    let offline_all = estimate_request_tokens(
+        None,
+        &[],
+        &history
+            .iter()
+            .map(|m| m.message.clone())
+            .collect::<Vec<_>>(),
+    );
+    assert!(offline_all <= 900);
+
+    let prepared = plugin
+        .prepare_sync(ContextInput {
+            session_id: "s1".into(),
+            protocol: ProtocolKind::AnthropicMessages,
+            model: "claude-sonnet-4-5".into(),
+            system: None,
+            history,
+            tools: Vec::new(),
+            latest_compaction: None,
+            last_usage: Some(LastStepUsage {
+                through_seq: 1,
+                input_tokens: 950,
+                output_tokens: 50,
+            }),
+            max_context_tokens: Some(1_200),
+            max_output_tokens: None,
+            auto_compact_enabled: None,
+            auto_compact_threshold_percent: None,
+        })
+        .expect("收紧预算后第 3 层裁剪成功");
+
+    assert!(prepared.telemetry.applied_hard_truncate);
+    assert_eq!(
+        prepared.telemetry.usage_source,
+        ContextUsageSource::Estimated
+    );
+    assert_eq!(prepared.messages, vec![kept_u.message]);
+    let expected_used = estimate_request_tokens(None, &[], &prepared.messages);
+    assert_eq!(prepared.telemetry.used_tokens, expected_used);
+    assert!(expected_used <= offline_all.saturating_sub(110));
+}
+
+#[test]
+fn layer2_compact_cancels_mid_async_stream_wait_and_pending_stream_future() {
+    struct CancelOnFirstPollProvider {
+        cancel_source: CancelSource,
+        hang_in_stream_future: bool,
+    }
+    impl ModelProvider for CancelOnFirstPollProvider {
+        fn id(&self) -> &str {
+            "cancel-on-poll"
+        }
+        fn protocol(&self) -> ProtocolKind {
+            ProtocolKind::AnthropicMessages
+        }
+        fn stream(
+            &self,
+            _request: ModelRequest,
+            _cancel: CancelToken,
+        ) -> BoxFuture<'_, Result<ModelStream, CoreError>> {
+            let cancel_source = self.cancel_source.clone();
+            if self.hang_in_stream_future {
+                let mut cancelled_once = false;
+                return Box::pin(std::future::poll_fn(move |cx| {
+                    if !cancelled_once {
+                        cancelled_once = true;
+                        cancel_source.cancel();
+                        cx.waker().wake_by_ref();
+                    }
+                    Poll::Pending
+                }));
+            }
+            struct PendingAfterStartStream {
+                emitted_start: bool,
+                cancel_source: CancelSource,
+            }
+            impl Stream for PendingAfterStartStream {
+                type Item = Result<ModelStreamEvent, CoreError>;
+                fn poll_next(
+                    mut self: Pin<&mut Self>,
+                    cx: &mut TaskContext<'_>,
+                ) -> Poll<Option<Self::Item>> {
+                    if !self.emitted_start {
+                        self.emitted_start = true;
+                        return Poll::Ready(Some(Ok(ModelStreamEvent::MessageStart {
+                            response_id: Some("r1".into()),
+                            model: Some("claude-sonnet-4-5".into()),
+                            usage: None,
+                        })));
+                    }
+                    self.cancel_source.cancel();
+                    cx.waker().wake_by_ref();
+                    Poll::Pending
+                }
+            }
+            Box::pin(std::future::ready(Ok(Box::pin(PendingAfterStartStream {
+                emitted_start: false,
+                cancel_source,
+            }) as ModelStream)))
+        }
+    }
+
+    let plugin = ContextManagerPlugin::default();
+    let req = CompactionRequest {
+        session_id: "s1".into(),
+        protocol: ProtocolKind::AnthropicMessages,
+        model: "claude-sonnet-4-5".into(),
+        system: None,
+        history: vec![
+            stored(0, user_text("u0")),
+            stored(1, asst_text("a0")),
+            stored(2, user_text("u1")),
+        ],
+        tools: Vec::new(),
+        latest_compaction: None,
+        max_context_tokens: Some(200_000),
+        max_output_tokens: None,
+        trigger_kind: CompactionTriggerKind::Manual,
+        focus_prompt: None,
+        extra_instructions: None,
+    };
+
+    for hang_in_stream_future in [true, false] {
+        let cancel_source = CancelSource::new();
+        let provider = CancelOnFirstPollProvider {
+            cancel_source: cancel_source.clone(),
+            hang_in_stream_future,
+        };
+        let err = block_on(plugin.compact(req.clone(), &provider, cancel_source.token()))
+            .expect_err("异步等待期间取消必须立即返回 Cancelled");
+        assert!(matches!(err, CoreError::Cancelled));
+    }
 }
