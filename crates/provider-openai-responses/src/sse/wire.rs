@@ -1,17 +1,9 @@
 //! OpenAI Responses SSE Wire DTO、null 兼容反序列化与纯数据映射函数。
 
 use agent_core::{PartialUsage, StopReason};
-use serde::{Deserialize, Deserializer};
+use provider_common::deserialize_null_default;
+use serde::Deserialize;
 use serde_json::Value;
-
-/// 将显式 JSON `null` 反序列化为目标类型默认值，兼容各类网关的宽松输出。
-pub(super) fn deserialize_null_default<'de, D, T>(deserializer: D) -> Result<T, D::Error>
-where
-    T: Default + Deserialize<'de>,
-    D: Deserializer<'de>,
-{
-    Ok(Option::<T>::deserialize(deserializer)?.unwrap_or_default())
-}
 
 #[derive(Debug, Deserialize)]
 pub(super) struct ResponseEnvelopePayload {
@@ -211,23 +203,4 @@ pub(super) fn map_incomplete_reason(reason: Option<&str>) -> StopReason {
         Some(other) => StopReason::Other(other.to_owned()),
         None => StopReason::Other("incomplete".to_owned()),
     }
-}
-
-pub(super) fn is_retryable_error_code(code: Option<&str>) -> bool {
-    matches!(
-        code,
-        Some(
-            "rate_limit_exceeded"
-                | "rate_limit_error"
-                | "server_error"
-                | "overloaded"
-                | "overloaded_error"
-                | "model_overloaded"
-                | "too_many_requests"
-                | "timeout"
-                | "timeout_error"
-                | "service_unavailable"
-                | "api_error"
-        )
-    )
 }

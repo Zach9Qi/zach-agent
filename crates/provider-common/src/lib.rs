@@ -7,12 +7,23 @@
 //! - 统一多态错误信封映射（兼容 Anthropic 与 OpenAI 字符串/数值 `code`）、瞬态状态码白名单与基于 `security-redact` 的错误脱敏；
 //! - 统一 `SseLineFramer` 切行/EOF 断流语义与 `spawn_sse_stream` / `ChannelEventStream`（带 `Drop` 任务中止与 `active_secret` 透传擦除）。
 
+mod client;
+mod encode;
 mod error;
 mod http;
 mod sse;
+mod wire;
 
 use std::time::Duration;
 
+pub use crate::client::{
+    ProviderRequestContext, build_bearer_headers, fetch_openai_models, open_json_sse_stream,
+    prepare_authenticated_headers,
+};
+pub use crate::encode::{
+    encode_image_url, normalize_tool_use_input_value, render_tool_result_text,
+    serialize_tool_use_arguments, validate_request_basics,
+};
 pub use crate::error::{
     HttpErrorDetail, HttpErrorEnvelope, is_retryable_status, map_http_error, map_transport_error,
     models_timeout_error, redact_message, value_to_code_string,
@@ -28,6 +39,10 @@ pub use crate::http::{
 pub use crate::sse::{
     ChannelEventStream, InvalidUtf8Error, SseEventDecoder, SseFrame, SseLineFramer,
     invalid_sse_json_error, invalid_utf8_error, spawn_sse_stream, stream_disconnected_error,
+};
+pub use crate::wire::{
+    OpenAiModelItem, OpenAiModelsResponse, deserialize_null_default, is_retryable_error_code,
+    parse_openai_models_response, parse_openai_sse_error, parse_sse_json_frame,
 };
 
 /// 模型标识统一最大字符数（与宿主 `validate_model` 及三协议 `list_models` 口径完全一致，ADR-0013 第 1 节）。
