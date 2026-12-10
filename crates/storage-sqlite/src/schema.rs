@@ -7,7 +7,7 @@ use agent_core::CoreError;
 use rusqlite::{Connection, TransactionBehavior};
 
 /// 当前单文件 SQLite Schema 版本（写入 `PRAGMA user_version`）；改 Schema 时直接改 DDL 并递增。
-pub const CURRENT_SCHEMA_VERSION: u32 = 5;
+pub const CURRENT_SCHEMA_VERSION: u32 = 6;
 
 /// 连接锁等待超时（毫秒），防止 WAL 并发写时瞬时触发 `SQLITE_BUSY`。
 pub(crate) const BUSY_TIMEOUT_MS: u32 = 5000;
@@ -80,6 +80,18 @@ CREATE TABLE file_snapshots (
 );
 CREATE INDEX idx_file_snapshots_session_turn
     ON file_snapshots (session_id, turn_seq ASC, created_at_ms ASC, id ASC);
+
+CREATE TABLE turn_outcomes (
+    session_id TEXT NOT NULL REFERENCES sessions(id) ON DELETE CASCADE,
+    turn_seq INTEGER NOT NULL,
+    run_id TEXT NOT NULL,
+    outcome_kind TEXT NOT NULL,
+    error TEXT NULL,
+    finished_at_ms INTEGER NOT NULL,
+    PRIMARY KEY (session_id, turn_seq)
+);
+CREATE INDEX idx_turn_outcomes_session_turn
+    ON turn_outcomes (session_id, turn_seq ASC);
 "#;
 
 /// 配置连接 PRAGMA，并在 `BEGIN IMMEDIATE` 事务内为空库建表。

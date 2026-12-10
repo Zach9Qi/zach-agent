@@ -62,9 +62,19 @@ impl ChatRuntime {
             .load_traces(&input.session_id)
             .await
             .map_err(|err| to_ipc_error(&err))?;
+        let turn_outcomes = self
+            .sessions
+            .storage()
+            .load_turn_outcomes(&input.session_id)
+            .await
+            .map_err(|err| to_ipc_error(&err))?;
         let is_active = self.sessions.is_active(&session.id);
         Ok(project_session_detail(
-            session, &messages, &traces, is_active,
+            session,
+            &messages,
+            &traces,
+            &turn_outcomes,
+            is_active,
         ))
     }
 

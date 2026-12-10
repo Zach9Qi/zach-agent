@@ -1672,6 +1672,22 @@ async fn agent_runtime_two_step_tool_loop_and_cancel_recovery_across_reopen() {
         }
         other => panic!("预期 cu-2 ToolResult，实际：{other:?}"),
     }
+
+    let ok_outcomes = reopened
+        .load_turn_outcomes("rt-ok")
+        .await
+        .expect("恢复 rt-ok 终态失败");
+    assert_eq!(ok_outcomes.len(), 1);
+    assert_eq!(ok_outcomes[0].turn_seq, 0);
+    assert_eq!(ok_outcomes[0].outcome, RunOutcome::Completed);
+
+    let cancel_outcomes = reopened
+        .load_turn_outcomes("rt-cancel")
+        .await
+        .expect("恢复 rt-cancel 终态失败");
+    assert_eq!(cancel_outcomes.len(), 1);
+    assert_eq!(cancel_outcomes[0].turn_seq, 0);
+    assert_eq!(cancel_outcomes[0].outcome, RunOutcome::Cancelled);
 }
 
 #[tokio::test]
@@ -2029,8 +2045,8 @@ async fn file_db_orders_traces_by_turn_across_reopen_and_rejects_unknown_status(
     let version: i32 = raw
         .pragma_query_value(None, "user_version", |row| row.get(0))
         .expect("读 user_version 失败");
-    assert_eq!(version, 5);
-    assert_eq!(CURRENT_SCHEMA_VERSION, 5);
+    assert_eq!(version, 6);
+    assert_eq!(CURRENT_SCHEMA_VERSION, 6);
     let index_names: Vec<String> = raw
         .prepare("SELECT name FROM sqlite_master WHERE type = 'index' AND tbl_name = 'traces' AND name LIKE 'idx_%'")
         .expect("查询索引失败")
@@ -2838,4 +2854,459 @@ async fn schema_v5_rejects_v4_and_persists_deduped_file_snapshots_and_atomic_rew
         )
         .expect("查快照残留失败");
     assert_eq!(remaining_snaps, 0, "删除会话必须级联清理 file_snapshots");
+}
+
+#[tokio::test]
+async fn schema_v6_rejects_v5_persists_redacted_turn_outcomes_and_rewinds_four_tables_atomically() {
+    use agent_core::{FileSnapshotPreState, FileSnapshotRecord, RunOutcome, TurnOutcomeRecord};
+
+    // 1. 拒绝 v5 存量库且不改写 user_version / journal_mode
+    let v5_dir = TempDir::new().expect("创建临时目录失败");
+    let v5_path = v5_dir.path().join("legacy-v5.sqlite");
+    {
+        let raw = Connection::open(&v5_path).expect("建 v5 样例库失败");
+        raw.execute_batch("PRAGMA user_version = 5;")
+            .expect("写 user_version=5 失败");
+    }
+    assert!(matches!(
+        SqliteStorage::open(&v5_path),
+        Err(CoreError::Storage { message }) if message.contains("删除") && message.contains("5")
+    ));
+    {
+        let raw = Connection::open(&v5_path).expect("复查 v5 库失败");
+        let version: i32 = raw
+            .pragma_query_value(None, "user_version", |row| row.get(0))
+            .expect("读 user_version 失败");
+        assert_eq!(version, 5);
+        let journal_mode: String = raw
+            .pragma_query_value(None, "journal_mode", |row| row.get(0))
+            .expect("读 journal_mode 失败");
+        assert_ne!(journal_mode.to_ascii_lowercase(), "wal");
+    }
+
+    // 2. 入参校验与不存在会话拒绝
+    let dir = TempDir::new().expect("创建临时目录失败");
+    let path = dir.path().join("v6.sqlite");
+    let storage = SqliteStorage::open(&path).expect("创建 v6 库失败");
+    assert_eq!(CURRENT_SCHEMA_VERSION, 6);
+
+    assert!(matches!(
+        storage
+            .record_turn_outcome(&TurnOutcomeRecord {
+                session_id: "   ".into(),
+                turn_seq: 0,
+                run_id: "r0".into(),
+                outcome: RunOutcome::Completed,
+                finished_at_ms: 100,
+            })
+            .await,
+        Err(CoreError::InvalidInput { .. })
+    ));
+    assert!(matches!(
+        storage
+            .record_turn_outcome(&TurnOutcomeRecord {
+                session_id: "sess-v6".into(),
+                turn_seq: 0,
+                run_id: "   ".into(),
+                outcome: RunOutcome::Completed,
+                finished_at_ms: 100,
+            })
+            .await,
+        Err(CoreError::InvalidInput { .. })
+    ));
+    assert!(matches!(
+        storage
+            .record_turn_outcome(&TurnOutcomeRecord {
+                session_id: "sess-v6".into(),
+                turn_seq: u64::MAX,
+                run_id: "r0".into(),
+                outcome: RunOutcome::Completed,
+                finished_at_ms: 100,
+            })
+            .await,
+        Err(CoreError::InvalidInput { .. })
+    ));
+    assert!(matches!(
+        storage
+            .record_turn_outcome(&TurnOutcomeRecord {
+                session_id: "missing-session".into(),
+                turn_seq: 0,
+                run_id: "r0".into(),
+                outcome: RunOutcome::Completed,
+                finished_at_ms: 100,
+            })
+            .await,
+        Err(CoreError::Storage { .. })
+    ));
+    assert!(matches!(
+        storage.load_turn_outcomes("  ").await,
+        Err(CoreError::InvalidInput { .. })
+    ));
+
+    // 3. 四类终态写入、敏感错误脱敏、同轮 ON CONFLICT 覆盖与 sessions.updated_at_ms 推进
+    storage
+        .create_session(make_session("sess-v6", "v6 会话", None, 1_000, 1_000))
+        .await
+        .expect("创建会话失败");
+
+    let secret_err = "请求失败: Authorization: Bearer eyJhbGciOiJIUzI1NiJ9.payload123.sig456 \
+        key=sk-ant-api03-SECRETKEY1234567890abcdef \
+        -----BEGIN PRIVATE KEY-----\nMIIEvQIBADANBgkqhkiG9w0\n-----END PRIVATE KEY-----";
+    storage
+        .record_turn_outcome(&TurnOutcomeRecord {
+            session_id: "sess-v6".into(),
+            turn_seq: 0,
+            run_id: "run-0-fail".into(),
+            outcome: RunOutcome::Failed {
+                error: secret_err.into(),
+            },
+            finished_at_ms: 1_800,
+        })
+        .await
+        .expect("写入 Failed 终态失败");
+
+    // 裸 SQL 校验：turn_outcomes.error 绝不含明文凭据
+    {
+        let raw = Connection::open(&path).expect("裸连接失败");
+        let (kind, raw_error): (String, Option<String>) = raw
+            .query_row(
+                "SELECT outcome_kind, error FROM turn_outcomes WHERE session_id = 'sess-v6' AND turn_seq = 0",
+                [],
+                |row| Ok((row.get(0)?, row.get(1)?)),
+            )
+            .expect("裸查 turn_outcomes 失败");
+        assert_eq!(kind, "failed");
+        let err_text = raw_error.expect("failed 行必须含 error 文本");
+        for leak in [
+            "sk-ant-api03-SECRETKEY1234567890abcdef",
+            "eyJhbGciOiJIUzI1NiJ9.payload123.sig456",
+            "MIIEvQIBADANBgkqhkiG9w0",
+        ] {
+            assert!(
+                !err_text.contains(leak),
+                "turn_outcomes.error 泄露明文凭据 `{leak}`: {err_text}"
+            );
+        }
+    }
+
+    let s_after_0 = storage
+        .get_session("sess-v6")
+        .await
+        .expect("读会话")
+        .expect("会话存在");
+    assert_eq!(s_after_0.updated_at_ms, 1_800);
+
+    // 逆序写入 turn_seq = 4 / 2，再覆盖 turn_seq = 0，核验按 turn_seq ASC 返回且无重复行
+    storage
+        .record_turn_outcome(&TurnOutcomeRecord {
+            session_id: "sess-v6".into(),
+            turn_seq: 4,
+            run_id: "run-4".into(),
+            outcome: RunOutcome::MaxStepsExceeded,
+            finished_at_ms: 4_500,
+        })
+        .await
+        .expect("写入 turn 4 终态失败");
+    storage
+        .record_turn_outcome(&TurnOutcomeRecord {
+            session_id: "sess-v6".into(),
+            turn_seq: 2,
+            run_id: "run-2".into(),
+            outcome: RunOutcome::Cancelled,
+            finished_at_ms: 3_500,
+        })
+        .await
+        .expect("写入 turn 2 终态失败");
+    // 同轮 (sess-v6, 0) 续跑覆盖为 Completed（且较早时间戳不倒退 updated_at_ms）
+    storage
+        .record_turn_outcome(&TurnOutcomeRecord {
+            session_id: "sess-v6".into(),
+            turn_seq: 0,
+            run_id: "run-0-retry".into(),
+            outcome: RunOutcome::Completed,
+            finished_at_ms: 2_900,
+        })
+        .await
+        .expect("覆盖 turn 0 终态失败");
+
+    let outcomes = storage
+        .load_turn_outcomes("sess-v6")
+        .await
+        .expect("加载回合终态失败");
+    assert_eq!(
+        outcomes,
+        vec![
+            TurnOutcomeRecord {
+                session_id: "sess-v6".into(),
+                turn_seq: 0,
+                run_id: "run-0-retry".into(),
+                outcome: RunOutcome::Completed,
+                finished_at_ms: 2_900,
+            },
+            TurnOutcomeRecord {
+                session_id: "sess-v6".into(),
+                turn_seq: 2,
+                run_id: "run-2".into(),
+                outcome: RunOutcome::Cancelled,
+                finished_at_ms: 3_500,
+            },
+            TurnOutcomeRecord {
+                session_id: "sess-v6".into(),
+                turn_seq: 4,
+                run_id: "run-4".into(),
+                outcome: RunOutcome::MaxStepsExceeded,
+                finished_at_ms: 4_500,
+            },
+        ]
+    );
+    let s_after_overwrite = storage
+        .get_session("sess-v6")
+        .await
+        .expect("读会话")
+        .expect("会话存在");
+    assert_eq!(
+        s_after_overwrite.updated_at_ms, 4_500,
+        "较早时间戳覆写不得倒退 sessions.updated_at_ms"
+    );
+    // 裸 SQL 确认：Failed 被 Completed 覆写后 error 列清空为 NULL
+    {
+        let raw = Connection::open(&path).expect("裸连接失败");
+        let (kind, raw_error): (String, Option<String>) = raw
+            .query_row(
+                "SELECT outcome_kind, error FROM turn_outcomes WHERE session_id = 'sess-v6' AND turn_seq = 0",
+                [],
+                |row| Ok((row.get(0)?, row.get(1)?)),
+            )
+            .expect("裸查覆写行失败");
+        assert_eq!(kind, "completed");
+        assert_eq!(
+            raw_error, None,
+            "覆写为 Completed 后旧 error 必须清空为 NULL"
+        );
+    }
+
+    // 4. 补齐消息、Trace 与快照，核验 rewind_session_to 四表原子截断且 updated_at_ms 纳入剩余 turn_outcomes.finished_at_ms
+    storage
+        .append_messages(
+            "sess-v6",
+            &[
+                StoredMessage {
+                    id: "m0".into(),
+                    session_id: "sess-v6".into(),
+                    seq: 0,
+                    message: text_message(Role::User, "q0"),
+                    created_at_ms: 1_100,
+                },
+                StoredMessage {
+                    id: "m1".into(),
+                    session_id: "sess-v6".into(),
+                    seq: 1,
+                    message: text_message(Role::Assistant, "a0"),
+                    created_at_ms: 1_200,
+                },
+                StoredMessage {
+                    id: "m2".into(),
+                    session_id: "sess-v6".into(),
+                    seq: 2,
+                    message: text_message(Role::User, "q1"),
+                    created_at_ms: 3_000,
+                },
+            ],
+        )
+        .await
+        .expect("写消息失败");
+    storage
+        .append_traces(
+            "sess-v6",
+            &[
+                TraceEntry {
+                    id: "run-0-retry:step:0".into(),
+                    session_id: "sess-v6".into(),
+                    run_id: "run-0-retry".into(),
+                    turn_seq: 0,
+                    step_index: 0,
+                    status: TraceStepStatus::Completed,
+                    error: None,
+                    model: Some("claude-sonnet-4-5".into()),
+                    duration_ms: 50,
+                    first_token_ms: Some(10),
+                    model_duration_ms: Some(40),
+                    stop_reason: Some(StopReason::EndTurn),
+                    usage: TokenUsage::default(),
+                    tool_calls: Vec::new(),
+                    created_at_ms: 1_300,
+                },
+                TraceEntry {
+                    id: "run-2:step:0".into(),
+                    session_id: "sess-v6".into(),
+                    run_id: "run-2".into(),
+                    turn_seq: 2,
+                    step_index: 0,
+                    status: TraceStepStatus::Completed,
+                    error: None,
+                    model: Some("claude-sonnet-4-5".into()),
+                    duration_ms: 50,
+                    first_token_ms: Some(10),
+                    model_duration_ms: Some(40),
+                    stop_reason: Some(StopReason::ToolUse),
+                    usage: TokenUsage::default(),
+                    tool_calls: Vec::new(),
+                    created_at_ms: 3_200,
+                },
+            ],
+        )
+        .await
+        .expect("写 Trace 失败");
+    storage
+        .append_file_snapshots(
+            "sess-v6",
+            &[
+                FileSnapshotRecord {
+                    id: "snap-0".into(),
+                    session_id: "sess-v6".into(),
+                    turn_seq: 0,
+                    run_id: "run-0-retry".into(),
+                    workspace_root: "/repo".into(),
+                    canonical_path: "/repo/a.txt".into(),
+                    relative_path: Some("a.txt".into()),
+                    inside_workspace: true,
+                    path_key: "/repo/a.txt".into(),
+                    pre_state: FileSnapshotPreState::Absent,
+                    created_parents: Vec::new(),
+                    created_at_ms: 1_250,
+                },
+                FileSnapshotRecord {
+                    id: "snap-2".into(),
+                    session_id: "sess-v6".into(),
+                    turn_seq: 2,
+                    run_id: "run-2".into(),
+                    workspace_root: "/repo".into(),
+                    canonical_path: "/repo/b.txt".into(),
+                    relative_path: Some("b.txt".into()),
+                    inside_workspace: true,
+                    path_key: "/repo/b.txt".into(),
+                    pre_state: FileSnapshotPreState::Absent,
+                    created_parents: Vec::new(),
+                    created_at_ms: 3_150,
+                },
+            ],
+        )
+        .await
+        .expect("写快照失败");
+
+    // 回退到 turn_seq = 2：剩余第 0 轮消息(1200)/Trace(1300)/终态(2900)，updated_at_ms 必须取 2900
+    let rewound_mid = storage
+        .rewind_session_to("sess-v6", 2, 2)
+        .await
+        .expect("回退第 2 轮失败");
+    assert_eq!(
+        rewound_mid.updated_at_ms, 2_900,
+        "重算 updated_at_ms 必须纳入剩余 turn_outcomes.finished_at_ms"
+    );
+    assert_eq!(storage.load_messages("sess-v6").await.unwrap().len(), 2);
+    assert_eq!(storage.load_traces("sess-v6").await.unwrap().len(), 1);
+    assert_eq!(
+        storage
+            .load_file_snapshots_from("sess-v6", 0)
+            .await
+            .unwrap()
+            .len(),
+        1
+    );
+    let remaining_outcomes = storage.load_turn_outcomes("sess-v6").await.unwrap();
+    assert_eq!(remaining_outcomes.len(), 1);
+    assert_eq!(remaining_outcomes[0].turn_seq, 0);
+
+    // 首轮全清：四表全空后 updated_at_ms 安全回落 sessions.created_at_ms (1000)
+    let rewound_all = storage
+        .rewind_session_to("sess-v6", 0, 0)
+        .await
+        .expect("回退首轮失败");
+    assert_eq!(rewound_all.updated_at_ms, 1_000);
+    assert!(storage.load_messages("sess-v6").await.unwrap().is_empty());
+    assert!(storage.load_traces("sess-v6").await.unwrap().is_empty());
+    assert!(
+        storage
+            .load_file_snapshots_from("sess-v6", 0)
+            .await
+            .unwrap()
+            .is_empty()
+    );
+    assert!(
+        storage
+            .load_turn_outcomes("sess-v6")
+            .await
+            .unwrap()
+            .is_empty()
+    );
+
+    // 5. 损坏行校验（非法 outcome_kind、failed 缺 error）与 ON DELETE CASCADE 级联删除
+    storage
+        .record_turn_outcome(&TurnOutcomeRecord {
+            session_id: "sess-v6".into(),
+            turn_seq: 0,
+            run_id: "run-corrupt".into(),
+            outcome: RunOutcome::Completed,
+            finished_at_ms: 2_000,
+        })
+        .await
+        .expect("写入待测记录失败");
+    drop(storage);
+
+    {
+        let raw = Connection::open(&path).expect("原生连接失败");
+        raw.execute(
+            "UPDATE turn_outcomes SET outcome_kind = 'mystery' WHERE session_id = 'sess-v6'",
+            [],
+        )
+        .expect("篡改 outcome_kind 失败");
+    }
+    let storage = SqliteStorage::open(&path).expect("重开库失败");
+    assert!(matches!(
+        storage.load_turn_outcomes("sess-v6").await,
+        Err(CoreError::Storage { message }) if message.contains("mystery")
+    ));
+    drop(storage);
+
+    {
+        let raw = Connection::open(&path).expect("原生连接失败");
+        raw.execute(
+            "UPDATE turn_outcomes SET outcome_kind = 'failed', error = NULL WHERE session_id = 'sess-v6'",
+            [],
+        )
+        .expect("篡改 failed/NULL 失败");
+    }
+    let storage = SqliteStorage::open(&path).expect("重开库失败");
+    assert!(matches!(
+        storage.load_turn_outcomes("sess-v6").await,
+        Err(CoreError::Storage { message }) if message.contains("error")
+    ));
+    drop(storage);
+
+    {
+        let raw = Connection::open(&path).expect("原生连接失败");
+        raw.execute(
+            "UPDATE turn_outcomes SET turn_seq = -1, outcome_kind = 'completed', error = NULL WHERE session_id = 'sess-v6'",
+            [],
+        )
+        .expect("篡改负 turn_seq 失败");
+    }
+    let storage = SqliteStorage::open(&path).expect("重开库失败");
+    assert!(matches!(
+        storage.load_turn_outcomes("sess-v6").await,
+        Err(CoreError::Storage { message }) if message.contains("turn_seq")
+    ));
+
+    // 删除会话级联清理 turn_outcomes
+    assert!(storage.delete_session("sess-v6").await.expect("删会话失败"));
+    drop(storage);
+    let raw = Connection::open(&path).expect("原生连接失败");
+    let remaining_outcomes: i64 = raw
+        .query_row(
+            "SELECT COUNT(*) FROM turn_outcomes WHERE session_id = 'sess-v6'",
+            [],
+            |row| row.get(0),
+        )
+        .expect("查终态残留失败");
+    assert_eq!(remaining_outcomes, 0, "删除会话必须级联清理 turn_outcomes");
 }

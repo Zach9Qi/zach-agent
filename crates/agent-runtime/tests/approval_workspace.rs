@@ -397,6 +397,20 @@ impl Storage for GatedWorkspaceStorage {
         self.inner.delete_session(session_id)
     }
 
+    fn record_turn_outcome<'a>(
+        &'a self,
+        record: &'a agent_core::TurnOutcomeRecord,
+    ) -> BoxFuture<'a, Result<(), CoreError>> {
+        self.inner.record_turn_outcome(record)
+    }
+
+    fn load_turn_outcomes<'a>(
+        &'a self,
+        session_id: &'a str,
+    ) -> BoxFuture<'a, Result<Vec<agent_core::TurnOutcomeRecord>, CoreError>> {
+        self.inner.load_turn_outcomes(session_id)
+    }
+
     fn append_file_snapshots<'a>(
         &'a self,
         session_id: &'a str,

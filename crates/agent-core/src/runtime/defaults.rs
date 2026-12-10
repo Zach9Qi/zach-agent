@@ -7,6 +7,7 @@ use std::time::{SystemTime, UNIX_EPOCH};
 use crate::error::CoreError;
 use crate::ir::{
     FileSnapshotRecord, Message, Role, SessionRecord, StoredMessage, TokenUsage, TraceEntry,
+    TurnOutcomeRecord,
 };
 use crate::spi::{BoxFuture, Context, ContextInput, PreparedContext, Storage};
 
@@ -96,6 +97,20 @@ impl Storage for NoopStorage {
         _session_id: &'a str,
     ) -> BoxFuture<'a, Result<bool, CoreError>> {
         Box::pin(std::future::ready(Ok(false)))
+    }
+
+    fn record_turn_outcome<'a>(
+        &'a self,
+        _record: &'a TurnOutcomeRecord,
+    ) -> BoxFuture<'a, Result<(), CoreError>> {
+        Box::pin(std::future::ready(Ok(())))
+    }
+
+    fn load_turn_outcomes<'a>(
+        &'a self,
+        _session_id: &'a str,
+    ) -> BoxFuture<'a, Result<Vec<TurnOutcomeRecord>, CoreError>> {
+        Box::pin(std::future::ready(Ok(Vec::new())))
     }
 
     fn append_file_snapshots<'a>(

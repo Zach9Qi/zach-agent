@@ -1162,3 +1162,102 @@ fn c() {}
         "G-12：除 src-tauri/src/commands.rs（Tauri 宏展开）外，生产代码禁止 allow/expect(clippy::let_underscore_must_use)：{allow_hits:#?}"
     );
 }
+
+// --- ADR-0024 第 2 节：全仓生产代码禁止回潮 StepTrace::boundary 哨兵与 is_step_boundary_marker 补丁 ---
+
+fn find_boundary_sentinel_refs(source: &str, check_fn_boundary: bool) -> Vec<(usize, String)> {
+    let toks = prod_tokens(source);
+    let mut hits = Vec::new();
+    for i in 0..toks.len() {
+        if let TokKind::Ident(id) = &toks[i].kind {
+            if id == "is_step_boundary_marker" {
+                hits.push((toks[i].line, id.clone()));
+            }
+            if id == "StepTrace"
+                && toks
+                    .get(i + 1)
+                    .is_some_and(|t| t.kind == TokKind::Punct(':'))
+                && toks
+                    .get(i + 2)
+                    .is_some_and(|t| t.kind == TokKind::Punct(':'))
+                && toks
+                    .get(i + 3)
+                    .is_some_and(|t| t.kind == TokKind::Ident("boundary".to_owned()))
+            {
+                hits.push((toks[i].line, "StepTrace::boundary".to_owned()));
+            }
+            if check_fn_boundary
+                && id == "fn"
+                && toks
+                    .get(i + 1)
+                    .is_some_and(|t| t.kind == TokKind::Ident("boundary".to_owned()))
+            {
+                hits.push((toks[i].line, "fn boundary".to_owned()));
+            }
+        }
+    }
+    hits
+}
+
+#[test]
+fn workspace_prod_sources_have_no_step_boundary_sentinel_or_heuristic_filter() {
+    let bad = "\
+impl StepTrace {
+    pub(super) fn boundary(step_index: u32) -> Self { Self::new(step_index) }
+}
+fn run() {
+    let _b = StepTrace::boundary(1);
+}
+fn is_step_boundary_marker() -> bool { false }
+";
+    assert_eq!(
+        find_boundary_sentinel_refs(bad, true),
+        vec![
+            (2, "fn boundary".to_owned()),
+            (5, "StepTrace::boundary".to_owned()),
+            (7, "is_step_boundary_marker".to_owned()),
+        ]
+    );
+    assert!(
+        find_boundary_sentinel_refs(
+            "// StepTrace::boundary & is_step_boundary_marker\nconst DOC: &str = \"StepTrace::boundary\";\n#[cfg(test)]\nmod t { fn is_step_boundary_marker() {} }\n",
+            true
+        )
+        .is_empty()
+    );
+
+    let root = workspace_root();
+    let mut scan_dirs = vec![root.join("src-tauri/src")];
+    for entry in std::fs::read_dir(root.join("crates")).expect("读取 crates/ 失败") {
+        let dir = entry.expect("读取目录项失败").path();
+        if dir.is_dir() {
+            scan_dirs.push(dir.join("src"));
+        }
+    }
+
+    let mut offending = Vec::new();
+    let mut scanned = 0usize;
+    for dir in scan_dirs {
+        for file in rust_files(&dir) {
+            if file.file_name().and_then(|s| s.to_str()) == Some("tests.rs") {
+                continue;
+            }
+            scanned += 1;
+            let rel = file
+                .strip_prefix(&root)
+                .unwrap_or(&file)
+                .to_string_lossy()
+                .replace('\\', "/");
+            let src = std::fs::read_to_string(&file).expect("读取源码失败");
+            let check_fn_boundary = rel.starts_with("crates/agent-core/src/runtime/");
+            for (line, what) in find_boundary_sentinel_refs(&src, check_fn_boundary) {
+                offending.push(format!("{rel}:{line}: {what}"));
+            }
+        }
+    }
+    assert!(scanned >= 10, "应扫描全仓生产源文件");
+    assert!(
+        offending.is_empty(),
+        "ADR-0024 第 2 节：全仓生产代码禁止残留或回潮 StepTrace::boundary / is_step_boundary_marker：{offending:#?}"
+    );
+}

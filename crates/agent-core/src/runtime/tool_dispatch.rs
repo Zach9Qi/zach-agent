@@ -15,7 +15,7 @@ use crate::spi::{ProgressQueue, Tool, ToolCallContext, ToolProgress};
 use super::AgentRuntime;
 use super::defaults::make_stored_batch;
 use super::futures::{DriveOutcome, DriveStep, ToolDrive, race_cancel};
-use super::step::{StepFlow, TurnState, emit_event, finish_cancelled};
+use super::step::{StepFlow, TurnState, emit_event};
 use super::tool_approval::{ApprovalGateOutcome, evaluate_before_tool};
 use super::trace::{StepTrace, duration_to_ms};
 
@@ -136,7 +136,9 @@ impl AgentRuntime {
                         state.record_trace_persisted(ts);
                     }
                     return StepFlow::finish(
-                        state.finish_failed(&self.hooks, event_sink, err).await,
+                        state
+                            .finish_failed(&*self.storage, &self.hooks, event_sink, err)
+                            .await,
                     );
                 }
             }
@@ -420,19 +422,15 @@ impl AgentRuntime {
             }
             // 存储自身返回取消时消息未落盘，跳过 Trace 以免产生孤儿记录。
             Err(CoreError::Cancelled) => {}
-            Err(err) => return state.finish_failed(&self.hooks, event_sink, err).await,
+            Err(err) => {
+                return state
+                    .finish_failed(&*self.storage, &self.hooks, event_sink, err)
+                    .await;
+            }
         }
-        let finished_at_ms = state.resolved_finished_at_ms();
-        finish_cancelled(
-            &self.hooks,
-            event_sink,
-            state.session_id.clone(),
-            std::mem::take(&mut state.turn_messages),
-            state.steps_completed,
-            state.total_usage,
-            finished_at_ms,
-        )
-        .await
+        state
+            .finish_cancelled(&*self.storage, &self.hooks, event_sink)
+            .await
     }
 
     async fn commit_tool_step<F>(
@@ -461,22 +459,18 @@ impl AgentRuntime {
                 state.record_assistant_persisted(&batch);
             }
             Err(CoreError::Cancelled) => {
-                let finished_at_ms = state.resolved_finished_at_ms();
                 return StepFlow::finish(
-                    finish_cancelled(
-                        &self.hooks,
-                        event_sink,
-                        state.session_id.clone(),
-                        std::mem::take(&mut state.turn_messages),
-                        state.steps_completed,
-                        state.total_usage,
-                        finished_at_ms,
-                    )
-                    .await,
+                    state
+                        .finish_cancelled(&*self.storage, &self.hooks, event_sink)
+                        .await,
                 );
             }
             Err(err) => {
-                return StepFlow::finish(state.finish_failed(&self.hooks, event_sink, err).await);
+                return StepFlow::finish(
+                    state
+                        .finish_failed(&*self.storage, &self.hooks, event_sink, err)
+                        .await,
+                );
             }
         }
         state.history.push(assistant_message.clone());
@@ -491,22 +485,18 @@ impl AgentRuntime {
                 event
             }
             Err(CoreError::Cancelled) => {
-                let finished_at_ms = state.resolved_finished_at_ms();
                 return StepFlow::finish(
-                    finish_cancelled(
-                        &self.hooks,
-                        event_sink,
-                        state.session_id.clone(),
-                        std::mem::take(&mut state.turn_messages),
-                        state.steps_completed,
-                        state.total_usage,
-                        finished_at_ms,
-                    )
-                    .await,
+                    state
+                        .finish_cancelled(&*self.storage, &self.hooks, event_sink)
+                        .await,
                 );
             }
             Err(err) => {
-                return StepFlow::finish(state.finish_failed(&self.hooks, event_sink, err).await);
+                return StepFlow::finish(
+                    state
+                        .finish_failed(&*self.storage, &self.hooks, event_sink, err)
+                        .await,
+                );
             }
         };
         emit_event(&self.hooks, event_sink, step_finished).await;

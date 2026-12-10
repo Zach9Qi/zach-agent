@@ -22,7 +22,8 @@ use agent_core::{
     ResponseAccumulator, RiskLevel, Role, RunOutcome, SessionRecord, StopReason, Storage,
     StoredMessage, StreamBlockDelta, StreamBlockKind, TokenUsage, Tool, ToolCallContext,
     ToolDefinition, ToolHookDecision, ToolOutput, ToolOutputChannel, ToolOutputDelta, ToolProgress,
-    ToolResultContent, TraceEntry, TraceStepStatus, TraceToolStatus, TurnRequest,
+    ToolResultContent, TraceEntry, TraceStepStatus, TraceToolStatus, TurnOutcomeRecord,
+    TurnRequest,
 };
 use futures_core::Stream;
 use serde_json::json;
@@ -396,6 +397,7 @@ struct RecordingStorage {
     messages: Mutex<HashMap<String, Vec<StoredMessage>>>,
     append_batches: Mutex<Vec<Vec<StoredMessage>>>,
     fail_load: AtomicBool,
+    cancel_load: AtomicBool,
     fail_append_on_call: Mutex<Option<usize>>,
     cancel_append_on_call: Mutex<Option<usize>>,
     append_call_count: AtomicUsize,
@@ -403,7 +405,11 @@ struct RecordingStorage {
     trace_call_count: AtomicUsize,
     fail_append_traces: AtomicBool,
     fail_trace_on_call: Mutex<Option<usize>>,
+    cancel_trace_on_call: Mutex<Option<usize>>,
     delay_before_trace_fail: Mutex<Option<Duration>>,
+    turn_outcomes: Mutex<Vec<TurnOutcomeRecord>>,
+    turn_outcome_call_count: AtomicUsize,
+    fail_record_turn_outcome: AtomicBool,
 }
 
 impl RecordingStorage {
@@ -433,6 +439,23 @@ impl RecordingStorage {
             .lock()
             .expect("storage batches lock")
             .clone()
+    }
+
+    fn turn_outcomes(&self, session_id: &str) -> Vec<TurnOutcomeRecord> {
+        let mut items: Vec<TurnOutcomeRecord> = self
+            .turn_outcomes
+            .lock()
+            .expect("storage turn_outcomes lock")
+            .iter()
+            .filter(|record| record.session_id == session_id)
+            .cloned()
+            .collect();
+        items.sort_by_key(|record| record.turn_seq);
+        items
+    }
+
+    fn turn_outcome_calls(&self) -> usize {
+        self.turn_outcome_call_count.load(Ordering::SeqCst)
     }
 }
 
@@ -515,6 +538,9 @@ impl Storage for RecordingStorage {
         session_id: &'a str,
     ) -> BoxFuture<'a, Result<Vec<StoredMessage>, CoreError>> {
         Box::pin(async move {
+            if self.cancel_load.load(Ordering::SeqCst) {
+                return Err(CoreError::Cancelled);
+            }
             if self.fail_load.load(Ordering::SeqCst) {
                 return Err(CoreError::Storage {
                     message: "db corrupted".into(),
@@ -537,6 +563,13 @@ impl Storage for RecordingStorage {
     ) -> BoxFuture<'a, Result<(), CoreError>> {
         Box::pin(async move {
             let call_index = self.trace_call_count.fetch_add(1, Ordering::SeqCst);
+            let cancel_at = *self
+                .cancel_trace_on_call
+                .lock()
+                .expect("storage cancel_trace lock");
+            if cancel_at == Some(call_index) {
+                return Err(CoreError::Cancelled);
+            }
             let fail_at = *self
                 .fail_trace_on_call
                 .lock()
@@ -647,8 +680,45 @@ impl Storage for RecordingStorage {
                 .lock()
                 .expect("storage messages lock")
                 .remove(session_id);
+            self.turn_outcomes
+                .lock()
+                .expect("storage turn_outcomes lock")
+                .retain(|record| record.session_id != session_id);
             Ok(removed)
         })
+    }
+
+    fn record_turn_outcome<'a>(
+        &'a self,
+        record: &'a TurnOutcomeRecord,
+    ) -> BoxFuture<'a, Result<(), CoreError>> {
+        Box::pin(async move {
+            self.turn_outcome_call_count.fetch_add(1, Ordering::SeqCst);
+            if self.fail_record_turn_outcome.load(Ordering::SeqCst) {
+                return Err(CoreError::Storage {
+                    message: "turn_outcomes disk full".into(),
+                });
+            }
+            let mut guard = self
+                .turn_outcomes
+                .lock()
+                .expect("storage turn_outcomes lock");
+            if let Some(existing) = guard.iter_mut().find(|item| {
+                item.session_id == record.session_id && item.turn_seq == record.turn_seq
+            }) {
+                *existing = record.clone();
+            } else {
+                guard.push(record.clone());
+            }
+            Ok(())
+        })
+    }
+
+    fn load_turn_outcomes<'a>(
+        &'a self,
+        session_id: &'a str,
+    ) -> BoxFuture<'a, Result<Vec<TurnOutcomeRecord>, CoreError>> {
+        Box::pin(async move { Ok(self.turn_outcomes(session_id)) })
     }
 
     fn append_file_snapshots<'a>(
@@ -3327,7 +3397,7 @@ impl Hook for CancelAfterStep {
 }
 
 #[test]
-fn step_boundary_cancel_writes_zero_duration_cancelled_trace_for_the_next_step() {
+fn step_boundary_cancel_records_turn_outcome_without_synthetic_boundary_trace() {
     let step0 = tool_use_stream(
         &[("tu_1", "tool_1", "{}")],
         PartialUsage {
@@ -3348,38 +3418,53 @@ fn step_boundary_cancel_writes_zero_duration_cancelled_trace_for_the_next_step()
             step_index: 0,
         }) as Arc<dyn Hook>]);
 
+    let mut events = Vec::new();
     let result = block_on_with_timeout(
-        runtime.run_turn(
+        runtime.run_turn_with_sink(
             with_run_id(
                 TurnRequest::new("sess_boundary", "mock-model", vec![user_text("go")]),
                 "run-boundary",
             ),
             source.token(),
+            |ev| events.push(ev.clone()),
         ),
         Duration::from_secs(5),
     )
     .expect("步间取消返回 Ok(RunResult)");
     assert_eq!(result.outcome, RunOutcome::Cancelled);
 
-    // 历史投影只看最后一条 Trace 判定终态：步间取消必须留下 Cancelled 记录，否则重启后会误显示“已完成”。
+    // 不再写入 model == None 的伪步骤哨兵 Trace，只保留真实的第 0 步 Completed 轨迹。
     let traces = storage.traces();
-    let summary: Vec<(&str, TraceStepStatus)> =
-        traces.iter().map(|t| (t.id.as_str(), t.status)).collect();
+    assert_eq!(traces.len(), 1);
+    assert_eq!(traces[0].id, "run-boundary:step:0");
+    assert_eq!(traces[0].status, TraceStepStatus::Completed);
+    assert!(traces.iter().all(|trace| trace.model.is_some()));
+
+    let finished_at = events
+        .iter()
+        .find_map(|ev| match ev {
+            AgentEvent::RunFinished {
+                outcome: RunOutcome::Cancelled,
+                finished_at_ms,
+                ..
+            } => Some(*finished_at_ms),
+            _ => None,
+        })
+        .expect("步间取消必须发出 RunFinished(Cancelled)");
+    assert_eq!(finished_at, traces[0].created_at_ms);
+
+    // 显式回合终态记录承载权威 Cancelled 与同源时间戳。
+    let outcomes = storage.turn_outcomes("sess_boundary");
     assert_eq!(
-        summary,
-        vec![
-            ("run-boundary:step:0", TraceStepStatus::Completed),
-            ("run-boundary:step:1", TraceStepStatus::Cancelled),
-        ]
+        outcomes,
+        vec![TurnOutcomeRecord {
+            session_id: "sess_boundary".into(),
+            turn_seq: 0,
+            run_id: "run-boundary".into(),
+            outcome: RunOutcome::Cancelled,
+            finished_at_ms: finished_at,
+        }]
     );
-    let boundary = &traces[1];
-    assert_eq!(boundary.stop_reason, None);
-    // 不带模型名：历史投影据此区分“步间边界”与“进入步后模型阶段取消”，前者不显示为步骤。
-    assert_eq!(boundary.model, None);
-    assert!(boundary.tool_calls.is_empty());
-    assert_eq!(boundary.error, None);
-    assert_eq!(boundary.usage, TokenUsage::default());
-    assert!(boundary.duration_ms < 1_000);
 }
 
 #[test]
@@ -6262,7 +6347,7 @@ fn model_stage_cancel_and_errors_freeze_model_duration_while_pre_model_and_bound
         assert!(ttft <= md && md <= traces[0].duration_ms);
     }
 
-    // 3a. 步间取消边界 Trace：first_token_ms 与 model_duration_ms 均为 None。
+    // 3a. 步间取消：不再写入伪边界 Trace，只保留第 0 步完整 Trace，终态落盘至 turn_outcomes。
     {
         let cancel = CancelSource::new();
         let provider = ScriptedProvider::from_event_batches(vec![tool_use_stream(
@@ -6291,11 +6376,13 @@ fn model_stage_cancel_and_errors_freeze_model_duration_while_pre_model_and_bound
         .expect("步间取消返回 Ok(Cancelled)");
         assert_eq!(res.outcome, RunOutcome::Cancelled);
         let traces = storage.traces();
-        assert_eq!(traces.len(), 2);
-        assert_eq!(traces[1].status, TraceStepStatus::Cancelled);
-        assert_eq!(traces[1].model, None);
-        assert_eq!(traces[1].first_token_ms, None);
-        assert_eq!(traces[1].model_duration_ms, None);
+        assert_eq!(traces.len(), 1);
+        assert_eq!(traces[0].status, TraceStepStatus::Completed);
+        assert!(traces[0].model.is_some());
+        let outcomes = storage.turn_outcomes("sess_boundary_cancel");
+        assert_eq!(outcomes.len(), 1);
+        assert_eq!(outcomes[0].outcome, RunOutcome::Cancelled);
+        assert_eq!(outcomes[0].finished_at_ms, traces[0].created_at_ms);
     }
 
     // 3b. context.prepare 取消：first_token_ms 与 model_duration_ms 均为 None。
@@ -6789,10 +6876,10 @@ fn run_finished_timestamp_tracks_aborted_step_and_step_boundary_cancel_traces() 
     let traces_a = storage_a.traces();
     assert_eq!(
         traces_a.len(),
-        2,
-        "应包含第 0 步 Completed 与步间边界 Cancelled 轨迹"
+        1,
+        "步间取消不再写入伪边界 Trace，只保留第 0 步 Completed 轨迹"
     );
-    assert_eq!(traces_a[1].status, TraceStepStatus::Cancelled);
+    assert_eq!(traces_a[0].status, TraceStepStatus::Completed);
     let finished_a = events_a
         .iter()
         .find_map(|ev| match ev {
@@ -6801,11 +6888,15 @@ fn run_finished_timestamp_tracks_aborted_step_and_step_boundary_cancel_traces() 
         })
         .expect("应发出 RunFinished");
     assert_eq!(
-        finished_a, traces_a[1].created_at_ms,
-        "步间取消时 RunFinished.finished_at_ms 须精确对齐边界轨迹时间"
+        finished_a, traces_a[0].created_at_ms,
+        "步间取消时 RunFinished.finished_at_ms 须精确对齐第 0 步轨迹时间"
     );
+    let outcomes_a = storage_a.turn_outcomes("sess_boundary_ts");
+    assert_eq!(outcomes_a.len(), 1);
+    assert_eq!(outcomes_a[0].outcome, RunOutcome::Cancelled);
+    assert_eq!(outcomes_a[0].finished_at_ms, finished_a);
 
-    // 场景 B：模型调用失败写出 Failed 轨迹，finished_at_ms 须精确对齐该中止轨迹
+    // 场景 B：模型调用失败写出 Failed 轨迹，finished_at_ms 与 TurnOutcomeRecord 须精确对齐该中止轨迹
     let storage_b = RecordingStorage::new();
     let provider_b = ScriptedProvider::from_event_batches(vec![vec![Err(CoreError::Provider {
         code: Some("bad_gateway".into()),
@@ -6840,4 +6931,511 @@ fn run_finished_timestamp_tracks_aborted_step_and_step_boundary_cancel_traces() 
         finished_b, traces_b[0].created_at_ms,
         "中止步写轨迹成功时 RunFinished.finished_at_ms 须精确对齐该中止轨迹时间"
     );
+    let outcomes_b = storage_b.turn_outcomes("sess_abort_ts");
+    assert_eq!(outcomes_b.len(), 1);
+    assert!(matches!(
+        &outcomes_b[0].outcome,
+        RunOutcome::Failed { error } if error.contains("502 bad gateway")
+    ));
+    assert_eq!(outcomes_b[0].finished_at_ms, finished_b);
+}
+
+#[test]
+fn turn_outcomes_recorded_for_all_post_turn_state_cancel_and_terminal_branches() {
+    fn extract_finished(events: &[AgentEvent]) -> (RunOutcome, i64) {
+        events
+            .iter()
+            .find_map(|ev| match ev {
+                AgentEvent::RunFinished {
+                    outcome,
+                    finished_at_ms,
+                    ..
+                } => Some((outcome.clone(), *finished_at_ms)),
+                _ => None,
+            })
+            .expect("必须发出 RunFinished")
+    }
+
+    // 1. 首步开始前步间取消（UserMessagePersisted 钩子中取消，已建 TurnState 但 0 步）
+    struct CancelOnUserPersisted(CancelSource);
+    impl Hook for CancelOnUserPersisted {
+        fn on_event<'a>(&'a self, event: &'a AgentEvent) -> BoxFuture<'a, ()> {
+            if matches!(event, AgentEvent::UserMessagePersisted { .. }) {
+                self.0.cancel();
+            }
+            Box::pin(std::future::ready(()))
+        }
+    }
+    {
+        let storage = RecordingStorage::new();
+        let cancel = CancelSource::new();
+        let runtime = AgentRuntime::new(ScriptedProvider::from_steps(vec![text_step("不会执行")]))
+            .with_storage(Arc::clone(&storage) as Arc<dyn Storage>)
+            .with_hooks(vec![
+                Arc::new(CancelOnUserPersisted(cancel.clone())) as Arc<dyn Hook>
+            ]);
+        let mut events = Vec::new();
+        let res = block_on_with_timeout(
+            runtime.run_turn_with_sink(
+                with_run_id(
+                    TurnRequest::new("s-pre0", "mock-model", vec![user_text("hi")]),
+                    "run-pre0",
+                ),
+                cancel.token(),
+                |ev| events.push(ev.clone()),
+            ),
+            Duration::from_secs(3),
+        )
+        .expect("首步前取消返回 Cancelled");
+        assert_eq!(res.outcome, RunOutcome::Cancelled);
+        assert!(storage.traces().is_empty(), "首步前取消不得写入伪 Trace");
+        let (outcome, finished_at) = extract_finished(&events);
+        assert_eq!(outcome, RunOutcome::Cancelled);
+        assert_eq!(
+            storage.turn_outcomes("s-pre0"),
+            vec![TurnOutcomeRecord {
+                session_id: "s-pre0".into(),
+                turn_seq: 0,
+                run_id: "run-pre0".into(),
+                outcome: RunOutcome::Cancelled,
+                finished_at_ms: finished_at,
+            }]
+        );
+    }
+
+    // 2. step.rs:430 abort_step_and_finish 取消分支（模型调用阶段取消）
+    {
+        let storage = RecordingStorage::new();
+        let cancel = CancelSource::new();
+        struct CancelOnStepStarted(CancelSource);
+        impl Hook for CancelOnStepStarted {
+            fn on_event<'a>(&'a self, event: &'a AgentEvent) -> BoxFuture<'a, ()> {
+                if matches!(event, AgentEvent::StepStarted { .. }) {
+                    self.0.cancel();
+                }
+                Box::pin(std::future::ready(()))
+            }
+        }
+        let runtime = AgentRuntime::new(ScriptedProvider::from_steps(vec![text_step("不会完成")]))
+            .with_storage(Arc::clone(&storage) as Arc<dyn Storage>)
+            .with_hooks(vec![
+                Arc::new(CancelOnStepStarted(cancel.clone())) as Arc<dyn Hook>
+            ]);
+        let mut events = Vec::new();
+        let res = block_on_with_timeout(
+            runtime.run_turn_with_sink(
+                with_run_id(
+                    TurnRequest::new("s-abort", "mock-model", vec![user_text("hi")]),
+                    "run-abort",
+                ),
+                cancel.token(),
+                |ev| events.push(ev.clone()),
+            ),
+            Duration::from_secs(3),
+        )
+        .expect("步内取消返回 Cancelled");
+        assert_eq!(res.outcome, RunOutcome::Cancelled);
+        let (outcome, finished_at) = extract_finished(&events);
+        assert_eq!(outcome, RunOutcome::Cancelled);
+        assert_eq!(storage.traces().len(), 1);
+        assert_eq!(finished_at, storage.traces()[0].created_at_ms);
+        assert_eq!(
+            storage.turn_outcomes("s-abort"),
+            vec![TurnOutcomeRecord {
+                session_id: "s-abort".into(),
+                turn_seq: 0,
+                run_id: "run-abort".into(),
+                outcome: RunOutcome::Cancelled,
+                finished_at_ms: finished_at,
+            }]
+        );
+    }
+
+    // 3. tool_dispatch.rs:426 finalize_cancelled_tool_step（工具调用阶段取消）
+    {
+        struct CancelOnToolStart(CancelSource);
+        impl Hook for CancelOnToolStart {
+            fn on_event<'a>(&'a self, event: &'a AgentEvent) -> BoxFuture<'a, ()> {
+                if matches!(event, AgentEvent::ToolCallStarted { .. }) {
+                    self.0.cancel();
+                }
+                Box::pin(std::future::ready(()))
+            }
+        }
+        let storage = RecordingStorage::new();
+        let cancel = CancelSource::new();
+        let step0 = tool_use_stream(&[("tu_c", "slow", "{}")], PartialUsage::default());
+        let runtime = AgentRuntime::new(ScriptedProvider::from_event_batches(vec![step0]))
+            .with_tools(vec![Arc::new(MockTool {
+                name: "slow".into(),
+                behavior: ToolBehavior::HangForever,
+                call_count: AtomicUsize::new(0),
+                order_log: None,
+            }) as Arc<dyn Tool>])
+            .with_storage(Arc::clone(&storage) as Arc<dyn Storage>)
+            .with_hooks(vec![
+                Arc::new(CancelOnToolStart(cancel.clone())) as Arc<dyn Hook>
+            ]);
+        let mut events = Vec::new();
+        let res = block_on_with_timeout(
+            runtime.run_turn_with_sink(
+                with_run_id(
+                    TurnRequest::new("s-tool-cancel", "mock-model", vec![user_text("run")]),
+                    "run-tool-cancel",
+                ),
+                cancel.token(),
+                |ev| events.push(ev.clone()),
+            ),
+            Duration::from_secs(3),
+        )
+        .expect("工具取消返回 Cancelled");
+        assert_eq!(res.outcome, RunOutcome::Cancelled);
+        let (outcome, finished_at) = extract_finished(&events);
+        assert_eq!(outcome, RunOutcome::Cancelled);
+        assert_eq!(
+            storage.turn_outcomes("s-tool-cancel"),
+            vec![TurnOutcomeRecord {
+                session_id: "s-tool-cancel".into(),
+                turn_seq: 0,
+                run_id: "run-tool-cancel".into(),
+                outcome: RunOutcome::Cancelled,
+                finished_at_ms: finished_at,
+            }]
+        );
+    }
+
+    // 4. tool_dispatch.rs:466 commit_tool_step 写消息存储返回 Cancelled
+    {
+        let storage = RecordingStorage::new();
+        // 第 0 次 append_messages 为用户消息，第 1 次为工具步配对消息
+        *storage.cancel_append_on_call.lock().unwrap() = Some(1);
+        let step0 = tool_use_stream(&[("tu_m", "ok_tool", "{}")], PartialUsage::default());
+        let runtime = AgentRuntime::new(ScriptedProvider::from_event_batches(vec![step0]))
+            .with_tools(vec![
+                MockTool::succeeding("ok_tool", "ok", None) as Arc<dyn Tool>
+            ])
+            .with_storage(Arc::clone(&storage) as Arc<dyn Storage>);
+        let mut events = Vec::new();
+        let res = block_on_with_timeout(
+            runtime.run_turn_with_sink(
+                with_run_id(
+                    TurnRequest::new("s-commit-msg-c", "mock-model", vec![user_text("go")]),
+                    "run-commit-msg-c",
+                ),
+                CancelSource::new().token(),
+                |ev| events.push(ev.clone()),
+            ),
+            Duration::from_secs(3),
+        )
+        .expect("写消息取消返回 Cancelled");
+        assert_eq!(res.outcome, RunOutcome::Cancelled);
+        let (outcome, finished_at) = extract_finished(&events);
+        assert_eq!(outcome, RunOutcome::Cancelled);
+        assert_eq!(
+            storage.turn_outcomes("s-commit-msg-c"),
+            vec![TurnOutcomeRecord {
+                session_id: "s-commit-msg-c".into(),
+                turn_seq: 0,
+                run_id: "run-commit-msg-c".into(),
+                outcome: RunOutcome::Cancelled,
+                finished_at_ms: finished_at,
+            }]
+        );
+    }
+
+    // 5. tool_dispatch.rs:496 commit_tool_step 写 Trace 存储返回 Cancelled
+    {
+        let storage = RecordingStorage::new();
+        *storage.cancel_trace_on_call.lock().unwrap() = Some(0);
+        let step0 = tool_use_stream(&[("tu_t", "ok_tool", "{}")], PartialUsage::default());
+        let runtime = AgentRuntime::new(ScriptedProvider::from_event_batches(vec![step0]))
+            .with_tools(vec![
+                MockTool::succeeding("ok_tool", "ok", None) as Arc<dyn Tool>
+            ])
+            .with_storage(Arc::clone(&storage) as Arc<dyn Storage>);
+        let mut events = Vec::new();
+        let res = block_on_with_timeout(
+            runtime.run_turn_with_sink(
+                with_run_id(
+                    TurnRequest::new("s-commit-trace-c", "mock-model", vec![user_text("go")]),
+                    "run-commit-trace-c",
+                ),
+                CancelSource::new().token(),
+                |ev| events.push(ev.clone()),
+            ),
+            Duration::from_secs(3),
+        )
+        .expect("写 Trace 取消返回 Cancelled");
+        assert_eq!(res.outcome, RunOutcome::Cancelled);
+        let (outcome, finished_at) = extract_finished(&events);
+        assert_eq!(outcome, RunOutcome::Cancelled);
+        assert_eq!(
+            storage.turn_outcomes("s-commit-trace-c"),
+            vec![TurnOutcomeRecord {
+                session_id: "s-commit-trace-c".into(),
+                turn_seq: 0,
+                run_id: "run-commit-trace-c".into(),
+                outcome: RunOutcome::Cancelled,
+                finished_at_ms: finished_at,
+            }]
+        );
+    }
+
+    // 6. Completed、MaxStepsExceeded 与同轮空入参续跑覆盖
+    {
+        let storage = RecordingStorage::new();
+        let step0 = tool_use_stream(&[("tu_1", "ok_tool", "{}")], PartialUsage::default());
+        let step_done = text_only_stream("续跑完成", PartialUsage::default(), StopReason::EndTurn);
+        let runtime =
+            AgentRuntime::new(ScriptedProvider::from_event_batches(vec![step0, step_done]))
+                .with_tools(vec![
+                    MockTool::succeeding("ok_tool", "ok", None) as Arc<dyn Tool>
+                ])
+                .with_storage(Arc::clone(&storage) as Arc<dyn Storage>);
+
+        let mut req1 = with_run_id(
+            TurnRequest::new("s-retry", "mock-model", vec![user_text("hi")]),
+            "run-max",
+        );
+        req1.max_steps = NonZeroU32::new(1);
+        let mut events1 = Vec::new();
+        let r1 = block_on_with_timeout(
+            runtime.run_turn_with_sink(req1, CancelSource::new().token(), |ev| {
+                events1.push(ev.clone())
+            }),
+            Duration::from_secs(3),
+        )
+        .expect("超步数返回 MaxStepsExceeded");
+        assert_eq!(r1.outcome, RunOutcome::MaxStepsExceeded);
+        let (o1, ts1) = extract_finished(&events1);
+        assert_eq!(o1, RunOutcome::MaxStepsExceeded);
+        assert_eq!(
+            storage.turn_outcomes("s-retry"),
+            vec![TurnOutcomeRecord {
+                session_id: "s-retry".into(),
+                turn_seq: 0,
+                run_id: "run-max".into(),
+                outcome: RunOutcome::MaxStepsExceeded,
+                finished_at_ms: ts1,
+            }]
+        );
+
+        // 空入参续跑复用 turn_seq = 0，终态记录应覆盖为 Completed
+        let req2 = with_run_id(
+            TurnRequest::new("s-retry", "mock-model", Vec::new()),
+            "run-complete",
+        );
+        let mut events2 = Vec::new();
+        let r2 = block_on_with_timeout(
+            runtime.run_turn_with_sink(req2, CancelSource::new().token(), |ev| {
+                events2.push(ev.clone())
+            }),
+            Duration::from_secs(3),
+        )
+        .expect("续跑应完成");
+        assert_eq!(r2.outcome, RunOutcome::Completed);
+        let (o2, ts2) = extract_finished(&events2);
+        assert_eq!(o2, RunOutcome::Completed);
+        assert_eq!(
+            storage.turn_outcomes("s-retry"),
+            vec![TurnOutcomeRecord {
+                session_id: "s-retry".into(),
+                turn_seq: 0,
+                run_id: "run-complete".into(),
+                outcome: RunOutcome::Completed,
+                finished_at_ms: ts2,
+            }]
+        );
+    }
+}
+
+#[test]
+fn init_turn_state_failures_and_cancels_never_write_or_overwrite_turn_outcomes() {
+    // 先跑完第 0 轮，在 storage 中留下 turn_seq = 0 的 Completed 记录。
+    let storage = RecordingStorage::new();
+    let runtime = AgentRuntime::new(ScriptedProvider::from_steps(vec![text_step("第一轮完成")]))
+        .with_storage(Arc::clone(&storage) as Arc<dyn Storage>);
+    let r0 = block_on_with_timeout(
+        runtime.run_turn(
+            with_run_id(
+                TurnRequest::new("s-init", "mock-model", vec![user_text("q0")]),
+                "run-0",
+            ),
+            CancelSource::new().token(),
+        ),
+        Duration::from_secs(3),
+    )
+    .expect("首轮完成");
+    assert_eq!(r0.outcome, RunOutcome::Completed);
+    let baseline = storage.turn_outcomes("s-init");
+    assert_eq!(baseline.len(), 1);
+    let baseline_calls = storage.turn_outcome_calls();
+
+    // 1. validate_turn_request 失败（空 model）
+    let _ = block_on_with_timeout(
+        runtime.run_turn(
+            TurnRequest::new("s-init", "   ", vec![user_text("q1")]),
+            CancelSource::new().token(),
+        ),
+        Duration::from_secs(2),
+    )
+    .expect_err("空 model 报错");
+
+    // 2. 入口已取消
+    let pre_cancelled = CancelSource::new();
+    pre_cancelled.cancel();
+    let res = block_on_with_timeout(
+        runtime.run_turn(
+            TurnRequest::new("s-init", "mock-model", vec![user_text("q1")]),
+            pre_cancelled.token(),
+        ),
+        Duration::from_secs(2),
+    )
+    .expect("入口取消");
+    assert_eq!(res.outcome, RunOutcome::Cancelled);
+
+    // 3. load_messages 取消
+    storage.cancel_load.store(true, Ordering::SeqCst);
+    let res = block_on_with_timeout(
+        runtime.run_turn(
+            TurnRequest::new("s-init", "mock-model", vec![user_text("q1")]),
+            CancelSource::new().token(),
+        ),
+        Duration::from_secs(2),
+    )
+    .expect("load_messages 取消");
+    assert_eq!(res.outcome, RunOutcome::Cancelled);
+    storage.cancel_load.store(false, Ordering::SeqCst);
+
+    // 4. load_messages 报错
+    storage.fail_load.store(true, Ordering::SeqCst);
+    let _ = block_on_with_timeout(
+        runtime.run_turn(
+            TurnRequest::new("s-init", "mock-model", vec![user_text("q1")]),
+            CancelSource::new().token(),
+        ),
+        Duration::from_secs(2),
+    )
+    .expect_err("load_messages 报错");
+    storage.fail_load.store(false, Ordering::SeqCst);
+
+    // 5. append_messages（用户消息落盘）取消
+    let next_append = storage.append_call_count.load(Ordering::SeqCst);
+    *storage.cancel_append_on_call.lock().unwrap() = Some(next_append);
+    let res = block_on_with_timeout(
+        runtime.run_turn(
+            TurnRequest::new("s-init", "mock-model", vec![user_text("q1")]),
+            CancelSource::new().token(),
+        ),
+        Duration::from_secs(2),
+    )
+    .expect("用户消息落盘取消");
+    assert_eq!(res.outcome, RunOutcome::Cancelled);
+    *storage.cancel_append_on_call.lock().unwrap() = None;
+
+    // 6. append_messages（用户消息落盘）报错
+    let next_append = storage.append_call_count.load(Ordering::SeqCst);
+    *storage.fail_append_on_call.lock().unwrap() = Some(next_append);
+    let _ = block_on_with_timeout(
+        runtime.run_turn(
+            TurnRequest::new("s-init", "mock-model", vec![user_text("q1")]),
+            CancelSource::new().token(),
+        ),
+        Duration::from_secs(2),
+    )
+    .expect_err("用户消息落盘报错");
+    *storage.fail_append_on_call.lock().unwrap() = None;
+
+    assert_eq!(
+        storage.turn_outcome_calls(),
+        baseline_calls,
+        "init_turn_state 6 条入口失败/取消路径绝不得调用 record_turn_outcome"
+    );
+    assert_eq!(
+        storage.turn_outcomes("s-init"),
+        baseline,
+        "上一轮的 TurnOutcomeRecord 必须完好无损"
+    );
+}
+
+#[test]
+fn record_turn_outcome_storage_failure_is_best_effort_and_preserves_original_outcome() {
+    // 1. 取消路径：record_turn_outcome 报错不覆盖 Cancelled，且仅单次调用
+    {
+        let storage = RecordingStorage::new();
+        storage
+            .fail_record_turn_outcome
+            .store(true, Ordering::SeqCst);
+        let cancel = CancelSource::new();
+        let step0 = tool_use_stream(&[("tu_1", "ok_tool", "{}")], PartialUsage::default());
+        let runtime = AgentRuntime::new(ScriptedProvider::from_event_batches(vec![step0]))
+            .with_tools(vec![
+                MockTool::succeeding("ok_tool", "ok", None) as Arc<dyn Tool>
+            ])
+            .with_storage(Arc::clone(&storage) as Arc<dyn Storage>)
+            .with_hooks(vec![Arc::new(CancelAfterStep {
+                source: cancel.clone(),
+                step_index: 0,
+            }) as Arc<dyn Hook>]);
+        let res = block_on_with_timeout(
+            runtime.run_turn(
+                TurnRequest::new("s-be-cancel", "mock-model", vec![user_text("hi")]),
+                cancel.token(),
+            ),
+            Duration::from_secs(3),
+        )
+        .expect("record_turn_outcome 失败不得覆盖取消终态");
+        assert_eq!(res.outcome, RunOutcome::Cancelled);
+        assert_eq!(storage.turn_outcome_calls(), 1, "必须仅单次尽力调用");
+    }
+
+    // 2. 上游报错路径：record_turn_outcome 报错不覆盖原始上游 Provider 错误
+    {
+        let storage = RecordingStorage::new();
+        storage
+            .fail_record_turn_outcome
+            .store(true, Ordering::SeqCst);
+        let runtime = AgentRuntime::new(ScriptedProvider::from_event_batches(vec![vec![Err(
+            CoreError::Provider {
+                code: Some("rate_limit".into()),
+                message: "upstream 429".into(),
+                status_code: Some(429),
+                retryable: true,
+            },
+        )]]))
+        .with_storage(Arc::clone(&storage) as Arc<dyn Storage>);
+        let err = block_on_with_timeout(
+            runtime.run_turn(
+                TurnRequest::new("s-be-fail", "mock-model", vec![user_text("hi")]),
+                CancelSource::new().token(),
+            ),
+            Duration::from_secs(3),
+        )
+        .expect_err("应返回原始 Provider 错误");
+        assert!(
+            matches!(&err, CoreError::Provider { message, .. } if message == "upstream 429"),
+            "原始上游错误被覆盖：{err:?}"
+        );
+        assert_eq!(storage.turn_outcome_calls(), 1, "必须仅单次尽力调用");
+    }
+
+    // 3. 正常完成路径：record_turn_outcome 报错不覆盖 Completed
+    {
+        let storage = RecordingStorage::new();
+        storage
+            .fail_record_turn_outcome
+            .store(true, Ordering::SeqCst);
+        let runtime = AgentRuntime::new(ScriptedProvider::from_steps(vec![text_step("完成")]))
+            .with_storage(Arc::clone(&storage) as Arc<dyn Storage>);
+        let res = block_on_with_timeout(
+            runtime.run_turn(
+                TurnRequest::new("s-be-ok", "mock-model", vec![user_text("hi")]),
+                CancelSource::new().token(),
+            ),
+            Duration::from_secs(3),
+        )
+        .expect("record_turn_outcome 失败不得覆盖 Completed");
+        assert_eq!(res.outcome, RunOutcome::Completed);
+        assert_eq!(storage.turn_outcome_calls(), 1, "必须仅单次尽力调用");
+    }
 }

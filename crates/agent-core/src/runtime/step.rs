@@ -16,7 +16,8 @@ use super::defaults::{
     resolve_run_id, validate_turn_request,
 };
 use super::futures::{NextStreamEvent, race_cancel};
-pub(super) use super::state::{StepFlow, TurnState, emit_event, finish_cancelled, finish_failed};
+pub(super) use super::state::{StepFlow, TurnState, emit_event};
+use super::state::{finish_cancelled, finish_failed};
 use super::tool_dispatch::ToolUseSpec;
 use super::trace::{StepTrace, TraceScope};
 
@@ -390,9 +391,15 @@ impl AgentRuntime {
                 state.record_assistant_persisted(&batch);
             }
             Err(CoreError::Cancelled) => {
-                return state.finish_cancelled(&self.hooks, event_sink).await;
+                return state
+                    .finish_cancelled(&*self.storage, &self.hooks, event_sink)
+                    .await;
             }
-            Err(err) => return state.finish_failed(&self.hooks, event_sink, err).await,
+            Err(err) => {
+                return state
+                    .finish_failed(&*self.storage, &self.hooks, event_sink, err)
+                    .await;
+            }
         }
         state.history.extend(step_messages.iter().cloned());
         state.turn_messages.extend(step_messages);
@@ -404,12 +411,20 @@ impl AgentRuntime {
                 event
             }
             Err(CoreError::Cancelled) => {
-                return state.finish_cancelled(&self.hooks, event_sink).await;
+                return state
+                    .finish_cancelled(&*self.storage, &self.hooks, event_sink)
+                    .await;
             }
-            Err(err) => return state.finish_failed(&self.hooks, event_sink, err).await,
+            Err(err) => {
+                return state
+                    .finish_failed(&*self.storage, &self.hooks, event_sink, err)
+                    .await;
+            }
         };
         emit_event(&self.hooks, event_sink, step_finished).await;
-        state.finish_completed(&self.hooks, event_sink).await
+        state
+            .finish_completed(&*self.storage, &self.hooks, event_sink)
+            .await
     }
 
     async fn abort_step_and_finish<F>(
@@ -427,16 +442,9 @@ impl AgentRuntime {
                 if let Some(ts) = self.record_aborted_step(&state.scope, step, None).await {
                     state.record_trace_persisted(ts);
                 }
-                finish_cancelled(
-                    &self.hooks,
-                    event_sink,
-                    state.session_id.clone(),
-                    state.turn_messages.clone(),
-                    state.steps_completed,
-                    state.total_usage,
-                    state.resolved_finished_at_ms(),
-                )
-                .await
+                state
+                    .finish_cancelled(&*self.storage, &self.hooks, event_sink)
+                    .await
             }
             err => {
                 if let Some(ts) = self
@@ -445,7 +453,9 @@ impl AgentRuntime {
                 {
                     state.record_trace_persisted(ts);
                 }
-                state.finish_failed(&self.hooks, event_sink, err).await
+                state
+                    .finish_failed(&*self.storage, &self.hooks, event_sink, err)
+                    .await
             }
         }
     }
