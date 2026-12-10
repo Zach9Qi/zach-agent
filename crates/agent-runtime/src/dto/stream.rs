@@ -390,5 +390,10 @@ pub fn project_agent_event(event: &AgentEvent) -> Option<ChatStreamEvent> {
         // 增量须先经有状态 `ToolOutputLineRedactor` 行缓冲脱敏才能下发（runtime 拦截处理），
         // 无状态的 `project_agent_event` 不得直接透传原始增量。
         AgentEvent::ToolOutputDelta { .. } => None,
+        // 上下文遥测与压缩流事件在 T-084 落地前端 DTO 投影前暂跳过。
+        AgentEvent::ContextStatusUpdated { .. }
+        | AgentEvent::ContextCompactionStarted { .. }
+        | AgentEvent::ContextCompacted { .. }
+        | AgentEvent::ContextCompactionFailed { .. } => None,
     }
 }

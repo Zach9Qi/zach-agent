@@ -31,7 +31,7 @@ pub(super) struct TurnState {
     pub(super) total_usage: TokenUsage,
     pub(super) turn_messages: Vec<Message>,
     pub(super) steps_completed: u32,
-    pub(super) history: Vec<Message>,
+    pub(super) history: Vec<StoredMessage>,
     pub(super) next_seq: u64,
     pub(super) tool_definitions: Vec<ToolDefinition>,
     pub(super) scope: TraceScope,

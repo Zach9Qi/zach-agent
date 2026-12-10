@@ -24,7 +24,9 @@ pub use estimate::{
     estimate_message_tokens, estimate_request_tokens, estimate_text_tokens,
 };
 pub use prune::{COMPACT_TRUNCATION_NOTICE, TRUNCATION_NOTICE};
-pub use window::{DEFAULT_CONTEXT_WINDOW_TOKENS, resolve_model_context_window};
+pub use window::{
+    DEFAULT_CONTEXT_WINDOW_TOKENS, resolve_effective_context_window, resolve_model_context_window,
+};
 
 /// 实现 `agent_core::Context` SPI 的确定性上下文预算裁剪插件。
 #[derive(Debug, Clone, PartialEq, Eq, Default)]

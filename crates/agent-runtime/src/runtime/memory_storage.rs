@@ -4,8 +4,9 @@ use std::collections::HashMap;
 use std::sync::{Arc, RwLock};
 
 use agent_core::{
-    BoxFuture, CoreError, FileSnapshotRecord, RunOutcome, SessionRecord, Storage, StoredMessage,
-    TraceEntry, TraceToolRecord, TurnOutcomeRecord, read_unpoisoned, write_unpoisoned,
+    BoxFuture, CompactionRecord, CoreError, FileSnapshotRecord, RunOutcome, SessionRecord, Storage,
+    StoredMessage, TraceEntry, TraceToolRecord, TurnOutcomeRecord, read_unpoisoned,
+    write_unpoisoned,
 };
 
 #[derive(Debug, Default)]
@@ -15,6 +16,7 @@ struct InMemoryStoreInner {
     traces: HashMap<String, Vec<TraceEntry>>,
     file_snapshots: HashMap<String, Vec<FileSnapshotRecord>>,
     turn_outcomes: HashMap<String, Vec<TurnOutcomeRecord>>,
+    compactions: HashMap<String, Vec<CompactionRecord>>,
 }
 
 /// 进程内权威会话存储：实现 `agent_core::Storage`，完整保存 IR 历史与 `ReasoningOpaque`。
@@ -86,6 +88,19 @@ fn redact_turn_outcome(record: &TurnOutcomeRecord) -> TurnOutcomeRecord {
     }
 }
 
+fn redact_compaction(record: &CompactionRecord) -> CompactionRecord {
+    let mut details = record.details.clone();
+    details.focus_prompt = details
+        .focus_prompt
+        .as_deref()
+        .map(security_redact::redact_text);
+    CompactionRecord {
+        summary_text: security_redact::redact_text(&record.summary_text),
+        details,
+        ..record.clone()
+    }
+}
+
 impl Storage for InMemoryStorage {
     fn create_session(&self, session: SessionRecord) -> BoxFuture<'_, Result<(), CoreError>> {
         Box::pin(async move {
@@ -102,7 +117,8 @@ impl Storage for InMemoryStorage {
             guard.messages.entry(id.clone()).or_default();
             guard.traces.entry(id.clone()).or_default();
             guard.file_snapshots.entry(id.clone()).or_default();
-            guard.turn_outcomes.entry(id).or_default();
+            guard.turn_outcomes.entry(id.clone()).or_default();
+            guard.compactions.entry(id).or_default();
             Ok(())
         })
     }
@@ -264,6 +280,7 @@ impl Storage for InMemoryStorage {
             guard.traces.remove(session_id);
             guard.file_snapshots.remove(session_id);
             guard.turn_outcomes.remove(session_id);
+            guard.compactions.remove(session_id);
             Ok(removed)
         })
     }
@@ -390,6 +407,63 @@ impl Storage for InMemoryStorage {
         })
     }
 
+    fn append_compaction<'a>(
+        &'a self,
+        record: &'a CompactionRecord,
+    ) -> BoxFuture<'a, Result<(), CoreError>> {
+        Box::pin(async move {
+            record.validate()?;
+            let mut guard = write_unpoisoned(&self.inner);
+            if !guard.sessions.contains_key(&record.session_id) {
+                return Err(CoreError::Storage {
+                    message: format!("会话 `{}` 不存在", record.session_id),
+                });
+            }
+            if guard
+                .compactions
+                .values()
+                .flatten()
+                .any(|existing| existing.id == record.id)
+            {
+                return Err(CoreError::Storage {
+                    message: format!("压缩检查点 `{}` 已存在", record.id),
+                });
+            }
+            let sanitized = redact_compaction(record);
+            guard
+                .compactions
+                .entry(record.session_id.clone())
+                .or_default()
+                .push(sanitized);
+            if let Some(session) = guard.sessions.get_mut(&record.session_id) {
+                session.updated_at_ms = session.updated_at_ms.max(record.created_at_ms);
+            }
+            Ok(())
+        })
+    }
+
+    fn load_compactions<'a>(
+        &'a self,
+        session_id: &'a str,
+    ) -> BoxFuture<'a, Result<Vec<CompactionRecord>, CoreError>> {
+        Box::pin(async move {
+            validate_non_empty_id("session_id", session_id)?;
+            let guard = read_unpoisoned(&self.inner);
+            let mut list = guard
+                .compactions
+                .get(session_id)
+                .cloned()
+                .unwrap_or_default();
+            list.sort_by(|a, b| {
+                a.first_kept_seq
+                    .cmp(&b.first_kept_seq)
+                    .then_with(|| a.created_at_ms.cmp(&b.created_at_ms))
+                    .then_with(|| a.id.cmp(&b.id))
+            });
+            Ok(list)
+        })
+    }
+
     fn rewind_session_to<'a>(
         &'a self,
         session_id: &'a str,
@@ -416,6 +490,13 @@ impl Storage for InMemoryStorage {
             if let Some(outcomes) = guard.turn_outcomes.get_mut(session_id) {
                 outcomes.retain(|item| item.turn_seq < from_turn_seq);
             }
+            if let Some(compactions) = guard.compactions.get_mut(session_id) {
+                compactions.retain(|c| {
+                    c.source_max_seq < from_seq
+                        && c.first_kept_seq <= from_seq
+                        && c.anchor_turn_seq < from_turn_seq
+                });
+            }
             let max_msg_ts = guard
                 .messages
                 .get(session_id)
@@ -428,6 +509,10 @@ impl Storage for InMemoryStorage {
                 .turn_outcomes
                 .get(session_id)
                 .and_then(|outcomes| outcomes.iter().map(|item| item.finished_at_ms).max());
+            let max_compaction_ts = guard
+                .compactions
+                .get(session_id)
+                .and_then(|items| items.iter().map(|c| c.created_at_ms).max());
             let session =
                 guard
                     .sessions
@@ -443,6 +528,9 @@ impl Storage for InMemoryStorage {
                 updated = updated.max(ts);
             }
             if let Some(ts) = max_outcome_ts {
+                updated = updated.max(ts);
+            }
+            if let Some(ts) = max_compaction_ts {
                 updated = updated.max(ts);
             }
             session.updated_at_ms = updated;

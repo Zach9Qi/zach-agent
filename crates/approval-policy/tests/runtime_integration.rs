@@ -305,6 +305,10 @@ fn event_labels(events: &[AgentEvent]) -> Vec<&'static str> {
             AgentEvent::ToolOutputDelta { .. } => "ToolOutputDelta",
             AgentEvent::ToolCallFinished { .. } => "ToolCallFinished",
             AgentEvent::StepFinished { .. } => "StepFinished",
+            AgentEvent::ContextStatusUpdated { .. } => "ContextStatusUpdated",
+            AgentEvent::ContextCompactionStarted { .. } => "ContextCompactionStarted",
+            AgentEvent::ContextCompacted { .. } => "ContextCompacted",
+            AgentEvent::ContextCompactionFailed { .. } => "ContextCompactionFailed",
             AgentEvent::RunFinished { .. } => "RunFinished",
         })
         .collect()

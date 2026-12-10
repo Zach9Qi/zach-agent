@@ -184,7 +184,8 @@ impl Context for SlowContext {
             tokio::time::sleep(delay).await;
             Ok(PreparedContext {
                 system: input.system,
-                messages: input.history,
+                messages: input.history.into_iter().map(|m| m.message).collect(),
+                telemetry: agent_core::ContextTelemetry::default(),
             })
         })
     }

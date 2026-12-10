@@ -411,8 +411,7 @@ impl AgentRuntime {
         {
             Ok(()) => {
                 state.record_assistant_persisted(&batch);
-                state.history.push(assistant_message.clone());
-                state.history.push(tool_message.clone());
+                state.history.extend(batch);
                 state.turn_messages.push(assistant_message);
                 state.turn_messages.push(tool_message);
                 // 配对消息已落盘才写 Cancelled Trace；尽力单次写入，不改变取消终态。
@@ -473,8 +472,7 @@ impl AgentRuntime {
                 );
             }
         }
-        state.history.push(assistant_message.clone());
-        state.history.push(tool_message.clone());
+        state.history.extend(batch);
         state.turn_messages.push(assistant_message);
         state.turn_messages.push(tool_message);
         state.steps_completed = state.steps_completed.saturating_add(1);

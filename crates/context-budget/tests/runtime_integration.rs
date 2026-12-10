@@ -261,6 +261,20 @@ impl Storage for MemoryStorage {
         Box::pin(std::future::ready(Ok(Vec::new())))
     }
 
+    fn append_compaction<'a>(
+        &'a self,
+        _record: &'a agent_core::CompactionRecord,
+    ) -> BoxFuture<'a, Result<(), CoreError>> {
+        Box::pin(std::future::ready(Ok(())))
+    }
+
+    fn load_compactions<'a>(
+        &'a self,
+        _session_id: &'a str,
+    ) -> BoxFuture<'a, Result<Vec<agent_core::CompactionRecord>, CoreError>> {
+        Box::pin(std::future::ready(Ok(Vec::new())))
+    }
+
     fn rewind_session_to<'a>(
         &'a self,
         session_id: &'a str,

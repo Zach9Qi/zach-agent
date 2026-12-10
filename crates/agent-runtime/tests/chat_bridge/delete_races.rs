@@ -119,6 +119,18 @@ impl Storage for GatedDeleteStorage {
         self.inner
             .load_file_snapshots_from(session_id, from_turn_seq)
     }
+    fn append_compaction<'a>(
+        &'a self,
+        record: &'a agent_core::CompactionRecord,
+    ) -> BoxFuture<'a, Result<(), CoreError>> {
+        self.inner.append_compaction(record)
+    }
+    fn load_compactions<'a>(
+        &'a self,
+        session_id: &'a str,
+    ) -> BoxFuture<'a, Result<Vec<agent_core::CompactionRecord>, CoreError>> {
+        self.inner.load_compactions(session_id)
+    }
     fn rewind_session_to<'a>(
         &'a self,
         session_id: &'a str,

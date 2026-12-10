@@ -492,11 +492,27 @@ fn prepare_pruned_parallel_tool_context() -> (Vec<ToolDefinition>, PreparedConte
     let prepared = plugin
         .prepare_sync(ContextInput {
             session_id: "tri-proto".into(),
+            protocol: ProtocolKind::AnthropicMessages,
+            model: "claude-sonnet-4-5".into(),
             system: Some("你是严谨的桌面助手".into()),
-            history: dirty_parallel_tool_history(),
+            history: dirty_parallel_tool_history()
+                .into_iter()
+                .enumerate()
+                .map(|(seq, message)| agent_core::StoredMessage {
+                    id: format!("tri-proto:msg:{seq}"),
+                    session_id: "tri-proto".into(),
+                    seq: seq as u64,
+                    message,
+                    created_at_ms: seq as i64,
+                })
+                .collect(),
             tools: tools.clone(),
+            latest_compaction: None,
+            last_usage: None,
             max_context_tokens: Some(800),
             max_output_tokens: None,
+            auto_compact_enabled: None,
+            auto_compact_threshold_percent: None,
         })
         .expect("裁剪失败");
     (tools, prepared)

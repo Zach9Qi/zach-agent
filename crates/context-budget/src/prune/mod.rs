@@ -6,7 +6,9 @@ mod truncate;
 #[cfg(test)]
 mod tests;
 
-use agent_core::{ContextInput, CoreError, Message, PreparedContext};
+use agent_core::{
+    ContextInput, ContextTelemetry, ContextUsageSource, CoreError, Message, PreparedContext,
+};
 
 use crate::budget::{ContextBudgetConfig, compute_input_budget};
 use crate::estimate::{estimate_message_tokens, estimate_messages_tokens, estimate_request_tokens};
@@ -18,6 +20,24 @@ use truncate::{truncate_anchor_user_to_budget, try_truncate_latest_group_tool_re
 pub const TRUNCATION_NOTICE: &str = "\n...[内容已按上下文预算截断]";
 /// 极小预算下的紧凑截断提示后缀。
 pub const COMPACT_TRUNCATION_NOTICE: &str = "[已截断]";
+
+fn make_telemetry(
+    window: u64,
+    input_budget: u64,
+    used_tokens: u64,
+    applied_hard_truncate: bool,
+) -> ContextTelemetry {
+    ContextTelemetry {
+        used_tokens,
+        window_tokens: window,
+        input_budget_tokens: input_budget,
+        auto_compact_threshold_tokens: 0,
+        usage_source: ContextUsageSource::Estimated,
+        compaction_recommended: false,
+        applied_micro_prune: false,
+        applied_hard_truncate,
+    }
+}
 
 /// 四阶段确定性上下文准备与裁剪主入口。
 pub(crate) fn prepare_context(
@@ -43,29 +63,33 @@ pub(crate) fn prepare_context(
         tools,
         ..
     } = input;
+    let raw_messages: Vec<Message> = history.into_iter().map(|item| item.message).collect();
+    let fixed_tokens = estimate_request_tokens(system.as_deref(), &tools, &[]);
 
-    if history.is_empty() {
+    if raw_messages.is_empty() {
         return Ok(PreparedContext {
             system,
             messages: Vec::new(),
+            telemetry: make_telemetry(window, input_budget, fixed_tokens, false),
         });
     }
 
     // 阶段 2：协议不变量预处理（剥离孤立/残缺工具块、空消息及首条有效 User 锚点前的前导碎片）。
-    let cleaned = sanitize_history(history);
+    let cleaned = sanitize_history(raw_messages);
     if cleaned.is_empty() {
         return Ok(PreparedContext {
             system,
             messages: Vec::new(),
+            telemetry: make_telemetry(window, input_budget, fixed_tokens, false),
         });
     }
 
-    let fixed_tokens = estimate_request_tokens(system.as_deref(), &tools, &[]);
     let total_tokens = fixed_tokens.saturating_add(estimate_messages_tokens(&cleaned));
     if total_tokens <= input_budget {
         return Ok(PreparedContext {
             system,
             messages: cleaned,
+            telemetry: make_telemetry(window, input_budget, total_tokens, false),
         });
     }
 
@@ -80,11 +104,13 @@ pub(crate) fn prepare_context(
         start_turn += 1;
     }
 
-    if fixed_tokens.saturating_add(suffix_tokens) <= input_budget {
+    let kept_tokens = fixed_tokens.saturating_add(suffix_tokens);
+    if kept_tokens <= input_budget {
         let kept: Vec<Message> = turns.drain(start_turn..).flatten().collect();
         return Ok(PreparedContext {
             system,
             messages: kept,
+            telemetry: make_telemetry(window, input_budget, kept_tokens, true),
         });
     }
 
@@ -93,6 +119,7 @@ pub(crate) fn prepare_context(
         return Ok(PreparedContext {
             system,
             messages: Vec::new(),
+            telemetry: make_telemetry(window, input_budget, fixed_tokens, true),
         });
     };
     let anchor_user = last_turn.remove(0);
@@ -102,9 +129,11 @@ pub(crate) fn prepare_context(
     if tail_groups.is_empty() {
         let final_anchor =
             truncate_anchor_user_to_budget(anchor_user, system.as_deref(), &tools, input_budget);
+        let used = fixed_tokens.saturating_add(estimate_message_tokens(&final_anchor));
         return Ok(PreparedContext {
             system,
             messages: vec![final_anchor],
+            telemetry: make_telemetry(window, input_budget, used, true),
         });
     }
 
@@ -124,17 +153,17 @@ pub(crate) fn prepare_context(
         start_group += 1;
     }
 
-    if fixed_tokens
+    let tail_total = fixed_tokens
         .saturating_add(anchor_tokens)
-        .saturating_add(tail_tokens)
-        <= input_budget
-    {
+        .saturating_add(tail_tokens);
+    if tail_total <= input_budget {
         let mut kept = Vec::with_capacity(1 + tail_groups.len() - start_group);
         kept.push(anchor_user);
         kept.extend(tail_groups.drain(start_group..).flatten());
         return Ok(PreparedContext {
             system,
             messages: kept,
+            telemetry: make_telemetry(window, input_budget, tail_total, true),
         });
     }
 
@@ -152,16 +181,20 @@ pub(crate) fn prepare_context(
         let mut kept = Vec::with_capacity(1 + truncated_group.len());
         kept.push(anchor_user);
         kept.extend(truncated_group);
+        let used = fixed_tokens.saturating_add(estimate_messages_tokens(&kept));
         return Ok(PreparedContext {
             system,
             messages: kept,
+            telemetry: make_telemetry(window, input_budget, used, true),
         });
     }
 
     let final_anchor =
         truncate_anchor_user_to_budget(anchor_user, system.as_deref(), &tools, input_budget);
+    let used = fixed_tokens.saturating_add(estimate_message_tokens(&final_anchor));
     Ok(PreparedContext {
         system,
         messages: vec![final_anchor],
+        telemetry: make_telemetry(window, input_budget, used, true),
     })
 }

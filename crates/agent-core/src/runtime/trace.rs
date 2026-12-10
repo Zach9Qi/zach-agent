@@ -164,6 +164,9 @@ impl StepTrace {
             stop_reason: self.stop_reason.clone(),
             usage: self.usage,
             tool_calls: self.tool_calls.clone(),
+            context_through_seq: None,
+            context_hard_truncated: false,
+            context_compaction_id: None,
             created_at_ms: now_unix_ms(),
         }
     }

@@ -27,6 +27,9 @@ struct PreparedTraceRow {
     error: Option<String>,
     first_token_ms: Option<i64>,
     model_duration_ms: Option<i64>,
+    context_through_seq: Option<i64>,
+    context_hard_truncated: i64,
+    context_compaction_id: Option<String>,
 }
 
 struct RawTraceRow {
@@ -50,6 +53,9 @@ struct RawTraceRow {
     error: Option<String>,
     first_token_ms: Option<i64>,
     model_duration_ms: Option<i64>,
+    context_through_seq: Option<i64>,
+    context_hard_truncated: i64,
+    context_compaction_id: Option<String>,
 }
 
 pub(crate) fn validate_traces_batch(
@@ -82,6 +88,7 @@ pub(crate) fn validate_traces_batch(
         )?;
         let _ = opt_u64_to_i64("trace.usage.reasoning_tokens", entry.usage.reasoning_tokens)?;
         let _ = opt_u64_to_i64("trace.usage.total_tokens", entry.usage.total_tokens)?;
+        let _ = opt_u64_to_i64("trace.context_through_seq", entry.context_through_seq)?;
         for call in &entry.tool_calls {
             let _ = u64_to_i64("trace.tool_calls.duration_ms", call.duration_ms)?;
         }
@@ -139,6 +146,12 @@ fn prepare_traces_batch(entries: &[TraceEntry]) -> Result<Vec<PreparedTraceRow>,
             error: entry.error.as_deref().map(security_redact::redact_text),
             first_token_ms: opt_u64_to_i64("trace.first_token_ms", entry.first_token_ms)?,
             model_duration_ms: opt_u64_to_i64("trace.model_duration_ms", entry.model_duration_ms)?,
+            context_through_seq: opt_u64_to_i64(
+                "trace.context_through_seq",
+                entry.context_through_seq,
+            )?,
+            context_hard_truncated: i64::from(entry.context_hard_truncated),
+            context_compaction_id: entry.context_compaction_id.clone(),
         });
     }
     Ok(prepared)
@@ -171,10 +184,11 @@ pub(crate) fn append_traces_sync(
                     id, session_id, step_index, model, duration_ms, stop_reason_json,
                     input_tokens, output_tokens, cache_read_tokens, cache_creation_tokens,
                     reasoning_tokens, total_tokens, tool_calls_json, created_at_ms,
-                    turn_seq, run_id, status, error, first_token_ms, model_duration_ms
+                    turn_seq, run_id, status, error, first_token_ms, model_duration_ms,
+                    context_through_seq, context_hard_truncated, context_compaction_id
                  ) VALUES (
                     ?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14,
-                    ?15, ?16, ?17, ?18, ?19, ?20
+                    ?15, ?16, ?17, ?18, ?19, ?20, ?21, ?22, ?23
                  )",
             )
             .map_err(|err| CoreError::Storage {
@@ -204,6 +218,9 @@ pub(crate) fn append_traces_sync(
                     item.error,
                     item.first_token_ms,
                     item.model_duration_ms,
+                    item.context_through_seq,
+                    item.context_hard_truncated,
+                    item.context_compaction_id,
                 ])
                 .map_err(|err| CoreError::Storage {
                     message: format!("写入 Trace `{}` 失败: {err}", item.id),
@@ -245,7 +262,8 @@ pub(crate) fn load_traces_sync(
                 id, session_id, step_index, model, duration_ms, stop_reason_json,
                 input_tokens, output_tokens, cache_read_tokens, cache_creation_tokens,
                 reasoning_tokens, total_tokens, tool_calls_json, created_at_ms,
-                turn_seq, run_id, status, error, first_token_ms, model_duration_ms
+                turn_seq, run_id, status, error, first_token_ms, model_duration_ms,
+                context_through_seq, context_hard_truncated, context_compaction_id
              FROM traces
              WHERE session_id = ?1
              ORDER BY turn_seq ASC, step_index ASC, created_at_ms ASC, id ASC",
@@ -276,6 +294,9 @@ pub(crate) fn load_traces_sync(
                 error: row.get(17)?,
                 first_token_ms: row.get(18)?,
                 model_duration_ms: row.get(19)?,
+                context_through_seq: row.get(20)?,
+                context_hard_truncated: row.get(21)?,
+                context_compaction_id: row.get(22)?,
             })
         })
         .map_err(|err| CoreError::Storage {
@@ -342,6 +363,22 @@ fn decode_trace_row(raw: RawTraceRow) -> Result<TraceEntry, CoreError> {
         .model_duration_ms
         .map(|v| i64_to_u64("traces.model_duration_ms", v))
         .transpose()?;
+    let context_through_seq = raw
+        .context_through_seq
+        .map(|v| i64_to_u64("traces.context_through_seq", v))
+        .transpose()?;
+    let context_hard_truncated = match raw.context_hard_truncated {
+        0 => false,
+        1 => true,
+        other => {
+            return Err(CoreError::Storage {
+                message: format!(
+                    "Trace `{}` 的 context_hard_truncated 取值非法: {other}",
+                    raw.id
+                ),
+            });
+        }
+    };
     Ok(TraceEntry {
         id: raw.id,
         session_id: raw.session_id,
@@ -357,6 +394,9 @@ fn decode_trace_row(raw: RawTraceRow) -> Result<TraceEntry, CoreError> {
         stop_reason,
         usage,
         tool_calls,
+        context_through_seq,
+        context_hard_truncated,
+        context_compaction_id: raw.context_compaction_id,
         created_at_ms: raw.created_at_ms,
     })
 }
