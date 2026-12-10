@@ -1,7 +1,8 @@
 import { expect, test } from "@playwright/test";
 
+import { expectNoRuntimeErrors, sendChatMessage, trackPageErrors } from "./helpers";
+import { DUAL_SCHEMES, saveAcceptanceScreenshot } from "./screenshot";
 import { installTauriMock, readInvokedCalls } from "./tauri-mock";
-import { saveAcceptanceScreenshot } from "./screenshot";
 
 // T-031 A5/A7：经 tauri-mock 流式下发 Markdown 助手消息，核对元素、复制反馈与外链打开路径，亮/暗各留一张截图。
 const MARKDOWN_REPLY = [
@@ -41,13 +42,12 @@ function toChunks(text: string, size: number): Array<{ delayMs: number; delta: s
   return chunks;
 }
 
-for (const scheme of ["light", "dark"] as const) {
+for (const scheme of DUAL_SCHEMES) {
   test.describe(`助手消息 Markdown 渲染（${scheme}）`, () => {
     test.use({ colorScheme: scheme });
 
     test("标题、表格、任务列表、代码块与链接：复制反馈与外链只走 opener 插件", async ({ page, context }, testInfo) => {
-      const pageErrors: string[] = [];
-      page.on("pageerror", (error) => pageErrors.push(error.message));
+      const errors = trackPageErrors(page);
       await context.grantPermissions(["clipboard-read", "clipboard-write"]);
       await installTauriMock(page, {
         platform: "windows",
@@ -63,8 +63,7 @@ for (const scheme of ["light", "dark"] as const) {
       });
       await page.goto("/");
 
-      await page.getByLabel("输入消息").fill("对比两种代码高亮方案");
-      await page.getByRole("button", { name: "发送" }).click();
+      await sendChatMessage(page, "对比两种代码高亮方案", { viaButton: true });
 
       const assistant = page.locator('[data-message-role="assistant"]');
       await expect(assistant.getByText("cargo test -p zach-agent")).toBeVisible();
@@ -78,9 +77,17 @@ for (const scheme of ["light", "dark"] as const) {
       const tableChrome = await table.evaluate((el) => {
         const scroller = el.parentElement as HTMLElement;
         const style = window.getComputedStyle(scroller);
-        return { overflowX: style.overflowX, shadow: style.boxShadow, border: style.borderTopWidth };
+        const headerAligns = [...el.querySelectorAll("th")].map(
+          (th) => window.getComputedStyle(th).textAlign,
+        );
+        return { overflowX: style.overflowX, shadow: style.boxShadow, border: style.borderTopWidth, headerAligns };
       });
-      expect(tableChrome).toEqual({ overflowX: "auto", shadow: "none", border: "0px" });
+      expect(tableChrome).toEqual({
+        overflowX: "auto",
+        shadow: "none",
+        border: "0px",
+        headerAligns: ["left", "right", "center"],
+      });
 
       const boxes = assistant.getByRole("checkbox");
       await expect(boxes).toHaveCount(2);
@@ -152,7 +159,7 @@ for (const scheme of ["light", "dark"] as const) {
       expect(page.url()).toBe(urlBefore);
       expect(context.pages()).toHaveLength(pagesBefore);
       await expect(page.getByRole("alert")).toHaveCount(0);
-      expect(pageErrors).toEqual([]);
+      expectNoRuntimeErrors(errors);
     });
   });
 }

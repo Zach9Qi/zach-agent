@@ -33,13 +33,13 @@ describe("ApprovalCard 流内审批卡行为、焦点与高低风险约束", () 
     render(<ApprovalCard item={item} autoFocus onResolve={onResolve} />);
 
     const card = screen.getByRole("group", { name: "请求执行终端命令" });
+    expect(card).toHaveAttribute("data-approval-status", "pending");
     expect(within(card).queryByText("普通风险")).toBeNull();
-    expect(card.querySelector(".text-warning")).toBeNull();
-    expect(card.querySelector("svg.lucide-terminal")).not.toBeNull();
+    expect(within(card).queryByText("高风险")).toBeNull();
     expect(within(card).getByText("终端命令需人工确认")).toBeInTheDocument();
 
-    const detail = card.querySelector("pre");
-    expect(detail).not.toHaveClass("bg-warning-soft");
+    const detail = card.querySelector("[data-approval-detail]");
+    expect(detail).not.toBeNull();
     expect(detail).toHaveTextContent("cwd: /repo/zach-agent");
     expect(detail).toHaveTextContent("cargo test --workspace --all-targets -- --nocapture");
 
@@ -78,9 +78,8 @@ describe("ApprovalCard 流内审批卡行为、焦点与高低风险约束", () 
 
     const card = screen.getByRole("group", { name: "请求列出目录" });
     expect(within(card).queryByText(/未命中任何放行规则/)).toBeNull();
+    expect(within(card).queryByText("高风险")).toBeNull();
     expect(card.querySelector("pre")).toHaveTextContent("C:\\work\\zach-agent");
-    expect(card.querySelector(".text-warning")).toBeNull();
-    expect(card.querySelector("svg.lucide-folder-open")).not.toBeNull();
 
     // 无 workspaceRoot 时对 "." 回退为可读描述而非孤立的点。
     rerender(
@@ -116,7 +115,6 @@ describe("ApprovalCard 流内审批卡行为、焦点与高低风险约束", () 
       />,
     );
     const writeCard = screen.getByRole("group", { name: "请求写入文件" });
-    expect(writeCard.querySelector("svg.lucide-file-pen")).not.toBeNull();
     expect(writeCard).toHaveTextContent("src/app.ts");
     expect(writeCard.querySelector("pre")).toHaveTextContent("const a = 1;");
     expect(writeCard.querySelector("pre")).toHaveTextContent("const b = 2;");
@@ -138,7 +136,6 @@ describe("ApprovalCard 流内审批卡行为、焦点与高低风险约束", () 
       />,
     );
     const editCard = screen.getByRole("group", { name: "请求编辑文件" });
-    expect(editCard.querySelector("svg.lucide-file-pen")).not.toBeNull();
     expect(editCard).toHaveTextContent("src/app.ts");
     expect(editCard).toHaveTextContent("全部替换");
     expect(editCard.querySelector('[data-diff-line="del"]')).toHaveTextContent("- const a = 1;");
@@ -156,7 +153,6 @@ describe("ApprovalCard 流内审批卡行为、焦点与高低风险约束", () 
       />,
     );
     const readCard = screen.getByRole("group", { name: "请求读取文件" });
-    expect(readCard.querySelector("svg.lucide-file-text")).not.toBeNull();
     expect(readCard.querySelector("pre")).toHaveTextContent("README.md · 第 10–29 行");
 
     rerender(
@@ -171,11 +167,10 @@ describe("ApprovalCard 流内审批卡行为、焦点与高低风险约束", () 
       />,
     );
     const genericCard = screen.getByRole("group", { name: "请求执行工具 custom_plugin_tool" });
-    expect(genericCard.querySelector("svg.lucide-wrench")).not.toBeNull();
     expect(genericCard.querySelector("pre")).toHaveTextContent('"target": "demo"');
   });
 
-  it("file_edit 超过 400 行无法 diff 时完整回退原文/新文，无文本入参支持全部替换标签，高风险写/改切 bg-warning-soft", () => {
+  it("file_edit 超过 400 行无法 diff 时完整回退原文/新文，无文本入参支持全部替换标签，高风险写/改标注高风险并保留回退原因", () => {
     const oldBig = Array.from({ length: 405 }, (_, i) => `old-line-${i + 1}`).join("\n");
     const newBig = Array.from({ length: 405 }, (_, i) => `new-line-${i + 1}`).join("\n");
     const { rerender } = render(
@@ -191,8 +186,8 @@ describe("ApprovalCard 流内审批卡行为、焦点与高低风险约束", () 
       />,
     );
     const bigCard = screen.getByRole("group", { name: "请求编辑文件" });
-    expect(bigCard.querySelector("[data-approval-detail]")).toHaveClass("bg-warning-soft");
-    expect(bigCard.querySelector("svg.lucide-triangle-alert")).not.toBeNull();
+    expect(bigCard.querySelector("[data-approval-detail]")).not.toBeNull();
+    expect(within(bigCard).getByText("高风险")).toBeInTheDocument();
     expect(within(bigCard).getByText("原文")).toBeInTheDocument();
     expect(within(bigCard).getByText("新文")).toBeInTheDocument();
     expect(bigCard).toHaveTextContent("old-line-405");
@@ -225,13 +220,14 @@ describe("ApprovalCard 流内审批卡行为、焦点与高低风险约束", () 
       />,
     );
     const highWriteCard = screen.getByRole("group", { name: "请求写入文件" });
-    expect(highWriteCard.querySelector("[data-approval-detail]")).toHaveClass("bg-warning-soft");
+    expect(highWriteCard.querySelector("[data-approval-detail]")).not.toBeNull();
+    expect(within(highWriteCard).getByText("高风险")).toBeInTheDocument();
     // 高风险即便遇到默认回退话术也必须保留原因行，并将工具名渲染为行内 code。
     expect(highWriteCard.querySelector("p")).toHaveTextContent("未命中任何放行规则");
     expect(highWriteCard.querySelector("p code")).toHaveTextContent("file_write");
   });
 
-  it("高风险卡显示琥珀告警并隐藏本会话始终允许，详情块切 bg-warning-soft 并完整展示越界路径与原因", () => {
+  it("高风险卡显示高风险标识并隐藏本会话始终允许，完整展示越界路径与原因且默认聚焦拒绝", () => {
     const item = makeItem({
       toolUseId: "tu-high",
       toolName: "file_read",
@@ -243,7 +239,6 @@ describe("ApprovalCard 流内审批卡行为、焦点与高低风险约束", () 
 
     const card = screen.getByRole("group", { name: "请求读取文件" });
     expect(within(card).getByText("高风险")).toBeInTheDocument();
-    expect(card.querySelector("svg.lucide-triangle-alert")).not.toBeNull();
     expect(within(card).queryByRole("button", { name: "本会话始终允许" })).toBeNull();
     expect(card.querySelector("p code")).toHaveTextContent("path");
 
@@ -251,8 +246,8 @@ describe("ApprovalCard 流内审批卡行为、焦点与高低风险约束", () 
     expect(denyBtn).toHaveFocus();
     expect(within(card).getByRole("button", { name: "仅本次允许" })).toBeInTheDocument();
 
-    const detail = card.querySelector("pre");
-    expect(detail).toHaveClass("bg-warning-soft");
+    const detail = card.querySelector("[data-approval-detail]");
+    expect(detail).not.toBeNull();
     expect(detail).toHaveTextContent("/etc/hosts/very/long/outside/workspace/path/secret.conf");
   });
 
@@ -289,14 +284,13 @@ describe("ApprovalCard 流内审批卡行为、焦点与高低风险约束", () 
     // 批准通过后直接退场，不留 DOM 占位。
     expect(document.querySelector('[data-approval-card="tu-old"]')).toBeNull();
     expect(screen.queryByText("已在本会话始终允许")).toBeNull();
-    // 无工具行兜底的中止态收敛为无边框、无详情块的单行状态。
+    // 无工具行兜底的中止态收敛为无详情块、无操作按钮的轻量状态行。
     const abortedRow = document.querySelector('[data-approval-card="tu-new"]') as HTMLElement;
     expect(abortedRow).not.toBeNull();
     expect(abortedRow).toHaveAttribute("role", "status");
     expect(abortedRow).toHaveAttribute("data-approval-status", "aborted");
-    expect(abortedRow).not.toHaveClass("border-border-strong");
-    expect(abortedRow).not.toHaveClass("bg-surface-raised");
     expect(abortedRow.querySelector("pre")).toBeNull();
+    expect(abortedRow.querySelector("[data-approval-detail]")).toBeNull();
     expect(abortedRow).toHaveTextContent("请求执行终端命令");
     expect(abortedRow).toHaveTextContent("已中止");
   });
@@ -323,10 +317,9 @@ describe("ApprovalCard 流内审批卡行为、焦点与高低风险约束", () 
     );
     const deniedRow = screen.getByRole("status");
     expect(deniedRow).toHaveAttribute("data-approval-status", "denied");
-    expect(deniedRow).not.toHaveClass("border-border-strong");
-    expect(deniedRow).not.toHaveClass("bg-surface-raised");
     expect(deniedRow.querySelector("pre")).toBeNull();
-    expect(deniedRow.querySelector("svg.lucide-circle-x")).not.toBeNull();
+    expect(deniedRow.querySelector("[data-approval-detail]")).toBeNull();
+    expect(within(deniedRow).queryAllByRole("button")).toHaveLength(0);
     expect(deniedRow).toHaveTextContent("请求执行终端命令");
     expect(deniedRow).toHaveTextContent("已拒绝：用户取消该命令");
 

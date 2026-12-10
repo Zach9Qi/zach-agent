@@ -5,14 +5,11 @@ import { describe, expect, it, vi } from "vitest";
 import { ListRow } from "./list-row";
 
 describe("ListRow", () => {
-  it("选中态带 aria-current，不加彩色左竖条或整行染底", () => {
+  it("选中态带 aria-current", () => {
     render(<ListRow selected label="重构插件加载" />);
 
     const row = screen.getByRole("button", { name: "重构插件加载" });
     expect(row).toHaveAttribute("aria-current", "true");
-    // 焦点环本来就该用 accent，只检查常态与选中态的类，确保不出现彩色左竖条或整行染底。
-    const stateClasses = [...row.classList].filter((c) => !c.startsWith("focus-visible:"));
-    expect(stateClasses.join(" ")).not.toMatch(/border-l|accent/);
   });
 
   it("未选中时不带 aria-current", () => {

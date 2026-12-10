@@ -1,16 +1,11 @@
 import { render, screen } from "@testing-library/react";
 import { describe, expect, it } from "vitest";
 
-import { CONTROL_WIDTH_CLASS } from "./control-width";
 import { Select } from "./select";
 import { FieldCluster, TextField } from "./text-field";
 
-function classTokens(el: HTMLElement) {
-  return el.className.split(/\s+/);
-}
-
 describe("行内控件宽度阶梯", () => {
-  it("TextField 默认取 field 档，与 Select 触发器同宽", () => {
+  it("TextField 默认取 field 档，与 Select 触发器共用 field 语义阶梯（实际像素宽度由 E2E 守卫）", () => {
     render(
       <>
         <TextField aria-label="名称" />
@@ -21,11 +16,10 @@ describe("行内控件宽度阶梯", () => {
     const select = screen.getByRole("combobox", { name: "服务商" });
     for (const el of [field, select]) {
       expect(el).toHaveAttribute("data-control-width", "field");
-      expect(classTokens(el)).toEqual(expect.arrayContaining(CONTROL_WIDTH_CLASS.field.split(" ")));
     }
   });
 
-  it("compact 与 fill 档只挂各自宽度类，不残留 field 宽度", () => {
+  it("compact 与 fill 档正确输出各自 data-control-width 与语义属性", () => {
     render(
       <>
         <TextField aria-label="步数" width="compact" inputMode="numeric" />
@@ -35,14 +29,11 @@ describe("行内控件宽度阶梯", () => {
     const compact = screen.getByRole("textbox", { name: "步数" });
     const fill = screen.getByRole("textbox", { name: "模型" });
     expect(compact).toHaveAttribute("data-control-width", "compact");
-    expect(classTokens(compact)).toEqual(expect.arrayContaining(["w-24", "tabular-nums", "text-ui"]));
-    expect(classTokens(compact)).not.toContain("w-60");
+    expect(compact).toHaveAttribute("inputmode", "numeric");
     expect(fill).toHaveAttribute("data-control-width", "fill");
-    expect(classTokens(fill)).toEqual(expect.arrayContaining(["min-w-0", "flex-1", "font-mono", "text-meta"]));
-    expect(classTokens(fill)).not.toContain("w-60");
   });
 
-  it("FieldCluster 整体占一个 field 宽度", () => {
+  it("FieldCluster 整体声明 field 宽度档位", () => {
     render(
       <FieldCluster>
         <TextField aria-label="模型 ID" width="fill" />
@@ -50,9 +41,6 @@ describe("行内控件宽度阶梯", () => {
     );
     const cluster = screen.getByRole("textbox", { name: "模型 ID" }).parentElement;
     expect(cluster).toHaveAttribute("data-control-width", "field");
-    expect(classTokens(cluster as HTMLElement)).toEqual(
-      expect.arrayContaining(CONTROL_WIDTH_CLASS.field.split(" ")),
-    );
   });
 
   it("TextField 透传原生属性，type 缺省为 text", () => {

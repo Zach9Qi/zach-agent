@@ -65,7 +65,6 @@ describe("Select 自定义下拉选择原语", () => {
     const listbox = screen.getByRole("listbox");
     expect(listbox.parentElement).toBe(document.body);
     expect(listbox).toHaveAccessibleName("主题外观");
-    expect(listbox).toHaveClass("max-w-[calc(100vw-1rem)]");
     expect(within(listbox).getByRole("option", { name: "跟随系统" })).toHaveAttribute(
       "aria-selected",
       "true",

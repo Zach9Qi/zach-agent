@@ -84,7 +84,7 @@ describe("ProviderIcon 厂商标识原语", () => {
     expect(svg).not.toBeNull();
     expect(svg).toHaveAttribute("aria-hidden", "true");
     expect(svg).toHaveAttribute("width", "18");
-    expect(svg).toHaveClass("lucide");
+    expect(svg).toHaveAttribute("stroke", "currentColor");
     expect(svg?.outerHTML ?? "").not.toMatch(HARDCODED_COLOR);
   });
 

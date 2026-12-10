@@ -1,0 +1,136 @@
+import { render } from "@testing-library/react";
+import { vi } from "vitest";
+
+import type { IpcError } from "@/types/ipc-common";
+import type { ReasoningEffort, RuntimeStatusDto } from "@/types/ipc-provider";
+import type { ApprovalCardItem, ChatMessage } from "@/types/ui-chat";
+
+import { ChatWorkspace } from "../ChatWorkspace";
+
+export const UNIVERSAL_EFFORTS: ReasoningEffort[] = ["low", "medium", "high", "xhigh", "max"];
+
+export const readyStatus: RuntimeStatusDto = {
+  platform: "windows",
+  activeProfileId: "ant-main",
+  activeModel: "claude-sonnet-4-5",
+  reasoningEffort: null,
+  supportedReasoningEfforts: UNIVERSAL_EFFORTS,
+  maxSteps: null,
+  providerPresets: [],
+  favoriteModels: [],
+  recentModels: [],
+  profiles: [
+    {
+      id: "ant-main",
+      name: "Anthropic 官方",
+      preset: "anthropic",
+      protocol: "anthropic_messages",
+      baseUrl: "https://api.anthropic.com",
+      maxOutputTokens: null,
+      syncedModels: ["claude-sonnet-4-5"],
+      customModels: ["claude-opus-4-1"],
+      supportsModelListing: true,
+      apiKeyConfigured: true,
+    },
+    {
+      id: "chat-relay",
+      name: "OpenAI Chat 网关",
+      preset: "custom",
+      protocol: "openai_chat_completions",
+      baseUrl: "https://relay.example.com",
+      custom: {
+        protocol: "openai_chat_completions",
+        baseUrl: "https://relay.example.com",
+        includeUsage: true,
+      },
+      maxOutputTokens: null,
+      syncedModels: ["deepseek-chat"],
+      customModels: [],
+      supportsModelListing: true,
+      apiKeyConfigured: false,
+    },
+  ],
+};
+
+export function renderWorkspace(overrides?: {
+  isDesktop?: boolean;
+  runtimeStatus?: RuntimeStatusDto | null;
+  messages?: ChatMessage[];
+  draft?: string;
+  isStreaming?: boolean;
+  chatError?: IpcError | null;
+  workspaceRoot?: string | null;
+  recentWorkspaces?: readonly string[];
+  workspaceError?: IpcError | null;
+  approvals?: readonly ApprovalCardItem[];
+  onDraftChange?: (value: string) => void;
+  onSend?: () => void;
+  onStop?: () => void;
+  onOpenSettings?: (tab?: "general" | "providers" | "security" | "about") => void;
+  onSelectActiveModel?: (profileId: string, model: string) => Promise<void>;
+  onSetReasoningEffort?: (effort: ReasoningEffort | null) => Promise<void>;
+  onSetModelFavorite?: (profileId: string, model: string, favorite: boolean) => Promise<void>;
+  onPickWorkspace?: () => Promise<boolean>;
+  onSelectWorkspace?: (path: string) => Promise<boolean>;
+  onClearWorkspace?: () => Promise<boolean>;
+  onResolveApproval?: (item: ApprovalCardItem, decision: "once" | "always" | "deny") => void;
+  rewindBusy?: boolean;
+  onRequestRewind?: (message: ChatMessage) => void;
+  focusComposerSignal?: number;
+  showScrollToBottom?: boolean;
+  onScrollToBottom?: () => void;
+}) {
+  return render(
+    <ChatWorkspace
+      isDesktop={overrides?.isDesktop ?? true}
+      onOpenSettings={overrides?.onOpenSettings ?? vi.fn()}
+      runtime={{
+        status:
+          overrides && "runtimeStatus" in overrides ? (overrides.runtimeStatus ?? null) : readyStatus,
+        loading: false,
+        error: null,
+        ...(overrides?.onSelectActiveModel ? { onSelectModel: overrides.onSelectActiveModel } : {}),
+        ...(overrides?.onSetReasoningEffort
+          ? { onSetReasoningEffort: overrides.onSetReasoningEffort }
+          : {}),
+        ...(overrides?.onSetModelFavorite
+          ? { onSetModelFavorite: overrides.onSetModelFavorite }
+          : {}),
+      }}
+      conversation={{
+        messages: overrides?.messages ?? [],
+        draft: overrides?.draft ?? "测试输入",
+        isStreaming: overrides?.isStreaming ?? false,
+        error: overrides?.chatError ?? null,
+        onDraftChange: overrides?.onDraftChange ?? vi.fn(),
+        onSend: overrides?.onSend ?? vi.fn(),
+        onStop: overrides?.onStop ?? vi.fn(),
+        ...(overrides?.focusComposerSignal !== undefined
+          ? { focusComposerSignal: overrides.focusComposerSignal }
+          : {}),
+      }}
+      workspace={{
+        root: overrides?.workspaceRoot ?? null,
+        ...(overrides?.recentWorkspaces ? { recent: overrides.recentWorkspaces } : {}),
+        error: overrides?.workspaceError ?? null,
+        ...(overrides?.onPickWorkspace ? { onPick: overrides.onPickWorkspace } : {}),
+        ...(overrides?.onSelectWorkspace ? { onSelect: overrides.onSelectWorkspace } : {}),
+        ...(overrides?.onClearWorkspace ? { onClear: overrides.onClearWorkspace } : {}),
+      }}
+      approvals={{
+        items: overrides?.approvals ?? [],
+        ...(overrides?.onResolveApproval ? { onResolve: overrides.onResolveApproval } : {}),
+      }}
+      rewind={{
+        ...(overrides?.rewindBusy !== undefined ? { busy: overrides.rewindBusy } : {}),
+        ...(overrides?.onRequestRewind ? { onRequest: overrides.onRequestRewind } : {}),
+      }}
+      scroll={{
+        ...(overrides?.showScrollToBottom !== undefined
+          ? { showToBottom: overrides.showScrollToBottom }
+          : {}),
+        ...(overrides?.onScrollToBottom ? { onScrollToBottom: overrides.onScrollToBottom } : {}),
+      }}
+    />,
+  );
+}

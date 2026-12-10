@@ -1,44 +1,26 @@
 import { expect, test } from "@playwright/test";
-import type { Page } from "@playwright/test";
 
+import {
+  expectNoRuntimeErrors,
+  getSidebar,
+  openSettingsTab,
+  selectCustomOption,
+  sendChatMessage,
+  settleTransitions,
+  trackPageErrors,
+} from "./helpers";
 import {
   assertChatLayoutInvariants,
   assertSettingsControlWidths,
   assertSidebarWidth,
 } from "./layout-invariants";
-import { installTauriMock, readInvokedCalls, readInvokedCommands } from "./tauri-mock";
-import type { TauriMockHandlers } from "./tauri-mock";
 import {
   DUAL_SCHEMES,
   saveAcceptanceScreenshot,
   shouldRunFunctionalScheme,
 } from "./screenshot";
-
-async function settle(page: Page): Promise<void> {
-  await page.evaluate(() =>
-    Promise.all(
-      document
-        .getAnimations()
-        .filter((animation) => animation instanceof CSSTransition)
-        .map((animation) => animation.finished.catch(() => undefined)),
-    ),
-  );
-}
-
-function trackPageErrors(page: Page) {
-  const pageErrors: string[] = [];
-  const consoleErrors: string[] = [];
-  page.on("pageerror", (error) => pageErrors.push(error.message));
-  page.on("console", (message) => {
-    if (message.type() === "error") consoleErrors.push(message.text());
-  });
-  return { pageErrors, consoleErrors };
-}
-
-async function selectCustomOption(page: Page, label: string, optionLabel: string): Promise<void> {
-  await page.getByRole("combobox", { name: label }).click();
-  await page.getByRole("listbox").getByRole("option", { name: optionLabel, exact: true }).click();
-}
+import { installTauriMock, readInvokedCalls, readInvokedCommands } from "./tauri-mock";
+import type { TauriMockHandlers } from "./tauri-mock";
 
 function createMultiProviderMockOptions(): TauriMockHandlers {
   return {
@@ -144,7 +126,7 @@ for (const scheme of DUAL_SCHEMES) {
       await installTauriMock(page, createMultiProviderMockOptions());
 
       await page.goto("/");
-      await assertSidebarWidth(page.getByRole("navigation", { name: "侧栏" }), 248);
+      await assertSidebarWidth(getSidebar(page), 248);
 
       // 1. ModelSwitcher 固定高度左右分栏浮层：全局/局部搜索、收藏/最近使用、思考开关与顶栏模型广场入口。
       const switcherTrigger = page.getByRole("button", { name: "模型配置：claude-sonnet-4-5" });
@@ -202,7 +184,7 @@ for (const scheme of DUAL_SCHEMES) {
       ).toBeVisible();
       const afterEffortBox = await switcherDialog.boundingBox();
       expect(Math.abs((afterEffortBox?.height ?? 0) - (initialBox?.height ?? 0))).toBeLessThanOrEqual(1);
-      await settle(page);
+      await settleTransitions(page);
       await saveAcceptanceScreenshot(page, testInfo, `t063-model-switcher-${scheme}.png`);
 
       // 验证搜索/收藏切换期间高度零抖动与紧凑单行高度。
@@ -233,9 +215,7 @@ for (const scheme of DUAL_SCHEMES) {
       ).toBeVisible();
 
       // 仅切换模型不写入“最近使用”，实际发送消息后写入。
-      const chatInput = page.getByLabel("输入消息");
-      await chatInput.fill("测试最近使用模型记录");
-      await chatInput.press("Enter");
+      await sendChatMessage(page, "测试最近使用模型记录");
       await expect(page.getByText("已收到：测试最近使用模型记录")).toBeVisible();
 
       await page.getByRole("button", { name: "模型配置：deepseek-chat · 高" }).click();
@@ -279,7 +259,7 @@ for (const scheme of DUAL_SCHEMES) {
       await expect(dupProviderTags.nth(0)).toHaveText("Anthropic 官方");
       await expect(dupProviderTags.nth(1)).toHaveText("Anthropic 企业中转");
       await testRegion.scrollIntoViewIfNeeded();
-      await settle(page);
+      await settleTransitions(page);
       await saveAcceptanceScreenshot(page, testInfo, `t063-model-plaza-all-${scheme}.png`);
 
       const testModelList = testRegion.getByRole("list", { name: "待测模型列表" });
@@ -300,7 +280,7 @@ for (const scheme of DUAL_SCHEMES) {
       await expect(testRegion.getByRole("alert")).toHaveCount(1);
       await expect(testRegion.getByRole("alert")).toContainText("上游模型返回 404 模型不存在");
       await expect(testRegion.getByText("连接失败")).toHaveCount(0);
-      await settle(page);
+      await settleTransitions(page);
       await saveAcceptanceScreenshot(page, testInfo, `t063-model-plaza-${scheme}.png`);
 
       const commands = await readInvokedCommands(page);
@@ -309,8 +289,7 @@ for (const scheme of DUAL_SCHEMES) {
       expect(commands).toContain("set_reasoning_effort");
       expect(commands).toContain("set_model_favorite");
       expect(commands).toContain("test_provider_model");
-      expect(errors.pageErrors).toEqual([]);
-      expect(errors.consoleErrors).toEqual([]);
+      expectNoRuntimeErrors(errors);
     });
 
     if (shouldRunFunctionalScheme(scheme)) {
@@ -319,7 +298,7 @@ for (const scheme of DUAL_SCHEMES) {
       await installTauriMock(page, createMultiProviderMockOptions());
 
       await page.goto("/");
-      await page.getByRole("button", { name: "设置", exact: true }).click();
+      await openSettingsTab(page, "通用");
       await expect(page.locator("select")).toHaveCount(0);
 
       // 1. 通用 Tab：局部主题缩略图真实渲染亮/暗底色与单轮步数上限。
@@ -343,7 +322,7 @@ for (const scheme of DUAL_SCHEMES) {
       await page.getByLabel("单轮步数上限").fill("30");
       await page.getByRole("button", { name: "保存", exact: true }).click();
       await expect(page.getByText("已保存为 30 步")).toBeVisible();
-      await settle(page);
+      await settleTransitions(page);
       await assertSettingsControlWidths(page.getByRole("main"), { minFields: 0 });
       await saveAcceptanceScreenshot(page, testInfo, `t062-settings-general-${scheme}.png`);
 
@@ -357,7 +336,7 @@ for (const scheme of DUAL_SCHEMES) {
       const modelList = profileDialog.getByRole("list", { name: "模型列表" });
       await expect(modelList.getByText("claude-opus-4-1")).toBeVisible();
       await expect(modelList.getByText("claude-custom-lab")).toBeVisible();
-      await settle(page);
+      await settleTransitions(page);
       await assertSettingsControlWidths(profileDialog, { minFields: 4 });
       await saveAcceptanceScreenshot(page, testInfo, `t063-model-plaza-dialog-${scheme}.png`);
       await profileDialog.getByRole("button", { name: "保存配置" }).click();
@@ -366,7 +345,7 @@ for (const scheme of DUAL_SCHEMES) {
       await page.getByRole("button", { name: "删除 Anthropic 企业中转" }).click();
       const deleteDialog = page.getByRole("dialog", { name: "删除服务商" });
       await expect(deleteDialog.getByRole("button", { name: "取消" })).toBeFocused();
-      await settle(page);
+      await settleTransitions(page);
       await saveAcceptanceScreenshot(page, testInfo, `t029-settings-delete-confirm-${scheme}.png`);
       await deleteDialog.getByRole("button", { name: "确认删除" }).click();
       await expect(deleteDialog).toHaveCount(0);
@@ -393,7 +372,7 @@ for (const scheme of DUAL_SCHEMES) {
       await selectCustomOption(page, "目标工具", "终端命令");
       await ruleDialog.getByLabel("命令模式").fill("git status*");
       await ruleDialog.getByLabel("原因说明").fill("允许只读 git status");
-      await settle(page);
+      await settleTransitions(page);
       await assertSettingsControlWidths(ruleDialog, { minFields: 5 });
       await saveAcceptanceScreenshot(page, testInfo, `t062-settings-rule-dialog-${scheme}.png`);
       await ruleDialog.getByRole("button", { name: "保存规则" }).click();
@@ -404,7 +383,7 @@ for (const scheme of DUAL_SCHEMES) {
       await expect
         .poll(async () => (await readInvokedCalls(page)).filter((c) => c.cmd === "save_security_policy").length)
         .toBeGreaterThanOrEqual(4);
-      await settle(page);
+      await settleTransitions(page);
       const securityMetrics = await assertSettingsControlWidths(page.getByRole("main"), { minFields: 0 });
       expect(securityMetrics.segmentedHeights.length).toBeGreaterThanOrEqual(5);
       await saveAcceptanceScreenshot(page, testInfo, `t062-settings-security-${scheme}.png`);
@@ -413,17 +392,17 @@ for (const scheme of DUAL_SCHEMES) {
       const searchBox = page.getByRole("searchbox", { name: "搜索设置" });
       await searchBox.fill("terminal_exec");
       await expect(page.getByRole("heading", { level: 1, name: "搜索结果" })).toBeVisible();
-      await settle(page);
+      await settleTransitions(page);
       await saveAcceptanceScreenshot(page, testInfo, `t062-settings-search-${scheme}.png`);
       await searchBox.fill("不存在的设置项xyz");
       await expect(page.getByRole("heading", { level: 2, name: "未找到匹配的设置项" })).toBeVisible();
-      await settle(page);
+      await settleTransitions(page);
       await saveAcceptanceScreenshot(page, testInfo, `t062-settings-search-empty-${scheme}.png`);
       await page.getByRole("button", { name: "清除搜索" }).click();
 
       await page.getByRole("tab", { name: "关于" }).click();
       await expect(page.getByRole("button", { name: "复制信息" })).toBeVisible();
-      await settle(page);
+      await settleTransitions(page);
       await saveAcceptanceScreenshot(page, testInfo, `t062-settings-about-${scheme}.png`);
 
       // 校验核心 IPC 契约：save_security_policy 绝不携带 enableHighRiskCommandBaseline。
@@ -445,8 +424,7 @@ for (const scheme of DUAL_SCHEMES) {
       expect(lastPolicyPayload?.builtinDefaults).toMatchObject({ fileWrite: "ask", fileEdit: "deny" });
       expect(lastPolicyPayload?.customRules?.some((r) => r.commandPattern === "git status*")).toBe(true);
       expect(lastPolicyPayload?.deniedPathPatterns).toContain("**/*.secret");
-      expect(errors.pageErrors).toEqual([]);
-      expect(errors.consoleErrors).toEqual([]);
+      expectNoRuntimeErrors(errors);
       });
     }
 
@@ -474,7 +452,7 @@ for (const scheme of DUAL_SCHEMES) {
       expect(overflowMetrics.clientHeight).toBeGreaterThan(emptyMetrics.clientHeight);
       expect(overflowMetrics.clientHeight).toBeLessThanOrEqual(141);
       expect(overflowMetrics.scrollHeight).toBeGreaterThan(overflowMetrics.clientHeight);
-      await settle(page);
+      await settleTransitions(page);
       await saveAcceptanceScreenshot(page, testInfo, `t029-composer-scroll-${scheme}.png`);
 
       await composer.fill("");
@@ -497,7 +475,7 @@ for (const scheme of DUAL_SCHEMES) {
       await expect(emptyHeading.locator("xpath=..//p")).toHaveCount(0);
       await expect(page.locator("[data-composer-dock]")).toBeVisible();
       await assertChatLayoutInvariants(page);
-      await settle(page);
+      await settleTransitions(page);
       await saveAcceptanceScreenshot(page, testInfo, `t063-chat-empty-${scheme}.png`);
 
       const minBannerBox = await page.getByRole("banner").boundingBox();
@@ -524,8 +502,7 @@ for (const scheme of DUAL_SCHEMES) {
       }
       await page.keyboard.press("Escape");
 
-      await page.getByRole("button", { name: "设置", exact: true }).click();
-      await page.getByRole("tab", { name: "模型广场" }).click();
+      await openSettingsTab(page, "模型广场");
       await page.getByRole("button", { name: "编辑 Anthropic 官方" }).click();
       const compactDialog = page.getByRole("dialog", { name: "编辑服务商：Anthropic 官方" });
       const saveBtnBox = await compactDialog.getByRole("button", { name: "保存配置" }).boundingBox();
@@ -534,14 +511,16 @@ for (const scheme of DUAL_SCHEMES) {
         expect(saveBtnBox.y + saveBtnBox.height).toBeLessThanOrEqual(560);
       }
       const dialogScrollable = await compactDialog.evaluate((dialogEl) => {
-        const scroller = dialogEl.querySelector(".overflow-y-auto");
+        const scroller = Array.from(dialogEl.querySelectorAll<HTMLElement>("*")).find((el) => {
+          const overflowY = getComputedStyle(el).overflowY;
+          return (overflowY === "auto" || overflowY === "scroll") && el.scrollHeight > el.clientHeight;
+        });
         return scroller ? { clientHeight: scroller.clientHeight, scrollHeight: scroller.scrollHeight } : null;
       });
       expect(dialogScrollable && dialogScrollable.scrollHeight > dialogScrollable.clientHeight).toBe(true);
-      await settle(page);
+      await settleTransitions(page);
       await saveAcceptanceScreenshot(page, testInfo, `t029-min-window-dialog-${scheme}.png`);
-      expect(errors.pageErrors).toEqual([]);
-      expect(errors.consoleErrors).toEqual([]);
+      expectNoRuntimeErrors(errors);
       });
     }
 
@@ -564,9 +543,8 @@ for (const scheme of DUAL_SCHEMES) {
       });
 
       await page.goto("/");
-      await assertSidebarWidth(page.getByRole("navigation", { name: "侧栏" }), 248);
-      await page.getByRole("button", { name: "设置", exact: true }).click();
-      await page.getByRole("tab", { name: "模型广场" }).click();
+      await assertSidebarWidth(getSidebar(page), 248);
+      await openSettingsTab(page, "模型广场");
       await expect(page.getByRole("heading", { level: 1, name: "模型广场" })).toBeVisible();
 
       // T-066：厂商内联 24x24 官方 logo 与强制主题 currentColor 响应。
@@ -611,7 +589,7 @@ for (const scheme of DUAL_SCHEMES) {
       await dialog.getByRole("button", { name: "保存配置" }).click();
       await expect(dialog).toHaveCount(0);
       await expect(page.getByRole("status")).toHaveText("配置已保存，已同步 2 个模型");
-      await settle(page);
+      await settleTransitions(page);
       await saveAcceptanceScreenshot(page, testInfo, `t060-deepseek-preset-synced-${scheme}.png`);
 
       // 2. 自定义 OpenAI Chat 展开高级区与 6 字段等宽核验。
@@ -623,7 +601,7 @@ for (const scheme of DUAL_SCHEMES) {
       await dialog.getByLabel("Base URL").fill("https://relay.example.com");
       await dialog.getByRole("button", { name: /高级选项/ }).click();
       await expect(dialog.getByRole("switch", { name: "流式用量统计" })).toBeVisible();
-      await settle(page);
+      await settleTransitions(page);
       await assertSettingsControlWidths(dialog, { minFields: 6 });
       await saveAcceptanceScreenshot(page, testInfo, `t060-custom-openai-chat-advanced-${scheme}.png`);
       await dialog.getByRole("button", { name: "取消" }).click();
@@ -633,7 +611,7 @@ for (const scheme of DUAL_SCHEMES) {
       dialog = page.getByRole("dialog", { name: "添加服务商" });
       await expect(dialog.getByRole("button", { name: "同步模型" })).toHaveCount(0);
       await expect(dialog.getByRole("list", { name: "模型列表" })).toContainText("glm-5.4");
-      await settle(page);
+      await settleTransitions(page);
       await saveAcceptanceScreenshot(page, testInfo, `t060-zhipu-preset-no-listing-${scheme}.png`);
       await dialog.getByRole("button", { name: "取消" }).click();
 
@@ -646,13 +624,12 @@ for (const scheme of DUAL_SCHEMES) {
       await expect(page.getByRole("alert")).toContainText(
         "配置已保存，但模型同步失败：上游模型接口返回 401 未授权",
       );
-      await settle(page);
+      await settleTransitions(page);
       await saveAcceptanceScreenshot(page, testInfo, `t060-auto-sync-failed-${scheme}.png`);
 
       const commands = await readInvokedCommands(page);
       expect(commands.filter((cmd) => cmd === "refresh_provider_models")).toHaveLength(2);
-      expect(errors.pageErrors).toEqual([]);
-      expect(errors.consoleErrors).toEqual([]);
+      expectNoRuntimeErrors(errors);
     });
   });
 }

@@ -2,9 +2,10 @@ import { expect, test } from "@playwright/test";
 import type { Locator, Page } from "@playwright/test";
 
 import type { ChatMessageDto } from "../src/types/ipc-chat";
+import { getComposer, getSidebar, getTranscript, sendChatMessage } from "./helpers";
 import { measureChatLayout } from "./layout-invariants";
-import { emitMockEvent, finishMockRun, installTauriMock } from "./tauri-mock";
 import { DUAL_SCHEMES, saveAcceptanceScreenshot, shouldRunFunctionalScheme } from "./screenshot";
+import { emitMockEvent, finishMockRun, installTauriMock } from "./tauri-mock";
 
 // T-042 主画布贴底跟随与 macOS 风格细滚动条：jsdom 不做布局，这里在真实 Chromium 里核对几何量。
 const PARAGRAPH = "这是一段用于撑高对话流的历史回复，包含足够多的文字以便在默认窗口中折行显示。".repeat(3);
@@ -171,7 +172,7 @@ for (const scheme of DUAL_SCHEMES) {
       await page.goto("/");
       await page.getByRole("button", { name: /长对话/ }).first().click();
 
-      const transcript = page.getByLabel("对话记录");
+      const transcript = getTranscript(page);
       await expect(transcript.getByText("第 12 轮回答。")).toBeVisible();
       const scroller = chatScroller(page);
       await expect.poll(() => distanceToBottom(scroller)).toBeLessThanOrEqual(2);
@@ -182,7 +183,7 @@ for (const scheme of DUAL_SCHEMES) {
       expect(expectedThumbColor).not.toBe("");
       expect(expectedThumbColor).not.toBe("transparent");
 
-      const sidebarNav = page.getByRole("navigation", { name: "侧栏" });
+      const sidebarNav = getSidebar(page);
       const sidebarListScroller = sidebarNav.locator("ul").locator("../..");
       const scrollerBox = await scroller.boundingBox();
       expect(scrollerBox).not.toBeNull();
@@ -207,9 +208,7 @@ for (const scheme of DUAL_SCHEMES) {
       await expect(scroller).not.toHaveAttribute("data-scrolling", { timeout: 2500 });
       await expect.poll(() => readThumbColor(scroller)).toBe("transparent");
 
-      const composer = page.getByLabel("输入消息");
-      await composer.fill("继续展开说明");
-      await composer.press("Enter");
+      await sendChatMessage(page, "继续展开说明");
       await expect(transcript.getByText("开始回答。")).toBeVisible();
       await expect.poll(() => distanceToBottom(scroller)).toBeLessThanOrEqual(2);
 
@@ -323,9 +322,7 @@ for (const scheme of DUAL_SCHEMES) {
       });
       await page.goto("/");
       await page.getByRole("button", { name: /长对话/ }).first().click();
-      const composer = page.getByLabel("输入消息");
-      await composer.fill("编译一下");
-      await composer.press("Enter");
+      await sendChatMessage(page, "编译一下");
 
       const liveOutput = page.locator("[data-live-output]");
       await expect(liveOutput).toContainText("module-199");
@@ -414,9 +411,7 @@ for (const scheme of DUAL_SCHEMES) {
 
       const idleBtn = page.getByRole("button", { name: "回到底部", exact: true });
       await expect(idleBtn).toBeVisible();
-      await expect(idleBtn.locator("svg.lucide-arrow-down")).toBeVisible();
-      await expect(idleBtn.locator("svg.lucide-chevrons-down")).toHaveCount(0);
-      await expect(idleBtn.locator(".animate-breathe")).toHaveCount(0);
+      expect(await idleBtn.locator("svg").evaluate((el) => getComputedStyle(el).animationName)).toBe("none");
 
       const geometry = await page.evaluate(() => {
         const scrollerEl = document.querySelector("main")?.parentElement;
@@ -482,9 +477,7 @@ for (const scheme of DUAL_SCHEMES) {
       await page.getByRole("button", { name: /长对话/ }).first().click();
       await expect.poll(() => distanceToBottom(scroller)).toBeLessThanOrEqual(2);
 
-      const composer = page.getByLabel("输入消息");
-      await composer.fill("继续流式输出");
-      await composer.press("Enter");
+      await sendChatMessage(page, "继续流式输出");
       await expect(transcript.getByText("开始流式回答。")).toBeVisible();
       await emitParagraphs(page, 4);
       await expect.poll(() => distanceToBottom(scroller)).toBeLessThanOrEqual(2);
@@ -498,11 +491,10 @@ for (const scheme of DUAL_SCHEMES) {
 
       const runningBtn = page.getByRole("button", { name: "回到底部（正在生成）", exact: true });
       await expect(runningBtn).toBeVisible();
-      const runningSvg = runningBtn.locator("svg.lucide-chevrons-down.animate-breathe");
+      const runningSvg = runningBtn.locator("svg");
       await expect(runningSvg).toBeVisible();
-      await expect(runningBtn.locator("svg.lucide-arrow-down")).toHaveCount(0);
 
-      // 常规模式下呼吸动画生效；开启 prefers-reduced-motion: reduce 时停掉动画但保留双下箭头。
+      // 常规模式下呼吸动画生效；开启 prefers-reduced-motion: reduce 时停掉动画但保留图标可见。
       expect(await runningSvg.evaluate((el) => getComputedStyle(el).animationName)).toBe("breathe");
       await page.emulateMedia({ reducedMotion: "reduce" });
       await expect(runningSvg).toBeVisible();
@@ -529,9 +521,7 @@ for (const scheme of DUAL_SCHEMES) {
 
       await finishMockRun(page, "run-scroll", "completed");
       await expect(idleBtn).toBeVisible();
-      await expect(idleBtn.locator("svg.lucide-arrow-down")).toBeVisible();
-      await expect(idleBtn.locator("svg.lucide-chevrons-down")).toHaveCount(0);
-      await expect(idleBtn.locator(".animate-breathe")).toHaveCount(0);
+      expect(await idleBtn.locator("svg").evaluate((el) => getComputedStyle(el).animationName)).toBe("none");
     });
     }
     test("T-044 滚动中的正文不从输入舱下方底缝露出半截字", async ({ page }, testInfo) => {
@@ -598,7 +588,7 @@ for (const scheme of DUAL_SCHEMES) {
       expect(veil.fadeAboveComposer).toBeGreaterThanOrEqual(16);
 
       // 多行草稿撑高输入舱（至 min(140px, 22vh) 上限）时，遮挡仍贴底覆盖整条底缝与两侧。
-      const composer = page.getByLabel("输入消息");
+      const composer = getComposer(page);
       await composer.fill(Array.from({ length: 12 }, (_, i) => `第 ${i + 1} 行撑高草稿`).join("\n"));
       await composer.blur();
       await afterTwoFrames(page);

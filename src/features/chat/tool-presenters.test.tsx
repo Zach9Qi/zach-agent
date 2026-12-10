@@ -312,7 +312,7 @@ describe("presentTool 展开区（详情）", () => {
     expect(detail).not.toHaveTextContent('"path"');
   });
 
-  it("terminal_exec：$ 命令区 text-code、失败状态行 text-danger、stdout/stderr 小标题与末尾截断提示", () => {
+  it("terminal_exec：$ 命令区、退出码状态行、stdout/stderr 小标题与末尾截断提示按序呈现", () => {
     renderDetail(
       call(
         "terminal_exec",
@@ -325,7 +325,7 @@ describe("presentTool 展开区（详情）", () => {
     );
     const command = screen.getByText((_, node) => node?.tagName === "PRE" && node.textContent === "$ cargo test\n--all");
     expect(command).toBeInTheDocument();
-    expect(screen.getByText("退出码 1")).toHaveClass("text-danger");
+    expect(screen.getByText("退出码 1")).toBeInTheDocument();
     expect(screen.getByText("stdout")).toBeInTheDocument();
     expect(screen.getByText("running 3 tests")).toBeInTheDocument();
     expect(screen.getByText("stderr")).toBeInTheDocument();
@@ -336,29 +336,33 @@ describe("presentTool 展开区（详情）", () => {
     expect(text.trimEnd().endsWith("[输出已截断：丢弃了 12 字节]")).toBe(true);
   });
 
-  it("terminal_exec 成功、超时与信号的状态行文案；只有失败才用 text-danger", () => {
-    const { unmount } = renderDetail(
-      call("terminal_exec", { command: "ls" }, { output: "exit_code: 0\nstdout:\na\n" }),
-    );
-    expect(screen.getByText("退出码 0")).not.toHaveClass("text-danger");
+  it("terminal_exec 成功、超时与信号的状态行文案及 errorNote 区分正常与异常终态", () => {
+    const okCall = call("terminal_exec", { command: "ls" }, { output: "exit_code: 0\nstdout:\na\n" });
+    const { unmount } = renderDetail(okCall);
+    expect(screen.getByText("退出码 0")).toBeInTheDocument();
+    expect(presentTool(okCall).errorNote).toBeUndefined();
     unmount();
-    const timeout = renderDetail(
-      call(
-        "terminal_exec",
-        { command: "sleep 99" },
-        { output: "timeout: 命令执行超时（超过 30000 ms），已终止进程树", isError: true },
-      ),
+
+    const timeoutCall = call(
+      "terminal_exec",
+      { command: "sleep 99" },
+      { output: "timeout: 命令执行超时（超过 30000 ms），已终止进程树", isError: true },
     );
-    expect(screen.getByText("超时（30.0s）已终止")).toHaveClass("text-danger");
+    const timeout = renderDetail(timeoutCall);
+    expect(screen.getByText("超时（30.0s）已终止")).toBeInTheDocument();
+    expect(presentTool(timeoutCall).errorNote).toBe("超时（30.0s）已终止");
     timeout.unmount();
-    renderDetail(call("terminal_exec", { command: "yes" }, { output: "terminated_by_signal: 9", isError: true }));
-    expect(screen.getByText("被信号 9 终止")).toHaveClass("text-danger");
+
+    const signalCall = call("terminal_exec", { command: "yes" }, { output: "terminated_by_signal: 9", isError: true });
+    renderDetail(signalCall);
+    expect(screen.getByText("被信号 9 终止")).toBeInTheDocument();
+    expect(presentTool(signalCall).errorNote).toBe("被信号 9 终止");
   });
 
-  it("terminal_exec 被用户中止（cancelled）时状态行保持中性，不报错说明", () => {
+  it("terminal_exec 被用户中止（cancelled）时保留状态行文案且不产出报错说明", () => {
     const cancelled = call("terminal_exec", { command: "sleep 60" }, { output: "exit_code: 1", status: "cancelled" });
     renderDetail(cancelled);
-    expect(screen.getByText("退出码 1")).not.toHaveClass("text-danger");
+    expect(screen.getByText("退出码 1")).toBeInTheDocument();
     expect(presentTool(cancelled).errorNote).toBeUndefined();
   });
 

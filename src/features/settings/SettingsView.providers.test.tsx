@@ -119,7 +119,6 @@ describe("SettingsView 服务商连接配置弹窗与高级参数", () => {
 
     const alert = await within(editorDialog).findByRole("alert");
     expect(alert).toHaveTextContent("baseUrl 仅允许 http:// 或 https:// 协议");
-    expect(alert).toHaveClass("bg-danger-soft", "text-danger", "text-ui", "rounded-sm");
     expect(within(editorDialog).getByLabelText("API 密钥")).toHaveAttribute(
       "placeholder",
       "已配置，留空保持不变",

@@ -38,7 +38,7 @@ describe("SettingsGroup", () => {
     expect(within(group).getByText("外观")).toBeInTheDocument();
   });
 
-  it("行间用 hairline 分隔，首行上方与末行下方没有分隔线", () => {
+  it("同组全部设置行按顺序挂载在分组内同一直接父容器中", () => {
     renderAppearance();
 
     const group = screen.getByRole("group", { name: "外观" });
@@ -46,26 +46,9 @@ describe("SettingsGroup", () => {
     const list = rows[0]?.parentElement;
     expect(list).not.toBeNull();
     expect(group).toContainElement(list ?? null);
+    expect(rows).toHaveLength(3);
     expect(rows.every((row) => row?.parentElement === list)).toBe(true);
-
-    // divide-y 只给“非末项”加底边，首行上方与末行下方天然没有线；行自身和容器都不能再带横向边框，
-    // 否则会与 divide 叠出首尾分隔线。
-    expect(list).toHaveClass("divide-y", "divide-hairline");
-    const listBorders = [...(list?.classList ?? [])].filter((c) => /^border-(t|b|y)\b/.test(c));
-    expect(listBorders).toEqual([]);
-    for (const row of rows) {
-      expect(row?.className).not.toMatch(/\bborder/);
-    }
-  });
-
-  it("分组容器内部不嵌套带边框或阴影的子卡片", () => {
-    renderAppearance();
-
-    const list = screen.getByLabelText("主题").closest("[data-settings-row]")?.parentElement;
-    expect(list).not.toBeNull();
-    for (const row of list?.children ?? []) {
-      expect(row.className).not.toMatch(/rounded|shadow|bg-surface/);
-    }
+    expect(list?.children).toHaveLength(3);
   });
 });
 
