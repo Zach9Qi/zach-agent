@@ -552,4 +552,65 @@ describe("App 桌面工作台：独立设置页、服务商同步与模型连通
     await user.click(within(addDialog).getByRole("button", { name: "关闭对话框" }));
     expect(screen.queryByRole("dialog", { name: "添加服务商" })).toBeNull();
   });
+
+  it("在已有会话中进入设置修改压缩参数后返回对话，触发 get_session_detail 静默刷新上下文状态", async () => {
+    const user = userEvent.setup();
+    const harness = setupDesktopMock({
+      platform: "windows",
+      apiKeyConfigured: true,
+      initialSessions: [
+        {
+          id: "s-ctx",
+          title: "上下文会话",
+          model: "claude-sonnet-4-5",
+          createdAtMs: 1_000,
+          updatedAtMs: 2_000,
+          isActive: false,
+        },
+      ],
+      initialMessages: {
+        "s-ctx": [
+          { id: "u-1", role: "user", content: "测试问题", createdAtMs: 1_000 },
+          { id: "a-1", role: "assistant", content: "测试回答", createdAtMs: 1_500 },
+        ],
+      },
+      initialContextStatus: {
+        "s-ctx": {
+          usedTokens: 40_000,
+          systemTokens: 2_000,
+          toolsTokens: 8_000,
+          messagesTokens: 30_000,
+          windowTokens: 100_000,
+          inputBudgetTokens: 90_000,
+          autoCompactThresholdTokens: 76_500,
+          usageSource: "exact_plus_delta",
+          compactionRecommended: false,
+          appliedMicroPrune: false,
+          appliedHardTruncate: false,
+        },
+      },
+    });
+    render(<App />);
+
+    await screen.findByText("测试回答");
+    const detailCallsBefore = harness.invoke.mock.calls.filter(
+      ([cmd]) => cmd === "get_session_detail",
+    ).length;
+
+    await user.click(screen.getByRole("button", { name: "设置" }));
+    const thresholdField = await screen.findByLabelText("自动压缩触发阈值");
+    await user.clear(thresholdField);
+    await pasteInto(thresholdField, "70");
+    await user.click(screen.getByRole("button", { name: "保存阈值" }));
+    expect(await screen.findByText("已保存为 70%")).toBeVisible();
+
+    await user.click(screen.getByRole("button", { name: "返回对话" }));
+    await waitFor(() => {
+      const detailCallsAfter = harness.invoke.mock.calls.filter(
+        ([cmd]) => cmd === "get_session_detail",
+      ).length;
+      expect(detailCallsAfter).toBe(detailCallsBefore + 1);
+    });
+    expect(await screen.findByRole("button", { name: /上下文\s*40%/ })).toBeInTheDocument();
+  });
 });

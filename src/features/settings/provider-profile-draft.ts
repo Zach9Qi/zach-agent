@@ -15,6 +15,16 @@ import type {
   TestProviderModelInput,
 } from "@/types/ipc-provider";
 
+import {
+  collectValidModelContextWindows,
+  parseModelContextWindowInput,
+  pruneModelContextWindowInputs,
+  toModelContextWindowInputs,
+  validateModelContextWindowInputs,
+} from "./model-context-window";
+
+export { parseModelContextWindowInput };
+
 export const PROTOCOL_OPTIONS: readonly SelectOption<ProtocolKind>[] = [
   { value: "anthropic_messages", label: "Anthropic Messages" },
   { value: "openai_chat_completions", label: "OpenAI Chat Completions" },
@@ -48,7 +58,7 @@ export interface ProfileDraft {
   syncedModels: string[];
   customModels: string[];
   preferredModel: string | null;
-  modelContextWindows: Record<string, number>;
+  modelContextWindowInputs: Record<string, string>;
   apiKeyInput: string;
   // 仅新建草稿使用：记录当前服务商自动预填的名称，切换服务商时据此判断是否保留用户手改名。
   autoFilledName?: string;
@@ -197,11 +207,37 @@ export function createDraftFromProfile(
     syncedModels: [...profile.syncedModels],
     customModels: [...profile.customModels],
     preferredModel: preferred,
-    modelContextWindows: { ...profile.modelContextWindows },
+    modelContextWindowInputs: toModelContextWindowInputs(profile.modelContextWindows),
     apiKeyInput: "",
     savedProtocol: profile.protocol,
     savedBaseUrl: profile.baseUrl,
     savedKeyConfigured: profile.apiKeyConfigured,
+  };
+}
+
+function buildPresetDraftFields(
+  preset: ProviderPresetDto | undefined,
+  existingIds: readonly string[],
+  existingNames: readonly string[],
+  nameOverride?: string,
+) {
+  const autoFilledName = preset ? generatePresetDefaultName(preset.name, existingNames) : "";
+  const defaultModels = preset ? [...preset.defaultModels] : [];
+  return {
+    id: generateProfileId(preset ? preset.id : "custom", existingIds),
+    name: nameOverride ?? autoFilledName,
+    autoFilledName,
+    preset: (preset ? preset.id : "custom") as ProviderPresetId,
+    protocol: (preset ? preset.protocol : "anthropic_messages") as ProtocolKind,
+    baseUrl: preset ? preset.baseUrl : "",
+    authMode: "api_key" as AuthMode,
+    maxOutputTokensInput: "",
+    includeUsage: true,
+    supportsModelListing: preset ? preset.supportsModelListing : true,
+    syncedModels: [] as string[],
+    customModels: defaultModels,
+    preferredModel: defaultModels[0] ?? null,
+    modelContextWindowInputs: {} as Record<string, string>,
   };
 }
 
@@ -217,47 +253,9 @@ export function createNewDraft(
       : preferredPreset
         ? (presets.find((item) => item.id === preferredPreset) ?? presets[0])
         : presets[0];
-  if (targetPreset) {
-    const defaultName = generatePresetDefaultName(targetPreset.name, existingNames);
-    const defaultModels = [...targetPreset.defaultModels];
-    return {
-      isNew: true,
-      id: generateProfileId(targetPreset.id, existingIds),
-      name: defaultName,
-      autoFilledName: defaultName,
-      preset: targetPreset.id,
-      protocol: targetPreset.protocol,
-      baseUrl: targetPreset.baseUrl,
-      authMode: "api_key",
-      maxOutputTokensInput: "",
-      includeUsage: true,
-      supportsModelListing: targetPreset.supportsModelListing,
-      syncedModels: [],
-      customModels: defaultModels,
-      preferredModel: defaultModels[0] ?? null,
-      modelContextWindows: {},
-      apiKeyInput: "",
-      savedKeyConfigured: false,
-    };
-  }
-
-  const protocol: ProtocolKind = "anthropic_messages";
   return {
     isNew: true,
-    id: generateProfileId("custom", existingIds),
-    name: "",
-    autoFilledName: "",
-    preset: "custom",
-    protocol,
-    baseUrl: "",
-    authMode: "api_key",
-    maxOutputTokensInput: "",
-    includeUsage: true,
-    supportsModelListing: true,
-    syncedModels: [],
-    customModels: [],
-    preferredModel: null,
-    modelContextWindows: {},
+    ...buildPresetDraftFields(targetPreset, existingIds, existingNames),
     apiKeyInput: "",
     savedKeyConfigured: false,
   };
@@ -270,56 +268,12 @@ export function applyPresetChangeToDraft(
   existingIds: readonly string[],
   existingNames: readonly string[],
 ): ProfileDraft {
-  if (!prev.isNew || prev.preset === nextPreset) {
-    return prev;
-  }
-
-  const prevAutoName = prev.autoFilledName ?? "";
-  const shouldReplaceName = prev.name === prevAutoName;
-
-  if (nextPreset === "custom") {
-    const nextProtocol: ProtocolKind = "anthropic_messages";
-    return {
-      ...prev,
-      id: generateProfileId("custom", existingIds),
-      name: shouldReplaceName ? "" : prev.name,
-      autoFilledName: "",
-      preset: "custom",
-      protocol: nextProtocol,
-      baseUrl: "",
-      authMode: "api_key",
-      maxOutputTokensInput: "",
-      includeUsage: true,
-      supportsModelListing: true,
-      syncedModels: [],
-      customModels: [],
-      preferredModel: null,
-    };
-  }
-
-  const matchedPreset = presets.find((item) => item.id === nextPreset);
-  if (!matchedPreset) {
-    return prev;
-  }
-
-  const nextAutoName = generatePresetDefaultName(matchedPreset.name, existingNames);
-  const nextDefaultModels = [...matchedPreset.defaultModels];
-  return {
-    ...prev,
-    id: generateProfileId(matchedPreset.id, existingIds),
-    name: shouldReplaceName ? nextAutoName : prev.name,
-    autoFilledName: nextAutoName,
-    preset: matchedPreset.id,
-    protocol: matchedPreset.protocol,
-    baseUrl: matchedPreset.baseUrl,
-    authMode: "api_key",
-    maxOutputTokensInput: "",
-    includeUsage: true,
-    supportsModelListing: matchedPreset.supportsModelListing,
-    syncedModels: [],
-    customModels: nextDefaultModels,
-    preferredModel: nextDefaultModels[0] ?? null,
-  };
+  if (!prev.isNew || prev.preset === nextPreset) return prev;
+  const keepName = prev.name !== (prev.autoFilledName ?? "") ? prev.name : undefined;
+  const target =
+    nextPreset === "custom" ? undefined : presets.find((item) => item.id === nextPreset);
+  if (nextPreset !== "custom" && !target) return prev;
+  return { ...prev, ...buildPresetDraftFields(target, existingIds, existingNames, keepName) };
 }
 
 export function applyProtocolChangeToDraft(
@@ -356,7 +310,30 @@ export function removeModelFromDraft(prev: ProfileDraft, modelId: string): Profi
     syncedModels: nextSynced,
     customModels: nextCustom,
     preferredModel: nextPreferred,
+    modelContextWindowInputs: pruneModelContextWindowInputs(
+      prev.modelContextWindowInputs,
+      new Set(remaining.map((m) => m.id)),
+    ),
   };
+}
+
+export function setModelContextWindowInput(
+  prev: ProfileDraft,
+  modelId: string,
+  rawValue: string,
+): ProfileDraft {
+  const nextInputs =
+    rawValue === ""
+      ? Object.fromEntries(
+          Object.entries(prev.modelContextWindowInputs).filter(([key]) => key !== modelId),
+        )
+      : { ...prev.modelContextWindowInputs, [modelId]: rawValue };
+  return { ...prev, modelContextWindowInputs: nextInputs };
+}
+
+export function validateDraftModelContextWindows(draft: ProfileDraft) {
+  const orderedIds = combineModels(draft.syncedModels, draft.customModels).map((m) => m.id);
+  return validateModelContextWindowInputs(draft.modelContextWindowInputs, orderedIds);
 }
 
 export function applySyncedModelsToDraft(
@@ -374,6 +351,10 @@ export function applySyncedModelsToDraft(
     ...prev,
     syncedModels: syncedCopy,
     preferredModel: nextPreferred,
+    modelContextWindowInputs: pruneModelContextWindowInputs(
+      prev.modelContextWindowInputs,
+      new Set(available.map((m) => m.id)),
+    ),
   };
 }
 
@@ -438,6 +419,7 @@ export function buildSaveProfilePayload(
     clearApiKey?: boolean;
     activate?: boolean;
     maxOutputTokens?: number | null;
+    modelContextWindows?: Record<string, number>;
     savedKeyConfigured?: boolean;
   },
 ): SaveProviderProfileInput {
@@ -461,6 +443,10 @@ export function buildSaveProfilePayload(
           const parsed = parseMaxOutputTokensInput(current.maxOutputTokensInput);
           return parsed.ok ? parsed.value : null;
         })();
+  const modelContextWindows =
+    options.modelContextWindows !== undefined
+      ? { ...options.modelContextWindows }
+      : collectValidModelContextWindows(current.modelContextWindowInputs);
   return {
     id: current.id.trim(),
     name: current.name.trim(),
@@ -473,7 +459,7 @@ export function buildSaveProfilePayload(
     ...(clearApiKey ? { clearApiKey: true } : {}),
     ...(options.activate !== undefined ? { activate: options.activate } : {}),
     ...(preferred !== null ? { preferredModel: preferred } : {}),
-    modelContextWindows: { ...current.modelContextWindows },
+    modelContextWindows,
   };
 }
 

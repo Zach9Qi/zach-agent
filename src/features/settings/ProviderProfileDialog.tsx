@@ -28,10 +28,12 @@ import {
   ORIGIN_CHANGE_KEY_REQUIRED_MESSAGE,
   parseMaxOutputTokensInput,
   removeModelFromDraft,
+  setModelContextWindowInput,
   shouldAutoRefreshAfterSave,
+  validateDraftModelContextWindows,
   type ProfileDraft,
 } from "./provider-profile-draft";
-import { ProviderModelsGroup } from "./ProviderModelsGroup";
+import { ProviderModelsGroup, type ModelWindowEditorState } from "./ProviderModelsGroup";
 import { ProviderAdvancedGroup, ProviderConnectionGroup } from "./ProviderProfileFormSections";
 import { useProfileDraftProbes } from "./use-profile-draft-probes";
 
@@ -75,6 +77,10 @@ export function ProviderProfileDialog({
 }: ProviderProfileDialogProps) {
   const [draft, setDraft] = useState<ProfileDraft>(initialDraft);
   const [advancedOpen, setAdvancedOpen] = useState(false);
+  const [windowEditor, setWindowEditor] = useState<ModelWindowEditorState>({
+    modelId: null,
+    revealNonce: 0,
+  });
   const [saving, setSaving] = useState(false);
   const [clearingKey, setClearingKey] = useState(false);
   const [syncing, setSyncing] = useState(false);
@@ -129,6 +135,13 @@ export function ProviderProfileDialog({
       const result = await onSyncModels(buildSyncModelsPayload(draft));
       if (!mountedRef.current) return;
       setDraft((prev) => applySyncedModelsToDraft(prev, result.models));
+      setWindowEditor((prev) =>
+        prev.modelId &&
+        !result.models.includes(prev.modelId) &&
+        !draft.customModels.includes(prev.modelId)
+          ? { modelId: null, revealNonce: prev.revealNonce }
+          : prev,
+      );
       setDialogFeedback(`已同步 ${result.models.length} 个模型`);
     } catch (error) {
       if (!mountedRef.current) return;
@@ -170,6 +183,21 @@ export function ProviderProfileDialog({
       maxOutputTokens = parsed.value;
     }
 
+    const parsedContextWindows = validateDraftModelContextWindows(draft);
+    if (!parsedContextWindows.ok) {
+      setWindowEditor((prev) => ({
+        modelId: parsedContextWindows.modelId,
+        revealNonce: prev.revealNonce + 1,
+      }));
+      setDialogError({
+        code: "INVALID_INPUT",
+        message: parsedContextWindows.message,
+        retryable: false,
+      });
+      setDialogFeedback(null);
+      return;
+    }
+
     setSaving(true);
     setDialogError(null);
     setDialogFeedback(null);
@@ -178,6 +206,7 @@ export function ProviderProfileDialog({
       const payload = buildSaveProfilePayload(draft, {
         activate: activateAfterSave || draft.isNew || draft.id === activeProfileId,
         maxOutputTokens,
+        modelContextWindows: parsedContextWindows.value,
         savedKeyConfigured: effectiveKeyConfigured,
       });
       const updatedStatus = await onSaveProfile(payload);
@@ -271,6 +300,7 @@ export function ProviderProfileDialog({
           clearingKey={clearingKey}
           onPresetChange={(nextPreset) => {
             invalidateDialogProbes();
+            setWindowEditor((prev) => ({ modelId: null, revealNonce: prev.revealNonce }));
             setDraft((prev) =>
               applyPresetChangeToDraft(
                 prev,
@@ -315,6 +345,7 @@ export function ProviderProfileDialog({
           syncing={syncing}
           probeStates={activeProbeMap}
           canTestModel={canTestDraftModel}
+          windowEditor={windowEditor}
           onSyncModels={() => void handleSyncModels()}
           onAddManualModel={(modelId) => {
             setDraft((prev) => addManualModelToDraft(prev, modelId));
@@ -322,9 +353,20 @@ export function ProviderProfileDialog({
           }}
           onRemoveModel={(modelId) => {
             setDraft((prev) => removeModelFromDraft(prev, modelId));
+            setWindowEditor((prev) =>
+              prev.modelId === modelId ? { modelId: null, revealNonce: prev.revealNonce } : prev,
+            );
           }}
           onSelectPreferredModel={(modelId) => {
             setDraft((prev) => ({ ...prev, preferredModel: modelId }));
+          }}
+          onToggleWindowEditor={(modelId) => {
+            setWindowEditor((prev) => ({ modelId, revealNonce: prev.revealNonce }));
+          }}
+          onChangeModelContextWindow={(modelId, rawValue) => {
+            setDraft((prev) => setModelContextWindowInput(prev, modelId, rawValue));
+            setDialogError(null);
+            setDialogFeedback(null);
           }}
           {...(onTestModel
             ? {

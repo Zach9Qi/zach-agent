@@ -490,4 +490,120 @@ describe("SettingsView 导航、搜索、通用步数上限与状态提示", () 
     );
     expect(screen.getByRole("combobox", { name: "终端 shell" })).toBeDisabled();
   });
+
+  it("通用 Tab 上下文压缩支持开关即时保存/失败回滚、阈值 50–85 校验保存、回车提交、外部刷新与搜索命中", async () => {
+    const user = userEvent.setup();
+    const onSetCompactionSettings = vi.fn(
+      async (input: { autoCompactEnabled: boolean; autoCompactThresholdPercent: number }) => ({
+        ...baseStatus,
+        autoCompactEnabled: input.autoCompactEnabled,
+        autoCompactThresholdPercent: input.autoCompactThresholdPercent,
+      }),
+    );
+
+    const { rerender } = renderSettings({
+      initialTab: "general",
+      onSetCompactionSettings,
+      aboutSlot: null,
+    });
+
+    const autoSwitch = screen.getByRole("switch", { name: "自动压缩上下文" });
+    const thresholdInput = screen.getByLabelText("自动压缩触发阈值");
+    const saveThresholdBtn = screen.getByRole("button", { name: "保存阈值" });
+    expect(autoSwitch).toHaveAttribute("aria-checked", "true");
+    expect(thresholdInput).toHaveValue("85");
+
+    // 1. 越界与非整数阈值直接内联报错且不发 IPC。
+    for (const invalid of ["49", "86", "72.5"]) {
+      await user.clear(thresholdInput);
+      await pasteInto(user, thresholdInput, invalid);
+      await user.click(saveThresholdBtn);
+      expect(screen.getByRole("alert")).toBeVisible();
+      expect(onSetCompactionSettings).not.toHaveBeenCalled();
+    }
+
+    // 2. 合法阈值点击保存及回车保存均正确调用 IPC。
+    await user.clear(thresholdInput);
+    await pasteInto(user, thresholdInput, "75");
+    await user.click(saveThresholdBtn);
+    expect(onSetCompactionSettings).toHaveBeenCalledWith({
+      autoCompactEnabled: true,
+      autoCompactThresholdPercent: 75,
+    });
+    expect(screen.queryByRole("alert")).toBeNull();
+
+    await user.clear(thresholdInput);
+    await pasteInto(user, thresholdInput, "60");
+    await user.keyboard("{Enter}");
+    expect(onSetCompactionSettings).toHaveBeenLastCalledWith({
+      autoCompactEnabled: true,
+      autoCompactThresholdPercent: 60,
+    });
+
+    // 3. 开关切换使用最近持久化阈值（不携带未保存非法草稿），关闭后隐藏阈值行。
+    await user.clear(thresholdInput);
+    await pasteInto(user, thresholdInput, "99");
+    await user.click(autoSwitch);
+    expect(onSetCompactionSettings).toHaveBeenLastCalledWith({
+      autoCompactEnabled: false,
+      autoCompactThresholdPercent: 60,
+    });
+    expect(autoSwitch).toHaveAttribute("aria-checked", "false");
+    expect(screen.queryByLabelText("自动压缩触发阈值")).toBeNull();
+
+    // 4. 开关重新开启但后端失败时回滚至关闭并内联报错。
+    onSetCompactionSettings.mockRejectedValueOnce({
+      code: "STORAGE_ERROR",
+      message: "写入 settings.json 失败",
+      retryable: false,
+    });
+    await user.click(autoSwitch);
+    expect(await screen.findByRole("alert")).toHaveTextContent("写入 settings.json 失败");
+    expect(autoSwitch).toHaveAttribute("aria-checked", "false");
+    expect(screen.queryByLabelText("自动压缩触发阈值")).toBeNull();
+
+    // 5. 外部 runtimeStatus 刷新同步回显，搜索命中压缩分组并隐藏外观与执行分组。
+    rerender(
+      <SettingsView
+        {...buildSettingsProps({
+          isDesktop: true,
+          initialTab: "general",
+          runtimeStatus: {
+            ...baseStatus,
+            autoCompactEnabled: true,
+            autoCompactThresholdPercent: 70,
+          },
+          onSetCompactionSettings,
+          aboutSlot: null,
+        }).props}
+      />,
+    );
+    expect(screen.getByRole("switch", { name: "自动压缩上下文" })).toHaveAttribute(
+      "aria-checked",
+      "true",
+    );
+    expect(screen.getByLabelText("自动压缩触发阈值")).toHaveValue("70");
+
+    const searchInput = screen.getByRole("searchbox", { name: "搜索设置" });
+    await pasteInto(user, searchInput, "上下文压缩");
+    expect(screen.getByRole("switch", { name: "自动压缩上下文" })).toBeVisible();
+    expect(screen.queryByRole("radiogroup", { name: "主题外观" })).not.toBeInTheDocument();
+    expect(screen.queryByRole("switch", { name: "不限" })).not.toBeInTheDocument();
+
+    // 6. 非桌面预览态禁用写控件。
+    await user.clear(searchInput);
+    rerender(
+      <SettingsView
+        {...buildSettingsProps({
+          isDesktop: false,
+          initialTab: "general",
+          runtimeStatus: null,
+          securityPolicy: null,
+          aboutSlot: null,
+        }).props}
+      />,
+    );
+    expect(screen.getByRole("switch", { name: "自动压缩上下文" })).toBeDisabled();
+    expect(screen.getByLabelText("自动压缩触发阈值")).toBeDisabled();
+  });
 });

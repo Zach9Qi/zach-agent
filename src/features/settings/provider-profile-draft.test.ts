@@ -4,6 +4,7 @@ import { describe, expect, it } from "vitest";
 import { combineModels } from "@/shared/provider-models";
 import type { ProviderPresetDto, ProviderProfileDto } from "@/types/ipc-provider";
 
+import { formatContextWindowCompact } from "./model-context-window";
 import {
   addManualModelToDraft,
   applyPresetChangeToDraft,
@@ -21,8 +22,11 @@ import {
   getAdvancedFieldsVisibility,
   hasCustomOriginChanged,
   parseMaxOutputTokensInput,
+  parseModelContextWindowInput,
   removeModelFromDraft,
+  setModelContextWindowInput,
   shouldAutoRefreshAfterSave,
+  validateDraftModelContextWindows,
 } from "./provider-profile-draft";
 
 const TEST_PRESETS: ProviderPresetDto[] = [
@@ -570,5 +574,88 @@ describe("provider-profile-draft 纯函数", () => {
 
     expect(formatCustomHost("https://relay.example.com:8443/v1")).toBe("relay.example.com:8443");
     expect(formatCustomHost("not-a-url")).toBe("not-a-url");
+  });
+
+  it("parseModelContextWindowInput 与 formatContextWindowCompact 校验边界并格式化紧凑缩写", () => {
+    expect(parseModelContextWindowInput("")).toEqual({ ok: true, value: null });
+    expect(parseModelContextWindowInput("   ")).toEqual({ ok: true, value: null });
+    expect(parseModelContextWindowInput("1024")).toEqual({ ok: true, value: 1_024 });
+    expect(parseModelContextWindowInput(" 128000 ")).toEqual({ ok: true, value: 128_000 });
+    expect(parseModelContextWindowInput("10000000")).toEqual({ ok: true, value: 10_000_000 });
+
+    for (const bad of ["0", "1023", "10000001", "-1024", "128.5", "abc"]) {
+      expect(parseModelContextWindowInput(bad).ok, `非法输入 ${bad}`).toBe(false);
+    }
+
+    expect(formatContextWindowCompact(1_024)).toBe("1k");
+    expect(formatContextWindowCompact(32_768)).toBe("32.8k");
+    expect(formatContextWindowCompact(128_000)).toBe("128k");
+    expect(formatContextWindowCompact(131_072)).toBe("131k");
+    expect(formatContextWindowCompact(200_000)).toBe("200k");
+    expect(formatContextWindowCompact(1_000_000)).toBe("1M");
+    expect(formatContextWindowCompact(1_500_000)).toBe("1.5M");
+    expect(formatContextWindowCompact(10_000_000)).toBe("10M");
+  });
+
+  it("modelContextWindows 草稿初始化、更新清除、模型删除/同步清理、提交校验与 payload 构造符合契约", () => {
+    const profileWithWindows: ProviderProfileDto = {
+      ...samplePresetProfile,
+      modelContextWindows: {
+        "claude-sonnet-4-5": 200_000,
+        "claude-custom": 128_000,
+      },
+    };
+    let draft = createDraftFromProfile(profileWithWindows, "ant-main", "claude-sonnet-4-5");
+    expect(draft.modelContextWindowInputs).toEqual({
+      "claude-sonnet-4-5": "200000",
+      "claude-custom": "128000",
+    });
+
+    // 更新覆写与留空清除
+    draft = setModelContextWindowInput(draft, "claude-haiku-3-5", " 64000 ");
+    draft = setModelContextWindowInput(draft, "claude-custom", "");
+    expect(draft.modelContextWindowInputs).toEqual({
+      "claude-sonnet-4-5": "200000",
+      "claude-haiku-3-5": " 64000 ",
+    });
+
+    // 移除模型同步清理对应覆写键
+    draft = removeModelFromDraft(draft, "claude-haiku-3-5");
+    expect(draft.modelContextWindowInputs).toEqual({
+      "claude-sonnet-4-5": "200000",
+    });
+
+    // 非法输入校验定位首个非法模型并阻止通过
+    const invalidDraft = setModelContextWindowInput(draft, "claude-sonnet-4-5", "512");
+    const invalidResult = validateDraftModelContextWindows(invalidDraft);
+    expect(invalidResult.ok).toBe(false);
+    if (!invalidResult.ok) {
+      expect(invalidResult.modelId).toBe("claude-sonnet-4-5");
+    }
+
+    // 同步模型保留仍在列表内的覆写，清理已消失同步模型的覆写
+    const syncedDraft = applySyncedModelsToDraft(
+      setModelContextWindowInput(draft, "claude-custom", "131072"),
+      ["claude-opus-4-1"],
+    );
+    expect(syncedDraft.modelContextWindowInputs).toEqual({
+      "claude-custom": "131072",
+    });
+
+    // 合法草稿校验与 payload 构造输出规范化 Record<string, number>（空白项省略）
+    const validDraft = setModelContextWindowInput(syncedDraft, "claude-opus-4-1", "   ");
+    const validated = validateDraftModelContextWindows(validDraft);
+    expect(validated).toEqual({ ok: true, value: { "claude-custom": 131_072 } });
+    const payload = buildSaveProfilePayload(validDraft, {});
+    expect(payload.modelContextWindows).toEqual({ "claude-custom": 131_072 });
+
+    // 新建草稿切换服务商预设时清空旧模型窗口覆写
+    const newDraft = setModelContextWindowInput(
+      createNewDraft(TEST_PRESETS, [], [], "zhipu"),
+      "glm-5.4",
+      "128000",
+    );
+    const switched = applyPresetChangeToDraft(newDraft, "dashscope", TEST_PRESETS, [], []);
+    expect(switched.modelContextWindowInputs).toEqual({});
   });
 });

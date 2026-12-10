@@ -1,5 +1,5 @@
 import { Check, RefreshCw, X } from "lucide-react";
-import { useState } from "react";
+import { useRef, useState } from "react";
 
 import { cn } from "@/lib/cn";
 import { Button } from "@/lib/ui/button";
@@ -14,7 +14,16 @@ import {
   ModelProbeErrorRow,
   type ModelProbeState,
 } from "./model-probe-state";
+import {
+  ModelContextWindowButton,
+  ModelContextWindowSubRow,
+} from "./ModelContextWindowControl";
 import type { ProfileDraft } from "./provider-profile-draft";
+
+export interface ModelWindowEditorState {
+  modelId: string | null;
+  revealNonce: number;
+}
 
 export interface ProviderModelsGroupProps {
   draft: ProfileDraft;
@@ -23,10 +32,13 @@ export interface ProviderModelsGroupProps {
   syncing: boolean;
   probeStates?: Readonly<Record<string, ModelProbeState>>;
   canTestModel?: boolean;
+  windowEditor?: ModelWindowEditorState;
   onSyncModels: () => void;
   onAddManualModel: (modelId: string) => void;
   onRemoveModel: (modelId: string) => void;
   onSelectPreferredModel: (modelId: string) => void;
+  onToggleWindowEditor: (modelId: string | null) => void;
+  onChangeModelContextWindow: (modelId: string, rawValue: string) => void;
   onTestModel?: (modelId: string) => void;
 }
 
@@ -37,14 +49,27 @@ export function ProviderModelsGroup({
   syncing,
   probeStates = {},
   canTestModel = false,
+  windowEditor = { modelId: null, revealNonce: 0 },
   onSyncModels,
   onAddManualModel,
   onRemoveModel,
   onSelectPreferredModel,
+  onToggleWindowEditor,
+  onChangeModelContextWindow,
   onTestModel,
 }: ProviderModelsGroupProps) {
   const [manualModelInput, setManualModelInput] = useState("");
-  const [modelFilter, setModelFilter] = useState("");
+  const [filterState, setFilterState] = useState<{ nonce: number; query: string }>({
+    nonce: 0,
+    query: "",
+  });
+  const windowTriggerRefs = useRef<Map<string, HTMLButtonElement>>(new Map());
+
+  // 提交校验定位非法模型时 revealNonce 递增，自动清空筛选词以保证目标行立即可见。
+  const modelFilter = filterState.nonce === windowEditor.revealNonce ? filterState.query : "";
+  const setModelFilter = (query: string) => {
+    setFilterState({ nonce: windowEditor.revealNonce, query });
+  };
 
   const combinedDraftModels = combineModels(draft.syncedModels, draft.customModels);
   const trimmedFilter = modelFilter.trim();
@@ -159,6 +184,8 @@ export function ProviderModelsGroup({
             {filteredDraftModels.map((entry) => {
               const isPreferred = draft.preferredModel === entry.id;
               const probe = probeStates[entry.id];
+              const rawWindowInput = draft.modelContextWindowInputs[entry.id] ?? "";
+              const isWindowOpen = windowEditor.modelId === entry.id;
               return (
                 <li key={entry.id} className={isPreferred ? "bg-fill-selected" : undefined}>
                   <div
@@ -187,6 +214,20 @@ export function ProviderModelsGroup({
                     </button>
 
                     <div className="relative z-10 flex shrink-0 items-center gap-0.5">
+                      <ModelContextWindowButton
+                        buttonRef={(node) => {
+                          if (node) {
+                            windowTriggerRefs.current.set(entry.id, node);
+                          } else {
+                            windowTriggerRefs.current.delete(entry.id);
+                          }
+                        }}
+                        modelId={entry.id}
+                        rawValue={rawWindowInput}
+                        expanded={isWindowOpen}
+                        disabled={!configReady || editorBusy}
+                        onToggle={() => onToggleWindowEditor(isWindowOpen ? null : entry.id)}
+                      />
                       {onTestModel && (
                         <ModelProbeButton
                           modelId={entry.id}
@@ -208,6 +249,19 @@ export function ProviderModelsGroup({
                       </Button>
                     </div>
                   </div>
+                  {isWindowOpen && (
+                    <ModelContextWindowSubRow
+                      modelId={entry.id}
+                      rawValue={rawWindowInput}
+                      revealNonce={windowEditor.revealNonce}
+                      disabled={!configReady || editorBusy}
+                      onChange={(value) => onChangeModelContextWindow(entry.id, value)}
+                      onClose={() => {
+                        onToggleWindowEditor(null);
+                        windowTriggerRefs.current.get(entry.id)?.focus();
+                      }}
+                    />
+                  )}
                   {probe?.status === "error" && (
                     <ModelProbeErrorRow message={probe.message} indentClass="pl-8" />
                   )}
