@@ -20,8 +20,8 @@ from lib import core, guard, handoff  # noqa: E402
 
 # 宿主 -> (读取类工具, 命令类工具)；按宿主隔离，避免一个宿主新增工具名影响另一个宿主
 HOST_TOOLS = {
-    "claude": (frozenset({"Read", "Grep"}), frozenset({"Bash", "PowerShell"})),
-    "agy": (frozenset({"read_file", "view_file", "grep_search"}), frozenset({"run_command"})),
+    "claude": (frozenset({"Read", "Grep", "Glob"}), frozenset({"Bash", "PowerShell"})),
+    "agy": (frozenset({"read_file", "view_file", "grep_search", "find_by_name", "list_dir"}), frozenset({"run_command"})),
     "pi": (frozenset({"read", "grep", "find", "ls"}), frozenset({"bash", "powershell"})),
 }
 # Antigravity 运行时载荷的元数据键：出现任一个就说明是真实事件，而不是最小冒烟载荷
@@ -48,18 +48,34 @@ def tool_call(cli: str, p: dict) -> tuple[str | None, list[str], list[str]]:
                if name in cmd_tools else None)
     if name not in read_tools:
         return command, [], []
-    raw_path = next((v for k in ("file_path", "path", "AbsolutePath", "TargetFile", "Path", "SearchPath")
-                     if isinstance(v := args.get(k), str) and v), None)
+    raw_path = next(
+        (
+            v
+            for k in ("file_path", "path", "AbsolutePath", "TargetFile", "Path", "SearchPath", "SearchDirectory", "DirectoryPath")
+            if isinstance(v := args.get(k), str) and v
+        ),
+        None,
+    )
     paths = [raw_path] if raw_path else []
     globs: list[str] = []
     if name in ("Grep", "grep") and isinstance(args.get("glob"), str) and args["glob"].strip():
         g = args["glob"].strip()
         if not g.startswith("!"):
             globs.append(g)
-    if name == "find" and isinstance(args.get("pattern"), str) and args["pattern"].strip():
+    if name in ("find", "Glob") and isinstance(args.get("pattern"), str) and args["pattern"].strip():
         pat = args["pattern"].strip()
         if not pat.startswith("!"):
             globs.append(pat)
+    if name == "find_by_name" and isinstance(args.get("Pattern"), str) and args["Pattern"].strip():
+        pat = args["Pattern"].strip()
+        if not pat.startswith("!"):
+            globs.append(pat)
+    if name == "find_by_name" and isinstance(args.get("Extensions"), list):
+        globs += [
+            f"*.{ext.strip().lstrip('.')}"
+            for ext in args["Extensions"]
+            if isinstance(ext, str) and ext.strip().lstrip(".")
+        ]
     if name == "grep_search" and isinstance(args.get("Includes"), list):
         globs += [x.strip() for x in args["Includes"] if isinstance(x, str) and x.strip() and not x.strip().startswith("!")]
     return command, paths, globs

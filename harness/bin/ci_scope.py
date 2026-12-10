@@ -28,7 +28,7 @@ DOCS_ONLY_GLOBS = ("LICENSE*",)
 
 FRONTEND_PREFIXES = ("src/", "public/")
 # 仅影响前端单测/构建，不驱动 Playwright 浏览器运行态。
-FRONTEND_UNIT_ONLY_FILES = frozenset({"vitest.config.ts"})
+FRONTEND_UNIT_ONLY_FILES = frozenset({"vitest.config.ts", "src/test/setup.ts"})
 FRONTEND_UNIT_ONLY_GLOBS = ("vitest.config.*",)
 # 仅影响 Playwright E2E，不需要重跑 Vitest 全量单测（e2e/tauri-mock.ts 与 e2e/screenshot*.ts 除外，前者受单测扫描、后者由 Vitest 守卫校验）。
 E2E_ONLY_PREFIXES = ("e2e/",)
@@ -54,6 +54,7 @@ RUST_PREFIXES = ("crates/", "src-tauri/", ".cargo/")
 RUST_FILES = frozenset({
     "Cargo.toml",
     "Cargo.lock",
+    "rustfmt.toml",
     "rust-toolchain",
     "rust-toolchain.toml",
 })
@@ -61,6 +62,8 @@ RUST_FILES = frozenset({
 # 同时影响壳层构建、前端与 E2E 的配置及跨端共享黄金契约夹具。
 BOTH_FE_RS_FILES = frozenset({"src-tauri/tauri.conf.json"})
 BOTH_FE_RS_PREFIXES = ("src/test/fixtures/",)
+# 后端 IPC DTO 定义变更须同时触发前端单测（覆盖 ipc-golden-contract 跨端契约校验），无需重跑 Playwright E2E。
+BOTH_RS_FE_UNIT_PREFIXES = ("src-tauri/src/dto/",)
 # 本地 ESLint 插件、.pi/extensions/ TS 扩展与 node tsconfig 同时受前端单测与 harness 约束（不触发 E2E）。
 BOTH_FE_HARNESS_PREFIXES = ("harness/eslint/", ".pi/extensions/")
 BOTH_FE_HARNESS_FILES = frozenset({"tsconfig.node.json"})
@@ -107,6 +110,10 @@ def classify_paths(paths: list[str]) -> dict[str, bool]:
         if p in BOTH_FE_RS_FILES or p.startswith(BOTH_FE_RS_PREFIXES):
             scope["frontend"] = True
             scope["e2e"] = True
+            scope["rust"] = True
+            continue
+        if p.startswith(BOTH_RS_FE_UNIT_PREFIXES):
+            scope["frontend"] = True
             scope["rust"] = True
             continue
         if p in BOTH_FE_E2E_HARNESS_FILES:

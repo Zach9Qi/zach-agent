@@ -226,6 +226,9 @@ class HookIOTest(unittest.TestCase):
         for rule in ("Bash(git push --force*)", "Bash(git push *--force*)", "Bash(git reset --hard*)",
                      "Bash(*--no-verify*)", "Bash(git commit -n*)", "Bash(gh pr merge *--admin*)"):
             self.assertIn(rule, perms["deny"])
+        gitignore_lines = {line.strip() for line in (ROOT / ".gitignore").read_text(encoding="utf-8").splitlines()}
+        for secret_pat in POLICY["secrets"]:
+            self.assertIn(secret_pat, gitignore_lines, f".gitignore 缺少密钥模式：{secret_pat}")
 
 
 class NoStateTest(unittest.TestCase):
