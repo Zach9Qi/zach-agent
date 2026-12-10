@@ -11,6 +11,7 @@ license = "UNLICENSED"
 unsafe_code = "forbid"
 unused_must_use = "deny"
 missing_debug_implementations = "warn"
+unnameable_types = "warn"
 # MSVC 链接 cdylib 时总会输出“正在创建库 xxx.dll.lib”，属于提示信息，不是问题。
 linker_messages = "allow"
 

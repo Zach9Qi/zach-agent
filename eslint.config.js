@@ -19,7 +19,7 @@ const SCRIPT_EXTS = "{ts,tsx,mts,cts,js,jsx,mjs,cjs}";
 const SRC_SCRIPTS = `src/**/*.${SCRIPT_EXTS}`;
 
 export default tseslint.config(
-  { ignores: ["dist", "coverage", "target", "src-tauri", "node_modules", "playwright-report", "test-results"] },
+  { ignores: ["dist", "coverage", "target", "src-tauri", "node_modules", "playwright-report", "test-results", ".claude"] },
   // JS 文件（含本配置文件）同样受基础规则约束，避免只校验 ts/tsx 留下盲区。
   {
     files: ["**/*.{js,jsx,mjs,cjs}"],
@@ -33,6 +33,7 @@ export default tseslint.config(
     languageOptions: {
       ecmaVersion: 2023,
       globals: globals.browser,
+      parserOptions: { tsconfigRootDir: import.meta.dirname },
     },
     plugins: {
       "react-hooks": reactHooks,
@@ -77,12 +78,15 @@ export default tseslint.config(
     files: ["src/test/design-guard.test.ts"],
     rules: { "design/design-guard": "off" },
   },
-  // 前端架构复杂度棘轮（G-06）与基础 UI 全局 DOM 查询守卫（G-10），正反样例锁在 src/test/arch-guard.test.ts。
+  // 前端架构复杂度棘轮（G-06）、IME Enter 提交守卫（H-056）与基础 UI 全局 DOM 查询守卫（G-10），正反样例锁在 src/test/arch-guard.test.ts。
   {
     files: ["src/**/*.{ts,tsx}"],
     ignores: ["src/test/**", "src/**/*.test.*", "src/**/*.spec.*"],
     plugins: { arch: archGuard },
-    rules: { "arch/component-complexity": "error" },
+    rules: {
+      "arch/component-complexity": "error",
+      "arch/require-ime-guard-on-enter": "error",
+    },
   },
   {
     files: ["src/lib/ui/**/*.{ts,tsx}"],
@@ -278,9 +282,17 @@ export default tseslint.config(
             { from: ENTRY, allow: { to: { element: { type: "app" } } } },
             {
               from: ENTRY,
-              disallow: { to: { element: { type: ["types", "lib", "shared", "services", "features", "dev-only"] } } },
+              disallow: {
+                to: { element: { type: ["types", "lib", "shared", "services", "features", "dev-only", "test-support"] } },
+              },
               message:
                 "src/main.tsx 只负责挂载 src/app，不能 import {{ to.element.types.[0] }}：把组装逻辑移到 src/app，main.tsx 只 import @/app/*",
+            },
+            {
+              from: { element: { type: ALL_ELEMENTS } },
+              disallow: { to: ENTRY },
+              message:
+                "{{ from.element.types.[0] }} 不能依赖入口文件 src/main.tsx：共享装配逻辑请留在 src/app 或更低分层",
             },
             {
               from: { element: { type: "test-support" } },

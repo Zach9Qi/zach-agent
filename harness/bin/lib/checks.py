@@ -9,6 +9,7 @@ from pathlib import Path
 from . import core
 from .arch import check_arch, rust_line_stats, rust_prod_code, rust_prod_lines  # noqa: F401
 from .css_guard import check_css_gradients, scan_css_gradients  # noqa: F401
+from .test_integrity import check_tests, extract_test_names, test_issues  # noqa: F401
 
 LINK = re.compile(r"\[[^\]]*\]\(([^)\s]+)\)")
 COMMIT_TYPES = "feat|fix|refactor|perf|test|docs|build|ci|chore|revert"
@@ -20,7 +21,9 @@ _TASK_ROW_RE = re.compile(
 _TASK_ID_RE = re.compile(r"(?<![A-Za-z0-9])(T-\d{3})(?![A-Za-z0-9])")
 _BRANCH_TASK_RE = re.compile(r"^task/(T-\d{3})(?:-|$)", re.IGNORECASE)
 _SPI_CONTRACT_RE = re.compile(r"\b(?:AgentEvent|Storage)\b")
-_MIN_WAIVER_REASON_LEN = 10
+_SPEC_STATUSES = frozenset({"todo", "doing", "blocked", "done"})
+_DOC_STATUSES = frozenset({"draft", "proposed", "active", "accepted", "done", "deprecated", "superseded"})
+_COMPLETED_ACTIVE_ALLOWLIST = frozenset({"docs/exec-plans/completed/harness-changelog.md"})
 
 
 # ---------- 文档 ----------
@@ -168,8 +171,19 @@ def check_docs(policy: dict) -> tuple[list[str], list[str]]:
         if not meta or "status" not in meta or "updated" not in meta:
             errors.append(f"{p}: 缺少 frontmatter（status / updated）。参考 harness/templates/ 下的模板。")
             continue
+        status = meta["status"]
+        is_spec = p.startswith("docs/specs/T-") and p.endswith(".md")
+        allowed_statuses = _SPEC_STATUSES if is_spec else _DOC_STATUSES
+        if status not in allowed_statuses:
+            errors.append(
+                f"{p}: frontmatter status={status!r} 非法，允许值：{', '.join(sorted(allowed_statuses))}。"
+            )
+        elif p.startswith("docs/exec-plans/completed/") and p not in _COMPLETED_ACTIVE_ALLOWLIST and status != "done":
+            errors.append(
+                f"{p}: 已归档文档位于 docs/exec-plans/completed/，frontmatter status 必须为 done（当前为 {status!r}）。"
+            )
         try:
-            if meta["status"] == "active" and datetime.strptime(meta["updated"], "%Y-%m-%d") < cutoff:
+            if status == "active" and datetime.strptime(meta["updated"], "%Y-%m-%d") < cutoff:
                 warns.append(f"{p}: 超过 {policy['stale_days']} 天未更新，请核对是否仍准确。")
         except ValueError:
             errors.append(f"{p}: updated 必须是 YYYY-MM-DD")
@@ -256,76 +270,6 @@ def check_slop(policy: dict, all_files: bool = False) -> list[str]:
         for p, ch in core.changes().items():
             issues += scan_lines(p, ch["added"], policy)
     return issues
-
-
-# ---------- 测试完整性 ----------
-
-def _load_waivers(policy: dict) -> tuple[dict[str, str], list[str]]:
-    cfg = policy["tests"]
-    wpath = core.ROOT / cfg["waivers"]
-    if not wpath.exists():
-        return {}, []
-    raw = core.read_json(wpath, None)
-    if not isinstance(raw, dict):
-        return {}, [f"{cfg['waivers']}: 格式错误，必须是 JSON 对象（路径 -> 删文件豁免理由）。"]
-    waivers: dict[str, str] = {}
-    errors: list[str] = []
-    for p, reason in raw.items():
-        if not isinstance(reason, str) or len(reason.strip()) < _MIN_WAIVER_REASON_LEN:
-            errors.append(
-                f"{cfg['waivers']}: {p} 的豁免理由无效（须至少 {_MIN_WAIVER_REASON_LEN} 字符，列明被删测试函数与替代覆盖）。"
-            )
-            continue
-        waivers[p] = reason.strip()
-    return waivers, errors
-
-
-def test_issues(path: str, ch: dict, policy: dict, *, waivers: dict[str, str] | None = None) -> tuple[list[str], list[str]]:
-    """检查单个变更文件的测试完整性：test-waivers.json 仅豁免整文件删除，绝不豁免跳过/独占测试。"""
-    cfg = policy["tests"]
-    if waivers is None:
-        waivers, _ = _load_waivers(policy)
-    errors: list[str] = []
-    warns: list[str] = []
-    banned = re.compile(cfg["banned_pattern"])
-    if core.match_any(path, cfg["banned_globs"]):
-        for line in ch["added"]:
-            if banned.search(line):
-                errors.append(f"{path}: 新增了跳过/独占测试 “{line.strip()[:80]}”。不允许关掉测试，修实现。")
-                break
-    if core.match_any(path, cfg["globs"]):
-        if ch["status"] == "D":
-            if path not in waivers:
-                errors.append(f"{path}: 删除了测试文件。需要人类在 {cfg['waivers']} 登记豁免。")
-        else:
-            asserts = re.compile(cfg["assert_pattern"])
-            removed = sum(1 for l in ch["removed"] if asserts.search(l))
-            added = sum(1 for l in ch["added"] if asserts.search(l))
-            if removed > added:
-                warns.append(f"{path}: 断言净减少 {removed - added} 条（需求变更或精简冗余测试时可接受，请确认未误删核心约束）。")
-    return errors, warns
-
-
-def check_tests(policy: dict) -> tuple[list[str], list[str]]:
-    cfg = policy["tests"]
-    waivers, errors = _load_waivers(policy)
-    warns: list[str] = []
-    changed = core.changes()
-    deleted_in_diff = {p for p, ch in changed.items() if ch.get("status") == "D"}
-    for p in sorted(waivers):
-        if (core.ROOT / p).exists():
-            errors.append(
-                f"{cfg['waivers']}: {p} 仍存在于仓库中，禁止登记在删除豁免清单里，请移除该无效条目。"
-            )
-        elif p not in deleted_in_diff:
-            warns.append(
-                f"{cfg['waivers']}: {p} 为历史已删除豁免记录，可在维护 PR 中清理。"
-            )
-    for p, ch in changed.items():
-        e, w = test_issues(p, ch, policy, waivers=waivers)
-        errors += e
-        warns += w
-    return errors, warns
 
 
 # ---------- 提交信息 ----------
