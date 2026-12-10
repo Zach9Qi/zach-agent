@@ -1,0 +1,217 @@
+#![cfg(test)]
+
+use std::fs;
+use std::path::Path;
+
+use tempfile::TempDir;
+
+use super::{
+    PathCheckOutcome, PathViolation, WindowsLexicalOutcome, WorkspacePathValidator,
+    canonicalize_workspace_root, paths_equivalent, snapshot_path_key,
+    strip_windows_verbatim_drive_prefix, validate_windows_path_lexical, workspace_roots_equivalent,
+};
+
+#[test]
+fn strip_verbatim_preserves_unc_and_strips_drive_prefix() {
+    assert_eq!(
+        strip_windows_verbatim_drive_prefix(r"\\?\C:\workspace\a"),
+        r"C:\workspace\a"
+    );
+    assert_eq!(
+        strip_windows_verbatim_drive_prefix(r"\\?\c:/workspace/a"),
+        r"c:/workspace/a"
+    );
+    assert_eq!(
+        strip_windows_verbatim_drive_prefix(r"\\?\UNC\server\share\x"),
+        r"\\?\UNC\server\share\x"
+    );
+    assert_eq!(
+        strip_windows_verbatim_drive_prefix(r"\\.\PhysicalDrive0"),
+        r"\\.\PhysicalDrive0"
+    );
+}
+
+#[test]
+fn snapshot_path_key_and_workspace_roots_equivalent_normalize_platform_paths() {
+    #[cfg(windows)]
+    {
+        let a = Path::new(r"\\?\C:\Workspace\src/main.rs");
+        let b = Path::new(r"c:\workspace\SRC\main.rs");
+        assert_eq!(snapshot_path_key(a), snapshot_path_key(b));
+        assert!(paths_equivalent(a, b));
+        assert!(workspace_roots_equivalent(
+            Path::new(r"\\?\C:\Workspace"),
+            Path::new(r"c:/workspace")
+        ));
+        assert!(!workspace_roots_equivalent(
+            Path::new(r"C:\Workspace"),
+            Path::new(r"D:\Workspace")
+        ));
+    }
+    #[cfg(not(windows))]
+    {
+        let a = Path::new("/tmp/workspace/src/main.rs");
+        let b = Path::new("/tmp/workspace/src/main.rs");
+        assert_eq!(snapshot_path_key(a), "/tmp/workspace/src/main.rs");
+        assert!(paths_equivalent(a, b));
+        assert!(workspace_roots_equivalent(a, b));
+        assert!(!workspace_roots_equivalent(a, Path::new("/tmp/other")));
+    }
+}
+
+#[test]
+fn windows_lexical_boundary_handles_case_verbatim_unc_device_and_drive_relative() {
+    let root = r"\\?\C:\workspace";
+
+    match validate_windows_path_lexical(root, r"\\?\C:\workspace\a") {
+        WindowsLexicalOutcome::InsideWorkspace { relative_path, .. } => {
+            assert_eq!(relative_path, "a");
+        }
+        other => panic!("带 \\\\?\\ 前缀的工作区内路径应通过: {other:?}"),
+    }
+
+    match validate_windows_path_lexical(root, r"c:\WORKSPACE\a") {
+        WindowsLexicalOutcome::InsideWorkspace { relative_path, .. } => {
+            assert_eq!(relative_path, "a");
+        }
+        other => panic!("盘符与分量大小写差异应通过: {other:?}"),
+    }
+
+    match validate_windows_path_lexical(r"C:\workspace", r"src/main.rs") {
+        WindowsLexicalOutcome::InsideWorkspace { relative_path, .. } => {
+            assert_eq!(relative_path, "src/main.rs");
+        }
+        other => panic!("相对路径应基于工作区解析: {other:?}"),
+    }
+
+    // 防字符串前缀子串绕过（C:\workspace_evil 不是 C:\workspace 子目录）
+    assert!(matches!(
+        validate_windows_path_lexical(r"C:\workspace", r"c:\WORKSPACE_evil\a"),
+        WindowsLexicalOutcome::Violation(PathViolation::OutsideWorkspace { .. })
+    ));
+
+    // 跨盘符
+    assert!(matches!(
+        validate_windows_path_lexical(r"C:\workspace", r"D:\workspace\a"),
+        WindowsLexicalOutcome::Violation(PathViolation::OutsideWorkspace { .. })
+    ));
+
+    // 驱动器相对路径、当前盘符根相对路径
+    assert!(matches!(
+        validate_windows_path_lexical(r"C:\workspace", "C:rel.txt"),
+        WindowsLexicalOutcome::Violation(PathViolation::DriveRelativePath { .. })
+    ));
+    assert!(matches!(
+        validate_windows_path_lexical(r"C:\workspace", "C:"),
+        WindowsLexicalOutcome::Violation(PathViolation::DriveRelativePath { .. })
+    ));
+    assert!(matches!(
+        validate_windows_path_lexical(r"C:\workspace", r"\Windows\System32"),
+        WindowsLexicalOutcome::Violation(PathViolation::DriveRelativePath { .. })
+    ));
+
+    // UNC 网络路径
+    assert!(matches!(
+        validate_windows_path_lexical(r"C:\workspace", r"\\server\share\x"),
+        WindowsLexicalOutcome::Violation(PathViolation::UncPath { .. })
+    ));
+    assert!(matches!(
+        validate_windows_path_lexical(r"C:\workspace", r"\\?\UNC\server\share\x"),
+        WindowsLexicalOutcome::Violation(PathViolation::UncPath { .. })
+    ));
+
+    // 设备路径
+    assert!(matches!(
+        validate_windows_path_lexical(r"C:\workspace", r"\\.\PhysicalDrive0"),
+        WindowsLexicalOutcome::Violation(PathViolation::DevicePath { .. })
+    ));
+    assert!(matches!(
+        validate_windows_path_lexical(r"C:\workspace", r"\\?\GLOBALROOT\Device\Harddisk0"),
+        WindowsLexicalOutcome::Violation(PathViolation::DevicePath { .. })
+    ));
+}
+
+#[test]
+fn validator_rejects_empty_null_and_windows_special_namespaces_on_all_platforms() {
+    let temp = TempDir::new().expect("创建临时目录失败");
+    let validator = WorkspacePathValidator::new(temp.path(), Vec::new()).expect("初始化失败");
+
+    assert!(matches!(
+        validator.validate(""),
+        PathCheckOutcome::Violation(PathViolation::EmptyPath)
+    ));
+    assert!(matches!(
+        validator.validate("   \t  "),
+        PathCheckOutcome::Violation(PathViolation::ControlChar)
+    ));
+    assert!(matches!(
+        validator.validate("   "),
+        PathCheckOutcome::Violation(PathViolation::EmptyPath)
+    ));
+    assert!(matches!(
+        validator.validate("src/a\0b.rs"),
+        PathCheckOutcome::Violation(PathViolation::NullByte)
+    ));
+    assert!(matches!(
+        validator.validate("src/a\nb.rs"),
+        PathCheckOutcome::Violation(PathViolation::ControlChar)
+    ));
+    assert!(matches!(
+        validator.validate("src/a\x1bb.rs"),
+        PathCheckOutcome::Violation(PathViolation::ControlChar)
+    ));
+    assert!(PathViolation::EmptyPath.is_hard_deny());
+    assert!(PathViolation::ControlChar.is_hard_deny());
+    assert!(matches!(
+        validator.validate("C:rel.txt"),
+        PathCheckOutcome::Violation(PathViolation::DriveRelativePath { .. })
+    ));
+    assert!(matches!(
+        validator.validate(r"\\server\share\x"),
+        PathCheckOutcome::Violation(PathViolation::UncPath { .. })
+    ));
+    assert!(matches!(
+        validator.validate(r"\\?\UNC\server\share\x"),
+        PathCheckOutcome::Violation(PathViolation::UncPath { .. })
+    ));
+    assert!(matches!(
+        validator.validate(r"\\.\PhysicalDrive0"),
+        PathCheckOutcome::Violation(PathViolation::DevicePath { .. })
+    ));
+}
+
+#[test]
+fn canonicalize_workspace_root_rejects_blank_control_relative_and_accepts_dir() {
+    let temp = TempDir::new().expect("创建临时目录失败");
+    let file = temp.path().join("file.txt");
+    fs::write(&file, "x").expect("写入文件失败");
+    for bad in [
+        "",
+        "   ",
+        "relative/dir",
+        "/tmp/has\0nul",
+        "/tmp/has\nnewline",
+        "C:rel",
+        r"\\server\share\repo",
+        r"\\.\PhysicalDrive0",
+        file.to_str().expect("UTF-8 路径"),
+    ] {
+        assert!(
+            canonicalize_workspace_root(bad).is_err(),
+            "非法工作区根 `{bad}` 必须被拒绝"
+        );
+    }
+
+    let ok = canonicalize_workspace_root(temp.path().to_str().expect("UTF-8 路径"))
+        .expect("合法临时目录应通过规范化");
+    assert!(!ok.starts_with(r"\\?\"));
+}
+
+#[test]
+fn validator_rejects_nonexistent_or_file_workspace_root() {
+    let temp = TempDir::new().expect("创建临时目录失败");
+    let file = temp.path().join("not_a_dir.txt");
+    fs::write(&file, "x").expect("写入文件失败");
+    assert!(WorkspacePathValidator::new(&file, Vec::new()).is_err());
+    assert!(WorkspacePathValidator::new(temp.path().join("missing"), Vec::new()).is_err());
+}

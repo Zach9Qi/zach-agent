@@ -13,9 +13,10 @@ use std::path::{Path, PathBuf};
 use agent_core::{ContentBlock, FileSnapshotPreState, FileSnapshotRecord, Role, StoredMessage};
 use tool_fs::{
     RestoreBatch, RestoreConfig, RestoreExecutionSummary, RestoreFilePlan, execute_restore_batches,
-    preflight_restore, snapshot_path_key,
+    preflight_restore,
 };
 use tool_terminal::TERMINAL_TOOL_NAME;
+use workspace_sandbox::snapshot_path_key;
 
 use crate::dto::{
     IpcError, RewindAffectedFileDto, RewindFileActionDto, RewindPreviewDto, RewindSessionInput,

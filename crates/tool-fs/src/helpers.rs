@@ -8,9 +8,9 @@ use std::path::Path;
 
 use agent_core::{CancelToken, CoreError, FileSnapshotPreState, ToolOutput, ToolResultContent};
 use serde_json::{Map, Value};
-use workspace_sandbox::strip_display_path;
 #[cfg(windows)]
-use workspace_sandbox::strip_windows_verbatim_drive_prefix;
+use workspace_sandbox::paths_equivalent;
+use workspace_sandbox::strip_display_path;
 
 #[cfg(windows)]
 const FILE_ATTRIBUTE_REPARSE_POINT: u32 = 0x0000_0400;
@@ -51,29 +51,6 @@ pub(crate) fn is_symlink_or_reparse_link(path: &Path, meta: &fs::Metadata) -> bo
 
     let _ = path;
     false
-}
-
-/// 构造用于跨轮去重与等价判定的规范化路径键（剥离 Windows `\\?\` 逐字前缀并在 Windows 上大小写折叠）。
-#[must_use]
-pub fn snapshot_path_key(path: &Path) -> String {
-    let display = strip_display_path(path);
-    let raw = display.to_string_lossy();
-    #[cfg(windows)]
-    {
-        strip_windows_verbatim_drive_prefix(&raw)
-            .replace('/', "\\")
-            .to_ascii_lowercase()
-    }
-    #[cfg(not(windows))]
-    {
-        raw.into_owned()
-    }
-}
-
-/// 比较两个工作区/规范路径在当前平台上是否等价（复用 `paths_equivalent`）。
-#[must_use]
-pub fn workspace_roots_equivalent(a: &Path, b: &Path) -> bool {
-    paths_equivalent(a, b)
 }
 
 /// 写入覆写前的有界原状采集：超过 `max_bytes`（2 MiB）时立即返回 `Oversized` 防止 OOM。
@@ -153,22 +130,6 @@ pub(crate) fn capture_file_pre_state(
         raw.extend_from_slice(&chunk[..n]);
     }
     Ok(Ok(FileSnapshotPreState::Bytes(raw)))
-}
-
-/// 比较两个路径在当前平台上是否指向同一逻辑位置（剥离 Windows `\\?\` 并按盘符/分量 ASCII 大小写不敏感比较）。
-pub(crate) fn paths_equivalent(a: &Path, b: &Path) -> bool {
-    #[cfg(windows)]
-    {
-        let a_raw = a.to_string_lossy();
-        let b_raw = b.to_string_lossy();
-        let a_clean = strip_windows_verbatim_drive_prefix(&a_raw).replace('/', "\\");
-        let b_clean = strip_windows_verbatim_drive_prefix(&b_raw).replace('/', "\\");
-        a_clean.eq_ignore_ascii_case(&b_clean)
-    }
-    #[cfg(not(windows))]
-    {
-        a == b
-    }
 }
 
 /// 构造成功的纯文本 `ToolOutput`。

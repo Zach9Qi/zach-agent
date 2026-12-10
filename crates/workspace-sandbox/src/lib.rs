@@ -20,6 +20,6 @@ pub use matcher::{
 };
 pub use path::{
     PathCheckOutcome, PathViolation, WindowsLexicalOutcome, WorkspacePathValidator,
-    canonicalize_workspace_root, strip_display_path, strip_windows_verbatim_drive_prefix,
-    validate_windows_path_lexical,
+    canonicalize_workspace_root, paths_equivalent, snapshot_path_key, strip_display_path,
+    strip_windows_verbatim_drive_prefix, validate_windows_path_lexical, workspace_roots_equivalent,
 };
