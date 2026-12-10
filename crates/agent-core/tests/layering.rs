@@ -243,6 +243,9 @@ fn strip_comments_and_literals(source: &str) -> String {
                 i += 2;
             } else if c == '*' && chars.get(i + 1) == Some(&'/') {
                 block_depth -= 1;
+                if block_depth == 0 {
+                    out.push(' ');
+                }
                 i += 2;
             } else {
                 i += 1;
@@ -478,6 +481,31 @@ let p = foo::tauri::bar();
         forbidden_uses(sample).is_empty(),
         "{:?}",
         forbidden_uses(sample)
+    );
+}
+
+#[test]
+fn source_check_handles_inline_block_comments_as_token_separators() {
+    // 块注释在 Rust 词法上等价于空白分隔符，剥离时必须保留分隔，禁止粘连关键字与路径绕过检查。
+    let bypass_sample = "\
+use/*c*/tauri::AppHandle;
+pub/*nested /*c*/ */use tokio;
+extern/*c*/crate tauri;
+";
+    let lines: Vec<usize> = forbidden_uses(bypass_sample)
+        .into_iter()
+        .map(|(l, _)| l)
+        .collect();
+    assert_eq!(lines, [1, 2, 3]);
+
+    let ignored_sample = "\
+/* use tauri::AppHandle; */
+/* 外层 /* use tokio::net; */ 注释 */
+";
+    assert!(
+        forbidden_uses(ignored_sample).is_empty(),
+        "{:?}",
+        forbidden_uses(ignored_sample)
     );
 }
 
