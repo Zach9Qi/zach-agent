@@ -37,7 +37,7 @@ task: T-084
    - 给定会话处于 `Compacting` 槽位，并发调用 `send_message`、`delete_session`、`set_session_workspace`、`preview_rewind`、`rewind_session` 或重入 `compact_session` 均立即返回 `RUN_ALREADY_ACTIVE`。
    - 给定 `compact_session` 正在等待摘要模型响应，调用 `cancel_run` 后模型请求中止、`compact_session` 返回 `status: "cancelled"` 且 RAII 守卫释放 `Compacting` 槽位。
 3. **跨层投影、回退一致性与安全脱敏**：
-   - 给定压缩后会话执行 `get_session_detail` 或 `rewind_session`，返回 `SessionDetailDto.compactions` 与 `contextStatus` 与 SQLite 严格一致，流事件与详情中无明文密钥或 `ReasoningOpaque` 泄露。
+   - 给定压缩后会话执行 `get_session_detail` 或 `rewind_session`，返回 `SessionDetailDto.compactions` 与 `contextStatus` 与 SQLite 严格一致，流事件与详情中无明文密钥或 `ReasoningOpaque` 泄露；给定某轮在 Step 0 触发 `StopReason::ContextWindowExceeded` 并经 `OverflowRecovery` 于 Step 1 正常完成（含纯正文或工具调用），调用 `get_session_detail` 时 Step 0 保留超窗 Trace 且不抢占 Step 1 的助手正文/工具消息。
 4. **27 命令最小权限与双端编译/黄金契约**：
    - 27 项 Tauri 命令、权限清单、Rust `dto/` 枚举与前端 TS 类型/穷尽分发/黄金 JSON 100% 双向一致。
 
@@ -45,7 +45,7 @@ task: T-084
 
 | id | 描述 | 检查命令 |
 |---|---|---|
-| A1 | `agent-runtime` `Compacting` 槽位并发互斥/取消、`compact_session`、配置“仅可提前”校验、模型窗口覆写、跨轮 `last_usage` 过滤、`SessionDetailDto` 与 4 条流事件投影集成测试全绿 | `cargo test -p agent-runtime` |
+| A1 | `agent-runtime` `Compacting` 槽位并发互斥/取消、`compact_session`、配置“仅可提前”校验、模型窗口覆写、跨轮 `last_usage` 过滤、`StopReason::ContextWindowExceeded` 恢复后 `get_session_detail` 步骤对齐回归、`SessionDetailDto` 与 4 条流事件投影集成测试全绿 | `cargo test -p agent-runtime` |
 | A2 | `src-tauri` 27 命令权限同步、ACL 实测、既有 `context_budget` 适配与 Rust 黄金夹具全绿 | `cargo test -p zach-agent --test integration` |
 | A3 | TS 全仓类型检查、前端服务层无桌面守卫、`G-09` 双端枚举/黄金夹具与受同步夹具单测全绿 | `bun run typecheck; bun run test -- src/test/ipc-golden-contract.test.ts src/services/chat.test.ts src/app/hooks src/features/chat` |
 | A4 | 本地门禁全绿 | `python harness/bin/hx.py gate` |
