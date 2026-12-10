@@ -1,32 +1,45 @@
-//! IPC 入口层：只做参数绑定、DTO 转换与委托运行时，业务逻辑留在 `agent-core` 与 `runtime`。
+//! IPC 入口层：只做参数绑定、通道适配与委托无头运行时，业务逻辑留在 `agent-core` 与 `agent-runtime`。
 // Tauri 2 `#[tauri::command]` 宏对异步 `Result` 命令生成的展开代码会触发 `let_underscore_must_use`；
 // 本文件仅含薄命令委托，且 `tests/layering.rs` 额外机械锁死本文件生产源码不得手写 `let _ =`。
 #![allow(clippy::let_underscore_must_use)]
 
-use serde::Serialize;
+use std::fmt;
+use std::sync::Arc;
+
+use agent_runtime::{
+    AppInfo, CancelRunAck, CancelRunInput, ChatRuntime, ChatStreamEnvelope,
+    DeleteProviderProfileInput, DeleteSessionAck, IpcError, RefreshProviderModelsInput,
+    RenameSessionInput, ResolveApprovalAck, ResolveApprovalInput, RewindPreviewDto,
+    RewindSessionInput, RewindSessionResultDto, RuntimeStatusDto, SaveProviderProfileInput,
+    SaveSecurityPolicyInput, SecurityPolicyDto, SendMessageInput, SessionDetailDto, SessionIdInput,
+    SessionSummaryDto, SetActiveModelInput, SetMaxStepsInput, SetModelFavoriteInput,
+    SetReasoningEffortInput, SetSessionWorkspaceInput, SetTerminalShellInput, StartRunAck,
+    StreamSink, SyncProviderModelsInput, SyncProviderModelsResult, TerminalShellsDto,
+    TestProviderModelInput, TestProviderModelResult,
+};
 use tauri::ipc::Channel;
 use tauri::{AppHandle, Manager, Runtime, State};
 
-use crate::dto::{
-    CancelRunAck, CancelRunInput, ChatStreamEnvelope, DeleteProviderProfileInput, DeleteSessionAck,
-    IpcError, RefreshProviderModelsInput, RenameSessionInput, ResolveApprovalAck,
-    ResolveApprovalInput, RewindPreviewDto, RewindSessionInput, RewindSessionResultDto,
-    RuntimeStatusDto, SaveProviderProfileInput, SaveSecurityPolicyInput, SecurityPolicyDto,
-    SendMessageInput, SessionDetailDto, SessionIdInput, SessionSummaryDto, SetActiveModelInput,
-    SetMaxStepsInput, SetModelFavoriteInput, SetReasoningEffortInput, SetSessionWorkspaceInput,
-    SetTerminalShellInput, StartRunAck, SyncProviderModelsInput, SyncProviderModelsResult,
-    TerminalShellsDto, TestProviderModelInput, TestProviderModelResult,
-};
-use crate::runtime::ChatRuntime;
+/// 将 Tauri `Channel<ChatStreamEnvelope>` 适配为无头 [`StreamSink`] 的桌面薄桥接。
+pub struct TauriChannelSink(Channel<ChatStreamEnvelope>);
 
-/// 前端展示的版本数据。字段名是 IPC 契约，改动需同步 `src/types/app-info.ts`，
-/// 契约由 `tests/app_info.rs` 锁住。
-#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
-#[serde(rename_all = "camelCase")]
-pub struct AppInfo {
-    pub core_name: String,
-    pub core_version: String,
-    pub shell_version: String,
+impl TauriChannelSink {
+    #[must_use]
+    pub const fn new(channel: Channel<ChatStreamEnvelope>) -> Self {
+        Self(channel)
+    }
+}
+
+impl fmt::Debug for TauriChannelSink {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("TauriChannelSink").finish_non_exhaustive()
+    }
+}
+
+impl StreamSink for TauriChannelSink {
+    fn send(&self, envelope: ChatStreamEnvelope) -> Result<(), String> {
+        self.0.send(envelope).map_err(|err| err.to_string())
+    }
 }
 
 /// 读取内核与桌面壳的版本。纯读取、无副作用，权限见 `capabilities/default.json`。
@@ -168,7 +181,9 @@ pub async fn send_message(
     input: SendMessageInput,
     on_event: Channel<ChatStreamEnvelope>,
 ) -> Result<StartRunAck, IpcError> {
-    state.send_message(input, on_event).await
+    state
+        .send_message(input, Arc::new(TauriChannelSink::new(on_event)))
+        .await
 }
 
 /// 幂等取消指定会话的活跃运行；不存在、已结束或 `runId` 不匹配时返回 `{ accepted: false }`。

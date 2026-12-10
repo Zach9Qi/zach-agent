@@ -1,0 +1,38 @@
+[package]
+name = "agent-runtime"
+version = "0.1.0"
+description = "zach-agent 无头运行时：多协议配置、审批会话记忆、工作区装配、对话编排与 IPC DTO（零桌面壳/钥匙串/SQLite 生产依赖）"
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+publish = false
+autotests = false
+
+[[test]]
+name = "integration"
+path = "tests/integration.rs"
+
+[dependencies]
+agent-core = { path = "../agent-core" }
+approval-policy = { path = "../approval-policy" }
+command-guard = { path = "../command-guard" }
+context-budget = { path = "../context-budget" }
+provider-anthropic = { path = "../provider-anthropic" }
+provider-common = { path = "../provider-common" }
+provider-openai-chat = { path = "../provider-openai-chat" }
+provider-openai-responses = { path = "../provider-openai-responses" }
+reqwest = { version = "0.13.5", default-features = false, features = ["json", "stream", "native-tls", "http2", "charset", "system-proxy"] }
+security-redact = { path = "../security-redact" }
+serde = { version = "1.0.229", features = ["derive"] }
+serde_json = "1.0.154"
+tokio = { version = "1.54.1", features = ["rt", "sync", "time", "macros"] }
+tool-fs = { path = "../tool-fs" }
+tool-terminal = { path = "../tool-terminal" }
+url = "2.5.9"
+workspace-sandbox = { path = "../workspace-sandbox" }
+
+[dev-dependencies]
+tokio = { version = "1.54.1", features = ["net", "io-util", "rt-multi-thread"] }
+
+[lints]
+workspace = true

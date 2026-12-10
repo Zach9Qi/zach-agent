@@ -12,6 +12,7 @@ use super::common::rust_lexer::{TokKind, matching_close, prod_tokens, rust_files
 
 const FORBIDDEN_BASE_CRATE_DEPS: &[&str] = &[
     "agent-core",
+    "agent-runtime",
     "approval-policy",
     "storage-sqlite",
     "zach-agent",
@@ -29,6 +30,7 @@ const FORBIDDEN_BASE_CRATE_DEPS: &[&str] = &[
 ];
 
 const FORBIDDEN_PROVIDER_COMMON_DEPS: &[&str] = &[
+    "agent-runtime",
     "provider-anthropic",
     "provider-openai-chat",
     "provider-openai-responses",
@@ -46,6 +48,31 @@ const FORBIDDEN_PROVIDER_COMMON_DEPS: &[&str] = &[
     "rusqlite",
     "libsqlite3-sys",
     "keyring",
+];
+
+const FORBIDDEN_AGENT_RUNTIME_DEPS: &[&str] = &[
+    "zach-agent",
+    "tauri",
+    "wry",
+    "tao",
+    "keyring",
+    "storage-sqlite",
+    "rusqlite",
+    "libsqlite3-sys",
+];
+
+const FORBIDDEN_APPROVAL_POLICY_DEPS: &[&str] = &[
+    "tool-fs",
+    "tool-terminal",
+    "agent-runtime",
+    "zach-agent",
+    "tauri",
+    "wry",
+    "tao",
+    "keyring",
+    "storage-sqlite",
+    "rusqlite",
+    "libsqlite3-sys",
 ];
 
 const FORBIDDEN_SCANNER_FNS: &[&str] = &[
@@ -371,6 +398,97 @@ fn prod_dep_parser_and_closure_detectors_catch_violations_and_ignore_dev() {
     );
     assert!(missing_provider_common_dep(&manifests).is_empty());
 
+    // security-redact 引入 agent-core（G-01 / T-075 A2）
+    manifests.insert(
+        "security-redact".to_owned(),
+        parse_prod_deps(
+            "[package]\nname = \"security-redact\"\n[dependencies]\nagent-core = { path = \"../agent-core\" }\n",
+        ),
+    );
+    assert_eq!(
+        closure_hits(&manifests, "security-redact", FORBIDDEN_BASE_CRATE_DEPS),
+        vec!["security-redact -> agent-core".to_owned()]
+    );
+    manifests.insert(
+        "security-redact".to_owned(),
+        parse_prod_deps(
+            "[package]\nname = \"security-redact\"\n[dependencies]\nregex = \"1\"\n[dev-dependencies]\nagent-core = { path = \"../agent-core\" }\n",
+        ),
+    );
+    assert!(closure_hits(&manifests, "security-redact", FORBIDDEN_BASE_CRATE_DEPS).is_empty());
+
+    // agent-runtime 反向引入桌面壳、系统钥匙串或 SQLite（T-075 A2）
+    for (label, manifest) in [
+        (
+            "tauri",
+            "[package]\nname = \"agent-runtime\"\n[dependencies]\ntauri = \"2\"\n",
+        ),
+        (
+            "keyring target",
+            "[package]\nname = \"agent-runtime\"\n[target.'cfg(windows)'.dependencies]\nkeyring = \"3\"\n",
+        ),
+        (
+            "storage-sqlite renamed",
+            "[package]\nname = \"agent-runtime\"\n[dependencies]\ndb = { package = \"storage_sqlite\", path = \"../storage-sqlite\" }\n",
+        ),
+    ] {
+        manifests.insert("agent-runtime".to_owned(), parse_prod_deps(manifest));
+        assert!(
+            !closure_hits(&manifests, "agent-runtime", FORBIDDEN_AGENT_RUNTIME_DEPS).is_empty(),
+            "agent-runtime 违规依赖 `{label}` 必须被拦截"
+        );
+    }
+    manifests.insert("agent-runtime".to_owned(), vec!["mid-helper".to_owned()]);
+    manifests.insert("mid-helper".to_owned(), vec!["storage-sqlite".to_owned()]);
+    assert_eq!(
+        closure_hits(&manifests, "agent-runtime", FORBIDDEN_AGENT_RUNTIME_DEPS),
+        vec!["agent-runtime -> mid-helper -> storage-sqlite".to_owned()]
+    );
+    manifests.insert(
+        "agent-runtime".to_owned(),
+        parse_prod_deps(
+            "[package]\nname = \"agent-runtime\"\n[dependencies]\nagent-core = { path = \"../agent-core\" }\n[dev-dependencies]\ntauri = \"2\"\nkeyring = \"3\"\nstorage-sqlite = { path = \"../storage-sqlite\" }\n",
+        ),
+    );
+    assert!(closure_hits(&manifests, "agent-runtime", FORBIDDEN_AGENT_RUNTIME_DEPS).is_empty());
+
+    // approval-policy 反向引入 tool-fs / tool-terminal（T-075 A2）
+    for (label, manifest) in [
+        (
+            "tool-fs",
+            "[package]\nname = \"approval-policy\"\n[dependencies]\ntool-fs = { path = \"../tool-fs\" }\n",
+        ),
+        (
+            "tool-terminal renamed",
+            "[package]\nname = \"approval-policy\"\n[dependencies]\nterm = { package = \"tool_terminal\", path = \"../tool-terminal\" }\n",
+        ),
+    ] {
+        manifests.insert("approval-policy".to_owned(), parse_prod_deps(manifest));
+        assert!(
+            !closure_hits(
+                &manifests,
+                "approval-policy",
+                FORBIDDEN_APPROVAL_POLICY_DEPS
+            )
+            .is_empty(),
+            "approval-policy 违规依赖 `{label}` 必须被拦截"
+        );
+    }
+    manifests.insert(
+        "approval-policy".to_owned(),
+        parse_prod_deps(
+            "[package]\nname = \"approval-policy\"\n[dependencies]\nagent-core = { path = \"../agent-core\" }\n[dev-dependencies]\ntool-fs = { path = \"../tool-fs\" }\ntool-terminal = { path = \"../tool-terminal\" }\n",
+        ),
+    );
+    assert!(
+        closure_hits(
+            &manifests,
+            "approval-policy",
+            FORBIDDEN_APPROVAL_POLICY_DEPS
+        )
+        .is_empty()
+    );
+
     // provider-common 反向引入上层 crate / DB / keyring
     for manifest in [
         "[package]\nname = \"provider-common\"\n[dependencies]\nprovider-anthropic = { path = \"../provider-anthropic\" }\n",
@@ -541,6 +659,8 @@ fn workspace_base_and_tool_crate_prod_closures_are_clean() {
     let root = workspace_root();
     let manifests = load_workspace_prod_manifests(&root);
     for required in [
+        "agent-runtime",
+        "approval-policy",
         "command-guard",
         "provider-common",
         "security-redact",
@@ -569,6 +689,22 @@ fn workspace_base_and_tool_crate_prod_closures_are_clean() {
         manifests["command-guard"]
     );
 
+    let agent_runtime_hits =
+        closure_hits(&manifests, "agent-runtime", FORBIDDEN_AGENT_RUNTIME_DEPS);
+    assert!(
+        agent_runtime_hits.is_empty(),
+        "agent-runtime 生产依赖闭包不得包含桌面壳、系统钥匙串或 SQLite：{agent_runtime_hits:#?}"
+    );
+    let approval_policy_hits = closure_hits(
+        &manifests,
+        "approval-policy",
+        FORBIDDEN_APPROVAL_POLICY_DEPS,
+    );
+    assert!(
+        approval_policy_hits.is_empty(),
+        "approval-policy 生产依赖闭包不得包含 tool-fs/tool-terminal、上层运行时或桌面壳：{approval_policy_hits:#?}"
+    );
+
     let provider_common_hits = closure_hits(
         &manifests,
         "provider-common",
@@ -579,10 +715,10 @@ fn workspace_base_and_tool_crate_prod_closures_are_clean() {
         "provider-common 生产依赖不得引入上层协议/存储/审批/桌面壳：{provider_common_hits:#?}"
     );
     assert!(
-        manifests["zach-agent"]
+        manifests["agent-runtime"]
             .iter()
             .any(|d| d == "provider-common"),
-        "src-tauri/Cargo.toml 生产依赖必须包含 provider-common（用于复用 MAX_MODEL_ID_CHARS）"
+        "crates/agent-runtime/Cargo.toml 生产依赖必须包含 provider-common（用于复用 MAX_MODEL_ID_CHARS 与 normalize_model_id）"
     );
 
     // G-01: tool-fs 与 tool-terminal 生产依赖与源码均不得依赖 approval-policy
@@ -667,7 +803,10 @@ fn workspace_anti_copy_and_provider_common_single_source_guards_hold() {
     );
 
     let mut dup_fns = Vec::new();
-    let mut const_scan_dirs = vec![root.join("src-tauri/src")];
+    let mut const_scan_dirs = vec![
+        root.join("src-tauri/src"),
+        root.join("crates/agent-runtime/src"),
+    ];
     for entry in std::fs::read_dir(root.join("crates")).expect("读取 crates/ 失败") {
         let dir = entry.expect("读取目录项失败").path();
         let name = dir.file_name().and_then(|n| n.to_str()).unwrap_or_default();

@@ -30,6 +30,29 @@ dependencies = [
 ]
 
 [[package]]
+name = "agent-runtime"
+version = "0.1.0"
+dependencies = [
+ "agent-core",
+ "approval-policy",
+ "command-guard",
+ "context-budget",
+ "provider-anthropic",
+ "provider-common",
+ "provider-openai-chat",
+ "provider-openai-responses",
+ "reqwest",
+ "security-redact",
+ "serde",
+ "serde_json",
+ "tokio",
+ "tool-fs",
+ "tool-terminal",
+ "url",
+ "workspace-sandbox",
+]
+
+[[package]]
 name = "aho-corasick"
 version = "1.1.5"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -5738,16 +5761,14 @@ name = "zach-agent"
 version = "0.1.0"
 dependencies = [
  "agent-core",
+ "agent-runtime",
  "approval-policy",
- "command-guard",
  "context-budget",
  "keyring",
  "provider-anthropic",
- "provider-common",
  "provider-openai-chat",
  "provider-openai-responses",
  "reqwest",
- "security-redact",
  "serde",
  "serde_json",
  "storage-sqlite",
@@ -5759,7 +5780,6 @@ dependencies = [
  "toml",
  "tool-fs",
  "tool-terminal",
- "workspace-sandbox",
 ]
 
 [[package]]

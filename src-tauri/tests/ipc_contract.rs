@@ -14,19 +14,13 @@ use agent_core::{
     StreamBlockKind, TokenUsage, ToolOutput, ToolOutputChannel, ToolResultContent, TraceEntry,
     TraceStepStatus, TraceToolRecord, TraceToolStatus,
 };
-use serde_json::{Value, json};
-use tauri::Manager;
-use tauri::ipc::{CallbackFn, InvokeBody};
-use tauri::webview::InvokeRequest;
-use tokio::io::{AsyncReadExt, AsyncWriteExt};
-use tokio::net::TcpListener;
-use zach_agent_lib::{
+use agent_runtime::{
     ApprovalDecisionDto, ApprovalRiskLevelDto, AuthModeDto, BuiltinToolDefaultsDto,
     BuiltinToolPolicyActionDto, CancelRunAck, CancelRunInput, ChatMessageDto, ChatMessageRoleDto,
     ChatRuntime, ChatStreamEnvelope, ChatStreamEvent, CustomConnectionDto, CustomPolicyRuleDto,
     DEFAULT_DENIED_PATH_PATTERNS, DeleteProviderProfileInput, DeleteSessionAck, IpcError,
-    IpcErrorCode, KeychainCredentialStore, LiveModelProgressTracker, ModelRefDto, PartialUsageDto,
-    PlatformDto, PolicyEffectKindDto, ProtocolKindDto, ProviderPresetDto, ProviderPresetIdDto,
+    IpcErrorCode, LiveModelProgressTracker, ModelRefDto, PartialUsageDto, PlatformDto,
+    PolicyEffectKindDto, ProtocolKindDto, ProviderPresetDto, ProviderPresetIdDto,
     ProviderProfileDto, ReasoningEffortDto, RefreshProviderModelsInput, RenameSessionInput,
     ResolveApprovalAck, ResolveApprovalInput, RewindAffectedFileDto, RewindFileActionDto,
     RewindPreviewDto, RewindSessionInput, RewindSessionResultDto, RunFinishedOutcomeDto,
@@ -37,10 +31,17 @@ use zach_agent_lib::{
     SyncProviderModelsResult, TerminalShellKindDto, TerminalShellOptionDto,
     TerminalShellPreferenceDto, TerminalShellSyntaxDto, TerminalShellsDto, TestProviderModelInput,
     TestProviderModelResult, TokenUsageDto, ToolCallStatusDto, ToolOutputChannelDto, ToolOutputDto,
-    ToolOutputLineRedactor, ToolResultContentDto, TraceStepDto, TraceStepStatusDto,
-    WorkspaceBoundaryDto, configure_builder, list_provider_preset_dtos, project_agent_event,
-    project_session_detail, to_ipc_error,
+    ToolResultContentDto, TraceStepDto, TraceStepStatusDto, WorkspaceBoundaryDto,
+    finish_tool_output_redactor, list_provider_preset_dtos, new_tool_output_line_redactor,
+    project_agent_event, project_session_detail, to_ipc_error,
 };
+use serde_json::{Value, json};
+use tauri::Manager;
+use tauri::ipc::{CallbackFn, InvokeBody};
+use tauri::webview::InvokeRequest;
+use tokio::io::{AsyncReadExt, AsyncWriteExt};
+use tokio::net::TcpListener;
+use zach_agent_lib::{KeychainCredentialStore, configure_builder};
 
 use super::common::{MemoryDriver, TempDir};
 
@@ -3364,7 +3365,7 @@ fn stream_projection_redacts_tool_payloads_and_strips_redacted_thinking_cipherte
             model: Some("claude-sonnet-4-5-20250929".into()),
         },
     ];
-    let mut line_redactor = ToolOutputLineRedactor::new();
+    let mut line_redactor = new_tool_output_line_redactor();
     let mut seq: u64 = 0;
     let mut projected: Vec<Value> = Vec::new();
     for event in &events {
@@ -3376,7 +3377,7 @@ fn stream_projection_redacts_tool_payloads_and_strips_redacted_thinking_cipherte
                 text,
                 ..
             } => {
-                for clean_line in line_redactor.push(tool_use_id, *channel, text) {
+                for clean_line in line_redactor.push((tool_use_id.clone(), *channel), text) {
                     let envelope = ChatStreamEnvelope {
                         session_id: "s1".into(),
                         run_id: "r1".into(),
@@ -3394,7 +3395,7 @@ fn stream_projection_redacts_tool_payloads_and_strips_redacted_thinking_cipherte
             }
             _ => {
                 if let AgentEvent::ToolCallFinished { tool_use_id, .. } = event {
-                    line_redactor.finish_tool(tool_use_id);
+                    finish_tool_output_redactor(&mut line_redactor, tool_use_id);
                 }
                 let envelope = ChatStreamEnvelope {
                     session_id: "s1".into(),

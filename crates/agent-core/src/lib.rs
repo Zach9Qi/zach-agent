@@ -29,7 +29,10 @@ pub use ir::{
     ToolOutputChannel, ToolOutputDelta, ToolResultContent, TraceEntry, TraceStepStatus,
     TraceToolRecord, TraceToolStatus, UNIVERSAL_REASONING_EFFORTS,
 };
-pub use runtime::{AgentRuntime, NoopStorage, PassThroughContext, TurnRequest};
+pub use runtime::{
+    AgentRuntime, NoopStorage, PassThroughContext, TurnRequest, duration_to_ms,
+    is_first_token_event, now_unix_ms,
+};
 pub use secret::SecretString;
 pub use spi::{
     ApprovalHandler, BoxFuture, BoxStream, CommandArgSpec, Context, ContextInput, CredentialStore,

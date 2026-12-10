@@ -25,6 +25,10 @@ fn src_dir() -> PathBuf {
     Path::new(env!("CARGO_MANIFEST_DIR")).join("src")
 }
 
+fn agent_runtime_src_dir() -> PathBuf {
+    Path::new(env!("CARGO_MANIFEST_DIR")).join("../crates/agent-runtime/src")
+}
+
 /// 判断相对 `src/` 的路径是否属于 commands 模块。
 fn is_commands_module(relative: &Path) -> bool {
     let mut parts = relative.components();
@@ -506,9 +510,42 @@ fn non_bootstrap_tauri_modules_do_not_reference_storage_sqlite() {
             offending.push(format!("{}:{line}", file.display()));
         }
     }
+    let runtime_root = agent_runtime_src_dir();
+    for file in rust_files(&runtime_root) {
+        let text = std::fs::read_to_string(&file).expect("读取 agent-runtime 源码失败");
+        for line in storage_sqlite_ident_lines(&text) {
+            offending.push(format!("{}:{line}", file.display()));
+        }
+    }
     assert!(
         offending.is_empty(),
-        "src-tauri 业务模块不得直接引用 storage_sqlite（仅 lib.rs 装配存储实例，脱敏改用 security_redact）：{offending:#?}"
+        "src-tauri 业务模块与 agent-runtime 均不得直接引用 storage_sqlite（仅 lib.rs 装配存储实例，脱敏改用 security_redact）：{offending:#?}"
+    );
+}
+
+#[test]
+fn tauri_desktop_shell_only_contains_shell_modules() {
+    let root = src_dir();
+    let mut actual: Vec<String> = rust_files(&root)
+        .into_iter()
+        .map(|file| {
+            file.strip_prefix(&root)
+                .expect("文件不在 src 下")
+                .to_string_lossy()
+                .replace('\\', "/")
+        })
+        .collect();
+    actual.sort();
+    assert_eq!(
+        actual,
+        vec![
+            "commands.rs",
+            "keychain.rs",
+            "lib.rs",
+            "main.rs",
+            "navigation.rs",
+        ],
+        "src-tauri/src/ 仅允许保留纯桌面薄壳模块，领域子系统须归属 crates/agent-runtime/src/"
     );
 }
 
@@ -660,24 +697,76 @@ mod tests {
 
 #[test]
 fn approval_runtime_scope_has_no_hardcoded_builtin_tools_or_command_key_bandaid() {
-    let path = src_dir().join("approval.rs");
-    let text = std::fs::read_to_string(&path).expect("读取 src-tauri/src/approval.rs 失败");
-    let scan = scan_approval_runtime_hardcoding(&text);
+    assert!(
+        !src_dir().join("approval.rs").exists() && !src_dir().join("approval").exists(),
+        "运行期审批子域已迁入 crates/agent-runtime/src/approval/，src-tauri/src/ 不得残留旧模块"
+    );
 
+    let approval_dir = agent_runtime_src_dir().join("approval");
+    let files = rust_files(&approval_dir);
+    assert!(
+        !files.is_empty(),
+        "crates/agent-runtime/src/approval/ 文件列表不应为空"
+    );
+
+    let mut total_whitelisted = 0usize;
+    let mut seen_symbols = Vec::new();
+    let mut seen_files = Vec::new();
+    let mut violations = Vec::new();
+
+    for file in files {
+        let rel = file
+            .strip_prefix(&approval_dir)
+            .unwrap_or(&file)
+            .to_string_lossy()
+            .replace('\\', "/");
+        if rel == "tests.rs" {
+            continue;
+        }
+        seen_files.push(rel.clone());
+        let text = std::fs::read_to_string(&file).expect("读取 agent-runtime/src/approval 失败");
+        let scan = scan_approval_runtime_hardcoding(&text);
+        if rel == "assembly.rs" {
+            assert_eq!(
+                scan.whitelisted_fn_count, 1,
+                "assembly.rs 必须且仅允许 1 个独立装配白名单函数 `{APPROVAL_WHITELIST_ASSEMBLY_FN}`"
+            );
+        } else {
+            assert_eq!(
+                scan.whitelisted_fn_count, 0,
+                "crates/agent-runtime/src/approval/{rel} 不得声明装配白名单函数 `{APPROVAL_WHITELIST_ASSEMBLY_FN}`"
+            );
+        }
+        total_whitelisted += scan.whitelisted_fn_count;
+        for sym in scan.seen_runtime_symbols {
+            if !seen_symbols.contains(&sym) {
+                seen_symbols.push(sym);
+            }
+        }
+        for (line, item) in scan.violations {
+            violations.push(format!("{rel}:{line}: {item}"));
+        }
+    }
+
+    for expected_file in ["mod.rs", "session.rs", "assembly.rs"] {
+        assert!(
+            seen_files.iter().any(|f| f == expected_file),
+            "crates/agent-runtime/src/approval/ 必须包含 {expected_file}，实际={seen_files:?}"
+        );
+    }
     assert_eq!(
-        scan.whitelisted_fn_count, 1,
-        "approval.rs 必须且仅允许 1 个独立装配白名单函数 `{APPROVAL_WHITELIST_ASSEMBLY_FN}`"
+        total_whitelisted, 1,
+        "crates/agent-runtime/src/approval/ 全目录仅允许 1 个白名单函数 `{APPROVAL_WHITELIST_ASSEMBLY_FN}`"
     );
     for required in APPROVAL_REQUIRED_RUNTIME_SYMBOLS {
         assert!(
-            scan.seen_runtime_symbols.iter().any(|s| s == required),
+            seen_symbols.iter().any(|s| s == required),
             "运行期审批符号 `{required}` 必须出现在非白名单扫描区域内（防测试空转）"
         );
     }
     assert!(
-        scan.violations.is_empty(),
-        "src-tauri/src/approval.rs 运行期作用域禁止硬编码内置工具名/常量或 inspect_default_command_keys 补丁：{:#?}",
-        scan.violations
+        violations.is_empty(),
+        "crates/agent-runtime/src/approval/ 运行期作用域禁止硬编码内置工具名/常量或 inspect_default_command_keys 补丁：{violations:#?}"
     );
 }
 
@@ -794,8 +883,8 @@ fn provider_adapter_config_builders_are_single_source_and_used() {
         "正向样例不应误报：{clean_violations:?}"
     );
 
-    // 真实仓库全量生产源码扫描。
-    let base = src_dir();
+    // 真实仓库全量生产源码扫描（crates/agent-runtime/src）。
+    let base = agent_runtime_src_dir();
     let files = rust_files(&base);
     let loaded: Vec<(String, String)> = files
         .iter()
@@ -806,7 +895,7 @@ fn provider_adapter_config_builders_are_single_source_and_used() {
                 .unwrap_or(path)
                 .display()
                 .to_string();
-            let src = std::fs::read_to_string(path).expect("读取 src-tauri 源码失败");
+            let src = std::fs::read_to_string(path).expect("读取 agent-runtime 源码失败");
             (label, src)
         })
         .collect();

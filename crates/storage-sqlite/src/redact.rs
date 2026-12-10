@@ -3,7 +3,7 @@
 //! 全部底层文本、JSON、URL 与 PEM 脱敏规则均委托给独立基础 crate `security-redact`，
 //! 本模块只负责对 `agent_core::{TraceToolRecord, ToolOutput}` 做结构字段遍历映射。
 
-use agent_core::{ImageSource, ToolOutput, ToolResultContent, TraceToolRecord};
+use agent_core::{ToolOutput, TraceToolRecord};
 
 /// 对整批 `TraceToolRecord` 执行深拷贝脱敏，返回可直接落盘的新副本。
 pub(crate) fn redact_tool_records(records: &[TraceToolRecord]) -> Vec<TraceToolRecord> {
@@ -23,31 +23,7 @@ pub(crate) fn redact_tool_record(record: &TraceToolRecord) -> TraceToolRecord {
 
 /// 工具输出深拷贝脱敏：文本清洗内联凭据，URL 图片清洗 userinfo 与敏感查询参数，Base64 原样保留。
 pub(crate) fn redact_tool_output(output: &ToolOutput) -> ToolOutput {
-    let content = output
-        .content
-        .iter()
-        .map(|item| match item {
-            ToolResultContent::Text(text) => {
-                ToolResultContent::Text(security_redact::redact_text(text))
-            }
-            ToolResultContent::Image(ImageSource::Url { url }) => {
-                ToolResultContent::Image(ImageSource::Url {
-                    url: security_redact::redact_url(url),
-                })
-            }
-            ToolResultContent::Image(ImageSource::Base64 { media_type, data }) => {
-                ToolResultContent::Image(ImageSource::Base64 {
-                    media_type: media_type.clone(),
-                    data: data.clone(),
-                })
-            }
-        })
-        .collect();
-
-    ToolOutput {
-        content,
-        is_error: output.is_error,
-    }
+    output.map_text_and_url(security_redact::redact_text, security_redact::redact_url)
 }
 
 #[cfg(test)]
