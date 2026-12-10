@@ -1,0 +1,162 @@
+//! 第 1 层软保护：保持早期对话前缀完全稳定，仅对超软上限的单块 `ToolResult` 执行确定性头尾截断。
+
+use std::collections::HashMap;
+
+use agent_core::{ContentBlock, ToolResultContent};
+
+use crate::config::ContextManagerConfig;
+use crate::estimate::{
+    ceil_char_boundary, estimate_text_tokens, floor_char_boundary, take_utf8_prefix_within_tokens,
+    take_utf8_suffix_within_tokens,
+};
+use crate::prune::SequencedMessage;
+
+/// 第 1 层头尾软保护插入正文中的可检索标识片段。
+pub const MICRO_PRUNE_NOTICE_MARKER: &str = "已按软保护头尾截断";
+
+fn collect_tool_source_hints(messages: &[SequencedMessage]) -> HashMap<String, String> {
+    let mut hints = HashMap::new();
+    for item in messages {
+        for block in &item.message.content {
+            if let ContentBlock::ToolUse { id, name, input } = block {
+                let raw_path = input
+                    .get("path")
+                    .and_then(|v| v.as_str())
+                    .map(str::trim)
+                    .filter(|s| !s.is_empty());
+                let raw_hint = match raw_path {
+                    Some(path) => format!("{name}({path})"),
+                    None => name.clone(),
+                };
+                let bounded_hint = take_utf8_prefix_within_tokens(&raw_hint, 16);
+                let final_hint = if bounded_hint.len() < raw_hint.len() {
+                    format!("{bounded_hint}...")
+                } else {
+                    raw_hint
+                };
+                hints.insert(id.clone(), final_hint);
+            }
+        }
+    }
+    hints
+}
+
+fn count_lines_in_slice(slice: &str) -> usize {
+    if slice.is_empty() {
+        return 0;
+    }
+    slice.lines().count().max(1)
+}
+
+fn build_middle_notice(
+    omitted_lines: usize,
+    orig_bytes: usize,
+    orig_lines: usize,
+    source: &str,
+) -> String {
+    format!(
+        "\n...[{MICRO_PRUNE_NOTICE_MARKER}：略去 {omitted_lines} 行 / 原文 {orig_bytes} 字节 {orig_lines} 行; 来源: {source}; 完整内容仍保存在会话历史与 Trace 中]\n"
+    )
+}
+
+fn soft_prune_single_text(
+    text: &str,
+    source_hint: &str,
+    config: &ContextManagerConfig,
+    token_cap: u64,
+    byte_cap: usize,
+) -> Option<String> {
+    if text.len() <= byte_cap && estimate_text_tokens(text) <= token_cap {
+        return None;
+    }
+
+    let orig_bytes = text.len();
+    let orig_lines = count_lines_in_slice(text);
+    let probe_notice = build_middle_notice(orig_lines, orig_bytes, orig_lines, source_hint);
+    let notice_tokens = estimate_text_tokens(&probe_notice);
+    let content_token_budget = token_cap.saturating_sub(notice_tokens);
+    let content_byte_budget = byte_cap.saturating_sub(probe_notice.len());
+    if content_token_budget < 8 || content_byte_budget < 16 {
+        return None;
+    }
+
+    let head_token_budget = content_token_budget / 2;
+    let tail_token_budget = content_token_budget.saturating_sub(head_token_budget);
+    let head_byte_cap = config
+        .micro_prune_keep_head_bytes
+        .min(content_byte_budget / 2);
+    let tail_byte_cap = config
+        .micro_prune_keep_tail_bytes
+        .min(content_byte_budget.saturating_sub(head_byte_cap));
+
+    let head_prefix = take_utf8_prefix_within_tokens(text, head_token_budget);
+    let head_end = floor_char_boundary(head_prefix, head_byte_cap.min(head_prefix.len()));
+
+    let remainder = &text[head_end..];
+    if remainder.is_empty() {
+        return None;
+    }
+
+    let tail_by_tokens = take_utf8_suffix_within_tokens(remainder, tail_token_budget);
+    let tail_byte_limit = tail_byte_cap.min(tail_by_tokens.len());
+    let tail_offset_in_rem =
+        ceil_char_boundary(remainder, remainder.len().saturating_sub(tail_byte_limit));
+    let tail_start = head_end + tail_offset_in_rem;
+    if tail_start <= head_end {
+        return None;
+    }
+
+    let omitted_slice = &text[head_end..tail_start];
+    let omitted_lines = count_lines_in_slice(omitted_slice);
+    let notice = build_middle_notice(omitted_lines, orig_bytes, orig_lines, source_hint);
+    let combined = format!("{}{}{}", &text[..head_end], notice, &text[tail_start..]);
+
+    if combined.len() >= text.len()
+        || estimate_text_tokens(&combined) > token_cap
+        || combined.len() > byte_cap
+    {
+        return None;
+    }
+    Some(combined)
+}
+
+/// 扫描全部 `ToolResult` 文本块：仅对超过第 1 层软上限的大块执行头尾截断，返回是否实际发生改动。
+pub(super) fn apply_micro_prune(
+    config: &ContextManagerConfig,
+    messages: &mut [SequencedMessage],
+    input_budget: u64,
+) -> bool {
+    let token_cap = config.micro_prune_soft_cap_tokens.min(input_budget / 3);
+    let byte_cap = config.micro_prune_soft_cap_bytes;
+    // 极端极小预算留给第 3 层确定性兜底处理，避免第 1 层在不足以容纳头尾提示的窗口里误触发。
+    if token_cap < 64 || byte_cap < 128 {
+        return false;
+    }
+
+    let hints = collect_tool_source_hints(messages);
+    let mut applied = false;
+
+    for item in messages {
+        for block in &mut item.message.content {
+            if let ContentBlock::ToolResult {
+                tool_use_id,
+                content,
+                ..
+            } = block
+            {
+                let source_hint = hints.get(tool_use_id).map_or("tool_result", String::as_str);
+                for entry in content {
+                    if let ToolResultContent::Text(text) = entry
+                        && let Some(pruned) =
+                            soft_prune_single_text(text, source_hint, config, token_cap, byte_cap)
+                    {
+                        *text = pruned;
+                        applied = true;
+                    }
+                }
+            }
+        }
+    }
+
+    applied
+}

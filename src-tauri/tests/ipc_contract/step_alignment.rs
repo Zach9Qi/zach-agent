@@ -730,3 +730,60 @@ fn history_status_handles_empty_cancel_superseded_retry_and_in_step_cancel() {
         vec![TraceStepStatusDto::Completed, TraceStepStatusDto::Cancelled]
     );
 }
+
+#[test]
+fn path2_overflow_trace_without_persisted_assistant_never_steals_recovery_reply() {
+    let mut overflow_trace = trace_from(&TraceSpec {
+        run: "r-ovf",
+        turn: 0,
+        step: 0,
+        status: TraceStepStatus::Completed,
+        stop: Some(StopReason::ContextWindowExceeded),
+        tool_use_ids: &[],
+        created: 10,
+    });
+    overflow_trace.context_through_seq = None;
+
+    let mut recovery_trace = trace_from(&TraceSpec {
+        run: "r-ovf",
+        turn: 0,
+        step: 1,
+        status: TraceStepStatus::Completed,
+        stop: Some(StopReason::EndTurn),
+        tool_use_ids: &[],
+        created: 20,
+    });
+    recovery_trace.context_through_seq = Some(1);
+
+    let messages = vec![
+        user_q("u0", 0),
+        stored(
+            "a1",
+            1,
+            Role::Assistant,
+            vec![ContentBlock::Text {
+                text: "压缩后的恢复答复".into(),
+            }],
+        ),
+    ];
+
+    let detail = project_session_detail(
+        plain_session(),
+        &messages,
+        &[overflow_trace, recovery_trace],
+        &[TurnOutcomeRecord {
+            session_id: "s-plain".into(),
+            turn_seq: 0,
+            run_id: "r-ovf".into(),
+            outcome: RunOutcome::Completed,
+            finished_at_ms: 22,
+        }],
+        false,
+    );
+    let steps = &detail.messages[1].steps;
+    assert_eq!(steps.len(), 2);
+    assert_eq!(steps[0].step_index, 0);
+    assert_eq!(steps[0].text.as_deref(), None);
+    assert_eq!(steps[1].step_index, 1);
+    assert_eq!(steps[1].text.as_deref(), Some("压缩后的恢复答复"));
+}

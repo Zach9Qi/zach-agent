@@ -2184,6 +2184,9 @@ fn compaction_ir_roundtrip_and_validation() {
 
     let telemetry = ContextTelemetry {
         used_tokens: 120_000,
+        system_tokens: 4_000,
+        tools_tokens: 6_000,
+        messages_tokens: 110_000,
         window_tokens: 200_000,
         input_budget_tokens: 194_880,
         auto_compact_threshold_tokens: 165_648,
@@ -2193,6 +2196,22 @@ fn compaction_ir_roundtrip_and_validation() {
         applied_hard_truncate: false,
     };
     assert_json_roundtrip(&telemetry);
+    let legacy_telemetry: ContextTelemetry = serde_json::from_str(
+        r#"{
+            "used_tokens": 120000,
+            "window_tokens": 200000,
+            "input_budget_tokens": 194880,
+            "auto_compact_threshold_tokens": 165648,
+            "usage_source": "exact_plus_delta",
+            "compaction_recommended": false,
+            "applied_micro_prune": true,
+            "applied_hard_truncate": false
+        }"#,
+    )
+    .expect("legacy telemetry without breakdown fields must deserialize via #[serde(default)]");
+    assert_eq!(legacy_telemetry.system_tokens, 0);
+    assert_eq!(legacy_telemetry.tools_tokens, 0);
+    assert_eq!(legacy_telemetry.messages_tokens, 0);
     assert_json_roundtrip(&LastStepUsage {
         through_seq: 5,
         input_tokens: 100_000,

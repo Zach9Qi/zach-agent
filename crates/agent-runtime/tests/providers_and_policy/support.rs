@@ -10,7 +10,7 @@ use agent_runtime::{
     AuthModeDto, ChatRuntime, CustomConnectionDto, ProtocolKindDto, ProviderPresetIdDto,
     SaveProviderProfileInput,
 };
-use context_budget::ContextBudgetPlugin;
+use context_manager::ContextManagerPlugin;
 use serde_json::json;
 use tokio::sync::Notify;
 
@@ -165,7 +165,7 @@ impl Tool for EchoTool {
 }
 
 pub struct SystemPromptContext {
-    pub inner: ContextBudgetPlugin,
+    pub inner: ContextManagerPlugin,
     pub system: String,
 }
 

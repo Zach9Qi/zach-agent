@@ -33,7 +33,7 @@ pub(super) const FORBIDDEN_PROVIDER_COMMON_DEPS: &[&str] = &[
     "approval-policy",
     "tool-fs",
     "tool-terminal",
-    "context-budget",
+    "context-manager",
     "workspace-sandbox",
     "command-guard",
     "zach-agent",
@@ -68,6 +68,30 @@ pub(super) const FORBIDDEN_APPROVAL_POLICY_DEPS: &[&str] = &[
     "storage-sqlite",
     "rusqlite",
     "libsqlite3-sys",
+];
+
+pub(super) const FORBIDDEN_CONTEXT_MANAGER_DEPS: &[&str] = &[
+    "agent-runtime",
+    "approval-policy",
+    "storage-sqlite",
+    "provider-anthropic",
+    "provider-openai-chat",
+    "provider-openai-responses",
+    "provider-common",
+    "tool-fs",
+    "tool-terminal",
+    "zach-agent",
+    "tauri",
+    "wry",
+    "tao",
+    "tokio",
+    "async-std",
+    "smol",
+    "reqwest",
+    "hyper",
+    "rusqlite",
+    "libsqlite3-sys",
+    "keyring",
 ];
 
 pub(super) const FORBIDDEN_SCANNER_FNS: &[&str] = &[

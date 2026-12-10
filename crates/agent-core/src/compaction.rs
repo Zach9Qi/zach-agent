@@ -108,6 +108,12 @@ pub struct LastStepUsage {
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
 pub struct ContextTelemetry {
     pub used_tokens: u64,
+    #[serde(default)]
+    pub system_tokens: u64,
+    #[serde(default)]
+    pub tools_tokens: u64,
+    #[serde(default)]
+    pub messages_tokens: u64,
     pub window_tokens: u64,
     pub input_budget_tokens: u64,
     pub auto_compact_threshold_tokens: u64,

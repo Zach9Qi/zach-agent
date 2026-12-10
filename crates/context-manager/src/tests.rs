@@ -45,7 +45,7 @@ fn manifest_inherits_workspace_lints_and_stays_pure_offline() {
         .unwrap_or(false);
     assert!(
         inherits_lints,
-        "context-budget 必须声明 [lints] workspace = true"
+        "context-manager 必须声明 [lints] workspace = true"
     );
 
     for section in ["dependencies", "dev-dependencies", "build-dependencies"] {
@@ -56,7 +56,7 @@ fn manifest_inherits_workspace_lints_and_stays_pure_offline() {
                     !FORBIDDEN_CRATES
                         .iter()
                         .any(|bad| lower == *bad || lower.starts_with(&format!("{bad}-"))),
-                    "context-budget 的 [{section}] 禁止引入外部重依赖或 I/O 依赖: {dep_name}"
+                    "context-manager 的 [{section}] 禁止引入外部重依赖或 I/O 依赖: {dep_name}"
                 );
             }
         }
@@ -102,7 +102,6 @@ fn strip_comments_and_strings(src: &str) -> String {
             i += 2;
             continue;
         }
-        // 原始字符串 r"...", r#"..."#, br#"..."#
         if bytes[i] == b'r'
             && (i == 0
                 || !(bytes[i - 1].is_ascii_alphanumeric() || bytes[i - 1] == b'_')
@@ -156,7 +155,6 @@ fn strip_comments_and_strings(src: &str) -> String {
             }
             continue;
         }
-        // 字符字面量（区分生命周期 'a，兼容多字节 UTF-8 与 \' 等转义字符）
         if bytes[i] == b'\'' && i + 1 < len {
             if bytes[i + 1] == b'\\' {
                 if i + 2 < len && bytes[i + 2] != b'\n' {
@@ -215,7 +213,6 @@ fn skip_balanced_brackets(bytes: &[u8], start: usize) -> Option<usize> {
     None
 }
 
-/// 仅屏蔽紧随 `#[cfg(test)]` 的单个语法项，不截断文件后续生产代码。
 fn mask_cfg_test_items(stripped: &str) -> String {
     let mut bytes = stripped.as_bytes().to_vec();
     let len = bytes.len();
@@ -307,7 +304,7 @@ fn collect_rust_files(dir: &Path, out: &mut Vec<std::path::PathBuf>) {
     }
 }
 
-fn check_prune_dedup(label: &str, src: &str) -> Vec<String> {
+fn check_module_dedup(label: &str, src: &str) -> Vec<String> {
     let stripped = strip_comments_and_strings(src);
     let code = mask_cfg_test_items(&stripped);
     let mut violations = Vec::new();
@@ -315,11 +312,12 @@ fn check_prune_dedup(label: &str, src: &str) -> Vec<String> {
         "fn compute_fixed_tokens",
         "fn sum_messages_tokens",
         "fn take_utf8_prefix_within_tokens",
+        "fn estimate_system_tokens",
         ".div_ceil(4)",
     ] {
         if code.contains(forbidden) {
             violations.push(format!(
-                "{label}: 禁止在 prune 中重复定义估算逻辑 `{forbidden}`，须复用 estimate.rs"
+                "{label}: 禁止在 prune/pipeline 中重复定义估算逻辑 `{forbidden}`，须复用 estimate.rs"
             ));
         }
     }
@@ -327,34 +325,32 @@ fn check_prune_dedup(label: &str, src: &str) -> Vec<String> {
 }
 
 #[test]
-fn prune_does_not_duplicate_estimate_logic() {
-    // 负向/正向样例自检（ADR-0003）；文件与函数行数预算已统一收口至 H-041（hx check arch + clippy::too_many_lines）。
+fn prune_and_pipeline_do_not_duplicate_estimate_logic() {
     assert!(
-        !check_prune_dedup(
+        !check_module_dedup(
             "synthetic_dup.rs",
             "fn foo(n: u64) -> u64 { n.div_ceil(4) }"
         )
-        .is_empty(),
-        "负向样例：prune 中重复估算公式必须被拦下"
+        .is_empty()
     );
     assert!(
-        check_prune_dedup(
+        check_module_dedup(
             "synthetic_comment.rs",
             "// .div_ceil(4) fn compute_fixed_tokens"
         )
-        .is_empty(),
-        "注释中的文本不应触发误报"
+        .is_empty()
     );
 
     let src_dir = Path::new(env!("CARGO_MANIFEST_DIR")).join("src");
-    let prune_dir = src_dir.join("prune");
-    assert!(
-        prune_dir.is_dir(),
-        "T-048 应将 prune.rs 拆分为 src/prune/ 子模块目录"
-    );
-
     let mut targets = Vec::new();
-    collect_rust_files(&prune_dir, &mut targets);
+    for subdir in ["prune", "pipeline"] {
+        let dir = src_dir.join(subdir);
+        assert!(
+            dir.is_dir(),
+            "context-manager 应拆分 src/{subdir}/ 子模块目录"
+        );
+        collect_rust_files(&dir, &mut targets);
+    }
 
     let mut violations = Vec::new();
     for path in &targets {
@@ -367,11 +363,11 @@ fn prune_does_not_duplicate_estimate_logic() {
             .unwrap_or(path)
             .display()
             .to_string();
-        violations.extend(check_prune_dedup(&rel, &src));
+        violations.extend(check_module_dedup(&rel, &src));
     }
     assert!(
         violations.is_empty(),
-        "context-budget prune 去重核验失败:\n{}",
+        "context-manager 去重核验失败:\n{}",
         violations.join("\n")
     );
 }

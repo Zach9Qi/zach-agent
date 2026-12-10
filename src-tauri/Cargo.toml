@@ -46,7 +46,7 @@ tauri-build = { version = "2.8", features = [] }
 
 [dev-dependencies]
 approval-policy = { path = "../crates/approval-policy" }
-context-budget = { path = "../crates/context-budget" }
+context-manager = { path = "../crates/context-manager" }
 provider-anthropic = { path = "../crates/provider-anthropic" }
 provider-openai-chat = { path = "../crates/provider-openai-chat" }
 provider-openai-responses = { path = "../crates/provider-openai-responses" }

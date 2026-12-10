@@ -2,6 +2,7 @@
 
 use std::sync::Arc;
 
+use crate::compaction::{CompactionRecord, LastStepUsage};
 use crate::error::CoreError;
 use crate::ir::{
     AgentEvent, Message, Role, RunOutcome, RunResult, StoredMessage, TokenUsage, ToolDefinition,
@@ -39,18 +40,51 @@ pub(super) struct TurnState {
     pub(super) last_trace_persisted_at_ms: Option<i64>,
     /// 本轮末次成功落盘的 `Role::Assistant` 消息 `created_at_ms`（仅无轨迹时兜底）。
     pub(super) last_assistant_msg_persisted_at_ms: Option<i64>,
+    /// 当前会话最新持久化的压缩检查点。
+    pub(super) latest_compaction: Option<CompactionRecord>,
+    /// 最近一步正常完成且未经硬裁剪的真实模型用量锚点。
+    pub(super) last_usage: Option<LastStepUsage>,
+    /// 本轮连续压缩失败计数（`>= 2` 触发熔断，成功压缩后清零）。
+    pub(super) consecutive_compaction_failures: u32,
+    /// 当前步是否由上一步超窗恢复推进而来（防止连续无进展超窗死循环）。
+    pub(super) awaiting_overflow_retry: bool,
 }
 
 impl TurnState {
-    pub(super) fn record_assistant_persisted(&mut self, batch: &[StoredMessage]) {
-        if let Some(ts) = batch
+    pub(super) fn record_assistant_persisted(&mut self, batch: &[StoredMessage]) -> Option<u64> {
+        if let Some(item) = batch
             .iter()
             .rev()
             .find(|item| item.message.role == Role::Assistant)
-            .map(|item| item.created_at_ms)
         {
-            self.last_assistant_msg_persisted_at_ms = Some(ts);
+            self.last_assistant_msg_persisted_at_ms = Some(item.created_at_ms);
+            Some(item.seq)
+        } else {
+            None
         }
+    }
+
+    pub(super) fn update_last_usage_after_step(
+        &mut self,
+        hard_truncated: bool,
+        usage: TokenUsage,
+        through_seq: Option<u64>,
+    ) {
+        self.last_usage = if !hard_truncated && usage.input_tokens > 0 {
+            through_seq.map(|seq| LastStepUsage {
+                through_seq: seq,
+                input_tokens: usage.input_tokens,
+                output_tokens: usage.output_tokens,
+            })
+        } else {
+            None
+        };
+    }
+
+    pub(super) fn apply_compacted_record(&mut self, record: CompactionRecord) {
+        self.latest_compaction = Some(record);
+        self.last_usage = None;
+        self.consecutive_compaction_failures = 0;
     }
 
     pub(super) fn record_trace_persisted(&mut self, created_at_ms: i64) {

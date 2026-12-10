@@ -36,7 +36,7 @@ dependencies = [
  "agent-core",
  "approval-policy",
  "command-guard",
- "context-budget",
+ "context-manager",
  "provider-anthropic",
  "provider-common",
  "provider-openai-chat",
@@ -600,7 +600,7 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "be95d4a884358a21a199689323c29e9256b4a1b315e22f183d155422041d3a9a"
 
 [[package]]
-name = "context-budget"
+name = "context-manager"
 version = "0.1.0"
 dependencies = [
  "agent-core",
@@ -5763,7 +5763,7 @@ dependencies = [
  "agent-core",
  "agent-runtime",
  "approval-policy",
- "context-budget",
+ "context-manager",
  "keyring",
  "provider-anthropic",
  "provider-openai-chat",

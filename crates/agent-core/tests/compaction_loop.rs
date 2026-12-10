@@ -1,0 +1,1127 @@
+//! `AgentRuntime` 检查点式压缩编排、步前 `Auto`、双路径超窗恢复、熔断与真实用量纪律测试（T-083 A3）。
+
+use std::collections::VecDeque;
+use std::future::Future;
+use std::num::NonZeroU32;
+use std::pin::Pin;
+use std::sync::atomic::{AtomicUsize, Ordering};
+use std::sync::{Arc, Mutex};
+use std::task::{Context as TaskContext, Poll, Wake, Waker};
+use std::thread;
+use std::time::{Duration, Instant};
+
+use agent_core::{
+    AgentEvent, AgentRuntime, BoxFuture, CancelSource, CancelToken, CompactionDetails,
+    CompactionExecutionOutcome, CompactionHookContext, CompactionHookDecision, CompactionRecord,
+    CompactionRequest, CompactionRunEnv, CompactionTriggerKind, ContentBlock, Context,
+    ContextInput, ContextTelemetry, ContextUsageSource, CoreError, FileSnapshotRecord, Hook,
+    LastStepUsage, Message, ModelProvider, ModelRequest, ModelStream, ModelStreamEvent,
+    NoopStorage, PartialUsage, PreparedContext, ProtocolKind, Role, RunOutcome, SessionRecord,
+    StopReason, Storage, StoredMessage, StreamBlockDelta, StreamBlockKind, TokenUsage, Tool,
+    ToolCallContext, ToolDefinition, ToolOutput, ToolProgress, ToolResultContent, TraceEntry,
+    TurnOutcomeRecord, TurnRequest, lock_unpoisoned, run_compaction,
+};
+use futures_core::Stream;
+use serde_json::json;
+
+struct ThreadUnparkWake(thread::Thread);
+
+impl Wake for ThreadUnparkWake {
+    fn wake(self: Arc<Self>) {
+        self.0.unpark();
+    }
+    fn wake_by_ref(self: &Arc<Self>) {
+        self.0.unpark();
+    }
+}
+
+fn block_on_timeout<F: Future>(fut: F) -> F::Output {
+    let mut fut = Box::pin(fut);
+    let waker = Waker::from(Arc::new(ThreadUnparkWake(thread::current())));
+    let mut cx = TaskContext::from_waker(&waker);
+    let deadline = Instant::now() + Duration::from_secs(3);
+    loop {
+        if let Poll::Ready(v) = fut.as_mut().poll(&mut cx) {
+            return v;
+        }
+        let now = Instant::now();
+        assert!(now < deadline, "测试异步等待超时");
+        thread::park_timeout(deadline - now);
+    }
+}
+
+struct VecEventStream(VecDeque<Result<ModelStreamEvent, CoreError>>);
+
+impl Stream for VecEventStream {
+    type Item = Result<ModelStreamEvent, CoreError>;
+
+    fn poll_next(mut self: Pin<&mut Self>, _cx: &mut TaskContext<'_>) -> Poll<Option<Self::Item>> {
+        Poll::Ready(self.0.pop_front())
+    }
+}
+
+fn user_msg(text: &str) -> Message {
+    Message {
+        role: Role::User,
+        content: vec![ContentBlock::Text {
+            text: text.to_owned(),
+        }],
+    }
+}
+
+fn sample_record(id: &str, session_id: &str) -> CompactionRecord {
+    CompactionRecord {
+        id: id.into(),
+        session_id: session_id.into(),
+        anchor_turn_seq: 0,
+        source_max_seq: 1,
+        first_kept_seq: 2,
+        summary_text: "## Goal\n完成验证".into(),
+        details: CompactionDetails {
+            trigger_kind: CompactionTriggerKind::Manual,
+            model: Some("claude-sonnet-4-5".into()),
+            tokens_before: 10_000,
+            tokens_after: 1_500,
+            usage: None,
+            read_files: Vec::new(),
+            modified_files: Vec::new(),
+            focus_prompt: None,
+        },
+        created_at_ms: 1_700_000_000_000,
+    }
+}
+
+enum ScriptStep {
+    Text(String, TokenUsage),
+    ToolCall {
+        id: String,
+        name: String,
+        usage: TokenUsage,
+    },
+    PreStreamError(CoreError),
+    PreBlockSseError {
+        err: CoreError,
+    },
+    MidStreamError {
+        partial_text: String,
+        err: CoreError,
+    },
+    StopReasonOverflow {
+        partial_text: String,
+    },
+}
+
+struct QueueProvider {
+    steps: Mutex<VecDeque<ScriptStep>>,
+    seen_requests: Mutex<Vec<ModelRequest>>,
+}
+
+impl QueueProvider {
+    fn new(steps: Vec<ScriptStep>) -> Arc<Self> {
+        Arc::new(Self {
+            steps: Mutex::new(steps.into()),
+            seen_requests: Mutex::new(Vec::new()),
+        })
+    }
+
+    fn call_count(&self) -> usize {
+        lock_unpoisoned(&self.seen_requests).len()
+    }
+}
+
+impl ModelProvider for QueueProvider {
+    fn id(&self) -> &str {
+        "queue-provider"
+    }
+
+    fn protocol(&self) -> ProtocolKind {
+        ProtocolKind::AnthropicMessages
+    }
+
+    fn stream(
+        &self,
+        request: ModelRequest,
+        _cancel: CancelToken,
+    ) -> BoxFuture<'_, Result<ModelStream, CoreError>> {
+        lock_unpoisoned(&self.seen_requests).push(request);
+        let next = lock_unpoisoned(&self.steps)
+            .pop_front()
+            .unwrap_or_else(|| ScriptStep::Text("fallback".into(), TokenUsage::default()));
+        Box::pin(async move {
+            let events: Vec<Result<ModelStreamEvent, CoreError>> = match next {
+                ScriptStep::PreStreamError(err) => return Err(err),
+                ScriptStep::PreBlockSseError { err } => vec![
+                    Ok(ModelStreamEvent::MessageStart {
+                        response_id: Some("m".into()),
+                        model: Some("claude-sonnet-4-5".into()),
+                        usage: None,
+                    }),
+                    Err(err),
+                ],
+                ScriptStep::MidStreamError { partial_text, err } => vec![
+                    Ok(ModelStreamEvent::MessageStart {
+                        response_id: Some("m".into()),
+                        model: Some("claude-sonnet-4-5".into()),
+                        usage: None,
+                    }),
+                    Ok(ModelStreamEvent::BlockStart {
+                        index: 0,
+                        kind: StreamBlockKind::Text,
+                    }),
+                    Ok(ModelStreamEvent::BlockDelta {
+                        index: 0,
+                        delta: StreamBlockDelta::Text(partial_text),
+                    }),
+                    Err(err),
+                ],
+                ScriptStep::StopReasonOverflow { partial_text } => vec![
+                    Ok(ModelStreamEvent::BlockStart {
+                        index: 0,
+                        kind: StreamBlockKind::Text,
+                    }),
+                    Ok(ModelStreamEvent::BlockDelta {
+                        index: 0,
+                        delta: StreamBlockDelta::Text(partial_text),
+                    }),
+                    Ok(ModelStreamEvent::BlockStop { index: 0 }),
+                    Ok(ModelStreamEvent::MessageDelta {
+                        stop_reason: Some(StopReason::ContextWindowExceeded),
+                        usage: Some(PartialUsage {
+                            input_tokens: Some(250_000),
+                            output_tokens: Some(12),
+                            ..Default::default()
+                        }),
+                    }),
+                    Ok(ModelStreamEvent::MessageStop),
+                ],
+                ScriptStep::Text(text, usage) => vec![
+                    Ok(ModelStreamEvent::BlockStart {
+                        index: 0,
+                        kind: StreamBlockKind::Text,
+                    }),
+                    Ok(ModelStreamEvent::BlockDelta {
+                        index: 0,
+                        delta: StreamBlockDelta::Text(text),
+                    }),
+                    Ok(ModelStreamEvent::BlockStop { index: 0 }),
+                    Ok(ModelStreamEvent::MessageDelta {
+                        stop_reason: Some(StopReason::EndTurn),
+                        usage: Some(PartialUsage {
+                            input_tokens: Some(usage.input_tokens),
+                            output_tokens: Some(usage.output_tokens),
+                            cache_read_tokens: usage.cache_read_tokens,
+                            cache_creation_tokens: usage.cache_creation_tokens,
+                            ..Default::default()
+                        }),
+                    }),
+                    Ok(ModelStreamEvent::MessageStop),
+                ],
+                ScriptStep::ToolCall { id, name, usage } => vec![
+                    Ok(ModelStreamEvent::BlockStart {
+                        index: 0,
+                        kind: StreamBlockKind::ToolUse { id, name },
+                    }),
+                    Ok(ModelStreamEvent::BlockDelta {
+                        index: 0,
+                        delta: StreamBlockDelta::ToolInputJson("{}".into()),
+                    }),
+                    Ok(ModelStreamEvent::BlockStop { index: 0 }),
+                    Ok(ModelStreamEvent::MessageDelta {
+                        stop_reason: Some(StopReason::ToolUse),
+                        usage: Some(PartialUsage {
+                            input_tokens: Some(usage.input_tokens),
+                            output_tokens: Some(usage.output_tokens),
+                            ..Default::default()
+                        }),
+                    }),
+                    Ok(ModelStreamEvent::MessageStop),
+                ],
+            };
+            Ok(Box::pin(VecEventStream(events.into())) as ModelStream)
+        })
+    }
+}
+
+struct MemoryTestStorage {
+    messages: Mutex<Vec<StoredMessage>>,
+    traces: Mutex<Vec<TraceEntry>>,
+    compactions: Mutex<Vec<CompactionRecord>>,
+    outcomes: Mutex<Vec<TurnOutcomeRecord>>,
+}
+
+impl MemoryTestStorage {
+    fn new(initial: Vec<StoredMessage>) -> Arc<Self> {
+        Arc::new(Self {
+            messages: Mutex::new(initial),
+            traces: Mutex::new(Vec::new()),
+            compactions: Mutex::new(Vec::new()),
+            outcomes: Mutex::new(Vec::new()),
+        })
+    }
+
+    fn messages(&self) -> Vec<StoredMessage> {
+        lock_unpoisoned(&self.messages).clone()
+    }
+
+    fn traces(&self) -> Vec<TraceEntry> {
+        lock_unpoisoned(&self.traces).clone()
+    }
+
+    fn compactions(&self) -> Vec<CompactionRecord> {
+        lock_unpoisoned(&self.compactions).clone()
+    }
+}
+
+impl Storage for MemoryTestStorage {
+    fn create_session(&self, _: SessionRecord) -> BoxFuture<'_, Result<(), CoreError>> {
+        Box::pin(std::future::ready(Ok(())))
+    }
+    fn get_session<'a>(
+        &'a self,
+        _: &'a str,
+    ) -> BoxFuture<'a, Result<Option<SessionRecord>, CoreError>> {
+        Box::pin(std::future::ready(Ok(None)))
+    }
+    fn list_sessions(&self) -> BoxFuture<'_, Result<Vec<SessionRecord>, CoreError>> {
+        Box::pin(std::future::ready(Ok(Vec::new())))
+    }
+    fn append_messages<'a>(
+        &'a self,
+        _: &'a str,
+        batch: &'a [StoredMessage],
+    ) -> BoxFuture<'a, Result<(), CoreError>> {
+        lock_unpoisoned(&self.messages).extend_from_slice(batch);
+        Box::pin(std::future::ready(Ok(())))
+    }
+    fn load_messages<'a>(
+        &'a self,
+        _: &'a str,
+    ) -> BoxFuture<'a, Result<Vec<StoredMessage>, CoreError>> {
+        let msgs = lock_unpoisoned(&self.messages).clone();
+        Box::pin(std::future::ready(Ok(msgs)))
+    }
+    fn append_traces<'a>(
+        &'a self,
+        _: &'a str,
+        traces: &'a [TraceEntry],
+    ) -> BoxFuture<'a, Result<(), CoreError>> {
+        lock_unpoisoned(&self.traces).extend_from_slice(traces);
+        Box::pin(std::future::ready(Ok(())))
+    }
+    fn load_traces<'a>(&'a self, _: &'a str) -> BoxFuture<'a, Result<Vec<TraceEntry>, CoreError>> {
+        let out = lock_unpoisoned(&self.traces).clone();
+        Box::pin(std::future::ready(Ok(out)))
+    }
+    fn rename_session<'a>(
+        &'a self,
+        _: &'a str,
+        _: &'a str,
+    ) -> BoxFuture<'a, Result<Option<SessionRecord>, CoreError>> {
+        Box::pin(std::future::ready(Ok(None)))
+    }
+    fn update_session_workspace<'a>(
+        &'a self,
+        _: &'a str,
+        _: Option<&'a str>,
+    ) -> BoxFuture<'a, Result<Option<SessionRecord>, CoreError>> {
+        Box::pin(std::future::ready(Ok(None)))
+    }
+    fn delete_session<'a>(&'a self, _: &'a str) -> BoxFuture<'a, Result<bool, CoreError>> {
+        Box::pin(std::future::ready(Ok(false)))
+    }
+    fn record_turn_outcome<'a>(
+        &'a self,
+        record: &'a TurnOutcomeRecord,
+    ) -> BoxFuture<'a, Result<(), CoreError>> {
+        lock_unpoisoned(&self.outcomes).push(record.clone());
+        Box::pin(std::future::ready(Ok(())))
+    }
+    fn load_turn_outcomes<'a>(
+        &'a self,
+        _: &'a str,
+    ) -> BoxFuture<'a, Result<Vec<TurnOutcomeRecord>, CoreError>> {
+        let out = lock_unpoisoned(&self.outcomes).clone();
+        Box::pin(std::future::ready(Ok(out)))
+    }
+    fn append_file_snapshots<'a>(
+        &'a self,
+        _: &'a str,
+        _: &'a [FileSnapshotRecord],
+    ) -> BoxFuture<'a, Result<(), CoreError>> {
+        Box::pin(std::future::ready(Ok(())))
+    }
+    fn load_file_snapshots_from<'a>(
+        &'a self,
+        _: &'a str,
+        _: u64,
+    ) -> BoxFuture<'a, Result<Vec<FileSnapshotRecord>, CoreError>> {
+        Box::pin(std::future::ready(Ok(Vec::new())))
+    }
+    fn append_compaction<'a>(
+        &'a self,
+        record: &'a CompactionRecord,
+    ) -> BoxFuture<'a, Result<(), CoreError>> {
+        let res = record.validate().map(|()| {
+            lock_unpoisoned(&self.compactions).push(record.clone());
+        });
+        Box::pin(std::future::ready(res))
+    }
+    fn load_compactions<'a>(
+        &'a self,
+        session_id: &'a str,
+    ) -> BoxFuture<'a, Result<Vec<CompactionRecord>, CoreError>> {
+        let out = lock_unpoisoned(&self.compactions)
+            .iter()
+            .filter(|c| c.session_id == session_id)
+            .cloned()
+            .collect();
+        Box::pin(std::future::ready(Ok(out)))
+    }
+    fn rewind_session_to<'a>(
+        &'a self,
+        _: &'a str,
+        _: u64,
+        _: u64,
+    ) -> BoxFuture<'a, Result<SessionRecord, CoreError>> {
+        Box::pin(std::future::ready(Err(CoreError::InvalidInput {
+            message: "unused".into(),
+        })))
+    }
+}
+
+struct StubTool {
+    name: &'static str,
+}
+
+impl Tool for StubTool {
+    fn definition(&self) -> ToolDefinition {
+        ToolDefinition {
+            name: self.name.into(),
+            description: "测试工具".into(),
+            input_schema: json!({"type": "object"}),
+            strict: None,
+        }
+    }
+
+    fn execute(
+        &self,
+        _call: ToolCallContext,
+        _cancel: CancelToken,
+        _progress: ToolProgress,
+    ) -> BoxFuture<'_, Result<ToolOutput, CoreError>> {
+        Box::pin(std::future::ready(Ok(ToolOutput {
+            content: vec![ToolResultContent::Text("ok".into())],
+            is_error: false,
+        })))
+    }
+}
+
+struct MockContext {
+    prepare_inputs: Mutex<Vec<ContextInput>>,
+    prepare_telemetries: Mutex<VecDeque<ContextTelemetry>>,
+    compact_calls: AtomicUsize,
+    compact_outcomes: Mutex<VecDeque<Result<Option<CompactionRecord>, CoreError>>>,
+    cancel_inside_compact: Option<CancelSource>,
+}
+
+impl MockContext {
+    fn new(
+        telemetries: Vec<ContextTelemetry>,
+        compact_outcomes: Vec<Result<Option<CompactionRecord>, CoreError>>,
+    ) -> Arc<Self> {
+        Arc::new(Self {
+            prepare_inputs: Mutex::new(Vec::new()),
+            prepare_telemetries: Mutex::new(telemetries.into()),
+            compact_calls: AtomicUsize::new(0),
+            compact_outcomes: Mutex::new(compact_outcomes.into()),
+            cancel_inside_compact: None,
+        })
+    }
+
+    fn inputs(&self) -> Vec<ContextInput> {
+        lock_unpoisoned(&self.prepare_inputs).clone()
+    }
+}
+
+impl Context for MockContext {
+    fn prepare(&self, input: ContextInput) -> BoxFuture<'_, Result<PreparedContext, CoreError>> {
+        lock_unpoisoned(&self.prepare_inputs).push(input.clone());
+        let telemetry = lock_unpoisoned(&self.prepare_telemetries)
+            .pop_front()
+            .unwrap_or_default();
+        let messages = input.history.into_iter().map(|m| m.message).collect();
+        Box::pin(std::future::ready(Ok(PreparedContext {
+            system: input.system,
+            messages,
+            telemetry,
+        })))
+    }
+
+    fn compact<'a>(
+        &'a self,
+        req: CompactionRequest,
+        _provider: &'a dyn ModelProvider,
+        _cancel: CancelToken,
+    ) -> BoxFuture<'a, Result<Option<CompactionRecord>, CoreError>> {
+        self.compact_calls.fetch_add(1, Ordering::SeqCst);
+        if let Some(cancel) = &self.cancel_inside_compact {
+            cancel.cancel();
+            return Box::pin(std::future::ready(Err(CoreError::Cancelled)));
+        }
+        let next = lock_unpoisoned(&self.compact_outcomes)
+            .pop_front()
+            .unwrap_or(Ok(None))
+            .map(|opt| {
+                opt.map(|mut record| {
+                    record.details.trigger_kind = req.trigger_kind;
+                    record
+                })
+            });
+        Box::pin(std::future::ready(next))
+    }
+}
+
+fn overflow_err() -> CoreError {
+    CoreError::Provider {
+        message: "prompt is too long".into(),
+        status_code: Some(400),
+        retryable: false,
+        code: Some("context_length_exceeded".into()),
+    }
+}
+
+#[test]
+fn compaction_helper_handles_skip_override_validation_after_hook_and_cancel() {
+    struct SkipHook {
+        after_calls: AtomicUsize,
+    }
+    impl Hook for SkipHook {
+        fn before_compact<'a>(
+            &'a self,
+            _ctx: &'a mut CompactionHookContext,
+        ) -> BoxFuture<'a, Result<CompactionHookDecision, CoreError>> {
+            Box::pin(std::future::ready(Ok(CompactionHookDecision::Skip {
+                reason: "hook skipped".into(),
+            })))
+        }
+        fn after_compact<'a>(&'a self, _record: &'a CompactionRecord) -> BoxFuture<'a, ()> {
+            self.after_calls.fetch_add(1, Ordering::SeqCst);
+            Box::pin(std::future::ready(()))
+        }
+    }
+
+    struct OverrideHook {
+        record: CompactionRecord,
+        after_calls: Arc<AtomicUsize>,
+    }
+    impl Hook for OverrideHook {
+        fn before_compact<'a>(
+            &'a self,
+            _ctx: &'a mut CompactionHookContext,
+        ) -> BoxFuture<'a, Result<CompactionHookDecision, CoreError>> {
+            Box::pin(std::future::ready(Ok(CompactionHookDecision::Override {
+                record: Box::new(self.record.clone()),
+            })))
+        }
+        fn after_compact<'a>(&'a self, _record: &'a CompactionRecord) -> BoxFuture<'a, ()> {
+            self.after_calls.fetch_add(1, Ordering::SeqCst);
+            Box::pin(std::future::ready(()))
+        }
+    }
+
+    let make_req = || CompactionRequest {
+        session_id: "s-hook".into(),
+        protocol: ProtocolKind::AnthropicMessages,
+        model: "claude-sonnet-4-5".into(),
+        system: None,
+        history: Vec::new(),
+        tools: Vec::new(),
+        latest_compaction: None,
+        max_context_tokens: Some(200_000),
+        max_output_tokens: None,
+        trigger_kind: CompactionTriggerKind::Manual,
+        focus_prompt: None,
+        extra_instructions: None,
+    };
+
+    // 1. Skip 短路：不调用 Context::compact，不发事件，不落库
+    let skip_ctx = MockContext::new(Vec::new(), Vec::new());
+    let storage = MemoryTestStorage::new(Vec::new());
+    let provider = QueueProvider::new(Vec::new());
+    let skip_hook = Arc::new(SkipHook {
+        after_calls: AtomicUsize::new(0),
+    });
+    let mut events = Vec::new();
+    let outcome = block_on_timeout(run_compaction(
+        CompactionRunEnv {
+            context: skip_ctx.as_ref(),
+            provider: provider.as_ref(),
+            storage: storage.as_ref(),
+            hooks: &[skip_hook],
+        },
+        make_req(),
+        &CancelSource::new().token(),
+        &mut |ev| events.push(ev.clone()),
+    ))
+    .expect("Skip 应正常短路");
+    assert_eq!(outcome, CompactionExecutionOutcome::NoChange);
+    assert_eq!(skip_ctx.compact_calls.load(Ordering::SeqCst), 0);
+    assert!(storage.compactions().is_empty());
+    assert!(events.is_empty());
+
+    // 2. Override 不变量失败：拦截并触发 ContextCompactionFailed，不落库
+    let mut bad_record = sample_record("cmp-bad", "s-hook");
+    bad_record.first_kept_seq = bad_record.source_max_seq;
+    let after_calls = Arc::new(AtomicUsize::new(0));
+    let hooks: Vec<Arc<dyn Hook>> = vec![Arc::new(OverrideHook {
+        record: bad_record,
+        after_calls: Arc::clone(&after_calls),
+    })];
+    let mut events = Vec::new();
+    let err = block_on_timeout(run_compaction(
+        CompactionRunEnv {
+            context: skip_ctx.as_ref(),
+            provider: provider.as_ref(),
+            storage: storage.as_ref(),
+            hooks: &hooks,
+        },
+        make_req(),
+        &CancelSource::new().token(),
+        &mut |ev| events.push(ev.clone()),
+    ))
+    .expect_err("非法 Override 必须拒绝落库");
+    assert!(matches!(err, CoreError::InvalidInput { .. }));
+    assert!(storage.compactions().is_empty());
+    assert_eq!(after_calls.load(Ordering::SeqCst), 0);
+    assert!(matches!(
+        events.last(),
+        Some(AgentEvent::ContextCompactionFailed { .. })
+    ));
+
+    // 3. Valid Override：跳过 Context::compact，校验后落库并调用 after_compact
+    let good_record = sample_record("cmp-good", "s-hook");
+    let after_calls = Arc::new(AtomicUsize::new(0));
+    let hooks: Vec<Arc<dyn Hook>> = vec![Arc::new(OverrideHook {
+        record: good_record.clone(),
+        after_calls: Arc::clone(&after_calls),
+    })];
+    let mut events = Vec::new();
+    let outcome = block_on_timeout(run_compaction(
+        CompactionRunEnv {
+            context: skip_ctx.as_ref(),
+            provider: provider.as_ref(),
+            storage: storage.as_ref(),
+            hooks: &hooks,
+        },
+        make_req(),
+        &CancelSource::new().token(),
+        &mut |ev| events.push(ev.clone()),
+    ))
+    .expect("合法 Override 应落库");
+    assert_eq!(
+        outcome,
+        CompactionExecutionOutcome::Compacted(Box::new(good_record.clone()))
+    );
+    assert_eq!(storage.compactions(), vec![good_record]);
+    assert_eq!(after_calls.load(Ordering::SeqCst), 1);
+    assert!(matches!(
+        events.as_slice(),
+        [
+            AgentEvent::ContextCompactionStarted { .. },
+            AgentEvent::ContextCompacted { .. }
+        ]
+    ));
+
+    // 4. 预取消返回 Cancelled 且不发失败事件
+    let precancel = CancelSource::new();
+    precancel.cancel();
+    let mut events = Vec::new();
+    let err = block_on_timeout(run_compaction(
+        CompactionRunEnv {
+            context: skip_ctx.as_ref(),
+            provider: provider.as_ref(),
+            storage: &NoopStorage,
+            hooks: &[],
+        },
+        make_req(),
+        &precancel.token(),
+        &mut |ev| events.push(ev.clone()),
+    ))
+    .expect_err("预取消返回 Cancelled");
+    assert!(matches!(err, CoreError::Cancelled));
+    assert!(events.is_empty());
+}
+
+#[test]
+fn auto_compaction_reprepares_resets_last_usage_and_records_trace_columns() {
+    let mut record = sample_record("cmp-auto", "s-auto");
+    record.details.trigger_kind = CompactionTriggerKind::Auto;
+    let ctx = MockContext::new(
+        vec![
+            ContextTelemetry {
+                used_tokens: 180_000,
+                system_tokens: 1_000,
+                tools_tokens: 2_000,
+                messages_tokens: 177_000,
+                window_tokens: 200_000,
+                input_budget_tokens: 194_880,
+                auto_compact_threshold_tokens: 165_648,
+                usage_source: ContextUsageSource::ExactPlusDelta,
+                compaction_recommended: true,
+                applied_micro_prune: false,
+                applied_hard_truncate: false,
+            },
+            ContextTelemetry {
+                used_tokens: 12_000,
+                system_tokens: 1_000,
+                tools_tokens: 2_000,
+                messages_tokens: 9_000,
+                window_tokens: 200_000,
+                input_budget_tokens: 194_880,
+                auto_compact_threshold_tokens: 165_648,
+                usage_source: ContextUsageSource::Estimated,
+                compaction_recommended: false,
+                applied_micro_prune: false,
+                applied_hard_truncate: false,
+            },
+        ],
+        vec![Ok(Some(record.clone()))],
+    );
+    let storage = MemoryTestStorage::new(vec![
+        StoredMessage {
+            id: "u0".into(),
+            session_id: "s-auto".into(),
+            seq: 0,
+            message: user_msg("old user"),
+            created_at_ms: 1,
+        },
+        StoredMessage {
+            id: "a1".into(),
+            session_id: "s-auto".into(),
+            seq: 1,
+            message: Message {
+                role: Role::Assistant,
+                content: vec![ContentBlock::Text { text: "old".into() }],
+            },
+            created_at_ms: 2,
+        },
+        StoredMessage {
+            id: "u2".into(),
+            session_id: "s-auto".into(),
+            seq: 2,
+            message: user_msg("kept"),
+            created_at_ms: 3,
+        },
+    ]);
+    let provider = QueueProvider::new(vec![ScriptStep::Text(
+        "完成".into(),
+        TokenUsage {
+            input_tokens: 12_500,
+            output_tokens: 40,
+            ..Default::default()
+        },
+    )]);
+    let runtime = AgentRuntime::new(provider)
+        .with_storage(storage.clone())
+        .with_context(ctx.clone());
+
+    let mut req = TurnRequest::new("s-auto", "claude-sonnet-4-5", vec![user_msg("继续")]);
+    req.auto_compact_enabled = Some(true);
+    req.initial_last_usage = Some(LastStepUsage {
+        through_seq: 1,
+        input_tokens: 170_000,
+        output_tokens: 200,
+    });
+
+    let mut events = Vec::new();
+    let res = block_on_timeout(
+        runtime.run_turn_with_sink(req, CancelSource::new().token(), |e| events.push(e.clone())),
+    )
+    .expect("Auto 压缩后应正常完成");
+    assert_eq!(res.outcome, RunOutcome::Completed);
+
+    let inputs = ctx.inputs();
+    assert_eq!(inputs.len(), 2, "Auto 压缩前后各调用一次 Context::prepare");
+    assert_eq!(inputs[0].latest_compaction, None);
+    assert!(inputs[0].last_usage.is_some());
+    assert_eq!(inputs[1].latest_compaction, Some(record));
+    assert_eq!(inputs[1].last_usage, None, "压缩成功后必须重置 last_usage");
+
+    let status_count = events
+        .iter()
+        .filter(|e| matches!(e, AgentEvent::ContextStatusUpdated { step_index: 0, .. }))
+        .count();
+    assert_eq!(status_count, 2);
+
+    let traces = storage.traces();
+    assert_eq!(traces.len(), 1);
+    assert_eq!(traces[0].context_through_seq, Some(4));
+    assert!(!traces[0].context_hard_truncated);
+    assert_eq!(traces[0].context_compaction_id.as_deref(), Some("cmp-auto"));
+}
+
+#[test]
+fn path1_pre_output_overflow_http_and_sse_error_retry_same_step_without_duplicating_step_started() {
+    for first_step in [
+        ScriptStep::PreStreamError(overflow_err()),
+        ScriptStep::PreBlockSseError {
+            err: overflow_err(),
+        },
+    ] {
+        let record = sample_record("cmp-p1", "s-p1");
+        let ctx = MockContext::new(Vec::new(), vec![Ok(Some(record))]);
+        let storage = MemoryTestStorage::new(Vec::new());
+        let provider = QueueProvider::new(vec![
+            first_step,
+            ScriptStep::Text(
+                "恢复成功".into(),
+                TokenUsage {
+                    input_tokens: 800,
+                    output_tokens: 20,
+                    ..Default::default()
+                },
+            ),
+        ]);
+        let runtime = AgentRuntime::new(provider.clone())
+            .with_storage(storage)
+            .with_context(ctx);
+        let mut events = Vec::new();
+        let res = block_on_timeout(runtime.run_turn_with_sink(
+            TurnRequest::new("s-p1", "claude-sonnet-4-5", vec![user_msg("hi")]),
+            CancelSource::new().token(),
+            |e| events.push(e.clone()),
+        ))
+        .expect("Path 1 恢复应成功");
+        assert_eq!(res.outcome, RunOutcome::Completed);
+        assert_eq!(provider.call_count(), 2);
+        let step_started_count = events
+            .iter()
+            .filter(|e| matches!(e, AgentEvent::StepStarted { step_index: 0, .. }))
+            .count();
+        assert_eq!(step_started_count, 1, "同步号重试不得重复发出 StepStarted");
+        assert!(events.iter().any(|e| matches!(
+            e,
+            AgentEvent::ContextCompacted {
+                record,
+                ..
+            } if record.details.trigger_kind == CompactionTriggerKind::OverflowRecovery
+        )));
+    }
+
+    // 同一步再次超窗（第 2 次）：不得无限恢复，直接失败中止
+    let ctx = MockContext::new(
+        Vec::new(),
+        vec![Ok(Some(sample_record("cmp-1", "s-p1-lim")))],
+    );
+    let provider = QueueProvider::new(vec![
+        ScriptStep::PreStreamError(overflow_err()),
+        ScriptStep::PreStreamError(overflow_err()),
+    ]);
+    let runtime = AgentRuntime::new(provider.clone()).with_context(ctx);
+    let err = block_on_timeout(runtime.run_turn(
+        TurnRequest::new("s-p1-lim", "claude-sonnet-4-5", vec![user_msg("hi")]),
+        CancelSource::new().token(),
+    ))
+    .expect_err("同步二次超窗必须失败");
+    assert!(err.is_context_window_exceeded());
+    assert_eq!(provider.call_count(), 2);
+}
+
+#[test]
+fn path2_stop_reason_overflow_skips_message_persists_trace_and_advances_step_index() {
+    let record = sample_record("cmp-p2", "s-p2");
+    let ctx = MockContext::new(Vec::new(), vec![Ok(Some(record))]);
+    let storage = MemoryTestStorage::new(Vec::new());
+    let provider = QueueProvider::new(vec![
+        ScriptStep::StopReasonOverflow {
+            partial_text: "半截输出".into(),
+        },
+        ScriptStep::Text(
+            "真正回复".into(),
+            TokenUsage {
+                input_tokens: 900,
+                output_tokens: 30,
+                ..Default::default()
+            },
+        ),
+    ]);
+    let runtime = AgentRuntime::new(provider.clone())
+        .with_storage(storage.clone())
+        .with_context(ctx);
+    let mut req = TurnRequest::new("s-p2", "claude-sonnet-4-5", vec![user_msg("hi")]);
+    // 故意设 max_steps = 1，验证 Path 2 步号推进但仅统计正常完结步数
+    req.max_steps = Some(NonZeroU32::new(1).expect("非 0"));
+    let mut events = Vec::new();
+    let res = block_on_timeout(
+        runtime.run_turn_with_sink(req, CancelSource::new().token(), |e| events.push(e.clone())),
+    )
+    .expect("Path 2 恢复后第 1 步应完成");
+    assert_eq!(res.outcome, RunOutcome::Completed);
+    assert_eq!(res.steps_completed, 1);
+    assert_eq!(provider.call_count(), 2);
+
+    // 数据库中只保留 user(0) + recovery assistant(1)，绝无半截溢出消息
+    let msgs = storage.messages();
+    assert_eq!(msgs.len(), 2);
+    assert_eq!(msgs[1].message.role, Role::Assistant);
+    assert_eq!(
+        msgs[1].message.content,
+        vec![ContentBlock::Text {
+            text: "真正回复".into()
+        }]
+    );
+
+    let traces = storage.traces();
+    assert_eq!(traces.len(), 2);
+    assert_eq!(traces[0].step_index, 0);
+    assert_eq!(
+        traces[0].stop_reason,
+        Some(StopReason::ContextWindowExceeded)
+    );
+    assert_eq!(traces[0].context_through_seq, None);
+    assert_eq!(traces[1].step_index, 1);
+    assert_eq!(traces[1].context_through_seq, Some(1));
+
+    assert!(matches!(
+        events[2],
+        AgentEvent::StepStarted { step_index: 0, .. }
+    ));
+    assert!(events.iter().any(|e| matches!(
+        e,
+        AgentEvent::StepFinished {
+            step_index: 0,
+            stop_reason: Some(StopReason::ContextWindowExceeded),
+            ..
+        }
+    )));
+    assert!(
+        events
+            .iter()
+            .any(|e| matches!(e, AgentEvent::StepStarted { step_index: 1, .. }))
+    );
+}
+
+#[test]
+fn mid_stream_overflow_after_block_output_does_not_replay() {
+    let ctx = MockContext::new(Vec::new(), vec![Ok(Some(sample_record("c", "s-mid")))]);
+    let provider = QueueProvider::new(vec![ScriptStep::MidStreamError {
+        partial_text: "已流出文本".into(),
+        err: overflow_err(),
+    }]);
+    let runtime = AgentRuntime::new(provider.clone()).with_context(ctx.clone());
+    let err = block_on_timeout(runtime.run_turn(
+        TurnRequest::new("s-mid", "claude-sonnet-4-5", vec![user_msg("hi")]),
+        CancelSource::new().token(),
+    ))
+    .expect_err("流中输出后报错不得重放恢复");
+    assert!(err.is_context_window_exceeded());
+    assert_eq!(provider.call_count(), 1);
+    assert_eq!(ctx.compact_calls.load(Ordering::SeqCst), 0);
+}
+
+#[test]
+fn compaction_cancel_returns_cancelled_without_falling_back_to_layer3() {
+    let cancel = CancelSource::new();
+    let ctx = Arc::new(MockContext {
+        prepare_inputs: Mutex::new(Vec::new()),
+        prepare_telemetries: Mutex::new(
+            vec![ContextTelemetry {
+                compaction_recommended: true,
+                applied_hard_truncate: true,
+                ..Default::default()
+            }]
+            .into(),
+        ),
+        compact_calls: AtomicUsize::new(0),
+        compact_outcomes: Mutex::new(VecDeque::new()),
+        cancel_inside_compact: Some(cancel.clone()),
+    });
+    let provider = QueueProvider::new(vec![ScriptStep::Text(
+        "不应到达".into(),
+        TokenUsage::default(),
+    )]);
+    let runtime = AgentRuntime::new(provider.clone()).with_context(ctx);
+    let mut req = TurnRequest::new("s-cancel", "claude-sonnet-4-5", vec![user_msg("hi")]);
+    req.auto_compact_enabled = Some(true);
+    let res =
+        block_on_timeout(runtime.run_turn(req, cancel.token())).expect("取消返回 Ok(Cancelled)");
+    assert_eq!(res.outcome, RunOutcome::Cancelled);
+    assert_eq!(provider.call_count(), 0, "取消压缩后绝不可回落继续调用模型");
+}
+
+#[test]
+fn two_consecutive_compaction_failures_trip_circuit_breaker_for_rest_of_turn() {
+    let ctx = MockContext::new(
+        vec![
+            ContextTelemetry {
+                compaction_recommended: true,
+                applied_hard_truncate: true,
+                ..Default::default()
+            },
+            ContextTelemetry {
+                compaction_recommended: true,
+                applied_hard_truncate: true,
+                ..Default::default()
+            },
+            ContextTelemetry {
+                compaction_recommended: true,
+                applied_hard_truncate: true,
+                ..Default::default()
+            },
+        ],
+        vec![
+            Err(CoreError::Context {
+                message: "fail 1".into(),
+            }),
+            Err(CoreError::Context {
+                message: "fail 2".into(),
+            }),
+        ],
+    );
+    let provider = QueueProvider::new(vec![
+        ScriptStep::ToolCall {
+            id: "t1".into(),
+            name: "stub".into(),
+            usage: TokenUsage {
+                input_tokens: 1_000,
+                output_tokens: 10,
+                ..Default::default()
+            },
+        },
+        ScriptStep::ToolCall {
+            id: "t2".into(),
+            name: "stub".into(),
+            usage: TokenUsage {
+                input_tokens: 1_200,
+                output_tokens: 10,
+                ..Default::default()
+            },
+        },
+        ScriptStep::Text("第3步靠Layer3完成".into(), TokenUsage::default()),
+    ]);
+    let runtime = AgentRuntime::new(provider)
+        .with_tools(vec![Arc::new(StubTool { name: "stub" })])
+        .with_context(ctx.clone());
+    let mut req = TurnRequest::new("s-cb", "claude-sonnet-4-5", vec![user_msg("hi")]);
+    req.auto_compact_enabled = Some(true);
+    let mut events = Vec::new();
+    let res = block_on_timeout(
+        runtime.run_turn_with_sink(req, CancelSource::new().token(), |e| events.push(e.clone())),
+    )
+    .expect("熔断后靠 Layer 3 兜底仍可完成");
+    assert_eq!(res.outcome, RunOutcome::Completed);
+    assert_eq!(
+        ctx.compact_calls.load(Ordering::SeqCst),
+        2,
+        "第 3 步必须触发 2 次连续失败熔断不再调 compact"
+    );
+    let failed_events = events
+        .iter()
+        .filter(|e| matches!(e, AgentEvent::ContextCompactionFailed { .. }))
+        .count();
+    assert_eq!(failed_events, 2);
+}
+
+#[test]
+fn last_usage_discipline_updates_on_normal_step_and_resets_on_hard_truncate_or_zero_usage() {
+    let ctx = MockContext::new(
+        vec![
+            // step 0: 正常未硬裁剪 -> step 1 收到 Some(LastStepUsage)
+            ContextTelemetry {
+                applied_hard_truncate: false,
+                ..Default::default()
+            },
+            // step 1: 触发硬裁剪 -> step 2 重置为 None
+            ContextTelemetry {
+                applied_hard_truncate: true,
+                ..Default::default()
+            },
+            // step 2: 未硬裁剪但返回零 input_tokens -> step 3 仍为 None
+            ContextTelemetry {
+                applied_hard_truncate: false,
+                ..Default::default()
+            },
+            // step 3: 结束
+            ContextTelemetry {
+                applied_hard_truncate: false,
+                ..Default::default()
+            },
+        ],
+        Vec::new(),
+    );
+    let provider = QueueProvider::new(vec![
+        ScriptStep::ToolCall {
+            id: "t0".into(),
+            name: "stub".into(),
+            usage: TokenUsage {
+                input_tokens: 1_500,
+                output_tokens: 50,
+                ..Default::default()
+            },
+        },
+        ScriptStep::ToolCall {
+            id: "t1".into(),
+            name: "stub".into(),
+            usage: TokenUsage {
+                input_tokens: 2_000,
+                output_tokens: 60,
+                ..Default::default()
+            },
+        },
+        ScriptStep::ToolCall {
+            id: "t2".into(),
+            name: "stub".into(),
+            usage: TokenUsage {
+                input_tokens: 0,
+                output_tokens: 25,
+                ..Default::default()
+            },
+        },
+        ScriptStep::Text(
+            "完成".into(),
+            TokenUsage {
+                input_tokens: 3_000,
+                output_tokens: 10,
+                ..Default::default()
+            },
+        ),
+    ]);
+    let storage = MemoryTestStorage::new(Vec::new());
+    let runtime = AgentRuntime::new(provider)
+        .with_storage(storage.clone())
+        .with_tools(vec![Arc::new(StubTool { name: "stub" })])
+        .with_context(ctx.clone());
+    let res = block_on_timeout(runtime.run_turn(
+        TurnRequest::new("s-lu", "claude-sonnet-4-5", vec![user_msg("hi")]),
+        CancelSource::new().token(),
+    ))
+    .expect("多步执行成功");
+    assert_eq!(res.outcome, RunOutcome::Completed);
+
+    let inputs = ctx.inputs();
+    assert_eq!(inputs[0].last_usage, None);
+    assert_eq!(
+        inputs[1].last_usage,
+        Some(LastStepUsage {
+            through_seq: 1,
+            input_tokens: 1_500,
+            output_tokens: 50,
+        })
+    );
+    assert_eq!(
+        inputs[2].last_usage, None,
+        "硬裁剪步骤后必须清空 last_usage"
+    );
+    assert_eq!(
+        inputs[3].last_usage, None,
+        "零 input_tokens 后不得更新 last_usage"
+    );
+
+    let traces = storage.traces();
+    assert_eq!(traces.len(), 4);
+    assert_eq!(traces[0].context_through_seq, Some(1));
+    assert!(!traces[0].context_hard_truncated);
+    assert_eq!(traces[1].context_through_seq, Some(3));
+    assert!(traces[1].context_hard_truncated);
+    assert_eq!(traces[3].context_through_seq, Some(7));
+}

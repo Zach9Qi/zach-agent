@@ -2104,7 +2104,7 @@ fn approval_broker_suspends_on_approve_and_preserves_strict_event_order() {
     let external_events = sink_events.lock().expect("sink lock").clone();
     assert_eq!(hook_events, external_events);
 
-    // 折叠连续 ModelStream 校验严格 14 段顺序
+    // 折叠连续 ModelStream 校验严格事件顺序（含每步模型前上下文水位推送 ContextStatusUpdated）
     let mut collapsed = Vec::new();
     for ev in &hook_events {
         let label = event_kind_label(ev);
@@ -2119,6 +2119,7 @@ fn approval_broker_suspends_on_approve_and_preserves_strict_event_order() {
             "RunStarted",
             "UserMessagePersisted(0)",
             "StepStarted(0)",
+            "ContextStatusUpdated(0)",
             "ModelStream(0)",
             "ModelCompleted(0)",
             "ToolCallStarted(0,tu_approve)",
@@ -2127,6 +2128,7 @@ fn approval_broker_suspends_on_approve_and_preserves_strict_event_order() {
             "ToolCallFinished(0,tu_approve)",
             "StepFinished(0)",
             "StepStarted(1)",
+            "ContextStatusUpdated(1)",
             "ModelStream(1)",
             "ModelCompleted(1)",
             "StepFinished(1)",

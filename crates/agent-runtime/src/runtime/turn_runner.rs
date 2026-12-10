@@ -4,12 +4,12 @@ use std::num::NonZeroU32;
 use std::sync::Arc;
 
 use agent_core::{
-    AgentEvent, AgentRuntime, CancelSource, ContentBlock, FileSnapshotRecorder, Hook, Message,
-    ReasoningConfig, ReasoningEffort, Role, RunOutcome, SessionRecord, TokenUsage, Tool,
-    TurnRequest, now_unix_ms,
+    AgentEvent, AgentRuntime, CancelSource, ContentBlock, ContextBudgetConfig,
+    FileSnapshotRecorder, Hook, Message, ReasoningConfig, ReasoningEffort, Role, RunOutcome,
+    SessionRecord, TokenUsage, Tool, TurnRequest, effective_output_tokens, now_unix_ms,
+    resolve_effective_context_window,
 };
 use approval_policy::ApprovalPolicyEngine;
-use context_budget::{ContextBudgetConfig, effective_output_tokens, resolve_model_context_window};
 use tool_terminal::{ResolvedShell, ShellKind};
 
 use crate::approval::{
@@ -440,9 +440,10 @@ fn build_turn_request(
     snapshot: TurnModelSnapshot,
     content: String,
 ) -> TurnRequest {
-    let max_context_tokens = resolve_model_context_window(
+    let max_context_tokens = resolve_effective_context_window(
         snapshot.active_connection.protocol.into(),
         &snapshot.active_model,
+        None,
     );
     let mut turn_request = TurnRequest::new(
         session_id.to_owned(),

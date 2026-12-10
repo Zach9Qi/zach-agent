@@ -44,8 +44,8 @@ pub use ir::{
     TraceToolRecord, TraceToolStatus, TurnOutcomeRecord, UNIVERSAL_REASONING_EFFORTS,
 };
 pub use runtime::{
-    AgentRuntime, NoopStorage, PassThroughContext, TurnRequest, duration_to_ms,
-    is_first_token_event, now_unix_ms,
+    AgentRuntime, CompactionExecutionOutcome, CompactionRunEnv, NoopStorage, PassThroughContext,
+    TurnRequest, duration_to_ms, is_first_token_event, now_unix_ms, run_compaction,
 };
 pub use secret::SecretString;
 pub use spi::{

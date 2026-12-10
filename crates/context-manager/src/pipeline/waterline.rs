@@ -1,0 +1,244 @@
+//! 第 0 层混合水位观测、检查点摘要锚点重构、第 1 层调度与第 3 层降级衔接。
+
+use agent_core::{
+    CompactionRecord, ContentBlock, ContextInput, ContextTelemetry, ContextUsageSource, CoreError,
+    Message, PreparedContext, Role, StoredMessage, compute_input_budget,
+};
+
+use crate::config::{
+    ContextManagerConfig, DEFAULT_AUTO_COMPACT_THRESHOLD_PERCENT,
+    MAX_AUTO_COMPACT_THRESHOLD_PERCENT, MIN_AUTO_COMPACT_THRESHOLD_PERCENT,
+    effective_budget_config,
+};
+use crate::estimate::{
+    TokenBreakdown, compute_estimated_breakdown, compute_exact_breakdown, estimate_message_tokens,
+};
+use crate::prune::{SequencedMessage, apply_hard_truncate, sanitize_sequenced_history};
+
+use super::micro_prune::apply_micro_prune;
+
+/// 根据检查点记录合成首条 `Role::User` 摘要锚点正文（第 0 层送模与第 2 层计算 `tokens_after` 共用）。
+pub(super) fn format_summary_anchor_message(record: &CompactionRecord) -> Message {
+    let mut sections = format!(
+        "<conversation_summary checkpoint=\"{}\" through_seq=\"{}\" first_kept_seq=\"{}\">\n{}\n</conversation_summary>",
+        record.id, record.source_max_seq, record.first_kept_seq, record.summary_text
+    );
+    let read_files = &record.details.read_files;
+    let modified_files = &record.details.modified_files;
+    if !read_files.is_empty() || !modified_files.is_empty() {
+        sections.push_str("\n<workspace_files>");
+        if !modified_files.is_empty() {
+            sections.push_str("\nmodified: ");
+            sections.push_str(&modified_files.join(", "));
+        }
+        if !read_files.is_empty() {
+            sections.push_str("\nread_only: ");
+            sections.push_str(&read_files.join(", "));
+        }
+        sections.push_str("\n</workspace_files>");
+    }
+    Message {
+        role: Role::User,
+        content: vec![ContentBlock::Text { text: sections }],
+    }
+}
+
+/// 按检查点 `first_kept_seq` 切片历史并拼接合成摘要锚点（保留每条消息原始 `seq` 以便增量核算）。
+pub(super) fn assemble_sequenced_messages(
+    mut history: Vec<StoredMessage>,
+    latest_compaction: Option<&CompactionRecord>,
+) -> Vec<SequencedMessage> {
+    history.sort_by_key(|m| m.seq);
+    let min_kept_seq = latest_compaction.map_or(0, |cp| cp.first_kept_seq);
+    let mut out = Vec::with_capacity(history.len() + usize::from(latest_compaction.is_some()));
+    if let Some(cp) = latest_compaction {
+        out.push(SequencedMessage {
+            seq: None,
+            message: format_summary_anchor_message(cp),
+        });
+    }
+    for item in history {
+        if item.seq >= min_kept_seq {
+            out.push(SequencedMessage {
+                seq: Some(item.seq),
+                message: item.message,
+            });
+        }
+    }
+    out
+}
+
+pub(super) fn compute_auto_compact_threshold(
+    input_budget: u64,
+    config: &ContextManagerConfig,
+    threshold_override: Option<u8>,
+) -> u64 {
+    let pct = u64::from(
+        threshold_override
+            .unwrap_or(DEFAULT_AUTO_COMPACT_THRESHOLD_PERCENT)
+            .clamp(
+                MIN_AUTO_COMPACT_THRESHOLD_PERCENT,
+                MAX_AUTO_COMPACT_THRESHOLD_PERCENT,
+            ),
+    );
+    let pct_limit =
+        u64::try_from((u128::from(input_budget) * u128::from(pct)) / 100).unwrap_or(u64::MAX);
+    // 在极小测试窗口上将 compact_buffer 上限按 input_budget / 5 缩放，避免阈值塌缩为 1，
+    // 在常规窗口（>= 82k）完整保留 DEFAULT_COMPACT_BUFFER_TOKENS（16_384）。
+    let scaled_buffer = config.compact_buffer_tokens.min(input_budget / 5);
+    let buffer_limit = input_budget.saturating_sub(scaled_buffer);
+    pct_limit.min(buffer_limit).max(1)
+}
+
+#[derive(Clone, Copy)]
+struct BudgetEnvelope {
+    window: u64,
+    input_budget: u64,
+    threshold: u64,
+}
+
+fn build_telemetry(
+    breakdown: TokenBreakdown,
+    envelope: BudgetEnvelope,
+    usage_source: ContextUsageSource,
+    compaction_recommended: bool,
+    applied_micro_prune: bool,
+    applied_hard_truncate: bool,
+) -> ContextTelemetry {
+    ContextTelemetry {
+        used_tokens: breakdown.used,
+        system_tokens: breakdown.system,
+        tools_tokens: breakdown.tools,
+        messages_tokens: breakdown.messages,
+        window_tokens: envelope.window,
+        input_budget_tokens: envelope.input_budget,
+        auto_compact_threshold_tokens: envelope.threshold,
+        usage_source,
+        compaction_recommended,
+        applied_micro_prune,
+        applied_hard_truncate,
+    }
+}
+
+/// 第 0、1、3 层上下文准备与水位评估主入口（第 2 层 `Context::compact` 由运行时按推荐或超窗信号触发）。
+pub(crate) fn prepare_context(
+    config: &ContextManagerConfig,
+    input: ContextInput,
+) -> Result<PreparedContext, CoreError> {
+    let window = input
+        .max_context_tokens
+        .unwrap_or(config.budget.default_context_window);
+    let effective_budget = effective_budget_config(&config.budget, input.max_output_tokens);
+    let input_budget = compute_input_budget(window, &effective_budget)?;
+    let auto_compact_enabled = input.auto_compact_enabled.unwrap_or(false);
+    let threshold =
+        compute_auto_compact_threshold(input_budget, config, input.auto_compact_threshold_percent);
+    let envelope = BudgetEnvelope {
+        window,
+        input_budget,
+        threshold,
+    };
+
+    let ContextInput {
+        system,
+        history,
+        tools,
+        latest_compaction,
+        last_usage,
+        ..
+    } = input;
+
+    let assembled = assemble_sequenced_messages(history, latest_compaction.as_ref());
+    let mut cleaned = sanitize_sequenced_history(assembled);
+    if cleaned.is_empty() {
+        let breakdown = compute_estimated_breakdown(system.as_deref(), &tools, &[]);
+        return Ok(PreparedContext {
+            system,
+            messages: Vec::new(),
+            telemetry: build_telemetry(
+                breakdown,
+                envelope,
+                ContextUsageSource::Estimated,
+                auto_compact_enabled && breakdown.used >= threshold,
+                false,
+                false,
+            ),
+        });
+    }
+
+    // 第 1 层：低水位零前缀扰动，仅针对超软上限的单个 ToolResult 文本头尾软截断。
+    let applied_micro_prune = if config.micro_prune_enabled {
+        apply_micro_prune(config, &mut cleaned, input_budget)
+    } else {
+        false
+    };
+
+    let plain_messages: Vec<Message> = cleaned.iter().map(|item| item.message.clone()).collect();
+    let offline = compute_estimated_breakdown(system.as_deref(), &tools, &plain_messages);
+    let min_kept_seq = latest_compaction.as_ref().map_or(0, |cp| cp.first_kept_seq);
+
+    let exact_usage = last_usage.filter(|u| u.input_tokens > 0 && u.through_seq >= min_kept_seq);
+    let (pre_source, pre_breakdown) = if let Some(anchor) = exact_usage {
+        let delta_tokens = cleaned
+            .iter()
+            .filter(|item| item.seq.is_some_and(|seq| seq > anchor.through_seq))
+            .fold(0u64, |acc, item| {
+                acc.saturating_add(estimate_message_tokens(&item.message))
+            });
+        let total = anchor
+            .input_tokens
+            .saturating_add(anchor.output_tokens)
+            .saturating_add(delta_tokens);
+        (
+            ContextUsageSource::ExactPlusDelta,
+            compute_exact_breakdown(system.as_deref(), &tools, total),
+        )
+    } else {
+        (ContextUsageSource::Estimated, offline)
+    };
+
+    let compaction_recommended = auto_compact_enabled && pre_breakdown.used >= threshold;
+    let needs_hard_truncate = offline.used > input_budget || pre_breakdown.used > input_budget;
+    if !needs_hard_truncate {
+        return Ok(PreparedContext {
+            system,
+            messages: plain_messages,
+            telemetry: build_telemetry(
+                pre_breakdown,
+                envelope,
+                pre_source,
+                compaction_recommended,
+                applied_micro_prune,
+                false,
+            ),
+        });
+    }
+
+    // 若精确口径超出输入预算而离线估算尚低估，收紧第 3 层目标预算，确保仍能裁掉足以抵消超额的历史轮次。
+    let hard_budget = if pre_breakdown.used > input_budget && offline.used <= input_budget {
+        let excess = pre_breakdown.used.saturating_sub(input_budget);
+        offline.used.saturating_sub(excess).min(input_budget).max(1)
+    } else {
+        input_budget
+    };
+
+    let truncated_messages =
+        apply_hard_truncate(plain_messages, system.as_deref(), &tools, hard_budget);
+    let post_breakdown =
+        compute_estimated_breakdown(system.as_deref(), &tools, &truncated_messages);
+    let recommended =
+        compaction_recommended || (auto_compact_enabled && post_breakdown.used >= threshold);
+
+    Ok(PreparedContext {
+        system,
+        messages: truncated_messages,
+        telemetry: build_telemetry(
+            post_breakdown,
+            envelope,
+            ContextUsageSource::Estimated,
+            recommended,
+            applied_micro_prune,
+            true,
+        ),
+    })
+}

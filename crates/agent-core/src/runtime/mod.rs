@@ -3,6 +3,7 @@
 //! 串联 `Context`、`Hook`、`ModelProvider`、`ResponseAccumulator`、`Tool`、`ApprovalHandler`
 //! 与 `Storage`，保持严格的生命周期事件顺序与步末原子消息配对不变量。
 
+mod compaction;
 mod defaults;
 mod futures;
 mod state;
@@ -18,16 +19,26 @@ use std::sync::Arc;
 use serde::{Deserialize, Serialize};
 
 use crate::cancel::CancelToken;
+use crate::compaction::CompactionTriggerKind;
 use crate::error::CoreError;
-use crate::ir::{AgentEvent, LastStepUsage, Message, ReasoningConfig, Role, RunResult, StopReason};
+use crate::ir::{
+    AgentEvent, LastStepUsage, Message, ModelResponse, ReasoningConfig, Role, RunResult, StopReason,
+};
 use crate::spi::{ApprovalHandler, BoxFuture, Context, Hook, ModelProvider, Storage, Tool};
 
+pub use compaction::{CompactionExecutionOutcome, CompactionRunEnv, run_compaction};
 pub use defaults::{NoopStorage, PassThroughContext, now_unix_ms};
 pub use trace::{duration_to_ms, is_first_token_event};
 
-use step::{StepFlow, emit_event};
+use compaction::build_compaction_request;
+use step::{StepFlow, StreamOutcome, TurnState, emit_event};
 use tool_dispatch::extract_tool_uses;
 use trace::StepTrace;
+
+enum SingleStepFlow {
+    AdvanceStep,
+    Finish(Box<Result<RunResult, CoreError>>),
+}
 
 /// 发起单轮 ReAct 执行的输入请求。
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -205,7 +216,8 @@ impl AgentRuntime {
         };
 
         let limit = request.max_steps.map_or(u32::MAX, NonZeroU32::get);
-        for step_index in 0..limit {
+        let mut step_index: u32 = 0;
+        while state.steps_completed < limit {
             if cancel.is_cancelled() {
                 // 步间取消：本步尚未开始，直接通过显式 TurnOutcomeRecord 落盘终态，不写入伪步骤 Trace（ADR-0024 第 2 节）。
                 return state
@@ -213,76 +225,336 @@ impl AgentRuntime {
                     .await;
             }
 
-            emit_event(
-                &self.hooks,
-                &mut event_sink,
-                AgentEvent::StepStarted {
-                    session_id: state.session_id.clone(),
-                    step_index,
-                    model: Some(request.model.clone()),
-                },
-            )
-            .await;
-            let mut step = StepTrace::new(step_index, request.model.clone());
-
-            let model_request = match self
-                .prepare_model_request(&request, &mut state, &mut step, &cancel, &mut event_sink)
+            match self
+                .run_single_step(step_index, &request, &mut state, &cancel, &mut event_sink)
                 .await
             {
-                StepFlow::Continue(model_request) => model_request,
-                StepFlow::Finish(terminal) => return *terminal,
-            };
-
-            let response = match self
-                .stream_model_response(
-                    model_request,
-                    &mut state,
-                    &mut step,
-                    &cancel,
-                    &mut event_sink,
-                )
-                .await
-            {
-                StepFlow::Continue(response) => response,
-                StepFlow::Finish(terminal) => return *terminal,
-            };
-
-            let assistant_message = Message {
-                role: Role::Assistant,
-                content: response.content.clone(),
-            };
-            let tool_uses = extract_tool_uses(&response.content);
-
-            if response.stop_reason != StopReason::ToolUse || tool_uses.is_empty() {
-                return self
-                    .finalize_terminal_step(
-                        state,
-                        &step,
-                        &response,
-                        assistant_message,
-                        &tool_uses,
-                        &mut event_sink,
-                    )
-                    .await;
-            }
-
-            if let StepFlow::Finish(terminal) = self
-                .execute_tool_step(
-                    &mut state,
-                    &mut step,
-                    assistant_message,
-                    &tool_uses,
-                    &cancel,
-                    &mut event_sink,
-                )
-                .await
-            {
-                return *terminal;
+                SingleStepFlow::AdvanceStep => {
+                    let Some(next) = step_index.checked_add(1) else {
+                        break;
+                    };
+                    step_index = next;
+                }
+                SingleStepFlow::Finish(terminal) => return *terminal,
             }
         }
 
         state
             .finish_max_steps(&*self.storage, &self.hooks, &mut event_sink)
             .await
+    }
+
+    async fn run_single_step<F>(
+        &self,
+        step_index: u32,
+        request: &TurnRequest,
+        state: &mut TurnState,
+        cancel: &CancelToken,
+        event_sink: &mut F,
+    ) -> SingleStepFlow
+    where
+        F: FnMut(&AgentEvent) + Send,
+    {
+        emit_event(
+            &self.hooks,
+            event_sink,
+            AgentEvent::StepStarted {
+                session_id: state.session_id.clone(),
+                step_index,
+                model: Some(request.model.clone()),
+            },
+        )
+        .await;
+        let mut step = StepTrace::new(step_index, request.model.clone());
+
+        let response = loop {
+            let allow_auto_compact = !step.overflow_attempted && !state.awaiting_overflow_retry;
+            let model_request = match self
+                .prepare_model_request(
+                    request,
+                    state,
+                    &mut step,
+                    allow_auto_compact,
+                    cancel,
+                    event_sink,
+                )
+                .await
+            {
+                StepFlow::Continue(model_request) => model_request,
+                StepFlow::Finish(terminal) => return SingleStepFlow::Finish(terminal),
+            };
+
+            match self
+                .stream_model_response_or_overflow(
+                    model_request,
+                    state,
+                    &mut step,
+                    cancel,
+                    event_sink,
+                )
+                .await
+            {
+                StreamOutcome::Completed(response) => break response,
+                StreamOutcome::PreOutputOverflow(err) => {
+                    if step.overflow_attempted
+                        || state.awaiting_overflow_retry
+                        || state.consecutive_compaction_failures >= 2
+                    {
+                        return SingleStepFlow::Finish(Box::new(
+                            self.abort_step_and_finish(state, &step, err, event_sink)
+                                .await,
+                        ));
+                    }
+                    step.overflow_attempted = true;
+                    if let StepFlow::Finish(terminal) = self
+                        .recover_pre_output_overflow(request, state, &step, err, cancel, event_sink)
+                        .await
+                    {
+                        return SingleStepFlow::Finish(terminal);
+                    }
+                    step.reset_for_retry(&request.model);
+                }
+                StreamOutcome::Finished(terminal) => return SingleStepFlow::Finish(terminal),
+            }
+        };
+
+        self.handle_model_response(request, state, &mut step, response, cancel, event_sink)
+            .await
+    }
+
+    async fn recover_pre_output_overflow<F>(
+        &self,
+        request: &TurnRequest,
+        state: &mut TurnState,
+        step: &StepTrace,
+        overflow_err: CoreError,
+        cancel: &CancelToken,
+        event_sink: &mut F,
+    ) -> StepFlow<()>
+    where
+        F: FnMut(&AgentEvent) + Send,
+    {
+        let compact_req = build_compaction_request(
+            request,
+            state,
+            self.provider.protocol(),
+            CompactionTriggerKind::OverflowRecovery,
+        );
+        match self.compact(compact_req, cancel, event_sink).await {
+            Ok(CompactionExecutionOutcome::Compacted(record)) => {
+                state.apply_compacted_record(*record);
+                state.awaiting_overflow_retry = true;
+                StepFlow::Continue(())
+            }
+            Ok(CompactionExecutionOutcome::NoChange) => StepFlow::finish(
+                self.abort_step_and_finish(state, step, overflow_err, event_sink)
+                    .await,
+            ),
+            Err(CoreError::Cancelled) => StepFlow::finish(
+                self.abort_step_and_finish(state, step, CoreError::Cancelled, event_sink)
+                    .await,
+            ),
+            Err(_) if cancel.is_cancelled() => StepFlow::finish(
+                self.abort_step_and_finish(state, step, CoreError::Cancelled, event_sink)
+                    .await,
+            ),
+            Err(compact_err) => {
+                state.consecutive_compaction_failures =
+                    state.consecutive_compaction_failures.saturating_add(1);
+                StepFlow::finish(
+                    self.abort_step_and_finish(state, step, compact_err, event_sink)
+                        .await,
+                )
+            }
+        }
+    }
+
+    async fn handle_model_response<F>(
+        &self,
+        request: &TurnRequest,
+        state: &mut TurnState,
+        step: &mut StepTrace,
+        response: ModelResponse,
+        cancel: &CancelToken,
+        event_sink: &mut F,
+    ) -> SingleStepFlow
+    where
+        F: FnMut(&AgentEvent) + Send,
+    {
+        if response.stop_reason == StopReason::ContextWindowExceeded {
+            return self
+                .handle_path2_overflow(request, state, step, cancel, event_sink)
+                .await;
+        }
+
+        state.awaiting_overflow_retry = false;
+        let assistant_message = Message {
+            role: Role::Assistant,
+            content: response.content.clone(),
+        };
+        let tool_uses = extract_tool_uses(&response.content);
+
+        if response.stop_reason != StopReason::ToolUse || tool_uses.is_empty() {
+            let owned_state = std::mem::replace(
+                state,
+                TurnState {
+                    session_id: String::new(),
+                    total_usage: response.usage,
+                    turn_messages: Vec::new(),
+                    steps_completed: 0,
+                    history: Vec::new(),
+                    next_seq: 0,
+                    tool_definitions: Vec::new(),
+                    scope: trace::TraceScope {
+                        session_id: String::new(),
+                        run_id: String::new(),
+                        turn_seq: 0,
+                    },
+                    last_trace_persisted_at_ms: None,
+                    last_assistant_msg_persisted_at_ms: None,
+                    latest_compaction: None,
+                    last_usage: None,
+                    consecutive_compaction_failures: 0,
+                    awaiting_overflow_retry: false,
+                },
+            );
+            return SingleStepFlow::Finish(Box::new(
+                self.finalize_terminal_step(
+                    owned_state,
+                    step,
+                    &response,
+                    assistant_message,
+                    &tool_uses,
+                    event_sink,
+                )
+                .await,
+            ));
+        }
+
+        match self
+            .execute_tool_step(
+                state,
+                step,
+                assistant_message,
+                &tool_uses,
+                cancel,
+                event_sink,
+            )
+            .await
+        {
+            StepFlow::Continue(()) => SingleStepFlow::AdvanceStep,
+            StepFlow::Finish(terminal) => SingleStepFlow::Finish(terminal),
+        }
+    }
+
+    async fn handle_path2_overflow<F>(
+        &self,
+        request: &TurnRequest,
+        state: &mut TurnState,
+        step: &StepTrace,
+        cancel: &CancelToken,
+        event_sink: &mut F,
+    ) -> SingleStepFlow
+    where
+        F: FnMut(&AgentEvent) + Send,
+    {
+        // Path 2：不持久化残缺助手消息、不推进 steps_completed，仅提交 Completed(ContextWindowExceeded) Trace 并清除用量锚点。
+        state.last_usage = None;
+        let step_finished = match self.commit_step_trace(&state.scope, step).await {
+            Ok((event, trace_ts)) => {
+                state.record_trace_persisted(trace_ts);
+                event
+            }
+            Err(CoreError::Cancelled) => {
+                return SingleStepFlow::Finish(Box::new(
+                    state
+                        .finish_cancelled(&*self.storage, &self.hooks, event_sink)
+                        .await,
+                ));
+            }
+            Err(err) => {
+                return SingleStepFlow::Finish(Box::new(
+                    state
+                        .finish_failed(&*self.storage, &self.hooks, event_sink, err)
+                        .await,
+                ));
+            }
+        };
+        emit_event(&self.hooks, event_sink, step_finished).await;
+
+        if cancel.is_cancelled() {
+            return SingleStepFlow::Finish(Box::new(
+                state
+                    .finish_cancelled(&*self.storage, &self.hooks, event_sink)
+                    .await,
+            ));
+        }
+        if step.overflow_attempted
+            || state.awaiting_overflow_retry
+            || state.consecutive_compaction_failures >= 2
+        {
+            return SingleStepFlow::Finish(Box::new(
+                state
+                    .finish_failed(
+                        &*self.storage,
+                        &self.hooks,
+                        event_sink,
+                        CoreError::Provider {
+                            message:
+                                "模型在超窗恢复或连续压缩失败熔断后仍返回 context_window_exceeded"
+                                    .into(),
+                            status_code: None,
+                            retryable: false,
+                            code: Some("context_length_exceeded".into()),
+                        },
+                    )
+                    .await,
+            ));
+        }
+
+        let compact_req = build_compaction_request(
+            request,
+            state,
+            self.provider.protocol(),
+            CompactionTriggerKind::OverflowRecovery,
+        );
+        match self.compact(compact_req, cancel, event_sink).await {
+            Ok(CompactionExecutionOutcome::Compacted(record)) => {
+                state.apply_compacted_record(*record);
+                state.awaiting_overflow_retry = true;
+                SingleStepFlow::AdvanceStep
+            }
+            Ok(CompactionExecutionOutcome::NoChange) => SingleStepFlow::Finish(Box::new(
+                state
+                    .finish_failed(
+                        &*self.storage,
+                        &self.hooks,
+                        event_sink,
+                        CoreError::Context {
+                            message: "模型返回 context_window_exceeded，但当前会话历史无可安全压缩的切分点".into(),
+                        },
+                    )
+                    .await,
+            )),
+            Err(CoreError::Cancelled) => SingleStepFlow::Finish(Box::new(
+                state
+                    .finish_cancelled(&*self.storage, &self.hooks, event_sink)
+                    .await,
+            )),
+            Err(_) if cancel.is_cancelled() => SingleStepFlow::Finish(Box::new(
+                state
+                    .finish_cancelled(&*self.storage, &self.hooks, event_sink)
+                    .await,
+            )),
+            Err(compact_err) => {
+                state.consecutive_compaction_failures =
+                    state.consecutive_compaction_failures.saturating_add(1);
+                SingleStepFlow::Finish(Box::new(
+                    state
+                        .finish_failed(&*self.storage, &self.hooks, event_sink, compact_err)
+                        .await,
+                ))
+            }
+        }
     }
 }

@@ -13,7 +13,7 @@ use agent_core::{
     read_unpoisoned, write_unpoisoned,
 };
 use approval_policy::PolicyRule;
-use context_budget::ContextBudgetPlugin;
+use context_manager::ContextManagerPlugin;
 use provider_anthropic::AnthropicProvider;
 use provider_openai_chat::OpenAiChatProvider;
 use provider_openai_responses::OpenAiResponsesProvider;
@@ -255,7 +255,7 @@ impl RuntimeOrchestrator {
     pub(super) fn new(credentials: Arc<dyn CredentialStore>, http_client: reqwest::Client) -> Self {
         Self {
             credentials,
-            context: Arc::new(ContextBudgetPlugin::default()),
+            context: Arc::new(ContextManagerPlugin::default()),
             tools: Vec::new(),
             shell_probe: Arc::new(HostShellProbe),
             http_client,

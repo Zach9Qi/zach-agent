@@ -1,4 +1,4 @@
-//! 集成测试：验证 `AgentRuntime` 挂载 `ContextBudgetPlugin` 后，
+//! 集成测试：验证 `AgentRuntime` 挂载 `ContextManagerPlugin` 后，
 //! 多轮对话与多步 ReAct 工具循环按窗口裁剪发给模型的请求，且 `Storage` 完整保留未裁剪历史。
 
 use std::collections::{HashMap, VecDeque};
@@ -13,7 +13,7 @@ use agent_core::{
     SessionRecord, StopReason, Storage, StoredMessage, StreamBlockDelta, StreamBlockKind, Tool,
     ToolCallContext, ToolDefinition, ToolOutput, ToolResultContent, TraceEntry, TurnRequest,
 };
-use context_budget::{ContextBudgetConfig, ContextBudgetPlugin, estimate_request_tokens};
+use context_manager::{ContextBudgetConfig, ContextManagerPlugin, estimate_request_tokens};
 use futures_core::Stream;
 use serde_json::json;
 
@@ -111,24 +111,24 @@ impl Storage for MemoryStorage {
         &'a self,
         session_id: &'a str,
     ) -> BoxFuture<'a, Result<Option<SessionRecord>, CoreError>> {
-        let found = self
+        let out = self
             .sessions
             .lock()
             .expect("sessions 锁中毒")
             .get(session_id)
             .cloned();
-        Box::pin(std::future::ready(Ok(found)))
+        Box::pin(std::future::ready(Ok(out)))
     }
 
     fn list_sessions(&self) -> BoxFuture<'_, Result<Vec<SessionRecord>, CoreError>> {
-        let list = self
+        let out: Vec<_> = self
             .sessions
             .lock()
             .expect("sessions 锁中毒")
             .values()
             .cloned()
             .collect();
-        Box::pin(std::future::ready(Ok(list)))
+        Box::pin(std::future::ready(Ok(out)))
     }
 
     fn append_messages<'a>(
@@ -149,14 +149,14 @@ impl Storage for MemoryStorage {
         &'a self,
         session_id: &'a str,
     ) -> BoxFuture<'a, Result<Vec<StoredMessage>, CoreError>> {
-        let list = self
+        let out = self
             .messages
             .lock()
             .expect("messages 锁中毒")
             .get(session_id)
             .cloned()
             .unwrap_or_default();
-        Box::pin(std::future::ready(Ok(list)))
+        Box::pin(std::future::ready(Ok(out)))
     }
 
     fn append_traces<'a>(
@@ -177,14 +177,14 @@ impl Storage for MemoryStorage {
         &'a self,
         session_id: &'a str,
     ) -> BoxFuture<'a, Result<Vec<TraceEntry>, CoreError>> {
-        let list = self
+        let out = self
             .traces
             .lock()
             .expect("traces 锁中毒")
             .get(session_id)
             .cloned()
             .unwrap_or_default();
-        Box::pin(std::future::ready(Ok(list)))
+        Box::pin(std::future::ready(Ok(out)))
     }
 
     fn rename_session<'a>(
@@ -192,10 +192,10 @@ impl Storage for MemoryStorage {
         session_id: &'a str,
         title: &'a str,
     ) -> BoxFuture<'a, Result<Option<SessionRecord>, CoreError>> {
-        let mut guard = self.sessions.lock().expect("sessions 锁中毒");
-        let updated = guard.get_mut(session_id).map(|rec| {
-            rec.title = title.to_owned();
-            rec.clone()
+        let mut sessions = self.sessions.lock().expect("sessions 锁中毒");
+        let updated = sessions.get_mut(session_id).map(|s| {
+            s.title = title.to_owned();
+            s.clone()
         });
         Box::pin(std::future::ready(Ok(updated)))
     }
@@ -205,10 +205,10 @@ impl Storage for MemoryStorage {
         session_id: &'a str,
         workspace_root: Option<&'a str>,
     ) -> BoxFuture<'a, Result<Option<SessionRecord>, CoreError>> {
-        let mut guard = self.sessions.lock().expect("sessions 锁中毒");
-        let updated = guard.get_mut(session_id).map(|rec| {
-            rec.workspace_root = workspace_root.map(str::to_owned);
-            rec.clone()
+        let mut sessions = self.sessions.lock().expect("sessions 锁中毒");
+        let updated = sessions.get_mut(session_id).map(|s| {
+            s.workspace_root = workspace_root.map(ToOwned::to_owned);
+            s.clone()
         });
         Box::pin(std::future::ready(Ok(updated)))
     }
@@ -220,14 +220,6 @@ impl Storage for MemoryStorage {
             .expect("sessions 锁中毒")
             .remove(session_id)
             .is_some();
-        self.messages
-            .lock()
-            .expect("messages 锁中毒")
-            .remove(session_id);
-        self.traces
-            .lock()
-            .expect("traces 锁中毒")
-            .remove(session_id);
         Box::pin(std::future::ready(Ok(existed)))
     }
 
@@ -337,8 +329,9 @@ impl Tool for EchoChunkTool {
             .get("chunk")
             .and_then(serde_json::Value::as_str)
             .unwrap_or("unknown");
-        // 每个数据块产出一大段可识别内容，触发后续步骤按原子工具组裁剪。
-        let body = format!("[{label}] {}", "工作区数据内容片段".repeat(35));
+        // 每个数据块控制在 ~250 tokens（低于 1200 窗口第 1 层单块 300 token 软上限），
+        // 但锚点 + 2 组仍超过输入预算 900，精确检验第 3 层整组淘汰旧工具组行为。
+        let body = format!("[{label}] {}", "工作区数据内容片段".repeat(16));
         Box::pin(std::future::ready(Ok(ToolOutput {
             content: vec![ToolResultContent::Text(body)],
             is_error: false,
@@ -406,13 +399,14 @@ fn react_multi_step_prunes_older_tool_groups_while_storage_keeps_full_history() 
         final_text_script("最终总结"),
     ]);
 
-    let context = Arc::new(ContextBudgetPlugin::new(ContextBudgetConfig::default()));
+    let context = Arc::new(ContextManagerPlugin::with_budget(
+        ContextBudgetConfig::default(),
+    ));
     let runtime = AgentRuntime::new(Arc::new(provider))
         .with_storage(Arc::clone(&storage) as Arc<dyn Storage>)
         .with_context(context)
         .with_tools(vec![Arc::new(EchoChunkTool)]);
 
-    // 预先写入一轮很长的旧历史对话，测试跨轮 + 末轮多步双重裁剪。
     let old_turn = vec![
         StoredMessage {
             id: "msg_1".into(),
@@ -447,13 +441,14 @@ fn react_multi_step_prunes_older_tool_groups_while_storage_keeps_full_history() 
         vec![Message {
             role: Role::User,
             content: vec![ContentBlock::Text {
-                text: "CURRENT_ANCHOR_USER 请分两步读取数据块并总结".into(),
+                text: format!(
+                    "CURRENT_ANCHOR_USER 请分两步读取数据块并总结 {}",
+                    "补充上下文约束".repeat(12)
+                ),
             }],
         }],
     );
     req.system = Some("你是严格遵循工具结果的代码助手".into());
-    // 窗口 1200 -> 25% 封顶预留 300 -> 输入预算 900：
-    // 足以容纳 [anchor_user + 1 组工具交互]，装不下旧轮次或同时 2 组工具交互。
     req.max_context_tokens = Some(1_200);
 
     let cancel = CancelSource::new();
@@ -464,15 +459,12 @@ fn react_multi_step_prunes_older_tool_groups_while_storage_keeps_full_history() 
     let requests = seen_requests.lock().expect("seen_requests 锁中毒");
     assert_eq!(requests.len(), 3);
 
-    // 第 1 步：旧历史轮次应已被裁掉，仅剩当前用户提问。
     assert_eq!(requests[0].messages.len(), 1);
     assert_eq!(requests[0].messages[0].role, Role::User);
     let step0_json = serde_json::to_string(&requests[0].messages).expect("序列化失败");
     assert!(!step0_json.contains("OLD_TURN_USER"));
     assert!(step0_json.contains("CURRENT_ANCHOR_USER"));
 
-    // 第 3 步（2 轮工具调用之后）：anchor_user 必须固定在首条，第 1 组工具交互应整组裁掉，
-    // 仅保留最新第 2 组配对的 ToolUse("call_step2") + ToolResult("call_step2")。
     let step2 = &requests[2];
     assert_eq!(step2.messages[0].role, Role::User);
     let step2_json = serde_json::to_string(&step2.messages).expect("序列化失败");
@@ -491,7 +483,6 @@ fn react_multi_step_prunes_older_tool_groups_while_storage_keeps_full_history() 
         "发往模型的请求必须落在输入预算 900 以内"
     );
 
-    // 关键不变量：Storage 必须完整保留旧轮次 + 全部 2 步工具调用 + 最终回复（共 2 + 1 + 2 + 2 + 1 = 8 条）。
     let persisted = block_on(storage.load_messages("sess_1")).expect("读取持久化历史失败");
     assert_eq!(persisted.len(), 8);
     let persisted_json = serde_json::to_string(&persisted).expect("序列化持久化历史失败");

@@ -1,7 +1,7 @@
 [package]
-name = "context-budget"
+name = "context-manager"
 version = "0.1.0"
-description = "zach-agent 基础上下文预算插件：按模型窗口确定性裁剪历史并保留工具调用配对"
+description = "zach-agent 四层渐进式上下文管理插件：混合水位估算、微裁剪保护、检查点增量摘要与确定性兜底"
 edition.workspace = true
 rust-version.workspace = true
 license.workspace = true
