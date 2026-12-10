@@ -1,9 +1,11 @@
 ---
-status: proposed
-updated: 2026-12-09
+status: accepted
+updated: 2026-12-10
 ---
 
 # ADR-0021 配置文件拆分、服务商预设注册表、兼容选项收敛与保存后模型同步契约（部分取代 0013、0014）
+
+> 后续演进：第 1、2 节的模块落点（`config_store`、`provider_config`、`settings_config`、`policy_config`、`provider_presets`）、`ChatRuntime::new(config_dir, credentials)` 双参构造签名与 `providers_and_policy` 集成测试已由 [ADR-0024](0024-headless-agent-runtime-and-turn-outcomes.md)（`T-075`）整体迁入无头 `crates/agent-runtime/`，`src-tauri/src/` 仅保留 5 个纯桌面壳文件；第 5 节的 `capabilities/default.json` 命令清单随后经 `T-061`、[ADR-0022](0022-terminal-shell-selection-and-syntax-scoped-approval.md) 与 [ADR-0023](0023-message-timestamps-and-session-rewind.md) 扩展至 25 项。配置文件语义、预设注册表与密钥安全边界保持不变。
 
 ## 背景
 

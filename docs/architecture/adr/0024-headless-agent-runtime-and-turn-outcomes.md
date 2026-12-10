@@ -1,11 +1,11 @@
 ---
-status: proposed
+status: accepted
 updated: 2026-12-10
 ---
 
 # ADR-0024 无头运行时抽离、显式回合终态记录与前端共享/开发隔离层契约
 
-演进 [ADR-0003](0003-layering-enforcement.md)、[ADR-0006](0006-ui-design-system-and-harness.md)、[ADR-0010](0010-tauri-ipc-streaming-and-window-shell.md)、[ADR-0011](0011-sqlite-persistence-and-trace-timeline-contract.md) 与 [ADR-0020](0020-architecture-boundaries-and-primitives-extraction.md)。
+演进 [ADR-0003](0003-layering-enforcement.md)、[ADR-0006](0006-ui-design-system-and-harness.md)、[ADR-0010](0010-tauri-ipc-streaming-and-window-shell.md)、[ADR-0011](0011-sqlite-persistence-and-trace-timeline-contract.md)、[ADR-0020](0020-architecture-boundaries-and-primitives-extraction.md)、[ADR-0021](0021-config-file-split-and-provider-presets.md) 与 [ADR-0023](0023-message-timestamps-and-session-rewind.md)。
 
 ## 背景
 

@@ -53,7 +53,7 @@ task: T-078
 
 ## 设计要点
 
-- 遵循 [testing-strategy.md](../quality/testing-strategy.md) 第 4 节“短测 + 共享夹具”原则与 [arch-and-harness-remediation.md](../exec-plans/active/arch-and-harness-remediation.md) Wave 3 · PR-09 约定。
+- 遵循 [testing-strategy.md](../quality/testing-strategy.md) 第 4 节“短测 + 共享夹具”原则与 [arch-and-harness-remediation.md](../exec-plans/completed/arch-and-harness-remediation.md) Wave 3 · PR-09 约定。
 - **保留顶层文件名作薄入口**：`integration.rs` 通过 `mod providers_and_policy;` 等挂载原文件；Rust 2024 允许 `tests/<name>.rs` 直接声明子模块对应 `tests/<name>/*.rs`，既保持单二进制快速链接，又实现零文件删除与零 `test-waivers.json` 冲突。
 - **拆分粒度**：多幕剧测试按独立行为/契约切片拆为多个 `#[test]` / `#[tokio::test]` 函数，共享的请求/夹具构造与通用断言抽入同目录 `support.rs` 或 `common/http_mock.rs`。
 
