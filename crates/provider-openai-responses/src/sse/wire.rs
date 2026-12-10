@@ -1,7 +1,7 @@
 //! OpenAI Responses SSE Wire DTO、null 兼容反序列化与纯数据映射函数。
 
 use agent_core::{PartialUsage, StopReason};
-use provider_common::deserialize_null_default;
+use provider_common::{deserialize_null_default, is_context_window_exceeded_error};
 use serde::Deserialize;
 use serde_json::Value;
 
@@ -17,6 +17,8 @@ pub(super) struct WireResponseObject {
     pub(super) id: Option<String>,
     #[serde(default)]
     pub(super) model: Option<String>,
+    #[serde(default)]
+    pub(super) status: Option<String>,
     #[serde(default, deserialize_with = "deserialize_null_default")]
     pub(super) output: Vec<WireOutputSummary>,
     #[serde(default)]
@@ -200,7 +202,13 @@ pub(super) fn map_incomplete_reason(reason: Option<&str>) -> StopReason {
     match reason {
         Some("max_output_tokens") => StopReason::MaxTokens,
         Some("content_filter") => StopReason::ContentFilter,
-        Some(other) => StopReason::Other(other.to_owned()),
+        Some(other) => {
+            if is_context_window_exceeded_error(None, Some(other), None, other) {
+                StopReason::ContextWindowExceeded
+            } else {
+                StopReason::Other(other.to_owned())
+            }
+        }
         None => StopReason::Other("incomplete".to_owned()),
     }
 }

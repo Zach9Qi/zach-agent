@@ -4,6 +4,9 @@ use agent_core::{CoreError, SecretString};
 use serde::Deserialize;
 use serde_json::Value;
 
+/// 上下文超窗错误归一化后的统一 `CoreError::Provider.code`。
+pub const CONTEXT_LENGTH_EXCEEDED_CODE: &str = "context_length_exceeded";
+
 /// 上游 JSON 错误信封（同时兼容 Anthropic `{type, error:{type, message}}` 与 OpenAI `{error:{code, type, message}}`）。
 #[derive(Debug, Deserialize)]
 pub struct HttpErrorEnvelope {
@@ -52,6 +55,266 @@ pub fn redact_message(input: &str, active_secret: Option<&SecretString>) -> Stri
     security_redact::redact_text(&exact_scrubbed)
 }
 
+fn is_auth_or_rate_code(val: &str) -> bool {
+    matches!(
+        val,
+        "rate_limit_exceeded"
+            | "rate_limit_error"
+            | "too_many_requests"
+            | "insufficient_quota"
+            | "quota_exceeded"
+            | "billing_hard_limit_reached"
+            | "authentication_error"
+            | "invalid_api_key"
+            | "permission_denied"
+    )
+}
+
+fn is_explicit_non_overflow_code(val: &str) -> bool {
+    is_auth_or_rate_code(val)
+        || matches!(
+            val,
+            "not_found_error"
+                | "model_not_found"
+                | "overloaded_error"
+                | "overloaded"
+                | "model_overloaded"
+                | "content_filter"
+                | "string_above_max_length"
+        )
+}
+
+fn is_explicit_overflow_code(val: &str) -> bool {
+    matches!(
+        val,
+        "context_length_exceeded"
+            | "model_context_window_exceeded"
+            | "context_window_exceeded"
+            | "context_length_too_long"
+            | "context_limit_exceeded"
+            | "max_context_length_exceeded"
+            | "max_context_length"
+            | "prompt_too_long"
+            | "input_too_long"
+    )
+}
+
+fn is_non_overflow_limit_message(msg: &str) -> bool {
+    const RATE_OR_QUOTA_MARKERS: &[&str] = &[
+        "tokens per min",
+        "requests per min",
+        "tokens per sec",
+        "tokens per day",
+        "requests per day",
+        "(tpm)",
+        "(rpm)",
+        "(tpd)",
+        "tpm:",
+        "rpm:",
+        "rate limit",
+        "rate_limit",
+        "too many requests",
+        "quota",
+        "billing",
+        "credits",
+        "每分钟",
+        "速率限制",
+        "限流",
+        "配额",
+        "余额",
+    ];
+    if RATE_OR_QUOTA_MARKERS.iter().any(|m| msg.contains(m)) {
+        return true;
+    }
+
+    let mentions_output_param = msg.contains("max_tokens")
+        || msg.contains("max_output_tokens")
+        || msg.contains("max_completion_tokens")
+        || msg.contains("completion tokens")
+        || msg.contains("output tokens");
+    let mentions_context_or_input = msg.contains("context")
+        || msg.contains("prompt")
+        || msg.contains("input")
+        || msg.contains("messages")
+        || msg.contains("sequence length")
+        || msg.contains("n_ctx")
+        || msg.contains("max_model_len");
+    mentions_output_param && !mentions_context_or_input
+}
+
+fn matches_context_overflow_message(msg: &str) -> bool {
+    const DIRECT_PATTERNS: &[&str] = &[
+        "context_length_exceeded",
+        "context_window_exceeded",
+        "model_context_window_exceeded",
+        "maximum context length",
+        "max context length",
+        "maximum context size",
+        "context window limit",
+        "context length exceeded",
+        "context window exceeded",
+        "context size exceeded",
+        "context limit exceeded",
+        "prompt is too long",
+        "prompt too long",
+        "prompt is too large",
+        "prompt too large",
+        "input is too long",
+        "input too long",
+        "messages are too long",
+        "maximum prompt length",
+        "reduce the length of the messages",
+        "reduce the length of your prompt",
+        "reduce your prompt",
+        "reduce input length",
+        "request exceeds context",
+        "exceeds the maximum number of tokens",
+        "exceed the maximum number of tokens",
+        "too many input tokens",
+        "上下文长度超限",
+        "上下文超长",
+        "超出上下文",
+        "超出最大上下文",
+        "超出模型上下文",
+        "超过最大上下文",
+        "输入过长",
+        "输入内容过长",
+        "提示词过长",
+        "输入长度超过",
+    ];
+    if DIRECT_PATTERNS.iter().any(|p| msg.contains(p)) {
+        return true;
+    }
+
+    let has_overflow_verb = msg.contains("exceed")
+        || msg.contains("too long")
+        || msg.contains("too large")
+        || msg.contains("longer than")
+        || msg.contains("greater than")
+        || msg.contains("more than")
+        || msg.contains("over the limit");
+
+    if (msg.contains("context window")
+        || msg.contains("context length")
+        || msg.contains("context size")
+        || msg.contains("max_model_len")
+        || msg.contains("n_ctx")
+        || msg.contains("maximum sequence length")
+        || msg.contains("prompt length")
+        || (msg.contains("input length") && !msg.contains("character")))
+        && has_overflow_verb
+    {
+        return true;
+    }
+
+    if (msg.contains("input token count") || msg.contains("model token limit"))
+        && msg.contains("exceed")
+    {
+        return true;
+    }
+
+    if (msg.contains("input tokens") || msg.contains("prompt tokens")) && msg.contains("exceed") {
+        return true;
+    }
+
+    if (msg.contains("inputs tokens")
+        || msg.contains("`inputs` tokens")
+        || msg.contains("input tokens"))
+        && msg.contains("must be <=")
+    {
+        return true;
+    }
+
+    msg.contains("too many tokens")
+        && !msg.contains("per sec")
+        && !msg.contains("per min")
+        && !msg.contains("per hour")
+        && !msg.contains("per day")
+}
+
+/// 判断上游错误状态码、错误码/类型与错误文本是否指示请求超出模型上下文窗口。
+///
+/// 仅在 `status` 为 `None` 或 `400 | 413 | 422 | 500` 时判定，
+/// 并显式排除限流（TPM/RPM/配额）、鉴权及纯输出上限参数校验错误，避免误触发上下文压缩。
+#[must_use]
+pub fn is_context_window_exceeded_error(
+    status: Option<u16>,
+    code: Option<&str>,
+    kind: Option<&str>,
+    message: &str,
+) -> bool {
+    if let Some(code_num) = status
+        && !matches!(code_num, 400 | 413 | 422 | 500)
+    {
+        return false;
+    }
+
+    let norm_code = code
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(str::to_ascii_lowercase);
+    let norm_kind = kind
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(str::to_ascii_lowercase);
+
+    if norm_code.as_deref().is_some_and(is_auth_or_rate_code)
+        || norm_kind.as_deref().is_some_and(is_auth_or_rate_code)
+    {
+        return false;
+    }
+
+    if norm_code.as_deref().is_some_and(is_explicit_overflow_code)
+        || norm_kind.as_deref().is_some_and(is_explicit_overflow_code)
+    {
+        return true;
+    }
+
+    if norm_code
+        .as_deref()
+        .is_some_and(is_explicit_non_overflow_code)
+        || norm_kind
+            .as_deref()
+            .is_some_and(is_explicit_non_overflow_code)
+    {
+        return false;
+    }
+
+    let msg = message.trim().to_ascii_lowercase();
+    if msg.is_empty() || is_non_overflow_limit_message(&msg) {
+        return false;
+    }
+    matches_context_overflow_message(&msg)
+}
+
+/// 构造已脱敏的 `CoreError::Provider`，并在命中上下文超窗时统一归一化 `code` 与 `retryable = false`。
+#[must_use]
+pub fn build_normalized_provider_error(
+    status_code: Option<u16>,
+    code: Option<String>,
+    kind: Option<String>,
+    default_code: Option<&str>,
+    raw_message: &str,
+    default_retryable: bool,
+    active_secret: Option<&SecretString>,
+) -> CoreError {
+    let message = redact_message(raw_message, active_secret);
+    if is_context_window_exceeded_error(status_code, code.as_deref(), kind.as_deref(), &message) {
+        return CoreError::Provider {
+            code: Some(CONTEXT_LENGTH_EXCEEDED_CODE.to_owned()),
+            message,
+            retryable: false,
+            status_code,
+        };
+    }
+    CoreError::Provider {
+        code: code.or(kind).or_else(|| default_code.map(str::to_owned)),
+        message,
+        retryable: default_retryable,
+        status_code,
+    }
+}
+
 /// 将非 2xx HTTP 响应体映射为已脱敏的 `CoreError::Provider`。
 #[must_use]
 pub fn map_http_error(status: u16, body: &[u8], active_secret: Option<&SecretString>) -> CoreError {
@@ -64,12 +327,15 @@ pub fn map_http_error(status: u16, body: &[u8], active_secret: Option<&SecretStr
             .message
             .filter(|s| !s.is_empty())
             .unwrap_or_else(|| format!("HTTP {status}"));
-        return CoreError::Provider {
-            code: code_str.or(kind_str),
-            message: redact_message(&raw_msg, active_secret),
+        return build_normalized_provider_error(
+            Some(status),
+            code_str,
+            kind_str,
+            None,
+            &raw_msg,
             retryable,
-            status_code: Some(status),
-        };
+            active_secret,
+        );
     }
 
     let fallback = String::from_utf8_lossy(body);
@@ -79,12 +345,15 @@ pub fn map_http_error(status: u16, body: &[u8], active_secret: Option<&SecretStr
     } else {
         trimmed.to_owned()
     };
-    CoreError::Provider {
-        code: None,
-        message: redact_message(&raw_msg, active_secret),
+    build_normalized_provider_error(
+        Some(status),
+        None,
+        None,
+        None,
+        &raw_msg,
         retryable,
-        status_code: Some(status),
-    }
+        active_secret,
+    )
 }
 
 /// 将底层 `reqwest` 网络/连接/读流传输错误映射为已脱敏的 `CoreError::Provider`。
@@ -118,7 +387,10 @@ mod tests {
     use agent_core::{CoreError, SecretString};
     use serde_json::json;
 
-    use super::{is_retryable_status, map_http_error, redact_message, value_to_code_string};
+    use super::{
+        CONTEXT_LENGTH_EXCEEDED_CODE, is_context_window_exceeded_error, is_retryable_status,
+        map_http_error, redact_message, value_to_code_string,
+    };
 
     #[test]
     fn redacts_secrets_preserving_adjacent_cjk_and_dotted_sk_tokens() {
@@ -240,5 +512,54 @@ mod tests {
         assert_eq!(value_to_code_string(&json!(4002)).as_deref(), Some("4002"));
         assert_eq!(value_to_code_string(&json!("")), None);
         assert_eq!(value_to_code_string(&json!(null)), None);
+    }
+
+    #[test]
+    fn classifies_context_overflow_and_guards_false_positives() {
+        assert!(is_context_window_exceeded_error(
+            Some(400),
+            Some("invalid_request_error"),
+            None,
+            "prompt is too long: 213462 tokens > 200000 maximum",
+        ));
+        assert!(is_context_window_exceeded_error(
+            None,
+            Some("context_length_exceeded"),
+            Some("server_error"),
+            "upstream failure",
+        ));
+        assert!(!is_context_window_exceeded_error(
+            Some(429),
+            Some("context_length_exceeded"),
+            None,
+            "context window exceeded",
+        ));
+        assert!(!is_context_window_exceeded_error(
+            Some(413),
+            Some("rate_limit_exceeded"),
+            None,
+            "Request too large for model on tokens per minute (TPM)",
+        ));
+        assert!(!is_context_window_exceeded_error(
+            Some(400),
+            Some("invalid_request_error"),
+            None,
+            "max_output_tokens (50000) exceeds the maximum number of tokens allowed (16384)",
+        ));
+
+        let err = map_http_error(
+            500,
+            br#"{"error":{"type":"server_error","code":"context_length_exceeded","message":"too long"}}"#,
+            None,
+        );
+        assert!(matches!(
+            err,
+            CoreError::Provider {
+                code: Some(ref c),
+                retryable: false,
+                status_code: Some(500),
+                ..
+            } if c == CONTEXT_LENGTH_EXCEEDED_CODE
+        ));
     }
 }

@@ -8,7 +8,7 @@ use agent_core::{
     ResponseAccumulator, Role, SecretString, StopReason, StreamBlockDelta, StreamBlockKind,
     ToolResultContent,
 };
-use provider_common::SseEventDecoder;
+use provider_common::{CONTEXT_LENGTH_EXCEEDED_CODE, SseEventDecoder};
 use serde::Deserialize;
 use serde_json::{Value, json};
 
@@ -540,4 +540,127 @@ fn redacts_unprefixed_active_secret_in_sse_embedded_and_plain_errors() {
             .expect("EOF 纯文本 error 必须返回 Err");
     assert!(!format!("{plain_err}").contains(secret));
     assert!(format!("{plain_err}").contains("[REDACTED]"));
+}
+
+#[test]
+fn maps_context_overflow_finish_reasons_and_error_chunks_without_breaking_length() {
+    // 1. 终态映射：普通 length（含 vLLM token id / max_tokens 详情）严格保留 MaxTokens，显式超窗才映射 ContextWindowExceeded
+    let terminal_cases = [
+        (
+            "data: {\"id\":\"c1\",\"model\":\"gpt-4o\",\"choices\":[{\"index\":0,\"delta\":{\"content\":\"截断\"},\"finish_reason\":\"length\"}]}\n\ndata: [DONE]\n\n",
+            StopReason::MaxTokens,
+        ),
+        (
+            "data: {\"id\":\"c2\",\"model\":\"llama-3\",\"choices\":[{\"index\":0,\"delta\":{\"content\":\"截断\"},\"finish_reason\":\"length\",\"stop_reason\":128009,\"finish_details\":{\"type\":\"max_tokens\"}}]}\n\ndata: [DONE]\n\n",
+            StopReason::MaxTokens,
+        ),
+        (
+            "data: {\"id\":\"c3\",\"model\":\"gpt-4o\",\"choices\":[{\"index\":0,\"delta\":{\"content\":\"\"},\"finish_reason\":\"context_length_exceeded\"}]}\n\ndata: [DONE]\n\n",
+            StopReason::ContextWindowExceeded,
+        ),
+        (
+            "data: {\"id\":\"c4\",\"model\":\"claude-proxy\",\"choices\":[{\"index\":0,\"delta\":{\"content\":\"\"},\"finish_reason\":\"model_context_window_exceeded\"}]}\n\ndata: [DONE]\n\n",
+            StopReason::ContextWindowExceeded,
+        ),
+        (
+            "data: {\"id\":\"c5\",\"model\":\"gpt-4o\",\"choices\":[{\"index\":0,\"delta\":{\"content\":\"\"},\"finish_reason\":\"length\",\"finish_details\":{\"type\":\"context_length_exceeded\"}}]}\n\ndata: [DONE]\n\n",
+            StopReason::ContextWindowExceeded,
+        ),
+        (
+            "data: {\"id\":\"c6\",\"model\":\"vllm\",\"choices\":[{\"index\":0,\"delta\":{\"content\":\"\"},\"finish_reason\":\"length\",\"stop_reason\":\"context_window_exceeded\"}]}\n\ndata: [DONE]\n\n",
+            StopReason::ContextWindowExceeded,
+        ),
+        (
+            "data: {\"id\":\"c7\",\"model\":\"gw\",\"choices\":[{\"index\":0,\"delta\":{\"content\":\"\"},\"finish_reason\":\"length\",\"error\":{\"code\":\"context_length_exceeded\",\"message\":\"overflow\"}}]}\n\ndata: [DONE]\n\n",
+            StopReason::ContextWindowExceeded,
+        ),
+    ];
+
+    for (sse, expected) in terminal_cases {
+        let events: Vec<ModelStreamEvent> = decode_in_chunks(sse.as_bytes(), 11)
+            .into_iter()
+            .collect::<Result<Vec<_>, _>>()
+            .expect("合法终止流不应失败");
+        let mut acc = ResponseAccumulator::new();
+        for ev in &events {
+            acc.push(ev).expect("推入失败");
+        }
+        let resp = acc.finish().expect("收敛失败");
+        assert_eq!(resp.stop_reason, expected, "sse={sse}");
+    }
+
+    // 2. 顶层 error chunk、choices[0].error（OpenRouter 形态）与纯文本 event: error 超窗归一化与脱敏
+    let secret = SecretString::new("gw-chat-overflow-secret-55");
+    let error_chunks = [
+        "data: {\"error\":{\"message\":\"This model's maximum context length is 128000 tokens. gw-chat-overflow-secret-55\",\"type\":\"invalid_request_error\",\"code\":\"context_length_exceeded\"}}\n\n",
+        "data: {\"error\":{\"message\":\"prompt is too long: 150000 > 128000\",\"type\":\"server_error\"}}\n\n",
+        "data: {\"id\":\"or1\",\"choices\":[{\"index\":0,\"delta\":{\"content\":\"\"},\"finish_reason\":\"error\",\"error\":{\"code\":400,\"message\":\"Your input exceeds the context window of this model. gw-chat-overflow-secret-55\"}}]}\n\n",
+        "event: error\ndata: {\"type\":\"invalid_request_error\",\"message\":\"prompt is too long: 213462 tokens > 200000 maximum\"}\n\n",
+        "event: error\ndata: {\"type\":\"server_error\",\"message\":\"This model's maximum context length is 128000 tokens.\"}\n\n",
+        "event: error\ndata: {\"type\":\"\",\"code\":\"context_length_exceeded\",\"message\":\"overflow\"}\n\n",
+        "event: error\ndata: prompt is too long: 210000 tokens > 200000 maximum\n\n",
+    ];
+
+    for raw in error_chunks {
+        let items = decode_in_chunks_with_secret(raw.as_bytes(), 9, Some(secret.clone()));
+        assert!(
+            !items.iter().any(|item| matches!(
+                item,
+                Ok(ModelStreamEvent::BlockStart { .. } | ModelStreamEvent::MessageStart { .. })
+            )),
+            "纯错误 chunk 不得在报错前发出 MessageStart/BlockStart：raw={raw}"
+        );
+        let err = items
+            .into_iter()
+            .find_map(Result::err)
+            .expect("超窗错误帧必须返回 Err");
+        match err {
+            CoreError::Provider {
+                code,
+                message,
+                retryable,
+                ..
+            } => {
+                assert_eq!(
+                    code.as_deref(),
+                    Some(CONTEXT_LENGTH_EXCEEDED_CODE),
+                    "raw={raw}"
+                );
+                assert!(!retryable);
+                assert!(!message.contains("gw-chat-overflow-secret-55"));
+            }
+            other => panic!("预期 Provider 错误，实际：{other:?}"),
+        }
+    }
+
+    // 2b. finish_reason=length 携带超窗 choices[0].error 但未发 [DONE] 即断流时，保留超窗错误而非误报为 stream_disconnected
+    let missing_done_overflow = "data: {\"id\":\"gw1\",\"choices\":[{\"index\":0,\"delta\":{\"content\":\"\"},\"finish_reason\":\"length\",\"error\":{\"code\":\"context_length_exceeded\",\"message\":\"overflow\"}}]}\n\n";
+    let missing_done_err = decode_in_chunks(missing_done_overflow.as_bytes(), 11)
+        .into_iter()
+        .find_map(Result::err)
+        .expect("无 [DONE] 断流时必须吐出暂存的超窗错误");
+    assert!(matches!(
+        missing_done_err,
+        CoreError::Provider {
+            code: Some(ref c),
+            retryable: false,
+            ..
+        } if c == CONTEXT_LENGTH_EXCEEDED_CODE
+    ));
+
+    // 3. 负样本：choices[0].error 为 TPM 限流时保留原错误语义且不误判为超窗
+    let rate_limit_choice = "data: {\"id\":\"or2\",\"choices\":[{\"index\":0,\"delta\":{},\"finish_reason\":\"error\",\"error\":{\"status\":429,\"code\":\"rate_limit_exceeded\",\"message\":\"Request too large on tokens per minute (TPM)\"}}]}\n\n";
+    let err = decode_in_chunks(rate_limit_choice.as_bytes(), 13)
+        .into_iter()
+        .find_map(Result::err)
+        .expect("限流帧必须报错");
+    assert!(matches!(
+        err,
+        CoreError::Provider {
+            code: Some(ref c),
+            retryable: true,
+            status_code: Some(429),
+            ..
+        } if c == "rate_limit_exceeded"
+    ));
 }

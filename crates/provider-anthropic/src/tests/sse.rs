@@ -7,7 +7,7 @@ use agent_core::{
     ProtocolKind, ReasoningOpaque, ResponseAccumulator, Role, SecretString, StopReason,
     StreamBlockDelta, ToolResultContent,
 };
-use provider_common::SseEventDecoder;
+use provider_common::{CONTEXT_LENGTH_EXCEEDED_CODE, SseEventDecoder};
 use serde::Deserialize;
 use serde_json::{Value, json};
 
@@ -517,5 +517,142 @@ fn classifies_mid_utf8_and_mid_json_eof_as_stream_disconnected_and_redacts_activ
             assert!(message.contains("[REDACTED]"));
         }
         other => panic!("预期 CoreError::Provider，实际：{other:?}"),
+    }
+}
+
+#[test]
+fn normalizes_sse_context_overflow_errors_and_preserves_stop_reason_distinction() {
+    // 1. Anthropic SSE event: error 各类超窗写法均归一化为 context_length_exceeded + retryable=false
+    let overflow_cases = [
+        concat!(
+            "event: error\n",
+            "data: {\"type\":\"error\",\"error\":{\"type\":\"invalid_request_error\",\"message\":\"prompt is too long: 213462 tokens > 200000 maximum\"}}\n\n"
+        ),
+        concat!(
+            "event: error\n",
+            "data: {\"type\":\"error\",\"error\":{\"type\":\"model_context_window_exceeded\",\"message\":\"context window exceeded\"}}\n\n"
+        ),
+        concat!(
+            "event: error\n",
+            "data: {\"type\":\"error\",\"error\":{\"type\":\"overloaded_error\",\"code\":\"context_length_exceeded\",\"message\":\"gw-ant-secret-42 exceeded\"}}\n\n"
+        ),
+        concat!(
+            "event: error\n",
+            "data: {\"type\":\"error\",\"message\":\"prompt is too long: 205000 tokens > 200000 maximum\"}\n\n"
+        ),
+        concat!(
+            "event: error\n",
+            "data: {\"type\":\"invalid_request_error\",\"message\":\"prompt is too long: 213462 tokens > 200000 maximum\"}\n\n"
+        ),
+        concat!(
+            "event: error\n",
+            "data: {\"type\":\"server_error\",\"message\":\"Your input exceeds the context window of this model.\"}\n\n"
+        ),
+        concat!(
+            "event: error\n",
+            "data: {\"type\":\"\",\"code\":\"context_length_exceeded\",\"message\":\"overflow\"}\n\n"
+        ),
+        "data: {\"error\":{\"type\":\"invalid_request_error\",\"message\":\"prompt is too long: 205000 tokens > 200000 maximum\"}}\n\n",
+        "event: error\ndata: prompt is too long: 210000 > 200000\n\n",
+    ];
+    for raw in overflow_cases {
+        let err = decode_in_chunks_with_secret(
+            raw.as_bytes(),
+            9,
+            Some(SecretString::new("gw-ant-secret-42")),
+        )
+        .into_iter()
+        .find_map(Result::err)
+        .expect("超窗 event: error 必须产出 Err");
+        match err {
+            CoreError::Provider {
+                code,
+                message,
+                retryable,
+                status_code,
+            } => {
+                assert_eq!(
+                    code.as_deref(),
+                    Some(CONTEXT_LENGTH_EXCEEDED_CODE),
+                    "raw={raw}"
+                );
+                assert!(!retryable);
+                assert_eq!(status_code, None);
+                assert!(!message.contains("gw-ant-secret-42"));
+            }
+            other => panic!("预期 Provider 错误，实际：{other:?}"),
+        }
+    }
+
+    // 1b. event: error 缺少 type/code 时回退为 stream_error 且不误报为 stream_disconnected
+    let bare_err = decode_in_chunks(
+        b"event: error\ndata: {\"message\":\"bare gateway failure\"}\n\n",
+        11,
+    )
+    .into_iter()
+    .find_map(Result::err)
+    .expect("无 type 错误帧必须报错");
+    assert!(matches!(
+        bare_err,
+        CoreError::Provider {
+            code: Some(ref c),
+            retryable: false,
+            ..
+        } if c == "stream_error"
+    ));
+
+    // 2. 负样本：普通 invalid_request_error 与限流/过载事件不得误报为超窗
+    let negative_cases = [
+        (
+            "event: error\ndata: {\"type\":\"error\",\"error\":{\"type\":\"rate_limit_error\",\"message\":\"tokens per minute exceeded\"}}\n\n",
+            "rate_limit_error",
+            true,
+        ),
+        (
+            "event: error\ndata: {\"type\":\"error\",\"error\":{\"type\":\"invalid_request_error\",\"message\":\"max_tokens must be <= 4096\"}}\n\n",
+            "invalid_request_error",
+            false,
+        ),
+    ];
+    for (raw, expected_code, expected_retryable) in negative_cases {
+        let err = decode_in_chunks(raw.as_bytes(), 7)
+            .into_iter()
+            .find_map(Result::err)
+            .expect("错误帧必须产出 Err");
+        assert!(matches!(
+            err,
+            CoreError::Provider {
+                code: Some(ref c),
+                retryable,
+                ..
+            } if c == expected_code && retryable == expected_retryable
+        ));
+    }
+
+    // 3. 兼容代理别名 stop_reason 与既有 max_tokens 语义保持严格区分
+    for (wire_reason, expected_stop) in [
+        ("max_tokens", StopReason::MaxTokens),
+        (
+            "model_context_window_exceeded",
+            StopReason::ContextWindowExceeded,
+        ),
+        ("context_window_exceeded", StopReason::ContextWindowExceeded),
+        ("context_length_exceeded", StopReason::ContextWindowExceeded),
+    ] {
+        let sse = format!(
+            "event: message_start\ndata: {{\"type\":\"message_start\",\"message\":{{\"id\":\"msg_sr\",\"model\":\"claude-sonnet-4-5\",\"usage\":{{\"input_tokens\":10,\"output_tokens\":1}}}}}}\n\n\
+             event: message_delta\ndata: {{\"type\":\"message_delta\",\"delta\":{{\"stop_reason\":\"{wire_reason}\"}},\"usage\":{{\"output_tokens\":2}}}}\n\n\
+             event: message_stop\ndata: {{\"type\":\"message_stop\"}}\n\n"
+        );
+        let events: Vec<ModelStreamEvent> = decode_in_chunks(sse.as_bytes(), 11)
+            .into_iter()
+            .collect::<Result<Vec<_>, _>>()
+            .expect("合法终止流不应出错");
+        let mut acc = ResponseAccumulator::new();
+        for ev in &events {
+            acc.push(ev).expect("推入事件失败");
+        }
+        let resp = acc.finish().expect("收敛失败");
+        assert_eq!(resp.stop_reason, expected_stop, "wire={wire_reason}");
     }
 }
