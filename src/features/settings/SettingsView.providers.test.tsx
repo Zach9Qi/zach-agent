@@ -722,7 +722,7 @@ describe("SettingsView 服务商连接配置弹窗与高级参数", () => {
     expect(within(dialog).queryByLabelText("上下文窗口")).toBeNull();
     expect(
       within(dialog).getByRole("button", { name: "设置模型 claude-sonnet-4-5 上下文窗口" }),
-    ).toBeVisible();
+    ).toHaveFocus();
 
     // 3. 输入非法窗口值并收起且被模型筛选隐藏后提交：阻止提交、自动清空筛选并展开报错行。
     await user.click(

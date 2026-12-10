@@ -1,5 +1,5 @@
 import { SlidersHorizontal } from "lucide-react";
-import { useEffect, useId, useRef } from "react";
+import { useEffect, useId, useRef, type Ref } from "react";
 
 import { Button } from "@/lib/ui/button";
 import { TextField } from "@/lib/ui/text-field";
@@ -8,6 +8,7 @@ import { formatContextWindowCompact, formatExactTokenCount } from "./model-conte
 import { parseModelContextWindowInput } from "./provider-profile-draft";
 
 export interface ModelContextWindowButtonProps {
+  buttonRef?: Ref<HTMLButtonElement>;
   modelId: string;
   rawValue: string;
   expanded: boolean;
@@ -16,6 +17,7 @@ export interface ModelContextWindowButtonProps {
 }
 
 export function ModelContextWindowButton({
+  buttonRef,
   modelId,
   rawValue,
   expanded,
@@ -52,6 +54,7 @@ export function ModelContextWindowButton({
 
   return (
     <Button
+      ref={buttonRef}
       variant="plain"
       aria-label={state.ariaLabel}
       aria-expanded={expanded}

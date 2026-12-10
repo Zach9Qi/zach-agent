@@ -1,5 +1,5 @@
 import { Check, RefreshCw, X } from "lucide-react";
-import { useState } from "react";
+import { useRef, useState } from "react";
 
 import { cn } from "@/lib/cn";
 import { Button } from "@/lib/ui/button";
@@ -63,6 +63,7 @@ export function ProviderModelsGroup({
     nonce: 0,
     query: "",
   });
+  const windowTriggerRefs = useRef<Map<string, HTMLButtonElement>>(new Map());
 
   // 提交校验定位非法模型时 revealNonce 递增，自动清空筛选词以保证目标行立即可见。
   const modelFilter = filterState.nonce === windowEditor.revealNonce ? filterState.query : "";
@@ -214,6 +215,13 @@ export function ProviderModelsGroup({
 
                     <div className="relative z-10 flex shrink-0 items-center gap-0.5">
                       <ModelContextWindowButton
+                        buttonRef={(node) => {
+                          if (node) {
+                            windowTriggerRefs.current.set(entry.id, node);
+                          } else {
+                            windowTriggerRefs.current.delete(entry.id);
+                          }
+                        }}
                         modelId={entry.id}
                         rawValue={rawWindowInput}
                         expanded={isWindowOpen}
@@ -248,7 +256,10 @@ export function ProviderModelsGroup({
                       revealNonce={windowEditor.revealNonce}
                       disabled={!configReady || editorBusy}
                       onChange={(value) => onChangeModelContextWindow(entry.id, value)}
-                      onClose={() => onToggleWindowEditor(null)}
+                      onClose={() => {
+                        onToggleWindowEditor(null);
+                        windowTriggerRefs.current.get(entry.id)?.focus();
+                      }}
                     />
                   )}
                   {probe?.status === "error" && (
