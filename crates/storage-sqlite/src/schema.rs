@@ -7,7 +7,7 @@ use agent_core::CoreError;
 use rusqlite::{Connection, TransactionBehavior};
 
 /// 当前单文件 SQLite Schema 版本（写入 `PRAGMA user_version`）；改 Schema 时直接改 DDL 并递增。
-pub const CURRENT_SCHEMA_VERSION: u32 = 6;
+pub const CURRENT_SCHEMA_VERSION: u32 = 7;
 
 /// 连接锁等待超时（毫秒），防止 WAL 并发写时瞬时触发 `SQLITE_BUSY`。
 pub(crate) const BUSY_TIMEOUT_MS: u32 = 5000;
@@ -56,7 +56,10 @@ CREATE TABLE traces (
     status TEXT NOT NULL,
     error TEXT NULL,
     first_token_ms INTEGER NULL,
-    model_duration_ms INTEGER NULL
+    model_duration_ms INTEGER NULL,
+    context_through_seq INTEGER NULL,
+    context_hard_truncated INTEGER NOT NULL DEFAULT 0,
+    context_compaction_id TEXT NULL
 );
 CREATE INDEX idx_traces_session_turn_step
     ON traces (session_id, turn_seq ASC, step_index ASC, created_at_ms ASC, id ASC);
@@ -92,6 +95,19 @@ CREATE TABLE turn_outcomes (
 );
 CREATE INDEX idx_turn_outcomes_session_turn
     ON turn_outcomes (session_id, turn_seq ASC);
+
+CREATE TABLE session_compactions (
+    id TEXT PRIMARY KEY NOT NULL,
+    session_id TEXT NOT NULL REFERENCES sessions(id) ON DELETE CASCADE,
+    anchor_turn_seq INTEGER NOT NULL,
+    source_max_seq INTEGER NOT NULL,
+    first_kept_seq INTEGER NOT NULL,
+    summary_text TEXT NOT NULL,
+    details_json TEXT NOT NULL,
+    created_at_ms INTEGER NOT NULL
+);
+CREATE INDEX idx_session_compactions_session_order
+    ON session_compactions (session_id, first_kept_seq ASC, created_at_ms ASC, id ASC);
 "#;
 
 /// 配置连接 PRAGMA，并在 `BEGIN IMMEDIATE` 事务内为空库建表。

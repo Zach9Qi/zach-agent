@@ -735,6 +735,20 @@ impl Storage for RecordingStorage {
         Box::pin(async move { Ok(Vec::new()) })
     }
 
+    fn append_compaction<'a>(
+        &'a self,
+        _record: &'a agent_core::CompactionRecord,
+    ) -> BoxFuture<'a, Result<(), CoreError>> {
+        Box::pin(async move { Ok(()) })
+    }
+
+    fn load_compactions<'a>(
+        &'a self,
+        _session_id: &'a str,
+    ) -> BoxFuture<'a, Result<Vec<agent_core::CompactionRecord>, CoreError>> {
+        Box::pin(async move { Ok(Vec::new()) })
+    }
+
     fn rewind_session_to<'a>(
         &'a self,
         session_id: &'a str,
@@ -808,7 +822,7 @@ impl ContextPlugin for RecordingContext {
             if let Some(err) = &self.fail_error {
                 return Err(err.clone());
             }
-            let mut messages = input.history;
+            let mut messages: Vec<Message> = input.history.into_iter().map(|m| m.message).collect();
             if let Some(prefix) = &self.tag_prefix {
                 messages.insert(
                     0,
@@ -823,6 +837,7 @@ impl ContextPlugin for RecordingContext {
             Ok(PreparedContext {
                 system: self.override_system.clone().or(input.system),
                 messages,
+                telemetry: agent_core::ContextTelemetry::default(),
             })
         })
     }
@@ -965,6 +980,12 @@ fn event_kind_label(event: &AgentEvent) -> String {
             ..
         } => format!("ToolCallFinished({step_index},{tool_use_id})"),
         AgentEvent::StepFinished { step_index, .. } => format!("StepFinished({step_index})"),
+        AgentEvent::ContextStatusUpdated { step_index, .. } => {
+            format!("ContextStatusUpdated({step_index})")
+        }
+        AgentEvent::ContextCompactionStarted { .. } => "ContextCompactionStarted".into(),
+        AgentEvent::ContextCompacted { .. } => "ContextCompacted".into(),
+        AgentEvent::ContextCompactionFailed { .. } => "ContextCompactionFailed".into(),
         AgentEvent::RunFinished { outcome, .. } => match outcome {
             RunOutcome::Completed => "RunFinished(Completed)".into(),
             RunOutcome::Cancelled => "RunFinished(Cancelled)".into(),
@@ -1571,11 +1592,11 @@ fn executes_multi_tool_turn_in_order_routes_unknown_tools_and_passes_prepared_co
     assert_eq!(ctx_inputs.len(), 2);
     assert_eq!(ctx_inputs[0].max_context_tokens, Some(4096));
     assert_eq!(ctx_inputs[1].history.len(), 3);
-    assert_eq!(ctx_inputs[1].history[1].role, Role::Assistant);
-    assert_eq!(ctx_inputs[1].history[2].role, Role::Tool);
-    assert_eq!(ctx_inputs[1].history[2].content.len(), 3);
+    assert_eq!(ctx_inputs[1].history[1].message.role, Role::Assistant);
+    assert_eq!(ctx_inputs[1].history[2].message.role, Role::Tool);
+    assert_eq!(ctx_inputs[1].history[2].message.content.len(), 3);
 
-    match &ctx_inputs[1].history[2].content[0] {
+    match &ctx_inputs[1].history[2].message.content[0] {
         ContentBlock::ToolResult {
             tool_use_id,
             content,
@@ -1587,7 +1608,7 @@ fn executes_multi_tool_turn_in_order_routes_unknown_tools_and_passes_prepared_co
         }
         other => panic!("预期第一条 ToolResult，实际：{other:?}"),
     }
-    match &ctx_inputs[1].history[2].content[1] {
+    match &ctx_inputs[1].history[2].message.content[1] {
         ContentBlock::ToolResult {
             tool_use_id,
             content,
@@ -1599,7 +1620,7 @@ fn executes_multi_tool_turn_in_order_routes_unknown_tools_and_passes_prepared_co
         }
         other => panic!("预期第二条 ToolResult，实际：{other:?}"),
     }
-    match &ctx_inputs[1].history[2].content[2] {
+    match &ctx_inputs[1].history[2].message.content[2] {
         ContentBlock::ToolResult {
             tool_use_id,
             content,
@@ -5329,7 +5350,8 @@ impl ContextPlugin for SleepingContext {
             }
             Ok(PreparedContext {
                 system: input.system,
-                messages: input.history,
+                messages: input.history.into_iter().map(|m| m.message).collect(),
+                telemetry: agent_core::ContextTelemetry::default(),
             })
         })
     }
@@ -7460,4 +7482,54 @@ fn record_turn_outcome_storage_failure_is_best_effort_and_preserves_original_out
         assert_eq!(res.outcome, RunOutcome::Completed);
         assert_eq!(storage.turn_outcome_calls(), 1, "必须仅单次尽力调用");
     }
+}
+
+#[test]
+fn runtime_forwards_stored_message_seqs_and_compaction_request_fields_to_context() {
+    use agent_core::LastStepUsage;
+
+    let provider = ScriptedProvider::from_steps(vec![text_step("已收到")]);
+    let storage = RecordingStorage::new();
+    let context = RecordingContext::new(None, None);
+    let runtime = AgentRuntime::new(provider)
+        .with_storage(Arc::clone(&storage) as Arc<dyn Storage>)
+        .with_context(Arc::clone(&context) as Arc<dyn ContextPlugin>);
+
+    let mut req = TurnRequest::new(
+        "s-ctx-fwd",
+        "claude-sonnet-4-5",
+        vec![user_text("第一轮问题")],
+    );
+    req.auto_compact_enabled = Some(true);
+    req.auto_compact_threshold_percent = Some(70);
+    req.initial_last_usage = Some(LastStepUsage {
+        through_seq: 0,
+        input_tokens: 1_234,
+        output_tokens: 56,
+    });
+
+    let res = block_on_with_timeout(
+        runtime.run_turn(req, CancelSource::new().token()),
+        Duration::from_secs(3),
+    )
+    .expect("首轮应正常完成");
+    assert_eq!(res.outcome, RunOutcome::Completed);
+
+    let inputs = context.recorded_inputs();
+    assert_eq!(inputs.len(), 1);
+    assert_eq!(inputs[0].protocol, ProtocolKind::AnthropicMessages);
+    assert_eq!(inputs[0].model, "claude-sonnet-4-5");
+    assert_eq!(inputs[0].auto_compact_enabled, Some(true));
+    assert_eq!(inputs[0].auto_compact_threshold_percent, Some(70));
+    assert_eq!(
+        inputs[0].last_usage,
+        Some(LastStepUsage {
+            through_seq: 0,
+            input_tokens: 1_234,
+            output_tokens: 56,
+        })
+    );
+    assert_eq!(inputs[0].history.len(), 1);
+    assert_eq!(inputs[0].history[0].seq, 0);
+    assert_eq!(inputs[0].history[0].message.role, Role::User);
 }

@@ -141,6 +141,9 @@ async fn in_memory_storage_roundtrip_and_validation_errors() {
                     stop_reason: None,
                     usage: TokenUsage::default(),
                     tool_calls: Vec::new(),
+                    context_through_seq: None,
+                    context_hard_truncated: false,
+                    context_compaction_id: None,
                     created_at_ms: 22,
                 }]
             )
@@ -177,6 +180,9 @@ async fn in_memory_storage_roundtrip_and_validation_errors() {
                         duration_ms: u64::MAX,
                         status: TraceToolStatus::Completed,
                     }],
+                    context_through_seq: None,
+                    context_hard_truncated: false,
+                    context_compaction_id: None,
                     created_at_ms: 22,
                 }]
             )

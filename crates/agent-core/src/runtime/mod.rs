@@ -19,7 +19,7 @@ use serde::{Deserialize, Serialize};
 
 use crate::cancel::CancelToken;
 use crate::error::CoreError;
-use crate::ir::{AgentEvent, Message, ReasoningConfig, Role, RunResult, StopReason};
+use crate::ir::{AgentEvent, LastStepUsage, Message, ReasoningConfig, Role, RunResult, StopReason};
 use crate::spi::{ApprovalHandler, BoxFuture, Context, Hook, ModelProvider, Storage, Tool};
 
 pub use defaults::{NoopStorage, PassThroughContext, now_unix_ms};
@@ -53,6 +53,15 @@ pub struct TurnRequest {
     /// 宿主分配的运行 ID，用作 `TraceEntry.id` 前缀；缺省或空白时由运行时生成进程内唯一值。
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub run_id: Option<String>,
+    /// 是否启用步前自动压缩；`None` 时由 SPI 侧按 `false` 处理（ADR-0025 第 2 节）。
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub auto_compact_enabled: Option<bool>,
+    /// 自动压缩阈值百分比（`50..=85`）；`None` 时回落默认值 `85`。
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub auto_compact_threshold_percent: Option<u8>,
+    /// 跨轮恢复的最近一步真实模型 Token 用量锚点。
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub initial_last_usage: Option<LastStepUsage>,
 }
 
 impl TurnRequest {
@@ -75,6 +84,9 @@ impl TurnRequest {
             max_context_tokens: None,
             max_steps: None,
             run_id: None,
+            auto_compact_enabled: None,
+            auto_compact_threshold_percent: None,
+            initial_last_usage: None,
         }
     }
 }

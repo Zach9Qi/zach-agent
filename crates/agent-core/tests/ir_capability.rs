@@ -781,6 +781,9 @@ fn ir_roundtrip_covers_trace_entries_legacy_compat_and_approval_decisions() {
             duration_ms: 45,
             status: TraceToolStatus::Error,
         }],
+        context_through_seq: Some(5),
+        context_hard_truncated: false,
+        context_compaction_id: Some("cmp_1".into()),
         created_at_ms: 1_700_000_000_500,
     };
     assert_json_roundtrip(&trace);
@@ -1367,6 +1370,20 @@ impl Storage for MemoryStorage {
         Box::pin(async move { Ok(Vec::new()) })
     }
 
+    fn append_compaction<'a>(
+        &'a self,
+        _record: &'a agent_core::CompactionRecord,
+    ) -> BoxFuture<'a, Result<(), CoreError>> {
+        Box::pin(async move { Ok(()) })
+    }
+
+    fn load_compactions<'a>(
+        &'a self,
+        _session_id: &'a str,
+    ) -> BoxFuture<'a, Result<Vec<agent_core::CompactionRecord>, CoreError>> {
+        Box::pin(async move { Ok(Vec::new()) })
+    }
+
     fn rewind_session_to<'a>(
         &'a self,
         session_id: &'a str,
@@ -1406,7 +1423,8 @@ impl ContextPlugin for PassThroughContext {
         Box::pin(async move {
             Ok(PreparedContext {
                 system: input.system,
-                messages: input.history,
+                messages: input.history.into_iter().map(|m| m.message).collect(),
+                telemetry: agent_core::ContextTelemetry::default(),
             })
         })
     }
@@ -1548,11 +1566,28 @@ fn spi_provider_context_hook_tool_and_approval_traits_are_dyn_compatible() {
 
     let context_input = ContextInput {
         session_id: "s1".into(),
+        protocol: ProtocolKind::AnthropicMessages,
+        model: request.model.clone(),
         system: request.system.clone(),
-        history: request.messages.clone(),
+        history: request
+            .messages
+            .iter()
+            .enumerate()
+            .map(|(idx, message)| StoredMessage {
+                id: format!("s1:msg:{idx}"),
+                session_id: "s1".into(),
+                seq: idx as u64,
+                message: message.clone(),
+                created_at_ms: 1,
+            })
+            .collect(),
         tools: request.tools.clone(),
+        latest_compaction: None,
+        last_usage: None,
         max_context_tokens: Some(8192),
         max_output_tokens: Some(4096),
+        auto_compact_enabled: None,
+        auto_compact_threshold_percent: None,
     };
     assert_json_roundtrip(&context_input);
     let prepared = block_on_with_timeout(
@@ -1708,6 +1743,9 @@ fn spi_storage_dyn_contract_covers_crud_rename_and_workspace_updates() {
         stop_reason: Some(StopReason::EndTurn),
         usage: TokenUsage::default(),
         tool_calls: vec![],
+        context_through_seq: None,
+        context_hard_truncated: false,
+        context_compaction_id: None,
         created_at_ms: 4,
     };
     block_on_with_timeout(
@@ -1825,6 +1863,9 @@ fn spi_storage_dyn_contract_covers_turn_outcomes_cascade_delete_and_noop() {
         stop_reason: Some(StopReason::EndTurn),
         usage: TokenUsage::default(),
         tool_calls: vec![],
+        context_through_seq: None,
+        context_hard_truncated: false,
+        context_compaction_id: None,
         created_at_ms: 4,
     };
     block_on_with_timeout(
@@ -1997,4 +2038,302 @@ fn spi_credential_store_and_core_error_display_contracts_hold() {
     for (err, expected) in &expected_displays {
         assert_eq!(err.to_string(), *expected);
     }
+}
+
+#[test]
+fn context_window_override_budget_formula_and_overflow_error_check() {
+    use agent_core::{
+        ContextBudgetConfig, DEFAULT_CONTEXT_WINDOW_TOKENS, compute_input_budget,
+        effective_output_tokens, resolve_effective_context_window, resolve_model_context_window,
+    };
+
+    // 显式覆写 > 静态模型族表 > 默认值 32_768
+    assert_eq!(
+        resolve_effective_context_window(
+            ProtocolKind::AnthropicMessages,
+            "claude-sonnet-4-5",
+            Some(131_072)
+        ),
+        131_072
+    );
+    assert_eq!(
+        resolve_effective_context_window(
+            ProtocolKind::AnthropicMessages,
+            "claude-sonnet-4-5",
+            None
+        ),
+        200_000
+    );
+    assert_eq!(
+        resolve_effective_context_window(
+            ProtocolKind::OpenAiResponses,
+            "my-private-model-v1",
+            None
+        ),
+        DEFAULT_CONTEXT_WINDOW_TOKENS
+    );
+    assert_eq!(
+        resolve_model_context_window(ProtocolKind::OpenAiChatCompletions, "gpt-4.1-mini"),
+        1_000_000
+    );
+
+    let cfg = ContextBudgetConfig::default();
+    assert_eq!(compute_input_budget(200_000, &cfg).unwrap(), 194_880);
+    assert!(matches!(
+        compute_input_budget(0, &cfg),
+        Err(CoreError::InvalidInput { .. })
+    ));
+    assert_eq!(effective_output_tokens(200_000, &cfg), 4_096);
+    assert_eq!(effective_output_tokens(0, &cfg), 1);
+
+    // CoreError::is_context_window_exceeded 精确判定
+    assert!(
+        CoreError::Provider {
+            code: Some("context_length_exceeded".into()),
+            message: "prompt is too long".into(),
+            retryable: false,
+            status_code: Some(400),
+        }
+        .is_context_window_exceeded()
+    );
+    assert!(
+        CoreError::Provider {
+            code: Some(" MODEL_CONTEXT_WINDOW_EXCEEDED ".into()),
+            message: "exceeded".into(),
+            retryable: false,
+            status_code: None,
+        }
+        .is_context_window_exceeded()
+    );
+    for non_overflow in [
+        CoreError::Provider {
+            code: Some("invalid_request_error".into()),
+            message: "context_length_exceeded".into(),
+            retryable: false,
+            status_code: Some(400),
+        },
+        CoreError::Provider {
+            code: None,
+            message: "timeout".into(),
+            retryable: true,
+            status_code: Some(504),
+        },
+        CoreError::Context {
+            message: "context_length_exceeded".into(),
+        },
+        CoreError::Cancelled,
+    ] {
+        assert!(!non_overflow.is_context_window_exceeded());
+    }
+}
+
+fn sample_compaction_record() -> agent_core::CompactionRecord {
+    agent_core::CompactionRecord {
+        id: "cmp-1".into(),
+        session_id: "s1".into(),
+        anchor_turn_seq: 0,
+        source_max_seq: 1,
+        first_kept_seq: 2,
+        summary_text: "## 当前目标\n实现压缩 SPI".into(),
+        details: agent_core::CompactionDetails {
+            trigger_kind: agent_core::CompactionTriggerKind::Auto,
+            model: Some("claude-sonnet-4-5".into()),
+            tokens_before: 180_000,
+            tokens_after: 22_000,
+            usage: Some(sample_full_usage()),
+            read_files: vec!["src/lib.rs".into()],
+            modified_files: vec!["src/spi.rs".into()],
+            focus_prompt: Some("保留 Schema 不变量".into()),
+        },
+        created_at_ms: 1_733_500_000_000,
+    }
+}
+
+#[test]
+fn compaction_ir_roundtrip_and_validation() {
+    use agent_core::{
+        CompactionTriggerKind, ContextTelemetry, ContextUsageSource, LastStepUsage, TurnRequest,
+    };
+
+    let valid_record = sample_compaction_record();
+    valid_record.validate().expect("合法检查点应通过校验");
+    assert_json_roundtrip(&valid_record);
+
+    for idx in 0..5 {
+        let mut bad = valid_record.clone();
+        match idx {
+            0 => bad.id = "  ".into(),
+            1 => bad.session_id = String::new(),
+            2 => bad.summary_text = "\n\t ".into(),
+            3 => {
+                bad.anchor_turn_seq = 2;
+                bad.source_max_seq = 1;
+                bad.first_kept_seq = 3;
+            }
+            _ => {
+                bad.anchor_turn_seq = 0;
+                bad.source_max_seq = 2;
+                bad.first_kept_seq = 2;
+            }
+        }
+        assert!(matches!(
+            bad.validate(),
+            Err(CoreError::InvalidInput { .. })
+        ));
+    }
+
+    let telemetry = ContextTelemetry {
+        used_tokens: 120_000,
+        window_tokens: 200_000,
+        input_budget_tokens: 194_880,
+        auto_compact_threshold_tokens: 165_648,
+        usage_source: ContextUsageSource::ExactPlusDelta,
+        compaction_recommended: false,
+        applied_micro_prune: true,
+        applied_hard_truncate: false,
+    };
+    assert_json_roundtrip(&telemetry);
+    assert_json_roundtrip(&LastStepUsage {
+        through_seq: 5,
+        input_tokens: 100_000,
+        output_tokens: 1_500,
+    });
+    for ev in [
+        AgentEvent::ContextStatusUpdated {
+            session_id: "s1".into(),
+            step_index: 0,
+            telemetry,
+        },
+        AgentEvent::ContextCompactionStarted {
+            session_id: "s1".into(),
+            trigger_kind: CompactionTriggerKind::Manual,
+        },
+        AgentEvent::ContextCompacted {
+            session_id: "s1".into(),
+            record: valid_record,
+        },
+        AgentEvent::ContextCompactionFailed {
+            session_id: "s1".into(),
+            trigger_kind: CompactionTriggerKind::OverflowRecovery,
+            error: "timeout".into(),
+        },
+    ] {
+        assert_json_roundtrip(&ev);
+    }
+
+    let turn_req = TurnRequest::new("s1", "claude-sonnet-4-5", Vec::new());
+    assert_eq!(turn_req.auto_compact_enabled, None);
+    assert_eq!(turn_req.auto_compact_threshold_percent, None);
+    assert_eq!(turn_req.initial_last_usage, None);
+}
+
+#[test]
+fn context_compact_borrow_across_await_and_hook_defaults() {
+    use agent_core::{
+        CompactionHookContext, CompactionHookDecision, CompactionRecord, CompactionRequest,
+        CompactionTriggerKind, ContextTelemetry, PassThroughContext as CorePassThroughContext,
+    };
+
+    let valid_record = sample_compaction_record();
+
+    // 验证自定义 Context::compact 跨 .await 借用 provider: &'a dyn ModelProvider 可编译并执行
+    struct BorrowingCompactionContext;
+    impl ContextPlugin for BorrowingCompactionContext {
+        fn prepare(
+            &self,
+            input: ContextInput,
+        ) -> BoxFuture<'_, Result<PreparedContext, CoreError>> {
+            Box::pin(std::future::ready(Ok(PreparedContext {
+                system: input.system,
+                messages: input.history.into_iter().map(|m| m.message).collect(),
+                telemetry: ContextTelemetry::default(),
+            })))
+        }
+
+        fn compact<'a>(
+            &'a self,
+            req: CompactionRequest,
+            provider: &'a dyn ModelProvider,
+            cancel: CancelToken,
+        ) -> BoxFuture<'a, Result<Option<CompactionRecord>, CoreError>> {
+            Box::pin(async move {
+                let model_req = ModelRequest {
+                    model: req.model.clone(),
+                    system: None,
+                    messages: Vec::new(),
+                    tools: Vec::new(),
+                    max_tokens: Some(256),
+                    temperature: None,
+                    stop_sequences: Vec::new(),
+                    reasoning: None,
+                };
+                let _stream = provider.stream(model_req, cancel).await?;
+                let _provider_id = provider.id();
+                Ok(None)
+            })
+        }
+    }
+
+    let bundle = make_plugin_bundle();
+    let req = CompactionRequest {
+        session_id: "s1".into(),
+        protocol: ProtocolKind::AnthropicMessages,
+        model: "claude-sonnet-4-5".into(),
+        system: None,
+        history: Vec::new(),
+        tools: Vec::new(),
+        latest_compaction: None,
+        max_context_tokens: Some(200_000),
+        max_output_tokens: Some(4_096),
+        trigger_kind: CompactionTriggerKind::Manual,
+        focus_prompt: None,
+        extra_instructions: None,
+    };
+    assert_json_roundtrip(&req);
+    let cancel = CancelSource::new().token();
+
+    // 默认 PassThroughContext::compact 返回 CoreError::Context
+    let default_res = block_on_with_timeout(
+        CorePassThroughContext.compact(req.clone(), bundle.provider.as_ref(), cancel.clone()),
+        Duration::from_secs(1),
+    );
+    assert!(matches!(default_res, Err(CoreError::Context { .. })));
+
+    // 跨 .await 借用 provider 的自定义实现通过 dyn Context 正常返回 Ok(None)
+    let dyn_ctx: Arc<dyn ContextPlugin> = Arc::new(BorrowingCompactionContext);
+    let custom_res = block_on_with_timeout(
+        dyn_ctx.compact(req, bundle.provider.as_ref(), cancel),
+        Duration::from_secs(1),
+    )
+    .expect("跨 await 借用 provider 应成功");
+    assert_eq!(custom_res, None);
+
+    // 默认 Hook::before_compact 返回 Continue，after_compact 正常返回 ()
+    let mut hook_ctx = CompactionHookContext {
+        session_id: "s1".into(),
+        protocol: ProtocolKind::AnthropicMessages,
+        model: "claude-sonnet-4-5".into(),
+        trigger_kind: CompactionTriggerKind::Auto,
+        history_len: 4,
+        latest_compaction: None,
+        focus_prompt: None,
+        extra_instructions: None,
+    };
+    assert_json_roundtrip(&hook_ctx);
+    let hook_decision = block_on_with_timeout(
+        bundle.hooks[0].before_compact(&mut hook_ctx),
+        Duration::from_secs(1),
+    )
+    .expect("默认 before_compact 应成功");
+    assert_eq!(hook_decision, CompactionHookDecision::Continue);
+    assert_json_roundtrip(&CompactionHookDecision::Skip {
+        reason: "policy".into(),
+    });
+    assert_json_roundtrip(&CompactionHookDecision::Override {
+        record: Box::new(valid_record.clone()),
+    });
+    block_on_with_timeout(
+        bundle.hooks[0].after_compact(&valid_record),
+        Duration::from_secs(1),
+    );
 }

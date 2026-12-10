@@ -4,6 +4,7 @@
 //! 将同步 `rusqlite` I/O 卸载至阻塞线程池，使用 `BEGIN IMMEDIATE` 事务保证批量写入与
 //! `sessions.updated_at_ms` 同步更新的原子性，并在 `append_traces` 与 `record_turn_outcome` 落盘前强制脱敏敏感信息。
 
+mod compactions;
 mod messages;
 mod redact;
 mod schema;
@@ -20,13 +21,14 @@ use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
 use agent_core::{
-    BoxFuture, CoreError, FileSnapshotRecord, SessionRecord, Storage, StoredMessage, ToolOutput,
-    TraceEntry, TurnOutcomeRecord,
+    BoxFuture, CompactionRecord, CoreError, FileSnapshotRecord, SessionRecord, Storage,
+    StoredMessage, ToolOutput, TraceEntry, TurnOutcomeRecord,
 };
 use rusqlite::Connection;
 use serde_json::Value;
 use tokio::sync::Mutex;
 
+use crate::compactions::{append_compaction_sync, load_compactions_sync, prepare_compaction};
 use crate::messages::{append_messages_sync, load_messages_sync, prepare_messages_batch};
 use crate::sessions::{
     create_session_sync, delete_session_sync, get_session_sync, list_sessions_sync,
@@ -351,6 +353,33 @@ impl Storage for SqliteStorage {
             let sid = session_id.to_owned();
             self.run_blocking("load_file_snapshots_from", move |conn| {
                 load_file_snapshots_from_sync(conn, &sid, from_seq_i64)
+            })
+            .await
+        })
+    }
+
+    fn append_compaction<'a>(
+        &'a self,
+        record: &'a CompactionRecord,
+    ) -> BoxFuture<'a, Result<(), CoreError>> {
+        Box::pin(async move {
+            let prepared = prepare_compaction(record)?;
+            self.run_blocking("append_compaction", move |conn| {
+                append_compaction_sync(conn, &prepared)
+            })
+            .await
+        })
+    }
+
+    fn load_compactions<'a>(
+        &'a self,
+        session_id: &'a str,
+    ) -> BoxFuture<'a, Result<Vec<CompactionRecord>, CoreError>> {
+        Box::pin(async move {
+            validate_non_empty("session_id", session_id)?;
+            let sid = session_id.to_owned();
+            self.run_blocking("load_compactions", move |conn| {
+                load_compactions_sync(conn, &sid)
             })
             .await
         })

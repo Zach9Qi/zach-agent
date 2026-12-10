@@ -9,8 +9,11 @@
 pub mod accumulator;
 pub mod approval;
 pub mod cancel;
+pub mod compaction;
+pub mod context_budget;
 pub mod error;
 pub mod ir;
+pub mod records;
 pub mod runtime;
 pub mod secret;
 pub mod spi;
@@ -19,6 +22,17 @@ pub mod sync;
 pub use accumulator::ResponseAccumulator;
 pub use approval::ApprovalBroker;
 pub use cancel::{CancelFuture, CancelSource, CancelToken};
+pub use compaction::{
+    CompactionDetails, CompactionHookContext, CompactionHookDecision, CompactionRecord,
+    CompactionRequest, CompactionTriggerKind, ContextTelemetry, ContextUsageSource, LastStepUsage,
+};
+pub use context_budget::{
+    ContextBudgetConfig, DEFAULT_AUTO_COMPACT_THRESHOLD_PERCENT, DEFAULT_CONTEXT_WINDOW_TOKENS,
+    DEFAULT_MAX_RESERVE_PERCENT, DEFAULT_OUTPUT_RESERVE_TOKENS, DEFAULT_SAFETY_MARGIN_TOKENS,
+    MAX_ALLOWED_RESERVE_PERCENT, MAX_AUTO_COMPACT_THRESHOLD_PERCENT,
+    MIN_AUTO_COMPACT_THRESHOLD_PERCENT, compute_input_budget, effective_output_tokens,
+    resolve_effective_context_window, resolve_model_context_window,
+};
 pub use error::CoreError;
 pub use ir::{
     AgentEvent, ApprovalDecision, ApprovalRequest, CapturedFileChange, ContentBlock,

@@ -70,6 +70,9 @@ fn plain_trace(id: &str, session_id: &str, step_index: u32, created_at_ms: i64) 
         stop_reason: None,
         usage: TokenUsage::default(),
         tool_calls: Vec::new(),
+        context_through_seq: None,
+        context_hard_truncated: false,
+        context_compaction_id: None,
         created_at_ms,
     }
 }
@@ -191,6 +194,9 @@ fn sample_reopen_traces() -> (TraceEntry, TraceEntry, TraceEntry, TraceEntry) {
             total_tokens: Some(420),
         },
         tool_calls: Vec::new(),
+        context_through_seq: None,
+        context_hard_truncated: false,
+        context_compaction_id: None,
         created_at_ms: 5000,
     };
     let trace_step0_b = TraceEntry {
@@ -225,6 +231,9 @@ fn sample_reopen_traces() -> (TraceEntry, TraceEntry, TraceEntry, TraceEntry) {
             duration_ms: 18,
             status: TraceToolStatus::Completed,
         }],
+        context_through_seq: None,
+        context_hard_truncated: false,
+        context_compaction_id: None,
         created_at_ms: 4000,
     };
     let trace_step0_early_z = TraceEntry {
@@ -246,6 +255,9 @@ fn sample_reopen_traces() -> (TraceEntry, TraceEntry, TraceEntry, TraceEntry) {
             ..TokenUsage::default()
         },
         tool_calls: Vec::new(),
+        context_through_seq: None,
+        context_hard_truncated: false,
+        context_compaction_id: None,
         created_at_ms: 3500,
     };
     let trace_step0_a = TraceEntry {
@@ -270,6 +282,9 @@ fn sample_reopen_traces() -> (TraceEntry, TraceEntry, TraceEntry, TraceEntry) {
             total_tokens: None,
         },
         tool_calls: Vec::new(),
+        context_through_seq: None,
+        context_hard_truncated: false,
+        context_compaction_id: None,
         created_at_ms: 4000,
     };
     (
@@ -851,6 +866,9 @@ async fn concurrent_wal_reads_and_writes_across_tasks_and_instances() {
                                 ..TokenUsage::default()
                             },
                             tool_calls: Vec::new(),
+                            context_through_seq: None,
+                            context_hard_truncated: false,
+                            context_compaction_id: None,
                             created_at_ms: ts,
                         }],
                     )
@@ -1067,6 +1085,9 @@ fn sample_redaction_trace(base64_img: &str) -> TraceEntry {
             duration_ms: 85,
             status: TraceToolStatus::Completed,
         }],
+        context_through_seq: None,
+        context_hard_truncated: false,
+        context_compaction_id: None,
         created_at_ms: 250,
     }
 }
@@ -1715,6 +1736,9 @@ async fn rename_session_preserves_updated_at_order_and_delete_cascades_all_child
                 stop_reason: Some(StopReason::EndTurn),
                 usage: TokenUsage::default(),
                 tool_calls: Vec::new(),
+                context_through_seq: None,
+                context_hard_truncated: false,
+                context_compaction_id: None,
                 created_at_ms: 1200,
             }],
         )
@@ -1844,6 +1868,9 @@ fn v2_trace(id: &str, run_id: &str, turn_seq: u64, step_index: u32, created: i64
         stop_reason: Some(StopReason::EndTurn),
         usage: TokenUsage::default(),
         tool_calls: Vec::new(),
+        context_through_seq: None,
+        context_hard_truncated: false,
+        context_compaction_id: None,
         created_at_ms: created,
     }
 }
@@ -1978,8 +2005,8 @@ async fn file_db_orders_traces_by_turn_across_reopen_and_rejects_unknown_status(
     let version: i32 = raw
         .pragma_query_value(None, "user_version", |row| row.get(0))
         .expect("读 user_version 失败");
-    assert_eq!(version, 6);
-    assert_eq!(CURRENT_SCHEMA_VERSION, 6);
+    assert_eq!(version, 7);
+    assert_eq!(CURRENT_SCHEMA_VERSION, 7);
     let index_names: Vec<String> = raw
         .prepare("SELECT name FROM sqlite_master WHERE type = 'index' AND tbl_name = 'traces' AND name LIKE 'idx_%'")
         .expect("查询索引失败")
@@ -2858,6 +2885,9 @@ async fn seed_v6_four_tables(storage: &SqliteStorage) {
                     stop_reason: Some(StopReason::EndTurn),
                     usage: TokenUsage::default(),
                     tool_calls: Vec::new(),
+                    context_through_seq: None,
+                    context_hard_truncated: false,
+                    context_compaction_id: None,
                     created_at_ms: 1_300,
                 },
                 TraceEntry {
@@ -2875,6 +2905,9 @@ async fn seed_v6_four_tables(storage: &SqliteStorage) {
                     stop_reason: Some(StopReason::ToolUse),
                     usage: TokenUsage::default(),
                     tool_calls: Vec::new(),
+                    context_through_seq: None,
+                    context_hard_truncated: false,
+                    context_compaction_id: None,
                     created_at_ms: 3_200,
                 },
             ],
@@ -2950,8 +2983,8 @@ async fn schema_v6_rejects_v5_and_validates_turn_outcome_inputs() {
     // 2. 入参校验与不存在会话拒绝
     let dir = TempDir::new().expect("创建临时目录失败");
     let path = dir.path().join("v6.sqlite");
-    let storage = SqliteStorage::open(&path).expect("创建 v6 库失败");
-    assert_eq!(CURRENT_SCHEMA_VERSION, 6);
+    let storage = SqliteStorage::open(&path).expect("创建 v7 库失败");
+    assert_eq!(CURRENT_SCHEMA_VERSION, 7);
 
     for bad in [
         TurnOutcomeRecord {
@@ -3255,4 +3288,330 @@ async fn schema_v6_rewinds_four_tables_atomically_validates_corrupt_rows_and_cas
         )
         .expect("查终态残留失败");
     assert_eq!(remaining_outcomes, 0, "删除会话必须级联清理 turn_outcomes");
+}
+
+fn sample_compaction(
+    id: &str,
+    session_id: &str,
+    seqs: (u64, u64, u64),
+    summary_text: &str,
+    focus_prompt: Option<&str>,
+    created_at_ms: i64,
+) -> agent_core::CompactionRecord {
+    let (anchor_turn_seq, source_max_seq, first_kept_seq) = seqs;
+    agent_core::CompactionRecord {
+        id: id.to_owned(),
+        session_id: session_id.to_owned(),
+        anchor_turn_seq,
+        source_max_seq,
+        first_kept_seq,
+        summary_text: summary_text.to_owned(),
+        details: agent_core::CompactionDetails {
+            trigger_kind: agent_core::CompactionTriggerKind::Auto,
+            model: Some("claude-sonnet-4-5".into()),
+            tokens_before: 100_000,
+            tokens_after: 12_000,
+            usage: Some(TokenUsage {
+                input_tokens: 9_000,
+                output_tokens: 1_200,
+                ..TokenUsage::default()
+            }),
+            read_files: vec!["src/lib.rs".into()],
+            modified_files: vec!["src/schema.rs".into()],
+            focus_prompt: focus_prompt.map(str::to_owned),
+        },
+        created_at_ms,
+    }
+}
+
+#[tokio::test]
+async fn schema_v7_rejects_v6_and_roundtrips_trace_context_columns() {
+    // 1. 拒绝 v6 文件库且零改写 user_version 与 journal_mode
+    let v6_dir = TempDir::new().expect("创建临时目录失败");
+    let v6_path = v6_dir.path().join("legacy-v6.sqlite");
+    {
+        let raw = Connection::open(&v6_path).expect("建 v6 样例库失败");
+        raw.execute_batch("PRAGMA user_version = 6;")
+            .expect("写 user_version=6 失败");
+    }
+    assert!(matches!(
+        SqliteStorage::open(&v6_path),
+        Err(CoreError::Storage { message }) if message.contains("删除") && message.contains("6")
+    ));
+    {
+        let raw = Connection::open(&v6_path).expect("复查 v6 库失败");
+        let version: i32 = raw
+            .pragma_query_value(None, "user_version", |row| row.get(0))
+            .expect("读 user_version 失败");
+        assert_eq!(version, 6);
+        let journal_mode: String = raw
+            .pragma_query_value(None, "journal_mode", |row| row.get(0))
+            .expect("读 journal_mode 失败");
+        assert_ne!(journal_mode.to_ascii_lowercase(), "wal");
+    }
+
+    // 2. traces 新列（context_through_seq / context_hard_truncated / context_compaction_id）完整往返与损坏行拦截
+    let (_dir, path) = temp_db_path();
+    let storage = SqliteStorage::open(&path).expect("打开 v7 库失败");
+    assert_eq!(CURRENT_SCHEMA_VERSION, 7);
+    storage
+        .create_session(make_session("sess-v7", "v7 会话", None, 1_000, 1_000))
+        .await
+        .expect("建会话失败");
+    let mut t0 = plain_trace("run-0:step:0", "sess-v7", 0, 1_200);
+    t0.context_through_seq = Some(3);
+    t0.context_hard_truncated = true;
+    t0.context_compaction_id = Some("cmp-0".into());
+    let t1 = plain_trace("run-0:step:1", "sess-v7", 1, 1_300);
+    storage
+        .append_traces("sess-v7", &[t0.clone(), t1.clone()])
+        .await
+        .expect("写入 v7 Trace 失败");
+    let loaded = storage
+        .load_traces("sess-v7")
+        .await
+        .expect("读取 v7 Trace 失败");
+    assert_eq!(loaded, vec![t0, t1]);
+
+    // 损坏 context_hard_truncated 必须返回 CoreError::Storage
+    drop(storage);
+    {
+        let raw = Connection::open(&path).expect("原生连接失败");
+        raw.execute(
+            "UPDATE traces SET context_hard_truncated = 2 WHERE id = 'run-0:step:0'",
+            [],
+        )
+        .expect("篡改 context_hard_truncated 失败");
+    }
+    let reopened = SqliteStorage::open(&path).expect("重开库失败");
+    assert!(matches!(
+        reopened.load_traces("sess-v7").await,
+        Err(CoreError::Storage { message }) if message.contains("context_hard_truncated")
+    ));
+}
+
+#[tokio::test]
+async fn schema_v7_compactions_validation_redaction_ordering_and_cascade() {
+    let (_dir, path) = temp_db_path();
+    let storage = SqliteStorage::open(&path).expect("打开 v7 库失败");
+    storage
+        .create_session(make_session("sess-cmp", "压缩会话", None, 1_000, 1_000))
+        .await
+        .expect("建会话失败");
+
+    // 1. 不变量校验失败与超 i64 序号返回 InvalidInput 且不写库；不存在会话返回 Storage
+    for bad in [
+        sample_compaction("   ", "sess-cmp", (0, 1, 2), "有效摘要", None, 2_000),
+        sample_compaction("c-bad-1", "sess-cmp", (0, 1, 2), "  \n ", None, 2_000),
+        sample_compaction("c-bad-2", "sess-cmp", (2, 1, 3), "有效摘要", None, 2_000),
+        sample_compaction("c-bad-3", "sess-cmp", (0, 2, 2), "有效摘要", None, 2_000),
+        sample_compaction(
+            "c-bad-4",
+            "sess-cmp",
+            (0, 1, u64::MAX),
+            "有效摘要",
+            None,
+            2_000,
+        ),
+    ] {
+        assert!(matches!(
+            storage.append_compaction(&bad).await,
+            Err(CoreError::InvalidInput { .. })
+        ));
+    }
+    assert!(matches!(
+        storage
+            .append_compaction(&sample_compaction(
+                "c-ghost",
+                "sess-missing",
+                (0, 1, 2),
+                "有效摘要",
+                None,
+                2_000,
+            ))
+            .await,
+        Err(CoreError::Storage { .. })
+    ));
+    assert!(matches!(
+        storage.load_compactions("  ").await,
+        Err(CoreError::InvalidInput { .. })
+    ));
+    assert!(
+        storage
+            .load_compactions("sess-cmp")
+            .await
+            .unwrap()
+            .is_empty()
+    );
+
+    // 2. 脱敏、updated_at_ms 推进与按 (first_kept_seq, created_at_ms, id) 排序
+    let c_later = sample_compaction(
+        "cmp-b",
+        "sess-cmp",
+        (2, 5, 6),
+        "摘要含令牌 Bearer secret_tok_999 与 sk-ant-api03-COMPACTLEAK01",
+        Some("保留重点含 sk-proj-FOCUSLEAK02"),
+        4_000,
+    );
+    let c_early_2 = sample_compaction("cmp-a2", "sess-cmp", (0, 1, 2), "早检查点2", None, 3_000);
+    let c_early_1 = sample_compaction("cmp-a1", "sess-cmp", (0, 1, 2), "早检查点1", None, 3_000);
+    storage.append_compaction(&c_later).await.unwrap();
+    storage.append_compaction(&c_early_2).await.unwrap();
+    storage.append_compaction(&c_early_1).await.unwrap();
+
+    let session = storage.get_session("sess-cmp").await.unwrap().unwrap();
+    assert_eq!(session.updated_at_ms, 4_000);
+
+    let loaded = storage.load_compactions("sess-cmp").await.unwrap();
+    let ids: Vec<&str> = loaded.iter().map(|c| c.id.as_str()).collect();
+    assert_eq!(ids, vec!["cmp-a1", "cmp-a2", "cmp-b"]);
+    assert!(!loaded[2].summary_text.contains("secret_tok_999"));
+    assert!(!loaded[2].summary_text.contains("COMPACTLEAK01"));
+    assert!(loaded[2].summary_text.contains("[REDACTED]"));
+    let focus = loaded[2].details.focus_prompt.as_deref().unwrap();
+    assert!(!focus.contains("FOCUSLEAK02"));
+    assert!(focus.contains("[REDACTED]"));
+
+    // 原生 SQL 直查确认磁盘零明文密钥
+    drop(storage);
+    {
+        let raw = Connection::open(&path).expect("原生连接失败");
+        let (raw_summary, raw_details): (String, String) = raw
+            .query_row(
+                "SELECT summary_text, details_json FROM session_compactions WHERE id = 'cmp-b'",
+                [],
+                |row| Ok((row.get(0)?, row.get(1)?)),
+            )
+            .expect("直查 session_compactions 失败");
+        assert!(!raw_summary.contains("COMPACTLEAK01"));
+        assert!(!raw_summary.contains("secret_tok_999"));
+        assert!(!raw_details.contains("FOCUSLEAK02"));
+    }
+
+    // 3. 损坏行拦截（违反序号不变量与非法 details_json）与删除会话级联清理
+    let storage = SqliteStorage::open(&path).expect("重开库失败");
+    assert!(matches!(
+        storage.append_compaction(&c_early_1).await,
+        Err(CoreError::Storage { .. })
+    ));
+    drop(storage);
+    for sql in [
+        "UPDATE session_compactions SET source_max_seq = 9 WHERE id = 'cmp-a1'",
+        "UPDATE session_compactions SET source_max_seq = 1, details_json = '{bad' WHERE id = 'cmp-a1'",
+    ] {
+        {
+            let raw = Connection::open(&path).expect("原生连接失败");
+            raw.execute(sql, []).expect("篡改损坏检查点行失败");
+        }
+        let reopened = SqliteStorage::open(&path).expect("重开库失败");
+        assert!(matches!(
+            reopened.load_compactions("sess-cmp").await,
+            Err(CoreError::Storage { .. })
+        ));
+    }
+
+    let storage = SqliteStorage::open(&path).expect("重开库失败");
+    assert!(storage.delete_session("sess-cmp").await.unwrap());
+    drop(storage);
+    let raw = Connection::open(&path).expect("原生连接失败");
+    let count: i64 = raw
+        .query_row(
+            "SELECT COUNT(*) FROM session_compactions WHERE session_id = 'sess-cmp'",
+            [],
+            |row| row.get(0),
+        )
+        .unwrap();
+    assert_eq!(count, 0);
+}
+
+#[tokio::test]
+async fn schema_v7_rewind_preserves_untouched_compactions_and_recalculates_updated_at() {
+    let (_dir, path) = temp_db_path();
+    let storage = SqliteStorage::open(&path).expect("打开 v7 库失败");
+    storage
+        .create_session(make_session("sess-rw", "回退联动", None, 1_000, 1_000))
+        .await
+        .unwrap();
+
+    // 构造 Turn 1 (seq 0..=1, turn_seq=0)、Turn 2 (seq 2..=5, turn_seq=2)、Turn 3 (seq 6..=7, turn_seq=6)
+    let msgs: Vec<StoredMessage> = [
+        (0, Role::User, "T1U", 1_100),
+        (1, Role::Assistant, "T1A", 1_200),
+        (2, Role::User, "T2U", 2_100),
+        (3, Role::Assistant, "T2A1", 2_200),
+        (4, Role::Tool, "T2T", 2_300),
+        (5, Role::Assistant, "T2A2", 2_400),
+        (6, Role::User, "T3U", 3_100),
+        (7, Role::Assistant, "T3A", 3_200),
+    ]
+    .into_iter()
+    .map(|(seq, role, text, ts)| StoredMessage {
+        id: format!("m-{seq}"),
+        session_id: "sess-rw".into(),
+        seq,
+        message: text_message(role, text),
+        created_at_ms: ts,
+    })
+    .collect();
+    storage.append_messages("sess-rw", &msgs).await.unwrap();
+
+    // C1 仅摘要 Turn 1 (anchor=0, source_max=1, first_kept=2, ts=5_000)
+    // C2 摘要至 Turn 2 (anchor=2, source_max=5, first_kept=6, ts=9_000)
+    storage
+        .append_compaction(&sample_compaction(
+            "cmp-t1",
+            "sess-rw",
+            (0, 1, 2),
+            "摘要 Turn 1",
+            None,
+            5_000,
+        ))
+        .await
+        .unwrap();
+    storage
+        .append_compaction(&sample_compaction(
+            "cmp-t2",
+            "sess-rw",
+            (2, 5, 6),
+            "摘要 Turn 1+2",
+            None,
+            9_000,
+        ))
+        .await
+        .unwrap();
+
+    // 1. 回退 Turn 3 (from_seq=6, from_turn_seq=6)：两枚早期检查点均保留，updated_at_ms 由 C2 的 9_000 锚定
+    let after_t3 = storage.rewind_session_to("sess-rw", 6, 6).await.unwrap();
+    assert_eq!(after_t3.updated_at_ms, 9_000);
+    let ids_after_t3: Vec<String> = storage
+        .load_compactions("sess-rw")
+        .await
+        .unwrap()
+        .into_iter()
+        .map(|c| c.id)
+        .collect();
+    assert_eq!(ids_after_t3, vec!["cmp-t1", "cmp-t2"]);
+
+    // 2. 回退 Turn 2 (from_seq=2, from_turn_seq=2)：保留 C1、删除 C2，updated_at_ms 重算为 C1 的 5_000
+    let after_t2 = storage.rewind_session_to("sess-rw", 2, 2).await.unwrap();
+    assert_eq!(after_t2.updated_at_ms, 5_000);
+    let ids_after_t2: Vec<String> = storage
+        .load_compactions("sess-rw")
+        .await
+        .unwrap()
+        .into_iter()
+        .map(|c| c.id)
+        .collect();
+    assert_eq!(ids_after_t2, vec!["cmp-t1"]);
+
+    // 3. 回退 Turn 1 (from_seq=0, from_turn_seq=0)：检查点清空，updated_at_ms 回落 created_at_ms (1_000)
+    let after_t1 = storage.rewind_session_to("sess-rw", 0, 0).await.unwrap();
+    assert_eq!(after_t1.updated_at_ms, 1_000);
+    assert!(
+        storage
+            .load_compactions("sess-rw")
+            .await
+            .unwrap()
+            .is_empty()
+    );
 }

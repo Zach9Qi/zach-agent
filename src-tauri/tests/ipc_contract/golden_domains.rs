@@ -721,6 +721,9 @@ fn user_message_committed_run_finished_and_boundary_timestamp_align_with_golden_
             stop_reason: Some(StopReason::ToolUse),
             usage: TokenUsage::default(),
             tool_calls: Vec::new(),
+            context_through_seq: None,
+            context_hard_truncated: false,
+            context_compaction_id: None,
             created_at_ms: 1_733_500_002_000,
         }],
         &[TurnOutcomeRecord {

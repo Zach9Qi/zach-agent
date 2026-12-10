@@ -14,12 +14,14 @@ use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
 use crate::cancel::CancelToken;
+pub use crate::compaction::{CompactionHookContext, CompactionHookDecision, CompactionRequest};
 use crate::error::CoreError;
 pub use crate::ir::ToolOutput;
 use crate::ir::{
-    AgentEvent, ApprovalDecision, ApprovalRequest, CapturedFileChange, FileSnapshotRecord, Message,
-    ModelRequest, ModelStreamEvent, ProtocolKind, RiskLevel, SessionRecord, StoredMessage,
-    ToolDefinition, ToolOutputDelta, TraceEntry, TurnOutcomeRecord,
+    AgentEvent, ApprovalDecision, ApprovalRequest, CapturedFileChange, CompactionRecord,
+    ContextTelemetry, FileSnapshotRecord, LastStepUsage, Message, ModelRequest, ModelStreamEvent,
+    ProtocolKind, RiskLevel, SessionRecord, StoredMessage, ToolDefinition, ToolOutputDelta,
+    TraceEntry, TurnOutcomeRecord,
 };
 use crate::secret::SecretString;
 
@@ -46,23 +48,35 @@ pub struct ToolCallContext {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct ContextInput {
     pub session_id: String,
+    pub protocol: ProtocolKind,
+    pub model: String,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub system: Option<String>,
-    pub history: Vec<Message>,
+    pub history: Vec<StoredMessage>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub tools: Vec<ToolDefinition>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub latest_compaction: Option<CompactionRecord>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub last_usage: Option<LastStepUsage>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub max_context_tokens: Option<u64>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub max_output_tokens: Option<u64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub auto_compact_enabled: Option<bool>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub auto_compact_threshold_percent: Option<u8>,
 }
 
-/// `Context::prepare` 裁剪或组装后的模型输入上下文。
+/// `Context::prepare` 裁剪或组装后的模型输入上下文与水位遥测。
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct PreparedContext {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub system: Option<String>,
     pub messages: Vec<Message>,
+    #[serde(default)]
+    pub telemetry: ContextTelemetry,
 }
 
 /// `Hook::before_tool` 返回的策略裁决。
@@ -494,8 +508,20 @@ pub trait Storage: Send + Sync {
         from_turn_seq: u64,
     ) -> BoxFuture<'a, Result<Vec<FileSnapshotRecord>, CoreError>>;
 
-    /// 单事务截断指定会话自 `from_seq` 起的消息及自 `from_turn_seq` 起的 Trace、文件快照与回合终态记录，
-    /// 重算 `sessions.updated_at_ms` 后返回最新会话记录；会话不存在返回 `CoreError::InvalidInput`。
+    /// 追加写入一条会话压缩检查点（校验不变量、脱敏后落盘，并同步推进 `sessions.updated_at_ms`；ADR-0025 第 4 节）。
+    fn append_compaction<'a>(
+        &'a self,
+        record: &'a CompactionRecord,
+    ) -> BoxFuture<'a, Result<(), CoreError>>;
+
+    /// 加载指定会话的全部压缩检查点（按 `first_kept_seq ASC, created_at_ms ASC, id ASC` 排序）。
+    fn load_compactions<'a>(
+        &'a self,
+        session_id: &'a str,
+    ) -> BoxFuture<'a, Result<Vec<CompactionRecord>, CoreError>>;
+
+    /// 单事务截断指定会话自 `from_seq` 起的消息、自 `from_turn_seq` 起的 Trace/文件快照/回合终态，
+    /// 以及触及截断区的压缩检查点，重算 `sessions.updated_at_ms` 后返回最新会话记录；会话不存在返回 `CoreError::InvalidInput`。
     fn rewind_session_to<'a>(
         &'a self,
         session_id: &'a str,
@@ -504,9 +530,22 @@ pub trait Storage: Send + Sync {
     ) -> BoxFuture<'a, Result<SessionRecord, CoreError>>;
 }
 
-/// 上下文准备与预算裁剪 SPI。
+/// 上下文准备、预算裁剪与摘要压缩 SPI。
 pub trait Context: Send + Sync {
     fn prepare(&self, input: ContextInput) -> BoxFuture<'_, Result<PreparedContext, CoreError>>;
+
+    /// 生成新的检查点式滚动摘要记录；返回 `Ok(None)` 表示当前历史无安全可切分的压缩区间。
+    /// 默认实现返回 `Err(CoreError::Context { .. })`。
+    fn compact<'a>(
+        &'a self,
+        _req: CompactionRequest,
+        _provider: &'a dyn ModelProvider,
+        _cancel: CancelToken,
+    ) -> BoxFuture<'a, Result<Option<CompactionRecord>, CoreError>> {
+        Box::pin(std::future::ready(Err(CoreError::Context {
+            message: "当前上下文插件不支持会话摘要压缩".into(),
+        })))
+    }
 }
 
 /// 生命周期拦截与观测 Hook SPI，所有方法均默认放行/空操作。
@@ -532,6 +571,17 @@ pub trait Hook: Send + Sync {
         _output: &'a mut ToolOutput,
     ) -> BoxFuture<'a, Result<(), CoreError>> {
         Box::pin(std::future::ready(Ok(())))
+    }
+
+    fn before_compact<'a>(
+        &'a self,
+        _ctx: &'a mut CompactionHookContext,
+    ) -> BoxFuture<'a, Result<CompactionHookDecision, CoreError>> {
+        Box::pin(std::future::ready(Ok(CompactionHookDecision::Continue)))
+    }
+
+    fn after_compact<'a>(&'a self, _record: &'a CompactionRecord) -> BoxFuture<'a, ()> {
+        Box::pin(std::future::ready(()))
     }
 
     fn on_event<'a>(&'a self, _event: &'a AgentEvent) -> BoxFuture<'a, ()> {

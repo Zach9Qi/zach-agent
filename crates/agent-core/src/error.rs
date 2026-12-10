@@ -30,6 +30,22 @@ pub enum CoreError {
     Internal { message: String },
 }
 
+impl CoreError {
+    /// 判断错误是否为上游模型返回的上下文窗口超限错误（见 ADR-0025 第 2 节）。
+    #[must_use]
+    pub fn is_context_window_exceeded(&self) -> bool {
+        matches!(
+            self,
+            Self::Provider { code: Some(code), .. }
+                if {
+                    let trimmed = code.trim();
+                    trimmed.eq_ignore_ascii_case("context_length_exceeded")
+                        || trimmed.eq_ignore_ascii_case("model_context_window_exceeded")
+                }
+        )
+    }
+}
+
 impl fmt::Display for CoreError {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {

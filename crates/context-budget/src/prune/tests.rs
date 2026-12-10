@@ -52,14 +52,34 @@ fn tool_result(id: &str, text: &str) -> Message {
     }
 }
 
+fn stored_history(history: Vec<Message>) -> Vec<agent_core::StoredMessage> {
+    history
+        .into_iter()
+        .enumerate()
+        .map(|(seq, message)| agent_core::StoredMessage {
+            id: format!("s1:msg:{seq}"),
+            session_id: "s1".into(),
+            seq: seq as u64,
+            message,
+            created_at_ms: seq as i64,
+        })
+        .collect()
+}
+
 fn make_input(history: Vec<Message>, max_context_tokens: Option<u64>) -> ContextInput {
     ContextInput {
         session_id: "s1".into(),
+        protocol: agent_core::ProtocolKind::AnthropicMessages,
+        model: "claude-sonnet-4-5".into(),
         system: Some("保持简洁".into()),
-        history,
+        history: stored_history(history),
         tools: Vec::new(),
+        latest_compaction: None,
+        last_usage: None,
         max_context_tokens,
         max_output_tokens: None,
+        auto_compact_enabled: None,
+        auto_compact_threshold_percent: None,
     }
 }
 
@@ -463,11 +483,17 @@ fn tool_definitions_overhead_counts_against_budget() {
     let prepared = plugin
         .prepare_sync(ContextInput {
             session_id: "s1".into(),
+            protocol: agent_core::ProtocolKind::AnthropicMessages,
+            model: "claude-sonnet-4-5".into(),
             system: None,
-            history,
+            history: stored_history(history),
             tools: heavy_tools,
+            latest_compaction: None,
+            last_usage: None,
             max_context_tokens: Some(window),
             max_output_tokens: None,
+            auto_compact_enabled: None,
+            auto_compact_threshold_percent: None,
         })
         .expect("计入 tools 开销后裁剪成功");
 
@@ -558,15 +584,21 @@ fn tight_budget_uses_compact_truncation_notice_with_utf8_prefix() {
     let prepared = no_reserve_plugin
         .prepare_sync(ContextInput {
             session_id: "s1".into(),
+            protocol: agent_core::ProtocolKind::AnthropicMessages,
+            model: "claude-sonnet-4-5".into(),
             system: None,
-            history: vec![
+            history: stored_history(vec![
                 anchor,
                 asst,
                 tool_result("tight_call", &"中文测试内容abcdefgh".repeat(20)),
-            ],
+            ]),
             tools: Vec::new(),
+            latest_compaction: None,
+            last_usage: None,
             max_context_tokens: Some(target_budget),
             max_output_tokens: None,
+            auto_compact_enabled: None,
+            auto_compact_threshold_percent: None,
         })
         .expect("紧凑截断分支成功");
 
@@ -626,11 +658,17 @@ fn max_output_tokens_overrides_default_reserve_and_none_uses_config_reserve() {
     let kept_default = plugin
         .prepare_sync(ContextInput {
             session_id: "s1".into(),
+            protocol: agent_core::ProtocolKind::AnthropicMessages,
+            model: "claude-sonnet-4-5".into(),
             system: None,
-            history: history.clone(),
+            history: stored_history(history.clone()),
             tools: Vec::new(),
+            latest_compaction: None,
+            last_usage: None,
             max_context_tokens: Some(200_000),
             max_output_tokens: None,
+            auto_compact_enabled: None,
+            auto_compact_threshold_percent: None,
         })
         .expect("默认预留应成功");
     assert_eq!(kept_default.messages.len(), history.len());
@@ -639,11 +677,17 @@ fn max_output_tokens_overrides_default_reserve_and_none_uses_config_reserve() {
     let trimmed = plugin
         .prepare_sync(ContextInput {
             session_id: "s1".into(),
+            protocol: agent_core::ProtocolKind::AnthropicMessages,
+            model: "claude-sonnet-4-5".into(),
             system: None,
-            history,
+            history: stored_history(history),
             tools: Vec::new(),
+            latest_compaction: None,
+            last_usage: None,
             max_context_tokens: Some(200_000),
             max_output_tokens: Some(48_976),
+            auto_compact_enabled: None,
+            auto_compact_threshold_percent: None,
         })
         .expect("显式输出预留裁剪应成功");
     assert!(trimmed.messages.len() < 17);

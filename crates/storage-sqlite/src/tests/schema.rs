@@ -43,6 +43,7 @@ fn memory_init_sets_pragmas_tables_indexes_and_is_idempotent() {
         vec![
             "file_snapshots",
             "messages",
+            "session_compactions",
             "sessions",
             "traces",
             "turn_outcomes",
@@ -64,6 +65,7 @@ fn memory_init_sets_pragmas_tables_indexes_and_is_idempotent() {
         vec![
             "idx_file_snapshots_session_turn",
             "idx_messages_session_seq",
+            "idx_session_compactions_session_order",
             "idx_sessions_updated",
             "idx_traces_session_turn_step",
             "idx_turn_outcomes_session_turn",
@@ -110,7 +112,7 @@ fn file_init_enables_wal_normal_sync_foreign_keys_and_busy_timeout() {
 
 #[test]
 fn rejects_non_current_user_version() {
-    for bad_version in [1, 2, 3, 4, 5, 7, 99, -1] {
+    for bad_version in [1, 2, 3, 4, 5, 6, 8, 99, -1] {
         let mut conn = Connection::open_in_memory().expect("打开内存库失败");
         conn.pragma_update(None, "user_version", bad_version)
             .expect("写入测试 user_version 失败");
@@ -161,6 +163,16 @@ fn turn_outcome_columns(conn: &Connection) -> Vec<String> {
     let mut stmt = conn
         .prepare("SELECT name FROM pragma_table_info('turn_outcomes') ORDER BY cid ASC")
         .expect("查询 turn_outcomes 列失败");
+    stmt.query_map([], |r| r.get(0))
+        .expect("映射列名失败")
+        .collect::<Result<Vec<_>, _>>()
+        .expect("收集列名失败")
+}
+
+fn session_compaction_columns(conn: &Connection) -> Vec<String> {
+    let mut stmt = conn
+        .prepare("SELECT name FROM pragma_table_info('session_compactions') ORDER BY cid ASC")
+        .expect("查询 session_compactions 列失败");
     stmt.query_map([], |r| r.get(0))
         .expect("映射列名失败")
         .collect::<Result<Vec<_>, _>>()
@@ -252,6 +264,9 @@ fn fresh_schema_creates_current_session_and_trace_columns_directly() {
             "error",
             "first_token_ms",
             "model_duration_ms",
+            "context_through_seq",
+            "context_hard_truncated",
+            "context_compaction_id",
         ]
     );
     assert_eq!(
@@ -282,6 +297,19 @@ fn fresh_schema_creates_current_session_and_trace_columns_directly() {
             "outcome_kind",
             "error",
             "finished_at_ms",
+        ]
+    );
+    assert_eq!(
+        session_compaction_columns(&fresh),
+        [
+            "id",
+            "session_id",
+            "anchor_turn_seq",
+            "source_max_seq",
+            "first_kept_seq",
+            "summary_text",
+            "details_json",
+            "created_at_ms",
         ]
     );
     // 新增列由写入方显式给出；漏绑时应触发 NOT NULL 报错，而不是静默写入回填值。

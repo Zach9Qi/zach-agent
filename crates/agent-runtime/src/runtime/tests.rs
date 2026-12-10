@@ -515,6 +515,20 @@ impl Storage for InterceptCreateStorage {
         Box::pin(async { Ok(Vec::new()) })
     }
 
+    fn append_compaction<'a>(
+        &'a self,
+        _record: &'a agent_core::CompactionRecord,
+    ) -> BoxFuture<'a, Result<(), CoreError>> {
+        Box::pin(async { Ok(()) })
+    }
+
+    fn load_compactions<'a>(
+        &'a self,
+        _session_id: &'a str,
+    ) -> BoxFuture<'a, Result<Vec<agent_core::CompactionRecord>, CoreError>> {
+        Box::pin(async { Ok(Vec::new()) })
+    }
+
     fn rewind_session_to<'a>(
         &'a self,
         session_id: &'a str,
@@ -1084,6 +1098,18 @@ impl Storage for ToggleFailStorage {
     ) -> BoxFuture<'a, Result<Vec<agent_core::FileSnapshotRecord>, CoreError>> {
         self.inner
             .load_file_snapshots_from(session_id, from_turn_seq)
+    }
+    fn append_compaction<'a>(
+        &'a self,
+        record: &'a agent_core::CompactionRecord,
+    ) -> BoxFuture<'a, Result<(), CoreError>> {
+        self.inner.append_compaction(record)
+    }
+    fn load_compactions<'a>(
+        &'a self,
+        session_id: &'a str,
+    ) -> BoxFuture<'a, Result<Vec<agent_core::CompactionRecord>, CoreError>> {
+        self.inner.load_compactions(session_id)
     }
     fn rewind_session_to<'a>(
         &'a self,
@@ -1847,6 +1873,9 @@ async fn seed_turn_outcomes_parity_session(storage: &dyn Storage, sid: &str) {
                         duration_ms: 10,
                         status: TraceToolStatus::Completed,
                     }],
+                    context_through_seq: None,
+                    context_hard_truncated: false,
+                    context_compaction_id: None,
                     created_at_ms: 1_300,
                 },
                 TraceEntry {
@@ -1864,6 +1893,9 @@ async fn seed_turn_outcomes_parity_session(storage: &dyn Storage, sid: &str) {
                     stop_reason: Some(StopReason::EndTurn),
                     usage: TokenUsage::default(),
                     tool_calls: Vec::new(),
+                    context_through_seq: None,
+                    context_hard_truncated: false,
+                    context_compaction_id: None,
                     created_at_ms: 3_200,
                 },
             ],
@@ -2017,4 +2049,111 @@ async fn in_memory_storage_and_rewind_session_preserve_turn_outcomes_parity() {
             .unwrap()
             .is_empty()
     );
+}
+
+#[tokio::test]
+async fn in_memory_storage_compactions_validation_redaction_and_rewind_parity() {
+    use agent_core::{CompactionDetails, CompactionRecord, CompactionTriggerKind};
+
+    use crate::InMemoryStorage;
+
+    let storage = InMemoryStorage::new();
+    storage
+        .create_session(SessionRecord {
+            id: "s-cmp".into(),
+            title: "内存压缩".into(),
+            model: None,
+            workspace_root: None,
+            created_at_ms: 1_000,
+            updated_at_ms: 1_000,
+        })
+        .await
+        .unwrap();
+
+    let make = |id: &str, anchor: u64, src_max: u64, first_kept: u64, summary: &str, ts: i64| {
+        CompactionRecord {
+            id: id.into(),
+            session_id: "s-cmp".into(),
+            anchor_turn_seq: anchor,
+            source_max_seq: src_max,
+            first_kept_seq: first_kept,
+            summary_text: summary.into(),
+            details: CompactionDetails {
+                trigger_kind: CompactionTriggerKind::Manual,
+                model: Some("claude-sonnet-4-5".into()),
+                tokens_before: 50_000,
+                tokens_after: 8_000,
+                usage: None,
+                read_files: Vec::new(),
+                modified_files: Vec::new(),
+                focus_prompt: Some("保留 sk-ant-api03-MEMLEAK01".into()),
+            },
+            created_at_ms: ts,
+        }
+    };
+
+    // 非法不变量直接拒绝
+    assert!(matches!(
+        storage
+            .append_compaction(&make("bad", 0, 2, 2, "ok", 2_000))
+            .await,
+        Err(CoreError::InvalidInput { .. })
+    ));
+    assert!(matches!(
+        storage
+            .append_compaction(&make("bad2", 0, 1, 2, "   ", 2_000))
+            .await,
+        Err(CoreError::InvalidInput { .. })
+    ));
+
+    storage
+        .append_compaction(&make("c2", 2, 5, 6, "摘要2", 9_000))
+        .await
+        .unwrap();
+    storage
+        .append_compaction(&make("c1", 0, 1, 2, "含 Bearer mem_secret_123", 5_000))
+        .await
+        .unwrap();
+
+    let loaded = storage.load_compactions("s-cmp").await.unwrap();
+    assert_eq!(loaded.len(), 2);
+    assert_eq!(loaded[0].id, "c1");
+    assert_eq!(loaded[1].id, "c2");
+    assert!(!loaded[0].summary_text.contains("mem_secret_123"));
+    assert!(loaded[0].summary_text.contains("[REDACTED]"));
+    assert!(
+        !loaded[0]
+            .details
+            .focus_prompt
+            .as_deref()
+            .unwrap()
+            .contains("MEMLEAK01")
+    );
+
+    // 回退 Turn 3 (6, 6)：保留 c1 + c2，updated_at_ms = 9_000
+    let s1 = storage.rewind_session_to("s-cmp", 6, 6).await.unwrap();
+    assert_eq!(s1.updated_at_ms, 9_000);
+    assert_eq!(storage.load_compactions("s-cmp").await.unwrap().len(), 2);
+
+    // 回退 Turn 2 (2, 2)：保留 c1，删除 c2，updated_at_ms = 5_000
+    let s2 = storage.rewind_session_to("s-cmp", 2, 2).await.unwrap();
+    assert_eq!(s2.updated_at_ms, 5_000);
+    let rem = storage.load_compactions("s-cmp").await.unwrap();
+    assert_eq!(rem.len(), 1);
+    assert_eq!(rem[0].id, "c1");
+
+    // 回退 Turn 1 (0, 0)：全清，updated_at_ms = 1_000
+    let s3 = storage.rewind_session_to("s-cmp", 0, 0).await.unwrap();
+    assert_eq!(s3.updated_at_ms, 1_000);
+    assert!(storage.load_compactions("s-cmp").await.unwrap().is_empty());
+
+    // 重复主键拒绝与删会话级联清理
+    let rec = make("c-del", 0, 1, 2, "待删除", 2_000);
+    storage.append_compaction(&rec).await.unwrap();
+    assert!(matches!(
+        storage.append_compaction(&rec).await,
+        Err(CoreError::Storage { .. })
+    ));
+    assert!(storage.delete_session("s-cmp").await.unwrap());
+    assert!(storage.load_compactions("s-cmp").await.unwrap().is_empty());
 }

@@ -6,8 +6,8 @@ use std::time::{SystemTime, UNIX_EPOCH};
 
 use crate::error::CoreError;
 use crate::ir::{
-    FileSnapshotRecord, Message, Role, SessionRecord, StoredMessage, TokenUsage, TraceEntry,
-    TurnOutcomeRecord,
+    CompactionRecord, ContextTelemetry, FileSnapshotRecord, Message, Role, SessionRecord,
+    StoredMessage, TokenUsage, TraceEntry, TurnOutcomeRecord,
 };
 use crate::spi::{BoxFuture, Context, ContextInput, PreparedContext, Storage};
 
@@ -21,7 +21,8 @@ impl Context for PassThroughContext {
     fn prepare(&self, input: ContextInput) -> BoxFuture<'_, Result<PreparedContext, CoreError>> {
         Box::pin(std::future::ready(Ok(PreparedContext {
             system: input.system,
-            messages: input.history,
+            messages: input.history.into_iter().map(|m| m.message).collect(),
+            telemetry: ContextTelemetry::default(),
         })))
     }
 }
@@ -126,6 +127,20 @@ impl Storage for NoopStorage {
         _session_id: &'a str,
         _from_turn_seq: u64,
     ) -> BoxFuture<'a, Result<Vec<FileSnapshotRecord>, CoreError>> {
+        Box::pin(std::future::ready(Ok(Vec::new())))
+    }
+
+    fn append_compaction<'a>(
+        &'a self,
+        _record: &'a CompactionRecord,
+    ) -> BoxFuture<'a, Result<(), CoreError>> {
+        Box::pin(std::future::ready(Ok(())))
+    }
+
+    fn load_compactions<'a>(
+        &'a self,
+        _session_id: &'a str,
+    ) -> BoxFuture<'a, Result<Vec<CompactionRecord>, CoreError>> {
         Box::pin(std::future::ready(Ok(Vec::new())))
     }
 

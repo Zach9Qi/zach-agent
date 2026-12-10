@@ -104,7 +104,7 @@ impl AgentRuntime {
         loaded.sort_by_key(|m| m.seq);
         let mut next_seq = loaded.last().map_or(0, |m| m.seq.saturating_add(1));
         let mut turn_seq = last_user_seq(&loaded).unwrap_or(0);
-        let mut history: Vec<Message> = loaded.into_iter().map(|m| m.message).collect();
+        let mut history = loaded;
 
         if !request.messages.is_empty() {
             let initial_batch = make_stored_batch(&session_id, &mut next_seq, &request.messages);
@@ -118,14 +118,15 @@ impl AgentRuntime {
             .await
             {
                 Ok(()) => {
-                    history.extend(request.messages.iter().cloned());
-                    if let Some(user) = last_user_stored(&initial_batch) {
+                    let persisted_user = last_user_stored(&initial_batch).cloned();
+                    history.extend(initial_batch);
+                    if let Some(user) = persisted_user {
                         emit_event(
                             &self.hooks,
                             event_sink,
                             AgentEvent::UserMessagePersisted {
                                 session_id: session_id.clone(),
-                                message_id: user.id.clone(),
+                                message_id: user.id,
                                 turn_seq: user.seq,
                                 created_at_ms: user.created_at_ms,
                             },
@@ -200,11 +201,17 @@ impl AgentRuntime {
             cancel,
             self.context.prepare(ContextInput {
                 session_id: state.session_id.clone(),
+                protocol: self.provider.protocol(),
+                model: request.model.clone(),
                 system: request.system.clone(),
                 history: state.history.clone(),
                 tools: state.tool_definitions.clone(),
+                latest_compaction: None,
+                last_usage: request.initial_last_usage,
                 max_context_tokens: request.max_context_tokens,
                 max_output_tokens: request.max_tokens.map(u64::from),
+                auto_compact_enabled: request.auto_compact_enabled,
+                auto_compact_threshold_percent: request.auto_compact_threshold_percent,
             }),
         )
         .await
@@ -401,7 +408,7 @@ impl AgentRuntime {
                     .await;
             }
         }
-        state.history.extend(step_messages.iter().cloned());
+        state.history.extend(batch);
         state.turn_messages.extend(step_messages);
         state.steps_completed = state.steps_completed.saturating_add(1);
 
