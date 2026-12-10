@@ -187,12 +187,24 @@ async fn refresh_provider_models_writes_back_and_converges_active_and_custom_mod
         })
         .await
         .unwrap();
+    assert_eq!(r1.active_profile_id.as_deref(), Some("refresh-main"));
     assert_eq!(r1.active_model.as_deref(), Some("deepseek-v4-pro"));
     let p1 = r1.profiles.iter().find(|p| p.id == "refresh-main").unwrap();
     assert_eq!(p1.synced_models, vec!["deepseek-v4-pro", "deepseek-flash"]);
+    assert!(p1.custom_models.is_empty());
     let disk: Value =
         serde_json::from_str(&fs::read_to_string(tmp.providers_path()).unwrap()).unwrap();
     assert_eq!(disk["activeModel"], "deepseek-v4-pro");
+    let disk_p1 = disk["profiles"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|p| p["id"] == "refresh-main")
+        .unwrap();
+    assert_eq!(
+        disk_p1["syncedModels"],
+        json!(["deepseek-v4-pro", "deepseek-flash"])
+    );
 
     // 添加 customModels 与收藏，切到 deepseek-flash。
     let mut with_custom = custom_chat_profile_input(
@@ -305,6 +317,9 @@ async fn refresh_provider_models_falls_back_to_synced_custom_or_none_on_disappea
         .await
         .unwrap();
     assert_eq!(r4.active_model.as_deref(), Some("deepseek-v6"));
+    let p4 = r4.profiles.iter().find(|p| p.id == "refresh-main").unwrap();
+    assert_eq!(p4.synced_models, vec!["deepseek-v6"]);
+    assert_eq!(p4.custom_models, vec!["manual-keep"]);
 
     // 上游返回空列表但有 customModels -> 回退至 customModels 首项 manual-keep。
     let r5 = runtime
@@ -314,14 +329,9 @@ async fn refresh_provider_models_falls_back_to_synced_custom_or_none_on_disappea
         .await
         .unwrap();
     assert_eq!(r5.active_model.as_deref(), Some("manual-keep"));
-    assert!(
-        r5.profiles
-            .iter()
-            .find(|p| p.id == "refresh-main")
-            .unwrap()
-            .synced_models
-            .is_empty()
-    );
+    let p5 = r5.profiles.iter().find(|p| p.id == "refresh-main").unwrap();
+    assert!(p5.synced_models.is_empty());
+    assert_eq!(p5.custom_models, vec!["manual-keep"]);
 
     // 清空 customModels 后上游返回空数组 -> activeModel 收敛为 None。
     let mut clear_custom = custom_chat_profile_input(
@@ -414,10 +424,12 @@ async fn refresh_provider_models_is_lock_free_during_network_and_preserves_non_t
     .expect("不得阻塞 set_active_model")
     .unwrap();
     assert_eq!(switched.active_profile_id.as_deref(), Some("p-other"));
+    assert_eq!(switched.active_model.as_deref(), Some("claude-sonnet-4-5"));
 
-    gate_nonblock.notify_waiters();
+    gate_nonblock.notify_one();
     let refreshed = refresh_task.await.unwrap().unwrap();
     assert_eq!(refreshed.active_profile_id.as_deref(), Some("p-other"));
+    assert_eq!(refreshed.active_model.as_deref(), Some("claude-sonnet-4-5"));
     let p_bg = refreshed.profiles.iter().find(|p| p.id == "p-bg").unwrap();
     assert_eq!(p_bg.synced_models, vec!["bg-fresh-model"]);
     assert_eq!(p_bg.custom_models, vec!["keep-bg-custom"]);
@@ -468,7 +480,7 @@ async fn refresh_provider_models_is_lock_free_during_network_and_preserves_non_t
     ant_edit.max_output_tokens = Some(8192);
     runtime.save_provider_profile(ant_edit).await.unwrap();
 
-    gate_nt.notify_waiters();
+    gate_nt.notify_one();
     let merged = ant_task.await.unwrap().unwrap();
     let ant_prof = merged
         .profiles
@@ -558,7 +570,7 @@ async fn refresh_provider_models_rejects_mid_flight_delete_url_and_protocol_muta
         .await
         .unwrap();
     let disk_del = fs::read_to_string(tmp.providers_path()).unwrap();
-    gate_del.notify_waiters();
+    gate_del.notify_one();
     let err1 = t1.await.unwrap().unwrap_err();
     assert_eq!(err1.code, IpcErrorCode::InvalidInput);
     assert_eq!(err1.message, "连接配置在同步期间已变更，请重试");
@@ -587,7 +599,7 @@ async fn refresh_provider_models_rejects_mid_flight_delete_url_and_protocol_muta
         .await
         .unwrap();
     let disk_url = fs::read_to_string(tmp.providers_path()).unwrap();
-    gate_url.notify_waiters();
+    gate_url.notify_one();
     let err2 = t2.await.unwrap().unwrap_err();
     assert_eq!(err2.code, IpcErrorCode::InvalidInput);
     assert_eq!(err2.message, "连接配置在同步期间已变更，请重试");
@@ -616,7 +628,7 @@ async fn refresh_provider_models_rejects_mid_flight_delete_url_and_protocol_muta
         .await
         .unwrap();
     let disk_proto = fs::read_to_string(tmp.providers_path()).unwrap();
-    gate_proto.notify_waiters();
+    gate_proto.notify_one();
     let err3 = t3.await.unwrap().unwrap_err();
     assert_eq!(err3.code, IpcErrorCode::InvalidInput);
     assert_eq!(err3.message, "连接配置在同步期间已变更，请重试");

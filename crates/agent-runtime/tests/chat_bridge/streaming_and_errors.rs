@@ -595,7 +595,7 @@ async fn send_message_rejects_missing_session_and_reentry_while_allowing_paralle
     assert_ne!(ack_other.session_id, ack_active.session_id);
     cap_other.wait_finished().await;
 
-    release.notify_waiters();
+    release.notify_one();
     cap_active.wait_finished().await;
 }
 

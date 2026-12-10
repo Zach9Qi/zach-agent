@@ -1,5 +1,6 @@
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
+use std::time::Duration;
 
 use agent_core::{
     BoxFuture, CoreError, CredentialStore, SecretString, SessionRecord, Storage, StoredMessage,
@@ -201,7 +202,9 @@ async fn delete_session_rejected_while_running_and_allowed_after_finish() {
         )
         .await
         .unwrap();
-    entered.notified().await;
+    tokio::time::timeout(Duration::from_secs(3), entered.notified())
+        .await
+        .expect("流应已开始");
 
     let del_err = runtime
         .delete_session(SessionIdInput {

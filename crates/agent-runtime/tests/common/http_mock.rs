@@ -158,7 +158,7 @@ async fn write_mock_reply(mut socket: TcpStream, reply: MockReply) {
             gate,
         } => {
             if let Some(a) = arrived {
-                a.notify_waiters();
+                a.notify_one();
             }
             if let Some(g) = gate {
                 g.notified().await;
@@ -175,7 +175,7 @@ async fn write_mock_reply(mut socket: TcpStream, reply: MockReply) {
             gate,
         } => {
             if let Some(a) = arrived {
-                a.notify_waiters();
+                a.notify_one();
             }
             if let Some(g) = gate {
                 g.notified().await;
@@ -208,7 +208,7 @@ async fn write_mock_reply(mut socket: TcpStream, reply: MockReply) {
             let _ = socket.write_all(head.as_bytes()).await;
             let _ = socket.write_all(first.as_bytes()).await;
             let _ = socket.flush().await;
-            entered.notify_waiters();
+            entered.notify_one();
             release.notified().await;
             let tail = format!("{:x}\r\n{tail_chunk}\r\n0\r\n\r\n", tail_chunk.len());
             let _ = socket.write_all(tail.as_bytes()).await;
@@ -332,6 +332,26 @@ pub fn anthropic_sse_thinking_and_text(
     redacted_data: &str,
     text: &str,
 ) -> String {
+    let thinking_delta = json!({
+        "type": "content_block_delta",
+        "index": 0,
+        "delta": { "type": "thinking_delta", "thinking": thinking }
+    });
+    let signature_delta = json!({
+        "type": "content_block_delta",
+        "index": 0,
+        "delta": { "type": "signature_delta", "signature": signature }
+    });
+    let redacted_start = json!({
+        "type": "content_block_start",
+        "index": 1,
+        "content_block": { "type": "redacted_thinking", "data": redacted_data }
+    });
+    let text_delta = json!({
+        "type": "content_block_delta",
+        "index": 2,
+        "delta": { "type": "text_delta", "text": text }
+    });
     format!(
         concat!(
             "event: message_start\n",
@@ -339,19 +359,19 @@ pub fn anthropic_sse_thinking_and_text(
             "event: content_block_start\n",
             "data: {{\"type\":\"content_block_start\",\"index\":0,\"content_block\":{{\"type\":\"thinking\",\"thinking\":\"\"}}}}\n\n",
             "event: content_block_delta\n",
-            "data: {{\"type\":\"content_block_delta\",\"index\":0,\"delta\":{{\"type\":\"thinking_delta\",\"thinking\":\"{}\"}}}}\n\n",
+            "data: {thinking_delta}\n\n",
             "event: content_block_delta\n",
-            "data: {{\"type\":\"content_block_delta\",\"index\":0,\"delta\":{{\"type\":\"signature_delta\",\"signature\":\"{}\"}}}}\n\n",
+            "data: {signature_delta}\n\n",
             "event: content_block_stop\n",
             "data: {{\"type\":\"content_block_stop\",\"index\":0}}\n\n",
             "event: content_block_start\n",
-            "data: {{\"type\":\"content_block_start\",\"index\":1,\"content_block\":{{\"type\":\"redacted_thinking\",\"data\":\"{}\"}}}}\n\n",
+            "data: {redacted_start}\n\n",
             "event: content_block_stop\n",
             "data: {{\"type\":\"content_block_stop\",\"index\":1}}\n\n",
             "event: content_block_start\n",
             "data: {{\"type\":\"content_block_start\",\"index\":2,\"content_block\":{{\"type\":\"text\",\"text\":\"\"}}}}\n\n",
             "event: content_block_delta\n",
-            "data: {{\"type\":\"content_block_delta\",\"index\":2,\"delta\":{{\"type\":\"text_delta\",\"text\":\"{}\"}}}}\n\n",
+            "data: {text_delta}\n\n",
             "event: content_block_stop\n",
             "data: {{\"type\":\"content_block_stop\",\"index\":2}}\n\n",
             "event: message_delta\n",
@@ -359,7 +379,10 @@ pub fn anthropic_sse_thinking_and_text(
             "event: message_stop\n",
             "data: {{\"type\":\"message_stop\"}}\n\n",
         ),
-        thinking, signature, redacted_data, text
+        thinking_delta = thinking_delta,
+        signature_delta = signature_delta,
+        redacted_start = redacted_start,
+        text_delta = text_delta,
     )
 }
 

@@ -129,7 +129,7 @@ async fn cancel_run_validates_inputs_and_cancels_matching_run_id_idempotently() 
             .unwrap()
             .accepted
     );
-    release.notify_waiters();
+    release.notify_one();
 }
 
 #[tokio::test]
@@ -200,7 +200,7 @@ async fn cancel_run_with_omitted_run_id_cancels_active_run() {
             ..
         }
     ));
-    release.notify_waiters();
+    release.notify_one();
 }
 
 struct PanickingLoadStorage {
@@ -461,5 +461,5 @@ async fn background_abort_unlocks_before_single_fallback_failed_terminal() {
         .await
         .expect("abort 兜底释放锁后同会话应可立即续聊");
     cap_after.wait_finished().await;
-    release.notify_waiters();
+    release.notify_one();
 }
