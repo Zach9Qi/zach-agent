@@ -9,7 +9,7 @@ updated: 2026-12-10
 
 每条写清：现象（附 PR、CI 运行或命令输出里的证据）、建议的机械化方案，以及**替换/删除什么**（写不出来默认只记录不实施）。同一问题出现两次以上才值得改 harness。
 
-已修复条目归档于 [completed/harness-changelog.md](completed/harness-changelog.md)（下一可用编号：`H-049`）。
+已修复条目归档于 [completed/harness-changelog.md](completed/harness-changelog.md)（下一可用编号：`H-050`）。
 
 | 编号 | 现象 | 证据 | 建议 | 替换/删除 | 状态 |
 |---|---|---|---|---|---|
@@ -19,3 +19,4 @@ updated: 2026-12-10
 | H-043 | 带 `data-tauri-drag-region` 的非交互容器内，子元素漏挂该属性时按住子元素无法拖动窗口，单测与门禁均不报 | 2026-12-07 T-055 审查 R1 minor `gate_gap`（`SessionCacheIndicator` 百分比子 span 漏挂，作者修复并补断言） | 结构测试或 `design-guard` 规则：挂 `data-tauri-drag-region` 的非交互元素，其非交互后代也须挂载 | 无（首次出现，先只记录） | todo |
 | H-045 | 前端 UI 重设计后，被替换控件遗留的导出常量/辅助函数若仅剩单测引用或零生产引用，当前 ESLint 与 `hx gate` 不会拦截 | 2026-12-08 T-063 审查 R1 minor `gate_gap`（`provider-profile-draft.ts` 遗留死导出 `INCLUDE_USAGE_OPTIONS` 与 `formatProfileSummary`） | 里程碑收尾评估在 ESLint 或 `hx` 静态检查中为 `src/features/` 增补未在生产源码引用的死导出检查（如 `knip` 或定向脚本） | 无（首次出现，先只记录，里程碑结束统一评估） | todo |
 | H-047 | 新增 Rust 集成测试单函数超过 200 行（串行堆叠多场景的“多幕剧”）时，`hx check tests` 不会提醒按场景拆分为聚焦小测试 | 2026-12-09 T-068 审查 R1 两条 minor `gate_gap`（`providers_and_policy.rs:5676` 364 行、`approval_workspace.rs:1828` 340 行） | 里程碑收尾评估在 `harness/bin/lib/checks.py` 的 `tests` 检查中对新增超 200 行测试函数发出软提醒（与 `testing-strategy.md` 第四节对齐） | 无（首次出现，先只记录，里程碑结束统一评估） | todo |
+| H-049 | `hx check arch`（`harness/bin/lib/arch.py`）仅限制 Rust 生产有效行数与 `too_many_lines`，未限制单个生产源文件尾部内联 `#[cfg(test)]` 行数（现存 12 个文件内联 524～987 行测试），`T-074` 迁出后易回弹 | 2026-12-10 全仓审计与 `T-074` 立项审查 R1 minor `gate_gap`（`tool-fs/src/lib.rs` 生产 86 行、内联测试 987 行占 92%） | 在 `harness/bin/lib/arch.py` 评估补充 Rust 生产源文件内联 `#[cfg(test)]` ≤ 250 行棘轮检查（配合 `T-074`/`T-075` 迁出完成后收紧） | 待定（随 Wave 0 PR-02 或 Wave 3 评估落地） | todo |

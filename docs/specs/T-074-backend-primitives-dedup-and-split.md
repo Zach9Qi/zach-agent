@@ -23,7 +23,7 @@ task: T-074
     - 抽离公共请求基础校验（`model`/`max_tokens`/`temperature`）、`encode_image_url`、`ToolUse` 参数校验序列化、`ToolResult` 文本/图片占位拼接，供 `provider-anthropic`/`provider-openai-chat`/`provider-openai-responses` 复用。
     - 抽离 OpenAI 协议共享 Wire 辅助（`OpenAiModelsResponse`、`deserialize_null_default`、`is_retryable_error_code`）与 `open_stream`/`list_models` 共享样板，消除三协议间重复实现。
   - **清理单实现套壳**：移除 `crates/tool-terminal/src/process.rs:26-35` 仅单一生产实现的内部 `TreeKiller` trait（直接保留按平台条件编译函数）。
-  - **迁出超 250 行内联 `#[cfg(test)]`**：将 `tool-fs/src/lib.rs`（987 行）、`approval-policy/src/engine.rs`（895 行）、`provider-openai-responses/src/sse/mod.rs`（742 行）、`provider-anthropic/src/encode.rs`（720 行）、`provider-openai-responses/src/encode.rs`（649 行）、`command-guard/src/lib.rs`（575 行）、`provider-openai-chat/src/{encode,sse}.rs`（各 543 行）、`security-redact/src/text.rs`（537 行）、`provider-anthropic/src/sse.rs`（524 行）、`tool-terminal/src/{process,output}.rs`（340/273 行）、`storage-sqlite/src/{lib,schema}.rs`（338/280 行）等生产文件尾部的内联测试迁至同级 `tests.rs` 或对应 `tests/`，经 `#[cfg(test)] mod tests;` 挂载，保持断言零删减。
+  - **迁出 `crates/` 内超 250 行内联 `#[cfg(test)]`**：将 `tool-fs/src/lib.rs`（987 行）、`approval-policy/src/engine.rs`（895 行）、`provider-openai-responses/src/sse/mod.rs`（742 行）、`provider-anthropic/src/encode.rs`（720 行）、`provider-openai-responses/src/encode.rs`（649 行）、`command-guard/src/lib.rs`（575 行）、`provider-openai-chat/src/{encode,sse}.rs`（各 543 行）、`security-redact/src/text.rs`（537 行）、`provider-anthropic/src/sse.rs`（524 行）、`context-budget/src/{lib,window,estimate}.rs`（379/266/257 行）、`tool-terminal/src/{process,output}.rs`（340/273 行）、`storage-sqlite/src/{lib,schema}.rs`（338/280 行）等生产文件尾部的内联测试迁至同级 `tests.rs` 或对应 `tests/`，经 `#[cfg(test)] mod tests;` 挂载，保持断言零删减（`src-tauri/src/` 内的超长内联测试随 [T-075](T-075-extract-headless-agent-runtime.md) 一并迁出）。
   - 同步收紧 `harness/arch-baseline.json`（清零全部 Rust `max_prod_lines` 与 `allow_too_many_lines` 条目）。
 - **不含**：
   - 不抽离 `crates/agent-runtime` 或移动 `src-tauri/src/` 模块（归 [T-075](T-075-extract-headless-agent-runtime.md)）。
@@ -38,8 +38,8 @@ task: T-074
    - 给定三协议请求编码、流式 SSE 解码与 `/v1/models` 同步样例，收敛进 `provider-common` 后各协议的错误码、重试条件、密钥擦除与事件顺序零变化。
 2. **依赖矩阵与体量守卫**：
    - `security-redact`、`workspace-sandbox`、`command-guard` 生产依赖闭包仍为零上层/零异步/零 DB/零桌面壳依赖；`tool-fs` 与 `tool-terminal` 生产依赖仍不含 `approval-policy`。
-   - 全仓全部 Rust 生产文件满足 `prod_lines <= 650` 且生产代码 0 处 `#[allow(clippy::too_many_lines)]`；任何生产源文件内联 `#[cfg(test)]` 不超过 250 行。
-   - `crates/storage-sqlite` 不再重新导出 `security_redact` 符号；若 `src-tauri` 测试存在对 `storage_sqlite::redact_sensitive_text` 的旧引用，统一切换为 `security_redact::redact_sensitive_text`。
+   - 全仓全部 `crates/` Rust 生产文件满足 `prod_lines <= 650` 且生产代码 0 处 `#[allow(clippy::too_many_lines)]`；`crates/` 内任何生产源文件内联 `#[cfg(test)]` 不超过 250 行。
+   - `crates/storage-sqlite` 不再重新导出 `security_redact` 符号；同步更新 `crates/storage-sqlite/tests/storage_sqlite.rs:2142,2145` 至 `security_redact::{REDACTED_PLACEHOLDER, redact_text}`。
 
 ## 验收项
 

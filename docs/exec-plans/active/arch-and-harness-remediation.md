@@ -24,12 +24,12 @@ updated: 2026-12-10
 | Wave 0 · PR-01 | 修复 `test-waivers.json` 永久免检、`ci.yml` 非 PR 全量 `slop`、`ci_scope.py`、`CODEOWNERS`、三 CLI 守卫对齐、拆分 `arch.py` 与 `H-037`/`H-042`/`H-044`/`H-048` 收口 | - | harness | done（PR #149 `193f739`） |
 | Wave 0 · PR-02 | 补齐 `G-06`/`G-10`（`arch-guard.js`）、`G-09`（双端枚举扫描 + CSS 渐变 `H-040`）、`G-12`（生产 `let_underscore_must_use` + `lock_unpoisoned`）、合并 4 套 Rust 词法器、拆分 `layering.test.ts` 与死导出/死 Token（`H-045`）及 `H-036`/`H-043` | PR-01 | harness | todo |
 | Wave 1 · PR-03 | [T-074](../../specs/T-074-backend-primitives-dedup-and-split.md)：拆解 6 个 Rust 超大生产文件清零基线与 3 处 `too_many_lines`、三协议 Provider 去重、下沉路径等价辅助、迁出 12 处超长内联测试 | PR-02 | high | todo |
-| Wave 1 · PR-04 | [T-075](../../specs/T-075-extract-headless-agent-runtime.md)：按 `ADR-0024` 抽离无头 `crates/agent-runtime` 与下沉审批会话记忆，`src-tauri` 回归纯桌面薄壳 | T-074 | high | todo |
+| Wave 1 · PR-04 | [T-075](../../specs/T-075-extract-headless-agent-runtime.md)：按 `ADR-0024` 抽离无头 `crates/agent-runtime`（含运行期审批子域统一收口），`src-tauri` 回归纯桌面薄壳 | T-074 | high | todo |
 | Wave 1 · PR-05 | [T-076](../../specs/T-076-schema-v6-turn-outcomes-and-remove-boundary-sentinel.md)：Schema v6 显式 `turn_outcomes` 表与 SPI，移除 `StepTrace::boundary` 哨兵与 `is_step_boundary_marker` | T-075 | high | todo |
 | Wave 2 · PR-06 | 待随实现同 PR 立项：前端 `shared`/`dev-only` 分层落地、`ipc-app-info` 与 `"running"` 态分离、迁出 `design-specimen`、清零 9 个死导出与 6 处重复逻辑 | PR-02 | medium | 待立项 |
 | Wave 2 · PR-07 | 待随实现同 PR 立项：重构 `src/app/hooks/` 状态网、拆解 `ModelSwitcher`/`ProviderProfileDialog`/`ChatWorkspace`/`SettingsView` 达标 `G-06`、`src/features/chat/` 子域建目录 | PR-06 | medium | 待立项 |
 | Wave 3 · PR-08 | 待随实现同 PR 立项：抽 `tauri-mock-core.ts` 合并双份 3,134 行 Tauri Mock、`e2e/helpers.ts`、改写前端/E2E 锁类名脆测与等价精简重复 Mock E2E、拆分巨型前端单测 | PR-07 | medium | 待立项 |
-| Wave 3 · PR-09 | 待随实现同 PR 立项：抽共享 HTTP/SSE Mock 夹具、拆解后端 5 个巨型集成测试与 28 个超 200 行测试函数、移除测试入口一刀切 `#![allow(clippy::too_many_lines)]` | T-075 | medium | 待立项 |
+| Wave 3 · PR-09 | 待随实现同 PR 立项：抽共享 HTTP/SSE Mock 夹具、拆解后端 5 个巨型集成测试与 28 个超 200 行测试函数、移除测试入口一刀切 `#![allow(clippy::too_many_lines)]` | T-076 | medium | 待立项 |
 | Wave 3 · PR-10 | 待随实现同 PR 立项：同步 `overview.md`、`ADR-0021`/`ADR-0024` 状态转 `accepted`、核验 `arch-baseline.json` 清零并完成全量 `E2E_ALL_SCHEMES=1` 双模式验收 | PR-08, PR-09 | low | 待立项 |
 
 ## 决策日志

@@ -17,15 +17,15 @@ task: T-076
     - `ir.rs` 新增 `TurnOutcomeRecord { pub session_id: String, pub turn_seq: u64, pub run_id: String, pub outcome: RunOutcome, pub finished_at_ms: i64 }`。
     - `spi.rs` 在 `Storage` 新增 `record_turn_outcome` 与 `load_turn_outcomes` 两个异步方法；更新 `rewind_session_to` 契约注释覆盖 `turn_outcomes` 截断。
     - `runtime/trace.rs` 与 `runtime/mod.rs`：删除 `StepTrace::boundary` 及步间取消点伪写 `TraceEntry` 逻辑。
-    - `runtime/state.rs`：`TurnState` 各终态方法（`finish_completed`、`finish_cancelled`、`finish_max_steps`、`finish_failed`）统一先解析 `finished_at_ms`，单次尽力调用 `storage.record_turn_outcome` 落盘 `TurnOutcomeRecord`，再发出携带同一 `finished_at_ms` 的 `AgentEvent::RunFinished`。
+    - `runtime/state.rs`、`runtime/step.rs` 与 `runtime/tool_dispatch.rs`：将 `TurnState` 建立后的**全部**终态收口路径（含 `TurnState::finish_completed`/`finish_cancelled`/`finish_max_steps`/`finish_failed` 以及 4 处持有 `&mut TurnState` 却直调自由函数取消的步内分支：`step.rs:430` `abort_step_and_finish`、`tool_dispatch.rs:426` `finalize_cancelled_tool_step`、`tool_dispatch.rs:466,496` `commit_tool_step` 写库取消，统一经 `&mut self` 或公共终态辅助收口）统一先解析 `finished_at_ms`，单次尽力调用 `storage.record_turn_outcome` 落盘 `TurnOutcomeRecord`，再发出携带同一 `finished_at_ms` 的 `AgentEvent::RunFinished`。保持自由函数 `state::finish_cancelled` / `state::finish_failed` 仅由 `init_turn_state`（`step.rs:47,60,77,91,137,151`，用户消息尚未落盘、未建立 `TurnState`）调用且不写 `turn_outcomes`，防止以旧 `turn_seq` 误覆上一轮终态。
     - `runtime/defaults.rs`：`NoopStorage` 实现两个新方法。
   - **`crates/storage-sqlite`**：
     - `schema.rs` 升至 `CURRENT_SCHEMA_VERSION = 6`，按 `ADR-0024` 第 2 节冻结 DDL 新增 `turn_outcomes` 表与 `idx_turn_outcomes_session_turn` 索引；拒绝打开 v5 及其他非 6 版本数据库。
-    - 实现 `record_turn_outcome`（`Failed { error }` 经 `security_redact::redact_sensitive_text` 脱敏，`ON CONFLICT(session_id, turn_seq) DO UPDATE` 覆盖，并推进 `sessions.updated_at_ms`）与 `load_turn_outcomes`（按 `turn_seq ASC` 返回）。
+    - 实现 `record_turn_outcome`（`Failed { error }` 经 `security_redact::redact_text` 脱敏，`ON CONFLICT(session_id, turn_seq) DO UPDATE` 覆盖，并推进 `sessions.updated_at_ms`）与 `load_turn_outcomes`（按 `turn_seq ASC` 返回）。
     - `snapshots.rs` 的 `rewind_session_to_sync` 单事务同步 `DELETE FROM turn_outcomes WHERE session_id = ?1 AND turn_seq >= ?2`，并将 `COALESCE((SELECT MAX(finished_at_ms) FROM turn_outcomes WHERE session_id = ?1), created_at_ms)` 纳入 `sessions.updated_at_ms` 重算。
   - **`crates/agent-runtime`（及 `src-tauri` 相关投影/存储）**：
-    - `session_projection.rs` 彻底删除 `is_step_boundary_marker`，读取 `turn_outcomes` 判定各回合 `status` 与 `created_at_ms`（缺记录时回退末条 `TraceEntry.status`）；`get_session_detail` 并行或顺序加载 `turn_outcomes` 传入投影。
-    - `InMemoryStorage` 实现 `record_turn_outcome`、`load_turn_outcomes` 及 `rewind_session_to` 同步清理。
+    - `session_projection.rs` 彻底删除 `is_step_boundary_marker`，读取 `turn_outcomes` 判定各回合 `status` 与 `created_at_ms`（缺记录时回退末条 `TraceEntry.status`）；`get_session_detail` 与 `rewind_ops.rs:150`（`rewind_session` 返回回退后 `SessionDetailDto`）均须加载并传入 `turn_outcomes`。
+    - `InMemoryStorage` 实现 `record_turn_outcome`（同步推进 `sessions.updated_at_ms`）、`load_turn_outcomes` 及 `rewind_session_to`（同步删除 `turn_outcomes` 尾部记录并将剩余 `finished_at_ms` 纳入 `sessions.updated_at_ms` 重算，与 `SqliteStorage` 语义一致）。
   - **全仓 12 个 `impl Storage` 与测试全量同步**（响应 `H-048` 核查）：
     - 生产实现：`crates/agent-core/src/runtime/defaults.rs`（`NoopStorage`）、`crates/storage-sqlite/src/lib.rs`（`SqliteStorage`）、`crates/agent-runtime` 中 `InMemoryStorage`。
     - 测试实现：`crates/agent-core/tests/ir_capability.rs`（`MemoryStorage`）、`crates/agent-core/tests/react_loop.rs`（`RecordingStorage`）、`crates/context-budget/tests/runtime_integration.rs`（`MemoryStorage`）、以及迁移后的运行时/桌面壳测试桩（原 `src-tauri/src/runtime/tests.rs` `InterceptCreateStorage`/`ToggleFailStorage`、`approval_workspace.rs` `GatedWorkspaceStorage`、`chat_bridge.rs` `PanickingLoadStorage`/`GatedDeleteStorage`/`FailSnapshotStorage`）。
@@ -53,7 +53,7 @@ task: T-076
 
 | id | 描述 | 检查命令 |
 |---|---|---|
-| A1 | `agent-core` 删除 `StepTrace::boundary`，步间取消不再写入 `model: None` 伪 Trace，各终态均落盘同源 `TurnOutcomeRecord` 与 `RunFinished.finished_at_ms`，无违禁依赖 | `cargo test -p agent-core` |
+| A1 | `agent-core` 删除 `StepTrace::boundary`，步间取消与步内全部取消分支（含 `step.rs:430`、`tool_dispatch.rs:426,466,496`）均落盘同源 `TurnOutcomeRecord` 与 `RunFinished.finished_at_ms`，`init_turn_state` 失败/取消绝不写 `turn_outcomes`，无违禁依赖 | `cargo test -p agent-core` |
 | A2 | `storage-sqlite` 升至 `CURRENT_SCHEMA_VERSION == 6`（拒绝 v5）、`turn_outcomes` 支持同轮覆盖与错误脱敏、`rewind_session_to` 四表原子截断并正确重算 `updated_at_ms` | `cargo test -p storage-sqlite` |
 | A3 | `session_projection` 删除 `is_step_boundary_marker`，步间取消/失败/超步数/空首步取消的历史投影与实时流完全一致，全仓 12 个 `impl Storage` 编译且测试全绿 | `cargo test --workspace` |
 | A4 | 源码静态核查确认全仓无 `StepTrace::boundary` 与 `is_step_boundary_marker` 残留，且双端 IPC 黄金契约零变化 | `bun run test -- src/test/ipc-golden-contract.test.ts` |

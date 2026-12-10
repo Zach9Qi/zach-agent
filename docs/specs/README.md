@@ -21,7 +21,7 @@ updated: 2026-12-10
 | T-072 | [前端消息时间戳、用户消息复制与回退确认交互 UI](T-072-message-timestamps-copy-and-rewind-ui.md) | medium | T-071 |
 | T-073 | [输入舱下方会话级指标信息带（总耗时、Token 速率、缓存命中）](T-073-session-metrics-bar-ui.md) | medium | - |
 | T-074 | [后端底层原语与三协议 Provider 去重、超大生产文件拆解与内联测试迁出](T-074-backend-primitives-dedup-and-split.md) | high | - |
-| T-075 | [抽离无头 `crates/agent-runtime`、下沉会话审批记忆与 `src-tauri` 薄壳回归](T-075-extract-headless-agent-runtime.md) | high | T-074 |
+| T-075 | [抽离无头 `crates/agent-runtime` 与 `src-tauri` 薄壳回归](T-075-extract-headless-agent-runtime.md) | high | T-074 |
 | T-076 | [SQLite Schema v6 显式回合终态记录与移除 `StepTrace::boundary` 哨兵](T-076-schema-v6-turn-outcomes-and-remove-boundary-sentinel.md) | high | T-075 |
 
 ## 已归档索引

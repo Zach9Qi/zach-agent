@@ -18,19 +18,17 @@ updated: 2026-12-10
 
 ## 决策
 
-### 1. 抽离无头 `crates/agent-runtime` 与下沉会话审批记忆（`T-075`）
+### 1. 抽离无头 `crates/agent-runtime` 与 `src-tauri` 薄壳回归（`T-075`）
 
 - **新增独立无头 crate `crates/agent-runtime/`**：
-  - 承接原 `src-tauri/src/` 中全部非桌面领域子系统：配置与预设（`config_store`、`provider_config`、`provider_presets`、`policy_config`、`settings_config`、`model_refs`）、全套 IPC `dto/`（含从 `commands.rs` 迁入的 `AppInfo`）、`session_projection`、`workspace`、工作区工具与策略装配（原 `approval/assembly.rs`），以及 `runtime/*`（`InMemoryStorage`、`TurnFileSnapshotHook`、`rewind_ops`、`turn_runner`、`profile_ops`、`model_sync`、`model_probe`、`terminal_ops`、`session_ops`、`approval_flow`、`registry`、`progress`）。
+  - 承接原 `src-tauri/src/` 中全部非桌面领域子系统：配置与预设（`config_store`、`provider_config`、`provider_presets`、`policy_config`、`settings_config`、`model_refs`）、全套 IPC `dto/`（含从 `commands.rs` 迁入的 `AppInfo`）、`session_projection`、`workspace`、统一模块化的运行期审批子域 `approval/{mod,session,assembly}.rs`（整合并收口原 `src-tauri/src/approval.rs` 中的 `SessionApprovalStore`、`SessionApprovalHook`、`SessionAlwaysGrant`、`validate_always_upgrade`、`is_eligible_for_session_always` 及原 `src-tauri/src/approval/assembly.rs` 中的 `DEFAULT_DENIED_PATH_PATTERNS` 与工作区工具/策略装配，消除 `approval.rs` + `approval/assembly.rs` 风格混用，同时保持 `crates/approval-policy` 仅承载无状态策略评估引擎且零 `tool-terminal`/`dto` 依赖），以及 `runtime/*`（`InMemoryStorage`、`TurnFileSnapshotHook`、`rewind_ops`、`turn_runner`、`profile_ops`、`model_sync`、`model_probe`、`terminal_ops`、`session_ops`、`approval_flow`、`registry`、`progress`）。
   - **依赖边界冻结**：`crates/agent-runtime` 生产依赖闭包**严禁**包含 `zach-agent`、`tauri*`、`wry`、`tao`、`keyring`、`storage-sqlite`、`rusqlite`、`libsqlite3-sys`；`Storage` 与 `CredentialStore` 通过构造/builder 参数注入。
   - **唯一流通道抽象**：在 `crates/agent-runtime` 定义 `pub trait StreamSink: Send + Sync { fn send(&self, envelope: ChatStreamEnvelope) -> Result<(), String>; }`，替代 `tauri::ipc::Channel<ChatStreamEnvelope>`；用 `url::Url` 替代 `tauri::Url`，用 `tokio::task::{spawn, spawn_blocking, JoinHandle}` 替代 `tauri::async_runtime`。
   - **拆解 `ChatRuntime` 上帝结构体**：沿用类型名 `ChatRuntime`（避免与 `agent_core::AgentRuntime` 撞名），将原 20 个扁平字段重组为 4 个组合式内部子状态/服务（配置与写锁域、会话与执行槽位域、审批域、运行编排与外部客户端域），对外保留全部命令方法签名不变。
-  - **消除重复小工具与套壳**：统一 `now_unix_ms`、`duration_to_ms`、`is_first_token_*` 判定、`ToolOutput` 脱敏遍历与 `validate_model`（复用 `provider_common::normalize_model_id`）；删除薄套壳 `src-tauri/src/stream_redact.rs`（直接复用 `security_redact::ToolOutputLineRedactor`）。
-- **审批会话记忆下沉至 `crates/approval-policy/`**：
-  - 将原 `src-tauri/src/approval.rs` 中的 `SessionApprovalStore`、`SessionApprovalHook`、`SessionAlwaysGrant`、`validate_always_upgrade`、`is_eligible_for_session_always`、`DEFAULT_DENIED_PATH_PATTERNS` 迁入 `crates/approval-policy/`（零新增外部依赖，仅依赖既有 `agent-core`/`command-guard`/`workspace-sandbox`），消除 `src-tauri` 内 `approval.rs` + `approval/assembly.rs` 风格混用。
+  - **消除重复小工具与套壳**：统一 `now_unix_ms`、`duration_to_ms`、`is_first_token_*` 判定、`ToolOutput` 脱敏遍历与 `validate_model`（复用 `provider_common::normalize_model_id`）；删除 `src-tauri/src/stream_redact.rs`，在 `crates/agent-runtime` 内直接以薄类型别名/构造辅助复用 `security_redact::LineRedactor<(String, ToolOutputChannel)>`（保持 `security-redact` 零 `agent-core` 依赖，严守 `G-01`）。
 - **`src-tauri/` 回归约 800 行纯桌面薄壳**：
   - 仅保留 `main.rs`、`lib.rs`（窗口装配、Tauri plugin 初始化、在 `.setup` 中构造 `SqliteStorage` 与 `KeychainCredentialStore` 并注入 `agent_runtime::ChatRuntime`）、`commands.rs`（25 个薄 `#[tauri::command]` + 约 10 行 `TauriChannelSink` 适配 `StreamSink`）、`navigation.rs`、`keychain.rs`。
-  - 大幅收窄 `src-tauri/src/lib.rs` 的 `pub use` 暴露面；无头运行时集成测试迁入 `crates/agent-runtime/tests/`，桌面壳权限/窗口/ACL 与 Tauri command 接线测试留在 `src-tauri/tests/`。
+  - 大幅收窄 `src-tauri/src/lib.rs` 的 `pub use` 暴露面；无头运行时集成测试与 `stream_redact` 测试迁入 `crates/agent-runtime/tests/`，`G-11` 运行期硬编码守卫扫描目标衔接至 `crates/agent-runtime/src/approval/`，桌面壳权限/窗口/ACL 与 Tauri command 接线测试留在 `src-tauri/tests/`。
 
 ### 2. SQLite Schema v6 显式回合终态记录，移除 `StepTrace::boundary` 哨兵（`T-076`）
 
@@ -56,10 +54,10 @@ updated: 2026-12-10
     CREATE INDEX idx_turn_outcomes_session_turn
         ON turn_outcomes (session_id, turn_seq ASC);
     ```
-  - `outcome_kind` 冻结为 `"completed"` | `"cancelled"` | `"max_steps_exceeded"` | `"failed"`；`Failed { error }` 写入前强制经 `security_redact::redact_sensitive_text` 脱敏；同 `(session_id, turn_seq)` 以 `ON CONFLICT DO UPDATE` 覆盖为最新终态并同步推进 `sessions.updated_at_ms = MAX(updated_at_ms, finished_at_ms)`；`rewind_session_to` 的 `COALESCE` 重算 `sessions.updated_at_ms` 同步纳入 `turn_outcomes.finished_at_ms`。
+  - `outcome_kind` 冻结为 `"completed"` | `"cancelled"` | `"max_steps_exceeded"` | `"failed"`；`Failed { error }` 写入前强制经 `security_redact::redact_text` 脱敏；同 `(session_id, turn_seq)` 以 `ON CONFLICT DO UPDATE` 覆盖为最新终态并同步推进 `sessions.updated_at_ms = MAX(updated_at_ms, finished_at_ms)`；`rewind_session_to` 的 `COALESCE` 重算 `sessions.updated_at_ms` 同步纳入 `turn_outcomes.finished_at_ms`。
 - **运行时与历史投影语义**：
-  - `agent-core/src/runtime/` 彻底删除 `StepTrace::boundary`；在 `TurnState` 各终态收口（含步间取消点）先计算 `finished_at_ms`（优先 `last_trace_persisted_at_ms`，其次 `last_assistant_msg_persisted_at_ms`，无则 `now_unix_ms()`），单次尽力调用 `storage.record_turn_outcome`（落盘失败不覆盖原始取消/错误），再发出携带同一 `finished_at_ms` 的 `AgentEvent::RunFinished`。
-  - `session_projection.rs` 彻底删除 `is_step_boundary_marker`，读取 `turn_outcomes` 映射各 `turn_seq` 的权威 `status` 与 `created_at_ms`（缺失终态记录时回退末条 `TraceEntry.status`）；严格保留 `parts.is_empty() && steps.is_empty()` 返回 `None` 的既有空轮不捏造气泡契约。
+  - `agent-core/src/runtime/` 彻底删除 `StepTrace::boundary`；在 `TurnState` 建立后的**全部**终态收口路径（含 `TurnState` 消费/借用方法及 `step.rs:430`、`tool_dispatch.rs:426,466,496` 步内直调取消分支，统一收口到 `&mut self` 或公共终态辅助）先计算 `finished_at_ms`（优先 `last_trace_persisted_at_ms`，其次 `last_assistant_msg_persisted_at_ms`，无则 `now_unix_ms()`），单次尽力调用 `storage.record_turn_outcome`（落盘失败不覆盖原始取消/错误），再发出携带同一 `finished_at_ms` 的 `AgentEvent::RunFinished`。自由函数 `state::finish_cancelled` / `state::finish_failed` 仅由 `init_turn_state`（用户消息尚未落盘、未建立 `TurnState`）调用且绝不写 `turn_outcomes`，避免误覆上一轮终态。
+  - `session_projection.rs` 彻底删除 `is_step_boundary_marker`，读取 `turn_outcomes` 映射各 `turn_seq` 的权威 `status` 与 `created_at_ms`（缺失终态记录时回退末条 `TraceEntry.status`）；`get_session_detail` 与 `rewind_ops.rs` 均须加载并传入 `turn_outcomes`；严格保留 `parts.is_empty() && steps.is_empty()` 返回 `None` 的既有空轮不捏造气泡契约。
 
 ### 3. 前端分层扩展：`shared` 业务共享层与 `dev-only` 开发隔离层（Wave 2）
 
@@ -89,7 +87,7 @@ updated: 2026-12-10
 
 ## 如何机械地守住这个决策
 
-- **Rust 依赖与无头边界（`src-tauri/tests/workspace_layering.rs`）**：新增 `agent-runtime` 生产依赖闭包断言（严禁 `tauri*`/`wry`/`tao`/`keyring`/`storage-sqlite`/`rusqlite`），锁定 `approval-policy` 不引入 `tool-fs`/`tool-terminal`，锁定 `src-tauri` 仅通过 `commands.rs` 暴露 IPC 且不包含 `StepTrace::boundary` / `is_step_boundary_marker`。
+- **Rust 依赖与无头边界（`src-tauri/tests/workspace_layering.rs` 与 `layering.rs`）**：新增 `agent-runtime` 生产依赖闭包断言（严禁 `tauri*`/`wry`/`tao`/`keyring`/`storage-sqlite`/`rusqlite`），维持 `approval-policy` 无 `tool-fs`/`tool-terminal` 依赖、`security-redact` 无 `agent-core` 依赖；将 `G-11` 运行期硬编码守卫衔接至 `crates/agent-runtime/src/approval/`，锁定 `src-tauri` 仅通过 `commands.rs` 暴露 IPC 且全仓不包含 `StepTrace::boundary` / `is_step_boundary_marker`。
 - **Schema v6 与全仓 `Storage` 契约**：`crates/storage-sqlite/tests/storage_sqlite.rs` 锁死 `CURRENT_SCHEMA_VERSION == 6`、拒绝 v5 库、校验 `turn_outcomes` 脱敏与 `rewind_session_to` 四表原子截断；Rust 编译器强制全仓 12 个 `impl Storage` 同步实现新 trait 方法。
-- **前端分层与开发隔离（`eslint.config.js` + `src/test/layering.test.ts` + `.github/workflows/ci.yml`）**：`boundaries/elements` 新增 `shared` 与 `dev-only` 元素及违规样例单测；`ci.yml` 继续锁死 `dist` 不含 `data-design-specimen`。
+- **前端分层与开发隔离（`eslint.config.js` + `harness/eslint/design-guard.js` + `src/test/` + `.github/workflows/ci.yml`）**：`boundaries/elements` 新增 `shared` 与 `dev-only` 元素及违规样例单测；Wave 2 迁移图标与 `design-specimen` 时同步更新 `design-guard.js`（`BRAND_ICON_FILE` 指向 `src/shared/`）与 `src/test/{design-guard,design-tokens}.test.ts`、`src/app/App.test.tsx` 路径断言；`ci.yml` 继续锁死 `dist` 不含 `data-design-specimen`。
 - **体量与豁免清零（`hx check arch` + `harness/arch-baseline.json`）**：每批完成后收紧并最终清零 `max_prod_lines` 与 `allow_too_many_lines`。
