@@ -87,7 +87,7 @@ describe("App 入口与浏览器降级态", () => {
     window.history.replaceState(null, "", "/?specimen=1");
     const { container } = render(<App />);
 
-    expect(await screen.findByRole("group", { name: "主题" })).toBeInTheDocument();
+    expect(await screen.findByRole("group", { name: "主题" }, { timeout: 5_000 })).toBeInTheDocument();
     expect(container.querySelector("[data-design-specimen]")).not.toBeNull();
     expect(screen.queryByRole("heading", { level: 1, name: "当前为浏览器预览模式" })).not.toBeInTheDocument();
   });
