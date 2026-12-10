@@ -1334,7 +1334,7 @@ fn compact_slot_guard_enforces_pairwise_mutual_exclusion_and_cancel() {
 
     // 1. 持有 Compacting 槽位时阻断 Running / Deleting / UpdatingWorkspace / Rewinding / 重入 Compacting 与 ensure_idle。
     {
-        let guard = registry
+        let guard: crate::CompactSlotGuard<'_> = registry
             .acquire_compacting(sid, "cmp-1")
             .expect("空闲会话应允许抢占 Compacting 槽位");
         assert!(registry.is_compacting(sid));
@@ -1508,6 +1508,113 @@ async fn compact_slot_guard_reclaims_on_error_panic_future_drop_and_prevents_aba
     assert!(registry.is_active(sid));
     registry.release(sid, "run-keep");
     assert_eq!(registry.active_slot_count(), 0);
+}
+
+#[tokio::test]
+async fn save_provider_profile_preserves_existing_model_context_windows() {
+    use std::collections::BTreeMap;
+
+    let dir = TempTestDir::new("preserve-ctx-win");
+    let providers_path = dir.path().join(crate::PROVIDERS_CONFIG_FILENAME);
+    let seed = json!({
+        "activeProfileId": "prof-existing",
+        "activeModel": "custom-llm",
+        "profiles": [{
+            "id": "prof-existing",
+            "name": "旧名称",
+            "preset": "openai",
+            "syncedModels": ["custom-llm"],
+            "customModels": [],
+            "modelContextWindows": { "custom-llm": 160_000 }
+        }]
+    });
+    std::fs::write(
+        &providers_path,
+        serde_json::to_string_pretty(&seed).unwrap(),
+    )
+    .unwrap();
+
+    let runtime = build_test_runtime(&dir, Arc::new(MapCredentials::default()));
+    let expected_windows = BTreeMap::from([("custom-llm".to_owned(), 160_000u64)]);
+    assert_eq!(
+        runtime
+            .config
+            .providers_snapshot()
+            .find_profile("prof-existing")
+            .unwrap()
+            .model_context_windows,
+        expected_windows
+    );
+
+    // 更新已有 Profile 的名称、模型列表与密钥后，必须保留既有 modelContextWindows（内存与落盘均如此）。
+    runtime
+        .save_provider_profile(SaveProviderProfileInput {
+            id: "prof-existing".into(),
+            name: "新名称".into(),
+            preset: ProviderPresetIdDto::Openai,
+            custom: None,
+            max_output_tokens: None,
+            synced_models: vec!["custom-llm".into(), "gpt-5".into()],
+            custom_models: vec!["custom-2".into()],
+            api_key: Some(SecretString::new("sk-updated-key")),
+            clear_api_key: false,
+            activate: Some(true),
+            preferred_model: Some("custom-llm".into()),
+        })
+        .await
+        .expect("更新已有 Profile 应成功");
+
+    assert_eq!(
+        runtime
+            .config
+            .providers_snapshot()
+            .find_profile("prof-existing")
+            .unwrap()
+            .model_context_windows,
+        expected_windows
+    );
+    let reloaded = crate::load_provider_store_or_default(&providers_path);
+    assert_eq!(
+        reloaded
+            .find_profile("prof-existing")
+            .unwrap()
+            .model_context_windows,
+        expected_windows
+    );
+
+    // 新建另一 Profile 默认为空 map，同时不影响既有 Profile 的 modelContextWindows。
+    runtime
+        .save_provider_profile(SaveProviderProfileInput {
+            id: "prof-new".into(),
+            name: "新建配置".into(),
+            preset: ProviderPresetIdDto::Anthropic,
+            custom: None,
+            max_output_tokens: Some(4096),
+            synced_models: vec!["claude-sonnet-4-5".into()],
+            custom_models: vec![],
+            api_key: Some(SecretString::new("sk-new-key")),
+            clear_api_key: false,
+            activate: Some(false),
+            preferred_model: None,
+        })
+        .await
+        .expect("新建 Profile 应成功");
+
+    let reloaded_after_new = crate::load_provider_store_or_default(&providers_path);
+    assert_eq!(
+        reloaded_after_new
+            .find_profile("prof-existing")
+            .unwrap()
+            .model_context_windows,
+        expected_windows
+    );
+    assert!(
+        reloaded_after_new
+            .find_profile("prof-new")
+            .unwrap()
+            .model_context_windows
+            .is_empty()
+    );
 }
 
 async fn seed_unbound_rewind_edge_session(

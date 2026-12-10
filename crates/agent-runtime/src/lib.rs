@@ -57,12 +57,13 @@ pub use policy_config::{
     validate_persistent_policy_config,
 };
 pub use provider_config::{
-    CustomConnectionConfig, MAX_MAX_OUTPUT_TOKENS, MAX_MODEL_ID_CHARS, MAX_RECENT_MODELS,
-    MIN_MAX_OUTPUT_TOKENS, ModelRefConfig, NormalizedOrigin, ProviderProfileConfig,
-    ProviderStoreConfig, converge_model_refs, extract_normalized_origin,
-    infer_openai_chat_system_role, load_provider_store_or_default, profile_credential_key,
-    record_recent_model, save_provider_store_atomic, validate_base_url, validate_custom_connection,
-    validate_max_output_tokens, validate_max_output_tokens_for_protocol, validate_model,
+    CustomConnectionConfig, MAX_MAX_OUTPUT_TOKENS, MAX_MODEL_CONTEXT_WINDOW, MAX_MODEL_ID_CHARS,
+    MAX_RECENT_MODELS, MIN_MAX_OUTPUT_TOKENS, MIN_MODEL_CONTEXT_WINDOW, ModelRefConfig,
+    NormalizedOrigin, ProviderProfileConfig, ProviderStoreConfig, converge_model_refs,
+    extract_normalized_origin, infer_openai_chat_system_role, load_provider_store_or_default,
+    profile_credential_key, record_recent_model, save_provider_store_atomic, validate_base_url,
+    validate_custom_connection, validate_max_output_tokens,
+    validate_max_output_tokens_for_protocol, validate_model, validate_model_context_windows,
     validate_model_list, validate_profile_id, validate_profile_name, validate_provider_profile,
     validate_provider_store_config,
 };
@@ -71,15 +72,16 @@ pub use provider_presets::{
     list_provider_preset_dtos, resolve_connection_spec,
 };
 pub use runtime::{
-    ChatRuntime, DATABASE_FILENAME, DEFAULT_MODEL_PROBE_TIMEOUT, DeleteSlotGuard, InMemoryStorage,
-    LiveModelProgressTracker, MAX_STREAM_LINE_BYTES, OVERLONG_LINE_PLACEHOLDER, RewindSlotGuard,
-    RunRegistry, StreamSink, ToolOutputLineRedactor, TurnFileSnapshotHook, WorkspaceSlotGuard,
-    finish_tool_output_redactor, new_tool_output_line_redactor,
+    ChatRuntime, CompactSlotGuard, DATABASE_FILENAME, DEFAULT_MODEL_PROBE_TIMEOUT, DeleteSlotGuard,
+    InMemoryStorage, LiveModelProgressTracker, MAX_STREAM_LINE_BYTES, OVERLONG_LINE_PLACEHOLDER,
+    RewindSlotGuard, RunRegistry, StreamSink, ToolOutputLineRedactor, TurnFileSnapshotHook,
+    WorkspaceSlotGuard, finish_tool_output_redactor, new_tool_output_line_redactor,
 };
 pub use session_projection::project_session_detail;
 pub use settings_config::{
     AppSettingsConfig, MAX_MAX_STEPS, MIN_MAX_STEPS, load_settings_config_or_default,
-    save_settings_config_atomic, validate_app_settings_config, validate_max_steps,
+    save_settings_config_atomic, validate_app_settings_config,
+    validate_auto_compact_threshold_percent, validate_max_steps,
     validate_universal_reasoning_effort,
 };
 pub use workspace::validate_and_canonicalize_workspace_root;
