@@ -506,4 +506,28 @@ describe("ChatWorkspace ModelSwitcher 分栏切换、搜索与思考档位", () 
     expect(within(dialog).getByRole("button", { name: "deepseek-chat" })).toBeVisible();
   });
 
+  it("零服务商配置时 ModelSwitcher 显示未配置模型空态并支持点击前往模型广场", async () => {
+    const user = userEvent.setup();
+    const onOpenSettings = vi.fn();
+
+    renderWorkspace({
+      runtimeStatus: {
+        ...readyStatus,
+        activeProfileId: null,
+        activeModel: null,
+        profiles: [],
+      },
+      onOpenSettings,
+    });
+
+    const trigger = screen.getByRole("button", { name: "模型配置：未配置模型" });
+    expect(trigger).toBeVisible();
+    await user.click(trigger);
+
+    const dialog = screen.getByRole("dialog", { name: "切换模型" });
+    expect(within(dialog).getByText("尚未添加服务商，请前往模型广场配置。")).toBeVisible();
+    await user.click(within(dialog).getByRole("button", { name: "前往模型广场" }));
+    expect(onOpenSettings).toHaveBeenCalledWith("providers");
+    expect(screen.queryByRole("dialog", { name: "切换模型" })).toBeNull();
+  });
 });
