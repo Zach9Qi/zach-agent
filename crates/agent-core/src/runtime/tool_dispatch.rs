@@ -435,7 +435,7 @@ impl AgentRuntime {
     async fn commit_tool_step<F>(
         &self,
         state: &mut TurnState,
-        step: &StepTrace,
+        step: &mut StepTrace,
         assistant_message: Message,
         tool_result_blocks: Vec<ContentBlock>,
         event_sink: &mut F,
@@ -449,13 +449,15 @@ impl AgentRuntime {
         };
         let step_pair = [assistant_message.clone(), tool_message.clone()];
         let batch = make_stored_batch(&state.session_id, &mut state.next_seq, &step_pair);
-        match self
+        let assistant_seq = match self
             .storage
             .append_messages(&state.session_id, &batch)
             .await
         {
             Ok(()) => {
-                state.record_assistant_persisted(&batch);
+                let seq = state.record_assistant_persisted(&batch);
+                step.set_context_through_seq(seq);
+                seq
             }
             Err(CoreError::Cancelled) => {
                 return StepFlow::finish(
@@ -471,11 +473,12 @@ impl AgentRuntime {
                         .await,
                 );
             }
-        }
+        };
         state.history.extend(batch);
         state.turn_messages.push(assistant_message);
         state.turn_messages.push(tool_message);
         state.steps_completed = state.steps_completed.saturating_add(1);
+        state.update_last_usage_after_step(step.context_hard_truncated, step.usage, assistant_seq);
 
         let step_finished = match self.commit_step_trace(&state.scope, step).await {
             Ok((event, trace_ts)) => {

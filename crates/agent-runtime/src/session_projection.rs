@@ -245,6 +245,8 @@ fn project_assistant_turn(
 
 /// 顺序对齐 Trace 与 `Assistant` 消息：
 /// - 无模型响应的 Trace（`stop_reason == None`，如模型流中途失败）不消费消息；
+/// - 处于 Path 2 未持久化分支的 `StopReason::ContextWindowExceeded`（`context_through_seq == None`）不消费消息，
+///   防止抢占下一步恢复答复的助手消息；
 /// - 含工具的 Trace 只与包含其首个 `tool_use_id` 的消息配对，避免“首个工具即失败、消息未落盘”
 ///   的 Trace 错配到下一次重试的消息；
 /// - 未被配对的尾部消息按 ADR-0017 第 1 节合成只读兜底步骤：含推理或工具块时合成，
@@ -257,8 +259,11 @@ fn align_steps(
     let mut steps = Vec::with_capacity(traces.len().max(assistants.len()));
     let mut cursor = 0;
     for trace in traces {
+        let can_pair_assistant = trace.stop_reason.is_some()
+            && !(trace.stop_reason == Some(StopReason::ContextWindowExceeded)
+                && trace.context_through_seq.is_none());
         let paired = match assistants.get(cursor) {
-            Some(message) if trace.stop_reason.is_some() && trace_matches(trace, message) => {
+            Some(message) if can_pair_assistant && trace_matches(trace, message) => {
                 cursor += 1;
                 Some(*message)
             }

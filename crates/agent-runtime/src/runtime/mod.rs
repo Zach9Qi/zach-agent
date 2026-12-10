@@ -139,7 +139,7 @@ impl ChatRuntime {
         self
     }
 
-    /// 替换上下文预算插件（默认装配 `ContextBudgetPlugin::default()`，供集成测试或扩展替换）。
+    /// 替换上下文管理插件（默认装配 `ContextManagerPlugin::default()`，供集成测试或扩展替换）。
     #[must_use]
     pub fn with_context(mut self, context: Arc<dyn Context>) -> Self {
         self.orchestrator.set_context(context);

@@ -4,8 +4,8 @@ use crate::common::rust_lexer::rust_files;
 
 use super::support::{
     FORBIDDEN_AGENT_RUNTIME_DEPS, FORBIDDEN_APPROVAL_POLICY_DEPS, FORBIDDEN_BASE_CRATE_DEPS,
-    FORBIDDEN_PROVIDER_COMMON_DEPS, closure_hits, find_ident_refs, load_workspace_prod_manifests,
-    missing_provider_common_dep, parse_prod_deps, workspace_root,
+    FORBIDDEN_CONTEXT_MANAGER_DEPS, FORBIDDEN_PROVIDER_COMMON_DEPS, closure_hits, find_ident_refs,
+    load_workspace_prod_manifests, missing_provider_common_dep, parse_prod_deps, workspace_root,
 };
 
 #[test]
@@ -194,6 +194,7 @@ fn workspace_base_and_tool_crate_prod_closures_are_clean() {
         "agent-runtime",
         "approval-policy",
         "command-guard",
+        "context-manager",
         "provider-common",
         "security-redact",
         "tool-fs",
@@ -252,6 +253,27 @@ fn workspace_base_and_tool_crate_prod_closures_are_clean() {
             .any(|d| d == "provider-common"),
         "crates/agent-runtime/Cargo.toml 生产依赖必须包含 provider-common（用于复用 MAX_MODEL_ID_CHARS 与 normalize_model_id）"
     );
+
+    let context_manager_hits = closure_hits(
+        &manifests,
+        "context-manager",
+        FORBIDDEN_CONTEXT_MANAGER_DEPS,
+    );
+    assert!(
+        context_manager_hits.is_empty(),
+        "context-manager 生产依赖闭包不得引入上层运行时、异步运行时、网络/DB 或桌面壳：{context_manager_hits:#?}"
+    );
+
+    let turn_runner_path = root.join("crates/agent-runtime/src/runtime/turn_runner.rs");
+    let turn_runner_src =
+        std::fs::read_to_string(&turn_runner_path).expect("读取 turn_runner.rs 失败");
+    for forbidden_ident in ["context_manager", "context_budget"] {
+        let refs = find_ident_refs(&turn_runner_src, forbidden_ident);
+        assert!(
+            refs.is_empty(),
+            "turn_runner.rs 严禁静态直接引用 {forbidden_ident}，须通过 agent-core 与 Context SPI 解耦，命中行：{refs:#?}"
+        );
+    }
 
     // G-01: tool-fs 与 tool-terminal 生产依赖与源码均不得依赖 approval-policy
     for (pkg, src_rel) in [

@@ -1,0 +1,786 @@
+#![cfg(test)]
+
+use std::collections::VecDeque;
+use std::future::Future;
+use std::pin::Pin;
+use std::sync::{Arc, Mutex};
+use std::task::{Context as TaskContext, Poll, Waker};
+
+use agent_core::{
+    BoxFuture, CancelSource, CancelToken, CompactionDetails, CompactionRecord, CompactionRequest,
+    CompactionTriggerKind, ContentBlock, Context, ContextInput, ContextUsageSource, CoreError,
+    LastStepUsage, Message, ModelProvider, ModelRequest, ModelStream, ModelStreamEvent,
+    PartialUsage, ProtocolKind, Role, StopReason, StoredMessage, StreamBlockDelta, StreamBlockKind,
+    TokenUsage, ToolDefinition, ToolResultContent,
+};
+use futures_core::Stream;
+use serde_json::json;
+
+use crate::{
+    ContextManagerPlugin, MICRO_PRUNE_NOTICE_MARKER, estimate_message_tokens,
+    estimate_request_tokens,
+};
+
+fn block_on<F: Future>(future: F) -> F::Output {
+    let waker = Waker::noop();
+    let mut cx = TaskContext::from_waker(waker);
+    let mut pinned = Box::pin(future);
+    loop {
+        if let Poll::Ready(val) = pinned.as_mut().poll(&mut cx) {
+            return val;
+        }
+        std::thread::yield_now();
+    }
+}
+
+struct VecStream(VecDeque<Result<ModelStreamEvent, CoreError>>);
+
+impl Stream for VecStream {
+    type Item = Result<ModelStreamEvent, CoreError>;
+
+    fn poll_next(mut self: Pin<&mut Self>, _cx: &mut TaskContext<'_>) -> Poll<Option<Self::Item>> {
+        Poll::Ready(self.0.pop_front())
+    }
+}
+
+struct CaptureProvider {
+    summary_response: String,
+    fail_with: Option<CoreError>,
+    hang_forever: bool,
+    seen_requests: Mutex<Vec<ModelRequest>>,
+}
+
+impl CaptureProvider {
+    fn ok(summary: impl Into<String>) -> Arc<Self> {
+        Arc::new(Self {
+            summary_response: summary.into(),
+            fail_with: None,
+            hang_forever: false,
+            seen_requests: Mutex::new(Vec::new()),
+        })
+    }
+
+    fn hanging() -> Arc<Self> {
+        Arc::new(Self {
+            summary_response: String::new(),
+            fail_with: None,
+            hang_forever: true,
+            seen_requests: Mutex::new(Vec::new()),
+        })
+    }
+
+    fn requests(&self) -> Vec<ModelRequest> {
+        self.seen_requests.lock().expect("requests lock").clone()
+    }
+}
+
+impl ModelProvider for CaptureProvider {
+    fn id(&self) -> &str {
+        "capture-provider"
+    }
+
+    fn protocol(&self) -> ProtocolKind {
+        ProtocolKind::AnthropicMessages
+    }
+
+    fn stream(
+        &self,
+        request: ModelRequest,
+        _cancel: CancelToken,
+    ) -> BoxFuture<'_, Result<ModelStream, CoreError>> {
+        self.seen_requests.lock().expect("lock").push(request);
+        if self.hang_forever {
+            return Box::pin(std::future::pending());
+        }
+        if let Some(err) = self.fail_with.clone() {
+            return Box::pin(std::future::ready(Err(err)));
+        }
+        let events = vec![
+            Ok(ModelStreamEvent::MessageStart {
+                response_id: Some("r1".into()),
+                model: Some("claude-sonnet-4-5".into()),
+                usage: None,
+            }),
+            Ok(ModelStreamEvent::BlockStart {
+                index: 0,
+                kind: StreamBlockKind::Text,
+            }),
+            Ok(ModelStreamEvent::BlockDelta {
+                index: 0,
+                delta: StreamBlockDelta::Text(self.summary_response.clone()),
+            }),
+            Ok(ModelStreamEvent::BlockStop { index: 0 }),
+            Ok(ModelStreamEvent::MessageDelta {
+                stop_reason: Some(StopReason::EndTurn),
+                usage: Some(PartialUsage {
+                    input_tokens: Some(420),
+                    output_tokens: Some(95),
+                    ..Default::default()
+                }),
+            }),
+            Ok(ModelStreamEvent::MessageStop),
+        ];
+        Box::pin(std::future::ready(Ok(
+            Box::pin(VecStream(events.into())) as ModelStream
+        )))
+    }
+}
+
+fn stored(seq: u64, message: Message) -> StoredMessage {
+    StoredMessage {
+        id: format!("s1:msg:{seq}"),
+        session_id: "s1".into(),
+        seq,
+        message,
+        created_at_ms: i64::try_from(seq).unwrap_or(0),
+    }
+}
+
+fn user_text(text: &str) -> Message {
+    Message {
+        role: Role::User,
+        content: vec![ContentBlock::Text {
+            text: text.to_owned(),
+        }],
+    }
+}
+
+fn asst_text(text: &str) -> Message {
+    Message {
+        role: Role::Assistant,
+        content: vec![ContentBlock::Text {
+            text: text.to_owned(),
+        }],
+    }
+}
+
+fn asst_tool(id: &str, name: &str, path: &str) -> Message {
+    Message {
+        role: Role::Assistant,
+        content: vec![ContentBlock::ToolUse {
+            id: id.into(),
+            name: name.into(),
+            input: json!({ "path": path }),
+        }],
+    }
+}
+
+fn tool_res(id: &str, text: &str) -> Message {
+    Message {
+        role: Role::Tool,
+        content: vec![ContentBlock::ToolResult {
+            tool_use_id: id.into(),
+            content: vec![ToolResultContent::Text(text.into())],
+            is_error: false,
+        }],
+    }
+}
+
+fn sample_tools() -> Vec<ToolDefinition> {
+    vec![ToolDefinition {
+        name: "file_read".into(),
+        description: "读取文件".into(),
+        input_schema: json!({"type": "object", "properties": {"path": {"type": "string"}}}),
+        strict: None,
+    }]
+}
+
+#[test]
+fn layer0_waterline_populates_breakdown_exact_plus_delta_and_threshold_clamping() {
+    let plugin = ContextManagerPlugin::default();
+    let cp = CompactionRecord {
+        id: "cmp-1".into(),
+        session_id: "s1".into(),
+        anchor_turn_seq: 0,
+        source_max_seq: 1,
+        first_kept_seq: 2,
+        summary_text: "## 当前目标与约束\n继续重构".into(),
+        details: CompactionDetails {
+            trigger_kind: CompactionTriggerKind::Auto,
+            model: Some("claude-sonnet-4-5".into()),
+            tokens_before: 10_000,
+            tokens_after: 1_200,
+            usage: Some(TokenUsage::default()),
+            read_files: vec!["README.md".into()],
+            modified_files: vec!["src/lib.rs".into()],
+            focus_prompt: None,
+        },
+        created_at_ms: 10,
+    };
+
+    let history = vec![
+        stored(0, user_text("已经被压缩的早期问题")),
+        stored(1, asst_text("已经被压缩的早期回复")),
+        stored(2, user_text("保留区用户问题")),
+        stored(3, asst_text("保留区助手回复")),
+        stored(4, user_text("最新增量追问内容")),
+    ];
+
+    // 1. Estimated 模式（无 last_usage 且 auto_compact_enabled: None => false，阈值默认 85% = 165_648）
+    let estimated = plugin
+        .prepare_sync(ContextInput {
+            session_id: "s1".into(),
+            protocol: ProtocolKind::AnthropicMessages,
+            model: "claude-sonnet-4-5".into(),
+            system: Some("系统提示".into()),
+            history: history.clone(),
+            tools: sample_tools(),
+            latest_compaction: Some(cp.clone()),
+            last_usage: None,
+            max_context_tokens: Some(200_000),
+            max_output_tokens: None,
+            auto_compact_enabled: None,
+            auto_compact_threshold_percent: None,
+        })
+        .expect("Estimated 准备成功");
+
+    assert_eq!(
+        estimated.telemetry.usage_source,
+        ContextUsageSource::Estimated
+    );
+    assert_eq!(estimated.telemetry.window_tokens, 200_000);
+    assert_eq!(estimated.telemetry.input_budget_tokens, 194_880);
+    assert_eq!(estimated.telemetry.auto_compact_threshold_tokens, 165_648);
+    assert!(!estimated.telemetry.compaction_recommended);
+    assert_eq!(
+        estimated.telemetry.system_tokens
+            + estimated.telemetry.tools_tokens
+            + estimated.telemetry.messages_tokens,
+        estimated.telemetry.used_tokens
+    );
+    assert!(estimated.telemetry.system_tokens > 0);
+    assert!(estimated.telemetry.tools_tokens > 0);
+    assert!(estimated.telemetry.messages_tokens > 0);
+    // 第 0 条必须为包含 summary + 文件清单的合成 User 锚点，紧跟 seq >= 2 原文
+    let first_json = serde_json::to_string(&estimated.messages[0]).expect("serialize");
+    assert!(first_json.contains("<conversation_summary"));
+    assert!(first_json.contains("src/lib.rs"));
+    assert_eq!(estimated.messages.len(), 4);
+
+    // 2. ExactPlusDelta 模式（through_seq = 3 >= first_kept_seq = 2，input_tokens > 0）
+    let exact = plugin
+        .prepare_sync(ContextInput {
+            session_id: "s1".into(),
+            protocol: ProtocolKind::AnthropicMessages,
+            model: "claude-sonnet-4-5".into(),
+            system: Some("系统提示".into()),
+            history: history.clone(),
+            tools: sample_tools(),
+            latest_compaction: Some(cp.clone()),
+            last_usage: Some(LastStepUsage {
+                through_seq: 3,
+                input_tokens: 165_600,
+                output_tokens: 40,
+            }),
+            max_context_tokens: Some(200_000),
+            max_output_tokens: None,
+            auto_compact_enabled: Some(true),
+            auto_compact_threshold_percent: Some(99), // 钳位到 85% -> 165_648
+        })
+        .expect("ExactPlusDelta 准备成功");
+
+    assert_eq!(
+        exact.telemetry.usage_source,
+        ContextUsageSource::ExactPlusDelta
+    );
+    assert_eq!(exact.telemetry.auto_compact_threshold_tokens, 165_648);
+    assert!(exact.telemetry.compaction_recommended);
+    assert_eq!(
+        exact.telemetry.used_tokens,
+        165_600 + 40 + estimate_message_tokens(&history[4].message)
+    );
+    assert_eq!(
+        exact.telemetry.system_tokens
+            + exact.telemetry.tools_tokens
+            + exact.telemetry.messages_tokens,
+        exact.telemetry.used_tokens
+    );
+
+    // 3. 零用量或陈旧 through_seq < first_kept_seq 必须退化为 Estimated
+    let zero_usage = plugin
+        .prepare_sync(ContextInput {
+            session_id: "s1".into(),
+            protocol: ProtocolKind::AnthropicMessages,
+            model: "claude-sonnet-4-5".into(),
+            system: None,
+            history: history.clone(),
+            tools: Vec::new(),
+            latest_compaction: Some(cp.clone()),
+            last_usage: Some(LastStepUsage {
+                through_seq: 3,
+                input_tokens: 0,
+                output_tokens: 20,
+            }),
+            max_context_tokens: Some(200_000),
+            max_output_tokens: None,
+            auto_compact_enabled: Some(true),
+            auto_compact_threshold_percent: Some(50),
+        })
+        .expect("zero usage");
+    assert_eq!(
+        zero_usage.telemetry.usage_source,
+        ContextUsageSource::Estimated
+    );
+
+    let stale_usage = plugin
+        .prepare_sync(ContextInput {
+            session_id: "s1".into(),
+            protocol: ProtocolKind::AnthropicMessages,
+            model: "claude-sonnet-4-5".into(),
+            system: None,
+            history,
+            tools: Vec::new(),
+            latest_compaction: Some(cp),
+            last_usage: Some(LastStepUsage {
+                through_seq: 1,
+                input_tokens: 50_000,
+                output_tokens: 100,
+            }),
+            max_context_tokens: Some(200_000),
+            max_output_tokens: None,
+            auto_compact_enabled: None,
+            auto_compact_threshold_percent: None,
+        })
+        .expect("stale usage");
+    assert_eq!(
+        stale_usage.telemetry.usage_source,
+        ContextUsageSource::Estimated
+    );
+}
+
+#[test]
+fn layer0_exact_plus_delta_caps_breakdown_on_tiny_last_usage() {
+    let plugin = ContextManagerPlugin::default();
+    let out = plugin
+        .prepare_sync(ContextInput {
+            session_id: "s1".into(),
+            protocol: ProtocolKind::AnthropicMessages,
+            model: "claude-sonnet-4-5".into(),
+            system: Some("A".repeat(400)),
+            history: vec![stored(0, user_text("hi"))],
+            tools: sample_tools(),
+            latest_compaction: None,
+            last_usage: Some(LastStepUsage {
+                through_seq: 0,
+                input_tokens: 10,
+                output_tokens: 5,
+            }),
+            max_context_tokens: Some(200_000),
+            max_output_tokens: None,
+            auto_compact_enabled: None,
+            auto_compact_threshold_percent: None,
+        })
+        .expect("breakdown bounded");
+    assert_eq!(out.telemetry.used_tokens, 15);
+    assert_eq!(
+        out.telemetry.system_tokens + out.telemetry.tools_tokens + out.telemetry.messages_tokens,
+        out.telemetry.used_tokens
+    );
+}
+
+#[test]
+fn layer1_micro_prune_keeps_early_turns_untouched_and_soft_prunes_huge_tool_result() {
+    let plugin = ContextManagerPlugin::default();
+    let long_lines = (0..1_200)
+        .map(|i| format!("line-{i:04}: 工作区日志与状态快照内容"))
+        .collect::<Vec<_>>()
+        .join("\n");
+
+    let history = vec![
+        stored(0, user_text("第一轮稳定问题")),
+        stored(1, asst_text("第一轮稳定回复")),
+        stored(2, user_text("第二轮读取大文件")),
+        stored(3, asst_tool("call_big", "file_read", "logs/app.log")),
+        stored(4, tool_res("call_big", &long_lines)),
+    ];
+
+    let prepared = plugin
+        .prepare_sync(ContextInput {
+            session_id: "s1".into(),
+            protocol: ProtocolKind::AnthropicMessages,
+            model: "claude-sonnet-4-5".into(),
+            system: None,
+            history: history.clone(),
+            tools: sample_tools(),
+            latest_compaction: None,
+            last_usage: None,
+            max_context_tokens: Some(200_000),
+            max_output_tokens: None,
+            auto_compact_enabled: None,
+            auto_compact_threshold_percent: None,
+        })
+        .expect("微裁剪成功");
+
+    assert!(prepared.telemetry.applied_micro_prune);
+    assert!(!prepared.telemetry.applied_hard_truncate);
+    // 早期前缀必须逐字节原样保留（前缀缓存稳定）。
+    assert_eq!(prepared.messages[0], history[0].message);
+    assert_eq!(prepared.messages[1], history[1].message);
+    let ContentBlock::ToolResult { content, .. } = &prepared.messages[4].content[0] else {
+        panic!("应保留 ToolResult");
+    };
+    let ToolResultContent::Text(pruned) = &content[0] else {
+        panic!("应保留 ToolResult Text");
+    };
+    assert!(pruned.starts_with("line-0000"));
+    assert!(pruned.ends_with("工作区日志与状态快照内容"));
+    assert!(pruned.contains(MICRO_PRUNE_NOTICE_MARKER));
+    assert!(pruned.contains("file_read(logs/app.log)"));
+    assert!(pruned.contains("1200 行"));
+}
+
+#[test]
+fn layer2_compact_splits_turns_merges_inventory_disables_tools_and_supports_short_manual() {
+    let plugin = ContextManagerPlugin::default();
+    let provider = CaptureProvider::ok(
+        "## 当前目标与约束\n持续迭代\n## 已完成进展与关键决策\n无\n## 涉及文件与变更\n无\n## 未解决问题与下一步\n无\n## 用户指定保留重点\n无",
+    );
+
+    let prev_cp = CompactionRecord {
+        id: "cmp-prev".into(),
+        session_id: "s1".into(),
+        anchor_turn_seq: 0,
+        source_max_seq: 1,
+        first_kept_seq: 2,
+        summary_text: "前序摘要".into(),
+        details: CompactionDetails {
+            trigger_kind: CompactionTriggerKind::Auto,
+            model: None,
+            tokens_before: 1000,
+            tokens_after: 200,
+            usage: None,
+            read_files: vec!["a.rs".into(), "b.rs".into()],
+            modified_files: vec!["m0.rs".into()],
+            focus_prompt: None,
+        },
+        created_at_ms: 1,
+    };
+
+    // 1. Manual 短会话 >= 2 轮（总 token 远小于 keep_recent），至少保留最新 1 轮并把 b.rs 升级到 modified
+    let history = vec![
+        stored(0, user_text("t0")),
+        stored(1, asst_text("a0")),
+        stored(2, user_text("t1")),
+        stored(3, asst_tool("c1", "file_read", "c.rs")),
+        stored(4, tool_res("c1", "c contents")),
+        stored(5, asst_tool("c2", "file_edit", "b.rs")),
+        stored(6, tool_res("c2", "edited b")),
+        stored(7, user_text("t2 最新保留轮")),
+        stored(8, asst_text("a2")),
+    ];
+
+    let record = block_on(plugin.compact(
+        CompactionRequest {
+            session_id: "s1".into(),
+            protocol: ProtocolKind::AnthropicMessages,
+            model: "claude-sonnet-4-5".into(),
+            system: Some("sys".into()),
+            history: history.clone(),
+            tools: sample_tools(),
+            latest_compaction: Some(prev_cp.clone()),
+            max_context_tokens: Some(200_000),
+            max_output_tokens: None,
+            trigger_kind: CompactionTriggerKind::Manual,
+            focus_prompt: Some("保留 API 契约".into()),
+            extra_instructions: None,
+        },
+        provider.as_ref(),
+        CancelSource::new().token(),
+    ))
+    .expect("compact ok")
+    .expect("Manual 短会话 >= 2 轮必须切出记录");
+
+    record.validate().expect("满足 CompactionRecord 不变量");
+    assert_eq!(record.anchor_turn_seq, 2);
+    assert_eq!(record.source_max_seq, 6);
+    assert_eq!(record.first_kept_seq, 7);
+    assert_eq!(record.details.modified_files, vec!["b.rs", "m0.rs"]);
+    assert_eq!(record.details.read_files, vec!["a.rs", "c.rs"]);
+    assert_eq!(
+        record.details.focus_prompt.as_deref(),
+        Some("保留 API 契约")
+    );
+
+    let reqs = provider.requests();
+    assert_eq!(reqs.len(), 1);
+    assert!(reqs[0].tools.is_empty(), "摘要调用禁工具");
+    assert_eq!(reqs[0].reasoning, None, "摘要调用关闭推理");
+    let req_json = serde_json::to_string(&reqs[0]).expect("serialize");
+    assert!(req_json.contains("前序摘要"));
+    assert!(req_json.contains("保留 API 契约"));
+
+    // 2. Auto 在相同短会话 (< keep_recent) 返回 Ok(None)
+    let auto_none = block_on(plugin.compact(
+        CompactionRequest {
+            session_id: "s1".into(),
+            protocol: ProtocolKind::AnthropicMessages,
+            model: "claude-sonnet-4-5".into(),
+            system: None,
+            history,
+            tools: Vec::new(),
+            latest_compaction: Some(prev_cp),
+            max_context_tokens: Some(200_000),
+            max_output_tokens: None,
+            trigger_kind: CompactionTriggerKind::Auto,
+            focus_prompt: None,
+            extra_instructions: None,
+        },
+        provider.as_ref(),
+        CancelSource::new().token(),
+    ))
+    .expect("Auto short ok");
+    assert_eq!(auto_none, None);
+}
+
+#[test]
+fn layer2_single_huge_turn_cuts_at_atomic_tool_group_and_never_splits_tool_pairs() {
+    let plugin = ContextManagerPlugin::default();
+    let provider = CaptureProvider::ok("summary text");
+    let big = "大块工具结果内容".repeat(250); // 4000 tokens
+    let history = vec![
+        stored(0, user_text("单轮超长调试任务")),
+        stored(1, asst_tool("g1", "file_read", "f1.rs")),
+        stored(2, tool_res("g1", &big)),
+        stored(3, asst_tool("g2", "file_read", "f2.rs")),
+        stored(4, tool_res("g2", &big)),
+        stored(5, asst_tool("g3", "file_read", "f3.rs")),
+        stored(6, tool_res("g3", &big)),
+    ];
+
+    // window = 20_000 -> keep_recent = 3_000 -> g3(4000 tokens) 已满足 keep_recent，应切在 seq=5，保留 [5, 6]
+    let rec = block_on(plugin.compact(
+        CompactionRequest {
+            session_id: "s1".into(),
+            protocol: ProtocolKind::AnthropicMessages,
+            model: "claude-sonnet-4-5".into(),
+            system: None,
+            history,
+            tools: Vec::new(),
+            latest_compaction: None,
+            max_context_tokens: Some(20_000),
+            max_output_tokens: None,
+            trigger_kind: CompactionTriggerKind::Auto,
+            focus_prompt: None,
+            extra_instructions: None,
+        },
+        provider.as_ref(),
+        CancelSource::new().token(),
+    ))
+    .expect("single turn atomic cut")
+    .expect("产出检查点");
+
+    assert_eq!(rec.anchor_turn_seq, 0);
+    assert_eq!(rec.source_max_seq, 4);
+    assert_eq!(
+        rec.first_kept_seq, 5,
+        "不得拆散 [ToolUse(g3), ToolResult(g3)]"
+    );
+}
+
+#[test]
+fn layer2_compact_respects_cancel_and_pretruncates_giant_transcript() {
+    let plugin = ContextManagerPlugin::default();
+
+    // 1. 取消即时中断摘要调用
+    let hang_provider = CaptureProvider::hanging();
+    let cancel = CancelSource::new();
+    cancel.cancel();
+    let err = block_on(plugin.compact(
+        CompactionRequest {
+            session_id: "s1".into(),
+            protocol: ProtocolKind::AnthropicMessages,
+            model: "claude-sonnet-4-5".into(),
+            system: None,
+            history: vec![
+                stored(0, user_text("u0")),
+                stored(1, asst_text("a0")),
+                stored(2, user_text("u1")),
+            ],
+            tools: Vec::new(),
+            latest_compaction: None,
+            max_context_tokens: Some(200_000),
+            max_output_tokens: None,
+            trigger_kind: CompactionTriggerKind::Manual,
+            focus_prompt: None,
+            extra_instructions: None,
+        },
+        hang_provider.as_ref(),
+        cancel.token(),
+    ))
+    .expect_err("取消必须返回 Cancelled");
+    assert!(matches!(err, CoreError::Cancelled));
+
+    // 2. 摘要入参受小窗口预截断，防摘要自身超窗
+    let ok_provider = CaptureProvider::ok("compact summary");
+    let huge = "abc ".repeat(5_000);
+    let rec = block_on(plugin.compact(
+        CompactionRequest {
+            session_id: "s1".into(),
+            protocol: ProtocolKind::AnthropicMessages,
+            model: "claude-sonnet-4-5".into(),
+            system: None,
+            history: vec![
+                stored(0, user_text(&huge)),
+                stored(1, asst_text(&huge)),
+                stored(2, user_text("tail turn")),
+            ],
+            tools: Vec::new(),
+            latest_compaction: None,
+            max_context_tokens: Some(2_000),
+            max_output_tokens: None,
+            trigger_kind: CompactionTriggerKind::OverflowRecovery,
+            focus_prompt: None,
+            extra_instructions: None,
+        },
+        ok_provider.as_ref(),
+        CancelSource::new().token(),
+    ))
+    .expect("预截断后摘要调用成功")
+    .expect("产出检查点");
+    assert_eq!(rec.summary_text, "compact summary");
+    let sent = &ok_provider.requests()[0];
+    assert!(estimate_request_tokens(sent.system.as_deref(), &sent.tools, &sent.messages) <= 1_500);
+}
+
+#[test]
+fn layer0_exact_plus_delta_exceeding_input_budget_tightens_and_triggers_layer3() {
+    let plugin = ContextManagerPlugin::default();
+    let old_turn_u = stored(0, user_text(&"old ".repeat(200)));
+    let old_turn_a = stored(1, asst_text(&"ans ".repeat(200)));
+    let kept_u = stored(2, user_text("keep tail turn"));
+    let history = vec![old_turn_u, old_turn_a, kept_u.clone()];
+
+    // 离线总估算 ~ 430 <= input_budget (900 @ window=1200)，但 ExactPlusDelta 为 950 + 50 + delta(10) = 1010 > 900。
+    let offline_all = estimate_request_tokens(
+        None,
+        &[],
+        &history
+            .iter()
+            .map(|m| m.message.clone())
+            .collect::<Vec<_>>(),
+    );
+    assert!(offline_all <= 900);
+
+    let prepared = plugin
+        .prepare_sync(ContextInput {
+            session_id: "s1".into(),
+            protocol: ProtocolKind::AnthropicMessages,
+            model: "claude-sonnet-4-5".into(),
+            system: None,
+            history,
+            tools: Vec::new(),
+            latest_compaction: None,
+            last_usage: Some(LastStepUsage {
+                through_seq: 1,
+                input_tokens: 950,
+                output_tokens: 50,
+            }),
+            max_context_tokens: Some(1_200),
+            max_output_tokens: None,
+            auto_compact_enabled: None,
+            auto_compact_threshold_percent: None,
+        })
+        .expect("收紧预算后第 3 层裁剪成功");
+
+    assert!(prepared.telemetry.applied_hard_truncate);
+    assert_eq!(
+        prepared.telemetry.usage_source,
+        ContextUsageSource::Estimated
+    );
+    assert_eq!(prepared.messages, vec![kept_u.message]);
+    let expected_used = estimate_request_tokens(None, &[], &prepared.messages);
+    assert_eq!(prepared.telemetry.used_tokens, expected_used);
+    assert!(expected_used <= offline_all.saturating_sub(110));
+}
+
+#[test]
+fn layer2_compact_cancels_mid_async_stream_wait_and_pending_stream_future() {
+    struct CancelOnFirstPollProvider {
+        cancel_source: CancelSource,
+        hang_in_stream_future: bool,
+    }
+    impl ModelProvider for CancelOnFirstPollProvider {
+        fn id(&self) -> &str {
+            "cancel-on-poll"
+        }
+        fn protocol(&self) -> ProtocolKind {
+            ProtocolKind::AnthropicMessages
+        }
+        fn stream(
+            &self,
+            _request: ModelRequest,
+            _cancel: CancelToken,
+        ) -> BoxFuture<'_, Result<ModelStream, CoreError>> {
+            let cancel_source = self.cancel_source.clone();
+            if self.hang_in_stream_future {
+                let mut cancelled_once = false;
+                return Box::pin(std::future::poll_fn(move |cx| {
+                    if !cancelled_once {
+                        cancelled_once = true;
+                        cancel_source.cancel();
+                        cx.waker().wake_by_ref();
+                    }
+                    Poll::Pending
+                }));
+            }
+            struct PendingAfterStartStream {
+                emitted_start: bool,
+                cancel_source: CancelSource,
+            }
+            impl Stream for PendingAfterStartStream {
+                type Item = Result<ModelStreamEvent, CoreError>;
+                fn poll_next(
+                    mut self: Pin<&mut Self>,
+                    cx: &mut TaskContext<'_>,
+                ) -> Poll<Option<Self::Item>> {
+                    if !self.emitted_start {
+                        self.emitted_start = true;
+                        return Poll::Ready(Some(Ok(ModelStreamEvent::MessageStart {
+                            response_id: Some("r1".into()),
+                            model: Some("claude-sonnet-4-5".into()),
+                            usage: None,
+                        })));
+                    }
+                    self.cancel_source.cancel();
+                    cx.waker().wake_by_ref();
+                    Poll::Pending
+                }
+            }
+            Box::pin(std::future::ready(Ok(Box::pin(PendingAfterStartStream {
+                emitted_start: false,
+                cancel_source,
+            }) as ModelStream)))
+        }
+    }
+
+    let plugin = ContextManagerPlugin::default();
+    let req = CompactionRequest {
+        session_id: "s1".into(),
+        protocol: ProtocolKind::AnthropicMessages,
+        model: "claude-sonnet-4-5".into(),
+        system: None,
+        history: vec![
+            stored(0, user_text("u0")),
+            stored(1, asst_text("a0")),
+            stored(2, user_text("u1")),
+        ],
+        tools: Vec::new(),
+        latest_compaction: None,
+        max_context_tokens: Some(200_000),
+        max_output_tokens: None,
+        trigger_kind: CompactionTriggerKind::Manual,
+        focus_prompt: None,
+        extra_instructions: None,
+    };
+
+    for hang_in_stream_future in [true, false] {
+        let cancel_source = CancelSource::new();
+        let provider = CancelOnFirstPollProvider {
+            cancel_source: cancel_source.clone(),
+            hang_in_stream_future,
+        };
+        let err = block_on(plugin.compact(req.clone(), &provider, cancel_source.token()))
+            .expect_err("异步等待期间取消必须立即返回 Cancelled");
+        assert!(matches!(err, CoreError::Cancelled));
+    }
+}

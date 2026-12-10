@@ -1,4 +1,4 @@
-//! T-025 集成测试：验证 `ChatRuntime` 挂载 `ContextBudgetPlugin`、按 `(protocol, active_model)`
+//! T-025/T-083 集成测试：验证 `ChatRuntime` 挂载 `ContextManagerPlugin`、按 `(protocol, active_model)`
 //! 注入 `TurnRequest.max_context_tokens` 以及三协议适配器真实 HTTP 编码往返合法性。
 //! （SQLite 持久化裁剪测试归属 `src-tauri/tests/context_budget.rs`。）
 
@@ -15,9 +15,7 @@ use agent_runtime::{
     ProtocolKindDto, ProviderPresetIdDto, ReasoningEffortDto, RunFinishedOutcomeDto,
     SaveProviderProfileInput, SendMessageInput, SetReasoningEffortInput, StreamSink,
 };
-use context_budget::{
-    COMPACT_TRUNCATION_NOTICE, ContextBudgetConfig, ContextBudgetPlugin, TRUNCATION_NOTICE,
-};
+use context_manager::{ContextManagerConfig, ContextManagerPlugin, MICRO_PRUNE_NOTICE_MARKER};
 use provider_anthropic::{AnthropicConfig, AnthropicProvider};
 use provider_openai_chat::{OpenAiChatConfig, OpenAiChatProvider};
 use provider_openai_responses::{OpenAiResponsesConfig, OpenAiResponsesProvider};
@@ -45,7 +43,7 @@ fn make_event_collector() -> (Arc<dyn StreamSink>, Arc<Mutex<Vec<ChatStreamEnvel
 type RecordedBudgetValues = Arc<Mutex<Vec<Option<u64>>>>;
 
 struct RecordingContext {
-    inner: ContextBudgetPlugin,
+    inner: ContextManagerPlugin,
     seen_windows: RecordedBudgetValues,
     seen_max_output_tokens: RecordedBudgetValues,
 }
@@ -56,7 +54,7 @@ impl RecordingContext {
         let seen_max_output_tokens = Arc::new(Mutex::new(Vec::new()));
         (
             Self {
-                inner: ContextBudgetPlugin::default(),
+                inner: ContextManagerPlugin::default(),
                 seen_windows: Arc::clone(&seen_windows),
                 seen_max_output_tokens: Arc::clone(&seen_max_output_tokens),
             },
@@ -486,7 +484,7 @@ fn dirty_parallel_tool_history() -> Vec<Message> {
 }
 
 fn prepare_pruned_parallel_tool_context() -> (Vec<ToolDefinition>, PreparedContext) {
-    let plugin = ContextBudgetPlugin::new(ContextBudgetConfig::default());
+    let plugin = ContextManagerPlugin::new(ContextManagerConfig::default());
     let tools = parallel_tool_test_tools();
     // 窗口 800 -> input_budget = 600：裁掉旧轮与旧并行组，并安全截断最新组超大工具输出。
     let prepared = plugin
@@ -549,18 +547,10 @@ fn pruned_parallel_tool_history_retains_latest_group_and_truncates_oversized_out
     let ToolResultContent::Text(truncated_text) = &content[0] else {
         panic!("new_p2 应保留截断后的文本");
     };
+    assert!(prepared.telemetry.applied_micro_prune);
     assert!(
-        truncated_text.ends_with(TRUNCATION_NOTICE)
-            || truncated_text.ends_with(COMPACT_TRUNCATION_NOTICE),
-        "超长工具输出应以截断提示结尾，实际结尾={:?}",
-        truncated_text
-            .chars()
-            .rev()
-            .take(24)
-            .collect::<String>()
-            .chars()
-            .rev()
-            .collect::<String>()
+        truncated_text.contains(MICRO_PRUNE_NOTICE_MARKER),
+        "超长工具输出应含第 1 层头尾软保护截断标记，实际={truncated_text:?}"
     );
 }
 

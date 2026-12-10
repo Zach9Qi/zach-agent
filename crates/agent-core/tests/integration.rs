@@ -2,6 +2,8 @@
 
 mod common;
 
+mod compaction_loop;
+mod context_budget;
 mod ir_capability;
 mod layering;
 mod manifest;

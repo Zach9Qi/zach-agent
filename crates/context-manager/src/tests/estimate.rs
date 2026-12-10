@@ -180,7 +180,6 @@ fn request_estimator_covers_system_tools_and_all_six_content_blocks() {
     };
     assert!(estimate_message_tokens(&msg_with_opaque) > estimate_message_tokens(&msg_no_opaque));
 
-    // 单独校验 RedactedThinking 精确公式及随 opaque.payload 与 item_id 单调增长。
     let redacted_small = Message {
         role: Role::Assistant,
         content: vec![ContentBlock::RedactedThinking {
@@ -231,16 +230,13 @@ fn request_estimator_covers_system_tools_and_all_six_content_blocks() {
 }
 
 #[test]
-fn take_utf8_prefix_within_tokens_matches_estimate_formula_on_utf8_boundaries() {
+fn take_utf8_prefix_and_suffix_within_tokens_match_estimate_formula() {
     assert_eq!(take_utf8_prefix_within_tokens("", 10), "");
     assert_eq!(take_utf8_prefix_within_tokens("abcdef", 0), "");
-    // 4 个 ASCII 计 1 token，第 5 个进位到 2 tokens。
     assert_eq!(take_utf8_prefix_within_tokens("abcdefgh", 1), "abcd");
     assert_eq!(take_utf8_prefix_within_tokens("abcdefgh", 2), "abcdefgh");
-    // 每个非 ASCII 计 2 tokens：budget=1 无法装下首个中文，budget=3 装下“你abcd”（2 + 1 = 3）。
     assert_eq!(take_utf8_prefix_within_tokens("你好", 1), "");
     assert_eq!(take_utf8_prefix_within_tokens("你abcdef", 3), "你abcd");
-    // Emoji 为单 Unicode 标量值（2 tokens），绝不切破多字节序列。
     assert_eq!(
         take_utf8_prefix_within_tokens("\u{1F680}ab", 2),
         "\u{1F680}"
@@ -249,5 +245,8 @@ fn take_utf8_prefix_within_tokens_matches_estimate_formula_on_utf8_boundaries() 
     for budget in 0..=estimate_text_tokens(sample) {
         let prefix = take_utf8_prefix_within_tokens(sample, budget);
         assert!(estimate_text_tokens(prefix) <= budget);
+        let suffix = take_utf8_suffix_within_tokens(sample, budget);
+        assert!(estimate_text_tokens(suffix) <= budget);
+        assert!(sample.ends_with(suffix));
     }
 }

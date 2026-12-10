@@ -139,7 +139,7 @@ async fn chat_runtime_with_sqlite_trims_outbound_request_but_retains_full_histor
         .expect("构造 ChatRuntime 失败")
         .with_storage(Arc::clone(&storage) as Arc<dyn Storage>);
 
-    // 使用默认 ContextBudgetPlugin 与 gpt-4（窗口 8_192 -> 25% 封顶预留 2_048 -> 输入预算 6_144）。
+    // 使用默认 ContextManagerPlugin 与 gpt-4（窗口 8_192 -> 25% 封顶预留 2_048 -> 输入预算 6_144）。
     runtime
         .save_provider_profile(SaveProviderProfileInput {
             id: "openai-gpt4".into(),

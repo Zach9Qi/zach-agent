@@ -7,7 +7,7 @@ use agent_runtime::{
     AuthModeDto, CustomConnectionDto, IpcErrorCode, ProtocolKindDto, ProviderPresetIdDto,
     SaveProviderProfileInput, SendMessageInput, SyncProviderModelsInput, profile_credential_key,
 };
-use context_budget::ContextBudgetPlugin;
+use context_manager::ContextManagerPlugin;
 use serde_json::json;
 
 use crate::common::http_mock::{
@@ -345,7 +345,7 @@ async fn custom_openai_chat_local_compat_and_anthropic_bearer_sync_inheritance()
     let tmp = temp_dir("t058-compat-bearer");
     let (base_rt, _) = make_runtime(&tmp, "zach-agent-t058-compat");
     let runtime = base_rt.with_context(Arc::new(SystemPromptContext {
-        inner: ContextBudgetPlugin::default(),
+        inner: ContextManagerPlugin::default(),
         system: "本地兼容网关系统提示".into(),
     }));
 

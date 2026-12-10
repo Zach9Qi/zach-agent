@@ -4,6 +4,13 @@ use std::collections::HashSet;
 
 use agent_core::{ContentBlock, Message, Role};
 
+/// 在协议清洗与微裁剪管线中随消息流转的序号跟踪包装器（合成摘要锚点为 `None`）。
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct SequencedMessage {
+    pub seq: Option<u64>,
+    pub message: Message,
+}
+
 fn is_non_empty_user_content(block: &ContentBlock) -> bool {
     match block {
         ContentBlock::Text { text } => !text.is_empty(),
@@ -15,25 +22,25 @@ fn is_non_empty_user_content(block: &ContentBlock) -> bool {
     }
 }
 
-fn has_tool_result(msg: &Message) -> bool {
+pub(crate) fn has_tool_result(msg: &Message) -> bool {
     msg.content
         .iter()
         .any(|b| matches!(b, ContentBlock::ToolResult { .. }))
 }
 
-fn has_tool_use(msg: &Message) -> bool {
+pub(crate) fn has_tool_use(msg: &Message) -> bool {
     msg.content
         .iter()
         .any(|b| matches!(b, ContentBlock::ToolUse { .. }))
 }
 
-fn is_valid_user_anchor(msg: &Message) -> bool {
+pub(crate) fn is_valid_user_anchor(msg: &Message) -> bool {
     msg.role == Role::User
         && !has_tool_result(msg)
         && msg.content.iter().any(is_non_empty_user_content)
 }
 
-fn is_tool_result_carrier(msg: &Message) -> bool {
+pub(crate) fn is_tool_result_carrier(msg: &Message) -> bool {
     msg.role == Role::Tool || (msg.role == Role::User && has_tool_result(msg))
 }
 
@@ -59,36 +66,42 @@ fn sanitize_standalone_user_blocks(content: Vec<ContentBlock>) -> Vec<ContentBlo
         .collect()
 }
 
-/// 协议不变量预处理：
+/// 协议不变量预处理（保留 `seq` 映射供上层计算增量锚点）：
 /// 1. 仅允许 `Assistant[ToolUse]` 与紧随其后的连续工具结果消息群按 ID 严格 1:1 配对；
 /// 2. 剥离孤立 `ToolResult`、缺失配对的残缺 `ToolUse`、角色错位块与空文本块，变空的消息整条移除；
 /// 3. 丢弃首条有效 `User` 锚点前的全部前导碎片，保证输出要么为空要么以有效 `User` 开头。
-pub(super) fn sanitize_history(history: Vec<Message>) -> Vec<Message> {
-    let mut cleaned: Vec<Message> = Vec::with_capacity(history.len());
+pub(crate) fn sanitize_sequenced_history(history: Vec<SequencedMessage>) -> Vec<SequencedMessage> {
+    let mut cleaned: Vec<SequencedMessage> = Vec::with_capacity(history.len());
     let mut idx = 0usize;
 
     while idx < history.len() {
-        let msg = &history[idx];
-        match msg.role {
-            Role::Assistant if has_tool_use(msg) => {
+        let item = &history[idx];
+        match item.message.role {
+            Role::Assistant if has_tool_use(&item.message) => {
                 idx = sanitize_tool_pair_cluster(&history, idx, &mut cleaned);
             }
             Role::Assistant => {
-                let filtered = sanitize_assistant_non_tool_blocks(msg.content.clone());
+                let filtered = sanitize_assistant_non_tool_blocks(item.message.content.clone());
                 if !filtered.is_empty() {
-                    cleaned.push(Message {
-                        role: Role::Assistant,
-                        content: filtered,
+                    cleaned.push(SequencedMessage {
+                        seq: item.seq,
+                        message: Message {
+                            role: Role::Assistant,
+                            content: filtered,
+                        },
                     });
                 }
                 idx += 1;
             }
             Role::User => {
-                let filtered = sanitize_standalone_user_blocks(msg.content.clone());
+                let filtered = sanitize_standalone_user_blocks(item.message.content.clone());
                 if !filtered.is_empty() {
-                    cleaned.push(Message {
-                        role: Role::User,
-                        content: filtered,
+                    cleaned.push(SequencedMessage {
+                        seq: item.seq,
+                        message: Message {
+                            role: Role::User,
+                            content: filtered,
+                        },
                     });
                 }
                 idx += 1;
@@ -100,7 +113,10 @@ pub(super) fn sanitize_history(history: Vec<Message>) -> Vec<Message> {
         }
     }
 
-    let Some(first_anchor) = cleaned.iter().position(is_valid_user_anchor) else {
+    let Some(first_anchor) = cleaned
+        .iter()
+        .position(|item| is_valid_user_anchor(&item.message))
+    else {
         return Vec::new();
     };
     if first_anchor > 0 {
@@ -110,14 +126,14 @@ pub(super) fn sanitize_history(history: Vec<Message>) -> Vec<Message> {
 }
 
 fn sanitize_tool_pair_cluster(
-    history: &[Message],
+    history: &[SequencedMessage],
     idx: usize,
-    cleaned: &mut Vec<Message>,
+    cleaned: &mut Vec<SequencedMessage>,
 ) -> usize {
-    let msg = &history[idx];
+    let item = &history[idx];
     // 收集本条 Assistant 合法且非空的 ToolUse ID（去重）。
     let mut expected_ids: HashSet<String> = HashSet::new();
-    for block in &msg.content {
+    for block in &item.message.content {
         if let ContentBlock::ToolUse { id, .. } = block
             && !id.is_empty()
         {
@@ -127,14 +143,14 @@ fn sanitize_tool_pair_cluster(
 
     // 向前扫描紧随其后的连续工具结果承载消息群。
     let mut cluster_end = idx + 1;
-    while cluster_end < history.len() && is_tool_result_carrier(&history[cluster_end]) {
+    while cluster_end < history.len() && is_tool_result_carrier(&history[cluster_end].message) {
         cluster_end += 1;
     }
 
     // 计算该结果群中实际出现的已匹配 ID 集合。
     let mut matched_ids: HashSet<String> = HashSet::new();
     for follower in &history[idx + 1..cluster_end] {
-        for block in &follower.content {
+        for block in &follower.message.content {
             if let ContentBlock::ToolResult { tool_use_id, .. } = block
                 && expected_ids.contains(tool_use_id)
             {
@@ -145,7 +161,8 @@ fn sanitize_tool_pair_cluster(
 
     // 过滤 Assistant 块：保留非空文本/推理与已配对的 ToolUse（每个 ID 仅留首次出现）。
     let mut seen_use_ids: HashSet<String> = HashSet::new();
-    let filtered_asst: Vec<ContentBlock> = msg
+    let filtered_asst: Vec<ContentBlock> = item
+        .message
         .content
         .iter()
         .filter(|block| match block {
@@ -161,17 +178,21 @@ fn sanitize_tool_pair_cluster(
         .collect();
 
     if !filtered_asst.is_empty() {
-        cleaned.push(Message {
-            role: Role::Assistant,
-            content: filtered_asst,
+        cleaned.push(SequencedMessage {
+            seq: item.seq,
+            message: Message {
+                role: Role::Assistant,
+                content: filtered_asst,
+            },
         });
     }
 
     // 过滤紧随的工具结果消息群：保留已配对 ToolResult（去重），若 User 混有合法文本/图片则保留。
     let mut seen_result_ids: HashSet<String> = HashSet::new();
     for follower in &history[idx + 1..cluster_end] {
-        let filtered_content: Vec<ContentBlock> = match follower.role {
+        let filtered_content: Vec<ContentBlock> = match follower.message.role {
             Role::Tool => follower
+                .message
                 .content
                 .iter()
                 .filter(|block| match block {
@@ -184,6 +205,7 @@ fn sanitize_tool_pair_cluster(
                 .cloned()
                 .collect(),
             Role::User => follower
+                .message
                 .content
                 .iter()
                 .filter(|block| match block {
@@ -199,9 +221,12 @@ fn sanitize_tool_pair_cluster(
         };
 
         if !filtered_content.is_empty() {
-            cleaned.push(Message {
-                role: follower.role,
-                content: filtered_content,
+            cleaned.push(SequencedMessage {
+                seq: follower.seq,
+                message: Message {
+                    role: follower.message.role,
+                    content: filtered_content,
+                },
             });
         }
     }
