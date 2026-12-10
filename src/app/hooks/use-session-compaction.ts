@@ -3,7 +3,6 @@ import { useCallback, useEffect, useRef, useState } from "react";
 import { validateCompactFocus } from "@/features/chat/compaction/compaction-helpers";
 import { cancelRun, compactSession, normalizeIpcError } from "@/services/chat";
 import type { SessionDetailDto } from "@/types/ipc-chat";
-import type { IpcError } from "@/types/ipc-common";
 import type { CompactionNotice } from "@/types/ui-chat";
 import type { WorkbenchView } from "@/types/ui-navigation";
 
@@ -18,15 +17,14 @@ export interface UseSessionCompactionOptions {
   isWorkspaceSaving: () => boolean;
   rewindBusy: boolean;
   pinChatToBottom: () => void;
-  setSessionError: (sessionId: string, error: IpcError | null) => void;
   setSessionCompactionNotice: (sessionId: string, notice: CompactionNotice | null) => void;
-  clearSessionDraft: (sessionId: string) => void;
+  clearSessionDraftIfMatches: (sessionId: string, expectedDraft: string) => void;
   applyCompactionDetail: (detail: SessionDetailDto, notice: CompactionNotice | null) => void;
   refreshSessionsList: () => void;
 }
 
 export interface CompactActiveSessionOptions {
-  fromSlashCommand?: boolean;
+  submittedDraft?: string;
 }
 
 /**
@@ -41,9 +39,8 @@ export function useSessionCompaction({
   isWorkspaceSaving,
   rewindBusy,
   pinChatToBottom,
-  setSessionError,
   setSessionCompactionNotice,
-  clearSessionDraft,
+  clearSessionDraftIfMatches,
   applyCompactionDetail,
   refreshSessionsList,
 }: UseSessionCompactionOptions) {
@@ -73,10 +70,15 @@ export function useSessionCompaction({
     const targetSessionId = activeSessionId;
     cancelRun({ sessionId: targetSessionId }).catch((error: unknown) => {
       if (mountedRef.current) {
-        setSessionError(targetSessionId, normalizeIpcError(error));
+        const normalized = normalizeIpcError(error);
+        setSessionCompactionNotice(targetSessionId, {
+          tone: "error",
+          message: normalized.message,
+          errorCode: normalized.code,
+        });
       }
     });
-  }, [activeSessionId, coord, isDesktop, setSessionError]);
+  }, [activeSessionId, coord, isDesktop, setSessionCompactionNotice]);
 
   useEffect(() => {
     if (!currentIsCompacting || view !== "chat") return;
@@ -135,10 +137,10 @@ export function useSessionCompaction({
 
       const validatedFocus = validateCompactFocus(rawFocus);
       if (!validatedFocus.ok) {
-        setSessionError(targetSessionId, {
-          code: "INVALID_INPUT",
+        setSessionCompactionNotice(targetSessionId, {
+          tone: "error",
           message: validatedFocus.message,
-          retryable: false,
+          errorCode: "INVALID_INPUT",
         });
         return false;
       }
@@ -154,7 +156,6 @@ export function useSessionCompaction({
       }
 
       setNewSessionNotice(null);
-      setSessionError(targetSessionId, null);
       setSessionCompactionNotice(targetSessionId, null);
       setCompactingSessionIds((prev) => {
         const next = new Set(prev);
@@ -165,6 +166,7 @@ export function useSessionCompaction({
         pinChatToBottom();
       }
 
+      const submittedDraft = options?.submittedDraft;
       let committed = false;
       try {
         const result = await compactSession({
@@ -177,8 +179,8 @@ export function useSessionCompaction({
 
         if (result.status === "compacted") {
           applyCompactionDetail(result.detail, null);
-          if (options?.fromSlashCommand) {
-            clearSessionDraft(targetSessionId);
+          if (submittedDraft !== undefined) {
+            clearSessionDraftIfMatches(targetSessionId, submittedDraft);
           }
           refreshSessionsList();
           if (coord.isActiveSession(targetSessionId)) {
@@ -192,8 +194,8 @@ export function useSessionCompaction({
             tone: "info",
             message: "当前对话历史较短，暂无需压缩",
           });
-          if (options?.fromSlashCommand) {
-            clearSessionDraft(targetSessionId);
+          if (submittedDraft !== undefined) {
+            clearSessionDraftIfMatches(targetSessionId, submittedDraft);
           }
           return false;
         }
@@ -206,7 +208,12 @@ export function useSessionCompaction({
       } catch (error: unknown) {
         coord.finishCompaction(targetSessionId, false);
         if (mountedRef.current) {
-          setSessionError(targetSessionId, normalizeIpcError(error));
+          const normalized = normalizeIpcError(error);
+          setSessionCompactionNotice(targetSessionId, {
+            tone: "error",
+            message: normalized.message,
+            errorCode: normalized.code,
+          });
         }
         return false;
       } finally {
@@ -226,7 +233,7 @@ export function useSessionCompaction({
     [
       activeSessionId,
       applyCompactionDetail,
-      clearSessionDraft,
+      clearSessionDraftIfMatches,
       coord,
       hasSessionMessages,
       isDesktop,
@@ -235,7 +242,6 @@ export function useSessionCompaction({
       pinChatToBottom,
       refreshSessionsList,
       setSessionCompactionNotice,
-      setSessionError,
     ],
   );
 

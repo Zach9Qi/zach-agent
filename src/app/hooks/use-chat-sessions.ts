@@ -108,8 +108,11 @@ export function useChatSessions({
     [],
   );
 
-  const clearSessionDraft = useCallback((sessionId: string) => {
-    setDrafts((prev) => ({ ...prev, [sessionId]: "" }));
+  const clearSessionDraftIfMatches = useCallback((sessionId: string, expectedDraft: string) => {
+    setDrafts((prev) => {
+      if ((prev[sessionId] ?? "") !== expectedDraft) return prev;
+      return { ...prev, [sessionId]: "" };
+    });
   }, []);
 
   const refreshSessionsList = useCallback(() => {
@@ -608,7 +611,7 @@ export function useChatSessions({
     hasSessionMessages,
     setSessionError,
     setSessionCompactionNotice,
-    clearSessionDraft,
+    clearSessionDraftIfMatches,
     clearMissingApiKeyErrors,
     applyWorkspacePersisted,
     applyWorkspacePersistError,

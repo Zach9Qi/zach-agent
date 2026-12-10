@@ -1,4 +1,4 @@
-import { cleanup, render, screen, within } from "@testing-library/react";
+import { cleanup, fireEvent, render, screen, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { afterEach, describe, expect, it, vi } from "vitest";
 
@@ -94,7 +94,19 @@ describe("ChatWorkspace 上下文占用 Popover、压缩分界线与压缩运行
 
     const focusField = within(dialog).getByLabelText("压缩保留重点");
     await user.type(focusField, "保留测试方案");
-    await user.click(within(dialog).getByRole("button", { name: "立即压缩上下文" }));
+    // 中文输入法合成期按 Enter 不得误提交
+    fireEvent.keyDown(focusField, { key: "Enter", isComposing: true });
+    expect(onCompact).not.toHaveBeenCalled();
+
+    // 按 Escape 关闭浮层后焦点归还触发按钮
+    await user.keyboard("{Escape}");
+    expect(screen.queryByRole("dialog", { name: "上下文占用" })).toBeNull();
+    expect(trigger).toHaveFocus();
+
+    // 重新打开并通过按钮触发压缩
+    await user.click(trigger);
+    const reopened = screen.getByRole("dialog", { name: "上下文占用" });
+    await user.click(within(reopened).getByRole("button", { name: "立即压缩上下文" }));
 
     expect(onCompact).toHaveBeenCalledWith("保留测试方案");
     expect(screen.queryByRole("dialog", { name: "上下文占用" })).toBeNull();

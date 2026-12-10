@@ -159,4 +159,39 @@ describe("WorkbenchCoordinator 并发协调边界", () => {
     expect(abortSpy).toHaveBeenCalledOnce();
     expect(coord.isSessionRunning("s2")).toBe(false);
   });
+
+  it("手动压缩与发送/回退/工作区互斥，且后台会话压缩完成不作废当前正在加载的另一会话与列表刷新", () => {
+    const coord = createWorkbenchCoordinator();
+    const selA = coord.beginSelectSession("sA");
+    expect(coord.commitSessionDetail("sA", selA.seq).applied).toBe(true);
+
+    // 抢占压缩槽位并阻塞同会话重入、发送、回退与工作区变更
+    expect(coord.tryBeginCompaction("sA")).toBe(true);
+    expect(coord.tryBeginCompaction("sA")).toBe(false);
+    expect(coord.isSessionCompacting("sA")).toBe(true);
+    expect(coord.isCurrentViewRunning()).toBe(true);
+    expect(coord.beginRunAttempt(coord.getSendTarget())).toBeNull();
+    expect(coord.captureRewindGuard()).toBeNull();
+
+    // 在 sA 压缩等待期间切到 sB 加载详情并同时有在途列表刷新
+    const listSeq = coord.beginListRefresh();
+    const selB = coord.beginSelectSession("sB");
+    expect(coord.isCurrentViewRunning()).toBe(false);
+
+    // 后台 sA 压缩完成：不得击落 sB 的在途 loadSeq 与全局 listSeq
+    coord.finishCompaction("sA", true);
+    expect(coord.isSessionCompacting("sA")).toBe(false);
+    expect(coord.isListRefreshCurrent(listSeq)).toBe(true);
+    expect(coord.commitSessionDetail("sB", selB.seq)).toEqual({
+      applied: true,
+      isRunning: false,
+      terminal: undefined,
+    });
+
+    // 若在当前活跃会话完成压缩，则正常作废该会话此前未返回的旧详情加载
+    const staleB = coord.beginSelectSession("sB");
+    expect(coord.tryBeginCompaction("sB")).toBe(true);
+    coord.finishCompaction("sB", true);
+    expect(coord.commitSessionDetail("sB", staleB.seq)).toEqual({ applied: false });
+  });
 });

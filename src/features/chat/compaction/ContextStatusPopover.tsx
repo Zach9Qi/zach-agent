@@ -84,7 +84,12 @@ export function ContextStatusPopover({
   useDismissibleLayer({
     open,
     refs: [containerRef],
-    onDismiss: () => setOpen(false),
+    onDismiss: (reason) => {
+      setOpen(false);
+      if (reason === "escape") {
+        triggerRef.current?.focus();
+      }
+    },
   });
 
   const percentLabel = formatContextUsagePercent(status);
@@ -146,7 +151,10 @@ export function ContextStatusPopover({
               aria-label="关闭上下文面板"
               title="关闭"
               size="icon-sm"
-              onClick={() => setOpen(false)}
+              onClick={() => {
+                setOpen(false);
+                triggerRef.current?.focus();
+              }}
             >
               <X size={13} strokeWidth={1.6} aria-hidden />
             </Button>
@@ -189,7 +197,7 @@ export function ContextStatusPopover({
               <span
                 aria-hidden
                 title={`自动压缩阈值：${formatTokenCount(status.autoCompactThresholdTokens)} tokens（${breakdown.thresholdPercent}%）`}
-                className="pointer-events-none absolute top-0 bottom-0 w-0.5 bg-fg"
+                className="pointer-events-none absolute top-0 bottom-0 w-0.5 -translate-x-1/2 bg-fg"
                 style={{ left: `${breakdown.thresholdPercent}%` }}
               />
             )}
@@ -262,7 +270,7 @@ export function ContextStatusPopover({
                       if (focusError) setFocusError(null);
                     }}
                     onKeyDown={(event) => {
-                      if (event.key === "Enter") {
+                      if (event.key === "Enter" && !event.nativeEvent.isComposing) {
                         event.preventDefault();
                         handleCompactSubmit();
                       }

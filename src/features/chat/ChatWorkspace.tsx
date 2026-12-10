@@ -298,7 +298,26 @@ export function ChatWorkspace({
       role={compactionNotice.tone === "info" ? "status" : "alert"}
       className={`mb-2 flex items-center justify-between gap-2 rounded-sm px-3 py-2 text-ui ${COMPACTION_NOTICE_CLASS[compactionNotice.tone]}`}
     >
-      <span className="min-w-0 flex-1 break-words">{compactionNotice.message}</span>
+      <span className="min-w-0 flex-1 break-words">
+        {compactionNotice.tone === "error" && compactionNotice.errorCode
+          ? formatErrorHint({
+              code: compactionNotice.errorCode,
+              message: compactionNotice.message,
+              retryable: false,
+            })
+          : compactionNotice.message}
+      </span>
+      {compactionNotice.tone === "error" &&
+        (compactionNotice.errorCode === "MISSING_API_KEY" ||
+          compactionNotice.errorCode === "CREDENTIAL_ERROR") && (
+          <Button
+            variant="outline"
+            className="h-7 shrink-0 px-2.5"
+            onClick={() => onOpenSettings("providers")}
+          >
+            前往设置
+          </Button>
+        )}
       <Button
         variant="plain"
         size="icon-sm"
@@ -469,6 +488,7 @@ export function ChatWorkspace({
           {composerForm}
           {showMetricsBar && (
             <SessionMetricsBar
+              key={sessionKey}
               metrics={sessionMetrics}
               {...(showContextInBar
                 ? {

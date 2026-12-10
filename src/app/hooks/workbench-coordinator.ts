@@ -253,8 +253,9 @@ export function createWorkbenchCoordinator(): WorkbenchCoordinator {
     finishCompaction(sessionId: string, committed: boolean) {
       compactingSessions.delete(sessionId);
       if (committed) {
-        loadSeq += 1;
-        listSeq += 1;
+        if (activeSessionId === sessionId) {
+          loadSeq += 1;
+        }
         loadedSessionIds.add(sessionId);
       }
     },

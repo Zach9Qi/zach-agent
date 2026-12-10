@@ -6,6 +6,7 @@ import type { ContextStatusDto, SessionCompactionDto, SessionSummaryDto } from "
 
 import { App } from "./App";
 import {
+  pasteInto,
   resetDesktopTestEnv,
   setupDesktopMock,
   submitText,
@@ -259,7 +260,7 @@ describe("App 上下文压缩端到端接线（/compact、取消、流事件）"
       triggerKind: "overflow_recovery",
       error: "摘要请求超时",
     });
-    expect(await screen.findByText(/超窗应急压缩失败.*摘要请求超时/)).toBeInTheDocument();
+    expect(await screen.findByText(/超窗应急压缩失败：摘要请求超时/)).toBeInTheDocument();
 
     harness.emit(runId, {
       sessionId: "sess-1",
@@ -274,5 +275,81 @@ describe("App 上下文压缩端到端接线（/compact、取消、流事件）"
     await waitFor(() => {
       expect(screen.queryByRole("button", { name: "停止生成" })).toBeNull();
     });
+    // run_finished 后静默拉取 get_session_detail 刷新上下文水位至落盘基线（52%）
+    expect(await screen.findByRole("button", { name: /上下文\s*52%/ })).toBeInTheDocument();
+  });
+
+  it("末轮失败且手动压缩遇到相同错误文案时仍展示上方红条；等待压缩期间改写的草稿不被误清空", async () => {
+    const harness = setupDesktopMock({
+      initialSessions: [BASE_SESSION],
+      initialMessages: {
+        "sess-1": [
+          { id: "u1", role: "user", content: "重试请求", createdAtMs: 1_700_000_001_000 },
+          {
+            id: "a1",
+            role: "assistant",
+            content: "",
+            createdAtMs: 1_700_000_002_000,
+            status: "failed",
+            steps: [
+              {
+                id: "step-0",
+                stepIndex: 0,
+                toolCalls: [],
+                error: "上游模型请求超时",
+                status: "failed",
+              },
+            ],
+          },
+        ],
+      },
+      initialContextStatus: { "sess-1": BASE_CONTEXT },
+    });
+
+    harness.failNextCompactSession = {
+      code: "PROVIDER_ERROR",
+      message: "上游模型请求超时",
+      retryable: true,
+    };
+
+    render(<App />);
+    await screen.findByText("重试请求");
+    const composer = screen.getByLabelText("输入消息");
+    await submitText(composer, "/compact");
+
+    await waitFor(() => {
+      const notice = document.querySelector("[data-compaction-notice]");
+      expect(notice).not.toBeNull();
+      expect(notice).toHaveTextContent("上游模型请求超时");
+    });
+
+    // 挂起压缩并在等待期间改写为新草稿，压缩返回后不得覆盖新草稿
+    harness.deferNextCompact = true;
+    await submitText(composer, "");
+    await userEvent.setup().clear(composer);
+    await submitText(composer, "/compact 保留旧重点");
+    await screen.findByRole("button", { name: "停止压缩" });
+    await userEvent.setup().clear(composer);
+    await pasteInto(composer, "下一条待发送的新消息");
+
+    const created = makeCompaction();
+    act(() => {
+      harness.resolveDeferredCompact?.({
+        status: "compacted",
+        compaction: created,
+        detail: {
+          session: BASE_SESSION,
+          messages: harness.messagesBySession.get("sess-1") ?? [],
+          isActive: false,
+          compactions: [created],
+          contextStatus: BASE_CONTEXT,
+        },
+      });
+    });
+
+    await waitFor(() => {
+      expect(screen.queryByRole("button", { name: "停止压缩" })).toBeNull();
+    });
+    expect(composer).toHaveValue("下一条待发送的新消息");
   });
 });

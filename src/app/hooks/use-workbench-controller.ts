@@ -114,9 +114,8 @@ export function useWorkbenchController() {
     isWorkspaceSaving: workspace.isWorkspaceSaving,
     rewindBusy: rewind.rewindBusy,
     pinChatToBottom,
-    setSessionError: chatSessions.setSessionError,
     setSessionCompactionNotice: chatSessions.setSessionCompactionNotice,
-    clearSessionDraft: chatSessions.clearSessionDraft,
+    clearSessionDraftIfMatches: chatSessions.clearSessionDraftIfMatches,
     applyCompactionDetail: chatSessions.applyCompactionDetail,
     refreshSessionsList: chatSessions.refreshSessionsList,
   });
@@ -183,7 +182,7 @@ export function useWorkbenchController() {
     const rawDraft = chatSessions.readDraft(chatSessions.activeSessionId);
     const parsed = parseCompactSlashCommand(rawDraft);
     if (parsed.isCompact) {
-      void compaction.compactActiveSession(parsed.focus, { fromSlashCommand: true });
+      void compaction.compactActiveSession(parsed.focus, { submittedDraft: rawDraft });
       return;
     }
     runner.handleSend();

@@ -384,8 +384,14 @@ export function clearMissingApiKeyError(
   const next: Record<string, SessionTranscriptState> = {};
   let changed = false;
   for (const [sid, entry] of Object.entries(prev)) {
-    if (entry.error?.code === "MISSING_API_KEY") {
-      next[sid] = { ...entry, error: null };
+    const clearChatErr = entry.error?.code === "MISSING_API_KEY";
+    const clearCompactionErr = entry.compactionNotice?.errorCode === "MISSING_API_KEY";
+    if (clearChatErr || clearCompactionErr) {
+      next[sid] = {
+        ...entry,
+        ...(clearChatErr ? { error: null } : {}),
+        ...(clearCompactionErr ? { compactionNotice: null } : {}),
+      };
       changed = true;
     } else {
       next[sid] = entry;
@@ -472,7 +478,7 @@ export function recordStreamCompactionFailedInTranscript(
 ): Record<string, SessionTranscriptState> {
   const existing = prev[sessionId] ?? { messages: [], error: null };
   const prefix =
-    triggerKind === "overflow_recovery" ? "超窗应急压缩失败，已降级裁剪继续：" : "自动压缩失败，已降级裁剪继续：";
+    triggerKind === "overflow_recovery" ? "超窗应急压缩失败：" : "自动压缩失败，已降级裁剪继续：";
   return {
     ...prev,
     [sessionId]: {
