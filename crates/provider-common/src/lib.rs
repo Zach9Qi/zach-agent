@@ -25,8 +25,10 @@ pub use crate::encode::{
     serialize_tool_use_arguments, validate_request_basics,
 };
 pub use crate::error::{
-    HttpErrorDetail, HttpErrorEnvelope, is_retryable_status, map_http_error, map_transport_error,
-    models_timeout_error, redact_message, value_to_code_string,
+    CONTEXT_LENGTH_EXCEEDED_CODE, HttpErrorDetail, HttpErrorEnvelope,
+    build_normalized_provider_error, is_context_window_exceeded_error, is_retryable_status,
+    map_http_error, map_transport_error, models_timeout_error, redact_message,
+    value_to_code_string,
 };
 pub use crate::http::{
     BoundedGetOptions, MAX_ERROR_BODY_BYTES, MAX_RETRY_AFTER_SECS, RetryConfig,
@@ -41,8 +43,9 @@ pub use crate::sse::{
     invalid_sse_json_error, invalid_utf8_error, spawn_sse_stream, stream_disconnected_error,
 };
 pub use crate::wire::{
-    OpenAiModelItem, OpenAiModelsResponse, deserialize_null_default, is_retryable_error_code,
-    parse_openai_models_response, parse_openai_sse_error, parse_sse_json_frame,
+    OpenAiModelItem, OpenAiModelsResponse, deserialize_null_default,
+    is_openai_error_context_overflow, is_retryable_error_code, parse_openai_models_response,
+    parse_openai_sse_error, parse_sse_json_frame,
 };
 
 /// 模型标识统一最大字符数（与宿主 `validate_model` 及三协议 `list_models` 口径完全一致，ADR-0013 第 1 节）。

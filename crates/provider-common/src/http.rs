@@ -8,9 +8,7 @@ use bytes::Bytes;
 use futures_core::Stream;
 use reqwest::header::{AUTHORIZATION, HeaderMap, HeaderName, HeaderValue, RETRY_AFTER};
 
-use crate::error::{
-    is_retryable_status, map_http_error, map_transport_error, models_timeout_error,
-};
+use crate::error::{map_http_error, map_transport_error, models_timeout_error};
 
 /// `Retry-After` 最大允许等待秒数（300 秒封顶）。
 pub const MAX_RETRY_AFTER_SECS: u64 = 300;
@@ -344,7 +342,14 @@ pub async fn send_post_stream_with_retry(
                 let retry_after = parse_retry_after(response.headers());
                 let err_body = read_error_body(response, cancel).await?;
                 let err = map_http_error(status, &err_body, active_secret);
-                if is_retryable_status(status) && attempt < retry.max_retries {
+                let err_retryable = matches!(
+                    err,
+                    CoreError::Provider {
+                        retryable: true,
+                        ..
+                    }
+                );
+                if err_retryable && attempt < retry.max_retries {
                     let delay = retry_after.unwrap_or_else(|| backoff_delay(&retry, attempt));
                     cancellable_sleep(delay, cancel).await?;
                     continue;
@@ -440,7 +445,14 @@ pub async fn fetch_get_bounded_with_retry(
                 let err_body =
                     read_error_body_with_deadline(response, cancel, Some(attempt_deadline)).await?;
                 let err = map_http_error(status, &err_body, active_secret);
-                if is_retryable_status(status) && attempt < retry.max_retries {
+                let err_retryable = matches!(
+                    err,
+                    CoreError::Provider {
+                        retryable: true,
+                        ..
+                    }
+                );
+                if err_retryable && attempt < retry.max_retries {
                     let delay = retry_after.unwrap_or_else(|| backoff_delay(&retry, attempt));
                     cancellable_sleep_until(delay, total_deadline, cancel).await?;
                     continue;

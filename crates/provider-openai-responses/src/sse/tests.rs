@@ -8,7 +8,7 @@ use agent_core::{
     ProtocolKind, ReasoningConfig, ReasoningEffort, ReasoningOpaque, ResponseAccumulator, Role,
     SecretString, StopReason, StreamBlockDelta, StreamBlockKind, ToolResultContent,
 };
-use provider_common::SseEventDecoder;
+use provider_common::{CONTEXT_LENGTH_EXCEEDED_CODE, SseEventDecoder};
 use serde::Deserialize;
 use serde_json::{Value, json};
 
@@ -737,4 +737,110 @@ fn reports_retryable_disconnect_on_premature_eof_and_classifies_malformed_frames
             input: json!({ "k": 1 }),
         }]
     );
+}
+
+#[test]
+fn maps_context_overflow_in_incomplete_terminal_and_failed_sse_events() {
+    // 1. response.incomplete 与代理 response.completed(status=incomplete) 的超窗与普通 max_output_tokens 区分
+    let terminal_cases = [
+        (
+            "event: response.created\ndata: {\"type\":\"response.created\",\"response\":{\"id\":\"r1\",\"model\":\"o4-mini\"}}\n\nevent: response.incomplete\ndata: {\"type\":\"response.incomplete\",\"response\":{\"id\":\"r1\",\"model\":\"o4-mini\",\"status\":\"incomplete\",\"incomplete_details\":{\"reason\":\"context_length_exceeded\"}}}\n\n",
+            StopReason::ContextWindowExceeded,
+        ),
+        (
+            "event: response.created\ndata: {\"type\":\"response.created\",\"response\":{\"id\":\"r2\",\"model\":\"o4-mini\"}}\n\nevent: response.incomplete\ndata: {\"type\":\"response.incomplete\",\"response\":{\"id\":\"r2\",\"model\":\"o4-mini\",\"status\":\"incomplete\",\"incomplete_details\":{\"reason\":\"context_window_exceeded\"}}}\n\n",
+            StopReason::ContextWindowExceeded,
+        ),
+        (
+            "event: response.created\ndata: {\"type\":\"response.created\",\"response\":{\"id\":\"r3\",\"model\":\"o4-mini\"}}\n\nevent: response.incomplete\ndata: {\"type\":\"response.incomplete\",\"response\":{\"id\":\"r3\",\"model\":\"o4-mini\",\"status\":\"incomplete\",\"incomplete_details\":{\"reason\":\"model_context_window_exceeded\"}}}\n\n",
+            StopReason::ContextWindowExceeded,
+        ),
+        (
+            "event: response.created\ndata: {\"type\":\"response.created\",\"response\":{\"id\":\"r4\",\"model\":\"o4-mini\"}}\n\nevent: response.completed\ndata: {\"type\":\"response.completed\",\"response\":{\"id\":\"r4\",\"model\":\"o4-mini\",\"status\":\"incomplete\",\"incomplete_details\":{\"reason\":\"Your input exceeds the context window of this model.\"}}}\n\n",
+            StopReason::ContextWindowExceeded,
+        ),
+        (
+            "event: response.created\ndata: {\"type\":\"response.created\",\"response\":{\"id\":\"r5\",\"model\":\"o4-mini\"}}\n\nevent: response.incomplete\ndata: {\"type\":\"response.incomplete\",\"response\":{\"id\":\"r5\",\"model\":\"o4-mini\",\"status\":\"incomplete\",\"incomplete_details\":null,\"error\":{\"code\":\"context_length_exceeded\",\"message\":\"overflow\"}}}\n\n",
+            StopReason::ContextWindowExceeded,
+        ),
+        (
+            "event: response.created\ndata: {\"type\":\"response.created\",\"response\":{\"id\":\"r6\",\"model\":\"o4-mini\"}}\n\nevent: response.incomplete\ndata: {\"type\":\"response.incomplete\",\"response\":{\"id\":\"r6\",\"model\":\"o4-mini\",\"status\":\"incomplete\",\"incomplete_details\":{\"reason\":\"max_output_tokens\"}}}\n\n",
+            StopReason::MaxTokens,
+        ),
+        (
+            "event: response.created\ndata: {\"type\":\"response.created\",\"response\":{\"id\":\"r7\",\"model\":\"o4-mini\"}}\n\nevent: response.incomplete\ndata: {\"type\":\"response.incomplete\",\"response\":{\"id\":\"r7\",\"model\":\"o4-mini\",\"status\":\"incomplete\",\"incomplete_details\":{\"reason\":\"rate_limit_exceeded\"}}}\n\n",
+            StopReason::Other("rate_limit_exceeded".into()),
+        ),
+    ];
+    for (sse, expected) in terminal_cases {
+        let events: Vec<ModelStreamEvent> = decode_in_chunks(sse.as_bytes(), 13)
+            .into_iter()
+            .collect::<Result<Vec<_>, _>>()
+            .expect("终态夹具不应解码失败");
+        let mut acc = ResponseAccumulator::new();
+        for ev in &events {
+            acc.push(ev).expect("推入失败");
+        }
+        let resp = acc.finish().expect("收敛失败");
+        assert_eq!(resp.stop_reason, expected, "sse={sse}");
+    }
+
+    // 2. response.failed 与 event: error 中的超窗归一化及脱敏
+    let secret = SecretString::new("gw-resp-overflow-77");
+    let overflow_errors = [
+        concat!(
+            "event: response.failed\n",
+            "data: {\"type\":\"response.failed\",\"response\":{\"id\":\"rf1\",\"status\":\"failed\",\"error\":{\"code\":\"context_length_exceeded\",\"message\":\"Your input exceeds the context window of this model. gw-resp-overflow-77\"}}}\n\n"
+        ),
+        concat!(
+            "event: error\n",
+            "data: {\"type\":\"server_error\",\"status\":500,\"message\":\"This model's maximum context length is 128000 tokens. gw-resp-overflow-77\"}\n\n"
+        ),
+        concat!(
+            "event: error\n",
+            "data: {\"type\":\"invalid_request_error\",\"message\":\"prompt is too long: 213462 tokens > 200000 maximum\"}\n\n"
+        ),
+        concat!(
+            "event: error\n",
+            "data: {\"type\":\"\",\"code\":\"context_length_exceeded\",\"message\":\"overflow\"}\n\n"
+        ),
+        "data: {\"error\":{\"type\":\"invalid_request_error\",\"message\":\"Your input exceeds the context window of this model.\"}}\n\n",
+    ];
+    for raw in overflow_errors {
+        let err = decode_in_chunks_with_secret(raw.as_bytes(), 11, Some(secret.clone()))
+            .into_iter()
+            .find_map(Result::err)
+            .expect("超窗错误事件必须产出 Err");
+        match err {
+            CoreError::Provider {
+                code,
+                message,
+                retryable,
+                ..
+            } => {
+                assert_eq!(code.as_deref(), Some(CONTEXT_LENGTH_EXCEEDED_CODE));
+                assert!(!retryable);
+                assert!(!message.contains("gw-resp-overflow-77"));
+            }
+            other => panic!("预期 Provider 错误，实际：{other:?}"),
+        }
+    }
+
+    // 3. 负样本：response.failed 为纯 max_output_tokens 校验错或 TPM 限流时不得误报为超窗
+    let neg = concat!(
+        "event: response.failed\n",
+        "data: {\"type\":\"response.failed\",\"response\":{\"id\":\"rf_neg\",\"status\":\"failed\",\"error\":{\"code\":\"invalid_request_error\",\"message\":\"max_output_tokens exceeds maximum allowed output tokens\"}}}\n\n"
+    );
+    let neg_err = decode_in_chunks(neg.as_bytes(), 15)
+        .into_iter()
+        .find_map(Result::err)
+        .expect("错误帧必须报错");
+    assert!(matches!(
+        neg_err,
+        CoreError::Provider {
+            code: Some(ref c),
+            retryable: false,
+            ..
+        } if c == "invalid_request_error"
+    ));
 }

@@ -6,7 +6,7 @@ use agent_core::{
     CoreError, ModelStreamEvent, ProtocolKind, ReasoningOpaque, SecretString, StopReason,
     StreamBlockDelta, StreamBlockKind,
 };
-use provider_common::parse_openai_sse_error;
+use provider_common::{is_openai_error_context_overflow, parse_openai_sse_error};
 use serde_json::Value;
 
 use crate::sse::wire::{
@@ -275,12 +275,31 @@ impl OutputItemStateMachine {
             self.emit_block_stop(index, out);
         }
 
-        let stop_reason = if incomplete {
+        let has_incomplete_reason = resp
+            .incomplete_details
+            .as_ref()
+            .and_then(|d| d.reason.as_deref())
+            .is_some_and(|s| !s.is_empty());
+        let is_incomplete =
+            incomplete || resp.status.as_deref() == Some("incomplete") || has_incomplete_reason;
+        let has_overflow_error = resp
+            .error
+            .as_ref()
+            .filter(|v| !v.is_null())
+            .is_some_and(is_openai_error_context_overflow);
+        let stop_reason = if is_incomplete {
             let reason = resp
                 .incomplete_details
                 .and_then(|d| d.reason)
                 .filter(|s| !s.is_empty());
-            map_incomplete_reason(reason.as_deref())
+            let mapped = map_incomplete_reason(reason.as_deref());
+            if matches!(mapped, StopReason::Other(_)) && has_overflow_error {
+                StopReason::ContextWindowExceeded
+            } else {
+                mapped
+            }
+        } else if has_overflow_error {
+            StopReason::ContextWindowExceeded
         } else if self.has_function_call {
             StopReason::ToolUse
         } else {
