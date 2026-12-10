@@ -2,6 +2,7 @@
 
 use std::sync::Arc;
 
+use agent_core::write_unpoisoned;
 use tool_terminal::{
     ResolvedShell, ShellKind, ShellPreference, ShellProbe, list_shell_options, resolve_shell,
     resolve_shell_from_options,
@@ -108,10 +109,7 @@ impl ChatRuntime {
             .map_err(|_| IpcError::internal_error("保存运行偏好配置后台任务异常终止"))??;
 
         {
-            let mut guard = self
-                .settings
-                .write()
-                .unwrap_or_else(|poisoned| poisoned.into_inner());
+            let mut guard = write_unpoisoned(&self.settings);
             *guard = validated;
         }
 

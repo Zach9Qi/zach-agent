@@ -5,7 +5,7 @@ use std::time::{Duration, Instant};
 
 use agent_core::{
     AgentEvent, BoxFuture, CoreError, Hook, ModelRequest, ModelStreamEvent, StreamBlockDelta,
-    StreamBlockKind,
+    StreamBlockKind, lock_unpoisoned,
 };
 
 use crate::dto::{
@@ -45,10 +45,7 @@ impl Hook for LiveModelProgressHook {
         request: &'a mut ModelRequest,
     ) -> BoxFuture<'a, Result<(), CoreError>> {
         let rewritten = non_blank_model(Some(&request.model));
-        let mut guard = self
-            .state
-            .lock()
-            .unwrap_or_else(|poisoned| poisoned.into_inner());
+        let mut guard = lock_unpoisoned(&self.state);
         if guard.step_index != Some(step_index) {
             guard.reset_step(step_index, None);
         }
@@ -91,10 +88,7 @@ impl LiveModelProgressTracker {
             AgentEvent::StepStarted {
                 step_index, model, ..
             } => {
-                let mut guard = self
-                    .state
-                    .lock()
-                    .unwrap_or_else(|poisoned| poisoned.into_inner());
+                let mut guard = lock_unpoisoned(&self.state);
                 guard.reset_step(*step_index, non_blank_model(model.as_deref()));
                 drop(guard);
                 project_agent_event(event).into_iter().collect()
@@ -105,10 +99,7 @@ impl LiveModelProgressTracker {
                 ..
             } => self.project_model_stream(*step_index, event, stream_event),
             AgentEvent::ModelCompleted { .. } | AgentEvent::StepFinished { .. } => {
-                let mut guard = self
-                    .state
-                    .lock()
-                    .unwrap_or_else(|poisoned| poisoned.into_inner());
+                let mut guard = lock_unpoisoned(&self.state);
                 guard.model_started = None;
                 guard.pending_rewritten_model = None;
                 drop(guard);
@@ -124,10 +115,7 @@ impl LiveModelProgressTracker {
         full_event: &AgentEvent,
         stream_event: &ModelStreamEvent,
     ) -> Vec<ChatStreamEvent> {
-        let mut guard = self
-            .state
-            .lock()
-            .unwrap_or_else(|poisoned| poisoned.into_inner());
+        let mut guard = lock_unpoisoned(&self.state);
         if guard.step_index != Some(step_index) {
             guard.reset_step(step_index, None);
         }

@@ -3,12 +3,16 @@
 //! 约束（见 docs/architecture/overview.md 分层规则）：
 //! - `#[tauri::command]` 只能写在 `src/commands.rs` 或 `src/commands/` 下，IPC 入口不散落到组装层；
 //! - `commands` 模块在 crate 内私有（`mod commands;`），对外只通过 lib.rs 的显式 `pub use`
-//!   暴露需要的项，避免新增的入口函数自动变成公开 API。
-//! - 凭据模块 `src/keychain.rs` 不得使用文件系统或日志/打印 API，密钥只交给系统钥匙串（T-011）。
+//!   暴露需要的项，避免新增的入口函数自动变成公开 API；
+//! - 凭据模块 `src/keychain.rs` 不得使用文件系统或日志/打印 API，密钥只交给系统钥匙串（T-011）；
+//! - 业务模块不得直接引用 `storage_sqlite`，`approval.rs` 运行期作用域禁硬编码内置工具名（G-11）；
+//! - 适配器配置构造器唯一真相源与 `commands.rs` 禁手写 `let _ =`（G-12）。
 //!
-//! 每条检查先用故意违规的样例证明拦得住，再对真实源码断言干净。
+//! 共享唯一一份 `common::rust_lexer` 词法器；每条检查先用故意违规的样例证明拦得住，再对真实源码断言干净。
 
 use std::path::{Path, PathBuf};
+
+use super::common::rust_lexer::{TokKind, code_tokens, matching_close, prod_tokens, rust_files};
 
 const COMMANDS_HINT: &str = "IPC 入口只能放在 src-tauri/src/commands.rs 或 src-tauri/src/commands/ 下：\
      把这个 #[tauri::command] 函数移进 commands 模块，组装层只负责注册 handler";
@@ -31,92 +35,8 @@ fn is_commands_module(relative: &Path) -> bool {
     }
 }
 
-/// 去掉行尾 `//` 注释，并把字符串字面量的内容替换为空格。
-/// 只处理单行内的普通字符串和字符字面量，跨行字符串仍可能误报（见 ADR-0003）。
-/// 与 crates/agent-core/tests/layering.rs 中的同名函数一致：两个 crate 的集成测试无法共享模块。
-fn code_only(line: &str) -> String {
-    let chars: Vec<char> = line.chars().collect();
-    let mut out = String::with_capacity(line.len());
-    let mut in_str = false;
-    let mut i = 0;
-    while i < chars.len() {
-        let c = chars[i];
-        if in_str {
-            if c == '\\' {
-                out.push_str("  ");
-                i += 2;
-                continue;
-            }
-            if c == '"' {
-                in_str = false;
-                out.push(c);
-            } else {
-                out.push(' ');
-            }
-        } else if c == '"' {
-            in_str = true;
-            out.push(c);
-        } else if c == '/' && chars.get(i + 1) == Some(&'/') {
-            break;
-        } else if c == '\'' {
-            // 字符字面量 '"' 或 '\"' 不能让后面的代码被当成字符串；生命周期 'a 原样保留。
-            let len = match (chars.get(i + 1), chars.get(i + 2)) {
-                (Some('\\'), _) => chars[i + 2..]
-                    .iter()
-                    .position(|&ch| ch == '\'')
-                    .map(|p| p + 3),
-                (Some(_), Some('\'')) => Some(3),
-                _ => None,
-            };
-            if let Some(len) = len {
-                out.push_str(&" ".repeat(len));
-                i += len;
-                continue;
-            }
-            out.push(c);
-        } else {
-            out.push(c);
-        }
-        i += 1;
-    }
-    out
-}
-
-fn is_ident(c: char) -> bool {
-    c.is_alphanumeric() || c == '_'
-}
-
-/// 去掉注释与字符串内容后切成 token：标识符、`::`、其余单个标点。每个 token 带行号。
-/// 按 token 而不是按行判断，跨行语句、行尾注释和前置属性都不会影响结果。
-fn tokens(source: &str) -> Vec<(usize, String)> {
-    let mut out = Vec::new();
-    for (index, line) in source.lines().enumerate() {
-        let chars: Vec<char> = code_only(line).chars().collect();
-        let mut i = 0;
-        while i < chars.len() {
-            let c = chars[i];
-            if c.is_whitespace() {
-                i += 1;
-            } else if is_ident(c) {
-                let start = i;
-                while i < chars.len() && is_ident(chars[i]) {
-                    i += 1;
-                }
-                out.push((index + 1, chars[start..i].iter().collect()));
-            } else if c == ':' && chars.get(i + 1) == Some(&':') {
-                out.push((index + 1, "::".to_owned()));
-                i += 2;
-            } else {
-                out.push((index + 1, c.to_string()));
-                i += 1;
-            }
-        }
-    }
-    out
-}
-
 /// 从 `open`（一个开括号）找到与之配对的闭括号下标；没有配对时返回 `toks.len()`。
-fn matching_close(toks: &[(usize, String)], open: usize) -> usize {
+fn matching_close_str(toks: &[(usize, String)], open: usize) -> usize {
     let (left, right) = match toks[open].1.as_str() {
         "[" => ("[", "]"),
         "(" => ("(", ")"),
@@ -152,7 +72,7 @@ fn is_command_attr(body: &[(usize, String)]) -> bool {
         return rest.is_empty() || rest[0] == "(";
     }
     if words.first() == Some(&"cfg_attr") && words.get(1) == Some(&"(") {
-        let close = matching_close(body, 1).min(body.len());
+        let close = matching_close_str(body, 1).min(body.len());
         let mut depth = 0usize;
         let mut item_start = None;
         for i in 2..close {
@@ -178,12 +98,12 @@ fn is_command_attr(body: &[(usize, String)]) -> bool {
 
 /// 返回源码中声明 tauri command 的属性所在行号（属性跨行时取 `#` 所在行）。
 fn command_attribute_lines(source: &str) -> Vec<usize> {
-    let toks = tokens(source);
+    let toks = code_tokens(source);
     let mut lines = Vec::new();
     let mut i = 0;
     while i + 1 < toks.len() {
         if toks[i].1 == "#" && toks[i + 1].1 == "[" {
-            let close = matching_close(&toks, i + 1);
+            let close = matching_close_str(&toks, i + 1);
             if is_command_attr(&toks[i + 2..close.min(toks.len())]) {
                 lines.push(toks[i].0);
             }
@@ -224,7 +144,7 @@ fn preceded_by_pub(toks: &[(usize, String)], at: usize) -> bool {
 
 /// 找出 `mod commands;` / `mod commands {` 声明，返回每处是否带可见性修饰。
 fn commands_declarations(lib_source: &str) -> Vec<bool> {
-    let toks = tokens(lib_source);
+    let toks = code_tokens(lib_source);
     (0..toks.len().saturating_sub(2))
         .filter(|&i| {
             toks[i].1 == "mod"
@@ -249,7 +169,7 @@ fn commands_declared_private(lib_source: &str) -> bool {
 /// `pub use commands as x`、`pub use crate::{commands, ..}`、`pub use commands::{self, ..}` 等。
 /// 这些写法会让 commands 里新增的 pub 项自动变成公开 API，等于绕过“逐项 pub use”。
 fn commands_reexported_wholesale(lib_source: &str) -> bool {
-    let toks = tokens(lib_source);
+    let toks = code_tokens(lib_source);
     for (u, (_, t)) in toks.iter().enumerate() {
         if t != "use" || !preceded_by_pub(&toks, u) {
             continue;
@@ -269,7 +189,7 @@ fn commands_reexported_wholesale(lib_source: &str) -> bool {
                 Some("::") => match tree.get(k + 2).map(|(_, t)| t.as_str()) {
                     Some("*") => return true,
                     Some("{") => {
-                        let close = matching_close(tree, k + 2).min(tree.len());
+                        let close = matching_close_str(tree, k + 2).min(tree.len());
                         if tree[k + 3..close]
                             .iter()
                             .any(|(_, t)| t == "*" || t == "self")
@@ -304,25 +224,45 @@ const CREDENTIAL_HINT: &str = "src-tauri/src/keychain.rs 不得使用文件系�
 
 /// 返回源码中出现禁用标识符的位置（行号、标识符）；注释与字符串内容不计。
 fn forbidden_credential_tokens(source: &str) -> Vec<(usize, String)> {
-    tokens(source)
+    code_tokens(source)
         .into_iter()
         .filter(|(_, t)| CREDENTIAL_FORBIDDEN.contains(&t.as_str()))
         .collect()
 }
 
-fn rust_files(dir: &Path) -> Vec<PathBuf> {
-    let mut files = Vec::new();
-    let entries = std::fs::read_dir(dir).unwrap_or_else(|e| panic!("读取 {dir:?} 失败：{e}"));
-    for entry in entries {
-        let path = entry.expect("读取目录项失败").path();
-        if path.is_dir() {
-            files.extend(rust_files(&path));
-        } else if path.extension().is_some_and(|ext| ext == "rs") {
-            files.push(path);
+/// 返回源码（已去注释与字符串内容）中出现 `storage_sqlite` 标识符的行号。
+fn storage_sqlite_ident_lines(source: &str) -> Vec<usize> {
+    code_tokens(source)
+        .into_iter()
+        .filter(|(_, t)| t == "storage_sqlite")
+        .map(|(line, _)| line)
+        .collect()
+}
+
+/// 返回生产源码中出现手写 `let _ =` 或 `let _: ... =` 的行号（配合 `commands.rs` 宏豁免防手写吞错，G-12）。
+fn manual_let_underscore_lines(source: &str) -> Vec<usize> {
+    let toks = prod_tokens(source);
+    let mut lines = Vec::new();
+    for i in 0..toks.len().saturating_sub(2) {
+        if toks[i].kind != TokKind::Ident("let".to_owned()) {
+            continue;
+        }
+        let pat_idx = if toks[i + 1].kind == TokKind::Ident("mut".to_owned()) {
+            i + 2
+        } else {
+            i + 1
+        };
+        if toks
+            .get(pat_idx)
+            .is_some_and(|t| t.kind == TokKind::Ident("_".to_owned()))
+            && toks
+                .get(pat_idx + 1)
+                .is_some_and(|t| matches!(t.kind, TokKind::Punct('=') | TokKind::Punct(':')))
+        {
+            lines.push(toks[i].line);
         }
     }
-    files.sort();
-    files
+    lines
 }
 
 #[test]
@@ -378,7 +318,9 @@ fn command_attribute_detection_ignores_lookalikes() {
 fn a() {}
 #[derive(Debug)] // 由 #[tauri::command] 调用
 struct B;
+/* #[tauri::command] 块注释内也不算 */
 const DOC: &str = \"#[tauri::command]\";
+const RAW: &str = r#\"#[tauri::command]\"#;
 #[serde(rename = \"tauri::command\")]
 struct C;
 ";
@@ -474,26 +416,40 @@ fn commands_module_is_private_in_lib() {
 }
 
 #[test]
+fn commands_module_has_no_manual_let_underscore() {
+    let bad = "\
+pub fn a() { let _ = fallible(); }
+pub fn b() { let _: Result<(), ()> = fallible(); }
+pub fn c() { let mut _ = fallible(); }
+";
+    assert_eq!(manual_let_underscore_lines(bad), vec![1, 2, 3]);
+    assert!(
+        manual_let_underscore_lines(
+            "// let _ = ok();\nconst S: &str = \"let _: () = 1\";\n#[cfg(test)]\nmod tests { fn t() { let _ = 1; } }\n"
+        )
+        .is_empty()
+    );
+    let commands =
+        std::fs::read_to_string(src_dir().join("commands.rs")).expect("读取 commands.rs 失败");
+    let hits = manual_let_underscore_lines(&commands);
+    assert!(
+        hits.is_empty(),
+        "commands.rs 因 Tauri 宏展开豁免 clippy::let_underscore_must_use，但手写生产代码禁止出现 `let _ =` / `let _: ... =`（G-12）：{hits:?}"
+    );
+}
+
+#[test]
 fn credential_forbidden_api_detection_on_samples() {
     let violations = [
-        "use std::fs;
-",
-        "std::fs::write(path, secret);
-",
-        "let f = File::create(p)?;
-",
-        "OpenOptions::new().append(true);
-",
-        "println!(\"{secret}\");
-",
-        "eprintln!(\"x\");
-",
-        "dbg!(secret);
-",
-        "log::debug!(\"x\");
-",
-        "tracing::info!(\"x\");
-",
+        "use std::fs;\n",
+        "std::fs::write(path, secret);\n",
+        "let f = File::create(p)?;\n",
+        "OpenOptions::new().append(true);\n",
+        "println!(\"{secret}\");\n",
+        "eprintln!(\"x\");\n",
+        "dbg!(secret);\n",
+        "log::debug!(\"x\");\n",
+        "tracing::info!(\"x\");\n",
     ];
     for sample in violations {
         assert!(
@@ -502,14 +458,10 @@ fn credential_forbidden_api_detection_on_samples() {
         );
     }
     let allowed = [
-        "// 不写 std::fs 文件，也不 println!
-",
-        "let msg = \"File not found\";
-",
-        "f.debug_struct(\"KeychainCredentialStore\");
-",
-        "let profile = filesystem_free();
-",
+        "// 不写 std::fs 文件，也不 println!\n",
+        "let msg = \"File not found\";\n",
+        "f.debug_struct(\"KeychainCredentialStore\");\n",
+        "let profile = filesystem_free();\n",
     ];
     for sample in allowed {
         assert!(
@@ -525,15 +477,6 @@ fn keychain_module_has_no_filesystem_or_logging() {
     let text = std::fs::read_to_string(&path).expect("读取 keychain.rs 失败");
     let hits = forbidden_credential_tokens(&text);
     assert!(hits.is_empty(), "{CREDENTIAL_HINT}。违规位置：{hits:?}");
-}
-
-/// 返回源码（已去注释与字符串内容）中出现 `storage_sqlite` 标识符的行号。
-fn storage_sqlite_ident_lines(source: &str) -> Vec<usize> {
-    tokens(source)
-        .into_iter()
-        .filter(|(_, t)| t == "storage_sqlite")
-        .map(|(line, _)| line)
-        .collect()
 }
 
 #[test]
@@ -588,252 +531,6 @@ const APPROVAL_REQUIRED_RUNTIME_SYMBOLS: &[&str] = &[
     "is_eligible_for_session_always",
 ];
 
-#[derive(Debug, Clone, PartialEq, Eq)]
-enum ApprovalTokKind {
-    Ident(String),
-    StrLit(String),
-    Punct(char),
-}
-
-#[derive(Debug, Clone)]
-struct ApprovalTok {
-    line: usize,
-    kind: ApprovalTokKind,
-}
-
-fn try_parse_raw_string_lit(
-    chars: &[char],
-    start: usize,
-    line: &mut usize,
-) -> Option<(usize, String)> {
-    let mut i = if chars[start] == 'b' {
-        start + 2
-    } else {
-        start + 1
-    };
-    let mut hashes = 0usize;
-    while i < chars.len() && chars[i] == '#' {
-        hashes += 1;
-        i += 1;
-    }
-    if chars.get(i) != Some(&'"') {
-        return None;
-    }
-    i += 1;
-    let body_start = i;
-    while i < chars.len() {
-        if chars[i] == '\n' {
-            *line += 1;
-        }
-        if chars[i] == '"' {
-            let mut matched = 0usize;
-            while matched < hashes && chars.get(i + 1 + matched) == Some(&'#') {
-                matched += 1;
-            }
-            if matched == hashes {
-                let body: String = chars[body_start..i].iter().collect();
-                return Some((i + 1 + hashes, body));
-            }
-        }
-        i += 1;
-    }
-    let body: String = chars[body_start..].iter().collect();
-    Some((chars.len(), body))
-}
-
-fn tokenize_approval_preserving_strings(source: &str) -> Vec<ApprovalTok> {
-    let chars: Vec<char> = source.chars().collect();
-    let len = chars.len();
-    let mut i = 0usize;
-    let mut line = 1usize;
-    let mut block_depth = 0usize;
-    let mut out = Vec::new();
-
-    while i < len {
-        let c = chars[i];
-        if c == '\n' {
-            line += 1;
-            i += 1;
-            continue;
-        }
-        if block_depth > 0 {
-            if c == '/' && chars.get(i + 1) == Some(&'*') {
-                block_depth += 1;
-                i += 2;
-            } else if c == '*' && chars.get(i + 1) == Some(&'/') {
-                block_depth -= 1;
-                i += 2;
-            } else {
-                i += 1;
-            }
-            continue;
-        }
-        if c == '/' && chars.get(i + 1) == Some(&'/') {
-            while i < len && chars[i] != '\n' {
-                i += 1;
-            }
-            continue;
-        }
-        if c == '/' && chars.get(i + 1) == Some(&'*') {
-            block_depth = 1;
-            i += 2;
-            continue;
-        }
-        if (c == 'r' || (c == 'b' && chars.get(i + 1) == Some(&'r')))
-            && let Some((next_i, body)) = try_parse_raw_string_lit(&chars, i, &mut line)
-        {
-            out.push(ApprovalTok {
-                line,
-                kind: ApprovalTokKind::StrLit(body),
-            });
-            i = next_i;
-            continue;
-        }
-        if c == '"' || (c == 'b' && chars.get(i + 1) == Some(&'"')) {
-            let start_line = line;
-            i += if c == 'b' { 2 } else { 1 };
-            let mut body = String::new();
-            while i < len {
-                let ch = chars[i];
-                if ch == '\n' {
-                    line += 1;
-                }
-                if ch == '\\' && i + 1 < len {
-                    let next = chars[i + 1];
-                    if next == '\n' {
-                        line += 1;
-                    }
-                    body.push(next);
-                    i += 2;
-                    continue;
-                }
-                i += 1;
-                if ch == '"' {
-                    break;
-                }
-                body.push(ch);
-            }
-            out.push(ApprovalTok {
-                line: start_line,
-                kind: ApprovalTokKind::StrLit(body),
-            });
-            continue;
-        }
-        if c == '\'' {
-            let char_lit_len = match (chars.get(i + 1), chars.get(i + 2)) {
-                (Some('\\'), _) => chars[i + 2..]
-                    .iter()
-                    .position(|&ch| ch == '\'' || ch == '\n')
-                    .and_then(|p| (chars[i + 2 + p] == '\'').then_some(p + 3)),
-                (Some(ch), Some('\'')) if *ch != '\n' => Some(3),
-                _ => None,
-            };
-            if let Some(skip) = char_lit_len {
-                i += skip;
-                continue;
-            }
-            out.push(ApprovalTok {
-                line,
-                kind: ApprovalTokKind::Punct('\''),
-            });
-            i += 1;
-            continue;
-        }
-        if c.is_whitespace() {
-            i += 1;
-            continue;
-        }
-        if c.is_alphanumeric() || c == '_' {
-            let start = i;
-            while i < len && (chars[i].is_alphanumeric() || chars[i] == '_') {
-                i += 1;
-            }
-            out.push(ApprovalTok {
-                line,
-                kind: ApprovalTokKind::Ident(chars[start..i].iter().collect()),
-            });
-            continue;
-        }
-        out.push(ApprovalTok {
-            line,
-            kind: ApprovalTokKind::Punct(c),
-        });
-        i += 1;
-    }
-
-    out
-}
-
-fn matching_close_approval(toks: &[ApprovalTok], open: usize) -> usize {
-    let (left, right) = match toks[open].kind {
-        ApprovalTokKind::Punct('[') => ('[', ']'),
-        ApprovalTokKind::Punct('(') => ('(', ')'),
-        _ => ('{', '}'),
-    };
-    let mut depth = 0usize;
-    for (idx, tok) in toks.iter().enumerate().skip(open) {
-        if tok.kind == ApprovalTokKind::Punct(left) {
-            depth += 1;
-        } else if tok.kind == ApprovalTokKind::Punct(right) {
-            depth -= 1;
-            if depth == 0 {
-                return idx;
-            }
-        }
-    }
-    toks.len()
-}
-
-fn strip_cfg_test_items(toks: Vec<ApprovalTok>) -> Vec<ApprovalTok> {
-    let mut out = Vec::new();
-    let mut i = 0usize;
-    while i < toks.len() {
-        let is_cfg_test = toks[i].kind == ApprovalTokKind::Punct('#')
-            && toks
-                .get(i + 1)
-                .is_some_and(|t| t.kind == ApprovalTokKind::Punct('['))
-            && toks
-                .get(i + 2)
-                .is_some_and(|t| t.kind == ApprovalTokKind::Ident("cfg".to_owned()))
-            && toks
-                .get(i + 3)
-                .is_some_and(|t| t.kind == ApprovalTokKind::Punct('('))
-            && toks
-                .get(i + 4)
-                .is_some_and(|t| t.kind == ApprovalTokKind::Ident("test".to_owned()))
-            && toks
-                .get(i + 5)
-                .is_some_and(|t| t.kind == ApprovalTokKind::Punct(')'))
-            && toks
-                .get(i + 6)
-                .is_some_and(|t| t.kind == ApprovalTokKind::Punct(']'));
-        if is_cfg_test {
-            i += 7;
-            while i + 1 < toks.len()
-                && toks[i].kind == ApprovalTokKind::Punct('#')
-                && toks[i + 1].kind == ApprovalTokKind::Punct('[')
-            {
-                i = matching_close_approval(&toks, i + 1).saturating_add(1);
-            }
-            while i < toks.len() {
-                if toks[i].kind == ApprovalTokKind::Punct(';') {
-                    i += 1;
-                    break;
-                }
-                if toks[i].kind == ApprovalTokKind::Punct('{') {
-                    i = matching_close_approval(&toks, i).saturating_add(1);
-                    break;
-                }
-                i += 1;
-            }
-            continue;
-        }
-        out.push(toks[i].clone());
-        i += 1;
-    }
-    out
-}
-
 struct ApprovalHardcodingScan {
     whitelisted_fn_count: usize,
     seen_runtime_symbols: Vec<String>,
@@ -841,7 +538,7 @@ struct ApprovalHardcodingScan {
 }
 
 fn scan_approval_runtime_hardcoding(source: &str) -> ApprovalHardcodingScan {
-    let toks = strip_cfg_test_items(tokenize_approval_preserving_strings(source));
+    let toks = prod_tokens(source);
     let mut whitelisted_fn_count = 0usize;
     let mut seen_runtime_symbols = Vec::new();
     let mut violations = Vec::new();
@@ -851,29 +548,29 @@ fn scan_approval_runtime_hardcoding(source: &str) -> ApprovalHardcodingScan {
     while i < toks.len() {
         // 仅跳过顶层白名单装配函数 `fn append_builtin_tool_default_rules(...) { ... }`
         if brace_depth == 0
-            && toks[i].kind == ApprovalTokKind::Ident("fn".to_owned())
+            && toks[i].kind == TokKind::Ident("fn".to_owned())
             && toks.get(i + 1).is_some_and(|t| {
-                t.kind == ApprovalTokKind::Ident(APPROVAL_WHITELIST_ASSEMBLY_FN.to_owned())
+                t.kind == TokKind::Ident(APPROVAL_WHITELIST_ASSEMBLY_FN.to_owned())
             })
         {
             whitelisted_fn_count += 1;
             i += 2;
-            while i < toks.len() && toks[i].kind != ApprovalTokKind::Punct('{') {
+            while i < toks.len() && toks[i].kind != TokKind::Punct('{') {
                 i += 1;
             }
             if i < toks.len() {
-                i = matching_close_approval(&toks, i).saturating_add(1);
+                i = matching_close(&toks, i).saturating_add(1);
             }
             continue;
         }
 
         match &toks[i].kind {
-            ApprovalTokKind::Punct('{') => brace_depth += 1,
-            ApprovalTokKind::Punct('}') => brace_depth = brace_depth.saturating_sub(1),
-            ApprovalTokKind::StrLit(s) if BUILTIN_TOOL_LITERALS.contains(&s.as_str()) => {
+            TokKind::Punct('{') => brace_depth += 1,
+            TokKind::Punct('}') => brace_depth = brace_depth.saturating_sub(1),
+            TokKind::StrLit(s) if BUILTIN_TOOL_LITERALS.contains(&s.as_str()) => {
                 violations.push((toks[i].line, format!("\"{s}\"")));
             }
-            ApprovalTokKind::Ident(id) => {
+            TokKind::Ident(id) => {
                 if APPROVAL_REQUIRED_RUNTIME_SYMBOLS.contains(&id.as_str())
                     && !seen_runtime_symbols.contains(id)
                 {
@@ -984,379 +681,41 @@ fn approval_runtime_scope_has_no_hardcoded_builtin_tools_or_command_key_bandaid(
     );
 }
 
-fn strip_rust_comments_and_strings(src: &str) -> String {
-    let bytes = src.as_bytes();
-    let len = bytes.len();
-    let mut out = String::with_capacity(len);
-    let mut i = 0usize;
-    let mut block_depth = 0usize;
-
-    while i < len {
-        if block_depth > 0 {
-            if i + 1 < len && bytes[i] == b'/' && bytes[i + 1] == b'*' {
-                block_depth += 1;
-                out.push_str("  ");
-                i += 2;
-            } else if i + 1 < len && bytes[i] == b'*' && bytes[i + 1] == b'/' {
-                block_depth -= 1;
-                out.push_str("  ");
-                i += 2;
-            } else if bytes[i] == b'\n' {
-                out.push('\n');
-                i += 1;
-            } else {
-                out.push(' ');
-                i += 1;
-            }
-            continue;
-        }
-        if i + 1 < len && bytes[i] == b'/' && bytes[i + 1] == b'/' {
-            while i < len && bytes[i] != b'\n' {
-                out.push(' ');
-                i += 1;
-            }
-            continue;
-        }
-        if i + 1 < len && bytes[i] == b'/' && bytes[i + 1] == b'*' {
-            block_depth = 1;
-            out.push_str("  ");
-            i += 2;
-            continue;
-        }
-        if bytes[i] == b'r'
-            && (i == 0
-                || !(bytes[i - 1].is_ascii_alphanumeric() || bytes[i - 1] == b'_')
-                || (bytes[i - 1] == b'b'
-                    && (i == 1 || !(bytes[i - 2].is_ascii_alphanumeric() || bytes[i - 2] == b'_'))))
-        {
-            let mut hashes = 0usize;
-            let mut j = i + 1;
-            while j < len && bytes[j] == b'#' {
-                hashes += 1;
-                j += 1;
-            }
-            if j < len && bytes[j] == b'"' {
-                for _ in i..=j {
-                    out.push(' ');
-                }
-                i = j + 1;
-                while i < len {
-                    if bytes[i] == b'"'
-                        && i + hashes < len
-                        && bytes[i + 1..=i + hashes].iter().all(|&b| b == b'#')
-                    {
-                        for _ in 0..=hashes {
-                            out.push(' ');
-                        }
-                        i += hashes + 1;
-                        break;
-                    }
-                    out.push(if bytes[i] == b'\n' { '\n' } else { ' ' });
-                    i += 1;
-                }
-                continue;
-            }
-        }
-        if bytes[i] == b'"' {
-            out.push(' ');
-            i += 1;
-            while i < len {
-                if bytes[i] == b'\\' && i + 1 < len {
-                    out.push(' ');
-                    out.push(if bytes[i + 1] == b'\n' { '\n' } else { ' ' });
-                    i += 2;
-                } else if bytes[i] == b'"' {
-                    out.push(' ');
-                    i += 1;
-                    break;
-                } else {
-                    out.push(if bytes[i] == b'\n' { '\n' } else { ' ' });
-                    i += 1;
-                }
-            }
-            continue;
-        }
-        if bytes[i] == b'\'' && i + 1 < len {
-            if bytes[i + 1] == b'\\' {
-                if i + 2 < len && bytes[i + 2] != b'\n' {
-                    let mut j = i + 3;
-                    while j < len && bytes[j] != b'\'' && bytes[j] != b'\n' {
-                        j += 1;
-                    }
-                    if j < len && bytes[j] == b'\'' {
-                        for _ in i..=j {
-                            out.push(' ');
-                        }
-                        i = j + 1;
-                        continue;
-                    }
-                }
-            } else if let Some(ch) = src[i + 1..].chars().next() {
-                let close_idx = i + 1 + ch.len_utf8();
-                if close_idx < len && bytes[close_idx] == b'\'' {
-                    for _ in i..=close_idx {
-                        out.push(' ');
-                    }
-                    i = close_idx + 1;
-                    continue;
-                }
-            }
-        }
-        out.push(if bytes[i].is_ascii() {
-            bytes[i] as char
-        } else {
-            ' '
-        });
-        i += 1;
-    }
-    out
-}
-
-fn is_cfg_test_attr(attr_body: &str) -> bool {
-    let compact: String = attr_body.chars().filter(|c| !c.is_whitespace()).collect();
-    compact == "cfg(test)"
-}
-
-fn skip_balanced_brackets(bytes: &[u8], start: usize) -> Option<usize> {
-    let mut depth = 0usize;
-    let mut i = start;
-    while i < bytes.len() {
-        if bytes[i] == b'[' {
-            depth += 1;
-        } else if bytes[i] == b']' {
-            depth -= 1;
-            if depth == 0 {
-                return Some(i + 1);
-            }
-        }
-        i += 1;
-    }
-    None
-}
-
-/// 仅屏蔽紧随 `#[cfg(test)]` 的单个语法项（`use ...;`、`mod tests;`、`mod tests { ... }`、`fn ... { ... }`），
-/// 保留同文件后续生产代码不被截断。
-fn mask_cfg_test_items(stripped: &str) -> String {
-    let mut bytes = stripped.as_bytes().to_vec();
-    let len = bytes.len();
-    let mut i = 0usize;
-
-    while i + 1 < len {
-        if bytes[i] == b'#' && bytes[i + 1] == b'[' {
-            let Some(attr_end) = skip_balanced_brackets(&bytes, i + 1) else {
-                break;
-            };
-            let inner = std::str::from_utf8(&bytes[i + 2..attr_end - 1]).unwrap_or("");
-            if is_cfg_test_attr(inner) {
-                let item_start = i;
-                let mut pos = attr_end;
-                loop {
-                    while pos < len && bytes[pos].is_ascii_whitespace() {
-                        pos += 1;
-                    }
-                    if pos + 1 < len
-                        && bytes[pos] == b'#'
-                        && bytes[pos + 1] == b'['
-                        && let Some(next_end) = skip_balanced_brackets(&bytes, pos + 1)
-                    {
-                        pos = next_end;
-                        continue;
-                    }
-                    break;
-                }
-                let mut paren = 0isize;
-                let mut bracket = 0isize;
-                let mut brace = 0isize;
-                let mut seen_brace = false;
-                while pos < len {
-                    match bytes[pos] {
-                        b'(' => paren += 1,
-                        b')' => paren -= 1,
-                        b'[' => bracket += 1,
-                        b']' => bracket -= 1,
-                        b'{' if paren == 0 && bracket == 0 || seen_brace => {
-                            brace += 1;
-                            seen_brace = true;
-                        }
-                        b'}' if seen_brace => {
-                            brace -= 1;
-                            pos += 1;
-                            if brace <= 0 {
-                                break;
-                            }
-                            continue;
-                        }
-                        b';' if !seen_brace && paren == 0 && bracket == 0 => {
-                            pos += 1;
-                            break;
-                        }
-                        _ => {}
-                    }
-                    pos += 1;
-                }
-                for b in &mut bytes[item_start..pos] {
-                    if *b != b'\n' {
-                        *b = b' ';
-                    }
-                }
-                i = pos;
-                continue;
-            }
-            i = attr_end;
-            continue;
-        }
-        i += 1;
-    }
-
-    String::from_utf8(bytes).expect("ASCII 剥离源码应为合法 UTF-8")
-}
-
-fn strip_leading_attrs(mut s: &str) -> &str {
-    loop {
-        let trimmed = s.trim_start();
-        let Some(after_hash) = trimmed.strip_prefix("#[") else {
-            return trimmed;
-        };
-        let mut depth = 1usize;
-        let mut end = None;
-        for (idx, ch) in after_hash.char_indices() {
-            if ch == '[' {
-                depth += 1;
-            } else if ch == ']' {
-                depth -= 1;
-                if depth == 0 {
-                    end = Some(idx + 1);
-                    break;
-                }
-            }
-        }
-        let Some(end_idx) = end else {
-            return trimmed;
-        };
-        s = &after_hash[end_idx..];
-    }
-}
-
-fn fn_name_on_line(trimmed: &str) -> Option<&str> {
-    let mut rest = strip_leading_attrs(trimmed);
-    if let Some(after_pub) = rest.strip_prefix("pub") {
-        let after_pub = after_pub.trim_start();
-        if let Some(after_paren) = after_pub.strip_prefix('(') {
-            let (_, tail) = after_paren.split_once(')')?;
-            rest = tail.trim_start();
-        } else if rest.starts_with("pub ") || rest.starts_with("pub\t") {
-            rest = after_pub;
-        }
-    }
-    loop {
-        let mut advanced = false;
-        for kw in ["default ", "const ", "async ", "unsafe ", "extern "] {
-            if let Some(tail) = rest.strip_prefix(kw) {
-                rest = tail.trim_start();
-                advanced = true;
-            }
-        }
-        if !advanced {
-            break;
-        }
-    }
-    let after_fn = rest.strip_prefix("fn ")?.trim_start();
-    let end = after_fn
-        .find(|c: char| !(c.is_ascii_alphanumeric() || c == '_'))
-        .unwrap_or(after_fn.len());
-    (end > 0).then_some(&after_fn[..end])
-}
-
-fn is_ident_byte(b: u8) -> bool {
-    b.is_ascii_alphanumeric() || b == b'_'
-}
-
-fn contains_struct_literal(masked: &str, type_name: &str) -> bool {
-    let bytes = masked.as_bytes();
-    let needle = type_name.as_bytes();
-    let mut start = 0usize;
-    while let Some(rel) = masked[start..].find(type_name) {
-        let idx = start + rel;
-        let left_ok = idx == 0 || !is_ident_byte(bytes[idx - 1]);
-        let after = idx + needle.len();
-        let right_boundary = after >= bytes.len() || !is_ident_byte(bytes[after]);
-        if left_ok && right_boundary {
-            let mut cursor = after;
-            while cursor < bytes.len() && bytes[cursor].is_ascii_whitespace() {
-                cursor += 1;
-            }
-            if cursor < bytes.len() && bytes[cursor] == b'{' {
-                return true;
-            }
-        }
-        start = after;
-    }
-    false
-}
-
-fn contains_builder_call(masked: &str, method_name: &str) -> bool {
-    let bytes = masked.as_bytes();
-    let needle = method_name.as_bytes();
-    let mut start = 0usize;
-    while let Some(rel) = masked[start..].find(method_name) {
-        let idx = start + rel;
-        let after = idx + needle.len();
-        let right_boundary = after >= bytes.len() || !is_ident_byte(bytes[after]);
-        if right_boundary {
-            let mut left = idx;
-            while left > 0 && bytes[left - 1].is_ascii_whitespace() {
-                left -= 1;
-            }
-            let has_call_prefix = (left > 0 && bytes[left - 1] == b'.')
-                || (left >= 2 && bytes[left - 2] == b':' && bytes[left - 1] == b':');
-            let mut right = after;
-            while right < bytes.len() && bytes[right].is_ascii_whitespace() {
-                right += 1;
-            }
-            if has_call_prefix && right < bytes.len() && bytes[right] == b'(' {
-                return true;
-            }
-        }
-        start = after;
-    }
-    false
-}
+// --- 适配器配置构造器唯一真相源守卫（复用共享 prod_tokens） ---
 
 fn check_adapter_config_builder_guard(sources: &[(&str, &str)]) -> (Vec<String>, Vec<String>) {
-    let masked_files: Vec<(String, String)> = sources
+    let tokenized: Vec<(String, Vec<super::common::rust_lexer::Tok>)> = sources
         .iter()
-        .map(|(label, src)| {
-            let normalized = label.replace('\\', "/");
-            let stripped = strip_rust_comments_and_strings(src);
-            let masked = mask_cfg_test_items(&stripped);
-            (normalized, masked)
-        })
+        .map(|(label, src)| (label.replace('\\', "/"), prod_tokens(src)))
         .collect();
 
     let mut declared_builders = Vec::new();
     let mut violations = Vec::new();
 
-    for (label, masked) in &masked_files {
+    for (label, toks) in &tokenized {
         if label == "provider_presets.rs" || label == "provider_config.rs" {
-            for line in masked.lines() {
-                if let Some(name) = fn_name_on_line(line.trim_start())
+            for i in 0..toks.len().saturating_sub(1) {
+                if toks[i].kind == TokKind::Ident("fn".to_owned())
+                    && let TokKind::Ident(name) = &toks[i + 1].kind
                     && name.starts_with("to_")
                     && name.ends_with("_config")
                 {
-                    declared_builders.push((label.clone(), name.to_owned()));
+                    declared_builders.push((label.clone(), name.clone()));
                 }
             }
         }
 
         if label.starts_with("runtime/") {
-            for forbidden in [
-                "AnthropicConfig",
-                "OpenAiChatConfig",
-                "OpenAiResponsesConfig",
-            ] {
-                if contains_struct_literal(masked, forbidden) {
+            for i in 0..toks.len().saturating_sub(1) {
+                if let TokKind::Ident(name) = &toks[i].kind
+                    && matches!(
+                        name.as_str(),
+                        "AnthropicConfig" | "OpenAiChatConfig" | "OpenAiResponsesConfig"
+                    )
+                    && toks[i + 1].kind == TokKind::Punct('{')
+                {
                     violations.push(format!(
-                        "{label}: 禁止在 runtime/ 中直接构造 `{forbidden} {{ ... }}` 字面量，请统一调用 ResolvedConnection::to_*_config"
+                        "{label}: 禁止在 runtime/ 中直接构造 `{name} {{ ... }}` 字面量，请统一调用 ResolvedConnection::to_*_config"
                     ));
                 }
             }
@@ -1364,9 +723,24 @@ fn check_adapter_config_builder_guard(sources: &[(&str, &str)]) -> (Vec<String>,
     }
 
     for (decl_file, builder_name) in &declared_builders {
-        let called_in_prod = masked_files
-            .iter()
-            .any(|(_, masked)| contains_builder_call(masked, builder_name));
+        let called_in_prod = tokenized.iter().any(|(_, toks)| {
+            toks.iter().enumerate().any(|(i, tok)| {
+                let TokKind::Ident(id) = &tok.kind else {
+                    return false;
+                };
+                if id != builder_name {
+                    return false;
+                }
+                let has_call_prefix = (i >= 1 && toks[i - 1].kind == TokKind::Punct('.'))
+                    || (i >= 2
+                        && toks[i - 2].kind == TokKind::Punct(':')
+                        && toks[i - 1].kind == TokKind::Punct(':'));
+                let followed_by_paren = toks
+                    .get(i + 1)
+                    .is_some_and(|next| next.kind == TokKind::Punct('('));
+                has_call_prefix && followed_by_paren
+            })
+        });
         if !called_in_prod {
             violations.push(format!(
                 "{decl_file}: 适配器配置构造器 `{builder_name}` 在 src-tauri/src 生产代码中无任何调用方（死代码）"

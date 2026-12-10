@@ -14,6 +14,7 @@ pub mod ir;
 pub mod runtime;
 pub mod secret;
 pub mod spi;
+pub mod sync;
 
 pub use accumulator::ResponseAccumulator;
 pub use approval::ApprovalBroker;
@@ -36,6 +37,7 @@ pub use spi::{
     PreparedContext, SessionAlwaysScope, Storage, Tool, ToolCallContext, ToolHookDecision,
     ToolPolicyMetadata, ToolProgress,
 };
+pub use sync::{ignore_cleanup_err, lock_unpoisoned, read_unpoisoned, write_unpoisoned};
 
 /// 内核自身的元信息，桌面壳和未来的 CLI 用它向用户展示内核版本。
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]

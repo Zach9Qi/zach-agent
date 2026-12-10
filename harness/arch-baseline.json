@@ -12,5 +12,46 @@
     "crates/command-guard/src/lexer.rs": 1,
     "crates/command-guard/src/unwrap.rs": 1,
     "crates/provider-openai-responses/src/sse/mod.rs": 1
-  }
+  },
+  "max_inline_test_lines": {
+    "crates/approval-policy/src/engine.rs": 895,
+    "crates/command-guard/src/lib.rs": 575,
+    "crates/context-budget/src/estimate.rs": 257,
+    "crates/context-budget/src/lib.rs": 379,
+    "crates/context-budget/src/window.rs": 266,
+    "crates/provider-anthropic/src/encode.rs": 720,
+    "crates/provider-anthropic/src/sse.rs": 524,
+    "crates/provider-openai-chat/src/encode.rs": 543,
+    "crates/provider-openai-chat/src/sse.rs": 543,
+    "crates/provider-openai-responses/src/encode.rs": 649,
+    "crates/provider-openai-responses/src/sse/mod.rs": 742,
+    "crates/security-redact/src/text.rs": 537,
+    "crates/storage-sqlite/src/lib.rs": 338,
+    "crates/storage-sqlite/src/schema.rs": 280,
+    "crates/tool-fs/src/lib.rs": 987,
+    "crates/tool-terminal/src/output.rs": 273,
+    "crates/tool-terminal/src/process.rs": 340,
+    "src-tauri/src/approval.rs": 915,
+    "src-tauri/src/provider_config.rs": 733
+  },
+  "component_complexity": {
+    "src/features/chat/ChatWorkspace.tsx#ChatWorkspaceProps": { "props": 32 },
+    "src/features/chat/ModelSwitcher.tsx#ModelSwitcher": { "useState": 9 },
+    "src/features/settings/SettingsView.tsx#SettingsViewProps": { "props": 27 }
+  },
+  "dead_exports": [
+    "src/features/chat/session-metrics.ts#sessionDurationStats",
+    "src/features/chat/session-metrics.ts#sessionOutputRateStats",
+    "src/features/chat/step-format.ts#formatStepHeader",
+    "src/features/chat/step-format.ts#formatStepSummary",
+    "src/features/chat/step-format.ts#formatTokenPair",
+    "src/features/chat/step-projection.ts#buildTimelineRows",
+    "src/features/settings/security-policy-draft.ts#summarizeRule"
+  ],
+  "dead_reexports": {
+    "src/features/chat/trace-steps.ts": 43
+  },
+  "unused_css_tokens": [
+    "--color-on-accent"
+  ]
 }

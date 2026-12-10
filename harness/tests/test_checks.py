@@ -475,6 +475,98 @@ class ArchTest(IsolatedGitTestCase):
                 self.assertTrue(any("harness/bin/warn.py" in w and "500" in w for w in warns_ext), warns_ext)
                 self.assertFalse(any("old_warn.py" in w for w in warns_ext), warns_ext)
 
+    def test_css_gradient_guard_enforces_single_whitelisted_linear_gradient(self):
+        # 正向：白名单 src/styles.css 的 @utility composer-fade 内单条 linear-gradient 与注释/字符串不误报
+        clean_css = (
+            "/* linear-gradient(red, blue) */\n"
+            '.quote::after { content: "radial-gradient(red, blue)"; }\n'
+            "@utility composer-fade {\n"
+            "  background-image: linear-gradient(to top, var(--surface-canvas), transparent);\n"
+            "}\n"
+        )
+        self.assertEqual(checks.scan_css_gradients("src/styles.css", clean_css), [])
+
+        # 负向：白名单块外渐变、注释拆词绕过、非 linear 渐变、同块多条渐变、重复声明白名单块、其他 CSS 文件均拦截
+        bad_cases = [
+            ("src/styles.css", ".hero { background: linear-gradient(red, blue); }\n"),
+            ("src/styles.css", ".hero { background: linear-gradient/*bypass*/(red, blue); }\n"),
+            ("src/styles.css", "@utility composer-fade { background: radial-gradient(red, blue); }\n"),
+            ("src/styles.css", "@utility composer-fade { background: repeating-linear-gradient(red, blue); }\n"),
+            (
+                "src/styles.css",
+                "@utility composer-fade { background: linear-gradient(red, blue), linear-gradient(green, yellow); }\n",
+            ),
+            (
+                "src/styles.css",
+                "@utility composer-fade { background: linear-gradient(red, blue); }\n"
+                "@utility composer-fade { background: linear-gradient(green, yellow); }\n",
+            ),
+            ("src/styles.css", "@utility other-fade { background: linear-gradient(red, blue); }\n"),
+            ("src/features/extra.css", "@utility composer-fade { background: linear-gradient(red, blue); }\n"),
+        ]
+        for rel, css in bad_cases:
+            errs = checks.scan_css_gradients(rel, css)
+            self.assertTrue(errs, f"应拦截：{rel} -> {css!r}")
+
+    def test_inline_test_lines_ratchet_and_extra_baseline_validation(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            repo = Path(tmp)
+            for args in (("init", "-b", "main"), ("config", "user.name", "T"), ("config", "user.email", "t@e.com")):
+                subprocess.run(["git", *args], cwd=repo, check=True, capture_output=True)
+            (repo / "crates" / "demo" / "src").mkdir(parents=True)
+            (repo / "src").mkdir(parents=True)
+            (repo / "harness").mkdir(parents=True)
+
+            big_inline = "pub fn ok() {}\n#[cfg(test)]\nmod tests {\n" + "    fn t() {}\n" * 250 + "}\n"
+            rs_file = repo / "crates" / "demo" / "src" / "lib.rs"
+            rs_file.write_text(big_inline, encoding="utf-8")
+            (repo / "src" / "Comp.tsx").write_text("export function Comp() { return null; }\n", encoding="utf-8")
+            bfile = repo / "harness" / "arch-baseline.json"
+            bfile.write_text(json.dumps({"max_prod_lines": {}}), encoding="utf-8")
+
+            with mock.patch.object(core, "ROOT", repo):
+                errs, _ = checks.check_arch(POLICY)
+                self.assertTrue(any("H-049" in e and "crates/demo/src/lib.rs" in e for e in errs), errs)
+
+                # 登记棘轮后通过；反弹 1 行报错；降回 <= 250 时提醒移除
+                bfile.write_text(
+                    json.dumps({
+                        "max_prod_lines": {},
+                        "max_inline_test_lines": {"crates/demo/src/lib.rs": 253},
+                        "component_complexity": {"src/Comp.tsx#Comp": {"useState": 9}},
+                        "dead_exports": ["src/Comp.tsx#Comp"],
+                        "dead_reexports": {"src/Comp.tsx": 1},
+                        "unused_css_tokens": ["--color-demo"],
+                    }),
+                    encoding="utf-8",
+                )
+                self.assertEqual(checks.check_arch(POLICY), ([], []))
+
+                rs_file.write_text(big_inline + "    // extra\n", encoding="utf-8")
+                # 追加在块外不算内联测试；加进块内反弹 1 行应报错
+                rs_file.write_text(
+                    "pub fn ok() {}\n#[cfg(test)]\nmod tests {\n" + "    fn t() {}\n" * 251 + "}\n",
+                    encoding="utf-8",
+                )
+                errs_reb, _ = checks.check_arch(POLICY)
+                self.assertTrue(any("超出基线棘轮上限 253" in e for e in errs_reb), errs_reb)
+
+                # 校验非法 component_complexity / dead_exports / unused_css_tokens 基线条目
+                rs_file.write_text("pub fn ok() {}\n", encoding="utf-8")
+                bfile.write_text(
+                    json.dumps({
+                        "max_prod_lines": {},
+                        "component_complexity": {"src/Missing.tsx#X": {"useState": 8}},
+                        "dead_exports": ["src/Missing.tsx#dead"],
+                        "unused_css_tokens": ["bad-token"],
+                    }),
+                    encoding="utf-8",
+                )
+                errs_meta, _ = checks.check_arch(POLICY)
+                self.assertTrue(any("component_complexity" in e for e in errs_meta), errs_meta)
+                self.assertTrue(any("dead_exports" in e for e in errs_meta), errs_meta)
+                self.assertTrue(any("unused_css_tokens" in e for e in errs_meta), errs_meta)
+
     def test_repo_arch_and_clippy_too_many_lines_config_pass(self):
         clippy_cfg = tomllib.loads(read("clippy.toml"))
         self.assertEqual(clippy_cfg.get("too-many-lines-threshold"), 150)
@@ -482,11 +574,20 @@ class ArchTest(IsolatedGitTestCase):
         tml = cargo_cfg.get("workspace", {}).get("lints", {}).get("clippy", {}).get("too_many_lines")
         level = tml.get("level") if isinstance(tml, dict) else tml
         self.assertIn(level, ("warn", "deny"), f"Cargo.toml [workspace.lints.clippy] 必须启用 too_many_lines，实际：{tml!r}")
-        # 单遍 rs-clippy 必须传 -D warnings 才能把 warn 级 too_many_lines 提升为构建阻断
+        # 全目标 rs-clippy 必须传 -D warnings；G-12 生产目标 rs-clippy-prod 必须传 -D clippy::let_underscore_must_use
         clippy_step = next(cmd for name, cmd, _ in hx._RUST_STEPS if name == "rs-clippy")
         self.assertIn("-D", clippy_step)
         self.assertIn("warnings", clippy_step)
-        self.assertIn("cargo clippy --workspace --all-targets -- -D warnings", read(".github/workflows/ci.yml"))
+        prod_clippy_step = next(cmd for name, cmd, _ in hx._RUST_STEPS if name == "rs-clippy-prod")
+        self.assertIn("--lib", prod_clippy_step)
+        self.assertIn("--bins", prod_clippy_step)
+        self.assertIn("clippy::let_underscore_must_use", prod_clippy_step)
+        ci_text = read(".github/workflows/ci.yml")
+        self.assertIn("cargo clippy --workspace --all-targets -- -D warnings", ci_text)
+        self.assertIn(
+            "cargo clippy --workspace --lib --bins -- -D warnings -D clippy::let_underscore_must_use",
+            ci_text,
+        )
         errors, _warns = checks.check_arch(POLICY)
         # 存量文件行数下降时 check_arch 仅输出软提醒（退出 0），不阻断非 harness PR；
         # 真仓自测只断言零硬错误，避免某业务 PR 瘦身代码却让后续不相关的 harness PR 失败。
@@ -720,7 +821,13 @@ class GateTest(IsolatedGitTestCase):
         self.assertEqual(heavy_max_concurrency, 1)
         self.assertEqual(
             heavy_order,
-            ["run test", "run test:e2e-guards", "clippy --workspace --all-targets", "test --workspace"],
+            [
+                "run test",
+                "run test:e2e-guards",
+                "clippy --workspace --all-targets",
+                "clippy --workspace --lib",
+                "test --workspace",
+            ],
         )
 
     def test_staged_fast_returns_nonzero_when_lint_fails(self):
@@ -918,7 +1025,7 @@ class GateTest(IsolatedGitTestCase):
             sorted(c[1:] for c in fe_cmds),
             [["run", "lint"], ["run", "test"], ["run", "test:e2e-guards"], ["run", "typecheck"]],
         )
-        self.assertEqual(len(rs_entries), 3)
+        self.assertEqual(len(rs_entries), 4)
         for _, env in rs_entries:
             self.assertEqual(env, alt_env)
 

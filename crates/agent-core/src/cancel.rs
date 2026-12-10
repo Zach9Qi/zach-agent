@@ -8,6 +8,8 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 use std::task::{Context, Poll, Waker};
 
+use crate::sync::lock_unpoisoned;
+
 #[derive(Debug, Default)]
 struct WaiterSlab {
     entries: Vec<Option<Waker>>,
@@ -69,11 +71,7 @@ impl CancelSource {
             return;
         }
         let wakers: Vec<Waker> = {
-            let mut guard = self
-                .shared
-                .waiters
-                .lock()
-                .unwrap_or_else(|poisoned| poisoned.into_inner());
+            let mut guard = lock_unpoisoned(&self.shared.waiters);
             guard.free_slots.clear();
             std::mem::take(&mut guard.entries)
                 .into_iter()
@@ -118,11 +116,7 @@ impl CancelToken {
     /// 返回内部等待槽位表长度，用于验证高频创建/丢弃不发生槽位泄漏。
     #[must_use]
     pub fn waiter_slots(&self) -> usize {
-        let guard = self
-            .shared
-            .waiters
-            .lock()
-            .unwrap_or_else(|poisoned| poisoned.into_inner());
+        let guard = lock_unpoisoned(&self.shared.waiters);
         guard.entries.len()
     }
 }
@@ -144,11 +138,7 @@ impl Future for CancelFuture {
             return Poll::Ready(());
         }
 
-        let mut guard = this
-            .shared
-            .waiters
-            .lock()
-            .unwrap_or_else(|poisoned| poisoned.into_inner());
+        let mut guard = lock_unpoisoned(&this.shared.waiters);
         // 持锁后二次复查：与 `cancel()` 的 `swap(true)` + 锁内取走 Waker 互斥，杜绝丢失唤醒。
         if this.shared.cancelled.load(Ordering::Acquire) {
             if let Some(idx) = this.slot.take() {
@@ -186,11 +176,7 @@ impl Drop for CancelFuture {
         if self.shared.cancelled.load(Ordering::Acquire) {
             return;
         }
-        let mut guard = self
-            .shared
-            .waiters
-            .lock()
-            .unwrap_or_else(|poisoned| poisoned.into_inner());
+        let mut guard = lock_unpoisoned(&self.shared.waiters);
         guard.remove(idx);
     }
 }

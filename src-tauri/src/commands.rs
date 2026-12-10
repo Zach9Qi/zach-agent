@@ -1,4 +1,7 @@
 //! IPC 入口层：只做参数绑定、DTO 转换与委托运行时，业务逻辑留在 `agent-core` 与 `runtime`。
+// Tauri 2 `#[tauri::command]` 宏对异步 `Result` 命令生成的展开代码会触发 `let_underscore_must_use`；
+// 本文件仅含薄命令委托，且 `tests/layering.rs` 额外机械锁死本文件生产源码不得手写 `let _ =`。
+#![allow(clippy::let_underscore_must_use)]
 
 use serde::Serialize;
 use tauri::ipc::Channel;

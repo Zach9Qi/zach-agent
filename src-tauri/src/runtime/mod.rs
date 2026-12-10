@@ -27,7 +27,9 @@ use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, RwLock};
 use std::time::{SystemTime, UNIX_EPOCH};
 
-use agent_core::{Context, CoreError, CredentialStore, Storage, Tool};
+use agent_core::{
+    Context, CoreError, CredentialStore, Storage, Tool, read_unpoisoned, write_unpoisoned,
+};
 use approval_policy::PolicyRule;
 use context_budget::ContextBudgetPlugin;
 use tool_terminal::{HostShellProbe, ShellProbe};
@@ -177,10 +179,7 @@ impl ChatRuntime {
     #[must_use]
     pub fn with_max_steps(self, max_steps: u32) -> Self {
         let clamped = max_steps.clamp(MIN_MAX_STEPS, MAX_MAX_STEPS);
-        self.settings
-            .write()
-            .unwrap_or_else(|poisoned| poisoned.into_inner())
-            .max_steps = Some(clamped);
+        write_unpoisoned(&self.settings).max_steps = Some(clamped);
         self
     }
 
@@ -210,24 +209,15 @@ impl ChatRuntime {
     }
 
     pub(super) fn providers_snapshot(&self) -> ProviderStoreConfig {
-        self.providers
-            .read()
-            .unwrap_or_else(|poisoned| poisoned.into_inner())
-            .clone()
+        read_unpoisoned(&self.providers).clone()
     }
 
     pub(super) fn settings_snapshot(&self) -> AppSettingsConfig {
-        self.settings
-            .read()
-            .unwrap_or_else(|poisoned| poisoned.into_inner())
-            .clone()
+        read_unpoisoned(&self.settings).clone()
     }
 
     pub(super) fn policy_snapshot(&self) -> PersistentPolicyConfig {
-        self.policy
-            .read()
-            .unwrap_or_else(|poisoned| poisoned.into_inner())
-            .clone()
+        read_unpoisoned(&self.policy).clone()
     }
 
     pub(super) fn next_id(&self, prefix: &str) -> String {

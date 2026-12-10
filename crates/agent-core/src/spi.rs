@@ -6,7 +6,7 @@
 use std::fmt;
 use std::future::Future;
 use std::pin::Pin;
-use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
+use std::sync::{Arc, Mutex, MutexGuard};
 use std::task::Waker;
 
 use futures_core::Stream;
@@ -162,7 +162,7 @@ impl ProgressQueue {
 
 /// 锁中毒时继续使用内部数据：队列只含纯数据，`emit` 不得因其他线程 panic 而 panic。
 pub(crate) fn lock_queue(queue: &Mutex<ProgressQueue>) -> MutexGuard<'_, ProgressQueue> {
-    queue.lock().unwrap_or_else(PoisonError::into_inner)
+    crate::sync::lock_unpoisoned(queue)
 }
 
 fn floor_char_boundary(s: &str, max_bytes: usize) -> usize {

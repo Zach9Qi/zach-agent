@@ -1,9 +1,11 @@
-"""架构体量与复杂度棘轮检查（G-04 / G-05）：生产文件行数上限、软告警与 clippy::too_many_lines 豁免棘轮。"""
+"""架构体量与复杂度棘轮检查（G-04 / G-05 / G-09 / H-049）：生产行数、内联测试行数、too_many_lines 与 CSS 渐变。"""
 from __future__ import annotations
 
 import re
 
-from . import core
+from . import core, css_guard
+
+_COMPONENT_DEFAULTS = {"useState": 8, "useRef": 8, "props": 15}
 
 _RUST_ITEM_KEYWORDS = frozenset({
     "mod", "fn", "struct", "enum", "trait", "impl", "type",
@@ -194,8 +196,8 @@ def _scan_too_many_lines_allows(masked_prod: str) -> tuple[int, int]:
     return outer, inner
 
 
-def rust_prod_code(src: str) -> tuple[int, str]:
-    """返回 Rust 源码的 (生产行数, 剥离注释/字符串并屏蔽 #[cfg(test)] 后的生产源码)。"""
+def rust_line_stats(src: str) -> tuple[int, int, str]:
+    """返回 Rust 源码的 (生产行数, 内联 #[cfg(test)] 行数, 屏蔽注释/字符串与 #[cfg(test)] 后的生产源码)。"""
     norm = src.replace("\r\n", "\n").replace("\r", "\n")
     stripped = _strip_rust_code(norm)
     chars = list(stripped)
@@ -217,7 +219,7 @@ def rust_prod_code(src: str) -> tuple[int, str]:
             if end is None:
                 break
             if brace_depth == 0 and "".join(stripped[i + 3:end - 1].split()) == "cfg(test)":
-                return 0, ""
+                return 0, len(_split_lf(norm)), ""
             i = end
             continue
         if chars[i] == "#" and chars[i + 1] == "[":
@@ -307,36 +309,98 @@ def rust_prod_code(src: str) -> tuple[int, str]:
         offset = le
         if not line.strip() and any(s < le and e > ls for s, e in spans):
             cfg_lines += 1
-    return max(0, len(raw_lines) - cfg_lines), masked
+    return max(0, len(raw_lines) - cfg_lines), cfg_lines, masked
+
+
+def rust_prod_code(src: str) -> tuple[int, str]:
+    """返回 Rust 源码的 (生产行数, 剥离注释/字符串并屏蔽 #[cfg(test)] 后的生产源码)。"""
+    prod, _inline_tests, masked = rust_line_stats(src)
+    return prod, masked
 
 
 def rust_prod_lines(src: str) -> int:
     """统计 Rust 文件的生产行数：仅屏蔽紧随 `#[cfg(test)]` 的单个语法节点，不截断后续生产代码。"""
-    return rust_prod_code(src)[0]
+    return rust_line_stats(src)[0]
+
+
+def _validate_extra_baselines(raw: dict, baseline_rel: str, seen: set[str]) -> list[str]:
+    """校验 arch-baseline.json 中前端复杂度（G-06）与死代码/死 Token（H-045）基线的格式与路径有效性。"""
+    errors: list[str] = []
+    comp = raw.get("component_complexity", {})
+    if not isinstance(comp, dict):
+        errors.append(f"{baseline_rel}: component_complexity 必须是对象。")
+    else:
+        for key, limits in comp.items():
+            file_part, sep, sym = str(key).partition("#")
+            if not sep or not sym or file_part not in seen:
+                errors.append(f"{baseline_rel}: component_complexity[{key}] 路径无效或文件不存在。")
+                continue
+            if not isinstance(limits, dict) or not limits:
+                errors.append(f"{baseline_rel}: component_complexity[{key}] 必须是非空对象。")
+                continue
+            for metric, val in limits.items():
+                default_max = _COMPONENT_DEFAULTS.get(metric)
+                if default_max is None:
+                    errors.append(f"{baseline_rel}: component_complexity[{key}] 含未知指标 {metric!r}。")
+                elif not isinstance(val, int) or isinstance(val, bool) or val <= default_max:
+                    errors.append(
+                        f"{baseline_rel}: component_complexity[{key}].{metric}={val!r} 须为大于 {default_max} 的整数。"
+                    )
+
+    dead_exports = raw.get("dead_exports", [])
+    if not isinstance(dead_exports, list):
+        errors.append(f"{baseline_rel}: dead_exports 必须是数组。")
+    else:
+        for entry in dead_exports:
+            file_part, sep, sym = str(entry).partition("#") if isinstance(entry, str) else ("", "", "")
+            if not sep or not sym or file_part not in seen:
+                errors.append(f"{baseline_rel}: dead_exports 条目 {entry!r} 格式无效或目标文件不存在。")
+
+    dead_reexports = raw.get("dead_reexports", {})
+    if not isinstance(dead_reexports, dict):
+        errors.append(f"{baseline_rel}: dead_reexports 必须是对象。")
+    else:
+        for p, val in dead_reexports.items():
+            if p not in seen:
+                errors.append(f"{baseline_rel}: dead_reexports[{p}] 文件不存在或不在扫描范围内。")
+            elif not isinstance(val, int) or isinstance(val, bool) or val <= 0:
+                errors.append(f"{baseline_rel}: dead_reexports[{p}] 必须是正整数。")
+
+    unused_tokens = raw.get("unused_css_tokens", [])
+    if not isinstance(unused_tokens, list) or any(
+        not isinstance(t, str) or not t.startswith("--") for t in unused_tokens
+    ):
+        errors.append(f"{baseline_rel}: unused_css_tokens 必须是 `--` 开头的 CSS Token 字符串数组。")
+    return errors
 
 
 def check_arch(policy: dict) -> tuple[list[str], list[str]]:
-    """G-04/G-05 架构棘轮检查：新文件硬上限 650 行（软告警 500 行），存量超标文件与 too_many_lines 豁免只减不增。"""
+    """G-04/G-05/G-09/H-049 架构棘轮与 CSS 渐变门禁。"""
     cfg = policy.get("arch") or {}
     if not cfg:
         return [], []
     max_lines = int(cfg.get("max_prod_lines", 650))
     warn_lines_raw = cfg.get("warn_prod_lines")
     warn_lines = int(warn_lines_raw) if warn_lines_raw is not None else None
+    max_inline_tests_raw = cfg.get("max_inline_test_lines")
+    max_inline_tests = int(max_inline_tests_raw) if max_inline_tests_raw is not None else None
     globs = cfg.get("globs") or []
     exclude = cfg.get("exclude") or []
     baseline_rel = cfg.get("baseline")
 
     errors: list[str] = []
     warns: list[str] = []
+    raw_baseline: dict | None = None
     baseline: dict[str, int] = {}
     allow_baseline: dict[str, int] = {}
+    inline_test_baseline: dict[str, int] = {}
     if baseline_rel:
         bpath = core.ROOT / baseline_rel
         if bpath.exists():
             raw = core.read_json(bpath)
             if not isinstance(raw, dict) or not isinstance(raw.get("max_prod_lines"), dict):
                 return [f"{baseline_rel}: 格式错误，须包含 max_prod_lines 对象。"], []
+            raw_baseline = raw
             for p, v in raw["max_prod_lines"].items():
                 if not isinstance(v, int) or isinstance(v, bool):
                     errors.append(f"{baseline_rel}: max_prod_lines[{p}] 必须是整数。")
@@ -354,6 +418,19 @@ def check_arch(policy: dict) -> tuple[list[str], list[str]]:
                     errors.append(f"{baseline_rel}: {p} 的 allow_too_many_lines 基线 {v} ≤ 0，无需登记请移除。")
                 else:
                     allow_baseline[p] = v
+            raw_inline = raw.get("max_inline_test_lines", {})
+            if not isinstance(raw_inline, dict):
+                return [f"{baseline_rel}: max_inline_test_lines 必须是对象。"], []
+            if max_inline_tests is not None:
+                for p, v in raw_inline.items():
+                    if not isinstance(v, int) or isinstance(v, bool):
+                        errors.append(f"{baseline_rel}: max_inline_test_lines[{p}] 必须是整数。")
+                    elif v <= max_inline_tests:
+                        errors.append(
+                            f"{baseline_rel}: {p} 的 max_inline_test_lines 基线 {v} 不大于默认上限 {max_inline_tests}，无需登记请移除。"
+                        )
+                    else:
+                        inline_test_baseline[p] = v
 
     all_repo_files = core.all_files()
     changed_paths = set(core.changes().keys()) if warn_lines is not None else set()
@@ -372,7 +449,7 @@ def check_arch(policy: dict) -> tuple[list[str], list[str]]:
             continue
         if p.endswith(".rs"):
             seen_rs.add(p)
-            lines, masked_prod = rust_prod_code(text)
+            lines, inline_test_lines, masked_prod = rust_line_stats(text)
             outer_allows, inner_allows = _scan_too_many_lines_allows(masked_prod)
             if inner_allows > 0:
                 errors.append(
@@ -393,6 +470,28 @@ def check_arch(policy: dict) -> tuple[list[str], list[str]]:
                     f"{p}: clippy::too_many_lines 豁免已降至 {outer_allows} 处（低于基线 {allow_limit}），"
                     f"建议同步收紧 {baseline_rel}。"
                 )
+            if max_inline_tests is not None:
+                if p in inline_test_baseline:
+                    tlimit = inline_test_baseline[p]
+                    if inline_test_lines > tlimit:
+                        errors.append(
+                            f"{p}: 内联 #[cfg(test)] 行数 {inline_test_lines} 超出基线棘轮上限 {tlimit}"
+                            f"（默认上限 {max_inline_tests}，H-049）。请迁出至 tests.rs 或 tests/。"
+                        )
+                    elif inline_test_lines <= max_inline_tests:
+                        warns.append(
+                            f"{p}: 内联测试已降至 {inline_test_lines} 行（≤ {max_inline_tests}），"
+                            f"请从 {baseline_rel} 的 max_inline_test_lines 移除该条目。"
+                        )
+                    elif inline_test_lines < tlimit:
+                        warns.append(
+                            f"{p}: 内联测试已降至 {inline_test_lines} 行（低于基线 {tlimit}），建议同步收紧 {baseline_rel}。"
+                        )
+                elif inline_test_lines > max_inline_tests:
+                    errors.append(
+                        f"{p}: 生产源文件内联 #[cfg(test)] 达 {inline_test_lines} 行（上限 {max_inline_tests}，H-049）。"
+                        "请迁出至同级 tests.rs 或 tests/ 目录。"
+                    )
         else:
             lines = len(_split_lf(text.replace("\r\n", "\n").replace("\r", "\n")))
         if p in baseline:
@@ -416,5 +515,13 @@ def check_arch(policy: dict) -> tuple[list[str], list[str]]:
     for p in sorted(allow_baseline):
         if p not in seen_rs:
             errors.append(f"{baseline_rel}: allow_too_many_lines 中 {p} 已不存在或不在扫描范围内，请删除失效基线条目。")
+    for p in sorted(inline_test_baseline):
+        if p not in seen_rs:
+            errors.append(
+                f"{baseline_rel}: max_inline_test_lines 中 {p} 已不存在或不在扫描范围内，请删除失效基线条目。"
+            )
+    if raw_baseline is not None and baseline_rel:
+        errors.extend(_validate_extra_baselines(raw_baseline, baseline_rel, seen))
 
+    errors.extend(css_guard.check_css_gradients(policy))
     return errors, warns
