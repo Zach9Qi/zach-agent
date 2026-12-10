@@ -5,7 +5,7 @@ updated: 2026-12-10
 
 # 架构总览
 
-> 工程骨架与技术选型见 [ADR-0002](adr/0002-tech-stack-and-workspace.md)，分层守卫见 [ADR-0003](adr/0003-layering-enforcement.md)，无头运行时抽离与前端共享/开发隔离层见 [ADR-0024](adr/0024-headless-agent-runtime-and-turn-outcomes.md)。
+> 工程骨架与技术选型见 [ADR-0002](adr/0002-tech-stack-and-workspace.md)，分层守卫见 [ADR-0003](adr/0003-layering-enforcement.md)，无头运行时抽离与前端共享/开发隔离层见 [ADR-0024](adr/0024-headless-agent-runtime-and-turn-outcomes.md)，独立上下文管理与检查点压缩见 [ADR-0025](adr/0025-context-management-and-compaction.md)。
 
 ## 技术栈基线
 - **桌面壳与后端**：Tauri 2 + Rust（Cargo Workspace 多 crate 组织）
@@ -25,7 +25,7 @@ updated: 2026-12-10
 | `crates/agent-runtime/` | **无头运行时 crate**：承接多配置与服务商预设、IPC DTO 契约、会话/Trace 投影、运行期审批与会话豁免、工作区与回退编排及 `ChatRuntime`/`StreamSink` 抽象，**严禁依赖 `tauri*`/钥匙串/SQLite**（通过参数注入 `Storage` 与 `CredentialStore`），见 [ADR-0024](adr/0024-headless-agent-runtime-and-turn-outcomes.md) |
 | `crates/security-redact/`、`crates/workspace-sandbox/`、`crates/command-guard/` | 零存储/零策略/零桌面壳依赖的基础安全原语 crate：全仓统一凭据与流式脱敏（`security-redact`）、跨平台工作区路径边界校验与禁用模式匹配（`workspace-sandbox`）、跨平台命令词法切分/高危基线与安全前缀白名单（`command-guard`），见 [ADR-0020](adr/0020-architecture-boundaries-and-primitives-extraction.md) |
 | `crates/provider-common/` | 多协议模型适配器共享的传输、退避重试、编码辅助、错误脱敏与 SSE 字节切行基础设施，见 [ADR-0020](adr/0020-architecture-boundaries-and-primitives-extraction.md) |
-| `crates/`（其余子包） | 官方底座插件 crate（如 SQLite Schema v6 会话/Trace/回合终态存储、三协议模型适配器、无状态审批策略引擎、内置文件沙箱与受控终端工具、上下文预算） |
+| `crates/`（其余子包） | 官方底座插件 crate（如 SQLite Schema v7 会话/Trace/回合终态/文件快照/压缩检查点存储、三协议模型适配器、无状态审批策略引擎、内置文件沙箱与受控终端工具、独立上下文管理与四层递进压缩 `crates/context-manager`） |
 | `src-tauri/` | **纯桌面宿主薄壳**（约 640 行生产代码）：窗口装配与导航、Tauri plugin 初始化、操作系统钥匙串适配、capabilities 最小权限声明、以薄 `#[tauri::command]` 与 `TauriChannelSink` 转发至 `agent-runtime::ChatRuntime` |
 | `src/` | React 前端（双栏无边框桌面界面、会话流与内联步骤时间轴、设置与管理视图） |
 | `e2e/` | Playwright 端到端测试 |

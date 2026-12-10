@@ -19,7 +19,7 @@ task: T-072
   - `src/features/chat/ChatWorkspace.tsx`：接入 `UserMessageFooter`、助手回复末尾终态左对齐时间、回退入口与回填后输入框聚焦（通过 `focusSignal` 或命令式时机避开 `Dialog` 关闭回焦抢占）。
   - `src/app/hooks/use-chat-sessions.ts` & `src/app/App.tsx`：串联 `previewRewind` / `rewindSession`，清理本会话 `lastTerminal` 终态缓存、递增 `loadSeq`、剪枝过期审批、回填当前会话草稿并聚焦输入框；保留第 1 条回退后的会话与工作区绑定。
   - 对应 Vitest 单测与交互测试（`message-time.test.ts`、`ChatWorkspace.test.tsx` / `App.test.tsx` 等）。
-  - 文档收尾：更新 `docs/design/patterns.md` 第 3 节、将 [ADR-0023](../architecture/adr/0023-message-timestamps-and-session-rewind.md) 与 [ADR 索引](../architecture/adr/README.md) 状态更新为 `accepted`，更新 [执行计划](../exec-plans/active/message-timestamps-and-rewind.md)。
+  - 文档收尾：更新 `docs/design/patterns.md` 第 3 节、将 [ADR-0023](../architecture/adr/0023-message-timestamps-and-session-rewind.md) 与 [ADR 索引](../architecture/adr/README.md) 状态更新为 `accepted`，更新 [执行计划](../exec-plans/completed/message-timestamps-and-rewind.md)。
 - **不含**：
   - 不改后端 Rust 代码或 SQLite Schema，不改顶层窗口滚动壳层布局。
 

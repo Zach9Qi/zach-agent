@@ -1,4 +1,4 @@
-import { screen, within } from "@testing-library/react";
+import { fireEvent, screen, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { describe, expect, it, vi } from "vitest";
 
@@ -119,9 +119,11 @@ describe("SettingsView 安全与权限：分段器即时保存、规则弹窗与
     });
     expect(screen.getByText(/允许运行本地测试/)).toBeInTheDocument();
 
-    // 禁止访问的路径紧凑 Tag 流：新增一条、移除一条、再点击“恢复默认”回到 9 条，每步自动保存。
+    // 禁止访问的路径紧凑 Tag 流：IME 合成态回车不误提交，新增一条、移除一条、再点击“恢复默认”回到 9 条，每步自动保存。
     const deniedInput = screen.getByLabelText("新增禁止访问路径");
     await pasteInto(user, deniedInput, "**/*.secret");
+    fireEvent.keyDown(deniedInput, { key: "Enter", isComposing: true });
+    expect(deniedInput).toHaveValue("**/*.secret");
     await user.click(screen.getByRole("button", { name: "添加" }));
     const deniedList = screen.getByRole("list", { name: "禁止访问路径列表" });
     expect(within(deniedList).getByText("**/*.secret")).toBeInTheDocument();

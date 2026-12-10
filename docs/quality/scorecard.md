@@ -1,6 +1,6 @@
 ---
 status: active
-updated: 2026-12-08
+updated: 2026-12-10
 ---
 
 # 质量评分
@@ -9,8 +9,8 @@ updated: 2026-12-08
 
 | 模块 | 评分 A–D | 依据 | 下一步 |
 |---|---|---|---|
-| harness | B | 6 个 Python 测试文件 105 项自测 + `.pi/extensions/hx/index.test.ts` 25 项（共 130 项）全绿；已完成 ADR-0016 v3.1/v3.2 轻量化、CI 精准分域、`H-038`/`H-041` 收口及 [testing-strategy.md](testing-strategy.md) 分层策略落地 | 跟进 `H-046` 合并后，按 [harness-backlog.md](../exec-plans/harness-backlog.md) 仅对重复出现 ≥ 2 次的系统性缺口补守卫 |
-| 前端 | B | Vitest 54 文件 / 533 项用例定义（纯逻辑切 Node 池 + vmThreads 并行），`design-guard` 零未豁免报错，6 份 Playwright E2E（32 项用例定义，日常功能单模式 / 视觉双模式分流）；存量仍有跨层重复与锁 Tailwind 类名单测债（`D-004`） | 完成双平台实机冒烟，后续改到对应模块时按 [testing-strategy.md](testing-strategy.md) 渐进清理 `D-004` |
-| Rust 后端 | A | 13 个 crate 与 `src-tauri`（共 14 个 workspace crate）具备 558 个测试定义，已完成 M1.5 全仓架构边界重组（脱敏/沙箱/命令守卫/公共传输全收口与生产体量棘轮 `G-04`/`G-05`）；存在 7 份 `layering.rs` 与重复测试夹具债（`D-005`） | 完成 Windows / macOS 真机钥匙串与桌面壳层手动冒烟，择机收口 `D-005` |
+| harness | A | 12 条机械规则（`G-01`～`G-12`）100% 落地，`harness/arch-baseline.json` 已清零；Python 与 `.pi` 扩展自测全绿，CI 按域分流 | 独立 harness 收尾 PR 落地 `H-050`～`H-056` 并清口 `harness-backlog.md` 与 `test-waivers.json` 历史条目 |
+| 前端 | A | 已落地 `shared`/`dev-only` 分层、hooks 窄端口解耦与 `tauri-mock-core.ts` 单核合并，清零死导出/死 Token 与锁类名脆测（`D-004` 已销号），`design-guard`/`arch-guard` 零未豁免违规 | 推进 M2 插件面板与双平台手动冒烟；关注真实窗口 E2E 技术债（`D-001`） |
+| Rust 后端 | A | 15 个 workspace crate（含无头 `crates/agent-runtime` 与 `crates/context-manager`），`src-tauri` 回归纯桌面薄壳，SQLite 升至 Schema v7（显式 `turn_outcomes`、文件快照与压缩检查点），5 个巨型集成测试拆解完毕且零生产 `too_many_lines` 豁免 | 清口三协议集成测试共享 HTTP Mock 夹具（`D-005`），择机推进 PowerShell 专用词法器（`D-006`）与双平台手动冒烟 |
 
 评分含义：A 测试完整、近期无缺陷；B 主要路径有测试；C 测试薄弱或近期有回归；D 没有测试或已知严重问题。

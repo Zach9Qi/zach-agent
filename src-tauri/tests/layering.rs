@@ -336,6 +336,17 @@ struct C;
 }
 
 #[test]
+fn rust_lexer_handles_escaped_single_quote_and_raw_strings() {
+    // D-002：'\'' / b'\'' 后紧邻 ',' 与 '"' 时不得失步吞掉后续违规引用；r"..." 内文本不得误报。
+    let sample = "\
+let pair = ['\\'','\"']; let _ = storage_sqlite::open();
+let bytes = [b'\\'',b'\"']; let _ = storage_sqlite::open();
+let raw = r\"storage_sqlite::open()\";
+";
+    assert_eq!(storage_sqlite_ident_lines(sample), [1, 2]);
+}
+
+#[test]
 fn commands_visibility_detection_on_samples() {
     assert!(commands_declared_public("pub mod commands;\n"));
     assert!(commands_declared_public("pub(crate) mod commands;\n"));

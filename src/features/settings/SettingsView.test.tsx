@@ -1,4 +1,4 @@
-import { screen, within } from "@testing-library/react";
+import { fireEvent, screen, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { describe, expect, it, vi } from "vitest";
 
@@ -252,9 +252,11 @@ describe("SettingsView 导航、搜索、通用步数上限与状态提示", () 
       expect(onSetMaxSteps).not.toHaveBeenCalled();
     }
 
-    // 合法整数保存调用 set_max_steps(25)。
+    // 合法整数：IME 合成态回车不误触发提交，点击保存调用 set_max_steps(25)。
     await user.clear(stepsInput);
     await pasteInto(user, stepsInput, "25");
+    fireEvent.keyDown(stepsInput, { key: "Enter", isComposing: true });
+    expect(onSetMaxSteps).not.toHaveBeenCalled();
     await user.click(saveButton);
     expect(onSetMaxSteps).toHaveBeenCalledWith(25);
     expect(screen.getByRole("status")).toHaveTextContent("已保存为 25 步");

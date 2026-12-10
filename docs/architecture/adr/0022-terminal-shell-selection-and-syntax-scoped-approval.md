@@ -1,6 +1,6 @@
 ---
 status: accepted
-updated: 2026-12-09
+updated: 2026-12-10
 ---
 
 # ADR-0022 受控终端 shell 可选择、移除 cmd.exe 与按 shell 语法授权契约（部分取代 0012）
@@ -115,7 +115,7 @@ updated: 2026-12-09
   - 默认配置下 `terminal_exec` 本身就是不带 `commandPattern` 的工具级 `Allow`（`src-tauri/src/dto/policy.rs:36` 的 `BuiltinToolDefaultsDto` 默认值，由 `src-tauri/src/approval.rs:93-106` 生成 `default-allow-terminal_exec` 规则），命令不经人工审批直接执行。
   - 因此 PowerShell 下按 POSIX 拆分的高危基线是唯一防线，上述写法可以让它漏判。
   - 用户自定义的 `Deny` / `Ask` `commandPattern` 规则同样按 POSIX 拆分后的简单命令匹配，也能被 PowerShell 分隔写法绕过，如 `git status \; git push --force` 绕过 `Deny git push*`，``Re`move-Item -Recurse src`` 绕过 `Ask Remove-Item*`。
-  - 本 ADR 的保守判定只保证会话规则与 `Allow` 命令规则不会放宽上述情形。完整的 PowerShell 词法器作为待立项任务登记在 [执行计划](../../exec-plans/active/terminal-shell-selection.md)。
+  - 本 ADR 的保守判定只保证会话规则与 `Allow` 命令规则不会放宽上述情形。完整的 PowerShell 词法器作为后续演进项原记于 [执行计划](../../exec-plans/completed/terminal-shell-selection.md)，已转记至 [tech-debt.md](../../exec-plans/tech-debt.md) `D-006`。
 
 ## 如何机械地守住这个决策
 

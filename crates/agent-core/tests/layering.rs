@@ -80,10 +80,10 @@ fn forbidden_in_closure(lock: &Table, root: &str) -> Vec<String> {
 fn forbidden_uses(source: &str) -> Vec<(usize, String)> {
     let mut state = UseScanState::default();
     let mut hits = Vec::new();
-    for (index, line) in source.lines().enumerate() {
-        let code = code_only(line);
-        if state.scan_line(&code) {
-            hits.push((index + 1, line.trim().to_owned()));
+    let stripped = strip_comments_and_literals(source);
+    for (index, (raw_line, code)) in source.lines().zip(stripped.lines()).enumerate() {
+        if state.scan_line(code) {
+            hits.push((index + 1, raw_line.trim().to_owned()));
         }
     }
     hits
@@ -180,51 +180,147 @@ fn ends_with_keyword(s: &str, kw: &str) -> bool {
     rest.chars().next_back().is_none_or(|c| !is_ident(c))
 }
 
-/// 去掉行尾 `//` 注释，并把字符串字面量的内容替换为空格。
-/// 只处理单行内的普通字符串和字符字面量，跨行字符串仍可能误报（见 ADR-0003）。
-fn code_only(line: &str) -> String {
-    let chars: Vec<char> = line.chars().collect();
-    let mut out = String::with_capacity(line.len());
+fn char_literal_len(chars: &[char], start: usize) -> Option<usize> {
+    match (chars.get(start + 1), chars.get(start + 2)) {
+        (Some('\\'), Some(escaped)) if *escaped != '\n' => chars[start + 3..]
+            .iter()
+            .position(|&ch| ch == '\'' || ch == '\n')
+            .and_then(|p| (chars[start + 3 + p] == '\'').then_some(p + 4)),
+        (Some(ch), Some('\'')) if *ch != '\n' && *ch != '\'' => Some(3),
+        _ => None,
+    }
+}
+
+fn try_raw_string_open(chars: &[char], start: usize) -> Option<(usize, usize)> {
+    let prev_is_ident = start > 0 && is_ident(chars[start - 1]);
+    if prev_is_ident {
+        return None;
+    }
+    let after_r = if chars[start] == 'r' {
+        start + 1
+    } else if matches!(chars[start], 'b' | 'c') && chars.get(start + 1) == Some(&'r') {
+        start + 2
+    } else {
+        return None;
+    };
+    let mut j = after_r;
+    while j < chars.len() && chars[j] == '#' {
+        j += 1;
+    }
+    if chars.get(j) == Some(&'"') {
+        Some((j + 1, j - after_r))
+    } else {
+        None
+    }
+}
+
+/// 剥离行注释、块注释、普通/原始字符串及字符字面量，保持行号 1:1 对齐。
+fn strip_comments_and_literals(source: &str) -> String {
+    let chars: Vec<char> = source.chars().collect();
+    let mut out = String::with_capacity(source.len());
+    let mut block_depth = 0usize;
+    let mut in_line_comment = false;
     let mut in_str = false;
+    let mut raw_hashes: Option<usize> = None;
     let mut i = 0;
+
     while i < chars.len() {
         let c = chars[i];
+        if in_line_comment {
+            if c == '\n' {
+                in_line_comment = false;
+                out.push('\n');
+            }
+            i += 1;
+            continue;
+        }
+        if block_depth > 0 {
+            if c == '\n' {
+                out.push('\n');
+                i += 1;
+            } else if c == '/' && chars.get(i + 1) == Some(&'*') {
+                block_depth += 1;
+                i += 2;
+            } else if c == '*' && chars.get(i + 1) == Some(&'/') {
+                block_depth -= 1;
+                if block_depth == 0 {
+                    out.push(' ');
+                }
+                i += 2;
+            } else {
+                i += 1;
+            }
+            continue;
+        }
+        if let Some(hashes) = raw_hashes {
+            if c == '\n' {
+                out.push('\n');
+                i += 1;
+            } else if c == '"' && (0..hashes).all(|k| chars.get(i + 1 + k) == Some(&'#')) {
+                raw_hashes = None;
+                out.push(' ');
+                i += 1 + hashes;
+            } else {
+                out.push(' ');
+                i += 1;
+            }
+            continue;
+        }
         if in_str {
-            if c == '\\' {
-                out.push_str("  ");
+            if c == '\\' && i + 1 < chars.len() {
+                out.push(' ');
+                out.push(if chars[i + 1] == '\n' { '\n' } else { ' ' });
                 i += 2;
                 continue;
             }
             if c == '"' {
                 in_str = false;
-                out.push(c);
-            } else {
                 out.push(' ');
+            } else {
+                out.push(if c == '\n' { '\n' } else { ' ' });
             }
-        } else if c == '"' {
-            in_str = true;
-            out.push(c);
-        } else if c == '/' && chars.get(i + 1) == Some(&'/') {
-            break;
-        } else if c == '\'' {
-            // 字符字面量 '"' 或 '\"' 不能让后面的代码被当成字符串；生命周期 'a 原样保留。
-            let len = match (chars.get(i + 1), chars.get(i + 2)) {
-                (Some('\\'), _) => chars[i + 2..]
-                    .iter()
-                    .position(|&ch| ch == '\'')
-                    .map(|p| p + 3),
-                (Some(_), Some('\'')) => Some(3),
-                _ => None,
-            };
-            if let Some(len) = len {
-                out.push_str(&" ".repeat(len));
-                i += len;
-                continue;
-            }
-            out.push(c);
-        } else {
-            out.push(c);
+            i += 1;
+            continue;
         }
+        if c == '/' && chars.get(i + 1) == Some(&'/') {
+            in_line_comment = true;
+            i += 2;
+            continue;
+        }
+        if c == '/' && chars.get(i + 1) == Some(&'*') {
+            block_depth = 1;
+            i += 2;
+            continue;
+        }
+        if let Some((next_i, hashes)) = try_raw_string_open(&chars, i) {
+            raw_hashes = Some(hashes);
+            out.push(' ');
+            i = next_i;
+            continue;
+        }
+        if c == '"' {
+            in_str = true;
+            out.push(' ');
+            i += 1;
+            continue;
+        }
+        if c == 'b'
+            && !(i > 0 && is_ident(chars[i - 1]))
+            && chars.get(i + 1) == Some(&'\'')
+            && let Some(len) = char_literal_len(&chars, i + 1)
+        {
+            out.push(' ');
+            i += 1 + len;
+            continue;
+        }
+        if c == '\''
+            && let Some(len) = char_literal_len(&chars, i)
+        {
+            out.push(' ');
+            i += len;
+            continue;
+        }
+        out.push(c);
         i += 1;
     }
     out
@@ -373,6 +469,11 @@ fn source_check_ignores_trailing_comments_and_strings() {
     let sample = "\
 pub trait Tool {} // 由 tauri::Builder 注入
 let msg = \"use tauri::AppHandle\";
+let raw = r\"use tauri::AppHandle;\";
+let raw_hash = r#\"
+use tokio::runtime::Runtime;
+\"#;
+let byte_raw = br\"use reqwest::Client;\";
 let tauri_free = 1;
 let p = foo::tauri::bar();
 ";
@@ -381,6 +482,42 @@ let p = foo::tauri::bar();
         "{:?}",
         forbidden_uses(sample)
     );
+}
+
+#[test]
+fn source_check_handles_inline_block_comments_as_token_separators() {
+    // 块注释在 Rust 词法上等价于空白分隔符，剥离时必须保留分隔，禁止粘连关键字与路径绕过检查。
+    let bypass_sample = "\
+use/*c*/tauri::AppHandle;
+pub/*nested /*c*/ */use tokio;
+extern/*c*/crate tauri;
+";
+    let lines: Vec<usize> = forbidden_uses(bypass_sample)
+        .into_iter()
+        .map(|(l, _)| l)
+        .collect();
+    assert_eq!(lines, [1, 2, 3]);
+
+    let ignored_sample = "\
+/* use tauri::AppHandle; */
+/* 外层 /* use tokio::net; */ 注释 */
+";
+    assert!(
+        forbidden_uses(ignored_sample).is_empty(),
+        "{:?}",
+        forbidden_uses(ignored_sample)
+    );
+}
+
+#[test]
+fn source_check_handles_escaped_single_quote_char_literals() {
+    // D-002：'\'' 若误把被转义的单引号当作结束定界符，会与后续 ',' / '"' 失步并吞掉真实导入。
+    let sample = "\
+let pair = ['\\'','\"']; use tauri::AppHandle;
+let bytes = [b'\\'',b'\"']; use tokio::net;
+";
+    let lines: Vec<usize> = forbidden_uses(sample).into_iter().map(|(l, _)| l).collect();
+    assert_eq!(lines, [1, 2]);
 }
 
 #[test]

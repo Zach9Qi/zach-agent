@@ -1,4 +1,4 @@
-import { screen, within } from "@testing-library/react";
+import { fireEvent, screen, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { describe, expect, it, vi } from "vitest";
 
@@ -198,8 +198,11 @@ describe("SettingsView 服务商连接配置弹窗与高级参数", () => {
     expect(within(dialog).queryByText("无状态")).toBeNull();
     await pasteInto(user, within(dialog).getByLabelText("Base URL"), "https://gateway.example.com");
 
-    // 先手动添加一个自定义模型，再执行同步，确认自定义模型不被覆盖。
-    await pasteInto(user, within(dialog).getByLabelText("手动添加模型"), "my-custom-o4");
+    // 先手动添加一个自定义模型（IME 合成态回车不得误提交），再执行同步，确认自定义模型不被覆盖。
+    const manualModelInput = within(dialog).getByLabelText("手动添加模型");
+    await pasteInto(user, manualModelInput, "my-custom-o4");
+    fireEvent.keyDown(manualModelInput, { key: "Enter", isComposing: true });
+    expect(manualModelInput).toHaveValue("my-custom-o4");
     await user.click(within(dialog).getByRole("button", { name: "添加" }));
     await pasteInto(user, within(dialog).getByLabelText("API 密钥"), "sk-openai-temp-key");
     await user.click(within(dialog).getByRole("button", { name: "同步模型" }));
