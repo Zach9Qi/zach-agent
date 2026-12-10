@@ -9,7 +9,7 @@ updated: 2026-12-10
 
 任务状态只写在各 spec 的 frontmatter `status` 中（`todo / doing / blocked / done`）。验收通过准备提 PR 时，在同一 PR 内把对应 spec 的 frontmatter `status` 改为 `done`；卡住时改成 `blocked` 并在 spec 的“待澄清”写明原因。按表中顺序取第一个 frontmatter 为 `todo` 且依赖已完成的任务。
 
-里程碑收尾时只将已完成条目归档至 `archive-M*.md` 子索引，不移动原 `T-xxx-*.md` 文件，以保持 ADR 与跨文档链接稳定（下一可用编号：`T-082`）。
+里程碑收尾时只将已完成条目归档至 `archive-M*.md` 子索引，不移动原 `T-xxx-*.md` 文件，以保持 ADR 与跨文档链接稳定（下一可用编号：`T-085`）。
 
 | 任务 | 规格 | 风险 | 依赖 |
 |---|---|---|---|
@@ -28,6 +28,9 @@ updated: 2026-12-10
 | T-079 | [前端 hooks 状态网解耦、超限组件拆解与 chat 子域目录化](T-079-fe-hooks-and-components-split.md) | medium | T-077 |
 | T-080 | [前端测试收敛：Tauri Mock 单核合并、脆测改写与巨型测试拆分](T-080-fe-mock-unification-and-test-split.md) | medium | T-079 |
 | T-081 | [全仓代码结构与 Harness 体系治理收尾与双模式验收](T-081-arch-remediation-closure.md) | medium | T-078, T-080 |
+| T-082 | [模型窗口元数据下沉、`agent-core` 上下文压缩 SPI 与 SQLite Schema v7](T-082-context-spi-and-schema-v7.md) | high | - |
+| T-083 | [`crates/context-manager` 四层递进管线与 `agent-core` 自动/应急压缩闭环](T-083-context-manager-and-runtime-compaction.md) | high | T-082 |
+| T-084 | [无头 `agent-runtime` 压缩编排、配置持久化与双端 IPC 契约](T-084-headless-compaction-orchestration-and-ipc.md) | high | T-083 |
 
 ## 已归档索引
 - [M1（含工程骨架与设计系统，T-001～T-034，共 33 项）](archive-M1.md)
