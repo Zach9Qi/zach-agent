@@ -25,6 +25,8 @@ import {
   isTerminalAssistantStatus,
 } from "./message-time";
 import { ModelSwitcher } from "./ModelSwitcher";
+import { computeSessionMetrics } from "./session-metrics";
+import { SessionMetricsBar } from "./SessionMetricsBar";
 import { formatStepStatusLabel } from "./step-format";
 import {
   approvalCardKey,
@@ -353,6 +355,7 @@ export function ChatWorkspace({
     (item) => !matchedApprovalKeys.has(approvalCardKey(item)) && isVisibleFallbackApproval(item),
   );
   const hasConversation = messages.length > 0 || orphanApprovals.length > 0;
+  const sessionMetrics = computeSessionMetrics(messages);
   const scrollToBottomLabel = isStreaming ? "回到底部（正在生成）" : "回到底部";
 
   const composerErrorAlert = showComposerError && (
@@ -502,7 +505,13 @@ export function ChatWorkspace({
           aria-hidden
           className="composer-fade pointer-events-none absolute inset-x-0 -top-8 bottom-0"
         />
-        <div className="relative mx-auto w-full max-w-[840px] px-6 pt-2 pb-4">
+        <div
+          className={
+            sessionMetrics
+              ? "relative mx-auto w-full max-w-[840px] px-6 pt-2 pb-2"
+              : "relative mx-auto w-full max-w-[840px] px-6 pt-2 pb-4"
+          }
+        >
           {showScrollToBottom && hasConversation && (
             <div className="pointer-events-none absolute inset-x-0 bottom-full mb-1 flex justify-center">
               <span className="pointer-events-auto inline-flex rounded-full bg-surface-raised shadow-composer">
@@ -524,6 +533,7 @@ export function ChatWorkspace({
           )}
           {composerErrorAlert}
           {composerForm}
+          {sessionMetrics && <SessionMetricsBar metrics={sessionMetrics} />}
         </div>
       </div>
     </div>

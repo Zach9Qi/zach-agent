@@ -4,7 +4,6 @@ import { lazy, Suspense, useEffect, useRef, useState } from "react";
 import { AppInfoPanel } from "@/features/app-info/AppInfoPanel";
 import { ChatWorkspace } from "@/features/chat/ChatWorkspace";
 import { RewindConfirmDialog } from "@/features/chat/RewindConfirmDialog";
-import { SessionCacheIndicator } from "@/features/chat/SessionCacheIndicator";
 import { SettingsView } from "@/features/settings/SettingsView";
 import { Sidebar } from "@/features/window-chrome/Sidebar";
 import { TitleBar } from "@/features/window-chrome/TitleBar";
@@ -262,7 +261,6 @@ function WorkbenchShell() {
           sidebarCollapsed={sidebarCollapsed}
           onExpandSidebar={() => setSidebarCollapsed(false)}
           badge={workspaceBadge}
-          trailing={<SessionCacheIndicator messages={chatSessions.currentMessages} />}
         />
         <div
           ref={chatScrollRef}

@@ -247,13 +247,27 @@ for (const scheme of DUAL_SCHEMES) {
       });
       await expect(step1Btn).toHaveAttribute("aria-expanded", "true");
       await expect(step2Btn).toHaveAttribute("aria-expanded", "true");
-      // T-055：第 1 步上报缓存读（420/900）显示命中率，第 2 步未上报不显示；标题栏会话命中率只计上报步骤。
+      // T-055/T-073：第 1 步上报缓存读（420/900）显示命中率，第 2 步未上报不显示；
+      // 顶栏不再渲染缓存胶囊，改为输入舱下方统一展示会话总耗时、加权速率与缓存命中率。
       await expect(step1Btn.locator('[data-metric-group="cache"]')).toHaveAttribute(
         "title",
         "缓存命中 47%：缓存读 420 / 上行 900 · 缓存写 80",
       );
       await expect(step2Btn.locator('[data-metric-group="cache"]')).toHaveCount(0);
-      const sessionCache = page.getByRole("banner").locator("[data-session-cache]");
+      await expect(page.getByRole("banner").locator("[data-session-cache]")).toHaveCount(0);
+
+      const sessionMetrics = page.locator("[data-composer-dock] [data-session-metrics]");
+      await expect(sessionMetrics).toBeVisible();
+      const sessionDuration = sessionMetrics.locator("[data-session-duration]");
+      const sessionRate = sessionMetrics.locator("[data-session-rate]");
+      const sessionCache = sessionMetrics.locator("[data-session-cache]");
+      await expect(sessionDuration).toHaveText("耗时 3.3s");
+      await expect(sessionDuration).toHaveAttribute("title", "本会话累计执行耗时 3.3s（统计 3 步）");
+      await expect(sessionRate).toHaveText("150 tok/s");
+      await expect(sessionRate).toHaveAttribute(
+        "title",
+        "本会话平均速率 150.0 tok/s：下行 300 / 纯生成 2.0s（统计 2 步）",
+      );
       await expect(sessionCache).toHaveText("缓存命中 47%");
       await expect(sessionCache).toHaveAttribute(
         "title",
