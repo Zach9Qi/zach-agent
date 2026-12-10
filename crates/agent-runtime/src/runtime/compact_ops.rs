@@ -1,0 +1,160 @@
+//! 手动触发会话上下文压缩（`compact_session`）的无头运行时编排（ADR-0025 第 2、4、5 节）。
+
+use std::sync::Arc;
+
+use agent_core::{
+    CompactionExecutionOutcome, CompactionRequest, CompactionRunEnv, CompactionTriggerKind,
+    CoreError, ReasoningEffort, run_compaction,
+};
+
+use crate::dto::{
+    CompactSessionInput, CompactSessionOutcomeDto, CompactSessionResultDto, IpcError,
+    SessionCompactionDto, to_ipc_error,
+};
+
+use super::ChatRuntime;
+use super::context_support::{
+    resolve_active_profile_and_model_from_store, resolve_window_and_anthropic_output,
+};
+
+/// `compact_session` 可选 `focus` 指引允许的最大字符数。
+pub const MAX_COMPACT_FOCUS_CHARS: usize = 1_000;
+
+fn validate_compact_focus(focus: Option<String>) -> Result<Option<String>, IpcError> {
+    let Some(raw) = focus else {
+        return Ok(None);
+    };
+    if raw.contains('\0') || raw.chars().any(char::is_control) {
+        return Err(IpcError::invalid_input("focus 不能包含控制字符"));
+    }
+    let trimmed = raw.trim();
+    if trimmed.is_empty() {
+        return Ok(None);
+    }
+    if trimmed.chars().count() > MAX_COMPACT_FOCUS_CHARS {
+        return Err(IpcError::invalid_input(format!(
+            "focus 不能超过 {MAX_COMPACT_FOCUS_CHARS} 个字符"
+        )));
+    }
+    Ok(Some(trimmed.to_owned()))
+}
+
+impl ChatRuntime {
+    /// 手动触发指定会话的非破坏性摘要压缩；与运行、删除、回退、切换工作区及并发压缩互斥，
+    /// 支持经 `cancel_run` 取消并返回最新 `SessionDetailDto`。
+    pub async fn compact_session(
+        &self,
+        input: CompactSessionInput,
+    ) -> Result<CompactSessionResultDto, IpcError> {
+        if input.session_id.trim().is_empty() {
+            return Err(IpcError::invalid_input("sessionId 不能为空"));
+        }
+        let focus_prompt = validate_compact_focus(input.focus)?;
+
+        let providers = self.config.providers_snapshot();
+        let settings = self.config.settings_snapshot();
+        let policy = self.config.policy_snapshot();
+        let active = resolve_active_profile_and_model_from_store(&providers)?;
+        self.ensure_active_credentials_configured(&active.active_profile)
+            .await?;
+
+        let compaction_id = self.sessions.next_id("cmp");
+        let slot_guard = self
+            .sessions
+            .runs()
+            .acquire_compacting(&input.session_id, &compaction_id)?;
+        let cancel_token = slot_guard.cancel_token();
+
+        let storage = self.sessions.storage();
+        let Some(session) = storage
+            .get_session(&input.session_id)
+            .await
+            .map_err(|err| to_ipc_error(&err))?
+        else {
+            return Err(IpcError::invalid_input(format!(
+                "会话 `{}` 不存在",
+                input.session_id
+            )));
+        };
+
+        let messages = storage
+            .load_messages(&input.session_id)
+            .await
+            .map_err(|err| to_ipc_error(&err))?;
+        let compactions = storage
+            .load_compactions(&input.session_id)
+            .await
+            .map_err(|err| to_ipc_error(&err))?;
+
+        let tools = self
+            .resolve_session_tool_definitions(
+                session.workspace_root.as_deref(),
+                &policy,
+                settings.terminal_shell,
+            )
+            .await;
+        let reasoning_effort = settings.reasoning_effort.map(ReasoningEffort::from);
+        let (max_context_tokens, max_output_tokens) = resolve_window_and_anthropic_output(
+            &active.active_profile,
+            &active.active_connection,
+            &active.active_model,
+            reasoning_effort,
+        );
+        let provider = self.orchestrator.build_provider_for_connection(
+            &active.active_profile.id,
+            active.active_profile.credential_key(),
+            &active.active_connection,
+            Arc::clone(self.orchestrator.credentials()),
+        )?;
+
+        let request = CompactionRequest {
+            session_id: input.session_id.clone(),
+            protocol: active.active_connection.protocol.into(),
+            model: active.active_model,
+            system: None,
+            history: messages,
+            tools,
+            latest_compaction: compactions.last().cloned(),
+            max_context_tokens: Some(max_context_tokens),
+            max_output_tokens,
+            trigger_kind: CompactionTriggerKind::Manual,
+            focus_prompt,
+            extra_instructions: None,
+        };
+
+        let outcome = run_compaction(
+            CompactionRunEnv {
+                context: self.orchestrator.context().as_ref(),
+                provider: provider.as_ref(),
+                storage: storage.as_ref(),
+                hooks: self.orchestrator.hooks(),
+            },
+            request,
+            &cancel_token,
+            &mut |_| {},
+        )
+        .await;
+
+        // 压缩完成后先释放 `Compacting` 槽位再投影最新详情，确保返回给调用方的 `detail.isActive` 为 `false`。
+        drop(slot_guard);
+
+        let (status, compaction) = match outcome {
+            Ok(CompactionExecutionOutcome::Compacted(record)) => (
+                CompactSessionOutcomeDto::Compacted,
+                Some(SessionCompactionDto::from_record(&record)),
+            ),
+            Ok(CompactionExecutionOutcome::NoChange) => (CompactSessionOutcomeDto::Skipped, None),
+            Err(CoreError::Cancelled) => (CompactSessionOutcomeDto::Cancelled, None),
+            Err(err) => return Err(to_ipc_error(&err)),
+        };
+
+        let detail = self
+            .load_and_project_session_detail(&input.session_id)
+            .await?;
+        Ok(CompactSessionResultDto {
+            status,
+            detail,
+            compaction,
+        })
+    }
+}

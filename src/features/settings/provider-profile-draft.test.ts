@@ -46,6 +46,7 @@ const samplePresetProfile: ProviderProfileDto = {
   customModels: ["claude-haiku-3-5", "claude-custom"],
   supportsModelListing: true,
   apiKeyConfigured: true,
+  modelContextWindows: {},
 };
 
 const sampleCustomChatProfile: ProviderProfileDto = {
@@ -64,6 +65,7 @@ const sampleCustomChatProfile: ProviderProfileDto = {
   customModels: [],
   supportsModelListing: true,
   apiKeyConfigured: true,
+  modelContextWindows: {},
 };
 
 const sampleUnkeyedCustomProfile: ProviderProfileDto = {
@@ -407,6 +409,7 @@ describe("provider-profile-draft 纯函数", () => {
       customModels: [],
       supportsModelListing: true,
       apiKeyConfigured: true,
+      modelContextWindows: {},
     };
     expect(shouldAutoRefreshAfterSave(newDeepSeekDraft, newDeepSeekPayload, savedDeepSeek)).toBe(
       true,

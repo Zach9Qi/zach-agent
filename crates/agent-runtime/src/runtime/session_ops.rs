@@ -4,7 +4,6 @@ use crate::dto::{
     DeleteSessionAck, IpcError, RenameSessionInput, SessionDetailDto, SessionIdInput,
     SessionSummaryDto, SetSessionWorkspaceInput, to_ipc_error,
 };
-use crate::session_projection::project_session_detail;
 use crate::workspace::validate_and_canonicalize_workspace_root;
 
 use super::ChatRuntime;
@@ -30,7 +29,7 @@ impl ChatRuntime {
             .collect())
     }
 
-    /// 读取指定会话摘要与经安全投影的逻辑回合消息；缺失返回 `INVALID_INPUT`。
+    /// 读取指定会话摘要与经安全投影的逻辑回合消息（含压缩检查点与上下文水位）；缺失返回 `INVALID_INPUT`。
     pub async fn get_session_detail(
         &self,
         input: SessionIdInput,
@@ -38,44 +37,8 @@ impl ChatRuntime {
         if input.session_id.trim().is_empty() {
             return Err(IpcError::invalid_input("sessionId 不能为空"));
         }
-        let Some(session) = self
-            .sessions
-            .storage()
-            .get_session(&input.session_id)
+        self.load_and_project_session_detail(&input.session_id)
             .await
-            .map_err(|err| to_ipc_error(&err))?
-        else {
-            return Err(IpcError::invalid_input(format!(
-                "会话 `{}` 不存在",
-                input.session_id
-            )));
-        };
-        let messages = self
-            .sessions
-            .storage()
-            .load_messages(&input.session_id)
-            .await
-            .map_err(|err| to_ipc_error(&err))?;
-        let traces = self
-            .sessions
-            .storage()
-            .load_traces(&input.session_id)
-            .await
-            .map_err(|err| to_ipc_error(&err))?;
-        let turn_outcomes = self
-            .sessions
-            .storage()
-            .load_turn_outcomes(&input.session_id)
-            .await
-            .map_err(|err| to_ipc_error(&err))?;
-        let is_active = self.sessions.is_active(&session.id);
-        Ok(project_session_detail(
-            session,
-            &messages,
-            &traces,
-            &turn_outcomes,
-            is_active,
-        ))
     }
 
     /// 重命名指定会话：先 `trim()` 校验非空、≤ 120 标量值、无控制字符；不改 `updatedAtMs`；缺失报 `INVALID_INPUT`。

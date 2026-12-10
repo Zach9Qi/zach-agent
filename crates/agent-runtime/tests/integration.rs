@@ -4,6 +4,7 @@ mod common;
 
 mod approval_workspace;
 mod chat_bridge;
+mod compaction_orchestration;
 mod context_budget;
 mod providers_and_policy;
 mod stream_redact;

@@ -32,6 +32,8 @@ const EXPECTED_COMMANDS: &[&str] = &[
     "resolve_approval",
     "preview_rewind",
     "rewind_session",
+    "compact_session",
+    "set_compaction_settings",
 ];
 
 const EXPECTED_WINDOW_PERMISSIONS: &[&str] = &[

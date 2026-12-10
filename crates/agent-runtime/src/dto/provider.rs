@@ -1,5 +1,6 @@
 //! 多 Provider 连接配置、服务商预设、推理强度、运行时状态与模型同步 DTO（ADR-0013 / ADR-0014 / ADR-0021）。
 
+use std::collections::BTreeMap;
 use std::fmt;
 
 use agent_core::{ProtocolKind, ReasoningEffort, SecretString};
@@ -168,6 +169,8 @@ pub struct ProviderProfileDto {
     pub custom_models: Vec<String>,
     pub supports_model_listing: bool,
     pub api_key_configured: bool,
+    #[serde(default)]
+    pub model_context_windows: BTreeMap<String, u64>,
 }
 
 /// 跨服务商指向具体模型的轻量引用 DTO（收藏与最近使用模型列表，均不含密钥）。
@@ -196,6 +199,8 @@ pub struct RuntimeStatusDto {
     pub recent_models: Vec<ModelRefDto>,
     #[serde(default)]
     pub max_steps: Option<u32>,
+    pub auto_compact_enabled: bool,
+    pub auto_compact_threshold_percent: u8,
 }
 
 /// 新增或更新单条连接配置与可选钥匙串凭据的入参（ADR-0021 第 5 节）。
@@ -223,6 +228,8 @@ pub struct SaveProviderProfileInput {
     pub activate: Option<bool>,
     #[serde(default)]
     pub preferred_model: Option<String>,
+    #[serde(default)]
+    pub model_context_windows: BTreeMap<String, u64>,
 }
 
 impl fmt::Debug for SaveProviderProfileInput {
@@ -239,6 +246,7 @@ impl fmt::Debug for SaveProviderProfileInput {
             .field("clear_api_key", &self.clear_api_key)
             .field("activate", &self.activate)
             .field("preferred_model", &self.preferred_model)
+            .field("model_context_windows", &self.model_context_windows)
             .finish()
     }
 }
@@ -281,6 +289,14 @@ pub struct SetModelFavoriteInput {
 pub struct SetMaxStepsInput {
     #[serde(default)]
     pub max_steps: Option<u32>,
+}
+
+/// 设置全局上下文自动压缩开关与触发阈值百分比的入参（阈值限定在 `50..=85`，ADR-0025 第 5 节）。
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct SetCompactionSettingsInput {
+    pub auto_compact_enabled: bool,
+    pub auto_compact_threshold_percent: u8,
 }
 
 /// 从上游列模型端点同步可用模型列表的入参（ADR-0021 第 5、6 节）。

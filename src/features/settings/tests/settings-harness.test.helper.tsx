@@ -41,6 +41,8 @@ export const baseStatus: RuntimeStatusDto = {
   reasoningEffort: null,
   supportedReasoningEfforts: UNIVERSAL_EFFORTS,
   maxSteps: null,
+  autoCompactEnabled: true,
+  autoCompactThresholdPercent: 85,
   providerPresets: TEST_PROVIDER_PRESETS,
   favoriteModels: [],
   recentModels: [],
@@ -56,6 +58,7 @@ export const baseStatus: RuntimeStatusDto = {
       customModels: ["claude-custom-preview"],
       supportsModelListing: true,
       apiKeyConfigured: true,
+      modelContextWindows: {},
     },
     {
       id: "ant-relay",
@@ -73,6 +76,7 @@ export const baseStatus: RuntimeStatusDto = {
       customModels: [],
       supportsModelListing: true,
       apiKeyConfigured: false,
+      modelContextWindows: {},
     },
     {
       id: "chat-gateway",
@@ -90,6 +94,7 @@ export const baseStatus: RuntimeStatusDto = {
       customModels: [],
       supportsModelListing: true,
       apiKeyConfigured: true,
+      modelContextWindows: {},
     },
   ],
 };
@@ -207,6 +212,7 @@ export function buildSavedStatus(
     customModels: [...input.customModels],
     supportsModelListing,
     apiKeyConfigured,
+    modelContextWindows: { ...input.modelContextWindows },
   };
   const nextProfiles = existing
     ? status.profiles.map((p) => (p.id === input.id ? nextProfile : p))

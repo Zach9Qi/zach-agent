@@ -188,6 +188,10 @@ function processStreamEnvelope(envelope: ChatStreamEnvelope, ctx: StreamEventCon
       syncSteps();
       break;
     case "run_started":
+    case "context_status_updated":
+    case "context_compaction_started":
+    case "context_compacted":
+    case "context_compaction_failed":
       break;
     default: {
       const _exhaustive: never = envelope;

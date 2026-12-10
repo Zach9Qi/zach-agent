@@ -4,10 +4,9 @@ use std::num::NonZeroU32;
 use std::sync::Arc;
 
 use agent_core::{
-    AgentEvent, AgentRuntime, CancelSource, ContentBlock, ContextBudgetConfig,
-    FileSnapshotRecorder, Hook, Message, ReasoningConfig, ReasoningEffort, Role, RunOutcome,
-    SessionRecord, TokenUsage, Tool, TurnRequest, effective_output_tokens, now_unix_ms,
-    resolve_effective_context_window,
+    AgentEvent, AgentRuntime, CancelSource, ContentBlock, FileSnapshotRecorder, Hook,
+    LastStepUsage, Message, ReasoningConfig, ReasoningEffort, Role, RunOutcome, SessionRecord,
+    TokenUsage, Tool, TurnRequest, now_unix_ms,
 };
 use approval_policy::ApprovalPolicyEngine;
 use tool_terminal::{ResolvedShell, ShellKind};
@@ -16,15 +15,17 @@ use crate::approval::{
     SessionApprovalHook, build_workspace_tools_and_engine_with_snapshot_recorder,
 };
 use crate::dto::{
-    CancelRunAck, CancelRunInput, ChatStreamEvent, IpcError, IpcErrorCode, ProtocolKindDto,
-    RunFinishedOutcomeDto, SendMessageInput, StartRunAck, TerminalShellPreferenceDto,
-    TokenUsageDto, ToolOutputChannelDto, redact_sensitive_text, to_ipc_error,
+    CancelRunAck, CancelRunInput, ChatStreamEvent, IpcError, IpcErrorCode, RunFinishedOutcomeDto,
+    SendMessageInput, StartRunAck, TerminalShellPreferenceDto, TokenUsageDto, ToolOutputChannelDto,
+    redact_sensitive_text, to_ipc_error,
 };
 use crate::policy_config::PersistentPolicyConfig;
-use crate::provider_config::ProviderProfileConfig;
-use crate::provider_presets::ResolvedConnection;
 use crate::workspace::validate_and_canonicalize_workspace_root;
 
+use super::context_support::{
+    ActiveModelSnapshot, resolve_active_profile_and_model_from_store, resolve_initial_last_usage,
+    resolve_window_and_anthropic_output,
+};
 use super::progress::LiveModelProgressTracker;
 use super::registry::{RunApprovalContext, RunTerminalGuard, SlotAcquireGuard, StreamEmitter};
 use super::session_ops::derive_session_title;
@@ -32,11 +33,11 @@ use super::snapshot_hook::TurnFileSnapshotHook;
 use super::{ChatRuntime, StreamSink, finish_tool_output_redactor, new_tool_output_line_redactor};
 
 struct TurnModelSnapshot {
-    active_profile: ProviderProfileConfig,
-    active_connection: ResolvedConnection,
-    active_model: String,
+    active: ActiveModelSnapshot,
     reasoning_effort: Option<ReasoningEffort>,
     max_steps: Option<NonZeroU32>,
+    auto_compact_enabled: bool,
+    auto_compact_threshold_percent: u8,
 }
 
 struct ValidatedRunPrep {
@@ -100,10 +101,11 @@ impl ChatRuntime {
             .resolve_turn_shell_snapshot(prep.terminal_shell)
             .await?;
 
+        // 在 `Running` 槽位保护下传递本轮模型名给 `resolve_run_workspace_and_session`。
         let session_target = if is_new_session {
             RunSessionTarget::New {
                 content: &input.content,
-                active_model: &prep.model.active_model,
+                active_model: &prep.model.active.active_model,
                 workspace: prep.new_session_workspace,
             }
         } else {
@@ -124,6 +126,21 @@ impl ChatRuntime {
             )
             .await?;
 
+        let initial_last_usage = if is_new_session {
+            None
+        } else {
+            let storage = self.sessions.storage();
+            let traces = storage
+                .load_traces(&session_id)
+                .await
+                .map_err(|err| to_ipc_error(&err))?;
+            let compactions = storage
+                .load_compactions(&session_id)
+                .await
+                .map_err(|err| to_ipc_error(&err))?;
+            resolve_initial_last_usage(&traces, &prep.model.active.active_model, compactions.last())
+        };
+
         let assembled = self.assemble_run_tools_and_hooks(
             &session_id,
             &run_id,
@@ -134,9 +151,9 @@ impl ChatRuntime {
         );
 
         let provider = self.orchestrator.build_provider_for_connection(
-            &prep.model.active_profile.id,
-            prep.model.active_profile.credential_key(),
-            &prep.model.active_connection,
+            &prep.model.active.active_profile.id,
+            prep.model.active.active_profile.credential_key(),
+            &prep.model.active.active_connection,
             Arc::clone(self.orchestrator.credentials()),
         )?;
         let agent_runtime = AgentRuntime::new(provider)
@@ -146,9 +163,15 @@ impl ChatRuntime {
             .with_hooks(assembled.hooks)
             .with_approval_handler(approval_broker);
 
-        let used_profile_id = prep.model.active_profile.id.clone();
-        let used_model = prep.model.active_model.clone();
-        let turn_request = build_turn_request(&session_id, &run_id, prep.model, input.content);
+        let used_profile_id = prep.model.active.active_profile.id.clone();
+        let used_model = prep.model.active.active_model.clone();
+        let turn_request = build_turn_request(
+            &session_id,
+            &run_id,
+            prep.model,
+            initial_last_usage,
+            input.content,
+        );
 
         // 仅在实际发起会话轮次并通过全部前置校验与工具/适配器装配后记录最近使用模型。
         self.record_used_model(&used_profile_id, &used_model).await;
@@ -239,56 +262,12 @@ impl ChatRuntime {
         // 仅各读取一次服务商配置与通用偏好快照并复用至凭据校验与运行构建，消除并发修改导致的错配。
         let providers_snapshot = self.config.providers_snapshot();
         let settings_snapshot = self.config.settings_snapshot();
-        let Some(active_profile_id) = providers_snapshot.active_profile_id.as_deref() else {
-            return Err(IpcError::invalid_input(
-                "尚未配置激活的模型连接，请先在设置中新增或选择连接配置",
-            ));
-        };
-        let Some(active_profile) = providers_snapshot.find_profile(active_profile_id).cloned()
-        else {
-            return Err(IpcError::invalid_input(format!(
-                "当前激活连接配置 `{active_profile_id}` 不存在，请重新选择"
-            )));
-        };
-        let Some(active_model) = providers_snapshot
-            .active_model
-            .clone()
-            .filter(|m| !m.trim().is_empty())
-        else {
-            return Err(IpcError::invalid_input(format!(
-                "连接配置 `{}` 尚未选择可用模型，请先同步或手动添加模型",
-                active_profile.name
-            )));
-        };
+        let active = resolve_active_profile_and_model_from_store(&providers_snapshot)?;
 
         // 同步查验凭据存在性与凭据存储可用性，缺失或故障时绝不建空会话、不占锁、不发流事件。
-        let active_cred_key = active_profile.credential_key();
-        match self
-            .orchestrator
-            .credentials()
-            .get_secret(&active_cred_key)
-            .await
-        {
-            Ok(Some(secret)) => {
-                let is_blank = secret.expose().trim().is_empty();
-                drop(secret);
-                if is_blank {
-                    return Err(IpcError::missing_api_key(format!(
-                        "尚未配置 `{}` 的 API 密钥，请先在设置中填写",
-                        active_profile.name
-                    )));
-                }
-            }
-            Ok(None) => {
-                return Err(IpcError::missing_api_key(format!(
-                    "尚未配置 `{}` 的 API 密钥，请先在设置中填写",
-                    active_profile.name
-                )));
-            }
-            Err(err) => return Err(to_ipc_error(&err)),
-        }
+        self.ensure_active_credentials_configured(&active.active_profile)
+            .await?;
 
-        let active_connection = active_profile.resolve()?;
         let reasoning_effort = settings_snapshot
             .reasoning_effort
             .map(ReasoningEffort::from);
@@ -299,11 +278,11 @@ impl ChatRuntime {
             new_session_workspace,
             terminal_shell,
             model: TurnModelSnapshot {
-                active_profile,
-                active_connection,
-                active_model,
+                active,
                 reasoning_effort,
                 max_steps,
+                auto_compact_enabled: settings_snapshot.auto_compact_enabled,
+                auto_compact_threshold_percent: settings_snapshot.auto_compact_threshold_percent,
             },
         })
     }
@@ -422,6 +401,8 @@ impl ChatRuntime {
             None
         };
 
+        run_hooks.extend(self.orchestrator.hooks().iter().cloned());
+
         let progress_tracker = LiveModelProgressTracker::new();
         // 固定追加在 run_hooks 末位，确保仅在 context.prepare 与前序 before_model 完成后才启表并捕获改模结果。
         run_hooks.push(progress_tracker.hook());
@@ -438,16 +419,18 @@ fn build_turn_request(
     session_id: &str,
     run_id: &str,
     snapshot: TurnModelSnapshot,
+    initial_last_usage: Option<LastStepUsage>,
     content: String,
 ) -> TurnRequest {
-    let max_context_tokens = resolve_effective_context_window(
-        snapshot.active_connection.protocol.into(),
-        &snapshot.active_model,
-        None,
+    let (max_context_tokens, anthropic_max_output) = resolve_window_and_anthropic_output(
+        &snapshot.active.active_profile,
+        &snapshot.active.active_connection,
+        &snapshot.active.active_model,
+        snapshot.reasoning_effort,
     );
     let mut turn_request = TurnRequest::new(
         session_id.to_owned(),
-        snapshot.active_model,
+        snapshot.active.active_model,
         vec![Message {
             role: Role::User,
             content: vec![ContentBlock::Text { text: content }],
@@ -458,18 +441,11 @@ fn build_turn_request(
         .reasoning_effort
         .map(|effort| ReasoningConfig { effort });
     turn_request.max_steps = snapshot.max_steps;
-    if snapshot.active_connection.protocol == ProtocolKindDto::AnthropicMessages {
-        let desired = snapshot
-            .active_profile
-            .max_output_tokens
-            .unwrap_or_else(|| provider_anthropic::default_max_tokens(snapshot.reasoning_effort));
-        let budget_cfg = ContextBudgetConfig {
-            output_reserve_tokens: u64::from(desired),
-            ..ContextBudgetConfig::default()
-        };
-        let effective = effective_output_tokens(max_context_tokens, &budget_cfg);
-        turn_request.max_tokens = Some(u32::try_from(effective).unwrap_or(u32::MAX));
-    }
+    turn_request.max_tokens =
+        anthropic_max_output.map(|value| u32::try_from(value).unwrap_or(u32::MAX));
+    turn_request.auto_compact_enabled = Some(snapshot.auto_compact_enabled);
+    turn_request.auto_compact_threshold_percent = Some(snapshot.auto_compact_threshold_percent);
+    turn_request.initial_last_usage = initial_last_usage;
     // Trace 以宿主 run_id 为前缀，流事件信封与落盘 Trace 共用同一运行标识。
     turn_request.run_id = Some(run_id.to_owned());
     turn_request

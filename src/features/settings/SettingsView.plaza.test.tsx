@@ -53,6 +53,7 @@ describe("SettingsView 模型广场、按需同步与独立模型测试区", () 
       syncedModels: ["deepseek-chat", "deepseek-reasoner"],
       customModels: [],
       apiKey: "sk-deepseek-1",
+      modelContextWindows: {},
     });
     resolveFirstRefresh({ status: "updated", runtimeStatus: refreshedStatus });
     expect(await screen.findByRole("status")).toHaveTextContent("配置已保存，已同步 2 个模型");
@@ -128,6 +129,7 @@ describe("SettingsView 模型广场、按需同步与独立模型测试区", () 
           customModels: ["my-custom-lora"],
           supportsModelListing: true,
           apiKeyConfigured: true,
+          modelContextWindows: {},
         },
         ...(baseStatus.profiles[2] ? [baseStatus.profiles[2]] : []),
       ],
@@ -254,6 +256,7 @@ describe("SettingsView 模型广场、按需同步与独立模型测试区", () 
           customModels: [],
           supportsModelListing: true,
           apiKeyConfigured: true,
+          modelContextWindows: {},
         },
         {
           id: "custom-empty-nokey",
@@ -270,6 +273,7 @@ describe("SettingsView 模型广场、按需同步与独立模型测试区", () 
           customModels: [],
           supportsModelListing: true,
           apiKeyConfigured: false,
+          modelContextWindows: {},
         },
       ],
     };
@@ -310,6 +314,7 @@ describe("SettingsView 模型广场、按需同步与独立模型测试区", () 
           customModels: [],
           supportsModelListing: true,
           apiKeyConfigured: true,
+          modelContextWindows: {},
         },
       ],
     };

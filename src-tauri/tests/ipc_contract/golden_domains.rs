@@ -50,6 +50,8 @@ fn golden_runtime_status_dto() -> RuntimeStatusDto {
             },
         ],
         max_steps: Some(32),
+        auto_compact_enabled: true,
+        auto_compact_threshold_percent: 85,
         provider_presets: list_provider_preset_dtos(),
         profiles: vec![
             ProviderProfileDto {
@@ -64,6 +66,7 @@ fn golden_runtime_status_dto() -> RuntimeStatusDto {
                 custom_models: vec!["claude-opus-4-1".into()],
                 supports_model_listing: true,
                 api_key_configured: true,
+                model_context_windows: Default::default(),
             },
             ProviderProfileDto {
                 id: "chat-relay".into(),
@@ -82,6 +85,7 @@ fn golden_runtime_status_dto() -> RuntimeStatusDto {
                 custom_models: Vec::new(),
                 supports_model_listing: true,
                 api_key_configured: false,
+                model_context_windows: Default::default(),
             },
             ProviderProfileDto {
                 id: "resp-official".into(),
@@ -95,6 +99,7 @@ fn golden_runtime_status_dto() -> RuntimeStatusDto {
                 custom_models: vec!["o4-mini".into()],
                 supports_model_listing: true,
                 api_key_configured: true,
+                model_context_windows: Default::default(),
             },
         ],
     }
@@ -248,6 +253,10 @@ fn multi_profile_runtime_status_and_model_actions_align_with_golden_fixture() {
     assert_eq!(save_profile.preset, ProviderPresetIdDto::Custom);
     assert_eq!(save_profile.activate, Some(true));
     assert_eq!(save_profile.max_output_tokens, None);
+    assert_eq!(
+        save_profile.model_context_windows,
+        std::collections::BTreeMap::from([("claude-custom".to_owned(), 128_000u64)])
+    );
     assert_eq!(
         save_profile.custom,
         Some(CustomConnectionDto {
@@ -633,6 +642,8 @@ fn rewind_dtos_align_with_shared_golden_fixture() {
             },
             messages: Vec::new(),
             is_active: false,
+            compactions: Vec::new(),
+            context_status: None,
         },
         restored_prompt: "重做这一步".into(),
         restored_file_count: 1,

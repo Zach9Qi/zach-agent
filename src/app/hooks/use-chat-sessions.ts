@@ -1,13 +1,20 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 
 import {
+  compactSession,
   deleteSession,
   getSessionDetail,
   listSessions,
   normalizeIpcError,
   renameSession,
 } from "@/services/chat";
-import type { RewindSessionResultDto, SessionSummaryDto } from "@/types/ipc-chat";
+import type {
+  CompactSessionInput,
+  CompactSessionResultDto,
+  RewindSessionResultDto,
+  SessionDetailDto,
+  SessionSummaryDto,
+} from "@/types/ipc-chat";
 import type { IpcError } from "@/types/ipc-common";
 import type { ChatMessage } from "@/types/ui-chat";
 
@@ -421,34 +428,54 @@ export function useChatSessions({
     setSidebarError(null);
   }, []);
 
+  const commitSessionDetailSnapshot = useCallback(
+    (detail: SessionDetailDto, forceTranscriptSync: boolean) => {
+      const sessionId = detail.session.id;
+      setLoadingSessionId((prev) => (prev === sessionId ? null : prev));
+      setSidebarError(null);
+      if (forceTranscriptSync || !coord.isSessionRunning(sessionId)) {
+        setTranscripts((prev) => ({
+          ...prev,
+          [sessionId]: {
+            messages: detail.messages,
+            error: null,
+          },
+        }));
+      }
+      const updatedSummary: SessionSummaryDto = {
+        ...detail.session,
+        isActive: detail.isActive || coord.isSessionRunning(sessionId),
+      };
+      setSessions((prev) => upsertSessionSummary(prev, updatedSummary, true));
+    },
+    [coord],
+  );
+
   const applyRewindResult = useCallback(
     (result: RewindSessionResultDto) => {
       const sessionId = result.detail.session.id;
       coord.recordRewindApplied(sessionId);
       clearSessionApprovals(sessionId);
 
-      setLoadingSessionId((prev) => (prev === sessionId ? null : prev));
-      setSidebarError(null);
-      setTranscripts((prev) => ({
-        ...prev,
-        [sessionId]: {
-          messages: result.detail.messages,
-          error: null,
-        },
-      }));
+      // 回退第 1 条用户消息时保留当前 sessions 条目与 workspaceRoot 绑定。
+      commitSessionDetailSnapshot(result.detail, true);
       setDrafts((prev) => ({
         ...prev,
         [sessionId]: result.restoredPrompt,
       }));
-
-      // 回退第 1 条用户消息时保留当前 sessions 条目与 workspaceRoot 绑定。
-      const updatedSummary: SessionSummaryDto = {
-        ...result.detail.session,
-        isActive: result.detail.isActive || coord.isSessionRunning(sessionId),
-      };
-      setSessions((prev) => upsertSessionSummary(prev, updatedSummary, true));
     },
-    [clearSessionApprovals, coord],
+    [clearSessionApprovals, commitSessionDetailSnapshot, coord],
+  );
+
+  const handleCompactSession = useCallback(
+    async (input: CompactSessionInput): Promise<CompactSessionResultDto> => {
+      const result = await compactSession(input);
+      if (mountedRef.current) {
+        commitSessionDetailSnapshot(result.detail, false);
+      }
+      return result;
+    },
+    [commitSessionDetailSnapshot],
   );
 
   const currentTranscript = activeSessionId ? transcripts[activeSessionId] : undefined;
@@ -488,5 +515,6 @@ export function useChatSessions({
     handleDraftChange,
     clearSidebarError,
     applyRewindResult,
+    handleCompactSession,
   };
 }

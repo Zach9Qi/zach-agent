@@ -53,6 +53,7 @@ function createMultiProviderMockOptions(): TauriMockHandlers {
           customModels: ["claude-custom-lab"],
           supportsModelListing: true,
           apiKeyConfigured: true,
+          modelContextWindows: {},
         },
         {
           id: "ant-relay",
@@ -70,6 +71,7 @@ function createMultiProviderMockOptions(): TauriMockHandlers {
           customModels: [],
           supportsModelListing: true,
           apiKeyConfigured: false,
+          modelContextWindows: {},
         },
         {
           id: "openai-chat-gw",
@@ -87,6 +89,7 @@ function createMultiProviderMockOptions(): TauriMockHandlers {
           customModels: [],
           supportsModelListing: true,
           apiKeyConfigured: true,
+          modelContextWindows: {},
         },
         {
           id: "openai-resp-main",
@@ -99,6 +102,7 @@ function createMultiProviderMockOptions(): TauriMockHandlers {
           customModels: ["o4-mini"],
           supportsModelListing: true,
           apiKeyConfigured: true,
+          modelContextWindows: {},
         },
       ],
     },

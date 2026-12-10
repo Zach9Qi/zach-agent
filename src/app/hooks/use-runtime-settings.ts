@@ -11,6 +11,7 @@ import {
   saveProviderProfile,
   saveSecurityPolicy,
   setActiveModel,
+  setCompactionSettings,
   setMaxSteps,
   setModelFavorite,
   setReasoningEffort,
@@ -24,6 +25,7 @@ import type {
   ReasoningEffort,
   RuntimeStatusDto,
   SaveProviderProfileInput,
+  SetCompactionSettingsInput,
   SyncProviderModelsInput,
   SyncProviderModelsResult,
   TestProviderModelInput,
@@ -192,6 +194,14 @@ export function useRuntimeSettings({ isDesktop, onApiKeyReady }: UseRuntimeSetti
     applyUpdatedRuntimeStatus(updated);
   }
 
+  async function handleSetCompactionSettings(
+    input: SetCompactionSettingsInput,
+  ): Promise<RuntimeStatusDto> {
+    const updated = await setCompactionSettings(input);
+    applyUpdatedRuntimeStatus(updated);
+    return updated;
+  }
+
   async function handleSyncModels(
     input: SyncProviderModelsInput,
   ): Promise<SyncProviderModelsResult> {
@@ -277,6 +287,7 @@ export function useRuntimeSettings({ isDesktop, onApiKeyReady }: UseRuntimeSetti
     handleSetReasoningEffort,
     handleSetModelFavorite,
     handleSetMaxSteps,
+    handleSetCompactionSettings,
     handleSetTerminalShell,
     handleSyncModels,
     handleRefreshModels,

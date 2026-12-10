@@ -322,6 +322,10 @@ export function applyStepEvent(
       });
     case "run_started":
     case "user_message_committed":
+    case "context_status_updated":
+    case "context_compaction_started":
+    case "context_compacted":
+    case "context_compaction_failed":
     case "run_finished":
       return [...steps];
   }

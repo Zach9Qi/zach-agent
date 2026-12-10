@@ -11,7 +11,7 @@ use agent_core::{
 use agent_runtime::{
     ChatRuntime, ChatStreamEnvelope, ChatStreamEvent, CustomConnectionDto, ProtocolKindDto,
     ProviderPresetIdDto, RunFinishedOutcomeDto, SaveProviderProfileInput, SendMessageInput,
-    SessionIdInput, StreamSink,
+    SessionIdInput, SetCompactionSettingsInput, StreamSink,
 };
 use storage_sqlite::SqliteStorage;
 use tauri::ipc::{Channel, InvokeResponseBody};
@@ -158,9 +158,18 @@ async fn chat_runtime_with_sqlite_trims_outbound_request_but_retains_full_histor
             clear_api_key: false,
             activate: Some(true),
             preferred_model: Some("gpt-4".into()),
+            model_context_windows: Default::default(),
         })
         .await
         .expect("保存 GPT-4 配置失败");
+    // 关闭步前自动压缩，确保本用例仅隔离验证第 3 层确定性硬裁剪与 ReasoningOpaque 剔除。
+    runtime
+        .set_compaction_settings(SetCompactionSettingsInput {
+            auto_compact_enabled: false,
+            auto_compact_threshold_percent: 85,
+        })
+        .await
+        .expect("关闭 autoCompactEnabled 失败");
 
     // 预置会话及两轮超长中文历史（总计超过 6_144 tokens），第 1 轮附带 ReasoningOpaque。
     let session_id = "sess_sqlite_trim";

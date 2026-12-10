@@ -5,6 +5,8 @@ import type {
   CancelRunAck,
   CancelRunInput,
   ChatStreamEnvelope,
+  CompactSessionInput,
+  CompactSessionResultDto,
   DeleteSessionAck,
   RenameSessionInput,
   ResolveApprovalAck,
@@ -28,6 +30,7 @@ import type {
   RuntimeStatusDto,
   SaveProviderProfileInput,
   SetActiveModelInput,
+  SetCompactionSettingsInput,
   SetMaxStepsInput,
   SetModelFavoriteInput,
   SetReasoningEffortInput,
@@ -167,6 +170,19 @@ export async function setMaxSteps(input: SetMaxStepsInput): Promise<RuntimeStatu
   }
   try {
     return await invoke<RuntimeStatusDto>("set_max_steps", { input });
+  } catch (error) {
+    throw normalizeIpcError(error);
+  }
+}
+
+export async function setCompactionSettings(
+  input: SetCompactionSettingsInput,
+): Promise<RuntimeStatusDto> {
+  if (!isTauriDesktop()) {
+    throw previewRuntimeUnavailableError("设置上下文自动压缩参数");
+  }
+  try {
+    return await invoke<RuntimeStatusDto>("set_compaction_settings", { input });
   } catch (error) {
     throw normalizeIpcError(error);
   }
@@ -408,6 +424,17 @@ export async function rewindSession(input: RewindSessionInput): Promise<RewindSe
   }
   try {
     return await invoke<RewindSessionResultDto>("rewind_session", { input });
+  } catch (error) {
+    throw normalizeIpcError(error);
+  }
+}
+
+export async function compactSession(input: CompactSessionInput): Promise<CompactSessionResultDto> {
+  if (!isTauriDesktop()) {
+    throw previewRuntimeUnavailableError("手动压缩会话上下文");
+  }
+  try {
+    return await invoke<CompactSessionResultDto>("compact_session", { input });
   } catch (error) {
     throw normalizeIpcError(error);
   }

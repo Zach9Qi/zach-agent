@@ -567,6 +567,7 @@ async fn configure_active_profile(runtime: &ChatRuntime) {
             clear_api_key: false,
             activate: Some(true),
             preferred_model: Some("claude-sonnet-4-5".into()),
+            model_context_windows: Default::default(),
         })
         .await
         .expect("配置测试 Profile 失败");
@@ -921,6 +922,7 @@ async fn persist_connection_store_keeps_five_config_ops_and_keychain_atomicity_c
             clear_api_key: false,
             activate: Some(true),
             preferred_model: Some("gpt-5".into()),
+            model_context_windows: Default::default(),
         })
         .await
         .expect("保存配置失败");
@@ -1511,43 +1513,80 @@ async fn compact_slot_guard_reclaims_on_error_panic_future_drop_and_prevents_aba
 }
 
 #[tokio::test]
-async fn save_provider_profile_preserves_existing_model_context_windows() {
+async fn save_provider_profile_round_trips_and_validates_model_context_windows() {
     use std::collections::BTreeMap;
 
-    let dir = TempTestDir::new("preserve-ctx-win");
+    let dir = TempTestDir::new("roundtrip-ctx-win");
     let providers_path = dir.path().join(crate::PROVIDERS_CONFIG_FILENAME);
-    let seed = json!({
-        "activeProfileId": "prof-existing",
-        "activeModel": "custom-llm",
-        "profiles": [{
-            "id": "prof-existing",
-            "name": "旧名称",
-            "preset": "openai",
-            "syncedModels": ["custom-llm"],
-            "customModels": [],
-            "modelContextWindows": { "custom-llm": 160_000 }
-        }]
-    });
-    std::fs::write(
-        &providers_path,
-        serde_json::to_string_pretty(&seed).unwrap(),
-    )
-    .unwrap();
-
     let runtime = build_test_runtime(&dir, Arc::new(MapCredentials::default()));
-    let expected_windows = BTreeMap::from([("custom-llm".to_owned(), 160_000u64)]);
+
+    // 1. 新建 Profile 时直接写入并校验归一化 modelContextWindows（内存、DTO 与落盘一致）。
+    let initial_windows = BTreeMap::from([(" custom-llm ".to_owned(), 160_000u64)]);
+    let status = runtime
+        .save_provider_profile(SaveProviderProfileInput {
+            id: "prof-existing".into(),
+            name: "初始配置".into(),
+            preset: ProviderPresetIdDto::Openai,
+            custom: None,
+            max_output_tokens: None,
+            synced_models: vec!["custom-llm".into(), "gpt-5".into()],
+            custom_models: vec![],
+            api_key: Some(SecretString::new("sk-initial-key")),
+            clear_api_key: false,
+            activate: Some(true),
+            preferred_model: Some("custom-llm".into()),
+            model_context_windows: initial_windows,
+        })
+        .await
+        .expect("带 modelContextWindows 保存配置应成功");
+
+    let expected_initial = BTreeMap::from([("custom-llm".to_owned(), 160_000u64)]);
+    let profile_dto = status
+        .profiles
+        .iter()
+        .find(|p| p.id == "prof-existing")
+        .expect("应返回新建配置");
+    assert_eq!(profile_dto.model_context_windows, expected_initial);
     assert_eq!(
-        runtime
-            .config
-            .providers_snapshot()
+        crate::load_provider_store_or_default(&providers_path)
             .find_profile("prof-existing")
             .unwrap()
             .model_context_windows,
-        expected_windows
+        expected_initial
     );
 
-    // 更新已有 Profile 的名称、模型列表与密钥后，必须保留既有 modelContextWindows（内存与落盘均如此）。
-    runtime
+    // 2. 非法窗口值（< 1024 或 > 10_000_000 或空白模型键）必须被拒绝且不改写磁盘。
+    for bad_window in [1_023u64, 10_000_001u64] {
+        let err = runtime
+            .save_provider_profile(SaveProviderProfileInput {
+                id: "prof-existing".into(),
+                name: "新名称".into(),
+                preset: ProviderPresetIdDto::Openai,
+                custom: None,
+                max_output_tokens: None,
+                synced_models: vec!["custom-llm".into(), "gpt-5".into()],
+                custom_models: vec![],
+                api_key: None,
+                clear_api_key: false,
+                activate: Some(true),
+                preferred_model: Some("custom-llm".into()),
+                model_context_windows: BTreeMap::from([("custom-llm".to_owned(), bad_window)]),
+            })
+            .await
+            .expect_err("越界窗口覆写应被拒绝");
+        assert_eq!(err.code, IpcErrorCode::InvalidInput);
+        assert_eq!(
+            crate::load_provider_store_or_default(&providers_path)
+                .find_profile("prof-existing")
+                .unwrap()
+                .model_context_windows,
+            expected_initial
+        );
+    }
+
+    // 3. 更新为新映射（替换键与窗口）时透传落盘，并在 get_runtime_status 中回传。
+    let updated_windows = BTreeMap::from([("gpt-5".to_owned(), 256_000u64)]);
+    let updated_status = runtime
         .save_provider_profile(SaveProviderProfileInput {
             id: "prof-existing".into(),
             name: "新名称".into(),
@@ -1559,30 +1598,29 @@ async fn save_provider_profile_preserves_existing_model_context_windows() {
             api_key: Some(SecretString::new("sk-updated-key")),
             clear_api_key: false,
             activate: Some(true),
-            preferred_model: Some("custom-llm".into()),
+            preferred_model: Some("gpt-5".into()),
+            model_context_windows: updated_windows.clone(),
         })
         .await
-        .expect("更新已有 Profile 应成功");
-
+        .expect("更新 modelContextWindows 应成功");
     assert_eq!(
-        runtime
-            .config
-            .providers_snapshot()
+        updated_status
+            .profiles
+            .iter()
+            .find(|p| p.id == "prof-existing")
+            .unwrap()
+            .model_context_windows,
+        updated_windows
+    );
+    assert_eq!(
+        crate::load_provider_store_or_default(&providers_path)
             .find_profile("prof-existing")
             .unwrap()
             .model_context_windows,
-        expected_windows
-    );
-    let reloaded = crate::load_provider_store_or_default(&providers_path);
-    assert_eq!(
-        reloaded
-            .find_profile("prof-existing")
-            .unwrap()
-            .model_context_windows,
-        expected_windows
+        updated_windows
     );
 
-    // 新建另一 Profile 默认为空 map，同时不影响既有 Profile 的 modelContextWindows。
+    // 4. 新建另一 Profile 传入空 map 默认为空，同时不影响既有 Profile 的 modelContextWindows。
     runtime
         .save_provider_profile(SaveProviderProfileInput {
             id: "prof-new".into(),
@@ -1596,6 +1634,7 @@ async fn save_provider_profile_preserves_existing_model_context_windows() {
             clear_api_key: false,
             activate: Some(false),
             preferred_model: None,
+            model_context_windows: BTreeMap::new(),
         })
         .await
         .expect("新建 Profile 应成功");
@@ -1606,7 +1645,7 @@ async fn save_provider_profile_preserves_existing_model_context_windows() {
             .find_profile("prof-existing")
             .unwrap()
             .model_context_windows,
-        expected_windows
+        updated_windows
     );
     assert!(
         reloaded_after_new

@@ -28,6 +28,8 @@ fn main() {
             "resolve_approval",
             "preview_rewind",
             "rewind_session",
+            "compact_session",
+            "set_compaction_settings",
         ]),
     ))
     .expect("tauri-build 失败：检查 tauri.conf.json 与 capabilities/");

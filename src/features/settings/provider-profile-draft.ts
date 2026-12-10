@@ -48,6 +48,7 @@ export interface ProfileDraft {
   syncedModels: string[];
   customModels: string[];
   preferredModel: string | null;
+  modelContextWindows: Record<string, number>;
   apiKeyInput: string;
   // 仅新建草稿使用：记录当前服务商自动预填的名称，切换服务商时据此判断是否保留用户手改名。
   autoFilledName?: string;
@@ -196,6 +197,7 @@ export function createDraftFromProfile(
     syncedModels: [...profile.syncedModels],
     customModels: [...profile.customModels],
     preferredModel: preferred,
+    modelContextWindows: { ...profile.modelContextWindows },
     apiKeyInput: "",
     savedProtocol: profile.protocol,
     savedBaseUrl: profile.baseUrl,
@@ -233,6 +235,7 @@ export function createNewDraft(
       syncedModels: [],
       customModels: defaultModels,
       preferredModel: defaultModels[0] ?? null,
+      modelContextWindows: {},
       apiKeyInput: "",
       savedKeyConfigured: false,
     };
@@ -254,6 +257,7 @@ export function createNewDraft(
     syncedModels: [],
     customModels: [],
     preferredModel: null,
+    modelContextWindows: {},
     apiKeyInput: "",
     savedKeyConfigured: false,
   };
@@ -469,6 +473,7 @@ export function buildSaveProfilePayload(
     ...(clearApiKey ? { clearApiKey: true } : {}),
     ...(options.activate !== undefined ? { activate: options.activate } : {}),
     ...(preferred !== null ? { preferredModel: preferred } : {}),
+    modelContextWindows: { ...current.modelContextWindows },
   };
 }
 

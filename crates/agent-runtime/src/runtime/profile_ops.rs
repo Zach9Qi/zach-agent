@@ -5,20 +5,21 @@ use agent_core::{SecretString, UNIVERSAL_REASONING_EFFORTS, ignore_cleanup_err};
 use crate::dto::{
     DeleteProviderProfileInput, IpcError, ModelRefDto, PlatformDto, ProviderPresetIdDto,
     ReasoningEffortDto, RuntimeStatusDto, SaveProviderProfileInput, SaveSecurityPolicyInput,
-    SecurityPolicyDto, SetActiveModelInput, SetMaxStepsInput, SetModelFavoriteInput,
-    SetReasoningEffortInput, to_ipc_error,
+    SecurityPolicyDto, SetActiveModelInput, SetCompactionSettingsInput, SetMaxStepsInput,
+    SetModelFavoriteInput, SetReasoningEffortInput, to_ipc_error,
 };
 use crate::policy_config::{PersistentPolicyConfig, validate_persistent_policy_config};
 use crate::provider_config::{
     CustomConnectionConfig, ModelRefConfig, ProviderProfileConfig, ProviderStoreConfig,
     extract_normalized_origin, profile_credential_key, record_recent_model,
-    validate_max_output_tokens_for_protocol, validate_model, validate_model_list,
-    validate_profile_id, validate_profile_name, validate_provider_store_config,
+    validate_max_output_tokens_for_protocol, validate_model, validate_model_context_windows,
+    validate_model_list, validate_profile_id, validate_profile_name,
+    validate_provider_store_config,
 };
 use crate::provider_presets::{list_provider_preset_dtos, resolve_connection_spec};
 use crate::settings_config::{
-    AppSettingsConfig, validate_app_settings_config, validate_max_steps,
-    validate_universal_reasoning_effort,
+    AppSettingsConfig, validate_app_settings_config, validate_auto_compact_threshold_percent,
+    validate_max_steps, validate_universal_reasoning_effort,
 };
 
 use super::ChatRuntime;
@@ -101,6 +102,8 @@ impl ChatRuntime {
                 .map(ModelRefDto::from)
                 .collect(),
             max_steps: settings.max_steps,
+            auto_compact_enabled: settings.auto_compact_enabled,
+            auto_compact_threshold_percent: settings.auto_compact_threshold_percent,
         }
     }
 
@@ -142,8 +145,9 @@ impl ChatRuntime {
             validate_max_output_tokens_for_protocol(resolved.protocol, input.max_output_tokens)?;
         let synced_models = validate_model_list(&input.synced_models)?;
         let custom_models = validate_model_list(&input.custom_models)?;
+        let model_context_windows = validate_model_context_windows(&input.model_context_windows)?;
 
-        let mut next_profile = ProviderProfileConfig {
+        let next_profile = ProviderProfileConfig {
             id: id.clone(),
             name,
             preset: input.preset,
@@ -151,7 +155,7 @@ impl ChatRuntime {
             max_output_tokens,
             synced_models,
             custom_models,
-            model_context_windows: Default::default(),
+            model_context_windows,
         };
 
         let preferred_model = match input.preferred_model {
@@ -203,7 +207,6 @@ impl ChatRuntime {
                     secret_to_save.is_some(),
                     input.clear_api_key,
                 )?;
-                next_profile.model_context_windows = existing.model_context_windows.clone();
                 *existing = next_profile.clone();
                 false
             } else {
@@ -431,6 +434,29 @@ impl ChatRuntime {
 
         let mut next_settings = self.config.settings_snapshot();
         next_settings.max_steps = max_steps;
+        let validated = validate_app_settings_config(&next_settings)?;
+
+        self.config
+            .persist_settings(&write_guard, validated.clone())
+            .await?;
+        drop(write_guard);
+
+        let providers = self.config.providers_snapshot();
+        Ok(self.build_runtime_status_dto(&providers, &validated).await)
+    }
+
+    /// 设置全局上下文自动压缩开关与触发阈值百分比（只写 `settings.json`，阈值须在 `50..=85`，ADR-0025 第 5 节）。
+    pub async fn set_compaction_settings(
+        &self,
+        input: SetCompactionSettingsInput,
+    ) -> Result<RuntimeStatusDto, IpcError> {
+        let threshold =
+            validate_auto_compact_threshold_percent(input.auto_compact_threshold_percent)?;
+        let write_guard = self.config.lock_settings_write().await;
+
+        let mut next_settings = self.config.settings_snapshot();
+        next_settings.auto_compact_enabled = input.auto_compact_enabled;
+        next_settings.auto_compact_threshold_percent = threshold;
         let validated = validate_app_settings_config(&next_settings)?;
 
         self.config

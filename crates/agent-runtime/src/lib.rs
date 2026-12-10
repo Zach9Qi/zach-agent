@@ -34,15 +34,17 @@ pub use config_store::{
 pub use dto::{
     AppInfo, ApprovalDecisionDto, ApprovalRiskLevelDto, AuthModeDto, BuiltinToolDefaultsDto,
     BuiltinToolPolicyActionDto, CancelRunAck, CancelRunInput, ChatMessageDto, ChatMessageRoleDto,
-    ChatStreamEnvelope, ChatStreamEvent, CustomConnectionDto, CustomPolicyRuleDto,
-    DeleteProviderProfileInput, DeleteSessionAck, ImageSourceDto, IpcError, IpcErrorCode,
-    ModelRefDto, PartialUsageDto, PlatformDto, PolicyEffectKindDto, ProtocolKindDto,
-    ProviderPresetDto, ProviderPresetIdDto, ProviderProfileDto, ReasoningEffortDto,
-    RefreshProviderModelsInput, RenameSessionInput, ResolveApprovalAck, ResolveApprovalInput,
-    RewindAffectedFileDto, RewindFileActionDto, RewindPreviewDto, RewindSessionInput,
-    RewindSessionResultDto, RunFinishedOutcomeDto, RuntimeStatusDto, SaveProviderProfileInput,
-    SaveSecurityPolicyInput, SecurityPolicyDto, SendMessageInput, SessionDetailDto, SessionIdInput,
-    SessionSummaryDto, SetActiveModelInput, SetMaxStepsInput, SetModelFavoriteInput,
+    ChatStreamEnvelope, ChatStreamEvent, CompactSessionInput, CompactSessionOutcomeDto,
+    CompactSessionResultDto, CompactionTriggerKindDto, ContextStatusDto, ContextUsageSourceDto,
+    CustomConnectionDto, CustomPolicyRuleDto, DeleteProviderProfileInput, DeleteSessionAck,
+    ImageSourceDto, IpcError, IpcErrorCode, ModelRefDto, PartialUsageDto, PlatformDto,
+    PolicyEffectKindDto, ProtocolKindDto, ProviderPresetDto, ProviderPresetIdDto,
+    ProviderProfileDto, ReasoningEffortDto, RefreshProviderModelsInput, RenameSessionInput,
+    ResolveApprovalAck, ResolveApprovalInput, RewindAffectedFileDto, RewindFileActionDto,
+    RewindPreviewDto, RewindSessionInput, RewindSessionResultDto, RunFinishedOutcomeDto,
+    RuntimeStatusDto, SaveProviderProfileInput, SaveSecurityPolicyInput, SecurityPolicyDto,
+    SendMessageInput, SessionCompactionDto, SessionDetailDto, SessionIdInput, SessionSummaryDto,
+    SetActiveModelInput, SetCompactionSettingsInput, SetMaxStepsInput, SetModelFavoriteInput,
     SetReasoningEffortInput, SetSessionWorkspaceInput, SetTerminalShellInput, StartRunAck,
     StopReasonDto, SyncProviderModelsInput, SyncProviderModelsResult, TerminalShellKindDto,
     TerminalShellOptionDto, TerminalShellPreferenceDto, TerminalShellSyntaxDto, TerminalShellsDto,
@@ -73,11 +75,12 @@ pub use provider_presets::{
 };
 pub use runtime::{
     ChatRuntime, CompactSlotGuard, DATABASE_FILENAME, DEFAULT_MODEL_PROBE_TIMEOUT, DeleteSlotGuard,
-    InMemoryStorage, LiveModelProgressTracker, MAX_STREAM_LINE_BYTES, OVERLONG_LINE_PLACEHOLDER,
-    RewindSlotGuard, RunRegistry, StreamSink, ToolOutputLineRedactor, TurnFileSnapshotHook,
-    WorkspaceSlotGuard, finish_tool_output_redactor, new_tool_output_line_redactor,
+    InMemoryStorage, LiveModelProgressTracker, MAX_COMPACT_FOCUS_CHARS, MAX_STREAM_LINE_BYTES,
+    OVERLONG_LINE_PLACEHOLDER, RewindSlotGuard, RunRegistry, StreamSink, ToolOutputLineRedactor,
+    TurnFileSnapshotHook, WorkspaceSlotGuard, finish_tool_output_redactor,
+    new_tool_output_line_redactor,
 };
-pub use session_projection::project_session_detail;
+pub use session_projection::{project_session_detail, project_session_detail_with_context};
 pub use settings_config::{
     AppSettingsConfig, MAX_MAX_STEPS, MIN_MAX_STEPS, load_settings_config_or_default,
     save_settings_config_atomic, validate_app_settings_config,

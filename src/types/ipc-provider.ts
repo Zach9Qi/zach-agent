@@ -58,6 +58,7 @@ export interface ProviderProfileDto {
   customModels: string[];
   supportsModelListing: boolean;
   apiKeyConfigured: boolean;
+  modelContextWindows: Record<string, number>;
 }
 
 export interface ModelRefDto {
@@ -72,6 +73,8 @@ export interface RuntimeStatusDto {
   reasoningEffort: ReasoningEffort | null;
   supportedReasoningEfforts: ReasoningEffort[];
   maxSteps: number | null;
+  autoCompactEnabled: boolean;
+  autoCompactThresholdPercent: number;
   profiles: ProviderProfileDto[];
   providerPresets: ProviderPresetDto[];
   favoriteModels: ModelRefDto[];
@@ -90,6 +93,7 @@ export interface SaveProviderProfileInput {
   clearApiKey?: boolean;
   activate?: boolean;
   preferredModel?: string | null;
+  modelContextWindows: Record<string, number>;
 }
 
 export interface DeleteProviderProfileInput {
@@ -113,6 +117,11 @@ export interface SetModelFavoriteInput {
 
 export interface SetMaxStepsInput {
   maxSteps: number | null;
+}
+
+export interface SetCompactionSettingsInput {
+  autoCompactEnabled: boolean;
+  autoCompactThresholdPercent: number;
 }
 
 export interface SyncProviderModelsInput {

@@ -30,6 +30,7 @@ const SAMPLE_PROFILES: ProviderProfileDto[] = [
     customModels: ["claude-custom-lab"],
     supportsModelListing: true,
     apiKeyConfigured: true,
+    modelContextWindows: {},
   },
   {
     id: "relay-1",
@@ -46,6 +47,7 @@ const SAMPLE_PROFILES: ProviderProfileDto[] = [
     customModels: [],
     supportsModelListing: true,
     apiKeyConfigured: false,
+    modelContextWindows: {},
   },
 ];
 

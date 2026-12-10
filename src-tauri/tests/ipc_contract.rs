@@ -5,6 +5,7 @@
 //! 二次脱敏规则，以及 `tauri::test::mock_builder` + `generate_context!()` 下的最小授权边界。
 
 mod acl;
+mod compaction_golden;
 mod dto_wire;
 mod golden_domains;
 mod model_progress;

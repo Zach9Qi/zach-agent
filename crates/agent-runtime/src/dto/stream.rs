@@ -9,6 +9,7 @@ use serde_json::Value;
 
 use super::approval::ApprovalRiskLevelDto;
 use super::common::{IpcError, non_blank_model};
+use super::compaction::{CompactionTriggerKindDto, ContextStatusDto, SessionCompactionDto};
 use super::session::{RunFinishedOutcomeDto, StopReasonDto, TokenUsageDto, ToolOutputDto};
 
 /// 流式进行中的部分真实 Token 用量 DTO；未上报字段保持 `None` 并在序列化时省略（ADR-0019 第 1 节）。
@@ -198,6 +199,24 @@ pub enum ChatStreamEvent {
         stop_reason: Option<StopReasonDto>,
         #[serde(default, skip_serializing_if = "Option::is_none")]
         model: Option<String>,
+    },
+    /// 实时上下文用量水位更新（每步模型调用前完成裁剪或组装后下发，ADR-0025 第 5 节）。
+    ContextStatusUpdated {
+        step_index: u32,
+        status: ContextStatusDto,
+    },
+    /// 上下文摘要压缩开始（ADR-0025 第 5 节）。
+    ContextCompactionStarted {
+        trigger_kind: CompactionTriggerKindDto,
+    },
+    /// 上下文摘要压缩完成并落盘检查点（ADR-0025 第 5 节）。
+    ContextCompacted {
+        compaction: SessionCompactionDto,
+    },
+    /// 上下文摘要压缩失败（非取消；`error` 经 `security-redact` 脱敏，ADR-0025 第 5 节）。
+    ContextCompactionFailed {
+        trigger_kind: CompactionTriggerKindDto,
+        error: String,
     },
     RunFinished {
         outcome: RunFinishedOutcomeDto,
@@ -390,10 +409,29 @@ pub fn project_agent_event(event: &AgentEvent) -> Option<ChatStreamEvent> {
         // 增量须先经有状态 `ToolOutputLineRedactor` 行缓冲脱敏才能下发（runtime 拦截处理），
         // 无状态的 `project_agent_event` 不得直接透传原始增量。
         AgentEvent::ToolOutputDelta { .. } => None,
-        // 上下文遥测与压缩流事件在 T-084 落地前端 DTO 投影前暂跳过。
-        AgentEvent::ContextStatusUpdated { .. }
-        | AgentEvent::ContextCompactionStarted { .. }
-        | AgentEvent::ContextCompacted { .. }
-        | AgentEvent::ContextCompactionFailed { .. } => None,
+        AgentEvent::ContextStatusUpdated {
+            step_index,
+            telemetry,
+            ..
+        } => Some(ChatStreamEvent::ContextStatusUpdated {
+            step_index: *step_index,
+            status: ContextStatusDto::from(*telemetry),
+        }),
+        AgentEvent::ContextCompactionStarted { trigger_kind, .. } => {
+            Some(ChatStreamEvent::ContextCompactionStarted {
+                trigger_kind: CompactionTriggerKindDto::from(*trigger_kind),
+            })
+        }
+        AgentEvent::ContextCompacted { record, .. } => Some(ChatStreamEvent::ContextCompacted {
+            compaction: SessionCompactionDto::from_record(record),
+        }),
+        AgentEvent::ContextCompactionFailed {
+            trigger_kind,
+            error,
+            ..
+        } => Some(ChatStreamEvent::ContextCompactionFailed {
+            trigger_kind: CompactionTriggerKindDto::from(*trigger_kind),
+            error: security_redact::redact_text(error),
+        }),
     }
 }

@@ -2,6 +2,8 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 
 import type {
   ChatStreamEnvelope,
+  CompactSessionInput,
+  CompactSessionResultDto,
   SessionDetailDto,
   SessionSummaryDto,
   StartRunAck,
@@ -12,12 +14,14 @@ import type {
   RefreshProviderModelsInput,
   RuntimeStatusDto,
   SaveProviderProfileInput,
+  SetCompactionSettingsInput,
   SyncProviderModelsInput,
   TestProviderModelInput,
 } from "@/types/ipc-provider";
 
 import {
   cancelRun,
+  compactSession,
   deleteProviderProfile,
   deleteSession,
   getRuntimeStatus,
@@ -37,6 +41,7 @@ import {
   saveSecurityPolicy,
   sendMessage,
   setActiveModel,
+  setCompactionSettings,
   setMaxSteps,
   setModelFavorite,
   setReasoningEffort,
@@ -145,6 +150,7 @@ describe("chat IPC 服务", () => {
       apiKey: "sk-ant-test-key",
       activate: true,
       preferredModel: "claude-sonnet-4-5",
+      modelContextWindows: {},
     };
     const syncInput: SyncProviderModelsInput = {
       profileId: "ant-main",
@@ -239,6 +245,8 @@ describe("chat IPC 服务", () => {
       reasoningEffort: null,
       supportedReasoningEfforts: ["low", "medium", "high", "xhigh", "max"],
       maxSteps: null,
+      autoCompactEnabled: true,
+      autoCompactThresholdPercent: 85,
       providerPresets: [],
       favoriteModels: [],
       recentModels: [],
@@ -254,6 +262,7 @@ describe("chat IPC 服务", () => {
           customModels: [],
           supportsModelListing: true,
           apiKeyConfigured: false,
+          modelContextWindows: {},
         },
       ],
     };
@@ -680,6 +689,7 @@ describe("chat IPC 服务", () => {
         { id: "m-2", role: "assistant", content: "你好！", createdAtMs: 1500, status: "completed" },
       ],
       isActive: false,
+      compactions: [],
     };
     const renamed: SessionSummaryDto = { ...summary, title: "重命名后标题" };
 
@@ -932,6 +942,7 @@ describe("chat IPC 服务", () => {
         },
         messages: [],
         isActive: false,
+        compactions: [],
       },
       restoredPrompt: "原问题",
       restoredFileCount: 0,
@@ -957,6 +968,90 @@ describe("chat IPC 服务", () => {
     await expect(rewindSession(input)).rejects.toEqual({
       code: "RUN_ALREADY_ACTIVE",
       message: "会话正在生成中",
+      retryable: false,
+    });
+  });
+
+  it("compactSession 与 setCompactionSettings 在浏览器预览态拦截且在桌面端按规范化入参与返回透传", async () => {
+    const compactInput: CompactSessionInput = {
+      sessionId: "sess-1",
+      focus: "保留契约边界",
+    };
+    const settingsInput: SetCompactionSettingsInput = {
+      autoCompactEnabled: false,
+      autoCompactThresholdPercent: 70,
+    };
+
+    // 非桌面运行时守卫必须拦截且零调用
+    const previewSpy = vi.fn();
+    (window as { __TAURI_INTERNALS__?: unknown }).__TAURI_INTERNALS__ = { invoke: previewSpy };
+    await expect(compactSession(compactInput)).rejects.toMatchObject({ code: "INTERNAL_ERROR" });
+    await expect(setCompactionSettings(settingsInput)).rejects.toMatchObject({
+      code: "INTERNAL_ERROR",
+    });
+    expect(previewSpy).not.toHaveBeenCalled();
+
+    const mock = installTauriChannelMock();
+    const compactResult: CompactSessionResultDto = {
+      status: "compacted",
+      detail: {
+        session: {
+          id: "sess-1",
+          title: "压缩会话",
+          createdAtMs: 1000,
+          updatedAtMs: 2000,
+          isActive: false,
+        },
+        messages: [],
+        isActive: false,
+        compactions: [],
+      },
+    };
+    const updatedStatus: RuntimeStatusDto = {
+      platform: "windows",
+      activeProfileId: null,
+      activeModel: null,
+      reasoningEffort: null,
+      supportedReasoningEfforts: ["low", "medium", "high", "xhigh", "max"],
+      maxSteps: null,
+      autoCompactEnabled: false,
+      autoCompactThresholdPercent: 70,
+      profiles: [],
+      providerPresets: [],
+      favoriteModels: [],
+      recentModels: [],
+    };
+
+    mock.invoke
+      .mockResolvedValueOnce(compactResult)
+      .mockResolvedValueOnce(updatedStatus)
+      .mockRejectedValueOnce({
+        code: "INVALID_INPUT",
+        message: "自动压缩阈值须在 50 到 85 之间",
+        retryable: false,
+      });
+
+    await expect(compactSession(compactInput)).resolves.toEqual(compactResult);
+    expect(mock.invoke).toHaveBeenNthCalledWith(
+      1,
+      "compact_session",
+      { input: compactInput },
+      undefined,
+    );
+
+    await expect(setCompactionSettings(settingsInput)).resolves.toEqual(updatedStatus);
+    expect(mock.invoke).toHaveBeenNthCalledWith(
+      2,
+      "set_compaction_settings",
+      { input: settingsInput },
+      undefined,
+    );
+
+    await expect(
+      setCompactionSettings({ autoCompactEnabled: true, autoCompactThresholdPercent: 49 }),
+    ).rejects.toEqual({
+      code: "INVALID_INPUT",
+      message: "自动压缩阈值须在 50 到 85 之间",
       retryable: false,
     });
   });

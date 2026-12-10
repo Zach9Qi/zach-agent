@@ -8,6 +8,8 @@ import type {
   ChatMessageDto,
   ChatStreamEnvelope,
   ChatStreamEvent,
+  CompactSessionInput,
+  CompactSessionResultDto,
   RenameSessionInput,
   ResolveApprovalInput,
   RewindPreviewDto,
@@ -34,6 +36,7 @@ import type {
   RuntimeStatusDto,
   SaveProviderProfileInput,
   SetActiveModelInput,
+  SetCompactionSettingsInput,
   SetMaxStepsInput,
   SetModelFavoriteInput,
   SetReasoningEffortInput,
@@ -366,6 +369,7 @@ export function makeDefaultStatus(options: {
             customModels: [],
             supportsModelListing: defaultAnthropicPreset.supportsModelListing,
             apiKeyConfigured: options.apiKeyConfigured,
+            modelContextWindows: {},
           },
         ]
       : [];
@@ -376,6 +380,7 @@ export function makeDefaultStatus(options: {
         ...(p.custom ? { custom: { ...p.custom } } : {}),
         syncedModels: [...p.syncedModels],
         customModels: [...p.customModels],
+        modelContextWindows: { ...p.modelContextWindows },
       }))
     : fallbackProfiles;
 
@@ -404,6 +409,14 @@ export function makeDefaultStatus(options: {
       options.runtimeStatus && "maxSteps" in options.runtimeStatus
         ? (options.runtimeStatus.maxSteps ?? null)
         : null,
+    autoCompactEnabled:
+      options.runtimeStatus && "autoCompactEnabled" in options.runtimeStatus
+        ? (options.runtimeStatus.autoCompactEnabled ?? true)
+        : true,
+    autoCompactThresholdPercent:
+      options.runtimeStatus && "autoCompactThresholdPercent" in options.runtimeStatus
+        ? (options.runtimeStatus.autoCompactThresholdPercent ?? 85)
+        : 85,
     providerPresets,
     favoriteModels: (options.runtimeStatus?.favoriteModels ?? []).map((item) => ({ ...item })),
     recentModels: (options.runtimeStatus?.recentModels ?? []).map((item) => ({ ...item })),
@@ -426,6 +439,7 @@ export function cloneStatus(status: RuntimeStatusDto): RuntimeStatusDto {
       ...(p.custom ? { custom: { ...p.custom } } : {}),
       syncedModels: [...p.syncedModels],
       customModels: [...p.customModels],
+      modelContextWindows: { ...p.modelContextWindows },
     })),
   };
 }
@@ -863,6 +877,7 @@ export function createTauriMockCore(config: TauriMockCoreConfig): TauriMockCore 
       customModels: [...input.customModels],
       supportsModelListing: conn.value.supportsModelListing,
       apiKeyConfigured: input.clearApiKey ? false : hasApiKey ? true : prevConfigured,
+      modelContextWindows: { ...(input.modelContextWindows ?? {}) },
     };
 
     const nextProfiles = [...status.profiles];
@@ -1427,6 +1442,7 @@ export function createTauriMockCore(config: TauriMockCoreConfig): TauriMockCore 
           session: { ...found, isActive: active },
           messages,
           isActive: active,
+          compactions: [],
         };
         const intercepted = hooks?.interceptGetSessionDetail?.(input.sessionId, snapshot);
         return intercepted ?? Promise.resolve(snapshot);
@@ -1580,6 +1596,59 @@ export function createTauriMockCore(config: TauriMockCoreConfig): TauriMockCore 
         }
         status = { ...status, maxSteps: input.maxSteps };
         return Promise.resolve(cloneStatus(status));
+      }
+
+      case "set_compaction_settings": {
+        const input = args.input as SetCompactionSettingsInput | undefined;
+        if (!input) return Promise.reject(invalidInput("缺少 input 参数"));
+        if (
+          typeof input.autoCompactEnabled !== "boolean" ||
+          !Number.isInteger(input.autoCompactThresholdPercent) ||
+          input.autoCompactThresholdPercent < 50 ||
+          input.autoCompactThresholdPercent > 85
+        ) {
+          return Promise.reject(invalidInput("自动压缩阈值须在 50 到 85 之间"));
+        }
+        status = {
+          ...status,
+          autoCompactEnabled: input.autoCompactEnabled,
+          autoCompactThresholdPercent: input.autoCompactThresholdPercent,
+        };
+        return Promise.resolve(cloneStatus(status));
+      }
+
+      case "compact_session": {
+        const input = args.input as CompactSessionInput | undefined;
+        if (!input || !input.sessionId.trim()) {
+          return Promise.reject(invalidInput("sessionId 不能为空"));
+        }
+        if (input.focus !== undefined && input.focus !== null) {
+          if (hasControlChar(input.focus) || Array.from(input.focus.trim()).length > 1000) {
+            return Promise.reject(invalidInput("focus 参数非法"));
+          }
+        }
+        if (isSessionRunning(input.sessionId)) {
+          return Promise.reject({
+            code: "RUN_ALREADY_ACTIVE",
+            message: "会话正在生成中，无法压缩上下文",
+            retryable: false,
+          });
+        }
+        const found = sessions.get(input.sessionId);
+        if (!found) {
+          return Promise.reject(invalidInput(`会话 \`${input.sessionId}\` 不存在`));
+        }
+        const detail: SessionDetailDto = {
+          session: { ...found, isActive: false },
+          messages: [...(messagesBySession.get(found.id) ?? [])],
+          isActive: false,
+          compactions: [],
+        };
+        const result: CompactSessionResultDto = {
+          status: "skipped",
+          detail,
+        };
+        return Promise.resolve(result);
       }
 
       case "sync_provider_models":
@@ -1774,6 +1843,7 @@ export function createTauriMockCore(config: TauriMockCoreConfig): TauriMockCore 
                 }))
               : [...remaining],
             isActive: false,
+            compactions: [],
           },
           restoredPrompt: target.content,
           restoredFileCount: files.filter((f) => f.action === "restore").length,

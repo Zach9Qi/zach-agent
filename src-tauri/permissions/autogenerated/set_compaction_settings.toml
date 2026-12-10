@@ -1,0 +1,11 @@
+# Automatically generated - DO NOT EDIT!
+
+[[permission]]
+identifier = "allow-set-compaction-settings"
+description = "Enables the set_compaction_settings command without any pre-configured scope."
+commands.allow = ["set_compaction_settings"]
+
+[[permission]]
+identifier = "deny-set-compaction-settings"
+description = "Denies the set_compaction_settings command without any pre-configured scope."
+commands.deny = ["set_compaction_settings"]

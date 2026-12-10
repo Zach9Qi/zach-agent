@@ -16,6 +16,8 @@ export const readyStatus: RuntimeStatusDto = {
   reasoningEffort: null,
   supportedReasoningEfforts: UNIVERSAL_EFFORTS,
   maxSteps: null,
+  autoCompactEnabled: true,
+  autoCompactThresholdPercent: 85,
   providerPresets: [],
   favoriteModels: [],
   recentModels: [],
@@ -31,6 +33,7 @@ export const readyStatus: RuntimeStatusDto = {
       customModels: ["claude-opus-4-1"],
       supportsModelListing: true,
       apiKeyConfigured: true,
+      modelContextWindows: {},
     },
     {
       id: "chat-relay",
@@ -48,6 +51,7 @@ export const readyStatus: RuntimeStatusDto = {
       customModels: [],
       supportsModelListing: true,
       apiKeyConfigured: false,
+      modelContextWindows: {},
     },
   ],
 };
