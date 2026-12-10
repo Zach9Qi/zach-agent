@@ -954,12 +954,19 @@ function extractRustDtoEnums(rustSources: Record<string, string>): Map<string, s
 
 function buildTsTypeIndex(tsSources: Record<string, string>) {
   const typeAliases = new Map<string, ts.TypeNode>();
+  const typeAliasFiles = new Map<string, string>();
   const interfaces = new Map<string, ts.InterfaceDeclaration>();
+  const interfaceFiles = new Map<string, string>();
   for (const [file, content] of Object.entries(tsSources)) {
     const sf = ts.createSourceFile(file, content, ts.ScriptTarget.Latest, true, ts.ScriptKind.TS);
     sf.forEachChild((node) => {
-      if (ts.isTypeAliasDeclaration(node)) typeAliases.set(node.name.text, node.type);
-      else if (ts.isInterfaceDeclaration(node)) interfaces.set(node.name.text, node);
+      if (ts.isTypeAliasDeclaration(node)) {
+        typeAliases.set(node.name.text, node.type);
+        typeAliasFiles.set(node.name.text, file);
+      } else if (ts.isInterfaceDeclaration(node)) {
+        interfaces.set(node.name.text, node);
+        interfaceFiles.set(node.name.text, file);
+      }
     });
   }
 
@@ -1031,7 +1038,11 @@ function buildTsTypeIndex(tsSources: Record<string, string>) {
     return [...new Set(raw)].sort();
   }
 
-  return { resolveVariants };
+  function getTypeFile(name: string): string | undefined {
+    return typeAliasFiles.get(name) ?? interfaceFiles.get(name);
+  }
+
+  return { resolveVariants, getTypeFile };
 }
 
 function extractChatServiceIpcErrorCodes(chatServiceSource: string): string[] {
@@ -1156,6 +1167,12 @@ function diffDualEnums(
           `${mapping.rustEnum} <-> ipc ${mapping.tsType} 失步：期望=${JSON.stringify(expectedIpcVariants)} vs TS=${JSON.stringify(ipcVariants)}`,
         );
       }
+      const uiDeclFile = allTsIndex.getTypeFile(mapping.frontendOnlyVariants.uiTsType);
+      if (!uiDeclFile || !/(?:^|\/)ui-[^/]+\.ts$/.test(uiDeclFile)) {
+        issues.push(
+          `${mapping.rustEnum} 的前端态类型 ${mapping.frontendOnlyVariants.uiTsType} 必须声明在 src/types/ui-*.ts 中（实际：${uiDeclFile ?? "缺失"}）`,
+        );
+      }
       const uiVariants = allTsIndex.resolveVariants({
         rustEnum: mapping.rustEnum,
         tsType: mapping.frontendOnlyVariants.uiTsType,
@@ -1206,13 +1223,20 @@ describe("G-09 双端 DTO 枚举与运行时错误码集合双向扫描", () => 
       "session.rs": [
         '#[serde(rename_all = "snake_case")]',
         "pub enum ToolCallStatusDto { Running, Completed, Error }",
+        '#[serde(rename_all = "snake_case")]',
+        "pub enum TraceStepStatusDto { Running, Completed, Failed }",
       ].join("\n"),
     };
     const sampleTs = {
       "ipc-common.ts": 'export type IpcErrorCode = "INVALID_INPUT";\n',
       "ipc-provider.ts":
         'export type AuthMode = "api_key" | "bearer";\nexport type ProtocolKind = "anthropic_messages";\n',
-      "ipc-chat.ts": 'export type ToolCallStatus = "running" | "completed" | "error";\n',
+      "ipc-chat.ts": [
+        'export type ToolCallStatus = "running" | "completed" | "error";',
+        'export type TraceStepStatus = "completed" | "failed";',
+        // 故意将应归属 ui-*.ts 的前端态类型误放进 ipc-chat.ts，验证文件归属检查拦截。
+        'export type TimelineStepStatus = "running" | TraceStepStatus;',
+      ].join("\n"),
       "ui-chat.ts": 'export type TimelineToolCallStatus = "completed" | "error";\n',
     };
     const sampleService = 'const IPC_ERROR_CODES = new Set(["INVALID_INPUT"]);\n';
@@ -1225,6 +1249,11 @@ describe("G-09 双端 DTO 枚举与运行时错误码集合双向扫描", () => 
         tsType: "ToolCallStatus",
         frontendOnlyVariants: { variants: ["running"], uiTsType: "TimelineToolCallStatus" },
       },
+      {
+        rustEnum: "TraceStepStatusDto",
+        tsType: "TraceStepStatus",
+        frontendOnlyVariants: { variants: ["running"], uiTsType: "TimelineStepStatus" },
+      },
     ];
     const issues = diffDualEnums(sampleRust, sampleTs, sampleService, subset);
     expect(issues.some((i) => i.includes("UnmappedDto"))).toBe(true);
@@ -1235,6 +1264,9 @@ describe("G-09 双端 DTO 枚举与运行时错误码集合双向扫描", () => 
     expect(issues.some((i) => i.includes("ToolCallStatusDto <-> ui TimelineToolCallStatus"))).toBe(
       true,
     );
+    expect(
+      issues.some((i) => i.includes("TimelineStepStatus 必须声明在 src/types/ui-*.ts 中")),
+    ).toBe(true);
     expect(issues.some((i) => i.includes("IPC_ERROR_CODES"))).toBe(true);
   });
 
@@ -1249,7 +1281,10 @@ describe("G-09 双端 DTO 枚举与运行时错误码集合双向扫描", () => 
     expect(
       diffDualEnums(RUST_DTO_SOURCES, TS_TYPE_SOURCES, CHAT_SERVICE_SOURCE, DUAL_ENUM_MAPPINGS),
     ).toEqual([]);
-    expect(extractTsInterfaceFields(TS_TYPE_SOURCES, "AppInfo")).toEqual(
+    const ipcTsSources = Object.fromEntries(
+      Object.entries(TS_TYPE_SOURCES).filter(([file]) => /(?:^|\/)ipc-[^/]+\.ts$/.test(file)),
+    );
+    expect(extractTsInterfaceFields(ipcTsSources, "AppInfo")).toEqual(
       extractRustStructCamelFields(RUST_DTO_SOURCES, "AppInfo"),
     );
   });

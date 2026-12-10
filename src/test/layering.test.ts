@@ -133,7 +133,7 @@ describe("前端分层：违规必须被拦截并给出修复方法", () => {
     expect(tauriErrors[0]).toContain("只有 services 能调用 Tauri IPC");
   });
 
-  it("非 app 层依赖 dev-only（src/dev/），或 dev-only 依赖 services/features/app/@tauri-apps/* 均被拦截", async () => {
+  it("非 App.tsx 生产文件依赖 dev-only（含静态与动态 import），或 dev-only 依赖 services/features/app/@tauri-apps/* 均被拦截", async () => {
     const devImport =
       'import { DesignSpecimen } from "@/dev/design-specimen/DesignSpecimen";\nexport const D = DesignSpecimen;\n';
     for (const caller of [
@@ -142,11 +142,19 @@ describe("前端分层：违规必须被拦截并给出修复方法", () => {
       "src/shared/sample.ts",
       "src/services/sample.ts",
       "src/features/chat/Sample.ts",
+      "src/app/hooks/sample.ts",
     ]) {
       const errors = await layerErrors(caller, devImport);
       expect(errors, caller).toHaveLength(1);
       expect(errors[0], caller).toContain("dev-only");
     }
+
+    const appHookDynamicDev = await layerErrors(
+      "src/app/hooks/sample.ts",
+      'export const load = () => import("@/dev/design-specimen/Scales");\n',
+    );
+    expect(appHookDynamicDev).toHaveLength(1);
+    expect(appHookDynamicDev[0]).toContain("非 App.tsx 的 src/app/* 不能依赖 dev-only");
 
     const devToService = await layerErrors(
       "src/dev/design-specimen/Sample.ts",
@@ -334,7 +342,7 @@ describe("前端分层：合法依赖不被误伤", () => {
 
     expect(
       await layerErrors(
-        "src/app/Sample.ts",
+        "src/app/App.tsx",
         'export const load = () => import("@/dev/design-specimen/DesignSpecimen");\n',
       ),
     ).toEqual([]);
@@ -578,6 +586,49 @@ function findRuntimeImportCycles(files: ReadonlyMap<string, string>): string[] {
   return [...cycles].sort();
 }
 
+function collectDynamicSpecifiers(filePath: string, source: string): string[] {
+  const scriptKind =
+    filePath.endsWith(".tsx") || filePath.endsWith(".jsx") ? ts.ScriptKind.TSX : ts.ScriptKind.TS;
+  const sf = ts.createSourceFile(filePath, source, ts.ScriptTarget.Latest, false, scriptKind);
+  const specifiers: string[] = [];
+  const visit = (node: ts.Node): void => {
+    if (
+      ts.isCallExpression(node) &&
+      node.expression.kind === ts.SyntaxKind.ImportKeyword &&
+      node.arguments[0] &&
+      ts.isStringLiteral(node.arguments[0])
+    ) {
+      specifiers.push(node.arguments[0].text);
+    }
+    ts.forEachChild(node, visit);
+  };
+  visit(sf);
+  return specifiers;
+}
+
+function findIllegalDevImports(files: ReadonlyMap<string, string>): string[] {
+  const knownFiles = new Set(files.keys());
+  const violations: string[] = [];
+  for (const [file, content] of [...files.entries()].sort(([a], [b]) => a.localeCompare(b))) {
+    if (file.startsWith("src/dev/")) continue;
+    for (const spec of collectRuntimeSpecifiers(file, content)) {
+      const resolved = resolveLocalModule(file, spec, knownFiles);
+      if (resolved?.startsWith("src/dev/")) {
+        violations.push(`static:${file} -> ${resolved}`);
+      }
+    }
+    if (file !== "src/app/App.tsx") {
+      for (const spec of collectDynamicSpecifiers(file, content)) {
+        const resolved = resolveLocalModule(file, spec, knownFiles);
+        if (resolved?.startsWith("src/dev/")) {
+          violations.push(`dynamic:${file} -> ${resolved}`);
+        }
+      }
+    }
+  }
+  return violations;
+}
+
 function readProductionSrcFiles(): Map<string, string> {
   const files = new Map<string, string>();
   for (const [key, content] of Object.entries(PRODUCTION_SRC_SOURCES)) {
@@ -623,22 +674,32 @@ describe("前端静态运行时循环依赖守卫（G-02）", () => {
     expect(findRuntimeImportCycles(diamondDag)).toEqual([]);
   });
 
-  it("真仓断言：src/ 全部生产模块零静态运行时循环依赖，且非 App.tsx 生产源码零静态导入 src/dev/", () => {
+  it("负向样例：能检出任意生产文件静态导入 src/dev/ 及非 App.tsx 动态导入 src/dev/", () => {
+    const fake = new Map<string, string>([
+      ["src/dev/design-specimen/Scales.tsx", "export const Scales = () => null;\n"],
+      ["src/app/App.tsx", 'export const load = () => import("@/dev/design-specimen/Scales");\n'],
+      [
+        "src/app/hooks/use-bad.ts",
+        'export const leak = () => import("@/dev/design-specimen/Scales");\n',
+      ],
+      [
+        "src/features/chat/Bad.ts",
+        'import { Scales } from "@/dev/design-specimen/Scales";\nexport const S = Scales;\n',
+      ],
+    ]);
+    expect(findIllegalDevImports(fake)).toEqual([
+      "dynamic:src/app/hooks/use-bad.ts -> src/dev/design-specimen/Scales.tsx",
+      "static:src/features/chat/Bad.ts -> src/dev/design-specimen/Scales.tsx",
+    ]);
+  });
+
+  it("真仓断言：src/ 全部生产模块零静态运行时循环依赖，且除 App.tsx 动态懒加载外零静态/动态导入 src/dev/", () => {
     const files = readProductionSrcFiles();
     expect(files.size).toBeGreaterThan(20);
     expect(findRuntimeImportCycles(files)).toEqual([]);
-
-    const knownFiles = new Set(files.keys());
-    const illegalStaticDevImports: string[] = [];
-    for (const [file, content] of files) {
-      if (file.startsWith("src/dev/")) continue;
-      for (const spec of collectRuntimeSpecifiers(file, content)) {
-        const resolved = resolveLocalModule(file, spec, knownFiles);
-        if (resolved?.startsWith("src/dev/")) {
-          illegalStaticDevImports.push(`${file} -> ${resolved}`);
-        }
-      }
-    }
-    expect(illegalStaticDevImports, "禁止任何生产源码静态导入 src/dev/").toEqual([]);
+    expect(
+      findIllegalDevImports(files),
+      "禁止任意生产源码静态导入 src/dev/，且禁止除 src/app/App.tsx 外的生产源码动态导入 src/dev/",
+    ).toEqual([]);
   });
 });

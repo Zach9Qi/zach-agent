@@ -1,5 +1,5 @@
 ---
-status: doing
+status: done
 updated: 2026-12-10
 task: T-077
 ---
@@ -11,7 +11,7 @@ task: T-077
 
 ## 范围
 - 做：
-  - `eslint.config.js` 落地 `shared`（`src/shared/`）与 `dev-only`（`src/dev/`）分层策略，并进一步收紧 `lib` 禁止依赖 `src/types/ipc-*` 与 `src/types/ui-*`；在 `src/test/layering.test.ts` 补齐正/负向违规用例及 `src/app/` 禁止静态导入 `src/dev/` 的结构断言。
+  - `eslint.config.js` 落地 `shared`（`src/shared/`）与 `dev-only`（`src/dev/`）分层策略（仅 `app-shell` 即 `src/app/App.tsx` 允许依赖 `dev-only`，非 `App.tsx` 的 `src/app/*` 亦禁止依赖），并进一步收紧 `lib` 禁止依赖 `src/types/ipc-*` 与 `src/types/ui-*`；在 `src/test/layering.test.ts` 补齐正/负向违规用例及全仓禁止非 `App.tsx` 静态/动态导入 `src/dev/` 的结构断言，并在 `src/test/frontend-hygiene.test.ts` 统一排除 `src/dev/` 对生产死导出、死 `@utility`、孤儿 `:root` 变量与 `@theme` Token 的消费计数。
   - 将 `provider-icon.tsx`（含单测）、`terminal-shell-icon.tsx`（含单测）、`model-name.tsx`、`model-name-parts.ts`、`settings-group.tsx`（含单测）从 `src/lib/ui/` 迁入 `src/shared/`，同步更新 `harness/eslint/design-guard.js`（`BRAND_ICON_FILE` 与提示信息）、`src/test/design-guard.test.ts` 与相关设计文档路径。
   - 将 `src/types/app-info.ts` 重命名为 `src/types/ipc-app-info.ts`，纳入 `types-ipc` 与 `src/test/ipc-golden-contract.test.ts`（含 `fetchAppInfo` 往返与 Rust `AppInfo` 字段对齐校验）；将 `src/types/ipc-chat.ts` 中仅前端产生的 `"running"` 状态迁入 `src/types/ui-chat.ts`（`TimelineToolCallStatus` / `TimelineStepStatus`），同步更新全部调用方与 `ipc-golden-contract.test.ts`。
   - 将 `src/features/design-specimen/` 迁至 `src/dev/design-specimen/`，更新 `src/app/App.tsx` 动态懒加载路径、`src/app/App.test.tsx`、`src/test/design-tokens.test.ts` 与 `src/test/frontend-hygiene.test.ts`；按 [ADR-0024](../architecture/adr/0024-headless-agent-runtime-and-turn-outcomes.md) 第 3 节与 [testing-strategy.md](../quality/testing-strategy.md) 第 1 节删除样板页高耦合自测 `DesignSpecimen.test.tsx` 与样板页副本 `ApprovalCard.test.tsx`，并在 `harness/test-waivers.json` 登记全部移动/删除测试文件的完整豁免清单。

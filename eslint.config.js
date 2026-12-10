@@ -11,6 +11,7 @@ import designGuard from "./harness/eslint/design-guard.js";
 // 前端分层的全部元素类型，策略里“任意元素”要显式列出（boundaries 不接受空选择器）。
 const ALL_ELEMENTS = ["types", "lib", "shared", "services", "features", "app", "dev-only", "test-support"];
 const ENTRY = { file: { categories: "entry" } };
+const APP_SHELL = { file: { categories: "app-shell" } };
 const TYPES_IPC = { file: { categories: "types-ipc" } };
 const TYPES_UI = { file: { categories: "types-ui" } };
 const SCRIPT_EXTS = "{ts,tsx,mts,cts,js,jsx,mjs,cjs}";
@@ -112,9 +113,10 @@ export default tseslint.config(
         // 测试基础设施不属于业务分层，单独归类，避免被 no-unknown-files 误报。
         { type: "test-support", pattern: "src/test", partialMatch: false },
       ],
-      // 入口文件与纯 IPC / UI 类型按文件描述符细分类别（G-03），覆盖全部脚本扩展名防止绕过。
+      // 入口文件、应用壳入口与纯 IPC / UI 类型按文件描述符细分类别（G-03），覆盖全部脚本扩展名防止绕过。
       "boundaries/files": [
         { pattern: "src/main.tsx", category: "entry" },
+        { pattern: "src/app/App.tsx", category: "app-shell" },
         { pattern: `src/types/**/ipc-*.${SCRIPT_EXTS}`, category: "types-ipc" },
         { pattern: `src/types/**/ui-*.${SCRIPT_EXTS}`, category: "types-ui" },
       ],
@@ -132,7 +134,7 @@ export default tseslint.config(
           checkAllOrigins: true,
           checkInternals: true,
           message:
-            "{{ from.element.types.[0] }} 不能依赖 {{ to.element.types.[0] }}：前端分层只允许 types → lib → shared / services → features → app 单向依赖（dev-only 仅限 app 动态加载），把代码移到更低的层或通过参数注入",
+            "{{ from.element.types.[0] }} 不能依赖 {{ to.element.types.[0] }}：前端分层只允许 types → lib → shared / services → features → app 单向依赖（dev-only 仅限 src/app/App.tsx 动态加载），把代码移到更低的层或通过参数注入",
           policies: [
             // 第三方包、Node 内置模块默认放行，Tauri 包在后面的策略里单独收紧（后匹配的策略生效）。
             {
@@ -243,9 +245,19 @@ export default tseslint.config(
               from: { element: { type: "app" } },
               allow: {
                 to: {
-                  element: { type: ["types", "lib", "shared", "services", "features", "app", "dev-only"] },
+                  element: { type: ["types", "lib", "shared", "services", "features", "app"] },
                 },
               },
+            },
+            {
+              from: { element: { type: "app" } },
+              disallow: { to: { element: { type: "dev-only" } } },
+              message:
+                "非 App.tsx 的 src/app/* 不能依赖 dev-only（src/dev/）：开发态模块仅允许 src/app/App.tsx 经 import.meta.env.DEV ? lazy(...) : null 动态加载",
+            },
+            {
+              from: APP_SHELL,
+              allow: { to: { element: { type: "dev-only" } } },
             },
             {
               from: { element: { type: "dev-only" } },
@@ -261,7 +273,7 @@ export default tseslint.config(
               from: [{ element: { type: ["types", "lib", "shared", "services", "features"] } }, ENTRY],
               disallow: { to: { element: { type: "dev-only" } } },
               message:
-                "不能依赖 dev-only（src/dev/）：开发态模块仅允许 src/app 经 import.meta.env.DEV ? lazy(...) : null 动态加载",
+                "不能依赖 dev-only（src/dev/）：开发态模块仅允许 src/app/App.tsx 经 import.meta.env.DEV ? lazy(...) : null 动态加载",
             },
             { from: ENTRY, allow: { to: { element: { type: "app" } } } },
             {

@@ -23,7 +23,7 @@ updated: 2026-12-10
 | T-074 | [后端底层原语与三协议 Provider 去重、超大生产文件拆解与内联测试迁出](T-074-backend-primitives-dedup-and-split.md) | high | - |
 | T-075 | [抽离无头 `crates/agent-runtime` 与 `src-tauri` 薄壳回归](T-075-extract-headless-agent-runtime.md) | high | T-074 |
 | T-076 | [SQLite Schema v6 显式回合终态记录与移除 `StepTrace::boundary` 哨兵](T-076-schema-v6-turn-outcomes-and-remove-boundary-sentinel.md) | high | T-075 |
-| T-077 | [前端 `shared`/`dev-only` 分层落地、`ipc-app-info` 与运行态分离、样板页迁出及死代码清零](T-077-fe-layering-and-dead-exports.md) | medium | - |
+| T-077 | [前端 `shared`/`dev-only` 分层落地、`ipc-app-info` 与运行态分离、样板页迁出及死代码清零](T-077-fe-layering-and-dead-exports.md) | high | - |
 
 ## 已归档索引
 - [M1（含工程骨架与设计系统，T-001～T-034，共 33 项）](archive-M1.md)
