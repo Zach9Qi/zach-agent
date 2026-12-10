@@ -1,5 +1,5 @@
 ---
-status: draft
+status: todo
 updated: YYYY-MM-DD
 task: T-xxx
 ---

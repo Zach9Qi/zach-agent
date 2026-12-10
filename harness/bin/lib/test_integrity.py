@@ -15,7 +15,9 @@ _PY_TEST_FN_RE = re.compile(r"^\s*(?:async\s+)?def\s+(test_[A-Za-z0-9_]+)\s*\(",
 _JS_TEST_CALL_RE = re.compile(r"""(?:^|[^\w.$])(?:it|test)\s*\(\s*(['"`])((?:\\.|(?!\1)[^\\\r\n])*)\1""")
 _JS_EACH_HEAD_RE = re.compile(r"(?:^|[^\w.$])(?:it|test)\.each\b")
 _JS_TITLE_AFTER_EACH_RE = re.compile(r"""\s*\(\s*(['"`])((?:\\.|(?!\1)[^\\\r\n])*)\1""")
-_RS_TEST_MOD_RE = re.compile(r"^(.+/(?:src/)?tests/([^/]+))(?:\.rs|/.*\.rs)$")
+_IDENT_RE = re.compile(r"^[A-Za-z_][A-Za-z0-9_]*$")
+_RS_SRC_TESTS_RE = re.compile(r"^(.+/src/tests)(?:\.rs|/.*\.rs)$")
+_RS_TEST_MOD_RE = re.compile(r"^(.+/tests/([^/]+))(?:\.rs|/.*\.rs)$")
 _JS_TEST_FILE_RE = re.compile(r"^(.+)/([^/]+)\.(test|spec)\.([jt]sx?)$")
 
 
@@ -122,8 +124,17 @@ def _deleted_file_text(path: str, ch: dict, base: str | None) -> str:
     return "\n".join(ch.get("removed") or [])
 
 
+def _waiver_mentions_test(reason: str, name: str) -> bool:
+    if _IDENT_RE.match(name):
+        return re.search(rf"(?<![A-Za-z0-9_]){re.escape(name)}(?![A-Za-z0-9_])", reason) is not None
+    return name in reason
+
+
 def _test_module_group(path: str, js_stems: dict[tuple[str, str], list[str]]) -> str:
     """将拆分为薄入口 + 子模块/兄弟文件的测试归入同一模块组（H-052）。"""
+    sm = _RS_SRC_TESTS_RE.match(path)
+    if sm:
+        return sm.group(1)
     rm = _RS_TEST_MOD_RE.match(path)
     if rm and rm.group(2) not in ("common", "integration", "mod"):
         return rm.group(1)
@@ -194,7 +205,7 @@ def check_tests(policy: dict) -> tuple[list[str], list[str]]:
         if ch["status"] == "D":
             if p in waivers:
                 names = extract_test_names(p, _deleted_file_text(p, ch, base))
-                missing = [n for n in names if n not in waivers[p]]
+                missing = [n for n in names if not _waiver_mentions_test(waivers[p], n)]
                 if missing:
                     preview = "、".join(missing[:5]) + ("…" if len(missing) > 5 else "")
                     errors.append(

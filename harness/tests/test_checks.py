@@ -195,27 +195,31 @@ class TestIntegrityTest(IsolatedGitTestCase):
             (repo / "crates" / "demo" / "tests").mkdir(parents=True)
             (repo / "harness").mkdir()
             rs_test = repo / "crates" / "demo" / "tests" / "legacy.rs"
-            rs_test.write_text("#[test]\nfn fn_keep_a() {}\n#[tokio::test]\nasync fn fn_keep_b() {}\n", encoding="utf-8")
+            rs_test.write_text(
+                "#[test]\nfn save() {}\n#[test]\nfn save_profile() {}\n#[tokio::test]\nasync fn run() {}\n",
+                encoding="utf-8",
+            )
             (repo / "harness" / "test-waivers.json").write_text("{}\n", encoding="utf-8")
             subprocess.run(["git", "add", "."], cwd=repo, check=True, capture_output=True)
             subprocess.run(["git", "commit", "-m", "test: 初始化测试"], cwd=repo, check=True, capture_output=True)
             subprocess.run(["git", "checkout", "-b", "chore/del-test"], cwd=repo, check=True, capture_output=True)
             rs_test.unlink()
 
+            # 前缀子串命中（save_profile 含 save、agent-runtime 含 run）不得误放行缺失的 save / run
             waiver_file = repo / "harness" / "test-waivers.json"
             waiver_file.write_text(
-                json.dumps({"crates/demo/tests/legacy.rs": "迁移测试：仅提到 fn_keep_a，遗漏另一个函数。"}),
+                json.dumps({"crates/demo/tests/legacy.rs": "迁移测试：save_profile 已迁入 agent-runtime 测试。"}),
                 encoding="utf-8",
             )
             with mock.patch.object(core, "ROOT", repo):
                 errs_missing, _ = checks.check_tests(POLICY)
             self.assertTrue(
-                any("legacy.rs" in e and "未列明全部被删测试" in e and "fn_keep_b" in e for e in errs_missing),
+                any("legacy.rs" in e and "未列明全部被删测试" in e and "save" in e and "run" in e for e in errs_missing),
                 errs_missing,
             )
 
             waiver_file.write_text(
-                json.dumps({"crates/demo/tests/legacy.rs": "迁移测试：fn_keep_a、fn_keep_b 已完整迁入新集成测试。"}),
+                json.dumps({"crates/demo/tests/legacy.rs": "迁移测试：save、save_profile、run 已完整迁入新集成测试。"}),
                 encoding="utf-8",
             )
             with mock.patch.object(core, "ROOT", repo):
@@ -279,6 +283,25 @@ class TestIntegrityTest(IsolatedGitTestCase):
         with mock.patch.object(core, "changes", return_value=both_drop):
             _, warns_both = checks.check_tests(POLICY)
         self.assertEqual(len(warns_both), 2, warns_both)
+
+        # 3. crate 单元测试 src/tests.rs 拆入 src/tests/*.rs 同样按模块聚合
+        src_tests_clean = {
+            "crates/storage-sqlite/src/tests.rs": {"status": "M", "added": [], "removed": ["assert_eq!(1, 1);"] * 3},
+            "crates/storage-sqlite/src/tests/schema.rs": {"status": "A", "added": ["assert_eq!(1, 1);"] * 3, "removed": []},
+        }
+        with mock.patch.object(core, "changes", return_value=src_tests_clean):
+            _, warns_src_ok = checks.check_tests(POLICY)
+        self.assertEqual(warns_src_ok, [])
+
+        src_tests_leaky = {
+            "crates/storage-sqlite/src/tests.rs": {"status": "M", "added": [], "removed": ["assert_eq!(1, 1);"] * 3},
+            "crates/storage-sqlite/src/tests/schema.rs": {"status": "A", "added": ["assert_eq!(1, 1);"], "removed": []},
+        }
+        with mock.patch.object(core, "changes", return_value=src_tests_leaky):
+            _, warns_src_leaky = checks.check_tests(POLICY)
+        self.assertEqual(len(warns_src_leaky), 1, warns_src_leaky)
+        self.assertIn("crates/storage-sqlite/src/tests（2 个测试文件聚合）", warns_src_leaky[0])
+        self.assertIn("净减少 2 条", warns_src_leaky[0])
 
 
 class DocsTest(IsolatedGitTestCase):
@@ -443,6 +466,38 @@ class DocsTest(IsolatedGitTestCase):
             self.assertTrue(any("still-active.md" in e and "必须为 done" in e for e in errs), errs)
             self.assertTrue(any("T-001-demo.md" in e and "status='accepted' 非法" in e for e in errs), errs)
             self.assertFalse(any("harness-changelog.md" in e for e in errs), errs)
+
+        # 模板契约校验：adr.md（proposed）、spec.md（todo）、exec-plan.md（active）在对应目标路径下均须通过 check_docs
+        with tempfile.TemporaryDirectory() as tmp:
+            repo = Path(tmp)
+            subprocess.run(["git", "init"], cwd=repo, check=True, capture_output=True)
+            (repo / "docs" / "architecture" / "adr").mkdir(parents=True)
+            (repo / "docs" / "exec-plans" / "active").mkdir(parents=True)
+            (repo / "docs" / "specs").mkdir(parents=True)
+            (repo / "docs" / "README.md").write_text(
+                "---\nstatus: active\nupdated: 2026-12-10\n---\n\n"
+                "- [adr](architecture/adr/0026-demo.md)\n"
+                "- [plan](exec-plans/active/demo-plan.md)\n"
+                "- [specs](specs/README.md)\n",
+                encoding="utf-8",
+            )
+            (repo / "docs" / "specs" / "README.md").write_text(
+                "---\nstatus: active\nupdated: 2026-12-10\n---\n\n"
+                "| 任务 | 规格 | 风险 | 依赖 |\n|---|---|---|---|\n"
+                "| T-087 | [示例](T-087-demo.md) | low | - |\n",
+                encoding="utf-8",
+            )
+            tpl_targets = (
+                ("harness/templates/adr.md", repo / "docs" / "architecture" / "adr" / "0026-demo.md"),
+                ("harness/templates/exec-plan.md", repo / "docs" / "exec-plans" / "active" / "demo-plan.md"),
+                ("harness/templates/spec.md", repo / "docs" / "specs" / "T-087-demo.md"),
+            )
+            for src_rel, dest in tpl_targets:
+                content = read(src_rel).replace("YYYY-MM-DD", "2026-12-10").replace("T-xxx", "T-087")
+                dest.write_text(content, encoding="utf-8")
+            with mock.patch.object(core, "ROOT", repo):
+                errs_tpl, _ = checks.check_docs(POLICY)
+            self.assertEqual(errs_tpl, [], errs_tpl)
 
 
 class ArchTest(IsolatedGitTestCase):

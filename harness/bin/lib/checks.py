@@ -22,7 +22,7 @@ _TASK_ID_RE = re.compile(r"(?<![A-Za-z0-9])(T-\d{3})(?![A-Za-z0-9])")
 _BRANCH_TASK_RE = re.compile(r"^task/(T-\d{3})(?:-|$)", re.IGNORECASE)
 _SPI_CONTRACT_RE = re.compile(r"\b(?:AgentEvent|Storage)\b")
 _SPEC_STATUSES = frozenset({"todo", "doing", "blocked", "done"})
-_DOC_STATUSES = frozenset({"draft", "active", "accepted", "done", "deprecated", "superseded"})
+_DOC_STATUSES = frozenset({"draft", "proposed", "active", "accepted", "done", "deprecated", "superseded"})
 _COMPLETED_ACTIVE_ALLOWLIST = frozenset({"docs/exec-plans/completed/harness-changelog.md"})
 
 
