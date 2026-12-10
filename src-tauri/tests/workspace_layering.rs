@@ -60,6 +60,9 @@ const FORBIDDEN_PATH_HELPER_FNS: &[&str] = &[
     "matches_inside_path_pattern",
     "matches_outside_path_pattern",
     "is_windows_drive_absolute",
+    "snapshot_path_key",
+    "workspace_roots_equivalent",
+    "paths_equivalent",
 ];
 
 const FORBIDDEN_SHARED_PROVIDER_FNS: &[&str] = &[
@@ -79,6 +82,20 @@ const FORBIDDEN_SHARED_PROVIDER_FNS: &[&str] = &[
     "redact_sk_tokens",
     "redact_prefixed_secret",
     "spawn_sse_stream",
+    "validate_request_basics",
+    "encode_image_url",
+    "normalize_tool_use_input_value",
+    "serialize_tool_use_arguments",
+    "render_tool_result_text",
+    "deserialize_null_default",
+    "is_retryable_error_code",
+    "parse_openai_models_response",
+    "parse_sse_json_frame",
+    "parse_openai_sse_error",
+    "build_bearer_headers",
+    "prepare_authenticated_headers",
+    "open_json_sse_stream",
+    "fetch_openai_models",
 ];
 
 const BUILTIN_TOOL_LITERALS: &[&str] = &[
@@ -427,12 +444,14 @@ pub(crate) fn classify_safe_command_prefix() {}
     );
     assert_eq!(
         find_fn_defs_matching(
-            "let q = '\"'; fn strip_display_path() {}\n#[cfg(test)]\nuse std::fmt;\nfn is_windows_drive_absolute() {}\n",
+            "let q = '\"'; fn strip_display_path() {}\n#[cfg(test)]\nuse std::fmt;\nfn is_windows_drive_absolute() {}\nfn snapshot_path_key() {}\nfn workspace_roots_equivalent() {}\n",
             |n| FORBIDDEN_PATH_HELPER_FNS.contains(&n)
         ),
         vec![
             (1, "strip_display_path".to_owned()),
             (4, "is_windows_drive_absolute".to_owned()),
+            (5, "snapshot_path_key".to_owned()),
+            (6, "workspace_roots_equivalent".to_owned()),
         ]
     );
     assert_eq!(
@@ -453,6 +472,9 @@ fn parse_retry_after() {}
 mod unit { fn backoff_delay() {} }
 pub fn normalize_model_id(raw: &str) -> Option<String> { None }
 fn redact_tokens(s: &str) -> String { s.into() }
+fn encode_image_url() {}
+fn deserialize_null_default() {}
+fn is_retryable_error_code() {}
 ";
     assert_eq!(
         find_fn_defs_matching(bad_provider, |n| FORBIDDEN_SHARED_PROVIDER_FNS.contains(&n)),
@@ -461,6 +483,9 @@ fn redact_tokens(s: &str) -> String { s.into() }
             (4, "parse_retry_after".to_owned()),
             (7, "normalize_model_id".to_owned()),
             (8, "redact_tokens".to_owned()),
+            (9, "encode_image_url".to_owned()),
+            (10, "deserialize_null_default".to_owned()),
+            (11, "is_retryable_error_code".to_owned()),
         ]
     );
     assert_eq!(
