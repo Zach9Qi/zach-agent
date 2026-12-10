@@ -99,7 +99,12 @@ export default defineConfig({
           pool: "vmThreads",
           environment: "jsdom",
           include: ["src/**/*.test.{ts,tsx}"],
-          exclude: ["src/test/design-guard.test.ts", "src/test/layering.test.ts"],
+          exclude: [
+            "src/test/arch-guard.test.ts",
+            "src/test/design-guard.test.ts",
+            "src/test/frontend-hygiene.test.ts",
+            "src/test/layering.test.ts",
+          ],
         },
       },
       {
@@ -109,7 +114,9 @@ export default defineConfig({
           pool: "forks",
           environment: "node",
           include: [
+            "src/test/arch-guard.test.ts",
             "src/test/design-guard.test.ts",
+            "src/test/frontend-hygiene.test.ts",
             "src/test/layering.test.ts",
           ],
         },

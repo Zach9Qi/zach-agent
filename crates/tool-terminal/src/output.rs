@@ -1,10 +1,12 @@
 //! 有界并发流采集、执行期增量推送与 64 KiB UTF-8 安全合并截断。
 
 use std::io;
-use std::sync::{Arc, Mutex, PoisonError};
+use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
-use agent_core::{ToolOutputChannel, ToolOutputDelta, ToolProgress};
+use agent_core::{
+    ToolOutputChannel, ToolOutputDelta, ToolProgress, ignore_cleanup_err, lock_unpoisoned,
+};
 use tokio::io::{AsyncRead, AsyncReadExt};
 use tokio::sync::oneshot;
 use tokio::task::JoinHandle;
@@ -122,7 +124,7 @@ impl DeltaEncoder {
         if text.is_empty() {
             return;
         }
-        let gate = self.gate.lock().unwrap_or_else(PoisonError::into_inner);
+        let gate = lock_unpoisoned(&self.gate);
         if let Some(progress) = gate.as_ref() {
             progress.emit(ToolOutputDelta {
                 channel: self.channel,
@@ -265,7 +267,7 @@ impl StreamCollector {
 
         // 宽限期满但管道仍被残留句柄持有：通知读协程立即返回已采集缓冲，避免丢弃部分输出。
         if let Some(tx) = self.stop_tx.take() {
-            let _ = tx.send(());
+            ignore_cleanup_err(tx.send(()));
         }
         if let Ok(joined) = tokio::time::timeout(STOP_ACK_GRACE, &mut *handle).await {
             self.handle = None;
@@ -283,9 +285,9 @@ impl StreamCollector {
 impl Drop for StreamCollector {
     fn drop(&mut self) {
         // 先关闭推送闸门：取消路径上 `abort` 是异步生效的，闸门保证丢弃返回后不再推送增量。
-        *self.gate.lock().unwrap_or_else(PoisonError::into_inner) = None;
+        *lock_unpoisoned(&self.gate) = None;
         if let Some(tx) = self.stop_tx.take() {
-            let _ = tx.send(());
+            ignore_cleanup_err(tx.send(()));
         }
         if let Some(handle) = self.handle.take() {
             handle.abort();

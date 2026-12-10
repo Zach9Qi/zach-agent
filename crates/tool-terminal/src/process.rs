@@ -8,6 +8,9 @@ use std::pin::Pin;
 use std::process::{ExitStatus, Stdio};
 use std::time::Duration;
 
+use agent_core::ignore_cleanup_err;
+#[cfg(windows)]
+use agent_core::lock_unpoisoned;
 use base64::Engine as _;
 use base64::engine::general_purpose::STANDARD as BASE64_STANDARD;
 use tokio::process::{Child, Command};
@@ -58,12 +61,7 @@ fn attach_windows_job(child: &Child) -> Option<win32job::Job> {
 #[cfg(windows)]
 impl SystemTreeKiller {
     fn close_job(&self) {
-        drop(
-            self.job
-                .lock()
-                .unwrap_or_else(|poisoned| poisoned.into_inner())
-                .take(),
-        );
+        drop(lock_unpoisoned(&self.job).take());
     }
 }
 
@@ -72,7 +70,10 @@ fn send_signal_process_group(pid: u32, signal: nix::sys::signal::Signal) {
     if let Ok(raw_pid) = i32::try_from(pid)
         && raw_pid > 0
     {
-        let _ = nix::sys::signal::killpg(nix::unistd::Pid::from_raw(raw_pid), signal);
+        ignore_cleanup_err(nix::sys::signal::killpg(
+            nix::unistd::Pid::from_raw(raw_pid),
+            signal,
+        ));
     }
 }
 
@@ -80,13 +81,15 @@ fn send_signal_process_group(pid: u32, signal: nix::sys::signal::Signal) {
 fn run_taskkill_sync(pid: u32) {
     use std::os::windows::process::CommandExt;
 
-    let _ = std::process::Command::new("taskkill")
-        .args(["/PID", &pid.to_string(), "/T", "/F"])
-        .creation_flags(CREATE_NO_WINDOW)
-        .stdin(Stdio::null())
-        .stdout(Stdio::null())
-        .stderr(Stdio::null())
-        .status();
+    ignore_cleanup_err(
+        std::process::Command::new("taskkill")
+            .args(["/PID", &pid.to_string(), "/T", "/F"])
+            .creation_flags(CREATE_NO_WINDOW)
+            .stdin(Stdio::null())
+            .stdout(Stdio::null())
+            .stderr(Stdio::null())
+            .status(),
+    );
 }
 
 #[cfg(windows)]
@@ -103,7 +106,7 @@ async fn run_taskkill_async(pid: u32) {
 
     let mut cmd = Command::from(std_cmd);
     cmd.kill_on_drop(true);
-    let _ = tokio::time::timeout(Duration::from_secs(5), cmd.status()).await;
+    ignore_cleanup_err(tokio::time::timeout(Duration::from_secs(5), cmd.status()).await);
 }
 
 impl TreeKiller for SystemTreeKiller {
@@ -137,8 +140,10 @@ impl TreeKiller for SystemTreeKiller {
                 // 再关闭带 KILL_ON_JOB_CLOSE 的 Job Object 清扫 MSYS2 fork+exec 断链子进程，最后回收父进程句柄。
                 run_taskkill_async(pid).await;
                 self.close_job();
-                let _ = child.start_kill();
-                let _ = tokio::time::timeout(Duration::from_secs(2), child.wait()).await;
+                ignore_cleanup_err(child.start_kill());
+                ignore_cleanup_err(
+                    tokio::time::timeout(Duration::from_secs(2), child.wait()).await,
+                );
             }
             #[cfg(unix)]
             {
@@ -148,14 +153,18 @@ impl TreeKiller for SystemTreeKiller {
                 send_signal_process_group(pid, nix::sys::signal::Signal::SIGTERM);
                 tokio::time::sleep(Duration::from_millis(200)).await;
                 send_signal_process_group(pid, nix::sys::signal::Signal::SIGKILL);
-                let _ = child.start_kill();
-                let _ = tokio::time::timeout(Duration::from_secs(2), child.wait()).await;
+                ignore_cleanup_err(child.start_kill());
+                ignore_cleanup_err(
+                    tokio::time::timeout(Duration::from_secs(2), child.wait()).await,
+                );
             }
             #[cfg(not(any(unix, windows)))]
             {
                 let _ = pid;
-                let _ = child.start_kill();
-                let _ = tokio::time::timeout(Duration::from_secs(2), child.wait()).await;
+                ignore_cleanup_err(child.start_kill());
+                ignore_cleanup_err(
+                    tokio::time::timeout(Duration::from_secs(2), child.wait()).await,
+                );
             }
         })
     }
@@ -230,8 +239,8 @@ impl<K: TreeKiller> ProcessTreeGuard<K> {
         if let (Some(pid), Some(child)) = (self.pid, self.child.as_mut()) {
             self.killer.kill_tree_async(pid, child).await;
         } else if let Some(child) = self.child.as_mut() {
-            let _ = child.start_kill();
-            let _ = tokio::time::timeout(Duration::from_secs(2), child.wait()).await;
+            ignore_cleanup_err(child.start_kill());
+            ignore_cleanup_err(tokio::time::timeout(Duration::from_secs(2), child.wait()).await);
         }
         self.disarm();
     }
@@ -249,8 +258,8 @@ impl<K: TreeKiller> Drop for ProcessTreeGuard<K> {
             self.killer.kill_tree_sync(pid);
         }
         if let Some(child) = self.child.as_mut() {
-            let _ = child.start_kill();
-            let _ = child.try_wait();
+            ignore_cleanup_err(child.start_kill());
+            ignore_cleanup_err(child.try_wait());
         }
     }
 }

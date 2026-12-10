@@ -16,7 +16,7 @@ use std::sync::{Arc, Mutex};
 
 use agent_core::{
     BoxFuture, CoreError, Hook, RiskLevel, SessionAlwaysScope, ToolCallContext, ToolHookDecision,
-    ToolPolicyMetadata,
+    ToolPolicyMetadata, lock_unpoisoned,
 };
 use approval_policy::{
     ApprovalPolicyEngine, CommandAnalysis, PathCheckOutcome, PolicyConfig, PolicyEffect,
@@ -356,10 +356,7 @@ impl SessionApprovalStore {
         canonical_workspace_root: &str,
         grant: SessionAlwaysGrant,
     ) -> AlwaysGrantRollback {
-        let mut guard = self
-            .entries
-            .lock()
-            .unwrap_or_else(|poisoned| poisoned.into_inner());
+        let mut guard = lock_unpoisoned(&self.entries);
         let entry = guard
             .entry((session_id.to_owned(), canonical_workspace_root.to_owned()))
             .or_default();
@@ -413,10 +410,7 @@ impl SessionApprovalStore {
 
     /// 回滚一次未成功唤醒挂起槽位的授权写入，防止失败/竞态路径规则泄漏。
     pub fn rollback(&self, token: AlwaysGrantRollback) {
-        let mut guard = self
-            .entries
-            .lock()
-            .unwrap_or_else(|poisoned| poisoned.into_inner());
+        let mut guard = lock_unpoisoned(&self.entries);
         let key = (token.session_id, token.canonical_workspace_root);
         let should_remove = if let Some(entry) = guard.get_mut(&key) {
             if let Some(tool) = token.inserted_workspace_path_tool {
@@ -442,29 +436,20 @@ impl SessionApprovalStore {
 
     /// 清除指定会话在全部工作区下的内存“始终允许”规则（切换/清空工作区或删除会话时调用）。
     pub fn clear_session(&self, session_id: &str) {
-        let mut guard = self
-            .entries
-            .lock()
-            .unwrap_or_else(|poisoned| poisoned.into_inner());
+        let mut guard = lock_unpoisoned(&self.entries);
         guard.retain(|(sid, _), _| sid != session_id);
     }
 
     /// 清除全部会话的内存“始终允许”缓存（持久化安全策略保存后立即调用，防止旧豁免残留）。
     pub fn clear_all(&self) {
-        let mut guard = self
-            .entries
-            .lock()
-            .unwrap_or_else(|poisoned| poisoned.into_inner());
+        let mut guard = lock_unpoisoned(&self.entries);
         guard.clear();
     }
 
     /// 查询指定 `(session_id, canonical_workspace_root)` 下是否存在任意内存规则（供测试断言）。
     #[must_use]
     pub fn has_any_for_session(&self, session_id: &str) -> bool {
-        let guard = self
-            .entries
-            .lock()
-            .unwrap_or_else(|poisoned| poisoned.into_inner());
+        let guard = lock_unpoisoned(&self.entries);
         guard.keys().any(|(sid, _)| sid == session_id)
     }
 
@@ -483,10 +468,7 @@ impl SessionApprovalStore {
         if !metadata.declared {
             return false;
         }
-        let guard = self
-            .entries
-            .lock()
-            .unwrap_or_else(|poisoned| poisoned.into_inner());
+        let guard = lock_unpoisoned(&self.entries);
         let Some(entry) = guard.get(&(session_id.to_owned(), canonical_workspace_root.to_owned()))
         else {
             return false;

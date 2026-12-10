@@ -9,6 +9,8 @@ use std::io::Write;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
 
+use agent_core::ignore_cleanup_err;
+
 use crate::dto::IpcError;
 
 /// 非敏感服务商连接配置文件名（存放于 `app_config_dir` 下）。
@@ -65,14 +67,14 @@ pub(crate) fn write_json_atomic(
     drop(tmp_file);
 
     if let Err(err) = write_res {
-        let _ = fs::remove_file(&tmp_path);
+        ignore_cleanup_err(fs::remove_file(&tmp_path));
         return Err(IpcError::storage_error(format!(
             "写入 {file_label} 临时文件失败：{err}"
         )));
     }
 
     if let Err(err) = fs::rename(&tmp_path, path) {
-        let _ = fs::remove_file(&tmp_path);
+        ignore_cleanup_err(fs::remove_file(&tmp_path));
         return Err(IpcError::storage_error(format!(
             "原子替换 {file_label} 失败：{err}"
         )));

@@ -6,7 +6,7 @@ use std::future::poll_fn;
 use std::pin::Pin;
 use std::task::{Context, Poll};
 
-use agent_core::{CancelToken, CoreError, ModelStreamEvent, SecretString};
+use agent_core::{CancelToken, CoreError, ModelStreamEvent, SecretString, ignore_cleanup_err};
 use bytes::Bytes;
 use futures_core::Stream;
 use tokio::sync::mpsc;
@@ -261,7 +261,7 @@ where
                 biased;
                 () = cancel_task.cancelled() => {
                     drop(byte_stream);
-                    let _ = tx.try_send(Err(CoreError::Cancelled));
+                    ignore_cleanup_err(tx.try_send(Err(CoreError::Cancelled)));
                     return;
                 }
                 () = tx.closed() => {
@@ -327,7 +327,7 @@ async fn send_event(
     tokio::select! {
         biased;
         () = cancel.cancelled() => {
-            let _ = tx.try_send(Err(CoreError::Cancelled));
+            ignore_cleanup_err(tx.try_send(Err(CoreError::Cancelled)));
             false
         }
         res = tx.send(item) => res.is_ok(),

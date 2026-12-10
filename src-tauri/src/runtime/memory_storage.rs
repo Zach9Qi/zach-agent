@@ -5,6 +5,7 @@ use std::sync::{Arc, RwLock};
 
 use agent_core::{
     BoxFuture, CoreError, FileSnapshotRecord, SessionRecord, Storage, StoredMessage, TraceEntry,
+    read_unpoisoned, write_unpoisoned,
 };
 
 #[derive(Debug, Default)]
@@ -55,10 +56,7 @@ impl Storage for InMemoryStorage {
         Box::pin(async move {
             validate_non_empty_id("session.id", &session.id)?;
             validate_optional_workspace_root(session.workspace_root.as_deref())?;
-            let mut guard = self
-                .inner
-                .write()
-                .unwrap_or_else(|poisoned| poisoned.into_inner());
+            let mut guard = write_unpoisoned(&self.inner);
             if guard.sessions.contains_key(&session.id) {
                 return Err(CoreError::Storage {
                     message: format!("会话 `{}` 已存在", session.id),
@@ -79,20 +77,14 @@ impl Storage for InMemoryStorage {
     ) -> BoxFuture<'a, Result<Option<SessionRecord>, CoreError>> {
         Box::pin(async move {
             validate_non_empty_id("session_id", session_id)?;
-            let guard = self
-                .inner
-                .read()
-                .unwrap_or_else(|poisoned| poisoned.into_inner());
+            let guard = read_unpoisoned(&self.inner);
             Ok(guard.sessions.get(session_id).cloned())
         })
     }
 
     fn list_sessions(&self) -> BoxFuture<'_, Result<Vec<SessionRecord>, CoreError>> {
         Box::pin(async move {
-            let guard = self
-                .inner
-                .read()
-                .unwrap_or_else(|poisoned| poisoned.into_inner());
+            let guard = read_unpoisoned(&self.inner);
             let mut list: Vec<SessionRecord> = guard.sessions.values().cloned().collect();
             list.sort_by(|a, b| {
                 b.updated_at_ms
@@ -114,10 +106,7 @@ impl Storage for InMemoryStorage {
             if messages.is_empty() {
                 return Ok(());
             }
-            let mut guard = self
-                .inner
-                .write()
-                .unwrap_or_else(|poisoned| poisoned.into_inner());
+            let mut guard = write_unpoisoned(&self.inner);
             if !guard.sessions.contains_key(session_id) {
                 return Err(CoreError::Storage {
                     message: format!("会话 `{session_id}` 不存在"),
@@ -153,10 +142,7 @@ impl Storage for InMemoryStorage {
     ) -> BoxFuture<'a, Result<Vec<StoredMessage>, CoreError>> {
         Box::pin(async move {
             validate_non_empty_id("session_id", session_id)?;
-            let guard = self
-                .inner
-                .read()
-                .unwrap_or_else(|poisoned| poisoned.into_inner());
+            let guard = read_unpoisoned(&self.inner);
             let mut list = guard.messages.get(session_id).cloned().unwrap_or_default();
             list.sort_by_key(|m| m.seq);
             Ok(list)
@@ -173,10 +159,7 @@ impl Storage for InMemoryStorage {
             if entries.is_empty() {
                 return Ok(());
             }
-            let mut guard = self
-                .inner
-                .write()
-                .unwrap_or_else(|poisoned| poisoned.into_inner());
+            let mut guard = write_unpoisoned(&self.inner);
             if !guard.sessions.contains_key(session_id) {
                 return Err(CoreError::Storage {
                     message: format!("会话 `{session_id}` 不存在"),
@@ -197,10 +180,7 @@ impl Storage for InMemoryStorage {
     ) -> BoxFuture<'a, Result<Vec<TraceEntry>, CoreError>> {
         Box::pin(async move {
             validate_non_empty_id("session_id", session_id)?;
-            let guard = self
-                .inner
-                .read()
-                .unwrap_or_else(|poisoned| poisoned.into_inner());
+            let guard = read_unpoisoned(&self.inner);
             Ok(guard.traces.get(session_id).cloned().unwrap_or_default())
         })
     }
@@ -213,10 +193,7 @@ impl Storage for InMemoryStorage {
         Box::pin(async move {
             validate_non_empty_id("session_id", session_id)?;
             validate_non_empty_id("title", title)?;
-            let mut guard = self
-                .inner
-                .write()
-                .unwrap_or_else(|poisoned| poisoned.into_inner());
+            let mut guard = write_unpoisoned(&self.inner);
             let Some(record) = guard.sessions.get_mut(session_id) else {
                 return Ok(None);
             };
@@ -233,10 +210,7 @@ impl Storage for InMemoryStorage {
         Box::pin(async move {
             validate_non_empty_id("session_id", session_id)?;
             validate_optional_workspace_root(workspace_root)?;
-            let mut guard = self
-                .inner
-                .write()
-                .unwrap_or_else(|poisoned| poisoned.into_inner());
+            let mut guard = write_unpoisoned(&self.inner);
             let Some(record) = guard.sessions.get_mut(session_id) else {
                 return Ok(None);
             };
@@ -248,10 +222,7 @@ impl Storage for InMemoryStorage {
     fn delete_session<'a>(&'a self, session_id: &'a str) -> BoxFuture<'a, Result<bool, CoreError>> {
         Box::pin(async move {
             validate_non_empty_id("session_id", session_id)?;
-            let mut guard = self
-                .inner
-                .write()
-                .unwrap_or_else(|poisoned| poisoned.into_inner());
+            let mut guard = write_unpoisoned(&self.inner);
             let removed = guard.sessions.remove(session_id).is_some();
             guard.messages.remove(session_id);
             guard.traces.remove(session_id);
@@ -281,10 +252,7 @@ impl Storage for InMemoryStorage {
                     });
                 }
             }
-            let mut guard = self
-                .inner
-                .write()
-                .unwrap_or_else(|poisoned| poisoned.into_inner());
+            let mut guard = write_unpoisoned(&self.inner);
             if !guard.sessions.contains_key(session_id) {
                 return Err(CoreError::Storage {
                     message: format!("会话 `{session_id}` 不存在"),
@@ -313,10 +281,7 @@ impl Storage for InMemoryStorage {
     ) -> BoxFuture<'a, Result<Vec<FileSnapshotRecord>, CoreError>> {
         Box::pin(async move {
             validate_non_empty_id("session_id", session_id)?;
-            let guard = self
-                .inner
-                .read()
-                .unwrap_or_else(|poisoned| poisoned.into_inner());
+            let guard = read_unpoisoned(&self.inner);
             let mut list: Vec<FileSnapshotRecord> = guard
                 .file_snapshots
                 .get(session_id)
@@ -346,10 +311,7 @@ impl Storage for InMemoryStorage {
     ) -> BoxFuture<'a, Result<SessionRecord, CoreError>> {
         Box::pin(async move {
             validate_non_empty_id("session_id", session_id)?;
-            let mut guard = self
-                .inner
-                .write()
-                .unwrap_or_else(|poisoned| poisoned.into_inner());
+            let mut guard = write_unpoisoned(&self.inner);
             if !guard.sessions.contains_key(session_id) {
                 return Err(CoreError::InvalidInput {
                     message: format!("会话 `{session_id}` 不存在"),

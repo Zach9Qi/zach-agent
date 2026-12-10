@@ -2,7 +2,10 @@
 
 use std::sync::Arc;
 
-use agent_core::{CredentialStore, ModelProvider, SecretString, UNIVERSAL_REASONING_EFFORTS};
+use agent_core::{
+    CredentialStore, ModelProvider, SecretString, UNIVERSAL_REASONING_EFFORTS, ignore_cleanup_err,
+    write_unpoisoned,
+};
 use provider_anthropic::AnthropicProvider;
 use provider_openai_chat::OpenAiChatProvider;
 use provider_openai_responses::OpenAiResponsesProvider;
@@ -126,10 +129,7 @@ impl ChatRuntime {
         .map_err(|_| IpcError::internal_error("保存服务商配置后台任务异常终止"))??;
 
         {
-            let mut guard = self
-                .providers
-                .write()
-                .unwrap_or_else(|poisoned| poisoned.into_inner());
+            let mut guard = write_unpoisoned(&self.providers);
             *guard = validated_store.clone();
         }
 
@@ -411,9 +411,10 @@ impl ChatRuntime {
             model.to_owned(),
         );
         if let Ok(validated_store) = validate_provider_store_config(&next_store) {
-            let _ = self
-                .persist_provider_store(&write_guard, validated_store)
-                .await;
+            ignore_cleanup_err(
+                self.persist_provider_store(&write_guard, validated_store)
+                    .await,
+            );
         }
     }
 
@@ -478,10 +479,7 @@ impl ChatRuntime {
             .map_err(|_| IpcError::internal_error("保存运行偏好配置后台任务异常终止"))??;
 
         {
-            let mut guard = self
-                .settings
-                .write()
-                .unwrap_or_else(|poisoned| poisoned.into_inner());
+            let mut guard = write_unpoisoned(&self.settings);
             *guard = validated.clone();
         }
         drop(write_guard);
@@ -509,10 +507,7 @@ impl ChatRuntime {
             .map_err(|_| IpcError::internal_error("保存运行偏好配置后台任务异常终止"))??;
 
         {
-            let mut guard = self
-                .settings
-                .write()
-                .unwrap_or_else(|poisoned| poisoned.into_inner());
+            let mut guard = write_unpoisoned(&self.settings);
             *guard = validated.clone();
         }
         drop(write_guard);
@@ -548,10 +543,7 @@ impl ChatRuntime {
             .map_err(|_| IpcError::internal_error("保存安全策略后台任务异常终止"))??;
 
         {
-            let mut guard = self
-                .policy
-                .write()
-                .unwrap_or_else(|poisoned| poisoned.into_inner());
+            let mut guard = write_unpoisoned(&self.policy);
             *guard = validated.clone();
         }
         self.session_approvals.clear_all();

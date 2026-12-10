@@ -1,12 +1,14 @@
-//! 工作区级分层、依赖方向与反复制统一结构守卫（ADR-0003、ADR-0020 `G-01` / `G-07` / `G-08` / `G-11`）。
+//! 工作区级分层、依赖方向与反复制统一结构守卫（ADR-0003、ADR-0020 `G-01` / `G-07` / `G-08` / `G-11` / `G-12`）。
 //!
 //! 统一替代原分散在 `crates/{approval-policy,command-guard,provider-common,security-redact,workspace-sandbox}/tests/layering.rs`
-//! 的 5 份重复清单解析与去注释词法器，共享单份实现并随 `src-tauri` 的 `integration` 二进制执行。
+//! 的 5 份重复清单解析与去注释词法器，共享单份 `common::rust_lexer` 实现并随 `src-tauri` 的 `integration` 二进制执行。
 
 use std::collections::{BTreeSet, HashMap};
 use std::path::{Path, PathBuf};
 
 use toml::{Table, Value};
+
+use super::common::rust_lexer::{TokKind, matching_close, prod_tokens, rust_files, tokenize};
 
 const FORBIDDEN_BASE_CRATE_DEPS: &[&str] = &[
     "agent-core",
@@ -87,18 +89,12 @@ const BUILTIN_TOOL_LITERALS: &[&str] = &[
     "terminal_exec",
 ];
 
-#[derive(Debug, Clone, PartialEq, Eq)]
-enum TokKind {
-    Ident(String),
-    StrLit(String),
-    Punct(char),
-}
-
-#[derive(Debug, Clone)]
-struct Tok {
-    line: usize,
-    kind: TokKind,
-}
+const DUPLICATE_LEXER_FNS: &[&str] = &[
+    "code_only",
+    "tokenize_source",
+    "tokenize_approval_preserving_strings",
+    "strip_rust_comments_and_strings",
+];
 
 fn workspace_root() -> PathBuf {
     Path::new(env!("CARGO_MANIFEST_DIR")).join("..")
@@ -215,252 +211,6 @@ fn missing_provider_common_dep(manifests: &HashMap<String, Vec<String>>) -> Vec<
     missing
 }
 
-fn try_parse_raw_string(chars: &[char], start: usize, line: &mut usize) -> Option<(usize, String)> {
-    let mut i = if chars[start] == 'b' {
-        start + 2
-    } else {
-        start + 1
-    };
-    let mut hashes = 0usize;
-    while i < chars.len() && chars[i] == '#' {
-        hashes += 1;
-        i += 1;
-    }
-    if chars.get(i) != Some(&'"') {
-        return None;
-    }
-    i += 1;
-    let body_start = i;
-    while i < chars.len() {
-        if chars[i] == '\n' {
-            *line += 1;
-        }
-        if chars[i] == '"' {
-            let mut matched = 0usize;
-            while matched < hashes && chars.get(i + 1 + matched) == Some(&'#') {
-                matched += 1;
-            }
-            if matched == hashes {
-                let body: String = chars[body_start..i].iter().collect();
-                return Some((i + 1 + hashes, body));
-            }
-        }
-        i += 1;
-    }
-    let body: String = chars[body_start..].iter().collect();
-    Some((chars.len(), body))
-}
-
-fn skip_quoted_string(chars: &[char], start: usize, line: &mut usize) -> (usize, String) {
-    let mut i = start;
-    let mut body = String::new();
-    while i < chars.len() {
-        let ch = chars[i];
-        if ch == '\n' {
-            *line += 1;
-        }
-        if ch == '\\' && i + 1 < chars.len() {
-            let next = chars[i + 1];
-            if next == '\n' {
-                *line += 1;
-            }
-            body.push(next);
-            i += 2;
-            continue;
-        }
-        i += 1;
-        if ch == '"' {
-            break;
-        }
-        body.push(ch);
-    }
-    (i, body)
-}
-
-fn char_literal_len(chars: &[char], start: usize) -> Option<usize> {
-    match (chars.get(start + 1), chars.get(start + 2)) {
-        (Some('\\'), _) => chars[start + 2..]
-            .iter()
-            .position(|&ch| ch == '\'' || ch == '\n')
-            .and_then(|p| (chars[start + 2 + p] == '\'').then_some(p + 3)),
-        (Some(ch), Some('\'')) if *ch != '\n' => Some(3),
-        _ => None,
-    }
-}
-
-/// 剥离 `//` 行注释、嵌套 `/* ... */` 块注释与字符字面量，区分标识符、字符串字面量与标点。
-fn tokenize_source(source: &str) -> Vec<Tok> {
-    let chars: Vec<char> = source.chars().collect();
-    let len = chars.len();
-    let mut i = 0usize;
-    let mut line = 1usize;
-    let mut block_depth = 0usize;
-    let mut out = Vec::new();
-
-    while i < len {
-        let c = chars[i];
-        if c == '\n' {
-            line += 1;
-            i += 1;
-            continue;
-        }
-        if block_depth > 0 {
-            if c == '/' && chars.get(i + 1) == Some(&'*') {
-                block_depth += 1;
-                i += 2;
-            } else if c == '*' && chars.get(i + 1) == Some(&'/') {
-                block_depth -= 1;
-                i += 2;
-            } else {
-                i += 1;
-            }
-            continue;
-        }
-        if c == '/' && chars.get(i + 1) == Some(&'/') {
-            while i < len && chars[i] != '\n' {
-                i += 1;
-            }
-            continue;
-        }
-        if c == '/' && chars.get(i + 1) == Some(&'*') {
-            block_depth = 1;
-            i += 2;
-            continue;
-        }
-        if c == 'r' || (c == 'b' && chars.get(i + 1) == Some(&'r')) {
-            let start_line = line;
-            if let Some((next_i, body)) = try_parse_raw_string(&chars, i, &mut line) {
-                out.push(Tok {
-                    line: start_line,
-                    kind: TokKind::StrLit(body),
-                });
-                i = next_i;
-                continue;
-            }
-        }
-        if c == '"' || (c == 'b' && chars.get(i + 1) == Some(&'"')) {
-            let start_line = line;
-            let content_start = if c == 'b' { i + 2 } else { i + 1 };
-            let (next_i, body) = skip_quoted_string(&chars, content_start, &mut line);
-            out.push(Tok {
-                line: start_line,
-                kind: TokKind::StrLit(body),
-            });
-            i = next_i;
-            continue;
-        }
-        if c == '\'' {
-            if let Some(skip) = char_literal_len(&chars, i) {
-                i += skip;
-                continue;
-            }
-            out.push(Tok {
-                line,
-                kind: TokKind::Punct('\''),
-            });
-            i += 1;
-            continue;
-        }
-        if c.is_whitespace() {
-            i += 1;
-            continue;
-        }
-        if c.is_alphanumeric() || c == '_' {
-            let start = i;
-            while i < len && (chars[i].is_alphanumeric() || chars[i] == '_') {
-                i += 1;
-            }
-            out.push(Tok {
-                line,
-                kind: TokKind::Ident(chars[start..i].iter().collect()),
-            });
-            continue;
-        }
-        out.push(Tok {
-            line,
-            kind: TokKind::Punct(c),
-        });
-        i += 1;
-    }
-
-    out
-}
-
-fn matching_close(toks: &[Tok], open: usize) -> usize {
-    let (left, right) = match toks[open].kind {
-        TokKind::Punct('[') => ('[', ']'),
-        TokKind::Punct('(') => ('(', ')'),
-        _ => ('{', '}'),
-    };
-    let mut depth = 0usize;
-    for (idx, tok) in toks.iter().enumerate().skip(open) {
-        if tok.kind == TokKind::Punct(left) {
-            depth += 1;
-        } else if tok.kind == TokKind::Punct(right) {
-            depth -= 1;
-            if depth == 0 {
-                return idx;
-            }
-        }
-    }
-    toks.len()
-}
-
-fn is_cfg_test_attr(toks: &[Tok], i: usize) -> bool {
-    toks[i].kind == TokKind::Punct('#')
-        && toks
-            .get(i + 1)
-            .is_some_and(|t| t.kind == TokKind::Punct('['))
-        && toks
-            .get(i + 2)
-            .is_some_and(|t| t.kind == TokKind::Ident("cfg".to_owned()))
-        && toks
-            .get(i + 3)
-            .is_some_and(|t| t.kind == TokKind::Punct('('))
-        && toks
-            .get(i + 4)
-            .is_some_and(|t| t.kind == TokKind::Ident("test".to_owned()))
-        && toks
-            .get(i + 5)
-            .is_some_and(|t| t.kind == TokKind::Punct(')'))
-        && toks
-            .get(i + 6)
-            .is_some_and(|t| t.kind == TokKind::Punct(']'))
-}
-
-/// 提取生产代码 token 流：精确跳过被 `#[cfg(test)]` 修饰的单个语句或块。
-fn prod_tokens(source: &str) -> Vec<Tok> {
-    let toks = tokenize_source(source);
-    let mut out = Vec::new();
-    let mut i = 0usize;
-    while i < toks.len() {
-        if is_cfg_test_attr(&toks, i) {
-            i += 7;
-            while i + 1 < toks.len()
-                && toks[i].kind == TokKind::Punct('#')
-                && toks[i + 1].kind == TokKind::Punct('[')
-            {
-                i = matching_close(&toks, i + 1).saturating_add(1);
-            }
-            while i < toks.len() {
-                if toks[i].kind == TokKind::Punct(';') {
-                    i += 1;
-                    break;
-                }
-                if toks[i].kind == TokKind::Punct('{') {
-                    i = matching_close(&toks, i).saturating_add(1);
-                    break;
-                }
-                i += 1;
-            }
-            continue;
-        }
-        out.push(toks[i].clone());
-        i += 1;
-    }
-    out
-}
-
 fn find_fn_defs_matching(source: &str, pred: impl Fn(&str) -> bool) -> Vec<(usize, String)> {
     let toks = prod_tokens(source);
     let mut hits = Vec::new();
@@ -526,23 +276,6 @@ fn find_hardcoded_builtin_tool_refs(source: &str) -> Vec<(usize, String)> {
         }
     }
     hits
-}
-
-fn rust_files(dir: &Path) -> Vec<PathBuf> {
-    let mut files = Vec::new();
-    if !dir.is_dir() {
-        return files;
-    }
-    for entry in std::fs::read_dir(dir).expect("读取目录失败") {
-        let path = entry.expect("读取目录项失败").path();
-        if path.is_dir() {
-            files.extend(rust_files(&path));
-        } else if path.extension().is_some_and(|e| e == "rs") {
-            files.push(path);
-        }
-    }
-    files.sort();
-    files
 }
 
 fn workspace_src_dirs_except(root: &Path, excluded_crate: &str) -> Vec<PathBuf> {
@@ -965,5 +698,250 @@ fn approval_policy_prod_sources_have_no_hardcoded_builtin_tool_names() {
     assert!(
         offending.is_empty(),
         "crates/approval-policy/src 生产代码禁止硬编码内置工具名字面量或常量（G-11）：{offending:#?}"
+    );
+}
+
+// --- G-12：锁中毒恢复统一收敛到 agent_core::sync，且生产代码禁新增 let_underscore_must_use 豁免 ---
+
+fn find_scattered_poison_recoveries(source: &str) -> Vec<(usize, String)> {
+    let toks = prod_tokens(source);
+    let mut hits = Vec::new();
+    let mut i = 0usize;
+    while i < toks.len() {
+        if let TokKind::Ident(id) = &toks[i].kind {
+            if id == "PoisonError" {
+                hits.push((toks[i].line, "PoisonError".to_owned()));
+                i += 1;
+                continue;
+            }
+            if id == "unwrap_or_else"
+                && i >= 4
+                && toks[i - 1].kind == TokKind::Punct('.')
+                && toks[i - 2].kind == TokKind::Punct(')')
+                && toks[i - 3].kind == TokKind::Punct('(')
+                && matches!(
+                    &toks[i - 4].kind,
+                    TokKind::Ident(m) if matches!(m.as_str(), "lock" | "read" | "write")
+                )
+                && toks
+                    .get(i + 1)
+                    .is_some_and(|t| t.kind == TokKind::Punct('('))
+            {
+                let close = matching_close(&toks, i + 1).min(toks.len());
+                if toks[i + 2..close]
+                    .iter()
+                    .any(|t| t.kind == TokKind::Ident("into_inner".to_owned()))
+                {
+                    hits.push((toks[i].line, "unwrap_or_else(...into_inner)".to_owned()));
+                    i = close + 1;
+                    continue;
+                }
+            }
+        }
+        i += 1;
+    }
+    hits
+}
+
+fn find_let_underscore_must_use_allows(source: &str) -> Vec<usize> {
+    let toks = prod_tokens(source);
+    let mut hits = Vec::new();
+    let mut i = 0usize;
+    while i + 1 < toks.len() {
+        if toks[i].kind == TokKind::Punct('#') {
+            let bracket_idx = if toks[i + 1].kind == TokKind::Punct('[') {
+                Some(i + 1)
+            } else if toks[i + 1].kind == TokKind::Punct('!')
+                && toks
+                    .get(i + 2)
+                    .is_some_and(|t| t.kind == TokKind::Punct('['))
+            {
+                Some(i + 2)
+            } else {
+                None
+            };
+            if let Some(open) = bracket_idx {
+                let close = matching_close(&toks, open).min(toks.len());
+                let body = &toks[open + 1..close];
+                let has_allow_or_expect = body.iter().any(
+                    |t| matches!(&t.kind, TokKind::Ident(id) if id == "allow" || id == "expect"),
+                );
+                let targets_lint = body.iter().any(|t| {
+                    matches!(
+                        &t.kind,
+                        TokKind::Ident(id) if id == "let_underscore_must_use"
+                    )
+                });
+                if has_allow_or_expect && targets_lint {
+                    hits.push(toks[i].line);
+                }
+                i = close + 1;
+                continue;
+            }
+        }
+        i += 1;
+    }
+    hits
+}
+
+#[test]
+fn shared_rust_lexer_handles_nested_comments_raw_strings_chars_and_cfg_test() {
+    let src = "\
+/* 外层 /* 内层 */ 仍在注释里 fn fake() {} */
+let a = r#\"inner \"quote\" fn fake2() {}\"#;
+let b = br##\"bytes \"# \"##;
+let c = b'\"';
+let kw = r#match;
+fn keep<'a>(x: &'a str) -> &'a str { x }
+#[cfg(test)]
+#[allow(dead_code)]
+mod unit { fn only_test() {} }
+fn after_test() {}
+";
+    let all = tokenize(src);
+    assert!(
+        all.iter()
+            .any(|t| t.kind == TokKind::Ident("keep".to_owned()))
+    );
+    assert!(
+        all.iter()
+            .any(|t| t.kind == TokKind::Ident("only_test".to_owned()))
+    );
+    assert!(
+        all.iter()
+            .any(|t| t.kind == TokKind::Ident("match".to_owned()))
+    );
+    assert!(
+        !all.iter()
+            .any(|t| t.kind == TokKind::Ident("fake".to_owned()))
+    );
+    assert!(
+        !all.iter()
+            .any(|t| t.kind == TokKind::Ident("fake2".to_owned()))
+    );
+
+    let prod = prod_tokens(src);
+    assert!(
+        prod.iter()
+            .any(|t| t.kind == TokKind::Ident("keep".to_owned()))
+    );
+    assert!(
+        prod.iter()
+            .any(|t| t.kind == TokKind::Ident("after_test".to_owned()))
+    );
+    assert!(
+        !prod
+            .iter()
+            .any(|t| t.kind == TokKind::Ident("only_test".to_owned()))
+    );
+
+    assert!(prod_tokens("#![cfg(test)]\nfn test_only_file() {}\n").is_empty());
+}
+
+#[test]
+fn tauri_tests_share_single_rust_lexer_module() {
+    let tests_dir = workspace_root().join("src-tauri/tests");
+    let shared_rel = Path::new("common").join("rust_lexer.rs");
+    let mut duplicates = Vec::new();
+    let mut scanned = 0usize;
+    for file in rust_files(&tests_dir) {
+        let rel = file.strip_prefix(&tests_dir).unwrap_or(&file);
+        if rel == shared_rel {
+            continue;
+        }
+        scanned += 1;
+        let src = std::fs::read_to_string(&file).expect("读取测试源码失败");
+        for (line, func) in find_fn_defs_matching(&src, |n| DUPLICATE_LEXER_FNS.contains(&n)) {
+            duplicates.push(format!("{}:{line}: fn {func}", file.display()));
+        }
+    }
+    assert!(scanned >= 5, "应扫描到 src-tauri/tests 下的测试文件");
+    assert!(
+        duplicates.is_empty(),
+        "src-tauri/tests/ 须复用 common/rust_lexer.rs，禁止重复定义词法器：{duplicates:#?}"
+    );
+}
+
+#[test]
+fn g12_poison_recovery_and_let_underscore_allows_are_centralized() {
+    // 负向样例：散落 PoisonError / unwrap_or_else(...into_inner) 与新增 allow(clippy::let_underscore_must_use) 必须被拦截。
+    let bad_poison = "\
+let g1 = m.lock().unwrap_or_else(|p| p.into_inner());
+let g2 = rw.read().unwrap_or_else(PoisonError::into_inner);
+let g3 = rw.write().unwrap_or_else(|e| e.into_inner());
+let g4: PoisonError<u8>;
+";
+    assert_eq!(
+        find_scattered_poison_recoveries(bad_poison),
+        vec![
+            (1, "unwrap_or_else(...into_inner)".to_owned()),
+            (2, "unwrap_or_else(...into_inner)".to_owned()),
+            (3, "unwrap_or_else(...into_inner)".to_owned()),
+            (4, "PoisonError".to_owned()),
+        ]
+    );
+    assert!(
+        find_scattered_poison_recoveries(
+            "// m.lock().unwrap_or_else(|p| p.into_inner())\nlet g = lock_unpoisoned(&m);\nlet buf = writer.into_inner();\n#[cfg(test)]\nmod t { fn f() { let _ = m.lock().unwrap_or_else(|p| p.into_inner()); } }\n"
+        )
+        .is_empty()
+    );
+
+    let bad_allow = "\
+#[allow(clippy::let_underscore_must_use)]
+fn a() {}
+#![expect(clippy::let_underscore_must_use)]
+";
+    assert_eq!(find_let_underscore_must_use_allows(bad_allow), vec![1, 3]);
+    assert!(
+        find_let_underscore_must_use_allows(
+            "// #[allow(clippy::let_underscore_must_use)]\n#[cfg(test)]\n#[allow(clippy::let_underscore_must_use)]\nfn t() {}\n"
+        )
+        .is_empty()
+    );
+
+    // 真仓全量生产源码扫描。
+    let root = workspace_root();
+    let mut poison_hits = Vec::new();
+    let mut allow_hits = Vec::new();
+    let mut scan_dirs = vec![root.join("src-tauri/src")];
+    for entry in std::fs::read_dir(root.join("crates")).expect("读取 crates/ 失败") {
+        let dir = entry.expect("读取目录项失败").path();
+        if dir.is_dir() {
+            scan_dirs.push(dir.join("src"));
+        }
+    }
+
+    for dir in scan_dirs {
+        for file in rust_files(&dir) {
+            if file.file_name().and_then(|s| s.to_str()) == Some("tests.rs") {
+                continue;
+            }
+            let rel = file
+                .strip_prefix(&root)
+                .unwrap_or(&file)
+                .to_string_lossy()
+                .replace('\\', "/");
+            let src = std::fs::read_to_string(&file).expect("读取源码失败");
+            if rel != "crates/agent-core/src/sync.rs" {
+                for (line, what) in find_scattered_poison_recoveries(&src) {
+                    poison_hits.push(format!("{rel}:{line}: {what}"));
+                }
+            }
+            if rel != "src-tauri/src/commands.rs" {
+                for line in find_let_underscore_must_use_allows(&src) {
+                    allow_hits.push(format!("{rel}:{line}"));
+                }
+            }
+        }
+    }
+
+    assert!(
+        poison_hits.is_empty(),
+        "G-12：生产代码锁中毒恢复须统一调用 agent_core::{{lock,read,write}}_unpoisoned，发现散落写法：{poison_hits:#?}"
+    );
+    assert!(
+        allow_hits.is_empty(),
+        "G-12：除 src-tauri/src/commands.rs（Tauri 宏展开）外，生产代码禁止 allow/expect(clippy::let_underscore_must_use)：{allow_hits:#?}"
     );
 }

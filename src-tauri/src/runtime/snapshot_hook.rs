@@ -15,7 +15,7 @@ use std::sync::{Arc, Mutex};
 
 use agent_core::{
     AgentEvent, BoxFuture, CapturedFileChange, CoreError, FileSnapshotRecord, FileSnapshotRecorder,
-    Hook, Storage, ToolCallContext, ToolOutput,
+    Hook, Storage, ToolCallContext, ToolOutput, lock_unpoisoned,
 };
 
 use super::now_unix_ms;
@@ -39,10 +39,7 @@ pub struct TurnFileSnapshotHook {
 
 impl fmt::Debug for TurnFileSnapshotHook {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        let guard = self
-            .state
-            .lock()
-            .unwrap_or_else(|poisoned| poisoned.into_inner());
+        let guard = lock_unpoisoned(&self.state);
         f.debug_struct("TurnFileSnapshotHook")
             .field("session_id", &self.session_id)
             .field("run_id", &self.run_id)
@@ -69,10 +66,7 @@ impl TurnFileSnapshotHook {
     pub async fn flush(&self) -> Result<(), CoreError> {
         let _flush_guard = self.flush_lock.lock().await;
         let batch: Vec<FileSnapshotRecord> = {
-            let guard = self
-                .state
-                .lock()
-                .unwrap_or_else(|poisoned| poisoned.into_inner());
+            let guard = lock_unpoisoned(&self.state);
             if guard.pending.is_empty() {
                 return Ok(());
             }
@@ -83,10 +77,7 @@ impl TurnFileSnapshotHook {
             .append_file_snapshots(&self.session_id, &batch)
             .await?;
 
-        let mut guard = self
-            .state
-            .lock()
-            .unwrap_or_else(|poisoned| poisoned.into_inner());
+        let mut guard = lock_unpoisoned(&self.state);
         let remove_len = committed_len.min(guard.pending.len());
         guard.pending.drain(..remove_len);
         Ok(())
@@ -96,20 +87,13 @@ impl TurnFileSnapshotHook {
     #[cfg(test)]
     #[must_use]
     pub(crate) fn pending_count(&self) -> usize {
-        self.state
-            .lock()
-            .unwrap_or_else(|poisoned| poisoned.into_inner())
-            .pending
-            .len()
+        lock_unpoisoned(&self.state).pending.len()
     }
 }
 
 impl FileSnapshotRecorder for TurnFileSnapshotHook {
     fn record_file_change(&self, change: CapturedFileChange) -> Result<(), CoreError> {
-        let mut guard = self
-            .state
-            .lock()
-            .unwrap_or_else(|poisoned| poisoned.into_inner());
+        let mut guard = lock_unpoisoned(&self.state);
         let Some(turn_seq) = guard.turn_seq else {
             return Err(CoreError::Internal {
                 message: format!(
@@ -150,10 +134,7 @@ impl Hook for TurnFileSnapshotHook {
         } = event
             && session_id == &self.session_id
         {
-            let mut guard = self
-                .state
-                .lock()
-                .unwrap_or_else(|poisoned| poisoned.into_inner());
+            let mut guard = lock_unpoisoned(&self.state);
             guard.turn_seq = Some(*turn_seq);
         }
         Box::pin(std::future::ready(()))

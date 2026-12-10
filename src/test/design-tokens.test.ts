@@ -337,11 +337,9 @@ describe("T-006 填充层可分辨度", () => {
 describe("T-044 输入舱遮挡渐变", () => {
   const css = stripComments(CSS);
 
-  // design-guard 只扫 TSX 里的 class token，@utility 块里的渐变没人看管；
-  // 这里把"全站只有一条渐变、且它只能待在 composer-fade 里"钉死。
-  it("全站只有 .composer-fade 一条渐变，且它是画布实色到透明的线性渐变", () => {
-    expect(css.match(/gradient\(/gi) ?? []).toHaveLength(1);
-
+  // 全站 CSS 渐变数量上限（仅 @utility composer-fade 内允许 1 条 linear-gradient）已收口至
+  // hx check arch（G-09 / H-040）；此处补充锁定 composer-fade 的语义配色内容。
+  it("composer-fade 使用画布实色到透明的线性渐变", () => {
     const body = blockBody(css, "@utility composer-fade");
     expect(body).not.toBeNull();
     expect(body).toContain("linear-gradient(");

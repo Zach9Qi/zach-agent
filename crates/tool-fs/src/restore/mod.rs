@@ -14,7 +14,7 @@ use std::fs::{self, File, OpenOptions};
 use std::io::{ErrorKind, Read, Write};
 use std::path::{Path, PathBuf};
 
-use agent_core::FileSnapshotPreState;
+use agent_core::{FileSnapshotPreState, ignore_cleanup_err};
 use workspace_sandbox::strip_display_path;
 
 use self::preflight::{
@@ -346,7 +346,7 @@ fn rollback_applied(backups: &[BackupItem]) {
                     .truncate(true)
                     .open(&item.path)
                 {
-                    let _ = file.write_all(prev).and_then(|()| file.flush());
+                    ignore_cleanup_err(file.write_all(prev).and_then(|()| file.flush()));
                 }
             }
             None => {
@@ -354,14 +354,14 @@ fn rollback_applied(backups: &[BackupItem]) {
                     && !is_symlink_or_reparse_link(&item.path, &meta)
                     && !meta.is_dir()
                 {
-                    let _ = fs::remove_file(&item.path);
+                    ignore_cleanup_err(fs::remove_file(&item.path));
                 }
                 for dir in item.created_dirs.iter().rev() {
                     if let Ok(meta) = fs::symlink_metadata(dir)
                         && !is_symlink_or_reparse_link(dir, &meta)
                         && meta.is_dir()
                     {
-                        let _ = fs::remove_dir(dir);
+                        ignore_cleanup_err(fs::remove_dir(dir));
                     }
                 }
             }
@@ -397,7 +397,7 @@ fn cleanup_created_parents(created_parents: &[String], allowed_roots: &[PathBuf]
         if !is_safe_directory_to_remove(&dir, &key, allowed_roots) {
             continue;
         }
-        let _ = fs::remove_dir(&dir);
+        ignore_cleanup_err(fs::remove_dir(&dir));
     }
 }
 

@@ -6,7 +6,7 @@ use std::sync::Weak;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
 
-use agent_core::{ApprovalBroker, CancelSource};
+use agent_core::{ApprovalBroker, CancelSource, ignore_cleanup_err, lock_unpoisoned};
 use approval_policy::ApprovalPolicyEngine;
 use tauri::ipc::Channel;
 use tool_terminal::ShellKind;
@@ -143,10 +143,7 @@ impl RunRegistry {
         session_id: &str,
         run_id: &str,
     ) -> Result<(CancelSource, Arc<ApprovalBroker>), IpcError> {
-        let mut guard = self
-            .active
-            .lock()
-            .unwrap_or_else(|poisoned| poisoned.into_inner());
+        let mut guard = lock_unpoisoned(&self.active);
         if let Some(slot) = guard.get(session_id) {
             let reason = match slot {
                 SessionSlot::Running { .. } => {
@@ -177,10 +174,7 @@ impl RunRegistry {
 
     /// 抢占指定会话的删除独占槽位；若该会话正在运行、正在删除或正在更新工作区，立即返回 `RUN_ALREADY_ACTIVE`。
     pub fn try_acquire_delete(&self, session_id: &str) -> Result<DeleteSlotGuard<'_>, IpcError> {
-        let mut guard = self
-            .active
-            .lock()
-            .unwrap_or_else(|poisoned| poisoned.into_inner());
+        let mut guard = lock_unpoisoned(&self.active);
         if let Some(slot) = guard.get(session_id) {
             let reason = match slot {
                 SessionSlot::Running { .. } => {
@@ -206,10 +200,7 @@ impl RunRegistry {
         &self,
         session_id: &str,
     ) -> Result<WorkspaceSlotGuard<'_>, IpcError> {
-        let mut guard = self
-            .active
-            .lock()
-            .unwrap_or_else(|poisoned| poisoned.into_inner());
+        let mut guard = lock_unpoisoned(&self.active);
         if let Some(slot) = guard.get(session_id) {
             let reason = match slot {
                 SessionSlot::Running { .. } => {
@@ -233,10 +224,7 @@ impl RunRegistry {
     /// 校验指定会话当前未占用任何活跃槽位（`Running` / `Deleting` / `UpdatingWorkspace` / `Rewinding`）；
     /// 若存在活跃槽位，立即返回 `RUN_ALREADY_ACTIVE`（供 `preview_rewind` 只读前置检查使用）。
     pub fn ensure_idle(&self, session_id: &str) -> Result<(), IpcError> {
-        let guard = self
-            .active
-            .lock()
-            .unwrap_or_else(|poisoned| poisoned.into_inner());
+        let guard = lock_unpoisoned(&self.active);
         if let Some(slot) = guard.get(session_id) {
             let reason = match slot {
                 SessionSlot::Running { .. } => {
@@ -255,10 +243,7 @@ impl RunRegistry {
 
     /// 抢占指定会话的回退独占槽位；若该会话处于任意活跃态，立即返回 `RUN_ALREADY_ACTIVE`。
     pub fn try_acquire_rewind(&self, session_id: &str) -> Result<RewindSlotGuard<'_>, IpcError> {
-        let mut guard = self
-            .active
-            .lock()
-            .unwrap_or_else(|poisoned| poisoned.into_inner());
+        let mut guard = lock_unpoisoned(&self.active);
         if let Some(slot) = guard.get(session_id) {
             let reason = match slot {
                 SessionSlot::Running { .. } => {
@@ -286,10 +271,7 @@ impl RunRegistry {
         run_id: &str,
         context: RunApprovalContext,
     ) {
-        let mut guard = self
-            .active
-            .lock()
-            .unwrap_or_else(|poisoned| poisoned.into_inner());
+        let mut guard = lock_unpoisoned(&self.active);
         if let Some(SessionSlot::Running {
             run_id: current,
             approval_context,
@@ -307,10 +289,7 @@ impl RunRegistry {
         session_id: &str,
         run_id: &str,
     ) -> Option<RunningApprovalSlot> {
-        let guard = self
-            .active
-            .lock()
-            .unwrap_or_else(|poisoned| poisoned.into_inner());
+        let guard = lock_unpoisoned(&self.active);
         match guard.get(session_id) {
             Some(SessionSlot::Running {
                 run_id: current,
@@ -329,10 +308,7 @@ impl RunRegistry {
 
     /// 仅当登记的 `Running` 槽位 `run_id` 匹配时释放会话槽位（并随槽位回收审批串行锁）。
     pub fn release(&self, session_id: &str, run_id: &str) {
-        let mut guard = self
-            .active
-            .lock()
-            .unwrap_or_else(|poisoned| poisoned.into_inner());
+        let mut guard = lock_unpoisoned(&self.active);
         if matches!(
             guard.get(session_id),
             Some(SessionSlot::Running { run_id: current, .. }) if current == run_id
@@ -342,30 +318,21 @@ impl RunRegistry {
     }
 
     fn release_delete(&self, session_id: &str) {
-        let mut guard = self
-            .active
-            .lock()
-            .unwrap_or_else(|poisoned| poisoned.into_inner());
+        let mut guard = lock_unpoisoned(&self.active);
         if matches!(guard.get(session_id), Some(SessionSlot::Deleting)) {
             guard.remove(session_id);
         }
     }
 
     fn release_workspace_update(&self, session_id: &str) {
-        let mut guard = self
-            .active
-            .lock()
-            .unwrap_or_else(|poisoned| poisoned.into_inner());
+        let mut guard = lock_unpoisoned(&self.active);
         if matches!(guard.get(session_id), Some(SessionSlot::UpdatingWorkspace)) {
             guard.remove(session_id);
         }
     }
 
     fn release_rewind(&self, session_id: &str) {
-        let mut guard = self
-            .active
-            .lock()
-            .unwrap_or_else(|poisoned| poisoned.into_inner());
+        let mut guard = lock_unpoisoned(&self.active);
         if matches!(guard.get(session_id), Some(SessionSlot::Rewinding)) {
             guard.remove(session_id);
         }
@@ -375,10 +342,7 @@ impl RunRegistry {
     #[must_use]
     pub fn cancel(&self, session_id: &str, run_id: Option<&str>) -> bool {
         let target = {
-            let guard = self
-                .active
-                .lock()
-                .unwrap_or_else(|poisoned| poisoned.into_inner());
+            let guard = lock_unpoisoned(&self.active);
             guard.get(session_id).and_then(|slot| match slot {
                 SessionSlot::Running {
                     run_id: current,
@@ -404,49 +368,34 @@ impl RunRegistry {
     /// 查询指定会话当前是否被活跃运行（`Running`）占用。
     #[must_use]
     pub fn is_active(&self, session_id: &str) -> bool {
-        let guard = self
-            .active
-            .lock()
-            .unwrap_or_else(|poisoned| poisoned.into_inner());
+        let guard = lock_unpoisoned(&self.active);
         matches!(guard.get(session_id), Some(SessionSlot::Running { .. }))
     }
 
     /// 查询指定会话当前是否被删除独占槽位（`Deleting`）占用。
     #[must_use]
     pub fn is_deleting(&self, session_id: &str) -> bool {
-        let guard = self
-            .active
-            .lock()
-            .unwrap_or_else(|poisoned| poisoned.into_inner());
+        let guard = lock_unpoisoned(&self.active);
         matches!(guard.get(session_id), Some(SessionSlot::Deleting))
     }
 
     /// 查询指定会话当前是否被工作区更新独占槽位（`UpdatingWorkspace`）占用。
     #[must_use]
     pub fn is_updating_workspace(&self, session_id: &str) -> bool {
-        let guard = self
-            .active
-            .lock()
-            .unwrap_or_else(|poisoned| poisoned.into_inner());
+        let guard = lock_unpoisoned(&self.active);
         matches!(guard.get(session_id), Some(SessionSlot::UpdatingWorkspace))
     }
 
     /// 查询指定会话当前是否被回退独占槽位（`Rewinding`）占用。
     #[must_use]
     pub fn is_rewinding(&self, session_id: &str) -> bool {
-        let guard = self
-            .active
-            .lock()
-            .unwrap_or_else(|poisoned| poisoned.into_inner());
+        let guard = lock_unpoisoned(&self.active);
         matches!(guard.get(session_id), Some(SessionSlot::Rewinding))
     }
 
     #[cfg(test)]
     pub(super) fn active_slot_count(&self) -> usize {
-        self.active
-            .lock()
-            .unwrap_or_else(|poisoned| poisoned.into_inner())
-            .len()
+        lock_unpoisoned(&self.active).len()
     }
 
     #[cfg(test)]
@@ -455,10 +404,7 @@ impl RunRegistry {
         session_id: &str,
         run_id: &str,
     ) -> Option<Weak<Mutex<()>>> {
-        let guard = self
-            .active
-            .lock()
-            .unwrap_or_else(|poisoned| poisoned.into_inner());
+        let guard = lock_unpoisoned(&self.active);
         match guard.get(session_id) {
             Some(SessionSlot::Running {
                 run_id: current,
@@ -471,10 +417,7 @@ impl RunRegistry {
 
     #[cfg(test)]
     pub(super) fn active_run_id_for_test(&self, session_id: &str) -> Option<String> {
-        let guard = self
-            .active
-            .lock()
-            .unwrap_or_else(|poisoned| poisoned.into_inner());
+        let guard = lock_unpoisoned(&self.active);
         match guard.get(session_id) {
             Some(SessionSlot::Running { run_id, .. }) => Some(run_id.clone()),
             _ => None,
@@ -512,7 +455,7 @@ impl StreamEmitter {
             event,
         };
         // 调用方 Webview 关闭时 Channel::send 返回错误，静默忽略以免后台任务 panic。
-        let _ = self.on_event.send(envelope);
+        ignore_cleanup_err(self.on_event.send(envelope));
     }
 }
 

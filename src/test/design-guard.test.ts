@@ -571,6 +571,54 @@ describe("design-guard：原生表单控件（行内控件宽度）", () => {
   });
 });
 
+describe("design-guard：侧栏表面禁用 bg-danger-soft（H-036）", () => {
+  it.each([
+    'export const C = () => <nav className="bg-surface-sidebar bg-danger-soft">错误</nav>;',
+    'export const C = () => <nav className="bg-surface-sidebar"><div className="bg-danger-soft">错误</div></nav>;',
+    'export const C = () => <nav className="bg-surface-sidebar"><div><span className="hover:bg-danger-soft">删除</span></div></nav>;',
+    'declare function cn(...v: unknown[]): string; declare const err: boolean; export const C = () => <aside className={cn("w-60", "bg-surface-sidebar")}><div className={cn(err && "bg-danger-soft")} /></aside>;',
+    'const SIDEBAR = "flex bg-surface-sidebar"; export const C = () => <nav className={SIDEBAR}><p className="bg-danger-soft">失败</p></nav>;',
+  ])("bg-surface-sidebar 子树内使用 bg-danger-soft 被拦截：%s", async (code) => {
+    await expectBlocked(`${code}\n`, "bg-surface-sidebar");
+  });
+
+  it("非侧栏表面及侧栏内经不透明表面（bg-surface-raised / bg-surface-canvas）隔断的 bg-danger-soft 放行", async () => {
+    const code = [
+      'export const A = () => <main className="bg-surface-canvas"><div className="bg-danger-soft text-danger">错误</div></main>;',
+      'export const B = () => <nav className="bg-surface-sidebar"><div className="bg-surface-raised"><div className="bg-danger-soft text-danger">弹层警告</div></div></nav>;',
+      'export const C = () => <nav className="bg-surface-sidebar"><span className="text-danger">纯文字错误</span></nav>;',
+      "",
+    ].join("\n");
+    expect(await guard(code)).toEqual([]);
+  });
+});
+
+describe("design-guard：data-tauri-drag-region 非交互后代透传（H-043）", () => {
+  it.each([
+    'export const C = () => <div data-tauri-drag-region><span>85%</span></div>;',
+    'export const C = () => <header data-tauri-drag-region><div data-tauri-drag-region><span>标题</span></div></header>;',
+    'export const C = () => <div data-tauri-drag-region><div className="flex"><span data-tauri-drag-region>标题</span></div></div>;',
+    'export const C = () => <div data-tauri-drag-region><svg aria-hidden /></div>;',
+    // 条件 pointer-events-none 不能保证稳定穿透，须拦截
+    'declare const off: boolean; export const C = () => <div data-tauri-drag-region><span className={off ? "pointer-events-none" : ""}>文本</span></div>;',
+  ])("drag-region 内漏挂属性的非交互后代被拦截：%s", async (code) => {
+    await expectBlocked(`${code}\n`, "data-tauri-drag-region");
+  });
+
+  it("后代同步挂 data-tauri-drag-region、pointer-events-none 子树、交互控件及纯交互控件组容器放行", async () => {
+    const code = [
+      "declare function Button(p: { children?: unknown; onClick?: () => void }): null;",
+      'export const A = () => <header data-tauri-drag-region><div data-tauri-drag-region><span data-tauri-drag-region>标题</span></div></header>;',
+      'export const B = () => <div data-tauri-drag-region><span className="pointer-events-none inline-flex"><span>zach-agent</span><svg aria-hidden /></span><Button>收起</Button></div>;',
+      'export const C = () => <header data-tauri-drag-region><button type="button"><span>关闭</span></button><div className="flex"><Button>最小化</Button><Button>关闭</Button></div></header>;',
+      'export const D = () => <div data-tauri-drag-region><div role="button" tabIndex={0}><span>操作</span></div></div>;',
+      'export const E = () => <div><span>普通非拖动区域</span></div>;',
+      "",
+    ].join("\n");
+    expect(await guard(code)).toEqual([]);
+  });
+});
+
 describe("design-guard：合法写法不被误伤", () => {
   it("布局括号、语义类、动画与实色焦点环", async () => {
     const classes = [

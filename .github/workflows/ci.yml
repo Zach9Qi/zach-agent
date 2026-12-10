@@ -220,6 +220,9 @@ jobs:
       - name: rs-clippy（含 workspace 级 too_many_lines 检查）
         run: cargo clippy --workspace --all-targets -- -D warnings
 
+      - name: rs-clippy-prod（G-12 生产目标禁吞 must_use 返回值）
+        run: cargo clippy --workspace --lib --bins -- -D warnings -D clippy::let_underscore_must_use
+
       - name: rs-test
         run: cargo test --workspace
 

@@ -1,6 +1,6 @@
 //! 运行期人工审批解析流：由 `SessionSlot::Running` 托管串行锁，持锁后二次复查活跃槽位。
 
-use agent_core::{ApprovalDecision, RiskLevel, ToolCallContext};
+use agent_core::{ApprovalDecision, RiskLevel, ToolCallContext, lock_unpoisoned};
 
 use crate::approval::validate_always_upgrade;
 use crate::dto::{
@@ -38,10 +38,7 @@ impl ChatRuntime {
             return Ok(ResolveApprovalAck { resolved: false });
         };
 
-        let _serial = initial_slot
-            .resolve_lock
-            .lock()
-            .unwrap_or_else(|poisoned| poisoned.into_inner());
+        let _serial = lock_unpoisoned(&initial_slot.resolve_lock);
 
         // 持锁后二次复查：若等锁期间运行已释放槽位则直接返回 false，同时确保读到最新挂载的 approval_context。
         let Some(active_slot) = self

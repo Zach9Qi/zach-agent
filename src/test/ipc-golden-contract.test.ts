@@ -1,4 +1,7 @@
+import ts from "typescript";
 import { afterEach, describe, expect, it, vi } from "vitest";
+
+import CHAT_SERVICE_SOURCE from "@/services/chat.ts?raw";
 
 import { applyStepEvent, buildTimelineRows } from "@/features/chat/trace-steps";
 import {
@@ -677,5 +680,427 @@ describe("双端黄金 DTO 契约对齐（共享 src/test/fixtures/session-ipc-g
     }
     expect(applyStepEvent([], committedEvent.runId, committedEvent)).toEqual([]);
     expect(applyStepEvent([], finishedEvent.runId, finishedEvent)).toEqual([]);
+  });
+});
+
+// ---- G-09：Rust DTO 枚举与前端 TS 类型 / 运行时错误码集合双向对齐扫描 ----
+
+const RUST_DTO_SOURCES = import.meta.glob<string>("../../src-tauri/src/dto/**/*.rs", {
+  query: "?raw",
+  import: "default",
+  eager: true,
+});
+
+const TS_TYPE_SOURCES = import.meta.glob<string>("../types/**/*.ts", {
+  query: "?raw",
+  import: "default",
+  eager: true,
+});
+
+type SerdeRenameRule = "lowercase" | "snake_case" | "SCREAMING_SNAKE_CASE" | "camelCase" | null;
+
+interface RustEnumMapping {
+  rustEnum: string;
+  tsType: string;
+  /** 若为 tagged union（如 StopReasonDto / ChatStreamEvent），填判别字段名；标量枚举省略。 */
+  tagField?: string;
+  /** 若前端内联在接口字段上（如 ChatMessageDto.role），填接口字段名。 */
+  interfaceField?: string;
+}
+
+const DUAL_ENUM_MAPPINGS: readonly RustEnumMapping[] = [
+  { rustEnum: "PlatformDto", tsType: "Platform" },
+  { rustEnum: "IpcErrorCode", tsType: "IpcErrorCode" },
+  { rustEnum: "ApprovalRiskLevelDto", tsType: "ApprovalRiskLevel" },
+  { rustEnum: "ApprovalDecisionDto", tsType: "ApprovalDecision" },
+  { rustEnum: "BuiltinToolPolicyActionDto", tsType: "BuiltinToolPolicyAction" },
+  { rustEnum: "PolicyEffectKindDto", tsType: "PolicyEffectKind" },
+  { rustEnum: "WorkspaceBoundaryDto", tsType: "WorkspaceBoundary" },
+  { rustEnum: "ProtocolKindDto", tsType: "ProtocolKind" },
+  { rustEnum: "ProviderPresetIdDto", tsType: "ProviderPresetId" },
+  { rustEnum: "AuthModeDto", tsType: "AuthMode" },
+  { rustEnum: "ReasoningEffortDto", tsType: "ReasoningEffort" },
+  { rustEnum: "TerminalShellPreferenceDto", tsType: "TerminalShellPreference" },
+  { rustEnum: "TerminalShellKindDto", tsType: "TerminalShellKind" },
+  { rustEnum: "TerminalShellSyntaxDto", tsType: "TerminalShellSyntax" },
+  { rustEnum: "ChatMessageRoleDto", tsType: "ChatMessageDto", interfaceField: "role" },
+  { rustEnum: "RunFinishedOutcomeDto", tsType: "RunFinishedOutcome" },
+  { rustEnum: "RewindFileActionDto", tsType: "RewindFileAction" },
+  { rustEnum: "StopReasonDto", tsType: "StopReasonDto", tagField: "kind" },
+  { rustEnum: "ImageSourceDto", tsType: "ImageSourceDto", tagField: "type" },
+  { rustEnum: "ToolResultContentDto", tsType: "ToolResultContentDto", tagField: "type" },
+  { rustEnum: "ToolCallStatusDto", tsType: "ToolCallStatus" },
+  { rustEnum: "TraceStepStatusDto", tsType: "TraceStepStatus" },
+  { rustEnum: "ToolOutputChannelDto", tsType: "ToolOutputChannel" },
+  { rustEnum: "ChatStreamEvent", tsType: "ChatStreamEvent", tagField: "type" },
+];
+
+function stripRustComments(src: string): string {
+  let out = "";
+  let i = 0;
+  let blockDepth = 0;
+  while (i < src.length) {
+    const ch = src[i] ?? "";
+    const next = src[i + 1] ?? "";
+    if (blockDepth > 0) {
+      if (ch === "/" && next === "*") {
+        blockDepth += 1;
+        i += 2;
+      } else if (ch === "*" && next === "/") {
+        blockDepth -= 1;
+        i += 2;
+      } else {
+        if (ch === "\n") out += "\n";
+        i += 1;
+      }
+      continue;
+    }
+    if (ch === "/" && next === "/") {
+      while (i < src.length && src[i] !== "\n") i += 1;
+      continue;
+    }
+    if (ch === "/" && next === "*") {
+      blockDepth = 1;
+      i += 2;
+      continue;
+    }
+    if (ch === '"') {
+      out += ch;
+      i += 1;
+      while (i < src.length) {
+        const c = src[i] ?? "";
+        out += c;
+        i += 1;
+        if (c === "\\" && i < src.length) {
+          out += src[i] ?? "";
+          i += 1;
+        } else if (c === '"') {
+          break;
+        }
+      }
+      continue;
+    }
+    out += ch;
+    i += 1;
+  }
+  return out;
+}
+
+function applySerdeRename(variant: string, rule: SerdeRenameRule): string {
+  if (!rule) return variant;
+  if (rule === "lowercase") return variant.toLowerCase();
+  if (rule === "camelCase") {
+    return variant.length === 0 ? variant : (variant[0] ?? "").toLowerCase() + variant.slice(1);
+  }
+  // 与 serde_derive rename_all = "snake_case" / "SCREAMING_SNAKE_CASE" 同口径：在大写字母边界插入下划线。
+  let snake = "";
+  for (let i = 0; i < variant.length; i += 1) {
+    const ch = variant[i] ?? "";
+    if (i > 0 && ch >= "A" && ch <= "Z") snake += "_";
+    snake += ch.toLowerCase();
+  }
+  return rule === "SCREAMING_SNAKE_CASE" ? snake.toUpperCase() : snake;
+}
+
+function splitTopLevelCommas(body: string): string[] {
+  const parts: string[] = [];
+  let depth = 0;
+  let start = 0;
+  for (let i = 0; i < body.length; i += 1) {
+    const ch = body[i];
+    if (ch === "{" || ch === "(" || ch === "[") depth += 1;
+    else if (ch === "}" || ch === ")" || ch === "]") depth = Math.max(0, depth - 1);
+    else if (ch === "," && depth === 0) {
+      parts.push(body.slice(start, i));
+      start = i + 1;
+    }
+  }
+  parts.push(body.slice(start));
+  return parts;
+}
+
+/** 从 `pub enum` 起始偏移向回收集紧邻它的全部外层 `#[...]` 属性文本（遇到其他语法符号即停，不串扰前置 struct）。 */
+function collectPrecedingAttrs(src: string, enumStart: number): string {
+  const attrs: string[] = [];
+  let pos = enumStart;
+  while (pos > 0) {
+    while (pos > 0 && /\s/.test(src[pos - 1] ?? "")) pos -= 1;
+    if (pos === 0 || src[pos - 1] !== "]") break;
+    let depth = 0;
+    let i = pos - 1;
+    while (i >= 0) {
+      if (src[i] === "]") depth += 1;
+      else if (src[i] === "[") {
+        depth -= 1;
+        if (depth === 0) break;
+      }
+      i -= 1;
+    }
+    if (i <= 0 || src[i - 1] !== "#") break;
+    attrs.push(src.slice(i - 1, pos));
+    pos = i - 1;
+  }
+  return attrs.reverse().join("\n");
+}
+
+function extractRustDtoEnums(rustSources: Record<string, string>): Map<string, string[]> {
+  const result = new Map<string, string[]>();
+  for (const raw of Object.values(rustSources)) {
+    const src = stripRustComments(raw);
+    const enumRe = /\bpub\s+enum\s+([A-Za-z_][A-Za-z0-9_]*)\s*\{/g;
+    for (const match of src.matchAll(enumRe)) {
+      const name = match[1];
+      if (!name || match.index === undefined) continue;
+      const attrs = collectPrecedingAttrs(src, match.index);
+      const bodyStart = match.index + match[0].length;
+      let depth = 1;
+      let i = bodyStart;
+      while (i < src.length && depth > 0) {
+        if (src[i] === "{") depth += 1;
+        else if (src[i] === "}") depth -= 1;
+        i += 1;
+      }
+      const body = src.slice(bodyStart, i - 1);
+      const renameAllMatch = /\brename_all\s*=\s*"([^"]+)"/.exec(attrs);
+      const rule = (renameAllMatch?.[1] ?? null) as SerdeRenameRule;
+
+      const variants: string[] = [];
+      for (const chunk of splitTopLevelCommas(body)) {
+        const trimmed = chunk.trim();
+        if (!trimmed) continue;
+        // 剥离变体前所有 #[...] 属性后再读取变体名
+        let cursor = 0;
+        let vAttrs = "";
+        while (cursor < trimmed.length) {
+          while (cursor < trimmed.length && /\s/.test(trimmed[cursor] ?? "")) cursor += 1;
+          if (trimmed[cursor] === "#" && trimmed[cursor + 1] === "[") {
+            let d = 0;
+            const start = cursor;
+            cursor += 1;
+            while (cursor < trimmed.length) {
+              if (trimmed[cursor] === "[") d += 1;
+              else if (trimmed[cursor] === "]") {
+                d -= 1;
+                cursor += 1;
+                if (d === 0) break;
+                continue;
+              }
+              cursor += 1;
+            }
+            vAttrs += trimmed.slice(start, cursor) + "\n";
+            continue;
+          }
+          break;
+        }
+        const vNameMatch = /^([A-Za-z_][A-Za-z0-9_]*)/.exec(trimmed.slice(cursor));
+        if (!vNameMatch?.[1]) continue;
+        const vName = vNameMatch[1];
+        const explicitRename = /#\[serde\([^)]*\brename\s*=\s*"([^"]+)"/.exec(vAttrs);
+        variants.push(explicitRename?.[1] ?? applySerdeRename(vName, rule));
+      }
+      result.set(name, [...new Set(variants)].sort());
+    }
+  }
+  return result;
+}
+
+function buildTsTypeIndex(tsSources: Record<string, string>) {
+  const typeAliases = new Map<string, ts.TypeNode>();
+  const interfaces = new Map<string, ts.InterfaceDeclaration>();
+  for (const [file, content] of Object.entries(tsSources)) {
+    const sf = ts.createSourceFile(file, content, ts.ScriptTarget.Latest, true, ts.ScriptKind.TS);
+    sf.forEachChild((node) => {
+      if (ts.isTypeAliasDeclaration(node)) typeAliases.set(node.name.text, node.type);
+      else if (ts.isInterfaceDeclaration(node)) interfaces.set(node.name.text, node);
+    });
+  }
+
+  function collectStringLiterals(node: ts.TypeNode, visited = new Set<string>()): string[] {
+    if (ts.isLiteralTypeNode(node) && ts.isStringLiteral(node.literal)) {
+      return [node.literal.text];
+    }
+    if (ts.isUnionTypeNode(node)) {
+      return node.types.flatMap((t) => collectStringLiterals(t, visited));
+    }
+    if (ts.isParenthesizedTypeNode(node)) {
+      return collectStringLiterals(node.type, visited);
+    }
+    if (ts.isTypeReferenceNode(node) && ts.isIdentifier(node.typeName)) {
+      const ref = node.typeName.text;
+      if (visited.has(ref)) return [];
+      const target = typeAliases.get(ref);
+      if (!target) return [];
+      const next = new Set(visited);
+      next.add(ref);
+      return collectStringLiterals(target, next);
+    }
+    return [];
+  }
+
+  function collectTaggedValues(node: ts.TypeNode, tagField: string): string[] {
+    if (ts.isUnionTypeNode(node)) {
+      return node.types.flatMap((t) => collectTaggedValues(t, tagField));
+    }
+    if (ts.isParenthesizedTypeNode(node)) {
+      return collectTaggedValues(node.type, tagField);
+    }
+    if (ts.isTypeLiteralNode(node)) {
+      for (const member of node.members) {
+        if (
+          ts.isPropertySignature(member) &&
+          member.type &&
+          ((ts.isIdentifier(member.name) && member.name.text === tagField) ||
+            (ts.isStringLiteral(member.name) && member.name.text === tagField))
+        ) {
+          return collectStringLiterals(member.type);
+        }
+      }
+    }
+    return [];
+  }
+
+  function resolveVariants(mapping: RustEnumMapping): string[] {
+    if (mapping.interfaceField) {
+      const iface = interfaces.get(mapping.tsType);
+      if (!iface) return [];
+      for (const member of iface.members) {
+        if (
+          ts.isPropertySignature(member) &&
+          member.type &&
+          ts.isIdentifier(member.name) &&
+          member.name.text === mapping.interfaceField
+        ) {
+          return [...new Set(collectStringLiterals(member.type))].sort();
+        }
+      }
+      return [];
+    }
+    const alias = typeAliases.get(mapping.tsType);
+    if (!alias) return [];
+    const raw = mapping.tagField
+      ? collectTaggedValues(alias, mapping.tagField)
+      : collectStringLiterals(alias);
+    return [...new Set(raw)].sort();
+  }
+
+  return { resolveVariants };
+}
+
+function extractChatServiceIpcErrorCodes(chatServiceSource: string): string[] {
+  const sf = ts.createSourceFile(
+    "src/services/chat.ts",
+    chatServiceSource,
+    ts.ScriptTarget.Latest,
+    true,
+    ts.ScriptKind.TS,
+  );
+  const codes: string[] = [];
+  function visit(node: ts.Node): void {
+    if (
+      ts.isVariableDeclaration(node) &&
+      ts.isIdentifier(node.name) &&
+      node.name.text === "IPC_ERROR_CODES" &&
+      node.initializer &&
+      ts.isNewExpression(node.initializer)
+    ) {
+      const arg = node.initializer.arguments?.[0];
+      if (arg && ts.isArrayLiteralExpression(arg)) {
+        for (const el of arg.elements) {
+          if (ts.isStringLiteral(el)) codes.push(el.text);
+        }
+      }
+    }
+    ts.forEachChild(node, visit);
+  }
+  visit(sf);
+  return [...new Set(codes)].sort();
+}
+
+function diffDualEnums(
+  rustSources: Record<string, string>,
+  tsSources: Record<string, string>,
+  chatServiceSource: string,
+  mappings: readonly RustEnumMapping[],
+): string[] {
+  const rustEnums = extractRustDtoEnums(rustSources);
+  const tsIndex = buildTsTypeIndex(tsSources);
+  const issues: string[] = [];
+
+  const mappedRust = new Set(mappings.map((m) => m.rustEnum));
+  for (const name of [...rustEnums.keys()].sort()) {
+    if (!mappedRust.has(name)) {
+      issues.push(`Rust DTO 新增枚举 ${name} 未登记到 G-09 双端对齐映射表`);
+    }
+  }
+
+  for (const mapping of mappings) {
+    const rustVariants = rustEnums.get(mapping.rustEnum);
+    if (!rustVariants || rustVariants.length === 0) {
+      issues.push(`Rust DTO 缺少枚举 ${mapping.rustEnum}`);
+      continue;
+    }
+    const tsVariants = tsIndex.resolveVariants(mapping);
+    if (JSON.stringify(rustVariants) !== JSON.stringify(tsVariants)) {
+      issues.push(
+        `${mapping.rustEnum} <-> ${mapping.tsType} 失步：Rust=${JSON.stringify(rustVariants)} vs TS=${JSON.stringify(tsVariants)}`,
+      );
+    }
+  }
+
+  const rustErrorCodes = rustEnums.get("IpcErrorCode") ?? [];
+  const runtimeErrorCodes = extractChatServiceIpcErrorCodes(chatServiceSource);
+  if (JSON.stringify(rustErrorCodes) !== JSON.stringify(runtimeErrorCodes)) {
+    issues.push(
+      `IpcErrorCode 与 src/services/chat.ts#IPC_ERROR_CODES 失步：Rust=${JSON.stringify(rustErrorCodes)} vs chat.ts=${JSON.stringify(runtimeErrorCodes)}`,
+    );
+  }
+
+  return issues;
+}
+
+describe("G-09 双端 DTO 枚举与运行时错误码集合双向扫描", () => {
+  it("负向自检：Rust 增删变体、TS 失步、chat.ts 漏同步或新增未登记枚举均被拦截", () => {
+    const sampleRust = {
+      "common.rs": [
+        '#[serde(rename_all = "SCREAMING_SNAKE_CASE")]',
+        "pub enum IpcErrorCode { InvalidInput, ExtraBackendCode }",
+        "pub enum UnmappedDto { Foo }",
+      ].join("\n"),
+      "provider.rs": [
+        '#[serde(rename_all = "camelCase")]',
+        "pub struct PrecedingStruct { pub ok: bool }",
+        '#[serde(rename_all = "snake_case")]',
+        "pub enum AuthModeDto { ApiKey, Bearer }",
+        "pub enum ProtocolKindDto {",
+        '  #[serde(rename = "anthropic_messages")] AnthropicMessages,',
+        '  #[serde(rename = "openai_responses")] OpenAiResponses,',
+        "}",
+      ].join("\n"),
+    };
+    const sampleTs = {
+      "ipc-common.ts": 'export type IpcErrorCode = "INVALID_INPUT";\n',
+      "ipc-provider.ts":
+        'export type AuthMode = "api_key" | "bearer";\nexport type ProtocolKind = "anthropic_messages";\n',
+    };
+    const sampleService = 'const IPC_ERROR_CODES = new Set(["INVALID_INPUT"]);\n';
+    const subset: RustEnumMapping[] = [
+      { rustEnum: "IpcErrorCode", tsType: "IpcErrorCode" },
+      { rustEnum: "AuthModeDto", tsType: "AuthMode" },
+      { rustEnum: "ProtocolKindDto", tsType: "ProtocolKind" },
+    ];
+    const issues = diffDualEnums(sampleRust, sampleTs, sampleService, subset);
+    expect(issues.some((i) => i.includes("UnmappedDto"))).toBe(true);
+    expect(issues.some((i) => i.includes("IpcErrorCode <-> IpcErrorCode"))).toBe(true);
+    expect(issues.some((i) => i.includes("AuthModeDto"))).toBe(false);
+    expect(issues.some((i) => i.includes("ProtocolKindDto <-> ProtocolKind"))).toBe(true);
+    expect(issues.some((i) => i.includes("IPC_ERROR_CODES"))).toBe(true);
+  });
+
+  it("真仓断言：src-tauri/src/dto 全部 24 个 pub enum 与 src/types 与 src/services/chat.ts 100% 一致", () => {
+    expect(Object.keys(RUST_DTO_SOURCES).length).toBeGreaterThanOrEqual(7);
+    expect(Object.keys(TS_TYPE_SOURCES).length).toBeGreaterThanOrEqual(5);
+    expect(
+      diffDualEnums(RUST_DTO_SOURCES, TS_TYPE_SOURCES, CHAT_SERVICE_SOURCE, DUAL_ENUM_MAPPINGS),
+    ).toEqual([]);
   });
 });

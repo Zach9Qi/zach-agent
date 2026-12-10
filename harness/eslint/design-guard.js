@@ -5,6 +5,8 @@
 import { readFileSync } from "node:fs";
 import { createRequire } from "node:module";
 
+import { createJsxStructureChecks } from "./design-guard-jsx.js";
+
 const DOC = "docs/design/anti-patterns.md 第 1 节";
 
 // 设置行控件槽里放行的非文本 input 类型，其余（含缺省、动态 type 与 date / time / color 等）一律视为
@@ -255,6 +257,8 @@ const rule = {
       fgTertiary: `正式可见文本不能直接使用 "{{token}}"（暗色模式对比度低于 WCAG AA 4.5:1）：仅允许带 placeholder:/disabled: 变体、禁用态条件分支或 aria-hidden 装饰图标，其余改用 text-fg-secondary，见 docs/design/tokens.md 第 2.2 节与 ${DOC}`,
       nativeSelect: `原生 <select>：统一用 src/lib/ui/select.tsx 的 Select（宽度固定为 field 档），见 ${DOC}“原生表单控件”`,
       nativeField: `SettingsRow 控件槽里的原生 <{{tag}}>：改用 src/lib/ui/text-field.tsx 的 TextField（输入框 + 按钮用 FieldCluster），宽度只取 field / compact / fill 档，见 ${DOC}“原生表单控件”与 docs/design/patterns.md 第 7 节“行内控件宽度”`,
+      sidebarDangerSoft: `bg-surface-sidebar 子树内禁止直接使用 "{{token}}"（H-036，侧栏表面未验证 danger-soft 对比度与层级）：请移出侧栏、改用文字色 text-danger 或置于不透明表面（bg-surface-raised / bg-surface-canvas）内，见 ${DOC}`,
+      missingDragRegion: `挂有 data-tauri-drag-region 的非交互容器内，非交互后代 <{{tag}}> 漏挂 data-tauri-drag-region（H-043，按住该元素会无法拖动窗口）：请同步挂 data-tauri-drag-region，或在包裹层使用 pointer-events-none，见 ${DOC}`,
       waiverReason: `design-waiver 必须写明原因，如 // design-waiver: 展示原始色卡；无原因不豁免，见 ${DOC}“豁免规则”`,
     },
   },
@@ -486,6 +490,8 @@ const rule = {
       }
     }
 
+    const jsxStructure = createJsxStructureChecks({ parseClass, report });
+
     return {
       Literal(node) {
         if (typeof node.value === "string") checkText(node, node.value);
@@ -512,6 +518,7 @@ const rule = {
       },
       // const { Sparkles } = L、const { Bot: B } = icons：解构取图标不经过成员访问。
       VariableDeclarator(node) {
+        jsxStructure.VariableDeclarator(node);
         if (node.id.type !== "ObjectPattern") return;
         if (!isIconHost(/** @type {MemberLike | null} */ (/** @type {unknown} */ (node.init)))) return;
         for (const prop of node.id.properties) {
@@ -547,9 +554,10 @@ const rule = {
         if (hardcoded) report(attr.value, "paint", { attr: attrName, value });
       },
       JSXOpeningElement(/** @type {unknown} */ node) {
-        const element = /** @type {{ name: MemberLike, attributes: Array<{ type: string, name?: { name?: string }, value: ValueNode | null }> }} */ (
+        const element = /** @type {{ type: string, name: MemberLike, attributes: Array<{ type: string, name?: { name?: string }, value: ValueNode | null }> }} */ (
           node
         );
+        jsxStructure.JSXOpeningElement(element);
         // 只看开标签，<L.Sparkles></L.Sparkles> 不会重复报。
         if (element.name.type === "JSXMemberExpression") checkIconMember(element.name);
         if (element.name.type === "JSXIdentifier") {

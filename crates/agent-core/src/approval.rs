@@ -13,6 +13,7 @@ use crate::cancel::{CancelFuture, CancelToken};
 use crate::error::CoreError;
 use crate::ir::{ApprovalDecision, ApprovalRequest};
 use crate::spi::{ApprovalHandler, BoxFuture};
+use crate::sync::lock_unpoisoned;
 
 #[derive(Debug)]
 struct PendingSlot {
@@ -43,10 +44,7 @@ impl ApprovalBroker {
     /// 按挂起先后顺序返回当前待审批请求快照。
     #[must_use]
     pub fn pending_requests(&self) -> Vec<ApprovalRequest> {
-        let guard = self
-            .shared
-            .lock()
-            .unwrap_or_else(|poisoned| poisoned.into_inner());
+        let guard = lock_unpoisoned(&self.shared);
         guard
             .slots
             .values()
@@ -58,10 +56,7 @@ impl ApprovalBroker {
     /// 查询指定 `tool_use_id` 是否正处于待审批挂起状态。
     #[must_use]
     pub fn is_pending(&self, tool_use_id: &str) -> bool {
-        let guard = self
-            .shared
-            .lock()
-            .unwrap_or_else(|poisoned| poisoned.into_inner());
+        let guard = lock_unpoisoned(&self.shared);
         guard
             .slots
             .values()
@@ -75,10 +70,7 @@ impl ApprovalBroker {
         session_id: &str,
         tool_use_id: &str,
     ) -> Option<ApprovalRequest> {
-        let guard = self
-            .shared
-            .lock()
-            .unwrap_or_else(|poisoned| poisoned.into_inner());
+        let guard = lock_unpoisoned(&self.shared);
         guard
             .slots
             .values()
@@ -93,10 +85,7 @@ impl ApprovalBroker {
     /// 按 `(session_id, tool_use_id)` 复合键查询目标是否正处于待审批挂起状态。
     #[must_use]
     pub fn is_pending_for(&self, session_id: &str, tool_use_id: &str) -> bool {
-        let guard = self
-            .shared
-            .lock()
-            .unwrap_or_else(|poisoned| poisoned.into_inner());
+        let guard = lock_unpoisoned(&self.shared);
         guard.slots.values().any(|slot| {
             slot.decision.is_none()
                 && slot.request.session_id == session_id
@@ -109,10 +98,7 @@ impl ApprovalBroker {
         let mut wake_target = None;
         let mut matched = false;
         {
-            let mut guard = self
-                .shared
-                .lock()
-                .unwrap_or_else(|poisoned| poisoned.into_inner());
+            let mut guard = lock_unpoisoned(&self.shared);
             if let Some(slot) = guard
                 .slots
                 .values_mut()
@@ -140,10 +126,7 @@ impl ApprovalBroker {
         let mut wake_target = None;
         let mut matched = false;
         {
-            let mut guard = self
-                .shared
-                .lock()
-                .unwrap_or_else(|poisoned| poisoned.into_inner());
+            let mut guard = lock_unpoisoned(&self.shared);
             if let Some(slot) = guard.slots.values_mut().find(|slot| {
                 slot.decision.is_none()
                     && slot.request.session_id == session_id
@@ -173,10 +156,7 @@ impl ApprovalHandler for ApprovalBroker {
         let ticket = if cancel.is_cancelled() {
             None
         } else {
-            let mut guard = self
-                .shared
-                .lock()
-                .unwrap_or_else(|poisoned| poisoned.into_inner());
+            let mut guard = lock_unpoisoned(&self.shared);
             let ticket = guard.next_ticket;
             guard.next_ticket = guard.next_ticket.wrapping_add(1);
             guard.slots.insert(
@@ -209,10 +189,7 @@ impl ApprovalWaitFuture {
         let Some(ticket) = self.ticket.take() else {
             return;
         };
-        let mut guard = self
-            .shared
-            .lock()
-            .unwrap_or_else(|poisoned| poisoned.into_inner());
+        let mut guard = lock_unpoisoned(&self.shared);
         guard.slots.remove(&ticket);
     }
 }
@@ -234,10 +211,7 @@ impl Future for ApprovalWaitFuture {
             }));
         };
 
-        let mut guard = this
-            .shared
-            .lock()
-            .unwrap_or_else(|poisoned| poisoned.into_inner());
+        let mut guard = lock_unpoisoned(&this.shared);
         let Some(slot) = guard.slots.get_mut(&ticket) else {
             this.ticket = None;
             return Poll::Ready(Err(CoreError::Internal {

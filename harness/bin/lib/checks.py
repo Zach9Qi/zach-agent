@@ -7,7 +7,8 @@ from datetime import datetime, timedelta
 from pathlib import Path
 
 from . import core
-from .arch import check_arch, rust_prod_code, rust_prod_lines  # noqa: F401
+from .arch import check_arch, rust_line_stats, rust_prod_code, rust_prod_lines  # noqa: F401
+from .css_guard import check_css_gradients, scan_css_gradients  # noqa: F401
 
 LINK = re.compile(r"\[[^\]]*\]\(([^)\s]+)\)")
 COMMIT_TYPES = "feat|fix|refactor|perf|test|docs|build|ci|chore|revert"

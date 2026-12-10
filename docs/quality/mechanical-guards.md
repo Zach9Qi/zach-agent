@@ -1,6 +1,6 @@
 ---
 status: active
-updated: 2026-12-09
+updated: 2026-12-10
 ---
 
 # 可程序化架构与代码质量约束清单（Harness 接入指南）
@@ -21,7 +21,7 @@ updated: 2026-12-09
 
 | 规则 ID | 拦截问题 | 机械实现方案与推荐阈值 | 载体 |
 |---|---|---|---|
-| `G-04` | 单文件职责过重（如 1400–2400 行上帝模块） | `hx check arch` 扫描 `src/`、`crates/*/src/`、`src-tauri/src/` 生产有效行数（Rust 遇顶层 `#[cfg(test)]` 停止计行，排除测试文件）：新文件硬上限 **650 行**（软告警 500 行），存量超标文件按 `arch-baseline.json` 棘轮只减不增 | `harness/bin/lib/checks.py` + `harness/policy.json` |
+| `G-04` | 单文件职责过重（如 1400–2400 行上帝模块）与超长内联测试 | `hx check arch` 扫描 `src/`、`crates/*/src/`、`src-tauri/src/` 生产有效行数（Rust 遇 `#[cfg(test)]` 屏蔽对应项，排除测试文件）：新文件硬上限 **650 行**（软告警 500 行），单文件内联 `#[cfg(test)]` 上限 **250 行**（`H-049`），存量超标文件按 `arch-baseline.json` 棘轮只减不增 | `harness/bin/lib/arch.py` + `harness/policy.json` |
 | `G-05` | 单函数过度膨胀（如 988 行 `execute_turn`）与超长参数列表 | 根目录 `clippy.toml` 声明 `too-many-lines-threshold = 150`，并在根 `Cargo.toml` `[workspace.lints.clippy]` 启用 `too_many_lines = "warn"`，随单遍 `cargo clippy --workspace --all-targets -- -D warnings` 强制执行；生产源码禁止新增 `#[allow(clippy::too_many_lines)]`（由 `hx check arch` + `arch-baseline.json` 棘轮锁死），仅存量长测试模块按测试域放行 | `Cargo.toml` + `clippy.toml` + `harness/bin/hx.py` |
 | `G-06` | React 组件状态与 Props 爆炸（如 `App.tsx` 27 `useState` + 15 `useRef` + 28 props） | 自定义 ESLint 规则扫描 TSX 组件函数体与 `*Props` 接口：单组件 `useState <= 8`、`useRef <= 8`（兼容现有 `Dialog` 7 个 ref）、`Props` 字段 `<= 15`；超限强制下沉至自定义 hook 或分组对象，存量登记至 `arch-baseline.json` | `harness/eslint/arch-guard.js` + `eslint.config.js` |
 
@@ -31,7 +31,7 @@ updated: 2026-12-09
 |---|---|---|---|
 | `G-07` | 多套脱敏/路径沙箱/命令分析实现各自演化（全仓曾有 5 套脱敏、3 套 `denied_path_patterns`、2 套词法器） | Rust 结构测试（先去注释/字符串）按**底层扫描原语函数名**实施禁令：除 `crates/security-redact` 外禁止定义 `fn redact_sk_tokens`/`fn redact_prefixed_secret`/`fn redact_sensitive_text`/`fn is_secret_token_char`（允许 `storage-sqlite`/`dto` 写委托给 `security_redact` 的字段遍历薄包装）；除 `crates/workspace-sandbox` 外禁止定义 `fn strip_display_path`/`fn matches_inside_path_pattern`/`fn is_windows_drive_absolute`；除 `crates/command-guard` 外禁止定义 `fn has_unquoted_redirection_or_wildcard` | `src-tauri/tests/workspace_layering.rs` |
 | `G-08` | 多协议 Provider 复制 HTTP 重试/SSE 切行导致行为漂移（如 Anthropic 中文吞字、501 重试分歧） | 结构测试断言所有 `crates/provider-*`（除 `provider-common`）的 `Cargo.toml` `[dependencies]` 必含 `provider-common`，且 `src/` 去注释源码中不得重定义 `fn is_retryable_status`/`fn parse_retry_after`/`fn backoff_delay`/`fn read_bounded_body`/`fn cancellable_sleep`/`fn normalize_model_id` | `src-tauri/tests/workspace_layering.rs` |
-| `G-09` | 双端枚举/错误码失步与 CSS 暗色变量/渐变漏防（含 `H-040`） | 1) 扩展 `ipc-golden-contract.test.ts`：遍历 `src-tauri/src/dto*.rs` 与 `src-tauri/src/dto/**/*.rs` 以及 `src/types/**/*.ts`、`src/services/chat.ts`，按显式映射表（`IpcErrorCode <-> IpcErrorCode`、`ProtocolKindDto <-> ProtocolKind`、`ReasoningEffortDto <-> ReasoningEffort`）断言变体集合 100% 相等；2) 在 Python 门禁 `harness/bin/lib/checks.py`（不走 JS ESLint，避免无 CSS 解析器崩溃）扫描 `src/**/*.css`，除白名单 `@utility composer-fade` 块内单条 `linear-gradient` 外禁止出现 `gradient(`（覆盖 `H-040`） | `src/test/ipc-golden-contract.test.ts` + `harness/bin/lib/checks.py` |
+| `G-09` | 双端枚举/错误码失步与 CSS 暗色变量/渐变漏防（含 `H-040`） | 1) 扩展 `ipc-golden-contract.test.ts`：遍历 `src-tauri/src/dto/**/*.rs` 以及 `src/types/**/*.ts`、`src/services/chat.ts`，全量映射全部 24 个 DTO 枚举与 `IPC_ERROR_CODES` 运行时集合并断言变体 100% 相等（含新增未登记枚举兜底）；2) 在 Python 门禁 `harness/bin/lib/css_guard.py`（由 `hx check arch` 调用，不走 JS ESLint）扫描 `src/**/*.css`，除白名单 `src/styles.css` `@utility composer-fade` 块内单条 `linear-gradient(` 外禁止出现渐变（覆盖 `H-040`） | `src/test/ipc-golden-contract.test.ts` + `harness/bin/lib/css_guard.py` |
 
 ## 四、反补丁（Anti-Band-Aid）与正确性守卫
 
@@ -39,7 +39,7 @@ updated: 2026-12-09
 |---|---|---|---|
 | `G-10` | React render 期无守卫同步 `setState` 与基础 UI 越界查业务 DOM | 1) 依托已接入的 `eslint-plugin-react-hooks` 官方规则拦截渲染期无条件/非派生 `setState`（不粗暴拦截 React 官方文档认可的 `if (prop !== prevProp)` 派生重置模式）；2) `arch-guard.js` 仅禁止 `src/lib/ui/` 中调用 `document.querySelector*` 查询除 `label[for=...]` 外（`select.tsx:116` 无障碍关联白名单）的外部全局 DOM（允许在组件自身 `ref.current.querySelector*` 内查询，兼容 `select.tsx:229` 与 `dialog.tsx:47`） | `eslint.config.js` + `harness/eslint/arch-guard.js` |
 | `G-11` | 审批引擎与运行期豁免按内置工具名硬编码分支，阻断 M2 插件/MCP | 去注释源码结构测试同时扫描字面量（`"file_read"`/`"terminal_exec"` 等）与常量（`TOOL_FILE_*`/`TOOL_TERMINAL_EXEC`），精准限定作用域：`crates/approval-policy/src/` 全部生产代码，以及 `src-tauri/src/approval.rs` 中的运行期决策与会话豁免模块（`SessionApprovalStore`/`SessionApprovalHook`/`validate_always_upgrade`/`is_eligible_for_session_always`）；将读取冻结 IPC `BuiltinToolDefaultsDto` 构造默认规则的映射层隔离到独立装配函数作为唯一白名单位置 | `src-tauri/tests/{layering,workspace_layering}.rs` |
-| `G-12` | 生产代码静默吞错（`let _ = fallible()`）与零散锁中毒忽略 | 仅对**生产目标**（`--lib --bins`，避免误杀测试文件与 `list_models.rs` 里的 `let _ =`）启用 `-D clippy::let_underscore_must_use`；`tool-terminal/src/process.rs` 等最佳努力资源清理改为显式具名辅助函数（如 `ignore_cleanup_err(res)`）表明意图；`unwrap_or_else(\|p\| p.into_inner())` 收敛为公共 `lock_unpoisoned` 辅助函数便于审计 | `harness/bin/hx.py` + `harness/policy.json` |
+| `G-12` | 生产代码静默吞错（`let _ = fallible()`）与零散锁中毒忽略 | 仅对**生产目标**（`--lib --bins`，避免误杀测试文件）启用 `-D clippy::let_underscore_must_use`（`src-tauri/src/commands.rs` 仅豁免 Tauri 宏展开并由 `layering.rs` 锁死零手写 `let _ =`）；最佳努力资源清理改为显式具名 `agent_core::ignore_cleanup_err(res)`；`unwrap_or_else(\|p\| p.into_inner())` 收敛为 `agent_core::{lock,read,write}_unpoisoned` 并由 `workspace_layering.rs` 禁止散落写法 | `crates/agent-core/src/sync.rs` + `harness/bin/hx.py` + `src-tauri/tests/{layering,workspace_layering}.rs` |
 
 ## 五、接入顺序与 `hx gate` 集成方式
 

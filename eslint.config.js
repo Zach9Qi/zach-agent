@@ -5,6 +5,7 @@ import reactRefresh from "eslint-plugin-react-refresh";
 import globals from "globals";
 import tseslint from "typescript-eslint";
 
+import archGuard from "./harness/eslint/arch-guard.js";
 import designGuard from "./harness/eslint/design-guard.js";
 
 // 前端分层的全部元素类型，策略里“任意元素”要显式列出（boundaries 不接受空选择器）。
@@ -74,6 +75,19 @@ export default tseslint.config(
   {
     files: ["src/test/design-guard.test.ts"],
     rules: { "design/design-guard": "off" },
+  },
+  // 前端架构复杂度棘轮（G-06）与基础 UI 全局 DOM 查询守卫（G-10），正反样例锁在 src/test/arch-guard.test.ts。
+  {
+    files: ["src/**/*.{ts,tsx}"],
+    ignores: ["src/test/**", "src/**/*.test.*", "src/**/*.spec.*"],
+    plugins: { arch: archGuard },
+    rules: { "arch/component-complexity": "error" },
+  },
+  {
+    files: ["src/lib/ui/**/*.{ts,tsx}"],
+    ignores: ["src/lib/ui/**/*.test.*", "src/lib/ui/**/*.spec.*"],
+    plugins: { arch: archGuard },
+    rules: { "arch/no-global-dom-query": "error" },
   },
   // 前端分层（docs/architecture/overview.md）：types → lib → services → features → app，
   // 只允许依赖左边的层；services 是唯一能调用 Tauri IPC 的层；features 之间互不依赖。
