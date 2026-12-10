@@ -4,8 +4,6 @@
 //! 3. 验证 `CancelSource` / `CancelToken` 并发唤醒、幂等、重入安全与槽位无泄漏；
 //! 4. 验证六个 SPI trait 与 `ApprovalHandler` 的对象安全（`Arc<dyn Trait>`）与默认语义。
 
-#![allow(clippy::too_many_lines)]
-
 use std::collections::HashMap;
 use std::fmt;
 use std::future::Future;
@@ -102,11 +100,19 @@ where
     decoded
 }
 
-#[test]
-fn ir_roundtrip_covers_all_protocol_matrix_capabilities() {
-    // 1. 顶层 system（有值与 None）、三种 Role、Text、Base64/URL Image、ToolDefinition、ToolUse、
-    //    多模态 ToolResult（含 is_error）、三协议 Thinking + ReasoningOpaque（含 item_id）、RedactedThinking
-    let request_with_system = ModelRequest {
+fn sample_full_usage() -> TokenUsage {
+    TokenUsage {
+        input_tokens: 1500,
+        output_tokens: 420,
+        cache_read_tokens: Some(800),
+        cache_creation_tokens: Some(200),
+        reasoning_tokens: Some(180),
+        total_tokens: Some(1920),
+    }
+}
+
+fn sample_multimodal_request() -> ModelRequest {
+    ModelRequest {
         model: "claude-sonnet-4-5".into(),
         system: Some("你是桌面开发助手".into()),
         messages: vec![
@@ -224,7 +230,14 @@ fn ir_roundtrip_covers_all_protocol_matrix_capabilities() {
         reasoning: Some(ReasoningConfig {
             effort: ReasoningEffort::High,
         }),
-    };
+    }
+}
+
+#[test]
+fn ir_roundtrip_covers_model_request_protocols_and_reasoning_efforts() {
+    // 顶层 system（有值与 None）、三种 Role、Text、Base64/URL Image、ToolDefinition、ToolUse、
+    // 多模态 ToolResult（含 is_error）、三协议 Thinking + ReasoningOpaque（含 item_id）、RedactedThinking
+    let request_with_system = sample_multimodal_request();
     let decoded_req = assert_json_roundtrip(&request_with_system);
     // 确认跨协议标记与 item_id 无损保留
     match &decoded_req.messages[1].content[1] {
@@ -349,8 +362,11 @@ fn ir_roundtrip_covers_all_protocol_matrix_capabilities() {
         agent_core::TurnRequest::new("s1", "claude-sonnet-4-5", vec![]).max_steps,
         None
     );
+}
 
-    // 2. 全部 8 种 StopReason
+#[test]
+fn ir_roundtrip_covers_stop_reasons_usage_and_protocol_stream_events() {
+    // 全部 8 种 StopReason
     let all_stop_reasons = vec![
         StopReason::EndTurn,
         StopReason::ToolUse,
@@ -363,15 +379,8 @@ fn ir_roundtrip_covers_all_protocol_matrix_capabilities() {
     ];
     assert_json_roundtrip(&all_stop_reasons);
 
-    // 3. TokenUsage（完整 6 字段）与 PartialUsage（流式增量分片样例）
-    let full_usage = TokenUsage {
-        input_tokens: 1500,
-        output_tokens: 420,
-        cache_read_tokens: Some(800),
-        cache_creation_tokens: Some(200),
-        reasoning_tokens: Some(180),
-        total_tokens: Some(1920),
-    };
+    // TokenUsage（完整 6 字段）与 PartialUsage（流式增量分片样例）
+    let full_usage = sample_full_usage();
     assert_json_roundtrip(&full_usage);
 
     // Anthropic 流式合规序列：message_start 含归一化输入/缓存与初始 output_tokens，
@@ -492,8 +501,20 @@ fn ir_roundtrip_covers_all_protocol_matrix_capabilities() {
         usage: full_usage,
     };
     assert_json_roundtrip(&response);
+}
 
-    // 4. 生命周期事件、终态、结果与持久化记录
+#[test]
+fn ir_roundtrip_covers_agent_events_and_none_field_omission() {
+    let full_usage = sample_full_usage();
+    let response = ModelResponse {
+        id: Some("msg_01".into()),
+        model: Some("claude-sonnet-4-5".into()),
+        content: vec![ContentBlock::Text {
+            text: "已完成检查".into(),
+        }],
+        stop_reason: StopReason::EndTurn,
+        usage: full_usage,
+    };
     let approval_req = ApprovalRequest {
         session_id: "sess_1".into(),
         step_index: 0,
@@ -564,7 +585,7 @@ fn ir_roundtrip_covers_all_protocol_matrix_capabilities() {
             step_index: 0,
             tool_use_id: "toolu_01".into(),
             tool_name: "run_cmd".into(),
-            output: tool_output.clone(),
+            output: tool_output,
             duration_ms: 42,
         },
         AgentEvent::StepFinished {
@@ -586,6 +607,43 @@ fn ir_roundtrip_covers_all_protocol_matrix_capabilities() {
     ];
     assert_json_roundtrip(&events);
 
+    // 新增计时与模型字段为 None 时须省略序列化，不输出 null。
+    let none_step_started = serde_json::to_value(AgentEvent::StepStarted {
+        session_id: "sess_1".into(),
+        step_index: 0,
+        model: None,
+    })
+    .unwrap();
+    assert!(none_step_started.get("model").is_none());
+    let none_model_completed = serde_json::to_value(AgentEvent::ModelCompleted {
+        session_id: "sess_1".into(),
+        step_index: 0,
+        response,
+        model: None,
+        first_token_ms: None,
+        model_duration_ms: 50,
+    })
+    .unwrap();
+    assert!(none_model_completed.get("model").is_none());
+    assert!(none_model_completed.get("first_token_ms").is_none());
+    let none_step_finished = serde_json::to_value(AgentEvent::StepFinished {
+        session_id: "sess_1".into(),
+        step_index: 0,
+        duration_ms: 50,
+        first_token_ms: None,
+        model_duration_ms: None,
+        usage: full_usage,
+        stop_reason: None,
+        model: None,
+    })
+    .unwrap();
+    assert!(none_step_finished.get("first_token_ms").is_none());
+    assert!(none_step_finished.get("model_duration_ms").is_none());
+}
+
+#[test]
+fn ir_roundtrip_covers_file_snapshots_outcomes_and_storage_records() {
+    let full_usage = sample_full_usage();
     let snapshots = vec![
         CapturedFileChange {
             workspace_root: "/repo".into(),
@@ -692,7 +750,15 @@ fn ir_roundtrip_covers_all_protocol_matrix_capabilities() {
         created_at_ms: 1_700_000_000_100,
     };
     assert_json_roundtrip(&stored);
+}
 
+#[test]
+fn ir_roundtrip_covers_trace_entries_legacy_compat_and_approval_decisions() {
+    let full_usage = sample_full_usage();
+    let tool_output = ToolOutput {
+        content: vec![ToolResultContent::Text("On branch main".into())],
+        is_error: false,
+    };
     let trace = TraceEntry {
         id: "run_1:step:0".into(),
         session_id: "sess_1".into(),
@@ -725,39 +791,6 @@ fn ir_roundtrip_covers_all_protocol_matrix_capabilities() {
     assert_eq!(trace_json["first_token_ms"], json!(120));
     assert_eq!(trace_json["model_duration_ms"], json!(280));
     assert_eq!(trace_json["tool_calls"][0]["status"], json!("error"));
-
-    // 新增计时与模型字段为 None 时须省略序列化，不输出 null。
-    let none_step_started = serde_json::to_value(AgentEvent::StepStarted {
-        session_id: "sess_1".into(),
-        step_index: 0,
-        model: None,
-    })
-    .unwrap();
-    assert!(none_step_started.get("model").is_none());
-    let none_model_completed = serde_json::to_value(AgentEvent::ModelCompleted {
-        session_id: "sess_1".into(),
-        step_index: 0,
-        response: response.clone(),
-        model: None,
-        first_token_ms: None,
-        model_duration_ms: 50,
-    })
-    .unwrap();
-    assert!(none_model_completed.get("model").is_none());
-    assert!(none_model_completed.get("first_token_ms").is_none());
-    let none_step_finished = serde_json::to_value(AgentEvent::StepFinished {
-        session_id: "sess_1".into(),
-        step_index: 0,
-        duration_ms: 50,
-        first_token_ms: None,
-        model_duration_ms: None,
-        usage: full_usage,
-        stop_reason: None,
-        model: None,
-    })
-    .unwrap();
-    assert!(none_step_finished.get("first_token_ms").is_none());
-    assert!(none_step_finished.get("model_duration_ms").is_none());
 
     // 工具状态 snake_case 稳定取值；缺 status 的工具记录直接拒绝，发布前不做缺省兜底。
     for (status, text) in [
@@ -1469,11 +1502,8 @@ impl fmt::Debug for PluginBundle {
 
 fn assert_error_traits<E: std::error::Error + Send + Sync + 'static>() {}
 
-#[test]
-fn spi_traits_are_dyn_compatible_and_contracts_hold() {
-    assert_error_traits::<CoreError>();
-
-    let bundle = PluginBundle {
+fn make_plugin_bundle() -> PluginBundle {
+    PluginBundle {
         provider: Arc::new(MockProvider),
         tools: vec![Arc::new(MockTool)],
         storage: Arc::new(MemoryStorage::default()),
@@ -1484,7 +1514,14 @@ fn spi_traits_are_dyn_compatible_and_contracts_hold() {
             secrets: Mutex::new(HashMap::new()),
             fail_key: Some("broken_key".into()),
         }),
-    };
+    }
+}
+
+#[test]
+fn spi_provider_context_hook_tool_and_approval_traits_are_dyn_compatible() {
+    assert_error_traits::<CoreError>();
+
+    let bundle = make_plugin_bundle();
     assert!(format!("{bundle:?}").contains("mock-provider"));
     assert_eq!(bundle.provider.id(), "mock-provider");
     assert_eq!(bundle.provider.protocol(), ProtocolKind::AnthropicMessages);
@@ -1492,7 +1529,7 @@ fn spi_traits_are_dyn_compatible_and_contracts_hold() {
     let source = CancelSource::new();
     let token = source.token();
 
-    // Context + Hook 默认 no-op + ModelProvider + Tool + Storage + ApprovalHandler 动态分发
+    // Context + Hook 默认 no-op + ModelProvider + Tool + ApprovalHandler 动态分发
     let mut request = ModelRequest {
         model: "claude-sonnet-4-5".into(),
         system: Some("sys".into()),
@@ -1607,8 +1644,11 @@ fn spi_traits_are_dyn_compatible_and_contracts_hold() {
         }),
         Duration::from_secs(1),
     );
+}
 
-    // Storage 契约
+#[test]
+fn spi_storage_dyn_contract_covers_crud_rename_and_workspace_updates() {
+    let bundle = make_plugin_bundle();
     let rec = SessionRecord {
         id: "s1".into(),
         title: "t".into(),
@@ -1741,6 +1781,79 @@ fn spi_traits_are_dyn_compatible_and_contracts_hold() {
         ),
         Err(CoreError::InvalidInput { .. })
     ));
+}
+
+#[test]
+fn spi_storage_dyn_contract_covers_turn_outcomes_cascade_delete_and_noop() {
+    let bundle = make_plugin_bundle();
+    let rec = SessionRecord {
+        id: "s1".into(),
+        title: "t".into(),
+        model: None,
+        workspace_root: None,
+        created_at_ms: 1,
+        updated_at_ms: 2,
+    };
+    block_on_with_timeout(bundle.storage.create_session(rec), Duration::from_secs(1)).unwrap();
+    let stored = StoredMessage {
+        id: "m1".into(),
+        session_id: "s1".into(),
+        seq: 0,
+        message: Message {
+            role: Role::User,
+            content: vec![ContentBlock::Text { text: "hi".into() }],
+        },
+        created_at_ms: 3,
+    };
+    block_on_with_timeout(
+        bundle.storage.append_messages("s1", &[stored]),
+        Duration::from_secs(1),
+    )
+    .unwrap();
+    let trace = TraceEntry {
+        id: "r1:step:0".into(),
+        session_id: "s1".into(),
+        run_id: "r1".into(),
+        turn_seq: 0,
+        step_index: 0,
+        status: TraceStepStatus::Completed,
+        error: None,
+        model: None,
+        duration_ms: 10,
+        first_token_ms: None,
+        model_duration_ms: None,
+        stop_reason: Some(StopReason::EndTurn),
+        usage: TokenUsage::default(),
+        tool_calls: vec![],
+        created_at_ms: 4,
+    };
+    block_on_with_timeout(
+        bundle.storage.append_traces("s1", &[trace]),
+        Duration::from_secs(1),
+    )
+    .unwrap();
+
+    // TurnOutcomeRecord serde 往返与 dyn Storage record_turn_outcome / load_turn_outcomes 契约
+    let turn_outcome = TurnOutcomeRecord {
+        session_id: "s1".into(),
+        turn_seq: 2,
+        run_id: "r1".into(),
+        outcome: RunOutcome::Cancelled,
+        finished_at_ms: 1_733_000_000_000,
+    };
+    assert_json_roundtrip(&turn_outcome);
+    block_on_with_timeout(
+        bundle.storage.record_turn_outcome(&turn_outcome),
+        Duration::from_secs(1),
+    )
+    .unwrap();
+    let loaded_outcomes = block_on_with_timeout(
+        bundle.storage.load_turn_outcomes("s1"),
+        Duration::from_secs(1),
+    )
+    .unwrap();
+    assert_eq!(loaded_outcomes, vec![turn_outcome]);
+
     assert!(
         block_on_with_timeout(bundle.storage.delete_session("s1"), Duration::from_secs(1)).unwrap()
     );
@@ -1768,7 +1881,11 @@ fn spi_traits_are_dyn_compatible_and_contracts_hold() {
         None
     );
     assert!(!block_on_with_timeout(noop.delete_session("s1"), Duration::from_secs(1)).unwrap());
+}
 
+#[test]
+fn spi_credential_store_and_core_error_display_contracts_hold() {
+    let bundle = make_plugin_bundle();
     // CredentialStore 契约：缺密钥 Ok(None)，写入可读，删除后 Ok(None)，后端异常 Err(Credential)
     assert_eq!(
         block_on_with_timeout(
@@ -1811,27 +1928,6 @@ fn spi_traits_are_dyn_compatible_and_contracts_hold() {
     )
     .unwrap_err();
     assert!(matches!(cred_err, CoreError::Credential { .. }));
-
-    // TurnOutcomeRecord serde 往返与 dyn Storage record_turn_outcome / load_turn_outcomes 契约
-    let turn_outcome = TurnOutcomeRecord {
-        session_id: "s1".into(),
-        turn_seq: 2,
-        run_id: "r1".into(),
-        outcome: RunOutcome::Cancelled,
-        finished_at_ms: 1_733_000_000_000,
-    };
-    assert_json_roundtrip(&turn_outcome);
-    block_on_with_timeout(
-        bundle.storage.record_turn_outcome(&turn_outcome),
-        Duration::from_secs(1),
-    )
-    .unwrap();
-    let loaded_outcomes = block_on_with_timeout(
-        bundle.storage.load_turn_outcomes("s1"),
-        Duration::from_secs(1),
-    )
-    .unwrap();
-    assert_eq!(loaded_outcomes, vec![turn_outcome]);
 
     // CoreError 全部 9 种变体（含 Provider 带/不带状态码与错误码两条分支）的 Display 精确覆盖
     let expected_displays: [(CoreError, &str); 10] = [

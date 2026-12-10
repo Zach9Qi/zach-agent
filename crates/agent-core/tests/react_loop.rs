@@ -2,8 +2,6 @@
 //! 覆盖 `ResponseAccumulator`、`ApprovalBroker`、`AgentRuntime::run_turn` 的全部正常、边界与异常路径，
 //! 仅使用纯 `std::task::Wake` 异步驱动，不引入 `tokio` 或其他运行时依赖。
 
-#![allow(clippy::too_many_lines)]
-
 use std::collections::{HashMap, VecDeque};
 use std::future::Future;
 use std::num::NonZeroU32;
@@ -1343,8 +1341,50 @@ fn accumulator_handles_empty_tool_json_malformed_json_and_truncated_streams() {
         ),
         "块未闭合应为可重试 Provider 错误，实际：{unclosed_err:?}"
     );
+}
 
-    // 5. 协议帧违规（重复 BlockStart、增量类型错配、MessageStop 后多余事件）归类为 retryable: false
+#[test]
+fn accumulator_derives_default_stop_reason_when_message_delta_omitted() {
+    // 省略 MessageDelta 时缺省 stop_reason 推导：含 ToolUse 块推为 ToolUse，否则 EndTurn
+    let mut default_text_acc = ResponseAccumulator::new();
+    for ev in [
+        ModelStreamEvent::BlockStart {
+            index: 0,
+            kind: StreamBlockKind::Text,
+        },
+        ModelStreamEvent::BlockStop { index: 0 },
+        ModelStreamEvent::MessageStop,
+    ] {
+        default_text_acc.push(&ev).unwrap();
+    }
+    assert_eq!(
+        default_text_acc.finish().unwrap().stop_reason,
+        StopReason::EndTurn
+    );
+
+    let mut default_tool_acc = ResponseAccumulator::new();
+    for ev in [
+        ModelStreamEvent::BlockStart {
+            index: 0,
+            kind: StreamBlockKind::ToolUse {
+                id: "call_def".into(),
+                name: "ping".into(),
+            },
+        },
+        ModelStreamEvent::BlockStop { index: 0 },
+        ModelStreamEvent::MessageStop,
+    ] {
+        default_tool_acc.push(&ev).unwrap();
+    }
+    assert_eq!(
+        default_tool_acc.finish().unwrap().stop_reason,
+        StopReason::ToolUse
+    );
+}
+
+#[test]
+fn accumulator_rejects_protocol_frame_violations_as_non_retryable() {
+    // 1. 协议帧违规（重复 BlockStart、增量类型错配、MessageStop 后多余事件）归类为 retryable: false
     let mut dup_acc = ResponseAccumulator::new();
     dup_acc
         .push(&ModelStreamEvent::BlockStart {
@@ -1406,7 +1446,7 @@ fn accumulator_handles_empty_tool_json_malformed_json_and_truncated_streams() {
         }
     ));
 
-    // 6. 未开启块的增量/闭合、已闭合后的增量与重复闭合均返回 retryable: false
+    // 2. 未开启块的增量/闭合、已闭合后的增量与重复闭合均返回 retryable: false
     let mut frame_acc = ResponseAccumulator::new();
     assert!(matches!(
         frame_acc.push(&ModelStreamEvent::BlockDelta {
@@ -1451,42 +1491,6 @@ fn accumulator_handles_empty_tool_json_malformed_json_and_truncated_streams() {
             ..
         })
     ));
-
-    // 7. 省略 MessageDelta 时缺省 stop_reason 推导：含 ToolUse 块推为 ToolUse，否则 EndTurn
-    let mut default_text_acc = ResponseAccumulator::new();
-    for ev in [
-        ModelStreamEvent::BlockStart {
-            index: 0,
-            kind: StreamBlockKind::Text,
-        },
-        ModelStreamEvent::BlockStop { index: 0 },
-        ModelStreamEvent::MessageStop,
-    ] {
-        default_text_acc.push(&ev).unwrap();
-    }
-    assert_eq!(
-        default_text_acc.finish().unwrap().stop_reason,
-        StopReason::EndTurn
-    );
-
-    let mut default_tool_acc = ResponseAccumulator::new();
-    for ev in [
-        ModelStreamEvent::BlockStart {
-            index: 0,
-            kind: StreamBlockKind::ToolUse {
-                id: "call_def".into(),
-                name: "ping".into(),
-            },
-        },
-        ModelStreamEvent::BlockStop { index: 0 },
-        ModelStreamEvent::MessageStop,
-    ] {
-        default_tool_acc.push(&ev).unwrap();
-    }
-    assert_eq!(
-        default_tool_acc.finish().unwrap().stop_reason,
-        StopReason::ToolUse
-    );
 }
 
 #[test]
@@ -1985,8 +1989,8 @@ fn cancels_during_approval_wait_and_pairs_all_tool_uses_in_storage() {
 }
 
 #[test]
-fn approval_broker_suspends_on_approve_and_deny_and_preserves_strict_event_order() {
-    // Part A：批准路径 + 严格 14 段事件顺序校验（Hook::on_event 与外部 event_sink 一致）
+fn approval_broker_suspends_on_approve_and_preserves_strict_event_order() {
+    // 批准路径 + 严格 14 段事件顺序校验（Hook::on_event 与外部 event_sink 一致）
     let step0 = tool_use_stream(
         &[("tu_approve", "run_cmd", r#"{"cmd":"git status"}"#)],
         PartialUsage {
@@ -2108,8 +2112,11 @@ fn approval_broker_suspends_on_approve_and_deny_and_preserves_strict_event_order
             "RunFinished(Completed)",
         ]
     );
+}
 
-    // Part B：拒绝路径 -> 发出 ApprovalResolved(false)、跳过 Tool::execute、将拒绝原因回喂模型
+#[test]
+fn approval_broker_suspends_on_deny_skips_tool_and_feeds_reason_to_model() {
+    // 拒绝路径 -> 发出 ApprovalResolved(false)、跳过 Tool::execute、将拒绝原因回喂模型
     let deny_step0 = tool_use_stream(
         &[("tu_deny", "run_cmd", r#"{"cmd":"rm -rf tmp"}"#)],
         PartialUsage::default(),
@@ -2411,7 +2418,7 @@ fn enforces_hook_priority_after_tool_mutation_and_before_model_abort() {
 }
 
 #[test]
-fn stops_at_max_steps_and_propagates_context_storage_provider_and_tool_errors() {
+fn stops_at_max_steps_and_propagates_context_and_storage_errors() {
     // 1. 持续 ToolUse 达 max_steps 返回 Ok(MaxStepsExceeded)，每步在 Storage 配对完整
     let batches: Vec<_> = (0..3)
         .map(|i| {
@@ -2520,8 +2527,11 @@ fn stops_at_max_steps_and_propagates_context_storage_provider_and_tool_errors() 
         event_kind_label(append_collector.events().last().unwrap()),
         "RunFinished(Failed)"
     );
+}
 
-    // 4. ModelProvider 建流失败与流内错误 -> RunFinished(Failed) + Err(Provider)
+#[test]
+fn propagates_provider_and_tool_errors_and_rejects_invalid_inputs_or_precancel() {
+    // 1. ModelProvider 建流失败与流内错误 -> RunFinished(Failed) + Err(Provider)
     let prov_collector = EventCollectorHook::new();
     let prov_runtime = AgentRuntime::new(ScriptedProvider::from_steps(vec![ProviderStep::Error(
         CoreError::Provider {
@@ -2581,7 +2591,7 @@ fn stops_at_max_steps_and_propagates_context_storage_provider_and_tool_errors() 
         "RunFinished(Failed)"
     );
 
-    // 5. 前序工具成功而后序工具返回宿主级 Err(CoreError::Tool) -> 保留前序配对并上报失败
+    // 2. 前序工具成功而后序工具返回宿主级 Err(CoreError::Tool) -> 保留前序配对并上报失败
     let tool_storage = RecordingStorage::new();
     let tool_collector = EventCollectorHook::new();
     let tool_runtime =
@@ -2614,7 +2624,7 @@ fn stops_at_max_steps_and_propagates_context_storage_provider_and_tool_errors() 
     assert_eq!(stored_after_crash[2].message.role, Role::Tool);
     assert_eq!(stored_after_crash[2].message.content.len(), 2);
 
-    // 6. 非法入参（空 model / 空 session_id）与预取消 token（max_steps == 0 已由 NonZeroU32 类型排除）
+    // 3. 非法入参（空 model / 空 session_id）与预取消 token（max_steps == 0 已由 NonZeroU32 类型排除）
     let invalid_runtime = AgentRuntime::new(ScriptedProvider::from_event_batches(vec![]));
     assert!(matches!(
         block_on_with_timeout(
@@ -2909,7 +2919,7 @@ fn non_tool_use_stop_reason_with_tool_blocks_pairs_results_atomically_for_next_t
 }
 
 #[test]
-fn propagates_hook_approval_errors_and_handles_storage_cancel_without_ghost_messages() {
+fn propagates_before_tool_and_approval_handler_errors() {
     // 1. before_tool 返回 Err -> 保留前序配对并上报失败
     struct FailingBeforeToolHook {
         fail_tool: String,
@@ -3006,8 +3016,11 @@ fn propagates_hook_approval_errors_and_handles_storage_cancel_without_ghost_mess
         event_kind_label(ap_collector.events().last().unwrap()),
         "RunFinished(Failed)"
     );
+}
 
-    // 3. after_tool 返回 Err 与 Cancelled 均保留已执行工具的真实输出
+#[test]
+fn handles_after_tool_errors_and_storage_cancel_without_ghost_messages() {
+    // 1. after_tool 返回 Err 与 Cancelled 均保留已执行工具的真实输出
     struct AfterToolOutcomeHook {
         err: CoreError,
     }
@@ -3090,11 +3103,7 @@ fn propagates_hook_approval_errors_and_handles_storage_cancel_without_ghost_mess
     );
     assert!(matches!(
         &stored_at_cancel[2].message.content[1],
-        ContentBlock::ToolResult {
-            tool_use_id,
-            is_error: true,
-            ..
-        } if tool_use_id == "tu_at2"
+        ContentBlock::ToolResult { tool_use_id, is_error: true, .. } if tool_use_id == "tu_at2"
     ));
     // after_tool 期间取消：工具已执行完，Trace 记 Cancelled 并保留真实出参与执行耗时口径；
     // 未开始的 tu_at2 只补消息配对，不进 Trace。
@@ -3112,7 +3121,7 @@ fn propagates_hook_approval_errors_and_handles_storage_cancel_without_ghost_mess
         }
     );
 
-    // 4. 工具取消步末落盘时 Storage 返回 Err(Cancelled)：不得将未落盘消息混入 RunResult.messages
+    // 2. 工具取消步末落盘时 Storage 返回 Err(Cancelled)：不得将未落盘消息混入 RunResult.messages
     let cancel_storage = RecordingStorage::new();
     // call 0 是本轮用户输入写入，call 1 是步末配对落盘
     *cancel_storage
@@ -5564,7 +5573,10 @@ fn before_model_rewrite_propagates_when_upstream_omits_or_blanks_model() {
         assert_eq!(traces[0].first_token_ms, ttft);
         assert_eq!(traces[0].model_duration_ms, Some(model_dur));
     }
+}
 
+#[test]
+fn before_model_rewrite_persists_effective_model_on_tool_stage_cancel() {
     // 工具期取消场景：无 StepFinished，但 ModelCompleted.model 与落盘 TraceEntry.model 均为改模后的 gpt-4o-mini。
     let cancel_source = CancelSource::new();
     let tool_stream = vec![
@@ -6117,8 +6129,7 @@ impl Hook for CancelOnEventHook {
 }
 
 #[test]
-fn model_stage_cancel_and_errors_freeze_model_duration_while_pre_model_and_boundary_cancel_stay_none()
- {
+fn model_stage_cancel_freezes_model_duration_and_preserves_ttft_invariant() {
     // 1a. provider.stream 挂起被取消：model_duration_ms 冻结为 Some，first_token_ms 为 None。
     {
         let cancel = CancelSource::new();
@@ -6245,7 +6256,10 @@ fn model_stage_cancel_and_errors_freeze_model_duration_while_pre_model_and_bound
             .expect("应冻结 model_duration_ms");
         assert!(ttft <= md && md <= traces[0].duration_ms);
     }
+}
 
+#[test]
+fn model_stage_errors_freeze_model_duration_and_keep_ttft_boundary() {
     // 2a. provider.stream 报错：model_duration_ms 冻结为 Some，first_token_ms 为 None。
     {
         let provider =
@@ -6346,7 +6360,10 @@ fn model_stage_cancel_and_errors_freeze_model_duration_while_pre_model_and_bound
         let md = traces[0].model_duration_ms.expect("应冻结模型耗时");
         assert!(ttft <= md && md <= traces[0].duration_ms);
     }
+}
 
+#[test]
+fn pre_model_and_boundary_cancel_keep_model_timings_none() {
     // 3a. 步间取消：不再写入伪边界 Trace，只保留第 0 步完整 Trace，终态落盘至 turn_outcomes。
     {
         let cancel = CancelSource::new();
@@ -6442,9 +6459,8 @@ fn model_stage_cancel_and_errors_freeze_model_duration_while_pre_model_and_bound
 }
 
 #[test]
-fn thinking_ttft_ignores_empty_thinking_and_opaque_and_triggers_on_first_non_empty_thinking_delta()
-{
-    // 1. 延迟到达的 BlockStart(Thinking) + 空 Thinking 增量 + ThinkingOpaque 不触发 TTFT。
+fn thinking_ttft_ignores_empty_thinking_and_opaque() {
+    // 延迟到达的 BlockStart(Thinking) + 空 Thinking 增量 + ThinkingOpaque 不触发 TTFT。
     let opaque_only_batch = vec![
         (
             Duration::from_millis(15),
@@ -6514,8 +6530,11 @@ fn thinking_ttft_ignores_empty_thinking_and_opaque_and_triggers_on_first_non_emp
         "空 BlockStart(Thinking)、空增量与 ThinkingOpaque 均不得触发 TTFT"
     );
     assert!(storage1.traces()[0].model_duration_ms.is_some());
+}
 
-    // 2. 延迟到达的 BlockStart(Thinking) + 空增量后，首个非空 BlockDelta::Thinking 才停表记录 TTFT。
+#[test]
+fn thinking_ttft_triggers_on_first_non_empty_thinking_delta() {
+    // 延迟到达的 BlockStart(Thinking) + 空增量后，首个非空 BlockDelta::Thinking 才停表记录 TTFT。
     let non_empty_thinking_batch = vec![
         (
             Duration::from_millis(20),
@@ -6940,22 +6959,22 @@ fn run_finished_timestamp_tracks_aborted_step_and_step_boundary_cancel_traces() 
     assert_eq!(outcomes_b[0].finished_at_ms, finished_b);
 }
 
-#[test]
-fn turn_outcomes_recorded_for_all_post_turn_state_cancel_and_terminal_branches() {
-    fn extract_finished(events: &[AgentEvent]) -> (RunOutcome, i64) {
-        events
-            .iter()
-            .find_map(|ev| match ev {
-                AgentEvent::RunFinished {
-                    outcome,
-                    finished_at_ms,
-                    ..
-                } => Some((outcome.clone(), *finished_at_ms)),
-                _ => None,
-            })
-            .expect("必须发出 RunFinished")
-    }
+fn extract_run_finished(events: &[AgentEvent]) -> (RunOutcome, i64) {
+    events
+        .iter()
+        .find_map(|ev| match ev {
+            AgentEvent::RunFinished {
+                outcome,
+                finished_at_ms,
+                ..
+            } => Some((outcome.clone(), *finished_at_ms)),
+            _ => None,
+        })
+        .expect("必须发出 RunFinished")
+}
 
+#[test]
+fn turn_outcomes_recorded_for_pre_step_in_step_and_tool_cancel_branches() {
     // 1. 首步开始前步间取消（UserMessagePersisted 钩子中取消，已建 TurnState 但 0 步）
     struct CancelOnUserPersisted(CancelSource);
     impl Hook for CancelOnUserPersisted {
@@ -6989,7 +7008,7 @@ fn turn_outcomes_recorded_for_all_post_turn_state_cancel_and_terminal_branches()
         .expect("首步前取消返回 Cancelled");
         assert_eq!(res.outcome, RunOutcome::Cancelled);
         assert!(storage.traces().is_empty(), "首步前取消不得写入伪 Trace");
-        let (outcome, finished_at) = extract_finished(&events);
+        let (outcome, finished_at) = extract_run_finished(&events);
         assert_eq!(outcome, RunOutcome::Cancelled);
         assert_eq!(
             storage.turn_outcomes("s-pre0"),
@@ -7035,7 +7054,7 @@ fn turn_outcomes_recorded_for_all_post_turn_state_cancel_and_terminal_branches()
         )
         .expect("步内取消返回 Cancelled");
         assert_eq!(res.outcome, RunOutcome::Cancelled);
-        let (outcome, finished_at) = extract_finished(&events);
+        let (outcome, finished_at) = extract_run_finished(&events);
         assert_eq!(outcome, RunOutcome::Cancelled);
         assert_eq!(storage.traces().len(), 1);
         assert_eq!(finished_at, storage.traces()[0].created_at_ms);
@@ -7090,7 +7109,7 @@ fn turn_outcomes_recorded_for_all_post_turn_state_cancel_and_terminal_branches()
         )
         .expect("工具取消返回 Cancelled");
         assert_eq!(res.outcome, RunOutcome::Cancelled);
-        let (outcome, finished_at) = extract_finished(&events);
+        let (outcome, finished_at) = extract_run_finished(&events);
         assert_eq!(outcome, RunOutcome::Cancelled);
         assert_eq!(
             storage.turn_outcomes("s-tool-cancel"),
@@ -7103,8 +7122,11 @@ fn turn_outcomes_recorded_for_all_post_turn_state_cancel_and_terminal_branches()
             }]
         );
     }
+}
 
-    // 4. tool_dispatch.rs:466 commit_tool_step 写消息存储返回 Cancelled
+#[test]
+fn turn_outcomes_recorded_for_commit_cancels_max_steps_and_retry_overwrite() {
+    // 1. tool_dispatch.rs:466 commit_tool_step 写消息存储返回 Cancelled
     {
         let storage = RecordingStorage::new();
         // 第 0 次 append_messages 为用户消息，第 1 次为工具步配对消息
@@ -7129,7 +7151,7 @@ fn turn_outcomes_recorded_for_all_post_turn_state_cancel_and_terminal_branches()
         )
         .expect("写消息取消返回 Cancelled");
         assert_eq!(res.outcome, RunOutcome::Cancelled);
-        let (outcome, finished_at) = extract_finished(&events);
+        let (outcome, finished_at) = extract_run_finished(&events);
         assert_eq!(outcome, RunOutcome::Cancelled);
         assert_eq!(
             storage.turn_outcomes("s-commit-msg-c"),
@@ -7143,7 +7165,7 @@ fn turn_outcomes_recorded_for_all_post_turn_state_cancel_and_terminal_branches()
         );
     }
 
-    // 5. tool_dispatch.rs:496 commit_tool_step 写 Trace 存储返回 Cancelled
+    // 2. tool_dispatch.rs:496 commit_tool_step 写 Trace 存储返回 Cancelled
     {
         let storage = RecordingStorage::new();
         *storage.cancel_trace_on_call.lock().unwrap() = Some(0);
@@ -7167,7 +7189,7 @@ fn turn_outcomes_recorded_for_all_post_turn_state_cancel_and_terminal_branches()
         )
         .expect("写 Trace 取消返回 Cancelled");
         assert_eq!(res.outcome, RunOutcome::Cancelled);
-        let (outcome, finished_at) = extract_finished(&events);
+        let (outcome, finished_at) = extract_run_finished(&events);
         assert_eq!(outcome, RunOutcome::Cancelled);
         assert_eq!(
             storage.turn_outcomes("s-commit-trace-c"),
@@ -7181,7 +7203,7 @@ fn turn_outcomes_recorded_for_all_post_turn_state_cancel_and_terminal_branches()
         );
     }
 
-    // 6. Completed、MaxStepsExceeded 与同轮空入参续跑覆盖
+    // 3. Completed、MaxStepsExceeded 与同轮空入参续跑覆盖
     {
         let storage = RecordingStorage::new();
         let step0 = tool_use_stream(&[("tu_1", "ok_tool", "{}")], PartialUsage::default());
@@ -7207,7 +7229,7 @@ fn turn_outcomes_recorded_for_all_post_turn_state_cancel_and_terminal_branches()
         )
         .expect("超步数返回 MaxStepsExceeded");
         assert_eq!(r1.outcome, RunOutcome::MaxStepsExceeded);
-        let (o1, ts1) = extract_finished(&events1);
+        let (o1, ts1) = extract_run_finished(&events1);
         assert_eq!(o1, RunOutcome::MaxStepsExceeded);
         assert_eq!(
             storage.turn_outcomes("s-retry"),
@@ -7234,7 +7256,7 @@ fn turn_outcomes_recorded_for_all_post_turn_state_cancel_and_terminal_branches()
         )
         .expect("续跑应完成");
         assert_eq!(r2.outcome, RunOutcome::Completed);
-        let (o2, ts2) = extract_finished(&events2);
+        let (o2, ts2) = extract_run_finished(&events2);
         assert_eq!(o2, RunOutcome::Completed);
         assert_eq!(
             storage.turn_outcomes("s-retry"),

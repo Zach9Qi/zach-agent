@@ -2,8 +2,6 @@
 //! 覆盖文件重开重启恢复、高版本拒绝与迁移幂等、批量事务原子回滚、并发 WAL 读写、
 //! Trace 脱敏后原生 SQL 直查与 IR/Base64 无损边界，以及挂载 `AgentRuntime::with_storage` 端到端恢复。
 
-#![allow(clippy::too_many_lines)]
-
 use std::collections::VecDeque;
 use std::pin::Pin;
 use std::sync::atomic::{AtomicUsize, Ordering};
@@ -56,21 +54,27 @@ fn text_message(role: Role, text: &str) -> Message {
     }
 }
 
-#[tokio::test]
-async fn reopen_file_restores_sessions_ir_messages_traces_and_updated_at() {
-    let (_dir, db_path) = temp_db_path();
+fn plain_trace(id: &str, session_id: &str, step_index: u32, created_at_ms: i64) -> TraceEntry {
+    TraceEntry {
+        run_id: String::new(),
+        turn_seq: 0,
+        status: TraceStepStatus::Completed,
+        error: None,
+        id: id.into(),
+        session_id: session_id.into(),
+        step_index,
+        model: None,
+        duration_ms: 50,
+        first_token_ms: None,
+        model_duration_ms: None,
+        stop_reason: None,
+        usage: TokenUsage::default(),
+        tool_calls: Vec::new(),
+        created_at_ms,
+    }
+}
 
-    let s_old = make_session(
-        "sess-old",
-        "较早会话",
-        Some("claude-3-7-sonnet"),
-        1000,
-        1000,
-    );
-    let s_tie_b = make_session("sess-b", "同时间戳 B", Some("gpt-5"), 2000, 3000);
-    let s_tie_a = make_session("sess-a", "同时间戳 A", None, 2000, 3000);
-    let s_tie_newer_created = make_session("sess-c", "同更新更晚创建", Some("gpt-4.1"), 2500, 3000);
-
+fn sample_reopen_messages() -> (StoredMessage, StoredMessage, StoredMessage) {
     let msg_user = StoredMessage {
         id: "m-0".into(),
         session_id: "sess-old".into(),
@@ -161,7 +165,10 @@ async fn reopen_file_restores_sessions_ir_messages_traces_and_updated_at() {
         },
         created_at_ms: 1200,
     };
+    (msg_user, msg_assistant, msg_tool)
+}
 
+fn sample_reopen_traces() -> (TraceEntry, TraceEntry, TraceEntry, TraceEntry) {
     let trace_step1 = TraceEntry {
         run_id: String::new(),
         turn_seq: 0,
@@ -265,6 +272,31 @@ async fn reopen_file_restores_sessions_ir_messages_traces_and_updated_at() {
         tool_calls: Vec::new(),
         created_at_ms: 4000,
     };
+    (
+        trace_step1,
+        trace_step0_b,
+        trace_step0_early_z,
+        trace_step0_a,
+    )
+}
+
+#[tokio::test]
+async fn reopen_file_restores_sessions_ir_messages_traces_and_updated_at() {
+    let (_dir, db_path) = temp_db_path();
+
+    let s_old = make_session(
+        "sess-old",
+        "较早会话",
+        Some("claude-3-7-sonnet"),
+        1000,
+        1000,
+    );
+    let s_tie_b = make_session("sess-b", "同时间戳 B", Some("gpt-5"), 2000, 3000);
+    let s_tie_a = make_session("sess-a", "同时间戳 A", None, 2000, 3000);
+    let s_tie_newer_created = make_session("sess-c", "同更新更晚创建", Some("gpt-4.1"), 2500, 3000);
+
+    let (msg_user, msg_assistant, msg_tool) = sample_reopen_messages();
+    let (trace_step1, trace_step0_b, trace_step0_early_z, trace_step0_a) = sample_reopen_traces();
 
     {
         let storage = SqliteStorage::open(&db_path).expect("首次打开数据库失败");
@@ -519,7 +551,7 @@ async fn rejects_future_and_negative_schema_versions_and_reopen_is_idempotent() 
 }
 
 #[tokio::test]
-async fn batch_append_rolls_back_atomically_on_fk_or_unique_conflict_and_validates_inputs() {
+async fn batch_append_rolls_back_atomically_on_fk_or_unique_conflict() {
     let (_dir, db_path) = temp_db_path();
     let storage = SqliteStorage::open(&db_path).expect("打开数据库失败");
 
@@ -542,23 +574,7 @@ async fn batch_append_rolls_back_atomically_on_fk_or_unique_conflict_and_validat
     let fk_trace_err = storage
         .append_traces(
             "missing-session",
-            &[TraceEntry {
-                run_id: String::new(),
-                turn_seq: 0,
-                status: TraceStepStatus::Completed,
-                error: None,
-                id: "orphan-t1".into(),
-                session_id: "missing-session".into(),
-                step_index: 0,
-                model: None,
-                duration_ms: 10,
-                first_token_ms: None,
-                model_duration_ms: None,
-                stop_reason: None,
-                usage: TokenUsage::default(),
-                tool_calls: Vec::new(),
-                created_at_ms: 100,
-            }],
+            &[plain_trace("orphan-t1", "missing-session", 0, 100)],
         )
         .await
         .expect_err("缺失外键写入 Trace 必须失败");
@@ -642,26 +658,7 @@ async fn batch_append_rolls_back_atomically_on_fk_or_unique_conflict_and_validat
 
     // 4. Trace 批量主键冲突同样整批回滚。
     storage
-        .append_traces(
-            "s1",
-            &[TraceEntry {
-                run_id: String::new(),
-                turn_seq: 0,
-                status: TraceStepStatus::Completed,
-                error: None,
-                id: "t0".into(),
-                session_id: "s1".into(),
-                step_index: 0,
-                model: None,
-                duration_ms: 50,
-                first_token_ms: None,
-                model_duration_ms: None,
-                stop_reason: None,
-                usage: TokenUsage::default(),
-                tool_calls: Vec::new(),
-                created_at_ms: 400,
-            }],
-        )
+        .append_traces("s1", &[plain_trace("t0", "s1", 0, 400)])
         .await
         .expect("写入首条 Trace 失败");
 
@@ -669,40 +666,8 @@ async fn batch_append_rolls_back_atomically_on_fk_or_unique_conflict_and_validat
         .append_traces(
             "s1",
             &[
-                TraceEntry {
-                    run_id: String::new(),
-                    turn_seq: 0,
-                    status: TraceStepStatus::Completed,
-                    error: None,
-                    id: "t1-should-rollback".into(),
-                    session_id: "s1".into(),
-                    step_index: 1,
-                    model: None,
-                    duration_ms: 60,
-                    first_token_ms: None,
-                    model_duration_ms: None,
-                    stop_reason: None,
-                    usage: TokenUsage::default(),
-                    tool_calls: Vec::new(),
-                    created_at_ms: 8888,
-                },
-                TraceEntry {
-                    run_id: String::new(),
-                    turn_seq: 0,
-                    status: TraceStepStatus::Completed,
-                    error: None,
-                    id: "t0".into(),
-                    session_id: "s1".into(),
-                    step_index: 2,
-                    model: None,
-                    duration_ms: 70,
-                    first_token_ms: None,
-                    model_duration_ms: None,
-                    stop_reason: None,
-                    usage: TokenUsage::default(),
-                    tool_calls: Vec::new(),
-                    created_at_ms: 8888,
-                },
+                plain_trace("t1-should-rollback", "s1", 1, 8888),
+                plain_trace("t0", "s1", 2, 8888),
             ],
         )
         .await
@@ -742,8 +707,18 @@ async fn batch_append_rolls_back_atomically_on_fk_or_unique_conflict_and_validat
             .updated_at_ms,
         400
     );
+}
 
-    // 6. 入参校验均返回 CoreError::InvalidInput。
+#[tokio::test]
+async fn storage_methods_validate_inputs_and_integer_overflow_bounds() {
+    let (_dir, db_path) = temp_db_path();
+    let storage = SqliteStorage::open(&db_path).expect("打开数据库失败");
+    storage
+        .create_session(make_session("s1", "校验测试", None, 100, 200))
+        .await
+        .expect("创建 s1 失败");
+
+    // 入参校验均返回 CoreError::InvalidInput。
     assert!(matches!(
         storage
             .create_session(make_session("   ", "空 ID", None, 0, 0))
@@ -798,84 +773,25 @@ async fn batch_append_rolls_back_atomically_on_fk_or_unique_conflict_and_validat
     ));
     assert!(matches!(
         storage
-            .append_traces(
-                "s1",
-                &[TraceEntry {
-                    run_id: String::new(),
-                    turn_seq: 0,
-                    status: TraceStepStatus::Completed,
-                    error: None,
-                    id: "t-mismatch".into(),
-                    session_id: "other".into(),
-                    step_index: 0,
-                    model: None,
-                    duration_ms: 1,
-                    first_token_ms: None,
-                    model_duration_ms: None,
-                    stop_reason: None,
-                    usage: TokenUsage::default(),
-                    tool_calls: Vec::new(),
-                    created_at_ms: 500,
-                }]
-            )
+            .append_traces("s1", &[plain_trace("t-mismatch", "other", 0, 500)])
             .await,
         Err(CoreError::InvalidInput { .. })
     ));
+    let mut overflow_dur = plain_trace("t-overflow-dur", "s1", 0, 500);
+    overflow_dur.duration_ms = u64::MAX;
     assert!(matches!(
-        storage
-            .append_traces(
-                "s1",
-                &[TraceEntry {
-                    run_id: String::new(),
-                    turn_seq: 0,
-                    status: TraceStepStatus::Completed,
-                    error: None,
-                    id: "t-overflow-dur".into(),
-                    session_id: "s1".into(),
-                    step_index: 0,
-                    model: None,
-                    duration_ms: u64::MAX,
-                    first_token_ms: None,
-                    model_duration_ms: None,
-                    stop_reason: None,
-                    usage: TokenUsage::default(),
-                    tool_calls: Vec::new(),
-                    created_at_ms: 500,
-                }]
-            )
-            .await,
+        storage.append_traces("s1", &[overflow_dur]).await,
         Err(CoreError::InvalidInput { .. })
     ));
+    let mut overflow_tok = plain_trace("t-overflow-tok", "s1", 0, 500);
+    overflow_tok.usage = TokenUsage {
+        input_tokens: 1,
+        output_tokens: 1,
+        cache_read_tokens: Some(u64::MAX),
+        ..TokenUsage::default()
+    };
     assert!(matches!(
-        storage
-            .append_traces(
-                "s1",
-                &[TraceEntry {
-                    run_id: String::new(),
-                    turn_seq: 0,
-                    status: TraceStepStatus::Completed,
-                    error: None,
-                    id: "t-overflow-tok".into(),
-                    session_id: "s1".into(),
-                    step_index: 0,
-                    model: None,
-                    duration_ms: 1,
-                    first_token_ms: None,
-                    model_duration_ms: None,
-                    stop_reason: None,
-                    usage: TokenUsage {
-                        input_tokens: 1,
-                        output_tokens: 1,
-                        cache_read_tokens: Some(u64::MAX),
-                        cache_creation_tokens: None,
-                        reasoning_tokens: None,
-                        total_tokens: None,
-                    },
-                    tool_calls: Vec::new(),
-                    created_at_ms: 500,
-                }]
-            )
-            .await,
+        storage.append_traces("s1", &[overflow_tok]).await,
         Err(CoreError::InvalidInput { .. })
     ));
 }
@@ -989,66 +905,98 @@ async fn concurrent_wal_reads_and_writes_across_tasks_and_instances() {
     }
 }
 
-#[tokio::test]
-async fn trace_redacts_secrets_verified_via_raw_sql_while_preserving_ir_and_base64() {
-    let (_dir, db_path) = temp_db_path();
-    let storage = SqliteStorage::open(&db_path).expect("打开数据库失败");
-    storage
-        .create_session(make_session(
-            "sec-s1",
-            "安全脱敏测试",
-            Some("claude-3-7"),
-            100,
-            100,
-        ))
-        .await
-        .expect("创建会话失败");
+const FORBIDDEN_TRACE_LEAKS: &[&str] = &[
+    "val_api_key_01",
+    "val_apikey_02",
+    "val_x_api_key_03",
+    "val_auth_04",
+    "val_auth_tok_05",
+    "val_access_tok_06",
+    "val_refresh_tok_07",
+    "val_id_tok_08",
+    "val_secret_09",
+    "val_client_sec_10",
+    "val_password_11",
+    "val_passwd_12",
+    "val_priv_key_13",
+    "val_cred_obj_14",
+    "val_sess_tok_15",
+    "val_bearer_tok_16",
+    "inline_bearer_17",
+    "inline_xkey_18",
+    "SECRETANT19",
+    "SECRETOAI20",
+    "SECRETGH212223",
+    "SECRETOAUTH2425",
+    "SECRETGOOGLE26",
+    "AKIASECRETACCESSKEY7",
+    "p_ak_28",
+    "p_tok_29",
+    "p_sec_30",
+    "p_pwd_31",
+    "out_json_key_32",
+    "out_json_cs_33",
+    "mixed_json_pwd_34",
+    "mixed_json_pk_35",
+    "myuser",
+    "mypass_36",
+    "url_tok_37",
+    "cn_tok_38",
+    "imgu",
+    "imgp_39",
+    "img_tok_40",
+    "img_ak_41",
+    "prod_elastic_42",
+    "bot_tok_43",
+    "digest_hash_44",
+    "ipv6_tok_45",
+    "MIIEv_PEM_SECRET_46",
+    "esc_bearer_47",
+    "ep_48",
+    "et_49",
+    "trunc_bearer_50",
+    "trunc_key_51",
+    "next_line_pwd_52",
+    "next_line_esc_pwd_53",
+];
 
-    let opaque_sig = "sig_anthropic_must_stay_intact_sk-ant-not-redacted-in-messages";
-    let opaque_enc = "enc_responses_must_stay_intact_9876543210";
-    let base64_img = "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNkYAAAAAYAAjCB0C8AAAAASUVORK5CYII=";
-
-    // 写入消息表：必须原样保留 ReasoningOpaque.payload 与 ImageSource::Base64。
-    storage
-        .append_messages(
-            "sec-s1",
-            &[StoredMessage {
-                id: "sec-m0".into(),
-                session_id: "sec-s1".into(),
-                seq: 0,
-                message: Message {
-                    role: Role::Assistant,
-                    content: vec![
-                        ContentBlock::Thinking {
-                            text: "推理".into(),
-                            opaque: Some(ReasoningOpaque {
-                                protocol: ProtocolKind::AnthropicMessages,
-                                payload: opaque_sig.into(),
-                                item_id: None,
-                            }),
-                        },
-                        ContentBlock::RedactedThinking {
-                            opaque: ReasoningOpaque {
-                                protocol: ProtocolKind::OpenAiResponses,
-                                payload: opaque_enc.into(),
-                                item_id: Some("rs_keep".into()),
-                            },
-                        },
-                        ContentBlock::Image {
-                            source: ImageSource::Base64 {
-                                media_type: "image/png".into(),
-                                data: base64_img.into(),
-                            },
-                        },
-                    ],
+fn sample_redaction_message(opaque_sig: &str, opaque_enc: &str, base64_img: &str) -> StoredMessage {
+    StoredMessage {
+        id: "sec-m0".into(),
+        session_id: "sec-s1".into(),
+        seq: 0,
+        message: Message {
+            role: Role::Assistant,
+            content: vec![
+                ContentBlock::Thinking {
+                    text: "推理".into(),
+                    opaque: Some(ReasoningOpaque {
+                        protocol: ProtocolKind::AnthropicMessages,
+                        payload: opaque_sig.into(),
+                        item_id: None,
+                    }),
                 },
-                created_at_ms: 200,
-            }],
-        )
-        .await
-        .expect("写入消息失败");
+                ContentBlock::RedactedThinking {
+                    opaque: ReasoningOpaque {
+                        protocol: ProtocolKind::OpenAiResponses,
+                        payload: opaque_enc.into(),
+                        item_id: Some("rs_keep".into()),
+                    },
+                },
+                ContentBlock::Image {
+                    source: ImageSource::Base64 {
+                        media_type: "image/png".into(),
+                        data: base64_img.into(),
+                    },
+                },
+            ],
+        },
+        created_at_ms: 200,
+    }
+}
 
-    let trace = TraceEntry {
+fn sample_redaction_trace(base64_img: &str) -> TraceEntry {
+    TraceEntry {
         run_id: String::new(),
         turn_seq: 0,
         status: TraceStepStatus::Completed,
@@ -1120,47 +1068,10 @@ async fn trace_redacts_secrets_verified_via_raw_sql_while_preserving_ir_and_base
             status: TraceToolStatus::Completed,
         }],
         created_at_ms: 250,
-    };
+    }
+}
 
-    storage
-        .append_traces("sec-s1", &[trace])
-        .await
-        .expect("写入 Trace 失败");
-
-    // 1. 通过 load_traces 验证结构化脱敏结果与保留字段。
-    let loaded_traces = storage
-        .load_traces("sec-s1")
-        .await
-        .expect("读取 Trace 失败");
-    assert_eq!(loaded_traces.len(), 1);
-    let rec = &loaded_traces[0].tool_calls[0];
-    assert_eq!(rec.arguments["api_key"], Value::String("[REDACTED]".into()));
-    assert_eq!(rec.arguments["APIKEY"], Value::String("[REDACTED]".into()));
-    assert_eq!(
-        rec.arguments["x-api-key"],
-        Value::String("[REDACTED]".into())
-    );
-    assert_eq!(
-        rec.arguments["Authorization"],
-        Value::String("[REDACTED]".into())
-    );
-    assert_eq!(
-        rec.arguments["nested"]["password"],
-        Value::String("[REDACTED]".into())
-    );
-    assert_eq!(
-        rec.arguments["nested"]["credential"],
-        Value::String("[REDACTED]".into())
-    );
-    assert!(
-        rec.arguments["nested"]["api_key"].is_null(),
-        "null 敏感键必须保持 null"
-    );
-    assert_eq!(
-        rec.arguments["nested"]["safe_field"],
-        Value::String("preserve-me".into())
-    );
-
+fn assert_redacted_trace_output_blocks(rec: &TraceToolRecord, base64_img: &str) {
     match &rec.output.content[0] {
         ToolResultContent::Text(json_text) => {
             let parsed: Value = serde_json::from_str(json_text).expect("脱敏后仍应是合法 JSON");
@@ -1229,6 +1140,74 @@ async fn trace_redacts_secrets_verified_via_raw_sql_while_preserving_ir_and_base
         }
         other => panic!("预期 Image(Base64)，实际：{other:?}"),
     }
+}
+
+#[tokio::test]
+async fn trace_redacts_secrets_verified_via_raw_sql_while_preserving_ir_and_base64() {
+    let (_dir, db_path) = temp_db_path();
+    let storage = SqliteStorage::open(&db_path).expect("打开数据库失败");
+    storage
+        .create_session(make_session(
+            "sec-s1",
+            "安全脱敏测试",
+            Some("claude-3-7"),
+            100,
+            100,
+        ))
+        .await
+        .expect("创建会话失败");
+
+    let opaque_sig = "sig_anthropic_must_stay_intact_sk-ant-not-redacted-in-messages";
+    let opaque_enc = "enc_responses_must_stay_intact_9876543210";
+    let base64_img = "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNkYAAAAAYAAjCB0C8AAAAASUVORK5CYII=";
+
+    // 写入消息表：必须原样保留 ReasoningOpaque.payload 与 ImageSource::Base64。
+    storage
+        .append_messages(
+            "sec-s1",
+            &[sample_redaction_message(opaque_sig, opaque_enc, base64_img)],
+        )
+        .await
+        .expect("写入消息失败");
+    storage
+        .append_traces("sec-s1", &[sample_redaction_trace(base64_img)])
+        .await
+        .expect("写入 Trace 失败");
+
+    // 1. 通过 load_traces 验证结构化脱敏结果与保留字段。
+    let loaded_traces = storage
+        .load_traces("sec-s1")
+        .await
+        .expect("读取 Trace 失败");
+    assert_eq!(loaded_traces.len(), 1);
+    let rec = &loaded_traces[0].tool_calls[0];
+    assert_eq!(rec.arguments["api_key"], Value::String("[REDACTED]".into()));
+    assert_eq!(rec.arguments["APIKEY"], Value::String("[REDACTED]".into()));
+    assert_eq!(
+        rec.arguments["x-api-key"],
+        Value::String("[REDACTED]".into())
+    );
+    assert_eq!(
+        rec.arguments["Authorization"],
+        Value::String("[REDACTED]".into())
+    );
+    assert_eq!(
+        rec.arguments["nested"]["password"],
+        Value::String("[REDACTED]".into())
+    );
+    assert_eq!(
+        rec.arguments["nested"]["credential"],
+        Value::String("[REDACTED]".into())
+    );
+    assert!(
+        rec.arguments["nested"]["api_key"].is_null(),
+        "null 敏感键必须保持 null"
+    );
+    assert_eq!(
+        rec.arguments["nested"]["safe_field"],
+        Value::String("preserve-me".into())
+    );
+    assert_redacted_trace_output_blocks(rec, base64_img);
 
     // 2. 原生 SQL 直查 traces.tool_calls_json，验证零明文密钥残留。
     drop(storage);
@@ -1241,61 +1220,7 @@ async fn trace_redacts_secrets_verified_via_raw_sql_while_preserving_ir_and_base
         )
         .expect("原生查询 tool_calls_json 失败");
 
-    let forbidden_leaks = [
-        "val_api_key_01",
-        "val_apikey_02",
-        "val_x_api_key_03",
-        "val_auth_04",
-        "val_auth_tok_05",
-        "val_access_tok_06",
-        "val_refresh_tok_07",
-        "val_id_tok_08",
-        "val_secret_09",
-        "val_client_sec_10",
-        "val_password_11",
-        "val_passwd_12",
-        "val_priv_key_13",
-        "val_cred_obj_14",
-        "val_sess_tok_15",
-        "val_bearer_tok_16",
-        "inline_bearer_17",
-        "inline_xkey_18",
-        "SECRETANT19",
-        "SECRETOAI20",
-        "SECRETGH212223",
-        "SECRETOAUTH2425",
-        "SECRETGOOGLE26",
-        "AKIASECRETACCESSKEY7",
-        "p_ak_28",
-        "p_tok_29",
-        "p_sec_30",
-        "p_pwd_31",
-        "out_json_key_32",
-        "out_json_cs_33",
-        "mixed_json_pwd_34",
-        "mixed_json_pk_35",
-        "myuser",
-        "mypass_36",
-        "url_tok_37",
-        "cn_tok_38",
-        "imgu",
-        "imgp_39",
-        "img_tok_40",
-        "img_ak_41",
-        "prod_elastic_42",
-        "bot_tok_43",
-        "digest_hash_44",
-        "ipv6_tok_45",
-        "MIIEv_PEM_SECRET_46",
-        "esc_bearer_47",
-        "ep_48",
-        "et_49",
-        "trunc_bearer_50",
-        "trunc_key_51",
-        "next_line_pwd_52",
-        "next_line_esc_pwd_53",
-    ];
-    for leak in forbidden_leaks {
+    for leak in FORBIDDEN_TRACE_LEAKS {
         assert!(
             !raw_tool_calls_json.contains(leak),
             "traces.tool_calls_json 残留明文密钥 `{leak}`：{raw_tool_calls_json}"
@@ -1499,7 +1424,7 @@ fn final_text_events(text: &str) -> Vec<Result<ModelStreamEvent, CoreError>> {
 }
 
 #[tokio::test]
-async fn agent_runtime_two_step_tool_loop_and_cancel_recovery_across_reopen() {
+async fn agent_runtime_two_step_tool_loop_recovers_across_reopen() {
     let (_dir, db_path) = temp_db_path();
 
     {
@@ -1514,18 +1439,8 @@ async fn agent_runtime_two_step_tool_loop_and_cancel_recovery_across_reopen() {
             ))
             .await
             .expect("创建 rt-ok 失败");
-        storage
-            .create_session(make_session(
-                "rt-cancel",
-                "工具期取消",
-                Some("mock-model"),
-                200,
-                200,
-            ))
-            .await
-            .expect("创建 rt-cancel 失败");
 
-        // 1. 两步工具循环：Step 0 调用 2 个工具，Step 1 收敛最终回复。
+        // 两步工具循环：Step 0 调用 2 个工具，Step 1 收敛最终回复。
         let provider_ok = ScriptedProvider::new(vec![
             tool_turn_events(&[
                 ("tu-1", "echo_tool", r#"{"step":"a"}"#),
@@ -1539,9 +1454,8 @@ async fn agent_runtime_two_step_tool_loop_and_cancel_recovery_across_reopen() {
         });
         let runtime_ok = AgentRuntime::new(provider_ok)
             .with_tools(vec![tool_ok])
-            .with_storage(storage.clone());
+            .with_storage(storage);
 
-        let cancel_ok = CancelSource::new();
         let res_ok = runtime_ok
             .run_turn(
                 TurnRequest::new(
@@ -1549,14 +1463,78 @@ async fn agent_runtime_two_step_tool_loop_and_cancel_recovery_across_reopen() {
                     "mock-model",
                     vec![text_message(Role::User, "执行两步任务")],
                 ),
-                cancel_ok.token(),
+                CancelSource::new().token(),
             )
             .await
             .expect("两步循环应正常完成");
         assert_eq!(res_ok.outcome, RunOutcome::Completed);
         assert_eq!(res_ok.steps_completed, 2);
+    }
 
-        // 2. 工具期取消：第 1 个工具产出结果后触发取消，内核应将配对的 Assistant(ToolUse×2) + Tool(ToolResult×2) 原子写回。
+    // 重启并从单文件 SQLite 完整恢复。
+    let reopened = SqliteStorage::open(&db_path).expect("重启重开数据库失败");
+    let ok_msgs = reopened
+        .load_messages("rt-ok")
+        .await
+        .expect("恢复 rt-ok 失败");
+    assert_eq!(ok_msgs.len(), 4);
+    assert_eq!(
+        ok_msgs.iter().map(|m| m.seq).collect::<Vec<_>>(),
+        vec![0, 1, 2, 3]
+    );
+    assert_eq!(ok_msgs[0].message.role, Role::User);
+    assert_eq!(ok_msgs[1].message.role, Role::Assistant);
+    assert_eq!(ok_msgs[2].message.role, Role::Tool);
+    assert_eq!(ok_msgs[3].message.role, Role::Assistant);
+    assert!(matches!(
+        &ok_msgs[1].message.content[0],
+        ContentBlock::Thinking {
+            opaque: Some(ReasoningOpaque { payload, .. }),
+            ..
+        } if payload == "sig_step0"
+    ));
+    assert_eq!(ok_msgs[2].message.content.len(), 2);
+    for (idx, expected_id) in ["tu-1", "tu-2"].iter().enumerate() {
+        match &ok_msgs[2].message.content[idx] {
+            ContentBlock::ToolResult {
+                tool_use_id,
+                is_error,
+                ..
+            } => {
+                assert_eq!(tool_use_id, expected_id);
+                assert!(!is_error);
+            }
+            other => panic!("预期 ToolResult，实际：{other:?}"),
+        }
+    }
+
+    let ok_outcomes = reopened
+        .load_turn_outcomes("rt-ok")
+        .await
+        .expect("恢复 rt-ok 终态失败");
+    assert_eq!(ok_outcomes.len(), 1);
+    assert_eq!(ok_outcomes[0].turn_seq, 0);
+    assert_eq!(ok_outcomes[0].outcome, RunOutcome::Completed);
+}
+
+#[tokio::test]
+async fn agent_runtime_tool_cancel_recovers_paired_results_across_reopen() {
+    let (_dir, db_path) = temp_db_path();
+
+    {
+        let storage = Arc::new(SqliteStorage::open(&db_path).expect("打开数据库失败"));
+        storage
+            .create_session(make_session(
+                "rt-cancel",
+                "工具期取消",
+                Some("mock-model"),
+                200,
+                200,
+            ))
+            .await
+            .expect("创建 rt-cancel 失败");
+
+        // 工具期取消：第 1 个工具产出结果后触发取消，内核应将配对的 Assistant(ToolUse×2) + Tool(ToolResult×2) 原子写回。
         let cancel_src = CancelSource::new();
         let provider_cancel = ScriptedProvider::new(vec![tool_turn_events(&[
             ("cu-1", "cancel_tool", r#"{"idx":1}"#),
@@ -1599,44 +1577,7 @@ async fn agent_runtime_two_step_tool_loop_and_cancel_recovery_across_reopen() {
         );
     }
 
-    // 重启并从单文件 SQLite 完整恢复两个会话。
     let reopened = SqliteStorage::open(&db_path).expect("重启重开数据库失败");
-
-    let ok_msgs = reopened
-        .load_messages("rt-ok")
-        .await
-        .expect("恢复 rt-ok 失败");
-    assert_eq!(ok_msgs.len(), 4);
-    assert_eq!(
-        ok_msgs.iter().map(|m| m.seq).collect::<Vec<_>>(),
-        vec![0, 1, 2, 3]
-    );
-    assert_eq!(ok_msgs[0].message.role, Role::User);
-    assert_eq!(ok_msgs[1].message.role, Role::Assistant);
-    assert_eq!(ok_msgs[2].message.role, Role::Tool);
-    assert_eq!(ok_msgs[3].message.role, Role::Assistant);
-    assert!(matches!(
-        &ok_msgs[1].message.content[0],
-        ContentBlock::Thinking {
-            opaque: Some(ReasoningOpaque { payload, .. }),
-            ..
-        } if payload == "sig_step0"
-    ));
-    assert_eq!(ok_msgs[2].message.content.len(), 2);
-    for (idx, expected_id) in ["tu-1", "tu-2"].iter().enumerate() {
-        match &ok_msgs[2].message.content[idx] {
-            ContentBlock::ToolResult {
-                tool_use_id,
-                is_error,
-                ..
-            } => {
-                assert_eq!(tool_use_id, expected_id);
-                assert!(!is_error);
-            }
-            other => panic!("预期 ToolResult，实际：{other:?}"),
-        }
-    }
-
     let cancel_msgs = reopened
         .load_messages("rt-cancel")
         .await
@@ -1672,14 +1613,6 @@ async fn agent_runtime_two_step_tool_loop_and_cancel_recovery_across_reopen() {
         }
         other => panic!("预期 cu-2 ToolResult，实际：{other:?}"),
     }
-
-    let ok_outcomes = reopened
-        .load_turn_outcomes("rt-ok")
-        .await
-        .expect("恢复 rt-ok 终态失败");
-    assert_eq!(ok_outcomes.len(), 1);
-    assert_eq!(ok_outcomes[0].turn_seq, 0);
-    assert_eq!(ok_outcomes[0].outcome, RunOutcome::Completed);
 
     let cancel_outcomes = reopened
         .load_turn_outcomes("rt-cancel")
@@ -2580,27 +2513,15 @@ async fn persists_first_token_ms_and_model_duration_ms_and_rejects_overflow_or_n
     ));
 }
 
-#[tokio::test]
-async fn schema_v5_rejects_v4_and_persists_deduped_file_snapshots_and_atomic_rewind() {
+async fn seed_v5_session_and_snapshots(
+    storage: &SqliteStorage,
+) -> (
+    agent_core::FileSnapshotRecord,
+    agent_core::FileSnapshotRecord,
+    agent_core::FileSnapshotRecord,
+) {
     use agent_core::{FileSnapshotPreState, FileSnapshotRecord};
 
-    // 1. v4 存量库必须被 Schema v5 零侵入拒绝
-    let v4_dir = TempDir::new().expect("创建临时目录失败");
-    let v4_path = v4_dir.path().join("legacy-v4.sqlite");
-    {
-        let raw = Connection::open(&v4_path).expect("建 v4 样例库失败");
-        raw.execute_batch("PRAGMA user_version = 4;")
-            .expect("写 user_version=4 失败");
-    }
-    assert!(matches!(
-        SqliteStorage::open(&v4_path),
-        Err(CoreError::Storage { message }) if message.contains("删除")
-    ));
-
-    // 2. Schema v5 快照写入（Absent / 非 UTF-8 Bytes / Oversized）、同轮同 path_key 去重与跨轮有序读取
-    let dir = TempDir::new().expect("创建临时目录失败");
-    let path = dir.path().join("v5.sqlite");
-    let storage = SqliteStorage::open(&path).expect("创建 v5 库失败");
     storage
         .create_session(SessionRecord {
             id: "sess-v5".into(),
@@ -2621,48 +2542,28 @@ async fn schema_v5_rejects_v4_and_persists_deduped_file_snapshots_and_atomic_rew
                     id: "sess-v5:msg:0".into(),
                     session_id: "sess-v5".into(),
                     seq: 0,
-                    message: Message {
-                        role: Role::User,
-                        content: vec![ContentBlock::Text {
-                            text: "第一轮".into(),
-                        }],
-                    },
+                    message: text_message(Role::User, "第一轮"),
                     created_at_ms: 2_000,
                 },
                 StoredMessage {
                     id: "sess-v5:msg:1".into(),
                     session_id: "sess-v5".into(),
                     seq: 1,
-                    message: Message {
-                        role: Role::Assistant,
-                        content: vec![ContentBlock::Text {
-                            text: "回复1".into(),
-                        }],
-                    },
+                    message: text_message(Role::Assistant, "回复1"),
                     created_at_ms: 2_500,
                 },
                 StoredMessage {
                     id: "sess-v5:msg:2".into(),
                     session_id: "sess-v5".into(),
                     seq: 2,
-                    message: Message {
-                        role: Role::User,
-                        content: vec![ContentBlock::Text {
-                            text: "第二轮".into(),
-                        }],
-                    },
+                    message: text_message(Role::User, "第二轮"),
                     created_at_ms: 3_000,
                 },
                 StoredMessage {
                     id: "sess-v5:msg:3".into(),
                     session_id: "sess-v5".into(),
                     seq: 3,
-                    message: Message {
-                        role: Role::Assistant,
-                        content: vec![ContentBlock::Text {
-                            text: "回复2".into(),
-                        }],
-                    },
+                    message: text_message(Role::Assistant, "回复2"),
                     created_at_ms: 3_500,
                 },
             ],
@@ -2742,6 +2643,32 @@ async fn schema_v5_rejects_v4_and_persists_deduped_file_snapshots_and_atomic_rew
         )
         .await
         .expect("写文件快照失败");
+    (snap_t0_first, snap_t2_absent, snap_t2_over)
+}
+
+#[tokio::test]
+async fn schema_v5_rejects_v4_and_persists_deduped_file_snapshots_and_atomic_rewind() {
+    use agent_core::{FileSnapshotPreState, FileSnapshotRecord};
+
+    // 1. v4 存量库必须被 Schema v5 零侵入拒绝
+    let v4_dir = TempDir::new().expect("创建临时目录失败");
+    let v4_path = v4_dir.path().join("legacy-v4.sqlite");
+    {
+        let raw = Connection::open(&v4_path).expect("建 v4 样例库失败");
+        raw.execute_batch("PRAGMA user_version = 4;")
+            .expect("写 user_version=4 失败");
+    }
+    assert!(matches!(
+        SqliteStorage::open(&v4_path),
+        Err(CoreError::Storage { message }) if message.contains("删除")
+    ));
+
+    // 2. Schema v5 快照写入（Absent / 非 UTF-8 Bytes / Oversized）、同轮同 path_key 去重与跨轮有序读取
+    let dir = TempDir::new().expect("创建临时目录失败");
+    let path = dir.path().join("v5.sqlite");
+    let storage = SqliteStorage::open(&path).expect("创建 v5 库失败");
+    let (snap_t0_first, snap_t2_absent, snap_t2_over) =
+        seed_v5_session_and_snapshots(&storage).await;
 
     // 缺失会话必须拒绝写入快照，防止 INSERT OR IGNORE 掩盖外键错误
     let mut ghost = snap_t0_first.clone();
@@ -2856,168 +2783,13 @@ async fn schema_v5_rejects_v4_and_persists_deduped_file_snapshots_and_atomic_rew
     assert_eq!(remaining_snaps, 0, "删除会话必须级联清理 file_snapshots");
 }
 
-#[tokio::test]
-async fn schema_v6_rejects_v5_persists_redacted_turn_outcomes_and_rewinds_four_tables_atomically() {
-    use agent_core::{FileSnapshotPreState, FileSnapshotRecord, RunOutcome, TurnOutcomeRecord};
+async fn seed_v6_four_tables(storage: &SqliteStorage) {
+    use agent_core::{FileSnapshotPreState, FileSnapshotRecord, TurnOutcomeRecord};
 
-    // 1. 拒绝 v5 存量库且不改写 user_version / journal_mode
-    let v5_dir = TempDir::new().expect("创建临时目录失败");
-    let v5_path = v5_dir.path().join("legacy-v5.sqlite");
-    {
-        let raw = Connection::open(&v5_path).expect("建 v5 样例库失败");
-        raw.execute_batch("PRAGMA user_version = 5;")
-            .expect("写 user_version=5 失败");
-    }
-    assert!(matches!(
-        SqliteStorage::open(&v5_path),
-        Err(CoreError::Storage { message }) if message.contains("删除") && message.contains("5")
-    ));
-    {
-        let raw = Connection::open(&v5_path).expect("复查 v5 库失败");
-        let version: i32 = raw
-            .pragma_query_value(None, "user_version", |row| row.get(0))
-            .expect("读 user_version 失败");
-        assert_eq!(version, 5);
-        let journal_mode: String = raw
-            .pragma_query_value(None, "journal_mode", |row| row.get(0))
-            .expect("读 journal_mode 失败");
-        assert_ne!(journal_mode.to_ascii_lowercase(), "wal");
-    }
-
-    // 2. 入参校验与不存在会话拒绝
-    let dir = TempDir::new().expect("创建临时目录失败");
-    let path = dir.path().join("v6.sqlite");
-    let storage = SqliteStorage::open(&path).expect("创建 v6 库失败");
-    assert_eq!(CURRENT_SCHEMA_VERSION, 6);
-
-    assert!(matches!(
-        storage
-            .record_turn_outcome(&TurnOutcomeRecord {
-                session_id: "   ".into(),
-                turn_seq: 0,
-                run_id: "r0".into(),
-                outcome: RunOutcome::Completed,
-                finished_at_ms: 100,
-            })
-            .await,
-        Err(CoreError::InvalidInput { .. })
-    ));
-    assert!(matches!(
-        storage
-            .record_turn_outcome(&TurnOutcomeRecord {
-                session_id: "sess-v6".into(),
-                turn_seq: 0,
-                run_id: "   ".into(),
-                outcome: RunOutcome::Completed,
-                finished_at_ms: 100,
-            })
-            .await,
-        Err(CoreError::InvalidInput { .. })
-    ));
-    assert!(matches!(
-        storage
-            .record_turn_outcome(&TurnOutcomeRecord {
-                session_id: "sess-v6".into(),
-                turn_seq: u64::MAX,
-                run_id: "r0".into(),
-                outcome: RunOutcome::Completed,
-                finished_at_ms: 100,
-            })
-            .await,
-        Err(CoreError::InvalidInput { .. })
-    ));
-    assert!(matches!(
-        storage
-            .record_turn_outcome(&TurnOutcomeRecord {
-                session_id: "missing-session".into(),
-                turn_seq: 0,
-                run_id: "r0".into(),
-                outcome: RunOutcome::Completed,
-                finished_at_ms: 100,
-            })
-            .await,
-        Err(CoreError::Storage { .. })
-    ));
-    assert!(matches!(
-        storage.load_turn_outcomes("  ").await,
-        Err(CoreError::InvalidInput { .. })
-    ));
-
-    // 3. 四类终态写入、敏感错误脱敏、同轮 ON CONFLICT 覆盖与 sessions.updated_at_ms 推进
     storage
         .create_session(make_session("sess-v6", "v6 会话", None, 1_000, 1_000))
         .await
         .expect("创建会话失败");
-
-    let secret_err = "请求失败: Authorization: Bearer eyJhbGciOiJIUzI1NiJ9.payload123.sig456 \
-        key=sk-ant-api03-SECRETKEY1234567890abcdef \
-        -----BEGIN PRIVATE KEY-----\nMIIEvQIBADANBgkqhkiG9w0\n-----END PRIVATE KEY-----";
-    storage
-        .record_turn_outcome(&TurnOutcomeRecord {
-            session_id: "sess-v6".into(),
-            turn_seq: 0,
-            run_id: "run-0-fail".into(),
-            outcome: RunOutcome::Failed {
-                error: secret_err.into(),
-            },
-            finished_at_ms: 1_800,
-        })
-        .await
-        .expect("写入 Failed 终态失败");
-
-    // 裸 SQL 校验：turn_outcomes.error 绝不含明文凭据
-    {
-        let raw = Connection::open(&path).expect("裸连接失败");
-        let (kind, raw_error): (String, Option<String>) = raw
-            .query_row(
-                "SELECT outcome_kind, error FROM turn_outcomes WHERE session_id = 'sess-v6' AND turn_seq = 0",
-                [],
-                |row| Ok((row.get(0)?, row.get(1)?)),
-            )
-            .expect("裸查 turn_outcomes 失败");
-        assert_eq!(kind, "failed");
-        let err_text = raw_error.expect("failed 行必须含 error 文本");
-        for leak in [
-            "sk-ant-api03-SECRETKEY1234567890abcdef",
-            "eyJhbGciOiJIUzI1NiJ9.payload123.sig456",
-            "MIIEvQIBADANBgkqhkiG9w0",
-        ] {
-            assert!(
-                !err_text.contains(leak),
-                "turn_outcomes.error 泄露明文凭据 `{leak}`: {err_text}"
-            );
-        }
-    }
-
-    let s_after_0 = storage
-        .get_session("sess-v6")
-        .await
-        .expect("读会话")
-        .expect("会话存在");
-    assert_eq!(s_after_0.updated_at_ms, 1_800);
-
-    // 逆序写入 turn_seq = 4 / 2，再覆盖 turn_seq = 0，核验按 turn_seq ASC 返回且无重复行
-    storage
-        .record_turn_outcome(&TurnOutcomeRecord {
-            session_id: "sess-v6".into(),
-            turn_seq: 4,
-            run_id: "run-4".into(),
-            outcome: RunOutcome::MaxStepsExceeded,
-            finished_at_ms: 4_500,
-        })
-        .await
-        .expect("写入 turn 4 终态失败");
-    storage
-        .record_turn_outcome(&TurnOutcomeRecord {
-            session_id: "sess-v6".into(),
-            turn_seq: 2,
-            run_id: "run-2".into(),
-            outcome: RunOutcome::Cancelled,
-            finished_at_ms: 3_500,
-        })
-        .await
-        .expect("写入 turn 2 终态失败");
-    // 同轮 (sess-v6, 0) 续跑覆盖为 Completed（且较早时间戳不倒退 updated_at_ms）
     storage
         .record_turn_outcome(&TurnOutcomeRecord {
             session_id: "sess-v6".into(),
@@ -3027,65 +2799,17 @@ async fn schema_v6_rejects_v5_persists_redacted_turn_outcomes_and_rewinds_four_t
             finished_at_ms: 2_900,
         })
         .await
-        .expect("覆盖 turn 0 终态失败");
-
-    let outcomes = storage
-        .load_turn_outcomes("sess-v6")
+        .expect("写 turn 0 终态失败");
+    storage
+        .record_turn_outcome(&TurnOutcomeRecord {
+            session_id: "sess-v6".into(),
+            turn_seq: 2,
+            run_id: "run-2".into(),
+            outcome: RunOutcome::Cancelled,
+            finished_at_ms: 3_500,
+        })
         .await
-        .expect("加载回合终态失败");
-    assert_eq!(
-        outcomes,
-        vec![
-            TurnOutcomeRecord {
-                session_id: "sess-v6".into(),
-                turn_seq: 0,
-                run_id: "run-0-retry".into(),
-                outcome: RunOutcome::Completed,
-                finished_at_ms: 2_900,
-            },
-            TurnOutcomeRecord {
-                session_id: "sess-v6".into(),
-                turn_seq: 2,
-                run_id: "run-2".into(),
-                outcome: RunOutcome::Cancelled,
-                finished_at_ms: 3_500,
-            },
-            TurnOutcomeRecord {
-                session_id: "sess-v6".into(),
-                turn_seq: 4,
-                run_id: "run-4".into(),
-                outcome: RunOutcome::MaxStepsExceeded,
-                finished_at_ms: 4_500,
-            },
-        ]
-    );
-    let s_after_overwrite = storage
-        .get_session("sess-v6")
-        .await
-        .expect("读会话")
-        .expect("会话存在");
-    assert_eq!(
-        s_after_overwrite.updated_at_ms, 4_500,
-        "较早时间戳覆写不得倒退 sessions.updated_at_ms"
-    );
-    // 裸 SQL 确认：Failed 被 Completed 覆写后 error 列清空为 NULL
-    {
-        let raw = Connection::open(&path).expect("裸连接失败");
-        let (kind, raw_error): (String, Option<String>) = raw
-            .query_row(
-                "SELECT outcome_kind, error FROM turn_outcomes WHERE session_id = 'sess-v6' AND turn_seq = 0",
-                [],
-                |row| Ok((row.get(0)?, row.get(1)?)),
-            )
-            .expect("裸查覆写行失败");
-        assert_eq!(kind, "completed");
-        assert_eq!(
-            raw_error, None,
-            "覆写为 Completed 后旧 error 必须清空为 NULL"
-        );
-    }
-
-    // 4. 补齐消息、Trace 与快照，核验 rewind_session_to 四表原子截断且 updated_at_ms 纳入剩余 turn_outcomes.finished_at_ms
+        .expect("写 turn 2 终态失败");
     storage
         .append_messages(
             "sess-v6",
@@ -3193,6 +2917,246 @@ async fn schema_v6_rejects_v5_persists_redacted_turn_outcomes_and_rewinds_four_t
         )
         .await
         .expect("写快照失败");
+}
+
+#[tokio::test]
+async fn schema_v6_rejects_v5_and_validates_turn_outcome_inputs() {
+    use agent_core::TurnOutcomeRecord;
+
+    // 1. 拒绝 v5 存量库且不改写 user_version / journal_mode
+    let v5_dir = TempDir::new().expect("创建临时目录失败");
+    let v5_path = v5_dir.path().join("legacy-v5.sqlite");
+    {
+        let raw = Connection::open(&v5_path).expect("建 v5 样例库失败");
+        raw.execute_batch("PRAGMA user_version = 5;")
+            .expect("写 user_version=5 失败");
+    }
+    assert!(matches!(
+        SqliteStorage::open(&v5_path),
+        Err(CoreError::Storage { message }) if message.contains("删除") && message.contains("5")
+    ));
+    {
+        let raw = Connection::open(&v5_path).expect("复查 v5 库失败");
+        let version: i32 = raw
+            .pragma_query_value(None, "user_version", |row| row.get(0))
+            .expect("读 user_version 失败");
+        assert_eq!(version, 5);
+        let journal_mode: String = raw
+            .pragma_query_value(None, "journal_mode", |row| row.get(0))
+            .expect("读 journal_mode 失败");
+        assert_ne!(journal_mode.to_ascii_lowercase(), "wal");
+    }
+
+    // 2. 入参校验与不存在会话拒绝
+    let dir = TempDir::new().expect("创建临时目录失败");
+    let path = dir.path().join("v6.sqlite");
+    let storage = SqliteStorage::open(&path).expect("创建 v6 库失败");
+    assert_eq!(CURRENT_SCHEMA_VERSION, 6);
+
+    for bad in [
+        TurnOutcomeRecord {
+            session_id: "   ".into(),
+            turn_seq: 0,
+            run_id: "r0".into(),
+            outcome: RunOutcome::Completed,
+            finished_at_ms: 100,
+        },
+        TurnOutcomeRecord {
+            session_id: "sess-v6".into(),
+            turn_seq: 0,
+            run_id: "   ".into(),
+            outcome: RunOutcome::Completed,
+            finished_at_ms: 100,
+        },
+        TurnOutcomeRecord {
+            session_id: "sess-v6".into(),
+            turn_seq: u64::MAX,
+            run_id: "r0".into(),
+            outcome: RunOutcome::Completed,
+            finished_at_ms: 100,
+        },
+    ] {
+        assert!(matches!(
+            storage.record_turn_outcome(&bad).await,
+            Err(CoreError::InvalidInput { .. })
+        ));
+    }
+    assert!(matches!(
+        storage
+            .record_turn_outcome(&TurnOutcomeRecord {
+                session_id: "missing-session".into(),
+                turn_seq: 0,
+                run_id: "r0".into(),
+                outcome: RunOutcome::Completed,
+                finished_at_ms: 100,
+            })
+            .await,
+        Err(CoreError::Storage { .. })
+    ));
+    assert!(matches!(
+        storage.load_turn_outcomes("  ").await,
+        Err(CoreError::InvalidInput { .. })
+    ));
+}
+
+#[tokio::test]
+async fn schema_v6_persists_redacted_turn_outcomes_and_handles_overwrite_ordering() {
+    use agent_core::TurnOutcomeRecord;
+
+    let dir = TempDir::new().expect("创建临时目录失败");
+    let path = dir.path().join("v6-outcomes.sqlite");
+    let storage = SqliteStorage::open(&path).expect("创建 v6 库失败");
+    storage
+        .create_session(make_session("sess-v6", "v6 会话", None, 1_000, 1_000))
+        .await
+        .expect("创建会话失败");
+
+    let secret_err = "请求失败: Authorization: Bearer eyJhbGciOiJIUzI1NiJ9.payload123.sig456 \
+        key=sk-ant-api03-SECRETKEY1234567890abcdef \
+        -----BEGIN PRIVATE KEY-----\nMIIEvQIBADANBgkqhkiG9w0\n-----END PRIVATE KEY-----";
+    storage
+        .record_turn_outcome(&TurnOutcomeRecord {
+            session_id: "sess-v6".into(),
+            turn_seq: 0,
+            run_id: "run-0-fail".into(),
+            outcome: RunOutcome::Failed {
+                error: secret_err.into(),
+            },
+            finished_at_ms: 1_800,
+        })
+        .await
+        .expect("写入 Failed 终态失败");
+
+    // 裸 SQL 校验：turn_outcomes.error 绝不含明文凭据
+    {
+        let raw = Connection::open(&path).expect("裸连接失败");
+        let (kind, raw_error): (String, Option<String>) = raw
+            .query_row(
+                "SELECT outcome_kind, error FROM turn_outcomes WHERE session_id = 'sess-v6' AND turn_seq = 0",
+                [],
+                |row| Ok((row.get(0)?, row.get(1)?)),
+            )
+            .expect("裸查 turn_outcomes 失败");
+        assert_eq!(kind, "failed");
+        let err_text = raw_error.expect("failed 行必须含 error 文本");
+        for leak in [
+            "sk-ant-api03-SECRETKEY1234567890abcdef",
+            "eyJhbGciOiJIUzI1NiJ9.payload123.sig456",
+            "MIIEvQIBADANBgkqhkiG9w0",
+        ] {
+            assert!(
+                !err_text.contains(leak),
+                "turn_outcomes.error 泄露明文凭据 `{leak}`: {err_text}"
+            );
+        }
+    }
+
+    assert_eq!(
+        storage
+            .get_session("sess-v6")
+            .await
+            .expect("读会话")
+            .expect("会话存在")
+            .updated_at_ms,
+        1_800
+    );
+
+    // 逆序写入 turn_seq = 4 / 2，再覆盖 turn_seq = 0，核验按 turn_seq ASC 返回且无重复行
+    storage
+        .record_turn_outcome(&TurnOutcomeRecord {
+            session_id: "sess-v6".into(),
+            turn_seq: 4,
+            run_id: "run-4".into(),
+            outcome: RunOutcome::MaxStepsExceeded,
+            finished_at_ms: 4_500,
+        })
+        .await
+        .expect("写入 turn 4 终态失败");
+    storage
+        .record_turn_outcome(&TurnOutcomeRecord {
+            session_id: "sess-v6".into(),
+            turn_seq: 2,
+            run_id: "run-2".into(),
+            outcome: RunOutcome::Cancelled,
+            finished_at_ms: 3_500,
+        })
+        .await
+        .expect("写入 turn 2 终态失败");
+    storage
+        .record_turn_outcome(&TurnOutcomeRecord {
+            session_id: "sess-v6".into(),
+            turn_seq: 0,
+            run_id: "run-0-retry".into(),
+            outcome: RunOutcome::Completed,
+            finished_at_ms: 2_900,
+        })
+        .await
+        .expect("覆盖 turn 0 终态失败");
+
+    let outcomes = storage
+        .load_turn_outcomes("sess-v6")
+        .await
+        .expect("加载回合终态失败");
+    assert_eq!(
+        outcomes,
+        vec![
+            TurnOutcomeRecord {
+                session_id: "sess-v6".into(),
+                turn_seq: 0,
+                run_id: "run-0-retry".into(),
+                outcome: RunOutcome::Completed,
+                finished_at_ms: 2_900,
+            },
+            TurnOutcomeRecord {
+                session_id: "sess-v6".into(),
+                turn_seq: 2,
+                run_id: "run-2".into(),
+                outcome: RunOutcome::Cancelled,
+                finished_at_ms: 3_500,
+            },
+            TurnOutcomeRecord {
+                session_id: "sess-v6".into(),
+                turn_seq: 4,
+                run_id: "run-4".into(),
+                outcome: RunOutcome::MaxStepsExceeded,
+                finished_at_ms: 4_500,
+            },
+        ]
+    );
+    assert_eq!(
+        storage
+            .get_session("sess-v6")
+            .await
+            .expect("读会话")
+            .expect("会话存在")
+            .updated_at_ms,
+        4_500,
+        "较早时间戳覆写不得倒退 sessions.updated_at_ms"
+    );
+    // 裸 SQL 确认：Failed 被 Completed 覆写后 error 列清空为 NULL
+    let raw = Connection::open(&path).expect("裸连接失败");
+    let (kind, raw_error): (String, Option<String>) = raw
+        .query_row(
+            "SELECT outcome_kind, error FROM turn_outcomes WHERE session_id = 'sess-v6' AND turn_seq = 0",
+            [],
+            |row| Ok((row.get(0)?, row.get(1)?)),
+        )
+        .expect("裸查覆写行失败");
+    assert_eq!(kind, "completed");
+    assert_eq!(
+        raw_error, None,
+        "覆写为 Completed 后旧 error 必须清空为 NULL"
+    );
+}
+
+#[tokio::test]
+async fn schema_v6_rewinds_four_tables_atomically_validates_corrupt_rows_and_cascades() {
+    use agent_core::TurnOutcomeRecord;
+
+    let dir = TempDir::new().expect("创建临时目录失败");
+    let path = dir.path().join("v6-rewind.sqlite");
+    let storage = SqliteStorage::open(&path).expect("创建 v6 库失败");
+    seed_v6_four_tables(&storage).await;
 
     // 回退到 turn_seq = 2：剩余第 0 轮消息(1200)/Trace(1300)/终态(2900)，updated_at_ms 必须取 2900
     let rewound_mid = storage
@@ -3240,7 +3204,7 @@ async fn schema_v6_rejects_v5_persists_redacted_turn_outcomes_and_rewinds_four_t
             .is_empty()
     );
 
-    // 5. 损坏行校验（非法 outcome_kind、failed 缺 error）与 ON DELETE CASCADE 级联删除
+    // 损坏行校验（非法 outcome_kind、failed 缺 error、负 turn_seq）与 ON DELETE CASCADE 级联删除
     storage
         .record_turn_outcome(&TurnOutcomeRecord {
             session_id: "sess-v6".into(),
@@ -3253,51 +3217,33 @@ async fn schema_v6_rejects_v5_persists_redacted_turn_outcomes_and_rewinds_four_t
         .expect("写入待测记录失败");
     drop(storage);
 
-    {
-        let raw = Connection::open(&path).expect("原生连接失败");
-        raw.execute(
+    for (sql, expected_needle) in [
+        (
             "UPDATE turn_outcomes SET outcome_kind = 'mystery' WHERE session_id = 'sess-v6'",
-            [],
-        )
-        .expect("篡改 outcome_kind 失败");
-    }
-    let storage = SqliteStorage::open(&path).expect("重开库失败");
-    assert!(matches!(
-        storage.load_turn_outcomes("sess-v6").await,
-        Err(CoreError::Storage { message }) if message.contains("mystery")
-    ));
-    drop(storage);
-
-    {
-        let raw = Connection::open(&path).expect("原生连接失败");
-        raw.execute(
+            "mystery",
+        ),
+        (
             "UPDATE turn_outcomes SET outcome_kind = 'failed', error = NULL WHERE session_id = 'sess-v6'",
-            [],
-        )
-        .expect("篡改 failed/NULL 失败");
-    }
-    let storage = SqliteStorage::open(&path).expect("重开库失败");
-    assert!(matches!(
-        storage.load_turn_outcomes("sess-v6").await,
-        Err(CoreError::Storage { message }) if message.contains("error")
-    ));
-    drop(storage);
-
-    {
-        let raw = Connection::open(&path).expect("原生连接失败");
-        raw.execute(
+            "error",
+        ),
+        (
             "UPDATE turn_outcomes SET turn_seq = -1, outcome_kind = 'completed', error = NULL WHERE session_id = 'sess-v6'",
-            [],
-        )
-        .expect("篡改负 turn_seq 失败");
+            "turn_seq",
+        ),
+    ] {
+        {
+            let raw = Connection::open(&path).expect("原生连接失败");
+            raw.execute(sql, []).expect("篡改损坏行失败");
+        }
+        let reopened = SqliteStorage::open(&path).expect("重开库失败");
+        assert!(matches!(
+            reopened.load_turn_outcomes("sess-v6").await,
+            Err(CoreError::Storage { message }) if message.contains(expected_needle)
+        ));
     }
-    let storage = SqliteStorage::open(&path).expect("重开库失败");
-    assert!(matches!(
-        storage.load_turn_outcomes("sess-v6").await,
-        Err(CoreError::Storage { message }) if message.contains("turn_seq")
-    ));
 
     // 删除会话级联清理 turn_outcomes
+    let storage = SqliteStorage::open(&path).expect("重开库失败");
     assert!(storage.delete_session("sess-v6").await.expect("删会话失败"));
     drop(storage);
     let raw = Connection::open(&path).expect("原生连接失败");

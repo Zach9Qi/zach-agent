@@ -29,7 +29,7 @@ updated: 2026-12-10
 | Wave 2 · PR-06 | [T-077](../../specs/T-077-fe-layering-and-dead-exports.md)：前端 `shared`/`dev-only` 分层落地、`ipc-app-info` 与 `"running"` 态分离、迁出 `design-specimen`、清零死导出/死 Token 与跨模块重复纯逻辑（含 `test-waivers` 须人类合并） | PR-02 | high | done |
 | Wave 2 · PR-07 | 待随实现同 PR 立项：重构 `src/app/hooks/` 状态网、拆解 `ModelSwitcher`/`ProviderProfileDialog`/`ChatWorkspace`/`SettingsView` 达标 `G-06`、`src/features/chat/` 子域建目录 | PR-06 | medium | 待立项 |
 | Wave 3 · PR-08 | 待随实现同 PR 立项：抽 `tauri-mock-core.ts` 合并双份 3,134 行 Tauri Mock、`e2e/helpers.ts`、改写前端/E2E 锁类名脆测与等价精简重复 Mock E2E、拆分巨型前端单测 | PR-07 | medium | 待立项 |
-| Wave 3 · PR-09 | 待随实现同 PR 立项：抽共享 HTTP/SSE Mock 夹具、拆解后端 5 个巨型集成测试与 28 个超 200 行测试函数、移除测试入口一刀切 `#![allow(clippy::too_many_lines)]` | T-076 | medium | 待立项 |
+| Wave 3 · PR-09 | [T-078](../../specs/T-078-rust-integration-tests-split.md)：抽共享 HTTP/SSE Mock 夹具、拆解后端 5 个巨型集成测试与超长测试函数、移除测试入口一刀切 `#![allow(clippy::too_many_lines)]` | T-076 | medium | doing |
 | Wave 3 · PR-10 | 待随实现同 PR 立项：同步 `overview.md`、`ADR-0021`/`ADR-0024` 状态转 `accepted`、核验 `arch-baseline.json` 清零并完成全量 `E2E_ALL_SCHEMES=1` 双模式验收 | PR-08, PR-09 | low | 待立项 |
 
 ## 决策日志

@@ -1,0 +1,402 @@
+use agent_core::{
+    ContentBlock, Message, ProtocolKind, ReasoningOpaque, Role, SessionRecord, StoredMessage,
+    ToolResultContent,
+};
+use agent_runtime::{
+    ChatMessageDto, ChatMessageRoleDto, DeleteSessionAck, RenameSessionInput, SessionIdInput,
+    SessionSummaryDto, ToolCallStatusDto, TraceStepStatusDto, project_session_detail,
+};
+use serde_json::json;
+
+use super::support::golden_fixture;
+
+fn redact_check_msg(
+    id: &str,
+    seq: u64,
+    created_at_ms: i64,
+    role: Role,
+    content: Vec<ContentBlock>,
+) -> StoredMessage {
+    StoredMessage {
+        id: id.into(),
+        session_id: "sess-redact-check".into(),
+        seq,
+        message: Message { role, content },
+        created_at_ms,
+    }
+}
+
+fn redact_check_messages() -> Vec<StoredMessage> {
+    vec![
+        // 乱序传入以验证按 seq ASC 划分，以及首条 User 前孤立记录归虚拟前置区间。
+        redact_check_msg(
+            "m-orphan-tool",
+            1,
+            1002,
+            Role::Tool,
+            vec![ContentBlock::ToolResult {
+                tool_use_id: "orphan-tu".into(),
+                content: vec![ToolResultContent::Text(
+                    "orphan ghp_OrphanLeakToken1234567890".into(),
+                )],
+                is_error: false,
+            }],
+        ),
+        redact_check_msg(
+            "m-orphan-asst",
+            0,
+            1001,
+            Role::Assistant,
+            vec![ContentBlock::Text {
+                text: "前置系统问候".into(),
+            }],
+        ),
+        redact_check_msg(
+            "m-u1",
+            2,
+            1010,
+            Role::User,
+            vec![ContentBlock::Text {
+                text: "检查环境变量".into(),
+            }],
+        ),
+        redact_check_msg(
+            "m-a1",
+            3,
+            1020,
+            Role::Assistant,
+            vec![
+                ContentBlock::Thinking {
+                    text: "思考过程不应混入正文".into(),
+                    opaque: Some(ReasoningOpaque {
+                        protocol: ProtocolKind::AnthropicMessages,
+                        payload: "sig_secret_thinking_opaque_payload_001".into(),
+                        item_id: Some("rs_thinking_001".into()),
+                    }),
+                },
+                ContentBlock::RedactedThinking {
+                    opaque: ReasoningOpaque {
+                        protocol: ProtocolKind::OpenAiResponses,
+                        payload: "enc_secret_redacted_opaque_payload_002".into(),
+                        item_id: Some("rs_redacted_002".into()),
+                    },
+                },
+                ContentBlock::ToolUse {
+                    id: "tu-secret".into(),
+                    name: "shell".into(),
+                    input: json!({
+                        "cmd": "env",
+                        "api_key": "sk-tool-arg-secret-999"
+                    }),
+                },
+                ContentBlock::Text { text: "".into() },
+                ContentBlock::Text {
+                    text: "正在分析配置".into(),
+                },
+            ],
+        ),
+        redact_check_msg(
+            "m-t1",
+            4,
+            1030,
+            Role::Tool,
+            vec![ContentBlock::ToolResult {
+                tool_use_id: "tu-secret".into(),
+                content: vec![ToolResultContent::Text(
+                    concat!(
+                        "GITHUB_TOKEN=ghp_SecretToken1234567890abcd ",
+                        "AWS_KEY=AKIAIOSFODNN7EXAMPLE ",
+                        "api_key=raw_inline_api_key_secret ",
+                        "password=super_secret_db_pwd ",
+                        "DSN=https://dbuser:dbpass999@internal.example.com/prod"
+                    )
+                    .into(),
+                )],
+                is_error: false,
+            }],
+        ),
+        redact_check_msg(
+            "m-a2",
+            5,
+            1040,
+            Role::Assistant,
+            vec![ContentBlock::Text {
+                text: "已核验完成，未发现异常。".into(),
+            }],
+        ),
+        // 第 2 回合仅含工具交互与思考，无任何 Assistant Text，不输出空助手消息或 tool 消息。
+        redact_check_msg(
+            "m-u2",
+            6,
+            1050,
+            Role::User,
+            vec![ContentBlock::Text {
+                text: "只运行工具".into(),
+            }],
+        ),
+        redact_check_msg(
+            "m-a3",
+            7,
+            1060,
+            Role::Assistant,
+            vec![ContentBlock::ToolUse {
+                id: "tu-only".into(),
+                name: "read".into(),
+                input: json!({ "path": ".env" }),
+            }],
+        ),
+        redact_check_msg(
+            "m-t2",
+            8,
+            1070,
+            Role::Tool,
+            vec![ContentBlock::ToolResult {
+                tool_use_id: "tu-only".into(),
+                content: vec![ToolResultContent::Text(
+                    "password=turn2_hidden_secret".into(),
+                )],
+                is_error: false,
+            }],
+        ),
+    ]
+}
+
+#[test]
+fn session_dtos_align_with_shared_golden_fixture_and_deny_unknown_fields() {
+    let golden = golden_fixture();
+
+    let sid_input: SessionIdInput = serde_json::from_value(golden["sessionIdInput"].clone())
+        .expect("黄金 SessionIdInput 应反序列化成功");
+    assert_eq!(sid_input.session_id, "sess-golden-1");
+    assert!(
+        serde_json::from_value::<SessionIdInput>(json!({ "session_id": "s1" })).is_err(),
+        "SessionIdInput 必须拒绝 snake_case"
+    );
+    assert!(
+        serde_json::from_value::<SessionIdInput>(json!({ "sessionId": "s1", "extra": 1 })).is_err(),
+        "SessionIdInput 必须拒绝未知字段"
+    );
+
+    let rename_input: RenameSessionInput =
+        serde_json::from_value(golden["renameSessionInput"].clone())
+            .expect("黄金 RenameSessionInput 应反序列化成功");
+    assert_eq!(rename_input.session_id, "sess-golden-1");
+    assert_eq!(rename_input.title, "重构存储层契约");
+    assert!(
+        serde_json::from_value::<RenameSessionInput>(json!({
+            "sessionId": "s1",
+            "title": "x",
+            "extra": true
+        }))
+        .is_err(),
+        "RenameSessionInput 必须拒绝未知字段"
+    );
+
+    let summary_with_model = SessionSummaryDto::from_record(
+        SessionRecord {
+            id: "sess-golden-1".into(),
+            title: "重构存储层契约".into(),
+            model: Some("claude-sonnet-4-5".into()),
+            workspace_root: None,
+            created_at_ms: 1_733_100_000_000,
+            updated_at_ms: 1_733_100_050_000,
+        },
+        false,
+    );
+    assert_eq!(
+        serde_json::to_value(&summary_with_model).unwrap(),
+        golden["sessionSummary"]
+    );
+
+    let summary_without_model = SessionSummaryDto::from_record(
+        SessionRecord {
+            id: "sess-golden-2".into(),
+            title: "无模型字段旧会话".into(),
+            model: None,
+            workspace_root: None,
+            created_at_ms: 1_733_000_000_000,
+            updated_at_ms: 1_733_000_010_000,
+        },
+        true,
+    );
+    let without_model_val = serde_json::to_value(&summary_without_model).unwrap();
+    assert_eq!(without_model_val, golden["sessionSummaryWithoutModel"]);
+    assert!(
+        without_model_val.get("model").is_none(),
+        "model 为 None 时必须省略该键"
+    );
+    assert!(
+        without_model_val.get("workspaceRoot").is_none(),
+        "workspaceRoot 为 None 时必须省略该键"
+    );
+
+    let delete_ack = DeleteSessionAck { deleted: true };
+    assert_eq!(
+        serde_json::to_value(delete_ack).unwrap(),
+        golden["deleteSessionAck"]
+    );
+
+    let msg = |id: &str, seq: u64, role: Role, text: &str, ts: i64| StoredMessage {
+        id: id.into(),
+        session_id: "sess-golden-1".into(),
+        seq,
+        message: Message {
+            role,
+            content: vec![ContentBlock::Text { text: text.into() }],
+        },
+        created_at_ms: ts,
+    };
+    let detail = project_session_detail(
+        SessionRecord {
+            id: "sess-golden-1".into(),
+            title: "重构存储层契约".into(),
+            model: Some("claude-sonnet-4-5".into()),
+            workspace_root: None,
+            created_at_ms: 1_733_100_000_000,
+            updated_at_ms: 1_733_100_050_000,
+        },
+        &[
+            msg(
+                "m-user-1",
+                0,
+                Role::User,
+                "请总结本次持久化改造",
+                1_733_100_010_000,
+            ),
+            msg(
+                "m-asst-1",
+                1,
+                Role::Assistant,
+                "第一段结论",
+                1_733_100_020_000,
+            ),
+            msg(
+                "m-asst-2",
+                2,
+                Role::Assistant,
+                "第二段细节",
+                1_733_100_030_000,
+            ),
+        ],
+        &[],
+        &[],
+        false,
+    );
+    assert_eq!(
+        serde_json::to_value(&detail).unwrap(),
+        golden["sessionDetail"]
+    );
+    assert_eq!(
+        detail.messages[0],
+        ChatMessageDto {
+            id: "m-user-1".into(),
+            role: ChatMessageRoleDto::User,
+            content: "请总结本次持久化改造".into(),
+            created_at_ms: 1_733_100_010_000,
+            status: None,
+            usage: None,
+            steps: Vec::new(),
+        }
+    );
+    // 无 Trace 且无推理/工具块的旧会话：不输出 usage 与 steps 键，保持 T-018 冻结形状。
+    let legacy_assistant = serde_json::to_value(&detail.messages[1]).unwrap();
+    assert!(legacy_assistant.get("usage").is_none());
+    assert!(legacy_assistant.get("steps").is_none());
+}
+
+#[test]
+fn project_session_detail_excludes_tool_results_opaque_and_all_secret_patterns() {
+    let session = SessionRecord {
+        id: "sess-redact-check".into(),
+        title: "安全投影测试".into(),
+        model: Some("claude-sonnet-4-5".into()),
+        workspace_root: None,
+        created_at_ms: 1000,
+        updated_at_ms: 2000,
+    };
+    let messages = redact_check_messages();
+
+    let detail = project_session_detail(session, &messages, &[], &[], false);
+    // T-019：无 Trace 的旧会话中含推理或工具块的 Assistant 合成只读兜底步骤，
+    // 仅工具交互的第 2 回合因此输出正文为空、只带步骤的助手消息（仍不输出 tool 消息）。
+    assert_eq!(detail.messages.len(), 5);
+    assert_eq!(detail.messages[0].role, ChatMessageRoleDto::Assistant);
+    assert_eq!(detail.messages[0].content, "前置系统问候");
+    assert_eq!(detail.messages[1].role, ChatMessageRoleDto::User);
+    assert_eq!(detail.messages[1].content, "检查环境变量");
+    assert_eq!(detail.messages[2].role, ChatMessageRoleDto::Assistant);
+    assert_eq!(
+        detail.messages[2].content,
+        "正在分析配置\n\n已核验完成，未发现异常。"
+    );
+    assert_eq!(detail.messages[3].role, ChatMessageRoleDto::User);
+    assert_eq!(detail.messages[3].content, "只运行工具");
+    assert!(
+        !detail.messages[2].content.contains("思考过程不应混入正文"),
+        "推理文本只能出现在步骤 thinkingText，绝不混入正文"
+    );
+
+    let fallback = &detail.messages[2].steps;
+    assert_eq!(
+        fallback.len(),
+        2,
+        "m-a1 合成兜底步骤后 steps 非空，尾部纯文本 m-a2 亦合成兜底步骤承载正文（ADR-0017）"
+    );
+    assert_eq!(fallback[0].id, "m-a1:step");
+    assert_eq!(fallback[0].duration_ms, None);
+    assert_eq!(fallback[0].status, TraceStepStatusDto::Completed);
+    assert_eq!(
+        fallback[0].thinking_text.as_deref(),
+        Some("思考过程不应混入正文")
+    );
+    assert_eq!(fallback[0].has_redacted_thinking, Some(true));
+    assert_eq!(fallback[0].text.as_deref(), Some("正在分析配置"));
+    assert_eq!(fallback[0].tool_calls.len(), 1);
+    assert_eq!(fallback[0].tool_calls[0].tool_use_id, "tu-secret");
+    assert_eq!(fallback[0].tool_calls[0].arguments["api_key"], "[REDACTED]");
+    assert_eq!(
+        fallback[0].tool_calls[0].status,
+        ToolCallStatusDto::Completed
+    );
+    assert_eq!(fallback[1].id, "m-a2:step");
+    assert_eq!(fallback[1].step_index, 1);
+    assert_eq!(fallback[1].duration_ms, None);
+    assert_eq!(fallback[1].status, TraceStepStatusDto::Completed);
+    assert_eq!(
+        fallback[1].text.as_deref(),
+        Some("已核验完成，未发现异常。")
+    );
+    assert!(fallback[1].tool_calls.is_empty());
+    assert!(detail.messages[2].usage.is_none(), "无 Trace 不合成用量");
+
+    assert_eq!(detail.messages[4].role, ChatMessageRoleDto::Assistant);
+    assert_eq!(detail.messages[4].id, "m-a3");
+    assert_eq!(detail.messages[4].content, "");
+    assert_eq!(detail.messages[4].steps.len(), 1);
+    assert_eq!(detail.messages[4].steps[0].tool_calls[0].tool_name, "read");
+
+    let serialized = serde_json::to_string(&detail).expect("序列化 SessionDetailDto 失败");
+    for forbidden in [
+        "\"role\":\"tool\"",
+        "opaque",
+        "sig_secret_thinking_opaque_payload_001",
+        "enc_secret_redacted_opaque_payload_002",
+        "rs_thinking_001",
+        "rs_redacted_002",
+        "sk-tool-arg-secret-999",
+        "ghp_",
+        "AKIA",
+        "raw_inline_api_key_secret",
+        "super_secret_db_pwd",
+        "dbuser:dbpass999@",
+        "turn2_hidden_secret",
+        "orphan ghp_",
+        "payload",
+        "item_id",
+    ] {
+        assert!(
+            !serialized.contains(forbidden),
+            "SessionDetailDto 序列化 JSON 泄露禁止字段 `{forbidden}`：{serialized}"
+        );
+    }
+}

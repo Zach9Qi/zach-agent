@@ -1,7 +1,5 @@
 //! 本地 mock HTTP server 集成测试（`tokio::net::TcpListener`），不发起任何外网请求。
 
-#![allow(clippy::too_many_lines)]
-
 use std::collections::HashMap;
 use std::future::poll_fn;
 use std::sync::Arc;
@@ -335,63 +333,65 @@ async fn stream_happy_path_verifies_headers_body_stateful_options_and_chunked_ut
     assert_eq!(body1["previous_response_id"], "resp_prev_77");
 }
 
+struct ReadFileTool;
+
+impl Tool for ReadFileTool {
+    fn definition(&self) -> ToolDefinition {
+        ToolDefinition {
+            name: "read_file".into(),
+            description: "读取配置".into(),
+            input_schema: json!({"type": "object"}),
+            strict: Some(true),
+        }
+    }
+
+    fn execute(
+        &self,
+        call: ToolCallContext,
+        _cancel: agent_core::CancelToken,
+        _progress: agent_core::ToolProgress,
+    ) -> BoxFuture<'_, Result<ToolOutput, CoreError>> {
+        Box::pin(async move {
+            Ok(ToolOutput {
+                content: vec![ToolResultContent::Text(format!(
+                    "已读取 {}",
+                    call.arguments["path"].as_str().unwrap_or("")
+                ))],
+                is_error: false,
+            })
+        })
+    }
+}
+
+struct GetStatusTool;
+
+impl Tool for GetStatusTool {
+    fn definition(&self) -> ToolDefinition {
+        ToolDefinition {
+            name: "get_status".into(),
+            description: "获取状态".into(),
+            input_schema: json!({"type": "object"}),
+            strict: None,
+        }
+    }
+
+    fn execute(
+        &self,
+        _call: ToolCallContext,
+        _cancel: agent_core::CancelToken,
+        _progress: agent_core::ToolProgress,
+    ) -> BoxFuture<'_, Result<ToolOutput, CoreError>> {
+        Box::pin(async move {
+            Ok(ToolOutput {
+                content: vec![ToolResultContent::Text("运行正常".into())],
+                is_error: false,
+            })
+        })
+    }
+}
+
 #[tokio::test]
 async fn integrates_with_agent_runtime_for_two_step_tool_use_turn_with_reasoning_roundtrip() {
-    struct ReadFileTool;
-    impl Tool for ReadFileTool {
-        fn definition(&self) -> ToolDefinition {
-            ToolDefinition {
-                name: "read_file".into(),
-                description: "读取配置".into(),
-                input_schema: json!({"type": "object"}),
-                strict: Some(true),
-            }
-        }
-
-        fn execute(
-            &self,
-            call: ToolCallContext,
-            _cancel: agent_core::CancelToken,
-            _progress: agent_core::ToolProgress,
-        ) -> BoxFuture<'_, Result<ToolOutput, CoreError>> {
-            Box::pin(async move {
-                Ok(ToolOutput {
-                    content: vec![ToolResultContent::Text(format!(
-                        "已读取 {}",
-                        call.arguments["path"].as_str().unwrap_or("")
-                    ))],
-                    is_error: false,
-                })
-            })
-        }
-    }
-
-    struct GetStatusTool;
-    impl Tool for GetStatusTool {
-        fn definition(&self) -> ToolDefinition {
-            ToolDefinition {
-                name: "get_status".into(),
-                description: "获取状态".into(),
-                input_schema: json!({"type": "object"}),
-                strict: None,
-            }
-        }
-
-        fn execute(
-            &self,
-            _call: ToolCallContext,
-            _cancel: agent_core::CancelToken,
-            _progress: agent_core::ToolProgress,
-        ) -> BoxFuture<'_, Result<ToolOutput, CoreError>> {
-            Box::pin(async move {
-                Ok(ToolOutput {
-                    content: vec![ToolResultContent::Text("运行正常".into())],
-                    is_error: false,
-                })
-            })
-        }
-    }
-
     let listener = TcpListener::bind("127.0.0.1:0").await.expect("绑定失败");
     let addr = listener.local_addr().expect("地址失败");
     let recorded = Arc::new(Mutex::new(Vec::<RecordedRequest>::new()));

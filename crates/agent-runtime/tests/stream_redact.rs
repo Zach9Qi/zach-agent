@@ -377,21 +377,15 @@ fn interleaves_channels_independently_and_drops_partial_tails_on_finish_and_clea
 }
 
 /// 性质测试（ADR-0015 第 5 节 / T-034 A1）：
-/// 任一敏感样本按每个合法 UTF-8 字节边界切成两片依次喂入行缓冲，
-/// 1. 凡是 `redact_text(全文)` 已去除的秘密子串，均不得出现在行缓冲拼接结果中；
-/// 2. 私钥块语料（含行号/缩进/diff 前缀与约 110 行 PGP 块）的正文 base64 子串，
-///    在 `redact_text(全文)` 与行缓冲结果上分别做绝对断言（不依赖参照实现）；
-/// 3. 含上限与后续普通行的语料，两边被替换的行范围一致（保留的尾部行完全相同）。
-#[test]
-fn line_redaction_is_never_weaker_than_whole_text() {
-    struct CorpusCase {
-        name: &'static str,
-        text: String,
-        secrets: Vec<&'static str>,
-        absolute_pem_bodies: Vec<&'static str>,
-        expected_preserved_tail: Option<&'static str>,
-    }
+struct RedactionCorpusCase {
+    name: &'static str,
+    text: String,
+    secrets: Vec<&'static str>,
+    absolute_pem_bodies: Vec<&'static str>,
+    expected_preserved_tail: Option<&'static str>,
+}
 
+fn build_pgp_110_line_corpus() -> String {
     let mut pgp_block = String::from("export_start\n-----BEGIN PGP PRIVATE KEY BLOCK-----\n");
     for i in 0..108 {
         pgp_block.push_str(&format!(
@@ -399,7 +393,10 @@ fn line_redaction_is_never_weaker_than_whole_text() {
         ));
     }
     pgp_block.push_str("-----END PGP PRIVATE KEY BLOCK-----\npgp_preserved_tail\n");
+    pgp_block
+}
 
+fn build_distant_end_pem_corpus() -> String {
     let mut distant_end = String::from("pre_line\n-----BEGIN PRIVATE KEY-----\n");
     for i in 1..=400 {
         distant_end.push_str(&format!("suppressed_body_{i}\n"));
@@ -408,9 +405,79 @@ fn line_redaction_is_never_weaker_than_whole_text() {
         distant_end.push_str(&format!("kept_after_cap_{i}\n"));
     }
     distant_end.push_str("-----END PRIVATE KEY-----\ndistant_preserved_tail\n");
+    distant_end
+}
 
-    let corpus = vec![
-        CorpusCase {
+fn assert_redaction_corpus_case(case: &RedactionCorpusCase) {
+    let whole = redact_text(&case.text);
+    for body in &case.absolute_pem_bodies {
+        assert!(
+            !whole.contains(body),
+            "[{}] 绝对断言失败：redact_text 全文仍泄露私钥正文 `{body}`",
+            case.name
+        );
+    }
+    if let Some(tail) = case.expected_preserved_tail {
+        assert!(
+            whole.contains(tail),
+            "[{}] redact_text 未保留预期上限外尾部 `{tail}`",
+            case.name
+        );
+    }
+
+    // 对超长语料（> 1 KiB）抽样全覆盖首尾边界与关键切点，其余语料穷举每个 UTF-8 字符边界。
+    let all_boundaries: Vec<usize> = case
+        .text
+        .char_indices()
+        .map(|(idx, _)| idx)
+        .chain(std::iter::once(case.text.len()))
+        .collect();
+    let boundaries: Vec<usize> = if case.text.len() <= 1024 {
+        all_boundaries
+    } else {
+        let step = (all_boundaries.len() / 200).max(1);
+        all_boundaries.into_iter().step_by(step).collect()
+    };
+
+    for split_at in boundaries {
+        let streamed = concat_stream(&case.text, split_at);
+        for secret in &case.secrets {
+            if !whole.contains(secret) {
+                assert!(
+                    !streamed.contains(secret),
+                    "[{}] split_at={split_at} 泄露了 redact_text 已移除的秘密 `{secret}`：{streamed}",
+                    case.name
+                );
+            }
+        }
+        for body in &case.absolute_pem_bodies {
+            assert!(
+                !streamed.contains(body),
+                "[{}] split_at={split_at} 绝对断言失败：行缓冲输出泄露私钥正文 `{body}`",
+                case.name
+            );
+        }
+        if let Some(tail) = case.expected_preserved_tail {
+            assert!(
+                streamed.contains(tail),
+                "[{}] split_at={split_at} 行缓冲未保留与 redact_text 一致的尾部 `{tail}`",
+                case.name
+            );
+        }
+        if case.name == "truncated_begin_with_distant_end" {
+            assert_eq!(
+                streamed, whole,
+                "残缺 BEGIN + 远端无关 END 时，实时与全文替换行范围必须逐行相等（split_at={split_at}）"
+            );
+        }
+    }
+}
+
+/// 任一行内密钥或多行引号敏感样本按每个合法 UTF-8 字节边界切分，行缓冲脱敏不弱于 `redact_text(全文)`。
+#[test]
+fn line_redaction_is_never_weaker_than_whole_text_for_inline_and_quoted_secrets() {
+    let corpus = [
+        RedactionCorpusCase {
             name: "inline_prefixed_and_kv",
             text: concat!(
                 "export ANTHROPIC_API_KEY=sk-ant-api03-PropSecret111\n",
@@ -431,14 +498,32 @@ fn line_redaction_is_never_weaker_than_whole_text() {
             absolute_pem_bodies: vec![],
             expected_preserved_tail: None,
         },
-        CorpusCase {
+        RedactionCorpusCase {
             name: "multiline_quoted_secret",
             text: "password=\"PropQuoteLine1\nPropQuoteLine2\"\nvisible_tail\n".to_owned(),
             secrets: vec!["PropQuoteLine1", "PropQuoteLine2"],
             absolute_pem_bodies: vec![],
             expected_preserved_tail: Some("visible_tail\n"),
         },
-        CorpusCase {
+        RedactionCorpusCase {
+            name: "escaped_multiline_quoted_secret",
+            text: "raw: \\\"password\\\": \\\"PropEscLine1\nPropEscLine2\\\"\nafter_escaped_ok=1\n"
+                .to_owned(),
+            secrets: vec!["PropEscLine1", "PropEscLine2"],
+            absolute_pem_bodies: vec![],
+            expected_preserved_tail: Some("after_escaped_ok=1\n"),
+        },
+    ];
+    for case in &corpus {
+        assert_redaction_corpus_case(case);
+    }
+}
+
+/// 私钥块语料（含行号/缩进/diff 前缀、110 行 PGP 块、残缺 BEGIN 与串联 PEM）按任意切分点验证绝对脱敏与尾部对齐。
+#[test]
+fn line_redaction_is_never_weaker_than_whole_text_for_pem_and_pgp_blocks() {
+    let corpus = [
+        RedactionCorpusCase {
             name: "bare_pem",
             text: concat!(
                 "before_bare\n",
@@ -453,7 +538,7 @@ fn line_redaction_is_never_weaker_than_whole_text() {
             absolute_pem_bodies: vec!["MIIEv_PROP_BARE_PEM_BODY_1", "MIIEv_PROP_BARE_PEM_BODY_2"],
             expected_preserved_tail: Some("after_bare\n"),
         },
-        CorpusCase {
+        RedactionCorpusCase {
             name: "line_numbered_pem",
             text: concat!(
                 "1| start\n",
@@ -467,7 +552,7 @@ fn line_redaction_is_never_weaker_than_whole_text() {
             absolute_pem_bodies: vec!["MIIEv_PROP_LN_PEM_BODY"],
             expected_preserved_tail: Some("5| end_ln\n"),
         },
-        CorpusCase {
+        RedactionCorpusCase {
             name: "yaml_indented_pem",
             text: concat!(
                 "tls_key: |\n",
@@ -481,7 +566,7 @@ fn line_redaction_is_never_weaker_than_whole_text() {
             absolute_pem_bodies: vec!["MIIEv_PROP_YAML_PEM_BODY"],
             expected_preserved_tail: Some("yaml_tail: ok\n"),
         },
-        CorpusCase {
+        RedactionCorpusCase {
             name: "diff_prefixed_pem",
             text: concat!(
                 " ctx\n",
@@ -495,9 +580,9 @@ fn line_redaction_is_never_weaker_than_whole_text() {
             absolute_pem_bodies: vec!["MHcCAQEE_PROP_DIFF_PEM_BODY"],
             expected_preserved_tail: Some("-diff_tail\n"),
         },
-        CorpusCase {
+        RedactionCorpusCase {
             name: "pgp_110_lines",
-            text: pgp_block,
+            text: build_pgp_110_line_corpus(),
             secrets: vec![
                 "PROP_PGP_BODY_000",
                 "PROP_PGP_BODY_055",
@@ -510,14 +595,14 @@ fn line_redaction_is_never_weaker_than_whole_text() {
             ],
             expected_preserved_tail: Some("pgp_preserved_tail\n"),
         },
-        CorpusCase {
+        RedactionCorpusCase {
             name: "truncated_begin_with_distant_end",
-            text: distant_end,
+            text: build_distant_end_pem_corpus(),
             secrets: vec!["suppressed_body_1", "suppressed_body_400"],
             absolute_pem_bodies: vec!["suppressed_body_1", "suppressed_body_400"],
             expected_preserved_tail: Some("kept_after_cap_401\n"),
         },
-        CorpusCase {
+        RedactionCorpusCase {
             name: "chained_pem_sharing_end_begin_line",
             text: concat!(
                 "-----BEGIN PRIVATE KEY-----\n",
@@ -532,7 +617,7 @@ fn line_redaction_is_never_weaker_than_whole_text() {
             absolute_pem_bodies: vec!["MIIE_PROP_CHAINED_BODY_ONE", "MIIE_PROP_CHAINED_BODY_TWO"],
             expected_preserved_tail: Some("chained_tail_visible\n"),
         },
-        CorpusCase {
+        RedactionCorpusCase {
             name: "inline_pem_followed_by_unclosed_multiline_begin",
             text: concat!(
                 "note -----BEGIN PRIVATE KEY-----\\nMIIE_PROP_INLINE_ONE\\n-----END PRIVATE KEY----- -----BEGIN PRIVATE KEY-----\n",
@@ -545,83 +630,9 @@ fn line_redaction_is_never_weaker_than_whole_text() {
             absolute_pem_bodies: vec!["MIIE_PROP_INLINE_ONE", "MIIE_PROP_AFTER_INLINE_BODY_TWO"],
             expected_preserved_tail: Some("after_inline_tail_visible\n"),
         },
-        CorpusCase {
-            name: "escaped_multiline_quoted_secret",
-            text: "raw: \\\"password\\\": \\\"PropEscLine1\nPropEscLine2\\\"\nafter_escaped_ok=1\n"
-                .to_owned(),
-            secrets: vec!["PropEscLine1", "PropEscLine2"],
-            absolute_pem_bodies: vec![],
-            expected_preserved_tail: Some("after_escaped_ok=1\n"),
-        },
     ];
-
     for case in &corpus {
-        let whole = redact_text(&case.text);
-        for body in &case.absolute_pem_bodies {
-            assert!(
-                !whole.contains(body),
-                "[{}] 绝对断言失败：redact_text 全文仍泄露私钥正文 `{body}`",
-                case.name
-            );
-        }
-        if let Some(tail) = case.expected_preserved_tail {
-            assert!(
-                whole.contains(tail),
-                "[{}] redact_text 未保留预期上限外尾部 `{tail}`",
-                case.name
-            );
-        }
-
-        // 对超长语料（> 1 KiB）抽样全覆盖首尾边界与关键切点，其余语料穷举每个 UTF-8 字符边界。
-        let boundaries: Vec<usize> = if case.text.len() <= 1024 {
-            case.text
-                .char_indices()
-                .map(|(idx, _)| idx)
-                .chain(std::iter::once(case.text.len()))
-                .collect()
-        } else {
-            let all: Vec<usize> = case
-                .text
-                .char_indices()
-                .map(|(idx, _)| idx)
-                .chain(std::iter::once(case.text.len()))
-                .collect();
-            let step = (all.len() / 200).max(1);
-            all.into_iter().step_by(step).collect()
-        };
-
-        for split_at in boundaries {
-            let streamed = concat_stream(&case.text, split_at);
-            for secret in &case.secrets {
-                if !whole.contains(secret) {
-                    assert!(
-                        !streamed.contains(secret),
-                        "[{}] split_at={split_at} 泄露了 redact_text 已移除的秘密 `{secret}`：{streamed}",
-                        case.name
-                    );
-                }
-            }
-            for body in &case.absolute_pem_bodies {
-                assert!(
-                    !streamed.contains(body),
-                    "[{}] split_at={split_at} 绝对断言失败：行缓冲输出泄露私钥正文 `{body}`",
-                    case.name
-                );
-            }
-            if let Some(tail) = case.expected_preserved_tail {
-                assert!(
-                    streamed.contains(tail),
-                    "[{}] split_at={split_at} 行缓冲未保留与 redact_text 一致的尾部 `{tail}`",
-                    case.name
-                );
-            }
-            if case.name == "truncated_begin_with_distant_end" {
-                assert_eq!(
-                    streamed, whole,
-                    "残缺 BEGIN + 远端无关 END 时，实时与全文替换行范围必须逐行相等（split_at={split_at}）"
-                );
-            }
-        }
+        assert_redaction_corpus_case(case);
     }
 }
 

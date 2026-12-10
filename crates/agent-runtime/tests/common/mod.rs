@@ -2,6 +2,8 @@
 
 #![allow(dead_code)]
 
+pub mod http_mock;
+
 use std::collections::{HashMap, HashSet};
 use std::ffi::OsString;
 use std::fs;
