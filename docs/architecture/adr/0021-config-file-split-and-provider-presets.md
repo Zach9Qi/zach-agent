@@ -5,6 +5,8 @@ updated: 2026-12-10
 
 # ADR-0021 配置文件拆分、服务商预设注册表、兼容选项收敛与保存后模型同步契约（部分取代 0013、0014）
 
+> 后续演进：第 1、2 节的模块落点（`config_store`、`provider_config`、`settings_config`、`policy_config`、`provider_presets`）、`ChatRuntime::new(config_dir, credentials)` 双参构造签名与 `providers_and_policy` 集成测试已由 [ADR-0024](0024-headless-agent-runtime-and-turn-outcomes.md)（`T-075`）整体迁入无头 `crates/agent-runtime/`，`src-tauri/src/` 仅保留 5 个纯桌面壳文件；第 5 节的 `capabilities/default.json` 命令清单随后经 `T-061`、[ADR-0022](0022-terminal-shell-selection-and-syntax-scoped-approval.md) 与 [ADR-0023](0023-message-timestamps-and-session-rewind.md) 扩展至 25 项。配置文件语义、预设注册表与密钥安全边界保持不变。
+
 ## 背景
 
 设置页「模型与连接」的连接配置弹窗直接暴露协议层细节：协议类型、Base URL、Anthropic 认证模式、OpenAI Chat 的系统提示词角色 / 输出上限字段 / 流式用量统计、Responses 的只读「会话状态模式」行与独立的「钥匙串状态」行。人类已于 2026-12-07 拍板：新建配置先选服务商预设，预设决定协议、Base URL 与兼容选项；兼容开关收敛，删除输出上限字段选项，不做任何「失败后换参数自动重试」；必要时保存后自动同步一次模型；同时把 `connection.json` 拆成 `providers.json` 与 `settings.json`。

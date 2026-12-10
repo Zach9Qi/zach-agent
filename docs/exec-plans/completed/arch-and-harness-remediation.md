@@ -1,5 +1,5 @@
 ---
-status: completed
+status: done
 updated: 2026-12-10
 ---
 
@@ -50,6 +50,6 @@ updated: 2026-12-10
 - 2026-12-10：完成 Wave 1 PR-05（`T-076`，PR #154 `54df7d7`），引入 SQLite Schema v6 显式 `turn_outcomes` 表与 SPI，彻底移除 `StepTrace::boundary` 哨兵与 `is_step_boundary_marker`。
 - 2026-12-10：完成 Wave 2 PR-06（`T-077`，PR #155 `11c7168`），落地前端 `shared` 与 `dev-only`（仅 `src/app/App.tsx` 动态加载）分层并收紧 `lib` 零 `types` 依赖，规范 `ipc-app-info.ts` 并分离 `"running"` 前端态，迁出 `design-specimen` 至 `src/dev/`，清零死导出/退化 barrel/死 CSS Token 并抽取 6 处跨模块纯逻辑。
 - 2026-12-10：完成 Wave 2 PR-07（`T-079`，PR #157 `1a0d268`），以 `workbench-coordinator` 窄端口解耦 `src/app/hooks/` 状态网，拆解 `ProviderProfileDialog`/`ModelSwitcher`/`ChatWorkspace`/`SettingsView` 达标 `G-04`/`G-06` 并彻底清零 `harness/arch-baseline.json`，将 `src/features/chat/` 整理为 6 个无环子目录。
-- 2026-12-10：完成 Wave 3 PR-09（`T-078`，PR #156 `20cdb75`，与前端线并行推进），抽取两处 `tests/common/http_mock.rs` 共享 HTTP/SSE Mock 夹具，将 5 个巨型后端集成测试拆分为 5 个薄入口 + 36 个子模块（全部 ≤ 770 行、零删测试文件），清零全部测试入口 `too_many_lines` 豁免，全工作区 Rust 测试用例由 619 增至 695 项全通过。
+- 2026-12-10：完成 Wave 3 PR-09（`T-078`，PR #156 `20cdb75`，与前端线并行推进），抽取两处 `tests/common/http_mock.rs` 共享 HTTP/SSE Mock 夹具，将 5 个巨型后端集成测试拆分为 5 个薄入口 + 36 个子模块（全部 ≤ 780 行，最长 `chat_bridge/streaming_and_errors.rs` 为 778 行、零删测试文件），清零全部测试入口 `too_many_lines` 豁免，全工作区 Rust 测试用例由 619 增至 695 项全通过。
 - 2026-12-10：完成 Wave 3 PR-08（`T-080`，PR #158 `dae92eb`），抽取单核 `src/test/tauri-mock-core.ts` 合并双份 3,134 行 Tauri Mock（净减 627 行）并新增 `e2e/helpers.ts`，将 5 个巨型前端单测/E2E 拆分至全部 ≤ 800 行（零删测试文件），改写锁 Tailwind/lucide 类名脆测并等价精简 5 项重复纯 Mock E2E。
 - 2026-12-10：完成 Wave 3 PR-10（`T-081`），同步 `overview.md`，将 `ADR-0021`/`ADR-0024` 转为 `accepted`，核验 `arch-baseline.json` 清零并完成全量 4 域门禁与 `E2E_ALL_SCHEMES=1` 亮/暗双模式验收，归档本计划至 `completed/`。

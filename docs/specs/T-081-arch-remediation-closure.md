@@ -13,7 +13,7 @@ task: T-081
 ## 范围
 
 - 做：
-  - 同步 [overview.md](../architecture/overview.md) 的目录表与 Rust 分层规则（补齐无头 `crates/agent-runtime/` 与 `src-tauri/` 641 行纯桌面薄壳定位，移除已过时的 T-001 `Button` 过渡说明）。
+  - 同步 [overview.md](../architecture/overview.md) 的目录表与 Rust 分层规则（补齐无头 `crates/agent-runtime/` 与 `src-tauri/` 644 生产行纯桌面薄壳定位，移除已过时的 T-001 `Button` 过渡说明），并同步 [mechanical-guards.md](../quality/mechanical-guards.md) 中 `G-09`/`G-11` 指向 `crates/agent-runtime/src/` 的守卫路径。
   - 将 [ADR-0021](../architecture/adr/0021-config-file-split-and-provider-presets.md) 与 [ADR-0024](../architecture/adr/0024-headless-agent-runtime-and-turn-outcomes.md) 的状态由 `proposed` 转为 `accepted`，并同步 [ADR 索引](../architecture/adr/README.md)。
   - 将 `T-078` 审查记录的 1 项 `gate_gap`（拆分为入口 + 同名子目录时单文件断言净减统计局限）录入 [harness-backlog.md](../exec-plans/harness-backlog.md)（`H-052`）。
   - 更新 [arch-and-harness-remediation.md](../exec-plans/completed/arch-and-harness-remediation.md) 全部 10 批进展并归档至 `docs/exec-plans/completed/`，同步 [exec-plans 索引](../exec-plans/README.md) 与跨文档链接。
