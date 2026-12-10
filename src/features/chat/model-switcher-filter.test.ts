@@ -10,7 +10,7 @@ import {
   filterProviderProfiles,
   filterResolvedModelEntries,
   resolveModelEntries,
-} from "./model-switcher-filter";
+} from "./model-switcher/model-switcher-filter";
 
 function makeProfile(
   overrides: Partial<ProviderProfileDto> & { id: string; name: string },

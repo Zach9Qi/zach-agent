@@ -21,7 +21,7 @@ import {
 import type { ApprovalDecision } from "@/types/ipc-common";
 import type { ApprovalCardItem } from "@/types/ui-chat";
 
-import { DiffBlock } from "./tool-details";
+import { DiffBlock } from "../timeline/tool-details";
 
 export interface ApprovalCardProps {
   item: ApprovalCardItem;

@@ -4,8 +4,8 @@ import { describe, expect, it } from "vitest";
 
 import type { TimelineToolCall, TimelineToolCallStatus } from "@/types/ui-chat";
 
-import { parseTerminalOutput } from "./terminal-output";
-import { presentTool } from "./tool-presenters";
+import { parseTerminalOutput } from "./timeline/terminal-output";
+import { presentTool } from "./timeline/tool-presenters";
 
 function call(
   toolName: string,

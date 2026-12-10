@@ -5,9 +5,9 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 import type { ChatStreamEvent, TraceStepDto } from "@/types/ipc-chat";
 import type { ApprovalCardItem, TimelineStep } from "@/types/ui-chat";
 
-import { StepTimeline } from "./StepTimeline";
-import { ToolRow } from "./StepTimelineRows";
-import { applyStepEvent, closeRunningSteps } from "./step-reducer";
+import { applyStepEvent, closeRunningSteps } from "./timeline/step-reducer";
+import { StepTimeline } from "./timeline/StepTimeline";
+import { ToolRow } from "./timeline/StepTimelineRows";
 
 const MULTI_TOOL_STEP: TraceStepDto = {
   id: "run-g:step:0",

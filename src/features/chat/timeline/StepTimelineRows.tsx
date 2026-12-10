@@ -9,7 +9,7 @@ import { Collapse } from "@/lib/ui/collapse";
 import type { ApprovalDecision } from "@/types/ipc-common";
 import type { ApprovalCardItem, TimelineStep, TimelineToolCall } from "@/types/ui-chat";
 
-import { ApprovalCard } from "./ApprovalCard";
+import { ApprovalCard } from "../approval/ApprovalCard";
 import { ABORTED_TOOL_TEXT, computeLiveElapsedMs } from "./step-format";
 import {
   approvalCardKey,

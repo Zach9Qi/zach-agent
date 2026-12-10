@@ -1,6 +1,6 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
 
-import { createFrameBatcher, FRAME_BATCHER_FALLBACK_MS } from "./frame-batcher";
+import { createFrameBatcher, FRAME_BATCHER_FALLBACK_MS } from "./timeline/frame-batcher";
 
 afterEach(() => {
   vi.useRealTimers();

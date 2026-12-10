@@ -10,7 +10,7 @@ import type { TokenUsageDto } from "@/types/ipc-chat";
 import type { ApprovalDecision } from "@/types/ipc-common";
 import type { ApprovalCardItem, ChatMessageStatus, TimelineStep } from "@/types/ui-chat";
 
-import { turnCacheStats } from "./cache-stats";
+import { turnCacheStats } from "../metrics/cache-stats";
 import { ProcessStream } from "./ProcessStream";
 import {
   aggregateTurnTokens,
@@ -32,7 +32,7 @@ import {
   TokenMicroGroup,
 } from "./step-timeline-metrics";
 import { StepGroup } from "./StepGroup";
-import { useLiveClock } from "./use-live-clock";
+import { useLiveClock } from "../metrics/use-live-clock";
 
 export type TimelineViewMode = "process" | "steps";
 

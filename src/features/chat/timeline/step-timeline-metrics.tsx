@@ -5,7 +5,7 @@ import { ArrowDown, ArrowUp, Gauge } from "lucide-react";
 import { cn } from "@/lib/cn";
 import type { TimelineStep } from "@/types/ui-chat";
 
-import { formatCacheHitRate, formatCacheHitTitle, stepCacheStats, type CacheHitStats } from "./cache-stats";
+import { formatCacheHitRate, formatCacheHitTitle, stepCacheStats, type CacheHitStats } from "../metrics/cache-stats";
 import {
   computeTokensPerSecond,
   formatCompactRate,
@@ -16,7 +16,7 @@ import {
   formatTokensPerSecond,
   type DirectionalTokens,
 } from "./step-format";
-import { useSmoothedCount } from "./use-smoothed-count";
+import { useSmoothedCount } from "../metrics/use-smoothed-count";
 
 export const ROW_BUTTON_BASE_CLASS =
   "flex w-full min-w-0 items-center gap-2 rounded-sm px-2 text-left transition-colors duration-140 ease-apple " +

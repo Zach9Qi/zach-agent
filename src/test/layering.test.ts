@@ -384,13 +384,25 @@ describe("前端分层：合法依赖不被误伤", () => {
     expect(messages).toEqual([]);
   });
 
-  it("同一 feature 内部用相对路径互相 import", async () => {
+  it("同一 feature 内部用相对路径互相 import（含多层子目录），跨 feature 导入子目录仍被拦截", async () => {
     expect(
       await layerErrors(
         "src/features/app-info/Sample.ts",
         'export { AppInfoPanel } from "./AppInfoPanel";\n',
       ),
     ).toEqual([]);
+    expect(
+      await layerErrors(
+        "src/features/chat/timeline/Sample.ts",
+        'import { ApprovalCard } from "../approval/ApprovalCard";\nexport const C = ApprovalCard;\n',
+      ),
+    ).toEqual([]);
+    const crossFeatureNested = await layerErrors(
+      "src/features/settings/Sample.ts",
+      'import { StepTimeline } from "@/features/chat/timeline/StepTimeline";\nexport const C = StepTimeline;\n',
+    );
+    expect(crossFeatureNested).toHaveLength(1);
+    expect(crossFeatureNested[0]).toContain("features 之间不能互相依赖");
   });
 
   it("services 调用 Tauri IPC", async () => {

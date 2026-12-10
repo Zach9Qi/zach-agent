@@ -22,7 +22,7 @@ import {
   formatToolOutput,
   formatTurnRateTitle,
   sumStepUsages,
-} from "./step-format";
+} from "./timeline/step-format";
 import {
   assignApprovalsToSteps,
   buildStepRows,
@@ -32,7 +32,7 @@ import {
   resolveStreamingPhase,
   resolveTurnPresentation,
   type TimelineRow,
-} from "./step-projection";
+} from "./timeline/step-projection";
 import {
   applyStepEvent,
   closeRunningSteps,
@@ -41,7 +41,7 @@ import {
   liveStepId,
   mergeTerminalSteps,
   stripLiveOutput,
-} from "./step-reducer";
+} from "./timeline/step-reducer";
 
 function buildTimelineRows(steps: readonly TimelineStep[]): TimelineRow[] {
   return steps.flatMap((step) => buildStepRows(step, { hideText: true }));

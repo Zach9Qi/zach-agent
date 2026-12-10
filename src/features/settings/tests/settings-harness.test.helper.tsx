@@ -1,19 +1,26 @@
 import { render, screen, within } from "@testing-library/react";
 import type userEvent from "@testing-library/user-event";
+import type { ReactNode } from "react";
 import { vi } from "vitest";
 
-import type { SecurityPolicyDto } from "@/types/ipc-policy";
+import type { ThemePreference } from "@/lib/theme";
+import type { IpcError, Platform } from "@/types/ipc-common";
+import type { SaveSecurityPolicyInput, SecurityPolicyDto } from "@/types/ipc-policy";
 import type {
   ProviderPresetDto,
   ProviderProfileDto,
   ReasoningEffort,
   RuntimeStatusDto,
   SaveProviderProfileInput,
+  SyncProviderModelsInput,
+  SyncProviderModelsResult,
+  TestProviderModelInput,
+  TestProviderModelResult,
 } from "@/types/ipc-provider";
 import type { TerminalShellPreference, TerminalShellsDto } from "@/types/ipc-terminal";
 
 import type { RefreshProviderModelsOutcome } from "../provider-profile-draft";
-import { SettingsView } from "../SettingsView";
+import { SettingsView, type SettingsTabId, type SettingsViewProps } from "../SettingsView";
 
 export const UNIVERSAL_EFFORTS: ReasoningEffort[] = ["low", "medium", "high", "xhigh", "max"];
 
@@ -210,7 +217,55 @@ export function buildSavedStatus(
   };
 }
 
-export function renderSettings(overrides?: Partial<React.ComponentProps<typeof SettingsView>>) {
+export interface RenderSettingsOverrides {
+  theme?: ThemePreference;
+  onThemeChange?: (theme: ThemePreference) => void;
+  isDesktop?: boolean;
+  platform?: Platform | null;
+  activeTab?: SettingsTabId;
+  initialTab?: SettingsTabId;
+  onTabChange?: (tab: SettingsTabId) => void;
+  onBack?: () => void;
+  renderTopBar?: (title: string) => ReactNode;
+  runtimeStatus?: RuntimeStatusDto | null;
+  runtimeLoading?: boolean;
+  runtimeError?: IpcError | null;
+  securityPolicy?: SecurityPolicyDto | null;
+  securityPolicyLoading?: boolean;
+  securityPolicyError?: IpcError | null;
+  terminalShells?: TerminalShellsDto | null;
+  terminalShellsLoading?: boolean;
+  terminalShellsError?: IpcError | null;
+  onSaveProfile?: (input: SaveProviderProfileInput) => Promise<RuntimeStatusDto>;
+  onDeleteProfile?: (profileId: string) => Promise<void>;
+  onSyncModels?: (input: SyncProviderModelsInput) => Promise<SyncProviderModelsResult>;
+  onRefreshModels?: (profileId: string) => Promise<RefreshProviderModelsOutcome>;
+  onTestModel?: (input: TestProviderModelInput) => Promise<TestProviderModelResult>;
+  onSetMaxSteps?: (maxSteps: number | null) => Promise<void>;
+  onSetTerminalShell?: (
+    shell: TerminalShellPreference | null,
+  ) => Promise<TerminalShellsDto | undefined>;
+  onSaveSecurityPolicy?: (input: SaveSecurityPolicyInput) => Promise<void>;
+  aboutSlot?: ReactNode;
+}
+
+export function buildSettingsProps(overrides?: RenderSettingsOverrides): {
+  props: SettingsViewProps;
+  spies: {
+    onThemeChange: (theme: ThemePreference) => void;
+    onSaveProfile: (input: SaveProviderProfileInput) => Promise<RuntimeStatusDto>;
+    onDeleteProfile: (profileId: string) => Promise<void>;
+    onSyncModels: (input: SyncProviderModelsInput) => Promise<SyncProviderModelsResult>;
+    onRefreshModels: (profileId: string) => Promise<RefreshProviderModelsOutcome>;
+    onTestModel: (input: TestProviderModelInput) => Promise<TestProviderModelResult>;
+    onSetMaxSteps: (maxSteps: number | null) => Promise<void>;
+    onSetTerminalShell: (
+      shell: TerminalShellPreference | null,
+    ) => Promise<TerminalShellsDto | undefined>;
+    onSaveSecurityPolicy: (input: SaveSecurityPolicyInput) => Promise<void>;
+    onBack: () => void;
+  };
+} {
   const initialStatus =
     overrides && "runtimeStatus" in overrides ? (overrides.runtimeStatus ?? null) : baseStatus;
   const onThemeChange = overrides?.onThemeChange ?? vi.fn();
@@ -240,7 +295,7 @@ export function renderSettings(overrides?: Partial<React.ComponentProps<typeof S
     );
   const onTestModel =
     overrides?.onTestModel ??
-    vi.fn(async (input) => ({ model: input.model, latencyMs: 128 }));
+    vi.fn(async (input: TestProviderModelInput) => ({ model: input.model, latencyMs: 128 }));
   const initialShells =
     overrides && "terminalShells" in overrides
       ? (overrides.terminalShells ?? null)
@@ -267,51 +322,68 @@ export function renderSettings(overrides?: Partial<React.ComponentProps<typeof S
     overrides?.onSaveSecurityPolicy ?? vi.fn().mockResolvedValue(undefined);
   const onBack = overrides?.onBack ?? vi.fn();
 
-  const result = render(
-    <SettingsView
-      theme={overrides?.theme ?? "system"}
-      onThemeChange={onThemeChange}
-      isDesktop={overrides?.isDesktop ?? true}
-      platform={overrides?.platform ?? "windows"}
-      {...(overrides?.activeTab !== undefined ? { activeTab: overrides.activeTab } : {})}
-      {...(overrides?.initialTab !== undefined ? { initialTab: overrides.initialTab } : {})}
-      {...(overrides?.onTabChange !== undefined ? { onTabChange: overrides.onTabChange } : {})}
-      onBack={onBack}
-      runtimeStatus={initialStatus}
-      runtimeLoading={overrides?.runtimeLoading ?? false}
-      runtimeError={overrides?.runtimeError ?? null}
-      securityPolicy={
-        overrides && "securityPolicy" in overrides ? (overrides.securityPolicy ?? null) : basePolicy
-      }
-      securityPolicyLoading={overrides?.securityPolicyLoading ?? false}
-      securityPolicyError={overrides?.securityPolicyError ?? null}
-      terminalShells={initialShells}
-      terminalShellsLoading={overrides?.terminalShellsLoading ?? false}
-      terminalShellsError={overrides?.terminalShellsError ?? null}
-      onSaveProfile={onSaveProfile}
-      onDeleteProfile={onDeleteProfile}
-      onSyncModels={onSyncModels}
-      onRefreshModels={onRefreshModels}
-      onTestModel={onTestModel}
-      onSetMaxSteps={onSetMaxSteps}
-      onSetTerminalShell={onSetTerminalShell}
-      onSaveSecurityPolicy={onSaveSecurityPolicy}
-      aboutSlot={overrides && "aboutSlot" in overrides ? overrides.aboutSlot : <p>版本槽位内容</p>}
-    />,
-  );
+  const props: SettingsViewProps = {
+    isDesktop: overrides?.isDesktop ?? true,
+    platform: overrides?.platform ?? "windows",
+    ...(overrides?.activeTab !== undefined ? { activeTab: overrides.activeTab } : {}),
+    ...(overrides?.initialTab !== undefined ? { initialTab: overrides.initialTab } : {}),
+    ...(overrides?.onTabChange !== undefined ? { onTabChange: overrides.onTabChange } : {}),
+    ...(overrides?.renderTopBar !== undefined ? { renderTopBar: overrides.renderTopBar } : {}),
+    onBack,
+    appearance: {
+      theme: overrides?.theme ?? "system",
+      onThemeChange,
+    },
+    runtime: {
+      status: initialStatus,
+      loading: overrides?.runtimeLoading ?? false,
+      error: overrides?.runtimeError ?? null,
+      onSaveProfile,
+      onDeleteProfile,
+      onSyncModels,
+      onRefreshModels,
+      onTestModel,
+      onSetMaxSteps,
+    },
+    security: {
+      policy:
+        overrides && "securityPolicy" in overrides ? (overrides.securityPolicy ?? null) : basePolicy,
+      loading: overrides?.securityPolicyLoading ?? false,
+      error: overrides?.securityPolicyError ?? null,
+      onSavePolicy: onSaveSecurityPolicy,
+    },
+    terminal: {
+      shells: initialShells,
+      loading: overrides?.terminalShellsLoading ?? false,
+      error: overrides?.terminalShellsError ?? null,
+      onSetShell: onSetTerminalShell,
+    },
+    aboutSlot: overrides && "aboutSlot" in overrides ? overrides.aboutSlot : <p>版本槽位内容</p>,
+  };
 
   return {
+    props,
+    spies: {
+      onThemeChange,
+      onSaveProfile,
+      onDeleteProfile,
+      onSyncModels,
+      onRefreshModels,
+      onTestModel,
+      onSetMaxSteps,
+      onSetTerminalShell,
+      onSaveSecurityPolicy,
+      onBack,
+    },
+  };
+}
+
+export function renderSettings(overrides?: RenderSettingsOverrides) {
+  const { props, spies } = buildSettingsProps(overrides);
+  const result = render(<SettingsView {...props} />);
+  return {
     ...result,
-    onThemeChange,
-    onSaveProfile,
-    onDeleteProfile,
-    onSyncModels,
-    onRefreshModels,
-    onTestModel,
-    onSetMaxSteps,
-    onSetTerminalShell,
-    onSaveSecurityPolicy,
-    onBack,
+    ...spies,
   };
 }
 
