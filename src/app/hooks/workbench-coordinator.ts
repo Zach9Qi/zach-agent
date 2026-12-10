@@ -60,6 +60,14 @@ export interface RewindCoordPort {
   isActiveSession(sessionId: string): boolean;
 }
 
+/** 面向 useSessionCompaction 的最小权限同步协调端口。 */
+export interface CompactionCoordPort {
+  tryBeginCompaction(sessionId: string): boolean;
+  finishCompaction(sessionId: string, committed: boolean): void;
+  isSessionCompacting(sessionId: string): boolean;
+  isActiveSession(sessionId: string): boolean;
+}
+
 /** 面向 useChatSessions 的最小权限同步协调端口。 */
 export interface SessionStoreCoordPort {
   invalidateInFlightLoads(): void;
@@ -91,6 +99,8 @@ export interface SessionStoreCoordPort {
         readonly terminal: SessionTerminalSnapshot | undefined;
       };
   isSessionRunning(sessionId: string): boolean;
+  isSessionCompacting(sessionId: string): boolean;
+  isSessionDeleted(sessionId: string): boolean;
   markUserActed(): void;
   recordWorkspacePersisted(): void;
   recordSessionRenamed(sessionId: string, title: string): void;
@@ -128,6 +138,7 @@ export interface StreamRunnerCoordPort {
 export interface WorkbenchCoordinator
   extends WorkspaceCoordPort,
     RewindCoordPort,
+    CompactionCoordPort,
     SessionStoreCoordPort,
     StreamRunnerCoordPort {
   getActiveRun(sessionId: string): SessionRunState | undefined;
@@ -150,6 +161,7 @@ export function createWorkbenchCoordinator(): WorkbenchCoordinator {
 
   const activeRuns = new Map<string, SessionRunState>();
   const pendingNewRuns = new Map<number, SessionRunState>();
+  const compactingSessions = new Set<string>();
   const lastTerminal = new Map<string, SessionTerminalSnapshot>();
   let messageSeq = 0;
 
@@ -184,11 +196,19 @@ export function createWorkbenchCoordinator(): WorkbenchCoordinator {
       return activeRuns.has(sessionId);
     },
 
+    isSessionCompacting(sessionId: string) {
+      return compactingSessions.has(sessionId);
+    },
+
+    isSessionDeleted(sessionId: string) {
+      return deletedSessionIds.has(sessionId);
+    },
+
     isCurrentViewRunning() {
       if (activeSessionId === null) {
         return pendingNewRuns.has(newSessionViewId);
       }
-      return activeRuns.has(activeSessionId);
+      return activeRuns.has(activeSessionId) || compactingSessions.has(activeSessionId);
     },
 
     getActiveRun(sessionId: string) {
@@ -202,7 +222,7 @@ export function createWorkbenchCoordinator(): WorkbenchCoordinator {
     // ---- 回退守卫 ----
     captureRewindGuard() {
       const sid = activeSessionId;
-      if (!sid || activeRuns.has(sid)) return null;
+      if (!sid || activeRuns.has(sid) || compactingSessions.has(sid)) return null;
       return { sessionId: sid, loadSeq };
     },
 
@@ -211,8 +231,32 @@ export function createWorkbenchCoordinator(): WorkbenchCoordinator {
         activeSessionId === token.sessionId &&
         loadSeq === token.loadSeq &&
         !deletedSessionIds.has(token.sessionId) &&
-        !activeRuns.has(token.sessionId)
+        !activeRuns.has(token.sessionId) &&
+        !compactingSessions.has(token.sessionId)
       );
+    },
+
+    // ---- 手动压缩独占协调 ----
+    tryBeginCompaction(sessionId: string) {
+      if (
+        deletedSessionIds.has(sessionId) ||
+        activeRuns.has(sessionId) ||
+        compactingSessions.has(sessionId)
+      ) {
+        return false;
+      }
+      userActed = true;
+      compactingSessions.add(sessionId);
+      return true;
+    },
+
+    finishCompaction(sessionId: string, committed: boolean) {
+      compactingSessions.delete(sessionId);
+      if (committed) {
+        loadSeq += 1;
+        listSeq += 1;
+        loadedSessionIds.add(sessionId);
+      }
     },
 
     // ---- 会话存储协调 ----
@@ -305,6 +349,7 @@ export function createWorkbenchCoordinator(): WorkbenchCoordinator {
     recordSessionDeleted(sessionId: string) {
       listSeq += 1;
       deletedSessionIds.add(sessionId);
+      compactingSessions.delete(sessionId);
       renamedTitles.delete(sessionId);
       loadedSessionIds.delete(sessionId);
       lastTerminal.delete(sessionId);
@@ -353,7 +398,10 @@ export function createWorkbenchCoordinator(): WorkbenchCoordinator {
     beginRunAttempt(target: RunStartTarget): RunStartPlan | null {
       if (target.sessionIdForRequest === null) {
         if (pendingNewRuns.has(target.capturedNewViewId)) return null;
-      } else if (activeRuns.has(target.sessionIdForRequest)) {
+      } else if (
+        activeRuns.has(target.sessionIdForRequest) ||
+        compactingSessions.has(target.sessionIdForRequest)
+      ) {
         return null;
       }
 

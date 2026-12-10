@@ -1,11 +1,16 @@
-import { ArrowDown, ArrowUp, ChevronsDown, Square } from "lucide-react";
+import { ArrowDown, ArrowUp, ChevronsDown, Square, X } from "lucide-react";
 import { useEffect, useRef, type FormEvent, type KeyboardEvent } from "react";
 
 import { Button } from "@/lib/ui/button";
 import { useAutoResizeTextarea } from "@/lib/ui/use-auto-resize-textarea";
+import type {
+  CompactionTriggerKind,
+  ContextStatusDto,
+  SessionCompactionDto,
+} from "@/types/ipc-chat";
 import type { ApprovalDecision, IpcError } from "@/types/ipc-common";
 import type { ReasoningEffort, RuntimeStatusDto } from "@/types/ipc-provider";
-import type { ApprovalCardItem, ChatMessage } from "@/types/ui-chat";
+import type { ApprovalCardItem, ChatMessage, CompactionNotice } from "@/types/ui-chat";
 import type { SettingsTabId } from "@/types/ui-navigation";
 
 import { ChatEmptyState } from "./composer/ChatEmptyState";
@@ -63,6 +68,17 @@ export interface ChatRewindSlice {
   onRequest?: (message: ChatMessage) => void;
 }
 
+export interface ChatCompactionSlice {
+  items?: readonly SessionCompactionDto[];
+  contextStatus?: ContextStatusDto | null;
+  isManualCompacting?: boolean;
+  streamCompactingTrigger?: CompactionTriggerKind | null;
+  notice?: CompactionNotice | null;
+  onCompact?: (focus?: string) => void;
+  onCancel?: () => void;
+  onDismissNotice?: () => void;
+}
+
 export interface ChatScrollSlice {
   showToBottom?: boolean;
   onScrollToBottom?: () => void;
@@ -76,6 +92,7 @@ export interface ChatWorkspaceProps {
   workspace?: ChatWorkspaceBindingSlice;
   approvals?: ChatApprovalSlice;
   rewind?: ChatRewindSlice;
+  compaction?: ChatCompactionSlice;
   scroll?: ChatScrollSlice;
   onOpenSettings: (tab?: SettingsTabId) => void;
 }
@@ -99,6 +116,12 @@ function formatErrorHint(error: IpcError): string {
   }
 }
 
+const COMPACTION_NOTICE_CLASS: Record<CompactionNotice["tone"], string> = {
+  info: "bg-surface-subtle text-fg-secondary",
+  warning: "bg-warning-soft text-warning",
+  error: "bg-danger-soft text-danger",
+};
+
 const NOOP_ASYNC_FALSE = async () => false;
 const NOOP_ASYNC_VOID = async () => undefined;
 const NOOP = () => undefined;
@@ -112,6 +135,7 @@ export function ChatWorkspace({
   workspace,
   approvals,
   rewind,
+  compaction,
   scroll,
   onOpenSettings,
 }: ChatWorkspaceProps) {
@@ -133,6 +157,15 @@ export function ChatWorkspace({
 
   const rewindBusy = rewind?.busy ?? false;
   const onRequestRewind = rewind?.onRequest ?? NOOP;
+
+  const compactionItems = compaction?.items ?? [];
+  const contextStatus = compaction?.contextStatus ?? null;
+  const isManualCompacting = compaction?.isManualCompacting ?? false;
+  const streamCompactingTrigger = compaction?.streamCompactingTrigger ?? null;
+  const compactionNotice = compaction?.notice ?? null;
+  const onCompactSession = compaction?.onCompact ?? NOOP;
+  const onCancelCompaction = compaction?.onCancel ?? NOOP;
+  const onDismissCompactionNotice = compaction?.onDismissNotice ?? NOOP;
 
   const showScrollToBottom = scroll?.showToBottom ?? false;
   const onScrollToBottom = scroll?.onScrollToBottom ?? NOOP;
@@ -157,10 +190,20 @@ export function ChatWorkspace({
   const canSend =
     isDesktop &&
     !isStreaming &&
+    !isManualCompacting &&
     !sessionLoading &&
     !workspaceSaving &&
     !rewindBusy &&
     draft.trim() !== "";
+
+  const canManualCompact =
+    isDesktop &&
+    messages.length > 0 &&
+    !isStreaming &&
+    !isManualCompacting &&
+    !sessionLoading &&
+    !workspaceSaving &&
+    !rewindBusy;
 
   const hasPendingApproval = approvalItems.some(isPendingApproval);
 
@@ -182,10 +225,14 @@ export function ChatWorkspace({
   }
 
   function handleKeyDown(event: KeyboardEvent<HTMLTextAreaElement>) {
-    if (event.key === "Escape" && isStreaming) {
+    if (event.key === "Escape" && (isStreaming || isManualCompacting)) {
       event.preventDefault();
       event.stopPropagation();
-      conversation.onStop();
+      if (isStreaming) {
+        conversation.onStop();
+      } else {
+        onCancelCompaction();
+      }
       return;
     }
     if (event.key === "Enter" && !event.shiftKey && !event.nativeEvent.isComposing) {
@@ -198,8 +245,14 @@ export function ChatWorkspace({
 
   const timelineCarriesChatError = hasTimelineCarryingChatError(messages, chatError, approvalItems);
   const showComposerError = chatError !== null && !timelineCarriesChatError;
-  const hasConversation = messages.length > 0 || approvalItems.some(isVisibleFallbackApproval);
+  const hasConversation =
+    messages.length > 0 ||
+    approvalItems.some(isVisibleFallbackApproval) ||
+    compactionItems.length > 0 ||
+    isManualCompacting;
   const sessionMetrics = computeSessionMetrics(messages);
+  const showContextInBar = hasConversation && contextStatus !== null;
+  const showMetricsBar = sessionMetrics !== null || showContextInBar;
   const scrollToBottomLabel = isStreaming ? "回到底部（正在生成）" : "回到底部";
 
   const composerErrorAlert = showComposerError && (
@@ -222,20 +275,39 @@ export function ChatWorkspace({
           <Button
             variant="outline"
             className="h-7 px-2.5"
-            disabled={!isDesktop || isStreaming || workspaceSaving}
+            disabled={!isDesktop || isStreaming || isManualCompacting || workspaceSaving}
             onClick={() => void onPickWorkspace()}
           >
             重选工作区
           </Button>
           <Button
             className="h-7 px-2.5"
-            disabled={!isDesktop || isStreaming || workspaceSaving}
+            disabled={!isDesktop || isStreaming || isManualCompacting || workspaceSaving}
             onClick={() => void onClearWorkspace()}
           >
             解除绑定
           </Button>
         </div>
       )}
+    </div>
+  );
+
+  const compactionNoticeBar = compactionNotice && (
+    <div
+      data-compaction-notice
+      role={compactionNotice.tone === "info" ? "status" : "alert"}
+      className={`mb-2 flex items-center justify-between gap-2 rounded-sm px-3 py-2 text-ui ${COMPACTION_NOTICE_CLASS[compactionNotice.tone]}`}
+    >
+      <span className="min-w-0 flex-1 break-words">{compactionNotice.message}</span>
+      <Button
+        variant="plain"
+        size="icon-sm"
+        aria-label="关闭压缩提示"
+        className="shrink-0"
+        onClick={onDismissCompactionNotice}
+      >
+        <X size={13} strokeWidth={1.6} aria-hidden />
+      </Button>
     </div>
   );
 
@@ -254,9 +326,11 @@ export function ChatWorkspace({
         placeholder={
           !isDesktop
             ? "桌面应用中可发送消息"
-            : hasPendingApproval
-              ? "请先处理上方审批请求"
-              : "输入消息…"
+            : isManualCompacting
+              ? "正在压缩上下文…"
+              : hasPendingApproval
+                ? "请先处理上方审批请求"
+                : "输入消息…"
         }
         className="block max-h-[min(140px,22vh)] min-h-11 w-full resize-none overflow-y-auto bg-transparent text-body text-fg outline-none placeholder:text-fg-tertiary"
       />
@@ -275,7 +349,7 @@ export function ChatWorkspace({
           isDesktop={isDesktop}
           workspaceRoot={workspaceRoot}
           recentWorkspaces={recentWorkspaces}
-          disabled={isStreaming || sessionLoading}
+          disabled={isStreaming || isManualCompacting || sessionLoading}
           saving={workspaceSaving}
           error={workspaceError}
           onPickDirectory={onPickWorkspace}
@@ -289,6 +363,15 @@ export function ChatWorkspace({
             aria-label="停止生成"
             className="ml-auto size-8 rounded-full"
             onClick={conversation.onStop}
+          >
+            <Square size={12} strokeWidth={1.6} aria-hidden className="fill-current" />
+          </Button>
+        ) : isManualCompacting ? (
+          <Button
+            variant="ink"
+            aria-label="停止压缩"
+            className="ml-auto size-8 rounded-full"
+            onClick={onCancelCompaction}
           >
             <Square size={12} strokeWidth={1.6} aria-hidden className="fill-current" />
           </Button>
@@ -330,6 +413,11 @@ export function ChatWorkspace({
           timelineCarriesChatError={timelineCarriesChatError}
           latestPendingKey={latestPendingKey}
           rewindBusy={rewindBusy}
+          compaction={{
+            items: compactionItems,
+            isManualCompacting,
+            streamCompactingTrigger,
+          }}
           onResolveApproval={onResolveApproval}
           onRequestRewind={onRequestRewind}
         />
@@ -347,7 +435,7 @@ export function ChatWorkspace({
         />
         <div
           className={
-            sessionMetrics
+            showMetricsBar
               ? "relative mx-auto w-full max-w-[840px] px-6 pt-2 pb-2"
               : "relative mx-auto w-full max-w-[840px] px-6 pt-2 pb-4"
           }
@@ -377,8 +465,25 @@ export function ChatWorkspace({
             </div>
           )}
           {composerErrorAlert}
+          {compactionNoticeBar}
           {composerForm}
-          {sessionMetrics && <SessionMetricsBar metrics={sessionMetrics} />}
+          {showMetricsBar && (
+            <SessionMetricsBar
+              metrics={sessionMetrics}
+              {...(showContextInBar
+                ? {
+                    context: {
+                      status: contextStatus,
+                      isDesktop,
+                      canCompact: canManualCompact,
+                      isCompacting: isManualCompacting,
+                      onCompact: onCompactSession,
+                      onCancelCompact: onCancelCompaction,
+                    },
+                  }
+                : {})}
+            />
+          )}
         </div>
       </div>
     </div>

@@ -174,8 +174,10 @@ function processStreamEnvelope(envelope: ChatStreamEnvelope, ctx: StreamEventCon
       );
 
       ctx.coord.completeRun(envelope.sessionId, ctx.runState, terminalSnapshot);
+      sessionSink.setStreamCompacting(envelope.sessionId, null);
       sessionSink.markSessionIdle(envelope.sessionId);
       sessionSink.refreshSessionsList();
+      sessionSink.refreshSessionContextStatus(envelope.sessionId);
       break;
     }
     case "step_started":
@@ -187,11 +189,23 @@ function processStreamEnvelope(envelope: ChatStreamEnvelope, ctx: StreamEventCon
     case "step_finished":
       syncSteps();
       break;
-    case "run_started":
     case "context_status_updated":
+      sessionSink.updateContextStatus(envelope.sessionId, envelope.status);
+      break;
     case "context_compaction_started":
+      sessionSink.setStreamCompacting(envelope.sessionId, envelope.triggerKind);
+      break;
     case "context_compacted":
+      sessionSink.recordStreamCompacted(envelope.sessionId, envelope.compaction);
+      break;
     case "context_compaction_failed":
+      sessionSink.recordStreamCompactionFailed(
+        envelope.sessionId,
+        envelope.triggerKind,
+        envelope.error,
+      );
+      break;
+    case "run_started":
       break;
     default: {
       const _exhaustive: never = envelope;

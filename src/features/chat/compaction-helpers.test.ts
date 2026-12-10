@@ -1,0 +1,188 @@
+// @vitest-environment node
+import { describe, expect, it } from "vitest";
+
+import type { ContextStatusDto, SessionCompactionDto } from "@/types/ipc-chat";
+import type { ChatMessage } from "@/types/ui-chat";
+
+import {
+  computeContextBreakdownBar,
+  computeContextUsagePercent,
+  formatContextUsagePercent,
+  interleaveMessagesAndCompactions,
+  MAX_COMPACT_FOCUS_CHARS,
+  parseCompactSlashCommand,
+  resolveContextPressureLevel,
+  upsertCompactionRecord,
+  validateCompactFocus,
+} from "./compaction/compaction-helpers";
+
+function makeContextStatus(override?: Partial<ContextStatusDto>): ContextStatusDto {
+  return {
+    usedTokens: 42_000,
+    systemTokens: 2_000,
+    toolsTokens: 8_000,
+    messagesTokens: 32_000,
+    windowTokens: 100_000,
+    inputBudgetTokens: 90_000,
+    autoCompactThresholdTokens: 76_500,
+    usageSource: "exact_plus_delta",
+    compactionRecommended: false,
+    appliedMicroPrune: false,
+    appliedHardTruncate: false,
+    ...override,
+  };
+}
+
+function makeCompaction(override?: Partial<SessionCompactionDto>): SessionCompactionDto {
+  return {
+    id: "cmp-1",
+    sessionId: "sess-1",
+    anchorTurnSeq: 2,
+    sourceMaxSeq: 3,
+    firstKeptSeq: 4,
+    summaryText: "### 当前目标\n完成压缩 UI",
+    triggerKind: "manual",
+    tokensBefore: 48_000,
+    tokensAfter: 11_000,
+    readFiles: [],
+    modifiedFiles: [],
+    createdAtMs: 3_000,
+    ...override,
+  };
+}
+
+describe("parseCompactSlashCommand 与 validateCompactFocus", () => {
+  it("严格识别 /compact 与可选保留重点，不误拦其他斜杠文本或普通消息", () => {
+    expect(parseCompactSlashCommand("/compact")).toEqual({ isCompact: true });
+    expect(parseCompactSlashCommand("  /compact   ")).toEqual({ isCompact: true });
+    expect(parseCompactSlashCommand("/compact 保留 schema 变更")).toEqual({
+      isCompact: true,
+      focus: "保留 schema 变更",
+    });
+    expect(parseCompactSlashCommand("/compact 第一行\n第二行\t补充")).toEqual({
+      isCompact: true,
+      focus: "第一行 第二行 补充",
+    });
+
+    expect(parseCompactSlashCommand("/compacts")).toEqual({ isCompact: false });
+    expect(parseCompactSlashCommand("/help")).toEqual({ isCompact: false });
+    expect(parseCompactSlashCommand("请帮我执行 /compact")).toEqual({ isCompact: false });
+  });
+
+  it("按后端边界校验保留重点的控制字符与字符数上限", () => {
+    expect(validateCompactFocus(undefined)).toEqual({ ok: true });
+    expect(validateCompactFocus("   ")).toEqual({ ok: true });
+    expect(validateCompactFocus("保留核心接口")).toEqual({ ok: true, value: "保留核心接口" });
+
+    const withNul = validateCompactFocus("abc\u0000def");
+    expect(withNul.ok).toBe(false);
+
+    const exactLimit = "a".repeat(MAX_COMPACT_FOCUS_CHARS);
+    expect(validateCompactFocus(exactLimit)).toEqual({ ok: true, value: exactLimit });
+
+    const overLimit = validateCompactFocus("a".repeat(MAX_COMPACT_FOCUS_CHARS + 1));
+    expect(overLimit.ok).toBe(false);
+  });
+});
+
+describe("上下文水位、压力分级与分项进度条计算", () => {
+  it("准确格式化 0%、<1%、常规百分比与超窗百分比", () => {
+    expect(formatContextUsagePercent(makeContextStatus({ usedTokens: 0 }))).toBe("0%");
+    expect(formatContextUsagePercent(makeContextStatus({ usedTokens: 200, windowTokens: 100_000 }))).toBe("<1%");
+    expect(formatContextUsagePercent(makeContextStatus({ usedTokens: 42_000 }))).toBe("42%");
+    expect(computeContextUsagePercent(makeContextStatus({ usedTokens: 105_000 }))).toBe(105);
+  });
+
+  it("按阈值、建议标记、95% 与硬裁剪正确推导压力级别", () => {
+    expect(resolveContextPressureLevel(makeContextStatus())).toBe("normal");
+    expect(
+      resolveContextPressureLevel(makeContextStatus({ compactionRecommended: true })),
+    ).toBe("warning");
+    expect(
+      resolveContextPressureLevel(makeContextStatus({ usedTokens: 76_500 })),
+    ).toBe("warning");
+    expect(
+      resolveContextPressureLevel(makeContextStatus({ usedTokens: 95_000 })),
+    ).toBe("critical");
+    expect(
+      resolveContextPressureLevel(makeContextStatus({ usedTokens: 50_000, appliedHardTruncate: true })),
+    ).toBe("critical");
+  });
+
+  it("在超窗时将三段分项条等比缩放至 100% 以内，并保留阈值刻度", () => {
+    const normal = computeContextBreakdownBar(makeContextStatus());
+    expect(normal).toEqual({
+      systemPercent: 2,
+      toolsPercent: 8,
+      messagesPercent: 32,
+      thresholdPercent: 77,
+    });
+
+    const overflow = computeContextBreakdownBar(
+      makeContextStatus({
+        usedTokens: 120_000,
+        systemTokens: 10_000,
+        toolsTokens: 20_000,
+        messagesTokens: 90_000,
+        windowTokens: 100_000,
+      }),
+    );
+    expect(overflow.systemPercent + overflow.toolsPercent + overflow.messagesPercent).toBeCloseTo(
+      100,
+      1,
+    );
+  });
+});
+
+describe("interleaveMessagesAndCompactions 与 upsertCompactionRecord", () => {
+  it("手动压缩落在对话末尾，后续新轮次自动排在其后", () => {
+    const messages: ChatMessage[] = [
+      { id: "u1", role: "user", content: "第一问", createdAtMs: 1_000 },
+      { id: "a1", role: "assistant", content: "第一答", createdAtMs: 1_500, status: "completed" },
+      { id: "u2", role: "user", content: "第二问", createdAtMs: 4_000 },
+    ];
+    const items = interleaveMessagesAndCompactions(messages, [
+      makeCompaction({ id: "cmp-manual", createdAtMs: 3_000 }),
+    ]);
+    expect(items.map((i) => (i.kind === "message" ? i.message.id : i.compaction.id))).toEqual([
+      "u1",
+      "a1",
+      "cmp-manual",
+      "u2",
+    ]);
+  });
+
+  it("流中自动压缩与历史重载后均严格位于触发轮用户消息与助手回复之间", () => {
+    const cmp = makeCompaction({ id: "cmp-auto", triggerKind: "auto", createdAtMs: 4_200 });
+    const liveMessages: ChatMessage[] = [
+      { id: "u1", role: "user", content: "旧问", createdAtMs: 1_000 },
+      { id: "a1", role: "assistant", content: "旧答", createdAtMs: 1_500, status: "completed" },
+      { id: "u2", role: "user", content: "触发轮", createdAtMs: 4_000 },
+      { id: "a2", role: "assistant", content: "", status: "streaming" },
+    ];
+    const reloadedMessages: ChatMessage[] = [
+      ...liveMessages.slice(0, 3),
+      { id: "a2", role: "assistant", content: "新答", createdAtMs: 5_000, status: "completed" },
+    ];
+
+    const liveOrder = interleaveMessagesAndCompactions(liveMessages, [cmp]).map((i) =>
+      i.kind === "message" ? i.message.id : i.compaction.id,
+    );
+    const reloadedOrder = interleaveMessagesAndCompactions(reloadedMessages, [cmp]).map((i) =>
+      i.kind === "message" ? i.message.id : i.compaction.id,
+    );
+
+    expect(liveOrder).toEqual(["u1", "a1", "u2", "cmp-auto", "a2"]);
+    expect(reloadedOrder).toEqual(liveOrder);
+  });
+
+  it("按 id 去重并维持时间升序", () => {
+    const c1 = makeCompaction({ id: "cmp-1", createdAtMs: 5_000 });
+    const c2 = makeCompaction({ id: "cmp-2", createdAtMs: 2_000 });
+    const c1Updated = makeCompaction({ id: "cmp-1", createdAtMs: 5_000, summaryText: "更新后" });
+
+    const merged = upsertCompactionRecord(upsertCompactionRecord([c1], c2), c1Updated);
+    expect(merged.map((c) => c.id)).toEqual(["cmp-2", "cmp-1"]);
+    expect(merged[1]?.summaryText).toBe("更新后");
+  });
+});

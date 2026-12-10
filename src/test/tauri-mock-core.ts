@@ -10,6 +10,7 @@ import type {
   ChatStreamEvent,
   CompactSessionInput,
   CompactSessionResultDto,
+  ContextStatusDto,
   RenameSessionInput,
   ResolveApprovalInput,
   RewindPreviewDto,
@@ -17,6 +18,7 @@ import type {
   RewindSessionResultDto,
   RunFinishedOutcome,
   SendMessageInput,
+  SessionCompactionDto,
   SessionDetailDto,
   SessionIdInput,
   SessionSummaryDto,
@@ -147,6 +149,8 @@ export interface TauriMockCoreConfig {
   testModelResponses?: MockTestModelOutcome[];
   initialSessions?: SessionSummaryDto[];
   initialMessages?: Record<string, ChatMessageDto[]>;
+  initialCompactions?: Record<string, SessionCompactionDto[]>;
+  initialContextStatus?: Record<string, ContextStatusDto>;
   sendPlans?: MockSendPlan[];
   dialogPaths?: Array<string | null>;
   invalidWorkspaces?: string[];
@@ -666,9 +670,16 @@ export function createTauriMockCore(config: TauriMockCoreConfig): TauriMockCore 
   const detailedCalls: RecordedInvokeCall[] = [];
   const sessions = new Map<string, SessionSummaryDto>();
   const messagesBySession = new Map<string, ChatMessageDto[]>();
+  const compactionsBySession = new Map<string, SessionCompactionDto[]>();
+  const contextStatusBySession = new Map<string, ContextStatusDto>();
   for (const s of config.initialSessions ?? []) {
     sessions.set(s.id, { ...s });
     messagesBySession.set(s.id, [...(config.initialMessages?.[s.id] ?? [])]);
+    compactionsBySession.set(s.id, [...(config.initialCompactions?.[s.id] ?? [])]);
+    const ctx = config.initialContextStatus?.[s.id];
+    if (ctx) {
+      contextStatusBySession.set(s.id, { ...ctx });
+    }
   }
 
   const sendPlans: MockSendPlan[] = [...(config.sendPlans ?? [])];
@@ -1438,11 +1449,13 @@ export function createTauriMockCore(config: TauriMockCoreConfig): TauriMockCore 
               ...(m.role === "assistant" ? { status: "completed" as const } : {}),
             }))
           : [...rawMessages];
+        const ctxStatus = contextStatusBySession.get(found.id);
         const snapshot: SessionDetailDto = {
           session: { ...found, isActive: active },
           messages,
           isActive: active,
-          compactions: [],
+          compactions: [...(compactionsBySession.get(found.id) ?? [])],
+          ...(ctxStatus ? { contextStatus: { ...ctxStatus } } : {}),
         };
         const intercepted = hooks?.interceptGetSessionDetail?.(input.sessionId, snapshot);
         return intercepted ?? Promise.resolve(snapshot);
@@ -1488,6 +1501,8 @@ export function createTauriMockCore(config: TauriMockCoreConfig): TauriMockCore 
         }
         const deleted = sessions.delete(input.sessionId);
         messagesBySession.delete(input.sessionId);
+        compactionsBySession.delete(input.sessionId);
+        contextStatusBySession.delete(input.sessionId);
         return Promise.resolve({ deleted });
       }
 
@@ -1638,11 +1653,13 @@ export function createTauriMockCore(config: TauriMockCoreConfig): TauriMockCore 
         if (!found) {
           return Promise.reject(invalidInput(`会话 \`${input.sessionId}\` 不存在`));
         }
+        const ctxStatus = contextStatusBySession.get(found.id);
         const detail: SessionDetailDto = {
           session: { ...found, isActive: false },
           messages: [...(messagesBySession.get(found.id) ?? [])],
           isActive: false,
-          compactions: [],
+          compactions: [...(compactionsBySession.get(found.id) ?? [])],
+          ...(ctxStatus ? { contextStatus: { ...ctxStatus } } : {}),
         };
         const result: CompactSessionResultDto = {
           status: "skipped",

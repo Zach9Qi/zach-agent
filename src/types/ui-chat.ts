@@ -59,6 +59,11 @@ export interface ChatMessage {
   steps?: TimelineStep[];
 }
 
+export interface CompactionNotice {
+  readonly tone: "info" | "warning" | "error";
+  readonly message: string;
+}
+
 export type ApprovalCardStatus = "pending" | "submitting" | "approved" | "denied" | "aborted";
 
 export interface ApprovalCardItem {

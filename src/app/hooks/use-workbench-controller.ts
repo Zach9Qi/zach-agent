@@ -1,5 +1,6 @@
-import { useEffect, useState } from "react";
+import { useCallback, useEffect, useMemo, useState } from "react";
 
+import { parseCompactSlashCommand } from "@/features/chat/compaction/compaction-helpers";
 import { useWindowMaximized } from "@/features/window-chrome/use-window-maximized";
 import {
   applyThemePreference,
@@ -9,19 +10,21 @@ import {
 } from "@/lib/theme";
 import { useStickToBottom } from "@/lib/ui/use-stick-to-bottom";
 import { isTauriDesktop } from "@/services/window";
+import type { SessionSummaryDto } from "@/types/ipc-chat";
 import type { SettingsTabId, WorkbenchView } from "@/types/ui-navigation";
 
 import { useChatSessions } from "./use-chat-sessions";
 import { useChatStreamRunner } from "./use-chat-stream-runner";
 import { useRuntimeSettings } from "./use-runtime-settings";
 import { useSessionApprovals } from "./use-session-approvals";
+import { useSessionCompaction } from "./use-session-compaction";
 import { useSessionRewind } from "./use-session-rewind";
 import { useSessionWorkspace } from "./use-session-workspace";
 import { createWorkbenchCoordinator } from "./workbench-coordinator";
 
 /**
  * 顶层工作台编排控制器：
- * 持有单一稳定 WorkbenchCoordinator 实例，并按最小权限窄端口组装会话、流式运行、工作区、审批、回退与设置 6 个领域 hook。
+ * 持有单一稳定 WorkbenchCoordinator 实例，并按最小权限窄端口组装会话、流式运行、工作区、审批、回退、压缩与设置 7 个领域 hook。
  */
 export function useWorkbenchController() {
   const [isDesktop] = useState<boolean>(() => isTauriDesktop());
@@ -38,12 +41,21 @@ export function useWorkbenchController() {
     pruneStaleApprovals: approvals.pruneStaleApprovals,
     clearSessionApprovals: approvals.clearSessionApprovals,
   });
+
+  const handleWorkspacePersisted = useCallback(
+    (updated: SessionSummaryDto) => {
+      chatSessions.applyWorkspacePersisted(updated);
+      chatSessions.refreshSessionContextStatus(updated.id);
+    },
+    [chatSessions],
+  );
+
   const workspace = useSessionWorkspace({
     isDesktop,
     sessions: chatSessions.sessions,
     activeSessionId: chatSessions.activeSessionId,
     coord: coordinator,
-    onWorkspacePersisted: chatSessions.applyWorkspacePersisted,
+    onWorkspacePersisted: handleWorkspacePersisted,
     onWorkspacePersistError: chatSessions.applyWorkspacePersistError,
     onClearNewSessionWorkspaceError: chatSessions.clearNewSessionWorkspaceError,
   });
@@ -93,6 +105,37 @@ export function useWorkbenchController() {
     },
   });
 
+  const compaction = useSessionCompaction({
+    isDesktop,
+    view,
+    activeSessionId: chatSessions.activeSessionId,
+    coord: coordinator,
+    hasSessionMessages: chatSessions.hasSessionMessages,
+    isWorkspaceSaving: workspace.isWorkspaceSaving,
+    rewindBusy: rewind.rewindBusy,
+    pinChatToBottom,
+    setSessionError: chatSessions.setSessionError,
+    setSessionCompactionNotice: chatSessions.setSessionCompactionNotice,
+    clearSessionDraft: chatSessions.clearSessionDraft,
+    applyCompactionDetail: chatSessions.applyCompactionDetail,
+    refreshSessionsList: chatSessions.refreshSessionsList,
+  });
+
+  const activeBusySessionIds = useMemo(() => {
+    if (compaction.compactingSessionIds.size === 0) return runner.activeRunSessionIds;
+    if (runner.activeRunSessionIds.size === 0) return compaction.compactingSessionIds;
+    const merged = new Set(runner.activeRunSessionIds);
+    for (const sid of compaction.compactingSessionIds) {
+      merged.add(sid);
+    }
+    return merged;
+  }, [compaction.compactingSessionIds, runner.activeRunSessionIds]);
+
+  const currentCompactionNotice =
+    chatSessions.activeSessionId === null
+      ? compaction.newSessionNotice
+      : chatSessions.currentCompactionNotice;
+
   useEffect(() => {
     applyThemePreference(theme);
   }, [theme]);
@@ -111,6 +154,7 @@ export function useWorkbenchController() {
 
   function handleNewSession() {
     rewind.resetForSessionChange();
+    compaction.dismissNewSessionNotice();
     chatSessions.startNewSession();
     workspace.resetPendingWorkspace();
     setView("chat");
@@ -118,6 +162,7 @@ export function useWorkbenchController() {
 
   function handleSelectSession(sessionId: string) {
     rewind.resetForSessionChange();
+    compaction.dismissNewSessionNotice();
     workspace.clearWorkspaceError();
     setView("chat");
     chatSessions.selectSession(sessionId);
@@ -132,6 +177,35 @@ export function useWorkbenchController() {
       workspace.resetPendingWorkspace();
     }
     return result.deleted;
+  }
+
+  function handleComposerSubmit() {
+    const rawDraft = chatSessions.readDraft(chatSessions.activeSessionId);
+    const parsed = parseCompactSlashCommand(rawDraft);
+    if (parsed.isCompact) {
+      void compaction.compactActiveSession(parsed.focus, { fromSlashCommand: true });
+      return;
+    }
+    runner.handleSend();
+  }
+
+  function handleDismissCompactionNotice() {
+    if (chatSessions.activeSessionId === null) {
+      compaction.dismissNewSessionNotice();
+    } else {
+      chatSessions.setSessionCompactionNotice(chatSessions.activeSessionId, null);
+    }
+  }
+
+  async function handleSelectModelWithContextRefresh(
+    profileId: string,
+    model: string,
+  ): Promise<void> {
+    await runtime.handleSelectActiveModel(profileId, model);
+    const currentId = coordinator.getActiveSessionId();
+    if (currentId !== null) {
+      chatSessions.refreshSessionContextStatus(currentId);
+    }
   }
 
   return {
@@ -152,6 +226,9 @@ export function useWorkbenchController() {
     approvals,
     rewind,
     runner,
+    compaction,
+    activeBusySessionIds,
+    currentCompactionNotice,
     setView,
     setSettingsTab,
     setSidebarCollapsed,
@@ -160,5 +237,8 @@ export function useWorkbenchController() {
     handleNewSession,
     handleSelectSession,
     handleDeleteSession,
+    handleComposerSubmit,
+    handleDismissCompactionNotice,
+    handleSelectModelWithContextRefresh,
   };
 }
