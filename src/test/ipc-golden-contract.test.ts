@@ -7,6 +7,8 @@ import { buildStepRows } from "@/features/chat/timeline/step-projection";
 import { applyStepEvent } from "@/features/chat/timeline/step-reducer";
 import { fetchAppInfo } from "@/services/app-info";
 import {
+  cancelRun,
+  compactSession,
   deleteProviderProfile,
   deleteSession,
   getRuntimeStatus,
@@ -24,6 +26,7 @@ import {
   saveProviderProfile,
   saveSecurityPolicy,
   setActiveModel,
+  setCompactionSettings,
   setMaxSteps,
   setModelFavorite,
   setReasoningEffort,
@@ -35,6 +38,9 @@ import {
 import type { AppInfo } from "@/types/ipc-app-info";
 import type {
   ChatStreamEnvelope,
+  CompactSessionInput,
+  CompactSessionResultDto,
+  ContextStatusDto,
   DeleteSessionAck,
   RenameSessionInput,
   ResolveApprovalAck,
@@ -42,6 +48,7 @@ import type {
   RewindPreviewDto,
   RewindSessionInput,
   RewindSessionResultDto,
+  SessionCompactionDto,
   SessionDetailDto,
   SessionIdInput,
   SessionSummaryDto,
@@ -57,6 +64,7 @@ import type {
   RuntimeStatusDto,
   SaveProviderProfileInput,
   SetActiveModelInput,
+  SetCompactionSettingsInput,
   SetMaxStepsInput,
   SetModelFavoriteInput,
   SetReasoningEffortInput,
@@ -402,6 +410,7 @@ describe("双端黄金 DTO 契约对齐（共享 src/test/fixtures/session-ipc-g
     const setFavRemoveSample: SetModelFavoriteInput = GOLDEN.setModelFavoriteRemoveInput;
     const setMaxStepsSample: SetMaxStepsInput = GOLDEN.setMaxStepsInput;
     const setMaxStepsClearSample: SetMaxStepsInput = GOLDEN.setMaxStepsClearInput;
+    const setCompactionSettingsSample: SetCompactionSettingsInput = GOLDEN.setCompactionSettingsInput;
     const syncInputSample = GOLDEN.syncProviderModelsInput as SyncProviderModelsInput;
     const refreshInputSample: RefreshProviderModelsInput = GOLDEN.refreshProviderModelsInput;
     const testModelInputSample = GOLDEN.testProviderModelInput as TestProviderModelInput;
@@ -424,6 +433,9 @@ describe("双端黄金 DTO 契约对齐（共享 src/test/fixtures/session-ipc-g
       code: "INTERNAL_ERROR",
     });
     await expect(setMaxSteps(setMaxStepsSample)).rejects.toMatchObject({
+      code: "INTERNAL_ERROR",
+    });
+    await expect(setCompactionSettings(setCompactionSettingsSample)).rejects.toMatchObject({
       code: "INTERNAL_ERROR",
     });
     await expect(syncProviderModels(syncInputSample)).rejects.toMatchObject({
@@ -470,6 +482,9 @@ describe("双端黄金 DTO 契约对齐（共享 src/test/fixtures/session-ipc-g
             args?.input === GOLDEN.setMaxStepsInput || args?.input === GOLDEN.setMaxStepsClearInput,
           ).toBe(true);
           return GOLDEN.runtimeStatus;
+        case "set_compaction_settings":
+          expect(args).toEqual({ input: GOLDEN.setCompactionSettingsInput });
+          return GOLDEN.runtimeStatus;
         case "sync_provider_models":
           expect(args).toEqual({ input: GOLDEN.syncProviderModelsInput });
           return GOLDEN.syncProviderModelsResult;
@@ -501,6 +516,9 @@ describe("双端黄金 DTO 契约对齐（共享 src/test/fixtures/session-ipc-g
     const status: RuntimeStatusDto = await getRuntimeStatus();
     expect(status).toEqual(GOLDEN.runtimeStatus);
     expect(status.maxSteps).toBe(32);
+    expect(status.autoCompactEnabled).toBe(true);
+    expect(status.autoCompactThresholdPercent).toBe(85);
+    expect(status.profiles[0]?.modelContextWindows).toEqual({});
     expect(status.favoriteModels).toEqual([{ profileId: "ant-main", model: "claude-sonnet-4-5" }]);
     expect(status.recentModels).toEqual([
       { profileId: "ant-main", model: "claude-sonnet-4-5" },
@@ -542,6 +560,7 @@ describe("双端黄金 DTO 契约对齐（共享 src/test/fixtures/session-ipc-g
     expect(await setModelFavorite(setFavRemoveSample)).toEqual(GOLDEN.runtimeStatus);
     expect(await setMaxSteps(setMaxStepsSample)).toEqual(GOLDEN.runtimeStatus);
     expect(await setMaxSteps(setMaxStepsClearSample)).toEqual(GOLDEN.runtimeStatus);
+    expect(await setCompactionSettings(setCompactionSettingsSample)).toEqual(GOLDEN.runtimeStatus);
 
     const synced: SyncProviderModelsResult = await syncProviderModels(syncInputSample);
     expect(synced).toEqual(GOLDEN.syncProviderModelsResult);
@@ -716,6 +735,72 @@ describe("双端黄金 DTO 契约对齐（共享 src/test/fixtures/session-ipc-g
     expect(invoke).toHaveBeenCalledTimes(1);
     expect(invoke.mock.calls[0]?.[0]).toBe("app_info");
   });
+
+  it("compact_session DTO、预览守卫、4 条上下文压缩流事件及 step-reducer 兜底与 ADR-0025 黄金样本逐字段对齐", async () => {
+    const compactIn = GOLDEN.compactSessionInput as CompactSessionInput;
+    const compactMinIn = GOLDEN.compactSessionInputMinimal as CompactSessionInput;
+
+    // 预览守卫拦截 compactSession 且零调用 IPC
+    await expect(compactSession(compactIn)).rejects.toMatchObject({
+      code: "INTERNAL_ERROR",
+    });
+
+    const invoke = vi.fn(async (cmd: string, args?: Record<string, unknown>) => {
+      if (cmd === "compact_session") {
+        expect(
+          args?.input === GOLDEN.compactSessionInput ||
+            args?.input === GOLDEN.compactSessionInputMinimal,
+        ).toBe(true);
+        return GOLDEN.compactSessionResult;
+      }
+      if (cmd === "cancel_run") {
+        return { accepted: true };
+      }
+      throw new Error(`未预期命令: ${cmd}`);
+    });
+    const win = window as TauriTestWindow;
+    win.isTauri = true;
+    win.__TAURI_INTERNALS__ = {
+      invoke,
+      metadata: {
+        currentWindow: { label: "main" },
+        currentWebview: { label: "main", windowLabel: "main" },
+      },
+    };
+
+    const compacted: CompactSessionResultDto = await compactSession(compactIn);
+    expect(compacted).toEqual(GOLDEN.compactSessionResult);
+    expect(compacted.status).toBe("compacted");
+    expect(compacted.detail.compactions).toHaveLength(1);
+
+    const ctxStatus: ContextStatusDto | undefined = compacted.detail.contextStatus;
+    expect(ctxStatus).toEqual(GOLDEN.contextStatus);
+    expect(ctxStatus?.systemTokens).toBe(1800);
+    expect(ctxStatus?.toolsTokens).toBe(3200);
+    expect(ctxStatus?.messagesTokens).toBe(59000);
+
+    const cmpDto: SessionCompactionDto | undefined = compacted.compaction;
+    expect(cmpDto).toEqual(GOLDEN.sessionCompaction);
+
+    expect(await compactSession(compactMinIn)).toEqual(GOLDEN.compactSessionResult);
+    const skipped = GOLDEN.compactSessionSkippedResult as CompactSessionResultDto;
+    const cancelled = GOLDEN.compactSessionCancelledResult as CompactSessionResultDto;
+    expect(skipped.status).toBe("skipped");
+    expect(cancelled.status).toBe("cancelled");
+    expect((await cancelRun({ sessionId: compactIn.sessionId })).accepted).toBe(true);
+
+    const streamEvents = GOLDEN.compactionStreamEvents as ChatStreamEnvelope[];
+    expect(streamEvents.map((ev) => ev.type)).toEqual([
+      "context_status_updated",
+      "context_compaction_started",
+      "context_compacted",
+      "context_compaction_failed",
+    ]);
+    // 4 条上下文压缩/遥测事件不干扰 step-reducer 时间轴步骤数组
+    expect(
+      streamEvents.reduce<TimelineStep[]>((acc, env) => applyStepEvent(acc, env.runId, env), []),
+    ).toEqual([]);
+  });
 });
 
 // ---- G-09：Rust DTO 枚举与前端 TS 类型 / 运行时错误码集合双向对齐扫描 ----
@@ -780,6 +865,9 @@ const DUAL_ENUM_MAPPINGS: readonly RustEnumMapping[] = [
     frontendOnlyVariants: { variants: ["running"], uiTsType: "TimelineStepStatus" },
   },
   { rustEnum: "ToolOutputChannelDto", tsType: "ToolOutputChannel" },
+  { rustEnum: "CompactionTriggerKindDto", tsType: "CompactionTriggerKind" },
+  { rustEnum: "ContextUsageSourceDto", tsType: "ContextUsageSource" },
+  { rustEnum: "CompactSessionOutcomeDto", tsType: "CompactSessionOutcome" },
   { rustEnum: "ChatStreamEvent", tsType: "ChatStreamEvent", tagField: "type" },
 ];
 
@@ -1270,7 +1358,7 @@ describe("G-09 双端 DTO 枚举与运行时错误码集合双向扫描", () => 
     expect(issues.some((i) => i.includes("IPC_ERROR_CODES"))).toBe(true);
   });
 
-  it("真仓断言：crates/agent-runtime/src/dto 全部 24 个 pub enum、AppInfo 与 src/types 与 src/services/chat.ts 100% 一致", () => {
+  it("真仓断言：crates/agent-runtime/src/dto 全部 27 个 pub enum、AppInfo 与 src/types 与 src/services/chat.ts 100% 一致", () => {
     expect(Object.keys(RUST_DTO_SOURCES).length).toBeGreaterThanOrEqual(7);
     expect(Object.keys(TS_TYPE_SOURCES).length).toBeGreaterThanOrEqual(6);
     // G-03：src/types/ 下所有文件均须遵循 ipc-*.ts 或 ui-*.ts 命名，防止绕过类型分层。

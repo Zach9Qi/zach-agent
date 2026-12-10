@@ -7,14 +7,14 @@
 use std::collections::HashMap;
 
 use agent_core::{
-    ContentBlock, Role, RunOutcome, SessionRecord, StopReason, StoredMessage, ToolOutput,
-    TraceEntry, TraceStepStatus, TraceToolStatus, TurnOutcomeRecord,
+    CompactionRecord, ContentBlock, Role, RunOutcome, SessionRecord, StopReason, StoredMessage,
+    ToolOutput, TraceEntry, TraceStepStatus, TraceToolStatus, TurnOutcomeRecord,
 };
 
 use crate::dto::{
-    ChatMessageDto, ChatMessageRoleDto, RunFinishedOutcomeDto, SessionDetailDto, SessionSummaryDto,
-    StopReasonDto, TokenUsageDto, ToolCallStatusDto, ToolOutputDto, TraceStepDto,
-    TraceStepStatusDto, TraceToolCallDto,
+    ChatMessageDto, ChatMessageRoleDto, ContextStatusDto, RunFinishedOutcomeDto,
+    SessionCompactionDto, SessionDetailDto, SessionSummaryDto, StopReasonDto, TokenUsageDto,
+    ToolCallStatusDto, ToolOutputDto, TraceStepDto, TraceStepStatusDto, TraceToolCallDto,
 };
 
 /// 以 `Role::User` 划分的一个逻辑回合；`user == None` 为首条 User 之前的虚拟前置区间。
@@ -37,6 +37,28 @@ pub fn project_session_detail(
     stored_messages: &[StoredMessage],
     traces: &[TraceEntry],
     turn_outcomes: &[TurnOutcomeRecord],
+    is_active: bool,
+) -> SessionDetailDto {
+    project_session_detail_with_context(
+        session,
+        stored_messages,
+        traces,
+        turn_outcomes,
+        &[],
+        None,
+        is_active,
+    )
+}
+
+/// 同 [`project_session_detail`]，同时注入持久化压缩检查点列表与实时上下文水位状态（ADR-0025 第 5 节）。
+#[must_use]
+pub fn project_session_detail_with_context(
+    session: SessionRecord,
+    stored_messages: &[StoredMessage],
+    traces: &[TraceEntry],
+    turn_outcomes: &[TurnOutcomeRecord],
+    compactions: &[CompactionRecord],
+    context_status: Option<ContextStatusDto>,
     is_active: bool,
 ) -> SessionDetailDto {
     let mut sorted: Vec<&StoredMessage> = stored_messages.iter().collect();
@@ -113,10 +135,17 @@ pub fn project_session_detail(
         }
     }
 
+    let projected_compactions = compactions
+        .iter()
+        .map(SessionCompactionDto::from_record)
+        .collect();
+
     SessionDetailDto {
         session: SessionSummaryDto::from_record(session, is_active),
         messages: projected,
         is_active,
+        compactions: projected_compactions,
+        context_status,
     }
 }
 

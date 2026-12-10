@@ -2,6 +2,7 @@
 
 mod approval;
 mod common;
+mod compaction;
 mod policy;
 mod provider;
 mod session;
@@ -15,6 +16,10 @@ pub(crate) use common::non_blank_model;
 pub use common::{
     AppInfo, IpcError, IpcErrorCode, PlatformDto, redact_sensitive_text, to_ipc_error,
 };
+pub use compaction::{
+    CompactSessionInput, CompactSessionOutcomeDto, CompactSessionResultDto,
+    CompactionTriggerKindDto, ContextStatusDto, ContextUsageSourceDto, SessionCompactionDto,
+};
 pub use policy::{
     BuiltinToolDefaultsDto, BuiltinToolPolicyActionDto, CustomPolicyRuleDto, PolicyEffectKindDto,
     SaveSecurityPolicyInput, SecurityPolicyDto, WorkspaceBoundaryDto,
@@ -23,8 +28,9 @@ pub use provider::{
     AuthModeDto, CustomConnectionDto, DeleteProviderProfileInput, ModelRefDto, ProtocolKindDto,
     ProviderPresetDto, ProviderPresetIdDto, ProviderProfileDto, ReasoningEffortDto,
     RefreshProviderModelsInput, RuntimeStatusDto, SaveProviderProfileInput, SetActiveModelInput,
-    SetMaxStepsInput, SetModelFavoriteInput, SetReasoningEffortInput, SyncProviderModelsInput,
-    SyncProviderModelsResult, TestProviderModelInput, TestProviderModelResult,
+    SetCompactionSettingsInput, SetMaxStepsInput, SetModelFavoriteInput, SetReasoningEffortInput,
+    SyncProviderModelsInput, SyncProviderModelsResult, TestProviderModelInput,
+    TestProviderModelResult,
 };
 pub use session::{
     CancelRunAck, CancelRunInput, ChatMessageDto, ChatMessageRoleDto, DeleteSessionAck,

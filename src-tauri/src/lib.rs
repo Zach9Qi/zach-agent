@@ -95,6 +95,8 @@ pub fn configure_builder<R: tauri::Runtime>(
             commands::resolve_approval,
             commands::preview_rewind,
             commands::rewind_session,
+            commands::compact_session,
+            commands::set_compaction_settings,
         ])
 }
 

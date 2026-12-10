@@ -153,10 +153,61 @@ export interface ChatMessageDto {
   steps?: TraceStepDto[];
 }
 
+export type CompactionTriggerKind = "auto" | "manual" | "overflow_recovery";
+
+export type ContextUsageSource = "exact_plus_delta" | "estimated";
+
+export type CompactSessionOutcome = "compacted" | "skipped" | "cancelled";
+
+export interface SessionCompactionDto {
+  id: string;
+  sessionId: string;
+  anchorTurnSeq: number;
+  sourceMaxSeq: number;
+  firstKeptSeq: number;
+  summaryText: string;
+  triggerKind: CompactionTriggerKind;
+  model?: string;
+  tokensBefore: number;
+  tokensAfter: number;
+  usage?: TokenUsageDto;
+  readFiles: string[];
+  modifiedFiles: string[];
+  focusPrompt?: string;
+  createdAtMs: number;
+}
+
+export interface ContextStatusDto {
+  usedTokens: number;
+  systemTokens: number;
+  toolsTokens: number;
+  messagesTokens: number;
+  windowTokens: number;
+  inputBudgetTokens: number;
+  autoCompactThresholdTokens: number;
+  usageSource: ContextUsageSource;
+  compactionRecommended: boolean;
+  appliedMicroPrune: boolean;
+  appliedHardTruncate: boolean;
+}
+
 export interface SessionDetailDto {
   session: SessionSummaryDto;
   messages: ChatMessageDto[];
   isActive: boolean;
+  compactions: SessionCompactionDto[];
+  contextStatus?: ContextStatusDto;
+}
+
+export interface CompactSessionInput {
+  sessionId: string;
+  focus?: string | null;
+}
+
+export interface CompactSessionResultDto {
+  status: CompactSessionOutcome;
+  detail: SessionDetailDto;
+  compaction?: SessionCompactionDto;
 }
 
 export interface RewindSessionInput {
@@ -271,6 +322,24 @@ export type ChatStreamEvent =
       usage: TokenUsageDto;
       stopReason?: StopReasonDto;
       model?: string;
+    }
+  | {
+      type: "context_status_updated";
+      stepIndex: number;
+      status: ContextStatusDto;
+    }
+  | {
+      type: "context_compaction_started";
+      triggerKind: CompactionTriggerKind;
+    }
+  | {
+      type: "context_compacted";
+      compaction: SessionCompactionDto;
+    }
+  | {
+      type: "context_compaction_failed";
+      triggerKind: CompactionTriggerKind;
+      error: string;
     }
   | {
       type: "run_finished";

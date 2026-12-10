@@ -199,6 +199,14 @@ fn all_acl_command_fixtures() -> Vec<(&'static str, Value)> {
             "rewind_session",
             json!({ "input": { "sessionId": "s1", "messageId": "s1:msg:0" } }),
         ),
+        (
+            "compact_session",
+            json!({ "input": { "sessionId": "s1", "focus": null } }),
+        ),
+        (
+            "set_compaction_settings",
+            json!({ "input": { "autoCompactEnabled": true, "autoCompactThresholdPercent": 80 } }),
+        ),
     ]
 }
 
@@ -282,6 +290,14 @@ fn acl_allows_config_provider_shell_and_policy_commands_from_main_local_origin()
             json!({ "input": { "maxSteps": 12 } }),
         );
         assert_eq!(steps_dto.max_steps, Some(12));
+
+        let compact_cfg_dto: RuntimeStatusDto = invoke_local_ok(
+            &main_window,
+            "set_compaction_settings",
+            json!({ "input": { "autoCompactEnabled": false, "autoCompactThresholdPercent": 72 } }),
+        );
+        assert!(!compact_cfg_dto.auto_compact_enabled);
+        assert_eq!(compact_cfg_dto.auto_compact_threshold_percent, 72);
 
         // 业务错误返回 INVALID_INPUT 证明 ACL 已放行且入参绑定正确。
         assert_eq!(
@@ -463,6 +479,14 @@ fn acl_allows_chat_session_approval_rewind_and_window_commands_from_main_local_o
                 "INVALID_INPUT"
             );
         }
+        assert_eq!(
+            invoke_local_business_err_code(
+                &main_window,
+                "compact_session",
+                json!({ "input": { "sessionId": "non-existent-acl-session" } }),
+            ),
+            "INVALID_INPUT"
+        );
 
         // main 本地源调用 plugin:window|is_maximized 应通过 ACL，供自绘标题栏同步最大化/还原图标。
         let is_max: bool = invoke_local_ok(

@@ -48,6 +48,7 @@ async fn preset_rejects_custom_payload_and_profile_preset_cannot_mutate() {
             clear_api_key: false,
             activate: Some(false),
             preferred_model: None,
+            model_context_windows: Default::default(),
         })
         .await
         .unwrap_err();
@@ -372,6 +373,7 @@ async fn custom_openai_chat_local_compat_and_anthropic_bearer_sync_inheritance()
             clear_api_key: false,
             activate: Some(true),
             preferred_model: Some("local-model".into()),
+            model_context_windows: Default::default(),
         })
         .await
         .unwrap();

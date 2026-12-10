@@ -7,15 +7,16 @@ use std::fmt;
 use std::sync::Arc;
 
 use agent_runtime::{
-    AppInfo, CancelRunAck, CancelRunInput, ChatRuntime, ChatStreamEnvelope,
-    DeleteProviderProfileInput, DeleteSessionAck, IpcError, RefreshProviderModelsInput,
-    RenameSessionInput, ResolveApprovalAck, ResolveApprovalInput, RewindPreviewDto,
-    RewindSessionInput, RewindSessionResultDto, RuntimeStatusDto, SaveProviderProfileInput,
-    SaveSecurityPolicyInput, SecurityPolicyDto, SendMessageInput, SessionDetailDto, SessionIdInput,
-    SessionSummaryDto, SetActiveModelInput, SetMaxStepsInput, SetModelFavoriteInput,
-    SetReasoningEffortInput, SetSessionWorkspaceInput, SetTerminalShellInput, StartRunAck,
-    StreamSink, SyncProviderModelsInput, SyncProviderModelsResult, TerminalShellsDto,
-    TestProviderModelInput, TestProviderModelResult,
+    AppInfo, CancelRunAck, CancelRunInput, ChatRuntime, ChatStreamEnvelope, CompactSessionInput,
+    CompactSessionResultDto, DeleteProviderProfileInput, DeleteSessionAck, IpcError,
+    RefreshProviderModelsInput, RenameSessionInput, ResolveApprovalAck, ResolveApprovalInput,
+    RewindPreviewDto, RewindSessionInput, RewindSessionResultDto, RuntimeStatusDto,
+    SaveProviderProfileInput, SaveSecurityPolicyInput, SecurityPolicyDto, SendMessageInput,
+    SessionDetailDto, SessionIdInput, SessionSummaryDto, SetActiveModelInput,
+    SetCompactionSettingsInput, SetMaxStepsInput, SetModelFavoriteInput, SetReasoningEffortInput,
+    SetSessionWorkspaceInput, SetTerminalShellInput, StartRunAck, StreamSink,
+    SyncProviderModelsInput, SyncProviderModelsResult, TerminalShellsDto, TestProviderModelInput,
+    TestProviderModelResult,
 };
 use tauri::ipc::Channel;
 use tauri::{AppHandle, Manager, Runtime, State};
@@ -264,4 +265,22 @@ pub async fn rewind_session(
     input: RewindSessionInput,
 ) -> Result<RewindSessionResultDto, IpcError> {
     state.rewind_session(input).await
+}
+
+/// 手动触发指定会话的非破坏性摘要压缩；与运行、删除、回退及并发压缩互斥，支持 `cancel_run` 取消。
+#[tauri::command]
+pub async fn compact_session(
+    state: State<'_, ChatRuntime>,
+    input: CompactSessionInput,
+) -> Result<CompactSessionResultDto, IpcError> {
+    state.compact_session(input).await
+}
+
+/// 设置全局上下文自动压缩开关与触发阈值百分比（只写 `settings.json`，阈值须在 `50..=85`）。
+#[tauri::command]
+pub async fn set_compaction_settings(
+    state: State<'_, ChatRuntime>,
+    input: SetCompactionSettingsInput,
+) -> Result<RuntimeStatusDto, IpcError> {
+    state.set_compaction_settings(input).await
 }

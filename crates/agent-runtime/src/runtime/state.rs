@@ -9,7 +9,7 @@ use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, RwLock};
 
 use agent_core::{
-    CancelSource, Context, CredentialStore, ModelProvider, Storage, Tool, now_unix_ms,
+    CancelSource, Context, CredentialStore, Hook, ModelProvider, Storage, Tool, now_unix_ms,
     read_unpoisoned, write_unpoisoned,
 };
 use approval_policy::PolicyRule;
@@ -247,6 +247,7 @@ pub(super) struct RuntimeOrchestrator {
     credentials: Arc<dyn CredentialStore>,
     context: Arc<dyn Context>,
     tools: Vec<Arc<dyn Tool>>,
+    hooks: Vec<Arc<dyn Hook>>,
     shell_probe: Arc<dyn ShellProbe>,
     http_client: reqwest::Client,
 }
@@ -257,6 +258,7 @@ impl RuntimeOrchestrator {
             credentials,
             context: Arc::new(ContextManagerPlugin::default()),
             tools: Vec::new(),
+            hooks: Vec::new(),
             shell_probe: Arc::new(HostShellProbe),
             http_client,
         }
@@ -268,6 +270,10 @@ impl RuntimeOrchestrator {
 
     pub(super) fn set_tools(&mut self, tools: Vec<Arc<dyn Tool>>) {
         self.tools = tools;
+    }
+
+    pub(super) fn set_hooks(&mut self, hooks: Vec<Arc<dyn Hook>>) {
+        self.hooks = hooks;
     }
 
     pub(super) fn set_shell_probe(&mut self, probe: Arc<dyn ShellProbe>) {
@@ -284,6 +290,10 @@ impl RuntimeOrchestrator {
 
     pub(super) fn tools(&self) -> &[Arc<dyn Tool>] {
         &self.tools
+    }
+
+    pub(super) fn hooks(&self) -> &[Arc<dyn Hook>] {
+        &self.hooks
     }
 
     pub(super) fn shell_probe(&self) -> &Arc<dyn ShellProbe> {

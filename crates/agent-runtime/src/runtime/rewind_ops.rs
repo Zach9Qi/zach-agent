@@ -22,7 +22,6 @@ use crate::dto::{
     IpcError, RewindAffectedFileDto, RewindFileActionDto, RewindPreviewDto, RewindSessionInput,
     RewindSessionResultDto, redact_sensitive_text, to_ipc_error,
 };
-use crate::session_projection::project_session_detail;
 use crate::workspace::validate_and_canonicalize_workspace_root;
 
 use super::ChatRuntime;
@@ -139,31 +138,9 @@ impl ChatRuntime {
             .map_err(|err| to_ipc_error(&err))?;
         self.approvals.clear_session(&input.session_id);
 
-        let remaining_messages = self
-            .sessions
-            .storage()
-            .load_messages(&input.session_id)
-            .await
-            .map_err(|err| to_ipc_error(&err))?;
-        let remaining_traces = self
-            .sessions
-            .storage()
-            .load_traces(&input.session_id)
-            .await
-            .map_err(|err| to_ipc_error(&err))?;
-        let remaining_turn_outcomes = self
-            .sessions
-            .storage()
-            .load_turn_outcomes(&input.session_id)
-            .await
-            .map_err(|err| to_ipc_error(&err))?;
-        let detail = project_session_detail(
-            updated_session,
-            &remaining_messages,
-            &remaining_traces,
-            &remaining_turn_outcomes,
-            false,
-        );
+        let detail = self
+            .build_session_detail_from_session(updated_session, false)
+            .await?;
 
         Ok(RewindSessionResultDto {
             detail,

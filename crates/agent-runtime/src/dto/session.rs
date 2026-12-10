@@ -6,6 +6,8 @@ use agent_core::{
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
+use super::compaction::{ContextStatusDto, SessionCompactionDto};
+
 /// 发起单轮对话的入参。
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
@@ -226,13 +228,17 @@ pub struct RewindSessionResultDto {
     pub skipped_unrestorable_count: usize,
 }
 
-/// `get_session_detail` 返回的会话详情 DTO（契约见 ADR-0011 第 4 节）。
+/// `get_session_detail` 返回的会话详情 DTO（契约见 ADR-0011 第 4 节、ADR-0025 第 5 节）。
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct SessionDetailDto {
     pub session: SessionSummaryDto,
     pub messages: Vec<ChatMessageDto>,
     pub is_active: bool,
+    #[serde(default)]
+    pub compactions: Vec<SessionCompactionDto>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub context_status: Option<ContextStatusDto>,
 }
 
 /// 模型停止原因 DTO，与内核 `StopReason` 的 `{ kind, value? }` 序列化结构一致。

@@ -1,0 +1,296 @@
+//! 无头运行时上下文预算、激活模型凭据校验、跨轮用量恢复与会话详情聚合共享辅助。
+
+use std::cmp::Ordering;
+
+use agent_core::{
+    CompactionRecord, ContextBudgetConfig, ContextInput, LastStepUsage, ReasoningEffort,
+    SessionRecord, StoredMessage, ToolDefinition, TraceEntry, TraceStepStatus,
+    effective_output_tokens, resolve_effective_context_window,
+};
+
+use crate::approval::build_workspace_tools_and_engine_with_policy_and_tools;
+use crate::dto::{
+    ContextStatusDto, IpcError, ProtocolKindDto, SessionDetailDto, TerminalShellPreferenceDto,
+    to_ipc_error,
+};
+use crate::policy_config::PersistentPolicyConfig;
+use crate::provider_config::{ProviderProfileConfig, ProviderStoreConfig};
+use crate::provider_presets::ResolvedConnection;
+use crate::session_projection::project_session_detail_with_context;
+use crate::workspace::validate_and_canonicalize_workspace_root;
+
+use super::ChatRuntime;
+
+/// 当前激活配置、连接参数与有效模型名的只读快照。
+pub(super) struct ActiveModelSnapshot {
+    pub active_profile: ProviderProfileConfig,
+    pub active_connection: ResolvedConnection,
+    pub active_model: String,
+}
+
+/// 从 `providers.json` 快照解析唯一激活配置、解析连接与非空白模型名。
+pub(super) fn resolve_active_profile_and_model_from_store(
+    providers: &ProviderStoreConfig,
+) -> Result<ActiveModelSnapshot, IpcError> {
+    let Some(active_profile_id) = providers.active_profile_id.as_deref() else {
+        return Err(IpcError::invalid_input(
+            "尚未配置激活的模型连接，请先在设置中新增或选择连接配置",
+        ));
+    };
+    let Some(active_profile) = providers.find_profile(active_profile_id).cloned() else {
+        return Err(IpcError::invalid_input(format!(
+            "当前激活连接配置 `{active_profile_id}` 不存在，请重新选择"
+        )));
+    };
+    let Some(active_model) = providers
+        .active_model
+        .clone()
+        .filter(|m| !m.trim().is_empty())
+    else {
+        return Err(IpcError::invalid_input(format!(
+            "连接配置 `{}` 尚未选择可用模型，请先同步或手动添加模型",
+            active_profile.name
+        )));
+    };
+    let active_connection = active_profile.resolve()?;
+    Ok(ActiveModelSnapshot {
+        active_profile,
+        active_connection,
+        active_model,
+    })
+}
+
+/// 解析模型上下文窗口上限（优先取 `providers.json` 的 `model_context_windows` 覆写），
+/// 并返回对应 Anthropic `max_tokens`（非 Anthropic 返回 `None`）。
+#[must_use]
+pub(super) fn resolve_window_and_anthropic_output(
+    profile: &ProviderProfileConfig,
+    connection: &ResolvedConnection,
+    model: &str,
+    reasoning_effort: Option<ReasoningEffort>,
+) -> (u64, Option<u64>) {
+    let custom_override = profile.model_context_windows.get(model).copied();
+    let max_context_tokens =
+        resolve_effective_context_window(connection.protocol.into(), model, custom_override);
+    let max_output_tokens = if connection.protocol == ProtocolKindDto::AnthropicMessages {
+        let desired = profile
+            .max_output_tokens
+            .unwrap_or_else(|| provider_anthropic::default_max_tokens(reasoning_effort));
+        let budget_cfg = ContextBudgetConfig {
+            output_reserve_tokens: u64::from(desired),
+            ..ContextBudgetConfig::default()
+        };
+        let effective = effective_output_tokens(max_context_tokens, &budget_cfg);
+        let clamped = u32::try_from(effective).unwrap_or(u32::MAX);
+        Some(u64::from(clamped))
+    } else {
+        None
+    };
+    (max_context_tokens, max_output_tokens)
+}
+
+fn compare_trace_chronology(a: &TraceEntry, b: &TraceEntry) -> Ordering {
+    a.turn_seq
+        .cmp(&b.turn_seq)
+        .then_with(|| a.step_index.cmp(&b.step_index))
+        .then_with(|| a.created_at_ms.cmp(&b.created_at_ms))
+        .then_with(|| a.id.cmp(&b.id))
+}
+
+/// 按 ADR-0025 第 2 节严格筛选跨轮有效 `LastStepUsage`：
+/// 取最新一条 `Completed` Trace，且须同时满足：同模型、`!context_hard_truncated`、`input_tokens > 0`、
+/// `context_through_seq.is_some()` 且 `context_compaction_id == latest_compaction.map(|c| c.id)`。
+/// 任一条件不满足立即返回 `None`（绝不越过最新已完成步向更早历史退回）。
+pub(crate) fn resolve_initial_last_usage(
+    traces: &[TraceEntry],
+    effective_model: &str,
+    latest_compaction: Option<&CompactionRecord>,
+) -> Option<LastStepUsage> {
+    let latest_completed = traces
+        .iter()
+        .filter(|trace| trace.status == TraceStepStatus::Completed)
+        .max_by(|a, b| compare_trace_chronology(a, b))?;
+    let expected_compaction_id = latest_compaction.map(|record| record.id.as_str());
+    let matches = latest_completed.model.as_deref() == Some(effective_model)
+        && !latest_completed.context_hard_truncated
+        && latest_completed.usage.input_tokens > 0
+        && latest_completed.context_compaction_id.as_deref() == expected_compaction_id;
+    if !matches {
+        return None;
+    }
+    let through_seq = latest_completed.context_through_seq?;
+    Some(LastStepUsage {
+        through_seq,
+        input_tokens: latest_completed.usage.input_tokens,
+        output_tokens: latest_completed.usage.output_tokens,
+    })
+}
+
+impl ChatRuntime {
+    /// 校验当前激活配置在凭据存储中的非空密钥，缺失或故障时返回结构化 `IpcError`。
+    pub(super) async fn ensure_active_credentials_configured(
+        &self,
+        active_profile: &ProviderProfileConfig,
+    ) -> Result<(), IpcError> {
+        let cred_key = active_profile.credential_key();
+        match self.orchestrator.credentials().get_secret(&cred_key).await {
+            Ok(Some(secret)) => {
+                let is_blank = secret.expose().trim().is_empty();
+                drop(secret);
+                if is_blank {
+                    return Err(IpcError::missing_api_key(format!(
+                        "尚未配置 `{}` 的 API 密钥，请先在设置中填写",
+                        active_profile.name
+                    )));
+                }
+                Ok(())
+            }
+            Ok(None) => Err(IpcError::missing_api_key(format!(
+                "尚未配置 `{}` 的 API 密钥，请先在设置中填写",
+                active_profile.name
+            ))),
+            Err(err) => Err(to_ipc_error(&err)),
+        }
+    }
+
+    /// 组装会话在当前工作区与策略配置下可见的 `ToolDefinition` 清单；
+    /// 历史会话绑定目录已不可用时优雅退回至运行时附加工具，避免详情与压缩估算因旧路径失效报错。
+    pub(super) async fn resolve_session_tool_definitions(
+        &self,
+        workspace_root: Option<&str>,
+        policy: &PersistentPolicyConfig,
+        terminal_shell: Option<TerminalShellPreferenceDto>,
+    ) -> Vec<ToolDefinition> {
+        let extra_tools = self.orchestrator.tools();
+        if let Some(ws) = workspace_root
+            && let Ok(canonical_ws) = validate_and_canonicalize_workspace_root(ws)
+        {
+            let shell = self
+                .orchestrator
+                .resolve_turn_shell_snapshot(terminal_shell)
+                .await
+                .ok()
+                .flatten();
+            if let Ok((tools, _engine)) = build_workspace_tools_and_engine_with_policy_and_tools(
+                &canonical_ws,
+                policy,
+                self.approvals.extra_policy_rules(),
+                extra_tools,
+                shell.as_ref(),
+            ) {
+                return tools.into_iter().map(|tool| tool.definition()).collect();
+            }
+        }
+        extra_tools.iter().map(|tool| tool.definition()).collect()
+    }
+
+    async fn compute_context_status_for_session(
+        &self,
+        session: &SessionRecord,
+        messages: &[StoredMessage],
+        traces: &[TraceEntry],
+        compactions: &[CompactionRecord],
+    ) -> Result<Option<ContextStatusDto>, IpcError> {
+        let providers = self.config.providers_snapshot();
+        let Ok(active) = resolve_active_profile_and_model_from_store(&providers) else {
+            return Ok(None);
+        };
+        let settings = self.config.settings_snapshot();
+        let policy = self.config.policy_snapshot();
+        let reasoning_effort = settings.reasoning_effort.map(ReasoningEffort::from);
+        let (max_context_tokens, max_output_tokens) = resolve_window_and_anthropic_output(
+            &active.active_profile,
+            &active.active_connection,
+            &active.active_model,
+            reasoning_effort,
+        );
+        let tools = self
+            .resolve_session_tool_definitions(
+                session.workspace_root.as_deref(),
+                &policy,
+                settings.terminal_shell,
+            )
+            .await;
+        let latest_compaction = compactions.last().cloned();
+        let last_usage =
+            resolve_initial_last_usage(traces, &active.active_model, latest_compaction.as_ref());
+        let prepared = self
+            .orchestrator
+            .context()
+            .prepare(ContextInput {
+                session_id: session.id.clone(),
+                protocol: active.active_connection.protocol.into(),
+                model: active.active_model,
+                system: None,
+                history: messages.to_vec(),
+                tools,
+                latest_compaction,
+                last_usage,
+                max_context_tokens: Some(max_context_tokens),
+                max_output_tokens,
+                auto_compact_enabled: Some(settings.auto_compact_enabled),
+                auto_compact_threshold_percent: Some(settings.auto_compact_threshold_percent),
+            })
+            .await
+            .map_err(|err| to_ipc_error(&err))?;
+        Ok(Some(ContextStatusDto::from(prepared.telemetry)))
+    }
+
+    /// 根据已读取或刚更新的 `SessionRecord` 加载消息、Trace、回合终态与压缩检查点并组装 `SessionDetailDto`。
+    pub(super) async fn build_session_detail_from_session(
+        &self,
+        session: SessionRecord,
+        is_active: bool,
+    ) -> Result<SessionDetailDto, IpcError> {
+        let storage = self.sessions.storage();
+        let messages = storage
+            .load_messages(&session.id)
+            .await
+            .map_err(|err| to_ipc_error(&err))?;
+        let traces = storage
+            .load_traces(&session.id)
+            .await
+            .map_err(|err| to_ipc_error(&err))?;
+        let turn_outcomes = storage
+            .load_turn_outcomes(&session.id)
+            .await
+            .map_err(|err| to_ipc_error(&err))?;
+        let compactions = storage
+            .load_compactions(&session.id)
+            .await
+            .map_err(|err| to_ipc_error(&err))?;
+        let context_status = self
+            .compute_context_status_for_session(&session, &messages, &traces, &compactions)
+            .await?;
+        Ok(project_session_detail_with_context(
+            session,
+            &messages,
+            &traces,
+            &turn_outcomes,
+            &compactions,
+            context_status,
+            is_active,
+        ))
+    }
+
+    /// 读取指定会话并构建完整 `SessionDetailDto`；会话不存在时返回 `INVALID_INPUT`。
+    pub(super) async fn load_and_project_session_detail(
+        &self,
+        session_id: &str,
+    ) -> Result<SessionDetailDto, IpcError> {
+        let Some(session) = self
+            .sessions
+            .storage()
+            .get_session(session_id)
+            .await
+            .map_err(|err| to_ipc_error(&err))?
+        else {
+            return Err(IpcError::invalid_input(format!(
+                "会话 `{session_id}` 不存在"
+            )));
+        };
+        let is_active = self.sessions.is_active(&session.id);
+        self.build_session_detail_from_session(session, is_active)
+            .await
+    }
+}

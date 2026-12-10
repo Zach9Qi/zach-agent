@@ -175,6 +175,7 @@ impl ProviderProfileConfig {
             custom_models: self.custom_models.clone(),
             supports_model_listing: resolved.supports_model_listing,
             api_key_configured,
+            model_context_windows: self.model_context_windows.clone(),
         }
     }
 }

@@ -46,11 +46,14 @@ fn runtime_status_dto_serializes_with_exact_camel_case_keys_and_no_secret_fields
             custom_models: vec!["claude-sonnet-4-5".to_owned()],
             supports_model_listing: true,
             api_key_configured: false,
+            model_context_windows: Default::default(),
         }],
         provider_presets: list_provider_preset_dtos(),
         favorite_models: Vec::new(),
         recent_models: Vec::new(),
         max_steps: None,
+        auto_compact_enabled: true,
+        auto_compact_threshold_percent: 85,
     };
     let val = serde_json::to_value(&dto).unwrap();
     assert_eq!(
@@ -58,6 +61,8 @@ fn runtime_status_dto_serializes_with_exact_camel_case_keys_and_no_secret_fields
         [
             "activeModel",
             "activeProfileId",
+            "autoCompactEnabled",
+            "autoCompactThresholdPercent",
             "favoriteModels",
             "maxSteps",
             "platform",
@@ -89,6 +94,7 @@ fn runtime_status_dto_serializes_with_exact_camel_case_keys_and_no_secret_fields
             "customModels",
             "id",
             "maxOutputTokens",
+            "modelContextWindows",
             "name",
             "preset",
             "protocol",

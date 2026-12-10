@@ -48,7 +48,8 @@
         "status": "completed"
       }
     ],
-    "isActive": false
+    "isActive": false,
+    "compactions": []
   },
   "sessionDetailWithSteps": {
     "session": {
@@ -244,7 +245,8 @@
         ]
       }
     ],
-    "isActive": false
+    "isActive": false,
+    "compactions": []
   },
   "streamEvents": [
     {
@@ -479,6 +481,8 @@
       }
     ],
     "maxSteps": 32,
+    "autoCompactEnabled": true,
+    "autoCompactThresholdPercent": 85,
     "providerPresets": [
       {
         "id": "anthropic",
@@ -548,7 +552,8 @@
         "syncedModels": ["claude-sonnet-4-5"],
         "customModels": ["claude-opus-4-1"],
         "supportsModelListing": true,
-        "apiKeyConfigured": true
+        "apiKeyConfigured": true,
+        "modelContextWindows": {}
       },
       {
         "id": "chat-relay",
@@ -565,7 +570,8 @@
         "syncedModels": ["deepseek-chat"],
         "customModels": [],
         "supportsModelListing": true,
-        "apiKeyConfigured": false
+        "apiKeyConfigured": false,
+        "modelContextWindows": {}
       },
       {
         "id": "resp-official",
@@ -577,7 +583,8 @@
         "syncedModels": ["gpt-5"],
         "customModels": ["o4-mini"],
         "supportsModelListing": true,
-        "apiKeyConfigured": true
+        "apiKeyConfigured": true,
+        "modelContextWindows": {}
       }
     ]
   },
@@ -595,7 +602,10 @@
     "customModels": ["claude-custom"],
     "clearApiKey": false,
     "activate": true,
-    "preferredModel": "claude-sonnet-4-5"
+    "preferredModel": "claude-sonnet-4-5",
+    "modelContextWindows": {
+      "claude-custom": 128000
+    }
   },
   "deleteProviderProfileInput": {
     "profileId": "ant-relay"
@@ -840,13 +850,227 @@
         "isActive": false
       },
       "messages": [],
-      "isActive": false
+      "isActive": false,
+      "compactions": []
     },
     "restoredPrompt": "重做这一步",
     "restoredFileCount": 1,
     "deletedFileCount": 1,
     "skippedUnrestorableCount": 1
   },
+  "compactSessionInput": {
+    "sessionId": "sess-golden-1",
+    "focus": "保留接口契约与未完成验证"
+  },
+  "compactSessionInputMinimal": {
+    "sessionId": "sess-golden-1"
+  },
+  "setCompactionSettingsInput": {
+    "autoCompactEnabled": true,
+    "autoCompactThresholdPercent": 80
+  },
+  "sessionCompaction": {
+    "id": "cmp-golden-1",
+    "sessionId": "sess-golden-1",
+    "anchorTurnSeq": 0,
+    "sourceMaxSeq": 5,
+    "firstKeptSeq": 6,
+    "summaryText": "<summary>已压缩前两轮工具探索摘要</summary>",
+    "triggerKind": "manual",
+    "model": "claude-sonnet-4-5",
+    "tokensBefore": 128000,
+    "tokensAfter": 14200,
+    "usage": {
+      "inputTokens": 4200,
+      "outputTokens": 650,
+      "cacheReadTokens": 1200
+    },
+    "readFiles": ["crates/agent-core/src/lib.rs"],
+    "modifiedFiles": ["crates/agent-runtime/src/runtime/compact_ops.rs"],
+    "focusPrompt": "保留接口契约与未完成验证",
+    "createdAtMs": 1733100060000
+  },
+  "contextStatus": {
+    "usedTokens": 64000,
+    "systemTokens": 1800,
+    "toolsTokens": 3200,
+    "messagesTokens": 59000,
+    "windowTokens": 200000,
+    "inputBudgetTokens": 168000,
+    "autoCompactThresholdTokens": 142800,
+    "usageSource": "exact_plus_delta",
+    "compactionRecommended": false,
+    "appliedMicroPrune": true,
+    "appliedHardTruncate": false
+  },
+  "compactSessionResult": {
+    "status": "compacted",
+    "detail": {
+      "session": {
+        "id": "sess-golden-1",
+        "title": "重构存储层契约",
+        "model": "claude-sonnet-4-5",
+        "createdAtMs": 1733100000000,
+        "updatedAtMs": 1733100060000,
+        "isActive": false
+      },
+      "messages": [],
+      "isActive": false,
+      "compactions": [
+        {
+          "id": "cmp-golden-1",
+          "sessionId": "sess-golden-1",
+          "anchorTurnSeq": 0,
+          "sourceMaxSeq": 5,
+          "firstKeptSeq": 6,
+          "summaryText": "<summary>已压缩前两轮工具探索摘要</summary>",
+          "triggerKind": "manual",
+          "model": "claude-sonnet-4-5",
+          "tokensBefore": 128000,
+          "tokensAfter": 14200,
+          "usage": {
+            "inputTokens": 4200,
+            "outputTokens": 650,
+            "cacheReadTokens": 1200
+          },
+          "readFiles": ["crates/agent-core/src/lib.rs"],
+          "modifiedFiles": ["crates/agent-runtime/src/runtime/compact_ops.rs"],
+          "focusPrompt": "保留接口契约与未完成验证",
+          "createdAtMs": 1733100060000
+        }
+      ],
+      "contextStatus": {
+        "usedTokens": 64000,
+        "systemTokens": 1800,
+        "toolsTokens": 3200,
+        "messagesTokens": 59000,
+        "windowTokens": 200000,
+        "inputBudgetTokens": 168000,
+        "autoCompactThresholdTokens": 142800,
+        "usageSource": "exact_plus_delta",
+        "compactionRecommended": false,
+        "appliedMicroPrune": true,
+        "appliedHardTruncate": false
+      }
+    },
+    "compaction": {
+      "id": "cmp-golden-1",
+      "sessionId": "sess-golden-1",
+      "anchorTurnSeq": 0,
+      "sourceMaxSeq": 5,
+      "firstKeptSeq": 6,
+      "summaryText": "<summary>已压缩前两轮工具探索摘要</summary>",
+      "triggerKind": "manual",
+      "model": "claude-sonnet-4-5",
+      "tokensBefore": 128000,
+      "tokensAfter": 14200,
+      "usage": {
+        "inputTokens": 4200,
+        "outputTokens": 650,
+        "cacheReadTokens": 1200
+      },
+      "readFiles": ["crates/agent-core/src/lib.rs"],
+      "modifiedFiles": ["crates/agent-runtime/src/runtime/compact_ops.rs"],
+      "focusPrompt": "保留接口契约与未完成验证",
+      "createdAtMs": 1733100060000
+    }
+  },
+  "compactSessionSkippedResult": {
+    "status": "skipped",
+    "detail": {
+      "session": {
+        "id": "sess-golden-1",
+        "title": "重构存储层契约",
+        "model": "claude-sonnet-4-5",
+        "createdAtMs": 1733100000000,
+        "updatedAtMs": 1733100050000,
+        "isActive": false
+      },
+      "messages": [],
+      "isActive": false,
+      "compactions": []
+    }
+  },
+  "compactSessionCancelledResult": {
+    "status": "cancelled",
+    "detail": {
+      "session": {
+        "id": "sess-golden-1",
+        "title": "重构存储层契约",
+        "model": "claude-sonnet-4-5",
+        "createdAtMs": 1733100000000,
+        "updatedAtMs": 1733100050000,
+        "isActive": false
+      },
+      "messages": [],
+      "isActive": false,
+      "compactions": []
+    }
+  },
+  "compactionStreamEvents": [
+    {
+      "sessionId": "s1",
+      "runId": "r1",
+      "seq": 12,
+      "type": "context_status_updated",
+      "stepIndex": 0,
+      "status": {
+        "usedTokens": 64000,
+        "systemTokens": 1800,
+        "toolsTokens": 3200,
+        "messagesTokens": 59000,
+        "windowTokens": 200000,
+        "inputBudgetTokens": 168000,
+        "autoCompactThresholdTokens": 142800,
+        "usageSource": "exact_plus_delta",
+        "compactionRecommended": false,
+        "appliedMicroPrune": true,
+        "appliedHardTruncate": false
+      }
+    },
+    {
+      "sessionId": "s1",
+      "runId": "r1",
+      "seq": 13,
+      "type": "context_compaction_started",
+      "triggerKind": "auto"
+    },
+    {
+      "sessionId": "s1",
+      "runId": "r1",
+      "seq": 14,
+      "type": "context_compacted",
+      "compaction": {
+        "id": "cmp-golden-1",
+        "sessionId": "sess-golden-1",
+        "anchorTurnSeq": 0,
+        "sourceMaxSeq": 5,
+        "firstKeptSeq": 6,
+        "summaryText": "<summary>已压缩前两轮工具探索摘要</summary>",
+        "triggerKind": "manual",
+        "model": "claude-sonnet-4-5",
+        "tokensBefore": 128000,
+        "tokensAfter": 14200,
+        "usage": {
+          "inputTokens": 4200,
+          "outputTokens": 650,
+          "cacheReadTokens": 1200
+        },
+        "readFiles": ["crates/agent-core/src/lib.rs"],
+        "modifiedFiles": ["crates/agent-runtime/src/runtime/compact_ops.rs"],
+        "focusPrompt": "保留接口契约与未完成验证",
+        "createdAtMs": 1733100060000
+      }
+    },
+    {
+      "sessionId": "s1",
+      "runId": "r1",
+      "seq": 15,
+      "type": "context_compaction_failed",
+      "triggerKind": "overflow_recovery",
+      "error": "上下文压缩失败：[REDACTED]"
+    }
+  ],
   "userMessageCommittedEvent": {
     "sessionId": "s1",
     "runId": "r1",

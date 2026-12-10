@@ -6,6 +6,8 @@
 //! - 通过 RAII Drop Guard 在预抢占失败/取消或后台任务 panic / abort 时自动回收槽位与审批锁。
 
 mod approval_flow;
+mod compact_ops;
+mod context_support;
 mod memory_storage;
 mod model_probe;
 mod model_sync;
@@ -26,7 +28,7 @@ use std::fmt;
 use std::path::PathBuf;
 use std::sync::Arc;
 
-use agent_core::{Context, CoreError, CredentialStore, Storage, Tool, ToolOutputChannel};
+use agent_core::{Context, CoreError, CredentialStore, Hook, Storage, Tool, ToolOutputChannel};
 use approval_policy::PolicyRule;
 use security_redact::LineRedactor;
 use tool_terminal::ShellProbe;
@@ -34,6 +36,7 @@ use tool_terminal::ShellProbe;
 use crate::approval::SessionApprovalStore;
 use crate::dto::ChatStreamEnvelope;
 
+pub use compact_ops::MAX_COMPACT_FOCUS_CHARS;
 pub use memory_storage::InMemoryStorage;
 pub use model_probe::DEFAULT_MODEL_PROBE_TIMEOUT;
 pub use progress::LiveModelProgressTracker;
@@ -151,6 +154,13 @@ impl ChatRuntime {
     #[must_use]
     pub fn with_tools(mut self, tools: Vec<Arc<dyn Tool>>) -> Self {
         self.orchestrator.set_tools(tools);
+        self
+    }
+
+    /// 注入自定义生命周期钩子（同时作用于对话轮次 `AgentRuntime` 与手动压缩 `run_compaction`）。
+    #[must_use]
+    pub fn with_hooks(mut self, hooks: Vec<Arc<dyn Hook>>) -> Self {
+        self.orchestrator.set_hooks(hooks);
         self
     }
 

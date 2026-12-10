@@ -47,6 +47,7 @@ pub async fn save_anthropic_profile(
             clear_api_key: false,
             activate: Some(true),
             preferred_model: Some(TEST_MODEL.into()),
+            model_context_windows: Default::default(),
         })
         .await
         .expect("保存测试连接配置失败");
