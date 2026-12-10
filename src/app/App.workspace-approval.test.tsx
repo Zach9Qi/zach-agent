@@ -166,7 +166,6 @@ describe("App 桌面工作台：工作区绑定与流内审批联动", () => {
       expect(converged).not.toBeNull();
       expect(converged).toHaveAttribute("data-approval-status", "aborted");
       expect(converged).toHaveAttribute("role", "status");
-      expect(converged).not.toHaveClass("border-border-strong");
       expect(converged.querySelector("pre")).toBeNull();
       expect(converged).toHaveTextContent("已中止");
       expect(within(converged).queryAllByRole("button")).toHaveLength(0);

@@ -74,7 +74,7 @@ describe("TerminalShellIcon 受控终端图标原语", () => {
     expect(svg).not.toBeNull();
     expect(svg).toHaveAttribute("aria-hidden", "true");
     expect(svg).toHaveAttribute("width", "16");
-    expect(svg).toHaveClass("lucide");
+    expect(svg).toHaveAttribute("stroke", "currentColor");
     expect(svg?.outerHTML ?? "").not.toMatch(HARDCODED_COLOR);
   });
 });

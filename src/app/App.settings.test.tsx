@@ -6,6 +6,7 @@ import { THEME_STORAGE_KEY } from "@/lib/theme";
 
 import { App } from "./App";
 import {
+  makeDefaultStatus,
   pasteInto,
   resetDesktopTestEnv,
   setupDesktopMock,
@@ -511,5 +512,44 @@ describe("App 桌面工作台：独立设置页、服务商同步与模型连通
     expect(await within(testRegion).findByRole("alert")).toHaveTextContent("上游模型返回 401 未授权");
     expect(within(testRegion).queryByText("连接失败")).toBeNull();
     expect(screen.getAllByText(/上游模型返回 401 未授权/)).toHaveLength(1);
+  });
+
+  it("零服务商冷启动展示空态与未配置模型，点击前往设置直达模型广场并可快速接入预设", async () => {
+    const user = userEvent.setup();
+    setupDesktopMock({
+      platform: "windows",
+      initialStatus: {
+        ...makeDefaultStatus("windows", false),
+        activeProfileId: null,
+        activeModel: null,
+        profiles: [],
+      },
+    });
+    render(<App />);
+
+    expect(await screen.findByRole("heading", { level: 1, name: "尚未配置模型连接" })).toBeVisible();
+    expect(screen.getByText("添加一个模型服务商即可开始对话")).toBeVisible();
+    const switcher = screen.getByRole("button", { name: "模型配置：未配置模型" });
+    expect(switcher).toBeVisible();
+
+    await user.click(switcher);
+    const switcherDialog = screen.getByRole("dialog", { name: "切换模型" });
+    expect(within(switcherDialog).getByText("尚未添加服务商，请前往模型广场配置。")).toBeVisible();
+    await user.click(within(switcherDialog).getByRole("button", { name: "关闭模型切换面板" }));
+
+    await user.click(screen.getByRole("button", { name: "前往设置" }));
+    expect(await screen.findByRole("heading", { level: 1, name: "模型广场" })).toBeVisible();
+    expect(document.querySelectorAll("[data-provider-card]")).toHaveLength(0);
+
+    const quickGrid = screen.getByLabelText("快速接入服务商");
+    expect(quickGrid).toBeVisible();
+    await user.click(within(quickGrid).getByRole("button", { name: "DeepSeek" }));
+
+    const addDialog = screen.getByRole("dialog", { name: "添加服务商" });
+    expect(addDialog).toBeVisible();
+    expect(within(addDialog).getByLabelText("配置名称")).toHaveValue("DeepSeek");
+    expect(within(addDialog).getByLabelText("API 密钥")).toHaveValue("");
+    await user.click(within(addDialog).getByRole("button", { name: "关闭对话框" }));
+    expect(screen.queryByRole("dialog", { name: "添加服务商" })).toBeNull();
   });
 });

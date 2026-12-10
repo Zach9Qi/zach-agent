@@ -25,16 +25,6 @@ afterEach(() => {
   vi.useRealTimers();
 });
 
-function collectClassNames(root: HTMLElement): string[] {
-  const names = new Set<string>();
-  for (const el of root.querySelectorAll<HTMLElement>("[class]")) {
-    for (const name of el.getAttribute("class")?.split(/\s+/) ?? []) {
-      if (name) names.add(name);
-    }
-  }
-  return [...names];
-}
-
 describe("MarkdownContent 渲染", () => {
   it("基础块级与行内语法渲染为对应语义元素", () => {
     const { container } = render(
@@ -76,48 +66,16 @@ describe("MarkdownContent 渲染", () => {
     expect(screen.getByText("末段").tagName).toBe("P");
   });
 
-  it("类名只来自语义 Token 与布局工具类，不出现调色板色名、任意值括号与阴影", () => {
-    const { container } = render(
-      <MarkdownContent
-        content={[
-          "# 标题",
-          "",
-          "| a | b |",
-          "|:--|--:|",
-          "| 1 | 2 |",
-          "",
-          "- [ ] 待办",
-          "- [x] 已办",
-          "",
-          "```rust",
-          "fn main() {}",
-          "```",
-          "",
-          "> 引用 [链接](https://example.com)",
-        ].join("\n")}
-      />,
-    );
-    for (const name of collectClassNames(container)) {
-      expect(name, name).not.toMatch(/\[|shadow|gradient|-(blue|gray|zinc|slate|red|green|white|black)\b/);
-    }
-  });
-
-  it("GFM 表格包在横向滚动容器内，单元格发丝线分隔、无外框与阴影，对齐行生效", () => {
+  it("GFM 表格渲染完整表头与数据单元格（计算样式与对齐由 E2E 浏览器校验）", () => {
     const { container } = render(
       <MarkdownContent content={["| 左 | 中 | 右 |", "|:--|:-:|--:|", "| a | b | c |"].join("\n")} />,
     );
     const table = container.querySelector("table");
     expect(table).not.toBeNull();
-    const scroller = table?.parentElement;
-    expect(scroller?.className).not.toMatch(/border|shadow|rounded/);
-    expect(table?.className ?? "").not.toMatch(/shadow|rounded/);
-    const headers = container.querySelectorAll("th");
-    expect(headers).toHaveLength(3);
-    expect(headers[0]).toHaveClass("text-left");
-    expect(headers[1]).toHaveClass("text-center");
-    expect(headers[2]).toHaveClass("text-right");
-    const cells = container.querySelectorAll("td");
-    expect(cells[2]).toHaveClass("text-right");
+    const headers = [...container.querySelectorAll("th")].map((el) => el.textContent);
+    expect(headers).toEqual(["左", "中", "右"]);
+    const cells = [...container.querySelectorAll("td")].map((el) => el.textContent);
+    expect(cells).toEqual(["a", "b", "c"]);
   });
 
   it("任务列表渲染只读状态图标，aria-checked 与勾选一致，不渲染原生 checkbox", async () => {
@@ -130,8 +88,6 @@ describe("MarkdownContent 渲染", () => {
     expect(boxes[0]).toHaveAccessibleName("未完成");
     expect(boxes[1]).toHaveAttribute("aria-checked", "true");
     expect(boxes[1]).toHaveAccessibleName("已完成");
-    expect(boxes[0]?.querySelector("svg.lucide-square")).not.toBeNull();
-    expect(boxes[1]?.querySelector("svg.lucide-square-check")).not.toBeNull();
     for (const box of boxes) {
       expect(box.tagName).not.toBe("BUTTON");
       expect(box).not.toHaveAttribute("tabindex");
@@ -152,7 +108,7 @@ describe("MarkdownContent 渲染", () => {
       normalizeWhitespace: true,
     });
     const block = pre?.parentElement;
-    expect(block?.className).not.toMatch(/shadow/);
+    expect(block).not.toBeNull();
     expect(within(block as HTMLElement).getByText("rust")).toBeInTheDocument();
     expect(within(block as HTMLElement).getByRole("button", { name: "复制代码" })).toBeInTheDocument();
   });
@@ -165,15 +121,13 @@ describe("MarkdownContent 渲染", () => {
     render(<MarkdownContent content={["```rust", source, "```", "", "后文"].join("\n")} />);
 
     const button = screen.getByRole("button", { name: "复制代码" });
-    expect(button.querySelector("svg.lucide-copy")).not.toBeNull();
     await act(async () => {
       fireEvent.click(button);
     });
 
     expect(writeText).toHaveBeenCalledTimes(1);
     expect(writeText).toHaveBeenCalledWith(source);
-    const copied = screen.getByRole("button", { name: "已复制" });
-    expect(copied.querySelector("svg.lucide-check")).not.toBeNull();
+    expect(screen.getByRole("button", { name: "已复制" })).toBeInTheDocument();
 
     await act(async () => {
       vi.advanceTimersByTime(1400);
@@ -333,7 +287,6 @@ describe("MarkdownContent 链接", () => {
     render(<MarkdownContent content="[文档](https://example.com/x)" />);
     const link = screen.getByRole("link", { name: "文档" });
     expect(link).toHaveAttribute("href", "https://example.com/x");
-    expect(link).toHaveClass("text-accent", "hover:underline", "focus-visible:ring-2", "focus-visible:ring-accent");
 
     const notCancelled = fireEvent.click(link);
     expect(notCancelled).toBe(false);

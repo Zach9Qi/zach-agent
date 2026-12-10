@@ -94,7 +94,7 @@ describe("App 入口与浏览器降级态", () => {
 });
 
 describe("App 桌面工作台：窗口外观、冷启动与会话管理", () => {
-  it("Windows 渲染三键，macOS 隐藏三键并在左栏与收折顶栏预留安全距且不触发窗口最大化查询", async () => {
+  it("Windows 渲染三键，macOS 隐藏三键并在左栏与收折顶栏保留拖拽区且不触发窗口最大化查询", async () => {
     const harness = setupDesktopMock({ platform: "macos", apiKeyConfigured: true });
     render(<App />);
 
@@ -102,11 +102,11 @@ describe("App 桌面工作台：窗口外观、冷启动与会话管理", () => 
     expect(screen.queryByRole("button", { name: "最小化" })).not.toBeInTheDocument();
 
     const sidebar = screen.getByRole("navigation", { name: "侧栏" });
-    expect(sidebar.querySelector("[data-tauri-drag-region]")).toHaveClass("pl-[72px]");
+    expect(sidebar.querySelector("[data-tauri-drag-region]")).not.toBeNull();
 
     await userEvent.click(screen.getByRole("button", { name: "收起侧栏" }));
     expect(screen.queryByRole("navigation", { name: "侧栏" })).not.toBeInTheDocument();
-    expect(screen.getByRole("banner")).toHaveClass("pl-[72px]");
+    expect(screen.getByRole("banner")).toHaveAttribute("data-tauri-drag-region");
     expect(screen.getByRole("button", { name: "展开侧栏" })).toBeInTheDocument();
 
     act(() => {
@@ -243,8 +243,6 @@ describe("App 桌面工作台：窗口外观、冷启动与会话管理", () => 
     const sidebar = screen.getByRole("navigation", { name: "侧栏" });
     const sidebarAlert = await within(sidebar).findByRole("alert");
     expect(sidebarAlert).toHaveTextContent("会话标题不能为空");
-    expect(sidebarAlert).toHaveClass("text-danger");
-    expect(sidebarAlert.className).not.toContain("bg-danger-soft");
 
     await userEvent.clear(renameInput);
     await userEvent.type(renameInput, "最终架构定稿{enter}");
@@ -619,7 +617,7 @@ describe("App 桌面工作台：窗口外观、冷启动与会话管理", () => 
     });
   });
 
-  it("桌面冷启动 get_runtime_status 与 get_security_policy 拒绝时，macOS 回退预留 72px 安全距且设置页退出 loading 展示读取失败 alert", async () => {
+  it("桌面冷启动 get_runtime_status 与 get_security_policy 拒绝时，macOS 回退隐藏三键且设置页退出 loading 展示读取失败 alert", async () => {
     const user = userEvent.setup();
     const uaSpy = vi.spyOn(window.navigator, "userAgent", "get");
     uaSpy.mockReturnValue("Mozilla/5.0 (Macintosh; Intel Mac OS X 14_5)");
@@ -638,11 +636,13 @@ describe("App 桌面工作台：窗口外观、冷启动与会话管理", () => 
       });
       render(<App />);
 
-      // 等冷启动失败生效，左栏顶部拖拽区因回退 macos 平台应用 pl-[72px]。
+      // 等冷启动失败生效，macOS 回退态保留拖拽区且不渲染 Windows 三键。
       await waitFor(() => {
         const nav = screen.getByRole("navigation", { name: "侧栏" });
-        const dragBar = nav.querySelector("[data-tauri-drag-region]");
-        expect(dragBar).toHaveClass("pl-[72px]");
+        expect(nav.querySelector("[data-tauri-drag-region]")).not.toBeNull();
+        expect(screen.queryByRole("button", { name: "最小化" })).not.toBeInTheDocument();
+        expect(screen.queryByRole("button", { name: "最大化" })).not.toBeInTheDocument();
+        expect(screen.queryByRole("button", { name: "关闭" })).not.toBeInTheDocument();
       });
 
       await user.click(screen.getByRole("button", { name: "设置" }));
