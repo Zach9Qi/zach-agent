@@ -7,8 +7,8 @@ use agent_core::{
     StopReason, StreamBlockDelta, StreamBlockKind,
 };
 use provider_common::{
-    SseEventDecoder, SseFrame, SseLineFramer, invalid_utf8_error, parse_sse_json_frame,
-    redact_message, stream_disconnected_error,
+    SseEventDecoder, SseFrame, SseLineFramer, build_normalized_provider_error, invalid_utf8_error,
+    parse_sse_json_frame, stream_disconnected_error, value_to_code_string,
 };
 use serde::Deserialize;
 use serde_json::Value;
@@ -116,18 +116,6 @@ struct MessageDeltaPayload {
 #[derive(Debug, Default, Deserialize)]
 struct MessageDeltaBody {
     stop_reason: Option<String>,
-}
-
-#[derive(Debug, Deserialize)]
-struct ErrorEventPayload {
-    error: WireErrorBody,
-}
-
-#[derive(Debug, Deserialize)]
-struct WireErrorBody {
-    #[serde(rename = "type")]
-    kind: Option<String>,
-    message: Option<String>,
 }
 
 impl SseDecoder {
@@ -254,18 +242,41 @@ impl SseDecoder {
             }
             "error" => {
                 self.errored = true;
-                let parsed = serde_json::from_value::<ErrorEventPayload>(value).ok();
-                let code = parsed.as_ref().and_then(|p| p.error.kind.clone());
-                let raw_msg = parsed
-                    .and_then(|p| p.error.message)
-                    .unwrap_or_else(|| "上游 SSE 返回错误事件".into());
-                let retryable = is_retryable_error_type(code.as_deref());
-                out.push_back(Err(CoreError::Provider {
+                let has_nested_error = value.get("error").is_some_and(|v| !v.is_null());
+                let err_target = value
+                    .get("error")
+                    .filter(|v| !v.is_null())
+                    .unwrap_or(&value);
+                let (code, kind, raw_msg) = match err_target {
+                    Value::Object(map) => {
+                        let code = map.get("code").and_then(value_to_code_string);
+                        let kind = map
+                            .get("type")
+                            .and_then(Value::as_str)
+                            .filter(|s| !s.is_empty() && (has_nested_error || *s != "error"))
+                            .map(str::to_owned);
+                        let msg = map
+                            .get("message")
+                            .and_then(Value::as_str)
+                            .filter(|s| !s.is_empty())
+                            .unwrap_or("上游 SSE 返回错误事件")
+                            .to_owned();
+                        (code, kind, msg)
+                    }
+                    Value::String(s) if !s.trim().is_empty() => (None, None, s.clone()),
+                    _ => (None, None, "上游 SSE 返回错误事件".into()),
+                };
+                let retryable = is_retryable_error_type(kind.as_deref())
+                    || is_retryable_error_type(code.as_deref());
+                out.push_back(Err(build_normalized_provider_error(
+                    None,
                     code,
-                    message: redact_message(&raw_msg, active_secret),
+                    kind,
+                    None,
+                    &raw_msg,
                     retryable,
-                    status_code: None,
-                }));
+                    active_secret,
+                )));
             }
             _ => {}
         }
@@ -478,7 +489,9 @@ fn map_stop_reason(wire: &str) -> StopReason {
         "stop_sequence" => StopReason::StopSequence,
         "refusal" => StopReason::ContentFilter,
         "pause_turn" => StopReason::PauseTurn,
-        "model_context_window_exceeded" => StopReason::ContextWindowExceeded,
+        "model_context_window_exceeded" | "context_window_exceeded" | "context_length_exceeded" => {
+            StopReason::ContextWindowExceeded
+        }
         other => StopReason::Other(other.to_owned()),
     }
 }

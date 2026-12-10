@@ -8,7 +8,8 @@ use agent_core::{
 };
 use provider_common::{
     SseEventDecoder, SseFrame, SseLineFramer, deserialize_null_default, invalid_utf8_error,
-    parse_openai_sse_error, parse_sse_json_frame, stream_disconnected_error,
+    is_context_window_exceeded_error, is_openai_error_context_overflow, parse_openai_sse_error,
+    parse_sse_json_frame, stream_disconnected_error,
 };
 use serde::Deserialize;
 use serde_json::Value;
@@ -54,6 +55,20 @@ struct WireChoice {
     delta: Option<WireDelta>,
     #[serde(default)]
     finish_reason: Option<String>,
+    #[serde(default)]
+    stop_reason: Option<Value>,
+    #[serde(default)]
+    finish_details: Option<WireFinishDetails>,
+    #[serde(default)]
+    error: Option<Value>,
+}
+
+#[derive(Debug, Default, Deserialize)]
+struct WireFinishDetails {
+    #[serde(rename = "type", default)]
+    kind: Option<String>,
+    #[serde(default)]
+    reason: Option<String>,
 }
 
 #[derive(Debug, Default, Deserialize)]
@@ -171,6 +186,12 @@ impl SseDecoder {
             self.push_embedded_error(&value, active_secret, out);
             return;
         }
+        if let Some((choice_err, length_overflow)) = extract_primary_choice_error(&value)
+            && (at_eof || !length_overflow)
+        {
+            self.push_embedded_error(choice_err, active_secret, out);
+            return;
+        }
         if at_eof {
             // EOF 尾部未遇 [DONE] 的普通 chunk 不再补发事件，统一落入 stream_disconnected。
             return;
@@ -201,11 +222,9 @@ impl SseDecoder {
 
         let mut stop_reason = None;
         if let Some(choice) = payload.choices.into_iter().find(|c| c.index == 0) {
+            stop_reason = map_choice_stop_reason(&choice);
             if let Some(delta) = choice.delta {
                 self.handle_delta(delta, out);
-            }
-            if let Some(reason) = choice.finish_reason.as_deref().filter(|s| !s.is_empty()) {
-                stop_reason = Some(map_finish_reason(reason));
             }
         }
 
@@ -478,13 +497,62 @@ fn normalize_usage(usage: WireUsage) -> Option<PartialUsage> {
     has_any.then_some(partial)
 }
 
+fn extract_primary_choice_error(value: &Value) -> Option<(&Value, bool)> {
+    let choices = value.get("choices").and_then(Value::as_array)?;
+    let primary = choices.iter().find(|c| {
+        c.get("index")
+            .is_none_or(|idx| idx.is_null() || idx.as_u64() == Some(0))
+    })?;
+    let err_val = primary.get("error").filter(|v| !v.is_null())?;
+    let is_length_overflow = primary.get("finish_reason").and_then(Value::as_str) == Some("length")
+        && is_openai_error_context_overflow(err_val);
+    Some((err_val, is_length_overflow))
+}
+
+fn is_choice_length_overflow(choice: &WireChoice) -> bool {
+    let stop_reason_overflow = choice
+        .stop_reason
+        .as_ref()
+        .and_then(Value::as_str)
+        .is_some_and(|s| is_context_window_exceeded_error(None, Some(s), None, s));
+    let details_overflow = choice.finish_details.as_ref().is_some_and(|fd| {
+        fd.kind
+            .as_deref()
+            .is_some_and(|k| is_context_window_exceeded_error(None, Some(k), None, k))
+            || fd
+                .reason
+                .as_deref()
+                .is_some_and(|r| is_context_window_exceeded_error(None, Some(r), None, r))
+    });
+    let error_overflow = choice
+        .error
+        .as_ref()
+        .filter(|v| !v.is_null())
+        .is_some_and(is_openai_error_context_overflow);
+    stop_reason_overflow || details_overflow || error_overflow
+}
+
+fn map_choice_stop_reason(choice: &WireChoice) -> Option<StopReason> {
+    let reason = choice.finish_reason.as_deref().filter(|s| !s.is_empty())?;
+    if reason == "length" && is_choice_length_overflow(choice) {
+        return Some(StopReason::ContextWindowExceeded);
+    }
+    Some(map_finish_reason(reason))
+}
+
 fn map_finish_reason(wire: &str) -> StopReason {
     match wire {
         "stop" => StopReason::EndTurn,
         "tool_calls" | "function_call" => StopReason::ToolUse,
         "length" => StopReason::MaxTokens,
         "content_filter" => StopReason::ContentFilter,
-        other => StopReason::Other(other.to_owned()),
+        other => {
+            if is_context_window_exceeded_error(None, Some(other), None, other) {
+                StopReason::ContextWindowExceeded
+            } else {
+                StopReason::Other(other.to_owned())
+            }
+        }
     }
 }
 

@@ -1406,3 +1406,59 @@ async fn post_200_sse_error_and_transport_error_redact_api_key_and_bearer_secret
 
     server.await.expect("mock server 失败");
 }
+
+#[tokio::test]
+async fn http_context_overflow_including_wrapped_500_fails_immediately_without_retry() {
+    let listener = TcpListener::bind("127.0.0.1:0").await.expect("绑定失败");
+    let addr = listener.local_addr().expect("地址失败");
+    let hits = Arc::new(AtomicUsize::new(0));
+    let hits_srv = Arc::clone(&hits);
+
+    let server = tokio::spawn(async move {
+        let (mut socket, _) = listener.accept().await.expect("accept 失败");
+        let _ = read_http_request(&mut socket).await;
+        hits_srv.fetch_add(1, Ordering::SeqCst);
+        let body = r#"{"type":"error","error":{"type":"api_error","message":"prompt is too long: 213462 tokens > 200000 maximum"}}"#;
+        let resp = format!(
+            "HTTP/1.1 500 Internal Server Error\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}",
+            body.len(),
+            body
+        );
+        socket
+            .write_all(resp.as_bytes())
+            .await
+            .expect("写 500 失败");
+    });
+
+    let provider = AnthropicProvider::with_client(
+        AnthropicConfig {
+            base_url: format!("http://{addr}"),
+            max_retries: 3,
+            ..AnthropicConfig::default()
+        },
+        MemoryCredentials::with_key("anthropic", "sk-ant-500-overflow"),
+        no_proxy_client(),
+    );
+
+    let err = expect_stream_err(
+        provider
+            .stream(sample_request(), CancelSource::new().token())
+            .await,
+        "HTTP 500 超窗必须立即报错",
+    );
+    assert_eq!(
+        hits.load(Ordering::SeqCst),
+        1,
+        "超窗归一化为 retryable=false 后不得重试 HTTP 500"
+    );
+    assert!(matches!(
+        err,
+        CoreError::Provider {
+            code: Some(ref c),
+            retryable: false,
+            status_code: Some(500),
+            ..
+        } if c == "context_length_exceeded"
+    ));
+    server.await.expect("mock server 失败");
+}

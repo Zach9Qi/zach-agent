@@ -6,7 +6,10 @@ use agent_core::{CoreError, SecretString};
 use serde::{Deserialize, Deserializer};
 use serde_json::Value;
 
-use crate::error::{is_retryable_status, redact_message, value_to_code_string};
+use crate::error::{
+    build_normalized_provider_error, is_context_window_exceeded_error, is_retryable_status,
+    redact_message, value_to_code_string,
+};
 use crate::normalize_model_id;
 use crate::sse::invalid_sse_json_error;
 
@@ -91,24 +94,19 @@ pub fn parse_sse_json_frame(
     match serde_json::from_str(trimmed) {
         Ok(value) => Ok(Some(value)),
         Err(err) => {
-            if at_eof {
-                if event_name == Some("error") && !trimmed.starts_with('{') {
-                    return Err(CoreError::Provider {
-                        code: Some("stream_error".into()),
-                        message: redact_message(trimmed, active_secret),
-                        retryable: false,
-                        status_code: None,
-                    });
-                }
+            if at_eof && !(event_name == Some("error") && !trimmed.starts_with('{')) {
                 return Ok(None);
             }
             if event_name == Some("error") {
-                Err(CoreError::Provider {
-                    code: Some("stream_error".into()),
-                    message: redact_message(trimmed, active_secret),
-                    retryable: false,
-                    status_code: None,
-                })
+                Err(build_normalized_provider_error(
+                    None,
+                    None,
+                    None,
+                    Some("stream_error"),
+                    trimmed,
+                    false,
+                    active_secret,
+                ))
             } else {
                 Err(invalid_sse_json_error(provider_label, &err))
             }
@@ -116,16 +114,12 @@ pub fn parse_sse_json_frame(
     }
 }
 
-/// 解析 OpenAI 协议族 SSE 内嵌错误 JSON 对象/字符串为已脱敏 `CoreError::Provider`。
-#[must_use]
-pub fn parse_openai_sse_error(
+fn extract_openai_error_fields(
     err_val: &Value,
-    default_code: Option<&str>,
     default_message: &str,
     ignore_error_type: bool,
-    active_secret: Option<&SecretString>,
-) -> CoreError {
-    let (code, kind, raw_msg, status_code) = match err_val {
+) -> (Option<String>, Option<String>, String, Option<u16>) {
+    match err_val {
         Value::Object(map) => {
             let code = map.get("code").and_then(value_to_code_string);
             let kind = map
@@ -147,18 +141,41 @@ pub fn parse_openai_sse_error(
         }
         Value::String(s) if !s.trim().is_empty() => (None, None, s.clone(), None),
         _ => (None, None, default_message.to_owned(), None),
-    };
+    }
+}
+
+/// 判断 OpenAI 协议族 JSON 错误负载（`error` 对象或纯文本）是否属于上下文超窗错误。
+#[must_use]
+pub fn is_openai_error_context_overflow(err_val: &Value) -> bool {
+    let (code, kind, msg, status_code) = extract_openai_error_fields(err_val, "", true);
+    is_context_window_exceeded_error(status_code, code.as_deref(), kind.as_deref(), &msg)
+}
+
+/// 解析 OpenAI 协议族 SSE 内嵌错误 JSON 对象/字符串为已脱敏 `CoreError::Provider`。
+#[must_use]
+pub fn parse_openai_sse_error(
+    err_val: &Value,
+    default_code: Option<&str>,
+    default_message: &str,
+    ignore_error_type: bool,
+    active_secret: Option<&SecretString>,
+) -> CoreError {
+    let (code, kind, raw_msg, status_code) =
+        extract_openai_error_fields(err_val, default_message, ignore_error_type);
 
     let retryable = status_code.is_some_and(is_retryable_status)
         || is_retryable_error_code(code.as_deref())
         || is_retryable_error_code(kind.as_deref());
 
-    CoreError::Provider {
-        code: code.or(kind).or_else(|| default_code.map(str::to_owned)),
-        message: redact_message(&raw_msg, active_secret),
-        retryable,
+    build_normalized_provider_error(
         status_code,
-    }
+        code,
+        kind,
+        default_code,
+        &raw_msg,
+        retryable,
+        active_secret,
+    )
 }
 
 #[cfg(test)]
@@ -168,9 +185,10 @@ mod tests {
     use serde_json::json;
 
     use super::{
-        deserialize_null_default, is_retryable_error_code, parse_openai_models_response,
-        parse_openai_sse_error, parse_sse_json_frame,
+        deserialize_null_default, is_openai_error_context_overflow, is_retryable_error_code,
+        parse_openai_models_response, parse_openai_sse_error, parse_sse_json_frame,
     };
+    use crate::error::CONTEXT_LENGTH_EXCEEDED_CODE;
 
     #[derive(Debug, Deserialize, PartialEq, Eq)]
     struct Sample {
@@ -242,5 +260,58 @@ mod tests {
                 ..
             } if c == "rate_limit_exceeded"
         ));
+    }
+
+    #[test]
+    fn normalizes_openai_sse_context_overflow_errors_and_guards_negative_cases() {
+        let overflow_payloads = [
+            json!({"type": "error", "code": "context_length_exceeded", "message": "Your input exceeds the context window of this model.", "status": 500}),
+            json!({"type": "server_error", "message": "This model's maximum context length is 128000 tokens."}),
+            json!({"type": "invalid_request_error", "message": "prompt is too long: 150000 > 128000"}),
+            json!("Your input exceeds the context window of this model."),
+        ];
+        for payload in &overflow_payloads {
+            assert!(is_openai_error_context_overflow(payload));
+            let err = parse_openai_sse_error(payload, Some("stream_error"), "fallback", true, None);
+            assert!(matches!(
+                err,
+                CoreError::Provider {
+                    code: Some(ref c),
+                    retryable: false,
+                    ..
+                } if c == CONTEXT_LENGTH_EXCEEDED_CODE
+            ));
+        }
+
+        // 纯文本 event: error 超窗
+        let plain_overflow = parse_sse_json_frame(
+            "prompt is too long: 210000 tokens > 200000 maximum",
+            Some("error"),
+            false,
+            "Test",
+            None,
+        );
+        assert!(matches!(
+            plain_overflow,
+            Err(CoreError::Provider {
+                code: Some(ref c),
+                retryable: false,
+                ..
+            }) if c == CONTEXT_LENGTH_EXCEEDED_CODE
+        ));
+
+        // 负样本：TPM 限流与纯 max_output_tokens 校验不可误归类为超窗
+        for neg in [
+            json!({"code": "rate_limit_exceeded", "message": "Request too large on tokens per minute (TPM)"}),
+            json!({"type": "invalid_request_error", "message": "max_output_tokens exceeds maximum output tokens"}),
+            json!({"type": "server_error", "message": "upstream overloaded"}),
+        ] {
+            assert!(!is_openai_error_context_overflow(&neg));
+            let err = parse_openai_sse_error(&neg, Some("stream_error"), "fallback", true, None);
+            assert!(
+                !matches!(&err, CoreError::Provider { code: Some(c), .. } if c == CONTEXT_LENGTH_EXCEEDED_CODE),
+                "负样本不得归一化为超窗：{err:?}"
+            );
+        }
     }
 }
