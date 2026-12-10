@@ -2,7 +2,6 @@
 //! `TauriChannelSink`（含通道发送失败/前端关闭时的槽位释放）协同工作。
 //! （无头对话运行时行为测试归属 `crates/agent-runtime/tests/chat_bridge.rs`。）
 
-use std::collections::VecDeque;
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
@@ -16,14 +15,13 @@ use agent_runtime::{
     CustomConnectionDto, IpcErrorCode, ProtocolKindDto, ProviderPresetIdDto, RenameSessionInput,
     RunFinishedOutcomeDto, SaveProviderProfileInput, SendMessageInput, SessionIdInput, StreamSink,
 };
-use serde_json::{Value, json};
+use serde_json::json;
 use storage_sqlite::SqliteStorage;
 use tauri::ipc::{Channel, InvokeResponseBody};
-use tokio::io::{AsyncReadExt, AsyncWriteExt};
-use tokio::net::{TcpListener, TcpStream};
 use tokio::sync::Notify;
 use zach_agent_lib::{KeychainCredentialStore, KeychainDriver, TauriChannelSink};
 
+use super::common::http_mock::{anthropic_sse_text, spawn_sse_server, sse_event};
 use super::common::{MemoryDriver, TempDir, no_proxy_client};
 
 const TEST_CUSTOM_PROFILE_ID: &str = "anthropic-mock";
@@ -72,123 +70,6 @@ fn make_sqlite_runtime(tmp: &TempDir) -> (Arc<ChatRuntime>, Arc<MemoryDriver>) {
         .expect("构造测试 ChatRuntime 失败")
         .with_storage(storage);
     (Arc::new(rt), driver)
-}
-
-#[derive(Debug, Clone)]
-struct RecordedRequest {
-    body: String,
-}
-
-enum MockResponse {
-    Sse(String),
-}
-
-async fn read_http_request(socket: &mut TcpStream) -> RecordedRequest {
-    let mut buf = Vec::new();
-    let mut chunk = [0u8; 4096];
-    let header_end = loop {
-        let n = socket.read(&mut chunk).await.expect("读取 HTTP 请求头失败");
-        assert!(n > 0, "客户端在发送完整请求头前关闭连接");
-        buf.extend_from_slice(&chunk[..n]);
-        if let Some(pos) = buf.windows(4).position(|w| w == b"\r\n\r\n") {
-            break pos + 4;
-        }
-    };
-    let head = std::str::from_utf8(&buf[..header_end]).expect("HTTP 请求头非 UTF-8");
-    let mut content_len: usize = 0;
-    for line in head.split("\r\n").skip(1) {
-        if let Some((k, v)) = line.split_once(':')
-            && k.trim().eq_ignore_ascii_case("content-length")
-        {
-            content_len = v.trim().parse().unwrap_or(0);
-        }
-    }
-    while buf.len() - header_end < content_len {
-        let n = socket.read(&mut chunk).await.expect("读取 HTTP 请求体失败");
-        assert!(n > 0, "客户端在发送完整请求体前关闭连接");
-        buf.extend_from_slice(&chunk[..n]);
-    }
-    let body = String::from_utf8(buf[header_end..header_end + content_len].to_vec())
-        .expect("HTTP 请求体非 UTF-8");
-    RecordedRequest { body }
-}
-
-async fn spawn_mock_server(
-    responses: Vec<MockResponse>,
-) -> (String, Arc<Mutex<Vec<RecordedRequest>>>) {
-    let listener = TcpListener::bind("127.0.0.1:0")
-        .await
-        .expect("绑定本地 mock TcpListener 失败");
-    let base_url = format!(
-        "http://{}",
-        listener.local_addr().expect("获取监听地址失败")
-    );
-    let recorded = Arc::new(Mutex::new(Vec::new()));
-    let recorded_clone = Arc::clone(&recorded);
-    let queue = Arc::new(tokio::sync::Mutex::new(VecDeque::from(responses)));
-
-    tokio::spawn(async move {
-        loop {
-            let next = {
-                let mut q = queue.lock().await;
-                q.pop_front()
-            };
-            let Some(resp) = next else {
-                break;
-            };
-            let Ok((mut socket, _)) = listener.accept().await else {
-                break;
-            };
-            let rec = Arc::clone(&recorded_clone);
-            tokio::spawn(async move {
-                let req = read_http_request(&mut socket).await;
-                rec.lock().expect("记录锁中毒").push(req);
-                match resp {
-                    MockResponse::Sse(body) => {
-                        let raw = format!(
-                            "HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}",
-                            body.len(),
-                            body
-                        );
-                        let _ = socket.write_all(raw.as_bytes()).await;
-                    }
-                }
-            });
-        }
-    });
-
-    (base_url, recorded)
-}
-
-fn sse_event(event: &str, data: &Value) -> String {
-    format!("event: {event}\ndata: {data}\n\n")
-}
-
-fn sse_text_turn(text: &str) -> String {
-    [
-        sse_event(
-            "message_start",
-            &json!({"type":"message_start","message":{"id":"msg_1","model":"claude-sonnet-4-5","usage":{"input_tokens":10,"output_tokens":0}}}),
-        ),
-        sse_event(
-            "content_block_start",
-            &json!({"type":"content_block_start","index":0,"content_block":{"type":"text","text":""}}),
-        ),
-        sse_event(
-            "content_block_delta",
-            &json!({"type":"content_block_delta","index":0,"delta":{"type":"text_delta","text":text}}),
-        ),
-        sse_event(
-            "content_block_stop",
-            &json!({"type":"content_block_stop","index":0}),
-        ),
-        sse_event(
-            "message_delta",
-            &json!({"type":"message_delta","delta":{"stop_reason":"end_turn"},"usage":{"output_tokens":5}}),
-        ),
-        sse_event("message_stop", &json!({"type":"message_stop"})),
-    ]
-    .concat()
 }
 
 fn sse_thinking_and_text_turn(
@@ -329,18 +210,100 @@ impl Tool for StaticTool {
 }
 
 #[tokio::test]
-async fn sqlite_persistence_recovers_after_restart_and_enforces_rename_and_delete_rules() {
+async fn sqlite_rename_session_enforces_validation_trim_and_preserves_updated_at() {
+    let tmp = temp_dir("sqlite-rename-rules");
+    assert!(!tmp.db_path().parent().unwrap().exists());
+
+    let (base_url, _recorded) = spawn_sse_server(vec![anthropic_sse_text("首轮回复")]).await;
+    let (runtime, _) = make_sqlite_runtime(&tmp);
+    runtime
+        .save_provider_profile(anthropic_profile_input(
+            TEST_MODEL,
+            base_url,
+            AuthModeDto::ApiKey,
+            Some(SecretString::new("sk-ant-sqlite-rename-123")),
+            false,
+        ))
+        .await
+        .unwrap();
+
+    let (sink, _events) = capture_channel(Arc::clone(&runtime));
+    let (ack, handle) = runtime
+        .spawn_message_run(
+            SendMessageInput {
+                session_id: None,
+                content: "你好，请记住这个项目".into(),
+                workspace_root: None,
+            },
+            sink,
+        )
+        .await
+        .unwrap();
+    handle.await.unwrap();
+    let session_id = ack.session_id;
+
+    let list = runtime.list_sessions().await.unwrap();
+    assert_eq!(list.len(), 1);
+    assert_eq!(list[0].id, session_id);
+    assert!(!list[0].is_active);
+    let updated_at_before_rename = list[0].updated_at_ms;
+
+    // 重命名校验：空白、控制字符、超 120 标量值与缺失会话均返回 INVALID_INPUT。
+    for bad_title in [
+        "".to_owned(),
+        "   \t ".to_owned(),
+        "第一行\n第二行".to_owned(),
+        "含空字符\0标题".to_owned(),
+        "字".repeat(121),
+    ] {
+        let err = runtime
+            .rename_session(RenameSessionInput {
+                session_id: session_id.clone(),
+                title: bad_title.clone(),
+            })
+            .await
+            .expect_err(&format!("应拒绝非法标题 {bad_title:?}"));
+        assert_eq!(err.code, IpcErrorCode::InvalidInput);
+    }
+
+    let missing_rename = runtime
+        .rename_session(RenameSessionInput {
+            session_id: "non-existent".into(),
+            title: "合法标题".into(),
+        })
+        .await
+        .unwrap_err();
+    assert_eq!(missing_rename.code, IpcErrorCode::InvalidInput);
+
+    // 恰好 120 个 Unicode 标量值允许通过，且首尾空白被 trim。
+    let exact_120 = "测".repeat(120);
+    let renamed_120 = runtime
+        .rename_session(RenameSessionInput {
+            session_id: session_id.clone(),
+            title: format!("  {exact_120}  "),
+        })
+        .await
+        .unwrap();
+    assert_eq!(renamed_120.title, exact_120);
+    assert_eq!(
+        renamed_120.updated_at_ms, updated_at_before_rename,
+        "重命名不得改写 updatedAtMs"
+    );
+}
+
+#[tokio::test]
+async fn sqlite_persistence_recovers_after_restart_replays_opaque_and_deletes_idempotently() {
     let tmp = temp_dir("sqlite-restart");
     assert!(!tmp.db_path().parent().unwrap().exists());
 
-    let (base_url, recorded) = spawn_mock_server(vec![
-        MockResponse::Sse(sse_thinking_and_text_turn(
+    let (base_url, recorded) = spawn_sse_server(vec![
+        sse_thinking_and_text_turn(
             "第一轮推理",
             "sig_persist_turn_1",
             "redacted_persist_turn_1",
             "第一轮正式回复",
-        )),
-        MockResponse::Sse(sse_text_turn("重启后的第二轮回复")),
+        ),
+        anthropic_sse_text("重启后的第二轮回复"),
     ])
     .await;
 
@@ -375,53 +338,7 @@ async fn sqlite_persistence_recovers_after_restart_and_enforces_rename_and_delet
         session_id = ack.session_id;
 
         let list = runtime.list_sessions().await.unwrap();
-        assert_eq!(list.len(), 1);
-        assert_eq!(list[0].id, session_id);
-        assert!(!list[0].is_active);
         updated_at_before_rename = list[0].updated_at_ms;
-
-        // 重命名校验：空白、控制字符、超 120 标量值与缺失会话均返回 INVALID_INPUT。
-        for bad_title in [
-            "".to_owned(),
-            "   \t ".to_owned(),
-            "第一行\n第二行".to_owned(),
-            "含空字符\0标题".to_owned(),
-            "字".repeat(121),
-        ] {
-            let err = runtime
-                .rename_session(RenameSessionInput {
-                    session_id: session_id.clone(),
-                    title: bad_title.clone(),
-                })
-                .await
-                .expect_err(&format!("应拒绝非法标题 {bad_title:?}"));
-            assert_eq!(err.code, IpcErrorCode::InvalidInput);
-        }
-
-        let missing_rename = runtime
-            .rename_session(RenameSessionInput {
-                session_id: "non-existent".into(),
-                title: "合法标题".into(),
-            })
-            .await
-            .unwrap_err();
-        assert_eq!(missing_rename.code, IpcErrorCode::InvalidInput);
-
-        // 恰好 120 个 Unicode 标量值允许通过，且首尾空白被 trim。
-        let exact_120 = "测".repeat(120);
-        let renamed_120 = runtime
-            .rename_session(RenameSessionInput {
-                session_id: session_id.clone(),
-                title: format!("  {exact_120}  "),
-            })
-            .await
-            .unwrap();
-        assert_eq!(renamed_120.title, exact_120);
-        assert_eq!(
-            renamed_120.updated_at_ms, updated_at_before_rename,
-            "重命名不得改写 updatedAtMs"
-        );
-
         let renamed = runtime
             .rename_session(RenameSessionInput {
                 session_id: session_id.clone(),
@@ -579,9 +496,9 @@ async fn mock_tool_run_projects_per_step_intermediate_and_final_text_from_sqlite
         sse_event("message_stop", &json!({"type":"message_stop"})),
     ]
     .concat();
-    let (base_url, _) = spawn_mock_server(vec![
-        MockResponse::Sse(step0_sse),
-        MockResponse::Sse(sse_text_turn("已核验完成，一切正常。")),
+    let (base_url, _) = spawn_sse_server(vec![
+        step0_sse,
+        anthropic_sse_text("已核验完成，一切正常。"),
     ])
     .await;
     runtime
@@ -635,9 +552,9 @@ async fn mock_tool_run_projects_per_step_intermediate_and_final_text_from_sqlite
 #[tokio::test]
 async fn tauri_channel_sink_streams_events_and_releases_slot_when_channel_errors() {
     let tmp = temp_dir("channel-sink-error");
-    let (base_url, _) = spawn_mock_server(vec![
-        MockResponse::Sse(sse_text_turn("正常流式转发")),
-        MockResponse::Sse(sse_text_turn("通道关闭后仍安全收尾")),
+    let (base_url, _) = spawn_sse_server(vec![
+        anthropic_sse_text("正常流式转发"),
+        anthropic_sse_text("通道关闭后仍安全收尾"),
     ])
     .await;
     let (runtime, _) = make_sqlite_runtime(&tmp);

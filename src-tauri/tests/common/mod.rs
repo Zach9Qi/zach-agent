@@ -2,6 +2,7 @@
 
 #![allow(dead_code)]
 
+pub mod http_mock;
 pub mod rust_lexer;
 
 use std::collections::HashMap;

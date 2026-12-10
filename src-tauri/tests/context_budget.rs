@@ -2,7 +2,6 @@
 //! `TauriChannelSink` 时，裁剪只影响发往模型的请求体，而 SQLite 持久化层与 `get_session_detail` 完整保留全量历史与 `ReasoningOpaque`。
 //! （无头协议编码与窗口注入测试归属 `crates/agent-runtime/tests/context_budget.rs`。）
 
-use std::collections::VecDeque;
 use std::sync::{Arc, Mutex};
 
 use agent_core::{
@@ -16,100 +15,13 @@ use agent_runtime::{
 };
 use storage_sqlite::SqliteStorage;
 use tauri::ipc::{Channel, InvokeResponseBody};
-use tokio::io::{AsyncReadExt, AsyncWriteExt};
-use tokio::net::{TcpListener, TcpStream};
 use zach_agent_lib::{KeychainCredentialStore, TauriChannelSink};
 
+use super::common::http_mock::{openai_chat_sse_text, spawn_sse_server};
 use super::common::{MemoryDriver, TempDir, no_proxy_client};
 
 fn temp_dir(tag: &str) -> TempDir {
     TempDir::uncreated("ctx-budget", tag, Some("config"))
-}
-
-#[derive(Debug, Clone)]
-struct RecordedRequest {
-    body: String,
-}
-
-async fn read_http_request(socket: &mut TcpStream) -> RecordedRequest {
-    let mut buf = Vec::new();
-    let mut chunk = [0u8; 4096];
-    let header_end = loop {
-        let n = socket.read(&mut chunk).await.expect("读取 HTTP 请求头失败");
-        assert!(n > 0, "客户端提前关闭连接");
-        buf.extend_from_slice(&chunk[..n]);
-        if let Some(pos) = buf.windows(4).position(|w| w == b"\r\n\r\n") {
-            break pos + 4;
-        }
-    };
-    let head = std::str::from_utf8(&buf[..header_end]).expect("HTTP 请求头非 UTF-8");
-    let mut content_len: usize = 0;
-    for line in head.split("\r\n").skip(1) {
-        if let Some((k, v)) = line.split_once(':')
-            && k.trim().eq_ignore_ascii_case("content-length")
-        {
-            content_len = v.trim().parse().unwrap_or(0);
-        }
-    }
-    while buf.len() - header_end < content_len {
-        let n = socket.read(&mut chunk).await.expect("读取 HTTP 请求体失败");
-        assert!(n > 0, "请求体未发完即关闭连接");
-        buf.extend_from_slice(&chunk[..n]);
-    }
-    let body = String::from_utf8(buf[header_end..header_end + content_len].to_vec())
-        .expect("HTTP 请求体非 UTF-8");
-    RecordedRequest { body }
-}
-
-async fn spawn_sse_mock_server(
-    responses: Vec<String>,
-) -> (String, Arc<Mutex<Vec<RecordedRequest>>>) {
-    let listener = TcpListener::bind("127.0.0.1:0")
-        .await
-        .expect("绑定本地 mock TcpListener 失败");
-    let base_url = format!(
-        "http://{}",
-        listener.local_addr().expect("读取本地监听地址失败")
-    );
-    let recorded = Arc::new(Mutex::new(Vec::new()));
-    let recorded_clone = Arc::clone(&recorded);
-    let queue = Arc::new(tokio::sync::Mutex::new(VecDeque::from(responses)));
-
-    tokio::spawn(async move {
-        loop {
-            let next_sse = {
-                let mut q = queue.lock().await;
-                q.pop_front()
-            };
-            let Some(sse) = next_sse else {
-                break;
-            };
-            let Ok((mut socket, _)) = listener.accept().await else {
-                break;
-            };
-            let recorded_req = Arc::clone(&recorded_clone);
-            tokio::spawn(async move {
-                let req = read_http_request(&mut socket).await;
-                recorded_req.lock().expect("记录请求锁中毒").push(req);
-                let raw = format!(
-                    "HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}",
-                    sse.len(),
-                    sse
-                );
-                let _ = socket.write_all(raw.as_bytes()).await;
-            });
-        }
-    });
-
-    (base_url, recorded)
-}
-
-fn openai_chat_text_sse(model: &str, text: &str) -> String {
-    format!(
-        "data: {{\"id\":\"chatcmpl_1\",\"model\":\"{model}\",\"choices\":[{{\"index\":0,\"delta\":{{\"role\":\"assistant\",\"content\":\"{text}\"}},\"finish_reason\":null}}]}}\n\n\
-         data: {{\"id\":\"chatcmpl_1\",\"model\":\"{model}\",\"choices\":[{{\"index\":0,\"delta\":{{}},\"finish_reason\":\"stop\"}}],\"usage\":{{\"prompt_tokens\":12,\"completion_tokens\":4,\"total_tokens\":16}}}}\n\n\
-         data: [DONE]\n\n"
-    )
 }
 
 fn make_event_collector() -> (Arc<dyn StreamSink>, Arc<Mutex<Vec<ChatStreamEnvelope>>>) {
@@ -126,47 +38,10 @@ fn make_event_collector() -> (Arc<dyn StreamSink>, Arc<Mutex<Vec<ChatStreamEnvel
     (Arc::new(TauriChannelSink::new(channel)), events)
 }
 
-#[tokio::test]
-async fn chat_runtime_with_sqlite_trims_outbound_request_but_retains_full_history_and_opaque() {
-    let tmp = temp_dir("sqlite-retain");
-    let (base_url, recorded) =
-        spawn_sse_mock_server(vec![openai_chat_text_sse("gpt-4", "最新一轮回答")]).await;
-
-    let storage = Arc::new(SqliteStorage::open(tmp.db_path()).expect("打开 SQLite 失败"));
-    let driver = Arc::new(MemoryDriver::default());
-    let creds = Arc::new(KeychainCredentialStore::with_driver(
-        "zach-agent-sqlite-ctx",
-        driver,
-    ));
-    let runtime = ChatRuntime::with_components(tmp.config_dir(), creds, no_proxy_client())
-        .expect("构造 ChatRuntime 失败")
-        .with_storage(Arc::clone(&storage) as Arc<dyn Storage>);
-
-    // 使用默认 ContextBudgetPlugin 与 gpt-4（窗口 8_192 -> 25% 封顶预留 2_048 -> 输入预算 6_144）。
-    runtime
-        .save_provider_profile(SaveProviderProfileInput {
-            id: "openai-gpt4".into(),
-            name: "OpenAI GPT-4".into(),
-            preset: ProviderPresetIdDto::Custom,
-            custom: Some(CustomConnectionDto {
-                protocol: ProtocolKindDto::OpenAiChatCompletions,
-                base_url,
-                auth_mode: None,
-                include_usage: Some(true),
-            }),
-            max_output_tokens: None,
-            synced_models: Vec::new(),
-            custom_models: vec!["gpt-4".into()],
-            api_key: Some(agent_core::SecretString::new("sk-gpt4-test")),
-            clear_api_key: false,
-            activate: Some(true),
-            preferred_model: Some("gpt-4".into()),
-        })
-        .await
-        .expect("保存 GPT-4 配置失败");
-
-    // 预置会话及两轮超长中文历史（总计超过 6_144 tokens），第 1 轮附带 ReasoningOpaque。
-    let session_id = "sess_sqlite_trim";
+async fn seed_two_long_turns_with_opaque(
+    storage: &SqliteStorage,
+    session_id: &str,
+) -> ReasoningOpaque {
     storage
         .create_session(SessionRecord {
             id: session_id.into(),
@@ -245,6 +120,51 @@ async fn chat_runtime_with_sqlite_trims_outbound_request_but_retains_full_histor
         .append_messages(session_id, &seed_messages)
         .await
         .expect("写入初始历史失败");
+    expected_opaque
+}
+
+#[tokio::test]
+async fn chat_runtime_with_sqlite_trims_outbound_request_but_retains_full_history_and_opaque() {
+    let tmp = temp_dir("sqlite-retain");
+    let (base_url, recorded) =
+        spawn_sse_server(vec![openai_chat_sse_text("gpt-4", "最新一轮回答")]).await;
+
+    let storage = Arc::new(SqliteStorage::open(tmp.db_path()).expect("打开 SQLite 失败"));
+    let driver = Arc::new(MemoryDriver::default());
+    let creds = Arc::new(KeychainCredentialStore::with_driver(
+        "zach-agent-sqlite-ctx",
+        driver,
+    ));
+    let runtime = ChatRuntime::with_components(tmp.config_dir(), creds, no_proxy_client())
+        .expect("构造 ChatRuntime 失败")
+        .with_storage(Arc::clone(&storage) as Arc<dyn Storage>);
+
+    // 使用默认 ContextBudgetPlugin 与 gpt-4（窗口 8_192 -> 25% 封顶预留 2_048 -> 输入预算 6_144）。
+    runtime
+        .save_provider_profile(SaveProviderProfileInput {
+            id: "openai-gpt4".into(),
+            name: "OpenAI GPT-4".into(),
+            preset: ProviderPresetIdDto::Custom,
+            custom: Some(CustomConnectionDto {
+                protocol: ProtocolKindDto::OpenAiChatCompletions,
+                base_url,
+                auth_mode: None,
+                include_usage: Some(true),
+            }),
+            max_output_tokens: None,
+            synced_models: Vec::new(),
+            custom_models: vec!["gpt-4".into()],
+            api_key: Some(agent_core::SecretString::new("sk-gpt4-test")),
+            clear_api_key: false,
+            activate: Some(true),
+            preferred_model: Some("gpt-4".into()),
+        })
+        .await
+        .expect("保存 GPT-4 配置失败");
+
+    // 预置会话及两轮超长中文历史（总计超过 6_144 tokens），第 1 轮附带 ReasoningOpaque。
+    let session_id = "sess_sqlite_trim";
+    let expected_opaque = seed_two_long_turns_with_opaque(&storage, session_id).await;
 
     let (sink, events) = make_event_collector();
     let (_ack, handle) = runtime

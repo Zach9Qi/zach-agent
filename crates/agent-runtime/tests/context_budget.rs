@@ -2,7 +2,7 @@
 //! 注入 `TurnRequest.max_context_tokens` 以及三协议适配器真实 HTTP 编码往返合法性。
 //! （SQLite 持久化裁剪测试归属 `src-tauri/tests/context_budget.rs`。）
 
-use std::collections::{HashSet, VecDeque};
+use std::collections::HashSet;
 use std::sync::{Arc, Mutex};
 
 use agent_core::{
@@ -22,120 +22,14 @@ use provider_anthropic::{AnthropicConfig, AnthropicProvider};
 use provider_openai_chat::{OpenAiChatConfig, OpenAiChatProvider};
 use provider_openai_responses::{OpenAiResponsesConfig, OpenAiResponsesProvider};
 use serde_json::{Value, json};
-use tokio::io::{AsyncReadExt, AsyncWriteExt};
-use tokio::net::{TcpListener, TcpStream};
 
+use super::common::http_mock::{
+    anthropic_sse_text, openai_chat_sse_text, openai_responses_sse_text, spawn_sse_server,
+};
 use super::common::{CallbackSink, MemoryDriver, TempDir, TestCredentialStore, no_proxy_client};
 
 fn temp_dir(tag: &str) -> TempDir {
     TempDir::uncreated("ctx-budget", tag, Some("config"))
-}
-
-#[derive(Debug, Clone)]
-struct RecordedRequest {
-    body: String,
-}
-
-async fn read_http_request(socket: &mut TcpStream) -> RecordedRequest {
-    let mut buf = Vec::new();
-    let mut chunk = [0u8; 4096];
-    let header_end = loop {
-        let n = socket.read(&mut chunk).await.expect("读取 HTTP 请求头失败");
-        assert!(n > 0, "客户端提前关闭连接");
-        buf.extend_from_slice(&chunk[..n]);
-        if let Some(pos) = buf.windows(4).position(|w| w == b"\r\n\r\n") {
-            break pos + 4;
-        }
-    };
-    let head = std::str::from_utf8(&buf[..header_end]).expect("HTTP 请求头非 UTF-8");
-    let mut content_len: usize = 0;
-    for line in head.split("\r\n").skip(1) {
-        if let Some((k, v)) = line.split_once(':')
-            && k.trim().eq_ignore_ascii_case("content-length")
-        {
-            content_len = v.trim().parse().unwrap_or(0);
-        }
-    }
-    while buf.len() - header_end < content_len {
-        let n = socket.read(&mut chunk).await.expect("读取 HTTP 请求体失败");
-        assert!(n > 0, "请求体未发完即关闭连接");
-        buf.extend_from_slice(&chunk[..n]);
-    }
-    let body = String::from_utf8(buf[header_end..header_end + content_len].to_vec())
-        .expect("HTTP 请求体非 UTF-8");
-    RecordedRequest { body }
-}
-
-async fn spawn_sse_mock_server(
-    responses: Vec<String>,
-) -> (String, Arc<Mutex<Vec<RecordedRequest>>>) {
-    let listener = TcpListener::bind("127.0.0.1:0")
-        .await
-        .expect("绑定本地 mock TcpListener 失败");
-    let base_url = format!(
-        "http://{}",
-        listener.local_addr().expect("读取本地监听地址失败")
-    );
-    let recorded = Arc::new(Mutex::new(Vec::new()));
-    let recorded_clone = Arc::clone(&recorded);
-    let queue = Arc::new(tokio::sync::Mutex::new(VecDeque::from(responses)));
-
-    tokio::spawn(async move {
-        loop {
-            let next_sse = {
-                let mut q = queue.lock().await;
-                q.pop_front()
-            };
-            let Some(sse) = next_sse else {
-                break;
-            };
-            let Ok((mut socket, _)) = listener.accept().await else {
-                break;
-            };
-            let recorded_req = Arc::clone(&recorded_clone);
-            tokio::spawn(async move {
-                let req = read_http_request(&mut socket).await;
-                recorded_req.lock().expect("记录请求锁中毒").push(req);
-                let raw = format!(
-                    "HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}",
-                    sse.len(),
-                    sse
-                );
-                let _ = socket.write_all(raw.as_bytes()).await;
-            });
-        }
-    });
-
-    (base_url, recorded)
-}
-
-fn anthropic_text_sse(text: &str) -> String {
-    format!(
-        "event: message_start\ndata: {{\"type\":\"message_start\",\"message\":{{\"id\":\"msg_1\",\"model\":\"claude-sonnet-4-5\",\"usage\":{{\"input_tokens\":10,\"output_tokens\":0}}}}}}\n\n\
-         event: content_block_start\ndata: {{\"type\":\"content_block_start\",\"index\":0,\"content_block\":{{\"type\":\"text\",\"text\":\"\"}}}}\n\n\
-         event: content_block_delta\ndata: {{\"type\":\"content_block_delta\",\"index\":0,\"delta\":{{\"type\":\"text_delta\",\"text\":\"{text}\"}}}}\n\n\
-         event: content_block_stop\ndata: {{\"type\":\"content_block_stop\",\"index\":0}}\n\n\
-         event: message_delta\ndata: {{\"type\":\"message_delta\",\"delta\":{{\"stop_reason\":\"end_turn\"}},\"usage\":{{\"output_tokens\":5}}}}\n\n\
-         event: message_stop\ndata: {{\"type\":\"message_stop\"}}\n\n"
-    )
-}
-
-fn openai_chat_text_sse(model: &str, text: &str) -> String {
-    format!(
-        "data: {{\"id\":\"chatcmpl_1\",\"model\":\"{model}\",\"choices\":[{{\"index\":0,\"delta\":{{\"role\":\"assistant\",\"content\":\"{text}\"}},\"finish_reason\":null}}]}}\n\n\
-         data: {{\"id\":\"chatcmpl_1\",\"model\":\"{model}\",\"choices\":[{{\"index\":0,\"delta\":{{}},\"finish_reason\":\"stop\"}}],\"usage\":{{\"prompt_tokens\":12,\"completion_tokens\":4,\"total_tokens\":16}}}}\n\n\
-         data: [DONE]\n\n"
-    )
-}
-
-fn openai_responses_text_sse(model: &str, text: &str) -> String {
-    format!(
-        "event: response.created\ndata: {{\"type\":\"response.created\",\"response\":{{\"id\":\"resp_1\",\"model\":\"{model}\",\"status\":\"in_progress\"}}}}\n\n\
-         event: response.output_item.added\ndata: {{\"type\":\"response.output_item.added\",\"output_index\":0,\"item\":{{\"id\":\"msg_1\",\"type\":\"message\",\"role\":\"assistant\",\"content\":[]}}}}\n\n\
-         event: response.output_text.delta\ndata: {{\"type\":\"response.output_text.delta\",\"output_index\":0,\"content_index\":0,\"delta\":\"{text}\"}}\n\n\
-         event: response.output_item.done\ndata: {{\"type\":\"response.output_item.done\",\"output_index\":0,\"item\":{{\"id\":\"msg_1\",\"type\":\"message\",\"role\":\"assistant\",\"content\":[{{\"type\":\"output_text\",\"text\":\"{text}\"}}]}}}}\n\n\
-         event: response.completed\ndata: {{\"type\":\"response.completed\",\"response\":{{\"id\":\"resp_1\",\"model\":\"{model}\",\"status\":\"completed\",\"usage\":{{\"input_tokens\":12,\"output_tokens\":4,\"total_tokens\":16}}}}}}\n\n"
-    )
 }
 
 fn make_event_collector() -> (Arc<dyn StreamSink>, Arc<Mutex<Vec<ChatStreamEnvelope>>>) {
@@ -207,11 +101,11 @@ async fn drain_stream_to_end(mut stream: agent_core::ModelStream) {
 #[tokio::test]
 async fn chat_runtime_resolves_and_injects_model_window_across_three_protocols() {
     let tmp = temp_dir("window-inject");
-    let (base_url, _recorded) = spawn_sse_mock_server(vec![
-        anthropic_text_sse("a-ok"),
-        openai_chat_text_sse("gpt-4", "c-ok"),
-        openai_responses_text_sse("gpt-5", "r-ok"),
-        openai_chat_text_sse("custom-local-llm", "u-ok"),
+    let (base_url, _recorded) = spawn_sse_server(vec![
+        anthropic_sse_text("a-ok"),
+        openai_chat_sse_text("gpt-4", "c-ok"),
+        openai_responses_sse_text("gpt-5", "r-ok"),
+        openai_chat_sse_text("custom-local-llm", "u-ok"),
     ])
     .await;
 
@@ -324,10 +218,10 @@ async fn chat_runtime_resolves_and_injects_model_window_across_three_protocols()
 #[tokio::test]
 async fn anthropic_max_tokens_aligns_context_input_and_wire_body_across_effort_and_override() {
     let tmp = temp_dir("anthropic-max-tokens-invariant");
-    let (base_url, recorded) = spawn_sse_mock_server(vec![
-        anthropic_text_sse("high-ok"),
-        anthropic_text_sse("xhigh-ok"),
-        anthropic_text_sse("override-ok"),
+    let (base_url, recorded) = spawn_sse_server(vec![
+        anthropic_sse_text("high-ok"),
+        anthropic_sse_text("xhigh-ok"),
+        anthropic_sse_text("override-ok"),
     ])
     .await;
 
@@ -467,10 +361,8 @@ async fn anthropic_max_tokens_aligns_context_input_and_wire_body_across_effort_a
     }
 }
 
-#[tokio::test]
-async fn pruned_parallel_tool_history_encodes_cleanly_across_all_three_providers() {
-    let plugin = ContextBudgetPlugin::new(ContextBudgetConfig::default());
-    let tools = vec![ToolDefinition {
+fn parallel_tool_test_tools() -> Vec<ToolDefinition> {
+    vec![ToolDefinition {
         name: "file_read".into(),
         description: "读取文件内容".into(),
         input_schema: json!({
@@ -479,10 +371,13 @@ async fn pruned_parallel_tool_history_encodes_cleanly_across_all_three_providers
             "required": ["path"]
         }),
         strict: None,
-    }];
+    }]
+}
 
-    // 构造带前导碎片、旧轮次、以及末轮两组并行工具调用（每组 1 Assistant[2 ToolUse] + 2 拆分 Role::Tool，且最新组含超大中英+Emoji 输出）的复杂历史。
-    let dirty_history = vec![
+/// 构造带前导碎片、旧轮次、以及末轮两组并行工具调用（每组 1 Assistant[2 ToolUse] + 2 拆分 Role::Tool，
+/// 且最新组含超大中英+Emoji 输出）的复杂历史。
+fn dirty_parallel_tool_history() -> Vec<Message> {
+    vec![
         Message {
             role: Role::Assistant,
             content: vec![ContentBlock::Text {
@@ -515,7 +410,6 @@ async fn pruned_parallel_tool_history_encodes_cleanly_across_all_three_providers
                 text: "ANCHOR_USER 请并行读取两个配置文件并总结".into(),
             }],
         },
-        // 末轮第 1 组并行工具调用（将被裁掉）
         Message {
             role: Role::Assistant,
             content: vec![
@@ -547,7 +441,6 @@ async fn pruned_parallel_tool_history_encodes_cleanly_across_all_three_providers
                 is_error: false,
             }],
         },
-        // 末轮第 2 组并行工具调用（拆成 2 条 Role::Tool 返回，且含超大输出触发第 4 阶段 UTF-8 截断）
         Message {
             role: Role::Assistant,
             content: vec![
@@ -589,20 +482,29 @@ async fn pruned_parallel_tool_history_encodes_cleanly_across_all_three_providers
                 is_error: false,
             }],
         },
-    ];
+    ]
+}
 
+fn prepare_pruned_parallel_tool_context() -> (Vec<ToolDefinition>, PreparedContext) {
+    let plugin = ContextBudgetPlugin::new(ContextBudgetConfig::default());
+    let tools = parallel_tool_test_tools();
     // 窗口 800 -> input_budget = 600：裁掉旧轮与旧并行组，并安全截断最新组超大工具输出。
     let prepared = plugin
         .prepare_sync(ContextInput {
             session_id: "tri-proto".into(),
             system: Some("你是严谨的桌面助手".into()),
-            history: dirty_history,
+            history: dirty_parallel_tool_history(),
             tools: tools.clone(),
             max_context_tokens: Some(800),
             max_output_tokens: None,
         })
         .expect("裁剪失败");
+    (tools, prepared)
+}
 
+#[test]
+fn pruned_parallel_tool_history_retains_latest_group_and_truncates_oversized_output() {
+    let (_tools, prepared) = prepare_pruned_parallel_tool_context();
     assert_eq!(prepared.messages.len(), 4);
     assert_eq!(prepared.messages[0].role, Role::User);
     let serialized = serde_json::to_string(&prepared.messages).expect("序列化失败");
@@ -644,96 +546,13 @@ async fn pruned_parallel_tool_history_encodes_cleanly_across_all_three_providers
             .rev()
             .collect::<String>()
     );
+}
 
-    let (base_url, recorded) = spawn_sse_mock_server(vec![
-        anthropic_text_sse("anth-done"),
-        openai_chat_text_sse("gpt-4o", "chat-done"),
-        openai_responses_text_sse("gpt-5", "resp-done"),
-    ])
-    .await;
-
-    let driver = Arc::new(MemoryDriver::default());
-    let creds = Arc::new(TestCredentialStore::with_driver(
-        "zach-agent-tri-test",
-        driver,
-    ));
-    creds
-        .set_secret("tri-key", agent_core::SecretString::new("sk-tri-test"))
-        .await
-        .expect("写入测试密钥失败");
-
-    let base_request = ModelRequest {
-        model: "claude-sonnet-4-5".into(),
-        system: prepared.system.clone(),
-        messages: prepared.messages.clone(),
-        tools: tools.clone(),
-        max_tokens: Some(512),
-        temperature: None,
-        stop_sequences: Vec::new(),
-        reasoning: None,
-    };
-
-    // 1) Anthropic Messages
-    let anth = AnthropicProvider::with_client(
-        AnthropicConfig {
-            provider_id: "anth".into(),
-            base_url: base_url.clone(),
-            credential_key: "tri-key".into(),
-            ..AnthropicConfig::default()
-        },
-        Arc::clone(&creds) as Arc<dyn agent_core::CredentialStore>,
-        no_proxy_client(),
-    );
-    let cancel = CancelSource::new();
-    let stream = anth
-        .stream(base_request.clone(), cancel.token())
-        .await
-        .expect("Anthropic 编码与请求必须成功");
-    drain_stream_to_end(stream).await;
-
-    // 2) OpenAI Chat Completions
-    let mut chat_req = base_request.clone();
-    chat_req.model = "gpt-4o".into();
-    let chat = OpenAiChatProvider::with_client(
-        OpenAiChatConfig {
-            provider_id: "chat".into(),
-            base_url: base_url.clone(),
-            credential_key: "tri-key".into(),
-            ..OpenAiChatConfig::default()
-        },
-        Arc::clone(&creds) as Arc<dyn agent_core::CredentialStore>,
-        no_proxy_client(),
-    );
-    let stream = chat
-        .stream(chat_req, cancel.token())
-        .await
-        .expect("OpenAI Chat 编码与请求必须成功");
-    drain_stream_to_end(stream).await;
-
-    // 3) OpenAI Responses
-    let mut resp_req = base_request;
-    resp_req.model = "gpt-5".into();
-    let resp = OpenAiResponsesProvider::with_client(
-        OpenAiResponsesConfig {
-            provider_id: "resp".into(),
-            base_url,
-            credential_key: "tri-key".into(),
-            ..OpenAiResponsesConfig::default()
-        },
-        creds as Arc<dyn agent_core::CredentialStore>,
-        no_proxy_client(),
-    );
-    let stream = resp
-        .stream(resp_req, cancel.token())
-        .await
-        .expect("OpenAI Responses 编码与请求必须成功");
-    drain_stream_to_end(stream).await;
-
-    let reqs = recorded.lock().expect("记录锁中毒");
+fn assert_three_protocol_tool_pairs(reqs: &[super::common::http_mock::RecordedHttp]) {
     assert_eq!(reqs.len(), 3);
+    let expected = HashSet::from(["new_p1", "new_p2"]);
 
-    // 验证 Anthropic 线格式：首条必为 user，tool_use 与 tool_result ID 一一配对。
-    let anth_json: Value = serde_json::from_str(&reqs[0].body).expect("解析 Anthropic 请求体失败");
+    let anth_json = reqs[0].body_json();
     let anth_msgs = anth_json["messages"].as_array().expect("messages 数组");
     assert_eq!(anth_msgs[0]["role"], "user");
     let anth_use_ids: HashSet<&str> = anth_msgs[1]["content"]
@@ -750,11 +569,10 @@ async fn pruned_parallel_tool_history_encodes_cleanly_across_all_three_providers
         .filter(|b| b["type"] == "tool_result")
         .filter_map(|b| b["tool_use_id"].as_str())
         .collect();
-    assert_eq!(anth_use_ids, HashSet::from(["new_p1", "new_p2"]));
+    assert_eq!(anth_use_ids, expected);
     assert_eq!(anth_res_ids, anth_use_ids);
 
-    // 验证 OpenAI Chat 线格式：assistant.tool_calls 与后续 role=tool 的 tool_call_id 一一配对。
-    let chat_json: Value = serde_json::from_str(&reqs[1].body).expect("解析 Chat 请求体失败");
+    let chat_json = reqs[1].body_json();
     let chat_msgs = chat_json["messages"].as_array().expect("messages 数组");
     let chat_use_ids: HashSet<&str> = chat_msgs
         .iter()
@@ -767,11 +585,10 @@ async fn pruned_parallel_tool_history_encodes_cleanly_across_all_three_providers
         .filter(|m| m["role"] == "tool")
         .filter_map(|m| m["tool_call_id"].as_str())
         .collect();
-    assert_eq!(chat_use_ids, HashSet::from(["new_p1", "new_p2"]));
+    assert_eq!(chat_use_ids, expected);
     assert_eq!(chat_res_ids, chat_use_ids);
 
-    // 验证 OpenAI Responses 线格式：function_call 与 function_call_output 的 call_id 一一配对。
-    let resp_json: Value = serde_json::from_str(&reqs[2].body).expect("解析 Responses 请求体失败");
+    let resp_json = reqs[2].body_json();
     let resp_input = resp_json["input"].as_array().expect("input 数组");
     let resp_call_ids: HashSet<&str> = resp_input
         .iter()
@@ -783,6 +600,97 @@ async fn pruned_parallel_tool_history_encodes_cleanly_across_all_three_providers
         .filter(|item| item["type"] == "function_call_output")
         .filter_map(|item| item["call_id"].as_str())
         .collect();
-    assert_eq!(resp_call_ids, HashSet::from(["new_p1", "new_p2"]));
+    assert_eq!(resp_call_ids, expected);
     assert_eq!(resp_out_ids, resp_call_ids);
+}
+
+#[tokio::test]
+async fn pruned_parallel_tool_history_encodes_cleanly_across_all_three_providers() {
+    let (tools, prepared) = prepare_pruned_parallel_tool_context();
+    let (base_url, recorded) = spawn_sse_server(vec![
+        anthropic_sse_text("anth-done"),
+        openai_chat_sse_text("gpt-4o", "chat-done"),
+        openai_responses_sse_text("gpt-5", "resp-done"),
+    ])
+    .await;
+
+    let driver = Arc::new(MemoryDriver::default());
+    let creds = Arc::new(TestCredentialStore::with_driver(
+        "zach-agent-tri-test",
+        driver,
+    ));
+    creds
+        .set_secret("tri-key", agent_core::SecretString::new("sk-tri-test"))
+        .await
+        .expect("写入测试密钥失败");
+
+    let base_request = ModelRequest {
+        model: "claude-sonnet-4-5".into(),
+        system: prepared.system,
+        messages: prepared.messages,
+        tools,
+        max_tokens: Some(512),
+        temperature: None,
+        stop_sequences: Vec::new(),
+        reasoning: None,
+    };
+
+    let cancel = CancelSource::new();
+    let anth = AnthropicProvider::with_client(
+        AnthropicConfig {
+            provider_id: "anth".into(),
+            base_url: base_url.clone(),
+            credential_key: "tri-key".into(),
+            ..AnthropicConfig::default()
+        },
+        Arc::clone(&creds) as Arc<dyn CredentialStore>,
+        no_proxy_client(),
+    );
+    drain_stream_to_end(
+        anth.stream(base_request.clone(), cancel.token())
+            .await
+            .expect("Anthropic 编码与请求必须成功"),
+    )
+    .await;
+
+    let mut chat_req = base_request.clone();
+    chat_req.model = "gpt-4o".into();
+    let chat = OpenAiChatProvider::with_client(
+        OpenAiChatConfig {
+            provider_id: "chat".into(),
+            base_url: base_url.clone(),
+            credential_key: "tri-key".into(),
+            ..OpenAiChatConfig::default()
+        },
+        Arc::clone(&creds) as Arc<dyn CredentialStore>,
+        no_proxy_client(),
+    );
+    drain_stream_to_end(
+        chat.stream(chat_req, cancel.token())
+            .await
+            .expect("OpenAI Chat 编码与请求必须成功"),
+    )
+    .await;
+
+    let mut resp_req = base_request;
+    resp_req.model = "gpt-5".into();
+    let resp = OpenAiResponsesProvider::with_client(
+        OpenAiResponsesConfig {
+            provider_id: "resp".into(),
+            base_url,
+            credential_key: "tri-key".into(),
+            ..OpenAiResponsesConfig::default()
+        },
+        creds as Arc<dyn CredentialStore>,
+        no_proxy_client(),
+    );
+    drain_stream_to_end(
+        resp.stream(resp_req, cancel.token())
+            .await
+            .expect("OpenAI Responses 编码与请求必须成功"),
+    )
+    .await;
+
+    let reqs = recorded.lock().expect("记录锁中毒");
+    assert_three_protocol_tool_pairs(&reqs);
 }

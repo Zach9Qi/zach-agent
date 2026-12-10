@@ -1,0 +1,549 @@
+use std::path::Path;
+
+use crate::common::rust_lexer::{TokKind, prod_tokens, rust_files, tokenize};
+
+use super::support::{
+    DUPLICATE_LEXER_FNS, FORBIDDEN_PATH_HELPER_FNS, FORBIDDEN_SCANNER_FNS,
+    FORBIDDEN_SHARED_PROVIDER_FNS, find_boundary_sentinel_refs, find_const_def,
+    find_fn_defs_matching, find_hardcoded_builtin_tool_refs, find_ident_refs,
+    find_let_underscore_must_use_allows, find_scattered_poison_recoveries,
+    is_forbidden_command_lexer_fn, load_workspace_prod_manifests, missing_provider_common_dep,
+    workspace_root, workspace_src_dirs_except,
+};
+
+#[test]
+fn source_scanners_catch_redefinitions_and_hardcoding_and_ignore_comments_and_cfg_test() {
+    // G-07: security-redact 扫描器防复制
+    let bad_scanners = "\
+pub fn redact_sensitive_text(s: &str) -> String { s.into() }
+let q = '\"'; fn redact_sk_tokens() {}
+#[cfg(test)]
+use std::fmt;
+fn redact_prefixed_secret() {}
+#[cfg(test)]
+mod unit { fn is_secret_token_char() {} }
+fn is_secret_token_char() {}
+";
+    assert_eq!(
+        find_fn_defs_matching(bad_scanners, |n| FORBIDDEN_SCANNER_FNS.contains(&n)),
+        vec![
+            (1, "redact_sensitive_text".to_owned()),
+            (2, "redact_sk_tokens".to_owned()),
+            (5, "redact_prefixed_secret".to_owned()),
+            (8, "is_secret_token_char".to_owned()),
+        ]
+    );
+    assert!(
+        find_fn_defs_matching(
+            "// fn redact_sensitive_text\npub use security_redact::redact_text as redact_sensitive_text;\n#[cfg(test)]\nmod tests { fn redact_sk_tokens() {} }\n",
+            |n| FORBIDDEN_SCANNER_FNS.contains(&n)
+        )
+        .is_empty()
+    );
+
+    // G-07: command-guard 与 workspace-sandbox 辅助函数防复制与标识符引用
+    let bad_cmd = "\
+let q = '\"'; pub fn has_unquoted_redirection_or_wildcard_for() {}
+/* 块注释 */ fn has_unquoted_redirection_or_wildcard_custom() {}
+#[cfg(test)]
+use approval_policy::PolicyConfig;
+pub(crate) fn classify_safe_command_prefix() {}
+";
+    assert_eq!(
+        find_fn_defs_matching(bad_cmd, is_forbidden_command_lexer_fn),
+        vec![
+            (1, "has_unquoted_redirection_or_wildcard_for".to_owned()),
+            (2, "has_unquoted_redirection_or_wildcard_custom".to_owned()),
+            (5, "classify_safe_command_prefix".to_owned()),
+        ]
+    );
+    assert!(
+        find_fn_defs_matching(
+            "let note = r#\"fn has_unquoted_redirection_or_wildcard() {}\"#;\npub use command_guard::classify_safe_command_prefix;\n#[cfg(test)]\nmod t { fn has_unquoted_redirection_or_wildcard() {} }\n",
+            is_forbidden_command_lexer_fn
+        )
+        .is_empty()
+    );
+    assert_eq!(
+        find_fn_defs_matching(
+            "let q = '\"'; fn strip_display_path() {}\n#[cfg(test)]\nuse std::fmt;\nfn is_windows_drive_absolute() {}\nfn snapshot_path_key() {}\nfn workspace_roots_equivalent() {}\n",
+            |n| FORBIDDEN_PATH_HELPER_FNS.contains(&n)
+        ),
+        vec![
+            (1, "strip_display_path".to_owned()),
+            (4, "is_windows_drive_absolute".to_owned()),
+            (5, "snapshot_path_key".to_owned()),
+            (6, "workspace_roots_equivalent".to_owned()),
+        ]
+    );
+    assert_eq!(
+        find_ident_refs(
+            "let q = '\"'; use approval_policy::PolicyError;\n#[cfg(test)]\nuse approval_policy::PolicyConfig;\n// approval_policy\n",
+            "approval_policy"
+        ),
+        vec![1]
+    );
+
+    // G-08: provider-common 公共函数与 MAX_MODEL_ID_CHARS
+    let bad_provider = "\
+let q = '\"'; fn is_retryable_status(status: u16) -> bool { status == 429 }
+#[cfg(test)]
+use std::time::Duration;
+fn parse_retry_after() {}
+#[cfg(test)]
+mod unit { fn backoff_delay() {} }
+pub fn normalize_model_id(raw: &str) -> Option<String> { None }
+fn redact_tokens(s: &str) -> String { s.into() }
+fn encode_image_url() {}
+fn deserialize_null_default() {}
+fn is_retryable_error_code() {}
+";
+    assert_eq!(
+        find_fn_defs_matching(bad_provider, |n| FORBIDDEN_SHARED_PROVIDER_FNS.contains(&n)),
+        vec![
+            (1, "is_retryable_status".to_owned()),
+            (4, "parse_retry_after".to_owned()),
+            (7, "normalize_model_id".to_owned()),
+            (8, "redact_tokens".to_owned()),
+            (9, "encode_image_url".to_owned()),
+            (10, "deserialize_null_default".to_owned()),
+            (11, "is_retryable_error_code".to_owned()),
+        ]
+    );
+    assert_eq!(
+        find_const_def(
+            "pub const MAX_MODEL_ID_CHARS: usize = 128;\n",
+            "MAX_MODEL_ID_CHARS"
+        ),
+        vec![1]
+    );
+    assert!(
+        find_const_def(
+            "pub use provider_common::MAX_MODEL_ID_CHARS;\n",
+            "MAX_MODEL_ID_CHARS"
+        )
+        .is_empty()
+    );
+
+    // G-11: approval-policy 内置工具名硬编码检测
+    let bad_tools = "\
+fn check(name: &str) -> bool {
+    let q = '\"';
+    matches!(name, \"file_read\" | \"file_list\" | \"file_write\" | \"file_edit\" | \"terminal_exec\")
+        || name == r#\"terminal_exec\"#
+        || name == TOOL_FILE_READ
+        || name == TOOL_TERMINAL_EXEC
+        || name == TERMINAL_TOOL_NAME
+}
+";
+    assert_eq!(
+        find_hardcoded_builtin_tool_refs(bad_tools),
+        vec![
+            (3, "\"file_read\"".to_owned()),
+            (3, "\"file_list\"".to_owned()),
+            (3, "\"file_write\"".to_owned()),
+            (3, "\"file_edit\"".to_owned()),
+            (3, "\"terminal_exec\"".to_owned()),
+            (4, "\"terminal_exec\"".to_owned()),
+            (5, "TOOL_FILE_READ".to_owned()),
+            (6, "TOOL_TERMINAL_EXEC".to_owned()),
+            (7, "TERMINAL_TOOL_NAME".to_owned()),
+        ]
+    );
+    assert!(
+        find_hardcoded_builtin_tool_refs(
+            "// \"terminal_exec\" TOOL_FILE_WRITE\n/* \"file_read\" TOOL_TERMINAL_EXEC */\npub fn inspect(key: &str) -> bool { matches!(key, \"path\" | \"command\" | \"cwd\") }\n#[cfg(test)]\nmod tests { const SAMPLE: &str = \"terminal_exec\"; }\n"
+        )
+        .is_empty()
+    );
+}
+
+#[test]
+fn workspace_anti_copy_and_provider_common_single_source_guards_hold() {
+    let root = workspace_root();
+    let manifests = load_workspace_prod_manifests(&root);
+
+    // G-07: security-redact / workspace-sandbox / command-guard 唯一真相源
+    type AntiCopyRule = (&'static str, &'static str, fn(&str) -> bool);
+    let anti_copy_rules: &[AntiCopyRule] = &[
+        (
+            "security-redact",
+            "底层凭据扫描器只能定义在 crates/security-redact 中",
+            |n| FORBIDDEN_SCANNER_FNS.contains(&n),
+        ),
+        (
+            "workspace-sandbox",
+            "路径归一化与禁用模式匹配只能定义在 crates/workspace-sandbox 中",
+            |n| FORBIDDEN_PATH_HELPER_FNS.contains(&n),
+        ),
+        (
+            "command-guard",
+            "跨平台命令词法与安全前缀分类只能定义在 crates/command-guard 中",
+            is_forbidden_command_lexer_fn,
+        ),
+    ];
+    for &(owner, msg, matcher) in anti_copy_rules {
+        let mut scanned = 0usize;
+        let mut offending = Vec::new();
+        for dir in workspace_src_dirs_except(&root, owner) {
+            for file in rust_files(&dir) {
+                scanned += 1;
+                let src = std::fs::read_to_string(&file).expect("读取源码失败");
+                for (line, func) in find_fn_defs_matching(&src, matcher) {
+                    offending.push(format!("{}:{line}: fn {func}", file.display()));
+                }
+            }
+        }
+        assert!(scanned > 0, "未扫描到任何工作区源码文件");
+        assert!(offending.is_empty(), "{msg}，发现重复定义：{offending:#?}");
+    }
+
+    // G-08: 所有 provider-* 依赖 provider-common 且不重定义公共函数与 MAX_MODEL_ID_CHARS
+    let provider_names: Vec<&String> = manifests
+        .keys()
+        .filter(|name| name.starts_with("provider-") && name.as_str() != "provider-common")
+        .collect();
+    assert!(
+        provider_names.len() >= 3,
+        "工作区应至少存在三个协议 provider crate，实际：{provider_names:?}"
+    );
+    let missing = missing_provider_common_dep(&manifests);
+    assert!(
+        missing.is_empty(),
+        "以下 provider crate 缺失 provider-common 生产依赖（G-08）：{missing:#?}"
+    );
+
+    let mut dup_fns = Vec::new();
+    let mut const_scan_dirs = vec![
+        root.join("src-tauri/src"),
+        root.join("crates/agent-runtime/src"),
+    ];
+    for entry in std::fs::read_dir(root.join("crates")).expect("读取 crates/ 失败") {
+        let dir = entry.expect("读取目录项失败").path();
+        let name = dir.file_name().and_then(|n| n.to_str()).unwrap_or_default();
+        if !name.starts_with("provider-") || name == "provider-common" {
+            continue;
+        }
+        let src_dir = dir.join("src");
+        for file in rust_files(&src_dir) {
+            let source = std::fs::read_to_string(&file).expect("读取源码失败");
+            for (line, func) in
+                find_fn_defs_matching(&source, |n| FORBIDDEN_SHARED_PROVIDER_FNS.contains(&n))
+            {
+                dup_fns.push(format!("{}:{line}: fn {func}", file.display()));
+            }
+        }
+        const_scan_dirs.push(src_dir);
+    }
+    assert!(
+        dup_fns.is_empty(),
+        "provider-* 生产源码不得重定义已下沉至 provider-common 的公共传输/重试/脱敏函数（G-08）：{dup_fns:#?}"
+    );
+
+    let mut dup_consts = Vec::new();
+    for dir in const_scan_dirs {
+        for file in rust_files(&dir) {
+            let source = std::fs::read_to_string(&file).expect("读取源码失败");
+            for line in find_const_def(&source, "MAX_MODEL_ID_CHARS") {
+                dup_consts.push(format!(
+                    "{}:{line}: const MAX_MODEL_ID_CHARS",
+                    file.display()
+                ));
+            }
+        }
+    }
+    assert!(
+        dup_consts.is_empty(),
+        "MAX_MODEL_ID_CHARS 唯一真相源为 crates/provider-common，发现重复定义：{dup_consts:#?}"
+    );
+}
+
+#[test]
+fn approval_policy_prod_sources_have_no_hardcoded_builtin_tool_names() {
+    let files = rust_files(&workspace_root().join("crates/approval-policy/src"));
+    assert!(!files.is_empty(), "approval-policy/src 文件列表不应为空");
+
+    let mut offending = Vec::new();
+    for file in files {
+        let src = std::fs::read_to_string(&file).expect("读取源码失败");
+        for (line, item) in find_hardcoded_builtin_tool_refs(&src) {
+            offending.push(format!("{}:{line}: {item}", file.display()));
+        }
+    }
+    assert!(
+        offending.is_empty(),
+        "crates/approval-policy/src 生产代码禁止硬编码内置工具名字面量或常量（G-11）：{offending:#?}"
+    );
+}
+
+#[test]
+fn shared_rust_lexer_handles_nested_comments_raw_strings_chars_and_cfg_test() {
+    let src = "\
+/* 外层 /* 内层 */ 仍在注释里 fn fake() {} */
+let a = r#\"inner \"quote\" fn fake2() {}\"#;
+let b = br##\"bytes \"# \"##;
+let c = b'\"';
+let kw = r#match;
+fn keep<'a>(x: &'a str) -> &'a str { x }
+#[cfg(test)]
+#[allow(dead_code)]
+mod unit { fn only_test() {} }
+fn after_test() {}
+";
+    let all = tokenize(src);
+    assert!(
+        all.iter()
+            .any(|t| t.kind == TokKind::Ident("keep".to_owned()))
+    );
+    assert!(
+        all.iter()
+            .any(|t| t.kind == TokKind::Ident("only_test".to_owned()))
+    );
+    assert!(
+        all.iter()
+            .any(|t| t.kind == TokKind::Ident("match".to_owned()))
+    );
+    assert!(
+        !all.iter()
+            .any(|t| t.kind == TokKind::Ident("fake".to_owned()))
+    );
+    assert!(
+        !all.iter()
+            .any(|t| t.kind == TokKind::Ident("fake2".to_owned()))
+    );
+
+    let prod = prod_tokens(src);
+    assert!(
+        prod.iter()
+            .any(|t| t.kind == TokKind::Ident("keep".to_owned()))
+    );
+    assert!(
+        prod.iter()
+            .any(|t| t.kind == TokKind::Ident("after_test".to_owned()))
+    );
+    assert!(
+        !prod
+            .iter()
+            .any(|t| t.kind == TokKind::Ident("only_test".to_owned()))
+    );
+
+    assert!(prod_tokens("#![cfg(test)]\nfn test_only_file() {}\n").is_empty());
+
+    // 结构体字段、枚举变体与函数参数上的 #[cfg(test)] 必须在逗号/闭括号准确停住，不得吞掉后续生产违规代码。
+    let field_and_param_cfg = "\
+pub struct State {
+    #[cfg(test)]
+    pub test_map: std::collections::HashMap<String, Vec<i32>>,
+    pub lock: Mutex<()>,
+    #[cfg(test)]
+    pub last_flag: bool
+}
+pub enum Kind {
+    #[cfg(test)]
+    Mock { x: i32 },
+    Real,
+}
+pub fn run(a: i32, #[cfg(test)] hook: Option<fn() -> i32>) {
+    let _g = m.lock().unwrap_or_else(|p| p.into_inner());
+}
+";
+    let prod_after_cfg = prod_tokens(field_and_param_cfg);
+    assert!(
+        !prod_after_cfg
+            .iter()
+            .any(|t| matches!(&t.kind, TokKind::Ident(id) if id == "test_map" || id == "last_flag" || id == "Mock" || id == "hook")),
+        "字段/变体/参数级 #[cfg(test)] 应被剥离"
+    );
+    assert!(
+        prod_after_cfg
+            .iter()
+            .any(|t| t.kind == TokKind::Ident("lock".to_owned()))
+            && prod_after_cfg
+                .iter()
+                .any(|t| t.kind == TokKind::Ident("Real".to_owned())),
+        "同结构体/枚举内的生产字段与变体不得被吞掉"
+    );
+    assert_eq!(
+        find_scattered_poison_recoveries(field_and_param_cfg),
+        vec![(14, "unwrap_or_else(...into_inner)".to_owned())],
+        "字段/参数级 #[cfg(test)] 后的生产违规必须仍被检出"
+    );
+}
+
+#[test]
+fn tauri_tests_share_single_rust_lexer_module() {
+    let tests_dir = workspace_root().join("src-tauri/tests");
+    let shared_rel = Path::new("common").join("rust_lexer.rs");
+    let mut duplicates = Vec::new();
+    let mut scanned = 0usize;
+    for file in rust_files(&tests_dir) {
+        let rel = file.strip_prefix(&tests_dir).unwrap_or(&file);
+        if rel == shared_rel {
+            continue;
+        }
+        scanned += 1;
+        let src = std::fs::read_to_string(&file).expect("读取测试源码失败");
+        for (line, func) in find_fn_defs_matching(&src, |n| DUPLICATE_LEXER_FNS.contains(&n)) {
+            duplicates.push(format!("{}:{line}: fn {func}", file.display()));
+        }
+    }
+    assert!(scanned >= 5, "应扫描到 src-tauri/tests 下的测试文件");
+    assert!(
+        duplicates.is_empty(),
+        "src-tauri/tests/ 须复用 common/rust_lexer.rs，禁止重复定义词法器：{duplicates:#?}"
+    );
+}
+
+#[test]
+fn g12_poison_recovery_and_let_underscore_allows_are_centralized() {
+    // 负向样例：散落 PoisonError / unwrap_or_else(...into_inner) 与新增 allow(clippy::let_underscore_must_use) 必须被拦截。
+    let bad_poison = "\
+let g1 = m.lock().unwrap_or_else(|p| p.into_inner());
+let g2 = rw.read().unwrap_or_else(PoisonError::into_inner);
+let g3 = rw.write().unwrap_or_else(|e| e.into_inner());
+let g4: PoisonError<u8>;
+";
+    assert_eq!(
+        find_scattered_poison_recoveries(bad_poison),
+        vec![
+            (1, "unwrap_or_else(...into_inner)".to_owned()),
+            (2, "unwrap_or_else(...into_inner)".to_owned()),
+            (3, "unwrap_or_else(...into_inner)".to_owned()),
+            (4, "PoisonError".to_owned()),
+        ]
+    );
+    assert!(
+        find_scattered_poison_recoveries(
+            "// m.lock().unwrap_or_else(|p| p.into_inner())\nlet g = lock_unpoisoned(&m);\nlet buf = writer.into_inner();\n#[cfg(test)]\nmod t { fn f() { let _ = m.lock().unwrap_or_else(|p| p.into_inner()); } }\n"
+        )
+        .is_empty()
+    );
+
+    let bad_allow = "\
+#[allow(clippy::let_underscore_must_use)]
+fn a() {}
+#![expect(clippy::let_underscore_must_use)]
+#[allow(clippy::restriction)]
+fn b() {}
+#[allow(warnings)]
+fn c() {}
+";
+    assert_eq!(
+        find_let_underscore_must_use_allows(bad_allow),
+        vec![1, 3, 4, 6]
+    );
+    assert!(
+        find_let_underscore_must_use_allows(
+            "// #[allow(clippy::let_underscore_must_use)]\n#[cfg(test)]\n#[allow(clippy::let_underscore_must_use)]\nfn t() {}\n"
+        )
+        .is_empty()
+    );
+
+    // 真仓全量生产源码扫描。
+    let root = workspace_root();
+    let mut poison_hits = Vec::new();
+    let mut allow_hits = Vec::new();
+    let mut scan_dirs = vec![root.join("src-tauri/src")];
+    for entry in std::fs::read_dir(root.join("crates")).expect("读取 crates/ 失败") {
+        let dir = entry.expect("读取目录项失败").path();
+        if dir.is_dir() {
+            scan_dirs.push(dir.join("src"));
+        }
+    }
+
+    for dir in scan_dirs {
+        for file in rust_files(&dir) {
+            if file.file_name().and_then(|s| s.to_str()) == Some("tests.rs") {
+                continue;
+            }
+            let rel = file
+                .strip_prefix(&root)
+                .unwrap_or(&file)
+                .to_string_lossy()
+                .replace('\\', "/");
+            let src = std::fs::read_to_string(&file).expect("读取源码失败");
+            if rel != "crates/agent-core/src/sync.rs" {
+                for (line, what) in find_scattered_poison_recoveries(&src) {
+                    poison_hits.push(format!("{rel}:{line}: {what}"));
+                }
+            }
+            if rel != "src-tauri/src/commands.rs" {
+                for line in find_let_underscore_must_use_allows(&src) {
+                    allow_hits.push(format!("{rel}:{line}"));
+                }
+            }
+        }
+    }
+
+    assert!(
+        poison_hits.is_empty(),
+        "G-12：生产代码锁中毒恢复须统一调用 agent_core::{{lock,read,write}}_unpoisoned，发现散落写法：{poison_hits:#?}"
+    );
+    assert!(
+        allow_hits.is_empty(),
+        "G-12：除 src-tauri/src/commands.rs（Tauri 宏展开）外，生产代码禁止 allow/expect(clippy::let_underscore_must_use)：{allow_hits:#?}"
+    );
+}
+
+#[test]
+fn workspace_prod_sources_have_no_step_boundary_sentinel_or_heuristic_filter() {
+    let bad = "\
+impl StepTrace {
+    pub(super) fn boundary(step_index: u32) -> Self { Self::new(step_index) }
+}
+fn run() {
+    let _b = StepTrace::boundary(1);
+}
+fn is_step_boundary_marker() -> bool { false }
+";
+    assert_eq!(
+        find_boundary_sentinel_refs(bad, true),
+        vec![
+            (2, "fn boundary".to_owned()),
+            (5, "StepTrace::boundary".to_owned()),
+            (7, "is_step_boundary_marker".to_owned()),
+        ]
+    );
+    assert!(
+        find_boundary_sentinel_refs(
+            "// StepTrace::boundary & is_step_boundary_marker\nconst DOC: &str = \"StepTrace::boundary\";\n#[cfg(test)]\nmod t { fn is_step_boundary_marker() {} }\n",
+            true
+        )
+        .is_empty()
+    );
+
+    let root = workspace_root();
+    let mut scan_dirs = vec![root.join("src-tauri/src")];
+    for entry in std::fs::read_dir(root.join("crates")).expect("读取 crates/ 失败") {
+        let dir = entry.expect("读取目录项失败").path();
+        if dir.is_dir() {
+            scan_dirs.push(dir.join("src"));
+        }
+    }
+
+    let mut offending = Vec::new();
+    let mut scanned = 0usize;
+    for dir in scan_dirs {
+        for file in rust_files(&dir) {
+            if file.file_name().and_then(|s| s.to_str()) == Some("tests.rs") {
+                continue;
+            }
+            scanned += 1;
+            let rel = file
+                .strip_prefix(&root)
+                .unwrap_or(&file)
+                .to_string_lossy()
+                .replace('\\', "/");
+            let src = std::fs::read_to_string(&file).expect("读取源码失败");
+            let check_fn_boundary = rel.starts_with("crates/agent-core/src/runtime/");
+            for (line, what) in find_boundary_sentinel_refs(&src, check_fn_boundary) {
+                offending.push(format!("{rel}:{line}: {what}"));
+            }
+        }
+    }
+    assert!(scanned >= 10, "应扫描全仓生产源文件");
+    assert!(
+        offending.is_empty(),
+        "ADR-0024 第 2 节：全仓生产代码禁止残留或回潮 StepTrace::boundary / is_step_boundary_marker：{offending:#?}"
+    );
+}
