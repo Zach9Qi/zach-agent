@@ -1,18 +1,17 @@
-import { useCallback, useEffect, useRef, useState, type RefObject } from "react";
+import { useCallback, useEffect, useRef, useState } from "react";
 
-import { isCommittedUserMessage } from "@/features/chat/message-time";
+import { isCommittedUserMessage } from "@/features/chat/metrics/message-time";
 import { normalizeIpcError, previewRewind, rewindSession } from "@/services/chat";
 import type { RewindPreviewDto, RewindSessionResultDto } from "@/types/ipc-chat";
 import type { IpcError } from "@/types/ipc-common";
 import type { ChatMessage } from "@/types/ui-chat";
 
-import type { RunRegistry, SessionCoord } from "./session-helpers";
+import type { RewindCoordPort } from "./workbench-coordinator";
 
 export interface UseSessionRewindOptions {
   isDesktop: boolean;
   activeSessionId: string | null;
-  coordRef: RefObject<SessionCoord>;
-  runsRef: RefObject<RunRegistry>;
+  coord: RewindCoordPort;
   setSessionError: (sessionId: string, error: IpcError | null) => void;
   applyRewindResult: (result: RewindSessionResultDto) => void;
 }
@@ -30,8 +29,7 @@ interface PreviewingTarget {
 export function useSessionRewind({
   isDesktop,
   activeSessionId,
-  coordRef,
-  runsRef,
+  coord,
   setSessionError,
   applyRewindResult,
 }: UseSessionRewindOptions) {
@@ -74,10 +72,9 @@ export function useSessionRewind({
   const requestRewind = useCallback(
     (message: ChatMessage) => {
       if (!isDesktop) return;
-      const coord = coordRef.current;
-      const runs = runsRef.current;
-      const sessionId = coord.activeSessionId;
-      if (!sessionId) return;
+      const guard = coord.captureRewindGuard();
+      if (!guard) return;
+      const { sessionId } = guard;
       if (
         inFlightPreviewRef.current?.sessionId === sessionId ||
         submittingRef.current ||
@@ -85,11 +82,9 @@ export function useSessionRewind({
       ) {
         return;
       }
-      if (runs.activeRuns.has(sessionId)) return;
       if (!isCommittedUserMessage(message)) return;
 
       const reqSeq = ++previewSeqRef.current;
-      const startLoadSeq = coord.loadSeq;
       const target: PreviewingTarget = { sessionId, messageId: message.id, seq: reqSeq };
       inFlightPreviewRef.current = target;
       setPreviewingTarget(target);
@@ -101,13 +96,7 @@ export function useSessionRewind({
             if (mountedRef.current) setPreviewingTarget(null);
           }
           if (!mountedRef.current) return;
-          if (
-            previewSeqRef.current !== reqSeq ||
-            coord.activeSessionId !== sessionId ||
-            coord.loadSeq !== startLoadSeq ||
-            coord.deletedSessionIds.has(sessionId) ||
-            runs.activeRuns.has(sessionId)
-          ) {
+          if (previewSeqRef.current !== reqSeq || !coord.isRewindGuardValid(guard)) {
             return;
           }
           if (previewErrorSessionRef.current === sessionId) {
@@ -123,13 +112,7 @@ export function useSessionRewind({
             if (mountedRef.current) setPreviewingTarget(null);
           }
           if (!mountedRef.current) return;
-          if (
-            previewSeqRef.current !== reqSeq ||
-            coord.activeSessionId !== sessionId ||
-            coord.loadSeq !== startLoadSeq ||
-            coord.deletedSessionIds.has(sessionId) ||
-            runs.activeRuns.has(sessionId)
-          ) {
+          if (previewSeqRef.current !== reqSeq || !coord.isRewindGuardValid(guard)) {
             return;
           }
           previewErrorSessionRef.current = sessionId;
@@ -137,7 +120,7 @@ export function useSessionRewind({
         },
       );
     },
-    [activePreview, coordRef, isDesktop, runsRef, setSessionError],
+    [activePreview, coord, isDesktop, setSessionError],
   );
 
   const closeDialog = useCallback(() => {
@@ -154,7 +137,6 @@ export function useSessionRewind({
       return;
     }
     const { sessionId, messageId } = activePreview;
-    const coord = coordRef.current;
 
     submittingRef.current = true;
     setSubmitting(true);
@@ -173,7 +155,7 @@ export function useSessionRewind({
         }
         setPreview(null);
         setSubmitError(null);
-        if (coord.activeSessionId === sessionId) {
+        if (coord.isActiveSession(sessionId)) {
           setFocusComposerSignal((count) => count + 1);
         }
       },
@@ -184,7 +166,7 @@ export function useSessionRewind({
         setSubmitError(normalizeIpcError(error));
       },
     );
-  }, [activePreview, applyRewindResult, coordRef, isDesktop]);
+  }, [activePreview, applyRewindResult, coord, isDesktop]);
 
   return {
     preview: activePreview,

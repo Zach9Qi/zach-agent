@@ -1,5 +1,5 @@
 import { FolderOpen } from "lucide-react";
-import { lazy, Suspense, useEffect, useRef, useState } from "react";
+import { lazy, Suspense, useEffect } from "react";
 
 import { AppInfoPanel } from "@/features/app-info/AppInfoPanel";
 import { ChatWorkspace } from "@/features/chat/ChatWorkspace";
@@ -7,36 +7,17 @@ import { RewindConfirmDialog } from "@/features/chat/RewindConfirmDialog";
 import { SettingsView } from "@/features/settings/SettingsView";
 import { Sidebar } from "@/features/window-chrome/Sidebar";
 import { TitleBar } from "@/features/window-chrome/TitleBar";
-import { useWindowMaximized } from "@/features/window-chrome/use-window-maximized";
-import {
-  applyThemePreference,
-  readThemePreference,
-  saveThemePreference,
-  type ThemePreference,
-} from "@/lib/theme";
 import { attachScrollbarActivity } from "@/lib/ui/scrollbar-activity";
-import { useStickToBottom } from "@/lib/ui/use-stick-to-bottom";
 import { workspaceBasename } from "@/lib/workspace-path";
-import { isTauriDesktop } from "@/services/window";
-import type { SettingsTabId, WorkbenchView } from "@/types/ui-navigation";
 
-import {
-  createRunRegistry,
-  createSessionCoord,
-  type RunRegistry,
-  type SessionCoord,
-} from "./hooks/session-helpers";
-import { useChatSessions } from "./hooks/use-chat-sessions";
-import { useChatStreamRunner } from "./hooks/use-chat-stream-runner";
-import { useRuntimeSettings } from "./hooks/use-runtime-settings";
-import { useSessionApprovals } from "./hooks/use-session-approvals";
-import { useSessionRewind } from "./hooks/use-session-rewind";
-import { useSessionWorkspace } from "./hooks/use-session-workspace";
+import { useWorkbenchController } from "./hooks/use-workbench-controller";
 
 // 生产构建里 import.meta.env.DEV 被替换成 false，整个三元连同动态 import 一起作为死代码删除，
 // 样板页不会进 dist。静态 import 能否被摇树取决于模块副作用判断，不可靠（T-006 设计要点）。
 const DesignSpecimen = import.meta.env.DEV
-  ? lazy(() => import("@/dev/design-specimen/DesignSpecimen").then((m) => ({ default: m.DesignSpecimen })))
+  ? lazy(() =>
+      import("@/dev/design-specimen/DesignSpecimen").then((m) => ({ default: m.DesignSpecimen })),
+    )
   : null;
 
 function specimenRequested(): boolean {
@@ -44,138 +25,38 @@ function specimenRequested(): boolean {
 }
 
 function WorkbenchShell() {
-  const [isDesktop] = useState<boolean>(() => isTauriDesktop());
-  const [theme, setTheme] = useState<ThemePreference>(() => readThemePreference());
-  const [view, setView] = useState<WorkbenchView>("chat");
-  const [settingsTab, setSettingsTab] = useState<SettingsTabId>("general");
-  const [sidebarCollapsed, setSidebarCollapsed] = useState(false);
-
-  const coordRef = useRef<SessionCoord>(createSessionCoord());
-  const runsRef = useRef<RunRegistry>(createRunRegistry());
-
-  const approvals = useSessionApprovals(isDesktop);
-  const chatSessions = useChatSessions({
-    isDesktop,
-    coordRef,
-    runsRef,
-    pruneStaleApprovals: approvals.pruneStaleApprovals,
-    clearSessionApprovals: approvals.clearSessionApprovals,
-  });
-  const workspace = useSessionWorkspace({
-    isDesktop,
-    sessions: chatSessions.sessions,
-    activeSessionId: chatSessions.activeSessionId,
-    coordRef,
-    runsRef,
-    onWorkspacePersisted: chatSessions.applyWorkspacePersisted,
-    onWorkspacePersistError: chatSessions.applyWorkspacePersistError,
-    onClearNewSessionWorkspaceError: chatSessions.clearNewSessionWorkspaceError,
-  });
-  const runtime = useRuntimeSettings({
-    isDesktop,
-    onApiKeyReady: chatSessions.clearMissingApiKeyErrors,
-  });
-  const rewind = useSessionRewind({
-    isDesktop,
-    activeSessionId: chatSessions.activeSessionId,
-    coordRef,
-    runsRef,
-    setSessionError: chatSessions.setSessionError,
-    applyRewindResult: chatSessions.applyRewindResult,
-  });
-  const windowMaximized = useWindowMaximized(
-    isDesktop && (runtime.effectivePlatform === "windows" || runtime.effectivePlatform === "linux"),
-  );
-
-  // 对话流贴底跟随：切换会话或进入新的空白会话时重新贴底。
-  const sessionKey = chatSessions.activeSessionId ?? `new:${chatSessions.newSessionViewId}`;
   const {
-    scrollRef: chatScrollRef,
-    contentRef: chatContentRef,
-    pinToBottom: pinChatToBottom,
-    isAtBottom: isChatAtBottom,
-  } = useStickToBottom(sessionKey);
-
-  const runner = useChatStreamRunner({
     isDesktop,
+    theme,
     view,
-    coordRef,
-    runsRef,
-    activeSessionId: chatSessions.activeSessionId,
-    newSessionViewId: chatSessions.newSessionViewId,
-    drafts: chatSessions.drafts,
-    transcripts: chatSessions.transcripts,
-    activeModel: runtime.runtimeStatus?.activeModel,
-    isWorkspaceSaving: workspace.isWorkspaceSaving,
-    getPendingNewWorkspace: workspace.getPendingNewWorkspace,
-    resetPendingWorkspace: workspace.resetPendingWorkspace,
+    settingsTab,
+    sidebarCollapsed,
+    sessionKey,
+    chatScrollRef,
+    chatContentRef,
+    isChatAtBottom,
     pinChatToBottom,
-    onRunStarted: runtime.refreshRuntimeStatus,
-    sessionsActions: {
-      setSessions: chatSessions.setSessions,
-      setTranscripts: chatSessions.setTranscripts,
-      setDrafts: chatSessions.setDrafts,
-      setSidebarError: chatSessions.setSidebarError,
-      setNewSessionError: chatSessions.setNewSessionError,
-      setLoadingSessionId: chatSessions.setLoadingSessionId,
-      setSessionError: chatSessions.setSessionError,
-      refreshSessionsList: chatSessions.refreshSessionsList,
-      focusAckSession: chatSessions.focusAckSession,
-    },
-    approvalsActions: {
-      recordApprovalRequested: approvals.recordApprovalRequested,
-      recordApprovalResolved: approvals.recordApprovalResolved,
-      abortRunApprovals: approvals.abortRunApprovals,
-    },
-  });
-
-  useEffect(() => {
-    applyThemePreference(theme);
-  }, [theme]);
-
-  function handleThemeChange(next: ThemePreference) {
-    saveThemePreference(next);
-    setTheme(next);
-  }
-
-  function openSettings(tab: SettingsTabId = "general") {
-    rewind.resetForSessionChange();
-    setSettingsTab(tab);
-    setView("settings");
-    runtime.refreshTerminalShells();
-  }
-
-  function handleNewSession() {
-    rewind.resetForSessionChange();
-    chatSessions.startNewSession();
-    workspace.resetPendingWorkspace();
-    setView("chat");
-  }
-
-  function handleSelectSession(sessionId: string) {
-    rewind.resetForSessionChange();
-    workspace.clearWorkspaceError();
-    setView("chat");
-    chatSessions.selectSession(sessionId);
-  }
-
-  async function handleDeleteSession(sessionId: string): Promise<boolean> {
-    if (chatSessions.activeSessionId === sessionId) {
-      rewind.resetForSessionChange();
-    }
-    const result = await chatSessions.deleteSessionById(sessionId);
-    if (result.clearedActive) {
-      workspace.resetPendingWorkspace();
-    }
-    return result.deleted;
-  }
+    windowMaximized,
+    runtime,
+    chatSessions,
+    workspace,
+    approvals,
+    rewind,
+    runner,
+    setView,
+    setSettingsTab,
+    setSidebarCollapsed,
+    handleThemeChange,
+    openSettings,
+    handleNewSession,
+    handleSelectSession,
+    handleDeleteSession,
+  } = useWorkbenchController();
 
   if (view === "settings") {
     return (
       <div className="h-screen overflow-hidden bg-surface-sidebar text-fg">
         <SettingsView
-          theme={theme}
-          onThemeChange={handleThemeChange}
           isDesktop={isDesktop}
           platform={runtime.effectivePlatform}
           activeTab={settingsTab}
@@ -190,23 +71,33 @@ function WorkbenchShell() {
               onToggleMaximize={windowMaximized.toggleMaximize}
             />
           )}
-          runtimeStatus={runtime.runtimeStatus}
-          runtimeLoading={runtime.runtimeLoading}
-          runtimeError={runtime.runtimeError}
-          securityPolicy={runtime.securityPolicy}
-          securityPolicyLoading={runtime.securityPolicyLoading}
-          securityPolicyError={runtime.securityPolicyError}
-          terminalShells={runtime.terminalShells}
-          terminalShellsLoading={runtime.terminalShellsLoading}
-          terminalShellsError={runtime.terminalShellsError}
-          onSaveProfile={runtime.handleSaveProfile}
-          onDeleteProfile={runtime.handleDeleteProfile}
-          onSyncModels={runtime.handleSyncModels}
-          onRefreshModels={runtime.handleRefreshModels}
-          onTestModel={runtime.handleTestModel}
-          onSetMaxSteps={runtime.handleSetMaxSteps}
-          onSetTerminalShell={runtime.handleSetTerminalShell}
-          onSaveSecurityPolicy={runtime.handleSaveSecurityPolicy}
+          appearance={{
+            theme,
+            onThemeChange: handleThemeChange,
+          }}
+          runtime={{
+            status: runtime.runtimeStatus,
+            loading: runtime.runtimeLoading,
+            error: runtime.runtimeError,
+            onSaveProfile: runtime.handleSaveProfile,
+            onDeleteProfile: runtime.handleDeleteProfile,
+            onSyncModels: runtime.handleSyncModels,
+            onRefreshModels: runtime.handleRefreshModels,
+            onTestModel: runtime.handleTestModel,
+            onSetMaxSteps: runtime.handleSetMaxSteps,
+          }}
+          security={{
+            policy: runtime.securityPolicy,
+            loading: runtime.securityPolicyLoading,
+            error: runtime.securityPolicyError,
+            onSavePolicy: runtime.handleSaveSecurityPolicy,
+          }}
+          terminal={{
+            shells: runtime.terminalShells,
+            loading: runtime.terminalShellsLoading,
+            error: runtime.terminalShellsError,
+            onSetShell: runtime.handleSetTerminalShell,
+          }}
           aboutSlot={
             <AppInfoPanel runtimeAvailable={isDesktop} platform={runtime.effectivePlatform} />
           }
@@ -271,36 +162,48 @@ function WorkbenchShell() {
             <ChatWorkspace
               sessionKey={sessionKey}
               isDesktop={isDesktop}
-              runtimeStatus={runtime.runtimeStatus}
-              runtimeLoading={runtime.runtimeLoading}
-              runtimeError={runtime.runtimeError}
-              sessionLoading={chatSessions.isCurrentSessionLoading}
-              messages={chatSessions.currentMessages}
-              draft={chatSessions.currentDraft}
-              isStreaming={runner.currentIsStreaming}
-              chatError={chatSessions.currentChatError}
-              workspaceRoot={workspace.currentWorkspaceRoot}
-              recentWorkspaces={workspace.recentWorkspaces}
-              workspaceSaving={workspace.workspaceSaving}
-              workspaceError={workspace.workspaceError}
-              approvals={approvals.getSessionApprovals(chatSessions.activeSessionId)}
-              onDraftChange={chatSessions.handleDraftChange}
-              onSend={runner.handleSend}
-              onStop={runner.handleStop}
               onOpenSettings={openSettings}
-              onSelectActiveModel={runtime.handleSelectActiveModel}
-              onSetReasoningEffort={runtime.handleSetReasoningEffort}
-              onSetModelFavorite={runtime.handleSetModelFavorite}
-              onPickWorkspace={workspace.handlePickWorkspace}
-              onSelectWorkspace={workspace.handleSelectWorkspace}
-              onClearWorkspace={workspace.handleClearWorkspace}
-              onClearWorkspaceError={workspace.clearWorkspaceError}
-              onResolveApproval={approvals.handleResolveApproval}
-              rewindBusy={rewind.rewindBusy}
-              onRequestRewind={rewind.requestRewind}
-              focusComposerSignal={rewind.focusComposerSignal}
-              showScrollToBottom={!isChatAtBottom}
-              onScrollToBottom={pinChatToBottom}
+              runtime={{
+                status: runtime.runtimeStatus,
+                loading: runtime.runtimeLoading,
+                error: runtime.runtimeError,
+                onSelectModel: runtime.handleSelectActiveModel,
+                onSetReasoningEffort: runtime.handleSetReasoningEffort,
+                onSetModelFavorite: runtime.handleSetModelFavorite,
+              }}
+              conversation={{
+                loading: chatSessions.isCurrentSessionLoading,
+                messages: chatSessions.currentMessages,
+                draft: chatSessions.currentDraft,
+                isStreaming: runner.currentIsStreaming,
+                error: chatSessions.currentChatError,
+                onDraftChange: chatSessions.handleDraftChange,
+                onSend: runner.handleSend,
+                onStop: runner.handleStop,
+                focusComposerSignal: rewind.focusComposerSignal,
+              }}
+              workspace={{
+                root: workspace.currentWorkspaceRoot,
+                recent: workspace.recentWorkspaces,
+                saving: workspace.workspaceSaving,
+                error: workspace.workspaceError,
+                onPick: workspace.handlePickWorkspace,
+                onSelect: workspace.handleSelectWorkspace,
+                onClear: workspace.handleClearWorkspace,
+                onClearError: workspace.clearWorkspaceError,
+              }}
+              approvals={{
+                items: approvals.getSessionApprovals(chatSessions.activeSessionId),
+                onResolve: approvals.handleResolveApproval,
+              }}
+              rewind={{
+                busy: rewind.rewindBusy,
+                onRequest: rewind.requestRewind,
+              }}
+              scroll={{
+                showToBottom: !isChatAtBottom,
+                onScrollToBottom: pinChatToBottom,
+              }}
             />
           </main>
         </div>

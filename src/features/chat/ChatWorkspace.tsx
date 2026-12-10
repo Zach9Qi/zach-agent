@@ -1,12 +1,5 @@
 import { ArrowDown, ArrowUp, ChevronsDown, Square } from "lucide-react";
-import {
-  Fragment,
-  useEffect,
-  useRef,
-  type FormEvent,
-  type KeyboardEvent,
-  type ReactNode,
-} from "react";
+import { useEffect, useRef, type FormEvent, type KeyboardEvent } from "react";
 
 import { Button } from "@/lib/ui/button";
 import { useAutoResizeTextarea } from "@/lib/ui/use-auto-resize-textarea";
@@ -15,84 +8,76 @@ import type { ReasoningEffort, RuntimeStatusDto } from "@/types/ipc-provider";
 import type { ApprovalCardItem, ChatMessage } from "@/types/ui-chat";
 import type { SettingsTabId } from "@/types/ui-navigation";
 
-import { ApprovalCard } from "./ApprovalCard";
-import { ChatEmptyState } from "./ChatEmptyState";
-import { MarkdownContent } from "./MarkdownContent";
-import {
-  formatMessageIsoDateTime,
-  formatMessageTimestamp,
-  getRewindDisabledReason,
-  isTerminalAssistantStatus,
-} from "./message-time";
-import { ModelSwitcher } from "./ModelSwitcher";
-import { computeSessionMetrics } from "./session-metrics";
-import { SessionMetricsBar } from "./SessionMetricsBar";
-import { formatStepStatusLabel } from "./step-format";
+import { ChatEmptyState } from "./composer/ChatEmptyState";
+import { WorkspacePicker } from "./composer/WorkspacePicker";
+import { ChatMessageList } from "./message/ChatMessageList";
+import { computeSessionMetrics } from "./metrics/session-metrics";
+import { SessionMetricsBar } from "./metrics/SessionMetricsBar";
+import { ModelSwitcher } from "./model-switcher/ModelSwitcher";
 import {
   approvalCardKey,
-  assignApprovalsToSteps,
   hasTimelineCarryingChatError,
   isPendingApproval,
   isVisibleFallbackApproval,
-  resolveStreamingPhase,
-  resolveTurnPresentation,
-} from "./step-projection";
-import { StepTimeline } from "./StepTimeline";
-import { UserMessageFooter } from "./UserMessageFooter";
-import { WorkspacePicker } from "./WorkspacePicker";
+} from "./timeline/step-projection";
+
+export interface ChatRuntimeSlice {
+  status: RuntimeStatusDto | null;
+  loading: boolean;
+  error: IpcError | null;
+  onSelectModel?: (profileId: string, model: string) => Promise<void>;
+  onSetReasoningEffort?: (effort: ReasoningEffort | null) => Promise<void>;
+  onSetModelFavorite?: (profileId: string, model: string, favorite: boolean) => Promise<void>;
+}
+
+export interface ChatConversationSlice {
+  loading?: boolean;
+  messages: ChatMessage[];
+  draft: string;
+  isStreaming: boolean;
+  error: IpcError | null;
+  onDraftChange: (value: string) => void;
+  onSend: () => void;
+  onStop: () => void;
+  focusComposerSignal?: number;
+}
+
+export interface ChatWorkspaceBindingSlice {
+  root?: string | null;
+  recent?: readonly string[];
+  saving?: boolean;
+  error?: IpcError | null;
+  onPick?: () => Promise<boolean>;
+  onSelect?: (path: string) => Promise<boolean>;
+  onClear?: () => Promise<boolean>;
+  onClearError?: () => void;
+}
+
+export interface ChatApprovalSlice {
+  items?: readonly ApprovalCardItem[];
+  onResolve?: (item: ApprovalCardItem, decision: ApprovalDecision) => void;
+}
+
+export interface ChatRewindSlice {
+  busy?: boolean;
+  onRequest?: (message: ChatMessage) => void;
+}
+
+export interface ChatScrollSlice {
+  showToBottom?: boolean;
+  onScrollToBottom?: () => void;
+}
 
 export interface ChatWorkspaceProps {
   sessionKey?: string;
   isDesktop: boolean;
-  runtimeStatus: RuntimeStatusDto | null;
-  runtimeLoading: boolean;
-  runtimeError: IpcError | null;
-  sessionLoading?: boolean;
-  messages: ChatMessage[];
-  draft: string;
-  isStreaming: boolean;
-  chatError: IpcError | null;
-  workspaceRoot?: string | null;
-  recentWorkspaces?: readonly string[];
-  workspaceSaving?: boolean;
-  workspaceError?: IpcError | null;
-  approvals?: readonly ApprovalCardItem[];
-  onDraftChange: (value: string) => void;
-  onSend: () => void;
-  onStop: () => void;
+  runtime: ChatRuntimeSlice;
+  conversation: ChatConversationSlice;
+  workspace?: ChatWorkspaceBindingSlice;
+  approvals?: ChatApprovalSlice;
+  rewind?: ChatRewindSlice;
+  scroll?: ChatScrollSlice;
   onOpenSettings: (tab?: SettingsTabId) => void;
-  onSelectActiveModel?: (profileId: string, model: string) => Promise<void>;
-  onSetReasoningEffort?: (effort: ReasoningEffort | null) => Promise<void>;
-  onSetModelFavorite?: (profileId: string, model: string, favorite: boolean) => Promise<void>;
-  onPickWorkspace?: () => Promise<boolean>;
-  onSelectWorkspace?: (path: string) => Promise<boolean>;
-  onClearWorkspace?: () => Promise<boolean>;
-  onClearWorkspaceError?: () => void;
-  onResolveApproval?: (item: ApprovalCardItem, decision: ApprovalDecision) => void;
-  rewindBusy?: boolean;
-  onRequestRewind?: (message: ChatMessage) => void;
-  focusComposerSignal?: number;
-  showScrollToBottom?: boolean;
-  onScrollToBottom?: () => void;
-}
-
-// 用户消息不解析 Markdown（spec T-031 Q1）：按双换行分段、单换行折行安全渲染，严禁拼接原始 HTML。
-// 用户常粘贴日志、路径和带 `*`、`#`、`_` 的片段，原样显示才与输入框里看到的一致。
-function renderParagraphs(text: string): ReactNode {
-  const paragraphs = text.split(/\n{2,}/);
-  return paragraphs.map((paragraph, paragraphIndex) => {
-    const lines = paragraph.split("\n");
-    return (
-      <p key={paragraphIndex} className="break-words">
-        {lines.map((line, lineIndex) => (
-          <Fragment key={lineIndex}>
-            {lineIndex > 0 && <br />}
-            {line}
-          </Fragment>
-        ))}
-      </p>
-    );
-  });
 }
 
 function formatErrorHint(error: IpcError): string {
@@ -114,15 +99,6 @@ function formatErrorHint(error: IpcError): string {
   }
 }
 
-// 运行态汇总条展示实时阶段（含审批暂停与等待首字），终态展示状态步数前缀，耗时与真实上下行 Token 由 StepTimeline 微分组承接。
-function summaryLabelForTurn(message: ChatMessage, hasPendingApproval: boolean): string {
-  const steps = message.steps ?? [];
-  if (message.status === "streaming") {
-    return resolveStreamingPhase(message, hasPendingApproval);
-  }
-  return formatStepStatusLabel(steps, message.status);
-}
-
 const NOOP_ASYNC_FALSE = async () => false;
 const NOOP_ASYNC_VOID = async () => undefined;
 const NOOP = () => undefined;
@@ -131,37 +107,36 @@ const NOOP = () => undefined;
 export function ChatWorkspace({
   sessionKey = "default",
   isDesktop,
-  runtimeStatus,
-  runtimeLoading,
-  runtimeError,
-  sessionLoading = false,
-  messages,
-  draft,
-  isStreaming,
-  chatError,
-  workspaceRoot = null,
-  recentWorkspaces = [],
-  workspaceSaving = false,
-  workspaceError = null,
-  approvals = [],
-  onDraftChange,
-  onSend,
-  onStop,
+  runtime,
+  conversation,
+  workspace,
+  approvals,
+  rewind,
+  scroll,
   onOpenSettings,
-  onSelectActiveModel = NOOP_ASYNC_VOID,
-  onSetReasoningEffort = NOOP_ASYNC_VOID,
-  onSetModelFavorite = NOOP_ASYNC_VOID,
-  onPickWorkspace = NOOP_ASYNC_FALSE,
-  onSelectWorkspace = NOOP_ASYNC_FALSE,
-  onClearWorkspace = NOOP_ASYNC_FALSE,
-  onClearWorkspaceError = NOOP,
-  onResolveApproval = NOOP,
-  rewindBusy = false,
-  onRequestRewind = NOOP,
-  focusComposerSignal = 0,
-  showScrollToBottom = false,
-  onScrollToBottom = NOOP,
 }: ChatWorkspaceProps) {
+  const sessionLoading = conversation.loading ?? false;
+  const { messages, draft, isStreaming, error: chatError } = conversation;
+  const focusComposerSignal = conversation.focusComposerSignal ?? 0;
+
+  const workspaceRoot = workspace?.root ?? null;
+  const recentWorkspaces = workspace?.recent ?? [];
+  const workspaceSaving = workspace?.saving ?? false;
+  const workspaceError = workspace?.error ?? null;
+  const onPickWorkspace = workspace?.onPick ?? NOOP_ASYNC_FALSE;
+  const onSelectWorkspace = workspace?.onSelect ?? NOOP_ASYNC_FALSE;
+  const onClearWorkspace = workspace?.onClear ?? NOOP_ASYNC_FALSE;
+  const onClearWorkspaceError = workspace?.onClearError ?? NOOP;
+
+  const approvalItems = approvals?.items ?? [];
+  const onResolveApproval = approvals?.onResolve ?? NOOP;
+
+  const rewindBusy = rewind?.busy ?? false;
+  const onRequestRewind = rewind?.onRequest ?? NOOP;
+
+  const showScrollToBottom = scroll?.showToBottom ?? false;
+  const onScrollToBottom = scroll?.onScrollToBottom ?? NOOP;
+
   const textareaRef = useRef<HTMLTextAreaElement>(null);
   const handledFocusSignalRef = useRef(focusComposerSignal);
   useAutoResizeTextarea(textareaRef, draft);
@@ -187,33 +162,22 @@ export function ChatWorkspace({
     !rewindBusy &&
     draft.trim() !== "";
 
-  const hasPendingApproval = approvals.some(isPendingApproval);
+  const hasPendingApproval = approvalItems.some(isPendingApproval);
 
   // 多张待审批卡并存时仅让当前可见会话的最新一张待审批卡获得默认焦点（patterns.md 第 5 节）。
   let latestPendingKey: string | null = null;
-  for (let i = approvals.length - 1; i >= 0; i -= 1) {
-    const candidate = approvals[i];
+  for (let i = approvalItems.length - 1; i >= 0; i -= 1) {
+    const candidate = approvalItems[i];
     if (candidate && candidate.status === "pending") {
       latestPendingKey = approvalCardKey(candidate);
       break;
     }
   }
 
-  const matchedApprovalKeys = new Set<string>();
-  const approvalsByRunId = new Map<string, ApprovalCardItem[]>();
-  for (const item of approvals) {
-    const list = approvalsByRunId.get(item.runId);
-    if (list) {
-      list.push(item);
-    } else {
-      approvalsByRunId.set(item.runId, [item]);
-    }
-  }
-
   function handleSubmit(event: FormEvent<HTMLFormElement>) {
     event.preventDefault();
     if (canSend) {
-      onSend();
+      conversation.onSend();
     }
   }
 
@@ -221,140 +185,20 @@ export function ChatWorkspace({
     if (event.key === "Escape" && isStreaming) {
       event.preventDefault();
       event.stopPropagation();
-      onStop();
+      conversation.onStop();
       return;
     }
     if (event.key === "Enter" && !event.shiftKey && !event.nativeEvent.isComposing) {
       event.preventDefault();
       if (canSend) {
-        onSend();
+        conversation.onSend();
       }
     }
   }
 
-  const timelineCarriesChatError = hasTimelineCarryingChatError(messages, chatError, approvals);
+  const timelineCarriesChatError = hasTimelineCarryingChatError(messages, chatError, approvalItems);
   const showComposerError = chatError !== null && !timelineCarriesChatError;
-
-  const renderedMessages = messages.map((message, messageIndex) => {
-    if (message.role === "user") {
-      const rewindDisabledReason = getRewindDisabledReason(message, {
-        isDesktop,
-        isStreaming,
-        sessionLoading,
-      });
-      return (
-        <div key={message.id} data-message-role="user" className="group flex flex-col items-end">
-          <div className="max-w-[78%] space-y-3 rounded-lg border border-accent-border bg-accent-tint px-4 py-2.5 text-body text-fg">
-            {renderParagraphs(message.content)}
-          </div>
-          <UserMessageFooter
-            message={message}
-            rewindDisabledReason={rewindDisabledReason}
-            rewindBusy={rewindBusy}
-            onRewind={onRequestRewind}
-          />
-        </div>
-      );
-    }
-
-    const turnApprovals = message.runId ? (approvalsByRunId.get(message.runId) ?? []) : [];
-    for (const card of turnApprovals) {
-      matchedApprovalKeys.add(approvalCardKey(card));
-    }
-    const steps = message.steps ?? [];
-    const { byStepId: stepApprovals, unmatched: rawTurnFallbackApprovals } = assignApprovalsToSteps(
-      steps,
-      turnApprovals,
-    );
-    const turnFallbackApprovals = rawTurnFallbackApprovals.filter(isVisibleFallbackApproval);
-    const hasTurnPendingApproval = turnApprovals.some(isPendingApproval);
-    const { closingStepId, closingText } = resolveTurnPresentation(message);
-
-    const isLatestTurn = messageIndex === messages.length - 1;
-    const timelineAlertError =
-      isLatestTurn && timelineCarriesChatError && chatError ? chatError.message : undefined;
-    const assistantFormattedTime = isTerminalAssistantStatus(message.status)
-      ? formatMessageTimestamp(message.createdAtMs)
-      : null;
-    const assistantIsoDateTime =
-      assistantFormattedTime !== null ? formatMessageIsoDateTime(message.createdAtMs) : undefined;
-
-    return (
-      <article
-        key={message.id}
-        data-message-role="assistant"
-        className="space-y-3 text-body text-fg"
-      >
-        {steps.length > 0 && (
-          <StepTimeline
-            steps={steps}
-            summary={summaryLabelForTurn(message, hasTurnPendingApproval)}
-            {...(message.usage !== undefined ? { summaryUsage: message.usage } : {})}
-            hasPendingApproval={hasTurnPendingApproval}
-            running={message.status === "streaming"}
-            {...(message.status !== undefined ? { status: message.status } : {})}
-            closingStepId={closingStepId}
-            workspaceRoot={workspaceRoot}
-            approvalsByStepId={stepApprovals}
-            latestPendingApprovalKey={latestPendingKey}
-            alertError={timelineAlertError}
-            onResolveApproval={onResolveApproval}
-          />
-        )}
-        {turnFallbackApprovals.map((card) => {
-          const key = approvalCardKey(card);
-          return (
-            <ApprovalCard
-              key={key}
-              item={card}
-              workspaceRoot={workspaceRoot}
-              autoFocus={key === latestPendingKey}
-              onResolve={onResolveApproval}
-            />
-          );
-        })}
-        {closingText !== null && <MarkdownContent content={closingText} />}
-        {message.status === "streaming" &&
-          steps.length === 0 &&
-          turnFallbackApprovals.length === 0 && (
-            <p role="status" className="flex items-center gap-2 text-ui text-fg-secondary">
-              <span
-                className="size-1.5 rounded-full bg-accent dot-accent-halo animate-breathe"
-                aria-hidden
-              />
-              <span>{resolveStreamingPhase(message, hasTurnPendingApproval)}</span>
-            </p>
-          )}
-        {message.status === "cancelled" && (
-          <p className="text-meta text-fg-secondary">已停止生成</p>
-        )}
-        {message.status === "max_steps_exceeded" && (
-          <p className="text-meta text-fg-secondary">已达到单轮最大步数上限</p>
-        )}
-        {message.status === "failed" &&
-          steps.length === 0 &&
-          closingText === null &&
-          message.content.length === 0 && (
-            <p className="text-meta text-fg-secondary">本次回复未完成</p>
-          )}
-        {assistantFormattedTime !== null && (
-          <div className="flex items-center justify-start">
-            <time
-              dateTime={assistantIsoDateTime}
-              className="select-none text-meta text-fg-secondary tabular-nums"
-            >
-              {assistantFormattedTime}
-            </time>
-          </div>
-        )}
-      </article>
-    );
-  });
-
-  const orphanApprovals = approvals.filter(
-    (item) => !matchedApprovalKeys.has(approvalCardKey(item)) && isVisibleFallbackApproval(item),
-  );
-  const hasConversation = messages.length > 0 || orphanApprovals.length > 0;
+  const hasConversation = messages.length > 0 || approvalItems.some(isVisibleFallbackApproval);
   const sessionMetrics = computeSessionMetrics(messages);
   const scrollToBottomLabel = isStreaming ? "回到底部（正在生成）" : "回到底部";
 
@@ -405,7 +249,7 @@ export function ChatWorkspace({
         aria-label="输入消息"
         rows={1}
         value={draft}
-        onChange={(event) => onDraftChange(event.target.value)}
+        onChange={(event) => conversation.onDraftChange(event.target.value)}
         onKeyDown={handleKeyDown}
         placeholder={
           !isDesktop
@@ -419,11 +263,11 @@ export function ChatWorkspace({
       <div className="mt-2 flex items-center gap-1.5 border-t border-hairline pt-2">
         <ModelSwitcher
           isDesktop={isDesktop}
-          runtimeStatus={runtimeStatus}
-          runtimeLoading={runtimeLoading}
-          onSelectModel={onSelectActiveModel}
-          onSetReasoningEffort={onSetReasoningEffort}
-          onSetModelFavorite={onSetModelFavorite}
+          runtimeStatus={runtime.status}
+          runtimeLoading={runtime.loading}
+          onSelectModel={runtime.onSelectModel ?? NOOP_ASYNC_VOID}
+          onSetReasoningEffort={runtime.onSetReasoningEffort ?? NOOP_ASYNC_VOID}
+          onSetModelFavorite={runtime.onSetModelFavorite ?? NOOP_ASYNC_VOID}
           onOpenSettings={() => onOpenSettings("providers")}
         />
         <WorkspacePicker
@@ -444,7 +288,7 @@ export function ChatWorkspace({
             variant={hasPendingApproval ? "outline" : "ink"}
             aria-label="停止生成"
             className="ml-auto size-8 rounded-full"
-            onClick={onStop}
+            onClick={conversation.onStop}
           >
             <Square size={12} strokeWidth={1.6} aria-hidden className="fill-current" />
           </Button>
@@ -468,31 +312,27 @@ export function ChatWorkspace({
       {!hasConversation ? (
         <ChatEmptyState
           isDesktop={isDesktop}
-          runtimeStatus={runtimeStatus}
-          runtimeLoading={runtimeLoading}
-          runtimeError={runtimeError}
+          runtimeStatus={runtime.status}
+          runtimeLoading={runtime.loading}
+          runtimeError={runtime.error}
           sessionLoading={sessionLoading}
           onOpenSettings={onOpenSettings}
         />
       ) : (
-        <div
-          aria-label="对话记录"
-          className="mx-auto flex w-full max-w-[840px] flex-1 flex-col gap-7 px-6 pt-6 pb-8"
-        >
-          {renderedMessages}
-          {orphanApprovals.map((card) => {
-            const key = approvalCardKey(card);
-            return (
-              <ApprovalCard
-                key={key}
-                item={card}
-                workspaceRoot={workspaceRoot}
-                autoFocus={key === latestPendingKey}
-                onResolve={onResolveApproval}
-              />
-            );
-          })}
-        </div>
+        <ChatMessageList
+          isDesktop={isDesktop}
+          isStreaming={isStreaming}
+          sessionLoading={sessionLoading}
+          messages={messages}
+          approvals={approvalItems}
+          workspaceRoot={workspaceRoot}
+          chatError={chatError}
+          timelineCarriesChatError={timelineCarriesChatError}
+          latestPendingKey={latestPendingKey}
+          rewindBusy={rewindBusy}
+          onResolveApproval={onResolveApproval}
+          onRequestRewind={onRequestRewind}
+        />
       )}
 
       {/* 停靠层整宽铺满：输入舱是悬浮层，正文会从它下方 16px 底缝与阅读列两侧露出半截行，
@@ -523,7 +363,12 @@ export function ChatWorkspace({
                   onClick={onScrollToBottom}
                 >
                   {isStreaming ? (
-                    <ChevronsDown size={16} strokeWidth={1.6} aria-hidden className="text-accent animate-breathe" />
+                    <ChevronsDown
+                      size={16}
+                      strokeWidth={1.6}
+                      aria-hidden
+                      className="text-accent animate-breathe"
+                    />
                   ) : (
                     <ArrowDown size={16} strokeWidth={1.6} aria-hidden />
                   )}

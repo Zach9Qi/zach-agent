@@ -2,10 +2,11 @@ import { Clock, Star } from "lucide-react";
 import type { RefObject } from "react";
 
 import { cn } from "@/lib/cn";
+import { tokenizeQuery } from "@/lib/search-query";
 import { Button } from "@/lib/ui/button";
+import { SearchField } from "@/lib/ui/search-field";
 import { ProviderIcon } from "@/shared/provider-icon";
 import { profileAvailableModels } from "@/shared/provider-models";
-import { SearchField } from "@/lib/ui/search-field";
 import type { ProviderProfileDto } from "@/types/ipc-provider";
 
 import {
@@ -15,6 +16,7 @@ import {
   type FilteredProviderGroup,
 } from "./model-switcher-filter";
 import { ModelSwitcherRow } from "./ModelSwitcherRow";
+import type { RightPaneData } from "./use-model-switcher";
 
 export interface ModelSwitcherSidebarProps {
   effectiveTab: string;
@@ -83,9 +85,7 @@ export function ModelSwitcherSidebar({
             <Clock size={14} strokeWidth={1.6} aria-hidden className="shrink-0" />
             <span className="truncate">最近使用</span>
           </span>
-          <span className="shrink-0 text-meta text-fg-secondary tabular-nums">
-            {recentCount}个
-          </span>
+          <span className="shrink-0 text-meta text-fg-secondary tabular-nums">{recentCount}个</span>
         </button>
       </div>
 
@@ -246,6 +246,116 @@ export function ModelSwitcherGlobalResults({
           ))}
         </div>
       )}
+    </div>
+  );
+}
+
+export interface ModelSwitcherRightPaneProps {
+  effectiveTab: string;
+  selectedProvider: ProviderProfileDto | null;
+  localQuery: string;
+  data: RightPaneData;
+  activeProfileId: string | null;
+  activeModel: string | null;
+  busy: boolean;
+  canToggleFavorite: boolean;
+  localSearchRef: RefObject<HTMLInputElement | null>;
+  resolveDisplayedFavorite: (rowKey: string) => boolean;
+  onLocalQueryChange: (next: string) => void;
+  onPick: (profileId: string, model: string) => void;
+  onToggleFavorite: (profile: ProviderProfileDto, model: string) => void;
+}
+
+export function ModelSwitcherRightPane({
+  effectiveTab,
+  selectedProvider,
+  localQuery,
+  data,
+  activeProfileId,
+  activeModel,
+  busy,
+  canToggleFavorite,
+  localSearchRef,
+  resolveDisplayedFavorite,
+  onLocalQueryChange,
+  onPick,
+  onToggleFavorite,
+}: ModelSwitcherRightPaneProps) {
+  const trimmedLocalQuery = localQuery.trim();
+  const isLocalSearching = tokenizeQuery(localQuery).length > 0;
+
+  return (
+    <div className="flex min-w-0 flex-1 flex-col bg-surface-raised">
+      <div className="flex shrink-0 items-center gap-2 border-b border-hairline px-2 py-1.5">
+        <SearchField
+          inputRef={localSearchRef}
+          value={data.totalCount === 0 ? "" : localQuery}
+          onValueChange={onLocalQueryChange}
+          aria-label="搜索当前列表模型"
+          clearLabel="清空当前列表搜索"
+          placeholder={data.placeholder}
+          disabled={data.totalCount === 0}
+          size="sm"
+          surface="subtle"
+          preventEnterSubmit
+        />
+        {selectedProvider && !selectedProvider.apiKeyConfigured && (
+          <span className="shrink-0 text-meta text-warning">未配密钥</span>
+        )}
+        {isLocalSearching && data.totalCount > 0 && (
+          <span className="shrink-0 text-meta text-fg-secondary tabular-nums">
+            {data.entries.length}/{data.totalCount}
+          </span>
+        )}
+      </div>
+
+      <div className="min-h-0 flex-1 overflow-y-auto p-1.5">
+        {data.totalCount === 0 ? (
+          <div className="flex h-full flex-col items-center justify-center gap-1.5 px-4 text-center">
+            {effectiveTab === FAVORITES_TAB ? (
+              <>
+                <Star size={20} strokeWidth={1.6} aria-hidden className="text-fg-tertiary" />
+                <p className="text-ui text-fg-secondary">暂无收藏模型</p>
+                <p className="text-meta text-fg-secondary">点击模型右侧星标即可加入收藏</p>
+              </>
+            ) : effectiveTab === RECENT_TAB ? (
+              <>
+                <Clock size={20} strokeWidth={1.6} aria-hidden className="text-fg-tertiary" />
+                <p className="text-ui text-fg-secondary">暂无最近使用记录</p>
+                <p className="text-meta text-fg-secondary">发送消息后将按最近使用顺序记录在此</p>
+              </>
+            ) : (
+              <p className="text-meta text-fg-secondary">暂无可用模型</p>
+            )}
+          </div>
+        ) : data.entries.length === 0 ? (
+          <div className="flex h-full flex-col items-center justify-center gap-2 px-4 text-center">
+            <span className="max-w-full text-meta text-fg-secondary break-all">
+              未找到匹配“{trimmedLocalQuery}”的模型
+            </span>
+            <Button variant="plain" size="xs" onClick={() => onLocalQueryChange("")}>
+              清空筛选
+            </Button>
+          </div>
+        ) : (
+          <ul className="space-y-0.5">
+            {data.entries.map((entry) => (
+              <ModelSwitcherRow
+                key={entry.key}
+                profile={entry.profile}
+                model={entry.model}
+                selected={entry.profile.id === activeProfileId && entry.model === activeModel}
+                isFavorite={resolveDisplayedFavorite(entry.key)}
+                showProviderMeta={data.showProviderMeta}
+                busy={busy}
+                canToggleFavorite={canToggleFavorite}
+                onPick={() => onPick(entry.profile.id, entry.model)}
+                onToggleFavorite={() => onToggleFavorite(entry.profile, entry.model)}
+              />
+            ))}
+          </ul>
+        )}
+      </div>
     </div>
   );
 }

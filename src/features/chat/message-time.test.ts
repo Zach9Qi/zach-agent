@@ -6,7 +6,7 @@ import {
   getRewindDisabledReason,
   isCommittedUserMessage,
   isTerminalAssistantStatus,
-} from "./message-time";
+} from "./metrics/message-time";
 
 describe("message-time 工具", () => {
   it("按本地时区 24 小时制格式化 yyyy-MM-dd HH:mm:ss，非法或缺失返回 null", () => {

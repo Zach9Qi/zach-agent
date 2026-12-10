@@ -3,8 +3,8 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 
 import CHAT_SERVICE_SOURCE from "@/services/chat.ts?raw";
 
-import { buildStepRows } from "@/features/chat/step-projection";
-import { applyStepEvent } from "@/features/chat/step-reducer";
+import { buildStepRows } from "@/features/chat/timeline/step-projection";
+import { applyStepEvent } from "@/features/chat/timeline/step-reducer";
 import { fetchAppInfo } from "@/services/app-info";
 import {
   deleteProviderProfile,

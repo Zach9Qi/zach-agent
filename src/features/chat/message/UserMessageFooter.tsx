@@ -4,7 +4,7 @@ import { Button } from "@/lib/ui/button";
 import { useCopyFeedback } from "@/lib/ui/use-copy-feedback";
 import type { ChatMessage } from "@/types/ui-chat";
 
-import { formatMessageIsoDateTime, formatMessageTimestamp } from "./message-time";
+import { formatMessageIsoDateTime, formatMessageTimestamp } from "../metrics/message-time";
 
 export interface UserMessageFooterProps {
   message: ChatMessage;

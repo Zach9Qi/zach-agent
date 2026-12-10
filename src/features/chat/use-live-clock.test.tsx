@@ -1,8 +1,8 @@
 import { act, render, screen } from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
-import { computeLiveElapsedMs } from "./step-format";
-import { useLiveClock } from "./use-live-clock";
+import { useLiveClock } from "./metrics/use-live-clock";
+import { computeLiveElapsedMs } from "./timeline/step-format";
 
 function ClockProbe({ active, intervalMs }: { active: boolean; intervalMs?: number }) {
   const nowMs = useLiveClock(active, intervalMs);

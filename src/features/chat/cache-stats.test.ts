@@ -10,7 +10,7 @@ import {
   sessionCacheStats,
   stepCacheStats,
   turnCacheStats,
-} from "./cache-stats";
+} from "./metrics/cache-stats";
 
 function step(usage?: TokenUsageDto, liveUsage?: TimelineStep["liveUsage"]): Pick<TimelineStep, "usage" | "liveUsage"> {
   return {

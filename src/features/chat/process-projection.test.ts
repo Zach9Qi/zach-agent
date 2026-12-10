@@ -11,7 +11,7 @@ import {
   MIN_FOLDED_PREFIX_BLOCKS,
   RECENT_VISIBLE_BLOCKS,
   splitProcessBlocksForFolding,
-} from "./process-projection";
+} from "./timeline/process-projection";
 
 function makeReadStep(id: string, stepIndex: number, paths: string[], extra?: Partial<TimelineStep>): TimelineStep {
   return {

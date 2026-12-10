@@ -1,14 +1,8 @@
 {
-  "max_prod_lines": {
-    "src/features/settings/ProviderProfileDialog.tsx": 652
-  },
+  "max_prod_lines": {},
   "allow_too_many_lines": {},
   "max_inline_test_lines": {},
-  "component_complexity": {
-    "src/features/chat/ChatWorkspace.tsx#ChatWorkspaceProps": { "props": 32 },
-    "src/features/chat/ModelSwitcher.tsx#ModelSwitcher": { "useState": 9 },
-    "src/features/settings/SettingsView.tsx#SettingsViewProps": { "props": 27 }
-  },
+  "component_complexity": {},
   "dead_exports": [],
   "dead_reexports": {},
   "unused_css_tokens": []

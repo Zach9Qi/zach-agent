@@ -1,6 +1,6 @@
-import type { FrameBatcher } from "@/features/chat/frame-batcher";
-import { sumStepUsages } from "@/features/chat/step-format";
-import { joinStepTexts, mergeTerminalSteps } from "@/features/chat/step-reducer";
+import type { FrameBatcher } from "@/features/chat/timeline/frame-batcher";
+import { sumStepUsages } from "@/features/chat/timeline/step-format";
+import { joinStepTexts, mergeTerminalSteps } from "@/features/chat/timeline/step-reducer";
 import { firstNonEmptyLine } from "@/lib/format";
 import type {
   ChatStreamEnvelope,
@@ -20,6 +20,40 @@ export interface SessionTranscriptState {
   error: IpcError | null;
 }
 
+export interface RunAcceptedPayload {
+  ackSessionId: string;
+  runId: string;
+  workspaceRoot?: string;
+  sessionIdForRequest: string | null;
+  shouldFocusNewSession: boolean;
+  content: string;
+  userMessageId: string;
+  assistantMessageId: string;
+  activeModel?: string | null;
+}
+
+/** 面向 useChatStreamRunner 的领域写入端口，避免向外泄露内部 React setState。 */
+export interface StreamSessionSink {
+  clearLoadingState(): void;
+  clearPendingSessionError(sessionId: string | null): void;
+  applyRunAccepted(payload: RunAcceptedPayload): void;
+  commitUserMessage(
+    sessionId: string,
+    previousMessageId: string,
+    committed: { messageId: string; createdAtMs: number },
+  ): void;
+  updateAssistantMessage(
+    sessionId: string,
+    assistantMessageId: string,
+    updater: (item: ChatMessage) => ChatMessage,
+    overrideError?: IpcError,
+  ): void;
+  markSessionIdle(sessionId: string): void;
+  reportSessionError(sessionId: string, error: IpcError | null): void;
+  reportNewSessionStartError(error: IpcError, isStillOnOriginView: boolean): void;
+  refreshSessionsList(): void;
+}
+
 export type ToolOutputDeltaEnvelope = Extract<ChatStreamEnvelope, { type: "tool_output_delta" }>;
 
 export interface SessionRunState {
@@ -35,8 +69,8 @@ export interface SessionRunState {
   cancelRequestedBeforeAck: boolean;
 }
 
-// 暂存本进程内刚结束且尚未写入 Schema v1 表的非 completed 终态（failed / cancelled / max_steps_exceeded），
-// 切回后台已结束会话重新拉取 get_session_detail 时保留错误与终态，避免被 SQLite 静态 completed 覆盖。
+// 暂存本进程内刚结束且尚未写入持久化表的非 completed 终态（failed / cancelled / max_steps_exceeded），
+// 切回后台已结束会话重新拉取 get_session_detail 时保留错误与终态，避免被磁盘旧快照覆盖。
 export interface SessionTerminalSnapshot {
   outcome: RunFinishedOutcome;
   error?: IpcError;
@@ -47,47 +81,6 @@ export interface SessionTerminalSnapshot {
   runId: string;
   finishedAtMs: number;
   steps: TraceStepDto[];
-}
-
-// 跨会话列表、工作区与流式发送共享的同步协调状态（仅在事件回调与 effect 中读写，禁止在渲染期访问）。
-export interface SessionCoord {
-  activeSessionId: string | null;
-  newSessionViewId: number;
-  loadedSessionIds: Set<string>;
-  deletedSessionIds: Set<string>;
-  renamedTitles: Map<string, string>;
-  userActed: boolean;
-  loadSeq: number;
-  listSeq: number;
-}
-
-export interface RunRegistry {
-  activeRuns: Map<string, SessionRunState>;
-  pendingNewRuns: Map<number, SessionRunState>;
-  lastTerminal: Map<string, SessionTerminalSnapshot>;
-  messageSeq: number;
-}
-
-export function createSessionCoord(): SessionCoord {
-  return {
-    activeSessionId: null,
-    newSessionViewId: 0,
-    loadedSessionIds: new Set(),
-    deletedSessionIds: new Set(),
-    renamedTitles: new Map(),
-    userActed: false,
-    loadSeq: 0,
-    listSeq: 0,
-  };
-}
-
-export function createRunRegistry(): RunRegistry {
-  return {
-    activeRuns: new Map(),
-    pendingNewRuns: new Map(),
-    lastTerminal: new Map(),
-    messageSeq: 0,
-  };
 }
 
 export function detectFallbackPlatform(): Platform {
@@ -151,6 +144,108 @@ export function mergeInitialSessionsList(
     }
   }
   return sortSessionsByRecency([...byId.values()]);
+}
+
+export function upsertSessionSummary(
+  prev: readonly SessionSummaryDto[],
+  summary: SessionSummaryDto,
+  resortWhenUpdating = false,
+): SessionSummaryDto[] {
+  const exists = prev.some((item) => item.id === summary.id);
+  const next = exists
+    ? prev.map((item) => (item.id === summary.id ? summary : item))
+    : [summary, ...prev];
+  return !exists || resortWhenUpdating ? sortSessionsByRecency(next) : next;
+}
+
+export function upsertAcceptedSessionSummary(
+  prev: readonly SessionSummaryDto[],
+  params: {
+    ackSessionId: string;
+    content: string;
+    activeModel?: string | null;
+    workspaceRoot?: string;
+    now: number;
+  },
+): SessionSummaryDto[] {
+  const existing = prev.find((item) => item.id === params.ackSessionId);
+  if (existing) {
+    return sortSessionsByRecency(
+      prev.map((item) =>
+        item.id === params.ackSessionId
+          ? {
+              ...item,
+              ...(params.workspaceRoot !== undefined
+                ? { workspaceRoot: params.workspaceRoot }
+                : {}),
+              updatedAtMs: Math.max(item.updatedAtMs, params.now),
+              isActive: true,
+            }
+          : item,
+      ),
+    );
+  }
+  const created: SessionSummaryDto = {
+    id: params.ackSessionId,
+    title: deriveTitleFromContent(params.content),
+    ...(params.activeModel ? { model: params.activeModel } : {}),
+    ...(params.workspaceRoot !== undefined ? { workspaceRoot: params.workspaceRoot } : {}),
+    createdAtMs: params.now,
+    updatedAtMs: params.now,
+    isActive: true,
+  };
+  return sortSessionsByRecency([created, ...prev]);
+}
+
+export function appendAcceptedRunMessages(
+  prev: Record<string, SessionTranscriptState>,
+  params: {
+    ackSessionId: string;
+    runId: string;
+    content: string;
+    userMessageId: string;
+    assistantMessageId: string;
+  },
+): Record<string, SessionTranscriptState> {
+  const existing = prev[params.ackSessionId] ?? { messages: [], error: null };
+  return {
+    ...prev,
+    [params.ackSessionId]: {
+      error: null,
+      messages: [
+        ...existing.messages,
+        { id: params.userMessageId, role: "user", content: params.content },
+        {
+          id: params.assistantMessageId,
+          role: "assistant",
+          content: "",
+          status: "streaming",
+          runId: params.runId,
+        },
+      ],
+    },
+  };
+}
+
+export function updateAssistantMessageInTranscript(
+  prev: Record<string, SessionTranscriptState>,
+  sessionId: string,
+  assistantMessageId: string,
+  updater: (item: ChatMessage) => ChatMessage,
+  overrideError?: IpcError,
+): Record<string, SessionTranscriptState> {
+  const current = prev[sessionId];
+  if (!current) return prev;
+  return {
+    ...prev,
+    [sessionId]: {
+      ...current,
+      ...(overrideError !== undefined ? { error: overrideError } : {}),
+      messages: current.messages.map((item) =>
+        item.id === assistantMessageId ? updater(item) : item,
+      ),
+    },
+  };
 }
 
 // 收到后端 user_message_committed 后，原位替换转录内乐观用户消息的临时 ID 并写入权威落盘时间戳。
@@ -247,6 +342,19 @@ export function mergeDetailWithTerminal(
     ...(terminal.steps.length > 0 ? { steps: terminal.steps } : {}),
   });
   return merged;
+}
+
+export function updateInvalidWorkspaceError(
+  prev: Record<string, SessionTranscriptState>,
+  sessionId: string,
+  nextError: IpcError | null,
+): Record<string, SessionTranscriptState> {
+  const entry = prev[sessionId];
+  if (!entry || entry.error?.code !== "INVALID_WORKSPACE") return prev;
+  return {
+    ...prev,
+    [sessionId]: { ...entry, error: nextError },
+  };
 }
 
 export function clearMissingApiKeyError(

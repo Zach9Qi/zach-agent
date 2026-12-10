@@ -84,47 +84,54 @@ function renderWorkspace(overrides?: {
   return render(
     <ChatWorkspace
       isDesktop={overrides?.isDesktop ?? true}
-      runtimeStatus={
-        overrides && "runtimeStatus" in overrides ? (overrides.runtimeStatus ?? null) : readyStatus
-      }
-      runtimeLoading={false}
-      runtimeError={null}
-      messages={overrides?.messages ?? []}
-      draft={overrides?.draft ?? "测试输入"}
-      isStreaming={overrides?.isStreaming ?? false}
-      chatError={overrides?.chatError ?? null}
-      workspaceRoot={overrides?.workspaceRoot ?? null}
-      {...(overrides?.recentWorkspaces ? { recentWorkspaces: overrides.recentWorkspaces } : {})}
-      workspaceError={overrides?.workspaceError ?? null}
-      approvals={overrides?.approvals ?? []}
-      onDraftChange={overrides?.onDraftChange ?? vi.fn()}
-      onSend={overrides?.onSend ?? vi.fn()}
-      onStop={overrides?.onStop ?? vi.fn()}
       onOpenSettings={overrides?.onOpenSettings ?? vi.fn()}
-      {...(overrides?.onSelectActiveModel
-        ? { onSelectActiveModel: overrides.onSelectActiveModel }
-        : {})}
-      {...(overrides?.onSetReasoningEffort
-        ? { onSetReasoningEffort: overrides.onSetReasoningEffort }
-        : {})}
-      {...(overrides?.onSetModelFavorite
-        ? { onSetModelFavorite: overrides.onSetModelFavorite }
-        : {})}
-      {...(overrides?.onPickWorkspace ? { onPickWorkspace: overrides.onPickWorkspace } : {})}
-      {...(overrides?.onSelectWorkspace
-        ? { onSelectWorkspace: overrides.onSelectWorkspace }
-        : {})}
-      {...(overrides?.onClearWorkspace ? { onClearWorkspace: overrides.onClearWorkspace } : {})}
-      {...(overrides?.onResolveApproval ? { onResolveApproval: overrides.onResolveApproval } : {})}
-      {...(overrides?.rewindBusy !== undefined ? { rewindBusy: overrides.rewindBusy } : {})}
-      {...(overrides?.onRequestRewind ? { onRequestRewind: overrides.onRequestRewind } : {})}
-      {...(overrides?.focusComposerSignal !== undefined
-        ? { focusComposerSignal: overrides.focusComposerSignal }
-        : {})}
-      {...(overrides?.showScrollToBottom !== undefined
-        ? { showScrollToBottom: overrides.showScrollToBottom }
-        : {})}
-      {...(overrides?.onScrollToBottom ? { onScrollToBottom: overrides.onScrollToBottom } : {})}
+      runtime={{
+        status:
+          overrides && "runtimeStatus" in overrides ? (overrides.runtimeStatus ?? null) : readyStatus,
+        loading: false,
+        error: null,
+        ...(overrides?.onSelectActiveModel ? { onSelectModel: overrides.onSelectActiveModel } : {}),
+        ...(overrides?.onSetReasoningEffort
+          ? { onSetReasoningEffort: overrides.onSetReasoningEffort }
+          : {}),
+        ...(overrides?.onSetModelFavorite
+          ? { onSetModelFavorite: overrides.onSetModelFavorite }
+          : {}),
+      }}
+      conversation={{
+        messages: overrides?.messages ?? [],
+        draft: overrides?.draft ?? "测试输入",
+        isStreaming: overrides?.isStreaming ?? false,
+        error: overrides?.chatError ?? null,
+        onDraftChange: overrides?.onDraftChange ?? vi.fn(),
+        onSend: overrides?.onSend ?? vi.fn(),
+        onStop: overrides?.onStop ?? vi.fn(),
+        ...(overrides?.focusComposerSignal !== undefined
+          ? { focusComposerSignal: overrides.focusComposerSignal }
+          : {}),
+      }}
+      workspace={{
+        root: overrides?.workspaceRoot ?? null,
+        ...(overrides?.recentWorkspaces ? { recent: overrides.recentWorkspaces } : {}),
+        error: overrides?.workspaceError ?? null,
+        ...(overrides?.onPickWorkspace ? { onPick: overrides.onPickWorkspace } : {}),
+        ...(overrides?.onSelectWorkspace ? { onSelect: overrides.onSelectWorkspace } : {}),
+        ...(overrides?.onClearWorkspace ? { onClear: overrides.onClearWorkspace } : {}),
+      }}
+      approvals={{
+        items: overrides?.approvals ?? [],
+        ...(overrides?.onResolveApproval ? { onResolve: overrides.onResolveApproval } : {}),
+      }}
+      rewind={{
+        ...(overrides?.rewindBusy !== undefined ? { busy: overrides.rewindBusy } : {}),
+        ...(overrides?.onRequestRewind ? { onRequest: overrides.onRequestRewind } : {}),
+      }}
+      scroll={{
+        ...(overrides?.showScrollToBottom !== undefined
+          ? { showToBottom: overrides.showScrollToBottom }
+          : {}),
+        ...(overrides?.onScrollToBottom ? { onScrollToBottom: overrides.onScrollToBottom } : {}),
+      }}
     />,
   );
 }
@@ -162,17 +169,21 @@ describe("ChatWorkspace 键盘交互、流式状态与安全渲染", () => {
       <div onKeyDown={parentKeyDown}>
         <ChatWorkspace
           isDesktop
-          runtimeStatus={readyStatus}
-          runtimeLoading={false}
-          runtimeError={null}
-          messages={[]}
-          draft=""
-          isStreaming
-          chatError={null}
-          onDraftChange={vi.fn()}
-          onSend={vi.fn()}
-          onStop={onStop}
           onOpenSettings={vi.fn()}
+          runtime={{
+            status: readyStatus,
+            loading: false,
+            error: null,
+          }}
+          conversation={{
+            messages: [],
+            draft: "",
+            isStreaming: true,
+            error: null,
+            onDraftChange: vi.fn(),
+            onSend: vi.fn(),
+            onStop,
+          }}
         />
       </div>,
     );
@@ -201,37 +212,41 @@ describe("ChatWorkspace 键盘交互、流式状态与安全渲染", () => {
     rerender(
       <ChatWorkspace
         isDesktop
-        runtimeStatus={readyStatus}
-        runtimeLoading={false}
-        runtimeError={null}
-        messages={[
-          {
-            id: "a-1",
-            role: "assistant",
-            content: "第一段\n折行内容\n\n<img src=x onerror=alert(1)>",
-            status: "streaming",
-            isThinking: false,
-          },
-          {
-            id: "a-2",
-            role: "assistant",
-            content: "达到上限",
-            status: "max_steps_exceeded",
-          },
-          {
-            id: "a-3",
-            role: "assistant",
-            content: "",
-            status: "failed",
-          },
-        ]}
-        draft=""
-        isStreaming
-        chatError={null}
-        onDraftChange={vi.fn()}
-        onSend={vi.fn()}
-        onStop={vi.fn()}
         onOpenSettings={vi.fn()}
+        runtime={{
+          status: readyStatus,
+          loading: false,
+          error: null,
+        }}
+        conversation={{
+          messages: [
+                    {
+                      id: "a-1",
+                      role: "assistant",
+                      content: "第一段\n折行内容\n\n<img src=x onerror=alert(1)>",
+                      status: "streaming",
+                      isThinking: false,
+                    },
+                    {
+                      id: "a-2",
+                      role: "assistant",
+                      content: "达到上限",
+                      status: "max_steps_exceeded",
+                    },
+                    {
+                      id: "a-3",
+                      role: "assistant",
+                      content: "",
+                      status: "failed",
+                    },
+                  ],
+          draft: "",
+          isStreaming: true,
+          error: null,
+          onDraftChange: vi.fn(),
+          onSend: vi.fn(),
+          onStop: vi.fn(),
+        }}
       />,
     );
 
@@ -376,19 +391,25 @@ describe("ChatWorkspace 键盘交互、流式状态与安全渲染", () => {
     rerender(
       <ChatWorkspace
         isDesktop
-        runtimeStatus={readyStatus}
-        runtimeLoading={false}
-        runtimeError={null}
-        messages={[]}
-        draft=""
-        isStreaming={false}
-        chatError={{ code: "INTERNAL_ERROR", message: "工作区日志写入失败", retryable: false }}
-        onDraftChange={vi.fn()}
-        onSend={vi.fn()}
-        onStop={vi.fn()}
         onOpenSettings={vi.fn()}
-        onPickWorkspace={onPickWorkspace}
-        onClearWorkspace={onClearWorkspace}
+        runtime={{
+          status: readyStatus,
+          loading: false,
+          error: null,
+        }}
+        conversation={{
+          messages: [],
+          draft: "",
+          isStreaming: false,
+          error: { code: "INTERNAL_ERROR", message: "工作区日志写入失败", retryable: false },
+          onDraftChange: vi.fn(),
+          onSend: vi.fn(),
+          onStop: vi.fn(),
+        }}
+        workspace={{
+          onPick: onPickWorkspace,
+          onClear: onClearWorkspace,
+        }}
       />,
     );
     expect(screen.queryByRole("button", { name: "重选工作区" })).toBeNull();
@@ -439,18 +460,24 @@ describe("ChatWorkspace 键盘交互、流式状态与安全渲染", () => {
     rerender(
       <ChatWorkspace
         isDesktop
-        runtimeStatus={readyStatus}
-        runtimeLoading={false}
-        runtimeError={null}
-        messages={[]}
-        draft=""
-        isStreaming
-        chatError={null}
-        workspaceRoot="/repo/zach-agent"
-        onDraftChange={vi.fn()}
-        onSend={vi.fn()}
-        onStop={vi.fn()}
         onOpenSettings={vi.fn()}
+        runtime={{
+          status: readyStatus,
+          loading: false,
+          error: null,
+        }}
+        conversation={{
+          messages: [],
+          draft: "",
+          isStreaming: true,
+          error: null,
+          onDraftChange: vi.fn(),
+          onSend: vi.fn(),
+          onStop: vi.fn(),
+        }}
+        workspace={{
+          root: "/repo/zach-agent",
+        }}
       />,
     );
     expect(screen.getByRole("button", { name: "当前工作区：/repo/zach-agent" })).toBeDisabled();
@@ -459,18 +486,24 @@ describe("ChatWorkspace 键盘交互、流式状态与安全渲染", () => {
     rerender(
       <ChatWorkspace
         isDesktop
-        runtimeStatus={readyStatus}
-        runtimeLoading={false}
-        runtimeError={null}
-        messages={[]}
-        draft=""
-        isStreaming={false}
-        chatError={null}
-        workspaceRoot="/repo/zach-agent"
-        onDraftChange={vi.fn()}
-        onSend={vi.fn()}
-        onStop={vi.fn()}
         onOpenSettings={vi.fn()}
+        runtime={{
+          status: readyStatus,
+          loading: false,
+          error: null,
+        }}
+        conversation={{
+          messages: [],
+          draft: "",
+          isStreaming: false,
+          error: null,
+          onDraftChange: vi.fn(),
+          onSend: vi.fn(),
+          onStop: vi.fn(),
+        }}
+        workspace={{
+          root: "/repo/zach-agent",
+        }}
       />,
     );
     expect(screen.queryByRole("dialog", { name: "会话工作区" })).toBeNull();
@@ -479,17 +512,21 @@ describe("ChatWorkspace 键盘交互、流式状态与安全渲染", () => {
     rerender(
       <ChatWorkspace
         isDesktop={false}
-        runtimeStatus={null}
-        runtimeLoading={false}
-        runtimeError={null}
-        messages={[]}
-        draft=""
-        isStreaming={false}
-        chatError={null}
-        onDraftChange={vi.fn()}
-        onSend={vi.fn()}
-        onStop={vi.fn()}
         onOpenSettings={vi.fn()}
+        runtime={{
+          status: null,
+          loading: false,
+          error: null,
+        }}
+        conversation={{
+          messages: [],
+          draft: "",
+          isStreaming: false,
+          error: null,
+          onDraftChange: vi.fn(),
+          onSend: vi.fn(),
+          onStop: vi.fn(),
+        }}
       />,
     );
     await userEvent.click(screen.getByRole("button", { name: "绑定会话工作区" }));
@@ -601,17 +638,21 @@ describe("ChatWorkspace 键盘交互、流式状态与安全渲染", () => {
     rerender(
       <ChatWorkspace
         isDesktop={false}
-        runtimeStatus={null}
-        runtimeLoading={false}
-        runtimeError={null}
-        messages={[]}
-        draft=""
-        isStreaming={false}
-        chatError={null}
-        onDraftChange={vi.fn()}
-        onSend={vi.fn()}
-        onStop={vi.fn()}
         onOpenSettings={onOpenSettings}
+        runtime={{
+          status: null,
+          loading: false,
+          error: null,
+        }}
+        conversation={{
+          messages: [],
+          draft: "",
+          isStreaming: false,
+          error: null,
+          onDraftChange: vi.fn(),
+          onSend: vi.fn(),
+          onStop: vi.fn(),
+        }}
       />,
     );
     await userEvent.click(screen.getByRole("button", { name: "模型配置：模型（预览）" }));
@@ -640,46 +681,50 @@ describe("ChatWorkspace 键盘交互、流式状态与安全渲染", () => {
     rerender(
       <ChatWorkspace
         isDesktop
-        runtimeStatus={{
-          platform: "windows",
-          activeProfileId: "chat-relay",
-          activeModel: null,
-          reasoningEffort: null,
-          supportedReasoningEfforts: UNIVERSAL_EFFORTS,
-          maxSteps: null,
-          providerPresets: [],
-          favoriteModels: [],
-          recentModels: [],
-          profiles: [
-            {
-              id: "chat-relay",
-              name: "企业内部网关",
-              preset: "custom",
-              protocol: "openai_chat_completions",
-              baseUrl: "https://gw.internal",
-              custom: {
-                protocol: "openai_chat_completions",
-                baseUrl: "https://gw.internal",
-                includeUsage: true,
-              },
-              maxOutputTokens: null,
-              syncedModels: [],
-              customModels: [],
-              supportsModelListing: true,
-              apiKeyConfigured: true,
-            },
-          ],
-        }}
-        runtimeLoading={false}
-        runtimeError={null}
-        messages={[]}
-        draft=""
-        isStreaming={false}
-        chatError={null}
-        onDraftChange={vi.fn()}
-        onSend={vi.fn()}
-        onStop={vi.fn()}
         onOpenSettings={vi.fn()}
+        runtime={{
+          status: {
+                    platform: "windows",
+                    activeProfileId: "chat-relay",
+                    activeModel: null,
+                    reasoningEffort: null,
+                    supportedReasoningEfforts: UNIVERSAL_EFFORTS,
+                    maxSteps: null,
+                    providerPresets: [],
+                    favoriteModels: [],
+                    recentModels: [],
+                    profiles: [
+                      {
+                        id: "chat-relay",
+                        name: "企业内部网关",
+                        preset: "custom",
+                        protocol: "openai_chat_completions",
+                        baseUrl: "https://gw.internal",
+                        custom: {
+                          protocol: "openai_chat_completions",
+                          baseUrl: "https://gw.internal",
+                          includeUsage: true,
+                        },
+                        maxOutputTokens: null,
+                        syncedModels: [],
+                        customModels: [],
+                        supportsModelListing: true,
+                        apiKeyConfigured: true,
+                      },
+                    ],
+                  },
+          loading: false,
+          error: null,
+        }}
+        conversation={{
+          messages: [],
+          draft: "",
+          isStreaming: false,
+          error: null,
+          onDraftChange: vi.fn(),
+          onSend: vi.fn(),
+          onStop: vi.fn(),
+        }}
       />,
     );
     expect(screen.getByRole("heading", { level: 1, name: "尚未选择可用模型" })).toBeInTheDocument();
@@ -688,46 +733,50 @@ describe("ChatWorkspace 键盘交互、流式状态与安全渲染", () => {
     rerender(
       <ChatWorkspace
         isDesktop
-        runtimeStatus={{
-          platform: "windows",
-          activeProfileId: "chat-relay",
-          activeModel: "deepseek-chat",
-          reasoningEffort: null,
-          supportedReasoningEfforts: UNIVERSAL_EFFORTS,
-          maxSteps: null,
-          providerPresets: [],
-          favoriteModels: [],
-          recentModels: [],
-          profiles: [
-            {
-              id: "chat-relay",
-              name: "企业内部网关",
-              preset: "custom",
-              protocol: "openai_chat_completions",
-              baseUrl: "https://gw.internal",
-              custom: {
-                protocol: "openai_chat_completions",
-                baseUrl: "https://gw.internal",
-                includeUsage: true,
-              },
-              maxOutputTokens: null,
-              syncedModels: ["deepseek-chat"],
-              customModels: [],
-              supportsModelListing: true,
-              apiKeyConfigured: false,
-            },
-          ],
-        }}
-        runtimeLoading={false}
-        runtimeError={null}
-        messages={[]}
-        draft=""
-        isStreaming={false}
-        chatError={null}
-        onDraftChange={vi.fn()}
-        onSend={vi.fn()}
-        onStop={vi.fn()}
         onOpenSettings={vi.fn()}
+        runtime={{
+          status: {
+                    platform: "windows",
+                    activeProfileId: "chat-relay",
+                    activeModel: "deepseek-chat",
+                    reasoningEffort: null,
+                    supportedReasoningEfforts: UNIVERSAL_EFFORTS,
+                    maxSteps: null,
+                    providerPresets: [],
+                    favoriteModels: [],
+                    recentModels: [],
+                    profiles: [
+                      {
+                        id: "chat-relay",
+                        name: "企业内部网关",
+                        preset: "custom",
+                        protocol: "openai_chat_completions",
+                        baseUrl: "https://gw.internal",
+                        custom: {
+                          protocol: "openai_chat_completions",
+                          baseUrl: "https://gw.internal",
+                          includeUsage: true,
+                        },
+                        maxOutputTokens: null,
+                        syncedModels: ["deepseek-chat"],
+                        customModels: [],
+                        supportsModelListing: true,
+                        apiKeyConfigured: false,
+                      },
+                    ],
+                  },
+          loading: false,
+          error: null,
+        }}
+        conversation={{
+          messages: [],
+          draft: "",
+          isStreaming: false,
+          error: null,
+          onDraftChange: vi.fn(),
+          onSend: vi.fn(),
+          onStop: vi.fn(),
+        }}
       />,
     );
     expect(screen.getByRole("heading", { level: 1, name: "尚未配置 API 密钥" })).toBeInTheDocument();
@@ -738,17 +787,21 @@ describe("ChatWorkspace 键盘交互、流式状态与安全渲染", () => {
     rerender(
       <ChatWorkspace
         isDesktop
-        runtimeStatus={readyStatus}
-        runtimeLoading={false}
-        runtimeError={null}
-        messages={[]}
-        draft=""
-        isStreaming={false}
-        chatError={null}
-        onDraftChange={vi.fn()}
-        onSend={vi.fn()}
-        onStop={vi.fn()}
         onOpenSettings={vi.fn()}
+        runtime={{
+          status: readyStatus,
+          loading: false,
+          error: null,
+        }}
+        conversation={{
+          messages: [],
+          draft: "",
+          isStreaming: false,
+          error: null,
+          onDraftChange: vi.fn(),
+          onSend: vi.fn(),
+          onStop: vi.fn(),
+        }}
       />,
     );
     expect(screen.getByRole("heading", { level: 1, name: "开始新对话" })).toBeInTheDocument();
@@ -782,19 +835,23 @@ describe("ChatWorkspace 键盘交互、流式状态与安全渲染", () => {
       rerenderHolder.current?.(
         <ChatWorkspace
           isDesktop
-          runtimeStatus={currentStatus}
-          runtimeLoading={false}
-          runtimeError={null}
-          messages={[]}
-          draft=""
-          isStreaming
-          chatError={null}
-          onDraftChange={vi.fn()}
-          onSend={vi.fn()}
-          onStop={onStop}
           onOpenSettings={vi.fn()}
-          onSelectActiveModel={onSelectActiveModel}
-          onSetReasoningEffort={onSetReasoningEffort}
+          runtime={{
+            status: currentStatus,
+            loading: false,
+            error: null,
+            onSelectModel: onSelectActiveModel,
+            onSetReasoningEffort,
+          }}
+          conversation={{
+            messages: [],
+            draft: "",
+            isStreaming: true,
+            error: null,
+            onDraftChange: vi.fn(),
+            onSend: vi.fn(),
+            onStop,
+          }}
         />,
       );
     });
@@ -802,19 +859,23 @@ describe("ChatWorkspace 键盘交互、流式状态与安全渲染", () => {
     const rendered = render(
       <ChatWorkspace
         isDesktop
-        runtimeStatus={currentStatus}
-        runtimeLoading={false}
-        runtimeError={null}
-        messages={[]}
-        draft=""
-        isStreaming
-        chatError={null}
-        onDraftChange={vi.fn()}
-        onSend={vi.fn()}
-        onStop={onStop}
         onOpenSettings={vi.fn()}
-        onSelectActiveModel={onSelectActiveModel}
-        onSetReasoningEffort={onSetReasoningEffort}
+        runtime={{
+          status: currentStatus,
+          loading: false,
+          error: null,
+          onSelectModel: onSelectActiveModel,
+          onSetReasoningEffort,
+        }}
+        conversation={{
+          messages: [],
+          draft: "",
+          isStreaming: true,
+          error: null,
+          onDraftChange: vi.fn(),
+          onSend: vi.fn(),
+          onStop,
+        }}
       />,
     );
     rerenderHolder.current = rendered.rerender;
@@ -902,19 +963,23 @@ describe("ChatWorkspace 键盘交互、流式状态与安全渲染", () => {
       rerenderHolder.current?.(
         <ChatWorkspace
           isDesktop
-          runtimeStatus={currentStatus}
-          runtimeLoading={false}
-          runtimeError={null}
-          messages={[]}
-          draft=""
-          isStreaming={false}
-          chatError={null}
-          onDraftChange={vi.fn()}
-          onSend={vi.fn()}
-          onStop={vi.fn()}
           onOpenSettings={vi.fn()}
-          onSelectActiveModel={vi.fn().mockResolvedValue(undefined)}
-          onSetReasoningEffort={onSetReasoningEffort}
+          runtime={{
+            status: currentStatus,
+            loading: false,
+            error: null,
+            onSelectModel: vi.fn().mockResolvedValue(undefined),
+            onSetReasoningEffort,
+          }}
+          conversation={{
+            messages: [],
+            draft: "",
+            isStreaming: false,
+            error: null,
+            onDraftChange: vi.fn(),
+            onSend: vi.fn(),
+            onStop: vi.fn(),
+          }}
         />,
       );
     });
@@ -922,19 +987,23 @@ describe("ChatWorkspace 键盘交互、流式状态与安全渲染", () => {
     const rendered = render(
       <ChatWorkspace
         isDesktop
-        runtimeStatus={currentStatus}
-        runtimeLoading={false}
-        runtimeError={null}
-        messages={[]}
-        draft=""
-        isStreaming={false}
-        chatError={null}
-        onDraftChange={vi.fn()}
-        onSend={vi.fn()}
-        onStop={vi.fn()}
         onOpenSettings={vi.fn()}
-        onSelectActiveModel={vi.fn().mockResolvedValue(undefined)}
-        onSetReasoningEffort={onSetReasoningEffort}
+        runtime={{
+          status: currentStatus,
+          loading: false,
+          error: null,
+          onSelectModel: vi.fn().mockResolvedValue(undefined),
+          onSetReasoningEffort,
+        }}
+        conversation={{
+          messages: [],
+          draft: "",
+          isStreaming: false,
+          error: null,
+          onDraftChange: vi.fn(),
+          onSend: vi.fn(),
+          onStop: vi.fn(),
+        }}
       />,
     );
     rerenderHolder.current = rendered.rerender;
@@ -988,19 +1057,23 @@ describe("ChatWorkspace 键盘交互、流式状态与安全渲染", () => {
         rerenderHolder.current?.(
           <ChatWorkspace
             isDesktop
-            runtimeStatus={currentStatus}
-            runtimeLoading={false}
-            runtimeError={null}
-            messages={[]}
-            draft=""
-            isStreaming
-            chatError={null}
-            onDraftChange={vi.fn()}
-            onSend={vi.fn()}
-            onStop={onStop}
             onOpenSettings={vi.fn()}
-            onSelectActiveModel={onSelectActiveModel}
-            onSetModelFavorite={onSetModelFavorite}
+            runtime={{
+              status: currentStatus,
+              loading: false,
+              error: null,
+              onSelectModel: onSelectActiveModel,
+              onSetModelFavorite,
+            }}
+            conversation={{
+              messages: [],
+              draft: "",
+              isStreaming: true,
+              error: null,
+              onDraftChange: vi.fn(),
+              onSend: vi.fn(),
+              onStop,
+            }}
           />,
         );
       },
@@ -1009,19 +1082,23 @@ describe("ChatWorkspace 键盘交互、流式状态与安全渲染", () => {
     const rendered = render(
       <ChatWorkspace
         isDesktop
-        runtimeStatus={currentStatus}
-        runtimeLoading={false}
-        runtimeError={null}
-        messages={[]}
-        draft=""
-        isStreaming
-        chatError={null}
-        onDraftChange={vi.fn()}
-        onSend={vi.fn()}
-        onStop={onStop}
         onOpenSettings={vi.fn()}
-        onSelectActiveModel={onSelectActiveModel}
-        onSetModelFavorite={onSetModelFavorite}
+        runtime={{
+          status: currentStatus,
+          loading: false,
+          error: null,
+          onSelectModel: onSelectActiveModel,
+          onSetModelFavorite,
+        }}
+        conversation={{
+          messages: [],
+          draft: "",
+          isStreaming: true,
+          error: null,
+          onDraftChange: vi.fn(),
+          onSend: vi.fn(),
+          onStop,
+        }}
       />,
     );
     rerenderHolder.current = rendered.rerender;
@@ -1263,37 +1340,41 @@ describe("ChatWorkspace 键盘交互、流式状态与安全渲染", () => {
     rerender(
       <ChatWorkspace
         isDesktop
-        runtimeStatus={readyStatus}
-        runtimeLoading={false}
-        runtimeError={null}
-        messages={[
-          { id: "u-wait", role: "user", content: "分析项目" },
-          {
-            id: "a-wait",
-            role: "assistant",
-            content: "",
-            status: "streaming",
-            runId: "run-w",
-            steps: [
-              {
-                id: "run-w:step:0",
-                stepIndex: 0,
-                model: "claude-sonnet-4-5-20250929",
-                startedAtMs: Date.now(),
-                liveUsage: { inputTokens: 1500, cacheReadTokens: 1000 },
-                toolCalls: [],
-                status: "running",
-              },
-            ],
-          },
-        ]}
-        draft=""
-        isStreaming
-        chatError={null}
-        onDraftChange={vi.fn()}
-        onSend={vi.fn()}
-        onStop={vi.fn()}
         onOpenSettings={vi.fn()}
+        runtime={{
+          status: readyStatus,
+          loading: false,
+          error: null,
+        }}
+        conversation={{
+          messages: [
+                    { id: "u-wait", role: "user", content: "分析项目" },
+                    {
+                      id: "a-wait",
+                      role: "assistant",
+                      content: "",
+                      status: "streaming",
+                      runId: "run-w",
+                      steps: [
+                        {
+                          id: "run-w:step:0",
+                          stepIndex: 0,
+                          model: "claude-sonnet-4-5-20250929",
+                          startedAtMs: Date.now(),
+                          liveUsage: { inputTokens: 1500, cacheReadTokens: 1000 },
+                          toolCalls: [],
+                          status: "running",
+                        },
+                      ],
+                    },
+                  ],
+          draft: "",
+          isStreaming: true,
+          error: null,
+          onDraftChange: vi.fn(),
+          onSend: vi.fn(),
+          onStop: vi.fn(),
+        }}
       />,
     );
     const status = screen.getByRole("status");
@@ -1460,19 +1541,25 @@ describe("ChatWorkspace 键盘交互、流式状态与安全渲染", () => {
     rerender(
       <ChatWorkspace
         isDesktop
-        runtimeStatus={readyStatus}
-        runtimeLoading={false}
-        runtimeError={null}
-        messages={[]}
-        draft=""
-        isStreaming={false}
-        chatError={null}
-        showScrollToBottom
-        onDraftChange={vi.fn()}
-        onSend={vi.fn()}
-        onStop={vi.fn()}
         onOpenSettings={vi.fn()}
-        onScrollToBottom={vi.fn()}
+        runtime={{
+          status: readyStatus,
+          loading: false,
+          error: null,
+        }}
+        conversation={{
+          messages: [],
+          draft: "",
+          isStreaming: false,
+          error: null,
+          onDraftChange: vi.fn(),
+          onSend: vi.fn(),
+          onStop: vi.fn(),
+        }}
+        scroll={{
+          showToBottom: true,
+          onScrollToBottom: vi.fn(),
+        }}
       />,
     );
     expect(screen.queryByRole("button", { name: /回到底部/ })).toBeNull();
@@ -1561,22 +1648,28 @@ describe("ChatWorkspace 键盘交互、流式状态与安全渲染", () => {
     rerender(
       <ChatWorkspace
         isDesktop
-        runtimeStatus={readyStatus}
-        runtimeLoading={false}
-        runtimeError={null}
-        messages={[
-          { id: "u-1", role: "user", content: "继续生成" },
-          { id: "a-1", role: "assistant", content: "输出完成", status: "completed" },
-        ]}
-        draft=""
-        isStreaming={false}
-        chatError={null}
-        showScrollToBottom
-        onDraftChange={vi.fn()}
-        onSend={vi.fn()}
-        onStop={vi.fn()}
         onOpenSettings={vi.fn()}
-        onScrollToBottom={vi.fn()}
+        runtime={{
+          status: readyStatus,
+          loading: false,
+          error: null,
+        }}
+        conversation={{
+          messages: [
+                    { id: "u-1", role: "user", content: "继续生成" },
+                    { id: "a-1", role: "assistant", content: "输出完成", status: "completed" },
+                  ],
+          draft: "",
+          isStreaming: false,
+          error: null,
+          onDraftChange: vi.fn(),
+          onSend: vi.fn(),
+          onStop: vi.fn(),
+        }}
+        scroll={{
+          showToBottom: true,
+          onScrollToBottom: vi.fn(),
+        }}
       />,
     );
 
@@ -1661,19 +1754,27 @@ describe("ChatWorkspace 键盘交互、流式状态与安全渲染", () => {
     rerender(
       <ChatWorkspace
         isDesktop
-        runtimeStatus={readyStatus}
-        runtimeLoading={false}
-        runtimeError={null}
-        workspaceRoot="C:\\work\\zach-agent"
-        messages={[{ id: "u-ws", role: "user", content: "看看根目录" }, step]}
-        approvals={[{ ...pendingCard, status: "approved", submittedDecision: "once" }]}
-        draft=""
-        isStreaming
-        chatError={null}
-        onDraftChange={vi.fn()}
-        onSend={vi.fn()}
-        onStop={vi.fn()}
         onOpenSettings={vi.fn()}
+        runtime={{
+          status: readyStatus,
+          loading: false,
+          error: null,
+        }}
+        conversation={{
+          messages: [{ id: "u-ws", role: "user", content: "看看根目录" }, step],
+          draft: "",
+          isStreaming: true,
+          error: null,
+          onDraftChange: vi.fn(),
+          onSend: vi.fn(),
+          onStop: vi.fn(),
+        }}
+        workspace={{
+          root: "C:\\work\\zach-agent",
+        }}
+        approvals={{
+          items: [{ ...pendingCard, status: "approved", submittedDecision: "once" }],
+        }}
       />,
     );
 
@@ -1695,27 +1796,35 @@ describe("ChatWorkspace 键盘交互、流式状态与安全渲染", () => {
     rerender(
       <ChatWorkspace
         isDesktop
-        runtimeStatus={readyStatus}
-        runtimeLoading={false}
-        runtimeError={null}
-        workspaceRoot="C:\\work\\zach-agent"
-        messages={[{ id: "u-fb", role: "user", content: "检查环境" }, streamingNoSteps]}
-        approvals={[
-          {
-            ...pendingCard,
-            runId: "run-fallback",
-            toolUseId: "tu-fb-approved",
-            status: "approved",
-            submittedDecision: "once",
-          },
-        ]}
-        draft=""
-        isStreaming
-        chatError={null}
-        onDraftChange={vi.fn()}
-        onSend={vi.fn()}
-        onStop={vi.fn()}
         onOpenSettings={vi.fn()}
+        runtime={{
+          status: readyStatus,
+          loading: false,
+          error: null,
+        }}
+        conversation={{
+          messages: [{ id: "u-fb", role: "user", content: "检查环境" }, streamingNoSteps],
+          draft: "",
+          isStreaming: true,
+          error: null,
+          onDraftChange: vi.fn(),
+          onSend: vi.fn(),
+          onStop: vi.fn(),
+        }}
+        workspace={{
+          root: "C:\\work\\zach-agent",
+        }}
+        approvals={{
+          items: [
+                    {
+                      ...pendingCard,
+                      runId: "run-fallback",
+                      toolUseId: "tu-fb-approved",
+                      status: "approved",
+                      submittedDecision: "once",
+                    },
+                  ],
+        }}
       />,
     );
     expect(document.querySelector('[data-approval-card="tu-fb-approved"]')).toBeNull();
@@ -1725,28 +1834,38 @@ describe("ChatWorkspace 键盘交互、流式状态与安全渲染", () => {
     rerender(
       <ChatWorkspace
         isDesktop
-        runtimeStatus={readyStatus}
-        runtimeLoading={false}
-        runtimeError={null}
-        workspaceRoot="C:\\work\\zach-agent"
-        messages={[]}
-        approvals={[
-          {
-            ...pendingCard,
-            runId: "run-orphan",
-            toolUseId: "tu-orphan-approved",
-            status: "approved",
-            submittedDecision: "once",
-          },
-        ]}
-        showScrollToBottom
-        draft=""
-        isStreaming={false}
-        chatError={null}
-        onDraftChange={vi.fn()}
-        onSend={vi.fn()}
-        onStop={vi.fn()}
         onOpenSettings={vi.fn()}
+        runtime={{
+          status: readyStatus,
+          loading: false,
+          error: null,
+        }}
+        conversation={{
+          messages: [],
+          draft: "",
+          isStreaming: false,
+          error: null,
+          onDraftChange: vi.fn(),
+          onSend: vi.fn(),
+          onStop: vi.fn(),
+        }}
+        workspace={{
+          root: "C:\\work\\zach-agent",
+        }}
+        approvals={{
+          items: [
+                    {
+                      ...pendingCard,
+                      runId: "run-orphan",
+                      toolUseId: "tu-orphan-approved",
+                      status: "approved",
+                      submittedDecision: "once",
+                    },
+                  ],
+        }}
+        scroll={{
+          showToBottom: true,
+        }}
       />,
     );
     expect(screen.getByRole("heading", { level: 1, name: "开始新对话" })).toBeInTheDocument();
@@ -1757,27 +1876,35 @@ describe("ChatWorkspace 键盘交互、流式状态与安全渲染", () => {
     rerender(
       <ChatWorkspace
         isDesktop
-        runtimeStatus={readyStatus}
-        runtimeLoading={false}
-        runtimeError={null}
-        workspaceRoot="C:\\work\\zach-agent"
-        messages={[]}
-        approvals={[
-          {
-            ...pendingCard,
-            runId: "run-orphan",
-            toolUseId: "tu-orphan-denied",
-            status: "denied",
-            resolvedReason: "用户拒绝",
-          },
-        ]}
-        draft=""
-        isStreaming={false}
-        chatError={null}
-        onDraftChange={vi.fn()}
-        onSend={vi.fn()}
-        onStop={vi.fn()}
         onOpenSettings={vi.fn()}
+        runtime={{
+          status: readyStatus,
+          loading: false,
+          error: null,
+        }}
+        conversation={{
+          messages: [],
+          draft: "",
+          isStreaming: false,
+          error: null,
+          onDraftChange: vi.fn(),
+          onSend: vi.fn(),
+          onStop: vi.fn(),
+        }}
+        workspace={{
+          root: "C:\\work\\zach-agent",
+        }}
+        approvals={{
+          items: [
+                    {
+                      ...pendingCard,
+                      runId: "run-orphan",
+                      toolUseId: "tu-orphan-denied",
+                      status: "denied",
+                      resolvedReason: "用户拒绝",
+                    },
+                  ],
+        }}
       />,
     );
     const orphanDenied = document.querySelector('[data-approval-card="tu-orphan-denied"]') as HTMLElement;
@@ -1834,46 +1961,50 @@ describe("ChatWorkspace 键盘交互、流式状态与安全渲染", () => {
     rerender(
       <ChatWorkspace
         isDesktop
-        runtimeStatus={readyStatus}
-        runtimeLoading={false}
-        runtimeError={null}
-        messages={[
-          { id: "u-err-2", role: "user", content: "跑命令" },
-          {
-            id: "a-err-2",
-            role: "assistant",
-            content: "",
-            status: "failed",
-            runId: "run-err-2",
-            steps: [
-              {
-                id: "run-err-2:step:0",
-                stepIndex: 0,
-                status: "failed",
-                error: "上游返回 503",
-                toolCalls: [
-                  {
-                    toolUseId: "tu-term-err",
-                    toolName: "terminal_exec",
-                    arguments: { command: "curl api" },
-                    status: "error",
-                    output: {
-                      content: [{ type: "text", text: "exit_code: 1\nstderr:\n上游返回 503" }],
-                      isError: true,
-                    },
-                  },
-                ],
-              },
-            ],
-          },
-        ]}
-        draft=""
-        isStreaming={false}
-        chatError={{ code: "PROVIDER_ERROR", message: "上游返回 503", retryable: true }}
-        onDraftChange={vi.fn()}
-        onSend={vi.fn()}
-        onStop={vi.fn()}
         onOpenSettings={vi.fn()}
+        runtime={{
+          status: readyStatus,
+          loading: false,
+          error: null,
+        }}
+        conversation={{
+          messages: [
+                    { id: "u-err-2", role: "user", content: "跑命令" },
+                    {
+                      id: "a-err-2",
+                      role: "assistant",
+                      content: "",
+                      status: "failed",
+                      runId: "run-err-2",
+                      steps: [
+                        {
+                          id: "run-err-2:step:0",
+                          stepIndex: 0,
+                          status: "failed",
+                          error: "上游返回 503",
+                          toolCalls: [
+                            {
+                              toolUseId: "tu-term-err",
+                              toolName: "terminal_exec",
+                              arguments: { command: "curl api" },
+                              status: "error",
+                              output: {
+                                content: [{ type: "text", text: "exit_code: 1\nstderr:\n上游返回 503" }],
+                                isError: true,
+                              },
+                            },
+                          ],
+                        },
+                      ],
+                    },
+                  ],
+          draft: "",
+          isStreaming: false,
+          error: { code: "PROVIDER_ERROR", message: "上游返回 503", retryable: true },
+          onDraftChange: vi.fn(),
+          onSend: vi.fn(),
+          onStop: vi.fn(),
+        }}
       />,
     );
     expect(screen.getByText("退出码 1", { selector: "li > p" })).toBeVisible();
@@ -1884,56 +2015,62 @@ describe("ChatWorkspace 键盘交互、流式状态与安全渲染", () => {
     rerender(
       <ChatWorkspace
         isDesktop
-        runtimeStatus={readyStatus}
-        runtimeLoading={false}
-        runtimeError={null}
-        messages={[
-          { id: "u-err-3", role: "user", content: "修改文件" },
-          {
-            id: "a-err-3",
-            role: "assistant",
-            content: "",
-            status: "failed",
-            runId: "run-err-3",
-            steps: [
-              {
-                id: "run-err-3:step:0",
-                stepIndex: 0,
-                status: "failed",
-                error: "上游返回 503",
-                toolCalls: [
-                  {
-                    toolUseId: "tu-denied-err",
-                    toolName: "file_write",
-                    arguments: { path: "a.txt" },
-                    status: "error",
-                  },
-                ],
-              },
-            ],
-          },
-        ]}
-        approvals={[
-          {
-            sessionId: "sess-1",
-            runId: "run-err-3",
-            stepIndex: 0,
-            toolUseId: "tu-denied-err",
-            toolName: "file_write",
-            arguments: { path: "a.txt" },
-            reason: "写入工作区外",
-            riskLevel: "medium",
-            status: "denied",
-            resolvedReason: "用户拒绝",
-          },
-        ]}
-        draft=""
-        isStreaming={false}
-        chatError={{ code: "PROVIDER_ERROR", message: "上游返回 503", retryable: true }}
-        onDraftChange={vi.fn()}
-        onSend={vi.fn()}
-        onStop={vi.fn()}
         onOpenSettings={vi.fn()}
+        runtime={{
+          status: readyStatus,
+          loading: false,
+          error: null,
+        }}
+        conversation={{
+          messages: [
+                    { id: "u-err-3", role: "user", content: "修改文件" },
+                    {
+                      id: "a-err-3",
+                      role: "assistant",
+                      content: "",
+                      status: "failed",
+                      runId: "run-err-3",
+                      steps: [
+                        {
+                          id: "run-err-3:step:0",
+                          stepIndex: 0,
+                          status: "failed",
+                          error: "上游返回 503",
+                          toolCalls: [
+                            {
+                              toolUseId: "tu-denied-err",
+                              toolName: "file_write",
+                              arguments: { path: "a.txt" },
+                              status: "error",
+                            },
+                          ],
+                        },
+                      ],
+                    },
+                  ],
+          draft: "",
+          isStreaming: false,
+          error: { code: "PROVIDER_ERROR", message: "上游返回 503", retryable: true },
+          onDraftChange: vi.fn(),
+          onSend: vi.fn(),
+          onStop: vi.fn(),
+        }}
+        approvals={{
+          items: [
+                    {
+                      sessionId: "sess-1",
+                      runId: "run-err-3",
+                      stepIndex: 0,
+                      toolUseId: "tu-denied-err",
+                      toolName: "file_write",
+                      arguments: { path: "a.txt" },
+                      reason: "写入工作区外",
+                      riskLevel: "medium",
+                      status: "denied",
+                      resolvedReason: "用户拒绝",
+                    },
+                  ],
+        }}
       />,
     );
     expect(screen.getByText("已拒绝：用户拒绝")).toBeVisible();
@@ -2096,18 +2233,24 @@ describe("ChatWorkspace 键盘交互、流式状态与安全渲染", () => {
     const { rerender } = render(
       <ChatWorkspace
         isDesktop={true}
-        runtimeStatus={readyStatus}
-        runtimeLoading={false}
-        runtimeError={null}
-        messages={[committedMsg, optimisticMsg]}
-        draft=""
-        isStreaming={false}
-        chatError={null}
-        onDraftChange={vi.fn()}
-        onSend={vi.fn()}
-        onStop={vi.fn()}
         onOpenSettings={vi.fn()}
-        onRequestRewind={onRequestRewind}
+        runtime={{
+          status: readyStatus,
+          loading: false,
+          error: null,
+        }}
+        conversation={{
+          messages: [committedMsg, optimisticMsg],
+          draft: "",
+          isStreaming: false,
+          error: null,
+          onDraftChange: vi.fn(),
+          onSend: vi.fn(),
+          onStop: vi.fn(),
+        }}
+        rewind={{
+          onRequest: onRequestRewind,
+        }}
       />,
     );
 
@@ -2125,18 +2268,24 @@ describe("ChatWorkspace 键盘交互、流式状态与安全渲染", () => {
     rerender(
       <ChatWorkspace
         isDesktop={true}
-        runtimeStatus={readyStatus}
-        runtimeLoading={false}
-        runtimeError={null}
-        messages={[committedMsg]}
-        draft=""
-        isStreaming={true}
-        chatError={null}
-        onDraftChange={vi.fn()}
-        onSend={vi.fn()}
-        onStop={vi.fn()}
         onOpenSettings={vi.fn()}
-        onRequestRewind={onRequestRewind}
+        runtime={{
+          status: readyStatus,
+          loading: false,
+          error: null,
+        }}
+        conversation={{
+          messages: [committedMsg],
+          draft: "",
+          isStreaming: true,
+          error: null,
+          onDraftChange: vi.fn(),
+          onSend: vi.fn(),
+          onStop: vi.fn(),
+        }}
+        rewind={{
+          onRequest: onRequestRewind,
+        }}
       />,
     );
     expect(screen.getByRole("button", { name: "回退到此消息" })).toBeDisabled();
@@ -2145,18 +2294,24 @@ describe("ChatWorkspace 键盘交互、流式状态与安全渲染", () => {
     rerender(
       <ChatWorkspace
         isDesktop={false}
-        runtimeStatus={readyStatus}
-        runtimeLoading={false}
-        runtimeError={null}
-        messages={[committedMsg]}
-        draft=""
-        isStreaming={false}
-        chatError={null}
-        onDraftChange={vi.fn()}
-        onSend={vi.fn()}
-        onStop={vi.fn()}
         onOpenSettings={vi.fn()}
-        onRequestRewind={onRequestRewind}
+        runtime={{
+          status: readyStatus,
+          loading: false,
+          error: null,
+        }}
+        conversation={{
+          messages: [committedMsg],
+          draft: "",
+          isStreaming: false,
+          error: null,
+          onDraftChange: vi.fn(),
+          onSend: vi.fn(),
+          onStop: vi.fn(),
+        }}
+        rewind={{
+          onRequest: onRequestRewind,
+        }}
       />,
     );
     expect(screen.getByRole("button", { name: "回退到此消息" })).toBeDisabled();
@@ -2166,19 +2321,25 @@ describe("ChatWorkspace 键盘交互、流式状态与安全渲染", () => {
     rerender(
       <ChatWorkspace
         isDesktop={true}
-        runtimeStatus={readyStatus}
-        runtimeLoading={false}
-        runtimeError={null}
-        messages={[committedMsg]}
-        draft=""
-        isStreaming={false}
-        chatError={null}
-        rewindBusy={true}
-        onDraftChange={vi.fn()}
-        onSend={vi.fn()}
-        onStop={vi.fn()}
         onOpenSettings={vi.fn()}
-        onRequestRewind={onRequestRewind}
+        runtime={{
+          status: readyStatus,
+          loading: false,
+          error: null,
+        }}
+        conversation={{
+          messages: [committedMsg],
+          draft: "",
+          isStreaming: false,
+          error: null,
+          onDraftChange: vi.fn(),
+          onSend: vi.fn(),
+          onStop: vi.fn(),
+        }}
+        rewind={{
+          busy: true,
+          onRequest: onRequestRewind,
+        }}
       />,
     );
     const busyRewindBtn = screen.getByRole("button", { name: "回退到此消息" });
@@ -2206,35 +2367,39 @@ describe("ChatWorkspace 键盘交互、流式状态与安全渲染", () => {
     rerender(
       <ChatWorkspace
         isDesktop={true}
-        runtimeStatus={readyStatus}
-        runtimeLoading={false}
-        runtimeError={null}
-        messages={[
-          { id: "u-1", role: "user", content: "执行一次", createdAtMs: 1_700_000_000_000 },
-          {
-            id: "a-1",
-            role: "assistant",
-            content: "完成",
-            createdAtMs: 1_700_000_002_000,
-            status: "completed",
-            steps: [
-              {
-                id: "r1:step:0",
-                stepIndex: 0,
-                status: "completed",
-                durationMs: 18_400,
-                toolCalls: [],
-              },
-            ],
-          },
-        ]}
-        draft=""
-        isStreaming={false}
-        chatError={null}
-        onDraftChange={vi.fn()}
-        onSend={vi.fn()}
-        onStop={vi.fn()}
         onOpenSettings={vi.fn()}
+        runtime={{
+          status: readyStatus,
+          loading: false,
+          error: null,
+        }}
+        conversation={{
+          messages: [
+                    { id: "u-1", role: "user", content: "执行一次", createdAtMs: 1_700_000_000_000 },
+                    {
+                      id: "a-1",
+                      role: "assistant",
+                      content: "完成",
+                      createdAtMs: 1_700_000_002_000,
+                      status: "completed",
+                      steps: [
+                        {
+                          id: "r1:step:0",
+                          stepIndex: 0,
+                          status: "completed",
+                          durationMs: 18_400,
+                          toolCalls: [],
+                        },
+                      ],
+                    },
+                  ],
+          draft: "",
+          isStreaming: false,
+          error: null,
+          onDraftChange: vi.fn(),
+          onSend: vi.fn(),
+          onStop: vi.fn(),
+        }}
       />,
     );
     const partialBar = screen.getByRole("region", { name: "会话统计" });
@@ -2246,42 +2411,46 @@ describe("ChatWorkspace 键盘交互、流式状态与安全渲染", () => {
     rerender(
       <ChatWorkspace
         isDesktop={true}
-        runtimeStatus={readyStatus}
-        runtimeLoading={false}
-        runtimeError={null}
-        messages={[
-          { id: "u-1", role: "user", content: "多步分析", createdAtMs: 1_700_000_000_000 },
-          {
-            id: "a-1",
-            role: "assistant",
-            content: "分析完成",
-            createdAtMs: 1_700_000_084_000,
-            status: "completed",
-            steps: [
-              {
-                id: "r1:step:0",
-                stepIndex: 0,
-                status: "completed",
-                durationMs: 84_000,
-                firstTokenMs: 400,
-                modelDurationMs: 2_400,
-                usage: {
-                  inputTokens: 1_000,
-                  outputTokens: 125,
-                  cacheReadTokens: 740,
-                },
-                toolCalls: [],
-              },
-            ],
-          },
-        ]}
-        draft=""
-        isStreaming={false}
-        chatError={null}
-        onDraftChange={vi.fn()}
-        onSend={vi.fn()}
-        onStop={vi.fn()}
         onOpenSettings={vi.fn()}
+        runtime={{
+          status: readyStatus,
+          loading: false,
+          error: null,
+        }}
+        conversation={{
+          messages: [
+                    { id: "u-1", role: "user", content: "多步分析", createdAtMs: 1_700_000_000_000 },
+                    {
+                      id: "a-1",
+                      role: "assistant",
+                      content: "分析完成",
+                      createdAtMs: 1_700_000_084_000,
+                      status: "completed",
+                      steps: [
+                        {
+                          id: "r1:step:0",
+                          stepIndex: 0,
+                          status: "completed",
+                          durationMs: 84_000,
+                          firstTokenMs: 400,
+                          modelDurationMs: 2_400,
+                          usage: {
+                            inputTokens: 1_000,
+                            outputTokens: 125,
+                            cacheReadTokens: 740,
+                          },
+                          toolCalls: [],
+                        },
+                      ],
+                    },
+                  ],
+          draft: "",
+          isStreaming: false,
+          error: null,
+          onDraftChange: vi.fn(),
+          onSend: vi.fn(),
+          onStop: vi.fn(),
+        }}
       />,
     );
     const fullBar = screen.getByRole("region", { name: "会话统计" });

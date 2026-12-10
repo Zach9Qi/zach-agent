@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useRef, useState, type RefObject } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 
 import {
   deleteSession,
@@ -9,24 +9,29 @@ import {
 } from "@/services/chat";
 import type { RewindSessionResultDto, SessionSummaryDto } from "@/types/ipc-chat";
 import type { IpcError } from "@/types/ipc-common";
+import type { ChatMessage } from "@/types/ui-chat";
 
 import {
+  appendAcceptedRunMessages,
   clearMissingApiKeyError,
+  commitUserMessageInTranscript,
   deriveSessionTitle,
   mergeDetailWithTerminal,
-  mergeInitialSessionsList,
   NEW_SESSION_DRAFT_KEY,
   omitRecordKey,
-  sortSessionsByRecency,
-  type RunRegistry,
-  type SessionCoord,
+  updateAssistantMessageInTranscript,
+  updateInvalidWorkspaceError,
+  upsertAcceptedSessionSummary,
+  upsertSessionSummary,
+  type RunAcceptedPayload,
   type SessionTranscriptState,
+  type StreamSessionSink,
 } from "./session-helpers";
+import type { SessionStoreCoordPort } from "./workbench-coordinator";
 
 export interface UseChatSessionsOptions {
   isDesktop: boolean;
-  coordRef: RefObject<SessionCoord>;
-  runsRef: RefObject<RunRegistry>;
+  coord: SessionStoreCoordPort;
   pruneStaleApprovals: (sessionId: string, preservedRunIds: ReadonlySet<string>) => void;
   clearSessionApprovals: (sessionId: string) => void;
 }
@@ -38,8 +43,7 @@ interface ActiveSessionTarget {
 
 export function useChatSessions({
   isDesktop,
-  coordRef,
-  runsRef,
+  coord,
   pruneStaleApprovals,
   clearSessionApprovals,
 }: UseChatSessionsOptions) {
@@ -61,13 +65,11 @@ export function useChatSessions({
 
   useEffect(() => {
     mountedRef.current = true;
-    const coord = coordRef.current;
     return () => {
       mountedRef.current = false;
-      coord.loadSeq += 1;
-      coord.listSeq += 1;
+      coord.invalidateInFlightLoads();
     };
-  }, [coordRef]);
+  }, [coord]);
 
   const setSessionError = useCallback((sessionId: string, error: IpcError | null) => {
     setTranscripts((prev) => {
@@ -81,64 +83,35 @@ export function useChatSessions({
 
   const refreshSessionsList = useCallback(() => {
     if (!isDesktop) return;
-    const coord = coordRef.current;
-    const runs = runsRef.current;
-    const seq = ++coord.listSeq;
+    const seq = coord.beginListRefresh();
     listSessions()
       .then((list) => {
-        if (!mountedRef.current || coord.listSeq !== seq) return;
-        setSessions(
-          list
-            .filter((item) => !coord.deletedSessionIds.has(item.id))
-            .map((item) => ({
-              ...item,
-              isActive: item.isActive || runs.activeRuns.has(item.id),
-            })),
-        );
+        if (!mountedRef.current || !coord.isListRefreshCurrent(seq)) return;
+        setSessions(coord.filterAndHydrateSessions(list));
       })
       .catch(() => undefined);
-  }, [coordRef, isDesktop, runsRef]);
+  }, [coord, isDesktop]);
 
   // 冷启动拉取会话列表：无论期间用户是否已新建/发送，均合并落库历史并结束 loading；
   // 仅在用户尚未主动操作且库非空时自动加载 sessions[0]（T-018 规格）。
   useEffect(() => {
     if (!isDesktop) return;
-    const coord = coordRef.current;
-    const runs = runsRef.current;
     let cancelled = false;
     listSessions().then(
       (list) => {
         if (cancelled || !mountedRef.current) return;
         setSessionsLoading(false);
         setSidebarError(null);
+        setSessions((prev) => coord.mergeColdStartSessions(prev, list));
 
-        setSessions((prev) =>
-          mergeInitialSessionsList(
-            prev,
-            list,
-            coord.deletedSessionIds,
-            coord.renamedTitles,
-            runs.activeRuns,
-          ),
-        );
+        const target = coord.pickColdStartTarget(list);
+        if (!target) return;
 
-        const first = list.find((item) => !coord.deletedSessionIds.has(item.id));
-        if (!first || coord.userActed) return;
-
-        const detailSeq = ++coord.loadSeq;
-        setLoadingSessionId(first.id);
-        getSessionDetail({ sessionId: first.id }).then(
+        setLoadingSessionId(target.sessionId);
+        getSessionDetail({ sessionId: target.sessionId }).then(
           (detail) => {
-            if (
-              cancelled ||
-              !mountedRef.current ||
-              coord.userActed ||
-              coord.loadSeq !== detailSeq
-            ) {
-              return;
-            }
-            coord.loadedSessionIds.add(detail.session.id);
-            coord.activeSessionId = detail.session.id;
+            if (cancelled || !mountedRef.current) return;
+            if (!coord.commitColdStartDetail(detail.session.id, target.seq)) return;
             setActiveTarget((prev) => ({ ...prev, activeSessionId: detail.session.id }));
             setLoadingSessionId(null);
             setTranscripts((prev) => ({
@@ -150,7 +123,7 @@ export function useChatSessions({
             }));
           },
           (error: unknown) => {
-            if (cancelled || !mountedRef.current || coord.loadSeq !== detailSeq) return;
+            if (cancelled || !mountedRef.current || !coord.isLoadCurrent(target.seq)) return;
             setLoadingSessionId(null);
             setSidebarError(normalizeIpcError(error));
           },
@@ -165,7 +138,7 @@ export function useChatSessions({
     return () => {
       cancelled = true;
     };
-  }, [coordRef, isDesktop, runsRef]);
+  }, [coord, isDesktop]);
 
   const clearMissingApiKeyErrors = useCallback(() => {
     setNewSessionError((prev) => (prev?.code === "MISSING_API_KEY" ? null : prev));
@@ -174,54 +147,143 @@ export function useChatSessions({
 
   const applyWorkspacePersisted = useCallback(
     (updated: SessionSummaryDto) => {
-      const coord = coordRef.current;
-      const runs = runsRef.current;
-      coord.listSeq += 1;
+      coord.recordWorkspacePersisted();
       setSessions((prev) =>
         prev.map((item) =>
           item.id === updated.id
-            ? { ...updated, isActive: updated.isActive || runs.activeRuns.has(updated.id) }
+            ? { ...updated, isActive: updated.isActive || coord.isSessionRunning(updated.id) }
             : item,
         ),
       );
-      setTranscripts((prev) => {
-        const entry = prev[updated.id];
-        if (!entry || entry.error?.code !== "INVALID_WORKSPACE") return prev;
-        return {
-          ...prev,
-          [updated.id]: { ...entry, error: null },
-        };
-      });
+      setTranscripts((prev) => updateInvalidWorkspaceError(prev, updated.id, null));
     },
-    [coordRef, runsRef],
+    [coord],
   );
 
   const applyWorkspacePersistError = useCallback((sessionId: string, error: IpcError) => {
-    setTranscripts((prev) => {
-      const entry = prev[sessionId];
-      if (!entry || entry.error?.code !== "INVALID_WORKSPACE") return prev;
-      return {
-        ...prev,
-        [sessionId]: { ...entry, error },
-      };
-    });
+    setTranscripts((prev) => updateInvalidWorkspaceError(prev, sessionId, error));
   }, []);
 
   const clearNewSessionWorkspaceError = useCallback(() => {
     setNewSessionError((prev) => (prev?.code === "INVALID_WORKSPACE" ? null : prev));
   }, []);
 
-  const focusAckSession = useCallback((sessionId: string) => {
-    setActiveTarget((prev) => ({ ...prev, activeSessionId: sessionId }));
+  const clearLoadingState = useCallback(() => {
+    setLoadingSessionId(null);
   }, []);
 
+  const clearPendingSessionError = useCallback(
+    (sessionId: string | null) => {
+      if (sessionId === null) {
+        setNewSessionError(null);
+      } else {
+        setSessionError(sessionId, null);
+      }
+    },
+    [setSessionError],
+  );
+
+  const applyRunAccepted = useCallback((payload: RunAcceptedPayload) => {
+    const now = Date.now();
+    setSessions((prev) =>
+      upsertAcceptedSessionSummary(prev, {
+        ackSessionId: payload.ackSessionId,
+        content: payload.content,
+        ...(payload.activeModel !== undefined ? { activeModel: payload.activeModel } : {}),
+        ...(payload.workspaceRoot !== undefined ? { workspaceRoot: payload.workspaceRoot } : {}),
+        now,
+      }),
+    );
+    setTranscripts((prev) => appendAcceptedRunMessages(prev, payload));
+
+    if (payload.sessionIdForRequest === null) {
+      if (payload.shouldFocusNewSession) {
+        setActiveTarget((prev) => ({ ...prev, activeSessionId: payload.ackSessionId }));
+        setDrafts((prev) => ({ ...prev, [NEW_SESSION_DRAFT_KEY]: "" }));
+      }
+    } else {
+      const existingSessionId = payload.sessionIdForRequest;
+      setDrafts((prev) => ({ ...prev, [existingSessionId]: "" }));
+    }
+  }, []);
+
+  const commitUserMessage = useCallback(
+    (
+      sessionId: string,
+      previousMessageId: string,
+      committed: { messageId: string; createdAtMs: number },
+    ) => {
+      setTranscripts((prev) =>
+        commitUserMessageInTranscript(prev, sessionId, previousMessageId, committed),
+      );
+    },
+    [],
+  );
+
+  const updateAssistantMessage = useCallback(
+    (
+      sessionId: string,
+      assistantMessageId: string,
+      updater: (item: ChatMessage) => ChatMessage,
+      overrideError?: IpcError,
+    ) => {
+      setTranscripts((prev) =>
+        updateAssistantMessageInTranscript(
+          prev,
+          sessionId,
+          assistantMessageId,
+          updater,
+          overrideError,
+        ),
+      );
+    },
+    [],
+  );
+
+  const markSessionIdle = useCallback((sessionId: string) => {
+    setSessions((prev) =>
+      prev.map((item) => (item.id === sessionId ? { ...item, isActive: false } : item)),
+    );
+  }, []);
+
+  const reportNewSessionStartError = useCallback(
+    (error: IpcError, isStillOnOriginView: boolean) => {
+      if (isStillOnOriginView) {
+        setNewSessionError(error);
+      } else {
+        setSidebarError(error);
+      }
+    },
+    [],
+  );
+
+  const streamSink = useMemo<StreamSessionSink>(
+    () => ({
+      clearLoadingState,
+      clearPendingSessionError,
+      applyRunAccepted,
+      commitUserMessage,
+      updateAssistantMessage,
+      markSessionIdle,
+      reportSessionError: setSessionError,
+      reportNewSessionStartError,
+      refreshSessionsList,
+    }),
+    [
+      applyRunAccepted,
+      clearLoadingState,
+      clearPendingSessionError,
+      commitUserMessage,
+      markSessionIdle,
+      refreshSessionsList,
+      reportNewSessionStartError,
+      setSessionError,
+      updateAssistantMessage,
+    ],
+  );
+
   function startNewSession() {
-    const coord = coordRef.current;
-    coord.userActed = true;
-    coord.loadSeq += 1;
-    const nextViewId = coord.newSessionViewId + 1;
-    coord.newSessionViewId = nextViewId;
-    coord.activeSessionId = null;
+    const nextViewId = coord.beginNewSessionView();
     setActiveTarget({ activeSessionId: null, newSessionViewId: nextViewId });
     setLoadingSessionId(null);
     setNewSessionError(null);
@@ -230,17 +292,12 @@ export function useChatSessions({
   }
 
   function selectSession(sessionId: string) {
-    const coord = coordRef.current;
-    const runs = runsRef.current;
-    coord.userActed = true;
     setSidebarError(null);
-
-    const seq = ++coord.loadSeq;
-    coord.activeSessionId = sessionId;
+    const { seq, reuseInMemoryTranscript } = coord.beginSelectSession(sessionId);
     setActiveTarget((prev) => ({ ...prev, activeSessionId: sessionId }));
 
     // 后台仍在流式生成的会话保留内存实时转录，避免磁盘旧快照覆盖未落盘的增量输出。
-    if (runs.activeRuns.has(sessionId) && coord.loadedSessionIds.has(sessionId)) {
+    if (reuseInMemoryTranscript) {
       setLoadingSessionId(null);
       return;
     }
@@ -248,13 +305,13 @@ export function useChatSessions({
     setLoadingSessionId(sessionId);
     getSessionDetail({ sessionId }).then(
       (detail) => {
-        if (!mountedRef.current || coord.loadSeq !== seq) return;
+        if (!mountedRef.current) return;
+        const commit = coord.commitSessionDetail(detail.session.id, seq);
+        if (!commit.applied) return;
         setLoadingSessionId(null);
-        coord.loadedSessionIds.add(detail.session.id);
 
-        if (!runs.activeRuns.has(detail.session.id)) {
-          const terminal = runs.lastTerminal.get(detail.session.id);
-          const nextMessages = mergeDetailWithTerminal(detail.messages, terminal);
+        if (!commit.isRunning) {
+          const nextMessages = mergeDetailWithTerminal(detail.messages, commit.terminal);
           const preservedRunIds = new Set(
             nextMessages
               .map((message) => message.runId)
@@ -266,7 +323,7 @@ export function useChatSessions({
               ...prev,
               [detail.session.id]: {
                 messages: nextMessages,
-                error: terminal?.error ?? existingError,
+                error: commit.terminal?.error ?? existingError,
               },
             };
           });
@@ -275,16 +332,12 @@ export function useChatSessions({
 
         const mergedSummary: SessionSummaryDto = {
           ...detail.session,
-          isActive: detail.isActive || runs.activeRuns.has(detail.session.id),
+          isActive: detail.isActive || commit.isRunning,
         };
-        setSessions((prev) =>
-          prev.some((item) => item.id === mergedSummary.id)
-            ? prev.map((item) => (item.id === mergedSummary.id ? mergedSummary : item))
-            : sortSessionsByRecency([mergedSummary, ...prev]),
-        );
+        setSessions((prev) => upsertSessionSummary(prev, mergedSummary));
       },
       (error: unknown) => {
-        if (!mountedRef.current || coord.loadSeq !== seq) return;
+        if (!mountedRef.current || !coord.isLoadCurrent(seq)) return;
         setLoadingSessionId(null);
         setSidebarError(normalizeIpcError(error));
       },
@@ -292,19 +345,16 @@ export function useChatSessions({
   }
 
   async function renameSessionById(sessionId: string, title: string): Promise<boolean> {
-    const coord = coordRef.current;
-    const runs = runsRef.current;
-    coord.userActed = true;
+    coord.markUserActed();
     try {
       const updated = await renameSession({ sessionId, title });
       if (!mountedRef.current) return false;
-      coord.listSeq += 1;
-      coord.renamedTitles.set(updated.id, updated.title);
+      coord.recordSessionRenamed(updated.id, updated.title);
       setSidebarError(null);
       setSessions((prev) =>
         prev.map((item) =>
           item.id === updated.id
-            ? { ...updated, isActive: updated.isActive || runs.activeRuns.has(updated.id) }
+            ? { ...updated, isActive: updated.isActive || coord.isSessionRunning(updated.id) }
             : item,
         ),
       );
@@ -320,10 +370,8 @@ export function useChatSessions({
   async function deleteSessionById(
     sessionId: string,
   ): Promise<{ deleted: boolean; clearedActive: boolean }> {
-    const coord = coordRef.current;
-    const runs = runsRef.current;
-    coord.userActed = true;
-    if (runs.activeRuns.has(sessionId)) {
+    coord.markUserActed();
+    if (coord.isSessionRunning(sessionId)) {
       setSidebarError({
         code: "RUN_ALREADY_ACTIVE",
         message: "会话正在生成中，无法删除",
@@ -334,28 +382,18 @@ export function useChatSessions({
     try {
       await deleteSession({ sessionId });
       if (!mountedRef.current) return { deleted: false, clearedActive: false };
-      coord.listSeq += 1;
-      coord.deletedSessionIds.add(sessionId);
-      coord.renamedTitles.delete(sessionId);
-      coord.loadedSessionIds.delete(sessionId);
-      runs.lastTerminal.delete(sessionId);
+      const outcome = coord.recordSessionDeleted(sessionId);
       setSidebarError(null);
       setSessions((prev) => prev.filter((item) => item.id !== sessionId));
       setTranscripts((prev) => omitRecordKey(prev, sessionId));
       setDrafts((prev) => omitRecordKey(prev, sessionId));
       clearSessionApprovals(sessionId);
 
-      let clearedActive = false;
-      if (coord.activeSessionId === sessionId) {
-        clearedActive = true;
-        coord.loadSeq += 1;
-        const nextViewId = coord.newSessionViewId + 1;
-        coord.newSessionViewId = nextViewId;
-        coord.activeSessionId = null;
-        setActiveTarget({ activeSessionId: null, newSessionViewId: nextViewId });
+      if (outcome.clearedActive && outcome.nextNewSessionViewId !== undefined) {
+        setActiveTarget({ activeSessionId: null, newSessionViewId: outcome.nextNewSessionViewId });
         setLoadingSessionId(null);
       }
-      return { deleted: true, clearedActive };
+      return { deleted: true, clearedActive: outcome.clearedActive };
     } catch (error: unknown) {
       if (mountedRef.current) {
         setSidebarError(normalizeIpcError(error));
@@ -371,23 +409,22 @@ export function useChatSessions({
     setDrafts((prev) => ({ ...prev, [key]: value }));
   }
 
+  function readDraft(sessionId: string | null): string {
+    return drafts[sessionId ?? NEW_SESSION_DRAFT_KEY] ?? "";
+  }
+
+  function countUserMessages(sessionId: string): number {
+    return transcripts[sessionId]?.messages.filter((item) => item.role === "user").length ?? 0;
+  }
+
   const clearSidebarError = useCallback(() => {
     setSidebarError(null);
   }, []);
 
   const applyRewindResult = useCallback(
     (result: RewindSessionResultDto) => {
-      const coord = coordRef.current;
-      const runs = runsRef.current;
       const sessionId = result.detail.session.id;
-
-      coord.userActed = true;
-      // 令在途 get_session_detail 与 list_sessions 失效，避免旧快照回灌已截断的消息或会话摘要。
-      coord.loadSeq += 1;
-      coord.listSeq += 1;
-      coord.loadedSessionIds.add(sessionId);
-      // 清理本会话进程内终态缓存，防止切离再切回后旧失败/取消快照覆盖回退结果（ADR-0023 第 5 节）。
-      runs.lastTerminal.delete(sessionId);
+      coord.recordRewindApplied(sessionId);
       clearSessionApprovals(sessionId);
 
       setLoadingSessionId((prev) => (prev === sessionId ? null : prev));
@@ -407,16 +444,11 @@ export function useChatSessions({
       // 回退第 1 条用户消息时保留当前 sessions 条目与 workspaceRoot 绑定。
       const updatedSummary: SessionSummaryDto = {
         ...result.detail.session,
-        isActive: result.detail.isActive || runs.activeRuns.has(sessionId),
+        isActive: result.detail.isActive || coord.isSessionRunning(sessionId),
       };
-      setSessions((prev) => {
-        const next = prev.some((item) => item.id === sessionId)
-          ? prev.map((item) => (item.id === sessionId ? updatedSummary : item))
-          : [updatedSummary, ...prev];
-        return sortSessionsByRecency(next);
-      });
+      setSessions((prev) => upsertSessionSummary(prev, updatedSummary, true));
     },
-    [clearSessionApprovals, coordRef, runsRef],
+    [clearSessionApprovals, coord],
   );
 
   const currentTranscript = activeSessionId ? transcripts[activeSessionId] : undefined;
@@ -436,26 +468,19 @@ export function useChatSessions({
     sidebarError,
     activeSessionId,
     newSessionViewId,
-    transcripts,
-    drafts,
     currentMessages,
     currentChatError,
     currentDraft,
     sessionTitle,
     isCurrentSessionLoading,
-    setSessions,
-    setTranscripts,
-    setDrafts,
-    setSidebarError,
-    setNewSessionError,
-    setLoadingSessionId,
+    streamSink,
+    readDraft,
+    countUserMessages,
     setSessionError,
-    refreshSessionsList,
     clearMissingApiKeyErrors,
     applyWorkspacePersisted,
     applyWorkspacePersistError,
     clearNewSessionWorkspaceError,
-    focusAckSession,
     startNewSession,
     selectSession,
     renameSessionById,

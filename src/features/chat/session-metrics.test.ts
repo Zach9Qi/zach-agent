@@ -8,7 +8,7 @@ import {
   formatSessionDuration,
   formatSessionDurationTitle,
   formatSessionRateTitle,
-} from "./session-metrics";
+} from "./metrics/session-metrics";
 
 function makeStep(overrides: Partial<TimelineStep> = {}): TimelineStep {
   return {

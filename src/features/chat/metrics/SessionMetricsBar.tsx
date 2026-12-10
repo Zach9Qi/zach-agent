@@ -8,7 +8,7 @@ import {
   formatSessionRateTitle,
   type SessionMetrics,
 } from "./session-metrics";
-import { formatCompactRate } from "./step-format";
+import { formatCompactRate } from "../timeline/step-format";
 
 export interface SessionMetricsBarProps {
   metrics: SessionMetrics;

@@ -6,11 +6,12 @@ import type { SendMessageStreamOptions } from "@/services/chat";
 import type { ChatStreamEnvelope, SessionSummaryDto } from "@/types/ipc-chat";
 
 import {
-  createRunRegistry,
-  createSessionCoord,
+  commitUserMessageInTranscript,
   type SessionTranscriptState,
+  type StreamSessionSink,
 } from "./session-helpers";
 import { useChatStreamRunner } from "./use-chat-stream-runner";
+import { createWorkbenchCoordinator } from "./workbench-coordinator";
 
 const sendMessageMock = vi.fn();
 
@@ -36,51 +37,84 @@ describe("useChatStreamRunner 锚点与终态时间对齐", () => {
       return ack;
     });
 
-    const coordRef = { current: createSessionCoord() };
-    const runsRef = { current: createRunRegistry() };
+    const coord = createWorkbenchCoordinator();
     let transcripts: Record<string, SessionTranscriptState> = {};
-    let sessions: SessionSummaryDto[] = [];
-    const setTranscripts = vi.fn(
-      (
-        updater:
-          | Record<string, SessionTranscriptState>
-          | ((prev: Record<string, SessionTranscriptState>) => Record<string, SessionTranscriptState>),
-      ) => {
-        transcripts = typeof updater === "function" ? updater(transcripts) : updater;
-      },
-    );
-    const setSessions = vi.fn(
-      (updater: SessionSummaryDto[] | ((prev: SessionSummaryDto[]) => SessionSummaryDto[])) => {
-        sessions = typeof updater === "function" ? updater(sessions) : updater;
-      },
-    );
+    const sessions: SessionSummaryDto[] = [];
+
+    const sessionSink: StreamSessionSink = {
+      clearLoadingState: vi.fn(),
+      clearPendingSessionError: vi.fn(),
+      applyRunAccepted: vi.fn((payload) => {
+        sessions.push({
+          id: payload.ackSessionId,
+          title: payload.content,
+          createdAtMs: 1,
+          updatedAtMs: 1,
+          isActive: true,
+        });
+        const existing = transcripts[payload.ackSessionId] ?? { messages: [], error: null };
+        transcripts = {
+          ...transcripts,
+          [payload.ackSessionId]: {
+            error: null,
+            messages: [
+              ...existing.messages,
+              { id: payload.userMessageId, role: "user", content: payload.content },
+              {
+                id: payload.assistantMessageId,
+                role: "assistant",
+                content: "",
+                status: "streaming",
+                runId: payload.runId,
+              },
+            ],
+          },
+        };
+      }),
+      commitUserMessage: vi.fn((sessionId, previousMessageId, committed) => {
+        transcripts = commitUserMessageInTranscript(
+          transcripts,
+          sessionId,
+          previousMessageId,
+          committed,
+        );
+      }),
+      updateAssistantMessage: vi.fn((sessionId, assistantMessageId, updater, overrideError) => {
+        const current = transcripts[sessionId];
+        if (!current) return;
+        transcripts = {
+          ...transcripts,
+          [sessionId]: {
+            ...current,
+            ...(overrideError !== undefined ? { error: overrideError } : {}),
+            messages: current.messages.map((item) =>
+              item.id === assistantMessageId ? updater(item) : item,
+            ),
+          },
+        };
+      }),
+      markSessionIdle: vi.fn(),
+      reportSessionError: vi.fn(),
+      reportNewSessionStartError: vi.fn(),
+      refreshSessionsList: vi.fn(),
+    };
 
     const { result } = renderHook(() =>
       useChatStreamRunner({
         isDesktop: true,
         view: "chat",
-        coordRef,
-        runsRef,
+        coord,
         activeSessionId: null,
         newSessionViewId: 0,
-        drafts: { __new__: "检查时间戳对齐" },
-        transcripts,
+        readDraft: () => "检查时间戳对齐",
+        countUserMessages: (sid) =>
+          transcripts[sid]?.messages.filter((item) => item.role === "user").length ?? 0,
         activeModel: "claude-sonnet-4-5",
         isWorkspaceSaving: () => false,
         getPendingNewWorkspace: () => null,
         resetPendingWorkspace: vi.fn(),
         pinChatToBottom: vi.fn(),
-        sessionsActions: {
-          setSessions,
-          setTranscripts,
-          setDrafts: vi.fn(),
-          setSidebarError: vi.fn(),
-          setNewSessionError: vi.fn(),
-          setLoadingSessionId: vi.fn(),
-          setSessionError: vi.fn(),
-          refreshSessionsList: vi.fn(),
-          focusAckSession: vi.fn(),
-        },
+        sessionSink,
         approvalsActions: {
           recordApprovalRequested: vi.fn(),
           recordApprovalResolved: vi.fn(),
@@ -126,7 +160,7 @@ describe("useChatStreamRunner 锚点与终态时间对齐", () => {
       content: "检查时间戳对齐",
       createdAtMs: 1_733_100_010_000,
     });
-    expect(runsRef.current.activeRuns.get("sess-1")?.userMessage).toEqual({
+    expect(coord.getActiveRun("sess-1")?.userMessage).toEqual({
       id: "sess-1:msg:0",
       role: "user",
       content: "检查时间戳对齐",
@@ -145,7 +179,7 @@ describe("useChatStreamRunner 锚点与终态时间对齐", () => {
     });
 
     expect(transcripts["sess-1"]?.messages[1]?.createdAtMs).toBe(1_733_100_025_000);
-    expect(runsRef.current.lastTerminal.get("sess-1")).toMatchObject({
+    expect(coord.getTerminalSnapshot("sess-1")).toMatchObject({
       outcome: "failed",
       finishedAtMs: 1_733_100_025_000,
       userMessage: {
