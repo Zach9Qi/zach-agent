@@ -93,6 +93,37 @@ pub struct ToolOutput {
     pub is_error: bool,
 }
 
+impl ToolOutput {
+    /// 统一遍历输出内容项，对文本与图片 URL 分别执行变换，Base64 图片原样保留。
+    #[must_use]
+    pub fn map_text_and_url<FText, FUrl>(&self, mut map_text: FText, mut map_url: FUrl) -> Self
+    where
+        FText: FnMut(&str) -> String,
+        FUrl: FnMut(&str) -> String,
+    {
+        let content = self
+            .content
+            .iter()
+            .map(|item| match item {
+                ToolResultContent::Text(text) => ToolResultContent::Text(map_text(text)),
+                ToolResultContent::Image(ImageSource::Url { url }) => {
+                    ToolResultContent::Image(ImageSource::Url { url: map_url(url) })
+                }
+                ToolResultContent::Image(ImageSource::Base64 { media_type, data }) => {
+                    ToolResultContent::Image(ImageSource::Base64 {
+                        media_type: media_type.clone(),
+                        data: data.clone(),
+                    })
+                }
+            })
+            .collect();
+        Self {
+            content,
+            is_error: self.is_error,
+        }
+    }
+}
+
 /// 带源协议标记的不透明推理载荷（如 Anthropic `signature`/`data`、Responses `encrypted_content`）。
 ///
 /// 跨协议不可互用：仅当目标适配器协议与 `protocol` 一致时才允许出站回传。

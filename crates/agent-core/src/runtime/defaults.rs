@@ -222,7 +222,9 @@ pub(super) fn make_stored_batch(
         .collect()
 }
 
-pub(super) fn now_unix_ms() -> i64 {
+/// 返回当前 Unix 毫秒时间戳（时钟倒退时返回 `0`，溢出时饱和至 `i64::MAX`）。
+#[must_use]
+pub fn now_unix_ms() -> i64 {
     SystemTime::now()
         .duration_since(UNIX_EPOCH)
         .map_or(0, |d| i64::try_from(d.as_millis()).unwrap_or(i64::MAX))

@@ -1,1 +1,5 @@
-{}
+{
+  "src-tauri/tests/stream_redact.rs": "T-075 无头抽离：全部 12 项流式行脱敏测试（buffers_incomplete_lines_and_handles_crlf_and_standalone_cr 等 12 个用例）已完整等价迁入 crates/agent-runtime/tests/stream_redact.rs。",
+  "src-tauri/tests/providers_and_policy.rs": "T-075 无头抽离：全部 16 项多配置/模型同步探测/持久化安全策略与终端 shell 偏好测试（multi_profile_three_protocol_routing_mid_run_isolation_and_state_machine 等 16 个用例）已完整等价迁入 crates/agent-runtime/tests/providers_and_policy.rs。",
+  "src-tauri/tests/approval_workspace.rs": "T-075 无头抽离：全部 10 项工作区与运行期审批集成测试（unbound_session_has_no_builtin_tools_and_deleted_workspace_returns_invalid_workspace 等 10 个用例）已完整等价迁入 crates/agent-runtime/tests/approval_workspace.rs。"
+}

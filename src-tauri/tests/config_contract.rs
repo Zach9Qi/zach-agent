@@ -584,19 +584,19 @@ fn list_models_normalization_contract_aligns_with_host_validate_model() {
     // 跨层门禁（ADR-0013 gate_gap）：三协议 list_models 归一化常量与输出必能直接通过宿主 validate_model / validate_model_list。
     assert_eq!(
         provider_anthropic::MAX_MODEL_ID_CHARS,
-        zach_agent_lib::MAX_MODEL_ID_CHARS
+        agent_runtime::MAX_MODEL_ID_CHARS
     );
     assert_eq!(
         provider_openai_chat::MAX_MODEL_ID_CHARS,
-        zach_agent_lib::MAX_MODEL_ID_CHARS
+        agent_runtime::MAX_MODEL_ID_CHARS
     );
     assert_eq!(
         provider_openai_responses::MAX_MODEL_ID_CHARS,
-        zach_agent_lib::MAX_MODEL_ID_CHARS
+        agent_runtime::MAX_MODEL_ID_CHARS
     );
 
-    let exact_max = "m".repeat(zach_agent_lib::MAX_MODEL_ID_CHARS);
-    let over_max = "m".repeat(zach_agent_lib::MAX_MODEL_ID_CHARS + 1);
+    let exact_max = "m".repeat(agent_runtime::MAX_MODEL_ID_CHARS);
+    let over_max = "m".repeat(agent_runtime::MAX_MODEL_ID_CHARS + 1);
     let samples = [
         "  claude-sonnet-4-5  ",
         "gpt-5",
@@ -622,18 +622,18 @@ fn list_models_normalization_contract_aligns_with_host_validate_model() {
             "Anthropic 与 OpenAI Responses 归一化口径不一致：{raw:?}"
         );
         if let Some(model) = a {
-            let validated = zach_agent_lib::validate_model(&model)
+            let validated = agent_runtime::validate_model(&model)
                 .expect("任意 list_models 输出项必须通过宿主 validate_model");
             assert_eq!(validated, model);
             normalized_all.push(model);
         } else {
             assert!(
-                zach_agent_lib::validate_model(raw).is_err(),
+                agent_runtime::validate_model(raw).is_err(),
                 "被 list_models 过滤的样本同样应被 validate_model 拒绝：{raw:?}"
             );
         }
     }
-    let validated_list = zach_agent_lib::validate_model_list(&normalized_all)
+    let validated_list = agent_runtime::validate_model_list(&normalized_all)
         .expect("list_models 输出集合必须直接通过 validate_model_list");
     assert_eq!(validated_list, normalized_all);
 }

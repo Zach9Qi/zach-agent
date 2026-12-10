@@ -176,28 +176,35 @@ impl StepTrace {
     }
 }
 
-/// 判定某条流式事件是否构成“首个实际模型输出内容”（ADR-0018 第 1 节）：
+/// 判定某条流式事件是否构成“首个实际模型输出内容”（ADR-0018 第 1 节 / ADR-0019 第 1 节）：
 /// 仅非空 `Text`/`Thinking`/`ToolInputJson` 增量，或 `ToolUse`/`RedactedThinking` 块开启触发 TTFT；
 /// `MessageStart`、空 `BlockStart(Text | Thinking)`、空增量与 `ThinkingOpaque` 不触发。
-fn is_first_token_event(event: &ModelStreamEvent) -> bool {
+///
+/// 对 `ModelStreamEvent`、`StreamBlockDelta` 与 `StreamBlockKind` 均采用穷尽匹配（禁 `_ =>` 通配），
+/// 新增流事件变体时由编译器强制同步首字判据。
+#[must_use]
+pub fn is_first_token_event(event: &ModelStreamEvent) -> bool {
     match event {
-        ModelStreamEvent::BlockDelta {
-            delta:
-                StreamBlockDelta::Text(text)
-                | StreamBlockDelta::Thinking(text)
-                | StreamBlockDelta::ToolInputJson(text),
-            ..
-        } => !text.is_empty(),
-        ModelStreamEvent::BlockStart {
-            kind: StreamBlockKind::ToolUse { .. } | StreamBlockKind::RedactedThinking { .. },
-            ..
-        } => true,
-        _ => false,
+        ModelStreamEvent::BlockDelta { delta, .. } => match delta {
+            StreamBlockDelta::Text(text)
+            | StreamBlockDelta::Thinking(text)
+            | StreamBlockDelta::ToolInputJson(text) => !text.is_empty(),
+            StreamBlockDelta::ThinkingOpaque(_) => false,
+        },
+        ModelStreamEvent::BlockStart { kind, .. } => match kind {
+            StreamBlockKind::ToolUse { .. } | StreamBlockKind::RedactedThinking { .. } => true,
+            StreamBlockKind::Text | StreamBlockKind::Thinking => false,
+        },
+        ModelStreamEvent::MessageStart { .. }
+        | ModelStreamEvent::BlockStop { .. }
+        | ModelStreamEvent::MessageDelta { .. }
+        | ModelStreamEvent::MessageStop => false,
     }
 }
 
 /// 毫秒耗时饱和钳位到 `i64::MAX`，与 SQLite `INTEGER` 列取值范围一致。
-pub(super) fn duration_to_ms(duration: Duration) -> u64 {
+#[must_use]
+pub fn duration_to_ms(duration: Duration) -> u64 {
     let max = u128::from(i64::MAX.unsigned_abs());
     u64::try_from(duration.as_millis().min(max)).unwrap_or(u64::MAX)
 }

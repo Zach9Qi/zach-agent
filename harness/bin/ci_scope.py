@@ -63,7 +63,7 @@ RUST_FILES = frozenset({
 BOTH_FE_RS_FILES = frozenset({"src-tauri/tauri.conf.json"})
 BOTH_FE_RS_PREFIXES = ("src/test/fixtures/",)
 # 后端 IPC DTO 定义变更须同时触发前端单测（覆盖 ipc-golden-contract 跨端契约校验），无需重跑 Playwright E2E。
-BOTH_RS_FE_UNIT_PREFIXES = ("src-tauri/src/dto/",)
+BOTH_RS_FE_UNIT_PREFIXES = ("crates/agent-runtime/src/dto/",)
 # 本地 ESLint 插件、.pi/extensions/ TS 扩展与 node tsconfig 同时受前端单测与 harness 约束（不触发 E2E）。
 BOTH_FE_HARNESS_PREFIXES = ("harness/eslint/", ".pi/extensions/")
 BOTH_FE_HARNESS_FILES = frozenset({"tsconfig.node.json"})

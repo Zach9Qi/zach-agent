@@ -1,0 +1,193 @@
+//! 无头对话运行时：`StreamSink`、`InMemoryStorage`、`RunRegistry`、`ToolOutputLineRedactor` 与 `ChatRuntime`。
+//!
+//! 职责：
+//! - 维护多 Provider 连接配置、持久化安全策略与会话生命周期；
+//! - 按 `session_id` 互斥控制并发运行，并严格保证“先释放槽位与审批锁、再发唯一 1 次 `run_finished`”；
+//! - 通过 RAII Drop Guard 在预抢占失败/取消或后台任务 panic / abort 时自动回收槽位与审批锁。
+
+mod approval_flow;
+mod memory_storage;
+mod model_probe;
+mod model_sync;
+mod profile_ops;
+mod progress;
+mod registry;
+mod rewind_ops;
+mod session_ops;
+mod snapshot_hook;
+mod state;
+mod terminal_ops;
+mod turn_runner;
+
+#[cfg(test)]
+mod tests;
+
+use std::fmt;
+use std::path::PathBuf;
+use std::sync::Arc;
+
+use agent_core::{Context, CoreError, CredentialStore, Storage, Tool, ToolOutputChannel};
+use approval_policy::PolicyRule;
+use security_redact::LineRedactor;
+use tool_terminal::ShellProbe;
+
+use crate::approval::SessionApprovalStore;
+use crate::dto::ChatStreamEnvelope;
+
+pub use memory_storage::InMemoryStorage;
+pub use model_probe::DEFAULT_MODEL_PROBE_TIMEOUT;
+pub use progress::LiveModelProgressTracker;
+pub use registry::{DeleteSlotGuard, RewindSlotGuard, RunRegistry, WorkspaceSlotGuard};
+pub use security_redact::{MAX_STREAM_LINE_BYTES, OVERLONG_LINE_PLACEHOLDER};
+pub use snapshot_hook::TurnFileSnapshotHook;
+
+use state::{RuntimeApprovalState, RuntimeConfigState, RuntimeOrchestrator, SessionExecutionState};
+
+/// 单文件 SQLite 数据库文件名（存放于 `app_data_dir` 下，与 `app_config_dir` 下的配置文件分离）。
+pub const DATABASE_FILENAME: &str = "zach-agent.sqlite";
+
+/// 宿主无关的流式对话事件下发抽象（替代 `tauri::ipc::Channel<ChatStreamEnvelope>`，ADR-0024 第 1 节）。
+pub trait StreamSink: Send + Sync {
+    /// 发送单条已脱敏事件信封；接收端关闭或发送失败时返回错误文本。
+    fn send(&self, envelope: ChatStreamEnvelope) -> Result<(), String>;
+}
+
+/// 按 `(tool_use_id, channel)` 维护的工具实时增量输出行缓冲与跨行脱敏器，直接复用 `security_redact::LineRedactor`。
+pub type ToolOutputLineRedactor = LineRedactor<(String, ToolOutputChannel)>;
+
+/// 创建工具实时输出行级脱敏器。
+#[must_use]
+pub fn new_tool_output_line_redactor() -> ToolOutputLineRedactor {
+    ToolOutputLineRedactor::new()
+}
+
+/// 清空单个工具调用的 `stdout`/`stderr` 行缓冲与抑制态，不补发残行。
+pub fn finish_tool_output_redactor(redactor: &mut ToolOutputLineRedactor, tool_use_id: &str) {
+    redactor.remove(&(tool_use_id.to_owned(), ToolOutputChannel::Stdout));
+    redactor.remove(&(tool_use_id.to_owned(), ToolOutputChannel::Stderr));
+}
+
+/// 无头对话运行时（多配置三协议路由、凭据隔离、通用运行偏好与持久化安全策略）。
+///
+/// 内部组合 4 个职责清晰的子状态：配置与写锁域、会话与执行槽位域、审批域、运行编排与外部客户端域。
+pub struct ChatRuntime {
+    config: RuntimeConfigState,
+    sessions: SessionExecutionState,
+    approvals: RuntimeApprovalState,
+    orchestrator: RuntimeOrchestrator,
+}
+
+impl fmt::Debug for ChatRuntime {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        let providers = self.config.providers_snapshot();
+        let settings = self.config.settings_snapshot();
+        f.debug_struct("ChatRuntime")
+            .field("providers_path", &self.config.providers_path())
+            .field("settings_path", &self.config.settings_path())
+            .field("policy_path", &self.config.policy_path())
+            .field("active_profile_id", &providers.active_profile_id)
+            .field("active_model", &providers.active_model)
+            .field("profile_count", &providers.profiles.len())
+            .field("max_steps", &settings.max_steps)
+            .field("tool_count", &self.orchestrator.tools().len())
+            .finish_non_exhaustive()
+    }
+}
+
+impl ChatRuntime {
+    /// 使用外部注入的凭据存储、默认共享 `reqwest::Client` 与内存会话存储构造运行时。
+    pub fn new(
+        config_dir: PathBuf,
+        credentials: Arc<dyn CredentialStore>,
+    ) -> Result<Self, CoreError> {
+        let http_client =
+            reqwest::Client::builder()
+                .build()
+                .map_err(|err| CoreError::Internal {
+                    message: format!("构造共享 HTTP 客户端失败: {err}"),
+                })?;
+        Self::with_components(config_dir, credentials, http_client)
+    }
+
+    /// 注入自定义配置目录、凭据存储与 HTTP 客户端（解析同目录下 `providers.json`/`settings.json`/`policy.json`，供测试隔离宿主机凭据与代理）。
+    pub fn with_components(
+        config_dir: PathBuf,
+        credentials: Arc<dyn CredentialStore>,
+        http_client: reqwest::Client,
+    ) -> Result<Self, CoreError> {
+        Ok(Self {
+            config: RuntimeConfigState::load(&config_dir),
+            sessions: SessionExecutionState::new(),
+            approvals: RuntimeApprovalState::new(),
+            orchestrator: RuntimeOrchestrator::new(credentials, http_client),
+        })
+    }
+
+    /// 显式指定独立 `policy.json` 路径并重新加载持久化安全策略（供集成测试隔离）。
+    #[must_use]
+    pub fn with_policy_path(mut self, policy_path: PathBuf) -> Self {
+        self.config.replace_policy_path(policy_path);
+        self
+    }
+
+    /// 替换底层会话存储插件（用于接入 SQLite 或故障注入测试）。
+    #[must_use]
+    pub fn with_storage(mut self, storage: Arc<dyn Storage>) -> Self {
+        self.sessions.set_storage(storage);
+        self
+    }
+
+    /// 替换上下文预算插件（默认装配 `ContextBudgetPlugin::default()`，供集成测试或扩展替换）。
+    #[must_use]
+    pub fn with_context(mut self, context: Arc<dyn Context>) -> Self {
+        self.orchestrator.set_context(context);
+        self
+    }
+
+    /// 注入可供模型调用的附加工具清单（未绑定工作区时仍可挂接 mock 工具验证 `tool_call_*` 全链路；
+    /// 已绑定工作区时会在内置 `tool-fs`/`tool-terminal` 之后追加不重名的附加工具）。
+    #[must_use]
+    pub fn with_tools(mut self, tools: Vec<Arc<dyn Tool>>) -> Self {
+        self.orchestrator.set_tools(tools);
+        self
+    }
+
+    /// 注入附加不可变策略基线规则（如显式 `PolicyEffect::Ask` 或 `Deny` 规则，供测试与后续策略配置复用）。
+    #[must_use]
+    pub fn with_policy_rules(mut self, rules: Vec<PolicyRule>) -> Self {
+        self.approvals.set_extra_policy_rules(rules);
+        self
+    }
+
+    /// 为测试预置单轮最大 ReAct 步数上限（改写内存 `AppSettingsConfig`，钳位至 `1..=1000`；默认 `None` 表示不设上限）。
+    #[must_use]
+    pub fn with_max_steps(self, max_steps: u32) -> Self {
+        self.config.set_max_steps_in_memory(max_steps);
+        self
+    }
+
+    /// 为测试注入自定义终端 shell 探测实现（隔离宿主机平台、注册表与文件探测，支持运行期动态模拟卸载/安装）。
+    #[must_use]
+    pub fn with_shell_probe(mut self, probe: Arc<dyn ShellProbe>) -> Self {
+        self.orchestrator.set_shell_probe(probe);
+        self
+    }
+
+    /// 返回当前挂载的会话存储引用。
+    #[must_use]
+    pub fn storage(&self) -> &Arc<dyn Storage> {
+        self.sessions.storage()
+    }
+
+    /// 返回运行期内存审批规则存储引用（供集成测试核验清理与零泄漏）。
+    #[must_use]
+    pub fn session_approvals(&self) -> &Arc<SessionApprovalStore> {
+        self.approvals.session_approvals()
+    }
+
+    /// 查询指定会话当前是否被活跃运行占用。
+    #[must_use]
+    pub fn is_session_active(&self, session_id: &str) -> bool {
+        self.sessions.is_active(session_id)
+    }
+}

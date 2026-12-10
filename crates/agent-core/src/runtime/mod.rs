@@ -22,7 +22,8 @@ use crate::error::CoreError;
 use crate::ir::{AgentEvent, Message, ReasoningConfig, Role, RunResult, StopReason};
 use crate::spi::{ApprovalHandler, BoxFuture, Context, Hook, ModelProvider, Storage, Tool};
 
-pub use defaults::{NoopStorage, PassThroughContext};
+pub use defaults::{NoopStorage, PassThroughContext, now_unix_ms};
+pub use trace::{duration_to_ms, is_first_token_event};
 
 use step::{StepFlow, emit_event};
 use tool_dispatch::extract_tool_uses;

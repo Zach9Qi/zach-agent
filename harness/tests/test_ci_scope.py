@@ -91,7 +91,10 @@ class ClassifyPathsTest(unittest.TestCase):
             )
 
     def test_rust_dto_paths_trigger_both_rust_and_frontend_unit_without_e2e(self):
-        for path in ("src-tauri/src/dto/common.rs", "src-tauri/src/dto/session.rs"):
+        for path in (
+            "crates/agent-runtime/src/dto/common.rs",
+            "crates/agent-runtime/src/dto/session.rs",
+        ):
             self.assertEqual(
                 ci_scope.classify_paths([path]),
                 {"frontend": True, "e2e": False, "rust": True, "harness": False},

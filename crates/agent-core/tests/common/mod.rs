@@ -3,8 +3,9 @@
 //! 两处结构测试共用同一份清单与匹配函数，消除重复维护导致的清单漂移。
 
 /// 精确禁止的 crate 名（归一化连字符后匹配，避免 `.contains()` 误伤 `oauth2` 等合法依赖）。
-pub const EXACT_FORBIDDEN_CRATES: [&str; 20] = [
+pub const EXACT_FORBIDDEN_CRATES: [&str; 21] = [
     "zach-agent",
+    "agent-runtime",
     "wry",
     "tao",
     "async-std",

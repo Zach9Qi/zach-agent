@@ -3,10 +3,7 @@
     "src/features/settings/ProviderProfileDialog.tsx": 652
   },
   "allow_too_many_lines": {},
-  "max_inline_test_lines": {
-    "src-tauri/src/approval.rs": 915,
-    "src-tauri/src/provider_config.rs": 733
-  },
+  "max_inline_test_lines": {},
   "component_complexity": {
     "src/features/chat/ChatWorkspace.tsx#ChatWorkspaceProps": { "props": 32 },
     "src/features/chat/ModelSwitcher.tsx#ModelSwitcher": { "useState": 9 },
