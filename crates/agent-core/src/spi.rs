@@ -19,7 +19,7 @@ pub use crate::ir::ToolOutput;
 use crate::ir::{
     AgentEvent, ApprovalDecision, ApprovalRequest, CapturedFileChange, FileSnapshotRecord, Message,
     ModelRequest, ModelStreamEvent, ProtocolKind, RiskLevel, SessionRecord, StoredMessage,
-    ToolDefinition, ToolOutputDelta, TraceEntry,
+    ToolDefinition, ToolOutputDelta, TraceEntry, TurnOutcomeRecord,
 };
 use crate::secret::SecretString;
 
@@ -464,8 +464,21 @@ pub trait Storage: Send + Sync {
         workspace_root: Option<&'a str>,
     ) -> BoxFuture<'a, Result<Option<SessionRecord>, CoreError>>;
 
-    /// 删除指定会话及其关联消息与 Trace（级联清理），返回是否实际删除。
+    /// 删除指定会话及其关联消息、Trace、文件快照与回合终态记录（级联清理），返回是否实际删除。
     fn delete_session<'a>(&'a self, session_id: &'a str) -> BoxFuture<'a, Result<bool, CoreError>>;
+
+    /// 写入或覆盖指定会话指定回合的显式终态记录（同 `(session_id, turn_seq)` 幂等覆盖），
+    /// 并同步推进 `sessions.updated_at_ms`（ADR-0024 第 2 节）。
+    fn record_turn_outcome<'a>(
+        &'a self,
+        record: &'a TurnOutcomeRecord,
+    ) -> BoxFuture<'a, Result<(), CoreError>>;
+
+    /// 加载指定会话的全部显式回合终态记录（按 `turn_seq ASC` 排序）。
+    fn load_turn_outcomes<'a>(
+        &'a self,
+        session_id: &'a str,
+    ) -> BoxFuture<'a, Result<Vec<TurnOutcomeRecord>, CoreError>>;
 
     /// 批量追加本轮文件变更前快照；同 `(session_id, turn_seq, path_key)` 仅保留首次记录（ADR-0023 第 2 节）。
     fn append_file_snapshots<'a>(
@@ -481,7 +494,7 @@ pub trait Storage: Send + Sync {
         from_turn_seq: u64,
     ) -> BoxFuture<'a, Result<Vec<FileSnapshotRecord>, CoreError>>;
 
-    /// 单事务截断指定会话自 `from_seq` 起的消息及自 `from_turn_seq` 起的 Trace 与文件快照，
+    /// 单事务截断指定会话自 `from_seq` 起的消息及自 `from_turn_seq` 起的 Trace、文件快照与回合终态记录，
     /// 重算 `sessions.updated_at_ms` 后返回最新会话记录；会话不存在返回 `CoreError::InvalidInput`。
     fn rewind_session_to<'a>(
         &'a self,

@@ -7,8 +7,8 @@
 use std::collections::HashMap;
 
 use agent_core::{
-    ContentBlock, Role, SessionRecord, StopReason, StoredMessage, ToolOutput, TraceEntry,
-    TraceStepStatus, TraceToolStatus,
+    ContentBlock, Role, RunOutcome, SessionRecord, StopReason, StoredMessage, ToolOutput,
+    TraceEntry, TraceStepStatus, TraceToolStatus, TurnOutcomeRecord,
 };
 
 use crate::dto::{
@@ -22,19 +22,21 @@ struct Turn<'a> {
     user: Option<&'a StoredMessage>,
     rest: Vec<&'a StoredMessage>,
     traces: Vec<&'a TraceEntry>,
+    outcome: Option<&'a TurnOutcomeRecord>,
 }
 
-/// 将会话记录、完整 IR 历史与 Trace 投影为安全的 `SessionDetailDto`。
+/// 将会话记录、完整 IR 历史、Trace 与显式回合终态记录投影为安全的 `SessionDetailDto`。
 ///
 /// - 按 `seq ASC` 排列的 `Role::User` 划分回合 `[user_seq_i, user_seq_{i+1})`；
 /// - `assistant` 正文仅拼接回合内 `Role::Assistant` 的非空 `Text` 块（`"\n\n"` 连接，与实时 `text_delta` 一致）；
-/// - Trace 按 `turn_seq` 归入锚定 User 所在回合（找不到精确锚点时归入其前最近的回合），
-///   回合内按各 `run_id` 首次出现时间、步内 `step_index` 排序后与 `Assistant` 消息顺序对齐。
+/// - Trace 与 `TurnOutcomeRecord` 均按 `turn_seq` 归入锚定 User 所在回合（找不到精确锚点时归入其前最近的回合）；
+///   回合终态与 `created_at_ms` 优先取显式 `TurnOutcomeRecord`（缺失或当前回合运行中时回退末条 `TraceEntry`）。
 #[must_use]
 pub fn project_session_detail(
     session: SessionRecord,
     stored_messages: &[StoredMessage],
     traces: &[TraceEntry],
+    turn_outcomes: &[TurnOutcomeRecord],
     is_active: bool,
 ) -> SessionDetailDto {
     let mut sorted: Vec<&StoredMessage> = stored_messages.iter().collect();
@@ -49,6 +51,7 @@ pub fn project_session_detail(
         user: None,
         rest: Vec::new(),
         traces: Vec::new(),
+        outcome: None,
     }];
     for stored in sorted {
         if stored.message.role == Role::User {
@@ -56,6 +59,7 @@ pub fn project_session_detail(
                 user: Some(stored),
                 rest: Vec::new(),
                 traces: Vec::new(),
+                outcome: None,
             });
         } else if let Some(last) = turns.last_mut() {
             last.rest.push(stored);
@@ -70,10 +74,23 @@ pub fn project_session_detail(
         turns[index].traces.push(trace);
     }
 
+    for record in turn_outcomes {
+        let index = turns
+            .iter()
+            .rposition(|turn| turn.user.is_some_and(|user| user.seq <= record.turn_seq))
+            .unwrap_or(0);
+        let replace = turns[index].outcome.is_none_or(|existing| {
+            (record.turn_seq, record.finished_at_ms) >= (existing.turn_seq, existing.finished_at_ms)
+        });
+        if replace {
+            turns[index].outcome = Some(record);
+        }
+    }
+
     let mut projected = Vec::new();
     let last_turn = turns.len().saturating_sub(1);
     for (index, mut turn) in turns.into_iter().enumerate() {
-        // 运行中的会话，末回合可能只是下一步尚未开始，不能据最后一条 Trace 推断终态。
+        // 运行中的会话，末回合可能只是下一步尚未开始（或空入参重试中），不能据旧终态或末条 Trace 推断终态。
         let in_progress = is_active && index == last_turn;
         if let Some(user) = turn.user {
             let mut parts = Vec::new();
@@ -89,7 +106,9 @@ pub fn project_session_detail(
             });
         }
         order_turn_traces(&mut turn.traces);
-        if let Some(assistant) = project_assistant_turn(&turn.rest, &turn.traces, in_progress) {
+        if let Some(assistant) =
+            project_assistant_turn(&turn.rest, &turn.traces, turn.outcome, in_progress)
+        {
             projected.push(assistant);
         }
     }
@@ -121,10 +140,18 @@ fn order_turn_traces(traces: &mut [&TraceEntry]) {
     });
 }
 
-/// 回合终态取最后一条 Trace：Failed/Cancelled 直接映射（步间取消由内核补写边界 Trace）；
-/// 最后一步 Completed、停在 `ToolUse` 且确实执行过工具，说明本该继续却没有下一步，只可能是步数上限。
-/// `ToolUse` 但无工具块的响应内核按正常完成收尾，不能据此推断。
-fn turn_outcome(traces: &[&TraceEntry], in_progress: bool) -> RunFinishedOutcomeDto {
+const fn outcome_to_dto(outcome: &RunOutcome) -> RunFinishedOutcomeDto {
+    match outcome {
+        RunOutcome::Completed => RunFinishedOutcomeDto::Completed,
+        RunOutcome::Cancelled => RunFinishedOutcomeDto::Cancelled,
+        RunOutcome::MaxStepsExceeded => RunFinishedOutcomeDto::MaxStepsExceeded,
+        RunOutcome::Failed { .. } => RunFinishedOutcomeDto::Failed,
+    }
+}
+
+/// 缺失显式 `TurnOutcomeRecord` 时的兜底终态判定：取末条 Trace 的状态；
+/// 若末步 Completed、停在 `ToolUse` 且确实执行过工具，且会话当前非运行中，则推断为步数上限。
+fn turn_outcome_from_traces(traces: &[&TraceEntry], in_progress: bool) -> RunFinishedOutcomeDto {
     match traces.last() {
         Some(trace) if trace.status == TraceStepStatus::Failed => RunFinishedOutcomeDto::Failed,
         Some(trace) if trace.status == TraceStepStatus::Cancelled => {
@@ -141,19 +168,32 @@ fn turn_outcome(traces: &[&TraceEntry], in_progress: bool) -> RunFinishedOutcome
     }
 }
 
-/// 步间取消的边界 Trace：内核在下一步开始前写入，不带模型、响应与工具。实时流在该检查点
-/// 不发 `step_started`，所以它只参与回合终态判定，不投影为步骤，保持实时与历史步数一致。
-/// 进入步后的取消 Trace 由 `StepTrace::new` 带上模型名，不会被误判。
-fn is_step_boundary_marker(trace: &TraceEntry) -> bool {
-    trace.status == TraceStepStatus::Cancelled
-        && trace.model.is_none()
-        && trace.stop_reason.is_none()
-        && trace.tool_calls.is_empty()
+/// 判定显式 `TurnOutcomeRecord` 是否对当前回合有效：
+/// - 末回合运行中（`in_progress`）不使用可能属于上一轮重试前的旧终态；
+/// - 若已存在更晚一次运行（不同 `run_id`）写入的轨迹且该记录的 `run_id` 属于更早运行
+///   （续跑末次尽力写 `turn_outcomes` 失败导致旧记录残留），则回退至末条 Trace。
+fn effective_turn_outcome<'a>(
+    traces: &[&TraceEntry],
+    outcome: Option<&'a TurnOutcomeRecord>,
+    in_progress: bool,
+) -> Option<&'a TurnOutcomeRecord> {
+    if in_progress {
+        return None;
+    }
+    let record = outcome?;
+    let superseded_by_newer_run = traces.last().is_some_and(|last| {
+        !last.run_id.is_empty()
+            && last.run_id != record.run_id
+            && (traces.iter().any(|trace| trace.run_id == record.run_id)
+                || record.finished_at_ms < last.created_at_ms)
+    });
+    (!superseded_by_newer_run).then_some(record)
 }
 
 fn project_assistant_turn(
     bucket: &[&StoredMessage],
     traces: &[&TraceEntry],
+    outcome: Option<&TurnOutcomeRecord>,
     in_progress: bool,
 ) -> Option<ChatMessageDto> {
     let assistants: Vec<&StoredMessage> = bucket
@@ -166,12 +206,8 @@ fn project_assistant_turn(
         extract_non_empty_text_blocks(&stored.message.content, &mut parts);
     }
     let tool_results = collect_tool_results(bucket);
-    let visible: Vec<&TraceEntry> = traces
-        .iter()
-        .copied()
-        .filter(|trace| !is_step_boundary_marker(trace))
-        .collect();
-    let steps = align_steps(&assistants, &visible, &tool_results);
+    let steps = align_steps(&assistants, traces, &tool_results);
+    // 严格保留空轮不捏造气泡契约：首步前取消即使已写 TurnOutcomeRecord，0 正文且 0 步骤仍返回 None。
     if parts.is_empty() && steps.is_empty() {
         return None;
     }
@@ -179,15 +215,19 @@ fn project_assistant_turn(
     let id = assistants
         .first()
         .map(|stored| stored.id.clone())
-        .or_else(|| visible.first().map(|trace| trace.id.clone()))
+        .or_else(|| traces.first().map(|trace| trace.id.clone()))
         .or_else(|| steps.first().map(|step| step.id.clone()))?;
-    let created_at_ms = traces
-        .last()
-        .map(|trace| trace.created_at_ms)
+    let effective = effective_turn_outcome(traces, outcome, in_progress);
+    let created_at_ms = effective
+        .map(|record| record.finished_at_ms)
+        .or_else(|| traces.last().map(|trace| trace.created_at_ms))
         .or_else(|| assistants.last().map(|stored| stored.created_at_ms))?;
-    let status = turn_outcome(traces, in_progress);
-    let usage = (!visible.is_empty()).then(|| {
-        visible.iter().fold(TokenUsageDto::default(), |acc, trace| {
+    let status = effective.map_or_else(
+        || turn_outcome_from_traces(traces, in_progress),
+        |record| outcome_to_dto(&record.outcome),
+    );
+    let usage = (!traces.is_empty()).then(|| {
+        traces.iter().fold(TokenUsageDto::default(), |acc, trace| {
             add_usage(acc, TokenUsageDto::from(trace.usage))
         })
     });

@@ -5,8 +5,10 @@ use std::sync::Arc;
 use crate::error::CoreError;
 use crate::ir::{
     AgentEvent, Message, Role, RunOutcome, RunResult, StoredMessage, TokenUsage, ToolDefinition,
+    TurnOutcomeRecord,
 };
-use crate::spi::Hook;
+use crate::spi::{Hook, Storage};
+use crate::sync::ignore_cleanup_err;
 
 use super::defaults::now_unix_ms;
 use super::trace::TraceScope;
@@ -61,8 +63,26 @@ impl TurnState {
             .unwrap_or_else(now_unix_ms)
     }
 
+    async fn persist_turn_outcome(
+        &self,
+        storage: &dyn Storage,
+        outcome: RunOutcome,
+        finished_at_ms: i64,
+    ) {
+        let record = TurnOutcomeRecord {
+            session_id: self.scope.session_id.clone(),
+            turn_seq: self.scope.turn_seq,
+            run_id: self.scope.run_id.clone(),
+            outcome,
+            finished_at_ms,
+        };
+        // 单次尽力落盘：不覆盖原始取消状态或上游错误，保持既有故障降级语义（ADR-0024 第 2 节）。
+        ignore_cleanup_err(storage.record_turn_outcome(&record).await);
+    }
+
     pub(super) async fn finish_cancelled<F>(
-        self,
+        &mut self,
+        storage: &dyn Storage,
         hooks: &[Arc<dyn Hook>],
         event_sink: &mut F,
     ) -> Result<RunResult, CoreError>
@@ -70,11 +90,13 @@ impl TurnState {
         F: FnMut(&AgentEvent),
     {
         let finished_at_ms = self.resolved_finished_at_ms();
+        self.persist_turn_outcome(storage, RunOutcome::Cancelled, finished_at_ms)
+            .await;
         finish_cancelled(
             hooks,
             event_sink,
-            self.session_id,
-            self.turn_messages,
+            self.session_id.clone(),
+            std::mem::take(&mut self.turn_messages),
             self.steps_completed,
             self.total_usage,
             finished_at_ms,
@@ -84,6 +106,7 @@ impl TurnState {
 
     pub(super) async fn finish_failed<F>(
         &self,
+        storage: &dyn Storage,
         hooks: &[Arc<dyn Hook>],
         event_sink: &mut F,
         err: CoreError,
@@ -91,12 +114,21 @@ impl TurnState {
     where
         F: FnMut(&AgentEvent),
     {
+        let finished_at_ms = self.resolved_finished_at_ms();
+        self.persist_turn_outcome(
+            storage,
+            RunOutcome::Failed {
+                error: err.to_string(),
+            },
+            finished_at_ms,
+        )
+        .await;
         finish_failed(
             hooks,
             event_sink,
             &self.session_id,
             self.total_usage,
-            self.resolved_finished_at_ms(),
+            finished_at_ms,
             err,
         )
         .await
@@ -104,6 +136,7 @@ impl TurnState {
 
     pub(super) async fn finish_completed<F>(
         self,
+        storage: &dyn Storage,
         hooks: &[Arc<dyn Hook>],
         event_sink: &mut F,
     ) -> Result<RunResult, CoreError>
@@ -111,6 +144,8 @@ impl TurnState {
         F: FnMut(&AgentEvent),
     {
         let finished_at_ms = self.resolved_finished_at_ms();
+        self.persist_turn_outcome(storage, RunOutcome::Completed, finished_at_ms)
+            .await;
         emit_event(
             hooks,
             event_sink,
@@ -133,6 +168,7 @@ impl TurnState {
 
     pub(super) async fn finish_max_steps<F>(
         self,
+        storage: &dyn Storage,
         hooks: &[Arc<dyn Hook>],
         event_sink: &mut F,
     ) -> Result<RunResult, CoreError>
@@ -140,6 +176,8 @@ impl TurnState {
         F: FnMut(&AgentEvent),
     {
         let finished_at_ms = self.resolved_finished_at_ms();
+        self.persist_turn_outcome(storage, RunOutcome::MaxStepsExceeded, finished_at_ms)
+            .await;
         emit_event(
             hooks,
             event_sink,

@@ -10,9 +10,10 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use agent_core::{
     AgentEvent, ApprovalRequest, BoxFuture, ContentBlock, CoreError, Hook, ImageSource, Message,
     ModelRequest, ModelResponse, ModelStreamEvent, PartialUsage, ProtocolKind, ReasoningOpaque,
-    RiskLevel, Role, SecretString, SessionRecord, StopReason, StoredMessage, StreamBlockDelta,
-    StreamBlockKind, TokenUsage, ToolOutput, ToolOutputChannel, ToolResultContent, TraceEntry,
-    TraceStepStatus, TraceToolRecord, TraceToolStatus,
+    RiskLevel, Role, RunOutcome, SecretString, SessionRecord, StopReason, StoredMessage,
+    StreamBlockDelta, StreamBlockKind, TokenUsage, ToolOutput, ToolOutputChannel,
+    ToolResultContent, TraceEntry, TraceStepStatus, TraceToolRecord, TraceToolStatus,
+    TurnOutcomeRecord,
 };
 use agent_runtime::{
     ApprovalDecisionDto, ApprovalRiskLevelDto, AuthModeDto, BuiltinToolDefaultsDto,
@@ -1775,6 +1776,7 @@ fn session_dtos_align_with_shared_golden_fixture_and_deny_unknown_fields() {
             },
         ],
         &[],
+        &[],
         false,
     );
     assert_eq!(
@@ -1970,7 +1972,7 @@ fn project_session_detail_excludes_tool_results_opaque_and_all_secret_patterns()
         },
     ];
 
-    let detail = project_session_detail(session, &messages, &[], false);
+    let detail = project_session_detail(session, &messages, &[], &[], false);
     // T-019：无 Trace 的旧会话中含推理或工具块的 Assistant 合成只读兜底步骤，
     // 仅工具交互的第 2 回合因此输出正文为空、只带步骤的助手消息（仍不输出 tool 消息）。
     assert_eq!(detail.messages.len(), 5);
@@ -2320,7 +2322,7 @@ fn golden_steps_inputs() -> (SessionRecord, Vec<StoredMessage>, Vec<TraceEntry>)
 fn session_detail_with_trace_steps_matches_shared_golden_fixture_without_secrets() {
     let golden = golden_fixture();
     let (session, messages, traces) = golden_steps_inputs();
-    let detail = project_session_detail(session, &messages, &traces, false);
+    let detail = project_session_detail(session, &messages, &traces, &[], false);
     let value = serde_json::to_value(&detail).unwrap();
     assert_eq!(value, golden["sessionDetailWithSteps"]);
 
@@ -2458,7 +2460,7 @@ fn tool_status_maps_trace_record_status_and_fallback_steps_never_output_cancelle
         record("tu-e", false, TraceToolStatus::Error),
         record("tu-x", true, TraceToolStatus::Cancelled),
     ];
-    let detail = project_session_detail(plain_session(), &messages, &[trace], false);
+    let detail = project_session_detail(plain_session(), &messages, &[trace], &[], false);
     let projected: Vec<(&str, ToolCallStatusDto)> = detail.messages[1].steps[0]
         .tool_calls
         .iter()
@@ -2485,7 +2487,7 @@ fn tool_status_maps_trace_record_status_and_fallback_steps_never_output_cancelle
     );
 
     // 兜底路径（无 Trace 配对）：只按 ToolResult.is_error 取 completed/error，取消文案也不推断 cancelled。
-    let fallback = project_session_detail(plain_session(), &messages, &[], false);
+    let fallback = project_session_detail(plain_session(), &messages, &[], &[], false);
     let fallback_statuses: Vec<(&str, ToolCallStatusDto)> = fallback.messages[1].steps[0]
         .tool_calls
         .iter()
@@ -2595,6 +2597,7 @@ fn step_alignment_handles_retries_unpaired_failures_and_cross_turn_isolation() {
         },
         &messages,
         &traces,
+        &[],
         true,
     );
     assert!(detail.is_active);
@@ -2767,7 +2770,7 @@ fn step_alignment_never_lets_an_unpersisted_failed_step_steal_a_later_retry_mess
             created: 30,
         }),
     ];
-    let detail = project_session_detail(plain_session(), &messages, &traces, false);
+    let detail = project_session_detail(plain_session(), &messages, &traces, &[], false);
     let steps = &detail.messages[1].steps;
     let ids: Vec<&str> = steps.iter().map(|s| s.id.as_str()).collect();
     assert_eq!(
@@ -2800,7 +2803,7 @@ fn step_alignment_never_lets_an_unpersisted_failed_step_steal_a_later_retry_mess
             created: 20,
         }),
     ];
-    let detail_none = project_session_detail(plain_session(), &messages, &traces_none, false);
+    let detail_none = project_session_detail(plain_session(), &messages, &traces_none, &[], false);
     let steps_none = &detail_none.messages[1].steps;
     let ids_none: Vec<&str> = steps_none.iter().map(|s| s.id.as_str()).collect();
     assert_eq!(ids_none, vec!["a:step:0", "b:step:0"]);
@@ -2982,7 +2985,7 @@ fn step_text_projection_covers_multiblock_retries_single_step_and_redaction_boun
         }),
     ];
 
-    let detail = project_session_detail(plain_session(), &messages, &traces, false);
+    let detail = project_session_detail(plain_session(), &messages, &traces, &[], false);
     let value = serde_json::to_value(&detail).unwrap();
 
     // 回合 1：多块过滤空串并按 "\n\n" 连接；示例代码原样保留，推理/工具/错误严格脱敏。
@@ -3053,6 +3056,7 @@ fn step_text_projection_covers_multiblock_retries_single_step_and_redaction_boun
             ),
         ],
         &[],
+        &[],
         false,
     );
     assert!(legacy_single.messages[1].steps.is_empty());
@@ -3086,6 +3090,7 @@ fn step_text_projection_covers_multiblock_retries_single_step_and_redaction_boun
             ),
         ],
         &[],
+        &[],
         false,
     );
     assert_eq!(legacy_empty_tail.messages[1].steps.len(), 1);
@@ -3109,11 +3114,12 @@ fn history_status_reports_step_boundary_cancel_and_max_steps_instead_of_complete
         created: 10,
     });
 
-    // 步数上限：最后一步仍要求继续调用工具却没有后续步，持久化即可判定为 max_steps_exceeded。
+    // 步数上限：缺失显式终态记录时回退末条 Trace（最后一步仍要求继续调用工具却没有后续步 -> max_steps_exceeded）。
     let max_steps = project_session_detail(
         plain_session(),
         &messages,
         std::slice::from_ref(&completed_tool_step),
+        &[],
         false,
     );
     assert_eq!(
@@ -3121,11 +3127,19 @@ fn history_status_reports_step_boundary_cancel_and_max_steps_instead_of_complete
         Some(RunFinishedOutcomeDto::MaxStepsExceeded)
     );
 
-    // 同一会话仍在运行时，最后一步 ToolUse 只说明下一步还没开始，不做终态推断。
+    // 同一会话仍在运行时，最后一步 ToolUse 只说明下一步还没开始，且忽略可能残留的旧终态，不做终态推断。
+    let stale_outcome = TurnOutcomeRecord {
+        session_id: "s-plain".into(),
+        turn_seq: 0,
+        run_id: "r-old".into(),
+        outcome: RunOutcome::MaxStepsExceeded,
+        finished_at_ms: 9,
+    };
     let running = project_session_detail(
         plain_session(),
         &messages,
         std::slice::from_ref(&completed_tool_step),
+        std::slice::from_ref(&stale_outcome),
         true,
     );
     assert_eq!(
@@ -3140,6 +3154,7 @@ fn history_status_reports_step_boundary_cancel_and_max_steps_instead_of_complete
         plain_session(),
         &messages,
         std::slice::from_ref(&empty_tool_use),
+        &[],
         false,
     );
     assert_eq!(
@@ -3147,34 +3162,122 @@ fn history_status_reports_step_boundary_cancel_and_max_steps_instead_of_complete
         Some(RunFinishedOutcomeDto::Completed)
     );
 
-    // 步间取消：内核补写的边界 Trace（无模型、无响应、无工具）只决定回合终态为“已停止”，
-    // 不作为步骤输出，与实时侧（该检查点不发 step_started）的步数一致。
-    let boundary = trace_from(&TraceSpec {
-        run: "r",
-        turn: 0,
-        step: 1,
-        status: TraceStepStatus::Cancelled,
-        stop: None,
-        tool_use_ids: &[],
-        created: 20,
-    });
-    assert_eq!(boundary.model, None);
+    // 步间取消：内核不再写入伪步骤边界 Trace，改为写入显式 TurnOutcomeRecord(Cancelled)；
+    // 历史投影据此得到 1 步（与实时流一致）、权威 Cancelled 状态与同源 finished_at_ms。
+    let boundary_outcome = TurnOutcomeRecord {
+        session_id: "s-plain".into(),
+        turn_seq: 0,
+        run_id: "r".into(),
+        outcome: RunOutcome::Cancelled,
+        finished_at_ms: 20,
+    };
     let cancelled = project_session_detail(
         plain_session(),
         &messages,
-        &[completed_tool_step.clone(), boundary],
+        std::slice::from_ref(&completed_tool_step),
+        std::slice::from_ref(&boundary_outcome),
         false,
     );
     assert_eq!(
         cancelled.messages[1].status,
         Some(RunFinishedOutcomeDto::Cancelled)
     );
+    assert_eq!(cancelled.messages[1].created_at_ms, 20);
     let ids: Vec<&str> = cancelled.messages[1]
         .steps
         .iter()
         .map(|s| s.id.as_str())
         .collect();
-    assert_eq!(ids, vec!["r:step:0"], "边界 Trace 不得多出一个中止步骤");
+    assert_eq!(
+        ids,
+        vec!["r:step:0"],
+        "步间取消仅投影真实步骤，不多出伪步骤"
+    );
+
+    // 显式 Failed / MaxStepsExceeded / Completed 终态均以 TurnOutcomeRecord 为权威来源。
+    for (outcome, expected) in [
+        (
+            RunOutcome::Failed {
+                error: "upstream 500".into(),
+            },
+            RunFinishedOutcomeDto::Failed,
+        ),
+        (
+            RunOutcome::MaxStepsExceeded,
+            RunFinishedOutcomeDto::MaxStepsExceeded,
+        ),
+        (RunOutcome::Completed, RunFinishedOutcomeDto::Completed),
+    ] {
+        let rec = TurnOutcomeRecord {
+            session_id: "s-plain".into(),
+            turn_seq: 0,
+            run_id: "r".into(),
+            outcome,
+            finished_at_ms: 33,
+        };
+        let projected = project_session_detail(
+            plain_session(),
+            &messages,
+            std::slice::from_ref(&completed_tool_step),
+            &[rec],
+            false,
+        );
+        assert_eq!(projected.messages[1].status, Some(expected));
+        assert_eq!(projected.messages[1].created_at_ms, 33);
+    }
+
+    // 首步开始前取消（0 条助手消息、0 条 Trace，但存在 TurnOutcomeRecord(Cancelled)）：绝不捏造空助手气泡。
+    let empty_turn_cancelled = project_session_detail(
+        plain_session(),
+        &[user_q("u0", 0)],
+        &[],
+        &[TurnOutcomeRecord {
+            session_id: "s-plain".into(),
+            turn_seq: 0,
+            run_id: "r-empty".into(),
+            outcome: RunOutcome::Cancelled,
+            finished_at_ms: 50,
+        }],
+        false,
+    );
+    assert_eq!(
+        empty_turn_cancelled.messages.len(),
+        1,
+        "首步前取消不得捏造空助手消息"
+    );
+    assert_eq!(
+        empty_turn_cancelled.messages[0].role,
+        ChatMessageRoleDto::User
+    );
+
+    // 续跑已写出新 run_id 的 Trace 但尽力写 turn_outcomes 失败导致旧 run_id 终态残留：须回退末条 Trace。
+    let retry_completed = trace_from(&TraceSpec {
+        run: "r-retry",
+        turn: 0,
+        step: 0,
+        status: TraceStepStatus::Completed,
+        stop: Some(StopReason::EndTurn),
+        tool_use_ids: &[],
+        created: 40,
+    });
+    let superseded = project_session_detail(
+        plain_session(),
+        &messages,
+        &[completed_tool_step.clone(), retry_completed],
+        &[TurnOutcomeRecord {
+            session_id: "s-plain".into(),
+            turn_seq: 0,
+            run_id: "r".into(),
+            outcome: RunOutcome::Cancelled,
+            finished_at_ms: 15,
+        }],
+        false,
+    );
+    assert_eq!(
+        superseded.messages[1].status,
+        Some(RunFinishedOutcomeDto::Completed)
+    );
+    assert_eq!(superseded.messages[1].created_at_ms, 40);
 
     // 模型阶段取消（已进入步、带模型）仍是真实步骤，照常输出。
     let mut model_stage = trace_from(&TraceSpec {
@@ -3191,6 +3294,13 @@ fn history_status_reports_step_boundary_cancel_and_max_steps_instead_of_complete
         plain_session(),
         &messages,
         &[completed_tool_step, model_stage],
+        &[TurnOutcomeRecord {
+            session_id: "s-plain".into(),
+            turn_seq: 0,
+            run_id: "r".into(),
+            outcome: RunOutcome::Cancelled,
+            finished_at_ms: 20,
+        }],
         false,
     );
     assert_eq!(
@@ -4231,6 +4341,7 @@ fn chat_stream_events_and_trace_step_dto_omit_none_without_json_null_and_preserv
             ),
         ],
         &[],
+        &[],
         false,
     );
     let fb_step = &detail_fallback.messages[1].steps[0];
@@ -4986,7 +5097,7 @@ fn rewind_dtos_and_timestamp_projection_align_with_shared_golden_fixture() {
         golden["runFinishedEvent"]
     );
 
-    // 5. 步间取消边界轨迹时间戳必须成为助手回合最终时间（即使该边界标记不投影为可见步骤）
+    // 5. 步间取消显式 TurnOutcomeRecord 的 finished_at_ms 成为助手回合最终时间且不产生多余伪步骤
     let boundary_detail = project_session_detail(
         plain_session(),
         &[
@@ -5004,42 +5115,30 @@ fn rewind_dtos_and_timestamp_projection_align_with_shared_golden_fixture() {
                 created_at_ms: 1_733_500_001_000,
             },
         ],
-        &[
-            TraceEntry {
-                id: "run-b:step:0".into(),
-                session_id: "s-plain".into(),
-                run_id: "run-b".into(),
-                turn_seq: 0,
-                step_index: 0,
-                status: TraceStepStatus::Completed,
-                error: None,
-                model: Some("claude-sonnet-4-5".into()),
-                duration_ms: 200,
-                first_token_ms: Some(50),
-                model_duration_ms: Some(150),
-                stop_reason: Some(StopReason::ToolUse),
-                usage: TokenUsage::default(),
-                tool_calls: Vec::new(),
-                created_at_ms: 1_733_500_002_000,
-            },
-            TraceEntry {
-                id: "run-b:step:1".into(),
-                session_id: "s-plain".into(),
-                run_id: "run-b".into(),
-                turn_seq: 0,
-                step_index: 1,
-                status: TraceStepStatus::Cancelled,
-                error: None,
-                model: None,
-                duration_ms: 0,
-                first_token_ms: None,
-                model_duration_ms: None,
-                stop_reason: None,
-                usage: TokenUsage::default(),
-                tool_calls: Vec::new(),
-                created_at_ms: 1_733_500_009_000,
-            },
-        ],
+        &[TraceEntry {
+            id: "run-b:step:0".into(),
+            session_id: "s-plain".into(),
+            run_id: "run-b".into(),
+            turn_seq: 0,
+            step_index: 0,
+            status: TraceStepStatus::Completed,
+            error: None,
+            model: Some("claude-sonnet-4-5".into()),
+            duration_ms: 200,
+            first_token_ms: Some(50),
+            model_duration_ms: Some(150),
+            stop_reason: Some(StopReason::ToolUse),
+            usage: TokenUsage::default(),
+            tool_calls: Vec::new(),
+            created_at_ms: 1_733_500_002_000,
+        }],
+        &[TurnOutcomeRecord {
+            session_id: "s-plain".into(),
+            turn_seq: 0,
+            run_id: "run-b".into(),
+            outcome: RunOutcome::Cancelled,
+            finished_at_ms: 1_733_500_009_000,
+        }],
         false,
     );
     assert_eq!(boundary_detail.messages.len(), 2);
@@ -5050,6 +5149,6 @@ fn rewind_dtos_and_timestamp_projection_align_with_shared_golden_fixture() {
     );
     assert_eq!(
         boundary_detail.messages[1].created_at_ms, 1_733_500_009_000,
-        "助手回合最终时间必须取含步间取消标记在内的末条 Trace.created_at_ms"
+        "助手回合最终时间必须取显式 TurnOutcomeRecord.finished_at_ms"
     );
 }

@@ -195,17 +195,10 @@ impl AgentRuntime {
         let limit = request.max_steps.map_or(u32::MAX, NonZeroU32::get);
         for step_index in 0..limit {
             if cancel.is_cancelled() {
-                // 步间取消：本步尚未开始，写一条零耗时、无响应的 Cancelled Trace（尽力单次写入）。
-                // 否则回合最后一条 Trace 停在上一步的 Completed，重启后的历史投影会把取消误判为完成。
-                // 不带模型名：本步从未请求模型，投影据此把它当回合边界标记而非一个步骤（ADR-0011 第 6 节）。
-                let boundary = StepTrace::boundary(step_index);
-                if let Some(ts) = self
-                    .record_aborted_step(&state.scope, &boundary, None)
-                    .await
-                {
-                    state.record_trace_persisted(ts);
-                }
-                return state.finish_cancelled(&self.hooks, &mut event_sink).await;
+                // 步间取消：本步尚未开始，直接通过显式 TurnOutcomeRecord 落盘终态，不写入伪步骤 Trace（ADR-0024 第 2 节）。
+                return state
+                    .finish_cancelled(&*self.storage, &self.hooks, &mut event_sink)
+                    .await;
             }
 
             emit_event(
@@ -276,6 +269,8 @@ impl AgentRuntime {
             }
         }
 
-        state.finish_max_steps(&self.hooks, &mut event_sink).await
+        state
+            .finish_max_steps(&*self.storage, &self.hooks, &mut event_sink)
+            .await
     }
 }

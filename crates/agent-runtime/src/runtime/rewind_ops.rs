@@ -130,7 +130,7 @@ impl ChatRuntime {
         let summary =
             execute_groups_restore_blocking(plan.restorable_groups, denied_patterns).await?;
 
-        // Phase 3：单事务截断 messages / traces / file_snapshots 并清空本会话内存审批授权。
+        // Phase 3：单事务截断 messages / traces / file_snapshots / turn_outcomes 并清空本会话内存审批授权。
         let updated_session = self
             .sessions
             .storage()
@@ -151,10 +151,17 @@ impl ChatRuntime {
             .load_traces(&input.session_id)
             .await
             .map_err(|err| to_ipc_error(&err))?;
+        let remaining_turn_outcomes = self
+            .sessions
+            .storage()
+            .load_turn_outcomes(&input.session_id)
+            .await
+            .map_err(|err| to_ipc_error(&err))?;
         let detail = project_session_detail(
             updated_session,
             &remaining_messages,
             &remaining_traces,
+            &remaining_turn_outcomes,
             false,
         );
 

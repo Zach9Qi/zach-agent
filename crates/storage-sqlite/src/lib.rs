@@ -1,8 +1,8 @@
 //! 单文件 SQLite 会话与 Trace 存储插件（见 ADR-0008、ADR-0011、ADR-0012）。
 //!
-//! 实现 `agent_core::Storage` 全部 10 个异步方法：通过 `tokio::task::spawn_blocking`
+//! 实现 `agent_core::Storage` 全部异步方法：通过 `tokio::task::spawn_blocking`
 //! 将同步 `rusqlite` I/O 卸载至阻塞线程池，使用 `BEGIN IMMEDIATE` 事务保证批量写入与
-//! `sessions.updated_at_ms` 同步更新的原子性，并在 `append_traces` 落盘前强制脱敏敏感信息。
+//! `sessions.updated_at_ms` 同步更新的原子性，并在 `append_traces` 与 `record_turn_outcome` 落盘前强制脱敏敏感信息。
 
 mod messages;
 mod redact;
@@ -10,6 +10,7 @@ mod schema;
 mod sessions;
 mod snapshots;
 mod traces;
+mod turn_outcomes;
 
 #[cfg(test)]
 mod tests;
@@ -20,7 +21,7 @@ use std::sync::Arc;
 
 use agent_core::{
     BoxFuture, CoreError, FileSnapshotRecord, SessionRecord, Storage, StoredMessage, ToolOutput,
-    TraceEntry,
+    TraceEntry, TurnOutcomeRecord,
 };
 use rusqlite::Connection;
 use serde_json::Value;
@@ -36,6 +37,9 @@ use crate::snapshots::{
     rewind_session_to_sync, u64_to_i64, validate_non_empty, validate_optional_workspace_root,
 };
 use crate::traces::{append_traces_sync, load_traces_sync, validate_traces_batch};
+use crate::turn_outcomes::{
+    load_turn_outcomes_sync, prepare_turn_outcome, record_turn_outcome_sync,
+};
 
 pub use crate::schema::CURRENT_SCHEMA_VERSION;
 
@@ -285,6 +289,33 @@ impl Storage for SqliteStorage {
             let sid = session_id.to_owned();
             self.run_blocking("delete_session", move |conn| {
                 delete_session_sync(conn, &sid)
+            })
+            .await
+        })
+    }
+
+    fn record_turn_outcome<'a>(
+        &'a self,
+        record: &'a TurnOutcomeRecord,
+    ) -> BoxFuture<'a, Result<(), CoreError>> {
+        Box::pin(async move {
+            let prepared = prepare_turn_outcome(record)?;
+            self.run_blocking("record_turn_outcome", move |conn| {
+                record_turn_outcome_sync(conn, &prepared)
+            })
+            .await
+        })
+    }
+
+    fn load_turn_outcomes<'a>(
+        &'a self,
+        session_id: &'a str,
+    ) -> BoxFuture<'a, Result<Vec<TurnOutcomeRecord>, CoreError>> {
+        Box::pin(async move {
+            validate_non_empty("session_id", session_id)?;
+            let sid = session_id.to_owned();
+            self.run_blocking("load_turn_outcomes", move |conn| {
+                load_turn_outcomes_sync(conn, &sid)
             })
             .await
         })

@@ -632,3 +632,13 @@ pub struct FileSnapshotRecord {
     pub created_parents: Vec<String>,
     pub created_at_ms: i64,
 }
+
+/// 持久化于存储层的单轮显式终态记录（同会话同轮唯一，ADR-0024 第 2 节）。
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct TurnOutcomeRecord {
+    pub session_id: String,
+    pub turn_seq: u64,
+    pub run_id: String,
+    pub outcome: RunOutcome,
+    pub finished_at_ms: i64,
+}

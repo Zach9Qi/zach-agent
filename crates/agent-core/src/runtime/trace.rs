@@ -49,13 +49,6 @@ impl StepTrace {
         }
     }
 
-    pub(super) fn boundary(step_index: u32) -> Self {
-        Self {
-            model: None,
-            ..Self::new(step_index, String::new())
-        }
-    }
-
     pub(super) fn observe_model(&mut self, model: &str) {
         if !model.trim().is_empty() {
             self.model = Some(model.to_owned());

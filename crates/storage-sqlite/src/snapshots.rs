@@ -392,13 +392,22 @@ pub(crate) fn rewind_session_to_sync(
         message: format!("回退删除会话 `{session_id}` 文件快照失败: {err}"),
     })?;
 
+    tx.execute(
+        "DELETE FROM turn_outcomes WHERE session_id = ?1 AND turn_seq >= ?2",
+        params![session_id, from_turn_seq],
+    )
+    .map_err(|err| CoreError::Storage {
+        message: format!("回退删除会话 `{session_id}` 回合终态失败: {err}"),
+    })?;
+
     // 子表全空时 COALESCE 回落 created_at_ms，防止 MAX(..., NULL) 产生 NULL 触发 NOT NULL 约束失败。
     tx.execute(
         "UPDATE sessions
          SET updated_at_ms = MAX(
              created_at_ms,
              COALESCE((SELECT MAX(created_at_ms) FROM messages WHERE session_id = ?1), created_at_ms),
-             COALESCE((SELECT MAX(created_at_ms) FROM traces WHERE session_id = ?1), created_at_ms)
+             COALESCE((SELECT MAX(created_at_ms) FROM traces WHERE session_id = ?1), created_at_ms),
+             COALESCE((SELECT MAX(finished_at_ms) FROM turn_outcomes WHERE session_id = ?1), created_at_ms)
          )
          WHERE id = ?1",
         params![session_id],

@@ -25,7 +25,7 @@ use agent_core::{
     RiskLevel, Role, RunOutcome, RunResult, SecretString, SessionRecord, StopReason, Storage,
     StoredMessage, StreamBlockDelta, StreamBlockKind, TokenUsage, Tool, ToolCallContext,
     ToolDefinition, ToolHookDecision, ToolOutput, ToolResultContent, TraceEntry, TraceStepStatus,
-    TraceToolRecord, TraceToolStatus,
+    TraceToolRecord, TraceToolStatus, TurnOutcomeRecord,
 };
 use futures_core::Stream;
 use serde::Serialize;
@@ -1110,6 +1110,7 @@ struct MemoryStorage {
     sessions: Mutex<HashMap<String, SessionRecord>>,
     messages: Mutex<HashMap<String, Vec<StoredMessage>>>,
     traces: Mutex<HashMap<String, Vec<TraceEntry>>>,
+    turn_outcomes: Mutex<HashMap<String, Vec<TurnOutcomeRecord>>>,
 }
 
 impl Storage for MemoryStorage {
@@ -1273,7 +1274,47 @@ impl Storage for MemoryStorage {
                 .is_some();
             self.messages.lock().expect("test lock").remove(session_id);
             self.traces.lock().expect("test lock").remove(session_id);
+            self.turn_outcomes
+                .lock()
+                .expect("test lock")
+                .remove(session_id);
             Ok(removed)
+        })
+    }
+
+    fn record_turn_outcome<'a>(
+        &'a self,
+        record: &'a TurnOutcomeRecord,
+    ) -> BoxFuture<'a, Result<(), CoreError>> {
+        Box::pin(async move {
+            let mut outcomes = self.turn_outcomes.lock().expect("test lock");
+            let list = outcomes.entry(record.session_id.clone()).or_default();
+            if let Some(existing) = list
+                .iter_mut()
+                .find(|item| item.turn_seq == record.turn_seq)
+            {
+                *existing = record.clone();
+            } else {
+                list.push(record.clone());
+            }
+            Ok(())
+        })
+    }
+
+    fn load_turn_outcomes<'a>(
+        &'a self,
+        session_id: &'a str,
+    ) -> BoxFuture<'a, Result<Vec<TurnOutcomeRecord>, CoreError>> {
+        Box::pin(async move {
+            let mut list = self
+                .turn_outcomes
+                .lock()
+                .expect("test lock")
+                .get(session_id)
+                .cloned()
+                .unwrap_or_default();
+            list.sort_by_key(|item| item.turn_seq);
+            Ok(list)
         })
     }
 
@@ -1311,6 +1352,14 @@ impl Storage for MemoryStorage {
             }
             if let Some(traces) = self.traces.lock().expect("test lock").get_mut(session_id) {
                 traces.retain(|t| t.turn_seq < from_turn_seq);
+            }
+            if let Some(outcomes) = self
+                .turn_outcomes
+                .lock()
+                .expect("test lock")
+                .get_mut(session_id)
+            {
+                outcomes.retain(|item| item.turn_seq < from_turn_seq);
             }
             Ok(record.clone())
         })
@@ -1762,6 +1811,27 @@ fn spi_traits_are_dyn_compatible_and_contracts_hold() {
     )
     .unwrap_err();
     assert!(matches!(cred_err, CoreError::Credential { .. }));
+
+    // TurnOutcomeRecord serde 往返与 dyn Storage record_turn_outcome / load_turn_outcomes 契约
+    let turn_outcome = TurnOutcomeRecord {
+        session_id: "s1".into(),
+        turn_seq: 2,
+        run_id: "r1".into(),
+        outcome: RunOutcome::Cancelled,
+        finished_at_ms: 1_733_000_000_000,
+    };
+    assert_json_roundtrip(&turn_outcome);
+    block_on_with_timeout(
+        bundle.storage.record_turn_outcome(&turn_outcome),
+        Duration::from_secs(1),
+    )
+    .unwrap();
+    let loaded_outcomes = block_on_with_timeout(
+        bundle.storage.load_turn_outcomes("s1"),
+        Duration::from_secs(1),
+    )
+    .unwrap();
+    assert_eq!(loaded_outcomes, vec![turn_outcome]);
 
     // CoreError 全部 9 种变体（含 Provider 带/不带状态码与错误码两条分支）的 Display 精确覆盖
     let expected_displays: [(CoreError, &str); 10] = [

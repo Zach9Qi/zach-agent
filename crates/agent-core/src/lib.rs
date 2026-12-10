@@ -27,7 +27,7 @@ pub use ir::{
     ReasoningOpaque, RiskLevel, Role, RunOutcome, RunResult, SessionRecord, StopReason,
     StoredMessage, StreamBlockDelta, StreamBlockKind, TokenUsage, ToolDefinition, ToolOutput,
     ToolOutputChannel, ToolOutputDelta, ToolResultContent, TraceEntry, TraceStepStatus,
-    TraceToolRecord, TraceToolStatus, UNIVERSAL_REASONING_EFFORTS,
+    TraceToolRecord, TraceToolStatus, TurnOutcomeRecord, UNIVERSAL_REASONING_EFFORTS,
 };
 pub use runtime::{
     AgentRuntime, NoopStorage, PassThroughContext, TurnRequest, duration_to_ms,

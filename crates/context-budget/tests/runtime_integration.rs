@@ -231,6 +231,20 @@ impl Storage for MemoryStorage {
         Box::pin(std::future::ready(Ok(existed)))
     }
 
+    fn record_turn_outcome<'a>(
+        &'a self,
+        _record: &'a agent_core::TurnOutcomeRecord,
+    ) -> BoxFuture<'a, Result<(), CoreError>> {
+        Box::pin(std::future::ready(Ok(())))
+    }
+
+    fn load_turn_outcomes<'a>(
+        &'a self,
+        _session_id: &'a str,
+    ) -> BoxFuture<'a, Result<Vec<agent_core::TurnOutcomeRecord>, CoreError>> {
+        Box::pin(std::future::ready(Ok(Vec::new())))
+    }
+
     fn append_file_snapshots<'a>(
         &'a self,
         _session_id: &'a str,
