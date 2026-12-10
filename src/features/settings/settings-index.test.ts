@@ -53,6 +53,7 @@ describe("settings-index 搜索语料与静态设置项一致性守卫", () => {
       emptyMatch.general &&
         emptyMatch.generalAppearance &&
         emptyMatch.generalExecution &&
+        emptyMatch.generalCompaction &&
         emptyMatch.generalTerminal &&
         emptyMatch.providers &&
         emptyMatch.securityBuiltin &&
@@ -77,6 +78,14 @@ describe("settings-index 搜索语料与静态设置项一致性守卫", () => {
       { query: "执行", check: (m) => m.general && m.generalExecution },
       { query: "不限", check: (m) => m.general && m.generalExecution },
       {
+        query: "上下文压缩",
+        check: (m) =>
+          m.general && m.generalCompaction && !m.generalAppearance && !m.generalExecution,
+      },
+      { query: "自动压缩上下文", check: (m) => m.general && m.generalCompaction },
+      { query: "自动压缩触发阈值", check: (m) => m.general && m.generalCompaction },
+      { query: "compact", check: (m) => m.general && m.generalCompaction },
+      {
         query: "Git Bash",
         check: (m) => m.general && m.generalTerminal && !m.generalAppearance && !m.generalExecution,
       },
@@ -100,6 +109,9 @@ describe("settings-index 搜索语料与静态设置项一致性守卫", () => {
       { query: "接口类型", check: (m) => m.providers },
       { query: "高级", check: (m) => m.providers },
       { query: "最大输出 Token", check: (m) => m.providers },
+      { query: "上下文窗口", check: (m) => m.providers },
+      { query: "模型上下文窗口", check: (m) => m.providers },
+      { query: "modelContextWindows", check: (m) => m.providers },
       { query: "API 密钥", check: (m) => m.providers },
       { query: "系统钥匙串", check: (m) => m.providers },
       { query: "同步可用模型", check: (m) => m.providers },

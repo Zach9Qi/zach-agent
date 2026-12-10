@@ -69,6 +69,25 @@ export const GENERAL_EXECUTION_KEYWORDS = [
   "unlimited",
 ].join(" ");
 
+export const GENERAL_COMPACTION_KEYWORDS = [
+  "通用",
+  "上下文压缩",
+  "自动压缩上下文",
+  "自动压缩触发阈值",
+  "自动压缩",
+  "触发阈值",
+  "上下文",
+  "压缩",
+  "阈值",
+  "compact",
+  "compaction",
+  "auto compact",
+  "autocompact",
+  "threshold",
+  "context",
+  "general",
+].join(" ");
+
 export const GENERAL_TERMINAL_KEYWORDS = [
   "通用",
   "终端",
@@ -102,6 +121,7 @@ export const PROVIDERS_UI_KEYWORDS = [
   "流式用量统计",
   "API 密钥",
   "可用模型",
+  "上下文窗口",
   "同步模型",
   "手动添加模型",
   "搜索模型",
@@ -123,6 +143,14 @@ const PROVIDERS_SYNONYM_KEYWORDS = [
   "连通测试",
   "测试连接",
   "maxOutputTokens",
+  "上下文窗口覆写",
+  "模型上下文窗口",
+  "窗口覆写",
+  "窗口上限",
+  "modelContextWindows",
+  "context window",
+  "contextWindow",
+  "window",
   "model",
   "provider",
   "preset",
@@ -289,6 +317,7 @@ export interface SettingsSearchMatch {
   general: boolean;
   generalAppearance: boolean;
   generalExecution: boolean;
+  generalCompaction: boolean;
   generalTerminal: boolean;
   providers: boolean;
   securityBuiltin: boolean;
@@ -307,6 +336,7 @@ export function evaluateSettingsSearch(
       general: true,
       generalAppearance: true,
       generalExecution: true,
+      generalCompaction: true,
       generalTerminal: true,
       providers: true,
       securityBuiltin: true,
@@ -318,8 +348,9 @@ export function evaluateSettingsSearch(
 
   const generalAppearance = matchesQuery(query, GENERAL_APPEARANCE_KEYWORDS);
   const generalExecution = matchesQuery(query, GENERAL_EXECUTION_KEYWORDS);
+  const generalCompaction = matchesQuery(query, GENERAL_COMPACTION_KEYWORDS);
   const generalTerminal = matchesQuery(query, GENERAL_TERMINAL_KEYWORDS);
-  const general = generalAppearance || generalExecution || generalTerminal;
+  const general = generalAppearance || generalExecution || generalCompaction || generalTerminal;
   const providers =
     matchesQuery(query, PROVIDERS_SECTION_KEYWORDS) ||
     profiles.some((profile) => profileMatchesQuery(profile, query));
@@ -349,6 +380,7 @@ export function evaluateSettingsSearch(
     general,
     generalAppearance,
     generalExecution,
+    generalCompaction,
     generalTerminal,
     providers,
     securityBuiltin,

@@ -67,7 +67,12 @@ function WorkbenchShell() {
           platform={runtime.effectivePlatform}
           activeTab={settingsTab}
           onTabChange={setSettingsTab}
-          onBack={() => setView("chat")}
+          onBack={() => {
+            setView("chat");
+            if (chatSessions.activeSessionId !== null) {
+              chatSessions.refreshSessionContextStatus(chatSessions.activeSessionId);
+            }
+          }}
           renderTopBar={(title) => (
             <TitleBar
               title={title}
@@ -91,6 +96,7 @@ function WorkbenchShell() {
             onRefreshModels: runtime.handleRefreshModels,
             onTestModel: runtime.handleTestModel,
             onSetMaxSteps: runtime.handleSetMaxSteps,
+            onSetCompactionSettings: runtime.handleSetCompactionSettings,
           }}
           security={{
             policy: runtime.securityPolicy,

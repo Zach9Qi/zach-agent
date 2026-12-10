@@ -10,6 +10,7 @@ import type { SaveSecurityPolicyInput, SecurityPolicyDto } from "@/types/ipc-pol
 import type {
   RuntimeStatusDto,
   SaveProviderProfileInput,
+  SetCompactionSettingsInput,
   SyncProviderModelsInput,
   SyncProviderModelsResult,
   TestProviderModelInput,
@@ -17,6 +18,7 @@ import type {
 } from "@/types/ipc-provider";
 import type { TerminalShellPreference, TerminalShellsDto } from "@/types/ipc-terminal";
 
+import { CompactionSettingsGroup } from "./CompactionSettingsGroup";
 import { ExecutionStepsGroup } from "./ExecutionStepsGroup";
 import type { RefreshProviderModelsOutcome } from "./provider-profile-draft";
 import { ProviderProfilesSection } from "./ProviderProfilesSection";
@@ -48,6 +50,9 @@ export interface SettingsRuntimeSlice {
   onRefreshModels?: (profileId: string) => Promise<RefreshProviderModelsOutcome>;
   onTestModel?: (input: TestProviderModelInput) => Promise<TestProviderModelResult>;
   onSetMaxSteps?: (maxSteps: number | null) => Promise<void>;
+  onSetCompactionSettings?: (
+    input: SetCompactionSettingsInput,
+  ) => Promise<RuntimeStatusDto | undefined>;
 }
 
 export interface SettingsSecuritySlice {
@@ -162,6 +167,9 @@ export function SettingsView({
   const showGeneralExecution = isSearching
     ? searchMatch.generalExecution
     : currentTab === "general";
+  const showGeneralCompaction = isSearching
+    ? searchMatch.generalCompaction
+    : currentTab === "general";
   const showGeneralTerminal = isSearching
     ? searchMatch.generalTerminal
     : currentTab === "general";
@@ -272,6 +280,14 @@ export function SettingsView({
                     runtimeStatus={runtimeStatus}
                     runtimeLoading={runtimeLoading}
                     onSetMaxSteps={runtime.onSetMaxSteps ?? NOOP_ASYNC_VOID}
+                  />
+                </div>
+                <div hidden={!showGeneralCompaction}>
+                  <CompactionSettingsGroup
+                    isDesktop={isDesktop}
+                    runtimeStatus={runtimeStatus}
+                    runtimeLoading={runtimeLoading}
+                    onSetCompactionSettings={runtime.onSetCompactionSettings ?? NOOP_ASYNC_VOID}
                   />
                 </div>
                 <div hidden={!showGeneralTerminal}>

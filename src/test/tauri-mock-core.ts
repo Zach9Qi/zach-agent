@@ -614,6 +614,32 @@ function resolveProviderConnection(
   };
 }
 
+function validateModelContextWindows(
+  raw: Record<string, number> | undefined,
+): { ok: true; value: Record<string, number> } | { ok: false; error: IpcError } {
+  const out: Record<string, number> = {};
+  if (!raw) return { ok: true, value: out };
+  for (const [rawModel, windowTokens] of Object.entries(raw)) {
+    const model = rawModel.trim();
+    if (!model || hasControlChar(model)) {
+      return { ok: false, error: invalidInput("模型名不能为空或包含控制字符") };
+    }
+    if (!Number.isInteger(windowTokens) || windowTokens < 1024 || windowTokens > 10_000_000) {
+      return {
+        ok: false,
+        error: invalidInput(
+          `模型 \`${model}\` 的上下文窗口须在 1024 到 10000000 之间，当前为 ${String(windowTokens)}`,
+        ),
+      };
+    }
+    if (model in out) {
+      return { ok: false, error: invalidInput(`模型 \`${model}\` 的上下文窗口覆写存在重复键`) };
+    }
+    out[model] = windowTokens;
+  }
+  return { ok: true, value: out };
+}
+
 function dedupeModelNames(models: readonly string[]): string[] {
   const out: string[] = [];
   const seen = new Set<string>();
@@ -858,6 +884,9 @@ export function createTauriMockCore(config: TauriMockCoreConfig): TauriMockCore 
     const conn = resolveProviderConnection(status.providerPresets, input.preset, input.custom);
     if (!conn.ok) return Promise.reject(conn.error);
 
+    const windowsResult = validateModelContextWindows(input.modelContextWindows);
+    if (!windowsResult.ok) return Promise.reject(windowsResult.error);
+
     const hasApiKey = input.apiKey !== undefined && input.apiKey !== null;
     if (hasApiKey && input.apiKey?.trim() === "") {
       return Promise.reject(invalidInput("apiKey 不能为空白字符串"));
@@ -888,7 +917,7 @@ export function createTauriMockCore(config: TauriMockCoreConfig): TauriMockCore 
       customModels: [...input.customModels],
       supportsModelListing: conn.value.supportsModelListing,
       apiKeyConfigured: input.clearApiKey ? false : hasApiKey ? true : prevConfigured,
-      modelContextWindows: { ...(input.modelContextWindows ?? {}) },
+      modelContextWindows: windowsResult.value,
     };
 
     const nextProfiles = [...status.profiles];

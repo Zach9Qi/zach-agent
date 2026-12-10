@@ -12,6 +12,7 @@ import type {
   ReasoningEffort,
   RuntimeStatusDto,
   SaveProviderProfileInput,
+  SetCompactionSettingsInput,
   SyncProviderModelsInput,
   SyncProviderModelsResult,
   TestProviderModelInput,
@@ -248,6 +249,9 @@ export interface RenderSettingsOverrides {
   onRefreshModels?: (profileId: string) => Promise<RefreshProviderModelsOutcome>;
   onTestModel?: (input: TestProviderModelInput) => Promise<TestProviderModelResult>;
   onSetMaxSteps?: (maxSteps: number | null) => Promise<void>;
+  onSetCompactionSettings?: (
+    input: SetCompactionSettingsInput,
+  ) => Promise<RuntimeStatusDto | undefined>;
   onSetTerminalShell?: (
     shell: TerminalShellPreference | null,
   ) => Promise<TerminalShellsDto | undefined>;
@@ -265,6 +269,9 @@ export function buildSettingsProps(overrides?: RenderSettingsOverrides): {
     onRefreshModels: (profileId: string) => Promise<RefreshProviderModelsOutcome>;
     onTestModel: (input: TestProviderModelInput) => Promise<TestProviderModelResult>;
     onSetMaxSteps: (maxSteps: number | null) => Promise<void>;
+    onSetCompactionSettings: (
+      input: SetCompactionSettingsInput,
+    ) => Promise<RuntimeStatusDto | undefined>;
     onSetTerminalShell: (
       shell: TerminalShellPreference | null,
     ) => Promise<TerminalShellsDto | undefined>;
@@ -307,6 +314,15 @@ export function buildSettingsProps(overrides?: RenderSettingsOverrides): {
       ? (overrides.terminalShells ?? null)
       : baseTerminalShells;
   const onSetMaxSteps = overrides?.onSetMaxSteps ?? vi.fn().mockResolvedValue(undefined);
+  const onSetCompactionSettings =
+    overrides?.onSetCompactionSettings ??
+    vi.fn(
+      async (input: SetCompactionSettingsInput): Promise<RuntimeStatusDto> => ({
+        ...(initialStatus ?? baseStatus),
+        autoCompactEnabled: input.autoCompactEnabled,
+        autoCompactThresholdPercent: input.autoCompactThresholdPercent,
+      }),
+    );
   const onSetTerminalShell =
     overrides?.onSetTerminalShell ??
     vi.fn(async (shell: TerminalShellPreference | null): Promise<TerminalShellsDto> => {
@@ -350,6 +366,7 @@ export function buildSettingsProps(overrides?: RenderSettingsOverrides): {
       onRefreshModels,
       onTestModel,
       onSetMaxSteps,
+      onSetCompactionSettings,
     },
     security: {
       policy:
@@ -377,6 +394,7 @@ export function buildSettingsProps(overrides?: RenderSettingsOverrides): {
       onRefreshModels,
       onTestModel,
       onSetMaxSteps,
+      onSetCompactionSettings,
       onSetTerminalShell,
       onSaveSecurityPolicy,
       onBack,
