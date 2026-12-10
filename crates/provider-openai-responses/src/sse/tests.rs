@@ -796,6 +796,15 @@ fn maps_context_overflow_in_incomplete_terminal_and_failed_sse_events() {
             "event: error\n",
             "data: {\"type\":\"server_error\",\"status\":500,\"message\":\"This model's maximum context length is 128000 tokens. gw-resp-overflow-77\"}\n\n"
         ),
+        concat!(
+            "event: error\n",
+            "data: {\"type\":\"invalid_request_error\",\"message\":\"prompt is too long: 213462 tokens > 200000 maximum\"}\n\n"
+        ),
+        concat!(
+            "event: error\n",
+            "data: {\"type\":\"\",\"code\":\"context_length_exceeded\",\"message\":\"overflow\"}\n\n"
+        ),
+        "data: {\"error\":{\"type\":\"invalid_request_error\",\"message\":\"Your input exceeds the context window of this model.\"}}\n\n",
     ];
     for raw in overflow_errors {
         let err = decode_in_chunks_with_secret(raw.as_bytes(), 11, Some(secret.clone()))

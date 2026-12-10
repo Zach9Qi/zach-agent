@@ -595,6 +595,9 @@ fn maps_context_overflow_finish_reasons_and_error_chunks_without_breaking_length
         "data: {\"error\":{\"message\":\"This model's maximum context length is 128000 tokens. gw-chat-overflow-secret-55\",\"type\":\"invalid_request_error\",\"code\":\"context_length_exceeded\"}}\n\n",
         "data: {\"error\":{\"message\":\"prompt is too long: 150000 > 128000\",\"type\":\"server_error\"}}\n\n",
         "data: {\"id\":\"or1\",\"choices\":[{\"index\":0,\"delta\":{\"content\":\"\"},\"finish_reason\":\"error\",\"error\":{\"code\":400,\"message\":\"Your input exceeds the context window of this model. gw-chat-overflow-secret-55\"}}]}\n\n",
+        "event: error\ndata: {\"type\":\"invalid_request_error\",\"message\":\"prompt is too long: 213462 tokens > 200000 maximum\"}\n\n",
+        "event: error\ndata: {\"type\":\"server_error\",\"message\":\"This model's maximum context length is 128000 tokens.\"}\n\n",
+        "event: error\ndata: {\"type\":\"\",\"code\":\"context_length_exceeded\",\"message\":\"overflow\"}\n\n",
         "event: error\ndata: prompt is too long: 210000 tokens > 200000 maximum\n\n",
     ];
 
@@ -629,6 +632,21 @@ fn maps_context_overflow_finish_reasons_and_error_chunks_without_breaking_length
             other => panic!("预期 Provider 错误，实际：{other:?}"),
         }
     }
+
+    // 2b. finish_reason=length 携带超窗 choices[0].error 但未发 [DONE] 即断流时，保留超窗错误而非误报为 stream_disconnected
+    let missing_done_overflow = "data: {\"id\":\"gw1\",\"choices\":[{\"index\":0,\"delta\":{\"content\":\"\"},\"finish_reason\":\"length\",\"error\":{\"code\":\"context_length_exceeded\",\"message\":\"overflow\"}}]}\n\n";
+    let missing_done_err = decode_in_chunks(missing_done_overflow.as_bytes(), 11)
+        .into_iter()
+        .find_map(Result::err)
+        .expect("无 [DONE] 断流时必须吐出暂存的超窗错误");
+    assert!(matches!(
+        missing_done_err,
+        CoreError::Provider {
+            code: Some(ref c),
+            retryable: false,
+            ..
+        } if c == CONTEXT_LENGTH_EXCEEDED_CODE
+    ));
 
     // 3. 负样本：choices[0].error 为 TPM 限流时保留原错误语义且不误判为超窗
     let rate_limit_choice = "data: {\"id\":\"or2\",\"choices\":[{\"index\":0,\"delta\":{},\"finish_reason\":\"error\",\"error\":{\"status\":429,\"code\":\"rate_limit_exceeded\",\"message\":\"Request too large on tokens per minute (TPM)\"}}]}\n\n";

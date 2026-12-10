@@ -540,6 +540,19 @@ fn normalizes_sse_context_overflow_errors_and_preserves_stop_reason_distinction(
             "event: error\n",
             "data: {\"type\":\"error\",\"message\":\"prompt is too long: 205000 tokens > 200000 maximum\"}\n\n"
         ),
+        concat!(
+            "event: error\n",
+            "data: {\"type\":\"invalid_request_error\",\"message\":\"prompt is too long: 213462 tokens > 200000 maximum\"}\n\n"
+        ),
+        concat!(
+            "event: error\n",
+            "data: {\"type\":\"server_error\",\"message\":\"Your input exceeds the context window of this model.\"}\n\n"
+        ),
+        concat!(
+            "event: error\n",
+            "data: {\"type\":\"\",\"code\":\"context_length_exceeded\",\"message\":\"overflow\"}\n\n"
+        ),
+        "data: {\"error\":{\"type\":\"invalid_request_error\",\"message\":\"prompt is too long: 205000 tokens > 200000 maximum\"}}\n\n",
         "event: error\ndata: prompt is too long: 210000 > 200000\n\n",
     ];
     for raw in overflow_cases {
@@ -570,6 +583,23 @@ fn normalizes_sse_context_overflow_errors_and_preserves_stop_reason_distinction(
             other => panic!("预期 Provider 错误，实际：{other:?}"),
         }
     }
+
+    // 1b. event: error 缺少 type/code 时回退为 stream_error 且不误报为 stream_disconnected
+    let bare_err = decode_in_chunks(
+        b"event: error\ndata: {\"message\":\"bare gateway failure\"}\n\n",
+        11,
+    )
+    .into_iter()
+    .find_map(Result::err)
+    .expect("无 type 错误帧必须报错");
+    assert!(matches!(
+        bare_err,
+        CoreError::Provider {
+            code: Some(ref c),
+            retryable: false,
+            ..
+        } if c == "stream_error"
+    ));
 
     // 2. 负样本：普通 invalid_request_error 与限流/过载事件不得误报为超窗
     let negative_cases = [

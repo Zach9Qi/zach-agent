@@ -31,6 +31,7 @@ pub(crate) struct SseDecoder {
     text_block: Option<u32>,
     tool_blocks: BTreeMap<u32, ToolBlockState>,
     open_blocks: Vec<u32>,
+    pending_choice_error: Option<Value>,
     seen_done: bool,
     errored: bool,
 }
@@ -186,11 +187,12 @@ impl SseDecoder {
             self.push_embedded_error(&value, active_secret, out);
             return;
         }
-        if let Some((choice_err, length_overflow)) = extract_primary_choice_error(&value)
-            && (at_eof || !length_overflow)
-        {
-            self.push_embedded_error(choice_err, active_secret, out);
-            return;
+        if let Some((choice_err, length_overflow)) = extract_primary_choice_error(&value) {
+            if at_eof || !length_overflow {
+                self.push_embedded_error(choice_err, active_secret, out);
+                return;
+            }
+            self.pending_choice_error = Some(choice_err.clone());
         }
         if at_eof {
             // EOF 尾部未遇 [DONE] 的普通 chunk 不再补发事件，统一落入 stream_disconnected。
@@ -411,6 +413,7 @@ impl SseDecoder {
         for index in self.open_blocks.drain(..) {
             out.push_back(Ok(ModelStreamEvent::BlockStop { index }));
         }
+        self.pending_choice_error = None;
         self.seen_done = true;
         out.push_back(Ok(ModelStreamEvent::MessageStop));
     }
@@ -468,10 +471,14 @@ impl SseEventDecoder for SseDecoder {
             self.dispatch_frame(frame, true, active_secret, out);
         }
         if !self.errored && !self.seen_done {
-            self.errored = true;
-            out.push_back(Err(stream_disconnected_error(
-                "OpenAI Chat Completions SSE 流在收到 [DONE] 前中断",
-            )));
+            if let Some(err_val) = self.pending_choice_error.take() {
+                self.push_embedded_error(&err_val, active_secret, out);
+            } else {
+                self.errored = true;
+                out.push_back(Err(stream_disconnected_error(
+                    "OpenAI Chat Completions SSE 流在收到 [DONE] 前中断",
+                )));
+            }
         }
     }
 }

@@ -156,9 +156,17 @@ impl SseDecoder {
             }
         };
 
+        if event_name.as_deref() == Some("error")
+            || value.get("error").is_some_and(|v| !v.is_null())
+        {
+            self.handle_error_event(&value, active_secret, out);
+            return;
+        }
+
         let kind = value
             .get("type")
             .and_then(Value::as_str)
+            .filter(|s| !s.is_empty())
             .or(event_name.as_deref())
             .unwrap_or("");
 
@@ -241,45 +249,51 @@ impl SseDecoder {
                 out.push_back(Ok(ModelStreamEvent::MessageStop));
             }
             "error" => {
-                self.errored = true;
-                let has_nested_error = value.get("error").is_some_and(|v| !v.is_null());
-                let err_target = value
-                    .get("error")
-                    .filter(|v| !v.is_null())
-                    .unwrap_or(&value);
-                let (code, kind, raw_msg) = match err_target {
-                    Value::Object(map) => {
-                        let code = map.get("code").and_then(value_to_code_string);
-                        let kind = map
-                            .get("type")
-                            .and_then(Value::as_str)
-                            .filter(|s| !s.is_empty() && (has_nested_error || *s != "error"))
-                            .map(str::to_owned);
-                        let msg = map
-                            .get("message")
-                            .and_then(Value::as_str)
-                            .filter(|s| !s.is_empty())
-                            .unwrap_or("上游 SSE 返回错误事件")
-                            .to_owned();
-                        (code, kind, msg)
-                    }
-                    Value::String(s) if !s.trim().is_empty() => (None, None, s.clone()),
-                    _ => (None, None, "上游 SSE 返回错误事件".into()),
-                };
-                let retryable = is_retryable_error_type(kind.as_deref())
-                    || is_retryable_error_type(code.as_deref());
-                out.push_back(Err(build_normalized_provider_error(
-                    None,
-                    code,
-                    kind,
-                    None,
-                    &raw_msg,
-                    retryable,
-                    active_secret,
-                )));
+                self.handle_error_event(&value, active_secret, out);
             }
             _ => {}
         }
+    }
+
+    fn handle_error_event(
+        &mut self,
+        value: &Value,
+        active_secret: Option<&SecretString>,
+        out: &mut VecDeque<Result<ModelStreamEvent, CoreError>>,
+    ) {
+        self.errored = true;
+        let has_nested_error = value.get("error").is_some_and(|v| !v.is_null());
+        let err_target = value.get("error").filter(|v| !v.is_null()).unwrap_or(value);
+        let (code, kind, raw_msg) = match err_target {
+            Value::Object(map) => {
+                let code = map.get("code").and_then(value_to_code_string);
+                let kind = map
+                    .get("type")
+                    .and_then(Value::as_str)
+                    .filter(|s| !s.is_empty() && (has_nested_error || *s != "error"))
+                    .map(str::to_owned);
+                let msg = map
+                    .get("message")
+                    .and_then(Value::as_str)
+                    .filter(|s| !s.is_empty())
+                    .unwrap_or("上游 SSE 返回错误事件")
+                    .to_owned();
+                (code, kind, msg)
+            }
+            Value::String(s) if !s.trim().is_empty() => (None, None, s.clone()),
+            _ => (None, None, "上游 SSE 返回错误事件".into()),
+        };
+        let retryable =
+            is_retryable_error_type(kind.as_deref()) || is_retryable_error_type(code.as_deref());
+        out.push_back(Err(build_normalized_provider_error(
+            None,
+            code,
+            kind,
+            Some("stream_error"),
+            &raw_msg,
+            retryable,
+            active_secret,
+        )));
     }
 
     fn handle_block_start(
