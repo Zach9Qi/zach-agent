@@ -53,7 +53,12 @@ class ClassifyPathsTest(unittest.TestCase):
                 path,
             )
         # 前端单测与 vitest 配置不影响 Playwright E2E
-        for path in ("src/app/App.test.tsx", "src/features/chat/trace-steps.test.ts", "vitest.config.ts"):
+        for path in (
+            "src/app/App.test.tsx",
+            "src/features/chat/trace-steps.test.ts",
+            "src/test/setup.ts",
+            "vitest.config.ts",
+        ):
             self.assertEqual(
                 ci_scope.classify_paths([path]),
                 {"frontend": True, "e2e": False, "rust": False, "harness": False},
@@ -75,12 +80,21 @@ class ClassifyPathsTest(unittest.TestCase):
             "src-tauri/src/commands.rs",
             "src-tauri/Cargo.toml",
             "Cargo.lock",
+            "rustfmt.toml",
             "rust-toolchain.toml",
             ".cargo/config.toml",
         ):
             self.assertEqual(
                 ci_scope.classify_paths([path]),
                 {"frontend": False, "e2e": False, "rust": True, "harness": False},
+                path,
+            )
+
+    def test_rust_dto_paths_trigger_both_rust_and_frontend_unit_without_e2e(self):
+        for path in ("src-tauri/src/dto/common.rs", "src-tauri/src/dto/session.rs"):
+            self.assertEqual(
+                ci_scope.classify_paths([path]),
+                {"frontend": True, "e2e": False, "rust": True, "harness": False},
                 path,
             )
 

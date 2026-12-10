@@ -1,6 +1,6 @@
 ---
 status: active
-updated: 2026-12-08
+updated: 2026-12-10
 ---
 
 # harness 改进归档记录
@@ -36,3 +36,7 @@ H-001～H-013（ADR-0004 瘦身前的状态机与审查包时代）见 [harness-
 | H-038 | `no-verify` 规则的提交短选项分支扫到第一个引号即停导致 `-m "x" -n`、`git -C . commit -n` 漏拦，且 `-uno`/`-mnote` 及引号/非 `git` 脚本里的 `core.hooksPath`/`commit -n` 字面量被误拦 | 2026-12-05 轻量化 PR 2 审查 R2 minor；2026-12-08 只读分析脚本与 R1 审查复核 | `policy.json` 保留 `--no-verify\|\bHUSKY=0\b`，将语句级引号中性化后的 `git commit -n` 与 `core.hooksPath` 写入/`--unset` 判定迁入 `guard.py`，短选项簇排除前置带值选项 `u/m/c/C/F/t/S` | 已修复（2026-12-08）：更新 `harness/policy.json`、`harness/bin/lib/guard.py` 并补全 `test_guard.py` 正反用例 |
 | H-041 | Rust 生产文件行数（≤ 650）与函数行数（≤ 150）依赖 3 处 crate 内手写词法扫描结构测试，易在 `#[cfg(test)]` 单项与字面量转义处出现假阴性且三份代码重复 | 2026-12-06 T-048 审查 R1 `gate_gap`（3 条 major）：`agent-core`/`context-budget`/`src-tauri` 各复制一份 ~450 行体量扫描器 | 落地 `G-04`（`hx check arch` + `harness/arch-baseline.json` 棘轮）与 `G-05`（`clippy.toml` `too-many-lines-threshold = 150` + `rs-clippy-prod`），替换并删除 3 处手写体量扫描器 | 已修复（2026-12-08）：接入 `hx check arch`、`rs-clippy-prod` 与 `ci.yml`，删除 3 处手写体量检查并补全 `ArchTest` |
 | H-046 | `e2e/screenshot.test.ts` 以零余量硬编码下限锁死 E2E 总用例（≥ 55）、light 用例（≥ 23）、日常缩减数（≥ 14）与测试文件总数（≥ 60），阻碍按 [testing-strategy.md](../../quality/testing-strategy.md) 精简冗余测试 | 2026-12-08 PR #122 首轮审查 major finding：删除 1 条双模式 E2E 或 2 个样板页测试文件即触发 `e2e/screenshot.test.ts` 报错 | 将 4 处固定数量下限替换为相对不变量（全量非空且 light/dark 严格 1:1、默认模式缩减额等于 dark 分流差额、e2e/src/.pi 三目录各自非空），保留视觉暗色锚点与 AST 条件跳过拦截 | 已修复（2026-12-08）：替换 `e2e/screenshot.test.ts` 4 处固定下限为相对不变量，并同步更新 `testing-strategy.md` |
+| H-037 | `test-waivers.json` 按文件整项跳过所有检查（导致 4 个现存核心测试文件永久免检）且未要求列出被删测试函数 | 2026-12-05 轻量化 PR 1 审查 R1 `gate_gap`；2026-12-10 审计发现 4 个现存核心测试永久免检 | `test-waivers.json` 收窄为仅豁免整文件删除、绝不豁免跳过测试，现存文件登记直接报错并校验理由非空，清零历史条目，在 `reviewer.md` 必查清单补充逐函数核对 | 已修复（2026-12-10）：更新 `checks.py`、`test-waivers.json`、`reviewer.md` 与 `TestIntegrityTest` |
+| H-042 | 任务分支合并前 spec frontmatter 仍为 `doing`、spec 正文引用未登记任务号时门禁不报 | 2026-12-07 T-054 审查 R1 两条 minor `gate_gap` | `hx check docs` 校验活跃/变更 spec 的 `T-\d{3}` 登记完整性，以及 `task/T-xxx-*` 分支对应 spec 的 `status: done`（PR CI 硬错、本地提醒） | 已修复（2026-12-10）：更新 `checks.py` `_check_spec_hygiene` 并补全 `DocsTest` |
+| H-044 | 跨凭据存储与配置写锁的异步交织缺审查锚点，易遗漏无锁复检 TOCTOU 竞态 | 2026-12-07 T-059 审查 R1 blocker `gate_gap` | 在 `reviewer.md` 与 `review-rubric.md` 必查清单补充跨多存储异步交织与写锁屏障审查项 | 已修复（2026-12-10）：更新 `reviewer.md`、`review-rubric.md` 并同步三端代理定义 |
+| H-048 | `high` 风险 spec 改动 `AgentEvent` 或 `Storage` 时容易遗漏下游全仓穷举 match 与 trait 实现 crate | 2026-12-09 T-070～T-072 立项审查 R1 major `gate_gap` | `hx check docs` 对变更的 `high` 风险 spec 命中 `AgentEvent`/`Storage` 发出核对提醒 | 已修复（2026-12-10）：更新 `checks.py` `_check_spec_hygiene` 并补全 `DocsTest` |

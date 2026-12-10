@@ -4,9 +4,9 @@
     "crates/command-guard/src/lexer.rs": 769,
     "crates/provider-openai-responses/src/sse/state.rs": 848,
     "crates/security-redact/src/text.rs": 1634,
-    "crates/storage-sqlite/src/lib.rs": 949,
+    "crates/storage-sqlite/src/lib.rs": 943,
     "crates/workspace-sandbox/src/path.rs": 883,
-    "src/features/settings/ProviderProfileDialog.tsx": 655
+    "src/features/settings/ProviderProfileDialog.tsx": 652
   },
   "allow_too_many_lines": {
     "crates/command-guard/src/lexer.rs": 1,

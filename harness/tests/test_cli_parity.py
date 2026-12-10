@@ -118,13 +118,48 @@ class ConfigParityTest(unittest.TestCase):
         self.assertNotIn("Bash(gh pr merge --auto *)", perms["allow"])
         self.assertIn("Bash(gh pr merge *--admin*)", perms["deny"])
 
-    def test_claude_guard_matcher_covers_grep_like_agy(self):
+    def test_claude_guard_matcher_covers_grep_and_glob_like_agy_and_pi(self):
         claude = core.read_json(ROOT / ".claude" / "settings.json")
         matcher = claude["hooks"]["PreToolUse"][0]["matcher"].split("|")
         agy = core.read_json(ROOT / ".agents" / "hooks.json")
         agy_matcher = agy["hx-guard"]["PreToolUse"][0]["matcher"].split("|")
         self.assertIn("Grep", matcher)
+        self.assertIn("Glob", matcher)
         self.assertIn("grep_search", agy_matcher)
+        self.assertIn("find_by_name", agy_matcher)
+        self.assertIn("list_dir", agy_matcher)
+        # CODEOWNERS 须与受保护规则目录对齐，含 /.pi/；settings.json 不再残留 pnpm
+        codeowners = (ROOT / ".github" / "CODEOWNERS").read_text(encoding="utf-8")
+        self.assertIn("/.pi/", codeowners)
+        self.assertNotIn("Bash(pnpm *)", claude["permissions"]["allow"])
+
+    def test_glob_find_and_list_dir_secret_blocking_parity_across_claude_and_agy(self):
+        for inp in (
+            {"pattern": "*.pem"},
+            {"pattern": "**/.env*"},
+            {"pattern": "*", "path": "secrets"},
+        ):
+            with self.subTest(claude_glob=inp):
+                out = hook.decide("claude", {"tool_name": "Glob", "tool_input": inp}, POLICY)
+                self.assertEqual((out or {}).get("hookSpecificOutput", {}).get("permissionDecision"), "deny")
+        self.assertIsNone(hook.decide("claude", {"tool_name": "Glob", "tool_input": {"pattern": "*.ts", "path": "src"}}, POLICY))
+
+        for call in (
+            {"name": "find_by_name", "args": {"SearchDirectory": "secrets", "Pattern": "*"}},
+            {"name": "find_by_name", "args": {"SearchDirectory": ".", "Pattern": "*.pem"}},
+            {"name": "find_by_name", "args": {"SearchDirectory": ".", "Extensions": ["pem"]}},
+            {"name": "list_dir", "args": {"DirectoryPath": "secrets"}},
+            {"name": "list_dir", "args": {"DirectoryPath": "apps/api/secrets"}},
+        ):
+            with self.subTest(agy_deny=call):
+                self.assertEqual(hook.decide("agy", {"toolCall": call}, POLICY)["decision"], "deny")
+        for call in (
+            {"name": "find_by_name", "args": {"SearchDirectory": "src", "Pattern": "*.tsx"}},
+            {"name": "find_by_name", "args": {"SearchDirectory": "src", "Extensions": ["ts", "tsx"]}},
+            {"name": "list_dir", "args": {"DirectoryPath": "src"}},
+        ):
+            with self.subTest(agy_allow=call):
+                self.assertEqual(hook.decide("agy", {"toolCall": call}, POLICY)["decision"], "allow")
 
     def test_claude_grep_on_secret_is_denied(self):
         out = hook.decide("claude", {"tool_name": "Grep", "tool_input": {"pattern": "KEY", "path": ".env"}}, POLICY)

@@ -13,8 +13,11 @@ __pycache__/
 .env
 .env.*
 !.env.example
+secrets/
 *.pem
 *.key
+*.p12
+*.pfx
 
 # 个人配置
 .claude/settings.local.json
@@ -22,9 +25,6 @@ __pycache__/
 .claude/worktrees/
 *.log
 .DS_Store
-
-# 搭建期暂存区（install.py 运行后自动删除）
-.harness-staging/
 
 # Cargo Workspace 构建产物在根目录
 /target/

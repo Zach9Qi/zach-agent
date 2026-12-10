@@ -89,13 +89,46 @@ class TestIntegrityTest(unittest.TestCase):
         stronger = {"status": "M", "added": ["expect(a).toBe(1)", "expect(b).toBe(2)"], "removed": ["expect(a).toBe(1)"]}
         self.assertEqual(checks.test_issues("src/a.test.ts", stronger, POLICY), ([], []))
 
-    def test_waivers_live_outside_state_dir(self):
+    def test_waivers_only_exempt_deletion_never_skip_and_reject_existing_files(self):
         self.assertEqual(POLICY["tests"]["waivers"], "harness/test-waivers.json")
         waivers = core.read_json(ROOT / POLICY["tests"]["waivers"])
         self.assertIsInstance(waivers, dict)
-        deleted = {"status": "D", "added": [], "removed": []}
+        # 现存仓库 test-waivers.json 不得包含仍在磁盘上的文件（防永久免检漏洞）
         for path in waivers:
-            self.assertEqual(checks.test_issues(path, deleted, POLICY), ([], []), path)
+            self.assertFalse((ROOT / path).exists(), f"现存测试文件不应登记在 test-waivers.json: {path}")
+
+        with tempfile.TemporaryDirectory() as tmp:
+            repo = Path(tmp)
+            (repo / "harness").mkdir()
+            (repo / "src").mkdir()
+            (repo / "src" / "live.test.ts").write_text("expect(1).toBe(1);\n", encoding="utf-8")
+            waiver_file = repo / "harness" / "test-waivers.json"
+            waiver_file.write_text(
+                json.dumps({
+                    "src/deleted.test.ts": "移除旧模块测试：test_old_a、test_old_b 已迁入新单测。",
+                    "src/live.test.ts": "历史遗留豁免条目：该文件仍在仓库中必须报错。",
+                    "src/short.test.ts": "太短",
+                    "src/stale.test.ts": "历史已删除测试记录：不在当前 diff 删除集中应提醒清理。",
+                }),
+                encoding="utf-8",
+            )
+            fake_changes = {
+                "src/deleted.test.ts": {"status": "D", "added": [], "removed": []},
+                # 即使登记在 waivers 中，新增跳过标记也必须报硬错，断言净减少仍须发提醒
+                "src/live.test.ts": {
+                    "status": "M",
+                    "added": ["it." + SKIP + "'bypass', () => {})"],
+                    "removed": ["expect(1).toBe(1)"],
+                },
+            }
+            with mock.patch.object(core, "ROOT", repo), mock.patch.object(core, "changes", return_value=fake_changes):
+                errs, warns = checks.check_tests(POLICY)
+            self.assertFalse(any("src/deleted.test.ts" in e for e in errs), errs)
+            self.assertTrue(any("src/live.test.ts" in e and "仍存在于仓库" in e for e in errs), errs)
+            self.assertTrue(any("src/live.test.ts" in e and "跳过/独占测试" in e for e in errs), errs)
+            self.assertTrue(any("src/short.test.ts" in e and "豁免理由无效" in e for e in errs), errs)
+            self.assertTrue(any("src/live.test.ts" in w and "断言净减少" in w for w in warns), warns)
+            self.assertTrue(any("src/stale.test.ts" in w and "历史已删除豁免记录" in w for w in warns), warns)
 
     def test_hx_check_tests_exits_zero_with_warning_on_net_assertion_drop(self):
         weaker = {"src/a.test.ts": {"status": "M", "added": [], "removed": ["expect(a).toBe(1)"]}}
@@ -168,6 +201,73 @@ class DocsTest(IsolatedGitTestCase):
         with mock.patch.object(core, "changes", return_value=test_heavy):
             warns_test = checks.check_pr_size(POLICY)
         self.assertEqual(warns_test, [])
+
+    def test_spec_hygiene_checks_task_refs_branch_status_and_high_risk_spi_warn(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            repo = Path(tmp)
+            for args in (("init", "-b", "main"), ("config", "user.name", "T"), ("config", "user.email", "t@e.com")):
+                subprocess.run(["git", *args], cwd=repo, check=True, capture_output=True)
+            (repo / "docs" / "specs").mkdir(parents=True)
+            (repo / "docs" / "README.md").write_text(
+                "---\nstatus: active\nupdated: 2026-12-10\n---\n\n- [specs](specs/README.md)\n",
+                encoding="utf-8",
+            )
+            (repo / "docs" / "specs" / "README.md").write_text(
+                "---\nstatus: active\nupdated: 2026-12-10\n---\n\n"
+                "| 任务 | 规格 | 风险 | 依赖 |\n|---|---|---|---|\n"
+                "| T-074 | [测试任务](T-074-demo.md) | high | - |\n",
+                encoding="utf-8",
+            )
+            spec = repo / "docs" / "specs" / "T-074-demo.md"
+            spec.write_text(
+                "---\nstatus: doing\nupdated: 2026-12-10\n---\n\n"
+                "# T-074\n\n本任务依赖未登记的 T-999，并扩展 AgentEvent 枚举。\n",
+                encoding="utf-8",
+            )
+            subprocess.run(["git", "add", "."], cwd=repo, check=True, capture_output=True)
+            subprocess.run(["git", "commit", "-m", "docs: 初始化"], cwd=repo, check=True, capture_output=True)
+            subprocess.run(["git", "checkout", "-b", "task/T-074-demo"], cwd=repo, check=True, capture_output=True)
+
+            fake_changes = {"docs/specs/T-074-demo.md": {"status": "M", "added": ["AgentEvent"], "removed": []}}
+            with mock.patch.object(core, "ROOT", repo), \
+                    mock.patch.object(core, "changes", return_value=fake_changes), \
+                    mock.patch.dict(os.environ, {"GITHUB_EVENT_NAME": "", "GITHUB_HEAD_REF": ""}, clear=False):
+                errs_local, warns_local = checks.check_docs(POLICY)
+            self.assertTrue(any("T-999" in e for e in errs_local), errs_local)
+            self.assertFalse(any("status 改为 done" in e for e in errs_local), errs_local)
+            self.assertTrue(any("status 改为 done" in w for w in warns_local), warns_local)
+            self.assertTrue(any("AgentEvent/Storage" in w for w in warns_local), warns_local)
+
+            # PR CI 场景下（含 detached HEAD 经 GITHUB_HEAD_REF 传入分支名）status != done 必须报硬错
+            spec.write_text(
+                "---\nstatus: doing\nupdated: 2026-12-10\n---\n\n# T-074\n\n引用已登记 T-074。\n",
+                encoding="utf-8",
+            )
+            with mock.patch.object(core, "ROOT", repo), \
+                    mock.patch.object(core, "changes", return_value={}), \
+                    mock.patch.dict(
+                        os.environ,
+                        {"GITHUB_EVENT_NAME": "pull_request", "GITHUB_HEAD_REF": "task/T-074-demo"},
+                        clear=False,
+                    ):
+                errs_pr, _ = checks.check_docs(POLICY)
+            self.assertTrue(any("T-074-demo.md" in e and "status 改为 done" in e for e in errs_pr), errs_pr)
+
+            # 改为 done 后 PR 场景通过
+            spec.write_text(
+                "---\nstatus: done\nupdated: 2026-12-10\n---\n\n# T-074\n\n引用已登记 T-074。\n",
+                encoding="utf-8",
+            )
+            with mock.patch.object(core, "ROOT", repo), \
+                    mock.patch.object(core, "changes", return_value={}), \
+                    mock.patch.dict(
+                        os.environ,
+                        {"GITHUB_EVENT_NAME": "pull_request", "GITHUB_HEAD_REF": "task/T-074-demo"},
+                        clear=False,
+                    ):
+                errs_ok, warns_ok = checks.check_docs(POLICY)
+            self.assertEqual(errs_ok, [])
+            self.assertEqual(warns_ok, [])
 
 
 class ArchTest(IsolatedGitTestCase):
@@ -354,6 +454,24 @@ class ArchTest(IsolatedGitTestCase):
                 errs_clear, warns_clear = checks.check_arch(POLICY)
                 self.assertEqual(errs_clear, [])
                 self.assertTrue(any("legacy.rs" in w and "移除" in w for w in warns_clear), warns_clear)
+
+                # G-04 软告警（> 500 且 <= 650，仅对本次改动文件提醒避免存量刷屏）与 harness / .pi 生产脚本纳入体量监控
+                baseline_file.write_text(json.dumps({"max_prod_lines": {}}), encoding="utf-8")
+                (repo / "harness" / "bin").mkdir(parents=True)
+                (repo / "harness" / "tests").mkdir(parents=True)
+                (repo / ".pi" / "extensions" / "hx").mkdir(parents=True)
+                (repo / "harness" / "bin" / "old_warn.py").write_text("x = 1\n" * 520, encoding="utf-8")
+                subprocess.run(["git", "add", "."], cwd=repo, check=True, capture_output=True)
+                subprocess.run(["git", "commit", "-m", "chore: 基线提交"], cwd=repo, check=True, capture_output=True)
+                (repo / "harness" / "bin" / "warn.py").write_text("x = 1\n" * 520, encoding="utf-8")
+                (repo / "harness" / "tests" / "big_test.py").write_text("x = 1\n" * 800, encoding="utf-8")
+                (repo / ".pi" / "extensions" / "hx" / "index.test.ts").write_text("const t = 1;\n" * 800, encoding="utf-8")
+                (repo / ".pi" / "extensions" / "hx" / "index.ts").write_text("export const x = 1;\n" * 651, encoding="utf-8")
+                errs_ext, warns_ext = checks.check_arch(POLICY)
+                self.assertTrue(any(".pi/extensions/hx/index.ts" in e for e in errs_ext), errs_ext)
+                self.assertFalse(any("big_test.py" in e or "index.test.ts" in e for e in errs_ext), errs_ext)
+                self.assertTrue(any("harness/bin/warn.py" in w and "500" in w for w in warns_ext), warns_ext)
+                self.assertFalse(any("old_warn.py" in w for w in warns_ext), warns_ext)
 
     def test_repo_arch_and_clippy_too_many_lines_config_pass(self):
         clippy_cfg = tomllib.loads(read("clippy.toml"))
@@ -870,6 +988,7 @@ class GateTest(IsolatedGitTestCase):
         # e2e job 必须独立执行分流与条件跳过守卫；harness job 必须执行 pi 扩展自测；verify 聚合保留分支保护必需检查名
         self.assertIn("bun run test:e2e-guards", text)
         self.assertIn("bun run test:harness", text)
+        self.assertIn("python harness/bin/hx.py check slop --all", text)
         self.assertIn("needs: [scope, frontend, e2e, rust, harness]", text)
         self.assertIn("os: [ubuntu-latest, windows-latest]", text)
 

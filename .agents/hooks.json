@@ -2,7 +2,7 @@
   "hx-guard": {
     "PreToolUse": [
       {
-        "matcher": "run_command|read_file|view_file|grep_search",
+        "matcher": "run_command|read_file|view_file|grep_search|find_by_name|list_dir",
         "hooks": [{"type": "command", "command": "python ../harness/hooks/hook.py --cli agy --event pre_tool", "timeout": 15}]
       }
     ]

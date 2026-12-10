@@ -7,7 +7,7 @@
       "Bash(git status *)", "Bash(git diff *)", "Bash(git log *)", "Bash(git show *)",
       "Bash(git add *)", "Bash(git commit *)", "Bash(git switch *)", "Bash(git checkout -b *)",
       "Bash(git push)", "Bash(git push -u origin *)", "Bash(git stash *)",
-      "Bash(bun *)", "Bash(bunx *)", "Bash(pnpm *)", "Bash(cargo *)", "Bash(rustup show *)",
+      "Bash(bun *)", "Bash(bunx *)", "Bash(cargo *)", "Bash(rustup show *)",
       "Bash(gh pr create *)", "Bash(gh pr view *)", "Bash(gh pr checks *)", "Bash(gh pr merge *)"
     ],
     "deny": [
@@ -22,7 +22,7 @@
       {"hooks": [{"type": "command", "command": "python \"$CLAUDE_PROJECT_DIR/harness/hooks/hook.py\" --cli claude --event session_start", "timeout": 15}]}
     ],
     "PreToolUse": [
-      {"matcher": "Bash|PowerShell|Read|Grep",
+      {"matcher": "Bash|PowerShell|Read|Grep|Glob",
        "hooks": [{"type": "command", "command": "python \"$CLAUDE_PROJECT_DIR/harness/hooks/hook.py\" --cli claude --event pre_tool", "timeout": 15}]}
     ],
     "Stop": [

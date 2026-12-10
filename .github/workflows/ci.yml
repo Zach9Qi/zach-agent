@@ -38,7 +38,13 @@ jobs:
         run: python harness/bin/ci_scope.py --event "${{ github.event_name }}" --github-output "$GITHUB_OUTPUT"
 
       - name: slop
-        run: python harness/bin/hx.py check slop
+        shell: bash
+        run: |
+          if [ "${{ github.event_name }}" = "pull_request" ]; then
+            python harness/bin/hx.py check slop
+          else
+            python harness/bin/hx.py check slop --all
+          fi
 
       - name: tests-integrity
         run: python harness/bin/hx.py check tests
