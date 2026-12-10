@@ -6,7 +6,7 @@
 //! - 首个正式版本前不做旧配置文件格式迁移或兼容层：文件不存在、解析或一致性校验失败直接回退空默认配置；
 //! - 写入时复用意图明确的同目录原子写原语 `config_store::write_json_atomic`。
 
-use std::collections::HashSet;
+use std::collections::{BTreeMap, HashSet};
 use std::fs;
 use std::path::Path;
 
@@ -37,6 +37,12 @@ pub const MIN_MAX_OUTPUT_TOKENS: u32 = 1;
 
 /// Anthropic 单次输出上限允许最大值（ADR-0014 决策 8）。
 pub const MAX_MAX_OUTPUT_TOKENS: u32 = 1_000_000;
+
+/// 单模型自定义上下文窗口允许最小值（ADR-0025 第 1 节）。
+pub const MIN_MODEL_CONTEXT_WINDOW: u64 = 1_024;
+
+/// 单模型自定义上下文窗口允许最大值（ADR-0025 第 1 节）。
+pub const MAX_MODEL_CONTEXT_WINDOW: u64 = 10_000_000;
 
 /// OpenAI 官方 API 主机名（仅自定义 OpenAI Chat 主机名小写全等该值时推断 `developer` 角色，ADR-0021 第 3 节）。
 const OPENAI_OFFICIAL_HOST: &str = "api.openai.com";
@@ -115,6 +121,8 @@ pub struct ProviderProfileConfig {
     pub synced_models: Vec<String>,
     #[serde(default)]
     pub custom_models: Vec<String>,
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub model_context_windows: BTreeMap<String, u64>,
 }
 
 impl ProviderProfileConfig {
@@ -298,6 +306,28 @@ pub fn validate_model_list(raw: &[String]) -> Result<Vec<String>, IpcError> {
     Ok(out)
 }
 
+/// 校验并归一化模型上下文窗口显式覆写表：每个键经 [`validate_model`] 校验且归一化后不得重复，
+/// 每个值必须在 `1_024..=10_000_000` 内（ADR-0025 第 1 节）。
+pub fn validate_model_context_windows(
+    raw: &BTreeMap<String, u64>,
+) -> Result<BTreeMap<String, u64>, IpcError> {
+    let mut out = BTreeMap::new();
+    for (raw_model, &window) in raw {
+        let model = validate_model(raw_model)?;
+        if !(MIN_MODEL_CONTEXT_WINDOW..=MAX_MODEL_CONTEXT_WINDOW).contains(&window) {
+            return Err(IpcError::invalid_input(format!(
+                "模型 `{model}` 的上下文窗口须在 {MIN_MODEL_CONTEXT_WINDOW} 到 {MAX_MODEL_CONTEXT_WINDOW} 之间，当前为 {window}"
+            )));
+        }
+        if out.insert(model.clone(), window).is_some() {
+            return Err(IpcError::invalid_input(format!(
+                "模型 `{model}` 的上下文窗口覆写存在重复键"
+            )));
+        }
+    }
+    Ok(out)
+}
+
 /// 校验 Anthropic 可选最大输出 Token：`None` 表示按档位默认，非空时必须在 `1..=1_000_000` 内（ADR-0014 决策 8）。
 pub fn validate_max_output_tokens(raw: Option<u32>) -> Result<Option<u32>, IpcError> {
     match raw {
@@ -432,6 +462,7 @@ pub fn validate_provider_profile(
         validate_max_output_tokens_for_protocol(resolved.protocol, profile.max_output_tokens)?;
     let synced_models = validate_model_list(&profile.synced_models)?;
     let custom_models = validate_model_list(&profile.custom_models)?;
+    let model_context_windows = validate_model_context_windows(&profile.model_context_windows)?;
     Ok(ProviderProfileConfig {
         id,
         name,
@@ -440,6 +471,7 @@ pub fn validate_provider_profile(
         max_output_tokens,
         synced_models,
         custom_models,
+        model_context_windows,
     })
 }
 

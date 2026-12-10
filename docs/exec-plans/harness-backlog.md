@@ -9,7 +9,7 @@ updated: 2026-12-10
 
 每条写清：现象（附 PR、CI 运行或命令输出里的证据）、建议的机械化方案，以及**替换/删除什么**（写不出来默认只记录不实施）。同一问题出现两次以上才值得改 harness。
 
-已修复条目归档于 [completed/harness-changelog.md](completed/harness-changelog.md)（下一可用编号：`H-055`）。
+已修复条目归档于 [completed/harness-changelog.md](completed/harness-changelog.md)（下一可用编号：`H-056`）。
 
 | 编号 | 现象 | 证据 | 建议 | 替换/删除 | 状态 |
 |---|---|---|---|---|---|
@@ -20,3 +20,4 @@ updated: 2026-12-10
 | H-052 | `hx check tests` 仅按单文件比对 `assert` 增减，在“单个巨型测试文件拆分为薄入口 + 同名子目录/兄弟拆分文件”场景下无法按模块聚合净增减，既会产生误报噪声，也可能掩盖拆出子文件里遗漏的个别断言 | 2026-12-10 T-078（PR #156）审查 R1 `gate_gap`（`providers_and_policy.rs` 拆分为 11 个子文件时，`model_refresh.rs` 遗漏 8 条断言由人工审查检出，单文件检查无法识别跨文件搬迁与漏搬） | 里程碑收尾评估在 `checks.py` 的 `check_tests` 增加同测试模块/同目录聚合断言净减统计，并对净减少发出更聚焦的模块级提示 | 替换单文件孤立比对产生的假阳性提醒 | todo |
 | H-053 | `hx check docs` 仅检查文档 frontmatter 含 `status` 键，未校验其取值属于规范集合（`draft/active/accepted/done/deprecated`）及 `docs/exec-plans/completed/` 归档文件必须为 `done` | 2026-12-10 T-081 审查 R1 minor `gate_gap`（`docs/exec-plans/completed/arch-and-harness-remediation.md:2` 曾写入非规范 `status: completed` 未被 `check_docs` 拦截） | 里程碑收尾在 `harness/bin/lib/checks.py` 的 `check_docs` 中增加 frontmatter `status` 允许值校验与 `completed/` 目录 `done` 联动校验 | 替换人工核对 frontmatter 状态值 | todo |
 | H-054 | 在 `.claude/worktrees/` 建立并行 `git worktree` 时，主仓库运行 `bun run lint`、`hx gate`（涉及 `frontend` 域）及 `pre-commit` 会因 `typescript-eslint` 同时发现主仓库与子 worktree 两份 `tsconfig.json` 而报 `No tsconfigRootDir was set, and multiple candidate TSConfigRootDirs are present`，阻塞主仓库门禁与提交 | 2026-12-10 T-082（PR #162）与 PR #161 并行使用 `.claude/worktrees/provider-context-overflow` 期间，`hx gate` 的 `fe-lint` 报 454 项 `Parsing error`，移除子 worktree 后恢复全绿 | 里程碑收尾在 `eslint.config.js` 顶层 `ignores` 增加 `.claude` 并为 TS 解析器显式设置 `parserOptions: { tsconfigRootDir: import.meta.dirname }` | 消除并行 worktree 期间必须先清理 worktree 才能过本地 `fe-lint` 与 `pre-commit` 的阻塞 | todo |
+| H-055 | 私有子模块（如 `mod registry;`）中的 `pub struct` 作为外部公开方法的返回类型时，若未在父模块与 crate 根重导出，Clippy 默认配置不报错但 crate 外部无法命名该类型 | 2026-12-10 T-084 前置底座 PR（`feat/compaction-config-and-slot`）审查 R1 major `gate_gap`（`crates/agent-runtime/src/runtime/registry.rs:56` `CompactSlotGuard` 未在 `runtime/mod.rs` 与 `lib.rs` 重导出） | 里程碑收尾评估在根 `Cargo.toml` `[workspace.lints.rust]` 启用 `unnameable_types` 告警，或在 `hx check arch` 检查私有子模块 `pub` 导出项须在父模块重导出 | 替换人工审查排查私有子模块公有类型漏重导出 | todo |
