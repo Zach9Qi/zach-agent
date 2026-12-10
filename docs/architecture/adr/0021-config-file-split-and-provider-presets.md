@@ -1,6 +1,6 @@
 ---
-status: proposed
-updated: 2026-12-09
+status: accepted
+updated: 2026-12-10
 ---
 
 # ADR-0021 配置文件拆分、服务商预设注册表、兼容选项收敛与保存后模型同步契约（部分取代 0013、0014）
