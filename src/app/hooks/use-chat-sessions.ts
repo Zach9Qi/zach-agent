@@ -1,7 +1,6 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 
 import {
-  compactSession,
   deleteSession,
   getSessionDetail,
   listSessions,
@@ -9,24 +8,31 @@ import {
   renameSession,
 } from "@/services/chat";
 import type {
-  CompactSessionInput,
-  CompactSessionResultDto,
+  CompactionTriggerKind,
+  ContextStatusDto,
   RewindSessionResultDto,
+  SessionCompactionDto,
   SessionDetailDto,
   SessionSummaryDto,
 } from "@/types/ipc-chat";
 import type { IpcError } from "@/types/ipc-common";
-import type { ChatMessage } from "@/types/ui-chat";
+import type { ChatMessage, CompactionNotice } from "@/types/ui-chat";
 
 import {
   appendAcceptedRunMessages,
   clearMissingApiKeyError,
   commitUserMessageInTranscript,
   deriveSessionTitle,
+  EMPTY_COMPACTIONS,
   mergeDetailWithTerminal,
   NEW_SESSION_DRAFT_KEY,
   omitRecordKey,
+  recordStreamCompactedInTranscript,
+  recordStreamCompactionFailedInTranscript,
+  setStreamCompactingInTranscript,
+  transcriptFromDetail,
   updateAssistantMessageInTranscript,
+  updateContextStatusInTranscript,
   updateInvalidWorkspaceError,
   upsertAcceptedSessionSummary,
   upsertSessionSummary,
@@ -69,6 +75,7 @@ export function useChatSessions({
   const [newSessionError, setNewSessionError] = useState<IpcError | null>(null);
 
   const mountedRef = useRef(true);
+  const contextRefreshSeqRef = useRef<Map<string, number>>(new Map());
 
   useEffect(() => {
     mountedRef.current = true;
@@ -85,6 +92,26 @@ export function useChatSessions({
         ...prev,
         [sessionId]: { ...existing, error },
       };
+    });
+  }, []);
+
+  const setSessionCompactionNotice = useCallback(
+    (sessionId: string, notice: CompactionNotice | null) => {
+      setTranscripts((prev) => {
+        const existing = prev[sessionId] ?? { messages: [], error: null };
+        return {
+          ...prev,
+          [sessionId]: { ...existing, compactionNotice: notice },
+        };
+      });
+    },
+    [],
+  );
+
+  const clearSessionDraftIfMatches = useCallback((sessionId: string, expectedDraft: string) => {
+    setDrafts((prev) => {
+      if ((prev[sessionId] ?? "") !== expectedDraft) return prev;
+      return { ...prev, [sessionId]: "" };
     });
   }, []);
 
@@ -123,10 +150,7 @@ export function useChatSessions({
             setLoadingSessionId(null);
             setTranscripts((prev) => ({
               ...prev,
-              [detail.session.id]: {
-                messages: detail.messages,
-                error: null,
-              },
+              [detail.session.id]: transcriptFromDetail(detail, detail.messages),
             }));
           },
           (error: unknown) => {
@@ -253,6 +277,61 @@ export function useChatSessions({
     );
   }, []);
 
+  const updateContextStatus = useCallback((sessionId: string, status: ContextStatusDto) => {
+    setTranscripts((prev) => updateContextStatusInTranscript(prev, sessionId, status));
+  }, []);
+  const setStreamCompacting = useCallback(
+    (sessionId: string, triggerKind: CompactionTriggerKind | null) => {
+      setTranscripts((prev) => setStreamCompactingInTranscript(prev, sessionId, triggerKind));
+    },
+    [],
+  );
+  const recordStreamCompacted = useCallback(
+    (sessionId: string, compaction: SessionCompactionDto) => {
+      setTranscripts((prev) => recordStreamCompactedInTranscript(prev, sessionId, compaction));
+    },
+    [],
+  );
+  const recordStreamCompactionFailed = useCallback(
+    (sessionId: string, triggerKind: CompactionTriggerKind, error: string) => {
+      setTranscripts((prev) =>
+        recordStreamCompactionFailedInTranscript(prev, sessionId, triggerKind, error),
+      );
+    },
+    [],
+  );
+
+  const refreshSessionContextStatus = useCallback(
+    (sessionId: string) => {
+      if (!isDesktop || !sessionId) return;
+      const nextSeq = (contextRefreshSeqRef.current.get(sessionId) ?? 0) + 1;
+      contextRefreshSeqRef.current.set(sessionId, nextSeq);
+      getSessionDetail({ sessionId }).then((detail) => {
+        if (!mountedRef.current || contextRefreshSeqRef.current.get(sessionId) !== nextSeq) return;
+        if (
+          coord.isSessionDeleted(sessionId) ||
+          coord.isSessionRunning(sessionId) ||
+          coord.isSessionCompacting(sessionId)
+        ) {
+          return;
+        }
+        setTranscripts((prev) => {
+          const existing = prev[sessionId];
+          if (!existing) return prev;
+          return {
+            ...prev,
+            [sessionId]: {
+              ...existing,
+              compactions: detail.compactions,
+              contextStatus: detail.contextStatus ?? null,
+            },
+          };
+        });
+      }, () => undefined);
+    },
+    [coord, isDesktop],
+  );
+
   const reportNewSessionStartError = useCallback(
     (error: IpcError, isStillOnOriginView: boolean) => {
       if (isStillOnOriginView) {
@@ -272,6 +351,11 @@ export function useChatSessions({
       commitUserMessage,
       updateAssistantMessage,
       markSessionIdle,
+      updateContextStatus,
+      setStreamCompacting,
+      recordStreamCompacted,
+      recordStreamCompactionFailed,
+      refreshSessionContextStatus,
       reportSessionError: setSessionError,
       reportNewSessionStartError,
       refreshSessionsList,
@@ -282,10 +366,15 @@ export function useChatSessions({
       clearPendingSessionError,
       commitUserMessage,
       markSessionIdle,
+      recordStreamCompacted,
+      recordStreamCompactionFailed,
+      refreshSessionContextStatus,
       refreshSessionsList,
       reportNewSessionStartError,
       setSessionError,
+      setStreamCompacting,
       updateAssistantMessage,
+      updateContextStatus,
     ],
   );
 
@@ -325,13 +414,15 @@ export function useChatSessions({
               .filter((runId): runId is string => Boolean(runId)),
           );
           setTranscripts((prev) => {
-            const existingError = prev[detail.session.id]?.error ?? null;
+            const existing = prev[detail.session.id];
             return {
               ...prev,
-              [detail.session.id]: {
-                messages: nextMessages,
-                error: commit.terminal?.error ?? existingError,
-              },
+              [detail.session.id]: transcriptFromDetail(
+                detail,
+                nextMessages,
+                commit.terminal?.error ?? existing?.error ?? null,
+                existing?.compactionNotice ?? null,
+              ),
             };
           });
           pruneStaleApprovals(detail.session.id, preservedRunIds);
@@ -378,10 +469,12 @@ export function useChatSessions({
     sessionId: string,
   ): Promise<{ deleted: boolean; clearedActive: boolean }> {
     coord.markUserActed();
-    if (coord.isSessionRunning(sessionId)) {
+    if (coord.isSessionRunning(sessionId) || coord.isSessionCompacting(sessionId)) {
       setSidebarError({
         code: "RUN_ALREADY_ACTIVE",
-        message: "会话正在生成中，无法删除",
+        message: coord.isSessionCompacting(sessionId)
+          ? "会话正在压缩上下文，无法删除"
+          : "会话正在生成中，无法删除",
         retryable: false,
       });
       return { deleted: false, clearedActive: false };
@@ -424,22 +517,30 @@ export function useChatSessions({
     return transcripts[sessionId]?.messages.filter((item) => item.role === "user").length ?? 0;
   }
 
+  const hasSessionMessages = useCallback(
+    (sessionId: string): boolean => (transcripts[sessionId]?.messages.length ?? 0) > 0,
+    [transcripts],
+  );
+
   const clearSidebarError = useCallback(() => {
     setSidebarError(null);
   }, []);
 
   const commitSessionDetailSnapshot = useCallback(
-    (detail: SessionDetailDto, forceTranscriptSync: boolean) => {
+    (
+      detail: SessionDetailDto,
+      forceTranscriptSync: boolean,
+      notice: CompactionNotice | null = null,
+    ) => {
       const sessionId = detail.session.id;
+      const nextSeq = (contextRefreshSeqRef.current.get(sessionId) ?? 0) + 1;
+      contextRefreshSeqRef.current.set(sessionId, nextSeq);
       setLoadingSessionId((prev) => (prev === sessionId ? null : prev));
       setSidebarError(null);
       if (forceTranscriptSync || !coord.isSessionRunning(sessionId)) {
         setTranscripts((prev) => ({
           ...prev,
-          [sessionId]: {
-            messages: detail.messages,
-            error: null,
-          },
+          [sessionId]: transcriptFromDetail(detail, detail.messages, null, notice),
         }));
       }
       const updatedSummary: SessionSummaryDto = {
@@ -467,19 +568,19 @@ export function useChatSessions({
     [clearSessionApprovals, commitSessionDetailSnapshot, coord],
   );
 
-  const handleCompactSession = useCallback(
-    async (input: CompactSessionInput): Promise<CompactSessionResultDto> => {
-      const result = await compactSession(input);
-      if (mountedRef.current) {
-        commitSessionDetailSnapshot(result.detail, false);
-      }
-      return result;
+  const applyCompactionDetail = useCallback(
+    (detail: SessionDetailDto, notice: CompactionNotice | null) => {
+      commitSessionDetailSnapshot(detail, false, notice);
     },
     [commitSessionDetailSnapshot],
   );
 
   const currentTranscript = activeSessionId ? transcripts[activeSessionId] : undefined;
   const currentMessages = currentTranscript?.messages ?? [];
+  const currentCompactions = currentTranscript?.compactions ?? EMPTY_COMPACTIONS;
+  const currentContextStatus = currentTranscript?.contextStatus ?? null;
+  const currentStreamCompactingTrigger = currentTranscript?.streamCompactingTrigger ?? null;
+  const currentCompactionNotice = currentTranscript?.compactionNotice ?? null;
   const currentChatError = activeSessionId ? (currentTranscript?.error ?? null) : newSessionError;
   const currentDraft = drafts[activeSessionId ?? NEW_SESSION_DRAFT_KEY] ?? "";
   const currentSessionSummary = activeSessionId
@@ -496,6 +597,10 @@ export function useChatSessions({
     activeSessionId,
     newSessionViewId,
     currentMessages,
+    currentCompactions,
+    currentContextStatus,
+    currentStreamCompactingTrigger,
+    currentCompactionNotice,
     currentChatError,
     currentDraft,
     sessionTitle,
@@ -503,7 +608,10 @@ export function useChatSessions({
     streamSink,
     readDraft,
     countUserMessages,
+    hasSessionMessages,
     setSessionError,
+    setSessionCompactionNotice,
+    clearSessionDraftIfMatches,
     clearMissingApiKeyErrors,
     applyWorkspacePersisted,
     applyWorkspacePersistError,
@@ -515,6 +623,8 @@ export function useChatSessions({
     handleDraftChange,
     clearSidebarError,
     applyRewindResult,
-    handleCompactSession,
+    applyCompactionDetail,
+    refreshSessionContextStatus,
+    refreshSessionsList,
   };
 }

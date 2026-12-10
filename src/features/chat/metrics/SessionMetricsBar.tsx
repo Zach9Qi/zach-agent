@@ -1,6 +1,12 @@
 import { Clock, Database, Gauge } from "lucide-react";
 import { Fragment, type ReactNode } from "react";
 
+import {
+  ContextStatusPopover,
+  type ContextStatusPopoverProps,
+} from "../compaction/ContextStatusPopover";
+import { formatCompactRate } from "../timeline/step-format";
+
 import { formatCacheHitRate, formatCacheHitTitle } from "./cache-stats";
 import {
   formatSessionDuration,
@@ -8,21 +14,23 @@ import {
   formatSessionRateTitle,
   type SessionMetrics,
 } from "./session-metrics";
-import { formatCompactRate } from "../timeline/step-format";
+
+export type SessionContextBarProps = ContextStatusPopoverProps;
 
 export interface SessionMetricsBarProps {
-  metrics: SessionMetrics;
+  metrics: SessionMetrics | null;
+  context?: SessionContextBarProps;
 }
 
 /**
- * 悬浮输入舱正下方的会话级只读信息带（T-073）：
- * 无边框、无底色、无阴影，按需渲染「耗时 | tok/s | 缓存命中」，以 1px 发丝竖线分隔，
- * 不与上方抬升输入舱争夺视觉重心。
+ * 悬浮输入舱正下方的会话级信息带（T-073 / T-085）：
+ * 无边框、无底色、无阴影，按需渲染「耗时 | tok/s | 缓存命中 | 上下文」，以 1px 发丝竖线分隔，
+ * 不与上方抬升输入舱争夺视觉重心；点击上下文微项向上弹出状态与手动压缩浮层。
  */
-export function SessionMetricsBar({ metrics }: SessionMetricsBarProps) {
+export function SessionMetricsBar({ metrics, context }: SessionMetricsBarProps) {
   const items: Array<{ key: string; node: ReactNode }> = [];
 
-  if (metrics.duration) {
+  if (metrics?.duration) {
     items.push({
       key: "duration",
       node: (
@@ -43,7 +51,7 @@ export function SessionMetricsBar({ metrics }: SessionMetricsBarProps) {
     });
   }
 
-  if (metrics.outputRate) {
+  if (metrics?.outputRate) {
     items.push({
       key: "rate",
       node: (
@@ -64,7 +72,7 @@ export function SessionMetricsBar({ metrics }: SessionMetricsBarProps) {
     });
   }
 
-  if (metrics.cache) {
+  if (metrics?.cache) {
     items.push({
       key: "cache",
       node: (
@@ -80,6 +88,13 @@ export function SessionMetricsBar({ metrics }: SessionMetricsBarProps) {
           </span>
         </span>
       ),
+    });
+  }
+
+  if (context) {
+    items.push({
+      key: "context",
+      node: <ContextStatusPopover {...context} />,
     });
   }
 

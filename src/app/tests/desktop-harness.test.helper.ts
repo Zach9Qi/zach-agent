@@ -17,11 +17,15 @@ import type {
   CancelRunInput,
   ChatMessageDto,
   ChatStreamEnvelope,
+  CompactSessionInput,
+  CompactSessionResultDto,
+  ContextStatusDto,
   RenameSessionInput,
   ResolveApprovalInput,
   RewindPreviewDto,
   RewindSessionInput,
   SendMessageInput,
+  SessionCompactionDto,
   SessionDetailDto,
   SessionIdInput,
   SessionSummaryDto,
@@ -91,6 +95,12 @@ export interface DesktopTestHarness {
   resolveApprovalInputs: ResolveApprovalInput[];
   previewRewindInputs: RewindSessionInput[];
   rewindSessionInputs: RewindSessionInput[];
+  compactSessionInputs: CompactSessionInput[];
+  nextCompactResult?: CompactSessionResultDto | undefined;
+  failNextCompactSession?: IpcError | undefined;
+  deferNextCompact?: boolean | undefined;
+  resolveDeferredCompact?: ((result: CompactSessionResultDto) => void) | undefined;
+  rejectDeferredCompact?: ((error: IpcError) => void) | undefined;
   rewindPreviews?: Record<string, Partial<RewindPreviewDto>> | undefined;
   failNextPreviewRewind?: IpcError | undefined;
   failNextRewindSession?: IpcError | undefined;
@@ -149,6 +159,8 @@ export function setupDesktopMock(options?: {
   initialTerminalShells?: TerminalShellsDto;
   initialSessions?: SessionSummaryDto[];
   initialMessages?: Record<string, ChatMessageDto[]>;
+  initialCompactions?: Record<string, SessionCompactionDto[]>;
+  initialContextStatus?: Record<string, ContextStatusDto>;
   deferInitialList?: boolean;
   failRuntimeStatus?: IpcError;
   failSecurityPolicy?: IpcError;
@@ -175,6 +187,7 @@ export function setupDesktopMock(options?: {
   const resolveApprovalInputs: ResolveApprovalInput[] = [];
   const previewRewindInputs: RewindSessionInput[] = [];
   const rewindSessionInputs: RewindSessionInput[] = [];
+  const compactSessionInputs: CompactSessionInput[] = [];
   const deferredDetails: DeferredDetailRequest[] = [];
   const deferredRefreshes: DeferredRefreshRequest[] = [];
   let deferFirstList = Boolean(options?.deferInitialList);
@@ -194,6 +207,10 @@ export function setupDesktopMock(options?: {
     ...(options?.initialTerminalShells ? { terminalShells: options.initialTerminalShells } : {}),
     ...(options?.initialSessions ? { initialSessions: options.initialSessions } : {}),
     ...(options?.initialMessages ? { initialMessages: options.initialMessages } : {}),
+    ...(options?.initialCompactions ? { initialCompactions: options.initialCompactions } : {}),
+    ...(options?.initialContextStatus
+      ? { initialContextStatus: options.initialContextStatus }
+      : {}),
     streamMode: "manual",
     unknownCommandBehavior: "resolve-undefined",
     normalizeAssistantStatusOnDetail: true,
@@ -324,6 +341,34 @@ export function setupDesktopMock(options?: {
             });
             return err ? Promise.reject(err) : undefined;
           }
+          case "compact_session": {
+            compactSessionInputs.push(args.input as CompactSessionInput);
+            if (harness.deferNextCompact) {
+              harness.deferNextCompact = false;
+              return new Promise<CompactSessionResultDto>((resolve, reject) => {
+                harness.resolveDeferredCompact = (result) => {
+                  harness.resolveDeferredCompact = undefined;
+                  harness.rejectDeferredCompact = undefined;
+                  resolve(result);
+                };
+                harness.rejectDeferredCompact = (error) => {
+                  harness.resolveDeferredCompact = undefined;
+                  harness.rejectDeferredCompact = undefined;
+                  reject(error);
+                };
+              });
+            }
+            const err = takeError(() => harness.failNextCompactSession, () => {
+              harness.failNextCompactSession = undefined;
+            });
+            if (err) return Promise.reject(err);
+            const custom = harness.nextCompactResult;
+            if (custom) {
+              harness.nextCompactResult = undefined;
+              return Promise.resolve(custom);
+            }
+            return undefined;
+          }
           default:
             return undefined;
         }
@@ -423,6 +468,7 @@ export function setupDesktopMock(options?: {
     resolveApprovalInputs,
     previewRewindInputs,
     rewindSessionInputs,
+    compactSessionInputs,
     dialogPaths: core.dialogPaths,
     resolveApprovalQueue: core.resolveApprovalOutcomes,
     deferredDetails,

@@ -1,23 +1,32 @@
+import { upsertCompactionRecord } from "@/features/chat/compaction/compaction-helpers";
 import type { FrameBatcher } from "@/features/chat/timeline/frame-batcher";
 import { sumStepUsages } from "@/features/chat/timeline/step-format";
 import { joinStepTexts, mergeTerminalSteps } from "@/features/chat/timeline/step-reducer";
 import { firstNonEmptyLine } from "@/lib/format";
 import type {
   ChatStreamEnvelope,
+  CompactionTriggerKind,
+  ContextStatusDto,
   RunFinishedOutcome,
+  SessionCompactionDto,
   SessionSummaryDto,
   TraceStepDto,
 } from "@/types/ipc-chat";
 import type { IpcError, Platform } from "@/types/ipc-common";
-import type { ApprovalCardItem, ChatMessage, TimelineStep } from "@/types/ui-chat";
+import type { ApprovalCardItem, ChatMessage, CompactionNotice, TimelineStep } from "@/types/ui-chat";
 
 export const NEW_SESSION_DRAFT_KEY = "__new__";
 export const SESSION_TITLE_MAX_CHARS = 48;
 export const EMPTY_APPROVALS: readonly ApprovalCardItem[] = [];
+export const EMPTY_COMPACTIONS: readonly SessionCompactionDto[] = [];
 
 export interface SessionTranscriptState {
   messages: ChatMessage[];
   error: IpcError | null;
+  compactions?: SessionCompactionDto[];
+  contextStatus?: ContextStatusDto | null;
+  streamCompactingTrigger?: CompactionTriggerKind | null;
+  compactionNotice?: CompactionNotice | null;
 }
 
 export interface RunAcceptedPayload {
@@ -49,6 +58,15 @@ export interface StreamSessionSink {
     overrideError?: IpcError,
   ): void;
   markSessionIdle(sessionId: string): void;
+  updateContextStatus(sessionId: string, status: ContextStatusDto): void;
+  setStreamCompacting(sessionId: string, triggerKind: CompactionTriggerKind | null): void;
+  recordStreamCompacted(sessionId: string, compaction: SessionCompactionDto): void;
+  recordStreamCompactionFailed(
+    sessionId: string,
+    triggerKind: CompactionTriggerKind,
+    error: string,
+  ): void;
+  refreshSessionContextStatus(sessionId: string): void;
   reportSessionError(sessionId: string, error: IpcError | null): void;
   reportNewSessionStartError(error: IpcError, isStillOnOriginView: boolean): void;
   refreshSessionsList(): void;
@@ -211,7 +229,10 @@ export function appendAcceptedRunMessages(
   return {
     ...prev,
     [params.ackSessionId]: {
+      ...existing,
       error: null,
+      streamCompactingTrigger: null,
+      compactionNotice: null,
       messages: [
         ...existing.messages,
         { id: params.userMessageId, role: "user", content: params.content },
@@ -363,8 +384,14 @@ export function clearMissingApiKeyError(
   const next: Record<string, SessionTranscriptState> = {};
   let changed = false;
   for (const [sid, entry] of Object.entries(prev)) {
-    if (entry.error?.code === "MISSING_API_KEY") {
-      next[sid] = { ...entry, error: null };
+    const clearChatErr = entry.error?.code === "MISSING_API_KEY";
+    const clearCompactionErr = entry.compactionNotice?.errorCode === "MISSING_API_KEY";
+    if (clearChatErr || clearCompactionErr) {
+      next[sid] = {
+        ...entry,
+        ...(clearChatErr ? { error: null } : {}),
+        ...(clearCompactionErr ? { compactionNotice: null } : {}),
+      };
       changed = true;
     } else {
       next[sid] = entry;
@@ -379,6 +406,90 @@ export function omitRecordKey<T>(
 ): Record<string, T> {
   if (!(keyToRemove in prev)) return prev;
   return Object.fromEntries(Object.entries(prev).filter(([key]) => key !== keyToRemove));
+}
+
+export function transcriptFromDetail(
+  detail: { compactions: SessionCompactionDto[]; contextStatus?: ContextStatusDto },
+  messages: ChatMessage[],
+  error: IpcError | null = null,
+  compactionNotice: CompactionNotice | null = null,
+): SessionTranscriptState {
+  return {
+    messages,
+    error,
+    compactions: detail.compactions,
+    contextStatus: detail.contextStatus ?? null,
+    streamCompactingTrigger: null,
+    compactionNotice,
+  };
+}
+
+export function updateContextStatusInTranscript(
+  prev: Record<string, SessionTranscriptState>,
+  sessionId: string,
+  status: ContextStatusDto,
+): Record<string, SessionTranscriptState> {
+  const existing = prev[sessionId] ?? { messages: [], error: null };
+  return {
+    ...prev,
+    [sessionId]: { ...existing, contextStatus: status },
+  };
+}
+
+export function setStreamCompactingInTranscript(
+  prev: Record<string, SessionTranscriptState>,
+  sessionId: string,
+  triggerKind: CompactionTriggerKind | null,
+): Record<string, SessionTranscriptState> {
+  const existing = prev[sessionId];
+  if (!existing) return prev;
+  return {
+    ...prev,
+    [sessionId]: {
+      ...existing,
+      streamCompactingTrigger: triggerKind,
+      ...(triggerKind !== null ? { compactionNotice: null } : {}),
+    },
+  };
+}
+
+export function recordStreamCompactedInTranscript(
+  prev: Record<string, SessionTranscriptState>,
+  sessionId: string,
+  compaction: SessionCompactionDto,
+): Record<string, SessionTranscriptState> {
+  const existing = prev[sessionId] ?? { messages: [], error: null };
+  return {
+    ...prev,
+    [sessionId]: {
+      ...existing,
+      compactions: upsertCompactionRecord(existing.compactions ?? [], compaction),
+      streamCompactingTrigger: null,
+      compactionNotice: null,
+    },
+  };
+}
+
+export function recordStreamCompactionFailedInTranscript(
+  prev: Record<string, SessionTranscriptState>,
+  sessionId: string,
+  triggerKind: CompactionTriggerKind,
+  error: string,
+): Record<string, SessionTranscriptState> {
+  const existing = prev[sessionId] ?? { messages: [], error: null };
+  const prefix =
+    triggerKind === "overflow_recovery" ? "超窗应急压缩失败：" : "自动压缩失败，已降级裁剪继续：";
+  return {
+    ...prev,
+    [sessionId]: {
+      ...existing,
+      streamCompactingTrigger: null,
+      compactionNotice: {
+        tone: "warning",
+        message: `${prefix}${error}`,
+      },
+    },
+  };
 }
 
 export function computeRecentWorkspaces(

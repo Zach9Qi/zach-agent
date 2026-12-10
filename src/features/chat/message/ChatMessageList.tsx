@@ -1,9 +1,15 @@
 import { Fragment, type ReactNode } from "react";
 
+import type { CompactionTriggerKind, SessionCompactionDto } from "@/types/ipc-chat";
 import type { ApprovalDecision, IpcError } from "@/types/ipc-common";
 import type { ApprovalCardItem, ChatMessage } from "@/types/ui-chat";
 
 import { ApprovalCard } from "../approval/ApprovalCard";
+import {
+  formatStreamCompactingPhase,
+  interleaveMessagesAndCompactions,
+} from "../compaction/compaction-helpers";
+import { CompactionDivider } from "../compaction/CompactionDivider";
 import { MarkdownContent } from "../MarkdownContent";
 import {
   formatMessageIsoDateTime,
@@ -43,13 +49,26 @@ function renderParagraphs(text: string): ReactNode {
   });
 }
 
-// 运行态汇总条展示实时阶段（含审批暂停与等待首字），终态展示状态步数前缀，耗时与真实上下行 Token 由 StepTimeline 微分组承接。
-function summaryLabelForTurn(message: ChatMessage, hasPendingApproval: boolean): string {
+// 运行态汇总条展示实时阶段（含流内压缩、审批暂停与等待首字），终态展示状态步数前缀，耗时与真实上下行 Token 由 StepTimeline 微分组承接。
+function summaryLabelForTurn(
+  message: ChatMessage,
+  hasPendingApproval: boolean,
+  streamCompactingTrigger: CompactionTriggerKind | null,
+): string {
   const steps = message.steps ?? [];
   if (message.status === "streaming") {
+    if (streamCompactingTrigger !== null && !hasPendingApproval) {
+      return formatStreamCompactingPhase(streamCompactingTrigger);
+    }
     return resolveStreamingPhase(message, hasPendingApproval);
   }
   return formatStepStatusLabel(steps, message.status);
+}
+
+export interface ChatCompactionListSlice {
+  items: readonly SessionCompactionDto[];
+  isManualCompacting: boolean;
+  streamCompactingTrigger: CompactionTriggerKind | null;
 }
 
 export interface ChatMessageListProps {
@@ -63,6 +82,7 @@ export interface ChatMessageListProps {
   timelineCarriesChatError: boolean;
   latestPendingKey: string | null;
   rewindBusy: boolean;
+  compaction?: ChatCompactionListSlice;
   onResolveApproval: (item: ApprovalCardItem, decision: ApprovalDecision) => void;
   onRequestRewind: (message: ChatMessage) => void;
 }
@@ -78,9 +98,14 @@ export function ChatMessageList({
   timelineCarriesChatError,
   latestPendingKey,
   rewindBusy,
+  compaction,
   onResolveApproval,
   onRequestRewind,
 }: ChatMessageListProps) {
+  const compactionItems = compaction?.items ?? [];
+  const isManualCompacting = compaction?.isManualCompacting ?? false;
+  const streamCompactingTrigger = compaction?.streamCompactingTrigger ?? null;
+
   const matchedApprovalKeys = new Set<string>();
   const approvalsByRunId = new Map<string, ApprovalCardItem[]>();
   for (const item of approvals) {
@@ -92,11 +117,21 @@ export function ChatMessageList({
     }
   }
 
-  const renderedMessages = messages.map((message, messageIndex) => {
+  const timelineItems = interleaveMessagesAndCompactions(messages, compactionItems);
+
+  const renderedItems = timelineItems.map((entry) => {
+    if (entry.kind === "compaction") {
+      return (
+        <CompactionDivider key={`cmp:${entry.compaction.id}`} compaction={entry.compaction} />
+      );
+    }
+
+    const { message, messageIndex } = entry;
     if (message.role === "user") {
       const rewindDisabledReason = getRewindDisabledReason(message, {
         isDesktop,
         isStreaming,
+        isCompacting: isManualCompacting,
         sessionLoading,
       });
       return (
@@ -128,6 +163,7 @@ export function ChatMessageList({
     const { closingStepId, closingText } = resolveTurnPresentation(message);
 
     const isLatestTurn = messageIndex === messages.length - 1;
+    const activeStreamCompacting = isLatestTurn ? streamCompactingTrigger : null;
     const timelineAlertError =
       isLatestTurn && timelineCarriesChatError && chatError ? chatError.message : undefined;
     const assistantFormattedTime = isTerminalAssistantStatus(message.status)
@@ -135,6 +171,10 @@ export function ChatMessageList({
       : null;
     const assistantIsoDateTime =
       assistantFormattedTime !== null ? formatMessageIsoDateTime(message.createdAtMs) : undefined;
+    const streamingPhaseLabel =
+      activeStreamCompacting !== null && !hasTurnPendingApproval
+        ? formatStreamCompactingPhase(activeStreamCompacting)
+        : resolveStreamingPhase(message, hasTurnPendingApproval);
 
     return (
       <article
@@ -145,7 +185,7 @@ export function ChatMessageList({
         {steps.length > 0 && (
           <StepTimeline
             steps={steps}
-            summary={summaryLabelForTurn(message, hasTurnPendingApproval)}
+            summary={summaryLabelForTurn(message, hasTurnPendingApproval, activeStreamCompacting)}
             {...(message.usage !== undefined ? { summaryUsage: message.usage } : {})}
             hasPendingApproval={hasTurnPendingApproval}
             running={message.status === "streaming"}
@@ -179,7 +219,7 @@ export function ChatMessageList({
                 className="size-1.5 rounded-full bg-accent dot-accent-halo animate-breathe"
                 aria-hidden
               />
-              <span>{resolveStreamingPhase(message, hasTurnPendingApproval)}</span>
+              <span>{streamingPhaseLabel}</span>
             </p>
           )}
         {message.status === "cancelled" && (
@@ -217,7 +257,20 @@ export function ChatMessageList({
       aria-label="对话记录"
       className="mx-auto flex w-full max-w-[840px] flex-1 flex-col gap-7 px-6 pt-6 pb-8"
     >
-      {renderedMessages}
+      {renderedItems}
+      {isManualCompacting && (
+        <p
+          data-manual-compacting
+          role="status"
+          className="flex items-center gap-2 text-ui text-fg-secondary"
+        >
+          <span
+            className="size-1.5 rounded-full bg-accent dot-accent-halo animate-breathe"
+            aria-hidden
+          />
+          <span>正在压缩上下文…</span>
+        </p>
+      )}
       {orphanApprovals.map((card) => {
         const key = approvalCardKey(card);
         return (

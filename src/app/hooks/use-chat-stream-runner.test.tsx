@@ -94,6 +94,11 @@ describe("useChatStreamRunner 锚点与终态时间对齐", () => {
         };
       }),
       markSessionIdle: vi.fn(),
+      updateContextStatus: vi.fn(),
+      setStreamCompacting: vi.fn(),
+      recordStreamCompacted: vi.fn(),
+      recordStreamCompactionFailed: vi.fn(),
+      refreshSessionContextStatus: vi.fn(),
       reportSessionError: vi.fn(),
       reportNewSessionStartError: vi.fn(),
       refreshSessionsList: vi.fn(),

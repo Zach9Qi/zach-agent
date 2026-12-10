@@ -54,6 +54,7 @@ export function isCommittedUserMessage(
 export interface RewindAvailabilityInput {
   isDesktop: boolean;
   isStreaming: boolean;
+  isCompacting?: boolean;
   sessionLoading?: boolean;
 }
 
@@ -64,6 +65,7 @@ export function getRewindDisabledReason(
 ): string | null {
   if (!options.isDesktop) return "桌面应用中可回退";
   if (options.isStreaming) return "生成中无法回退";
+  if (options.isCompacting) return "压缩中无法回退";
   if (options.sessionLoading) return "会话加载中";
   if (!isCommittedUserMessage(message)) return "消息尚未落盘";
   return null;

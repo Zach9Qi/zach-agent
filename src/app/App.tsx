@@ -43,6 +43,9 @@ function WorkbenchShell() {
     approvals,
     rewind,
     runner,
+    compaction,
+    activeBusySessionIds,
+    currentCompactionNotice,
     setView,
     setSettingsTab,
     setSidebarCollapsed,
@@ -51,6 +54,9 @@ function WorkbenchShell() {
     handleNewSession,
     handleSelectSession,
     handleDeleteSession,
+    handleComposerSubmit,
+    handleDismissCompactionNotice,
+    handleSelectModelWithContextRefresh,
   } = useWorkbenchController();
 
   if (view === "settings") {
@@ -125,7 +131,7 @@ function WorkbenchShell() {
           view={view}
           sessions={chatSessions.sessions}
           selectedSessionId={chatSessions.activeSessionId}
-          activeSessionIds={runner.activeRunSessionIds}
+          activeSessionIds={activeBusySessionIds}
           sessionsLoading={chatSessions.sessionsLoading}
           sidebarError={chatSessions.sidebarError}
           onCollapse={() => setSidebarCollapsed(true)}
@@ -167,7 +173,7 @@ function WorkbenchShell() {
                 status: runtime.runtimeStatus,
                 loading: runtime.runtimeLoading,
                 error: runtime.runtimeError,
-                onSelectModel: runtime.handleSelectActiveModel,
+                onSelectModel: handleSelectModelWithContextRefresh,
                 onSetReasoningEffort: runtime.handleSetReasoningEffort,
                 onSetModelFavorite: runtime.handleSetModelFavorite,
               }}
@@ -178,7 +184,7 @@ function WorkbenchShell() {
                 isStreaming: runner.currentIsStreaming,
                 error: chatSessions.currentChatError,
                 onDraftChange: chatSessions.handleDraftChange,
-                onSend: runner.handleSend,
+                onSend: handleComposerSubmit,
                 onStop: runner.handleStop,
                 focusComposerSignal: rewind.focusComposerSignal,
               }}
@@ -199,6 +205,16 @@ function WorkbenchShell() {
               rewind={{
                 busy: rewind.rewindBusy,
                 onRequest: rewind.requestRewind,
+              }}
+              compaction={{
+                items: chatSessions.currentCompactions,
+                contextStatus: chatSessions.currentContextStatus,
+                isManualCompacting: compaction.currentIsCompacting,
+                streamCompactingTrigger: chatSessions.currentStreamCompactingTrigger,
+                notice: currentCompactionNotice,
+                onCompact: (focus) => void compaction.compactActiveSession(focus),
+                onCancel: compaction.handleCancelCompaction,
+                onDismissNotice: handleDismissCompactionNotice,
               }}
               scroll={{
                 showToBottom: !isChatAtBottom,
