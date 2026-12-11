@@ -519,5 +519,62 @@ describe("StepTimeline 指标微分组、Token 平滑、速率缓存与模型详
     expect(tokensDl).toHaveTextContent("缓存读1,000");
     expect(tokensDl).not.toHaveTextContent("下行");
     expect(tokensDl).not.toHaveTextContent("推理");
+    expect(tokensDl).not.toHaveTextContent("费用");
+  });
+
+  it("T-099 StepTimeline 汇总条、StepGroup 与 UsageDetail 正确展示单步/回合费用并在未定价时彻底省略", async () => {
+    const pricedStep: TimelineStep = {
+      id: "bill:step:0",
+      stepIndex: 0,
+      model: "claude-sonnet-4-5",
+      durationMs: 500,
+      modelDurationMs: 400,
+      usage: { inputTokens: 200, outputTokens: 40 },
+      stopReason: { kind: "tool_use" },
+      costMicroUsd: 700,
+      toolCalls: [],
+      status: "completed",
+    };
+    const unpricedStep: TimelineStep = {
+      id: "bill:step:1",
+      stepIndex: 1,
+      model: "custom-unpriced",
+      durationMs: 300,
+      usage: { inputTokens: 100, outputTokens: 20 },
+      stopReason: { kind: "end_turn" },
+      toolCalls: [],
+      status: "completed",
+    };
+
+    render(
+      <StepTimeline
+        status="completed"
+        steps={[pricedStep, unpricedStep]}
+        summary="已完成 2 步"
+      />,
+    );
+
+    const turnCost = document.querySelector('[data-metric-group="cost"][data-cost-scope="turn"]') as HTMLElement;
+    expect(turnCost).not.toBeNull();
+    expect(turnCost).toHaveTextContent("费用 < $0.001");
+    expect(turnCost).toHaveAttribute(
+      "title",
+      "本回合累计费用 $0.0007（仅统计已定价步骤：已统计 1 步，另有 1 步未定价）",
+    );
+
+    await userEvent.click(screen.getByRole("button", { name: /^已完成 2 步/ }));
+    const step0El = document.querySelector('[data-timeline-step="bill:step:0"]') as HTMLElement;
+    const step1El = document.querySelector('[data-timeline-step="bill:step:1"]') as HTMLElement;
+
+    const step0Cost = step0El.querySelector('[data-metric-group="cost"][data-cost-scope="step"]') as HTMLElement;
+    expect(step0Cost).toHaveTextContent("费用 < $0.001");
+    expect(step0Cost).toHaveAttribute("title", "本步费用 $0.0007");
+    expect(step1El.querySelector('[data-metric-group="cost"]')).toBeNull();
+
+    await userEvent.click(within(step0El).getByRole("button", { name: "模型响应" }));
+    expect(within(step0El).getByRole("region", { name: "模型步详情" })).toHaveTextContent("费用$0.0007");
+
+    await userEvent.click(within(step1El).getByRole("button", { name: "模型响应" }));
+    expect(within(step1El).getByRole("region", { name: "模型步详情" })).not.toHaveTextContent("费用");
   });
 });

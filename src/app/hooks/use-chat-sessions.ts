@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { useCallback, useEffect, useRef, useState } from "react";
 
 import {
   deleteSession,
@@ -7,39 +7,23 @@ import {
   normalizeIpcError,
   renameSession,
 } from "@/services/chat";
-import type {
-  CompactionTriggerKind,
-  ContextStatusDto,
-  RewindSessionResultDto,
-  SessionCompactionDto,
-  SessionDetailDto,
-  SessionSummaryDto,
-} from "@/types/ipc-chat";
+import type { SessionSummaryDto } from "@/types/ipc-chat";
 import type { IpcError } from "@/types/ipc-common";
-import type { ChatMessage, CompactionNotice } from "@/types/ui-chat";
 
 import {
-  appendAcceptedRunMessages,
-  clearMissingApiKeyError,
-  commitUserMessageInTranscript,
   deriveSessionTitle,
   EMPTY_COMPACTIONS,
   mergeDetailWithTerminal,
   NEW_SESSION_DRAFT_KEY,
   omitRecordKey,
-  recordStreamCompactedInTranscript,
-  recordStreamCompactionFailedInTranscript,
-  setStreamCompactingInTranscript,
   transcriptFromDetail,
-  updateAssistantMessageInTranscript,
-  updateContextStatusInTranscript,
-  updateInvalidWorkspaceError,
-  upsertAcceptedSessionSummary,
   upsertSessionSummary,
-  type RunAcceptedPayload,
   type SessionTranscriptState,
-  type StreamSessionSink,
 } from "./session-helpers";
+import {
+  useSessionTranscriptActions,
+  type ActiveSessionTarget,
+} from "./use-session-transcript-actions";
 import type { SessionStoreCoordPort } from "./workbench-coordinator";
 
 export interface UseChatSessionsOptions {
@@ -47,11 +31,6 @@ export interface UseChatSessionsOptions {
   coord: SessionStoreCoordPort;
   pruneStaleApprovals: (sessionId: string, preservedRunIds: ReadonlySet<string>) => void;
   clearSessionApprovals: (sessionId: string) => void;
-}
-
-interface ActiveSessionTarget {
-  activeSessionId: string | null;
-  newSessionViewId: number;
 }
 
 export function useChatSessions({
@@ -75,7 +54,6 @@ export function useChatSessions({
   const [newSessionError, setNewSessionError] = useState<IpcError | null>(null);
 
   const mountedRef = useRef(true);
-  const contextRefreshSeqRef = useRef<Map<string, number>>(new Map());
 
   useEffect(() => {
     mountedRef.current = true;
@@ -84,36 +62,6 @@ export function useChatSessions({
       coord.invalidateInFlightLoads();
     };
   }, [coord]);
-
-  const setSessionError = useCallback((sessionId: string, error: IpcError | null) => {
-    setTranscripts((prev) => {
-      const existing = prev[sessionId] ?? { messages: [], error: null };
-      return {
-        ...prev,
-        [sessionId]: { ...existing, error },
-      };
-    });
-  }, []);
-
-  const setSessionCompactionNotice = useCallback(
-    (sessionId: string, notice: CompactionNotice | null) => {
-      setTranscripts((prev) => {
-        const existing = prev[sessionId] ?? { messages: [], error: null };
-        return {
-          ...prev,
-          [sessionId]: { ...existing, compactionNotice: notice },
-        };
-      });
-    },
-    [],
-  );
-
-  const clearSessionDraftIfMatches = useCallback((sessionId: string, expectedDraft: string) => {
-    setDrafts((prev) => {
-      if ((prev[sessionId] ?? "") !== expectedDraft) return prev;
-      return { ...prev, [sessionId]: "" };
-    });
-  }, []);
 
   const refreshSessionsList = useCallback(() => {
     if (!isDesktop) return;
@@ -125,6 +73,21 @@ export function useChatSessions({
       })
       .catch(() => undefined);
   }, [coord, isDesktop]);
+
+  const transcriptActions = useSessionTranscriptActions({
+    isDesktop,
+    coord,
+    mountedRef,
+    clearSessionApprovals,
+    refreshSessionsList,
+    setSessions,
+    setActiveTarget,
+    setLoadingSessionId,
+    setTranscripts,
+    setDrafts,
+    setNewSessionError,
+    setSidebarError,
+  });
 
   // 冷启动拉取会话列表：无论期间用户是否已新建/发送，均合并落库历史并结束 loading；
   // 仅在用户尚未主动操作且库非空时自动加载 sessions[0]（T-018 规格）。
@@ -170,213 +133,6 @@ export function useChatSessions({
       cancelled = true;
     };
   }, [coord, isDesktop]);
-
-  const clearMissingApiKeyErrors = useCallback(() => {
-    setNewSessionError((prev) => (prev?.code === "MISSING_API_KEY" ? null : prev));
-    setTranscripts(clearMissingApiKeyError);
-  }, []);
-
-  const applyWorkspacePersisted = useCallback(
-    (updated: SessionSummaryDto) => {
-      coord.recordWorkspacePersisted();
-      setSessions((prev) =>
-        prev.map((item) =>
-          item.id === updated.id
-            ? { ...updated, isActive: updated.isActive || coord.isSessionRunning(updated.id) }
-            : item,
-        ),
-      );
-      setTranscripts((prev) => updateInvalidWorkspaceError(prev, updated.id, null));
-    },
-    [coord],
-  );
-
-  const applyWorkspacePersistError = useCallback((sessionId: string, error: IpcError) => {
-    setTranscripts((prev) => updateInvalidWorkspaceError(prev, sessionId, error));
-  }, []);
-
-  const clearNewSessionWorkspaceError = useCallback(() => {
-    setNewSessionError((prev) => (prev?.code === "INVALID_WORKSPACE" ? null : prev));
-  }, []);
-
-  const clearLoadingState = useCallback(() => {
-    setLoadingSessionId(null);
-  }, []);
-
-  const clearPendingSessionError = useCallback(
-    (sessionId: string | null) => {
-      if (sessionId === null) {
-        setNewSessionError(null);
-      } else {
-        setSessionError(sessionId, null);
-      }
-    },
-    [setSessionError],
-  );
-
-  const applyRunAccepted = useCallback((payload: RunAcceptedPayload) => {
-    const now = Date.now();
-    setSessions((prev) =>
-      upsertAcceptedSessionSummary(prev, {
-        ackSessionId: payload.ackSessionId,
-        content: payload.content,
-        ...(payload.activeModel !== undefined ? { activeModel: payload.activeModel } : {}),
-        ...(payload.workspaceRoot !== undefined ? { workspaceRoot: payload.workspaceRoot } : {}),
-        now,
-      }),
-    );
-    setTranscripts((prev) => appendAcceptedRunMessages(prev, payload));
-
-    if (payload.sessionIdForRequest === null) {
-      if (payload.shouldFocusNewSession) {
-        setActiveTarget((prev) => ({ ...prev, activeSessionId: payload.ackSessionId }));
-        setDrafts((prev) => ({ ...prev, [NEW_SESSION_DRAFT_KEY]: "" }));
-      }
-    } else {
-      const existingSessionId = payload.sessionIdForRequest;
-      setDrafts((prev) => ({ ...prev, [existingSessionId]: "" }));
-    }
-  }, []);
-
-  const commitUserMessage = useCallback(
-    (
-      sessionId: string,
-      previousMessageId: string,
-      committed: { messageId: string; createdAtMs: number },
-    ) => {
-      setTranscripts((prev) =>
-        commitUserMessageInTranscript(prev, sessionId, previousMessageId, committed),
-      );
-    },
-    [],
-  );
-
-  const updateAssistantMessage = useCallback(
-    (
-      sessionId: string,
-      assistantMessageId: string,
-      updater: (item: ChatMessage) => ChatMessage,
-      overrideError?: IpcError,
-    ) => {
-      setTranscripts((prev) =>
-        updateAssistantMessageInTranscript(
-          prev,
-          sessionId,
-          assistantMessageId,
-          updater,
-          overrideError,
-        ),
-      );
-    },
-    [],
-  );
-
-  const markSessionIdle = useCallback((sessionId: string) => {
-    setSessions((prev) =>
-      prev.map((item) => (item.id === sessionId ? { ...item, isActive: false } : item)),
-    );
-  }, []);
-
-  const updateContextStatus = useCallback((sessionId: string, status: ContextStatusDto) => {
-    setTranscripts((prev) => updateContextStatusInTranscript(prev, sessionId, status));
-  }, []);
-  const setStreamCompacting = useCallback(
-    (sessionId: string, triggerKind: CompactionTriggerKind | null) => {
-      setTranscripts((prev) => setStreamCompactingInTranscript(prev, sessionId, triggerKind));
-    },
-    [],
-  );
-  const recordStreamCompacted = useCallback(
-    (sessionId: string, compaction: SessionCompactionDto) => {
-      setTranscripts((prev) => recordStreamCompactedInTranscript(prev, sessionId, compaction));
-    },
-    [],
-  );
-  const recordStreamCompactionFailed = useCallback(
-    (sessionId: string, triggerKind: CompactionTriggerKind, error: string) => {
-      setTranscripts((prev) =>
-        recordStreamCompactionFailedInTranscript(prev, sessionId, triggerKind, error),
-      );
-    },
-    [],
-  );
-
-  const refreshSessionContextStatus = useCallback(
-    (sessionId: string) => {
-      if (!isDesktop || !sessionId) return;
-      const nextSeq = (contextRefreshSeqRef.current.get(sessionId) ?? 0) + 1;
-      contextRefreshSeqRef.current.set(sessionId, nextSeq);
-      getSessionDetail({ sessionId }).then((detail) => {
-        if (!mountedRef.current || contextRefreshSeqRef.current.get(sessionId) !== nextSeq) return;
-        if (
-          coord.isSessionDeleted(sessionId) ||
-          coord.isSessionRunning(sessionId) ||
-          coord.isSessionCompacting(sessionId)
-        ) {
-          return;
-        }
-        setTranscripts((prev) => {
-          const existing = prev[sessionId];
-          if (!existing) return prev;
-          return {
-            ...prev,
-            [sessionId]: {
-              ...existing,
-              compactions: detail.compactions,
-              contextStatus: detail.contextStatus ?? null,
-            },
-          };
-        });
-      }, () => undefined);
-    },
-    [coord, isDesktop],
-  );
-
-  const reportNewSessionStartError = useCallback(
-    (error: IpcError, isStillOnOriginView: boolean) => {
-      if (isStillOnOriginView) {
-        setNewSessionError(error);
-      } else {
-        setSidebarError(error);
-      }
-    },
-    [],
-  );
-
-  const streamSink = useMemo<StreamSessionSink>(
-    () => ({
-      clearLoadingState,
-      clearPendingSessionError,
-      applyRunAccepted,
-      commitUserMessage,
-      updateAssistantMessage,
-      markSessionIdle,
-      updateContextStatus,
-      setStreamCompacting,
-      recordStreamCompacted,
-      recordStreamCompactionFailed,
-      refreshSessionContextStatus,
-      reportSessionError: setSessionError,
-      reportNewSessionStartError,
-      refreshSessionsList,
-    }),
-    [
-      applyRunAccepted,
-      clearLoadingState,
-      clearPendingSessionError,
-      commitUserMessage,
-      markSessionIdle,
-      recordStreamCompacted,
-      recordStreamCompactionFailed,
-      refreshSessionContextStatus,
-      refreshSessionsList,
-      reportNewSessionStartError,
-      setSessionError,
-      setStreamCompacting,
-      updateAssistantMessage,
-      updateContextStatus,
-    ],
-  );
 
   function startNewSession() {
     const nextViewId = coord.beginNewSessionView();
@@ -526,55 +282,6 @@ export function useChatSessions({
     setSidebarError(null);
   }, []);
 
-  const commitSessionDetailSnapshot = useCallback(
-    (
-      detail: SessionDetailDto,
-      forceTranscriptSync: boolean,
-      notice: CompactionNotice | null = null,
-    ) => {
-      const sessionId = detail.session.id;
-      const nextSeq = (contextRefreshSeqRef.current.get(sessionId) ?? 0) + 1;
-      contextRefreshSeqRef.current.set(sessionId, nextSeq);
-      setLoadingSessionId((prev) => (prev === sessionId ? null : prev));
-      setSidebarError(null);
-      if (forceTranscriptSync || !coord.isSessionRunning(sessionId)) {
-        setTranscripts((prev) => ({
-          ...prev,
-          [sessionId]: transcriptFromDetail(detail, detail.messages, null, notice),
-        }));
-      }
-      const updatedSummary: SessionSummaryDto = {
-        ...detail.session,
-        isActive: detail.isActive || coord.isSessionRunning(sessionId),
-      };
-      setSessions((prev) => upsertSessionSummary(prev, updatedSummary, true));
-    },
-    [coord],
-  );
-
-  const applyRewindResult = useCallback(
-    (result: RewindSessionResultDto) => {
-      const sessionId = result.detail.session.id;
-      coord.recordRewindApplied(sessionId);
-      clearSessionApprovals(sessionId);
-
-      // 回退第 1 条用户消息时保留当前 sessions 条目与 workspaceRoot 绑定。
-      commitSessionDetailSnapshot(result.detail, true);
-      setDrafts((prev) => ({
-        ...prev,
-        [sessionId]: result.restoredPrompt,
-      }));
-    },
-    [clearSessionApprovals, commitSessionDetailSnapshot, coord],
-  );
-
-  const applyCompactionDetail = useCallback(
-    (detail: SessionDetailDto, notice: CompactionNotice | null) => {
-      commitSessionDetailSnapshot(detail, false, notice);
-    },
-    [commitSessionDetailSnapshot],
-  );
-
   const currentTranscript = activeSessionId ? transcripts[activeSessionId] : undefined;
   const currentMessages = currentTranscript?.messages ?? [];
   const currentCompactions = currentTranscript?.compactions ?? EMPTY_COMPACTIONS;
@@ -605,26 +312,16 @@ export function useChatSessions({
     currentDraft,
     sessionTitle,
     isCurrentSessionLoading,
-    streamSink,
+    ...transcriptActions,
     readDraft,
     countUserMessages,
     hasSessionMessages,
-    setSessionError,
-    setSessionCompactionNotice,
-    clearSessionDraftIfMatches,
-    clearMissingApiKeyErrors,
-    applyWorkspacePersisted,
-    applyWorkspacePersistError,
-    clearNewSessionWorkspaceError,
     startNewSession,
     selectSession,
     renameSessionById,
     deleteSessionById,
     handleDraftChange,
     clearSidebarError,
-    applyRewindResult,
-    applyCompactionDetail,
-    refreshSessionContextStatus,
     refreshSessionsList,
   };
 }

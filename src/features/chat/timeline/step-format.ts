@@ -2,6 +2,7 @@
 // 零同层依赖，供 tool-presenters、step-projection、StepTimeline 与 ChatWorkspace 共同复用，彻底打断循环依赖。
 
 import { asArgRecord } from "@/shared/builtin-tools";
+import { formatExactMicroUsdCost } from "@/shared/model-metadata";
 import type { RunFinishedOutcome, TokenUsageDto, ToolOutputDto } from "@/types/ipc-chat";
 import type { ChatMessageStatus, TimelineStep } from "@/types/ui-chat";
 
@@ -270,6 +271,71 @@ export function formatTokensPerSecond(rate: number): string {
 /** 回合平均速率悬浮说明：精确速率、总下行与纯生成耗时及统计步数（T-056）。 */
 export function formatTurnRateTitle(stats: TurnOutputRateStats): string {
   return `本轮平均速率 ${formatTokensPerSecond(stats.rate)}：下行 ${formatTokenCount(stats.outputTokens)} / 纯生成 ${formatDuration(stats.decodeMs)}（统计 ${stats.steps} 步）`;
+}
+
+export interface StepCostSummary {
+  totalMicroUsd: number;
+  pricedSteps: number;
+  unpricedSteps: number;
+}
+
+export type CostMetricStep = Pick<TimelineStep, "costMicroUsd" | "stopReason" | "usage">;
+
+/** 判断单步是否实际消耗过模型调用（已返回停止原因或存在非零 Token），用于区分未定价模型与前置鉴权失败。 */
+export function isStepModelUsageConsumed(
+  step: Pick<TimelineStep, "stopReason" | "usage">,
+): boolean {
+  if (step.stopReason !== undefined) return true;
+  const usage = step.usage;
+  if (!usage) return false;
+  return (
+    usage.inputTokens > 0 ||
+    usage.outputTokens > 0 ||
+    (usage.cacheReadTokens ?? 0) > 0 ||
+    (usage.cacheCreationTokens ?? 0) > 0 ||
+    (usage.reasoningTokens ?? 0) > 0 ||
+    (usage.totalTokens ?? 0) > 0
+  );
+}
+
+/** 统计步骤集合中的已定价总微美元费用及已定价/未定价步数。 */
+export function summarizeStepsCost(steps: readonly CostMetricStep[]): StepCostSummary {
+  let totalMicroUsd = 0;
+  let pricedSteps = 0;
+  let unpricedSteps = 0;
+  for (const step of steps) {
+    if (
+      step.costMicroUsd !== undefined &&
+      Number.isFinite(step.costMicroUsd) &&
+      step.costMicroUsd >= 0
+    ) {
+      totalMicroUsd += Math.round(step.costMicroUsd);
+      pricedSteps += 1;
+    } else if (isStepModelUsageConsumed(step)) {
+      unpricedSteps += 1;
+    }
+  }
+  return { totalMicroUsd, pricedSteps, unpricedSteps };
+}
+
+/** 聚合步骤费用汇总；至少存在 1 条已定价步骤（含 `$0` 免费）才返回对象，全部未定价返回 `undefined`。 */
+export function aggregateStepsCost(steps: readonly CostMetricStep[]): StepCostSummary | undefined {
+  const summary = summarizeStepsCost(steps);
+  return summary.pricedSteps > 0 ? summary : undefined;
+}
+
+/** 单步费用悬浮说明：精确美元金额。 */
+export function formatStepCostTitle(costMicroUsd: number): string {
+  return `本步费用 ${formatExactMicroUsdCost(costMicroUsd) ?? "$0"}`;
+}
+
+/** 回合费用悬浮说明：精确累计金额与已定价/未定价覆盖提示。 */
+export function formatTurnCostTitle(stats: StepCostSummary): string {
+  const exact = formatExactMicroUsdCost(stats.totalMicroUsd) ?? "$0";
+  if (stats.unpricedSteps > 0) {
+    return `本回合累计费用 ${exact}（仅统计已定价步骤：已统计 ${stats.pricedSteps} 步，另有 ${stats.unpricedSteps} 步未定价）`;
+  }
+  return `本回合累计费用 ${exact}（统计 ${stats.pricedSteps} 步）`;
 }
 
 function addOptNumber(lhs: number | undefined, rhs: number | undefined): number | undefined {

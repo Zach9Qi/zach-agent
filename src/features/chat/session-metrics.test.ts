@@ -5,6 +5,7 @@ import type { TimelineStep } from "@/types/ui-chat";
 
 import {
   computeSessionMetrics,
+  formatSessionCostTitle,
   formatSessionDuration,
   formatSessionDurationTitle,
   formatSessionRateTitle,
@@ -123,5 +124,71 @@ describe("session-metrics 会话级指标聚合与格式化", () => {
     ).toBeNull();
     expect(computeSessionMetrics([{ steps: [makeStep({ durationMs: Number.NaN })] }])).toBeNull();
     expect(computeSessionMetrics([{ steps: [makeStep({ durationMs: 1_000 })] }])?.outputRate).toBeUndefined();
+  });
+
+  it("跨步骤与压缩聚合会话累计费用：区分 $0 免费与未知省略，混合未定价给出精确覆盖统计与提示", () => {
+    // 1. 仅未定价消耗步且无压缩计费：cost 为 undefined
+    expect(
+      computeSessionMetrics([
+        { steps: [makeStep({ stopReason: { kind: "end_turn" }, usage: { inputTokens: 100, outputTokens: 20 } })] },
+      ]),
+    ).toBeNull();
+
+    // 2. 免费 $0 步骤：保留 totalMicroUsd = 0，不省略
+    const freeMetrics = computeSessionMetrics([
+      { steps: [makeStep({ costMicroUsd: 0, stopReason: { kind: "end_turn" } })] },
+    ]);
+    expect(freeMetrics?.cost).toEqual({
+      totalMicroUsd: 0,
+      pricedSteps: 1,
+      unpricedSteps: 0,
+      pricedCompactions: 0,
+      unpricedCompactions: 0,
+    });
+    expect(freeMetrics?.cost && formatSessionCostTitle(freeMetrics.cost)).toBe(
+      "本会话累计费用 $0（统计 1 步）",
+    );
+
+    // 3. 混合计费（含 running 忽略、已定价压缩、未定价有响应步、零用量 401 报错步、未定价有 usage 压缩）
+    const mixed = computeSessionMetrics(
+      [
+        {
+          steps: [
+            makeStep({ costMicroUsd: 700, stopReason: { kind: "tool_use" }, usage: { inputTokens: 200, outputTokens: 40 } }),
+            makeStep({ stepIndex: 1, stopReason: { kind: "end_turn" }, usage: { inputTokens: 100, outputTokens: 20 } }),
+            makeStep({ stepIndex: 2, status: "failed", usage: { inputTokens: 0, outputTokens: 0 } }),
+            makeStep({ stepIndex: 3, status: "running", costMicroUsd: 99_999 }),
+          ],
+        },
+      ],
+      [
+        { costMicroUsd: 550, usage: { inputTokens: 150, outputTokens: 20 } },
+        { usage: { inputTokens: 120, outputTokens: 10 } },
+        {},
+      ],
+    );
+    expect(mixed?.cost).toEqual({
+      totalMicroUsd: 1_250,
+      pricedSteps: 1,
+      unpricedSteps: 1,
+      pricedCompactions: 1,
+      unpricedCompactions: 1,
+    });
+    expect(mixed?.cost && formatSessionCostTitle(mixed.cost)).toBe(
+      "本会话累计费用 $0.00125（仅统计已定价步骤：已统计 1 步 与 1 次压缩，另有 1 步 与 1 次压缩未定价）",
+    );
+
+    // 4. 所有步骤均未定价但存在 1 次已定价压缩时，仍聚合输出 cost 与 unpricedSteps
+    const compactionOnly = computeSessionMetrics(
+      [{ steps: [makeStep({ stopReason: { kind: "end_turn" } })] }],
+      [{ costMicroUsd: 500, usage: { inputTokens: 80, outputTokens: 10 } }],
+    );
+    expect(compactionOnly?.cost).toEqual({
+      totalMicroUsd: 500,
+      pricedSteps: 0,
+      unpricedSteps: 1,
+      pricedCompactions: 1,
+      unpricedCompactions: 0,
+    });
   });
 });
