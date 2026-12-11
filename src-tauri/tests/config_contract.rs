@@ -50,6 +50,8 @@ const EXPECTED_WINDOW_PERMISSIONS: &[&str] = &[
     "core:window:allow-internal-toggle-maximize",
     "core:window:allow-is-maximized",
     "core:window:allow-close",
+    "core:window:allow-set-background-color",
+    "core:webview:allow-set-webview-background-color",
 ];
 
 const EXPECTED_PLUGIN_PERMISSIONS: &[&str] = &["dialog:allow-open", "opener:allow-open-url"];
@@ -589,6 +591,64 @@ fn tauri_conf_main_window_uses_manual_frameless_creation() {
         main["decorations"].as_bool(),
         Some(false),
         "主窗口基础配置应保持 decorations: false"
+    );
+}
+
+fn parse_hex_color(hex: &str) -> tauri::window::Color {
+    let raw = hex
+        .strip_prefix('#')
+        .unwrap_or_else(|| panic!("非法十六进制颜色：{hex}"));
+    assert_eq!(raw.len(), 6, "期望 6 位十六进制颜色：{hex}");
+    let r = u8::from_str_radix(&raw[0..2], 16).expect("R 通道十六进制解析失败");
+    let g = u8::from_str_radix(&raw[2..4], 16).expect("G 通道十六进制解析失败");
+    let b = u8::from_str_radix(&raw[4..6], 16).expect("B 通道十六进制解析失败");
+    tauri::window::Color(r, g, b, 0xFF)
+}
+
+fn extract_surface_canvas_after(css: &str, selector: &str) -> String {
+    let start = css
+        .find(selector)
+        .unwrap_or_else(|| panic!("src/styles.css 缺少选择器 `{selector}`"));
+    let rest = &css[start..];
+    let var_pos = rest
+        .find("--surface-canvas:")
+        .unwrap_or_else(|| panic!("`{selector}` 块内缺少 `--surface-canvas`"));
+    let value_tail = &rest[var_pos + "--surface-canvas:".len()..];
+    let end = value_tail
+        .find(';')
+        .expect("`--surface-canvas` 声明缺少分号");
+    value_tail[..end].trim().to_owned()
+}
+
+#[test]
+fn main_window_canvas_background_matches_styles_css_tokens() {
+    // 防止 Rust 启动期窗口底色与 src/styles.css 亮/暗 --surface-canvas 漂移，
+    // 确保 Win32 WM_ERASEBKGND 与 WebView2 默认背景在快速拖拽缩放时不透出黑块。
+    let css_path = manifest_dir()
+        .parent()
+        .expect("src-tauri 应位于仓库根目录下")
+        .join("src")
+        .join("styles.css");
+    let css = std::fs::read_to_string(&css_path)
+        .unwrap_or_else(|err| panic!("读取 {} 失败：{err}", css_path.display()));
+    let light_hex = extract_surface_canvas_after(&css, ":root {");
+    let dark_hex = extract_surface_canvas_after(&css, ":root[data-theme=\"dark\"] {");
+
+    assert_eq!(
+        zach_agent_lib::canvas_background_for_theme(tauri::Theme::Light),
+        parse_hex_color(&light_hex),
+        "亮色初始窗口底色必须与 src/styles.css --surface-canvas ({light_hex}) 一致"
+    );
+    assert_eq!(
+        zach_agent_lib::canvas_background_for_theme(tauri::Theme::Dark),
+        parse_hex_color(&dark_hex),
+        "暗色初始窗口底色必须与 src/styles.css --surface-canvas ({dark_hex}) 一致"
+    );
+
+    let lib_src = read_text("src/lib.rs");
+    assert!(
+        lib_src.contains(".background_color(LIGHT_CANVAS_BACKGROUND)"),
+        "src/lib.rs 主窗口构造必须显式设置初始 background_color"
     );
 }
 

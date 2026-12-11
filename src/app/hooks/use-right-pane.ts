@@ -103,11 +103,13 @@ export function useRightPane({
   }, []);
 
   // 规则 ②：右栏已展开且窗口拖窄跨过 1080px 时自动收折左栏，切设置页期间同样生效防返回溢出。
+  // 右栏收起时跳过 viewportWidth 回写，避免快速拖拽缩放窗体期间每像素触发顶层工作台整树重渲染。
   useEffect(() => {
     const handleResize = () => {
+      if (!openRef.current) return;
       const nextWidth = readViewportWidth();
       setViewportWidth(nextWidth);
-      if (isNarrowWorkbench(nextWidth) && openRef.current && !sidebarCollapsedRef.current) {
+      if (isNarrowWorkbench(nextWidth) && !sidebarCollapsedRef.current) {
         setSidebarCollapsedRef.current(true);
       }
     };

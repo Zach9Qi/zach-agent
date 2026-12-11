@@ -113,7 +113,9 @@ describe("App 桌面工作台：窗口外观、冷启动与会话管理", () => 
       window.dispatchEvent(new Event("resize"));
     });
     expect(
-      harness.invoke.mock.calls.filter(([cmd]) => cmd.startsWith("plugin:window|")),
+      harness.invoke.mock.calls.filter(
+        ([cmd]) => cmd.startsWith("plugin:window|") && cmd !== "plugin:window|set_background_color",
+      ),
     ).toEqual([]);
   });
 
@@ -1339,5 +1341,39 @@ describe("T-087 三栏工作台右栏开关、1080px 双向互斥与设置页保
       window.dispatchEvent(new KeyboardEvent("keydown", { key: "j", ctrlKey: true, bubbles: true }));
     });
     expect(await screen.findByRole("complementary", { name: "右侧工作面板" })).toBeVisible();
+  });
+
+  it("在设置页切换深浅外观时同步更新原生窗口与 WebView 画布底色，右栏收起期间缩放再展开仍准确按当前窗宽互斥", async () => {
+    const user = userEvent.setup();
+    setWindowWidth(1280);
+    window.history.replaceState(null, "", "/?rightPanePreview=1");
+    const harness = setupDesktopMock({ platform: "windows", apiKeyConfigured: true });
+    render(<App />);
+    await screen.findByRole("heading", { level: 1, name: "开始新对话" });
+
+    // 右栏收起时窗口缩窄至 960px 再展开右栏，应即时读取最新窗宽并触发 < 1080px 左栏互斥收折。
+    act(() => {
+      setWindowWidth(960);
+      window.dispatchEvent(new Event("resize"));
+    });
+    await user.click(screen.getByRole("button", { name: "展开右侧面板" }));
+    expect(screen.queryByRole("navigation", { name: "侧栏" })).toBeNull();
+    expect(screen.getByRole("complementary", { name: "右侧工作面板" })).toBeVisible();
+
+    // 切入设置页并切换深色主题，同步原生窗口与 WebView 画布底色为 #161920。
+    await user.click(screen.getByRole("button", { name: "展开侧栏" }));
+    await user.click(screen.getByRole("button", { name: "设置" }));
+    await user.click(await screen.findByRole("radio", { name: /深色/ }));
+
+    await waitFor(() => {
+      const windowBg = harness.invoke.mock.calls.filter(
+        ([cmd]) => cmd === "plugin:window|set_background_color",
+      );
+      const webviewBg = harness.invoke.mock.calls.filter(
+        ([cmd]) => cmd === "plugin:webview|set_webview_background_color",
+      );
+      expect(windowBg.at(-1)?.[1]).toEqual({ label: "main", value: "#161920" });
+      expect(webviewBg.at(-1)?.[1]).toEqual({ label: "main", value: "#161920" });
+    });
   });
 });

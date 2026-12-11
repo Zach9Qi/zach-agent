@@ -1,4 +1,5 @@
 import { isTauri } from "@tauri-apps/api/core";
+import { getCurrentWebviewWindow } from "@tauri-apps/api/webviewWindow";
 import { getCurrentWindow } from "@tauri-apps/api/window";
 
 interface WindowWithTauriInternals extends Window {
@@ -31,4 +32,11 @@ export function isWindowMaximized(): Promise<boolean> {
 export function closeWindow(): Promise<void> {
   if (!isTauriDesktop()) return Promise.resolve();
   return getCurrentWindow().close();
+}
+
+// 同步原生窗口与 WebView 画布底色（对应 core:window:allow-set-background-color 与
+// core:webview:allow-set-webview-background-color），消除快速拖拽缩放窗口时透出的纯黑底板。
+export function setWindowBackgroundColor(color: string): Promise<void> {
+  if (!isTauriDesktop()) return Promise.resolve();
+  return getCurrentWebviewWindow().setBackgroundColor(color);
 }

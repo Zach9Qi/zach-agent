@@ -1472,7 +1472,7 @@ export function createTauriMockCore(config: TauriMockCoreConfig): TauriMockCore 
       windowMaximized = !windowMaximized;
       return Promise.resolve(undefined);
     }
-    if (cmd.startsWith("plugin:window|")) {
+    if (cmd.startsWith("plugin:window|") || cmd === "plugin:webview|set_webview_background_color") {
       return Promise.resolve(undefined);
     }
     if (cmd === "plugin:dialog|open") {

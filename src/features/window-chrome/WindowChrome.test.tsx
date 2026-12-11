@@ -2,12 +2,14 @@ import { act, render, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { afterEach, describe, expect, it, vi } from "vitest";
 
+import type { ThemePreference } from "@/lib/theme";
 import type { SessionSummaryDto } from "@/types/ipc-chat";
 
 import { groupSessionsByDate } from "./session-groups";
 import { SessionList } from "./SessionList";
 import { Sidebar } from "./Sidebar";
 import { TitleBar } from "./TitleBar";
+import { useWindowBackground } from "./use-window-background";
 
 interface TauriTestWindow extends Window {
   isTauri?: boolean;
@@ -557,5 +559,182 @@ describe("Sidebar 与 SessionList 左栏交互与对比度防退化", () => {
     await userEvent.click(screen.getByRole("button", { name: "重命名会话：焦点管理测试会话" }));
     await userEvent.keyboard("{Enter}");
     expect(screen.getByRole("button", { name: "焦点管理测试会话" })).toHaveFocus();
+  });
+});
+
+function WindowBackgroundProbe({ enabled, theme }: { enabled: boolean; theme: ThemePreference }) {
+  useWindowBackground(enabled, theme);
+  return null;
+}
+
+describe("useWindowBackground 原生窗口画布底色同步", () => {
+  it("非桌面态零 IPC，桌面态按显式主题与系统深浅色变化同步窗口和 WebView 底色", async () => {
+    const invoke = vi.fn().mockResolvedValue(undefined);
+    const win = window as TauriTestWindow;
+    win.isTauri = true;
+    win.__TAURI_INTERNALS__ = {
+      invoke,
+      metadata: {
+        currentWindow: { label: "main" },
+        currentWebview: { label: "main", windowLabel: "main" },
+      },
+    };
+
+    const listeners = new Set<() => void>();
+    let systemDark = false;
+    const originalMatchMedia = window.matchMedia;
+    Object.defineProperty(window, "matchMedia", {
+      configurable: true,
+      writable: true,
+      value: (query: string) =>
+        ({
+          matches: query === "(prefers-color-scheme: dark)" && systemDark,
+          media: query,
+          onchange: null,
+          addEventListener: (_type: string, listener: () => void) => {
+            listeners.add(listener);
+          },
+          removeEventListener: (_type: string, listener: () => void) => {
+            listeners.delete(listener);
+          },
+          addListener: vi.fn(),
+          removeListener: vi.fn(),
+          dispatchEvent: vi.fn(),
+        }) as unknown as MediaQueryList,
+    });
+
+    try {
+      const { rerender, unmount } = render(<WindowBackgroundProbe enabled={false} theme="system" />);
+      expect(invoke).not.toHaveBeenCalled();
+
+      rerender(<WindowBackgroundProbe enabled theme="system" />);
+      await waitFor(() => {
+        const bgCalls = invoke.mock.calls.filter(
+          ([cmd]) => cmd === "plugin:webview|set_webview_background_color",
+        );
+        expect(bgCalls.at(-1)?.[1]).toEqual({ label: "main", value: "#FAFBFD" });
+      });
+
+      // 系统深浅色切换后自动同步暗色画布底色。
+      systemDark = true;
+      act(() => {
+        for (const listener of listeners) listener();
+      });
+      await waitFor(() => {
+        const bgCalls = invoke.mock.calls.filter(
+          ([cmd]) => cmd === "plugin:webview|set_webview_background_color",
+        );
+        expect(bgCalls.at(-1)?.[1]).toEqual({ label: "main", value: "#161920" });
+      });
+
+      // 显式切回亮色后注销系统主题监听并同步亮色底色。
+      rerender(<WindowBackgroundProbe enabled theme="light" />);
+      expect(listeners.size).toBe(0);
+      await waitFor(() => {
+        const bgCalls = invoke.mock.calls.filter(
+          ([cmd]) => cmd === "plugin:webview|set_webview_background_color",
+        );
+        expect(bgCalls.at(-1)?.[1]).toEqual({ label: "main", value: "#FAFBFD" });
+      });
+
+      unmount();
+    } finally {
+      Object.defineProperty(window, "matchMedia", {
+        configurable: true,
+        writable: true,
+        value: originalMatchMedia,
+      });
+    }
+  });
+
+  it("快速连续切主题走串行合并防乱序，IPC 失败不污染缓存并允许后续重试", async () => {
+    const windowResolvers: Array<{ value: string; resolve: () => void; reject: (err: Error) => void }> = [];
+    const appliedWebviewColors: string[] = [];
+    const invoke = vi.fn().mockImplementation((cmd: string, args?: { value?: string }) => {
+      if (cmd === "plugin:window|set_background_color") {
+        return new Promise<void>((resolve, reject) => {
+          windowResolvers.push({ value: String(args?.value ?? ""), resolve, reject });
+        });
+      }
+      if (cmd === "plugin:webview|set_webview_background_color") {
+        appliedWebviewColors.push(String(args?.value ?? ""));
+      }
+      return Promise.resolve(undefined);
+    });
+    const win = window as TauriTestWindow;
+    win.isTauri = true;
+    win.__TAURI_INTERNALS__ = {
+      invoke,
+      metadata: {
+        currentWindow: { label: "main" },
+        currentWebview: { label: "main", windowLabel: "main" },
+      },
+    };
+
+    const { rerender } = render(<WindowBackgroundProbe enabled theme="light" />);
+    expect(windowResolvers).toHaveLength(1);
+    expect(windowResolvers[0]?.value).toBe("#FAFBFD");
+
+    // 首次请求在途期间连续切换 Dark -> Light -> Dark，不并发派发，仅保留终态 Dark。
+    rerender(<WindowBackgroundProbe enabled theme="dark" />);
+    rerender(<WindowBackgroundProbe enabled theme="light" />);
+    rerender(<WindowBackgroundProbe enabled theme="dark" />);
+    expect(windowResolvers).toHaveLength(1);
+
+    // 首次请求失败后仍继续刷出待同步的终态 Dark。
+    await act(async () => {
+      windowResolvers[0]?.reject(new Error("transient"));
+      await Promise.resolve();
+    });
+    await waitFor(() => {
+      expect(windowResolvers).toHaveLength(2);
+    });
+    expect(windowResolvers[1]?.value).toBe("#161920");
+
+    await act(async () => {
+      windowResolvers[1]?.resolve();
+      await Promise.resolve();
+    });
+    expect(appliedWebviewColors).toEqual(["#161920"]);
+  });
+
+  it("useWindowMaximized 在连续高频 resize 期间通过防抖合并，仅在停手后发一次查询", async () => {
+    vi.useFakeTimers();
+    try {
+      const invoke = vi.fn().mockResolvedValue(false);
+      const win = window as TauriTestWindow;
+      win.isTauri = true;
+      win.__TAURI_INTERNALS__ = {
+        invoke,
+        metadata: {
+          currentWindow: { label: "main" },
+          currentWebview: { label: "main", windowLabel: "main" },
+        },
+      };
+
+      render(<TitleBar title="新对话" platform="windows" isDesktop />);
+      await act(async () => {
+        await Promise.resolve();
+      });
+      expect(invoke.mock.calls.filter(([cmd]) => cmd === "plugin:window|is_maximized")).toHaveLength(1);
+
+      // 模拟快速拖拽窗体期间每隔 20ms 连续触发 resize，不应在拖拽中途重复打 IPC。
+      for (let i = 0; i < 5; i += 1) {
+        act(() => {
+          window.dispatchEvent(new Event("resize"));
+          vi.advanceTimersByTime(20);
+        });
+      }
+      expect(invoke.mock.calls.filter(([cmd]) => cmd === "plugin:window|is_maximized")).toHaveLength(1);
+
+      // 停手越过 80ms 防抖窗口后补发唯一一次尾随查询。
+      await act(async () => {
+        vi.advanceTimersByTime(100);
+        await Promise.resolve();
+      });
+      expect(invoke.mock.calls.filter(([cmd]) => cmd === "plugin:window|is_maximized")).toHaveLength(2);
+    } finally {
+      vi.useRealTimers();
+    }
   });
 });
