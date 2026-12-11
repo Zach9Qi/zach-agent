@@ -2,6 +2,7 @@ import { ChevronRight, Minimize2 } from "lucide-react";
 import { useId, useState } from "react";
 
 import { Collapse } from "@/lib/ui/collapse";
+import { formatExactMicroUsdCost, formatMicroUsdCost } from "@/shared/model-metadata";
 import type { SessionCompactionDto } from "@/types/ipc-chat";
 
 import { MarkdownContent } from "../MarkdownContent";
@@ -29,6 +30,8 @@ export function CompactionDivider({ compaction }: CompactionDividerProps) {
   const compactBefore = formatCompactTokenCount(compaction.tokensBefore);
   const compactAfter = formatCompactTokenCount(compaction.tokensAfter);
   const exactTokenRange = `${formatTokenCount(compaction.tokensBefore)} → ${formatTokenCount(compaction.tokensAfter)} tokens`;
+  const compactCost = formatMicroUsdCost(compaction.costMicroUsd);
+  const exactCost = formatExactMicroUsdCost(compaction.costMicroUsd);
   const hasFiles = compaction.modifiedFiles.length > 0 || compaction.readFiles.length > 0;
 
   return (
@@ -80,6 +83,11 @@ export function CompactionDivider({ compaction }: CompactionDividerProps) {
           <div className="flex flex-wrap items-center gap-x-3 gap-y-1 text-meta text-fg-secondary tabular-nums">
             <span>已压缩较早对话，最近若干轮保留原文</span>
             <span>用量：{exactTokenRange}</span>
+            {compactCost !== null && (
+              <span data-compaction-cost title={`摘要请求费用 ${exactCost ?? compactCost}`}>
+                费用：<span className="font-medium text-fg">{compactCost}</span>
+              </span>
+            )}
             {compaction.model && (
               <span className="font-mono break-all">模型：{compaction.model}</span>
             )}

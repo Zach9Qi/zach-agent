@@ -6,6 +6,7 @@ import type { TimelineStep } from "@/types/ui-chat";
 
 import {
   aggregateStepTokens,
+  aggregateStepsCost,
   aggregateTurnTokens,
   computeLiveElapsedMs,
   computeTokensPerSecond,
@@ -16,10 +17,12 @@ import {
   formatCompactTokenCount,
   formatDuration,
   formatLiveSeconds,
+  formatStepCostTitle,
   formatStepStatusLabel,
   formatTokenCount,
   formatTokensPerSecond,
   formatToolOutput,
+  formatTurnCostTitle,
   formatTurnRateTitle,
   sumStepUsages,
 } from "./timeline/step-format";
@@ -535,4 +538,27 @@ describe("T-040 实时计时纯函数、真实 Token 聚合与 5 阶段流式文
     ).toBe("正在生成");
   });
 
+  it("aggregateStepsCost 与标题格式化区分免费 $0、未知省略与混合未定价步骤", () => {
+    expect(aggregateStepsCost([])).toBeUndefined();
+    expect(
+      aggregateStepsCost([
+        { stopReason: { kind: "end_turn" }, usage: { inputTokens: 100, outputTokens: 20 } },
+      ]),
+    ).toBeUndefined();
+
+    const free = aggregateStepsCost([{ costMicroUsd: 0, stopReason: { kind: "end_turn" } }]);
+    expect(free).toEqual({ totalMicroUsd: 0, pricedSteps: 1, unpricedSteps: 0 });
+    expect(formatStepCostTitle(700)).toBe("本步费用 $0.0007");
+    expect(free && formatTurnCostTitle(free)).toBe("本回合累计费用 $0（统计 1 步）");
+
+    const mixed = aggregateStepsCost([
+      { costMicroUsd: 700, stopReason: { kind: "tool_use" }, usage: { inputTokens: 200, outputTokens: 40 } },
+      { stopReason: { kind: "end_turn" }, usage: { inputTokens: 50, outputTokens: 10 } },
+      { usage: { inputTokens: 0, outputTokens: 0 } },
+    ]);
+    expect(mixed).toEqual({ totalMicroUsd: 700, pricedSteps: 1, unpricedSteps: 1 });
+    expect(mixed && formatTurnCostTitle(mixed)).toBe(
+      "本回合累计费用 $0.0007（仅统计已定价步骤：已统计 1 步，另有 1 步未定价）",
+    );
+  });
 });

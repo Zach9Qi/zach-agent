@@ -17,17 +17,20 @@ import type {
 import { turnCacheStats } from "../metrics/cache-stats";
 import { ProcessStream } from "./ProcessStream";
 import {
+  aggregateStepsCost,
   aggregateTurnTokens,
   computeTurnLiveElapsedMs,
   computeTurnOutputRate,
   formatDuration,
   formatLiveSeconds,
+  formatTurnCostTitle,
   formatTurnRateTitle,
 } from "./step-format";
 import { isPendingApproval } from "./step-projection";
 import {
   BreathingDot,
   CacheMicroGroup,
+  CostMicroGroup,
   HairlineDivider,
   MICRO_GROUP_CLASS,
   RateMetric,
@@ -155,6 +158,7 @@ export function StepTimeline({
     summaryTokens !== undefined &&
     (summaryTokens.inputTokens !== undefined || summaryTokens.outputTokens !== undefined);
   const summaryCache = isRunning ? undefined : turnCacheStats(steps);
+  const summaryCost = isRunning ? undefined : aggregateStepsCost(steps);
 
   return (
     <div data-step-timeline data-timeline-view={effectiveViewMode}>
@@ -219,6 +223,14 @@ export function StepTimeline({
               )}
               {summaryCache && " "}
               {summaryCache && <CacheMicroGroup stats={summaryCache} scope="turn" />}
+              {summaryCost && " "}
+              {summaryCost && (
+                <CostMicroGroup
+                  costMicroUsd={summaryCost.totalMicroUsd}
+                  title={formatTurnCostTitle(summaryCost)}
+                  scope="turn"
+                />
+              )}
             </span>
             {!outerLockedOpen && (
               <ChevronRight

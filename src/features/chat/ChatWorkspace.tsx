@@ -257,7 +257,7 @@ export function ChatWorkspace({
     approvalItems.some(isVisibleFallbackApproval) ||
     compactionItems.length > 0 ||
     isManualCompacting;
-  const sessionMetrics = computeSessionMetrics(messages);
+  const sessionMetrics = computeSessionMetrics(messages, compactionItems);
   const showContextInBar = hasConversation && contextStatus !== null;
   const showMetricsBar = sessionMetrics !== null || showContextInBar;
   const scrollToBottomLabel = isStreaming ? "回到底部（正在生成）" : "回到底部";
