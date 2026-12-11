@@ -8,7 +8,12 @@ import { cn } from "@/lib/cn";
 import { Collapse } from "@/lib/ui/collapse";
 import type { TokenUsageDto } from "@/types/ipc-chat";
 import type { ApprovalDecision } from "@/types/ipc-common";
-import type { ApprovalCardItem, ChatMessageStatus, TimelineStep } from "@/types/ui-chat";
+import type {
+  ApprovalCardItem,
+  ChatMessageStatus,
+  TimelineStep,
+  TimelineTerminalLink,
+} from "@/types/ui-chat";
 
 import { turnCacheStats } from "../metrics/cache-stats";
 import { ProcessStream } from "./ProcessStream";
@@ -58,6 +63,7 @@ export interface StepTimelineProps {
   latestPendingApprovalKey?: string | null;
   alertError?: string | undefined;
   onResolveApproval?: (item: ApprovalCardItem, decision: ApprovalDecision) => void;
+  terminalLink?: TimelineTerminalLink | undefined;
 }
 
 export function StepTimeline({
@@ -73,6 +79,7 @@ export function StepTimeline({
   latestPendingApprovalKey = null,
   alertError,
   onResolveApproval = NOOP_APPROVAL,
+  terminalLink,
 }: StepTimelineProps) {
   const effectiveStatus = status ?? inferTimelineStatus(steps, running);
   const isRunning = effectiveStatus === "streaming";
@@ -261,6 +268,7 @@ export function StepTimeline({
             latestPendingApprovalKey={latestPendingApprovalKey}
             alertError={alertError}
             onResolveApproval={onResolveApproval}
+            terminalLink={terminalLink}
           />
         ) : (
           <ol aria-label="执行步骤" className="mt-1 ml-1.5 space-y-1 border-l border-hairline py-0.5 pl-2">
@@ -279,6 +287,7 @@ export function StepTimeline({
                 latestPendingApprovalKey={latestPendingApprovalKey}
                 alertError={alertError}
                 onResolveApproval={onResolveApproval}
+                terminalLink={terminalLink}
               />
             ))}
           </ol>

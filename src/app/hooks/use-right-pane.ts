@@ -34,6 +34,7 @@ export interface RightPaneController {
   bounds: RightPaneBounds;
   toggle: () => void;
   close: () => void;
+  openModule: (moduleId: RightPaneModuleId) => void;
   selectModule: (moduleId: RightPaneModuleId) => void;
   previewWidth: (nextWidth: number | null) => void;
   commitWidth: (nextWidth: number) => void;
@@ -135,6 +136,24 @@ export function useRightPane({
     setOpen(false);
   }, []);
 
+  // 显式展开并切换至指定模块（供时间轴「在终端中查看/接管」一键直达），同样遵守 < 1080px 窄屏左栏互斥。
+  const openModule = useCallback(
+    (moduleId: RightPaneModuleId) => {
+      if (!hasModules || !moduleIds.includes(moduleId)) return;
+      if (!openRef.current) {
+        const currentWidth = readViewportWidth();
+        setViewportWidth(currentWidth);
+        if (isNarrowWorkbench(currentWidth) && !sidebarCollapsedRef.current) {
+          setSidebarCollapsedRef.current(true);
+        }
+      }
+      setRequestedModuleId(moduleId);
+      markVisited(moduleId);
+      setOpen(true);
+    },
+    [hasModules, markVisited, moduleIds],
+  );
+
   const selectModule = useCallback(
     (moduleId: RightPaneModuleId) => {
       if (!moduleIds.includes(moduleId)) return;
@@ -208,6 +227,7 @@ export function useRightPane({
     bounds,
     toggle,
     close,
+    openModule,
     selectModule,
     previewWidth,
     commitWidth,

@@ -10,7 +10,12 @@ import type {
 } from "@/types/ipc-chat";
 import type { ApprovalDecision, IpcError } from "@/types/ipc-common";
 import type { ReasoningEffort, RuntimeStatusDto } from "@/types/ipc-provider";
-import type { ApprovalCardItem, ChatMessage, CompactionNotice } from "@/types/ui-chat";
+import type {
+  ApprovalCardItem,
+  ChatMessage,
+  CompactionNotice,
+  TimelineTerminalLink,
+} from "@/types/ui-chat";
 import type { SettingsTabId } from "@/types/ui-navigation";
 
 import { ChatEmptyState } from "./composer/ChatEmptyState";
@@ -96,6 +101,7 @@ export interface ChatWorkspaceProps {
   rewind?: ChatRewindSlice;
   compaction?: ChatCompactionSlice;
   scroll?: ChatScrollSlice;
+  terminalLink?: TimelineTerminalLink;
   onOpenSettings: (tab?: SettingsTabId) => void;
 }
 
@@ -140,6 +146,7 @@ export function ChatWorkspace({
   rewind,
   compaction,
   scroll,
+  terminalLink,
   onOpenSettings,
 }: ChatWorkspaceProps) {
   const sessionLoading = conversation.loading ?? false;
@@ -444,6 +451,7 @@ export function ChatWorkspace({
           }}
           onResolveApproval={onResolveApproval}
           onRequestRewind={onRequestRewind}
+          terminalLink={terminalLink}
         />
       )}
 

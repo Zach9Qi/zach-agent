@@ -6,6 +6,7 @@ export type TerminalStatus =
   | { kind: "exit"; code: number }
   | { kind: "signal"; signal: number }
   | { kind: "timeout"; ms: number }
+  | { kind: "running"; terminalId: string }
   | { kind: "unknown" };
 
 export interface TerminalOutput {
@@ -27,6 +28,8 @@ function parseStatusHeader(line: string): TerminalStatus | null {
   if (signal) return { kind: "signal", signal: Number(signal[1]) };
   const timeout = /^timeout: 命令执行超时（超过 (\d+) ms），已终止进程树$/.exec(line);
   if (timeout) return { kind: "timeout", ms: Number(timeout[1]) };
+  const running = /^running: terminal_id=(\S+)$/.exec(line);
+  if (running && running[1]) return { kind: "running", terminalId: running[1] };
   return null;
 }
 
@@ -50,6 +53,15 @@ export function parseTerminalOutput(text: string): TerminalOutput | null {
   if (!status) return null;
   const result: TerminalOutput = { status };
   let rest = headerEnd === -1 ? "" : body.slice(headerEnd + 1);
+
+  if (status.kind === "running") {
+    // 后台或超时保活态（ADR-0026 第 4 节）：首行之后直接承接 vt100 脱敏纯文本，无 stdout/stderr 分段头。
+    if (rest.length > 0) {
+      result.stdout = trimSectionEnd(rest);
+    }
+    if (truncatedNotice) result.truncatedNotice = truncatedNotice;
+    return result;
+  }
 
   if (rest.startsWith(STDOUT_HEADER)) {
     const stdout = rest.slice(STDOUT_HEADER.length);
@@ -80,6 +92,8 @@ export function terminalStatusLabel(status: TerminalStatus): string {
       return `被信号 ${status.signal} 终止`;
     case "timeout":
       return `超时（${formatDuration(status.ms)}）已终止`;
+    case "running":
+      return "正在终端中运行";
     case "unknown":
       return "退出码未知";
   }

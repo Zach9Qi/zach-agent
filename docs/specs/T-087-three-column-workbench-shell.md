@@ -17,7 +17,7 @@ task: T-087
   - 改造 `src/app/App.tsx` 与 `src/app/hooks/`：切入 `view === "settings"` 时不再卸载对话主工作面与右栏，改为 `hidden` + `inert` 保活；接入 `Ctrl/Cmd + J` 快捷键与 `1080px` 双向窄屏互斥；在 `import.meta.env.DEV` 且 URL 带 `?rightPanePreview=1|multi` 时按 `lazy()` 懒加载 `src/dev/right-pane-preview/` 内容辅助 E2E 与视觉验收，默认 `/` 与生产构建保持零占位模块且样板不进 dist。
   - 扩充 `e2e/layout-invariants.ts` 整窗与 `[data-canvas-sheet]` 横向溢出及 Windows 关闭键贴角断言，并在 `e2e/smoke.spec.ts` 新增 `1280×800`、`1080px` 临界态、`880×560` 双向互斥与切设置页/多模块保活验收用例。
 - 不做：
-  - 不引入 `@xterm/xterm`、不新增 Rust PTY 代码或任何 Tauri IPC 命令（归属后续内置终端与 PTY 批次，见 [执行计划](../exec-plans/active/three-column-workbench-and-pty-terminal.md)）。
+  - 不引入 `@xterm/xterm`、不新增 Rust PTY 代码或任何 Tauri IPC 命令（归属后续内置终端与 PTY 批次，见 [执行计划](../exec-plans/completed/three-column-workbench-and-pty-terminal.md)）。
   - 不在 `src/styles.css` 提前定义未消费的终端语义 Token（归属后续前端内置终端批次）。
   - 不在默认 `/` 渲染空右栏开关或灰置“终端/浏览器”占位按钮。
 
@@ -44,7 +44,7 @@ task: T-087
 | A5 | 完整门禁通过，并在亮/暗双模式下核对 `docs/design/anti-patterns.md` 第 2 节无视觉违例 | `python harness/bin/hx.py gate` |
 
 ## 设计要点
-- 架构依据：[ADR-0026](../architecture/adr/0026-three-column-workbench-and-pty-terminal.md) 第 1 节与第 5 节、[执行计划](../exec-plans/active/three-column-workbench-and-pty-terminal.md)。
+- 架构依据：[ADR-0026](../architecture/adr/0026-three-column-workbench-and-pty-terminal.md) 第 1 节与第 5 节、[执行计划](../exec-plans/completed/three-column-workbench-and-pty-terminal.md)。
 - 分层边界：`RightPaneModuleId` 定义在 `src/types/ui-navigation.ts`；`src/features/right-pane/` 与 `src/features/window-chrome/`、`src/features/chat/` 严格零互导，统一由 `src/app/App.tsx` 与 `src/app/hooks/use-right-pane.ts` 编排组合；开发态预览组件放在 `src/dev/right-pane-preview/RightPanePreviewContent.tsx`，仅依赖 `types`/`lib`/`shared` 并仅在 `src/app/App.tsx` 中经 `import.meta.env.DEV ? lazy(...) : null` 懒加载。
 - 宽度钳位与 `localStorage`：冷启动默认不写 `localStorage`，保持未调整宽度时的纯净存储（避免干扰既有零密钥与仅主题键断言）；用户拖拽松手、键盘微调或双击复位后写入 `zach-agent:right-pane-width`。
 - 保活实现：`App.tsx` 单一根容器 `flex h-screen w-full overflow-hidden` 包裹常驻的 `[data-workbench-chat]`（切设置时切 `hidden` + `inert` + `className="hidden"`）与条件挂载的设置视图容器，确保既保留 `#root > div` 根布局几何，又在切入设置页时不卸载主对话与右栏实例。

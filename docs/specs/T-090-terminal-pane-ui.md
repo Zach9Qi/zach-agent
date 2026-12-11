@@ -22,7 +22,7 @@ task: T-090
   - 新增 `src/app/hooks/use-terminal-sessions.ts` 并在 `src/app/hooks/use-workbench-controller.ts` 与 `src/app/App.tsx` 注册生产态 `"terminal"` 右栏模块：桌面态消费 `terminal_watch_status` 同步标签与驱动 `TitleBar` 6px 呼吸点（`hasActivity`）；冷启动默认收起右栏且不主动调用 `terminal_create`；首次展开右栏且当前视角无终端时自动创建首个 `User` 终端（后续手动关闭全部标签后展示引导空态，不自动重建）；保留开发态 `?rightPanePreview=1|multi` 供多模块保活验收。
   - 在 `src/test/tauri-mock-core.ts` 与 `e2e/tauri-mock.ts` 补齐 7 项终端命令与双 `Channel` Mock；更新 `src/app/App.test.tsx` 与 `e2e/smoke.spec.ts` 覆盖默认右栏开关、真终端多标签交互、焦点隔离、浏览器预览空态及亮/暗双模式视觉截图验收。
 - 不做：
-  - 不修改任何 Rust 后端代码、审批策略或 Agent 工具集（归属并行的 Agent 终端工具阶段，见 [执行计划](../exec-plans/active/three-column-workbench-and-pty-terminal.md)）。
+  - 不修改任何 Rust 后端代码、审批策略或 Agent 工具集（归属并行的 Agent 终端工具阶段，见 [执行计划](../exec-plans/completed/three-column-workbench-and-pty-terminal.md)）。
   - 不实现对话时间轴 `terminal_exec` 卡片与「在终端中查看/接管」双向跳转（归属后续时间轴联动与收尾阶段）。
   - 不在当前批次修改 `docs/design/tokens.md` / `docs/design/patterns.md` / `docs/product/vision.md`（归属收尾阶段统一同步）。
 
@@ -45,7 +45,7 @@ task: T-090
 | A5 | 全量门禁通过，并核验 `E2E_SCREENSHOTS=1` 亮/暗双模式终端截图符合 `docs/design/anti-patterns.md` 第 2 节无视觉违例 | `python harness/bin/hx.py gate` |
 
 ## 设计要点
-- 架构依据：[ADR-0026](../architecture/adr/0026-three-column-workbench-and-pty-terminal.md) 第 1、3、5 节与 5 项已拍板默认值、[执行计划](../exec-plans/active/three-column-workbench-and-pty-terminal.md)。
+- 架构依据：[ADR-0026](../architecture/adr/0026-three-column-workbench-and-pty-terminal.md) 第 1、3、5 节与 5 项已拍板默认值、[执行计划](../exec-plans/completed/three-column-workbench-and-pty-terminal.md)。
 - 渲染器选型：采用 `@xterm/xterm` 默认 DOM 渲染器配合 `@xterm/addon-fit`，不引入 `@xterm/addon-webgl`，确保在 Tauri WebView2/WKWebView、Playwright 无头 Chromium 与 Vitest jsdom 下稳定一致，无 WebGL 上下文丢失与次像素字体模糊问题，且完全满足 `default-src 'self'` CSP。
 - CSS 变量防孤儿与防内联样式：`--terminal-bg`、`--terminal-fg` 在 `@theme` 映射为 `--color-terminal-bg` / `--color-terminal-fg` 供终端容器语义类 `bg-terminal-bg text-terminal-fg` 消费；全部 20 个终端变量名在 `src/features/terminal/terminal-theme.ts` 以显式字符串字面量声明并读取，满足 `frontend-hygiene.test.ts` 与 `design-guard` 零豁免通过。
 - 多标签保活策略：`TerminalPane` 为当前活跃会话集内已存活终端保持 `XtermViewport` 挂载（非当前标签以 `hidden` + `inert` 挂起 `active=false`），切换标签或切会话返回时不重复重连 `terminal_attach`，关闭标签收到 `closed` 事件后卸载并中止 `AbortController`、释放 `Terminal` 实例。

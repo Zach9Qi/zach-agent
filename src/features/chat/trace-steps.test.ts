@@ -755,4 +755,49 @@ describe("T-039/T-052 实时进度、审批等待计时与思考瞬态生命周�
     expect("thinkingStartedAtMs" in (closeRunningSteps(redactedThink, "cancelled")[0] ?? {})).toBe(false);
   });
 
+  it("tool_terminal_bound 绑定 terminalId 并贯穿 delta/finished，stripLiveOutput 剥离该视图字段（T-092）", () => {
+    const steps = reduce([
+      { type: "step_started", stepIndex: 0 },
+      {
+        type: "tool_call_started",
+        stepIndex: 0,
+        toolUseId: "tu-term",
+        toolName: "terminal_exec",
+        arguments: { command: "bun run dev" },
+      },
+      {
+        type: "tool_terminal_bound",
+        stepIndex: 0,
+        toolUseId: "tu-term",
+        terminalId: "term_9",
+      },
+      {
+        type: "tool_output_delta",
+        stepIndex: 0,
+        toolUseId: "tu-term",
+        channel: "stdout",
+        text: "ready\n",
+      },
+    ]);
+    expect(steps[0]?.toolCalls[0]?.terminalId).toBe("term_9");
+    expect(steps[0]?.toolCalls[0]?.liveOutput?.text).toBe("ready\n");
+
+    const finished = applyStepEvent(steps, "run-1", {
+      type: "tool_call_finished",
+      stepIndex: 0,
+      toolUseId: "tu-term",
+      toolName: "terminal_exec",
+      output: {
+        content: [{ type: "text", text: "running: terminal_id=term_9\nready" }],
+        isError: false,
+      },
+      durationMs: 320,
+    });
+    expect(finished[0]?.toolCalls[0]?.terminalId).toBe("term_9");
+    expect(finished[0]?.toolCalls[0]?.status).toBe("completed");
+
+    const stripped = stripLiveOutput(finished);
+    expect("terminalId" in (stripped[0]?.toolCalls[0] ?? {})).toBe(false);
+  });
+
 });

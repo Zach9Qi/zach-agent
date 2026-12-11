@@ -1,11 +1,11 @@
 ---
 status: done
-updated: 2026-12-10
+updated: 2026-12-11
 ---
 
-# 任务规格归档：M2 前置（终端 shell 选择、会话回退、全仓治理与上下文管理）
+# 任务规格归档：M2 前置（终端 shell 选择、会话回退、全仓治理、上下文管理与三栏内置终端）
 
-收录 `T-067`～`T-086`（共 20 项，均已 `done`）。原 spec 文件保留在 `docs/specs/` 根目录以维持 ADR 与跨文档链接稳定；活跃任务表见 [docs/specs/README.md](README.md)。
+收录 `T-067`～`T-092`（共 26 项，均已 `done`）。原 spec 文件保留在 `docs/specs/` 根目录以维持 ADR 与跨文档链接稳定；活跃任务表见 [docs/specs/README.md](README.md)。
 
 | 任务 | 规格 | 风险 | 依赖 |
 |---|---|---|---|
@@ -29,3 +29,9 @@ updated: 2026-12-10
 | T-084 | [无头 `agent-runtime` 压缩编排、配置持久化与双端 IPC 契约](T-084-headless-compaction-orchestration-and-ipc.md) | high | T-083 |
 | T-085 | [对话侧上下文状态、`/compact` 快捷命令与压缩分界线 UI](T-085-chat-compaction-ui.md) | medium | T-084 |
 | T-086 | [设置页上下文压缩配置与服务商模型窗口覆写 UI](T-086-settings-compaction-ui.md) | medium | T-084 |
+| T-087 | [三栏工作台布局壳层与设置页隐藏保活](T-087-three-column-workbench-shell.md) | medium | - |
+| T-088 | [独立 PTY 引擎与抗伪造 OSC 633](T-088-terminal-pty-engine.md) | high | - |
+| T-089 | [无头运行时终端编排、状态通道与双端 IPC 契约](T-089-terminal-runtime-ipc-contract.md) | high | T-088 |
+| T-090 | [前端右栏真终端 UI 与亮/暗双模式 macOS Zsh 风格主题](T-090-terminal-pane-ui.md) | medium | T-087、T-089 |
+| T-091 | [Agent 读写与操控内置终端闭环](T-091-agent-terminal-tools.md) | high | T-089 |
+| T-092 | [时间轴终端块双向联动、文档同步与收尾](T-092-terminal-timeline-link-and-docs.md) | medium | T-090、T-091 |

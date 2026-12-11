@@ -1,11 +1,11 @@
 ---
-status: active
+status: done
 updated: 2026-12-11
 ---
 
 # 执行计划：左中右三栏工作台、可扩展右侧面板与真 PTY 内置终端
 
-已起草并登记 [ADR-0026](../../architecture/adr/0026-three-column-workbench-and-pty-terminal.md)（`proposed`），本计划给出新会话可直接执行的视觉排布蓝图、6 个可独立合并的纵切任务（`T-087`～`T-092`）与验收边界。
+已落盘并接受 [ADR-0026](../../architecture/adr/0026-three-column-workbench-and-pty-terminal.md)（`accepted`），6 个纵切任务（`T-087`～`T-092`）与文档同步均已完成并归档。
 
 ## 目标与完成标准
 
@@ -84,3 +84,4 @@ updated: 2026-12-11
 - 2026-12-11：完成阶段 3 `T-089`（`ChatRuntime` 终端编排与四类生命周期清理、7 项最小授权 IPC 命令与双通道流、`ToolTerminalBound`、`terminal_exec` 运行态文本头契约、OSC 8 协议门禁与双端黄金契约）。
 - 2026-12-11：完成阶段 4 `T-090`（前端右栏 `@xterm/xterm` 多标签真终端 UI、亮/暗双模式 macOS Zsh 风格语义 Token 与对比度锁死、自动查询应答拦截、键盘焦点隔离、浏览器预览空态与亮暗视觉验收）。
 - 2026-12-11：完成阶段 5 `T-091`（`terminal_exec` 接入真 PTY 与持久 `cwd` 投影审批、忙碌禁写与后台/超时保活，按安全语义拆分新增 `terminal_list`/`terminal_read`/`terminal_read_user`/`terminal_interrupt` 4 项工具并同步 9 项内置工具策略、G-11 守卫与双端黄金契约）。
+- 2026-12-11：完成阶段 6 `T-092`（时间轴 `running: terminal_id=...` 解析、`tool_terminal_bound` 绑定、`useLayoutEffect` 贴底、「在终端中查看 / 接管终端」一键展开聚焦与待输入轻提示；同步更新 `vision.md`/`patterns.md`/`overview.md`，将 `ADR-0026` 转为 `accepted` 并归档本计划与 `T-087`～`T-092` 规格索引）。

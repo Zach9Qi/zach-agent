@@ -7,7 +7,7 @@ task: T-089
 # T-089 无头运行时终端编排、状态通道与双端 IPC 契约
 
 ## 目标
-在 `agent-runtime` 无头运行时接入 `Arc<PtyManager>` 并打通终端全生命周期清理、7 项最小授权 Tauri IPC 命令、状态/输出双通道契约、`ChatStreamEvent::ToolTerminalBound`、`terminal_exec` 运行态文本头契约及 OSC 8 协议门禁，使后续前端内置终端 UI 与 Agent 终端工具闭环（见 [执行计划](../exec-plans/active/three-column-workbench-and-pty-terminal.md) 阶段 4 与阶段 5）可并行基于稳定双端契约独立开发。
+在 `agent-runtime` 无头运行时接入 `Arc<PtyManager>` 并打通终端全生命周期清理、7 项最小授权 Tauri IPC 命令、状态/输出双通道契约、`ChatStreamEvent::ToolTerminalBound`、`terminal_exec` 运行态文本头契约及 OSC 8 协议门禁，使后续前端内置终端 UI 与 Agent 终端工具闭环（见 [执行计划](../exec-plans/completed/three-column-workbench-and-pty-terminal.md) 阶段 4 与阶段 5）可并行基于稳定双端契约独立开发。
 
 ## 范围
 - 做：
@@ -53,7 +53,7 @@ task: T-089
 | A5 | 全仓静态检查、类型检查、构建与完整门禁全绿 | `python harness/bin/hx.py gate` |
 
 ## 设计要点
-- 架构依据：[ADR-0026](../architecture/adr/0026-three-column-workbench-and-pty-terminal.md) 第 3～4 节、[ADR-0024](../architecture/adr/0024-headless-agent-runtime-and-turn-outcomes.md)、[执行计划](../exec-plans/active/three-column-workbench-and-pty-terminal.md)。
+- 架构依据：[ADR-0026](../architecture/adr/0026-three-column-workbench-and-pty-terminal.md) 第 3～4 节、[ADR-0024](../architecture/adr/0024-headless-agent-runtime-and-turn-outcomes.md)、[执行计划](../exec-plans/completed/three-column-workbench-and-pty-terminal.md)。
 - 无头解耦：`agent-runtime` 新增 `TerminalStreamSink` / `TerminalRegistrySink` trait，不依赖 `tauri`；`src-tauri/src/commands.rs` 仅做 `Channel` 薄包装与命令转发，保持 `src-tauri/src/` 5 文件极简壳结构。
 - 独立 DTO 层：在 `crates/agent-runtime/src/dto/terminal.rs` 定义带 `#[serde(rename_all = "camelCase", rename_all_fields = "camelCase")]` 的终端 IPC 枚举与结构体，所有入参均带 `deny_unknown_fields`，`TerminalWriteInput` 覆写 `fmt::Debug` 脱敏 `data`，并全部纳入 G-09 双端扫描。
 - 非阻塞与防泄漏：`PtyManager` 的 `create_session`/`write_input`/`resize`/`close_session`/`close_agent_sessions_for`/`unbind_user_sessions_for` 均在 `tokio::task::spawn_blocking` 中执行避免阻塞异步工作线程；`TerminalSession` 在进程退出与关闭时排空 `subscribers`；`ChatRuntime` 维护 `CancelSource` 在 `shutdown_terminals()` 时同步停止全部状态监听任务。

@@ -13,6 +13,7 @@ import { TitleBar } from "@/features/window-chrome/TitleBar";
 import { cn } from "@/lib/cn";
 import { attachScrollbarActivity } from "@/lib/ui/scrollbar-activity";
 import { workspaceBasename } from "@/lib/workspace-path";
+import type { TimelineTerminalLink, TimelineTerminalLinkState } from "@/types/ui-chat";
 import type { RightPaneModuleId } from "@/types/ui-navigation";
 
 import { useWorkbenchController } from "./hooks/use-workbench-controller";
@@ -96,6 +97,7 @@ function WorkbenchShell() {
     handleComposerSubmit,
     handleDismissCompactionNotice,
     handleSelectModelWithContextRefresh,
+    handleOpenTerminal,
   } = useWorkbenchController(rightPaneModuleIds, isDevRightPanePreview);
 
   const {
@@ -104,6 +106,7 @@ function WorkbenchShell() {
     visibleTerminalIds,
     activeTerminalId,
     clearSignals,
+    focusSignals,
     creating: terminalCreating,
     error: terminalError,
     hasActivity: terminalHasActivity,
@@ -125,6 +128,7 @@ function WorkbenchShell() {
       visibleTerminalIds,
       activeTerminalId,
       clearSignals,
+      focusSignals,
       creating: terminalCreating,
       error: terminalError,
     }),
@@ -132,11 +136,29 @@ function WorkbenchShell() {
       activeTerminalId,
       allTerminals,
       clearSignals,
+      focusSignals,
       terminalCreating,
       terminalError,
       visibleTerminalIds,
     ],
   );
+
+  const chatTerminalLink = useMemo<TimelineTerminalLink | undefined>(() => {
+    if (isDevRightPanePreview || !isDesktop || !rightPane.hasModules) return undefined;
+    const terminalsById = new Map<string, TimelineTerminalLinkState>();
+    for (const session of visibleTerminals) {
+      terminalsById.set(session.terminalId, {
+        terminalId: session.terminalId,
+        role: session.role,
+        running: session.commandState.kind === "running",
+        awaitingInput: session.awaitingInput,
+      });
+    }
+    return {
+      terminalsById,
+      onOpenTerminal: handleOpenTerminal,
+    };
+  }, [handleOpenTerminal, isDesktop, isDevRightPanePreview, rightPane.hasModules, visibleTerminals]);
 
   const terminalPaneActions = useMemo(
     () => ({
@@ -347,6 +369,7 @@ function WorkbenchShell() {
                     showToBottom: !isChatAtBottom,
                     onScrollToBottom: pinChatToBottom,
                   }}
+                  {...(chatTerminalLink ? { terminalLink: chatTerminalLink } : {})}
                 />
               </main>
             </div>

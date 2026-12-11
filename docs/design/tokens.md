@@ -1,6 +1,6 @@
 ---
 status: active
-updated: 2026-12-09
+updated: 2026-12-11
 ---
 
 # 语义 Token 规范
@@ -38,7 +38,7 @@ updated: 2026-12-09
 
 | CSS 变量 | Tailwind 语义类 | 亮色值 | 暗色值 | 用途 |
 |---|---|---|---|---|
-| `--surface-canvas` | `bg-surface-canvas` | `#FAFBFD` | `#161920` | 右栏贴边主画布、设置内容区（柔和纸白 / 深岩灰，与纯白抬升卡片拉开清晰层级） |
+| `--surface-canvas` | `bg-surface-canvas` | `#FAFBFD` | `#161920` | 主工作面贴边对话画布、设置内容区（柔和纸白 / 深岩灰，与纯白抬升卡片拉开清晰层级） |
 | `--surface-sidebar` | `bg-surface-sidebar` | `#EEF1F5` | `#101216` | 应用外框底座与左栏通顶实体背景（温润冷石板 / 深石墨） |
 | `--surface-subtle` | `bg-surface-subtle` | `#F2F4F8` | `#1D212B` | 代码块底、工具详情、指标微分组与内凹输入胶囊（只放在 canvas / raised 上，亮色下与 sidebar 对比微弱，不直接铺在左栏） |
 | `--surface-raised` | `bg-surface-raised` | `#FFFFFF` | `#232834` | 悬浮输入舱、流内审批卡、侧栏选中/新建卡片、设置分组、服务商卡、弹层与居中对话框 |
@@ -103,11 +103,24 @@ updated: 2026-12-09
 | `--accent-border` | `border-accent-border` | `rgb(15 118 110 / 0.18)` | `rgb(45 212 191 / 0.24)` | 仅配 `--accent-tint` 使用的极细轮廓 |
 | `--success` | `text-success` | `#136F32` | `#4ADE80` | 翡翠信号绿：仅限 `file_edit` 增行统计/Diff 增行与模型连通通过态 |
 | `--success-soft` | `bg-success-soft` | `rgb(19 111 50 / 0.09)` | `rgb(74 222 128 / 0.12)` | 仅限 Diff 增行浅底 |
-| `--warning` | `text-warning` | `#9A4B00` | `#FBBF24` | 高风险审批卡警告图标与风险级别标签 |
-| `--warning-soft` | `bg-warning-soft` | `rgb(180 95 0 / 0.08)` | `rgb(251 191 36 / 0.12)` | 高危审批顶栏与命令详情块浅底 |
+| `--warning` | `text-warning` | `#9A4B00` | `#FBBF24` | 高风险审批卡警告、终端疑似待输入轻提示与标签状态点 |
+| `--warning-soft` | `bg-warning-soft` | `rgb(180 95 0 / 0.08)` | `rgb(251 191 36 / 0.12)` | 高危审批顶栏/命令块与时间轴终端待输入轻提示浅底 |
 | `--danger` | `text-danger` / `bg-danger` | `#C4121F` | `#FF6961` | 宝石红：危险动作、报错、Diff 删行、关闭按钮悬停 |
 | `--danger-soft` | `bg-danger-soft` | `rgb(196 18 31 / 0.08)` | `rgb(255 105 97 / 0.14)` | 错误提示与 Diff 删行浅底 |
 | `--on-danger` | `text-on-danger` | `#FFFFFF` | `#161920` | 实心危险按钮前景文字 |
+
+### 内置终端表面与 ANSI 16 色（Terminal，ADR-0026 第 5 节）
+
+跟随应用亮/暗主题切换，由 `src/features/terminal/terminal-theme.ts` 读取注入 `@xterm/xterm`：
+
+| CSS 变量 | Tailwind 语义类 | 亮色值 | 暗色值 | 用途 |
+|---|---|---|---|---|
+| `--terminal-bg` | `bg-terminal-bg` | `#F6F8FB` | `#12151C` | 右栏内置终端底面（浅石板 / 冷暗石板） |
+| `--terminal-fg` | `text-terminal-fg` | `#1A1E26` | `#E6EAF2` | 终端正文前景色（与 `terminal-bg` ≥ 4.5:1） |
+| `--terminal-cursor` | - | `#0F766E` | `#2DD4BF` | 终端光标色（与 `terminal-bg` ≥ 3:1） |
+| `--terminal-selection` | - | `rgb(15 118 110 / 0.18)` | `rgb(45 212 191 / 0.24)` | 终端选区底色（叠层文字 ≥ 4.5:1，通道差 ≥ 7/255） |
+| `--terminal-ansi-0`～`7` | - | `#1F242D`、`#C41E3A`、`#146C34`、`#8A5300`、`#1D56B8`、`#8E2AA0`、`#0D6E6E`、`#565E6C` | `#1F2532`、`#F87171`、`#4ADE80`、`#FBBF24`、`#60A5FA`、`#C084FC`、`#2DD4BF`、`#CBD5E1` | ANSI 标准 8 色（`--terminal-ansi-0`～`--terminal-ansi-7`，1..7 与底色 ≥ 4.5:1） |
+| `--terminal-ansi-8`～`15` | - | `#5E6776`、`#B8182E`、`#0F652F`、`#7D4A00`、`#184B9E`、`#7C228E`、`#0A6262`、`#181A1F` | `#8B95A8`、`#FCA5A5`、`#86EFAC`、`#FDE047`、`#93C5FD`、`#D8B4FE`、`#5EEAD4`、`#F8FAFC` | ANSI 高亮 8 色（`--terminal-ansi-8`～`--terminal-ansi-15`，全部 ≥ 4.5:1） |
 
 ### 2.1 对比度配对矩阵（`src/test/design-tokens.test.ts` 逐项断言）
 
@@ -122,11 +135,12 @@ updated: 2026-12-09
 | `danger` | subtle + `danger-soft` | 4.5 |
 | `fg-secondary` | sidebar + `fill-hover`、sidebar + `fill-selected` | 4.5 |
 | `fg`、`fg-secondary`、`danger`、`success` | canvas + `fill-selected` | 4.5 |
-| `warning` | canvas、subtle、raised、raised + `warning-soft` | 4.5 |
+| `warning` | canvas、subtle、raised、canvas + `warning-soft`、subtle + `warning-soft`、raised + `warning-soft` | 4.5 |
 | `danger`、`fg-secondary` | canvas + `danger-soft` | 4.5 |
 | `on-ink` | `ink`、`ink-hover` | 4.5 |
 | `on-danger` | `danger` | 4.5 |
-| `accent`（焦点环、开关等非文字） | canvas、sidebar、subtle、raised | 3.0 |
+| `terminal-fg`、`terminal-ansi-1..15`（亮含 `0`） | `terminal-bg`、`terminal-bg` + `terminal-selection`（正文） | 4.5 |
+| `accent`（非文字）、`terminal-cursor` | canvas/sidebar/subtle/raised、`terminal-bg` | 3.0 |
 
 新增 Token 或新增“前景放在某表面上”的用法时，必须同步扩展此表与测试。
 

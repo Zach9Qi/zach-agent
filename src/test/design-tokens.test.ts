@@ -5,6 +5,7 @@
 // ?raw 由 Vite 返回源文件原文，不经 Tailwind 编译；src 的 tsconfig 不含 node 类型，所以不用 node:fs。
 import ANTI_PATTERNS_DOC from "../../docs/design/anti-patterns.md?raw";
 import DESIGN_README_DOC from "../../docs/design/README.md?raw";
+import TOKENS_DOC from "../../docs/design/tokens.md?raw";
 import SCALES_SOURCE from "../dev/design-specimen/Scales.tsx?raw";
 import STYLES_SOURCE from "../styles.css?raw";
 import { describe, expect, it } from "vitest";
@@ -197,7 +198,14 @@ const PAIRS: { fg: string[]; bg: string[][]; min: number }[] = [
   },
   {
     fg: ["warning"],
-    bg: [["surface-canvas"], ["surface-subtle"], ["surface-raised"], ["surface-raised", "warning-soft"]],
+    bg: [
+      ["surface-canvas"],
+      ["surface-subtle"],
+      ["surface-raised"],
+      ["surface-canvas", "warning-soft"],
+      ["surface-subtle", "warning-soft"],
+      ["surface-raised", "warning-soft"],
+    ],
     min: 4.5,
   },
   { fg: ["danger", "fg-secondary"], bg: [["surface-canvas", "danger-soft"]], min: 4.5 },
@@ -555,4 +563,23 @@ describe("T-090 亮/暗双模式终端语义 Token 对比度（ADR-0026 第 5 �
       );
     });
   }
+});
+
+describe("tokens.md 与 styles.css 语义色及终端 Token 同步", () => {
+  it("styles.css @theme 中全部 --color-* 语义变量与核心 --terminal-* 变量均已在 docs/design/tokens.md 登记", () => {
+    const themeBlock = /@theme\s*\{([\s\S]*?)\n\}/.exec(CSS)?.[1] ?? "";
+    const themeColors = [...themeBlock.matchAll(/--color-([a-z0-9-]+)\s*:\s*var\((--[a-z0-9-]+)\)/g)].map(
+      (match) => match[2] as string,
+    );
+    expect(themeColors.length).toBeGreaterThan(20);
+    const missingThemeVars = themeColors.filter((name) => !TOKENS_DOC.includes(`\`${name}\``));
+    expect(missingThemeVars, `docs/design/tokens.md 漏登记变量：${missingThemeVars.join(", ")}`).toEqual([]);
+
+    const coreTerminalVars = ["--terminal-bg", "--terminal-fg", "--terminal-cursor", "--terminal-selection"];
+    for (const name of coreTerminalVars) {
+      expect(TOKENS_DOC, `docs/design/tokens.md 缺少 ${name}`).toContain(`\`${name}\``);
+    }
+    expect(TOKENS_DOC).toContain("--terminal-ansi-0");
+    expect(TOKENS_DOC).toContain("--terminal-ansi-15");
+  });
 });

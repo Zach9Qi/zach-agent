@@ -1,22 +1,24 @@
 ---
 status: active
-updated: 2026-12-10
+updated: 2026-12-11
 ---
 
 # 核心界面原型与组件模式
 
 本文件定义 `zach-agent` 主工作台、核心 Agent 交互组件与设置视图的布局和细节规范。颜色、字号、圆角、阴影与动效一律使用 [tokens.md](tokens.md) 的语义类（如 `text-ui`、`rounded-sm`、`shadow-composer`），不写任意值括号；布局尺寸（宽、高、间距）可以用 Tailwind 间距类或 `max-w-[680px]` 这类布局括号。图标尺寸写 `lucide-react` 的 `size` 属性。
 
-## 1. 通顶双栏无边框窗口壳与贴边画布
+## 1. 通顶三栏无边框窗口壳、共享顶栏与按需右栏
 
-默认窗口尺寸 `1280 × 800`（最小 `880 × 560`），整体以 `bg-surface-sidebar` 为外框底座，取消横贯全宽的传统标题栏，保持左右两栏独立通顶：
+默认窗口 `1280 × 800`（最小 `880 × 560`），外框底色 `bg-surface-sidebar`，左栏与右侧主工作面独立通顶（[ADR-0026](../architecture/adr/0026-three-column-workbench-and-pty-terminal.md)）：
 
-- **左栏（Sidebar）**：默认宽 `248px`（允许收折），底色 `bg-surface-sidebar`。顶部保留 `44px` 拖拽区（`data-tauri-drag-region`），展示克制品牌徽标与收折侧栏按钮。
-- **右栏（Main Canvas Sheet）**：`flex-1 min-w-0`，底色 `bg-surface-canvas`，上、右、下三边始终贴齐窗口边缘（不留底座边距、无圆角），只靠 `shadow-sheet` 在与左栏相接的左缘形成一道发丝分隔与轻微纵深；最大化与否布局一致，Windows 三键因此恒在窗口右上角热区，关闭键悬停红底也不会被圆角裁切。画布内分两层：顶部 `44px` 固定导航条（`bg-surface-canvas border-b border-hairline`，承载当前会话标题、已绑定工作区微标签与窗口三键）位于滚动区之外；其下 `data-canvas-scroll` 才是唯一的纵向滚动区，滚动条只覆盖正文高度，不会延伸到顶栏与三键旁。
+- **左栏（Sidebar）**：宽 `248px`（可收折），`bg-surface-sidebar`，顶留 `44px` 拖拽区（`data-tauri-drag-region`）放品牌徽标与收折钮。
+- **主工作面（Main Canvas Sheet，中右共享顶栏）**：`flex-1 min-w-0`，`bg-surface-canvas`，上右下三边贴齐窗缘无圆角，仅以 `shadow-sheet` 与左栏分隔；顶部为中右共享 `44px` 固定导航条（`border-b border-hairline`，放标题、工作区微标签、条件显示的右栏开关 `Ctrl/Cmd+J` 及活跃 `6px` 呼吸点、Windows/Linux 右上贴角三键），下方分栏：
+  - **中栏对话画布（`data-canvas-scroll`）**：`min-w-[420px] flex-1`，唯一纵向对话滚动区。
+  - **右侧按需面板（`data-right-pane`）**：冷启动收起；展开默认 `460px`（持久化，分隔线支持拖拽/键盘/双击复位），渲染宽二次钳位 `clamp(preferred, 320, min(floor(S * 0.65), S - 420 - 1))`；窗宽 `< 1080px` 与左栏双向互斥，保 `880 × 560` 零横向溢出。顶设 `36px` 面板头（模块 `>= 2` 才显切换段，零占位；首期承载终端多标签、角色/状态点与清屏/新建/关闭），下以 `bg-terminal-bg` / `text-terminal-fg`（亮浅石板 / 暗冷石板 + 16 色 ANSI Token）挂 `@xterm/xterm`。切入设置页时对话与右栏以 `hidden` + `inert` 保活不卸载。
 - **跨平台窗口控制**：
-  - **macOS**：Rust 窗口启用原生 `titleBarStyle: "Overlay"`，原生红黄绿交通灯嵌在左栏左上角；左栏顶部为交通灯预留 `72px` 左侧安全距。
-  - **Windows**：保持 `decorations: false`，只在右栏顶部最右侧渲染 3 个极简控件（宽 `44px`、高 `44px`、`rounded-none`、居中 `12×12` 视口 / `10×10` 等宽 Windows 线性图标；最大化时中间按钮自动切为重叠双框“还原”图标并同步 `aria-label="还原"`）；最小化/最大化悬停用 `bg-fill-hover`，关闭悬停用 `bg-danger text-on-danger`。
-  - **浏览器预览 / 非 Tauri 环境**：自动隐藏窗口控制按钮，避免出现失效按钮。
+  - **macOS**：原生 `titleBarStyle: "Overlay"`，交通灯嵌左栏左上（顶留 `72px` 安全距）。
+  - **Windows**：`decorations: false`，右上自绘三键（`44×44px`、`rounded-none`、居中线性图标，最大化切换双框“还原”），关闭悬停 `bg-danger text-on-danger`。
+  - **浏览器预览 / 非 Tauri 环境**：隐藏窗口控制按钮。
 
 ## 2. 左栏导航与会话列表
 
@@ -49,7 +51,7 @@ Agent 执行推理、中间正文输出、文件读写与命令执行时，按�
     1. **叙述正文**：中间说明文本与末段流式正文直接以 `text-body text-fg` 左对齐铺在阅读列（无气泡、无边框、无缩进），充当阶段分隔且在大循环结束切入落底正文时不跳动；
     2. **思考过程**：进行中自动展开限高（`max-h-24`）自动贴底的实时预览（加密思考仅呈单行占位），思考结束（开始输出正文或调工具）自动收折为单行 `已思考 …`，点击可看全文；
     3. **只读探索簇**：连续的 `file_read` / `file_list`（无报错、无中止、无未决、被拒或已中止审批卡）自动跨步合并并吸收其间无正文已完成思考；活跃时展开明细，离场后收折为单行语义摘要（如 `已查阅 3 个文件、1 个目录`）；仅 1 项只读工具且无吸收思考时直接渲染单行工具不套组；报错、中止或带未决/被拒/已中止审批卡的只读调用必须独立露出，审批获批放行后恢复正常合并；
-    4. **变更与终端里程碑**：`file_edit` / `file_write` / `terminal_exec` 与未知工具各自保留独立语义行；`file_edit` 附克制语义色 `+N`（`text-success`）与 `-M`（`text-danger`）行变更统计，展开 Diff 增删行同步采用 `bg-success-soft text-success` / `bg-danger-soft text-danger`；`terminal_exec` 运行中（非审批挂起）自动展开实时输出，退出码 0 且推进到后续块后自动收起详情仅留单行，报错时自动保持展开；
+    4. **变更与终端里程碑**：`file_edit` / `file_write` / `terminal_exec` 与未知工具各自保留独立语义行；`file_edit` 附克制语义色 `+N`（`text-success`）与 `-M`（`text-danger`）行变更统计，展开 Diff 增删行同步采用 `bg-success-soft text-success` / `bg-danger-soft text-danger`；`terminal_exec` 运行中（非审批挂起）自动展开实时输出并采用 `useLayoutEffect` 同步贴底（手动上翻暂不抢滚），支持解析 `running: terminal_id=...` 后台保活态并在绑定存活终端时提供「在终端中查看」或待输入琥珀轻提示「接管终端」一键展开右栏聚焦对应标签（Agent 启动命令不强行弹开右栏），退出码 0 且推进到后续块后自动收起详情仅留单行，报错时自动保持展开；
     5. **超长任务按需折叠**：保留末尾至少 `6` 个语义块（且绝不折叠含运行中状态或未决审批卡的块）；当可折叠前序已完结块数 `>= 4` 时，在顶部收折为单行轻量 `更早过程 · …` 按钮，点击原位展开且后续推进不强行收回。
   - 审批挂起规则延续 `T-051`：存在 `pending`/`submitting` 审批卡时，全部计时暂停并仅在顶部汇总条保留唯一 `等待审批` 与呼吸点；正下方已挂载未决审批卡的工具行右侧不重复显示 `等待审批` 与呼吸点（已运行 ≥ 100ms 保留静态冻结秒表，刚起步拦截留白）；琥珀色严格限定于高风险 `ApprovalCard` 内部；锁定展开期间外层折叠按钮置 `aria-disabled="true"`、取消悬停反馈并隐去折叠箭头。禁止旋转、弹跳、彩虹环与边框扫光。
 - **克制视图切换入口**：仅在外层时间轴展开时，于顶部汇总行右侧提供无框无底色的轻量切换按钮（`12px` 线性图标 `ListTree` / `AlignLeft` + `按步` / `过程`，`text-meta text-fg-secondary hover:bg-fill-hover hover:text-fg`）；外层收折时完全隐藏，不增加收折态视觉密度；审批挂起时仍可切入按步视图核查模型与指标且不抢占审批卡默认焦点。手动切换仅在当前生命周期阶段（运行态或终态）生效，大循环结束时自然落回终态按步回溯视图。

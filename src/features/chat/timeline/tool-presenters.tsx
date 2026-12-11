@@ -1,4 +1,4 @@
-// 工具调用展示注册表：按 toolName 精确匹配 5 个内置工具（crates/tool-fs、crates/tool-terminal），
+// 工具调用展示注册表：按 toolName 精确匹配 9 个内置工具（crates/tool-fs、crates/tool-terminal），
 // 其余名字（含 M2 插件工具）一律走通用兜底，不按名字猜测，避免名字带 read 的插件被当成文件工具。
 // 入参与出参都是宿主脱敏后的数据，字段缺失或类型不对时只丢弃派生部分，不抛异常。
 
@@ -7,7 +7,11 @@ import type { ReactNode } from "react";
 
 import { diffLines } from "@/lib/line-diff";
 import { asArgRecord, formatFileReadRange } from "@/shared/builtin-tools";
-import type { TimelineToolCall } from "@/types/ui-chat";
+import type {
+  TimelineTerminalLink,
+  TimelineTerminalLinkState,
+  TimelineToolCall,
+} from "@/types/ui-chat";
 
 import {
   BuiltinDetail,
@@ -15,6 +19,7 @@ import {
   DiffBlock,
   GenericDetail,
   TerminalCommand,
+  TerminalLinkButton,
   TerminalLiveOutput,
   TerminalResult,
   TextBlock,
@@ -27,6 +32,11 @@ import {
 } from "./step-format";
 import { parseTerminalOutput, terminalStatusLabel } from "./terminal-output";
 
+export interface ToolTerminalBanner {
+  readonly kind: "awaiting_input" | "running_background";
+  readonly terminalId: string;
+}
+
 export interface ToolPresentation {
   icon: LucideIcon;
   action: string;
@@ -35,6 +45,8 @@ export interface ToolPresentation {
   detail: ReactNode;
   /** status 为 error 时替代出参首行的说明行；缺省表示由调用方回退为出参首行。 */
   errorNote?: string;
+  /** 绑定活跃终端处于待输入或后台持续运行态时的行下轻提示条（与展开区按钮互斥，每行最多 1 个跳转入口）。 */
+  terminalBanner?: ToolTerminalBanner;
 }
 
 // ---- 入参读取 ----
@@ -167,7 +179,20 @@ function presentFileList(call: TimelineToolCall): ToolPresentation {
   };
 }
 
-function presentTerminalExec(call: TimelineToolCall): ToolPresentation {
+function resolveLiveTerminal(
+  terminalId: string | undefined,
+  terminalLink?: TimelineTerminalLink,
+): TimelineTerminalLinkState | undefined {
+  if (!terminalId || !terminalLink?.terminalsById || !terminalLink.onOpenTerminal) {
+    return undefined;
+  }
+  return terminalLink.terminalsById.get(terminalId);
+}
+
+function presentTerminalExec(
+  call: TimelineToolCall,
+  terminalLink?: TimelineTerminalLink,
+): ToolPresentation {
   const args = argRecord(call.arguments);
   const command = stringField(args, "command");
   const lines = command?.trim().split(/\r?\n/) ?? [];
@@ -177,6 +202,32 @@ function presentTerminalExec(call: TimelineToolCall): ToolPresentation {
   const text = outputText(call);
   const parsed = text === undefined ? null : parseTerminalOutput(text);
   const statusLabel = parsed ? terminalStatusLabel(parsed.status) : undefined;
+  const isRunningInBackground = parsed?.status.kind === "running";
+  const boundTerminalId =
+    call.terminalId ??
+    (parsed?.status.kind === "running" ? parsed.status.terminalId : undefined) ??
+    stringField(args, "terminal_id");
+  const liveTerminal = resolveLiveTerminal(boundTerminalId, terminalLink);
+  const onOpenTerminal = terminalLink?.onOpenTerminal;
+
+  const isCallActiveInTerminal =
+    call.status === "running" || (isRunningInBackground && Boolean(liveTerminal?.running));
+  let terminalBanner: ToolTerminalBanner | undefined;
+  if (liveTerminal && onOpenTerminal && isCallActiveInTerminal) {
+    if (liveTerminal.awaitingInput) {
+      terminalBanner = { kind: "awaiting_input", terminalId: liveTerminal.terminalId };
+    } else if (isRunningInBackground && liveTerminal.running) {
+      terminalBanner = { kind: "running_background", terminalId: liveTerminal.terminalId };
+    }
+  }
+  const headerAction =
+    liveTerminal && onOpenTerminal && !terminalBanner ? (
+      <TerminalLinkButton
+        terminalId={liveTerminal.terminalId}
+        onOpenTerminal={onOpenTerminal}
+      />
+    ) : undefined;
+
   let result: ReactNode;
   if (text === undefined) {
     // 运行中与刚取消收口且尚未有最终出参时显示已收到的实时输出（ADR-0015 第 6 节）。
@@ -191,8 +242,12 @@ function presentTerminalExec(call: TimelineToolCall): ToolPresentation {
       <TerminalResult
         sections={{
           statusLabel,
-          // 用户主动中止不是故障（T-026）：cancelled 时状态行同样保持中性。
-          failed: call.status !== "cancelled" && !(parsed.status.kind === "exit" && parsed.status.code === 0),
+          // 用户主动中止不是故障（T-026）；running 保活态亦不是故障（ADR-0026 第 4 节）。
+          failed:
+            call.status !== "cancelled" &&
+            parsed.status.kind !== "running" &&
+            !(parsed.status.kind === "exit" && parsed.status.code === 0),
+          runningInTerminal: isRunningInBackground,
           stdout: parsed.stdout,
           stderr: parsed.stderr,
           truncatedNotice: parsed.truncatedNotice,
@@ -209,12 +264,80 @@ function presentTerminalExec(call: TimelineToolCall): ToolPresentation {
     target,
     runningLabel: withSubject("正在运行", head),
     detail: (
-      <BuiltinDetail toolName={call.toolName}>
+      <BuiltinDetail toolName={call.toolName} headerAction={headerAction}>
         {command && <TerminalCommand command={command} />}
         {result}
       </BuiltinDetail>
     ),
     ...(call.status === "error" && statusLabel ? { errorNote: statusLabel } : {}),
+    ...(terminalBanner ? { terminalBanner } : {}),
+  };
+}
+
+function presentTerminalList(call: TimelineToolCall): ToolPresentation {
+  return {
+    icon: Terminal,
+    action: "查看终端",
+    target: "",
+    runningLabel: "正在查看终端",
+    detail: <BuiltinDetail toolName={call.toolName}>{outputBlock(call)}</BuiltinDetail>,
+  };
+}
+
+function presentTerminalRead(
+  call: TimelineToolCall,
+  terminalLink?: TimelineTerminalLink,
+): ToolPresentation {
+  const args = argRecord(call.arguments);
+  const tid = stringField(args, "terminal_id");
+  const isUser = call.toolName === "terminal_read_user";
+  const action = isUser ? "读取用户终端" : "读取终端";
+  const liveTerminal = resolveLiveTerminal(tid, terminalLink);
+  const headerAction =
+    liveTerminal && terminalLink?.onOpenTerminal ? (
+      <TerminalLinkButton
+        terminalId={liveTerminal.terminalId}
+        onOpenTerminal={terminalLink.onOpenTerminal}
+      />
+    ) : undefined;
+  return {
+    icon: Terminal,
+    action,
+    target: tid ?? "",
+    runningLabel: withSubject(`正在${action}`, tid),
+    detail: (
+      <BuiltinDetail toolName={call.toolName} headerAction={headerAction}>
+        {outputBlock(call)}
+      </BuiltinDetail>
+    ),
+  };
+}
+
+function presentTerminalInterrupt(
+  call: TimelineToolCall,
+  terminalLink?: TimelineTerminalLink,
+): ToolPresentation {
+  const args = argRecord(call.arguments);
+  const tid = stringField(args, "terminal_id");
+  const action = args.force === true ? "强制终止终端" : "中断终端";
+  const liveTerminal = resolveLiveTerminal(tid, terminalLink);
+  const headerAction =
+    liveTerminal && terminalLink?.onOpenTerminal ? (
+      <TerminalLinkButton
+        terminalId={liveTerminal.terminalId}
+        onOpenTerminal={terminalLink.onOpenTerminal}
+      />
+    ) : undefined;
+  return {
+    icon: Terminal,
+    action,
+    target: tid ?? "",
+    runningLabel: withSubject(`正在${action}`, tid),
+    detail: (
+      <BuiltinDetail toolName={call.toolName} headerAction={headerAction}>
+        {outputBlock(call)}
+      </BuiltinDetail>
+    ),
   };
 }
 
@@ -239,15 +362,27 @@ function presentGeneric(call: TimelineToolCall): ToolPresentation {
   };
 }
 
-const BUILTIN_PRESENTERS: Readonly<Record<string, (call: TimelineToolCall) => ToolPresentation>> = {
+type BuiltinPresenter = (
+  call: TimelineToolCall,
+  terminalLink?: TimelineTerminalLink,
+) => ToolPresentation;
+
+const BUILTIN_PRESENTERS: Readonly<Record<string, BuiltinPresenter>> = {
   file_read: presentFileRead,
   file_write: presentFileWrite,
   file_edit: presentFileEdit,
   file_list: presentFileList,
   terminal_exec: presentTerminalExec,
+  terminal_list: presentTerminalList,
+  terminal_read: presentTerminalRead,
+  terminal_read_user: presentTerminalRead,
+  terminal_interrupt: presentTerminalInterrupt,
 };
 
-export function presentTool(call: TimelineToolCall): ToolPresentation {
+export function presentTool(
+  call: TimelineToolCall,
+  terminalLink?: TimelineTerminalLink,
+): ToolPresentation {
   const presenter = Object.hasOwn(BUILTIN_PRESENTERS, call.toolName) ? BUILTIN_PRESENTERS[call.toolName] : undefined;
-  return (presenter ?? presentGeneric)(call);
+  return (presenter ?? presentGeneric)(call, terminalLink);
 }
